@@ -137,7 +137,8 @@ impl MenuView<'_> {
         let mut picker = selection.picker.clone();
         picker.refresh(self.host, self.current.as_ref());
         let layout = ListLayout::new(self.theme, &picker.models);
-        let height = model_menu::list_height(self.viewport.h);
+        let height =
+            model_menu::list_height(self.theme, self.viewport.h - super::MENU_VIEWPORT_MARGIN);
         let scroll = selection
             .jump
             .take()
@@ -169,7 +170,7 @@ impl MenuView<'_> {
             &ModelMenuFrame {
                 alternate,
                 scroll,
-                shortfall: model_menu::shortfall(self.viewport.h),
+                list_height: height,
                 spied: layout.spied(&picker.models, scroll, height),
                 opened: selection.target.clone(),
                 passing: Rc::default(),

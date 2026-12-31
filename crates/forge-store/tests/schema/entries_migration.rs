@@ -6,8 +6,8 @@ use crate::entries::tests::{
 };
 use crate::read::{self, RowsOf, tag, to_body};
 use artisan_api::{
-    BlobHash, EngineId, Item, ItemId, ItemKind, ItemsQuery, NoticeKind, PageRow, Phase, RowsView,
-    Run, RunId, RunState, Seat, Status, ThreadId, ToolKind, Usage,
+    BlobHash, EngineId, Item, ItemId, ItemKind, ItemsQuery, NoticeKind, PageRow, RowsView, Run,
+    RunId, RunState, Seat, Status, ThreadId, ToolKind, Usage,
 };
 use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::{Connection, params};
@@ -105,12 +105,7 @@ fn every_kind() -> impl Iterator<Item = ItemKind> {
         .chain((0..200).map(move |_| random_kind(&mut dice, &[ItemId("item-2".into())])))
 }
 
-fn reply(text: &str) -> ItemKind {
-    ItemKind::AssistantMessage {
-        text: text.into(),
-        phase: Phase::Final,
-    }
-}
+use test_support::items::assistant_reply as reply;
 
 fn rows(conn: &Connection, sql: &str) -> Vec<String> {
     conn.prepare(sql)
@@ -307,12 +302,13 @@ fn bodies_that_do_not_read_keep_their_place_and_their_images_and_do_not_stop_the
 
     assert_eq!(standing(&conn).unwrap(), Standing::Current);
     assert_eq!(bodies(&conn), before);
-    let unread = conn
-        .prepare(include_str!("entries_migration/unread_entries.sql"))
-        .unwrap()
-        .query_map([VERSION], |_row| Ok(()))
-        .unwrap()
-        .count();
+    let unread: usize = conn
+        .query_row(
+            include_str!("entries_migration/unread_entries.sql"),
+            [VERSION],
+            |row| row.get(0),
+        )
+        .unwrap();
     assert_eq!(unread, 3, "the torn body, the binary one and the newer one");
 }
 

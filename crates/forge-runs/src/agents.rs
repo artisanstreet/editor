@@ -1805,13 +1805,6 @@ impl Hub {
         Ok(self.refresh_agent(item, &AgentChild::Here(child)).await?)
     }
 
-    pub(crate) async fn agent_tree(
-        &self,
-        thread: &ThreadId,
-    ) -> Result<Vec<ThreadId>, forge_store::AgentThreadsError> {
-        self.store().agent_tree(thread).await
-    }
-
     pub(crate) async fn agent_attention(&self, thread: &ThreadId) {
         if let Err(error) = self.settle_agent(thread).await {
             tracing::error!(%thread, "updating the agent this thread runs: {}", diagnostics::chain(&error));

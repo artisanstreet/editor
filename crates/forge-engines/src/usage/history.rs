@@ -132,6 +132,24 @@ pub(crate) struct History {
     connection: Mutex<Connection>,
 }
 
+fn insert_readings(
+    transaction: &rusqlite::Transaction<'_>,
+    engine: EngineId,
+    readings: &[KeyedReading],
+) -> rusqlite::Result<()> {
+    let mut insert = transaction.prepare_cached(include_str!("sql/insert_reading.sql"))?;
+    for KeyedReading { key, reading } in readings {
+        insert.execute(params![
+            engine.as_str(),
+            key.0,
+            reading.at,
+            reading.used_percent,
+            reading.resets_at
+        ])?;
+    }
+    Ok(())
+}
+
 impl History {
     pub(crate) fn open(path: &Path) -> Result<Self, OpenHistoryError> {
         let connection = Connection::open(path).map_err(|source| OpenHistoryError::Open {
@@ -163,22 +181,7 @@ impl History {
         let record = |source| HistoryError::RecordReadings { engine, source };
         let mut connection = self.connection();
         let transaction = connection.transaction().map_err(record)?;
-        {
-            let mut insert = transaction
-                .prepare_cached(include_str!("sql/insert_reading.sql"))
-                .map_err(record)?;
-            for KeyedReading { key, reading } in readings {
-                insert
-                    .execute(params![
-                        engine.as_str(),
-                        key.0,
-                        reading.at,
-                        reading.used_percent,
-                        reading.resets_at
-                    ])
-                    .map_err(record)?;
-            }
-        }
+        insert_readings(&transaction, engine, readings).map_err(record)?;
         transaction.commit().map_err(record)
     }
 
@@ -258,20 +261,7 @@ impl History {
                     ])
                     .map_err(record)?;
             }
-            let mut insert = transaction
-                .prepare_cached(include_str!("sql/insert_reading.sql"))
-                .map_err(record)?;
-            for KeyedReading { key, reading } in readings {
-                insert
-                    .execute(params![
-                        engine.as_str(),
-                        key.0,
-                        reading.at,
-                        reading.used_percent,
-                        reading.resets_at
-                    ])
-                    .map_err(record)?;
-            }
+            insert_readings(&transaction, engine, readings).map_err(record)?;
             transaction
                 .prepare_cached(include_str!("sql/set_scanned_offset.sql"))
                 .and_then(|mut update| {

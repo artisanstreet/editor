@@ -154,12 +154,18 @@ fn a_row_with_a_hover_card_still_lights_on_hover() {
 
 pub(crate) fn painted_with_keyboard_focus(element: Element, key: &str) -> (usize, usize) {
     let mut app = aqua::UiApp::new(aqua_text::SharedFonts::new(), aqua_text::SharedRuns::new());
-    assert!(app.mount(move |_| element).is_ok(), "the control mounts");
+    assert!(
+        app.tree_mut().set_layout_pixel_scale(Some(1.0)),
+        "the control uses the window's layout scale"
+    );
+    app.mount(move |_| element).expect("the control mounts");
+    app.advance_clock(0.0);
     app.set_viewport(400.0, 200.0, 1.0);
     assert!(app.build_frame().is_ok(), "the control lays out");
-    let Some(node) = app.tree().sole_node_with_key(hash_key(Key::from(key))) else {
-        return (0, 0);
-    };
+    let node = app
+        .tree()
+        .sole_node_with_key(hash_key(Key::from(key)))
+        .expect("the mounted control has a unique key");
     let painted = |app: &mut aqua::UiApp| {
         app.tree_mut()
             .emit_scene()
@@ -167,6 +173,14 @@ pub(crate) fn painted_with_keyboard_focus(element: Element, key: &str) -> (usize
             .filter(|(owner, _)| *owner == node)
             .count()
     };
+    let positions = |app: &aqua::UiApp| {
+        app.tree()
+            .traverse()
+            .into_iter()
+            .map(|id| app.tree().visual_rect(id))
+            .collect::<Vec<_>>()
+    };
+    let before = positions(&app);
     let resting = painted(&mut app);
     let tab = aqua_core::KeyEvent {
         key: aqua_core::Key::Named(aqua_core::NamedKey::Tab),
@@ -176,7 +190,9 @@ pub(crate) fn painted_with_keyboard_focus(element: Element, key: &str) -> (usize
     app.handle_input(&aqua_core::InputEvent::KeyDown(tab));
     app.handle_input(&aqua_core::InputEvent::KeyUp(tab));
     assert_eq!(app.tree().focused(), Some(node), "Tab reaches the control");
+    app.advance_clock(0.2);
     assert!(app.build_frame().is_ok(), "the focused control lays out");
+    assert_eq!(positions(&app), before, "Tab moved the contents of {key}");
     (resting, painted(&mut app))
 }
 
@@ -184,9 +200,16 @@ pub(crate) fn painted_with_keyboard_focus(element: Element, key: &str) -> (usize
 fn a_row_reached_with_tab_shows_a_focus_ring() {
     let theme = ArtisanTheme::for_mode(ThemeMode::Dark);
     let row = RowItem::new("row", *theme, Row::MenuItem, Surface::Menu, "Agent")
+        .trailing(control())
         .on_activate(|| {})
         .build();
-    let (resting, focused) = painted_with_keyboard_focus(row, "row");
+    let (resting, focused) = painted_with_keyboard_focus(
+        Surface::Menu
+            .build(theme, vec![row])
+            .style(aqua::Style::new().width(aqua::px(196.0)))
+            .role(aqua_core::Role::Menu),
+        "row",
+    );
     assert!(
         focused > resting,
         "keyboard focus paints an indicator ({resting} items at rest, {focused} focused)"

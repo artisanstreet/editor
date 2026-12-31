@@ -24,19 +24,10 @@ fn send(forge: &StubbedHost, thread: &str, message: &str, create: bool) -> Local
 }
 
 fn forge_thread(id: &str, seq: u64) -> Thread {
-    serde_json::from_value(serde_json::json!({
-        "id": id,
-        "project_id": "project",
-        "title": null,
-        "config": {"engine": "claude"},
-        "activity_seq": seq,
-        "read_seq": seq,
-        "seq": seq,
-        "created_at": 0,
-        "updated_at": 0,
-        "archived": false,
-    }))
-    .expect("thread")
+    Thread {
+        title: None,
+        ..test_support::editor::forge::thread(id, seq, seq)
+    }
 }
 
 fn forge_message(thread: &str, id: &str, seq: u64) -> Item {
@@ -68,22 +59,7 @@ fn local(forge: &StubbedHost, thread: &str) -> Vec<String> {
         .collect()
 }
 
-fn listed(forge: &StubbedHost) -> Vec<String> {
-    forge
-        .host()
-        .thread_page(false)
-        .ids()
-        .iter()
-        .map(|id| id.0.clone())
-        .collect()
-}
-
-fn publish_and_apply(forge: &mut StubbedHost, events: Vec<Event>) {
-    for event in events {
-        forge.forge.publish(event);
-    }
-    forge.apply_published();
-}
+use test_support::editor::core::{inbox, publish_and_apply};
 
 #[test]
 fn a_new_thread_and_its_message_show_before_forge_answers_and_give_way_to_forge() {
@@ -97,7 +73,7 @@ fn a_new_thread_and_its_message_show_before_forge_answers_and_give_way_to_forge(
     let hello = send(&forge, "new", "hello", true);
     forge.host_mut().begin_send(hello);
     assert_eq!(
-        listed(&forge),
+        inbox(&forge),
         ["new", "older"],
         "the new thread heads the list at once"
     );
@@ -119,7 +95,7 @@ fn a_new_thread_and_its_message_show_before_forge_answers_and_give_way_to_forge(
         !forge.host().is_provisional(&ThreadId("new".into())),
         "Forge's copy replaces the provisional thread"
     );
-    assert_eq!(listed(&forge), ["new", "older"]);
+    assert_eq!(inbox(&forge), ["new", "older"]);
     assert!(
         local(&forge, "new").is_empty(),
         "Forge's message replaces the local one"
@@ -178,7 +154,7 @@ fn a_failed_new_thread_stays_until_the_user_leaves_it() {
         !forge.host().threads.contains_key(&thread),
         "leaving a thread Forge never created removes it"
     );
-    assert_eq!(listed(&forge), <[String; 0]>::default());
+    assert_eq!(inbox(&forge), <[String; 0]>::default());
 }
 
 #[test]

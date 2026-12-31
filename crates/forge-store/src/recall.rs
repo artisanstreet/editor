@@ -269,7 +269,7 @@ struct Row {
 impl Row {
     fn new(kind: RecallKind, text: String, paths: String) -> Self {
         let folded = if kind.is_message() {
-            crate::text_search::folded::text(&text)
+            artisan_api::folded::text(&text)
         } else {
             String::new()
         };

@@ -229,6 +229,76 @@ pub fn png_data_url(shade: u8) -> String {
     )
 }
 
+pub fn thread(id: &str, seq: u64, activity: u64) -> artisan_api::Thread {
+    serde_json::from_value(serde_json::json!({
+        "id": id,
+        "project_id": "project",
+        "title": id,
+        "config": {"engine": "claude"},
+        "activity_seq": activity,
+        "read_seq": activity,
+        "seq": seq,
+        "created_at": 0,
+        "updated_at": 0,
+        "archived": false,
+    }))
+    .expect("thread")
+}
+
+#[must_use]
+pub fn every_setting_engine() -> artisan_api::EngineStatus {
+    use artisan_api::{DiscoveryState, EngineId, EngineStatus, InstallState, Model, SignInState};
+    let model = Model {
+        id: "every-setting".into(),
+        name: "Every setting".into(),
+        efforts: vec!["medium".into(), "ultra".into()],
+        variants: ["none", "thinking"]
+            .map(|id| artisan_api::Variant {
+                id: id.into(),
+                label: id.into(),
+            })
+            .into(),
+        speeds: vec![
+            artisan_api::Speed {
+                id: "standard".into(),
+                label: "Normal".into(),
+                description: None,
+                default: true,
+            },
+            artisan_api::Speed {
+                id: "fast".into(),
+                label: "Fast".into(),
+                description: None,
+                default: false,
+            },
+        ],
+        context_window: Some(1_000_000),
+        ..Model::default()
+    };
+    EngineStatus {
+        discovery: DiscoveryState::Unknown,
+        engine: EngineId::Claude,
+        install: InstallState::Installed {
+            version: "1.0.0".into(),
+            update: None,
+        },
+        sign_in: SignInState::SignedIn {
+            account: None,
+            plan: None,
+        },
+        models: vec![model].into(),
+        default_model: None,
+        commands: Vec::new().into(),
+        usage: None,
+        integrity: None,
+        versions: Vec::new().into(),
+        partial_models: false,
+        partial_commands: false,
+        accounts: Vec::new(),
+        primary_pooling: artisan_api::Pooling::Included,
+    }
+}
+
 pub fn empty_state() -> State {
     State {
         head: 0,
@@ -292,14 +362,14 @@ impl StubForge {
     }
 
     pub fn publish(&self, event: Event) -> Seq {
-        self.publish_with(event, None)
+        self.publish_with(|_| event, None)
     }
 
     pub fn publish_counted(&self, event: Event, edits: ThreadEdits) -> Seq {
-        self.publish_with(event, Some(edits))
+        self.publish_with(|_| event, Some(edits))
     }
 
-    fn publish_with(&self, event: Event, edits: Option<ThreadEdits>) -> Seq {
+    fn publish_with(&self, event: impl FnOnce(Seq) -> Event, edits: Option<ThreadEdits>) -> Seq {
         let mut log = self.log();
         let seq = log.state.head + 1;
         log.state.head = seq;
@@ -307,9 +377,8 @@ impl StubForge {
             seq: Some(seq),
             live_revision: 0,
             edits,
-            event,
+            event: event(seq),
         });
-        drop(log);
         self.shared.head.send_replace(seq);
         seq
     }
@@ -321,11 +390,13 @@ impl StubForge {
     }
 
     pub(crate) fn publish_barrier(&self) -> Seq {
-        let seq = self.log().state.head + 1;
-        self.publish(Event::Setting {
-            key: BARRIER.into(),
-            value: serde_json::json!(seq),
-        })
+        self.publish_with(
+            |seq| Event::Setting {
+                key: BARRIER.into(),
+                value: serde_json::json!(seq),
+            },
+            None,
+        )
     }
 
     pub fn close_streams(&self) {

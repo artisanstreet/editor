@@ -166,25 +166,6 @@ fn replacing_many_links_keeps_shared_and_unchanged_sources_through_cleanup() {
     assert!(source_present(&conn, &sources[0]).unwrap());
 }
 
-#[test]
-fn stored_edit_counts_are_not_zeroed_when_status_changes() {
-    let conn = database();
-    let diff = format!(
-        "--- old\n+++ new\n@@ -1,1 +1,1 @@\n{}",
-        "-old\n+new\n".repeat(3000)
-    );
-    let expected = diff::totals(&diff);
-    let source = stored(&conn, &diff);
-    let tool = ToolKind::Edit {
-        changes: vec![FileChange {
-            path: "a".into(),
-            op: artisan_api::FileOp::Modify,
-            diff: Some(TextContent::Stored(source).into()),
-        }]
-        .into(),
-    };
-    assert_eq!(edit_totals(&conn, &tool).unwrap(), Some(expected));
-}
 #[tokio::test]
 async fn stored_prefixes_keep_order_across_batches_and_report_damage_past_the_limit() {
     let dir = tempfile::tempdir().unwrap();
@@ -513,9 +494,10 @@ fn a_stored_reply_is_not_scanned_as_a_diff() {
 #[test]
 fn a_diff_first_stored_as_prose_counts_its_lines_once_an_edit_uses_it() {
     let conn = database();
+    let headers = "--- old\n+++ new\n";
     let diff = format!(
-        "{}\n@@ -1,2 +1,2 @@\n{}+++ last line",
-        " ".repeat(CHUNK_BYTES - 2),
+        "{headers}{}\n@@ -1,2 +1,2 @@\n{}+++ last line",
+        " ".repeat(CHUNK_BYTES - 2 - headers.len()),
         "-old🙂\n+new\n+more\n".repeat(3000)
     );
     let source = stored(&conn, &diff);

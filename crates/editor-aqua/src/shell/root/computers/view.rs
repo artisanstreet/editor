@@ -9,7 +9,7 @@ use crate::ui::{
     page::CONTENT_MAX_WIDTH,
     theme::{ArtisanTheme, Oklch},
 };
-use aqua_core::{BackgroundPaint, ImageRef, Role, image::ImageFit};
+use aqua_core::{ImageRef, Role, image::ImageFit};
 use aqua_text::overflow::OverflowMode;
 use aqua_ui::{
     AlignItems, JustifyContent,
@@ -203,11 +203,8 @@ fn mark(width: f32, height: f32, color: Oklch) -> Element {
     Container::new()
         .width(width)
         .height(height)
-        .style(
-            Radius::Row
-                .style()
-                .background_paint(BackgroundPaint::Solid(color.to_reference_paint())),
-        )
+        .style(Radius::Row.style())
+        .style(crate::ui::kit::surface::solid(color))
         .build()
         .aria_hidden()
 }
@@ -242,13 +239,8 @@ fn monitor(theme: &ArtisanTheme, carve: &Carve, picture: Option<ImageRef>) -> El
         .build();
     let bezel = Container::new()
         .padded(Space::S4)
-        .style(
-            Radius::Panel
-                .style()
-                .background_paint(BackgroundPaint::Solid(
-                    theme.colors.frame.to_reference_paint(),
-                )),
-        )
+        .style(Radius::Panel.style())
+        .style(crate::ui::kit::surface::solid(theme.colors.frame))
         .child(screen)
         .child(carve.outline().layer(Radius::Panel.px()))
         .build();
@@ -259,11 +251,8 @@ fn monitor(theme: &ArtisanTheme, carve: &Carve, picture: Option<ImageRef>) -> El
             Container::new()
                 .width(16.0)
                 .height(9.0)
-                .style(
-                    Style::new().background_paint(BackgroundPaint::Solid(
-                        carve.ink_faint.to_reference_paint(),
-                    )),
-                )
+                .style(Style::new())
+                .style(crate::ui::kit::surface::solid(carve.ink_faint))
                 .build(),
         )
         .child(mark(48.0, 3.0, carve.ink_dim))

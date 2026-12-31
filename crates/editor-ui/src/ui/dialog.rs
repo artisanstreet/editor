@@ -11,7 +11,6 @@ use editor_assets::AssetId;
 use super::{
     backdrop,
     kit::{Finish, IconButton, IconButtonSize, Space, Spaced, Surface, TextRole, surface},
-    page,
     theme::ArtisanTheme,
 };
 
@@ -43,13 +42,14 @@ impl std::fmt::Debug for Companion {
 enum Frame {
     Bare,
     Panel,
+    ScrollableContent,
     Stacked,
 }
 
 impl Frame {
     const fn heading_inset(self) -> Option<Space> {
         match self {
-            Self::Panel => Some(Space::S4),
+            Self::Panel | Self::ScrollableContent => Some(Space::S4),
             Self::Stacked => Some(Space::S12),
             Self::Bare => None,
         }
@@ -60,7 +60,6 @@ pub struct Dialog {
     id: Key,
     theme: ArtisanTheme,
     title: String,
-    description: Option<String>,
     content: Element,
     dismiss: Option<Rc<dyn Fn(DialogDismissReason)>>,
     max_width: f32,
@@ -91,7 +90,6 @@ impl Dialog {
             id: id.into(),
             theme,
             title: title.into(),
-            description: None,
             content,
             dismiss: None,
             max_width: 560.0,
@@ -109,6 +107,11 @@ impl Dialog {
     #[must_use]
     pub const fn bare(mut self) -> Self {
         self.frame = Frame::Bare;
+        self
+    }
+    #[must_use]
+    pub const fn scroll_in_content(mut self) -> Self {
+        self.frame = Frame::ScrollableContent;
         self
     }
     #[must_use]
@@ -142,6 +145,7 @@ impl Dialog {
         let theme = self.theme;
         let title = TextRole::Heading
             .text(&theme, self.title.clone())
+            .wrap(true)
             .style(Style::new().min_width(Length::Px(0.0)).flex_grow(1.0))
             .build()
             .role(Role::Heading(1));
@@ -165,6 +169,7 @@ impl Dialog {
             .style(
                 Style::new()
                     .align(AlignItems::CENTER)
+                    .flex_shrink(0.0)
                     .justify(JustifyContent::SPACE_BETWEEN),
             )
             .child(title)
@@ -188,38 +193,45 @@ impl Dialog {
                 (viewport.w - inset).max(1.0).min(maximum)
             });
         let width = requested.min((viewport.w - margin).max(1.0));
-        let heading = self.heading();
-        let mut body = Container::column().spaced(Space::S16);
-        if let Some(description) = self.description {
-            body = body.child(page::note(&theme, description).build());
-        }
-        let body = body.child(self.content);
+        let bounds = Style::new()
+            .flex_grow(0.0)
+            .width(Length::Px(width))
+            .max_height(Length::Px((viewport.h - margin).max(1.0)));
+        let scroll =
+            Scroll::new().style(Style::new().axis(Axis::Column).min_height(Length::Px(0.0)));
         let panel = match self.frame {
-            Frame::Bare => body.build(),
-            Frame::Panel => Surface::Dialog.build(
-                &theme,
-                vec![
-                    Container::column()
-                        .spaced(Space::S16)
-                        .child(heading)
-                        .child(body.build())
-                        .build(),
-                ],
-            ),
+            Frame::Bare => Container::column().child(self.content).build(),
+            Frame::Panel | Frame::ScrollableContent => {
+                let heading = self.heading();
+                let content = if self.frame == Frame::ScrollableContent {
+                    self.content
+                } else {
+                    scroll.child(self.content).build()
+                };
+                Surface::Dialog.build(
+                    &theme,
+                    vec![
+                        Container::column()
+                            .style(Style::new().min_height(Length::Px(0.0)))
+                            .spaced(Space::S16)
+                            .child(heading)
+                            .child(content)
+                            .build(),
+                    ],
+                )
+            }
             Frame::Stacked => {
-                surface::framed(&theme, heading, vec![body.padded(Space::S6).build()])
+                let heading = self.heading();
+                let content = Container::column()
+                    .padded(Space::S6)
+                    .child(self.content)
+                    .build();
+                surface::framed(&theme, heading, vec![scroll.child(content).build()])
             }
         };
-        Scroll::new()
-            .width(width)
-            .style(
-                Style::new()
-                    .axis(Axis::Column)
-                    .max_height(Length::Px((viewport.h - margin).max(1.0))),
-            )
+        panel
+            .style(bounds)
             .style(TextRole::Label.inherit(&theme))
-            .child(panel)
-            .build()
             .with_key(self.id)
             .role(Role::Dialog)
             .aria_label(self.title)
@@ -320,7 +332,6 @@ impl DialogHost {
         let callback = dialog.dismiss.take();
         let id = dialog.id.clone();
         let title = dialog.title.clone();
-        let description = dialog.description.clone();
         let max_width = dialog.max_width;
         let viewport_width = dialog.viewport_width;
         let dismiss = callback.clone();
@@ -330,7 +341,6 @@ impl DialogHost {
                 id: id.clone(),
                 theme: render_theme.get(),
                 title: title.clone(),
-                description: description.clone(),
                 content,
                 dismiss: dismiss.clone(),
                 max_width,

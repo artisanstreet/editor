@@ -229,7 +229,7 @@ enum Pending {
     },
     Form {
         rpc: Value,
-        fields: Vec<Field>,
+        other_keys: OtherKeys,
     },
 }
 
@@ -242,12 +242,7 @@ impl Pending {
     }
 }
 
-#[derive(Debug)]
-struct Field {
-    key: String,
-    other: Option<String>,
-    multi: bool,
-}
+type OtherKeys = Vec<Option<String>>;
 
 #[derive(Debug, PartialEq)]
 pub(super) enum Permitted {
@@ -415,11 +410,11 @@ impl Decoder {
         self.close_text(&mut out);
         self.thinking = false;
         if permissions == Permissions::Full
-            && let Some(option) =
-                preferred(&options, &[OptionKind::AllowOnce, OptionKind::AllowAlways])
+            && let Some(option) = preferred(&options)
         {
             let result = selected(&option.option_id);
-            self.tool(&tool_call, &mut out);
+            self.update_tool(&tool_call);
+            out.push(self.event(&key));
             return Permitted::Reply {
                 rpc,
                 result,
@@ -427,8 +422,7 @@ impl Decoder {
             };
         }
         let request = approval_request(&tool_call);
-        let mut announced = Vec::new();
-        self.tool(&tool_call, &mut announced);
+        self.update_tool(&tool_call);
         let decisions: Vec<Decision> = options.iter().map(|option| decision(option.kind)).collect();
         if let Some(Tool {
             status,
@@ -456,7 +450,7 @@ impl Decoder {
         self.see(Seen::Output, now, &mut out);
         self.close_text(&mut out);
         self.thinking = false;
-        let (questions, fields) = match questions(&request) {
+        let (questions, other_keys) = match questions(&request) {
             Ok(asked) => asked,
             Err(message) => {
                 self.texts += 1;
@@ -496,7 +490,7 @@ impl Decoder {
             },
         );
         self.pending
-            .insert(key.clone(), Pending::Form { rpc, fields });
+            .insert(key.clone(), Pending::Form { rpc, other_keys });
         out.push(self.event(&key));
         Formed::Asked(out)
     }
@@ -505,23 +499,22 @@ impl Decoder {
         let Some(pending) = self.pending.get(key) else {
             return Answered::Unexpected;
         };
-        let questions: Vec<Question> = match self.tools.get(key).map(|tool| &tool.kind) {
-            Some(ItemKind::Question { questions, .. }) => {
-                questions.inline().map_or_default(<[Question]>::to_vec)
-            }
-            _ => Vec::new(),
+        let questions: &[Question] = match self.tools.get(key).map(|tool| &tool.kind) {
+            Some(ItemKind::Question { questions, .. }) => questions
+                .inline()
+                .expect("invariant: pending forms have inline questions"),
+            _ => &[],
         };
-        let result = match reply(pending, &questions, answer) {
+        let result = match reply(pending, questions, answer) {
             Ok(result) => result,
             Err(message) => {
                 return Answered::Invalid(vec![crate::question::invalid_answer(key, message)]);
             }
         };
-        let Some(Pending::Permission { rpc, .. } | Pending::Form { rpc, .. }) =
-            self.pending.remove(key)
-        else {
-            return Answered::Unexpected;
-        };
+        let (Pending::Permission { rpc, .. } | Pending::Form { rpc, .. }) =
+            self.pending.remove(key).unwrap_or_else(|| {
+                unreachable!("invariant: pending {key} was validated without changing the decoder")
+            });
         let mut events = Vec::new();
         self.see(Seen::Output, now, &mut events);
         if let Some(tool) = self.tools.get_mut(key) {
@@ -542,6 +535,7 @@ impl Decoder {
                 }
                 (
                     ItemKind::Question {
+                        questions,
                         answers: slot,
                         answer_text,
                         ..
@@ -549,11 +543,11 @@ impl Decoder {
                     Answer::Question { answers },
                 ) => {
                     *slot = Some(answers.clone().into());
-                    let told: Vec<String> = questions
+                    let told: Vec<String> = questions.inline().expect("invariant: submitted forms have inline questions")
                         .iter()
                         .zip(answers)
                         .filter_map(|(question, answer)| {
-                            question.answer_text(answer.as_ref()?).ok()
+                            answer.as_ref().map(|answer|question.answer_text(answer).unwrap_or_else(|error|unreachable!("invariant: validated question {} on {key} has a displayable answer: {error}",question.id)))
                         })
                         .collect();
                     *answer_text = (!told.is_empty()).then(|| told.join("\n").into());
@@ -774,7 +768,8 @@ impl Decoder {
             self.close_text(out);
             self.thinking = false;
         }
-        self.tool(call, out);
+        self.update_tool(call);
+        out.push(self.event(&call.tool_call_id));
         let released = held
             && self
                 .tools
@@ -1039,10 +1034,10 @@ impl Decoder {
         }
     }
 
-    fn tool(&mut self, call: &Call, out: &mut Vec<EngineEvent>) {
+    fn update_tool(&mut self, call: &Call) {
         let key = call.tool_call_id.clone();
         let status = call.status.map(tool_status);
-        let entry = self.tools.entry(key.clone()).or_insert_with(|| Tool {
+        let entry = self.tools.entry(key).or_insert_with(|| Tool {
             status: Status::Running,
             kind: ItemKind::Tool {
                 tool: ToolKind::Other {
@@ -1091,7 +1086,6 @@ impl Decoder {
         if let Some(status) = status {
             entry.status = entry.status.advance(status);
         }
-        out.push(self.event(&key));
     }
 
     fn event(&self, key: &str) -> EngineEvent {
@@ -1165,13 +1159,10 @@ const fn decision(kind: OptionKind) -> Decision {
     }
 }
 
-fn preferred<'a>(
-    options: &'a [PermissionOption],
-    kinds: &[OptionKind],
-) -> Option<&'a PermissionOption> {
-    kinds
-        .iter()
-        .find_map(|kind| options.iter().find(|option| option.kind == *kind))
+fn preferred(options: &[PermissionOption]) -> Option<&PermissionOption> {
+    [OptionKind::AllowOnce, OptionKind::AllowAlways]
+        .into_iter()
+        .find_map(|kind| options.iter().find(|option| option.kind == kind))
 }
 
 fn reply(pending: &Pending, questions: &[Question], answer: &Answer) -> Result<Value, String> {
@@ -1186,8 +1177,8 @@ fn reply(pending: &Pending, questions: &[Question], answer: &Answer) -> Result<V
             .find(|option| self::decision(option.kind) == *decision)
             .map(|option| selected(&option.option_id))
             .ok_or_else(|| "Antigravity didn't offer that decision".to_owned()),
-        (Pending::Form { fields, .. }, Answer::Question { answers }) => {
-            form_reply(fields, questions, answers)
+        (Pending::Form { other_keys, .. }, Answer::Question { answers }) => {
+            form_reply(other_keys, questions, answers)
         }
         (Pending::Permission { .. }, Answer::Question { .. })
         | (Pending::Form { .. }, Answer::Approval { .. }) => {
@@ -1197,18 +1188,18 @@ fn reply(pending: &Pending, questions: &[Question], answer: &Answer) -> Result<V
 }
 
 fn form_reply(
-    fields: &[Field],
+    other_keys: &[Option<String>],
     questions: &[Question],
     answers: &[Option<QuestionAnswer>],
 ) -> Result<Value, String> {
-    if answers.len() != fields.len() || questions.len() != fields.len() {
+    if answers.len() != questions.len() || other_keys.len() != questions.len() {
         return Err("The answers don't match Antigravity's questions".to_owned());
     }
     if answers.iter().all(Option::is_none) {
         return Ok(withdrawn());
     }
     let mut content = serde_json::Map::new();
-    for ((field, question), answer) in fields.iter().zip(questions).zip(answers) {
+    for ((other, question), answer) in other_keys.iter().zip(questions).zip(answers) {
         question
             .validate_answer(answer.as_ref())
             .map_err(str::to_owned)?;
@@ -1216,21 +1207,21 @@ fn form_reply(
             None => {}
             Some(QuestionAnswer::Choices { ids }) => {
                 let ids = ids.inline().ok_or("submitted choices must be inline")?;
-                let value = if field.multi {
+                let value = if question.multi_select {
                     Value::from(ids.to_vec())
                 } else {
                     Value::from(ids.first().ok_or("no choice was selected")?.clone())
                 };
-                content.insert(field.key.clone(), value);
+                content.insert(question.id.clone(), value);
             }
             Some(QuestionAnswer::Text { text }) => {
                 let has_choices = question
                     .options
                     .inline()
                     .is_some_and(|options| !options.is_empty());
-                let key = match (&field.other, has_choices) {
+                let key = match (other, has_choices) {
                     (Some(other), _) => other.clone(),
-                    (None, false) => field.key.clone(),
+                    (None, false) => question.id.clone(),
                     (None, true) => {
                         return Err(
                             "Antigravity only accepts one of the offered answers".to_owned()
@@ -1244,10 +1235,10 @@ fn form_reply(
     Ok(submitted(content))
 }
 
-fn questions(request: &FormRequest) -> Result<(Vec<Question>, Vec<Field>), String> {
+fn questions(request: &FormRequest) -> Result<(Vec<Question>, OtherKeys), String> {
     let properties = &request.requested_schema.properties;
     let mut questions = Vec::new();
-    let mut fields = Vec::new();
+    let mut other_keys = Vec::new();
     for (key, raw) in properties {
         if key
             .strip_suffix(OTHER_SUFFIX)
@@ -1300,16 +1291,12 @@ fn questions(request: &FormRequest) -> Result<(Vec<Question>, Vec<Field>), Strin
             multi_select: multi,
             options: options.into(),
         });
-        fields.push(Field {
-            key: key.clone(),
-            other,
-            multi,
-        });
+        other_keys.push(other);
     }
     if questions.is_empty() {
         return Err("Antigravity asked a form with no questions".to_owned());
     }
-    Ok((questions, fields))
+    Ok((questions, other_keys))
 }
 
 fn field<'a>(raw: Option<&'a Value>, keys: &[&str]) -> Option<&'a str> {

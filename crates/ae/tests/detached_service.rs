@@ -1,22 +1,13 @@
 #[cfg(test)]
 #[cfg(unix)]
 mod tests {
+    use crate::forge_binary;
     use artisan_paths::App;
     use std::net::{SocketAddr, TcpListener, TcpStream};
     use std::path::PathBuf;
     use std::process::{Command, Output};
     use std::time::Duration;
     use test_support::sandbox::{artisan_street, forge_runtime, isolate};
-
-    fn forge_binary() -> PathBuf {
-        let forge = test_support::built_binary!("ae").with_file_name("forge");
-        assert!(
-            forge.is_file(),
-            "{} is missing; build it first (`cargo build -p forge`)",
-            forge.display()
-        );
-        forge
-    }
 
     const ANY_PORT: &str = "127.0.0.1:0";
 

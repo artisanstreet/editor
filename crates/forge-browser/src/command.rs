@@ -325,7 +325,9 @@ fn web_url(text: &str) -> Result<String, Refused> {
     if url.is_empty() || url.contains(char::is_whitespace) {
         return Err(refused());
     }
-    if let Some((scheme, _)) = url.split_once("://") {
+    if let Some((scheme, _)) = url.split_once("://")
+        && !scheme.contains(['/', '?', '#'])
+    {
         return if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") {
             Ok(url.to_owned())
         } else {
@@ -338,6 +340,14 @@ fn web_url(text: &str) -> Result<String, Refused> {
             if !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()) =>
         {
             host
+        }
+        Some(_)
+            if authority
+                .strip_prefix('[')
+                .and_then(|host| host.strip_suffix(']'))
+                .is_some_and(|ip| ip.parse::<std::net::Ipv6Addr>().is_ok()) =>
+        {
+            authority
         }
         Some(_) => return Err(refused()),
         None => authority,

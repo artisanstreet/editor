@@ -34,18 +34,9 @@ impl SelectionAllocator {
                 detail,
             },
             conversation: SelectionDocumentId(self.next()),
-            question: (
-                SelectionDocumentId(self.next()),
-                SelectionSourceId(self.next()),
-            ),
-            question_options: (
-                SelectionDocumentId(self.next()),
-                SelectionSourceId(self.next()),
-            ),
-            question_option_detail: (
-                SelectionDocumentId(self.next()),
-                SelectionSourceId(self.next()),
-            ),
+            question: pair(),
+            question_options: pair(),
+            question_option_detail: pair(),
             allocator: self.clone(),
         }
     }

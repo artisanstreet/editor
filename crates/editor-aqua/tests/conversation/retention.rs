@@ -1,53 +1,26 @@
-use artisan_api::{Item, ItemId, ItemKind, Status, ThreadId, ToolKind};
+use artisan_api::{Item, ItemId, Status, ThreadId};
 use editor_aqua::conversation::adapter::{RowLayout, RowModel};
 use editor_aqua::conversation::disclosure::RowDisclosure;
 use editor_aqua::conversation::fold::{Row, Turns};
 use editor_aqua::conversation::thread::{ItemUi, ThreadView};
 use editor_aqua::conversation::view::factory::{RowFingerprint, row_settles_statically};
-use std::collections::HashMap;
+
 use std::sync::Arc;
 use std::time::Instant;
 
 fn item(name: &str, status: Status) -> Arc<Item> {
     Arc::new(Item {
-        id: ItemId(name.into()),
-        thread_id: ThreadId("thread".into()),
-        position: 1,
-        seq: 1,
-        run_id: None,
-        parent_id: None,
         status,
-        created_at: 0,
-        updated_at: 0,
-        kind: ItemKind::Tool {
-            tool: ToolKind::Read {
-                path: "file".into(),
-                range: None,
-            },
-            title: None,
-            output: None,
-            exit_code: None,
-            approval: None,
-        },
+        ..test_support::items::item(name, "thread", 1, test_support::items::read_tool("file"))
     })
 }
 
 fn model(status: Status) -> RowModel {
-    let item = item("tool", status);
+    let (row, version) = entry(3);
     RowModel {
-        row: Row::WorkEntry {
-            id: item.id.clone(),
-            run: None,
-        },
-        version: 3,
-        items: HashMap::from([(item.id.clone(), item)]),
-        live: HashMap::new(),
-        ui: HashMap::new(),
-        answers: HashMap::new(),
-        run: None,
-        author: None,
+        version,
         gap: 8.0,
-        end: 0.0,
+        ..test_support::editor::rows::row_model(row, [item("tool", status)])
     }
 }
 

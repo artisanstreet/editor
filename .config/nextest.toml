@@ -5,6 +5,10 @@ status-level = "fail"
 final-status-level = "fail"
 failure-output = "final"
 
+[[profile.default.overrides]]
+filter = 'test(process::cgroup_tests::) | (package(forge-isolation) & test(/linux::(a_backend_started|a_stopping_forge|an_engine_whose_watcher)/))'
+success-output = "immediate"
+
 [profile.ci]
 junit = { path = "junit.xml" }
 

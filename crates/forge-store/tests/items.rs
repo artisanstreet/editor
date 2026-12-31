@@ -1,7 +1,5 @@
-use artisan_api::AGENT_NAMES;
 use artisan_api::{
-    CreateProject, CreateThread, EngineConfig, EngineId, ItemId, ItemKind, Phase, ProjectId,
-    Status, ThreadId,
+    AGENT_NAMES, CreateThread, EngineId, ItemId, ItemKind, Phase, ProjectId, Status, ThreadId,
 };
 use forge_store::{NewItem, PendingRequest, RequestKind, Store, WAITING_ITEMS};
 use std::collections::HashSet;
@@ -10,26 +8,7 @@ use std::collections::HashSet;
 async fn the_items_waiting_on_the_user_stop_at_the_limit() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
-    let project = store
-        .create_project(CreateProject {
-            id: ProjectId::new(),
-            path: "/work/app".into(),
-            name: None,
-        })
-        .await
-        .unwrap();
-    let thread = store
-        .create_thread(CreateThread {
-            id: ThreadId::new(),
-            project_id: project.id,
-            config: EngineConfig::new(EngineId::Claude),
-            title: None,
-            parent_thread_id: None,
-            spawned_by: None,
-        })
-        .await
-        .unwrap()
-        .id;
+    let thread = thread_in(&store).await;
     for index in 0..WAITING_ITEMS + 5 {
         store
             .upsert_item(NewItem {
@@ -97,30 +76,13 @@ async fn a_legacy_question_without_a_thread_still_appears_in_pending_requests() 
     );
 }
 
-#[expect(
-    clippy::unwrap_used,
-    reason = "test helper; a failure fails the calling test"
-)]
 async fn thread_in(store: &Store) -> ThreadId {
-    let project = store
-        .create_project(CreateProject {
-            id: ProjectId::new(),
-            path: "/work/app".into(),
-            name: None,
-        })
-        .await
-        .unwrap();
+    let (request, root) = test_support::items::project_thread("/work/app", EngineId::Claude);
+    store.create_project(request).await.expect("create project");
     store
-        .create_thread(CreateThread {
-            id: ThreadId::new(),
-            project_id: project.id,
-            config: EngineConfig::new(EngineId::Claude),
-            title: None,
-            parent_thread_id: None,
-            spawned_by: None,
-        })
+        .create_thread(root)
         .await
-        .unwrap()
+        .expect("create root thread")
         .id
 }
 
@@ -407,27 +369,6 @@ async fn live_names(store: &Store, ids: &[String]) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn agents_started_after_others_finished_get_plain_names() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
-    let thread = thread_in(&store).await;
-    for round in 0..2 {
-        for index in 0..AGENT_NAMES.len() {
-            let id = format!("round-{round}-agent-{index}");
-            let name = spawn_named(&store, &thread, &id).await;
-            assert!(
-                AGENT_NAMES.contains(&name.as_str()),
-                "agent {index} of round {round} is named {name}"
-            );
-            store
-                .upsert_item(agent(&thread, &id, Status::Done, Some(name)))
-                .await
-                .unwrap();
-        }
-    }
-}
-
-#[tokio::test]
 async fn a_finished_agent_woken_while_another_holds_its_name_is_renamed() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
@@ -440,7 +381,11 @@ async fn a_finished_agent_woken_while_another_holds_its_name_is_renamed() {
     let mut ids = vec!["first".to_owned()];
     for index in 0..AGENT_NAMES.len() {
         let id = format!("next-{index}");
-        spawn_named(&store, &thread, &id).await;
+        let name = spawn_named(&store, &thread, &id).await;
+        assert!(
+            AGENT_NAMES.contains(&name.as_str()),
+            "unexpected suffix for {id}: {name}"
+        );
         ids.push(id);
     }
     let woken = store
@@ -502,18 +447,6 @@ async fn only_running_foreground_tools_and_agents_hold_the_turn() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
     let thread = thread_in(&store).await;
-    let shell = |background| ItemKind::Tool {
-        tool: artisan_api::ToolKind::Shell {
-            command: "cargo test".into(),
-            cwd: None,
-            background,
-            watch: false,
-        },
-        title: None,
-        output: None,
-        exit_code: None,
-        approval: None,
-    };
     let agent = |background| ItemKind::Agent {
         name: None,
         description: "Review the parser".into(),
@@ -540,10 +473,15 @@ async fn only_running_foreground_tools_and_agents_hold_the_turn() {
         approval: None,
     };
     for (id, parent, status, kind) in [
-        ("command", None, Status::Running, shell(false)),
-        ("watcher", None, Status::Running, shell(true)),
-        ("finished", None, Status::Done, shell(false)),
-        ("inside-agent", Some("agent"), Status::Running, shell(false)),
+        ("command", None, Status::Running, running_shell(false)),
+        ("watcher", None, Status::Running, running_shell(true)),
+        ("finished", None, Status::Done, running_shell(false)),
+        (
+            "inside-agent",
+            Some("agent"),
+            Status::Running,
+            running_shell(false),
+        ),
         ("agent", None, Status::Running, agent(false)),
         ("background-agent", None, Status::Running, agent(true)),
         ("workflow", None, Status::Running, workflow),

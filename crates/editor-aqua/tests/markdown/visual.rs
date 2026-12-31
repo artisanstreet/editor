@@ -7,6 +7,23 @@ use editor_aqua::ui::markdown::visual::{
 };
 use editor_aqua::ui::theme::{ArtisanTheme, ThemeMode};
 
+fn select_source(source: aqua_text::document::SelectionSource, id: u64) -> SelectionDocument {
+    let offset = source.text.len();
+    let mut document = SelectionDocument::new();
+    document
+        .register(source)
+        .expect("add the text to the selection");
+    let source = SelectionSourceId(id);
+    assert!(
+        document.set_selection(
+            SourcePosition { source, offset: 0 },
+            SourcePosition { source, offset }
+        ),
+        "the whole text must be selectable"
+    );
+    document
+}
+
 #[test]
 fn prose_leaf_keeps_source_order_and_separators_for_cross_leaf_copy() {
     let theme = ArtisanTheme::for_mode(ThemeMode::Dark);
@@ -106,19 +123,7 @@ fn mixed_inline_keeps_nested_styles_links_and_copy_substitutions() {
             .expect("the test text slices on a char boundary"),
         "link"
     );
-    let len = prepared.source.text.len();
-    let mut document = SelectionDocument::new();
-    document.register(prepared.source).unwrap();
-    assert!(document.set_selection(
-        SourcePosition {
-            source: SelectionSourceId(4),
-            offset: 0
-        },
-        SourcePosition {
-            source: SelectionSourceId(4),
-            offset: len
-        },
-    ));
+    let document = select_source(prepared.source, 4);
     assert_eq!(
         document.selected_text().as_deref(),
         Some("color #ff0000 value link")
@@ -222,18 +227,6 @@ fn wrapping_unbroken_link_labels_preserves_the_target_and_copied_graphemes() {
             .split('\u{200b}')
             .all(|piece| piece == "test👩‍💻e\u{301}")
     );
-    let end = source.text.len();
-    let mut doc = SelectionDocument::new();
-    doc.register(source).unwrap();
-    assert!(doc.set_selection(
-        SourcePosition {
-            source: SelectionSourceId(8),
-            offset: 0
-        },
-        SourcePosition {
-            source: SelectionSourceId(8),
-            offset: end
-        }
-    ));
+    let doc = select_source(source, 8);
     assert_eq!(doc.selected_text().as_deref(), Some(label.as_str()));
 }

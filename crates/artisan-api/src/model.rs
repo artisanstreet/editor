@@ -263,13 +263,11 @@ impl ConfigBinding {
             Self::Variant(value) => result.variant.clone_from(value),
             Self::Speed(value) => result.speed.clone_from(value),
             Self::Context(value) | Self::Compaction(value) => {
-                let key = match self {
-                    Self::Context(_) => "context_window",
-                    Self::Compaction(_)
-                    | Self::Effort(_)
-                    | Self::Variant(_)
-                    | Self::Speed(_)
-                    | Self::Permission(_) => "compaction_window",
+                let key = if matches!(self, Self::Context(_)) {
+                    "context_window"
+                } else {
+                    result.options.remove(EngineConfig::LEGACY_COMPACTION);
+                    EngineConfig::CUSTOM_COMPACTION
                 };
                 match value {
                     Some(value) => {

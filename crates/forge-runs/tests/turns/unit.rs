@@ -17,7 +17,6 @@ fn live(id: &RunId, retries: u32) -> LiveRun {
         launched: None,
         live: std::collections::BTreeMap::new(),
         foreground_bytes: 0,
-        terminal_bytes: 0,
         phase: Phase::Working,
         stop: StopSignal::default(),
         retries,

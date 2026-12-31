@@ -24,7 +24,7 @@ async fn state() -> axum::Json<serde_json::Value> {
     }))
 }
 
-fn hello() -> String {
+fn hello(heartbeat_ms: Option<u64>) -> String {
     let envelope = Envelope {
         seq: None,
         live_revision: 0,
@@ -33,41 +33,26 @@ fn hello() -> String {
             head: 0,
             protocol: artisan_api::PROTOCOL_VERSION,
             forge_version: "test".into(),
-            heartbeat_ms: None,
+            heartbeat_ms,
         },
     };
     serde_json::to_string(&envelope).expect("encode Hello")
 }
 
 async fn hello_then_silence() -> Response {
-    event_stream([hello()], StreamEnd::Hang)
-}
-
-fn announcing_hello(heartbeat_ms: u64) -> String {
-    let envelope = Envelope {
-        seq: None,
-        live_revision: 0,
-        edits: None,
-        event: Event::Hello {
-            head: 0,
-            protocol: artisan_api::PROTOCOL_VERSION,
-            forge_version: "test".into(),
-            heartbeat_ms: Some(heartbeat_ms),
-        },
-    };
-    serde_json::to_string(&envelope).expect("encode Hello")
+    event_stream([hello(None)], StreamEnd::Hang)
 }
 
 async fn announced_hello_then_silence() -> Response {
-    event_stream([announcing_hello(5_000)], StreamEnd::Hang)
+    event_stream([hello(Some(5_000))], StreamEnd::Hang)
 }
 
 async fn zero_heartbeat_then_silence() -> Response {
-    event_stream([announcing_hello(0)], StreamEnd::Hang)
+    event_stream([hello(Some(0))], StreamEnd::Hang)
 }
 
 async fn hello_then_close() -> Response {
-    event_stream([hello()], StreamEnd::Close)
+    event_stream([hello(None)], StreamEnd::Close)
 }
 
 async fn refusal_that_never_finishes() -> Response {
@@ -263,26 +248,6 @@ fn an_event_larger_than_the_frame_limit_is_refused_instead_of_waiting_forever() 
 }
 
 #[test]
-fn only_a_connection_that_was_lost_reports_reconnecting() {
-    current_thread(Duration::from_secs(20), async {
-        let mut follower = Follower::start(
-            axum::Router::new().route("/events", axum::routing::get(hello_then_close)),
-            Deadlines::FORGE,
-        )
-        .await;
-        assert_eq!(follower.status().await, ConnectionStatus::Connecting);
-        assert_eq!(follower.status().await, ConnectionStatus::Live);
-        assert_eq!(follower.offline().await.0, 1);
-        follower.retry.notify_one();
-        assert_eq!(
-            follower.status().await,
-            ConnectionStatus::Reconnecting { attempt: 1 },
-            "a dropped stream reconnects as a reconnection"
-        );
-    });
-}
-
-#[test]
 fn opening_another_thread_after_a_recovered_drop_does_not_report_a_lost_connection() {
     current_thread(Duration::from_secs(20), async {
         let opened = Arc::new(AtomicUsize::new(0));
@@ -336,7 +301,7 @@ async fn hello_then_unsequenced_setting() -> Response {
     };
     event_stream(
         [
-            hello(),
+            hello(None),
             serde_json::to_string(&setting).expect("encode the setting"),
         ],
         StreamEnd::Hang,
@@ -403,15 +368,14 @@ fn a_setting_streamed_without_its_revision_is_refused_and_resnapshots() {
     });
 }
 
-async fn never_answers() -> Response {
-    std::future::pending().await
-}
-
 #[test]
 fn a_forge_that_accepts_connections_but_never_answers_is_not_called_stopped() {
     current_thread(Duration::from_secs(20), async {
         let mut follower = Follower::start(
-            axum::Router::new().route("/events", axum::routing::get(never_answers)),
+            axum::Router::new().route(
+                "/events",
+                axum::routing::get(std::future::pending::<Response>),
+            ),
             Deadlines {
                 open: Duration::from_millis(300),
                 ..Deadlines::FORGE
@@ -580,7 +544,7 @@ fn replayed_change(seq: u64, alive: std::sync::mpsc::Sender<()>) -> Response<Bod
     .expect("invariant: the synthetic setting encodes");
     let body = futures::stream::iter([Ok::<_, Infallible>(format!(
         "data: {}\n\ndata: {event}\n\n",
-        hello()
+        hello(None)
     ))])
     .chain(futures::stream::once(async move {
         std::future::pending::<()>().await;

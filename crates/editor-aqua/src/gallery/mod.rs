@@ -9,7 +9,7 @@ use crate::core::Screen;
 use crate::shell::application::{BuildError, SectionViews};
 use crate::shell::host::Shell;
 use crate::shell::refresh::{Cause, Invalidation, Outcome, Section};
-use crate::shell::root::RootViews;
+use crate::shell::root::{HeaderTool, RootViews};
 use crate::shell::workspace::SidePanel;
 use aqua::prelude::{AquaWindowId, FrameReason, InputEvent, ObservedWindowState};
 use aqua::{AppCtx, UiApp};
@@ -73,12 +73,11 @@ impl GalleryViews {
         let Some(entry) = inventory::find(id) else {
             return false;
         };
-        self.panel.borrow_mut().selected = Some(entry.id);
-        if let Target::Component(_) = entry.target {
-            self.panel.borrow_mut().catalog = Some(entry.id);
-            return true;
+        if !Self::act(shell, entry.target) {
+            return false;
         }
-        Self::act(shell, entry.target)
+        self.panel.borrow_mut().activate(entry);
+        true
     }
 
     fn act(shell: &mut Shell, target: Target) -> bool {
@@ -141,183 +140,6 @@ impl GalleryViews {
         }
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one input pass over gallery shortcuts, search editing and the panel's keys"
-    )]
-    fn intercept(&self, input: &InputEvent) -> Option<bool> {
-        if !self.enabled {
-            return None;
-        }
-        let mut state = self.panel.borrow_mut();
-        if let InputEvent::KeyDown(event) = input {
-            let control = event.modifiers.contains(aqua_core::Modifiers::CONTROL);
-            let alt = event.modifiers.contains(aqua_core::Modifiers::ALT);
-            if control && event.key == aqua_core::Key::Char('g') {
-                state.collapsed = !state.collapsed;
-                drop(state);
-                self.dirty.set(true);
-                return Some(true);
-            }
-            if state.search_focused {
-                match &event.key {
-                    aqua_core::Key::Named(aqua_core::NamedKey::Backspace) => {
-                        state.query.pop();
-                        drop(state);
-                        self.dirty.set(true);
-                        return Some(true);
-                    }
-                    aqua_core::Key::Named(aqua_core::NamedKey::Enter) => {
-                        let next = inventory::of_tab(state.tab, &state.query)
-                            .first()
-                            .map(|entry| entry.id);
-                        drop(state);
-                        if let Some(id) = next {
-                            self.actions.borrow_mut().push_back(Pending::Entry(id));
-                            self.dirty.set(true);
-                        }
-                        return Some(true);
-                    }
-                    aqua_core::Key::Char(_) | aqua_core::Key::Named(_) => {}
-                }
-            }
-            if alt {
-                match event.key {
-                    aqua_core::Key::Named(aqua_core::NamedKey::Down) => {
-                        drop(state);
-                        self.move_selection(1);
-                        return Some(true);
-                    }
-                    aqua_core::Key::Named(aqua_core::NamedKey::Up) => {
-                        drop(state);
-                        self.move_selection(-1);
-                        return Some(true);
-                    }
-                    aqua_core::Key::Named(aqua_core::NamedKey::Right)
-                        if event.modifiers.contains(aqua_core::Modifiers::SHIFT) =>
-                    {
-                        let next = next_tab(state.tab);
-                        state.tab = next;
-                        state.selected = None;
-                        drop(state);
-                        self.dirty.set(true);
-                        return Some(true);
-                    }
-                    aqua_core::Key::Named(aqua_core::NamedKey::Left)
-                        if event.modifiers.contains(aqua_core::Modifiers::SHIFT) =>
-                    {
-                        let next = previous_tab(state.tab);
-                        state.tab = next;
-                        state.selected = None;
-                        drop(state);
-                        self.dirty.set(true);
-                        return Some(true);
-                    }
-                    aqua_core::Key::Char('1') => {
-                        state.tab = Tab::Views;
-                        state.selected = None;
-                        drop(state);
-                        self.dirty.set(true);
-                        return Some(true);
-                    }
-                    aqua_core::Key::Char('2') => {
-                        state.tab = Tab::Overlays;
-                        state.selected = None;
-                        drop(state);
-                        self.dirty.set(true);
-                        return Some(true);
-                    }
-                    aqua_core::Key::Char('3') => {
-                        state.tab = Tab::Components;
-                        state.selected = None;
-                        drop(state);
-                        self.dirty.set(true);
-                        return Some(true);
-                    }
-                    aqua_core::Key::Named(aqua_core::NamedKey::Enter) => {
-                        let selected = state.selected;
-                        drop(state);
-                        if let Some(id) = selected {
-                            self.actions.borrow_mut().push_back(Pending::Entry(id));
-                            self.dirty.set(true);
-                        }
-                        return Some(true);
-                    }
-                    aqua_core::Key::Char(_) | aqua_core::Key::Named(_) => {}
-                }
-            }
-            if event.key == aqua_core::Key::Char('/') && !state.search_focused {
-                state.search_focused = true;
-                state.swallow_text = true;
-                drop(state);
-                self.dirty.set(true);
-                return Some(true);
-            }
-        }
-        if let InputEvent::KeyDown(event) = input
-            && event.key == aqua_core::Key::Named(aqua_core::NamedKey::Escape)
-        {
-            if state.catalog.take().is_some() || state.stage.take().is_some() {
-                drop(state);
-                self.dirty.set(true);
-                return Some(true);
-            }
-            if state.search_focused {
-                state.search_focused = false;
-                drop(state);
-                self.dirty.set(true);
-                return Some(true);
-            }
-            if !state.collapsed {
-                state.collapsed = true;
-                drop(state);
-                self.dirty.set(true);
-                return Some(true);
-            }
-            return None;
-        }
-        if !state.search_focused {
-            return None;
-        }
-        if let InputEvent::TextInput { text } = input {
-            if state.swallow_text {
-                state.swallow_text = false;
-                if text == "/" {
-                    drop(state);
-                    return Some(true);
-                }
-            }
-            state.query.push_str(text);
-            drop(state);
-            self.dirty.set(true);
-            return Some(true);
-        }
-        None
-    }
-
-    fn move_selection(&self, delta: isize) {
-        let state = self.panel.borrow();
-        let entries = inventory::of_tab(state.tab, &state.query);
-        if entries.is_empty() {
-            return;
-        }
-        let length = entries.len();
-        let current = state
-            .selected
-            .and_then(|id| entries.iter().position(|entry| entry.id == id));
-        let step = delta.unsigned_abs() % length;
-        let next = match current {
-            Some(index) if delta < 0 => (index + length - step) % length,
-            Some(index) => (index + step) % length,
-            None if delta < 0 => length - 1,
-            None => 0,
-        };
-        let id = entries[next].id;
-        drop(state);
-        self.panel.borrow_mut().selected = Some(id);
-        self.dirty.set(true);
-    }
-
     #[cfg(target_arch = "wasm32")]
     fn publish(&self, tab: Tab, stage: Option<&str>) {
         let Some(document) = web_sys::window().and_then(|window| window.document()) else {
@@ -332,7 +154,7 @@ impl GalleryViews {
             }
         };
         let panel = self.panel.borrow();
-        let shown = if panel.collapsed {
+        let shown = if panel.hidden() {
             "collapsed".to_owned()
         } else {
             tab.label().to_owned()
@@ -411,8 +233,9 @@ fn picker(shell: &mut Shell, menu: crate::composer::picker::Menu) -> bool {
     let Some(owner) = workspace.composer.as_mut() else {
         return false;
     };
-    owner.controller.borrow_mut().open_picker(menu, data);
-    true
+    let mut composer = owner.controller.borrow_mut();
+    composer.open_picker(menu, data);
+    composer.picker.menu == Some(menu)
 }
 
 impl SectionViews for GalleryViews {
@@ -465,8 +288,9 @@ impl SectionViews for GalleryViews {
         input: &InputEvent,
         now: aqua::Instant,
     ) -> Option<bool> {
-        if let Some(consumed) = self.intercept(input) {
-            return Some(consumed);
+        if self.enabled && self.panel.borrow_mut().intercept(ui, input, &self.actions) {
+            self.dirty.set(true);
+            return Some(true);
         }
         self.root.pre_input(shell, ui, input, now)
     }
@@ -477,31 +301,51 @@ impl SectionViews for GalleryViews {
         ui: &mut UiApp,
         window: &ObservedWindowState,
     ) -> Result<Element, BuildError> {
-        let root = self.root.build(shell, ui, window)?;
         if !self.enabled {
-            return Ok(root);
+            return self.root.build(shell, ui, window);
         }
-        let theme = shell.preferences.theme();
         let state = self.panel.borrow();
         let shown_stage = state.catalog.or(state.stage);
+        let hidden = state.hidden();
         #[cfg(target_arch = "wasm32")]
         let tab = state.tab;
         drop(state);
         #[cfg(target_arch = "wasm32")]
         self.publish(tab, shown_stage);
+        self.root.header_tool = (hidden && shown_stage.is_none()).then(|| -> HeaderTool {
+            let panel = Rc::clone(&self.panel);
+            let dirty = Rc::clone(&self.dirty);
+            Box::new(move |theme| panel::launcher(theme, &panel, &dirty))
+        });
+        let root = self.root.build(shell, ui, window)?;
+        let theme = shell.preferences.theme();
         let mut layers = aqua_ui::element::Container::new()
             .width(aqua_ui::style::Length::Pct(100.0))
             .height(aqua_ui::style::Length::Pct(100.0))
             .child(root);
+        let top = if cfg!(any(target_arch = "wasm32", target_os = "ios")) {
+            0.0
+        } else {
+            let bar = if shell.entry.workspace().is_some() {
+                crate::frame::strip::bar_height(&theme)
+            } else {
+                crate::ui::chrome::TITLEBAR_HEIGHT
+            };
+            crate::shell::titlebar::pinned_height(bar, window.zoom)
+        };
         if let Some(id) = shown_stage {
-            layers = layers.child(catalog::stage(&theme, id, shimmer::motion(ui)));
+            let button = hidden.then(|| panel::launcher(&theme, &self.panel, &self.dirty));
+            layers = layers.child(catalog::stage(&theme, id, ui, top, button));
         }
-        layers = layers.child(panel::panel(
-            &theme,
-            &self.panel,
-            &self.actions,
-            &self.dirty,
-        ));
+        if !hidden {
+            layers = layers.child(panel::panel(
+                &theme,
+                ui.viewport().h - top,
+                &self.panel,
+                &self.actions,
+                &self.dirty,
+            ));
+        }
         Ok(layers.build())
     }
 

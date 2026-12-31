@@ -316,11 +316,6 @@ fn a_row_without_its_undrawn_bodies_reads_and_counts_like_the_whole_item() {
         assert_eq!(words(&row), words(&item), "{item:?}");
         assert_eq!(super::category(&row), super::category(&item), "{item:?}");
         assert_eq!(
-            super::chain_clause(super::category(&row).into_iter()),
-            super::chain_clause(super::category(&item).into_iter()),
-            "{item:?}"
-        );
-        assert_eq!(
             super::doing(&[&row], &names),
             super::doing(&[&item], &names),
             "{item:?}"
@@ -339,4 +334,28 @@ fn a_row_without_its_undrawn_bodies_reads_and_counts_like_the_whole_item() {
         assert_eq!(row.folds_into_work(), item.folds_into_work());
         assert_eq!(row.holds_the_turn(), item.holds_the_turn());
     }
+}
+
+#[test]
+fn a_goal_transition_keeps_both_verbs_alongside_counted_memory_reads() {
+    use super::{
+        ActivityCategory::{Goal, MemoryRead},
+        GoalEvent,
+    };
+    assert_eq!(
+        super::chain_clause(
+            [
+                Goal(GoalEvent::Set),
+                MemoryRead { memories: 1 },
+                MemoryRead { memories: 2 },
+                Goal(GoalEvent::Complete)
+            ]
+            .into_iter()
+        ),
+        "Set a goal, read 3 memories, completed the goal"
+    );
+    assert_eq!(
+        super::chain_clause([Goal(GoalEvent::Paused), Goal(GoalEvent::Set)].into_iter()),
+        "Paused the goal, set a goal"
+    );
 }

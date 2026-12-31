@@ -203,38 +203,6 @@ fn recall_tools() -> Vec<Tool> {
             read_only: true,
             destructive: false,
         },
-        Tool {
-            name: "find_threads_touching_files",
-            description: "The threads that read, created, edited or deleted a file whose path contains `path`, newest first.",
-            properties: || {
-                json!({
-                    "path": { "type": "string", "description": "A path or part of one, such as scene.rs or crates/editor-aqua/." },
-                    "project": { "type": "string" },
-                    "limit": { "type": "integer", "description": "Default 30." },
-                })
-            },
-            required: &["path"],
-            output_schema: None,
-            read_only: true,
-            destructive: false,
-        },
-        Tool {
-            name: "list_threads",
-            description: "Threads, newest activity first, with their harness, model and state. Agent threads are listed only with parent.",
-            properties: || {
-                json!({
-                    "project": { "type": "string" },
-                    "state": { "type": "string", "enum": ["any", "working", "unread", "archived"], "description": "Default any (not archived)." },
-                    "title": { "type": "string", "description": "Only threads whose title or project contains this." },
-                    "parent": { "type": "string", "description": "Only the agents this thread started." },
-                    "limit": { "type": "integer", "description": "Default 30, at most 200." },
-                })
-            },
-            required: &[],
-            output_schema: None,
-            read_only: true,
-            destructive: false,
-        },
     ]
 }
 
@@ -330,15 +298,6 @@ fn thread_tools() -> Vec<Tool> {
 fn agent_tools() -> Vec<Tool> {
     vec![
         Tool {
-            name: "list_harnesses",
-            description: "Each harness with whether it is installed and signed in, its default model, and its complete model catalog: efforts and notes, speeds, variants, defaults, exact context windows and override values, image support, descriptions, labs and gateways. OpenCode reasoning choices are variants, not efforts. Pick spawn_agent's harness and model from here.",
-            properties: || json!({}),
-            required: &[],
-            output_schema: None,
-            read_only: true,
-            destructive: false,
-        },
-        Tool {
             name: "spawn_agent",
             description: "Starts a child agent on any harness and model, working on `prompt` alone: nothing of this conversation goes along, so the prompt is the whole brief. Left-out settings come from this thread; when the harness differs or a value doesn't fit, a default is used and named in `warnings`. Returns at once with the agent's id. Then wait_for_agents for its result, or set background=true and the result arrives as a message when it finishes. Permissions never exceed this thread's. The user sees the agent with its harness in the Agents panel. `host` names the machine it runs on (list_hosts); on another machine the agent takes this thread's settings as they are, works in the project with this project's name there, and message_agent, read_agent, cancel_agent and wait_for_agents reach it the same way.",
             properties: || {
@@ -411,15 +370,6 @@ fn agent_tools() -> Vec<Tool> {
             required: &["agent"],
             output_schema: None,
             read_only: false,
-            destructive: false,
-        },
-        Tool {
-            name: "list_agents",
-            description: "Workers across the current project; use parent to restrict discovery to one parent.",
-            properties: || json!({}),
-            required: &[],
-            output_schema: None,
-            read_only: true,
             destructive: false,
         },
     ]
@@ -876,6 +826,31 @@ enum ReadScope<'a> {
     Bound(&'a ThreadId),
 }
 
+fn page_boundary(out: &mut String, first: Option<&artisan_api::Item>, more: bool) {
+    match first {
+        Some(first) if more && first.parent_id.is_some() => {
+            writeln!(
+                out,
+                "Older items: call again with item {} and before 50.",
+                first.id
+            )
+            .expect(STRING_WRITE);
+        }
+        Some(first) if more => {
+            writeln!(
+                out,
+                "Older items: call again with cursor {}.",
+                first.position
+            )
+            .expect(STRING_WRITE);
+        }
+        Some(first) if first.parent_id.is_some() => {
+            out.push_str("That is the start of this agent's items.\n");
+        }
+        _ => out.push_str("That is the start of the thread.\n"),
+    }
+}
+
 pub async fn read_for_peer(hub: &Hub, thread: &ThreadId, arguments: Value) -> Result<String> {
     let read = match args(arguments) {
         Ok(read) => read,
@@ -908,7 +883,7 @@ async fn read_thread(hub: &Hub, scope: ReadScope<'_>, read: Read) -> Result<Stri
         ReadScope::Local(caller) => (requested.as_ref(), caller),
         ReadScope::Bound(thread) => (Some(thread), thread),
     };
-    let (found, mut items, older) = if let Some(id) = &read.item {
+    let (found, mut items, more) = if let Some(id) = &read.item {
         let before = read.before.unwrap_or(5).min(50);
         let after = read.after.unwrap_or(5).min(50);
         match store
@@ -930,7 +905,7 @@ async fn read_thread(hub: &Hub, scope: ReadScope<'_>, read: Read) -> Result<Stri
                 thread,
                 items,
                 older,
-            } => (*thread, items, older),
+            } => (*thread, items, older.is_some()),
         }
     } else {
         let thread = required.unwrap_or(fallback);
@@ -948,24 +923,15 @@ async fn read_thread(hub: &Hub, scope: ReadScope<'_>, read: Read) -> Result<Stri
             .ok_or_else(|| CallToolError::MissingThread {
                 thread: thread.clone(),
             })?;
-        let older = page
-            .more
-            .then(|| page.items.first().map(|item| item.position))
-            .flatten();
-        (found, page.items, older)
+        (found, page.items, page.more)
     };
     items.sort_by_key(|item| item.position);
     let header = format!("{}\n\n---\n\n", format::thread(hub, &found));
     let mut out = transcript::render(store, &items, &options, header)
         .await
         .map_err(CallToolError::Render)?;
-    match older {
-        Some(cursor) => {
-            writeln!(out, "---\n\nOlder items: call again with cursor {cursor}.")
-                .expect(STRING_WRITE);
-        }
-        None => out.push_str("---\n\nThat is the start of the thread.\n"),
-    }
+    out.push_str("---\n\n");
+    page_boundary(&mut out, items.first(), more);
     Ok(out)
 }
 
@@ -1063,34 +1029,6 @@ pub(crate) async fn call(
             ))
         }
         "read_thread" => read_thread(hub, ReadScope::Local(caller), args(arguments)?).await,
-        "find_threads_touching_files" => {
-            #[derive(Deserialize)]
-            struct Touching {
-                path: String,
-                project: Option<String>,
-                limit: Option<u32>,
-            }
-            let touching: Touching = args(arguments)?;
-            let touches = store
-                .recall_touching(
-                    RecallScope {
-                        project: touching.project.map(ProjectId::from),
-                        ..RecallScope::default()
-                    },
-                    touching.path,
-                    touching.limit.unwrap_or(30),
-                )
-                .await
-                .map_err(forge("find the threads touching the path"))?;
-            Ok(format::with_coverage(
-                *store.recall_index().borrow(),
-                if touches.is_empty() {
-                    "No thread touched a matching path.".to_owned()
-                } else {
-                    format::touches(&touches)
-                },
-            ))
-        }
         "create_thread" => {
             #[derive(Deserialize)]
             struct Create {
@@ -1485,13 +1423,6 @@ pub(crate) async fn call(
                 .await
                 .map_err(forge("stop the agent"))?;
             Ok(format::agent(&info))
-        }
-        "list_agents" => {
-            let agents = hub.agents(caller).await.map_err(forge("list the agents"))?;
-            if agents.is_empty() {
-                return Ok("This thread has started no agents.".to_owned());
-            }
-            Ok(format::agents(&agents))
         }
         "list_settings" => {
             let mut out = String::from("| Setting | Key | Value |\n|---|---|---|\n");

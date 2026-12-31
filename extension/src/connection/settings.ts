@@ -92,10 +92,7 @@ export const drop_any_pending_pair = Effect.tryPromise({
 export const drop_pending_pair = (code: string) =>
   Effect.flatMap(read_pending_pair, (held) =>
     Option.exists(held, (request) => request.code === code)
-      ? Effect.tryPromise({
-          try: () => chrome.storage.session.remove(pending_key),
-          catch: (error) => new StorageError({ step: "drop the pairing request", message: message_of(error) }),
-        })
+      ? drop_any_pending_pair
       : Effect.void,
   );
 

@@ -393,7 +393,6 @@ pub(crate) async fn drive(
         previous,
         carry_on,
         launch,
-        first_run,
     } = match Box::pin(start(
         hub,
         &thread,
@@ -414,7 +413,7 @@ pub(crate) async fn drive(
     };
     attention.changed(hub, thread_id).await;
 
-    let mut items = Work::new(hub, &thread, first_run, &pending, attention);
+    let mut items = Work::new(hub, &thread, previous.is_none(), &pending, attention);
     items.carry(carried);
     if let Some(route) = &route {
         items.recovery = crate::daemon::Recovery::begin(route, &thread, &pending);
@@ -487,7 +486,6 @@ struct Started {
     previous: Option<Run>,
     carry_on: Option<String>,
     launch: LaunchSession,
-    first_run: bool,
 }
 
 async fn start(
@@ -503,7 +501,6 @@ async fn start(
         Some(LaunchRun::Parent(run)) => (None, Some(run)),
         None => (None, None),
     };
-    let first_run = previous.is_none();
     let woken = run.continuation == Some(artisan_api::Continuation::Background);
     run.seat = match route {
         _ if woken => crate::seat::kept(hub.engines(), thread, previous.as_ref()),
@@ -548,7 +545,6 @@ async fn start(
         previous,
         carry_on,
         launch,
-        first_run,
     }))
 }
 
@@ -1003,11 +999,9 @@ async fn execute(
                 () = cancel.cancelled() => break Ending::Stopped(Cleanup::Confirmed),
                 () = hub.inner.shutdown.cancelled() => { cancel.cancel(); break Ending::Stopped(Cleanup::Confirmed); },
                 Some(event) = reports.recv() => {
-                    if let Some(key) = approvals_lock(&approvals).observe(&event)
-                        && auto_answers.try_send(allow_once(key.clone())).is_err()
-                    {
+                    let waiting = approvals_lock(&approvals).observe(&event, &auto_answers);
+                    if let Some(key) = waiting {
                         tracing::warn!(thread = %run.thread_id, run = %run.id, key, "couldn't approve under Full access; it waits for the user");
-                        approvals_lock(&approvals).waiting.insert(key);
                     }
                     let downgraded = hands_to_weaker_model(&event);
                     if let Err(error) = apply(hub, run, items, event).await {
@@ -1151,7 +1145,11 @@ impl Approvals {
         }
     }
 
-    fn observe(&mut self, event: &EngineEvent) -> Option<String> {
+    fn observe<'a>(
+        &mut self,
+        event: &'a EngineEvent,
+        inbox: &mpsc::Sender<Input>,
+    ) -> Option<&'a str> {
         let (key, asks) = match event {
             EngineEvent::Item {
                 key, status, kind, ..
@@ -1180,12 +1178,12 @@ impl Approvals {
             self.waiting.remove(key);
             return None;
         }
-        if self.full {
+        if self.full && inbox.try_send(allow_once(key.clone())).is_ok() {
             self.waiting.remove(key);
-            return Some(key.clone());
+            return None;
         }
         self.waiting.insert(key.clone());
-        None
+        self.full.then_some(key)
     }
 }
 

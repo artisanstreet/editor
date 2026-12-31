@@ -5,6 +5,17 @@ use artisan_api::{
 };
 use forge_store::{GrepFailure, GrepField, GrepQuery, NewItem, RecallScope, Store};
 
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self, sides: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        usize::try_from(self.0 >> 33).expect("31 bits fit in usize") % sides
+    }
+}
+
 #[path = "recall/churn.rs"]
 mod churn;
 #[path = "recall/paging.rs"]
@@ -61,7 +72,6 @@ fn said(thread: &ThreadId, text: &str) -> NewItem {
 }
 
 #[tokio::test]
-#[expect(clippy::too_many_lines, reason = "one scenario walked step by step")]
 async fn an_agent_finds_what_another_thread_said_and_where() {
     let dir = tempfile::tempdir().expect("create the test's temporary directory");
     let store = Store::open(dir.path()).unwrap();
@@ -79,41 +89,17 @@ async fn an_agent_finds_what_another_thread_said_and_where() {
         .await
         .unwrap();
     store
-        .upsert_item(item(
+        .upsert_item(edited(
             &fixed,
-            Status::Done,
-            ItemKind::Tool {
-                tool: ToolKind::Edit {
-                    changes: Collection::Inline(vec![FileChange {
-                        path: "crates/editor-conversation/src/scene.rs".into(),
-                        op: FileOp::Modify,
-                        diff: None,
-                    }]),
-                },
-                title: None,
-                output: None,
-                exit_code: None,
-                approval: None,
-            },
+            &["crates/editor-conversation/src/scene.rs".to_owned()],
         ))
         .await
         .unwrap();
     store
-        .upsert_item(item(
+        .upsert_item(shell(
             &other,
-            Status::Done,
-            ItemKind::Tool {
-                tool: ToolKind::Shell {
-                    command: "cargo test -p editor-sidebar".into(),
-                    cwd: None,
-                    background: false,
-                    watch: false,
-                },
-                title: None,
-                output: Some(Output::from_text("test result: ok. 41 passed; 0 failed")),
-                exit_code: Some(0),
-                approval: None,
-            },
+            "cargo test -p editor-sidebar",
+            "test result: ok. 41 passed; 0 failed",
         ))
         .await
         .unwrap();
@@ -242,13 +228,13 @@ fn grep(pattern: &str, output: bool, max: u32) -> GrepQuery {
     }
 }
 
-fn shell(thread: &ThreadId, output: &str) -> NewItem {
+fn shell(thread: &ThreadId, command: &str, output: &str) -> NewItem {
     item(
         thread,
         Status::Done,
         ItemKind::Tool {
             tool: ToolKind::Shell {
-                command: "cargo build".into(),
+                command: command.into(),
                 cwd: None,
                 background: false,
                 watch: false,
@@ -273,7 +259,7 @@ async fn grep_across_unarchived_threads_keeps_scope_and_order_when_resuming() {
         said(&earlier, "hit one"),
         said(&hidden, "hit hidden"),
         said(&other, "hit other"),
-        shell(&later, "hit two"),
+        shell(&later, "cargo build", "hit two"),
     ] {
         store.upsert_item(entry).await.unwrap();
     }
@@ -327,7 +313,7 @@ async fn grep_pages_through_every_match_inside_one_item() {
         .await
         .unwrap();
     store
-        .upsert_item(shell(&thread, "warning six\nwarning seven"))
+        .upsert_item(shell(&thread, "cargo build", "warning six\nwarning seven"))
         .await
         .unwrap();
     let mut query = grep("warning", true, 2);
@@ -373,7 +359,11 @@ async fn grep_keeps_context_on_both_sides_of_a_page_boundary() {
     let store = Store::open(dir.path()).unwrap();
     let thread = thread(&store, EngineId::Claude, "Build").await;
     store
-        .upsert_item(shell(&thread, "start\r\nhit 1\r\n\r\nhit 2\r\nend\r\n"))
+        .upsert_item(shell(
+            &thread,
+            "cargo build",
+            "start\r\nhit 1\r\n\r\nhit 2\r\nend\r\n",
+        ))
         .await
         .unwrap();
     let mut query = grep("hit", true, 1);
@@ -416,7 +406,7 @@ async fn an_unindexed_term_still_searches_command_output_and_reports_invalid_que
     let store = Store::open(dir.path()).unwrap();
     let home = thread(&store, EngineId::Claude, "Build").await;
     let saved = store
-        .upsert_item(shell(&home, "linker crashed"))
+        .upsert_item(shell(&home, "cargo build", "linker crashed"))
         .await
         .unwrap();
     let search = |query: &str, output| {
@@ -451,7 +441,11 @@ async fn output_search_continues_past_its_first_page() {
     let thread = thread(&store, EngineId::Claude, "Builds").await;
     for build in 0..5 {
         store
-            .upsert_item(shell(&thread, &format!("build {build}: linker crashed")))
+            .upsert_item(shell(
+                &thread,
+                "cargo build",
+                &format!("build {build}: linker crashed"),
+            ))
             .await
             .unwrap();
     }
@@ -537,27 +531,11 @@ async fn a_stored_edit_list_that_no_longer_reads_is_left_out_and_the_rebuild_rea
     let dir = tempfile::tempdir().expect("create the test's temporary directory");
     let store = Store::open(dir.path()).expect("open the store");
     let notes = thread(&store, EngineId::Claude, "Notes").await;
-    let changes = (0..=forge_content::INLINE_COLLECTION_ENTRIES)
-        .map(|number| FileChange {
-            path: format!("src/module_{number}.rs"),
-            op: FileOp::Modify,
-            diff: None,
-        })
+    let paths: Vec<_> = (0..=forge_content::INLINE_COLLECTION_ENTRIES)
+        .map(|number| format!("src/module_{number}.rs"))
         .collect();
     store
-        .upsert_item(item(
-            &notes,
-            Status::Done,
-            ItemKind::Tool {
-                tool: ToolKind::Edit {
-                    changes: Collection::Inline(changes),
-                },
-                title: None,
-                output: None,
-                exit_code: None,
-                approval: None,
-            },
-        ))
+        .upsert_item(edited(&notes, &paths))
         .await
         .expect("save an edit long enough to be stored as a collection");
     let mut entries = Vec::with_capacity(NOTES);
@@ -623,12 +601,7 @@ async fn forge_starts_with_a_damaged_item_and_still_finds_the_rest() {
     drop(raw);
 
     let store = Store::open(dir.path()).expect("Forge starts despite the damaged item");
-    let mut index = store.recall_index();
-    let built = *index
-        .wait_for(|index| *index != forge_store::RecallIndex::Building)
-        .await
-        .expect("the recall index build reports how it ended");
-    assert_eq!(built, forge_store::RecallIndex::Built);
+    assert_eq!(index_built(&store).await, forge_store::RecallIndex::Built);
     let found = store
         .recall_search(
             RecallScope::default(),

@@ -410,21 +410,7 @@ impl StoredConversation {
     pub(crate) fn sync_after_layout(&self, app: &mut aqua::UiApp) -> bool {
         let mut changed = false;
         for body in self.bodies.values() {
-            {
-                let id = &body.owner;
-                for (block, key, row) in body.presenter.heatmap_reveals(id) {
-                    if app.reveal_collection_item(key.as_str(), row) {
-                        body.presenter.heatmap_revealed(&block, &key, row);
-                        changed = true;
-                    }
-                }
-                for (block, key, row) in body.presenter.spans_reveals(id) {
-                    if app.reveal_collection_item(key.as_str(), row) {
-                        body.presenter.spans_revealed(&block, &key, row);
-                        changed = true;
-                    }
-                }
-            }
+            changed |= super::presentation::reveal_charts(app, &body.presenter, &body.owner);
         }
         changed
     }

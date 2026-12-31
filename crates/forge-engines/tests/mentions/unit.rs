@@ -15,8 +15,6 @@ fn a_mentioned_thread_reaches_the_engine_by_id_and_the_newest_title_wins() {
         ),
         "{text}"
     );
-    assert_eq!(
-        with_thread_mentions("mail me@Fix".to_owned(), &threads),
-        "mail me@Fix"
-    );
+    let email = "mail me@Fix sidebar lag";
+    assert_eq!(with_thread_mentions(email.to_owned(), &threads), email);
 }

@@ -1,10 +1,11 @@
 use crate::shell::host::{Shell, ShellResources, ShellUpdates, set_window_scale};
 use crate::shell::native_notifications::NativeNotifications;
 use crate::shell::refresh::{Cause, Invalidation, Outcome, Refresh, Section};
+use crate::ui::popover::AnimatedPickerHost;
+
 use aqua::prelude::{
     A11yActionRequest, A11yNode, AccessRevision, AquaWindowId, CursorIcon, DragRegions,
-    FrameReason, InputEvent, Instant, ManagedUiApp, NodeId, ObservedWindowState, Scene,
-    WindowEvent,
+    FrameReason, InputEvent, Instant, ManagedUiApp, NodeId, ObservedWindowState, WindowEvent,
 };
 use aqua::{AppCtx, Application, ExternalFrame, UiApp};
 use aqua_protocol::ViewInsets;
@@ -196,22 +197,22 @@ pub struct ShellApplication<V> {
     pub initial: Option<ShellUpdates>,
     pub mounted: bool,
     languages: crate::ui::markdown::SpokenLanguages,
-    pub font_popup: Option<crate::ui::popover::AnimatedPickerHost>,
-    pub microphone_popup: Option<crate::ui::popover::AnimatedPickerHost>,
-    pub speech_popup: Option<crate::ui::popover::AnimatedPickerHost>,
-    desktop_popups: [Option<crate::ui::popover::AnimatedPickerHost>; 5],
-    pub streaming_popup: Option<crate::ui::popover::AnimatedPickerHost>,
-    pub artwork_popup: Option<crate::ui::popover::AnimatedPickerHost>,
-    pub motion_popup: Option<crate::ui::popover::AnimatedPickerHost>,
-    pub zoom_popup: Option<crate::ui::popover::AnimatedPickerHost>,
-    pub subagent_popup: Option<crate::ui::popover::AnimatedPickerHost>,
-    model_popups: [Option<crate::ui::popover::AnimatedPickerHost>; 3],
+    pub font_popup: Option<AnimatedPickerHost>,
+    pub microphone_popup: Option<AnimatedPickerHost>,
+    pub speech_popup: Option<AnimatedPickerHost>,
+    desktop_popups: [Option<AnimatedPickerHost>; 5],
+    pub streaming_popup: Option<AnimatedPickerHost>,
+    pub artwork_popup: Option<AnimatedPickerHost>,
+    pub motion_popup: Option<AnimatedPickerHost>,
+    pub zoom_popup: Option<AnimatedPickerHost>,
+    pub subagent_popup: Option<AnimatedPickerHost>,
+    model_popups: [Option<AnimatedPickerHost>; 3],
     model_keys: [String; 3],
-    pub daemon_popup: Option<crate::ui::popover::AnimatedPickerHost>,
-    pub retention_popup: Option<crate::ui::popover::AnimatedPickerHost>,
-    pub version_popup: Option<crate::ui::popover::AnimatedPickerHost>,
-    pub option_popup: Option<crate::ui::popover::AnimatedPickerHost>,
-    pub gear_popup: Option<crate::ui::popover::AnimatedPickerHost>,
+    pub daemon_popup: Option<AnimatedPickerHost>,
+    pub retention_popup: Option<AnimatedPickerHost>,
+    pub version_popup: Option<AnimatedPickerHost>,
+    pub option_popup: Option<AnimatedPickerHost>,
+    pub gear_popup: Option<AnimatedPickerHost>,
     pub version_anchor: Option<String>,
     pub option_anchor: Option<String>,
     pub gear_anchor: Option<String>,
@@ -427,7 +428,6 @@ impl<V: SectionViews> ShellApplication<V> {
         let composer = refreshed.covers(Section::Composer);
         let settings = refreshed.covers(Section::Settings);
         let settings_visible = matches!(self.shell.core.screen(), crate::core::Screen::Settings(_));
-        let assets = self.shell.images().clone();
         if let Some(workspace) = self.shell.entry.workspace_mut() {
             if refreshed.covers(Section::Page) {
                 workspace.sync_marketplace_ui(self.ui.ui_mut());
@@ -441,7 +441,6 @@ impl<V: SectionViews> ShellApplication<V> {
                     &self.shell.core,
                     self.ui.ui_mut(),
                     &self.shell.preferences.theme(),
-                    &assets,
                     ctx.now().as_secs_f64(),
                 ) {
                     ctx.request_frame(id, FrameReason::ANIMATION);
@@ -495,7 +494,6 @@ impl<V: SectionViews> ShellApplication<V> {
     }
 
     fn refresh_model_selection(&mut self, theme: &crate::ui::theme::ArtisanTheme, now: f64) {
-        let images = self.shell.images().clone();
         let Some(owner) = self
             .shell
             .entry
@@ -514,27 +512,23 @@ impl<V: SectionViews> ShellApplication<V> {
         };
         drop(controller);
         let ui = self.ui.ui_mut();
-        let kept = crate::shell::wheel::kept_offset(ui, crate::ui::scroll::MODEL_MENU);
-        match owner.model_menu(
+        if let Some((_, layout, viewport)) = crate::shell::workspace::popup_layout(
+            crate::composer::view::PopupKind::Model,
+            ui,
             theme,
-            host,
-            ui.overlay_area().size(),
-            kept.y,
-            &images,
-            self.shell.core.clock().now(),
         ) {
-            Ok(content) => {
-                if let Err(error) = owner.refresh_popup_content(
-                    crate::composer::view::PopupKind::Model,
-                    ui,
-                    content,
-                    now,
-                ) {
-                    tracing::warn!(error = %diagnostics::chain(&error), "could not refresh composer model popup");
-                }
-                crate::shell::workspace::sync_model_options(owner, ui, theme, host, now);
+            let content = crate::shell::workspace::model_popup(
+                owner,
+                ui,
+                theme,
+                host,
+                viewport,
+                self.shell.core.clock().now(),
+            );
+            if let Err(error) = owner.refresh_popup_content(layout, ui, content, now) {
+                tracing::warn!(error = %diagnostics::chain(&error), "could not refresh composer model popup");
             }
-            Err(error) => tracing::warn!(%error, "could not build composer model popup"),
+            crate::shell::workspace::sync_model_options(owner, ui, theme, host, now);
         }
     }
 
@@ -675,8 +669,14 @@ impl<V: SectionViews> ShellApplication<V> {
         self.sync_composer_motion(ctx, id);
     }
 
-    fn advance_hover_animations(&mut self, ctx: &mut AppCtx<'_>, id: AquaWindowId) {
-        for popup in [
+    fn settings_popups(
+        &mut self,
+    ) -> (
+        &mut UiApp,
+        impl Iterator<Item = &mut AnimatedPickerHost>,
+        &mut [Option<AnimatedPickerHost>],
+    ) {
+        let popups = [
             &mut self.font_popup,
             &mut self.speech_popup,
             &mut self.microphone_popup,
@@ -693,14 +693,18 @@ impl<V: SectionViews> ShellApplication<V> {
         ]
         .into_iter()
         .chain(self.desktop_popups.iter_mut())
-        .chain(self.model_popups.iter_mut())
-        .flatten()
-        {
-            if popup.is_open(self.ui.ui()) {
-                if let Err(error) = popup.advance(self.ui.ui_mut(), ctx.now().as_secs_f64()) {
+        .flatten();
+        (self.ui.ui_mut(), popups, &mut self.model_popups)
+    }
+
+    fn advance_hover_animations(&mut self, ctx: &mut AppCtx<'_>, id: AquaWindowId) {
+        let (ui, popups, models) = self.settings_popups();
+        for popup in popups.chain(models.iter_mut().flatten()) {
+            if popup.is_open(ui) {
+                if let Err(error) = popup.advance(ui, ctx.now().as_secs_f64()) {
                     tracing::warn!(error = %diagnostics::chain(&error), "could not animate settings popup");
                 }
-                if popup.is_animating(self.ui.ui()) {
+                if popup.is_animating(ui) {
                     ctx.request_frame(id, FrameReason::ANIMATION);
                 }
             }
@@ -770,7 +774,7 @@ impl<V: SectionViews> ShellApplication<V> {
                 None
             }
         };
-        let (shell, initial) = Shell::browser(core, resources.images.clone(), failures);
+        let (shell, initial) = Shell::built(core, resources.images.clone(), failures);
         let mut app = Self::from_shell(shell, initial, resources, views);
         app.browser_history = history;
         match browser_input::BrowserInput::install(canvas.clone()) {
@@ -1003,7 +1007,7 @@ impl<V: SectionViews> ShellApplication<V> {
         }
         if updates.preferences_changed {
             self.apply_motion_policy(ctx);
-            if let Err(error) = self.shell.apply_preferences(ctx, id) {
+            if let Err(error) = self.shell.preferences.apply_window(ctx, id) {
                 tracing::error!(
                     error = %::diagnostics::chain(&error),
                     "could not apply window preferences"
@@ -1372,40 +1376,22 @@ impl<V: SectionViews> ShellApplication<V> {
         let Some(workspace) = self.shell.entry.workspace() else {
             return;
         };
-        let theme = self.shell.preferences.theme();
-        let version = settings_open
-            .then(|| {
-                crate::settings::view::engine_version_menu(
-                    &workspace.settings,
-                    &self.shell.core,
-                    &theme,
-                    workspace.settings_emit(),
-                )
-            })
-            .flatten()
-            .map(|(key, menu)| (key, menu.into_parts()));
-        let option = settings_open
-            .then(|| {
-                crate::settings::model_options::menu(
-                    &workspace.settings,
-                    &self.shell.core,
-                    &theme,
-                    workspace.settings_emit(),
-                )
-            })
-            .flatten()
-            .map(|(key, menu)| (key, menu.into_parts()));
-        let gear = settings_open
-            .then(|| {
-                crate::settings::view::gear_menu(
-                    &workspace.settings,
-                    &self.shell.core,
-                    &theme,
-                    workspace.settings_emit(),
-                )
-            })
-            .flatten()
-            .map(|(key, menu)| (key, menu.into_parts()));
+        let (version, option, gear) = if settings_open {
+            let theme = self.shell.preferences.theme();
+            let settings = &workspace.settings;
+            let core = &self.shell.core;
+            let emit = || workspace.settings_emit();
+            (
+                crate::settings::view::engine_version_menu(settings, core, &theme, emit())
+                    .map(|(key, menu)| (key, menu.into_parts())),
+                crate::settings::model_options::menu(settings, core, &theme, emit())
+                    .map(|(key, menu)| (key, menu.into_parts())),
+                crate::settings::view::gear_menu(settings, core, &theme, emit())
+                    .map(|(key, menu)| (key, menu.into_parts())),
+            )
+        } else {
+            (None, None, None)
+        };
         let ui = self.ui.ui_mut();
         for (popup, shown_at, menu) in [
             (&mut self.version_popup, &mut self.version_anchor, version),
@@ -1760,7 +1746,6 @@ impl<V: SectionViews> Application for ShellApplication<V> {
             self.drain(ctx, id, Invalidation::default());
         }
         crate::core::diagnostics::open_timing::presented();
-        self.ui.on_frame_completed(ctx, id, sequence);
         #[cfg(target_arch = "wasm32")]
         self.update_browser_startup(browser_startup::Event::Presented);
         self.shell.bind(ctx, id);
@@ -1928,26 +1913,9 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         if self.model_popups[0].is_some() && self.model_popup_input(ctx, id, event) {
             return;
         }
-        for popup in [
-            &mut self.font_popup,
-            &mut self.speech_popup,
-            &mut self.microphone_popup,
-            &mut self.streaming_popup,
-            &mut self.artwork_popup,
-            &mut self.motion_popup,
-            &mut self.zoom_popup,
-            &mut self.subagent_popup,
-            &mut self.retention_popup,
-            &mut self.daemon_popup,
-            &mut self.version_popup,
-            &mut self.option_popup,
-            &mut self.gear_popup,
-        ]
-        .into_iter()
-        .chain(self.desktop_popups.iter_mut())
-        .flatten()
-        {
-            match popup.request_dismissal(self.ui.ui_mut(), event, ctx.now().as_secs_f64()) {
+        let (ui, popups, _) = self.settings_popups();
+        for popup in popups {
+            match popup.request_dismissal(ui, event, ctx.now().as_secs_f64()) {
                 Ok(true) => {
                     ctx.request_frame(id, FrameReason::ANIMATION);
                     return;
@@ -1977,7 +1945,15 @@ impl<V: SectionViews> Application for ShellApplication<V> {
                 consumed
             } else {
                 let _tm = Tm::new("input.ui");
+                let before = self.ui.ui().tree().focused();
                 self.ui.on_input(ctx, id, event);
+                if matches!(event, InputEvent::KeyDown(key) if key.key == aqua_core::Key::Named(aqua_core::NamedKey::Tab))
+                    && let Some(next) = self.ui.ui().tree().focused()
+                    && Some(next) != before
+                    && crate::ui::scroll_edge::reveal_focus(self.ui.ui_mut(), next)
+                {
+                    ctx.request_frame(id, FrameReason::INPUT);
+                }
                 self.ui.ui().last_input_consumed()
             }
         };
@@ -2016,13 +1992,6 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         }
         self.drain(ctx, id, Invalidation::default());
     }
-    fn prepare_accessibility(
-        &mut self,
-        window: &ObservedWindowState,
-        now: Instant,
-    ) -> Option<Instant> {
-        self.ui.prepare_accessibility(window, now)
-    }
     fn a11y_nodes_for(&self, id: AquaWindowId) -> Option<(NodeId, NodeId, Vec<A11yNode>)> {
         let (root, focus, mut nodes) = self.ui.a11y_nodes_for(id)?;
         self.languages
@@ -2033,11 +2002,7 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         self.ui.ui().a11y_revision_for(id)
     }
     fn chrome_regions(&self, window: &ObservedWindowState) -> Option<DragRegions> {
-        let mut regions = self
-            .shell
-            .titlebar
-            .regions()
-            .or_else(|| self.ui.chrome_regions(window));
+        let mut regions = self.shell.titlebar.regions();
         if cfg!(target_os = "macos") {
             let regions = regions.get_or_insert_with(DragRegions::default);
             regions.draggable.push((
@@ -2089,9 +2054,6 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         } else {
             deadline
         }
-    }
-    fn scene_mut(&mut self, id: AquaWindowId) -> Option<&mut Scene> {
-        self.ui.scene_mut(id)
     }
     fn reactive_runtime(&self) -> Option<&aqua_reactive::Runtime> {
         self.ui.reactive_runtime()
@@ -2149,7 +2111,7 @@ fn moves_the_transcript(ui: &UiApp, request: &A11yActionRequest) -> bool {
     }
 }
 
-fn close_popup(ui: &mut UiApp, slot: &mut Option<crate::ui::popover::AnimatedPickerHost>) {
+fn close_popup(ui: &mut UiApp, slot: &mut Option<AnimatedPickerHost>) {
     if let Some(popup) = slot.take() {
         popup.dispose(ui);
     }
@@ -2157,7 +2119,7 @@ fn close_popup(ui: &mut UiApp, slot: &mut Option<crate::ui::popover::AnimatedPic
 
 fn sync_popup(
     ui: &mut UiApp,
-    slot: &mut Option<crate::ui::popover::AnimatedPickerHost>,
+    slot: &mut Option<AnimatedPickerHost>,
     key: &str,
     content: Option<(Element, aqua_ui::popup::PopupOptions)>,
     now: f64,
@@ -2180,14 +2142,10 @@ fn sync_popup(
         return;
     }
     let hash = aqua_ui::tree::hash_key(aqua_ui::element::Key::from(key));
-    let mut nodes = ui.tree().nodes_with_key(hash).into_iter();
-    let Some(owner) = nodes.next() else {
+    let Some(owner) = ui.tree().sole_node_with_key(hash) else {
         return;
     };
-    if nodes.next().is_some() {
-        return;
-    }
-    match crate::ui::popover::AnimatedPickerHost::open_options(ui, owner, element, options, now) {
+    match AnimatedPickerHost::open_options(ui, owner, element, options, now) {
         Ok(popup) => *slot = Some(popup),
         Err(error) => {
             tracing::warn!(error = %diagnostics::chain(&error), "could not open settings popup");

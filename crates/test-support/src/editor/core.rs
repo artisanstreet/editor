@@ -155,6 +155,26 @@ fn sign_in(files: &EditorFiles) -> (String, Vec<HostId>) {
     )
 }
 
+pub fn local_client(label: &str, id: &str, name: &str, address: &str) -> (HostConfig, ForgeClient) {
+    use artisan_api::tls::{Identity, fingerprint};
+    let identity = Identity::generate(label).expect("create a local Forge identity");
+    let pin = fingerprint(
+        identity
+            .certificate_der()
+            .expect("read the test certificate")
+            .as_ref(),
+    );
+    let client = ForgeClient::new(address, &pin, &identity).expect("create the local Forge client");
+    let host = HostConfig {
+        id: HostId(id.into()),
+        name: name.into(),
+        address: address.into(),
+        fingerprint: pin,
+        kind: HostKind::Local,
+    };
+    (host, client)
+}
+
 pub fn remote_host(id: &str) -> HostConfig {
     HostConfig {
         id: HostId(id.into()),
@@ -190,6 +210,22 @@ pub fn change_machine_key(core: &Core, id: &HostId, key: &str) {
         .expect("invariant: a component-test Core is signed in")
         .account_id;
     present_machine_key(account, &id.0, key);
+}
+
+pub fn stub_forge() -> StubForge {
+    editor_core::runtime::runtime().block_on(StubForge::serve(
+        super::forge::empty_state(),
+        axum::Router::new(),
+    ))
+}
+
+pub fn connect_live(core: &mut Core, config: &HostConfig) {
+    connect(core, config);
+    crate::wait::wait_until("the stub Forge to go live", Duration::from_secs(10), || {
+        core.drain_with(|_, _| {});
+        core.host(&config.id)
+            .is_some_and(editor_core::HostData::is_live)
+    });
 }
 
 pub fn connect(core: &mut Core, config: &HostConfig) {
@@ -367,6 +403,23 @@ impl StubbedHost {
     }
 }
 
+pub fn inbox(forge: &StubbedHost) -> Vec<String> {
+    forge
+        .host()
+        .thread_page(false)
+        .ids()
+        .iter()
+        .map(|id| id.0.clone())
+        .collect()
+}
+
+pub fn publish_and_apply(forge: &mut StubbedHost, events: Vec<artisan_api::Event>) {
+    for event in events {
+        forge.forge.publish(event);
+    }
+    forge.apply_published();
+}
+
 impl StubbedHost {
     pub fn apply_published(&mut self) {
         let seq = self.forge.publish_barrier();
@@ -439,7 +492,7 @@ mod thread {
     use artisan_api::ThreadId;
     use editor_conversation::controller::Conversation;
     use editor_conversation::presentation::PresentationScope;
-    use editor_core::{Clock, Core, HostConfig};
+    use editor_core::{Core, HostConfig};
     use tempfile::TempDir;
 
     pub struct OpenThread {
@@ -452,12 +505,8 @@ mod thread {
 
     impl OpenThread {
         pub fn new(host: &str, thread: &str) -> Self {
-            Self::with_clock(host, thread, Clock::system())
-        }
-
-        fn with_clock(host: &str, thread: &str, clock: Clock) -> Self {
             let directory = tempfile::tempdir().expect("create a test data folder");
-            let mut core = super::test_core_with_clock(directory.path(), clock);
+            let mut core = super::test_core(directory.path());
             let host = super::remote_host(host);
             super::connect(&mut core, &host);
             let thread = ThreadId::from(thread);

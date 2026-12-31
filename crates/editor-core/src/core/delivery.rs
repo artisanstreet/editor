@@ -80,7 +80,7 @@ impl<T, U> Clone for MappedSender<T, U> {
 }
 impl<T: Send, U: Send> MappedSender<T, U> {
     pub(crate) fn is_closed(&self) -> bool {
-        self.sender.is_closed()
+        self.sender.sender.is_closed()
     }
     pub(crate) async fn send(&self, message: T) -> Result<(), mpsc::error::SendError<U>> {
         self.sender.send((self.map)(message)).await
@@ -177,9 +177,6 @@ impl<T> DeliverySender<T> {
             sender: self.clone(),
             map,
         }
-    }
-    fn is_closed(&self) -> bool {
-        self.sender.is_closed()
     }
     pub async fn offer(&self, message: T) {
         if self.send(message).await.is_err() {

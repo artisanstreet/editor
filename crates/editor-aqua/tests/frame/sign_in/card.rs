@@ -202,3 +202,30 @@ fn the_step_that_is_not_shown_is_absent_from_the_accessibility_tree() {
             .is_some_and(|record| record.semantics.label != "Code")
     }));
 }
+
+#[test]
+fn sign_in_wraps_a_long_hostname_and_keeps_it_intact_for_screen_readers() {
+    let error = |host: &str| {
+        let sign_in = SignIn::default();
+        let view = View::Failed {
+            message: host.into(),
+        };
+        let app = mounted(&sign_in, Instant::now(), &view, Rc::new(|_| {}));
+        let feedback = app
+            .find_debug_selector("artisan-sign-in-feedback-email")
+            .unwrap();
+        let tree = app.tree();
+        let label = tree.traverse().into_iter().any(|node| {
+            tree.get(node)
+                .is_some_and(|record| record.semantics.label == host)
+        });
+        (tree.rect(feedback).unwrap().h, label)
+    };
+    let (short, _) = error("host.example");
+    let (long, readable) = error(&format!("{}.example", "W".repeat(62)));
+    assert!(long > short, "the long hostname stayed on one row");
+    assert!(
+        readable,
+        "word wrapping changed the name presented to screen readers"
+    );
+}

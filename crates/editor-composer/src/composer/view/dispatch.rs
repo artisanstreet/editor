@@ -205,7 +205,7 @@ impl ComposerOwner {
                             &mut text,
                         );
                         composer.editor.borrow_mut().set_text(&text);
-                        self.send_answer(host, answer, composer.generation());
+                        self.send_answer(host, answer, &composer);
                         effects.push(ComposerEffect::EditorChanged);
                     }
                 } else {
@@ -486,7 +486,7 @@ impl ComposerOwner {
                 let mut text = composer.editor.borrow().text().to_owned();
                 let answer = composer.questionnaire.dismiss(&mut text);
                 composer.editor.borrow_mut().set_text(&text);
-                self.send_answer(host, answer, composer.generation());
+                self.send_answer(host, answer, &composer);
                 effects.push(ComposerEffect::EditorChanged);
             }
             ComposerAction::QuestionBack => {
@@ -498,7 +498,7 @@ impl ComposerOwner {
             }
             ComposerAction::RetryQuestionnaire => {
                 let answer = composer.questionnaire.retry();
-                self.send_answer(host, answer, composer.generation());
+                self.send_answer(host, answer, &composer);
             }
             ComposerAction::ChooseQuestionOption {
                 item,
@@ -527,7 +527,7 @@ impl ComposerOwner {
                             &mut text,
                         );
                         composer.editor.borrow_mut().set_text(&text);
-                        self.send_answer(host, answer, composer.generation());
+                        self.send_answer(host, answer, &composer);
                         effects.push(ComposerEffect::EditorChanged);
                     }
                 }
@@ -542,7 +542,7 @@ impl ComposerOwner {
                         &mut text,
                     );
                     composer.editor.borrow_mut().set_text(&text);
-                    self.send_answer(host, answer, composer.generation());
+                    self.send_answer(host, answer, &composer);
                     effects.push(ComposerEffect::EditorChanged);
                 }
             }

@@ -144,17 +144,11 @@ impl Earlier {
         if !work.programs_left()? {
             return Ok(());
         }
-        let progress = ui::Progress::spinner("Removing the earlier install");
-        match work.retire() {
-            Ok(()) => {
-                progress.done("Removed the earlier install");
-                Ok(())
-            }
-            Err(error) => {
-                progress.fail(diagnostics::chain(&error));
-                Err(error)
-            }
-        }
+        ui::task(
+            "Removing the earlier install",
+            "Removed the earlier install",
+            || work.retire(),
+        )
     }
 }
 
@@ -462,14 +456,10 @@ impl DataMove {
     }
 
     fn run(&self) -> Result<Outcome, MigrateError> {
-        let staged = match self.staged()? {
-            Staged::Partial => {
-                remove(&self.staging())?;
-                Staged::Nothing
-            }
-            Staged::Nothing => Staged::Nothing,
-            Staged::Complete { from } => Staged::Complete { from },
-        };
+        let staged = self.staged()?;
+        if matches!(staged, Staged::Partial) {
+            remove(&self.staging())?;
+        }
         let landed = self.landed()?;
         let from = match (landed, staged) {
             (Landed::Own, Staged::Complete { from }) => {
@@ -620,7 +610,6 @@ impl DataMove {
         if self.data == Data::Forge {
             retarget_codex_rollouts(from, &self.destination)?;
         }
-        remove(from)?;
         remove(&self.destination.join(RECORD))
     }
 }

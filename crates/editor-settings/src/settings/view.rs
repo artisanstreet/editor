@@ -1354,6 +1354,7 @@ fn about(
     let heading = ui::stack_gap(3.0)
         .child(
             ui::inline(8.0)
+                .style(Style::new().wrap(true))
                 .child(ui::typed(theme, ABOUT_TITLE, Ink::Plain, "Artisan Editor"))
                 .child(ui::inset_tag(
                     theme,
@@ -1372,7 +1373,11 @@ fn about(
                 .build(),
         )
         .build();
-    let identity = ui::inline(14.0).child(mark).child(heading).build();
+    let identity = ui::inline(14.0)
+        .width(Length::Pct(100.0))
+        .child(mark)
+        .child(heading)
+        .build();
     let hero = ui::about_hero(
         identity,
         ui::typed(theme, ui::DESC, Ink::Muted, build.description()),
@@ -2878,11 +2883,4 @@ pub fn setup_appearance(
         .collect()
 }
 
-pub fn setup_account(
-    controller: &SettingsController,
-    status: &artisan_api::EngineStatus,
-    theme: &ArtisanTheme,
-    emit: &Rc<dyn Fn(ViewAction)>,
-) -> Option<Element> {
-    super::engine_view::setup(controller, status, theme, emit)
-}
+pub use super::engine_view::setup as setup_account;

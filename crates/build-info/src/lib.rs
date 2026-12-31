@@ -6,22 +6,25 @@
 use std::process::Command;
 
 pub fn emit() {
-    println!("cargo:rerun-if-env-changed=ARTISAN_COMMIT");
-    let commit = match std::env::var("ARTISAN_COMMIT") {
-        Ok(commit) if !commit.is_empty() => Some(commit),
-        Ok(_) | Err(_) => {
-            watch_git_head();
-            git(&["rev-parse", "--short=10", "HEAD"])
-        }
-    };
     println!(
         "cargo:rustc-env=ARTISAN_COMMIT={}",
-        commit.as_deref().unwrap_or("unknown")
+        commit("ARTISAN_COMMIT").as_deref().unwrap_or("unknown")
     );
     println!(
         "cargo:rustc-env=ARTISAN_TARGET={}",
         std::env::var("TARGET").expect("invariant: cargo sets TARGET for every build script")
     );
+}
+
+pub fn commit(variable: &str) -> Option<String> {
+    println!("cargo:rerun-if-env-changed={variable}");
+    if let Ok(commit) = std::env::var(variable)
+        && !commit.is_empty()
+    {
+        return Some(commit);
+    }
+    watch_git_head();
+    git(&["rev-parse", "--short=10", "HEAD"])
 }
 
 fn git(arguments: &[&str]) -> Option<String> {

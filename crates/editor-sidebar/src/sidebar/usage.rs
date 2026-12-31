@@ -62,18 +62,13 @@ pub(crate) fn groups(usage: &UsageLimits) -> Vec<(Cadence, Vec<Meter>)> {
     groups
 }
 pub(crate) fn reset_duration(meters: &[Meter], now: Timestamp) -> Option<String> {
+    const MINUTE: i64 = 60_000;
     let mut latest: Option<Timestamp> = None;
     for meter in meters {
         let at = meter.resets_at.filter(|at| *at > now)?;
         latest = Some(latest.map_or(at, |latest| latest.max(at)));
     }
-    reset_remaining(latest?, now)
-}
-fn reset_remaining(at: Timestamp, now: Timestamp) -> Option<String> {
-    const MINUTE: i64 = 60_000;
-    if at <= now {
-        return None;
-    }
+    let at = latest?;
     let minutes = (at.saturating_sub(now).saturating_add(MINUTE - 1) / MINUTE).max(1);
     let (amount, unit) = if minutes < 60 {
         (minutes, ("minute", "minutes"))
@@ -87,20 +82,20 @@ fn reset_remaining(at: Timestamp, now: Timestamp) -> Option<String> {
 pub(crate) fn checked_label(read_at: Timestamp, now: Timestamp) -> String {
     let minutes = (now.saturating_sub(read_at) / 60_000).max(0);
     if minutes < 1 {
-        return "last checked now".to_owned();
+        return "Last checked now".to_owned();
     }
     if minutes < 60 {
         return format!(
-            "last checked {} min ago",
+            "Last checked {} min ago",
             editor_ui::locale::integer(minutes)
         );
     }
     let hours = minutes / 60;
     if hours < 24 {
-        return format!("last checked {} hr ago", editor_ui::locale::integer(hours));
+        return format!("Last checked {} hr ago", editor_ui::locale::integer(hours));
     }
     format!(
-        "last checked {} d ago",
+        "Last checked {} d ago",
         editor_ui::locale::integer(hours / 24)
     )
 }

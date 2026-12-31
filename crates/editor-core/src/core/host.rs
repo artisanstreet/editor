@@ -92,8 +92,7 @@ impl ScopedSourceProvider {
             Result<artisan_api::SourceIndexRange, crate::core::client::RangeError>,
         >,
     > {
-        let _authority = self.authority.upgrade()?;
-        let client = self.client.clone();
+        let client = self.client()?;
         Some(Box::pin(async move {
             client
                 .source_index_range(&source, format, offset, limit)
@@ -111,8 +110,7 @@ impl ScopedSourceProvider {
             Result<artisan_api::ContentRange, crate::core::client::RangeError>,
         >,
     > {
-        let _authority = self.authority.upgrade()?;
-        let client = self.client.clone();
+        let client = self.client()?;
         Some(Box::pin(async move {
             client.content_range(&source, offset, limit).await
         }))
@@ -280,7 +278,6 @@ pub(super) enum HostCompletion {
         Result<Vec<u8>, crate::core::client::CallError>,
     ),
     Preference(
-        u64,
         preferences::Choice,
         preferences::Preference,
         Result<(), crate::core::client::CallError>,
@@ -455,7 +452,6 @@ pub struct HostData {
     catalog_load: Projection,
     projection_generation: u64,
     pending_events: HostEffects,
-    prompt_revision: u64,
     catalog_revision: u64,
     skill_catalog: SkillCatalog,
     waiting: HashMap<ThreadId, BTreeSet<ItemId>>,
@@ -579,7 +575,6 @@ impl HostData {
             catalog_load: Projection::default(),
             projection_generation: 0,
             pending_events,
-            prompt_revision: 0,
             catalog_revision: 0,
             skill_catalog: SkillCatalog::Absent,
             waiting: HashMap::new(),
@@ -859,13 +854,9 @@ impl HostData {
         let run = match self.stopping.get(&thread).cloned() {
             Some(stopping) => match stopping.hold(run) {
                 stopping::Held::Stopping(held) => held,
-                stopping::Held::Settled(settled) => {
+                stopping::Held::Settled(run) | stopping::Held::Other(run) => {
                     self.stopping.remove(&thread);
-                    settled
-                }
-                stopping::Held::Other(other) => {
-                    self.stopping.remove(&thread);
-                    other
+                    run
                 }
             },
             None => run,
@@ -954,7 +945,6 @@ impl HostData {
     fn invalidate_prompt(&mut self) {
         self.prompt_load = Projection::default();
         self.global_prompt = None;
-        self.prompt_revision = self.prompt_revision.saturating_add(1);
     }
     pub fn remember_prompt(&mut self, prompt: artisan_api::GlobalPrompt) -> bool {
         let expected = self
@@ -1372,8 +1362,8 @@ impl HostData {
                     events.push(HostEvent::ImagesChanged);
                 }
             }
-            HostCompletion::Preference(generation, choice, preference, result) => {
-                if self.finish_preference(generation, choice, preference, result) {
+            HostCompletion::Preference(choice, preference, result) => {
+                if self.finish_preference(choice, preference, result) {
                     events.changed(HostChange::Preferences);
                 }
             }
@@ -1453,18 +1443,12 @@ impl HostData {
         self.prompt_load = Projection::default();
         match result {
             Ok(prompt) => {
-                let expected = self
-                    .settings
-                    .get("global_prompt_version")
-                    .and_then(serde_json::Value::as_u64)
-                    .unwrap_or(0);
-                if prompt.version < expected {
-                    self.prompt_load.view.error = Some(crate::core::Problem::new(
-                        "Forge returned an older version of the prompt. Try again to refresh it.",
-                    ));
-                } else {
-                    self.global_prompt = Some(Arc::new(prompt));
+                if self.remember_prompt(prompt) {
+                    return;
                 }
+                self.prompt_load.view.error = Some(crate::core::Problem::new(
+                    "Forge returned an older version of the prompt. Try again to refresh it.",
+                ));
             }
             Err(error) => {
                 self.prompt_load.view.error = Some(crate::core::Problem::calling_forge(

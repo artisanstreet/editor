@@ -2,10 +2,10 @@ use super::*;
 
 const DIFF: &str = "diff --git a/a.rs b/a.rs\r\n--- a/a.rs\r\n+++ b/a.rs\r\n@@ -1,3 +1,3 @@\r\n context\r\n-old\r\n+new\r\n--- removed dashes\r\n+++ added pluses\r\ndiff --git a/b.rs b/b.rs\n--- a/b.rs\n+++ b/b.rs\n@@ -0,0 +1 @@\n+tail without newline";
 
-fn split_at_every_byte(text: &str) -> Vec<EditTotals> {
+fn split_at_every_byte(text: &str) -> impl Iterator<Item = EditTotals> + '_ {
     (0..=text.len())
-        .flat_map(|first| (first..=text.len()).map(move |second| (first, second)))
-        .map(|(first, second)| {
+        .flat_map(move |first| (first..=text.len()).map(move |second| (first, second)))
+        .map(move |(first, second)| {
             let mut scan = DiffScan::default();
             for part in [
                 &text.as_bytes()[..first],
@@ -16,7 +16,6 @@ fn split_at_every_byte(text: &str) -> Vec<EditTotals> {
             }
             scan.finish()
         })
-        .collect()
 }
 
 #[test]
@@ -33,11 +32,7 @@ fn a_diff_counts_its_changed_lines_but_not_its_file_headers() {
 #[test]
 fn a_diff_counts_the_same_however_its_chunks_are_cut() {
     let whole = totals(DIFF);
-    assert!(
-        split_at_every_byte(DIFF)
-            .into_iter()
-            .all(|split| split == whole)
-    );
+    assert!(split_at_every_byte(DIFF).all(|split| split == whole));
 }
 
 #[test]

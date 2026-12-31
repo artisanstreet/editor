@@ -1,4 +1,6 @@
-use std::{cell::RefCell, collections::BTreeMap, num::NonZeroUsize, rc::Rc, sync::Arc};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::Arc;
+use std::{cell::RefCell, collections::BTreeMap, num::NonZeroUsize, rc::Rc};
 
 use aqua::images::{ImageAssetError, ImageAssets, ImageHandle, ImageStatus};
 use aqua_media::decode::{self, Detail, Still};
@@ -164,9 +166,7 @@ async fn thumbnail(input: MediaData) -> Result<Delivery, ImageError> {
 }
 
 struct Job {
-    owners: Vec<Arc<[u64]>>,
     cache_id: u64,
-    key: Owned<ImageKey>,
     ticket: LoadTicket<ImageLoader>,
     abort: AbortHandle,
     phase: Phase,
@@ -272,18 +272,7 @@ impl Images {
             .load::<ImageLoader>(fetcher.owner(), &key, waiter, wake)
         {
             Load::Ready(result) => Some(result),
-            Load::Pending => {
-                let mut state = self.state.borrow_mut();
-                if let Some(job) = state
-                    .jobs
-                    .values_mut()
-                    .find(|job| job.cache_id == fetcher.resources().id() && job.key == key)
-                    && !job.owners.iter().any(|owner| owner == fetcher.owner())
-                {
-                    job.owners.push(Arc::clone(fetcher.owner()));
-                }
-                None
-            }
+            Load::Pending => None,
             Load::Start(ticket) => {
                 let mut state = self.state.borrow_mut();
                 let id = state.next;
@@ -305,9 +294,7 @@ impl Images {
                     state.jobs.insert(
                         id,
                         Job {
-                            owners: vec![Arc::clone(fetcher.owner())],
                             cache_id: fetcher.resources().id(),
-                            key,
                             ticket,
                             abort,
                             phase: Phase::Fetching,

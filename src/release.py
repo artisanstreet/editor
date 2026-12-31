@@ -210,7 +210,6 @@ def release_notes(repository, tag, sha):
 
 
 def stamp(root, version):
-    import tomllib
     workspace_path = root / "Cargo.toml"
     workspace = workspace_path.read_text(encoding="utf-8")
     parsed = tomllib.loads(workspace)
@@ -281,23 +280,29 @@ def build_decoder(sources, output, system):
                 run(str(program.resolve()), "-version")
 
 
-def info_plist(version):
-    return plistlib.dumps({
+def bundle_fields(name, executable, identifier, version, minimum_system):
+    return {
         "CFBundleDevelopmentRegion": "en",
-        "CFBundleDisplayName": "Artisan Editor",
-        "CFBundleExecutable": EXECUTABLE,
+        "CFBundleDisplayName": name,
+        "CFBundleExecutable": executable,
         "CFBundleIconFile": ICON,
         "CFBundleIconName": ICON,
-        "CFBundleIdentifier": IDENTIFIER,
+        "CFBundleIdentifier": identifier,
         "CFBundleInfoDictionaryVersion": "6.0",
-        "CFBundleName": "Artisan Editor",
+        "CFBundleName": name,
         "CFBundlePackageType": "APPL",
         "CFBundleShortVersionString": version,
         "CFBundleVersion": version,
+        "LSMinimumSystemVersion": minimum_system,
+        "NSHighResolutionCapable": True,
+    }
+
+
+def info_plist(version):
+    return plistlib.dumps({
+        **bundle_fields("Artisan Editor", EXECUTABLE, IDENTIFIER, version, "14.0"),
         "CFBundleURLTypes": [{"CFBundleURLName": "Artisan link", "CFBundleURLSchemes": ["artisan"]}],
         "LSApplicationCategoryType": "public.app-category.developer-tools",
-        "LSMinimumSystemVersion": "14.0",
-        "NSHighResolutionCapable": True,
         "NSAudioCaptureUsageDescription": "Groove follows audio playing on this Mac to animate your Daemon avatar.",
         "NSMicrophoneUsageDescription": "Artisan Editor transcribes speech on this Mac when you test your microphone or dictate a message.",
         "NSSupportsAutomaticGraphicsSwitching": True,
@@ -306,20 +311,8 @@ def info_plist(version):
 
 def desktop_plist(version):
     return plistlib.dumps({
-        "CFBundleDevelopmentRegion": "en",
-        "CFBundleDisplayName": "Artisan Remote Desktop",
-        "CFBundleExecutable": DESKTOP_PROGRAMS[-1][0],
-        "CFBundleIconFile": ICON,
-        "CFBundleIconName": ICON,
-        "CFBundleIdentifier": DESKTOP_IDENTIFIER,
-        "CFBundleInfoDictionaryVersion": "6.0",
-        "CFBundleName": "Artisan Remote Desktop",
-        "CFBundlePackageType": "APPL",
-        "CFBundleShortVersionString": version,
-        "CFBundleVersion": version,
-        "LSMinimumSystemVersion": "15.0",
+        **bundle_fields("Artisan Remote Desktop", DESKTOP_PROGRAMS[-1][0], DESKTOP_IDENTIFIER, version, "15.0"),
         "LSUIElement": True,
-        "NSHighResolutionCapable": True,
         "NSPasteboardUsageDescription": "Artisan shares the clipboard with the people you let control this Mac.",
     })
 

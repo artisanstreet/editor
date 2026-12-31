@@ -6,8 +6,9 @@ use std::{
 
 use aqua_core::{InputEvent, Key, Modifiers, NamedKey};
 use aqua_ui::{
-    element::{Container, Element},
+    element::{Container, Element, Scroll},
     input::{EventPhase, InputKind, InputResponse, RoutedInput},
+    style::{Length, Style},
 };
 
 use super::{Palette, SearchProblem};
@@ -17,6 +18,7 @@ use crate::{
         kit::{
             Button, ButtonSize, ButtonTone, Density, Row, RowItem, Space, Spaced, Surface, TextRole,
         },
+        scroll_edge::{Edge, EdgePaint, EdgeSurface, ScrollEdges},
         text::{
             Editor, Mode,
             mount::{EditorController, EditorEvent},
@@ -27,6 +29,8 @@ use crate::{
 
 static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
 const QUERY_KEY: &str = "command-palette-query";
+const RESULTS_KEY: &str = "command-palette-results";
+const CLEARANCE: Space = Space::S12;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -49,6 +53,7 @@ pub struct Event {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
     None,
+    Reveal(usize),
     Search(String),
     Close(Option<Screen>),
 }
@@ -61,6 +66,7 @@ pub struct Outcome {
 
 pub struct PaletteView {
     editor: EditorController,
+    edges: ScrollEdges,
     session: u64,
     active: Rc<Cell<bool>>,
 }
@@ -72,10 +78,10 @@ impl std::fmt::Debug for PaletteView {
 }
 
 impl PaletteView {
-    pub(crate) fn new(emit: Rc<dyn Fn(Event)>) -> Self {
+    pub(crate) fn new(palette: &Palette, emit: Rc<dyn Fn(Event)>) -> Self {
         let session = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
         let active = Rc::new(Cell::new(true));
-        let query = Rc::new(RefCell::new(Editor::new("", Mode::SingleLine)));
+        let query = Rc::new(RefCell::new(Editor::new(&palette.query, Mode::SingleLine)));
         let weak_query = Rc::downgrade(&query);
         let weak_active = Rc::downgrade(&active);
         let editor = EditorController::from_shared(query, move |event| {
@@ -99,6 +105,7 @@ impl PaletteView {
         });
         Self {
             editor,
+            edges: ScrollEdges::default(),
             session,
             active,
         }
@@ -156,7 +163,7 @@ impl PaletteView {
                 palette.up();
                 Outcome {
                     changed: before != palette.highlighted,
-                    effect: Effect::None,
+                    effect: Effect::Reveal(palette.highlighted),
                 }
             }
             Action::Down => {
@@ -164,7 +171,7 @@ impl PaletteView {
                 palette.down();
                 Outcome {
                     changed: before != palette.highlighted,
-                    effect: Effect::None,
+                    effect: Effect::Reveal(palette.highlighted),
                 }
             }
             Action::Submit => Outcome {
@@ -186,6 +193,19 @@ impl PaletteView {
         }
     }
 
+    pub(crate) fn results(&self, theme: &ArtisanTheme) -> EdgeSurface<'_> {
+        let color = crate::ui::chrome::card::Surfaces::of(theme).inner;
+        EdgeSurface {
+            edges: &self.edges,
+            scroller: RESULTS_KEY,
+            top: "command-palette-top",
+            bottom: "command-palette-bottom",
+            top_color: color,
+            bottom_color: color,
+            paint: EdgePaint::Gradient,
+        }
+    }
+
     pub(crate) fn content(
         &self,
         palette: &Palette,
@@ -200,45 +220,13 @@ impl PaletteView {
             false,
             false,
         );
-        let mut content = Container::column().spaced(Space::S4).child(query);
+        let mut content = Scroll::new()
+            .style(Style::new().column().min_height(Length::Px(0.0)))
+            .spaced(Space::S4)
+            .preserve_offset(palette.highlighted != 0);
         if let Some(problem) = palette.search_error {
             let callback = guarded(self.session, &self.active, Rc::clone(&emit));
-            let (text, label, action) = match problem {
-                SearchProblem::NoForge => (
-                    "Connect to a Forge to search older threads.".to_owned(),
-                    "Forges",
-                    Action::Select(Screen::Settings(SettingsPage::Hosts)),
-                ),
-                SearchProblem::Unreachable(1) => (
-                    "Search couldn't reach 1 Forge.".to_owned(),
-                    "Try again",
-                    Action::RetrySearch,
-                ),
-                SearchProblem::Unreachable(count) => (
-                    format!("Search couldn't reach {count} Forges."),
-                    "Try again",
-                    Action::RetrySearch,
-                ),
-            };
-            content = content.child(
-                crate::ui::kit::ProblemNotice::new(
-                    "command-palette-search-problem",
-                    *theme,
-                    &crate::core::Problem::new(text),
-                )
-                .action(
-                    Button::text(
-                        "command-palette-search-action",
-                        *theme,
-                        ButtonTone::Neutral,
-                        label,
-                    )
-                    .size(ButtonSize::Sm)
-                    .on_activate(move |_| callback(action.clone()))
-                    .build(),
-                )
-                .build(),
-            );
+            content = content.child(search_notice(theme, problem, callback));
         }
         if palette.searching() {
             content = content.child(caption(theme, "Searching threads…".to_owned()));
@@ -258,7 +246,28 @@ impl PaletteView {
             );
         }
         let callback = guarded(self.session, &self.active, emit);
-        content
+        let results = self.results(theme);
+        let band = Style::new().height(Length::Px(CLEARANCE.px()));
+        Container::column()
+            .style(Style::new().min_height(Length::Px(0.0)))
+            .spaced(Space::S4)
+            .child(query.style(Style::new().flex_shrink(0.0)))
+            .child(
+                Container::column()
+                    .style(Style::new().min_height(Length::Px(0.0)))
+                    .child(content.build().with_key(results.scroller))
+                    .child(
+                        self.edges
+                            .band(results.top, Edge::Top, results.top_color)
+                            .style(band.clone()),
+                    )
+                    .child(
+                        self.edges
+                            .band(results.bottom, Edge::Bottom, results.bottom_color)
+                            .style(band),
+                    )
+                    .build(),
+            )
             .build()
             .on_input(InputKind::KeyDown, EventPhase::Capture, move |event| {
                 let RoutedInput::Native(InputEvent::KeyDown(key)) = &event.input else {
@@ -288,10 +297,31 @@ impl Drop for PaletteView {
     }
 }
 
+pub(crate) fn reveal(ui: &mut aqua::UiApp, index: usize) {
+    use crate::shell::wheel::keyed_node;
+
+    if let Some(results) = keyed_node(ui, RESULTS_KEY)
+        && let Some(node) = keyed_node(ui, &row_key(index))
+        && let Some(view) = ui.tree().visual_rect(results)
+        && let Some(row) = ui.tree().visual_rect(node)
+        && let Some(mut offset) = ui.tree().scroll_offset(results)
+    {
+        let gap = CLEARANCE.px().min(((view.h - row.h) * 0.5).max(0.0));
+        let above = row.y - view.y - gap;
+        let below = row.bottom() - view.bottom() + gap;
+        offset.y += above.min(0.0) + below.max(0.0);
+        ui.tree_mut().scroll_to(results, offset);
+    }
+}
+
+fn row_key(index: usize) -> String {
+    format!("command-palette-result-{index}")
+}
+
 fn row(theme: &ArtisanTheme, index: usize, entry: &super::Entry, selected: bool) -> RowItem {
     let row = if entry.detail.is_empty() {
         RowItem::new(
-            index,
+            row_key(index),
             *theme,
             Row::ListItem(Density::Regular),
             Surface::Dialog,
@@ -299,7 +329,7 @@ fn row(theme: &ArtisanTheme, index: usize, entry: &super::Entry, selected: bool)
         )
     } else {
         RowItem::new(
-            index,
+            row_key(index),
             *theme,
             Row::ListItem(Density::Tall),
             Surface::Dialog,
@@ -308,6 +338,47 @@ fn row(theme: &ArtisanTheme, index: usize, entry: &super::Entry, selected: bool)
         .detail(entry.detail.clone())
     };
     row.selected(selected)
+}
+
+fn search_notice(
+    theme: &ArtisanTheme,
+    problem: SearchProblem,
+    callback: impl Fn(Action) + 'static,
+) -> Element {
+    let (text, label, action) = match problem {
+        SearchProblem::NoForge => (
+            "Connect to a Forge to search older threads.".to_owned(),
+            "Forges",
+            Action::Select(Screen::Settings(SettingsPage::Hosts)),
+        ),
+        SearchProblem::Unreachable(1) => (
+            "Search couldn't reach 1 Forge.".to_owned(),
+            "Try again",
+            Action::RetrySearch,
+        ),
+        SearchProblem::Unreachable(count) => (
+            format!("Search couldn't reach {count} Forges."),
+            "Try again",
+            Action::RetrySearch,
+        ),
+    };
+    crate::ui::kit::ProblemNotice::new(
+        "command-palette-search-problem",
+        *theme,
+        &crate::core::Problem::new(text),
+    )
+    .action(
+        Button::text(
+            "command-palette-search-action",
+            *theme,
+            ButtonTone::Neutral,
+            label,
+        )
+        .size(ButtonSize::Sm)
+        .on_activate(move |_| callback(action.clone()))
+        .build(),
+    )
+    .build()
 }
 
 fn caption(theme: &ArtisanTheme, text: String) -> Element {

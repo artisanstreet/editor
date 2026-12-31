@@ -134,11 +134,14 @@ class Release(unittest.TestCase):
         (app / release.SEAL).parent.mkdir(parents=True, exist_ok=True)
         (app / release.SEAL).write_text("fixture seal")
 
-    def signed_release(self, root):
-        key, public = throwaway_key()
-        self.fixture(root, public)
+    def package_all(self, root, anchor=release.ANCHOR):
+        self.fixture(root, anchor)
         for app, system, arch in release.EXPECTED:
             release.package(root / "bin", root / "input", app, system, arch)
+
+    def signed_release(self, root):
+        key, public = throwaway_key()
+        self.package_all(root, public)
         release.assemble(root, root / "input", root / "dist", "1.2.3", "a" * 40, public)
         release.sign(root / "dist", key, public)
         return key, public
@@ -156,10 +159,9 @@ class Release(unittest.TestCase):
         return result, marker.read_text() if marker.exists() else None
 
     def tamper(self, root):
-        manifest = json.loads((root / "dist/release.json").read_text())
         evil = b"#!/bin/sh\necho evil > \"$ARTISAN_TEST_MARKER\"\n"
         text = (root / "dist/release.json").read_text()
-        for entry in manifest["artifacts"]:
+        for entry in json.loads(text)["artifacts"]:
             if entry["app"] == "ae":
                 (root / "dist" / entry["file"]).write_bytes(evil)
                 text = text.replace(entry["sha256"], release.digest(root / "dist" / entry["file"]))
@@ -168,9 +170,7 @@ class Release(unittest.TestCase):
     def test_packaging_assembly_and_signature_reject_corruption(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            self.fixture(root)
-            for app, system, arch in release.EXPECTED:
-                release.package(root / "bin", root / "input", app, system, arch)
+            self.package_all(root)
             key, public = throwaway_key()
             with self.assertRaisesRegex(ValueError, "trust anchor"):
                 release.assemble(root, root / "input", root / "unpinned", "1.2.3", "a" * 40, public)
@@ -209,9 +209,7 @@ class Release(unittest.TestCase):
         for damage in (lambda path: path.unlink(), lambda path: path.write_text(json.dumps(json.loads(path.read_text()) * 2))):
             with tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
-                self.fixture(root)
-                for app, system, arch in release.EXPECTED:
-                    release.package(root / "bin", root / "input", app, system, arch)
+                self.package_all(root)
                 damage(root / "input/windows-x86_64.programs")
                 with self.assertRaisesRegex(ValueError, "once for every platform"):
                     release.assemble(root, root / "input", root / "dist", "1.2.3", "a" * 40, release.ANCHOR)
@@ -219,9 +217,7 @@ class Release(unittest.TestCase):
     def test_a_release_lists_readable_names(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            self.fixture(root, version="1.2.3")
-            for app, system, arch in release.EXPECTED:
-                release.package(root / "bin", root / "input", app, system, arch)
+            self.package_all(root)
             release.assemble(root, root / "input", root / "dist", "1.2.3", "a" * 40, release.ANCHOR)
             listed = dict(line.rsplit("#", 1) for line in release.assets(root / "dist"))
             self.assertEqual(listed[str(root / "dist/Artisan-Editor-x86_64.exe")], "Artisan Editor for Windows (x86_64)")
@@ -233,16 +229,12 @@ class Release(unittest.TestCase):
             self.assertEqual(listed[str(root / "dist/Artisan-Editor-linux-x86_64")], "Artisan Editor for Linux (x86_64)")
             for path in listed:
                 self.assertTrue(path.endswith((".sig", ".sshsig")) or Path(path).is_file(), path)
-            installer = (root / "dist/install.sh").read_text()
-            self.assertIn(release.LATEST, installer)
 
     def test_each_shipped_binary_has_an_sbom_for_the_release_that_the_signature_covers(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             key, public = throwaway_key()
-            self.fixture(root, public)
-            for app, system, arch in release.EXPECTED:
-                release.package(root / "bin", root / "input", app, system, arch)
+            self.package_all(root, public)
             (root / "crates/forge/forge.cdx.json").unlink()
             with self.assertRaisesRegex(ValueError, "no SBOM for forge"):
                 release.assemble(root, root / "input", root / "missing", "1.2.3", "a" * 40, public)

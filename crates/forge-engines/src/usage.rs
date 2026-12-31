@@ -877,14 +877,6 @@ fn spend_by_model(models: &[Value]) -> Vec<SpendLine> {
     lines
 }
 
-#[must_use]
-pub(crate) const fn has_usage_reader(engine: EngineId) -> bool {
-    matches!(
-        engine,
-        EngineId::Claude | EngineId::Codex | EngineId::OpenCode | EngineId::Antigravity
-    )
-}
-
 #[cfg(test)]
 #[path = "../tests/usage/unit.rs"]
 mod tests;

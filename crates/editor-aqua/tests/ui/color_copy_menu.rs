@@ -18,63 +18,25 @@ fn key(key: NamedKey) -> InputEvent {
     })
 }
 
-fn focused_owner() -> (UiApp, aqua_core::NodeId) {
-    let mut app = UiApp::new(SharedFonts::new(), SharedRuns::new());
-    app.mount(|_| {
-        Container::new()
-            .width(400.0)
-            .height(300.0)
-            .child(
-                Container::new()
-                    .width(80.0)
-                    .height(30.0)
-                    .build()
-                    .with_key("owner")
-                    .focusable(true),
-            )
-            .build()
-    })
-    .unwrap();
-    app.set_viewport(400.0, 300.0, 1.0);
-    app.build_frame().unwrap();
-    assert!(app.focus_key("owner"));
-    let owner = app.tree().focused().unwrap();
-    (app, owner)
-}
+use test_support::editor::ui::focused_owner;
 
 #[test]
 fn navigation_copies_the_selected_original_payload_and_dismisses() {
     let (mut app, owner) = focused_owner();
-    let effects = Rc::new(RefCell::new(Vec::new()));
-    let capture = Rc::clone(&effects);
-    let menu = ShowCopyMenu {
-        position: Point::new(30.0, 30.0),
-        entries: vec![
+    let (mut host, effects) = open_menu(
+        &mut app,
+        owner,
+        vec![
             CopyEntry::primary("Copy Value", "#ff0000"),
             CopyEntry::alternative("RGB", "rgb(255, 0, 0)"),
         ],
-    };
-    let mut host = ColorCopyMenuHost::open(
-        &mut app,
-        owner,
-        menu,
-        None,
-        ArtisanTheme::resolved(),
-        true,
-        0.0,
-        move |effect| capture.borrow_mut().push(effect),
-    )
-    .unwrap()
-    .unwrap();
-    app.build_frame().unwrap();
-    assert!(
-        host.handle_input(&mut app, &key(NamedKey::Down), 1.0)
-            .unwrap()
     );
-    assert!(
-        host.handle_input(&mut app, &key(NamedKey::Down), 1.0)
-            .unwrap()
-    );
+    for _ in 0..2 {
+        assert!(
+            host.handle_input(&mut app, &key(NamedKey::Down), 1.0)
+                .expect("move to the next copy option")
+        );
+    }
     host.handle_input(&mut app, &key(NamedKey::Enter), 1.1)
         .unwrap();
     assert!(!host.is_open(&app));

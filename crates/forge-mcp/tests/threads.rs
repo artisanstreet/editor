@@ -665,3 +665,59 @@ async fn a_message_that_cannot_be_sent_is_refused_without_asking_the_user() {
     assert!(delivered.is_empty(), "{delivered:?}");
     assert!(own.is_empty(), "{own:?}");
 }
+
+#[tokio::test]
+async fn reading_around_an_item_offers_only_continuations_that_reach_older_siblings() {
+    let forge = forge(Permissions::Auto).await;
+    for parent in [None, Some(artisan_api::ItemId::from("root-1"))] {
+        let group = if parent.is_some() { "nested" } else { "root" };
+        let mut items = Vec::new();
+        for number in 1..=3 {
+            let text = format!("{group}-{number}");
+            items.push(
+                forge
+                    .store
+                    .upsert_item(NewItem {
+                        id: text.clone().into(),
+                        thread_id: forge.caller.clone(),
+                        run_id: None,
+                        parent_id: parent.clone(),
+                        native_id: None,
+                        status: Status::Done,
+                        kind: ItemKind::AssistantMessage {
+                            text: text.into(),
+                            phase: artisan_api::Phase::Final,
+                        },
+                    })
+                    .await
+                    .unwrap(),
+            );
+        }
+        let read = async |index: usize, before: u32| {
+            let response = forge
+                .call(
+                    "read_thread",
+                    json!({"item":items[index].id,"before":before,"after":0}),
+                )
+                .await;
+            response["content"][0]["text"].as_str().unwrap().to_owned()
+        };
+        let last = read(2, 0).await;
+        assert!(last.contains(&format!("{group}-3")), "{last}");
+        assert!(!last.contains(&format!("{group}-2")));
+        let first = read(1, 1).await;
+        assert!(!first.contains("Older items:"), "{first}");
+        assert!(first.contains(&format!("{group}-1")));
+        if parent.is_some() {
+            assert!(last.contains("item nested-3 and before 50"), "{last}");
+            assert!(first.contains("start of this agent"), "{first}");
+        } else {
+            assert!(
+                last.contains(&format!("cursor {}.", items[2].position)),
+                "{last}"
+            );
+            assert!(first.contains("start of the thread"), "{first}");
+        }
+    }
+    forge.hub.shutdown();
+}

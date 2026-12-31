@@ -178,12 +178,7 @@ impl EditorController {
             return false;
         }
         let state = self.state.borrow();
-        let range = state.selection();
-        let selection = if state.selection_reversed() {
-            aqua_text::Selection::new(range.end, range.start)
-        } else {
-            aqua_text::Selection::new(range.start, range.end)
-        };
+        let selection = TextInputService::selection(&*state);
         let style = tree.get(node).and_then(|record| match &record.kind {
             aqua_ui::tree::NodeKind::Text(text) => Some(text.effective_text_style()),
             aqua_ui::tree::NodeKind::Box(_)
@@ -237,12 +232,7 @@ impl EditorController {
             let mut state = self.state.borrow_mut();
             let changed = state.is_disabled() != disabled;
             state.set_disabled(disabled);
-            let range = state.selection();
-            let selection = if state.selection_reversed() {
-                aqua_text::Selection::new(range.end, range.start)
-            } else {
-                aqua_text::Selection::new(range.start, range.end)
-            };
+            let selection = TextInputService::selection(&*state);
             (
                 state.text().to_owned(),
                 selection,
@@ -505,12 +495,7 @@ impl EditorController {
             });
         }
         let state = self.state.borrow();
-        let range = state.selection();
-        let selection = if state.selection_reversed() {
-            aqua_text::Selection::new(range.end, range.start)
-        } else {
-            aqua_text::Selection::new(range.start, range.end)
-        };
+        let selection = TextInputService::selection(&*state);
         let text = state.text().to_owned();
         let marked = state.marked_range();
         let presentation = token_presentation(&state, theme, text_style);
@@ -669,12 +654,7 @@ impl EditorController {
         *self.theme.borrow_mut() = Some(*theme);
         let state = self.state.borrow();
         let text = state.text().to_owned();
-        let range = state.selection();
-        let selection = if state.selection_reversed() {
-            aqua_text::Selection::new(range.end, range.start)
-        } else {
-            aqua_text::Selection::new(range.start, range.end)
-        };
+        let selection = TextInputService::selection(&*state);
         let marked = state.marked_range();
         let disabled = state.is_disabled();
         let has_suggestion = state.shown_suggestion().is_some();

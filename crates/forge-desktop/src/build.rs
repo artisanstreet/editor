@@ -60,6 +60,7 @@ fn main() -> Result<(), BuildError> {
         .cargo_metadata(false)
         .atleast_version("0.3.44")
         .probe("libpipewire-0.3")?;
+    println!("cargo:rerun-if-changed=src/pipewire.h");
     println!("cargo:rerun-if-changed=src/wayland/stream.c");
     cc::Build::new()
         .file("src/wayland/stream.c")

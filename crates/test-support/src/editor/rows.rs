@@ -90,26 +90,6 @@ pub fn row_factory(
     reduced_motion: bool,
     allocate: Rc<dyn Fn() -> SelectionSourceId>,
 ) -> RowFactory {
-    row_factory_at(
-        services,
-        rows,
-        scope,
-        markdown,
-        reduced_motion,
-        allocate,
-        std::time::Instant::now(),
-    )
-}
-
-fn row_factory_at(
-    services: RowServices,
-    rows: Vec<RealizedRow>,
-    scope: PresentationScope,
-    markdown: Rc<RefCell<MarkdownOwners>>,
-    reduced_motion: bool,
-    allocate: Rc<dyn Fn() -> SelectionSourceId>,
-    now: std::time::Instant,
-) -> RowFactory {
     row_factory_with(
         services,
         rows,
@@ -117,7 +97,7 @@ fn row_factory_at(
         markdown,
         reduced_motion,
         allocate,
-        now,
+        std::time::Instant::now(),
         Rc::new(|_| {}),
         Rc::new(RefCell::new(RowMotion::default())),
     )

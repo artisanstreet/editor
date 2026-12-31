@@ -1,8 +1,8 @@
-use crate::ui::kit::tokens::{Space, TextRole};
+use crate::ui::kit::tokens::{Space, Spaced, TextRole};
 use crate::ui::theme::{ArtisanTheme, Oklch};
-use aqua_core::{BackgroundPaint, Insets};
+use aqua_core::{BackgroundPaint, BackgroundStop, GradientColorSpace, Insets};
 use aqua_ui::AlignItems;
-use aqua_ui::element::{Container, Element, Text};
+use aqua_ui::element::{Container, Element, Text, TextSource};
 use aqua_ui::style::{Length, Style};
 
 const WHITE: Oklch = Oklch::new(1.0, 0.0, 0.0);
@@ -29,7 +29,7 @@ fn shades(theme: &ArtisanTheme) -> (Oklch, Oklch) {
 fn line(color: Oklch) -> Element {
     Container::new()
         .height(LINE)
-        .style(Style::new().background_paint(BackgroundPaint::Solid(color.to_reference_paint())))
+        .style(super::surface::solid(color))
         .build()
 }
 
@@ -39,6 +39,47 @@ fn rule(theme: &ArtisanTheme) -> Container {
 }
 
 impl Divider {
+    pub fn leading_label(theme: &ArtisanTheme, label: impl TextSource) -> Element {
+        let line = theme.colors.line;
+        let rule = |fade_to| {
+            Container::new()
+                .height(LINE)
+                .style(
+                    Style::new().background_paint(BackgroundPaint::LinearGradient {
+                        angle: 90.0,
+                        color_space: GradientColorSpace::Oklab,
+                        stops: [
+                            BackgroundStop {
+                                percentage: 0.0,
+                                color: line.to_reference_paint(),
+                            },
+                            BackgroundStop {
+                                percentage: 1.0,
+                                color: line.fade(fade_to).to_reference_paint(),
+                            },
+                        ],
+                    }),
+                )
+        };
+        Container::row()
+            .width(Length::Pct(100.0))
+            .spaced(Space::S8)
+            .style(Style::new().align(AlignItems::CENTER))
+            .child(rule(1.0).width(Space::S32.px()).build())
+            .child(
+                TextRole::Label
+                    .text(theme, label)
+                    .style(Style::new().text_wrap(false))
+                    .build(),
+            )
+            .child(
+                rule(0.0)
+                    .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
+                    .build(),
+            )
+            .build()
+    }
+
     pub(crate) fn comparison(center: f32, highlighted: bool) -> Element {
         let shade = BLACK.with_alpha(0.35);
         let light = WHITE.with_alpha(if highlighted { 0.40 } else { 0.24 });

@@ -42,7 +42,6 @@ tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util", "net", "io-util"] }
 artisan-api = { workspace = true, features = ["tls"] }
 reqwest = { workspace = true, features = ["json"] }
-serde_json.workspace = true
 test-support = { workspace = true, features = ["tokio"] }
 
 [[test]]

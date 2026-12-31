@@ -135,7 +135,7 @@ pub(crate) fn list() -> Vec<Tool> {
             "Scroll an element into view (ref) or the page by dy pixels (positive is down).",
             || json!({"tab":tab(),"ref":element(),"dy":{"type":"integer"}}),
             &["tab"],
-            true,
+            false,
         ),
         tool(
             "wait_for",

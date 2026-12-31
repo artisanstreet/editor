@@ -62,25 +62,7 @@ fn write_tone() -> Result<PathBuf, String> {
             sample
         })
         .collect();
-    let data = RATE * 2;
-    let mut bytes = Vec::new();
-    bytes.extend_from_slice(b"RIFF");
-    bytes.extend_from_slice(&(36 + data).to_le_bytes());
-    bytes.extend_from_slice(b"WAVEfmt ");
-    for field in [
-        16u32.to_le_bytes(),
-        [1, 0, 1, 0],
-        RATE.to_le_bytes(),
-        (RATE * 2).to_le_bytes(),
-        [2, 0, 16, 0],
-    ] {
-        bytes.extend_from_slice(&field);
-    }
-    bytes.extend_from_slice(b"data");
-    bytes.extend_from_slice(&data.to_le_bytes());
-    for sample in samples {
-        bytes.extend_from_slice(&sample.to_le_bytes());
-    }
+    let bytes = test_support::audio::wav(1, RATE, &samples);
     let path = std::env::temp_dir().join("artisan-audio-tone.wav");
     std::fs::write(&path, bytes)
         .map_err(|error| format!("Couldn't write {}: {error}", path.display()))?;

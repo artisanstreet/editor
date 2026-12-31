@@ -1,17 +1,32 @@
+#[cfg(windows)]
+#[path = "windows/video/foundation.rs"]
+mod foundation;
+#[cfg(windows)]
+#[path = "windows/video/hardware.rs"]
+mod hardware;
+#[cfg(target_os = "linux")]
 #[expect(
     unsafe_code,
     reason = "hardware encoding goes through the VA-API of the graphics driver"
 )]
+#[path = "linux/video/hardware.rs"]
 mod hardware;
+#[cfg(target_os = "linux")]
+#[path = "linux/video/headers.rs"]
 mod headers;
+#[path = "linux/video/software.rs"]
 mod software;
+#[path = "linux/video/yuv.rs"]
 mod yuv;
 
 use crate::shared::platform::{Image, Video};
 use artisan_api::desktop::shared::{CaptureFailure, VideoCodec};
 use hardware::HardwareError;
 use software::SoftwareError;
+#[cfg(target_os = "linux")]
 use std::sync::OnceLock;
+#[cfg(windows)]
+use std::sync::atomic::{AtomicBool, Ordering};
 use yuv::Planes;
 
 const MEGABIT: u32 = 1_000_000;
@@ -61,11 +76,34 @@ enum EncodeError {
 
 #[derive(Debug)]
 enum Machine {
+    #[cfg(target_os = "linux")]
     Hardware(hardware::Encoder),
+    #[cfg(windows)]
+    Hardware(Box<hardware::Encoder>),
     Software(Box<software::Encoder>),
 }
 
+#[cfg(windows)]
+static WITHOUT_HARDWARE: AtomicBool = AtomicBool::new(false);
+
 impl Machine {
+    #[cfg(windows)]
+    fn start(shape: Shape) -> Result<Self, EncodeError> {
+        if !WITHOUT_HARDWARE.load(Ordering::Relaxed) {
+            match hardware::Encoder::open(shape) {
+                Ok(encoder) => return Ok(Self::Hardware(Box::new(encoder))),
+                Err(error) => {
+                    tracing::info!(error = %diagnostics::chain(&error), "encode video on the processor");
+                    if error.lasting() {
+                        WITHOUT_HARDWARE.store(true, Ordering::Relaxed);
+                    }
+                }
+            }
+        }
+        Ok(Self::Software(Box::new(software::Encoder::open(shape)?)))
+    }
+
+    #[cfg(target_os = "linux")]
     fn start(shape: Shape) -> Result<Self, EncodeError> {
         static WITHOUT_HARDWARE: OnceLock<()> = OnceLock::new();
         if WITHOUT_HARDWARE.get().is_none() {
@@ -116,10 +154,16 @@ impl Encoder {
                 result => return result,
             }
         }
+        #[cfg(windows)]
+        {
+            self.running = None;
+        }
         let mut machine = Machine::start(wanted)?;
         let encoded = match machine.encode(&self.planes, true) {
             Err(error @ EncodeError::Hardware(_)) => {
                 tracing::warn!(error = %diagnostics::chain(&error), "leave video to the processor");
+                #[cfg(windows)]
+                WITHOUT_HARDWARE.store(true, Ordering::Relaxed);
                 machine = Machine::Software(Box::new(software::Encoder::open(wanted)?));
                 machine.encode(&self.planes, true)?
             }
@@ -155,6 +199,9 @@ impl Video for Encoder {
     }
 }
 
-#[cfg(test)]
-#[path = "../../../../tests/shared/platform/linux/video.rs"]
+#[cfg(all(test, target_os = "linux"))]
+#[path = "../../../tests/shared/platform/linux/video.rs"]
+mod tests;
+#[cfg(all(test, windows))]
+#[path = "../../../tests/shared/platform/windows/video.rs"]
 mod tests;

@@ -6,7 +6,7 @@ const ACCOUNT: &str = "acct_dial";
 const MACHINE: &str = "mch_dial";
 const CORE_URL: &str = "http://127.0.0.1:1";
 
-fn write_files(files: &EditorFiles) {
+fn write_account(files: &EditorFiles) {
     let profile = serde_json::json!({
         "account_id": ACCOUNT,
         "email": "dial@example.invalid",
@@ -26,12 +26,14 @@ fn write_files(files: &EditorFiles) {
     });
     std::fs::write(files.dir.join("account.json"), account.to_string())
         .expect("the fixture file is written");
+}
+
+fn write_host(files: &EditorFiles, address: &str, fingerprint: &str) {
     let hosts = serde_json::json!({
         "hosts": [HostConfig {
             id: HostId(MACHINE.into()),
             name: "Local Forge".into(),
-            address: "127.0.0.1:1".into(),
-            fingerprint: "0".repeat(64),
+            address:address.into(),fingerprint:fingerprint.into(),
             kind: HostKind::Local,
         }],
         "last": MACHINE,
@@ -46,7 +48,8 @@ fn saved_local_forge_is_dialed_while_the_binding_read_is_pending() {
     let files = EditorFiles {
         dir: directory.path().to_owned(),
     };
-    write_files(&files);
+    write_account(&files);
+    write_host(&files, "127.0.0.1:1", &"0".repeat(64));
     let (release, blocked) = mpsc::channel::<()>();
     let blocked = Mutex::new(blocked);
     let services = Services::new(
@@ -111,35 +114,8 @@ fn startup_prefetch_hydrates_a_saved_local_forge_in_one_state_request() {
         dir: directory.path().to_owned(),
     };
     let _identity = files.identity().unwrap();
-    let profile = serde_json::json!({
-        "account_id": ACCOUNT,
-        "email": "dial@example.invalid",
-        "display_name": "Dial",
-        "totp_enrolled": false,
-        "machines": [{
-            "id": MACHINE,
-            "label": "Local Forge",
-            "public_key": {"kty": "OKP", "crv": "Ed25519", "x": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"},
-            "created_at": "2026-01-01T00:00:00.000Z"
-        }]
-    });
-    let account = serde_json::json!({
-        "base_url": CORE_URL,
-        "session_token": "dial-session",
-        "profile": profile,
-    });
-    std::fs::write(files.dir.join("account.json"), account.to_string()).unwrap();
-    let hosts = serde_json::json!({
-        "hosts": [HostConfig {
-            id: HostId(MACHINE.into()),
-            name: "Local Forge".into(),
-            address: forge.address().to_owned(),
-            fingerprint: forge.fingerprint().to_owned(),
-            kind: HostKind::Local,
-        }],
-        "last": MACHINE,
-    });
-    std::fs::write(files.dir.join("hosts.json"), hosts.to_string()).unwrap();
+    write_account(&files);
+    write_host(&files, forge.address(), forge.fingerprint());
 
     let prefetch = editor_aqua::core::StartupPrefetch::start(files.clone());
     test_support::wait::wait_until(
@@ -263,8 +239,7 @@ fn a_pairing_that_cannot_be_saved_is_not_left_connected_and_can_be_retried() {
     let files = EditorFiles {
         dir: directory.path().to_owned(),
     };
-    write_files(&files);
-    std::fs::remove_file(files.dir.join("hosts.json")).unwrap();
+    write_account(&files);
     let (address, certificate, pairings) =
         editor_aqua::core::runtime::runtime().block_on(pair_server());
     let invite = serde_json::json!({

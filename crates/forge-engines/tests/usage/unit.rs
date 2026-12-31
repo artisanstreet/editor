@@ -1,6 +1,5 @@
 use super::*;
 #[cfg(unix)]
-use artisan_api::Plan;
 #[cfg(unix)]
 use std::sync::Arc;
 
@@ -314,15 +313,17 @@ async fn overlapping_forced_usage_reads_share_the_same_probe() {
 #[tokio::test]
 async fn a_failed_read_keeps_the_last_good_one() {
     use std::os::unix::fs::PermissionsExt as _;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::Builder::new()
+        .prefix("Claude home ")
+        .tempdir()
+        .unwrap();
     let fail = dir.path().join("fail");
     let binary = dir.path().join("claude");
     let result = "Current week (all models): 34% used · resets Oct 13, 9:59pm (UTC)";
     std::fs::write(
         &binary,
         format!(
-            "#!/bin/sh\n[ -e {fail} ] && exit 1\necho '{{\"result\":\"{result}\"}}'\n",
-            fail = fail.display()
+            "#!/bin/sh\nif [ -e fail ]; then : > failed; exit 1; fi\necho '{{\"result\":\"{result}\"}}'\n"
         ),
     )
     .unwrap();
@@ -332,6 +333,10 @@ async fn a_failed_read_keeps_the_last_good_one() {
     let good = read(true).await.expect("the first read");
     std::fs::write(&fail, "").unwrap();
     let after = read(true).await;
+    assert!(
+        dir.path().join("failed").exists(),
+        "the second CLI call took its error path"
+    );
     assert_eq!(
         after.as_ref(),
         Some(&good),

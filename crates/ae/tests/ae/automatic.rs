@@ -33,7 +33,7 @@ fn run(home: &Path, key: &SigningKey, args: &[&str]) -> Output {
         .args(args)
         .env(
             "ARTISAN_RELEASE_PUBLIC_KEY_HEX",
-            hex(&key.verifying_key().to_bytes()),
+            hex::encode(key.verifying_key().to_bytes()),
         )
         .output()
         .expect("run the installed ae")
@@ -304,7 +304,7 @@ fn ordinary_use_updates_the_editor_on_disk_without_closing_it_or_changing_other_
     let replacement = fs::read("/bin/true").unwrap();
     fs::write(release.join("editor"), &replacement).unwrap();
     signed["artifacts"].as_array_mut().unwrap().push(serde_json::json!({
-        "app":"editor", "os":"linux", "arch":std::env::consts::ARCH, "file":"editor", "sha256":hex(&Sha256::digest(&replacement)),
+        "app":"editor", "os":"linux", "arch":std::env::consts::ARCH, "file":"editor", "sha256":hex::encode(Sha256::digest(&replacement)),
     }));
     let contents = serde_json::to_vec(&signed).unwrap();
     fs::write(manifest, &contents).unwrap();

@@ -1,497 +1,257 @@
 use crate::AssetId;
 use std::path::Path;
 
-const LIGHT_NAMES: &[(&str, AssetId)] = &[
-    (".bunrc", AssetId::JETBRAINS_2023_BUN),
-    (".dockerignore", AssetId::JETBRAINS_2023_IGNORED),
-    (".editorconfig", AssetId::JETBRAINS_2023_EDITORCONFIG),
-    (".env", AssetId::JETBRAINS_2023_ANYTYPE),
-    (".env.development", AssetId::JETBRAINS_2023_ANYTYPE),
-    (".env.development.local", AssetId::JETBRAINS_2023_ANYTYPE),
-    (".env.example", AssetId::JETBRAINS_2023_ANYTYPE),
-    (".env.local", AssetId::JETBRAINS_2023_ANYTYPE),
-    (".env.production", AssetId::JETBRAINS_2023_ANYTYPE),
-    (".env.production.local", AssetId::JETBRAINS_2023_ANYTYPE),
-    (".env.test", AssetId::JETBRAINS_2023_ANYTYPE),
-    (".env.test.local", AssetId::JETBRAINS_2023_ANYTYPE),
-    (".eslintignore", AssetId::JETBRAINS_2023_ESLINT),
-    (".eslintrc", AssetId::JETBRAINS_2023_ESLINT),
-    (".eslintrc.cjs", AssetId::JETBRAINS_2023_ESLINT),
-    (".eslintrc.js", AssetId::JETBRAINS_2023_ESLINT),
-    (".eslintrc.json", AssetId::JETBRAINS_2023_ESLINT),
-    (".eslintrc.ts", AssetId::JETBRAINS_2023_ESLINT),
-    (".eslintrc.yaml", AssetId::JETBRAINS_2023_ESLINT),
-    (".eslintrc.yml", AssetId::JETBRAINS_2023_ESLINT),
-    (".git-blame-ignore-revs", AssetId::JETBRAINS_2023_GITIGNORE),
-    (".gitattributes", AssetId::JETBRAINS_2023_GITIGNORE),
-    (".gitignore", AssetId::JETBRAINS_2023_GITIGNORE),
-    (".gitkeep", AssetId::JETBRAINS_2023_GITIGNORE),
-    (".gitmodules", AssetId::JETBRAINS_2023_GITIGNORE),
-    (".node-version", AssetId::JETBRAINS_2023_NODEJS),
-    (".npmrc", AssetId::JETBRAINS_2023_NPM),
-    (".nvmrc", AssetId::JETBRAINS_2023_NODEJS),
-    (".prettierignore", AssetId::JETBRAINS_2023_PRETTIER),
-    (".prettierrc", AssetId::JETBRAINS_2023_PRETTIER),
-    (".prettierrc.cjs", AssetId::JETBRAINS_2023_PRETTIER),
-    (".prettierrc.cts", AssetId::JETBRAINS_2023_PRETTIER),
-    (".prettierrc.js", AssetId::JETBRAINS_2023_PRETTIER),
-    (".prettierrc.json", AssetId::JETBRAINS_2023_PRETTIER),
-    (".prettierrc.json5", AssetId::JETBRAINS_2023_PRETTIER),
-    (".prettierrc.mjs", AssetId::JETBRAINS_2023_PRETTIER),
-    (".prettierrc.mts", AssetId::JETBRAINS_2023_PRETTIER),
-    (".prettierrc.toml", AssetId::JETBRAINS_2023_PRETTIER),
-    (".prettierrc.ts", AssetId::JETBRAINS_2023_PRETTIER),
-    (".prettierrc.yaml", AssetId::JETBRAINS_2023_PRETTIER),
-    (".prettierrc.yml", AssetId::JETBRAINS_2023_PRETTIER),
-    (".yarnrc", AssetId::JETBRAINS_2023_YARN),
-    ("cmakecache.txt", AssetId::JETBRAINS_2023_CONFIG),
-    ("cmakelists.txt", AssetId::JETBRAINS_2023_CMAKE),
-    ("cargo.lock", AssetId::JETBRAINS_2023_CARGOLOCK),
-    ("cargo.toml", AssetId::JETBRAINS_2023_CARGO),
-    (
-        "directory.build.props",
-        AssetId::JETBRAINS_2023_PROJECTPROPERTIES,
-    ),
-    ("dockerfile", AssetId::JETBRAINS_2023_DOCKER),
-    ("dockerfile.dev", AssetId::JETBRAINS_2023_DOCKER),
-    ("dockerfile.prod", AssetId::JETBRAINS_2023_DOCKER),
-    ("dockerfile.production", AssetId::JETBRAINS_2023_DOCKER),
-    ("dockerfile.staging", AssetId::JETBRAINS_2023_DOCKER),
-    ("dockerfile.test", AssetId::JETBRAINS_2023_DOCKER),
-    ("gemfile", AssetId::JETBRAINS_2023_RUBYGEMS),
-    ("gemfile.lock", AssetId::JETBRAINS_2023_RUBYGEMS),
-    ("makefile", AssetId::JETBRAINS_2023_MAKEFILE),
-    ("readme", AssetId::JETBRAINS_2023_MARKDOWN),
-    ("angular.json", AssetId::JETBRAINS_2023_ANGULARJS),
-    ("biome.json", AssetId::JETBRAINS_2023_BIOMEJS),
-    ("bun.lock", AssetId::JETBRAINS_2023_BUN),
-    ("bunfig.toml", AssetId::JETBRAINS_2023_BUN),
-    ("dune", AssetId::JETBRAINS_2023_DUNE),
-    ("dune-project", AssetId::JETBRAINS_2023_DUNE),
-    ("go.mod", AssetId::JETBRAINS_2023_GOMOD),
-    ("go.sum", AssetId::JETBRAINS_2023_GOSUM),
-    ("go.work", AssetId::JETBRAINS_2023_GOWORK),
-    ("pnpm-lock.yaml", AssetId::JETBRAINS_2023_PNPM),
-    ("pnpm-workspace.yaml", AssetId::JETBRAINS_2023_PNPM),
-    ("pnpm.lock", AssetId::JETBRAINS_2023_PNPM),
-    ("postcss.config.cjs", AssetId::JETBRAINS_2023_POSTCSS),
-    ("postcss.config.js", AssetId::JETBRAINS_2023_POSTCSS),
-    ("postcss.config.ts", AssetId::JETBRAINS_2023_POSTCSS),
-    ("prettier.config.cjs", AssetId::JETBRAINS_2023_PRETTIER),
-    ("prettier.config.cts", AssetId::JETBRAINS_2023_PRETTIER),
-    ("prettier.config.js", AssetId::JETBRAINS_2023_PRETTIER),
-    ("prettier.config.mjs", AssetId::JETBRAINS_2023_PRETTIER),
-    ("prettier.config.mts", AssetId::JETBRAINS_2023_PRETTIER),
-    ("prettier.config.ts", AssetId::JETBRAINS_2023_PRETTIER),
-    ("rust-toolchain.toml", AssetId::JETBRAINS_2023_CARGO),
-    ("tailwind.config.cjs", AssetId::JETBRAINS_2023_TAILWIND),
-    ("tailwind.config.js", AssetId::JETBRAINS_2023_TAILWIND),
-    ("tailwind.config.ts", AssetId::JETBRAINS_2023_TAILWIND),
-    ("vercel.json", AssetId::JETBRAINS_2023_VERCEL),
-    ("vite.config.cjs", AssetId::JETBRAINS_2023_VITE),
-    ("vite.config.js", AssetId::JETBRAINS_2023_VITE),
-    ("vite.config.ts", AssetId::JETBRAINS_2023_VITE),
-    ("yarn.lock", AssetId::JETBRAINS_2023_YARN),
-];
-const LIGHT_EXTENSIONS: &[(&str, AssetId)] = &[
-    ("7z", AssetId::JETBRAINS_2023_ARCHIVE),
-    ("accdb", AssetId::JETBRAINS_2023_DBMS),
-    ("as", AssetId::JETBRAINS_2023_ACTIONSCRIPT),
-    ("bash", AssetId::JETBRAINS_2023_SHELL),
-    ("bat", AssetId::JETBRAINS_2023_SHELL),
-    ("beam", AssetId::JETBRAINS_2023_BEAM),
-    ("c", AssetId::JETBRAINS_2023_C),
-    ("c++m", AssetId::JETBRAINS_2023_CPP),
-    ("c3", AssetId::JETBRAINS_2023_C3),
-    ("c3i", AssetId::JETBRAINS_2023_C3INTERFACE),
-    ("c3l", AssetId::JETBRAINS_2023_C3LIBRARY),
-    ("c3t", AssetId::JETBRAINS_2023_C3TEST),
-    ("cc", AssetId::JETBRAINS_2023_CPP),
-    ("ccm", AssetId::JETBRAINS_2023_CPP),
-    ("cfg", AssetId::JETBRAINS_2023_CONFIG),
-    ("cjs", AssetId::JETBRAINS_2023_JAVASCRIPT),
-    ("clj", AssetId::JETBRAINS_2023_CLOJURE),
-    ("cljc", AssetId::JETBRAINS_2023_CLOJURE),
-    ("cljs", AssetId::JETBRAINS_2023_CLOJURE),
-    ("cmake", AssetId::JETBRAINS_2023_CMAKE),
-    ("cnf", AssetId::JETBRAINS_2023_CONFIG),
-    ("conf", AssetId::JETBRAINS_2023_CONFIG),
-    ("config", AssetId::JETBRAINS_2023_CONFIG),
-    ("cpp", AssetId::JETBRAINS_2023_CPP),
-    ("cppm", AssetId::JETBRAINS_2023_CPP),
-    ("cs", AssetId::JETBRAINS_2023_CS),
-    ("cshtml", AssetId::JETBRAINS_2023_CSHTML),
-    ("csproj", AssetId::JETBRAINS_2023_CSPROJ),
-    ("css", AssetId::JETBRAINS_2023_CSS),
-    ("csv", AssetId::JETBRAINS_2023_CSV),
-    ("cts", AssetId::JETBRAINS_2023_TYPESCRIPT),
-    ("cu", AssetId::JETBRAINS_2023_CU),
-    ("cuh", AssetId::JETBRAINS_2023_CUH),
-    ("cxx", AssetId::JETBRAINS_2023_CPP),
-    ("cxxm", AssetId::JETBRAINS_2023_CPP),
-    ("dart", AssetId::JETBRAINS_2023_DART),
-    ("db", AssetId::JETBRAINS_2023_DBMS),
-    ("db3", AssetId::JETBRAINS_2023_DBMS),
-    ("dbf", AssetId::JETBRAINS_2023_DBMS),
-    ("dockerfile", AssetId::JETBRAINS_2023_DOCKER),
-    ("edn", AssetId::JETBRAINS_2023_CLOJURE),
-    ("eex", AssetId::JETBRAINS_2023_EEX),
-    ("eot", AssetId::JETBRAINS_2023_FONT),
-    ("erb", AssetId::JETBRAINS_2023_ERBFILE),
-    ("erl", AssetId::JETBRAINS_2023_ERLANG),
-    ("ex", AssetId::JETBRAINS_2023_ELIXIR),
-    ("exe", AssetId::JETBRAINS_2023_APPLICATION),
-    ("exs", AssetId::JETBRAINS_2023_ELIXIR),
-    ("frm", AssetId::JETBRAINS_2023_DBMS),
-    ("gif", AssetId::JETBRAINS_2023_IMAGE),
-    ("gleam", AssetId::JETBRAINS_2023_GLEAM),
-    ("go", AssetId::JETBRAINS_2023_GO),
-    ("gql", AssetId::JETBRAINS_2023_GRAPHQL),
-    ("graphql", AssetId::JETBRAINS_2023_GRAPHQL),
-    ("gz", AssetId::JETBRAINS_2023_ARCHIVE),
-    ("h", AssetId::JETBRAINS_2023_H),
-    ("handlebars", AssetId::JETBRAINS_2023_HANDLEBARSJSON),
-    ("hbs", AssetId::JETBRAINS_2023_HANDLEBARSJSON),
-    ("hcl", AssetId::JETBRAINS_2023_HCL_LIGHT),
-    ("heex", AssetId::JETBRAINS_2023_EEX),
-    ("hh", AssetId::JETBRAINS_2023_H),
-    ("hpp", AssetId::JETBRAINS_2023_H),
-    ("hs", AssetId::JETBRAINS_2023_HASKELL),
-    ("html", AssetId::JETBRAINS_2023_HTML),
-    ("http", AssetId::JETBRAINS_2023_HTTP),
-    ("hxx", AssetId::JETBRAINS_2023_H),
-    ("ibd", AssetId::JETBRAINS_2023_DBMS),
-    ("ico", AssetId::JETBRAINS_2023_IMAGE),
-    ("ino", AssetId::JETBRAINS_2023_INO),
-    ("ipynb", AssetId::JETBRAINS_2023_JUPYTER),
-    ("ixx", AssetId::JETBRAINS_2023_CPP),
-    ("java", AssetId::JETBRAINS_2023_JAVA),
-    ("jinja", AssetId::JETBRAINS_2023_HTML),
-    ("jpeg", AssetId::JETBRAINS_2023_IMAGE),
-    ("jpg", AssetId::JETBRAINS_2023_IMAGE),
-    ("js", AssetId::JETBRAINS_2023_JAVASCRIPT),
-    ("json", AssetId::JETBRAINS_2023_JSON),
-    ("json5", AssetId::JETBRAINS_2023_JSON),
-    ("jsonc", AssetId::JETBRAINS_2023_JSON),
-    ("jsx", AssetId::JETBRAINS_2023_JSX),
-    ("kt", AssetId::JETBRAINS_2023_KOTLIN),
-    ("kts", AssetId::JETBRAINS_2023_KOTLINSCRIPT),
-    ("leex", AssetId::JETBRAINS_2023_EEX),
-    ("less", AssetId::JETBRAINS_2023_LESS),
-    ("lock", AssetId::JETBRAINS_2023_LOCK),
-    ("lua", AssetId::JETBRAINS_2023_LUA),
-    ("md", AssetId::JETBRAINS_2023_MARKDOWN),
-    ("mdb", AssetId::JETBRAINS_2023_DBMS),
-    ("mdx", AssetId::JETBRAINS_2023_MDX),
-    ("mjs", AssetId::JETBRAINS_2023_JAVASCRIPT),
-    ("ml", AssetId::JETBRAINS_2023_ML),
-    ("mli", AssetId::JETBRAINS_2023_MLI),
-    ("mts", AssetId::JETBRAINS_2023_TYPESCRIPT),
-    ("ndf", AssetId::JETBRAINS_2023_DBMS),
-    ("opam", AssetId::JETBRAINS_2023_OPAM),
-    ("ora", AssetId::JETBRAINS_2023_DBMS),
-    ("otf", AssetId::JETBRAINS_2023_FONT),
-    ("php", AssetId::JETBRAINS_2023_PHP),
-    ("png", AssetId::JETBRAINS_2023_IMAGE),
-    ("properties", AssetId::JETBRAINS_2023_PROPERTIES),
-    ("proto", AssetId::JETBRAINS_2023_PROTOFILE),
-    ("ps1", AssetId::JETBRAINS_2023_SHELL),
-    ("py", AssetId::JETBRAINS_2023_PYTHON),
-    ("pyc", AssetId::JETBRAINS_2023_PYTHON),
-    ("pyi", AssetId::JETBRAINS_2023_PYTHON),
-    ("rake", AssetId::JETBRAINS_2023_RAKETASK),
-    ("rar", AssetId::JETBRAINS_2023_ARCHIVE),
-    ("razor", AssetId::JETBRAINS_2023_CSHTML),
-    ("rb", AssetId::JETBRAINS_2023_RUBY),
-    ("rego", AssetId::JETBRAINS_2023_REGO),
-    ("rest", AssetId::JETBRAINS_2023_HTTP),
-    ("rs", AssetId::JETBRAINS_2023_RUSTFILE),
-    ("sass", AssetId::JETBRAINS_2023_SCSS),
-    ("scala", AssetId::JETBRAINS_2023_SCALA),
-    ("scss", AssetId::JETBRAINS_2023_SCSS),
-    ("sh", AssetId::JETBRAINS_2023_SHELL),
-    ("slim", AssetId::JETBRAINS_2023_SLIM),
-    ("sln", AssetId::JETBRAINS_2023_SOLUTION),
-    ("sql", AssetId::JETBRAINS_2023_SQL),
-    ("sqlite", AssetId::JETBRAINS_2023_DBMS),
-    ("sqlite3", AssetId::JETBRAINS_2023_DBMS),
-    ("svelte", AssetId::JETBRAINS_2023_SVELTE),
-    ("svg", AssetId::JETBRAINS_2023_IMAGE),
-    ("swift", AssetId::JETBRAINS_2023_SWIFT),
-    ("tar", AssetId::JETBRAINS_2023_ARCHIVE),
-    ("test.js", AssetId::JETBRAINS_2023_JSTEST),
-    ("test.jsx", AssetId::JETBRAINS_2023_JSXTEST),
-    ("test.ts", AssetId::JETBRAINS_2023_TSTEST),
-    ("test.tsx", AssetId::JETBRAINS_2023_TSXTEST),
-    ("tf", AssetId::JETBRAINS_2023_TERRAFORM),
-    ("tofu", AssetId::JETBRAINS_2023_OPENTOFU),
-    ("toml", AssetId::JETBRAINS_2023_TOML),
-    ("ts", AssetId::JETBRAINS_2023_TYPESCRIPT),
-    ("tsx", AssetId::JETBRAINS_2023_TSX),
-    ("ttf", AssetId::JETBRAINS_2023_FONT),
-    ("v", AssetId::JETBRAINS_2023_VLANG),
-    ("vsh", AssetId::JETBRAINS_2023_VLANG),
-    ("vue", AssetId::JETBRAINS_2023_VUEJS),
-    ("webp", AssetId::JETBRAINS_2023_IMAGE),
-    ("woff", AssetId::JETBRAINS_2023_FONT),
-    ("xml", AssetId::JETBRAINS_2023_XML),
-    ("yaml", AssetId::JETBRAINS_2023_YAML),
-    ("yml", AssetId::JETBRAINS_2023_YAML),
-    ("zig", AssetId::JETBRAINS_2023_ZIG),
-    ("zip", AssetId::JETBRAINS_2023_ARCHIVE),
-    ("zsh", AssetId::JETBRAINS_2023_SHELL),
-];
+macro_rules! icons {
+    ($light:ident, $dark:ident; $($key:literal => $day:ident, $night:ident;)* $(dark $extra:literal => $id:ident;)*) => {
+        const $light: &[(&str, AssetId)] = &[$(($key, AssetId::$day)),*];
+        const $dark: &[(&str, AssetId)] = &[$(($key, AssetId::$night),)* $(($extra, AssetId::$id)),*];
+    };
+}
+
+icons! { LIGHT_NAMES, DARK_NAMES;
+    ".bunrc" => JETBRAINS_2023_BUN, JETBRAINS_2023_BUN;
+    ".dockerignore" => JETBRAINS_2023_IGNORED, JETBRAINS_2023_IGNORED_DARK;
+    ".editorconfig" => JETBRAINS_2023_EDITORCONFIG, JETBRAINS_2023_EDITORCONFIG_DARK;
+    ".env" => JETBRAINS_2023_ANYTYPE, JETBRAINS_2023_ANYTYPE_DARK;
+    ".env.development" => JETBRAINS_2023_ANYTYPE, JETBRAINS_2023_ANYTYPE_DARK;
+    ".env.development.local" => JETBRAINS_2023_ANYTYPE, JETBRAINS_2023_ANYTYPE_DARK;
+    ".env.example" => JETBRAINS_2023_ANYTYPE, JETBRAINS_2023_ANYTYPE_DARK;
+    ".env.local" => JETBRAINS_2023_ANYTYPE, JETBRAINS_2023_ANYTYPE_DARK;
+    ".env.production" => JETBRAINS_2023_ANYTYPE, JETBRAINS_2023_ANYTYPE_DARK;
+    ".env.production.local" => JETBRAINS_2023_ANYTYPE, JETBRAINS_2023_ANYTYPE_DARK;
+    ".env.test" => JETBRAINS_2023_ANYTYPE, JETBRAINS_2023_ANYTYPE_DARK;
+    ".env.test.local" => JETBRAINS_2023_ANYTYPE, JETBRAINS_2023_ANYTYPE_DARK;
+    ".eslintignore" => JETBRAINS_2023_ESLINT, JETBRAINS_2023_ESLINT;
+    ".eslintrc" => JETBRAINS_2023_ESLINT, JETBRAINS_2023_ESLINT;
+    ".eslintrc.cjs" => JETBRAINS_2023_ESLINT, JETBRAINS_2023_ESLINT;
+    ".eslintrc.js" => JETBRAINS_2023_ESLINT, JETBRAINS_2023_ESLINT;
+    ".eslintrc.json" => JETBRAINS_2023_ESLINT, JETBRAINS_2023_ESLINT;
+    ".eslintrc.ts" => JETBRAINS_2023_ESLINT, JETBRAINS_2023_ESLINT;
+    ".eslintrc.yaml" => JETBRAINS_2023_ESLINT, JETBRAINS_2023_ESLINT;
+    ".eslintrc.yml" => JETBRAINS_2023_ESLINT, JETBRAINS_2023_ESLINT;
+    ".git-blame-ignore-revs" => JETBRAINS_2023_GITIGNORE, JETBRAINS_2023_GITIGNORE;
+    ".gitattributes" => JETBRAINS_2023_GITIGNORE, JETBRAINS_2023_GITIGNORE;
+    ".gitignore" => JETBRAINS_2023_GITIGNORE, JETBRAINS_2023_GITIGNORE;
+    ".gitkeep" => JETBRAINS_2023_GITIGNORE, JETBRAINS_2023_GITIGNORE;
+    ".gitmodules" => JETBRAINS_2023_GITIGNORE, JETBRAINS_2023_GITIGNORE;
+    ".node-version" => JETBRAINS_2023_NODEJS, JETBRAINS_2023_NODEJS_DARK;
+    ".npmrc" => JETBRAINS_2023_NPM, JETBRAINS_2023_NPM_DARK;
+    ".nvmrc" => JETBRAINS_2023_NODEJS, JETBRAINS_2023_NODEJS_DARK;
+    ".prettierignore" => JETBRAINS_2023_PRETTIER, JETBRAINS_2023_PRETTIER_DARK;
+    ".prettierrc" => JETBRAINS_2023_PRETTIER, JETBRAINS_2023_PRETTIER_DARK;
+    ".prettierrc.cjs" => JETBRAINS_2023_PRETTIER, JETBRAINS_2023_PRETTIER_DARK;
+    ".prettierrc.cts" => JETBRAINS_2023_PRETTIER, JETBRAINS_2023_PRETTIER_DARK;
+    ".prettierrc.js" => JETBRAINS_2023_PRETTIER, JETBRAINS_2023_PRETTIER_DARK;
+    ".prettierrc.json" => JETBRAINS_2023_PRETTIER, JETBRAINS_2023_PRETTIER_DARK;
+    ".prettierrc.json5" => JETBRAINS_2023_PRETTIER, JETBRAINS_2023_PRETTIER_DARK;
+    ".prettierrc.mjs" => JETBRAINS_2023_PRETTIER, JETBRAINS_2023_PRETTIER_DARK;
+    ".prettierrc.mts" => JETBRAINS_2023_PRETTIER, JETBRAINS_2023_PRETTIER_DARK;
+    ".prettierrc.toml" => JETBRAINS_2023_PRETTIER, JETBRAINS_2023_PRETTIER_DARK;
+    ".prettierrc.ts" => JETBRAINS_2023_PRETTIER, JETBRAINS_2023_PRETTIER_DARK;
+    ".prettierrc.yaml" => JETBRAINS_2023_PRETTIER, JETBRAINS_2023_PRETTIER_DARK;
+    ".prettierrc.yml" => JETBRAINS_2023_PRETTIER, JETBRAINS_2023_PRETTIER_DARK;
+    ".yarnrc" => JETBRAINS_2023_YARN, JETBRAINS_2023_YARN;
+    "cmakecache.txt" => JETBRAINS_2023_CONFIG, JETBRAINS_2023_CONFIG_DARK;
+    "cmakelists.txt" => JETBRAINS_2023_CMAKE, JETBRAINS_2023_CMAKE_DARK;
+    "cargo.lock" => JETBRAINS_2023_CARGOLOCK, JETBRAINS_2023_CARGOLOCK_DARK;
+    "cargo.toml" => JETBRAINS_2023_CARGO, JETBRAINS_2023_CARGO_DARK;
+    "directory.build.props" => JETBRAINS_2023_PROJECTPROPERTIES, JETBRAINS_2023_PROJECTPROPERTIES_DARK;
+    "dockerfile" => JETBRAINS_2023_DOCKER, JETBRAINS_2023_DOCKER_DARK;
+    "dockerfile.dev" => JETBRAINS_2023_DOCKER, JETBRAINS_2023_DOCKER_DARK;
+    "dockerfile.prod" => JETBRAINS_2023_DOCKER, JETBRAINS_2023_DOCKER_DARK;
+    "dockerfile.production" => JETBRAINS_2023_DOCKER, JETBRAINS_2023_DOCKER_DARK;
+    "dockerfile.staging" => JETBRAINS_2023_DOCKER, JETBRAINS_2023_DOCKER_DARK;
+    "dockerfile.test" => JETBRAINS_2023_DOCKER, JETBRAINS_2023_DOCKER_DARK;
+    "gemfile" => JETBRAINS_2023_RUBYGEMS, JETBRAINS_2023_RUBYGEMS_DARK;
+    "gemfile.lock" => JETBRAINS_2023_RUBYGEMS, JETBRAINS_2023_RUBYGEMS_DARK;
+    "makefile" => JETBRAINS_2023_MAKEFILE, JETBRAINS_2023_MAKEFILE_DARK;
+    "readme" => JETBRAINS_2023_MARKDOWN, JETBRAINS_2023_MARKDOWN_DARK;
+    "angular.json" => JETBRAINS_2023_ANGULARJS, JETBRAINS_2023_ANGULARJS;
+    "biome.json" => JETBRAINS_2023_BIOMEJS, JETBRAINS_2023_BIOMEJS;
+    "bun.lock" => JETBRAINS_2023_BUN, JETBRAINS_2023_BUN;
+    "bunfig.toml" => JETBRAINS_2023_BUN, JETBRAINS_2023_BUN;
+    "dune" => JETBRAINS_2023_DUNE, JETBRAINS_2023_DUNE;
+    "dune-project" => JETBRAINS_2023_DUNE, JETBRAINS_2023_DUNE;
+    "go.mod" => JETBRAINS_2023_GOMOD, JETBRAINS_2023_GOMOD_DARK;
+    "go.sum" => JETBRAINS_2023_GOSUM, JETBRAINS_2023_GOSUM_DARK;
+    "go.work" => JETBRAINS_2023_GOWORK, JETBRAINS_2023_GOWORK_DARK;
+    "pnpm-lock.yaml" => JETBRAINS_2023_PNPM, JETBRAINS_2023_PNPM_DARK;
+    "pnpm-workspace.yaml" => JETBRAINS_2023_PNPM, JETBRAINS_2023_PNPM_DARK;
+    "pnpm.lock" => JETBRAINS_2023_PNPM, JETBRAINS_2023_PNPM_DARK;
+    "postcss.config.cjs" => JETBRAINS_2023_POSTCSS, JETBRAINS_2023_POSTCSS;
+    "postcss.config.js" => JETBRAINS_2023_POSTCSS, JETBRAINS_2023_POSTCSS;
+    "postcss.config.ts" => JETBRAINS_2023_POSTCSS, JETBRAINS_2023_POSTCSS;
+    "prettier.config.cjs" => JETBRAINS_2023_PRETTIER, JETBRAINS_2023_PRETTIER_DARK;
+    "prettier.config.cts" => JETBRAINS_2023_PRETTIER, JETBRAINS_2023_PRETTIER_DARK;
+    "prettier.config.js" => JETBRAINS_2023_PRETTIER, JETBRAINS_2023_PRETTIER_DARK;
+    "prettier.config.mjs" => JETBRAINS_2023_PRETTIER, JETBRAINS_2023_PRETTIER_DARK;
+    "prettier.config.mts" => JETBRAINS_2023_PRETTIER, JETBRAINS_2023_PRETTIER_DARK;
+    "prettier.config.ts" => JETBRAINS_2023_PRETTIER, JETBRAINS_2023_PRETTIER_DARK;
+    "rust-toolchain.toml" => JETBRAINS_2023_CARGO, JETBRAINS_2023_CARGO_DARK;
+    "tailwind.config.cjs" => JETBRAINS_2023_TAILWIND, JETBRAINS_2023_TAILWIND;
+    "tailwind.config.js" => JETBRAINS_2023_TAILWIND, JETBRAINS_2023_TAILWIND;
+    "tailwind.config.ts" => JETBRAINS_2023_TAILWIND, JETBRAINS_2023_TAILWIND;
+    "vercel.json" => JETBRAINS_2023_VERCEL, JETBRAINS_2023_VERCEL;
+    "vite.config.cjs" => JETBRAINS_2023_VITE, JETBRAINS_2023_VITE_DARK;
+    "vite.config.js" => JETBRAINS_2023_VITE, JETBRAINS_2023_VITE_DARK;
+    "vite.config.ts" => JETBRAINS_2023_VITE, JETBRAINS_2023_VITE_DARK;
+    "yarn.lock" => JETBRAINS_2023_YARN, JETBRAINS_2023_YARN;
+}
+
+icons! { LIGHT_EXTENSIONS, DARK_EXTENSIONS;
+    "7z" => JETBRAINS_2023_ARCHIVE, JETBRAINS_2023_ARCHIVE_DARK;
+    "accdb" => JETBRAINS_2023_DBMS, JETBRAINS_2023_DBMS_DARK;
+    "as" => JETBRAINS_2023_ACTIONSCRIPT, JETBRAINS_2023_ACTIONSCRIPT_DARK;
+    "bash" => JETBRAINS_2023_SHELL, JETBRAINS_2023_SHELL_DARK;
+    "bat" => JETBRAINS_2023_SHELL, JETBRAINS_2023_SHELL_DARK;
+    "beam" => JETBRAINS_2023_BEAM, JETBRAINS_2023_BEAM;
+    "c" => JETBRAINS_2023_C, JETBRAINS_2023_C_DARK;
+    "c++m" => JETBRAINS_2023_CPP, JETBRAINS_2023_CPP_DARK;
+    "c3" => JETBRAINS_2023_C3, JETBRAINS_2023_C3_DARK;
+    "c3i" => JETBRAINS_2023_C3INTERFACE, JETBRAINS_2023_C3INTERFACE_DARK;
+    "c3l" => JETBRAINS_2023_C3LIBRARY, JETBRAINS_2023_C3LIBRARY_DARK;
+    "c3t" => JETBRAINS_2023_C3TEST, JETBRAINS_2023_C3TEST_DARK;
+    "cc" => JETBRAINS_2023_CPP, JETBRAINS_2023_CPP_DARK;
+    "ccm" => JETBRAINS_2023_CPP, JETBRAINS_2023_CPP_DARK;
+    "cfg" => JETBRAINS_2023_CONFIG, JETBRAINS_2023_CONFIG_DARK;
+    "cjs" => JETBRAINS_2023_JAVASCRIPT, JETBRAINS_2023_JAVASCRIPT_DARK;
+    "clj" => JETBRAINS_2023_CLOJURE, JETBRAINS_2023_CLOJURE;
+    "cljc" => JETBRAINS_2023_CLOJURE, JETBRAINS_2023_CLOJURE;
+    "cljs" => JETBRAINS_2023_CLOJURE, JETBRAINS_2023_CLOJURE;
+    "cmake" => JETBRAINS_2023_CMAKE, JETBRAINS_2023_CMAKE_DARK;
+    "cnf" => JETBRAINS_2023_CONFIG, JETBRAINS_2023_CONFIG_DARK;
+    "conf" => JETBRAINS_2023_CONFIG, JETBRAINS_2023_CONFIG_DARK;
+    "config" => JETBRAINS_2023_CONFIG, JETBRAINS_2023_CONFIG_DARK;
+    "cpp" => JETBRAINS_2023_CPP, JETBRAINS_2023_CPP_DARK;
+    "cppm" => JETBRAINS_2023_CPP, JETBRAINS_2023_CPP_DARK;
+    "cs" => JETBRAINS_2023_CS, JETBRAINS_2023_CS_DARK;
+    "cshtml" => JETBRAINS_2023_CSHTML, JETBRAINS_2023_CSHTML_DARK;
+    "csproj" => JETBRAINS_2023_CSPROJ, JETBRAINS_2023_CSPROJ_DARK;
+    "css" => JETBRAINS_2023_CSS, JETBRAINS_2023_CSS;
+    "csv" => JETBRAINS_2023_CSV, JETBRAINS_2023_CSV_DARK;
+    "cts" => JETBRAINS_2023_TYPESCRIPT, JETBRAINS_2023_TYPESCRIPT_DARK;
+    "cu" => JETBRAINS_2023_CU, JETBRAINS_2023_CU_DARK;
+    "cuh" => JETBRAINS_2023_CUH, JETBRAINS_2023_CUH_DARK;
+    "cxx" => JETBRAINS_2023_CPP, JETBRAINS_2023_CPP_DARK;
+    "cxxm" => JETBRAINS_2023_CPP, JETBRAINS_2023_CPP_DARK;
+    "dart" => JETBRAINS_2023_DART, JETBRAINS_2023_DART_DARK;
+    "db" => JETBRAINS_2023_DBMS, JETBRAINS_2023_DBMS_DARK;
+    "db3" => JETBRAINS_2023_DBMS, JETBRAINS_2023_DBMS_DARK;
+    "dbf" => JETBRAINS_2023_DBMS, JETBRAINS_2023_DBMS_DARK;
+    "dockerfile" => JETBRAINS_2023_DOCKER, JETBRAINS_2023_DOCKER_DARK;
+    "edn" => JETBRAINS_2023_CLOJURE, JETBRAINS_2023_CLOJURE;
+    "eex" => JETBRAINS_2023_EEX, JETBRAINS_2023_EEX_DARK;
+    "eot" => JETBRAINS_2023_FONT, JETBRAINS_2023_FONT_DARK;
+    "erb" => JETBRAINS_2023_ERBFILE, JETBRAINS_2023_ERBFILE_DARK;
+    "erl" => JETBRAINS_2023_ERLANG, JETBRAINS_2023_ERLANG;
+    "ex" => JETBRAINS_2023_ELIXIR, JETBRAINS_2023_ELIXIR_DARK;
+    "exe" => JETBRAINS_2023_APPLICATION, JETBRAINS_2023_APPLICATION_DARK;
+    "exs" => JETBRAINS_2023_ELIXIR, JETBRAINS_2023_ELIXIR_DARK;
+    "frm" => JETBRAINS_2023_DBMS, JETBRAINS_2023_DBMS_DARK;
+    "gif" => JETBRAINS_2023_IMAGE, JETBRAINS_2023_IMAGE_DARK;
+    "gleam" => JETBRAINS_2023_GLEAM, JETBRAINS_2023_GLEAM_DARK;
+    "go" => JETBRAINS_2023_GO, JETBRAINS_2023_GO_DARK;
+    "gql" => JETBRAINS_2023_GRAPHQL, JETBRAINS_2023_GRAPHQL;
+    "graphql" => JETBRAINS_2023_GRAPHQL, JETBRAINS_2023_GRAPHQL;
+    "gz" => JETBRAINS_2023_ARCHIVE, JETBRAINS_2023_ARCHIVE_DARK;
+    "h" => JETBRAINS_2023_H, JETBRAINS_2023_H_DARK;
+    "handlebars" => JETBRAINS_2023_HANDLEBARSJSON, JETBRAINS_2023_HANDLEBARSJSON_DARK;
+    "hbs" => JETBRAINS_2023_HANDLEBARSJSON, JETBRAINS_2023_HANDLEBARSJSON_DARK;
+    "hcl" => JETBRAINS_2023_HCL_LIGHT, JETBRAINS_2023_HCL_DARK;
+    "heex" => JETBRAINS_2023_EEX, JETBRAINS_2023_EEX_DARK;
+    "hh" => JETBRAINS_2023_H, JETBRAINS_2023_H_DARK;
+    "hpp" => JETBRAINS_2023_H, JETBRAINS_2023_H_DARK;
+    "hs" => JETBRAINS_2023_HASKELL, JETBRAINS_2023_HASKELL;
+    "html" => JETBRAINS_2023_HTML, JETBRAINS_2023_HTML_DARK;
+    "http" => JETBRAINS_2023_HTTP, JETBRAINS_2023_HTTP_DARK;
+    "hxx" => JETBRAINS_2023_H, JETBRAINS_2023_H_DARK;
+    "ibd" => JETBRAINS_2023_DBMS, JETBRAINS_2023_DBMS_DARK;
+    "ico" => JETBRAINS_2023_IMAGE, JETBRAINS_2023_IMAGE_DARK;
+    "ino" => JETBRAINS_2023_INO, JETBRAINS_2023_INO_DARK;
+    "ipynb" => JETBRAINS_2023_JUPYTER, JETBRAINS_2023_JUPYTER;
+    "ixx" => JETBRAINS_2023_CPP, JETBRAINS_2023_CPP_DARK;
+    "java" => JETBRAINS_2023_JAVA, JETBRAINS_2023_JAVA_DARK;
+    "jinja" => JETBRAINS_2023_HTML, JETBRAINS_2023_HTML_DARK;
+    "jpeg" => JETBRAINS_2023_IMAGE, JETBRAINS_2023_IMAGE_DARK;
+    "jpg" => JETBRAINS_2023_IMAGE, JETBRAINS_2023_IMAGE_DARK;
+    "js" => JETBRAINS_2023_JAVASCRIPT, JETBRAINS_2023_JAVASCRIPT_DARK;
+    "json" => JETBRAINS_2023_JSON, JETBRAINS_2023_JSON_DARK;
+    "json5" => JETBRAINS_2023_JSON, JETBRAINS_2023_JSON_DARK;
+    "jsonc" => JETBRAINS_2023_JSON, JETBRAINS_2023_JSON_DARK;
+    "jsx" => JETBRAINS_2023_JSX, JETBRAINS_2023_JSX_DARK;
+    "kt" => JETBRAINS_2023_KOTLIN, JETBRAINS_2023_KOTLIN_DARK;
+    "kts" => JETBRAINS_2023_KOTLINSCRIPT, JETBRAINS_2023_KOTLINSCRIPT_DARK;
+    "leex" => JETBRAINS_2023_EEX, JETBRAINS_2023_EEX_DARK;
+    "less" => JETBRAINS_2023_LESS, JETBRAINS_2023_LESS_DARK;
+    "lock" => JETBRAINS_2023_LOCK, JETBRAINS_2023_LOCK_DARK;
+    "lua" => JETBRAINS_2023_LUA, JETBRAINS_2023_LUA;
+    "md" => JETBRAINS_2023_MARKDOWN, JETBRAINS_2023_MARKDOWN_DARK;
+    "mdb" => JETBRAINS_2023_DBMS, JETBRAINS_2023_DBMS_DARK;
+    "mdx" => JETBRAINS_2023_MDX, JETBRAINS_2023_MDX;
+    "mjs" => JETBRAINS_2023_JAVASCRIPT, JETBRAINS_2023_JAVASCRIPT_DARK;
+    "ml" => JETBRAINS_2023_ML, JETBRAINS_2023_ML;
+    "mli" => JETBRAINS_2023_MLI, JETBRAINS_2023_MLI;
+    "mts" => JETBRAINS_2023_TYPESCRIPT, JETBRAINS_2023_TYPESCRIPT_DARK;
+    "ndf" => JETBRAINS_2023_DBMS, JETBRAINS_2023_DBMS_DARK;
+    "opam" => JETBRAINS_2023_OPAM, JETBRAINS_2023_OPAM;
+    "ora" => JETBRAINS_2023_DBMS, JETBRAINS_2023_DBMS_DARK;
+    "otf" => JETBRAINS_2023_FONT, JETBRAINS_2023_FONT_DARK;
+    "php" => JETBRAINS_2023_PHP, JETBRAINS_2023_PHP_DARK;
+    "png" => JETBRAINS_2023_IMAGE, JETBRAINS_2023_IMAGE_DARK;
+    "properties" => JETBRAINS_2023_PROPERTIES, JETBRAINS_2023_PROPERTIES_DARK;
+    "proto" => JETBRAINS_2023_PROTOFILE, JETBRAINS_2023_PROTOFILE_DARK;
+    "ps1" => JETBRAINS_2023_SHELL, JETBRAINS_2023_SHELL_DARK;
+    "py" => JETBRAINS_2023_PYTHON, JETBRAINS_2023_PYTHON;
+    "pyc" => JETBRAINS_2023_PYTHON, JETBRAINS_2023_PYTHON;
+    "pyi" => JETBRAINS_2023_PYTHON, JETBRAINS_2023_PYTHON;
+    "rake" => JETBRAINS_2023_RAKETASK, JETBRAINS_2023_RAKETASK_DARK;
+    "rar" => JETBRAINS_2023_ARCHIVE, JETBRAINS_2023_ARCHIVE_DARK;
+    "razor" => JETBRAINS_2023_CSHTML, JETBRAINS_2023_CSHTML_DARK;
+    "rb" => JETBRAINS_2023_RUBY, JETBRAINS_2023_RUBY_DARK;
+    "rego" => JETBRAINS_2023_REGO, JETBRAINS_2023_REGO;
+    "rest" => JETBRAINS_2023_HTTP, JETBRAINS_2023_HTTP_DARK;
+    "rs" => JETBRAINS_2023_RUSTFILE, JETBRAINS_2023_RUSTFILE_DARK;
+    "sass" => JETBRAINS_2023_SCSS, JETBRAINS_2023_SCSS;
+    "scala" => JETBRAINS_2023_SCALA, JETBRAINS_2023_SCALA_DARK;
+    "scss" => JETBRAINS_2023_SCSS, JETBRAINS_2023_SCSS;
+    "sh" => JETBRAINS_2023_SHELL, JETBRAINS_2023_SHELL_DARK;
+    "slim" => JETBRAINS_2023_SLIM, JETBRAINS_2023_SLIM_DARK;
+    "sln" => JETBRAINS_2023_SOLUTION, JETBRAINS_2023_SOLUTION_DARK;
+    "sql" => JETBRAINS_2023_SQL, JETBRAINS_2023_SQL_DARK;
+    "sqlite" => JETBRAINS_2023_DBMS, JETBRAINS_2023_DBMS_DARK;
+    "sqlite3" => JETBRAINS_2023_DBMS, JETBRAINS_2023_DBMS_DARK;
+    "svelte" => JETBRAINS_2023_SVELTE, JETBRAINS_2023_SVELTE;
+    "svg" => JETBRAINS_2023_IMAGE, JETBRAINS_2023_IMAGE_DARK;
+    "swift" => JETBRAINS_2023_SWIFT, JETBRAINS_2023_SWIFT;
+    "tar" => JETBRAINS_2023_ARCHIVE, JETBRAINS_2023_ARCHIVE_DARK;
+    "test.js" => JETBRAINS_2023_JSTEST, JETBRAINS_2023_JSTEST_DARK;
+    "test.jsx" => JETBRAINS_2023_JSXTEST, JETBRAINS_2023_JSXTEST_DARK;
+    "test.ts" => JETBRAINS_2023_TSTEST, JETBRAINS_2023_TSTEST_DARK;
+    "test.tsx" => JETBRAINS_2023_TSXTEST, JETBRAINS_2023_TSXTEST_DARK;
+    "tf" => JETBRAINS_2023_TERRAFORM, JETBRAINS_2023_TERRAFORM_DARK;
+    "tofu" => JETBRAINS_2023_OPENTOFU, JETBRAINS_2023_OPENTOFU;
+    "toml" => JETBRAINS_2023_TOML, JETBRAINS_2023_TOML_DARK;
+    "ts" => JETBRAINS_2023_TYPESCRIPT, JETBRAINS_2023_TYPESCRIPT_DARK;
+    "tsx" => JETBRAINS_2023_TSX, JETBRAINS_2023_TSX_DARK;
+    "ttf" => JETBRAINS_2023_FONT, JETBRAINS_2023_FONT_DARK;
+    "v" => JETBRAINS_2023_VLANG, JETBRAINS_2023_VLANG_DARK;
+    "vsh" => JETBRAINS_2023_VLANG, JETBRAINS_2023_VLANG_DARK;
+    "vue" => JETBRAINS_2023_VUEJS, JETBRAINS_2023_VUEJS;
+    "webp" => JETBRAINS_2023_IMAGE, JETBRAINS_2023_IMAGE_DARK;
+    "woff" => JETBRAINS_2023_FONT, JETBRAINS_2023_FONT_DARK;
+    "xml" => JETBRAINS_2023_XML, JETBRAINS_2023_XML_DARK;
+    "yaml" => JETBRAINS_2023_YAML, JETBRAINS_2023_YAML_DARK;
+    "yml" => JETBRAINS_2023_YAML, JETBRAINS_2023_YAML_DARK;
+    "zig" => JETBRAINS_2023_ZIG, JETBRAINS_2023_ZIG;
+    "zip" => JETBRAINS_2023_ARCHIVE, JETBRAINS_2023_ARCHIVE_DARK;
+    "zsh" => JETBRAINS_2023_SHELL, JETBRAINS_2023_SHELL_DARK;
+    dark "spec.js" => JETBRAINS_2023_JSTEST_DARK;
+    dark "spec.jsx" => JETBRAINS_2023_JSXTEST_DARK;
+    dark "spec.ts" => JETBRAINS_2023_TSTEST_DARK;
+    dark "spec.tsx" => JETBRAINS_2023_TSXTEST_DARK;
+}
+
 const LIGHT_FILE: AssetId = AssetId::JETBRAINS_2023_TEXT;
-const DARK_NAMES: &[(&str, AssetId)] = &[
-    (".bunrc", AssetId::JETBRAINS_2023_BUN),
-    (".dockerignore", AssetId::JETBRAINS_2023_IGNORED_DARK),
-    (".editorconfig", AssetId::JETBRAINS_2023_EDITORCONFIG_DARK),
-    (".env", AssetId::JETBRAINS_2023_ANYTYPE_DARK),
-    (".env.development", AssetId::JETBRAINS_2023_ANYTYPE_DARK),
-    (
-        ".env.development.local",
-        AssetId::JETBRAINS_2023_ANYTYPE_DARK,
-    ),
-    (".env.example", AssetId::JETBRAINS_2023_ANYTYPE_DARK),
-    (".env.local", AssetId::JETBRAINS_2023_ANYTYPE_DARK),
-    (".env.production", AssetId::JETBRAINS_2023_ANYTYPE_DARK),
-    (
-        ".env.production.local",
-        AssetId::JETBRAINS_2023_ANYTYPE_DARK,
-    ),
-    (".env.test", AssetId::JETBRAINS_2023_ANYTYPE_DARK),
-    (".env.test.local", AssetId::JETBRAINS_2023_ANYTYPE_DARK),
-    (".eslintignore", AssetId::JETBRAINS_2023_ESLINT),
-    (".eslintrc", AssetId::JETBRAINS_2023_ESLINT),
-    (".eslintrc.cjs", AssetId::JETBRAINS_2023_ESLINT),
-    (".eslintrc.js", AssetId::JETBRAINS_2023_ESLINT),
-    (".eslintrc.json", AssetId::JETBRAINS_2023_ESLINT),
-    (".eslintrc.ts", AssetId::JETBRAINS_2023_ESLINT),
-    (".eslintrc.yaml", AssetId::JETBRAINS_2023_ESLINT),
-    (".eslintrc.yml", AssetId::JETBRAINS_2023_ESLINT),
-    (".git-blame-ignore-revs", AssetId::JETBRAINS_2023_GITIGNORE),
-    (".gitattributes", AssetId::JETBRAINS_2023_GITIGNORE),
-    (".gitignore", AssetId::JETBRAINS_2023_GITIGNORE),
-    (".gitkeep", AssetId::JETBRAINS_2023_GITIGNORE),
-    (".gitmodules", AssetId::JETBRAINS_2023_GITIGNORE),
-    (".node-version", AssetId::JETBRAINS_2023_NODEJS_DARK),
-    (".npmrc", AssetId::JETBRAINS_2023_NPM_DARK),
-    (".nvmrc", AssetId::JETBRAINS_2023_NODEJS_DARK),
-    (".prettierignore", AssetId::JETBRAINS_2023_PRETTIER_DARK),
-    (".prettierrc", AssetId::JETBRAINS_2023_PRETTIER_DARK),
-    (".prettierrc.cjs", AssetId::JETBRAINS_2023_PRETTIER_DARK),
-    (".prettierrc.cts", AssetId::JETBRAINS_2023_PRETTIER_DARK),
-    (".prettierrc.js", AssetId::JETBRAINS_2023_PRETTIER_DARK),
-    (".prettierrc.json", AssetId::JETBRAINS_2023_PRETTIER_DARK),
-    (".prettierrc.json5", AssetId::JETBRAINS_2023_PRETTIER_DARK),
-    (".prettierrc.mjs", AssetId::JETBRAINS_2023_PRETTIER_DARK),
-    (".prettierrc.mts", AssetId::JETBRAINS_2023_PRETTIER_DARK),
-    (".prettierrc.toml", AssetId::JETBRAINS_2023_PRETTIER_DARK),
-    (".prettierrc.ts", AssetId::JETBRAINS_2023_PRETTIER_DARK),
-    (".prettierrc.yaml", AssetId::JETBRAINS_2023_PRETTIER_DARK),
-    (".prettierrc.yml", AssetId::JETBRAINS_2023_PRETTIER_DARK),
-    (".yarnrc", AssetId::JETBRAINS_2023_YARN),
-    ("cmakecache.txt", AssetId::JETBRAINS_2023_CONFIG_DARK),
-    ("cmakelists.txt", AssetId::JETBRAINS_2023_CMAKE_DARK),
-    ("cargo.lock", AssetId::JETBRAINS_2023_CARGOLOCK_DARK),
-    ("cargo.toml", AssetId::JETBRAINS_2023_CARGO_DARK),
-    (
-        "directory.build.props",
-        AssetId::JETBRAINS_2023_PROJECTPROPERTIES_DARK,
-    ),
-    ("dockerfile", AssetId::JETBRAINS_2023_DOCKER_DARK),
-    ("dockerfile.dev", AssetId::JETBRAINS_2023_DOCKER_DARK),
-    ("dockerfile.prod", AssetId::JETBRAINS_2023_DOCKER_DARK),
-    ("dockerfile.production", AssetId::JETBRAINS_2023_DOCKER_DARK),
-    ("dockerfile.staging", AssetId::JETBRAINS_2023_DOCKER_DARK),
-    ("dockerfile.test", AssetId::JETBRAINS_2023_DOCKER_DARK),
-    ("gemfile", AssetId::JETBRAINS_2023_RUBYGEMS_DARK),
-    ("gemfile.lock", AssetId::JETBRAINS_2023_RUBYGEMS_DARK),
-    ("makefile", AssetId::JETBRAINS_2023_MAKEFILE_DARK),
-    ("readme", AssetId::JETBRAINS_2023_MARKDOWN_DARK),
-    ("angular.json", AssetId::JETBRAINS_2023_ANGULARJS),
-    ("biome.json", AssetId::JETBRAINS_2023_BIOMEJS),
-    ("bun.lock", AssetId::JETBRAINS_2023_BUN),
-    ("bunfig.toml", AssetId::JETBRAINS_2023_BUN),
-    ("dune", AssetId::JETBRAINS_2023_DUNE),
-    ("dune-project", AssetId::JETBRAINS_2023_DUNE),
-    ("go.mod", AssetId::JETBRAINS_2023_GOMOD_DARK),
-    ("go.sum", AssetId::JETBRAINS_2023_GOSUM_DARK),
-    ("go.work", AssetId::JETBRAINS_2023_GOWORK_DARK),
-    ("pnpm-lock.yaml", AssetId::JETBRAINS_2023_PNPM_DARK),
-    ("pnpm-workspace.yaml", AssetId::JETBRAINS_2023_PNPM_DARK),
-    ("pnpm.lock", AssetId::JETBRAINS_2023_PNPM_DARK),
-    ("postcss.config.cjs", AssetId::JETBRAINS_2023_POSTCSS),
-    ("postcss.config.js", AssetId::JETBRAINS_2023_POSTCSS),
-    ("postcss.config.ts", AssetId::JETBRAINS_2023_POSTCSS),
-    ("prettier.config.cjs", AssetId::JETBRAINS_2023_PRETTIER_DARK),
-    ("prettier.config.cts", AssetId::JETBRAINS_2023_PRETTIER_DARK),
-    ("prettier.config.js", AssetId::JETBRAINS_2023_PRETTIER_DARK),
-    ("prettier.config.mjs", AssetId::JETBRAINS_2023_PRETTIER_DARK),
-    ("prettier.config.mts", AssetId::JETBRAINS_2023_PRETTIER_DARK),
-    ("prettier.config.ts", AssetId::JETBRAINS_2023_PRETTIER_DARK),
-    ("rust-toolchain.toml", AssetId::JETBRAINS_2023_CARGO_DARK),
-    ("tailwind.config.cjs", AssetId::JETBRAINS_2023_TAILWIND),
-    ("tailwind.config.js", AssetId::JETBRAINS_2023_TAILWIND),
-    ("tailwind.config.ts", AssetId::JETBRAINS_2023_TAILWIND),
-    ("vercel.json", AssetId::JETBRAINS_2023_VERCEL),
-    ("vite.config.cjs", AssetId::JETBRAINS_2023_VITE_DARK),
-    ("vite.config.js", AssetId::JETBRAINS_2023_VITE_DARK),
-    ("vite.config.ts", AssetId::JETBRAINS_2023_VITE_DARK),
-    ("yarn.lock", AssetId::JETBRAINS_2023_YARN),
-];
-const DARK_EXTENSIONS: &[(&str, AssetId)] = &[
-    ("7z", AssetId::JETBRAINS_2023_ARCHIVE_DARK),
-    ("accdb", AssetId::JETBRAINS_2023_DBMS_DARK),
-    ("as", AssetId::JETBRAINS_2023_ACTIONSCRIPT_DARK),
-    ("bash", AssetId::JETBRAINS_2023_SHELL_DARK),
-    ("bat", AssetId::JETBRAINS_2023_SHELL_DARK),
-    ("beam", AssetId::JETBRAINS_2023_BEAM),
-    ("c", AssetId::JETBRAINS_2023_C_DARK),
-    ("c++m", AssetId::JETBRAINS_2023_CPP_DARK),
-    ("c3", AssetId::JETBRAINS_2023_C3_DARK),
-    ("c3i", AssetId::JETBRAINS_2023_C3INTERFACE_DARK),
-    ("c3l", AssetId::JETBRAINS_2023_C3LIBRARY_DARK),
-    ("c3t", AssetId::JETBRAINS_2023_C3TEST_DARK),
-    ("cc", AssetId::JETBRAINS_2023_CPP_DARK),
-    ("ccm", AssetId::JETBRAINS_2023_CPP_DARK),
-    ("cfg", AssetId::JETBRAINS_2023_CONFIG_DARK),
-    ("cjs", AssetId::JETBRAINS_2023_JAVASCRIPT_DARK),
-    ("clj", AssetId::JETBRAINS_2023_CLOJURE),
-    ("cljc", AssetId::JETBRAINS_2023_CLOJURE),
-    ("cljs", AssetId::JETBRAINS_2023_CLOJURE),
-    ("cmake", AssetId::JETBRAINS_2023_CMAKE_DARK),
-    ("cnf", AssetId::JETBRAINS_2023_CONFIG_DARK),
-    ("conf", AssetId::JETBRAINS_2023_CONFIG_DARK),
-    ("config", AssetId::JETBRAINS_2023_CONFIG_DARK),
-    ("cpp", AssetId::JETBRAINS_2023_CPP_DARK),
-    ("cppm", AssetId::JETBRAINS_2023_CPP_DARK),
-    ("cs", AssetId::JETBRAINS_2023_CS_DARK),
-    ("cshtml", AssetId::JETBRAINS_2023_CSHTML_DARK),
-    ("csproj", AssetId::JETBRAINS_2023_CSPROJ_DARK),
-    ("css", AssetId::JETBRAINS_2023_CSS),
-    ("csv", AssetId::JETBRAINS_2023_CSV_DARK),
-    ("cts", AssetId::JETBRAINS_2023_TYPESCRIPT_DARK),
-    ("cu", AssetId::JETBRAINS_2023_CU_DARK),
-    ("cuh", AssetId::JETBRAINS_2023_CUH_DARK),
-    ("cxx", AssetId::JETBRAINS_2023_CPP_DARK),
-    ("cxxm", AssetId::JETBRAINS_2023_CPP_DARK),
-    ("dart", AssetId::JETBRAINS_2023_DART_DARK),
-    ("db", AssetId::JETBRAINS_2023_DBMS_DARK),
-    ("db3", AssetId::JETBRAINS_2023_DBMS_DARK),
-    ("dbf", AssetId::JETBRAINS_2023_DBMS_DARK),
-    ("dockerfile", AssetId::JETBRAINS_2023_DOCKER_DARK),
-    ("edn", AssetId::JETBRAINS_2023_CLOJURE),
-    ("eex", AssetId::JETBRAINS_2023_EEX_DARK),
-    ("eot", AssetId::JETBRAINS_2023_FONT_DARK),
-    ("erb", AssetId::JETBRAINS_2023_ERBFILE_DARK),
-    ("erl", AssetId::JETBRAINS_2023_ERLANG),
-    ("ex", AssetId::JETBRAINS_2023_ELIXIR_DARK),
-    ("exe", AssetId::JETBRAINS_2023_APPLICATION_DARK),
-    ("exs", AssetId::JETBRAINS_2023_ELIXIR_DARK),
-    ("frm", AssetId::JETBRAINS_2023_DBMS_DARK),
-    ("gif", AssetId::JETBRAINS_2023_IMAGE_DARK),
-    ("gleam", AssetId::JETBRAINS_2023_GLEAM_DARK),
-    ("go", AssetId::JETBRAINS_2023_GO_DARK),
-    ("gql", AssetId::JETBRAINS_2023_GRAPHQL),
-    ("graphql", AssetId::JETBRAINS_2023_GRAPHQL),
-    ("gz", AssetId::JETBRAINS_2023_ARCHIVE_DARK),
-    ("h", AssetId::JETBRAINS_2023_H_DARK),
-    ("handlebars", AssetId::JETBRAINS_2023_HANDLEBARSJSON_DARK),
-    ("hbs", AssetId::JETBRAINS_2023_HANDLEBARSJSON_DARK),
-    ("hcl", AssetId::JETBRAINS_2023_HCL_DARK),
-    ("heex", AssetId::JETBRAINS_2023_EEX_DARK),
-    ("hh", AssetId::JETBRAINS_2023_H_DARK),
-    ("hpp", AssetId::JETBRAINS_2023_H_DARK),
-    ("hs", AssetId::JETBRAINS_2023_HASKELL),
-    ("html", AssetId::JETBRAINS_2023_HTML_DARK),
-    ("http", AssetId::JETBRAINS_2023_HTTP_DARK),
-    ("hxx", AssetId::JETBRAINS_2023_H_DARK),
-    ("ibd", AssetId::JETBRAINS_2023_DBMS_DARK),
-    ("ico", AssetId::JETBRAINS_2023_IMAGE_DARK),
-    ("ino", AssetId::JETBRAINS_2023_INO_DARK),
-    ("ipynb", AssetId::JETBRAINS_2023_JUPYTER),
-    ("ixx", AssetId::JETBRAINS_2023_CPP_DARK),
-    ("java", AssetId::JETBRAINS_2023_JAVA_DARK),
-    ("jinja", AssetId::JETBRAINS_2023_HTML_DARK),
-    ("jpeg", AssetId::JETBRAINS_2023_IMAGE_DARK),
-    ("jpg", AssetId::JETBRAINS_2023_IMAGE_DARK),
-    ("js", AssetId::JETBRAINS_2023_JAVASCRIPT_DARK),
-    ("json", AssetId::JETBRAINS_2023_JSON_DARK),
-    ("json5", AssetId::JETBRAINS_2023_JSON_DARK),
-    ("jsonc", AssetId::JETBRAINS_2023_JSON_DARK),
-    ("jsx", AssetId::JETBRAINS_2023_JSX_DARK),
-    ("kt", AssetId::JETBRAINS_2023_KOTLIN_DARK),
-    ("kts", AssetId::JETBRAINS_2023_KOTLINSCRIPT_DARK),
-    ("leex", AssetId::JETBRAINS_2023_EEX_DARK),
-    ("less", AssetId::JETBRAINS_2023_LESS_DARK),
-    ("lock", AssetId::JETBRAINS_2023_LOCK_DARK),
-    ("lua", AssetId::JETBRAINS_2023_LUA),
-    ("md", AssetId::JETBRAINS_2023_MARKDOWN_DARK),
-    ("mdb", AssetId::JETBRAINS_2023_DBMS_DARK),
-    ("mdx", AssetId::JETBRAINS_2023_MDX),
-    ("mjs", AssetId::JETBRAINS_2023_JAVASCRIPT_DARK),
-    ("ml", AssetId::JETBRAINS_2023_ML),
-    ("mli", AssetId::JETBRAINS_2023_MLI),
-    ("mts", AssetId::JETBRAINS_2023_TYPESCRIPT_DARK),
-    ("ndf", AssetId::JETBRAINS_2023_DBMS_DARK),
-    ("opam", AssetId::JETBRAINS_2023_OPAM),
-    ("ora", AssetId::JETBRAINS_2023_DBMS_DARK),
-    ("otf", AssetId::JETBRAINS_2023_FONT_DARK),
-    ("php", AssetId::JETBRAINS_2023_PHP_DARK),
-    ("png", AssetId::JETBRAINS_2023_IMAGE_DARK),
-    ("properties", AssetId::JETBRAINS_2023_PROPERTIES_DARK),
-    ("proto", AssetId::JETBRAINS_2023_PROTOFILE_DARK),
-    ("ps1", AssetId::JETBRAINS_2023_SHELL_DARK),
-    ("py", AssetId::JETBRAINS_2023_PYTHON),
-    ("pyc", AssetId::JETBRAINS_2023_PYTHON),
-    ("pyi", AssetId::JETBRAINS_2023_PYTHON),
-    ("rake", AssetId::JETBRAINS_2023_RAKETASK_DARK),
-    ("rar", AssetId::JETBRAINS_2023_ARCHIVE_DARK),
-    ("razor", AssetId::JETBRAINS_2023_CSHTML_DARK),
-    ("rb", AssetId::JETBRAINS_2023_RUBY_DARK),
-    ("rego", AssetId::JETBRAINS_2023_REGO),
-    ("rest", AssetId::JETBRAINS_2023_HTTP_DARK),
-    ("rs", AssetId::JETBRAINS_2023_RUSTFILE_DARK),
-    ("sass", AssetId::JETBRAINS_2023_SCSS),
-    ("scala", AssetId::JETBRAINS_2023_SCALA_DARK),
-    ("scss", AssetId::JETBRAINS_2023_SCSS),
-    ("sh", AssetId::JETBRAINS_2023_SHELL_DARK),
-    ("slim", AssetId::JETBRAINS_2023_SLIM_DARK),
-    ("sln", AssetId::JETBRAINS_2023_SOLUTION_DARK),
-    ("spec.js", AssetId::JETBRAINS_2023_JSTEST_DARK),
-    ("spec.jsx", AssetId::JETBRAINS_2023_JSXTEST_DARK),
-    ("spec.ts", AssetId::JETBRAINS_2023_TSTEST_DARK),
-    ("spec.tsx", AssetId::JETBRAINS_2023_TSXTEST_DARK),
-    ("sql", AssetId::JETBRAINS_2023_SQL_DARK),
-    ("sqlite", AssetId::JETBRAINS_2023_DBMS_DARK),
-    ("sqlite3", AssetId::JETBRAINS_2023_DBMS_DARK),
-    ("svelte", AssetId::JETBRAINS_2023_SVELTE),
-    ("svg", AssetId::JETBRAINS_2023_IMAGE_DARK),
-    ("swift", AssetId::JETBRAINS_2023_SWIFT),
-    ("tar", AssetId::JETBRAINS_2023_ARCHIVE_DARK),
-    ("test.js", AssetId::JETBRAINS_2023_JSTEST_DARK),
-    ("test.jsx", AssetId::JETBRAINS_2023_JSXTEST_DARK),
-    ("test.ts", AssetId::JETBRAINS_2023_TSTEST_DARK),
-    ("test.tsx", AssetId::JETBRAINS_2023_TSXTEST_DARK),
-    ("tf", AssetId::JETBRAINS_2023_TERRAFORM_DARK),
-    ("tofu", AssetId::JETBRAINS_2023_OPENTOFU),
-    ("toml", AssetId::JETBRAINS_2023_TOML_DARK),
-    ("ts", AssetId::JETBRAINS_2023_TYPESCRIPT_DARK),
-    ("tsx", AssetId::JETBRAINS_2023_TSX_DARK),
-    ("ttf", AssetId::JETBRAINS_2023_FONT_DARK),
-    ("v", AssetId::JETBRAINS_2023_VLANG_DARK),
-    ("vsh", AssetId::JETBRAINS_2023_VLANG_DARK),
-    ("vue", AssetId::JETBRAINS_2023_VUEJS),
-    ("webp", AssetId::JETBRAINS_2023_IMAGE_DARK),
-    ("woff", AssetId::JETBRAINS_2023_FONT_DARK),
-    ("xml", AssetId::JETBRAINS_2023_XML_DARK),
-    ("yaml", AssetId::JETBRAINS_2023_YAML_DARK),
-    ("yml", AssetId::JETBRAINS_2023_YAML_DARK),
-    ("zig", AssetId::JETBRAINS_2023_ZIG),
-    ("zip", AssetId::JETBRAINS_2023_ARCHIVE_DARK),
-    ("zsh", AssetId::JETBRAINS_2023_SHELL_DARK),
-];
 const DARK_FILE: AssetId = AssetId::JETBRAINS_2023_TEXT_DARK;
 
 fn find(table: &[(&str, AssetId)], name: &str) -> Option<AssetId> {

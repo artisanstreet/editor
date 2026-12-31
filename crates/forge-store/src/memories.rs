@@ -263,6 +263,14 @@ fn entry_from(row: &Row<'_>) -> rusqlite::Result<MemoryEntry> {
     })
 }
 
+fn memory_from(row: &Row<'_>) -> rusqlite::Result<Memory> {
+    Ok(Memory {
+        entry: entry_from(row)?,
+        body: row.get(4)?,
+        updated_at: row.get(5)?,
+    })
+}
+
 #[derive(Debug)]
 pub struct SyncMemory {
     pub entry: MemoryEntry,
@@ -368,7 +376,7 @@ impl Store {
                     });
                 }
             }
-            let now = tx.created_at();
+            let now = tx.now();
             tx.prepare_cached(include_str!("sql/memories/save.sql"))
                 .at("memories/save.sql")?
                 .execute(params![
@@ -481,18 +489,7 @@ impl Store {
         self.read(move |conn| {
             conn.prepare_cached(include_str!("sql/memories/read.sql"))
                 .at("memories/read.sql")?
-                .query_map(params![project.as_str(), wanted.as_str()], |row| {
-                    Ok(Memory {
-                        entry: MemoryEntry {
-                            scope: MemoryScope::from_column(row.get(0)?),
-                            name: wanted.clone(),
-                            kind: row.get(1)?,
-                            description: row.get(2)?,
-                        },
-                        body: row.get(3)?,
-                        updated_at: row.get(4)?,
-                    })
-                })
+                .query_map(params![project.as_str(), wanted.as_str()], memory_from)
                 .at("memories/read.sql")?
                 .collect::<rusqlite::Result<Vec<_>>>()
                 .at("memories/read.sql")
@@ -531,11 +528,7 @@ impl Store {
             let mut groups = vec![Vec::new(); count];
             while let Some(row) = rows.next().at(step)? {
                 let position: usize = row.get(6).at(step)?;
-                groups[position].push(Memory {
-                    entry: entry_from(row).at(step)?,
-                    body: row.get(4).at(step)?,
-                    updated_at: row.get(5).at(step)?,
-                });
+                groups[position].push(memory_from(row).at(step)?);
             }
             for group in &mut groups {
                 group.sort_unstable_by_key(|memory| memory.entry.scope != MemoryScope::Global);
@@ -575,18 +568,7 @@ impl Store {
         self.read(move |conn| {
             conn.prepare_cached(include_str!("sql/memories/one.sql"))
                 .at("memories/one.sql")?
-                .query_row(params![owned_scope.project(), wanted.as_str()], |row| {
-                    Ok(Memory {
-                        entry: MemoryEntry {
-                            scope: owned_scope.clone(),
-                            name: wanted.clone(),
-                            kind: row.get(0)?,
-                            description: row.get(1)?,
-                        },
-                        body: row.get(2)?,
-                        updated_at: row.get(3)?,
-                    })
-                })
+                .query_row(params![owned_scope.project(), wanted.as_str()], memory_from)
                 .optional()
                 .at("memories/one.sql")
         })
@@ -605,7 +587,7 @@ impl Store {
     ) -> Result<Option<Memory>, ReviseMemoryError> {
         let (owned_scope, wanted) = (scope.clone(), name.clone());
         self.write(move |tx| {
-            let now = tx.created_at();
+            let now = tx.now();
             let updated = tx
                 .prepare_cached(include_str!("sql/memories/update.sql"))
                 .at("memories/update.sql")?
@@ -689,11 +671,7 @@ fn visit_revisions(
     let mut statement = conn.prepare_cached(sql).at(label)?;
     let mut rows = statement.query(arguments).at(label)?;
     while let Some(row) = rows.next().at(label)? {
-        let memory = Memory {
-            entry: entry_from(row).at(label)?,
-            body: row.get(4).at(label)?,
-            updated_at: row.get(5).at(label)?,
-        };
+        let memory = memory_from(row).at(label)?;
         let origin = read::json_column(row, 6)
             .at(label)?
             .map_err(StorageError::decode::<MemoryOrigin>)?;

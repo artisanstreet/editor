@@ -298,15 +298,8 @@ impl OwnApprovals {
 
     fn allow_permissions(&self, thread: &ThreadId) {
         let mut cards = self.cards();
-        let waiting: Vec<ItemId> = cards
-            .iter()
-            .filter(|(_, card)| card.permission && card.thread == *thread)
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in waiting {
-            if let Some(card) = cards.remove(&id)
-                && card.answer.send(Decision::AllowOnce).is_err()
-            {
+        for (id, card) in cards.extract_if(|_, card| card.permission && card.thread == *thread) {
+            if card.answer.send(Decision::AllowOnce).is_err() {
                 tracing::debug!(item = %id, "the asker stopped waiting; the card is allowed anyway");
             }
         }

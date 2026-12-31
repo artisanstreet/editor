@@ -112,6 +112,31 @@ pub(super) fn beside_row() -> aqua_ui::popup::PopupOptions {
     options
 }
 
+fn dismisses_menu(
+    event: &aqua_core::InputEvent,
+    outside: impl FnOnce(aqua_core::Point) -> bool,
+) -> bool {
+    use aqua_core::{InputEvent, Key, NamedKey, PointerButton};
+    match event {
+        InputEvent::PointerDown(pointer, PointerButton::Primary) => outside(pointer.position),
+        InputEvent::KeyDown(key) => key.key == Key::Named(NamedKey::Escape),
+        InputEvent::PointerMove(_)
+        | InputEvent::PointerDown(..)
+        | InputEvent::PointerUp(..)
+        | InputEvent::PointerCancel { .. }
+        | InputEvent::PointerLeft
+        | InputEvent::Gesture { .. }
+        | InputEvent::Scroll { .. }
+        | InputEvent::KeyUp(_)
+        | InputEvent::ModifiersChanged(_)
+        | InputEvent::TextInput { .. }
+        | InputEvent::Ime(_)
+        | InputEvent::ImeReplace { .. }
+        | InputEvent::ImeSelect { .. }
+        | InputEvent::Focused(_) => false,
+    }
+}
+
 impl ComposerOwner {
     pub fn sync_model_options(
         &mut self,
@@ -369,32 +394,16 @@ impl ComposerOwner {
         event: &aqua_core::InputEvent,
         now: f64,
     ) -> Result<bool, editor_ui::popover::PopoverError> {
-        use aqua_core::{InputEvent, Key, NamedKey, PointerButton};
         if let Some(choices) = &self.choices_popup
             && choices.popup.is_open(app)
             && !choices.popup.is_closing()
         {
-            let outside = match event {
-                InputEvent::PointerDown(pointer, PointerButton::Primary) => choices
+            let outside = dismisses_menu(event, |point| {
+                choices
                     .popup
                     .bounds(app)
-                    .is_none_or(|menu| !menu.contains(pointer.position)),
-                InputEvent::KeyDown(key) => key.key == Key::Named(NamedKey::Escape),
-                InputEvent::PointerMove(_)
-                | InputEvent::PointerDown(..)
-                | InputEvent::PointerUp(..)
-                | InputEvent::PointerCancel { .. }
-                | InputEvent::PointerLeft
-                | InputEvent::Gesture { .. }
-                | InputEvent::Scroll { .. }
-                | InputEvent::KeyUp(_)
-                | InputEvent::ModifiersChanged(_)
-                | InputEvent::TextInput { .. }
-                | InputEvent::Ime(_)
-                | InputEvent::ImeReplace { .. }
-                | InputEvent::ImeSelect { .. }
-                | InputEvent::Focused(_) => false,
-            };
+                    .is_none_or(|menu| !menu.contains(point))
+            });
             if outside {
                 self.close_choices(app, now)?;
             }
@@ -406,29 +415,12 @@ impl ComposerOwner {
         if !options.popup.is_open(app) || options.popup.is_closing() {
             return Ok(false);
         }
-        let outside = match event {
-            InputEvent::PointerDown(pointer, PointerButton::Primary) => {
-                ![options.popup.bounds(app), models.bounds(app)]
-                    .into_iter()
-                    .flatten()
-                    .any(|card| card.contains(pointer.position))
-            }
-            InputEvent::KeyDown(key) => key.key == Key::Named(NamedKey::Escape),
-            InputEvent::PointerMove(_)
-            | InputEvent::PointerDown(..)
-            | InputEvent::PointerUp(..)
-            | InputEvent::PointerCancel { .. }
-            | InputEvent::PointerLeft
-            | InputEvent::Gesture { .. }
-            | InputEvent::Scroll { .. }
-            | InputEvent::KeyUp(_)
-            | InputEvent::ModifiersChanged(_)
-            | InputEvent::TextInput { .. }
-            | InputEvent::Ime(_)
-            | InputEvent::ImeReplace { .. }
-            | InputEvent::ImeSelect { .. }
-            | InputEvent::Focused(_) => false,
-        };
+        let outside = dismisses_menu(event, |point| {
+            ![options.popup.bounds(app), models.bounds(app)]
+                .into_iter()
+                .flatten()
+                .any(|card| card.contains(point))
+        });
         if outside {
             options.popup.begin_close(app, now)?;
             models.begin_close(app, now)?;
@@ -522,58 +514,49 @@ impl ComposerOwner {
         &mut self,
         app: &mut aqua::UiApp,
         anchor: aqua_core::NodeId,
-        kind: PopupKind,
+        layout: super::PopupLayout,
         initial: Element,
         now: f64,
     ) -> Result<(), editor_ui::popover::PopoverError> {
-        use aqua_ui::popup::PopupFocus;
-        use editor_ui::popover::{AnimatedPickerHost, PickerEntrance};
+        let kind = layout.kind;
         if self.popup_is_open(kind, app) {
-            return self.refresh_popup_content(kind, app, initial, now);
+            return self.refresh_popup_content(layout, app, initial, now);
         }
-        let entrance = PickerEntrance::Scale {
-            origin: aqua_core::Point::new(0.0, 1.0),
-        };
-        let open_duration = editor_ui::picker_motion::DROPDOWN_OPEN;
-        let close_duration = editor_ui::picker_motion::DROPDOWN_CLOSE;
         let action = Rc::clone(&self.dispatch);
-        let popup = AnimatedPickerHost::open_content(
-            app,
-            anchor,
-            initial,
-            kind.gap(),
-            PopupFocus::Preserve,
-            entrance,
-            if self.reduced_motion {
-                std::time::Duration::ZERO
-            } else {
-                open_duration
-            },
-            if self.reduced_motion {
-                std::time::Duration::ZERO
-            } else {
-                close_duration
-            },
-            now,
-            move |_| {
-                action(match kind {
-                    PopupKind::Mentions => ComposerAction::DismissMentions,
-                    PopupKind::Model | PopupKind::Project | PopupKind::Host => {
-                        ComposerAction::ClosePicker
-                    }
-                });
-            },
+        let mut options = aqua_ui::popup::PopupOptions::menu();
+        options.focus = aqua_ui::popup::PopupFocus::Preserve;
+        options.placement = layout.placement;
+        options.on_close = Some(Rc::new(move |_| {
+            action(match kind {
+                PopupKind::Mentions => ComposerAction::DismissMentions,
+                PopupKind::Model | PopupKind::Project | PopupKind::Host => {
+                    ComposerAction::ClosePicker
+                }
+            });
+        }));
+        let mut popup = editor_ui::popover::AnimatedPickerHost::open_options(
+            app, anchor, initial, options, now,
         )?;
-        let slot = match kind {
+        if self.reduced_motion {
+            popup.set_reduced_motion(true);
+            popup.advance(app, now)?;
+        }
+        if let Some(old) = self.popup_slot(kind).replace(popup) {
+            old.dispose(app);
+        }
+        Ok(())
+    }
+
+    fn popup_slot(
+        &mut self,
+        kind: PopupKind,
+    ) -> &mut Option<editor_ui::popover::AnimatedPickerHost> {
+        match kind {
             PopupKind::Model => &mut self.model_popup,
             PopupKind::Mentions => &mut self.mention_popup,
             PopupKind::Project => &mut self.project_popup,
             PopupKind::Host => &mut self.host_popup,
-        };
-        if let Some(old) = slot.replace(popup) {
-            old.dispose(app);
         }
-        Ok(())
     }
 
     pub fn popup_root(&self, kind: PopupKind, app: &aqua::UiApp) -> Option<aqua_core::NodeId> {
@@ -597,53 +580,24 @@ impl ComposerOwner {
 
     pub fn refresh_popup_content(
         &mut self,
-        kind: PopupKind,
+        layout: super::PopupLayout,
         app: &mut aqua::UiApp,
         content: Element,
         now: f64,
     ) -> Result<(), editor_ui::popover::PopoverError> {
-        match kind {
-            PopupKind::Model => self
-                .model_popup
-                .as_mut()
-                .filter(|popup| popup.is_open(app))
-                .map_or(Ok(()), |popup| {
-                    if popup.is_closing() {
-                        popup.begin_open(app, now)?;
-                    }
-                    popup.refresh_content(app, content)
-                }),
-            PopupKind::Mentions => self
-                .mention_popup
-                .as_mut()
-                .filter(|popup| popup.is_open(app))
-                .map_or(Ok(()), |popup| {
-                    if popup.is_closing() {
-                        popup.begin_open(app, now)?;
-                    }
-                    popup.refresh_content(app, content)
-                }),
-            PopupKind::Project => self
-                .project_popup
-                .as_mut()
-                .filter(|popup| popup.is_open(app))
-                .map_or(Ok(()), |popup| {
-                    if popup.is_closing() {
-                        popup.begin_open(app, now)?;
-                    }
-                    popup.refresh_content(app, content)
-                }),
-            PopupKind::Host => self
-                .host_popup
-                .as_mut()
-                .filter(|popup| popup.is_open(app))
-                .map_or(Ok(()), |popup| {
-                    if popup.is_closing() {
-                        popup.begin_open(app, now)?;
-                    }
-                    popup.refresh_content(app, content)
-                }),
+        let kind = layout.kind;
+        if let Some(popup) = self
+            .popup_slot(kind)
+            .as_mut()
+            .filter(|popup| popup.is_open(app))
+        {
+            if popup.is_closing() {
+                popup.begin_open(app, now)?;
+            }
+            popup.refresh_content(app, content)?;
+            popup.remeasure(app, layout.placement)?;
         }
+        Ok(())
     }
 
     pub fn close_popup(

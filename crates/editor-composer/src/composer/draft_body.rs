@@ -242,6 +242,9 @@ impl DraftBody {
             return None;
         }
         let images = merge_attachments(&self.images, &local.images, &remote.images)?;
+        if images.len() > artisan_api::MAX_MESSAGE_IMAGES {
+            return None;
+        }
         let named = NamedImages::of([self, local, remote]);
         let text = merge_text(&named.draw(self), &named.draw(local), &named.draw(remote))?;
         Some(Self {

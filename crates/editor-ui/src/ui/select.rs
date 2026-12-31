@@ -15,7 +15,6 @@ const MENU: super::kit::Surface = super::kit::Surface::Menu;
 pub struct SelectEntry<V> {
     value: V,
     label: String,
-    disabled: bool,
     picture: Option<aqua_core::ImageRef>,
 }
 
@@ -24,7 +23,6 @@ impl<V> SelectEntry<V> {
         Self {
             value,
             label: label.into(),
-            disabled: false,
             picture: None,
         }
     }
@@ -39,7 +37,6 @@ impl<V> SelectEntry<V> {
 #[derive(Clone, Debug)]
 pub struct SelectState<V> {
     open: bool,
-    shown: bool,
     motion: MenuMotion,
     highlighted: Option<V>,
     keyed: bool,
@@ -106,7 +103,6 @@ impl<V: Clone + Eq> SelectState<V> {
     pub fn new(now: Instant) -> Self {
         Self {
             open: false,
-            shown: false,
             motion: MenuMotion::default(),
             highlighted: None,
             keyed: false,
@@ -117,24 +113,19 @@ impl<V: Clone + Eq> SelectState<V> {
         }
     }
 
-    fn reconcile(&mut self, entries: &[SelectEntry<V>], selected: Option<&V>, disabled: bool) {
+    fn reconcile(&mut self, entries: &[SelectEntry<V>], selected: Option<&V>) {
         if !self.open
-            || !self.highlighted.as_ref().is_some_and(|value| {
-                entries
-                    .iter()
-                    .any(|entry| &entry.value == value && !entry.disabled)
-            })
+            || !self
+                .highlighted
+                .as_ref()
+                .is_some_and(|value| entries.iter().any(|entry| &entry.value == value))
         {
             self.highlighted = selected
-                .and_then(|value| {
-                    entries
-                        .iter()
-                        .find(|entry| &entry.value == value && !entry.disabled)
-                })
-                .or_else(|| entries.iter().find(|entry| !entry.disabled))
+                .and_then(|value| entries.iter().find(|entry| &entry.value == value))
+                .or_else(|| entries.first())
                 .map(|entry| entry.value.clone());
         }
-        if disabled || entries.iter().all(|entry| entry.disabled) {
+        if entries.is_empty() {
             self.close_now();
         }
     }
@@ -150,9 +141,7 @@ impl<V: Clone + Eq> SelectState<V> {
         } else {
             self.motion.begin_close()
         };
-        if open {
-            self.shown = true;
-        } else {
+        if !open {
             self.keyed = false;
             self.query.clear();
         }
@@ -161,7 +150,6 @@ impl<V: Clone + Eq> SelectState<V> {
 
     fn close_now(&mut self) {
         self.open = false;
-        self.shown = false;
         self.keyed = false;
         self.motion.hide();
     }
@@ -172,17 +160,12 @@ impl<V: Clone + Eq> SelectState<V> {
             commit: None,
             reveal: None,
         };
-        let enabled: Vec<usize> = entries
-            .iter()
-            .enumerate()
-            .filter_map(|(index, entry)| (!entry.disabled).then_some(index))
-            .collect();
-        if enabled.is_empty() {
+        if entries.is_empty() {
             return none();
         }
-        let current = enabled
+        let current = entries
             .iter()
-            .position(|index| self.highlighted.as_ref() == Some(&entries[*index].value))
+            .position(|entry| self.highlighted.as_ref() == Some(&entry.value))
             .unwrap_or(0);
         let target = match key {
             "escape" | "tab" => {
@@ -217,7 +200,7 @@ impl<V: Clone + Eq> SelectState<V> {
             }
             "down" => {
                 if self.open {
-                    (current + 1).min(enabled.len() - 1)
+                    (current + 1).min(entries.len() - 1)
                 } else {
                     current
                 }
@@ -230,10 +213,10 @@ impl<V: Clone + Eq> SelectState<V> {
                 }
             }
             "home" => 0,
-            "end" => enabled.len() - 1,
+            "end" => entries.len() - 1,
             _ => return none(),
         };
-        self.highlight(entries, enabled[target])
+        self.highlight(entries, target)
     }
 
     fn type_text(
@@ -255,21 +238,17 @@ impl<V: Clone + Eq> SelectState<V> {
         }
         self.typed_at = now;
         self.query.push_str(&typed);
-        let enabled = entries
+        let matched = entries
             .iter()
-            .enumerate()
-            .filter(|(_, entry)| !entry.disabled);
-        let matched = enabled
-            .clone()
-            .find(|(_, entry)| typeahead_form(&entry.label).starts_with(&self.query))
+            .position(|entry| typeahead_form(&entry.label).starts_with(&self.query))
             .or_else(|| {
-                enabled
-                    .clone()
-                    .find(|(_, entry)| Some(&entry.value) == self.highlighted.as_ref())
+                entries
+                    .iter()
+                    .position(|entry| Some(&entry.value) == self.highlighted.as_ref())
             })
-            .or_else(|| enabled.clone().next());
+            .or_else(|| (!entries.is_empty()).then_some(0));
         match matched {
-            Some((index, _)) => self.highlight(entries, index),
+            Some(index) => self.highlight(entries, index),
             None => SelectKeyResult {
                 handled: false,
                 commit: None,
@@ -390,11 +369,7 @@ fn scroll_reader<V: 'static>(shown: Rc<RefCell<SelectState<V>>>) -> Element {
     reason = "option counts are far below 2^23"
 )]
 fn menu_height(theme: &ArtisanTheme, count: usize) -> f32 {
-    (option_height(theme) * count.max(1) as f32).min(theme.density.command_list_max_height)
-}
-
-fn option_height(theme: &ArtisanTheme) -> f32 {
-    Row::MenuItem.height(theme)
+    (Row::MenuItem.height(theme) * count.max(1) as f32).min(theme.density.command_list_max_height)
 }
 
 fn typeahead_form(text: &str) -> String {
@@ -430,7 +405,6 @@ pub struct Select<V: Clone + Eq + 'static> {
     entries: Rc<[SelectEntry<V>]>,
     label: String,
     state: Rc<RefCell<SelectState<V>>>,
-    disabled: bool,
     change: Option<SelectChange<V>>,
     open_change: Option<OpenChange>,
 }
@@ -498,7 +472,6 @@ impl<V: Clone + Eq + 'static> Select<V> {
             entries: Rc::from(entries),
             label: "Choose".into(),
             state,
-            disabled: false,
             change: None,
             open_change: None,
         }
@@ -554,10 +527,10 @@ impl<V: Clone + Eq + 'static> Select<V> {
         reason = "one select build: trigger, menu and keyboard handling"
     )]
     fn build_trigger(self, button: Option<Button>) -> Element {
-        let disabled = self.disabled || self.entries.iter().all(|entry| entry.disabled);
+        let disabled = self.entries.is_empty();
         self.state
             .borrow_mut()
-            .reconcile(&self.entries, self.selected.as_ref(), disabled);
+            .reconcile(&self.entries, self.selected.as_ref());
         let open = self.state.borrow().open;
         let selected = self
             .entries
@@ -641,7 +614,7 @@ impl<V: Clone + Eq + 'static> Select<V> {
                         if let Some(index) = result.reveal {
                             state.reveal(
                                 index,
-                                option_height(&theme),
+                                Row::MenuItem.height(&theme),
                                 menu_height(&theme, entries.len()),
                             );
                         }
@@ -772,30 +745,27 @@ impl<V: Clone + Eq + 'static> SelectMenu<V> {
             )
             .trailing(check_mark(&theme, check, chosen))
             .selected(highlighted)
-            .disabled(entry.disabled)
             .role(Role::Option);
-            if !entry.disabled {
-                let state = Rc::clone(&self.state);
-                let change = self.change.clone();
-                let open_change = self.open_change.clone();
-                let value = entry.value;
-                let hover_state = Rc::clone(&self.state);
-                row = row
-                    .on_activate(move || {
-                        state.borrow_mut().set_open(false);
-                        if let Some(change) = &open_change {
-                            change(false);
-                        }
-                        if let Some(change) = &change {
-                            change(value.clone());
-                        }
-                    })
-                    .on_hover(move |hovered| {
-                        if hovered {
-                            hover_state.borrow_mut().keyed = false;
-                        }
-                    });
-            }
+            let state = Rc::clone(&self.state);
+            let change = self.change.clone();
+            let open_change = self.open_change.clone();
+            let value = entry.value;
+            let hover_state = Rc::clone(&self.state);
+            row = row
+                .on_activate(move || {
+                    state.borrow_mut().set_open(false);
+                    if let Some(change) = &open_change {
+                        change(false);
+                    }
+                    if let Some(change) = &change {
+                        change(value.clone());
+                    }
+                })
+                .on_hover(move |hovered| {
+                    if hovered {
+                        hover_state.borrow_mut().keyed = false;
+                    }
+                });
             let row = row.build().aria_selected(chosen).focusable(false);
             rows = rows.child(if highlighted {
                 row.aria_active_descendant()

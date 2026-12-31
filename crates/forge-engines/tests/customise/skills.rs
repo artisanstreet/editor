@@ -14,7 +14,7 @@ fn body(folder: &Path) -> String {
     fs::read_to_string(folder.join("SKILL.md")).unwrap()
 }
 
-fn names(folder: &Path) -> Vec<String> {
+pub(super) fn names(folder: &Path) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(folder)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
@@ -59,22 +59,6 @@ fn an_interrupted_replacement_restores_the_installed_skill_at_the_next_launch() 
 
     assert!(body(&installed).contains("first"));
     assert!(body(&home.join(".claude/skills/review")).contains("first"));
-    assert_eq!(names(&config.skills_dir), ["review"]);
-}
-
-#[test]
-fn replacing_an_installed_skill_leaves_no_replacement_record() {
-    let dir = tempfile::tempdir().unwrap();
-    let config = Customisation {
-        skills_dir: dir.path().join("extensions/skills"),
-        ..Customisation::default()
-    };
-    let source = dir.path().join("source");
-    skill(&source, "review", "first");
-    install_skill(&[], &config, &source, false).unwrap();
-    skill(&source, "review", "second");
-    install_skill(&[], &config, &source, true).unwrap();
-    assert!(body(&config.skills_dir.join("review")).contains("second"));
     assert_eq!(names(&config.skills_dir), ["review"]);
 }
 

@@ -68,7 +68,7 @@ fn the_sweep_removes_server_folders_this_process_does_not_own() {
     let unrelated = parent.join("kept");
     std::fs::create_dir_all(&unrelated).unwrap();
 
-    assert_eq!(sweep_servers(&home).unwrap(), 1);
+    assert_eq!(sweep_servers(&home, remove_leftover).unwrap(), 1);
 
     assert!(
         !leftover.exists(),
@@ -81,37 +81,31 @@ fn the_sweep_removes_server_folders_this_process_does_not_own() {
     assert!(unrelated.exists());
 }
 
-#[cfg(unix)]
 #[test]
-fn the_sweep_counts_only_removals_and_goes_on_past_a_folder_it_cannot_remove() {
-    use std::os::unix::fs::PermissionsExt as _;
+fn the_sweep_continues_after_a_denied_removal_and_counts_only_successes() {
     let home = tempfile::tempdir().unwrap();
-    let home = home.path().join("opencode");
-    let parent = servers_folder(&home);
-    let stuck = parent.join(format!("{SERVER_PREFIX}stuck"));
-    let locked = stuck.join("locked");
-    std::fs::create_dir_all(&locked).unwrap();
-    std::fs::write(locked.join("opencode.json"), b"{}").unwrap();
-    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
-    let leftovers: Vec<_> = (0..4)
-        .map(|index| parent.join(format!("{SERVER_PREFIX}killed-{index}")))
-        .collect();
-    for leftover in &leftovers {
-        std::fs::create_dir_all(leftover).unwrap();
+    let parent = servers_folder(home.path());
+    let folders = ["one", "two"].map(|id| parent.join(format!("{SERVER_PREFIX}{id}")));
+    for path in &folders {
+        std::fs::create_dir_all(path).unwrap();
     }
     let stray = parent.join(format!("{SERVER_PREFIX}stray"));
     std::fs::write(&stray, b"not a folder").unwrap();
-
-    let removed = sweep_servers(&home).unwrap();
-    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
-
-    assert_eq!(removed, 5, "four folders and the stray file");
-    assert!(leftovers.iter().all(|leftover| !leftover.exists()));
-    assert!(!stray.exists(), "the stray file survived");
-    assert!(
-        stuck.exists(),
-        "the locked folder could not have been removed"
-    );
+    let mut denied = None;
+    let removed = sweep_servers(home.path(), |path| {
+        if denied.is_none() && path.is_dir() {
+            denied = Some(path.to_path_buf());
+            return Err(std::io::ErrorKind::PermissionDenied.into());
+        }
+        remove_leftover(path)
+    })
+    .unwrap();
+    assert_eq!(removed, 2);
+    let denied = denied.expect("the first folder could not be removed");
+    for path in folders {
+        assert_eq!(path.exists(), path == denied);
+    }
+    assert!(!stray.exists());
 }
 
 #[test]

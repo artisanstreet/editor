@@ -18,19 +18,17 @@ struct ProjectedRow<'a> {
 
 impl MarkdownPresenter {
     pub fn projected_count(&self) -> Option<usize> {
-        self.projected
-            .as_ref()
-            .map(super::super::projected::ProjectedDocument::len)
+        self.projected.as_ref().map(|document| document.shape.len())
     }
 
     fn projected_range(&self, row: usize) -> Option<std::ops::Range<usize>> {
-        self.projected.as_ref()?.range(row)
+        self.projected.as_ref()?.shape.range(row)
     }
 
     pub fn projected_leaf_info(&self, row: usize) -> Result<ProjectedLeafInfo, PresenterError> {
         let projected = self.projected_document()?;
         let (Some(source_range), Some(list_depth), Some(quote_depth)) = (
-            projected.range(row),
+            projected.shape.range(row),
             projected.depth(row),
             projected.quotes(row),
         ) else {
@@ -51,7 +49,7 @@ impl MarkdownPresenter {
     pub fn projected_leaf_is_current(&self, row: usize, info: &ProjectedLeafInfo) -> bool {
         self.leaf_is_current(row, &info.proof)
             && self.projected.as_ref().is_some_and(|projected| {
-                projected.range(row).as_ref() == Some(&info.source_range)
+                projected.shape.range(row).as_ref() == Some(&info.source_range)
                     && projected.depth(row) == Some(info.list_depth)
                     && projected.quotes(row) == Some(info.quote_depth)
             })
@@ -98,7 +96,7 @@ impl MarkdownPresenter {
         let ProjectedRow { row, leaf, render } = projected;
         let LeafRender { body, place, .. } = render;
         let selection_batch = self.leaf_batch(row, &leaf, body.theme, place, source_id)?;
-        let last = self.projected_document()?.len() - 1;
+        let last = self.projected_document()?.shape.len() - 1;
         let (element, geometry) = match self.parts(&leaf, row) {
             Some(parts) => render_leaf(
                 &parts,

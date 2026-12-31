@@ -66,40 +66,6 @@ async fn a_retried_thread_selects_its_saved_project_even_if_the_request_changed(
 }
 
 #[tokio::test]
-async fn a_full_settings_store_leaves_the_created_thread_available_for_retry() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
-    let project = store.create_project(project("/work/a")).await.unwrap();
-    let budget = usize::try_from(forge_store::SETTINGS_BYTES).unwrap();
-    store
-        .set_setting(
-            "padding".into(),
-            serde_json::Value::String("x".repeat(budget - 2)),
-        )
-        .await
-        .unwrap();
-    let request = thread(&project.id);
-    let error = store
-        .create_editor_thread(request.clone())
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(error, forge_store::CreateEditorThreadError::Remember(source)
-        if matches!(*source.cause, forge_store::SettingFailure::Write(forge_store::WriteFailure::SettingsFull { .. })))
-    );
-    let saved = store.thread(&request.id).await.unwrap().unwrap();
-    store
-        .set_setting("padding".into(), serde_json::Value::Null)
-        .await
-        .unwrap();
-    assert_eq!(store.create_editor_thread(request).await.unwrap(), saved);
-    assert_eq!(
-        store.setting(artisan_api::LAST_PROJECT_KEY).await.unwrap(),
-        Some(serde_json::json!(project.id))
-    );
-}
-
-#[tokio::test]
 async fn the_starting_state_fits_the_editor_and_pages_the_threads_it_leaves_out() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
@@ -115,15 +81,14 @@ async fn the_starting_state_fits_the_editor_and_pages_the_threads_it_leaves_out(
         shipped <= STATE_BYTES,
         "the starting state ships {shipped} bytes of threads"
     );
-    let mut seen: HashSet<ThreadId> = state
-        .threads
-        .iter()
-        .map(|thread| thread.id.clone())
-        .collect();
-    assert!(
-        seen.len() < created.len(),
-        "some threads are left for paging"
-    );
+    for thread in state.threads {
+        assert!(
+            created.remove(&thread.id),
+            "duplicate or unexpected thread {}",
+            thread.id
+        );
+    }
+    assert!(!created.is_empty(), "some threads are left for paging");
 
     let mut cursor = state
         .threads_next
@@ -136,13 +101,23 @@ async fn the_starting_state_fits_the_editor_and_pages_the_threads_it_leaves_out(
             })
             .await
             .unwrap();
-        seen.extend(page.threads.iter().map(|thread| thread.id.clone()));
+        assert!(
+            !page.threads.is_empty(),
+            "a continuation page must make progress"
+        );
+        for thread in page.threads {
+            assert!(
+                created.remove(&thread.id),
+                "duplicate or unexpected thread {}",
+                thread.id
+            );
+        }
         let Some(next) = page.next else { break };
         cursor = next;
     }
-    assert_eq!(
-        seen, created,
-        "paging on from the state reaches every thread"
+    assert!(
+        created.is_empty(),
+        "threads missing after paging: {created:?}"
     );
 }
 
@@ -986,33 +961,27 @@ async fn agent_threads_and_agent_tree_use_parent_agent_index() {
     let _store = Store::open(dir.path()).unwrap();
     let conn = rusqlite::Connection::open(dir.path().join("forge.sqlite3")).unwrap();
 
-    let threads_plan = explain_plan(&conn, include_str!("../src/sql/state/agent_threads.sql"));
-    assert!(
-        threads_plan
-            .iter()
-            .any(|detail| detail.contains("SEARCH threads USING INDEX threads_parent_agent")),
-        "agent_threads.sql must use threads_parent_agent index, got: {threads_plan:?}"
-    );
-    assert!(
-        !threads_plan
-            .iter()
-            .any(|detail| detail.contains("SCAN threads")),
-        "agent_threads.sql must not scan threads, got: {threads_plan:?}"
-    );
-
-    let tree_plan = explain_plan(&conn, include_str!("../src/sql/state/agent_tree.sql"));
-    assert!(
-        tree_plan
-            .iter()
-            .any(|detail| detail.contains("SEARCH threads USING INDEX threads_parent_agent")),
-        "agent_tree.sql must use threads_parent_agent index, got: {tree_plan:?}"
-    );
-    assert!(
-        !tree_plan
-            .iter()
-            .any(|detail| detail.contains("SCAN threads")),
-        "agent_tree.sql must not scan threads, got: {tree_plan:?}"
-    );
+    for (name, query) in [
+        (
+            "agent_threads",
+            include_str!("../src/sql/state/agent_threads.sql"),
+        ),
+        (
+            "agent_tree",
+            include_str!("../src/sql/state/agent_tree.sql"),
+        ),
+    ] {
+        let plan = explain_plan(&conn, query);
+        assert!(
+            plan.iter()
+                .any(|step| step.contains("SEARCH threads USING INDEX threads_parent_agent")),
+            "{name} should use the parent index, got {plan:?}"
+        );
+        assert!(
+            !plan.iter().any(|step| step.contains("SCAN threads")),
+            "{name} scanned threads: {plan:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -1176,4 +1145,28 @@ async fn resuming_a_workspace_skips_unchanged_threads_and_rejects_a_future_check
     let (recovered, cursor) = store.resume_state(future).await.unwrap();
     assert_eq!(cursor, None);
     assert_eq!(recovered.threads[0].id, shown.id);
+}
+
+#[tokio::test]
+async fn a_refused_last_project_update_rolls_back_the_editor_thread() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(directory.path()).unwrap();
+    let project = store.create_project(project("/work")).await.unwrap();
+    let create = thread(&project.id);
+    let id = create.id.clone();
+    let db = rusqlite::Connection::open(directory.path().join("forge.sqlite3")).unwrap();
+    db.execute_batch(include_str!("threads/refuse_last_project.sql"))
+        .unwrap();
+    assert!(matches!(
+        store.create_editor_thread(create).await,
+        Err(CreateThreadError::LastProject { .. })
+    ));
+    assert!(store.thread(&id).await.unwrap().is_none());
+    assert!(
+        store
+            .setting(artisan_api::LAST_PROJECT_KEY)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }

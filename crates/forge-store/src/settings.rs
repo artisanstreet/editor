@@ -119,10 +119,6 @@ operation_error!(
     ReadPromptSwitchError(StorageError),
     "read the global prompt with switch {key}", key: &'static str,
 );
-operation_error!(
-    PromptVersionError(StorageError),
-    "read the global prompt's version"
-);
 operation_error!(ReadDraftError(StorageError), "read draft {scope}", scope: String);
 operation_error!(SetDraftError(SettingFailure), "save draft {scope}", scope: String);
 operation_error!(SetMcpSecretError(StorageError), "save a secret of MCP server {server}", server: String);
@@ -325,13 +321,7 @@ impl Store {
         &self,
         mutation: artisan_api::McpMutation,
     ) -> Result<McpChange, MutateMcpError> {
-        self.mutate_mcp_together(vec![mutation]).await
-    }
-
-    async fn mutate_mcp_together(
-        &self,
-        mutations: Vec<artisan_api::McpMutation>,
-    ) -> Result<McpChange, MutateMcpError> {
+        let mutations = vec![mutation];
         let bytes = crate::encoded::len(&mutations);
         self.write_carrying(bytes, move |tx| change_servers(tx, mutations))
             .await
@@ -614,14 +604,6 @@ impl Store {
             .await
             .map_err(|cause| ReadPromptSwitchError {
                 key,
-                cause: Box::new(cause),
-            })
-    }
-
-    pub async fn prompt_version(&self) -> Result<u64, PromptVersionError> {
-        self.read(read::prompt_version)
-            .await
-            .map_err(|cause| PromptVersionError {
                 cause: Box::new(cause),
             })
     }

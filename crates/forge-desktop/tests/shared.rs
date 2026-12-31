@@ -75,6 +75,7 @@ struct World {
     helpers: BTreeMap<u32, Calls>,
     process: u32,
     behaviour: Behaviour,
+    still: Option<u8>,
     seen: Arc<Mutex<Seen>>,
 }
 
@@ -361,7 +362,8 @@ impl Capture for Lens {
     fn grab(&mut self, _display: DisplayId) -> impl Future<Output = Result<Image, CaptureFailure>> {
         self.0 = self.0.wrapping_add(1);
         let size = Size::new(32, 16).expect("a small screen");
-        let surface = Surface::new(size, vec![self.0; size.bytes()]).expect("packed pixels");
+        let shade = WORLD.with_borrow(|world| world.still.unwrap_or(self.0));
+        let surface = Surface::new(size, vec![shade; size.bytes()]).expect("packed pixels");
         ready(Ok(Image(Arc::new(surface))))
     }
 }
@@ -475,7 +477,7 @@ struct Setting {
     hub: Arc<Hub<Link>>,
     seats: mpsc::UnboundedSender<Seat>,
     device: DeviceId,
-    _files: tempfile::TempDir,
+    files: tempfile::TempDir,
 }
 
 fn active(id: &str) -> Seat {
@@ -528,7 +530,7 @@ fn start(access: Access, behaviour: Behaviour) -> Setting {
         hub: forge(Program::Forge),
         seats,
         device: DeviceId::new(),
-        _files: files,
+        files,
     }
 }
 
@@ -596,6 +598,63 @@ fn press() -> Command {
         change: KeyChange::Down,
         modifiers: Modifiers::NONE,
     }])
+}
+
+#[tokio::test(start_paused = true)]
+async fn remote_access_changes_only_after_the_service_saves_the_policy() {
+    use desktop_service::ipc::{
+        BrokerEvent, BrokerRefusal, BrokerReply, BrokerRequest, ForgeMessage, greet, receive, send,
+    };
+
+    async fn message(stream: &mut DuplexStream) -> ForgeMessage {
+        tokio::time::timeout(Duration::from_secs(5), receive(stream))
+            .await
+            .expect("the broker responds")
+            .unwrap()
+    }
+
+    let setting = start(Access::AskSomeone, Behaviour::default());
+    setting.ready().await;
+    let path = setting.files.path().join("settings.json");
+    let staging = path.with_extension("next");
+    std::fs::create_dir(&staging).unwrap();
+    let connect = |process| async move {
+        let mut stream = Wire {
+            process,
+            program: Program::Administrator,
+        }
+        .connect()
+        .await
+        .unwrap();
+        greet(&mut stream).await.unwrap();
+        assert_eq!(
+            message(&mut stream).await,
+            ForgeMessage::Event(BrokerEvent::Access(Access::AskSomeone))
+        );
+        stream
+    };
+    let mut editor = connect(2000).await;
+    let request = BrokerRequest::SetAccess(Access::Unattended);
+    send(&mut editor, &request).await.unwrap();
+    assert_eq!(
+        message(&mut editor).await,
+        ForgeMessage::Reply(BrokerReply::Refused(BrokerRefusal::Settings))
+    );
+    assert_eq!(Settings::load(&path).unwrap().access, Access::AskSomeone);
+    let mut observer = connect(2001).await;
+    std::fs::remove_dir(staging).unwrap();
+    send(&mut editor, &request).await.unwrap();
+    for client in [&mut editor, &mut observer] {
+        assert_eq!(
+            message(client).await,
+            ForgeMessage::Event(BrokerEvent::Access(Access::Unattended))
+        );
+    }
+    assert_eq!(
+        message(&mut editor).await,
+        ForgeMessage::Reply(BrokerReply::Done)
+    );
+    assert_eq!(Settings::load(&path).unwrap().access, Access::Unattended);
 }
 
 #[tokio::test(start_paused = true)]
@@ -697,7 +756,7 @@ async fn video_continues_from_the_picture_a_viewer_has_and_restarts_when_it_lost
     setting.ready().await;
     let session = setting.open().await;
     let mut shown = None;
-    let mut kinds = Vec::new();
+
     for (sequence, lost) in [(0, false), (1, false), (2, true)] {
         if lost {
             shown = Some(PictureId::new(999));
@@ -710,20 +769,24 @@ async fn video_continues_from_the_picture_a_viewer_has_and_restarts_when_it_lost
             panic!("expected an update, got {:?}", reply.message);
         };
         let picture = update.picture.expect("the screen changes every time");
-        kinds.push(match picture.content {
-            Content::KeyFrame { .. } => None,
-            Content::DeltaFrame { after, .. } => Some(after),
-            Content::Tiles { .. } => panic!("expected video"),
-        });
-        if sequence == 0 {
-            assert_eq!(shown, None);
+        if sequence == 1 {
+            let Content::DeltaFrame { after, .. } = picture.content else {
+                panic!("expected a delta while the viewer has its base frame");
+            };
+            assert_eq!(
+                Some(after),
+                shown,
+                "a delta must apply to the previously displayed frame"
+            );
+            assert_ne!(picture.id, after);
+        } else {
+            assert!(
+                matches!(picture.content, Content::KeyFrame { .. }),
+                "expected a keyframe at {sequence}"
+            );
         }
         shown = Some(picture.id);
-        if sequence == 1 {
-            assert!(kinds[1].is_some_and(|after| Some(after) != shown));
-        }
     }
-    assert_eq!((kinds[0], kinds[2]), (None, None));
 }
 
 #[tokio::test(start_paused = true)]
@@ -761,6 +824,11 @@ async fn pictures_that_stay_too_large_come_slower_instead_of_passing_the_bandwid
             pictures.push(Instant::now());
         }
     }
+    assert!(
+        pictures.len() >= 2,
+        "only {} pictures arrived in twelve polls",
+        pictures.len()
+    );
     let gaps: Vec<Duration> = pictures.windows(2).map(|pair| pair[1] - pair[0]).collect();
     let allowed = Duration::from_millis(200)..=Duration::from_millis(220);
     assert!(
@@ -861,6 +929,48 @@ fn poll(events: Vec<old::Input>) -> old::Poll {
         keyboard: old::Keyboard::Native,
         events,
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_older_viewer_recovers_the_picture_hidden_by_a_clipboard_failure() {
+    let setting = start(Access::Unattended, Behaviour::default());
+    setting.ready().await;
+    let legacy = Legacy::new(Arc::clone(&setting.hub));
+    let device = DeviceId::new();
+    let old::Reply::Opened(session) = legacy.serve(&device, old::Request::Open).await else {
+        panic!("expected a session");
+    };
+    let update = |sequence, events| {
+        legacy.serve(
+            &device,
+            old::Request::Update {
+                session: session.clone(),
+                sequence,
+                poll: poll(events),
+            },
+        )
+    };
+    let old::Reply::Frame(first) = update(0, Vec::new()).await else {
+        panic!("expected the first picture");
+    };
+    WORLD.with_borrow_mut(|world| world.still = Some(150));
+    let rejected = update(1, vec![old::Input::ReadClipboard]).await;
+    assert!(matches!(
+        rejected,
+        old::Reply::ClipboardFailed(old::ClipboardError::Empty)
+    ));
+    let old::Reply::Frame(next) = update(2, Vec::new()).await else {
+        panic!("expected the next picture");
+    };
+    let [tile] = next.tiles.as_slice() else {
+        panic!("the viewer never received the changed picture");
+    };
+    let decoded = |tile: &old::Tile| {
+        image::load_from_memory(&tile.decode().expect("base64"))
+            .expect("a readable tile")
+            .to_rgba8()
+    };
+    assert_ne!(decoded(tile), decoded(&first.tiles[0]));
 }
 
 #[tokio::test(start_paused = true)]

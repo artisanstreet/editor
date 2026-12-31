@@ -263,5 +263,8 @@ async fn restoring_a_fleet_keeps_this_forges_private_servers_and_existing_prompt
         store.setting("mcp_servers").await.unwrap(),
         Some(json!([local]))
     );
-    assert_eq!(store.prompt_version().await.unwrap(), prompt.version);
+    assert_eq!(
+        store.prompt_snapshot().await.unwrap().version,
+        prompt.version
+    );
 }

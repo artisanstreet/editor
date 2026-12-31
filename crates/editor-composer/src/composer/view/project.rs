@@ -14,6 +14,12 @@ use editor_ui::{
 };
 use std::rc::Rc;
 
+pub(super) fn minimum_height(theme: &ArtisanTheme) -> f32 {
+    let rows = 3.0 * Row::MenuItem.height(theme);
+    let pad = 2.0 * Surface::Picker(Picker::Sheet).padding_px();
+    rows + pad + Divider::Seam.height(theme) + Space::S6.px()
+}
+
 pub fn project_menu(
     theme: &ArtisanTheme,
     host: &editor_core::HostData,
@@ -86,7 +92,7 @@ pub fn project_menu(
     } else {
         let pad = sheet.padding_px();
         let top = pad + action_height + Space::S6.px();
-        let available = (viewport.h - MENU_VIEWPORT_MARGIN - top - pad).max(row.height(theme));
+        let available = super::visible_rows(theme, viewport.h - top - pad);
         let height = super::rows(picker.projects.len().min(PROJECT_ROWS_SHOWN)) * row.height(theme);
         editor_ui::scroll_edge::InsetSection {
             edges: &picker.project_edges,
@@ -119,76 +125,47 @@ pub(crate) fn project_tab(
     theme: &ArtisanTheme,
     controller: &super::super::controller::Composer,
     host: &editor_core::HostData,
+    size: TriggerSize,
     dispatch: Dispatch,
-) -> Option<Element> {
-    let fitted = |element: Element| {
-        Container::new()
-            .style(
-                Style::new()
-                    .min_width(Length::Pct(0.0))
-                    .flex_shrink(if theme.form == Form::Narrow { 3.0 } else { 1.0 })
-                    .max_width(Length::Px(PROJECT_TAB_WIDTH)),
+) -> Element {
+    let project = controller
+        .project(host)
+        .filter(|id| host.projects.contains_key(id));
+    let name = project
+        .as_ref()
+        .and_then(|id| host.projects.get(id))
+        .map_or_else(
+            || {
+                if theme.form == Form::Narrow {
+                    "Project"
+                } else {
+                    "Choose a project"
+                }
+                .to_owned()
+            },
+            |project| project.name.clone(),
+        );
+    let lead = Lead::Avatar(project.as_ref().map_or_else(
+        || {
+            IconSize::Md.glyph(
+                AssetId::TABLER_FOLDER,
+                theme.colors.text_muted.to_reference_paint(),
             )
-            .child(element)
-            .build()
-    };
-    match &controller.target {
-        super::super::controller::ComposerTarget::Thread { thread, .. } => {
-            let thread = host.threads.get(thread)?;
-            let project = host.projects.get(&thread.project_id)?;
-            Some(fitted(
-                RowItem::new(
-                    "composer-project",
-                    *theme,
-                    Row::Heading,
-                    Surface::Composer,
-                    project.name.clone(),
-                )
-                .leading(
-                    editor_ui::project_mark::Mark::of(host, &thread.project_id, theme.colors.mode)
-                        .view(theme.colors.text_muted),
-                )
-                .build(),
-            ))
-        }
-        super::super::controller::ComposerTarget::NewThread { .. } => {
-            let project = controller
-                .project(host)
-                .filter(|id| host.projects.contains_key(id));
-            let name = project
-                .as_ref()
-                .and_then(|id| host.projects.get(id))
-                .map_or_else(
-                    || {
-                        if theme.form == Form::Narrow {
-                            "Project"
-                        } else {
-                            "Choose a project"
-                        }
-                        .to_owned()
-                    },
-                    |project| project.name.clone(),
-                );
-            let lead = Lead::Avatar(project.as_ref().map_or_else(
-                || {
-                    IconSize::Md.glyph(
-                        AssetId::TABLER_FOLDER,
-                        theme.colors.text_muted.to_reference_paint(),
-                    )
-                },
-                |id| {
-                    editor_ui::project_mark::Mark::of(host, id, theme.colors.mode)
-                        .view(theme.colors.text_muted)
-                },
-            ));
-            let open = controller.picker.menu == Some(super::super::picker::Menu::Project);
-            Some(fitted(
-                Trigger::new("composer-project", *theme, TriggerSize::Sm, name)
-                    .lead(lead)
-                    .open(open)
-                    .on_activate(move || dispatch(ComposerAction::ToggleProject))
-                    .build(),
-            ))
-        }
-    }
+        },
+        |id| {
+            editor_ui::project_mark::Mark::of(host, id, theme.colors.mode)
+                .view(theme.colors.text_muted)
+        },
+    ));
+    let open = controller.picker.menu == Some(super::super::picker::Menu::Project);
+    super::place_tab(
+        size,
+        PROJECT_TAB_WIDTH,
+        if theme.form == Form::Narrow { 3.0 } else { 1.0 },
+        Trigger::new("composer-project", *theme, size, name)
+            .lead(lead)
+            .open(open)
+            .on_activate(move || dispatch(ComposerAction::ToggleProject))
+            .build(),
+    )
 }

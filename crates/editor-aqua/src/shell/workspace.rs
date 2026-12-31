@@ -14,6 +14,11 @@ use std::{
     rc::Rc,
 };
 
+fn enqueue<T: 'static>(queue: &Rc<RefCell<VecDeque<T>>>) -> Rc<dyn Fn(T)> {
+    let queue = Rc::clone(queue);
+    Rc::new(move |action| queue.borrow_mut().push_back(action))
+}
+
 #[derive(Debug, Default)]
 pub struct NotificationEffects {
     pub withdraw: Vec<String>,
@@ -253,7 +258,7 @@ pub struct Workspace {
     #[cfg(not(target_arch = "wasm32"))]
     composer_file_request: Option<(editor_core::HostInstance, u64)>,
     sent_new_thread: Option<ThreadId>,
-    composer_effects: Vec<crate::composer::view::ComposerEffect>,
+    composer_images: Vec<u64>,
     composer_editor_dirty: bool,
     composer_focus_pending: bool,
     composer_was_focused: bool,
@@ -325,7 +330,6 @@ impl Workspace {
         selections: crate::shell::selection::SelectionScope,
     ) -> (Self, NotificationEffects) {
         let marketplace_actions = Rc::new(RefCell::new(VecDeque::new()));
-        let sink = Rc::clone(&marketplace_actions);
         let inspector = crate::inspector::InspectorOwner::new(selections.inspector);
         let conversation_selection =
             crate::conversation::presentation::SelectionOwners::new(selections.conversation);
@@ -364,7 +368,7 @@ impl Workspace {
             #[cfg(not(target_arch = "wasm32"))]
             composer_file_request: None,
             sent_new_thread: None,
-            composer_effects: Vec::new(),
+            composer_images: Vec::new(),
             composer_editor_dirty: false,
             composer_focus_pending: false,
             composer_was_focused: false,
@@ -377,8 +381,8 @@ impl Workspace {
             question_source_revision: 0,
             question_option_detail: None,
             question_option_detail_actions: Rc::new(RefCell::new(VecDeque::new())),
-            marketplace: crate::marketplace::controller::MarketplaceController::new(Rc::new(
-                move |action| sink.borrow_mut().push_back(action),
+            marketplace: crate::marketplace::controller::MarketplaceController::new(enqueue(
+                &marketplace_actions,
             )),
             marketplace_focus_pending: false,
             marketplace_reveal_pending: false,
@@ -664,24 +668,7 @@ impl Workspace {
             self.start_pending = false;
         }
         if self.start_pending {
-            match core.screen() {
-                Screen::Home => {
-                    if let Some(host) = core.active_host().map(|host| host.id.clone()) {
-                        self.start_pending = false;
-                        core.navigate(Screen::NewThread {
-                            host,
-                            project: None,
-                        });
-                    }
-                }
-                Screen::Thread { .. }
-                | Screen::NewThread { .. }
-                | Screen::Settings(_)
-                | Screen::Marketplace
-                | Screen::Computers
-                | Screen::RemoteDesktop { .. }
-                | Screen::Usage => self.start_pending = false,
-            }
+            self.start_pending = !crate::shell::entry::land_on_new_thread(core);
         }
         if self.pending.remove(&Sync::DaemonProjects) && core.daemon_enabled() {
             core.load_daemon_projects();
@@ -951,8 +938,7 @@ impl Workspace {
     }
 
     pub(crate) fn code_action_emit(&self) -> Rc<dyn Fn(crate::ui::code_copy::CopyEffect)> {
-        let actions = Rc::clone(&self.code_actions);
-        Rc::new(move |action| actions.borrow_mut().push_back(action))
+        enqueue(&self.code_actions)
     }
 
     pub(crate) fn drain_code_actions(
@@ -1041,7 +1027,6 @@ impl Workspace {
         core: &Core,
         ui: &mut aqua::UiApp,
         theme: &crate::ui::theme::ArtisanTheme,
-        assets: &aqua::images::ImageAssets,
         now: f64,
     ) -> bool {
         use crate::composer::{
@@ -1059,9 +1044,7 @@ impl Workspace {
         else {
             return false;
         };
-        let viewport = ui.overlay_area().size();
-        let actions = Rc::clone(&self.composer_actions);
-        let emit: view::Dispatch = Rc::new(move |action| actions.borrow_mut().push_back(action));
+        let emit: view::Dispatch = enqueue(&self.composer_actions);
         let (menu, mentions) = {
             let composer = owner.controller.borrow();
             (composer.picker.menu, !composer.mentions.rows.is_empty())
@@ -1086,53 +1069,45 @@ impl Workspace {
                 }
                 continue;
             }
-            let anchor_key = popup_anchor(kind, ui);
+            let Some((anchor, layout, viewport)) = popup_layout(kind, ui, theme) else {
+                continue;
+            };
             let content = match kind {
-                PopupKind::Model => model_popup(owner, ui, theme, host, assets, self.clock.now()),
+                PopupKind::Model => model_popup(owner, ui, theme, host, viewport, self.clock.now()),
                 PopupKind::Project => {
                     let composer = owner.controller.borrow();
-                    Some(view::project_menu(
+                    view::project_menu(
                         theme,
                         host,
                         &composer.picker,
                         composer.project(host).as_ref(),
                         viewport,
-                        if owner.popup_is_open(kind, ui) {
-                            crate::shell::wheel::kept_offset(ui, view::PROJECT_SCROLL)
-                        } else {
-                            aqua_core::Point::ZERO
-                        },
+                        crate::shell::wheel::kept_offset(ui, view::PROJECT_SCROLL),
                         &emit,
-                    ))
+                    )
                 }
-                PopupKind::Host => Some(view::host_menu(
+                PopupKind::Host => view::host_menu(
                     theme,
                     &crate::composer::hosts::host_choices(core),
                     &host_id,
                     viewport,
+                    crate::shell::wheel::kept_offset(ui, view::HOST_SCROLL),
                     &emit,
-                )),
+                ),
                 PopupKind::Mentions => {
-                    let width = keyed_node(ui, aqua_ui::element::Key::from(mention_anchor(ui)))
-                        .and_then(|node| ui.tree().rect(node))
-                        .map_or(viewport.w, |rect| rect.w);
-                    owner.mention_menu(
+                    let width = ui.tree().rect(anchor).map_or(viewport.w, |rect| rect.w);
+                    let Some(menu) = owner.mention_menu(
                         theme,
                         viewport,
                         width,
                         crate::shell::wheel::kept_offset(ui, view::MENTION_SCROLL).y,
-                    )
+                    ) else {
+                        continue;
+                    };
+                    menu
                 }
             };
-            let Some(content) = content else { continue };
-            let result = if owner.popup_is_open(kind, ui) {
-                owner.refresh_popup_content(kind, ui, content, now)
-            } else if let Some(anchor) = keyed_node(ui, anchor_key.into()) {
-                owner.open_popup_content(ui, anchor, kind, content, now)
-            } else {
-                continue;
-            };
-            match result {
+            match owner.open_popup_content(ui, anchor, layout, content, now) {
                 Ok(()) if kind == PopupKind::Mentions => owner.mention_revealed(),
                 Ok(()) => {}
                 Err(error) => {
@@ -1158,8 +1133,7 @@ impl Workspace {
     }
 
     fn inspector_callback(&self) -> Rc<dyn Fn(crate::inspector::OwnerAction)> {
-        let actions = Rc::clone(&self.inspector_actions);
-        Rc::new(move |action| actions.borrow_mut().push_back(action))
+        enqueue(&self.inspector_actions)
     }
 
     pub(crate) fn inspector_panel(
@@ -1225,18 +1199,18 @@ impl Workspace {
                 Some((creating_host, created, target))
                     if &creating_host == host && &created == thread =>
                 {
-                    Some(target)
+                    target
                 }
-                Some(_) | None => Some(crate::composer::controller::ComposerTarget::Thread {
+                Some(_) | None => crate::composer::controller::ComposerTarget::Thread {
                     host: host.clone(),
                     thread: thread.clone(),
-                }),
+                },
             },
             Screen::NewThread { host, project } => {
-                Some(crate::composer::controller::ComposerTarget::NewThread {
+                crate::composer::controller::ComposerTarget::NewThread {
                     host: host.clone(),
                     project: project.clone(),
-                })
+                }
             }
             Screen::Home
             | Screen::Settings(_)
@@ -1245,19 +1219,17 @@ impl Workspace {
             | Screen::RemoteDesktop { .. }
             | Screen::Usage => return,
         };
-        let identity = target.map(|target| {
-            let instance = core
-                .host(target.host())
-                .map(editor_core::HostData::instance);
-            (target, instance)
-        });
+        let instance = core
+            .host(target.host())
+            .map(editor_core::HostData::instance);
+        let identity = (target, instance);
         let prompt_key = aqua_ui::tree::hash_key(aqua_ui::element::Key::from("composer-prompt"));
         let focused_now = ui
             .tree()
             .focused()
             .and_then(|node| ui.tree().get(node))
             .is_some_and(|record| record.key == Some(prompt_key));
-        if self.composer_target == identity {
+        if self.composer_target.as_ref() == Some(&identity) {
             self.composer_was_focused = focused_now;
             return;
         }
@@ -1270,24 +1242,18 @@ impl Workspace {
         self.composer_editor_dirty = true;
         self.composer_focus_pending = keep_focus;
         self.pending.insert(Sync::Mentions);
-        self.composer_target = identity;
-        if let Some((target, _)) = &self.composer_target {
-            if let Some(owner) = &self.composer {
-                owner.set_target(core, &mut self.draft_sessions, target.clone());
-            } else {
-                let actions = Rc::clone(&self.composer_actions);
-                self.composer = Some(crate::composer::view::ComposerOwner::new(
-                    core,
-                    &mut self.draft_sessions,
-                    target.clone(),
-                    Rc::new(move |action| actions.borrow_mut().push_back(action)),
-                ));
-            }
+        self.composer_target = Some(identity.clone());
+        let (target, _) = identity;
+        if let Some(owner) = &self.composer {
+            owner.set_target(core, &mut self.draft_sessions, target);
+        } else {
+            self.composer = Some(crate::composer::view::ComposerOwner::new(
+                core,
+                &mut self.draft_sessions,
+                target,
+                enqueue(&self.composer_actions),
+            ));
         }
-    }
-
-    fn take_composer_actions(&self) -> VecDeque<crate::composer::view::ComposerAction> {
-        std::mem::take(&mut *self.composer_actions.borrow_mut())
     }
 
     pub(crate) fn refresh_composer_mentions(
@@ -1409,11 +1375,8 @@ impl Workspace {
                     instance,
                     generation,
                 } => self.composer_file_request = Some((instance, generation)),
-                effect @ (ComposerEffect::OpenImage(_)
-                | ComposerEffect::CloseNote
-                | ComposerEffect::RetryThreadSettings) => {
-                    self.composer_effects.push(effect);
-                }
+                ComposerEffect::OpenImage(key) => self.composer_images.push(key),
+                ComposerEffect::CloseNote | ComposerEffect::RetryThreadSettings => {}
             }
         }
     }
@@ -1476,13 +1439,13 @@ impl Workspace {
         });
     }
 
-    pub(crate) fn take_composer_effects(&mut self) -> Vec<crate::composer::view::ComposerEffect> {
-        std::mem::take(&mut self.composer_effects)
+    pub(crate) fn take_composer_images(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.composer_images)
     }
 
     fn dispatch_composer_actions(&mut self, core: &mut Core) -> bool {
         let mut changed = false;
-        for action in self.take_composer_actions() {
+        for action in self.composer_actions.take() {
             self.sync_question_pages(core);
             let question = self.composer.as_ref().and_then(|owner| {
                 let composer = owner.controller.borrow();
@@ -1569,10 +1532,7 @@ impl Workspace {
                 })
             });
         if self.question_source.as_ref().map(|(current, _)| current) != identity.as_ref() {
-            if let Some((_, old)) = self.question_source.take() {
-                old.release(ui);
-            }
-            self.question_source_actions.borrow_mut().clear();
+            self.release_question_source(ui);
             self.question_source = identity.map(|identity| {
                 (
                     identity,
@@ -1699,9 +1659,7 @@ impl Workspace {
         };
         let owner = self.composer.as_ref().ok_or(BuildError::NoComposer)?;
         let composer = owner.controller.borrow();
-        let actions = Rc::clone(&self.composer_actions);
-        let emit: crate::composer::view::Dispatch =
-            Rc::new(move |action| actions.borrow_mut().push_back(action));
+        let emit: crate::composer::view::Dispatch = enqueue(&self.composer_actions);
         let (options_document, options_source) = self.selections.question_options;
         let options = crate::conversation::questions::stored_options(
             &self.conversation.question_pages,
@@ -1835,18 +1793,15 @@ impl Workspace {
     }
 
     fn question_option_emit(&self) -> Rc<dyn Fn(crate::conversation::questions::OptionAction)> {
-        let actions = Rc::clone(&self.question_option_actions);
-        Rc::new(move |action| actions.borrow_mut().push_back(action))
+        enqueue(&self.question_option_actions)
     }
 
     pub fn sidebar_emit(&self) -> Rc<dyn Fn(crate::sidebar::view::ViewAction)> {
-        let actions = Rc::clone(&self.sidebar_actions);
-        Rc::new(move |action| actions.borrow_mut().push_back(action))
+        enqueue(&self.sidebar_actions)
     }
 
     fn usage_emit(&self) -> Rc<dyn Fn(crate::sidebar::usage::view::Action)> {
-        let actions = Rc::clone(&self.usage_actions);
-        Rc::new(move |action| actions.borrow_mut().push_back(action))
+        enqueue(&self.usage_actions)
     }
 
     pub(crate) fn settings_sidebar_view(
@@ -1862,6 +1817,7 @@ impl Workspace {
             chosen();
             pages.borrow_mut().push_back(page);
         });
+        let edges = results.is_none().then_some(&self.settings.navigation_edges);
         let navigation = results.unwrap_or_else(|| {
             crate::sidebar::settings_nav::build(
                 core.active_host(),
@@ -1874,6 +1830,7 @@ impl Workspace {
             theme,
             crate::settings::view::search_editor(&self.settings, theme, self.settings_emit()),
             navigation,
+            edges,
         )
     }
 
@@ -1894,13 +1851,11 @@ impl Workspace {
     }
 
     pub fn marketplace_emit(&self) -> Rc<dyn Fn(crate::marketplace::view::ViewAction)> {
-        let actions = Rc::clone(&self.marketplace_actions);
-        Rc::new(move |action| actions.borrow_mut().push_back(action))
+        enqueue(&self.marketplace_actions)
     }
 
     fn home_emit(&self) -> Rc<dyn Fn(crate::settings::view::ViewAction)> {
-        let actions = Rc::clone(&self.home_actions);
-        Rc::new(move |action| actions.borrow_mut().push_back(action))
+        enqueue(&self.home_actions)
     }
 
     pub(super) fn history_footer(
@@ -1952,8 +1907,7 @@ impl Workspace {
     }
 
     pub(crate) fn settings_emit(&self) -> Rc<dyn Fn(crate::settings::view::ViewAction)> {
-        let actions = Rc::clone(&self.settings_actions);
-        Rc::new(move |action| actions.borrow_mut().push_back(action))
+        enqueue(&self.settings_actions)
     }
 
     pub(crate) fn dispatch_sidebar_actions(&mut self, core: &mut Core) -> bool {
@@ -2103,13 +2057,16 @@ impl Workspace {
         let mut accepted = None;
         let mut composer_changed = false;
         if let Some(owner) = &mut self.composer {
-            let target = owner.controller.borrow().target.clone();
+            let creating = matches!(
+                owner.controller.borrow().target,
+                crate::composer::controller::ComposerTarget::NewThread { .. }
+            );
             let result = owner.drain_async(core, assets);
             composer_changed = result.changed;
             for event in result.events {
                 match event {
                     crate::composer::persistence::SessionEvent::Accepted { thread, .. } => {
-                        accepted = Some((target.clone(), thread));
+                        accepted = Some((creating, thread));
                         self.composer_editor_dirty = true;
                     }
                     crate::composer::persistence::SessionEvent::HandedBack { .. }
@@ -2122,11 +2079,8 @@ impl Workspace {
             self.route_composer_effects(core, result.effects);
         }
         composer_changed |= self.apply_daemon_quote(core);
-        if let Some((target, thread)) = accepted {
-            if matches!(
-                target,
-                crate::composer::controller::ComposerTarget::NewThread { .. }
-            ) {
+        if let Some((creating, thread)) = accepted {
+            if creating {
                 self.pending.insert(Sync::Composer);
                 core.wake();
             }
@@ -2300,7 +2254,6 @@ impl Workspace {
                 .filter(|(_, host)| host.is_live())
                 .map(|(config, host)| SearchHost {
                     id: config.id.clone(),
-                    name: config.name.clone(),
                     client: host.client.clone(),
                     instance: host.instance(),
                 })
@@ -2311,11 +2264,8 @@ impl Workspace {
     }
 
     pub(crate) fn drain_palette(&mut self, core: &Core) -> bool {
-        let changed = self.pending.remove(&Sync::Palette)
-            | self
-                .palette
-                .as_mut()
-                .is_some_and(|palette| palette.drain(core));
+        let changed =
+            self.pending.remove(&Sync::Palette) | self.palette.as_mut().is_some_and(Palette::drain);
         if changed {
             self.refresh_palette(core);
         }
@@ -2369,17 +2319,19 @@ enum PromptFocus {
 
 impl PromptFocus {
     fn observe(self, ui: &aqua::UiApp) -> Self {
-        let prompt = aqua_ui::tree::hash_key(aqua_ui::element::Key::from("composer-prompt"));
-        let mounted = ui.tree().sole_node_with_key(prompt).is_some();
-        let focused = ui
-            .tree()
-            .focused()
-            .and_then(|node| ui.tree().get(node))
-            .is_some_and(|record| record.key == Some(prompt));
-        match (self, mounted, focused) {
-            (_, true, true) => Self::Typing,
-            (Self::Typing | Self::Parked, false, _) => Self::Parked,
-            (Self::Parked, true, false) => Self::Returning,
+        let tree = ui.tree();
+        let prompt = keyed_node(ui, "composer-prompt".into());
+        let focused = tree.focused();
+        match (self, prompt, focused) {
+            (_, Some(input), Some(node)) if node == input => Self::Typing,
+            (Self::Typing, Some(input), Some(node))
+                if tree.is_within(input, node)
+                    && tree.get(node).is_some_and(|ancestor| !ancestor.focusable) =>
+            {
+                Self::Returning
+            }
+            (Self::Typing | Self::Parked, None, _) => Self::Parked,
+            (Self::Parked, Some(_), _) => Self::Returning,
             (Self::Elsewhere | Self::Typing | Self::Returning, _, _) => Self::Elsewhere,
         }
     }
@@ -2435,28 +2387,48 @@ fn popup_anchor(kind: crate::composer::view::PopupKind, ui: &aqua::UiApp) -> &'s
     }
 }
 
-fn model_popup(
+pub(super) fn popup_layout(
+    kind: crate::composer::view::PopupKind,
+    ui: &mut aqua::UiApp,
+    theme: &crate::ui::theme::ArtisanTheme,
+) -> Option<(
+    aqua_core::NodeId,
+    crate::composer::view::PopupLayout,
+    aqua_core::Size,
+)> {
+    let node = keyed_node(ui, popup_anchor(kind, ui).into())?;
+    if let Err(error) = ui.layout() {
+        tracing::warn!(%error, ?kind, "could not position composer menu");
+        return None;
+    }
+    let anchor = ui.tree().visual_rect(node)?;
+    let mut area = ui.overlay_area();
+    if let Some(header) = keyed_node(ui, crate::shell::root::HEADER.into())
+        .and_then(|node| ui.tree().visual_rect(node))
+    {
+        let top = header.bottom().clamp(area.y, area.bottom());
+        area.h = area.bottom() - top;
+        area.y = top;
+    }
+    let (layout, viewport) = kind.fit(theme, area, anchor);
+    Some((node, layout, viewport))
+}
+
+pub(super) fn model_popup(
     owner: &crate::composer::view::ComposerOwner,
     ui: &aqua::UiApp,
     theme: &crate::ui::theme::ArtisanTheme,
     host: &editor_core::HostData,
-    assets: &aqua::images::ImageAssets,
+    viewport: aqua_core::Size,
     now: web_time::Instant,
-) -> Option<aqua_ui::element::Element> {
-    match owner.model_menu(
+) -> aqua_ui::element::Element {
+    owner.model_menu(
         theme,
         host,
-        ui.overlay_area().size(),
+        viewport,
         crate::shell::wheel::kept_offset(ui, crate::ui::scroll::MODEL_MENU).y,
-        assets,
         now,
-    ) {
-        Ok(content) => Some(content),
-        Err(error) => {
-            tracing::warn!(%error, "could not build composer model menu");
-            None
-        }
-    }
+    )
 }
 
 pub(crate) fn sync_model_options(
@@ -2481,3 +2453,7 @@ fn mention_anchor(ui: &aqua::UiApp) -> &'static str {
 #[cfg(test)]
 #[path = "../../tests/shell/drain_coalescing.rs"]
 mod drain_coalescing_tests;
+
+#[cfg(test)]
+#[path = "../../tests/shell/workspace/prompt.rs"]
+mod prompt_tests;

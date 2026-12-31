@@ -222,13 +222,7 @@ fn benchmark_burst_256_events_500_threads() {
     workspace.drain_domains(&mut core, &images);
 
     let events: Vec<CoreEvent> = (0..256)
-        .map(|i| CoreEvent::Host {
-            host: host_id.clone(),
-            event: HostEvent::ThreadChanged {
-                thread_id: ThreadId::from(format!("thread-{i:04}")),
-                change: ThreadChange::Title,
-            },
-        })
+        .map(|i| renamed(&host_id, &format!("thread-{i:04}")))
         .collect();
 
     let run_burst = |workspace: &mut Workspace, core: &mut Core, ui: &mut aqua::UiApp| {

@@ -240,3 +240,28 @@ fn a_value_is_set_on_a_mac_without_naming_a_way_its_driver_refuses() {
         json!({"pid":7,"window_id":1,"element_token":"field","value":"New"})
     );
 }
+
+#[test]
+fn repeated_right_clicks_use_the_counted_button_command() {
+    for system in [System::Windows, System::Linux, System::Macos] {
+        for count in 1..=3 {
+            let (name, arguments) = order(
+                system,
+                TARGET,
+                Ground::Foreground,
+                &Act::Click {
+                    aim: Aim::Pixel(Point { x: 3.0, y: 7.0 }),
+                    button: Button::Right,
+                    count,
+                },
+            );
+            if count == 1 {
+                assert_eq!(name, "right_click");
+            } else {
+                assert_eq!(name, "click");
+                assert_eq!(arguments["button"], "right");
+                assert_eq!(arguments["count"], count);
+            }
+        }
+    }
+}

@@ -1,6 +1,9 @@
 use artisan_markdown_index::MarkdownIndex;
 
 const REPLIES: &[&str] = &[
+    "[a b]: https://example.test\n\nIntro\n\n[a\u{a0}b]\n\nTail",
+    "[SS]: https://example.test\n\nIntro\n\n[ẞ]\n\nTail",
+    "| Name |\n| --- |\n| [a\\|b] |\n\nIntro\n\n[a|b]: https://example.test\n",
     "Before.\n\n[A](a.jpg)\n\n![B](b.png)\n\n**[C](c.gif)**\n\nAfter.\n",
     "Photos\n\n- [A](a.jpg)\n- ![B](b.png)\n- [C](c.gif)\n- done\n\nAfter.\n",
     "# Plan\n\nFirst we read the code.\n\nThen we *change* it, carefully.\nStill the same paragraph.\n\nTitle\n=====\n\n## Steps\n\nDone.\n",
@@ -210,4 +213,23 @@ fn extending_an_index_leaves_the_shared_one_unchanged() {
         extended.source(0..extended.source_bytes()).as_deref(),
         Some("One.\n\nTwo.\n\nThree is longer.\n\nFour.\n")
     );
+}
+
+#[test]
+fn source_ranges_respect_utf8_boundaries_across_appends() {
+    let text = "é\n\nx\n\n😀中";
+    for (split, _) in text.char_indices() {
+        let (prefix, suffix) = text.split_at(split);
+        let initial = MarkdownIndex::build(prefix).unwrap();
+        let (index, _) = initial.append(suffix).unwrap();
+        for from in 0..=text.len() + 1 {
+            for to in 0..=text.len() + 1 {
+                assert_eq!(
+                    index.source(from..to).as_deref(),
+                    text.get(from..to),
+                    "split {split}, range {from}..{to}"
+                );
+            }
+        }
+    }
 }

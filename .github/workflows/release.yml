@@ -56,7 +56,8 @@ jobs:
       NEXTEST_PROFILE: ci
       ARTISAN_RELEASE_PUBLIC_KEY_HEX: ${{ needs.select.outputs.key }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - &checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           ref: ${{ needs.select.outputs.sha }}
           persist-credentials: false
@@ -113,11 +114,7 @@ jobs:
       ARTISAN_COMMIT: ${{ needs.select.outputs.sha }}
       RELEASE_TARGET: ${{ matrix.target }}
     steps: &program-steps
-      - &checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          ref: ${{ needs.select.outputs.sha }}
-          persist-credentials: false
+      - *checkout
       - &release-cache
         uses: ./.github/actions/release-cache
         with:
@@ -430,10 +427,7 @@ jobs:
     if: github.run_attempt == '1'
     runs-on: blacksmith-2vcpu-ubuntu-2404
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          ref: ${{ needs.select.outputs.sha }}
-          persist-credentials: false
+      - *checkout
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           pattern: release-*
@@ -473,10 +467,7 @@ jobs:
       EDITOR_COMMIT: ${{ needs.select.outputs.sha }}
       ARTISAN_COMMIT: ${{ needs.select.outputs.sha }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          ref: ${{ needs.select.outputs.sha }}
-          persist-credentials: false
+      - *checkout
       - *release-cache
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
         with:

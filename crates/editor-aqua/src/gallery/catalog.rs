@@ -4,27 +4,43 @@ use crate::ui::theme::ArtisanTheme;
 use aqua_ui::element::{Container, Element, Scroll};
 use aqua_ui::style::{Length, Style};
 
-pub(crate) fn stage(theme: &ArtisanTheme, id: &str, motion: Option<f64>) -> Element {
-    let entry = inventory::find(id);
-    let (title, detail, body) = match entry {
-        Some(entry) => (entry.label, entry.detail, specimen(theme, id, motion)),
-        None => (
-            "Catalog",
-            "Unknown entry",
-            body_text(theme, "No entry with that id."),
-        ),
+pub(crate) fn stage(
+    theme: &ArtisanTheme,
+    id: &str,
+    ui: &aqua::UiApp,
+    top: f32,
+    launcher: Option<Element>,
+) -> Element {
+    let viewport = ui.viewport();
+    let padding = if crate::ui::form::Form::of(viewport.w, viewport.h - top).phone() {
+        Space::S16
+    } else {
+        Space::S32
+    };
+    let Some(entry) = inventory::find(id) else {
+        unreachable!("invariant: the gallery only activates registered entries, got {id}");
     };
     let header = Container::column()
         .spaced(Space::S4)
         .child(
-            TextRole::Heading
-                .text(theme, title)
-                .build()
-                .role(aqua_core::Role::Heading(1)),
+            Container::row()
+                .spaced(Space::S8)
+                .style(Style::new().align(aqua_ui::AlignItems::CENTER))
+                .child(
+                    TextRole::Heading
+                        .text(theme, entry.label)
+                        .wrap(true)
+                        .style(Style::new().min_width(Length::Px(0.0)).flex_grow(1.0))
+                        .build()
+                        .role(aqua_core::Role::Heading(1)),
+                )
+                .children(launcher)
+                .build(),
         )
         .child(
             TextRole::Caption
-                .text(theme, detail)
+                .text(theme, entry.detail)
+                .wrap(true)
                 .hsl_color(theme.colors.text_muted.to_reference_text_color())
                 .build(),
         )
@@ -33,14 +49,13 @@ pub(crate) fn stage(theme: &ArtisanTheme, id: &str, motion: Option<f64>) -> Elem
         .spaced(Space::S16)
         .style(Style::new().flex_shrink(0.0))
         .child(Container::new().style(Divider::guide(theme)).build())
-        .child(body)
+        .child(specimen(theme, id, super::shimmer::motion(ui)))
         .build();
     Container::new()
         .width(Length::Pct(100.0))
-        .height(Length::Pct(100.0))
         .style(crate::ui::kit::surface::frame(theme).absolute_at(
             Some(0.0),
-            Some(0.0),
+            Some(top),
             Some(0.0),
             Some(0.0),
         ))
@@ -48,7 +63,7 @@ pub(crate) fn stage(theme: &ArtisanTheme, id: &str, motion: Option<f64>) -> Elem
             Container::column()
                 .width(Length::Pct(100.0))
                 .height(Length::Pct(100.0))
-                .padded(Space::S32)
+                .padded(padding)
                 .spaced(Space::S16)
                 .child(header)
                 .child(
@@ -68,10 +83,6 @@ pub(crate) fn stage(theme: &ArtisanTheme, id: &str, motion: Option<f64>) -> Elem
         .build()
         .with_key("gallery-stage")
         .debug_selector("gallery-stage")
-}
-
-fn body_text(theme: &ArtisanTheme, text: &str) -> Element {
-    TextRole::Prose.text(theme, text.to_owned()).build()
 }
 
 fn specimen(theme: &ArtisanTheme, id: &str, motion: Option<f64>) -> Element {
@@ -158,42 +169,34 @@ fn triggers(theme: &ArtisanTheme) -> Element {
 }
 
 fn keys(theme: &ArtisanTheme) -> Element {
-    use crate::ui::kit::{Key as KeyCap, KeyFace, KeySize};
+    use crate::ui::kit::{Key as KeyCap, KeyFace, KeySize, surface::band::Sides};
+    let key = |id: &'static str, label: &'static str| {
+        KeyCap::new(
+            id,
+            *theme,
+            label,
+            KeySize::Lg,
+            KeyFace::Content(TextRole::Label.text(theme, label).build()),
+        )
+    };
     let row = Container::row()
         .spaced(Space::S8)
-        .style(Style::new().align(aqua_ui::AlignItems::CENTER))
         .child(
-            KeyCap::new(
-                "specimen-key-enter",
-                *theme,
-                "Enter",
-                KeySize::Md,
-                KeyFace::Content(
-                    Container::row()
-                        .spaced(Space::S4)
-                        .style(Style::new().align(aqua_ui::AlignItems::CENTER))
-                        .child(TextRole::Label.text(theme, "Enter").build())
-                        .build(),
-                ),
-            )
-            .build(),
+            key("specimen-key-enter", "Enter").build().style(
+                Sides {
+                    top: 0.0,
+                    right: Space::S12.px(),
+                    bottom: 0.0,
+                    left: Space::S12.px(),
+                }
+                .apply_padding(Style::new().width(Length::Auto)),
+            ),
         )
         .child(
-            KeyCap::new(
-                "specimen-key-wide",
-                *theme,
-                "Shift",
-                KeySize::Lg,
-                KeyFace::Content(
-                    Container::row()
-                        .spaced(Space::S4)
-                        .style(Style::new().align(aqua_ui::AlignItems::CENTER))
-                        .child(TextRole::Label.text(theme, "Shift").build())
-                        .build(),
-                ),
-            )
-            .wide()
-            .build(),
+            key("specimen-key-wide", "Shift")
+                .wide()
+                .build()
+                .style(Style::new().flex_shrink(1.0)),
         );
     Surface::Card.build(theme, vec![row.build()])
 }
@@ -227,7 +230,11 @@ fn inline_code(theme: &ArtisanTheme) -> Element {
     );
     let base = TextRole::Prose.style(theme);
     let spans = runs.styled_spans(&base, theme.colors.text.to_reference_text_color(), theme);
-    let text = TextRole::Prose.text(theme, runs.text).spans(spans).build();
+    let text = TextRole::Prose
+        .text(theme, runs.text)
+        .spans(spans)
+        .wrap(true)
+        .build();
     Surface::Card.build(theme, vec![text])
 }
 
@@ -308,13 +315,17 @@ fn text_roles(theme: &ArtisanTheme) -> Element {
                 .spaced(Space::S12)
                 .style(Style::new().align(aqua_ui::AlignItems::CENTER))
                 .child(
-                    TextRole::Caption
-                        .text(theme, format!("{role:?}"))
-                        .hsl_color(theme.colors.text_muted.to_reference_text_color())
-                        .build()
-                        .style_width(96.0),
+                    Container::new()
+                        .style(Style::new().width(Length::Px(96.0)))
+                        .child(
+                            TextRole::Caption
+                                .inheriting_color(theme, format!("{role:?}"))
+                                .hsl_color(theme.colors.text_muted.to_reference_text_color())
+                                .build(),
+                        )
+                        .build(),
                 )
-                .child(role.text(theme, sample).build())
+                .child(role.text(theme, sample).wrap(true).build())
                 .build(),
         );
     }
@@ -332,7 +343,7 @@ fn buttons(theme: &ArtisanTheme) -> Element {
         column = column.child(
             Container::row()
                 .spaced(Space::S8)
-                .style(Style::new().align(aqua_ui::AlignItems::CENTER))
+                .style(Style::new().align(aqua_ui::AlignItems::CENTER).wrap(true))
                 .child(
                     Button::text(format!("design-button-{label}"), *theme, tone, label)
                         .on_activate(|_| {})
@@ -396,17 +407,4 @@ fn surfaces(theme: &ArtisanTheme) -> Element {
         );
     }
     Surface::Card.build(theme, vec![column.build()])
-}
-
-trait StyleWidth {
-    fn style_width(self, width: f32) -> Self;
-}
-
-impl StyleWidth for Element {
-    fn style_width(self, width: f32) -> Self {
-        Container::new()
-            .style(Style::new().width(Length::Px(width)))
-            .child(self)
-            .build()
-    }
 }

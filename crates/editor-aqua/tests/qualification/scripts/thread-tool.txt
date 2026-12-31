@@ -1,0 +1,6 @@
+settle
+scroll 645 298 1900
+settle
+expect-visible Ran a command
+capture @
+quit

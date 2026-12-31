@@ -358,7 +358,21 @@ impl HostData {
             .filter(|thread| listed_in(thread, false))
             .collect();
         threads.sort_by(|a, b| newest_first(a, b));
-        threads.truncate(PAGE as usize);
+        let mut next = next;
+        if threads.len() > PAGE as usize {
+            threads.truncate(PAGE as usize);
+            let last = threads
+                .last()
+                .expect("invariant: a thread page holds at least one thread");
+            if next.as_ref().is_none_or(|cursor| {
+                (cursor.activity_seq, &cursor.id) < (last.activity_seq, &last.id)
+            }) {
+                next = Some(ThreadCursor {
+                    activity_seq: last.activity_seq,
+                    id: last.id.clone(),
+                });
+            }
+        }
         let ids: Vec<ThreadId> = threads
             .into_iter()
             .map(|thread| thread.id.clone())
@@ -685,14 +699,14 @@ impl HostData {
         id: &ThreadId,
         generation: u64,
         result: Result<Thread, CallError>,
-    ) -> bool {
+    ) {
         if self
             .thread_pages
             .direct
             .get(id)
             .is_none_or(|(current, _)| *current != generation)
         {
-            return false;
+            return;
         }
         self.thread_pages.direct.remove(id);
         match result {
@@ -735,7 +749,6 @@ impl HostData {
         self.thread_pages.retire_removed();
         self.prune_threads();
         self.pump_thread_lookups();
-        true
     }
     pub(super) fn is_deleted(&self, id: &ThreadId) -> bool {
         self.thread_pages.deleted(id)

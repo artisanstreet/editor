@@ -27,6 +27,28 @@ impl std::fmt::Debug for Entry {
     }
 }
 
+pub(super) fn land_on_new_thread(core: &mut Core) -> bool {
+    match core.screen() {
+        Screen::Home => {
+            let Some(host) = core.active_host().map(|host| host.id.clone()) else {
+                return false;
+            };
+            core.navigate(Screen::NewThread {
+                host,
+                project: None,
+            });
+            true
+        }
+        Screen::Thread { .. }
+        | Screen::NewThread { .. }
+        | Screen::Settings(_)
+        | Screen::Marketplace
+        | Screen::Computers
+        | Screen::RemoteDesktop { .. }
+        | Screen::Usage => true,
+    }
+}
+
 impl Entry {
     #[must_use]
     pub const fn sign_in(&self) -> &crate::frame::sign_in::SignIn {
@@ -207,17 +229,17 @@ impl Entry {
         &self,
         core: &Core,
         theme: &crate::ui::theme::ArtisanTheme,
-        titlebar: &crate::shell::titlebar::Titlebar,
+        titlebar: impl FnOnce() -> aqua_ui::element::Element,
         window: &aqua::prelude::ObservedWindowState,
     ) -> Option<aqua_ui::element::Element> {
         if self.setup.page == setup::Page::SignIn {
-            return Some(self.sign_in_screen(core, theme, titlebar, window));
+            return Some(self.sign_in_screen(core, theme, titlebar(), window));
         }
         self.setup.visible().then(|| {
             self.setup_screen(
                 core,
                 theme,
-                titlebar.entry(theme, window),
+                titlebar(),
                 crate::measure::narrow(window.inner_size.width),
                 crate::measure::narrow(window.inner_size.height),
             )
@@ -228,7 +250,7 @@ impl Entry {
         &self,
         core: &Core,
         theme: &crate::ui::theme::ArtisanTheme,
-        titlebar: &crate::shell::titlebar::Titlebar,
+        titlebar: aqua_ui::element::Element,
         window: &aqua::prelude::ObservedWindowState,
     ) -> aqua_ui::element::Element {
         use crate::frame::sign_in::{Event, card, model};
@@ -296,12 +318,7 @@ impl Entry {
                 emit,
             },
         );
-        card::screen(
-            theme,
-            titlebar.entry(theme, window),
-            card,
-            self.sign_in_exit(core, theme),
-        )
+        card::screen(theme, titlebar, card, self.sign_in_exit(core, theme))
     }
 
     pub(crate) fn sync_editors(&self, ui: &mut aqua::UiApp) {
@@ -412,24 +429,7 @@ impl Entry {
         if self.workspace.is_none() || self.landed {
             return;
         }
-        match core.screen() {
-            Screen::Home => {
-                if let Some(host) = core.active_host().map(|host| host.id.clone()) {
-                    self.landed = true;
-                    core.navigate(Screen::NewThread {
-                        host,
-                        project: None,
-                    });
-                }
-            }
-            Screen::Thread { .. }
-            | Screen::NewThread { .. }
-            | Screen::Settings(_)
-            | Screen::Marketplace
-            | Screen::Computers
-            | Screen::RemoteDesktop { .. }
-            | Screen::Usage => self.landed = true,
-        }
+        self.landed = land_on_new_thread(core);
     }
 
     pub(crate) fn finish_events(

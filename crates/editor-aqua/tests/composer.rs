@@ -37,16 +37,3 @@ fn draft_sessions() -> (
     );
     (spool, sessions)
 }
-
-fn recovered(session: &editor_aqua::composer::persistence::DraftHandle) {
-    let mut changed = session.subscribe();
-    editor_aqua::core::runtime::runtime().block_on(async {
-        tokio::time::timeout(test_support::wait::LIVENESS, async {
-            while session.read(editor_aqua::composer::draft_session::DraftSession::recovering) {
-                changed.changed().await.unwrap();
-            }
-        })
-        .await
-        .expect("the draft finishes recovering from this device");
-    });
-}

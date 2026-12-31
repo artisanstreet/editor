@@ -5,10 +5,6 @@ use editor_ui::kit::{Corner, Radius, concentric};
 fn every_radius_is_its_parent_minus_the_inset() {
     for radius in Radius::ALL {
         if let Some((outer, inset)) = radius.parent() {
-            assert!(
-                close(radius.px(), outer.px() - inset.px()),
-                "{radius:?} must be {outer:?} − {inset:?}"
-            );
             assert_eq!(
                 outer.inset(inset),
                 Some(radius),

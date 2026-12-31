@@ -238,7 +238,8 @@ enum Attempt {
 
 impl MarkdownIndex {
     pub fn build(source: &str) -> Result<Self, BuildIndexError> {
-        let parsed = build::build(source)?;
+        let parsed = build::build_from(Window::whole(source), Resume::Start, &[])?
+            .expect("invariant: a build from the start resumes no container");
         Ok(Self::default().merged(Rebuilt {
             point: Point {
                 kept: 0,

@@ -45,14 +45,13 @@ pub use artisan_account::AUTH_ORIGIN;
 #[must_use]
 pub fn sign_in_destination(auth_origin: &str, page: &url::Url) -> String {
     let mut back = page.clone();
-    let kept: Vec<(String, String)> = page
+    let mut kept = page
         .query_pairs()
         .filter(|(key, _)| key != "oauth")
-        .map(|(key, value)| (key.into_owned(), value.into_owned()))
-        .collect();
+        .peekable();
     back.set_fragment(None);
     back.set_query(None);
-    if !kept.is_empty() {
+    if kept.peek().is_some() {
         back.query_pairs_mut().extend_pairs(kept);
     }
     let mut destination = url::Url::parse(auth_origin)
@@ -735,6 +734,15 @@ impl Account {
         self.last_error = Some(problem);
         self.changed();
     }
+    fn persist_session(&mut self) {
+        if let Err(error) = self.persist() {
+            self.last_error = Some(crate::core::Problem::caused_by(
+                "Couldn't save your sign-in on this device.",
+                &error,
+            ));
+        }
+    }
+
     fn clear_session(&mut self, ended: Option<SessionEnd>) {
         #[cfg(not(target_arch = "wasm32"))]
         if self.session.is_some()
@@ -770,12 +778,7 @@ impl Account {
         self.sync_generation += 1;
         self.forge_generation += 1;
         self.request_generation += 1;
-        if let Err(error) = self.persist() {
-            self.last_error = Some(crate::core::Problem::caused_by(
-                "Couldn't save your sign-in on this device.",
-                &error,
-            ));
-        }
+        self.persist_session();
         self.changed();
     }
     fn fail_sign_in(&mut self, error: &NetworkError) {
@@ -1351,12 +1354,7 @@ impl Account {
                 }
                 self.session = Some(token);
                 self.phase = AccountPhase::Restoring;
-                if let Err(error) = self.persist() {
-                    self.last_error = Some(crate::core::Problem::caused_by(
-                        "Couldn't save your sign-in on this device.",
-                        &error,
-                    ));
-                }
+                self.persist_session();
                 self.changed();
                 self.refresh();
             }
@@ -1402,12 +1400,7 @@ impl Account {
                     self.management.close();
                     self.reset_fleet();
                 }
-                if let Err(error) = self.persist() {
-                    self.last_error = Some(crate::core::Problem::caused_by(
-                        "Couldn't save your sign-in on this device.",
-                        &error,
-                    ));
-                }
+                self.persist_session();
                 if self.binding.is_none() && self.forge.is_none() {
                     self.refresh_local_forge();
                 }

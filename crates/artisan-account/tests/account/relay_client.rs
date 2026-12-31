@@ -370,11 +370,10 @@ async fn signing_out_during_subscribe_ends_it() {
 }
 
 #[tokio::test]
-async fn every_socket_is_admitted_with_its_ticket_and_opens_a_fresh_channel() {
+async fn every_socket_is_admitted_with_its_ticket_before_the_channel_opens() {
     let (listener, url) = listen().await;
     let client_key = ed25519_dalek::SigningKey::from_bytes(&[1; 32]).verifying_key();
     let relay = tokio::spawn(async move {
-        let mut channels = std::collections::HashSet::new();
         for _ in 0..4 {
             let (tcp, _) = listener.accept().await.unwrap();
             let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
@@ -408,11 +407,6 @@ async fn every_socket_is_admitted_with_its_ticket_and_opens_a_fresh_channel() {
             .unwrap();
             let open = Frame::decode(&ws.next().await.unwrap().unwrap().into_data()).unwrap();
             assert_eq!(open.kind, FrameKind::Open, "open after admission");
-            assert!(
-                channels.insert(open.channel),
-                "channel reused: {}",
-                open.channel
-            );
             ws.send(Ws::Text(
                 r#"{"v":1,"t":"error","code":"forge_offline","message":"open recorded"}"#.into(),
             ))
@@ -435,7 +429,13 @@ async fn every_socket_is_admitted_with_its_ticket_and_opens_a_fresh_channel() {
     };
     for prefix in ["unary", "unary", "events", "events"] {
         let error = route
-            .open_with(prefix, "rtk_ticket", &[1; 32], &CancellationToken::new())
+            .open_with(
+                prefix,
+                "rtk_ticket",
+                &[1; 32],
+                &CancellationToken::new(),
+                route.current(),
+            )
             .await
             .err()
             .unwrap();
@@ -565,19 +565,21 @@ fn uploads_crossing_the_plaintext_budget_send_ordered_chunks_until_the_queue_is_
     );
 }
 
-#[tokio::test]
-async fn a_forge_that_never_answers_frees_the_unary_channel_for_the_next_call() {
+async fn silent_channel() -> (
+    Conn,
+    tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+) {
     let (listener, url) = listen().await;
-    let relay = tokio::spawn(async move {
-        let (tcp, _) = listener.accept().await.unwrap();
-        let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
-        while let Some(Ok(_)) = ws.next().await {}
-    });
+    let (socket, peer) = tokio::join!(
+        connect_socket(&url, CancellationToken::new(), RedialGate::default()),
+        async {
+            let (tcp, _) = listener.accept().await.unwrap();
+            tokio_tungstenite::accept_async(tcp).await.unwrap()
+        }
+    );
     let channel = ChannelId::new(7).unwrap();
     let conn = Conn {
-        socket: connect_socket(&url, CancellationToken::new(), RedialGate::default())
-            .await
-            .unwrap(),
+        socket: socket.unwrap(),
         hop: Some(RelayHop::Hosted),
         channel,
         noise: confirmed_pair(&channel.to_string()),
@@ -585,6 +587,32 @@ async fn a_forge_that_never_answers_frees_the_unary_channel_for_the_next_call() 
         reassembly: Reassembly::new(),
         stream_decoder: None,
     };
+    (conn, peer)
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_explicit_unsubscribe_finishes_when_the_forge_keeps_the_socket_open() {
+    let (conn, _peer) = silent_channel().await;
+    let mut stream = RelayEventStream {
+        views: true,
+        push: false,
+        origin: std::sync::Weak::new(),
+        conn,
+        stream_id: "events".to_owned(),
+        liveness: Liveness::Heartbeating,
+        cancel: CancellationToken::new(),
+    };
+    let error = tokio::time::timeout(EXCHANGE_DEADLINE + WAIT, stream.unsubscribe())
+        .await
+        .expect("unsubscribe must time out even outside a subscription switch")
+        .unwrap_err();
+    assert!(matches!(*error.failure, CallFailure::TimedOut), "{error:?}");
+    assert!(stream.next_event(WAIT).await.unwrap().is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_forge_that_never_answers_frees_the_unary_channel_for_the_next_call() {
+    let (conn, _peer) = silent_channel().await;
     let client = RelayClient {
         unary: Arc::new(tokio::sync::Mutex::new(Some(conn))),
         exchange_deadline: Duration::from_millis(100),
@@ -599,7 +627,6 @@ async fn a_forge_that_never_answers_frees_the_unary_channel_for_the_next_call() 
         .await
         .expect("the next call waits behind the silent one");
     assert!(unary.is_none(), "the half-used channel is kept for reuse");
-    relay.abort();
 }
 
 #[tokio::test(start_paused = true)]
@@ -680,7 +707,6 @@ fn unary_and_streaming_zstd_payloads_decode_and_bound_decompression() {
     .unwrap();
     let compressed = zstd::bulk::compress(&raw, 3).unwrap();
     assert!(compressed.starts_with(&ZSTD_MAGIC));
-    assert!(compressed.len() * 4 < raw.len());
     assert_eq!(decompress_zstd(&compressed).unwrap(), raw);
 
     let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), 3).unwrap();

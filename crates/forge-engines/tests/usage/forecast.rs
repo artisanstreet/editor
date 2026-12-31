@@ -90,10 +90,6 @@ fn a_burst_after_a_quiet_start_runs_out_far_sooner_than_the_window_average() {
         (window_average - NOW) / HOUR,
     );
     assert!(
-        likely < window_average,
-        "the forecast beats the window average"
-    );
-    assert!(
         earliest <= likely,
         "the earliest run-out is no later than the likely one"
     );

@@ -36,15 +36,13 @@ impl PromptForm {
         let Some(host) = host else {
             self.host = None;
             self.loaded = false;
-            self.generation = self.generation.wrapping_add(1);
-            self.pending = false;
+            self.park();
             return false;
         };
         if self.host.as_ref() == Some(&host) {
             return false;
         }
-        self.generation = self.generation.wrapping_add(1);
-        self.pending = false;
+        self.park();
         self.host = Some(host);
         self.loaded = false;
         self.newer = false;

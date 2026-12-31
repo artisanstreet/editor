@@ -15,7 +15,7 @@ use editor_ui::{
     carved::Carve,
     chrome::card::{Surfaces, polar_face, solar_face},
     form::Form,
-    kit::{Radius, Space, Spaced, TextRole, surface::Depth},
+    kit::{Radius, Space, Spaced, TextRole, TriggerSize, surface::Depth},
     tab_card::{GeometryCache, TAB_CARD_PADDING_PX, TAB_CARD_TAB_HEIGHT_PX, TabCard, TabCardStrip},
     theme::{ArtisanTheme, Oklch},
 };
@@ -144,19 +144,14 @@ fn tabbed_card(
 }
 
 impl ComposerOwner {
-    #[expect(
-        clippy::unnecessary_wraps,
-        reason = "the shell's menu hosts match on image asset failures from every menu builder, and this one bakes none now"
-    )]
     pub fn model_menu(
         &self,
         theme: &ArtisanTheme,
         host: &editor_core::HostData,
         viewport: aqua_core::Size,
         kept_scroll: f32,
-        _assets: &aqua::images::ImageAssets,
         now: web_time::Instant,
-    ) -> Result<Element, aqua::images::ImageAssetError> {
+    ) -> Element {
         use super::super::model_list::ListLayout;
         let controller = self.controller.borrow();
         let picker = &controller.picker;
@@ -167,7 +162,7 @@ impl ComposerOwner {
         if opening {
             self.model_hover.borrow_mut().close();
         }
-        let list_height = model_menu::list_height(viewport.h);
+        let list_height = model_menu::list_height(theme, viewport.h);
         let max = layout.max_scroll(list_height);
         let mut scrolling = self.model_scroll.borrow_mut();
         let kept = if opening {
@@ -200,7 +195,7 @@ impl ComposerOwner {
             .filter(|engine| engines.iter().any(|status| status.engine == *engine));
         drop(scrolling);
         *self.model_layout.borrow_mut() = Some((layout, list_height));
-        Ok(model_menu(
+        model_menu(
             theme,
             host,
             picker,
@@ -209,7 +204,7 @@ impl ComposerOwner {
             &ModelMenuFrame {
                 alternate: Vec::new(),
                 scroll,
-                shortfall: model_menu::shortfall(viewport.h),
+                list_height,
                 spied,
                 opened: self.model_hover.borrow().shown().cloned(),
                 passing: Rc::clone(&self.passing),
@@ -217,7 +212,7 @@ impl ComposerOwner {
             },
             (host.instance(), controller.generation()),
             &self.dispatch,
-        ))
+        )
     }
 
     fn opened_model<T>(
@@ -326,13 +321,28 @@ impl ComposerOwner {
         }
         let (model, places, strip) = {
             let mut controller = self.controller.borrow_mut();
+            let place_size = if theme.form == Form::Narrow && hosts.len() > 1 {
+                TriggerSize::Compact
+            } else {
+                TriggerSize::Sm
+            };
             let project = match &controller.target {
-                super::super::controller::ComposerTarget::NewThread { .. } => {
-                    project_tab(theme, &controller, host, Rc::clone(&self.dispatch))
-                }
+                super::super::controller::ComposerTarget::NewThread { .. } => Some(project_tab(
+                    theme,
+                    &controller,
+                    host,
+                    place_size,
+                    Rc::clone(&self.dispatch),
+                )),
                 super::super::controller::ComposerTarget::Thread { .. } => None,
             };
-            let machine = host_tab(theme, &controller, hosts, Rc::clone(&self.dispatch));
+            let machine = host_tab(
+                theme,
+                &controller,
+                hosts,
+                place_size,
+                Rc::clone(&self.dispatch),
+            );
             let model = self.model(theme, &controller, host);
             let strip = if let Some(frame) = controller.strip.motion.frame(now, self.reduced_motion)
             {

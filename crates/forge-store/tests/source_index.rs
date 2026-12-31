@@ -1,60 +1,49 @@
 use artisan_api::{
-    ContentQuery, CreateProject, CreateThread, EngineConfig, EngineId, ItemId, ItemKind, Phase,
-    ProjectId, SourceIndexQuery, Status, TextContent, ThreadId,
+    ContentQuery, EngineId, ItemId, ItemKind, Phase, SourceIndexQuery, Status, TextContent,
 };
 use artisan_markdown_index::LeafRecord;
 use forge_store::{NewItem, Store};
+
+async fn stored_reply(
+    store: &Store,
+    path: &str,
+    text: String,
+) -> (artisan_api::Thread, artisan_api::ContentRef) {
+    let (project, root) = test_support::items::project_thread(path, EngineId::Codex);
+    store.create_project(project).await.expect("create project");
+    let thread = store.create_thread(root).await.expect("create root thread");
+    let saved = store
+        .upsert_item(NewItem {
+            id: ItemId::new(),
+            thread_id: thread.id.clone(),
+            run_id: None,
+            parent_id: None,
+            native_id: None,
+            status: Status::Done,
+            kind: test_support::items::assistant_reply(text),
+        })
+        .await
+        .expect("store assistant reply");
+    let ItemKind::AssistantMessage {
+        text: TextContent::Stored(source),
+        ..
+    } = saved.kind
+    else {
+        panic!("the authored reply must be stored externally");
+    };
+    (thread, source)
+}
 
 #[tokio::test]
 #[expect(clippy::too_many_lines, reason = "one scenario walked step by step")]
 async fn twenty_mib_source_latest_leaf_reads_only_bounded_ranges() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
-    let project = store
-        .create_project(CreateProject {
-            id: ProjectId::new(),
-            path: "/work/source-index".into(),
-            name: None,
-        })
-        .await
-        .unwrap();
-    let thread = store
-        .create_thread(CreateThread {
-            id: ThreadId::new(),
-            project_id: project.id,
-            config: EngineConfig::new(EngineId::Codex),
-            title: None,
-            parent_thread_id: None,
-            spawned_by: None,
-        })
-        .await
-        .unwrap();
     let paragraph = format!("{}\n\n", "α".repeat(8192));
     let text = paragraph.repeat(1280)
         + "Latest &amp; [reference][definition].\n\n[definition]: https://example.com\n";
     assert!(text.len() > 20 * 1024 * 1024);
-    let saved = store
-        .upsert_item(NewItem {
-            id: ItemId::new(),
-            thread_id: thread.id,
-            run_id: None,
-            parent_id: None,
-            native_id: None,
-            status: Status::Done,
-            kind: ItemKind::AssistantMessage {
-                text: text.into(),
-                phase: Phase::Final,
-            },
-        })
-        .await
-        .unwrap();
-    let ItemKind::AssistantMessage {
-        text: TextContent::Stored(source),
-        ..
-    } = saved.kind
-    else {
-        panic!("stored source")
-    };
+    let (_, source) = stored_reply(&store, "/work/source-index", text).await;
     let seq_before = store.head();
     let page = store
         .source_index(
@@ -228,48 +217,8 @@ async fn same_source_literal_and_markdown_have_distinct_bounded_indexes() {
     use artisan_api::SourceIndexFormat;
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
-    let project = store
-        .create_project(CreateProject {
-            id: ProjectId::new(),
-            path: "/work/literal-index".into(),
-            name: None,
-        })
-        .await
-        .unwrap();
-    let thread = store
-        .create_thread(CreateThread {
-            id: ThreadId::new(),
-            project_id: project.id,
-            config: EngineConfig::new(EngineId::Codex),
-            title: None,
-            parent_thread_id: None,
-            spawned_by: None,
-        })
-        .await
-        .unwrap();
     let text = "\n**α** &amp; [x][ref]\r\n\n".repeat(1024) + "[ref]: https://example.com\n";
-    let item = store
-        .upsert_item(NewItem {
-            id: ItemId::new(),
-            thread_id: thread.id,
-            run_id: None,
-            parent_id: None,
-            native_id: None,
-            status: Status::Done,
-            kind: ItemKind::AssistantMessage {
-                text: text.clone().into(),
-                phase: Phase::Final,
-            },
-        })
-        .await
-        .unwrap();
-    let ItemKind::AssistantMessage {
-        text: TextContent::Stored(source),
-        ..
-    } = item.kind
-    else {
-        panic!("large authored source must externalize")
-    };
+    let (_, source) = stored_reply(&store, "/work/literal-index", text.clone()).await;
     let before = store.read_count();
     let (literal, first) = tokio::join!(
         store.source_index(
@@ -379,48 +328,8 @@ async fn same_source_literal_and_markdown_have_distinct_bounded_indexes() {
 async fn other_writes_go_through_while_a_large_source_is_indexed() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
-    let project = store
-        .create_project(CreateProject {
-            id: ProjectId::new(),
-            path: "/work/staged-index".into(),
-            name: None,
-        })
-        .await
-        .unwrap();
-    let thread = store
-        .create_thread(CreateThread {
-            id: ThreadId::new(),
-            project_id: project.id,
-            config: EngineConfig::new(EngineId::Codex),
-            title: None,
-            parent_thread_id: None,
-            spawned_by: None,
-        })
-        .await
-        .unwrap();
     let text = "x\n".repeat(100_000);
-    let saved = store
-        .upsert_item(NewItem {
-            id: ItemId::new(),
-            thread_id: thread.id.clone(),
-            run_id: None,
-            parent_id: None,
-            native_id: None,
-            status: Status::Done,
-            kind: ItemKind::AssistantMessage {
-                text: text.into(),
-                phase: Phase::Final,
-            },
-        })
-        .await
-        .unwrap();
-    let ItemKind::AssistantMessage {
-        text: TextContent::Stored(source),
-        ..
-    } = saved.kind
-    else {
-        panic!("stored source")
-    };
+    let (thread, source) = stored_reply(&store, "/work/staged-index", text).await;
     let indexing = tokio::spawn({
         let store = store.clone();
         let id = source.id.clone();
@@ -483,49 +392,9 @@ async fn other_writes_go_through_while_a_large_source_is_indexed() {
 async fn a_dense_index_larger_than_the_authored_source_limit_replays_the_last_link() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
-    let project = store
-        .create_project(CreateProject {
-            id: ProjectId::new(),
-            path: "/work/dense-index".into(),
-            name: None,
-        })
-        .await
-        .unwrap();
-    let thread = store
-        .create_thread(CreateThread {
-            id: ThreadId::new(),
-            project_id: project.id,
-            config: EngineConfig::new(EngineId::Codex),
-            title: None,
-            parent_thread_id: None,
-            spawned_by: None,
-        })
-        .await
-        .unwrap();
     let text = "[Review](https://example.org/履歴/空) **Checked**\n\n".repeat(90_000)
         + "[Final review](https://example.org/完了)\n";
-    let saved = store
-        .upsert_item(NewItem {
-            id: ItemId::new(),
-            thread_id: thread.id,
-            run_id: None,
-            parent_id: None,
-            native_id: None,
-            status: Status::Done,
-            kind: ItemKind::AssistantMessage {
-                text: text.into(),
-                phase: Phase::Final,
-            },
-        })
-        .await
-        .unwrap();
-    let ItemKind::AssistantMessage {
-        text: TextContent::Stored(source),
-        ..
-    } = saved.kind
-    else {
-        panic!("stored source")
-    };
+    let (_, source) = stored_reply(&store, "/work/dense-index", text).await;
     let page = store
         .source_index(
             &source.id,

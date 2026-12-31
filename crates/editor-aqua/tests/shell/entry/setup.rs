@@ -197,12 +197,20 @@ fn a_restored_computer_asks_for_claudes_sign_in_then_opens_the_workspace_by_itse
     assert!(core.account().setup_complete());
 }
 
+fn setup_titlebar() -> aqua_ui::element::Element {
+    use aqua_ui::{element::Container, style::Style};
+
+    Container::new()
+        .height(crate::ui::chrome::TITLEBAR_HEIGHT)
+        .style(Style::new().flex_shrink(0.0))
+        .build()
+}
+
 #[test]
 fn short_windows_reach_setup_actions_and_the_next_page_starts_at_the_top() {
     use crate::shell::{host::ShellResources, wheel::keyed_node};
     use crate::ui::theme::ArtisanTheme;
     use aqua_core::{InputEvent, Point, ScrollDelta};
-    use aqua_ui::{element::Container, style::Style};
 
     let directory = tempfile::tempdir().unwrap();
     let core = test_support::editor::core::test_core(directory.path());
@@ -212,12 +220,8 @@ fn short_windows_reach_setup_actions_and_the_next_page_starts_at_the_top() {
     let app = &mut resources.ui;
     app.set_viewport(500.0, 480.0, 1.0);
     let screen = |entry: &Entry| {
-        let titlebar = Container::new()
-            .height(crate::ui::chrome::TITLEBAR_HEIGHT)
-            .style(Style::new().flex_shrink(0.0))
-            .build();
         entry
-            .setup_screen(&core, &theme, titlebar, 500.0, 480.0)
+            .setup_screen(&core, &theme, setup_titlebar(), 500.0, 480.0)
             .with_key("wizard")
     };
     entry.setup.page = Page::Features;
@@ -250,10 +254,18 @@ fn short_windows_reach_setup_actions_and_the_next_page_starts_at_the_top() {
 fn every_step_shows_its_proceed_button_without_scrolling() {
     use crate::shell::{host::ShellResources, wheel::keyed_node};
     use crate::ui::{form::Form, theme::ArtisanTheme};
-    use aqua_ui::{element::Container, style::Style};
+    use aqua_ui::tree::NodeKind;
 
-    let directory = tempfile::tempdir().unwrap();
-    let core = test_support::editor::core::test_core(directory.path());
+    let email = "a-long-address@company.example";
+    let mut state = empty_state();
+    let mut engine = test_support::editor::forge::every_setting_engine();
+    engine.sign_in = artisan_api::SignInState::SignedIn {
+        account: Some(email.into()),
+        plan: None,
+    };
+    state.engines.push(engine);
+    let host = StubbedHost::start_on_this_computer(state, axum::Router::new(), Clock::system());
+    let core = &host.core;
     let mut entry = Entry::new(None, crate::shell::selection::SelectionAllocator::default());
     for (width, height) in [
         (1100.0, 1000.0),
@@ -261,6 +273,7 @@ fn every_step_shows_its_proceed_button_without_scrolling() {
         (800.0, 480.0),
         (844.0, 390.0),
         (390.0, 660.0),
+        (320.0, 550.0),
     ] {
         let mut theme = ArtisanTheme::resolved();
         theme.form = Form::of(width, height);
@@ -275,11 +288,7 @@ fn every_step_shows_its_proceed_button_without_scrolling() {
             let mut resources = ShellResources::new(1.0).unwrap();
             let app = &mut resources.ui;
             app.set_viewport(width, height, 1.0);
-            let titlebar = Container::new()
-                .height(crate::ui::chrome::TITLEBAR_HEIGHT)
-                .style(Style::new().flex_shrink(0.0))
-                .build();
-            app.mount(|_| entry.setup_screen(&core, &theme, titlebar, width, height))
+            app.mount(|_| entry.setup_screen(core, &theme, setup_titlebar(), width, height))
                 .unwrap();
             app.build_frame().unwrap();
             let button = [
@@ -301,6 +310,40 @@ fn every_step_shows_its_proceed_button_without_scrolling() {
             let content = keyed_node(app, "settings-main-scroll").unwrap();
             let shown = app.tree().rect(content).unwrap().h;
             let whole = app.tree().content_size(content).unwrap().h;
+            if page == Page::Engines {
+                let tree = app.tree();
+                let label = tree
+                    .traverse()
+                    .into_iter()
+                    .find_map(|id| {
+                        let NodeKind::Text(text) = &tree.get(id)?.kind else {
+                            return None;
+                        };
+                        (text.text() == email).then_some(tree.visual_rect(id)?)
+                    })
+                    .expect("the signed-in account is shown");
+                let claude = tree
+                    .visual_rect(keyed_node(app, "setup-engine-claude").unwrap())
+                    .unwrap();
+                assert!(
+                    claude.x <= label.x && label.right() <= claude.right(),
+                    "{label:?} escaped {claude:?}"
+                );
+            }
+            if page == Page::Engines && theme.form == Form::Short {
+                let viewport = app.tree().visual_rect(content).unwrap();
+                for engine in artisan_api::EngineId::ALL {
+                    let key = format!("setup-engine-{engine}");
+                    let card = app
+                        .tree()
+                        .visual_rect(keyed_node(app, &key).unwrap())
+                        .unwrap();
+                    assert!(
+                        viewport.y <= card.y && card.bottom() <= viewport.bottom(),
+                        "{engine} installation controls are cut off at {width} x {height}: {card:?} in {viewport:?}"
+                    );
+                }
+            }
             assert!(
                 shown >= whole.min(96.0),
                 "{page:?} at {width} x {height}: {shown} of {whole} shown"
@@ -549,9 +592,12 @@ fn the_welcome_gives_way_to_the_account_choice_without_input() {
             page: Page::Welcome,
             ..Setup::default()
         };
-        let (_, mut wake) = setup.play_intro(at(0), reduced);
-        assert!(wake.is_some());
-        setup.play_intro(at(1_000), reduced);
+        assert!(setup.play_intro(at(0), reduced).1.is_some());
+        let (_, mut wake) = setup.play_intro(at(1_000), reduced);
+        assert!(
+            wake.is_some(),
+            "the welcome still needs to advance after one second"
+        );
         assert_eq!(setup.page, Page::Welcome);
         test_support::assert_near!(setup.scene.greeting.opacity, 1.0);
         let mut now = at(1_000);
@@ -666,4 +712,73 @@ fn a_failed_save_stays_on_the_last_page_and_continue_tries_again() {
         entry.drain(core);
         entry.setup.page == Page::Workspace
     });
+}
+
+#[test]
+fn sign_in_measures_new_validation_text_before_clipping_its_last_line() {
+    use crate::frame::sign_in::{EMAIL_FEEDBACK, Event};
+    use crate::shell::application::{NotificationStart, ShellApplication};
+    use crate::shell::host::ShellResources;
+    use crate::shell::root::RootViews;
+    use test_support::editor::shell::{headless, window_id};
+
+    let directory = tempfile::tempdir().unwrap();
+    let resources = ShellResources::new(1.0).unwrap();
+    let mut app = ShellApplication::new(
+        crate::core::EditorFiles {
+            dir: directory.path().to_owned(),
+        },
+        resources,
+        RootViews::default(),
+    );
+    app.initial = None;
+    app.notifications_start = NotificationStart::Disabled;
+    app.shell.entry.sync(&app.shell.core);
+    app.shell.entry.setup.page = Page::SignIn;
+    let mut size = aqua::prelude::WindowOptions::default().inner_size;
+    size.width = 1000.0;
+    size.height = 720.0;
+    let mut runtime = headless(aqua::prelude::ObservedWindowState::new(
+        window_id(),
+        "Editor".into(),
+        size,
+    ));
+    runtime.dispatch_start(&mut app, window_id());
+    app.ui
+        .ui_mut()
+        .host_mut()
+        .motion_mut()
+        .set_reduced_motion(aqua_ui::motion::ReducedMotion::Reduce, 0.0);
+    app.ui.ui_mut().build_frame().unwrap();
+    runtime.dispatch_frame_completed(&mut app, window_id(), 1);
+    let mut sequence = 1;
+    let mut submit = |email: &str| {
+        app.shell
+            .entry
+            .controller
+            .sign_in
+            .email
+            .borrow_mut()
+            .set_text(email);
+        app.shell.entry.sign_in.emit()(Event::SubmitEmail);
+        runtime.dispatch_wake(&mut app, window_id());
+        sequence += 1;
+        app.ui.ui_mut().build_frame().unwrap();
+        let ui = app.ui.ui();
+        let feedback = ui.find_debug_selector(EMAIL_FEEDBACK).unwrap();
+        let bounds = ui.tree().visual_rect(feedback).unwrap();
+        let clip = ui.tree().observe_clip(feedback);
+        assert!(
+            clip.y <= bounds.y && bounds.bottom() <= clip.bottom() + 0.5,
+            "Feedback {bounds:?} clipped to {clip:?}"
+        );
+        runtime.dispatch_frame_completed(&mut app, window_id(), sequence);
+        bounds.h
+    };
+    let missing = submit("");
+    let malformed = submit("invalid");
+    assert!(
+        malformed > missing,
+        "The second warning must wrap onto another line"
+    );
 }

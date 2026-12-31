@@ -38,14 +38,12 @@ aqua = { workspace = true }
 aqua-core = { workspace = true }
 aqua-protocol = { workspace = true }
 aqua-text = { workspace = true }
-icu_casemap.workspace = true
-icu_normalizer.workspace = true
 aqua-ui = { workspace = true }
 aqua-reactive = { workspace = true }
 aqua-runtime = { workspace = true, optional = true }
 aqua-gpu-d3d11 = { workspace = true, optional = true }
 aqua-gpu-ref = { workspace = true, optional = true }
-artisan-api = { workspace = true, features = ["tls"] }
+artisan-api = { workspace = true, features = ["folded", "tls"] }
 artisan-account.workspace = true
 artisan-paths.workspace = true
 diagnostics.workspace = true
@@ -86,7 +84,7 @@ artisan-folders = { workspace = true, features = ["desktop"] }
 base64.workspace = true
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["BroadcastChannel", "ClipboardEvent", "DataTransfer", "Document", "Element", "File", "FileList", "HtmlCanvasElement", "Location", "MessageEvent", "MessagePort", "MouseEvent", "Navigator", "Node", "Notification", "NotificationOptions", "NotificationPermission", "PushEncryptionKeyName", "PushManager", "PushSubscription", "PushSubscriptionOptions", "PushSubscriptionOptionsInit", "ServiceWorkerContainer", "ServiceWorkerRegistration", "Url", "Window"] }
+web-sys = { version = "0.3", features = ["BroadcastChannel", "ClipboardEvent", "DataTransfer", "Document", "DragEvent", "Element", "File", "FileList", "HtmlCanvasElement", "Location", "MessageEvent", "MessagePort", "MouseEvent", "Navigator", "Node", "Notification", "NotificationOptions", "NotificationPermission", "PushEncryptionKeyName", "PushManager", "PushSubscription", "PushSubscriptionOptions", "PushSubscriptionOptionsInit", "ServiceWorkerContainer", "ServiceWorkerRegistration", "Url", "Window"] }
 
 [target.'cfg(target_os = "ios")'.dependencies]
 block2 = "=0.6.2"
@@ -116,6 +114,7 @@ windows-core.workspace = true
 windows-registry = "0.6"
 
 [target.'cfg(windows)'.dev-dependencies]
+test-support = { workspace = true, features = ["logs"] }
 aqua-ime-tsf = { workspace = true, features = ["double"] }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
@@ -142,6 +141,7 @@ harness = false
 
 [build-dependencies]
 artisan-payload.workspace = true
+build-info.workspace = true
 embed-resource = "=3.0.11"
 
 [[test]]

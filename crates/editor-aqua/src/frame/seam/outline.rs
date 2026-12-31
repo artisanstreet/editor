@@ -1,5 +1,5 @@
 use crate::frame::strip::RADIUS as TAB;
-use crate::ui::kit::Radius;
+use crate::ui::kit::{Inset, Radius};
 use aqua_core::vector::PathCommand;
 use aqua_core::{Point, Rect};
 
@@ -21,53 +21,47 @@ fn shoulder(room: f32, height: f32, inset: f32) -> f32 {
     (TAB.px() + inset).min(room * 0.5).min(height * 0.5)
 }
 
-pub fn header(tab: Rect) -> Option<Rect> {
-    let gap = crate::ui::kit::Inset::Edge.px();
-    (tab.w > 2.0 * gap && tab.h > gap)
-        .then(|| Rect::from_edges(tab.x + gap, tab.y + gap, tab.right() - gap, tab.bottom()))
+#[derive(Debug)]
+pub struct Drawer {
+    body: Rect,
+    tab: Option<Rect>,
 }
 
-pub fn drawer(drawer: Rect, tab: Option<Rect>, inset: f32) -> Option<Vec<PathCommand>> {
-    let gutter = crate::ui::kit::Inset::Edge.px();
-    let right = drawer.right() - inset;
-    let bottom = drawer.bottom() - inset;
-    let left = drawer.x + inset;
-    if right <= left.max(gutter) || bottom <= drawer.y {
-        return None;
+impl Drawer {
+    pub fn new(sheet: Rect, tab: Option<Rect>, panel: Rect) -> Option<Self> {
+        let gap = Inset::Edge.px();
+        let body = Rect::from_edges(
+            sheet.x,
+            panel.y - gap,
+            panel.right() + gap,
+            panel.bottom() + gap,
+        );
+        if body.w <= 2.0 * gap || body.h <= 2.0 * gap {
+            return None;
+        }
+        let progress = (body.w / (panel.w + 2.0 * gap)).clamp(0.0, 1.0);
+        let tab = tab
+            .filter(|tab| body.right() > tab.x + 2.0 * gap)
+            .map(|tab| {
+                Rect::from_edges(
+                    tab.x.max(body.x),
+                    (tab.y - body.y).mul_add(progress, body.y),
+                    body.right(),
+                    body.y,
+                )
+            });
+        Some(Self { body, tab })
     }
-    let half = (right - left) * 0.5;
-    let radius = (Radius::Well.px() - inset)
-        .min(half)
-        .min((bottom - drawer.y) * 0.5);
-    let line = |x, y| PathCommand::Line(Point::new(x, y));
-    let Some(tab) = tab
-        .and_then(header)
-        .filter(|tab| (tab.right() - drawer.right()).abs() < 1.0 && (tab.x - drawer.x).abs() < 1.0)
-    else {
-        let bend = radius.min((right - gutter) * 0.5);
-        return Some(vec![
-            PathCommand::Move(Point::new(right, drawer.y)),
-            line(right, bottom - bend),
-            arc(bend, true, right - bend, bottom),
-            line((gutter + radius).min(right - bend), bottom),
-        ]);
-    };
-    let top = tab.y + inset;
-    let cap = (Radius::Field.px() - inset)
-        .min(half)
-        .min((bottom - top) * 0.5);
-    Some(vec![
-        PathCommand::Move(Point::new(left + cap, top)),
-        line(right - cap, top),
-        arc(cap, true, right, top + cap),
-        line(right, bottom - radius),
-        arc(radius, true, right - radius, bottom),
-        line(left + radius, bottom),
-        arc(radius, true, left, bottom - radius),
-        line(left, top + cap),
-        arc(cap, true, left + cap, top),
-        PathCommand::Close,
-    ])
+
+    pub fn edge(&self, inset: f32) -> Option<Vec<PathCommand>> {
+        let depth = Inset::Edge.px() + inset;
+        (self.body.w > 2.0 * depth && self.body.h > 2.0 * depth)
+            .then(|| trace(self.body, self.tab, depth))
+    }
+
+    pub(super) fn cap(&self) -> Vec<PathCommand> {
+        split(self.body, self.tab, Inset::Edge.px()).0
+    }
 }
 
 struct Card {
@@ -87,16 +81,21 @@ struct Lip {
     right_fillet: f32,
 }
 
-fn card(body: Rect, tab: Option<Rect>, inset: f32) -> Card {
+fn edges(body: Rect, inset: f32) -> ([f32; 4], f32) {
     let x0 = body.x + inset;
     let y0 = body.y + inset;
     let x1 = (body.right() - inset).max(x0);
     let y1 = (body.bottom() - inset).max(y0);
-    let inner = Rect::from_edges(x0, y0, x1, y1);
     let radius = (Radius::Shell.px() - inset)
         .max(0.0)
         .min((x1 - x0) * 0.5)
         .min((y1 - y0) * 0.5);
+    ([x0, y0, x1, y1], radius)
+}
+
+fn card(body: Rect, tab: Option<Rect>, inset: f32) -> Card {
+    let ([x0, y0, x1, y1], radius) = edges(body, inset);
+    let inner = Rect::from_edges(x0, y0, x1, y1);
     let Some(tab) = tab.filter(|tab| tab.right() > x0 && tab.x < x1 && tab.y + inset < y0) else {
         return Card {
             inner,
@@ -113,9 +112,7 @@ fn card(body: Rect, tab: Option<Rect>, inset: f32) -> Card {
         .max(0.0)
         .min((right - left) * 0.5)
         .min((y0 - top) * 0.5);
-    let left_fillet = (TAB.px() + inset)
-        .min((left - x0) * 0.5)
-        .min((y0 - top) * 0.5);
+    let left_fillet = shoulder(left - x0, y0 - top, inset);
     let right_fillet = shoulder(x1 - right, y0 - top, inset);
     Card {
         inner,
@@ -183,14 +180,7 @@ pub fn trace(body: Rect, tab: Option<Rect>, inset: f32) -> Vec<PathCommand> {
 
 pub fn split(body: Rect, tab: Option<Rect>, inset: f32) -> (Vec<PathCommand>, Rect) {
     let full = trace(body, tab, inset);
-    let x0 = body.x + inset;
-    let x1 = (body.right() - inset).max(x0);
-    let y0 = body.y + inset;
-    let y1 = (body.bottom() - inset).max(y0);
-    let radius = (Radius::Shell.px() - inset)
-        .max(0.0)
-        .min((x1 - x0) * 0.5)
-        .min((y1 - y0) * 0.5);
+    let ([x0, y0, x1, y1], radius) = edges(body, inset);
     let cut = (y0 + radius + 1.0).min(y1 - radius);
     if cut <= y0 {
         return (full, Rect::ZERO);
@@ -219,20 +209,25 @@ struct Contour {
 }
 
 impl Contour {
-    fn of(card: &Card) -> Self {
-        let (wall, radius) = card
+    fn sides(card: &Card) -> (Option<Self>, Self) {
+        let foot = card.inner.y;
+        let lift = card
             .lip
             .as_ref()
-            .map_or((card.inner.x, 0.0), |lip| (lip.right, lip.right_fillet));
-        Self {
-            foot: card.inner.y,
-            lift: card
-                .lip
-                .as_ref()
-                .map_or(0.0, |lip| LIFT.min((card.inner.y - lip.top) * 0.5).max(0.0)),
+            .map_or(0.0, |lip| LIFT.min((foot - lip.top) * 0.5).max(0.0));
+        let side = |wall, radius| Self {
+            foot,
+            lift,
             wall,
             radius,
             end: wall + radius,
+        };
+        match &card.lip {
+            Some(lip) => (
+                (lip.left_fillet > 0.0).then(|| side(-lip.left, lip.left_fillet)),
+                side(lip.right, lip.right_fillet),
+            ),
+            None => (None, side(card.inner.x, 0.0)),
         }
     }
 
@@ -296,9 +291,25 @@ fn pixel_steps(from: f32, to: f32, step: f32, scale: f32) -> Vec<f32> {
 }
 
 pub fn fade_profile(bounds: Rect, sheet: Rect, tab: Rect, scale: f32) -> Vec<Band> {
+    let (left, right) = Contour::sides(&card(sheet, lip(sheet, tab), EDGE));
+    let Some(left) = left else {
+        return side_profile(bounds, &right, scale);
+    };
+    let middle =
+        ((right.wall.midpoint(-left.wall) * scale).round() / scale).clamp(bounds.x, bounds.right());
+    let mirrored = Rect::from_edges(-middle, bounds.y, -bounds.x, bounds.bottom());
+    let mut bands = side_profile(mirrored, &left, scale);
+    for band in &mut bands {
+        band.bounds.x = -band.bounds.right();
+    }
+    let rest = Rect::from_edges(middle, bounds.y, bounds.right(), bounds.bottom());
+    bands.extend(side_profile(rest, &right, scale));
+    bands
+}
+
+fn side_profile(bounds: Rect, contour: &Contour, scale: f32) -> Vec<Band> {
     const COLUMN: f32 = 1.0;
     const ROW: f32 = 6.0;
-    let contour = Contour::of(&card(sheet, lip(sheet, tab), EDGE));
     let reach = bounds.h - LIFT;
     let flat = |left: f32, right: f32, top: f32| Band {
         bounds: Rect::from_edges(left, top, right, top + reach),
@@ -320,7 +331,6 @@ pub fn fade_profile(bounds: Rect, sheet: Rect, tab: Rect, scale: f32) -> Vec<Ban
     let cells = columns.windows(2).flat_map(|column| {
         let (left, right) = (within(column[0]), within(column[1]));
         let middle = column[0].midpoint(column[1]);
-        let contour = &contour;
         rows.windows(2).map(move |row| Band {
             bounds: Rect::from_edges(left, row[0], right, row[1]),
             depth: [
@@ -342,7 +352,7 @@ fn corner_depth(from_side: f32, radius: f32) -> f32 {
 }
 
 pub fn content_clip(bounds: Rect, sheet: Rect, tab: Rect, curve_inset: f32) -> Vec<PathCommand> {
-    let contour = Contour::of(&card(sheet, lip(sheet, tab), curve_inset));
+    let (leading, trailing) = Contour::sides(&card(sheet, lip(sheet, tab), curve_inset));
     let Card {
         inner,
         radius,
@@ -355,7 +365,9 @@ pub fn content_clip(bounds: Rect, sheet: Rect, tab: Rect, curve_inset: f32) -> V
     };
     let top = |x: f32| {
         let corner = depth(x, left_corner, right_corner);
-        let edge = contour.at(x);
+        let edge = leading
+            .as_ref()
+            .map_or_else(|| trailing.at(x), |left| left.at(-x).max(trailing.at(x)));
         if corner > 0.0 {
             edge.max(inner.y + corner)
         } else {
@@ -374,8 +386,9 @@ pub fn content_clip(bounds: Rect, sheet: Rect, tab: Rect, curve_inset: f32) -> V
                 right.mul_add(turn.sin() - 1.0, inner.right()),
             ]
         });
-        let mut across = contour
+        let mut across = trailing
             .steps()
+            .chain(leading.iter().flat_map(Contour::steps).map(|x| -x))
             .chain(turns)
             .chain([bounds.x, bounds.right()])
             .filter(|x| (bounds.x..=bounds.right()).contains(x))

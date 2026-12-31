@@ -350,6 +350,33 @@ fn resolve(module: &Path, offsets: &[u64]) -> Vec<(String, Option<u32>)> {
     resolved
 }
 
+fn assert_crash(test: &str, expected: &str) {
+    let directory = tempfile::tempdir().expect("create the crash directory");
+    let output = Command::new(std::env::current_exe().expect("locate the test binary"))
+        .args([test, "--exact", "--nocapture", "--test-threads=1"])
+        .env(CRASH_DATA, directory.path())
+        .output()
+        .expect("wait for the crashing child");
+    assert!(
+        !output.status.success(),
+        "{test} must terminate after the panic"
+    );
+    let reports: Vec<_> = std::fs::read_dir(CrashReporter::folder(directory.path()))
+        .expect("read the report folder")
+        .map(|entry| {
+            std::fs::read_to_string(entry.expect("read the report entry").path())
+                .expect("read the crash report")
+        })
+        .collect();
+    assert_eq!(
+        reports.len(),
+        1,
+        "only the real crash is reported: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(reports[0].contains(expected), "{}", reports[0]);
+}
+
 const CAUGHT_TEST: &str = "crash::a_caught_panic_writes_no_report_and_a_later_crash_still_does";
 
 #[expect(clippy::panic, reason = "the renderer stand-in panics on purpose")]
@@ -375,30 +402,9 @@ fn a_caught_panic_writes_no_report_and_a_later_crash_still_does() {
         );
         abandon_turn();
     }
-    let directory = tempfile::tempdir().unwrap();
-    let output = Command::new(std::env::current_exe().unwrap())
-        .args([CAUGHT_TEST, "--exact", "--nocapture", "--test-threads=1"])
-        .env(CRASH_DATA, directory.path())
-        .output()
-        .unwrap();
-    assert!(
-        !output.status.success(),
-        "the child must crash after the caught panic"
-    );
-    let reports: Vec<_> = std::fs::read_dir(CrashReporter::folder(directory.path()))
-        .unwrap()
-        .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
-        .collect();
-    assert_eq!(
-        reports.len(),
-        1,
-        "only the real crash is reported: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(
-        reports[0].contains("message: invariant: run r-7 of thread t-42 lost its turn"),
-        "{}",
-        reports[0]
+    assert_crash(
+        CAUGHT_TEST,
+        "message: invariant: run r-7 of thread t-42 lost its turn",
     );
 }
 
@@ -435,29 +441,5 @@ fn a_panic_on_another_thread_ends_the_process_after_writing_its_report() {
         assert!(worker.is_err(), "the worker panicked");
         return;
     }
-    let directory = tempfile::tempdir().unwrap();
-    let output = Command::new(std::env::current_exe().unwrap())
-        .args([THREAD_TEST, "--exact", "--nocapture", "--test-threads=1"])
-        .env(CRASH_DATA, directory.path())
-        .output()
-        .unwrap();
-    assert!(
-        !output.status.success(),
-        "the process doesn't carry on without its worker"
-    );
-    let reports: Vec<_> = std::fs::read_dir(CrashReporter::folder(directory.path()))
-        .unwrap()
-        .map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap())
-        .collect();
-    assert_eq!(
-        reports.len(),
-        1,
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(
-        reports[0].contains("message: invariant: worker w-9 lost its queue"),
-        "{}",
-        reports[0]
-    );
+    assert_crash(THREAD_TEST, "message: invariant: worker w-9 lost its queue");
 }

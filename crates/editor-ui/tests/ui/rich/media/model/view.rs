@@ -227,32 +227,7 @@ fn keyboard_rotation_reveals_a_reset_that_restores_the_authored_camera() {
         std::thread::yield_now();
     };
     let viewport = app.tree().sole_node_with_key(frame).unwrap();
-    let painted = |app: &mut aqua::UiApp| {
-        app.tree_mut()
-            .emit_scene()
-            .into_iter()
-            .filter(|(owner, _)| *owner == viewport)
-            .count()
-    };
-    let resting = painted(&mut app);
-    let tab = KeyEvent {
-        key: Key::Named(NamedKey::Tab),
-        modifiers: Modifiers::default(),
-        repeat: false,
-    };
-    for _ in 0..8 {
-        if app.tree().focused() == Some(viewport) {
-            break;
-        }
-        app.handle_input(&InputEvent::KeyDown(tab));
-        app.handle_input(&InputEvent::KeyUp(tab));
-    }
-    assert_eq!(app.tree().focused(), Some(viewport));
-    app.build_frame().unwrap();
-    assert!(
-        painted(&mut app) > resting,
-        "keyboard focus paints an indicator around the viewport"
-    );
+    test_support::editor::ui::tab_to_viewport(&mut app, viewport);
     let reset = |app: &aqua::UiApp| {
         app.tree()
             .emit_semantics()
@@ -271,7 +246,8 @@ fn keyboard_rotation_reveals_a_reset_that_restores_the_authored_camera() {
     assert!(reset(&app).is_none());
     let right = KeyEvent {
         key: Key::Named(NamedKey::Right),
-        ..tab
+        repeat: false,
+        modifiers: Modifiers::default(),
     };
     app.handle_input(&InputEvent::KeyDown(right));
     app.handle_input(&InputEvent::KeyUp(right));

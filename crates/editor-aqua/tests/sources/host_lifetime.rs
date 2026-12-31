@@ -8,11 +8,12 @@ use std::time::Duration;
 use test_support::editor::core::{Delivered, connect, stub_host};
 use test_support::editor::forge::StubForge;
 
-fn forge() -> StubForge {
-    editor_aqua::core::runtime::runtime().block_on(StubForge::serve(
-        test_support::editor::forge::empty_state(),
-        axum::Router::new(),
-    ))
+fn connected_source() -> (tempfile::TempDir, Core, StubForge, HostConfig) {
+    let directory = tempfile::tempdir().expect("create editor data");
+    let mut core = test_support::editor::core::test_core(directory.path());
+    let forge = test_support::editor::core::stub_forge();
+    let config = connected(&mut core, &forge);
+    (directory, core, forge, config)
 }
 
 fn connected(core: &mut Core, forge: &StubForge) -> HostConfig {
@@ -49,10 +50,7 @@ fn pending_copy(core: &Core, config: &HostConfig, forge: &StubForge) -> ContentT
 
 #[test]
 fn copy_and_range_completions_are_discarded_after_removal_replacement_and_a_source_round_trip() {
-    let directory = tempfile::tempdir().unwrap();
-    let mut core = test_support::editor::core::test_core(directory.path());
-    let forge = forge();
-    let config = connected(&mut core, &forge);
+    let (_directory, mut core, forge, config) = connected_source();
 
     let mut current = pending_copy(&core, &config, &forge);
     assert!(current.drain(&core).is_none());
@@ -98,10 +96,7 @@ fn collection_actions_do_not_reach_a_recreated_host() {
     use artisan_api::{CollectionRange, CollectionRef};
     use editor_aqua::sources::{CollectionBrowser, CollectionPreview};
     use std::cell::Cell;
-    let directory = tempfile::tempdir().unwrap();
-    let mut core = test_support::editor::core::test_core(directory.path());
-    let forge = forge();
-    let config = connected(&mut core, &forge);
+    let (_directory, mut core, _forge, config) = connected_source();
     let source = CollectionRef {
         source: ContentRef::from_text("entry"),
         count: 1,
@@ -132,10 +127,7 @@ fn collection_actions_do_not_reach_a_recreated_host() {
 
 #[test]
 fn late_save_dialog_cannot_export_a_replaced_source_or_host() {
-    let directory = tempfile::tempdir().unwrap();
-    let mut core = test_support::editor::core::test_core(directory.path());
-    let forge = forge();
-    let config = connected(&mut core, &forge);
+    let (directory, mut core, _forge, config) = connected_source();
     let mut view = ContentText::new(
         core.host(&config.id).unwrap(),
         ContentRef::from_text("first"),
@@ -156,10 +148,7 @@ fn late_save_dialog_cannot_export_a_replaced_source_or_host() {
 
 #[test]
 fn picker_failures_only_apply_to_the_current_source_and_host() {
-    let directory = tempfile::tempdir().unwrap();
-    let mut core = test_support::editor::core::test_core(directory.path());
-    let forge = forge();
-    let config = connected(&mut core, &forge);
+    let (_directory, mut core, _forge, config) = connected_source();
     let mut view = ContentText::new(
         core.host(&config.id).unwrap(),
         ContentRef::from_text("first"),
@@ -192,10 +181,7 @@ fn picker_failures_only_apply_to_the_current_source_and_host() {
 #[test]
 fn source_change_reporting_rejects_noops_and_keeps_picker_effects() {
     use editor_aqua::sources::{ContentAction, ContentEffect, dispatch_content_changed};
-    let directory = tempfile::tempdir().unwrap();
-    let mut core = test_support::editor::core::test_core(directory.path());
-    let forge = forge();
-    let config = connected(&mut core, &forge);
+    let (_directory, mut core, _forge, config) = connected_source();
     let mut view = ContentText::new(
         core.host(&config.id).unwrap(),
         ContentRef::from_text("source"),
@@ -229,10 +215,7 @@ fn collection_change_reporting_ignores_repeated_back_and_pending_request() {
     use editor_aqua::sources::{
         CollectionAction, CollectionBrowser, CollectionPreview, dispatch_collection_changed,
     };
-    let directory = tempfile::tempdir().unwrap();
-    let mut core = test_support::editor::core::test_core(directory.path());
-    let forge = forge();
-    let config = connected(&mut core, &forge);
+    let (_directory, mut core, _forge, config) = connected_source();
     let source = CollectionRef {
         source: ContentRef::from_text("entry"),
         count: 1,
@@ -332,10 +315,7 @@ fn a_clipboard_that_refuses_the_copy_shows_the_failure_in_the_source() {
     use editor_aqua::sources::{Copied, content_view};
     use editor_aqua::ui::theme::ArtisanTheme;
 
-    let directory = tempfile::tempdir().unwrap();
-    let mut core = test_support::editor::core::test_core(directory.path());
-    let forge = forge();
-    let config = connected(&mut core, &forge);
+    let (_directory, core, _forge, config) = connected_source();
     let mut view = ContentText::new(core.host(&config.id).unwrap(), ContentRef::from_text(""));
     view.copy(&core);
     let copied = test_support::wait::wait_for("the source copy", Duration::from_secs(15), || {
@@ -383,10 +363,7 @@ fn a_clipboard_that_refuses_the_copy_shows_the_failure_in_the_source() {
 fn a_source_whose_forge_went_away_stops_waking_the_window() {
     use artisan_api::CollectionRef;
     use editor_aqua::sources::CollectionBrowser;
-    let directory = tempfile::tempdir().unwrap();
-    let mut core = test_support::editor::core::test_core(directory.path());
-    let forge = forge();
-    let config = connected(&mut core, &forge);
+    let (_directory, mut core, forge, config) = connected_source();
     let content = ContentRef::from_text("stored content");
     let mut text = ContentText::new(core.host(&config.id).unwrap(), content.clone());
     let text_page = Delivered::watch(text.window().wake_mailbox());

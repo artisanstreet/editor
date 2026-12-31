@@ -187,21 +187,27 @@ fn a_search_finds_fuzzy_matches_in_every_thread_and_marks_what_matched() {
 #[test]
 fn message_hits_follow_the_thread_matches_under_their_own_heading() {
     let hit = |snippet: &str, matched: (u32, u32)| {
-        HitRow::of(&TextHit {
-            thread_id: ThreadId::new(),
-            thread_title: Some("Scene bound fix".into()),
-            project_id: ProjectId::from("editor"),
-            item_id: ItemId::new(),
-            position: 7,
-            created_at: 0,
-            snippet: snippet.into(),
-            matched,
-            offset: (40, 51),
-            length: 120,
-        })
+        HitRow::of(
+            &TextHit {
+                thread_id: ThreadId::new(),
+                thread_title: Some("Scene bound fix".into()),
+                project_id: ProjectId::from("editor"),
+                item_id: ItemId::new(),
+                position: 7,
+                created_at: 0,
+                snippet: snippet.into(),
+                matched,
+                offset: (40, 51),
+                length: 120,
+            },
+            "scene bound".into(),
+        )
     };
     let found = hit("Raising the Scene Bound fixed it.", (12, 23)).unwrap();
-    assert_eq!(found.needle, "Scene Bound");
+    assert_eq!(
+        found.snippet.get(found.matched.clone()),
+        Some("Scene Bound")
+    );
     assert_eq!(found.title, "Scene bound fix");
     assert_eq!(hit("short", (2, 40)), None);
 

@@ -46,17 +46,7 @@ fn refresh_preserves_focus_and_selection_then_disposes_before_owner() {
     .max_width(504.0)
     .on_dismiss(move |_| callback.set(callback.get() + 1));
     let host = DialogHost::open(&mut app, owner, dialog).unwrap();
-    let key = hash_key(Key::from("terminal-content"));
-    let node = app
-        .tree()
-        .traverse()
-        .into_iter()
-        .find(|node| {
-            app.tree()
-                .get(*node)
-                .is_some_and(|record| record.key == Some(key))
-        })
-        .unwrap();
+    let node = test_support::editor::ui::node_with_key(&app, "terminal-content");
     assert!(app.tree_mut().set_focused(Some(node)));
     app.handle_input(&InputEvent::TextInput { text: "!".into() });
     let before = app.tree().editor_snapshot(node).unwrap();
@@ -71,6 +61,58 @@ fn refresh_preserves_focus_and_selection_then_disposes_before_owner() {
     assert_eq!(app.tree().focused(), Some(owner));
     assert_eq!(dismissed.get(), 0);
     assert!(app.tree_mut().remove(owner));
+}
+
+#[test]
+fn the_dialog_heading_and_close_button_stay_visible_while_reading_to_the_end() {
+    use test_support::editor::ui::node_with_key;
+
+    for stacked in [false, true] {
+        let mut app = UiApp::new(SharedFonts::new(), SharedRuns::new());
+        app.mount(|_| Container::new().width(320.0).height(480.0).build())
+            .unwrap();
+        app.set_viewport(320.0, 480.0, 1.0);
+        app.build_frame().unwrap();
+        let owner = app.tree().root().unwrap();
+        let body = Container::column()
+            .child(Container::new().height(850.0).build())
+            .child(content())
+            .build();
+        let dialog = Dialog::new(
+            "terminal-dialog",
+            ArtisanTheme::resolved(),
+            "Select a terminal to view the full command output",
+            body,
+        );
+        let dialog = if stacked { dialog.stacked() } else { dialog };
+        let host = DialogHost::open(&mut app, owner, dialog).unwrap();
+        app.build_frame().unwrap();
+        let close = node_with_key(&app, "dialog-close");
+        let initial = app.tree().visual_rect(close).unwrap();
+        let end = node_with_key(&app, "terminal-content");
+        assert!(app.tree().visual_rect(end).unwrap().bottom() > 480.0);
+        app.tree_mut().scroll_into_view(end);
+        app.build_frame().unwrap();
+        let last = app.tree().visual_rect(end).unwrap();
+        let after = app.tree().visual_rect(close).unwrap();
+        assert_eq!(initial, after, "stacked={stacked}, last={last:?}");
+        assert!(
+            last.bottom() <= 480.0 && last.y > after.bottom(),
+            "stacked={stacked} {last:?}"
+        );
+        let heading = app
+            .tree()
+            .emit_semantics()
+            .into_iter()
+            .find(|node| node.role == aqua_core::Role::Heading(1))
+            .and_then(|node| node.bounds)
+            .expect("dialog heading");
+        assert!(
+            heading.h > after.h && heading.right() <= after.x,
+            "{heading:?}, close={after:?}"
+        );
+        host.dispose(&mut app);
+    }
 }
 
 #[test]

@@ -1,7 +1,6 @@
 use crate::beneath::{self, Directory, OpenBeneathError, OpenRootError, Placed};
 use crate::resources::{Access, ResourceError};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Barrier};
 
 const OUTSIDE: &[u8] = b"the user's private key";
 
@@ -40,24 +39,11 @@ fn a_folder_swapped_for_a_link_between_the_check_and_the_open_reads_nothing_outs
     let project = planted.project.path().to_path_buf();
     let outside = planted.outside.path().to_path_buf();
     let access = Access::load(planted.home.path(), &project);
-    let barrier = Arc::new(Barrier::new(2));
-    let swapper = std::thread::spawn({
-        let barrier = Arc::clone(&barrier);
-        let project = project.clone();
-        move || {
-            barrier.wait();
-            std::fs::rename(project.join("images"), project.join("images.old")).unwrap();
-            link_folder(&outside, &project.join("images"));
-            barrier.wait();
-        }
-    });
-
     let located = access
         .locate(&project.join("images/secret.txt"))
         .expect("the file is inside the project and allowed when checked");
-    barrier.wait();
-    barrier.wait();
-    swapper.join().unwrap();
+    std::fs::rename(project.join("images"), project.join("images.old")).unwrap();
+    link_folder(&outside, &project.join("images"));
     let read = access.open(&located);
 
     assert!(

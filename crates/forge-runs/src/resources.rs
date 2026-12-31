@@ -137,7 +137,7 @@ impl Written {
                 .strip_prefix("~/")
                 .or_else(|| source.strip_prefix("~\\")),
         };
-        Some(home.filter(|_| !has_scheme(source, "file://")).map_or_else(
+        Some(home.map_or_else(
             || Self {
                 path: source.to_owned(),
                 from_home: false,

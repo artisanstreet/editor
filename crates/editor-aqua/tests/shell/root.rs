@@ -222,8 +222,7 @@ fn mounted_root_prepares_only_realized_bodies_and_releases_sources_on_navigation
     } = opened;
     let mut root = RootViews::default();
     let element = root.build(&mut shell, &mut resources.ui, &window).unwrap();
-    resources.ui.mount(|_| element).unwrap();
-    resources.ui.layout().unwrap();
+    test_support::editor::ui::mount(&mut resources.ui, element);
     let key = |index| BodyKey {
         item: ItemId(format!("reply-{index}")),
         slot: Slot::Prose,
@@ -273,9 +272,7 @@ fn mounted_root_prepares_only_realized_bodies_and_releases_sources_on_navigation
         .context
         .remove(&removed);
     workspace.conversation_mut().rows.make_mut().remove(0);
-    let element = root.build(&mut shell, &mut resources.ui, &window).unwrap();
-    resources.ui.refresh(vec![element]).unwrap();
-    resources.ui.layout().unwrap();
+    rebuild(&mut root, &mut shell, &mut resources.ui, &window);
     assert!(markdown.borrow().projected_range(&key(0), 0).is_none());
     assert!(markdown.borrow().projected_range(&key(1), 0).is_some());
     shell.core.navigate(Screen::Home);
@@ -352,8 +349,11 @@ fn leaving_a_thread_releases_thousands_of_code_lines_in_one_pass() {
     assert_eq!(long, selection_work_of_leaving(1));
 }
 
-#[test]
-fn settings_open_with_the_first_frame_of_a_window_that_starts_on_them() {
+fn short_settings() -> (
+    aqua::Aqua,
+    editor_aqua::shell::application::ShellApplication<RootViews>,
+    tempfile::TempDir,
+) {
     use editor_aqua::core::{EditorFiles, SettingsPage};
     use editor_aqua::shell::application::{NotificationStart, ShellApplication};
     let mut opened = ThreadShell::open("settings-host", "settings-thread", Motion::Reduced);
@@ -361,12 +361,14 @@ fn settings_open_with_the_first_frame_of_a_window_that_starts_on_them() {
         .shell
         .core
         .navigate(Screen::Settings(SettingsPage::General));
-    let mut runtime = headless(opened.window("settings"));
+    let mut window = opened.window("settings");
+    window.inner_size.height = 390.0;
+    let mut runtime = headless(window);
     let mut app = ShellApplication::new(
         EditorFiles {
             dir: opened.directory.path().join("editor"),
         },
-        opened.resources,
+        editor_aqua::shell::host::ShellResources::for_runtime(&runtime, 1.0).unwrap(),
         RootViews::default(),
     );
     app.notifications_start = NotificationStart::Disabled;
@@ -376,7 +378,108 @@ fn settings_open_with_the_first_frame_of_a_window_that_starts_on_them() {
     app.ui.ui_mut().build_frame().unwrap();
     runtime.dispatch_frame_completed(&mut app, window_id(), 1);
     app.ui.ui_mut().build_frame().unwrap();
+    (runtime, app, opened.directory)
+}
+
+#[test]
+fn settings_open_with_the_first_frame_of_a_window_that_starts_on_them() {
+    use aqua_core::{Point, Rect, Size};
+    use test_support::editor::shell::{crop, render_frame};
+    use test_support::editor::ui::node_with_key;
+    let (mut runtime, mut app, _directory) = short_settings();
     assert!(keyed(app.ui.ui(), "settings-dialog").is_some());
+    let rail = node_with_key(app.ui.ui(), "settings-dialog-nav");
+    let bounds = app.ui.ui().tree().visual_rect(rail).unwrap();
+    let light = |runtime: &aqua::Aqua, ui: &aqua::UiApp, top| {
+        let pixels = render_frame(runtime, ui, Size::new(1000.0, 390.0));
+        let band = Rect::from_edges(bounds.x, top, bounds.right(), top + 4.0);
+        crop(&pixels, band)
+            .pixels()
+            .map(|pixel| pixel[1])
+            .max()
+            .unwrap()
+    };
+    let row = bounds.y + 16.0;
+    let normal = light(&runtime, app.ui.ui(), row);
+    let ui = app.ui.ui_mut();
+    ui.host_mut()
+        .motion_mut()
+        .set_reduced_motion(aqua_ui::motion::ReducedMotion::Reduce, 0.0);
+    assert!(
+        ui.tree_mut()
+            .scroll_to(rail, Point::new(0.0, row - bounds.y))
+    );
+    ui.build_frame().unwrap();
+    runtime.dispatch_frame_completed(&mut app, window_id(), 2);
+    app.ui.ui_mut().build_frame().unwrap();
+    let clipped = light(&runtime, app.ui.ui(), bounds.y);
+    assert!(
+        clipped < normal / 2,
+        "navigation text stayed bright at the cut edge ({clipped} of {normal})"
+    );
+}
+
+#[test]
+fn tab_keeps_the_focused_settings_page_clear_of_both_scroll_fades() {
+    use aqua_core::{InputEvent, Key, KeyEvent, Modifiers, NamedKey, Size};
+    use test_support::editor::shell::{crop, render_frame};
+    use test_support::editor::ui::node_with_key;
+    let (mut runtime, mut app, _directory) = short_settings();
+    let ui = app.ui.ui_mut();
+    ui.host_mut()
+        .motion_mut()
+        .set_reduced_motion(aqua_ui::motion::ReducedMotion::Reduce, 0.0);
+    assert!(ui.focus_key("settings-search"));
+    let rail = node_with_key(ui, "settings-dialog-nav");
+    let general = node_with_key(ui, "sidebar-settings-general");
+    let memory = node_with_key(ui, "sidebar-settings-memory");
+    let paint = |runtime: &aqua::Aqua, ui: &aqua::UiApp, bounds| {
+        crop(&render_frame(runtime, ui, Size::new(1000.0, 390.0)), bounds)
+    };
+    let idle = paint(&runtime, ui, ui.tree().visual_rect(general).unwrap());
+    let mut modifiers = Modifiers::NONE;
+    for sequence in 2..=40 {
+        let tab = KeyEvent {
+            key: Key::Named(NamedKey::Tab),
+            modifiers,
+            repeat: false,
+        };
+        runtime.dispatch_input(&mut app, window_id(), &InputEvent::KeyDown(tab));
+        runtime.dispatch_input(&mut app, window_id(), &InputEvent::KeyUp(tab));
+        app.ui.ui_mut().build_frame().unwrap();
+        runtime.dispatch_frame_completed(&mut app, window_id(), sequence);
+        app.ui.ui_mut().build_frame().unwrap();
+        let ui = app.ui.ui();
+        let tree = ui.tree();
+        let focused = tree.focused().expect("Tab keeps focus within Settings");
+        let rect = tree.visual_rect(focused).unwrap();
+        let clip = tree.visual_rect(rail).unwrap();
+        assert!(
+            rect.y >= clip.y && rect.bottom() <= clip.bottom(),
+            "focused page {rect:?} extends outside {clip:?}"
+        );
+        if focused == memory || focused == general {
+            let outline = paint(&runtime, ui, rect);
+            let (w, h) = outline.dimensions();
+            let top = outline[(w / 2, 0)];
+            assert_ne!(
+                top,
+                idle[(w / 2, 0)],
+                "missing focus border on the first page"
+            );
+            assert_eq!(
+                top,
+                outline[(w / 2, h - 1)],
+                "the scroll fade covered a focus border at {rect:?}"
+            );
+            if focused == memory {
+                modifiers = Modifiers::SHIFT;
+            } else if modifiers == Modifiers::SHIFT {
+                return;
+            }
+        }
+    }
+    panic!("Tab and Shift+Tab never completed a round trip from General to Memory");
 }
 
 #[test]
@@ -392,8 +495,7 @@ fn tail_controls_rebuild_the_page_only_when_visibility_changes() {
     } = opened;
     let mut root = RootViews::default();
     let element = root.build(&mut shell, &mut resources.ui, &window).unwrap();
-    resources.ui.mount(|_| element).unwrap();
-    resources.ui.layout().unwrap();
+    test_support::editor::ui::mount(&mut resources.ui, element);
     let key = aqua_ui::tree::hash_key(aqua_ui::element::Key::from("jump-latest"));
     assert!(resources.ui.tree().sole_node_with_key(key).is_none());
     assert_eq!(
@@ -412,9 +514,7 @@ fn tail_controls_rebuild_the_page_only_when_visibility_changes() {
         root.refresh(&mut shell, &mut resources.ui, &window, Section::Transcript),
         Outcome::Structural(Section::Page)
     );
-    let element = root.build(&mut shell, &mut resources.ui, &window).unwrap();
-    resources.ui.refresh(vec![element]).unwrap();
-    resources.ui.layout().unwrap();
+    rebuild(&mut root, &mut shell, &mut resources.ui, &window);
     assert!(resources.ui.tree().sole_node_with_key(key).is_some());
     let workspace = shell.entry.workspace_mut().unwrap();
     workspace.conversation_mut().viewport(
@@ -437,9 +537,7 @@ fn tail_controls_rebuild_the_page_only_when_visibility_changes() {
         root.refresh(&mut shell, &mut resources.ui, &window, Section::Transcript),
         Outcome::Structural(Section::Page)
     );
-    let element = root.build(&mut shell, &mut resources.ui, &window).unwrap();
-    resources.ui.refresh(vec![element]).unwrap();
-    resources.ui.layout().unwrap();
+    rebuild(&mut root, &mut shell, &mut resources.ui, &window);
     assert!(resources.ui.tree().sole_node_with_key(key).is_none());
 }
 
@@ -1019,6 +1117,76 @@ fn every_workspace_route_mounts_its_screen() {
 }
 
 #[test]
+fn the_sidebar_toggle_keeps_its_focus_outline_clear_of_the_letters() {
+    use aqua_core::Size;
+    use editor_aqua::shell::host::ShellResources;
+    use test_support::editor::shell::{crop, mount_open, render_frame};
+    let mut opened = ThreadShell::open("host", "thread", Motion::Reduced);
+    let window = opened.window("sidebar");
+    let runtime = headless(window.clone());
+    let mut resources = ShellResources::for_runtime(&runtime, 1.0).unwrap();
+    resources.ui.set_viewport(1000.0, 700.0, 1.0);
+    let app = mount_open(&opened.directory, resources, opened.shell, &window);
+    let ui = app.ui.ui();
+    let mark = ui.find_debug_selector("artisan-sidebar-wordmark").unwrap();
+    let rect = ui.tree().visual_rect(mark).unwrap();
+    let frame = render_frame(&runtime, ui, Size::new(1000.0, 700.0));
+    let area = crop(&frame, rect);
+    let (w, h) = area.dimensions();
+    let mut letters = area
+        .enumerate_pixels()
+        .filter(|(_, _, p)| p[0] > 120 && p[1] > 120 && p[2] > 120)
+        .peekable();
+    assert!(letters.peek().is_some(), "the wordmark has visible text");
+    for (x, y, _) in letters {
+        assert!(
+            x > 0 && x + 1 < w && y > 0 && y + 1 < h,
+            "the focus outline crosses the wordmark at ({x}, {y})"
+        );
+    }
+}
+
+#[test]
+fn leaving_the_sidebar_wordmark_restores_it_without_a_later_input() {
+    use aqua::prelude::{InputEvent, Point, PointerEvent};
+    use editor_aqua::frame::wordmark::LEAVE_DELAY;
+    use test_support::editor::{shell::mount_open, ui::painted_texts};
+
+    let clock = ManualClock::starting_at(1_700_000_000_000);
+    let mut opened = ThreadShell::open_at("host", "thread", Motion::Reduced, clock.clock());
+    let window = opened.window("sidebar");
+    let mut runtime = headless(window.clone());
+    let mut app = mount_open(&opened.directory, opened.resources, opened.shell, &window);
+    let ui = app.ui.ui();
+    let mark = ui.find_debug_selector("artisan-sidebar-wordmark").unwrap();
+    let center = ui.tree().visual_rect(mark).unwrap().center();
+    let mut frame = |sequence, position, elapsed| {
+        if let Some(position) = position {
+            runtime.dispatch_input(
+                &mut app,
+                window_id(),
+                &InputEvent::PointerMove(PointerEvent {
+                    detail: aqua_core::PointerDetail::NOT_REPORTED,
+                    contact: 0,
+                    kind: aqua_core::PointerKind::Mouse,
+                    position,
+                    buttons: 0,
+                }),
+            );
+        }
+        clock.advance(elapsed);
+        runtime.draw_ready(&mut app, runtime.clock() + elapsed);
+        runtime.dispatch_frame_completed(&mut app, window_id(), sequence);
+        app.ui.ui_mut().build_frame().unwrap();
+        painted_texts(app.ui.ui()).concat()
+    };
+    let now = std::time::Duration::ZERO;
+    assert!(frame(1, Some(center), now).contains("TOGGLE"));
+    assert!(frame(2, Some(Point::new(700.0, 200.0)), now).contains("TOGGLE"));
+    assert!(frame(3, None, LEAVE_DELAY).contains("ARTISAN"));
+}
+
+#[test]
 fn ctrl_b_collapses_the_rendered_sidebar() {
     let mut opened = ThreadShell::open("sidebar-host", "sidebar-thread", Motion::Reduced);
     let window = wide(&mut opened, 1400.0);
@@ -1029,8 +1197,7 @@ fn ctrl_b_collapses_the_rendered_sidebar() {
     } = opened;
     let mut root = RootViews::default();
     let element = root.build(&mut shell, &mut resources.ui, &window).unwrap();
-    resources.ui.mount(|_| element).unwrap();
-    resources.ui.layout().unwrap();
+    test_support::editor::ui::mount(&mut resources.ui, element);
     let sidebar = editor_aqua::frame::view::SIDEBAR;
     let open = keyed(&resources.ui, sidebar).unwrap().w;
     press(
@@ -1070,8 +1237,7 @@ fn ctrl_alt_b_swaps_the_overview_for_the_full_inspector() {
     } = opened;
     let mut root = RootViews::default();
     let element = root.build(&mut shell, &mut resources.ui, &window).unwrap();
-    resources.ui.mount(|_| element).unwrap();
-    resources.ui.layout().unwrap();
+    test_support::editor::ui::mount(&mut resources.ui, element);
     assert!(keyed(&resources.ui, "artisan-thread-overview").is_some());
     assert!(keyed(&resources.ui, "artisan-thread-inspector").is_none());
     let both = aqua_core::Modifiers::CONTROL.union(aqua_core::Modifiers::ALT);
@@ -1215,8 +1381,7 @@ fn the_overview_shows_as_soon_as_the_chat_keeps_its_full_reading_column() {
     } = opened;
     let mut root = RootViews::default();
     let element = root.build(&mut shell, &mut resources.ui, &window).unwrap();
-    resources.ui.mount(|_| element).unwrap();
-    resources.ui.layout().unwrap();
+    test_support::editor::ui::mount(&mut resources.ui, element);
     let full_composer = keyed(&resources.ui, "composer").unwrap().w;
     let transcript_inset = keyed(&resources.ui, "thread-workspace").unwrap().w
         - keyed(
@@ -1307,8 +1472,7 @@ fn a_reveal_whose_row_disappeared_does_not_hold_back_jumping_to_the_latest_messa
     } = opened;
     let mut root = RootViews::default();
     let element = root.build(&mut shell, &mut resources.ui, &window).unwrap();
-    resources.ui.mount(|_| element).unwrap();
-    resources.ui.layout().unwrap();
+    test_support::editor::ui::mount(&mut resources.ui, element);
     leave_tail(&mut resources.ui);
     assert!(!following_tail(&resources.ui));
 
@@ -1499,8 +1663,6 @@ fn a_wheel_notch_moves_on_the_input_frame_and_keeps_gliding_without_a_presentati
     use aqua::Application;
     use aqua::prelude::InputEvent;
     use aqua_core::{Point, ScrollDelta};
-    use editor_aqua::core::EditorFiles;
-    use editor_aqua::shell::application::ShellApplication;
     use editor_aqua::shell::wheel::kept_offset;
     use std::time::Duration;
 
@@ -1508,19 +1670,13 @@ fn a_wheel_notch_moves_on_the_input_frame_and_keeps_gliding_without_a_presentati
     opened.workspace().conversation_mut().landing = None;
     replies(&mut opened, 80);
     let window = opened.window("wheel");
-    let mut app = ShellApplication::new(
-        EditorFiles {
-            dir: opened.directory.path().join("editor"),
-        },
+    let mut app = test_support::editor::shell::mount_open(
+        &opened.directory,
         opened.resources,
-        RootViews::default(),
+        opened.shell,
+        &window,
     );
-    app.shell = opened.shell;
     let ui = app.ui.ui_mut();
-    let element = app.views.build(&mut app.shell, ui, &window).unwrap();
-    ui.mount(|_| element).unwrap();
-    ui.build_frame().unwrap();
-    app.mounted = true;
     let transcript = keyed(ui, "conversation-transcript").unwrap();
     let offset = |ui: &aqua::UiApp| kept_offset(ui, "conversation-transcript").y;
     let start = offset(ui);
@@ -1801,8 +1957,7 @@ fn a_zoomed_window_keeps_its_window_controls_at_native_size() {
         resources.ui.set_viewport(1400.0 / zoom, 700.0 / zoom, zoom);
         let mut root = RootViews::default();
         let element = root.build(&mut shell, &mut resources.ui, &window).unwrap();
-        resources.ui.mount(|_| element).unwrap();
-        resources.ui.layout().unwrap();
+        test_support::editor::ui::mount(&mut resources.ui, element);
         let close = keyed(&resources.ui, "artisan-desktop-titlebar-close").unwrap();
         let center = aqua_core::Point::new(close.x + close.w / 2.0, close.y + close.h / 2.0);
         let close_node = resources
@@ -1832,15 +1987,76 @@ fn a_zoomed_window_keeps_its_window_controls_at_native_size() {
         }
     }
 }
+fn corner_forge() -> test_support::editor::forge::StubForge {
+    use test_support::editor::forge::{StubForge, empty_state, thread};
+
+    let mut state = empty_state();
+    let selected = thread("corner-thread", 1, 1);
+    state.projects.push(artisan_api::Project {
+        id: selected.project_id.clone(),
+        path: "/corner".into(),
+        name: "corner".into(),
+        seq: 1,
+        created_at: 0,
+        removed: false,
+    });
+    state.threads.push(selected);
+    state.head = 1;
+    editor_aqua::core::runtime::runtime().block_on(StubForge::serve(state, axum::Router::new()))
+}
+
+fn sheet_corners(
+    ui: &aqua::UiApp,
+    sheet: aqua_core::Rect,
+    width: f32,
+) -> Vec<(&'static str, aqua_core::Rect)> {
+    use aqua_core::Rect;
+    const CORNER: f32 = 20.0;
+    if width < 500.0 {
+        let active = ui.find_debug_selector("artisan-active-thread-tab").unwrap();
+        let tab = ui.tree().visual_rect(active).unwrap();
+        let bend = editor_aqua::frame::strip::RADIUS.px();
+        return [
+            ("left tab", tab.x - bend),
+            ("right tab", tab.right() + bend),
+        ]
+        .into_iter()
+        .map(|(name, x)| {
+            (
+                name,
+                Rect::from_edges(x - 4.0, sheet.y - 3.0, x + 4.0, sheet.y + 1.0),
+            )
+        })
+        .collect();
+    }
+    let right = sheet.right() - CORNER;
+    let bottom = sheet.bottom() - CORNER;
+    [
+        ("top right", right, sheet.y),
+        ("bottom right", right, bottom),
+        ("bottom left", sheet.x, bottom),
+    ]
+    .into_iter()
+    .map(|(name, x, y)| (name, Rect::from_edges(x, y, x + CORNER, y + CORNER)))
+    .collect()
+}
+
 #[test]
 fn scrolling_a_thread_leaves_the_rounded_corners_of_its_sheet_alone() {
     use aqua_core::{Rect, Size};
     use test_support::editor::shell::{crop, render_frame};
 
-    const CORNER: f32 = 20.0;
     const SHEET_MARGIN: f32 = 12.0;
+    let forge = corner_forge();
     let corners = |width: f32, count: u64| {
-        let mut opened = ThreadShell::open("corner-host", "corner-thread", Motion::Reduced);
+        let mut opened =
+            ThreadShell::open_stubbed(&forge, "corner-host", "corner-thread", Motion::Reduced);
+        opened
+            .shell
+            .entry
+            .workspace_mut()
+            .unwrap()
+            .drain_domains(&mut opened.shell.core, &opened.resources.images);
         opened.workspace().conversation_mut().landing = None;
         replies(&mut opened, count);
         let mut window = opened.window("corner");
@@ -1885,21 +2101,31 @@ fn scrolling_a_thread_leaves_the_rounded_corners_of_its_sheet_alone() {
             ..thread
         };
         let image = render_frame(&runtime, &ui, Size::new(width, 700.0));
-        let (left, right) = (sheet.x, sheet.right() - CORNER);
-        let (top, bottom) = (sheet.y, sheet.bottom() - CORNER);
-        let shots = [(right, top), (right, bottom), (left, bottom)]
-            .map(|(x, y)| crop(&image, Rect::from_edges(x, y, x + CORNER, y + CORNER)));
+        let shots = sheet_corners(&ui, sheet, width)
+            .into_iter()
+            .map(|(name, rect)| (name, crop(&image, rect)))
+            .collect::<Vec<_>>();
+        if count > 1 && width >= 500.0 {
+            let card = keyed(&ui, "composer-card").unwrap();
+            let below = Rect::from_edges(card.x, card.bottom(), card.right(), sheet.bottom());
+            let transcript =
+                editor_aqua::shell::wheel::keyed_node(&ui, "conversation-transcript").unwrap();
+            assert!(ui.tree_mut().scroll_to(transcript, aqua_core::Point::ZERO));
+            ui.build_frame().unwrap();
+            let above = render_frame(&runtime, &ui, Size::new(width, 700.0));
+            assert!(
+                crop(&above, below) == crop(&image, below),
+                "a strip of the transcript shows below the composer in a {width}px window"
+            );
+        }
         (fade, shots)
     };
-    for width in [1000.0, 1800.0] {
+    for width in [320.0, 430.0, 1000.0, 1800.0] {
         let (resting, expected) = corners(width, 1);
         let (scrolled, painted) = corners(width, 40);
         test_support::assert_near!(resting, 0.0);
         test_support::assert_near!(scrolled, 1.0);
-        for (name, (expected, painted)) in ["top right", "bottom right", "bottom left"]
-            .into_iter()
-            .zip(expected.iter().zip(&painted))
-        {
+        for ((name, expected), (_, painted)) in expected.iter().zip(&painted) {
             assert!(
                 expected == painted,
                 "scrolling the thread repainted the {name} corner of the sheet in a {width}px window"

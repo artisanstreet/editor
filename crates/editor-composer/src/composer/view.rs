@@ -42,7 +42,7 @@ pub use self::questionnaire::questionnaire;
 
 const MODEL_TRIGGER_WIDTH: f32 = 360.0;
 const MENTION_DETAIL_WIDTH: f32 = 180.0;
-const MENTION_ROWS_SHOWN: f32 = 9.5;
+const MENTION_ROWS_SHOWN: f32 = 9.0;
 const PROJECT_MENU_WIDTH: f32 = 320.0;
 const PROJECT_TAB_WIDTH: f32 = 240.0;
 const PROJECT_ROWS_SHOWN: usize = 8;
@@ -253,6 +253,22 @@ fn frame(
             .build(theme, vec![content, top, bottom])
             .style(Style::new().width(Length::Pct(100.0)))
     }
+}
+
+fn place_tab(size: TriggerSize, width: f32, shrink: f32, control: Element) -> Element {
+    let minimum = match size {
+        TriggerSize::Compact => Length::Px(74.0),
+        TriggerSize::Sm | TriggerSize::Md => Length::Pct(0.0),
+    };
+    Container::new()
+        .style(
+            Style::new()
+                .min_width(minimum)
+                .max_width(Length::Px(width))
+                .flex_shrink(shrink),
+        )
+        .child(control)
+        .build()
 }
 
 pub(crate) fn model_trigger(
@@ -853,6 +869,7 @@ struct AnswerCompletion {
     host: editor_core::HostId,
     instance: editor_core::HostInstance,
     generation: u64,
+    attempt: u64,
     item: artisan_api::ItemId,
     result: Result<(), editor_core::client::CallError>,
 }
@@ -1393,6 +1410,13 @@ pub fn attachments(
 
 pub const PROJECT_ACTIONS: &str = "composer-project-actions";
 pub const PROJECT_SCROLL: &str = "composer-project-scroll";
+pub const HOST_SCROLL: &str = "composer-host-scroll";
+
+fn visible_rows(theme: &ArtisanTheme, available: f32) -> f32 {
+    let row = editor_ui::kit::Row::MenuItem.height(theme);
+    (available / row).floor().max(1.0) * row
+}
+
 const PROMPT_SCROLL: &str = "composer-prompt-scroll";
 const PROMPT_EDGE_TOP: &str = "composer-prompt-edge-top";
 const PROMPT_EDGE_BOTTOM: &str = "composer-prompt-edge-bottom";
@@ -1406,18 +1430,52 @@ pub enum PopupKind {
     Host,
     Mentions,
 }
+#[derive(Clone, Copy, Debug)]
+pub struct PopupLayout {
+    kind: PopupKind,
+    placement: aqua_ui::overlay::Placement,
+}
+
 impl PopupKind {
-    const fn gap(self) -> f32 {
-        match self {
-            Self::Project | Self::Host | Self::Model | Self::Mentions => Space::S8.px(),
+    #[must_use]
+    pub fn above(self) -> PopupLayout {
+        PopupLayout {
+            kind: self,
+            placement: editor_ui::popover::above(Space::S8.px()),
         }
+    }
+
+    #[must_use]
+    pub fn fit(
+        self,
+        theme: &ArtisanTheme,
+        area: aqua_core::Rect,
+        anchor: aqua_core::Rect,
+    ) -> (PopupLayout, aqua_core::Size) {
+        let mut layout = self.above();
+        let minimum = match self {
+            Self::Model => model_menu::preferred_minimum(theme),
+            Self::Project => project::minimum_height(theme),
+            Self::Host => host::minimum_height(theme),
+            Self::Mentions => mentions::minimum_height(theme),
+        };
+        let reserved = layout.placement.margin + layout.placement.gap;
+        let above = (anchor.y - area.y - reserved).max(0.0);
+        let below = (area.bottom() - anchor.bottom() - reserved).max(0.0);
+        let height = if above < minimum && below > above {
+            layout.placement.preferred = aqua_ui::overlay::Side::Below;
+            below
+        } else {
+            above
+        };
+        (layout, aqua_core::Size::new(area.w, height))
     }
 }
 
 pub(crate) struct ModelMenuFrame {
     alternate: Vec<super::model_hover::ModelTarget>,
     scroll: f32,
-    shortfall: f32,
+    list_height: f32,
     spied: Option<artisan_api::EngineId>,
     opened: Option<super::model_hover::ModelTarget>,
     passing: Rc<std::cell::Cell<bool>>,

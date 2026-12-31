@@ -164,6 +164,33 @@ fn forge_with_suggestions(on: bool) -> StubbedHost {
     StubbedHost::start(state, axum::Router::new())
 }
 
+#[test]
+fn a_barrier_observes_the_last_committed_setting_across_publishers() {
+    let mut stubbed = forge_with_suggestions(false);
+    let mut updates = std::thread::scope(|scope| {
+        let forge = &stubbed.forge;
+        [true, false]
+            .map(|on| {
+                scope.spawn(move || {
+                    (
+                        forge.publish(Event::Setting {
+                            key: KEY.into(),
+                            value: json!(on),
+                        }),
+                        on,
+                    )
+                })
+            })
+            .map(|task| task.join().expect("publish the preference"))
+    });
+    updates.sort_unstable_by_key(|(seq, _)| *seq);
+    let [(first, _), (last, on)] = updates;
+    assert_eq!(first + 1, last);
+    stubbed.apply_published();
+    assert_eq!(stubbed.host().setting(KEY), Some(&json!(on)));
+    assert_eq!(stubbed.forge.head(), last + 1);
+}
+
 fn changed_on_forge(stubbed: &mut StubbedHost, on: bool) -> artisan_api::Seq {
     let seq = stubbed.forge.publish(Event::Setting {
         key: KEY.into(),
@@ -171,10 +198,6 @@ fn changed_on_forge(stubbed: &mut StubbedHost, on: bool) -> artisan_api::Seq {
     });
     stubbed.apply_published();
     seq
-}
-
-const fn saved(revision: artisan_api::Seq) -> SettingAck {
-    SettingAck::Revision(revision)
 }
 
 #[test]
@@ -206,7 +229,7 @@ fn a_snapshot_taken_before_a_save_committed_does_not_undo_it() {
     let mut stubbed = forge_with_suggestions(true);
     let host = stubbed.host_mut();
     let staging = host.stage_setting(KEY, json!(false));
-    staging.accepted(host, json!(false), saved(10));
+    staging.accepted(host, json!(false), SettingAck::Revision(10));
     changed_on_forge(&mut stubbed, true);
     let host = stubbed.host_mut();
     host.settings.replace(
@@ -220,7 +243,7 @@ fn a_snapshot_taken_before_a_save_committed_does_not_undo_it() {
     );
 
     let staging = host.stage_setting(KEY, json!(true));
-    staging.accepted(host, json!(true), saved(11));
+    staging.accepted(host, json!(true), SettingAck::Revision(11));
     host.settings.replace(
         serde_json::Map::from_iter([(KEY.to_owned(), json!(false))]),
         12,
@@ -239,7 +262,7 @@ fn a_save_answered_after_a_newer_change_elsewhere_does_not_hide_that_change() {
     let ours = changed_on_forge(&mut stubbed, false);
     changed_on_forge(&mut stubbed, true);
     let host = stubbed.host_mut();
-    staging.accepted(host, json!(false), saved(ours));
+    staging.accepted(host, json!(false), SettingAck::Revision(ours));
     assert!(
         !suggestions(host),
         "the newer choice still shows while it saves"
@@ -257,7 +280,7 @@ fn a_save_without_an_echo_yet_shows_the_saved_value() {
     let ours = stubbed.forge.head() + 1;
     let host = stubbed.host_mut();
     let staging = host.stage_setting(KEY, json!(false));
-    staging.accepted(host, json!(false), saved(ours));
+    staging.accepted(host, json!(false), SettingAck::Revision(ours));
     staging.release(host);
     assert!(!suggestions(host));
     assert_eq!(changed_on_forge(&mut stubbed, false), ours);
@@ -351,7 +374,7 @@ fn a_failed_last_write_falls_back_to_the_earlier_write_forge_accepted() {
     let host = stubbed.host_mut();
     let staging = host.stage_setting(KEY, json!(false));
     assert_eq!(staging.restage(host, json!(true)), Restaged::Shown);
-    staging.accepted(host, json!(false), saved(10));
+    staging.accepted(host, json!(false), SettingAck::Revision(10));
     assert!(suggestions(host), "the newer choice shows while it saves");
     staging.release(host);
     assert!(

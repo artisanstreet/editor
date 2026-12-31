@@ -1,5 +1,6 @@
 import argparse
 from collections import namedtuple
+from itertools import takewhile
 from pathlib import Path
 import re
 import sys
@@ -162,22 +163,11 @@ def matching(tokens, start):
     raise LexError(tokens[start].line, "unclosed delimiter")
 
 
-def code(tokens):
-    return [token for token in tokens if token.kind != "comment"]
-
-
-def license_header(tokens, position):
-    leading = []
-    for token in tokens:
-        if token.kind != "comment":
-            break
-        leading.append(token)
-    return position < len(leading) and any(LICENSE.search(token.text) for token in leading)
-
-
 def comments(tokens):
-    for position, token in enumerate(tokens):
-        if token.kind == "comment" and not license_header(tokens, position):
+    leading = list(takewhile(lambda token: token.kind == "comment", tokens))
+    start = len(leading) if any(LICENSE.search(token.text) for token in leading) else 0
+    for token in tokens[start:]:
+        if token.kind == "comment":
             yield token.line, "comment", token.text.splitlines()[0].strip()
 
 
@@ -229,7 +219,6 @@ def requires_test(predicate):
 
 
 def inline_tests(tokens):
-    tokens = code(tokens)
     index = 0
     while index < len(tokens):
         parsed = attribute(tokens, index)
@@ -280,7 +269,6 @@ def messages(tokens):
 
 
 def invariants(tokens):
-    tokens = code(tokens)
     constants = messages(tokens)
     for index, token in enumerate(tokens):
         if token.kind != "ident" or index + 1 >= len(tokens):
@@ -310,18 +298,15 @@ def in_src(relative):
     return len(relative.parts) > 3 and relative.parts[0] == "crates" and relative.parts[2] == "src"
 
 
-def production(relative):
-    return in_src(relative) and relative.parts[1] not in TEST_CRATES
-
-
 def check(relative, source):
     try:
         tokens = tokenize(source)
         found = list(comments(tokens))
         if in_src(relative):
-            found += list(sql(tokens)) + list(inline_tests(tokens))
-        if production(relative):
-            found += list(invariants(tokens))
+            code = [token for token in tokens if token.kind != "comment"]
+            found += list(sql(code)) + list(inline_tests(code))
+            if relative.parts[1] not in TEST_CRATES:
+                found += list(invariants(code))
     except LexError as error:
         found = [(error.line, "lex", str(error))]
     return sorted(Violation(relative.as_posix(), line, rule, message) for line, rule, message in found)

@@ -1,4 +1,6 @@
-use artisan_account::{enrollment_confirm_body, enrollment_request_body, sign_enrollment_proof};
+use artisan_account::{
+    enrollment_confirm_body, enrollment_request_body, machine_proof_headers, sign_enrollment_proof,
+};
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -49,18 +51,10 @@ pub enum CoreCallError {
         #[source]
         source: reqwest::Error,
     },
-    #[error("Core answered {call} with {status}: {body}")]
+    #[error("Core answered {call} with {status}")]
     Refused {
         call: &'static str,
         status: reqwest::StatusCode,
-        body: String,
-    },
-    #[error("read Core's {status} refusal of {call}")]
-    ReadRefusal {
-        call: &'static str,
-        status: reqwest::StatusCode,
-        #[source]
-        source: reqwest::Error,
     },
     #[error("read Core's answer to {call}")]
     Decode {
@@ -109,17 +103,6 @@ impl CoreClient {
         format!("{}{path}", self.base_url)
     }
 
-    pub(crate) fn proof_headers(
-        subject: &str,
-        secret: &[u8; 32],
-        method: &str,
-        path_and_query: &str,
-        body: &[u8],
-        now: i64,
-    ) -> Result<reqwest::header::HeaderMap, ProofHeadersError> {
-        artisan_account::machine_proof_headers(subject, secret, method, path_and_query, body, now)
-    }
-
     async fn answer<T: serde::de::DeserializeOwned>(
         call: &'static str,
         response: Result<reqwest::Response, reqwest::Error>,
@@ -127,19 +110,7 @@ impl CoreClient {
         let response = response.map_err(|source| CoreCallError::Reach { call, source })?;
         let status = response.status();
         if !status.is_success() {
-            let body = response
-                .text()
-                .await
-                .map_err(|source| CoreCallError::ReadRefusal {
-                    call,
-                    status,
-                    source,
-                })?;
-            return Err(CoreCallError::Refused {
-                call,
-                status,
-                body: body.trim().to_owned(),
-            });
+            return Err(CoreCallError::Refused { call, status });
         }
         response
             .json()
@@ -153,7 +124,6 @@ impl CoreClient {
         label: &str,
         secret: &[u8; 32],
     ) -> Result<EnrollmentCreated, CoreCallError> {
-        use base64::Engine as _;
         let now = now_sec();
         let public_b64u = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(public);
         let body_text = enrollment_request_body(&public_b64u, label, now);
@@ -181,7 +151,7 @@ impl CoreClient {
         let call = "enrollment status";
         let now = now_sec();
         let path = format!("/v1/machines/enrollments/{enrollment_id}/status");
-        let headers = Self::proof_headers(enrollment_id, secret, "GET", &path, b"", now)
+        let headers = machine_proof_headers(enrollment_id, secret, "GET", &path, b"", now)
             .map_err(|source| CoreCallError::Proof { call, source })?;
         let response = self.http.get(self.url(&path)).headers(headers).send().await;
         Self::answer(call, response).await
@@ -194,7 +164,6 @@ impl CoreClient {
         public: &[u8; 32],
         secret: &[u8; 32],
     ) -> Result<ConfirmedMachine, CoreCallError> {
-        use base64::Engine as _;
         let call = "enrollment confirm";
         let public_b64u = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(public);
         let body_text = enrollment_confirm_body(enrollment_id, account_id, &public_b64u);
@@ -207,7 +176,7 @@ impl CoreClient {
         let path = "/v1/machines/enrollments/confirm";
         let body = serde_json::to_vec(&request)
             .map_err(|source| CoreCallError::Encode { call, source })?;
-        let headers = Self::proof_headers(enrollment_id, secret, "POST", path, &body, now_sec())
+        let headers = machine_proof_headers(enrollment_id, secret, "POST", path, &body, now_sec())
             .map_err(|source| CoreCallError::Proof { call, source })?;
         let response = self
             .http
@@ -281,7 +250,7 @@ impl CoreClient {
     ) -> Result<T, CoreCallError> {
         let body =
             serde_json::to_vec(request).map_err(|source| CoreCallError::Encode { call, source })?;
-        let headers = Self::proof_headers(machine_id, secret, "POST", path, &body, now_sec())
+        let headers = machine_proof_headers(machine_id, secret, "POST", path, &body, now_sec())
             .map_err(|source| CoreCallError::Proof { call, source })?;
         let response = self
             .http

@@ -156,15 +156,14 @@ impl BrowserInput {
                 {
                     return;
                 }
-                let alias = shortcut_key(key);
                 let label = key.key();
                 let inserts = !key.ctrl_key()
                     && !key.meta_key()
                     && (label == "Dead" || label.chars().count() == 1);
-                if inserts && alias.is_none() {
+                if inserts {
                     return;
                 }
-                forward(&canvas, name, key, alias);
+                forward(&canvas, name, key, shortcut_key(key));
             })?);
         }
         listeners.push(Listener::install(canvas.unchecked_ref(), "keydown", {

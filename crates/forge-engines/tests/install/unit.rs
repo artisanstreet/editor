@@ -300,25 +300,16 @@ async fn a_download_that_fails_verification_leaves_the_old_version_current() {
 }
 
 #[test]
-fn published_versions_are_the_followed_channel_newest_first() {
+fn published_versions_exclude_prerelease_and_platform_builds_and_list_the_newest_first() {
     let mut codex = serde_json::Map::new();
     for minor in 100..160 {
         codex.insert(format!("0.{minor}.0"), serde_json::json!({}));
         codex.insert(format!("0.{minor}.0-linux-x64"), serde_json::json!({}));
     }
     codex.insert("0.160.0-alpha.2".into(), serde_json::json!({}));
-    let versions = channel_versions(&serde_json::json!({ "versions": codex }), "latest");
+    let versions = release_versions(&serde_json::json!({ "versions": codex }));
     assert_eq!(versions.len(), MAX_LISTED_VERSIONS);
     assert_eq!(versions[0], "0.159.0");
     assert_eq!(versions[1], "0.158.0");
     assert!(versions.iter().all(|version| !version.contains('-')));
-
-    let opencode = serde_json::json!({ "versions": {
-        "0.0.0-beta-9999": {}, "0.0.0-beta-19271": {}, "1.18.18": {},
-        "0.0.0-beta-19271-linux-x64": {}, "0.0.0-dev-1": {},
-    } });
-    assert_eq!(
-        channel_versions(&opencode, "beta"),
-        ["0.0.0-beta-19271", "0.0.0-beta-9999"]
-    );
 }

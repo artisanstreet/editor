@@ -2,7 +2,7 @@ use super::*;
 use crate::composer::attachment::Source;
 use crate::composer::draft_session::Submission;
 use crate::composer::draft_session::{KeptDraft, Unrecovered};
-use crate::composer::spool::tests::{Direct as _, Rule, ScriptedDisk, named, unit};
+use crate::composer::spool::tests::{Direct as _, Rule, ScriptedDisk, kept, named, unit};
 use artisan_api::tls::{Identity, fingerprint};
 use editor_core::{HostConfig, HostKind};
 
@@ -105,6 +105,52 @@ impl Device {
         }
     }
 
+    fn handle(&self, state: DraftSession, kept: Kept, held_by: HeldBy) -> DraftHandle {
+        let (changed, _) = watch::channel(0);
+        DraftHandle(Arc::new(Inner {
+            host: self.host.clone(),
+            scope: "new".into(),
+            client: self.client.clone(),
+            spool: self.spool(),
+            kept: Mutex::new(kept),
+            shared: Mutex::new(Shared {
+                state,
+                viewers: Vec::new(),
+                timer: None,
+                version: 0,
+                forgetting: false,
+                outgoing: Outgoing::default(),
+            }),
+            changed,
+            cancelled: CancellationToken::new(),
+            held_by,
+        }))
+    }
+
+    fn open_new(&self) -> (DraftSessions, DraftLease) {
+        let instance = self.core.host(&self.host).unwrap().instance();
+        let mut sessions = DraftSessions::with_spool(self.spool());
+        let lease = sessions.open(
+            self.host.clone(),
+            instance,
+            "new".into(),
+            self.client.clone(),
+        );
+        self.settle();
+        (sessions, lease)
+    }
+
+    fn send_and_keep_typing(&self) -> (DraftSessions, DraftLease) {
+        let (sessions, lease) = self.open_new();
+        let text = "typed while Forge was away";
+        type_into(&lease, text);
+        lease
+            .submit(sending(text, "unanswered", None), None, None)
+            .unwrap();
+        type_into(&lease, "typed after sending");
+        (sessions, lease)
+    }
+
     fn reopen(&self) -> DraftLease {
         let instance = self.core.host(&self.host).unwrap().instance();
         let lease = DraftSessions::with_spool(self.spool()).open(
@@ -118,23 +164,16 @@ impl Device {
     }
 }
 
+fn detached() -> HeldBy {
+    HeldBy {
+        holdings: Weak::new(),
+        wake: aqua::mailbox::Mailbox::new(NonZeroUsize::MIN).sender(),
+    }
+}
+
 fn keep_locally(lease: &DraftHandle) -> Result<bool, KeepLocallyError> {
     let turn = lease.0.spool.turn(&lease.0.host, &lease.0.scope);
     lease.settle_within(&turn.wait(), read_images)
-}
-
-fn kept(text: &str) -> KeptDraft {
-    KeptDraft {
-        body: DraftBody {
-            text: text.to_owned(),
-            ..DraftBody::default()
-        },
-        base: None,
-        post: None,
-        positions: Vec::new(),
-        lost: Vec::new(),
-        set_aside: Vec::new(),
-    }
 }
 
 #[test]
@@ -243,15 +282,7 @@ fn removing_the_pairing_keeps_a_recovered_draft_as_it_was_last_edited() {
             Holder::Owner(Slot::Record),
         )
         .unwrap();
-    let instance = device.core.host(&device.host).unwrap().instance();
-    let mut sessions = DraftSessions::with_spool(device.spool());
-    let lease = sessions.open(
-        device.host.clone(),
-        instance,
-        "new".into(),
-        device.client.clone(),
-    );
-    device.settle();
+    let (mut sessions, lease) = device.open_new();
     type_into(&lease, "edited while Forge was away");
 
     let replaced = repair(&mut device);
@@ -277,35 +308,7 @@ fn removing_the_pairing_keeps_a_recovered_draft_as_it_was_last_edited() {
 #[test]
 fn removing_the_pairing_keeps_a_fresh_draft_its_unanswered_message_and_unfinished_image() {
     let mut device = Device::new();
-    let instance = device.core.host(&device.host).unwrap().instance();
-    let mut sessions = DraftSessions::with_spool(device.spool());
-    let lease = sessions.open(
-        device.host.clone(),
-        instance,
-        "new".into(),
-        device.client.clone(),
-    );
-    device.settle();
-    type_into(&lease, "typed while Forge was away");
-    lease
-        .submit(
-            Submission {
-                message: artisan_api::SendMessage {
-                    id: ItemId("unanswered".into()),
-                    text: "typed while Forge was away".into(),
-                    images: Vec::new(),
-                    config: None,
-                    draft: None,
-                    steer: artisan_api::Steer::Queue,
-                },
-                create: None,
-                thread: ThreadId("thread".into()),
-            },
-            None,
-            None,
-        )
-        .unwrap();
-    type_into(&lease, "typed after sending");
+    let (mut sessions, lease) = device.send_and_keep_typing();
     let image = png();
     lease.adopt_image(PendingUpload::kept(image.clone()));
 
@@ -335,35 +338,7 @@ fn removing_the_pairing_keeps_a_fresh_draft_its_unanswered_message_and_unfinishe
 #[test]
 fn a_send_that_fails_before_the_pairing_is_removed_keeps_the_text_typed_after_it() {
     let mut device = Device::refusing();
-    let instance = device.core.host(&device.host).unwrap().instance();
-    let mut sessions = DraftSessions::with_spool(device.spool());
-    let lease = sessions.open(
-        device.host.clone(),
-        instance,
-        "new".into(),
-        device.client.clone(),
-    );
-    device.settle();
-    type_into(&lease, "typed while Forge was away");
-    lease
-        .submit(
-            Submission {
-                message: artisan_api::SendMessage {
-                    id: ItemId("unanswered".into()),
-                    text: "typed while Forge was away".into(),
-                    images: Vec::new(),
-                    config: None,
-                    draft: None,
-                    steer: artisan_api::Steer::Queue,
-                },
-                create: None,
-                thread: ThreadId("thread".into()),
-            },
-            None,
-            None,
-        )
-        .unwrap();
-    type_into(&lease, "typed after sending");
+    let (mut sessions, lease) = device.send_and_keep_typing();
     wait_until(&lease, || lease.read(DraftSession::send_failed));
 
     device.core.remove_host(&device.host).unwrap();
@@ -393,15 +368,7 @@ fn a_send_that_fails_before_the_pairing_is_removed_keeps_the_text_typed_after_it
 #[test]
 fn a_draft_the_device_cannot_keep_stays_held_and_is_kept_when_trying_again() {
     let mut device = Device::new();
-    let instance = device.core.host(&device.host).unwrap().instance();
-    let mut sessions = DraftSessions::with_spool(device.spool());
-    let lease = sessions.open(
-        device.host.clone(),
-        instance,
-        "new".into(),
-        device.client.clone(),
-    );
-    device.settle();
+    let (mut sessions, lease) = device.open_new();
     type_into(&lease, "only copy of this text");
     std::fs::write(device.drafts(), b"not a folder").unwrap();
 
@@ -461,15 +428,7 @@ fn a_draft_whose_folder_could_not_be_flushed_stays_held_beside_the_version_it_re
             Holder::Owner(Slot::Record),
         )
         .unwrap();
-    let instance = device.core.host(&device.host).unwrap().instance();
-    let mut sessions = DraftSessions::with_spool(device.spool());
-    let lease = sessions.open(
-        device.host.clone(),
-        instance,
-        "new".into(),
-        device.client.clone(),
-    );
-    device.settle();
+    let (mut sessions, lease) = device.open_new();
     type_into(&lease, "typed over it");
     drop(device.disk.arm(Rule::RefuseSync, named("recovering-new")));
 
@@ -584,28 +543,7 @@ fn saved_by_forge(device: &Device) -> DraftHandle {
     let mut state = DraftSession::new("new".into());
     assert!(matches!(state.next_operation(), Some(Operation::Load)));
     state.loaded(Ok(artisan_api::DraftSnapshot::default()));
-    let (changed, _) = watch::channel(0);
-    DraftHandle(Arc::new(Inner {
-        host: device.host.clone(),
-        scope: "new".into(),
-        client: device.client.clone(),
-        spool: device.spool(),
-        kept: Mutex::new(Kept::Recovered(Slot::Record)),
-        shared: Mutex::new(Shared {
-            state,
-            viewers: Vec::new(),
-            timer: None,
-            version: 0,
-            forgetting: false,
-            outgoing: Outgoing::default(),
-        }),
-        changed,
-        cancelled: CancellationToken::new(),
-        held_by: HeldBy {
-            holdings: Weak::new(),
-            wake: aqua::mailbox::Mailbox::new(NonZeroUsize::MIN).sender(),
-        },
-    }))
+    device.handle(state, Kept::Recovered(Slot::Record), detached())
 }
 
 #[cfg(unix)]
@@ -654,15 +592,7 @@ fn retiring_reads_a_pasted_image_outside_the_draft_and_keeps_what_was_typed_mean
     let device = Device::new();
     let pasted = device.directory.path().join("pasted.png");
     std::fs::write(&pasted, png_of(2)).unwrap();
-    let instance = device.core.host(&device.host).unwrap().instance();
-    let mut sessions = DraftSessions::with_spool(device.spool());
-    let lease = sessions.open(
-        device.host.clone(),
-        instance,
-        "new".into(),
-        device.client.clone(),
-    );
-    device.settle();
+    let (_sessions, lease) = device.open_new();
     let session = lease.handle.clone();
     session.mutate(|shared| {
         shared.state.adopt(PendingUpload::held(
@@ -723,15 +653,7 @@ fn beside_an_unreadable_record(device: &Device) -> std::path::PathBuf {
 fn a_draft_opened_beside_an_unreadable_one_that_stays_is_kept_beside_it_on_retiring() {
     let mut device = Device::new();
     beside_an_unreadable_record(&device);
-    let instance = device.core.host(&device.host).unwrap().instance();
-    let mut sessions = DraftSessions::with_spool(device.spool());
-    let lease = sessions.open(
-        device.host.clone(),
-        instance,
-        "new".into(),
-        device.client.clone(),
-    );
-    device.settle();
+    let (mut sessions, lease) = device.open_new();
     assert!(matches!(
         lease.take_unrecovered()[..],
         [Unrecovered::Left(_)]
@@ -760,15 +682,7 @@ fn a_draft_opened_beside_an_unreadable_one_that_stays_is_kept_beside_it_on_retir
 fn a_session_kept_beside_an_unreadable_draft_again_and_again_reuses_one_slot() {
     let device = Device::new();
     let root = beside_an_unreadable_record(&device);
-    let instance = device.core.host(&device.host).unwrap().instance();
-    let mut sessions = DraftSessions::with_spool(device.spool());
-    let lease = sessions.open(
-        device.host.clone(),
-        instance,
-        "new".into(),
-        device.client.clone(),
-    );
-    device.settle();
+    let (_sessions, lease) = device.open_new();
     type_into(&lease, "first");
     assert!(keep_locally(&lease).unwrap());
     type_into(&lease, "second");
@@ -788,15 +702,7 @@ fn a_session_kept_beside_an_unreadable_draft_again_and_again_reuses_one_slot() {
 fn reopening_beside_an_unreadable_draft_brings_back_the_one_kept_beside_it() {
     let mut device = Device::new();
     beside_an_unreadable_record(&device);
-    let instance = device.core.host(&device.host).unwrap().instance();
-    let mut sessions = DraftSessions::with_spool(device.spool());
-    let lease = sessions.open(
-        device.host.clone(),
-        instance,
-        "new".into(),
-        device.client.clone(),
-    );
-    device.settle();
+    let (mut sessions, lease) = device.open_new();
     type_into(&lease, "typed beside the unreadable one");
     device.core.remove_host(&device.host).unwrap();
     sessions.retain_hosts(&device.core);
@@ -1321,28 +1227,7 @@ fn a_failed_message_from_a_set_aside_draft_no_device_slot_held_is_shown_kept_and
         .submit(sending("sent before choosing", "displaced", None))
         .unwrap();
     state.offer_rival(slot, kept("kept beside"), Vec::new(), Vec::new());
-    let (changed, _) = watch::channel(0);
-    let session = DraftHandle(Arc::new(Inner {
-        host: device.host.clone(),
-        scope: "new".into(),
-        client: device.client.clone(),
-        spool: device.spool(),
-        kept: Mutex::new(Kept::Nothing),
-        shared: Mutex::new(Shared {
-            state,
-            viewers: Vec::new(),
-            timer: None,
-            version: 0,
-            forgetting: false,
-            outgoing: Outgoing::default(),
-        }),
-        changed,
-        cancelled: CancellationToken::new(),
-        held_by: HeldBy {
-            holdings: Weak::new(),
-            wake: aqua::mailbox::Mailbox::new(NonZeroUsize::MIN).sender(),
-        },
-    }));
+    let session = device.handle(state, Kept::Nothing, detached());
 
     session.use_remote();
 
@@ -1421,15 +1306,7 @@ fn a_background_save_that_finishes_late_never_replaces_the_draft_kept_on_retirin
         kept("mine"),
         kept_sending(&sending("sent beside", "beside-message", None)),
     );
-    let instance = device.core.host(&device.host).unwrap().instance();
-    let mut sessions = DraftSessions::with_spool(device.spool());
-    let lease = sessions.open(
-        device.host.clone(),
-        instance,
-        "new".into(),
-        device.client.clone(),
-    );
-    device.settle();
+    let (mut sessions, lease) = device.open_new();
     let gate = device.disk.arm(Rule::PauseBefore, named("record."));
     lease.keep_local();
     gate.reached();
@@ -1552,28 +1429,14 @@ fn with_a_set_aside_message(device: &Device, sessions: &DraftSessions) -> DraftH
         state.next_operation(),
         Some(Operation::PostSetAside(_))
     ));
-    let (changed, _) = watch::channel(0);
-    DraftHandle(Arc::new(Inner {
-        host: device.host.clone(),
-        scope: "new".into(),
-        client: device.client.clone(),
-        spool: device.spool(),
-        kept: Mutex::new(Kept::Recovered(Slot::Record)),
-        shared: Mutex::new(Shared {
-            state,
-            viewers: Vec::new(),
-            timer: None,
-            version: 0,
-            forgetting: false,
-            outgoing: Outgoing::default(),
-        }),
-        changed,
-        cancelled: CancellationToken::new(),
-        held_by: HeldBy {
+    device.handle(
+        state,
+        Kept::Recovered(Slot::Record),
+        HeldBy {
             holdings: Arc::downgrade(&sessions.holdings),
             wake: sessions.wake.sender(),
         },
-    }))
+    )
 }
 
 fn refuse_for_good(session: &DraftHandle) {
@@ -1655,15 +1518,7 @@ fn a_hand_back_this_device_could_not_keep_is_reported_and_kept_when_trying_again
 fn a_draft_retired_while_another_editor_keeps_this_devices_drafts_says_so_and_is_kept_once_it_closes()
  {
     let (mut device, other_editor) = Device::beside_another_editor();
-    let instance = device.core.host(&device.host).unwrap().instance();
-    let mut sessions = DraftSessions::with_spool(device.spool());
-    let lease = sessions.open(
-        device.host.clone(),
-        instance,
-        "new".into(),
-        device.client.clone(),
-    );
-    device.settle();
+    let (mut sessions, lease) = device.open_new();
     type_into(&lease, "typed in the second window");
 
     device.core.remove_host(&device.host).unwrap();
@@ -1697,15 +1552,7 @@ fn a_send_whose_composer_is_gone_still_settles_its_bubble() {
     let mut device = Device::refusing();
     let thread = ThreadId("thread".into());
     let message = ItemId("refused".into());
-    let instance = device.core.host(&device.host).unwrap().instance();
-    let mut sessions = DraftSessions::with_spool(device.spool());
-    let lease = sessions.open(
-        device.host.clone(),
-        instance,
-        "new".into(),
-        device.client.clone(),
-    );
-    device.settle();
+    let (sessions, lease) = device.open_new();
     type_into(&lease, "refused at once");
     let host = device.core.host_mut(&device.host).unwrap();
     let receipt = host.send_receipt();

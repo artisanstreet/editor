@@ -132,3 +132,12 @@ fn launch(turn: Turn, grace: std::sync::Arc<dyn InputGrace>, woken: bool) -> Run
         residency,
     }
 }
+
+pub(super) fn traces(dir: &Path) -> String {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| std::fs::read_to_string(entry.path()).unwrap_or_default())
+        .collect()
+}

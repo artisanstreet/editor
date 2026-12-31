@@ -10,6 +10,8 @@ mod engine;
 mod event;
 mod extensions;
 mod failure;
+#[cfg(feature = "folded")]
+pub mod folded;
 mod ids;
 mod image;
 mod item;
@@ -57,6 +59,7 @@ pub use extensions::{
     MCP_AUTH_KEY, McpAuthStatus, McpMutation, McpServer, McpSignInFinish, McpSignInStart,
     McpSignInStarted, McpSignOut, PromptCandidate, PromptEngineState, PromptEngineStatus,
     ResolvePrompt, SavePrompt, SkillAction, SkillEngineState, SkillEngineStatus, SkillOrigin,
+    is_displayable_oauth_code,
 };
 pub use failure::{
     AgentFailure, AnswerRefusal, ApiError, AuthFailure, DraftFailure, EngineFailure,

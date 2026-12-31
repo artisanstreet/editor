@@ -40,8 +40,8 @@ fn command_snapshots_follow_overrides_and_discovery_without_rebuilding_on_read()
     assert_eq!(engines.commands(engine), original);
 }
 
-#[tokio::test]
-async fn download_progress_shares_catalog_allocations_and_preserves_prior_snapshots() {
+#[test]
+fn download_progress_shares_catalog_allocations_and_preserves_prior_snapshots() {
     let folder = tempfile::tempdir().unwrap();
     let engines = Engines::new(folder.path());
     let engine = EngineId::Codex;
@@ -78,16 +78,17 @@ async fn download_progress_shares_catalog_allocations_and_preserves_prior_snapsh
             total: Some(1000),
         },
     );
-    let EngineChange::Full(started) = events.recv().await.unwrap() else {
+    let EngineChange::Full(started) = events.try_recv().unwrap() else {
         panic!("start must publish metadata");
     };
     let EngineChange::Install {
         engine: progress_engine,
         install: progress_install,
-    } = events.recv().await.unwrap()
+    } = events.try_recv().unwrap()
     else {
         panic!("progress must publish only installation");
     };
+    assert_eq!(started.engine, engine);
     assert_eq!(progress_engine, engine);
     let progress = engines.status(engine);
     assert!(Arc::ptr_eq(&before.models, &started.models));

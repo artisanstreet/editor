@@ -202,7 +202,7 @@ struct HostRows {
     hidden: usize,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 struct GroupRows {
     working: OrderedRows,
     settled: OrderedRows,
@@ -687,14 +687,7 @@ impl Lists {
 
     fn rows_of(&mut self, key: &GroupKey) -> &mut GroupRows {
         if !self.groups.contains_key(key) {
-            self.groups.insert(
-                key.clone(),
-                GroupRows {
-                    working: OrderedRows::default(),
-                    settled: OrderedRows::default(),
-                    hidden: OrderedRows::default(),
-                },
-            );
+            self.groups.insert(key.clone(), GroupRows::default());
         }
         self.groups
             .get_mut(key)
@@ -843,15 +836,15 @@ pub struct HitRow {
     pub title: String,
     pub snippet: String,
     pub matched: Range<usize>,
-    pub needle: String,
+    pub query: Rc<str>,
     pub depth: (u32, u32),
 }
 
 impl HitRow {
     #[must_use]
-    pub fn of(hit: &artisan_api::TextHit) -> Option<Self> {
+    pub fn of(hit: &artisan_api::TextHit, query: Rc<str>) -> Option<Self> {
         let matched = hit.matched.0 as usize..hit.matched.1 as usize;
-        let needle = hit.snippet.get(matched.clone())?.to_owned();
+        hit.snippet.get(matched.clone())?;
         Some(Self {
             thread: hit.thread_id.clone(),
             item: hit.item_id.clone(),
@@ -863,7 +856,7 @@ impl HitRow {
                 .unwrap_or_else(|| UNTITLED.to_owned()),
             snippet: hit.snippet.clone(),
             matched,
-            needle,
+            query,
             depth: (hit.offset.0, hit.length),
         })
     }

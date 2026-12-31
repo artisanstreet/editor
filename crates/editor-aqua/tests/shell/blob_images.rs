@@ -8,10 +8,6 @@ use artisan_api::{BlobHash, Item, ItemId, ItemKind, Status, ThreadId};
 use std::sync::Arc;
 
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one blob-preview scenario walked through each fence in turn"
-)]
 fn blob_preview_requires_current_item_revision_hash_and_host_lifetime() {
     let directory = tempfile::tempdir().unwrap();
     let files = EditorFiles {
@@ -83,28 +79,22 @@ fn blob_preview_requires_current_item_revision_hash_and_host_lifetime() {
         opener_key: "image-opener".into(),
     };
     let mut root = RootViews::default();
-    assert!(!root.dispatch_blob(
-        &mut shell,
-        &mut resources.ui,
-        scope.clone(),
-        &id.clone(),
-        2,
-        action(hash.clone())
-    ));
-    assert!(!root.dispatch_blob(
-        &mut shell,
-        &mut resources.ui,
-        scope.clone(),
-        &id.clone(),
-        3,
-        action(BlobHash("other".into()))
-    ));
+    for (revision, request) in [(2, hash.clone()), (3, BlobHash("other".into()))] {
+        assert!(!root.dispatch_blob(
+            &mut shell,
+            &mut resources.ui,
+            scope.clone(),
+            &id,
+            revision,
+            action(request)
+        ));
+    }
     assert!(root.media_views.image_preview.is_none());
     assert!(root.dispatch_blob(
         &mut shell,
         &mut resources.ui,
         scope.clone(),
-        &id.clone(),
+        &id,
         3,
         action(hash.clone())
     ));

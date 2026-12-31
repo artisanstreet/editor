@@ -423,6 +423,12 @@ pub struct SideUsage {
     pub output: u64,
 }
 
+pub(crate) async fn emit_all(io: &RunIo, events: Vec<EngineEvent>) {
+    for event in events {
+        io.emit(event).await;
+    }
+}
+
 impl RunIo {
     pub async fn emit(&self, event: EngineEvent) {
         let _run_ended = self.events.send(event).await;

@@ -322,8 +322,10 @@ pub enum Limited {
     SourceIndex,
     #[error("upload")]
     Upload,
-    #[error("folder listing")]
+    #[error("number of folder entries")]
     Listing,
+    #[error("size of the folder listing in bytes")]
+    ListingBytes,
     #[error("file")]
     File,
 }

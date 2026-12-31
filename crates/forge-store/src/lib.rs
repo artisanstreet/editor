@@ -116,11 +116,11 @@ pub use schema::{
 pub use settings::{
     ApplyConfigBundleError, BumpRevisionError, BundleCommit, CONFIG_SYNC_KEY, ConfigBundle,
     ForgottenMcpServers, McpChange, McpSecret, MutateMcpError, PromptEdit, PromptSnapshot,
-    PromptVersionError, ReadDraftError, ReadPromptError, ReadPromptSwitchError, ReadSecretError,
-    ReadSettingError, ReadSettingsError, SavePromptError, SecretUpdate, SetDefaultAccessError,
-    SetDefaultModelError, SetDraftError, SetMcpSecretError, SetModelConfigError,
-    SetModelGroupError, SetSecretError, SetSettingError, SetSettingsError, SetSkillEnabledError,
-    SetSkillsEnabledError, SettingFailure, SyncMemories, SyncProjects, SyncSettings,
+    ReadDraftError, ReadPromptError, ReadPromptSwitchError, ReadSecretError, ReadSettingError,
+    ReadSettingsError, SavePromptError, SecretUpdate, SetDefaultAccessError, SetDefaultModelError,
+    SetDraftError, SetMcpSecretError, SetModelConfigError, SetModelGroupError, SetSecretError,
+    SetSettingError, SetSettingsError, SetSkillEnabledError, SetSkillsEnabledError, SettingFailure,
+    SyncMemories, SyncProjects, SyncSettings,
 };
 pub use source_index::SourceIndexError;
 pub use sources::{
@@ -132,17 +132,17 @@ pub use threads::{
     ActivityError, AgentReply, AgentSnapshot, AgentSnapshotError, AgentSnapshotTarget,
     AgentThreadsError, AwaitsUserError, ChangesSinceError, ChildActivity, ChildActivityError,
     ChildContext, ChildContextError, ChildLaunchRunError, ChildResultError, ChildStateSnapshot,
-    CreateEditorThreadError, CreateProjectError, CreateProjectFailure, InspectorError,
-    LastReplyError, LatestRunError, LaunchInputs, LaunchInputsError, LaunchRun, LocalAgentSnapshot,
-    LookupAgentItemError, LookupAgentItemsError, MAX_LIVE_PROJECTS, MAX_PROJECT_NAME_BYTES,
-    MAX_PROJECT_PATH_BYTES, MarkUnreadError, ParentAgentsSnapshot, ReadProjectError,
-    ReadProjectsError, ReadRunError, ReadThreadError, ReadThreadPairError, ReadThreadWithGoalError,
-    ReadThreadWithRunError, ReadsGetThroughError, RemoteAgentSnapshot, RemoteAgentsError,
-    RemoveProjectError, ReplaceTitleError, ReplaceTitleFailure, STATE_BYTES, SettleThreadError,
-    SettledThreadsError, SettlingAgent, SettlingAgentError, StateError, StreamReplayError,
-    ThreadIdsError, ThreadTitlesError, ThreadsPageError, TokenHistoryError, UpdateThreadError,
-    UpsertRunError, WatchedAgent, WatchedLocalAgentSnapshot, WatchedRemoteAgentSnapshot,
-    WorkingAgentsError, WorkspaceQuery, WorkspaceSnapshot,
+    CreateProjectError, CreateProjectFailure, InspectorError, LastReplyError, LatestRunError,
+    LaunchInputs, LaunchInputsError, LaunchRun, LocalAgentSnapshot, LookupAgentItemError,
+    LookupAgentItemsError, MAX_LIVE_PROJECTS, MAX_PROJECT_NAME_BYTES, MAX_PROJECT_PATH_BYTES,
+    MarkUnreadError, ParentAgentsSnapshot, ReadProjectError, ReadProjectsError, ReadRunError,
+    ReadThreadError, ReadThreadPairError, ReadThreadWithGoalError, ReadThreadWithRunError,
+    ReadsGetThroughError, RemoteAgentSnapshot, RemoteAgentsError, RemoveProjectError,
+    ReplaceTitleError, ReplaceTitleFailure, STATE_BYTES, SettleThreadError, SettledThreadsError,
+    SettlingAgent, SettlingAgentError, StateError, StreamReplayError, ThreadIdsError,
+    ThreadTitlesError, ThreadsPageError, TokenHistoryError, UpdateThreadError, UpsertRunError,
+    WatchedAgent, WatchedLocalAgentSnapshot, WatchedRemoteAgentSnapshot, WorkingAgentsError,
+    WorkspaceQuery, WorkspaceSnapshot,
 };
 pub use uploads::{StoreUploadError, stored_name};
 pub use variants::{
@@ -267,6 +267,13 @@ pub enum CreateThreadError {
         writer::MAX_TITLE_BYTES
     )]
     TitleTooLong { thread: ThreadId, bytes: usize },
+    #[error("remember project {project} while creating thread {thread}")]
+    LastProject {
+        thread: ThreadId,
+        project: ProjectId,
+        #[source]
+        source: Box<WriteFailure>,
+    },
     #[error("create thread {thread}")]
     Storage {
         thread: ThreadId,
@@ -282,10 +289,6 @@ pub struct RunMoved {
     stored: ThreadId,
     requested: ThreadId,
 }
-
-#[derive(Debug, thiserror::Error)]
-#[error("item {0} not found")]
-pub struct ItemNotFound(ItemId);
 
 #[derive(Debug, thiserror::Error)]
 pub enum SendRejected {
@@ -439,6 +442,13 @@ impl Drop for Threads {
         if let Err(error) = self.join() {
             tracing::error!(error = %error, "close the Forge store");
         }
+    }
+}
+
+fn stopped(stop: &std::sync::mpsc::Receiver<()>, wait: Duration) -> bool {
+    match stop.recv_timeout(wait) {
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => false,
+        Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => true,
     }
 }
 

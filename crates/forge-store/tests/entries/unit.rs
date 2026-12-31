@@ -993,15 +993,7 @@ async fn an_item_whose_body_names_another_position_opens_saves_and_stays_in_its_
     }
 }
 
-fn message(text: &str) -> ItemKind {
-    ItemKind::UserMessage {
-        text: text.into(),
-        images: Vec::new(),
-        steer: false,
-        from_agent: None,
-        sender: None,
-    }
-}
+use test_support::items::user_message as message;
 
 fn saved(thread: &ThreadId, id: &str, status: Status, kind: ItemKind) -> NewItem {
     NewItem {
@@ -1222,8 +1214,11 @@ async fn a_page_of_zero_rows_still_moves_on() {
     for _ in 0..40 {
         world.change().await;
     }
-    let (mut after, mut met) = (0, 0);
-    loop {
+    let items = world.within((0, u64::MAX));
+    let expected = transcript(&items, RowsView::Items);
+    assert!(!expected.is_empty());
+    let mut after = 0;
+    for (index, row) in expected.iter().enumerate() {
         let query = ItemsQuery {
             before: None,
             after: Some(after),
@@ -1234,15 +1229,10 @@ async fn a_page_of_zero_rows_still_moves_on() {
             .transcript_row_page(&world.threads[0], query, RowsView::Items)
             .await
             .unwrap();
-        assert_eq!(page.rows.len(), 1);
-        met += 1;
-        after = page.rows[0].last();
-        if !page.more {
-            break;
-        }
+        assert_eq!(page.rows.as_slice(), std::slice::from_ref(row));
+        assert_eq!(page.more, index + 1 < expected.len());
+        after = row.last();
     }
-    let items = world.within((0, u64::MAX));
-    assert_eq!(met, transcript(&items, RowsView::Items).len());
 }
 
 #[tokio::test(flavor = "multi_thread")]

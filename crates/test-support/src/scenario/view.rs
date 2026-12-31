@@ -164,6 +164,22 @@ impl<'a> View<'a> {
             .map(found)
     }
 
+    #[must_use]
+    pub fn list_showing(self, text: &str, items: usize) -> Option<Found> {
+        self.nodes()
+            .iter()
+            .find(|node| {
+                node.role() == Role::List
+                    && node
+                        .filtered_children(&common_filter)
+                        .filter(|child| child.role() == Role::ListItem)
+                        .count()
+                        == items
+                    && rendered(node).contains(text)
+            })
+            .map(found)
+    }
+
     fn nodes(self) -> Vec<NodeRef<'a>> {
         let mut seen = Vec::new();
         visit(self.state.root(), &mut seen);

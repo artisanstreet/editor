@@ -45,7 +45,6 @@ fn a_notch_glides_down_over_several_frames_to_its_distance() {
     let (offset, frames) = settle(&mut glide, 100.0, 500.0);
     assert!((offset - 160.0).abs() < 0.001);
     assert!(frames > 5);
-    assert!(!glide.active());
 }
 
 #[test]

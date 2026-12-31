@@ -150,14 +150,13 @@ fn animated(bytes: &[u8]) -> bool {
     false
 }
 
-fn resizable(bytes: &[u8]) -> Option<ImageFormat> {
+fn resizable(bytes: &[u8]) -> Result<ImageFormat, Kept> {
+    if animated(bytes) {
+        return Err(Kept::Animated);
+    }
     match image::guess_format(bytes) {
-        Ok(format @ (ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP))
-            if !animated(bytes) =>
-        {
-            Some(format)
-        }
-        Ok(_) | Err(_) => None,
+        Ok(format @ (ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP)) => Ok(format),
+        Ok(_) | Err(_) => Err(Kept::Unsupported),
     }
 }
 
@@ -173,12 +172,9 @@ fn kept(error: ImageError) -> Kept {
 }
 
 fn plan(bytes: &[u8], edge: Edge) -> Plan {
-    let Some(format) = resizable(bytes) else {
-        return Plan::Keep(if animated(bytes) {
-            Kept::Animated
-        } else {
-            Kept::Unsupported
-        });
+    let format = match resizable(bytes) {
+        Ok(format) => format,
+        Err(reason) => return Plan::Keep(reason),
     };
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes));
     reader.set_format(format);
@@ -200,22 +196,12 @@ fn plan(bytes: &[u8], edge: Edge) -> Plan {
     decoded.unwrap_or_else(|error| Plan::Keep(kept(error)))
 }
 
-fn encode(image: &DynamicImage) -> Result<Vec<u8>, VariantFailure> {
+fn encode(image: DynamicImage) -> Result<Vec<u8>, VariantFailure> {
     let (width, height) = (image.width(), image.height());
     let mut config = webp::WebPConfig::new().map_err(|()| VariantFailure::WebPEncoder)?;
     config.quality = WEBP_QUALITY;
     config.use_sharp_yuv = 1;
-    let encoded = if image.color().has_alpha() {
-        let rgba = image.to_rgba8();
-        webp::Encoder::from_rgba(&rgba, width, height)
-            .encode_advanced(&config)
-            .map(|memory| memory.to_vec())
-    } else {
-        let rgb = image.to_rgb8();
-        webp::Encoder::from_rgb(&rgb, width, height)
-            .encode_advanced(&config)
-            .map(|memory| memory.to_vec())
-    };
+    let encoded = crate::blobs::encode_webp(image, &config);
     encoded.map_err(|error| VariantFailure::WebPEncode {
         width,
         height,
@@ -236,7 +222,7 @@ fn produce(bytes: Vec<u8>, copy: &Path, edge: Edge) -> Result<ImageVariant, Vari
                 image::imageops::FilterType::CatmullRom,
             );
             drop(image);
-            let webp = encode(&resized)?;
+            let webp = encode(resized)?;
             if let Err(error) = keep_copy(copy, &webp) {
                 tracing::warn!(%edge, "keep the image copy: {}", diagnostics::chain(&error));
             }
@@ -342,7 +328,7 @@ impl Store {
         };
         let dir = self.inner.variant_dir.clone();
         let looked_up = blocking(move || {
-            if resizable(&bytes).is_none() {
+            if resizable(&bytes).is_err() {
                 return Ok(Lookup::Served(ImageVariant::Original(bytes)));
             }
             let copy = cache_path(&dir, &hex::encode(Sha256::digest(&bytes)), edge);

@@ -150,6 +150,24 @@ impl RootViews {
         let reduced = ui.host().motion().reduced_motion() == aqua_ui::motion::ReducedMotion::Reduce;
         let now = shell.core.clock().now();
         let theme = shell.preferences.theme();
+        let page = |ui: &mut UiApp, edges: &crate::ui::scroll_edge::ScrollEdges, color| {
+            EdgeSurface {
+                edges,
+                scroller: "settings-main-scroll",
+                top: "settings-edge-top",
+                bottom: "settings-edge-bottom",
+                top_color: color,
+                bottom_color: color,
+                paint: crate::ui::scroll_edge::EdgePaint::Gradient,
+            }
+            .advance(ui, reduced, now)
+        };
+        if shell.entry.setup.visible() {
+            if page(ui, &shell.entry.controller.scroll_edges, theme.colors.frame) {
+                ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
+            }
+            return;
+        }
         let Some(workspace) = shell.entry.workspace() else {
             return;
         };
@@ -187,27 +205,35 @@ impl RootViews {
             moving |= workspace
                 .settings
                 .advance_select_edges(ui, &theme, reduced, now);
+            moving |= page(
+                ui,
+                &workspace.settings.scroll_edges,
+                theme.colors.background,
+            );
+            let carve = crate::ui::carved::Carve::of(&theme);
             moving |= EdgeSurface {
-                edges: &workspace.settings.scroll_edges,
-                scroller: "settings-main-scroll",
-                top: "settings-edge-top",
-                bottom: "settings-edge-bottom",
-                top_color: theme.colors.background,
-                bottom_color: theme.colors.background,
+                edges: &workspace.settings.navigation_edges,
+                scroller: "settings-dialog-nav",
+                top: "settings-nav-top",
+                bottom: "settings-nav-bottom",
+                top_color: carve.frame,
+                bottom_color: carve.frame,
                 paint: crate::ui::scroll_edge::EdgePaint::Gradient,
             }
             .advance(ui, reduced, now);
-            let well = crate::ui::carved::Carve::of(&theme).well;
             moving |= EdgeSurface {
                 edges: &workspace.settings.prompt_edges,
                 scroller: "global-prompt-scroll",
                 top: crate::settings::ui::PROMPT_EDGE_TOP,
                 bottom: crate::settings::ui::PROMPT_EDGE_BOTTOM,
-                top_color: well,
-                bottom_color: well,
+                top_color: carve.well,
+                bottom_color: carve.well,
                 paint: crate::ui::scroll_edge::EdgePaint::Gradient,
             }
             .advance(ui, reduced, now);
+        }
+        if let Some(palette) = &self.dialogs.palette {
+            moving |= palette.results(&theme).advance(ui, reduced, now);
         }
         if let Some(composer) = &workspace.composer {
             moving |= composer.advance_edges(ui, &theme, reduced, now);
@@ -228,10 +254,7 @@ impl RootViews {
             .conversation
             .reveal(workspace.conversation.clock().now());
         let Some(node) =
-            ui.tree()
-                .sole_node_with_key(aqua_ui::tree::hash_key(aqua_ui::element::Key::from(
-                    crate::conversation::view::TRANSCRIPT_FRAME,
-                )))
+            crate::shell::wheel::keyed_node(ui, crate::conversation::view::TRANSCRIPT_FRAME)
         else {
             return false;
         };

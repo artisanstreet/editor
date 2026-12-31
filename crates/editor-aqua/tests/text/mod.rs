@@ -1,4 +1,5 @@
 use std::rc::Rc;
+use test_support::editor::ui::{editable_leaf, scroll_node};
 
 use editor_aqua::ui::text::{
     CommandOutcome, EditOutcome, Editor, ListKey, Mode, PasteOutcome, TokenRange,
@@ -244,20 +245,14 @@ fn committed_composition_undoes_to_the_text_before_it() {
     let mut editor = Editor::new("ab", Mode::Prompt);
     editor.replace_input(None, "k", Some(1..1));
     editor.replace_input(None, "か", Some(1..1));
+    assert_eq!(editor.enter(true), CommandOutcome::Ignored);
+    assert_eq!(editor.text(), "abか");
+    assert_eq!(editor.marked_range(), Some(2..5));
     editor.replace_input(None, "漢", None);
     assert_eq!(editor.text(), "ab漢");
     assert!(editor.undo());
     assert_eq!(editor.text(), "ab");
     assert!(!editor.undo());
-}
-
-#[test]
-fn shift_enter_during_composition_keeps_the_preedit() {
-    let mut editor = Editor::new("", Mode::Prompt);
-    editor.replace_input(None, "候", Some(1..1));
-    assert_eq!(editor.enter(true), CommandOutcome::Ignored);
-    assert_eq!(editor.text(), "候");
-    assert_eq!(editor.marked_range(), Some(0..3));
 }
 
 #[test]
@@ -381,7 +376,7 @@ fn mounted_accessibility_value_edits_the_editor() {
 
 #[test]
 fn mounted_tab_leaves_a_single_line_field() {
-    use aqua_core::{InputEvent, Modifiers, NamedKey};
+    use aqua_core::{Modifiers, NamedKey};
     use aqua_text::{SharedFonts, SharedRuns};
     use editor_aqua::ui::text::mount::EditorController;
     use editor_aqua::ui::theme::ArtisanTheme;
@@ -407,11 +402,7 @@ fn mounted_tab_leaves_a_single_line_field() {
         .filter(|node| runtime.tree().editor_snapshot(*node).is_some())
         .collect();
     runtime.tree_mut().set_focused(Some(fields[0]));
-    runtime.handle_input(&InputEvent::KeyDown(aqua_core::KeyEvent {
-        key: aqua_core::Key::Named(NamedKey::Tab),
-        modifiers: Modifiers::NONE,
-        repeat: false,
-    }));
+    runtime.handle_input(&key(NamedKey::Tab, Modifiers::NONE));
     assert_eq!(runtime.tree().focused(), Some(fields[1]));
     assert_eq!(first.state().borrow().text(), "me@example.com");
 }
@@ -443,12 +434,7 @@ fn an_outlined_editor_grows_with_wrapped_text() {
         .unwrap();
         app.set_viewport(320.0, 400.0, 1.0);
         app.build_frame().unwrap();
-        let leaf = app
-            .tree()
-            .traverse()
-            .into_iter()
-            .find(|node| app.tree().editor_snapshot(*node).is_some())
-            .unwrap();
+        let leaf = editable_leaf(&app);
         app.tree().rect(leaf).unwrap().h
     };
 
@@ -601,26 +587,17 @@ fn mounted(
         .expect("the editor mounts");
     runtime.set_viewport(width, 400.0, 1.0);
     runtime.build_frame().expect("the editor lays out");
-    let node = runtime
-        .tree()
-        .traverse()
-        .into_iter()
-        .find(|node| runtime.tree().editor_snapshot(*node).is_some())
-        .expect("the editor mounts an editable text node");
+    let node = editable_leaf(&runtime);
     runtime.tree_mut().set_focused(Some(node));
     (controller, runtime, node, events)
 }
 
 #[test]
 fn mounted_vertical_keys_update_authoritative_selection() {
-    use aqua_core::{InputEvent, Key, KeyEvent, Modifiers, NamedKey};
+    use aqua_core::{Modifiers, NamedKey};
 
     let (controller, mut runtime, node, _) = mounted("one\nx\nlong", Mode::Document, 400.0);
-    let up = InputEvent::KeyDown(KeyEvent {
-        key: Key::Named(NamedKey::Up),
-        modifiers: Modifiers::NONE,
-        repeat: false,
-    });
+    let up = key(NamedKey::Up, Modifiers::NONE);
     runtime.handle_input(&up);
     assert_eq!(controller.state().borrow().caret(), Some(5));
     runtime.build_frame().unwrap();
@@ -653,12 +630,7 @@ fn mounted_pointer_placement_changes_authoritative_selection() {
         .unwrap();
     runtime.set_viewport(400.0, 200.0, 1.0);
     runtime.build_frame().unwrap();
-    let node = runtime
-        .tree()
-        .traverse()
-        .into_iter()
-        .find(|node| runtime.tree().editor_snapshot(*node).is_some())
-        .unwrap();
+    let node = editable_leaf(&runtime);
     let bounds = runtime.tree().rect(node).unwrap();
     let click = |runtime: &mut aqua::UiApp, x, y| {
         let pointer = PointerEvent {
@@ -717,7 +689,7 @@ fn mounted_cut_changes_authoritative_state_once_and_is_undoable() {
 
 #[test]
 fn shared_controller_reports_selection_and_controls_disabled_state() {
-    use aqua_core::{InputEvent, Key, KeyEvent, Modifiers, NamedKey};
+    use aqua_core::{InputEvent, Modifiers, NamedKey};
     use aqua_text::{SharedFonts, SharedRuns};
     use editor_aqua::ui::text::mount::{EditorController, EditorEvent};
     use editor_aqua::ui::theme::ArtisanTheme;
@@ -737,18 +709,9 @@ fn shared_controller_reports_selection_and_controls_disabled_state() {
         .unwrap();
     runtime.set_viewport(400.0, 200.0, 1.0);
     runtime.build_frame().unwrap();
-    let node = runtime
-        .tree()
-        .traverse()
-        .into_iter()
-        .find(|node| runtime.tree().editor_snapshot(*node).is_some())
-        .unwrap();
+    let node = editable_leaf(&runtime);
     runtime.tree_mut().set_focused(Some(node));
-    runtime.handle_input(&InputEvent::KeyDown(KeyEvent {
-        key: Key::Named(NamedKey::Left),
-        modifiers: Modifiers::NONE,
-        repeat: false,
-    }));
+    runtime.handle_input(&key(NamedKey::Left, Modifiers::NONE));
     assert_eq!(shared.borrow().caret(), Some(2));
     assert!(events.borrow().contains(&EditorEvent::SelectionChanged {
         range: 2..2,
@@ -851,7 +814,7 @@ fn token_runs_keep_text_and_preserve_sigil_cell_and_glyph() {
 
 #[test]
 fn keyed_editor_leaf_retains_focus_and_selection_across_notice_rebuild() {
-    use aqua_core::{InputEvent, Key, KeyEvent, Modifiers, NamedKey};
+    use aqua_core::{Modifiers, NamedKey};
     use aqua_text::{SharedFonts, SharedRuns};
     use editor_aqua::ui::text::mount::EditorController;
     use editor_aqua::ui::theme::ArtisanTheme;
@@ -875,24 +838,10 @@ fn keyed_editor_leaf_retains_focus_and_selection_across_notice_rebuild() {
         .unwrap();
     runtime.set_viewport(400.0, 200.0, 1.0);
     runtime.build_frame().unwrap();
-    let scroll = runtime
-        .tree()
-        .traverse()
-        .into_iter()
-        .find(|node| {
-            matches!(
-                runtime.tree().get(*node).map(|record| &record.kind),
-                Some(aqua_ui::tree::NodeKind::Scroll(_))
-            )
-        })
-        .unwrap();
+    let scroll = scroll_node(&runtime);
     let leaf = runtime.tree().get(scroll).unwrap().children[0];
     runtime.tree_mut().set_focused(Some(leaf));
-    runtime.handle_input(&InputEvent::KeyDown(KeyEvent {
-        key: Key::Named(NamedKey::Left),
-        modifiers: Modifiers::NONE,
-        repeat: false,
-    }));
+    runtime.handle_input(&key(NamedKey::Left, Modifiers::NONE));
     runtime
         .refresh(vec![controller.element_with_notice_keyed(
             "composer-prompt",
@@ -903,17 +852,7 @@ fn keyed_editor_leaf_retains_focus_and_selection_across_notice_rebuild() {
             false,
         )])
         .unwrap();
-    let scroll_after = runtime
-        .tree()
-        .traverse()
-        .into_iter()
-        .find(|node| {
-            matches!(
-                runtime.tree().get(*node).map(|record| &record.kind),
-                Some(aqua_ui::tree::NodeKind::Scroll(_))
-            )
-        })
-        .unwrap();
+    let scroll_after = scroll_node(&runtime);
     assert_eq!(runtime.tree().get(scroll_after).unwrap().children[0], leaf);
     assert_eq!(runtime.tree().focused(), Some(leaf));
     assert_eq!(controller.state().borrow().caret(), Some(2));
@@ -950,12 +889,7 @@ fn mounted_mentions_paint_as_glyphs_and_follow_atomic_undo() {
         .unwrap();
     runtime.set_viewport(400.0, 200.0, 1.0);
     runtime.build_frame().unwrap();
-    let node = runtime
-        .tree()
-        .traverse()
-        .into_iter()
-        .find(|node| runtime.tree().editor_snapshot(*node).is_some())
-        .unwrap();
+    let node = editable_leaf(&runtime);
     runtime.tree_mut().set_focused(Some(node));
     assert_eq!(
         runtime
@@ -984,11 +918,7 @@ fn mounted_mentions_paint_as_glyphs_and_follow_atomic_undo() {
     assert!(runtime.scene().ordered().any(|(_, item)| matches!(item, DisplayItem::SvgMask { tint: Some(tint), .. } if *tint == expected_tint)));
     let slot = runtime.text_position_rect(node, 0).unwrap();
     assert!((glyph.x - slot.x).abs() < 0.01);
-    runtime.handle_input(&InputEvent::KeyDown(KeyEvent {
-        key: Key::Named(NamedKey::Backspace),
-        modifiers: Modifiers::NONE,
-        repeat: false,
-    }));
+    runtime.handle_input(&key(NamedKey::Backspace, Modifiers::NONE));
     runtime.build_frame().unwrap();
     assert_eq!(controller.state().borrow().text(), "");
     assert_eq!(
@@ -1018,7 +948,7 @@ fn mounted_mentions_paint_as_glyphs_and_follow_atomic_undo() {
 
 #[test]
 fn keyed_prompt_caps_height_and_scrolls_to_keyboard_caret() {
-    use aqua_core::{InputEvent, Key, KeyEvent, Modifiers, NamedKey};
+    use aqua_core::{Modifiers, NamedKey};
     use aqua_text::{SharedFonts, SharedRuns};
     use editor_aqua::ui::text::mount::EditorController;
     use editor_aqua::ui::theme::ArtisanTheme;
@@ -1033,28 +963,14 @@ fn keyed_prompt_caps_height_and_scrolls_to_keyboard_caret() {
         .unwrap();
     runtime.set_viewport(400.0, 400.0, 1.0);
     runtime.build_frame().unwrap();
-    let scroll = runtime
-        .tree()
-        .traverse()
-        .into_iter()
-        .find(|node| {
-            matches!(
-                runtime.tree().get(*node).map(|record| &record.kind),
-                Some(aqua_ui::tree::NodeKind::Scroll(_))
-            )
-        })
-        .unwrap();
+    let scroll = scroll_node(&runtime);
     let leaf = runtime.tree().get(scroll).unwrap().children[0];
     assert!(runtime.tree().rect(scroll).unwrap().h <= 160.0 + 0.01);
     assert!(
         runtime.tree().content_size(scroll).unwrap().h > runtime.tree().rect(scroll).unwrap().h
     );
     runtime.tree_mut().set_focused(Some(leaf));
-    runtime.handle_input(&InputEvent::KeyDown(KeyEvent {
-        key: Key::Named(NamedKey::End),
-        modifiers: Modifiers::NONE,
-        repeat: false,
-    }));
+    runtime.handle_input(&key(NamedKey::End, Modifiers::NONE));
     runtime.build_frame().unwrap();
     assert!(runtime.tree().scroll_offset(scroll).unwrap().y > 0.0);
 }
@@ -1062,8 +978,7 @@ fn keyed_prompt_caps_height_and_scrolls_to_keyboard_caret() {
 #[test]
 fn suggestion_hint_preserves_prompt_focus_and_tab_accepts_full_text() {
     use aqua_core::{
-        InputEvent, Key, KeyEvent, Modifiers, NamedKey, Point, PointerButton, PointerEvent,
-        PointerKind,
+        InputEvent, Modifiers, NamedKey, Point, PointerButton, PointerEvent, PointerKind,
     };
     use aqua_text::{SharedFonts, SharedRuns};
     use aqua_ui::tree::NodeKind;
@@ -1079,12 +994,7 @@ fn suggestion_hint_preserves_prompt_focus_and_tab_accepts_full_text() {
     runtime.mount(|_| build()).unwrap();
     runtime.set_viewport(180.0, 160.0, 1.0);
     runtime.build_frame().unwrap();
-    let leaf = runtime
-        .tree()
-        .traverse()
-        .into_iter()
-        .find(|node| runtime.tree().editor_snapshot(*node).is_some())
-        .unwrap();
+    let leaf = editable_leaf(&runtime);
     runtime.tree_mut().set_focused(Some(leaf));
     let suggestion = "This suggestion is long enough to need ellipsis";
     controller.set_suggestion(Some(suggestion.into()));
@@ -1103,11 +1013,7 @@ fn suggestion_hint_preserves_prompt_focus_and_tab_accepts_full_text() {
     runtime.handle_input(&InputEvent::PointerDown(pointer, PointerButton::Primary));
     runtime.handle_input(&InputEvent::PointerUp(pointer, PointerButton::Primary));
     assert_eq!(runtime.tree().focused(), Some(leaf));
-    runtime.handle_input(&InputEvent::KeyDown(KeyEvent {
-        key: Key::Named(NamedKey::Tab),
-        modifiers: Modifiers::NONE,
-        repeat: false,
-    }));
+    runtime.handle_input(&key(NamedKey::Tab, Modifiers::NONE));
     assert_eq!(controller.state().borrow().text(), suggestion);
     runtime.refresh(vec![build()]).unwrap();
     runtime.build_frame().unwrap();
@@ -1144,6 +1050,7 @@ fn prompt_keeps_its_name_while_a_suggestion_replaces_the_placeholder() {
 
 #[test]
 fn prompt_keeps_its_name_as_the_placeholder_rotates() {
+    use aqua_core::{DisplayItem, InputEvent};
     use aqua_text::{SharedFonts, SharedRuns};
     use editor_aqua::ui::text::mount::EditorController;
     use editor_aqua::ui::theme::ArtisanTheme;
@@ -1176,6 +1083,22 @@ fn prompt_keeps_its_name_as_the_placeholder_rotates() {
             ("Message".to_owned(), Some("Make anything".to_owned())),
         ]
     );
+
+    let painted = |app: &aqua::UiApp, color| {
+        app.scene().ordered().any(|(_,item)|matches!(item,DisplayItem::PushSourceHslTextColor(actual) if *actual==color))
+    };
+    assert!(painted(
+        &runtime,
+        theme.colors.text_muted.to_reference_text_color()
+    ));
+    let leaf = editable_leaf(&runtime);
+    runtime.tree_mut().set_focused(Some(leaf));
+    runtime.handle_input(&InputEvent::TextInput { text: "a".into() });
+    runtime.build_frame().expect("draw the edited prompt");
+    assert!(painted(
+        &runtime,
+        theme.colors.text.to_reference_text_color()
+    ));
 }
 
 #[test]
@@ -1200,12 +1123,7 @@ fn native_text_service_queries_live_selection_and_invalidates_after_edit() {
         .unwrap();
     runtime.set_viewport(400.0, 400.0, 1.0);
     runtime.build_frame().unwrap();
-    let node = runtime
-        .tree()
-        .traverse()
-        .into_iter()
-        .find(|node| runtime.tree().editor_snapshot(*node).is_some())
-        .unwrap();
+    let node = editable_leaf(&runtime);
     runtime.tree_mut().set_focused(Some(node));
     let service = runtime.native_text_service().unwrap();
     let at_end = service.selected_bounds().unwrap();
@@ -1326,34 +1244,6 @@ fn secondary_text_click_reports_shaped_byte_without_selecting() {
     assert!(runtime.handle_input(&InputEvent::PointerDown(pointer, PointerButton::Secondary)));
     assert_eq!(&*hits.borrow(), &[6]);
     assert!(runtime.selected_text().is_none());
-}
-
-#[test]
-fn prompt_switches_raw_placeholder_paint_to_raw_input_paint() {
-    use aqua_core::{DisplayItem, InputEvent};
-    use aqua_text::{SharedFonts, SharedRuns};
-    use editor_aqua::ui::text::mount::EditorController;
-    use editor_aqua::ui::theme::ArtisanTheme;
-
-    let theme = ArtisanTheme::resolved();
-    let controller = EditorController::new(Editor::new("", Mode::Prompt), |_| {});
-    let mut runtime = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
-    runtime
-        .mount(|_| controller.element(Mode::Prompt, &theme, "Write here"))
-        .unwrap();
-    runtime.set_viewport(400.0, 200.0, 1.0);
-    runtime.build_frame().unwrap();
-    assert!(runtime.scene().ordered().any(|(_, item)| matches!(item, DisplayItem::PushSourceHslTextColor(color) if *color == theme.colors.text_muted.to_reference_text_color())));
-    let leaf = runtime
-        .tree()
-        .traverse()
-        .into_iter()
-        .find(|node| runtime.tree().editor_snapshot(*node).is_some())
-        .unwrap();
-    runtime.tree_mut().set_focused(Some(leaf));
-    runtime.handle_input(&InputEvent::TextInput { text: "a".into() });
-    runtime.build_frame().unwrap();
-    assert!(runtime.scene().ordered().any(|(_, item)| matches!(item, DisplayItem::PushSourceHslTextColor(color) if *color == theme.colors.text.to_reference_text_color())));
 }
 
 #[test]

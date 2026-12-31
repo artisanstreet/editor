@@ -6,7 +6,6 @@ use ed25519_dalek::{Signer, SigningKey};
 #[cfg(unix)]
 use forge_http::{Identity, ServeConfig, tls};
 use sha2::{Digest, Sha256};
-use std::fmt::Write as _;
 use std::io::{BufRead as _, Write as _};
 use std::path::Path;
 use std::process::{Command, Output};
@@ -157,7 +156,7 @@ fn publish(dir: &Path, key: &SigningKey, version: &str) -> Vec<u8> {
     std::fs::create_dir_all(dir).unwrap();
     let mut carrier = std::fs::read(carrier()).unwrap();
     carrier.extend_from_slice(format!("release {version}").as_bytes());
-    let sha256 = hex(&Sha256::digest(&carrier));
+    let sha256 = hex::encode(Sha256::digest(&carrier));
     std::fs::write(dir.join(carrier_name()), &carrier).unwrap();
     let manifest = serde_json::json!({
         "version": version,
@@ -171,11 +170,18 @@ fn publish(dir: &Path, key: &SigningKey, version: &str) -> Vec<u8> {
     carrier
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().fold(String::new(), |mut hex, byte| {
-        write!(hex, "{byte:02x}").expect("invariant: writing to a String cannot fail");
-        hex
-    })
+#[expect(
+    clippy::unwrap_used,
+    reason = "a test fixture; a failure fails the test"
+)]
+fn stage_build(stage: &Path, version: &str) -> Vec<u8> {
+    let os = stage.join(std::env::consts::OS);
+    std::fs::create_dir_all(&os).unwrap();
+    let mut ae = std::fs::read(test_support::built_binary!("ae")).unwrap();
+    ae.extend_from_slice(format!("build {version}").as_bytes());
+    std::fs::write(os.join(App::Ae.binary_name()), &ae).unwrap();
+    std::fs::write(os.join("VERSION"), format!("{version}\n")).unwrap();
+    ae
 }
 
 struct Served {
@@ -266,7 +272,7 @@ fn install(home: &Path, from: &Path, key: &SigningKey) -> Output {
         .arg(from)
         .env(
             "ARTISAN_RELEASE_PUBLIC_KEY_HEX",
-            hex(&key.verifying_key().to_bytes()),
+            hex::encode(key.verifying_key().to_bytes()),
         );
     isolate(&mut command, home);
     command.output().unwrap()
@@ -501,17 +507,8 @@ fn a_failed_install_says_why_not_only_what_failed() {
 )]
 fn the_installed_ae_replaces_itself_with_a_newer_build_while_it_runs() {
     let home = tempfile::tempdir().unwrap();
-    let stage = |name: &str, version: &str| {
-        let build = home.path().join(name);
-        let os = build.join(std::env::consts::OS);
-        std::fs::create_dir_all(&os).unwrap();
-        let mut ae = std::fs::read(test_support::built_binary!("ae")).unwrap();
-        ae.extend_from_slice(format!("build {version}").as_bytes());
-        std::fs::write(os.join(App::Ae.binary_name()), &ae).unwrap();
-        std::fs::write(os.join("VERSION"), format!("{version}\n")).unwrap();
-        (build, ae)
-    };
-    let (first, _) = stage("first", "0.5.0-dev+aaaaaaa");
+    let first = home.path().join("first");
+    stage_build(&first, "0.5.0-dev+aaaaaaa");
     let output = install(home.path(), &first, &SigningKey::from_bytes(&[7; 32]));
     assert!(
         output.status.success(),
@@ -525,7 +522,8 @@ fn the_installed_ae_replaces_itself_with_a_newer_build_while_it_runs() {
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::set_permissions(&installed, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    let (second, newer) = stage("second", "0.6.0-dev+bbbbbbb");
+    let second = home.path().join("second");
+    let newer = stage_build(&second, "0.6.0-dev+bbbbbbb");
 
     let mut command = Command::new(&installed);
     command.args([

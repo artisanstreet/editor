@@ -87,26 +87,9 @@ fn an_unclaimed_child_agent_finishes_with_its_session() {
 fn a_shell_exit_without_a_code_waits_for_its_result() {
     let mut decoder = Decoder::new(Some(ROOT.to_owned()));
     let call = "call_1";
-    feed(
-        &mut decoder,
-        0,
-        "session.tool.input.started",
-        &json!({ "sessionID": ROOT, "id": call, "name": "shell" }),
-    );
-    feed(
-        &mut decoder,
-        1,
-        "session.tool.called",
-        &json!({ "sessionID": ROOT, "id": call, "input": { "command": "make", "background": true } }),
-    );
-    feed(
-        &mut decoder,
-        2,
-        "session.tool.success",
-        &json!({ "sessionID": ROOT, "id": call,
-            "metadata": { "status": "running", "shellID": "sh_1", "truncated": false },
-            "content": [{ "type": "text", "text": "Command moved to the background (shell ID: sh_1)" }] }),
-    );
+    for (id, kind, data) in super::background_tests::start_shell(ROOT, call, "make", "sh_1", 0) {
+        feed(&mut decoder, id, kind, &data);
+    }
     let exited = feed(
         &mut decoder,
         3,

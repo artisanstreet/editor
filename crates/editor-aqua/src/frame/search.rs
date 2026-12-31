@@ -23,7 +23,7 @@ pub(crate) const OVERLAY: &str = "artisan-frame-search-overlay";
 pub const QUERY: &str = "sidebar-thread-search";
 const SCOPE: &str = "artisan-frame-search-scope";
 const BAR: KeySize = KeySize::Lg;
-const RAIL_EDGE: f32 = BAR.edge() + Space::S8.px();
+pub(super) const RAIL_EDGE: f32 = BAR.edge() + Space::S8.px();
 const TAB: f32 = 2.0f32.mul_add(Space::S4.px(), RAIL_EDGE);
 const BAR_INSET: f32 = Space::S4.px();
 pub(crate) const RESULTS_INSET: f32 = RAIL_EDGE + BAR_INSET + Space::S6.px();
@@ -196,8 +196,7 @@ impl SearchMotion {
                     .build()
                     .aria_hidden()
                     .exclude_from_hit_testing()
-            })
-            .collect::<Vec<_>>();
+            });
         let glyphs = Container::new()
             .width(edge)
             .height(edge)
@@ -331,11 +330,6 @@ fn search_glyph(theme: &ArtisanTheme) -> Element {
     )
 }
 
-#[must_use]
-pub(crate) const fn rail_width() -> f32 {
-    RAIL_EDGE
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Anchor {
     pub left: f32,
@@ -446,7 +440,7 @@ fn floating_bar(theme: &ArtisanTheme, bar: Option<Element>) -> Element {
     let radius = Radius::Field.px();
     Container::column()
         .height(RAIL_EDGE)
-        .radius(radius)
+        .style(Radius::Field.style())
         .style(
             floating_field(theme)
                 .absolute_at(Some(BAR_INSET), Some(BAR_INSET), Some(BAR_INSET), None)

@@ -4,60 +4,11 @@ use editor_aqua::ui::phrase::{PhraseFrame, PhraseMotion, WordMotion};
 #[test]
 fn work_clock_rolls_on_the_render_thread_without_requesting_application_animation() {
     use aqua_core::DisplayItem;
-    use aqua_protocol::{Instant, Machine, RenderInput, RuntimeInput, ShellEvent, WindowId};
-    use aqua_runtime::{RenderSide, Runtime};
-    use aqua_text::{SharedFonts, SharedRuns};
-    use editor_aqua::conversation::view::motion::RowMotion;
-    use editor_aqua::ui::theme::ArtisanTheme;
-    let theme = ArtisanTheme::resolved();
-    let mut motion = RowMotion::default();
-    let mut app = Runtime::new(SharedFonts::new(), SharedRuns::new());
-    app.set_viewport(400.0, 80.0, 1.0);
-    app.mount(|_| {
-        motion
-            .phrase(
-                "clock",
-                "Working for 1s".into(),
-                theme.colors.text_muted.to_reference_text_color(),
-                &theme,
-                PhraseFrame::Animated(0.0),
-            )
-            .with_key("clock")
-    })
-    .unwrap();
-    let frame = |time| {
-        RuntimeInput::Shell(ShellEvent::Frame {
-            window: WindowId::new(1).unwrap(),
-            presentation: Instant::from_secs_f64(time),
-        })
-    };
-    let mut render = RenderSide::new();
-    let initial = app.step(frame(0.0));
-    render.step(RenderInput {
-        commands: initial.render,
-        feedback: Vec::new(),
-        present_at: Instant::from_secs_f64(0.0),
-    });
-    app.refresh(vec![
-        motion
-            .phrase(
-                "clock",
-                "Working for 2s".into(),
-                theme.colors.text_muted.to_reference_text_color(),
-                &theme,
-                PhraseFrame::Animated(1.0),
-            )
-            .with_key("clock"),
-    ])
-    .unwrap();
-    let updated = app.step(frame(1.0));
-    render.step(RenderInput {
-        commands: updated.render,
-        feedback: Vec::new(),
-        present_at: Instant::from_secs_f64(1.0),
-    });
-    assert!(!motion.animating());
-    assert!(!render.tracks().is_idle());
+    use aqua_runtime::RenderSide;
+    let mut stage = PhraseStage::with_fonts("Working for 1s", aqua_text::SharedFonts::new());
+    stage.change("Working for 2s", 1.0);
+    assert!(!stage.motion.animating());
+    assert!(!stage.render.tracks().is_idle());
     let translations = |render: &RenderSide| {
         render
             .scene()
@@ -71,25 +22,17 @@ fn work_clock_rolls_on_the_render_thread_without_requesting_application_animatio
             })
             .collect::<Vec<_>>()
     };
-    let initial = translations(&render);
-    render.step(RenderInput {
-        commands: Vec::new(),
-        feedback: Vec::new(),
-        present_at: Instant::from_secs_f64(1.25),
-    });
-    assert_ne!(initial, translations(&render));
-    render.step(RenderInput {
-        commands: Vec::new(),
-        feedback: Vec::new(),
-        present_at: Instant::from_secs_f64(2.0),
-    });
-    assert!(render.tracks().is_idle());
+    let initial = translations(&stage.render);
+    stage.present(1.25, false);
+    assert_ne!(initial, translations(&stage.render));
+    stage.present(2.0, false);
+    assert!(stage.render.tracks().is_idle());
 }
 
 #[test]
 fn an_overflowing_phrase_ends_with_an_ellipsis_after_its_last_whole_word() {
     use aqua_text::{SharedFonts, SharedRuns};
-    use aqua_ui::element::{Container, Key};
+    use aqua_ui::element::Container;
     use aqua_ui::style::Length;
     use editor_aqua::conversation::view::motion::RowMotion;
     use editor_aqua::ui::theme::ArtisanTheme;
@@ -130,18 +73,7 @@ fn an_overflowing_phrase_ends_with_an_ellipsis_after_its_last_whole_word() {
     app.refresh(vec![render()]).unwrap();
     app.build_frame().unwrap();
     assert_eq!(refits.get(), 1, "the drawn cut is stable");
-    let node = |key: String| {
-        let key = aqua_ui::tree::hash_key(Key::from(key));
-        app.tree()
-            .traverse()
-            .into_iter()
-            .find(|node| {
-                app.tree()
-                    .get(*node)
-                    .is_some_and(|record| record.key == Some(key))
-            })
-            .unwrap()
-    };
+    let node = |key: String| test_support::editor::ui::node_with_key(&app, &key);
     let rect = |key: String| app.tree().rect(node(key)).unwrap();
     let shown = |key: String| {
         app.tree()
@@ -239,11 +171,15 @@ struct PhraseStage {
 #[cfg(feature = "capture")]
 impl PhraseStage {
     fn showing(text: &str) -> Self {
-        use aqua_text::{SharedFonts, SharedRuns};
+        use aqua_text::SharedFonts;
         let fonts = SharedFonts::new();
         editor_aqua::ui::fonts::register_bundled_fonts(&fonts);
+        Self::with_fonts(text, fonts)
+    }
+
+    fn with_fonts(text: &str, fonts: aqua_text::SharedFonts) -> Self {
         let mut stage = Self {
-            app: aqua_runtime::Runtime::new(fonts, SharedRuns::new()),
+            app: aqua_runtime::Runtime::new(fonts, aqua_text::SharedRuns::new()),
             render: aqua_runtime::RenderSide::new(),
             motion: editor_aqua::conversation::view::motion::RowMotion::default(),
         };

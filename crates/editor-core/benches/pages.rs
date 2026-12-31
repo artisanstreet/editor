@@ -90,18 +90,11 @@ impl Burst {
                 .forge
                 .publish(Event::Thread { thread: updated });
         }
-        let deadline = Instant::now() + ADMIT_WITHIN;
-        while self.stubbed.core.pending_work() < BURST {
-            assert!(
-                Instant::now() < deadline,
-                "bench: the Editor never admitted the burst of {BURST} events"
-            );
-            std::thread::park_timeout(Duration::from_millis(1));
-        }
-    }
-
-    fn apply(&mut self) {
-        while self.stubbed.core.drain_step(|_, _| {}) {}
+        wait_admitted(
+            &self.stubbed,
+            BURST - 1,
+            &format!("the burst of {BURST} events"),
+        );
     }
 }
 
@@ -118,7 +111,7 @@ fn apply_a_burst_of_thread_updates(bencher: Bencher<'_, '_>) {
     });
     bencher
         .with_inputs(|| burst.borrow_mut().admit())
-        .bench_local_values(|()| burst.borrow_mut().apply());
+        .bench_local_values(|()| drain(&mut burst.borrow_mut().stubbed));
 }
 
 struct Pages {

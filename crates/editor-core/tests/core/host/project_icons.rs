@@ -171,8 +171,7 @@ fn retrying_project_icons_reloads_an_icon_whose_image_failed() {
 }
 
 fn next_read(forge: &mut StubbedHost, clock: &ManualClock, changed: &mut bool) -> HeldRequest {
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    loop {
+    test_support::wait::wait_for("project icon refresh", Duration::from_secs(10), || {
         forge.core.drain_with(|_, event| {
             if matches!(
                 event,
@@ -186,15 +185,8 @@ fn next_read(forge: &mut StubbedHost, clock: &ManualClock, changed: &mut bool) -
         });
         clock.advance(Duration::from_secs(301));
         forge.host_mut().load_project_icon(&project());
-        if let Some(read) = forge.forge.try_take("GET", ICON) {
-            return read;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the Editor never re-read the project icon"
-        );
-        std::thread::park_timeout(Duration::from_millis(1));
-    }
+        forge.forge.try_take("GET", ICON)
+    })
 }
 
 #[test]

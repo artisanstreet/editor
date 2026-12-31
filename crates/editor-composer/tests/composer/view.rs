@@ -469,6 +469,25 @@ fn connect_host(
 }
 
 impl ProjectsHost {
+    fn mount_project_menu(&self) -> Mounted {
+        use crate::composer::picker::{Menu, PickerState};
+        let host = self.host();
+        let mut picker = PickerState::default();
+        picker.menu = Some(Menu::Project);
+        picker.refresh(host, None);
+        Mounted::new(|dispatch| {
+            super::project_menu(
+                &ArtisanTheme::resolved(),
+                host,
+                &picker,
+                None,
+                aqua_core::Size::new(420.0, 600.0),
+                aqua_core::Point::ZERO,
+                &dispatch,
+            )
+        })
+    }
+
     fn with_projects(count: i64) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let mut core = test_support::editor::core::test_core(directory.path());
@@ -503,24 +522,8 @@ impl ProjectsHost {
 
 #[test]
 fn a_long_project_list_scrolls_to_the_projects_below_the_fold() {
-    use crate::composer::picker::{Menu, PickerState};
-
     let projects = ProjectsHost::with_projects(14);
-    let host = projects.host();
-    let mut picker = PickerState::default();
-    picker.menu = Some(Menu::Project);
-    picker.refresh(host, None);
-    let mut mounted = Mounted::new(|dispatch| {
-        super::project_menu(
-            &ArtisanTheme::resolved(),
-            host,
-            &picker,
-            None,
-            aqua_core::Size::new(420.0, 600.0),
-            aqua_core::Point::ZERO,
-            &dispatch,
-        )
-    });
+    let mut mounted = projects.mount_project_menu();
     let scroller = mounted
         .app
         .tree()
@@ -1086,8 +1089,9 @@ fn mount_model_picker_in(
     viewport: aqua_core::Size,
 ) -> Mounted {
     Mounted::new(|dispatch| {
+        let theme = ArtisanTheme::resolved();
         super::model_menu::model_menu(
-            &ArtisanTheme::resolved(),
+            &theme,
             host,
             picker,
             Some(current),
@@ -1095,7 +1099,7 @@ fn mount_model_picker_in(
             &super::ModelMenuFrame {
                 alternate: Vec::new(),
                 scroll: 0.0,
-                shortfall: 0.0,
+                list_height: super::model_menu::list_height(&theme, viewport.h),
                 spied: Some(artisan_api::EngineId::Antigravity),
                 opened: None,
                 passing: Rc::default(),
@@ -1776,24 +1780,9 @@ fn projects_scroll_behind_the_actions_inside_the_menu_and_return_to_the_top() {
 
 #[test]
 fn a_short_project_list_stays_clear_of_the_actions_without_scrolling() {
-    use crate::composer::picker::{Menu, PickerState};
     use editor_ui::scroll_edge::keyed;
     let projects = ProjectsHost::with_projects(3);
-    let host = projects.host();
-    let mut picker = PickerState::default();
-    picker.menu = Some(Menu::Project);
-    picker.refresh(host, None);
-    let mut mounted = Mounted::new(|dispatch| {
-        super::project_menu(
-            &ArtisanTheme::resolved(),
-            host,
-            &picker,
-            None,
-            aqua_core::Size::new(420.0, 600.0),
-            aqua_core::Point::ZERO,
-            &dispatch,
-        )
-    });
+    let mut mounted = projects.mount_project_menu();
     let app = &mut mounted.app;
     let rect = |key: &str| app.tree().visual_rect(keyed(app, key).unwrap()).unwrap();
     let actions = rect(super::PROJECT_ACTIONS);
@@ -1855,6 +1844,7 @@ fn choosing_another_host_moves_the_new_thread_there() {
             &choices,
             &wsl,
             aqua_core::Size::new(420.0, 600.0),
+            aqua_core::Point::ZERO,
             &dispatch,
         )
     });
@@ -2023,21 +2013,15 @@ fn the_model_project_and_machine_menus_inset_their_rows_like_the_composer_card()
     };
     let theme = ArtisanTheme::resolved();
     let viewport = aqua_core::Size::new(420.0, 600.0);
+    let origin = aqua_core::Point::ZERO;
     let projects = picker_for(Menu::Project);
     let models = picker_for(Menu::Model);
     let project_menu = Mounted::new(|dispatch| {
-        super::project_menu(
-            &theme,
-            host,
-            &projects,
-            None,
-            viewport,
-            aqua_core::Point::ZERO,
-            &dispatch,
-        )
+        super::project_menu(&theme, host, &projects, None, viewport, origin, &dispatch)
     });
-    let machine_menu =
-        Mounted::new(|dispatch| super::host_menu(&theme, &machines, &machine, viewport, &dispatch));
+    let machine_menu = Mounted::new(|dispatch| {
+        super::host_menu(&theme, &machines, &machine, viewport, origin, &dispatch)
+    });
     let model_menu = Mounted::new(|dispatch| {
         super::model_menu::model_menu(
             &theme,
@@ -2048,7 +2032,7 @@ fn the_model_project_and_machine_menus_inset_their_rows_like_the_composer_card()
             &super::ModelMenuFrame {
                 alternate: Vec::new(),
                 scroll: 0.0,
-                shortfall: 0.0,
+                list_height: super::model_menu::list_height(&theme, viewport.h),
                 spied: Some(EngineId::Codex),
                 opened: None,
                 passing: Rc::default(),
@@ -2158,18 +2142,15 @@ impl OpenModelMenu {
         app.set_viewport(900.0, 700.0, 1.0);
         app.build_frame().unwrap();
         let anchor = editor_ui::scroll_edge::keyed(&app, "composer-model").unwrap();
-        let menu = owner
-            .model_menu(
-                &ArtisanTheme::resolved(),
-                fixture.core.host(&fixture.id).unwrap(),
-                app.viewport(),
-                0.0,
-                &aqua::images::ImageAssets::default(),
-                web_time::Instant::now(),
-            )
-            .unwrap();
+        let menu = owner.model_menu(
+            &ArtisanTheme::resolved(),
+            fixture.core.host(&fixture.id).unwrap(),
+            app.viewport(),
+            0.0,
+            web_time::Instant::now(),
+        );
         owner
-            .open_popup_content(&mut app, anchor, super::PopupKind::Model, menu, 0.0)
+            .open_popup_content(&mut app, anchor, super::PopupKind::Model.above(), menu, 0.0)
             .unwrap();
         owner.advance_popups(&mut app, 1.0).unwrap();
         app.build_frame().unwrap();

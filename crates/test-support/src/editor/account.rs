@@ -494,24 +494,20 @@ pub(crate) fn present_machine_key(account_id: &str, machine_id: &str, key: &str)
 }
 
 pub(crate) fn add_machine(account_id: &str, entry: MachineEntry, client: ForgeClient) {
-    let mut sessions = sessions();
-    let session = sessions
-        .get_mut(account_id)
-        .unwrap_or_else(|| panic!("invariant: account {account_id} was opened by the fixture"));
-    session
-        .profile
-        .machines
-        .retain(|known| known.id != entry.id);
-    session.clients.insert(entry.id.clone(), client);
-    session.profile.machines.push(entry);
+    session(account_id, |session| {
+        session
+            .profile
+            .machines
+            .retain(|known| known.id != entry.id);
+        session.clients.insert(entry.id.clone(), client);
+        session.profile.machines.push(entry);
+    });
 }
 
 pub fn refuse_relay_dials(account_id: &str, machine_id: &str, times: u32) {
-    sessions()
-        .get_mut(account_id)
-        .unwrap_or_else(|| panic!("invariant: account {account_id} was opened by the fixture"))
-        .refused_dials
-        .insert(machine_id.to_owned(), times);
+    session(account_id, |session| {
+        session.refused_dials.insert(machine_id.to_owned(), times);
+    });
 }
 
 #[derive(Debug, Clone, Copy)]

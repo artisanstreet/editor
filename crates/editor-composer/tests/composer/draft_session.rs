@@ -130,6 +130,28 @@ fn in_conflict() -> DraftSession {
     state
 }
 
+fn failed_first_send() -> DraftSession {
+    let mut state = loaded(1, &DraftBody::default());
+    type_in(&mut state, typed("first try"));
+    state
+        .submit(creating("first", "new-thread", "first try"))
+        .unwrap();
+    write(&mut state);
+    saved(&mut state, 2, &typed("first try"));
+    let first = post(&mut state);
+    state.posted(Err(not_sent(&first)), first.thread.clone());
+    state
+}
+
+fn failed_post() -> DraftSession {
+    let mut state = submitted("send this");
+    write(&mut state);
+    saved(&mut state, 2, &typed("send this"));
+    let first = post(&mut state);
+    state.posted(Err(not_sent(&first)), thread());
+    state
+}
+
 #[test]
 fn a_kept_draft_is_written_over_the_revision_it_was_based_on() {
     let mut closing = loaded(4, &typed("first"));
@@ -513,11 +535,7 @@ fn a_send_that_fails_keeps_its_identity_for_an_identical_resend() {
 
 #[test]
 fn an_edited_resend_is_a_new_message() {
-    let mut state = submitted("send this");
-    write(&mut state);
-    saved(&mut state, 2, &typed("send this"));
-    let first = post(&mut state);
-    state.posted(Err(not_sent(&first)), thread());
+    let mut state = failed_post();
     type_in(&mut state, typed("send this instead"));
     state
         .submit(submission("second-attempt", "send this instead"))
@@ -533,11 +551,7 @@ fn an_edited_resend_is_a_new_message() {
 
 #[test]
 fn try_again_after_a_failed_send_never_resends_on_its_own() {
-    let mut state = submitted("send this");
-    write(&mut state);
-    saved(&mut state, 2, &typed("send this"));
-    let first = post(&mut state);
-    state.posted(Err(not_sent(&first)), thread());
+    let mut state = failed_post();
     state.retry();
     assert!(
         state.next_operation().is_none(),
@@ -775,11 +789,7 @@ fn a_send_that_failed_before_closing_comes_back_on_reopening_with_its_identity()
 
 #[test]
 fn a_draft_holding_only_a_failed_send_is_kept_open_and_kept_on_this_device() {
-    let mut state = submitted("send this");
-    write(&mut state);
-    saved(&mut state, 2, &typed("send this"));
-    let first = post(&mut state);
-    state.posted(Err(not_sent(&first)), thread());
+    let mut state = failed_post();
     state.retry();
     assert!(
         !state.evictable(),
@@ -1108,15 +1118,7 @@ fn creating(id: &str, thread: &str, text: &str) -> Submission {
 
 #[test]
 fn an_edited_retry_of_a_failed_first_message_creates_the_same_thread() {
-    let mut state = loaded(1, &DraftBody::default());
-    type_in(&mut state, typed("first try"));
-    state
-        .submit(creating("first", "new-thread", "first try"))
-        .unwrap();
-    write(&mut state);
-    saved(&mut state, 2, &typed("first try"));
-    let first = post(&mut state);
-    state.posted(Err(not_sent(&first)), first.thread.clone());
+    let mut state = failed_first_send();
     type_in(&mut state, typed("second try"));
     state
         .submit(creating("second", "another-thread", "second try"))
@@ -1142,15 +1144,7 @@ fn an_edited_retry_of_a_failed_first_message_creates_the_same_thread() {
 
 #[test]
 fn an_edited_retry_under_the_same_thread_carries_the_newly_chosen_config() {
-    let mut state = loaded(1, &DraftBody::default());
-    type_in(&mut state, typed("first try"));
-    state
-        .submit(creating("first", "new-thread", "first try"))
-        .unwrap();
-    write(&mut state);
-    saved(&mut state, 2, &typed("first try"));
-    let first = post(&mut state);
-    state.posted(Err(not_sent(&first)), first.thread.clone());
+    let mut state = failed_first_send();
     type_in(&mut state, typed("second try"));
     let mut retry = creating("second", "another-thread", "second try");
     let mut codex = artisan_api::EngineConfig::new(artisan_api::EngineId::Codex);
@@ -1172,15 +1166,7 @@ fn an_edited_retry_under_the_same_thread_carries_the_newly_chosen_config() {
 
 #[test]
 fn resending_an_edited_retry_unchanged_reuses_its_message_so_forge_keeps_one_copy() {
-    let mut state = loaded(1, &DraftBody::default());
-    type_in(&mut state, typed("first try"));
-    state
-        .submit(creating("first", "new-thread", "first try"))
-        .unwrap();
-    write(&mut state);
-    saved(&mut state, 2, &typed("first try"));
-    let first = post(&mut state);
-    state.posted(Err(not_sent(&first)), first.thread.clone());
+    let mut state = failed_first_send();
     type_in(&mut state, typed("second try"));
     let codex = artisan_api::EngineConfig::new(artisan_api::EngineId::Codex);
     let edited = |id: &str| {
@@ -1332,6 +1318,33 @@ fn a_remote_image_joins_local_text_only_after_uploads_are_done() {
             let mut merged = local;
             merged.images.clone_from(&remote.images);
             assert_eq!(write(&mut state), (2, merged));
+        }
+    }
+}
+
+#[test]
+fn a_concurrent_image_merge_cannot_leave_the_draft_too_large_to_send() {
+    use artisan_api::MAX_MESSAGE_IMAGES;
+    for size in [MAX_MESSAGE_IMAGES - 2, MAX_MESSAGE_IMAGES - 1] {
+        let image = |index: usize| BlobHash(format!("{index:064x}"));
+        let mut base = typed("Review");
+        base.images = (0..size).map(image).collect();
+        let mut state = loaded(1, &base);
+        let mut local = base.clone();
+        local.add_image(image(size));
+        type_in(&mut state, local.clone());
+        write(&mut state);
+        let mut remote = base;
+        remote.add_image(image(size + 1));
+        refused_write(&mut state, 2, &remote);
+        if size + 2 == MAX_MESSAGE_IMAGES {
+            assert_eq!(write(&mut state).1.images.len(), MAX_MESSAGE_IMAGES);
+        } else {
+            assert!(state.conflict());
+            assert_eq!(state.body(), &local);
+            assert!(state.next_operation().is_none());
+            state.use_remote();
+            assert_eq!(state.body(), &remote);
         }
     }
 }

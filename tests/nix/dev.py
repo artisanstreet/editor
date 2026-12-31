@@ -104,32 +104,29 @@ class DevLauncher(unittest.TestCase):
 
 
 class Staging(DevLauncher):
-    def install_twice(self):
+    def install_twice(self, systemd, expected_status):
+        self.environment["TEST_SYSTEMD"] = systemd
+        self.log.unlink(missing_ok=True)
         for _ in range(2):
             result, calls = self.run_dev("forge", "--linux")
-        return result, [Path(entry[1]) for entry in calls if entry[0] == "stage"], calls
+            self.assertEqual(result.returncode, expected_status, result.stderr)
+        stages = [entry for entry in calls if entry[0] == "stage"]
+        self.assertEqual(len(stages), 2)
+        self.assertFalse(any(Path(stage[1]).exists() for stage in stages))
+        return stages
 
     def test_each_install_stages_into_its_own_directory_and_removes_it(self):
         for systemd in ("", "1"):
             with self.subTest(systemd=bool(systemd)):
-                self.environment["TEST_SYSTEMD"] = systemd
-                self.log.unlink(missing_ok=True)
-                result, stages, calls = self.install_twice()
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(len(stages), 2)
-                self.assertNotEqual(stages[0], stages[1])
-                self.assertTrue(all(entry[2] == "1.2.3-dev+0123456789" for entry in calls if entry[0] == "stage"))
-                self.assertFalse(any(stage.exists() for stage in stages))
+                first, second = self.install_twice(systemd, 0)
+                self.assertNotEqual(first[1], second[1])
+                self.assertEqual([first[2], second[2]], ["1.2.3-dev+0123456789"] * 2)
 
     def test_failed_install_still_removes_its_stage(self):
         self.environment["TEST_INSTALL_FAILURE"] = "1"
         for systemd in ("", "1"):
             with self.subTest(systemd=bool(systemd)):
-                self.environment["TEST_SYSTEMD"] = systemd
-                self.log.unlink(missing_ok=True)
-                result, stages, _ = self.install_twice()
-                self.assertEqual(result.returncode, 31)
-                self.assertFalse(any(stage.exists() for stage in stages))
+                self.install_twice(systemd, 31)
 
     def test_forge_mode_rejects_tracy_before_building(self):
         result, calls = self.run_dev("forge", "--tracy")
@@ -193,14 +190,22 @@ class ClientOnly(DevLauncher):
         for directory in copies.values():
             directory.mkdir()
             (directory / "Artisan Editor Dev.exe").write_bytes(b"MZold")
+        for name in ("unrelated", "shared"):
+            copies[name] = self.windows_temp / f"artisan-editor-dev-{name}"
+            copies[name].mkdir()
+            (copies[name] / "work.txt").write_bytes(b"keep")
+        (copies["shared"] / "Artisan Editor Dev.exe").write_bytes(b"MZold")
         an_hour_ago = time.time() - 3600
-        for name in ("closed", "running"):
+        for name in ("closed", "running", "unrelated", "shared"):
             os.utime(copies[name], (an_hour_ago, an_hour_ago))
         copies["running"].chmod(0o555)
         self.addCleanup(copies["running"].chmod, 0o755)
         result, _ = self.run_dev("--client-only")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(copies["closed"].exists())
+        for name in ("unrelated", "shared"):
+            self.assertEqual((copies[name] / "work.txt").read_bytes(), b"keep")
+        self.assertFalse((copies["shared"] / "Artisan Editor Dev.exe").exists())
         self.assertTrue((copies["running"] / "Artisan Editor Dev.exe").exists())
         self.assertTrue((copies["starting"] / "Artisan Editor Dev.exe").exists())
         launched = [path for path in self.windows_temp.iterdir() if path not in copies.values()]

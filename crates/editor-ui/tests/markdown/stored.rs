@@ -1363,8 +1363,9 @@ fn the_shown_end_of_a_long_reply_costs_one_request_for_its_metadata_and_one_for_
     let above = count - PAGE_LEAVES..count - 12;
     wait_until("the paragraphs above it", LIVENESS, || {
         owner.drain();
+        mounted.truncate(visible.len());
         mounted.extend(shown(&mut owner, above.clone()));
-        mounted.len() >= PAGE_LEAVES
+        mounted.len() == PAGE_LEAVES
     });
     stub.apply_published();
     for whole in [&metadata, &text] {

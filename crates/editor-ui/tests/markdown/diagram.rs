@@ -267,3 +267,277 @@ fn a_tall_sequence_keeps_the_end_of_the_conversation() {
     assert!(diagram.height > 8192.0);
     assert!(diagram.summary.contains("Finished"));
 }
+
+#[test]
+fn undated_gantt_tasks_use_the_previous_end_and_keep_decimal_weeks() {
+    for date in ["2024-05-10", "2024/05/10", "2024.05.10"] {
+        let source =
+            format!("gantt\nStart :a, {date}, 1d\nNext :1.5w\nFollow :1w\nOverlap :after a, 2d");
+        let parsed = parse_mermaid_strict(&source).unwrap();
+        let next = &parsed.graph.gantt_tasks[1];
+        assert!(next.start.is_none());
+        assert_eq!(next.duration.as_deref(), Some("1.5w"));
+        let layout = compute_layout(
+            &parsed.graph,
+            &Theme::mermaid_default(),
+            &LayoutConfig::default(),
+        );
+        let mermaid_rs_renderer::layout::DiagramData::Gantt(chart) = layout.diagram else {
+            panic!("a Gantt chart")
+        };
+        assert_eq!(chart.tasks.len(), 4);
+        for (task, (expected, days)) in chart.tasks.iter().zip([
+            (19_853.0, 1.0),
+            (19_854.0, 10.5),
+            (19_864.5, 7.0),
+            (19_854.0, 2.0),
+        ]) {
+            assert!((task.start - expected).abs() < 0.001, "{task:?}");
+            assert!((task.duration - days).abs() < 0.001, "{task:?}");
+        }
+    }
+}
+
+#[test]
+fn sankey_columns_and_both_ends_of_each_flow_fit_without_overlapping() {
+    for flows in [
+        "A,C,10\nB,C,10",
+        "A,B,4\nA,C,6",
+        "A,B,3\nC,D,5",
+        "A,B,6\nA,C,4\nB,D,6\nC,D,4",
+    ] {
+        let source = format!("sankey\n{flows}");
+        let parsed = parse_mermaid_strict(&source).unwrap();
+        let layout = compute_layout(
+            &parsed.graph,
+            &Theme::mermaid_default(),
+            &LayoutConfig::default(),
+        );
+        let mermaid_rs_renderer::layout::DiagramData::Sankey(chart) = layout.diagram else {
+            panic!("a Sankey chart")
+        };
+        assert_eq!(chart.links.len(), flows.lines().count());
+        for (idx, node) in chart.nodes.iter().enumerate() {
+            for other in &chart.nodes[..idx] {
+                assert!(
+                    node.rank != other.rank
+                        || node.y >= other.y + other.height
+                        || other.y >= node.y + node.height,
+                    "{node:?} overlaps {other:?}"
+                );
+            }
+            let mut full_side = 0.0_f32;
+            for outbound in [false, true] {
+                let mut spans = chart
+                    .links
+                    .iter()
+                    .filter_map(|flow| {
+                        let (id, center) = if outbound {
+                            (&flow.source, flow.start.1)
+                        } else {
+                            (&flow.target, flow.end.1)
+                        };
+                        (id == &node.id).then_some((
+                            center - flow.thickness / 2.0,
+                            center + flow.thickness / 2.0,
+                        ))
+                    })
+                    .collect::<Vec<_>>();
+                spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let mut top = node.y;
+                for (begin, end) in spans {
+                    assert!(
+                        (begin - top).abs() < 0.001
+                            && end <= node.y + node.height + 0.001
+                            && end > begin
+                    );
+                    top = end;
+                }
+                full_side = full_side.max(top - node.y);
+            }
+            assert!((full_side - node.height).abs() < 0.001);
+        }
+    }
+}
+
+#[test]
+fn continued_timeline_events_stay_under_their_own_section_and_period() {
+    for direction in ["LR", "TD"] {
+        let input = format!(
+            "timeline {direction}\n  title Launch\n  : Orphan\n  section Pilot\n  2020 : First\n\n    : Second\n  2021 : Third\n  section Rollout\n    : Missing\n  2020 : Fourth"
+        );
+        let parsed = parse_mermaid_strict(&input).unwrap();
+        let events = &parsed.graph.timeline.events;
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[0].events, ["First", "Second"]);
+        assert_eq!(events[1].events, ["Third"]);
+        assert_eq!(events[2].events, ["Fourth"]);
+        let theme = Theme::mermaid_default();
+        let config = LayoutConfig::default();
+        let layout = compute_layout(&parsed.graph, &theme, &config);
+        let svg = render_svg(&layout, &theme, &config);
+        for name in ["Pilot", "Rollout", "First", "Second", "Third", "Fourth"] {
+            assert_eq!(svg.matches(name).count(), 1, "{direction} missing {name}");
+        }
+        let mermaid_rs_renderer::layout::DiagramData::Timeline(chart) = layout.diagram else {
+            panic!("a timeline")
+        };
+        let [first, second] = chart.sections.as_slice() else {
+            panic!("two sections")
+        };
+        if direction == "LR" {
+            assert!(first.x + first.width <= second.x && second.y + second.height < chart.line_y);
+        } else {
+            assert!(first.y + first.height <= chart.events[0].y);
+            assert!(
+                second.y > chart.events[1].y + chart.events[1].height
+                    && second.y + second.height <= chart.events[2].y
+            );
+        }
+    }
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the test diagrams fit in a small positive integer viewport"
+)]
+fn render_chart(source: &str, mode: ThemeMode) -> (Layout, aqua_media::vector::RasterizedVector) {
+    let parsed = parse_mermaid_strict(source).unwrap();
+    let theme = diagram_theme(ArtisanTheme::for_mode(mode));
+    let config = LayoutConfig::default();
+    let layout = compute_layout(&parsed.graph, &theme, &config);
+    let svg = outline_text(&render_svg(&layout, &theme, &config)).unwrap();
+    let raster = rasterize(
+        &VectorSource::Svg(Arc::new(SvgSource {
+            source: svg.into(),
+            tint: None,
+        })),
+        layout.width.ceil() as u32,
+        layout.height.ceil() as u32,
+        VectorBudget::default(),
+    )
+    .unwrap();
+    (layout, raster)
+}
+
+#[test]
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "all pixels in the test surface fit within f32 precision"
+)]
+fn sankey_names_and_values_remain_visible_beside_their_own_streams() {
+    for mode in [ThemeMode::Dark, ThemeMode::Light] {
+        for flows in [
+            "East,Market,10\nWest,Market,10",
+            "East,Market,1\nWest,Market,99\nSouth,Market,1",
+        ] {
+            let (layout, raster) = render_chart(&format!("sankey\n{flows}"), mode);
+            let mermaid_rs_renderer::layout::DiagramData::Sankey(chart) = layout.diagram else {
+                panic!("a Sankey chart")
+            };
+            assert_eq!(chart.nodes.len(), flows.lines().count() + 1);
+            let width = raster.width as usize;
+            for node in chart.nodes {
+                let middle = node.y + node.height / 2.0;
+                for (top, bottom) in [(middle - 17.0, middle), (middle, middle + 17.0)] {
+                    let visible = raster.pixels.as_chunks::<4>().0.iter().enumerate().any(
+                        |(index, pixel)| {
+                            let x = (index % width) as f32;
+                            let y = (index / width) as f32;
+                            let offset = if node.rank == 0 {
+                                x - node.x - node.width
+                            } else {
+                                node.x - x
+                            };
+                            (3.0..68.0).contains(&offset)
+                                && (top..bottom).contains(&y)
+                                && pixel[3] > 235
+                                && match mode {
+                                    ThemeMode::Dark => pixel[..3].iter().all(|c| *c > 210),
+                                    ThemeMode::Light => pixel[..3].iter().all(|c| *c < 54),
+                                }
+                        },
+                    );
+                    assert!(
+                        visible,
+                        "missing text beside {} from {top} to {bottom}",
+                        node.label
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "all pixels in the test surface fit within f32 precision"
+)]
+fn timeline_text_stands_out_against_the_card_in_both_color_modes() {
+    for mode in [ThemeMode::Dark, ThemeMode::Light] {
+        let (layout, raster) = render_chart("timeline\n2026 : Milestone", mode);
+        let width = raster.width;
+        let mermaid_rs_renderer::layout::DiagramData::Timeline(chart) = layout.diagram else {
+            panic!("a timeline")
+        };
+        let card = &chart.events[0];
+        let brightness = raster
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .enumerate()
+            .filter_map(|(index, pixel)| {
+                let x = (index % width as usize) as f32 - card.x;
+                let y = (index / width as usize) as f32 - card.y;
+                (x > 3.0
+                    && x < card.width - 3.0
+                    && y > 3.0
+                    && y < card.height - 3.0
+                    && pixel[3] > 200)
+                    .then(|| u16::from(pixel[0]) + u16::from(pixel[1]) + u16::from(pixel[2]))
+            })
+            .collect::<Vec<_>>();
+        let range = brightness.iter().max().unwrap() - brightness.iter().min().unwrap();
+        assert!(range > 340, "the glyphs and the card blend together");
+    }
+}
+
+#[test]
+fn sequence_validation_distinguishes_activation_markers_from_misspelled_actors() {
+    for header in ["", "---\ntitle: Flow\n---\n"] {
+        let source = format!(
+            "{header}sequenceDiagram\nparticipant Client\nparticipant Worker\nClient->>+Worker: Start\nWorker-->>-Client: Done"
+        );
+        let parsed = parse_mermaid_strict(&source).unwrap();
+        let [open, close] = parsed.graph.sequence_activations.as_slice() else {
+            panic!("a paired activation")
+        };
+        assert_eq!(open.participant, "Worker");
+        assert_eq!(close.participant, open.participant);
+        assert!(
+            matches!(parse_mermaid_strict(&source.replace("+Worker:", "+Workre:")),Err(mermaid_rs_renderer::ParseError::UnknownParticipant{name,line,..}) if name=="Workre" && line==4+u32::try_from(header.lines().count()).unwrap())
+        );
+    }
+}
+
+#[test]
+fn entity_diagrams_keep_attribute_types_names_and_primary_keys_before_outlining() {
+    let source =
+        "erDiagram\n    ORDERS {\n        uuid order_id PK\n        decimal price_paid\n    }";
+    let parsed = parse_mermaid_strict(source).unwrap();
+    for fast_text_metrics in [true, false] {
+        let theme = diagram_theme(ArtisanTheme::for_mode(ThemeMode::Dark));
+        let config = LayoutConfig {
+            fast_text_metrics,
+            ..LayoutConfig::default()
+        };
+        let layout = compute_layout(&parsed.graph, &theme, &config);
+        let svg = render_svg(&layout, &theme, &config);
+        for label in ["uuid", "order_id", "PK", "decimal", "price_paid"] {
+            assert!(svg.contains(&format!(">{label}<")), "lost {label} in {svg}");
+        }
+    }
+}

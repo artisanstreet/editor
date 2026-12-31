@@ -9,6 +9,64 @@ use editor_aqua::ui::markdown::visual::BodyTone;
 use editor_aqua::ui::theme::{ArtisanTheme, ThemeMode};
 use std::rc::Rc;
 
+fn render_document(
+    presenter: &MarkdownPresenter,
+) -> editor_aqua::ui::markdown::presenter::RenderedMarkdown {
+    let glyph: editor_aqua::ui::markdown::GlyphFactory =
+        Rc::new(|_, _, _| aqua_ui::element::ui::Container::new().build());
+    let invalidate: Rc<dyn Fn()> = Rc::new(|| {});
+    presenter
+        .render(
+            "item",
+            BodyContext::plain(
+                ArtisanTheme::for_mode(ThemeMode::Dark),
+                BodyTone::Foreground,
+            ),
+            SelectionPlace {
+                document: SelectionDocumentId(1),
+                order: &[7],
+            },
+            |index| SelectionSourceId(index as u64 + 10),
+            BodyServices {
+                glyph: &glyph,
+                invalidate: &invalidate,
+                charts: None,
+                code: None,
+            },
+        )
+        .expect("render the entire document")
+}
+
+fn render_row(
+    presenter: &MarkdownPresenter,
+    row: usize,
+    charts: Option<&editor_aqua::ui::markdown::presenter::HeatmapServices>,
+    code: Option<&editor_aqua::ui::markdown::presenter::CodeServices>,
+) -> ProjectedMarkdown {
+    let theme = ArtisanTheme::for_mode(ThemeMode::Dark);
+    let glyph: editor_aqua::ui::markdown::GlyphFactory =
+        Rc::new(|_, _, _| aqua_ui::element::ui::Container::new().build());
+    let invalidate: Rc<dyn Fn()> = Rc::new(|| {});
+    presenter
+        .render_projected_with_code(
+            row,
+            "item",
+            BodyContext::plain(theme, BodyTone::Foreground),
+            SelectionPlace {
+                document: SelectionDocumentId(1),
+                order: &[7],
+            },
+            row_source_id,
+            BodyServices {
+                glyph: &glyph,
+                invalidate: &invalidate,
+                charts,
+                code,
+            },
+        )
+        .expect("render a reply row")
+}
+
 #[test]
 #[expect(
     clippy::too_many_lines,
@@ -213,29 +271,7 @@ fn preparation_proof_and_complete_selection_follow_source_revision() {
         .prepare(&engine, "## Heading\n\nA **strong** paragraph.")
         .unwrap();
     presenter.prepare_document().unwrap();
-    let glyph: editor_aqua::ui::markdown::GlyphFactory =
-        Rc::new(|_, _, _| aqua_ui::element::ui::Container::new().build());
-    let invalidate: Rc<dyn Fn()> = Rc::new(|| {});
-    let rendered = presenter
-        .render(
-            "item",
-            BodyContext::plain(
-                ArtisanTheme::for_mode(ThemeMode::Dark),
-                BodyTone::Foreground,
-            ),
-            SelectionPlace {
-                document: SelectionDocumentId(1),
-                order: &[7],
-            },
-            |index| SelectionSourceId(index as u64 + 10),
-            BodyServices {
-                glyph: &glyph,
-                invalidate: &invalidate,
-                charts: None,
-                code: None,
-            },
-        )
-        .unwrap();
+    let rendered = render_document(&presenter);
     assert_eq!(rendered.selection_sources.len(), 2);
     assert_eq!(&*rendered.selection_sources[0].text, "Heading");
     assert_eq!(&*rendered.selection_sources[1].text, "A strong paragraph.");
@@ -254,29 +290,7 @@ fn nested_lists_keep_selection_leaves_in_source_order() {
         .prepare(&engine, "Before\n\n- alpha\n  - beta\n- gamma\n\nAfter")
         .unwrap();
     presenter.prepare_document().unwrap();
-    let glyph: editor_aqua::ui::markdown::GlyphFactory =
-        Rc::new(|_, _, _| aqua_ui::element::ui::Container::new().build());
-    let invalidate: Rc<dyn Fn()> = Rc::new(|| {});
-    let rendered = presenter
-        .render(
-            "item",
-            BodyContext::plain(
-                ArtisanTheme::for_mode(ThemeMode::Dark),
-                BodyTone::Foreground,
-            ),
-            SelectionPlace {
-                document: SelectionDocumentId(1),
-                order: &[7],
-            },
-            |index| SelectionSourceId(index as u64 + 10),
-            BodyServices {
-                glyph: &glyph,
-                invalidate: &invalidate,
-                charts: None,
-                code: None,
-            },
-        )
-        .unwrap();
+    let rendered = render_document(&presenter);
     let values: Vec<_> = rendered
         .selection_sources
         .iter()
@@ -300,29 +314,7 @@ fn table_cells_register_tab_and_row_separators_in_order() {
         .prepare(&engine, "| A | B |\n|---|---|\n| one | two |")
         .unwrap();
     presenter.prepare_document().unwrap();
-    let glyph: editor_aqua::ui::markdown::GlyphFactory =
-        Rc::new(|_, _, _| aqua_ui::element::ui::Container::new().build());
-    let invalidate: Rc<dyn Fn()> = Rc::new(|| {});
-    let rendered = presenter
-        .render(
-            "item",
-            BodyContext::plain(
-                ArtisanTheme::for_mode(ThemeMode::Dark),
-                BodyTone::Foreground,
-            ),
-            SelectionPlace {
-                document: SelectionDocumentId(1),
-                order: &[7],
-            },
-            |index| SelectionSourceId(index as u64 + 10),
-            BodyServices {
-                glyph: &glyph,
-                invalidate: &invalidate,
-                charts: None,
-                code: None,
-            },
-        )
-        .unwrap();
+    let rendered = render_document(&presenter);
     let values: Vec<_> = rendered
         .selection_sources
         .iter()
@@ -434,27 +426,7 @@ fn projected_ready_rich_row_uses_retained_dispatch_and_complete_text_sources() {
     presenter.prepare(&engine, source).unwrap();
     let theme = ArtisanTheme::for_mode(ThemeMode::Dark);
     let services = editor_aqua::ui::markdown::presenter::HeatmapServices::new(*theme);
-    let glyph: editor_aqua::ui::markdown::GlyphFactory =
-        Rc::new(|_, _, _| aqua_ui::element::ui::Container::new().build());
-    let invalidate: Rc<dyn Fn()> = Rc::new(|| {});
-    let row = presenter
-        .render_projected_with_code(
-            1,
-            "item",
-            BodyContext::plain(theme, BodyTone::Foreground),
-            SelectionPlace {
-                document: SelectionDocumentId(1),
-                order: &[7],
-            },
-            row_source_id,
-            BodyServices {
-                glyph: &glyph,
-                invalidate: &invalidate,
-                charts: Some(&services),
-                code: None,
-            },
-        )
-        .unwrap();
+    let row = render_row(&presenter, 1, Some(&services), None);
     assert!(selected(&row).is_empty());
     assert!(
         source
@@ -480,28 +452,7 @@ fn projected_code_keeps_offscreen_line_sources_and_display_copy() {
             aqua_ui::element::ui::Container::new().build()
         }),
     };
-    let theme = ArtisanTheme::for_mode(ThemeMode::Dark);
-    let glyph: editor_aqua::ui::markdown::GlyphFactory =
-        Rc::new(|_, _, _| aqua_ui::element::ui::Container::new().build());
-    let invalidate: Rc<dyn Fn()> = Rc::new(|| {});
-    let row = presenter
-        .render_projected_with_code(
-            1,
-            "item",
-            BodyContext::plain(theme, BodyTone::Foreground),
-            SelectionPlace {
-                document: SelectionDocumentId(1),
-                order: &[7],
-            },
-            row_source_id,
-            BodyServices {
-                glyph: &glyph,
-                invalidate: &invalidate,
-                charts: None,
-                code: Some(&code),
-            },
-        )
-        .unwrap();
+    let row = render_row(&presenter, 1, None, Some(&code));
     assert_eq!(selected(&row), ["let x = 1;", "let y = 2;"]);
     assert_eq!(captured.borrow().as_str(), "let x = 1;\nlet y = 2;");
 }
@@ -652,30 +603,7 @@ fn only_unrenderable_mermaid_offers_source_copy_and_text_selection() {
             aqua_ui::element::ui::Container::new().build()
         }),
     };
-    let theme = ArtisanTheme::for_mode(ThemeMode::Dark);
-    let render = |row: usize| {
-        let glyph: editor_aqua::ui::markdown::GlyphFactory =
-            Rc::new(|_, _, _| aqua_ui::element::ui::Container::new().build());
-        let invalidate: Rc<dyn Fn()> = Rc::new(|| {});
-        presenter
-            .render_projected_with_code(
-                row,
-                "item",
-                BodyContext::plain(theme, BodyTone::Foreground),
-                SelectionPlace {
-                    document: SelectionDocumentId(1),
-                    order: &[7],
-                },
-                row_source_id,
-                BodyServices {
-                    glyph: &glyph,
-                    invalidate: &invalidate,
-                    charts: None,
-                    code: Some(&code),
-                },
-            )
-            .unwrap()
-    };
+    let render = |row| render_row(&presenter, row, None, Some(&code));
     let waiting = [render(1), render(2)];
     assert!(waiting.iter().all(|row| selected(row).is_empty()));
     test_support::wait::wait_until(
@@ -694,34 +622,44 @@ fn streaming_rich_fence_renders_its_placeholder_and_invalid_one_keeps_its_code()
     let engine = MarkdownEngine::new();
     let mut presenter = MarkdownPresenter::default();
     let source = "Before\n\n```artisan-stats\n{\"nope\":1}\n```\n\nMid\n\n```artisan-image-compare\n{\"before\":";
-    presenter.prepare(&engine, source).unwrap();
     let code = editor_aqua::ui::markdown::presenter::CodeServices {
         copy_enabled: false,
         copy: Rc::new(|_, _| aqua_ui::element::ui::Container::new().build()),
     };
-    let theme = ArtisanTheme::for_mode(ThemeMode::Dark);
-    for row in 0..presenter.projected_count().unwrap() {
-        let glyph: editor_aqua::ui::markdown::GlyphFactory =
-            Rc::new(|_, _, _| aqua_ui::element::ui::Container::new().build());
-        let invalidate: Rc<dyn Fn()> = Rc::new(|| {});
-        presenter
-            .render_projected_with_code(
-                row,
-                "item",
-                BodyContext::plain(theme, BodyTone::Foreground),
-                SelectionPlace {
-                    document: SelectionDocumentId(1),
-                    order: &[7],
-                },
-                row_source_id,
-                BodyServices {
-                    glyph: &glyph,
-                    invalidate: &invalidate,
-                    charts: None,
-                    code: Some(&code),
-                },
-            )
-            .unwrap();
+    for streaming in [true, false] {
+        if streaming {
+            presenter
+                .prepare_streaming(&engine, source)
+                .expect("prepare unfinished image comparison");
+        } else {
+            presenter
+                .prepare(&engine, source)
+                .expect("prepare a saved reply");
+        }
+        assert_eq!(presenter.projected_count(), Some(4));
+        for row in 0..4 {
+            let rendered = render_row(&presenter, row, None, Some(&code));
+            match row {
+                0 => assert_eq!(selected(&rendered), ["Before"]),
+                1 => assert_eq!(selected(&rendered), [r#"{"nope":1}"#]),
+                2 => assert_eq!(selected(&rendered), ["Mid"]),
+                _ => {
+                    assert!(selected(&rendered).is_empty());
+                    let mut app = test_support::editor::ui::mounted(640.0, 240.0, rendered.element);
+                    app.build_frame()
+                        .expect("paint the pending image comparison");
+                    let labels = test_support::editor::ui::painted_texts(&app);
+                    if streaming {
+                        assert!(
+                            labels.is_empty(),
+                            "an incomplete comparison is concealed while streaming: {labels:?}"
+                        );
+                    } else {
+                        assert_eq!(labels, ["Drawing image compare…"]);
+                    }
+                }
+            }
+        }
     }
 }
 

@@ -269,7 +269,7 @@ fn peer_label(recipient: &str) -> String {
     }
 }
 
-fn in_foreground(item: &Item) -> bool {
+pub(super) fn in_foreground(item: &Item) -> bool {
     item.status == Status::Running
         && match &item.kind {
             ItemKind::Tool {
@@ -434,11 +434,16 @@ pub(crate) fn agent_message(item: &Item) -> Option<AgentMessage> {
 pub(crate) fn chain_clause(categories: impl Iterator<Item = ActivityCategory>) -> String {
     let mut composition: Vec<(ActivityCategory, usize)> = Vec::new();
     for category in categories {
-        let kind = std::mem::discriminant(&category);
-        match composition
-            .iter_mut()
-            .find(|(known, _)| std::mem::discriminant(known) == kind)
-        {
+        match composition.iter_mut().find(|(known, _)| {
+            *known == category
+                || matches!(
+                    (known, category),
+                    (
+                        ActivityCategory::MemoryRead { .. },
+                        ActivityCategory::MemoryRead { .. }
+                    )
+                )
+        }) {
             Some((_, count)) => *count += category.units(),
             None => composition.push((category, category.units())),
         }

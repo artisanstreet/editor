@@ -1,5 +1,5 @@
 use axum::http::StatusCode;
-use editor_aqua::core::{AccountPhase, Core, EditorFiles, Services, SessionEnd};
+use editor_aqua::core::{AccountPhase, Core, SessionEnd};
 use std::{
     io::{BufRead as _, BufReader, ErrorKind, Read as _, Write as _},
     net::{TcpListener, TcpStream},
@@ -85,25 +85,11 @@ fn cancelled_requests_cannot_lock_out_retries_or_apply_late_responses() {
         }
     });
     let directory = tempfile::tempdir().unwrap();
-    let services = Services::new(
+    let mut core = test_support::editor::core::signed_out_core(
         &url,
-        editor_aqua::core::Ae::new(test_support::editor::account::ScriptedAe::new(|args| {
-            Err(editor_aqua::core::ae::AeError::Failed {
-                command: args.join(" "),
-                detail: "no ae".to_owned(),
-            })
-        })),
-        editor_aqua::core::RelayRoute::Off,
-        editor_aqua::core::Clock::system(),
-        editor_aqua::core::Wsl::new(test_support::editor::wsl::RecordedWsl),
+        editor_aqua::core::account::passkeys::PasskeyPrompt::Unsupported,
+        directory.path(),
     );
-    let mut core = Core::with_services(
-        EditorFiles {
-            dir: directory.path().to_owned(),
-        },
-        services,
-    )
-    .unwrap();
     let mut entry = editor_aqua::shell::entry::Entry::new(
         None,
         editor_aqua::shell::selection::SelectionAllocator::default(),

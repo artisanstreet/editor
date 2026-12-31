@@ -1,15 +1,16 @@
 use super::*;
 
 async fn spawned_agent(fixture: &Fixture) -> (ThreadId, ItemId, ThreadId, Item) {
-    described_agent(fixture, "Review the diff").await
+    described_agent(fixture, "Review the diff", false).await
 }
 
-async fn described_agent(
+pub(super) async fn described_agent(
     fixture: &Fixture,
     description: &str,
+    background: bool,
 ) -> (ThreadId, ItemId, ThreadId, Item) {
     let store = fixture.hub.store();
-    let parent = store.thread(&fixture.thread_id).await.unwrap().unwrap();
+    let parent = fixture.thread().await;
     let agent = ItemId::new();
     let child = ThreadId::new();
     let (_, _, prompt) = store
@@ -28,7 +29,7 @@ async fn described_agent(
                     agent_id: None,
                     context_used: None,
                     model: None,
-                    background: false,
+                    background,
                     result: None,
                     label: None,
                     engine: Some(EngineId::Claude),
@@ -500,7 +501,7 @@ async fn an_agent_stopped_before_its_first_run_reports_cancelled_to_its_waiter()
 async fn an_unlabelled_agent_with_a_long_task_is_listed_by_its_whole_task() {
     let fixture = fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
     let task = "Review every file in the diff. ".repeat(artisan_api::INLINE_TEXT_BYTES / 16);
-    let (parent, agent, _, _) = described_agent(&fixture, &task).await;
+    let (parent, agent, _, _) = described_agent(&fixture, &task, false).await;
     let disk =
         rusqlite::Connection::open(fixture.dir.path().join("forge").join("forge.sqlite3")).unwrap();
     disk.busy_timeout(test_support::wait::LIVENESS).unwrap();

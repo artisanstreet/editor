@@ -372,6 +372,7 @@ fn rendered(
 #[test]
 fn a_failed_message_search_says_so_and_retries() {
     use axum::http::StatusCode;
+    use editor_aqua::frame::inbox::no_search_results;
     use editor_aqua::sidebar::{
         controller::{Sidebar, TextSearchStatus},
         view::{ViewAction, dispatch},
@@ -380,6 +381,10 @@ fn a_failed_message_search_says_so_and_retries() {
     let mut sidebar = Sidebar::new();
     sidebar.sync(&forge.core, 0);
     sidebar.search.borrow_mut().set_text("needle");
+    assert!(
+        no_search_results(&sidebar, &forge.core, true),
+        "the empty live host can show a no-results message"
+    );
     sidebar.search_text(&forge.core);
     assert_eq!(sidebar.text_search_status(), TextSearchStatus::Searching);
     forge.take("GET", "/search/text").fail(
@@ -403,9 +408,8 @@ fn a_failed_message_search_says_so_and_retries() {
         "the failure is not shown as an empty result: {texts:?}"
     );
     assert!(
-        !texts
-            .iter()
-            .any(|text| text.starts_with("No threads match"))
+        !no_search_results(&sidebar, &forge.core, true),
+        "a failed search cannot claim there are no results"
     );
     test_support::editor::ui::click(&mut app, "sidebar-search-retry");
     let retry = actions.borrow_mut().pop().expect("Retry emits an action");
@@ -641,4 +645,95 @@ fn sidebar_turn_panels_mount_at_every_turn_boundary() {
             Container::column().children(children).build(),
         );
     }
+}
+
+#[test]
+fn an_empty_local_chat_waits_for_history_from_a_second_live_computer() {
+    use artisan_api::{
+        Project, ProjectId,
+        daemon::{BOARD, ENABLED, board::Board},
+    };
+    use editor_aqua::core::ConnectionStatus;
+    use editor_aqua::shell::application::SectionViews;
+    use editor_aqua::sidebar::grouping::{conversations, personal_ready};
+    use test_support::editor::{
+        core::{stub_forge, stub_host},
+        forge::thread,
+        shell::{Motion, ThreadShell, headless, mount_open, window_id},
+        ui::painted_texts,
+    };
+
+    let mut editor = ThreadShell::open("local", "old", Motion::Reduced);
+    let studio = stub_forge();
+    let remote = stub_host("studio", "Studio", &studio);
+    editor.connect_live(&remote);
+    let project = ProjectId("project".into());
+    let personal = ProjectId::scratch();
+    let board = |activation| Board {
+        activation,
+        ..Board::default()
+    };
+    let settings = |board: Board| {
+        serde_json::Map::from_iter([
+            (ENABLED.to_owned(), true.into()),
+            (BOARD.to_owned(), serde_json::to_value(board).unwrap()),
+        ])
+    };
+    let core = &mut editor.shell.core;
+    for (config, activation) in [(&editor.host, 1), (&remote, 0)] {
+        let host = core.host_mut(&config.id).unwrap();
+        host.settings.replace(settings(board(activation)), 1);
+        host.projects.insert(
+            project.clone(),
+            Project {
+                id: project.clone(),
+                name: "Project".into(),
+                path: "/work/project".into(),
+                seq: 1,
+                created_at: 0,
+                removed: false,
+            },
+        );
+        for id in [&personal, &project] {
+            let mut chat = thread(id.conversation().as_str(), 1, 1);
+            chat.project_id = id.clone();
+            host.threads.insert(chat.id.clone(), chat);
+        }
+    }
+    core.reconcile_daemon();
+    editor.shell.entry.sync(core);
+    let window = editor.window("Editor");
+    let mut runtime = headless(window.clone());
+    let mut app = mount_open(&editor.directory, editor.resources, editor.shell, &window);
+    app.initial = None;
+    runtime.dispatch_wake(&mut app, window_id());
+    app.ui.ui_mut().build_frame().unwrap();
+    let preparing = |ui: &aqua::UiApp| {
+        painted_texts(ui)
+            .iter()
+            .any(|text| text == "Preparing conversations…")
+    };
+    assert!(preparing(app.ui.ui()));
+
+    let core = &mut app.shell.core;
+    assert!(!conversations(core)[0].ready());
+    core.host_mut(&remote.id).unwrap().status = ConnectionStatus::Reconnecting { attempt: 1 };
+    assert!(personal_ready(core, core.daemon_host().unwrap()));
+    assert!(conversations(core)[0].ready());
+    let host = core.host_mut(&remote.id).unwrap();
+    host.status = ConnectionStatus::Live;
+    let mut board = board(2);
+    board.observe_message(&personal, 10);
+    board.observe_message(&project, 11);
+    host.settings.replace(settings(board), 2);
+    assert_eq!(core.daemon_host().unwrap().id, remote.id);
+    let projects = conversations(core);
+    let chosen = &projects[0];
+    assert!(chosen.ready());
+    assert_eq!(chosen.host.id, remote.id);
+    let ui = app.ui.ui_mut();
+    let view = app.views.build(&mut app.shell, ui, &window).unwrap();
+    ui.refresh(vec![view]).unwrap();
+    ui.build_frame().unwrap();
+    assert!(!preparing(ui));
 }

@@ -1,9 +1,52 @@
 use artisan_api::{
     AgentAction, Approval, ApprovalRequest, BlobHash, Collection, CollectionRef, ContentRef,
-    Decision, ErrorKind, FileChange, FileOp, Item, ItemId, ItemKind, MessageDirection, NoticeKind,
-    Output, Phase, PlanStep, Question, SearchMode, Seq, Status, StepStatus, TextContent, ThreadId,
-    ToolBody, ToolKind,
+    CreateProject, CreateThread, Decision, EngineConfig, EngineId, ErrorKind, FileChange, FileOp,
+    Item, ItemId, ItemKind, MessageDirection, NoticeKind, Output, Phase, PlanStep, ProjectId,
+    Question, Run, RunId, RunStatus, SearchMode, Seq, Status, StepStatus, TextContent, ThreadId,
+    ToolBody, ToolKind, Usage, now,
 };
+
+pub fn project_thread(path: &str, engine: EngineId) -> (CreateProject, CreateThread) {
+    let project = CreateProject {
+        id: ProjectId::new(),
+        path: path.into(),
+        name: None,
+    };
+    let thread = CreateThread {
+        id: ThreadId::new(),
+        project_id: project.id.clone(),
+        config: EngineConfig::new(engine),
+        title: None,
+        parent_thread_id: None,
+        spawned_by: None,
+    };
+    (project, thread)
+}
+
+pub fn claude_run(thread: &ThreadId, status: RunStatus) -> Run {
+    Run {
+        config: None,
+        id: RunId::new(),
+        thread_id: thread.clone(),
+        engine: EngineId::Claude,
+        model: None,
+        input_cutoff: 0,
+        state: artisan_api::RunOutcome::of(status).map_or(
+            artisan_api::RunState::Running,
+            |outcome| artisan_api::RunState::Finished {
+                outcome,
+                error: None,
+                ended_at: now(),
+            },
+        ),
+        usage: Usage::default(),
+        session_id: None,
+        seq: 0,
+        started_at: now(),
+        continuation: None,
+        seat: artisan_api::Seat::Primary,
+    }
+}
 
 pub fn item(id: impl Into<ItemId>, thread: impl Into<ThreadId>, seq: Seq, kind: ItemKind) -> Item {
     Item {
@@ -34,6 +77,21 @@ pub fn user_message(text: impl Into<String>) -> ItemKind {
         steer: false,
         from_agent: None,
         sender: None,
+    }
+}
+
+pub fn successful_shell(command: &str) -> ItemKind {
+    ItemKind::Tool {
+        tool: ToolKind::Shell {
+            command: command.into(),
+            cwd: None,
+            background: false,
+            watch: false,
+        },
+        title: None,
+        output: None,
+        exit_code: Some(0),
+        approval: None,
     }
 }
 
@@ -345,7 +403,7 @@ fn messages() -> Vec<ItemKind> {
     ]
 }
 
-fn command_approval(command: &str, decision: Option<Decision>) -> ItemKind {
+pub fn command_approval(command: &str, decision: Option<Decision>) -> ItemKind {
     ItemKind::Tool {
         tool: shell(command),
         title: None,

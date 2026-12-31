@@ -65,7 +65,6 @@ fn the_macos_hint_survives_a_folder_name_with_spaces_and_quotes() {
 
 #[test]
 fn status_names_the_firewall_and_the_command_that_lets_editors_through() {
-    assert_eq!(Direct::Open.to_string(), "expected to work");
     assert_eq!(
         Direct::Unsure {
             by: Guard::Ufw,

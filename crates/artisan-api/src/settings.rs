@@ -309,7 +309,7 @@ pub const SETTINGS: &[SettingDecl] = &[
         kind: SettingKind::Bool,
         default: "true",
         label: "Hide bad model options",
-        description: "Hide Max and Ultra for Claude and ChatGPT, plus Light and Extra High for Opus 5.5. Existing selections remain visible. An explicit curated_models value takes priority.",
+        description: "Hide Max and Ultra for Claude and ChatGPT, plus Light and Extra High for Opus 5.5. If the selected level is hidden, the picker uses an available level or the model default. An explicit curated_models value takes priority.",
         needs_approval: false,
     },
     SettingDecl {

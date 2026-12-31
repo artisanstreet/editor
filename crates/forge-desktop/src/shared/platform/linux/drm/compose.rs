@@ -177,7 +177,12 @@ impl Canvas {
         };
         let (left, right) = clip(target.x, target.width, self.extent.width);
         let (top, bottom) = clip(target.y, target.height, self.extent.height);
+        if left == right || top == bottom {
+            return true;
+        }
         let exact = layer.orientation == Orientation::default()
+            && u64::from(layer.source.x) + u64::from(layer.source.width)
+                <= (u64::from(area.width) << 16)
             && layer.source.width == target.width << 16
             && layer.source.height == target.height << 16;
         let solid = layer.alpha == OPAQUE && (!coding.transparent || layer.blend == Blend::Opaque);

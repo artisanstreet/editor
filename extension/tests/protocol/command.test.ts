@@ -47,7 +47,6 @@ describe("commands", () => {
   test("out of range or unknown commands are rejected with a readable reason", () => {
     expect(Either.isLeft(decode_command({ op: "click", tab: "t1", ref: "e1", count: 4 }))).toBe(true);
     const unknown = decode_command({ op: "teleport", tab: "t1" });
-    expect(Either.isLeft(unknown)).toBe(true);
     expect(Either.getLeft(unknown).pipe(Option.getOrThrow)).toContain("teleport");
   });
 });

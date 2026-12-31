@@ -14,21 +14,20 @@ impl RootViews {
         let events = std::mem::take(&mut *self.dialogs.palette_events.borrow_mut());
         let mut changed = false;
         for event in events {
-            let outcome = match (self.dialogs.palette.as_ref(), shell.entry.workspace_mut()) {
-                (Some(view), Some(workspace)) => match workspace.palette.as_mut() {
-                    Some(palette) => view.dispatch(palette, event),
-                    None => continue,
-                },
-                _ => continue,
+            let (Some(view), Some(workspace)) =
+                (self.dialogs.palette.as_ref(), shell.entry.workspace_mut())
+            else {
+                continue;
             };
+            let Some(palette) = workspace.palette.as_mut() else {
+                continue;
+            };
+            let outcome = view.dispatch(palette, event);
             changed |= outcome.changed;
             match outcome.effect {
                 Effect::None => {}
-                Effect::Search(query) => {
-                    if let Some(workspace) = shell.entry.workspace_mut() {
-                        workspace.search_palette(&shell.core, query);
-                    }
-                }
+                Effect::Reveal(index) => crate::shell::palette::view::reveal(ui, index),
+                Effect::Search(query) => workspace.search_palette(&shell.core, query),
                 Effect::Close(screen) => {
                     self.dialogs.close_palette(ui);
                     shell.dismiss_palette();
@@ -71,6 +70,7 @@ impl RootViews {
             "Search threads and commands",
             content,
         )
+        .scroll_in_content()
         .on_dismiss(move |_| {
             if let Some(session) = session {
                 emit(crate::shell::palette::view::Event {

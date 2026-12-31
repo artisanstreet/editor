@@ -51,6 +51,13 @@ pub enum BrowserError {
         #[source]
         source: Box<PeerCallError>,
     },
+    #[error("list tabs for thread {thread}")]
+    Tabs {
+        thread: ThreadId,
+        browsers: String,
+        #[source]
+        source: Box<Self>,
+    },
     #[error("read the browser's {tool} result for thread {thread}")]
     Reply {
         tool: String,
@@ -89,6 +96,12 @@ impl ToolError for BrowserError {
                 }
             },
             Self::Elsewhere { source, .. } => Failure::Refused(diagnostics::chain(&**source)),
+            Self::Tabs {
+                browsers, source, ..
+            } => match source.failure() {
+                Failure::Refused(reason) => Failure::Refused(format!("{reason}\n{browsers}")),
+                Failure::Broken => Failure::Broken,
+            },
             Self::Handoff { source, .. } | Self::Approval { source, .. } => {
                 Failure::classified(source.class(), &**source)
             }
@@ -196,17 +209,9 @@ impl BrowserMcp {
         );
         tokio::pin!(asked);
         let handing = self.answer(caller, tool, title, command);
-        let handoff_failed = |source| BrowserError::Handoff {
-            thread: caller.clone(),
-            source: Box::new(source),
-        };
-        tokio::select! {
+        let (editor, browser) = tokio::select! {
             biased;
-            answered = &mut asked => match answered {
-                Ok(()) => Ok(vec![Content::Text(DONE_IN_EDITOR.to_owned())]),
-                Err(ApprovalError::Declined { .. }) => Ok(vec![Content::Text(DECLINED_IN_EDITOR.to_owned())]),
-                Err(source) => Err(handoff_failed(source)),
-            },
+            answered = &mut asked => (answered,None),
             reply = handing => {
                 let decision = match &reply {
                     Ok(reply) if reply.handed_back() => Decision::AllowOnce,
@@ -215,23 +220,23 @@ impl BrowserMcp {
                 if settle.send(decision).is_err() {
                     tracing::debug!(thread = %caller, "the Editor card was answered while the browser answered too");
                 }
-                let handed_back = reply.as_ref().is_ok_and(Reply::handed_back);
-                let editor = asked.await;
-                if handed_back {
-                    if let Err(error) = &editor {
-                        tracing::debug!(thread = %caller, "the Editor card settled after the page handed back: {}", diagnostics::chain(error));
-                    }
-                    return Ok(reply?.into_contents());
-                }
-                match editor {
-                    Ok(()) if !handed_back => Ok(vec![Content::Text(DONE_IN_EDITOR.to_owned())]),
-                    Err(ApprovalError::Declined { .. }) => {
-                        Ok(vec![Content::Text(DECLINED_IN_EDITOR.to_owned())])
-                    }
-                    Ok(()) | Err(ApprovalError::Unanswered { .. }) => Ok(reply?.into_contents()),
-                    Err(source) => Err(handoff_failed(source)),
-                }
+                (asked.await, Some(reply))
             }
+        };
+        match (editor, browser) {
+            (Err(ApprovalError::Declined { .. }), _) => {
+                Ok(vec![Content::Text(DECLINED_IN_EDITOR.to_owned())])
+            }
+            (Ok(()), Some(Ok(reply))) if reply.handed_back() => Ok(reply.into_contents()),
+            (Ok(()), _) => Ok(vec![Content::Text(DONE_IN_EDITOR.to_owned())]),
+            (Err(ApprovalError::Unanswered { .. }), Some(Ok(reply))) if !reply.handed_back() => {
+                Ok(reply.into_contents())
+            }
+            (Err(ApprovalError::Unanswered { .. }), Some(Err(error))) => Err(error),
+            (Err(source), _) => Err(BrowserError::Handoff {
+                thread: caller.clone(),
+                source: Box::new(source),
+            }),
         }
     }
 
@@ -245,14 +250,22 @@ impl BrowserMcp {
         match request {
             Request::Run { command, browser } => match command.handoff_message() {
                 None => {
-                    let mut contents = self
+                    let result = self
                         .answer_in(caller, tool, &title, browser.as_deref(), &command)
-                        .await?
-                        .into_contents();
-                    if command == Command::Tabs {
-                        contents.extend(self.browsers(caller));
+                        .await;
+                    match (result, self.browser_choices(caller, &command)) {
+                        (Ok(reply), choices) => {
+                            let mut contents = reply.into_contents();
+                            contents.extend(choices.map(Content::Text));
+                            Ok(contents)
+                        }
+                        (Err(source), Some(browsers)) => Err(BrowserError::Tabs {
+                            thread: caller.clone(),
+                            browsers,
+                            source: Box::new(source),
+                        }),
+                        (Err(error), None) => Err(error),
                     }
-                    Ok(contents)
                 }
                 Some(message) => self.hand_off(caller, tool, &title, &command, message).await,
             },
@@ -262,14 +275,12 @@ impl BrowserMcp {
         }
     }
 
-    fn browsers(&self, caller: &ThreadId) -> Option<Content> {
+    fn browser_choices(&self, caller: &ThreadId, command: &Command) -> Option<String> {
+        if *command != Command::Tabs {
+            return None;
+        }
         let browsers = self.peers.everywhere(caller);
-        (browsers.len() > 1).then(|| {
-            Content::Text(
-                serde_json::to_string(&serde_json::json!({ "browsers": browsers }))
-                    .expect("invariant: listed browsers always serialize to JSON"),
-            )
-        })
+        (browsers.len() > 1).then(|| serde_json::json!({ "browsers": browsers }).to_string())
     }
 
     async fn evaluate(

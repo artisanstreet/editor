@@ -203,6 +203,7 @@ pub struct SettingsController {
     pub(crate) memory_body: Rc<RefCell<Editor>>,
     pub(crate) search_editor: Rc<RefCell<Editor>>,
     pub scroll_edges: editor_ui::scroll_edge::ScrollEdges,
+    pub navigation_edges: editor_ui::scroll_edge::ScrollEdges,
     pub prompt_edges: editor_ui::scroll_edge::ScrollEdges,
     pub(crate) open_licence: Option<usize>,
     pub(crate) diagnostics_result: Option<Result<(), Problem>>,
@@ -290,6 +291,7 @@ impl Default for SettingsController {
                 Editor::new("", Mode::SingleLine).clearing_on_escape(),
             )),
             scroll_edges: editor_ui::scroll_edge::ScrollEdges::default(),
+            navigation_edges: editor_ui::scroll_edge::ScrollEdges::default(),
             prompt_edges: editor_ui::scroll_edge::ScrollEdges::default(),
             open_licence: None,
             diagnostics_result: None,
@@ -823,6 +825,7 @@ impl SettingsController {
                 .set_text(&memory.summary.description);
             self.memory_body.borrow_mut().set_text(&memory.body);
         }
+        self.unsynced |= matches!(self.memory.listing, super::memory::Listing::Stale);
     }
 
     pub(crate) fn reload_memories(&mut self, core: &Core) {

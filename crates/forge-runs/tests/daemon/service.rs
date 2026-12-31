@@ -1118,18 +1118,7 @@ async fn cracked_asks_before_reproducing_custom_configuration_or_work_in_a_diffe
     {
         *cwd = Some(outside.path().display().to_string());
     }
-    let second = store
-        .upsert_item(forge_store::NewItem {
-            id: ItemId::new(),
-            thread_id: fixture.thread_id.clone(),
-            run_id: None,
-            parent_id: None,
-            native_id: None,
-            status: Status::Failed,
-            kind,
-        })
-        .await
-        .unwrap();
+    let second = observe_tool(&fixture, kind, Status::Failed).await;
     board_when(&fixture, |board| board.pending.len() == 2).await;
     fixture.clock.advance(60_000);
     fixture.hub.inner.daemon.notify_one();
@@ -1138,11 +1127,6 @@ async fn cracked_asks_before_reproducing_custom_configuration_or_work_in_a_diffe
     for item in [first, second] {
         let report = store.item(&item.id.test_incident()).await.unwrap().unwrap();
         assert_eq!(report.thread_id, project.conversation());
-        assert!(
-            report
-                .preview()
-                .unwrap()
-                .contains("Want me to take a look?")
-        );
+        assert!(report.preview().unwrap().ends_with('?'));
     }
 }

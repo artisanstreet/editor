@@ -251,6 +251,40 @@ fn claude_500k_compaction_becomes_the_500k_context_choice() {
             )
     );
     assert_eq!(resolved.requested, requested);
+
+    let mut rule = rule(CustomizationScope::default(), "500000", false);
+    rule.axis = ModelAxis::Compaction;
+    let rules = [rule];
+    let spec = model.specification(requested.engine, &rules);
+    let selected = spec
+        .visible_choices(ModelAxis::Compaction, &requested, false)
+        .into_iter()
+        .find(|choice| choice.id == "500000")
+        .unwrap()
+        .binding
+        .apply(&requested);
+    let stored = serde_json::to_string(&selected).unwrap();
+    let restored = serde_json::from_str(&stored).unwrap();
+    let effective = model.resolve_config(&restored, &rules).effective;
+    assert_eq!(effective.compaction_window_override(), Some(500_000));
+    assert_eq!(effective.context_window_override(), None);
+    assert_eq!(
+        model.resolve_config(&requested, &rules).effective,
+        resolved.effective
+    );
+    assert_eq!(
+        ConfigBinding::Compaction(None)
+            .apply(&effective)
+            .compaction_window_override(),
+        None
+    );
+    assert_eq!(
+        model
+            .resolve_config(&restored, &[])
+            .effective
+            .compaction_window_override(),
+        None
+    );
 }
 
 fn rule(scope: CustomizationScope, native_id: &str, hidden: bool) -> ModelCustomization {

@@ -83,7 +83,12 @@ impl Motion {
         let sheet = self
             .sheet
             .expect("invariant: the seam measures the sheet before its contents paint");
-        (sheet, self.destination().unwrap_or(Rect::ZERO))
+        (sheet, self.destination_in_sheet().unwrap_or(Rect::ZERO))
+    }
+
+    pub(crate) fn destination_in_sheet(&self) -> Option<Rect> {
+        let body = self.target?.body;
+        Some(self.destination()?.translate(-body.x, -body.y))
     }
 
     pub(crate) fn destination(&self) -> Option<Rect> {

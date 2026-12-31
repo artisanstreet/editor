@@ -96,16 +96,7 @@ fn reading_preserves_anchor_and_fetches_a_gap_once() {
 
 #[test]
 fn a_jump_loads_the_page_it_lands_on_then_scrolls_to_the_item() {
-    let mut viewport = Viewport::default();
-    send(
-        &mut viewport,
-        Input::Loaded {
-            fetch: Fetch::Tail,
-            first: Some(100),
-            last: Some(199),
-            more: true,
-        },
-    );
+    let mut viewport = parked_following();
     send(&mut viewport, Input::Jump(Jump::To(75)));
     assert_eq!(
         send(
@@ -166,16 +157,7 @@ fn a_jump_loads_the_page_it_lands_on_then_scrolls_to_the_item() {
 
 #[test]
 fn latest_jump_reloads_an_evicted_tail_and_failure_returns_to_history() {
-    let mut viewport = Viewport::default();
-    send(
-        &mut viewport,
-        Input::Loaded {
-            fetch: Fetch::Tail,
-            first: Some(100),
-            last: Some(199),
-            more: true,
-        },
-    );
+    let mut viewport = parked_following();
     send(&mut viewport, Input::EvictedNewer { last: 175 });
     assert_eq!(
         send(&mut viewport, Input::Jump(Jump::Latest)),

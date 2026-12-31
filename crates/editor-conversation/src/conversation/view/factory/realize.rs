@@ -14,7 +14,7 @@ use crate::conversation::view::{row_frame, status, work};
 use aqua_ui::collection::{BatchedCollectionRow, SelectionSourceBatch};
 use aqua_ui::element::Element;
 use artisan_api::{ImageSource, ItemId, ItemKind, RunId, Status, TextContent};
-use editor_ui::kit::{Space, Spaced};
+use editor_ui::kit::{Divider, Space, Spaced};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -289,7 +289,9 @@ impl RowFactory {
             }
             Row::Image(id) => self.image_row(cx, id),
             Row::Compaction(id) => self.compaction_row(cx, id),
-            Row::Unread => Ok(Some(super::super::unread::divider(&self.theme))),
+            Row::Unread => Ok(Some(
+                Divider::leading_label(&self.theme, "Unread").debug_selector("unread"),
+            )),
             Row::AgentResult(_) => Ok(None),
             Row::Status(run) => Ok(self.status_row(cx, run)),
             Row::AgentStatus(_, doing) => Ok(status::agent(
@@ -997,14 +999,14 @@ impl RowFactory {
                     painted(bounds);
                 }
             });
-            super::super::measured_row_frame(
+            super::super::row_frame_with_body_observer(
                 &row.model,
                 disclosure,
                 row.held,
                 content,
                 &self.theme,
-                height,
-                painted,
+                Some(height),
+                Some(painted),
             )
         } else {
             row_frame(&row.model, disclosure, row.held, content, &self.theme)
@@ -1053,15 +1055,11 @@ impl RowFactory {
     }
 }
 
-fn item_text_is_stored(row: &RealizedRow, id: &ItemId, slot: Slot) -> bool {
+fn has_stored_text(row: &RealizedRow, id: &ItemId, slot: Slot) -> bool {
     row.model
         .items
         .get(id)
         .is_some_and(|item| matches!(slot.text(item), Some(TextContent::Stored(_))))
-}
-
-fn has_stored_text(row: &RealizedRow, id: &ItemId, slot: Slot) -> bool {
-    item_text_is_stored(row, id, slot)
 }
 
 fn shows_stored_text(row: &RealizedRow, id: &ItemId, slot: Slot) -> bool {

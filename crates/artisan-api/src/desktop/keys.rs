@@ -1,4 +1,4 @@
-use artisan_api::desktop::shared::PhysicalKey;
+use super::shared::PhysicalKey;
 
 const NONE: u16 = u16::MAX;
 const MAC: [u16; 0x95 - 0x04] = [
@@ -11,7 +11,8 @@ const MAC: [u16; 0x95 - 0x04] = [
     NONE, 95, NONE, 94, NONE, 93, NONE, NONE, NONE, NONE, NONE, NONE, 104, 102, NONE, NONE, NONE,
 ];
 
-pub(super) fn mac(key: PhysicalKey) -> Option<u16> {
+#[must_use]
+pub fn mac(key: PhysicalKey) -> Option<u16> {
     MAC.get(usize::from(key.usage().checked_sub(4)?))
         .copied()
         .filter(|code| *code != NONE)

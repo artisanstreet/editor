@@ -106,11 +106,12 @@ pub struct Admin {
 
 impl Admin {
     pub fn open(dir: &Path) -> Result<Self, AdminError> {
+        Self::open_with(dir, OpenFlags::SQLITE_OPEN_READ_WRITE)
+    }
+
+    fn open_with(dir: &Path, mode: OpenFlags) -> Result<Self, AdminError> {
         let path = existing(dir)?;
-        let conn = connect(
-            &path,
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
+        let conn = connect(&path, mode | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
         require_current(&path, &conn)?;
         Ok(Self {
             conn,
@@ -120,17 +121,7 @@ impl Admin {
     }
 
     pub fn open_read_only(dir: &Path) -> Result<Self, AdminError> {
-        let path = existing(dir)?;
-        let conn = connect(
-            &path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
-        require_current(&path, &conn)?;
-        Ok(Self {
-            conn,
-            database: path,
-            clock: WallClock::system(),
-        })
+        Self::open_with(dir, OpenFlags::SQLITE_OPEN_READ_ONLY)
     }
 
     pub fn secret(&self, key: &str) -> Result<Option<String>, ReadSecretError> {
@@ -278,24 +269,11 @@ pub fn roll_back_for(
 ) -> Result<RolledBack, schema::RollbackError> {
     let dir = data_lock.dir();
     let environment = Environment::system();
-    Ok(
-        match schema::roll_back_to(
-            &dir.join(DATABASE),
-            supported,
-            environment.clock.now(),
-            &environment.progress,
-        )? {
-            schema::Rollback::Current => RolledBack::Current,
-            schema::Rollback::Restored {
-                found,
-                restored,
-                aside,
-            } => RolledBack::Restored {
-                found,
-                restored,
-                aside,
-            },
-        },
+    schema::roll_back_to(
+        &dir.join(DATABASE),
+        supported,
+        environment.clock.now(),
+        &environment.progress,
     )
 }
 
@@ -324,15 +302,10 @@ pub enum Cleared {
 
 pub fn clear_for_a_fresh_start(data_lock: &DataLock) -> Result<Cleared, schema::RollbackError> {
     let environment = Environment::system();
-    Ok(
-        match schema::clear(
-            &data_lock.dir().join(DATABASE),
-            environment.clock.now(),
-            &environment.progress,
-        )? {
-            schema::Cleared::Nothing => Cleared::Nothing,
-            schema::Cleared::SetAside { found, aside } => Cleared::SetAside { found, aside },
-        },
+    schema::clear(
+        &data_lock.dir().join(DATABASE),
+        environment.clock.now(),
+        &environment.progress,
     )
 }
 

@@ -337,7 +337,7 @@ async fn start_mode(
         tls::server_config(&identity).map_err(|error| StartError::Tls(Box::new(error)))?,
     ));
     let shutdown = CancellationToken::new();
-    let drain = CancellationToken::new();
+    let drain = shutdown.child_token();
     let tasks = TaskTracker::new();
     let engines = Engines::new(&config.data_dir);
     let bind = || TcpListener::from_std(config.listen.bind()?).map_err(StartError::Listener);
@@ -488,7 +488,7 @@ async fn start_services(
     drain: &CancellationToken,
     tasks: &TaskTracker,
 ) -> Result<axum::Router, StartError> {
-    let machines = account_service::machines(data_dir);
+    let machines = account_service::start_machine_services(data_dir, hub.store(), shutdown, tasks);
     let desktop = Arc::new(desktop::place::Desktop::start());
     let computers = desktop::computer::computers(
         &desktop,

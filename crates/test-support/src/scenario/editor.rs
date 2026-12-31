@@ -848,13 +848,7 @@ impl Editor {
     #[track_caller]
     pub fn activate(&mut self, role: Role, label: &str) {
         let target = self.node(role, label);
-        self.bridge.native_action(&ActionRequest {
-            action: Action::Click,
-            target_tree: TreeId::ROOT,
-            target_node: target.node,
-            data: None,
-        });
-        self.pump();
+        self.assist(&target, Action::Click, None);
     }
 
     pub fn assist(&mut self, target: &Found, action: Action, data: Option<ActionData>) {
@@ -870,13 +864,11 @@ impl Editor {
     #[track_caller]
     pub fn set_value(&mut self, role: Role, label: &str, value: &str) {
         let target = self.node(role, label);
-        self.bridge.native_action(&ActionRequest {
-            action: Action::SetValue,
-            target_tree: TreeId::ROOT,
-            target_node: target.node,
-            data: Some(ActionData::Value(value.into())),
-        });
-        self.pump();
+        self.assist(
+            &target,
+            Action::SetValue,
+            Some(ActionData::Value(value.into())),
+        );
     }
 
     pub fn press(&mut self, key: Key, modifiers: Modifiers) {

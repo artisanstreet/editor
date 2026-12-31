@@ -396,6 +396,41 @@ fn legacy_limits_do_not_block_work_and_usage_stays_scoped_to_its_project_and_day
 }
 
 #[test]
+fn an_exhausted_antigravity_group_does_not_block_a_gemini_fallback() {
+    let status: EngineStatus = serde_json::from_value(json!({
+        "engine": EngineId::Antigravity,
+        "install": {"state": "installed", "version": "1"},
+        "sign_in": {"state": "signed_in"},
+        "models": [
+            {"id": "gemini-pro-orchestrator-neon", "name": "Orchestrator (Neon)"},
+            {"id": "claude-sonnet-5-5-low", "name": "Claude Sonnet 5.5 (Low)"},
+            {"id": "gpt-oss-120b-medium", "name": "GPT-OSS 120B (Medium)"}
+        ],
+        "usage": {"read_at": 1, "windows": [
+            {"label": "Weekly", "scope": "Gemini Models", "used_percent": 25, "resets_at": 100},
+            {"label": "5 hours", "scope": "Claude and GPT models", "used_percent": 100, "resets_at": 120}
+        ]}
+    })).unwrap();
+    let routes = catalog(&status);
+    let gemini = pick(EngineId::Antigravity, "gemini-pro-orchestrator-neon");
+    let assignment = Assignment {
+        preferred: Some(pick(EngineId::Antigravity, "claude-sonnet-5-5-low")),
+        fallbacks: vec![
+            pick(EngineId::Antigravity, "gpt-oss-120b-medium"),
+            gemini.clone(),
+        ],
+        ..Assignment::default()
+    };
+    let selection = routes.choose(&assignment, None).unwrap();
+    assert_eq!(selection.fallback, Some(Availability::Exhausted));
+    assert_eq!(selection.config.model, Some(gemini.model));
+    assert_eq!(
+        selection.limit.unwrap().scope.as_deref(),
+        Some("Gemini Models")
+    );
+}
+
+#[test]
 fn an_exhausted_opencode_go_account_uses_the_first_configured_alternative() {
     let status:EngineStatus=serde_json::from_value(json!({
         "engine":"opencode",

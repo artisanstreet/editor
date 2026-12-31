@@ -281,10 +281,7 @@ impl HostSettings {
     pub fn replace(&mut self, mut values: Map<String, Value>, head: Seq) {
         self.revisions.retain(|_, revision| *revision > head);
         for key in self.revisions.keys() {
-            match self.forge.get(key) {
-                Some(value) => values.insert(key.clone(), value.clone()),
-                None => values.remove(key),
-            };
+            values.insert(key.clone(), self.forge[key.as_str()].clone());
         }
         self.snapshot = head;
         self.forge = values;
@@ -558,11 +555,7 @@ impl HostSettings {
     fn decode(&mut self, key: &str) {
         if let Some(switch) = HostSwitch::of_key(key) {
             let on = self
-                .decoded::<bool>(switch.key())
-                .unwrap_or_else(|error| {
-                    self.damaged(&error);
-                    None
-                })
+                .lenient::<bool>(switch.key())
                 .unwrap_or_else(|| switch.declared());
             self.switches.insert(switch, on);
             return;

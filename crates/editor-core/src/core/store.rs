@@ -995,25 +995,21 @@ impl Core {
         {
             host.ensure_thread(thread);
         }
-        match self
-            .back
-            .iter()
-            .rposition(|shown| !matches!(shown, Screen::Settings(_)))
-        {
+        match self.workspace_index() {
             Some(index) => self.back[index] = screen,
             None => self.back.insert(0, screen),
         }
         self.screen_changed();
     }
-    fn screen_behind_settings(&self) -> Option<&Screen> {
+    fn workspace_index(&self) -> Option<usize> {
         self.back
             .iter()
-            .rev()
-            .find(|screen| !matches!(screen, Screen::Settings(_)))
+            .rposition(|screen| !matches!(screen, Screen::Settings(_)))
     }
     pub fn workspace_screen(&self) -> &Screen {
         if matches!(self.screen, Screen::Settings(_)) {
-            self.screen_behind_settings().unwrap_or(&self.screen)
+            self.workspace_index()
+                .map_or(&self.screen, |index| &self.back[index])
         } else {
             &self.screen
         }
@@ -1022,11 +1018,7 @@ impl Core {
         if !matches!(self.screen, Screen::Settings(_)) {
             return;
         }
-        if let Some(index) = self
-            .back
-            .iter()
-            .rposition(|screen| !matches!(screen, Screen::Settings(_)))
-        {
+        if let Some(index) = self.workspace_index() {
             self.back.truncate(index + 1);
             self.go_back();
             return;
@@ -1131,12 +1123,7 @@ impl Core {
             })?;
         self.hosts_file = file;
         self.forget_cached_host(id);
-        self.relay_configs.remove(id);
-        self.mcp_sign_ins.end_host(id);
-        if let Some(host) = self.hosts.remove(id) {
-            host.close();
-        }
-        self.dials.remove(id);
+        self.disconnect_host(id);
         self.forget_navigation_to(std::slice::from_ref(id));
         self.events.push(CoreEvent::HostsChanged);
         Ok(())
@@ -1159,12 +1146,7 @@ impl Core {
                     source: Box::new(source),
                 })?;
         }
-        self.relay_configs.remove(id);
-        self.mcp_sign_ins.end_host(id);
-        if let Some(host) = self.hosts.remove(id) {
-            host.close();
-        }
-        self.dials.remove(id);
+        self.disconnect_host(id);
         self.dial(id);
         self.events.push(CoreEvent::HostsChanged);
         Ok(PairAgain::Pairing)
@@ -1598,18 +1580,22 @@ impl Core {
             || matches!(self.account.local_forge(), LocalForge::Enrolled { machine_id } if machine_id == id.0)
             || (self.account.reading_local_forge() && self.paired_directly(id))
     }
+    fn disconnect_host(&mut self, id: &HostId) {
+        self.relay_configs.remove(id);
+        self.mcp_sign_ins.end_host(id);
+        if let Some(host) = self.hosts.remove(id) {
+            host.close();
+        }
+        self.dials.remove(id);
+    }
+
     fn drop_hosts(&mut self, ids: &[HostId]) {
         if ids.is_empty() {
             return;
         }
         for id in ids {
             self.forget_cached_host(id);
-            self.mcp_sign_ins.end_host(id);
-            if let Some(host) = self.hosts.remove(id) {
-                host.close();
-            }
-            self.relay_configs.remove(id);
-            self.dials.remove(id);
+            self.disconnect_host(id);
         }
         self.forget_navigation_to(ids);
         self.refresh_subscriptions();
@@ -1663,16 +1649,6 @@ impl Core {
             self.events.push(CoreEvent::AccessChanged);
             return;
         };
-        let reading = self.account.reading_local_forge();
-        let local = match self.account.local_forge() {
-            LocalForge::Enrolled { machine_id } => Some(machine_id),
-            LocalForge::Unknown
-            | LocalForge::Unenrolled
-            | LocalForge::Pending
-            | LocalForge::Claimed { .. }
-            | LocalForge::Revoked { .. }
-            | LocalForge::OtherAccount => None,
-        };
         let relay_enabled = self.account.relay_enabled();
         let stale: Vec<_> = self
             .hosts
@@ -1706,17 +1682,13 @@ impl Core {
         for id in &unreachable {
             self.dials.remove(id);
         }
-        if let Some(machine_id) = local.filter(|_| !reading) {
+        if let LocalForge::Enrolled { machine_id } = self.account.local_forge() {
             self.dial(&HostId(machine_id));
         }
-        if matches!(gate, EntryGate::Ready { .. }) {
-            for machine in access::live_machines(&profile) {
-                self.dial(&HostId(machine.id.clone()));
-            }
+        for machine in access::live_machines(&profile) {
+            self.dial(&HostId(machine.id.clone()));
         }
-        if matches!(gate, EntryGate::Ready { .. })
-            && let Some(screen) = self.pending_screen.take()
-        {
+        if let Some(screen) = self.pending_screen.take() {
             self.navigate(screen);
         }
         self.refresh_subscriptions();
@@ -1762,12 +1734,11 @@ impl Core {
         });
         match next.map(|(_, source)| source) {
             Some(Source::Account) => self.deliver_account(&mut receive),
-            Some(Source::Mcp) => self.deliver_mcp(&mut receive),
+            Some(Source::Mcp) => self.mcp_sign_ins.drain(),
             Some(Source::Opened) => {
                 if let Some(opened) = self.opened.drain_one() {
                     self.finish_dial(opened);
                 }
-                self.dispatch_events(&mut receive);
             }
             Some(Source::Saved) => {
                 if let Some(settled) = self.saves.settle(&mut self.settings) {
@@ -1776,9 +1747,8 @@ impl Core {
                     }
                     self.answer_setting_calls(&settled);
                 }
-                self.dispatch_events(&mut receive);
             }
-            Some(Source::Host(id)) => self.deliver_host(&id, &mut receive),
+            Some(Source::Host(id)) => self.deliver_host(&id),
             None => {}
         }
         self.dispatch_events(&mut receive);
@@ -1817,11 +1787,7 @@ impl Core {
         self.dispatch_events(receive);
         drop(acknowledgement);
     }
-    fn deliver_mcp(&mut self, receive: &mut impl FnMut(&mut Self, CoreEvent)) {
-        self.mcp_sign_ins.drain();
-        self.dispatch_events(receive);
-    }
-    fn deliver_host(&mut self, id: &HostId, receive: &mut impl FnMut(&mut Self, CoreEvent)) {
+    fn deliver_host(&mut self, id: &HostId) {
         if let Some(host) = self.hosts.get_mut(id) {
             host.drain();
             for event in host.take_telemetry() {
@@ -1846,7 +1812,6 @@ impl Core {
                 self.save_snapshot(id, std::sync::Arc::new(snapshot));
             }
         }
-        self.dispatch_events(receive);
     }
     fn dispatch_events(&mut self, receive: &mut impl FnMut(&mut Self, CoreEvent)) {
         while let Some(effect) = self.events.pop() {
@@ -1936,9 +1901,7 @@ impl Core {
     }
 }
 #[cfg(target_os = "ios")]
-fn device_name() -> String {
-    aqua::platform::device::name()
-}
+use aqua::platform::device::name as device_name;
 
 #[cfg(not(target_os = "ios"))]
 fn device_name() -> String {

@@ -666,18 +666,16 @@ pub(crate) async fn latest_version(
             .map_err(LatestVersionError::Get)?
             .trim()
             .to_owned(),
-        Feed::Npm {
-            package, dist_tag, ..
-        } => {
+        Feed::Npm { package, .. } => {
             let url = format!("{NPM_REGISTRY}/-/package/{}/dist-tags", npm_name(package));
             let tags = get_json(http, &url)
                 .await
                 .map_err(LatestVersionError::Get)?;
-            tags.get(dist_tag)
+            tags.get("latest")
                 .and_then(serde_json::Value::as_str)
                 .ok_or(LatestVersionError::NoTag {
                     package,
-                    tag: dist_tag,
+                    tag: "latest",
                 })?
                 .to_owned()
         }
@@ -703,11 +701,9 @@ pub(crate) async fn published_versions(
     http: &reqwest::Client,
     feed: Feed,
 ) -> Result<Vec<String>, GetError> {
-    let (package, channel) = match feed {
-        Feed::Claude { .. } => (CLAUDE_NPM_PACKAGE, "latest"),
-        Feed::Npm {
-            package, dist_tag, ..
-        } => (package, dist_tag),
+    let package = match feed {
+        Feed::Claude { .. } => CLAUDE_NPM_PACKAGE,
+        Feed::Npm { package, .. } => package,
         Feed::Antigravity { .. } => {
             let releases = antigravity_releases(http).await?;
             let mut versions: Vec<String> = releases
@@ -742,7 +738,7 @@ pub(crate) async fn published_versions(
             source,
         })?;
     let packument = parse_json(&url, &text)?;
-    Ok(channel_versions(&packument, channel))
+    Ok(release_versions(&packument))
 }
 
 const ANTIGRAVITY_UPDATER: &str =
@@ -823,29 +819,16 @@ async fn resolve_antigravity(
     Ok((format!("{build}{file}"), Expected::Sha512(digest)))
 }
 
-fn channel_versions(packument: &serde_json::Value, channel: &str) -> Vec<String> {
-    let on_channel = |version: &str| match version.split_once('-') {
-        None => channel == "latest",
-        Some((_, suffix)) => {
-            channel != "latest"
-                && suffix
-                    .strip_prefix(channel)
-                    .and_then(|rest| rest.strip_prefix('-'))
-                    .is_some_and(|number| {
-                        !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
-                    })
-        }
-    };
+fn release_versions(packument: &serde_json::Value) -> Vec<String> {
     let mut versions: Vec<String> = packument
         .get("versions")
         .and_then(serde_json::Value::as_object)
         .into_iter()
         .flat_map(serde_json::Map::keys)
-        .filter(|version| check_version(version).is_ok() && on_channel(version))
+        .filter(|version| !version.contains('-') && check_version(version).is_ok())
         .cloned()
         .collect();
     versions.sort_by(|left, right| compare_versions(right, left));
-    versions.dedup();
     versions.truncate(MAX_LISTED_VERSIONS);
     versions
 }
@@ -960,7 +943,7 @@ pub(crate) async fn resolve(
                 },
             )
         }
-        Feed::Npm { package, build, .. } => {
+        Feed::Npm { package, build } => {
             let (package, release) = match build {
                 NpmBuild::VersionSuffix(suffix) => (package, format!("{version}{suffix}")),
                 NpmBuild::Package(build) => (build, version.to_owned()),

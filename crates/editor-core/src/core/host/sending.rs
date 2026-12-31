@@ -167,13 +167,6 @@ impl Sends {
         self.creations.keys()
     }
 
-    fn failed(&self, id: &ThreadId) -> Option<&HandBack> {
-        match self.creations.get(id) {
-            Some(Creation::Failed { cause, .. }) => Some(cause),
-            Some(Creation::Sending { .. }) | None => None,
-        }
-    }
-
     pub(super) fn creating(&self, id: &ThreadId) -> bool {
         matches!(self.creations.get(id), Some(Creation::Sending { .. }))
     }
@@ -434,11 +427,14 @@ impl HostData {
     }
 
     pub(super) fn creation_failed(&self, thread: &ThreadId) -> Option<&HandBack> {
-        self.sends.failed(thread)
+        match self.sends.creations.get(thread) {
+            Some(Creation::Failed { cause, .. }) => Some(cause),
+            Some(Creation::Sending { .. }) | None => None,
+        }
     }
 
     pub(super) fn leave_failed_creation(&mut self, left: &ThreadId) {
-        if self.sends.failed(left).is_some() {
+        if self.creation_failed(left).is_some() {
             self.discard_creation(left);
         }
     }

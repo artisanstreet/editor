@@ -1,6 +1,23 @@
 use artisan_api::{EngineId, ItemKind, Sender, SenderMachine, TextContent, ThreadId};
 use test_support::scenario::{Key, Modifiers, NamedKey, Opening, Role, Scenario};
 
+fn parser_agent(machine: Option<SenderMachine>) -> ItemKind {
+    ItemKind::Agent {
+        name: Some("Claude Code".to_owned()),
+        description: TextContent::Inline("Port the parser".to_owned()),
+        prompt: None,
+        agent_id: None,
+        context_used: None,
+        model: None,
+        background: false,
+        result: None,
+        label: None,
+        engine: Some(EngineId::Claude),
+        thread: Some(ThreadId::from("thread-b")),
+        machine,
+    }
+}
+
 #[test]
 fn switching_forge_from_the_palette_retargets_the_composer_and_keeps_both_threads() {
     let mut editor = Scenario::replaying(EngineId::Claude, "reply")
@@ -52,23 +69,10 @@ fn an_agent_on_another_machine_opens_its_thread_there_and_names_who_sent_it() {
         )
         .item(
             "thread-a",
-            ItemKind::Agent {
-                name: Some("Claude Code".to_owned()),
-                description: TextContent::Inline("Port the parser".to_owned()),
-                prompt: None,
-                agent_id: None,
-                context_used: None,
-                model: None,
-                background: false,
-                result: None,
-                label: None,
-                engine: Some(EngineId::Claude),
-                thread: Some(ThreadId::from("thread-b")),
-                machine: Some(SenderMachine {
-                    id: "mch_scenario1".to_owned(),
-                    label: "Studio".to_owned(),
-                }),
-            },
+            parser_agent(Some(SenderMachine {
+                id: "mch_scenario1".to_owned(),
+                label: "Studio".to_owned(),
+            })),
         )
         .forge("Studio")
         .thread("thread-b", "Port the parser")
@@ -117,23 +121,7 @@ fn an_agent_on_this_machine_opens_its_own_thread_with_a_composer() {
             "thread-a",
             test_support::items::user_message("Have an agent port the parser"),
         )
-        .item(
-            "thread-a",
-            ItemKind::Agent {
-                name: Some("Claude Code".to_owned()),
-                description: TextContent::Inline("Port the parser".to_owned()),
-                prompt: None,
-                agent_id: None,
-                context_used: None,
-                model: None,
-                background: false,
-                result: None,
-                label: None,
-                engine: Some(EngineId::Claude),
-                thread: Some(ThreadId::from("thread-b")),
-                machine: None,
-            },
-        )
+        .item("thread-a", parser_agent(None))
         .thread("thread-b", "Port the parser")
         .item(
             "thread-b",

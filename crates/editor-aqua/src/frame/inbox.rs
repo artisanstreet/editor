@@ -369,8 +369,8 @@ pub(super) fn avatar(
 
 fn conversation_row(
     core: &Core,
-    host: &crate::core::HostData,
-    project: &artisan_api::ProjectId,
+    (host, project): (&crate::core::HostData, &artisan_api::ProjectId),
+    ready: bool,
     label: String,
     theme: &ArtisanTheme,
     emit: &Rc<dyn Fn(ViewAction)>,
@@ -413,7 +413,7 @@ fn conversation_row(
         label.clone(),
     )
     .selected(selected)
-    .disabled(!host.can_open_conversation(&id))
+    .disabled(!ready)
     .on_activate(move || emit(action.clone()));
     match layout {
         Layout::Expanded => {
@@ -465,20 +465,28 @@ fn conversations(
     let rows = crate::sidebar::grouping::conversations(core)
         .into_iter()
         .map(|item| {
-            let row = conversation_row(core, item.host, item.id, item.label, theme, emit, layout);
+            let row = conversation_row(
+                core,
+                (item.host, item.id),
+                item.ready(),
+                item.label,
+                theme,
+                emit,
+                layout,
+            );
             view::project_actions(row, &item.group.key, item.group.label, emit)
         });
     let grow = Style::new().flex_grow(1.0).min_height(Length::Px(0.0));
     let personal = ProjectId::scratch();
-    let pending =
-        matches!(layout, Layout::Expanded) && !host.can_open_conversation(&personal.conversation());
+    let ready = crate::sidebar::grouping::personal_ready(core, host);
+    let pending = matches!(layout, Layout::Expanded) && !ready;
     Container::column()
         .style(grow.clone())
         .spaced(Space::S8)
         .child(conversation_row(
             core,
-            host,
-            &personal,
+            (host, &personal),
+            ready,
             host.settings.daemon_profile().name.clone(),
             theme,
             emit,

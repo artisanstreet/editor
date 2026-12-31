@@ -1,7 +1,6 @@
 use artisan_api::desktop::shared::Rotation;
 
 const SCRGB_WHITE: f32 = 1000.0;
-const HALVES: usize = 1 << 16;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Rows<'a> {
@@ -67,7 +66,6 @@ impl Tones {
     pub(super) fn new(white: u32) -> Self {
         let brightness = white as f32 / SCRGB_WHITE;
         let linear: Vec<f32> = (0..=u16::MAX).map(|bits| half(bits) / brightness).collect();
-        debug_assert_eq!(linear.len(), HALVES, "every half value has a tone");
         let encoded = linear.iter().map(|value| encode(*value)).collect();
         Self { linear, encoded }
     }

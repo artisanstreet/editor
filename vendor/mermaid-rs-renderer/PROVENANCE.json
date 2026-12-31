@@ -16,7 +16,7 @@
     "license": "MIT",
     "license_file": "LICENSE"
   },
-  "reproduce": "Extract the archive, keep the retained_files paths, then run patch -p1 < fork.patch inside archive_root.",
+  "reproduce": "Extract the archive, keep the retained_files paths and run patch -p1 < fork.patch inside archive_root. Copy vcs_test_inputs at their recorded paths from the repository at upstream.vcs.git.sha1.",
   "changes": [
     {
       "file": "Cargo.toml",
@@ -32,11 +32,11 @@
     },
     {
       "file": "src/render.rs",
-      "reason": "PNG output (write_output_png, resvg colour and font helpers and their tests) removed; write_output_svg returns WriteOutputSvgError instead of anyhow."
+      "reason": "PNG output (write_output_png, resvg colour and font helpers and their tests) removed; write_output_svg returns WriteOutputSvgError instead of anyhow. Draw timeline sections at measured positions. Pair timeline card and foreground colors from the same theme. Use the measured entity table for type labels and badges. Draw Sankey labels above the ribbons beside their own nodes."
     },
     {
       "file": "src/parser.rs",
-      "reason": "Dead parse_xy_series_line removed; parse_mermaid returns ParseMermaidError instead of anyhow."
+      "reason": "Dead parse_xy_series_line removed; parse_mermaid returns ParseMermaidError instead of anyhow. Classify decimal durations before dates. Accept continuations only within a timeline period. Read activation markers as part of arrows and close the sender on return."
     },
     {
       "file": "src/error.rs",
@@ -49,6 +49,46 @@
     {
       "file": "src/layout_dump.rs",
       "reason": "write_layout_dump returns WriteLayoutDumpError instead of anyhow."
+    },
+    {
+      "file": "src/layout/gantt.rs",
+      "reason": "Use the previous task end for implicit starts on the same day scale as explicit dates."
+    },
+    {
+      "file": "src/layout/sankey.rs",
+      "reason": "Fit all nodes in each rank, reserve space for labels on small flows and stack both ends of each link."
+    },
+    {
+      "file": "src/layout/timeline.rs",
+      "reason": "Reserve measured space for each section in both directions."
+    },
+    {
+      "file": "src/layout/routing.rs",
+      "reason": "Keep routes clear of the actual header label."
+    },
+    {
+      "file": "src/layout/types.rs",
+      "reason": "Share the label center with routing and drawing."
+    },
+    {
+      "file": "src/layout/flowchart/edge_pipeline.rs",
+      "reason": "Pass the diagram kind when locating subgraph labels."
+    },
+    {
+      "file": "src/layout/flowchart/manual_layout.rs",
+      "reason": "Break visually tied rank positions by their original order."
+    },
+    {
+      "file": "src/validator.rs",
+      "reason": "Share header, declaration and sequence message parsing with the diagram parser."
+    },
+    {
+      "file": "src/layout/mod.rs",
+      "reason": "Reserve measured width for entity columns."
+    },
+    {
+      "file": "src/layout/text.rs",
+      "reason": "Compute entity table widths from the same glyph estimates as other diagrams."
     }
   ],
   "omitted_upstream_files": [
@@ -219,7 +259,7 @@
     {
       "path": "Cargo.toml",
       "upstream_sha256": "bb6608279e265d7e7cca1b34bd04a3cae00e565dbce9f58f5aa42db691398098",
-      "sha256": "de83130136ce0315760cdd7750a28989451ac156e90528924271ecfc4e4953f3",
+      "sha256": "ce915f9122fd746a09b0bd14d3f15558f2d3cabfbd4a648dec775a3ac1ed0750",
       "modified": true
     },
     {
@@ -285,14 +325,14 @@
     {
       "path": "src/layout/flowchart/aspect_fold.rs",
       "upstream_sha256": "0453f46fbdd8865cfde4d2043c96701af5aedb1dfc65bf0ede040ad301cd1a8e",
-      "sha256": "0453f46fbdd8865cfde4d2043c96701af5aedb1dfc65bf0ede040ad301cd1a8e",
-      "modified": false
+      "sha256": "1addfef90e58d22c5cc7058f763ba3b22764ec24f0769efef89a0790624820f0",
+      "modified": true
     },
     {
       "path": "src/layout/flowchart/edge_pipeline.rs",
       "upstream_sha256": "374815fa4409946977a4e5799b0622f6c26ef971446acb54f5acf30f8c38d066",
-      "sha256": "374815fa4409946977a4e5799b0622f6c26ef971446acb54f5acf30f8c38d066",
-      "modified": false
+      "sha256": "dfcbe459b4642c872a3796368cced04710d19a622b3dfca0029cafe282c772d3",
+      "modified": true
     },
     {
       "path": "src/layout/flowchart/finalize.rs",
@@ -303,8 +343,8 @@
     {
       "path": "src/layout/flowchart/manual_layout.rs",
       "upstream_sha256": "81b7d0a2e4949bbdf2ed193e8bbb10220accb70b1fa87510f97e5396806c5ba0",
-      "sha256": "81b7d0a2e4949bbdf2ed193e8bbb10220accb70b1fa87510f97e5396806c5ba0",
-      "modified": false
+      "sha256": "4e5693a06f4029128cd516d535583cb84e561b253af19ae31618d58760650133",
+      "modified": true
     },
     {
       "path": "src/layout/flowchart/mod.rs",
@@ -339,8 +379,8 @@
     {
       "path": "src/layout/flowchart/post_route.rs",
       "upstream_sha256": "b4347dacd850f0cb1919a885c43aa50c7851f3cc83d6e2e8715b21c2bac68d22",
-      "sha256": "b4347dacd850f0cb1919a885c43aa50c7851f3cc83d6e2e8715b21c2bac68d22",
-      "modified": false
+      "sha256": "9d228136aee08cbe12ec7d5d67ab73bc1be042b7c66d303dfc6e88b41e169fb8",
+      "modified": true
     },
     {
       "path": "src/layout/flowchart/roles.rs",
@@ -369,8 +409,8 @@
     {
       "path": "src/layout/gantt.rs",
       "upstream_sha256": "580a7aa6790a6f8bb29525abd0cf71f70a2da982a7cc099065d7058ed47c613c",
-      "sha256": "580a7aa6790a6f8bb29525abd0cf71f70a2da982a7cc099065d7058ed47c613c",
-      "modified": false
+      "sha256": "06c3768359c49532b8bbc4e7ebbcb33716dc1562739022db5a298a3e49296ca4",
+      "modified": true
     },
     {
       "path": "src/layout/geometry.rs",
@@ -417,14 +457,14 @@
     {
       "path": "src/layout/mod.rs",
       "upstream_sha256": "2e2ffb1df1d4cd0f893173ad2a86a69acd6868ae8d56f53c4f4f982c5ee91e60",
-      "sha256": "2e2ffb1df1d4cd0f893173ad2a86a69acd6868ae8d56f53c4f4f982c5ee91e60",
-      "modified": false
+      "sha256": "202d58aecd7b9921eda83163aab2cffb732e65bc506b3dafe0186a1081828de5",
+      "modified": true
     },
     {
       "path": "src/layout/pie.rs",
       "upstream_sha256": "538eabd56252ef4ba1334ceb8dad026c40738986b9b6e56a1bdf384e5b1c0563",
-      "sha256": "538eabd56252ef4ba1334ceb8dad026c40738986b9b6e56a1bdf384e5b1c0563",
-      "modified": false
+      "sha256": "8ce0c8e5936ddc63de38e53623fb92c741268989594fcffd06d13f1b09fe13b2",
+      "modified": true
     },
     {
       "path": "src/layout/quadrant.rs",
@@ -447,14 +487,14 @@
     {
       "path": "src/layout/routing.rs",
       "upstream_sha256": "f8c4590a8f3dd02b043da38cea7b5273ff3508ded9c8e958f3dabf9a47e82f04",
-      "sha256": "f8c4590a8f3dd02b043da38cea7b5273ff3508ded9c8e958f3dabf9a47e82f04",
-      "modified": false
+      "sha256": "3f25d777706a607482555173c2777e3ee94816a159f4c5d9c094bdeb1b43acf3",
+      "modified": true
     },
     {
       "path": "src/layout/sankey.rs",
       "upstream_sha256": "82e1bf2cd29b4f41e3a342ea5c482695b363cde456e6dc3656c0f458cc2f6c22",
-      "sha256": "82e1bf2cd29b4f41e3a342ea5c482695b363cde456e6dc3656c0f458cc2f6c22",
-      "modified": false
+      "sha256": "5cba5b971e42d8d9bccbf2c9e29e2106fda80e5969ea4ec0361db31a2ddd71ea",
+      "modified": true
     },
     {
       "path": "src/layout/sequence.rs",
@@ -471,14 +511,14 @@
     {
       "path": "src/layout/text.rs",
       "upstream_sha256": "dd2e6d8c74588e5e3cc2c769d61b4bb6e28b8e90c26e7d42b0b15a8e7ba7f172",
-      "sha256": "dd2e6d8c74588e5e3cc2c769d61b4bb6e28b8e90c26e7d42b0b15a8e7ba7f172",
-      "modified": false
+      "sha256": "61f399019f94a1c1c0e61c8731bf3d468a2db710fcd882852124cb5b0468c74d",
+      "modified": true
     },
     {
       "path": "src/layout/timeline.rs",
       "upstream_sha256": "dfd95f065f487237803c51d0f2af62fbd62ce8f68455bceedfe479884a1f3631",
-      "sha256": "dfd95f065f487237803c51d0f2af62fbd62ce8f68455bceedfe479884a1f3631",
-      "modified": false
+      "sha256": "44da8bb5c1c0986ee8094aa1941de3e6e662dfc06bb1cf1a7b1db3d361460edb",
+      "modified": true
     },
     {
       "path": "src/layout/treemap.rs",
@@ -489,8 +529,8 @@
     {
       "path": "src/layout/types.rs",
       "upstream_sha256": "f0a6da95b0dfbb35e506f84efa6ff0d98c4d0467d9925d79c05e5be685f77b3f",
-      "sha256": "f0a6da95b0dfbb35e506f84efa6ff0d98c4d0467d9925d79c05e5be685f77b3f",
-      "modified": false
+      "sha256": "f733f27f45c27702d08ca1c0aed2016dfc1eb1b1381d6b74d6be05650cf11d75",
+      "modified": true
     },
     {
       "path": "src/layout/xychart.rs",
@@ -507,19 +547,19 @@
     {
       "path": "src/lib.rs",
       "upstream_sha256": "9a1c36a3b8c2f4288370b6fe7d6757289c44a2e86e2c36c14a342e28887b4981",
-      "sha256": "756bb635a9ded452fc738331b7a0803f99c639acabca0bb0438474debf726a7d",
+      "sha256": "034daef6cd3c7634494eac52a5c796e4403d6d7c2d32990607c003790e2d7885",
       "modified": true
     },
     {
       "path": "src/parser.rs",
       "upstream_sha256": "043aa5df6e944be02e50d879a2c4c384fae4dd9a06ad540b5e8c8b55d6972dd1",
-      "sha256": "72ec809e476da4fb3976d92c22febb310a7690ad913bd60de58c69f22cd14f47",
+      "sha256": "f529967ea92b830d9e9d0e8c37cbc56142e759c1cdd61a44c842c2163fac80c0",
       "modified": true
     },
     {
       "path": "src/render.rs",
       "upstream_sha256": "026efceab06b86752789ea2b5c37ecac569b8cd020f97c776f444bec0a2166b4",
-      "sha256": "4ca17dd6ab6df2a3d2da2c56498602c1c06a24d3034f00e2bb0dc94db2034ece",
+      "sha256": "3dc74febf9f0a6f80151d847f53bc3512191a60e6e69242e15be053bbbe94edf",
       "modified": true
     },
     {
@@ -531,8 +571,8 @@
     {
       "path": "src/theme.rs",
       "upstream_sha256": "ce95f8a04b874883625e87290aaaba9fd479a1ffd8ec1da1b5232fb521818176",
-      "sha256": "ce95f8a04b874883625e87290aaaba9fd479a1ffd8ec1da1b5232fb521818176",
-      "modified": false
+      "sha256": "9b1c5f81d8aeb98b3c62ef288318f70c60dd9b7721e6e11506042dd3aa5c8c7b",
+      "modified": true
     },
     {
       "path": "src/unicode_width.rs",
@@ -543,8 +583,30 @@
     {
       "path": "src/validator.rs",
       "upstream_sha256": "5666cab595214a3a2b60eb069248416effa26bdec9b38c4743cec54d1f2c83ef",
-      "sha256": "5666cab595214a3a2b60eb069248416effa26bdec9b38c4743cec54d1f2c83ef",
-      "modified": false
+      "sha256": "a29f0814b0db60d95042ed7ffabb938c69003e0b087d0f4ff21a3df87b9e9033",
+      "modified": true
+    }
+  ],
+  "vcs_test_inputs": [
+    {
+      "path": "docs/comparison_sources/er_blog.mmd",
+      "sha256": "0da9ad4cb6cb3a350702b8d7941bccadacd38169149efdf1960b2d2ea0edb075"
+    },
+    {
+      "path": "docs/comparison_sources/flowchart_cycles.mmd",
+      "sha256": "a521a3fd4dca63247b44b2a945343f549eeec65120c87366d0a3afc60f2834be"
+    },
+    {
+      "path": "docs/comparison_sources/flowchart_dense.mmd",
+      "sha256": "58aa699aae999e22c5ce76e9fd347b09950a48b7b511d4d8fb4d84e440633ba2"
+    },
+    {
+      "path": "docs/comparison_sources/flowchart_opaque.mmd",
+      "sha256": "6436bd1c9f897bf4387e3cfa67be332797104ae6fead6faeb271ada6d75af783"
+    },
+    {
+      "path": "docs/comparison_sources/flowchart_subgraph_dir.mmd",
+      "sha256": "0108d4cea98754a9c001f7cf01d09d6f81536b9365a1df6872853448298cb97c"
     }
   ]
 }

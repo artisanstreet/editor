@@ -178,14 +178,7 @@ const fn gateway(backend: std::net::SocketAddr) -> std::net::SocketAddr {
     backend
 }
 
-#[tokio::test(flavor = "multi_thread")]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one scenario preserves an original run across promotion, steering, answering, cancellation and retirement"
-)]
-async fn new_turns_use_the_replacement_while_old_turns_keep_their_identity_and_control_channels() {
-    let directory = tempfile::tempdir().unwrap();
-    let data = directory.path();
+async fn generation_threads(data: &std::path::Path, count: usize) -> (Store, Vec<ThreadId>) {
     let store = Store::open(data).unwrap();
     let binary = data
         .join("engines/claude/versions/1.0.0")
@@ -201,8 +194,8 @@ async fn new_turns_use_the_replacement_while_old_turns_keep_their_identity_and_c
         })
         .await
         .unwrap();
-    let mut threads = Vec::new();
-    for _ in 0..2 {
+    let mut threads = Vec::with_capacity(count);
+    for _ in 0..count {
         threads.push(
             store
                 .create_thread(CreateThread {
@@ -218,6 +211,18 @@ async fn new_turns_use_the_replacement_while_old_turns_keep_their_identity_and_c
                 .id,
         );
     }
+    (store, threads)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one scenario preserves an original run across promotion, steering, answering, cancellation and retirement"
+)]
+async fn new_turns_use_the_replacement_while_old_turns_keep_their_identity_and_control_channels() {
+    let directory = tempfile::tempdir().unwrap();
+    let data = directory.path();
+    let (store, threads) = generation_threads(data, 2).await;
     let registry = Registry::open(data).unwrap();
     let old_starts = Arc::new(AtomicUsize::new(0));
     let new_starts = Arc::new(AtomicUsize::new(0));
@@ -338,38 +343,7 @@ struct Overlap {
 async fn overlap(held: &[&str]) -> Overlap {
     let directory = tempfile::tempdir().unwrap();
     let data = directory.path();
-    let store = Store::open(data).unwrap();
-    let binary = data
-        .join("engines/claude/versions/1.0.0")
-        .join(forge_engines::host_entry(EngineId::Claude).unwrap());
-    std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
-    std::fs::write(binary, "").unwrap();
-    std::fs::write(data.join("engines/claude/current"), "1.0.0").unwrap();
-    let project = store
-        .create_project(CreateProject {
-            id: ProjectId::new(),
-            path: data.display().to_string(),
-            name: None,
-        })
-        .await
-        .unwrap();
-    let mut threads = Vec::new();
-    for _ in 0..3 {
-        threads.push(
-            store
-                .create_thread(CreateThread {
-                    id: ThreadId::new(),
-                    project_id: project.id.clone(),
-                    config: EngineConfig::new(EngineId::Claude),
-                    title: None,
-                    parent_thread_id: None,
-                    spawned_by: None,
-                })
-                .await
-                .unwrap()
-                .id,
-        );
-    }
+    let (store, threads) = generation_threads(data, 3).await;
     let registry = Registry::open(data).unwrap();
     let release = Arc::new(Notify::new());
     let (old, _) = generation(
@@ -703,31 +677,70 @@ async fn suggestions_through(
 }
 
 async fn relaying_both_ways(overlap: &Overlap) {
-    for (from, to) in [(&overlap.old, &overlap.new), (&overlap.new, &overlap.old)] {
-        let mut arriving = to.store().subscribe();
-        test_support::wait::within(
-            "live events to reach the other generation",
-            test_support::wait::LIVENESS,
-            async {
-                let mut probes = tokio::time::interval(Duration::from_millis(20));
-                loop {
-                    tokio::select! {
-                        _ = probes.tick() => from.store().publish_live(artisan_api::Event::Setting {
-                            key: "probe".into(),
-                            value: serde_json::Value::Null,
-                        }),
-                        published = arriving.recv() => if matches!(
-                            &published.expect("the store stays open").event,
-                            artisan_api::Event::Setting { key, .. } if key == "probe"
-                        ) {
-                            return;
-                        },
-                    }
+    relaying(&overlap.old, &overlap.new).await;
+    relaying(&overlap.new, &overlap.old).await;
+}
+
+async fn relaying(from: &Hub, to: &Hub) {
+    let mut arriving = to.store().subscribe();
+    test_support::wait::within(
+        "live events to reach the other generation",
+        test_support::wait::LIVENESS,
+        async {
+            let mut probes = tokio::time::interval(Duration::from_millis(20));
+            loop {
+                tokio::select! {
+                    _ = probes.tick() => from.store().publish_live(artisan_api::Event::Setting {
+                        key: "probe".into(),
+                        value: serde_json::Value::Null,
+                    }),
+                    published = arriving.recv() => if matches!(
+                        &published.expect("the store stays open").event,
+                        artisan_api::Event::Setting { key, .. } if key == "probe"
+                    ) {
+                        return;
+                    },
                 }
-            },
-        )
-        .await;
-    }
+            }
+        },
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_first_registry_read_does_not_strand_the_live_relay() {
+    let directory = tempfile::tempdir().unwrap();
+    let data = directory.path();
+    let (store, _) = generation_threads(data, 0).await;
+    let registry = Registry::open(data).unwrap();
+    let (old, _) = generation(data, &registry, "old", Arc::default(), Arc::default()).await;
+    let (new, _) = generation(data, &registry, "new", Arc::default(), Arc::default()).await;
+
+    let member = new.generation().unwrap().member();
+    let file = registry
+        .root()
+        .join("generations")
+        .join(&member.id)
+        .with_extension("json");
+    let registration = std::fs::read(&file).unwrap();
+    std::fs::write(&file, "{").unwrap();
+    let committed = store
+        .set_setting("during-handover".into(), true.into())
+        .await
+        .unwrap();
+    old.generation()
+        .unwrap()
+        .set_phase(runtime::Phase::Draining);
+    test_support::wait::eventually(
+        "the first handover sync",
+        Duration::from_secs(10),
+        || async { old.store().head() >= committed },
+    )
+    .await;
+    std::fs::write(file, registration).unwrap();
+
+    relaying(&new, &old).await;
+    runtime::request(member, &Command::Stop).await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]

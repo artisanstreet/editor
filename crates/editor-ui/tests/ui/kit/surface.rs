@@ -78,6 +78,10 @@ fn a_banded_card_keeps_the_card_padding_outside_and_none_at_its_seams() {
     );
 }
 
+#[expect(
+    clippy::disallowed_types,
+    reason = "the renderer reports the fill as an Aqua paint value"
+)]
 fn painted_fill(
     surface: Surface,
     theme: &editor_ui::theme::ArtisanTheme,

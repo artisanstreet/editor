@@ -194,6 +194,14 @@ impl Decoder {
                     self.reply(rpc, json!({ "answers": {} }));
                     return;
                 }
+                if request.questions.iter().any(|question| question.is_secret) {
+                    self.reply_error(
+                        rpc,
+                        crate::rpc::INVALID_PARAMS,
+                        "Artisan cannot accept secret answers in chat",
+                    );
+                    return;
+                }
                 let Some(questions) = user_questions(request.questions) else {
                     let message = "ChatGPT supplied malformed user-input prompts or options";
                     tracing::warn!(thread, item = key, request = %rpc, message);
@@ -516,7 +524,7 @@ impl Decoder {
         questions: Option<Value>,
         out: &mut Vec<EngineEvent>,
     ) {
-        let Some(questions) = questions.filter(|value| !value.is_null()) else {
+        let Some(questions) = questions else {
             return;
         };
         let native: Vec<AsyncQuestion> = match serde_json::from_value(questions) {
@@ -587,7 +595,7 @@ impl Decoder {
 }
 
 fn user_questions(questions: Vec<UserQuestion>) -> Option<Vec<Question>> {
-    let questions = questions
+    questions
         .into_iter()
         .map(|question| {
             let options = question
@@ -617,8 +625,7 @@ fn user_questions(questions: Vec<UserQuestion>) -> Option<Vec<Question>> {
                 options: options.into(),
             })
         })
-        .collect::<Option<Vec<_>>>()?;
-    (!questions.is_empty()).then_some(questions)
+        .collect()
 }
 
 fn strip_nulls(value: &Value) -> Value {

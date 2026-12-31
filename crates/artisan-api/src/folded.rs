@@ -4,7 +4,8 @@ use icu_normalizer::properties::CanonicalCombiningClassMapBorrowed;
 use std::borrow::Cow;
 use std::ops::Range;
 
-pub(crate) fn needle(text: &str) -> Cow<'_, str> {
+#[must_use]
+pub fn needle(text: &str) -> Cow<'_, str> {
     let nfd = DecomposingNormalizerBorrowed::new_nfd();
     match CaseMapper::new().fold_string(text) {
         Cow::Borrowed(value) => nfd.normalize(value),
@@ -15,7 +16,8 @@ pub(crate) fn needle(text: &str) -> Cow<'_, str> {
     }
 }
 
-pub(crate) fn text(text: &str) -> String {
+#[must_use]
+pub fn text(text: &str) -> String {
     fold_clusters(text, |_, _| ())
 }
 
@@ -56,16 +58,17 @@ struct ClusterMapping {
 }
 
 #[derive(Debug)]
-pub(crate) struct Folded {
+pub struct Folded {
     text: String,
     mappings: Vec<ClusterMapping>,
 }
 
 impl Folded {
-    pub(crate) fn new(original: &str) -> Self {
+    #[must_use]
+    pub fn new(original: &str) -> Self {
         let mut mappings = Vec::new();
         let offset =
-            |i| u32::try_from(i).expect("invariant: a normalized 64 KiB search field fits in u32");
+            |i| u32::try_from(i).expect("invariant: a normalized search field fits in u32");
         let text = fold_clusters(original, |folded, end| {
             mappings.push(ClusterMapping {
                 folded: offset(folded.start)..offset(folded.end),
@@ -87,7 +90,8 @@ impl Folded {
         }
     }
 
-    pub(crate) fn find(&self, needle: &str) -> Option<Range<usize>> {
+    #[must_use]
+    pub fn find(&self, needle: &str) -> Option<Range<usize>> {
         if needle.is_empty() {
             return None;
         }

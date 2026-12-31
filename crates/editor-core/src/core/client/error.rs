@@ -341,25 +341,7 @@ impl ForgeFault {
 
     #[must_use]
     pub(crate) const fn of(failure: &Failure) -> Self {
-        match failure {
-            Failure::Auth(_) => Self::Unauthorized,
-            Failure::Legacy { code } => Self::of_code(*code),
-            Failure::Thread(_)
-            | Failure::Run(_)
-            | Failure::Draft(_)
-            | Failure::Setting(_)
-            | Failure::Project(_)
-            | Failure::Mcp(_)
-            | Failure::Agent(_)
-            | Failure::Resource(_)
-            | Failure::Extension(_)
-            | Failure::Engine(_)
-            | Failure::Internal => Self::of_code(failure.code()),
-        }
-    }
-
-    const fn of_code(code: ErrorCode) -> Self {
-        match code {
+        match failure.code() {
             ErrorCode::NotFound => Self::Unrecognised,
             ErrorCode::Unauthorized => Self::Unauthorized,
             ErrorCode::VersionMismatch => Self::Incompatible(Outdated::Unclear),

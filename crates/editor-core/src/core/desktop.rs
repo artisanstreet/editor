@@ -6,9 +6,9 @@ mod outbox;
 mod painter;
 mod session;
 
+pub use artisan_api::desktop::keys::physical;
 pub use canvas::{Patch, Strokes};
 pub use feed::{Clip, Ended, Feed, Film, Link, News, ProtocolError, Shape, Status};
-pub use legacy::keys::physical;
 pub use outbox::{Order, Remote, Wish};
 
 use crate::core::{ForgeClient, runtime::runtime};

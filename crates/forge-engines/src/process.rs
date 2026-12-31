@@ -258,10 +258,7 @@ fn spawn_now(
                 .iter()
                 .flat_map(crate::customise::GatewayConfig::env),
         )
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+        .stdin(Stdio::piped());
     let trace = turn
         .trace_dir
         .as_deref()
@@ -325,21 +322,24 @@ impl OwnedChild {
         }
     }
 
+    fn start_teardown(&mut self) -> Option<tokio::sync::oneshot::Receiver<()>> {
+        let teardown = self.teardown.take()?;
+        self.start_kill();
+        teardown.start()
+    }
+
     pub(crate) async fn end(&mut self) {
-        if let Some(teardown) = self.teardown.take() {
-            self.start_kill();
-            tokio::task::spawn_blocking(move || teardown.run())
+        if let Some(finished) = self.start_teardown() {
+            finished
                 .await
                 .expect("invariant: ending an engine's process tree does not panic");
         }
     }
 }
+
 impl Drop for OwnedChild {
     fn drop(&mut self) {
-        if let Some(teardown) = self.teardown.take() {
-            self.start_kill();
-            teardown.detach();
-        }
+        drop(self.start_teardown());
     }
 }
 
@@ -349,37 +349,32 @@ struct Teardown {
 }
 
 impl Teardown {
-    fn run(self) {
-        end_tree(&self.tree);
-    }
-
-    fn detach(self) {
-        let (handing, handed) = std::sync::mpsc::channel::<Self>();
+    fn start(self) -> Option<tokio::sync::oneshot::Receiver<()>> {
+        let (done, finished) = tokio::sync::oneshot::channel();
         let reaper = std::thread::Builder::new()
             .name("engine-teardown".to_owned())
             .spawn(move || {
-                if let Ok(teardown) = handed.recv() {
-                    teardown.run();
+                drop(self);
+                if done.send(()).is_err() {
+                    tracing::trace!("the engine process tree ended after its owner left");
                 }
             });
         match reaper {
-            Ok(_detached) => {
-                if let Err(std::sync::mpsc::SendError(teardown)) = handing.send(self) {
-                    teardown.run();
-                }
-            }
+            Ok(_) => Some(finished),
             Err(error) => {
-                tracing::warn!(%error, "no thread to end an engine's process tree on; ending it here");
-                self.run();
+                tracing::warn!(%error, "no reaper thread available, ended the process tree locally");
+                None
             }
         }
     }
 }
 
-fn end_tree(tree: &forge_isolation::EngineTree) {
-    if let Err(failure) = tree.end() {
-        let error: &dyn std::error::Error = &failure;
-        tracing::warn!(error, "an engine run's processes may outlive it");
+impl Drop for Teardown {
+    fn drop(&mut self) {
+        if let Err(failure) = self.tree.end() {
+            let error: &dyn std::error::Error = &failure;
+            tracing::warn!(error, "an engine run's processes may outlive it");
+        }
     }
 }
 
@@ -428,7 +423,7 @@ pub(crate) fn owned_command(
             })
         }
         Err(source) => {
-            Teardown { tree }.detach();
+            drop(Teardown { tree }.start());
             Err(SpawnError::Start { program, source })
         }
     }
@@ -636,10 +631,7 @@ pub async fn probe(
     timeout: std::time::Duration,
     limit: usize,
 ) -> Result<std::process::Output, ProbeError> {
-    command
-        .kill_on_drop(true)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    command.stderr(Stdio::piped());
     let captured = Arc::new(Mutex::new(Vec::new()));
     let mut process = spawn_command(
         command,

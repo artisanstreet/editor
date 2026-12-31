@@ -442,7 +442,7 @@ impl MarkdownPresenter {
         for (row, slot) in &mut *self.leaves.borrow_mut() {
             slot.stamp = match (slot.stamp, marks) {
                 (Some(stamp), Some(marks))
-                    if *row < document.len()
+                    if *row < document.shape.len()
                         && mention_hash(&document.mentions(*row, marks)?) == stamp.mentions =>
                 {
                     Some(stamp)

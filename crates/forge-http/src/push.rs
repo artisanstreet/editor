@@ -1,7 +1,4 @@
-use crate::sync::MachineIdentity;
-use artisan_account::{
-    CoreMachineClient, MachineCredential, network::NetworkError, network::push::Kind,
-};
+use artisan_account::{CoreMachineClient, network::NetworkError, network::push::Kind};
 use artisan_api::{RunOutcome, ThreadId};
 use forge_store::{Attention, CurrentAttention, Store};
 use futures::StreamExt as _;
@@ -115,23 +112,17 @@ async fn forward(store: &Store, core: &CoreMachineClient, changes: Receiver<Atte
     }).await;
 }
 
-pub(crate) async fn run(identity: MachineIdentity, store: Store, shutdown: CancellationToken) {
-    let credentials = MachineCredential::new(
-        identity.account_id,
-        identity.machine_id.clone(),
-        identity.secret,
-    );
-    let core = match CoreMachineClient::new(&crate::core::core_base_url(None), credentials) {
-        Ok(core) => core,
-        Err(error) => {
-            tracing::warn!(machine = %identity.machine_id, error = diagnostics::chain(&error), "cannot send device notifications");
-            return;
-        }
-    };
-    tokio::select! {
-        () = shutdown.cancelled() => {}
-        () = forward(&store, &core, store.subscribe_attention()) => {}
-    }
+pub(crate) fn start(
+    store: &Store,
+    core: CoreMachineClient,
+    shutdown: &CancellationToken,
+    tasks: &tokio_util::task::TaskTracker,
+) {
+    let changes = store.subscribe_attention();
+    let store = store.clone();
+    tasks.spawn(shutdown.clone().run_until_cancelled_owned(async move {
+        forward(&store, &core, changes).await;
+    }));
 }
 
 #[cfg(test)]

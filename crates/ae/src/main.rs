@@ -192,6 +192,7 @@ enum ForgeCommand {
 enum DevicesCommand {
     #[command(about = "Unpair a device (asks which); the id may be shortened")]
     Revoke {
+        #[arg(value_parser = clap::builder::NonEmptyStringValueParser::new())]
         id: Option<String>,
         #[arg(long, short)]
         yes: bool,

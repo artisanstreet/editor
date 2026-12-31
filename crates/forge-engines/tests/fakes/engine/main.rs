@@ -99,10 +99,10 @@ fn append(path: &Path, text: &str) {
 }
 
 fn wait_at_gate(variable: &str) {
-    let gate = std::env::var_os(variable).expect("the scenario names its gate");
+    let gate = std::env::var_os(variable).unwrap_or_else(|| panic!("missing {variable}"));
     File::open(gate)
         .and_then(|gate| gate.lock_shared())
-        .expect("the test opens the gate");
+        .unwrap_or_else(|error| panic!("wait for {variable}: {error}"));
 }
 
 fn alive(name: &str) -> File {

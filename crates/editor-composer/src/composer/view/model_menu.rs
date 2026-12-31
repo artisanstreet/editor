@@ -44,14 +44,15 @@ const ENG_BAR_HEIGHT: f32 = 2.0f32.mul_add(ENG_BAR_PADDING, ENG_BTN_HEIGHT);
 
 const ENG_BAR_SPACE: f32 = ENG_BAR_HEIGHT + ENG_BAR_GAP;
 const MODEL_LIST_HEIGHT: f32 = 294.0;
-const LEFT_HEIGHT: f32 = ENG_BAR_SPACE + MODEL_LIST_HEIGHT;
-const SHELL_MIN_HEIGHT: f32 = 2.0f32.mul_add(SHELL_PADDING, LEFT_HEIGHT);
+const LIST_INSETS: f32 = 2.0f32.mul_add(SHELL_PADDING, ENG_BAR_SPACE);
 
-const MODEL_LIST_LEAST: f32 = 158.0;
+pub(super) fn preferred_minimum(theme: &ArtisanTheme) -> f32 {
+    LIST_INSETS + super::super::model_list::gate_row_height(theme).min(MODEL_LIST_HEIGHT)
+}
 
-pub(super) fn shortfall(viewport_height: f32) -> f32 {
-    (SHELL_MIN_HEIGHT + MENU_VIEWPORT_MARGIN - viewport_height)
-        .clamp(0.0, MODEL_LIST_HEIGHT - MODEL_LIST_LEAST)
+pub(super) fn list_height(theme: &ArtisanTheme, available_height: f32) -> f32 {
+    let minimum = super::super::model_list::model_row_height(theme).min(MODEL_LIST_HEIGHT);
+    (available_height - LIST_INSETS).clamp(minimum, MODEL_LIST_HEIGHT)
 }
 
 pub(super) const MODEL_EDGE_TOP: &str = "composer-model-edge-top";
@@ -598,7 +599,7 @@ fn model_list_pane(
         .style(
             Style::new()
                 .margin(Length::Px(-SHELL_PADDING))
-                .height(Length::Px(SHELL_MIN_HEIGHT - frame.shortfall))
+                .height(Length::Px(LIST_INSETS + frame.list_height))
                 .flex_grow(1.0)
                 .flex_shrink(0.0),
         )
@@ -631,10 +632,6 @@ fn model_list_pane(
             SHELL_RADIUS,
         ))
         .build()
-}
-
-pub(super) fn list_height(viewport_height: f32) -> f32 {
-    MODEL_LIST_HEIGHT - shortfall(viewport_height)
 }
 
 pub(super) fn floating_card(

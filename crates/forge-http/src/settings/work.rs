@@ -190,12 +190,9 @@ impl<'a> Work<'a> {
             .map(|(item, _)| Cow::Borrowed(item))
             .or_else(|| shared.as_ref().map(|entry| Cow::Borrowed(&entry.item)))
             .or_else(|| {
-                known.map(|known| {
-                    Cow::Owned(
-                        Item::parse(&known.name)
-                            .expect("invariant: held settings were named by this store"),
-                    )
-                })
+                let item = Item::parse(&known?.name)
+                    .expect("invariant: held settings were named by this store");
+                Some(Cow::Owned(item))
             })
         else {
             if let Some(Incoming { revision, .. }) = change {
@@ -212,19 +209,19 @@ impl<'a> Work<'a> {
         }
         let shared_print = shared.as_ref().map(|entry| fingerprint(&entry.value));
         let upload = here.map(|(_, value)| measure(value));
+        let remote = change.as_ref().map(|entry| {
+            let revision = entry.revision;
+            match shared_print.as_deref() {
+                Some(fingerprint) => Change::Set {
+                    revision,
+                    fingerprint,
+                },
+                None => Change::Removed { revision },
+            }
+        });
         let step = plan(
             base(held),
-            change.as_ref().map(|change| {
-                shared_print.as_deref().map_or(
-                    Change::Removed {
-                        revision: change.revision,
-                    },
-                    |fingerprint| Change::Set {
-                        revision: change.revision,
-                        fingerprint,
-                    },
-                )
-            }),
+            remote,
             upload.as_ref().map(|(print, _)| print.as_str()),
         );
         match step {
@@ -248,12 +245,19 @@ impl<'a> Work<'a> {
                 value: shared.map(|entry| entry.value),
                 applied: known.cloned(),
             }),
-            Step::Push { previous } | Step::Remove { previous } => self.pushes.push(Outgoing {
-                previous,
-                item: item.into_owned(),
-                key,
-                upload,
-            }),
+            Step::Push { previous } | Step::Remove { previous } => {
+                if let Some(change) = change
+                    && held.is_none_or(|held| change.revision > held.revision)
+                {
+                    self.wait(key.clone(), change, known.cloned());
+                }
+                self.pushes.push(Outgoing {
+                    previous,
+                    item: item.into_owned(),
+                    key,
+                    upload,
+                });
+            }
         }
     }
 }

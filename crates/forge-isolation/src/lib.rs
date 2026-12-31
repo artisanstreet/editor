@@ -37,9 +37,7 @@ pub fn protect_forge() -> Vec<Outcome> {
 }
 
 #[cfg(windows)]
-pub fn protect_forge() -> Vec<Outcome> {
-    windows::protect_forge()
-}
+pub use windows::protect_forge;
 
 #[cfg(not(any(target_os = "linux", windows)))]
 pub const fn protect_forge() -> Vec<Outcome> {
@@ -87,16 +85,6 @@ impl EngineTree {
     }
 
     #[cfg(target_os = "linux")]
-    fn membership(&self) -> Option<std::ffi::CString> {
-        self.cgroup.membership()
-    }
-
-    #[cfg(target_os = "linux")]
-    fn kill_switch(&self) -> Option<std::ffi::CString> {
-        self.cgroup.kill_switch()
-    }
-
-    #[cfg(target_os = "linux")]
     pub fn end(&self) -> Result<(), EndRunError> {
         self.cgroup.end()
     }
@@ -113,15 +101,10 @@ impl EngineTree {
 }
 
 #[cfg(unix)]
-pub use unix::ContainError;
+pub use unix::{ContainError, contain};
 
 #[cfg(not(unix))]
 pub type ContainError = std::convert::Infallible;
-
-#[cfg(unix)]
-pub fn contain(command: &mut std::process::Command, tree: &EngineTree) -> Result<(), ContainError> {
-    unix::contain(command, tree)
-}
 
 #[cfg(not(unix))]
 #[expect(

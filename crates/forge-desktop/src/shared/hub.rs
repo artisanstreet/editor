@@ -8,10 +8,10 @@ use super::{
 use artisan_api::{
     DeviceId, ThreadId,
     desktop::shared::{
-        Access, ClipboardCommand, ClipboardFailure, Command, ControlCommand, ControlFailure,
-        Cursor, DecodeError, EncodeError, EntryFailure, Envelope, Event, Holder, InputFailure,
-        Notice, PROTOCOL, ParticipantId, Refusal, Reply, Request, Roster, SessionToken, Setup,
-        ShapeId, Update, Watch,
+        Access, ClipboardCommand, ClipboardContent, ClipboardFailure, Command, ControlCommand,
+        ControlFailure, Cursor, DecodeError, EncodeError, EntryFailure, Envelope, Event, Holder,
+        InputFailure, Notice, PROTOCOL, ParticipantId, Refusal, Reply, Request, Roster,
+        SessionToken, Setup, ShapeId, Update, Watch,
     },
 };
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
@@ -286,10 +286,22 @@ impl<B: Backend> Hub<B> {
                 return refuse(Refusal::Malformed);
             }
         };
-        self.reply(&viewer, request)
+        let mut answer = self
+            .reply(&viewer, request)
             .await
-            .unwrap_or_else(|refusal| Envelope::new(Reply::Refused(refusal)))
-            .encode()
+            .unwrap_or_else(|refusal| Envelope::new(Reply::Refused(refusal)));
+        let encoded = answer.encode();
+        if matches!(encoded, Err(EncodeError::MessageLength { .. }))
+            && let Reply::Update(update) = &mut answer.message
+            && matches!(update.clipboard, Some(ClipboardContent::Text(_)))
+        {
+            update.clipboard = None;
+            update
+                .notices
+                .push(Notice::Clipboard(ClipboardFailure::TooLarge));
+            return answer.encode();
+        }
+        encoded
     }
 
     pub(super) async fn reply(
@@ -515,16 +527,13 @@ impl<B: Backend> Hub<B> {
         viewer: &Viewer,
         request: Envelope<Request>,
     ) -> Result<Envelope<Reply>, Refusal> {
-        let mut taken = None;
-        let request = request.map(|message| {
-            taken = Some(message);
-        });
-        let Some(Request::Exchange {
+        let (message, request) = request.split();
+        let Request::Exchange {
             session,
             sequence,
             commands,
             watch,
-        }) = taken
+        } = message
         else {
             unreachable!("invariant: only exchanges reach the exchange step");
         };

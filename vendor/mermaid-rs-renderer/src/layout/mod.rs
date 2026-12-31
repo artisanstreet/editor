@@ -19,7 +19,7 @@ mod routing;
 mod sankey;
 mod sequence;
 mod subgraphs;
-mod text;
+pub(crate) mod text;
 mod timeline;
 mod treemap;
 pub(crate) mod types;
@@ -454,6 +454,9 @@ fn compute_flowchart_layout(
         let label_empty = label.lines.len() == 1 && label.lines[0].trim().is_empty();
         let (mut width, mut height) =
             shape_size(node.shape, &label, &effective_config, theme, graph.kind);
+        if graph.kind == crate::ir::DiagramKind::Er {
+            width = width.max(er_table(&label, theme.font_size).width);
+        }
         if graph.kind == crate::ir::DiagramKind::State
             && label_empty
             && matches!(

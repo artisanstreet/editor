@@ -1,7 +1,7 @@
 use crate::ui::{
     carved::face::Outline,
     chrome::card::vertical,
-    kit::{Space, control::focus_ring},
+    kit::{Space, control::focus_glow},
     progress,
     theme::{ArtisanTheme, Opacity},
 };
@@ -248,7 +248,7 @@ impl Timeline {
                 length(self.duration)
             ))
             .focusable(true)
-            .focus_visible_style(focus_ring(theme).clear_border())
+            .focus_visible_style(focus_glow(theme).clear_focus_ring())
             .on_focus_change(move |focused| {
                 if !focused {
                     focus.cancel();

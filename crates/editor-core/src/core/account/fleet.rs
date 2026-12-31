@@ -131,11 +131,7 @@ impl Account {
         machine: &str,
         change: impl FnOnce(&mut Preferences),
     ) {
-        if self
-            .profile()
-            .is_some_and(|profile| access::live_machine(profile, machine).is_some())
-            && self.fleet().is_some_and(|fleet| fleet.revision > 0)
-        {
+        if self.has_machine(machine) && self.fleet().is_some_and(|fleet| fleet.revision > 0) {
             let mut preferences = self.effective_preferences();
             change(&mut preferences);
             self.replica
@@ -162,9 +158,7 @@ impl Account {
         }
         self.replica.saved.outbox.queue(preferences, initialize);
         self.persist_fleet();
-        if !self.replica.writing {
-            self.refresh_fleet();
-        }
+        self.refresh_fleet();
     }
 
     pub fn refresh_fleet(&mut self) {

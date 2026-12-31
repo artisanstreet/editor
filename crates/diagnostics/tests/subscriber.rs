@@ -2,8 +2,8 @@ use std::io::{Read, Write};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use test_support::logs::Captured;
 use tracing::{Event, Subscriber};
-use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::layer::{Context, Layer};
 use tracing_subscriber::registry::LookupSpan;
 
@@ -14,31 +14,6 @@ const CHILD_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
 
 static LISTENING: AtomicBool = AtomicBool::new(false);
 static FILTERED_ARGUMENTS: AtomicUsize = AtomicUsize::new(0);
-
-#[derive(Clone, Default)]
-struct Written(Arc<Mutex<Vec<u8>>>);
-
-impl Write for Written {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl<'w> MakeWriter<'w> for Written {
-    type Writer = Self;
-
-    fn make_writer(&'w self) -> Self {
-        self.clone()
-    }
-}
 
 #[derive(Clone, Default)]
 struct Recorder(Arc<Mutex<Vec<String>>>);
@@ -91,7 +66,7 @@ fn emit() -> bool {
 }
 
 fn hear() {
-    let written = Written::default();
+    let written = Captured::default();
     let heard = Recorder::default();
     diagnostics::subscribe_with(
         "info",
@@ -135,14 +110,7 @@ fn hear() {
         "an event the log filter rejects never evaluates its arguments"
     );
 
-    let log = String::from_utf8(
-        written
-            .0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone(),
-    )
-    .expect("the log is UTF-8");
+    let log = String::from_utf8(written.bytes()).expect("the log is UTF-8");
     assert_eq!(log.matches("opened").count(), 2, "{log}");
     assert!(!log.contains("rebuild"), "{log}");
     assert!(!log.contains("fetched"), "{log}");

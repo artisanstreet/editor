@@ -4,7 +4,6 @@ use crate::engines::{Feed, NpmBuild};
 const ARTIFACT: Artifact = Artifact {
     feed: Feed::Npm {
         package: "engine",
-        dist_tag: "latest",
         build: NpmBuild::VersionSuffix(""),
     },
     archive: Archive::TarGz,

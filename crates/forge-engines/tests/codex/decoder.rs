@@ -1,15 +1,6 @@
-use super::Decoder;
+use super::super::tests::root;
 use crate::EngineEvent;
 use serde_json::{Value, json};
-
-fn root() -> Decoder {
-    let mut decoder = Decoder::default();
-    let id = decoder.request("thread/start", json!({}));
-    decoder
-        .feed(&json!({"id": id, "result": {"thread": {"id": "root"}}}).to_string())
-        .unwrap();
-    decoder
-}
 
 fn command(n: usize, method: &str, status: &str) -> Value {
     json!({"method": method, "params": {"threadId": "root", "item": {

@@ -139,13 +139,13 @@ fn bypassing() -> super::Submission {
     }
 }
 
-#[test]
-fn a_restored_send_waiting_on_a_choice_asks_for_the_choice_and_refuses_another_send() {
-    use super::{Composer, ComposerTarget, SendRefusal};
-    use crate::composer::draft_body::DraftBody;
-    use crate::composer::draft_session::{DraftSession, KeptDraft};
+fn with_draft_choice(
+    record: crate::composer::draft_session::KeptDraft,
+    check: impl FnOnce(&mut super::Composer, &editor_core::HostData),
+) {
+    use super::{Composer, ComposerTarget};
     use crate::composer::persistence::DraftSessions;
-    use crate::composer::spool::tests::Direct as _;
+    use crate::composer::spool::tests::{Direct as _, kept};
     use crate::composer::spool::{DraftSpool, Holder, LocalDisk, Slot};
     use artisan_api::tls::{Identity, fingerprint};
     use editor_core::{ForgeClient, HostConfig, HostId, HostKind};
@@ -168,33 +168,11 @@ fn a_restored_send_waiting_on_a_choice_asks_for_the_choice_and_refuses_another_s
         project: None,
     };
     let spool = DraftSpool::new(directory.path(), LocalDisk::shared());
-    let kept = |text: &str| KeptDraft {
-        body: DraftBody {
-            text: text.to_owned(),
-            ..DraftBody::default()
-        },
-        base: None,
-        post: None,
-        positions: Vec::new(),
-        lost: Vec::new(),
-        set_aside: Vec::new(),
-    };
     spool
         .keep(
             &config.id,
             &target.scope(),
-            serde_json::from_value(serde_json::json!({
-                "body": {"text": "sent from the record"},
-                "post": {
-                    "submission": {
-                        "message": {"id": "restored", "text": "sent from the record", "images": [], "config": null},
-                        "create": null,
-                        "thread": "thread"
-                    },
-                    "sent": {"text": "sent from the record"}
-                }
-            }))
-            .unwrap(),
+            record,
             &[],
             Holder::Owner(Slot::Record),
         )
@@ -213,8 +191,26 @@ fn a_restored_send_waiting_on_a_choice_asks_for_the_choice_and_refuses_another_s
     recovered(&mut composer, &core);
     composer.config = Some(artisan_api::EngineConfig::new(artisan_api::EngineId::Codex));
     composer.project = Some(artisan_api::ProjectId::from("project"));
+    check(&mut composer, core.host(&config.id).unwrap());
+}
+
+#[test]
+fn a_restored_send_waiting_on_a_choice_asks_for_the_choice_and_refuses_another_send() {
+    use super::SendRefusal;
+    use crate::composer::draft_session::DraftSession;
+    with_draft_choice(serde_json::from_value(serde_json::json!({
+                "body": {"text": "sent from the record"},
+                "post": {
+                    "submission": {
+                        "message": {"id": "restored", "text": "sent from the record", "images": [], "config": null},
+                        "create": null,
+                        "thread": "thread"
+                    },
+                    "sent": {"text": "sent from the record"}
+                }
+            }))
+            .unwrap(),|composer,host|{
     composer.editor.borrow_mut().set_text("another message");
-    let host = core.host(&config.id).unwrap();
     let sending = composer
         .session
         .as_ref()
@@ -237,95 +233,41 @@ fn a_restored_send_waiting_on_a_choice_asks_for_the_choice_and_refuses_another_s
         Err(SendRefusal::ChoosingDraft),
         "the draft itself refuses a send while a choice is open"
     );
+    });
 }
 
 #[test]
 fn sending_while_a_draft_kept_beside_waits_for_a_choice_is_refused_and_keeps_the_message() {
-    use super::{Composer, ComposerTarget, SendRefusal};
-    use crate::composer::draft_body::DraftBody;
-    use crate::composer::draft_session::{DraftSession, KeptDraft};
-    use crate::composer::persistence::DraftSessions;
-    use crate::composer::spool::tests::Direct as _;
-    use crate::composer::spool::{DraftSpool, Holder, LocalDisk, Slot};
-    use artisan_api::tls::{Identity, fingerprint};
-    use editor_core::{ForgeClient, HostConfig, HostId, HostKind};
+    use super::SendRefusal;
+    use crate::composer::draft_session::DraftSession;
+    with_draft_choice(
+        crate::composer::spool::tests::kept("kept in the record"),
+        |composer, host| {
+            composer
+                .editor
+                .borrow_mut()
+                .set_text("sent before choosing");
 
-    let directory = tempfile::tempdir().unwrap();
-    let mut core = test_support::editor::core::test_core(directory.path());
-    let forge = test_support::net::SilentListener::bind();
-    let identity = Identity::generate("choosing-draft").unwrap();
-    let config = HostConfig {
-        id: HostId("choosing".into()),
-        name: "Forge".into(),
-        address: forge.address().to_string(),
-        fingerprint: fingerprint(identity.certificate_der().unwrap().as_ref()),
-        kind: HostKind::Local,
-    };
-    let client = ForgeClient::new(&config.address, &config.fingerprint, &identity).unwrap();
-    test_support::editor::core::connect_client(&mut core, &config, client);
-    let target = ComposerTarget::NewThread {
-        host: config.id.clone(),
-        project: None,
-    };
-    let spool = DraftSpool::new(directory.path(), LocalDisk::shared());
-    let kept = |text: &str| KeptDraft {
-        body: DraftBody {
-            text: text.to_owned(),
-            ..DraftBody::default()
+            assert_eq!(composer.send(host), Err(SendRefusal::ChoosingDraft));
+            assert_eq!(
+                composer.editor.borrow().text(),
+                "sent before choosing",
+                "the refused message stays in the composer"
+            );
+            let session = composer.session.as_ref().unwrap();
+            assert!(!session.read(DraftSession::sending));
+
+            session.keep_local();
+            composer.send(host).expect("the message is sent");
+            assert!(
+                composer
+                    .session
+                    .as_ref()
+                    .unwrap()
+                    .read(DraftSession::sending),
+                "once the user has chosen, the message goes out"
+            );
         },
-        base: None,
-        post: None,
-        positions: Vec::new(),
-        lost: Vec::new(),
-        set_aside: Vec::new(),
-    };
-    spool
-        .keep(
-            &config.id,
-            &target.scope(),
-            kept("kept in the record"),
-            &[],
-            Holder::Owner(Slot::Record),
-        )
-        .unwrap();
-    spool
-        .keep(
-            &config.id,
-            &target.scope(),
-            kept("kept beside the record"),
-            &[],
-            Holder::Newcomer,
-        )
-        .unwrap();
-    let mut sessions = DraftSessions::with_spool(spool);
-    let mut composer = Composer::new(&core, &mut sessions, target);
-    recovered(&mut composer, &core);
-    composer.config = Some(artisan_api::EngineConfig::new(artisan_api::EngineId::Codex));
-    composer.project = Some(artisan_api::ProjectId::from("project"));
-    composer
-        .editor
-        .borrow_mut()
-        .set_text("sent before choosing");
-    let host = core.host(&config.id).unwrap();
-
-    assert_eq!(composer.send(host), Err(SendRefusal::ChoosingDraft));
-    assert_eq!(
-        composer.editor.borrow().text(),
-        "sent before choosing",
-        "the refused message stays in the composer"
-    );
-    let session = composer.session.as_ref().unwrap();
-    assert!(!session.read(DraftSession::sending));
-
-    session.keep_local();
-    composer.send(host).expect("the message is sent");
-    assert!(
-        composer
-            .session
-            .as_ref()
-            .unwrap()
-            .read(DraftSession::sending),
-        "once the user has chosen, the message goes out"
     );
 }
 
@@ -731,34 +673,48 @@ fn an_image_pasted_while_the_last_message_is_sending_joins_the_next_one() {
     );
 }
 
-#[test]
-fn sending_while_an_image_uploads_sends_the_message_once_the_image_lands() {
+fn paste_image(composer: &mut super::Composer) {
     use crate::composer::attachment::Source;
+    composer.add_image(
+        Source::Bytes(test_support::editor::forge::png(9)),
+        "Pasted image".into(),
+    );
+}
+
+fn send_during_upload(
+    forge: &mut test_support::editor::core::StubbedHost,
+    sessions: &mut crate::composer::persistence::DraftSessions,
+    compose: impl FnOnce(&mut super::Composer),
+) -> crate::composer::view::ComposerOwner {
     use crate::composer::view::{ComposerAction, ComposerOwner};
-    use artisan_api::{BlobHash, BlobRef, SendMessage};
-    let (mut forge, mut sessions, _directory) = chat_host();
-    let mut owner = ComposerOwner::new(
+    let owner = ComposerOwner::new(
         &forge.core,
-        &mut sessions,
-        chat_target(&forge),
+        sessions,
+        chat_target(forge),
         std::rc::Rc::new(|_| {}),
     );
-    load_chat_draft(&mut forge, &mut owner.controller.borrow_mut());
+    load_chat_draft(forge, &mut owner.controller.borrow_mut());
     {
         let mut composer = owner.controller.borrow_mut();
         composer.config = Some(chat_thread().config);
+        compose(&mut composer);
+    }
+    owner.dispatch_with_change(&mut forge.core, ComposerAction::Send, None);
+    owner
+}
+
+#[test]
+fn sending_while_an_image_uploads_sends_the_message_once_the_image_lands() {
+    use artisan_api::{BlobHash, BlobRef, SendMessage};
+    let (mut forge, mut sessions, _directory) = chat_host();
+    let mut owner = send_during_upload(&mut forge, &mut sessions, |composer| {
         composer.editor.borrow_mut().set_text("look at this please");
         composer
             .editor
             .borrow_mut()
             .set_selection("look at this".len().."look at this".len(), false);
-        composer.add_image(
-            Source::Bytes(test_support::editor::forge::png(9)),
-            "Pasted image".into(),
-        );
-    }
-
-    owner.dispatch_with_change(&mut forge.core, ComposerAction::Send, None);
+        paste_image(composer);
+    });
 
     {
         let composer = owner.controller.borrow();
@@ -1009,27 +965,13 @@ fn a_forge_too_old_to_receive_files_says_so_and_sends_nothing() {
 
 #[test]
 fn typing_after_sending_while_an_image_uploads_keeps_the_message_unsent() {
-    use crate::composer::attachment::Source;
-    use crate::composer::view::{ComposerAction, ComposerOwner};
+    use crate::composer::view::ComposerAction;
     use artisan_api::{BlobHash, BlobRef};
     let (mut forge, mut sessions, _directory) = chat_host();
-    let mut owner = ComposerOwner::new(
-        &forge.core,
-        &mut sessions,
-        chat_target(&forge),
-        std::rc::Rc::new(|_| {}),
-    );
-    load_chat_draft(&mut forge, &mut owner.controller.borrow_mut());
-    {
-        let mut composer = owner.controller.borrow_mut();
-        composer.config = Some(chat_thread().config);
-        composer.add_image(
-            Source::Bytes(test_support::editor::forge::png(9)),
-            "Pasted image".into(),
-        );
+    let mut owner = send_during_upload(&mut forge, &mut sessions, |composer| {
+        paste_image(composer);
         composer.editor.borrow_mut().set_text("look at");
-    }
-    owner.dispatch_with_change(&mut forge.core, ComposerAction::Send, None);
+    });
     owner
         .controller
         .borrow()

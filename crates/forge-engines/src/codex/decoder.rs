@@ -16,8 +16,9 @@ pub enum DecodeError {
 
 use super::protocol::{
     CallStatus, CodexError, CollabCall, CollabStatus, CollabTool, CompletedTurn, ExecutionStatus,
-    Frame, Item, MessagePhase, Notification, PatchKind, PlanEntry, PlanStatus, SubAgentActivity,
-    SubAgentActivityKind, ThreadInfo, ThreadStarted, TokenUsage, TurnStatus, UserInput,
+    Frame, ImageFailure, Item, MessagePhase, Notification, PatchKind, PlanEntry, PlanStatus,
+    SubAgentActivity, SubAgentActivityKind, ThreadInfo, ThreadStarted, TokenUsage, TurnStatus,
+    UserInput,
 };
 use crate::{EngineEvent, LiveKind, Outcome};
 use artisan_api::{
@@ -276,43 +277,22 @@ impl Decoder {
         reason = "one arm per notification ChatGPT sends, each short"
     )]
     fn notification(&mut self, notice: Notification, size: usize, out: &mut Vec<EngineEvent>) {
-        match notice {
-            Notification::ThreadStarted(ThreadStarted { thread }) => {
-                return self.thread_started(thread, size, out);
+        if let Notification::ThreadStarted(ThreadStarted { thread }) = notice {
+            return self.thread_started(thread, size, out);
+        }
+        if let Notification::ThreadNameUpdated(update) = notice {
+            if self.root.as_deref() == Some(update.thread_id.as_str())
+                && let Some(title) = update
+                    .thread_name
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|title| !title.is_empty())
+            {
+                out.push(EngineEvent::Title {
+                    title: title.to_owned(),
+                });
             }
-            Notification::ThreadNameUpdated(update) => {
-                if self.root.as_deref() == Some(update.thread_id.as_str())
-                    && let Some(title) = update
-                        .thread_name
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|title| !title.is_empty())
-                {
-                    out.push(EngineEvent::Title {
-                        title: title.to_owned(),
-                    });
-                }
-                return;
-            }
-            Notification::Unknown => return,
-            Notification::TurnStarted(_)
-            | Notification::TurnCompleted(_)
-            | Notification::ItemStarted(_)
-            | Notification::ItemCompleted(_)
-            | Notification::TextDelta(_)
-            | Notification::ReasoningDelta(_)
-            | Notification::ReasoningPart(_)
-            | Notification::OutputDelta(_)
-            | Notification::McpProgress(_)
-            | Notification::PlanUpdated(_)
-            | Notification::TokenUsageUpdated(_)
-            | Notification::Rerouted(_)
-            | Notification::SafetyBuffering(_)
-            | Notification::GoalUpdated(_)
-            | Notification::GoalCleared(_)
-            | Notification::Error(_)
-            | Notification::Warning(_)
-            | Notification::RequestResolved(_) => {}
+            return;
         }
         let Some(thread) = notice.thread().map(str::to_owned) else {
             return;
@@ -563,16 +543,17 @@ impl Decoder {
     ) {
         let message = turn.error.as_ref().and_then(|error| error.message.clone());
         self.open_messages.remove(&scope);
+        let status = match turn.status {
+            TurnStatus::Interrupted => Status::Cancelled,
+            TurnStatus::Failed => Status::Failed,
+            TurnStatus::Completed => Status::Done,
+        };
         let Some(agent) = scope else {
             self.turn = None;
             if let Some(key) = self.pending_compaction.take()
                 && let Some(tracked) = self.items.get_mut(&key)
             {
-                tracked.status = match turn.status {
-                    TurnStatus::Interrupted => Status::Cancelled,
-                    TurnStatus::Failed => Status::Failed,
-                    TurnStatus::Completed => Status::Done,
-                };
+                tracked.status = status;
                 out.push(self.event(&key));
             }
             let outcome = match turn.status {
@@ -603,11 +584,6 @@ impl Decoder {
             self.last_retry = None;
             self.turn_end = Some(outcome);
             return;
-        };
-        let status = match turn.status {
-            TurnStatus::Interrupted => Status::Cancelled,
-            TurnStatus::Failed => Status::Failed,
-            TurnStatus::Completed => Status::Done,
         };
         let reply = self
             .child_replies
@@ -701,12 +677,13 @@ impl Decoder {
             Item::UserMessage { content, .. } => {
                 if let Some(agent) = &scope
                     && let Some(tracked) = self.items.get_mut(agent)
-                    && let ItemKind::Agent { prompt: None, .. } = &tracked.kind
+                    && let ItemKind::Agent {
+                        prompt: prompt @ None,
+                        ..
+                    } = &mut tracked.kind
                     && let Some(text) = user_text(content)
                 {
-                    if let ItemKind::Agent { prompt, .. } = &mut tracked.kind {
-                        *prompt = Some(text.into());
-                    }
+                    *prompt = Some(text.into());
                     out.push(self.event(agent));
                 }
                 return;
@@ -892,11 +869,29 @@ impl Decoder {
                 let kind = self.tool_kind(&id, ToolKind::ViewImage { path }, None, None);
                 (id, settled, kind)
             }
-            Item::ImageGeneration { id, saved_path } => {
+            Item::ImageGeneration {
+                id,
+                saved_path,
+                failure,
+            } => {
                 if !completed {
                     return;
                 }
-                if let Some(path) = saved_path.filter(|path| !path.is_empty()) {
+                if let Some(failure) = failure {
+                    let reason = match failure {
+                        ImageFailure::UsageLimitExceeded => {
+                            "ChatGPT reached the image generation limit."
+                        }
+                        ImageFailure::Unknown => "ChatGPT couldn’t generate the image.",
+                    };
+                    self.notice(
+                        &id,
+                        scope,
+                        NoticeKind::ProviderWarning,
+                        reason.to_owned(),
+                        out,
+                    );
+                } else if let Some(path) = saved_path.filter(|path| !path.is_empty()) {
                     out.push(EngineEvent::Image {
                         key: id,
                         parent: scope,

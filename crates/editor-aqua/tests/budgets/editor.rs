@@ -253,10 +253,7 @@ impl Editor {
             .dispatch_frame_completed(&mut self.app, self.id, self.sequence);
         let allocated = built - before + (allocated_here() - completing);
         let tally = take_tally();
-        let refreshes = ["section_refresh", "transcript_subtree"]
-            .iter()
-            .filter_map(|event| tally.events.get(event))
-            .sum::<u32>();
+        let refreshes = tally.events.get("section_refresh").copied().unwrap_or(0);
         Frame {
             reasons: tally.reasons,
             rebuilds: u64::from(tally.rebuilds),
@@ -333,7 +330,10 @@ impl Editor {
             }
             assert!(
                 Instant::now() < limit,
-                "the Editor never settled after {what}: {observed:#?}"
+                "the Editor never settled after {what}, ready={done}, caught_up={caught_up}, pending={}, forge_moved={forge_moved}, quiet={quiet}, frames={}, last={:?}",
+                self.app.shell.core.pending_work(),
+                span.frames.len(),
+                span.frames.last()
             );
             std::thread::yield_now();
         }

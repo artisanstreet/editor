@@ -7,5 +7,5 @@ settings-about|settings:about|capture-rich.json|1|screen.txt
 settings-extensions|settings:extensions|capture-rich.json|1|screen.txt
 marketplace|marketplace|capture-rich.json|1|screen.txt
 computers|computers|capture-computers.json|1|screen.txt
-thread-tool|thread:thread-tool|capture-rich.json|1|screen.txt
+thread-tool|thread:thread-tool|capture-rich.json|1|thread-tool.txt
 thread-stream|thread:thread-stream|capture-rich.json|1|screen.txt

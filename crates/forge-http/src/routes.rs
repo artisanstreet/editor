@@ -495,8 +495,10 @@ pub(crate) enum ListDirectoryError {
         #[source]
         source: std::io::Error,
     },
-    #[error("the listing of {} exceeds {LISTING_ENTRIES} entries or {LISTING_BYTES} bytes", path.display())]
-    TooLarge { path: PathBuf },
+    #[error("the listing of {} exceeds {LISTING_ENTRIES} entries", path.display())]
+    TooManyEntries { path: PathBuf },
+    #[error("the listing of {} exceeds {LISTING_BYTES} bytes", path.display())]
+    TooManyBytes { path: PathBuf },
 }
 
 impl ListDirectoryError {
@@ -512,11 +514,17 @@ impl ListDirectoryError {
             Self::Inspect { entry, .. } => Failure::Resource(ResourceFailure::Unlistable {
                 path: entry.clone(),
             }),
-            Self::TooLarge { .. } => Failure::Resource(ResourceFailure::TooLarge {
+            Self::TooManyEntries { .. } => Failure::Resource(ResourceFailure::TooLarge {
                 subject: Limited::Listing,
                 actual: None,
                 limit: u64::try_from(LISTING_ENTRIES)
                     .expect("invariant: the listing entry limit fits in u64"),
+            }),
+            Self::TooManyBytes { .. } => Failure::Resource(ResourceFailure::TooLarge {
+                subject: Limited::ListingBytes,
+                actual: None,
+                limit: u64::try_from(LISTING_BYTES)
+                    .expect("invariant: the listing byte limit fits in u64"),
             }),
         }
     }
@@ -710,10 +718,7 @@ route_errors! {
     Unpark(forge_store::UnparkError) => internal,
     DismissRollback(forge_store::DismissRollbackError) => internal,
     CreateProject(forge_store::CreateProjectError) => |error| wire::create_project(&error.cause),
-    CreateThread(forge_store::CreateEditorThreadError) => |error| match error {
-        forge_store::CreateEditorThreadError::Create(source) => wire::create_thread(source),
-        forge_store::CreateEditorThreadError::Remember(source) => wire::setting(&source.cause),
-    },
+    CreateThread(forge_store::CreateThreadError) => wire::create_thread,
     Inspector(forge_store::InspectorError) => |error| wire::content(&error.cause),
     MarkUnread(forge_store::MarkUnreadError) => |error| wire::write(&error.cause),
     PairDevice(forge_store::PairDeviceError) => internal,
@@ -1201,11 +1206,17 @@ async fn project_icon(
         if metadata.file_type().is_symlink() || !metadata.is_file() {
             continue;
         }
-        let source = metadata.modified().ok().map(|modified| IconSource::File {
-            path: path.clone(),
-            modified,
-            len: metadata.len(),
-        });
+        let source = match metadata.modified() {
+            Ok(modified) => Some(IconSource::File {
+                path: path.clone(),
+                modified,
+                len: metadata.len(),
+            }),
+            Err(error) => {
+                tracing::debug!(project = %id, path = %path.display(), %error, "load project icon without caching");
+                None
+            }
+        };
         match source
             .as_ref()
             .and_then(|source| app.icons.get(source, store))
@@ -1229,6 +1240,9 @@ async fn project_icon(
             Ok(blob) => Icon::Blob(blob),
             Err(error) => {
                 tracing::info!(project = %id, path = %path.display(), error = diagnostics::chain(&error), "unusable project icon");
+                if !error.cause.invalid_image() {
+                    continue;
+                }
                 Icon::Unusable
             }
         };
@@ -1239,11 +1253,12 @@ async fn project_icon(
             return Ok(Json(Some(blob)));
         }
     }
-    let root = PathBuf::from(&project.path);
-    let Some(avatar) = app.repositories.avatar(&root).await else {
-        return Ok(Json(None));
-    };
-    let (source, bytes) = avatar.into_parts();
+    Ok(Json(project_avatar(&app, &id, root).await))
+}
+
+async fn project_avatar(app: &App, id: &ProjectId, root: &std::path::Path) -> Option<BlobRef> {
+    let (source, bytes) = app.repositories.avatar(root).await?.into_parts();
+    let store = app.hub.store();
     let icon = if let Some(icon) = app.icons.get(&source, store) {
         icon
     } else {
@@ -1251,16 +1266,19 @@ async fn project_icon(
             Ok(blob) => Icon::Blob(blob),
             Err(error) => {
                 tracing::info!(project = %id, error = diagnostics::chain(&error), "unusable repository avatar");
+                if !error.cause.invalid_image() {
+                    return None;
+                }
                 Icon::Unusable
             }
         };
         app.icons.insert(source, icon.clone());
         icon
     };
-    Ok(Json(match icon {
+    match icon {
         Icon::Blob(blob) => Some(blob),
         Icon::Unusable => None,
-    }))
+    }
 }
 
 async fn project_repository(
@@ -2085,6 +2103,29 @@ async fn list_dir(Query(query): Query<ListQuery>) -> Result<Json<DirListing>> {
     Ok(Json(listing))
 }
 
+fn listing_size(
+    path: &std::path::Path,
+    previous_entries: usize,
+    previous_bytes: usize,
+    name: &str,
+    entry_path: &str,
+) -> std::result::Result<usize, ListDirectoryError> {
+    if previous_entries >= LISTING_ENTRIES {
+        return Err(ListDirectoryError::TooManyEntries {
+            path: path.to_owned(),
+        });
+    }
+    let bytes = previous_bytes
+        .saturating_add(name.len())
+        .saturating_add(entry_path.len());
+    if bytes > LISTING_BYTES {
+        return Err(ListDirectoryError::TooManyBytes {
+            path: path.to_owned(),
+        });
+    }
+    Ok(bytes)
+}
+
 fn read_directory(path: &std::path::Path) -> std::result::Result<DirListing, ListDirectoryError> {
     let reader = std::fs::read_dir(path).map_err(|source| ListDirectoryError::Read {
         path: path.to_owned(),
@@ -2099,14 +2140,7 @@ fn read_directory(path: &std::path::Path) -> std::result::Result<DirListing, Lis
         })?;
         let name = entry.file_name().to_string_lossy().into_owned();
         let entry_path = entry.path().to_string_lossy().into_owned();
-        bytes = bytes
-            .saturating_add(name.len())
-            .saturating_add(entry_path.len());
-        if entries.len() >= LISTING_ENTRIES || bytes > LISTING_BYTES {
-            return Err(ListDirectoryError::TooLarge {
-                path: path.to_owned(),
-            });
-        }
+        bytes = listing_size(path, entries.len(), bytes, &name, &entry_path)?;
         let is_dir = entry
             .file_type()
             .map_err(|source| ListDirectoryError::Inspect {
@@ -2158,3 +2192,7 @@ async fn pair(
     };
     Ok(Json(PairResponse { device_id }))
 }
+
+#[cfg(test)]
+#[path = "../tests/routes/listing.rs"]
+mod listing;

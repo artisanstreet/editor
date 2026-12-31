@@ -365,7 +365,7 @@ impl RootViews {
         if modifiers == aqua_core::Modifiers::ALT
             && event.key == aqua_core::Key::Named(aqua_core::NamedKey::Left)
         {
-            shell.go_back();
+            shell.core.go_back();
             return;
         }
         if !command || modifiers.contains(aqua_core::Modifiers::SHIFT) {
@@ -384,10 +384,10 @@ impl RootViews {
                 ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
             }
             aqua_core::Key::Char(',') if !alt => {
-                shell.open_settings();
+                crate::shell::workspace::Workspace::open_settings(&mut shell.core);
             }
             aqua_core::Key::Char('n' | 'N') if !alt => {
-                shell.new_thread();
+                crate::shell::workspace::Workspace::new_thread(&mut shell.core);
             }
             aqua_core::Key::Char('k' | 'K') if !alt => {
                 shell.open_palette(ctx, window);

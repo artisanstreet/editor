@@ -70,7 +70,6 @@ fn materialize_writes_prompt_links_skills_and_passes_mcp() {
         if let Some(paths) = &paths {
             skill(&paths.skills, "mine");
             skill(&paths.skills, "deploy");
-            fs::create_dir_all(&paths.skills).unwrap();
             std::os::unix::fs::symlink(skills_dir.join("gone"), paths.skills.join("gone")).unwrap();
             std::os::unix::fs::symlink(
                 root.join("data/extensions/store/abc"),

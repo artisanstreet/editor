@@ -5,6 +5,7 @@ use super::{
     view::ViewAction,
 };
 use aqua_ui::element::Element;
+use aqua_ui::style::Style;
 use artisan_api::{
     AccountId, EngineCommand, EngineId, EngineStatus, InstallState, PlanReading, Pooling, Seat,
     SignInState,
@@ -365,6 +366,7 @@ fn account_row(
         SignInState::Failed { .. } => ("Couldn't read this account".to_owned(), None),
     };
     let heading = ui::inline(8.0)
+        .style(Style::new().wrap(true))
         .child(ui::label(theme, title.clone()))
         .child(ui::inset_tag(theme, "Active"))
         .build();
@@ -388,6 +390,7 @@ fn account_row(
         Some(trailing),
         true,
     )
+    .style(Style::new().wrap(true))
 }
 
 #[derive(Clone)]
@@ -836,7 +839,7 @@ pub(crate) fn add_account_command(status: Option<&EngineStatus>) -> EngineComman
     }
 }
 
-pub(super) fn setup(
+pub fn setup(
     controller: &SettingsController,
     status: &EngineStatus,
     theme: &ArtisanTheme,

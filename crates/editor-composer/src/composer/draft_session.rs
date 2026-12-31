@@ -528,26 +528,11 @@ fn fold_back(sent: &DraftBody, typed: DraftBody) -> DraftBody {
     if typed == *sent {
         return typed;
     }
-    let DraftBody {
-        text,
-        images,
-        files,
-        config,
-        project,
-        follow_ups,
-    } = typed;
+    let mut rest = typed;
     let mut parked = sent.follow_ups.clone();
-    for body in follow_ups {
+    for body in std::mem::take(&mut rest.follow_ups) {
         park(&mut parked, body);
     }
-    let rest = DraftBody {
-        text,
-        images,
-        files,
-        config,
-        project,
-        follow_ups: Vec::new(),
-    };
     let resent = rest
         == DraftBody {
             follow_ups: Vec::new(),
@@ -1059,16 +1044,12 @@ impl DraftSession {
         std::mem::take(&mut self.unrecovered)
     }
 
-    pub(crate) fn set_unrecovered(&mut self, unrecovered: Unrecovered) {
-        self.unrecovered.push(unrecovered);
-    }
-
     pub fn recovering(&self) -> bool {
         self.draft()
             .is_some_and(|draft| matches!(draft.request, Request::Recovering))
     }
 
-    pub(crate) fn recovered(&mut self) {
+    pub(crate) fn recovered(&mut self, unrecovered: Vec<Unrecovered>) {
         let State::Open(draft) = &mut self.state else {
             unreachable!(
                 "invariant: draft {} finishes recovering before it can be removed",
@@ -1080,6 +1061,7 @@ impl DraftSession {
             "invariant: draft {} finishes recovering only once",
             self.scope
         );
+        self.unrecovered = unrecovered;
         draft.request = Request::Idle;
     }
 

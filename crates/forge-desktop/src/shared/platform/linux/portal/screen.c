@@ -1,8 +1,6 @@
-#include <dlfcn.h>
-#include <errno.h>
+#define PIPEWIRE_PORTAL
+#include "../../../../pipewire.h"
 #include <linux/dma-buf.h>
-#include <pipewire/pipewire.h>
-#include <pthread.h>
 #include <spa/buffer/meta.h>
 #include <spa/param/video/format-utils.h>
 #include <spa/pod/builder.h>
@@ -13,56 +11,6 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <unistd.h>
-
-#define PIPEWIRE_FUNCTIONS(X) \
-    X(pw_init) \
-    X(pw_main_loop_new) \
-    X(pw_main_loop_get_loop) \
-    X(pw_main_loop_destroy) \
-    X(pw_context_new) \
-    X(pw_context_destroy) \
-    X(pw_context_connect_fd) \
-    X(pw_core_disconnect) \
-    X(pw_stream_new) \
-    X(pw_stream_destroy) \
-    X(pw_stream_add_listener) \
-    X(pw_stream_connect) \
-    X(pw_stream_update_params) \
-    X(pw_stream_set_active) \
-    X(pw_stream_dequeue_buffer) \
-    X(pw_stream_queue_buffer)
-
-#define DECLARE(function) __typeof__(&function) function;
-static struct {
-    PIPEWIRE_FUNCTIONS(DECLARE)
-} api;
-
-static pthread_once_t initialized = PTHREAD_ONCE_INIT;
-static int init_error;
-
-static const char *const library_places[] = {
-    "libpipewire-0.3.so.0",
-    "/run/current-system/sw/lib/libpipewire-0.3.so.0",
-};
-
-static void load_pipewire(void) {
-    void *library = NULL;
-    for (size_t place = 0; !library && place < SPA_N_ELEMENTS(library_places); place++)
-        library = dlopen(library_places[place], RTLD_NOW | RTLD_LOCAL);
-    if (!library) {
-        init_error = -ENOENT;
-        return;
-    }
-#define RESOLVE(function) \
-    api.function = dlsym(library, #function); \
-    if (!api.function) { \
-        init_error = -ENOSYS; \
-        dlclose(library); \
-        return; \
-    }
-    PIPEWIRE_FUNCTIONS(RESOLVE)
-    api.pw_init(NULL, NULL);
-}
 
 #define CURSOR_SIDE 384
 #define CURSOR_META(side) \
@@ -400,10 +348,6 @@ int desktop_screen_step(struct desktop_screen *screen, int milliseconds) {
 
 void desktop_screen_wake(struct desktop_screen *screen) {
     pw_loop_signal_event(screen->loop, screen->waker);
-}
-
-int desktop_screen_run(struct desktop_screen *screen, bool active) {
-    return api.pw_stream_set_active(screen->stream, active);
 }
 
 void desktop_screen_cursor(const struct desktop_screen *screen, struct desktop_cursor *cursor) {

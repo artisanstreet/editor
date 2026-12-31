@@ -57,7 +57,6 @@ pub enum HostError {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Signal {
     pub(super) stopping: bool,
-    changes: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -123,7 +122,7 @@ unsafe extern "system" fn control(
             signal().send_modify(|signal| signal.stopping = true);
         }
         SERVICE_CONTROL_SESSIONCHANGE => {
-            signal().send_modify(|signal| signal.changes = signal.changes.wrapping_add(1));
+            signal().send_modify(|_| {});
         }
         SERVICE_CONTROL_INTERROGATE => {}
         _ => return ERROR_CALL_NOT_IMPLEMENTED.0,
@@ -212,3 +211,7 @@ fn log() -> Result<(), HostError> {
     diagnostics::subscribe("info", Mutex::new(writer))?;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "../../../tests/platform/windows/host.rs"]
+mod tests;

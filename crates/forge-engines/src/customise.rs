@@ -573,21 +573,21 @@ fn without_codex_memories(config: &mut toml::Table) {
     }
 }
 
+fn string_table(fields: &BTreeMap<String, String>) -> toml::Value {
+    toml::Value::Table(
+        fields
+            .iter()
+            .map(|(key, value)| (key.clone(), toml::Value::String(value.clone())))
+            .collect(),
+    )
+}
+
 fn codex_server(server: &McpServer) -> toml::Table {
     let mut entry = toml::Table::new();
     if let Some(url) = &server.url {
         entry.insert("url".into(), url.clone().into());
         if !server.headers.is_empty() {
-            entry.insert(
-                "http_headers".into(),
-                toml::Value::Table(
-                    server
-                        .headers
-                        .iter()
-                        .map(|(key, value)| (key.clone(), toml::Value::String(value.clone())))
-                        .collect(),
-                ),
-            );
+            entry.insert("http_headers".into(), string_table(&server.headers));
         }
     } else {
         entry.insert("command".into(), server.command.clone().into());
@@ -602,16 +602,7 @@ fn codex_server(server: &McpServer) -> toml::Table {
                     .collect(),
             ),
         );
-        entry.insert(
-            "env".into(),
-            toml::Value::Table(
-                server
-                    .env
-                    .iter()
-                    .map(|(key, value)| (key.clone(), toml::Value::String(value.clone())))
-                    .collect(),
-            ),
-        );
+        entry.insert("env".into(), string_table(&server.env));
     }
     entry
 }

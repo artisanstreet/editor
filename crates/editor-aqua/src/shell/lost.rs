@@ -157,13 +157,7 @@ impl Phase {
     #[must_use]
     fn gear(self, now: Instant, reduced: bool) -> f32 {
         match self {
-            Self::Away { since } if reduced => {
-                if now >= since + EXPLAIN_AFTER {
-                    1.0
-                } else {
-                    0.0
-                }
-            }
+            Self::Away { .. } if reduced => self.explained(now, reduced),
             Self::Away { since } => {
                 eased(ARRIVING, now, since + EXPLAIN_AFTER + GEAR_DELAY, GEAR_FADE)
             }

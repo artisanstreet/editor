@@ -229,22 +229,8 @@ enum Drained {
 }
 
 async fn drain_peer(member: &Member) -> Result<Drained, PeerError> {
-    Ok(match request(member, &Command::Drain).await? {
-        Value::Null => Drained::Unreported,
-        threads @ (Value::Bool(_)
-        | Value::Number(_)
-        | Value::String(_)
-        | Value::Array(_)
-        | Value::Object(_)) => {
-            Drained::Reported(serde_json::from_value(threads).map_err(|source| {
-                PeerError::Decode {
-                    generation: member.id.clone(),
-                    command: "drain",
-                    source,
-                }
-            })?)
-        }
-    })
+    let report = request_as::<Option<BTreeSet<ThreadId>>>(member, &Command::Drain).await?;
+    Ok(report.map_or(Drained::Unreported, Drained::Reported))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -506,14 +492,11 @@ impl crate::Hub {
         }
     }
 
-    pub async fn follow_peers(&self) -> Result<(), FollowPeersError> {
+    pub async fn follow_peers(&self) -> Result<Vec<Member>, FollowPeersError> {
         let Some(generation) = self.generation() else {
-            return Ok(());
+            return Ok(Vec::new());
         };
         let tracked = generation.peers();
-        if tracked.is_empty() {
-            return Ok(());
-        }
         let alive = generation
             .registry()
             .list_peers()
@@ -539,7 +522,7 @@ impl crate::Hub {
                 }
             }
         }
-        Ok(())
+        Ok(alive)
     }
 
     pub async fn answer_distributed_editor_call(

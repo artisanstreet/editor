@@ -1,18 +1,6 @@
 use editor_aqua::shell::menu_keys::{Direction, next_index};
 
 #[test]
-fn forward_wraps_from_the_last_item_to_the_first() {
-    assert_eq!(next_index(Some(2), 3, Direction::Forward), Some(0));
-    assert_eq!(next_index(Some(0), 3, Direction::Forward), Some(1));
-}
-
-#[test]
-fn backward_wraps_from_the_first_item_to_the_last() {
-    assert_eq!(next_index(Some(0), 3, Direction::Backward), Some(2));
-    assert_eq!(next_index(Some(2), 3, Direction::Backward), Some(1));
-}
-
-#[test]
 fn focus_outside_the_items_enters_at_the_matching_end() {
     assert_eq!(next_index(None, 4, Direction::Forward), Some(0));
     assert_eq!(next_index(None, 4, Direction::Backward), Some(3));
@@ -122,41 +110,22 @@ fn action_menu_focus_entry_navigation_activation_and_restoration() {
     let mut host = open_action_menu(&mut app, &picked, &closed);
     assert_eq!(app.tree().focused(), host.root(&app));
 
-    assert!(menu_keys::cycle(
-        &mut app,
-        &key_down(Key::Named(NamedKey::Down))
-    ));
-    assert_eq!(focused_label(&app).as_deref(), Some("Open computer"));
-    assert!(menu_keys::cycle(
-        &mut app,
-        &key_down(Key::Named(NamedKey::Down))
-    ));
-    assert_eq!(focused_label(&app).as_deref(), Some("Edit server"));
-    assert!(menu_keys::cycle(
-        &mut app,
-        &key_down(Key::Named(NamedKey::Down))
-    ));
-    assert_eq!(focused_label(&app).as_deref(), Some("Delete computer"));
-    assert!(menu_keys::cycle(
-        &mut app,
-        &key_down(Key::Named(NamedKey::Down))
-    ));
-    assert_eq!(focused_label(&app).as_deref(), Some("Open computer"));
-    assert!(menu_keys::cycle(
-        &mut app,
-        &key_down(Key::Named(NamedKey::Up))
-    ));
-    assert_eq!(focused_label(&app).as_deref(), Some("Delete computer"));
-    assert!(menu_keys::cycle(
-        &mut app,
-        &key_down(Key::Named(NamedKey::Home))
-    ));
-    assert_eq!(focused_label(&app).as_deref(), Some("Open computer"));
-    assert!(menu_keys::cycle(
-        &mut app,
-        &key_down(Key::Named(NamedKey::End))
-    ));
-    assert_eq!(focused_label(&app).as_deref(), Some("Delete computer"));
+    for (key, label) in [
+        (NamedKey::Down, "Open computer"),
+        (NamedKey::Down, "Edit server"),
+        (NamedKey::Down, "Delete computer"),
+        (NamedKey::Down, "Open computer"),
+        (NamedKey::Up, "Delete computer"),
+        (NamedKey::Up, "Edit server"),
+        (NamedKey::Home, "Open computer"),
+        (NamedKey::End, "Delete computer"),
+    ] {
+        assert!(
+            menu_keys::cycle(&mut app, &key_down(Key::Named(key))),
+            "cycle using {key:?}"
+        );
+        assert_eq!(focused_label(&app).as_deref(), Some(label));
+    }
 
     assert!(app.handle_input(&key_down(Key::Named(NamedKey::Enter))));
     assert_eq!(*picked.borrow(), vec!["delete"]);

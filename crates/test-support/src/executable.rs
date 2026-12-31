@@ -58,3 +58,12 @@ pub fn install(from: &Path, to: &Path) {
     std::fs::copy(from, to)
         .unwrap_or_else(|error| panic!("install {} at {}: {error}", from.display(), to.display()));
 }
+
+#[must_use]
+pub fn combined_output(output: &std::process::Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}

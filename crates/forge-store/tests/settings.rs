@@ -463,6 +463,35 @@ async fn a_snapshot_covers_every_setting_it_holds_with_its_head() {
 }
 
 #[tokio::test]
+async fn prompt_snapshots_pair_every_revision_with_the_text_that_was_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let initial = store.prompt_snapshot().await.unwrap();
+    assert_eq!((initial.text, initial.version), (None, 0));
+    let write = async {
+        for revision in 1..=24 {
+            store
+                .save_prompt_version(revision - 1, revision.to_string())
+                .await
+                .unwrap()
+                .unwrap();
+        }
+    };
+    let read = async {
+        for _ in 0..24 {
+            let snapshot = store.prompt_snapshot().await.unwrap();
+            assert_eq!(
+                snapshot.text,
+                (snapshot.version > 0).then(|| snapshot.version.to_string())
+            );
+        }
+    };
+    tokio::join!(write, read);
+    let saved = store.prompt_snapshot().await.unwrap();
+    assert_eq!((saved.text, saved.version), (Some("24".into()), 24));
+}
+
+#[tokio::test]
 async fn sync_removals_distinguish_missing_entries_from_null_and_preserve_other_models() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();

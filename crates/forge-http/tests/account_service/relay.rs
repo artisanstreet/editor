@@ -71,7 +71,6 @@ fn a_ticket_refused_for_quota_holds_like_the_quota_close_it_would_have_met() {
         source: CoreCallError::Refused {
             call: "relay ticket",
             status: reqwest::StatusCode::from_u16(status).expect("a valid status"),
-            body: String::new(),
         },
     };
     assert_eq!(refused(429).relay_close(), Some(RelayClose::OverQuota));

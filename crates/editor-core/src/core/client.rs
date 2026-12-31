@@ -944,6 +944,28 @@ impl ForgeClient {
         Ok(text)
     }
 
+    async fn export_range(
+        &self,
+        source: &artisan_api::ContentRef,
+        offset: u64,
+    ) -> Result<artisan_api::ContentRange, ExportContentError> {
+        let range = self
+            .content_range(source, offset, artisan_api::CONTENT_RANGE_BYTES)
+            .await
+            .map_err(|error| ExportContentError::Range {
+                source_id: source.id.clone(),
+                source: error,
+            })?;
+        if range.start != offset {
+            return Err(ExportContentError::Noncontiguous {
+                source_id: source.id.clone(),
+                offset,
+                start: range.start,
+            });
+        }
+        Ok(range)
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub async fn export_content(
         &self,
@@ -951,7 +973,6 @@ impl ForgeClient {
         path: std::path::PathBuf,
     ) -> Result<(), ExportContentError> {
         use std::io::Write as _;
-        let source_id = source.id.clone();
         let parent = path
             .parent()
             .ok_or_else(|| ExportContentError::NoParent { path: path.clone() })?
@@ -970,20 +991,7 @@ impl ForgeClient {
             })?;
         let mut offset = 0;
         while offset < source.bytes {
-            let range = self
-                .content_range(source, offset, artisan_api::CONTENT_RANGE_BYTES)
-                .await
-                .map_err(|source| ExportContentError::Range {
-                    source_id: source_id.clone(),
-                    source,
-                })?;
-            if range.start != offset {
-                return Err(ExportContentError::Noncontiguous {
-                    source_id,
-                    offset,
-                    start: range.start,
-                });
-            }
+            let range = self.export_range(source, offset).await?;
             offset = range.end;
             file = runtime()
                 .spawn_blocking(move || file.write_all(range.text.as_bytes()).map(|()| file))
@@ -1018,7 +1026,6 @@ impl ForgeClient {
         source: &artisan_api::ContentRef,
         path: std::path::PathBuf,
     ) -> Result<(), ExportContentError> {
-        let source_id = source.id.clone();
         let name = path.file_name().map_or_else(
             || path.to_string_lossy().into_owned(),
             |name| name.to_string_lossy().into_owned(),
@@ -1026,20 +1033,7 @@ impl ForgeClient {
         let parts = js_sys::Array::new();
         let mut offset = 0;
         while offset < source.bytes {
-            let range = self
-                .content_range(source, offset, artisan_api::CONTENT_RANGE_BYTES)
-                .await
-                .map_err(|source| ExportContentError::Range {
-                    source_id: source_id.clone(),
-                    source,
-                })?;
-            if range.start != offset {
-                return Err(ExportContentError::Noncontiguous {
-                    source_id,
-                    offset,
-                    start: range.start,
-                });
-            }
+            let range = self.export_range(source, offset).await?;
             parts.push(&wasm_bindgen::JsValue::from_str(&range.text));
             offset = range.end;
         }
@@ -1167,13 +1161,7 @@ impl ForgeClient {
     pub async fn blob(&self, hash: &BlobHash, size: ImageSize) -> Result<Vec<u8>, CallError> {
         self.call_bytes(
             self.request(reqwest::Method::GET, &format!("/blobs/{hash}"))
-                .query(
-                    &size
-                        .edge()
-                        .map(|edge| ("edge", edge))
-                        .into_iter()
-                        .collect::<Vec<_>>(),
-                ),
+                .query(size.edge().map(|edge| ("edge", edge)).as_slice()),
             BodyLimit::BLOB,
         )
         .await

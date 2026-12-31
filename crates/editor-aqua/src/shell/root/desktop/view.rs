@@ -25,7 +25,7 @@ use crate::ui::{
     theme::ArtisanTheme,
 };
 use aqua::prelude::ObservedWindowState;
-use aqua_core::{BackgroundPaint, CursorIcon, Point, Role};
+use aqua_core::{CursorIcon, Point, Role};
 use aqua_text::overflow::OverflowMode;
 use aqua_ui::{
     AlignItems, JustifyContent,
@@ -89,7 +89,7 @@ fn guidance(host: &HostData) -> Option<Guidance> {
             Setup::PermissionsMissing(missing) => Some(Guidance::Allow(
                 missing
                     .iter()
-                    .map(|permission| words::permission(*permission))
+                    .map(|permission| words::missing(*permission))
                     .collect(),
             )),
         },
@@ -382,7 +382,7 @@ fn menu_button(
     icon: Icon,
     label: String,
     narrow: bool,
-) -> Element {
+) -> CarvedButton {
     let send = Rc::clone(&viewer.action);
     let content = if narrow {
         Content::Icon(icon, label)
@@ -391,7 +391,25 @@ fn menu_button(
     };
     CarvedButton::new(menus::anchor(menu), *theme, Tone::Secondary, content)
         .on_activate(move |_| send.set(Some(Action::Open(menu))))
-        .build()
+}
+
+fn display_button(
+    theme: &ArtisanTheme,
+    viewer: &Viewer,
+    viewing: &Viewing,
+    compact: bool,
+) -> Option<CarvedButton> {
+    if viewing.status.displays.as_ref()?.all().len() < 2 {
+        return None;
+    }
+    Some(menu_button(
+        theme,
+        viewer,
+        Menu::Displays,
+        Icon::Laptop,
+        viewing.display()?.name.clone(),
+        compact,
+    ))
 }
 
 #[expect(
@@ -406,22 +424,14 @@ fn toolbar(
     width: f32,
 ) -> Element {
     let leave = Rc::clone(&viewer.action);
-    let narrow = width < PHONE;
-    let compact = width < 900.0;
-    let several = viewing
-        .displays
-        .as_ref()
-        .is_some_and(|displays| displays.all().len() > 1);
-    let display = several.then(|| viewing.display()).flatten().map(|display| {
-        menu_button(
-            theme,
-            viewer,
-            Menu::Displays,
-            Icon::Laptop,
-            display.name.clone(),
-            compact,
-        )
-    });
+    let lead = if cfg!(target_os = "macos") && !viewing.full {
+        LIGHTS
+    } else {
+        0.0
+    };
+    let room = (width - lead).max(0.0);
+    let narrow = room < PHONE;
+    let compact = room < 900.0;
     let people = matches!(viewing.link, Link::Shared(_)).then(|| {
         menu_button(
             theme,
@@ -432,18 +442,20 @@ fn toolbar(
             narrow,
         )
     });
-    let lead = if cfg!(target_os = "macos") && !viewing.full {
-        LIGHTS
+    let (row, gap, longest) = if narrow {
+        (Container::row().width(room), Space::S6, room)
     } else {
-        0.0
+        (Container::row(), Space::S8, 240.0)
     };
-    let room = (width - lead).max(0.0);
-    let (row, longest) = if narrow {
-        (Container::row().width(room), room)
-    } else {
-        (Container::row(), 240.0)
+    let cramped = room < 240.0;
+    let tool = |button: CarvedButton| {
+        if cramped {
+            button.width(ButtonSize::Md.height()).build()
+        } else {
+            button.build()
+        }
     };
-    row.spaced(if narrow { Space::S6 } else { Space::S8 })
+    row.spaced(if cramped { Space::S2 } else { gap })
         .padded(Space::S6)
         .height(crate::shell::layout::TITLEBAR_HEIGHT)
         .style(
@@ -464,32 +476,32 @@ fn toolbar(
                 theme.colors.text_muted.to_reference_paint(),
             )
         }))
-        .child(
+        .children((!cramped).then(|| {
             TextRole::LabelStrong
                 .text(theme, name.to_owned())
                 .overflow(OverflowMode::EndEllipsis)
                 .style(grow().text_wrap(false).max_width(Length::Px(longest)))
-                .build(),
-        )
-        .children(people)
-        .children(display)
-        .child(menu_button(
+                .build()
+        }))
+        .children(people.map(tool))
+        .children(display_button(theme, viewer, viewing, compact).map(tool))
+        .child(tool(menu_button(
             theme,
             viewer,
             Menu::Keys,
             Icon::Terminal,
             "Keys".into(),
             compact,
-        ))
-        .child(menu_button(
+        )))
+        .child(tool(menu_button(
             theme,
             viewer,
             Menu::More,
             Icon::Menu,
             "View".into(),
             compact,
-        ))
-        .child(
+        )))
+        .child(tool(
             CarvedButton::new(
                 "desktop-disconnect",
                 *theme,
@@ -500,9 +512,8 @@ fn toolbar(
                     Content::Label("Disconnect".into())
                 },
             )
-            .on_activate(move |_| leave.set(Some(Action::Back)))
-            .build(),
-        )
+            .on_activate(move |_| leave.set(Some(Action::Back))),
+        ))
         .build()
 }
 
@@ -526,13 +537,13 @@ fn screen(theme: &ArtisanTheme, viewing: &Viewing, name: &str) -> Element {
         .width(width)
         .height(height)
         .clip(true)
+        .style(Style::new().absolute_at(Some(0.0), Some(0.0), None, None))
         .style(
-            Style::new()
-                .absolute_at(Some(0.0), Some(0.0), None, None)
-                .background_paint(BackgroundPaint::Solid(
-                    theme.colors.frame.to_reference_paint(),
-                ))
-                .opacity(if dimmed { 0.5 } else { 1.0 }),
+            crate::ui::kit::surface::solid(theme.colors.frame).opacity(if dimmed {
+                0.5
+            } else {
+                1.0
+            }),
         )
         .children(tiles)
         .children(pointer)
@@ -619,13 +630,8 @@ impl Viewer {
                 viewing.toolbar_shown.then(|| {
                     Container::row()
                         .width(width)
-                        .style(
-                            Style::new()
-                                .absolute_at(Some(0.0), Some(0.0), None, None)
-                                .background_paint(BackgroundPaint::Solid(
-                                    theme.colors.frame.to_reference_paint(),
-                                )),
-                        )
+                        .style(Style::new().absolute_at(Some(0.0), Some(0.0), None, None))
+                        .style(crate::ui::kit::surface::solid(theme.colors.frame))
                         .child(tools)
                         .build()
                 }),
@@ -649,9 +655,7 @@ impl Viewer {
             Container::column()
                 .width(width)
                 .height(height)
-                .style(Style::new().background_paint(BackgroundPaint::Solid(
-                    theme.colors.frame.to_reference_paint(),
-                )))
+                .style(crate::ui::kit::surface::solid(theme.colors.frame))
                 .children(titlebar)
                 .child(screen)
                 .children(

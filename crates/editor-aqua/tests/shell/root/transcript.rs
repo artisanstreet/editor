@@ -30,7 +30,7 @@ pub(super) struct Reader {
     clock: std::sync::Arc<ManualClock>,
     pub(super) forge: StubForge,
     frame: u64,
-    pub(super) directory: tempfile::TempDir,
+    _directory: tempfile::TempDir,
 }
 
 #[derive(Debug)]
@@ -66,6 +66,23 @@ impl Screen {
 }
 
 impl Reader {
+    fn publish_finish(&self) {
+        self.forge.publish(Event::Run {
+            run: turn(RunState::Finished {
+                outcome: RunOutcome::Done,
+                error: None,
+                ended_at: 1_700_000_000_000,
+            }),
+        });
+    }
+
+    fn wait_for_closing_animation(&mut self) {
+        self.publish_finish();
+        wait_until("the turn to finish", LIVENESS, || {
+            self.runtime.dispatch_wake(&mut self.app, window_id());
+            self.conversation().disclosures.active()
+        });
+    }
     pub(super) fn open(page: ItemsPage, motion: Motion) -> Self {
         Self::at_scale(page, motion, 1.0)
     }
@@ -123,7 +140,7 @@ impl Reader {
             clock,
             forge,
             frame: 0,
-            directory: opened.directory,
+            _directory: opened.directory,
         };
         for _ in 0..12 {
             reader.draw(Duration::from_millis(120));
@@ -323,13 +340,7 @@ impl Reader {
     }
 
     fn finish_turn(&mut self) {
-        self.forge.publish(Event::Run {
-            run: turn(RunState::Finished {
-                outcome: RunOutcome::Done,
-                error: None,
-                ended_at: 1_700_000_000_000,
-            }),
-        });
+        self.publish_finish();
         wait_until("the finished work to fold away", LIVENESS, || {
             self.runtime.dispatch_wake(&mut self.app, window_id());
             let conversation = self.conversation();
@@ -1395,17 +1406,7 @@ fn a_finished_turn_glides_its_steps_closed_before_the_reply() {
     page.runs = vec![turn(RunState::Running)];
     let mut reader = Reader::open(page, Motion::Full);
     let before = turn_heights(&mut reader, 30)[29];
-    reader.forge.publish(Event::Run {
-        run: turn(RunState::Finished {
-            outcome: RunOutcome::Done,
-            error: None,
-            ended_at: 1_700_000_000_000,
-        }),
-    });
-    wait_until("the turn to finish", LIVENESS, || {
-        reader.runtime.dispatch_wake(&mut reader.app, window_id());
-        reader.conversation().disclosures.active()
-    });
+    reader.wait_for_closing_animation();
     let closing = turn_heights(&mut reader, 40);
     assert_glides(before, &closing);
     assert!(follows_the_end(&mut reader));
@@ -1466,17 +1467,7 @@ fn the_status_leaves_gradually_below_a_reply_at_the_end() {
             .y
     };
     let before = top(&reader.screen());
-    reader.forge.publish(Event::Run {
-        run: turn(RunState::Finished {
-            outcome: RunOutcome::Done,
-            error: None,
-            ended_at: 1_700_000_000_000,
-        }),
-    });
-    wait_until("the turn to finish", LIVENESS, || {
-        reader.runtime.dispatch_wake(&mut reader.app, window_id());
-        reader.conversation().disclosures.active()
-    });
+    reader.wait_for_closing_animation();
     let settling: Vec<_> = reader.animate(40).iter().map(top).collect();
     assert_glides(before, &settling);
     assert!(follows_the_end(&mut reader));
@@ -1537,4 +1528,64 @@ fn a_card_keeps_its_words_in_place_once_it_has_arrived() {
             "{words:?} stays in place: {lefts:?}"
         );
     }
+}
+
+#[test]
+fn opening_a_search_hit_selects_the_full_query_across_soft_wrapping() {
+    use artisan_api::{ProjectId, SearchCoverage, TextHit, TextSearchPage};
+    use editor_aqua::sidebar::view::ViewAction;
+    let path = "store/inventory/stock/report/cafe\u{301}/details";
+    let shown = "The stock total includes transfers between warehouses. See the latest inventory report under ";
+    let query = format!("{shown}{path}");
+    let message = format!("Check the search result for {query} here.");
+    let reply = item("message", "thread", 1, assistant_reply(&message));
+    let mut reader = Reader::open(
+        ItemsPage {
+            items: vec![reply.clone()],
+            runs: Vec::new(),
+            work: Vec::new(),
+            more: false,
+        },
+        Motion::Reduced,
+    );
+    let shell = &mut reader.app.shell;
+    let mut sidebar = editor_aqua::sidebar::controller::Sidebar::new();
+    sidebar.sync(&shell.core, 0);
+    sidebar.search.borrow_mut().set_text(&query);
+    sidebar.search_text(&shell.core);
+    let start = u32::try_from(message.find(&query).unwrap()).unwrap();
+    reader
+        .forge
+        .take("GET", "/search/text")
+        .respond(TextSearchPage {
+            hits: vec![TextHit {
+                thread_id: reply.thread_id,
+                thread_title: Some("Inventory".into()),
+                project_id: ProjectId::from("store"),
+                item_id: reply.id,
+                position: 1,
+                created_at: 0,
+                snippet: format!("{shown}…"),
+                matched: (0, u32::try_from(shown.len()).unwrap()),
+                offset: (start, start + u32::try_from(query.len()).unwrap()),
+                length: u32::try_from(message.len()).unwrap(),
+            }],
+            coverage: SearchCoverage::Complete,
+        });
+    wait_until("the search hit reaches the sidebar", LIVENESS, || {
+        sidebar.drain(&mut shell.core, 0);
+        !sidebar.lists.hits.is_empty()
+    });
+    let owner = sidebar.host_data(&shell.core).unwrap();
+    let action = ViewAction::OpenHit {
+        host: owner.id.clone(),
+        instance: owner.instance(),
+        hit: sidebar.lists.hits[0].clone(),
+    };
+    shell.entry.workspace_mut().unwrap().sidebar_emit()(action);
+    reader.animate(36);
+    assert_eq!(
+        reader.app.ui.ui().selected_text().as_deref(),
+        Some(query.as_str())
+    );
 }

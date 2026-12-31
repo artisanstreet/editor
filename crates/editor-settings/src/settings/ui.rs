@@ -6,7 +6,7 @@
 
 use aqua_ui::{
     AlignItems, JustifyContent,
-    element::{Button, Container, Element},
+    element::{Container, Element},
     style::{Length, Style},
 };
 use editor_ui::kit::bare_button;
@@ -144,7 +144,7 @@ pub(crate) fn prompt_body(
                     Depth::Recessed
                         .style(theme, carve.well)
                         .flex_grow(1.0)
-                        .min_height(Length::Px(320.0))
+                        .min_height(Length::Px(160.0))
                         .radius(Length::Px(RADIUS_MD))
                         .shadows(carve.inset()),
                 )
@@ -317,7 +317,7 @@ pub(crate) fn found_heading(
         Ink::Plain
     };
     let opener = live::track(
-        Button::builder()
+        bare_button()
             .height(24.0)
             .radius(RADIUS_SM)
             .style(
@@ -459,44 +459,50 @@ pub(crate) fn stack_gap(pixels: f32) -> Container {
 }
 
 pub(crate) fn row_of(
-    _theme: &ArtisanTheme,
+    theme: &ArtisanTheme,
     text: Element,
     control: Option<Element>,
     auto: bool,
 ) -> Element {
+    let narrow = theme.form == Form::Narrow;
+    let vertical = if auto {
+        16.0
+    } else if narrow {
+        12.0
+    } else {
+        0.0
+    };
     let mut row = Container::new().width(Length::Pct(100.0)).style(
         Style::new()
-            .gap(24.0)
+            .wrap(narrow)
+            .column_gap(if narrow { 12.0 } else { 24.0 })
+            .row_gap(8.0)
             .align(AlignItems::CENTER)
             .justify(JustifyContent::SPACE_BETWEEN)
-            .padding_insets(aqua_core::Insets {
-                left: PAD_X,
-                right: PAD_X,
-                top: if auto { 16.0 } else { 0.0 },
-                bottom: if auto { 16.0 } else { 0.0 },
-            }),
+            .padding_insets(aqua_core::Insets::hv(PAD_X, vertical)),
     );
     if !auto {
-        row = row.height(ROW_HEIGHT);
+        row = row.style(Style::new().min_height(Length::Px(ROW_HEIGHT)));
     }
-    row.child(
-        Container::new()
-            .style(Style::new().flex_shrink(1.0).min_width(Length::Px(0.0)))
-            .child(text)
-            .build(),
-    )
-    .children(control.map(|control| {
-        Container::new()
-            .style(
-                Style::new()
-                    .gap(8.0)
-                    .align(AlignItems::CENTER)
-                    .flex_shrink(0.0),
-            )
-            .child(control)
-            .build()
-    }))
-    .build()
+    let mut label = Style::new().flex_shrink(1.0).min_width(Length::Px(0.0));
+    if narrow && !auto && control.is_some() {
+        label = label.max_width(Length::Pct(66.0));
+    }
+    row.child(Container::new().style(label).child(text).build())
+        .children(control.map(|control| {
+            Container::new()
+                .style(
+                    Style::new()
+                        .gap(8.0)
+                        .align(AlignItems::CENTER)
+                        .justify(JustifyContent::END)
+                        .flex_grow(if narrow { 1.0 } else { 0.0 })
+                        .flex_shrink(0.0),
+                )
+                .child(control)
+                .build()
+        }))
+        .build()
 }
 
 pub fn block(content: Element) -> Element {
@@ -899,21 +905,19 @@ pub fn machine_row(
         .children(tile)
         .child(text)
         .build();
-    let mut row = Container::new().width(Length::Pct(100.0)).style(
+    let row = Container::new().width(Length::Pct(100.0)).style(
         Style::new()
-            .gap(16.0)
+            .wrap(!padded)
+            .column_gap(16.0)
+            .row_gap(8.0)
+            .min_height(Length::Px(ROW_HEIGHT))
             .align(AlignItems::CENTER)
             .justify(JustifyContent::SPACE_BETWEEN)
-            .padding_insets(aqua_core::Insets {
-                left: PAD_X,
-                right: PAD_X,
-                top: if padded { 14.0 } else { 0.0 },
-                bottom: if padded { 14.0 } else { 0.0 },
-            }),
+            .padding_insets(aqua_core::Insets::hv(
+                PAD_X,
+                if padded { 14.0 } else { 10.0 },
+            )),
     );
-    if !padded {
-        row = row.height(ROW_HEIGHT);
-    }
     row.child(left)
         .children(control.map(|control| {
             Container::new()
@@ -952,7 +956,7 @@ pub(crate) fn pressable_text(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn language_button(theme: &ArtisanTheme, name: &str) -> Button {
+pub(crate) fn language_button(theme: &ArtisanTheme, name: &str) -> aqua_ui::element::Button {
     let carve = Carve::of(theme);
     bare_button()
         .child(
@@ -995,11 +999,14 @@ pub(crate) fn language_card(
         .build();
     card(
         theme,
-        vec![machine_row(
-            None,
-            language,
-            input.map(|input| Container::new().width(INPUT_WIDTH).child(input).build()),
-            true,
-        )],
+        vec![
+            machine_row(
+                None,
+                language,
+                input.map(|input| Container::new().width(INPUT_WIDTH).child(input).build()),
+                true,
+            )
+            .style(Style::new().wrap(true)),
+        ],
     )
 }

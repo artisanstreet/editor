@@ -190,6 +190,7 @@ pub struct Conversation {
     reveal_started: Option<Instant>,
     away: bool,
     generation: u64,
+    issued: u64,
     work_reading: Option<Seq>,
     page_task: Option<AbortOnDropHandle<()>>,
     awaiting_thread: Option<Fetch>,
@@ -360,6 +361,7 @@ impl Conversation {
             reveal_started: None,
             away: false,
             generation: 0,
+            issued: 0,
             work_reading: None,
             page_task: None,
             awaiting_thread: None,
@@ -553,12 +555,17 @@ impl Conversation {
             && self.landing.is_none()
     }
 
+    fn issue_generation(issued: &mut u64) -> u64 {
+        *issued = issued.wrapping_add(1);
+        *issued
+    }
+
     fn hold(&mut self, core: &Core, host: HostId, thread: ThreadId, instance: HostInstance) {
         let (view, effects) = ThreadView::open(thread.clone());
         let origin = Origin {
             host,
             instance,
-            generation: self.generation.wrapping_add(1),
+            generation: Self::issue_generation(&mut self.issued),
         };
         let Some(page) = effects.into_iter().find_map(|effect| match effect {
             Effect::Fetch(fetch) => self.spawn_page(core, &origin, &thread, fetch),
@@ -592,11 +599,13 @@ impl Conversation {
         else {
             return;
         };
+        let superseded = self.issued != origin.generation;
         self.close(core);
-        if self.generation != origin.generation {
+        if superseded {
             self.open_thread(core, origin.host, thread);
             return;
         }
+        self.generation = origin.generation;
         self.install(
             core,
             origin.host,
@@ -632,7 +641,7 @@ impl Conversation {
         self.pending = None;
         self.park();
         self.hold = None;
-        self.generation = self.generation.wrapping_add(1);
+        self.generation = Self::issue_generation(&mut self.issued);
         self.page_task = None;
         self.awaiting_thread = None;
         self.reply_tail = None;
@@ -646,19 +655,7 @@ impl Conversation {
         self.reveal_started = None;
         self.away = false;
         self.scroll.clear();
-        self.disclosures = DisclosureState::default();
-        self.question_pages.clear();
-        self.question_collection.clear();
-        self.sources.clear();
-        self.projections.clear();
-        self.body_versions.clear();
-        self.reveal = Rc::new(RefCell::new(super::admission::RevealQueue::default()));
-        self.reveal_frontier = None;
-        self.arrivals = Rc::new(RefCell::new(HashMap::new()));
-        self.visible_items.clear();
-        self.mounted_rows.clear();
-        self.mounted_for = None;
-        self.row_heights.clear();
+        self.clear_presentation();
         self.load_error = None;
         self.agent = None;
         if let Some((host, _)) = self.open.take() {
@@ -934,7 +931,7 @@ impl Conversation {
         {
             return;
         }
-        let (Some((host, _)), Some(instance)) = (&self.open, self.host_instance) else {
+        let (Some((host, thread)), Some(instance)) = (&self.open, self.host_instance) else {
             unreachable!(
                 "invariant: a conversation showing a thread view has that thread open on a Forge instance"
             );
@@ -944,10 +941,6 @@ impl Conversation {
             .source_provider(host, instance)
             .and_then(|provider| provider.content_range(reply.source().clone(), offset, limit))
         else {
-            let (_, thread) = self
-                .open
-                .as_ref()
-                .expect("invariant: a conversation showing a thread view has that thread open");
             self.reply_tail = Some(super::announce::ReplyTail::settle(
                 thread,
                 reply,
@@ -1124,7 +1117,6 @@ impl Conversation {
             ),
         >,
     ) -> bool {
-        let mut published = false;
         let mut bodies = 0;
         for (key, projection) in batch {
             if !scope.current(self, core)
@@ -1133,15 +1125,13 @@ impl Conversation {
             {
                 continue;
             }
-            let accepted = self.projections.publish(key, projection);
-            bodies += usize::from(accepted);
-            published |= accepted;
+            bodies += usize::from(self.projections.publish(key, projection));
         }
-        if published {
+        if bodies > 0 {
             self.rebuild(core);
             super::open_timing::projections_published(bodies, self.rows.len());
         }
-        published
+        bodies > 0
     }
 
     pub(crate) fn body_shape(
@@ -1316,21 +1306,7 @@ impl Conversation {
         }
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "switching agents resets every per-agent task and reading in one place so none is left behind"
-    )]
-    pub fn open_agent(&mut self, core: &Core, agent: Option<ItemId>) {
-        if self.agent == agent {
-            return;
-        }
-        self.generation = self.generation.wrapping_add(1);
-        self.page_task = None;
-        self.agent_task = None;
-        self.work_task = None;
-        self.work_reading = None;
-        self.abandon_answers();
-        self.load_error = None;
+    fn clear_presentation(&mut self) {
         self.disclosures = DisclosureState::default();
         self.question_pages.clear();
         self.question_collection.clear();
@@ -1344,6 +1320,20 @@ impl Conversation {
         self.mounted_rows.clear();
         self.mounted_for = None;
         self.row_heights.clear();
+    }
+
+    pub fn open_agent(&mut self, core: &Core, agent: Option<ItemId>) {
+        if self.agent == agent {
+            return;
+        }
+        self.generation = Self::issue_generation(&mut self.issued);
+        self.page_task = None;
+        self.agent_task = None;
+        self.work_task = None;
+        self.work_reading = None;
+        self.abandon_answers();
+        self.load_error = None;
+        self.clear_presentation();
         let context = agent
             .as_ref()
             .and_then(|id| self.view.as_ref()?.shared_item(id));
@@ -1749,7 +1739,7 @@ impl Conversation {
             } if thread_id == &thread => self.unfold(Unfolded::Rows),
             HostEvent::Reset => {
                 self.parked.retain(|(parked, _, _)| parked != host_id);
-                self.generation = self.generation.wrapping_add(1);
+                self.generation = Self::issue_generation(&mut self.issued);
                 self.page_task = None;
                 self.work_task = None;
                 self.agent_task = None;

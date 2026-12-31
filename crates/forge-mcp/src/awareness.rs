@@ -264,7 +264,6 @@ fn tool(
     properties: fn() -> Value,
     required: &'static [&'static str],
     output: fn() -> Value,
-    read_only: bool,
 ) -> Tool {
     Tool {
         name,
@@ -272,7 +271,7 @@ fn tool(
         properties,
         required,
         output_schema: Some(output),
-        read_only,
+        read_only: true,
         destructive: false,
     }
 }
@@ -300,7 +299,6 @@ pub(crate) fn tools() -> Vec<Tool> {
             || json!({"item":{"type":"string"},"thread":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":64000,"default":16000},"include_output":{"type":"boolean"}}),
             &["item"],
             read_item_output,
-            true,
         ),
         tool(
             "list_active_agents",
@@ -308,7 +306,6 @@ pub(crate) fn tools() -> Vec<Tool> {
             list_properties,
             &[],
             list_output,
-            true,
         ),
         tool(
             "list_active_threads",
@@ -316,7 +313,6 @@ pub(crate) fn tools() -> Vec<Tool> {
             list_properties,
             &[],
             list_output,
-            true,
         ),
         tool(
             "list_agents",
@@ -324,7 +320,6 @@ pub(crate) fn tools() -> Vec<Tool> {
             list_properties,
             &[],
             list_output,
-            true,
         ),
         tool(
             "list_threads",
@@ -332,7 +327,6 @@ pub(crate) fn tools() -> Vec<Tool> {
             list_properties,
             &[],
             list_output,
-            true,
         ),
         tool(
             "get_agent",
@@ -340,7 +334,6 @@ pub(crate) fn tools() -> Vec<Tool> {
             || json!({"agent":{"type":"string"}}),
             &["agent"],
             get_output,
-            true,
         ),
         tool(
             "get_thread",
@@ -348,7 +341,6 @@ pub(crate) fn tools() -> Vec<Tool> {
             || json!({"thread":{"type":"string"}}),
             &["thread"],
             get_output,
-            true,
         ),
         tool(
             "find_threads_touching_files",
@@ -356,7 +348,6 @@ pub(crate) fn tools() -> Vec<Tool> {
             || json!({"paths":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":32},"project":{"type":"string"},"scope":{"type":"string","enum":["project","host"]},"limit":{"type":"integer","minimum":1,"maximum":200},"cursor":{"type":"string","description":"Opaque next_cursor from a previous page."},"match_mode":{"type":"string","enum":["exact","contains"],"default":"exact"}}),
             &["paths"],
             files_output,
-            true,
         ),
         tool(
             "list_harnesses",
@@ -364,7 +355,6 @@ pub(crate) fn tools() -> Vec<Tool> {
             || json!({}),
             &[],
             harnesses_output,
-            true,
         ),
         tool(
             "list_models",
@@ -372,7 +362,6 @@ pub(crate) fn tools() -> Vec<Tool> {
             || json!({"harness":{"type":"string","enum":harnesses()},"query":{"type":"string"},"model":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}}),
             &["harness"],
             models_output,
-            true,
         ),
     ]
 }
@@ -495,9 +484,9 @@ pub(crate) async fn call(
             result["harnesses"] = Value::Array(harnesses);
             Ok(Some(result))
         }
-        "list_models" => list_models(hub, &caller.id, name, raw_name, arguments.take()),
+        "list_models" => list_models(hub, arguments.take()),
         "find_threads_touching_files" => {
-            find_files(hub, &caller.project_id, name, raw_name, arguments.take()).await
+            find_files(hub, &caller.project_id, raw_name, arguments.take()).await
         }
         _ => Ok(None),
     }
@@ -633,13 +622,7 @@ async fn get_worker(
     Ok(Some(result))
 }
 
-fn list_models(
-    hub: &Hub,
-    _caller: &ThreadId,
-    _name: &str,
-    _raw_name: &str,
-    arguments: Value,
-) -> Result<Option<Value>> {
+fn list_models(hub: &Hub, arguments: Value) -> Result<Option<Value>> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Models {
@@ -675,7 +658,6 @@ fn list_models(
 async fn find_files(
     hub: &Hub,
     calling_project: &ProjectId,
-    _name: &str,
     raw_name: &str,
     arguments: Value,
 ) -> Result<Option<Value>> {

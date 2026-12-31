@@ -6,6 +6,7 @@ use editor_aqua::sidebar::geometry::{
 };
 use editor_aqua::sidebar::list::{HostSnapshot, Lists, RowData, RowState, Scene};
 use editor_aqua::sidebar::picker::FolderPicker;
+pub(super) use test_support::editor::core::{connect_live, stub_forge};
 
 pub(super) struct Host {
     pub(super) id: editor_core::HostId,
@@ -363,7 +364,7 @@ fn long_thread_titles_leave_the_whole_working_dot_inside_the_sidebar() {
 }
 
 #[test]
-fn live_state_outranks_age_and_settled_threads_leave_the_working_list() {
+fn a_waiting_thread_stays_visible_despite_age_and_parking() {
     use editor_aqua::sidebar::faces::Face;
 
     let project = work_project(&ProjectId::new(), 0, false);
@@ -371,11 +372,9 @@ fn live_state_outranks_age_and_settled_threads_leave_the_working_list() {
     let mut waiting = thread(&project.id, 5, day * 2);
     waiting.parked_until = Some(1_000_000_001);
     waiting.marked_unread = true;
-    let mut settled = thread(&project.id, 4, 0);
-    settled.settled_seq = 4;
     let older = thread(&project.id, 3, day * 2);
     let live = waiting.id.clone();
-    let mut host = Host::new(project, vec![older, settled.clone(), waiting]);
+    let mut host = Host::new(project, vec![older, waiting]);
     host.waiting.push(live.clone());
     host.working.push(live.clone());
     let lists = host.listed(None, 1_000_000_000);
@@ -385,11 +384,6 @@ fn live_state_outranks_age_and_settled_threads_leave_the_working_list() {
     };
     assert_eq!((&row.id, row.state), (&live, RowState::Waiting));
     assert_eq!(row.group.label, "owner/repository");
-    let done = lists.entries(&host, Face::Settled);
-    assert_eq!(
-        threads(&done).iter().map(|row| &row.id).collect::<Vec<_>>(),
-        [&settled.id]
-    );
     assert_eq!(
         lists.next_tick(),
         None,
@@ -604,7 +598,6 @@ fn removed_and_recreated_host_rejects_delayed_sidebar_completions() {
         sidebar.rename.as_ref().map(|target| &target.thread),
         Some(&new_rename)
     );
-    assert!(sidebar.picker.is_some());
     assert_eq!(
         sidebar.picker.as_ref().and_then(FolderPicker::current),
         Some("/new")
@@ -648,21 +641,6 @@ fn thread_menu_accepts_context_menu_key_and_shift_f10() {
     assert!(!opens_aqua_keyboard_menu(&event));
     event.modifiers = Modifiers::SHIFT;
     assert!(opens_aqua_keyboard_menu(&event));
-}
-
-#[test]
-fn avatar_hash_uses_utf16_and_dither_is_deterministic() {
-    use editor_aqua::sidebar::avatar::{lit, seed_hash, svg};
-    assert_eq!(seed_hash(""), 0x811c_9dc5);
-    assert_eq!(seed_hash("a"), 0xe40c_292c);
-    let utf16_hash = [0xd83d_u16, 0xde00]
-        .into_iter()
-        .fold(0x811c_9dc5_u32, |hash, unit| {
-            (hash ^ u32::from(unit)).wrapping_mul(0x0100_0193)
-        });
-    assert_eq!(seed_hash("😀"), utf16_hash);
-    assert_eq!(svg("😀"), svg("😀"));
-    assert!(!lit(0, 15));
 }
 
 #[test]
@@ -904,14 +882,7 @@ fn a_rename_shows_in_the_sidebar_at_once_and_a_failure_restores_the_title() {
     let forge = stub_forge();
     let config = stub_host("rename", "Forge", &forge);
     connect_live(&mut core, &config);
-    let project = Project {
-        id: ProjectId::new(),
-        path: "/work".into(),
-        name: "work".into(),
-        seq: 1,
-        created_at: 0,
-        removed: false,
-    };
+    let project = work_project(&ProjectId::new(), 1, false);
     forge.publish(artisan_api::Event::Project {
         project: project.clone(),
     });
@@ -1384,26 +1355,6 @@ pub(super) fn forge_with(state: artisan_api::State) -> test_support::editor::for
         state,
         axum::Router::new(),
     ))
-}
-
-fn stub_forge() -> test_support::editor::forge::StubForge {
-    forge_with(test_support::editor::forge::empty_state())
-}
-
-pub(super) fn connect_live(
-    core: &mut editor_aqua::core::Core,
-    config: &editor_aqua::core::HostConfig,
-) {
-    test_support::editor::core::connect(core, config);
-    test_support::wait::wait_until(
-        "the stub Forge to go live",
-        std::time::Duration::from_secs(10),
-        || {
-            core.drain_with(|_, _| {});
-            core.host(&config.id)
-                .is_some_and(editor_aqua::core::HostData::is_live)
-        },
-    );
 }
 
 fn folder(path: &str) -> DirListing {

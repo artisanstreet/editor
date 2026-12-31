@@ -1,7 +1,7 @@
 use crate::transcript::time;
 use artisan_api::{Thread, ThreadId};
 use forge_runs::{AgentInfo, AgentState, Hub};
-use forge_store::{GrepPage, RecallIndex, RecallKind, SearchPage, Touch};
+use forge_store::{GrepPage, RecallIndex, RecallKind, SearchPage};
 use std::fmt::Write as _;
 
 pub(crate) fn models(models: &[artisan_api::Model]) -> Result<String, serde_json::Error> {
@@ -152,39 +152,6 @@ pub(crate) fn grep(page: &GrepPage) -> String {
             .expect("invariant: writing to a String cannot fail");
     }
     out.truncate(out.trim_end().len());
-    out.shrink_to_fit();
-    out
-}
-
-pub(crate) fn touches(touches: &[Touch]) -> String {
-    let capacity = touches
-        .iter()
-        .map(|touch| ROW_ALLOWANCE + touch.path.len())
-        .sum();
-    let mut out = String::with_capacity(capacity);
-    let mut last = None;
-    for touch in touches {
-        group(
-            &mut out,
-            &mut last,
-            &touch.thread_id,
-            touch.thread_title.as_deref(),
-        );
-        let verb = match touch.op.as_str() {
-            "read" => "Read",
-            "create" => "Created",
-            "delete" => "Deleted",
-            _ => "Edited",
-        };
-        writeln!(
-            out,
-            "- {verb} `{}`, {} `{}`",
-            touch.path,
-            time(touch.created_at),
-            touch.item_id
-        )
-        .expect("invariant: writing to a String cannot fail");
-    }
     out.shrink_to_fit();
     out
 }

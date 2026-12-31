@@ -197,8 +197,7 @@ impl ComputerMcp {
             let mut allowed = self.allowed.lock().unwrap_or_else(PoisonError::into_inner);
             if let Subject::Open { app, .. } = &subject {
                 allowed.insert(key(&Subject::App(app.clone())));
-            }
-            if !matches!(&subject, Subject::Open { .. }) {
+            } else {
                 allowed.insert(key(&subject));
             }
         }

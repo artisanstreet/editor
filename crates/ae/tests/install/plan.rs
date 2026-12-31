@@ -45,13 +45,11 @@ fn a_remembered_origin_is_a_feed_url_or_a_local_build() {
     }
     for origin in [
         Origin::Local,
-        Origin::Feed(DEFAULT_FEED_FOR_TESTS.to_owned()),
+        Origin::Feed(release::DEFAULT_FEED.to_owned()),
     ] {
         assert_eq!(Origin::parse(&origin.record()), Some(origin));
     }
 }
-
-const DEFAULT_FEED_FOR_TESTS: &str = release::DEFAULT_FEED;
 
 #[cfg(unix)]
 #[test]
@@ -61,25 +59,18 @@ fn a_running_forge_is_handed_over_only_when_its_database_needs_no_upgrade() {
         recall_index: Some(recall_index),
     };
     assert_eq!(
-        forge_upgrade(true, Some(storage(12, 2)), storage(12, 2)),
+        forge_upgrade(Some(storage(12, 2)), storage(12, 2)),
         ForgeUpgrade::Online
     );
     assert_eq!(
-        forge_upgrade(true, Some(storage(11, 2)), storage(12, 2)),
+        forge_upgrade(Some(storage(11, 2)), storage(12, 2)),
         ForgeUpgrade::Restart
     );
     assert_eq!(
-        forge_upgrade(true, Some(storage(12, 1)), storage(12, 2)),
+        forge_upgrade(Some(storage(12, 1)), storage(12, 2)),
         ForgeUpgrade::Restart
     );
-    assert_eq!(
-        forge_upgrade(true, None, storage(12, 2)),
-        ForgeUpgrade::Restart
-    );
-    assert_eq!(
-        forge_upgrade(false, Some(storage(12, 2)), storage(12, 2)),
-        ForgeUpgrade::Restart
-    );
+    assert_eq!(forge_upgrade(None, storage(12, 2)), ForgeUpgrade::Restart);
 }
 
 #[test]
@@ -139,6 +130,21 @@ fn kept_data_is_purged_later_only_while_ae_stays_to_do_it() {
 }
 
 #[cfg(windows)]
+fn run_self_removal(removal: &SelfRemoval) {
+    for file in [&removal.ae, &removal.legacy_lock, &removal.pointer] {
+        std::fs::write(file, "kept until ae exits").expect("prepare the file for self-removal");
+    }
+    let mut exited = std::process::Command::new("cmd.exe")
+        .args(["/d", "/c", "exit"])
+        .spawn()
+        .expect("start a short-lived process");
+    exited.wait().expect("wait for the short-lived process");
+
+    sys::powershell(&self_removal_script(exited.id(), removal))
+        .expect("run the Windows cleanup script");
+}
+
+#[cfg(windows)]
 #[test]
 fn ae_removes_itself_after_it_exits_even_from_folders_with_quotes_and_percent_signs() {
     let sandbox = tempfile::tempdir().unwrap();
@@ -155,16 +161,7 @@ fn ae_removes_itself_after_it_exits_even_from_folders_with_quotes_and_percent_si
         pointer: base.join("root.txt"),
         default: default.clone(),
     };
-    for file in [&removal.ae, &removal.legacy_lock, &removal.pointer] {
-        std::fs::write(file, "kept until ae exits").unwrap();
-    }
-    let mut exited = std::process::Command::new("cmd.exe")
-        .args(["/d", "/c", "exit"])
-        .spawn()
-        .unwrap();
-    exited.wait().unwrap();
-
-    sys::powershell(&self_removal_script(exited.id(), &removal)).unwrap();
+    run_self_removal(&removal);
 
     assert!(!default.exists(), "every emptied folder is gone");
     assert!(!removal.pointer.exists(), "the root pointer is forgotten");
@@ -187,16 +184,7 @@ fn ae_removing_itself_keeps_an_install_folder_that_still_holds_data() {
         pointer: sandbox.path().join("root.txt"),
         default: root.clone(),
     };
-    for file in [&removal.ae, &removal.legacy_lock, &removal.pointer] {
-        std::fs::write(file, "kept until ae exits").unwrap();
-    }
-    let mut exited = std::process::Command::new("cmd.exe")
-        .args(["/d", "/c", "exit"])
-        .spawn()
-        .unwrap();
-    exited.wait().unwrap();
-
-    sys::powershell(&self_removal_script(exited.id(), &removal)).unwrap();
+    run_self_removal(&removal);
 
     assert!(!removal.ae.exists());
     assert!(!removal.legacy_lock.exists());

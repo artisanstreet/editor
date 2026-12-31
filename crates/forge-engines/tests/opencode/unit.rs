@@ -70,14 +70,7 @@ fn recorded_answer(events: &[Value], request: &str, form: &Value) -> Option<Answ
 
 fn replay(case: &str) -> Vec<Step> {
     let transcript = crate::transcript_tests::read("opencode", case);
-    let lines: Vec<&str> = transcript
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .collect();
-    let parsed: Vec<Value> = lines
-        .iter()
-        .map(|line| serde_json::from_str(line).unwrap_or(Value::Null))
-        .collect();
+    let (lines, parsed) = crate::transcript_tests::parse(&transcript);
     let mut decoder: Option<Decoder> = None;
     let mut root: Option<String> = None;
     let mut prompts = 0;
@@ -85,7 +78,7 @@ fn replay(case: &str) -> Vec<Step> {
     for (index, (line, event)) in lines.iter().zip(&parsed).enumerate() {
         let data = &event["data"];
         let decoder = decoder.get_or_insert_with(|| Decoder::new(None));
-        if !decoder.has_root()
+        if root.is_none()
             && let Some(session) = data["sessionID"].as_str()
         {
             decoder.follow_root(session.to_owned());
@@ -146,21 +139,13 @@ fn replay(case: &str) -> Vec<Step> {
     if let Some(error) = decoder.and_then(|decoder| decoder.error) {
         steps.push(Step::RunError(error.into_failure().message));
     }
-    merge_live(steps)
-}
-
-fn merge_live(steps: Vec<Step>) -> Vec<Step> {
-    let mut merged: Vec<Step> = Vec::new();
-    for step in steps {
-        if let Step::Event(event) = &step
-            && let Some(Step::Event(last)) = merged.last_mut()
-            && crate::transcript_tests::merge_live(last.as_mut(), event.as_ref())
-        {
-            continue;
+    steps.dedup_by(|step, last| match (step, last) {
+        (Step::Event(event), Step::Event(previous)) => {
+            crate::transcript_tests::merge_live(previous.as_mut(), event.as_ref())
         }
-        merged.push(step);
-    }
-    merged
+        _ => false,
+    });
+    steps
 }
 
 #[test]

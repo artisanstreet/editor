@@ -57,10 +57,12 @@ pub(crate) enum OpenSessionError {
     Save(#[source] SaveSessionsError),
 }
 
+type Entries = HashMap<String, (SystemTime, Session)>;
+
 pub(crate) struct Sessions {
     path: PathBuf,
     capacity: usize,
-    entries: Mutex<HashMap<String, (SystemTime, Session)>>,
+    entries: Mutex<Entries>,
 }
 
 impl Sessions {
@@ -111,7 +113,7 @@ impl Sessions {
             .lock()
             .expect("invariant: browser sessions are never poisoned");
         let now = SystemTime::now();
-        let Some((expires, session)) = entries.get_mut(key).filter(|(expires, _)| *expires > now)
+        let Some((expires, session)) = entries.get(key).filter(|(expires, _)| *expires > now)
         else {
             return Ok(None);
         };
@@ -121,8 +123,7 @@ impl Sessions {
             .duration_since(*expires)
             .is_ok_and(|gained| gained >= RENEW_STEP)
         {
-            *expires = renewed;
-            save(&self.path, &entries)?;
+            self.put(&mut entries, key.to_owned(), renewed, session.clone())?;
         }
         Ok(Some(session))
     }
@@ -142,8 +143,22 @@ impl Sessions {
         if entries.len() >= self.capacity {
             return Err(OpenSessionError::Capacity);
         }
-        entries.insert(key, (now + ttl, session));
-        save(&self.path, &entries).map_err(OpenSessionError::Save)
+        self.put(&mut entries, key, now + ttl, session)
+            .map_err(OpenSessionError::Save)
+    }
+
+    fn put(
+        &self,
+        entries: &mut Entries,
+        key: String,
+        expires: SystemTime,
+        session: Session,
+    ) -> Result<(), SaveSessionsError> {
+        let mut next = entries.clone();
+        next.insert(key, (expires, session));
+        save(&self.path, &next)?;
+        *entries = next;
+        Ok(())
     }
 
     pub(crate) fn remove(&self, key: &str) -> Result<(), SaveSessionsError> {
@@ -158,10 +173,7 @@ impl Sessions {
     }
 }
 
-fn save(
-    path: &Path,
-    entries: &HashMap<String, (SystemTime, Session)>,
-) -> Result<(), SaveSessionsError> {
+fn save(path: &Path, entries: &Entries) -> Result<(), SaveSessionsError> {
     let stored: BTreeMap<&str, Stored> = entries
         .iter()
         .map(|(key, (expires, session))| {

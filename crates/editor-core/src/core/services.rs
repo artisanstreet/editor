@@ -210,20 +210,17 @@ pub(crate) async fn open_relay(
     machine: AccountMachine,
 ) -> Result<ForgeClient, OpenRelayError> {
     let machine_id = machine.id.clone();
-    if matches!(route, RelayRoute::Off) {
+    let RelayRoute::Dial(dial) = route else {
         return Err(OpenRelayError::Off {
             machine: machine_id,
         });
-    }
+    };
     #[cfg(target_arch = "wasm32")]
     let shared = crate::core::account::loopback_origin().is_none()
         || machine.preview == artisan_account::network::PreviewRoute::Shared;
     #[cfg(not(target_arch = "wasm32"))]
     let shared = true;
-    if shared
-        && let RelayRoute::Dial(dial) = &route
-        && let Some((url, fleet)) = dial.fleet()
-    {
+    if shared && let Some((url, fleet)) = dial.fleet() {
         return ForgeClient::hosted(url, fleet, core, session, &account_id, &machine).map_err(
             |source| OpenRelayError::Dial {
                 machine: machine_id,
@@ -257,10 +254,7 @@ pub(crate) async fn open_relay(
         cnf_secret: *keypair.secret(),
         endpoints: machine.endpoints,
     };
-    let dialed = match route {
-        RelayRoute::Dial(relay) => relay.dial(request, core, session).await,
-        RelayRoute::Off => unreachable!("invariant: a Relay that is off was refused above"),
-    };
+    let dialed = dial.dial(request, core, session).await;
     dialed.map_err(|source| OpenRelayError::Dial {
         machine: machine_id,
         source: Box::new(source),

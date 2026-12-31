@@ -1945,11 +1945,11 @@ fn summaries(
     let mut summaries: BTreeMap<RunId, RunSummary> = by_run
         .into_iter()
         .map(|(run_id, items)| {
-            let latest = latest
+            let record = latest
                 .filter(|run| &run.id == run_id)
                 .or_else(|| view.runs.get(run_id));
             let (phase, started_at, ended_at) =
-                latest.map_or((Phase::Unknown, None, None), |run| {
+                record.map_or((Phase::Unknown, None, None), |run| {
                     (
                         phase::turn_phase(run, &items, &view.live),
                         Some(run.started_at),

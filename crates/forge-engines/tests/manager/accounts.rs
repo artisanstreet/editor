@@ -19,11 +19,22 @@ fn claude_that_cannot_report_usage() -> (tempfile::TempDir, Engines) {
     (directory, engines)
 }
 
-async fn next_status(
+async fn next_failed_claude_read(
     changes: &mut broadcast::Receiver<crate::EngineChange>,
 ) -> tokio::time::Instant {
-    changes.recv().await.unwrap();
-    tokio::time::Instant::now()
+    within("Claude usage probe", Duration::from_mins(2), async {
+        loop {
+            if let crate::EngineChange::Usage {
+                engine: EngineId::Claude,
+                usage,
+            } = changes.recv().await.unwrap()
+            {
+                assert!(usage.is_none(), "the fixture must fail to report usage");
+                return tokio::time::Instant::now();
+            }
+        }
+    })
+    .await
 }
 
 #[tokio::test(start_paused = true)]
@@ -33,9 +44,10 @@ async fn a_failed_usage_read_is_retried_a_minute_later_without_waking_in_between
     let refresher = engines.clone();
     let refreshing = tokio::spawn(async move { refresher.keep_usage_fresh().await });
 
-    let first = next_status(&mut changes).await;
-    let retried = next_status(&mut changes).await;
-    let again = next_status(&mut changes).await;
+    let first = next_failed_claude_read(&mut changes).await;
+    engines.publish_usage(EngineId::Codex, None, false);
+    let retried = next_failed_claude_read(&mut changes).await;
+    let again = next_failed_claude_read(&mut changes).await;
 
     assert_eq!(retried - first, Duration::from_mins(1));
     assert_eq!(again - retried, Duration::from_mins(1));

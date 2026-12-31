@@ -112,8 +112,7 @@ cargo_build() {
     fi
 }
 native_out="$output_root/$native/$profile_dir"
-windows_out="$output_root/windows/x86_64-pc-windows-gnu/$profile_dir"
-if [[ -n "$ARTISAN_DEV_BLAZE" ]]; then windows_out="$root/target/dev/windows/x86_64-pc-windows-gnu/$profile_dir"; fi
+windows_out="$root/target/dev/windows/x86_64-pc-windows-gnu/$profile_dir"
 
 want_forge=true
 want_editor=true
@@ -124,8 +123,9 @@ esac
 
 native_args=(-p ae --bin ae)
 if [[ "$want_forge" == true ]]; then
-    native_args+=(-p forge --bin forge)
-    if [[ "$dhat" == true ]]; then native_args+=(--features forge/dhat-heap); fi
+    forge_args=(-p forge --bin forge)
+    if [[ "$dhat" == true ]]; then forge_args+=(--features forge/dhat-heap); fi
+    native_args+=("${forge_args[@]}")
 fi
 editor_args=(-p editor-aqua --bin editor-aqua)
 if [[ "$client_only" == false ]]; then editor_args+=(--features capture); fi
@@ -169,8 +169,8 @@ if [[ "$client_only" == true ]]; then
     windows_temp="$(powershell.exe -NoProfile -NonInteractive -Command '[IO.Path]::GetTempPath()' | tr -d '\r')"
     clients="$(wslpath -u "$windows_temp")"
     while IFS= read -r -d '' previous; do
-        if rm -f "$previous/Artisan Editor Dev.exe" 2>/dev/null; then
-            rm -rf "$previous"
+        if rm "$previous/Artisan Editor Dev.exe" 2>/dev/null; then
+            rmdir --ignore-fail-on-non-empty "$previous"
         fi
     done < <(find "$clients" -maxdepth 1 -type d -name 'artisan-editor-dev-*' -mmin +1 -print0)
     directory="$(mktemp -d "$clients/artisan-editor-dev-XXXXXXXX")"
@@ -188,8 +188,6 @@ fi
 if [[ -n "$ARTISAN_DEV_BLAZE" ]]; then
     cargo_build cargo-linux linux -p ae --bin ae
     if [[ "$want_forge" == true ]]; then
-        forge_args=(-p forge --bin forge)
-        if [[ "$dhat" == true ]]; then forge_args+=(--features forge/dhat-heap); fi
         cargo_build cargo-linux linux "${forge_args[@]}"
     fi
 elif [[ "$macos" == true ]]; then

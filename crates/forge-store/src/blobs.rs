@@ -10,7 +10,6 @@ use crate::{Inner, SendRejected, Store};
 use artisan_api::{BlobHash, BlobRef};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
-use std::fmt;
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -24,24 +23,13 @@ const MAX_IMAGE_SIDE: u32 = 8192;
 
 const GC_MIN_AGE: Duration = Duration::from_hours(1);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum BlobRejected {
+    #[error("blob is not a WebP image")]
     NotWebp,
+    #[error("blob is {bytes} bytes; the limit is {MAX_BLOB_BYTES}")]
     TooLarge { bytes: usize },
 }
-
-impl fmt::Display for BlobRejected {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::NotWebp => f.write_str("blob is not a WebP image"),
-            Self::TooLarge { bytes } => {
-                write!(f, "blob is {bytes} bytes; the limit is {MAX_BLOB_BYTES}")
-            }
-        }
-    }
-}
-
-impl std::error::Error for BlobRejected {}
 
 type Result<T, E = BlobFailure> = std::result::Result<T, E>;
 
@@ -94,6 +82,23 @@ pub enum BlobFailure {
     KeptImages(#[source] crate::retained::RetainedError),
     #[error(transparent)]
     Storage(#[from] StorageError),
+}
+
+impl BlobFailure {
+    #[must_use]
+    pub fn invalid_image(&self) -> bool {
+        match self {
+            Self::Rejected(_) | Self::TooManyPixels { .. } => true,
+            Self::Undecodable { source, .. } | Self::Image(source) => {
+                !matches!(source, image::ImageError::IoError(_))
+            }
+            Self::WebPEncoder
+            | Self::WebPEncode { .. }
+            | Self::Io { .. }
+            | Self::KeptImages(_)
+            | Self::Storage(_) => false,
+        }
+    }
 }
 
 fn io(step: &'static str, path: &Path) -> impl FnOnce(std::io::Error) -> BlobFailure {
@@ -576,22 +581,30 @@ fn to_webp(bytes: Vec<u8>) -> Result<Vec<u8>> {
     encode_image(image)
 }
 
+pub(crate) fn encode_webp(
+    image: image::DynamicImage,
+    config: &webp::WebPConfig,
+) -> std::result::Result<Vec<u8>, webp::WebPEncodingError> {
+    let (width, height) = (image.width(), image.height());
+    if image.color().has_alpha() {
+        let rgba = image.into_rgba8();
+        webp::Encoder::from_rgba(&rgba, width, height)
+            .encode_advanced(config)
+            .map(|memory| memory.to_vec())
+    } else {
+        let rgb = image.into_rgb8();
+        webp::Encoder::from_rgb(&rgb, width, height)
+            .encode_advanced(config)
+            .map(|memory| memory.to_vec())
+    }
+}
+
 fn encode_image(image: image::DynamicImage) -> Result<Vec<u8>> {
     let (width, height) = (image.width(), image.height());
     let mut config = webp::WebPConfig::new().map_err(|()| BlobFailure::WebPEncoder)?;
     config.quality = WEBP_QUALITY;
     config.use_sharp_yuv = 1;
-    let encoded = if image.color().has_alpha() {
-        let rgba = image.into_rgba8();
-        webp::Encoder::from_rgba(&rgba, width, height)
-            .encode_advanced(&config)
-            .map(|memory| memory.to_vec())
-    } else {
-        let rgb = image.into_rgb8();
-        webp::Encoder::from_rgb(&rgb, width, height)
-            .encode_advanced(&config)
-            .map(|memory| memory.to_vec())
-    };
+    let encoded = encode_webp(image, &config);
     encoded.map_err(|error| BlobFailure::WebPEncode {
         width,
         height,

@@ -47,12 +47,7 @@ fn version(dir: &Path) -> usize {
         .expect("read the schema version")
 }
 
-async fn upgraded_by_a_newer_forge(dir: &Path) {
-    thread(
-        &Store::open(dir).expect("this Forge creates its database"),
-        "Before the upgrade",
-    )
-    .await;
+fn back_up_current(dir: &Path) -> std::path::PathBuf {
     let backup = dir.join(format!("forge.sqlite3.schema-{}", Store::schema_version()));
     raw(dir)
         .execute(
@@ -60,6 +55,16 @@ async fn upgraded_by_a_newer_forge(dir: &Path) {
             [backup.to_str().expect("a Unicode temp path")],
         )
         .expect("the newer Forge backs up the older schema");
+    backup
+}
+
+async fn upgraded_by_a_newer_forge(dir: &Path) {
+    thread(
+        &Store::open(dir).expect("this Forge creates its database"),
+        "Before the upgrade",
+    )
+    .await;
+    back_up_current(dir);
     thread(&Store::open(dir).expect("reopen"), "After the upgrade").await;
     raw(dir)
         .execute_batch(include_str!("rollbacks/newer.sql"))
@@ -171,15 +176,7 @@ async fn an_image_only_the_set_aside_database_uses_survives_blob_collection() {
         .id
         .clone();
     drop(store);
-    let backup = dir
-        .path()
-        .join(format!("forge.sqlite3.schema-{}", Store::schema_version()));
-    raw(dir.path())
-        .execute(
-            include_str!("rollbacks/back_up.sql"),
-            [backup.to_str().expect("a Unicode temp path")],
-        )
-        .expect("the newer Forge backs up the older schema");
+    back_up_current(dir.path());
     let store = Store::open(dir.path()).expect("the newer Forge opens");
     let image = webp::Encoder::from_rgb(&[9, 9, 9], 1, 1)
         .encode_lossless()
@@ -213,21 +210,7 @@ async fn an_image_only_the_set_aside_database_uses_survives_blob_collection() {
         .expect("open the image")
         .set_modified(SystemTime::now() - Duration::from_hours(2))
         .expect("age the image past the collection grace");
-    let unused = store
-        .put_blob(
-            webp::Encoder::from_rgb(&[7, 7, 7], 1, 1)
-                .encode_lossless()
-                .to_vec(),
-        )
-        .await
-        .expect("store an image nothing uses")
-        .hash;
-    std::fs::File::options()
-        .write(true)
-        .open(store.blob_path(&unused).expect("the image is on disk"))
-        .expect("open the image")
-        .set_modified(SystemTime::now() - Duration::from_hours(2))
-        .expect("age the image past the collection grace");
+    let unused = put_unused(&store, 7).await;
 
     assert!(
         matches!(
@@ -256,23 +239,13 @@ async fn an_image_only_the_set_aside_database_uses_survives_blob_collection() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_damaged_backup_is_reported_and_does_not_keep_unused_images_forever() {
-    use std::time::{Duration, SystemTime};
     let dir = tempfile::tempdir().expect("create the data folder");
     let store = Store::open(dir.path()).expect("this Forge creates its database");
     let backup = dir
         .path()
         .join(format!("forge.sqlite3.schema-{}", Store::schema_version()));
     std::fs::write(&backup, "a disk lost this backup".repeat(400)).expect("damage a backup");
-    let image = webp::Encoder::from_rgb(&[9, 9, 9], 1, 1)
-        .encode_lossless()
-        .to_vec();
-    let hash = store.put_blob(image).await.expect("store the image").hash;
-    std::fs::File::options()
-        .write(true)
-        .open(store.blob_path(&hash).expect("the image is on disk"))
-        .expect("open the image")
-        .set_modified(SystemTime::now() - Duration::from_hours(2))
-        .expect("age the image past the collection grace");
+    put_unused(&store, 9).await;
 
     store
         .list_kept_images()
@@ -298,8 +271,7 @@ fn permit(path: &Path, mode: u32) {
         .expect("change who may read the backup");
 }
 
-#[cfg(unix)]
-async fn put_unused(store: &Store, shade: u8) {
+async fn put_unused(store: &Store, shade: u8) -> artisan_api::BlobHash {
     use std::time::{Duration, SystemTime};
     let image = webp::Encoder::from_rgb(&[shade; 3], 1, 1)
         .encode_lossless()
@@ -311,6 +283,7 @@ async fn put_unused(store: &Store, shade: u8) {
         .expect("open the image")
         .set_modified(SystemTime::now() - Duration::from_hours(2))
         .expect("age the image past the collection grace");
+    hash
 }
 
 #[cfg(unix)]
@@ -321,15 +294,7 @@ async fn a_backup_forge_cannot_read_keeps_unused_images_for_a_day_and_is_listed_
     const HOUR: i64 = 60 * 60 * 1000;
     let dir = tempfile::tempdir().expect("create the data folder");
     drop(Store::open(dir.path()).expect("this Forge creates its database"));
-    let backup = dir
-        .path()
-        .join(format!("forge.sqlite3.schema-{}", Store::schema_version()));
-    raw(dir.path())
-        .execute(
-            include_str!("rollbacks/back_up.sql"),
-            [backup.to_str().expect("a Unicode temp path")],
-        )
-        .expect("an upgrade leaves a backup");
+    let backup = back_up_current(dir.path());
     let clock = Arc::new(AtomicI64::new(1_000 * HOUR));
     let reading = Arc::clone(&clock);
     let lock = forge_store::DataLock::acquire(dir.path()).expect("hold the data lock");

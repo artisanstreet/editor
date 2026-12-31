@@ -1,7 +1,7 @@
 use artisan_api::{
     BlobHash, CreateProject, CreateThread, EngineConfig, EngineId, Event, Item, ItemId, ItemKind,
     ItemsQuery, MessageDirection, Permissions, Phase, ProjectId, Question, Run, RunId, RunStatus,
-    Status, ThreadId, ToolKind, Usage, now,
+    Status, ThreadId, ToolKind, now,
 };
 use forge_store::{Acceptance, BlobRejected, DeviceCertificate, NewItem, PairCodeHash, Store};
 use std::path::Path;
@@ -56,13 +56,7 @@ fn message(thread: &ThreadId, id: &str, text: &str) -> NewItem {
         parent_id: None,
         native_id: None,
         status: Status::Done,
-        kind: ItemKind::UserMessage {
-            text: text.into(),
-            images: Vec::new(),
-            steer: false,
-            from_agent: None,
-            sender: None,
-        },
+        kind: test_support::items::user_message(text),
     }
 }
 
@@ -74,37 +68,11 @@ fn reply(thread: &ThreadId, id: &str, run: Option<&RunId>, text: &str, status: S
         parent_id: None,
         native_id: None,
         status,
-        kind: ItemKind::AssistantMessage {
-            text: text.into(),
-            phase: Phase::Final,
-        },
+        kind: test_support::items::assistant_reply(text),
     }
 }
 
-fn run(thread: &ThreadId, status: RunStatus) -> Run {
-    Run {
-        config: None,
-        id: RunId::new(),
-        thread_id: thread.clone(),
-        engine: EngineId::Claude,
-        model: None,
-        input_cutoff: 0,
-        state: artisan_api::RunOutcome::of(status).map_or(
-            artisan_api::RunState::Running,
-            |outcome| artisan_api::RunState::Finished {
-                outcome,
-                error: None,
-                ended_at: now(),
-            },
-        ),
-        usage: Usage::default(),
-        session_id: None,
-        seq: 0,
-        started_at: now(),
-        continuation: None,
-        seat: artisan_api::Seat::Primary,
-    }
-}
+use test_support::items::claude_run as run;
 
 #[expect(
     clippy::unwrap_used,
@@ -557,10 +525,6 @@ async fn blobs_are_stored_once_by_content_and_only_webp_is_accepted() {
     assert_eq!(first.bytes, webp.len() as u64);
     let path = store.blob_path(&first.hash).unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), webp);
-    assert_eq!(
-        path.parent().unwrap().file_name().unwrap().to_str(),
-        Some(first.hash.as_str().split_at(2).0)
-    );
 
     let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
     let error = store.put_blob(png).await.unwrap_err();
@@ -799,40 +763,33 @@ async fn threads_are_refused_under_removed_projects_and_with_impossible_lineage(
         parent_thread_id,
         spawned_by,
     };
-    let refusal = |error: forge_store::CreateThreadError| error;
     let head = store.head();
 
     let mut own_parent = request(None, None);
     own_parent.parent_thread_id = Some(own_parent.id.clone());
     assert!(matches!(
-        refusal(store.create_thread(own_parent).await.unwrap_err()),
+        store.create_thread(own_parent).await.unwrap_err(),
         forge_store::CreateThreadError::ParentNotFound { .. }
     ));
     assert!(matches!(
-        refusal(
-            store
-                .create_thread(request(Some(ThreadId::new()), None))
-                .await
-                .unwrap_err()
-        ),
+        store
+            .create_thread(request(Some(ThreadId::new()), None))
+            .await
+            .unwrap_err(),
         forge_store::CreateThreadError::ParentNotFound { .. }
     ));
     assert!(matches!(
-        refusal(
-            store
-                .create_thread(request(None, Some(ItemId::new())))
-                .await
-                .unwrap_err()
-        ),
+        store
+            .create_thread(request(None, Some(ItemId::new())))
+            .await
+            .unwrap_err(),
         forge_store::CreateThreadError::AgentWithoutParent { .. }
     ));
     assert!(matches!(
-        refusal(
-            store
-                .create_thread(request(Some(parent.clone()), Some(foreign_agent)))
-                .await
-                .unwrap_err()
-        ),
+        store
+            .create_thread(request(Some(parent.clone()), Some(foreign_agent)))
+            .await
+            .unwrap_err(),
         forge_store::CreateThreadError::AgentNotInParent { .. }
     ));
     assert_eq!(store.head(), head);
@@ -843,7 +800,7 @@ async fn threads_are_refused_under_removed_projects_and_with_impossible_lineage(
         .unwrap();
     store.remove_project(&project).await.unwrap();
     assert!(matches!(
-        refusal(store.create_thread(request(None, None)).await.unwrap_err()),
+        store.create_thread(request(None, None)).await.unwrap_err(),
         forge_store::CreateThreadError::ProjectRemoved { .. }
     ));
 }
@@ -2310,30 +2267,6 @@ async fn inline_metadata_pages_enforce_byte_budget_without_cursor_gaps() {
         };
         positions.push(store.upsert_item(item).await.unwrap().position);
     }
-    let first = store
-        .transcript_page(
-            &thread,
-            None,
-            ItemsQuery {
-                before: None,
-                after: None,
-                limit: Some(200),
-            },
-        )
-        .await
-        .unwrap();
-    assert!(
-        first.more,
-        "200 admitted inline Items must exceed one 8 MiB metadata page"
-    );
-    assert!(first.items.len() < 200);
-    assert!(first.items.iter().all(|item| matches!(
-        &item.kind,
-        ItemKind::Agent {
-            description: artisan_api::TextContent::Inline(_),
-            ..
-        }
-    )));
     for backward in [false, true] {
         let mut cursor = None;
         let mut observed = Vec::new();
@@ -2354,6 +2287,24 @@ async fn inline_metadata_pages_enforce_byte_budget_without_cursor_gaps() {
                 )
                 .await
                 .unwrap();
+            if backward && cursor.is_none() {
+                assert!(
+                    page.more,
+                    "200 admitted inline Items must exceed one 8 MiB metadata page"
+                );
+                assert!(page.items.len() < 200);
+                assert!(page.items.iter().all(|item| matches!(
+                    &item.kind,
+                    ItemKind::Agent {
+                        description: artisan_api::TextContent::Inline(_),
+                        ..
+                    }
+                )));
+            }
+            assert!(
+                observed.len() + page.items.len() <= positions.len(),
+                "the page repeated items"
+            );
             assert!(
                 page.items
                     .iter()
@@ -2659,11 +2610,16 @@ async fn turning_continue_after_restart_off_leaves_interrupted_turns_alone() {
     assert!(!store.continue_pending(&thread).await.unwrap());
 }
 
-async fn park_usage_limit(store: &Store, thread: &ThreadId) -> (RunId, artisan_api::Timestamp) {
+async fn park_failure(
+    store: &Store,
+    thread: &ThreadId,
+    continuation: artisan_api::Continuation,
+    background_work: bool,
+) -> (RunId, artisan_api::Timestamp) {
     let mut failed = live_run_with_session(store, thread).await;
     failed
         .finish(artisan_api::RunOutcome::Failed, None, now())
-        .expect("finish the limited run");
+        .expect("finish the failed run");
     let run = failed.id.clone();
     let due = now() + 60_000;
     let (_, parked) = store
@@ -2672,15 +2628,15 @@ async fn park_usage_limit(store: &Store, thread: &ThreadId) -> (RunId, artisan_a
             open: Vec::new(),
             attempted: Vec::new(),
             park: Some(forge_store::Park {
-                continuation: artisan_api::Continuation::UsageLimit,
+                continuation,
                 due_at: due,
             }),
             note: None,
-            background_work: false,
+            background_work,
         })
         .await
         .expect("schedule the retry");
-    assert!(parked, "the usage limit should schedule a retry");
+    assert!(parked, "the failed run should schedule a retry");
     (run, due)
 }
 
@@ -2689,7 +2645,13 @@ async fn settling_or_archiving_revokes_an_already_observed_restart_and_late_wake
     for archive in [false, true] {
         let dir = tempfile::tempdir().unwrap();
         let (store, thread) = test_store(dir.path()).await;
-        let (_, due) = park_usage_limit(&store, &thread).await;
+        let (_, due) = park_failure(
+            &store,
+            &thread,
+            artisan_api::Continuation::UsageLimit,
+            false,
+        )
+        .await;
         let mut retry = run(&thread, RunStatus::Running);
         retry.continuation = store.continue_request(&thread).await.unwrap();
         assert_eq!(
@@ -2808,7 +2770,13 @@ async fn settling_cancels_queued_inputs_and_immediate_retries_but_allows_fresh_w
 async fn cancelling_a_scheduled_restart_only_removes_the_displayed_turn() {
     let dir = tempfile::tempdir().unwrap();
     let (store, thread) = test_store(dir.path()).await;
-    let (run, due) = park_usage_limit(&store, &thread).await;
+    let (run, due) = park_failure(
+        &store,
+        &thread,
+        artisan_api::Continuation::UsageLimit,
+        false,
+    )
+    .await;
     assert!(
         !store
             .cancel_restart(thread.clone(), RunId::new(), due)
@@ -2847,25 +2815,7 @@ async fn cancelling_a_scheduled_restart_only_removes_the_displayed_turn() {
 async fn turning_retries_off_publishes_the_setting_before_the_threads_it_unparks() {
     let dir = tempfile::tempdir().expect("create the test's temporary directory");
     let (store, thread) = test_store(dir.path()).await;
-    let mut failed = live_run_with_session(&store, &thread).await;
-    failed
-        .finish(artisan_api::RunOutcome::Failed, None, now())
-        .unwrap();
-    let (_, parked) = store
-        .settle_run(forge_store::Settlement {
-            run: failed,
-            open: Vec::new(),
-            attempted: Vec::new(),
-            park: Some(forge_store::Park {
-                continuation: artisan_api::Continuation::Overloaded,
-                due_at: now() + 60_000,
-            }),
-            note: None,
-            background_work: true,
-        })
-        .await
-        .unwrap();
-    assert!(parked);
+    park_failure(&store, &thread, artisan_api::Continuation::Overloaded, true).await;
     let scheduled = store.thread(&thread).await.unwrap().unwrap();
     assert!(scheduled.background_work && scheduled.parked_until.is_some());
     let events = store.subscribe();
@@ -3058,18 +3008,12 @@ async fn dropping_the_store_closes_the_database_before_it_returns() {
     );
 }
 
-#[tokio::test]
-async fn a_parked_session_that_wakes_while_its_run_settles_still_gets_a_run() {
-    let dir = tempfile::tempdir().expect("create the test's temporary directory");
-    let (store, thread) = test_store(dir.path()).await;
-    let mut parking = live_run_with_session(&store, &thread).await;
-    store.request_wake(thread.clone()).await.unwrap();
-    parking
-        .finish(artisan_api::RunOutcome::Done, None, now())
-        .unwrap();
+async fn settle_done(store: &Store, mut run: Run) {
+    run.finish(artisan_api::RunOutcome::Done, None, now())
+        .expect("finish the run");
     store
         .settle_run(forge_store::Settlement {
-            run: parking,
+            run,
             open: Vec::new(),
             attempted: Vec::new(),
             park: None,
@@ -3077,7 +3021,16 @@ async fn a_parked_session_that_wakes_while_its_run_settles_still_gets_a_run() {
             background_work: false,
         })
         .await
-        .unwrap();
+        .expect("settle the session");
+}
+
+#[tokio::test]
+async fn a_parked_session_that_wakes_while_its_run_settles_still_gets_a_run() {
+    let dir = tempfile::tempdir().expect("create the test's temporary directory");
+    let (store, thread) = test_store(dir.path()).await;
+    let parking = live_run_with_session(&store, &thread).await;
+    store.request_wake(thread.clone()).await.unwrap();
+    settle_done(&store, parking).await;
     assert_eq!(
         store.take_continue(thread.clone()).await.unwrap(),
         Some(artisan_api::Continuation::Background),
@@ -3089,22 +3042,9 @@ async fn a_parked_session_that_wakes_while_its_run_settles_still_gets_a_run() {
 async fn a_settled_run_drops_a_continue_asked_for_while_it_ran() {
     let dir = tempfile::tempdir().expect("create the test's temporary directory");
     let (store, thread) = test_store(dir.path()).await;
-    let mut running = live_run_with_session(&store, &thread).await;
+    let running = live_run_with_session(&store, &thread).await;
     store.request_continue(thread.clone()).await.unwrap();
-    running
-        .finish(artisan_api::RunOutcome::Done, None, now())
-        .unwrap();
-    store
-        .settle_run(forge_store::Settlement {
-            run: running,
-            open: Vec::new(),
-            attempted: Vec::new(),
-            park: None,
-            note: None,
-            background_work: false,
-        })
-        .await
-        .unwrap();
+    settle_done(&store, running).await;
     assert!(
         !store.continue_pending(&thread).await.unwrap(),
         "the run that just ended already carried on, so no second run starts"

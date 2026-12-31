@@ -49,7 +49,6 @@ describe("allowed_origins", () => {
 
   test("malformed entries are refused as invalid arguments", () => {
     const refused = parse_patterns(["https://example.com", "*"]);
-    expect(Either.isLeft(refused)).toBe(true);
     expect(Option.map(Either.getLeft(refused), (error) => error.kind)).toEqual(Option.some("invalid"));
     expect(Either.isLeft(parse_patterns(["exa mple.com"]))).toBe(true);
   });

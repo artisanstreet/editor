@@ -1,6 +1,6 @@
 use artisan_api::{
-    CreateProject, CreateThread, EngineConfig, EngineId, ItemId, ItemKind, ItemsQuery, Phase,
-    ProjectId, RunId, Status, ThreadId, ToolKind,
+    CreateProject, CreateThread, EngineConfig, EngineId, ItemId, ItemKind, ItemsQuery, ProjectId,
+    RunId, Status, ThreadId,
 };
 use forge_store::{NewItem, Store};
 use serde::Deserialize;
@@ -130,37 +130,7 @@ fn item(thread: &ThreadId, run: &RunId, kind: ItemKind) -> NewItem {
     }
 }
 
-fn prompt(text: &str) -> ItemKind {
-    ItemKind::UserMessage {
-        text: text.into(),
-        images: Vec::new(),
-        steer: false,
-        from_agent: None,
-        sender: None,
-    }
-}
-
-fn shell() -> ItemKind {
-    ItemKind::Tool {
-        tool: ToolKind::Shell {
-            command: "cargo test".into(),
-            cwd: None,
-            background: false,
-            watch: false,
-        },
-        title: None,
-        output: None,
-        exit_code: Some(0),
-        approval: None,
-    }
-}
-
-fn reply(text: &str) -> ItemKind {
-    ItemKind::AssistantMessage {
-        text: text.into(),
-        phase: Phase::Final,
-    }
-}
+use test_support::items::{assistant_reply as reply, successful_shell, user_message as prompt};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn collapsed_work_costs_the_same_however_much_of_it_is_hidden() {
@@ -176,7 +146,7 @@ async fn collapsed_work_costs_the_same_however_much_of_it_is_hidden() {
         .expect("store the prompt");
     for _ in 0..HIDDEN {
         store
-            .upsert_item(item(&thread, &run, shell()))
+            .upsert_item(item(&thread, &run, successful_shell("cargo test")))
             .await
             .expect("store hidden work");
     }
@@ -246,7 +216,7 @@ async fn a_page_of_live_work_does_not_visit_the_rest_of_the_run() {
         first.get_or_insert(label.position);
         for _ in 0..64 {
             store
-                .upsert_item(item(&thread, &run, shell()))
+                .upsert_item(item(&thread, &run, successful_shell("cargo test")))
                 .await
                 .expect("store a command");
         }
@@ -293,7 +263,7 @@ async fn an_inspector_refresh_costs_the_same_however_many_prompts_came_before() 
     let run = RunId::from("finished");
     for index in 0..PROMPTS {
         store
-            .upsert_item(item(&thread, &run, prompt(&format!("Prompt {index}"))))
+            .upsert_item(item(&thread, &run, prompt(format!("Prompt {index}"))))
             .await
             .expect("store a prompt");
     }

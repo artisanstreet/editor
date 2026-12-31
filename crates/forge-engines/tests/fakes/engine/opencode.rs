@@ -210,9 +210,7 @@ async fn cancellation(
             })
             .filter_map(std::future::ready);
             Response::new(Body::from_stream(
-                stream::once(async { Some(Ok::<_, Infallible>(Bytes::from("null"))) })
-                    .filter_map(std::future::ready)
-                    .chain(then_stop),
+                stream::once(async { Ok::<_, Infallible>(Bytes::from("null")) }).chain(then_stop),
             ))
         }
         _ => unexpected(method, path),

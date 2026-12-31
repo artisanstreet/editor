@@ -144,6 +144,7 @@ pub(crate) const fn create_thread(error: &CreateThreadError) -> ErrorClass {
         | CreateThreadError::InvalidConfig { .. }
         | CreateThreadError::ConfigTooLarge { .. }
         | CreateThreadError::TitleTooLong { .. } => ErrorClass::BadRequest,
+        CreateThreadError::LastProject { source, .. } => write(source),
         CreateThreadError::Storage { .. } => ErrorClass::Internal,
     }
 }

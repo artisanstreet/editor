@@ -601,7 +601,7 @@ fn report(
     clippy::too_many_lines,
     reason = "one gateway lifetime from binding to drain"
 )]
-pub(super) async fn serve(
+pub async fn serve(
     config: crate::ServeConfig,
     binary: PathBuf,
     handoff: Option<PathBuf>,
