@@ -1,4 +1,8 @@
 {
+  "thread_page_steps_across_run_history": {
+    "limit": 800,
+    "reason": "the full and compact pages each look up the latest run for three threads without scanning 100 earlier failures"
+  },
   "transcript_rows_steps_across_hidden_work": {
     "limit": 400,
     "reason": "a transcript page reads its visible rows as one range of the clustered entries table and its collapsed work from the writer-kept work_spans table, so 2,000 hidden tool calls between two messages cost the same as two; measured 110 SQLite VM steps on a warm reader, where visiting every hidden row took about 23,000"
