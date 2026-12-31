@@ -631,6 +631,14 @@ impl RelayClient {
     }
 
     #[must_use]
+    pub fn lane(&self) -> Self {
+        Self {
+            unary: Arc::new(tokio::sync::Mutex::new(None)),
+            ..self.clone()
+        }
+    }
+
+    #[must_use]
     pub fn fresh(&self, carrier: Carrier) -> Self {
         let gate = match &carrier {
             Carrier::Relay { .. } => self.route.gate.clone(),

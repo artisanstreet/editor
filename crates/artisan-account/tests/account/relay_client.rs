@@ -622,6 +622,35 @@ async fn a_forge_that_never_answers_frees_the_unary_channel_for_the_next_call() 
     assert!(unary.is_none(), "the half-used channel is kept for reuse");
 }
 
+#[tokio::test]
+async fn a_request_that_waits_for_the_forge_does_not_hold_back_another_lane() {
+    let (pictures, _pictures_peer) = silent_channel().await;
+    let (input, mut input_peer) = silent_channel().await;
+    let client = RelayClient {
+        unary: Arc::new(tokio::sync::Mutex::new(Some(pictures))),
+        ..disconnected_client("http://127.0.0.1:1")
+    };
+    let mut watching = std::pin::pin!(client.raw_bytes("POST", "/desktop/session", None, 1024));
+    assert!(futures::poll!(watching.as_mut()).is_pending());
+    let lane = client.lane();
+    let mut slot = lane
+        .unary
+        .try_lock()
+        .expect("a click waits behind the picture request");
+    *slot = Some(input);
+    drop(slot);
+    let mut clicking = std::pin::pin!(lane.raw_bytes("POST", "/desktop/session", None, 1024));
+    let sent = tokio::select! {
+        sent = tokio::time::timeout(WAIT, input_peer.next()) => sent,
+        answer = &mut clicking => panic!("a silent Forge answered: {answer:?}"),
+        answer = &mut watching => panic!("a silent Forge answered: {answer:?}"),
+    };
+    assert!(
+        matches!(sent, Ok(Some(Ok(Ws::Binary(_))))),
+        "the click must leave while the picture request still waits: {sent:?}"
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_heartbeating_event_stream_that_falls_silent_ends_instead_of_hanging() {
     let (listener, url) = listen().await;
