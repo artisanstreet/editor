@@ -410,7 +410,8 @@ async fn run_scoped(
         if !matches!(result, Ok(End::Observation)) {
             cursor.stream = None;
         }
-        if matches!(result, Err(_) | Ok(End::Closed)) && client.fallback(route.as_ref()) {
+        if matches!(result, Err(_) | Ok(End::Closed)) && client.fallback(route.as_ref(), &retry) {
+            report_lost_path(&result);
             opening = Opening::Observed {
                 failures: opening.failures(),
             };
@@ -464,6 +465,17 @@ async fn run_scoped(
             }
             () = wait_for_redial(attempt, failure.close, presence) => {},
         }
+    }
+}
+
+fn report_lost_path(result: &Result<End, SessionError>) {
+    if let Err(error) = result {
+        tracing::warn!(
+            error = %::diagnostics::chain(error),
+            "the direct path to this Forge failed; continuing over the Relay"
+        );
+    } else {
+        tracing::warn!("this Forge closed its direct event stream; continuing over the Relay");
     }
 }
 
