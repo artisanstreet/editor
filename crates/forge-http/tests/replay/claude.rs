@@ -1,5 +1,5 @@
 use super::replaying;
-use artisan_api::{EngineId, Event, ItemKind, RunStatus, Status};
+use artisan_api::{EngineId, Event, ItemKind, Phase, RunStatus, Status};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_claude_reply_reaches_the_client_and_a_resumed_stream_shows_the_same_thread() {
@@ -255,5 +255,35 @@ async fn an_interrupting_steer_stops_claudes_command_and_claude_answers_it_in_th
         replay.engine_files.launches(),
         1,
         "the steer reaches the same Claude process the interrupt stopped"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_last_reply_claude_marked_stays_open_in_the_client() {
+    let replay = replaying(EngineId::Claude, "final-reply").await;
+    let thread = replay.thread(Permissions::Full).await;
+    let since = replay.head().await;
+    replay.send(&thread, "Merge the fix").await;
+    let screen = replay.settled(since, &thread, 1).await;
+    assert_eq!(screen.runs(&thread), [(RunStatus::Done, None)]);
+    let mut items: Vec<_> = screen.items.values().collect();
+    items.sort_by_key(|item| item.position);
+    let said: Vec<(&str, Phase)> = items
+        .into_iter()
+        .filter_map(|item| {
+            if let ItemKind::AssistantMessage { text, phase } = &item.kind {
+                Some((super::text(text), *phase))
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(
+        said,
+        [
+            ("The tests pass.", Phase::Commentary),
+            ("The fix is in PR 15.", Phase::Commentary),
+            ("PR 15 is merged.", Phase::Final),
+        ]
     );
 }

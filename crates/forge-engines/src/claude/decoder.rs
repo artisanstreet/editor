@@ -136,8 +136,7 @@ pub(crate) struct ClaudeDecoder {
     task_tools: HashMap<String, String>,
     compacting: Option<String>,
     counter: u32,
-    said_since_work: Vec<Said>,
-    worked_this_turn: bool,
+    final_reply: crate::final_reply::FinalReply,
 }
 
 #[derive(Debug)]
@@ -155,29 +154,6 @@ struct Message {
     parent: Option<String>,
     blocks: u64,
     texts: Vec<(String, String)>,
-    worked: bool,
-}
-
-#[derive(Debug)]
-struct Said {
-    key: String,
-    text: String,
-    phase: Phase,
-    after_idle_turn: bool,
-}
-
-impl Said {
-    fn is_reply(&self) -> bool {
-        self.phase == Phase::Final
-    }
-
-    fn is_passing_note(&self) -> bool {
-        self.is_reply() && !self.text.trim().contains('\n')
-    }
-
-    fn folded(self) -> EngineEvent {
-        assistant_text(self.key, None, self.text, Phase::Commentary)
-    }
 }
 
 #[derive(Debug)]
@@ -319,6 +295,7 @@ impl ClaudeDecoder {
         }
         let events = self.feed_raw(&frame, frame_type)?;
         let events = self.reasoning_summary.normalize(events, true);
+        let events = self.final_reply.normalize(events);
         let events = crate::retained::settle(self, events);
         self.retire_settled();
         Ok(events)
@@ -624,7 +601,7 @@ impl ClaudeDecoder {
     }
 
     pub(crate) fn start_next_run(&mut self) {
-        self.said_since_work.clear();
+        self.final_reply.keep_shown();
         self.usage = Usage {
             context_used: self.usage.context_used,
             context_window: self.usage.context_window,
@@ -672,7 +649,7 @@ impl ClaudeDecoder {
         self.replays.clear();
         self.finish_title();
         self.current = None;
-        out
+        self.final_reply.normalize(out)
     }
 
     fn system(&mut self, frame: &Value, out: &mut Vec<EngineEvent>) -> Result<(), DecodeError> {
@@ -917,7 +894,7 @@ impl ClaudeDecoder {
             ItemKind::Agent { result, .. } => {
                 let summary = str_at(frame, "summary").filter(|_| status == Status::Done);
                 if let Some(summary) = summary {
-                    *result = Some(summary.into());
+                    *result = Some(crate::final_reply::without_marker(summary).into());
                 } else if tool.status.is_terminal() {
                     return;
                 }
@@ -1179,9 +1156,6 @@ impl ClaudeDecoder {
                             false,
                         )),
                     }
-                    if parent.is_none() && !is_bookkeeping(name) {
-                        self.work_began(&id, out);
-                    }
                 }
                 _ => {}
             }
@@ -1284,7 +1258,7 @@ impl ClaudeDecoder {
             _ => {}
         }
         if frame["isReplay"].as_bool() == Some(true) {
-            self.said_since_work.clear();
+            self.final_reply.keep_shown();
             self.replayed(frame, out);
             return;
         }
@@ -1311,7 +1285,7 @@ impl ClaudeDecoder {
             match &mut tool.kind {
                 ItemKind::Agent { .. } if tool.background && !failed => continue,
                 ItemKind::Agent { result, .. } => {
-                    *result = Some(text.into());
+                    *result = Some(crate::final_reply::without_marker(&text).into());
                     tool.status = settled;
                 }
                 ItemKind::Tool { output, .. } => {
@@ -1385,7 +1359,7 @@ impl ClaudeDecoder {
             } => Some(policy.refusal(reason.as_deref())),
             MainTurn::Idle | MainTurn::Active { .. } => None,
         };
-        self.worked_this_turn = false;
+        self.final_reply.turn_ended();
         let usage = &frame["usage"];
         let count = |field: &str| usage[field].as_u64().unwrap_or_default();
         self.usage.input += count("input_tokens");
@@ -1672,20 +1646,12 @@ impl ClaudeDecoder {
     }
 
     fn settle_message(&mut self, id: &str, end_turn: bool, out: &mut Vec<EngineEvent>) {
-        let (texts, parent, worked) =
-            self.messages
-                .get_mut(id)
-                .map_or_else(Default::default, |message| {
-                    (
-                        std::mem::take(&mut message.texts),
-                        message.parent.clone(),
-                        message.worked,
-                    )
-                });
-        let said_after_work = parent.is_none() && !worked;
-        if end_turn && parent.is_none() && !texts.is_empty() {
-            self.fold_said(out, |said| said.after_idle_turn && said.is_passing_note());
-        }
+        let (texts, parent) = self
+            .messages
+            .get_mut(id)
+            .map_or_else(Default::default, |message| {
+                (std::mem::take(&mut message.texts), message.parent.clone())
+            });
         let last = texts.len().saturating_sub(1);
         for (index, (key, text)) in texts.into_iter().enumerate() {
             let closes_turn = end_turn && (parent.is_none() || index == last);
@@ -1694,50 +1660,8 @@ impl ClaudeDecoder {
             } else {
                 Phase::Commentary
             };
-            if said_after_work {
-                self.said_since_work.push(Said {
-                    key: key.clone(),
-                    text: text.clone(),
-                    phase,
-                    after_idle_turn: !self.worked_this_turn,
-                });
-            }
             out.push(assistant_text(key, parent.clone(), text, phase));
         }
-        if end_turn && parent.is_none() {
-            self.reply_with_what_was_said(out);
-        }
-    }
-
-    fn reply_with_what_was_said(&mut self, out: &mut Vec<EngineEvent>) {
-        for said in &mut self.said_since_work {
-            if !said.is_reply() {
-                said.phase = Phase::Final;
-                out.push(assistant_text(
-                    said.key.clone(),
-                    None,
-                    said.text.clone(),
-                    Phase::Final,
-                ));
-            }
-        }
-    }
-
-    fn work_began(&mut self, message: &str, out: &mut Vec<EngineEvent>) {
-        if let Some(message) = self.messages.get_mut(message) {
-            message.worked = true;
-        }
-        self.worked_this_turn = true;
-        self.fold_said(out, Said::is_passing_note);
-        self.said_since_work.clear();
-    }
-
-    fn fold_said(&mut self, out: &mut Vec<EngineEvent>, folds: impl Fn(&Said) -> bool) {
-        let (folded, kept) = std::mem::take(&mut self.said_since_work)
-            .into_iter()
-            .partition(|said| folds(said));
-        self.said_since_work = kept;
-        out.extend(folded.into_iter().map(Said::folded));
     }
 
     fn settle_open_texts(&mut self, status: Status, out: &mut Vec<EngineEvent>) {
@@ -1787,17 +1711,6 @@ fn assistant_text(key: String, parent: Option<String>, text: String, phase: Phas
             phase,
         },
     }
-}
-
-fn is_bookkeeping(name: &str) -> bool {
-    matches!(
-        name,
-        "TodoWrite"
-            | "ScheduleWakeup"
-            | "mcp__artisan__remember"
-            | "mcp__artisan__forget"
-            | "mcp__artisan__recall"
-    )
 }
 
 fn approval_request(kind: &ToolKind, name: &str, reason: Option<&str>) -> ApprovalRequest {

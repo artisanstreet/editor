@@ -1493,7 +1493,7 @@ pub(crate) async fn prepare(
         )
     } else {
         let customisation =
-            hub.customisation()
+            hub.customisation(engine)
                 .await
                 .map_err(|source| PrepareError::Customisation {
                     engine,

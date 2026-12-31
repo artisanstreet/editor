@@ -274,3 +274,42 @@ async fn a_finished_agent_leaves_the_thread_overview_without_its_parent_asking()
     );
     fixture.hub.stop(test_support::wait::LIVENESS).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_report_carries_the_final_reply_and_not_the_remark_after_it() {
+    let fixture = fixture(Arc::new(|turn, io| {
+        Box::pin(async move {
+            if turn.input.text == "review it" {
+                io.emit(reply("verdict", "The diff is safe to merge."))
+                    .await;
+                io.emit(EngineEvent::Item {
+                    key: "remark".into(),
+                    parent: None,
+                    status: Status::Done,
+                    kind: ItemKind::AssistantMessage {
+                        text: "Done, cleaned up.".into(),
+                        phase: Phase::Commentary,
+                    },
+                })
+                .await;
+            }
+            Outcome::done()
+        })
+    }))
+    .await;
+    let store = fixture.hub.store();
+    let parent = store.thread(&fixture.thread_id).await.unwrap().unwrap();
+    let (agent, _) = background_agent(&fixture, &parent).await;
+    fixture.hub.resume_pending();
+    reported(&fixture, &agent, 1).await;
+
+    let settled = store.item(&agent).await.unwrap().unwrap();
+    let ItemKind::Agent {
+        result: Some(result),
+        ..
+    } = settled.kind
+    else {
+        panic!("the agent settled without its result");
+    };
+    assert_eq!(result.inline(), Some("The diff is safe to merge."));
+}
