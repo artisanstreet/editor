@@ -267,6 +267,8 @@ enum ApplyError {
     #[error(transparent)]
     Reopen(#[from] forge_store::ReopenAgentError),
     #[error(transparent)]
+    Supersede(#[from] forge_store::SupersedeReplyError),
+    #[error(transparent)]
     StoreImage(forge_store::PutImageFileError),
 }
 
@@ -1104,6 +1106,7 @@ fn adds_to_the_transcript(event: &EngineEvent, items: &Work) -> bool {
         | EngineEvent::Usage(..)
         | EngineEvent::Commands(..)
         | EngineEvent::InputAccepted { .. }
+        | EngineEvent::Superseded { .. }
         | EngineEvent::Parked { .. } => false,
     }
 }
@@ -1138,6 +1141,7 @@ fn allowance(event: &EngineEvent) -> Option<Input> {
         | EngineEvent::Commands(..)
         | EngineEvent::McpServers(..)
         | EngineEvent::InputAccepted { .. }
+        | EngineEvent::Superseded { .. }
         | EngineEvent::Parked { .. } => None,
     }
 }
@@ -2075,6 +2079,11 @@ async fn apply(
             if next != run.usage {
                 run.usage = next;
                 *run = store.upsert_run(run.clone()).await?;
+            }
+        }
+        EngineEvent::Superseded { key } => {
+            if !store.supersede_reply(&thread_id, &key).await? {
+                tracing::warn!(thread = %thread_id, run = %run.id, key, "the superseded reply is no longer stored");
             }
         }
         EngineEvent::Parked { live, lodging } => {

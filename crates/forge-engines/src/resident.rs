@@ -342,6 +342,7 @@ pub(crate) fn settled_statuses(
             | EngineEvent::Commands(_)
             | EngineEvent::McpServers(_)
             | EngineEvent::InputAccepted { .. }
+            | EngineEvent::Superseded { .. }
             | EngineEvent::Parked { .. } => continue,
         };
         match latest.iter_mut().find(|(seen, _)| *seen == key) {

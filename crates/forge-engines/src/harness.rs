@@ -106,6 +106,9 @@ pub enum EngineEvent {
     InputAccepted {
         id: ItemId,
     },
+    Superseded {
+        key: String,
+    },
     Parked {
         live: Vec<String>,
         lodging: Lodging,

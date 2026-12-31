@@ -30,6 +30,7 @@ fn status_of(events: &[EngineEvent], wanted: &str) -> Option<Status> {
         | EngineEvent::Commands(_)
         | EngineEvent::McpServers(_)
         | EngineEvent::InputAccepted { .. }
+        | EngineEvent::Superseded { .. }
         | EngineEvent::Parked { .. } => None,
     })
 }

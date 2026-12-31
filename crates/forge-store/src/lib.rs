@@ -87,9 +87,9 @@ pub use items::{
     ReadScopedItemError, ReopenAgentError, RequestContinueError, RequestKind,
     ResolveCollectionsError, RestoreInputsError, RunnableInputError, SendMessageError,
     SetItemStatusError, SettleAgentError, SettleCarriedError, SettleRunError, SpawnAgentError,
-    SpawnFailure, StreamSeedError, TakeContinueError, TranscriptPageError, TranscriptRefresh,
-    TranscriptRowsError, TurnHoldersError, UnparkError, UpsertItemError, ValidateAnswersError,
-    WorkPageError,
+    SpawnFailure, StreamSeedError, SupersedeReplyError, TakeContinueError, TranscriptPageError,
+    TranscriptRefresh, TranscriptRowsError, TurnHoldersError, UnparkError, UpsertItemError,
+    ValidateAnswersError, WorkPageError,
 };
 pub use pairing::{
     AddDeviceError, AddPairCodeError, AuthorizeError, CertificateError, Device, DeviceCertificate,

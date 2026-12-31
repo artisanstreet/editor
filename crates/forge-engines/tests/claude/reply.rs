@@ -30,9 +30,18 @@ fn turn_ends() -> String {
 }
 
 fn messages(decoder: &mut ClaudeDecoder, frames: &[String]) -> Vec<(String, String, Phase)> {
-    let mut said: Vec<(String, String, Phase)> = Vec::new();
+    let mut said = Vec::new();
+    hear(decoder, frames, &mut said);
+    said
+}
+
+fn hear(decoder: &mut ClaudeDecoder, frames: &[String], said: &mut Vec<(String, String, Phase)>) {
     for frame in frames {
         for event in decoder.feed(frame).unwrap() {
+            if let EngineEvent::Superseded { key } = &event {
+                let (.., phase) = said.iter_mut().find(|(known, ..)| known == key).unwrap();
+                *phase = Phase::Commentary;
+            }
             let EngineEvent::Item {
                 key,
                 kind: ItemKind::AssistantMessage { text, phase },
@@ -48,7 +57,6 @@ fn messages(decoder: &mut ClaudeDecoder, frames: &[String]) -> Vec<(String, Stri
             }
         }
     }
-    said
 }
 
 fn reply_shown(frames: &[String]) -> Vec<String> {
@@ -238,4 +246,40 @@ fn each_woken_run_shows_only_its_own_reply() {
         )],
         "the third run repeated an earlier run's reply"
     );
+}
+
+fn shown_after_waking(runs: &[&[String]]) -> Vec<String> {
+    let mut decoder = ClaudeDecoder::default();
+    let mut said = Vec::new();
+    for frames in runs {
+        hear(&mut decoder, frames, &mut said);
+        decoder.start_next_run();
+    }
+    said.into_iter()
+        .filter(|(.., phase)| *phase == Phase::Final)
+        .map(|(_, text, _)| text)
+        .collect()
+}
+
+#[test]
+fn a_marked_reply_collapses_what_the_runs_before_its_wake_showed() {
+    let shown = shown_after_waking(&[
+        &[replies("m1", "The checks are running."), turn_ends()],
+        &[replies("m2", "The deploy is running."), turn_ends()],
+        &[replies("m3", &marked("It is live.")), turn_ends()],
+    ]);
+    assert_eq!(shown, ["It is live."]);
+}
+
+#[test]
+fn a_message_sent_while_background_work_runs_keeps_the_reply_it_answers() {
+    let shown = shown_after_waking(&[
+        &[replies("m1", &marked("Which colour?")), turn_ends()],
+        &[
+            user_writes(),
+            replies("m2", &marked("Painted it blue.")),
+            turn_ends(),
+        ],
+    ]);
+    assert_eq!(shown, ["Which colour?", "Painted it blue."]);
 }

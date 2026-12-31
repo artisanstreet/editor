@@ -8,8 +8,8 @@ use crate::{
     collection, content, fresh_item, read,
 };
 use artisan_api::{
-    CreateThread, EngineId, Item, ItemId, ItemKind, ItemsPage, ItemsQuery, ProjectId, RowsPage,
-    RowsView, Run, RunId, RunStatus, SendMessage, Seq, Status, Thread, ThreadId,
+    CreateThread, EngineId, Item, ItemId, ItemKind, ItemsPage, ItemsQuery, Phase, ProjectId,
+    RowsPage, RowsView, Run, RunId, RunStatus, SendMessage, Seq, Status, Thread, ThreadId,
 };
 use forge_content::ItemTexts as _;
 use rusqlite::{OptionalExtension as _, params};
@@ -203,6 +203,7 @@ operation_error!(CloseQuestionsError(WriteFailure), "close the questions thread 
 operation_error!(SpawnAgentError(SpawnFailure), "spawn agent {agent} of thread {thread}", agent: ItemId, thread: ThreadId);
 operation_error!(AcceptInputsError(WriteFailure), "accept the inputs of thread {thread} into run {run}", thread: ThreadId, run: RunId);
 operation_error!(SetItemStatusError(WriteFailure), "set the status of item {item}", item: ItemId);
+operation_error!(SupersedeReplyError(WriteFailure), "collapse the superseded reply {native:?} of thread {thread}", thread: ThreadId, native: String);
 operation_error!(RequestContinueError(StorageError), "ask thread {thread} to continue", thread: ThreadId);
 operation_error!(CarriedItemsError(StorageError), "read the items thread {thread} carries from a parked session", thread: ThreadId);
 operation_error!(SettleCarriedError(WriteFailure), "settle the items thread {thread} carried from a parked session", thread: ThreadId);
@@ -635,6 +636,31 @@ impl Store {
         .await
         .map_err(|cause| SetItemStatusError {
             item,
+            cause: Box::new(cause),
+        })
+    }
+
+    pub async fn supersede_reply(
+        &self,
+        thread_id: &ThreadId,
+        native_id: &str,
+    ) -> Result<bool, SupersedeReplyError> {
+        let (thread, native) = (thread_id.clone(), native_id.to_owned());
+        self.write(move |tx| {
+            let Some(old) = read::item_by_native(tx, &thread, None, &native)? else {
+                return Ok(false);
+            };
+            let mut item = old.clone();
+            if let ItemKind::AssistantMessage { phase, .. } = &mut item.kind {
+                *phase = Phase::Commentary;
+                tx.save_revision(item, Prior::unplaced(old))?;
+            }
+            Ok(true)
+        })
+        .await
+        .map_err(|cause| SupersedeReplyError {
+            thread: thread_id.clone(),
+            native: native_id.to_owned(),
             cause: Box::new(cause),
         })
     }
