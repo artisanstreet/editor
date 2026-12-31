@@ -572,3 +572,42 @@ fn counted_edits_never_ask_forge_for_the_summary_even_after_the_turn() {
     stubbed.apply_published();
     assert!(!stubbed.forge.asked("GET", SUMMARY));
 }
+
+#[test]
+fn a_chat_points_at_its_agent_only_when_the_agent_needs_the_user() {
+    let agent = ThreadId("agent".into());
+    let state = |waiting: &[(&str, &str)]| State {
+        threads: vec![
+            listed(|_| {}),
+            listed(|thread| {
+                thread.id = agent.clone();
+                thread.parent_thread_id = Some(chat());
+                thread.spawned_by = Some("task".into());
+            }),
+        ],
+        waiting: waiting
+            .iter()
+            .map(|(id, thread)| artisan_api::PendingItem {
+                id: (*id).into(),
+                thread_id: ThreadId((*thread).into()),
+            })
+            .collect(),
+        ..empty_state()
+    };
+    let question = StubbedHost::start(state(&[("question", "agent")]), axum::Router::new());
+    assert!(!question.host().is_waiting(&chat()));
+    assert_eq!(question.host().pending_worker(&chat()), None);
+
+    let approval = StubbedHost::start(
+        state(&[("approval", "agent"), ("task", THREAD)]),
+        axum::Router::new(),
+    );
+    assert!(approval.host().is_waiting(&chat()));
+    assert_eq!(
+        approval
+            .host()
+            .pending_worker(&chat())
+            .map(|worker| &worker.id),
+        Some(&agent)
+    );
+}

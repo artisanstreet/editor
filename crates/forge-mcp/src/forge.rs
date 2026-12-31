@@ -8,6 +8,8 @@ pub enum ForgeError {
     #[error(transparent)]
     Daemon(#[from] forge_runs::daemon::ManageError),
     #[error(transparent)]
+    AnswerAgent(#[from] forge_runs::AnswerAgentError),
+    #[error(transparent)]
     AgentQuery(#[from] forge_runs::AgentQueryError),
     #[error(transparent)]
     TrackRemoteAgent(#[from] forge_runs::TrackRemoteAgentError),
@@ -120,6 +122,7 @@ impl ForgeError {
     fn class(&self) -> ErrorClass {
         match self {
             Self::AgentQuery(error) => error.class(),
+            Self::AnswerAgent(error) => error.class(),
             Self::AdoptSkill(error) => error.class(),
             Self::DiscardSkill(error) => error.class(),
             Self::MarketplaceInstall(error) => error.class(),

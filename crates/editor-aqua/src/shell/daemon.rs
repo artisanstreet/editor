@@ -150,27 +150,27 @@ fn pending(core: &Core, theme: &ArtisanTheme, emit: &Emit) -> Vec<Element> {
         .flat_map(|(_, host)| {
             host.threads
                 .values()
-                .filter(move |thread| !thread.archived && host.is_waiting(&thread.id))
+                .filter(move |thread| !thread.archived && host.needs_the_user(thread))
                 .map(move |thread| (host, thread))
         })
         .collect::<Vec<_>>();
     tasks.sort_by_key(|(_, thread)| std::cmp::Reverse(thread.activity_at));
     tasks
         .into_iter()
-        .map(|(host, thread)| review(host, thread, theme, emit))
+        .map(|(host, thread)| review(host, thread, label(host, &thread.project_id), theme, emit))
         .collect()
 }
 
 pub(super) fn review(
     host: &HostData,
     thread: &artisan_api::Thread,
+    title: String,
     theme: &ArtisanTheme,
     emit: &Emit,
 ) -> Element {
     let key = format!("daemon-review-{}-{}", host.id, thread.id);
     let navigate = open(host, thread.id.clone());
     let review = Rc::clone(emit);
-    let title = label(host, &thread.project_id);
     let detail = thread
         .title
         .as_deref()

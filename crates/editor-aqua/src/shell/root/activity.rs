@@ -146,7 +146,7 @@ fn content(shell: &Shell, id: &HostId, instance: HostInstance) -> Option<Element
                 task.created_at,
                 format!("Delegated a task in {}", project.name),
             ));
-            let update = if machine.is_waiting(&task.id) {
+            let update = if machine.needs_the_user(task) {
                 "Needs your input"
             } else if machine.is_working(&task.id) {
                 "In progress"

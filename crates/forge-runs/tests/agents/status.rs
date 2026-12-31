@@ -210,30 +210,52 @@ async fn restarting_watches_only_active_remote_tasks_and_reconciles_local_childr
 }
 
 #[tokio::test]
-async fn an_agent_question_reaches_its_parent_without_rereading_the_thread_or_run() {
+async fn an_agent_approval_reaches_its_parent_without_rereading_the_thread_or_run() {
     let fixture = standby_fixture(Arc::new(|_, _| Box::pin(async { Outcome::done() }))).await;
     let (parent, agent, child, _) = spawned_agent(&fixture).await;
     let store = fixture.hub.store();
+    let run = store
+        .upsert_run(artisan_api::Run {
+            id: RunId::new(),
+            thread_id: child.clone(),
+            engine: EngineId::Claude,
+            config: None,
+            model: None,
+            input_cutoff: 0,
+            state: artisan_api::RunState::Running,
+            usage: artisan_api::Usage::default(),
+            session_id: None,
+            seq: 0,
+            started_at: artisan_api::now(),
+            continuation: None,
+            seat: artisan_api::Seat::Primary,
+        })
+        .await
+        .unwrap();
     store
         .upsert_item(forge_store::NewItem {
             id: ItemId::new(),
             thread_id: child.clone(),
-            run_id: None,
+            run_id: Some(run.id),
             parent_id: None,
             native_id: None,
             status: Status::AwaitingUser,
-            kind: ItemKind::Question {
-                answer_text: None,
-                blocking: true,
-                questions: vec![artisan_api::Question {
-                    id: "scope".into(),
-                    header: None,
-                    text: "What should I review?".into(),
-                    multi_select: false,
-                    options: vec![].into(),
-                }]
-                .into(),
-                answers: None,
+            kind: ItemKind::Tool {
+                tool: ToolKind::Other {
+                    name: "message_thread".into(),
+                    input: None,
+                },
+                title: None,
+                output: None,
+                exit_code: None,
+                approval: Some(artisan_api::Approval {
+                    request: ApprovalRequest::Action {
+                        description: "Send a message".into(),
+                    },
+                    reason: None,
+                    options: vec![Decision::AllowOnce],
+                    decision: None,
+                }),
             },
         })
         .await
@@ -242,8 +264,8 @@ async fn an_agent_question_reaches_its_parent_without_rereading_the_thread_or_ru
     fixture.hub.agent_attention(&child).await;
     assert_eq!(
         store.read_count() - before,
-        1,
-        "child, agent and waiting status share one reader"
+        2,
+        "child, agent and waiting status share one reader; the requests take one more"
     );
     assert_eq!(
         store.item(&agent).await.unwrap().unwrap().status,
@@ -256,7 +278,11 @@ async fn an_agent_question_reaches_its_parent_without_rereading_the_thread_or_ru
         .await
         .unwrap();
     assert_eq!(status.state, AgentState::WaitingForUser);
-    assert_eq!(store.read_count() - before, 2, "task and child context");
+    assert_eq!(
+        store.read_count() - before,
+        3,
+        "task, child context and requests"
+    );
     let before = store.read_count();
     let peer = fixture
         .hub
@@ -273,7 +299,7 @@ async fn an_agent_question_reaches_its_parent_without_rereading_the_thread_or_ru
     assert_eq!(
         store.read_count() - before,
         1,
-        "the question comes with the thread"
+        "the approval comes with the thread"
     );
     fixture.hub.shutdown();
 }

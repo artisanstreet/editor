@@ -329,6 +329,13 @@ pub struct PeerAgent {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentQuestion {
+    pub id: ItemId,
+    pub blocking: bool,
+    pub questions: Vec<crate::Question>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PeerMessage {
     pub id: ItemId,

@@ -283,7 +283,7 @@ fn thread_tools() -> Vec<Tool> {
         },
         Tool {
             name: "list_requests",
-            description: "Approvals and questions waiting on the user, across threads. Only the user answers them.",
+            description: "Approvals and questions waiting on the user, across threads. Only the user answers them. Questions from agents go to the thread that started them instead.",
             properties: || json!({}),
             required: &[],
             output_schema: None,
@@ -297,7 +297,7 @@ fn agent_tools() -> Vec<Tool> {
     vec![
         Tool {
             name: "spawn_agent",
-            description: "Starts a child agent on any harness and model, working on `prompt` alone: nothing of this conversation goes along, so the prompt is the whole brief. Left-out settings come from this thread; when the harness differs or a value doesn't fit, a default is used and named in `warnings`. Returns at once with the agent's id. Then wait_for_agents for its result, or set background=true and the result arrives as a message when it finishes. The user sees the agent with its harness in the Agents panel. `host` names the machine it runs on (list_hosts); on another machine the agent takes this thread's settings as they are, works in the project with this project's name there, and message_agent, read_agent, cancel_agent and wait_for_agents reach it the same way.",
+            description: "Starts a child agent on any harness and model, working on `prompt` alone: nothing of this conversation goes along, so the prompt is the whole brief. Left-out settings come from this thread; when the harness differs or a value doesn't fit, a default is used and named in `warnings`. Returns at once with the agent's id. Then wait_for_agents for its result, or set background=true and the result arrives as a message when it finishes. The user sees the agent with its harness in the Agents panel. `host` names the machine it runs on (list_hosts); on another machine the agent takes this thread's settings as they are, works in the project with this project's name there, and message_agent, answer_agent, read_agent, cancel_agent and wait_for_agents reach it the same way.",
             properties: || {
                 json!({
                     "host": { "type": "string", "description": "The machine to run it on: `here` for this thread's machine, or a name or id from list_hosts." },
@@ -322,7 +322,7 @@ fn agent_tools() -> Vec<Tool> {
         },
         Tool {
             name: "wait_for_agents",
-            description: "Waits until the agents settle or ask the user something (with any=true: until one does), up to timeout_seconds (default 300, at most 540), and returns each one's state and, once done, its last reply. Call again to keep waiting.",
+            description: "Waits until the agents settle or ask something (with any=true: until one does), up to timeout_seconds (default 300, at most 540), and returns each one's state, its open questions and, once done, its last reply. Answer a question with answer_agent, then call again to keep waiting.",
             properties: || {
                 json!({
                     "agents": { "type": "array", "items": { "type": "string" } },
@@ -340,6 +340,29 @@ fn agent_tools() -> Vec<Tool> {
             description: "Send a follow-up to a child agent you spawned, using its agent ID.",
             properties: || json!({ "agent": { "type": "string" }, "text": { "type": "string" }, "images": images_schema() }),
             required: &["agent", "text"],
+            output_schema: None,
+            read_only: false,
+            destructive: false,
+        },
+        Tool {
+            name: "answer_agent",
+            description: "Answers a question one of your agents asked. The question and its id come in a message or from wait_for_agents. Answer from what you know; when only the user can decide, ask the user in this thread first and pass the answer on.",
+            properties: || {
+                json!({
+                    "agent": { "type": "string" },
+                    "question": { "type": "string", "description": "The question's id." },
+                    "answers": {
+                        "type": "array",
+                        "description": "One answer per part, in order: an option's label or your own words, a list of labels where several can be chosen, or null to skip.",
+                        "items": { "anyOf": [
+                            { "type": "string" },
+                            { "type": "array", "items": { "type": "string" } },
+                            { "type": "null" }
+                        ] }
+                    },
+                })
+            },
+            required: &["agent", "question", "answers"],
             output_schema: None,
             read_only: false,
             destructive: false,
@@ -792,6 +815,13 @@ impl Scope {
             skip_archived: self.skip_archived,
         })
     }
+}
+
+#[derive(Deserialize)]
+struct AnswerAgent {
+    agent: String,
+    question: String,
+    answers: Vec<Option<forge_runs::GivenAnswer>>,
 }
 
 #[derive(Deserialize, Default)]
@@ -1370,6 +1400,19 @@ pub(crate) async fn call(
                 .await
                 .map_err(forge("message the agent"))?;
             Ok(format!("Sent to {}", format::agent(&info)))
+        }
+        "answer_agent" => {
+            let answer: AnswerAgent = args(arguments)?;
+            let info = hub
+                .answer_agent(
+                    caller,
+                    &answer.agent,
+                    &ItemId::from(answer.question.as_str()),
+                    answer.answers,
+                )
+                .await
+                .map_err(forge("answer the agent"))?;
+            Ok(format!("Answered {}", format::agent(&info)))
         }
         "read_agent" => {
             let read: Read = args(arguments)?;

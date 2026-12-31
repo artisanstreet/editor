@@ -30,10 +30,11 @@ pub mod wsl;
 
 pub use agents::{
     AgentChild, AgentInfo, AgentLookupError, AgentQueryError, AgentState, AgentViewError,
-    CancelAgentError, ConfigChange, MessageAgentError, MessageThreadError, ReconfigureThreadError,
-    RemoteAgent, RemoteAgentMovedError, SendAsAgentError, SendFromPeerError, SettleAgentError,
-    SpawnAgent, SpawnAgentError, StartThreadError, ThreadMessage, TrackRemoteAgentError,
-    WatchThreadError, WatchedAgent,
+    AnswerAgentError, CancelAgentError, ConfigChange, GivenAnswer, MessageAgentError,
+    MessageThreadError, ReconfigureThreadError, RemoteAgent, RemoteAgentMovedError,
+    SendAsAgentError, SendFromPeerError, SettleAgentError, SpawnAgent, SpawnAgentError,
+    StartThreadError, ThreadMessage, TrackRemoteAgentError, WatchThreadError, WatchedAgent,
+    chosen_answers, describe_question,
 };
 pub use approvals::ApprovalError;
 pub use claude_memories::{ImportClaudeMemoriesError, Imported};

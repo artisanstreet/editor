@@ -192,13 +192,18 @@ fn measured_composer(
     if let Some(above) = above {
         column = column.child(above);
     }
-    if core.daemon_enabled()
-        && let Some(id) = core.workspace_screen().thread().filter(|id| id.is_daemon())
+    if let Some(id) = core.workspace_screen().thread()
         && let Some(worker) = host.pending_worker(id)
     {
+        let title = if id.is_daemon() {
+            super::daemon::label(host, &worker.project_id)
+        } else {
+            "An agent needs your approval".to_owned()
+        };
         column = column.child(super::daemon::review(
             host,
             worker,
+            title,
             theme,
             &workspace.sidebar_emit(),
         ));

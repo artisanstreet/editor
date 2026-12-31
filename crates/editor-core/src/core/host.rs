@@ -678,6 +678,16 @@ impl HostData {
             || self.is_live() && self.settings.daemon_board().activation != 0
     }
 
+    pub fn needs_the_user(&self, thread: &Thread) -> bool {
+        match (&thread.parent_thread_id, &thread.spawned_by) {
+            (Some(parent), Some(task)) => self
+                .waiting
+                .get(parent)
+                .is_some_and(|items| items.contains(task)),
+            (Some(_) | None, None) | (None, Some(_)) => self.is_waiting(&thread.id),
+        }
+    }
+
     pub fn pending_worker(&self, conversation: &ThreadId) -> Option<&Thread> {
         self.waiting
             .iter()
@@ -685,6 +695,7 @@ impl HostData {
             .filter_map(|(id, _)| self.threads.get(id))
             .filter(|thread| {
                 !thread.archived
+                    && self.needs_the_user(thread)
                     && (thread.parent_thread_id.as_ref() == Some(conversation)
                         || thread.delegated_to(conversation))
             })

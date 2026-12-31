@@ -224,6 +224,18 @@ fn append_agent(out: &mut String, info: &AgentInfo, reply: Option<&str>) -> std:
     if let Some(error) = &info.error {
         writeln!(out, "\nError: {error}")?;
     }
+    for asked in &info.questions {
+        writeln!(
+            out,
+            "\nAsks you ({}). {}",
+            if asked.blocking {
+                "it waits for the answer"
+            } else {
+                "it keeps working meanwhile"
+            },
+            forge_runs::describe_question(asked)
+        )?;
+    }
     if let Some(reply) = reply {
         writeln!(out, "\n{reply}")?;
     }
