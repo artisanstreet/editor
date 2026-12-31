@@ -1,0 +1,256 @@
+gives Field ⊎, FieldKind ⊎, form_in, form_answer
+
+use std/data/list (any, find_first, numbered, try_fold, try_map, zip)
+use std/format/json (Json)
+use std/number/float (is_finite, read_float)
+use std/text/text (characters, lower, split_once, starts_with, without_start)
+use content
+use item (Answer, Choice, Question)
+use json (fraction, is_true, items_at, text_at, with_member)
+use question (checked_answer)
+use shape
+use text/quoted (quoted)
+use text/spacing (is_blank, trimmed)
+
+Field = Field {key : Text, kind : FieldKind, values : List (Text × Text)}
+
+FieldKind = TextField ⊎ ChoiceField ⊎ ChoicesField ⊎ YesNoField ⊎ WholeField ⊎ NumberField
+
+Option = Option {value : Text, label : Text, description : Maybe Text}
+
+NoField = NoField
+
+fields_shape = Listed
+    (Record "NativeField" [
+        must "key" Words,
+        must "type" Words,
+        may "title" Words,
+        may "description" Words,
+        or_default "hidden" Truth,
+        or_default "options"
+            (Listed
+                (Record "NativeOption" [
+                    must "value" Words,
+                    must "label" Words,
+                    may "description" Words]))])
+
+smallest_whole = -(2^63)
+
+largest_whole = 2^63 - 1
+
+form_in : Json → Maybe (List (Question × Field))
+  Arr rows  ↦ fields_from (keep rows (row ↦ ¬ is_true row "hidden"))
+      when fits (Arr rows) fields_shape
+  _         ↦ None
+
+fields_from : List Json → Maybe (List (Question × Field))
+  rows ↦ (try_map rows field_from) ▷ ([] ↦ None; ✗ _ ↦ None; read ↦ Some read)
+
+field_from : Json → Question × Field ✗ NoField
+  row ↦ kind_in (words_at row "type") options ▷ (kind, options ↦
+      is_blank asked ∨ any options (option ↦ is_blank option.label) ▷ (
+          True  ✗ NoField;
+          False ↦ (
+              Question {
+                  id = key,
+                  header = title ▷ (Some words ↦ Some words when words ≠ asked; _ ↦ None),
+                  text = Inline asked,
+                  takes_many = kind = ChoicesField,
+                  options = Rows
+                      (map (numbered options) (place, option ↦ Choice {
+                          id = option_id place,
+                          label = option.label,
+                          description = option.description ▷ (
+                              Some words ↦ Some (Inline words);
+                              None       ↦ None)}))},
+              Field {
+                  key,
+                  kind,
+                  values =
+                      map (numbered options) (place, option ↦ (option_id place, option.value))})))
+      where key     = words_at row "key",
+            title   = text_at row "title",
+            asked   = (text_at row "description", title) ▷ (
+                (Some words, _)    ↦ words;
+                (None, Some words) ↦ words;
+                _                  ↦ key),
+            options = map (items_at row "options" ▷ (Some rows ↦ rows; None ↦ [])) option_from
+
+words_at : Json × Text → Text
+  value, name ↦ text_at value name ▷ (Some words ↦ words; None ↦ "")
+
+option_id : ℤ → Text
+  place ↦ "option-" ⧺ decimal place
+
+option_from : Json → Option
+  row ↦ Option {
+      value = words_at row "value",
+      label = words_at row "label",
+      description = text_at row "description"}
+
+kind_in : Text × List Option → FieldKind × List Option ✗ NoField
+  "string", []            ↦ (TextField, [])
+  "string", options       ↦ (ChoiceField, options)
+  "multiselect", options  ↦ (ChoicesField, options)
+  "boolean", _            ↦
+      (YesNoField, map ["Yes", "No"] (label ↦ Option {value = label, label, description = None}))
+  "integer", _            ↦ (WholeField, [])
+  "number", _             ↦ (NumberField, [])
+  _, _                    ✗ NoField
+
+form_answer : Rows Question × List Field × List (Maybe Answer) → Json ✗ Text
+  StoredRows _ _, _, _             ✗ "native questions must be inline"
+  Rows questions, fields, answers  ✗ "question answer count differs from the request"
+      when #questions ≠ #answers ∨ #questions ≠ #fields
+  Rows questions, fields, answers  ↦
+      try_fold (zip (zip questions fields) answers) (Obj []) (form, ((question, field), answer) ↦
+          checked_answer question answer ▷ (
+              None        ↦ form;
+              Some answer ↦ with_member form field.key (value_of field answer)))
+
+value_of : Field × Answer → Json ✗ Text
+  field, Typed words          ↦ typed_value field words
+  field, Chosen (Rows ids)    ↦ chosen_value field ids
+  _, Chosen (StoredRows _ _)  ✗ "submitted choices must be inline"
+
+chosen_value : Field × List Text → Json ✗ Text
+  field, ids ↦ (field.kind, ids) ▷ (
+      (ChoicesField, _)   ↦ Arr (try_map ids (id ↦ Str (value_named field id)));
+      (ChoiceField, [id]) ↦ Str (value_named field id);
+      (ChoiceField, _)    ✗ field.key ⧺ " takes one choice";
+      (YesNoField, [id])  ↦ Flag (value_named field id = "Yes");
+      (YesNoField, _)     ✗ field.key ⧺ " takes yes or no";
+      _                   ✗ field.key ⧺ " takes text, not choices")
+
+value_named : Field × Text → Text ✗ Text
+  field, id ↦ find_first field.values (known, _ ↦ known = id) ▷ (
+      Some (_, value) ↦ value;
+      None            ✗ "unknown choice " ⧺ id ⧺ " for " ⧺ field.key)
+
+typed_value : Field × Text → Json ✗ Text
+  field, words ↦ field.kind ▷ (
+      ChoicesField ↦ Arr [Str words];
+      YesNoField   ↦ Flag (words = "Yes");
+      WholeField   ↦ whole_in number ▷ (
+          n     ↦ Whole n;
+          ✗ why ✗ field.key ⧺ " needs a whole number, not " ⧺ quoted number ⧺ ": " ⧺ why);
+      NumberField  ↦ number_in number ▷ (
+          ✗ why ✗ field.key ⧺ " needs a number, not " ⧺ quoted number ⧺ ": " ⧺ why;
+          size  ↦ is_finite size ▷ (
+              True  ↦ fraction size;
+              False ✗ field.key ⧺ " needs a finite number, not " ⧺ quoted number));
+      _            ↦ Str words)
+      where number = trimmed words
+
+whole_in : Text → ℤ ✗ Text
+  words ↦ without_start words "-" ▷ (
+      Some digits ↦ digits_in (characters digits) (-1);
+      None        ↦
+          digits_in (characters (without_start words "+" ▷ (Some digits ↦ digits; None ↦ words))) 1)
+
+digits_in : List Char × ℤ → ℤ ✗ Text
+  [], _         ✗ "invalid digit found in string"
+  digits, sign  ↦ try_fold digits 0 (n, digit ↦ with_digit n digit sign)
+
+with_digit : ℤ × Char × ℤ → ℤ ✗ Text
+  n, digit, sign  ↦ next   when digit ∈ '0'‥'9' ∧ smallest_whole ≤ next ∧ next ≤ largest_whole
+      where next = n * 10 + sign * (code digit - code '0')
+  _, digit, _     ✗ "invalid digit found in string"   when ¬ digit ∈ '0'‥'9'
+  _, _, 1         ✗ "number too large to fit in target type"
+  _, _, _         ✗ "number too small to fit in target type"
+
+number_in : Text → F64 ✗ Text
+  words ↦ without_sign (lower words)
+      ▷ (sign, size ↦ size ▷ (
+          "inf"      ↦ read_float "infinity";
+          "infinity" ↦ read_float "infinity";
+          "nan"      ↦ read_float "nan";
+          _          ✗ "invalid float literal" when is_signed size;
+          _          ↦ read_float (sign ⧺ decimal_form size)))
+      ▷ (size ↦ size; ✗ _ ✗ "invalid float literal")
+
+is_signed : Text → Bool
+  size ↦ starts_with size "-" ∨ starts_with size "+"
+
+without_sign : Text → Text × Text
+  words ↦ (without_start words "-", without_start words "+") ▷ (
+      (Some size, _)    ↦ ("-", size);
+      (None, Some size) ↦ ("", size);
+      _                 ↦ ("", words))
+
+decimal_form : Text → Text
+  size ↦ split_once size "e" ▷ (
+      Some (digits, power) ↦ whole_form digits ⧺ "e" ⧺ power;
+      None                 ↦ whole_form size)
+
+whole_form : Text → Text
+  digits ↦ split_once digits "." ▷ (
+      Some ("", "")        ↦ "";
+      Some (before, after) ↦ or_zero before ⧺ "." ⧺ or_zero after;
+      None                 ↦ digits)
+
+or_zero : Text → Text
+  ""      ↦ "0"
+  digits  ↦ digits
+
+law whole_in
+  ∀ n. whole_in (decimal n) ▷ (
+      read  ↦ read = n ∧ smallest_whole ≤ n ∧ n ≤ largest_whole;
+      ✗ why ↦ (n > largest_whole ∧ why = "number too large to fit in target type")
+          ∨ (n < smallest_whole ∧ why = "number too small to fit in target type"))
+
+test whole_in from "Rust 1.90, core::num::IntErrorKind"
+  "+7"                     ↦ 7
+  "9223372036854775807"    ↦ 9223372036854775807
+  "-9223372036854775808"   ↦ -9223372036854775808
+  "9223372036854775808"    ✗ "number too large to fit in target type"
+  "99999999999999999999x"  ✗ "number too large to fit in target type"
+  "1.5"                    ✗ "invalid digit found in string"
+  "+-5"                    ✗ "invalid digit found in string"
+  "-"                      ✗ "invalid digit found in string"
+
+typed_number : Text → Text
+  words ↦ typed_value (Field {key = "count", kind = NumberField, values = []}) words ▷ (
+      Num digits ↦ digits;
+      _          ↦ "";
+      ✗ why      ↦ why)
+
+test typed_number from "Rust 1.90, core::num::dec2flt"
+  "1.5"                ↦ "1.5"
+  " 3 "                ↦ "3.0"
+  ".5"                 ↦ "0.5"
+  "5."                 ↦ "5.0"
+  "-2E1"               ↦ "-20.0"
+  "."                  ↦ "count needs a number, not \".\": invalid float literal"
+  "1e"                 ↦ "count needs a number, not \"1e\": invalid float literal"
+  "+-1"                ↦ "count needs a number, not \"+-1\": invalid float literal"
+  "-inf"               ↦ "count needs a finite number, not \"-inf\""
+  "NaN"                ↦ "count needs a finite number, not \"NaN\""
+  "1e999999999999999"  ↦ "count needs a finite number, not \"1e999999999999999\""
+
+law picked_in
+  ∀ labels : List Text, place : 0‥9.
+      picked_in labels place = (any labels (label ↦ is_blank label) ▷ (
+          True  ↦ None;
+          False ↦ Some (labels = [] ▷ (
+              True  ↦ Str "a takes text, not choices";
+              False ↦ place < #labels ▷ (
+                  True  ↦ Obj [("a", Str (decimal place))];
+                  False ↦ Str ("unknown choice option-" ⧺ decimal place ⧺ " for a"))))))
+
+picked_in : List Text × ℤ → Maybe Json
+  labels, place ↦ form_in
+          (Arr [Obj [
+              ("key", Str "a"),
+              ("type", Str "string"),
+              (
+                  "options",
+                  Arr
+                      (map (numbered labels) (at, label ↦
+                          Obj [("value", Str (decimal at)), ("label", Str label)])))]])
+      ▷ (
+          Some [(question, field)] ↦ Some
+              (form_answer (Rows [question]) [field] [Some (Chosen (Rows [option_id place]))] ▷ (
+                  answer ↦ answer;
+                  ✗ why  ↦ Str why));
+          _                        ↦ None)

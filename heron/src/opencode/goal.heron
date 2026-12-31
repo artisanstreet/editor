@@ -1,0 +1,43 @@
+gives NativeGoal ⊎, GoalState ⊎, NotGoal ⊎, goal_in, state_name
+
+use std/format/json (Json)
+use json (count_at, text_at)
+use shape
+
+NativeGoal = NativeGoal {id : Text, objective : Text, state : GoalState, updated_at : ℤ}
+
+GoalState = Active ⊎ Paused ⊎ Complete
+
+NotGoal = NotGoal
+
+goal_shape = Record "Goal" [
+    must "id" Words,
+    must "objective" Words,
+    must "status" (Named ["active", "paused", "complete"] False),
+    must "updatedAt" Count]
+
+goal_in : Json → Maybe NativeGoal ✗ NotGoal
+  Null   ↦ None
+  value  ✗ NotGoal   when ¬ fits value goal_shape
+  value  ↦ Some (NativeGoal {
+      id = words_at value "id",
+      objective = words_at value "objective",
+      state = words_at value "status" ▷ ("active" ↦ Active; "paused" ↦ Paused; _ ↦ Complete),
+      updated_at = count_at value "updatedAt" ▷ (Some at ↦ at; None ↦ 0)})
+
+words_at : Json × Text → Text
+  value, name ↦ text_at value name ▷ (Some words ↦ words; None ↦ "")
+
+state_name : GoalState → Text
+  Active    ↦ "active"
+  Paused    ↦ "paused"
+  Complete  ↦ "complete"
+
+law goal_in
+  ∀ goal : NativeGoal. goal_in
+          (Obj [
+              ("id", Str goal.id),
+              ("objective", Str goal.objective),
+              ("status", Str (state_name goal.state)),
+              ("updatedAt", Whole goal.updated_at)])
+      ▷ (Some read ↦ read = goal; None ↦ False; ✗ _ ↦ goal.updated_at < 0 ∨ goal.updated_at ≥ 2^64)

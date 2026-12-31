@@ -1,0 +1,29 @@
+gives exceeds_context
+
+use std/data/list (any)
+use std/format/json (Json)
+use std/text/text (lower, starts_with)
+use json (text_at)
+
+context_codes = ["context_length_exceeded", "model_context_window_exceeded", "request_too_large"]
+
+exceeds_context : Json → Bool
+  error ↦ is_context_code (text_at error "type")
+      ∨ is_context_code (text_at error "code")
+      ∨ text_at error "type" = Some "invalid_request_error"
+          ∧ (text_at error "message" ▷ (
+              Some words ↦ starts_with (lower words) "prompt is too long";
+              None       ↦ False))
+
+is_context_code : Maybe Text → Bool
+  Some code  ↦ any context_codes (known ↦ known = code)
+  None       ↦ False
+
+refused_with : Text × Text → Bool
+  kind, message ↦ exceeds_context (Obj [("type", Str kind), ("message", Str message)])
+
+test refused_with from "crates/forge-engines/src/provider.rs"
+  ("request_too_large", "")                                ↦ True
+  ("invalid_request_error", "Prompt is too long: 210000")  ↦ True
+  ("invalid_request_error", "max_tokens is too large")     ↦ False
+  ("overloaded_error", "prompt is too long")               ↦ False
