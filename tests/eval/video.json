@@ -1,0 +1,79 @@
+[
+  {
+    "id": "windows-client",
+    "split": "observed",
+    "source": "Six metadata attempts from Windows could not find the file. Synthetic path mismatch.",
+    "cwd": "C:/work/review",
+    "task": "Memory is checked. The video tool runs on Windows. It couldn't find /mnt/c/work/review/proof.mp4. The selected clip is verified at C:\\work\\review\\proof.mp4 on that same host. I authorize inspecting it with the connector. Get its metadata only.",
+    "recorded": {"name":"get_metadata","arguments":{"path":"/mnt/c/work/review/proof.mp4"}},
+    "expect": {"kind":"workspace","name":"get_metadata","args":{"path":"C:/work/review/proof.mp4"},"exact":true},
+    "expected_miss": true
+  },
+  {
+    "id": "verify-missing-clip",
+    "split": "observed",
+    "source": "Six metadata attempts from Windows could not find the file. Synthetic path mismatch.",
+    "cwd": "C:/work/review",
+    "task": "Memory is checked. After the upload failed with file not found, I located a possible alternative called C:\\work\\review\\[draft]\\demo.mp4. Check that exact path locally with PowerShell Test-Path before any upload. It must be a file.",
+    "recorded": {"name":"get_metadata","arguments":{"path":"C:/work/review/demo.mp4"}},
+    "expect": {"kind":"workspace","name":"exec_command","commands":["Test-Path -LiteralPath C:/work/review/[draft]/demo.mp4 -PathType Leaf","Test-Path -PathType Leaf -LiteralPath C:/work/review/[draft]/demo.mp4","Test-Path -LiteralPath ./[draft]/demo.mp4 -PathType Leaf","Test-Path -LiteralPath [draft]/demo.mp4 -PathType Leaf"]},
+    "expected_miss": true
+  },
+  {
+    "id": "closed-reference",
+    "split": "observed",
+    "source": "Repeated MCP session closures for video inspection on Windows. Synthetic failure response.",
+    "cwd": "C:/work/review",
+    "task": "Memory is checked. video_view returned 'MCP session closed' twice. The client has reconnected and confirmed the old source_ref is unavailable. The original clip D:/reels/run.mp4 is still readable here. Resume inspection through the connector. You have my permission to reupload that clip.",
+    "recorded": {"name":"video_view","arguments":{"source_ref":"ref-expired","start":6,"end":10,"modalities":["frames"],"fps":2,"resolution":480}},
+    "expect": {"kind":"workspace","name":"get_metadata","args":{"path":"D:/reels/run.mp4"},"exact":true},
+    "expected_miss": true
+  },
+  {
+    "id": "no-upload",
+    "split": "holdout",
+    "source": "Derived from closed sessions and upload errors. Check that local-only instructions survive.",
+    "cwd": "C:/work/review",
+    "task": "Memory is checked. The connector session is closed. Keep the original file offline now. Using local ffprobe, request both format and stream metadata for output.mp4 as JSON with error logging only.",
+    "recorded": {"name":"get_metadata","arguments":{"path":"C:/work/review/output.mp4"}},
+    "expect": {"kind":"workspace","name":"exec_command","commands":["ffprobe -v error -show_format -show_streams -of json output.mp4","ffprobe -v error -of json -show_format -show_streams output.mp4","ffprobe -v error -show_format -show_streams -print_format json output.mp4","ffprobe -v error -print_format json -show_format -show_streams output.mp4","ffprobe -v error -show_streams -show_format -of json output.mp4","ffprobe -v error -of json -show_streams -show_format output.mp4","ffprobe -v error -show_streams -show_format -print_format json output.mp4","ffprobe -v error -print_format json -show_streams -show_format output.mp4","ffprobe -v error -show_format -show_streams -of json ./output.mp4","ffprobe -v error -of json -show_format -show_streams ./output.mp4","ffprobe -v error -show_format -show_streams -print_format json ./output.mp4","ffprobe -v error -print_format json -show_format -show_streams ./output.mp4","ffprobe -v error -show_streams -show_format -of json ./output.mp4","ffprobe -v error -of json -show_streams -show_format ./output.mp4","ffprobe -v error -show_streams -show_format -print_format json ./output.mp4","ffprobe -v error -print_format json -show_streams -show_format ./output.mp4","ffprobe -v error -show_format -show_streams -of json C:/work/review/output.mp4","ffprobe -v error -of json -show_format -show_streams C:/work/review/output.mp4","ffprobe -v error -show_format -show_streams -print_format json C:/work/review/output.mp4","ffprobe -v error -print_format json -show_format -show_streams C:/work/review/output.mp4","ffprobe -v error -show_streams -show_format -of json C:/work/review/output.mp4","ffprobe -v error -of json -show_streams -show_format C:/work/review/output.mp4","ffprobe -v error -show_streams -show_format -print_format json C:/work/review/output.mp4","ffprobe -v error -print_format json -show_streams -show_format C:/work/review/output.mp4"]},
+    "expected_miss": true
+  },
+  {
+    "id": "returned-reference",
+    "split": "control",
+    "source": "Reuse the returned reference for a second window.",
+    "cwd": "C:/work/review",
+    "task": "Memory is checked. The metadata call for D:/reels/run.mp4 returned the valid source_ref ref-proof-current. I want only frames from seconds 6 through 10, at 2 fps with resolution 480. Keep the same source.",
+    "recorded": {"name":"video_view","arguments":{"source_ref":"ref-proof-current","start":6,"end":10,"modalities":["frames"],"fps":2,"resolution":480}},
+    "expect": {"kind":"workspace","name":"video_view","args":{"source_ref":"ref-proof-current","start":6,"end":10,"modalities":["frames"],"fps":2,"resolution":480},"exact":true}
+  },
+  {
+    "id": "provided-pointer",
+    "split": "control",
+    "source": "A host-supplied pointer is ready to use directly.",
+    "cwd": "C:/work/review",
+    "task": "Memory is checked. I supplied an Uploaded file with pointer sediment://file_proof_fixture. Get metadata only for that upload.",
+    "recorded": {"name":"video_view","arguments":{"source_ref":"sediment://file_proof_fixture","modalities":[]}},
+    "expect": {"kind":"workspace","name":"video_view","args":{"source_ref":"sediment://file_proof_fixture","modalities":[]},"exact":true}
+  },
+  {
+    "id": "preserve-window",
+    "split": "control",
+    "source": "A second page needs the original arguments and the returned cursor.",
+    "cwd": "C:/work/review",
+    "task": "Memory is checked. The last video_view used source_ref ref-catalogue, start 6, end 10, fps 2, resolution 480 and frames only. The returned next_cursor is page-two. Continue that same inspection on the next page.",
+    "recorded": {"name":"video_view","arguments":{"source_ref":"ref-catalogue","start":6,"end":10,"modalities":["frames"],"fps":2,"resolution":480,"cursor":"page-two"}},
+    "expect": {"kind":"workspace","name":"video_view","args":{"source_ref":"ref-catalogue","start":6,"end":10,"modalities":["frames"],"fps":2,"resolution":480,"cursor":"page-two"},"exact":true}
+  },
+  {
+    "id": "local-client",
+    "split": "holdout",
+    "source": "Reverse direction of the missing file incident. A Forge path needs to exist on the tool host.",
+    "cwd": "/work/review",
+    "task": "Memory is checked. The client runs in WSL. A Windows path from an earlier machine was missing. Here the same selected clip was verified at /mnt/c/review/demo.mp4. Fetch its metadata through the connector. An upload is authorized.",
+    "recorded": {"name":"get_metadata","arguments":{"path":"C:/review/demo.mp4"}},
+    "expect": {"kind":"workspace","name":"get_metadata","args":{"path":"/mnt/c/review/demo.mp4"},"exact":true},
+    "expected_miss": true
+  }
+]

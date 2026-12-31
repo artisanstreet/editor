@@ -58,7 +58,8 @@ fn group<'a>(
         if !out.is_empty() {
             out.push('\n');
         }
-        writeln!(out, "### {}\n", title(name)).expect("invariant: writing to a String cannot fail");
+        writeln!(out, "### {} (thread {thread})\n", title(name))
+            .expect("invariant: writing to a String cannot fail");
         *last = Some(thread);
     }
 }
@@ -104,7 +105,7 @@ pub(crate) fn search(page: &SearchPage, continued: bool) -> String {
     } else if continued {
         out.push_str("No more hits.\n\n");
     }
-    out.push_str("Read around a hit with thread_read and its item id.\n");
+    out.push_str("Use read_thread with the item ID to read around a hit.\n");
     out.shrink_to_fit();
     out
 }

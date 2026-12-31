@@ -111,6 +111,7 @@ const HARNESS: &str = "claude, codex, opencode or antigravity";
 
 fn scope_properties() -> Value {
     json!({
+        "scope": { "type": "string", "enum": ["project", "host"], "description": "Use project for the caller's project or host for all accessible projects on this Forge (default). An explicit project ID narrows either scope." },
         "thread": { "type": "string", "description": "Only this thread." },
         "project": { "type": "string", "description": "Only this project's threads (an id from list_projects)." },
         "harness": { "type": "string", "description": format!("Only threads on this harness: {HARNESS}.") },
@@ -786,7 +787,15 @@ pub(crate) fn harness(name: &str) -> Result<EngineId> {
 }
 
 #[derive(Deserialize)]
-struct Scope {
+#[serde(rename_all = "lowercase")]
+enum SearchScope {
+    Project,
+    Host,
+}
+
+#[derive(Deserialize)]
+struct HistoryFilter {
+    scope: Option<SearchScope>,
     thread: Option<String>,
     project: Option<String>,
     harness: Option<String>,
@@ -797,15 +806,20 @@ struct Scope {
     skip_archived: bool,
 }
 
-impl Scope {
+impl HistoryFilter {
     #[expect(
         clippy::cast_possible_truncation,
         reason = "a day count is fractional; `as` truncates it to whole milliseconds and saturates"
     )]
-    fn recall(self, now: artisan_api::Timestamp) -> Result<RecallScope> {
+    fn recall(self, now: artisan_api::Timestamp, current: &ProjectId) -> Result<RecallScope> {
+        let project = match (self.project, self.scope) {
+            (Some(id), _) => Some(ProjectId::from(id)),
+            (None, Some(SearchScope::Project)) => Some(current.clone()),
+            (None, Some(SearchScope::Host) | None) => None,
+        };
         Ok(RecallScope {
             thread: self.thread.as_deref().map(thread_id),
-            project: self.project.map(ProjectId::from),
+            project,
             engine: self.harness.as_deref().map(harness).transpose()?,
             kinds: self.kinds,
             since: self
@@ -896,6 +910,12 @@ async fn read_thread(hub: &Hub, scope: ReadScope<'_>, read: Read) -> Result<Stri
         whole: read.whole,
         output: read.include_output,
     };
+    let missing = |thread: ThreadId| {
+        match scope {
+        ReadScope::Local(_) => Refused(format!("There is no thread {thread} on this Forge. For another machine, get its ID from list_hosts and pass artisan://thread/<machine>/{thread}.")).into(),
+        ReadScope::Bound(_) => CallToolError::MissingThread { thread },
+    }
+    };
     let requested = read.thread.as_deref().map(thread_id);
     let (required, fallback) = match scope {
         ReadScope::Local(caller) => (requested.as_ref(), caller),
@@ -910,7 +930,7 @@ async fn read_thread(hub: &Hub, scope: ReadScope<'_>, read: Read) -> Result<Stri
             .map_err(forge("read the transcript around the item"))?
         {
             forge_store::ItemContext::MissingThread(thread) => {
-                return Err(CallToolError::MissingThread { thread });
+                return Err(missing(thread));
             }
             forge_store::ItemContext::MissingItem => {
                 let message = match required {
@@ -938,9 +958,7 @@ async fn read_thread(hub: &Hub, scope: ReadScope<'_>, read: Read) -> Result<Stri
             )
             .await
             .map_err(forge("read a page of the thread"))?
-            .ok_or_else(|| CallToolError::MissingThread {
-                thread: thread.clone(),
-            })?;
+            .ok_or_else(|| missing(thread.clone()))?;
         (found, page.items, page.more)
     };
     items.sort_by_key(|item| item.position);
@@ -959,10 +977,11 @@ async fn read_thread(hub: &Hub, scope: ReadScope<'_>, read: Read) -> Result<Stri
 )]
 pub(crate) async fn call(
     hub: &Hub,
-    caller: &ThreadId,
+    current: &artisan_api::Thread,
     name: &str,
     arguments: Value,
 ) -> Result<String> {
+    let caller = &current.id;
     let store = hub.store();
     match name {
         "search_threads" => {
@@ -974,13 +993,13 @@ pub(crate) async fn call(
                 limit: Option<u32>,
                 cursor: Option<SearchCursor>,
                 #[serde(flatten)]
-                scope: Scope,
+                scope: HistoryFilter,
             }
             let search: Search = args(arguments)?;
             let continued = search.cursor.is_some();
             let page = store
                 .recall_search(
-                    search.scope.recall(hub.store().now())?,
+                    search.scope.recall(store.now(), &current.project_id)?,
                     search.query,
                     search.include_output,
                     search.limit.unwrap_or(15),
@@ -1009,12 +1028,12 @@ pub(crate) async fn call(
                 max_matches: Option<u32>,
                 cursor: Option<GrepCursor>,
                 #[serde(flatten)]
-                scope: Scope,
+                scope: HistoryFilter,
             }
             let grep: Grep = args(arguments)?;
             let page = store
                 .recall_grep(
-                    grep.scope.recall(hub.store().now())?,
+                    grep.scope.recall(store.now(), &current.project_id)?,
                     GrepQuery {
                         pattern: grep.pattern,
                         ignore_case: grep.ignore_case,

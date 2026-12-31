@@ -38,13 +38,11 @@ fn installed(engines: &[EngineStatus], harness: EngineId) -> Result<&EngineStatu
         .ok_or_else(|| Refused(format!("{harness} isn't installed on that computer.")))
 }
 
-fn fresh(engine: &EngineStatus, model: Option<String>, saved: &Saved) -> EngineConfig {
-    let mut config = EngineConfig::new(engine.engine);
-    config.model = model;
-    if let Some(default) = &saved.default {
-        config.permissions = default.permissions;
+fn fresh(engine: &EngineStatus, model: Option<String>) -> EngineConfig {
+    EngineConfig {
+        model,
+        ..EngineConfig::new(engine.engine)
     }
-    config
 }
 
 fn of_harness(engine: &EngineStatus, saved: &Saved) -> EngineConfig {
@@ -54,7 +52,7 @@ fn of_harness(engine: &EngineStatus, saved: &Saved) -> EngineConfig {
         .filter(|config| config.engine == engine.engine)
         .or_else(|| saved.by_harness.get(engine.engine.as_str()))
         .cloned()
-        .unwrap_or_else(|| fresh(engine, engine.default_model.clone(), saved))
+        .unwrap_or_else(|| fresh(engine, engine.default_model.clone()))
 }
 
 fn with_model(engine: &EngineStatus, model: &Model, saved: &Saved) -> EngineConfig {
@@ -62,7 +60,7 @@ fn with_model(engine: &EngineStatus, model: &Model, saved: &Saved) -> EngineConf
     if kept.model.as_deref() == Some(model.id.as_str()) {
         kept
     } else {
-        fresh(engine, Some(model.id.clone()), saved)
+        fresh(engine, Some(model.id.clone()))
     }
 }
 

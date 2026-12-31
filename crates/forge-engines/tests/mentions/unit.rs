@@ -11,7 +11,7 @@ fn a_mentioned_thread_reaches_the_engine_by_id_and_the_newest_title_wins() {
     );
     assert!(
         text.ends_with(
-            "(The user mentioned the Artisan thread \"Fix sidebar lag\" (`new`): read what this request needs with the artisan thread_read tool.)"
+            "(The user mentioned the Artisan thread \"Fix sidebar lag\" (`new`). Use the artisan read_thread tool to read the relevant context.)"
         ),
         "{text}"
     );

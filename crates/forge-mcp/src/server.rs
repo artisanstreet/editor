@@ -427,11 +427,19 @@ async fn call<T: ToolSet>(
         .and_then(Value::as_str)
         .ok_or_else(|| (-32602, "tools/call needs a tool name".to_owned()))?;
     let canonical = set.canonical_name(name);
-    let tool = set
-        .tools_for(caller)
+    let tools = set.tools_for(caller);
+    let hint = if set.name() == "artisan"
+        && name == "thread_send"
+        && tools.iter().any(|tool| tool.name == "message_thread")
+    {
+        "Use message_agent for your own child agent and message_thread for another thread."
+    } else {
+        "Refresh tools/list to see which tools are available to this thread."
+    };
+    let tool = tools
         .into_iter()
         .find(|tool| tool.name == canonical)
-        .ok_or_else(|| (-32602, format!("Unknown tool {name}")))?;
+        .ok_or_else(|| (-32602, format!("Unknown tool {name}. {hint}")))?;
     let arguments = arguments
         .filter(|arguments| !arguments.is_null())
         .unwrap_or_else(|| json!({}));

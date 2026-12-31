@@ -4,6 +4,7 @@ use artisan_api::{
 };
 use forge_store::Store;
 use std::borrow::Cow;
+use std::fmt::Write as _;
 
 const CLIPPED: usize = 4_000;
 const WHOLE: usize = artisan_api::CONTENT_RANGE_BYTES as usize;
@@ -46,10 +47,13 @@ pub(crate) struct Options {
     pub output: bool,
 }
 
-#[derive(Clone, Copy)]
-enum Mode {
-    Clipped(usize),
-    Sourced,
+enum Mode<'a> {
+    Clipped {
+        limit: usize,
+        text: &'a mut String,
+        first_gap: &'a mut Option<usize>,
+    },
+    Sourced(&'a mut Vec<Segment>),
 }
 
 enum Segment {
@@ -59,41 +63,56 @@ enum Segment {
 
 struct Doc<'a> {
     store: &'a Store,
-    mode: Mode,
+    mode: Mode<'a>,
     output: bool,
-    segments: Vec<Segment>,
 }
 
 impl Doc<'_> {
     fn push_str(&mut self, text: &str) {
-        if let Some(Segment::Literal(last)) = self.segments.last_mut() {
-            last.push_str(text);
-        } else {
-            self.segments.push(Segment::Literal(text.to_owned()));
+        match &mut self.mode {
+            Mode::Clipped { text: buffer, .. } => buffer.push_str(text),
+            Mode::Sourced(segments) => {
+                if let Some(Segment::Literal(last)) = segments.last_mut() {
+                    last.push_str(text);
+                } else {
+                    segments.push(Segment::Literal(text.to_owned()));
+                }
+            }
         }
     }
 
-    fn preview(&mut self, prefix: &str, total: usize) {
-        self.push_str(prefix);
-        let omitted = total.saturating_sub(prefix.len());
-        if omitted > 0 {
-            self.push_str(&omission(omitted));
-        }
+    fn omitted(&mut self, count: u64, noun: &str) {
+        let Mode::Clipped {
+            text, first_gap, ..
+        } = &mut self.mode
+        else {
+            unreachable!("a full item must include every source segment")
+        };
+        first_gap.get_or_insert(text.len());
+        write!(text, "\n\n_{count} more {noun}._")
+            .expect("invariant: writing to a String cannot fail");
     }
 
     async fn text(&mut self, text: &TextContent) -> Result<()> {
-        match (self.mode, text) {
-            (Mode::Sourced, TextContent::Stored(source)) => {
-                self.segments.push(Segment::Source(source.clone()));
+        match (&mut self.mode, text) {
+            (Mode::Sourced(segments), TextContent::Stored(source)) => {
+                segments.push(Segment::Source(source.clone()));
             }
-            (Mode::Sourced, TextContent::Inline(text)) => self.push_str(text),
-            (Mode::Clipped(limit), TextContent::Inline(text)) => {
-                let (kept, _) = text.split_at(text.floor_char_boundary(limit));
-                self.preview(kept, text.len());
+            (Mode::Sourced(_), TextContent::Inline(text)) => self.push_str(text),
+            (Mode::Clipped { limit, .. }, TextContent::Inline(text)) => {
+                let (shown, remaining) = text.split_at(text.floor_char_boundary(*limit));
+                self.push_str(shown);
+                if !remaining.is_empty() {
+                    self.omitted(remaining.len() as u64, "bytes");
+                }
             }
-            (Mode::Clipped(limit), TextContent::Stored(source)) => {
-                let prefix = prefix(self.store, source, limit).await?;
-                self.preview(&prefix, usize::try_from(source.bytes).unwrap_or(usize::MAX));
+            (Mode::Clipped { limit, .. }, TextContent::Stored(source)) => {
+                let prefix = prefix(self.store, source, *limit).await?;
+                let omitted = source.bytes.saturating_sub(prefix.len() as u64);
+                self.push_str(&prefix);
+                if omitted > 0 {
+                    self.omitted(omitted, "bytes");
+                }
             }
         }
         Ok(())
@@ -129,44 +148,38 @@ async fn prefix(store: &Store, source: &ContentRef, limit: usize) -> Result<Stri
     Ok(range.text)
 }
 
-fn omission(omitted: usize) -> String {
-    format!(
-        "\n\n_{omitted} more bytes; use read_thread_item with its item ID for byte-range continuation._"
-    )
-}
-
 pub(crate) async fn render(
     store: &Store,
     items: &[Item],
     options: &Options,
     header: String,
 ) -> std::result::Result<String, RenderError> {
-    if items.is_empty() {
-        return Ok(header);
-    }
-    let mut doc = Doc {
-        store,
-        mode: Mode::Clipped(if options.whole { WHOLE } else { CLIPPED }),
-        output: options.output,
-        segments: vec![Segment::Literal(header)],
-    };
+    let mut text = header;
+    let limit = if options.whole { WHOLE } else { CLIPPED };
     for item in items {
+        let start = text.len();
+        let mut first_gap = None;
+        let mut doc = Doc {
+            store,
+            mode: Mode::Clipped {
+                limit,
+                text: &mut text,
+                first_gap: &mut first_gap,
+            },
+            output: options.output,
+        };
         block(&mut doc, item).await.map_err(|source| RenderError {
             item: item.id.clone(),
             source,
         })?;
-        doc.push_str("\n");
+        if let Some(gap) = first_gap {
+            let offset = gap - start;
+            writeln!(text, "\nContinue with `read_thread_item` using `item={}`, `offset={offset}` and `include_output={}`. Keep the same thread link for a remote read.", item.id, options.output)
+                .expect("invariant: writing to a String cannot fail");
+        }
+        text.push('\n');
     }
-    Ok(doc
-        .segments
-        .into_iter()
-        .map(|segment| match segment {
-            Segment::Literal(text) => text,
-            Segment::Source(source) => {
-                unreachable!("clipped renders read stored text {} inline", source.id)
-            }
-        })
-        .collect())
+    Ok(text)
 }
 
 pub(crate) struct Rendered<'a> {
@@ -185,11 +198,11 @@ pub(crate) async fn render_item<'a>(
     item: &Item,
     output: bool,
 ) -> std::result::Result<Rendered<'a>, RenderError> {
+    let mut segments = Vec::new();
     let mut doc = Doc {
         store,
-        mode: Mode::Sourced,
+        mode: Mode::Sourced(&mut segments),
         output,
-        segments: Vec::new(),
     };
     block(&mut doc, item).await.map_err(|source| RenderError {
         item: item.id.clone(),
@@ -199,7 +212,7 @@ pub(crate) async fn render_item<'a>(
     Ok(Rendered {
         store,
         item: item.id.clone(),
-        segments: doc.segments,
+        segments,
     })
 }
 
@@ -517,8 +530,8 @@ async fn entries<'a, T: serde::de::DeserializeOwned + Clone + Send + Sync + 'sta
     collection: &'a Collection<T>,
 ) -> Result<(Cow<'a, [T]>, u64)> {
     let limit = match doc.mode {
-        Mode::Clipped(_) => Some(LISTED_ENTRIES),
-        Mode::Sourced => None,
+        Mode::Clipped { .. } => Some(LISTED_ENTRIES),
+        Mode::Sourced(_) => None,
     };
     match collection {
         Collection::Inline(entries) => {
@@ -562,9 +575,8 @@ async fn entries<'a, T: serde::de::DeserializeOwned + Clone + Send + Sync + 'sta
 
 fn more_entries(doc: &mut Doc<'_>, more: u64, noun: &str) {
     if more > 0 {
-        doc.push_str(&format!(
-            "_{more} more {noun}; use read_thread_item with its item ID to read them all._\n"
-        ));
+        doc.omitted(more, noun);
+        doc.push_str("\n");
     }
 }
 

@@ -67,7 +67,7 @@ pub fn with_thread_mentions(text: String, threads: &[(ThreadId, String)]) -> Str
         "the Artisan threads"
     };
     let extra = format!(
-        "\n\n(The user mentioned {noun} {}: read what this request needs with the artisan thread_read tool.)",
+        "\n\n(The user mentioned {noun} {}. Use the artisan read_thread tool to read the relevant context.)",
         mentioned.join(", ")
     );
     append_note(text, &extra)

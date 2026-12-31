@@ -286,18 +286,21 @@ async fn only_titles_within_the_character_and_item_limits_reach_the_tool() {
         request
     };
     for (titles, issue) in [
-        (json!([]), "arguments.titles: violates minItems 1"),
+        (
+            json!([]),
+            "arguments.titles has length 0. The minItems is 1.",
+        ),
         (
             json!(["a", "b", "c"]),
-            "arguments.titles: violates maxItems 2",
+            "arguments.titles has length 3. The maxItems is 2.",
         ),
         (
             json!(["猫", ""]),
-            "arguments.titles[1]: violates minLength 1",
+            "arguments.titles[1] has length 0. The minLength is 1.",
         ),
         (
             json!(["a🐈猫"]),
-            "arguments.titles[0]: violates maxLength 2",
+            "arguments.titles[0] has length 3. The maxLength is 2.",
         ),
     ] {
         let reply = server::handle(&set, &caller, request(titles))

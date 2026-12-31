@@ -5,6 +5,9 @@ use artisan_account::endpoint::EndpointKind;
 use artisan_account::relay_client::InitialTicket;
 use base64::Engine as _;
 
+#[path = "relay/eval.rs"]
+mod eval;
+
 type StubSink = WsSink;
 type StubSource = WsSource;
 
@@ -711,7 +714,24 @@ async fn linked_machines(
     engine: artisan_api::EngineId,
     caller: artisan_api::ThreadId,
 ) -> TwoMachines {
-    use artisan_api::{CreateProject, CreateThread, EngineConfig, ProjectId};
+    linked_project(
+        (desktop_dir, desktop),
+        (mini_dir, mini),
+        engine,
+        caller,
+        "/home/sander/editor",
+    )
+    .await
+}
+
+async fn linked_project(
+    (desktop_dir, desktop): (tempfile::TempDir, crate::routes::App),
+    (mini_dir, mini): (tempfile::TempDir, crate::routes::App),
+    engine: artisan_api::EngineId,
+    caller: artisan_api::ThreadId,
+    project: &str,
+) -> TwoMachines {
+    use artisan_api::{CreateProject, ProjectId};
 
     let core = account_core().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -741,29 +761,7 @@ async fn linked_machines(
     }));
     let relay = tokio::spawn(bridge(listener));
 
-    let desktop_project = desktop
-        .hub
-        .store()
-        .create_project(CreateProject {
-            id: ProjectId::new(),
-            path: "/home/sander/editor".into(),
-            name: Some("editor".into()),
-        })
-        .await
-        .unwrap();
-    desktop
-        .hub
-        .store()
-        .create_thread(CreateThread {
-            id: caller.clone(),
-            project_id: desktop_project.id,
-            config: EngineConfig::new(engine),
-            title: Some("Plan the release".into()),
-            parent_thread_id: None,
-            spawned_by: None,
-        })
-        .await
-        .unwrap();
+    project_thread(&desktop, engine, &caller, project).await;
     let machines = forge_mcp::machines::Machines::enrolled(
         artisan_account::CoreMachineClient::new(
             core.url(),
@@ -785,6 +783,39 @@ async fn linked_machines(
         serving,
         _data: [desktop_dir, mini_dir],
     }
+}
+
+async fn project_thread(
+    desktop: &crate::routes::App,
+    engine: artisan_api::EngineId,
+    caller: &artisan_api::ThreadId,
+    project: &str,
+) {
+    use artisan_api::{CreateProject, CreateThread, EngineConfig, ProjectId};
+
+    let desktop_project = desktop
+        .hub
+        .store()
+        .create_project(CreateProject {
+            id: ProjectId::new(),
+            path: project.into(),
+            name: Some("editor".into()),
+        })
+        .await
+        .unwrap();
+    desktop
+        .hub
+        .store()
+        .create_thread(CreateThread {
+            id: caller.clone(),
+            project_id: desktop_project.id,
+            config: EngineConfig::new(engine),
+            title: Some("Plan the release".into()),
+            parent_thread_id: None,
+            spawned_by: None,
+        })
+        .await
+        .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -911,19 +942,25 @@ async fn an_agent_starts_and_reads_a_thread_on_another_machine_of_its_account() 
 
 use test_support::replay::Parked;
 
-async fn working_machines(prompt: &str) -> (tokio::sync::mpsc::UnboundedReceiver<()>, TwoMachines) {
-    let directory = tempfile::tempdir().unwrap();
-    let dir = directory.path();
-    let (harness, mut running) = Parked::install(dir);
+fn parked_in(
+    dir: &std::path::Path,
+) -> (crate::routes::App, tokio::sync::mpsc::UnboundedReceiver<()>) {
+    let (harness, running) = Parked::install(dir);
     let hub = forge_runs::Hub::with_harness(
         forge_store::Store::open(dir).unwrap(),
         forge_engines::Engines::new(dir),
         dir.to_owned(),
         Arc::new(move |_| Arc::clone(&harness)),
     );
+    (app_with(hub), running)
+}
+
+async fn working_machines(prompt: &str) -> (tokio::sync::mpsc::UnboundedReceiver<()>, TwoMachines) {
+    let directory = tempfile::tempdir().unwrap();
+    let (desktop, mut running) = parked_in(directory.path());
     let caller = artisan_api::ThreadId::new();
     let machines = linked_machines(
-        (directory, app_with(hub)),
+        (directory, desktop),
         test_app(),
         Parked::ENGINE,
         caller.clone(),

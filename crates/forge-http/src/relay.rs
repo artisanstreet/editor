@@ -826,11 +826,11 @@ async fn handle_control(
             message,
         } => {
             let door = crate::outside::Door {
-                core: connection.core.clone(),
-                app: connection.app.clone(),
-                account: connection.account.clone(),
-                machine: connection.machine.clone(),
-                secret: connection.machine_secret,
+                core: connection.peer.core.clone(),
+                app: connection.peer.app.clone(),
+                account: connection.peer.account.clone(),
+                machine: connection.peer.machine.clone(),
+                secret: connection.peer.machine_secret,
             };
             connection
                 .outside
