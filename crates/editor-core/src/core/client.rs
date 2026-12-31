@@ -344,10 +344,15 @@ impl ForgeClient {
                 Transport::Relay(relay) => {
                     let (method, path, body) = relay_parts(builder)?;
                     let route = relay.current();
-                    lane.map_or_else(|| Arc::clone(&route), |lane| lane.over(Arc::clone(&route)))
-                        .raw_bytes(&method, &path, body, limit.0)
-                        .await
-                        .map_err(CallFailure::Relay)?
+                    match lane {
+                        Some(lane) => {
+                            lane.over(route)
+                                .bulk_bytes(&method, &path, body, limit.0)
+                                .await
+                        }
+                        None => route.raw_bytes(&method, &path, body, limit.0).await,
+                    }
+                    .map_err(CallFailure::Relay)?
                 }
             };
             finish(bytes).await
