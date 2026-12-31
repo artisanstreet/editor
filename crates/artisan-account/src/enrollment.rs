@@ -60,6 +60,27 @@ impl MachineKeypair {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TicketKey {
+    pub ed25519_x: String,
+    pub ml_dsa_hash: Option<String>,
+}
+
+impl MachineKeypair {
+    #[must_use]
+    pub fn ticket_key(&self, attestation: crate::Attestation) -> TicketKey {
+        TicketKey {
+            ed25519_x: self.public_b64u(),
+            ml_dsa_hash: match attestation {
+                crate::Attestation::Ed25519 => None,
+                crate::Attestation::WithMlDsa => {
+                    Some(crate::MlDsaPair::beside_ed25519(&self.secret).key().hash())
+                }
+            },
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PairStatus {

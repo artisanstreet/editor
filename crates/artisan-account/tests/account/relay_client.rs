@@ -205,7 +205,10 @@ fn disconnected_client(core_url: &str) -> RelayClient {
             },
             account: "acct_00000000000000000000000000".to_owned(),
             machine: "mch_11111111111111111111111111".to_owned(),
-            forge_pub: [0; 32],
+            forge: ForgeKeys {
+                ed25519: [0; 32],
+                ml_dsa: None,
+            },
             hybrid_seen: std::sync::atomic::AtomicBool::new(false),
             issuer: TicketIssuer::Person {
                 core: CoreSessionClient::new(core_url).unwrap(),
@@ -422,7 +425,10 @@ async fn every_socket_is_admitted_with_its_ticket_before_the_channel_opens() {
         carrier: Carrier::Relay { base_url: url },
         account: "acct_01".to_owned(),
         machine: "mch_01".to_owned(),
-        forge_pub: [2; 32],
+        forge: ForgeKeys {
+            ed25519: [2; 32],
+            ml_dsa: None,
+        },
         hybrid_seen: std::sync::atomic::AtomicBool::new(false),
         issuer: TicketIssuer::Person {
             core: CoreSessionClient::new("http://127.0.0.1:1").unwrap(),
@@ -539,7 +545,10 @@ async fn an_editor_finishes_the_handshake_a_released_forge_speaks_and_only_when_
         carrier: Carrier::Relay { base_url: url },
         account: "acct_01".to_owned(),
         machine: "mch_01".to_owned(),
-        forge_pub: [2; 32],
+        forge: ForgeKeys {
+            ed25519: [2; 32],
+            ml_dsa: None,
+        },
         hybrid_seen: std::sync::atomic::AtomicBool::new(false),
         issuer: TicketIssuer::Person {
             core: CoreSessionClient::new(core.url()).unwrap(),
@@ -619,12 +628,20 @@ fn confirmed_ends(channel: &str) -> (NoiseChannel, NoiseChannel) {
             .verifying_key()
             .to_bytes()
     };
-    let confirm = editor.emit_initiator_confirm(&cnf_secret).unwrap();
+    let confirm = editor
+        .emit_initiator_confirm(&cnf_secret, crate::Attestation::Ed25519)
+        .unwrap();
     let parsed = forge.receive_initiator_confirm(&confirm).unwrap();
     forge.accept_initiator_confirm(&parsed).unwrap();
     let reply = forge.emit_responder_confirm(&forge_secret).unwrap();
     editor
-        .receive_responder_confirm(&reply, &public(&forge_secret))
+        .receive_responder_confirm(
+            &reply,
+            &ForgeKeys {
+                ed25519: public(&forge_secret),
+                ml_dsa: None,
+            },
+        )
         .unwrap();
     (editor, forge)
 }

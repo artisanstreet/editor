@@ -209,15 +209,21 @@ impl CoreClient {
         machine_id: &str,
         secret: &[u8; 32],
         client_key: &[u8; 32],
+        client_ml_dsa_hash: Option<&str>,
         admission: PeerAdmission,
     ) -> Result<RelayPeer, CoreCallError> {
         let client_key = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(client_key);
         let request = match admission {
-            PeerAdmission::Hosted => serde_json::json!({ "cnfPubX": client_key }),
-            PeerAdmission::Direct(ticket) => serde_json::json!({
-                "cnfPubX": client_key,
-                "directTicketHash": ticket.to_hex(),
-            }),
+            PeerAdmission::Hosted => PeerRequest {
+                client_key,
+                client_ml_dsa_hash,
+                direct_ticket_hash: None,
+            },
+            PeerAdmission::Direct(ticket) => PeerRequest {
+                client_key,
+                client_ml_dsa_hash,
+                direct_ticket_hash: Some(ticket.to_hex()),
+            },
         };
         self.machine_post("relay peer", "/v1/relay/peer", machine_id, secret, &request)
             .await
@@ -237,6 +243,22 @@ impl CoreClient {
             &serde_json::json!({ "connection": connection }),
         )
         .await
+    }
+
+    pub(crate) async fn register_ml_dsa_key(
+        &self,
+        machine_id: &str,
+        secret: &[u8; 32],
+    ) -> Result<(), CoreCallError> {
+        self.machine_post::<serde::de::IgnoredAny>(
+            "ML-DSA-65 key registration",
+            "/v1/machines/self/ml-dsa-key",
+            machine_id,
+            secret,
+            &artisan_account::MlDsaRegistration::new(machine_id, secret),
+        )
+        .await
+        .map(|_| ())
     }
 
     pub(crate) async fn publish_endpoints(
@@ -294,6 +316,16 @@ pub struct EnrollmentCreated {
 pub struct ConfirmedMachine {
     pub machine_id: String,
     pub account_id: String,
+}
+
+#[derive(Serialize)]
+struct PeerRequest<'a> {
+    #[serde(rename = "cnfPubX")]
+    client_key: String,
+    #[serde(rename = "cnfMlDsaHash", skip_serializing_if = "Option::is_none")]
+    client_ml_dsa_hash: Option<&'a str>,
+    #[serde(rename = "directTicketHash", skip_serializing_if = "Option::is_none")]
+    direct_ticket_hash: Option<String>,
 }
 
 #[derive(Deserialize)]

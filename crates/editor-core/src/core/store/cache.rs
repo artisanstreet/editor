@@ -42,10 +42,7 @@ impl Core {
         match &self.gate {
             EntryGate::Ready { .. } => {
                 crate::core::access::live_machine(self.account.profile()?, &id.0)
-                    .filter(|machine| {
-                        self.account
-                            .trusts_machine_key(&machine.id, &machine.public_key.x)
-                    })
+                    .filter(|machine| self.account.trusts_machine_keys(machine))
                     .map(|machine| machine.public_key.x.as_str())
             }
             EntryGate::Local => self

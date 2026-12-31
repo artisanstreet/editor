@@ -29,7 +29,7 @@ use crate::core::{
 pub use artisan_account::browser::Provider;
 use artisan_account::browser::{self, Callback, Handoff, Problem, ReceiveError};
 use artisan_account::network::{
-    AccountProfile, CoreSessionClient, FinalizeProof, MagicStatus, NetworkError,
+    AccountProfile, CoreSessionClient, FinalizeProof, MachineEntry, MagicStatus, NetworkError,
     PhoneSignInResponse, RelayQuota, SecondStep, SessionToken,
 };
 pub use enrollment::LocalForge;
@@ -81,7 +81,7 @@ impl AccountLink {
 }
 use crate::core::runtime::AbortOnDropHandle;
 
-pub type AccountMachine = artisan_account::network::MachineEntry;
+pub type AccountMachine = MachineEntry;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionEnd {
@@ -313,8 +313,16 @@ struct AccountFile {
     profile: Option<AccountProfile>,
     #[serde(default = "relay_on_by_default")]
     relay_enabled: bool,
+    #[serde(flatten)]
+    pins: MachinePins,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct MachinePins {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     machine_keys: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    machine_ml_dsa_keys: BTreeMap<String, String>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -336,7 +344,7 @@ impl Default for AccountFile {
             in_keychain: false,
             profile: None,
             relay_enabled: true,
-            machine_keys: BTreeMap::new(),
+            pins: MachinePins::default(),
         }
     }
 }
@@ -426,7 +434,7 @@ pub struct Account {
     last_error: Option<crate::core::Problem>,
     relay_enabled: bool,
     relay_quota: Option<RelayQuota>,
-    machine_keys: BTreeMap<String, String>,
+    pins: MachinePins,
     delivery: Delivery<Message>,
     sign_in: Option<AbortOnDropHandle<()>>,
     sync: Option<AbortOnDropHandle<()>>,
@@ -578,7 +586,7 @@ impl Account {
             last_error: None,
             relay_enabled: stored.relay_enabled,
             relay_quota: None,
-            machine_keys: stored.machine_keys,
+            pins: stored.pins,
             delivery: Delivery::with_order(
                 NonZeroUsize::new(64)
                     .expect("invariant: the account delivery capacity is non-zero"),
@@ -688,33 +696,59 @@ impl Account {
     pub fn relay_quota(&self) -> Option<&RelayQuota> {
         self.relay_quota.as_ref()
     }
-    pub(crate) fn trusts_machine_key(&self, machine: &str, presented: &str) -> bool {
-        self.machine_keys
-            .get(machine)
-            .is_none_or(|key| key == presented)
+    pub(crate) fn trusts_machine_keys(&self, machine: &MachineEntry) -> bool {
+        self.check_machine_keys(machine).is_ok()
     }
 
-    pub(crate) fn pin_machine_key(
-        &mut self,
-        machine: &str,
-        presented: &str,
-    ) -> Result<(), MachineKeyChanged> {
-        match self.machine_keys.get(machine) {
-            Some(pinned) if pinned == presented => Ok(()),
-            Some(pinned) => Err(MachineKeyChanged {
-                machine: machine.to_owned(),
-                pinned: pinned.clone(),
-                presented: presented.to_owned(),
-            }),
-            None => {
-                self.machine_keys
-                    .insert(machine.to_owned(), presented.to_owned());
-                if let Err(error) = self.persist() {
-                    self.report("Couldn't save this computer's key on this device.", &error);
-                }
-                Ok(())
-            }
+    fn check_machine_keys(&self, machine: &MachineEntry) -> Result<(), MachineKeyChanged> {
+        let changed = |pinned: &str, presented: &str| MachineKeyChanged {
+            machine: machine.id.clone(),
+            pinned: pinned.to_owned(),
+            presented: presented.to_owned(),
+        };
+        let ed25519 = machine.public_key.x.as_str();
+        if let Some(pinned) = self.pins.machine_keys.get(&machine.id)
+            && pinned != ed25519
+        {
+            return Err(changed(pinned, ed25519));
         }
+        match (
+            self.pins.machine_ml_dsa_keys.get(&machine.id),
+            machine.ml_dsa_key.as_deref(),
+        ) {
+            (Some(pinned), Some(presented)) if pinned == presented => Ok(()),
+            (Some(pinned), Some(presented)) => Err(changed(pinned, presented)),
+            (Some(pinned), None) => Err(changed(pinned, "without an ML-DSA-65 key")),
+            (None, Some(_) | None) => Ok(()),
+        }
+    }
+
+    pub(crate) fn pin_machine_keys(
+        &mut self,
+        machine: &MachineEntry,
+    ) -> Result<(), MachineKeyChanged> {
+        self.check_machine_keys(machine)?;
+        let new_ed25519 = !self.pins.machine_keys.contains_key(&machine.id);
+        if new_ed25519 {
+            self.pins
+                .machine_keys
+                .insert(machine.id.clone(), machine.public_key.x.clone());
+        }
+        let new_ml_dsa = match &machine.ml_dsa_key {
+            Some(key) if !self.pins.machine_ml_dsa_keys.contains_key(&machine.id) => {
+                self.pins
+                    .machine_ml_dsa_keys
+                    .insert(machine.id.clone(), key.clone());
+                true
+            }
+            Some(_) | None => false,
+        };
+        if (new_ed25519 || new_ml_dsa)
+            && let Err(error) = self.persist()
+        {
+            self.report("Couldn't save this computer's key on this device.", &error);
+        }
+        Ok(())
     }
     fn persist(&self) -> Result<(), config_file::WriteConfigError> {
         config_file::write(
@@ -728,7 +762,7 @@ impl Account {
                 in_keychain: self.session.is_some(),
                 profile: self.profile().cloned(),
                 relay_enabled: self.relay_enabled,
-                machine_keys: self.machine_keys.clone(),
+                pins: self.pins.clone(),
             },
         )
     }

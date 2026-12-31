@@ -138,7 +138,16 @@ pub fn machine_proof_headers(
         &body_hash_hex(body),
     );
     let signature = sign_proof(secret, &canonical);
+    let ml_dsa_signature = crate::MlDsaPair::beside_ed25519(secret)
+        .sign(format!("machine-request\n{canonical}").as_bytes());
     let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        "X-AST-ML-DSA-Signature",
+        proof_header(
+            "X-AST-ML-DSA-Signature",
+            &base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(ml_dsa_signature),
+        )?,
+    );
     headers.insert("X-AST-Machine", proof_header("X-AST-Machine", subject)?);
     headers.insert(
         "X-AST-Timestamp",

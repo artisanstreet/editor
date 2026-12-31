@@ -31,6 +31,7 @@ fn on(machine: &str, browser: PeerBrowser) -> Peer {
             id: machine.to_owned(),
             label: machine.to_owned(),
             key_x: String::new(),
+            ml_dsa_key: None,
         },
         browser,
     }

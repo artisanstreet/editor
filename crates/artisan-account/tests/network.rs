@@ -196,7 +196,10 @@ async fn a_relay_ticket_is_asked_for_the_target_machine_and_key_and_never_logged
         .issue_relay_ticket(
             &SessionToken::new("session".into()),
             "mch_11111111111111111111111111",
-            "client-key-x",
+            &artisan_account::TicketKey {
+                ed25519_x: "client-key-x".into(),
+                ml_dsa_hash: Some("client-ml-dsa-hash".into()),
+            },
         )
         .await
         .unwrap();
@@ -208,6 +211,7 @@ async fn a_relay_ticket_is_asked_for_the_target_machine_and_key_and_never_logged
             serde_json::json!({
                 "machineId": "mch_11111111111111111111111111",
                 "cnfPubX": "client-key-x",
+                "cnfMlDsaHash": "client-ml-dsa-hash",
             })
         ))
     );

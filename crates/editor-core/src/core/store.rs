@@ -1306,10 +1306,7 @@ impl Core {
         if self.machine_relay_disabled(id) {
             return;
         }
-        if let Err(error) = self
-            .account
-            .pin_machine_key(&machine.id, &machine.public_key.x)
-        {
+        if let Err(error) = self.account.pin_machine_keys(&machine) {
             self.dials.insert(id.clone(), Dial::Refused);
             self.account.report(
                 "Refused to connect: this computer's key changed since you first connected.",
@@ -1719,11 +1716,8 @@ impl Core {
                         .any(|machine| machine.id == id.0 && machine.revoked_at.is_some())
                     || (self.relay_configs.contains_key(*id)
                         && (!relay_enabled
-                            || access::live_machine(&profile, &id.0).is_none_or(|machine| {
-                                !self
-                                    .account
-                                    .trusts_machine_key(&machine.id, &machine.public_key.x)
-                            })))
+                            || access::live_machine(&profile, &id.0)
+                                .is_none_or(|machine| !self.account.trusts_machine_keys(machine))))
             })
             .cloned()
             .collect();

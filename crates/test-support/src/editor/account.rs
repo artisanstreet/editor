@@ -480,6 +480,7 @@ pub(crate) fn machine(id: &str, label: &str) -> MachineEntry {
             crv: "Ed25519".to_owned(),
             x: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_owned(),
         },
+        ml_dsa_key: None,
         created_at: "2026-01-01T00:00:00.000Z".to_owned(),
         revoked_at: None,
         last_seen_at: None,

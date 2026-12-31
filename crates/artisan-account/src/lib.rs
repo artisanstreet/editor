@@ -6,6 +6,7 @@ mod frames;
 mod ids;
 mod machine_file;
 mod machine_proof;
+mod ml_dsa;
 pub mod network;
 mod noise;
 mod pop;
@@ -19,8 +20,8 @@ mod signin;
 pub mod stun;
 
 pub use enrollment::{
-    MachineKeyError, MachineKeypair, PairStatus, enrollment_confirm_body, enrollment_request_body,
-    normalise_code, sign_enrollment_proof, verify_enrollment_proof,
+    MachineKeyError, MachineKeypair, PairStatus, TicketKey, enrollment_confirm_body,
+    enrollment_request_body, normalise_code, sign_enrollment_proof, verify_enrollment_proof,
 };
 pub use frames::{
     AuthenticateFrame, ChannelId, DirectTicketHash, Frame, FrameError, FrameKind, HelloFrame,
@@ -30,6 +31,7 @@ pub use machine_file::{KeyProblem, MachineAccount, MachineFileError};
 pub use machine_proof::{
     MachineProof, MachineProofError, ProofHeadersError, machine_proof_headers, verify_machine_proof,
 };
+pub use ml_dsa::{MlDsaKey, MlDsaKeyError, MlDsaPair, MlDsaRegistration};
 #[cfg(not(target_arch = "wasm32"))]
 pub use network::RemoteRedeemed;
 pub use network::{
@@ -37,7 +39,8 @@ pub use network::{
     SessionToken,
 };
 pub use noise::{
-    ChannelCtx, InitiatorConfirm, KeyExchange, NoiseChannel, NoiseError, NoiseFailure, Phase,
+    Attestation, ChannelCtx, ForgeKeys, InitiatorConfirm, KeyExchange, NoiseChannel, NoiseError,
+    NoiseFailure, Phase,
 };
 pub use pop::sign_relay_admission;
 pub use remote::{AUTH_ORIGIN, RemoteSignIn};

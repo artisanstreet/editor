@@ -1562,7 +1562,10 @@ impl ForgeClient {
                 &request.account_id,
                 &request.machine_id,
                 admission.take(),
-                &request.forge_ed25519_b64u,
+                artisan_account::network::EnrolledKeys {
+                    ed25519_x: &request.forge_ed25519_b64u,
+                    ml_dsa: request.forge_ml_dsa_key.as_deref(),
+                },
                 artisan_account::relay_client::TicketIssuer::Person {
                     core: ctx.core.clone(),
                     session: ctx.session.clone(),

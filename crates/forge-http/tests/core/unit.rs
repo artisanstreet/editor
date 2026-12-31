@@ -201,6 +201,7 @@ async fn machine_journey_against_stub_core() {
             &confirmed.machine_id,
             &secret,
             &[0x07; 32],
+            None,
             PeerAdmission::Hosted,
         )
         .await
@@ -211,6 +212,7 @@ async fn machine_journey_against_stub_core() {
             &confirmed.machine_id,
             &secret,
             &[0x08; 32],
+            None,
             PeerAdmission::Hosted,
         )
         .await
