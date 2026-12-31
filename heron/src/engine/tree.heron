@@ -1,0 +1,60 @@
+gives Tree ⊎, Starting, Ending, started, ended, killed
+
+use std/system/pipe (close_pipe)
+use std/system/process
+
+ports Ending   = signal_group, process_ended, close_pipe
+ports Starting = start_process, Ending
+
+Tree = Tree {watcher : Child, engine : Child}
+
+niceness = 5
+
+kill = 9
+
+own_score = ("/proc/self/oom_score_adj", "500")
+
+when_forge_ends = "trap '' TERM; read -r _; kill -s KILL 0"
+
+started : Command × Maybe Text → Task Tree ✗ FileError needs Starting
+  engine, members ⇒
+    writes  = (members ▷ (Some path ↦ [(path, "0")]; None ↦ [])) ⧺ [own_score]
+    watcher ← (watching {writes}) @ start_process
+    child   ← (engine {group = GroupOf watcher, niceness, writes})
+        @ start_process
+        ▷ (✗ why ⇒ given_up watcher why)
+    ! Tree {watcher, engine = child}
+
+watching : Command = (command ["/bin/sh", "-c", when_forge_ends]) {
+    folder = Some "/",
+    environment = Some [],
+    input = Piped,
+    output = Nowhere,
+    errors = Nowhere,
+    group = OwnGroup,
+    niceness}
+
+given_up : ∀ A. Child × FileError → Task A ✗ FileError needs Ending
+  watcher, why ⇒
+    ← released watcher
+    ⇒ refused why
+
+refused : ∀ A. FileError → Task A ✗ FileError
+  why ⇒ ✗ why
+
+ended : Tree → Task Ended ✗ FileError needs Ending
+  tree ⇒
+    how ← tree.engine @ process_ended
+    ← released tree.watcher
+    ! how
+
+killed : Tree → Task Ended ✗ FileError needs Ending
+  tree ⇒
+    ← (tree.watcher, kill) @ signal_group
+    ⇒ ended tree
+
+released : Child → Task 𝟙 ✗ FileError needs Ending
+  watcher ⇒
+    ← (watcher, kill) @ signal_group
+    _ ← watcher @ process_ended
+    ⇒ watcher.input ▷ (Some pipe ↦ pipe @ close_pipe; None ↦ answer ())
