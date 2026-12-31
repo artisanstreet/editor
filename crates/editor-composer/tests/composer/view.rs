@@ -2109,13 +2109,16 @@ fn argon() -> crate::composer::model_hover::ModelTarget {
 
 impl OpenModelMenu {
     fn new() -> Self {
+        Self::with_engine(antigravity_with_two_models())
+    }
+
+    fn with_engine(status: artisan_api::EngineStatus) -> Self {
         use crate::composer::{
             controller::ComposerTarget,
             persistence::DraftSessions,
             spool::{DraftSpool, LocalDisk},
         };
         let mut fixture = ProjectsHost::with_projects(0);
-        let status = antigravity_with_two_models();
         let host = fixture.core.host_mut(&fixture.id).unwrap();
         host.engines.insert(status.engine, status);
         let mut sessions = DraftSessions::with_spool(DraftSpool::new(
@@ -2457,4 +2460,69 @@ fn the_x_on_the_model_switch_warning_cancels_the_switch() {
         open.sent.borrow().as_slice(),
         [ComposerAction::ResolveSwitch(SwitchChoice::Cancel)]
     );
+}
+
+#[test]
+fn scrolling_the_model_out_of_view_dismisses_its_options() {
+    let mut status = antigravity_with_two_models();
+    let mut models = status.models.to_vec();
+    let argon_model = models.pop().unwrap();
+    models.extend((1..=14).map(|index| artisan_api::Model {
+        id: format!("gemini-{index}"),
+        name: format!("Gemini {index}"),
+        ..argon_model.clone()
+    }));
+    models.push(argon_model);
+    status.models = models.into();
+    let mut open = OpenModelMenu::with_engine(status);
+    let list = open.node(editor_ui::scroll::MODEL_MENU).unwrap();
+    let bottom = open.app.tree().scroll_limit(list);
+    assert!(open.app.tree_mut().scroll_to(list, bottom));
+    open.app.build_frame().unwrap();
+    open.show_argon_options();
+    open.drawn_card(1.0);
+    let scroll = |open: &mut OpenModelMenu, y| {
+        assert!(
+            open.app
+                .tree_mut()
+                .scroll_to(list, aqua_core::Point::new(0.0, y))
+        );
+        if open
+            .owner
+            .advance_model_menu(&mut open.app, web_time::Instant::now())
+            == super::ModelUpdate::Rebuild
+        {
+            open.owner
+                .sync_model_options(
+                    &mut open.app,
+                    &ArtisanTheme::resolved(),
+                    open.fixture.host(),
+                    2.0,
+                )
+                .unwrap();
+        }
+        open.app.build_frame().unwrap();
+    };
+    scroll(&mut open, bottom.y - 4.0);
+    assert!(open.node("composer-model-tuning").is_some());
+    scroll(&mut open, 0.0);
+    assert!(open.node("composer-model-tuning").is_none());
+    assert!(open.node("composer-model-menu").is_some());
+
+    let first = crate::composer::model_hover::ModelTarget {
+        id: "gpt-oss-120b-medium".into(),
+        ..argon()
+    };
+    open.act(ComposerAction::ShowModelOptions(first.clone()));
+    open.drawn_card(1.0);
+    open.act(ComposerAction::SelectPane(Some(
+        crate::composer::picker::Axis::Thinking,
+    )));
+    assert!(open.node("composer-tuning-choices").is_some());
+    let behind_bar =
+        open.rect(&first.row_key()).bottom() - open.rect("composer-engine-antigravity").bottom();
+    scroll(&mut open, behind_bar);
+    assert!(open.node("composer-model-tuning").is_none());
+    assert!(open.node("composer-tuning-choices").is_none());
+    assert!(open.owner.controller.borrow().picker.axis.is_none());
 }

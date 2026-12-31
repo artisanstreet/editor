@@ -117,6 +117,11 @@ impl ModelHover {
         self.shown = Some(target);
     }
 
+    pub(super) fn hide(&mut self) {
+        self.shown = None;
+        self.aim = None;
+    }
+
     pub fn close(&mut self) {
         *self = Self::default();
     }

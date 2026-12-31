@@ -634,6 +634,19 @@ fn model_list_pane(
         .build()
 }
 
+pub(super) fn row_visible(
+    app: &aqua::UiApp,
+    list: aqua_core::NodeId,
+    target: &ModelTarget,
+) -> bool {
+    let row = editor_ui::scroll_edge::keyed(app, &target.row_key())
+        .and_then(|node| app.tree().pre_transform_rect(node));
+    row.zip(app.tree().pre_transform_rect(list))
+        .is_some_and(|(row, list)| {
+            row.bottom() > list.y + SHELL_PADDING + ENG_BAR_HEIGHT && row.y < list.bottom()
+        })
+}
+
 pub(super) fn floating_card(
     theme: &ArtisanTheme,
     width: f32,
