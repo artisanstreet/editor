@@ -617,7 +617,7 @@ pub enum ReconfigureThreadError {
     #[error("thread {thread} disappeared while its settings changed")]
     Vanished { thread: ThreadId },
     #[error(transparent)]
-    ReadThread(#[from] forge_store::ReadThreadPairError),
+    ReadThread(#[from] forge_store::ReadThreadError),
     #[error("save the settings of thread {thread}")]
     Update {
         thread: ThreadId,
