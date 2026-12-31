@@ -54,6 +54,22 @@ impl Flights {
         self.departed.is_empty()
     }
 
+    pub(super) const fn count(&self) -> usize {
+        self.departed.len()
+    }
+
+    pub(super) fn unanswered(&mut self, lost: Landing) -> Vec<(u64, Vec<u8>)> {
+        self.answers.clear();
+        let mut unanswered: Vec<_> = self
+            .departed
+            .drain(..)
+            .map(|flight| (flight.sequence, flight.bytes))
+            .chain([(lost.sequence, lost.bytes)])
+            .collect();
+        unanswered.sort_unstable_by_key(|(sequence, _)| *sequence);
+        unanswered
+    }
+
     pub(super) fn watching(&self) -> bool {
         self.departed.iter().any(|flight| flight.watched)
     }

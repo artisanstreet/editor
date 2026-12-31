@@ -32,10 +32,12 @@ const SETTLE_LEAST: Duration = Duration::from_millis(20);
 const TALK_INSTEAD: Duration = Duration::from_millis(10);
 const EXPIRED_AGAIN: Duration = Duration::from_secs(5);
 const LOOKS: usize = 4;
+const TALKS: usize = 4;
+const TALK_APART: Duration = Duration::from_millis(8);
 
 #[derive(Default)]
 struct Lanes {
-    input: Arc<Lane>,
+    input: [Arc<Lane>; TALKS],
     looks: [Arc<Lane>; LOOKS],
 }
 
@@ -407,6 +409,10 @@ impl Visit<'_> {
         lost: Landing,
     ) -> Result<Option<Landing>, Ended> {
         let (sequence, bytes) = flights.newest(lost);
+        self.resend(sequence, bytes).await
+    }
+
+    async fn resend(&mut self, sequence: u64, bytes: Vec<u8>) -> Result<Option<Landing>, Ended> {
         self.publisher.publish(News::Interrupted);
         self.resuming = true;
         self.shown = None;
@@ -580,8 +586,10 @@ impl Visit<'_> {
 
     fn talk(&mut self, talks: &mut Flights) -> Result<(), Ended> {
         let (sequence, bytes) = self.exchange(Watch::Paused)?;
+        let lane = usize::try_from(sequence % TALKS as u64)
+            .expect("invariant: a remainder of a small number fits usize");
         talks.talk(
-            self.orders.client().through(&self.lanes.input),
+            self.orders.client().through(&self.lanes.input[lane]),
             sequence,
             bytes,
         );
@@ -593,6 +601,7 @@ impl Visit<'_> {
         let mut talks = Flights::default();
         let mut looks = Looks::new();
         let mut newest = None;
+        let mut next_talk = TimerInstant::now();
         while self.orders.open() {
             let now = TimerInstant::now();
             let wish = self.orders.wish();
@@ -609,31 +618,36 @@ impl Visit<'_> {
             }
             let resting = subject.is_none();
             let calling = !self.inside || self.orders.waiting() || (resting && now >= self.due);
-            if calling && !talks.talking() {
+            let listening = talks.count() < if self.inside { TALKS } else { 1 };
+            if calling && listening && now >= next_talk {
                 self.talk(&mut talks)?;
+                next_talk = now + TALK_APART;
                 if resting {
                     self.due = now + RESTING;
                 }
                 continue;
             }
-            let wake = if (resting || room) && self.due > now {
-                self.due
-            } else {
-                now + ANSWER
-            };
+            let wake = [
+                (calling && listening).then_some(next_talk),
+                ((resting || room) && self.due > now).then_some(self.due),
+            ]
+            .into_iter()
+            .flatten()
+            .min()
+            .unwrap_or(now + ANSWER);
             tokio::select! {
                 landing = talks.land(), if !talks.is_empty() => {
-                    let landing = match landing {
-                        Landing { answer: Err(Trouble::Unreachable(_) | Trouble::Silent), .. } => {
-                            looks.restart();
-                            match self.retry(&mut talks, landing).await? {
-                                Some(landing) => landing,
+                    if matches!(landing.answer, Err(Trouble::Unreachable(_) | Trouble::Silent)) {
+                        looks.restart();
+                        for (sequence, bytes) in talks.unanswered(landing) {
+                            match self.resend(sequence, bytes).await? {
+                                Some(landing) => self.landed(landing).await?,
                                 None => return Ok(Attended::Lost),
                             }
                         }
-                        landing => landing,
-                    };
-                    self.landed(landing).await?;
+                    } else {
+                        self.landed(landing).await?;
+                    }
                     if resting && self.subject(self.orders.wish()).is_some() {
                         self.due = TimerInstant::now();
                     }

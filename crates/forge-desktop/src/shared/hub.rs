@@ -26,6 +26,7 @@ const TICK: Duration = Duration::from_millis(250);
 const APPROVAL: Duration = Duration::from_secs(120);
 const PROBE: Duration = Duration::from_millis(350);
 const HOLD: Duration = Duration::from_secs(5);
+const OVERTAKEN: Duration = Duration::from_secs(2);
 
 enum Entry {
     Asking {
@@ -53,7 +54,7 @@ struct Viewing {
     device: DeviceId,
     name: String,
     stops: u64,
-    sequence: u64,
+    order: watch::Sender<u64>,
     seen: Instant,
     entry: Entry,
 }
@@ -419,7 +420,7 @@ impl<B: Backend> Hub<B> {
                 device: viewer.device.clone(),
                 name,
                 stops: facts.stops,
-                sequence: 0,
+                order: watch::Sender::new(0),
                 seen: now,
                 entry,
             },
@@ -490,16 +491,19 @@ impl<B: Backend> Hub<B> {
         if viewing.stops != facts.stops {
             return Err(Refusal::Stopped);
         }
-        let replay = match viewing.sequence.checked_sub(sequence) {
+        let next = *viewing.order.borrow();
+        let replay = match next.checked_sub(sequence) {
             Some(0) => false,
-            Some(1) => true,
-            Some(_) | None => return Err(Refusal::Expired),
+            Some(_) => true,
+            None => return Err(Refusal::Expired),
         };
         viewing.seen = now;
         if !replay {
-            viewing.sequence = sequence
-                .checked_add(1)
-                .expect("invariant: desktop sequence fits in u64");
+            viewing.order.send_replace(
+                sequence
+                    .checked_add(1)
+                    .expect("invariant: desktop sequence fits in u64"),
+            );
         }
         if let Entry::Asking { answer, until } = &mut viewing.entry {
             viewing.entry = match decide(answer, *until, now) {
@@ -558,6 +562,7 @@ impl<B: Backend> Hub<B> {
             unreachable!("invariant: only exchanges reach the exchange step");
         };
         let session = key(&session);
+        self.in_order(viewer, &session, sequence).await?;
         let facts = self.facts();
         let now = Instant::now();
         let mut state = self.state.lock().await;
@@ -629,6 +634,31 @@ impl<B: Backend> Hub<B> {
                 notices,
             }))
         }))
+    }
+
+    async fn in_order(&self, viewer: &Viewer, session: &str, sequence: u64) -> Result<(), Refusal> {
+        let mut order = self
+            .state
+            .lock()
+            .await
+            .viewers
+            .get(session)
+            .filter(|viewing| viewing.device == viewer.device)
+            .ok_or(Refusal::Expired)?
+            .order
+            .subscribe();
+        let arrived = order.wait_for(|next| *next >= sequence);
+        match tokio::time::timeout(OVERTAKEN, arrived).await {
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(closed)) => {
+                tracing::debug!(sequence, error = %closed, "the viewer left before its input");
+                Err(Refusal::Expired)
+            }
+            Err(elapsed) => {
+                tracing::debug!(sequence, %elapsed, "earlier desktop input never arrived");
+                Err(Refusal::Expired)
+            }
+        }
     }
 
     async fn view(&self, view: View) -> Envelope<Viewed> {
@@ -704,7 +734,7 @@ impl<B: Backend> Hub<B> {
                 quality,
                 mbps,
                 codecs,
-                shown: _,
+                ..
             } => Watch::Display {
                 display,
                 quality,
