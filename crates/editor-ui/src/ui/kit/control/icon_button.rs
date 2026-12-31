@@ -55,6 +55,7 @@ pub struct IconButton {
     finish: Finish,
     radius: f32,
     muted: bool,
+    still: bool,
     disabled: bool,
     on_activate: Option<Box<dyn Fn(ActionEvent)>>,
 }
@@ -87,6 +88,7 @@ impl IconButton {
             finish,
             radius: Radius::Field.px(),
             muted: false,
+            still: false,
             disabled: false,
             on_activate: None,
         }
@@ -136,6 +138,12 @@ impl IconButton {
     }
 
     #[must_use]
+    pub const fn still(mut self) -> Self {
+        self.still = true;
+        self
+    }
+
+    #[must_use]
     pub const fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
@@ -179,7 +187,7 @@ impl IconButton {
             let surfaces = crate::ui::chrome::card::Surfaces::of(&theme);
             button = button.fill(underlay.floating_fill(&surfaces).to_paint());
         }
-        if !self.disabled {
+        if !self.disabled && !self.still {
             button = button.child(live::layer(&theme, self.radius, false));
         }
         button = button.child(glyph.unwrap_or_else(|| {
@@ -196,6 +204,12 @@ impl IconButton {
             debug_selector: None,
         };
         activatable(button, activation, |element| {
+            if self.still {
+                let element = element
+                    .cursor(CursorIcon::Pointer)
+                    .focus_visible_style(focus_ring(&theme));
+                return pressable(element, &theme, 1.0);
+            }
             let hover = Style::new().hsl_text_color(theme.colors.text.to_reference_text_color());
             let element = live::track(
                 element

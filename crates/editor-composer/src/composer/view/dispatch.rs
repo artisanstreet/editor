@@ -431,20 +431,9 @@ impl ComposerOwner {
                         }
                         Err(refusal) => composer.refuse(refusal),
                     }
-                } else if let Some(session) = &composer.session {
-                    session.retry();
                 }
             }
-            ComposerAction::KeepDraft => {
-                if let Some(session) = &composer.session {
-                    session.keep_local();
-                }
-            }
-            ComposerAction::LoadOtherDraft => {
-                if let Some(session) = &composer.session {
-                    session.use_remote();
-                }
-            }
+            ComposerAction::Stash => effects.push(ComposerEffect::Stash),
             ComposerAction::RetryModelChoice => {
                 let host_id = host.id.clone();
                 let instance = host.instance();

@@ -480,7 +480,6 @@ fn hiding_gallery_search_releases_typed_text() {
 #[test]
 fn the_gallery_only_reports_open_pickers_that_display_options() {
     use editor_aqua::composer::view::PopupKind;
-    use test_support::editor::shell::recovered;
 
     for (entry, kind, option, anchor, menu) in [
         (
@@ -533,7 +532,6 @@ fn the_gallery_only_reports_open_pickers_that_display_options() {
         let workspace = app.shell.entry.workspace_mut().unwrap();
         workspace.sync_composer(&app.shell.core, app.ui.ui_mut());
         let composer = workspace.composer().unwrap();
-        recovered(composer.controller.borrow().session.as_ref().unwrap());
         runtime.dispatch_start(&mut app, window_id());
         app.ui.ui_mut().build_frame().unwrap();
         assert!(app.views.activate(&mut app.shell, entry));
@@ -691,8 +689,6 @@ fn mentioned_threads_scroll_past_the_first_screen() {
     }
     let workspace = app.shell.entry.workspace_mut().unwrap();
     workspace.sync_composer(&app.shell.core, app.ui.ui_mut());
-    let composer = workspace.composer().unwrap();
-    test_support::editor::shell::recovered(composer.controller.borrow().session.as_ref().unwrap());
     runtime.dispatch_start(&mut app, window_id());
     app.ui.ui_mut().build_frame().unwrap();
     {

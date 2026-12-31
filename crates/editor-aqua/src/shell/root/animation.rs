@@ -235,6 +235,16 @@ impl RootViews {
             .borrow()
             .animating(ui.tree());
         let sliding = self.restart.tick(now, reduced);
+        let fanning = self.sidebar_notices.tick(now, reduced);
+        if fanning || self.sidebar_notices.moving() {
+            ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
+        }
+        if let Some(deadline) = self.sidebar_notices.deadline() {
+            ctx.request_animation_deadline(
+                window,
+                ctx.now() + deadline.saturating_duration_since(now),
+            );
+        }
         if disclosing || row_motion || text_motion || sliding {
             ctx.request_frame(window, aqua::prelude::FrameReason::ANIMATION);
         }
@@ -270,6 +280,7 @@ impl RootViews {
             (Cause::RevealActed, revealing == reveal::Progress::Acted),
             (Cause::WorkClock, clock),
             (Cause::CacheExpiry, cache_expired || sliding),
+            (Cause::SidebarNotices, fanning),
             (sidebar, sidebar_moved),
             (Cause::Signing, signing),
             (Cause::Introduction, introducing),

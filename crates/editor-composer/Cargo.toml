@@ -34,7 +34,7 @@ editor-speech.workspace = true
 editor-ui.workspace = true
 sha2.workspace = true
 hex.workspace = true
-tempfile.workspace = true
+uuid.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 workspace-hack = { version = "0.0.5", path = "../workspace-hack" }
@@ -49,6 +49,7 @@ wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = ["Document", "Element", "Event", "File", "FileList", "HtmlElement", "HtmlInputElement", "Node", "Window", "console"] }
 
 [dev-dependencies]
+tempfile.workspace = true
 artisan-account.workspace = true
 axum.workspace = true
 editor-composer = { path = ".", features = ["test-support"] }

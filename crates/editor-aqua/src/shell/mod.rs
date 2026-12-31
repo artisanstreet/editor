@@ -34,6 +34,7 @@ mod restart_banner;
 pub mod root;
 pub mod selection;
 pub mod settings_frame;
+mod sidebar_notices;
 pub mod source;
 pub(crate) mod stopwatch;
 pub mod thread_navigation;

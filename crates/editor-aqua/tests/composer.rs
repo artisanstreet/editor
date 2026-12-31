@@ -1,13 +1,9 @@
 #![cfg(test)]
 
-#[path = "composer/draft_session.rs"]
-mod draft_session;
 #[path = "composer/encode.rs"]
 mod encode;
 #[path = "composer/model_list.rs"]
 mod model_list;
-#[path = "composer/persistence.rs"]
-mod persistence;
 #[path = "composer/picker.rs"]
 mod picker;
 #[path = "composer/questionnaire.rs"]
@@ -27,11 +23,9 @@ fn draft_sessions() -> (
     editor_aqua::composer::persistence::DraftSessions,
 ) {
     let spool = tempfile::tempdir().unwrap();
-    let sessions = editor_aqua::composer::persistence::DraftSessions::with_spool(
-        editor_aqua::composer::spool::DraftSpool::new(
-            spool.path(),
-            editor_aqua::composer::spool::LocalDisk::shared(),
-        ),
+    let sessions = editor_aqua::composer::persistence::DraftSessions::open(
+        spool.path(),
+        editor_aqua::composer::shelf::DraftKeeper::ThisComputer,
     );
     (spool, sessions)
 }

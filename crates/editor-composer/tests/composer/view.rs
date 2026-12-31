@@ -1198,7 +1198,7 @@ fn card_typing(
                     .build()
                     .with_key("send"),
                 0.0,
-                None,
+                Vec::new(),
             ),
             dictation: None,
             questionnaires: None,
@@ -1342,16 +1342,12 @@ fn restoring_curation_downgrades_draft_and_remembered_reasoning() {
 }
 
 fn draft_owner(projects: &ProjectsHost) -> super::ComposerOwner {
-    use crate::composer::{
-        controller::ComposerTarget,
-        persistence::DraftSessions,
-        spool::{DraftSpool, LocalDisk},
-    };
+    use crate::composer::{controller::ComposerTarget, persistence::DraftSessions};
 
-    let mut sessions = DraftSessions::with_spool(DraftSpool::new(
+    let mut sessions = DraftSessions::open(
         projects.directory.path(),
-        LocalDisk::shared(),
-    ));
+        crate::composer::shelf::DraftKeeper::ThisComputer,
+    );
     super::ComposerOwner::new(
         &projects.core,
         &mut sessions,
@@ -1597,12 +1593,7 @@ fn scrolling_a_draft_with_images_shades_the_card_past_the_send_button() {
 
 #[test]
 fn project_picker_scroll_edges_lighten_light_menus_and_darken_dark_menus() {
-    use crate::composer::{
-        controller::ComposerTarget,
-        persistence::DraftSessions,
-        picker::Menu,
-        spool::{DraftSpool, LocalDisk},
-    };
+    use crate::composer::{controller::ComposerTarget, persistence::DraftSessions, picker::Menu};
     use editor_ui::scroll_edge::{Edge, Hidden, keyed};
     use editor_ui::theme::ThemeMode;
     use std::time::Instant;
@@ -1610,10 +1601,10 @@ fn project_picker_scroll_edges_lighten_light_menus_and_darken_dark_menus() {
     let projects = ProjectsHost::with_projects(14);
     for mode in [ThemeMode::Dark, ThemeMode::Light] {
         let theme = ArtisanTheme::for_mode(mode);
-        let mut sessions = DraftSessions::with_spool(DraftSpool::new(
+        let mut sessions = DraftSessions::open(
             projects.directory.path(),
-            LocalDisk::shared(),
-        ));
+            crate::composer::shelf::DraftKeeper::ThisComputer,
+        );
         let owner = super::ComposerOwner::new(
             &projects.core,
             &mut sessions,
@@ -1820,11 +1811,7 @@ fn a_short_project_list_stays_clear_of_the_actions_without_scrolling() {
 #[test]
 fn choosing_another_host_moves_the_new_thread_there() {
     use crate::composer::{
-        controller::ComposerTarget,
-        hosts::host_choices,
-        persistence::DraftSessions,
-        picker::Menu,
-        spool::{DraftSpool, LocalDisk},
+        controller::ComposerTarget, hosts::host_choices, persistence::DraftSessions, picker::Menu,
     };
     use editor_core::Screen;
 
@@ -1836,8 +1823,10 @@ fn choosing_another_host_moves_the_new_thread_there() {
         host: wsl.clone(),
         project: None,
     });
-    let mut sessions =
-        DraftSessions::with_spool(DraftSpool::new(directory.path(), LocalDisk::shared()));
+    let mut sessions = DraftSessions::open(
+        directory.path(),
+        crate::composer::shelf::DraftKeeper::ThisComputer,
+    );
     let owner = super::ComposerOwner::new(
         &core,
         &mut sessions,
@@ -1889,15 +1878,14 @@ fn a_new_thread_ignores_cached_models_until_the_engine_can_offer_them() {
         controller::{Composer, ComposerTarget},
         persistence::DraftSessions,
         picker::PickerState,
-        spool::{DraftSpool, LocalDisk},
     };
     use artisan_api::{EngineId, SignInState};
 
     let mut fixture = ProjectsHost::with_projects(0);
-    let mut sessions = DraftSessions::with_spool(DraftSpool::new(
+    let mut sessions = DraftSessions::open(
         fixture.directory.path(),
-        LocalDisk::shared(),
-    ));
+        crate::composer::shelf::DraftKeeper::ThisComputer,
+    );
     let mut composer = Composer::new(
         &fixture.core,
         &mut sessions,
@@ -2112,18 +2100,14 @@ impl OpenModelMenu {
     }
 
     fn with_engine(status: artisan_api::EngineStatus) -> Self {
-        use crate::composer::{
-            controller::ComposerTarget,
-            persistence::DraftSessions,
-            spool::{DraftSpool, LocalDisk},
-        };
+        use crate::composer::{controller::ComposerTarget, persistence::DraftSessions};
         let mut fixture = ProjectsHost::with_projects(0);
         let host = fixture.core.host_mut(&fixture.id).unwrap();
         host.engines.insert(status.engine, status);
-        let mut sessions = DraftSessions::with_spool(DraftSpool::new(
+        let mut sessions = DraftSessions::open(
             fixture.directory.path(),
-            LocalDisk::shared(),
-        ));
+            crate::composer::shelf::DraftKeeper::ThisComputer,
+        );
         let sent = Rc::new(RefCell::new(Vec::new()));
         let outbox = Rc::clone(&sent);
         let mut owner = super::ComposerOwner::new(
@@ -2524,4 +2508,99 @@ fn scrolling_the_model_out_of_view_dismisses_its_options() {
     assert!(open.node("composer-model-tuning").is_none());
     assert!(open.node("composer-tuning-choices").is_none());
     assert!(open.owner.controller.borrow().picker.axis.is_none());
+}
+
+#[test]
+fn a_new_threads_draft_follows_the_user_to_another_computer_and_project() {
+    use crate::composer::{
+        controller::{ComposerTarget, SendRefusal},
+        draft_body::DraftPath,
+        persistence::DraftSessions,
+        shelf::DraftKeeper,
+    };
+
+    let directory = tempfile::tempdir().unwrap();
+    let mut core = test_support::editor::core::test_core(directory.path());
+    let (wsl, _wsl_forge) = connect_host(&mut core, "wsl", "WSL");
+    let (mac, _mac_forge) = connect_host(&mut core, "mac", "Mac mini");
+    let target = |host: &editor_core::HostId, project: Option<&str>| ComposerTarget::NewThread {
+        host: host.clone(),
+        project: project.map(artisan_api::ProjectId::from),
+    };
+    let mut sessions = DraftSessions::open(directory.path(), DraftKeeper::ThisComputer);
+    let owner =
+        super::ComposerOwner::new(&core, &mut sessions, target(&wsl, None), Rc::new(|_| {}));
+    {
+        let mut composer = owner.controller.borrow_mut();
+        composer.editor.borrow_mut().set_text("carry me over");
+        composer.editor.borrow_mut().set_selection(5..5, false);
+        composer.link_path(
+            wsl.clone(),
+            DraftPath::try_from(std::path::PathBuf::from("/home/me/notes.md")).unwrap(),
+            false,
+        );
+        composer.config = Some(artisan_api::EngineConfig::new(artisan_api::EngineId::Codex));
+        composer.edited();
+    }
+
+    owner.set_target(&core, &mut sessions, target(&wsl, Some("other-project")));
+    assert_eq!(
+        owner.controller.borrow().editor.borrow().text(),
+        "carry me over"
+    );
+    owner.set_target(&core, &mut sessions, target(&mac, None));
+    {
+        let mut composer = owner.controller.borrow_mut();
+        assert_eq!(composer.editor.borrow().text(), "carry me over");
+        assert_eq!(composer.editor.borrow().selection(), 5..5);
+        assert_eq!(
+            composer.send(core.host(&mac).unwrap()).map(drop),
+            Err(SendRefusal::FileElsewhere),
+            "a file on the first computer is never sent as if it were on the second"
+        );
+    }
+    assert!(
+        sessions
+            .unfinished(owner.controller.borrow().draft())
+            .is_empty()
+    );
+}
+
+#[test]
+fn stashing_empties_the_composer_and_lists_the_draft() {
+    use crate::composer::{
+        controller::ComposerTarget, persistence::DraftSessions, shelf::DraftKeeper,
+    };
+
+    let directory = tempfile::tempdir().unwrap();
+    let mut core = test_support::editor::core::test_core(directory.path());
+    let (wsl, _forge) = connect_host(&mut core, "wsl", "WSL");
+    let mut sessions = DraftSessions::open(directory.path(), DraftKeeper::ThisComputer);
+    let mut owner = super::ComposerOwner::new(
+        &core,
+        &mut sessions,
+        ComposerTarget::NewThread {
+            host: wsl,
+            project: None,
+        },
+        Rc::new(|_| {}),
+    );
+    assert!(!owner.stash(&core, &mut sessions), "nothing to stash yet");
+    {
+        let mut composer = owner.controller.borrow_mut();
+        composer.editor.borrow_mut().set_text("for later");
+        composer.edited();
+    }
+    let assets = aqua::images::ImageAssets::default();
+    owner.drain_async(&mut core, &assets);
+    assert!(owner.stash(&core, &mut sessions));
+    assert!(
+        owner.drain_async(&mut core, &assets).changed,
+        "the emptied composer is drawn again"
+    );
+    let composer = owner.controller.borrow();
+    assert_eq!(composer.editor.borrow().text(), "");
+    let listed = sessions.unfinished(composer.draft());
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].summary, "for later");
 }

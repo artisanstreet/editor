@@ -1,7 +1,7 @@
 use crate::Tool;
 use crate::forge::ForgeError;
 use crate::server::Failure;
-use artisan_api::{EngineId, ProjectId, ThreadId};
+use artisan_api::{EngineId, ProjectId, Thread, ThreadId};
 use forge_runs::Hub;
 use forge_store::discovery;
 use serde::Deserialize;

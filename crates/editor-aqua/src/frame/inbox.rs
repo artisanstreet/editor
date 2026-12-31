@@ -18,6 +18,11 @@ pub(crate) enum Pane<'a> {
     List(view::ThreadViewport),
 }
 
+pub(crate) struct Layers<'a> {
+    pub(crate) pane: Pane<'a>,
+    pub(crate) notices: super::notice_stack::Stacks,
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "one inbox view includes connection notices and both thread faces mid-flip"
@@ -27,7 +32,7 @@ pub(crate) fn view(
     titles: &super::projects::Titles,
     core: &Core,
     mut theme: ArtisanTheme,
-    pane: Pane<'_>,
+    Layers { pane, notices }: Layers<'_>,
     reduced: bool,
     emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Element {
@@ -44,24 +49,29 @@ pub(crate) fn view(
         }
         Pane::List(viewport) => viewport,
     };
-    let offline_notes = core
-        .hosts()
-        .map(|(_, host)| host)
-        .filter(|host| crate::sidebar::machines::offline(host))
-        .map(|host| {
-            crate::sidebar::machines::heading_line(
-                &theme,
-                format!("sidebar-machine-offline-{}", host.id),
-                crate::sidebar::machines::forge_notice(host),
-            )
-        });
+    let spacer = |stack: &Option<super::notice_stack::Stack>| {
+        stack.as_ref().map(|stack| {
+            Container::new()
+                .height(stack.reserved)
+                .styles([Style::new().flex_shrink(0.0)])
+                .build()
+        })
+    };
+    let above = spacer(&notices.drafts);
+    let below = spacer(&notices.offline);
+    let floating = [notices.drafts, notices.offline]
+        .into_iter()
+        .flatten()
+        .map(|stack| stack.overlay);
     if sidebar.search.borrow().text().trim().is_empty()
         && let Some(host) = core.daemon_host()
     {
         return Container::column()
             .styles([Style::new().flex_grow(1.0).min_height(pct(0.0))])
-            .children(offline_notes)
+            .children(above)
             .child(conversations(core, host, &theme, emit, Layout::Expanded))
+            .children(below)
+            .children(floating)
             .build()
             .with_key(view::ROOT_KEY);
     }
@@ -190,8 +200,10 @@ pub(crate) fn view(
             .flex_grow(1.0)
             .min_width(pct(0.0))
             .min_height(pct(0.0))])
-        .children(offline_notes)
+        .children(above)
         .child(view::thread_face_keys(sidebar, area, Rc::clone(emit)))
+        .children(below)
+        .children(floating)
         .build()
         .with_key(view::ROOT_KEY)
 }

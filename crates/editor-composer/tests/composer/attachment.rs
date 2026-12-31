@@ -1,5 +1,5 @@
 use super::{Attachments, Source, State};
-use artisan_api::{BlobHash, BlobRef, tls::Identity};
+use artisan_api::{BlobHash, tls::Identity};
 use axum::http::StatusCode;
 use editor_core::ForgeClient;
 use std::time::{Duration, Instant};
@@ -20,14 +20,19 @@ fn noisy_png(edge: u32) -> Vec<u8> {
     png
 }
 
-fn stub_forge() -> (StubForge, Attachments) {
+fn stub_forge() -> (StubForge, Attachments, tempfile::TempDir) {
     let forge = editor_core::runtime::runtime().block_on(StubForge::serve(
         test_support::editor::forge::empty_state(),
         axum::Router::new(),
     ));
     let identity = Identity::generate("attachment-test").expect("identity");
     let client = ForgeClient::new(forge.address(), forge.fingerprint(), &identity).expect("client");
-    (forge, Attachments::new(client))
+    let directory = tempfile::tempdir().expect("create a drafts folder");
+    let shelf = crate::composer::shelf::Shelf::new(
+        directory.path(),
+        &crate::composer::shelf::DraftKeeper::ThisComputer,
+    );
+    (forge, Attachments::new(client, shelf), directory)
 }
 
 fn upload_request(
@@ -67,13 +72,6 @@ fn settle(
     }
 }
 
-fn stored(hash: &str) -> BlobRef {
-    BlobRef {
-        hash: BlobHash(hash.into()),
-        bytes: 1,
-    }
-}
-
 #[test]
 fn a_dropped_image_with_pixels_past_128_mib_reaches_the_message() {
     use std::io::{Seek as _, SeekFrom, Write as _};
@@ -105,20 +103,19 @@ fn a_dropped_image_with_pixels_past_128_mib_reaches_the_message() {
     let decoded = image::load_from_memory(&webp).unwrap();
     assert_eq!((decoded.width(), decoded.height()), (2, 1));
 
-    let (forge, mut attachments) = stub_forge();
+    let (forge, mut attachments, _directory) = stub_forge();
     let assets = aqua::images::ImageAssets::default();
     assert!(attachments.add(source, "panorama.bmp".into()));
-    upload_request(&forge, &mut attachments, &assets)
+    let stored = upload_request(&forge, &mut attachments, &assets)
         .unwrap()
-        .respond(stored("ab"));
-    settle(&mut attachments, &assets, |current| {
-        current.ready_hashes() == Some(vec![BlobHash("ab".into())])
-    });
+        .store_blob();
+    settle(&mut attachments, &assets, |current| !current.uploading());
+    assert_eq!(attachments.ready_hashes(), Some(vec![stored]));
 }
 
 #[test]
 fn an_image_uploads_even_when_its_preview_cannot_be_shown() {
-    let (forge, mut attachments) = stub_forge();
+    let (forge, mut attachments, _directory) = stub_forge();
     assert!(attachments.add(Source::Bytes(noisy_png(1024)), "pasted.png".into()));
     let assets = aqua::images::ImageAssets::default();
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -129,79 +126,68 @@ fn an_image_uploads_even_when_its_preview_cannot_be_shown() {
     }
     drop(assets);
     let elsewhere = aqua::images::ImageAssets::default();
-    upload_request(&forge, &mut attachments, &elsewhere)
+    let stored = upload_request(&forge, &mut attachments, &elsewhere)
         .unwrap_or_else(|| {
             panic!(
                 "the image never reached Forge: {:?}",
                 attachments.items[0].state
             )
         })
-        .respond(stored("ab"));
+        .store_blob();
     settle(&mut attachments, &elsewhere, |attachments| {
         matches!(attachments.items[0].state, State::Ready(_))
     });
     assert_eq!(
         attachments.ready_hashes(),
-        Some(vec![BlobHash("ab".into())]),
+        Some(vec![stored]),
         "the image goes out with the message whether or not its preview shows"
     );
 }
 
 #[test]
-fn pasting_an_image_again_after_its_upload_failed_uploads_it_again() {
-    let (forge, mut attachments) = stub_forge();
+fn an_image_forge_could_not_take_ahead_still_goes_with_the_message() {
+    let (forge, mut attachments, _directory) = stub_forge();
     let assets = aqua::images::ImageAssets::default();
     let png = noisy_png(256);
     assert!(attachments.add(Source::Bytes(png.clone()), "pasted.png".into()));
-    let first = upload_request(&forge, &mut attachments, &assets).expect("the first paste uploads");
+    let ahead = upload_request(&forge, &mut attachments, &assets).expect("the paste uploads");
     let during_upload = attachments.items[0].added + Duration::from_secs(2);
     assert!(
         attachments.items[0].waiting(during_upload),
         "a slow upload shimmers"
     );
-    first.fail(StatusCode::SERVICE_UNAVAILABLE, "busy", "Forge is busy");
-    settle(&mut attachments, &assets, |attachments| {
-        matches!(attachments.items[0].state, State::Failed(_))
-    });
+    ahead.fail(StatusCode::SERVICE_UNAVAILABLE, "busy", "Forge is busy");
+    settle(&mut attachments, &assets, |current| !current.uploading());
     assert!(
         !attachments.items[0].waiting(during_upload),
-        "failure stops the shimmer"
+        "the image kept on this device stops the shimmer"
+    );
+    let [hash] = attachments
+        .ready_hashes()
+        .expect("the image is ready to send")
+        .try_into()
+        .expect("one image is attached");
+    assert!(
+        attachments
+            .shelf
+            .image(&hash)
+            .expect("read the kept image")
+            .is_some(),
+        "the message can supply the image from this device"
     );
 
     assert!(attachments.add(Source::Bytes(png), "pasted.png".into()));
-    let retry = upload_request(&forge, &mut attachments, &assets)
-        .expect("pasting the image again tries the upload again");
-    let restarted = attachments.items[0].added;
-    assert!(
-        !attachments.items[0].waiting(restarted),
-        "the new paste starts with a fresh delay"
-    );
-    let during_retry = restarted + Duration::from_secs(2);
-    assert!(
-        attachments.items[0].waiting(during_retry),
-        "a slow retry shimmers"
-    );
-    retry.respond(stored("cd"));
-    settle(&mut attachments, &assets, |attachments| {
-        attachments
-            .items
-            .iter()
-            .any(|item| matches!(item.state, State::Ready(_)))
-    });
+    settle(&mut attachments, &assets, |current| current.shake.is_some());
     assert_eq!(
         attachments.ready_hashes(),
-        Some(vec![BlobHash("cd".into())]),
-        "the retried image replaces the failed one"
-    );
-    assert!(
-        !attachments.items[0].waiting(during_retry),
-        "success stops the shimmer"
+        Some(vec![hash]),
+        "pasting it again points at the image already there"
     );
 }
 
 #[test]
 fn an_image_still_converting_after_a_second_shows_it_is_waiting() {
-    let (_forge, mut attachments) = stub_forge();
+    let (_forge, mut attachments, _directory) = stub_forge();
     assert!(attachments.add(Source::Bytes(noisy_png(64)), "pasted.png".into()));
     let pasted = attachments.items[0].added;
     let deadline = attachments
@@ -225,7 +211,7 @@ fn an_image_still_converting_after_a_second_shows_it_is_waiting() {
 
 #[test]
 fn waiting_for_restored_previews_does_not_block_a_new_paste() {
-    let (forge, mut attachments) = stub_forge();
+    let (forge, mut attachments, _directory) = stub_forge();
     let assets = aqua::images::ImageAssets::default();
     attachments.restore(BlobHash("first".into()));
     attachments.restore(BlobHash("second".into()));
@@ -235,15 +221,13 @@ fn waiting_for_restored_previews_does_not_block_a_new_paste() {
         Source::Bytes(test_support::editor::forge::png(3)),
         "pasted.png".into()
     ));
-    upload_request(&forge, &mut attachments, &assets)
+    let pasted = upload_request(&forge, &mut attachments, &assets)
         .expect("the paste can upload before the old previews arrive")
-        .respond(stored("new"));
-    settle(&mut attachments, &assets, |current| {
-        current.ready_hashes().is_some()
-    });
+        .store_blob();
+    settle(&mut attachments, &assets, |current| !current.uploading());
     assert_eq!(
         attachments.ready_hashes().unwrap(),
-        ["first", "second", "new"].map(|hash| BlobHash(hash.into()))
+        [BlobHash("first".into()), BlobHash("second".into()), pasted]
     );
     first.respond_bytes("image/png", test_support::editor::forge::png(1));
     second.respond_bytes("image/png", test_support::editor::forge::png(2));
@@ -257,7 +241,7 @@ fn waiting_for_restored_previews_does_not_block_a_new_paste() {
 
 #[test]
 fn restoring_a_large_draft_loads_every_attachment_without_losing_its_order() {
-    let (forge, mut attachments) = stub_forge();
+    let (forge, mut attachments, _directory) = stub_forge();
     let assets = aqua::images::ImageAssets::default();
     let hashes: Vec<_> = (0..12)
         .map(|index| BlobHash(format!("copy-{index}")))
@@ -296,12 +280,12 @@ fn pasting_an_animated_file_does_not_flatten_it_to_the_clipboard_preview() {
         }
     }
     let paste = crate::encode::clipboard(&gif).unwrap();
-    let (forge, mut attachments) = stub_forge();
+    let (forge, mut attachments, _directory) = stub_forge();
     let assets = aqua::images::ImageAssets::default();
     assert!(attachments.add(Source::Clipboard(paste), "pasted.gif".into()));
     upload_request(&forge, &mut attachments, &assets)
         .unwrap()
-        .respond(stored("animated"));
+        .store_blob();
     settle(&mut attachments, &assets, |current| {
         current.items[0]
             .preview

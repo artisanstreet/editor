@@ -39,6 +39,28 @@ impl RootViews {
         self.noted.note(Cause::ConversationInvalidated, invalidated);
         let restarted = self.restart.dispatch(shell, Self::reduced(ui));
         self.noted.note(Cause::CacheExpiry, restarted);
+        let notices = self
+            .sidebar_notices
+            .dispatch(&shell.core, Self::reduced(ui));
+        self.noted.note(Cause::SidebarNotices, notices.changed);
+        if let Some(workspace) = shell.entry.workspace_mut() {
+            for request in notices.requests {
+                match request {
+                    crate::shell::sidebar_notices::Request::Open(draft) => {
+                        if self.sidebar_views.sidebar.form().phone() {
+                            (self.sidebar_views.sidebar.emit())(
+                                crate::frame::sidebar::Event::Search(false),
+                            );
+                        }
+                        workspace.open_draft(&mut shell.core, &draft);
+                        self.noted.note(Cause::ComposerState, true);
+                    }
+                    crate::shell::sidebar_notices::Request::Discard(draft) => {
+                        workspace.discard_draft(&draft);
+                    }
+                }
+            }
+        }
         let dismissed = std::mem::take(&mut *self.cache_dismiss_requests.borrow_mut());
         self.noted.note(Cause::CacheExpiry, !dismissed.is_empty());
         for warned in dismissed {

@@ -34,6 +34,13 @@ pub enum ReadConfigError {
         #[source]
         source: serde_json::Error,
     },
+    #[cfg(target_arch = "wasm32")]
+    #[error("decode the bytes of {path}")]
+    DecodeBytes {
+        path: PathBuf,
+        #[source]
+        source: base64::DecodeError,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -96,6 +103,44 @@ pub enum WriteConfigError {
 }
 
 #[derive(Debug, thiserror::Error)]
+pub enum MoveConfigError {
+    #[cfg(target_arch = "wasm32")]
+    #[error("move {from} to {to} in browser storage")]
+    BrowserStorage {
+        from: PathBuf,
+        to: PathBuf,
+        #[source]
+        source: BrowserStorageError,
+    },
+    #[cfg(not(target_arch = "wasm32"))]
+    #[error("move {from} to {to}")]
+    Rename {
+        from: PathBuf,
+        to: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum DiscardConfigError {
+    #[cfg(target_arch = "wasm32")]
+    #[error("remove {path} from browser storage")]
+    BrowserStorage {
+        path: PathBuf,
+        #[source]
+        source: BrowserStorageError,
+    },
+    #[cfg(not(target_arch = "wasm32"))]
+    #[error("remove {path}")]
+    Remove {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+#[derive(Debug, thiserror::Error)]
 pub enum UpdateConfigError {
     #[error("lock {path}")]
     Lock {
@@ -133,15 +178,72 @@ enum Replacement {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn write<T: Serialize>(path: &Path, value: &T) -> Result<(), WriteConfigError> {
-    publish(path, value, Replacement::Overwrite)
+    publish(path, Replacement::Overwrite, encode(path, value))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn write_bytes(path: &Path, bytes: &[u8]) -> Result<(), WriteConfigError> {
+    publish(path, Replacement::Overwrite, |file| {
+        file.write_all(bytes)
+            .map_err(|source| WriteConfigError::Write {
+                path: path.to_owned(),
+                source,
+            })
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn read_bytes(path: &Path) -> Result<Option<Vec<u8>>, ReadConfigError> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(ReadConfigError::Read {
+            path: path.to_owned(),
+            source,
+        }),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn discard(path: &Path) -> Result<(), DiscardConfigError> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(DiscardConfigError::Remove {
+            path: path.to_owned(),
+            source,
+        }),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn move_aside(from: &Path, to: &Path) -> Result<(), MoveConfigError> {
+    std::fs::rename(from, to).map_err(|source| MoveConfigError::Rename {
+        from: from.to_owned(),
+        to: to.to_owned(),
+        source,
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn encode<T: Serialize>(
+    path: &Path,
+    value: &T,
+) -> impl FnOnce(&mut File) -> Result<(), WriteConfigError> {
+    move |file| {
+        serde_json::to_writer_pretty(file, value).map_err(|source| WriteConfigError::Encode {
+            path: path.to_owned(),
+            source,
+        })
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn create<T: Serialize>(path: &Path, value: &T) -> Result<(), WriteConfigError> {
-    publish(path, value, Replacement::CreateOnly)
+    publish(path, Replacement::CreateOnly, encode(path, value))
 }
 
-pub(crate) fn update<T, R>(
+pub fn update<T, R>(
     path: &Path,
     change: impl FnOnce(&mut T) -> R,
 ) -> Result<(T, R), UpdateConfigError>
@@ -179,10 +281,10 @@ fn lock(path: &Path) -> Result<File, UpdateConfigError> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn publish<T: Serialize>(
+fn publish(
     path: &Path,
-    value: &T,
     replacement: Replacement,
+    fill: impl FnOnce(&mut File) -> Result<(), WriteConfigError>,
 ) -> Result<(), WriteConfigError> {
     let path_buf = || path.to_owned();
     let parent = path
@@ -209,12 +311,7 @@ fn publish<T: Serialize>(
                 source,
             })?;
     }
-    serde_json::to_writer_pretty(temporary.as_file_mut(), value).map_err(|source| {
-        WriteConfigError::Encode {
-            path: path_buf(),
-            source,
-        }
-    })?;
+    fill(temporary.as_file_mut())?;
     temporary
         .flush()
         .and_then(|()| temporary.as_file().sync_all())
@@ -374,4 +471,84 @@ pub fn write<T: Serialize>(path: &Path, value: &T) -> Result<(), WriteConfigErro
                 reason: format!("{refusal:?}"),
             })
         })
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn write_bytes(path: &Path, bytes: &[u8]) -> Result<(), WriteConfigError> {
+    use base64::Engine as _;
+    write(
+        path,
+        &base64::engine::general_purpose::STANDARD.encode(bytes),
+    )
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn read_bytes(path: &Path) -> Result<Option<Vec<u8>>, ReadConfigError> {
+    use base64::Engine as _;
+    let Some(encoded) = read::<Option<String>>(path)? else {
+        return Ok(None);
+    };
+    base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .map(Some)
+        .map_err(|source| ReadConfigError::DecodeBytes {
+            path: path.to_owned(),
+            source,
+        })
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn discard(path: &Path) -> Result<(), DiscardConfigError> {
+    let failed = |source| DiscardConfigError::BrowserStorage {
+        path: path.to_owned(),
+        source,
+    };
+    browser_storage(path)
+        .map_err(failed)?
+        .remove_item(&storage_key(path))
+        .map_err(|refusal| {
+            failed(BrowserStorageError::Persist {
+                reason: format!("{refusal:?}"),
+            })
+        })
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn move_aside(from: &Path, to: &Path) -> Result<(), MoveConfigError> {
+    let failed = |source| MoveConfigError::BrowserStorage {
+        from: from.to_owned(),
+        to: to.to_owned(),
+        source,
+    };
+    let refused = |refusal: wasm_bindgen::JsValue| {
+        failed(BrowserStorageError::Persist {
+            reason: format!("{refusal:?}"),
+        })
+    };
+    let storage = browser_storage(from).map_err(failed)?;
+    let Some(content) = storage.get_item(&storage_key(from)).map_err(refused)? else {
+        return Ok(());
+    };
+    storage
+        .set_item(&storage_key(to), &content)
+        .map_err(refused)?;
+    storage.remove_item(&storage_key(from)).map_err(refused)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn stored_under(folder: &Path) -> Result<Vec<PathBuf>, BrowserStorageError> {
+    let access = |refusal: wasm_bindgen::JsValue| BrowserStorageError::Access {
+        reason: format!("{refusal:?}"),
+    };
+    let storage = browser_storage(folder)?;
+    let prefix = format!("{}/", storage_key(folder));
+    let mut found = Vec::new();
+    for index in 0..storage.length().map_err(access)? {
+        if let Some(key) = storage.key(index).map_err(access)?
+            && let Some(name) = key.strip_prefix(&prefix)
+        {
+            found.push(folder.join(name));
+        }
+    }
+    Ok(found)
 }

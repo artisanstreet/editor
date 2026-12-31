@@ -1,22 +1,25 @@
-use super::attachment::{PendingUpload, ReadImageError, upload_image};
+use super::attachment::PendingUpload;
 use super::controller::SendRefusal;
 use super::draft_body::DraftBody;
+use super::draft_import::{Arrival, Imports};
 use super::draft_session::{
-    AdoptImageError, AdoptedImage, AdoptionKey, ArrivedImage, DraftSession, KeptDraft,
-    KeptLostImage, LostKey, Operation, PostMessageError, SAVE_DELAY, Submission, Unrecovered,
+    AdoptImageError, AdoptionKey, ArrivedImage, DraftHome, DraftSession, KeptDraft, LostKey,
+    PostMessageError, Resumption, SAVE_DELAY, Shelving, Submission,
 };
-use super::spool::{
-    BesideSlot, DraftSpool, Holder, KeepSpooledDraftError, KeptBesideError, Serving, Slot,
-    SpooledDraft, TakeSpooledDraftError, Turn,
-};
-use artisan_api::{BlobHash, ItemId, ThreadId, WriteDraft};
+use super::shelf::{DraftId, DraftKeeper, OpenShelfError, Shelf};
+use artisan_api::{BlobHash, Failure, ItemId, ProjectId, RunFailure, ThreadId, Timestamp};
 use editor_core::{
-    Core, ForgeClient, HostId, HostInstance, SendReceipt, SendSettlement, runtime::runtime,
+    ForgeClient, HostData, HostId, Problem, SendReceipt, SendSettlement,
+    config_file::UpdateConfigError, runtime::runtime,
 };
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeMap, HashSet, VecDeque},
     num::NonZeroUsize,
-    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak},
+    path::Path,
+    sync::{
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 use tokio::sync::watch;
@@ -31,133 +34,33 @@ pub enum SessionEvent {
     ImageAdopted(Arc<ArrivedImage>),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kept {
-    Nothing,
-    Recovered(Slot),
-    Written(Slot),
-    Unforgotten(Slot),
-}
-
-impl Kept {
-    const fn slot(self) -> Option<Slot> {
-        match self {
-            Self::Nothing => None,
-            Self::Recovered(slot) | Self::Written(slot) | Self::Unforgotten(slot) => Some(slot),
-        }
-    }
-}
-
 struct Shared {
     state: DraftSession,
     viewers: Vec<Weak<Viewer>>,
     timer: Option<editor_core::runtime::AbortHandle>,
     version: u64,
-    forgetting: bool,
-    outgoing: Outgoing,
-}
-
-#[derive(Default)]
-struct Outgoing {
     receipt: Option<SendReceipt>,
 }
 
 struct Inner {
-    host: HostId,
-    scope: String,
-    client: ForgeClient,
-    spool: DraftSpool,
-    kept: Mutex<Kept>,
+    id: DraftId,
+    keeper: Arc<Keeper>,
+    saved: AtomicU64,
     shared: Mutex<Shared>,
     changed: watch::Sender<u64>,
     cancelled: CancellationToken,
-    held_by: HeldBy,
 }
 
-struct HeldBy {
-    holdings: Weak<Mutex<Holdings>>,
+struct Keeper {
+    shelf: Shelf,
+    writing: Mutex<()>,
+    unkept: Mutex<Unkept>,
     wake: aqua::mailbox::Sender<()>,
 }
 
-struct Snapshot {
-    scope: String,
-    draft: KeptDraft,
-    images: Vec<(String, AdoptedImage)>,
-}
-
-struct PreparedDraft {
-    draft: KeptDraft,
-    images: Vec<Arc<[u8]>>,
-}
-
-impl Snapshot {
-    fn of(state: &DraftSession) -> Self {
-        Self {
-            scope: state.scope().to_owned(),
-            draft: state.kept(),
-            images: state.unacknowledged_images(),
-        }
-    }
-}
-
-struct Keeping {
-    turn: Turn,
-    snapshot: Snapshot,
-}
-
-impl Keeping {
-    fn of(inner: &Inner, shared: &Shared) -> Option<Self> {
-        shared.state.keepable().then(|| Self {
-            turn: inner.spool.turn(&inner.host, &inner.scope),
-            snapshot: Snapshot::of(&shared.state),
-        })
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-enum Choice {
-    Discard(BesideSlot),
-    Adopt(BesideSlot),
-}
-
-impl Choice {
-    const fn which(self) -> &'static str {
-        match self {
-            Self::Discard(_) => "the draft the user chose not to keep",
-            Self::Adopt(_) => "the draft the user replaced with the one kept beside it",
-        }
-    }
-}
-
-#[derive(Debug, thiserror::Error)]
-enum KeepLocallyError {
-    #[error("read an image that Forge has not acknowledged")]
-    Image(#[source] ReadImageError),
-    #[error("write the draft to this device")]
-    Spool(#[source] KeepSpooledDraftError),
-    #[error("the write to this device stopped before it finished")]
-    Stopped,
-}
-
-enum Hold {
-    Keeping(std::sync::mpsc::Receiver<Result<(), KeepLocallyError>>),
-    Unkept(KeepLocallyError),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Standing {
-    Retired,
-    Open,
-}
-
-struct Holding {
-    session: DraftHandle,
-    hold: Hold,
-    standing: Standing,
-}
-
-struct Holdings {
-    held: Vec<Holding>,
+#[derive(Default)]
+struct Unkept {
+    failures: BTreeMap<DraftId, UpdateConfigError>,
     generation: u64,
 }
 
@@ -165,24 +68,64 @@ struct Holdings {
 pub struct UnkeptDrafts {
     pub count: usize,
     pub generation: u64,
-    pub problem: editor_core::Problem,
+    pub problem: Problem,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnfinishedDraft {
+    pub id: DraftId,
+    pub home: DraftHome,
+    pub project: Option<ProjectId>,
+    pub summary: String,
+    pub edited_at: Timestamp,
+}
+
+impl Keeper {
+    fn writing(&self) -> MutexGuard<'_, ()> {
+        self.writing.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn unkept(&self) -> MutexGuard<'_, Unkept> {
+        self.unkept.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn wake(&self) {
+        match self.wake.send(()) {
+            Ok(())
+            | Err(aqua::mailbox::SendError::Full(()) | aqua::mailbox::SendError::Closed(())) => {}
+        }
+    }
+
+    fn settle(&self, id: &DraftId, result: Result<(), UpdateConfigError>) -> bool {
+        let mut unkept = self.unkept();
+        let kept = match result {
+            Ok(()) => {
+                unkept.failures.remove(id);
+                true
+            }
+            Err(error) => {
+                tracing::error!(
+                    draft = %id,
+                    error = %diagnostics::chain(&error),
+                    "couldn't keep a draft on this device; holding it in memory"
+                );
+                unkept.failures.insert(id.clone(), error);
+                unkept.generation = unkept.generation.wrapping_add(1);
+                false
+            }
+        };
+        drop(unkept);
+        self.wake();
+        kept
+    }
 }
 
 impl Inner {
-    fn kept(&self) -> MutexGuard<'_, Kept> {
-        self.kept.lock().unwrap_or_else(|poisoned| {
-            panic!(
-                "invariant: what draft {} on Forge {} keeps on this device is not left half-updated by a panic: {poisoned}",
-                self.scope, self.host
-            )
-        })
-    }
-
     fn shared(&self) -> MutexGuard<'_, Shared> {
         self.shared.lock().unwrap_or_else(|poisoned| {
             panic!(
-                "invariant: draft {} on Forge {} is not left half-updated by a panic: {poisoned}",
-                self.scope, self.host
+                "invariant: draft {} is not left half-updated by a panic: {poisoned}",
+                self.id
             )
         })
     }
@@ -200,8 +143,7 @@ pub struct DraftHandle(Arc<Inner>);
 impl std::fmt::Debug for DraftHandle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DraftHandle")
-            .field("host", &self.0.host)
-            .field("scope", &self.0.scope)
+            .field("id", &self.0.id)
             .finish_non_exhaustive()
     }
 }
@@ -240,7 +182,7 @@ impl DraftLease {
         }
     }
 
-    pub fn wake_mailbox(&self) -> &aqua::mailbox::Mailbox<()> {
+    pub const fn wake_mailbox(&self) -> &aqua::mailbox::Mailbox<()> {
         &self.wake
     }
 
@@ -253,7 +195,7 @@ impl DraftLease {
         })
     }
 
-    pub(crate) fn queue_edit(&self, mut body: DraftBody, seen: u64, uploading: bool) {
+    pub(crate) fn queue_edit(&self, mut body: DraftBody, seen: u64) {
         let shared = self.handle.0.shared();
         if seen == shared.state.epoch() {
             for event in self.viewer.events().iter() {
@@ -262,7 +204,7 @@ impl DraftLease {
                 }
             }
         }
-        self.handle.queue_locked(shared, body, seen, uploading);
+        self.handle.queue_locked(shared, body, seen);
     }
 
     pub fn drain_events(&mut self) -> Vec<SessionEvent> {
@@ -286,6 +228,12 @@ impl Shared {
             }
         });
     }
+
+    fn stop_timer(&mut self) {
+        if let Some(timer) = self.timer.take() {
+            timer.abort();
+        }
+    }
 }
 
 impl std::ops::Deref for DraftLease {
@@ -297,63 +245,36 @@ impl std::ops::Deref for DraftLease {
 
 impl Drop for DraftLease {
     fn drop(&mut self) {
-        self.handle.mutate(|shared| shared.state.view_closed());
         self.handle.flush();
     }
 }
 
 pub struct DraftSessions {
-    sessions: HashMap<(HostId, HostInstance, String), DraftHandle>,
-    spool: DraftSpool,
-    holdings: Arc<Mutex<Holdings>>,
+    drafts: BTreeMap<DraftId, DraftHandle>,
+    keeper: Arc<Keeper>,
+    owner: DraftKeeper,
+    imports: Imports,
+    trouble: Option<Problem>,
     wake: aqua::mailbox::Mailbox<()>,
 }
 
 impl std::fmt::Debug for DraftSessions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DraftSessions")
-            .field("sessions", &self.sessions)
-            .field("spool", &self.spool)
-            .field("held", &lock_holdings(&self.holdings).held.len())
+            .field("drafts", &self.drafts)
             .finish_non_exhaustive()
     }
 }
 
-pub struct HeldDrafts {
-    spool: DraftSpool,
-    held: Vec<Holding>,
-    generation: u64,
-}
-
-impl std::fmt::Debug for HeldDrafts {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("HeldDrafts")
-            .field("spool", &self.spool)
-            .field("held", &self.held.len())
-            .finish_non_exhaustive()
-    }
-}
-
-impl Drop for HeldDrafts {
-    fn drop(&mut self) {
-        pending_shutdown().extend(self.held.drain(..).map(|held| held.session));
-    }
-}
-
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShutdownOutcome {
     Saved,
-    Incomplete {
-        failed: usize,
-        timed_out: usize,
-        kept_locally: usize,
-        lost: usize,
-    },
+    Incomplete { failed: usize, timed_out: usize },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ShutdownLimits {
-    pub forge: Duration,
+    pub sending: Duration,
     pub device: Duration,
 }
 
@@ -365,271 +286,322 @@ fn pending_shutdown() -> MutexGuard<'static, Vec<DraftHandle>> {
         .unwrap_or_else(PoisonError::into_inner)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Unsaved {
-    Retired,
-    InForge,
-    NotInForge,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn settled_on_device<T>(settled: Result<T, editor_core::runtime::JoinError>) -> Option<T> {
-    match settled {
-        Ok(device) => Some(device),
-        Err(stopped) => std::panic::resume_unwind(stopped.into_panic()),
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-fn settled_on_device<T>(settled: Result<T, editor_core::runtime::JoinError>) -> Option<T> {
-    match settled {
-        Ok(device) => Some(device),
-        Err(stopped) => {
-            tracing::error!(
-                error = %diagnostics::chain(&stopped),
-                "the draft persistence task stopped"
-            );
-            None
-        }
-    }
-}
-
 pub async fn drain_pending(limits: ShutdownLimits) -> ShutdownOutcome {
-    let sessions = std::mem::take(&mut *pending_shutdown());
-    let deadline = editor_core::runtime::TimerInstant::now() + limits.forge;
-    let mut failed = 0;
-    let mut timed_out = 0;
-    let mut kept_locally = 0;
-    let mut lost = 0;
-    let mut keeping = Vec::new();
-    for session in sessions {
-        if session.0.cancelled.is_cancelled() {
-            keeping.push((Unsaved::Retired, session.settle_on_device()));
-            continue;
-        }
-        let mut changed = session.subscribe();
-        let mut unsaved = Unsaved::InForge;
-        loop {
-            let (pending, stuck) = session.read(|state| (state.pending(), state.stuck()));
-            if !pending {
-                break;
-            }
-            if stuck {
-                failed += 1;
-                unsaved = Unsaved::NotInForge;
-                break;
-            }
+    let drafts = std::mem::take(&mut *pending_shutdown());
+    let deadline = editor_core::runtime::TimerInstant::now() + limits.sending;
+    for draft in &drafts {
+        let mut changed = draft.subscribe();
+        while draft.read(DraftSession::working) {
             if editor_core::runtime::timeout_at(deadline, changed.changed())
                 .await
                 .is_err()
             {
-                match session.deadline_outcome() {
-                    ShutdownOutcome::Saved => {}
-                    ShutdownOutcome::Incomplete {
-                        failed: failures,
-                        timed_out: timeouts,
-                        ..
-                    } => {
-                        failed += failures;
-                        timed_out += timeouts;
-                        unsaved = Unsaved::NotInForge;
-                    }
-                }
+                draft.0.cancelled.cancel();
                 break;
             }
         }
-        keeping.push((unsaved, session.settle_on_device()));
     }
     let deadline = editor_core::runtime::TimerInstant::now() + limits.device;
-    for (unsaved, kept) in keeping {
-        let device = match editor_core::runtime::timeout_at(deadline, kept).await {
-            Ok(settled) => settled_on_device(settled),
-            Err(_elapsed) => None,
-        };
-        match (device, unsaved) {
-            (Some(Ok(true)), Unsaved::Retired | Unsaved::NotInForge) => kept_locally += 1,
-            (Some(Ok(true | false)), Unsaved::InForge)
-            | (Some(Ok(false)), Unsaved::Retired | Unsaved::NotInForge) => {}
-            (Some(Err(error)), Unsaved::InForge) => {
+    let mut failed = 0;
+    let mut timed_out = 0;
+    for draft in drafts {
+        let saving = draft.save();
+        match editor_core::runtime::timeout_at(deadline, saving).await {
+            Ok(Ok(true)) => {}
+            Ok(Ok(false)) => failed += 1,
+            Ok(Err(stopped)) => {
                 tracing::error!(
-                    error = %::diagnostics::chain(&error),
-                    "a draft Forge saved couldn't be settled on this device at shutdown"
+                    error = %diagnostics::chain(&stopped),
+                    "saving a draft stopped before it finished"
                 );
+                failed += 1;
             }
-            (None, Unsaved::InForge) => {
-                tracing::error!(
-                    "a draft Forge saved wasn't settled on this device before shutdown"
-                );
-            }
-            (Some(Err(error)), unsaved @ (Unsaved::Retired | Unsaved::NotInForge)) => {
-                tracing::error!(
-                    error = %::diagnostics::chain(&error),
-                    "an unsent draft Forge doesn't have couldn't be kept on this device at shutdown, so it is lost"
-                );
-                lost += 1;
-                failed += usize::from(unsaved == Unsaved::Retired);
-            }
-            (None, unsaved @ (Unsaved::Retired | Unsaved::NotInForge)) => {
-                tracing::error!(
-                    "an unsent draft Forge doesn't have wasn't kept on this device before shutdown, so it is lost"
-                );
-                lost += 1;
-                timed_out += usize::from(unsaved == Unsaved::Retired);
-            }
+            Err(_elapsed) => timed_out += 1,
         }
     }
     match (failed, timed_out) {
         (0, 0) => ShutdownOutcome::Saved,
-        _ => ShutdownOutcome::Incomplete {
-            failed,
-            timed_out,
-            kept_locally,
-            lost,
-        },
+        (failed, timed_out) => ShutdownOutcome::Incomplete { failed, timed_out },
     }
 }
 
 impl Drop for DraftSessions {
-    #[expect(
-        clippy::iter_over_hash_type,
-        reason = "each session settles on its own on this device, so the order sessions are handed over in is irrelevant"
-    )]
     fn drop(&mut self) {
-        let held: Vec<Holding> = std::mem::take(&mut lock_holdings(&self.holdings).held)
-            .into_iter()
-            .filter(|held| held.standing == Standing::Retired)
-            .collect();
-        let mut pending = pending_shutdown();
-        pending.retain(DraftHandle::unsettled_on_device);
-        for session in self.sessions.values() {
-            session.flush();
-            if session.unsettled_on_device() {
-                pending.push(session.clone());
-            }
-        }
-        pending.extend(held.into_iter().map(|held| held.session));
-    }
-}
-
-fn lock_holdings(holdings: &Mutex<Holdings>) -> MutexGuard<'_, Holdings> {
-    holdings.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-impl Holdings {
-    fn settle(&mut self) {
-        let mut generation = self.generation;
-        self.held.retain_mut(|holding| {
-            let Hold::Keeping(kept) = &holding.hold else {
-                return true;
-            };
-            let failure = match kept.try_recv() {
-                Ok(Ok(())) => return false,
-                Err(std::sync::mpsc::TryRecvError::Empty) => return true,
-                Ok(Err(error)) => error,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => KeepLocallyError::Stopped,
-            };
-            generation = generation.wrapping_add(1);
-            holding.hold = Hold::Unkept(failure);
-            true
-        });
-        self.generation = generation;
-    }
-
-    fn take_back(&mut self, host: &HostId, scope: &str) -> Option<DraftHandle> {
-        self.settle();
-        let index = self.held.iter().position(|held| {
-            held.session.0.host == *host
-                && held.session.0.scope == scope
-                && held.standing == Standing::Retired
-                && matches!(held.hold, Hold::Unkept(_))
-        })?;
-        Some(self.held.remove(index).session)
-    }
-
-    fn hold(&mut self, session: &DraftHandle, hold: Hold, standing: Standing) {
-        self.held
-            .retain(|held| !Arc::ptr_eq(&held.session.0, &session.0));
-        self.held.push(Holding {
-            session: session.clone(),
-            hold,
-            standing,
-        });
+        pending_shutdown().extend(
+            std::mem::take(&mut self.drafts)
+                .into_values()
+                .filter(DraftHandle::unsettled),
+        );
     }
 }
 
 impl DraftSessions {
     #[must_use]
-    pub fn with_spool(spool: DraftSpool) -> Self {
-        Self {
-            sessions: HashMap::new(),
-            spool,
-            holdings: Arc::new(Mutex::new(Holdings {
-                held: Vec::new(),
-                generation: 0,
-            })),
-            wake: aqua::mailbox::Mailbox::new(NonZeroUsize::MIN),
+    pub fn open(editor_dir: &Path, owner: DraftKeeper) -> Self {
+        let shelf = Shelf::new(editor_dir, &owner);
+        let wake = aqua::mailbox::Mailbox::new(NonZeroUsize::MIN);
+        let keeper = Arc::new(Keeper {
+            shelf: shelf.clone(),
+            writing: Mutex::default(),
+            unkept: Mutex::default(),
+            wake: wake.sender(),
+        });
+        let (kept, trouble) = match shelf.open() {
+            Ok(kept) => (kept, None),
+            Err(error) => {
+                tracing::error!(error = %diagnostics::chain(&error), "couldn't open the drafts kept on this device");
+                let headline = match &error {
+                    OpenShelfError::Read(_) => {
+                        "Artisan couldn't read the drafts kept on this device.".to_owned()
+                    }
+                    OpenShelfError::SetAside { moved_to, .. } => format!(
+                        "The drafts kept on this device couldn't be read. They were moved to {}.",
+                        moved_to.display()
+                    ),
+                    OpenShelfError::Blocked { path, .. } => format!(
+                        "The drafts kept on this device couldn't be read. They stay at {}, and new drafts can't be saved until that file is moved.",
+                        path.display()
+                    ),
+                };
+                (BTreeMap::new(), Some(Problem::caused_by(headline, &error)))
+            }
+        };
+        let mut sessions = Self {
+            drafts: BTreeMap::new(),
+            keeper,
+            owner,
+            imports: Imports::new(wake.sender()),
+            trouble,
+            wake,
+        };
+        for (id, kept) in kept {
+            sessions.insert(id, DraftSession::recovered(kept));
         }
+        for draft in sessions.drafts.values() {
+            let home = draft.read(|state| state.home().clone());
+            let newest = sessions
+                .in_composer(&home)
+                .max_by_key(|draft| draft.read(DraftSession::edited_at))
+                .map(|draft| draft.0.id.clone());
+            for draft in sessions.in_composer(&home) {
+                if Some(&draft.0.id) != newest.as_ref() {
+                    draft.mutate(|shared| shared.state.shelve(Shelving::Stashed));
+                }
+            }
+        }
+        sessions.import_spool(editor_dir);
+        sessions
     }
 
-    pub fn wake_mailbox(&self) -> &aqua::mailbox::Mailbox<()> {
+    fn import_spool(&mut self, editor_dir: &Path) {
+        let spooled = super::draft_import::spooled(editor_dir);
+        if spooled.is_empty() {
+            return;
+        }
+        let mut saving = Vec::new();
+        let mut origins = Vec::new();
+        for spooled in spooled {
+            let draft = self.place(spooled.kept);
+            draft.adopt_images(spooled.images);
+            saving.push(draft);
+            origins.push(spooled.origin);
+        }
+        runtime().spawn(async move {
+            for draft in saving {
+                let mut changed = draft.subscribe();
+                while draft.read(DraftSession::working) {
+                    if changed.changed().await.is_err() {
+                        break;
+                    }
+                }
+                if !matches!(draft.save().await, Ok(true)) {
+                    return;
+                }
+            }
+            super::draft_import::discard_spool(&origins);
+        });
+    }
+
+    fn place(&mut self, mut kept: KeptDraft) -> DraftHandle {
+        let present: Vec<_> = self.in_composer(&kept.home).cloned().collect();
+        let shown = present.iter().find(|draft| draft.leased()).cloned();
+        if present
+            .iter()
+            .any(|draft| !draft.read(DraftSession::vacant))
+        {
+            kept.shelving = Shelving::Stashed;
+        } else if let Some(shown) = shown {
+            shown.mutate(|shared| shared.state.replace(kept.body));
+            return shown;
+        } else {
+            for vacant in present {
+                self.discard(&vacant.0.id);
+            }
+        }
+        let placed = self.insert(DraftId::fresh(), DraftSession::recovered(kept));
+        placed.publish(placed.0.shared());
+        placed
+    }
+
+    fn insert(&mut self, id: DraftId, state: DraftSession) -> DraftHandle {
+        let (changed, _) = watch::channel(0);
+        let handle = DraftHandle(Arc::new(Inner {
+            id: id.clone(),
+            keeper: Arc::clone(&self.keeper),
+            saved: AtomicU64::new(0),
+            shared: Mutex::new(Shared {
+                state,
+                viewers: Vec::new(),
+                timer: None,
+                version: 0,
+                receipt: None,
+            }),
+            changed,
+            cancelled: CancellationToken::new(),
+        }));
+        self.drafts.insert(id, handle.clone());
+        handle
+    }
+
+    fn in_composer(&self, home: &DraftHome) -> impl Iterator<Item = &DraftHandle> {
+        self.drafts
+            .values()
+            .filter(move |draft| draft.read(|state| !state.stashed() && state.home() == home))
+    }
+
+    pub const fn wake_mailbox(&self) -> &aqua::mailbox::Mailbox<()> {
         &self.wake
     }
 
-    fn holdings(&self) -> MutexGuard<'_, Holdings> {
-        lock_holdings(&self.holdings)
-    }
-
-    pub fn hand_off_held(&self) -> HeldDrafts {
-        let mut holdings = self.holdings();
-        HeldDrafts {
-            spool: self.spool.clone(),
-            held: std::mem::take(&mut holdings.held),
-            generation: holdings.generation,
-        }
-    }
-
-    pub fn take_held(&self, mut handed: HeldDrafts) {
-        let same_spool = handed.spool == self.spool;
-        let mut holdings = self.holdings();
-        let generation = holdings.generation.max(handed.generation);
-        holdings.generation = if same_spool && !handed.held.is_empty() && !holdings.held.is_empty()
-        {
-            generation.wrapping_add(1)
-        } else {
-            generation
-        };
-        if same_spool {
-            holdings.held.append(&mut handed.held);
-        }
-    }
-
-    fn retire_session(&self, session: &DraftHandle) {
-        let kept = session.retire();
-        self.holdings()
-            .hold(session, Hold::Keeping(kept), Standing::Retired);
+    #[must_use]
+    pub const fn owner(&self) -> &DraftKeeper {
+        &self.owner
     }
 
     #[must_use]
-    pub fn unkept(&mut self) -> Option<UnkeptDrafts> {
-        self.wake.drain();
-        let mut holdings = self.holdings();
-        holdings.settle();
-        let mut unkept = holdings.held.iter().filter_map(|held| match &held.hold {
-            Hold::Unkept(error) => Some(error),
-            Hold::Keeping(_) => None,
+    pub fn shelf(&self) -> Shelf {
+        self.keeper.shelf.clone()
+    }
+
+    pub const fn take_trouble(&mut self) -> Option<Problem> {
+        self.trouble.take()
+    }
+
+    #[must_use]
+    pub fn lease(&mut self, home: DraftHome, host: &HostData) -> DraftLease {
+        self.drafts.retain(|_, draft| {
+            draft.leased()
+                || draft.unsettled()
+                || !draft.read(|state| state.vacant() && state.body().is_empty())
         });
-        let first = unkept.next()?;
-        let rest: Vec<_> = unkept.collect();
-        let count = 1 + rest.len();
-        let elsewhere = std::iter::once(first).chain(rest).all(|error| {
-            matches!(
-                error,
-                KeepLocallyError::Spool(KeepSpooledDraftError::OwnedElsewhere { .. })
+        let open = self.in_composer(&home).next().cloned();
+        let handle = open.unwrap_or_else(|| {
+            self.insert(
+                DraftId::fresh(),
+                DraftSession::new(home, artisan_api::now()),
             )
         });
-        let headline = if elsewhere {
-            "Another Artisan Editor keeps unsent drafts on this device. Close it, then Try again keeps them here.".to_owned()
-        } else if count == 1 {
+        handle.resume(host);
+        DraftLease::new(handle)
+    }
+
+    #[must_use]
+    pub fn unfinished(&self, shown: Option<&DraftId>) -> Vec<UnfinishedDraft> {
+        let mut unfinished: Vec<_> = self
+            .drafts
+            .iter()
+            .filter(|(id, _)| Some(*id) != shown)
+            .filter_map(|(id, draft)| {
+                draft.read(|state| {
+                    state.unfinished().then(|| UnfinishedDraft {
+                        id: id.clone(),
+                        home: state.home().clone(),
+                        project: state.body().project.clone(),
+                        summary: state.body().summary(),
+                        edited_at: state.edited_at(),
+                    })
+                })
+            })
+            .collect();
+        unfinished.sort_by(|a, b| b.edited_at.cmp(&a.edited_at).then_with(|| b.id.cmp(&a.id)));
+        unfinished
+    }
+
+    pub fn stash(&self, id: &DraftId) -> bool {
+        let Some(draft) = self.drafts.get(id) else {
+            return false;
+        };
+        let stashed = draft.mutate(|shared| {
+            let ready = shared.state.body().has_content() && !shared.state.sending();
+            if ready {
+                shared.state.shelve(Shelving::Stashed);
+            }
+            ready
+        });
+        draft.flush();
+        stashed
+    }
+
+    pub fn resume(&self, id: &DraftId, home: DraftHome) {
+        let Some(resumed) = self.drafts.get(id) else {
+            return;
+        };
+        for draft in self.in_composer(&home).filter(|draft| draft.0.id != *id) {
+            draft.mutate(|shared| shared.state.shelve(Shelving::Stashed));
+            draft.flush();
+        }
+        resumed.mutate(|shared| {
+            shared.state.rehome(home);
+            shared.state.shelve(Shelving::InComposer);
+        });
+        resumed.flush();
+    }
+
+    pub fn discard(&mut self, id: &DraftId) {
+        if let Some(draft) = self.drafts.remove(id) {
+            draft.mutate(|shared| {
+                let home = shared.state.home().clone();
+                shared.state = DraftSession::new(home, shared.state.edited_at());
+            });
+            draft.flush();
+        }
+    }
+
+    pub fn import_from(&mut self, host: &HostData, home: &DraftHome) {
+        self.imports.begin(host, home, &self.keeper.shelf);
+    }
+
+    pub fn drain(&mut self) {
+        self.wake.drain();
+        for Arrival {
+            kept,
+            client,
+            scope,
+            revision,
+        } in self.imports.arrived()
+        {
+            let known = self
+                .drafts
+                .values()
+                .any(|draft| draft.read(|state| *state.body() == kept.body));
+            let draft = (!known).then(|| self.place(kept));
+            runtime().spawn(async move {
+                if let Some(draft) = draft
+                    && !matches!(draft.save().await, Ok(true))
+                {
+                    return;
+                }
+                super::draft_import::clear_remote(&client, &scope, revision).await;
+            });
+        }
+    }
+
+    #[must_use]
+    pub fn unkept(&self) -> Option<UnkeptDrafts> {
+        let unkept = self.keeper.unkept();
+        let first = unkept.failures.values().next()?;
+        let count = unkept.failures.len();
+        let headline = if count == 1 {
             "Artisan couldn't save your unsent draft to this device. Try again keeps it.".to_owned()
         } else {
             format!(
@@ -638,682 +610,104 @@ impl DraftSessions {
         };
         Some(UnkeptDrafts {
             count,
-            generation: holdings.generation,
-            problem: editor_core::Problem::caused_by(headline, first),
+            generation: unkept.generation,
+            problem: Problem::caused_by(headline, first),
         })
     }
 
-    pub fn keep_unkept(&mut self) -> Option<UnkeptDrafts> {
-        let retrying = {
-            let mut holdings = self.holdings();
-            holdings.settle();
-            let (unkept, keeping) = std::mem::take(&mut holdings.held)
-                .into_iter()
-                .partition(|held| matches!(held.hold, Hold::Unkept(_)));
-            holdings.held = keeping;
-            unkept
-        };
-        for Holding {
-            session, standing, ..
-        } in retrying
-        {
-            match standing {
-                Standing::Retired => self.retire_session(&session),
-                Standing::Open => session.rekeep(),
+    pub fn keep_unkept(&self) -> Option<UnkeptDrafts> {
+        let failures = std::mem::take(&mut self.keeper.unkept().failures);
+        for id in failures.into_keys() {
+            if let Some(draft) = self.drafts.get(&id) {
+                drop(draft.save());
             }
         }
         self.unkept()
     }
-
-    pub fn open(
-        &mut self,
-        host: HostId,
-        instance: HostInstance,
-        scope: String,
-        client: ForgeClient,
-    ) -> DraftLease {
-        let key = (host.clone(), instance, scope.clone());
-        if let Some(session) = self.sessions.get(&key) {
-            return DraftLease::new(session.clone());
-        }
-        self.sessions.retain(|_, session| session.in_use());
-        let turn = self.spool.turn(&host, &scope);
-        let (changed, _) = watch::channel(0);
-        let session = DraftHandle(Arc::new(Inner {
-            host,
-            scope: scope.clone(),
-            client,
-            spool: self.spool.clone(),
-            kept: Mutex::new(Kept::Nothing),
-            shared: Mutex::new(Shared {
-                state: DraftSession::recovering_from_device(scope),
-                viewers: Vec::new(),
-                timer: None,
-                version: 0,
-                forgetting: false,
-                outgoing: Outgoing::default(),
-            }),
-            changed,
-            cancelled: CancellationToken::new(),
-            held_by: HeldBy {
-                holdings: Arc::downgrade(&self.holdings),
-                wake: self.wake.sender(),
-            },
-        }));
-        self.sessions.insert(key, session.clone());
-        let lease = DraftLease::new(session.clone());
-        let holdings = Arc::clone(&self.holdings);
-        runtime().spawn_blocking(move || session.recover(turn, &holdings));
-        lease
-    }
-
-    pub fn retire(&mut self) {
-        let retired: Vec<DraftHandle> = self.sessions.drain().map(|(_, session)| session).collect();
-        for session in &retired {
-            self.retire_session(session);
-        }
-    }
-
-    pub fn retain_hosts(&mut self, core: &Core) {
-        let mut retired = Vec::new();
-        self.sessions.retain(|(id, instance, _), session| {
-            if core.host_if_instance(id, *instance).is_some() {
-                return session.in_use();
-            }
-            retired.push(session.clone());
-            false
-        });
-        for session in &retired {
-            self.retire_session(session);
-        }
-    }
-}
-
-struct Recovery {
-    kept: Kept,
-    draft: Option<(KeptDraft, Vec<PendingUpload>, Vec<KeptLostImage>)>,
-    rivals: Vec<(BesideSlot, SpooledDraft)>,
-    unrecovered: Vec<Unrecovered>,
-}
-
-impl Recovery {
-    fn read(
-        serving: &Serving,
-        host: &HostId,
-        scope: &str,
-        held: Option<(KeptDraft, Vec<PendingUpload>, Kept)>,
-    ) -> Self {
-        let mut unrecovered = Vec::new();
-        let mut beside = kept_beside(serving, host, scope, &mut unrecovered).into_iter();
-        let (kept, draft) = match held {
-            Some((draft, images, kept)) => {
-                tracing::info!(
-                    host = %host,
-                    %scope,
-                    images = images.len(),
-                    "took back a draft this device couldn't keep"
-                );
-                (kept, Some((draft, images, Vec::new())))
-            }
-            None => match recover_spooled(serving, host, scope, &mut unrecovered) {
-                Some(draft) => (Kept::Recovered(Slot::Record), Some(draft)),
-                None => beside
-                    .next()
-                    .map_or((Kept::Nothing, None), |(slot, spooled)| {
-                        let draft = unspool(host, scope, spooled);
-                        tracing::info!(
-                            host = %host,
-                            %scope,
-                            images = draft.1.len(),
-                            damaged = draft.2.len(),
-                            "recovered a draft kept beside another on this device"
-                        );
-                        (Kept::Recovered(Slot::Beside(slot)), Some(draft))
-                    }),
-            },
-        };
-        let rivals = beside
-            .filter(|(slot, _)| kept.slot() != Some(Slot::Beside(*slot)))
-            .collect();
-        Self {
-            kept,
-            draft,
-            rivals,
-            unrecovered,
-        }
-    }
-
-    fn apply(self, host: &HostId, scope: &str, state: &mut DraftSession) {
-        if let Some((draft, images, damaged)) = self.draft {
-            state.recover(draft, images, damaged);
-        }
-        for (slot, spooled) in self.rivals {
-            let (draft, images, damaged) = unspool(host, scope, spooled);
-            tracing::info!(
-                host = %host,
-                %scope,
-                "offering a draft kept beside this one on this device"
-            );
-            state.offer_rival(slot, draft, images, damaged);
-        }
-        state.recovered(self.unrecovered);
-    }
-}
-
-fn kept_beside(
-    serving: &Serving,
-    host: &HostId,
-    scope: &str,
-    unrecovered: &mut Vec<Unrecovered>,
-) -> Vec<(BesideSlot, SpooledDraft)> {
-    serving
-        .kept_beside()
-        .into_iter()
-        .filter_map(|beside| match beside {
-            Ok(beside) => Some((beside.slot, beside.spooled)),
-            Err(error) => {
-                tracing::error!(
-                    host = %host,
-                    %scope,
-                    error = %::diagnostics::chain(&error),
-                    "a draft kept beside another on this device can't be offered"
-                );
-                match error {
-                    KeptBesideError::List { .. } => {}
-                    #[cfg(target_arch = "wasm32")]
-                    KeptBesideError::BrowserRead(_) => {}
-                    KeptBesideError::SetAside { set_aside, .. } => {
-                        unrecovered.push(Unrecovered::SetAside(set_aside));
-                    }
-                    KeptBesideError::Left { path, .. } => {
-                        unrecovered.push(Unrecovered::Left(path));
-                    }
-                }
-                None
-            }
-        })
-        .collect()
-}
-
-fn recover_spooled(
-    serving: &Serving,
-    host: &HostId,
-    scope: &str,
-    unrecovered: &mut Vec<Unrecovered>,
-) -> Option<(KeptDraft, Vec<PendingUpload>, Vec<KeptLostImage>)> {
-    match serving.take() {
-        Ok(Some(spooled)) => {
-            let draft = unspool(host, scope, spooled);
-            tracing::info!(
-                host = %host,
-                %scope,
-                images = draft.1.len(),
-                damaged = draft.2.len(),
-                "recovered a draft kept locally at shutdown"
-            );
-            Some(draft)
-        }
-        Ok(None) => None,
-        Err(error) => {
-            tracing::error!(
-                host = %host,
-                %scope,
-                error = %::diagnostics::chain(&error),
-                "a draft kept locally at shutdown is unreadable"
-            );
-            match error {
-                #[cfg(target_arch = "wasm32")]
-                TakeSpooledDraftError::BrowserRead { path, .. } => {
-                    unrecovered.push(Unrecovered::Unchecked(path));
-                }
-                TakeSpooledDraftError::List { path, .. }
-                | TakeSpooledDraftError::Unclaimed { lock: path, .. } => {
-                    unrecovered.push(Unrecovered::Unchecked(path));
-                }
-                TakeSpooledDraftError::SetAside { set_aside, .. } => {
-                    unrecovered.push(Unrecovered::SetAside(set_aside));
-                }
-                TakeSpooledDraftError::Left {
-                    path, unreadable, ..
-                } => {
-                    tracing::error!(
-                        host = %host,
-                        %scope,
-                        error = %::diagnostics::chain(&unreadable),
-                        "this draft will be kept beside the unreadable one so it isn't overwritten"
-                    );
-                    unrecovered.push(Unrecovered::Left(path));
-                }
-            }
-            None
-        }
-    }
-}
-
-fn read_images(host: &HostId, snapshot: Snapshot) -> PreparedDraft {
-    let Snapshot {
-        scope,
-        mut draft,
-        images,
-    } = snapshot;
-    let mut positions = std::mem::take(&mut draft.positions).into_iter();
-    let images = images
-        .into_iter()
-        .filter_map(|(name, image)| {
-            let places = positions.next().expect("invariant: each live upload has its own list of positions");
-            let bytes = match image {
-                AdoptedImage::Read(bytes) => Some(bytes),
-                AdoptedImage::Unread(upload) => match upload.read() {
-                    Ok(bytes) => Some(Arc::from(bytes)),
-                    Err(source) => {
-                        let error = KeepLocallyError::Image(source);
-                        tracing::error!(
-                            host = %host,
-                            %scope,
-                            image = %name,
-                            error = %::diagnostics::chain(&error),
-                            "couldn't keep a pasted image on this device; keeping the rest of the draft"
-                        );
-                        draft.lost.push(KeptLostImage {
-                            name,
-                            reason: ::diagnostics::chain(&error),
-                        });
-                        None
-                    }
-                },
-            }?;
-            draft.positions.push(places);
-            Some(bytes)
-        })
-        .collect();
-    PreparedDraft { draft, images }
-}
-
-fn unspool(
-    host: &HostId,
-    scope: &str,
-    mut spooled: SpooledDraft,
-) -> (KeptDraft, Vec<PendingUpload>, Vec<KeptLostImage>) {
-    let mut images = Vec::new();
-    let mut damaged = Vec::new();
-    let positions = std::mem::take(&mut spooled.draft.positions)
-        .into_iter()
-        .chain(std::iter::repeat_with(Vec::new));
-    for (image, places) in spooled.images.into_iter().zip(positions) {
-        match image {
-            Ok(bytes) => {
-                let mut upload = PendingUpload::kept(bytes);
-                upload.positions = places;
-                images.push(upload);
-            }
-            Err(error) => {
-                tracing::error!(
-                    host = %host,
-                    %scope,
-                    error = %::diagnostics::chain(&error),
-                    "an image kept with a draft on this device is unreadable; keeping the rest of the draft"
-                );
-                damaged.push(KeptLostImage {
-                    name: PendingUpload::KEPT_NAME.to_owned(),
-                    reason: ::diagnostics::chain(&error),
-                });
-            }
-        }
-    }
-    (spooled.draft, images, damaged)
 }
 
 impl DraftHandle {
-    fn in_use(&self) -> bool {
-        Arc::strong_count(&self.0) > 1 || !self.0.shared().state.evictable()
+    #[must_use]
+    pub fn id(&self) -> &DraftId {
+        &self.0.id
     }
 
-    fn deadline_outcome(&self) -> ShutdownOutcome {
-        self.read(|state| match (state.pending(), state.stuck()) {
-            (false, _) => ShutdownOutcome::Saved,
-            (true, true) => ShutdownOutcome::Incomplete {
-                failed: 1,
-                timed_out: 0,
-                kept_locally: 0,
-                lost: 0,
-            },
-            (true, false) => {
-                self.0.cancelled.cancel();
-                ShutdownOutcome::Incomplete {
-                    failed: 0,
-                    timed_out: 1,
-                    kept_locally: 0,
-                    lost: 0,
-                }
-            }
-        })
+    fn leased(&self) -> bool {
+        self.0
+            .shared()
+            .viewers
+            .iter()
+            .any(|viewer| viewer.strong_count() > 0)
     }
 
-    fn commit(
-        &self,
-        serving: &Serving,
-        PreparedDraft { draft, images }: PreparedDraft,
-    ) -> Result<(), KeepLocallyError> {
-        let kept = *self.0.kept();
-        let scope = &self.0.scope;
-        let holder = kept.slot().map_or(Holder::Newcomer, Holder::Owner);
-        let kept_in = |slot: Slot| match kept {
-            Kept::Nothing => Kept::Written(slot),
-            kept @ (Kept::Recovered(_) | Kept::Written(_) | Kept::Unforgotten(_)) => kept,
+    fn unsettled(&self) -> bool {
+        let shared = self.0.shared();
+        shared.state.working() || self.0.saved.load(Ordering::Acquire) != shared.version
+    }
+
+    pub fn save(&self) -> editor_core::runtime::JoinHandle<bool> {
+        let draft = self.clone();
+        runtime().spawn_blocking(move || draft.save_now())
+    }
+
+    fn save_now(&self) -> bool {
+        let keeper = &self.0.keeper;
+        let writing = keeper.writing();
+        let (version, kept) = {
+            let shared = self.0.shared();
+            (shared.version, shared.state.kept())
         };
-        match serving.keep(draft, &images, holder) {
-            Ok(slot) => {
-                *self.0.kept() = kept_in(slot);
-                match slot {
-                    Slot::Record => tracing::warn!(
-                        host = %self.0.host,
-                        %scope,
-                        "kept an unsaved draft on this device until Forge can take it"
-                    ),
-                    Slot::Beside(_) => tracing::warn!(
-                        host = %self.0.host,
-                        %scope,
-                        "kept an unsaved draft on this device beside another draft kept for the same thread"
-                    ),
-                }
-                Ok(())
-            }
-            Err(source) => {
-                if let Some(slot) = source.published() {
-                    *self.0.kept() = kept_in(slot);
-                }
-                let error = KeepLocallyError::Spool(source);
-                tracing::error!(
-                    host = %self.0.host,
-                    %scope,
-                    error = %::diagnostics::chain(&error),
-                    "couldn't keep an unsaved draft on this device; holding it in memory"
-                );
-                Err(error)
-            }
+        if self.0.saved.load(Ordering::Acquire) == version {
+            return true;
         }
-    }
-
-    fn rekeep(&self) {
-        if *self.0.kept() == Kept::Nothing {
-            return;
+        let result = match kept {
+            Some(kept) => keeper.shelf.keep(&self.0.id, kept),
+            None => keeper.shelf.forget(&self.0.id),
+        };
+        let kept = keeper.settle(&self.0.id, result);
+        if kept {
+            self.0.saved.store(version, Ordering::Release);
         }
-        let Some(keeping) = Keeping::of(&self.0, &self.0.shared()) else {
-            return;
-        };
-        let Keeping { turn, snapshot } = keeping;
-        let kept = self.on_device(move |session| {
-            let prepared = read_images(&session.0.host, snapshot);
-            let serving = turn.wait();
-            (session.commit(&serving, prepared), serving)
-        });
-        let Some(holdings) = self.0.held_by.holdings.upgrade() else {
-            tracing::warn!(
-                host = %self.0.host,
-                scope = %self.0.scope,
-                "keeping a draft on this device after its drafts closed; a failure is only logged"
-            );
-            return;
-        };
-        lock_holdings(&holdings).hold(self, Hold::Keeping(kept), Standing::Open);
-    }
-
-    fn on_device(
-        &self,
-        keep: impl FnOnce(&Self) -> (Result<(), KeepLocallyError>, Serving) + Send + 'static,
-    ) -> std::sync::mpsc::Receiver<Result<(), KeepLocallyError>> {
-        let (sender, kept) = std::sync::mpsc::sync_channel(1);
-        let session = self.clone();
-        runtime().spawn_blocking(move || {
-            let (result, serving) = keep(&session);
-            if sender.send(result).is_err() {
-                tracing::info!(
-                    host = %session.0.host,
-                    scope = %session.0.scope,
-                    "a draft finished on this device after its drafts were closed"
-                );
-            }
-            drop(serving);
-            match session.0.held_by.wake.send(()) {
-                Ok(())
-                | Err(
-                    aqua::mailbox::SendError::Full(()) | aqua::mailbox::SendError::Closed(()),
-                ) => {}
-            }
-        });
+        drop(writing);
         kept
     }
 
-    fn forget_recovered(&self, shared: &mut Shared) {
-        let kept = *self.0.kept();
-        if shared.forgetting
-            || !matches!(kept, Kept::Recovered(_) | Kept::Written(_))
-            || !shared.state.settled_with_forge()
-        {
-            return;
-        }
-        shared.forgetting = true;
-        let turn = self.0.spool.turn(&self.0.host, &self.0.scope);
-        let session = self.clone();
-        runtime().spawn_blocking(move || {
-            session.forget_acknowledged(&turn.wait());
-            session.mutate(|shared| shared.forgetting = false);
-        });
-    }
-
-    fn forget_acknowledged(&self, serving: &Serving) {
-        let Some(slot) = self.0.kept().slot() else {
-            return;
-        };
-        let scope = &self.0.scope;
-        let kept = match serving.forget(slot) {
-            Ok(()) => Kept::Nothing,
-            Err(error) if error.slot_freed() => {
-                tracing::error!(
-                    host = %self.0.host,
-                    %scope,
-                    error = %::diagnostics::chain(&error),
-                    "set aside a recovered draft that Forge has saved but couldn't remove it; removing it when this draft next opens"
-                );
-                Kept::Nothing
-            }
-            Err(error) => {
-                tracing::error!(
-                    host = %self.0.host,
-                    %scope,
-                    error = %::diagnostics::chain(&error),
-                    "couldn't remove a recovered draft that Forge has saved; trying again when the Editor closes"
-                );
-                Kept::Unforgotten(slot)
-            }
-        };
-        *self.0.kept() = kept;
-    }
-
-    pub fn adopt_image(&self, upload: PendingUpload) {
-        self.adopt_images(vec![upload]);
-    }
-
     pub(crate) fn adopt_images(&self, uploads: Vec<PendingUpload>) {
-        self.mutate(|shared| {
-            for upload in uploads {
-                shared.state.adopt(upload);
-            }
+        for mut upload in uploads {
+            let key = self.mutate(|shared| shared.state.adopt(&mut upload));
+            self.keep_adopted(key, upload);
+        }
+    }
+
+    fn keep_adopted(&self, key: AdoptionKey, upload: PendingUpload) {
+        let session = self.clone();
+        let images = self.0.keeper.shelf.clone();
+        runtime().spawn(async move {
+            let kept = editor_core::runtime::spawn_blocking(move || {
+                let bytes = upload.read().map_err(AdoptImageError::Read)?;
+                let webp = super::encode::to_webp(&bytes).map_err(AdoptImageError::Convert)?;
+                images.keep_image(&webp).map_err(AdoptImageError::Keep)
+            })
+            .await;
+            let result = match kept {
+                Ok(result) => result,
+                Err(stopped) => Err(AdoptImageError::Task(stopped)),
+            };
+            session.mutate(|shared| {
+                if let Some(image) = shared.state.adopted(key, result) {
+                    shared.emit(&SessionEvent::ImageAdopted(Arc::new(image)));
+                }
+            });
+            session.flush();
         });
-        self.start_uploads();
     }
 
     pub(crate) fn dismiss_lost(&self, key: LostKey) {
         self.mutate(|shared| shared.state.dismiss_lost(key));
+        self.flush();
     }
 
-    async fn read_and_upload(
-        &self,
-        key: AdoptionKey,
-        image: AdoptedImage,
-    ) -> Result<BlobHash, AdoptImageError> {
-        let bytes = match image {
-            AdoptedImage::Read(bytes) => bytes,
-            AdoptedImage::Unread(upload) => {
-                let bytes: Arc<[u8]> = editor_core::runtime::spawn_blocking(move || upload.read())
-                    .await
-                    .map_err(AdoptImageError::ReadTask)?
-                    .map_err(AdoptImageError::Read)?
-                    .into();
-                self.mutate(|shared| shared.state.image_read(key, Arc::clone(&bytes)));
-                bytes
-            }
-        };
-        upload_image(bytes, self.0.client.clone())
-            .await
-            .map_err(AdoptImageError::from)
-    }
-
-    fn start_uploads(&self) {
-        let uploads = self.0.shared().state.next_uploads();
-        for (key, image) in uploads {
-            let session = self.clone();
-            let span = tracing::info_span!("adopt_image", host = %session.0.host);
-            runtime().spawn(
-                async move {
-                    let cancelled = session.0.cancelled.clone();
-                    let result = tokio::select! {
-                        biased;
-                        () = cancelled.cancelled() => Err(AdoptImageError::Closed),
-                        result = session.read_and_upload(key, image) => result,
-                    };
-                    session.mutate(|shared| {
-                        if let Some(image) = shared.state.adopted(key, result) {
-                            shared.emit(&SessionEvent::ImageAdopted(Arc::new(image)));
-                        }
-                    });
-                    session.flush();
-                }
-                .instrument(span),
-            );
-        }
-    }
-
-    fn recover(&self, turn: Turn, holdings: &Mutex<Holdings>) {
-        let inner = &self.0;
-        let serving = turn.wait();
-        let held = lock_holdings(holdings).take_back(&inner.host, &inner.scope);
-        let recovery = Recovery::read(
-            &serving,
-            &inner.host,
-            &inner.scope,
-            held.and_then(|held| held.hand_over()),
-        );
-        if let Err(error) = serving.sweep_tombstones() {
-            tracing::error!(
-                host = %inner.host,
-                scope = %inner.scope,
-                error = %::diagnostics::chain(&error),
-                "couldn't remove drafts set aside on this device; trying again when this draft next opens"
-            );
-        }
-        *inner.kept() = recovery.kept;
-        self.mutate(|shared| recovery.apply(&inner.host, &inner.scope, &mut shared.state));
-        drop(serving);
-        self.pump();
-    }
-
-    fn retiring(&self) -> Turn {
-        self.mutate(|shared| {
-            if let Some(timer) = shared.timer.take() {
-                timer.abort();
-            }
-        });
-        self.0.cancelled.cancel();
-        self.0.spool.turn(&self.0.host, &self.0.scope)
-    }
-
-    fn retire(&self) -> std::sync::mpsc::Receiver<Result<(), KeepLocallyError>> {
-        let turn = self.retiring();
-        self.on_device(move |session| {
-            let serving = turn.wait();
-            (session.retire_within(&serving, read_images), serving)
-        })
-    }
-
-    fn retire_within(
-        &self,
-        serving: &Serving,
-        mut prepare: impl FnMut(&HostId, Snapshot) -> PreparedDraft,
-    ) -> Result<(), KeepLocallyError> {
-        loop {
-            let version = self.0.shared().version;
-            self.settle_within(serving, &mut prepare)?;
-            let shared = self.0.shared();
-            if shared.version == version {
-                self.publish(shared, |shared| shared.state.remove());
-                return Ok(());
-            }
-        }
-    }
-
-    fn unsettled_on_device(&self) -> bool {
-        self.read(DraftSession::keepable) || *self.0.kept() != Kept::Nothing
-    }
-
-    fn settle_on_device(&self) -> editor_core::runtime::JoinHandle<Result<bool, KeepLocallyError>> {
-        let turn = self.0.spool.turn(&self.0.host, &self.0.scope);
-        let session = self.clone();
-        runtime().spawn_blocking(move || session.settle_within(&turn.wait(), read_images))
-    }
-
-    fn settle_within(
-        &self,
-        serving: &Serving,
-        prepare: impl FnOnce(&HostId, Snapshot) -> PreparedDraft,
-    ) -> Result<bool, KeepLocallyError> {
-        let (snapshot, settled) = {
-            let shared = self.0.shared();
-            (
-                shared.state.keepable().then(|| Snapshot::of(&shared.state)),
-                shared.state.settled_with_forge(),
-            )
-        };
-        let Some(snapshot) = snapshot else {
-            if settled {
-                self.forget_acknowledged(serving);
-            }
-            return Ok(false);
-        };
-        self.commit(serving, prepare(&self.0.host, snapshot))
-            .map(|()| true)
-    }
-
-    fn hand_over(&self) -> Option<(KeptDraft, Vec<PendingUpload>, Kept)> {
-        let shared = self.0.shared();
-        let mut snapshot = shared
-            .state
-            .keepable()
-            .then(|| Snapshot::of(&shared.state))?;
-        let kept = *self.0.kept();
-        self.publish(shared, |shared| shared.state.remove());
-        let mut positions = std::mem::take(&mut snapshot.draft.positions).into_iter();
-        let images = snapshot
-            .images
-            .into_iter()
-            .map(|(_, image)| {
-                let mut upload = match image {
-                    AdoptedImage::Unread(upload) => upload,
-                    AdoptedImage::Read(bytes) => PendingUpload::kept(bytes.to_vec()),
-                };
-                upload.positions = positions
-                    .next()
-                    .expect("invariant: each live upload has its own list of positions");
-                upload
-            })
-            .collect();
-        Some((snapshot.draft, images, kept))
-    }
-
-    pub(crate) fn take_unrecovered(&self) -> Vec<Unrecovered> {
-        self.0.shared().state.take_unrecovered()
-    }
-
+    #[must_use]
     pub fn subscribe(&self) -> watch::Receiver<u64> {
         self.0.changed.subscribe()
     }
@@ -1323,63 +717,28 @@ impl DraftHandle {
     }
 
     fn mutate<T>(&self, update: impl FnOnce(&mut Shared) -> T) -> T {
-        self.publish(self.0.shared(), update)
-    }
-
-    fn publish<T>(
-        &self,
-        mut shared: MutexGuard<'_, Shared>,
-        update: impl FnOnce(&mut Shared) -> T,
-    ) -> T {
+        let mut shared = self.0.shared();
         let sending = shared.state.in_flight_message();
         let updated = update(&mut shared);
         if let Some((thread, item)) = sending
-            && shared.state.in_flight_message().is_none()
             && shared.state.send_failed()
         {
-            if let Some(receipt) = shared.outgoing.receipt.take() {
+            if let Some(receipt) = shared.receipt.take() {
                 let problem = shared
                     .state
                     .error()
-                    .unwrap_or_else(|| editor_core::Problem::new("Couldn't send the message."));
+                    .unwrap_or_else(|| Problem::new("Couldn't send the message."));
                 receipt.settle(SendSettlement::HandedBack(editor_core::HandBack::Failed(
                     problem,
                 )));
             }
             shared.emit(&SessionEvent::HandedBack { thread, item });
         }
-        self.forget_recovered(&mut shared);
-        shared.emit(&SessionEvent::Changed);
-        shared.version = shared.version.wrapping_add(1);
-        let version = shared.version;
-        drop(shared);
-        self.0.changed.send_replace(version);
+        self.publish(shared);
         updated
     }
 
-    pub fn queue(&self, body: DraftBody, seen: u64, uploading: bool) {
-        self.queue_locked(self.0.shared(), body, seen, uploading);
-    }
-
-    fn queue_locked(
-        &self,
-        mut shared: MutexGuard<'_, Shared>,
-        body: DraftBody,
-        seen: u64,
-        uploading: bool,
-    ) {
-        if !shared.state.queue(body, seen, uploading) {
-            return;
-        }
-        if let Some(timer) = shared.timer.take() {
-            timer.abort();
-        }
-        let session = self.clone();
-        let task = runtime().spawn(async move {
-            editor_core::runtime::defer(SAVE_DELAY).await;
-            session.flush();
-        });
-        shared.timer = Some(task.abort_handle());
+    fn publish(&self, mut shared: MutexGuard<'_, Shared>) {
         shared.emit(&SessionEvent::Changed);
         shared.version = shared.version.wrapping_add(1);
         let version = shared.version;
@@ -1387,209 +746,113 @@ impl DraftHandle {
         self.0.changed.send_replace(version);
     }
 
-    pub(crate) fn flush(&self) {
-        self.mutate(|shared| {
-            if let Some(timer) = shared.timer.take() {
-                timer.abort();
-            }
+    pub fn queue(&self, body: DraftBody, seen: u64) {
+        self.queue_locked(self.0.shared(), body, seen);
+    }
+
+    fn queue_locked(&self, mut shared: MutexGuard<'_, Shared>, body: DraftBody, seen: u64) {
+        if !shared.state.queue(body, seen, artisan_api::now()) {
+            return;
+        }
+        shared.stop_timer();
+        let session = self.clone();
+        let task = runtime().spawn(async move {
+            editor_core::runtime::defer(SAVE_DELAY).await;
+            drop(session.save());
         });
-        self.pump();
+        shared.timer = Some(task.abort_handle());
+        self.publish(shared);
+    }
+
+    pub(crate) fn flush(&self) {
+        let dirty = {
+            let mut shared = self.0.shared();
+            shared.stop_timer();
+            self.0.saved.load(Ordering::Acquire) != shared.version
+        };
+        if dirty {
+            drop(self.save());
+        }
     }
 
     pub fn submit(
         &self,
+        host: HostId,
+        client: ForgeClient,
         submission: Submission,
         receipt: Option<SendReceipt>,
     ) -> Result<Submission, SendRefusal> {
-        let submission = self.mutate(|shared| {
-            shared.state.submit(submission).map(|()| {
-                let accepted = shared
-                    .state
-                    .outgoing_submission()
-                    .cloned()
-                    .expect("invariant: a message just submitted is the outgoing one");
-                shared.outgoing.receipt = receipt.map(|mut receipt| {
-                    receipt.bind();
-                    receipt
-                });
-                accepted
-            })
+        let accepted = self.mutate(|shared| {
+            shared.state.submit(host, submission)?;
+            shared.receipt = receipt.map(|mut receipt| {
+                receipt.bind();
+                receipt
+            });
+            Ok(shared
+                .state
+                .outgoing_submission()
+                .cloned()
+                .expect("invariant: a message just submitted is the outgoing one"))
         })?;
         self.flush();
-        Ok(submission)
+        self.post(client, accepted.clone());
+        Ok(accepted)
     }
 
-    pub fn retry(&self) {
-        self.mutate(|shared| shared.state.retry());
-        self.flush();
-    }
-
-    pub(crate) fn keep_local(&self) {
-        let mut rejected = None;
-        self.mutate(|shared| rejected = shared.state.keep_local());
-        if let Some(slot) = rejected {
-            self.carry_out(Choice::Discard(slot));
-        }
-        self.flush();
-    }
-
-    pub(crate) fn use_remote(&self) {
-        let mut chosen = None;
-        self.mutate(|shared| chosen = shared.state.use_remote());
-        if let Some(slot) = chosen {
-            self.carry_out(Choice::Adopt(slot));
-            self.flush();
+    fn resume(&self, host: &HostData) {
+        let resumption = self.mutate(|shared| shared.state.resume(&host.id));
+        match resumption {
+            Resumption::Nothing => {}
+            Resumption::HandedBack => self.flush(),
+            Resumption::Post(submission) => self.post(host.client.clone(), *submission),
         }
     }
 
-    fn carry_out(&self, choice: Choice) {
-        let (turn, snapshot) = {
-            let shared = self.0.shared();
-            (
-                self.0.spool.turn(&self.0.host, &self.0.scope),
-                shared
-                    .state
-                    .keeping_set_aside()
-                    .then(|| Snapshot::of(&shared.state)),
-            )
-        };
+    fn post(&self, client: ForgeClient, submission: Submission) {
         let session = self.clone();
-        runtime().spawn_blocking(move || {
-            let prepared = snapshot.map(|snapshot| read_images(&session.0.host, snapshot));
-            let serving = turn.wait();
-            let rejected = session.choose(choice);
-            let kept = prepared.map(|draft| session.commit(&serving, draft));
-            match (kept, rejected) {
-                (Some(Err(error)), _) => tracing::error!(
-                    host = %session.0.host,
-                    scope = %session.0.scope,
-                    which = choice.which(),
-                    error = %::diagnostics::chain(&error),
-                    "couldn't keep the messages sent from a draft the user set aside on this device; sending them anyway and leaving that draft where it is"
-                ),
-                (Some(Ok(())) | None, Some(slot)) => session.discard(&serving, slot, choice),
-                (Some(Ok(())) | None, None) => {}
-            }
-            drop(serving);
-            session.mutate(|shared| shared.state.set_aside_kept());
-            session.pump();
-        });
-    }
-
-    fn choose(&self, choice: Choice) -> Option<Slot> {
-        let mut kept = self.0.kept();
-        match choice {
-            Choice::Discard(slot) => Some(Slot::Beside(slot)),
-            Choice::Adopt(slot) => {
-                let replaced = kept.slot();
-                *kept = Kept::Recovered(Slot::Beside(slot));
-                replaced
-            }
-        }
-    }
-
-    fn discard(&self, serving: &Serving, slot: Slot, choice: Choice) {
-        let inner = &self.0;
-        let which = choice.which();
-        match serving.forget(slot) {
-            Ok(()) => {}
-            Err(error) if error.slot_freed() => tracing::error!(
-                host = %inner.host,
-                scope = %inner.scope,
-                which,
-                error = %::diagnostics::chain(&error),
-                "set aside a draft the user chose against but couldn't remove it; removing it when this draft next opens"
-            ),
-            Err(error) => tracing::error!(
-                host = %inner.host,
-                scope = %inner.scope,
-                which,
-                error = %::diagnostics::chain(&error),
-                "couldn't set aside a draft the user chose against; it is offered again when this draft next opens"
-            ),
-        }
-    }
-
-    fn pump(&self) {
-        self.start_uploads();
-        let operation = self.0.shared().state.next_operation();
-        let Some(operation) = operation else {
-            return;
-        };
-        let session = self.clone();
-        let span = tracing::info_span!("draft", host = %session.0.host);
+        let span = tracing::info_span!(
+            "send_message",
+            draft = %self.0.id,
+            thread = %submission.thread,
+            message = %submission.message.id
+        );
         runtime().spawn(
             async move {
                 let cancelled = session.0.cancelled.clone();
                 tokio::select! {
                     biased;
                     () = cancelled.cancelled() => {}
-                    () = session.perform(operation) => {}
+                    () = session.perform(client, submission) => {}
                 }
             }
             .instrument(span),
         );
     }
 
-    async fn perform(self, operation: Operation) {
-        let session = self;
-        let client = &session.0.client;
-        match operation {
-            Operation::Load => {
-                let result = client.draft(&session.0.scope).await;
-                session.mutate(|shared| shared.state.loaded(result));
-            }
-            Operation::Write {
-                expected_revision,
-                body,
-            } => {
-                let request = WriteDraft {
-                    expected_revision,
-                    body: body.to_wire(),
-                };
-                let result = client.set_draft(&session.0.scope, &request).await;
-                session.mutate(|shared| shared.state.written(result));
-            }
-            Operation::PostSetAside(request) => {
-                let span = tracing::info_span!(
-                    "send_set_aside_message",
-                    thread = %request.thread,
-                    message = %request.message.id
-                );
-                let result = post(client, &request).instrument(span).await;
-                let mut handed_back = false;
-                session.mutate(|shared| handed_back = shared.state.posted_set_aside(result));
-                if handed_back {
-                    session.rekeep();
+    async fn perform(&self, client: ForgeClient, submission: Submission) {
+        let result = post(&client, &self.0.keeper.shelf, &submission).await;
+        let accepted = result.is_ok();
+        self.mutate(|shared| {
+            shared.state.posted(result);
+            if accepted {
+                if let Some(receipt) = shared.receipt.take() {
+                    receipt.settle(SendSettlement::Accepted);
                 }
-            }
-            Operation::Post(request) => {
-                let span = tracing::info_span!(
-                    "send_message",
-                    thread = %request.thread,
-                    message = %request.message.id
-                );
-                let result = post(client, &request).instrument(span).await;
-                let accepted = result.is_ok();
-                session.mutate(|shared| {
-                    shared.state.posted(result, request.thread.clone());
-                    if accepted && let Some(receipt) = shared.outgoing.receipt.take() {
-                        receipt.settle(SendSettlement::Accepted);
-                    }
-                    if accepted && !shared.state.removed() {
-                        shared.emit(&SessionEvent::Accepted {
-                            thread: request.thread,
-                            item: request.message.id,
-                        });
-                    }
+                shared.emit(&SessionEvent::Accepted {
+                    thread: submission.thread,
+                    item: submission.message.id,
                 });
             }
-        }
-        session.pump();
+        });
+        self.flush();
     }
 }
 
-async fn post(client: &ForgeClient, request: &Submission) -> Result<(), PostMessageError> {
+async fn post(
+    client: &ForgeClient,
+    shelf: &Shelf,
+    request: &Submission,
+) -> Result<(), PostMessageError> {
     if let Some(create) = &request.create {
         client
             .create_thread(create)
@@ -1599,21 +862,58 @@ async fn post(client: &ForgeClient, request: &Submission) -> Result<(), PostMess
                 source,
             })?;
     }
-    client
-        .send_message(&request.thread, &request.message)
-        .await
-        .map(drop)
-        .map_err(|source| PostMessageError::Send {
+    let mut supplied: HashSet<BlobHash> = HashSet::new();
+    loop {
+        let Err(source) = client.send_message(&request.thread, &request.message).await else {
+            return Ok(());
+        };
+        if let Some(Failure::Run(RunFailure::ImageMissing { blob })) = source.refused()
+            && supplied.insert(blob.clone())
+            && supply_image(client, shelf, &request.message.id, blob.clone()).await?
+        {
+            continue;
+        }
+        return Err(PostMessageError::Send {
             thread: request.thread.clone(),
             message: request.message.id.clone(),
+            source,
+        });
+    }
+}
+
+async fn supply_image(
+    client: &ForgeClient,
+    shelf: &Shelf,
+    message: &ItemId,
+    image: BlobHash,
+) -> Result<bool, PostMessageError> {
+    let (shelf, wanted) = (shelf.clone(), image.clone());
+    let kept = editor_core::runtime::spawn_blocking(move || shelf.image(&wanted))
+        .await
+        .map_err(|source| PostMessageError::ReadTask {
+            message: message.clone(),
+            image: image.clone(),
+            source,
+        })?
+        .map_err(|source| PostMessageError::ReadImage {
+            message: message.clone(),
+            image: image.clone(),
+            source,
+        })?;
+    let Some(webp) = kept else {
+        return Ok(false);
+    };
+    client
+        .put_blob(webp)
+        .await
+        .map(|_| true)
+        .map_err(|source| PostMessageError::SendImage {
+            message: message.clone(),
+            image,
             source,
         })
 }
 
 #[cfg(test)]
-#[path = "../../tests/composer/persistence/deadline.rs"]
-mod deadline_tests;
-
-#[cfg(test)]
-#[path = "../../tests/composer/persistence/recovery.rs"]
-mod recovery_tests;
+#[path = "../../tests/composer/persistence.rs"]
+mod tests;

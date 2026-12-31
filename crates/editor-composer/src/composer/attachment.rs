@@ -1,51 +1,25 @@
+use super::shelf::{KeepImageError, ReadKeptImageError, Shelf};
 use artisan_api::{BlobHash, MAX_MESSAGE_IMAGES};
 use web_time::Instant;
 
-enum Input {
-    Encoded,
-    Uploaded(BlobHash),
-    Failed(String),
-}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum State {
     Encoding,
-    Uploading,
+    Uploading(BlobHash),
     Ready(BlobHash),
     Failed(String),
 }
 impl State {
     pub(crate) const fn hash(&self) -> Option<&BlobHash> {
         match self {
-            Self::Ready(hash) => Some(hash),
-            Self::Encoding | Self::Uploading | Self::Failed(_) => None,
+            Self::Uploading(hash) | Self::Ready(hash) => Some(hash),
+            Self::Encoding | Self::Failed(_) => None,
         }
     }
     pub(crate) fn failure(&self) -> Option<&str> {
         match self {
             Self::Failed(reason) => Some(reason),
-            Self::Encoding | Self::Uploading | Self::Ready(_) => None,
-        }
-    }
-    fn accept(&mut self, input: &Input) -> bool {
-        match (&self, input) {
-            (Self::Encoding, Input::Encoded) => {
-                *self = Self::Uploading;
-                true
-            }
-            (Self::Uploading, Input::Uploaded(hash)) => {
-                *self = Self::Ready(hash.clone());
-                false
-            }
-            (Self::Encoding | Self::Uploading, Input::Failed(reason)) => {
-                *self = Self::Failed(reason.clone());
-                false
-            }
-            (Self::Encoding, Input::Uploaded(_))
-            | (Self::Uploading, Input::Encoded)
-            | (
-                Self::Ready(_) | Self::Failed(_),
-                Input::Encoded | Input::Uploaded(_) | Input::Failed(_),
-            ) => false,
+            Self::Encoding | Self::Uploading(_) | Self::Ready(_) => None,
         }
     }
 }
@@ -91,16 +65,6 @@ pub enum ReadImageError {
         #[source]
         source: std::io::Error,
     },
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum UploadImageError {
-    #[error("the image conversion task stopped")]
-    Task(#[source] editor_core::runtime::JoinError),
-    #[error("convert the image")]
-    Encode(#[source] super::encode::EncodeError),
-    #[error("upload the image to Forge")]
-    Put(#[source] editor_core::client::CallError),
 }
 
 impl Source {
@@ -215,21 +179,6 @@ impl PendingUpload {
     }
 }
 
-pub(crate) async fn upload_image(
-    bytes: Arc<[u8]>,
-    client: ForgeClient,
-) -> Result<BlobHash, UploadImageError> {
-    let webp = editor_core::runtime::spawn_blocking(move || super::encode::to_webp(&bytes))
-        .await
-        .map_err(UploadImageError::Task)?
-        .map_err(UploadImageError::Encode)?;
-    client
-        .put_blob(webp)
-        .await
-        .map(|blob| blob.hash)
-        .map_err(UploadImageError::Put)
-}
-
 static NEXT_KEY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn next_key() -> u64 {
@@ -244,7 +193,7 @@ impl Attachment {
     }
 
     pub(crate) const fn preparing(&self) -> bool {
-        matches!(self.state, State::Encoding | State::Uploading)
+        matches!(self.state, State::Encoding | State::Uploading(_))
     }
 
     pub(crate) fn waiting(&self, now: Instant) -> bool {
@@ -274,12 +223,18 @@ enum ConvertAttachmentError {
     Task(#[source] editor_core::runtime::JoinError),
     #[error(transparent)]
     Encode(super::encode::EncodeError),
+    #[error("keep the image on this device")]
+    Keep(#[source] KeepImageError),
 }
 
 #[derive(Debug, thiserror::Error)]
-enum UploadAttachmentError {
-    #[error("Upload failed")]
-    Put(#[source] editor_core::client::CallError),
+enum LoadPreviewError {
+    #[error("the task reading the kept image stopped")]
+    Task(#[source] editor_core::runtime::JoinError),
+    #[error("read the kept image")]
+    Read(#[source] ReadKeptImageError),
+    #[error("load the image from Forge")]
+    Load(#[source] editor_core::client::CallError),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -322,14 +277,17 @@ impl SourceImage {
     }
 }
 
+struct RestoredImage {
+    webp: Vec<u8>,
+    permit: tokio::sync::OwnedSemaphorePermit,
+    upload: bool,
+}
+
 enum Completion {
     Read(u64, Result<SourceImage, LoadAttachmentError>),
-    Converted(u64, Result<Vec<u8>, ConvertAttachmentError>),
-    Uploaded(u64, Result<BlobHash, UploadAttachmentError>),
-    Restored(
-        u64,
-        Result<(Vec<u8>, tokio::sync::OwnedSemaphorePermit), editor_core::client::CallError>,
-    ),
+    Converted(u64, Result<(BlobHash, Vec<u8>), ConvertAttachmentError>),
+    Uploaded(u64, Result<(), editor_core::client::CallError>),
+    Restored(u64, Result<RestoredImage, LoadPreviewError>),
 }
 
 #[derive(Debug)]
@@ -340,13 +298,14 @@ pub struct Attachments {
     pub(crate) shake: Option<(u64, Instant)>,
     pub(crate) notice: Option<editor_core::Problem>,
     client: ForgeClient,
+    shelf: Shelf,
     conversions: Arc<tokio::sync::Semaphore>,
     previews: Arc<tokio::sync::Semaphore>,
     delivery: Delivery<Completion>,
 }
 
 impl Attachments {
-    pub fn new(client: ForgeClient) -> Self {
+    pub fn new(client: ForgeClient, shelf: Shelf) -> Self {
         Self {
             items: Vec::new(),
             erased: Vec::new(),
@@ -354,6 +313,7 @@ impl Attachments {
             shake: None,
             notice: None,
             client,
+            shelf,
             conversions: Arc::new(tokio::sync::Semaphore::new(2)),
             previews: Arc::new(tokio::sync::Semaphore::new(2)),
             delivery: Delivery::new(
@@ -449,15 +409,13 @@ impl Attachments {
         let client = self.client.clone();
         let sender = self.delivery.sender();
         let previews = Arc::clone(&self.previews);
+        let images = self.shelf.clone();
         let task = runtime().spawn(async move {
             let permit = previews
                 .acquire_owned()
                 .await
                 .expect("invariant: the draft preview pool stays open");
-            let result = client
-                .blob(&hash, artisan_api::ImageSize::Original)
-                .await
-                .map(|bytes| (bytes, permit));
+            let result = restored(client, images, hash, permit).await;
             sender.offer(Completion::Restored(key, result)).await;
         });
         let item = self
@@ -537,7 +495,13 @@ impl Attachments {
     pub(crate) fn uploading(&self) -> bool {
         self.items
             .iter()
-            .any(|item| matches!(item.state, State::Encoding | State::Uploading))
+            .any(|item| matches!(item.state, State::Encoding | State::Uploading(_)))
+    }
+
+    fn unfinished(&self) -> bool {
+        self.items
+            .iter()
+            .any(|item| matches!(item.state, State::Encoding))
     }
 
     pub fn take_unfinished(&mut self) -> Vec<PendingUpload> {
@@ -545,7 +509,7 @@ impl Attachments {
     }
 
     pub(crate) fn take_unfinished_in(&mut self, text: &str) -> Vec<PendingUpload> {
-        if !self.uploading() {
+        if !self.unfinished() {
             return Vec::new();
         }
         let ready: Vec<_> = self
@@ -557,7 +521,7 @@ impl Attachments {
         let mut pending = super::image_marks::pending(text, &ready);
         self.items
             .iter_mut()
-            .filter(|item| matches!(item.state, State::Encoding | State::Uploading))
+            .filter(|item| matches!(item.state, State::Encoding))
             .filter_map(|item| {
                 item.origin.take().map(|origin| PendingUpload {
                     positions: std::mem::take(pending.entry(item.mark()).or_default()),
@@ -663,14 +627,20 @@ impl Attachments {
                         });
                         item.shown = true;
                         let sender = self.delivery.sender();
+                        let images = self.shelf.clone();
                         let task = runtime().spawn(async move {
                             let result = editor_core::runtime::spawn_blocking(move || {
                                 let _permit = permit;
-                                super::encode::to_webp(&bytes)
+                                let webp = super::encode::to_webp(&bytes)
+                                    .map_err(ConvertAttachmentError::Encode)?;
+                                let hash = images
+                                    .keep_image(&webp)
+                                    .map_err(ConvertAttachmentError::Keep)?;
+                                Ok((hash, webp))
                             })
                             .await
                             .map_err(ConvertAttachmentError::Task)
-                            .and_then(|result| result.map_err(ConvertAttachmentError::Encode));
+                            .and_then(std::convert::identity);
                             sender.offer(Completion::Converted(key, result)).await;
                         });
                         item.task = Some(task.abort_handle());
@@ -679,26 +649,17 @@ impl Attachments {
                 Completion::Converted(key, result) => {
                     if let Some(item) = find_item(&mut self.items, &mut self.erased, key) {
                         match result {
-                            Ok(bytes) => {
-                                match assets.decode_preview(bytes.clone()) {
+                            Ok((hash, webp)) => {
+                                match assets.decode_preview(webp.clone()) {
                                     Ok(preview) => item.pending_preview = Some(preview),
                                     Err(error) => {
                                         item.preview_error = Some(diagnostics::chain(&error));
                                     }
                                 }
-                                if item.state.accept(&Input::Encoded) {
-                                    let client = self.client.clone();
-                                    let sender = self.delivery.sender();
-                                    let task = runtime().spawn(async move {
-                                        let result = client
-                                            .put_blob(bytes)
-                                            .await
-                                            .map(|blob| blob.hash)
-                                            .map_err(UploadAttachmentError::Put);
-                                        sender.offer(Completion::Uploaded(key, result)).await;
-                                    });
-                                    item.task = Some(task.abort_handle());
-                                }
+                                item.origin = None;
+                                item.state = State::Uploading(hash);
+                                item.task =
+                                    Some(upload(&self.client, self.delivery.sender(), key, webp));
                             }
                             Err(error) => {
                                 fail(item, &error);
@@ -707,23 +668,37 @@ impl Attachments {
                     }
                 }
                 Completion::Uploaded(key, result) => {
-                    if let Some(item) = find_item(&mut self.items, &mut self.erased, key) {
-                        match result {
-                            Ok(hash) => {
-                                item.origin = None;
-                                item.state.accept(&Input::Uploaded(hash));
-                            }
-                            Err(error) => {
-                                fail(item, &error);
-                            }
-                        }
+                    if let Err(error) = result {
+                        tracing::info!(
+                            key,
+                            error = %diagnostics::chain(&error),
+                            "couldn't send an image ahead of its message; it goes with the message"
+                        );
+                    }
+                    if let Some(item) = find_item(&mut self.items, &mut self.erased, key)
+                        && let State::Uploading(hash) = &item.state
+                    {
+                        item.state = State::Ready(hash.clone());
                     }
                 }
                 Completion::Restored(key, result) => {
                     if let Some(item) = find_item(&mut self.items, &mut self.erased, key) {
                         match result {
-                            Ok((bytes, permit)) => {
-                                match assets.decode_preview_with_guard(bytes, permit) {
+                            Ok(RestoredImage {
+                                webp,
+                                permit,
+                                upload: ahead,
+                            }) => {
+                                if ahead && let State::Ready(hash) = &item.state {
+                                    item.state = State::Uploading(hash.clone());
+                                    item.task = Some(upload(
+                                        &self.client,
+                                        self.delivery.sender(),
+                                        key,
+                                        webp.clone(),
+                                    ));
+                                }
+                                match assets.decode_preview_with_guard(webp, permit) {
                                     Ok(preview) => item.pending_preview = Some(preview),
                                     Err(error) => {
                                         item.preview_error = Some(diagnostics::chain(&error));
@@ -767,6 +742,47 @@ impl Attachments {
     }
 }
 
+async fn restored(
+    client: ForgeClient,
+    shelf: Shelf,
+    hash: BlobHash,
+    permit: tokio::sync::OwnedSemaphorePermit,
+) -> Result<RestoredImage, LoadPreviewError> {
+    let wanted = hash.clone();
+    let kept = editor_core::runtime::spawn_blocking(move || shelf.image(&wanted))
+        .await
+        .map_err(LoadPreviewError::Task)?
+        .map_err(LoadPreviewError::Read)?;
+    let upload = kept.is_some();
+    let webp = match kept {
+        Some(webp) => webp,
+        None => client
+            .blob(&hash, artisan_api::ImageSize::Original)
+            .await
+            .map_err(LoadPreviewError::Load)?,
+    };
+    Ok(RestoredImage {
+        webp,
+        permit,
+        upload,
+    })
+}
+
+fn upload(
+    client: &ForgeClient,
+    sender: editor_core::delivery::DeliverySender<Completion>,
+    key: u64,
+    webp: Vec<u8>,
+) -> editor_core::runtime::AbortHandle {
+    let client = client.clone();
+    runtime()
+        .spawn(async move {
+            let result = client.put_blob(webp).await.map(drop);
+            sender.offer(Completion::Uploaded(key, result)).await;
+        })
+        .abort_handle()
+}
+
 fn find_item<'a>(
     items: &'a mut [Attachment],
     erased: &'a mut [Attachment],
@@ -786,7 +802,7 @@ fn fail(item: &mut Attachment, error: &dyn std::error::Error) {
 
 fn settle_failed(item: &mut Attachment, reason: String) {
     tracing::warn!(key = item.key, name = %item.name, %reason, "pasted image failed");
-    item.state.accept(&Input::Failed(reason));
+    item.state = State::Failed(reason);
 }
 
 #[cfg(test)]

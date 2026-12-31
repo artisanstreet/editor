@@ -307,26 +307,3 @@ impl aqua::Application for RootFrames<'_> {
             .frame_completed(self.shell, self.ui, ctx, id, sequence);
     }
 }
-
-pub fn wait_for_draft(
-    session: &editor_aqua::composer::persistence::DraftHandle,
-    until: impl Fn(&editor_aqua::composer::draft_session::DraftSession) -> bool,
-) {
-    let mut changed = session.subscribe();
-    editor_aqua::core::runtime::runtime().block_on(async {
-        tokio::time::timeout(crate::wait::LIVENESS, async {
-            while !session.read(&until) {
-                changed
-                    .changed()
-                    .await
-                    .expect("draft updates stay open while the session is held");
-            }
-        })
-        .await
-        .expect("the draft reaches the expected state");
-    });
-}
-
-pub fn recovered(session: &editor_aqua::composer::persistence::DraftHandle) {
-    wait_for_draft(session, |state| !state.recovering());
-}

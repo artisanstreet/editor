@@ -466,7 +466,19 @@ impl RootViews {
             &workspace.titles,
             &shell.core,
             frame.theme,
-            self.sidebar_views.sidebar.inbox(&shell.core, frame.now),
+            crate::frame::inbox::Layers {
+                pane: self.sidebar_views.sidebar.inbox(&shell.core, frame.now),
+                notices: if self.sidebar_views.sidebar.searching() {
+                    crate::frame::notice_stack::Stacks::default()
+                } else {
+                    self.sidebar_notices.view(
+                        &frame.theme,
+                        &shell.core,
+                        workspace.unfinished_drafts(),
+                        frame.now,
+                    )
+                },
+            },
             frame.reduced,
             &self.tree_emit(workspace),
         ))

@@ -4,6 +4,7 @@ use axum::body::{Body, Bytes};
 use axum::http::{Method, Request, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use sha2::Digest as _;
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -56,6 +57,16 @@ impl HeldRequest {
         self.send(
             axum::Json(serde_json::to_value(value).expect("encode a stub answer")).into_response(),
         );
+    }
+
+    pub fn store_blob(self) -> artisan_api::BlobHash {
+        let hash = artisan_api::BlobHash(hex::encode(sha2::Sha256::digest(&self.body)));
+        let bytes = u64::try_from(self.body.len()).expect("a blob's length fits in 64 bits");
+        self.respond(artisan_api::BlobRef {
+            hash: hash.clone(),
+            bytes,
+        });
+        hash
     }
 
     pub fn no_content(self) {

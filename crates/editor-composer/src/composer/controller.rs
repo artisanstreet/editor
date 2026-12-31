@@ -1,7 +1,7 @@
 use super::{
     attachment::{Attachments, PendingUpload, Source},
     draft_body::{DraftBody, DraftPath, SavedFile},
-    draft_session::{DraftSession, LostKey, Submission, Unrecovered},
+    draft_session::{DraftHome, DraftSession, LostKey, Submission},
     file_upload::FileUploads,
     image_marks,
     mentions::Mentions,
@@ -105,12 +105,21 @@ impl ComposerTarget {
             Self::Thread { host, .. } | Self::NewThread { host, .. } => host,
         }
     }
-    pub fn scope(&self) -> String {
+    #[must_use]
+    pub fn home(&self) -> DraftHome {
         match self {
-            Self::Thread { thread, .. } => format!("thread:{thread}"),
-            Self::NewThread { project, .. } => {
-                format!("new:{}", project.as_ref().map_or("", ProjectId::as_str))
-            }
+            Self::Thread { host, thread } => DraftHome::Thread {
+                host: host.clone(),
+                thread: thread.clone(),
+            },
+            Self::NewThread { .. } => DraftHome::NewThread,
+        }
+    }
+
+    const fn chosen_project(&self) -> Option<&ProjectId> {
+        match self {
+            Self::NewThread { project, .. } => project.as_ref(),
+            Self::Thread { .. } => None,
         }
     }
 }
@@ -118,6 +127,7 @@ impl ComposerTarget {
 #[derive(Clone, Debug)]
 pub struct DraftFile {
     pub key: u64,
+    pub(crate) host: HostId,
     pub path: DraftPath,
     pub folder: bool,
 }
@@ -128,24 +138,13 @@ fn open_draft(
     target: &ComposerTarget,
 ) -> Option<DraftLease> {
     let host = core.host(target.host())?;
-    Some(sessions.open(
-        host.id.clone(),
-        host.instance(),
-        target.scope(),
-        host.client.clone(),
-    ))
+    Some(sessions.lease(target.home(), host))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SendState {
     Idle,
     AwaitingAttachments,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ForgeRetry {
-    Armed,
-    Spent,
 }
 
 pub struct Composer {
@@ -170,7 +169,6 @@ pub struct Composer {
     send_state: SendState,
     pub session: Option<DraftLease>,
     host_instance: Option<HostInstance>,
-    forge_retry: ForgeRetry,
     target_generation: u64,
     pub(crate) cancelling: bool,
     reclaim: ReclaimCancelled,
@@ -206,20 +204,16 @@ impl Composer {
     pub fn new(core: &Core, sessions: &mut DraftSessions, target: ComposerTarget) -> Self {
         let session = open_draft(core, sessions, &target);
         let mut editor = Editor::new("", Mode::Prompt);
-        editor.set_disabled(
-            session
-                .as_ref()
-                .is_none_or(|session| session.read(DraftSession::recovering)),
-        );
+        editor.set_disabled(session.is_none());
         let host_instance = core.host(target.host()).map(HostData::instance);
         let attachments = core
             .host(target.host())
-            .map(|host| Attachments::new(host.client.clone()));
+            .map(|host| Attachments::new(host.client.clone(), sessions.shelf()));
         let picker = PickerState::for_target(core, target.host());
         let shown_epoch = session
             .as_ref()
             .map_or(0, |session| session.read(DraftSession::epoch));
-        Self {
+        let mut composer = Self {
             target,
             editor: Rc::new(RefCell::new(editor)),
             questionnaire: QuestionnairePanel::default(),
@@ -241,7 +235,6 @@ impl Composer {
             send_state: SendState::Idle,
             session,
             host_instance,
-            forge_retry: ForgeRetry::Armed,
             target_generation: 0,
             cancelling: false,
             reclaim: ReclaimCancelled::Idle,
@@ -254,7 +247,50 @@ impl Composer {
             lost_chips: Vec::new(),
             sending_images: Vec::new(),
             thumbnails: super::mentions::Thumbnails::default(),
+        };
+        composer.show_draft(sessions);
+        composer
+    }
+
+    fn show_draft(&mut self, sessions: &mut DraftSessions) {
+        self.reconcile();
+        if self.project.is_some() && self.target.chosen_project().is_some() {
+            self.project = None;
+            self.save();
         }
+        if let Some(trouble) = sessions.take_trouble() {
+            self.notice = Some(trouble);
+        }
+    }
+
+    #[must_use]
+    pub fn draft(&self) -> Option<&super::shelf::DraftId> {
+        self.session.as_ref().map(|session| session.id())
+    }
+
+    #[must_use]
+    pub fn stashable(&self) -> bool {
+        self.draft_editable() && !self.questionnaire.writing_answer() && self.drafting()
+    }
+
+    pub fn stash(&mut self, core: &Core, sessions: &mut DraftSessions) -> bool {
+        if !self.stashable() {
+            return false;
+        }
+        let choice = (self.config.clone(), self.project.clone());
+        self.save();
+        self.hand_off_attachments();
+        if !self
+            .session
+            .as_ref()
+            .is_some_and(|session| sessions.stash(session.id()))
+        {
+            return false;
+        }
+        self.reopen(core, sessions);
+        (self.config, self.project) = choice;
+        self.save_edit();
+        true
     }
 
     pub fn set_target(
@@ -269,15 +305,28 @@ impl Composer {
             return;
         }
         self.hand_off_attachments();
-        if let Some(session) = &self.session {
-            session.flush();
+        let same_draft = self.target.home() == target.home();
+        let caret = same_draft.then(|| {
+            let editor = self.editor.borrow();
+            (editor.selection(), editor.selection_reversed())
+        });
+        self.target = target;
+        self.reopen(core, sessions);
+        if let Some((selection, reversed)) = caret {
+            let mut editor = self.editor.borrow_mut();
+            if editor.text().get(selection.clone()).is_some() {
+                editor.set_selection(selection, reversed);
+            }
         }
+    }
+
+    pub fn reopen(&mut self, core: &Core, sessions: &mut DraftSessions) {
+        self.hand_off_attachments();
         self.parked.clear();
         self.questionnaire = QuestionnairePanel::default();
         self.strip = super::goal_strip::StripState::default();
         self.mentions = Mentions::default();
-        self.picker = PickerState::for_target(core, target.host());
-        self.target = target;
+        self.picker = PickerState::for_target(core, self.target.host());
         self.target_generation = self.target_generation.wrapping_add(1);
         self.edit_revision = 0;
         self.cancelling = false;
@@ -304,19 +353,16 @@ impl Composer {
         self.host_instance = core.host(self.target.host()).map(HostData::instance);
         self.attachments = core
             .host(self.target.host())
-            .map(|host| Attachments::new(host.client.clone()));
+            .map(|host| Attachments::new(host.client.clone(), sessions.shelf()));
         let session = open_draft(core, sessions, &self.target);
-        self.editor.borrow_mut().set_disabled(
-            session
-                .as_ref()
-                .is_none_or(|session| session.read(DraftSession::recovering)),
-        );
+        self.editor.borrow_mut().set_disabled(session.is_none());
         self.shown_epoch = session
             .as_ref()
             .map_or(0, |session| session.read(DraftSession::epoch));
         self.lost_chips.clear();
         self.sending_images.clear();
         self.session = session;
+        self.show_draft(sessions);
     }
 
     fn hand_off_attachments(&mut self) {
@@ -339,9 +385,8 @@ impl Composer {
         }
         let session = self.session.as_ref().unwrap_or_else(|| {
             panic!(
-                "invariant: composer for {} on Forge {} only accepts images while it has a draft session",
-                self.target.scope(),
-                self.target.host()
+                "invariant: composer for {:?} only accepts images while it has a draft session",
+                self.target
             )
         });
         session.adopt_images(uploads);
@@ -537,15 +582,7 @@ impl Composer {
     pub fn draft_editable(&self) -> bool {
         self.session
             .as_ref()
-            .is_some_and(|session| session.read(|state| !state.sending() && !state.recovering()))
-    }
-
-    pub fn draft_restored(&self) -> bool {
-        self.draft_editable()
-            && self
-                .session
-                .as_ref()
-                .is_some_and(|session| session.read(|state| state.is_loaded() || state.halted()))
+            .is_some_and(|session| !session.read(DraftSession::sending))
     }
 
     pub(crate) fn metadata_ready(&self, host: &HostData) -> bool {
@@ -767,7 +804,7 @@ impl Composer {
                         continue;
                     }
                 };
-                if self.link_path(path, folder) {
+                if self.link_path(self.target.host().clone(), path, folder) {
                     self.edited();
                 }
             }
@@ -787,14 +824,20 @@ impl Composer {
             if shows_as_image(&path) {
                 self.add_image(Source::Path(path), name);
             } else {
-                self.uploads
-                    .start_from_path(self.target.clone(), host.client.clone(), name, path);
+                let Some(draft) = self.draft().cloned() else {
+                    return;
+                };
+                self.uploads.start_from_path(draft, host, name, path);
             }
         }
     }
 
-    pub(crate) fn link_path(&mut self, path: DraftPath, folder: bool) -> bool {
-        if let Some(existing) = self.files.iter().find(|file| file.path == path) {
+    pub(crate) fn link_path(&mut self, host: HostId, path: DraftPath, folder: bool) -> bool {
+        if let Some(existing) = self
+            .files
+            .iter()
+            .find(|file| file.path == path && file.host == host)
+        {
             self.file_shake = Some((existing.key, web_time::Instant::now()));
             return false;
         }
@@ -806,7 +849,12 @@ impl Composer {
         }
         let key = self.next_file_key;
         self.next_file_key = self.next_file_key.wrapping_add(1);
-        self.files.push(DraftFile { key, path, folder });
+        self.files.push(DraftFile {
+            key,
+            host,
+            path,
+            folder,
+        });
         true
     }
 
@@ -1263,6 +1311,7 @@ impl Composer {
                 .files
                 .iter()
                 .map(|file| SavedFile {
+                    host: Some(file.host.clone()),
                     path: file.path.clone(),
                     folder: file.folder,
                 })
@@ -1277,11 +1326,7 @@ impl Composer {
         let Some(session) = &self.session else {
             return;
         };
-        let uploading = self
-            .attachments
-            .as_ref()
-            .is_some_and(Attachments::uploading);
-        session.queue_edit(self.draft_body(), self.shown_epoch, uploading);
+        session.queue_edit(self.draft_body(), self.shown_epoch);
     }
 
     pub fn release_if_host_gone(&mut self, core: &Core) -> bool {
@@ -1308,21 +1353,8 @@ impl Composer {
         let Some(session) = &mut self.session else {
             return Vec::new();
         };
-        let live = core
-            .host(self.target.host())
-            .is_some_and(|host| host.status == editor_core::ConnectionStatus::Live);
-        if !live {
-            self.forge_retry = ForgeRetry::Armed;
-        } else if self.forge_retry == ForgeRetry::Armed
-            && session.read(DraftSession::waiting_on_forge)
-        {
-            self.forge_retry = ForgeRetry::Spent;
-            session.retry();
-        }
         let events = session.drain_events();
         let lost = session.read(|state| state.lost().to_vec());
-        let unrecovered = session.take_unrecovered();
-        let recovering = session.read(DraftSession::recovering);
         self.reconcile();
         self.settle_refusal(core);
         let mut adopted = Vec::new();
@@ -1349,29 +1381,7 @@ impl Composer {
         }
         self.editor
             .borrow_mut()
-            .set_disabled(self.questionnaire.sending.is_some() || recovering);
-        if !unrecovered.is_empty() {
-            self.notice = Some(editor_core::Problem::new(
-                unrecovered
-                    .iter()
-                    .map(|unrecovered| match unrecovered {
-                        Unrecovered::SetAside(path) => format!(
-                            "A draft kept on this device couldn't be read. It was moved to {}.",
-                            path.display()
-                        ),
-                        Unrecovered::Left(path) => format!(
-                            "A draft kept on this device couldn't be read. It stays at {}, and this draft is kept beside it.",
-                            path.display()
-                        ),
-                        Unrecovered::Unchecked(path) => format!(
-                            "Artisan couldn't check {} for a draft kept on this device. Open this draft again to check once more.",
-                            path.display()
-                        ),
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" "),
-            ));
-        }
+            .set_disabled(self.questionnaire.sending.is_some());
         self.show_lost(lost);
         self.add_held_images();
         self.restore_cancelled_drafts();
@@ -1428,12 +1438,11 @@ impl Composer {
         let Some(session) = &self.session else {
             return;
         };
-        let (epoch, shown, parked, unreadable) = session.read(|state| {
+        let (epoch, shown, parked) = session.read(|state| {
             (
                 state.epoch(),
                 state.shown().cloned(),
                 state.parked_beside_failed_send(),
-                state.unreadable().map(ToString::to_string),
             )
         });
         if epoch != self.shown_epoch {
@@ -1444,12 +1453,7 @@ impl Composer {
             && let Some(body) = shown
         {
             self.restore_revision = None;
-            if let Some(error) = unreadable {
-                self.notice = Some(editor_core::Problem::detailed(
-                    "Couldn't read this draft.",
-                    error,
-                ));
-            } else if parked {
+            if parked {
                 self.notice = Some(editor_core::Problem::new(
                     "What you typed while sending is kept and comes back once this message is sent.",
                 ));
@@ -1461,7 +1465,7 @@ impl Composer {
     fn draft_busy(&self) -> bool {
         self.session
             .as_ref()
-            .is_some_and(|session| session.read(|state| state.sending() || state.recovering()))
+            .is_some_and(|session| session.read(DraftSession::sending))
     }
 
     fn add_held_images(&mut self) {
@@ -1474,9 +1478,11 @@ impl Composer {
     }
 
     fn accepts_attachments(&mut self) -> bool {
-        let Some((busy, epoch)) = self.session.as_ref().map(|session| {
-            session.read(|state| (state.sending() || state.recovering(), state.epoch()))
-        }) else {
+        let Some((busy, epoch)) = self
+            .session
+            .as_ref()
+            .map(|session| session.read(|state| (state.sending(), state.epoch())))
+        else {
             return false;
         };
         if busy {
@@ -1491,9 +1497,8 @@ impl Composer {
     fn show_lost(&mut self, lost: Vec<super::draft_session::LostImage>) {
         let Some(attachments) = &mut self.attachments else {
             unreachable!(
-                "invariant: composer for {} on Forge {} has its Forge's attachments while it has a draft session",
-                self.target.scope(),
-                self.target.host()
+                "invariant: composer for {:?} has its Forge's attachments while it has a draft session",
+                self.target
             );
         };
         self.lost_chips.retain(|(chip, key)| {
@@ -1550,6 +1555,7 @@ impl Composer {
                 self.next_file_key = self.next_file_key.wrapping_add(1);
                 DraftFile {
                     key,
+                    host: file.host.unwrap_or_else(|| self.target.host().clone()),
                     path: file.path,
                     folder: file.folder,
                 }
@@ -1562,6 +1568,7 @@ impl Composer {
             ComposerTarget::NewThread { project, .. } => self
                 .project
                 .clone()
+                .filter(|chosen| host.projects.contains_key(chosen))
                 .or_else(|| project.clone())
                 .or_else(|| last_project(host)),
             ComposerTarget::Thread { .. } => self.project.clone(),
@@ -1574,11 +1581,15 @@ impl Composer {
                 .config
                 .clone()
                 .or_else(|| host.threads.get(thread).map(|thread| thread.config.clone())),
-            ComposerTarget::NewThread { .. } => match self.config.clone() {
-                Some(config) if config.model.is_none() => Some(config),
-                Some(config) => available_config(host, config),
-                None => remembered_config(host).or_else(|| default_config(host)),
-            },
+            ComposerTarget::NewThread { .. } => self
+                .config
+                .clone()
+                .and_then(|config| match config.model {
+                    None => Some(config),
+                    Some(_) => available_config(host, config),
+                })
+                .or_else(|| remembered_config(host))
+                .or_else(|| default_config(host)),
         }
         .map(|config| self.picker.curated_config(host, config))
     }
@@ -1607,7 +1618,10 @@ impl Composer {
     }
 
     pub(crate) fn has_files(&self) -> bool {
-        !self.files.is_empty() || self.uploads.shown(&self.target).next().is_some()
+        !self.files.is_empty()
+            || self
+                .draft()
+                .is_some_and(|draft| self.uploads.shown(draft).next().is_some())
     }
 
     fn blocked(&self, host: &HostData) -> Option<&'static str> {
@@ -1618,9 +1632,6 @@ impl Composer {
         let Some(session) = &self.session else {
             return Some("Draft unavailable");
         };
-        if session.read(DraftSession::choosing_draft) {
-            return Some("Choose which draft to keep first.");
-        }
         if session.read(DraftSession::sending) {
             return Some("Sending…");
         }
@@ -1634,7 +1645,7 @@ impl Composer {
         if items
             .iter()
             .any(|attachment| attachment.state.failure().is_some())
-            || self.uploads.blocking(&self.target) == Some(SendRefusal::FileFailed)
+            || self.uploads.blocking(session.id()) == Some(SendRefusal::FileFailed)
         {
             return Some("Remove the attachments that failed");
         }
@@ -1712,8 +1723,7 @@ impl Composer {
             | SendRefusal::AnsweringQuestion
             | SendRefusal::ThreadMissing
             | SendRefusal::AlreadySending
-            | SendRefusal::ChoosingDraft
-            | SendRefusal::DraftLoading
+            | SendRefusal::FileElsewhere
             | SendRefusal::ImageFailed
             | SendRefusal::FileFailed
             | SendRefusal::NoModel
@@ -1727,8 +1737,7 @@ impl Composer {
             | SendRefusal::AnsweringQuestion
             | SendRefusal::ThreadMissing
             | SendRefusal::AlreadySending
-            | SendRefusal::ChoosingDraft
-            | SendRefusal::DraftLoading
+            | SendRefusal::FileElsewhere
             | SendRefusal::ImageFailed
             | SendRefusal::FileFailed
             | SendRefusal::NoModel
@@ -1753,17 +1762,11 @@ impl Composer {
         {
             return Err(SendRefusal::ThreadMissing);
         }
-        if session.read(DraftSession::choosing_draft) {
-            return Err(SendRefusal::ChoosingDraft);
-        }
         if session.read(DraftSession::sending) {
             return Err(SendRefusal::AlreadySending);
         }
         if session.awaiting_inline_image() {
             return Err(SendRefusal::ImageUploading);
-        }
-        if !session.read(DraftSession::sendable) {
-            return Err(SendRefusal::DraftLoading);
         }
         if self.editor.borrow().text().trim().is_empty()
             && self.attachments.as_ref().is_none_or(|a| a.items.is_empty())
@@ -1771,7 +1774,14 @@ impl Composer {
         {
             return Err(SendRefusal::Empty);
         }
-        if let Some(refusal) = self.uploads.blocking(&self.target) {
+        if self
+            .files
+            .iter()
+            .any(|file| file.host != *self.target.host())
+        {
+            return Err(SendRefusal::FileElsewhere);
+        }
+        if let Some(refusal) = self.uploads.blocking(session.id()) {
             return Err(refusal);
         }
         let images = match &self.attachments {
@@ -1790,12 +1800,13 @@ impl Composer {
     }
 
     pub(crate) fn attachments_landed_for_waiting_send(&mut self) -> bool {
+        let Some(session) = &self.session else {
+            return false;
+        };
+        let blocking = self.uploads.blocking(session.id());
         if self.send_state != SendState::AwaitingAttachments
-            || self
-                .session
-                .as_ref()
-                .is_some_and(DraftLease::awaiting_inline_image)
-            || self.uploads.blocking(&self.target) == Some(SendRefusal::FileUploading)
+            || session.awaiting_inline_image()
+            || blocking == Some(SendRefusal::FileUploading)
             || self
                 .attachments
                 .as_ref()
@@ -1804,12 +1815,11 @@ impl Composer {
             return false;
         }
         self.send_state = SendState::Idle;
-        if self.uploads.blocking(&self.target).is_some() {
-            return false;
-        }
-        self.attachments
-            .as_ref()
-            .is_none_or(|attachments| attachments.ready_hashes().is_some())
+        blocking.is_none()
+            && self
+                .attachments
+                .as_ref()
+                .is_none_or(|attachments| attachments.ready_hashes().is_some())
     }
 
     pub fn send(&mut self, host: &HostData) -> Result<LocalSend, SendRefusal> {
@@ -1859,6 +1869,8 @@ impl Composer {
         let receipt = host.send_receipt();
         let attempt = receipt.attempt();
         let accepted = session.submit(
+            host.id.clone(),
+            host.client.clone(),
             Submission {
                 message,
                 create,
@@ -1912,10 +1924,10 @@ pub enum SendRefusal {
     ThreadMissing,
     #[error("This message is already being sent.")]
     AlreadySending,
-    #[error("Choose which draft to keep first.")]
-    ChoosingDraft,
-    #[error("This draft is still loading. Try again once it has loaded.")]
-    DraftLoading,
+    #[error(
+        "This draft links a file on another computer. Remove it, or switch back to that computer."
+    )]
+    FileElsewhere,
     #[error("This message has nothing to send. Type it again, then send it.")]
     Empty,
     #[error("This message is sent once its images are ready.")]
