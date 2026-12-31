@@ -147,7 +147,7 @@ winnow = { version = "1" }
 
 [target.x86_64-pc-windows-gnu.dependencies]
 aead = { version = "0.6", default-features = false, features = ["alloc"] }
-aqua-ime-tsf = { git = "https://github.com/artisanstreet/aqua", rev = "7e9b41c9ea4b8083cf5e8532a651c05cbfe1c616", default-features = false, features = ["double"] }
+aqua-ime-tsf = { git = "https://github.com/artisanstreet/aqua", rev = "d47d4eb59c611cac99545f77f27e9aedafa61922", default-features = false, features = ["double"] }
 bytemuck = { version = "1", default-features = false, features = ["avx512_simd"] }
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "zeroize"] }
 crossbeam-utils = { version = "0.8" }
@@ -178,7 +178,7 @@ windows-sys-d4189bed749088b6 = { package = "windows-sys", version = "0.61", feat
 
 [target.x86_64-pc-windows-msvc.dependencies]
 aead = { version = "0.6", default-features = false, features = ["alloc"] }
-aqua-ime-tsf = { git = "https://github.com/artisanstreet/aqua", rev = "7e9b41c9ea4b8083cf5e8532a651c05cbfe1c616", default-features = false, features = ["double"] }
+aqua-ime-tsf = { git = "https://github.com/artisanstreet/aqua", rev = "d47d4eb59c611cac99545f77f27e9aedafa61922", default-features = false, features = ["double"] }
 bytemuck = { version = "1", default-features = false, features = ["avx512_simd"] }
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "zeroize"] }
 crossbeam-utils = { version = "0.8" }

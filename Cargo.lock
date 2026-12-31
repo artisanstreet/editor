@@ -14,7 +14,7 @@ dependencies = [
 [[package]]
 name = "accesskit_atspi_common"
 version = "0.21.1"
-source = "git+https://github.com/artisanstreet/aqua?rev=cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c#cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c"
+source = "git+https://github.com/artisanstreet/aqua?rev=d47d4eb59c611cac99545f77f27e9aedafa61922#d47d4eb59c611cac99545f77f27e9aedafa61922"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -52,7 +52,7 @@ dependencies = [
 [[package]]
 name = "accesskit_macos"
 version = "0.27.2"
-source = "git+https://github.com/artisanstreet/aqua?rev=cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c#cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c"
+source = "git+https://github.com/artisanstreet/aqua?rev=d47d4eb59c611cac99545f77f27e9aedafa61922#d47d4eb59c611cac99545f77f27e9aedafa61922"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -66,7 +66,7 @@ dependencies = [
 [[package]]
 name = "accesskit_navigation"
 version = "0.1.0"
-source = "git+https://github.com/artisanstreet/aqua?rev=cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c#cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c"
+source = "git+https://github.com/artisanstreet/aqua?rev=d47d4eb59c611cac99545f77f27e9aedafa61922#d47d4eb59c611cac99545f77f27e9aedafa61922"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -75,7 +75,7 @@ dependencies = [
 [[package]]
 name = "accesskit_unix"
 version = "0.24.1"
-source = "git+https://github.com/artisanstreet/aqua?rev=cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c#cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c"
+source = "git+https://github.com/artisanstreet/aqua?rev=d47d4eb59c611cac99545f77f27e9aedafa61922#d47d4eb59c611cac99545f77f27e9aedafa61922"
 dependencies = [
  "accesskit",
  "accesskit_atspi_common",
@@ -92,7 +92,7 @@ dependencies = [
 [[package]]
 name = "accesskit_windows"
 version = "0.35.1"
-source = "git+https://github.com/artisanstreet/aqua?rev=cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c#cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c"
+source = "git+https://github.com/artisanstreet/aqua?rev=d47d4eb59c611cac99545f77f27e9aedafa61922#d47d4eb59c611cac99545f77f27e9aedafa61922"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -328,7 +328,7 @@ dependencies = [
 [[package]]
 name = "aqua"
 version = "0.1.0"
-source = "git+https://github.com/artisanstreet/aqua?rev=cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c#cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c"
+source = "git+https://github.com/artisanstreet/aqua?rev=d47d4eb59c611cac99545f77f27e9aedafa61922#d47d4eb59c611cac99545f77f27e9aedafa61922"
 dependencies = [
  "aqua-a11y",
  "aqua-a11y-atspi",
@@ -382,7 +382,7 @@ dependencies = [
 [[package]]
 name = "aqua-a11y"
 version = "0.1.0"
-source = "git+https://github.com/artisanstreet/aqua?rev=cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c#cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c"
+source = "git+https://github.com/artisanstreet/aqua?rev=d47d4eb59c611cac99545f77f27e9aedafa61922#d47d4eb59c611cac99545f77f27e9aedafa61922"
 dependencies = [
  "accesskit",
  "aqua-core",
@@ -392,7 +392,7 @@ dependencies = [
 [[package]]
 name = "aqua-a11y-atspi"
 version = "0.1.0"
-source = "git+https://github.com/artisanstreet/aqua?rev=cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c#cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c"
+source = "git+https://github.com/artisanstreet/aqua?rev=d47d4eb59c611cac99545f77f27e9aedafa61922#d47d4eb59c611cac99545f77f27e9aedafa61922"
 dependencies = [
  "accesskit_unix",
  "aqua-a11y",
@@ -402,7 +402,7 @@ dependencies = [
 [[package]]
 name = "aqua-a11y-ax"
 version = "0.1.0"
-source = "git+https://github.com/artisanstreet/aqua?rev=cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c#cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c"
+source = "git+https://github.com/artisanstreet/aqua?rev=d47d4eb59c611cac99545f77f27e9aedafa61922#d47d4eb59c611cac99545f77f27e9aedafa61922"
 dependencies = [
  "accesskit_macos",
  "aqua-a11y",
@@ -413,7 +413,7 @@ dependencies = [
 [[package]]
 name = "aqua-a11y-uia"
 version = "0.1.0"
-source = "git+https://github.com/artisanstreet/aqua?rev=cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c#cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c"
+source = "git+https://github.com/artisanstreet/aqua?rev=d47d4eb59c611cac99545f77f27e9aedafa61922#d47d4eb59c611cac99545f77f27e9aedafa61922"
 dependencies = [
  "accesskit",
  "accesskit_windows",
@@ -426,7 +426,7 @@ dependencies = [
 [[package]]
 name = "aqua-a11y-uikit"
 version = "0.1.0"
-source = "git+https://github.com/artisanstreet/aqua?rev=cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c#cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c"
+source = "git+https://github.com/artisanstreet/aqua?rev=d47d4eb59c611cac99545f77f27e9aedafa61922#d47d4eb59c611cac99545f77f27e9aedafa61922"
 dependencies = [
  "accesskit_ios",
  "aqua-a11y",
@@ -439,7 +439,7 @@ dependencies = [
 [[package]]
 name = "aqua-avif"
 version = "0.1.0"
-source = "git+https://github.com/artisanstreet/aqua?rev=cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c#cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c"
+source = "git+https://github.com/artisanstreet/aqua?rev=d47d4eb59c611cac99545f77f27e9aedafa61922#d47d4eb59c611cac99545f77f27e9aedafa61922"
 dependencies = [
  "avif-parse",
  "oxideav-heif",
@@ -449,7 +449,7 @@ dependencies = [
 [[package]]
 name = "aqua-core"
 version = "0.1.0"
-source = "git+https://github.com/artisanstreet/aqua?rev=cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c#cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c"
+source = "git+https://github.com/artisanstreet/aqua?rev=d47d4eb59c611cac99545f77f27e9aedafa61922#d47d4eb59c611cac99545f77f27e9aedafa61922"
 dependencies = [
  "serde",
 ]
@@ -457,7 +457,7 @@ dependencies = [
 [[package]]
 name = "aqua-fonts-system"
 version = "0.1.0"
-source = "git+https://github.com/artisanstreet/aqua?rev=cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c#cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c"
+source = "git+https://github.com/artisanstreet/aqua?rev=d47d4eb59c611cac99545f77f27e9aedafa61922#d47d4eb59c611cac99545f77f27e9aedafa61922"
 dependencies = [
  "harfrust",
  "icu_properties",
@@ -477,7 +477,7 @@ dependencies = [
 [[package]]
 name = "aqua-gpu-d3d11"
 version = "0.1.0"
-source = "git+https://github.com/artisanstreet/aqua?rev=cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c#cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c"
+source = "git+https://github.com/artisanstreet/aqua?rev=d47d4eb59c611cac99545f77f27e9aedafa61922#d47d4eb59c611cac99545f77f27e9aedafa61922"
 dependencies = [
  "aqua-core",
  "aqua-graph",
@@ -490,7 +490,7 @@ dependencies = [
 [[package]]
 name = "aqua-gpu-metal"
 version = "0.1.0"
-source = "git+https://github.com/artisanstreet/aqua?rev=cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c#cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c"
+source = "git+https://github.com/artisanstreet/aqua?rev=d47d4eb59c611cac99545f77f27e9aedafa61922#d47d4eb59c611cac99545f77f27e9aedafa61922"
 dependencies = [
  "aqua-core",
  "aqua-graph",
@@ -511,7 +511,7 @@ dependencies = [
 [[package]]
 name = "aqua-gpu-ref"
 version = "0.1.0"
-source = "git+https://github.com/artisanstreet/aqua?rev=cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c#cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c"
+source = "git+https://github.com/artisanstreet/aqua?rev=d47d4eb59c611cac99545f77f27e9aedafa61922#d47d4eb59c611cac99545f77f27e9aedafa61922"
 dependencies = [
  "aqua-core",
  "aqua-graph",
@@ -523,7 +523,7 @@ dependencies = [
 [[package]]
 name = "aqua-gpu-vulkan"
 version = "0.1.0"
-source = "git+https://github.com/artisanstreet/aqua?rev=cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c#cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c"
+source = "git+https://github.com/artisanstreet/aqua?rev=d47d4eb59c611cac99545f77f27e9aedafa61922#d47d4eb59c611cac99545f77f27e9aedafa61922"
 dependencies = [
  "aqua-core",
  "aqua-graph",
@@ -538,7 +538,7 @@ dependencies = [
 [[package]]
 name = "aqua-gpu-webgpu"
 version = "0.1.0"
-source = "git+https://github.com/artisanstreet/aqua?rev=cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c#cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c"
+source = "git+https://github.com/artisanstreet/aqua?rev=d47d4eb59c611cac99545f77f27e9aedafa61922#d47d4eb59c611cac99545f77f27e9aedafa61922"
 dependencies = [
  "aqua-core",
  "aqua-graph",
@@ -546,6 +546,7 @@ dependencies = [
  "aqua-shaders",
  "async-channel",
  "bytemuck",
+ "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
  "web-time",
@@ -555,7 +556,7 @@ dependencies = [
 [[package]]
 name = "aqua-graph"
 version = "0.1.0"
-source = "git+https://github.com/artisanstreet/aqua?rev=cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c#cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c"
+source = "git+https://github.com/artisanstreet/aqua?rev=d47d4eb59c611cac99545f77f27e9aedafa61922#d47d4eb59c611cac99545f77f27e9aedafa61922"
 dependencies = [
  "aqua-core",
  "serde",
@@ -564,7 +565,7 @@ dependencies = [
 [[package]]
 name = "aqua-ime-appkit"
 version = "0.1.0"
-source = "git+https://github.com/artisanstreet/aqua?rev=cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c#cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c"
+source = "git+https://github.com/artisanstreet/aqua?rev=d47d4eb59c611cac99545f77f27e9aedafa61922#d47d4eb59c611cac99545f77f27e9aedafa61922"
 dependencies = [
  "aqua-core",
  "aqua-protocol",
@@ -575,7 +576,7 @@ dependencies = [
 [[package]]
 name = "aqua-ime-tsf"
 version = "0.1.0"
-source = "git+https://github.com/artisanstreet/aqua?rev=cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c#cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c"
+source = "git+https://github.com/artisanstreet/aqua?rev=d47d4eb59c611cac99545f77f27e9aedafa61922#d47d4eb59c611cac99545f77f27e9aedafa61922"
 dependencies = [
  "aqua-core",
  "aqua-protocol",
@@ -587,7 +588,7 @@ dependencies = [
 [[package]]
 name = "aqua-ime-uikit"
 version = "0.1.0"
-source = "git+https://github.com/artisanstreet/aqua?rev=cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c#cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c"
+source = "git+https://github.com/artisanstreet/aqua?rev=d47d4eb59c611cac99545f77f27e9aedafa61922#d47d4eb59c611cac99545f77f27e9aedafa61922"
 dependencies = [
  "aqua-core",
  "aqua-ime-appkit",
@@ -600,7 +601,7 @@ dependencies = [
 [[package]]
 name = "aqua-ime-wayland"
 version = "0.1.0"
-source = "git+https://github.com/artisanstreet/aqua?rev=cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c#cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c"
+source = "git+https://github.com/artisanstreet/aqua?rev=d47d4eb59c611cac99545f77f27e9aedafa61922#d47d4eb59c611cac99545f77f27e9aedafa61922"
 dependencies = [
  "aqua-core",
  "aqua-protocol",
@@ -611,12 +612,12 @@ dependencies = [
 [[package]]
 name = "aqua-kernels"
 version = "0.1.0"
-source = "git+https://github.com/artisanstreet/aqua?rev=cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c#cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c"
+source = "git+https://github.com/artisanstreet/aqua?rev=d47d4eb59c611cac99545f77f27e9aedafa61922#d47d4eb59c611cac99545f77f27e9aedafa61922"
 
 [[package]]
 name = "aqua-layout"
 version = "0.1.0"
-source = "git+https://github.com/artisanstreet/aqua?rev=cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c#cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c"
+source = "git+https://github.com/artisanstreet/aqua?rev=d47d4eb59c611cac99545f77f27e9aedafa61922#d47d4eb59c611cac99545f77f27e9aedafa61922"
 dependencies = [
  "aqua-core",
  "aqua-motion",
@@ -628,7 +629,7 @@ dependencies = [
 [[package]]
 name = "aqua-media"
 version = "0.1.0"
-source = "git+https://github.com/artisanstreet/aqua?rev=cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c#cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c"
+source = "git+https://github.com/artisanstreet/aqua?rev=d47d4eb59c611cac99545f77f27e9aedafa61922#d47d4eb59c611cac99545f77f27e9aedafa61922"
 dependencies = [
  "aqua-avif",
  "aqua-core",
@@ -650,7 +651,7 @@ dependencies = [
 [[package]]
 name = "aqua-motion"
 version = "0.1.0"
-source = "git+https://github.com/artisanstreet/aqua?rev=cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c#cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c"
+source = "git+https://github.com/artisanstreet/aqua?rev=d47d4eb59c611cac99545f77f27e9aedafa61922#d47d4eb59c611cac99545f77f27e9aedafa61922"
 dependencies = [
  "aqua-core",
 ]
@@ -658,7 +659,7 @@ dependencies = [
 [[package]]
 name = "aqua-portal"
 version = "0.1.0"
-source = "git+https://github.com/artisanstreet/aqua?rev=cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c#cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c"
+source = "git+https://github.com/artisanstreet/aqua?rev=d47d4eb59c611cac99545f77f27e9aedafa61922#d47d4eb59c611cac99545f77f27e9aedafa61922"
 dependencies = [
  "aqua-core",
  "aqua-protocol",
@@ -677,7 +678,7 @@ dependencies = [
 [[package]]
 name = "aqua-protocol"
 version = "0.1.0"
-source = "git+https://github.com/artisanstreet/aqua?rev=cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c#cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c"
+source = "git+https://github.com/artisanstreet/aqua?rev=d47d4eb59c611cac99545f77f27e9aedafa61922#d47d4eb59c611cac99545f77f27e9aedafa61922"
 dependencies = [
  "aqua-core",
  "aqua-graph",
@@ -689,12 +690,12 @@ dependencies = [
 [[package]]
 name = "aqua-reactive"
 version = "0.1.0"
-source = "git+https://github.com/artisanstreet/aqua?rev=cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c#cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c"
+source = "git+https://github.com/artisanstreet/aqua?rev=d47d4eb59c611cac99545f77f27e9aedafa61922#d47d4eb59c611cac99545f77f27e9aedafa61922"
 
 [[package]]
 name = "aqua-runtime"
 version = "0.1.0"
-source = "git+https://github.com/artisanstreet/aqua?rev=cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c#cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c"
+source = "git+https://github.com/artisanstreet/aqua?rev=d47d4eb59c611cac99545f77f27e9aedafa61922#d47d4eb59c611cac99545f77f27e9aedafa61922"
 dependencies = [
  "aqua-core",
  "aqua-motion",
@@ -709,7 +710,7 @@ dependencies = [
 [[package]]
 name = "aqua-scene"
 version = "0.1.0"
-source = "git+https://github.com/artisanstreet/aqua?rev=cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c#cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c"
+source = "git+https://github.com/artisanstreet/aqua?rev=d47d4eb59c611cac99545f77f27e9aedafa61922#d47d4eb59c611cac99545f77f27e9aedafa61922"
 dependencies = [
  "aqua-core",
 ]
@@ -717,7 +718,7 @@ dependencies = [
 [[package]]
 name = "aqua-shader-build"
 version = "0.1.0"
-source = "git+https://github.com/artisanstreet/aqua?rev=cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c#cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c"
+source = "git+https://github.com/artisanstreet/aqua?rev=d47d4eb59c611cac99545f77f27e9aedafa61922#d47d4eb59c611cac99545f77f27e9aedafa61922"
 dependencies = [
  "naga",
  "spirv-cross2",
@@ -727,7 +728,7 @@ dependencies = [
 [[package]]
 name = "aqua-shaders"
 version = "0.1.0"
-source = "git+https://github.com/artisanstreet/aqua?rev=cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c#cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c"
+source = "git+https://github.com/artisanstreet/aqua?rev=d47d4eb59c611cac99545f77f27e9aedafa61922#d47d4eb59c611cac99545f77f27e9aedafa61922"
 dependencies = [
  "aqua-core",
  "aqua-shader-build",
@@ -736,7 +737,7 @@ dependencies = [
 [[package]]
 name = "aqua-shell"
 version = "0.1.0"
-source = "git+https://github.com/artisanstreet/aqua?rev=cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c#cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c"
+source = "git+https://github.com/artisanstreet/aqua?rev=d47d4eb59c611cac99545f77f27e9aedafa61922#d47d4eb59c611cac99545f77f27e9aedafa61922"
 dependencies = [
  "aqua-core",
  "aqua-protocol",
@@ -753,7 +754,7 @@ dependencies = [
 [[package]]
 name = "aqua-shell-appkit"
 version = "0.1.0"
-source = "git+https://github.com/artisanstreet/aqua?rev=cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c#cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c"
+source = "git+https://github.com/artisanstreet/aqua?rev=d47d4eb59c611cac99545f77f27e9aedafa61922#d47d4eb59c611cac99545f77f27e9aedafa61922"
 dependencies = [
  "aqua-core",
  "aqua-protocol",
@@ -776,7 +777,7 @@ dependencies = [
 [[package]]
 name = "aqua-shell-apple"
 version = "0.1.0"
-source = "git+https://github.com/artisanstreet/aqua?rev=cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c#cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c"
+source = "git+https://github.com/artisanstreet/aqua?rev=d47d4eb59c611cac99545f77f27e9aedafa61922#d47d4eb59c611cac99545f77f27e9aedafa61922"
 dependencies = [
  "aqua-core",
  "aqua-protocol",
@@ -794,7 +795,7 @@ dependencies = [
 [[package]]
 name = "aqua-shell-uikit"
 version = "0.1.0"
-source = "git+https://github.com/artisanstreet/aqua?rev=cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c#cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c"
+source = "git+https://github.com/artisanstreet/aqua?rev=d47d4eb59c611cac99545f77f27e9aedafa61922#d47d4eb59c611cac99545f77f27e9aedafa61922"
 dependencies = [
  "aqua-core",
  "aqua-protocol",
@@ -822,7 +823,7 @@ dependencies = [
 [[package]]
 name = "aqua-shell-wayland"
 version = "0.1.0"
-source = "git+https://github.com/artisanstreet/aqua?rev=cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c#cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c"
+source = "git+https://github.com/artisanstreet/aqua?rev=d47d4eb59c611cac99545f77f27e9aedafa61922#d47d4eb59c611cac99545f77f27e9aedafa61922"
 dependencies = [
  "aqua-core",
  "aqua-protocol",
@@ -841,7 +842,7 @@ dependencies = [
 [[package]]
 name = "aqua-shell-win32"
 version = "0.1.0"
-source = "git+https://github.com/artisanstreet/aqua?rev=cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c#cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c"
+source = "git+https://github.com/artisanstreet/aqua?rev=d47d4eb59c611cac99545f77f27e9aedafa61922#d47d4eb59c611cac99545f77f27e9aedafa61922"
 dependencies = [
  "aqua-core",
  "aqua-protocol",
@@ -860,7 +861,7 @@ dependencies = [
 [[package]]
 name = "aqua-style"
 version = "0.1.0"
-source = "git+https://github.com/artisanstreet/aqua?rev=cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c#cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c"
+source = "git+https://github.com/artisanstreet/aqua?rev=d47d4eb59c611cac99545f77f27e9aedafa61922#d47d4eb59c611cac99545f77f27e9aedafa61922"
 dependencies = [
  "aqua-core",
  "aqua-motion",
@@ -871,7 +872,7 @@ dependencies = [
 [[package]]
 name = "aqua-text"
 version = "0.1.0"
-source = "git+https://github.com/artisanstreet/aqua?rev=cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c#cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c"
+source = "git+https://github.com/artisanstreet/aqua?rev=d47d4eb59c611cac99545f77f27e9aedafa61922#d47d4eb59c611cac99545f77f27e9aedafa61922"
 dependencies = [
  "aqua-core",
  "aqua-fonts-system",
@@ -896,7 +897,7 @@ dependencies = [
 [[package]]
 name = "aqua-transport"
 version = "0.1.0"
-source = "git+https://github.com/artisanstreet/aqua?rev=cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c#cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c"
+source = "git+https://github.com/artisanstreet/aqua?rev=d47d4eb59c611cac99545f77f27e9aedafa61922#d47d4eb59c611cac99545f77f27e9aedafa61922"
 dependencies = [
  "aqua-core",
  "aqua-graph",
@@ -910,7 +911,7 @@ dependencies = [
 [[package]]
 name = "aqua-ui"
 version = "0.1.0"
-source = "git+https://github.com/artisanstreet/aqua?rev=cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c#cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c"
+source = "git+https://github.com/artisanstreet/aqua?rev=d47d4eb59c611cac99545f77f27e9aedafa61922#d47d4eb59c611cac99545f77f27e9aedafa61922"
 dependencies = [
  "aqua-core",
  "aqua-layout",
@@ -4076,6 +4077,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "gl_generator"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1a95dfc23a2b4a9a2f5ab41d194f8bfda3cabec42af4e39f08c339eb2a0c124d"
+dependencies = [
+ "khronos_api",
+ "log",
+ "xml-rs",
+]
+
+[[package]]
 name = "glam"
 version = "0.34.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4086,6 +4098,18 @@ name = "glob"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
+
+[[package]]
+name = "glow"
+version = "0.17.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "29038e1c483364cc6bb3cf78feee1816002e127c331a1eec55a4d202b9e1adb5"
+dependencies = [
+ "js-sys",
+ "slotmap",
+ "wasm-bindgen",
+ "web-sys",
+]
 
 [[package]]
 name = "gltf"
@@ -4121,6 +4145,15 @@ dependencies = [
  "serde",
  "serde_derive",
  "serde_json",
+]
+
+[[package]]
+name = "glutin_wgl_sys"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2c4ee00b289aba7a9e5306d57c2d05499b2e5dc427f84ac708bd2c090212cf3e"
+dependencies = [
+ "gl_generator",
 ]
 
 [[package]]
@@ -5025,6 +5058,23 @@ dependencies = [
  "windows-sys 0.60.2",
  "zeroize",
 ]
+
+[[package]]
+name = "khronos-egl"
+version = "6.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6aae1df220ece3c0ada96b8153459b67eebe9ae9212258bb0134ae60416fdf76"
+dependencies = [
+ "libc",
+ "libloading",
+ "pkg-config",
+]
+
+[[package]]
+name = "khronos_api"
+version = "3.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
 name = "kqueue"
@@ -8301,7 +8351,7 @@ dependencies = [
 [[package]]
 name = "taffy"
 version = "0.15.1"
-source = "git+https://github.com/artisanstreet/aqua?rev=cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c#cfaef8de5d3a5ab1b1f3e3b2ccc1b87d27d9fd5c"
+source = "git+https://github.com/artisanstreet/aqua?rev=d47d4eb59c611cac99545f77f27e9aedafa61922#d47d4eb59c611cac99545f77f27e9aedafa61922"
 dependencies = [
  "smallvec",
 ]
@@ -9661,6 +9711,7 @@ checksum = "d8eab23fefc9e41f8e841df4a9c707e8a8c4ed26e944ef69297184de2785e3be"
 dependencies = [
  "dlib",
  "log",
+ "once_cell",
  "pkg-config",
 ]
 
@@ -9771,10 +9822,20 @@ dependencies = [
  "rustc-hash 1.1.0",
  "smallvec",
  "thiserror 2.0.20",
+ "wgpu-core-deps-wasm",
  "wgpu-core-deps-windows-linux-android",
  "wgpu-hal",
  "wgpu-naga-bridge",
  "wgpu-types",
+]
+
+[[package]]
+name = "wgpu-core-deps-wasm"
+version = "29.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "af1fb1798be2a912497d4c224f72d39bb0cb34af50e8bcc29865bc339c943059"
+dependencies = [
+ "wgpu-hal",
 ]
 
 [[package]]
@@ -9792,19 +9853,35 @@ version = "29.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "97ace1c17727311c22a46e4e3faf56ea6de81af99dcc839bdfb54857b94d448d"
 dependencies = [
+ "arrayvec",
  "bitflags 2.13.1",
+ "bytemuck",
  "cfg-if",
  "cfg_aliases",
+ "glow",
+ "glutin_wgl_sys",
+ "hashbrown 0.16.1",
+ "js-sys",
+ "khronos-egl",
  "libloading",
  "log",
  "naga",
+ "ndk-sys",
+ "objc2 0.6.5",
+ "parking_lot",
  "portable-atomic",
  "portable-atomic-util",
+ "profiling",
  "raw-window-handle",
  "renderdoc-sys",
  "thiserror 2.0.20",
+ "wasm-bindgen",
+ "wayland-sys",
+ "web-sys",
  "wgpu-naga-bridge",
  "wgpu-types",
+ "windows 0.62.2",
+ "windows-result 0.4.1",
 ]
 
 [[package]]
@@ -10568,6 +10645,12 @@ name = "xkeysym"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b9cc00251562a284751c9973bace760d86c0276c471b4be569fe6b068ee97a56"
+
+[[package]]
+name = "xml-rs"
+version = "0.8.29"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xmlwriter"
