@@ -1,6 +1,6 @@
 use artisan_account::{CoreMachineClient, network::NetworkError, network::push::Kind};
-use artisan_api::{RunOutcome, ThreadId};
-use forge_store::{Attention, CurrentAttention, Store};
+use artisan_api::{AttentionReason, RunOutcome, ThreadId};
+use forge_store::{Attention, Store};
 use futures::StreamExt as _;
 use std::time::Duration;
 use tokio::sync::broadcast::{Receiver, error::RecvError};
@@ -28,8 +28,8 @@ enum NotifyError {
 
 async fn current(store: &Store, attention: &Attention) -> Result<Option<Kind>, NotifyError> {
     Ok(match store.current_attention(attention).await? {
-        Some(CurrentAttention::Question) => Some(Kind::Question),
-        Some(CurrentAttention::Stopped(outcome)) => match outcome {
+        Some(AttentionReason::Question) => Some(Kind::Question),
+        Some(AttentionReason::Stopped(outcome)) => match outcome {
             RunOutcome::Done => Some(Kind::Finished),
             RunOutcome::Failed => Some(Kind::Failed),
             RunOutcome::Refused => Some(Kind::Refused),

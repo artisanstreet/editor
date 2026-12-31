@@ -296,3 +296,67 @@ async fn a_computer_checks_for_devices_before_disclosing_a_thread_identifier() {
     .unwrap();
     notify(&store, &client, &change).await.unwrap();
 }
+
+#[tokio::test]
+async fn a_phone_hears_from_the_assistant_only_when_its_project_is_audible() {
+    use artisan_api::daemon::{DAY, ENABLED, HOUR, PROFILE};
+    let data = tempfile::tempdir().unwrap();
+    let store = Store::open(data.path()).unwrap();
+    let project = store
+        .create_project(CreateProject {
+            id: ProjectId::new(),
+            path: "/private/workspace".into(),
+            name: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    let thread = store
+        .create_thread(CreateThread {
+            id: project.conversation(),
+            project_id: project.clone(),
+            title: None,
+            config: EngineConfig::new(EngineId::Claude),
+            parent_thread_id: None,
+            spawned_by: None,
+        })
+        .await
+        .unwrap()
+        .id;
+    let mut changes = store.subscribe_attention();
+    settle(&store, &thread, RunOutcome::Done).await;
+    let finished = changes.try_recv().unwrap();
+    store.upsert_item(question(&thread)).await.unwrap();
+    let asked = changes.try_recv().unwrap();
+    assert_eq!(current(&store, &asked).await.unwrap(), None);
+    store
+        .set_setting(ENABLED.into(), true.into())
+        .await
+        .unwrap();
+    assert_eq!(current(&store, &asked).await.unwrap(), Some(Kind::Question));
+    let mut answered = question(&thread);
+    let Attention::Question { item, .. } = asked else {
+        panic!("a question asks for attention");
+    };
+    answered.id = item;
+    answered.status = Status::Done;
+    store.upsert_item(answered).await.unwrap();
+    let active = store.thread(&thread).await.unwrap().unwrap().activity_at;
+    let hour = active.rem_euclid(DAY) / HOUR;
+    let quiet = json!({"start_utc": hour, "end_utc": (hour + 1) % 24});
+    for (profile, expected) in [
+        (json!({}), Some(Kind::Finished)),
+        (json!({"quiet": quiet}), None),
+        (json!({"notifications": false}), None),
+    ] {
+        store
+            .set_setting(PROFILE.into(), profile.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            current(&store, &finished).await.unwrap(),
+            expected,
+            "{profile}"
+        );
+    }
+}

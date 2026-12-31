@@ -58,7 +58,7 @@ pub use account_settings::{
     AccountSettings, AppliedSetting, HeldSetting, HoldAccountSettingsError,
     ReadAccountSettingsError, SetMapEntriesError, SetMapEntryError, Standing,
 };
-pub use attention::{CurrentAttention, ReadAttentionError};
+pub use attention::ReadAttentionError;
 pub use blobs::{
     BlobCollection, BlobFailure, BlobFileError, BlobRejected, BlobUpload, CollectBlobsError,
     ImageTarget, InputImagesError, MAX_BLOB_BYTES, MAX_IMAGE_PIXELS, MAX_MESSAGE_IMAGE_BYTES,

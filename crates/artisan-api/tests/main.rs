@@ -1,3 +1,4 @@
+mod attention;
 mod daemon;
 #[path = "desktop/shared.rs"]
 mod desktop_shared;
