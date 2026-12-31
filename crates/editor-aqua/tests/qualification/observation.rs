@@ -10,13 +10,13 @@ fn paint_generation_tracks_completed_frames_and_revokes_replaced_scopes() {
         id: HostId("qualification".into()),
         name: "Qualification".into(),
         address: "127.0.0.1:1".into(),
-        fingerprint: "0".repeat(64),
+        fingerprint: "0".repeat(64).into(),
         kind: HostKind::Remote,
     };
     let client = ForgeClient::new(
         &config.address,
         &config.fingerprint,
-        core.identity().unwrap(),
+        &core.identities().unwrap().classical,
     )
     .unwrap();
     test_support::editor::core::connect_client(&mut core, &config, client);

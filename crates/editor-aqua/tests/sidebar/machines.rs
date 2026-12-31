@@ -17,7 +17,7 @@ fn offline_machine(
         id: HostId("machine".into()),
         name: "Studio".into(),
         address: address.into(),
-        fingerprint: "0".repeat(64),
+        fingerprint: "0".repeat(64).into(),
         kind: HostKind::Remote,
     };
     connect(&mut core, &config);

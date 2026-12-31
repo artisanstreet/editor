@@ -41,13 +41,11 @@ impl Bootstrap {
         let files = EditorFiles {
             dir: verified.editor_dir().to_owned(),
         };
-        let identity = files.identity().map_err(BootstrapError::Identity)?;
+        let identities = files.identities().map_err(BootstrapError::Identity)?;
         let mut config = runtime
             .block_on(hosts::pair(
-                &pairing.address,
-                &pairing.code,
-                &pairing.fingerprint,
-                &identity,
+                &pairing.invitation(),
+                &identities,
                 "qualification",
                 "Forge".to_owned(),
                 hosts::HostKind::Local,

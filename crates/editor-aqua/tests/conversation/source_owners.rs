@@ -31,7 +31,7 @@ fn source_owner_updates_revision_and_drops_recreated_host() {
     let client = ForgeClient::new(
         &config.address,
         &config.fingerprint,
-        core.identity().unwrap(),
+        &core.identities().unwrap().classical,
     )
     .unwrap();
     test_support::editor::core::connect_client(&mut core, &config, client.clone());

@@ -20,13 +20,13 @@ fn blob_preview_requires_current_item_revision_hash_and_host_lifetime() {
         id: HostId("blob-host".into()),
         name: "Forge".into(),
         address: "127.0.0.1:1".into(),
-        fingerprint: "0".repeat(64),
+        fingerprint: "0".repeat(64).into(),
         kind: HostKind::Remote,
     };
     let client = ForgeClient::new(
         &config.address,
         &config.fingerprint,
-        shell.core.identity().unwrap(),
+        &shell.core.identities().unwrap().classical,
     )
     .unwrap();
     test_support::editor::core::connect_client(&mut shell.core, &config, client.clone());

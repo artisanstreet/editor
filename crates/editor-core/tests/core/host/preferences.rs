@@ -16,7 +16,7 @@ fn a_model_choice_forge_did_not_save_stays_chosen_with_a_retry() {
         id: HostId("unreachable-forge".into()),
         name: "Unreachable".into(),
         address: refusing.address().to_string(),
-        fingerprint: pin.clone(),
+        fingerprint: pin.clone().into(),
         kind: HostKind::Remote,
     };
     let client = ForgeClient::new(&config.address, &pin, &identity).expect("client");

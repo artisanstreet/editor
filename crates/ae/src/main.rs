@@ -117,7 +117,7 @@ enum Command {
         core: Option<String>,
         #[arg(
             long,
-            help = "Print a one-time direct invite `{code, forge_certificate, forge_fingerprint, expires_at, address}` for the Editor on this machine"
+            help = "Print a one-time direct invite `{code, forge_certificate, forge_ml_dsa_certificate, forge_fingerprint, expires_at, address}` for the Editor on this machine"
         )]
         local: bool,
         #[arg(long, requires = "local", num_args = 0..=1, require_equals = true, default_missing_value = "invite")]

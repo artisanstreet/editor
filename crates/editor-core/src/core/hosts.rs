@@ -5,8 +5,11 @@ use crate::core::client::{CallError, ForgeClient, NewClientError};
 use crate::core::config_file::{self, ReadConfigError, UpdateConfigError, WriteConfigError};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::core::runtime::runtime;
+use artisan_api::ForgePin;
 #[cfg(not(target_arch = "wasm32"))]
 use artisan_api::PairRequest;
+#[cfg(not(target_arch = "wasm32"))]
+pub use artisan_api::tls::Identities;
 #[cfg(not(target_arch = "wasm32"))]
 use artisan_api::tls::Identity;
 use serde::{Deserialize, Serialize};
@@ -34,7 +37,7 @@ pub struct HostConfig {
     pub id: HostId,
     pub name: String,
     pub address: String,
-    pub fingerprint: String,
+    pub fingerprint: ForgePin,
     #[serde(default)]
     pub kind: HostKind,
 }
@@ -203,6 +206,11 @@ pub enum IdentityError {
     Vanished { path: PathBuf },
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+const CLASSICAL_IDENTITY: &str = "identity.json";
+#[cfg(not(target_arch = "wasm32"))]
+const ML_DSA_IDENTITY: &str = "identity-ml-dsa.json";
+
 impl EditorFiles {
     pub fn default_location() -> Result<Self, DataDirError> {
         let dir = match std::env::var_os("ARTISAN_EDITOR_DATA") {
@@ -215,19 +223,34 @@ impl EditorFiles {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn existing_identity(&self) -> Result<Option<Identity>, ReadConfigError> {
-        config_file::read(&self.dir.join("identity.json"))
+    pub(crate) fn existing_identities(&self) -> Result<Option<Identities>, ReadConfigError> {
+        let read = |name| config_file::read::<Option<Identity>>(&self.dir.join(name));
+        Ok(read(CLASSICAL_IDENTITY)?
+            .zip(read(ML_DSA_IDENTITY)?)
+            .map(|(classical, ml_dsa)| Identities { classical, ml_dsa }))
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn identity(&self) -> Result<Identity, IdentityError> {
-        let path = self.dir.join("identity.json");
+    pub fn identities(&self) -> Result<Identities, IdentityError> {
+        Ok(Identities {
+            classical: self.identity(CLASSICAL_IDENTITY, Identity::generate)?,
+            ml_dsa: self.identity(ML_DSA_IDENTITY, Identity::generate_ml_dsa)?,
+        })
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn identity(
+        &self,
+        name: &str,
+        generate: fn(&str) -> Result<Identity, artisan_api::tls::GenerateIdentityError>,
+    ) -> Result<Identity, IdentityError> {
+        let path = self.dir.join(name);
         if let Some(identity) =
             config_file::read::<Option<Identity>>(&path).map_err(IdentityError::Read)?
         {
             return Ok(identity);
         }
-        let identity = Identity::generate("artisan-editor").map_err(IdentityError::Generate)?;
+        let identity = generate("artisan-editor").map_err(IdentityError::Generate)?;
         match config_file::create(&path, &identity) {
             Ok(()) => Ok(identity),
             Err(WriteConfigError::AlreadyExists { .. }) => {
@@ -337,6 +360,14 @@ pub enum PairThisMachineError {
         #[source]
         source: artisan_api::tls::DecodeCertificateError,
     },
+    #[error("the invite is to Forge {invited}, but {host} is Forge {pinned}")]
+    AnotherForge {
+        host: HostId,
+        pinned: ForgePin,
+        invited: ForgePin,
+    },
+    #[error("this machine's Forge {host} has no ML-DSA certificate yet")]
+    ClassicalForge { host: HostId },
     #[error("pair with this machine's Forge as {host}")]
     Pair {
         host: HostId,
@@ -423,18 +454,36 @@ pub struct KeepWslAwakeError {
 struct Invite {
     code: String,
     forge_certificate: String,
+    forge_ml_dsa_certificate: Option<String>,
     address: String,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) async fn pair_this_machine(
-    ae: &Ae,
-    identity: &Identity,
-    device_name: &str,
-    id: HostId,
-    name: String,
-) -> Result<HostConfig, PairThisMachineError> {
-    let standalone = id == HostId::local();
+#[derive(Clone, Debug)]
+pub struct Invitation {
+    pub address: String,
+    pub code: String,
+    pub pin: ForgePin,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Invite {
+    fn pins(
+        &self,
+    ) -> Result<(ForgePin, Option<ForgePin>), artisan_api::tls::DecodeCertificateError> {
+        let classical = artisan_api::tls::fingerprint_of(&self.forge_certificate)?;
+        let ml_dsa = self
+            .forge_ml_dsa_certificate
+            .as_deref()
+            .map(artisan_api::tls::ml_dsa_pin)
+            .transpose()?;
+        Ok((ForgePin::Classical(classical), ml_dsa))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn invite_to_this_machine(ae: &Ae, id: &HostId) -> Result<Invite, PairThisMachineError> {
+    let standalone = *id == HostId::local();
     let args: &[&str] = if standalone {
         &["pair", "--local", "--standalone"]
     } else {
@@ -453,30 +502,87 @@ pub(crate) async fn pair_this_machine(
             source,
         })?;
     if standalone && !on_device(&invite.address) {
-        return Err(PairThisMachineError::OffDevice { host: id });
+        return Err(PairThisMachineError::OffDevice { host: id.clone() });
     }
-    let fingerprint =
-        artisan_api::tls::fingerprint_of(&invite.forge_certificate).map_err(|source| {
-            PairThisMachineError::Certificate {
+    Ok(invite)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) async fn pair_this_machine(
+    ae: &Ae,
+    identities: &Identities,
+    device_name: &str,
+    id: HostId,
+    name: String,
+) -> Result<HostConfig, PairThisMachineError> {
+    let invite = invite_to_this_machine(ae, &id).await?;
+    let (classical, ml_dsa) =
+        invite
+            .pins()
+            .map_err(|source| PairThisMachineError::Certificate {
                 host: id.clone(),
                 source,
-            }
+            })?;
+    let invitation = Invitation {
+        address: invite.address,
+        code: invite.code,
+        pin: ml_dsa.unwrap_or(classical),
+    };
+    let config = pair(&invitation, identities, device_name, name, HostKind::Local)
+        .await
+        .map_err(|source| PairThisMachineError::Pair {
+            host: id.clone(),
+            source,
         })?;
+    Ok(HostConfig { id, ..config })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) async fn move_to_ml_dsa(
+    ae: &Ae,
+    identities: &Identities,
+    device_name: &str,
+    saved: &HostConfig,
+) -> Result<HostConfig, PairThisMachineError> {
+    let invite = invite_to_this_machine(ae, &saved.id).await?;
+    let (classical, ml_dsa) =
+        invite
+            .pins()
+            .map_err(|source| PairThisMachineError::Certificate {
+                host: saved.id.clone(),
+                source,
+            })?;
+    if classical != saved.fingerprint {
+        return Err(PairThisMachineError::AnotherForge {
+            host: saved.id.clone(),
+            pinned: saved.fingerprint.clone(),
+            invited: classical,
+        });
+    }
+    let pin = ml_dsa.ok_or_else(|| PairThisMachineError::ClassicalForge {
+        host: saved.id.clone(),
+    })?;
+    let invitation = Invitation {
+        address: invite.address,
+        code: invite.code,
+        pin,
+    };
     let config = pair(
-        &invite.address,
-        &invite.code,
-        &fingerprint,
-        identity,
+        &invitation,
+        identities,
         device_name,
-        name,
-        HostKind::Local,
+        saved.name.clone(),
+        saved.kind.clone(),
     )
     .await
     .map_err(|source| PairThisMachineError::Pair {
-        host: id.clone(),
+        host: saved.id.clone(),
         source,
     })?;
-    Ok(HostConfig { id, ..config })
+    Ok(HostConfig {
+        id: saved.id.clone(),
+        ..config
+    })
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -715,39 +821,54 @@ pub(crate) fn keep_wsl_awake(distro: &str) -> Result<tokio::process::Child, Keep
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+pub fn client_of(
+    config: &HostConfig,
+    identities: &Identities,
+) -> Result<ForgeClient, NewClientError> {
+    ForgeClient::new(
+        &config.address,
+        &config.fingerprint,
+        identities.facing(&config.fingerprint),
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub async fn pair(
-    address: &str,
-    code: &str,
-    fingerprint: &str,
-    identity: &Identity,
+    invitation: &Invitation,
+    identities: &Identities,
     device_name: &str,
     name: String,
     kind: HostKind,
 ) -> Result<HostConfig, PairError> {
-    let short = fingerprint.get(..8).ok_or_else(|| PairError::Fingerprint {
-        address: address.to_owned(),
-        fingerprint: fingerprint.to_owned(),
-    })?;
-    let client =
-        ForgeClient::new(address, fingerprint, identity).map_err(|source| PairError::Client {
-            address: address.to_owned(),
-            source: Box::new(source),
+    let Invitation { address, code, pin } = invitation;
+    let short = pin
+        .digest()
+        .get(..8)
+        .ok_or_else(|| PairError::Fingerprint {
+            address: address.clone(),
+            fingerprint: pin.digest().to_owned(),
         })?;
+    let client = ForgeClient::new(address, pin, identities.facing(pin)).map_err(|source| {
+        PairError::Client {
+            address: address.clone(),
+            source: Box::new(source),
+        }
+    })?;
     client
         .pair(&PairRequest {
-            code: code.to_owned(),
+            code: code.clone(),
             device_name: device_name.to_owned(),
         })
         .await
         .map_err(|source| PairError::Pair {
-            address: address.to_owned(),
+            address: address.clone(),
             source,
         })?;
     Ok(HostConfig {
         id: HostId(format!("{}-{short}", address.replace([':', '.'], "-"))),
         name,
-        address: address.to_owned(),
-        fingerprint: fingerprint.to_owned(),
+        address: address.clone(),
+        fingerprint: pin.clone(),
         kind,
     })
 }

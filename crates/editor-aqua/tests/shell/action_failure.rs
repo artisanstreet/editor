@@ -228,7 +228,7 @@ fn a_file_on_another_computer_shows_its_error_in_full() {
         id: HostId("studio".into()),
         name: "Studio".into(),
         address: "studio.example.com:1234".into(),
-        fingerprint: "0".repeat(64),
+        fingerprint: "0".repeat(64).into(),
         kind: HostKind::Remote,
     }
     .desktop_file(None, "/home/user/a.html")

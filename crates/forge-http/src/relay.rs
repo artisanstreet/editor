@@ -1109,6 +1109,10 @@ async fn punch(
     let Client::Verified { .. } = &channel.client else {
         unreachable!("invariant: channel {id} dispatches calls only once Core confirmed its client")
     };
+    let exchange = channel
+        .noise
+        .exchange()
+        .expect("invariant: a channel dispatches calls only while its Noise session is open");
     let outbound = connection.outbound.clone();
     let request_id = request.id.clone();
     let offer = request
@@ -1116,7 +1120,7 @@ async fn punch(
         .map(serde_json::from_value::<artisan_account::punch::PunchOffer>);
     let started = start_request(channel, async move {
         let response = match offer {
-            Some(Ok(offer)) => match crate::punch::open(offer, &peer.stun_server).await {
+            Some(Ok(offer)) => match crate::punch::open(offer, exchange, &peer.stun_server).await {
                 Ok(opened) => {
                     let answer = serde_json::to_value(&opened.answer)
                         .expect("invariant: a punch answer is plain JSON");

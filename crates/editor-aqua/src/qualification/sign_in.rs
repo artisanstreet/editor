@@ -221,8 +221,8 @@ pub fn join_forges(
 }
 
 fn save_invites(files: &EditorFiles, invites: &[ForgeInvite]) -> Result<(), JoinForgeError> {
-    let identity = files
-        .identity()
+    let identities = files
+        .identities()
         .map_err(|source| JoinForgeError::Identity {
             editor: files.dir.clone(),
             source,
@@ -231,10 +231,8 @@ fn save_invites(files: &EditorFiles, invites: &[ForgeInvite]) -> Result<(), Join
     for invite in invites {
         let mut config = crate::core::runtime::runtime()
             .block_on(hosts::pair(
-                &invite.pairing.address,
-                &invite.pairing.code,
-                &invite.pairing.fingerprint,
-                &identity,
+                &invite.pairing.invitation(),
+                &identities,
                 "capture",
                 invite.name.clone(),
                 hosts::HostKind::Local,

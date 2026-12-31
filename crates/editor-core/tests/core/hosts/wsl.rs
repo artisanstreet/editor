@@ -65,7 +65,7 @@ fn linked_files_use_the_paired_distribution_and_never_a_remote_machine() {
         id: HostId("local".into()),
         name: "studio".into(),
         address: "127.0.0.1:1234".into(),
-        fingerprint: "0".repeat(64),
+        fingerprint: "0".repeat(64).into(),
         kind: HostKind::Wsl {
             distro: "Ubuntu-24.04".into(),
         },

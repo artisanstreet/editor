@@ -90,9 +90,9 @@ impl Seal {
             }
             #[cfg(not(target_arch = "wasm32"))]
             EntryGate::Local => Ok(core
-                .identity
+                .identities
                 .as_ref()
-                .map(|identity| Self::from_secret(identity.key.expose().as_bytes(), "local"))),
+                .map(|own| Self::from_secret(own.classical.key.expose().as_bytes(), "local"))),
             #[cfg(target_arch = "wasm32")]
             EntryGate::Local => Ok(None),
             EntryGate::Restoring | EntryGate::SignedOut => Ok(None),

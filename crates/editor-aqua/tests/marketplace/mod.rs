@@ -206,7 +206,7 @@ fn same_id_host_replacement_resets_marketplace_requests() {
         id: id.clone(),
         name: "Forge".into(),
         address: "127.0.0.1:1".into(),
-        fingerprint,
+        fingerprint: fingerprint.into(),
         kind: HostKind::Local,
     };
     test_support::editor::core::connect_client(&mut core, &config, client.clone());
@@ -291,7 +291,7 @@ fn mounted_search_routes_keyboard_selection_and_escape() {
             id,
             name: "Forge".into(),
             address: "127.0.0.1:1".into(),
-            fingerprint,
+            fingerprint: fingerprint.into(),
             kind: HostKind::Local,
         },
         client,

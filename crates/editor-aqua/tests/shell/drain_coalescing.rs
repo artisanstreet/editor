@@ -22,7 +22,7 @@ fn seeded_workspace(
         id: HostId("bench-host".into()),
         name: "Bench Forge".into(),
         address: "127.0.0.1:1".into(),
-        fingerprint: fp.clone(),
+        fingerprint: fp.clone().into(),
         kind: HostKind::Local,
     };
     let client = ForgeClient::new(&config.address, &fp, &identity).unwrap();

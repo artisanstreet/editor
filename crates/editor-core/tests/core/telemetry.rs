@@ -277,7 +277,7 @@ fn only_runs_started_from_this_editor_are_reported_without_private_names() {
                 id: HostId::local(),
                 name: "Studio".to_owned(),
                 address: forge.address().to_owned(),
-                fingerprint: forge.fingerprint().to_owned(),
+                fingerprint: forge.fingerprint().to_owned().into(),
                 kind: HostKind::Local,
             });
         })

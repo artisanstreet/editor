@@ -64,7 +64,7 @@ fn a_machine_that_is_offline_after_a_restart_still_lists_its_threads() {
         id: host.clone(),
         name: "studio-pc".into(),
         address: "127.0.0.1:1".into(),
-        fingerprint: "0".repeat(64),
+        fingerprint: "0".repeat(64).into(),
         kind: HostKind::Remote,
     };
     connect(&mut core, &offline);
@@ -126,7 +126,7 @@ fn a_thread_list_saved_before_prompt_times_is_read_again_instead_of_resumed() {
                 id: host.clone(),
                 name: "studio-pc".into(),
                 address: "127.0.0.1:1".into(),
-                fingerprint: "0".repeat(64),
+                fingerprint: "0".repeat(64).into(),
                 kind: HostKind::Remote,
             },
         );
@@ -193,7 +193,7 @@ fn machines_whose_ids_differ_only_in_punctuation_keep_their_own_thread_lists() {
                 id: editor_core::HostId(id.into()),
                 name: id.into(),
                 address: "127.0.0.1:1".into(),
-                fingerprint: "0".repeat(64),
+                fingerprint: "0".repeat(64).into(),
                 kind: HostKind::Remote,
             },
         );

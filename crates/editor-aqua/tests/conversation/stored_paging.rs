@@ -57,7 +57,7 @@ mod reply {
     use editor_aqua::conversation::view::factory::{RowServiceParts, RowServices};
     use editor_aqua::conversation::view::row_cache::RowCache;
     use editor_aqua::core::host::ScopedSourceProvider;
-    use editor_aqua::core::{Core, ForgeClient, HostKind, Screen, hosts, runtime::runtime};
+    use editor_aqua::core::{Core, HostKind, Screen, hosts, runtime::runtime};
     use editor_aqua::qualification::fixture::ForgeServer;
     use editor_aqua::ui::markdown::stored::{LeafPreparation, StoredPreparation};
     use std::cell::RefCell;
@@ -236,21 +236,14 @@ mod reply {
         let pairing = runtime().block_on(server.pairing_input()).unwrap();
         let config = runtime()
             .block_on(hosts::pair(
-                &pairing.address,
-                &pairing.code,
-                &pairing.fingerprint,
-                core.identity().unwrap(),
+                &pairing.invitation(),
+                core.identities().unwrap(),
                 "stored-paging",
                 "Forge".to_owned(),
                 HostKind::Local,
             ))
             .unwrap();
-        let client = ForgeClient::new(
-            &config.address,
-            &config.fingerprint,
-            core.identity().unwrap(),
-        )
-        .unwrap();
+        let client = hosts::client_of(&config, core.identities().unwrap()).unwrap();
         test_support::editor::core::connect_client(&mut core, &config, client);
         let deadline = Instant::now() + Duration::from_secs(60);
         while core.pending_work() > 0 {

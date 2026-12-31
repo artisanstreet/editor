@@ -22,10 +22,8 @@ fn register_home(interface: Interface) {
     let invite = runtime().block_on(server.pairing_input()).unwrap();
     let config = runtime()
         .block_on(hosts::pair(
-            &invite.address,
-            &invite.code,
-            &invite.fingerprint,
-            core.identity().unwrap(),
+            &invite.invitation(),
+            core.identities().unwrap(),
             "Editor",
             "Studio".into(),
             HostKind::Remote,

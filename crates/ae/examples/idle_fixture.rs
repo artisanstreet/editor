@@ -106,7 +106,7 @@ async fn main() -> Result<(), FixtureError> {
             forge_store::DeviceCertificate::parse(&identity.certificate)?,
         )
         .await?;
-    let fingerprint = fingerprint_of(&forge_http::identity(store).await?.certificate)?;
+    let fingerprint = fingerprint_of(&forge_http::identities(store).await?.classical.certificate)?;
     write(&editor.join("identity.json"), &to_json(&identity))?;
     write(
         &editor.join("hosts.json"),

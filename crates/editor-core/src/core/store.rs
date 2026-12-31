@@ -26,8 +26,9 @@ use crate::core::{
 use aqua::mailbox::SendError;
 use artisan_account::network::telemetry::TelemetryEvent;
 use artisan_account::relay_client::{Redial, RelayClose};
+use artisan_api::ForgePin;
 #[cfg(not(target_arch = "wasm32"))]
-use artisan_api::tls::Identity;
+use artisan_api::tls::Identities;
 use std::{
     collections::{BTreeSet, HashMap, VecDeque},
     num::NonZeroUsize,
@@ -249,7 +250,7 @@ impl Network {
 pub struct Core {
     files: EditorFiles,
     #[cfg(not(target_arch = "wasm32"))]
-    identity: Option<Identity>,
+    identities: Option<Identities>,
     pub(crate) settings: Settings,
     device_name: String,
     hosts: HashMap<HostId, HostData>,
@@ -272,6 +273,8 @@ pub struct Core {
     pub(super) setting_calls: Vec<crate::core::agent_calls::SettingCall>,
     admission: AdmissionOrder,
     dials: HashMap<HostId, Dial>,
+    #[cfg(not(target_arch = "wasm32"))]
+    certificate_moves: HashMap<HostId, AbortOnDropHandle<()>>,
     dial_generations: HashMap<HostId, u64>,
     events: Effects,
     draining: std::rc::Rc<std::cell::Cell<bool>>,
@@ -284,7 +287,7 @@ pub struct Core {
 #[derive(Debug)]
 struct PrefetchedHost {
     address: String,
-    fingerprint: String,
+    fingerprint: ForgePin,
     client: ForgeClient,
 }
 
@@ -309,8 +312,8 @@ impl StartupPrefetch {
             let Some(profile) = Account::saved_cloud_profile(&files) else {
                 return;
             };
-            let identity = match files.existing_identity() {
-                Ok(Some(identity)) => identity,
+            let identities = match files.existing_identities() {
+                Ok(Some(identities)) => identities,
                 Ok(None) => return,
                 Err(error) => {
                     tracing::debug!(
@@ -336,8 +339,7 @@ impl StartupPrefetch {
                 {
                     continue;
                 }
-                let client = match ForgeClient::new(&config.address, &config.fingerprint, &identity)
-                {
+                let client = match hosts::client_of(&config, &identities) {
                     Ok(client) => client,
                     Err(error) => {
                         tracing::debug!(
@@ -369,14 +371,14 @@ impl StartupPrefetch {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn take(&self, id: &HostId, address: &str, fingerprint: &str) -> Option<ForgeClient> {
+    fn take(&self, id: &HostId, address: &str, fingerprint: &ForgePin) -> Option<ForgeClient> {
         let mut guard = self
             .hosts
             .lock()
             .expect("invariant: startup prefetch map mutex is never poisoned");
         let matches = guard
             .get(id)
-            .is_some_and(|entry| entry.address == address && entry.fingerprint == fingerprint);
+            .is_some_and(|entry| entry.address == address && entry.fingerprint == *fingerprint);
         matches
             .then(|| guard.remove(id).map(|entry| entry.client))
             .flatten()
@@ -413,12 +415,12 @@ impl Core {
         services: Services,
         prefetched: StartupPrefetch,
     ) -> Result<Self, OpenCoreError> {
-        let identity = files.identity().map_err(OpenCoreError::Identity)?;
+        let identities = files.identities().map_err(OpenCoreError::Identity)?;
         let hosts_file = files.hosts().map_err(OpenCoreError::Hosts)?;
         Ok(Self::assemble(
             files,
             services,
-            Some(identity),
+            Some(identities),
             hosts_file,
             prefetched,
         ))
@@ -429,8 +431,8 @@ impl Core {
         prefetched: StartupPrefetch,
     ) -> (Self, Vec<OpenCoreError>) {
         let mut failures = Vec::new();
-        let identity = match files.identity() {
-            Ok(identity) => Some(identity),
+        let identities = match files.identities() {
+            Ok(identities) => Some(identities),
             Err(error) => {
                 failures.push(OpenCoreError::Identity(error));
                 None
@@ -450,7 +452,7 @@ impl Core {
             Self::assemble(
                 files,
                 Services::installed(),
-                identity,
+                identities,
                 hosts_file,
                 prefetched,
             ),
@@ -472,7 +474,7 @@ impl Core {
     fn assemble(
         files: EditorFiles,
         services: Services,
-        #[cfg(not(target_arch = "wasm32"))] identity: Option<Identity>,
+        #[cfg(not(target_arch = "wasm32"))] identities: Option<Identities>,
         hosts_file: HostsFile,
         prefetched: StartupPrefetch,
     ) -> Self {
@@ -512,7 +514,7 @@ impl Core {
         let mut core = Self {
             files,
             #[cfg(not(target_arch = "wasm32"))]
-            identity,
+            identities,
             settings,
             device_name: device_name(),
             hosts: HashMap::new(),
@@ -535,6 +537,8 @@ impl Core {
             setting_calls: Vec::new(),
             admission,
             dials: HashMap::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            certificate_moves: HashMap::new(),
             dial_generations: HashMap::new(),
             events,
             draining,
@@ -576,8 +580,8 @@ impl Core {
         &self.files
     }
     #[cfg(not(target_arch = "wasm32"))]
-    pub const fn identity(&self) -> Option<&Identity> {
-        self.identity.as_ref()
+    pub const fn identities(&self) -> Option<&Identities> {
+        self.identities.as_ref()
     }
     pub const fn settings(&self) -> &Settings {
         &self.settings
@@ -1342,33 +1346,33 @@ impl Core {
                     &hosts::PairThisMachineError::OffDevice { host: id.clone() },
                 );
             } else if self.account.is_local() {
-                let ae = self.account.services().ae.clone();
-                let identity = self.identity.clone();
+                let pairing = self.pairing();
                 self.start_dial(id, failures, async move {
-                    let host = config.id.clone();
-                    let identity =
-                        identity.ok_or_else(|| DialError::NoIdentity { host: host.clone() })?;
-                    ae.run(&["pair", "--local", "--standalone=verify"])
+                    pairing
+                        .ae
+                        .run(&["pair", "--local", "--standalone=verify"])
                         .await
                         .map_err(|source| DialError::CheckLocal {
-                            host: host.clone(),
+                            host: config.id.clone(),
                             source,
                         })?;
-                    let client = ForgeClient::new(&config.address, &config.fingerprint, &identity)
-                        .map_err(|source| DialError::Client { host, source })?;
-                    Ok((config, client))
+                    pairing.reopen(config)
                 });
             } else {
                 self.dial_saved_direct(&config);
             }
             return;
         }
-        let pairing = Pairing {
-            identity: self.identity.clone(),
+        let pairing = self.pairing();
+        self.start_dial(id, failures, pairing.open(id.clone(), label));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn pairing(&self) -> Pairing {
+        Pairing {
+            identities: self.identities.clone(),
             ae: self.account.services().ae.clone(),
             device_name: self.device_name.clone(),
-        };
-        self.start_dial(id, failures, pairing.open(id.clone(), label));
+        }
     }
     fn start_dial(
         &mut self,
@@ -1498,18 +1502,19 @@ impl Core {
     }
     #[cfg(not(target_arch = "wasm32"))]
     fn dial_saved_direct(&mut self, config: &HostConfig) {
-        let result = match self.identity.as_ref() {
-            Some(identity) => {
+        let result = match self.identities.as_ref() {
+            Some(identities) => {
                 match self
                     .prefetched
                     .take(&config.id, &config.address, &config.fingerprint)
                 {
                     Some(client) => Ok(client),
-                    None => ForgeClient::new(&config.address, &config.fingerprint, identity)
-                        .map_err(|source| DialError::Client {
+                    None => {
+                        hosts::client_of(config, identities).map_err(|source| DialError::Client {
                             host: config.id.clone(),
                             source,
-                        }),
+                        })
+                    }
                 }
             }
             None => Err(DialError::NoIdentity {
@@ -1525,7 +1530,44 @@ impl Core {
             }
         }
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn finish_moving_to_ml_dsa(&mut self, config: &HostConfig, client: &ForgeClient) {
+        if !matches!(config.kind, HostKind::Local | HostKind::Wsl { .. })
+            || self.certificate_moves.contains_key(&config.id)
+        {
+            return;
+        }
+        let pairing = self.pairing();
+        let (files, client, saved) = (self.files.clone(), client.clone(), config.clone());
+        let task = runtime().spawn(async move {
+            let host = saved.id.clone();
+            let moved = match (&saved.fingerprint, &pairing.identities) {
+                (ForgePin::Classical(_), _) => pairing.move_to_ml_dsa(files, saved).await,
+                (ForgePin::MlDsa(_), Some(identities)) => client
+                    .retire_certificate(&identities.classical.certificate)
+                    .await
+                    .map_err(|source| MoveCertificateError::Retire {
+                        host: saved.id,
+                        source,
+                    }),
+                (ForgePin::MlDsa(_), None) => {
+                    Err(MoveCertificateError::NoIdentity { host: saved.id })
+                }
+            };
+            if let Err(error) = moved {
+                tracing::info!(
+                    %host,
+                    error = %::diagnostics::chain(&error),
+                    "the move to ML-DSA certificates waits for the next start"
+                );
+            }
+        });
+        self.certificate_moves
+            .insert(config.id.clone(), AbortOnDropHandle::new(task));
+    }
     fn attach_host(&mut self, config: &HostConfig, client: ForgeClient) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.finish_moving_to_ml_dsa(config, &client);
         let id = config.id.clone();
         let mut host = HostData::new(
             config,
@@ -1598,6 +1640,8 @@ impl Core {
             || (self.account.reading_local_forge() && self.paired_directly(id))
     }
     fn disconnect_host(&mut self, id: &HostId) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.certificate_moves.remove(id);
         self.relay_configs.remove(id);
         self.mcp_sign_ins.end_host(id);
         if let Some(host) = self.hosts.remove(id) {
@@ -2047,7 +2091,7 @@ enum Source {
 
 #[cfg(not(target_arch = "wasm32"))]
 struct Pairing {
-    identity: Option<Identity>,
+    identities: Option<Identities>,
     ae: crate::core::ae::Ae,
     device_name: String,
 }
@@ -2059,17 +2103,97 @@ impl Pairing {
         host: HostId,
         label: String,
     ) -> Result<(HostConfig, ForgeClient), DialError> {
-        let identity = self
-            .identity
+        let identities = self
+            .identities
             .ok_or_else(|| DialError::NoIdentity { host: host.clone() })?;
         let config =
-            hosts::pair_this_machine(&self.ae, &identity, &self.device_name, host.clone(), label)
+            hosts::pair_this_machine(&self.ae, &identities, &self.device_name, host, label)
                 .await
                 .map_err(DialError::Pair)?;
-        let client = ForgeClient::new(&config.address, &config.fingerprint, &identity)
-            .map_err(|source| DialError::Client { host, source })?;
-        Ok((config, client))
+        connected(config, &identities)
     }
+
+    fn reopen(self, saved: HostConfig) -> Result<(HostConfig, ForgeClient), DialError> {
+        let identities = self.identities.ok_or_else(|| DialError::NoIdentity {
+            host: saved.id.clone(),
+        })?;
+        connected(saved, &identities)
+    }
+
+    async fn move_to_ml_dsa(
+        self,
+        files: EditorFiles,
+        saved: HostConfig,
+    ) -> Result<(), MoveCertificateError> {
+        let host = || saved.id.clone();
+        let identities = self
+            .identities
+            .ok_or_else(|| MoveCertificateError::NoIdentity { host: host() })?;
+        let moved = hosts::move_to_ml_dsa(&self.ae, &identities, &self.device_name, &saved)
+            .await
+            .map_err(MoveCertificateError::Pair)?;
+        let classical = saved.fingerprint.clone();
+        runtime()
+            .spawn_blocking(move || {
+                files.update_hosts(|file| {
+                    for known in &mut file.hosts {
+                        if known.id == moved.id && known.fingerprint == classical {
+                            known.fingerprint = moved.fingerprint.clone();
+                            known.address.clone_from(&moved.address);
+                        }
+                    }
+                })
+            })
+            .await
+            .map_err(|source| MoveCertificateError::Task {
+                host: host(),
+                source,
+            })?
+            .map(|_saved| ())
+            .map_err(|source| MoveCertificateError::Save {
+                host: host(),
+                source,
+            })
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, thiserror::Error)]
+enum MoveCertificateError {
+    #[error("this device has no identity to pair with {host}")]
+    NoIdentity { host: HostId },
+    #[error("pair with this machine's Forge")]
+    Pair(#[source] hosts::PairThisMachineError),
+    #[error("save the new pairing with {host}")]
+    Save {
+        host: HostId,
+        #[source]
+        source: UpdateConfigError,
+    },
+    #[error("the task that saves the new pairing with {host} stopped")]
+    Task {
+        host: HostId,
+        #[source]
+        source: tokio::task::JoinError,
+    },
+    #[error("retire this device's P-256 certificate at {host}")]
+    Retire {
+        host: HostId,
+        #[source]
+        source: crate::core::client::CallError,
+    },
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn connected(
+    config: HostConfig,
+    identities: &Identities,
+) -> Result<(HostConfig, ForgeClient), DialError> {
+    let client = hosts::client_of(&config, identities).map_err(|source| DialError::Client {
+        host: config.id.clone(),
+        source,
+    })?;
+    Ok((config, client))
 }
 
 async fn open_through_relay(
@@ -2085,7 +2209,7 @@ async fn open_through_relay(
         id: id.clone(),
         name: label.clone(),
         address: String::new(),
-        fingerprint: String::new(),
+        fingerprint: String::new().into(),
         kind: HostKind::Account {
             account: account_id.clone(),
             machine: machine.id.clone(),

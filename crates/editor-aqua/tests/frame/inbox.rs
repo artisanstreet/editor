@@ -311,7 +311,7 @@ fn forge_before_its_state() -> ForgeBeforeState {
         id: HostId("inbox-forge".into()),
         name: "Inbox".into(),
         address: server.address().to_owned(),
-        fingerprint: server.fingerprint().to_owned(),
+        fingerprint: server.fingerprint().to_owned().into(),
         kind: HostKind::Remote,
     };
     test_support::editor::core::connect(&mut core, &config);

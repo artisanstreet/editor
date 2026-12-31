@@ -278,13 +278,13 @@ fn owner_fixture() -> (
         id: HostId("stored".into()),
         name: "stored".into(),
         address: forge.address().to_string(),
-        fingerprint: "0".repeat(64),
+        fingerprint: "0".repeat(64).into(),
         kind: HostKind::Remote,
     };
     let client = ForgeClient::new(
         &config.address,
         &config.fingerprint,
-        core.identity().unwrap(),
+        &core.identities().unwrap().classical,
     )
     .unwrap();
     test_support::editor::core::connect_client(&mut core, &config, client);
@@ -399,7 +399,7 @@ fn a_failed_page_reports_its_offset_and_cause_until_retried() {
     let client = editor_core::ForgeClient::new(
         &config.address,
         &config.fingerprint,
-        core.identity().unwrap(),
+        &core.identities().unwrap().classical,
     )
     .unwrap();
     core.remove_host(&config.id).unwrap();

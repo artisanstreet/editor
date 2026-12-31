@@ -1,4 +1,6 @@
+use artisan_account::KeyExchange;
 use artisan_account::punch::{self, MAX_CANDIDATES, PunchAnswer, PunchOffer};
+use artisan_api::tls::Identity;
 use std::net::SocketAddr;
 
 const CONCURRENT_PUNCHES: usize = 4;
@@ -31,7 +33,11 @@ pub(crate) struct Opened {
     pub(crate) _slot: tokio::sync::SemaphorePermit<'static>,
 }
 
-pub(crate) async fn open(offer: PunchOffer, stun_server: &str) -> Result<Opened, OpenPunchError> {
+pub(crate) async fn open(
+    offer: PunchOffer,
+    exchange: KeyExchange,
+    stun_server: &str,
+) -> Result<Opened, OpenPunchError> {
     if offer.editor.len() > MAX_CANDIDATES {
         return Err(OpenPunchError::TooMany {
             count: offer.editor.len(),
@@ -50,7 +56,10 @@ pub(crate) async fn open(offer: PunchOffer, stun_server: &str) -> Result<Opened,
         .map_err(|_no_permit| OpenPunchError::Busy)?;
     let socket = punch::bind().await?;
     let mapped = punch::reflect(&socket, stun_server).await?;
-    let identity = artisan_api::tls::Identity::generate(punch::SERVER_NAME)?;
+    let identity = match exchange {
+        KeyExchange::Hybrid => Identity::generate_ml_dsa(punch::SERVER_NAME)?,
+        KeyExchange::Classical => Identity::generate(punch::SERVER_NAME)?,
+    };
     let fingerprint = artisan_api::tls::fingerprint(identity.certificate_der()?.as_ref());
     let server = punch::server_config(&identity)?;
     punch::punch(&socket, &editor).await?;

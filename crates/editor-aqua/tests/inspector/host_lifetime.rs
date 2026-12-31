@@ -7,7 +7,7 @@ fn config(forge: &ClosingListener) -> HostConfig {
         id: HostId("same-host".into()),
         name: "Forge".into(),
         address: forge.address().to_string(),
-        fingerprint: "0".repeat(64),
+        fingerprint: "0".repeat(64).into(),
         kind: HostKind::Remote,
     }
 }

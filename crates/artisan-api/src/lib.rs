@@ -19,6 +19,7 @@ mod item;
 pub mod media;
 mod memory;
 mod model;
+mod pin;
 pub mod platform;
 mod reassembly;
 mod request;
@@ -85,6 +86,7 @@ pub use model::{
     ResolutionChange, ResolvedModelConfig, SpeedLevel, ThinkingLevel, curated_model,
     model_customizations, model_customizations_value, token_label, visible_models,
 };
+pub use pin::ForgePin;
 pub use reassembly::{Reassembly, ReassemblyError};
 pub use request::{
     Account, AgentQuestion, AgentState, Answer, BlobRef, CreateProject, CreateThread,
@@ -92,9 +94,10 @@ pub use request::{
     EditTotals, ErrorCode, InspectorAgent, InspectorQuery, InspectorSummary, InspectorTerminal,
     InspectorWorkflow, ItemsPage, ItemsQuery, ModelGroup, OutlineEntry, PairRequest, PairResponse,
     PeerAgent, PeerItemPage, PeerItemRequest, PeerMessage, PeerRead, PeerWatch, PendingItem,
-    ProjectRepository, Queued, QueuedChange, QueuedMessage, SendMessage, SettleThread, Skill,
-    State, Steer, ThreadCursor, ThreadEdits, ThreadGoal, ThreadGoalState, ThreadQuestionnaire,
-    ThreadWindow, ThreadsPage, ThreadsQuery, UpdateThread, UploadedFile, WorkSpan, WriteDraft,
+    ProjectRepository, Queued, QueuedChange, QueuedMessage, RetireCertificate, SendMessage,
+    SettleThread, Skill, State, Steer, ThreadCursor, ThreadEdits, ThreadGoal, ThreadGoalState,
+    ThreadQuestionnaire, ThreadWindow, ThreadsPage, ThreadsQuery, UpdateThread, UploadedFile,
+    WorkSpan, WriteDraft,
 };
 pub use request::{PeerProject, PeerProjects};
 pub use resource::{RESOURCE_RANGE_BYTES, ResourceRange, ResourceVersion};

@@ -151,14 +151,12 @@ pub(crate) fn seed(fixture: &Fixture) -> Seeded {
         .block_on(forge.pairing_input())
         .expect("Forge invites the Editor");
     let files = EditorFiles { dir: editor_dir };
-    let identity = files.identity().expect("the Editor identity");
+    let identities = files.identities().expect("the Editor identities");
     let host = HostId(MACHINE_ID.to_owned());
     let mut config = runtime()
         .block_on(hosts::pair(
-            &pairing.address,
-            &pairing.code,
-            &pairing.fingerprint,
-            &identity,
+            &pairing.invitation(),
+            &identities,
             "budgets",
             "Forge".to_owned(),
             hosts::HostKind::Local,

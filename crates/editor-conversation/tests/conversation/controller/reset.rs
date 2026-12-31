@@ -17,13 +17,13 @@ pub(super) fn fixture_at(
         id: HostId("reset-host".into()),
         name: "Reset Forge".into(),
         address: listener.local_addr().unwrap().to_string(),
-        fingerprint: "0".repeat(64),
+        fingerprint: "0".repeat(64).into(),
         kind: HostKind::Local,
     };
     let client = ForgeClient::new(
         &config.address,
         &config.fingerprint,
-        core.identity().unwrap(),
+        &core.identities().unwrap().classical,
     )
     .unwrap();
     test_support::editor::core::connect_client(&mut core, &config, client);

@@ -109,7 +109,7 @@ fn startup_prefetch_hydrates_a_saved_local_forge_in_one_state_request() {
     let files = EditorFiles {
         dir: directory.path().to_owned(),
     };
-    let _identity = files.identity().unwrap();
+    let _identities = files.identities().unwrap();
     write_account(&files);
     write_host(&files, forge.address(), forge.fingerprint());
 

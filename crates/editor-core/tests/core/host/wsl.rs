@@ -28,7 +28,7 @@ fn outage(address: &str, status: ConnectionStatus, wsl: Option<WslStatus>) -> Op
         id: HostId("machine".into()),
         name: "studio-pc".into(),
         address: address.into(),
-        fingerprint: "0".repeat(64),
+        fingerprint: "0".repeat(64).into(),
         kind: HostKind::Remote,
     };
     connect(&mut core, &config);

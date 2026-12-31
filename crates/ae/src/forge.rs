@@ -155,6 +155,7 @@ pub(crate) fn invite(standalone: Option<crate::Standalone>) -> Result<(), PairEr
     let value = serde_json::json!({
         "code": invite.code,
         "forge_certificate": invite.forge_certificate,
+        "forge_ml_dsa_certificate": invite.forge_ml_dsa_certificate,
         "forge_fingerprint": fingerprint,
         "expires_at": invite.expires_at,
         "address": address.to_string(),
