@@ -77,10 +77,10 @@ pub(crate) fn conversation_virtual(
         Some(
             Container::column()
                 .width(Length::Pct(100.0))
-                .child(crate::ui::scroll_edge::bottom_backdrop(
+                .child(crate::ui::scroll_edge::strip_below(
                     theme.colors.background,
-                    EDGE - crate::conversation::view::composer_lift(viewport_width),
-                    Space::S24.px(),
+                    crate::conversation::view::composer_lift(viewport_width) - EDGE,
+                    Radius::Panel.px(),
                 ))
                 .child(measured_composer(workspace, core, theme, parts)?)
                 .build(),

@@ -2040,6 +2040,15 @@ fn sheet_corners(
     .collect()
 }
 
+fn beside_model_tab(composer: aqua_core::Rect) -> aqua_core::Rect {
+    aqua_core::Rect::from_edges(
+        composer.w.mul_add(0.6, composer.x),
+        composer.y,
+        composer.right() - 24.0,
+        composer.y + editor_aqua::ui::tab_card::TAB_CARD_TAB_HEIGHT_PX,
+    )
+}
+
 #[test]
 fn scrolling_a_thread_leaves_the_rounded_corners_of_its_sheet_alone() {
     use aqua_core::{Rect, Size};
@@ -2057,7 +2066,12 @@ fn scrolling_a_thread_leaves_the_rounded_corners_of_its_sheet_alone() {
             .unwrap()
             .drain_domains(&mut opened.shell.core, &opened.resources.images);
         opened.workspace().conversation_mut().landing = None;
-        replies(&mut opened, count);
+        show_replies(
+            &mut opened,
+            (0..count).map(|index| {
+                format!("Reply {index} fills the column. ").repeat(if count > 1 { 60 } else { 1 })
+            }),
+        );
         let mut window = opened.window("corner");
         window.inner_size.width = width.into();
         let ThreadShell { mut shell, .. } = opened;
@@ -2115,6 +2129,11 @@ fn scrolling_a_thread_leaves_the_rounded_corners_of_its_sheet_alone() {
             assert!(
                 crop(&above, below) == crop(&image, below),
                 "a strip of the transcript shows below the composer in a {width}px window"
+            );
+            let beside_tab = beside_model_tab(card);
+            assert!(
+                crop(&above, beside_tab) != crop(&image, beside_tab),
+                "the transcript stops short of the composer in a {width}px window"
             );
         }
         (fade, shots)

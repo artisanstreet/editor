@@ -134,18 +134,11 @@ fn gradient(edge: Edge, color: Oklch) -> Style {
 }
 
 #[must_use]
-pub fn bottom_backdrop(color: Oklch, bottom: f32, fade: f32) -> Element {
+pub fn strip_below(color: Oklch, gap: f32, tuck: f32) -> Element {
     Container::new()
         .fill(color.to_paint())
-        .style(Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(bottom)))
-        .child(
-            gradient_band(Edge::Bottom, color, fade).style(Style::new().absolute_at(
-                Some(0.0),
-                Some(-fade),
-                Some(0.0),
-                None,
-            )),
-        )
+        .height(gap + tuck)
+        .style(Style::new().absolute_at(Some(0.0), None, Some(0.0), Some(-gap)))
         .build()
         .exclude_from_hit_testing()
 }
