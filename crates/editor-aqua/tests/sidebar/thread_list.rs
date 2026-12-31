@@ -135,7 +135,7 @@ fn rows_touched_by_a_move(count: u64) -> usize {
         })
         .collect();
     let mut moved = threads[threads.len() / 2].clone();
-    moved.activity_seq = count + 1;
+    moved.prompted_at = moved.prompted_at.map(|at| at + 1);
     let forge = forge_with(State {
         projects: vec![work_project(&project, 1, false)],
         threads,

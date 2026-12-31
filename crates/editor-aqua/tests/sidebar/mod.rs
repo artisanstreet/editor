@@ -82,7 +82,8 @@ fn check_thread_visuals(selected: bool) {
         }),
         remote: false,
         engine: EngineId::Claude,
-        activity: (0, 0),
+        activity_at: 0,
+        prompted_at: 0,
         id: ThreadId::new(),
         title: Title::Named(
             "A long conversation title that should be shortened for the sidebar".into(),
@@ -228,6 +229,7 @@ pub(super) fn thread(project: &ProjectId, seq: u64, age: i64) -> Thread {
         config: EngineConfig::new(EngineId::Claude),
         activity_seq: seq,
         activity_at: 1_000_000_000 - age,
+        prompted_at: Some(1_000_000_000 - age),
         read_seq: seq,
         marked_unread: false,
         settled_seq: 0,

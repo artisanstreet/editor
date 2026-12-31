@@ -91,6 +91,7 @@ fn lean_wire_omits_default_fields_and_round_trips() {
         marked_unread: false,
         activity_seq: 5,
         activity_at: 100,
+        prompted_at: Some(100),
         settled_seq: 0,
         seq: 5,
         created_at: 100,

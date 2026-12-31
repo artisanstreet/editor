@@ -76,7 +76,8 @@ pub struct RowData {
     pub group: Rc<Group>,
     pub remote: bool,
     pub engine: artisan_api::EngineId,
-    pub activity: (Timestamp, Seq),
+    pub activity_at: Timestamp,
+    pub prompted_at: Timestamp,
     pub id: ThreadId,
     pub title: Title,
     pub project: ProjectId,
@@ -131,7 +132,7 @@ impl Slot {
 
     fn hides_at(&self) -> Option<Timestamp> {
         (self.place == Place::Working && self.row.state == RowState::Idle)
-            .then_some(self.row.activity.0.saturating_add(DAY))
+            .then_some(self.row.activity_at.saturating_add(DAY))
     }
 }
 
@@ -171,17 +172,14 @@ impl<'a> Reading<'a> {
         }
     }
 
-    const fn activity(&self) -> (Timestamp, Seq) {
-        (self.thread.activity_at, self.thread.activity_seq)
-    }
-
     fn agrees_with(&self, slot: &Slot) -> bool {
         let row = &slot.row;
         self.place == slot.place
             && self.state == row.state
             && self.selected == row.selected
             && self.settleable == row.settleable
-            && self.activity() == row.activity
+            && self.thread.activity_at == row.activity_at
+            && self.thread.prompted_or_created_at() == row.prompted_at
             && self.thread.config.engine == row.engine
             && row.title.agrees_with(self.title)
             && self.thread.project_id == row.project
@@ -218,10 +216,10 @@ impl GroupRows {
         }
     }
 
-    fn recent(&self) -> Option<(Timestamp, Seq)> {
+    fn recent(&self) -> Option<Timestamp> {
         [&self.working, &self.settled, &self.hidden]
             .into_iter()
-            .filter_map(|rows| rows.first().map(|row| row.activity))
+            .filter_map(|rows| rows.first().map(|row| row.prompted_at))
             .max()
     }
 }
@@ -553,7 +551,8 @@ impl Lists {
                 group,
                 remote,
                 engine: thread.config.engine,
-                activity: reading.activity(),
+                activity_at: thread.activity_at,
+                prompted_at: thread.prompted_or_created_at(),
                 id: id.clone(),
                 title: Title::of(reading.title),
                 project: project.id.clone(),

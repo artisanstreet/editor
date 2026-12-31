@@ -352,6 +352,7 @@ mod withdrawal {
             config: EngineConfig::new(EngineId::Claude),
             activity_seq: 2,
             activity_at: 0,
+            prompted_at: Some(0),
             read_seq: 1,
             marked_unread: false,
             settled_seq: 0,

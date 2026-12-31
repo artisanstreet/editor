@@ -213,6 +213,7 @@ fn provisional_thread(id: ThreadId, create: NewThread, activity_seq: Seq) -> Thr
         config: create.config,
         activity_seq,
         activity_at: now,
+        prompted_at: Some(now),
         read_seq: activity_seq,
         marked_unread: false,
         settled_seq: 0,

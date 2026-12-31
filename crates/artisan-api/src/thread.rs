@@ -33,6 +33,8 @@ pub struct Thread {
     pub activity_seq: Seq,
     #[serde(default)]
     pub activity_at: Timestamp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompted_at: Option<Timestamp>,
     pub read_seq: Seq,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub marked_unread: bool,
@@ -57,6 +59,11 @@ impl Thread {
     #[must_use]
     pub const fn is_unread(&self) -> bool {
         self.marked_unread || self.activity_seq > self.read_seq
+    }
+
+    #[must_use]
+    pub fn prompted_or_created_at(&self) -> Timestamp {
+        self.prompted_at.unwrap_or(self.created_at)
     }
 }
 

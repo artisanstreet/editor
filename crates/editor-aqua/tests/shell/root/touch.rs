@@ -146,6 +146,7 @@ fn holding_a_finger_on_a_thread_row_opens_its_menu() {
         config: EngineConfig::new(EngineId::Claude),
         activity_seq: 1,
         activity_at: artisan_api::now(),
+        prompted_at: Some(artisan_api::now()),
         read_seq: 1,
         marked_unread: false,
         settled_seq: 0,

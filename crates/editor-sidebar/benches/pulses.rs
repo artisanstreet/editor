@@ -65,6 +65,7 @@ fn computer(threads: usize) -> Computer {
                     config: EngineConfig::new(EngineId::Claude),
                     activity_seq: seq,
                     activity_at: NOW,
+                    prompted_at: Some(NOW),
                     read_seq: seq,
                     marked_unread: false,
                     settled_seq: 0,

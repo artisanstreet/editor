@@ -2184,6 +2184,7 @@ fn known_thread(id: &artisan_api::ThreadId) -> artisan_api::Thread {
         config: artisan_api::EngineConfig::new(artisan_api::EngineId::Codex),
         activity_seq: 1,
         activity_at: 0,
+        prompted_at: Some(0),
         read_seq: 1,
         marked_unread: false,
         settled_seq: 0,
