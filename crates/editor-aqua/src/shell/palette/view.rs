@@ -16,7 +16,8 @@ use crate::{
     core::{Screen, SettingsPage},
     ui::{
         kit::{
-            Button, ButtonSize, ButtonTone, Density, Row, RowItem, Space, Spaced, Surface, TextRole,
+            Button, ButtonSize, ButtonTone, Density, Divider, Row, RowItem, Space, Spaced, Surface,
+            TextRole,
         },
         scroll_edge::{Edge, EdgePaint, EdgeSurface, ScrollEdges},
         text::{
@@ -217,7 +218,7 @@ impl PaletteView {
             Mode::SingleLine,
             theme,
             "Search threads and commands",
-            false,
+            true,
             false,
         );
         let mut content = Scroll::new()
@@ -251,7 +252,16 @@ impl PaletteView {
         Container::column()
             .style(Style::new().min_height(Length::Px(0.0)))
             .spaced(Space::S4)
-            .child(query.style(Style::new().flex_shrink(0.0)))
+            .child(
+                Surface::Field
+                    .build(theme, vec![query])
+                    .style(Style::new().flex_shrink(0.0)),
+            )
+            .child(
+                Divider::Rule
+                    .build(theme, Surface::Inset.padding_px() + Space::S6.px())
+                    .style(Style::new().flex_shrink(0.0)),
+            )
             .child(
                 Container::column()
                     .style(Style::new().min_height(Length::Px(0.0)))
@@ -324,7 +334,7 @@ fn row(theme: &ArtisanTheme, index: usize, entry: &super::Entry, selected: bool)
             row_key(index),
             *theme,
             Row::ListItem(Density::Regular),
-            Surface::Dialog,
+            Surface::Inset,
             entry.label.clone(),
         )
     } else {
@@ -332,7 +342,7 @@ fn row(theme: &ArtisanTheme, index: usize, entry: &super::Entry, selected: bool)
             row_key(index),
             *theme,
             Row::ListItem(Density::Tall),
-            Surface::Dialog,
+            Surface::Inset,
             entry.label.clone(),
         )
         .detail(entry.detail.clone())

@@ -261,7 +261,7 @@ async fn an_interrupting_steer_stops_claudes_command_and_claude_answers_it_in_th
 #[tokio::test(flavor = "multi_thread")]
 async fn only_the_last_reply_claude_marked_stays_open_in_the_client() {
     let replay = replaying(EngineId::Claude, "final-reply").await;
-    let thread = replay.thread(Permissions::Full).await;
+    let thread = replay.thread().await;
     let since = replay.head().await;
     replay.send(&thread, "Merge the fix").await;
     let screen = replay.settled(since, &thread, 1).await;

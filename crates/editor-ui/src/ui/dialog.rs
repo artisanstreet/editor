@@ -49,8 +49,8 @@ enum Frame {
 impl Frame {
     const fn heading_inset(self) -> Option<Space> {
         match self {
-            Self::Panel | Self::ScrollableContent => Some(Space::S4),
-            Self::Stacked => Some(Space::S12),
+            Self::Panel => Some(Space::S4),
+            Self::Stacked | Self::ScrollableContent => Some(Space::S12),
             Self::Bare => None,
         }
     }
@@ -201,13 +201,8 @@ impl Dialog {
             Scroll::new().style(Style::new().axis(Axis::Column).min_height(Length::Px(0.0)));
         let panel = match self.frame {
             Frame::Bare => Container::column().child(self.content).build(),
-            Frame::Panel | Frame::ScrollableContent => {
+            Frame::Panel => {
                 let heading = self.heading();
-                let content = if self.frame == Frame::ScrollableContent {
-                    self.content
-                } else {
-                    scroll.child(self.content).build()
-                };
                 Surface::Dialog.build(
                     &theme,
                     vec![
@@ -215,18 +210,24 @@ impl Dialog {
                             .style(Style::new().min_height(Length::Px(0.0)))
                             .spaced(Space::S16)
                             .child(heading)
-                            .child(content)
+                            .child(scroll.child(self.content).build())
                             .build(),
                     ],
                 )
             }
-            Frame::Stacked => {
+            Frame::Stacked | Frame::ScrollableContent => {
                 let heading = self.heading();
                 let content = Container::column()
+                    .style(Style::new().min_height(Length::Px(0.0)))
                     .padded(Space::S6)
                     .child(self.content)
                     .build();
-                surface::framed(&theme, heading, vec![scroll.child(content).build()])
+                let content = if self.frame == Frame::ScrollableContent {
+                    content
+                } else {
+                    scroll.child(content).build()
+                };
+                surface::framed(&theme, heading, vec![content])
             }
         };
         panel
