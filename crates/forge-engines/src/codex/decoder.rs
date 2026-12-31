@@ -1297,6 +1297,7 @@ impl Decoder {
         } else {
             let kind = match retry {
                 Some(crate::Retry::UsageLimit { resets_at }) => ErrorKind::UsageLimit { resets_at },
+                Some(crate::Retry::SignedOut) => ErrorKind::SignedOut,
                 Some(crate::Retry::Overloaded) | None => ErrorKind::Api,
             };
             self.error_item(scope, kind, message, out);
