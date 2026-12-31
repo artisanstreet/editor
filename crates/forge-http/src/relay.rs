@@ -618,7 +618,7 @@ async fn handle_ws_message(
         Ws::Text(text) => match carrier {
             Carrier::Relay if text.as_str() == RELAY_PONG => {}
             Carrier::Relay => handle_control(&text, sink, connection).await?,
-            Carrier::LocalClient(_) if text.as_str() == RELAY_PING => {
+            Carrier::LocalClient(_) | Carrier::Direct if text.as_str() == RELAY_PING => {
                 sink.send(Ws::Text(RELAY_PONG.into()))
                     .await
                     .map_err(|source| ServeChannelError::Send {

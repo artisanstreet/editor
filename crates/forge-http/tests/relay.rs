@@ -2046,7 +2046,7 @@ async fn a_direct_connection_that_ignores_pings_is_closed_after_pong_timeout() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_authenticated_direct_connection_stays_alive_while_answering_pings() {
+async fn an_authenticated_direct_connection_stays_alive_through_both_sides_keepalives() {
     let core = stub_core(PeerCheck::Direct).await;
     let (address, shutdown, serving) = direct_server(&core, PING_POLICY).await;
 
@@ -2058,6 +2058,7 @@ async fn an_authenticated_direct_connection_stays_alive_while_answering_pings() 
         (Box::pin(live_sink), Box::pin(live_source));
     let _live_editor =
         authenticate_direct_socket(&mut live_sink, &mut live_source, 2, &ADMITTED_CLIENT).await;
+    live_sink.send(Ws::Text("ping".into())).await.unwrap();
     let close = Frame {
         kind: FrameKind::Close,
         channel: ChannelId::new(2).unwrap(),

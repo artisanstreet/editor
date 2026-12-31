@@ -76,9 +76,14 @@ async fn the_socket_hides_presence_and_ends_on_a_relay_error() {
             "the socket kept talking after terminal error"
         );
     });
-    let mut socket = connect_socket(&url, CancellationToken::new(), RedialGate::default())
-        .await
-        .unwrap();
+    let mut socket = connect_socket(
+        &url,
+        CancellationToken::new(),
+        RedialGate::default(),
+        SocketPeer::Relay,
+    )
+    .await
+    .unwrap();
     let frame = tokio::time::timeout(WAIT, socket.recv())
         .await
         .unwrap()
@@ -120,9 +125,14 @@ async fn an_unreadable_control_frame_ends_the_socket_with_its_parse_error() {
             .unwrap();
         while let Some(Ok(_)) = ws.next().await {}
     });
-    let mut socket = connect_socket(&url, CancellationToken::new(), RedialGate::default())
-        .await
-        .unwrap();
+    let mut socket = connect_socket(
+        &url,
+        CancellationToken::new(),
+        RedialGate::default(),
+        SocketPeer::Relay,
+    )
+    .await
+    .unwrap();
     let error = tokio::time::timeout(WAIT, socket.recv())
         .await
         .unwrap()
@@ -143,9 +153,14 @@ async fn error_after_close(frame: Option<(u16, &'static str)>) -> SocketError {
         ws.close(frame).await.unwrap();
         while let Some(Ok(_)) = ws.next().await {}
     });
-    let mut socket = connect_socket(&url, CancellationToken::new(), RedialGate::default())
-        .await
-        .unwrap();
+    let mut socket = connect_socket(
+        &url,
+        CancellationToken::new(),
+        RedialGate::default(),
+        SocketPeer::Relay,
+    )
+    .await
+    .unwrap();
     let error = tokio::time::timeout(WAIT, socket.recv())
         .await
         .unwrap()
@@ -182,9 +197,14 @@ async fn signing_out_ends_open_sockets() {
         );
     });
     let client = CancellationToken::new();
-    let mut socket = connect_socket(&url, client.child_token(), RedialGate::default())
-        .await
-        .unwrap();
+    let mut socket = connect_socket(
+        &url,
+        client.child_token(),
+        RedialGate::default(),
+        SocketPeer::Relay,
+    )
+    .await
+    .unwrap();
     client.cancel();
     let read = tokio::time::timeout(WAIT, socket.recv()).await.unwrap();
     assert!(
@@ -295,6 +315,44 @@ async fn a_relay_hold_survives_a_resumed_route_but_leaves_direct_paths_open() {
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_direct_connection_outlives_its_keepalives() {
+    let (editor_end, forge_end) = tokio::io::duplex(1024);
+    let editor = tokio_tungstenite::WebSocketStream::from_raw_socket(
+        editor_end,
+        tungstenite::protocol::Role::Client,
+        None,
+    )
+    .await;
+    let mut forge = tokio_tungstenite::WebSocketStream::from_raw_socket(
+        forge_end,
+        tungstenite::protocol::Role::Server,
+        None,
+    )
+    .await;
+    let (_out, outgoing) = mpsc::channel(1);
+    let (frames, _received) = mpsc::channel(1);
+    let incoming = Incoming::Dedicated {
+        frames,
+        gate: RedialGate::default(),
+        peer: SocketPeer::Forge,
+    };
+    let pump = tokio::spawn(async move { run_pump(editor, outgoing, &incoming).await });
+    for _ in 0..3 {
+        let kept = tokio::time::timeout(PING_INTERVAL * 2, forge.next())
+            .await
+            .expect("the direct connection sent no keepalive")
+            .expect("the direct connection ended")
+            .unwrap();
+        assert!(
+            matches!(kept, Ws::Ping(_)),
+            "a Forge hangs up on anything but a WebSocket ping, and this was {kept:?}"
+        );
+        forge.flush().await.unwrap();
+    }
+    assert!(!pump.is_finished(), "answered keepalives ended the path");
+}
+
 #[tokio::test]
 async fn an_idle_channel_remembers_why_the_relay_closed_it() {
     let (listener, url) = listen().await;
@@ -311,9 +369,14 @@ async fn an_idle_channel_remembers_why_the_relay_closed_it() {
         .unwrap();
     });
     let stopped = client.cancel.child_token();
-    let socket = connect_socket(&url, stopped.clone(), client.route.gate.clone())
-        .await
-        .unwrap();
+    let socket = connect_socket(
+        &url,
+        stopped.clone(),
+        client.route.gate.clone(),
+        SocketPeer::Relay,
+    )
+    .await
+    .unwrap();
     let channel = ChannelId::new(7).unwrap();
     *client.unary.lock().await = Some(Conn {
         socket,
@@ -564,7 +627,12 @@ async fn silent_channel() -> (
 ) {
     let (listener, url) = listen().await;
     let (socket, peer) = tokio::join!(
-        connect_socket(&url, CancellationToken::new(), RedialGate::default()),
+        connect_socket(
+            &url,
+            CancellationToken::new(),
+            RedialGate::default(),
+            SocketPeer::Relay
+        ),
         async {
             let (tcp, _) = listener.accept().await.unwrap();
             tokio_tungstenite::accept_async(tcp).await.unwrap()
@@ -689,9 +757,14 @@ async fn a_heartbeating_event_stream_that_falls_silent_ends_instead_of_hanging()
         push: false,
         origin: std::sync::Weak::new(),
         conn: Conn {
-            socket: connect_socket(&url, CancellationToken::new(), RedialGate::default())
-                .await
-                .unwrap(),
+            socket: connect_socket(
+                &url,
+                CancellationToken::new(),
+                RedialGate::default(),
+                SocketPeer::Relay,
+            )
+            .await
+            .unwrap(),
             hop: Some(RelayHop::Hosted),
             channel: channel_id,
             noise: editor,

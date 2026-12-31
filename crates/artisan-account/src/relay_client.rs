@@ -1249,7 +1249,13 @@ impl Route {
                     }
                     TicketIssuer::Person { .. } => {
                         let url = format!("{base}/v1/route/{}/{}", self.account, self.machine);
-                        connect_socket(&url, parent.child_token(), self.gate.clone()).await?
+                        connect_socket(
+                            &url,
+                            parent.child_token(),
+                            self.gate.clone(),
+                            SocketPeer::Relay,
+                        )
+                        .await?
                     }
                 };
                 let hop = admit(
@@ -1272,6 +1278,7 @@ impl Route {
                     &format!("ws://{}", endpoint.socket()),
                     parent.child_token(),
                     self.gate.clone(),
+                    SocketPeer::Forge,
                 )
                 .await?,
                 None,
@@ -1524,10 +1531,6 @@ impl Conn {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-type WsConnection =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
-
 enum Outbound {
     Text(String),
     Binary(Vec<u8>),
@@ -1556,8 +1559,15 @@ enum Incoming {
     Dedicated {
         frames: mpsc::Sender<Result<Inbound, SocketError>>,
         gate: RedialGate,
+        peer: SocketPeer,
     },
     Fleet(Arc<fleet::Router>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SocketPeer {
+    Relay,
+    Forge,
 }
 
 fn control(text: &str, shared: bool) -> Result<Option<Inbound>, SocketError> {
@@ -1602,9 +1612,35 @@ impl Incoming {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn ping(&self) -> Ws {
+        match self {
+            Self::Dedicated {
+                peer: SocketPeer::Forge,
+                ..
+            } => Ws::Ping(Vec::new().into()),
+            Self::Fleet(_)
+            | Self::Dedicated {
+                peer: SocketPeer::Relay,
+                ..
+            } => Ws::Text(RELAY_PING.into()),
+        }
+    }
+
+    const fn answers_pings(&self) -> bool {
+        matches!(
+            self,
+            Self::Fleet(_)
+                | Self::Dedicated {
+                    peer: SocketPeer::Forge,
+                    ..
+                }
+        )
+    }
+
     fn end(self, error: SocketError) {
         match self {
-            Self::Dedicated { frames, gate } => {
+            Self::Dedicated { frames, gate, .. } => {
                 gate.observe_failure(&error);
                 if let Err(
                     mpsc::error::TrySendError::Closed(Err(error))
@@ -1664,11 +1700,13 @@ async fn connect_socket(
     url: &str,
     token: CancellationToken,
     gate: RedialGate,
+    peer: SocketPeer,
 ) -> Result<Socket, OpenFailure> {
     let (incoming, frames) = mpsc::channel(INBOX);
     let incoming = Incoming::Dedicated {
         frames: incoming,
         gate,
+        peer,
     };
     let out = begin_socket(url, token.clone(), incoming).await?;
     Ok(Socket {
@@ -1742,6 +1780,7 @@ async fn punched_socket(
             Incoming::Dedicated {
                 frames: incoming,
                 gate: RedialGate::default(),
+                peer: SocketPeer::Forge,
             }
             .end(error);
         }
@@ -1791,11 +1830,14 @@ async fn run_punched_pump(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-async fn run_pump(
-    ws: WsConnection,
+async fn run_pump<Stream>(
+    ws: tokio_tungstenite::WebSocketStream<Stream>,
     mut outgoing: mpsc::Receiver<Outbound>,
     frames: &Incoming,
-) -> Result<(), SocketError> {
+) -> Result<(), SocketError>
+where
+    Stream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
     let (mut sink, mut source) = ws.split();
     let mut ping_ticks = tokio::time::interval(PING_INTERVAL);
     ping_ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -1807,8 +1849,8 @@ async fn run_pump(
                 if awaiting_pong {
                     return Err(SocketError::NoPong { within: PING_INTERVAL });
                 }
-                awaiting_pong = matches!(frames, Incoming::Fleet(_));
-                sink.send(Ws::Text(RELAY_PING.into())).await.map_err(SocketError::Send)?;
+                awaiting_pong = frames.answers_pings();
+                sink.send(frames.ping()).await.map_err(SocketError::Send)?;
             }
             item = outgoing.recv() => {
                 let Some(item) = item else { return Ok(()) };
@@ -1828,7 +1870,8 @@ async fn run_pump(
                         return Err(SocketError::Closed(RelayClose::from_code(u16::from(frame.code))));
                     }
                     Ws::Close(None) => return Err(SocketError::PeerClosed),
-                    Ws::Pong(_) | Ws::Frame(_) => {}
+                    Ws::Pong(_) => awaiting_pong = false,
+                    Ws::Frame(_) => {}
                 }
             }
         }
