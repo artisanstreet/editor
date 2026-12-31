@@ -1,0 +1,15 @@
+{"event":{"session":"root"}}
+{"event":{"model":"gpt-5.6-luna"}}
+{"response":{"method":"thread/start","refused":null}}
+{"event":{"item":{"key":"error-1","parent":null,"status":"done","kind":{"type":"error","kind":"execution","message":"ChatGPT supplied malformed user-input prompts or options"}}}}
+{"reply":{"id":9,"error":{"code":-32602,"message":"ChatGPT supplied malformed user-input prompts or options"}}}
+{"event":{"item":{"key":"error-2","parent":null,"status":"done","kind":{"type":"error","kind":"execution","message":"ChatGPT supplied duplicate user-input question IDs"}}}}
+{"reply":{"id":10,"error":{"code":-32602,"message":"ChatGPT supplied duplicate user-input question IDs"}}}
+{"event":{"item":{"key":"question","parent":null,"status":"awaiting_user","kind":{"type":"question","blocking":true,"questions":[{"id":"q","header":"Pick","text":"Choose","options":[{"id":"option-0","label":"Same"},{"id":"option-1","label":"Same","description":"the second"}]}]}}}}
+{"event":{"item":{"key":"answer-error:question","parent":null,"status":"done","kind":{"type":"error","kind":"execution","message":"unknown choice option-9 for question q","retryable":true}}}}
+{"event":{"item":{"key":"question","parent":null,"status":"done","kind":{"type":"question","blocking":true,"questions":[{"id":"q","header":"Pick","text":"Choose","options":[{"id":"option-0","label":"Same"},{"id":"option-1","label":"Same","description":"the second"}]}],"answers":[{"kind":"choices","ids":["option-1"]}]}}}}
+{"reply":{"id":11,"result":{"answers":{"q":{"answers":["Same"]}}}}}
+{"event":{"item":{"key":"elicitation-3","parent":null,"status":"done","kind":{"type":"notice","kind":{"type":"unsupported_input"},"text":"docs requested input.\n\nWhich space?"}}}}
+{"reply":{"id":12,"result":{"action":"decline","content":null,"_meta":null}}}
+{"reply":{"id":13,"error":{"code":-32601,"message":"Artisan does not handle thread/archive/request"}}}
+{"turn_end":"done"}

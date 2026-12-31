@@ -1,0 +1,20 @@
+{"event":{"session":"01a129cf-6d6a-7172-bb27-e01ec3f435c5"}}
+{"event":{"model":"gpt-5.6-luna"}}
+{"response":{"method":"thread/start","refused":null}}
+{"response":{"method":"turn/start","refused":null}}
+{"event":{"live":{"target":"reasoning","text":"","append":false}}}
+{"event":{"live":{"target":"reasoning","text":"Planning initial shell command execution","append":false}}}
+{"event":{"item":{"key":"msg_05100b27f8e118e6016acb372731208191a10f098f7f2a6986","parent":null,"status":"running","kind":{"type":"assistant_message","text":"","phase":"commentary"}}}}
+{"event":{"live":{"target":{"text":"msg_05100b27f8e118e6016acb372731208191a10f098f7f2a6986"},"text":"I’ll run the requested command now.","append":true}}}
+{"event":{"item":{"key":"msg_05100b27f8e118e6016acb372731208191a10f098f7f2a6986","parent":null,"status":"done","kind":{"type":"assistant_message","text":"I’ll run the requested command now.","phase":"commentary"}}}}
+{"event":{"item":{"key":"exec-5b7cc656-135a-49cc-a6c0-fbaf03cb6fb1","parent":null,"status":"running","kind":{"type":"tool","tool":{"kind":"shell","command":"sleep 4","cwd":"/work"}}}}}
+{"response":{"method":"turn/steer","refused":null}}
+{"event":{"usage":{"input":3554,"output":88,"reasoning":18,"cache_read":9984,"cache_write":0,"context_used":13626,"context_window":258400}}}
+{"event":{"item":{"key":"exec-5b7cc656-135a-49cc-a6c0-fbaf03cb6fb1","parent":null,"status":"done","kind":{"type":"tool","tool":{"kind":"shell","command":"sleep 4","cwd":"/work"},"exit_code":0}}}}
+{"event":{"usage":{"input":4164,"output":135,"reasoning":32,"cache_read":23040,"cache_write":0,"context_used":13713,"context_window":258400}}}
+{"event":{"item":{"key":"msg_05100b27f8e118e6016acb372c5134819186e146dd8fea8c4e","parent":null,"status":"running","kind":{"type":"assistant_message","text":"","phase":"final"}}}}
+{"event":{"live":{"target":{"text":"msg_05100b27f8e118e6016acb372c5134819186e146dd8fea8c4e"},"text":"done banana","append":true}}}
+{"event":{"item":{"key":"msg_05100b27f8e118e6016acb372c5134819186e146dd8fea8c4e","parent":null,"status":"done","kind":{"type":"assistant_message","text":"done banana","phase":"final"}}}}
+{"event":{"usage":{"input":4844,"output":141,"reasoning":32,"cache_read":36096,"cache_write":0,"context_used":13742,"context_window":258400}}}
+{"turn_end":"done"}
+{"response":{"method":"turn/steer","refused":"no active turn to steer"}}

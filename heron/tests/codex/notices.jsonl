@@ -1,0 +1,13 @@
+{"event":{"session":"root"}}
+{"event":{"model":"gpt-5.6-luna"}}
+{"response":{"method":"thread/start","refused":null}}
+{"event":{"item":{"key":"reroute:turn","parent":null,"status":"done","kind":{"type":"notice","kind":{"type":"reroute","model":"gpt-5.6-safe","from":"gpt-5.6","reason":"high risk cyber activity"},"text":"Stopped before gpt-5.6-safe could answer instead of gpt-5.6."}}}}
+{"event":{"item":{"key":"safety:turn","parent":null,"status":"done","kind":{"type":"notice","kind":{"type":"safety"},"text":"ChatGPT is holding this reply for a safety check."}}}}
+{"event":{"item":{"key":"goal","parent":null,"status":"done","kind":{"type":"notice","kind":{"type":"goal","state":"paused"},"text":"Ship the parser"}}}}
+{"event":{"item":{"key":"goal","parent":null,"status":"done","kind":{"type":"notice","kind":{"type":"goal","state":"cleared"},"text":"Ship the parser"}}}}
+{"event":{"live":{"target":"status","text":"Retrying the request","append":false}}}
+{"event":{"item":{"key":"warning-1","parent":null,"status":"done","kind":{"type":"notice","kind":{"type":"provider_warning"},"text":"Disk almost full"}}}}
+{"event":{"usage":{"cache_write":0,"context_used":0}}}
+{"event":{"title":"Parser work"}}
+{"event":{"item":{"key":"error-2","parent":null,"status":"done","kind":{"type":"error","kind":"refusal","message":"The model’s safeguards flagged this request.\n\nBlocked by policy"}}}}
+{"turn_end":"refused"}

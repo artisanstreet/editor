@@ -1,0 +1,9 @@
+{"event":{"session":"root"}}
+{"event":{"model":"gpt-5.6-luna"}}
+{"response":{"method":"thread/start","refused":null}}
+{"event":{"item":{"key":"sparse","parent":null,"status":"running","kind":{"type":"tool","tool":{"kind":"web_search","query":"initial query"}}}}}
+{"event":{"item":{"key":"sparse","parent":null,"status":"done","kind":{"type":"tool","tool":{"kind":"web_search","query":"initial query"}}}}}
+{"event":{"item":{"key":"nested","parent":null,"status":"done","kind":{"type":"tool","tool":{"kind":"web_search","query":"first; second"}}}}}
+{"event":{"item":{"key":"page","parent":null,"status":"done","kind":{"type":"tool","tool":{"kind":"web_search","query":"https://example.test/page"}}}}}
+{"event":{"item":{"key":"error-1","parent":null,"status":"done","kind":{"type":"error","kind":"api","message":"Provider rejected the request"}}}}
+{"turn_end":{"failed":{"message":"Provider rejected the request","retry":null}}}

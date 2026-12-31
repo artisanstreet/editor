@@ -1,0 +1,14 @@
+{"event":{"session":"01a12bc9-9151-7921-a2d6-1e7b08366259"}}
+{"event":{"model":"gpt-5.6-luna"}}
+{"response":{"method":"thread/start","refused":null}}
+{"response":{"method":"turn/start","refused":null}}
+{"event":{"live":{"target":"reasoning","text":"","append":false}}}
+{"event":{"live":{"target":"reasoning","text":"Planning single ls execution","append":false}}}
+{"event":{"item":{"key":"exec-6d42e4a7-a958-49a1-8556-033875107f69","parent":null,"status":"running","kind":{"type":"tool","tool":{"kind":"shell","command":"ls","cwd":"/work"}}}}}
+{"event":{"item":{"key":"exec-6d42e4a7-a958-49a1-8556-033875107f69","parent":null,"status":"done","kind":{"type":"tool","tool":{"kind":"shell","command":"ls","cwd":"/work"},"output":{"text":"notes.txt\nsrc\n"},"exit_code":0}}}}
+{"event":{"usage":{"input":3555,"output":68,"reasoning":15,"cache_read":9984,"cache_write":0,"context_used":13607,"context_window":258400}}}
+{"event":{"item":{"key":"msg_0ebe029d32f1a0cc016acbb8bd2950819192d0375269d22117","parent":null,"status":"running","kind":{"type":"assistant_message","text":"","phase":"final"}}}}
+{"event":{"live":{"target":{"text":"msg_0ebe029d32f1a0cc016acbb8bd2950819192d0375269d22117"},"text":"2","append":true}}}
+{"event":{"item":{"key":"msg_0ebe029d32f1a0cc016acbb8bd2950819192d0375269d22117","parent":null,"status":"done","kind":{"type":"assistant_message","text":"2","phase":"final"}}}}
+{"event":{"usage":{"input":4134,"output":73,"reasoning":15,"cache_read":23040,"cache_write":0,"context_used":13640,"context_window":258400}}}
+{"turn_end":"done"}

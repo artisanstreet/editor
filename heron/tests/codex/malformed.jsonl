@@ -1,0 +1,9 @@
+{"event":{"session":"root"}}
+{"event":{"model":"gpt-5.6-luna"}}
+{"response":{"method":"thread/start","refused":null}}
+{"protocol_error":"frame"}
+{"protocol_error":"frame"}
+{"protocol_error":"frame"}
+{"protocol_error":"unaddressed"}
+{"protocol_error":"turn_completed"}
+{"turn_end":"done"}

@@ -1,0 +1,21 @@
+{"event":{"session":"root"}}
+{"event":{"model":"gpt-5.6-luna"}}
+{"response":{"method":"thread/start","refused":null}}
+{"event":{"item":{"key":"known","parent":null,"status":"running","kind":{"type":"tool","tool":{"kind":"shell","command":"printf \"a  b\""}}}}}
+{"event":{"item":{"key":"known","parent":null,"status":"awaiting_user","kind":{"type":"tool","tool":{"kind":"shell","command":"printf \"a  b\""},"approval":{"request":{"type":"command","command":"printf \"a  b\""},"options":["allow_once","allow_always","deny_once","cancelled"]}}}}}
+{"event":{"item":{"key":"known","parent":null,"status":"awaiting_user","kind":{"type":"tool","tool":{"kind":"shell","command":"printf \"a  b\""},"approval":{"request":{"type":"command","command":"printf \"a  b\""},"options":["allow_once","allow_always","deny_once","cancelled"]}}}}}
+{"reply":{"id":7,"result":{"decision":"accept"}}}
+{"event":{"item":{"key":"known","parent":null,"status":"declined","kind":{"type":"tool","tool":{"kind":"shell","command":"printf \"a  b\""},"approval":{"request":{"type":"command","command":"printf \"a  b\""},"options":["allow_once","allow_always","deny_once","cancelled"],"decision":"deny_once"}}}}}
+{"reply":{"id":8,"result":{"decision":"decline"}}}
+{"event":{"item":{"key":"later","parent":null,"status":"awaiting_user","kind":{"type":"tool","tool":{"kind":"other","name":"command"},"approval":{"request":{"type":"action","description":"Approve command execution"},"options":["allow_once","allow_always","deny_once","cancelled"]}}}}}
+{"event":{"item":{"key":"later","parent":null,"status":"awaiting_user","kind":{"type":"tool","tool":{"kind":"shell","command":"echo later"},"approval":{"request":{"type":"action","description":"Approve command execution"},"options":["allow_once","allow_always","deny_once","cancelled"]}}}}}
+{"event":{"item":{"key":"later","parent":null,"status":"running","kind":{"type":"tool","tool":{"kind":"shell","command":"echo later"},"approval":{"request":{"type":"action","description":"Approve command execution"},"options":["allow_once","allow_always","deny_once","cancelled"]}}}}}
+{"event":{"item":{"key":"permissions:10","parent":null,"status":"awaiting_user","kind":{"type":"tool","tool":{"kind":"other","name":"permissions","input":"{\"network\":true,\"paths\":null}"},"approval":{"request":{"type":"action","description":"Needs network"},"reason":"Needs network","options":["allow_once","allow_always","deny_once","cancelled"]}}}}}
+{"event":{"item":{"key":"permissions:10","parent":null,"status":"done","kind":{"type":"tool","tool":{"kind":"other","name":"permissions","input":"{\"network\":true,\"paths\":null}"},"approval":{"request":{"type":"action","description":"Needs network"},"reason":"Needs network","options":["allow_once","allow_always","deny_once","cancelled"],"decision":"allow_always"}}}}}
+{"reply":{"id":10,"result":{"permissions":{"network":true},"scope":"session"}}}
+{"event":{"item":{"key":"error-1","parent":null,"status":"done","kind":{"type":"error","kind":"execution","message":"ChatGPT request omitted its required item ID"}}}}
+{"reply":{"id":11,"error":{"code":-32602,"message":"ChatGPT request omitted its required item ID"}}}
+{"event":{"item":{"key":"patch","parent":null,"status":"awaiting_user","kind":{"type":"tool","tool":{"kind":"edit","changes":[]},"approval":{"request":{"type":"file_change"},"reason":"Edit files","options":["allow_once","allow_always","deny_once","cancelled"]}}}}}
+{"event":{"item":{"key":"patch","parent":null,"status":"done","kind":{"type":"tool","tool":{"kind":"edit","changes":[{"path":"a.rs","op":{"op":"modify"},"diff":"@@\n-a\n+b\n"}]},"approval":{"request":{"type":"file_change"},"reason":"Edit files","options":["allow_once","allow_always","deny_once","cancelled"]}}}}}
+{"turn_end":"done"}
+{"event":{"status":{"key":"later","status":"cancelled"}}}
