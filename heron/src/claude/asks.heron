@@ -32,7 +32,7 @@ asked : Asks × Jobs × Text × Ask → Asks × Jobs × List Event ✗ Text
                       output,
                       exit_code,
                       approval = Some (approval_for ask (request_for tool ask))}});
-          Plan steps proposal _             ↦ waiting asks jobs id ask Running
+          Plan steps proposal _ ↦ waiting asks jobs id ask Running
               (known {
                   kind = Plan {
                       steps,
@@ -42,10 +42,10 @@ asked : Asks × Jobs × Text × Ask → Asks × Jobs × List Event ✗ Text
                           reason = None,
                           options = [AllowOnce, DenyOnce],
                           decision = None})}});
-          Asked _ _ _                       ↦ waiting asks jobs id ask Running known;
-          Agent _ _ _ _ _ _ _ _             ↦ waiting asks jobs ("approval:" ⧺ id) ask Done
+          Asked _ _ _           ↦ waiting asks jobs id ask Running known;
+          Agent _               ↦ waiting asks jobs ("approval:" ⧺ id) ask Done
               (gate ("approval:" ⧺ id) known.parent ask);
-          _                                 ✗ unanswerable ask);
+          _                     ✗ unanswerable ask);
       None       ✗ unanswerable ask)
 
 unanswerable : Ask → Text

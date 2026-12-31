@@ -1,7 +1,7 @@
-gives Item ⊎, Status ⊎, advanced, Kind ⊎, Phase ⊎, Tool ⊎, Direction ⊎, SearchMode ⊎, FileOp ⊎,
-    FileChange ⊎, Approval ⊎, Request ⊎, Decision ⊎, Question ⊎, Choice ⊎, Answer ⊎, PlanStep ⊎,
-    StepStatus ⊎, NoticeKind ⊎, ErrorKind ⊎, Progress ⊎, Phased ⊎, Worker ⊎, WorkerState ⊎,
-    is_settled, compacted, item_json, status_name
+gives Item ⊎, Status ⊎, advanced, Kind ⊎, Subagent ⊎, new_agent, Phase ⊎, Tool ⊎, Direction ⊎,
+    SearchMode ⊎, FileOp ⊎, FileChange ⊎, Approval ⊎, Request ⊎, Decision ⊎, Question ⊎, Choice ⊎,
+    Answer ⊎, PlanStep ⊎, StepStatus ⊎, NoticeKind ⊎, ErrorKind ⊎, Progress ⊎, Phased ⊎, Worker ⊎,
+    WorkerState ⊎, is_settled, compacted, item_json, status_name
 
 use std/format/json (Json)
 use content
@@ -17,20 +17,22 @@ Kind = Message {text : Text, phase : Phase}
            output : Maybe Content,
            exit_code : Maybe ℤ,
            approval : Maybe Approval}
-     ⊎ Agent {
-           name : Maybe Text,
-           description : Content,
-           prompt : Maybe Content,
-           agent_id : Maybe Text,
-           context_used : Maybe ℤ,
-           model : Maybe Text,
-           is_background : Bool,
-           result : Maybe Content}
+     ⊎ Agent Subagent
      ⊎ Asked {is_blocking : Bool, questions : Rows Question, answers : Maybe (Rows (Maybe Answer))}
      ⊎ Plan {steps : Rows PlanStep, proposal : Maybe Content, approval : Maybe Approval}
      ⊎ Compaction {before : Maybe ℤ, after : Maybe ℤ}
      ⊎ Notice {notice : NoticeKind, text : Content}
      ⊎ Problem {problem : ErrorKind, message : Text, is_retryable : Bool}
+
+Subagent = Subagent {
+    name : Maybe Text,
+    description : Content,
+    prompt : Maybe Content,
+    agent_id : Maybe Text,
+    context_used : Maybe ℤ,
+    model : Maybe Text,
+    is_background : Bool,
+    result : Maybe Content}
 
 Phase = Commentary ⊎ Final
 
@@ -98,6 +100,16 @@ Worker = Worker {label : Text, state : WorkerState}
 
 WorkerState = WorkerQueued ⊎ WorkerRunning ⊎ WorkerDone ⊎ WorkerFailed ⊎ WorkerCancelled
 
+new_agent = Subagent {
+    name = None,
+    description = Inline "",
+    prompt = None,
+    agent_id = None,
+    context_used = None,
+    model = None,
+    is_background = False,
+    result = None}
+
 is_settled : Status → Bool
   Running       ↦ False
   AwaitingUser  ↦ False
@@ -123,15 +135,11 @@ compacted : Kind → Kind
       steps = gathered (each_row steps (step ↦ step {text = shortened step.text})) step_json,
       proposal = shortened_some proposal,
       approval = compacted_approval approval}
-  Agent name description prompt agent_id context_used model is_background result  ↦ Agent {
-      name,
-      description = shortened description,
-      prompt = shortened_some prompt,
-      agent_id,
-      context_used,
-      model,
-      is_background,
-      result = shortened_some result}
+  Agent agent                               ↦ Agent
+      (agent {
+          description = shortened agent.description,
+          prompt = shortened_some agent.prompt,
+          result = shortened_some agent.result})
   Notice notice body                        ↦ Notice {notice, text = shortened body}
   kind  ↦ kind
 
@@ -228,14 +236,14 @@ kind_json : Kind → Json
           ⧺ when_some "output" output (body ↦ Obj [("text", content_json body)])
           ⧺ when_some "exit_code" exit_code count_json
           ⧺ when_some "approval" approval approval_json)
-  Agent name description prompt agent_id context_used model is_background result  ↦
-      Obj
-          ([("type", Str "agent")] ⧺ when_some "name" name words_json
-              ⧺ [("description", content_json description)] ⧺ when_some "prompt" prompt content_json
-              ⧺ when_some "agent_id" agent_id words_json
-              ⧺ when_some "context_used" context_used count_json
-              ⧺ when_some "model" model words_json ⧺ when_true "background" is_background
-              ⧺ when_some "result" result content_json)
+  Agent agent                               ↦ Obj
+      ([("type", Str "agent")] ⧺ when_some "name" agent.name words_json
+          ⧺ [("description", content_json agent.description)]
+          ⧺ when_some "prompt" agent.prompt content_json
+          ⧺ when_some "agent_id" agent.agent_id words_json
+          ⧺ when_some "context_used" agent.context_used count_json
+          ⧺ when_some "model" agent.model words_json ⧺ when_true "background" agent.is_background
+          ⧺ when_some "result" agent.result content_json)
   Asked is_blocking questions answers       ↦ Obj
       ([
               ("type", Str "question"),

@@ -41,16 +41,16 @@ kept_shown : FinalReply → FinalReply
 
 normalized : FinalReply × Event → FinalReply × List Event
   reply, event ↦ event ▷ (
-      Live (Words key) words is_added                      ↦ live reply key words is_added;
+      Live (Words key) words is_added         ↦ live reply key words is_added;
       Shown (Item key parent status (Message words phase)) ↦ is_settled status ▷ (
           True  ↦
               settled reply (Item {key, parent, status, kind = Message words phase}) words phase;
           False ↦ (reply {open = maps.put reply.open key (opened parent)}, [event]));
-      Settled key status ↦ is_settled status ▷ (
+      Settled key status                      ↦ is_settled status ▷ (
           True  ↦ (reply {open = maps.drop reply.open key}, [Settled (shown_key reply key) status]);
           False ↦ (reply, [event]));
-      Shown (Item _ parent _ (Use _ _ _ _ _))              ↦ (work_began reply parent, [event]);
-      Shown (Item _ parent _ (Agent _ _ _ _ _ _ _ _))      ↦ (work_began reply parent, [event]);
+      Shown (Item _ parent _ (Use _ _ _ _ _)) ↦ (work_began reply parent, [event]);
+      Shown (Item _ parent _ (Agent _))       ↦ (work_began reply parent, [event]);
       _ ↦ (reply, [event]))
 
 opened : Maybe Text → Open

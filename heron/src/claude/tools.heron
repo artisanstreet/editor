@@ -43,15 +43,12 @@ each_wanted : Text × Json × List Text → Json ✗ Text
   name, input, field ∷ fields  ↦ wanted name input field ▷ (_ ↦ each_wanted name input fields)
 
 agent_kind : Json × Maybe Text × Bool → Kind
-  input, agent_id, is_background ↦ Agent {
+  input, agent_id, is_background ↦ Agent (new_agent {
       name = text_at input "subagent_type",
       description = Inline (text_at input "description" ▷ (Some words ↦ words; None ↦ "")),
       prompt = some_content (text_at input "prompt"),
       agent_id,
-      context_used = None,
-      model = None,
-      is_background,
-      result = None}
+      is_background})
 
 tool_used : Text × Json → Tool ✗ Text
   "Bash", input              ↦ shell "Bash" input

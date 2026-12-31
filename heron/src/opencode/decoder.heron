@@ -332,15 +332,11 @@ is_introduction : Notice → Bool
   _            ↦ False
 
 worker : Maybe Text × Text × Maybe Text × Bool → Kind
-  name, description, prompt, is_background ↦ Agent {
+  name, description, prompt, is_background ↦ Agent (new_agent {
       name,
       description = Inline description,
       prompt = some_content prompt,
-      agent_id = None,
-      context_used = None,
-      model = None,
-      is_background,
-      result = None}
+      is_background})
 
 some_content : Maybe Text → Maybe Content
   Some words  ↦ Some (Inline words)
@@ -403,7 +399,7 @@ noticed : Decoder × Text × Text × Notice → Decoder
               Some name ↦ tool_called decoder session call name input;
               None      ↦ decoder));
       ToolMoved call child               ↦ items.found decoder.items call ▷ (
-          Some (items.Tracked {kind = Agent _ _ _ _ _ _ _ _}) ↦
+          Some (items.Tracked {kind = Agent _}) ↦
               decoder {sessions = claimed decoder.sessions child call};
           _ ↦ decoder);
       ToolEnded call ran                 ↦ tool_ended
@@ -545,7 +541,7 @@ tool_called : Decoder × Text × Text × Text × Json → Decoder
 tool_ended : Decoder × Text × Ran → Decoder
   decoder, call, ran ↦ items.found decoder.items call ▷ (
       Some known ↦ known.kind ▷ (
-          Agent _ _ _ _ _ _ _ _ ↦ ran.left_child ▷ (
+          Agent _       ↦ ran.left_child ▷ (
               Some child ↦ with_known
                   (decoder {
                       sessions = claimed decoder.sessions child call,
@@ -555,28 +551,22 @@ tool_ended : Decoder × Text × Ran → Decoder
                   (known {
                       status = ending ran (decoder.is_cancelled ∨ ran.is_aborted) False,
                       kind = with_worker known.kind False (Some ran.words)}));
-          Use _ _ _ _ _         ↦ use_ended decoder call known ran;
-          _                     ↦ decoder);
+          Use _ _ _ _ _ ↦ use_ended decoder call known ran;
+          _             ↦ decoder);
       None       ↦ decoder)
 
 with_known : Decoder × Text × items.Tracked → Decoder
   decoder, call, next ↦ with_items decoder (items.altered decoder.items call (_ ↦ Some next))
 
 with_worker : Kind × Bool × Maybe (Maybe Text) → Kind
-  Agent name description prompt agent_id context_used model is_background result, is_left, words  ↦
-      Agent {
-          name,
-          description,
-          prompt,
-          agent_id,
-          context_used,
-          model,
-          is_background = is_background ∨ is_left,
+  Agent agent, is_left, words  ↦ Agent
+      (agent {
+          is_background = agent.is_background ∨ is_left,
           result = words ▷ (
               Some (Some words) ↦ Some (Inline (without_marker words));
               Some None         ↦ None;
-              None              ↦ result)}
-  kind, _, _  ↦ kind
+              None              ↦ agent.result)})
+  kind, _, _                   ↦ kind
 
 ending : Ran × Bool × Bool → Status
   ran, is_cancelled, is_denied ↦ (ran.is_success, is_denied, is_cancelled) ▷ (

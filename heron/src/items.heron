@@ -53,11 +53,7 @@ tidied : Items × List Event × (Text → Bool) → Items
 
 is_over : Tracked → Bool
   known ↦ is_settled known.status
-      ∧ (known.kind ▷ (
-          Agent _ _ _ _ _ _ _ _ ↦ False;
-          Plan _ _ _            ↦ False;
-          Notice (Goal _) _     ↦ False;
-          _                     ↦ True))
+      ∧ (known.kind ▷ (Agent _ ↦ False; Plan _ _ _ ↦ False; Notice (Goal _) _ ↦ False; _ ↦ True))
 
 with_compacted : Items × Event → Items
   items, Shown item          ↦ kept_small items item.key item.status
