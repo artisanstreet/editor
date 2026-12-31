@@ -1,0 +1,104 @@
+gives project_name, title_in, saved_cost, title_record
+
+use std/data/list (every, take)
+use std/encoding/utf16 (units_of)
+use std/format/json (Json)
+use std/number/float (is_finite)
+use std/number/integer (absolute, in_base)
+use std/text/text (holds, lines, repeat, starts_with)
+use json as json (number_at, text_at)
+use text/spacing (trimmed)
+
+longest_name = 200
+
+cost_start = "{\"type\":\"cost-state\","
+
+project_name : Text → Text
+  folder  ↦ dashed units   when #units ≤ longest_name   where units = units_of folder
+  folder  ↦ dashed (take units longest_name) ⧺ "-" ⧺ in_base (absolute (hashed units)) 36
+      where units = units_of folder
+
+dashed : List ℤ → Text
+  units ↦ join (map units (unit ↦ is_plain unit ▷ (True ↦ text (scalar unit); False ↦ "-"))) ""
+
+is_plain : ℤ → Bool
+  unit ↦ unit ∈ 48‥57 ∨ unit ∈ 65‥90 ∨ unit ∈ 97‥122
+
+hashed : List ℤ → ℤ
+  units ↦ signed (fold units 0 (hash, unit ↦ (hash * 31 + unit) mod 2^32))
+
+signed : ℤ → ℤ
+  hash  ↦ hash - 2^32   when hash ≥ 2^31
+  hash  ↦ hash
+
+title_in : Text → Maybe Text
+  source ↦ newest (keep (reverse (lines source)) (line ↦ holds line "\"ai-title\"")) title_from
+
+newest : ∀ A. List Text × (Text → Maybe A) → Maybe A
+  [], _                   ↦ None
+  line ∷ older, found_in  ↦ found_in line ▷ (Some found ↦ Some found; None ↦ newest older found_in)
+
+title_from : Text → Maybe Text
+  line ↦ json.read line ▷ (
+      record ↦ text_at record "aiTitle" ▷ (
+          Some words ↦ Some (trimmed words) when trimmed words ≠ "";
+          _          ↦ None);
+      ✗ _    ↦ None)
+
+title_record : Text × Text → Text
+  session, title ↦ json.written
+          (Obj [("type", Str "ai-title"), ("aiTitle", Str title), ("sessionId", Str session)])
+      ⧺ "\n"
+
+saved_cost : Text × Text → Maybe F64 ✗ 𝟙
+  tail, session ↦
+      cost_among (keep (reverse (lines tail)) (line ↦ starts_with line cost_start)) session
+
+cost_among : List Text × Text → Maybe F64 ✗ 𝟙
+  [], _                  ↦ None
+  line ∷ older, session  ↦ cost_from line ▷ (id, dollars ↦
+      id = session ∧ is_finite dollars ∧ dollars ≥ 0.0 ▷ (
+          True  ↦ Some dollars;
+          False ↦ cost_among older session))
+
+cost_from : Text → Text × F64 ✗ 𝟙
+  line ↦ json.read line ▷ (
+      record ↦ (text_at record "sessionId", number_at record "totalCostUSD") ▷ (
+          (Some id, Some dollars) ↦ (id, dollars);
+          _                       ✗ ());
+      ✗ _    ✗ ())
+
+law title_in
+  ∀ before : List Text, title : Text.
+      title_in (join before "\n" ⧺ "\n" ⧺ title_record "s" title) = Some (trimmed title)
+      when trimmed title ≠ ""
+  ∀ title : Text.
+      title_in (title_record "s" title ⧺ title_record "s" " ") = title_in (title_record "s" title)
+
+law project_name
+  ∀ folder : Text. every (units_of (project_name folder)) (unit ↦ is_plain unit ∨ unit = code '-')
+  ∀ folder : Text. #(units_of (project_name folder)) = #(units_of folder)
+      when #(units_of folder) ≤ longest_name
+
+test project_name from "crates/forge-engines/tests/claude/side.rs"
+  "/home/user/" ⧺ repeat "a-very-long-folder-name/" 9 ⧺ "project"  ↦
+      "-home-user-" ⧺ repeat "a-very-long-folder-name-" 7 ⧺ "a-very-long-folder-na-9blfhp"
+  "/home/user/caf\u{e9} \u{1f680}/x"                               ↦ "-home-user-caf-----x"
+
+cost_bits : Text × Text → Maybe ℤ ✗ 𝟙
+  tail, session ↦ saved_cost tail session ▷ (
+      Some dollars ↦ Some (residue (float_bits dollars));
+      None         ↦ None)
+
+cost_line : Text × Text → Text
+  session, dollars ↦
+      cost_start ⧺ "\"sessionId\":\"" ⧺ session ⧺ "\",\"totalCostUSD\":" ⧺ dollars ⧺ "}\n"
+
+law cost_bits
+  ∀ first, last : 0‥999. cost_bits
+          ("cut off\n" ⧺ cost_line "s" (decimal first) ⧺ cost_line "s" (decimal last)
+              ⧺ cost_line "other" "7")
+          "s"
+      = Some (residue (float_bits (float last)))
+  ∀ dollars : 1‥999. cost_bits (cost_line "s" "2" ⧺ cost_line "s" (decimal (-dollars))) "s"
+      = Some (residue (float_bits 2.0))

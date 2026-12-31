@@ -1,5 +1,5 @@
 gives Heard ⊎, Frame ⊎, Unreadable ⊎, Block ⊎, Stop ⊎, Ending ⊎, ToolResult ⊎, ProgressReport ⊎,
-    Tokens ⊎, heard, content_blocks, title_request
+    Tokens ⊎, heard, content_blocks, title_request, control
 
 use std/data/list (any, count, flat_map, largest, try_map)
 use std/format/json (Json, member)
@@ -95,6 +95,10 @@ Ending = Completed
              is_overloaded : Bool}
 
 title_request = "artisan-title"
+
+control : Text × List (Text × Json) → Json
+  id, request ↦
+      Obj [("type", Str "control_request"), ("request_id", Str id), ("request", Obj request)]
 
 largest_count = 2^64 - 1
 

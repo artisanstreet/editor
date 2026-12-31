@@ -1,0 +1,44 @@
+gives Door ⊎, Session ⊎, Awaited ⊎, Ending ⊎, takes_input, after_result, after_frame
+
+Door    = Open ⊎ HeldForReply ⊎ Parked ⊎ Shut
+Session = Session {is_in_turn : Bool, has_background : Bool, awaited : Awaited}
+Awaited = NothingAwaited ⊎ TitleAwaited ⊎ SteerAwaited
+Ending  = Replied ⊎ Interrupted
+
+takes_input : Door → Bool
+  door ↦ door = Open ∨ door = HeldForReply
+
+after_result : Door × Session × Ending → Door
+  Shut, _, _           ↦ Shut
+  _, _, Interrupted    ↦ Shut
+  _, session, Replied  ↦ settled session
+
+after_frame : Door × Session → Door
+  HeldForReply, session  ↦ session.is_in_turn ▷ (True ↦ Open; False ↦ settled session)
+  door, _                ↦ door
+
+settled : Session → Door
+  Session _ _ SteerAwaited    ↦ HeldForReply
+  Session _ True _            ↦ Parked
+  Session _ _ TitleAwaited    ↦ HeldForReply
+  Session _ _ NothingAwaited  ↦ Shut
+
+law after_result
+  ∀ door : Door, session : Session. after_result door session Interrupted = Shut
+  ∀ session : Session, ending : Ending. after_result Shut session ending = Shut
+  ∀ session : Session. (after_result Open session Replied = HeldForReply)
+      = (session.awaited = SteerAwaited ∨ session.awaited = TitleAwaited ∧ ¬ session.has_background)
+
+law after_frame
+  ∀ door : Door, session : Session. after_frame door session = door   when door ≠ HeldForReply
+  ∀ session : Session. after_frame HeldForReply session = Open        when session.is_in_turn
+  ∀ session : Session. after_frame HeldForReply session = after_result Open session Replied
+      when ¬ session.is_in_turn
+
+test after_result from "crates/forge-engines/tests/claude/door.rs"
+  (Open, Session False False NothingAwaited, Replied)           ↦ Shut
+  (Open, Session False True NothingAwaited, Replied)            ↦ Parked
+  (Open, Session False True SteerAwaited, Replied)              ↦ HeldForReply
+  (Open, Session False False TitleAwaited, Replied)             ↦ HeldForReply
+  (Open, Session False True TitleAwaited, Replied)              ↦ Parked
+  (HeldForReply, Session False True SteerAwaited, Interrupted)  ↦ Shut
