@@ -1,0 +1,19 @@
+{"event":{"session":"114cb1ca-8c1a-45f6-9517-fcb8ec9708d0"}}
+{"event":{"model":"gemini-3.8-flash"}}
+{"event":{"input_accepted":"message"}}
+{"event":{"item":{"key":"call_10289241707886692278","parent":null,"status":"running","kind":{"type":"tool","tool":{"kind":"shell","command":"sleep 30; echo BGDONE"},"title":"Sleep and echo BGDONE"}}}}
+{"event":{"item":{"key":"call_10289241707886692278","parent":null,"status":"running","kind":{"type":"tool","tool":{"kind":"shell","command":"sleep 30; echo BGDONE"},"title":"Sleep and echo BGDONE"}}}}
+{"event":{"item":{"key":"call_10289241707886692278","parent":null,"status":"running","kind":{"type":"tool","tool":{"kind":"shell","command":"sleep 30; echo BGDONE"},"title":"Sleep and echo BGDONE"}}}}
+{"event":{"item":{"key":"text:1","parent":null,"status":"running","kind":{"type":"assistant_message","text":"","phase":"commentary"}}}}
+{"event":{"live":{"target":{"text":"text:1"},"text":"I have launched the command in the background and will report back once it finishes.","append":true}}}
+{"event":{"usage":{"context_used":9278,"context_window":1048576}}}
+{"event":{"item":{"key":"text:1","parent":null,"status":"done","kind":{"type":"assistant_message","text":"I have launched the command in the background and will report back once it finishes.","phase":"commentary"}}}}
+{"event":{"usage":{"input":11200,"output":387,"reasoning":321,"cache_read":6658,"cache_write":0,"context_used":9278,"context_window":1048576}}}
+{"event":{"live":{"target":"status","text":"Antigravity is waiting on a background job","append":false}}}
+{"event":{"item":{"key":"call_10289241707886692278","parent":null,"status":"done","kind":{"type":"tool","tool":{"kind":"shell","command":"sleep 30; echo BGDONE"},"title":"Sleep and echo BGDONE","output":{"text":"BGDONE\r\n"},"exit_code":0}}}}
+{"event":{"live":{"target":"status","text":"","append":false}}}
+{"event":{"item":{"key":"text:2","parent":null,"status":"running","kind":{"type":"assistant_message","text":"","phase":"commentary"}}}}
+{"event":{"live":{"target":{"text":"text:2"},"text":"The background command has finished with output: BGDONE","append":true}}}
+{"event":{"usage":{"input":11200,"output":387,"reasoning":321,"cache_read":6658,"cache_write":0,"context_used":9628,"context_window":1048576}}}
+{"event":{"item":{"key":"text:2","parent":null,"status":"done","kind":{"type":"assistant_message","text":"The background command has finished with output: BGDONE","phase":"final"}}}}
+{"outcome":"done"}

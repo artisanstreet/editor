@@ -1,0 +1,8 @@
+{"event":{"session":"114cb1ca-8c1a-45f6-9517-fcb8ec9708d0"}}
+{"event":{"model":"gpt-oss-120b-medium"}}
+{"event":{"input_accepted":"message"}}
+{"event":{"item":{"key":"text:1","parent":null,"status":"running","kind":{"type":"assistant_message","text":"","phase":"commentary"}}}}
+{"event":{"live":{"target":{"text":"text:1"},"text":"pong","append":true}}}
+{"event":{"item":{"key":"text:1","parent":null,"status":"done","kind":{"type":"assistant_message","text":"pong","phase":"final"}}}}
+{"event":{"usage":{"input":8949,"output":1,"cache_write":0}}}
+{"outcome":"done"}
