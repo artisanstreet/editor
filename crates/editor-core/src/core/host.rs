@@ -279,7 +279,7 @@ pub(super) enum HostCompletion {
     ),
     Preference(
         preferences::Choice,
-        preferences::Preference,
+        artisan_api::EngineConfig,
         Result<(), crate::core::client::CallError>,
     ),
     WslProbe(
@@ -1372,8 +1372,8 @@ impl HostData {
                     events.push(HostEvent::ImagesChanged);
                 }
             }
-            HostCompletion::Preference(choice, preference, result) => {
-                if self.finish_preference(choice, preference, result) {
+            HostCompletion::Preference(choice, config, result) => {
+                if self.finish_preference(choice, config, result) {
                     events.changed(HostChange::Preferences);
                 }
             }

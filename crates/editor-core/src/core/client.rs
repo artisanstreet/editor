@@ -572,19 +572,6 @@ impl ForgeClient {
         .await
     }
 
-    pub(crate) async fn set_model_group(
-        &self,
-        engine: EngineId,
-        group: &artisan_api::ModelGroup,
-    ) -> Result<(), CallError> {
-        self.call_empty(self.json(
-            reqwest::Method::PUT,
-            &format!("/engines/{engine}/model-groups"),
-            group,
-        ))
-        .await
-    }
-
     pub async fn set_default_engine(
         &self,
         engine: EngineId,

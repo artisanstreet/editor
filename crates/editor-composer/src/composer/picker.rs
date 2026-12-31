@@ -308,7 +308,7 @@ pub struct PickerState {
     pub(crate) projects: Vec<artisan_api::ProjectId>,
     pub(crate) project_edges: editor_ui::scroll_edge::ScrollEdges,
     pub(crate) model_edges: editor_ui::scroll_edge::ScrollEdges,
-    groups: std::collections::HashMap<(EngineId, String), bool>,
+    groups: editor_core::OpenModelGroups,
 }
 
 impl std::fmt::Debug for PickerState {
@@ -331,6 +331,9 @@ impl PickerState {
         let preferences = core.settings().preferences();
         self.show_all_models = preferences.show_all_models.on();
         self.hide_bad_model_options = preferences.hide_bad_model_options.on();
+        if &self.groups != core.model_groups() {
+            self.groups.clone_from(core.model_groups());
+        }
         let customizations = host.settings.model_customizations();
         if self.customizations != customizations {
             self.customizations.clear();
@@ -478,7 +481,7 @@ impl PickerState {
             .collect();
     }
     pub(crate) fn toggle_group(&mut self, engine: EngineId, name: String, open: bool) {
-        self.groups.insert((engine, name), !open);
+        self.groups.entry(engine).or_default().insert(name, !open);
     }
     pub(crate) fn curated_config(
         &self,
@@ -619,7 +622,8 @@ impl PickerState {
         for (position, (name, members)) in groups.into_iter().enumerate() {
             let open = self
                 .groups
-                .get(&(engine, name.to_owned()))
+                .get(&engine)
+                .and_then(|groups| groups.get(name))
                 .copied()
                 .or_else(|| host.settings.model_group_open(engine, name))
                 .unwrap_or_else(|| selected.unwrap_or(0) == position);

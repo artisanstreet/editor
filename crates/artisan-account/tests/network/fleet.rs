@@ -31,13 +31,6 @@ fn core_accepts_every_setting_the_editor_shares_between_computers() {
     shared.record(DEFAULT_ENGINE, &json!(choice));
     shared.record(PROMPT, &json!("Keep changes small."));
     shared.remember_model(&choice);
-    shared.remember_group(
-        EngineId::Codex,
-        &artisan_api::ModelGroup {
-            name: "Older".into(),
-            open: false,
-        },
-    );
     shared.remember_skills(&[]);
     shared.remember_servers(&[]);
     shared.complete_setup();

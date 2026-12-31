@@ -278,6 +278,7 @@ pub struct Core {
     cache: cache::Cache,
     prefetched: StartupPrefetch,
     telemetry: Telemetry,
+    model_groups: super::OpenModelGroups,
 }
 
 #[derive(Debug)]
@@ -500,6 +501,7 @@ impl Core {
             wake.sender(),
             admission.clone(),
         );
+        let model_groups = super::model_groups::load(&files);
         let saves = SettingsSaves::new(files.clone(), wake.sender(), admission.clone(), &settings);
         let telemetry = Telemetry::open(
             &files,
@@ -539,6 +541,7 @@ impl Core {
             cache: cache::Cache::new(),
             prefetched,
             telemetry,
+            model_groups,
         };
         core.reconcile();
         core
@@ -1093,6 +1096,22 @@ impl Core {
         let revision = self.saves.submit(key.to_owned(), value);
         self.events.push(CoreEvent::SettingsChanged);
         Ok(Some(revision))
+    }
+    #[must_use]
+    pub const fn model_groups(&self) -> &super::OpenModelGroups {
+        &self.model_groups
+    }
+    pub fn remember_model_group(
+        &mut self,
+        engine: artisan_api::EngineId,
+        name: String,
+        open: bool,
+    ) {
+        self.model_groups
+            .entry(engine)
+            .or_default()
+            .insert(name, open);
+        super::model_groups::save(&self.files, &self.model_groups);
     }
     pub const fn settings_save(&self) -> &SettingsSave {
         self.saves.state()
@@ -1836,15 +1855,9 @@ impl Core {
             let snapshot = host.take_unsaved_snapshot();
             let choices = host.take_choices();
             if !choices.is_empty() {
-                use super::host::preferences::Preference;
                 self.account.publish_host_preferences(&id.0, |preferences| {
-                    for choice in choices {
-                        match choice {
-                            Preference::ModelConfig(config) => preferences.remember_model(&config),
-                            Preference::ModelGroup { engine, group } => {
-                                preferences.remember_group(engine, &group);
-                            }
-                        }
+                    for config in choices {
+                        preferences.remember_model(&config);
                     }
                 });
             }

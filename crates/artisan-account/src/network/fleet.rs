@@ -110,15 +110,6 @@ impl Preferences {
         }
     }
 
-    pub fn remember_group(&mut self, engine: EngineId, group: &artisan_api::ModelGroup) {
-        self.edit_map(artisan_api::MODEL_GROUPS_KEY, |map| {
-            let groups = map
-                .entry(engine.to_string())
-                .or_insert_with(|| serde_json::json!({}));
-            groups[&group.name] = group.open.into();
-        });
-    }
-
     fn edit_map(&mut self, key: &str, edit: impl FnOnce(&mut serde_json::Map<String, Value>)) {
         let previous = self
             .0
