@@ -21,7 +21,7 @@ use editor_ui::{
     },
     form::Form,
     kit::{
-        ButtonTone, Hover, ProblemNotice, Space, Spaced, Surface, TextRole, Tone, live,
+        ButtonTone, ProblemNotice, Space, Spaced, Surface, TextRole, Tone, live,
         surface::{Depth, tint},
     },
     theme::ArtisanTheme,
@@ -336,7 +336,7 @@ pub(crate) fn found_heading(
                         bottom: 0.0,
                     }),
             )
-            .child(live::layer(Hover::Neutral, theme, RADIUS_SM, false))
+            .child(live::layer(theme, RADIUS_SM, false))
             .child(heading_text(theme, page_ink, page))
             .on_activate(open)
             .build()
@@ -747,7 +747,7 @@ pub(crate) fn licence(
     let rim = 1.0;
     let top = if edges.first { RADIUS_MD - rim } else { 0.0 };
     let bottom = if edges.last { RADIUS_MD - rim } else { 0.0 };
-    let fill = live::layer(Hover::Neutral, theme, 0.0, false).style(
+    let fill = live::layer(theme, 0.0, false).style(
         Style::new()
             .absolute_at(
                 Some(rim),

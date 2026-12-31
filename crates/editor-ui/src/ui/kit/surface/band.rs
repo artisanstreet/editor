@@ -2,7 +2,7 @@ use super::Surface;
 use crate::ui::carved::face::Outline;
 use crate::ui::chrome::card::Surfaces;
 use crate::ui::kit::divider::Divider;
-use crate::ui::kit::hover::Hover;
+use crate::ui::kit::hover;
 use crate::ui::kit::row::{Row, RowKind};
 use crate::ui::theme::ArtisanTheme;
 use aqua_core::geometry::CornerRadii;
@@ -174,7 +174,7 @@ impl Band {
         let pad = RowKind::Form.pad();
         let fill = selected.then(|| {
             Container::new()
-                .style(Hover::Neutral.style(theme))
+                .style(hover::style(theme))
                 .style(
                     Style::new()
                         .absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0))

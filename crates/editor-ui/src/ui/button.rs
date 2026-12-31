@@ -1,6 +1,6 @@
 use super::{
     asset::source_asset_glyph,
-    kit::{Hover, Radius, live},
+    kit::{Radius, live},
     theme::{ArtisanTheme, Opacity},
 };
 use crate::ui::kit::bare_button;
@@ -73,7 +73,7 @@ impl Button {
             .border((1.0, Oklch::TRANSPARENT))
             .fill(Oklch::TRANSPARENT)
             .style(style)
-            .child(live::layer(Hover::Neutral, &t, radius, false))
+            .child(live::layer(&t, radius, false))
             .child(
                 Container::new()
                     .width(16.0)

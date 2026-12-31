@@ -9,7 +9,7 @@ use aqua_ui::{AlignItems, JustifyContent};
 use super::face::bevel;
 use super::glyph::{Icon, glyph};
 use super::{Carve, RADIUS_MD, Type};
-use crate::ui::kit::{Hover, Surface, live};
+use crate::ui::kit::{Surface, live};
 use crate::ui::theme::ArtisanTheme;
 
 const ITEM_RADIUS: f32 = RADIUS_MD - 4.0;
@@ -120,16 +120,11 @@ impl<V: Clone + 'static> ActionMenu<V> {
                         bottom: 7.0,
                     }),
             )
-            .child(live::layer(
-                if item.danger {
-                    Hover::Destructive
-                } else {
-                    Hover::Neutral
-                },
-                &theme,
-                ITEM_RADIUS,
-                false,
-            ))
+            .child(if item.danger {
+                live::destructive_layer(&theme, ITEM_RADIUS, false)
+            } else {
+                live::layer(&theme, ITEM_RADIUS, false)
+            })
             .child(
                 LABEL
                     .text(&theme, ink, item.label.clone())

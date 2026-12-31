@@ -20,7 +20,7 @@ use aqua_ui::{
 };
 use editor_assets::AssetId;
 use editor_ui::{
-    kit::{Divider, Hover, IconSize, bare_button, live},
+    kit::{Divider, IconSize, bare_button, live},
     theme::ArtisanTheme,
 };
 use std::rc::Rc;
@@ -169,7 +169,7 @@ fn selector(
     live::track(
         bare_button()
             .style(row_style())
-            .child(live::layer(Hover::Neutral, theme, ROW_RADIUS, open))
+            .child(live::layer(theme, ROW_RADIUS, open))
             .child(name)
             .child(value(palette.ink))
             .child(IconSize::Sm.glyph(AssetId::TABLER_CHEVRON_DOWN, to_hsla(palette.ink_faint)))
@@ -293,7 +293,7 @@ pub(super) fn choices(
         rows.push(live::track(
             bare_button()
                 .style(row_style())
-                .child(live::layer(Hover::Neutral, theme, ROW_RADIUS, false))
+                .child(live::layer(theme, ROW_RADIUS, false))
                 .child(
                     fading_text(theme, option.label.clone(), palette.ink)
                         .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))

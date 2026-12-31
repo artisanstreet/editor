@@ -10,7 +10,7 @@ use aqua_ui::{
     style::{Length, Style},
 };
 
-use super::kit::{Density, Hover, Radius, Row, Space, Spaced, TextRole, control::focus_ring, live};
+use super::kit::{Density, Radius, Row, Space, Spaced, TextRole, control::focus_ring, live};
 use super::theme::ArtisanTheme;
 
 const SEGMENT: Row = Row::ListItem(Density::Dense);
@@ -178,12 +178,7 @@ impl<T: Clone + Eq + 'static> SegmentedControl<T> {
             let mut button = bare_button()
                 .height(segment_height)
                 .style(style)
-                .child(live::layer(
-                    Hover::Neutral,
-                    &theme,
-                    Radius::Field.px(),
-                    chosen,
-                ))
+                .child(live::layer(&theme, Radius::Field.px(), chosen))
                 .child(text);
             if let Some(change) = self.change.clone() {
                 let value = option.value.clone();

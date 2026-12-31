@@ -6,7 +6,7 @@ use crate::ui::engine::engine_icon;
 use crate::ui::hint_card;
 use crate::ui::kit::bare_button;
 use crate::ui::kit::hover::live;
-use crate::ui::kit::{Divider, Face, Hover, Radius, Space, Surface};
+use crate::ui::kit::{Divider, Face, Radius, Space, Surface};
 use crate::ui::theme::{ArtisanTheme, Oklch};
 use aqua::images::ImageHandle;
 use aqua::{Style, pct, px};
@@ -138,7 +138,7 @@ pub fn trigger(theme: &ArtisanTheme, trigger: &Trigger<'_>) -> Element {
                     right: ITEM_PAD_X,
                     ..Insets::default()
                 })])
-            .child(live::layer(Hover::Neutral, theme, RADIUS, open))
+            .child(live::layer(theme, RADIUS, open))
             .child(portrait(trigger.account, AVATAR, AVATAR / 2.0, 14.0))
             .child(
                 aqua::ui::Container::new()
@@ -254,7 +254,7 @@ fn header(theme: &ArtisanTheme, palette: &Palette, sheet: &Sheet<'_>, padding: f
                     bottom: padding,
                 })
                 .radius(px(ITEM_RADIUS))])
-            .child(live::layer(Hover::Neutral, theme, ITEM_RADIUS, false))
+            .child(live::layer(theme, ITEM_RADIUS, false))
             .child(portrait(sheet.account, BADGE, BADGE_RADIUS, FALLBACK_GLYPH))
             .child(
                 aqua::ui::Container::column()
@@ -317,7 +317,7 @@ fn item(
                     top: padding,
                     bottom: padding,
                 })])
-            .child(live::layer(Hover::Neutral, theme, ITEM_RADIUS, false))
+            .child(live::layer(theme, ITEM_RADIUS, false))
             .child(
                 aqua::ui::Container::new()
                     .styles([Style::new().flex_grow(1.0).min_width(px(0.0))])

@@ -5,7 +5,7 @@ use crate::ui::chrome::card::Surfaces;
 use crate::ui::chrome::glide::{CubicBezier, Glide, Transition};
 use crate::ui::form::Form;
 use crate::ui::kit::surface::floating_field;
-use crate::ui::kit::{HitArea, Hover, IconSize, KeySize, Radius, Space, Spaced, TextRole, live};
+use crate::ui::kit::{HitArea, IconSize, KeySize, Radius, Space, Spaced, TextRole, live};
 use crate::ui::theme::ArtisanTheme;
 use aqua_core::{
     CursorIcon, DisplayItem, InputEvent, Key as Pressed, NamedKey, PointerButton, Role, Transform2D,
@@ -282,7 +282,7 @@ fn destinations(
                     .height(BAR.edge())
                     .child(live::track(
                         action
-                            .child(live::layer(Hover::Neutral, theme, Radius::Row.px(), false))
+                            .child(live::layer(theme, Radius::Row.px(), false))
                             .child(row)
                             .build(),
                     ))

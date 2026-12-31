@@ -1,7 +1,7 @@
 use super::{Activation, activatable, focus_ring, pressable};
 use crate::ui::asset::source_asset_glyph;
 use crate::ui::kit::bare_button;
-use crate::ui::kit::hover::{Hover, live};
+use crate::ui::kit::hover::live;
 use crate::ui::kit::surface::{Surface, Underlay};
 use crate::ui::kit::tokens::{IconSize, Inset, Radius, concentric};
 use crate::ui::theme::ArtisanTheme;
@@ -180,7 +180,7 @@ impl IconButton {
             button = button.fill(underlay.floating_fill(&surfaces).to_paint());
         }
         if !self.disabled {
-            button = button.child(live::layer(Hover::Neutral, &theme, self.radius, false));
+            button = button.child(live::layer(&theme, self.radius, false));
         }
         button = button.child(glyph.unwrap_or_else(|| {
             source_asset_glyph(self.icon, self.size.glyph().px(), rest.to_reference_paint())
