@@ -121,33 +121,33 @@ fn comparing_an_edit_honours_pending_and_local_values_before_the_account_copy() 
         revision: 4,
         preferences: preferences(&[
             ("theme", json!("light")),
-            ("notifications", json!(true)),
+            ("share_crashes", json!(true)),
             ("suggestions", json!(true)),
         ]),
     };
     let mut outbox: Outbox = serde_json::from_value(json!({
-        "refused": preferences(&[("notifications", json!(false))])
+        "refused": preferences(&[("share_crashes", json!(false))])
     }))
     .unwrap();
     outbox.queue(preferences(&[("theme", json!("dark"))]), false);
     assert!(outbox.matches(None, "theme", &json!("dark")));
     assert!(!outbox.matches(Some(&fleet), "theme", &json!("light")));
-    assert!(outbox.matches(Some(&fleet), "notifications", &json!(false)));
-    assert!(!outbox.matches(Some(&fleet), "notifications", &json!(true)));
+    assert!(outbox.matches(Some(&fleet), "share_crashes", &json!(false)));
+    assert!(!outbox.matches(Some(&fleet), "share_crashes", &json!(true)));
     assert!(outbox.matches(Some(&fleet), "suggestions", &json!(true)));
     assert!(!outbox.matches(None, "suggestions", &json!(true)));
     let mut edits = preferences(&[
         ("theme", json!("dark")),
-        ("notifications", json!(true)),
+        ("share_crashes", json!(true)),
         ("suggestions", json!(true)),
-        ("lower_refresh_rate", json!(true)),
+        ("high_contrast", json!(true)),
     ]);
     outbox.retain_changes(Some(&fleet), &mut edits);
     assert_eq!(
         edits,
         preferences(&[
-            ("notifications", json!(true)),
-            ("lower_refresh_rate", json!(true)),
+            ("share_crashes", json!(true)),
+            ("high_contrast", json!(true)),
         ])
     );
 }
@@ -158,24 +158,21 @@ fn editor_delivery_preserves_overlay_order_and_rejects_unshareable_overrides() {
         revision: 9,
         preferences: preferences(&[
             ("theme", json!("light")),
-            ("notifications", json!(true)),
+            ("share_crashes", json!(true)),
             ("suggestions", json!(true)),
             ("codex_enabled", json!(true)),
         ]),
     };
     let mut outbox: Outbox = serde_json::from_value(json!({
         "refused": {
-            "notifications": "false",
+            "share_crashes": "false",
             "suggestions": "\"invalid\"",
             "microphone": "\"remote\""
         }
     }))
     .unwrap();
     outbox.queue(
-        preferences(&[
-            ("theme", json!("dark")),
-            ("lower_refresh_rate", json!(true)),
-        ]),
+        preferences(&[("theme", json!("dark")), ("high_contrast", json!(true))]),
         false,
     );
     let mut expected = fleet.preferences.clone();
@@ -200,22 +197,19 @@ async fn core_refusing_one_setting_still_receives_the_others_and_is_not_asked_ag
     account.sync(&mut outbox).await;
     assert!(!outbox.publishing());
     assert_eq!(account.core().preferences["suggestions"], "false");
-    assert_eq!(account.core().preferences["notifications"], "false");
+    assert_eq!(account.core().preferences["share_crashes"], "false");
     assert!(!account.core().preferences.contains_key("theme"));
     assert_eq!(account.core().writes_carrying("theme"), 2);
 
     let mut outbox: Outbox =
         serde_json::from_value(serde_json::to_value(&outbox).unwrap()).unwrap();
     outbox.queue(
-        preferences(&[
-            ("theme", json!("dark")),
-            ("lower_refresh_rate", json!(true)),
-        ]),
+        preferences(&[("theme", json!("dark")), ("high_contrast", json!(true))]),
         false,
     );
     account.sync(&mut outbox).await;
     assert!(!outbox.publishing());
-    assert_eq!(account.core().preferences["lower_refresh_rate"], "true");
+    assert_eq!(account.core().preferences["high_contrast"], "true");
     assert_eq!(account.core().writes_carrying("theme"), 2);
     let mut effective = Preferences::default();
     outbox.overlay(&mut effective);
@@ -272,7 +266,7 @@ async fn a_first_setup_with_a_refused_setting_still_sets_the_account_up() {
     account.sync(&mut outbox).await;
     assert!(!outbox.publishing());
     assert_eq!(account.core().preferences["suggestions"], "false");
-    assert_eq!(account.core().preferences["notifications"], "false");
+    assert_eq!(account.core().preferences["share_crashes"], "false");
     assert!(!account.core().preferences.contains_key("theme"));
 }
 
@@ -291,5 +285,5 @@ async fn a_split_first_setup_does_not_overwrite_the_setup_another_computer_finis
     assert!(!outbox.publishing());
     assert_eq!(account.core().revision, 3);
     assert_eq!(account.core().preferences["suggestions"], "true");
-    assert!(!account.core().preferences.contains_key("notifications"));
+    assert!(!account.core().preferences.contains_key("share_crashes"));
 }

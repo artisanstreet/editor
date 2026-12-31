@@ -1,7 +1,7 @@
 pub mod outbox;
 
 use super::{CoreMachineClient, CoreSessionClient, NetworkError, SessionToken};
-use artisan_api::{EngineConfig, EngineId, SettingOwner};
+use artisan_api::{EngineConfig, EngineId, SettingOwner, SettingScope};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -209,7 +209,6 @@ enum SharedPreference {
 impl SharedPreference {
     fn named(key: &str) -> Option<Self> {
         match key {
-            "microphone" | artisan_api::ZOOM_KEY => None,
             SKILLS => Some(Self::Skills),
             ENDPOINTS => Some(Self::Endpoints),
             DEFAULT_ENGINE => Some(Self::DefaultEngine),
@@ -219,7 +218,7 @@ impl SharedPreference {
             }
             artisan_api::MODEL_GROUPS_KEY => Some(Self::Groups),
             _ => artisan_api::setting_decl(key)
-                .filter(|decl| !decl.stays_on_this_computer)
+                .filter(|decl| decl.scope == SettingScope::Account)
                 .map(Self::Setting),
         }
     }

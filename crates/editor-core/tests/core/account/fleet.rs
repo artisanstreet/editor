@@ -43,11 +43,11 @@ fn a_setting_core_refuses_stays_on_this_computer_while_later_settings_still_sync
     account::fail_fleet_writes(&account_id, StatusCode::SERVICE_UNAVAILABLE, 1);
     core.set_setting("cache_warnings", false.into())
         .expect("turn cache warnings off");
-    core.set_setting("notifications", false.into())
-        .expect("turn notifications off");
+    core.set_setting("share_crashes", false.into())
+        .expect("stop sharing crashes");
     publish(core, "sync the setting Core accepts");
     let fleet = core.account().fleet().expect("Core answered");
-    assert!(fleet.preferences.matches("notifications", &false.into()));
+    assert!(fleet.preferences.matches("share_crashes", &false.into()));
     assert!(!fleet.preferences.matches("cache_warnings", &false.into()));
     assert_eq!(core.settings().get("cache_warnings"), Some(&false.into()));
     assert!(
@@ -58,15 +58,11 @@ fn a_setting_core_refuses_stays_on_this_computer_while_later_settings_still_sync
     );
     let attempts = writes_carrying(&account_id, "cache_warnings");
 
-    core.set_setting("lower_refresh_rate", true.into())
-        .expect("lower the refresh rate");
+    core.set_setting("high_contrast", true.into())
+        .expect("raise the contrast");
     publish(core, "sync a later setting");
     let fleet = core.account().fleet().expect("Core answered");
-    assert!(
-        fleet
-            .preferences
-            .matches("lower_refresh_rate", &true.into())
-    );
+    assert!(fleet.preferences.matches("high_contrast", &true.into()));
     assert_eq!(writes_carrying(&account_id, "cache_warnings"), attempts);
     assert_eq!(core.settings().get("cache_warnings"), Some(&false.into()));
 
@@ -82,10 +78,26 @@ fn a_setting_core_could_not_take_for_a_moment_reaches_it_on_a_later_try() {
     let core = &mut stub.core;
     account::fail_fleet_writes(&account_id, StatusCode::SERVICE_UNAVAILABLE, 1);
     let before = account::fleet_writes(&account_id).len();
-    core.set_setting("notifications", false.into())
-        .expect("turn notifications off");
+    core.set_setting("share_crashes", false.into())
+        .expect("stop sharing crashes");
     publish(core, "retry after Core recovers");
     let fleet = core.account().fleet().expect("Core answered");
-    assert!(fleet.preferences.matches("notifications", &false.into()));
+    assert!(fleet.preferences.matches("share_crashes", &false.into()));
     assert_eq!(account::fleet_writes(&account_id).len(), before + 2);
+}
+
+#[test]
+fn a_device_setting_neither_leaves_this_device_nor_arrives_from_another() {
+    let (mut stub, account_id) = shared_account();
+    let core = &mut stub.core;
+    let before = account::fleet_writes(&account_id).len();
+    core.set_setting("notifications", false.into())
+        .expect("turn notifications off");
+    assert!(!core.account().publishing_fleet());
+    assert_eq!(account::fleet_writes(&account_id).len(), before);
+    core.set_setting("high_contrast", true.into())
+        .expect("raise the contrast");
+    publish(core, "sync the setting the account shares");
+    assert_eq!(writes_carrying(&account_id, "notifications"), 0);
+    assert_eq!(core.settings().get("notifications"), Some(&false.into()));
 }
