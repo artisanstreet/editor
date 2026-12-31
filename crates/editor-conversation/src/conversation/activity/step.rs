@@ -201,9 +201,8 @@ enum Clause {
 
 impl Clause {
     fn count(clauses: &mut Vec<Self>, category: ActivityCategory) {
-        let kind = std::mem::discriminant(&category);
         let known = clauses.iter_mut().find_map(|clause| match clause {
-            Self::Counted(known, count) if std::mem::discriminant(known) == kind => Some(count),
+            Self::Counted(known, count) if known.counts_with(category) => Some(count),
             Self::Counted(..) | Self::With(..) => None,
         });
         match known {
