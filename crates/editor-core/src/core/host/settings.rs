@@ -47,10 +47,11 @@ pub enum HostSwitch {
     YouShouldKnow,
     SummaryTitles,
     ArtisanSystemPrompt,
+    CuratedModels,
 }
 
 impl HostSwitch {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Daemon,
         Self::RetryWhenOverloaded,
         Self::ContinueAfterUsageLimit,
@@ -59,6 +60,7 @@ impl HostSwitch {
         Self::YouShouldKnow,
         Self::SummaryTitles,
         Self::ArtisanSystemPrompt,
+        Self::CuratedModels,
     ];
 
     #[must_use]
@@ -72,6 +74,7 @@ impl HostSwitch {
             Self::YouShouldKnow => "you_should_know",
             Self::SummaryTitles => "summary_titles",
             Self::ArtisanSystemPrompt => "artisan_system_prompt",
+            Self::CuratedModels => artisan_api::CURATED_MODELS_KEY,
         }
     }
 
@@ -246,6 +249,7 @@ pub struct HostSettings {
     switches: BTreeMap<HostSwitch, bool>,
     profile: Profile,
     board: Board,
+    pub(super) curation: super::curation::Handover,
 }
 
 impl HostSettings {
@@ -273,6 +277,7 @@ impl HostSettings {
             switches: BTreeMap::new(),
             profile: Profile::default(),
             board: Board::default(),
+            curation: super::curation::Handover::default(),
         };
         settings.decode_all();
         settings

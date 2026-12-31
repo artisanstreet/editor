@@ -1,14 +1,15 @@
 mod configuration;
 mod customization;
+mod lineup;
 mod specification;
 
 pub use customization::ModelCustomizationsError;
 pub(crate) use customization::validate_model_customizations;
+pub use lineup::{curated_model, visible_models};
 
 use crate::{EngineConfig, EngineId, Model, Timestamp};
 use serde::{Deserialize, Serialize};
 
-pub const HIDE_BAD_MODEL_OPTIONS_KEY: &str = "hide_bad_model_options";
 pub const MODEL_CUSTOMIZATIONS_KEY: &str = "model_customizations";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

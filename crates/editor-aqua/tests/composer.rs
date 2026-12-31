@@ -4,8 +4,6 @@
 mod draft_session;
 #[path = "composer/encode.rs"]
 mod encode;
-#[path = "composer/model_line.rs"]
-mod model_line;
 #[path = "composer/model_list.rs"]
 mod model_list;
 #[path = "composer/persistence.rs"]

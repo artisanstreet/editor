@@ -1846,6 +1846,37 @@ impl Core {
         self.dispatch_events(receive);
         drop(acknowledgement);
     }
+    #[must_use]
+    pub fn curated_models(&self, host: &HostData) -> bool {
+        match host.setting(artisan_api::CURATED_MODELS_KEY) {
+            Some(_) => host.switch(super::HostSwitch::CuratedModels),
+            None => self
+                .settings
+                .retired_curation()
+                .unwrap_or_else(|| host.switch(super::HostSwitch::CuratedModels)),
+        }
+    }
+    fn hand_over_curation(&mut self, id: &HostId) {
+        let Some(curated) = self.settings.retired_curation() else {
+            return;
+        };
+        if let Some(host) = self.hosts.get_mut(id) {
+            host.hand_over_curation(curated);
+        }
+        let held_by_every_connected_forge = self
+            .hosts
+            .values()
+            .all(|host| host.setting(artisan_api::CURATED_MODELS_KEY).is_some());
+        let still_connecting = self.dials.iter().any(|(id, dial)| {
+            !self.hosts.contains_key(id) && !matches!(dial, Dial::Refused | Dial::Removed)
+        });
+        if held_by_every_connected_forge && !still_connecting {
+            self.settings.retire_curation();
+            for key in super::settings::RETIRED_CURATION_KEYS {
+                self.saves.remove(key.to_owned());
+            }
+        }
+    }
     fn deliver_host(&mut self, id: &HostId) {
         if let Some(host) = self.hosts.get_mut(id) {
             host.drain();
@@ -1864,6 +1895,7 @@ impl Core {
             if let Some(snapshot) = snapshot {
                 self.save_snapshot(id, std::sync::Arc::new(snapshot));
             }
+            self.hand_over_curation(id);
         }
     }
     fn dispatch_events(&mut self, receive: &mut impl FnMut(&mut Self, CoreEvent)) {

@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use artisan_api::{EngineId, Model};
+use crate::{EngineId, Model};
 
 type Version = (u32, u32);
 
@@ -69,11 +69,8 @@ fn latest_of_each_class<Class: Copy + Ord>(
     latest
 }
 
-pub(super) fn curated_model<'a>(
-    engine: EngineId,
-    models: &'a [Model],
-    id: &str,
-) -> Option<&'a Model> {
+#[must_use]
+pub fn curated_model<'a>(engine: EngineId, models: &'a [Model], id: &str) -> Option<&'a Model> {
     let (_, index) = match engine {
         EngineId::Claude => {
             latest_of_each_class(models, claude_model).remove(&claude_model(id)?.0)?

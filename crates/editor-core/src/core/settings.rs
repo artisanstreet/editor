@@ -15,6 +15,7 @@ pub enum Settings {
         values: EditorSettings,
         rejected: BTreeMap<String, Rejected>,
         preferences: EditorPreferences,
+        retired_curation: Option<bool>,
     },
     Unreadable(Arc<ReadConfigError>),
 }
@@ -126,8 +127,6 @@ pub struct EditorPreferences {
     pub cache_warnings: Switch,
     pub lower_refresh_rate: Switch,
     pub graphics_vsync: Switch,
-    pub hide_bad_model_options: Switch,
-    pub show_all_models: Switch,
     pub reduced_motion: Option<bool>,
     pub high_contrast: Switch,
     pub zoom_percent: u32,
@@ -137,11 +136,6 @@ pub struct EditorPreferences {
 }
 
 impl EditorPreferences {
-    #[must_use]
-    pub const fn curated_models(&self) -> bool {
-        !self.show_all_models.on() && self.hide_bad_model_options.on()
-    }
-
     fn decode<'a>(stored: impl Fn(&str) -> Option<&'a Value>) -> Self {
         let switch = |key: &str| artisan_api::switch_decl(key).switch(stored(key));
         let declared = |key: &str| {
@@ -167,7 +161,6 @@ impl EditorPreferences {
             | Value::Array(_)
             | Value::Object(_) => accepted(key),
         };
-        let curated = system_switch(artisan_api::CURATED_MODELS_KEY);
         Self {
             remote_desktops: serde_json::from_value(declared(artisan_api::desktop::SETTINGS_KEY))
                 .expect("invariant: validated remote desktop preferences decode"),
@@ -184,14 +177,6 @@ impl EditorPreferences {
             cache_warnings: switch("cache_warnings"),
             lower_refresh_rate: switch("lower_refresh_rate"),
             graphics_vsync: switch("graphics_vsync"),
-            hide_bad_model_options: curated.map_or_else(
-                || switch(artisan_api::HIDE_BAD_MODEL_OPTIONS_KEY),
-                Switch::Stored,
-            ),
-            show_all_models: curated.map_or_else(
-                || switch(artisan_api::SHOW_ALL_MODELS_KEY),
-                |curated| Switch::Stored(!curated),
-            ),
             reduced_motion: system_switch("reduced_motion"),
             high_contrast: switch("high_contrast"),
             zoom_percent: declared(artisan_api::ZOOM_KEY)
@@ -226,6 +211,21 @@ impl EditorPreferences {
                 .or_else(|| rejected.get(key).map(|rejected| &rejected.value))
         })
     }
+}
+
+pub(crate) const RETIRED_CURATION_KEYS: [&str; 3] = [
+    artisan_api::CURATED_MODELS_KEY,
+    "show_all_models",
+    "hide_bad_model_options",
+];
+
+fn retired_curation(stored: &EditorSettings) -> Option<bool> {
+    let [curated, show_all, hide_bad] =
+        RETIRED_CURATION_KEYS.map(|key| stored.get(key).and_then(Value::as_bool));
+    curated.or_else(|| {
+        (show_all.is_some() || hide_bad.is_some())
+            .then(|| !show_all.unwrap_or(false) && hide_bad.unwrap_or(true))
+    })
 }
 
 fn accepted(key: &str) -> ! {
@@ -293,8 +293,10 @@ impl Settings {
     fn validate(stored: EditorSettings, warn_rejected: bool) -> Self {
         let mut values = EditorSettings::new();
         let mut rejected = BTreeMap::new();
+        let retired_curation = retired_curation(&stored);
         for (key, value) in stored {
             if matches!(key.as_str(), "surface_shading" | "telemetry")
+                || RETIRED_CURATION_KEYS.contains(&key.as_str())
                 || (key == "high_contrast" && value.is_null())
             {
                 continue;
@@ -326,6 +328,25 @@ impl Settings {
             values,
             rejected,
             preferences,
+            retired_curation,
+        }
+    }
+
+    pub(crate) const fn retired_curation(&self) -> Option<bool> {
+        match self {
+            Self::Loaded {
+                retired_curation, ..
+            } => *retired_curation,
+            Self::Unreadable(_) => None,
+        }
+    }
+
+    pub(crate) const fn retire_curation(&mut self) {
+        if let Self::Loaded {
+            retired_curation, ..
+        } = self
+        {
+            *retired_curation = None;
         }
     }
 
@@ -365,6 +386,7 @@ impl Settings {
             values,
             rejected,
             preferences,
+            ..
         } = self
         {
             rejected.remove(key);

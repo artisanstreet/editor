@@ -1,5 +1,6 @@
 mod browsers;
 mod change;
+pub(in crate::core) mod curation;
 mod database_rollback;
 mod expected;
 mod forge_update;

@@ -358,8 +358,8 @@ pub(crate) fn tools() -> Vec<Tool> {
         ),
         tool(
             "list_models",
-            "Find models and their supported configuration on one harness. Returns exact effort, variant, speed and context choices for spawn_agent. Defaults to a compact page; filter by query or model ID.",
-            || json!({"harness":{"type":"string","enum":harnesses()},"query":{"type":"string"},"model":{"type":"string"},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}}),
+            "Find models and their supported configuration on one harness. Returns exact effort, variant, speed and context choices for spawn_agent. Defaults to a compact page; filter by query or model ID. Without a filter, lists the models the user's picker shows; set all=true to include the rest.",
+            || json!({"harness":{"type":"string","enum":harnesses()},"query":{"type":"string"},"model":{"type":"string"},"all":{"type":"boolean","description":"Include models the user's picker hides. Default false."},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":100}}),
             &["harness"],
             models_output,
         ),
@@ -484,7 +484,7 @@ pub(crate) async fn call(
             result["harnesses"] = Value::Array(harnesses);
             Ok(Some(result))
         }
-        "list_models" => list_models(hub, arguments.take()),
+        "list_models" => list_models(hub, arguments.take()).await,
         "find_threads_touching_files" => {
             find_files(hub, &caller.project_id, raw_name, arguments.take()).await
         }
@@ -622,13 +622,15 @@ async fn get_worker(
     Ok(Some(result))
 }
 
-fn list_models(hub: &Hub, arguments: Value) -> Result<Option<Value>> {
+async fn list_models(hub: &Hub, arguments: Value) -> Result<Option<Value>> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct Models {
         harness: EngineId,
         query: Option<String>,
         model: Option<String>,
+        #[serde(default)]
+        all: bool,
         offset: Option<usize>,
         limit: Option<usize>,
     }
@@ -638,9 +640,11 @@ fn list_models(hub: &Hub, arguments: Value) -> Result<Option<Value>> {
     let query = args.query.unwrap_or_default().to_lowercase();
     let offset = args.offset.unwrap_or(0);
     let limit = args.limit.unwrap_or(20).clamp(1, 100);
-    let mut matches = listing
-        .models
-        .iter()
+    let everything =
+        args.all || args.model.is_some() || !query.is_empty() || !curates_models(hub).await?;
+    let mut matches = artisan_api::visible_models(args.harness, &listing.models, everything)
+        .into_iter()
+        .map(|index| &listing.models[index])
         .filter(|model| {
             args.model.as_ref().is_none_or(|id| id == &model.id)
                 && (query.is_empty()
@@ -653,6 +657,16 @@ fn list_models(hub: &Hub, arguments: Value) -> Result<Option<Value>> {
     Ok(Some(
         json!({"harness":args.harness,"discovery":discovery,"models":page,"next_offset":next}),
     ))
+}
+
+async fn curates_models(hub: &Hub) -> Result<bool> {
+    let key = artisan_api::CURATED_MODELS_KEY;
+    let stored = hub
+        .store()
+        .setting(key)
+        .await
+        .map_err(forge("read whether models are curated"))?;
+    Ok(artisan_api::switch_decl(key).switch(stored.as_ref()).on())
 }
 
 async fn find_files(

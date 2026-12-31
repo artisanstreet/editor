@@ -4,6 +4,8 @@ mod daemon;
 mod desktop_shared;
 mod failure;
 mod model;
+#[path = "model/lineup.rs"]
+mod model_lineup;
 mod request;
 mod rows;
 mod secret;
