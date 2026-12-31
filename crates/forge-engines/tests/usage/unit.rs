@@ -102,6 +102,91 @@ fn claude_usage_text_becomes_windows() {
 }
 
 #[test]
+fn claude_resets_keep_their_date_across_new_year() {
+    let at = |year, month, day, hour| {
+        chrono::NaiveDate::from_ymd_opt(year, month, day)
+            .unwrap()
+            .and_hms_opt(hour, 0, 0)
+            .unwrap()
+            .and_utc()
+            .timestamp_millis()
+    };
+    let now = at(2026, 12, 29, 22);
+    for (line, expected) in [
+        ("resets Jan 5, 2027, 10pm (UTC)", at(2027, 1, 5, 22)),
+        ("resets Jan 5, 10pm (UTC)", at(2027, 1, 5, 22)),
+        ("resets Dec 31, 10pm (UTC)", at(2026, 12, 31, 22)),
+    ] {
+        assert_eq!(claude_reset(line, now), Some(expected), "{line}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn usage_is_read_again_as_soon_as_a_window_resets_and_until_the_new_one_shows() {
+    let ttl = Duration::from_mins(5);
+    let second = 1_000;
+    let wait = |resets_at: Timestamp, failed| {
+        let last = Last {
+            good: Some(Reading {
+                limits: UsageLimits {
+                    windows: vec![UsageWindow {
+                        label: "Week".to_owned(),
+                        cadence: UsageCadence::Week,
+                        scope: None,
+                        used_percent: 94.0,
+                        resets_at: Some(resets_at),
+                        forecast: None,
+                    }],
+                    spend: None,
+                    read_at: NOW,
+                },
+                plan: None,
+            }),
+            attempt: Some(Attempt {
+                ended: Instant::now(),
+                ended_at: NOW,
+                failed,
+            }),
+        };
+        last.due_at(ttl) - Instant::now()
+    };
+    for (resets_at, failed, expected, why) in [
+        (
+            NOW + 3_600 * second,
+            false,
+            ttl,
+            "a distant reset keeps the usual pace",
+        ),
+        (
+            NOW + 30 * second,
+            false,
+            Duration::from_secs(35),
+            "a reset pulls the read forward",
+        ),
+        (
+            NOW + 30 * second,
+            true,
+            Duration::from_secs(35),
+            "a failed read still catches the reset",
+        ),
+        (
+            NOW - second,
+            false,
+            RETRY_AFTER,
+            "the old window is still reported",
+        ),
+        (
+            NOW - 7_200 * second,
+            false,
+            ttl,
+            "a window that never renews stops hurrying",
+        ),
+    ] {
+        assert_eq!(wait(resets_at, failed), expected, "{why}");
+    }
+}
+
+#[test]
 fn codex_rate_limits_become_windows() {
     let recorded = json!({
         "rateLimits": { "limitId": "codex", "limitName": null, "primary": { "usedPercent": 2, "windowDurationMins": 10080, "resetsAt": 1_792_296_124 }, "secondary": null },

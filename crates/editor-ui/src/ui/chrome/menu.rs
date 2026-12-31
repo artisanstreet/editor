@@ -15,6 +15,7 @@ pub enum Event {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Effect {
+    ReadUsage,
     FlipTheme,
     OpenSettings,
     OpenAccount,
@@ -36,14 +37,10 @@ impl Menu {
 
     pub fn apply(&mut self, event: Event) -> Option<Effect> {
         let (next, effect) = match event {
-            Event::Pick(Spot::Trigger) => (
-                if self.open() {
-                    Self::Closed
-                } else {
-                    Self::Open
-                },
-                None,
-            ),
+            Event::Pick(Spot::Trigger) => match self {
+                Self::Open => (Self::Closed, None),
+                Self::Closed => (Self::Open, Some(Effect::ReadUsage)),
+            },
             Event::Pick(Spot::Theme) => (*self, Some(Effect::FlipTheme)),
             Event::Pick(Spot::Identity) => (Self::Closed, Some(Effect::OpenAccount)),
             Event::Pick(Spot::Settings) => (Self::Closed, Some(Effect::OpenSettings)),

@@ -1,7 +1,7 @@
 use crate::ui::{hint_card::Phrase, locale};
 use artisan_api::{
     Capacity, EngineId, EngineStatus, PlanReading, SignInState, SpendLine, Timestamp, UsageCadence,
-    UsageLimits, UsageWindow,
+    UsageLimits, UsageReset, UsageWindow,
 };
 use chrono::TimeDelta;
 
@@ -315,8 +315,33 @@ fn limit(window: &UsageWindow) -> Limit {
     }
 }
 
-fn time_until(at: Timestamp, now: Timestamp) -> String {
-    let left = TimeDelta::milliseconds(at - now);
+fn reset_phrases(subject: &str, reset: UsageReset) -> Vec<Phrase> {
+    let when = match reset {
+        UsageReset::Ahead { left } => time_until(left),
+        UsageReset::AboutNow => "right about now".to_owned(),
+        UsageReset::Passed => {
+            return vec![Phrase::Muted(
+                " It has reset since the last check.".to_owned(),
+            )];
+        }
+    };
+    vec![
+        Phrase::Muted(format!(" {subject} ")),
+        Phrase::Strong(when),
+        Phrase::Muted(".".to_owned()),
+    ]
+}
+
+fn next_reset(resets: &[Timestamp], now: Timestamp) -> Option<UsageReset> {
+    let mut resets = resets.iter().map(|at| UsageReset::at(*at, now));
+    resets
+        .clone()
+        .find(|reset| !matches!(reset, UsageReset::Passed))
+        .or_else(|| resets.next())
+}
+
+fn time_until(left: std::time::Duration) -> String {
+    let left = TimeDelta::from_std(left).expect("invariant: a reset lies within chrono's range");
     let days = (left.num_days(), "day", "days");
     let hours = (left.num_hours() % 24, "hour", "hours");
     let minutes = (left.num_minutes() % 60, "minute", "minutes");
@@ -348,12 +373,8 @@ pub fn pool_explanation(pool: &Pool, now: Timestamp) -> Vec<Phrase> {
         )),
         muted(" of the weekly pooled usage.".to_owned()),
     ];
-    if let Some(next) = pool.resets.iter().find(|at| **at > now) {
-        phrases.extend([
-            muted(" Your next reset lands ".to_owned()),
-            Phrase::Strong(time_until(*next, now)),
-            muted(".".to_owned()),
-        ]);
+    if let Some(reset) = next_reset(&pool.resets, now) {
+        phrases.extend(reset_phrases("Your next reset lands", reset));
     }
     match pool.uncounted {
         0 => {}
@@ -384,12 +405,8 @@ pub fn explanation(limit: &Limit, engine: EngineId, now: Timestamp) -> Vec<Phras
             engine.display_name()
         )),
     ];
-    if let Some(reset) = limit.resets_at.filter(|at| *at > now) {
-        phrases.extend([
-            Phrase::Muted(" It resets ".to_owned()),
-            Phrase::Strong(time_until(reset, now)),
-            Phrase::Muted(".".to_owned()),
-        ]);
+    if let Some(resets_at) = limit.resets_at {
+        phrases.extend(reset_phrases("It resets", UsageReset::at(resets_at, now)));
     }
     phrases
 }

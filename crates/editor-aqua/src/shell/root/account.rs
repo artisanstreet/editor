@@ -47,6 +47,11 @@ impl RootViews {
         use crate::ui::chrome::menu::Effect;
         for effect in self.sidebar_views.sidebar.take_effects() {
             match effect {
+                Effect::ReadUsage => {
+                    if let Some(workspace) = shell.entry.workspace_mut() {
+                        workspace.usage.refresh_stale(&shell.core);
+                    }
+                }
                 Effect::FlipTheme => {
                     use crate::core::ThemePreference::{Dark, Light};
                     let dark = !shell.preferences.theme.is_dark();

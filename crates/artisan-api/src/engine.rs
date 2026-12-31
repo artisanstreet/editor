@@ -604,6 +604,29 @@ pub struct UsageWindow {
     pub forecast: Option<UsageForecast>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UsageReset {
+    Ahead { left: std::time::Duration },
+    AboutNow,
+    Passed,
+}
+
+impl UsageReset {
+    pub const SETTLES_WITHIN: std::time::Duration = std::time::Duration::from_hours(1);
+
+    #[must_use]
+    pub fn at(resets_at: crate::Timestamp, now: crate::Timestamp) -> Self {
+        let apart = std::time::Duration::from_millis(resets_at.abs_diff(now));
+        if resets_at > now {
+            Self::Ahead { left: apart }
+        } else if apart < Self::SETTLES_WITHIN {
+            Self::AboutNow
+        } else {
+            Self::Passed
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ForecastBasis {

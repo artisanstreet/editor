@@ -2,7 +2,7 @@ pub mod controller;
 pub mod history;
 pub mod view;
 
-use artisan_api::{Timestamp, UsageCadence, UsageLimits, UsageWindow};
+use artisan_api::{Timestamp, UsageCadence, UsageLimits, UsageReset, UsageWindow};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Cadence {
@@ -61,14 +61,20 @@ pub(crate) fn groups(usage: &UsageLimits) -> Vec<(Cadence, Vec<Meter>)> {
     }
     groups
 }
-pub(crate) fn reset_duration(meters: &[Meter], now: Timestamp) -> Option<String> {
+pub(crate) fn reset_sentence(cadence: Cadence, meters: &[Meter], now: Timestamp) -> Option<String> {
+    let resets: Option<Vec<Timestamp>> = meters.iter().map(|meter| meter.resets_at).collect();
+    let latest = resets?.into_iter().max()?;
+    let limit = cadence.title().to_lowercase();
+    Some(match UsageReset::at(latest, now) {
+        UsageReset::Ahead { .. } => {
+            format!("Your {limit} limit resets in {}.", remaining(latest, now))
+        }
+        UsageReset::AboutNow => format!("Your {limit} limit resets right about now."),
+        UsageReset::Passed => format!("Your {limit} limit has reset since the last check."),
+    })
+}
+fn remaining(at: Timestamp, now: Timestamp) -> String {
     const MINUTE: i64 = 60_000;
-    let mut latest: Option<Timestamp> = None;
-    for meter in meters {
-        let at = meter.resets_at.filter(|at| *at > now)?;
-        latest = Some(latest.map_or(at, |latest| latest.max(at)));
-    }
-    let at = latest?;
     let minutes = (at.saturating_sub(now).saturating_add(MINUTE - 1) / MINUTE).max(1);
     let (amount, unit) = if minutes < 60 {
         (minutes, ("minute", "minutes"))
@@ -77,7 +83,7 @@ pub(crate) fn reset_duration(meters: &[Meter], now: Timestamp) -> Option<String>
     } else {
         ((minutes + 24 * 60 - 1) / (24 * 60), ("day", "days"))
     };
-    Some(editor_ui::locale::count(amount, unit.0, unit.1))
+    editor_ui::locale::count(amount, unit.0, unit.1)
 }
 pub(crate) fn checked_label(read_at: Timestamp, now: Timestamp) -> String {
     let minutes = (now.saturating_sub(read_at) / 60_000).max(0);

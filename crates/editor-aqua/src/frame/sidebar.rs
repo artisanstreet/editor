@@ -402,7 +402,7 @@ impl Sidebar {
                 let effects = self.menu.apply(event);
                 if effects
                     .iter()
-                    .any(|effect| !matches!(effect, Effect::FlipTheme))
+                    .any(|effect| !matches!(effect, Effect::FlipTheme | Effect::ReadUsage))
                 {
                     self.show_drawer(false, now, reduced);
                 }

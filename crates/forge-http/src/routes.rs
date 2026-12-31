@@ -2029,6 +2029,60 @@ async fn engine_commands(
     Json(app.hub.engines().commands(engine))
 }
 
+fn until_shutdown(
+    app: &App,
+    work: impl Future<Output = ()> + Send + 'static,
+) -> tokio::task::JoinHandle<()> {
+    let stop = app.shutdown.clone();
+    app.tasks.spawn(async move {
+        tokio::select! {
+            () = stop.cancelled() => {}
+            () = work => {}
+        }
+    })
+}
+
+async fn change_version(hub: Hub, engine: EngineId, command: artisan_api::EngineCommand) {
+    use artisan_api::EngineCommand as Command;
+    let engines = hub.engines();
+    let label = command.as_str();
+    let result = match command {
+        Command::Install {} => engines.install(engine).await.map(drop),
+        Command::Update {} => engines.update(engine).await.map(drop),
+        Command::Rollback {} => engines.rollback(engine).await.map(drop),
+        Command::Use { version } => engines.use_version(engine, &version).await,
+        Command::Login { .. }
+        | Command::LoginApiKey { .. }
+        | Command::LoginCode { .. }
+        | Command::CancelLogin { .. }
+        | Command::Logout { .. }
+        | Command::Refresh { .. }
+        | Command::RefreshUsage { .. }
+        | Command::Versions { .. }
+        | Command::AddAccount { .. }
+        | Command::AccountLoginCode { .. }
+        | Command::CancelAccountLogin { .. }
+        | Command::RemoveAccount { .. }
+        | Command::SetPooling { .. } => {
+            unreachable!("only installation commands spawn a worker")
+        }
+    };
+    match result {
+        Ok(()) => {
+            if let Err(error) = hub.extensions().reconcile_global_prompt().await {
+                tracing::warn!(%engine, error = diagnostics::chain(&error), "reconcile prompt");
+            }
+            if let Err(error) = hub.extensions().reconcile_skills().await {
+                tracing::warn!(%engine, error = diagnostics::chain(&error), "reconcile skills");
+            }
+            engines.refresh(engine).await;
+        }
+        Err(error) => {
+            tracing::warn!(%engine, action = label, error = diagnostics::chain(&error), "engine command failed");
+        }
+    }
+}
+
 async fn engine_action(
     AppState(app): AppState<App>,
     Path(engine): Path<EngineId>,
@@ -2042,48 +2096,10 @@ async fn engine_action(
     }
     match command {
         Command::Install {} | Command::Update {} | Command::Rollback {} | Command::Use { .. } => {
-            let stop = app.shutdown.clone();
-            let hub = app.hub.clone();
-            app.tasks.spawn(async move {
-                let label = command.as_str();
-                let result = tokio::select! {
-                    () = stop.cancelled() => return,
-                    result = async { match command {
-                        Command::Install {} => engines.install(engine).await.map(drop),
-                        Command::Update {} => engines.update(engine).await.map(drop),
-                        Command::Rollback {} => engines.rollback(engine).await.map(drop),
-                        Command::Use { version } => engines.use_version(engine, &version).await,
-                        Command::Login { .. }
-                        | Command::LoginApiKey { .. }
-                        | Command::LoginCode { .. }
-                        | Command::CancelLogin { .. }
-                        | Command::Logout { .. }
-                        | Command::Refresh { .. }
-                        | Command::Versions { .. }
-                        | Command::AddAccount { .. }
-                        | Command::AccountLoginCode { .. }
-                        | Command::CancelAccountLogin { .. }
-                        | Command::RemoveAccount { .. }
-                        | Command::SetPooling { .. } => {
-                            unreachable!("only installation commands spawn a worker")
-                        }
-                    } } => result,
-                };
-                match result {
-                    Ok(()) => {
-                        if let Err(error) = hub.extensions().reconcile_global_prompt().await {
-                            tracing::warn!(%engine, error = diagnostics::chain(&error), "reconcile prompt");
-                        }
-                        if let Err(error) = hub.extensions().reconcile_skills().await {
-                            tracing::warn!(%engine, error = diagnostics::chain(&error), "reconcile skills");
-                        }
-                        engines.refresh(engine).await;
-                    }
-                    Err(error) => {
-                        tracing::warn!(%engine, action = label, error = diagnostics::chain(&error), "engine command failed");
-                    }
-                }
-            });
+            drop(until_shutdown(
+                &app,
+                change_version(app.hub.clone(), engine, command),
+            ));
         }
         Command::Login {} => engines.login(engine)?,
         Command::LoginApiKey { key } => {
@@ -2126,7 +2142,17 @@ async fn engine_action(
             engines.remove_account(engine, &account)?;
         }
         Command::SetPooling { seat, pooling } => engines.set_pooling(engine, &seat, pooling)?,
-        Command::Refresh {} => engines.refresh(engine).await,
+        Command::Refresh {} => {
+            let refresh = until_shutdown(&app, async move { engines.refresh(engine).await });
+            if let Err(error) = refresh.await {
+                tracing::warn!(%engine, %error, "refreshing an engine");
+            }
+        }
+        Command::RefreshUsage {} => {
+            drop(until_shutdown(&app, async move {
+                engines.refresh_all_usage(engine).await;
+            }));
+        }
         Command::Versions {} => {
             engines.list_versions(engine).await?;
         }

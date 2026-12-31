@@ -2,7 +2,7 @@ use crate::server::Tool;
 use crate::tools::{CallToolError, args, forge, harness};
 use artisan_api::{
     EngineId, EngineStatus, SignInState, SpendLine, Timestamp, TokenBucket, UsageCadence,
-    UsageLimits, UsageWindow,
+    UsageLimits, UsageReset, UsageWindow,
 };
 use forge_runs::Hub;
 use serde::Deserialize;
@@ -161,8 +161,13 @@ fn seat(
     for (_, window) in windows {
         let resets = window
             .resets_at
-            .and_then(|at| span(at - now))
-            .map_or_default(|span| format!(" It resets in {span}."));
+            .map_or_default(|at| match UsageReset::at(at, now) {
+                UsageReset::Ahead { .. } => {
+                    span(at - now).map_or_default(|span| format!(" It resets in {span}."))
+                }
+                UsageReset::AboutNow => " It resets right about now.".to_owned(),
+                UsageReset::Passed => " It has reset since the last check.".to_owned(),
+            });
         writeln!(
             out,
             "- {} limit, {}: {}% left.{resets}",
