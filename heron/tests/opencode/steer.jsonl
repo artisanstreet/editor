@@ -1,0 +1,11 @@
+{"event":{"model":"opencode-go/minimax-m3.1-flash-free"}}
+{"event":{"item":{"key":"call_01a15d7596407474ad7f0679","parent":null,"status":"running","kind":{"type":"tool","tool":{"kind":"shell","command":"sleep 6 && echo a"}}}}}
+{"event":{"item":{"key":"call_01a15d7596407474ad7f0679","parent":null,"status":"done","kind":{"type":"tool","tool":{"kind":"shell","command":"sleep 6 && echo a"},"output":{"text":"a\n"},"exit_code":0}}}}
+{"event":{"usage":{"input":195,"output":32,"cache_read":12001,"cache_write":0,"context_used":12196,"cost_usd":0.0}}}
+{"event":{"input_accepted":"steer-2"}}
+{"event":{"item":{"key":"msg_15d75b31b001y5O6yQLJ3N0jec/0","parent":null,"status":"running","kind":{"type":"assistant_message","text":"","phase":"commentary"}}}}
+{"event":{"live":{"target":{"text":"msg_15d75b31b001y5O6yQLJ3N0jec/0"},"text":"It printed:\n\n```\na\n```\n\n(The command took ~6 seconds to complete due to the `sleep 6`.)\n\nAnd 2+2 = **4**.","append":true}}}
+{"event":{"live":{"target":{"text":"msg_15d75b31b001y5O6yQLJ3N0jec/0"},"text":"It printed:\n\n```\na\n```\n\n(The command took ~6 seconds to complete due to the `sleep 6`.)\n\nAnd 2+2 = **4**.","append":false}}}
+{"event":{"usage":{"input":258,"output":67,"cache_read":24197,"cache_write":0,"context_used":12259,"cost_usd":0.0}}}
+{"event":{"item":{"key":"msg_15d75b31b001y5O6yQLJ3N0jec/0","parent":null,"status":"done","kind":{"type":"assistant_message","text":"It printed:\n\n```\na\n```\n\n(The command took ~6 seconds to complete due to the `sleep 6`.)\n\nAnd 2+2 = **4**.","phase":"final"}}}}
+{"idle":true}

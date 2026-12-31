@@ -1,7 +1,8 @@
 use std/text/text (ends_with)
 use claude/decoder (Decoder, fresh)
 use claude/steps
-use codex/replay
+use codex/replay as codex
+use opencode/replay as opencode
 use compare
 use json as json
 
@@ -10,12 +11,15 @@ main : List Text → Task ℤ ✗ Text needs line, folder, read, print
     ⇒ decode fresh
   ["compare", "codex", expected, transcripts] ⇒
     ⇒ compare_all expected (Some transcripts) (said, transcript ↦
-        replay_differences said (replayed transcript))
+        replay_differences said (codex.replayed transcript))
+  ["compare", "opencode", expected, transcripts] ⇒
+    ⇒ compare_all expected (Some transcripts) (said, transcript ↦
+        replay_differences said (opencode.replayed transcript))
   ["compare", expected] ⇒
     ⇒ compare_all expected None differences
   ["compare", expected, transcripts] ⇒
     ⇒ compare_all expected (Some transcripts) differences
-  _ ⇒ ✗ "Give decode, compare EXPECTED [TRANSCRIPTS], or compare codex EXPECTED TRANSCRIPTS."
+  _ ⇒ ✗ "Give decode, compare EXPECTED [TRANSCRIPTS], compare codex EXPECTED TRANSCRIPTS, or compare opencode EXPECTED TRANSCRIPTS."
 
 decode : Decoder → Task ℤ ✗ Text needs line, print
   decoder ⇒

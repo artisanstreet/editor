@@ -1,0 +1,12 @@
+{"event":{"item":{"key":"invalid-tool:call_shell_26","parent":null,"status":"done","kind":{"type":"error","kind":"execution","message":"OpenCode shell omitted required native tool fields"}}}}
+{"event":{"item":{"key":"invalid-tool:call_read_28","parent":null,"status":"done","kind":{"type":"error","kind":"execution","message":"OpenCode read omitted required native tool fields"}}}}
+{"event":{"item":{"key":"invalid-tool:call_write_30","parent":null,"status":"done","kind":{"type":"error","kind":"execution","message":"OpenCode write omitted required native tool fields"}}}}
+{"event":{"item":{"key":"invalid-tool:call_edit_32","parent":null,"status":"done","kind":{"type":"error","kind":"execution","message":"OpenCode edit omitted required native tool fields"}}}}
+{"event":{"item":{"key":"invalid-tool:call_grep_34","parent":null,"status":"done","kind":{"type":"error","kind":"execution","message":"OpenCode grep omitted required native tool fields"}}}}
+{"event":{"item":{"key":"invalid-tool:call_glob_36","parent":null,"status":"done","kind":{"type":"error","kind":"execution","message":"OpenCode glob omitted required native tool fields"}}}}
+{"event":{"item":{"key":"invalid-tool:call_webfetch_38","parent":null,"status":"done","kind":{"type":"error","kind":"execution","message":"OpenCode webfetch omitted required native tool fields"}}}}
+{"event":{"item":{"key":"invalid-tool:call_websearch_40","parent":null,"status":"done","kind":{"type":"error","kind":"execution","message":"OpenCode websearch omitted required native tool fields"}}}}
+{"event":{"item":{"key":"call_write_42","parent":null,"status":"running","kind":{"type":"tool","tool":{"kind":"edit","changes":[{"path":"file","op":{"op":"add"}}]}}}}}
+{"event":{"item":{"key":"call_github_create_issue_44","parent":null,"status":"running","kind":{"type":"tool","tool":{"kind":"mcp","server":"github","tool":"create_issue","input":"{\"title\":\"x\"}"}}}}}
+{"event":{"item":{"key":"call_execute_46","parent":null,"status":"running","kind":{"type":"tool","tool":{"kind":"other","name":"execute","input":"{\"code\":\"return 1\"}"}}}}}
+{"idle":false}
