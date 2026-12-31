@@ -1,0 +1,29 @@
+gives Entry ⊎, entries_in, first_text
+
+use std/data/list (flat_map)
+use std/format/json (Json)
+use std/text/text (lines)
+use json as json (text_at)
+use text/spacing (is_blank)
+
+Entry = Began ⊎ Sent Json ⊎ Told {line : Text, frame : Json} ⊎ Gate ⊎ Ended
+
+entries_in : Text → List Entry
+  recording ↦ flat_map (keep (lines recording) (line ↦ ¬ is_blank line)) (line ↦
+      parsed line ▷ (entry ↦ (text_at entry "kind", text_at entry "text") ▷ (
+          (Some "launch", _)      ↦ [Began];
+          (Some "in", Some sent)  ↦ [Sent (parsed sent)];
+          (Some "out", Some told) ↦ [Told {line = told, frame = parsed told}];
+          (Some "gate", _)        ↦ [Gate];
+          (Some "closed", _)      ↦ [Ended];
+          _                       ↦ [])))
+
+parsed : Text → Json
+  source ↦ json.read source ▷ (✗ _ ↦ Null)
+
+first_text : List Entry × (Json → Maybe Text) → Maybe Text
+  script, found_in ↦ flat_map script (entry ↦
+          entry
+              ▷ (Sent frame ↦ found_in frame; Told _ frame ↦ found_in frame; _ ↦ None)
+              ▷ (Some words ↦ [words]; None ↦ []))
+      ▷ (words ∷ _ ↦ Some words; [] ↦ None)
