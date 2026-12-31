@@ -72,7 +72,7 @@ impl Fingerprints {
 #[derive(Debug)]
 pub(super) enum Admission {
     KnownForge {
-        admissions: Admissions,
+        admissions: Box<Admissions>,
         fingerprints: Mutex<Fingerprints>,
     },
     AnyoneWithATicket,

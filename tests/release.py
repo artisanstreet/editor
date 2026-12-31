@@ -31,6 +31,16 @@ def throwaway_key():
     return key, public
 
 
+def setUpModule():
+    root = Path(__file__).resolve().parents[1]
+    subprocess.check_call(["cargo", "build", "--locked", "-p", "release-signature"], cwd=root)
+    release.SEALER = str(Path(os.environ.get("CARGO_TARGET_DIR", root / "target")) / "debug/release-signature")
+    with tempfile.TemporaryDirectory() as temporary:
+        seed = Path(temporary) / "seed"
+        os.environ["ARTISAN_RELEASE_ML_DSA_KEY"] = subprocess.check_output([release.SEALER, "generate", str(seed)], text=True).strip()
+        os.environ["ARTISAN_RELEASE_ML_DSA_SEED_HEX"] = seed.read_text()
+
+
 class Release(unittest.TestCase):
     def test_release_notes_start_from_the_newest_published_version_tag(self):
         listed = ["v0.2.0", "nightly", "v0.1.0", "v0.0.0-nightly.20261211113632"]
@@ -443,6 +453,15 @@ class Release(unittest.TestCase):
                     release.verify(root / "dist", public, "a" * 40)
                 with self.assertRaisesRegex(ValueError, "not signed"):
                     release.verify(root / "dist", throwaway_key()[1], "a" * 40)
+
+    def test_a_manifest_resigned_with_a_stolen_ed25519_key_is_refused(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            key, public = self.signed_release(root)
+            manifest = root / "dist/release.json"
+            manifest.write_text(manifest.read_text().replace('"commit":"a', '"commit":"b', 1))
+            with patch.object(release, "seal_manifest"), self.assertRaisesRegex(ValueError, "not signed"):
+                release.sign(root / "dist", key, public)
 
     def test_bootstrap_runs_ae_only_from_a_release_signed_by_the_pinned_key(self):
         for verifiers in (("ssh-keygen",), ("openssl",)):

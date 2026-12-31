@@ -75,6 +75,17 @@ fn channel_feeds_read_the_signature_and_files_from_the_release_they_point_at() {
         .unwrap_err();
 }
 
+fn sealer() -> release_signature::Signer {
+    release_signature::Signer::from_seed(&[9; 32]).expect("a throwaway ML-DSA-65 key")
+}
+
+fn trusting(key: &ed25519_dalek::SigningKey) -> ReleaseKeys {
+    ReleaseKeys {
+        ed25519: key.verifying_key(),
+        ml_dsa: sealer().key(),
+    }
+}
+
 struct SignedRelease {
     folder: tempfile::TempDir,
     key: ed25519_dalek::SigningKey,
@@ -94,6 +105,10 @@ impl SignedRelease {
     }
 
     fn write(&self, manifest: &[u8], key: &ed25519_dalek::SigningKey) {
+        self.write_unsealed(&sealer().seal(manifest).expect("seal the manifest"), key);
+    }
+
+    fn write_unsealed(&self, manifest: &[u8], key: &ed25519_dalek::SigningKey) {
         use ed25519_dalek::Signer as _;
         let signature =
             base64::engine::general_purpose::STANDARD.encode(key.sign(manifest).to_bytes());
@@ -112,7 +127,7 @@ impl SignedRelease {
         match runtime.block_on(resolve_signed(
             &source,
             Carried::default(),
-            &self.key.verifying_key(),
+            &trusting(&self.key),
             LIMITS,
         ))? {
             Release::Feed(feed) => Ok(feed),
@@ -175,6 +190,27 @@ fn altered_or_foreign_signatures_are_rejected() {
             error,
             ResolveError::Signature {
                 source: SignatureError::Unsigned(_),
+                ..
+            }
+        ),
+        "{}",
+        diagnostics::chain(&error)
+    );
+}
+
+#[test]
+fn a_release_signed_only_with_ed25519_is_refused() {
+    let release = SignedRelease::new();
+    release.write_unsealed(
+        br#"{"version":"1.2.3","commit":"a","artifacts":[]}"#,
+        &release.key,
+    );
+    let error = release.resolve().expect_err("no ML-DSA-65 signature");
+    assert!(
+        matches!(
+            error,
+            ResolveError::Signature {
+                source: SignatureError::Unsealed(_),
                 ..
             }
         ),
@@ -283,7 +319,8 @@ async fn tag_serving(
     key: &ed25519_dalek::SigningKey,
 ) -> test_support::http::StubServer {
     use ed25519_dalek::Signer as _;
-    let signature = base64::engine::general_purpose::STANDARD.encode(key.sign(served).to_bytes());
+    let served = sealer().seal(served).expect("seal the manifest");
+    let signature = base64::engine::general_purpose::STANDARD.encode(key.sign(&served).to_bytes());
     test_support::http::StubServer::serve(
         axum::Router::new()
             .route(
@@ -305,7 +342,7 @@ async fn resolve_pinned(served: &'static [u8]) -> Result<Release, ResolveError> 
         manifest: format!("{}/download/v1.2.3/release.json", tag.url()),
         version: semver::Version::parse("1.2.3").expect("version"),
     });
-    resolve_signed(&pin, Carried::default(), &key.verifying_key(), LIMITS).await
+    resolve_signed(&pin, Carried::default(), &trusting(&key), LIMITS).await
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -481,7 +518,9 @@ fn the_installer_keeps_exactly_the_release_that_was_signed_and_refuses_another()
     use ed25519_dalek::Signer as _;
     let folder = tempfile::tempdir().expect("a folder");
     let key = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
-    let manifest = b"{\"version\":\"1.0.0\",  \"artifacts\":[]}\n".to_vec();
+    let manifest = sealer()
+        .seal(b"{\"version\":\"1.0.0\",  \"artifacts\":[]}\n")
+        .expect("seal the manifest");
     let signature = base64::engine::general_purpose::STANDARD
         .encode(key.sign(&manifest).to_bytes())
         .into_bytes();
@@ -490,11 +529,11 @@ fn the_installer_keeps_exactly_the_release_that_was_signed_and_refuses_another()
         signature,
     };
     signed.write(folder.path()).expect("hand the release over");
-    let kept = Signed::read(folder.path(), &key.verifying_key()).expect("the release is signed");
+    let kept = Signed::read(folder.path(), &trusting(&key)).expect("the release is signed");
     assert_eq!(kept.manifest, manifest);
     std::fs::write(folder.path().join(MANIFEST), "{}").expect("another release");
     assert!(matches!(
-        Signed::read(folder.path(), &key.verifying_key()),
+        Signed::read(folder.path(), &trusting(&key)),
         Err(SignedReleaseError::Signature { .. })
     ));
 }

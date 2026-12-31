@@ -5,6 +5,7 @@ use artisan_paths::App;
 use artisan_paths::launcher::BUNDLE as MAC_APP;
 use base64::Engine as _;
 use desktop_service::broker::admission::RELEASE_KEY;
+use release_signature::{ReleaseKey, SealError};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -382,7 +383,7 @@ pub(crate) enum SignedReleaseError {
 }
 
 impl Signed {
-    fn read(folder: &Path, key: &ed25519_dalek::VerifyingKey) -> Result<Self, SignedReleaseError> {
+    fn read(folder: &Path, keys: &ReleaseKeys) -> Result<Self, SignedReleaseError> {
         let read = |name: &str| {
             let path = folder.join(name);
             std::fs::read(&path).map_err(|source| SignedReleaseError::Read { path, source })
@@ -391,12 +392,11 @@ impl Signed {
             manifest: read(MANIFEST)?,
             signature: read(MANIFEST_SIGNATURE)?,
         };
-        verify_signature(&signed.manifest, &signed.signature, key).map_err(|source| {
-            SignedReleaseError::Signature {
+        keys.verify(&signed.manifest, &signed.signature)
+            .map_err(|source| SignedReleaseError::Signature {
                 folder: folder.to_owned(),
                 source,
-            }
-        })?;
+            })?;
         Ok(signed)
     }
 
@@ -415,7 +415,7 @@ impl Signed {
 
 fn keep_signed_release(dest: &Path) -> Result<(), SignedReleaseError> {
     match std::env::var_os(SIGNED_RELEASE) {
-        Some(folder) => Signed::read(Path::new(&folder), &release_key()?)?.write(dest),
+        Some(folder) => Signed::read(Path::new(&folder), &release_keys()?)?.write(dest),
         None => Ok(()),
     }
 }
@@ -493,6 +493,8 @@ pub(crate) enum ReleaseKeyError {
     Length { length: usize },
     #[error("the release key isn't an Ed25519 key")]
     Key(#[source] ed25519_dalek::SignatureError),
+    #[error("read the ML-DSA-65 release key")]
+    MlDsa(#[source] release_signature::ReleaseKeyError),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -503,6 +505,8 @@ pub(crate) enum SignatureError {
     Read(#[source] ed25519_dalek::SignatureError),
     #[error("release.json is not signed by Artisan's release key")]
     Unsigned(#[source] ed25519_dalek::SignatureError),
+    #[error("release.json fails its post-quantum signature check")]
+    Unsealed(#[source] SealError),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -644,7 +648,7 @@ pub(crate) async fn resolve(
     resolve_signed(
         source,
         carried,
-        &release_key().map_err(ResolveError::Key)?,
+        &release_keys().map_err(ResolveError::Key)?,
         limits,
     )
     .await
@@ -653,7 +657,7 @@ pub(crate) async fn resolve(
 async fn resolve_signed(
     source: &Source,
     carried: Carried,
-    key: &ed25519_dalek::VerifyingKey,
+    keys: &ReleaseKeys,
     limits: Limits,
 ) -> Result<Release, ResolveError> {
     match source {
@@ -680,10 +684,11 @@ async fn resolve_signed(
     }
     let assets = source.immutable(&manifest.version)?;
     let signature = fetch(&http, &assets, MANIFEST_SIGNATURE, &limits).await?;
-    verify_signature(&raw, &signature, key).map_err(|error| ResolveError::Signature {
-        from: source.argument(),
-        source: error,
-    })?;
+    keys.verify(&raw, &signature)
+        .map_err(|error| ResolveError::Signature {
+            from: source.argument(),
+            source: error,
+        })?;
     if let Source::Pinned(pin) = source
         && !pins(&pin.version, &manifest.version)
     {
@@ -723,7 +728,7 @@ async fn fetch(
     }
 }
 
-fn release_key() -> Result<ed25519_dalek::VerifyingKey, ReleaseKeyError> {
+fn release_keys() -> Result<ReleaseKeys, ReleaseKeyError> {
     let key_hex = if cfg!(debug_assertions) {
         std::env::var("ARTISAN_RELEASE_PUBLIC_KEY_HEX").unwrap_or_else(|_| RELEASE_KEY.to_owned())
     } else {
@@ -733,21 +738,32 @@ fn release_key() -> Result<ed25519_dalek::VerifyingKey, ReleaseKeyError> {
         .map_err(ReleaseKeyError::Hex)?
         .try_into()
         .map_err(|key: Vec<u8>| ReleaseKeyError::Length { length: key.len() })?;
-    ed25519_dalek::VerifyingKey::from_bytes(&key).map_err(ReleaseKeyError::Key)
+    Ok(ReleaseKeys {
+        ed25519: ed25519_dalek::VerifyingKey::from_bytes(&key).map_err(ReleaseKeyError::Key)?,
+        ml_dsa: ReleaseKey::trusted().map_err(ReleaseKeyError::MlDsa)?,
+    })
 }
 
-fn verify_signature(
-    raw: &[u8],
-    signature: &[u8],
-    key: &ed25519_dalek::VerifyingKey,
-) -> Result<(), SignatureError> {
-    let text = String::from_utf8_lossy(signature);
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(text.trim())
-        .map_err(SignatureError::Decode)?;
-    let signature = ed25519_dalek::Signature::from_slice(&bytes).map_err(SignatureError::Read)?;
-    key.verify_strict(raw, &signature)
-        .map_err(SignatureError::Unsigned)
+#[derive(Debug)]
+struct ReleaseKeys {
+    ed25519: ed25519_dalek::VerifyingKey,
+    ml_dsa: ReleaseKey,
+}
+
+impl ReleaseKeys {
+    fn verify(&self, manifest: &[u8], signature: &[u8]) -> Result<(), SignatureError> {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(signature.trim_ascii())
+            .map_err(SignatureError::Decode)?;
+        let signature =
+            ed25519_dalek::Signature::from_slice(&bytes).map_err(SignatureError::Read)?;
+        self.ed25519
+            .verify_strict(manifest, &signature)
+            .map_err(SignatureError::Unsigned)?;
+        self.ml_dsa
+            .verify(manifest)
+            .map_err(SignatureError::Unsealed)
+    }
 }
 
 impl Feed {

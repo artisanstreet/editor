@@ -24,6 +24,7 @@ base64 = { workspace = true, features = ["std"] }
 diagnostics.workspace = true
 getrandom.workspace = true
 hex.workspace = true
+release-signature.workspace = true
 ring.workspace = true
 semver = { workspace = true, features = ["serde"] }
 serde.workspace = true

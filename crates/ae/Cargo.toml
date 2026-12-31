@@ -25,6 +25,7 @@ cliclack = "=0.5.6"
 desktop-service = { workspace = true, features = ["service"] }
 diagnostics.workspace = true
 ed25519-dalek.workspace = true
+release-signature.workspace = true
 forge-engines.workspace = true
 forge-runs.workspace = true
 forge-http.workspace = true

@@ -67,7 +67,7 @@ pub(super) fn clear(path: &Path) -> Result<(), std::io::Error> {
 impl Listener {
     pub(super) fn service() -> Result<Self, ListenError> {
         let admission = Admission::KnownForge {
-            admissions: Admissions::load(&Path::new(PROGRAMS).join(INSTALLED))?,
+            admissions: Box::new(Admissions::load(&Path::new(PROGRAMS).join(INSTALLED))?),
             fingerprints: Mutex::default(),
         };
         Self::bind(Path::new(SERVICE_SOCKET), admission)
