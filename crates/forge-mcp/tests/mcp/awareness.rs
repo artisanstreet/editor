@@ -90,7 +90,7 @@ async fn fixture(root: &str) -> Fixture {
 async fn a_long_plan_previews_only_the_first_steps_and_reads_the_full_list_in_order() {
     use artisan_api::{ItemId, ItemKind, PlanStep, Status, StepStatus};
 
-    let fixture = fixture().await;
+    let fixture = fixture("/repo").await;
     fixture.hub.stop(std::time::Duration::from_secs(5)).await;
     let store = fixture.hub.store();
     let steps = (0..257)
@@ -129,13 +129,25 @@ async fn a_long_plan_previews_only_the_first_steps_and_reads_the_full_list_in_or
     assert_eq!(store.read_count() - before, 1);
 
     let before = store.read_count();
-    let full = super::read_item(&fixture.hub, &plan, &json!({}))
-        .await
-        .unwrap();
+    let full = crate::item::read(
+        &fixture.hub,
+        None,
+        artisan_api::PeerItemRequest {
+            item: plan.id.clone(),
+            offset: 0,
+            limit: None,
+            include_output: true,
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(store.read_count() - before, 2);
-    let visible = full["text"].as_str().unwrap();
-    assert_eq!(full["total_bytes"], visible.len());
-    assert!(full["next_offset"].is_null());
+    let visible = full.text.as_str();
+    assert_eq!(
+        full.total_bytes,
+        u64::try_from(visible.len()).expect("the plan's size fits")
+    );
+    assert_eq!(full.next_offset, None);
     let actual = visible
         .lines()
         .filter_map(|line| line.strip_prefix("- [Pending] "))

@@ -1,4 +1,6 @@
 use super::Workspace;
+use crate::composer::persistence::DraftSessions;
+use crate::composer::shelf::DraftKeeper;
 use crate::shell::selection::SelectionAllocator;
 use aqua_ui::element::Container;
 use test_support::editor::ui::{mounted, node_with_key};
@@ -7,7 +9,13 @@ use test_support::editor::ui::{mounted, node_with_key};
 fn a_prompt_replaced_between_frames_keeps_typing_in_the_composer() {
     let folder = tempfile::tempdir().unwrap();
     let core = test_support::editor::core::test_core(folder.path());
-    let (mut workspace, _) = Workspace::new(&core, None, SelectionAllocator::default().workspace());
+    let drafts = DraftSessions::open(&core.files().dir, DraftKeeper::ThisComputer);
+    let (mut workspace, _) = Workspace::new(
+        &core,
+        None,
+        SelectionAllocator::default().workspace(),
+        drafts,
+    );
     let card = |sending| {
         let key = if sending {
             "composer-pending-prompt"

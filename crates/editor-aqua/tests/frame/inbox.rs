@@ -677,6 +677,7 @@ fn an_empty_local_chat_waits_for_history_from_a_second_live_computer() {
                 id: project.clone(),
                 name: "Project".into(),
                 path: "/work/project".into(),
+                web_url: None,
                 seq: 1,
                 created_at: 0,
                 removed: false,

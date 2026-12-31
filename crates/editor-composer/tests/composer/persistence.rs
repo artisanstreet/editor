@@ -163,13 +163,13 @@ fn sending_supplies_an_image_the_chosen_computer_never_received() {
         },
         create: None,
         thread: ThreadId("chat".into()),
+        timing: crate::composer::draft_session::Timing::Now,
     };
     draft
         .submit(
             forge.host.clone(),
             forge.host().client.clone(),
             submission,
-            None,
             None,
         )
         .unwrap();

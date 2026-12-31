@@ -298,9 +298,7 @@ async fn a_report_carries_the_final_reply_and_not_the_remark_after_it() {
     }))
     .await;
     let store = fixture.hub.store();
-    let parent = store.thread(&fixture.thread_id).await.unwrap().unwrap();
-    let (agent, _) = background_agent(&fixture, &parent).await;
-    fixture.hub.resume_pending();
+    let (agent, _) = review(&fixture).await;
     reported(&fixture, &agent, 1).await;
 
     let settled = store.item(&agent).await.unwrap().unwrap();
@@ -382,9 +380,7 @@ async fn an_agent_that_finishes_with_an_optional_question_open_settles_and_repor
     }))
     .await;
     let store = fixture.hub.store();
-    let parent = store.thread(&fixture.thread_id).await.unwrap().unwrap();
-    let (agent, child) = background_agent(&fixture, &parent).await;
-    fixture.hub.resume_pending();
+    let (agent, child) = review(&fixture).await;
     agent_reaches(&fixture, &agent, Status::Done).await;
     test_support::wait::eventually(
         "the parent to hear the result",
@@ -426,9 +422,7 @@ async fn a_blocking_question_goes_to_the_parent_whose_answer_reaches_the_agent()
     }))
     .await;
     let store = fixture.hub.store();
-    let parent = store.thread(&fixture.thread_id).await.unwrap().unwrap();
-    let (agent, child) = background_agent(&fixture, &parent).await;
-    fixture.hub.resume_pending();
+    let (agent, child) = review(&fixture).await;
     let question = open_question(&fixture, &child).await;
     reported(&fixture, &agent, 1).await;
     let asked = heard(&fixture, &agent).await.remove(0);
@@ -475,9 +469,7 @@ async fn a_parent_waiting_for_its_agent_gets_the_question_once_from_the_wait() {
         }
     }))
     .await;
-    let store = fixture.hub.store();
-    let parent = store.thread(&fixture.thread_id).await.unwrap().unwrap();
-    let (agent, _) = background_agent(&fixture, &parent).await;
+    let (_, agent, _, _) = agent_status::described_agent(&fixture, "Review the diff", true).await;
     let ids = [agent.to_string()];
     let wait = fixture
         .hub

@@ -1,4 +1,4 @@
-use editor_aqua::core::{Core, ForgeClient, HostConfig, Screen};
+use editor_aqua::core::{ForgeClient, HostConfig, Screen};
 use editor_aqua::shell::{
     host::ShellResources, selection::SelectionAllocator, workspace::Workspace,
 };

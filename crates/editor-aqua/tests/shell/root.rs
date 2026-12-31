@@ -1993,6 +1993,7 @@ fn corner_forge() -> test_support::editor::forge::StubForge {
     state.projects.push(artisan_api::Project {
         id: selected.project_id.clone(),
         path: "/corner".into(),
+        web_url: None,
         name: "corner".into(),
         seq: 1,
         created_at: 0,

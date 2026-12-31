@@ -523,6 +523,7 @@ fn the_gallery_only_reports_open_pickers_that_display_options() {
                     id,
                     name: format!("Project {seq}"),
                     path: format!("/projects/{seq}"),
+                    web_url: None,
                     seq,
                     created_at: 0,
                     removed: false,
@@ -531,7 +532,6 @@ fn the_gallery_only_reports_open_pickers_that_display_options() {
         }
         let workspace = app.shell.entry.workspace_mut().unwrap();
         workspace.sync_composer(&app.shell.core, app.ui.ui_mut());
-        let composer = workspace.composer().unwrap();
         runtime.dispatch_start(&mut app, window_id());
         app.ui.ui_mut().build_frame().unwrap();
         assert!(app.views.activate(&mut app.shell, entry));

@@ -248,7 +248,7 @@ fn committed_composition_undoes_to_the_text_before_it() {
     let mut editor = Editor::new("ab", Mode::Prompt);
     editor.replace_input(None, "k", Some(1..1));
     editor.replace_input(None, "か", Some(1..1));
-    assert_eq!(editor.enter(true), CommandOutcome::Ignored);
+    assert_eq!(editor.enter(Enter::Shift), CommandOutcome::Ignored);
     assert_eq!(editor.text(), "abか");
     assert_eq!(editor.marked_range(), Some(2..5));
     editor.replace_input(None, "漢", None);

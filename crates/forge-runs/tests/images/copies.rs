@@ -195,13 +195,14 @@ async fn resending_a_large_image_reuses_a_good_copy_and_replaces_one_with_a_chan
     let stored = data.path().join("stored.webp");
     let pristine = vec![3_u8; 128 * 1024 + 1];
     std::fs::write(&stored, &pristine).unwrap();
-    let message = images::Message::new(ItemId::new(), String::new(), vec![stored.clone()]);
-    let first = images.deliver(&message).await;
+    let id = ItemId::new();
+    let message = || images::Message::new(id.clone(), String::new(), vec![stored.clone()]);
+    let first = images.deliver(message()).await;
     let copy = named_copies(&first.text).pop().unwrap();
     let saved = data.path().join("saved.webp");
     std::fs::hard_link(&copy, &saved).unwrap();
 
-    let unchanged = images.deliver(&message).await;
+    let unchanged = images.deliver(message()).await;
     assert_eq!(unchanged.text, first.text);
     let mut edited = pristine.clone();
     *edited.last_mut().unwrap() ^= 1;
@@ -212,7 +213,7 @@ async fn resending_a_large_image_reuses_a_good_copy_and_replaces_one_with_a_chan
         "the good copy was replaced"
     );
 
-    let repaired = images.deliver(&message).await;
+    let repaired = images.deliver(message()).await;
     assert_eq!(repaired.text, first.text);
     assert_eq!(std::fs::read(copy).unwrap(), pristine);
     assert_eq!(std::fs::read(stored).unwrap(), pristine);

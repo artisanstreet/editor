@@ -253,7 +253,7 @@ async fn an_agent_installs_a_skill_adds_a_project_and_shortens_retention_without
 async fn settings_caller() -> (
     tempfile::TempDir,
     Hub,
-    impl Fn(&'static str, serde_json::Value) -> tokio::task::JoinHandle<serde_json::Value>,
+    impl Fn(&'static str, Value) -> tokio::task::JoinHandle<Value>,
 ) {
     let directory = tempfile::tempdir().expect("settings directory");
     let (store, thread) = test_thread(directory.path(), EngineId::Codex, "Settings").await;
@@ -263,7 +263,7 @@ async fn settings_caller() -> (
         directory.path().to_path_buf(),
     );
     let mcp = ArtisanMcp::new(hub.clone(), forge_mcp::machines::Machines::Unenrolled);
-    let call = |name: &'static str, arguments: Value| {
+    let call = move |name: &'static str, arguments: Value| {
         let mcp = mcp.clone();
         let thread = thread.clone();
         tokio::spawn(async move {

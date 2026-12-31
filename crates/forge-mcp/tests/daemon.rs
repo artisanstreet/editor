@@ -32,7 +32,6 @@ async fn active() -> Fixture {
             .threads
             .push(conversation(store, &thread.project_id).await);
     }
-    fixture.threads.extend(conversations);
     fixture
 }
 

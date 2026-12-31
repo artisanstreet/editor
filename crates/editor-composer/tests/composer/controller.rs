@@ -331,7 +331,7 @@ fn send_during_upload(
 
 #[test]
 fn sending_while_an_image_uploads_sends_the_message_once_the_image_lands() {
-    use artisan_api::{BlobHash, BlobRef, SendMessage};
+    use artisan_api::SendMessage;
     let (mut forge, mut sessions, _directory) = chat_host();
     let mut owner = send_during_upload(&mut forge, &mut sessions, |composer| {
         composer.editor.borrow_mut().set_text("look at this please");

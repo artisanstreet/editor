@@ -153,7 +153,10 @@ fn gateway(thread: &ThreadId) -> forge_runs::GatewayCaller {
     }
 }
 
-async fn schemas(machines: &TwoMachines, set: &impl forge_mcp::ToolSet) -> Value {
+async fn schemas(
+    machines: &TwoMachines,
+    set: &impl forge_mcp::ToolSet<Caller = ThreadId>,
+) -> Value {
     let response = forge_mcp::server::handle(
         set,
         &gateway(&machines.caller),

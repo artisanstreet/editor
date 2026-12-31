@@ -96,6 +96,7 @@ async fn a_remote_agent_keeps_its_last_reply_until_the_peer_finishes_again() {
                 result: Some(reply.to_owned()),
                 error: error.map(str::to_owned),
             },
+            Vec::new(),
         )
         .await
         .unwrap();

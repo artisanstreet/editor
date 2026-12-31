@@ -674,7 +674,7 @@ async fn signing_in_to_the_same_account_again_leaves_one_account_with_the_newest
         &laptop,
         Some(&mut seen),
         &mut reports,
-        core.url(),
+        &mut Endpoint::new(core.url()),
     )
     .await
     .unwrap();
@@ -687,7 +687,7 @@ async fn signing_in_to_the_same_account_again_leaves_one_account_with_the_newest
         &laptop,
         Some(&mut seen),
         &mut reports,
-        core.url(),
+        &mut Endpoint::new(core.url()),
     )
     .await
     .unwrap();

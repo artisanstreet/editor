@@ -70,7 +70,7 @@ impl Window {
 
     fn render_palette(&mut self) {
         let app = &mut self.app;
-        app.views.prepare_palette(&app.shell, app.ui.ui_mut());
+        app.views.prepare_palette(&mut app.shell, app.ui.ui_mut());
         app.views.mount_palette(&app.shell, app.ui.ui_mut());
         app.ui
             .ui_mut()

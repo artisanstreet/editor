@@ -1,6 +1,6 @@
 use artisan_api::{
     CreateProject, CreateThread, EngineConfig, EngineId, ItemId, ItemKind, ItemsQuery, ProjectId,
-    Run, RunId, RunOutcome, Status, ThreadId, ThreadsQuery,
+    Run, RunId, RunOutcome, Status, ThreadId, ThreadsQuery, ToolKind,
 };
 use forge_store::{NewItem, Store};
 use serde::Deserialize;

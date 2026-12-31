@@ -37,7 +37,7 @@ async fn lines(mut process: EngineProcess) -> Vec<String> {
 #[tokio::test]
 async fn claude_can_wait_for_agents_and_browser_handoffs_in_one_process() {
     let home = tempfile::tempdir().unwrap();
-    let mut turn = claude_turn(home.path(), artisan_api::Permissions::Full);
+    let mut turn = claude_turn(home.path());
     crate::with_gateway_mcp(
         EngineId::Claude,
         &mut turn.launch,

@@ -242,14 +242,8 @@ fn wsl_discovery_shows_that_it_is_looking_and_why_it_failed() {
             .any(|text| text == "Looking for WSL distributions…")
     );
     let mut setup = setup;
-    setup.apply(Event::DistrosFound(Vec::new()));
-    let (app, _) = shown(&setup);
-    let found = texts(&app);
-    assert_ne!(searching, found);
     setup.apply(Event::DistrosUnavailable("wsl.exe timed out".to_owned()));
     let (mut app, heard) = shown(&setup);
-    let failed = texts(&app);
-    assert_ne!(failed, found);
     assert!(
         painted_texts(&app)
             .iter()

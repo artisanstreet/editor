@@ -23,6 +23,8 @@ fn thread(project: &ProjectId, id: ThreadId) -> Thread {
         spawned_by: None,
         parked_until: None,
         background_work: false,
+        prompted_at: None,
+        queued: Vec::new(),
     }
 }
 

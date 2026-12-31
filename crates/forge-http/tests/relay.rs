@@ -1529,7 +1529,7 @@ async fn the_editor_client_calls_forge_over_a_direct_carrier() {
             app,
             stun_server: NO_STUN.to_owned(),
         },
-        shutdown,
+        shutdown.clone(),
     ));
     let client = tokio::time::timeout(WAIT, direct_client(&core, EndpointKind::Lan, address))
         .await
