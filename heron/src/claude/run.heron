@@ -1,5 +1,4 @@
-gives Run, Order ⊎, Prompt ⊎, Start ⊎, Parcel ⊎, Happening ⊎, Act ⊎, opened, happened, due_time,
-    takes_input
+gives Run, Order ⊎, Start ⊎, Parcel ⊎, Happening ⊎, Act ⊎, opened, happened, due_time, takes_input
 
 use std/data/list (any, count, last)
 use std/format/json (Json)
@@ -8,13 +7,13 @@ use claude/command (compact_argument, native_text)
 use claude/decoder as d
 use claude/door as door
 use claude/frame (Unreadable, control)
+use engine/input (Prompt)
 use event
 use json as json
 use reply (Given)
 use text/spacing (is_blank)
 
-Order  = Order {session : Maybe Text, is_titled : Bool, is_woken : Bool, first : Prompt}
-Prompt = Prompt {id : Text, words : Text, images : List Text}
+Order = Order {session : Maybe Text, is_titled : Bool, is_woken : Bool, first : Prompt}
 
 Start = Anew d.Decoder ⊎ TakingOver d.Decoder ⊎ Recovering d.Decoder ⊎ NothingParked
 
@@ -40,7 +39,7 @@ Act = Launch (Maybe Text)
     ⊎ Load Parcel
     ⊎ Deliver Parcel (List Json)
     ⊎ AskTitle Json
-    ⊎ Reply Json
+    ⊎ Respond Json
     ⊎ Interrupt Json
     ⊎ Say Event
     ⊎ CloseInput
@@ -221,7 +220,7 @@ title_asked : Run → Run
 
 said : Run × (d.Decoder × d.Said) → Run
   run, (decoder, news) ↦ act (run {decoder})
-      (map news.events (event ↦ Say event) ⧺ map news.replies (frame ↦ Reply frame))
+      (map news.events (event ↦ Say event) ⧺ map news.replies (frame ↦ Respond frame))
 
 heard : Run × Text → Run
   run, line ↦ d.hear run.decoder line ▷ (decoder, news ↦ news.unreadable ▷ (
@@ -384,7 +383,7 @@ act_shown : Act → Text
   Load parcel            ↦ "load " ⧺ parcel.prompt.id
   Deliver parcel frames  ↦ "deliver " ⧺ parcel.prompt.id ⧺ " in " ⧺ decimal (#frames)
   AskTitle _             ↦ "ask title"
-  Reply _                ↦ "reply"
+  Respond _              ↦ "reply"
   Interrupt _            ↦ "interrupt"
   Say said               ↦ "say " ⧺ json.written (event_json said)
   CloseInput             ↦ "close input"

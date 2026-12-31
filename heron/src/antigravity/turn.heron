@@ -1,4 +1,4 @@
-gives Turn, Order ⊎, Prompt ⊎, Happening ⊎, Act ⊎, opened, happened, due_time, takes_input, finished
+gives Turn, Order ⊎, Happening ⊎, Act ⊎, opened, happened, due_time, takes_input, finished
 
 use std/data/list (any, count, flat_map, last, range)
 use std/format/json (Json)
@@ -9,6 +9,7 @@ use antigravity/forms (withdrawn)
 use antigravity/frame as frame
 use antigravity/opening
 use antigravity/wake
+use engine/input (Prompt)
 use event
 use json as json (at, text_at)
 use item (Decision)
@@ -16,7 +17,7 @@ use reply (Given)
 use rpc (Refusal, method_not_found)
 use text/spacing (is_space, trimmed_start)
 
-Order  = Order {
+Order = Order {
     version : Text,
     folder : Text,
     session : Maybe Text,
@@ -26,7 +27,6 @@ Order  = Order {
     gateways : List Text,
     agent_limit : Maybe ℤ,
     first : Prompt}
-Prompt = Prompt {id : Text, words : Text, images : List Text}
 
 Happening = Heard Text
           ⊎ Unheard Text

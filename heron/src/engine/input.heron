@@ -1,0 +1,7 @@
+gives Input ⊎, Prompt ⊎
+
+use reply (Given)
+
+Input = Steer {prompt : Prompt, is_urgent : Bool} ⊎ Reply Text Given
+
+Prompt = Prompt {id : Text, words : Text, images : List Text}

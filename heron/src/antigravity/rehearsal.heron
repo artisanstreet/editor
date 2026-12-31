@@ -3,6 +3,7 @@ gives rehearsed
 use std/format/json (Json)
 use antigravity/crew (Doing, Record)
 use antigravity/turn
+use engine/input (Prompt)
 use engine/recording
 use event (Outcome, outcome_json)
 use json as json (at, text_at)

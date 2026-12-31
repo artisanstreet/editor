@@ -5,6 +5,7 @@ use std/format/json (Json)
 use claude/decoder (fresh)
 use claude/frame (title_request)
 use claude/run
+use engine/input (Prompt)
 use engine/recording
 use event (Outcome, outcome_json)
 use json as json (at, text_at)
@@ -107,7 +108,7 @@ perform : Rehearsal × Act → Rehearsal
       Load parcel           ↦ later rehearsal (Loaded parcel);
       Deliver parcel frames ↦ later (fold frames rehearsal sent) (Delivered parcel);
       AskTitle frame        ↦ sent rehearsal frame;
-      Reply frame           ↦ sent rehearsal frame;
+      Respond frame         ↦ sent rehearsal frame;
       Interrupt frame       ↦ sent rehearsal frame;
       Say event             ↦ noted rehearsal (Shows event);
       CloseInput            ↦ noted rehearsal (Says (Str "closes input"));
