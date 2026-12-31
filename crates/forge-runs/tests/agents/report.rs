@@ -346,7 +346,7 @@ async fn heard(fixture: &Fixture, agent: &ItemId) -> Vec<String> {
         .filter(|item| {
             matches!(&item.kind, ItemKind::UserMessage { from_agent: Some(from), .. } if from == agent)
         })
-        .filter_map(|item| item.preview().map(|text| text.to_string()))
+        .filter_map(|item| item.preview().map(str::to_owned))
         .collect()
 }
 

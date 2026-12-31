@@ -266,7 +266,7 @@ impl Hub {
                     "That agent has no open question {question}. It was answered or the agent moved on; use message_agent to tell it something."
                 )))
             })?;
-        let answers = chosen_answers(&asked, given).map_err(&refused)?;
+        let answers = chosen_answers(&asked, given).map_err(refused)?;
         self.answer(question, Answer::Question { answers }).await?;
         Ok(self.refresh_agent(item, &AgentChild::Here(child)).await?)
     }

@@ -20,7 +20,7 @@ use crate::{
     frame::strip,
     ui::{
         chrome::glide::{CubicBezier, Glide, Transition},
-        kit::{Finish, IconButton, IconButtonSize, Inset, Radius, Surface, Underlay},
+        kit::{Finish, IconButton, IconButtonSize, Inset, Surface, Underlay},
         theme::ArtisanTheme,
     },
 };
@@ -267,17 +267,11 @@ impl Default for Interaction {
 
 impl Interaction {
     fn place(&self, panel: Element) -> Element {
-        let mut placement = Style::new();
-        if self.stepped {
-            let gap = Inset::Edge.px();
-            placement = placement
-                .transform(aqua_core::Transform2D::translate(0.0, gap))
-                .corners(aqua_core::CornerRadii {
-                    top_left: Radius::Well.px(),
-                    bottom_left: Radius::Well.px(),
-                    ..aqua_core::CornerRadii::default()
-                });
-        }
+        let mut placement = if self.stepped {
+            crate::ui::kit::surface::drawer::stepped()
+        } else {
+            Style::new()
+        };
         if let Some(height) = self.height {
             placement = placement.max_height(Length::Px(height));
         }

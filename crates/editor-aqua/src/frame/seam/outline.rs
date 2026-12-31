@@ -39,9 +39,9 @@ impl Drawer {
         if body.w <= 2.0 * gap || body.h <= 2.0 * gap {
             return None;
         }
-        let progress = (body.w / (panel.w + 2.0 * gap)).clamp(0.0, 1.0);
+        let progress = (body.w / 2.0f32.mul_add(gap, panel.w)).clamp(0.0, 1.0);
         let tab = tab
-            .filter(|tab| body.right() > tab.x + 2.0 * gap)
+            .filter(|tab| body.right() > 2.0f32.mul_add(gap, tab.x))
             .map(|tab| {
                 Rect::from_edges(
                     tab.x.max(body.x),

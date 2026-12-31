@@ -1586,26 +1586,7 @@ impl Hub {
             found.push(self.authorized_agent(caller, id, item).await?);
         }
         let _waiting = Waiting::new(self, found.clone());
-        let mut watch_keys = Vec::with_capacity(found.len() * 2);
-        let mut targets = Vec::with_capacity(found.len());
-        for (item, child) in &found {
-            watch_keys.push(AgentWatchKey::Agent(item.id.clone()));
-            match child {
-                AgentChild::Here(child_thread) => {
-                    watch_keys.push(AgentWatchKey::Thread(child_thread.clone()));
-                    targets.push(forge_store::AgentSnapshotTarget::Local {
-                        item_id: item.id.clone(),
-                        child: child_thread.clone(),
-                    });
-                }
-                AgentChild::There { .. } => {
-                    targets.push(forge_store::AgentSnapshotTarget::Remote {
-                        item_id: item.id.clone(),
-                    });
-                }
-            }
-        }
-        let targets: std::sync::Arc<[_]> = targets.into();
+        let (watch_keys, targets) = watched(&found);
         let deadline = tokio::time::Instant::now() + timeout.min(LONGEST_WAIT);
         let mut changes = self.inner.agents.subscribe_keys(watch_keys);
         loop {
@@ -2540,6 +2521,32 @@ impl Drop for Waiting {
             }
         });
     }
+}
+
+fn watched(
+    found: &[(Item, AgentChild)],
+) -> (
+    Vec<AgentWatchKey>,
+    std::sync::Arc<[forge_store::AgentSnapshotTarget]>,
+) {
+    let mut keys = Vec::with_capacity(found.len() * 2);
+    let mut targets = Vec::with_capacity(found.len());
+    for (item, child) in found {
+        keys.push(AgentWatchKey::Agent(item.id.clone()));
+        targets.push(match child {
+            AgentChild::Here(thread) => {
+                keys.push(AgentWatchKey::Thread(thread.clone()));
+                forge_store::AgentSnapshotTarget::Local {
+                    item_id: item.id.clone(),
+                    child: thread.clone(),
+                }
+            }
+            AgentChild::There { .. } => forge_store::AgentSnapshotTarget::Remote {
+                item_id: item.id.clone(),
+            },
+        });
+    }
+    (keys, targets.into())
 }
 
 #[cfg(test)]

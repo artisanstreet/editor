@@ -207,40 +207,18 @@ impl PaletteView {
         }
     }
 
-    pub(crate) fn content(
+    fn entries(
         &self,
         palette: &Palette,
         core: &crate::core::Core,
         theme: &ArtisanTheme,
-        emit: Rc<dyn Fn(Event)>,
-    ) -> Element {
-        let query = self.editor.element_with_notice_keyed(
-            QUERY_KEY,
-            Mode::SingleLine,
-            theme,
-            "Search threads and commands",
-            true,
-            false,
-        );
-        let query = Container::row()
-            .spaced(Space::S8)
-            .style(Style::new().align(aqua_ui::AlignItems::CENTER))
-            .child(IconSize::Md.glyph(
-                editor_assets::AssetId::TABLER_SEARCH,
-                theme.colors.text_muted.to_reference_paint(),
-            ))
-            .child(
-                Container::column()
-                    .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
-                    .child(query)
-                    .build(),
-            )
-            .build();
+        emit: &Rc<dyn Fn(Event)>,
+    ) -> Scroll {
         let mut content = Scroll::new()
             .style(Style::new().column().min_height(Length::Px(0.0)))
             .preserve_offset(palette.highlighted != 0);
         if let Some(problem) = palette.search_error {
-            let callback = guarded(self.session, &self.active, Rc::clone(&emit));
+            let callback = guarded(self.session, &self.active, Rc::clone(emit));
             content = content.child(search_notice(theme, problem, callback));
         }
         if palette.searching() {
@@ -249,11 +227,8 @@ impl PaletteView {
             content = content.child(
                 Container::column()
                     .spaced(Space::S6)
-                    .style(
-                        Style::new()
-                            .align(aqua_ui::AlignItems::CENTER)
-                            .padding(Length::Px(Space::S16.px())),
-                    )
+                    .style(Style::new().align(aqua_ui::AlignItems::CENTER))
+                    .padded(Space::S16)
                     .child(
                         TextRole::LabelStrong
                             .text(
@@ -284,8 +259,7 @@ impl PaletteView {
                     RowItem::new(group, *theme, Row::ListHeading, Surface::Inset, group)
                         .body(
                             TextRole::Caption
-                                .text(theme, group)
-                                .text_style(strong(TextRole::Caption, theme))
+                                .strong_text(theme, group)
                                 .hsl_color(theme.colors.text_muted.to_reference_text_color())
                                 .build(),
                         )
@@ -295,13 +269,46 @@ impl PaletteView {
                 previous = Some(group);
             }
             let screen = entry.screen.clone();
-            let callback = guarded(self.session, &self.active, Rc::clone(&emit));
+            let callback = guarded(self.session, &self.active, Rc::clone(emit));
             content = content.child(
                 row(theme, core, index, entry, palette)
                     .on_activate(move || callback(Action::Select(screen.clone())))
                     .build(),
             );
         }
+        content
+    }
+
+    pub(crate) fn content(
+        &self,
+        palette: &Palette,
+        core: &crate::core::Core,
+        theme: &ArtisanTheme,
+        emit: Rc<dyn Fn(Event)>,
+    ) -> Element {
+        let query = self.editor.element_with_notice_keyed(
+            QUERY_KEY,
+            Mode::SingleLine,
+            theme,
+            "Search threads and commands",
+            true,
+            false,
+        );
+        let query = Container::row()
+            .spaced(Space::S8)
+            .style(Style::new().align(aqua_ui::AlignItems::CENTER))
+            .child(IconSize::Md.glyph(
+                editor_assets::AssetId::TABLER_SEARCH,
+                theme.colors.text_muted.to_reference_paint(),
+            ))
+            .child(
+                Container::column()
+                    .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
+                    .child(query)
+                    .build(),
+            )
+            .build();
+        let content = self.entries(palette, core, theme, &emit);
         let callback = guarded(self.session, &self.active, emit);
         let results = self.results(theme);
         let band = Style::new().height(Length::Px(CLEARANCE.px()));
@@ -397,12 +404,6 @@ fn section(screen: &Screen) -> &'static str {
     }
 }
 
-fn strong(role: TextRole, theme: &ArtisanTheme) -> aqua_text::TextStyle {
-    let mut style = role.style(theme);
-    style.weight = TextRole::Title.spec().weight;
-    style
-}
-
 fn split_match<'a>(label: &'a str, query: &str) -> Option<(&'a str, &'a str, &'a str)> {
     if query.is_empty() {
         return None;
@@ -411,16 +412,20 @@ fn split_match<'a>(label: &'a str, query: &str) -> Option<(&'a str, &'a str, &'a
     label.char_indices().find_map(|(start, _)| {
         let end = start + query.len();
         let matched = label.get(start..end)?;
-        matched
+        let same = matched
             .chars()
             .flat_map(char::to_lowercase)
-            .eq(needle.chars())
-            .then(|| (&label[..start], matched, &label[end..]))
+            .eq(needle.chars());
+        if same {
+            Some((label.get(..start)?, matched, label.get(end..)?))
+        } else {
+            None
+        }
     })
 }
 
-fn project_label(theme: &ArtisanTheme, label: String) -> Element {
-    let mut text = TextRole::Caption.text(theme, label.clone());
+fn project_label(theme: &ArtisanTheme, label: &str) -> Element {
+    let mut text = TextRole::Caption.text(theme, label.to_owned());
     if let Some(slash) = label.rfind('/') {
         let (owner, name) = label.split_at(slash + 1);
         let muted = theme.colors.text_muted.to_reference_text_color();
@@ -439,13 +444,7 @@ fn project_label(theme: &ArtisanTheme, label: String) -> Element {
         .build()
 }
 
-fn row(
-    theme: &ArtisanTheme,
-    core: &crate::core::Core,
-    index: usize,
-    entry: &super::Entry,
-    palette: &Palette,
-) -> RowItem {
+fn glyph(theme: &ArtisanTheme, entry: &super::Entry) -> Element {
     use crate::core::SettingsSection;
     use crate::sidebar::rail::{Glyph, destination};
     use editor_assets::AssetId;
@@ -453,7 +452,7 @@ fn row(
     let color = theme.colors.text_muted.to_reference_paint();
     let rail = |glyph| destination(glyph, color, IconSize::Md.px());
     let icon = |asset| IconSize::Md.glyph(asset, color);
-    let glyph = match entry.screen {
+    match entry.screen {
         Screen::Home => rail(Glyph::Home),
         Screen::NewThread { .. } if entry.detail == Detail::SwitchHost => rail(Glyph::Laptop),
         Screen::NewThread { .. } => rail(Glyph::Pen),
@@ -468,9 +467,42 @@ fn row(
             SettingsPage::Section(SettingsSection::Notifications) => AssetId::TABLER_BELL,
             SettingsPage::Section(SettingsSection::Performance) => AssetId::TABLER_RUN_SPRINT,
             SettingsPage::Account => AssetId::TABLER_USER,
-            _ => AssetId::TABLER_SETTINGS,
+            SettingsPage::Section(
+                SettingsSection::Automation
+                | SettingsSection::Assistance
+                | SettingsSection::Archive
+                | SettingsSection::Installation(_)
+                | SettingsSection::Behaviour(_)
+                | SettingsSection::Account(_)
+                | SettingsSection::McpServers
+                | SettingsSection::Skills
+                | SettingsSection::Browser,
+            )
+            | SettingsPage::General
+            | SettingsPage::Experiments
+            | SettingsPage::Daemon
+            | SettingsPage::DaemonModels
+            | SettingsPage::DaemonActivity
+            | SettingsPage::Hosts
+            | SettingsPage::About
+            | SettingsPage::Threads
+            | SettingsPage::GlobalPrompt
+            | SettingsPage::Memory
+            | SettingsPage::Extensions
+            | SettingsPage::Speech
+            | SettingsPage::RemoteDesktops
+            | SettingsPage::Engine(_) => AssetId::TABLER_SETTINGS,
         }),
-    };
+    }
+}
+
+fn row(
+    theme: &ArtisanTheme,
+    core: &crate::core::Core,
+    index: usize,
+    entry: &super::Entry,
+    palette: &Palette,
+) -> RowItem {
     let label = entry.label.as_str();
     let mut row = RowItem::new(
         row_key(index),
@@ -480,7 +512,7 @@ fn row(
         label,
     )
     .nested(Surface::Inset.radius_px(), Space::S4.px())
-    .leading(glyph)
+    .leading(glyph(theme, entry))
     .selected(index == palette.highlighted);
     if let Some((before, matched, after)) = split_match(label, palette.query.trim()) {
         let style = TextRole::Label.style(theme);
@@ -489,7 +521,7 @@ fn row(
                 .text(theme, label.to_owned())
                 .spans(vec![
                     aqua_text::StyledSpan::new(before, style.clone()),
-                    aqua_text::StyledSpan::new(matched, strong(TextRole::Label, theme)),
+                    aqua_text::StyledSpan::new(matched, TextRole::Label.strong_style(theme)),
                     aqua_text::StyledSpan::new(after, style),
                 ])
                 .overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
@@ -529,7 +561,7 @@ fn row(
                             .max_width(Length::Pct(50.0)),
                     )
                     .child(mark.sized(theme.colors.text_muted, IconSize::Lg))
-                    .child(project_label(theme, label))
+                    .child(project_label(theme, &label))
                     .build(),
             )
         }

@@ -33,49 +33,9 @@ pub(crate) fn surface(theme: &ArtisanTheme, seam: Seam, reduced: bool) -> Elemen
         .styles([Style::new().absolute_at(Some(0.0), Some(0.0), Some(0.0), Some(0.0))])
         .on_prepaint(move |tree, canvas| {
             measured.set(None);
-            let Some(parent) = tree.get(canvas).and_then(|node| node.parent) else {
+            let Some(Placed { sheet, local, tab }) = placed(tree, canvas, &theme) else {
                 return;
             };
-            let mut nodes = vec![parent];
-            let mut sheet = None;
-            let mut tab = None;
-            while let Some(id) = nodes.pop() {
-                let Some(node) = tree.get(id) else {
-                    continue;
-                };
-                match node.debug_selector.as_deref() {
-                    Some(SHEET) => {
-                        sheet = tree.rect(id);
-                        continue;
-                    }
-                    Some(ACTIVE) => {
-                        tab = node.key.zip(tree.rect(id).zip(tree.visual_transform(id)));
-                    }
-                    _ => {}
-                }
-                nodes.extend(node.children.iter().copied());
-            }
-            let Some(sheet) = sheet else {
-                return;
-            };
-            let Some(bounds) = tree.rect(canvas) else {
-                return;
-            };
-            let local = sheet.translate(-bounds.x, -bounds.y);
-            let tab = tab.map(|(key, (rect, placed))| {
-                let band = Rect::from_edges(
-                    0.0,
-                    (rect.h - crate::frame::strip::height(&theme)) * 0.5,
-                    rect.w,
-                    rect.h,
-                )
-                .transform(placed);
-                (
-                    key,
-                    Rect::from_edges(band.x, band.y, band.right(), sheet.y)
-                        .translate(-bounds.x, -bounds.y),
-                )
-            });
             let mut motion = targeting.borrow_mut();
             motion.place(sheet);
             motion.target(local, tab, clock.now(), true);
@@ -133,6 +93,56 @@ pub(crate) fn surface(theme: &ArtisanTheme, seam: Seam, reduced: bool) -> Elemen
         .build()
         .with_key("artisan-thread-outline")
         .exclude_from_hit_testing()
+}
+
+struct Placed {
+    sheet: Rect,
+    local: Rect,
+    tab: Option<(u64, Rect)>,
+}
+
+fn placed(
+    tree: &aqua_ui::tree::UiTree,
+    canvas: aqua_core::NodeId,
+    theme: &ArtisanTheme,
+) -> Option<Placed> {
+    let parent = tree.get(canvas).and_then(|node| node.parent)?;
+    let mut nodes = vec![parent];
+    let mut sheet = None;
+    let mut tab = None;
+    while let Some(id) = nodes.pop() {
+        let Some(node) = tree.get(id) else {
+            continue;
+        };
+        match node.debug_selector.as_deref() {
+            Some(SHEET) => {
+                sheet = tree.rect(id);
+                continue;
+            }
+            Some(ACTIVE) => {
+                tab = node.key.zip(tree.rect(id).zip(tree.visual_transform(id)));
+            }
+            _ => {}
+        }
+        nodes.extend(node.children.iter().copied());
+    }
+    let sheet = sheet?;
+    let bounds = tree.rect(canvas)?;
+    let local = sheet.translate(-bounds.x, -bounds.y);
+    let tab = tab.map(|(key, (rect, placed))| {
+        let band = Rect::from_edges(
+            0.0,
+            (rect.h - crate::frame::strip::height(theme)) * 0.5,
+            rect.w,
+            rect.h,
+        )
+        .transform(placed);
+        (
+            key,
+            Rect::from_edges(band.x, band.y, band.right(), sheet.y).translate(-bounds.x, -bounds.y),
+        )
+    });
+    Some(Placed { sheet, local, tab })
 }
 
 fn drawer_key() -> u64 {

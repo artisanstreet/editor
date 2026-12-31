@@ -32,14 +32,14 @@ fn asked() -> AgentQuestion {
     }
 }
 
-fn choices(ids: &[&str]) -> Option<QuestionAnswer> {
-    Some(QuestionAnswer::Choices {
+fn choices(ids: &[&str]) -> QuestionAnswer {
+    QuestionAnswer::Choices {
         ids: ids
             .iter()
             .map(|id| (*id).to_owned())
             .collect::<Vec<_>>()
             .into(),
-    })
+    }
 }
 
 #[test]
@@ -56,8 +56,8 @@ fn labels_become_choices_and_other_words_stay_text() {
     assert_eq!(
         answers,
         [
-            choices(&["option-1"]),
-            choices(&["option-0", "option-2"]),
+            Some(choices(&["option-1"])),
+            Some(choices(&["option-0", "option-2"])),
             Some(QuestionAnswer::Text {
                 text: "Keep it small".into()
             }),

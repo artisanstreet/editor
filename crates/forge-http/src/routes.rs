@@ -158,21 +158,8 @@ pub(crate) fn router(app: App) -> Router {
         .route("/content/{id}/records", get(collection_range))
         .route("/settings/{key}", put(set_setting))
         .merge(daemon_routes())
-        .route("/mcp", patch(mutate_mcp))
         .merge(browser_routes())
-        .route(
-            "/mcp/sign-in/start",
-            post(crate::extensions::mcp_sign_in_start),
-        )
-        .route(
-            "/mcp/sign-in/finish",
-            post(crate::extensions::mcp_sign_in_finish),
-        )
-        .route(
-            "/mcp/sign-in/cancel",
-            post(crate::extensions::mcp_sign_in_cancel),
-        )
-        .route("/mcp/sign-out", post(crate::extensions::mcp_sign_out))
+        .merge(mcp_routes())
         .route("/engines/{engine}/default-model", put(set_default_model))
         .route("/engines/{engine}/default-access", put(set_default_engine))
         .route("/engines/{engine}/model-config", put(set_model_config))
@@ -221,6 +208,24 @@ pub(crate) fn router(app: App) -> Router {
         .layer(compression())
         .layer(middleware::from_fn(log_internal))
         .with_state(app)
+}
+
+fn mcp_routes() -> Router<App> {
+    Router::new()
+        .route("/mcp", patch(mutate_mcp))
+        .route(
+            "/mcp/sign-in/start",
+            post(crate::extensions::mcp_sign_in_start),
+        )
+        .route(
+            "/mcp/sign-in/finish",
+            post(crate::extensions::mcp_sign_in_finish),
+        )
+        .route(
+            "/mcp/sign-in/cancel",
+            post(crate::extensions::mcp_sign_in_cancel),
+        )
+        .route("/mcp/sign-out", post(crate::extensions::mcp_sign_out))
 }
 
 fn queue_routes() -> Router<App> {

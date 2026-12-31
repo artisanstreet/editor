@@ -1124,13 +1124,13 @@ fn replaying_mini(
     dir: &std::path::Path,
     caller: &artisan_api::ThreadId,
 ) -> (crate::routes::App, test_support::replay::ReplayingEngine) {
-    replaying_mini_saying(dir, caller, |reply| reply)
+    replaying_mini_saying(dir, caller, str::to_owned)
 }
 
 fn replaying_mini_saying(
     dir: &std::path::Path,
     caller: &artisan_api::ThreadId,
-    edited: impl FnOnce(String) -> String,
+    edited: impl FnOnce(&str) -> String,
 ) -> (crate::routes::App, test_support::replay::ReplayingEngine) {
     let header = format!(
         "[A Claude Code agent in the Artisan thread \"Plan the release\" on desktop (artisan://thread/{DESKTOP}/{caller}) sent this message, not the user.]\n\nSay hello"
@@ -1153,7 +1153,7 @@ fn replaying_mini_saying(
         dir,
         "replay_engine",
         artisan_api::EngineId::Claude,
-        &test_support::transcript::Transcript::parse(&edited(reply)).unwrap(),
+        &test_support::transcript::Transcript::parse(&edited(&reply)).unwrap(),
     );
     (app_in(dir.to_owned()), engine)
 }
@@ -1271,7 +1271,7 @@ async fn waiting_for_an_agent_on_another_machine_returns_its_reply() {
     );
 }
 
-fn asking_a_colour_first(reply: String) -> String {
+fn asking_a_colour_first(reply: &str) -> String {
     let input = serde_json::json!({"questions": [{
         "question": "Which colour do you prefer?",
         "header": "Colour",

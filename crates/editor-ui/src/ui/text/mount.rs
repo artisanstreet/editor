@@ -923,7 +923,9 @@ fn wrap_prompt_scroll(
         Style::new()
             .absolute(aqua_ui::style::Absolute {
                 left: aqua_ui::style::Offset::Px(metrics.padding_x),
-                top: aqua_ui::style::Offset::Px(metrics.padding_y + metrics.line_height * 0.5),
+                top: aqua_ui::style::Offset::Px(
+                    metrics.line_height.mul_add(0.5, metrics.padding_y),
+                ),
                 right: aqua_ui::style::Offset::Px(metrics.padding_x),
                 bottom: aqua_ui::style::Offset::Auto,
             })
