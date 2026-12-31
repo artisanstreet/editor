@@ -14,5 +14,5 @@ third-party = [
     { name = "wayland-backend" },
     { name = "wayland-client" },
     { name = "wayland-sys" },
-    { name = "aqua", git = "https://github.com/artisanstreet/aqua", rev = "5356b94ebe593a50d6cbc24cb9e79120f1d29a27" },
+    { name = "aqua", git = "https://github.com/artisanstreet/aqua", rev = "a86da642fd26bf75c71241dfd232db3e471593a6" },
 ]
