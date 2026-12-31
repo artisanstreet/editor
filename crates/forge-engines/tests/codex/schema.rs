@@ -223,6 +223,7 @@ fn complaints(events: &[EngineEvent]) -> Vec<String> {
             | EngineEvent::Commands(_)
             | EngineEvent::McpServers(_)
             | EngineEvent::InputAccepted { .. }
+            | EngineEvent::Superseded { .. }
             | EngineEvent::Parked { .. } => None,
         })
         .filter(|message| message.contains("ChatGPT"))

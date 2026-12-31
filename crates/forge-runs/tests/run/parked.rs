@@ -118,6 +118,22 @@ async fn a_background_job_ends_the_turn_and_its_report_arrives_in_a_run_of_its_o
         "Claude started the second turn on its own"
     );
     assert_eq!(woken.status(), RunStatus::Done);
+    let progress = fixture.by_native("m2:0").await;
+    assert!(
+        matches!(
+            &progress.kind,
+            ItemKind::AssistantMessage {
+                phase: Phase::Commentary,
+                ..
+            }
+        ),
+        "the report collapses the progress note before it, got {progress:?}"
+    );
+    assert_eq!(
+        progress.run_id.as_ref(),
+        Some(&first.id),
+        "the note stays in the turn that wrote it"
+    );
     let job = fixture.by_native("bash1").await;
     assert_eq!(job.status, Status::Done, "the job's end is recorded");
     assert_eq!(

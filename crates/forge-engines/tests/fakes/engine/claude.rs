@@ -217,7 +217,7 @@ pub(crate) fn background_shell() -> ExitCode {
     );
     emit(NO_BACKGROUND);
     emit(
-        r#"{"type":"assistant","message":{"id":"m3","role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"The render finished."}]}}"#,
+        r#"{"type":"assistant","message":{"id":"m3","role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"[[artisan:final]]\nThe render finished."}]}}"#,
     );
     emit(r#"{"type":"result","subtype":"success","result":"The render finished.","usage":{}}"#);
     while input.recv().is_ok() {}

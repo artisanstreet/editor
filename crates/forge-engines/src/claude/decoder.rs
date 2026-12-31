@@ -601,7 +601,6 @@ impl ClaudeDecoder {
     }
 
     pub(crate) fn start_next_run(&mut self) {
-        self.final_reply.keep_shown();
         self.usage = Usage {
             context_used: self.usage.context_used,
             context_window: self.usage.context_window,

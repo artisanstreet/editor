@@ -160,6 +160,7 @@ fn session(events: &[EngineEvent]) -> String {
             | EngineEvent::Commands(_)
             | EngineEvent::McpServers(_)
             | EngineEvent::InputAccepted { .. }
+            | EngineEvent::Superseded { .. }
             | EngineEvent::Parked { .. } => None,
         })
         .expect("the run reports its ChatGPT thread")

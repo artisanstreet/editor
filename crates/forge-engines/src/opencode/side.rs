@@ -153,6 +153,7 @@ async fn query(
                         | EngineEvent::Commands(_)
                         | EngineEvent::McpServers(_)
                         | EngineEvent::InputAccepted { .. }
+                        | EngineEvent::Superseded { .. }
                         | EngineEvent::Parked { .. } => {}
                         }
                     }

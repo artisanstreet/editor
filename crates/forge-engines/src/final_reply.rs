@@ -43,7 +43,7 @@ impl Default for Body {
 #[derive(Debug, Default)]
 struct Scope {
     turn: Turn,
-    shown: Vec<Shown>,
+    shown: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -52,12 +52,6 @@ enum Turn {
     Unmarked,
     Marked,
     WorkedSinceMarked,
-}
-
-#[derive(Debug)]
-struct Shown {
-    key: String,
-    text: String,
 }
 
 impl Scopes {
@@ -149,6 +143,7 @@ impl FinalReply {
             | EngineEvent::Commands(_)
             | EngineEvent::McpServers(_)
             | EngineEvent::InputAccepted { .. }
+            | EngineEvent::Superseded { .. }
             | EngineEvent::Parked { .. } => out.push(event),
         }
     }
@@ -279,22 +274,12 @@ impl FinalReply {
                 Phase::Final,
             ));
             if status == Status::Done {
-                let replaced = std::mem::replace(
-                    &mut scope.shown,
-                    vec![Shown {
-                        key: reply_key,
-                        text: reply.clone(),
-                    }],
+                let replaced = std::mem::replace(&mut scope.shown, vec![reply_key]);
+                out.extend(
+                    replaced
+                        .into_iter()
+                        .map(|key| EngineEvent::Superseded { key }),
                 );
-                out.extend(replaced.into_iter().map(|shown| {
-                    message(
-                        shown.key,
-                        parent.clone(),
-                        Status::Done,
-                        shown.text,
-                        Phase::Commentary,
-                    )
-                }));
             }
             return;
         }
@@ -318,10 +303,7 @@ impl FinalReply {
             Turn::Unmarked | Turn::Marked => phase,
         };
         if status == Status::Done && phase == Phase::Final && !text.trim().is_empty() {
-            scope.shown.push(Shown {
-                key: key.clone(),
-                text: text.clone(),
-            });
+            scope.shown.push(key.clone());
         }
         out.push(message(key, parent, status, text, phase));
     }

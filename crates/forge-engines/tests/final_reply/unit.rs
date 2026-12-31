@@ -50,6 +50,7 @@ impl Screen {
                 | EngineEvent::Commands(_)
                 | EngineEvent::McpServers(_)
                 | EngineEvent::InputAccepted { .. }
+                | EngineEvent::Superseded { .. }
                 | EngineEvent::Parked { .. } => panic!("the filter only sends messages here"),
             }
         }

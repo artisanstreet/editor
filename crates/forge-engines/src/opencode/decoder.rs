@@ -245,10 +245,6 @@ impl Decoder {
         decoder
     }
 
-    pub(super) fn start_next_run(&mut self) {
-        self.final_reply.keep_shown();
-    }
-
     pub(super) fn follow_root(&mut self, session: String) {
         self.sessions.insert(session.clone(), None);
         self.root = Some(session);

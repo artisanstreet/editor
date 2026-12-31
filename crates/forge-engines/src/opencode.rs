@@ -743,7 +743,6 @@ async fn settle(io: &RunIo, decoder: &mut Decoder) -> Exchanged {
     if let Some(clear) = decoder.clear_background_wait() {
         io.emit(clear).await;
     }
-    decoder.start_next_run();
     let lodging = crate::Lodging::next();
     io.emit(EngineEvent::Parked {
         live: decoder.live_keys(),
