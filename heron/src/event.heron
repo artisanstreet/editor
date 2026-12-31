@@ -1,0 +1,105 @@
+gives Event ⊎, Target ⊎, Usage ⊎, Issue ⊎, Trouble ⊎, Outcome ⊎, Retry ⊎, no_usage, event_json,
+    outcome_json
+
+use std/format/json (Json)
+use item
+use json (fraction)
+
+Event   = Session Text
+        ⊎ Model Text
+        ⊎ Title Text
+        ⊎ Shown Item
+        ⊎ Settled Text Status
+        ⊎ Live {target : Target, text : Text, is_added : Bool}
+        ⊎ Used Usage
+        ⊎ McpServers (List Issue)
+        ⊎ InputAccepted Text
+Target  = Words Text ⊎ Reasoning ⊎ StatusLine
+Usage   = Usage {
+    input : ℤ,
+    output : ℤ,
+    reasoning : ℤ,
+    cache_read : ℤ,
+    cache_write : Maybe ℤ,
+    cache_seconds : Maybe ℤ,
+    context_used : Maybe ℤ,
+    context_window : Maybe ℤ,
+    cost : Maybe F64}
+Issue   = Issue {name : Text, trouble : Trouble}
+Trouble = NeedsSignIn ⊎ NotStarted ⊎ NoAnswer
+Outcome = Succeeded ⊎ Stopped ⊎ Refused ⊎ Broken {message : Text, retry : Maybe Retry}
+Retry   = Overloaded ⊎ SignIn ⊎ AfterReset (Maybe ℤ)
+
+no_usage = Usage {
+    input = 0,
+    output = 0,
+    reasoning = 0,
+    cache_read = 0,
+    cache_write = None,
+    cache_seconds = None,
+    context_used = None,
+    context_window = None,
+    cost = None}
+
+event_json : Event → Json
+  Session id              ↦ Obj [("session", Str id)]
+  Model id                ↦ Obj [("model", Str id)]
+  Title title             ↦ Obj [("title", Str title)]
+  Shown item              ↦ Obj [("item", item_json item)]
+  Settled key status      ↦
+      Obj [("status", Obj [("key", Str key), ("status", Str (status_name status))])]
+  Live target body added  ↦ Obj [(
+      "live",
+      Obj [("target", target_json target), ("text", Str body), ("append", Flag added)])]
+  Used usage              ↦ Obj [("usage", usage_json usage)]
+  McpServers issues       ↦ Obj [("mcp_servers", Arr (map issues issue_json))]
+  InputAccepted id        ↦ Obj [("input_accepted", Str id)]
+
+target_json : Target → Json
+  Words key   ↦ Obj [("text", Str key)]
+  Reasoning   ↦ Str "reasoning"
+  StatusLine  ↦ Str "status"
+
+usage_json : Usage → Json
+  usage ↦ Obj
+      (counted "input" usage.input ⧺ counted "output" usage.output
+          ⧺ counted "reasoning" usage.reasoning ⧺ counted "cache_read" usage.cache_read
+          ⧺ known "cache_write" usage.cache_write ⧺ known "cache_ttl_seconds" usage.cache_seconds
+          ⧺ known "context_used" usage.context_used ⧺ known "context_window" usage.context_window
+          ⧺ (usage.cost ▷ (Some cost ↦ [("cost_usd", fraction cost)]; None ↦ [])))
+
+counted : Text × ℤ → List (Text × Json)
+  _, 0         ↦ []
+  name, count  ↦ [(name, Whole count)]
+
+known : Text × Maybe ℤ → List (Text × Json)
+  name, Some count  ↦ [(name, Whole count)]
+  _, None           ↦ []
+
+issue_json : Issue → Json
+  issue ↦ Obj [
+      ("name", Str issue.name),
+      ("origin", Str "artisan"),
+      (
+          "problem",
+          Str (issue.trouble ▷ (
+              NeedsSignIn ↦ "needs_sign_in";
+              NotStarted  ↦ "failed";
+              NoAnswer    ↦ "no_answer")))]
+
+outcome_json : Outcome → Json
+  Succeeded             ↦ Str "done"
+  Stopped               ↦ Str "cancelled"
+  Refused               ↦ Str "refused"
+  Broken message retry  ↦ Obj [(
+      "failed",
+      Obj [
+          ("message", Str message),
+          (
+              "retry",
+              retry ▷ (
+                  Some Overloaded             ↦ Str "overloaded";
+                  Some SignIn                 ↦ Str "signed_out";
+                  Some (AfterReset resets_at) ↦
+                      Obj [("usage_limit", resets_at ▷ (Some at ↦ Whole at; None ↦ Null))];
+                  None                        ↦ Null))])]
