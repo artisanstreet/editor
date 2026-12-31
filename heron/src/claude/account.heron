@@ -1,0 +1,115 @@
+gives Account, fresh, resumed, kept_for_next, with_cache, with_context, charged, usage_of
+
+use std/data/list (first, last, sum)
+use claude/frame (Tokens)
+use event (Usage, no_usage)
+
+Account = Account {usage : Usage, session_cost : F64}
+
+fresh : Account = Account {usage = no_usage, session_cost = 0.0}
+
+usage_of : Account → Usage
+  account ↦ account.usage
+
+resumed : Account → Account
+  account ↦ account {usage = no_usage}
+
+kept_for_next : Account → Account
+  account ↦ account {
+      usage = no_usage {
+          context_used = account.usage.context_used,
+          context_window = account.usage.context_window}}
+
+with_cache : Account × Maybe ℤ → Account
+  account, None  ↦ account
+  account, seen  ↦ account {usage = account.usage {cache_seconds = seen}}
+
+with_context : Account × ℤ → Account
+  account, used ↦ account {usage = account.usage {context_used = Some used}}
+
+charged : Account × Tokens × Maybe ℤ × Maybe F64 × Maybe ℤ → Account
+  account, tokens, cache_seconds, session_cost, window ↦
+      costed
+          (account {
+              usage = account.usage {
+                  input = account.usage.input + tokens.input,
+                  output = account.usage.output + tokens.output,
+                  reasoning = account.usage.reasoning + tokens.reasoning,
+                  cache_read = account.usage.cache_read + tokens.cache_read,
+                  cache_write = Some (or_zero account.usage.cache_write + tokens.cache_write),
+                  cache_seconds = first_known account.usage.cache_seconds cache_seconds,
+                  context_window = first_known window account.usage.context_window}})
+          session_cost
+
+or_zero : Maybe ℤ → ℤ
+  Some count  ↦ count
+  None        ↦ 0
+
+first_known : Maybe ℤ × Maybe ℤ → Maybe ℤ
+  Some count, _  ↦ Some count
+  None, other    ↦ other
+
+costed : Account × Maybe F64 → Account
+  account, None        ↦ account
+  account, Some total  ↦ Account {
+      session_cost = total,
+      usage = account.usage {
+          cost = Some (spent account.usage.cost + turn_cost account.session_cost total)}}
+
+spent : Maybe F64 → F64
+  Some cost  ↦ cost
+  None       ↦ 0.0
+
+turn_cost : F64 × F64 → F64
+  before, total  ↦ total   when total < before
+  before, total  ↦ total - before
+
+law turn_cost
+  ∀ before, total : 0‥99.
+      float_bits (turn_cost (float before) (float total)) = float_bits (float (total < before ▷ (
+          True  ↦ total;
+          False ↦ total - before)))
+
+law costed
+  ∀ before, total : 0‥99.
+      (costed (costed fresh (Some (float before))) (Some (float total))).usage.cost ▷ (
+          Some cost ↦ float_bits cost = float_bits (float (total < before ▷ (
+              True  ↦ before + total;
+              False ↦ total)));
+          None      ↦ False)
+
+law charged
+  ∀ turns : List (0‥999), total : 1‥999. shares_of
+          (charged (billed turns) (tokens_of total) (Some total) None None)
+      = (
+          map [1, 2, 3, 4] (share ↦ share * (sum turns + total)),
+          [Some (5 * (sum turns + total)), Some (first_of (turns ⧺ [total])), last turns])
+
+first_of : List ℤ → ℤ
+  turns ↦ first turns ▷ (Some turn ↦ turn; None ↦ 0)
+
+law with_cache
+  ∀ turns : List (0‥999), seen : 0‥9. with_cache (with_cache (billed turns) (Some seen)) None
+      ▷ (account ↦ (usage_of account).cache_seconds = Some seen)
+
+law kept_for_next
+  ∀ turns : List (0‥999), used : 0‥9. shares_of (kept_for_next (with_context (billed turns) used))
+          = ([0, 0, 0, 0], [None, None, last turns])
+      ∧ (kept_for_next (with_context (billed turns) used)).usage.context_used = Some used
+
+billed : List ℤ → Account
+  totals ↦ fold totals fresh (account, total ↦
+      charged account (tokens_of total) (Some total) (Some (float total)) (Some total))
+
+tokens_of : ℤ → Tokens
+  total ↦ Tokens {
+      input = total,
+      output = 2 * total,
+      reasoning = 3 * total,
+      cache_read = 4 * total,
+      cache_write = 5 * total}
+
+shares_of : Account → List ℤ × List (Maybe ℤ)
+  Account usage _ ↦ (
+      [usage.input, usage.output, usage.reasoning, usage.cache_read],
+      [usage.cache_write, usage.cache_seconds, usage.context_window])

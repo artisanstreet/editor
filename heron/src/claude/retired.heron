@@ -1,0 +1,41 @@
+gives Retired, none_retired, retired, is_retired
+
+use std/data/deque as deques
+use std/data/list (any, drop)
+use std/data/set as sets
+
+Retired = Retired {order : deques.Deque Text, ids : sets.Set Text}
+
+most_retired = 4096
+
+none_retired = Retired {order = deques.empty, ids = sets.empty}
+
+is_retired : Retired × Text → Bool
+  known, id ↦ sets.has known.ids id
+
+retired : Retired × Text → Retired
+  known, id ↦ within most_retired known id
+
+within : ℤ × Retired × Text → Retired
+  most, known, id ↦ is_retired known id ▷ (
+      True  ↦ known;
+      False ↦ (deques.size order > most, deques.first order) ▷ (
+          (True, Some oldest) ↦
+              Retired {order = deques.without_first order, ids = sets.drop ids oldest};
+          _                   ↦ Retired {order, ids})
+          where order = deques.put_back known.order id,
+                ids   = sets.put known.ids id)
+
+law after
+  ∀ most : 1‥4, ids : List (0‥6).
+      after most ids ▷ (known ↦ deques.items known.order = remembered most ids)
+  ∀ most : 1‥4, ids : List (0‥6), id : 0‥6. is_retired (after most ids) (decimal id)
+      = any (remembered most ids) (kept ↦ kept = decimal id)
+
+after : ℤ × List (0‥6) → Retired
+  most, ids ↦ fold ids none_retired (known, id ↦ within most known (decimal id))
+
+remembered : ℤ × List (0‥6) → List Text
+  most, ids ↦ fold ids [] (kept, id ↦ any kept (known ↦ known = decimal id) ▷ (
+      True  ↦ kept;
+      False ↦ drop (kept ⧺ [decimal id]) (#kept + 1 - most)))

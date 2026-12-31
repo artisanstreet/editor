@@ -1,0 +1,110 @@
+gives mcp_issues, workflow_progress
+
+use std/data/list (any, count, flat_map, flatten, sorted_by, try_map)
+use std/format/json (Json, member)
+use event (Issue, Trouble)
+use item (Phased, Progress, Worker, WorkerState)
+use json (at, count_at, text_at)
+
+Entry = PhaseEntry ℤ Text ⊎ WorkerEntry (Maybe ℤ) ℤ Worker ⊎ OtherEntry
+
+Unfit = Unfit
+
+own_servers = ["artisan", "artisan_browser", "computer"]
+
+mcp_issues : Json → Maybe (List Issue)
+  frame ↦ member frame "mcp_servers" ▷ (
+      None               ↦ Some [];
+      Some (Arr servers) ↦ try_map servers issues_with ▷ (
+          issues  ↦ Some (flatten issues);
+          ✗ Unfit ↦ None);
+      Some _             ↦ None)
+
+issues_with : Json → List Issue ✗ Unfit
+  server ↦ trouble_named status ▷ (
+      Some trouble ↦ [Issue {name, trouble}]
+          when source = "dynamic" ∧ ¬ any own_servers (own ↦ own = name);
+      _            ↦ [])
+      where name   = text_in server "name",
+            status = text_in server "status",
+            source = member server "source" ▷ (None ↦ ""; Some _ ↦ text_in server "source")
+
+trouble_named : Text → Maybe Trouble
+  "needs-auth"  ↦ Some NeedsSignIn
+  "failed"      ↦ Some NotStarted
+  "pending"     ↦ Some NoAnswer
+  _             ↦ None
+
+text_in : Json × Text → Text ✗ Unfit
+  value, name ↦ text_at value name ▷ (Some words ↦ words; None ✗ Unfit)
+
+count_in : Json × Text → ℤ ✗ Unfit
+  value, name ↦ count_at value name ▷ (Some count ↦ count; None ✗ Unfit)
+
+workflow_progress : List Json → Maybe Progress
+  entries ↦ try_map entries entry_from ▷ (read ↦ Some (progress_of read); ✗ Unfit ↦ None)
+
+entry_from : Json → Entry ✗ Unfit
+  entry ↦ text_in entry "type" ▷ (
+      "workflow_phase" ↦ PhaseEntry (count_in entry "index") (text_in entry "title");
+      "workflow_agent" ↦ WorkerEntry
+          (at entry "phaseIndex" ▷ (Null ↦ None; _ ↦ Some (count_in entry "phaseIndex")))
+          (count_in entry "index")
+          (Worker {label = text_in entry "label", state = worker_state (text_in entry "state")});
+      _                ↦ OtherEntry)
+
+worker_state : Text → WorkerState
+  "queued"     ↦ WorkerQueued
+  "pending"    ↦ WorkerQueued
+  "waiting"    ↦ WorkerQueued
+  "done"       ↦ WorkerDone
+  "completed"  ↦ WorkerDone
+  "error"      ↦ WorkerFailed
+  "failed"     ↦ WorkerFailed
+  "cancelled"  ↦ WorkerCancelled
+  "canceled"   ↦ WorkerCancelled
+  "killed"     ↦ WorkerCancelled
+  "aborted"    ↦ WorkerCancelled
+  "skipped"    ↦ WorkerCancelled
+  _            ↦ WorkerRunning
+
+progress_of : List Entry → Progress
+  entries ↦ Progress {
+      phases = phased phases workers [],
+      unphased = map (keep workers (phase, _, _ ↦ ¬ any phases (index, _ ↦ Some index = phase)))
+          (_, _, worker ↦ worker)}
+      where phases  = in_order (flat_map entries (entry ↦ entry ▷ (
+                PhaseEntry index title ↦ [(index, title)];
+                _                      ↦ []))),
+            workers = sorted_by
+                (flat_map entries (entry ↦ entry ▷ (
+                    WorkerEntry phase index worker ↦ [(phase, index, worker)];
+                    _                              ↦ [])))
+                ((_, a, _), (_, b, _) ↦ a ≤ b)
+
+in_order : List (ℤ × Text) → List (ℤ × Text)
+  phases ↦ sorted_by phases ((a, _), (b, _) ↦ a ≤ b)
+
+phased : List (ℤ × Text) × List (Maybe ℤ × ℤ × Worker) × List ℤ → List Phased
+  [], _, _                              ↦ []
+  (index, title) ∷ more, workers, seen  ↦ Phased {
+          title,
+          workers = any seen (known ↦ known = index) ▷ (
+              True  ↦ [];
+              False ↦
+                  map (keep workers (phase, _, _ ↦ phase = Some index)) (_, _, worker ↦ worker))}
+      ∷ phased more workers (index ∷ seen)
+
+workers_in : Progress → ℤ
+  progress ↦ fold progress.phases (#progress.unphased) (total, phase ↦ total + #phase.workers)
+
+law progress_of
+  ∀ entries. workers_in (progress_of entries) = count entries (entry ↦ entry ▷ (
+      WorkerEntry _ _ _ ↦ True;
+      _                 ↦ False))
+  ∀ entries. map (progress_of entries).phases (phase ↦ phase.title)
+      = map
+          (in_order (flat_map entries (entry ↦ entry ▷ (
+              PhaseEntry at title ↦ [(at, title)];
+              _                   ↦ []))))
+          (_, title ↦ title)

@@ -1,0 +1,267 @@
+gives tool_kind, agent_kind, keeps_running
+
+use std/data/list (any, find_first, item, numbered, try_map)
+use std/format/json (Json)
+use std/number/integer (smaller)
+use std/text/text (drop, holds, repeat, split_once, starts_with, without_start)
+use content
+use item
+use json (count_at, is_true, items_at, text_at, written)
+use text/patch (patch)
+use text/spacing (is_blank, trimmed_start)
+
+largest_line = 2^64 - 1
+
+keeps_running : Text × Json → Bool
+  "Monitor", _   ↦ True
+  "Workflow", _  ↦ True
+  _, input       ↦ is_true input "run_in_background"
+
+tool_kind : Text × Json → Kind ✗ Text
+  name, _      ✗ "Claude tool omitted its name"   when is_blank name
+  name, input  ↦ name ▷ (
+      "Task"            ↦ started_agent name input;
+      "Agent"           ↦ started_agent name input;
+      "TodoWrite"       ↦ Plan {steps = Rows (todo_steps input), proposal = None, approval = None};
+      "ExitPlanMode"    ↦
+          Plan {steps = Rows [], proposal = some_content (text_at input "plan"), approval = None};
+      "AskUserQuestion" ↦ Asked {questions = Rows (questions input), answers = None};
+      _                 ↦ Use {
+          tool = tool_used name input,
+          title = text_at input "description",
+          output = None,
+          approval = None})
+
+started_agent : Text × Json → Kind ✗ Text
+  name, input ↦ agent_kind (each_wanted name input ["prompt", "description"]) None
+      (is_true input "run_in_background")
+
+each_wanted : Text × Json × List Text → Json ✗ Text
+  _, input, []                 ↦ input
+  name, input, field ∷ fields  ↦ wanted name input field ▷ (_ ↦ each_wanted name input fields)
+
+agent_kind : Json × Maybe Text × Bool → Kind
+  input, agent_id, is_background ↦ Agent {
+      name = text_at input "subagent_type",
+      description = Inline (text_at input "description" ▷ (Some words ↦ words; None ↦ "")),
+      prompt = some_content (text_at input "prompt"),
+      agent_id,
+      context_used = None,
+      model = None,
+      is_background,
+      result = None}
+
+tool_used : Text × Json → Tool ✗ Text
+  "Bash", input              ↦ shell "Bash" input
+  "PowerShell", input        ↦ shell "PowerShell" input
+  "Monitor", input           ↦ Shell {
+      command = Inline (wanted "Monitor" input "command"),
+      is_background = True,
+      is_watch = True}
+  "Read", input              ↦ Read {
+      path = wanted "Read" input "file_path",
+      range = lines_read (count_at input "offset" ▷ (Some start ↦ start; None ↦ 1))
+          (count_at input "limit")}
+  "Edit", input              ↦ edited (wanted "Edit" input "file_path") Modify
+      (Some (patch (present "Edit" input "old_string") (present "Edit" input "new_string")))
+  "MultiEdit", input         ↦
+      edited (wanted "MultiEdit" input "file_path") Modify (Some (join (replacements input) "\n"))
+  "Write", input             ↦ edited (wanted "Write" input "file_path") Add
+      (Some (patch "" (present "Write" input "content")))
+  "NotebookEdit", input      ↦ edited (wanted "NotebookEdit" input "notebook_path") Modify None
+  "Grep", input              ↦ search "Grep" input Grep
+  "Glob", input              ↦ search "Glob" input Glob
+  "WebFetch", input          ↦ WebFetch (wanted "WebFetch" input "url")
+  "WebSearch", input         ↦ WebSearch (wanted "WebSearch" input "query")
+  "SendMessage", input       ↦ AgentMessage {
+      recipient = wanted "SendMessage" input "to",
+      text = Inline (wanted "SendMessage" input "message"),
+      summary = text_at input "summary" ▷ (
+          Some words ↦ is_blank words ▷ (True ↦ None; False ↦ Some words);
+          None       ↦ None),
+      direction = Sent}
+  "SubagentHandback", input  ↦ AgentMessage {
+      recipient = "main",
+      summary = None,
+      text = Inline (wanted "SubagentHandback" input "message"),
+      direction = Report}
+  "ListAgents", _            ↦ ListAgents
+  "TaskStop", input          ↦ StopAgents (stopped input)
+  "KillShell", input         ↦ StopAgents (stopped input)
+  "Workflow", input          ↦
+      Workflow {name = workflow_name input, input = input_content input, progress = None}
+  name, input                ↦ mcp_tool name ▷ (
+      Some (server, tool) ↦ Mcp {server, tool, input = input_content input};
+      None                ↦ Other {name, input = input_content input})
+
+wanted : Text × Json × Text → Text ✗ Text
+  name, input, field ↦ present name input field ▷ (words ↦ is_blank words ▷ (
+      True  ✗ omitted name field;
+      False ↦ words))
+
+present : Text × Json × Text → Text ✗ Text
+  name, input, field ↦ text_at input field ▷ (Some words ↦ words; None ✗ omitted name field)
+
+omitted : Text × Text → Text
+  name, field ↦ "Claude " ⧺ name ⧺ " omitted a valid " ⧺ field
+
+shell : Text × Json → Tool ✗ Text
+  name, input ↦ Shell {
+      command = Inline (wanted name input "command"),
+      is_background = is_true input "run_in_background",
+      is_watch = False}
+
+lines_read : ℤ × Maybe ℤ → Maybe (ℤ × ℤ)
+  start, Some limit  ↦ Some (start, smaller (start + limit - 1) largest_line)   when limit > 0
+  _, _               ↦ None
+
+edited : Text × FileOp × Maybe Text → Tool
+  path, op, change ↦ Edit (Rows [FileChange {path, op, patch = some_content change}])
+
+replacements : Json → List Text ✗ Text
+  input ↦ items_at input "edits" ▷ (
+      Some edits ↦ try_map edits replacement;
+      None       ✗ "Claude MultiEdit omitted edits")
+
+replacement : Json → Text ✗ Text
+  edit ↦ (text_at edit "old_string", text_at edit "new_string") ▷ (
+      (Some old, Some new) ↦ patch old new;
+      _                    ✗ "Claude MultiEdit omitted a replacement string")
+
+search : Text × Json × SearchMode → Tool ✗ Text
+  name, input, mode ↦
+      Search {pattern = wanted name input "pattern", path = text_at input "path", mode}
+
+stopped : Json → List Text
+  input ↦ (text_at input "task_id", text_at input "shell_id") ▷ (
+      (Some task, _)     ↦ [task];
+      (None, Some shell) ↦ [shell];
+      _                  ↦ [])
+
+input_content : Json → Maybe Content
+  Null   ↦ None
+  input  ↦ Some (Inline (written input))
+
+some_content : Maybe Text → Maybe Content
+  Some words  ↦ Some (Inline words)
+  None        ↦ None
+
+mcp_tool : Text → Maybe (Text × Text)
+  name ↦ without_start name "mcp__" ▷ (Some rest ↦ split_once rest "__"; None ↦ None)
+
+workflow_name : Json → Maybe Text
+  input ↦ (text_at input "name", text_at input "script") ▷ (
+      (Some name, _)      ↦ Some name;
+      (None, Some script) ↦ split_once script "meta" ▷ (
+          Some (_, meta) ↦ split_once meta "name" ▷ (
+              Some (_, rest) ↦ named_after rest;
+              None           ↦ None);
+          None           ↦ None);
+      _                   ↦ None)
+
+named_after : Text → Maybe Text
+  rest ↦ without_start (trimmed_start rest) ":" ▷ (
+      Some value ↦ find_first ["'", "\"", "`"] (quote ↦ starts_with (trimmed_start value) quote) ▷ (
+          Some quote ↦ split_once (drop (trimmed_start value) 1) quote ▷ (
+              Some (name, _) ↦ Some name;
+              None           ↦ None);
+          None       ↦ None);
+      None       ↦ None)
+
+todo_steps : Json → List PlanStep ✗ Text
+  input ↦ items_at input "todos" ▷ (
+      Some todos ↦ try_map todos todo_step;
+      None       ✗ "Claude TodoWrite omitted todos")
+
+todo_step : Json → PlanStep ✗ Text
+  todo ↦ PlanStep {
+      text = Inline (text_at todo "content" ▷ (
+          Some words ↦ words when ¬ is_blank words;
+          _          ✗ malformed_todo)),
+      status = text_at todo "status" ▷ (
+          Some "pending"     ↦ StepPending;
+          Some "in_progress" ↦ StepInProgress;
+          Some "completed"   ↦ StepDone;
+          Some "cancelled"   ↦ StepCancelled;
+          _                  ✗ malformed_todo)}
+
+malformed_todo = "Claude TodoWrite supplied a malformed todo"
+
+questions : Json → List Question ✗ Text
+  input ↦ items_at input "questions" ▷ (
+      Some (one ∷ more) ↦ try_map (numbered (one ∷ more)) question_from;
+      _                 ✗ "Claude AskUserQuestion omitted questions")
+
+question_from : ℤ × Json → Question ✗ Text
+  place, asked ↦ Question {
+      id = decimal place,
+      header = text_at asked "header",
+      text = Inline (text_at asked "question" ▷ (
+          Some words ↦ words when ¬ is_blank words;
+          _          ✗ malformed_question)),
+      takes_many = is_true asked "multiSelect",
+      options = items_at asked "options" ▷ (
+          Some options ↦ Rows (try_map (numbered options) choice_from);
+          None         ✗ malformed_question)}
+
+choice_from : ℤ × Json → Choice ✗ Text
+  place, option ↦ Choice {
+      id = "option-" ⧺ decimal place,
+      label = text_at option "label" ▷ (
+          Some words ↦ words when ¬ is_blank words;
+          _          ✗ malformed_question),
+      description = some_content (text_at option "description")}
+
+malformed_question = "Claude AskUserQuestion supplied a malformed prompt or option"
+
+is_refused : Text × Json → Bool
+  name, input ↦ tool_kind name input ▷ (_ ↦ False; ✗ _ ↦ True)
+
+law is_refused
+  ∀ name. is_refused name (Obj [])
+      = (is_blank name ∨ any (map demanding (tool, _ ↦ tool)) (tool ↦ tool = name))
+  ∀ at : 0‥15, missing : 0‥2. fields_of at ▷ (name, fields ↦ item fields missing ▷ (
+      Some field ↦ is_refused name (Obj (keep (map fields filled) (known, _ ↦ known ≠ field)));
+      None       ↦ ¬ is_refused name (Obj (map fields filled))))
+
+fields_of : 0‥15 → Text × List Text
+  at ↦ item demanding at ▷ (Some known ↦ known; None ↦ ("Bash", ["command"]))
+
+demanding : List (Text × List Text) = [
+    ("Bash", ["command"]),
+    ("PowerShell", ["command"]),
+    ("Monitor", ["command"]),
+    ("Read", ["file_path"]),
+    ("MultiEdit", ["file_path", "edits"]),
+    ("Edit", ["file_path", "old_string", "new_string"]),
+    ("Write", ["file_path", "content"]),
+    ("NotebookEdit", ["notebook_path"]),
+    ("Grep", ["pattern"]),
+    ("Glob", ["pattern"]),
+    ("WebFetch", ["url"]),
+    ("WebSearch", ["query"]),
+    ("SendMessage", ["to", "message"]),
+    ("SubagentHandback", ["message"]),
+    ("Task", ["prompt", "description"]),
+    ("Agent", ["prompt", "description"]),
+    ("TodoWrite", ["todos"]),
+    ("AskUserQuestion", ["questions"])]
+
+filled : Text → Text × Json
+  "edits"  ↦ ("edits", Arr [])
+  field    ↦ (field, Str "given")
+
+law named_after
+  ∀ name : Text, quote : 0‥2, gap : 0‥2.
+      named_after (repeat " " gap ⧺ ":" ⧺ repeat " " gap ⧺ quoted quote name) = Some name
+      when ¬ holds name (item_at quotes quote)
+
+quoted : 0‥2 × Text → Text
+  quote, name ↦ item_at quotes quote ⧺ name ⧺ item_at quotes quote
+
+quotes : Array Text = ["'", "\"", "`"]
+
+law lines_read
+  ∀ start : 0‥999, limit : 1‥999. lines_read start (Some limit) ▷ (
+      Some (from, to) ↦ from = start ∧ to - from + 1 = limit;
+      None            ↦ False)
