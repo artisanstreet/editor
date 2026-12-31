@@ -789,11 +789,6 @@ impl MarkdownOwners {
         }
     }
 
-    #[cfg(test)]
-    fn recheck_at(&self) -> Option<web_time::Instant> {
-        self.mentions.borrow().recheck_at()
-    }
-
     pub(crate) const fn mention_sources(&self) -> &Rc<RefCell<super::mentions::MentionSources>> {
         &self.mentions
     }

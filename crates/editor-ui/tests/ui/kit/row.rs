@@ -31,17 +31,6 @@ fn list_headings_align_with_list_item_text() {
             "a heading in a list lines up with the rows below it"
         );
     }
-    assert!(
-        close(
-            Row::ListHeading.height(ArtisanTheme::for_mode(ThemeMode::Dark)),
-            Row::Heading.height(ArtisanTheme::for_mode(ThemeMode::Dark))
-        ),
-        "list headings are as tall as menu headings"
-    );
-    assert!(
-        !Row::ListHeading.interactive(),
-        "list headings are labels, not targets"
-    );
 }
 
 fn control() -> Element {

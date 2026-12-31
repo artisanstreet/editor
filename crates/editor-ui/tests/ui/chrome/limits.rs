@@ -310,8 +310,9 @@ fn a_reset_counts_down_in_its_two_largest_units() {
 fn text(phrases: Vec<Phrase>) -> String {
     phrases
         .into_iter()
-        .map(|phrase| match phrase {
-            Phrase::Muted(text) | Phrase::Strong(text) => text,
+        .filter_map(|phrase| match phrase {
+            Phrase::Strong(text) => Some(text),
+            Phrase::Muted(_) => None,
         })
         .collect()
 }

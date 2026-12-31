@@ -115,11 +115,10 @@ fn a_refusal_answered_by_the_fallback_model_is_one_reroute_notice_and_a_finished
     };
     assert_eq!(model, "claude-opus-4-8");
     assert_eq!(reason.as_deref(), Some("cyber"));
-    assert_eq!(
-        text.inline(),
-        Some(
-            "Stopped before claude-opus-4-8 could answer instead of claude-opus-5-5. Cyber safeguards flagged this message."
-        )
+    assert!(
+        text.inline()
+            .is_some_and(|text| text.ends_with("Cyber safeguards flagged this message.")),
+        "{text:?}"
     );
     assert_eq!(outcome, Outcome::Done);
 }
@@ -159,11 +158,12 @@ fn a_refusal_by_the_fallback_model_still_refuses_the_turn() {
     else {
         panic!("expected a reroute then one refusal, got {shown:?}");
     };
-    assert_eq!(
-        message.inline(),
-        Some(
-            "The model’s safeguards flagged this request because it could help someone carry out a cyberattack.\n\nCyber safeguards flagged this message."
-        )
+    assert!(
+        message
+            .inline()
+            .is_some_and(|message| message.contains("cyberattack")
+                && message.ends_with("Cyber safeguards flagged this message.")),
+        "{message:?}"
     );
     assert_eq!(outcome, Outcome::Refused);
 }

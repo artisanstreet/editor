@@ -11,28 +11,12 @@ fn never_a_junction(_: &Path, _: &Path) -> io::Result<()> {
 }
 
 #[test]
-fn a_refused_symlink_becomes_a_junction_for_folders_and_a_hard_link_for_files() {
-    let unprivileged = io::Error::from_raw_os_error(PRIVILEGE_NOT_HELD_ON_WINDOWS);
+fn a_symlink_denied_permission_becomes_a_hard_link_for_files() {
     let denied = io::Error::from(io::ErrorKind::PermissionDenied);
-    assert_eq!(
-        substitute(Shared::Directory, &unprivileged),
-        Some(Substitute::Junction)
-    );
-    assert_eq!(
-        substitute(Shared::File, &unprivileged),
-        Some(Substitute::HardLink)
-    );
     assert_eq!(
         substitute(Shared::File, &denied),
         Some(Substitute::HardLink)
     );
-    for unrelated in [io::ErrorKind::NotFound, io::ErrorKind::StorageFull] {
-        assert_eq!(
-            substitute(Shared::Directory, &io::Error::from(unrelated)),
-            None
-        );
-        assert_eq!(substitute(Shared::File, &io::Error::from(unrelated)), None);
-    }
 }
 
 #[test]

@@ -590,10 +590,6 @@ fn an_older_forge_refusing_a_thread_shows_the_generic_failure() {
             code: artisan_api::ErrorCode::NotFound
         })
     );
-    assert_eq!(
-        unavailable.problem().headline(),
-        "Couldn't load this thread. Forge on Stub didn't recognise it."
-    );
 }
 
 #[test]

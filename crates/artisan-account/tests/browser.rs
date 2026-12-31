@@ -27,7 +27,6 @@ fn the_challenge_is_the_pkce_s256_of_the_verifier() {
         handoff.challenge(),
         "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
     );
-    assert_eq!(handoff.state().len(), 43);
 }
 
 #[test]

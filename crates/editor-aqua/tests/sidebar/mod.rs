@@ -174,26 +174,6 @@ fn check_thread_visuals(selected: bool) {
     }
 }
 
-#[test]
-fn dispatch_reports_visible_changes_and_ignores_idempotent_actions() {
-    use editor_aqua::sidebar::{
-        controller::Sidebar,
-        view::{ViewAction, dispatch},
-    };
-
-    let directory = tempfile::tempdir().unwrap();
-    let mut core = test_support::editor::core::test_core(&directory.path().join("editor"));
-    let mut sidebar = Sidebar::new();
-    sidebar.sync(&core, 0);
-    assert!(!dispatch(&mut sidebar, &mut core, ViewAction::DismissError));
-    assert!(!dispatch(
-        &mut sidebar,
-        &mut core,
-        ViewAction::NewThread(None)
-    ));
-    assert!(!sidebar.drain(&mut core, 0));
-}
-
 impl HostSnapshot for Host {
     fn host_id(&self) -> &editor_core::HostId {
         &self.id

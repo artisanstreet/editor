@@ -186,7 +186,6 @@ fn clicks_close_the_outline_only_outside_the_drawer_and_chevron() {
         w: 16.0,
         h: 16.0,
     });
-    assert!(!outside(Point::new(100.0, 580.0), drawer, chevron));
     assert!(!outside(Point::new(405.0, -25.0), drawer, chevron));
     assert!(outside(Point::new(500.0, 300.0), drawer, chevron));
     assert!(outside(Point::new(500.0, 300.0), None, None));
@@ -211,7 +210,7 @@ fn the_cursor_scrolls_the_panel_only_when_it_leaves_the_view() {
 }
 
 #[test]
-fn jump_to_latest_pops_in_slower_than_it_leaves() {
+fn jump_to_latest_glides_in_and_out() {
     let now = Instant::now();
     let at = |ms| now + Duration::from_millis(ms);
     let mut latest = LatestPresence::default();

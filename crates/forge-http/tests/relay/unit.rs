@@ -63,7 +63,7 @@ async fn a_tunneled_stream_nobody_reads_holds_at_most_the_connection_budget() {
     let sink = TunnelSink {
         generation: 1,
         channel: channel_one(),
-        outbound: outbound.clone(),
+        outbound,
     };
     let envelope = artisan_api::Envelope {
         seq: None,

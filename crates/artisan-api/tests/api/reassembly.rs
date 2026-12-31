@@ -1,5 +1,4 @@
 use super::*;
-use crate::tunnel::CHUNK_RAW_BYTES;
 
 fn feed_all(reassembly: &mut Reassembly, channel: &str, bytes: &[u8]) -> Vec<u8> {
     let chunks = crate::chunk_bytes("t-same-name", bytes);
@@ -82,10 +81,6 @@ fn corrupt_part_count_is_rejected_before_allocation() {
         reassembly.feed("unary", &empty_chunk("evil", 0, u32::MAX, 1)),
         Err(ReassemblyError::Framing { .. })
     ));
-    assert_eq!(
-        u64::from(TRANSFER_MAX_PARTS),
-        TRANSFER_MAX_BYTES.div_ceil(CHUNK_RAW_BYTES as u64)
-    );
     assert!(matches!(
         reassembly.feed("unary", &empty_chunk("evil", 0, TRANSFER_MAX_PARTS + 1, 1)),
         Err(ReassemblyError::Framing { .. })

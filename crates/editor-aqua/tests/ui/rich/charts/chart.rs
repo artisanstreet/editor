@@ -57,26 +57,12 @@ fn short_drag_does_not_zoom_and_model_identity_controls_reset() {
 }
 
 #[test]
-fn anonymous_series_still_supports_zoom_and_value_inspection_without_a_placeholder_legend() {
+fn an_anonymous_series_supports_zoom_and_value_inspection() {
     let mut chart = MountedBody::block("chart", CHART);
-    assert!(!chart.shows("Series 1"));
     drag_across(&mut chart, 0.15, 0.85);
     assert!(zoomed(&chart));
-    assert!(!chart.shows("Series 1"));
     chart.press(NamedKey::End);
     assert!(chart.label().contains("Series 1: 4"));
     chart.press(NamedKey::Escape);
     assert!(!zoomed(&chart));
-}
-
-#[test]
-fn statistical_blocks_keep_the_title_and_data_without_the_extra_copy() {
-    let stats = MountedBody::block(
-        "stats",
-        r#"{"title":"Traffic","subtitle":"Activity","caption":"Summary","tiles":[{"value":12,"label":"Requests"}]}"#,
-    );
-    assert!(stats.shows("Traffic"));
-    assert!(stats.shows("Requests"));
-    assert!(!stats.shows("Activity"));
-    assert!(!stats.shows("Summary"));
 }

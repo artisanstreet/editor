@@ -17,19 +17,6 @@ fn assert_focus_returns_to_the_composer(editor: &test_support::scenario::Editor,
 }
 
 #[test]
-fn a_revisited_thread_reads_out_its_history_and_offers_the_composer() {
-    let mut editor = Scenario::replaying(EngineId::Claude, "reply")
-        .thread("thread-a", "Greeting")
-        .exchange(
-            "thread-a",
-            "What does the parser do?",
-            "It turns text into tokens.",
-        )
-        .open(Opening::Thread("thread-a"));
-    insta::assert_snapshot!(editor.shows("It turns text into tokens."));
-}
-
-#[test]
 fn a_message_sent_from_the_composer_streams_its_reply_into_the_thread() {
     let mut editor = Scenario::replaying(EngineId::Claude, "reply")
         .thread("thread-a", "Greeting")

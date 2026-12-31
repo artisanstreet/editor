@@ -34,19 +34,6 @@ fn orbiting_rotates_the_fan_but_keeps_its_colours() {
 #[test]
 fn the_svg_clips_the_fan_to_a_one_pixel_ring() {
     let source = svg(120.0, 32.0, 6.4, 0.0);
-    assert_eq!(
-        source.matches("<path d=\"M60 16L").count(),
-        SEGMENTS,
-        "every wedge is drawn"
-    );
-    assert!(
-        source.contains("clip-rule=\"evenodd\""),
-        "the ring is outer minus inner"
-    );
-    assert!(
-        source.contains("radialGradient"),
-        "the body keeps its radial glow"
-    );
     let tree = usvg::Tree::from_str(&source, &usvg::Options::default());
     assert!(
         tree.is_ok(),

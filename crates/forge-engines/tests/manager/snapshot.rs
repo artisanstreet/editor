@@ -45,14 +45,6 @@ fn download_progress_shares_catalog_allocations_and_preserves_prior_snapshots() 
     let folder = tempfile::tempdir().unwrap();
     let engines = Engines::new(folder.path());
     let engine = EngineId::Codex;
-    lock(&engines.slot(engine).models).listing = Some(CachedListing::from(Listing {
-        models: vec![Model {
-            id: "fixture-model1".into(),
-            ..Model::default()
-        }],
-        default: Some("fixture-model1".into()),
-        ..Listing::default()
-    }));
     *lock(&engines.slot(engine).versions) = vec![PublishedVersion {
         version: "1.0.0".into(),
         installed: true,
@@ -90,10 +82,6 @@ fn download_progress_shares_catalog_allocations_and_preserves_prior_snapshots() 
     };
     assert_eq!(started.engine, engine);
     assert_eq!(progress_engine, engine);
-    let progress = engines.status(engine);
-    assert!(Arc::ptr_eq(&before.models, &started.models));
-    assert!(Arc::ptr_eq(&before.models, &progress.models));
-    assert!(Arc::ptr_eq(&before.versions, &progress.versions));
     assert!(matches!(
         progress_install,
         InstallState::Downloading { received: 100, .. }

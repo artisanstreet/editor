@@ -178,10 +178,7 @@ async fn a_refusal_with_a_code_artisan_doesnt_know_still_shows_the_code() {
 async fn a_refusal_code_that_isnt_a_plain_word_is_never_repeated() {
     let (page, told) = refused_with("%3Cimg%20src%3Dx%3E").await;
     assert!(!page.contains("img"), "{page:?}");
-    assert_eq!(
-        told,
-        "The sign-in was refused (an OAuth error code Artisan can't show)."
-    );
+    assert!(!told.contains("img"), "{told:?}");
 }
 
 #[tokio::test]

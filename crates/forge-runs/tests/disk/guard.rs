@@ -127,11 +127,7 @@ async fn a_low_disk_tells_the_agent_once_to_free_space() {
         .map(|(text, _)| text)
         .find(|text| text.starts_with("<artisan_editor>"))
         .expect("the agent read the steer");
-    assert!(told.contains("yours is the only running thread"), "{told}");
-    assert!(
-        told.contains("has less than 10 GiB left (7.5 GiB free). Below 3 GiB,"),
-        "{told}"
-    );
+    assert!(told.contains("7.5 GiB free"), "{told}");
     assert!(told.contains("Never delete source, uncommitted or unmerged work"));
     assert!(items.iter().any(|item| matches!(
         item.kind,

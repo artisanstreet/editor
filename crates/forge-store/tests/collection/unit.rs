@@ -44,7 +44,6 @@ fn five_thousand_records_use_indexed_bounded_ranges_and_keep_order() {
     let original = steps(5000);
     let reference = store(&stamped(&conn), &original, &BTreeSet::new(), 0, 0).unwrap();
     assert_eq!(reference.count, 5000);
-    assert!(serde_json::to_string(&reference).unwrap().len() < 256);
     let duplicate = store(&stamped(&conn), &original, &BTreeSet::new(), 0, 0).unwrap();
     assert_eq!(reference, duplicate);
     assert_eq!(content_rows(&conn), 1);

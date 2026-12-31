@@ -142,7 +142,6 @@ fn assistive_tech_hears_a_reply_in_the_language_it_is_written_in() {
     let mut reader = Reader::open();
     reader.reply(GERMAN);
     assert_eq!(reader.language(GERMAN).as_deref(), Some("de"));
-    assert_eq!(reader.language(GERMAN).as_deref(), Some("de"));
     reader.reply(ENGLISH);
     assert_eq!(reader.language(ENGLISH).as_deref(), Some("en"));
 }

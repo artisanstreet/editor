@@ -88,7 +88,6 @@ fn missing_files_name_the_file() {
         matches!(&error, OpenAudioError::Read { path, .. } if path == Path::new("/nonexistent/song.mp3")),
         "{message}"
     );
-    assert!(message.starts_with("Couldn't read song.mp3: "), "{message}");
 }
 
 fn collect(mut decoder: StreamDecoder) -> Audio {

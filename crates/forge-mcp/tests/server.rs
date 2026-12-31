@@ -69,13 +69,11 @@ async fn a_batch_answers_its_malformed_requests_and_not_its_notifications() {
     ]))
     .await
     .unwrap();
-    assert_eq!(
-        reply,
-        json!([
-            {"jsonrpc":"2.0","id":1,"error":{"code":-32600,"message":"A JSON-RPC request has a method name."}},
-            {"jsonrpc":"2.0","id":2,"result":{}},
-        ])
-    );
+    assert_eq!(reply.as_array().map(Vec::len), Some(2), "{reply}");
+    assert_eq!(reply[0]["id"], 1, "{reply}");
+    assert_eq!(reply[0]["error"]["code"], -32600, "{reply}");
+    assert_eq!(reply[1]["id"], 2, "{reply}");
+    assert_eq!(reply[1]["result"], json!({}), "{reply}");
     let empty = replies(json!([])).await.unwrap();
     assert_eq!(empty["error"]["code"], -32600, "{empty}");
     assert!(

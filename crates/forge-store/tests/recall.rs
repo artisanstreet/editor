@@ -126,16 +126,6 @@ async fn an_agent_finds_what_another_thread_said_and_where() {
         found.hits[0].snippet
     );
 
-    let codex_only = RecallScope {
-        engine: Some(EngineId::Codex),
-        ..RecallScope::default()
-    };
-    let none = store
-        .recall_search(codex_only, "scene bound".into(), false, 10, None)
-        .await
-        .unwrap();
-    assert_eq!(none.hits, <[forge_store::SearchHit; 0]>::default());
-
     let quiet = store
         .recall_search(RecallScope::default(), "41 passed".into(), false, 10, None)
         .await

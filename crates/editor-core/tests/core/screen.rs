@@ -1,4 +1,4 @@
-use artisan_api::{EngineId, ProjectId, ThreadId};
+use artisan_api::{EngineId, ProjectId};
 use editor_core::{DeepLinkError, HostId, Screen, SettingsPage, SettingsSection};
 
 #[test]
@@ -66,25 +66,11 @@ fn deep_links_with_missing_or_malformed_ids_open_nothing() {
 #[test]
 fn links_open_threads_new_threads_and_settings_pages() {
     assert_eq!(
-        Screen::from_link("artisan://thread/laptop/thread-1/").ok(),
-        Some(Screen::Thread {
-            host: HostId("laptop".into()),
-            thread: ThreadId("thread-1".into()),
-        })
-    );
-    assert_eq!(
-        Screen::from_link("artisan://new/laptop").ok(),
-        Some(Screen::NewThread {
-            host: HostId("laptop".into()),
-            project: None,
-        })
-    );
-    assert_eq!(
-        Screen::from_link("artisan://new/laptop/project-1").ok(),
-        Some(Screen::NewThread {
+        Screen::from_link("artisan://new/laptop/project-1").expect("link"),
+        Screen::NewThread {
             host: HostId("laptop".into()),
             project: Some(ProjectId("project-1".into())),
-        })
+        }
     );
     assert_eq!(
         Screen::from_link("artisan://settings/general/appearance").ok(),

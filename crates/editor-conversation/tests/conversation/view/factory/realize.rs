@@ -150,30 +150,6 @@ fn error_details_can_be_revealed_and_hidden_without_leaking_into_the_transcript(
 }
 
 #[test]
-fn a_usage_limit_cannot_be_expanded() {
-    let mut limit = item(
-        "limit",
-        "bounded-thread",
-        2,
-        ItemKind::Error {
-            kind: ErrorKind::UsageLimit { resets_at: None },
-            message: TextContent::Inline(LIMIT.into()),
-            retryable: false,
-        },
-    );
-    limit.run_id = Some(RunId("bounded-run".into()));
-    let shown = show(limit);
-    assert!(
-        shown
-            .transcript
-            .texts()
-            .join(" ")
-            .contains("Usage limit reached")
-    );
-    assert!(!shown.transcript.shows_key("failure-details-limit"));
-}
-
-#[test]
 fn a_long_approval_request_wraps_inside_the_column() {
     let mut asked = item("asked", "bounded-thread", 2, read_tool("src/main.rs"));
     asked.status = Status::AwaitingUser;

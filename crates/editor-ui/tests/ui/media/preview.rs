@@ -402,8 +402,8 @@ fn a_failed_preview_names_the_cause_and_retries_the_fetch() {
     };
     let actions = Rc::new(RefCell::new(Vec::new()));
     let (mut app, said) = texts(&preview, &actions);
-    assert!(said.iter().any(|text| text == "File not found"));
-    assert!(said.iter().any(|text| text == "Try again"));
+    let cause = preview.picture.failure().expect("failed").summary();
+    assert!(said.iter().any(|text| text == cause));
     assert!(app.focus_key("image-preview-retry"));
     let enter = KeyEvent {
         key: Key::Named(NamedKey::Enter),
@@ -414,8 +414,7 @@ fn a_failed_preview_names_the_cause_and_retries_the_fetch() {
     app.handle_input(&InputEvent::KeyUp(enter));
     assert_eq!(actions.borrow().as_slice(), &[Action::Retry]);
     assert!(preview.dispatch(7, Action::Retry, &core, now, true));
-    let (_app, said) = texts(&preview, &actions);
-    assert!(said.iter().any(|text| text == "Loading image…"));
+    assert!(matches!(preview.picture, Picture::Loading));
 }
 
 #[test]

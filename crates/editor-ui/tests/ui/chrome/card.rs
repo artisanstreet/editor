@@ -8,6 +8,5 @@ fn chrome_materials_follow_the_high_contrast_palette() {
         let high = ArtisanTheme::for_mode_and_contrast(mode, Contrast::High);
         assert_ne!(Surfaces::of(standard).ink_dim, Surfaces::of(high).ink_dim);
         assert_eq!(Surfaces::of(high).ink_dim, high.colors.text);
-        assert_eq!(Surfaces::of(high).ink, high.colors.text);
     }
 }

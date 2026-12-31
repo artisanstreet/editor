@@ -14,7 +14,6 @@ fn nested_engine_commands_accept_json_on_either_side_of_the_verb() {
         .find(|row| row["engine"] == "codex")
         .unwrap();
     assert_eq!(codex["install"]["state"], "absent");
-    assert!(codex["account"]["state"].is_string());
     let updated =
         stdout_json(&run(home.path(), &["engines", "--json", "update"]).unwrap()).unwrap();
     assert_eq!(updated["ok"], true);

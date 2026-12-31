@@ -34,20 +34,31 @@ def inspect_checkout(number):
     return receipt
 
 
-def verify():
-    cargo = ["nix", "develop", ".#cargo-linux", "--command", "cargo"]
-    workspace = ["--locked", "--workspace", "--features", "editor-aqua/qualification,test-support/scenario"]
+CARGO = ["nix", "develop", ".#cargo-linux", "--command", "cargo"]
+WORKSPACE = ["--locked", "--workspace", "--features", "editor-aqua/qualification,test-support/scenario"]
+
+
+def lint():
     for command in (
         ["cargo", "fmt", "--all", "--", "--check"],
         ["python3", "src/rules.py"],
         ["nix", "shell", "--inputs-from", ".", "nixpkgs#cargo-deny", "--command", "cargo", "deny",
          "--locked", "check", "advisories", "licenses", "bans"],
-        [*cargo, "clippy", *workspace, "--all-targets", "--", "-D", "warnings"],
-        [*cargo, "clippy", "--locked", "-p", "desktop-service", "-p", "forge-desktop", "--features",
+        [*CARGO, "clippy", *WORKSPACE, "--all-targets", "--", "-D", "warnings"],
+        [*CARGO, "clippy", "--locked", "-p", "desktop-service", "-p", "forge-desktop", "--features",
          "desktop-service/service,forge-desktop/helper", "--all-targets", "--", "-D", "warnings"],
-        [*cargo, "nextest", "run", *workspace, "--fail-fast", "-E", "not binary(contract) and not binary(budgets)"],
     ):
         subprocess.run(command, check=True)
+
+
+def test():
+    subprocess.run([*CARGO, "nextest", "run", *WORKSPACE, "-E",
+                    "not binary(contract) and not binary(budgets)"], check=True)
+
+
+def verify():
+    lint()
+    test()
 
 
 def start(number):
