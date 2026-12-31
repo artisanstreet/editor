@@ -209,7 +209,7 @@ impl ForgeClient {
         .map_err(RelayClientError::Prepare)?;
         let routes = Routes::new(Arc::new(base), Some(machine.endpoints.clone().into()));
         Ok(Self {
-            name: ForgeName::on(&machine.label),
+            name: Arc::new(std::sync::RwLock::new(ForgeName::on(&machine.label))),
             http: reqwest::Client::new(),
             transport: Transport::Relay(Arc::new(routes)),
             initial_state: Arc::new(Mutex::new(InitialState::Empty)),

@@ -9,6 +9,7 @@ pub mod management;
 pub mod passkeys;
 mod phone;
 mod push;
+mod rename;
 pub use push::PushSession;
 pub(crate) mod watch;
 use artisan_account::network::settings::Outcome;
@@ -392,6 +393,7 @@ enum Message {
     ),
     Binding(u64, Result<AeBinding, BindForgeError>, bool),
     Request(u64, Result<(), NetworkError>, bool),
+    Renamed(u64, String, Result<String, NetworkError>),
     Managed(u64, failure::Attempt, Result<Outcome, NetworkError>),
     MachinesChanged(u64),
 }
@@ -436,6 +438,7 @@ pub struct Account {
     sync_generation: u64,
     forge_generation: u64,
     request_generation: u64,
+    renames: rename::Renames,
     management: Management,
     events: crate::core::store::Effects,
 }
@@ -592,6 +595,7 @@ impl Account {
             sync_generation: 0,
             forge_generation: 0,
             request_generation: 0,
+            renames: rename::Renames::default(),
             management: Management::default(),
             events: effects,
         };
@@ -774,6 +778,7 @@ impl Account {
         }
         self.forge = None;
         self.request = None;
+        self.renames.clear();
         self.sign_generation += 1;
         self.sync_generation += 1;
         self.forge_generation += 1;
@@ -1277,6 +1282,10 @@ impl Account {
                 if generation == self.management.generation =>
             {
                 self.managed(attempt, result);
+                None
+            }
+            Message::Renamed(generation, machine, result) => {
+                self.renamed(generation, machine, result);
                 None
             }
             Message::MachinesChanged(generation) => {

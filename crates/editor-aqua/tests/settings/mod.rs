@@ -2,6 +2,7 @@ use editor_aqua::core::client::SettingAck::Revision;
 use editor_aqua::settings::preferences::{SettingKey, SettingRequest, SettingWrites};
 use test_support::editor::core::{connect_live, stub_forge};
 mod browser_view;
+mod computers_view;
 mod display;
 mod licences;
 

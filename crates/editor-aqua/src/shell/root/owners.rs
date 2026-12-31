@@ -11,6 +11,7 @@ use std::rc::Rc;
 pub(super) struct DialogHosts {
     pub(super) activity: super::activity::Activity,
     pub(super) browser_pairing: crate::settings::view::PairingDialog,
+    pub(super) computer_rename: crate::settings::view::RenameDialog,
     pub(super) settings: Option<crate::ui::dialog::DialogHost>,
     pub(super) settings_panel: Option<Element>,
     pub(super) settings_dismissed: Rc<Cell<bool>>,
@@ -118,6 +119,7 @@ impl DialogHosts {
     pub(super) fn dispose(&mut self, ui: &mut UiApp) {
         self.activity.close(ui);
         self.browser_pairing.dispose(ui);
+        self.computer_rename.dispose(ui);
         if let Some(dialog) = self.settings.take() {
             dialog.dispose(ui);
         }
