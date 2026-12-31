@@ -646,6 +646,11 @@ impl Composer {
         before != (self.cancelling, self.continuing, self.notice.clone())
     }
 
+    fn addressed_by(&self, core: &Core, instance: HostInstance, generation: u64) -> bool {
+        self.target_generation == generation
+            && core.host(self.target.host()).map(HostData::instance) == Some(instance)
+    }
+
     pub fn draft_editable(&self) -> bool {
         self.session
             .as_ref()
@@ -2165,8 +2170,6 @@ impl Composer {
         };
         self.save();
         let session = self.session.as_ref().ok_or(SendRefusal::NoDraft)?;
-        let receipt = host.send_receipt();
-        let attempt = receipt.attempt();
         let accepted = session.submit(
             host.id.clone(),
             host.client.clone(),
@@ -2176,7 +2179,7 @@ impl Composer {
                 thread,
                 timing,
             },
-            Some(receipt),
+            receipt,
         )?;
         self.sending_images = self
             .thumbnails()

@@ -321,11 +321,13 @@ impl Tx<'_> {
                 sender: None,
             },
         };
-        let item = self.save_item(crate::fresh_item(new, self.created_at()), None)?;
+        let item = self.save_item(crate::fresh_item(new, self.now()), None)?;
         self.drop_queued(&thread.id, &id)?;
+        self.answered_daemon(&thread, &item)?;
         if let Some(config) = message.config {
             thread.config = config;
         }
+        thread.prompted_at = Some(item.created_at);
         self.accept_command(thread, item.seq, false, None)?;
         Ok(item)
     }
