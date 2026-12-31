@@ -277,6 +277,10 @@ impl SectionViews for GalleryViews {
         self.root.animate(shell, ui, ctx, window)
     }
 
+    fn record_transcript_scroll(&self, distance: f32) {
+        self.root.record_transcript_scroll(distance);
+    }
+
     fn reader_moved_transcript(&mut self) {
         self.root.reader_moved_transcript();
     }

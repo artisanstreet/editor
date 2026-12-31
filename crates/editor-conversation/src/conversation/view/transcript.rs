@@ -224,20 +224,27 @@ impl TranscriptObservations {
         }
     }
 
+    pub fn current_viewport(&self, conversation: &Conversation) -> Option<CollectionViewport> {
+        let state = self.0.borrow();
+        state
+            .previous
+            .filter(|_| state.keys_epoch == Some(conversation.rows_epoch()))
+    }
+
     pub fn restore_reader(&self, conversation: &Conversation, app: &mut aqua::UiApp) {
         let mut state = self.0.borrow_mut();
         if state.reader == Some(ReaderMove::Unspecified) && reading::at_edge(app) {
             state.reading = None;
             return;
         }
-        let previous = state.reader.and(state.previous).map(|v| v.scroll_y);
+        let moved = state.reader.is_some() && state.previous.is_some();
         let position = state.reading.take_if(|p| p.needs_layout(conversation, app));
         let resume = state.waiting.is_some();
-        let reflow = previous.is_some() && state.keys_epoch != Some(conversation.rows_epoch());
+        let reflow = moved && state.keys_epoch != Some(conversation.rows_epoch());
         drop(state);
         if let Some(position) = position
             && reading::reading(conversation)
-            && let Some(origin) = position.restore(conversation, app, previous)
+            && let Some(origin) = position.restore(conversation, app)
         {
             let mut state = self.0.borrow_mut();
             if let Some(last) = &mut state.previous {
@@ -249,7 +256,7 @@ impl TranscriptObservations {
         } else if reflow && let Err(error) = app.layout() {
             tracing::warn!(%error, "could not measure updated transcript rows before continuing the scroll");
         }
-        if previous.is_some() || resume {
+        if moved || resume {
             self.measure_scroll(app);
         }
     }

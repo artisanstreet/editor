@@ -118,6 +118,7 @@ pub trait SectionViews {
         Invalidation::default()
     }
     fn reader_moved_transcript(&mut self) {}
+    fn record_transcript_scroll(&self, _distance: f32) {}
     fn resize_needs_rebuild(&self, _shell: &Shell, _window: &ObservedWindowState) -> bool {
         true
     }
@@ -252,6 +253,22 @@ impl ShellApplication<crate::shell::root::RootViews> {
 }
 
 impl<V: SectionViews> ShellApplication<V> {
+    fn apply_input(&mut self, may_scroll: bool, apply: impl FnOnce(&mut ManagedUiApp)) {
+        let start = if may_scroll {
+            let ui = self.ui.ui();
+            crate::shell::wheel::keyed_node(ui, "conversation-transcript")
+                .and_then(|node| Some((node, ui.tree().scroll_offset(node)?.y)))
+        } else {
+            None
+        };
+        apply(&mut self.ui);
+        if let Some((node, before)) = start
+            && let Some(after) = self.ui.ui().tree().scroll_offset(node)
+        {
+            self.views.record_transcript_scroll(after.y - before);
+        }
+    }
+
     fn model_popup_input(
         &mut self,
         ctx: &mut AppCtx<'_>,
@@ -1945,15 +1962,17 @@ impl<V: SectionViews> Application for ShellApplication<V> {
                 consumed
             } else {
                 let _tm = Tm::new("input.ui");
-                let before = self.ui.ui().tree().focused();
-                self.ui.on_input(ctx, id, event);
-                if matches!(event, InputEvent::KeyDown(key) if key.key == aqua_core::Key::Named(aqua_core::NamedKey::Tab))
-                    && let Some(next) = self.ui.ui().tree().focused()
-                    && Some(next) != before
-                    && crate::ui::scroll_edge::reveal_focus(self.ui.ui_mut(), next)
-                {
-                    ctx.request_frame(id, FrameReason::INPUT);
-                }
+                self.apply_input(matches!(event, InputEvent::Scroll { .. }), |ui| {
+                    let before = ui.ui().tree().focused();
+                    ui.on_input(ctx, id, event);
+                    if matches!(event, InputEvent::KeyDown(key) if key.key == aqua_core::Key::Named(aqua_core::NamedKey::Tab))
+                        && let Some(next) = ui.ui().tree().focused()
+                        && Some(next) != before
+                        && crate::ui::scroll_edge::reveal_focus(ui.ui_mut(), next)
+                    {
+                        ctx.request_frame(id, FrameReason::INPUT);
+                    }
+                });
                 self.ui.ui().last_input_consumed()
             }
         };
@@ -1986,7 +2005,7 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         request: &A11yActionRequest,
     ) {
         let moves = moves_the_transcript(self.ui.ui(), request);
-        self.ui.on_a11y_action(ctx, id, request);
+        self.apply_input(moves, |ui| ui.on_a11y_action(ctx, id, request));
         if moves {
             self.views.reader_moved_transcript();
         }

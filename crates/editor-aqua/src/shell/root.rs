@@ -322,6 +322,10 @@ impl SectionViews for RootViews {
         std::mem::take(&mut self.noted)
     }
 
+    fn record_transcript_scroll(&self, distance: f32) {
+        self.transcript.observations.record_scroll_input(distance);
+    }
+
     fn reader_moved_transcript(&mut self) {
         self.transcript.observations.note_reader_move();
         self.scroll.wheel.cancel_transcript();
