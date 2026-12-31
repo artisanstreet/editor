@@ -1,4 +1,5 @@
 mod account_settings;
+mod activity;
 pub mod admin;
 mod attention;
 mod blob_owners;
@@ -364,6 +365,7 @@ struct Inner {
     commits: Arc<CommitCounts>,
     lock_waits: Arc<watch::Sender<u64>>,
     readers: readers::Idle,
+    activity: Arc<tokio::sync::Mutex<Option<activity::Tally>>>,
     reads: AtomicU64,
     read_slots: Arc<Semaphore>,
     scan_slots: Arc<Semaphore>,
@@ -1096,6 +1098,7 @@ impl Store {
                 commits,
                 lock_waits,
                 readers,
+                activity: Arc::default(),
                 reads: AtomicU64::new(0),
                 read_slots: Arc::new(Semaphore::new(READ_SLOTS)),
                 scan_slots: Arc::new(Semaphore::new(SCAN_SLOTS)),
