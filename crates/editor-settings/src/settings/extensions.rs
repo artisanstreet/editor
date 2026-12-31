@@ -192,7 +192,9 @@ impl ExtensionsForm {
     pub fn open(&mut self, previous: Option<McpServer>) {
         self.generation += 1;
         self.saving = false;
-        self.fields = ServerFields::from_server(&previous.clone().unwrap_or_default());
+        self.fields = previous
+            .as_ref()
+            .map_or_else(ServerFields::default, ServerFields::from_server);
         self.editing = Some(previous.map_or(McpEditing::New, McpEditing::Existing));
         self.error = None;
     }

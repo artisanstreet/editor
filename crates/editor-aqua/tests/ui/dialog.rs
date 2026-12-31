@@ -348,3 +348,41 @@ fn a_short_window_can_scroll_to_the_last_item_in_a_stacked_dialog() {
     let row = app.tree().visual_rect(last).unwrap();
     assert!(row.y >= bounds.y && row.y + row.h <= bounds.y + bounds.h);
 }
+
+#[test]
+fn a_press_beside_a_dialog_closes_it_even_when_it_redraws_before_the_release() {
+    use aqua_core::{Point, PointerButton, PointerDetail, PointerEvent, PointerKind};
+    let mut app = UiApp::new(SharedFonts::new(), SharedRuns::new());
+    app.mount(|_| Container::new().width(600.0).height(400.0).build())
+        .unwrap();
+    app.set_viewport(600.0, 400.0, 1.0);
+    app.build_frame().unwrap();
+    let owner = app.tree().root().unwrap();
+    let dismissed = Rc::new(Cell::new(false));
+    let closing = Rc::clone(&dismissed);
+    let host = DialogHost::open(
+        &mut app,
+        owner,
+        Dialog::new("modal", ArtisanTheme::resolved(), "Settings", content())
+            .max_width(300.0)
+            .on_dismiss(move |_| closing.set(true)),
+    )
+    .unwrap();
+    app.build_frame().unwrap();
+    let held = PointerEvent {
+        contact: 1,
+        kind: PointerKind::Mouse,
+        position: Point::new(5.0, 200.0),
+        buttons: 1,
+        detail: PointerDetail::NOT_REPORTED,
+    };
+    app.handle_input(&InputEvent::PointerDown(held, PointerButton::Primary));
+    host.refresh_content(&mut app, content()).unwrap();
+    app.build_frame().unwrap();
+    app.handle_input(&InputEvent::PointerUp(
+        PointerEvent { buttons: 0, ..held },
+        PointerButton::Primary,
+    ));
+    assert!(dismissed.get());
+    host.dispose(&mut app);
+}

@@ -108,7 +108,6 @@ pub enum Gear {
     Browser(artisan_api::BrowserId),
     Account(EngineId),
     PooledAccount(EngineId, artisan_api::AccountId),
-    AddAccount(EngineId),
 }
 
 impl Gear {
@@ -129,7 +128,6 @@ impl Gear {
             Self::PooledAccount(engine, account) => {
                 format!("settings-gear-account-{engine}-{account}")
             }
-            Self::AddAccount(engine) => format!("settings-add-account-{engine}"),
         }
     }
 }
@@ -484,8 +482,8 @@ impl SettingsController {
         }));
         editors.extend(
             self.engines
-                .api_key
-                .iter()
+                .api_key()
+                .into_iter()
                 .map(|editor| ("settings-codex-api-key".to_owned(), Rc::clone(editor))),
         );
         editors.extend(self.daemon.editor());
@@ -570,7 +568,7 @@ impl SettingsController {
             | Screen::Computers
             | Screen::RemoteDesktop { .. }
             | Screen::Usage => {
-                self.engines.api_key = None;
+                self.engines.adding = None;
                 self.clear_search();
                 return;
             }
@@ -581,8 +579,14 @@ impl SettingsController {
             host.load_prompt(false);
         }
         let searching = self.searching();
-        if page.parent() != SettingsPage::Engine(EngineId::Codex) && !searching {
-            self.engines.api_key = None;
+        if !searching
+            && self
+                .engines
+                .adding
+                .as_ref()
+                .is_some_and(|adding| page.parent() != SettingsPage::Engine(adding.engine()))
+        {
+            self.engines.adding = None;
         }
         let shown_engines: Vec<EngineId> = EngineId::ALL
             .into_iter()
@@ -700,10 +704,10 @@ impl SettingsController {
             return;
         }
         let instance = self.active_instance;
-        let field = self.engines.api_key.take();
+        let adding = self.engines.adding.take();
         self.sync(core);
         if instance == self.active_instance {
-            self.engines.api_key = field;
+            self.engines.adding = adding;
         }
     }
 
@@ -1271,6 +1275,22 @@ impl SettingsController {
         }
         let request = match action {
             EngineCommand::CancelLogin {} | EngineCommand::CancelAccountLogin { .. } => {
+                self.engines.begin_cancel(engine)
+            }
+            EngineCommand::RemoveAccount { ref account }
+                if core
+                    .active_host()
+                    .and_then(|host| host.engines.get(&engine))
+                    .is_some_and(|status| {
+                        status.accounts.iter().any(|pooled| {
+                            pooled.id == *account
+                                && matches!(
+                                    pooled.sign_in,
+                                    artisan_api::SignInState::LoggingIn { .. }
+                                )
+                        })
+                    }) =>
+            {
                 self.engines.begin_cancel(engine)
             }
             EngineCommand::Install {}

@@ -1,5 +1,6 @@
 use super::{
     controller::{Gear, SettingsController},
+    engines::Adding,
     search::{Body, Detail, Row, Section},
     ui::{self, Ink},
     view::ViewAction,
@@ -10,14 +11,15 @@ use artisan_api::{
     AccountId, EngineCommand, EngineId, EngineStatus, InstallState, PlanReading, Pooling, Seat,
     SignInState,
 };
-use editor_core::{HostData, Problem, SettingsPage, SettingsSection};
+use editor_core::{Core, HostData, Problem, SettingsPage, SettingsSection};
 use editor_ui::{
     carved::{
         Carve,
-        button::{Content, Tone},
         glyph::{Icon, glyph},
         menu::{Entry, MenuItem},
     },
+    dialog::DialogDismissReason,
+    form::Form,
     kit::{ButtonTone, IconSize},
     select::{Select, SelectEntry, SelectMenu},
     switch::Switch,
@@ -234,7 +236,7 @@ fn installation(
             let open = Rc::clone(emit);
             let picked = status.clone();
             ui::fixed_to(
-                if theme.form == editor_ui::form::Form::Narrow {
+                if theme.form == Form::Narrow {
                     ui::COMPACT_CONTROL_WIDTH
                 } else {
                     ui::CONTROL_WIDTH
@@ -298,19 +300,6 @@ fn installation(
     )
 }
 
-fn account_copy(status: &EngineStatus) -> String {
-    match &status.sign_in {
-        SignInState::SignedIn {
-            account: Some(account),
-            ..
-        } => format!("Signed in as {account}."),
-        SignInState::SignedIn { account: None, .. } => "Signed in.".into(),
-        SignInState::SignedOut => "No accounts connected".into(),
-        SignInState::LoggingIn { .. } => "Signing in…".into(),
-        SignInState::Unknown => "Checking accounts…".into(),
-        SignInState::Failed { .. } => "Couldn't read the account status.".into(),
-    }
-}
 fn pool_switch(
     theme: &ArtisanTheme,
     engine: EngineId,
@@ -361,14 +350,17 @@ fn account_row(
             account: None,
             plan,
         } => ("Signed in".to_owned(), plan_label(plan.as_ref())),
-        SignInState::Unknown | SignInState::LoggingIn { .. } => ("Signing in…".to_owned(), None),
+        SignInState::Unknown => ("Checking this account…".to_owned(), None),
+        SignInState::LoggingIn { .. } => ("Signing in…".to_owned(), None),
         SignInState::SignedOut => ("Not signed in".to_owned(), None),
         SignInState::Failed { .. } => ("Couldn't read this account".to_owned(), None),
     };
     let heading = ui::inline(8.0)
         .style(Style::new().wrap(true))
         .child(ui::label(theme, title.clone()))
-        .child(ui::inset_tag(theme, "Active"))
+        .children(
+            matches!(sign_in, SignInState::SignedIn { .. }).then(|| ui::inset_tag(theme, "Active")),
+        )
         .build();
     let send = Rc::clone(emit);
     let key = gear.key();
@@ -410,14 +402,85 @@ impl LoginTarget {
     fn cancel(&self) -> EngineCommand {
         match self {
             Self::Primary => EngineCommand::CancelLogin {},
-            Self::Pooled(account) => EngineCommand::CancelAccountLogin {
+            Self::Pooled(account) => EngineCommand::RemoveAccount {
                 account: account.clone(),
             },
         }
     }
 }
 
-fn logging_in(
+fn code_page(url: &str) -> Option<&str> {
+    url.strip_prefix("https://")
+        .filter(|address| !address.contains(['?', '#']))
+}
+
+fn sign_in_instruction(
+    engine: EngineId,
+    url: Option<&str>,
+    code: Option<&str>,
+    accepts_code: bool,
+) -> String {
+    let name = engine.display_name();
+    match (url, code) {
+        (url, Some(_)) => url.and_then(code_page).map_or_else(
+            || "Enter this code on the sign-in page.".to_owned(),
+            |address| format!("Enter this code at {address}."),
+        ),
+        (Some(_), None) if accepts_code => {
+            format!("Approve {name} in your browser, then paste the code it gives you.")
+        }
+        (Some(_), None) => format!("Approve {name} in your browser to finish."),
+        (None, None) => format!("Waiting for {name}…"),
+    }
+}
+
+fn sign_ins(status: &EngineStatus) -> impl Iterator<Item = (&SignInState, LoginTarget)> {
+    std::iter::once((&status.sign_in, LoginTarget::Primary)).chain(
+        status
+            .accounts
+            .iter()
+            .map(|pooled| (&pooled.sign_in, LoginTarget::Pooled(pooled.id.clone()))),
+    )
+}
+
+fn code_key(engine: EngineId) -> String {
+    format!("settings-engine-login-code-{engine}")
+}
+
+fn code_field(
+    field: &Rc<std::cell::RefCell<editor_ui::text::Editor>>,
+    engine: EngineId,
+    submit: ViewAction,
+    theme: &ArtisanTheme,
+    emit: &Rc<dyn Fn(ViewAction)>,
+) -> Element {
+    let send = Rc::clone(emit);
+    let editor = EditorController::from_shared(Rc::clone(field), move |event| match event {
+        EditorEvent::Changed => send(ViewAction::EngineEdited),
+        EditorEvent::PresentationChanged => send(ViewAction::EnginePresentationChanged),
+        EditorEvent::Submitted => send(submit.clone()),
+        EditorEvent::SelectionChanged { .. }
+        | EditorEvent::List(_)
+        | EditorEvent::PastedFiles { .. } => {}
+    });
+    ui::field(
+        theme,
+        "Code",
+        ui::input(
+            theme,
+            editor.element_with_notice_keyed(
+                code_key(engine),
+                Mode::SingleLine,
+                theme,
+                "Paste the code",
+                true,
+                false,
+            ),
+        ),
+    )
+}
+
+fn sign_in_form(
     controller: &SettingsController,
     engine: EngineId,
     sign_in: &SignInState,
@@ -433,73 +496,57 @@ fn logging_in(
     else {
         return None;
     };
-    let busy = controller.engines.busy.contains(&engine);
-    let mut content = Vec::new();
-    if let Some(url) = url {
-        content.push(ui::row_of(
+    let field = accepts_code
+        .then(|| controller.engines.login_codes.get(&engine))
+        .flatten();
+    let pasted = field.is_some_and(|field| !field.borrow().text().trim().is_empty());
+    let make = |key: &str, label: &str, tone, disabled, action| {
+        button(
             theme,
-            ui::desc(theme, format!("Open {url}")),
-            Some(button(
-                theme,
-                format!("settings-engine-open-{engine}"),
-                "Open link",
+            format!("settings-engine-{key}-{engine}"),
+            label,
+            tone,
+            disabled,
+            action,
+            Rc::clone(emit),
+        )
+    };
+    let next = |ready| {
+        if ready {
+            ButtonTone::Primary
+        } else {
+            ButtonTone::Neutral
+        }
+    };
+    let links = url.as_ref().map(|url| {
+        let copy = match code {
+            Some(code) => make(
+                "copy-code",
+                "Copy code",
                 ButtonTone::Neutral,
                 false,
-                ViewAction::OpenUrl(url.clone()),
-                Rc::clone(emit),
-            )),
-            false,
-        ));
-    }
-    if let Some(code) = code {
-        content.push(
-            ui::inline(6.0)
-                .child(ui::desc(theme, "Enter"))
-                .child(ui::inset_tag(theme, code))
-                .build(),
-        );
-    }
-    let mut actions = ui::actions();
-    if *accepts_code && let Some(field) = controller.engines.login_codes.get(&engine) {
-        let send = Rc::clone(emit);
-        let submit = target.submit(engine);
-        let editor = EditorController::from_shared(Rc::clone(field), move |event| match event {
-            EditorEvent::Changed => send(ViewAction::EngineEdited),
-            EditorEvent::PresentationChanged => send(ViewAction::EnginePresentationChanged),
-            EditorEvent::Submitted => send(submit.clone()),
-            EditorEvent::SelectionChanged { .. }
-            | EditorEvent::List(_)
-            | EditorEvent::PastedFiles { .. } => {}
-        });
-        content.push(ui::field(
-            theme,
-            "Code",
-            ui::input(
-                theme,
-                editor.element_with_notice_keyed(
-                    format!("settings-engine-login-code-{engine}"),
-                    Mode::SingleLine,
-                    theme,
-                    "Paste the code",
-                    true,
-                    false,
-                ),
+                ViewAction::CopyText(code.clone()),
             ),
-        ));
-        actions = actions.child(button(
-            theme,
-            format!("settings-engine-code-{engine}"),
-            "Submit code",
-            ButtonTone::Primary,
-            busy,
-            target.submit(engine),
-            Rc::clone(emit),
-        ));
-    }
+            None => make(
+                "copy-link",
+                "Copy link",
+                ButtonTone::Neutral,
+                false,
+                ViewAction::CopyText(url.clone()),
+            ),
+        };
+        let open = make(
+            "open",
+            "Open sign-in page",
+            next(!pasted),
+            false,
+            ViewAction::OpenUrl(url.clone()),
+        );
+        ui::halves(8.0, copy, open)
+    });
     let cancelling = controller.engines.cancelling.contains(&engine);
-    actions = actions.child(button(
-        theme,
-        format!("settings-engine-cancel-login-{engine}"),
+    let cancel = make(
+        "cancel-login",
         if cancelling {
             "Cancelling…"
         } else {
@@ -508,10 +555,36 @@ fn logging_in(
         ButtonTone::Quiet,
         cancelling,
         ViewAction::EngineAction(engine, target.cancel()),
-        Rc::clone(emit),
-    ));
-    content.push(actions.build());
-    Some(ui::form_block(theme, content))
+    );
+    let submit = field.map(|_| {
+        make(
+            "code",
+            "Submit code",
+            next(pasted),
+            !pasted || controller.engines.busy.contains(&engine),
+            target.submit(engine),
+        )
+    });
+    Some(
+        ui::stack_gap(16.0)
+            .child(ui::desc(
+                theme,
+                sign_in_instruction(engine, url.as_deref(), code.as_deref(), *accepts_code),
+            ))
+            .children(
+                code.as_deref()
+                    .map(|code| ui::otp(theme, code, "Sign-in code")),
+            )
+            .children(links)
+            .children(
+                field.map(|field| code_field(field, engine, target.submit(engine), theme, emit)),
+            )
+            .child(ui::footer(
+                None,
+                ui::actions().child(cancel).children(submit).build(),
+            ))
+            .build(),
+    )
 }
 
 fn api_key_form(
@@ -519,7 +592,7 @@ fn api_key_form(
     theme: &ArtisanTheme,
     emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Option<Element> {
-    let field = controller.engines.api_key.as_ref()?;
+    let field = controller.engines.api_key()?;
     let send = Rc::clone(emit);
     let editor = EditorController::from_shared(Rc::clone(field), move |event| match event {
         EditorEvent::Submitted => send(ViewAction::SaveApiKey),
@@ -566,7 +639,120 @@ fn api_key_form(
             Rc::clone(emit),
         ))
         .build();
-    Some(ui::form_block(theme, vec![key, actions]))
+    Some(ui::stack_gap(16.0).child(key).child(actions).build())
+}
+
+fn account_choice(
+    controller: &SettingsController,
+    theme: &ArtisanTheme,
+    emit: &Rc<dyn Fn(ViewAction)>,
+) -> Element {
+    let make = |key: &str, label: &str, tone, action| {
+        button(
+            theme,
+            key,
+            label,
+            tone,
+            controller.engines.busy.contains(&EngineId::Codex),
+            action,
+            Rc::clone(emit),
+        )
+    };
+    ui::stack_gap(16.0)
+        .child(ui::desc(
+            theme,
+            "Sign in with your ChatGPT account, or use an OpenAI API key.",
+        ))
+        .child(ui::halves(
+            8.0,
+            make(
+                "settings-codex-use-key",
+                "Use an API key",
+                ButtonTone::Neutral,
+                ViewAction::OpenApiKey,
+            ),
+            make(
+                "settings-codex-use-account",
+                "Sign in",
+                ButtonTone::Primary,
+                ViewAction::AddAccount(EngineId::Codex),
+            ),
+        ))
+        .build()
+}
+
+pub(crate) fn shows_add_account_form(
+    controller: &SettingsController,
+    status: &EngineStatus,
+) -> bool {
+    !controller.engines.cancelling.contains(&status.engine)
+        && (controller
+            .engines
+            .adding
+            .as_ref()
+            .is_some_and(|adding| adding.engine() == status.engine)
+            || sign_ins(status).any(|(state, _)| matches!(state, SignInState::LoggingIn { .. })))
+}
+
+pub(crate) fn add_account_form(
+    controller: &SettingsController,
+    status: &EngineStatus,
+    theme: &ArtisanTheme,
+    emit: &Rc<dyn Fn(ViewAction)>,
+) -> Option<(Element, Option<String>)> {
+    let engine = status.engine;
+    if !shows_add_account_form(controller, status) {
+        return None;
+    }
+    let signing_in = sign_ins(status)
+        .find_map(|(state, target)| sign_in_form(controller, engine, state, &target, theme, emit));
+    let (form, focus) = match (signing_in, &controller.engines.adding) {
+        (Some(form), _) => (form, Some(code_key(engine))),
+        (None, Some(adding)) if adding.engine() == engine => match adding {
+            Adding::Choosing => (account_choice(controller, theme, emit), None),
+            Adding::ApiKey(_) => (
+                api_key_form(controller, theme, emit)?,
+                Some("settings-codex-api-key".to_owned()),
+            ),
+            Adding::Starting(_) => (
+                ui::desc(theme, sign_in_instruction(engine, None, None, false)),
+                None,
+            ),
+        },
+        (None, _) => return None,
+    };
+    let problem = controller
+        .engines
+        .errors
+        .get(&engine)
+        .map(|problem| ui::problem(theme, "settings-engine-form-error", problem).build());
+    Some((
+        ui::stack_gap(16.0).children(problem).child(form).build(),
+        focus,
+    ))
+}
+
+pub(crate) fn dismiss_account(
+    controller: &mut SettingsController,
+    core: &Core,
+    engine: EngineId,
+    reason: DialogDismissReason,
+) {
+    let signing_in = core
+        .active_host()
+        .and_then(|host| host.engines.get(&engine))
+        .and_then(|status| {
+            sign_ins(status)
+                .find(|(state, _)| matches!(state, SignInState::LoggingIn { .. }))
+                .map(|(_, target)| target)
+        });
+    match (signing_in, reason) {
+        (Some(_), DialogDismissReason::Backdrop) => {}
+        (Some(target), DialogDismissReason::Escape | DialogDismissReason::CloseButton) => {
+            controller.engine_action(core, engine, target.cancel());
+        }
+        (None, _) => controller.engines.adding = None,
+    }
 }
 
 fn add_account(
@@ -575,46 +761,25 @@ fn add_account(
     theme: &ArtisanTheme,
     emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Option<Element> {
-    let signing_in = |sign_in: &SignInState| matches!(sign_in, SignInState::LoggingIn { .. });
-    if !matches!(status.install, InstallState::Installed { .. })
-        || signing_in(&status.sign_in)
-        || status
-            .accounts
-            .iter()
-            .any(|account| signing_in(&account.sign_in))
-    {
+    if !matches!(status.install, InstallState::Installed { .. }) {
         return None;
     }
     let engine = status.engine;
-    let busy = controller.engines.busy.contains(&engine);
-    let send = Rc::clone(emit);
-    let gear = Gear::AddAccount(engine);
-    if engine == EngineId::Codex {
-        let open = gear.clone();
-        let arrows_send = Rc::clone(emit);
-        let arrows_open = gear.clone();
-        Some(editor_ui::menu_keys::trigger(
-            ui::carved(
-                theme,
-                gear.key(),
-                Tone::Horizon,
-                Content::Label("Add new...".to_owned()),
-                busy,
-                move || send(ViewAction::Gear(Some(open.clone()))),
-            ),
-            controller.gear.as_ref() == Some(&gear),
-            move || arrows_send(ViewAction::Gear(Some(arrows_open.clone()))),
-        ))
-    } else {
-        Some(ui::carved(
-            theme,
-            gear.key(),
-            Tone::Horizon,
-            Content::Label("Add new...".to_owned()),
-            busy,
-            move || send(ViewAction::AddAccount(engine)),
-        ))
-    }
+    let signing_in =
+        sign_ins(status).any(|(state, _)| matches!(state, SignInState::LoggingIn { .. }));
+    Some(button(
+        theme,
+        format!("settings-add-account-{engine}"),
+        "Add new",
+        ButtonTone::Primary,
+        signing_in || controller.engines.busy.contains(&engine),
+        if engine == EngineId::Codex {
+            ViewAction::ChooseAccount
+        } else {
+            ViewAction::AddAccount(engine)
+        },
+        Rc::clone(emit),
+    ))
 }
 
 fn pooled_account(
@@ -649,14 +814,6 @@ fn pooled_account(
         )),
         emit,
     ));
-    content.extend(logging_in(
-        controller,
-        engine,
-        &pooled.sign_in,
-        &LoginTarget::Pooled(pooled.id.clone()),
-        theme,
-        emit,
-    ));
     let name = match &pooled.sign_in {
         SignInState::SignedIn { account, .. } => account.clone().unwrap_or_default(),
         SignInState::Unknown
@@ -665,6 +822,15 @@ fn pooled_account(
         | SignInState::Failed { .. } => String::new(),
     };
     Row::custom(name, "", content)
+}
+
+fn status_row(theme: &ArtisanTheme, copy: &str) -> Row<Element> {
+    Row::Accompanying(ui::row_of(
+        theme,
+        ui::typed(theme, ui::LABEL, Ink::Muted, copy),
+        None,
+        false,
+    ))
 }
 
 fn account(
@@ -694,7 +860,7 @@ fn account(
         SignInState::Failed { message } => blocks.push(Row::Accompanying(failure(
             theme,
             format!("settings-engine-account-error-{engine}"),
-            account_copy(status),
+            "Couldn't read the account status.".to_owned(),
             message,
         ))),
         SignInState::SignedOut if engine == EngineId::OpenCode => {
@@ -709,37 +875,17 @@ fn account(
                 true,
             )));
         }
-        SignInState::Unknown | SignInState::SignedOut | SignInState::LoggingIn { .. } => {
-            if controller.engines.api_key.is_none() || engine != EngineId::Codex {
-                blocks.push(Row::Accompanying(ui::row_of(
-                    theme,
-                    ui::typed(theme, ui::LABEL, Ink::Muted, account_copy(status)),
-                    None,
-                    false,
-                )));
-            }
-        }
+        SignInState::Unknown => blocks.push(status_row(theme, "Checking accounts…")),
+        SignInState::SignedOut => blocks.push(status_row(theme, "No accounts connected")),
+        SignInState::LoggingIn { .. } => blocks.push(status_row(theme, "Signing in…")),
     }
-    blocks.extend(
-        logging_in(
-            controller,
-            engine,
-            &status.sign_in,
-            &LoginTarget::Primary,
-            theme,
-            emit,
-        )
-        .map(Row::Accompanying),
-    );
     blocks.extend(
         status
             .accounts
             .iter()
+            .filter(|pooled| !matches!(pooled.sign_in, SignInState::LoggingIn { .. }))
             .map(|pooled| pooled_account(controller, engine, pooled, theme, emit)),
     );
-    if engine == EngineId::Codex {
-        blocks.extend(api_key_form(controller, theme, emit).map(Row::Accompanying));
-    }
     Section::new(
         Some("Accounts"),
         if engine == EngineId::Codex {
@@ -775,14 +921,6 @@ pub(crate) fn gear_entries(gear: &Gear) -> Vec<Entry<ViewAction>> {
             )
             .danger(),
         )],
-        Gear::AddAccount(engine) => vec![
-            Entry::Item(MenuItem::new(
-                ViewAction::AddAccount(*engine),
-                "Account",
-                Icon::User,
-            )),
-            Entry::Item(MenuItem::new(ViewAction::OpenApiKey, "API Key", Icon::Key)),
-        ],
         Gear::Computer(_) | Gear::Mcp(_) | Gear::Skill(_) | Gear::Memory(_) | Gear::Browser(_) => {
             Vec::new()
         }
@@ -846,20 +984,29 @@ pub fn setup(
     emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Option<Element> {
     let engine = status.engine;
+    let block = |form: Element| {
+        ui::centered_card(
+            theme,
+            ui::block(
+                ui::stack_gap(14.0)
+                    .child(ui::label(
+                        theme,
+                        format!("Sign in to {}", engine.display_name()),
+                    ))
+                    .child(form)
+                    .build(),
+            ),
+        )
+    };
     let mut forms = Vec::new();
-    for (state, target) in std::iter::once((&status.sign_in, LoginTarget::Primary)).chain(
-        status
-            .accounts
-            .iter()
-            .map(|a| (&a.sign_in, LoginTarget::Pooled(a.id.clone()))),
-    ) {
-        forms.extend(logging_in(controller, engine, state, &target, theme, emit));
+    for (state, target) in sign_ins(status) {
+        forms.extend(sign_in_form(controller, engine, state, &target, theme, emit).map(block));
         if let SignInState::Failed { message } = state {
             forms.push(ui::note(theme, message));
         }
     }
     if engine == EngineId::Codex {
-        forms.extend(api_key_form(controller, theme, emit));
+        forms.extend(api_key_form(controller, theme, emit).map(block));
     }
     (!forms.is_empty()).then(|| ui::stack(editor_ui::kit::Space::S8).children(forms).build())
 }

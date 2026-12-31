@@ -450,7 +450,19 @@ impl<'a> Page<'a> {
     }
 
     fn edit(&self, edit: &Edit) -> Section<Element> {
-        let (title, description, save) = Self::labels(edit);
+        let (title, _, _) = Self::labels(edit);
+        Section::new(
+            Some(title),
+            "",
+            Body::Editing(ui::card(
+                self.theme,
+                vec![ui::form_block(self.theme, self.fields(edit))],
+            )),
+        )
+    }
+
+    fn fields(&self, edit: &Edit) -> Vec<Element> {
+        let (_, description, save) = Self::labels(edit);
         let preparing = *edit == Edit::Picture && self.form.picture.chosen().is_none();
         let mut body = vec![ui::desc(
             self.theme,
@@ -522,11 +534,7 @@ impl<'a> Page<'a> {
             ));
         }
         body.push(controls.build());
-        Section::new(
-            Some(title),
-            "",
-            Body::Editing(ui::card(self.theme, vec![ui::form_block(self.theme, body)])),
-        )
+        body
     }
 }
 
@@ -537,7 +545,26 @@ pub(crate) fn editing(
     emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Option<Section<Element>> {
     let page = Page::of(controller, core, theme, emit);
-    page.form.edit.as_ref().map(|edit| page.edit(edit))
+    page.form
+        .edit
+        .as_ref()
+        .filter(|edit| **edit != Edit::AddPasskey)
+        .map(|edit| page.edit(edit))
+}
+
+pub(crate) fn passkey_form(
+    controller: &SettingsController,
+    core: &Core,
+    theme: &ArtisanTheme,
+    emit: &Rc<dyn Fn(ViewAction)>,
+) -> Option<Element> {
+    core.account().profile()?;
+    let page = Page::of(controller, core, theme, emit);
+    page.form
+        .edit
+        .as_ref()
+        .filter(|edit| **edit == Edit::AddPasskey)
+        .map(|edit| ui::stack_gap(14.0).children(page.fields(edit)).build())
 }
 
 pub(crate) fn profile_rows(

@@ -57,7 +57,12 @@ pub enum ViewAction {
     EngineUse(artisan_api::EngineId, String),
     EngineCode(artisan_api::EngineId),
     PooledCode(artisan_api::EngineId, artisan_api::AccountId),
+    ChooseAccount,
     AddAccount(artisan_api::EngineId),
+    DismissEngineAccount(
+        artisan_api::EngineId,
+        editor_ui::dialog::DialogDismissReason,
+    ),
     OpenApiKey,
     CancelApiKey,
     SaveApiKey,
@@ -257,7 +262,17 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
             return true;
         }
         ViewAction::OpenApiKey => controller.engines.open_api_key(),
-        ViewAction::CancelApiKey => controller.engines.api_key = None,
+        ViewAction::ChooseAccount => {
+            controller
+                .engines
+                .errors
+                .remove(&artisan_api::EngineId::Codex);
+            controller.engines.adding = Some(super::engines::Adding::Choosing);
+        }
+        ViewAction::DismissEngineAccount(engine, reason) => {
+            super::engine_view::dismiss_account(controller, core, engine, reason);
+        }
+        ViewAction::CancelApiKey => controller.engines.adding = None,
         ViewAction::SaveApiKey => {
             if let Some(key) = controller.engines.take_api_key() {
                 controller.engine_action(
@@ -291,6 +306,11 @@ pub fn dispatch(controller: &mut SettingsController, core: &mut Core, action: Vi
                     .and_then(|host| host.engines.get(&engine)),
             );
             controller.engine_action(core, engine, command);
+            controller.engines.adding = controller
+                .engines
+                .busy
+                .contains(&engine)
+                .then_some(super::engines::Adding::Starting(engine));
         }
         ViewAction::Manage(action) => {
             let wake = controller.wake_mailbox().sender();
@@ -611,13 +631,7 @@ pub fn build_with_account(
         controller,
         theme,
         content,
-        if page == SettingsPage::Section(SettingsSection::ModelOptions)
-            && controller.model_options.is_some()
-        {
-            "settings-edit-model-option".to_owned()
-        } else {
-            format!("settings-screen-{page:?}")
-        },
+        format!("settings-screen-{page:?}"),
         fit,
     )
 }
@@ -682,6 +696,16 @@ impl Scene<'_> {
         let SettingsPage::Engine(engine) = page.parent() else {
             return None;
         };
+        if self
+            .core
+            .active_host()
+            .and_then(|host| host.engines.get(&engine))
+            .is_some_and(|status| {
+                super::engine_view::shows_add_account_form(self.controller, status)
+            })
+        {
+            return None;
+        }
         self.controller.engines.errors.get(&engine).map(|problem| {
             ui::problem(self.theme, format!("engine-error-{engine}"), problem).build()
         })
@@ -881,7 +905,7 @@ impl Scene<'_> {
             ],
             SettingsPage::Memory => super::memory_view::sections(controller, host, theme, emit),
             SettingsPage::Section(S::ModelOptions) => {
-                super::model_options::sections(controller, host, theme, emit)
+                super::model_options::sections(host, theme, emit)
             }
             SettingsPage::Extensions => [S::McpServers, S::Skills, S::Browser]
                 .into_iter()
@@ -2581,7 +2605,7 @@ struct ViewSnapshot {
     engine_cancelling: std::collections::BTreeSet<artisan_api::EngineId>,
     engine_errors: std::collections::HashMap<artisan_api::EngineId, Problem>,
     engine_versions: std::collections::HashSet<artisan_api::EngineId>,
-    api_key_open: bool,
+    engine_adding: Option<std::mem::Discriminant<super::engines::Adding>>,
     skill_pending: std::collections::HashSet<String>,
     skill_error: Option<Problem>,
     engine_codes: std::collections::HashMap<artisan_api::EngineId, String>,
@@ -2706,7 +2730,11 @@ impl ViewSnapshot {
             engine_cancelling: controller.engines.cancelling.clone(),
             engine_errors: controller.engines.errors.clone(),
             engine_versions: controller.engines.choosing_version.clone(),
-            api_key_open: controller.engines.api_key.is_some(),
+            engine_adding: controller
+                .engines
+                .adding
+                .as_ref()
+                .map(std::mem::discriminant),
             skill_pending: controller.skill_pending.clone(),
             skill_error: controller.skill_error.clone(),
             engine_codes: controller
@@ -2850,9 +2878,7 @@ pub fn gear_menu(
             })
             .into_iter()
             .collect(),
-        Gear::Account(_) | Gear::PooledAccount(..) | Gear::AddAccount(_) => {
-            super::engine_view::gear_entries(&gear)
-        }
+        Gear::Account(_) | Gear::PooledAccount(..) => super::engine_view::gear_entries(&gear),
     };
     let pick = Rc::clone(&emit);
     Some((

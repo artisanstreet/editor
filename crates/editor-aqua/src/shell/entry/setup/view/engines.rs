@@ -280,7 +280,7 @@ impl Entry {
                     && matches!(status.install, InstallState::Installed { .. })
                     && !matches!(status.sign_in, SignInState::SignedIn { .. })
                     && !signing_in(status)
-                    && self.controller.engines.api_key.is_none()
+                    && self.controller.engines.api_key().is_none()
             })
             .map(|_| {
                 let emit = self.emit();

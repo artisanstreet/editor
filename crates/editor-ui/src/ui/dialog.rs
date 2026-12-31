@@ -337,6 +337,7 @@ impl DialogHost {
         let viewport_width = dialog.viewport_width;
         let dismiss = callback.clone();
         let render_theme = Rc::clone(&theme);
+        let pressed = Rc::new(std::cell::Cell::new(false));
         let rebuild: DialogRebuild = Rc::new(move |content, companion, space| {
             let dialog = Dialog {
                 id: id.clone(),
@@ -350,7 +351,7 @@ impl DialogHost {
                 frame,
                 companion,
             };
-            dialog_root(dialog, space)
+            dialog_root(dialog, space, &pressed)
         });
         let root = rebuild(dialog.content, dialog.companion, space);
         let mut options = popup_options();
@@ -421,7 +422,11 @@ impl DialogHost {
     }
 }
 
-fn dialog_root(mut dialog: Dialog, space: DialogSpace) -> Element {
+fn dialog_root(
+    mut dialog: Dialog,
+    space: DialogSpace,
+    pressed: &Rc<std::cell::Cell<bool>>,
+) -> Element {
     let dismiss = dialog.dismiss.clone().filter(|_| dialog.dismissible);
     let companion = dialog.companion.take();
     let strip = companion
@@ -436,15 +441,18 @@ fn dialog_root(mut dialog: Dialog, space: DialogSpace) -> Element {
         .child(dialog.build_panel(space.area.size()))
         .build();
     match dismiss {
-        Some(dismiss) => backdrop_events(root, dismiss),
+        Some(dismiss) => backdrop_events(root, Rc::clone(pressed), dismiss),
         None => root,
     }
 }
 
-fn backdrop_events(element: Element, dismiss: Rc<dyn Fn(DialogDismissReason)>) -> Element {
+fn backdrop_events(
+    element: Element,
+    pressed: Rc<std::cell::Cell<bool>>,
+    dismiss: Rc<dyn Fn(DialogDismissReason)>,
+) -> Element {
     use aqua_core::{InputEvent, PointerButton};
     use aqua_ui::input::{EventPhase, InputKind, InputResponse, RoutedInput};
-    let pressed = Rc::new(std::cell::Cell::new(false));
     let down = Rc::clone(&pressed);
     element
         .on_input(InputKind::PointerDown, EventPhase::Bubble, move |event| {

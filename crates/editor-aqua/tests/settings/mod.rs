@@ -516,11 +516,9 @@ fn host_bound_pages_show_their_content_once_a_host_is_connected() {
 #[test]
 fn a_settings_field_takes_focus_far_from_its_short_placeholder() {
     use aqua_core::{InputEvent, Point, PointerButton, PointerEvent, PointerKind};
-    use aqua_text::{SharedFonts, SharedRuns};
     use aqua_ui::tree::NodeKind;
     use editor_aqua::core::{Screen, SettingsPage};
-    use editor_aqua::settings::{about::BuildInfo, controller::SettingsController, view::build};
-    use editor_aqua::ui::theme::ArtisanTheme;
+    use editor_aqua::settings::controller::SettingsController;
 
     let dir = tempfile::tempdir().unwrap();
     let mut core = test_support::editor::core::test_core(dir.path());
@@ -534,22 +532,9 @@ fn a_settings_field_takes_focus_far_from_its_short_placeholder() {
     core.navigate(Screen::Settings(SettingsPage::Extensions));
     controller.sync(&mut core);
     controller.open_mcp(None);
-    let page = build(
-        &controller,
-        &core,
-        &ArtisanTheme::resolved(),
-        &BuildInfo::default(),
-        aqua_core::Size::new(900.0, 700.0),
-        true,
-        std::rc::Rc::new(|_| {}),
-    );
-    let fonts = SharedFonts::new();
-    editor_aqua::ui::fonts::register_bundled_fonts(&fonts);
-    let mut app = aqua::UiApp::new(fonts, SharedRuns::new());
-    app.mount(|_| page).expect("mount the test view");
-    app.set_viewport(900.0, 700.0, 1.0);
-    app.build_frame().unwrap();
-    let mut pending = vec![app.tree().root().unwrap()];
+    let mut app = render_settings(&controller, &core, std::rc::Rc::new(|_| {}));
+    let program = test_support::editor::ui::node_with_key(&app, "settings-mcp-field-1");
+    let mut pending = vec![program];
     let mut field = None;
     while let (Some(id), None) = (pending.pop(), field) {
         let node = app.tree().get(id).unwrap();
@@ -1037,6 +1022,7 @@ fn render_settings(
     use aqua_text::{SharedFonts, SharedRuns};
     use editor_aqua::settings::{about::BuildInfo, view::build};
     use editor_aqua::ui::theme::ArtisanTheme;
+    let dialog_emit = std::rc::Rc::clone(&emit);
     let view = build(
         controller,
         core,
@@ -1045,11 +1031,25 @@ fn render_settings(
         aqua_core::Size::new(900.0, 2400.0),
         true,
         emit,
-    );
+    )
+    .with_key(editor_aqua::settings::form_dialog::OWNER);
     let mut app = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
     app.mount(|_| view).expect("the test view mounts");
     app.set_viewport(900.0, 2400.0, 1.0);
     app.build_frame().expect("the test frame builds");
+    let mounting = editor_aqua::settings::form_dialog::FormDialog::default().mount(
+        &mut app,
+        controller,
+        core,
+        &ArtisanTheme::resolved(),
+        &dialog_emit,
+    );
+    assert_eq!(
+        mounting,
+        editor_aqua::settings::form_dialog::Mounting::Settled,
+        "the page is laid out before its dialog opens"
+    );
+    app.build_frame().expect("the test dialog builds");
     app
 }
 
@@ -1176,13 +1176,17 @@ fn engine_sign_in_can_be_cancelled_while_busy_and_enter_submits_the_code() {
         dispatch(&mut settings, &mut core, action);
     }
     assert!(settings.engines.cancelling.contains(&engine));
-    let texts = test_support::editor::ui::painted_texts(&render_settings(
-        &settings,
-        &core,
-        Rc::clone(&emit),
-    ));
-    assert!(texts.iter().any(|text| text == "Cancelling…"), "{texts:?}");
+    assert!(
+        !test_support::editor::ui::painted_texts(&render_settings(
+            &settings,
+            &core,
+            Rc::clone(&emit),
+        ))
+        .iter()
+        .any(|text| text == "Add an account")
+    );
 
+    settings.engines.cancelling.remove(&engine);
     settings.engines.busy.remove(&engine);
     settings
         .engines
@@ -1221,6 +1225,86 @@ fn engine_sign_in_can_be_cancelled_while_busy_and_enter_submits_the_code() {
             .text(),
         ""
     );
+}
+
+#[test]
+fn adding_an_account_stays_in_its_dialog_until_it_finishes_or_is_closed() {
+    use artisan_api::{EngineId, EngineStatus};
+    use editor_aqua::core::{Screen, SettingsPage};
+    use editor_aqua::settings::{
+        controller::SettingsController,
+        view::{ViewAction, dispatch},
+    };
+    use editor_aqua::ui::dialog::DialogDismissReason;
+    use serde_json::json;
+    use std::{cell::RefCell, rc::Rc};
+    let dir = tempfile::tempdir().unwrap();
+    let mut core = test_support::editor::core::test_core(dir.path());
+    let (_silent, id) = silent_host(&mut core, "Desk");
+    let engine = EngineId::Claude;
+    let url = "https://claude.ai/oauth/authorize?state=abc";
+    let status: EngineStatus = serde_json::from_value(json!({
+        "engine": engine,
+        "install": {"state": "installed", "version": "1.0.0"},
+        "sign_in": {"state": "signed_in", "account": "sam@example.com"},
+        "accounts": [{
+            "id": "second",
+            "sign_in": {"state": "logging_in", "url": url, "accepts_code": true},
+        }],
+        "models": [],
+    }))
+    .unwrap();
+    core.host_mut(&id).unwrap().engines.insert(engine, status);
+    core.navigate(Screen::Settings(SettingsPage::Engine(engine)));
+    let mut settings = SettingsController::default();
+    settings.sync(&mut core);
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&actions);
+    let mut app = render_settings(
+        &settings,
+        &core,
+        Rc::new(move |action| sink.borrow_mut().push(action)),
+    );
+    let texts = test_support::editor::ui::painted_texts(&app);
+    assert_eq!(
+        texts.iter().filter(|text| *text == "Active").count(),
+        1,
+        "{texts:?}"
+    );
+    test_support::editor::ui::click(&mut app, &format!("settings-engine-copy-link-{engine}"));
+    test_support::editor::ui::click(&mut app, &format!("settings-engine-open-{engine}"));
+    let sent: Vec<_> = actions.borrow_mut().drain(..).collect();
+    assert!(
+        matches!(
+            sent.as_slice(),
+            [ViewAction::CopyText(copied), ViewAction::OpenUrl(opened)]
+                if copied == url && opened == url
+        ),
+        "{sent:?}"
+    );
+
+    dispatch(
+        &mut settings,
+        &mut core,
+        ViewAction::DismissEngineAccount(engine, DialogDismissReason::Backdrop),
+    );
+    let emit: Rc<dyn Fn(ViewAction)> = Rc::new(|_| {});
+    let shown = |settings: &SettingsController, core: &editor_aqua::core::Core| {
+        test_support::editor::ui::painted_texts(&render_settings(settings, core, Rc::clone(&emit)))
+            .iter()
+            .any(|text| text == "Add an account")
+    };
+    assert!(
+        shown(&settings, &core),
+        "a stray press beside the dialog keeps the sign-in"
+    );
+    dispatch(
+        &mut settings,
+        &mut core,
+        ViewAction::DismissEngineAccount(engine, DialogDismissReason::CloseButton),
+    );
+    assert!(settings.engines.cancelling.contains(&engine));
+    assert!(!shown(&settings, &core), "closing the dialog cancels it");
 }
 
 #[test]

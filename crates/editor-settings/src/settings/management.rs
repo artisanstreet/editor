@@ -2,7 +2,7 @@
 mod browser_picture;
 pub mod picture;
 mod view;
-pub(crate) use view::{editing, profile_rows, sections};
+pub(crate) use view::{editing, passkey_form, profile_rows, sections};
 
 use artisan_account::network::{
     passkeys::PasskeyId,

@@ -194,6 +194,40 @@ pub fn actions() -> Container {
     )
 }
 
+pub(crate) fn halves(gap: f32, left: Element, right: Element) -> Element {
+    let half = |side: Element| {
+        side.style(
+            Style::new()
+                .width(Length::Pct(50.0))
+                .min_width(Length::Px(0.0))
+                .flex_shrink(1.0),
+        )
+    };
+    inline(gap)
+        .width(Length::Pct(100.0))
+        .child(half(left))
+        .child(half(right))
+        .build()
+}
+
+pub(crate) fn footer(start: Option<Element>, end: Element) -> Element {
+    Container::new()
+        .width(Length::Pct(100.0))
+        .style(
+            Style::new()
+                .gap(8.0)
+                .align(AlignItems::CENTER)
+                .justify(if start.is_some() {
+                    JustifyContent::SPACE_BETWEEN
+                } else {
+                    JustifyContent::END
+                }),
+        )
+        .children(start)
+        .child(end)
+        .build()
+}
+
 pub(crate) fn fixed(child: Element) -> Element {
     fixed_to(CONTROL_WIDTH, child)
 }
@@ -400,6 +434,18 @@ pub fn card(theme: &ArtisanTheme, blocks: Vec<Element>) -> Element {
     card_box(theme, blocks).build()
 }
 
+pub(crate) fn centered_card(theme: &ArtisanTheme, body: Element) -> Element {
+    Container::column()
+        .width(Length::Pct(100.0))
+        .style(Style::new().align(AlignItems::CENTER))
+        .child(
+            card_box(theme, vec![body])
+                .style(Style::new().max_width(Length::Px(440.0)))
+                .build(),
+        )
+        .build()
+}
+
 pub(crate) fn filled_card(theme: &ArtisanTheme, body: Element, footer: Element) -> Element {
     card_box(theme, vec![body, footer])
         .style(Style::new().flex_grow(1.0))
@@ -539,7 +585,7 @@ pub(crate) fn callout(theme: &ArtisanTheme, tone: Tone, value: impl Into<String>
     Surface::Callout(tone).build(theme, vec![words])
 }
 
-pub(crate) fn otp(theme: &ArtisanTheme, code: &str) -> Element {
+pub(crate) fn otp(theme: &ArtisanTheme, code: &str, name: &str) -> Element {
     const DIGIT: Type = Type::mono(20.0, 24.0, 500);
     let carve = Carve::of(theme);
     let width = if code.len() > 9 { 25.0 } else { 38.0 };
@@ -572,7 +618,7 @@ pub(crate) fn otp(theme: &ArtisanTheme, code: &str) -> Element {
         .style(Style::new().justify(JustifyContent::CENTER))
         .children(cells)
         .build()
-        .aria_label(format!("Pairing code {code}"))
+        .aria_label(format!("{name} {code}"))
 }
 
 pub(crate) fn input(theme: &ArtisanTheme, field: Element) -> Element {

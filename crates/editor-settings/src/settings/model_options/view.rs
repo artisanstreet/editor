@@ -134,7 +134,7 @@ impl View<'_> {
         }
         let add = self.button(
             "model-option-add",
-            "Add rule",
+            "Add new",
             ButtonTone::Primary,
             false,
             Action::Open(host.instance(), Box::new(Edit::add(rules))),
@@ -263,7 +263,7 @@ impl View<'_> {
             .build()
     }
 
-    fn confirmation(&self, name: &str) -> Section<Element> {
+    fn confirmation(&self, name: &str) -> Element {
         let remove = Rc::clone(self.emit);
         let actions = ui::actions()
             .child(self.button(
@@ -282,23 +282,19 @@ impl View<'_> {
                 move || remove(ViewAction::ModelOptions(Action::Delete)),
             ))
             .build();
-        Section::rows(
-            "Delete rule?",
-            vec![Row::Accompanying(ui::form_block(
-                self.theme,
-                vec![ui::label(self.theme, name), actions],
-            ))],
-        )
+        ui::stack_gap(16.0)
+            .child(ui::label(self.theme, format!("Delete “{name}”?")))
+            .child(actions)
+            .build()
     }
 
-    fn editor(&self, form: &Form, host: &HostData) -> Section<Element> {
+    fn editor(&self, form: &Form, host: &HostData) -> Element {
         if matches!(form.state, State::Confirming)
             && let Some(original) = form.edit.previous()
         {
             return self.confirmation(&original.name);
         }
         let mut rows = self.fields(form, &form.catalog);
-        let existing = matches!(form.edit.slot, Slot::Existing { .. });
         if let Slot::Existing { destination, .. } = form.edit.slot
             && form.edit.original.len() > 1
         {
@@ -314,29 +310,7 @@ impl View<'_> {
         } else if let State::Problem(error) = &form.state {
             rows.push(ui::callout(self.theme, Tone::Danger, message(error)));
         }
-        rows.push(
-            ui::actions()
-                .child(self.button(
-                    "model-option-cancel",
-                    "Cancel",
-                    ButtonTone::Quiet,
-                    false,
-                    Action::Cancel,
-                ))
-                .child(self.button(
-                    "model-option-save",
-                    "Save",
-                    ButtonTone::Primary,
-                    changed,
-                    Action::Save,
-                ))
-                .build(),
-        );
-        Section::rows(
-            if existing { "Edit rule" } else { "New rule" },
-            vec![Row::Accompanying(ui::form_block(self.theme, rows))],
-        )
-        .action(existing.then(|| {
+        let remove = form.edits_existing().then(|| {
             self.button(
                 "model-option-remove",
                 "Delete…",
@@ -344,7 +318,25 @@ impl View<'_> {
                 changed,
                 Action::AskDelete,
             )
-        }))
+        });
+        let finish = ui::actions()
+            .child(self.button(
+                "model-option-cancel",
+                "Cancel",
+                ButtonTone::Quiet,
+                false,
+                Action::Cancel,
+            ))
+            .child(self.button(
+                "model-option-save",
+                "Save",
+                ButtonTone::Primary,
+                changed,
+                Action::Save,
+            ))
+            .build();
+        rows.push(ui::footer(remove, finish));
+        ui::stack_gap(14.0).children(rows).build()
     }
 }
 
@@ -374,14 +366,19 @@ fn message(error: &EditError) -> String {
 }
 
 pub(crate) fn sections(
-    controller: &SettingsController,
     host: &HostData,
     theme: &ArtisanTheme,
     emit: &Rc<dyn Fn(ViewAction)>,
 ) -> Vec<Section<Element>> {
     let view = View { theme, emit };
-    vec![match &controller.model_options {
-        Some(form) => view.editor(form, host),
-        None => view.list(host),
-    }]
+    vec![view.list(host)]
+}
+
+pub(crate) fn form(
+    form: &Form,
+    host: &HostData,
+    theme: &ArtisanTheme,
+    emit: &Rc<dyn Fn(ViewAction)>,
+) -> Element {
+    View { theme, emit }.editor(form, host)
 }
