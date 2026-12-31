@@ -298,7 +298,9 @@ pub(super) fn page(
     let picture = match prefs.quality {
         Quality::Clarity => "Lossless text and colour at up to 60 fps.",
         Quality::Balanced => "Up to 90 fps. Moving areas sharpen when they stop.",
-        Quality::Competitive => "Stronger compression for fast motion at up to 240 fps.",
+        Quality::Competitive => {
+            "Stronger compression for fast motion, as fast as the remote screen refreshes."
+        }
         Quality::Native => "Lossless updates at up to 120 fps on a fast connection.",
     };
     let keyboard = match prefs.keyboard {
