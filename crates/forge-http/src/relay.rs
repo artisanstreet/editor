@@ -960,9 +960,16 @@ fn spawn_admission(
     let machine = connection.peer.machine.clone();
     let secret = connection.peer.machine_secret;
     let client_key = *confirm.client_key();
+    let client_ml_dsa_hash = confirm.ml_dsa_hash();
     connection.admissions.spawn(async move {
         let verified = core
-            .verify_relay_peer(&machine, &secret, &client_key, admission)
+            .verify_relay_peer(
+                &machine,
+                &secret,
+                &client_key,
+                client_ml_dsa_hash.as_deref(),
+                admission,
+            )
             .await
             .map_err(|source| ChannelError::Peer { channel, source });
         Admission {

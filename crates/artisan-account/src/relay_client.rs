@@ -19,10 +19,12 @@ use tokio_util::sync::CancellationToken;
 
 use crate::ids::is_valid_id;
 use crate::{
-    AuthenticateFrame, ChannelCtx, ChannelId, CoreSessionClient, Frame, FrameError, FrameKind,
-    HelloFrame, KeyExchange, MachineKeyError, MachineKeypair, NoiseChannel, NoiseError,
-    PROTOCOL_VERSION, RelayErrorCode, RelayHop, ServerFrame, SessionToken, network::NetworkError,
-    network::RelayTicket, sign_relay_admission,
+    AuthenticateFrame, ChannelCtx, ChannelId, CoreSessionClient, ForgeKeys, Frame, FrameError,
+    FrameKind, HelloFrame, KeyExchange, MachineKeyError, MachineKeypair, MlDsaKey, NoiseChannel,
+    NoiseError, PROTOCOL_VERSION, RelayErrorCode, RelayHop, ServerFrame, SessionToken, TicketKey,
+    network::NetworkError,
+    network::{EnrolledKeys, RelayTicket},
+    sign_relay_admission,
 };
 
 #[cfg(target_arch = "wasm32")]
@@ -56,6 +58,8 @@ pub enum ConnectRelayError {
     ForgeKey(#[source] base64::DecodeError),
     #[error("the Forge's enrolled key has {bytes} bytes, not 32")]
     ForgeKeyLength { bytes: usize },
+    #[error("read the Forge's registered ML-DSA-65 key")]
+    ForgeMlDsaKey(#[source] crate::MlDsaKeyError),
     #[error("open the unary Relay channel")]
     Open(#[source] OpenChannelError),
 }
@@ -383,7 +387,7 @@ impl ConnectRelayError {
     pub fn relay_close(&self) -> Option<RelayClose> {
         match self {
             Self::Open(error) => error.relay_close(),
-            Self::ForgeKey(_) | Self::ForgeKeyLength { .. } => None,
+            Self::ForgeKey(_) | Self::ForgeKeyLength { .. } | Self::ForgeMlDsaKey(_) => None,
         }
     }
 }
@@ -467,14 +471,14 @@ impl TicketIssuer {
     async fn ticket(
         &self,
         target_machine_id: &str,
-        cnf_x_b64u: &str,
+        key: &TicketKey,
     ) -> Result<RelayTicket, NetworkError> {
         match self {
             Self::Person { core, session } | Self::Editor { core, session, .. } => {
-                core.issue_relay_ticket(session, target_machine_id, cnf_x_b64u)
+                core.issue_relay_ticket(session, target_machine_id, key)
                     .await
             }
-            Self::Machine { core, .. } => core.dial_ticket(target_machine_id, cnf_x_b64u).await,
+            Self::Machine { core, .. } => core.dial_ticket(target_machine_id, key).await,
         }
     }
 }
@@ -590,11 +594,10 @@ impl RelayClient {
         account_id: &str,
         machine_id: &str,
         admission: InitialTicket<'_>,
-        forge_ed25519_b64u: &str,
+        enrolled: EnrolledKeys<'_>,
         issuer: TicketIssuer,
     ) -> Result<Self, ConnectRelayError> {
-        let mut client =
-            Self::prepare(carrier, account_id, machine_id, forge_ed25519_b64u, issuer)?;
+        let mut client = Self::prepare(carrier, account_id, machine_id, enrolled, issuer)?;
         client.establish(admission).await?;
         Ok(client)
     }
@@ -603,15 +606,23 @@ impl RelayClient {
         carrier: Carrier,
         account_id: &str,
         machine_id: &str,
-        forge_ed25519_b64u: &str,
+        enrolled: EnrolledKeys<'_>,
         issuer: TicketIssuer,
     ) -> Result<Self, ConnectRelayError> {
         let forge_key = URL_SAFE_NO_PAD
-            .decode(forge_ed25519_b64u)
+            .decode(enrolled.ed25519_x)
             .map_err(ConnectRelayError::ForgeKey)?;
         let forge_pub: [u8; 32] = forge_key
             .try_into()
             .map_err(|key: Vec<u8>| ConnectRelayError::ForgeKeyLength { bytes: key.len() })?;
+        let forge = ForgeKeys {
+            ed25519: forge_pub,
+            ml_dsa: enrolled
+                .ml_dsa
+                .map(MlDsaKey::parse)
+                .transpose()
+                .map_err(ConnectRelayError::ForgeMlDsaKey)?,
+        };
         let route = Arc::new(Route {
             presence: std::sync::Mutex::new(None),
             gate: RedialGate::default(),
@@ -620,7 +631,7 @@ impl RelayClient {
             carrier,
             account: account_id.to_owned(),
             machine: machine_id.to_owned(),
-            forge_pub,
+            forge,
             hybrid_seen: std::sync::atomic::AtomicBool::new(false),
             issuer,
         });
@@ -653,7 +664,7 @@ impl RelayClient {
             carrier,
             account: self.route.account.clone(),
             machine: self.route.machine.clone(),
-            forge_pub: self.route.forge_pub,
+            forge: self.route.forge.clone(),
             hybrid_seen: std::sync::atomic::AtomicBool::new(self.route.spoke_hybrid()),
             issuer: self.route.issuer.clone(),
         }))
@@ -703,12 +714,12 @@ impl RelayClient {
         relay_base_url: &str,
         account_id: &str,
         machine_id: &str,
-        forge_ed25519_b64u: &str,
+        enrolled: EnrolledKeys<'_>,
         issuer: TicketIssuer,
     ) -> Result<Self, DialRelayError> {
         let keypair = MachineKeypair::generate().map_err(DialRelayError::Key)?;
         let ticket = issuer
-            .ticket(machine_id, &keypair.public_b64u())
+            .ticket(machine_id, &keypair.ticket_key(enrolled.attestation()))
             .await
             .map_err(|source| DialRelayError::Ticket {
                 machine: machine_id.to_owned(),
@@ -724,7 +735,7 @@ impl RelayClient {
                 ticket: &ticket.ticket,
                 cnf_secret: keypair.secret(),
             },
-            forge_ed25519_b64u,
+            enrolled,
             issuer,
         )
         .await
@@ -1090,7 +1101,7 @@ struct Route {
     carrier: Carrier,
     account: String,
     machine: String,
-    forge_pub: [u8; 32],
+    forge: ForgeKeys,
     hybrid_seen: std::sync::atomic::AtomicBool,
     issuer: TicketIssuer,
 }
@@ -1170,7 +1181,7 @@ impl Route {
     }
 
     fn may_fall_back(&self, error: &OpenChannelError) -> bool {
-        error.failure.peer_is_classical() && !self.spoke_hybrid()
+        error.failure.peer_is_classical() && !self.spoke_hybrid() && self.forge.ml_dsa.is_none()
     }
 
     async fn open_once(
@@ -1186,7 +1197,7 @@ impl Route {
             MachineKeypair::generate().map_err(|source| opening(OpenFailure::Key(source)))?;
         let ticket = self
             .issuer
-            .ticket(&self.machine, &keypair.public_b64u())
+            .ticket(&self.machine, &keypair.ticket_key(self.forge.attestation()))
             .await
             .map_err(|source| {
                 if let Some(close) = RelayClose::of_ticket_refusal(&source) {
@@ -1307,7 +1318,7 @@ impl Route {
             reassembly: Reassembly::new(),
             stream_decoder: None,
         };
-        conn.handshake(cnf_secret, &self.forge_pub)
+        conn.handshake(cnf_secret, &self.forge)
             .await
             .map_err(OpenFailure::Handshake)?;
         if exchange == KeyExchange::Hybrid {
@@ -1383,7 +1394,7 @@ impl Conn {
     async fn handshake(
         &mut self,
         cnf_secret: &[u8; 32],
-        forge_pub: &[u8; 32],
+        forge: &ForgeKeys,
     ) -> Result<(), ExchangeError> {
         let mut first = Vec::new();
         self.noise.next_handshake_message(&mut first)?;
@@ -1393,10 +1404,12 @@ impl Conn {
         let mut third = Vec::new();
         self.noise.next_handshake_message(&mut third)?;
         self.send_raw(&third)?;
-        let confirm = self.noise.emit_initiator_confirm(cnf_secret)?;
+        let confirm = self
+            .noise
+            .emit_initiator_confirm(cnf_secret, forge.attestation())?;
         self.send_raw(&confirm)?;
         let reply = self.next_data().await?;
-        self.noise.receive_responder_confirm(&reply, forge_pub)?;
+        self.noise.receive_responder_confirm(&reply, forge)?;
         Ok(())
     }
 

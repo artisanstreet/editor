@@ -148,6 +148,7 @@ pub struct RelayDialRequest {
     pub(crate) account_id: String,
     pub(crate) machine_id: String,
     pub(crate) forge_ed25519_b64u: String,
+    pub(crate) forge_ml_dsa_key: Option<String>,
     pub(crate) ticket: String,
     pub(crate) cnf_secret: [u8; 32],
     pub(crate) endpoints: Vec<artisan_account::endpoint::Endpoint>,
@@ -233,11 +234,11 @@ pub(crate) async fn open_relay(
             machine: machine_id.clone(),
             source,
         })?;
-    let public = keypair.public_b64u();
+    let ticket_key = keypair.ticket_key(machine.enrolled_keys().attestation());
     let ticket = run_http({
         let (core, session, machine_id) = (core.clone(), session.clone(), machine.id.clone());
         async move {
-            core.issue_relay_ticket(&session, &machine_id, &public)
+            core.issue_relay_ticket(&session, &machine_id, &ticket_key)
                 .await
         }
     })
@@ -250,6 +251,7 @@ pub(crate) async fn open_relay(
         account_id,
         machine_id: machine.id,
         forge_ed25519_b64u: machine.public_key.x,
+        forge_ml_dsa_key: machine.ml_dsa_key,
         ticket: ticket.ticket,
         cnf_secret: *keypair.secret(),
         endpoints: machine.endpoints,

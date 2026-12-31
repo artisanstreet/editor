@@ -199,7 +199,7 @@ impl ForgeClient {
             },
             account,
             &machine.id,
-            &machine.public_key.x,
+            machine.enrolled_keys(),
             TicketIssuer::Editor {
                 core,
                 session,

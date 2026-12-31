@@ -214,6 +214,8 @@ pub struct MachineEntry {
     pub id: String,
     pub label: String,
     pub public_key: Jwk,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ml_dsa_key: Option<String>,
     pub created_at: String,
     #[serde(default)]
     pub revoked_at: Option<String>,
@@ -229,6 +231,8 @@ struct RelayTicketRequest {
     machine_id: String,
     #[serde(rename = "cnfPubX")]
     cnf_pub_x: String,
+    #[serde(rename = "cnfMlDsaHash", skip_serializing_if = "Option::is_none")]
+    cnf_ml_dsa_hash: Option<String>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -701,13 +705,14 @@ impl CoreSessionClient {
         &self,
         session: &SessionToken,
         target_machine_id: &str,
-        cnf_x_b64u: &str,
+        key: &crate::TicketKey,
     ) -> Result<RelayTicket, NetworkError> {
         self.post(
             "/v1/relay/ticket",
             &RelayTicketRequest {
                 machine_id: target_machine_id.to_owned(),
-                cnf_pub_x: cnf_x_b64u.to_owned(),
+                cnf_pub_x: key.ed25519_x.clone(),
+                cnf_ml_dsa_hash: key.ml_dsa_hash.clone(),
             },
             Some(session),
             "issue the Relay admission ticket",
@@ -719,6 +724,42 @@ impl CoreSessionClient {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClaimedEnrollment {
     enrollment_id: String,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct EnrolledKeys<'a> {
+    pub ed25519_x: &'a str,
+    pub ml_dsa: Option<&'a str>,
+}
+
+impl EnrolledKeys<'_> {
+    #[must_use]
+    pub const fn attestation(&self) -> crate::Attestation {
+        match self.ml_dsa {
+            Some(_) => crate::Attestation::WithMlDsa,
+            None => crate::Attestation::Ed25519,
+        }
+    }
+}
+
+impl MachineEntry {
+    #[must_use]
+    pub fn enrolled_keys(&self) -> EnrolledKeys<'_> {
+        EnrolledKeys {
+            ed25519_x: &self.public_key.x,
+            ml_dsa: self.ml_dsa_key.as_deref(),
+        }
+    }
+}
+
+impl ReachableMachine {
+    #[must_use]
+    pub fn enrolled_keys(&self) -> EnrolledKeys<'_> {
+        EnrolledKeys {
+            ed25519_x: &self.key_x,
+            ml_dsa: self.ml_dsa_key.as_deref(),
+        }
+    }
 }
 
 pub struct MachineCredential {
@@ -752,6 +793,7 @@ pub struct ReachableMachine {
     pub id: String,
     pub label: String,
     pub key_x: String,
+    pub ml_dsa_key: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -829,6 +871,7 @@ impl CoreMachineClient {
                 id: machine.id,
                 label: machine.label,
                 key_x: machine.public_key.x,
+                ml_dsa_key: machine.ml_dsa_key,
             })
             .collect())
     }
@@ -854,13 +897,14 @@ impl CoreMachineClient {
     pub(crate) async fn dial_ticket(
         &self,
         target_machine_id: &str,
-        cnf_x_b64u: &str,
+        key: &crate::TicketKey,
     ) -> Result<RelayTicket, NetworkError> {
         let action = "issue a Relay ticket to reach another machine";
         let path = "/v1/relay/ticket";
         let body = serde_json::to_vec(&RelayTicketRequest {
             machine_id: target_machine_id.to_owned(),
-            cnf_pub_x: cnf_x_b64u.to_owned(),
+            cnf_pub_x: key.ed25519_x.clone(),
+            cnf_ml_dsa_hash: key.ml_dsa_hash.clone(),
         })
         .expect("invariant: a relay ticket request always encodes as JSON");
         let request = self.signed(

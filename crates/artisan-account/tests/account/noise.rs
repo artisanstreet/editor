@@ -18,6 +18,20 @@ fn cnf_public(secret: &[u8; 32]) -> [u8; 32] {
         .to_bytes()
 }
 
+const fn classical_forge(ed25519: [u8; 32]) -> ForgeKeys {
+    ForgeKeys {
+        ed25519,
+        ml_dsa: None,
+    }
+}
+
+fn registered_forge(secret: &[u8; 32]) -> ForgeKeys {
+    ForgeKeys {
+        ed25519: cnf_public(secret),
+        ml_dsa: Some(MlDsaPair::beside_ed25519(secret).key()),
+    }
+}
+
 const INIT_STATIC: [u8; 32] = [0x11; 32];
 const RESP_STATIC: [u8; 32] = [0x22; 32];
 const CNF_INIT: [u8; 32] = [0x33; 32];
@@ -56,7 +70,9 @@ fn open_pair() -> (NoiseChannel, NoiseChannel) {
 }
 
 fn confirmed((mut init, mut resp): (NoiseChannel, NoiseChannel)) -> (NoiseChannel, NoiseChannel) {
-    let c1 = init.emit_initiator_confirm(&CNF_INIT).unwrap();
+    let c1 = init
+        .emit_initiator_confirm(&CNF_INIT, Attestation::Ed25519)
+        .unwrap();
     let parsed = resp.receive_initiator_confirm(&c1).unwrap();
     assert_eq!(
         parsed.client_key(),
@@ -65,7 +81,7 @@ fn confirmed((mut init, mut resp): (NoiseChannel, NoiseChannel)) -> (NoiseChanne
     );
     resp.accept_initiator_confirm(&parsed).unwrap();
     let c2 = resp.emit_responder_confirm(&CNF_RESP).unwrap();
-    init.receive_responder_confirm(&c2, &cnf_public(&CNF_RESP))
+    init.receive_responder_confirm(&c2, &classical_forge(cnf_public(&CNF_RESP)))
         .unwrap();
     assert_eq!(
         (init.phase(), resp.phase()),
@@ -129,6 +145,53 @@ fn a_handshake_whose_encapsulated_secret_was_swapped_never_opens() {
 }
 
 #[test]
+fn a_registered_forge_and_its_client_prove_both_of_their_keys() {
+    let (mut init, mut resp) = shaken();
+    let c1 = init
+        .emit_initiator_confirm(&CNF_INIT, Attestation::WithMlDsa)
+        .unwrap();
+    let parsed = resp.receive_initiator_confirm(&c1).unwrap();
+    assert_eq!(
+        parsed.ml_dsa_hash(),
+        Some(MlDsaPair::beside_ed25519(&CNF_INIT).key().hash())
+    );
+    resp.accept_initiator_confirm(&parsed).unwrap();
+    let c2 = resp.emit_responder_confirm(&CNF_RESP).unwrap();
+    init.receive_responder_confirm(&c2, &registered_forge(&CNF_RESP))
+        .unwrap();
+    assert_eq!((init.phase(), resp.phase()), (Phase::Open, Phase::Open));
+}
+
+#[test]
+fn a_registered_forge_impersonated_with_only_its_ed25519_key_is_refused() {
+    for attestation in [Attestation::Ed25519, Attestation::WithMlDsa] {
+        let (mut init, mut resp) = shaken();
+        let c1 = init.emit_initiator_confirm(&CNF_INIT, attestation).unwrap();
+        let parsed = resp.receive_initiator_confirm(&c1).unwrap();
+        resp.accept_initiator_confirm(&parsed).unwrap();
+        let c2 = resp.emit_responder_confirm(&CNF_RESP).unwrap();
+        let forge = ForgeKeys {
+            ed25519: cnf_public(&CNF_RESP),
+            ml_dsa: Some(MlDsaPair::beside_ed25519(&[0x77; 32]).key()),
+        };
+        init.receive_responder_confirm(&c2, &forge).unwrap_err();
+        assert_eq!(init.phase(), Phase::Closed);
+    }
+}
+
+#[test]
+fn a_client_confirm_with_a_swapped_ml_dsa_key_is_refused() {
+    let (mut init, mut resp) = shaken();
+    let c1 = init
+        .emit_initiator_confirm(&CNF_INIT, Attestation::WithMlDsa)
+        .unwrap();
+    let mut parsed = resp.receive_initiator_confirm(&c1).unwrap();
+    parsed.ml_dsa.as_mut().unwrap().key = MlDsaPair::beside_ed25519(&[0x77; 32]).key();
+    resp.accept_initiator_confirm(&parsed).unwrap_err();
+    assert_eq!(resp.phase(), Phase::Closed);
+}
+
+#[test]
 fn data_before_confirmation_is_rejected() {
     let (mut init, mut resp) = shaken();
     assert!(init.seal(b"x").is_err(), "initiator sealed before confirm");
@@ -157,7 +220,9 @@ fn replay_destroys_the_session() {
 #[test]
 fn tampered_confirm_is_rejected() {
     let (mut init, mut resp) = shaken();
-    let mut c1 = init.emit_initiator_confirm(&CNF_INIT).unwrap();
+    let mut c1 = init
+        .emit_initiator_confirm(&CNF_INIT, Attestation::Ed25519)
+        .unwrap();
     let last = c1.len() - 1;
     c1[last] ^= 0x01;
     assert!(
@@ -170,11 +235,14 @@ fn tampered_confirm_is_rejected() {
 #[test]
 fn a_confirm_naming_a_key_other_than_its_signer_is_rejected() {
     let (mut init, mut resp) = shaken();
-    let c1 = init.emit_initiator_confirm(&CNF_INIT).unwrap();
+    let c1 = init
+        .emit_initiator_confirm(&CNF_INIT, Attestation::Ed25519)
+        .unwrap();
     let parsed = resp.receive_initiator_confirm(&c1).unwrap();
     let impostor = InitiatorConfirm {
         client_key: cnf_public(&[0x09; 32]),
         signature: parsed.signature,
+        ml_dsa: None,
     };
     assert!(
         resp.accept_initiator_confirm(&impostor).is_err(),
@@ -280,7 +348,9 @@ fn relay_vectors_reproduce_byte_exact() {
     assert_eq!(hex::encode(&m3), field("m3"), "m3");
     resp.receive_handshake_message(&m3).unwrap();
 
-    let c1 = init.emit_initiator_confirm(&[0x55; 32]).unwrap();
+    let c1 = init
+        .emit_initiator_confirm(&[0x55; 32], Attestation::Ed25519)
+        .unwrap();
     assert_eq!(
         hex::encode(&c1),
         field("confirm_init_ct"),
@@ -306,7 +376,7 @@ fn relay_vectors_reproduce_byte_exact() {
         field("resp_cnf_pub"),
         "enrolled key"
     );
-    init.receive_responder_confirm(&c2, &forge_enrolled)
+    init.receive_responder_confirm(&c2, &classical_forge(forge_enrolled))
         .unwrap();
 
     let a = field("plaintext_a");

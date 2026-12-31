@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 const CONFIG_SYNC_INTERVAL: Duration = Duration::from_mins(5);
+const KEY_REGISTRATION_RETRY: Duration = Duration::from_secs(600);
 const RELAY_BACKOFF_MIN: Duration = Duration::from_secs(1);
 const RELAY_BACKOFF_MAX: Duration = Duration::from_secs(60);
 const RELAY_HEALTHY_AFTER: Duration = Duration::from_secs(60);
@@ -127,6 +128,7 @@ pub(crate) async fn run(
         app.hub.clone(),
         shutdown.clone(),
     ));
+    tasks.spawn(register_ml_dsa_key(identity.clone(), shutdown.clone()));
     spawn_direct(&identity, &app, &shutdown, &tasks, direct_port).await;
     let Some(url) = relay_url() else {
         tracing::info!("AST_RELAY_URL is empty; the Relay connector stays off");
@@ -147,6 +149,37 @@ pub(crate) async fn run(
             error = diagnostics::chain(&error),
             "Relay connector off"
         );
+    }
+}
+
+async fn register_ml_dsa_key(
+    identity: crate::sync::MachineIdentity,
+    shutdown: tokio_util::sync::CancellationToken,
+) {
+    let core = match crate::core::CoreClient::new(&crate::core::core_base_url(None)) {
+        Ok(core) => core,
+        Err(error) => {
+            tracing::warn!(machine = %identity.machine_id, error = diagnostics::chain(&error), "this machine's ML-DSA-65 key stays unregistered");
+            return;
+        }
+    };
+    loop {
+        match core
+            .register_ml_dsa_key(&identity.machine_id, &identity.secret)
+            .await
+        {
+            Ok(()) => {
+                tracing::info!(machine = %identity.machine_id, "registered this machine's ML-DSA-65 key");
+                return;
+            }
+            Err(error) => {
+                tracing::warn!(machine = %identity.machine_id, error = diagnostics::chain(&error), "couldn't register this machine's ML-DSA-65 key; trying again later");
+            }
+        }
+        tokio::select! {
+            () = shutdown.cancelled() => return,
+            () = tokio::time::sleep(KEY_REGISTRATION_RETRY) => {}
+        }
     }
 }
 

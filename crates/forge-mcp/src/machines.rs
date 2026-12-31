@@ -456,7 +456,7 @@ impl Enrolled {
             &self.relay_base,
             self.core.account_id(),
             &machine.id,
-            &machine.key_x,
+            machine.enrolled_keys(),
             TicketIssuer::Machine {
                 core: self.core.clone(),
                 fleet: self.fleet.clone(),

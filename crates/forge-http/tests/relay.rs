@@ -22,6 +22,19 @@ pub(super) fn public_key(secret: &[u8; 32]) -> [u8; 32] {
         .to_bytes()
 }
 
+pub(super) fn forge_keys() -> artisan_account::ForgeKeys {
+    artisan_account::ForgeKeys {
+        ed25519: public_key(&FORGE_SECRET),
+        ml_dsa: Some(artisan_account::MlDsaPair::beside_ed25519(&FORGE_SECRET).key()),
+    }
+}
+
+pub(super) fn forge_ml_dsa_key() -> String {
+    artisan_account::MlDsaPair::beside_ed25519(&FORGE_SECRET)
+        .key()
+        .encoded()
+}
+
 pub(super) fn b64u(bytes: &[u8]) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
@@ -377,7 +390,9 @@ impl StubRelay {
         let mut third = Vec::new();
         editor.next_handshake_message(&mut third).unwrap();
         self.frame(FrameKind::Noise, channel, third).await;
-        let confirm = editor.emit_initiator_confirm(client).unwrap();
+        let confirm = editor
+            .emit_initiator_confirm(client, artisan_account::Attestation::WithMlDsa)
+            .unwrap();
         self.frame(FrameKind::Noise, channel, confirm).await;
         editor
     }
@@ -389,7 +404,7 @@ async fn an_editor_core_vouches_for_gets_answers_through_the_relay() {
     let mut editor = relay.handshake(7, &ADMITTED_CLIENT).await;
     let confirm = relay.noise(7).await;
     editor
-        .receive_responder_confirm(&confirm, &public_key(&FORGE_SECRET))
+        .receive_responder_confirm(&confirm, &forge_keys())
         .expect("Forge proves it holds the enrolled machine key");
     assert_eq!(editor.phase(), Phase::Open);
 
@@ -448,7 +463,7 @@ async fn zstd_opt_in_compresses_unary_and_streaming_relay_frames() {
     let mut editor = relay.handshake(11, &ADMITTED_CLIENT).await;
     let confirm = relay.noise(11).await;
     editor
-        .receive_responder_confirm(&confirm, &public_key(&FORGE_SECRET))
+        .receive_responder_confirm(&confirm, &forge_keys())
         .unwrap();
 
     let send_req = |editor: &mut NoiseChannel, id: &str, method: &str, path: &str| {
@@ -516,7 +531,7 @@ pub(crate) const CONNECTED: &str = "app_44444444444444444444444444";
 async fn account_core() -> test_support::http::StubServer {
     let machines = serde_json::json!({"machines": [
         {"id": DESKTOP, "label": "desktop", "public_key": {"kty": "OKP", "crv": "Ed25519", "x": b64u(&public_key(&DESKTOP_SECRET))}, "created_at": "2026-12-01T00:00:00.000Z", "revoked_at": null, "last_seen_at": null},
-        {"id": MACHINE, "label": "Mac mini", "public_key": {"kty": "OKP", "crv": "Ed25519", "x": b64u(&public_key(&FORGE_SECRET))}, "created_at": "2026-12-01T00:00:00.000Z", "revoked_at": null, "last_seen_at": null},
+        {"id": MACHINE, "label": "Mac mini", "public_key": {"kty": "OKP", "crv": "Ed25519", "x": b64u(&public_key(&FORGE_SECRET))}, "ml_dsa_key": forge_ml_dsa_key(), "created_at": "2026-12-01T00:00:00.000Z", "revoked_at": null, "last_seen_at": null},
     ]});
     test_support::http::StubServer::serve(
         axum::Router::new()
@@ -1623,6 +1638,7 @@ async fn the_editor_reaches_forge_directly_past_a_dead_lan_address() {
         Some("ws://127.0.0.1:9"),
     );
     let forge_key = b64u(&public_key(&FORGE_SECRET));
+    let forge_ml_dsa_key = forge_ml_dsa_key();
     let mut ticket = InitialTicket::Issued {
         ticket: "rtk_reserved_for_the_first_attempt",
         cnf_secret: &ADMITTED_CLIENT,
@@ -1635,7 +1651,10 @@ async fn the_editor_reaches_forge_directly_past_a_dead_lan_address() {
                 ACCOUNT,
                 MACHINE,
                 ticket.take(),
-                &forge_key,
+                artisan_account::network::EnrolledKeys {
+                    ed25519_x: &forge_key,
+                    ml_dsa: Some(&forge_ml_dsa_key),
+                },
                 artisan_account::relay_client::TicketIssuer::Person {
                     core: artisan_account::CoreSessionClient::new(core.url()).unwrap(),
                     session: artisan_account::SessionToken::new("session".into()),
@@ -1761,7 +1780,10 @@ async fn direct_client(
             ticket: "rtk_stub",
             cnf_secret: &ADMITTED_CLIENT,
         },
-        &b64u(&public_key(&FORGE_SECRET)),
+        artisan_account::network::EnrolledKeys {
+            ed25519_x: &b64u(&public_key(&FORGE_SECRET)),
+            ml_dsa: Some(&forge_ml_dsa_key()),
+        },
         artisan_account::relay_client::TicketIssuer::Person {
             core: artisan_account::CoreSessionClient::new(core.url()).unwrap(),
             session: artisan_account::SessionToken::new("session".into()),
@@ -1864,11 +1886,13 @@ async fn authenticate_direct_socket(
     let mut third = Vec::new();
     editor.next_handshake_message(&mut third).unwrap();
     send_frame(sink, FrameKind::Noise, third).await;
-    let confirm = editor.emit_initiator_confirm(client).unwrap();
+    let confirm = editor
+        .emit_initiator_confirm(client, artisan_account::Attestation::WithMlDsa)
+        .unwrap();
     send_frame(sink, FrameKind::Noise, confirm).await;
     let reply = next_noise(source).await;
     editor
-        .receive_responder_confirm(&reply, &public_key(&FORGE_SECRET))
+        .receive_responder_confirm(&reply, &forge_keys())
         .expect("Forge proves its machine key on a direct connection");
     editor
 }

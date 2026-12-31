@@ -1,5 +1,5 @@
 use super::super::relay_tests::{
-    ADMITTED_CLIENT, FORGE_SECRET, PeerCheck, b64u, public_key, stub_core,
+    ADMITTED_CLIENT, FORGE_SECRET, PeerCheck, b64u, forge_ml_dsa_key, public_key, stub_core,
 };
 use super::super::tests::{ACCOUNT, MACHINE, test_app};
 use artisan_account::relay_client::{Carrier, RelayClient, TicketIssuer};
@@ -60,7 +60,10 @@ async fn connect_with_ticket(
             ticket,
             cnf_secret: &ADMITTED_CLIENT,
         },
-        &b64u(&public_key(&FORGE_SECRET)),
+        artisan_account::network::EnrolledKeys {
+            ed25519_x: &b64u(&public_key(&FORGE_SECRET)),
+            ml_dsa: Some(&forge_ml_dsa_key()),
+        },
         TicketIssuer::Person {
             core: CoreSessionClient::new(forge.core.url()).unwrap(),
             session: SessionToken::new("session".into()),

@@ -1,3 +1,4 @@
+use crate::ml_dsa::{self, MlDsaKey, MlDsaPair};
 use ml_kem::kem::{Decapsulate as _, Encapsulate as _, Kem as _, KeyExport as _};
 use ml_kem::{MlKem768, ml_kem_768};
 
@@ -84,6 +85,12 @@ pub enum NoiseFailure {
     InitiatorSignature,
     #[error("the Forge confirm is not signed by its enrolled key")]
     ForgeSignature,
+    #[error("read the client's ML-DSA-65 key")]
+    ClientKey(#[source] ml_dsa::MlDsaKeyError),
+    #[error("the initiator confirm is not signed by the ML-DSA-65 key it names")]
+    InitiatorMlDsaSignature,
+    #[error("the Forge confirm is not signed by its registered ML-DSA-65 key")]
+    ForgeMlDsaSignature,
     #[error("a confirm arrived on an open session")]
     UnexpectedConfirm,
     #[error("a message of {bytes} bytes is too large for one Noise frame")]
@@ -116,6 +123,22 @@ impl KeyExchange {
             Self::Classical
         } else {
             Self::Hybrid
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForgeKeys {
+    pub ed25519: [u8; 32],
+    pub ml_dsa: Option<MlDsaKey>,
+}
+
+impl ForgeKeys {
+    #[must_use]
+    pub const fn attestation(&self) -> Attestation {
+        match self.ml_dsa {
+            Some(_) => Attestation::WithMlDsa,
+            None => Attestation::Ed25519,
         }
     }
 }
@@ -174,6 +197,33 @@ fn parse_frame<'a>(plaintext: &'a [u8], channel: &str) -> Result<(u8, &'a [u8]),
     Ok((kind, body))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Attestation {
+    Ed25519,
+    WithMlDsa,
+}
+
+#[derive(Debug)]
+struct MlDsaBinding {
+    key: MlDsaKey,
+    signature: Vec<u8>,
+}
+
+impl MlDsaBinding {
+    fn parse(extension: &[u8]) -> Result<Option<Self>, NoiseFailure> {
+        if extension.is_empty() {
+            return Ok(None);
+        }
+        let (key, signature) = extension
+            .split_at_checked(ml_dsa::KEY_BYTES)
+            .ok_or(NoiseFailure::ShortConfirm)?;
+        Ok(Some(Self {
+            key: MlDsaKey::from_bytes(key).map_err(NoiseFailure::ClientKey)?,
+            signature: signature.to_vec(),
+        }))
+    }
+}
+
 fn bind_message(role: u8, handshake_hash: &[u8]) -> Vec<u8> {
     [BIND_DOMAIN.as_bytes(), &[role], handshake_hash].concat()
 }
@@ -200,12 +250,18 @@ fn bind_verify(ed_public: &[u8; 32], role: u8, handshake_hash: &[u8], signature:
 pub struct InitiatorConfirm {
     client_key: [u8; 32],
     signature: [u8; 64],
+    ml_dsa: Option<MlDsaBinding>,
 }
 
 impl InitiatorConfirm {
     #[must_use]
     pub const fn client_key(&self) -> &[u8; 32] {
         &self.client_key
+    }
+
+    #[must_use]
+    pub fn ml_dsa_hash(&self) -> Option<String> {
+        self.ml_dsa.as_ref().map(|binding| binding.key.hash())
     }
 }
 
@@ -222,6 +278,7 @@ struct Open {
     handshake_hash: Vec<u8>,
     confirm_sent: bool,
     confirm_received: bool,
+    attestation: Attestation,
 }
 
 impl Open {
@@ -547,6 +604,7 @@ impl NoiseChannel {
             handshake_hash,
             confirm_sent: false,
             confirm_received: false,
+            attestation: Attestation::Ed25519,
         }));
         Ok(())
     }
@@ -577,6 +635,7 @@ impl NoiseChannel {
     pub fn emit_initiator_confirm(
         &mut self,
         own_cnf_secret: &[u8; 32],
+        attestation: Attestation,
     ) -> Result<Vec<u8>, NoiseError> {
         self.with_open(|open, channel| {
             if open.confirm_sent {
@@ -586,7 +645,12 @@ impl NoiseChannel {
                 .verifying_key()
                 .to_bytes();
             let signature = bind_sign(own_cnf_secret, ROLE_INITIATOR, &open.handshake_hash);
-            let body = [open.handshake_hash.as_slice(), &client_key, &signature].concat();
+            let mut body = [open.handshake_hash.as_slice(), &client_key, &signature].concat();
+            if attestation == Attestation::WithMlDsa {
+                let pair = MlDsaPair::beside_ed25519(own_cnf_secret);
+                body.extend_from_slice(pair.key().as_bytes());
+                body.extend(pair.sign(&bind_message(ROLE_INITIATOR, &open.handshake_hash)));
+            }
             let sealed = open.seal(channel, KIND_CONFIRM, &body)?;
             open.confirm_sent = true;
             Ok(sealed)
@@ -611,11 +675,13 @@ impl NoiseChannel {
             let (client_key, signature) = rest
                 .split_first_chunk::<32>()
                 .ok_or(NoiseFailure::ShortConfirm)?;
+            let (signature, extension) = signature
+                .split_first_chunk::<64>()
+                .ok_or(NoiseFailure::ShortConfirm)?;
             Ok(InitiatorConfirm {
                 client_key: *client_key,
-                signature: signature
-                    .try_into()
-                    .map_err(|_short: std::array::TryFromSliceError| NoiseFailure::ShortConfirm)?,
+                signature: *signature,
+                ml_dsa: MlDsaBinding::parse(extension)?,
             })
         })
     }
@@ -636,6 +702,13 @@ impl NoiseChannel {
             ) {
                 return Err(NoiseFailure::InitiatorSignature);
             }
+            if let Some(binding) = &confirm.ml_dsa {
+                let message = bind_message(ROLE_INITIATOR, &open.handshake_hash);
+                if !binding.key.verify(&message, &binding.signature) {
+                    return Err(NoiseFailure::InitiatorMlDsaSignature);
+                }
+                open.attestation = Attestation::WithMlDsa;
+            }
             open.confirm_received = true;
             Ok(())
         })
@@ -650,7 +723,13 @@ impl NoiseChannel {
                 return Err(NoiseFailure::ConfirmAlreadySent);
             }
             let signature = bind_sign(own_cnf_secret, ROLE_RESPONDER, &open.handshake_hash);
-            let body = [open.handshake_hash.as_slice(), &signature].concat();
+            let mut body = [open.handshake_hash.as_slice(), &signature].concat();
+            if open.attestation == Attestation::WithMlDsa {
+                body.extend(
+                    MlDsaPair::beside_ed25519(own_cnf_secret)
+                        .sign(&bind_message(ROLE_RESPONDER, &open.handshake_hash)),
+                );
+            }
             let sealed = open.seal(channel, KIND_CONFIRM, &body)?;
             open.confirm_sent = true;
             Ok(sealed)
@@ -660,7 +739,7 @@ impl NoiseChannel {
     pub fn receive_responder_confirm(
         &mut self,
         ciphertext: &[u8],
-        forge_enrolled_public: &[u8; 32],
+        forge: &ForgeKeys,
     ) -> Result<(), NoiseError> {
         self.closing_on_error(|open, channel| {
             if open.confirm_received {
@@ -676,13 +755,22 @@ impl NoiseChannel {
             if hash != open.handshake_hash.as_slice() {
                 return Err(NoiseFailure::ConfirmForAnotherHandshake);
             }
+            let (signature, ml_dsa_signature) = signature
+                .split_at_checked(64)
+                .ok_or(NoiseFailure::ShortConfirm)?;
             if !bind_verify(
-                forge_enrolled_public,
+                &forge.ed25519,
                 ROLE_RESPONDER,
                 &open.handshake_hash,
                 signature,
             ) {
                 return Err(NoiseFailure::ForgeSignature);
+            }
+            if let Some(key) = &forge.ml_dsa {
+                let message = bind_message(ROLE_RESPONDER, &open.handshake_hash);
+                if !key.verify(&message, ml_dsa_signature) {
+                    return Err(NoiseFailure::ForgeMlDsaSignature);
+                }
             }
             open.confirm_received = true;
             Ok(())

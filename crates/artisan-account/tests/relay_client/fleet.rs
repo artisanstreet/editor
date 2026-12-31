@@ -189,7 +189,10 @@ async fn a_sleeping_forge_holds_only_a_presence_subscription_until_it_returns() 
             Carrier::Relay { base_url: url },
             "acct_00000000000000000000000000",
             "mch_11111111111111111111111111",
-            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            crate::network::EnrolledKeys {
+                ed25519_x: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                ml_dsa: None,
+            },
             TicketIssuer::Editor {
                 core: crate::CoreSessionClient::new("http://127.0.0.1:1").unwrap(),
                 session: crate::SessionToken::new("test".into()),
