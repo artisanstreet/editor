@@ -816,7 +816,9 @@ fn adjusting_audio_volume_leaves_the_cue_and_video_volume_alone() {
             "Mute Clip"
         },
     );
-    let hover = InputEvent::PointerMove(pointer(button.bounds.unwrap().center(), 0));
+    let center = button.bounds.unwrap().center();
+    check_touch_volume(&mut app, center, render);
+    let hover = InputEvent::PointerMove(pointer(center, 0));
     let bar = update(&mut app, hover).bounds.unwrap();
     let down = InputEvent::PointerDown(pointer(bar.center(), 1), PointerButton::Primary);
     assert_eq!(update(&mut app, down).numeric_range.unwrap().value, 50.0);
@@ -830,4 +832,55 @@ fn adjusting_audio_volume_leaves_the_cue_and_video_volume_alone() {
     );
     update(&mut app, InputEvent::PointerCancel { contact: 0 });
     assert_eq!(Output::Audio.current(), original);
+}
+
+fn check_touch_volume(
+    app: &mut aqua::UiApp,
+    center: aqua_core::Point,
+    render: impl Fn() -> Element,
+) {
+    let original = Output::Audio.current();
+    let finger = |buttons| aqua_core::PointerEvent {
+        kind: aqua_core::PointerKind::Touch,
+        contact: 5,
+        position: center,
+        buttons,
+        detail: aqua_core::PointerDetail::NOT_REPORTED,
+    };
+    let tap = |app: &mut aqua::UiApp| {
+        app.handle_input(&InputEvent::PointerDown(finger(1), PointerButton::Primary));
+        app.handle_input(&InputEvent::PointerUp(finger(0), PointerButton::Primary));
+        app.refresh(vec![render()]).unwrap();
+        app.build_frame().unwrap();
+    };
+    tap(app);
+    let rail = node(app, Role::Slider, "Volume for Clip")
+        .bounds
+        .unwrap()
+        .center();
+    assert_eq!(Output::Audio.current(), original);
+    let mut gestures = aqua::touch::TouchGestures::default();
+    let press = InputEvent::PointerDown(
+        aqua_core::PointerEvent {
+            position: rail,
+            ..finger(1)
+        },
+        PointerButton::Primary,
+    );
+    let inputs = gestures.input(&press, aqua::Instant::ZERO, |at| {
+        crate::ui::touch::target(app, at, app.touch_target(at))
+    });
+    for event in inputs {
+        app.handle_input(&event);
+    }
+    assert_eq!(Output::Audio.current().percent(), 50);
+    app.handle_input(&InputEvent::PointerCancel { contact: 5 });
+    assert_eq!(Output::Audio.current(), original);
+    tap(app);
+    assert!(
+        !app.tree()
+            .emit_semantics()
+            .iter()
+            .any(|node| node.label == "Volume for Clip")
+    );
 }

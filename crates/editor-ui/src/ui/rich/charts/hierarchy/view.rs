@@ -7,11 +7,8 @@ use crate::ui::rich::charts::scale::percent;
 use crate::ui::rich::charts::scene::{self, Probe};
 use crate::ui::rich::kit::{format_number, with_unit};
 use crate::ui::theme::{ArtisanTheme, Oklch};
-use aqua_core::{
-    BackgroundPaint, CornerRadii, DisplayItem, Hsla, InputEvent, Insets, NamedKey, Point, Rect,
-};
+use aqua_core::{BackgroundPaint, CornerRadii, DisplayItem, Hsla, Insets, NamedKey, Point, Rect};
 use aqua_ui::element::{Element, ui};
-use aqua_ui::input::{EventPhase, InputKind, InputResponse, RoutedInput};
 use aqua_ui::style::{Length, Style};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -453,31 +450,25 @@ pub(crate) fn view(
     let leaving = state.clone();
     let leaving_id = id.clone();
     let leaving_invalidate = Rc::clone(invalidate);
-    let plot = plot
-        .build()
-        .with_key(format!("{id}-plot"))
-        .on_input(InputKind::PointerMove, EventPhase::Bubble, move |event| {
-            let RoutedInput::Native(InputEvent::PointerMove(pointer)) = &event.input else {
-                return InputResponse::default();
-            };
-            let selected = scene::fractions(&moving_probe, pointer.position).and_then(|(x, y)| {
-                moving_geometry
-                    .parts
-                    .iter()
-                    .rev()
-                    .find(|part| part.contains(x, y, height))
-                    .map(|part| part.node)
-            });
-            if moving.hover(&moving_id, selected) {
-                moving_invalidate();
-            }
-            InputResponse::default()
-        })
-        .on_hover_change(move |over| {
-            if !over && leaving.hover(&leaving_id, None) {
-                leaving_invalidate();
-            }
+    let inspected = plot.build().with_key(format!("{id}-plot"));
+    let plot = crate::ui::rich::inspect(inspected, move |position| {
+        let selected = scene::fractions(&moving_probe, position).and_then(|(x, y)| {
+            moving_geometry
+                .parts
+                .iter()
+                .rev()
+                .find(|part| part.contains(x, y, height))
+                .map(|part| part.node)
         });
+        if moving.hover(&moving_id, selected) {
+            moving_invalidate();
+        }
+    })
+    .on_hover_change(move |over| {
+        if !over && leaving.hover(&leaving_id, None) {
+            leaving_invalidate();
+        }
+    });
     let clicked = state.clone();
     let clicked_id = id.clone();
     let clicked_geometry = Arc::clone(&geometry);

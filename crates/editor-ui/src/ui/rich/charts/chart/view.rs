@@ -448,6 +448,7 @@ fn pointer_input(plot: Element, scope: ChartScope<'_>, view: Domain, probe: &Pro
     let moving_probe = Rc::clone(probe);
     let moving_invalidate = Rc::clone(scope.invalidate);
     let release = scope.update(move |entry| ChartState::finish(entry, view));
+    let cancel = scope.update(|entry| entry.drag.take().is_some());
     let leave = scope.update(|entry| entry.hover.take().is_some());
     plot.with_key(format!("{}-plot", scope.id))
         .cursor(CursorIcon::Crosshair)
@@ -480,6 +481,13 @@ fn pointer_input(plot: Element, scope: ChartScope<'_>, view: Domain, probe: &Pro
             }
             InputResponse::default()
         })
+        .on_input(InputKind::PointerCancel, EventPhase::Bubble, move |_| {
+            cancel();
+            InputResponse {
+                pointer_capture: CaptureRequest::Release,
+                ..InputResponse::default()
+            }
+        })
         .on_input(InputKind::PointerUp, EventPhase::Bubble, move |_| {
             release();
             InputResponse {
@@ -506,7 +514,7 @@ fn pressable(
     let pressing_probe = Rc::clone(probe);
     let pressing_invalidate = Rc::clone(scope.invalidate);
     (services.press)(
-        plot,
+        plot.debug_selector(crate::ui::touch::HORIZONTAL_DRAG),
         Rc::new(move |position, click_count| {
             let Some((fx, _)) = scene::fractions(&pressing_probe, position) else {
                 return;
@@ -518,6 +526,7 @@ fn pressable(
                     entry.zoom = None;
                     entry.drag = None;
                 } else {
+                    entry.hover = entry.model.nearest(x, view);
                     entry.drag = Some((x, x));
                 }
             }

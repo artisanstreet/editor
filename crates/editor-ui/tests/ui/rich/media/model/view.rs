@@ -190,7 +190,7 @@ fn releasing_a_view_cancels_its_queued_software_render_and_frees_the_model() {
 }
 
 #[test]
-fn keyboard_rotation_reveals_a_reset_that_restores_the_authored_camera() {
+fn the_camera_resets_after_keyboard_rotation_and_accepts_pinch_and_pan() {
     use aqua_core::{InputEvent, KeyEvent};
     use aqua_text::{SharedFonts, SharedRuns};
     use aqua_ui::tree::hash_key;
@@ -252,7 +252,7 @@ fn keyboard_rotation_reveals_a_reset_that_restores_the_authored_camera() {
     app.handle_input(&InputEvent::KeyDown(right));
     app.handle_input(&InputEvent::KeyUp(right));
     assert_ne!(entry_view(&state, "model").camera, initial);
-    let app = redraw();
+    let mut app = redraw();
     app.tree().fire_action(aqua_ui::tree::ActionEvent {
         source: None,
         node: reset(&app).unwrap().node,
@@ -263,4 +263,28 @@ fn keyboard_rotation_reveals_a_reset_that_restores_the_authored_camera() {
     });
     assert_eq!(entry_view(&state, "model").camera, initial);
     assert!(reset(&redraw()).is_none());
+    check_camera_gestures(&mut app, &state);
+}
+
+fn check_camera_gestures(app: &mut aqua::UiApp, state: &ModelState) {
+    let frame = aqua_ui::tree::hash_key(aqua_ui::element::Key::from("model-frame"));
+    let initial = entry_view(state, "model").camera;
+    let node = app.tree().sole_node_with_key(frame).unwrap();
+    let at = app.tree().visual_rect(node).unwrap().center();
+    let gesture = |gesture| InputEvent::Gesture {
+        at,
+        phase: aqua_core::Phase::Changed,
+        gesture,
+    };
+    app.handle_input(&gesture(aqua_core::Gesture::Magnify { ratio: 1.5 }));
+    let closer = entry_view(state, "model").camera;
+    assert!(closer.distance < initial.distance);
+    app.handle_input(&gesture(aqua_core::Gesture::Swipe {
+        fingers: 2,
+        x: 8.0,
+        y: 4.0,
+    }));
+    let shifted = entry_view(state, "model").camera;
+    assert_ne!(shifted.pan, closer.pan);
+    assert_eq!(shifted.distance, closer.distance);
 }

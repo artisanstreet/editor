@@ -539,6 +539,15 @@ impl EditorController {
         }
     }
 
+    fn native_model(&self) -> NativeEditorModel {
+        NativeEditorModel {
+            state: Rc::downgrade(&self.state),
+            event: Rc::clone(&self.event),
+            clipboard_text: Rc::clone(&self.clipboard_text),
+            follow_caret: Rc::clone(&self.native_follow_caret),
+        }
+    }
+
     pub fn element(&self, mode: Mode, theme: &ArtisanTheme, placeholder: &str) -> Element {
         wrap_prompt_scroll(
             self.element_with_chrome(mode, theme, placeholder, false, false),
@@ -546,7 +555,7 @@ impl EditorController {
             theme,
             false,
             false,
-            self.state.borrow().shown_suggestion().map(str::to_owned),
+            self,
             None,
         )
     }
@@ -608,13 +617,7 @@ impl EditorController {
         let mut root = Container::new()
             .style(Style::new().axis(Axis::Column).min_width(px(0.0)))
             .child(wrap_prompt_scroll(
-                leaf,
-                mode,
-                theme,
-                bare,
-                inset,
-                self.state.borrow().shown_suggestion().map(str::to_owned),
-                scroll_key,
+                leaf, mode, theme, bare, inset, self, scroll_key,
             ));
         if show_notice {
             root = root.child(
@@ -739,12 +742,7 @@ impl EditorController {
                 Mode::Code | Mode::Source | Mode::SingleLine => self.purpose,
             })
             .external_text_input(true)
-            .native_text_model(Rc::new(NativeEditorModel {
-                state: Rc::downgrade(&self.state),
-                event: Rc::clone(&self.event),
-                clipboard_text: Rc::clone(&self.clipboard_text),
-                follow_caret: Rc::clone(&self.native_follow_caret),
-            }))
+            .native_text_model(Rc::new(self.native_model()))
             .initial_external_selection(selection, marked)
             .multiline(mode != Mode::SingleLine)
             .text_style(metrics.text_style.clone())
@@ -864,13 +862,36 @@ fn token_presentation(
     Some((compiled.spans, glyphs))
 }
 
+fn suggestion_button(model: NativeEditorModel, suggestion: String, keycap: Element) -> Element {
+    crate::ui::kit::bare_button()
+        .style(
+            Style::new()
+                .min_height(px(44.0))
+                .flex_shrink(0.0)
+                .align(aqua_ui::AlignItems::CENTER)
+                .justify(aqua_ui::JustifyContent::CENTER),
+        )
+        .child(keycap)
+        .on_activate(move || {
+            model.edit(|editor| {
+                if editor.shown_suggestion() != Some(suggestion.as_str()) {
+                    return EditOutcome::Unchanged;
+                }
+                editor.replace_input(None, &suggestion, None)
+            });
+        })
+        .build()
+        .with_key("accept-suggestion")
+        .aria_label("Use suggested message")
+}
+
 fn wrap_prompt_scroll(
     leaf: Element,
     mode: Mode,
     theme: &ArtisanTheme,
     bare: bool,
     inset: bool,
-    suggestion: Option<String>,
+    controller: &EditorController,
     scroll_key: Option<&'static str>,
 ) -> Element {
     if mode != Mode::Prompt {
@@ -898,32 +919,46 @@ fn wrap_prompt_scroll(
             .width(pct(100.0))
             .min_width(px(0.0)),
     );
-    let mut hint = Container::new().style(
-        Style::new()
-            .absolute(aqua_ui::style::Absolute {
-                left: aqua_ui::style::Offset::Px(metrics.padding_x),
-                top: aqua_ui::style::Offset::Px(metrics.padding_y),
-                right: aqua_ui::style::Offset::Px(metrics.padding_x),
-                bottom: aqua_ui::style::Offset::Auto,
-            })
-            .height(px(metrics.line_height))
-            .align(aqua_ui::AlignItems::CENTER)
-            .gap(8.0),
-    );
-    if let Some(suggestion) = suggestion {
-        hint = hint
-            .child(
-                Text::new(suggestion)
-                    .text_style(metrics.text_style.clone())
-                    .color(metrics.placeholder)
-                    .hsl_color(theme.colors.text_muted.to_reference_text_color())
-                    .overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
-                    .build(),
-            )
-            .child(
-                crate::ui::badge::keycap(theme, editor_assets::AssetId::ARTISAN_TAB_KEY, "Tab")
-                    .aria_label("Tab"),
-            );
+    let Some(suggestion) = controller
+        .state
+        .borrow()
+        .shown_suggestion()
+        .map(str::to_owned)
+    else {
+        return wrapper.child(scroll).build();
+    };
+    let text = Text::new(suggestion.clone())
+        .text_style(metrics.text_style.clone())
+        .color(metrics.placeholder)
+        .hsl_color(theme.colors.text_muted.to_reference_text_color())
+        .overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
+        .build()
+        .exclude_from_hit_testing();
+    let keycap = crate::ui::badge::keycap(theme, editor_assets::AssetId::ARTISAN_TAB_KEY, "Tab");
+    let hint = Container::row()
+        .style(
+            Style::new()
+                .absolute(aqua_ui::style::Absolute {
+                    left: aqua_ui::style::Offset::Px(metrics.padding_x),
+                    top: aqua_ui::style::Offset::Px(metrics.padding_y + metrics.line_height * 0.5),
+                    right: aqua_ui::style::Offset::Px(metrics.padding_x),
+                    bottom: aqua_ui::style::Offset::Auto,
+                })
+                .height(px(0.0))
+                .align(aqua_ui::AlignItems::CENTER)
+                .gap(8.0),
+        )
+        .child(text);
+    if theme.form.phone() {
+        let button = suggestion_button(controller.native_model(), suggestion, keycap);
+        wrapper
+            .child(scroll)
+            .child(hint.child(button).build())
+            .build()
+    } else {
+        wrapper
+            .child(hint.child(keycap.aria_label("Tab")).build())
+            .child(scroll)
+            .build()
     }
-    wrapper.child(hint.build()).child(scroll).build()
 }

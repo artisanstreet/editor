@@ -457,6 +457,13 @@ impl MarkdownPresenter {
                         }) = event.source
                         {
                             handler(up.position);
+                        } else if let Some(aqua_ui::tree::ActivationSource::Touch {
+                            position,
+                            tap_count: 2,
+                            ..
+                        }) = event.source
+                        {
+                            handler(position);
                         }
                     })
                     .build()

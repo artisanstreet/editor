@@ -1917,7 +1917,7 @@ impl<V: SectionViews> Application for ShellApplication<V> {
         } else if self.queue_grip_at(at) {
             aqua_core::TouchTarget::Drag
         } else {
-            self.ui.touch_target(id, at)
+            crate::ui::touch::target(self.ui.ui(), at, self.ui.touch_target(id, at))
         }
     }
     fn edit_menu(&self, id: AquaWindowId) -> Option<aqua_core::EditMenu> {

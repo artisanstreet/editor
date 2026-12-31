@@ -295,7 +295,20 @@ impl Strip<'_> {
                 let state = states.clone();
                 let key = id.to_owned();
                 let invalidate = Rc::clone(invalidate);
-                cell = cell.on_hover_change(move |over| {
+                let tapped = state.clone();
+                let tap_key = key.clone();
+                let refresh = Rc::clone(&invalidate);
+                cell = crate::ui::rich::on_touch(cell, move |_| {
+                    let mut tiles = tapped.0.borrow_mut();
+                    if tiles.get(&tap_key) == Some(&index) {
+                        tiles.remove(&tap_key);
+                    } else {
+                        tiles.insert(tap_key.clone(), index);
+                    }
+                    drop(tiles);
+                    refresh();
+                })
+                .on_hover_change(move |over| {
                     let mut state = state.0.borrow_mut();
                     if over {
                         state.insert(key.clone(), index);
