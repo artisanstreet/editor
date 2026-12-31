@@ -44,9 +44,9 @@ fn mounted(
         1.0,
         navigator::Services {
             dispatch,
-            pictures: navigator::Pictures {
+            pictures: editor_aqua::ui::text::pictures::Pictures {
                 images: BlobImages::default(),
-                scale: 1.0,
+                edge: artisan_api::Edge::SMALLEST,
                 load: Rc::new(move |hash, _| wanted.borrow_mut().push(hash)),
             },
         },

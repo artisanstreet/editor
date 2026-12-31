@@ -5,12 +5,10 @@ use aqua_ui::AlignItems;
 use aqua_ui::collection::List;
 use aqua_ui::element::{Container, Element};
 use aqua_ui::style::{Length, Style};
-use artisan_api::{BlobHash, Edge, OutlineEntry, Seq};
-use editor_core::host::{BlobImage, BlobImages, BlobView};
+use artisan_api::{OutlineEntry, Seq};
 use editor_ui::kit::surface::drawer;
 use editor_ui::kit::{Inset, Row, RowItem, Space, Spaced, Surface, TextRole};
-use editor_ui::media_frame::visibility_probe;
-use editor_ui::text::illustrated::illustrated;
+use editor_ui::text::pictures::Pictures;
 use editor_ui::theme::ArtisanTheme;
 use std::rc::Rc;
 
@@ -24,49 +22,6 @@ fn number_width(count: usize) -> f32 {
     #[expect(clippy::cast_precision_loss, reason = "a usize has at most 20 digits")]
     let digits = digits as f32;
     (digits + 1.0) * DIGIT_WIDTH
-}
-
-#[derive(Clone)]
-pub struct Pictures {
-    pub images: BlobImages,
-    pub scale: f32,
-    pub load: Rc<dyn Fn(BlobHash, Edge)>,
-}
-
-impl std::fmt::Debug for Pictures {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Pictures").finish_non_exhaustive()
-    }
-}
-
-impl Pictures {
-    fn observe(&self, theme: &ArtisanTheme, marker: &OutlineEntry) -> Vec<Observed> {
-        let edge = Edge::covering(TextRole::Label.line_px(theme), self.scale);
-        marker
-            .images
-            .iter()
-            .map(|hash| Observed {
-                hash: hash.clone(),
-                edge,
-                view: self.images.observe(hash, edge),
-            })
-            .collect()
-    }
-}
-
-struct Observed {
-    hash: BlobHash,
-    edge: Edge,
-    view: BlobView,
-}
-
-impl Observed {
-    fn ready(&self) -> Option<aqua_core::ImageRef> {
-        match self.view.current() {
-            Some(BlobImage::Ready(image)) => Some((*image).clone().into()),
-            Some(BlobImage::Loading | BlobImage::Failed(_)) | None => None,
-        }
-    }
 }
 
 #[derive(Clone)]
@@ -89,8 +44,7 @@ fn entry(
     width: f32,
     pictures: &Pictures,
 ) -> Element {
-    let observed = pictures.observe(theme, marker);
-    let images: Vec<_> = observed.iter().map(Observed::ready).collect();
+    let observed = pictures.observe(&marker.images);
     let role = if current {
         TextRole::LabelStrong
     } else {
@@ -107,7 +61,8 @@ fn entry(
                 .build(),
         )
         .build();
-    let label = illustrated(role, theme, &marker.label, &images)
+    let label = observed
+        .label(role, theme, &marker.label)
         .overflow(OverflowMode::EndEllipsis)
         .wrap(false)
         .style(Style::new().min_width(Length::Pct(0.0)).flex_shrink(1.0))
@@ -121,18 +76,7 @@ fn entry(
         )
         .child(number)
         .child(label)
-        .children((!observed.is_empty()).then(|| {
-            let load = Rc::clone(&pictures.load);
-            visibility_probe(move |shown| {
-                if shown {
-                    for image in &observed {
-                        if image.view.current().is_none() {
-                            load(image.hash.clone(), image.edge);
-                        }
-                    }
-                }
-            })
-        }))
+        .children(observed.load_when_visible())
         .build()
 }
 

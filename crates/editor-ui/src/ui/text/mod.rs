@@ -3,6 +3,7 @@ pub mod editor;
 pub mod illustrated;
 pub(crate) mod metrics;
 pub mod mount;
+pub mod pictures;
 pub mod slice;
 pub mod tokens;
 pub mod wheel_glide;

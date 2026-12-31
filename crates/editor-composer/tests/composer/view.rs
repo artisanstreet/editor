@@ -2603,3 +2603,57 @@ fn stashing_empties_the_composer_and_lists_the_draft() {
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].summary, "for later");
 }
+
+#[test]
+fn a_queued_message_fetches_and_shows_its_images_instead_of_their_marks() {
+    use artisan_api::{BlobHash, Edge, QueuedMessage, SendMessage, Steer};
+    use editor_core::host::BlobImages;
+    use editor_ui::text::pictures::Pictures;
+
+    let image = BlobHash("paw".into());
+    let message = |id: &str, images| {
+        QueuedMessage::of(&SendMessage {
+            id: ItemId(id.into()),
+            text: "[Image 1] Fix the icons".into(),
+            images,
+            config: None,
+            draft: None,
+            steer: Steer::Queue,
+        })
+    };
+    let from_older_forge = QueuedMessage {
+        image_hashes: Vec::new(),
+        ..message("older", vec![image.clone()])
+    };
+    let mounted = Mounted::new(|dispatch| {
+        let load = Rc::clone(&dispatch);
+        let pictures = Pictures {
+            images: BlobImages::default(),
+            edge: Edge::SMALLEST,
+            load: Rc::new(move |hash, edge| load(ComposerAction::LoadQueuedImage(hash, edge))),
+        };
+        super::queue::list(
+            &ArtisanTheme::resolved(),
+            &[message("pictured", vec![image.clone()]), from_older_forge],
+            &crate::composer::queue::Queue::default(),
+            &pictures,
+            &dispatch,
+        )
+        .unwrap()
+    });
+    let said = mounted.said();
+    assert!(
+        said.iter()
+            .any(|text| text.ends_with(" Fix the icons") && !text.contains("[Image 1]"))
+    );
+    assert!(
+        said.iter()
+            .any(|text| text == "[Image 1] Fix the icons (1 image)")
+    );
+    assert!(
+        mounted
+            .actions
+            .borrow()
+            .contains(&ComposerAction::LoadQueuedImage(image, Edge::SMALLEST))
+    );
+}

@@ -92,6 +92,7 @@ pub enum ComposerAction {
     SaveQueued(artisan_api::ItemId, super::queue::Focus),
     DiscardQueued(artisan_api::ItemId),
     QueueLifted,
+    LoadQueuedImage(artisan_api::BlobHash, artisan_api::Edge),
     PlaceQueued(super::queue::Placement),
     NudgeQueued(artisan_api::ItemId, super::queue::Direction),
     Stop,
