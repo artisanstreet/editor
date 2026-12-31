@@ -217,15 +217,13 @@ impl Dialog {
             }
             Frame::Stacked | Frame::ScrollableContent => {
                 let heading = self.heading();
-                let content = Container::column()
-                    .style(Style::new().min_height(Length::Px(0.0)))
-                    .padded(Space::S6)
-                    .child(self.content)
-                    .build();
+                let content = Container::column().padded(Space::S6).child(self.content);
                 let content = if self.frame == Frame::ScrollableContent {
                     content
+                        .style(Style::new().min_height(Length::Px(0.0)))
+                        .build()
                 } else {
-                    scroll.child(content).build()
+                    scroll.child(content.build()).build()
                 };
                 surface::framed(&theme, heading, vec![content])
             }
