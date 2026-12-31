@@ -757,6 +757,12 @@ impl HostData {
         self.demand
             .send_modify(|subscription| subscription.change(demand));
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn reachable_at(&self, endpoints: &[artisan_account::endpoint::Endpoint]) {
+        let active = self.demand.borrow().demand.active();
+        self.client
+            .reachable_at(endpoints, active, Arc::clone(&self.retry));
+    }
     pub(crate) fn retry_now(&self) {
         if self
             .client

@@ -10,7 +10,7 @@ use crate::core::runtime::{AbortOnDropHandle, runtime};
 #[derive(Debug)]
 pub(super) struct Routes {
     #[cfg(not(target_arch = "wasm32"))]
-    endpoints: Option<Arc<[Endpoint]>>,
+    endpoints: Mutex<Option<Arc<[Endpoint]>>>,
     path: Mutex<Path>,
 }
 
@@ -47,7 +47,7 @@ impl Routes {
         drop(endpoints);
         Self {
             #[cfg(not(target_arch = "wasm32"))]
-            endpoints,
+            endpoints: Mutex::new(endpoints),
             path: Mutex::new(Path::Hosted(client)),
         }
     }
@@ -85,8 +85,25 @@ impl Routes {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
+    fn known(&self) -> std::sync::MutexGuard<'_, Option<Arc<[Endpoint]>>> {
+        self.endpoints
+            .lock()
+            .expect("invariant: learning endpoints never panics")
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn learn(&self, endpoints: &[Endpoint]) -> bool {
+        let mut known = self.known();
+        let news = known.as_deref().is_some_and(|known| known != endpoints);
+        if news {
+            *known = Some(endpoints.into());
+        }
+        news
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn prefer_direct(self: &Arc<Self>, retry: Arc<tokio::sync::Notify>) {
-        let Some(endpoints) = self.endpoints.clone() else {
+        let Some(endpoints) = self.known().clone() else {
             return;
         };
         let mut path = self.path();
@@ -236,6 +253,22 @@ impl ForgeClient {
             }
             #[cfg(target_arch = "wasm32")]
             drop((active, retry));
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn reachable_at(
+        &self,
+        endpoints: &[Endpoint],
+        active: bool,
+        retry: Arc<tokio::sync::Notify>,
+    ) {
+        if let Some(routes) = self.routes()
+            && routes.learn(endpoints)
+            && active
+        {
+            routes.use_hosted(None);
+            routes.prefer_direct(retry);
         }
     }
 

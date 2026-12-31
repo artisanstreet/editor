@@ -99,6 +99,48 @@ async fn an_unavailable_profile_does_not_discard_a_valid_account() {
 }
 
 #[tokio::test]
+async fn computers_keep_the_addresses_that_reach_them_without_the_relay() {
+    let computer = |extra: serde_json::Value| {
+        let mut computer = serde_json::json!({
+            "id": "studio",
+            "label": "Studio",
+            "public_key": {"kty": "OKP", "crv": "Ed25519", "x": "key"},
+            "created_at": "2026-12-31T00:00:00Z",
+        });
+        computer
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        computer
+    };
+    let account = serde_json::json!({
+        "account_id": "account",
+        "email": "test@example.invalid",
+        "display_name": "Sander",
+        "totp_enrolled": false,
+        "machines": [computer(serde_json::json!({}))],
+    });
+    let listed = serde_json::json!({"machines": [computer(serde_json::json!({
+        "endpoints": [{"kind": "lan", "address": "192.168.0.121", "port": 47910}],
+    }))]});
+    let router = axum::Router::new()
+        .route("/v1/me", get(|| async move { account.to_string() }))
+        .route("/v1/machines", get(|| async move { listed.to_string() }));
+    let server = StubServer::serve(router).await;
+    let profile = CoreSessionClient::new(server.url())
+        .unwrap()
+        .me(&SessionToken::new("session".into()))
+        .await
+        .unwrap();
+    let addresses: Vec<_> = profile.machines[0]
+        .endpoints
+        .iter()
+        .map(|endpoint| (endpoint.address.to_string(), endpoint.port))
+        .collect();
+    assert_eq!(addresses, [("192.168.0.121".to_owned(), 47910)]);
+}
+
+#[tokio::test]
 async fn account_country_comes_from_this_session_not_other_devices() {
     let router = axum::Router::new()
         .route(
