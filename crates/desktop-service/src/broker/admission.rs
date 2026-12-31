@@ -47,7 +47,7 @@ impl Application {
         match (system, self) {
             (System::Windows, _) => PathBuf::from(format!("{program}.exe")),
             (System::Macos, Self::Computer) => {
-                Path::new("Artisan Remote Desktop.app/Contents/MacOS").join(program)
+                Path::new("Remote Desktops for Artisan Editor.app/Contents/MacOS").join(program)
             }
             (System::Macos, Self::Forge) | (System::Linux, _) => PathBuf::from(program),
         }
