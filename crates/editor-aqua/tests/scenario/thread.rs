@@ -419,7 +419,7 @@ fn a_screen_reader_scrolls_back_through_the_transcript_and_it_stays_there() {
 type Driven = test_support::scenario::Editor;
 
 fn queue(editor: &mut Driven) {
-    editor.press(Key::Named(NamedKey::Enter), Modifiers::SHIFT);
+    editor.press(Key::Named(NamedKey::Enter), Modifiers::CONTROL);
     editor.settle("the message to join the queue", |view| {
         view.find(Role::Button, "Remove queued message").is_some()
             && view

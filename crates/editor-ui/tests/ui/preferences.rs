@@ -376,7 +376,7 @@ fn tapping_a_phone_suggestion_inserts_an_undoable_draft_and_ignores_a_stale_tap(
     let controller =
         EditorController::new(Editor::new("", Mode::Prompt), move |event| match event {
             EditorEvent::Changed => notified.set(true),
-            EditorEvent::Submitted | EditorEvent::ShiftSubmitted => {
+            EditorEvent::Submitted | EditorEvent::CommandSubmitted => {
                 panic!("a suggestion should stay editable")
             }
             EditorEvent::PresentationChanged

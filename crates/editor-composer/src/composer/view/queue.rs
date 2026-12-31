@@ -45,12 +45,13 @@ pub(super) fn row_key(item: &ItemId) -> String {
     format!("composer-queued-row-{item}")
 }
 
-pub(super) fn shifted(event: &ActionEvent) -> bool {
-    match &event.source {
-        Some(ActivationSource::Pointer { modifiers, .. }) => modifiers.contains(Modifiers::SHIFT),
-        Some(ActivationSource::Keyboard(key)) => key.modifiers.contains(Modifiers::SHIFT),
-        Some(ActivationSource::Touch { .. }) | None => false,
-    }
+pub(super) fn with_command(event: &ActionEvent) -> bool {
+    let modifiers = match &event.source {
+        Some(ActivationSource::Pointer { modifiers, .. }) => *modifiers,
+        Some(ActivationSource::Keyboard(key)) => key.modifiers,
+        Some(ActivationSource::Touch { .. }) | None => return false,
+    };
+    modifiers.contains(Modifiers::CONTROL) || modifiers.contains(Modifiers::LOGO)
 }
 
 #[must_use]
@@ -196,7 +197,10 @@ impl List<'_> {
         let item = open.original.id.clone();
         let (submit, submitted) = (Rc::clone(self.dispatch), item.clone());
         let editor = EditorController::from_shared(Rc::clone(&open.editor), move |event| {
-            if matches!(event, EditorEvent::Submitted) {
+            if matches!(
+                event,
+                EditorEvent::Submitted | EditorEvent::CommandSubmitted
+            ) {
                 submit(ComposerAction::SaveQueued(submitted.clone(), Focus::Prompt));
             }
         });

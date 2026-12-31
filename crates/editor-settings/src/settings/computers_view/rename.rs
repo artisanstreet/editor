@@ -141,7 +141,7 @@ fn content(renaming: &Renaming, theme: &ArtisanTheme, emit: &Rc<dyn Fn(ViewActio
             EditorEvent::Changed | EditorEvent::PresentationChanged => {
                 send(ViewAction::ComputerNameEdited);
             }
-            EditorEvent::Submitted | EditorEvent::ShiftSubmitted => {
+            EditorEvent::Submitted | EditorEvent::CommandSubmitted => {
                 send(ViewAction::SaveComputerRename);
             }
             EditorEvent::SelectionChanged { .. }

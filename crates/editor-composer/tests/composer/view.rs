@@ -1549,7 +1549,7 @@ fn scrolling_a_draft_with_images_shades_the_card_past_the_send_button() {
             &theme,
             projects.host(),
             true,
-            "",
+            "".into(),
             None,
             Some(attachments),
             None,

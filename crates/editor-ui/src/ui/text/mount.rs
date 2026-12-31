@@ -14,6 +14,7 @@ use super::editor::{
     CommandOutcome, EditOutcome, Editor, Mode, PasteOutcome, TokenGlyph, utf8_range_to_utf16,
 };
 use super::metrics::EditorMetrics;
+use super::placeholder::Placeholder;
 use crate::ui::theme::ArtisanTheme;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,7 +27,7 @@ pub enum EditorEvent {
         caret: Option<usize>,
     },
     Submitted,
-    ShiftSubmitted,
+    CommandSubmitted,
     List(super::editor::ListKey),
     PastedFiles {
         images: Vec<aqua_ui::input::PasteImage>,
@@ -342,6 +343,8 @@ impl EditorController {
                         super::editor::Enter::Shift
                     } else if key.modifiers.contains(Modifiers::ALT) {
                         super::editor::Enter::Alt
+                    } else if command {
+                        super::editor::Enter::Command
                     } else {
                         super::editor::Enter::Plain
                     })),
@@ -479,7 +482,7 @@ impl EditorController {
             pending_event = match outcome {
                 CommandOutcome::Edit(EditOutcome::Changed) => Some(EditorEvent::Changed),
                 CommandOutcome::Submitted => Some(EditorEvent::Submitted),
-                CommandOutcome::ShiftSubmitted => Some(EditorEvent::ShiftSubmitted),
+                CommandOutcome::CommandSubmitted => Some(EditorEvent::CommandSubmitted),
                 CommandOutcome::List(key) => Some(EditorEvent::List(key)),
                 CommandOutcome::Edit(_) | CommandOutcome::Propagate | CommandOutcome::Ignored => {
                     None
@@ -551,10 +554,13 @@ impl EditorController {
     pub fn element(&self, mode: Mode, theme: &ArtisanTheme, placeholder: &str) -> Element {
         wrap_prompt_scroll(
             self.element_with_chrome(mode, theme, placeholder, false, false),
-            mode,
             theme,
-            false,
-            false,
+            Placeholder::Text(placeholder),
+            Framing {
+                mode,
+                bare: false,
+                inset: false,
+            },
             self,
             None,
         )
@@ -570,15 +576,22 @@ impl EditorController {
         inset: bool,
     ) -> Element {
         let framing = Framing { mode, bare, inset };
-        self.keyed(key.into(), theme, placeholder, placeholder, framing, None)
+        self.keyed(
+            key.into(),
+            theme,
+            placeholder,
+            Placeholder::Text(placeholder),
+            framing,
+            None,
+        )
     }
 
-    pub fn prompt_with_scroll_key(
+    pub fn prompt_with_scroll_key<'a>(
         &self,
         key: impl Into<aqua_ui::element::Key>,
         theme: &ArtisanTheme,
         name: &str,
-        placeholder: &str,
+        placeholder: impl Into<Placeholder<'a>>,
         scroll_key: &'static str,
     ) -> Element {
         let framing = Framing {
@@ -590,7 +603,7 @@ impl EditorController {
             key.into(),
             theme,
             name,
-            placeholder,
+            placeholder.into(),
             framing,
             Some(scroll_key),
         )
@@ -601,23 +614,22 @@ impl EditorController {
         key: aqua_ui::element::Key,
         theme: &ArtisanTheme,
         name: &str,
-        placeholder: &str,
-        Framing { mode, bare, inset }: Framing,
+        placeholder: Placeholder<'_>,
+        framing: Framing,
         scroll_key: Option<&'static str>,
     ) -> Element {
         *self.text_key.borrow_mut() = Some(key.clone());
         let show_notice = self.state.borrow().limit_notice();
-        let leaf = self.named_leaf(
-            theme,
-            name,
-            placeholder,
-            Framing { mode, bare, inset },
-            Some(key),
-        );
+        let leaf = self.named_leaf(theme, name, placeholder, framing, Some(key));
         let mut root = Container::new()
             .style(Style::new().axis(Axis::Column).min_width(px(0.0)))
             .child(wrap_prompt_scroll(
-                leaf, mode, theme, bare, inset, self, scroll_key,
+                leaf,
+                theme,
+                placeholder,
+                framing,
+                self,
+                scroll_key,
             ));
         if show_notice {
             root = root.child(
@@ -643,7 +655,7 @@ impl EditorController {
         self.named_leaf(
             theme,
             placeholder,
-            placeholder,
+            Placeholder::Text(placeholder),
             Framing { mode, bare, inset },
             None,
         )
@@ -657,7 +669,7 @@ impl EditorController {
         &self,
         theme: &ArtisanTheme,
         name: &str,
-        placeholder: &str,
+        placeholder: Placeholder<'_>,
         Framing { mode, bare, inset }: Framing,
         key: Option<aqua_ui::element::Key>,
     ) -> Element {
@@ -752,7 +764,11 @@ impl EditorController {
             .text_appearance(metrics.text_appearance())
             .hsl_text_appearance(EditorMetrics::hsl_text_appearance(theme))
             .selection_auto_scroll(false)
-            .placeholder(if has_suggestion { "" } else { placeholder })
+            .placeholder(if has_suggestion {
+                ""
+            } else {
+                placeholder.native_text()
+            })
             .placeholder_color(metrics.placeholder)
             .hsl_placeholder_color(if mode == Mode::Prompt {
                 theme.colors.text_muted.to_reference_text_color()
@@ -765,8 +781,9 @@ impl EditorController {
         if !name.is_empty() {
             element = element.aria_label(name);
         }
-        if name != placeholder && !placeholder.is_empty() && !has_suggestion {
-            element = element.aria_description(placeholder);
+        let spoken = placeholder.spoken();
+        if name != spoken && !spoken.is_empty() && !has_suggestion {
+            element = element.aria_description(spoken.into_owned());
         }
         for kind in [
             InputKind::KeyDown,
@@ -887,10 +904,9 @@ fn suggestion_button(model: NativeEditorModel, suggestion: String, keycap: Eleme
 
 fn wrap_prompt_scroll(
     leaf: Element,
-    mode: Mode,
     theme: &ArtisanTheme,
-    bare: bool,
-    inset: bool,
+    placeholder: Placeholder<'_>,
+    Framing { mode, bare, inset }: Framing,
     controller: &EditorController,
     scroll_key: Option<&'static str>,
 ) -> Element {
@@ -939,19 +955,25 @@ fn wrap_prompt_scroll(
         .shown_suggestion()
         .map(str::to_owned)
     else {
-        return if theme.form.phone() {
-            wrapper.child(scroll).build()
-        } else {
-            wrapper.child(hint.build()).child(scroll).build()
+        let keys = match placeholder {
+            Placeholder::WithKeys(pieces) if controller.state.borrow().text().is_empty() => {
+                Some(super::placeholder::with_keys(theme, &metrics, pieces))
+            }
+            Placeholder::WithKeys(_) | Placeholder::Text(_) => None,
+        };
+        return match (theme.form.phone(), keys) {
+            (true, None) => wrapper.child(scroll).build(),
+            (true, Some(keys)) => wrapper
+                .child(scroll)
+                .child(hint.child(keys).build().exclude_from_hit_testing())
+                .build(),
+            (false, keys) => wrapper
+                .child(hint.children(keys).build())
+                .child(scroll)
+                .build(),
         };
     };
-    let text = Text::new(suggestion.clone())
-        .text_style(metrics.text_style.clone())
-        .color(metrics.placeholder)
-        .hsl_color(theme.colors.text_muted.to_reference_text_color())
-        .overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
-        .build()
-        .exclude_from_hit_testing();
+    let text = super::placeholder::hint_text(theme, &metrics, &suggestion);
     let keycap = crate::ui::badge::keycap(theme, editor_assets::AssetId::ARTISAN_TAB_KEY, "Tab");
     let hint = hint.child(text);
     if theme.form.phone() {

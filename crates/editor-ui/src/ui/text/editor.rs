@@ -39,7 +39,7 @@ pub enum EditOutcome {
 pub enum CommandOutcome {
     Edit(EditOutcome),
     Submitted,
-    ShiftSubmitted,
+    CommandSubmitted,
     List(ListKey),
     Propagate,
     Ignored,
@@ -90,18 +90,12 @@ enum Side {
     After,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ShiftEnter {
-    #[default]
-    Newline,
-    Submit,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Enter {
     Plain,
     Shift,
     Alt,
+    Command,
 }
 
 #[expect(
@@ -127,7 +121,6 @@ pub struct Editor {
     list_open: bool,
     clears_on_escape: bool,
     suggestion: Option<String>,
-    shift_enter: ShiftEnter,
     drag_origin: Option<(aqua_text::navigation::SelectionUnit, Range<usize>)>,
     vertical_goal_column: Option<usize>,
 }
@@ -165,7 +158,6 @@ impl Editor {
             list_open: false,
             clears_on_escape: false,
             suggestion: None,
-            shift_enter: ShiftEnter::default(),
             drag_origin: None,
             vertical_goal_column: None,
         }
@@ -217,9 +209,6 @@ impl Editor {
 
     pub fn set_list_open(&mut self, open: bool) {
         self.list_open = open;
-    }
-    pub const fn set_shift_enter(&mut self, shift_enter: ShiftEnter) {
-        self.shift_enter = shift_enter;
     }
     pub fn set_suggestion(&mut self, suggestion: Option<String>) {
         self.suggestion = suggestion;
@@ -772,13 +761,10 @@ impl Editor {
             Enter::Shift | Enter::Alt if self.mode == Mode::SingleLine => {
                 return CommandOutcome::Submitted;
             }
-            Enter::Shift if self.shift_enter == ShiftEnter::Submit => {
-                return CommandOutcome::ShiftSubmitted;
-            }
             Enter::Shift | Enter::Alt => {
                 return CommandOutcome::Edit(self.replace_input(None, "\n", None));
             }
-            Enter::Plain => {}
+            Enter::Plain | Enter::Command => {}
         }
         if self.list_open {
             return CommandOutcome::List(ListKey::Accept);
@@ -788,6 +774,7 @@ impl Editor {
                 CommandOutcome::Edit(self.replace_input(None, "\n", None))
             }
             Mode::Code => CommandOutcome::Edit(self.source_newline()),
+            Mode::Prompt if enter == Enter::Command => CommandOutcome::CommandSubmitted,
             Mode::SingleLine | Mode::Prompt => CommandOutcome::Submitted,
         }
     }

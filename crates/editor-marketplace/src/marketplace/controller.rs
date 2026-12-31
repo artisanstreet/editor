@@ -99,7 +99,7 @@ impl MarketplaceController {
                     EditorEvent::PresentationChanged
                     | EditorEvent::SelectionChanged { .. }
                     | EditorEvent::Submitted
-                    | EditorEvent::ShiftSubmitted
+                    | EditorEvent::CommandSubmitted
                     | EditorEvent::PastedFiles { .. } => {}
                 },
             );

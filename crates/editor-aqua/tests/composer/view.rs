@@ -14,7 +14,7 @@ fn card(owner: &ComposerOwner, core: &Core, host: &HostId) -> aqua_ui::element::
             &ArtisanTheme::resolved(),
             core.host(host).unwrap(),
             false,
-            "",
+            "".into(),
             None,
             None,
             None,
