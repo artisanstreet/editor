@@ -102,10 +102,10 @@ pub use rows::{PageRow, RowsPage, RowsView, WorkChain};
 pub use search::{SearchCoverage, TextHit, TextSearchPage, TextSearchQuery};
 pub use secret::Secret;
 pub use settings::{
-    CURATED_MODELS_KEY, EditorCall, EditorReply, EngineBehaviour, SETTINGS, SUBAGENT_LIMIT_KEY,
-    SettingDecl, SettingKind, SettingOwner, SettingSaved, SettingScope, SettingValueError,
-    SubagentLimit, Switch, THREAD_RETENTION_DAYS_KEY, ZOOM_KEY, choice_values, setting_decl,
-    superseded_setting, switch_decl,
+    CURATED_MODELS_KEY, EditorCall, EditorReply, EngineBehaviour, MEMORIES_KEY, SETTINGS,
+    SUBAGENT_LIMIT_KEY, SettingDecl, SettingKind, SettingOwner, SettingSaved, SettingScope,
+    SettingValueError, SubagentLimit, Switch, THREAD_RETENTION_DAYS_KEY, ZOOM_KEY, choice_values,
+    setting_decl, superseded_setting, switch_decl,
 };
 pub use source_index::{
     SOURCE_INDEX_PAGE_LEAVES, SOURCE_INDEX_VERSION, SourceIndexFormat, SourceIndexHeader,

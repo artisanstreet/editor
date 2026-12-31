@@ -18,7 +18,7 @@ mod validation;
 pub use awareness::AwarenessError;
 pub use forge::ForgeError;
 pub use item::{ReadItemError, read as read_item_for_peer};
-pub use memory::recall;
+pub use memory::{is_tool as is_memory_tool, recall};
 pub use server::{
     Admitted, Content, Failure, StructuredError, Tool, ToolError, ToolResult, ToolSet,
 };
@@ -26,8 +26,9 @@ pub use tools::{CallToolError, read_for_peer};
 pub use transcript::{RenderError, ResolveError};
 
 use artisan_api::ThreadId;
-use forge_runs::{Hub, Refused};
+use forge_runs::{Hub, Memories, Refused};
 use serde_json::Value;
+use std::borrow::Cow;
 
 const INSTRUCTIONS: &str = "Artisan provides access to this workspace. \
 Use search_threads and read_thread for past decisions. Search and grep cover all accessible projects on this Forge by default. \
@@ -35,9 +36,11 @@ Use scope=project for this project. Lists and file activity default to this proj
 Only the personal assistant and regular threads can broaden discovery with scope=host. Top-level and child workers \
 are both discoverable; parent restricts the scope. Administrative tools change only what the user \
 asked for. navigate_user is false unless navigation was requested. User questions and approvals \
-can only be answered by the user; questions from agents you started are yours to answer with answer_agent. All harnesses share memory. Call recall once at the start \
-of a new task. Reuse the index for the rest of that task. Use remember for durable facts and forget for errors. \
+can only be answered by the user; questions from agents you started are yours to answer with answer_agent. \
 Use the tools listed for this session.";
+
+const MEMORY_INSTRUCTIONS: &str = " All harnesses share memory. Call recall once at the start \
+of a new task. Reuse the index for the rest of that task. Use remember for durable facts and forget for errors.";
 
 #[derive(Debug, thiserror::Error)]
 pub enum ArtisanError {
@@ -57,6 +60,8 @@ pub enum ArtisanError {
     Tool(#[from] CallToolError),
     #[error(transparent)]
     Structured(#[from] StructuredError),
+    #[error("check whether agents may use memories")]
+    Memories(#[from] forge_store::ReadSettingError),
     #[error("{field} is required")]
     Missing { field: &'static str },
 }
@@ -68,7 +73,10 @@ impl ToolError for ArtisanError {
             Self::Awareness(error) => error.failure(),
             Self::Item(error) => error.failure(),
             Self::Tool(error) => error.failure(),
-            Self::Caller { .. } | Self::Structured(_) | Self::Missing { .. } => Failure::Broken,
+            Self::Caller { .. }
+            | Self::Memories(_)
+            | Self::Structured(_)
+            | Self::Missing { .. } => Failure::Broken,
         }
     }
 }
@@ -180,6 +188,13 @@ impl ToolSet for ArtisanMcp {
         INSTRUCTIONS
     }
 
+    async fn instructions_for(&self, _caller: &ThreadId) -> Result<Cow<'static, str>, Self::Error> {
+        Ok(match self.hub.memories().await? {
+            Memories::On => format!("{INSTRUCTIONS}{MEMORY_INSTRUCTIONS}").into(),
+            Memories::Off => INSTRUCTIONS.into(),
+        })
+    }
+
     fn tools(&self) -> Vec<Tool> {
         static TOOLS: std::sync::LazyLock<Box<[Tool]>> = std::sync::LazyLock::new(|| {
             let core = awareness::tools();
@@ -220,6 +235,10 @@ impl ToolSet for ArtisanMcp {
                     artisan_api::canonical_tool_name(tool.name),
                 )
             });
+        }
+        match self.hub.memories().await? {
+            Memories::On => {}
+            Memories::Off => tools.retain(|tool| !memory::is_tool(tool.name)),
         }
         Ok(tools)
     }

@@ -6,8 +6,8 @@ use artisan_api::daemon::{
     board::{Activity, Board, Condition, Detail, Tokens, Watch},
 };
 use artisan_api::{
-    EngineConfig, EngineId, Item, ItemId, ItemKind, Phase, ProjectId, RunId, Seq, Status, Thread,
-    ThreadId,
+    EngineConfig, EngineId, Item, ItemId, ItemKind, MEMORIES_KEY, Phase, ProjectId, RunId, Seq,
+    Status, Thread, ThreadId,
 };
 
 mod summary;
@@ -221,7 +221,7 @@ fn preferences(conn: &rusqlite::Connection) -> Result<Preferences, StorageError>
     let keys = EngineId::ALL.map(EngineId::enabled_setting);
     let requested = [
         keys.as_slice(),
-        &[ENABLED, PROFILE, "default_engine_config"],
+        &[ENABLED, PROFILE, MEMORIES_KEY, "default_engine_config"],
     ]
     .concat();
     let mut statement = conn
@@ -237,7 +237,7 @@ fn preferences(conn: &rusqlite::Connection) -> Result<Preferences, StorageError>
         let seq: Seq = row.get(2).at("daemon/preferences.sql")?;
         settings.insert(key, (seq, body));
     }
-    let revision = [ENABLED, PROFILE]
+    let revision = [ENABLED, PROFILE, MEMORIES_KEY]
         .iter()
         .filter_map(|&key| settings.get(key).map(|(seq, _)| *seq))
         .max()

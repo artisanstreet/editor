@@ -163,3 +163,42 @@ async fn a_task_without_a_computer_is_refused_when_there_are_several() {
     let message = refused["content"][0]["text"].as_str().unwrap();
     assert!(message.contains("`host`"), "{message}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connected_app_cannot_read_memories_while_they_are_off() {
+    let machines = computers().await;
+    let offers_recall = async || {
+        let listed = ask(
+            &machines,
+            CONNECTED,
+            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+        )
+        .await
+        .unwrap();
+        listed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"] == "recall")
+    };
+    assert!(offers_recall().await);
+    assert_ne!(tool(&machines, "recall", json!({})).await["isError"], true);
+
+    machines
+        .desktop
+        .hub
+        .store()
+        .set_setting(artisan_api::MEMORIES_KEY.to_owned(), json!(false))
+        .await
+        .unwrap();
+    assert!(!offers_recall().await);
+    let refused = tool(&machines, "recall", json!({})).await;
+    assert_eq!(refused["isError"], true);
+    assert!(
+        refused["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("turned memories off"),
+        "{refused}"
+    );
+}

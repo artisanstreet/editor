@@ -173,7 +173,7 @@ async fn catalog(machines: &TwoMachines, engine: EngineId) -> Value {
     let browser = browser::tools(&machines.desktop);
     json!({
         "tools": schemas(machines, &machines.mcp).await,
-        "instructions": machines.mcp.instructions(),
+        "instructions": machines.mcp.instructions_for(&machines.caller).await.unwrap(),
         "browser": {"tools":schemas(machines, &browser).await,"instructions":browser.instructions()},
         "timeout": launch.env.iter().find(|(key,_)| key == "MCP_TOOL_TIMEOUT").map(|(_,value)| value),
         "desktop": DESKTOP,

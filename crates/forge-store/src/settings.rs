@@ -116,8 +116,8 @@ operation_error!(
     "read the global prompt and its version"
 );
 operation_error!(
-    ReadPromptSwitchError(StorageError),
-    "read the global prompt with switch {key}", key: &'static str,
+    ReadPromptSwitchesError(StorageError),
+    "read the global prompt with switches {keys:?}", keys: [&'static str; 2],
 );
 operation_error!(ReadDraftError(StorageError), "read draft {scope}", scope: String);
 operation_error!(SetDraftError(SettingFailure), "save draft {scope}", scope: String);
@@ -594,14 +594,14 @@ impl Store {
             })
     }
 
-    pub async fn prompt_with_switch(
+    pub async fn prompt_with_switches(
         &self,
-        key: &'static str,
-    ) -> Result<(PromptSnapshot, artisan_api::Switch), ReadPromptSwitchError> {
-        self.read(move |conn| read::prompt_with_switch(conn, key))
+        keys: [&'static str; 2],
+    ) -> Result<(PromptSnapshot, [artisan_api::Switch; 2]), ReadPromptSwitchesError> {
+        self.read(move |conn| read::prompt_with_switches(conn, keys))
             .await
-            .map_err(|cause| ReadPromptSwitchError {
-                key,
+            .map_err(|cause| ReadPromptSwitchesError {
+                keys,
                 cause: Box::new(cause),
             })
     }

@@ -1714,7 +1714,7 @@ fn subagents(
     )
 }
 
-fn host_switch(
+pub(super) fn host_switch(
     theme: &ArtisanTheme,
     host: &HostData,
     switch: HostSwitch,
@@ -2670,6 +2670,7 @@ impl ViewSnapshot {
             "you_should_know",
             "summary_titles",
             "artisan_system_prompt",
+            artisan_api::MEMORIES_KEY,
             artisan_api::CURATED_MODELS_KEY,
             artisan_api::THREAD_RETENTION_DAYS_KEY,
         ];

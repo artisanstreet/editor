@@ -1,7 +1,7 @@
 use crate::server::Tool;
 use crate::tools::{CallToolError, args, forge};
 use artisan_api::{ProjectId, Thread};
-use forge_runs::{Hub, Refused};
+use forge_runs::{Hub, Memories, Refused};
 use forge_store::memories::{
     InvalidMemory, Memory, MemoryEntry, MemoryKind, MemoryName, MemoryOrigin, MemoryScope,
     NewMemory, RememberFailure, Remembered, Revision,
@@ -95,19 +95,45 @@ pub(crate) fn tools() -> Vec<Tool> {
     ]
 }
 
+#[must_use]
+pub fn is_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "remember" | "forget" | "search_memories" | "memory_history" | "recall"
+    )
+}
+
+async fn require_memories(hub: &Hub) -> Result<()> {
+    match hub
+        .memories()
+        .await
+        .map_err(forge("check whether agents may use memories"))?
+    {
+        Memories::On => Ok(()),
+        Memories::Off => Err(Refused(
+            "The user turned memories off in Settings. Carry on without them.".to_owned(),
+        )
+        .into()),
+    }
+}
+
 pub(crate) async fn call(
     hub: &Hub,
     caller: &Thread,
     name: &str,
     arguments: &mut Value,
 ) -> Result<Option<String>> {
+    if !is_tool(name) {
+        return Ok(None);
+    }
+    require_memories(hub).await?;
     let text = match name {
         "remember" => remember(hub, caller, arguments.take()).await?,
         "forget" => forget(hub, &caller.project_id, arguments.take()).await?,
         "search_memories" => search(hub, &caller.project_id, arguments.take()).await?,
         "memory_history" => history(hub, &caller.project_id, arguments.take()).await?,
         "recall" => recall(hub, &caller.project_id, arguments.take()).await?,
-        _ => return Ok(None),
+        _ => unreachable!("invariant: {name} is listed as a memory tool"),
     };
     Ok(Some(text))
 }
@@ -208,6 +234,7 @@ pub async fn recall(hub: &Hub, project: &ProjectId, arguments: Value) -> Result<
         #[serde(default)]
         names: Vec<String>,
     }
+    require_memories(hub).await?;
     let asked: Recall = args(arguments)?;
     if asked.names.is_empty() {
         let index = hub

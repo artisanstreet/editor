@@ -1160,25 +1160,30 @@ pub(crate) fn prompt_snapshot(conn: &Connection) -> Result<crate::PromptSnapshot
     decode_prompt(body, version)
 }
 
-pub(crate) fn prompt_with_switch(
+pub(crate) fn prompt_with_switches(
     conn: &Connection,
-    key: &str,
-) -> Result<(crate::PromptSnapshot, artisan_api::Switch)> {
-    let step = "settings/prompt_with_switch.sql";
-    let (body, version, setting) = conn
-        .prepare_cached(include_str!("sql/settings/prompt_with_switch.sql"))
+    keys: [&str; 2],
+) -> Result<(crate::PromptSnapshot, [artisan_api::Switch; 2])> {
+    type Stored = Option<JsonBody<serde_json::Value>>;
+    let step = "settings/prompt_with_switches.sql";
+    let (body, version, first, second) = conn
+        .prepare_cached(include_str!("sql/settings/prompt_with_switches.sql"))
         .at(step)?
-        .query_row([key], |row| {
+        .query_row(keys, |row| {
             Ok((
                 row.get(0)?,
                 row.get(1)?,
-                row.get::<_, Option<JsonBody<serde_json::Value>>>(2)?,
+                row.get::<_, Stored>(2)?,
+                row.get::<_, Stored>(3)?,
             ))
         })
         .at(step)?;
-    let value = setting.map(JsonBody::decode).transpose()?;
-    let switch = artisan_api::switch_decl(key).switch(value.as_ref());
-    Ok((decode_prompt(body, version)?, switch))
+    let switch = |key: &str, stored: Stored| -> Result<artisan_api::Switch> {
+        let value = stored.map(JsonBody::decode).transpose()?;
+        Ok(artisan_api::switch_decl(key).switch(value.as_ref()))
+    };
+    let switches = [switch(keys[0], first)?, switch(keys[1], second)?];
+    Ok((decode_prompt(body, version)?, switches))
 }
 
 fn decode_prompt(

@@ -42,9 +42,9 @@ pub use error::{ErrorClass, Refused};
 pub use extensions::{
     AdoptSkillError, CustomisationError, DiscardSkillError, EnabledSkillsError, Extensions,
     GlobalPromptError, HomesLockError, InstallSkillError, KeepSkillsError, MarketplaceInstallError,
-    MarketplaceSearchError, PackSkillsError, PlaceSkillsError, PlacedSkills, ReconcileSkillsError,
-    ResolveGlobalPromptError, RetireSkillError, SaveGlobalPromptError, SetSkillEnabledError,
-    SkillCatalogError, UndoSkillsError,
+    MarketplaceSearchError, Memories, PackSkillsError, PlaceSkillsError, PlacedSkills,
+    ReconcileSkillsError, ResolveGlobalPromptError, RetireSkillError, SaveGlobalPromptError,
+    SetSkillEnabledError, SkillCatalogError, UndoSkillsError,
 };
 pub use gateway::{Acting, CallEditorError, GatewayCaller, GatewayRefusal};
 pub use mcp_auth::{

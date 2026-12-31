@@ -1660,6 +1660,37 @@ async fn engines_read_artisans_system_prompt_before_the_users_until_it_is_turned
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn engines_are_told_about_memories_only_while_they_are_on() {
+    let fixture = fixture(Arc::new(|_turn, _io| Box::pin(async { Outcome::done() }))).await;
+    let hub = &fixture.hub;
+    let (file, _) = first_claude_prompt(hub).await;
+    let with_memories = std::fs::read_to_string(&file).unwrap();
+    assert!(with_memories.contains("`recall`"), "{with_memories:?}");
+    for on in [false, true] {
+        hub.store()
+            .set_setting(artisan_api::MEMORIES_KEY.into(), serde_json::json!(on))
+            .await
+            .unwrap();
+        let prompt = hub.extensions().reconcile_global_prompt().await.unwrap();
+        assert_eq!(
+            claude(&prompt).status,
+            artisan_api::PromptEngineStatus::Synced
+        );
+        let written = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(written.contains("`recall`"), on, "{written:?}");
+        assert!(
+            written.contains("[[artisan:final]]"),
+            "the rest of the built-in prompt stays"
+        );
+        assert!(written.ends_with("Be brief."), "{written:?}");
+        for engine in EngineId::ALL {
+            let launched = hub.customisation(engine).await.unwrap().prompt.unwrap();
+            assert_eq!(launched.contains("`recall`"), on, "{engine}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn only_engines_that_do_not_label_their_final_reply_are_told_to_mark_it() {
     let fixture = fixture(Arc::new(|_turn, _io| Box::pin(async { Outcome::done() }))).await;
     let hub = &fixture.hub;

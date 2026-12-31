@@ -57,7 +57,7 @@ pub(crate) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "daemon_workspace",
-            description: "Keep project notes, plans, evidence and drafts outside the repository. List names, read, write or delete a note. Read existing content before replacing it. Names are lowercase letters, digits and dashes. Never store secrets. Keep durable facts in shared Artisan memory.",
+            description: "Keep project notes, plans, evidence and drafts outside the repository. List names, read, write or delete a note. Read existing content before replacing it. Names are lowercase letters, digits and dashes. Never store secrets.",
             properties: || {
                 json!({
                     "action":{"type":"string","enum":["list","read","write","delete"]},
