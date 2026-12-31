@@ -31,6 +31,26 @@ fn the_conditional_steps_follow_the_latest_choices_in_both_directions() {
 }
 
 #[test]
+fn a_computer_without_remote_desktop_is_offered_it_before_the_last_step() {
+    let directory = tempfile::tempdir().unwrap();
+    let core = test_support::editor::core::test_core(directory.path());
+    let mut setup = Setup {
+        page: Page::Features,
+        offers_desktop: true,
+        ..Setup::default()
+    };
+    setup.features.insert(Feature::Voice, false);
+    for page in [Page::Desktop, Page::Defaults] {
+        setup.page = setup.next(&core);
+        assert_eq!(setup.page, page);
+    }
+    for page in [Page::Desktop, Page::Features] {
+        setup.page = setup.previous(&core);
+        assert_eq!(setup.page, page);
+    }
+}
+
+#[test]
 fn only_the_request_started_by_this_setup_proceeds_without_another_confirmation() {
     let claim = LocalForge::Claimed { email: None };
     assert!(!Enrollment::Waiting.automatic(&claim));

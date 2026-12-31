@@ -176,6 +176,8 @@ pub struct SettingsController {
     #[cfg(not(target_arch = "wasm32"))]
     pub speech_select: Rc<RefCell<editor_ui::select::SelectState<editor_speech::Language>>>,
     pub desktops: super::desktops::Controls,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) computer: super::desktops::computer::Computer,
     pub streaming_select: Rc<RefCell<editor_ui::select::SelectState<&'static str>>>,
     pub motion_select: Rc<RefCell<editor_ui::select::SelectState<Option<bool>>>>,
     pub(crate) browser_icons: super::browser_view::Icons,
@@ -252,6 +254,8 @@ impl Default for SettingsController {
                 web_time::Instant::now(),
             ))),
             desktops: super::desktops::Controls::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            computer: super::desktops::computer::Computer::new(completion.mailbox().sender()),
             streaming_select: Rc::new(RefCell::new(editor_ui::select::SelectState::new(
                 web_time::Instant::now(),
             ))),
@@ -319,6 +323,22 @@ impl Default for SettingsController {
 impl SettingsController {
     pub fn wake_mailbox(&self) -> &aqua::mailbox::Mailbox<()> {
         self.completion.mailbox()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn check_computer(&mut self, core: &Core) {
+        self.computer.onboard(core.this_computer());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn leave_computer(&mut self) {
+        self.computer.leave();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[must_use]
+    pub fn computer_awaits_setup(&self) -> bool {
+        self.computer.awaits_setup()
     }
 
     pub(crate) fn version_select(
@@ -548,6 +568,11 @@ impl SettingsController {
                 != artisan_api::desktop::LayoutKeys::Custom
         {
             self.mapping = super::desktops::Mapping::Idle;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let shown = self.shows(core, SettingsPage::RemoteDesktops);
+            self.computer.show(shown, core.this_computer());
         }
         self.daemon.sync(core);
         let account_shown = self.shows(core, SettingsPage::Account);
@@ -1436,6 +1461,8 @@ impl SettingsController {
         let changed = super::sign_in::finish_approved_upgrade(core)
             | self.management.drain_picture()
             | !completions.is_empty();
+        #[cfg(not(target_arch = "wasm32"))]
+        let changed = self.computer.drain(|| core.this_computer()) | changed;
         #[cfg(not(target_arch = "wasm32"))]
         let changed = self.drain_downloads(core) | self.drain_voice() | changed;
         let changed = self.resume_setting_writes(core) | changed;

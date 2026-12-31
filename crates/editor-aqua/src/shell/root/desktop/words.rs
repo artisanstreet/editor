@@ -87,7 +87,7 @@ pub(super) const fn missing(permission: Permission) -> &'static str {
             "Allow Screen Recording for Artisan in the computer’s Privacy & Security settings. If macOS then asks to bypass the system private window picker, choose Allow."
         }
         Permission::InputControl => {
-            "Allow Accessibility for Artisan in the computer’s Privacy & Security settings."
+            "macOS on that computer doesn’t let Artisan use its keyboard and pointer. In Artisan Editor on the Mac, open Settings, then Remote Desktops, and choose Allow."
         }
         Permission::RemoteDesktop => {
             "Allow Remote Desktop for Artisan in the computer’s Privacy & Security settings."
@@ -209,7 +209,7 @@ pub(super) const fn setup(platform: HostPlatform) -> &'static str {
             "Run this command in a terminal on the computer. Windows asks for administrator approval once. It installs the service that shows the lock screen, sign-in screen and administrator prompts."
         }
         HostPlatform::Macos => {
-            "Run this command in Terminal on the Mac, then allow Screen Recording and Accessibility for Artisan when macOS asks."
+            "Run this command in Terminal on the Mac, then follow the steps that open there while you are still at the Mac. macOS asks for every permission right away."
         }
         HostPlatform::Linux => {
             "Run this command in a terminal on the computer. It asks for administrator rights once and installs the service that shows the lock screen and sign-in screen."

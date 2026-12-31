@@ -431,7 +431,7 @@ fn all_computers_use_the_same_display_and_keyboard_preferences() {
     let other = runtime().block_on(StubForge::serve(empty_state(), older_forge()));
     let mini = stub_host("mini", "Mac mini", &other);
     opened.connect_live(&mini);
-    let (mut aqua, mut app, _directory) = start(opened, 1200.0, 800.0);
+    let (mut aqua, mut app, _directory) = start(opened, 1200.0, 1100.0);
     let chord = |key, modifiers| KeyEvent {
         key: Key::Char(key),
         modifiers,

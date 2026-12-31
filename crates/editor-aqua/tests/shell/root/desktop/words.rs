@@ -58,7 +58,7 @@ fn a_screen_that_can_only_be_seen_says_so_and_why() {
     assert!(
         message
             .detail
-            .is_some_and(|detail| detail.contains("Accessibility"))
+            .is_some_and(|detail| detail.contains("choose Allow"))
     );
     assert_eq!(holding(&roster(Holder::Nobody), blocked), "View only");
 }

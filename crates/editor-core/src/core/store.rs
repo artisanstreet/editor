@@ -1210,6 +1210,11 @@ impl Core {
         }
     }
 
+    #[must_use]
+    pub fn this_computer(&self) -> crate::core::desktop::ThisComputer {
+        crate::core::desktop::ThisComputer(self.account.services().ae.clone())
+    }
+
     pub fn update_editor(&self) -> Result<(), crate::core::AeError> {
         self.account.services().ae.detach(&["update", "--yes"])
     }

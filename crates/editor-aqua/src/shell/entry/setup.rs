@@ -30,6 +30,7 @@ pub enum Page {
     Accounts,
     Features,
     Speech,
+    Desktop,
     Defaults,
     Workspace,
 }
@@ -99,6 +100,7 @@ pub(crate) struct Setup {
     selected: BTreeSet<EngineId>,
     preferred: Option<EngineId>,
     features: BTreeMap<Feature, bool>,
+    offers_desktop: bool,
     enrollment: Enrollment,
     patience: Patience,
     loading_problem: Option<Problem>,
@@ -118,6 +120,7 @@ impl Default for Setup {
             selected: BTreeSet::new(),
             preferred: None,
             features: BTreeMap::new(),
+            offers_desktop: false,
             enrollment: Enrollment::Waiting,
             patience: Patience::Fresh,
             loading_problem: None,
@@ -203,6 +206,7 @@ impl Setup {
             | Page::Accounts
             | Page::Features
             | Page::Speech
+            | Page::Desktop
             | Page::Defaults
             | Page::Workspace => return (false, None),
         };
@@ -269,8 +273,9 @@ impl Setup {
         match self.page {
             Page::SignIn => Page::Choice,
             Page::Features => Page::Engines,
-            Page::Defaults if self.dictates(core) => Page::Speech,
-            Page::Speech | Page::Defaults => Page::Features,
+            Page::Defaults if self.offers_desktop => Page::Desktop,
+            Page::Defaults | Page::Desktop if self.dictates(core) => Page::Speech,
+            Page::Speech | Page::Desktop | Page::Defaults => Page::Features,
             Page::Engines
             | Page::Accounts
             | Page::Connecting
@@ -286,7 +291,8 @@ impl Setup {
             Page::Choice => Page::SignIn,
             Page::Engines => Page::Features,
             Page::Features if self.dictates(core) => Page::Speech,
-            Page::Features | Page::Speech => Page::Defaults,
+            Page::Features | Page::Speech if self.offers_desktop => Page::Desktop,
+            Page::Features | Page::Speech | Page::Desktop => Page::Defaults,
             Page::Accounts | Page::Defaults => Page::Workspace,
             Page::Start | Page::Welcome | Page::SignIn | Page::Connecting | Page::Workspace => {
                 self.page
@@ -318,6 +324,21 @@ impl Entry {
         if page == Page::Speech {
             #[cfg(not(target_arch = "wasm32"))]
             self.controller.enter_speech();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        match page {
+            Page::Engines => self.controller.check_computer(core),
+            Page::Workspace => self.controller.leave_computer(),
+            Page::Start
+            | Page::Welcome
+            | Page::Choice
+            | Page::SignIn
+            | Page::Connecting
+            | Page::Accounts
+            | Page::Features
+            | Page::Speech
+            | Page::Desktop
+            | Page::Defaults => {}
         }
         if matches!(page, Page::Engines | Page::Accounts) {
             self.controller.sync(core);
@@ -396,6 +417,7 @@ impl Entry {
                 | Page::Accounts
                 | Page::Features
                 | Page::Speech
+                | Page::Desktop
                 | Page::Defaults
                 | Page::Start
                 | Page::Workspace => {}
@@ -410,6 +432,11 @@ impl Entry {
         let Some(action) = action else {
             return false;
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        if matches!(self.setup.page, Page::Features | Page::Speech) {
+            self.setup.offers_desktop =
+                !core.account().is_local() && self.controller.computer_awaits_setup();
+        }
         match action {
             Action::Local => {
                 if self.setup.previewing {

@@ -119,6 +119,7 @@ impl Route {
             ("setup", Some("accounts")) => Ok(Self::Setup(Page::Accounts)),
             ("setup", Some("features")) => Ok(Self::Setup(Page::Features)),
             ("setup", Some("speech")) => Ok(Self::Setup(Page::Speech)),
+            ("setup", Some("desktop")) => Ok(Self::Setup(Page::Desktop)),
             ("setup", Some("defaults")) => Ok(Self::Setup(Page::Defaults)),
             ("thread", thread) => Ok(Self::Thread(thread.map(str::to_owned))),
             ("new-thread", project) => Ok(Self::NewThread(project.map(str::to_owned))),

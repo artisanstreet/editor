@@ -215,6 +215,7 @@ impl Session {
             app.shell.entry.setup.start_here();
         } else if let Route::Setup(page) = &options.route {
             app.shell.entry.setup.preview(*page);
+            app.shell.entry.controller.check_computer(&app.shell.core);
         }
         let tap = app.tap_render();
         let id = AquaWindowId::new(1).expect("invariant: window id 1 is nonzero");

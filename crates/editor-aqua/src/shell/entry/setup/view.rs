@@ -210,6 +210,7 @@ impl Setup {
             }
             Page::Features => Some("Make Artisan Editor yours"),
             Page::Speech => Some("Let’s hear your voice"),
+            Page::Desktop => Some("Use this computer from anywhere"),
             Page::Defaults => Some("How should Artisan Editor feel?"),
             Page::Start | Page::Welcome | Page::SignIn | Page::Connecting | Page::Workspace => None,
         }
@@ -358,9 +359,12 @@ impl Entry {
             Page::Connecting if core.account().is_local() && core.account().setup_complete() => {
                 Some(self.exit_onward(theme, "Sign in instead"))
             }
-            Page::Connecting | Page::Engines | Page::Features | Page::Speech | Page::Defaults => {
-                Some(self.exit_back(theme, "Back"))
-            }
+            Page::Connecting
+            | Page::Engines
+            | Page::Features
+            | Page::Speech
+            | Page::Desktop
+            | Page::Defaults => Some(self.exit_back(theme, "Back")),
             Page::Start
             | Page::Welcome
             | Page::Accounts
@@ -525,6 +529,10 @@ impl Entry {
             Page::Speech => self.speech(core, theme),
             #[cfg(target_arch = "wasm32")]
             Page::Speech => unreachable!("invariant: setup in the browser skips Speech"),
+            #[cfg(not(target_arch = "wasm32"))]
+            Page::Desktop => self.desktop(theme),
+            #[cfg(target_arch = "wasm32")]
+            Page::Desktop => unreachable!("invariant: setup in the browser skips Desktop"),
             Page::Defaults => self.personalize(core, theme),
             Page::SignIn | Page::Start | Page::Workspace => {
                 unreachable!("invariant: setup screens are shown only within the wizard")
