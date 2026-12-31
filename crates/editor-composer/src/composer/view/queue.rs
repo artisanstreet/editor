@@ -1,4 +1,6 @@
 use super::{ComposerAction, Dispatch};
+use crate::composer::image_marks;
+use crate::composer::mentions::{Thumbnail, image_tokens};
 use crate::composer::queue::{
     Direction, Editing, Focus, OpenMessage, Queue, Release, Reorder, Travel,
 };
@@ -8,12 +10,12 @@ use aqua_core::{
 use aqua_text::overflow::OverflowMode;
 use aqua_ui::{
     AlignItems, JustifyContent,
-    element::{Container, Element, Scroll},
+    element::{Container, Element, Scroll, Text},
     input::{CaptureRequest, EventPhase, InputKind, InputResponse, RoutedEvent, RoutedInput},
     style::{Length, Style},
     tree::{ActionEvent, ActivationSource},
 };
-use artisan_api::{ItemId, QueuedMessage};
+use artisan_api::{Edge, ItemId, QueuedMessage};
 use editor_assets::AssetId;
 use editor_ui::{
     carved::Carve,
@@ -26,6 +28,7 @@ use editor_ui::{
     text::{
         editor::Mode,
         mount::{EditorController, EditorEvent},
+        pictures::{Observed, Pictures},
     },
     theme::ArtisanTheme,
 };
@@ -84,6 +87,15 @@ fn title(message: &QueuedMessage) -> String {
     }
 }
 
+pub(super) fn pictures(host: &editor_core::HostData, dispatch: &Dispatch) -> Pictures {
+    let dispatch = Rc::clone(dispatch);
+    Pictures {
+        images: host.blob_images(),
+        edge: Edge::SMALLEST,
+        load: Rc::new(move |hash, edge| dispatch(ComposerAction::LoadQueuedImage(hash, edge))),
+    }
+}
+
 fn row_height(theme: &ArtisanTheme) -> f32 {
     ROW.max(TextRole::Prose.line_px(theme))
 }
@@ -135,6 +147,7 @@ fn line(
 
 struct List<'a> {
     theme: &'a ArtisanTheme,
+    pictures: &'a Pictures,
     dispatch: &'a Dispatch,
     reorder: &'a Rc<RefCell<Reorder>>,
     order: Rc<[ItemId]>,
@@ -157,8 +170,15 @@ impl List<'_> {
         .build()
     }
 
-    fn resting(&self, message: &QueuedMessage) -> Element {
-        let title = title(message);
+    fn text(&self, message: &QueuedMessage, observed: &Observed) -> Text {
+        if message.image_hashes.is_empty() {
+            TextRole::Prose.text(self.theme, title(message))
+        } else {
+            observed.label(TextRole::Prose, self.theme, &message.preview)
+        }
+    }
+
+    fn resting(&self, message: &QueuedMessage, observed: &Observed) -> Element {
         let dispatch = Rc::clone(self.dispatch);
         let item = message.id.clone();
         bare_button()
@@ -171,8 +191,7 @@ impl List<'_> {
             )
             .child(gutter())
             .child(
-                TextRole::Prose
-                    .text(self.theme, title.clone())
+                self.text(message, observed)
                     .overflow(OverflowMode::EndEllipsis)
                     .style(
                         Style::new()
@@ -188,18 +207,34 @@ impl List<'_> {
             .with_key(format!("composer-queued-text-{}", message.id))
             .cursor(CursorIcon::Text)
             .focusable(true)
-            .aria_label(title)
+            .aria_label(title(message))
             .aria_description("Edit this queued message. Drag it, or press Alt+Up or Alt+Down, to change the order.")
     }
 
-    fn editing(&self, open: &OpenMessage) -> Element {
+    fn editing(&self, open: &OpenMessage, observed: &Observed) -> Element {
+        let marks = open.marks();
+        let thumbnails = marks
+            .iter()
+            .copied()
+            .zip(observed.ready())
+            .map(|(mark, image)| Thumbnail { mark, image })
+            .collect::<Vec<_>>();
+        let muted = self.theme.colors.text_muted;
+        {
+            let mut editor = open.editor.borrow_mut();
+            editor.set_styled_tokenizer(Some(Rc::new(move |text| {
+                image_tokens(text, &thumbnails, muted)
+            })));
+            editor.retokenize();
+        }
         let item = open.original.id.clone();
         let (submit, submitted) = (Rc::clone(self.dispatch), item.clone());
         let editor = EditorController::from_shared(Rc::clone(&open.editor), move |event| {
             if matches!(event, EditorEvent::Submitted) {
                 submit(ComposerAction::SaveQueued(submitted.clone(), Focus::Prompt));
             }
-        });
+        })
+        .clipboard_text(move |selected| image_marks::written(selected, &marks));
         let (leave, left) = (Rc::clone(self.dispatch), item.clone());
         let discard = Rc::clone(self.dispatch);
         editor
@@ -235,9 +270,15 @@ impl List<'_> {
         let row = if reorder.lifted() == Some(item) {
             Container::new().height(row_height(self.theme)).build()
         } else {
-            let text = open.map_or_else(|| self.resting(message), |open| self.editing(open));
+            let hashes = open.map_or(&message.image_hashes, |open| &open.original.images);
+            let observed = self.pictures.observe(hashes);
+            let text = open.map_or_else(
+                || self.resting(message, &observed),
+                |open| self.editing(open, &observed),
+            );
             let style = Style::new().transform(Transform2D::translate(0.0, reorder.shift(item)));
             line(style, None, text, Some(self.remove(item)))
+                .children(observed.load_when_visible())
                 .build()
                 .with_key(row_key(item))
         };
@@ -315,7 +356,7 @@ impl List<'_> {
         line(
             style,
             None,
-            self.resting(message),
+            self.resting(message, &self.pictures.observe(&message.image_hashes)),
             Some(self.remove(&message.id)),
         )
         .child(Carve::of(self.theme).outline().layer(radius))
@@ -412,6 +453,7 @@ pub(super) fn list(
     theme: &ArtisanTheme,
     messages: &[QueuedMessage],
     queue: &Queue,
+    pictures: &Pictures,
     dispatch: &Dispatch,
 ) -> Option<Element> {
     if messages.is_empty() {
@@ -419,6 +461,7 @@ pub(super) fn list(
     }
     let list = List {
         theme,
+        pictures,
         dispatch,
         reorder: &queue.reorder,
         order: messages.iter().map(|message| message.id.clone()).collect(),

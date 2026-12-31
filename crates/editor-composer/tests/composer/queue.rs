@@ -171,3 +171,23 @@ fn an_edit_outlives_a_message_that_is_sent_while_it_is_open() {
     assert_eq!(queue.follow(&queued(&["b"])).unwrap().text, "a, reworded");
     assert!(matches!(queue.editing, Editing::Closed));
 }
+
+#[test]
+fn editing_a_queued_message_keeps_its_images_where_they_were_written() {
+    let text = "[Image 1] beside[Image 2]";
+    let pictured = SendMessage {
+        images: vec![BlobHash("first".into()), BlobHash("second".into())],
+        ..message("a", text)
+    };
+    let opened = open(pictured.clone(), text);
+    assert!(!opened.editor.borrow().text().contains("[Image"));
+    assert!(opened.rewording().is_none());
+
+    let opened = open(pictured, text);
+    let end = opened.editor.borrow().text().len();
+    opened.editor.borrow_mut().replace(end..end, " now");
+    assert_eq!(
+        opened.rewording().unwrap().text,
+        "[Image 1] beside [Image 2] now"
+    );
+}

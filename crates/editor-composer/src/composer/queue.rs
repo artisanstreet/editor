@@ -1,3 +1,4 @@
+use super::image_marks;
 use aqua_core::{Point, Rect};
 use artisan_api::{ItemId, QueuedMessage, SendMessage};
 use editor_ui::text::editor::Editor;
@@ -359,23 +360,38 @@ pub(crate) struct Rewording {
     pub(crate) text: String,
 }
 
+fn marks(message: &SendMessage) -> impl Iterator<Item = char> + use<> {
+    (0..message.images.len()).map(|index| image_marks::mark(index as u64))
+}
+
 impl OpenMessage {
     #[must_use]
     pub(crate) fn new(original: Box<SendMessage>, text: &str) -> Self {
+        let marks = marks(&original).map(Some).collect::<Vec<_>>();
+        let editor = Editor::new(
+            &image_marks::drawn(text, &marks),
+            editor_ui::text::editor::Mode::Prompt,
+        );
         Self {
             original,
-            editor: Rc::new(RefCell::new(Editor::new(
-                text,
-                editor_ui::text::editor::Mode::Prompt,
-            ))),
+            editor: Rc::new(RefCell::new(editor)),
         }
     }
 
     #[must_use]
+    pub(crate) fn marks(&self) -> Vec<char> {
+        marks(&self.original).collect()
+    }
+
+    #[must_use]
     pub(crate) fn rewording(self) -> Option<Rewording> {
-        let text = self.editor.borrow().text().to_owned();
+        let marks = self.marks();
+        let shown = marks.iter().copied().map(Some).collect::<Vec<_>>();
+        let edited = self.editor.borrow().text().to_owned();
+        let unchanged = edited == image_marks::drawn(&self.original.text, &shown);
+        let text = image_marks::written(&edited, &marks);
         let emptied = text.trim().is_empty() && self.original.images.is_empty();
-        (text != self.original.text && !emptied).then_some(Rewording {
+        (!unchanged && !emptied).then_some(Rewording {
             original: self.original,
             text,
         })

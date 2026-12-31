@@ -309,9 +309,9 @@ fn opening_the_turn_list_never_slices_through_a_row() {
         1.0,
         navigator::Services {
             dispatch: std::rc::Rc::new(|_| {}),
-            pictures: navigator::Pictures {
+            pictures: crate::ui::text::pictures::Pictures {
                 images: crate::core::host::BlobImages::default(),
-                scale: 1.0,
+                edge: artisan_api::Edge::SMALLEST,
                 load: std::rc::Rc::new(|_, _| {}),
             },
         },

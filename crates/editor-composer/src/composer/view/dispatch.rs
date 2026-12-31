@@ -215,6 +215,12 @@ impl ComposerOwner {
                 effects.push(ComposerEffect::FocusEditor);
             }
             ComposerAction::QueueLifted => {}
+            ComposerAction::LoadQueuedImage(hash, edge) => {
+                let (host_id, instance) = (host.id.clone(), host.instance());
+                if let Some(host) = core.host_mut_if_instance(&host_id, instance) {
+                    host.load_image(hash, edge, false);
+                }
+            }
             ComposerAction::PlaceQueued(placement) => composer.place_queued(host, placement),
             ComposerAction::NudgeQueued(item, direction) => {
                 composer.nudge_queued(host, &item, direction);

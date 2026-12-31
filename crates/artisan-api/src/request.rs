@@ -380,6 +380,8 @@ pub struct QueuedMessage {
     pub preview: String,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub images: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub image_hashes: Vec<BlobHash>,
 }
 
 impl QueuedMessage {
@@ -403,6 +405,7 @@ impl QueuedMessage {
             id: message.id.clone(),
             preview,
             images: message.images.len(),
+            image_hashes: message.images.clone(),
         }
     }
 }

@@ -221,9 +221,12 @@ impl RootViews {
             .ok_or_else(host_gone)?;
         let outline_actions = Rc::clone(&self.transcript.conversation_actions);
         let outline_scope = scope.clone();
-        let pictures = crate::conversation::view::navigator::Pictures {
+        let pictures = crate::ui::text::pictures::Pictures {
             images: blob_images.clone(),
-            scale: media_resources.scale,
+            edge: artisan_api::Edge::covering(
+                crate::ui::kit::TextRole::Label.line_px(theme),
+                media_resources.scale,
+            ),
             load: Rc::new(move |hash, edge| {
                 outline_actions
                     .borrow_mut()

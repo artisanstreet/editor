@@ -512,6 +512,7 @@ impl ComposerOwner {
             theme,
             &controller.shown_queue(host),
             &controller.queue,
+            &queue::pictures(host, &self.dispatch),
             &self.dispatch,
         );
         let queue_button = (queue::by_touch(theme)
