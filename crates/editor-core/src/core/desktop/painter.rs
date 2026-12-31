@@ -38,6 +38,14 @@ pub(super) struct Painter {
     health: Arc<Mutex<Health>>,
 }
 
+pub(super) struct Easel<'a>(mpsc::Permit<'a, Work>);
+
+impl Easel<'_> {
+    pub(super) fn show(self, picture: Envelope<Picture>) {
+        self.0.send(Work::Picture(picture));
+    }
+}
+
 enum Work {
     Picture(Envelope<Picture>),
     Strokes(DisplayId, Strokes<'static>),
@@ -124,6 +132,12 @@ impl Painter {
 
     pub(super) async fn show(&self, picture: Envelope<Picture>) {
         self.work(Work::Picture(picture)).await;
+    }
+
+    pub(super) async fn reserve(&self) -> Easel<'_> {
+        Easel(self.pictures.reserve().await.unwrap_or_else(|_closed| {
+            unreachable!("invariant: the painter outlives the session that feeds it")
+        }))
     }
 
     pub(super) async fn show_strokes(&self, display: DisplayId, strokes: Strokes<'static>) {

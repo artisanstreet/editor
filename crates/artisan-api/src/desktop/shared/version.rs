@@ -19,7 +19,7 @@ pub struct Versions {
 
 pub const PROTOCOL: Versions = Versions {
     oldest: Version(2),
-    newest: Version(2),
+    newest: Version(3),
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -27,6 +27,13 @@ pub const PROTOCOL: Versions = Versions {
 pub struct InvalidVersions {
     oldest: u16,
     newest: u16,
+}
+
+impl Version {
+    #[must_use]
+    pub const fn streams_pictures(self) -> bool {
+        self.0 >= 3
+    }
 }
 
 impl Versions {

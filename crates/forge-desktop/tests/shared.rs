@@ -12,8 +12,8 @@ use artisan_api::{
             ClipboardFailure, ClipboardText, Codecs, Command, Content, Control, Display, DisplayId,
             Displays, EntryFailure, Envelope, Event, Extent, Host, HostPlatform, InputFailure,
             KeyChange, Modifiers, Obstacle, PROTOCOL, Permission, PhysicalKey, PictureId, Position,
-            Refusal, Reply, Request, Rotation, Scale, Scene, SessionToken, Setup, Stage,
-            VideoCodec, Watch,
+            Refusal, Reply, Request, Rotation, Scale, Scene, SessionToken, Setup, Stage, Start,
+            Update, VideoCodec, Watch,
         },
     },
 };
@@ -613,6 +613,29 @@ impl Setting {
     }
 }
 
+impl Setting {
+    async fn look(&self, session: &SessionToken, turn: u64, start: Start) -> Update {
+        let reply = self
+            .ask(Request::Look {
+                session: session.clone(),
+                turn,
+                start,
+                watch: Watch::Display {
+                    display: display(),
+                    quality: Quality::Competitive,
+                    mbps: None,
+                    codecs: Codecs::video(vec![VideoCodec::H264]),
+                    shown: None,
+                },
+            })
+            .await;
+        let Reply::Update(update) = reply.message else {
+            panic!("expected a picture, got {:?}", reply.message);
+        };
+        *update
+    }
+}
+
 fn press() -> Command {
     Command::Input(vec![Event::Key {
         key: PhysicalKey::try_from(4).expect("the A key"),
@@ -808,6 +831,68 @@ async fn video_continues_from_the_picture_a_viewer_has_and_restarts_when_it_lost
         }
         shown = Some(picture.id);
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn pictures_asked_for_ahead_continue_from_each_other_even_when_the_requests_overtake() {
+    let behaviour = Behaviour {
+        video: true,
+        ..Behaviour::default()
+    };
+    let setting = start(Access::Unattended, behaviour);
+    setting.ready().await;
+    let session = setting.open().await;
+    let (second, first) = tokio::join!(
+        setting.look(&session, 1, Start::Continue),
+        setting.look(&session, 0, Start::Continue),
+    );
+    let after_a_loss = setting.look(&session, 9, Start::Afresh).await;
+    let [first, second, again] = [first, second, after_a_loss]
+        .map(|update| update.picture.expect("the screen changes every time"));
+    assert!(matches!(first.content, Content::KeyFrame { .. }));
+    assert!(
+        matches!(second.content, Content::DeltaFrame { after, .. } if after == first.id),
+        "{second:?} must follow {:?}",
+        first.id
+    );
+    assert!(
+        matches!(again.content, Content::KeyFrame { .. }),
+        "a viewer that lost pictures starts again without waiting for the missing turns"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_click_reaches_a_still_screen_while_its_picture_is_awaited() {
+    let setting = start(Access::Unattended, Behaviour::default());
+    WORLD.with_borrow_mut(|world| world.still = Some(7));
+    setting.ready().await;
+    let session = setting.open().await;
+    for turn in 0..2 {
+        let settling = setting.look(&session, turn, Start::Continue).await;
+        assert!(
+            settling.picture.is_some(),
+            "a rough picture is followed by a sharp one"
+        );
+    }
+    let began = Instant::now();
+    let click = async {
+        setting
+            .ask(Request::Exchange {
+                session: session.clone(),
+                sequence: 0,
+                commands: vec![press()],
+                watch: Watch::Paused,
+            })
+            .await;
+        began.elapsed()
+    };
+    let (waiting, clicked) = tokio::join!(setting.look(&session, 2, Start::Continue), click);
+    assert!(waiting.picture.is_none(), "nothing changed on the screen");
+    assert_eq!(seen(|seen| seen.actions.len()), 1);
+    assert!(
+        clicked < Duration::from_millis(20),
+        "the click took {clicked:?} while a picture was awaited"
+    );
 }
 
 #[tokio::test(start_paused = true)]

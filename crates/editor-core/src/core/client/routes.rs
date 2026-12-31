@@ -213,6 +213,7 @@ impl ForgeClient {
             http: reqwest::Client::new(),
             transport: Transport::Relay(Arc::new(routes)),
             initial_state: Arc::new(Mutex::new(InitialState::Empty)),
+            lane: None,
         })
     }
 

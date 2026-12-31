@@ -23,7 +23,7 @@ pub use display::{
 pub use envelope::{Blob, DecodeError, EncodeError, Envelope, MissingBlob};
 pub use exchange::{
     Capability, Command, Host, HostPlatform, Notice, Reply, Request, SESSION_PATH, SessionToken,
-    Setup, Update, Upkeep, Watch,
+    Setup, Start, Update, Upkeep, Watch,
 };
 pub use failure::{
     CaptureFailure, ClipboardFailure, ControlFailure, EntryFailure, InputFailure, Refusal,
