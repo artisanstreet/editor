@@ -1857,6 +1857,7 @@ impl Tx<'_> {
     ) -> Result<(Item, bool, EngineId), InputFailure> {
         let (mut thread, target) = self.message_target(&thread_id, &message)?;
         let engine = thread.config.engine;
+        let from_user = acceptance.from_agent.is_none() && acceptance.sender.is_none();
         let (item, created) = self.admit_input(
             NewItem {
                 id: message.id,
@@ -1893,7 +1894,7 @@ impl Tx<'_> {
             if thread.title.is_none() {
                 thread.title = acceptance.title;
             }
-            if acceptance.from_agent.is_none() && acceptance.sender.is_none() {
+            if from_user {
                 thread.prompted_at = Some(item.created_at);
             }
             self.accept_command(thread, item.seq, acceptance.remember_config, message.draft)?;

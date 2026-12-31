@@ -412,8 +412,7 @@ impl Decoder {
         self.see(Seen::Output, now, &mut out);
         self.close_text(&mut out);
         self.thinking = false;
-        if let Some(option) = preferred(&options, &[OptionKind::AllowOnce, OptionKind::AllowAlways])
-        {
+        if let Some(option) = preferred(&options) {
             let result = selected(&option.option_id);
             self.update_tool(&tool_call);
             out.push(self.event(&key));

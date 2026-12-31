@@ -181,9 +181,7 @@ impl Trigger {
                     })
                     .radius(Length::Px(Radius::Field.px())),
             );
-            if !self.disabled {
-                button = button.child(live::layer(&theme, Radius::Field.px(), self.open));
-            }
+            button = button.child(live::layer(&theme, Radius::Field.px(), self.open));
             if let Some(lead) = lead {
                 button = button.child(match self.size {
                     TriggerSize::Compact => lead.style(Style::new().flex_shrink(0.0)),
