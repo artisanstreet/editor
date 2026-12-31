@@ -154,6 +154,7 @@ const WINDOW: &[Section] = &[Section::Workspace];
 const TRANSCRIPT: &[Section] = &[Section::Transcript];
 const THREAD: &[Section] = &[Section::Page, Section::Header];
 const PROJECT_MARKS: &[Section] = &[
+    Section::Palette,
     Section::Sidebar,
     Section::Header,
     Section::Page,

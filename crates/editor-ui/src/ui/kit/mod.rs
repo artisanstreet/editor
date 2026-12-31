@@ -1,3 +1,4 @@
+pub use crate::ui::badge::shortcut;
 pub mod button;
 pub mod control;
 pub mod divider;

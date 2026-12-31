@@ -11,13 +11,13 @@ use aqua_ui::{
     style::{Length, Style},
 };
 
-use super::{Palette, SearchProblem};
+use super::{Detail, Palette, SearchProblem};
 use crate::{
     core::{Screen, SettingsPage},
     ui::{
         kit::{
-            Button, ButtonSize, ButtonTone, Density, Divider, Row, RowItem, Space, Spaced, Surface,
-            TextRole,
+            Button, ButtonSize, ButtonTone, Density, Divider, IconSize, Row, RowItem, Space,
+            Spaced, Surface, TextRole,
         },
         scroll_edge::{Edge, EdgePaint, EdgeSurface, ScrollEdges},
         text::{
@@ -210,6 +210,7 @@ impl PaletteView {
     pub(crate) fn content(
         &self,
         palette: &Palette,
+        core: &crate::core::Core,
         theme: &ArtisanTheme,
         emit: Rc<dyn Fn(Event)>,
     ) -> Element {
@@ -221,9 +222,22 @@ impl PaletteView {
             true,
             false,
         );
+        let query = Container::row()
+            .spaced(Space::S8)
+            .style(Style::new().align(aqua_ui::AlignItems::CENTER))
+            .child(IconSize::Md.glyph(
+                editor_assets::AssetId::TABLER_SEARCH,
+                theme.colors.text_muted.to_reference_paint(),
+            ))
+            .child(
+                Container::column()
+                    .style(Style::new().flex_grow(1.0).min_width(Length::Px(0.0)))
+                    .child(query)
+                    .build(),
+            )
+            .build();
         let mut content = Scroll::new()
             .style(Style::new().column().min_height(Length::Px(0.0)))
-            .spaced(Space::S4)
             .preserve_offset(palette.highlighted != 0);
         if let Some(problem) = palette.search_error {
             let callback = guarded(self.session, &self.active, Rc::clone(&emit));
@@ -232,16 +246,58 @@ impl PaletteView {
         if palette.searching() {
             content = content.child(caption(theme, "Searching threads…".to_owned()));
         } else if palette.entries.is_empty() && !palette.query.trim().is_empty() {
-            content = content.child(caption(
-                theme,
-                format!("Nothing matches “{}”.", palette.query.trim()),
-            ));
+            content = content.child(
+                Container::column()
+                    .spaced(Space::S6)
+                    .style(
+                        Style::new()
+                            .align(aqua_ui::AlignItems::CENTER)
+                            .padding(Length::Px(Space::S16.px())),
+                    )
+                    .child(
+                        TextRole::LabelStrong
+                            .text(
+                                theme,
+                                format!("Nothing matches “{}”.", palette.query.trim()),
+                            )
+                            .build(),
+                    )
+                    .child(caption(
+                        theme,
+                        "Try a different thread title or command.".to_owned(),
+                    ))
+                    .build(),
+            );
         }
+        let grouped = palette
+            .entries
+            .windows(2)
+            .any(|pair| section(&pair[0].screen) != section(&pair[1].screen));
+        let mut previous = None;
         for (index, entry) in palette.entries.iter().enumerate() {
+            let group = section(&entry.screen);
+            if grouped && previous != Some(group) {
+                if previous.is_some() {
+                    content = content.child(Container::new().height(Space::S16.px()).build());
+                }
+                content = content.child(
+                    RowItem::new(group, *theme, Row::ListHeading, Surface::Inset, group)
+                        .body(
+                            TextRole::Caption
+                                .text(theme, group)
+                                .text_style(strong(TextRole::Caption, theme))
+                                .hsl_color(theme.colors.text_muted.to_reference_text_color())
+                                .build(),
+                        )
+                        .build()
+                        .role(aqua_core::Role::Heading(2)),
+                );
+                previous = Some(group);
+            }
             let screen = entry.screen.clone();
             let callback = guarded(self.session, &self.active, Rc::clone(&emit));
             content = content.child(
-                row(theme, index, entry, index == palette.highlighted)
+                row(theme, core, index, entry, palette)
                     .on_activate(move || callback(Action::Select(screen.clone())))
                     .build(),
             );
@@ -328,26 +384,156 @@ fn row_key(index: usize) -> String {
     format!("command-palette-result-{index}")
 }
 
-fn row(theme: &ArtisanTheme, index: usize, entry: &super::Entry, selected: bool) -> RowItem {
-    let row = if entry.detail.is_empty() {
-        RowItem::new(
-            row_key(index),
-            *theme,
-            Row::ListItem(Density::Regular),
-            Surface::Inset,
-            entry.label.clone(),
-        )
-    } else {
-        RowItem::new(
-            row_key(index),
-            *theme,
-            Row::ListItem(Density::Tall),
-            Surface::Inset,
-            entry.label.clone(),
-        )
-        .detail(entry.detail.clone())
+fn section(screen: &Screen) -> &'static str {
+    match screen {
+        Screen::Settings(_) => "Settings",
+        Screen::Thread { .. } => "Recent threads",
+        Screen::Home
+        | Screen::NewThread { .. }
+        | Screen::Marketplace
+        | Screen::Computers
+        | Screen::RemoteDesktop { .. }
+        | Screen::Usage => "Commands",
+    }
+}
+
+fn strong(role: TextRole, theme: &ArtisanTheme) -> aqua_text::TextStyle {
+    let mut style = role.style(theme);
+    style.weight = TextRole::Title.spec().weight;
+    style
+}
+
+fn split_match<'a>(label: &'a str, query: &str) -> Option<(&'a str, &'a str, &'a str)> {
+    if query.is_empty() {
+        return None;
+    }
+    let needle = query.to_lowercase();
+    label.char_indices().find_map(|(start, _)| {
+        let end = start + query.len();
+        let matched = label.get(start..end)?;
+        matched
+            .chars()
+            .flat_map(char::to_lowercase)
+            .eq(needle.chars())
+            .then(|| (&label[..start], matched, &label[end..]))
+    })
+}
+
+fn project_label(theme: &ArtisanTheme, label: String) -> Element {
+    let mut text = TextRole::Caption.text(theme, label.clone());
+    if let Some(slash) = label.rfind('/') {
+        let (owner, name) = label.split_at(slash + 1);
+        let muted = theme.colors.text_muted.to_reference_text_color();
+        text = text.spans(vec![
+            aqua_text::StyledSpan::new(owner, TextRole::Caption.style(theme)).hsl_color([
+                muted.hue_degrees,
+                muted.saturation,
+                muted.lightness,
+                muted.alpha,
+            ]),
+            aqua_text::StyledSpan::new(name, TextRole::Caption.style(theme)),
+        ]);
+    }
+    text.overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
+        .style(Style::new().min_width(Length::Px(0.0)).text_wrap(false))
+        .build()
+}
+
+fn row(
+    theme: &ArtisanTheme,
+    core: &crate::core::Core,
+    index: usize,
+    entry: &super::Entry,
+    palette: &Palette,
+) -> RowItem {
+    use crate::core::SettingsSection;
+    use crate::sidebar::rail::{Glyph, destination};
+    use editor_assets::AssetId;
+
+    let color = theme.colors.text_muted.to_reference_paint();
+    let rail = |glyph| destination(glyph, color, IconSize::Md.px());
+    let icon = |asset| IconSize::Md.glyph(asset, color);
+    let glyph = match entry.screen {
+        Screen::Home => rail(Glyph::Home),
+        Screen::NewThread { .. } if entry.detail == Detail::SwitchHost => rail(Glyph::Laptop),
+        Screen::NewThread { .. } => rail(Glyph::Pen),
+        Screen::Marketplace => rail(Glyph::Bag),
+        Screen::Computers | Screen::RemoteDesktop { .. } => rail(Glyph::Laptop),
+        Screen::Usage => rail(Glyph::Bars),
+        Screen::Thread { .. } => icon(AssetId::TABLER_MESSAGE_CIRCLE),
+        Screen::Settings(page) => icon(match page {
+            SettingsPage::Section(SettingsSection::Appearance) => AssetId::TABLER_SUN,
+            SettingsPage::Section(SettingsSection::Streaming) => AssetId::TABLER_FILE_TEXT,
+            SettingsPage::Section(SettingsSection::ModelOptions) => AssetId::TABLER_BOT_ID,
+            SettingsPage::Section(SettingsSection::Notifications) => AssetId::TABLER_BELL,
+            SettingsPage::Section(SettingsSection::Performance) => AssetId::TABLER_RUN_SPRINT,
+            SettingsPage::Account => AssetId::TABLER_USER,
+            _ => AssetId::TABLER_SETTINGS,
+        }),
     };
-    row.selected(selected)
+    let label = entry.label.as_str();
+    let mut row = RowItem::new(
+        row_key(index),
+        *theme,
+        Row::ListItem(Density::Regular),
+        Surface::Inset,
+        label,
+    )
+    .nested(Surface::Inset.radius_px(), Space::S4.px())
+    .leading(glyph)
+    .selected(index == palette.highlighted);
+    if let Some((before, matched, after)) = split_match(label, palette.query.trim()) {
+        let style = TextRole::Label.style(theme);
+        row = row.body(
+            TextRole::Label
+                .text(theme, label.to_owned())
+                .spans(vec![
+                    aqua_text::StyledSpan::new(before, style.clone()),
+                    aqua_text::StyledSpan::new(matched, strong(TextRole::Label, theme)),
+                    aqua_text::StyledSpan::new(after, style),
+                ])
+                .overflow(aqua_text::overflow::OverflowMode::EndEllipsis)
+                .style(Style::new().min_width(Length::Px(0.0)).text_wrap(false))
+                .build(),
+        );
+    }
+    match &entry.detail {
+        Detail::Shortcut => {
+            row.trailing(crate::ui::kit::shortcut(theme, entry.detail.search_text()))
+        }
+        Detail::Keywords(_)
+            if matches!(
+                (&entry.screen, core.daemon_enabled()),
+                (Screen::Settings(SettingsPage::General), false)
+                    | (Screen::Settings(SettingsPage::Daemon), true)
+            ) =>
+        {
+            row.trailing(crate::ui::kit::shortcut(theme, "Ctrl+,"))
+        }
+        Detail::SwitchHost | Detail::Keywords(_) => row,
+        Detail::Project(project) => {
+            let Screen::Thread { host, .. } = &entry.screen else {
+                unreachable!("invariant: project {project} belongs to a thread result");
+            };
+            let owner = core.host(host).unwrap_or_else(|| {
+                panic!("invariant: palette project {project} belongs to active host {host}")
+            });
+            let label = crate::shell::daemon::label(owner, project);
+            let mark = crate::ui::project_mark::Mark::of(owner, project, theme.colors.mode);
+            row.trailing(
+                Container::row()
+                    .spaced(Space::S6)
+                    .style(
+                        Style::new()
+                            .align(aqua_ui::AlignItems::CENTER)
+                            .max_width(Length::Pct(50.0)),
+                    )
+                    .child(mark.sized(theme.colors.text_muted, IconSize::Lg))
+                    .child(project_label(theme, label))
+                    .build(),
+            )
+        }
+    }
 }
 
 fn search_notice(

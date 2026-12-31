@@ -1,15 +1,18 @@
 ---
 source: crates/editor-aqua/tests/scenario/forges.rs
-expression: "editor.settle_part(\"the palette to offer the other Forge\", Role::Dialog,\nSome(\"Search threads and commands\"), |view|\n{\n    view.find(Role::Button, \"Switch to Studio\").is_some() &&\n    view.find(Role::Button, \"Studio work\").is_some() &&\n    !view.shows(\"Searching threads\")\n})"
+expression: "editor.settle_part(\"the palette to offer the other Forge\", Role::Dialog,\nSome(\"Command Palette\"), |view|\n{\n    view.find(Role::Button, \"Switch to Studio\").is_some() &&\n    view.find(Role::Button, \"Studio work\").is_some() &&\n    !view.shows(\"Searching threads\")\n})"
 ---
-Dialog "Search threads and commands"
-  Heading "Search threads and commands"
+Dialog "Command Palette"
+  Heading "Command Palette"
   Button "Close"
   TextInput "Search threads and commands" value="Studio" [focused]
   ScrollView
+    Heading "Commands"
+      Label "Commands"
     Button "Switch to Studio" [selected]
       Label "Switch to Studio"
-      Label "Host"
+    Heading "Recent threads"
+      Label "Recent threads"
     Button "Studio work"
       Label "Studio work"
-      Label "Studio"
+      Label "Project"

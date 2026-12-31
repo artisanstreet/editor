@@ -160,7 +160,7 @@ impl RootViews {
         shell.core.set_sidebar_visible(visible);
     }
 
-    pub(super) fn prepare_palette(&mut self, shell: &Shell, ui: &mut UiApp) {
+    pub(super) fn prepare_palette(&mut self, shell: &mut Shell, ui: &mut UiApp) {
         let Some(palette) = shell
             .entry
             .workspace()
@@ -169,17 +169,21 @@ impl RootViews {
             self.dialogs.close_palette(ui);
             return;
         };
+        palette.load_projects(&mut shell.core);
         if self.dialogs.palette.is_none() {
             self.dialogs.palette = Some(crate::shell::palette::view::PaletteView::new(
                 palette,
                 self.palette_emit(),
             ));
         }
-        self.dialogs.palette_content = self
-            .dialogs
-            .palette
-            .as_ref()
-            .map(|view| view.content(palette, &shell.preferences.theme(), self.palette_emit()));
+        self.dialogs.palette_content = self.dialogs.palette.as_ref().map(|view| {
+            view.content(
+                palette,
+                &shell.core,
+                &shell.preferences.theme(),
+                self.palette_emit(),
+            )
+        });
     }
 
     pub(super) fn prepare_settings(&mut self, shell: &mut Shell, viewport: layout::Size) {

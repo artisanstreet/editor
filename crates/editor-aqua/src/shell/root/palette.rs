@@ -67,7 +67,7 @@ impl RootViews {
         let dialog = crate::ui::dialog::Dialog::new(
             "command-palette",
             shell.preferences.theme(),
-            "Search threads and commands",
+            "Command Palette",
             content,
         )
         .scroll_in_content()

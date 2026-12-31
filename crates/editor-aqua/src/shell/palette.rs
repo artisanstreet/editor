@@ -22,8 +22,27 @@ type Recency = (Timestamp, HostId, ThreadId);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     label: String,
-    detail: String,
+    detail: Detail,
     screen: Screen,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Detail {
+    Shortcut,
+    SwitchHost,
+    Keywords(&'static str),
+    Project(ProjectId),
+}
+
+impl Detail {
+    fn search_text(&self) -> &'static str {
+        match self {
+            Self::Shortcut => "Ctrl+N",
+            Self::SwitchHost => "Host",
+            Self::Keywords(text) => text,
+            Self::Project(_) => "",
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -75,7 +94,6 @@ fn insert_thread(
     entries: &mut Vec<(Recency, Entry)>,
     thread: &Thread,
     host: &HostId,
-    detail: &str,
     limit: usize,
 ) {
     let key = (thread.activity_at, host.clone(), thread.id.clone());
@@ -92,7 +110,7 @@ fn insert_thread(
                     .title
                     .clone()
                     .unwrap_or_else(|| "Untitled thread".into()),
-                detail: detail.to_owned(),
+                detail: Detail::Project(thread.project_id.clone()),
                 screen: Screen::Thread {
                     host: host.clone(),
                     thread: thread.id.clone(),
@@ -229,7 +247,7 @@ impl Palette {
         if let Some(host) = active {
             commands.push(Entry {
                 label: if daemon { "Home" } else { "New thread" }.into(),
-                detail: "Ctrl+N".into(),
+                detail: Detail::Shortcut,
                 screen: if daemon {
                     Screen::Home
                 } else {
@@ -241,21 +259,21 @@ impl Palette {
             });
             commands.push(Entry {
                 label: "Marketplace".into(),
-                detail: "Skills and MCP servers".into(),
+                detail: Detail::Keywords("Skills and MCP servers"),
                 screen: Screen::Marketplace,
             });
         }
         if !daemon {
             commands.push(Entry {
                 label: "Computers".into(),
-                detail: "Remote desktop".into(),
+                detail: Detail::Keywords("Remote desktop"),
                 screen: Screen::Computers,
             });
         }
         if active.is_some() {
             commands.push(Entry {
                 label: "Usage".into(),
-                detail: "Engine limits and spend".into(),
+                detail: Detail::Keywords("Engine limits and spend"),
                 screen: Screen::Usage,
             });
         }
@@ -263,7 +281,7 @@ impl Palette {
             if !daemon && Some(host.id) != active {
                 commands.push(Entry {
                     label: format!("Switch to {}", host.name),
-                    detail: "Host".into(),
+                    detail: Detail::SwitchHost,
                     screen: Screen::NewThread {
                         host: host.id.clone(),
                         project: None,
@@ -272,7 +290,7 @@ impl Palette {
             }
         }
         for (label, page) in [
-            ("Settings", SettingsPage::General),
+            ("General", SettingsPage::General),
             (
                 "Appearance",
                 SettingsPage::Section(SettingsSection::Appearance),
@@ -319,7 +337,7 @@ impl Palette {
             }
             commands.push(Entry {
                 label: label.into(),
-                detail: "Settings".into(),
+                detail: Detail::Keywords("Settings"),
                 screen: Screen::Settings(page),
             });
         }
@@ -334,7 +352,7 @@ impl Palette {
         commands.retain(|entry| {
             query.is_empty()
                 || entry.label.to_lowercase().contains(&query)
-                || entry.detail.to_lowercase().contains(&query)
+                || entry.detail.search_text().to_lowercase().contains(&query)
                 || (query == "rdp" && entry.screen == Screen::Computers)
         });
         self.search
@@ -351,7 +369,7 @@ impl Palette {
                     for thread in threads.iter().filter(|thread| {
                         thread.parent_thread_id.is_none() && (daemon || !thread.is_daemon())
                     }) {
-                        insert_thread(&mut found, thread, host.id, host.name, SHOWN);
+                        insert_thread(&mut found, thread, host.id, SHOWN);
                     }
                 }
                 Some(Reply::Unreachable) => failures += 1,
@@ -373,7 +391,7 @@ impl Palette {
                 {
                     continue;
                 }
-                insert_thread(&mut recent, thread, host.id, detail, SHOWN);
+                insert_thread(&mut recent, thread, host.id, SHOWN);
             }
         }
         self.search_error = if self.search.is_empty() && !query.is_empty() {
@@ -395,6 +413,18 @@ impl Palette {
             .and_then(|screen| entries.iter().position(|entry| entry.screen == screen))
             .unwrap_or(0);
         self.entries = entries;
+    }
+
+    pub(crate) fn load_projects(&self, core: &mut crate::core::Core) {
+        for entry in &self.entries {
+            if let (Screen::Thread { host, .. }, Detail::Project(project)) =
+                (&entry.screen, &entry.detail)
+                && let Some(owner) = core.host_mut(host)
+            {
+                owner.load_repository(project, false);
+                owner.load_project_icon(project);
+            }
+        }
     }
 
     fn up(&mut self) {

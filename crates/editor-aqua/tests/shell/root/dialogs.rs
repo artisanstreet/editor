@@ -292,7 +292,7 @@ const DIALOGS: [(&str, Open); 9] = [
     ("Add an MCP server", add_mcp_server),
     ("Add a rule", add_model_rule),
     ("Couldn't open the file", file_failure),
-    ("Search threads and commands", command_palette),
+    ("Command Palette", command_palette),
     ("Rename Thread", rename_thread),
     ("Add a browser", browser_pairing),
 ];

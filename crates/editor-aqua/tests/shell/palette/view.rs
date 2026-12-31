@@ -20,12 +20,12 @@ fn palette_navigation_clamps_and_enter_closes_even_when_empty() {
     palette.entries = vec![
         super::super::Entry {
             label: "Settings".into(),
-            detail: "Settings".into(),
+            detail: Detail::Keywords("Settings"),
             screen: Screen::Settings(SettingsPage::General),
         },
         super::super::Entry {
             label: "About".into(),
-            detail: "Settings".into(),
+            detail: Detail::Keywords("Settings"),
             screen: Screen::Settings(SettingsPage::About),
         },
     ];
@@ -96,7 +96,9 @@ fn palette_texts(
     palette: &Palette,
     emit: Rc<dyn Fn(Event)>,
 ) -> (aqua::UiApp, Vec<String>) {
-    let content = view.content(palette, &ArtisanTheme::resolved(), emit);
+    let directory = tempfile::tempdir().unwrap();
+    let core = test_support::editor::core::test_core(directory.path());
+    let content = view.content(palette, &core, &ArtisanTheme::resolved(), emit);
     let app = test_support::editor::ui::mounted(600.0, 800.0, content);
     let texts = test_support::editor::ui::painted_texts(&app);
     (app, texts)
@@ -203,4 +205,28 @@ fn an_unreachable_search_offers_retry_and_an_empty_one_says_nothing_matches() {
         view.dispatch(&mut palette, forges).effect,
         Effect::Close(Some(Screen::Settings(SettingsPage::Hosts)))
     );
+}
+
+#[test]
+fn matching_preserves_original_case_and_unicode_boundaries() {
+    assert_eq!(split_match("🔧 Éditor", "édi"), Some(("🔧 ", "Édi", "tor")));
+    assert_eq!(split_match("Å", "a"), None);
+    assert_eq!(split_match("New thread", ""), None);
+}
+
+#[test]
+fn general_settings_can_be_found_by_its_visible_name_and_category() {
+    for query in ["general", "settings"] {
+        let mut palette = Palette {
+            query: query.into(),
+            ..Palette::default()
+        };
+        palette.refresh(None, false, &[]);
+        assert!(
+            palette
+                .entries
+                .iter()
+                .any(|entry| entry.screen == Screen::Settings(SettingsPage::General))
+        );
+    }
 }
