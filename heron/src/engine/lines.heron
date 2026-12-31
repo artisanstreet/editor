@@ -1,0 +1,68 @@
+gives Lines, Line ⊎, no_lines, heard, over
+
+use std/data/bytes (joined, lossy_text, place_of)
+use std/data/array (array_of)
+use std/data/list (any)
+use text/spacing (is_blank)
+
+Lines = Lines {held : List (Array Byte), size : ℤ}
+
+Line = Line Text ⊎ TooLong
+
+no_lines : Lines = Lines {held = [], size = 0}
+
+heard : Lines × Array Byte × ℤ → Lines × List Line
+  lines, chunk, limit ↦ heard_from lines chunk 0 limit []
+
+heard_from : Lines × Array Byte × ℤ × ℤ × List Line → Lines × List Line
+  shrinks _, chunk, at, _, _ ↦ #chunk - at
+  lines, chunk, at, limit, found  ↦ place_of chunk 10 at ▷ (
+      Some place ↦ heard_from no_lines chunk (place + 1) limit
+          (over (with_part lines (part chunk at (place + 1 - at)) limit) limit ⧺ found)
+          when at ≤ place;
+      _          ↦ (with_part lines (part chunk at (#chunk - at)) limit, reverse found))
+
+with_part : Lines × Array Byte × ℤ → Lines
+  Lines held size, piece, limit ↦ size + #piece > limit ▷ (
+      True  ↦ Lines {held = [], size = limit + 1};
+      False ↦ Lines {held = piece ∷ held, size = size + #piece})
+
+over : Lines × ℤ → List Line
+  Lines _ size, limit  ↦ [TooLong]   when size > limit
+  Lines held size, _   ↦ lossy_text (without_end (joined (reverse held)) size) ▷ (text ↦
+      is_blank text ▷ (True ↦ []; False ↦ [Line text]))
+
+without_end : Array Byte × ℤ → Array Byte
+  shrinks _, size ↦ size
+  line, size  ↦ without_end line (size - 1)
+      when 0 < size ∧ size ≤ #line ∧ (item_at line (size - 1) = 10 ∨ item_at line (size - 1) = 13)
+  line, size  ↦ part line 0 size   when 0 ≤ size ∧ size ≤ #line
+  line, _     ↦ line
+
+law heard_in
+  ∀ first : List (0‥4), second : List (0‥4), limit : 1‥6.
+      heard_in [first, second] limit = heard_in [first ⧺ second] limit
+  ∀ sketch : List (0‥4), limit : 1‥6. ¬ any (heard_in [sketch] limit) (line ↦ line ▷ (
+      Line text ↦ is_blank text ∨ #(bytes text) > limit * 3;
+      TooLong   ↦ #sketch ≤ limit))
+
+heard_in : List (List (0‥4)) × ℤ → List Line
+  chunks, limit ↦ fold chunks (no_lines, []) ((lines, found), chunk ↦
+          heard lines (array_of (map chunk byte_of)) limit ▷ (lines, more ↦ (lines, found ⧺ more)))
+      ▷ (lines, found ↦ found ⧺ over lines limit)
+
+byte_of : 0‥4 → Byte
+  0  ↦ 10
+  1  ↦ 13
+  2  ↦ 32
+  3  ↦ 97
+  _  ↦ 0xc3
+
+test heard_in from "crates/forge-engines/src/process.rs"
+  ([[3, 1, 0, 3]], 6)        ↦ [Line "a", Line "a"]
+  ([[2, 0, 1, 0]], 6)        ↦ []
+  ([[2, 3, 2, 1, 1, 0]], 6)  ↦ [Line " a "]
+  ([[3, 3, 0]], 3)           ↦ [Line "aa"]
+  ([[3, 3, 3, 0, 3]], 3)     ↦ [TooLong, Line "a"]
+  ([[3, 4, 0]], 6)           ↦ [Line "a\u{fffd}"]
+  ([[3, 3], [3], [3]], 3)    ↦ [TooLong]
