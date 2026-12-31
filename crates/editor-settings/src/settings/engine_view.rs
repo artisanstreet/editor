@@ -458,7 +458,7 @@ fn code_field(
     let editor = EditorController::from_shared(Rc::clone(field), move |event| match event {
         EditorEvent::Changed => send(ViewAction::EngineEdited),
         EditorEvent::PresentationChanged => send(ViewAction::EnginePresentationChanged),
-        EditorEvent::Submitted => send(submit.clone()),
+        EditorEvent::Submitted | EditorEvent::ShiftSubmitted => send(submit.clone()),
         EditorEvent::SelectionChanged { .. }
         | EditorEvent::List(_)
         | EditorEvent::PastedFiles { .. } => {}
