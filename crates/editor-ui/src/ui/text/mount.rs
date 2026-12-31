@@ -919,13 +919,29 @@ fn wrap_prompt_scroll(
             .width(pct(100.0))
             .min_width(px(0.0)),
     );
+    let hint = Container::row().style(
+        Style::new()
+            .absolute(aqua_ui::style::Absolute {
+                left: aqua_ui::style::Offset::Px(metrics.padding_x),
+                top: aqua_ui::style::Offset::Px(metrics.padding_y + metrics.line_height * 0.5),
+                right: aqua_ui::style::Offset::Px(metrics.padding_x),
+                bottom: aqua_ui::style::Offset::Auto,
+            })
+            .height(px(0.0))
+            .align(aqua_ui::AlignItems::CENTER)
+            .gap(8.0),
+    );
     let Some(suggestion) = controller
         .state
         .borrow()
         .shown_suggestion()
         .map(str::to_owned)
     else {
-        return wrapper.child(scroll).build();
+        return if theme.form.phone() {
+            wrapper.child(scroll).build()
+        } else {
+            wrapper.child(hint.build()).child(scroll).build()
+        };
     };
     let text = Text::new(suggestion.clone())
         .text_style(metrics.text_style.clone())
@@ -935,20 +951,7 @@ fn wrap_prompt_scroll(
         .build()
         .exclude_from_hit_testing();
     let keycap = crate::ui::badge::keycap(theme, editor_assets::AssetId::ARTISAN_TAB_KEY, "Tab");
-    let hint = Container::row()
-        .style(
-            Style::new()
-                .absolute(aqua_ui::style::Absolute {
-                    left: aqua_ui::style::Offset::Px(metrics.padding_x),
-                    top: aqua_ui::style::Offset::Px(metrics.padding_y + metrics.line_height * 0.5),
-                    right: aqua_ui::style::Offset::Px(metrics.padding_x),
-                    bottom: aqua_ui::style::Offset::Auto,
-                })
-                .height(px(0.0))
-                .align(aqua_ui::AlignItems::CENTER)
-                .gap(8.0),
-        )
-        .child(text);
+    let hint = hint.child(text);
     if theme.form.phone() {
         let button = suggestion_button(controller.native_model(), suggestion, keycap);
         wrapper
