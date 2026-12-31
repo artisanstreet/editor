@@ -1,4 +1,4 @@
-gives chosen_labels, invalid_answer
+gives chosen_labels, checked_answer, invalid_answer
 
 use std/data/list (find_first, item, numbered, try_map, unique_by, zip)
 use std/data/set as sets
@@ -16,11 +16,17 @@ chosen_labels : Rows Question × List (Maybe Answer) → List (Maybe (List Text)
   Rows questions, answers  ↦ try_map (zip questions answers) labels_in
 
 labels_in : Question × Maybe Answer → Maybe (List Text) ✗ Text
+  question, answer ↦ checked_answer question answer ▷ (
+      None                           ↦ None;
+      Some (Typed words)             ↦ Some [words];
+      Some (Chosen (Rows ids))       ↦ Some (try_map ids (id ↦ label_of question id));
+      Some (Chosen (StoredRows _ _)) ✗ "submitted choices must be inline")
+
+checked_answer : Question × Maybe Answer → Maybe Answer ✗ Text
   _, None                             ↦ None
-  _, Some (Typed words)               ↦ typed words ▷ (words ↦ Some [words])
+  _, Some (Typed words)               ↦ Some (Typed (typed words))
   _, Some (Chosen (StoredRows _ _))   ✗ "submitted choices must be inline"
-  question, Some (Chosen (Rows ids))  ↦
-      Some (try_map (checked question ids) (id ↦ label_of question id))
+  question, Some (Chosen (Rows ids))  ↦ Some (Chosen (Rows (checked question ids)))
 
 typed : Text → Text ✗ Text
   words  ✗ "answer text is empty"         when is_blank words

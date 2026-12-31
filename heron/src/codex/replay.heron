@@ -6,7 +6,8 @@ use std/format/json (Json)
 use std/text/text (holds, lines, split_once)
 use codex/decoder
 use codex/frame (Unreadable)
-use event (Event, Target, event_json, outcome_json)
+use event (outcome_json)
+use replay (Step, brief_step, steps_json)
 use reply (Given, given_from)
 use item (Decision)
 use json as json (at, text_at, written)
@@ -15,13 +16,11 @@ use text/spacing (is_blank)
 
 Replay = Replay {decoder : Decoder, waiting : maps.Map Text Text, steps : List Step}
 
-Step = Shows Event ⊎ Says Json
-
 replayed : Text → List Json
   transcript ↦
       fold (keep (lines transcript) (line ↦ ¬ is_blank line)) opened line_played ▷ (replay ↦
       finish replay.decoder ▷ (_, said ↦
-      map (merged (replay.steps ⧺ map said.events (event ↦ Shows event))) step_json))
+      steps_json (replay.steps ⧺ map said.events (event ↦ Shows event))))
 
 opened : Replay = ask fresh "initialize" (Obj []) ▷ (decoder, _, _ ↦
     Replay {decoder, waiting = maps.empty, steps = []})
@@ -86,16 +85,6 @@ unreadable_name : Unreadable → Text
   NoAddress       ↦ "unaddressed"
   BadTurnEnd _ _  ↦ "turn_completed"
 
-merged : List Step → List Step
-  steps ↦ reverse (fold steps [] (before, step ↦ (before, step) ▷ (
-      (Shows (Live target words added) ∷ rest, Shows (Live next more is_added)) ↦
-          target = next ∧ target ≠ StatusLine ∧ added = is_added ∧ (added ∨ words ≠ "" ∧ more ≠ "")
-              ▷ (
-                  True  ↦ Shows (Live target (added ▷ (True ↦ words ⧺ more; False ↦ more)) added)
-                      ∷ rest;
-                  False ↦ step ∷ before);
-      _ ↦ step ∷ before)))
-
 brief : List Text → List Text
   frames ↦ map (replayed (join (opening ⧺ map frames framed) "\n")) brief_step ▷ (steps ↦
       keep steps (step ↦ ¬ any opened_steps (known ↦ known = step)))
@@ -120,39 +109,6 @@ framed : Text → Text
 item_frame : Text × Text × Text → Text
   method, thread, item ↦ "{\"method\":\"" ⧺ method ⧺ "\",\"params\":{\"threadId\":\"" ⧺ thread
       ⧺ "\",\"item\":{" ⧺ item ⧺ "}}}"
-
-brief_step : Json → Text
-  Obj [("event", Obj [("item", shown)])]      ↦
-      join
-          (keep
-              [
-                  word shown "key",
-                  word shown "parent" ▷ ("" ↦ ""; parent ↦ "in " ⧺ parent),
-                  word shown "status",
-                  brief_kind (at shown "kind")]
-              (part ↦ part ≠ ""))
-          " "
-  Obj [("event", Obj [("session", Str id)])]  ↦ "session " ⧺ id
-  Obj [("response", Obj [("method", Str method), ("refused", Null)])]  ↦ method ⧺ " ok"
-  step  ↦ written step
-
-word : Json × Text → Text
-  value, name ↦ text_at value name ▷ (Some words ↦ words; None ↦ "")
-
-brief_kind : Json → Text
-  kind ↦ word kind "type" ▷ (
-      "tool"  ↦ written (at kind "tool") ⧺ word kind "title";
-      "agent" ↦ join
-          (keep
-              (map ["name", "description", "prompt", "agent_id", "model", "result"] (name ↦
-                  word kind name ▷ ("" ↦ ""; words ↦ name ⧺ "=" ⧺ words)))
-              (part ↦ part ≠ ""))
-          " ";
-      _       ↦ written kind)
-
-step_json : Step → Json
-  Shows event  ↦ Obj [("event", event_json event)]
-  Says step    ↦ step
 
 test brief from "crates/forge-engines/tests/codex/activity.rs"
   [
@@ -314,13 +270,13 @@ test brief from "crates/forge-engines/src/codex/decoder.rs"
       "{\"answer\":{\"key\":\"permissions:1\",\"answer\":{\"type\":\"approval\",\"decision\":\"allow_once\"}}}"]  ↦
       [
           "permissions:1 awaiting_user {\"kind\":\"other\",\"name\":\"permissions\",\"input\":\"{\\\"network\\\":true,\\\"paths\\\":null}\"}",
-          "permissions:1 done {\"kind\":\"other\",\"name\":\"permissions\",\"input\":\"{\\\"network\\\":true,\\\"paths\\\":null}\"}",
+          "permissions:1 done {\"kind\":\"other\",\"name\":\"permissions\",\"input\":\"{\\\"network\\\":true,\\\"paths\\\":null}\"} decision=allow_once",
           "{\"reply\":{\"id\":1,\"result\":{\"permissions\":{\"network\":true},\"scope\":\"turn\"}}}"]
   [
       "done \"type\":\"commandExecution\",\"id\":\"run\",\"status\":\"completed\",\"command\":\"ls\",\"exitCode\":0",
       "{\"id\":1,\"method\":\"item/commandExecution/requestApproval\",\"params\":{\"threadId\":\"root\",\"itemId\":\"run\"}}"]  ↦
       [
-          "run done {\"kind\":\"shell\",\"command\":\"ls\"}",
+          "run done {\"kind\":\"shell\",\"command\":\"ls\"} exit=0",
           "{\"reply\":{\"id\":1,\"result\":{\"decision\":\"decline\"}}}"]
   [
       "{\"id\":1,\"method\":\"item/commandExecution/requestApproval\",\"params\":{\"threadId\":\"stranger\",\"itemId\":\"run\"}}",
