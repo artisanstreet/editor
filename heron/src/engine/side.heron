@@ -8,6 +8,6 @@ SideReply = SideReply {words : Text, usage : SideUsage}
 
 SideTrouble = Abandoned ⊎ OverContext Text ⊎ Unanswered {why : Text, retry : Maybe Retry}
 
-SideAnswer = Replied SideReply ⊎ NoReply SideTrouble
+SideAnswer = SideReplied SideReply ⊎ NoReply SideTrouble
 
 no_side_usage = SideUsage {cost = None, input = 0, cached_input = 0, output = 0}

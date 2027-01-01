@@ -1,4 +1,4 @@
-gives Frame ⊎, Heard ⊎, Notice ⊎, Ran ⊎, Fault ⊎, Report ⊎, Tokens ⊎, Unreadable ⊎, heard
+gives Frame ⊎, Heard ⊎, Notice ⊎, Ran ⊎, Fault ⊎, Report ⊎, Tokens ⊎, Unreadable ⊎, heard, fault_in
 
 use std/data/list (flat_map)
 use std/format/json (Json)

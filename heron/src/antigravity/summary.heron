@@ -1,0 +1,91 @@
+gives Summing, summary
+
+use std/data/list (any, first)
+use std/number/integer (larger)
+use std/text/text (trim)
+use antigravity/live
+use antigravity/turn (Order)
+use engine/guest (cancelled, next_input, say_event)
+use engine/input
+use engine/side
+use event
+use item
+use usd (reported)
+
+ports Summing = Living
+
+longest_summary = 32768
+
+Heard = Heard {words : Text, usage : SideUsage, is_tooled : Bool, is_oversized : Bool}
+
+summary : Seat × Order → Task SideAnswer needs Summing
+  seat, order ⇒
+    said        ← mailbox ()
+    halts       ← mailbox ()
+    stopper     ← start (passing_stop halts)
+    outcome     ← (run seat order given next_input = nobody given cancelled =
+            (_ ↦ halted halts) given say_event = (event ↦ overheard said halts event))
+        ▷ (✗ Fault why ↦ Broken {message = why, retry = None})
+    was_stopped ← ended_within stopper 0
+    ← stop stopper
+    events      ← letters_within said 0
+    ! was_stopped ▷ (
+        True  ↦ NoReply Abandoned;
+        False ↦ judged (fold events nothing_heard gathered) outcome)
+
+passing_stop : Mailbox 𝟙 → Task 𝟙 needs cancelled
+  halts ⇒
+    ← () @ cancelled
+    ⇒ post halts ()
+
+nobody : 𝟙 → Task (List Input)
+  () ⇒ ! []
+
+halted : Mailbox 𝟙 → Task 𝟙
+  halts ⇒
+    _ ← letters halts
+    ! ()
+
+overheard : Mailbox Event × Mailbox 𝟙 × Event → Task 𝟙
+  said, halts, event ⇒
+    ← post said event
+    ⇒ is_interaction event ▷ (True ↦ post halts (); False ↦ answer ())
+
+is_interaction : Event → Bool
+  Shown item  ↦ item.kind ▷ (Use _ _ _ _ _ ↦ True; Asked _ _ _ _ ↦ True; Agent _ ↦ True; _ ↦ False)
+  _           ↦ False
+
+nothing_heard = Heard {words = "", usage = no_side_usage, is_tooled = False, is_oversized = False}
+
+gathered : Heard × Event → Heard
+  heard, event       ↦ heard {is_tooled = True}   when is_interaction event
+  heard, Shown (Item {status = Done, kind = Message words _})  ↦ heard {
+      words = heard.words ⧺ words,
+      is_oversized = heard.is_oversized ∨ #(bytes (heard.words ⧺ words)) > longest_summary}
+  heard, Used usage  ↦ heard {
+      usage = SideUsage {
+          cost = usage.cost ▷ (Some dollars ↦ reported dollars; None ↦ None),
+          input = usage.input,
+          cached_input = usage.cache_read,
+          output = usage.output}}
+  heard, _           ↦ heard
+
+judged : Heard × Outcome → SideAnswer
+  heard, _                 ↦
+      failing "Antigravity requested a tool or user input while preparing a summary"
+      when heard.is_tooled
+  heard, _                 ↦ failing "Antigravity returned too much text"   when heard.is_oversized
+  heard, Succeeded         ↦ trim heard.words ▷ (
+      "" ↦ failing "Antigravity did not finish its background reply";
+      _  ↦ SideReplied (SideReply {words = heard.words, usage = heard.usage}))
+  _, Broken message retry  ↦ NoReply (Unanswered {why = message, retry})
+  _, _                     ↦ failing "Antigravity did not finish its background reply"
+
+failing : Text → SideAnswer
+  why ↦ NoReply (Unanswered {why, retry = None})
+
+law judged
+  ∀ words : Text, outcome : Bool. judged (nothing_heard {is_tooled = True, words}) (outcome ▷ (
+          True  ↦ Succeeded;
+          False ↦ Stopped))
+      = failing "Antigravity requested a tool or user input while preparing a summary"

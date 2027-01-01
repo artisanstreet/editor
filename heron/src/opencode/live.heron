@@ -1,4 +1,4 @@
-gives Residing, resided
+gives Residing, resided, each_file
 
 use std/data/list (flat_map)
 use std/encoding/base64 (to_base64)

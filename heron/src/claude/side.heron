@@ -165,7 +165,7 @@ refusal_of : Json → Json
 reply_of : Json → SideAnswer
   frame ↦ is_true frame "is_error" ∧ ¬ is_out_of_turns ▷ (
       True  ↦ NoReply (trouble_in frame);
-      False ↦ Replied
+      False ↦ SideReplied
           (SideReply {
               words = is_out_of_turns ▷ (
                   True  ↦ "";

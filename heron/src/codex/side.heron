@@ -140,7 +140,8 @@ turned_down : ℤ × ℤ × Fork × Text × Json → Task (Fork × SideAnswer) n
     ⇒ listening patience until fork thread
 
 ended_as : Fork × Text × SideEnd → SideAnswer
-  fork, _, Completed             ↦ Replied (SideReply {words = trim fork.words, usage = fork.usage})
+  fork, _, Completed             ↦
+      SideReplied (SideReply {words = trim fork.words, usage = fork.usage})
   _, thread, Interrupted         ↦ failing ("ChatGPT fork " ⧺ thread ⧺ " was interrupted")
   _, thread, Failing None        ↦ failing ("ChatGPT fork " ⧺ thread ⧺ " failed: no reason given")
   _, thread, Failing (Some why)  ↦ why.is_over_context ▷ (

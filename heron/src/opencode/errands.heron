@@ -1,0 +1,54 @@
+gives name_session, clear_goal, swept_servers, outliving
+
+use std/system/file (Kind, folder_entries)
+use std/text/text (starts_with)
+use opencode/host
+use opencode/requests
+use opencode/seat
+use trees
+use trouble (reason)
+
+name_session : Seat × Text × Text → Task 𝟙 ✗ Text needs Serving
+  seat, session, title ⇒
+    ⇒ errand seat (rename session title) ("rename OpenCode session " ⧺ session)
+
+clear_goal : Seat × Text → Task 𝟙 ✗ Text needs Serving
+  seat, session ⇒ ⇒ errand seat (goal_command session "clear" [])
+      ("clear the goal of OpenCode session " ⧺ session)
+
+errand : Seat × Wish × Text → Task 𝟙 ✗ Text needs Serving
+  seat, wish, doing ⇒
+    box    ← mailbox ()
+    opened ← opened seat box [] None
+    ⇒ opened ▷ (
+        Open host    ↦ asked host wish doing;
+        Unopened why ✗ "start the OpenCode server: " ⧺ why;
+        _            ✗ "start the OpenCode server")
+
+asked : Host × Wish × Text → Task 𝟙 ✗ Text needs Serving
+  host, wish, doing ⇒
+    (host, told) ← ask host wish
+    _            ← shut host
+    ⇒ told ▷ (Replied _ ↦ answer (); Unreplied why ✗ doing ⧺ ": " ⧺ why; _ ✗ doing)
+
+swept_servers : Text × List Text → Task ℤ ✗ Text needs Removing
+  home, own ⇒
+    found ← servers_folder home
+        @ folder_entries
+        ▷ (
+            entries      ↦ entries;
+            ✗ NoFile _   ↦ [];
+            ✗ NoFolder _ ↦ [];
+            ✗ why        ✗
+                "list the OpenCode server folders in " ⧺ servers_folder home ⧺ ": " ⧺ reason why)
+    ⇒ each_swept (servers_folder home) (outliving found own) 0
+
+outliving : List (Text × Kind) × List Text → List Text
+  found, own ↦ keep (map found (name, _ ↦ name)) (name ↦
+      starts_with name "server-" ∧ #(keep own (other ↦ other = name)) = 0)
+
+each_swept : Text × List Text × ℤ → Task ℤ needs Removing
+  _, [], count                ⇒ ! count
+  folder, name ∷ rest, count  ⇒
+    is_gone ← remove_tree (folder ⧺ "/" ⧺ name) ▷ (_ ↦ 1; ✗ _ ↦ 0)
+    ⇒ each_swept folder rest (count + is_gone)
