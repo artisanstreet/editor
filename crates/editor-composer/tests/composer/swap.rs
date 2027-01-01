@@ -211,3 +211,39 @@ fn reduced_motion_turns_the_button_gold_and_back_at_once() {
     swap.observe(Primary::Send, now, true);
     assert_eq!(swap.solar_level(now), 0.0);
 }
+
+#[test]
+fn every_tool_beside_the_send_button_returns_to_light_ink_after_a_steer() {
+    use aqua_text::{SharedFonts, SharedRuns};
+
+    let start = Instant::now();
+    let mut swap = PrimarySwap::default();
+    swap.observe(Primary::Send, start, false);
+    swap.observe(Primary::InterruptSteer, start, false);
+    let gold = start + DURATION;
+    let faces = Faces::at(swap.solar_level(gold));
+    let mut app = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
+    app.mount(|_| {
+        Container::row()
+            .children(
+                Tool::ALL
+                    .map(|tool| tool_glyph(tool, faces, editor_assets::AssetId::TABLER_ARCHIVE)),
+            )
+            .build()
+    })
+    .unwrap();
+    app.build_frame().unwrap();
+
+    swap.observe(Primary::Send, gold, false);
+    advance(&mut app, swap, gold + DURATION);
+
+    let opacity = |key: &'static str| {
+        let hash = aqua_ui::tree::hash_key(aqua_ui::element::Key::from(key));
+        let node = app.tree().sole_node_with_key(hash).unwrap();
+        app.tree().get(node).unwrap().paint().opacity
+    };
+    for tool in Tool::ALL {
+        assert_eq!(opacity(tool.polar_key()), Some(1.0), "{tool:?}");
+        assert_eq!(opacity(tool.solar_key()), Some(0.0), "{tool:?}");
+    }
+}

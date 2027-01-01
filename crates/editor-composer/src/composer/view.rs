@@ -488,6 +488,7 @@ fn stash_button(theme: &ArtisanTheme, solar: f32, disabled: bool, dispatch: Disp
     .disabled(disabled)
     .on_activate(move |_| dispatch(ComposerAction::Stash))
     .build_with_glyph(super::swap::tool_glyph(
+        super::swap::Tool::Stash,
         super::swap::Faces::at(solar),
         AssetId::TABLER_ARCHIVE,
     ))

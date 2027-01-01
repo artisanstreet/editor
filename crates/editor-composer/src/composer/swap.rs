@@ -20,8 +20,6 @@ const INCOMING: &str = "composer-primary-in";
 const OUTGOING: &str = "composer-primary-out";
 pub(crate) const POLAR_FACE: &str = "composer-primary-polar";
 pub(crate) const SOLAR_FACE: &str = "composer-primary-solar";
-const VOICE_POLAR: &str = "composer-voice-polar";
-const VOICE_SOLAR: &str = "composer-voice-solar";
 const BLUR: f32 = 2.0;
 const SHRINK: f32 = 0.25;
 const EDGE: IconSize = IconSize::Md;
@@ -158,7 +156,34 @@ impl Faces {
     }
 }
 
-pub(crate) fn tool_glyph(faces: Faces, icon: editor_assets::AssetId) -> Element {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Tool {
+    Stash,
+    Voice,
+    Queue,
+}
+
+impl Tool {
+    const ALL: [Self; 3] = [Self::Stash, Self::Voice, Self::Queue];
+
+    const fn polar_key(self) -> &'static str {
+        match self {
+            Self::Stash => "composer-stash-polar",
+            Self::Voice => "composer-voice-polar",
+            Self::Queue => "composer-queue-polar",
+        }
+    }
+
+    const fn solar_key(self) -> &'static str {
+        match self {
+            Self::Stash => "composer-stash-solar",
+            Self::Voice => "composer-voice-solar",
+            Self::Queue => "composer-queue-solar",
+        }
+    }
+}
+
+pub(crate) fn tool_glyph(tool: Tool, faces: Faces, icon: editor_assets::AssetId) -> Element {
     let edge = EDGE.px();
     let layer = |ink: Oklch, opacity: f32, key: &'static str| {
         Container::new()
@@ -176,8 +201,8 @@ pub(crate) fn tool_glyph(faces: Faces, icon: editor_assets::AssetId) -> Element 
     Container::new()
         .width(edge)
         .height(edge)
-        .child(layer(POLAR_INK, faces.polar, VOICE_POLAR))
-        .child(layer(SOLAR_INK, faces.solar, VOICE_SOLAR))
+        .child(layer(POLAR_INK, faces.polar, tool.polar_key()))
+        .child(layer(SOLAR_INK, faces.solar, tool.solar_key()))
         .build()
 }
 
@@ -422,12 +447,16 @@ pub(crate) fn advance(app: &mut aqua::UiApp, swap: PrimarySwap, now: Instant) {
         app.tree_mut().set_paint(node, paint);
     }
     let faces = Faces::at(swap.solar_level(now));
-    for (key, opacity) in [
-        (POLAR_FACE, faces.polar),
-        (SOLAR_FACE, faces.solar),
-        (VOICE_POLAR, faces.polar),
-        (VOICE_SOLAR, faces.solar),
-    ] {
+    let tools = Tool::ALL.into_iter().flat_map(|tool| {
+        [
+            (tool.polar_key(), faces.polar),
+            (tool.solar_key(), faces.solar),
+        ]
+    });
+    for (key, opacity) in [(POLAR_FACE, faces.polar), (SOLAR_FACE, faces.solar)]
+        .into_iter()
+        .chain(tools)
+    {
         let hash = aqua_ui::tree::hash_key(aqua_ui::element::Key::from(key));
         if let Some(node) = app.tree().sole_node_with_key(hash)
             && let Some(mut paint) = app.tree().get(node).map(|record| record.paint().clone())

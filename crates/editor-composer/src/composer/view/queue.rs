@@ -2,6 +2,7 @@ use super::{ComposerAction, Dispatch};
 use crate::composer::queue::{
     Direction, Editing, Focus, OpenMessage, Queue, Release, Reorder, Travel,
 };
+use crate::composer::swap::{Faces, Tool, tool_glyph};
 use aqua_core::{
     CursorIcon, InputEvent, Key, Modifiers, NamedKey, PointerButton, Role, Transform2D,
 };
@@ -58,7 +59,7 @@ pub fn by_touch(theme: &ArtisanTheme) -> bool {
     cfg!(target_os = "ios") || theme.form == Form::Narrow
 }
 
-pub(super) fn button(theme: &ArtisanTheme, dispatch: Dispatch) -> Element {
+pub(super) fn button(theme: &ArtisanTheme, solar: f32, dispatch: Dispatch) -> Element {
     IconButton::new(
         "composer-queue",
         *theme,
@@ -67,8 +68,13 @@ pub(super) fn button(theme: &ArtisanTheme, dispatch: Dispatch) -> Element {
         IconButtonSize::Md,
         Finish::Plain,
     )
+    .still()
     .on_activate(move |_| dispatch(ComposerAction::Queue))
-    .build()
+    .build_with_glyph(tool_glyph(
+        Tool::Queue,
+        Faces::at(solar),
+        AssetId::ARTISAN_CLOCK,
+    ))
 }
 
 fn title(message: &QueuedMessage) -> String {
