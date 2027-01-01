@@ -1,0 +1,207 @@
+gives Picker, Asked ⊎, Told ⊎, Identity ⊎, Found ⊎, Shown ⊎, Declined ⊎, Place ⊎, new_picker,
+    declined_kind
+
+use std/data/list (flat_map, sorted_by, zip)
+use std/data/map as maps
+use std/data/map (Map)
+use std/text/text (lower)
+
+Picker = Service Asked Told
+
+Identity = Identity {device : ℤ, number : ℤ}
+
+Place = Drives ⊎ Directory {path : Text, identity : Identity}
+
+Found = Found {name : Text, path : Text, identity : Identity, modified : ℤ}
+
+Shown = Shown {id : ℤ, name : Text, modified : ℤ}
+
+Declined = Gone ⊎ Denied ⊎ TooLarge ⊎ Unavailable ⊎ Expired ⊎ Crowded
+
+Asked = Opening {owner : Text, session : Text, root : Place, trail : List Found, at : ℤ}
+      ⊎ Locating {owner : Text, session : Text, folder : ℤ, at : ℤ}
+      ⊎ Listing {owner : Text, session : Text, found : List Found, at : ℤ}
+      ⊎ Closing {owner : Text, session : Text}
+      ⊎ Entering
+      ⊎ Leaving
+
+Told = Folders (List Shown) ⊎ Located Place ⊎ Refused Declined ⊎ Fine
+
+Tree = Tree {places : Map ℤ Place, ids : Map Text ℤ, path_bytes : ℤ}
+
+Session = Session {owner : Text, used : ℤ, tree : Tree}
+
+lifetime = 20 * 60 * 1000
+
+most_sessions = 16
+
+most_each = 4
+
+most_reads = 4
+
+most_folders = 131072
+
+most_path_bytes = 8 * 1024 * 1024
+
+picking : Asked ⇝ Told
+  Picking maps.empty 0
+  Picking _ _            ? ⊣        ⇒ ⊣
+  Picking sessions reads ? Entering  ! (reads < most_reads ▷ (True ↦ Fine; False ↦ Refused Crowded))
+      ⇒ Picking sessions (reads < most_reads ▷ (True ↦ reads + 1; False ↦ reads))
+  Picking sessions reads ? Leaving  ! Fine  ⇒ Picking sessions (reads - 1)
+  Picking sessions reads ? asked    ! told  ⇒ Picking after reads
+      where (after, told) = answered sessions asked
+
+answered : Map Text Session × Asked → Map Text Session × Told
+  sessions, Opening owner session root trail at  ↦
+      opened (lasting sessions at) owner session root trail at
+  sessions, Locating owner session folder at     ↦
+      with_session (lasting sessions at) owner session at (tree ↦ (
+          tree,
+          maps.find tree.places folder ▷ (Some place ↦ Located place; None ↦ Refused Gone)))
+  sessions, Listing owner session found at       ↦
+      with_session (lasting sessions at) owner session at (tree ↦ registered tree found ▷ (
+          Some (next, ids) ↦ (next, Folders (in_order (zip ids found)));
+          None             ↦ (tree, Refused TooLarge)))
+  sessions, Closing owner session                ↦ maps.find sessions session ▷ (
+      Some known ↦
+          (known.owner = owner ▷ (True ↦ maps.drop sessions session; False ↦ sessions), Fine);
+      None       ↦ (sessions, Fine))
+  sessions, _  ↦ (sessions, Fine)
+
+lasting : Map Text Session × ℤ → Map Text Session
+  sessions, at ↦ maps.kept sessions (_, session ↦ at - session.used < lifetime)
+
+with_session : Map Text Session × Text × Text × ℤ × (Tree → Tree × Told) → Map Text Session × Told
+  sessions, owner, session, at, change ↦ maps.find sessions session ▷ (
+      Some known ↦ known.owner = owner ▷ (
+          True  ↦ renewed sessions session known at (change known.tree);
+          False ↦ (sessions, Refused Expired));
+      None       ↦ (sessions, Refused Expired))
+
+renewed : Map Text Session × Text × Session × ℤ × (Tree × Told) → Map Text Session × Told
+  sessions, session, known, at, (tree, told) ↦
+      (maps.put sessions session (known {used = at, tree}), told)
+
+opened : Map Text Session × Text × Text × Place × List Found × ℤ → Map Text Session × Told
+  sessions, owner, session, root, trail, at ↦ with_room sessions owner ▷ (
+      None      ↦ (sessions, Refused Crowded);
+      Some room ↦ registered (rooted root) trail ▷ (
+          Some (tree, ids) ↦ (
+              maps.put room session (Session {owner, used = at, tree}),
+              Folders (map (zip ids trail) (id, one ↦ folder_of id one)));
+          None             ↦ (sessions, Refused TooLarge)))
+
+with_room : Map Text Session × Text → Maybe (Map Text Session)
+  sessions, owner ↦ #own ≥ most_each ▷ (
+      True  ↦ sorted_by own ((_, a), (_, b) ↦ a.used ≤ b.used) ▷ (
+          (oldest, _) ∷ _ ↦ Some (maps.drop sessions oldest);
+          []              ↦ Some sessions);
+      False ↦ maps.size sessions ≥ most_sessions ▷ (True ↦ None; False ↦ Some sessions))
+      where own = keep (maps.entries sessions) (_, session ↦ session.owner = owner)
+
+rooted : Place → Tree
+  root ↦ Tree {places = maps.put maps.empty 0 root, ids = maps.empty, path_bytes = 0}
+
+registered : Tree × List Found → Maybe (Tree × List ℤ)
+  tree, found ↦ fold found (Some (tree, [])) registered_one ▷ (
+      Some (after, ids) ↦ Some (after, reverse ids);
+      None              ↦ None)
+
+registered_one : Maybe (Tree × List ℤ) × Found → Maybe (Tree × List ℤ)
+  None, _                ↦ None
+  Some (tree, ids), one  ↦ known_id tree one ▷ (
+      Some id ↦ Some (tree, id ∷ ids);
+      None    ↦ next ≥ most_folders ∨ size > most_path_bytes ▷ (
+          True  ↦ None;
+          False ↦ Some (
+              Tree {
+                  places = maps.put tree.places next (Directory one.path one.identity),
+                  ids = maps.put tree.ids one.path next,
+                  path_bytes = size},
+              next ∷ ids)))
+      where next = maps.size tree.places,
+            size = tree.path_bytes + #(bytes one.path)
+
+known_id : Tree × Found → Maybe ℤ
+  tree, one ↦ maps.find tree.ids one.path ▷ (
+      Some id ↦ maps.find tree.places id = Some (Directory one.path one.identity) ▷ (
+          True  ↦ Some id;
+          False ↦ None);
+      None    ↦ None)
+
+folder_of : ℤ × Found → Shown
+  id, one ↦ Shown {id, name = one.name, modified = one.modified}
+
+in_order : List (ℤ × Found) → List Shown
+  found ↦ map
+      (sorted_by (map found (id, one ↦ (lower one.name, folder_of id one))) ((a, one), (b, other) ↦
+          (a, one.id) ≤ (b, other.id)))
+      (_, folder ↦ folder)
+
+declined_kind : Declined → Text
+  Gone         ↦ "gone"
+  Denied       ↦ "denied"
+  TooLarge     ↦ "too_large"
+  Unavailable  ↦ "unavailable"
+  Expired      ↦ "expired"
+  Crowded      ↦ "busy"
+
+new_picker : 𝟙 → Task Picker
+  () ⇒ ⇒ start picking
+
+home_found : Found = Found "home" "/home" (Identity 1 7) 0
+
+opening : Text × Text × ℤ → Asked
+  owner, session, at ↦ Opening {
+      owner,
+      session,
+      root = Directory "/" (Identity 1 1),
+      trail = [home_found],
+      at}
+
+told_words : Told → Text
+  Folders found               ↦ join (map found (one ↦ decimal one.id ⧺ one.name)) ","
+  Located (Directory path _)  ↦ path
+  Located Drives              ↦ "drives"
+  Refused why                 ↦ declined_kind why
+  Fine                        ↦ "fine"
+
+asked_in : Text → List Asked
+  "sessions of other devices"  ↦ [
+      opening "editor" "s" 0,
+      Locating "editor" "s" 1 1,
+      Locating "phone" "s" 1 1,
+      Closing "phone" "s",
+      Locating "editor" "s" 9 1,
+      Closing "editor" "s",
+      Locating "editor" "s" 1 1]
+  "leases"                     ↦ [
+      opening "a" "1" 1000,
+      opening "a" "2" 2000,
+      opening "a" "3" 3000,
+      opening "a" "4" 4000,
+      Locating "a" "1" 0 (lifetime / 2),
+      opening "a" "5" (lifetime / 2),
+      Locating "a" "2" 0 (lifetime / 2),
+      Locating "a" "3" 0 (lifetime / 2),
+      Locating "a" "4" 0 lifetime,
+      Locating "a" "1" 0 (lifetime + 4000),
+      Locating "a" "3" 0 (lifetime * 2)]
+  "listings"                   ↦ [
+      opening "a" "1" 0,
+      Listing "a" "1" [Found "b" "/b" (Identity 1 3) 0, Found "A" "/A" (Identity 1 4) 0, home_found]
+          0,
+      Listing "a" "1" [Found "A" "/A" (Identity 1 5) 0, Found "b" "/b" (Identity 1 3) 0] 0]
+  _                            ↦
+      [Entering, Entering, Entering, Entering, Entering, Leaving, Entering]
+
+outcomes : Text → List Text
+  example ↦ map (picking (asked_in example)) told_words
+
+test outcomes from "crates/forge-http/tests/folders.rs"
+  "sessions of other devices"  ↦ ["1home", "/home", "expired", "fine", "gone", "fine", "expired"]
+  "leases"                     ↦
+      ["1home", "1home", "1home", "1home", "/", "1home", "expired", "/", "/", "/", "expired"]
+  "listings"                   ↦ ["1home", "3A,2b,1home", "4A,2b"]
+  "reads"                      ↦ ["fine", "fine", "fine", "fine", "busy", "fine", "fine"]

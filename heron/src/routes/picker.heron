@@ -1,0 +1,168 @@
+gives Choosing, picker_routed, folder_added
+
+use std/data/array (list_of)
+use std/format/json (Json)
+use std/system/clock (steady_time)
+use std/system/entropy
+use sqlite (DbError, SQLite)
+use api/failure (Failure, bad_request)
+use api/thread (Project, project_json)
+use folders/browsing (Browsing, children_of, drives, folder_identity, home_trail)
+use folders/picking
+use json (items_at, count_at)
+use routes/app (App, Errand, errand_given)
+use routes/reply
+use runs/store (saved)
+use serving/call (Call)
+use serving/line (Answer)
+use store/live/store (Writing)
+use store/threads (project_created)
+use store/tx (Halt, Tx)
+
+ports Choosing = Browsing, Writing, steady_time, entropy
+
+Selection = Selection {session : Text, folder : ℤ}
+
+picker_routed : App × Call × Text × Text → Task Answer ✗ Failure needs Choosing
+  app, call, device, "open"   ⇒ ⇒ opened app device
+  app, call, device, "list"   ⇒ ⇒ listed app call device
+  app, call, device, "close"  ⇒ ⇒ closed app call device
+  _, _, _, _                  ⇒ ! nothing_there
+
+moment : 𝟙 → Task ℤ needs steady_time
+  () ⇒
+    at ← () @ steady_time
+    ! at / 1000000
+
+outcome_json : Outcome → Json
+  Came value  ↦ Obj [("Ok", value)]
+  Turned why  ↦ Obj [("Err", Obj [("kind", Str (declined_kind why))])]
+
+Outcome = Came Json ⊎ Turned Declined
+
+folder_json : Shown → Json
+  folder ↦
+      Obj [("id", Whole folder.id), ("name", Str folder.name), ("modified", Whole folder.modified)]
+
+told_json : Told × (List Shown → Json) → Outcome
+  Folders found, shown  ↦ Came (shown found)
+  Refused why, _        ↦ Turned why
+  _, _                  ↦ Turned Unavailable
+
+limited : ∀ A. App × (𝟙 → Task A ✗ Declined needs Browsing) → Task A ✗ Declined needs Browsing
+  app, work ⇒
+    told ← Entering @ app.picker
+    _    = told ▷ (Refused why ✗ why; _ ↦ ())
+    run  ← start (kept (work ()))
+    done ← wait run ▷ (✗ Fault _ ↦ Lost Unavailable)
+    _    ← Leaving @ app.picker
+    ! done ▷ (Kept found ↦ found; Lost why ✗ why)
+
+Kept A = Kept A ⊎ Lost Declined
+
+kept : ∀ A. (Task A ✗ Declined) → Task (Kept A)
+  work ⇒ ⇒ work ▷ (found ↦ Kept found; ✗ why ↦ Lost why)
+
+opened : App × Text → Task Answer ✗ Failure needs Choosing
+  app, device ⇒
+    outcome ← opened_at app device ▷ (✗ why ↦ Turned why)
+    ! ok (outcome_json outcome)
+
+opened_at : App × Text → Task Outcome ✗ Declined needs Choosing
+  app, device ⇒
+    home          = app.home ▷ (Some home ↦ home; None ✗ Unavailable)
+    (root, trail) ← limited app (() ↦ home_trail home)
+    content       ← 16 @ entropy
+    numbers       = map (bytes_listed content) (n ↦ Whole n)
+    at            ← moment ()
+    told          ←
+        Opening {owner = device, session = session_name numbers, root, trail, at} @ app.picker
+    ! told_json told (home ↦ Obj [
+        ("session", Arr numbers),
+        ("root", Str (root ▷ (Drives ↦ "drives"; _ ↦ "directory"))),
+        ("home", Arr (map home folder_json))])
+
+bytes_listed : Array Byte → List ℤ
+  content ↦ map (list_of content) (byte ↦ byte)
+
+session_name : List Json → Text
+  numbers ↦ join (map numbers (n ↦ n ▷ (Whole n ↦ decimal n; _ ↦ "?"))) "."
+
+selection_in : Call → Selection ✗ Failure
+  call ↦ (items_at value "session", count_at value "folder") ▷ (
+      (Some session, Some folder) ↦ Selection {session = session_name session, folder};
+      _                           ✗ bad_request "a selection names a session and a folder")
+      where value = json_in call
+
+listed : App × Call × Text → Task Answer ✗ Failure needs Choosing
+  app, call, device ⇒
+    wanted  = selection_in call
+    outcome ← children_listed app device wanted ▷ (✗ why ↦ Turned why)
+    ! ok (outcome_json outcome)
+
+place_for : App × Text × Selection → Task Place ✗ Declined needs Choosing
+  app, device, wanted ⇒
+    at   ← moment ()
+    told ←
+        Locating {owner = device, session = wanted.session, folder = wanted.folder, at} @ app.picker
+    ! told ▷ (Located place ↦ place; Refused why ✗ why; _ ✗ Unavailable)
+
+children_listed : App × Text × Selection → Task Outcome ✗ Declined needs Choosing
+  app, device, wanted ⇒
+    place ← place_for app device wanted
+    found ← limited app (() ↦ found_in place)
+    at    ← moment ()
+    told  ← Listing {owner = device, session = wanted.session, found, at} @ app.picker
+    ! told_json told (folders ↦ Arr (map folders folder_json))
+
+found_in : Place → Task (List Found) ✗ Declined needs Browsing
+  Drives                   ⇒ ⇒ all_drives ()
+  Directory path identity  ⇒
+    ← unchanged path identity
+    ⇒ children_of path
+
+all_drives : 𝟙 → Task (List Found) ✗ Declined needs Browsing
+  () ⇒
+    found ← drives ()
+    ! found
+
+unchanged : Text × Identity → Task 𝟙 ✗ Declined needs Browsing
+  path, identity ⇒
+    now ← folder_identity path
+    _   = now = identity ▷ (True ↦ (); False ✗ Gone)
+    ! ()
+
+closed : App × Call × Text → Task Answer ✗ Failure needs Choosing
+  app, call, device ⇒
+    session = json_in call ▷ (
+        Arr numbers ↦ session_name numbers;
+        _           ✗ bad_request "a folder session is a list of bytes")
+    _       ← Closing {owner = device, session} @ app.picker
+    ! no_content
+
+folder_added : App × Call × Text × Text → Task Answer ✗ Failure needs Choosing
+  app, call, device, id ⇒
+    wanted = selection_in call
+    path   ← chosen_path app device wanted ▷ (path ↦ Chosen path; ✗ why ↦ Unchosen why)
+    ⇒ path ▷ (Chosen path ↦ added app id path; Unchosen why ↦ told_off why)
+
+Choice = Chosen Text ⊎ Unchosen Declined
+
+told_off : Declined → Task Answer ✗ Failure
+  why ⇒ ! ok (outcome_json (Turned why))
+
+chosen_path : App × Text × Selection → Task Text ✗ Declined needs Choosing
+  app, device, wanted ⇒
+    place            ← place_for app device wanted
+    (path, identity) = place ▷ (Directory path identity ↦ (path, identity); Drives ✗ Gone)
+    ← limited app (() ↦ unchanged path identity)
+    ! path
+
+added : App × Text × Text → Task Answer ✗ Failure needs Choosing
+  app, id, path ⇒
+    project ← saved app.hub.store ("add project " ⧺ path) (id, path) created
+    ← errand_given app (LearnRepository project.id)
+    ! ok (outcome_json (Came (project_json project)))
+
+created : Tx × (Text × Text) → Task (Tx × Project) ✗ DbError ⊎ Halt needs SQLite
+  tx, (id, path) ⇒ ⇒ project_created tx id path None

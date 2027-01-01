@@ -10,6 +10,7 @@ use fleet/door (Fleet)
 use fleet/owner (Owning, kept_fleet, opened_fleet)
 use fleet/tending (Tending, kept_fresh, refreshed)
 use fleet/updating (Updating, kept_updated)
+use folders/picking (new_picker)
 use places/layout (Places)
 use places/listening (Listen, bound)
 use routes/account (Introducing, this_account)
@@ -159,6 +160,7 @@ app_for : Hub × Opened × Text → Task App needs Starting
     door         ← new_gate ()
     guessing     ← new_guessing ()
     settled      ← new_settled ()
+    picker       ← new_picker ()
     ! App {
         hub,
         version,
@@ -172,7 +174,8 @@ app_for : Hub × Opened × Text → Task App needs Starting
         icons,
         door,
         guessing,
-        settled}
+        settled,
+        picker}
 
 kept_going : App → Task 𝟙 needs Starting
   app ⇒
