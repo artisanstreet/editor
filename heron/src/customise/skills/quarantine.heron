@@ -1,0 +1,186 @@
+gives foreign_quarantined, stamp_path
+
+use std/data/list (flat_map)
+use std/number/integer (whole)
+use std/system/file (folder_entries, link_facts, make_folders)
+use std/system/process (own_number)
+use std/text/text (starts_with)
+use api/engine
+use customise/folders
+use customise/skills/linking
+use customise/skills/places
+use customise/skills/tree
+use text/spacing (trimmed)
+use trouble (reason, warned)
+
+kept_for = 30 * 24 * 60 * 60
+
+stamp_path : Text × Text → Text
+  root, name ↦ root ⧺ "/." ⧺ name ⧺ ".at"
+
+foreign_quarantined : EngineId × Text × Text × List Text → Task 𝟙 needs Linking, now
+  engine, home, skills, owned ⇒
+    root = quarantine_root skills ⧺ "/" ⧺ engine_name engine
+    ← recovered engine root
+    ← entries_quarantined engine (folders_in engine home).skills root owned
+    ⇒ expired engine root
+
+listed_in : Text × Text → Task (List Text) needs folder_entries, warned
+  folder, words ⇒ ⇒ entries_or_none folder ▷ (
+      found ↦ map found (name, _ ↦ name);
+      ✗ why ⇒ unlisted folder words why)
+
+unlisted : Text × Text × FileError → Task (List Text) needs warned
+  folder, words, why ⇒
+    ← "couldn't look for " ⧺ words ⧺ " in " ⧺ folder ⧺ ": " ⧺ reason why @ warned
+    ! []
+
+is_hidden : Text → Bool
+  name ↦ starts_with name "."
+
+entries_quarantined : EngineId × Text × Text × List Text → Task 𝟙 needs Linking, now
+  engine, skills, root, owned ⇒
+    names ← listed_in skills "skills Artisan didn't install"
+    ⇒ each_weighed engine skills root owned (keep names (name ↦ ¬ is_hidden name))
+
+each_weighed : EngineId × Text × Text × List Text × List Text → Task 𝟙 needs Linking, now
+  _, _, _, _, []                            ⇒ ! ()
+  engine, skills, root, owned, name ∷ rest  ⇒
+    path  = skills ⧺ "/" ⧺ name
+    entry ← inspected path owned ▷ (✗ why ⇒ left_alone engine path why)
+    ← entry ▷ (Theirs ↦ quarantined engine path root name; _ ↦ answer ())
+    ⇒ each_weighed engine skills root owned rest
+
+left_alone : EngineId × Text × Text → Task Entry needs warned
+  engine, path, why ⇒
+    ← "couldn't tell who installed the " ⧺ engine_name engine ⧺ " skill " ⧺ path ⧺ "; leaving it: "
+            ⧺ why
+        @ warned
+    ! Missing
+
+quarantined : EngineId × Text × Text × Text → Task 𝟙 needs Linking, now
+  engine, path, root, name ⇒
+    told ← moved_aside path root name ▷ (
+        _     ↦ "quarantined the " ⧺ engine_name engine ⧺ " skill " ⧺ name
+            ⧺ ", which Artisan didn't install, in " ⧺ root;
+        ✗ why ↦ "couldn't quarantine the " ⧺ engine_name engine ⧺ " skill " ⧺ name
+            ⧺ ", which Artisan didn't install: " ⧺ why)
+    ⇒ told @ warned
+
+moved_aside : Text × Text × Text → Task 𝟙 ✗ Text needs Linking, now
+  path, root, name ⇒
+    ← make_folders root ▷ (✗ why ✗ "create the quarantine folder " ⧺ root ⧺ ": " ⧺ reason why)
+    ← replaced path root name ▷ (✗ why ✗ "put the skill in its place in quarantine: " ⧺ why)
+    at ← () @ now
+    ⇒ (stamp_path root name, bytes (decimal (at / 1000)))
+        @ write_bytes
+        ▷ (✗ why ✗
+            "record when the skill was quarantined in " ⧺ stamp_path root name ⧺ ": " ⧺ reason why)
+
+replaced : Text × Text × Text → Task 𝟙 ✗ Text needs Handling
+  path, root, name ⇒
+    arriving ← staged_name "incoming" name
+    leaving  ← staged_name "retired" name
+    incoming = root ⧺ "/" ⧺ arriving
+    ← tree_moved path incoming
+    ⇒ swapped_in incoming (root ⧺ "/" ⧺ name) (root ⧺ "/" ⧺ leaving)
+        ▷ (✗ why ⇒ put_back incoming path why)
+
+put_back : Text × Text × Text → Task 𝟙 ✗ Text needs Handling
+  incoming, path, why ⇒
+    ← tree_moved incoming path
+        ▷ (✗ again ⇒ "couldn't put the skill " ⧺ path
+                ⧺ " back after a failed quarantine, so it stays at " ⧺ incoming ⧺ ": " ⧺ again
+            @ warned)
+    ✗ why
+
+leftovers : Text × Text → Task (List (Text × Text)) needs folder_entries, own_number, warned
+  root, kind ⇒
+    process ← () @ own_number
+    names   ← listed_in root "interrupted quarantines"
+    ! flat_map names (file ↦ left_by_another file kind process ▷ (
+        Some name ↦ [(root ⧺ "/" ⧺ file, name)];
+        None      ↦ []))
+
+recovered : EngineId × Text → Task 𝟙 needs Handling
+  engine, root ⇒
+    arrived ← leftovers root "incoming"
+    ← each_finished engine root arrived
+    retired ← leftovers root "retired"
+    ⇒ each_settled engine root retired
+
+each_finished : EngineId × Text × List (Text × Text) → Task 𝟙 needs Handling
+  _, _, []                               ⇒ ! ()
+  engine, root, (incoming, name) ∷ rest  ⇒
+    leaving ← staged_name "retired" name
+    ← swapped_in incoming (root ⧺ "/" ⧺ name) (root ⧺ "/" ⧺ leaving)
+        ▷ (✗ why ⇒ "couldn't finish the interrupted quarantine of the " ⧺ engine_name engine
+                ⧺ " skill " ⧺ name ⧺ ", kept at " ⧺ incoming ⧺ ": " ⧺ why
+            @ warned)
+    ⇒ each_finished engine root rest
+
+each_settled : EngineId × Text × List (Text × Text) → Task 𝟙 needs Handling
+  _, _, []                              ⇒ ! ()
+  engine, root, (retired, name) ∷ rest  ⇒
+    ← settled retired (root ⧺ "/" ⧺ name)
+        ▷ (✗ why ⇒ "couldn't settle the interrupted quarantine of the " ⧺ engine_name engine
+                ⧺ " skill " ⧺ name ⧺ " at " ⧺ retired ⧺ ": " ⧺ why
+            @ warned)
+    ⇒ each_settled engine root rest
+
+settled : Text × Text → Task 𝟙 ✗ Text needs Handling
+  retired, path ⇒
+    is_there ← path @ link_facts ▷ (_ ↦ True; ✗ NoFile _ ↦ False; ✗ why ✗ reason why)
+    ⇒ is_there ▷ (True ↦ entry_removed retired; False ↦ renamed retired path)
+
+expired : EngineId × Text → Task 𝟙 needs Handling, read_bytes, now
+  engine, root ⇒
+    at    ← () @ now
+    names ← listed_in root "expired quarantined skills"
+    ⇒ each_expired engine root (at / 1000 - kept_for) (keep names (name ↦ ¬ is_hidden name))
+
+each_expired : EngineId × Text × ℤ × List Text → Task 𝟙 needs Handling, read_bytes
+  _, _, _, []                        ⇒ ! ()
+  engine, root, cutoff, name ∷ rest  ⇒
+    at ← stamped engine root name
+    ← at ▷ (
+        Some moment ↦ moment < cutoff ▷ (True ↦ let_go engine root name; False ↦ answer ());
+        None        ↦ answer ())
+    ⇒ each_expired engine root cutoff rest
+
+stamped : EngineId × Text × Text → Task (Maybe ℤ) needs read_bytes, warned
+  engine, root, name ⇒
+    content ← stamp_path root name
+        @ read_bytes
+        ▷ (held ↦ text_of_bytes held; ✗ NoFile _ ↦ None; ✗ why ⇒ undated engine name (reason why))
+    ⇒ content ▷ (
+        Some words ↦ whole (trimmed words) ▷ (
+            at  ↦ answer (Some at);
+            ✗ _ ↦ kept_undated engine name);
+        None       ↦ answer None)
+
+undated : EngineId × Text × Text → Task (Maybe Text) needs warned
+  engine, name, why ⇒
+    ← "couldn't read when the " ⧺ engine_name engine ⧺ " skill " ⧺ name ⧺ " was quarantined: " ⧺ why
+        @ warned
+    ! None
+
+kept_undated : EngineId × Text → Task (Maybe ℤ) needs warned
+  engine, name ⇒
+    ← "the date of the quarantined " ⧺ engine_name engine ⧺ " skill " ⧺ name
+            ⧺ " is unreadable; keeping it"
+        @ warned
+    ! None
+
+let_go : EngineId × Text × Text → Task 𝟙 needs Handling
+  engine, root, name ⇒
+    ← dropped (root ⧺ "/" ⧺ name) (stamp_path root name)
+        ▷ (✗ why ⇒ "couldn't drop the expired quarantined " ⧺ engine_name engine ⧺ " skill " ⧺ name
+                ⧺ ": " ⧺ why
+            @ warned)
+    ! ()
+
+dropped : Text × Text → Task 𝟙 ✗ Text needs Handling
+  path, stamp ⇒
+    ← entry_removed path
+    ⇒ entry_removed stamp
