@@ -1,0 +1,80 @@
+gives Outcome ⊎, acted, attention_called, clipped, viewed, admission_asked, forgotten, ask_ended
+
+use desktop/clip (ClipCommand, Item, as_content, item_from)
+use desktop/control (InputFailure)
+use desktop/envelope (Envelope)
+use desktop/event (Action)
+use desktop/failure (CaptureFailure, ClipboardFailure, EntryFailure)
+use desktop/helper (Answer, Ask, Viewed)
+use desktop/link (Asking, Letter)
+use desktop/request (Watch)
+use std/format/json (Json)
+
+Outcome = Approved ⊎ Turned EntryFailure
+
+answer_ms = 10000
+
+asked : Mailbox Letter × Ask × List (Array Byte) → Task (Maybe (Answer × List (Array Byte)))
+  link, ask, blobs ⇒
+    told  ← mailbox ()
+    ← post link (Question (Asking {ask, blobs, patience = Some answer_ms, tag = "", told}))
+    heard ← letters told
+    ! heard ▷ (answer ∷ _ ↦ answer; [] ↦ None)
+
+acted : Mailbox Letter × List Action → Task (Maybe InputFailure)
+  _, []          ⇒ ! None
+  link, actions  ⇒
+    answer ← asked link (Act actions) []
+    ! answer ▷ (Some (Acted outcome, _) ↦ outcome; _ ↦ Some InputFailed)
+
+attention_called : Mailbox Letter → Task (Maybe InputFailure)
+  link ⇒
+    told  ← mailbox ()
+    ← post link (Attention told)
+    heard ← letters told
+    ! heard ▷ (outcome ∷ _ ↦ outcome; [] ↦ Some InputFailed)
+
+clipped : Mailbox Letter × Maybe Item → Task (Maybe Item) ✗ ClipboardFailure
+  link, item ⇒
+    (command, blobs) = item ▷ (
+        Some item ↦ as_content item 0 ▷ (content, blobs ↦ (WriteClip content, blobs));
+        None      ↦ (ReadClip, []))
+    answer           ← asked link (Clip command) blobs
+    ! answer ▷ (
+        Some (Clipped (Some content), blobs) ↦
+            Some (item_from content (Envelope {message = Null, blobs}));
+        Some (Clipped None, _)               ↦ None;
+        Some (Unclipped failure, _)          ✗ failure;
+        _ ✗ ClipFailed)
+
+viewed : Mailbox Letter × ℤ × Watch × Maybe ℤ → Task (Viewed × List (Array Byte)) ✗ CaptureFailure
+  link, viewer, watch, shape ⇒
+    answer ← asked link (View viewer watch shape) []
+    ! answer ▷ (
+        Some (Seen viewed, blobs) ↦ (viewed, blobs);
+        Some (Unseen failure, _)  ✗ failure;
+        _                         ✗ CaptureFailed)
+
+admission_asked : Mailbox Letter × Text × Text → Task Outcome
+  link, name, tag ⇒
+    told  ← mailbox ()
+    ← post link (Question (Asking {ask = Admit name, blobs = [], patience = None, tag, told}))
+    heard ← letters told
+    ! heard ▷ (
+        Some (Admitted True, _) ∷ _      ↦ Approved;
+        Some (Admitted False, _) ∷ _     ↦ Turned TurnedDown;
+        Some (Unadmitted failure, _) ∷ _ ↦ Turned failure;
+        _                                ↦ Turned HelperFailed)
+
+ask_ended : Mailbox Letter × Text → Task 𝟙
+  link, tag ⇒ ⇒ post link (Forgone tag)
+
+forgotten : Mailbox Letter × ℤ → Task 𝟙
+  link, viewer ⇒
+    told ← mailbox ()
+    ⇒ post link (Question (Asking {
+        ask = Forget viewer,
+        blobs = [],
+        patience = Some answer_ms,
+        tag = "",
+        told}))

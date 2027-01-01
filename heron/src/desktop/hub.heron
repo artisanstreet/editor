@@ -1,0 +1,320 @@
+gives Hubbing, Job ⊎, Viewer ⊎, hub_kept
+
+use std/data/map as maps
+use std/encoding/hex (to_hex)
+use std/format/json (Json)
+use std/system/clock (steady_time)
+use std/system/entropy
+use desktop/asking (
+    Outcome, acted, admission_asked, ask_ended, attention_called, clipped, forgotten, viewed)
+use desktop/clip (ClipCommand, Item, item_from)
+use desktop/control (ControlCommand, InputFailure)
+use desktop/envelope (Envelope)
+use desktop/event (Action, Event)
+use desktop/facts (Facts, Session, Setup)
+use desktop/failure (ClipboardFailure, EntryFailure, Notice, Refusal, notice_json)
+use desktop/floor (Floor, controlled, given_input, reached, shown)
+use desktop/helper (Viewed, nothing_viewed)
+use desktop/link (Letter)
+use desktop/reply (Reply, Update)
+use desktop/request (Command, Request, Watch, protocol, without_last)
+use desktop/stage (Access, Obstacle)
+use desktop/viewers (
+    Left, Room, Standing, closed, decided, is_in, kept_waiting, let_in, new_room, refreshed,
+    seen_again, standing)
+use text/spacing (is_control)
+use std/text/text (characters, from_characters)
+use std/data/list (take)
+use trouble (warned)
+
+ports Hubbing = entropy, steady_time, sleep, warned
+
+Viewer = Viewer {device : Text, request : Request, blobs : List (Array Byte), told : Mailbox Reply}
+
+Sight = Sight {
+    session : Text,
+    sequence : ℤ,
+    participant : ℤ,
+    clipboard : Maybe Item,
+    notices : List Json,
+    viewed : Viewed,
+    blobs : List (Array Byte),
+    told : Mailbox Reply}
+
+Job = FactsAre Facts ⊎ Serve Viewer ⊎ Decided {session : Text, outcome : Outcome} ⊎ Saw Sight
+
+State = State {jobs : Mailbox Job, link : Mailbox Letter, facts : Facts, room : Room}
+
+Told = Told {floor : Floor, clipboard : Maybe Item, notices : List Json}
+
+tick_ms = 250
+
+probe_ms = 350
+
+longest_name = 80
+
+moment : 𝟙 → Task ℤ needs steady_time
+  () ⇒
+    at ← () @ steady_time
+    ! at / 1000000
+
+hub_kept : Mailbox Job × Mailbox Letter × Facts → Task 𝟘 needs Hubbing
+  jobs, link, facts ⇒ ⇒ hubbing (State {jobs, link, facts, room = new_room})
+
+hubbing : State → Task 𝟘 needs Hubbing
+  state ⇒
+    arrived ← maps.size state.room.viewers = 0 ▷ (
+        True  ↦ letters state.jobs;
+        False ↦ letters_within state.jobs tick_ms)
+    state   ← each_job state arrived
+    state   ← freshened state
+    ⇒ hubbing state
+
+each_job : State × List Job → Task State needs Hubbing
+  state, []          ⇒ ! state
+  state, job ∷ rest  ⇒
+    state ← done state job
+    ⇒ each_job state rest
+
+done : State × Job → Task State needs Hubbing
+  state, job ⇒ ⇒ job ▷ (
+      FactsAre facts          ↦ freshened (state {facts});
+      Serve viewer            ↦ served state viewer;
+      Decided session outcome ↦ answer (state {room = decided state.room session outcome});
+      Saw sight               ↦ sight_told state sight)
+
+freshened : State → Task State needs Hubbing
+  state ⇒
+    at           ← moment ()
+    (room, gone) = refreshed state.room state.facts at
+    ⇒ seen_off (state {room}) gone
+
+seen_off : State × Left → Task State needs Hubbing
+  state, gone ⇒
+    ← released state.link gone.actions
+    ← each_forgotten state.link gone.people
+    ← each_ask_ended state.link gone.asking
+    ! state
+
+released : Mailbox Letter × List Action → Task 𝟙 needs warned
+  link, actions ⇒
+    failed ← acted link actions
+    ⇒ failed ▷ (Some _ ↦ "couldn't release desktop input" @ warned; None ↦ answer ())
+
+each_forgotten : Mailbox Letter × List ℤ → Task 𝟙
+  _, []             ⇒ ! ()
+  link, one ∷ rest  ⇒
+    ← forgotten link one
+    ⇒ each_forgotten link rest
+
+each_ask_ended : Mailbox Letter × List Text → Task 𝟙
+  _, []             ⇒ ! ()
+  link, one ∷ rest  ⇒
+    ← ask_ended link one
+    ⇒ each_ask_ended link rest
+
+served : State × Viewer → Task State needs Hubbing
+  state, viewer ⇒ ⇒ viewer.request ▷ (
+      Hello oldest newest ↦ told state viewer (oldest ≤ protocol ∧ protocol ≤ newest ▷ (
+          True  ↦ Welcome state.facts.host;
+          False ↦ Refused WrongVersion));
+      Open version name   ↦ version = protocol ▷ (
+          True  ↦ opened state viewer name;
+          False ↦ told state viewer (Refused WrongVersion));
+      Close session       ↦ is_in state.room session viewer.device ▷ (
+          True  ↦ shut state viewer session;
+          False ↦ told state viewer (Refused Expired));
+      Exchange session sequence commands watch ↦
+          exchanged state viewer session sequence commands watch)
+
+told : State × Viewer × Reply → Task State
+  state, viewer, reply ⇒
+    ← post viewer.told reply
+    ! state
+
+shut : State × Viewer × Text → Task State needs Hubbing
+  state, viewer, session ⇒
+    (room, gone) = closed state.room session
+    state        ← seen_off (state {room}) gone
+    ⇒ told state viewer Closed
+
+Way = Free Access ⊎ Shut EntryFailure
+
+way_in : Facts → Way
+  facts ↦ (facts.session, facts.host.setup) ▷ (
+      (_, ServiceMissing)                ↦ Shut NoService;
+      (_, ServiceOutdated)               ↦ Shut OldService;
+      (_, PermissionsMissing permission) ↦ Shut (NoPermission permission);
+      (Moving True, _)                   ↦ Shut OtherAccount;
+      (_, Ready access)                  ↦ Free access)
+
+clean_name : Text → Text
+  name ↦ from_characters (take (keep (characters name) (one ↦ ¬ is_control one)) longest_name)
+
+opened : State × Viewer × Text → Task State needs Hubbing
+  state, viewer, name ⇒ ⇒ way_in state.facts ▷ (
+      Shut failure ↦ told state viewer (Refused (NoEntry failure));
+      Free access  ↦ entered state viewer (clean_name name) access)
+
+entered : State × Viewer × Text × Access → Task State needs Hubbing
+  state, viewer, name, access ⇒
+    random  ← 32 @ entropy
+    session = to_hex random
+    at      ← moment ()
+    state   ← access ▷ (
+        Unattended ↦
+            answer (state {room = let_in state.room session viewer.device name state.facts at});
+        AskSomeone ↦ person_asked state session viewer.device name at)
+    ⇒ told state viewer (Opened session)
+
+person_asked : State × Text × Text × Text × ℤ → Task State
+  state, session, device, name, at ⇒
+    _ ← start (decision_awaited state.jobs state.link session name)
+    ! state {room = kept_waiting state.room session device name state.facts at}
+
+decision_awaited : Mailbox Job × Mailbox Letter × Text × Text → Task 𝟙
+  jobs, link, session, name ⇒
+    outcome ← admission_asked link name session
+    ⇒ post jobs (Decided session outcome)
+
+exchanged : State × Viewer × Text × ℤ × List Command × Watch → Task State needs Hubbing
+  state, viewer, session, sequence, commands, watch ⇒
+    at                   ← moment ()
+    (floor, actions)     = shown state.room.floor state.facts.stage
+    ← released state.link actions
+    (room, gone, stands) =
+        standing (state.room {floor}) viewer.device session sequence state.facts at
+    state                ← seen_off (state {room}) gone
+    ⇒ stands ▷ (
+        Barred refusal  ↦ told state viewer (Refused refusal);
+        Waiting seconds ↦ told_later state viewer (Awaiting sequence seconds);
+        Standing participant shape is_replay ↦ obeyed state viewer session sequence participant
+            (is_replay ▷ (True ↦ []; False ↦ commands))
+            (is_replay ▷ (True ↦ without_last watch; False ↦ watch))
+            (is_replay ▷ (True ↦ None; False ↦ shape)) at)
+
+told_later : State × Viewer × Reply → Task State needs Hubbing
+  state, viewer, reply ⇒
+    _ ← start (said_later viewer.told reply)
+    ! state
+
+said_later : Mailbox Reply × Reply → Task 𝟙 needs sleep
+  box, reply ⇒
+    ← probe_ms @ sleep
+    ⇒ post box reply
+
+obeyed : State × Viewer × Text × ℤ × ℤ × List Command × Watch × Maybe ℤ × ℤ → Task State
+    needs Hubbing
+  state, viewer, session, sequence, participant, commands, watch, shape, at ⇒
+    done ← each_command state viewer participant at
+        (Told {floor = state.room.floor, clipboard = None, notices = []}) commands
+    _    ← start (looked state.jobs state.link watch shape (Sight {
+        session,
+        sequence,
+        participant,
+        clipboard = done.clipboard,
+        notices = done.notices,
+        viewed = nothing_viewed,
+        blobs = [],
+        told = viewer.told}))
+    ! state {room = state.room {floor = done.floor}}
+
+looked : Mailbox Job × Mailbox Letter × Watch × Maybe ℤ × Sight → Task 𝟙
+  jobs, link, watch, shape, sight ⇒
+    sight ← viewed link sight.participant watch shape ▷ (
+        (seen, blobs) ↦ sight {viewed = seen, blobs};
+        ✗ failure     ↦
+            sight {viewed = nothing_viewed {notices = [notice_json (OfCapture failure)]}})
+    ⇒ post jobs (Saw sight)
+
+sight_told : State × Sight → Task State needs Hubbing
+  state, sight ⇒
+    at ← moment ()
+    ⇒ seen_again state.room sight.session sight.participant sight.viewed.shape_id at ▷ (
+        None                ↦ sight_lost state sight;
+        Some (room, roster) ↦ sight_given (state {room}) sight (Updated (Update {
+            sequence = sight.sequence,
+            facts = state.facts,
+            roster,
+            viewed = sight.viewed,
+            blobs = sight.blobs,
+            clipboard = sight.clipboard,
+            notices = sight.notices ⧺ sight.viewed.notices})))
+
+sight_lost : State × Sight → Task State
+  state, sight ⇒ ⇒ sight_given state sight (Refused Expired)
+
+sight_given : State × Sight × Reply → Task State
+  state, sight, reply ⇒
+    ← post sight.told reply
+    ! state
+
+each_command : State × Viewer × ℤ × ℤ × Told × List Command → Task Told needs Hubbing
+  _, _, _, _, done, []                                  ⇒ ! done
+  state, viewer, participant, at, done, command ∷ rest  ⇒
+    done ← command ▷ (
+        Input events      ↦ input_given state participant at done events;
+        Control command   ↦ control_given state participant at done command;
+        Clipboard command ↦ clip_given state viewer participant at done command)
+    ⇒ each_command state viewer participant at done rest
+
+noticed : Told × Notice → Told
+  done, notice ↦ done {notices = done.notices ⧺ [notice_json notice]}
+
+noticed_input : Told × Maybe InputFailure → Told
+  done, Some failure  ↦ noticed done (OfInput failure)
+  done, None          ↦ done
+
+input_given : State × ℤ × ℤ × Told × List Event → Task Told
+  state, participant, at, done, events ⇒
+    found = state.facts.displays ▷ (
+        None          ↦ Bad (InputBlocked DisplayAsleep);
+        Some displays ↦ given_input done.floor participant events displays.all at ▷ (
+            (floor, outcome) ↦ Good floor outcome.actions outcome.wants_attention;
+            ✗ failure        ↦ Bad failure))
+    ⇒ found ▷ (
+        Bad failure                        ↦ answer (noticed done (OfInput failure));
+        Good floor actions wants_attention ↦
+            input_sent state.link (done {floor}) actions wants_attention)
+
+Input = Good {floor : Floor, actions : List Action, wants_attention : Bool} ⊎ Bad InputFailure
+
+input_sent : Mailbox Letter × Told × List Action × Bool → Task Told
+  link, done, actions, wants_attention ⇒
+    failed ← acted link actions
+    failed ← failed = None ∧ wants_attention ▷ (True ↦ attention_called link; False ↦ answer failed)
+    ! noticed_input done failed
+
+control_given : State × ℤ × ℤ × Told × ControlCommand → Task Told
+  state, participant, at, done, command ⇒
+    found           = controlled done.floor participant command at ▷ (
+        (floor, actions) ↦ (done {floor}, actions);
+        ✗ failure        ↦ (noticed done (OfControl failure), []))
+    (done, actions) = found
+    failed          ← acted state.link actions
+    ! noticed_input done failed
+
+clip_given : State × Viewer × ℤ × ℤ × Told × ClipCommand → Task Told needs Hubbing
+  state, viewer, participant, at, done, command ⇒ ⇒ reached done.floor participant at ▷ (
+      None                  ↦ answer (noticed done (OfClipboard ClipNotHolding));
+      Some (floor, actions) ↦ clip_used state.link viewer (done {floor}) actions command)
+
+clip_used : Mailbox Letter × Viewer × Told × List Action × ClipCommand → Task Told needs Hubbing
+  link, viewer, done, actions, command ⇒
+    ← released link actions
+    wanted = command ▷ (
+        ReadClip          ↦ Use None;
+        WriteClip content ↦ item_from content (Envelope {message = Null, blobs = viewer.blobs}) ▷ (
+            item      ↦ Use (Some item);
+            ✗ failure ↦ Useless failure))
+    ⇒ wanted ▷ (
+        Useless failure ↦ answer (noticed done (OfClipboard failure));
+        Use item        ↦ clip_asked link done item)
+
+Wanted = Use (Maybe Item) ⊎ Useless ClipboardFailure
+
+clip_asked : Mailbox Letter × Told × Maybe Item → Task Told
+  link, done, item ⇒ ⇒ clipped link item ▷ (
+      Some found ↦ done {clipboard = Some found};
+      None       ↦ done;
+      ✗ failure  ↦ noticed done (OfClipboard failure))

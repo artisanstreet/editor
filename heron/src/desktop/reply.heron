@@ -1,0 +1,78 @@
+gives Reply ⊎, Update ⊎, whole_reply
+
+use std/format/json (Json)
+use desktop/clip (Item, as_content, content_json)
+use desktop/envelope (Envelope, Misfit, plain, sealed)
+use desktop/facts (Facts, Host, host_json)
+use desktop/failure (ClipboardFailure, Notice, Refusal, notice_json, refusal_json)
+use desktop/floor (Roster, roster_json)
+use desktop/helper (Viewed)
+use desktop/request (protocol, protocol_json)
+use desktop/stage (stage_json)
+
+Update = Update {
+    sequence : ℤ,
+    facts : Facts,
+    roster : Roster,
+    viewed : Viewed,
+    blobs : List (Array Byte),
+    clipboard : Maybe Item,
+    notices : List Json}
+
+Reply = Welcome Host
+      ⊎ Opened {session : Text}
+      ⊎ Awaiting {sequence : ℤ, seconds_left : ℤ}
+      ⊎ Updated Update
+      ⊎ Closed
+      ⊎ Refused Refusal
+
+reply_envelope : Reply → Envelope
+  Welcome host                    ↦
+      plain (Obj [("Welcome", Obj [("version", Whole protocol), ("host", host_json host)])])
+  Opened session                  ↦ plain (Obj [("Opened", Obj [("session", Str session)])])
+  Awaiting sequence seconds_left  ↦ plain
+      (Obj [(
+          "AwaitingApproval",
+          Obj [("sequence", Whole sequence), ("seconds_left", Whole seconds_left)])])
+  Closed                          ↦ plain (Str "Closed")
+  Refused refusal                 ↦
+      plain (Obj [("Refused", refusal_json refusal (protocol_json ()))])
+  Updated update                  ↦ update_envelope update
+
+update_envelope : Update → Envelope
+  update ↦ attached update.clipboard (#update.blobs) ▷ (clipboard, added ↦ Envelope {
+      message = Obj [(
+          "Update",
+          Obj [
+              ("sequence", Whole update.sequence),
+              ("stage", stage_json update.facts.stage),
+              ("displays", update.facts.displays ▷ (Some displays ↦ displays.source; None ↦ Null)),
+              ("roster", roster_json update.roster),
+              ("cursor", update.facts.cursor),
+              ("shape", update.viewed.shape),
+              ("picture", update.viewed.picture),
+              ("clipboard", clipboard),
+              ("notices", Arr update.notices)])],
+      blobs = update.blobs ⧺ added})
+
+attached : Maybe Item × ℤ → Json × List (Array Byte)
+  Some item, blob  ↦ as_content item blob ▷ (content, blobs ↦ (content_json content, blobs))
+  None, _          ↦ (Null, [])
+
+whole_reply : Reply → Array Byte ✗ Misfit
+  reply ↦ sealed (reply_envelope reply) ▷ (
+      content            ↦ content;
+      ✗ LongMessage size ↦ shorter reply ▷ (
+          Some reply ↦ sealed (reply_envelope reply);
+          None       ✗ LongMessage size);
+      ✗ why              ✗ why)
+
+shorter : Reply → Maybe Reply
+  Updated update  ↦ update.clipboard ▷ (
+      Some (Words _) ↦ Some
+          (Updated
+              (update {
+                  clipboard = None,
+                  notices = update.notices ⧺ [notice_json (OfClipboard ClipTooLarge)]}));
+      _              ↦ None)
+  _               ↦ None
