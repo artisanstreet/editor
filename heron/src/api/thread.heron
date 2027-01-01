@@ -1,0 +1,204 @@
+gives Project ⊎, Config ⊎, new_config, Thread ⊎, is_unread, started_by, Queued ⊎, Run ⊎,
+    RunStatus ⊎, Continuation ⊎, is_live, is_stopped, StoredItem ⊎, is_daemon, is_drone,
+    thread_styles, project_json, thread_json, run_json, item_body, config_json, project_from,
+    thread_from, run_from, item_from, config_from, run_status_name, continuation_name,
+    continuation_named
+
+use std/data/list (find_first)
+use std/format/json (Json)
+use std/text/text (starts_with)
+use api/engine (EngineId)
+use api/seat (Seat)
+use event (Usage)
+use item (Kind, Status, item_styles)
+use wire
+
+Project = Project {
+    id : Text,
+    path : Text,
+    name : Text,
+    seq : ℤ,
+    created_at : ℤ,
+    is_removed : Bool,
+    web_url : Maybe Text}
+
+Config = Config {
+    engine : EngineId,
+    model : Maybe Text,
+    effort : Maybe Text,
+    permissions : Text,
+    speed : Maybe Text,
+    variant : Maybe Text,
+    options : Json}
+
+Queued = Queued {id : Text, preview : Text, images : ℤ}
+
+Thread = Thread {
+    id : Text,
+    project_id : Text,
+    title : Maybe Text,
+    config : Config,
+    activity_seq : ℤ,
+    activity_at : ℤ,
+    prompted_at : Maybe ℤ,
+    read_seq : ℤ,
+    is_marked_unread : Bool,
+    settled_seq : ℤ,
+    seq : ℤ,
+    created_at : ℤ,
+    updated_at : ℤ,
+    is_archived : Bool,
+    parent_thread_id : Maybe Text,
+    spawned_by : Maybe Text,
+    parked_until : Maybe ℤ,
+    has_background_work : Bool,
+    queued : List Queued}
+
+RunStatus = Running ⊎ Finished ⊎ Failed ⊎ Cancelled ⊎ Interrupted ⊎ Refused
+
+Continuation = Requested ⊎ Restarted ⊎ Overloaded ⊎ LimitReached ⊎ Background
+
+Run = Run {
+    config : Maybe Config,
+    id : Text,
+    thread_id : Text,
+    engine : EngineId,
+    model : Maybe Text,
+    input_cutoff : ℤ,
+    status : RunStatus,
+    usage : Usage,
+    session_id : Maybe Text,
+    error : Maybe Text,
+    seq : ℤ,
+    started_at : ℤ,
+    ended_at : Maybe ℤ,
+    continuation : Maybe Continuation,
+    seat : Seat}
+
+StoredItem = StoredItem {
+    id : Text,
+    thread_id : Text,
+    position : ℤ,
+    seq : ℤ,
+    run_id : Maybe Text,
+    parent_id : Maybe Text,
+    status : Status,
+    created_at : ℤ,
+    updated_at : ℤ,
+    kind : Kind}
+
+thread_styles : Text → Style
+  "Project"       ↦
+      plain_style {names = [("is_removed", "removed")], dropped = [("is_removed", Flag False)]}
+  "Config"        ↦
+      plain_style {constant = [("permissions", Str "full")], dropped = [("options", Obj [])]}
+  "Queued"        ↦ plain_style {dropped = [("images", Whole 0)]}
+  "Thread"        ↦ plain_style {
+      names = [
+          ("is_marked_unread", "marked_unread"),
+          ("is_archived", "archived"),
+          ("has_background_work", "background_work")],
+      dropped = [
+          ("is_marked_unread", Flag False),
+          ("settled_seq", Whole 0),
+          ("is_archived", Flag False),
+          ("has_background_work", Flag False),
+          ("queued", Arr [])],
+      filled = [("activity_at", Whole 0)]}
+  "RunStatus"     ↦ plain_style {names = [("Finished", "done")]}
+  "Continuation"  ↦
+      plain_style {names = [("Restarted", "restart"), ("LimitReached", "usage_limit")]}
+  "Run"           ↦ plain_style {dropped = [("seat", Obj [("kind", Str "primary")])]}
+  "Seat"          ↦ tagged_by "kind"
+  "Usage"         ↦ plain_style {
+      names = [("cache_seconds", "cache_ttl_seconds"), ("cost", "cost_usd")],
+      dropped = [
+          ("input", Whole 0),
+          ("output", Whole 0),
+          ("reasoning", Whole 0),
+          ("cache_read", Whole 0)]}
+  name            ↦ item_styles name
+
+new_config : EngineId → Config
+  engine ↦ Config {
+      engine,
+      model = None,
+      effort = None,
+      permissions = "full",
+      speed = None,
+      variant = None,
+      options = Obj []}
+
+is_unread : Thread → Bool
+  thread ↦ thread.is_marked_unread ∨ thread.activity_seq > thread.read_seq
+
+started_by : Thread → ℤ
+  thread ↦ thread.prompted_at ▷ (Some at ↦ at; None ↦ thread.created_at)
+
+is_daemon : Thread → Bool
+  thread ↦ thread.parent_thread_id = None ∧ thread.id = "daemon-" ⧺ thread.project_id
+
+is_drone : Thread → Bool
+  thread ↦ thread.spawned_by ≠ None ∧ has_daemon_parent thread.parent_thread_id
+
+has_daemon_parent : Maybe Text → Bool
+  Some parent  ↦ starts_with parent "daemon-"
+  None         ↦ False
+
+is_live : Run → Bool
+  run ↦ run.status = Running
+
+is_stopped : RunStatus → Bool
+  status ↦ status = Cancelled ∨ status = Interrupted
+
+run_status_name : RunStatus → Text
+  status ↦ tag_text (encoded status shape thread_styles)
+
+continuation_name : Continuation → Text
+  reason ↦ tag_text (encoded reason shape thread_styles)
+
+continuation_named : Text → Maybe Continuation
+  name ↦ find_first [Requested, Restarted, Overloaded, LimitReached, Background] (reason ↦
+      continuation_name reason = name)
+
+tag_text : Json → Text
+  Str name  ↦ name
+  _         ↦ ""
+
+project_json : Project → Json
+  project ↦ encoded project shape thread_styles
+
+thread_json : Thread → Json
+  thread ↦ encoded thread shape thread_styles
+
+run_json : Run → Json
+  run ↦ encoded run shape thread_styles
+
+config_json : Config → Json
+  config ↦ encoded config shape thread_styles
+
+item_body : StoredItem → Json
+  item ↦ encoded item shape thread_styles
+
+project_from : Text → Project ✗ Unfit
+  body ↦ decoded_text body shape thread_styles
+
+thread_from : Text → Thread ✗ Unfit
+  body ↦ decoded_text body shape thread_styles
+
+run_from : Text → Run ✗ Unfit
+  body ↦ decoded_text body shape thread_styles ▷ (run ↦ settled_run run)
+
+settled_run : Run → Run ✗ Unfit
+  run ↦ run.status = Running ▷ (
+      True  ↦ run.ended_at = None ∧ run.error = None ▷ (
+          True  ↦ run;
+          False ✗
+              Unfit [] ("run " ⧺ run.id ⧺ " is running but carries an ending time or an error"));
+      False ↦ run {ended_at = Some (run.ended_at ▷ (Some at ↦ at; None ↦ run.started_at))})
+
+item_from : Text → StoredItem ✗ Unfit
+  body ↦ decoded_text body shape thread_styles
+
+config_from : Json → Config ✗ Unfit
+  value ↦ decoded value shape thread_styles

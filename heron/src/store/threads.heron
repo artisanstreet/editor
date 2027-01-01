@@ -1,0 +1,310 @@
+gives project_created, project_addressed, project_removed, thread_begun, editor_thread_begun,
+    thread_changed, title_replaced, marked_unread, thread_rested, checked_config, title_problem,
+    last_project_key
+
+use std/database/sqlite (Plan, checked_query)
+use std/format/json (Json, member)
+use std/number/integer (larger, smaller)
+use std/text/text (drop, replace, starts_with)
+use std/system/path (file_name)
+use sqlite (DbError, SQLite)
+use api/failure (Failure, bad_request, conflicting, not_found)
+use api/message (NewThread, ThreadChange)
+use api/thread (Config, Project, StoredItem, Thread, config_json, is_live)
+use api/engine (EngineId)
+use item (Kind)
+use json (written)
+use models/resolving (chosen_window)
+use store/items (item_found)
+use store/records (
+    found_project, found_thread, latest_run, project_written, thread_created, thread_edited,
+    thread_written)
+use store/rows (CountRow)
+use store/runs (pending_cleared)
+use store/settings (setting_saved)
+use store/tx (Halt, Tx, allowed, as_it_is, first_of, given_back, granted, stopped, time_of)
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/state/live_projects.sql" as live_projects
+
+most_projects = 1000
+
+longest_path = 4096
+
+longest_name = 256
+
+longest_title = 1024
+
+largest_config = 16384
+
+last_project_key = "last_project"
+
+project_created : Tx × Text × Text × Maybe Text → Task (Tx × Project) ✗ DbError ⊎ Halt needs SQLite
+  tx, id, path, name ⇒
+    tx          ← allowed tx (_ ↦ checked_project path name)
+    (tx, found) ← found_project tx id
+    chosen      = found ▷ (Some known ↦ given_back tx known; None ↦ project_begun tx id path name)
+    ⇒ chosen
+
+checked_project : Text × Maybe Text → 𝟙 ✗ Failure
+  path, _       ✗
+      bad_request ("the project path is " ⧺ decimal (#(bytes path)) ⧺ " bytes; the limit is 4096")
+      when #(bytes path) > longest_path
+  _, Some name  ✗
+      bad_request ("the project name is " ⧺ decimal (#(bytes name)) ⧺ " bytes; the limit is 256")
+      when #(bytes name) > longest_name
+  _, _          ↦ ()
+
+project_begun : Tx × Text × Text × Maybe Text → Task (Tx × Project) ✗ DbError ⊎ Halt needs SQLite
+  tx, id, path, name ⇒
+    (tx, found) ← first_of tx live_projects
+    tx          ← allowed tx (_ ↦ room_for_projects found)
+    (tx, at)    = time_of tx
+    ⇒ project_written tx (Project {
+        id,
+        path,
+        name = name ▷ (Some known ↦ known; None ↦ folder_name path),
+        seq = 0,
+        created_at = at,
+        is_removed = False,
+        web_url = None})
+
+room_for_projects : Maybe CountRow → 𝟙 ✗ Failure
+  Some row  ✗ bad_request "Forge already has 1000 projects"   when row.count ≥ most_projects
+  _         ↦ ()
+
+folder_name : Text → Text
+  path ↦ file_name (is_windows_path path ▷ (True ↦ replace path "\\" "/"; False ↦ path)) ▷ (
+      ""   ↦ path;
+      name ↦ name)
+
+is_windows_path : Text → Bool
+  path ↦ starts_with (drop path 1) ":\\" ∨ starts_with path "\\\\"
+
+project_addressed : Tx × Text × Maybe Text → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, id, web_url ⇒
+    (tx, found) ← found_project tx id
+    chosen      = found ▷ (
+        Some project ↦ project.is_removed ∨ project.web_url = web_url ▷ (
+            True  ↦ as_it_is tx;
+            False ↦ project_resaved tx (project {web_url}));
+        None         ↦ as_it_is tx)
+    ⇒ chosen
+
+project_resaved : Tx × Project → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, project ⇒
+    (tx, _) ← project_written tx project
+    ! tx
+
+project_removed : Tx × Text → Task (Tx × Maybe Project) ✗ DbError ⊎ Halt needs SQLite
+  tx, id ⇒
+    (tx, found) ← found_project tx id
+    chosen      = found ▷ (
+        Some project ↦ project.is_removed ▷ (
+            True  ↦ given_back tx (Some project);
+            False ↦ project_dropped tx project);
+        None         ↦ given_back tx None)
+    ⇒ chosen
+
+project_dropped : Tx × Project → Task (Tx × Maybe Project) ✗ DbError ⊎ Halt needs SQLite
+  tx, project ⇒
+    (tx, saved) ← project_written tx (project {is_removed = True})
+    ! (tx, Some saved)
+
+checked_config : Config → 𝟙 ✗ Failure
+  config ↦ size > largest_config ▷ (
+      True  ✗ bad_request ("the config is " ⧺ decimal size ⧺ " bytes; the limit is 16384");
+      False ↦ sets_unknown_window config ▷ (
+          True  ✗ bad_request "the config sets a context window its engine does not offer";
+          False ↦ ()))
+      where size = #(bytes (written (config_json config)))
+
+sets_unknown_window : Config → Bool
+  config ↦ has_window config
+      ∧ ((config.engine ≠ Claude ∧ config.engine ≠ Codex) ∨ chosen_window config = None)
+
+has_window : Config → Bool
+  config ↦ member config.options "context_window" ≠ None
+
+title_problem : Maybe Text → 𝟙 ✗ Failure
+  Some title  ✗
+      bad_request ("the title is " ⧺ decimal (#(bytes title)) ⧺ " bytes; the limit is 1024")
+      when #(bytes title) > longest_title
+  _           ↦ ()
+
+thread_begun : Tx × NewThread × Maybe StoredItem → Task (Tx × Thread) ✗ DbError ⊎ Halt needs SQLite
+  tx, new, saved ⇒
+    (tx, found) ← found_thread tx new.id
+    chosen      = found ▷ (Some known ↦ given_back tx known; None ↦ fresh_thread tx new saved)
+    ⇒ chosen
+
+editor_thread_begun : Tx × NewThread → Task (Tx × Thread) ✗ DbError ⊎ Halt needs SQLite
+  tx, new ⇒
+    (tx, thread) ← thread_begun tx new None
+    chosen       = new.parent_thread_id = None ∧ new.spawned_by = None ▷ (
+        True  ↦ project_remembered tx thread;
+        False ↦ given_back tx thread)
+    ⇒ chosen
+
+project_remembered : Tx × Thread → Task (Tx × Thread) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread ⇒
+    (tx, _) ← setting_saved tx last_project_key (Str thread.project_id)
+    ! (tx, thread)
+
+fresh_thread : Tx × NewThread × Maybe StoredItem → Task (Tx × Thread) ✗ DbError ⊎ Halt needs SQLite
+  tx, new, saved ⇒
+    tx            ← allowed tx (_ ↦ checked_config new.config)
+    tx            ← allowed tx (_ ↦ title_problem new.title)
+    (tx, project) ← found_project tx new.project_id
+    tx            ← allowed tx (_ ↦ open_project project new.project_id)
+    tx            ← with_lineage tx new saved
+    (tx, at)      = time_of tx
+    ⇒ thread_created tx (Thread {
+        id = new.id,
+        project_id = new.project_id,
+        title = new.title,
+        config = new.config,
+        activity_seq = 0,
+        activity_at = at,
+        prompted_at = Some at,
+        read_seq = 0,
+        is_marked_unread = False,
+        settled_seq = 0,
+        seq = 0,
+        created_at = at,
+        updated_at = at,
+        is_archived = False,
+        parent_thread_id = new.parent_thread_id,
+        spawned_by = new.spawned_by,
+        parked_until = None,
+        has_background_work = False,
+        queued = []})
+
+open_project : Maybe Project × Text → 𝟙 ✗ Failure
+  None, id          ✗ not_found ("project " ⧺ id ⧺ " not found")
+  Some project, id  ✗ not_found ("project " ⧺ id ⧺ " was removed")   when project.is_removed
+  _, _              ↦ ()
+
+with_lineage : Tx × NewThread × Maybe StoredItem → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, new, saved ⇒
+    chosen = (new.parent_thread_id, new.spawned_by) ▷ (
+        None, None         ↦ as_it_is tx;
+        None, Some agent   ↦ stopped tx (bad_request ("agent " ⧺ agent ⧺ " needs a parent thread"));
+        Some parent, agent ↦ with_parent tx new parent agent saved)
+    ⇒ chosen
+
+with_parent : Tx × NewThread × Text × Maybe Text × Maybe StoredItem → Task Tx ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, new, parent, agent, saved ⇒
+    (tx, found) ← found_thread tx parent
+    tx          ← allowed tx (_ ↦ known_parent found new parent)
+    chosen      = agent ▷ (Some id ↦ with_agent tx new parent id saved; None ↦ as_it_is tx)
+    ⇒ chosen
+
+known_parent : Maybe Thread × NewThread × Text → 𝟙 ✗ Failure
+  Some _, new, parent  ↦ ()   when parent ≠ new.id
+  _, _, parent         ✗ not_found ("parent thread " ⧺ parent ⧺ " not found")
+
+with_agent : Tx × NewThread × Text × Text × Maybe StoredItem → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, new, parent, agent, saved ⇒
+    picked     = saved ▷ (
+        Some item ↦ item.id = agent ▷ (
+            True  ↦ given_back tx (Some item);
+            False ↦ item_found tx agent);
+        None      ↦ item_found tx agent)
+    (tx, item) ← picked
+    ⇒ allowed tx (_ ↦ owned_child item new.id parent agent)
+
+owned_child : Maybe StoredItem × Text × Text × Text → 𝟙 ✗ Failure
+  Some item, thread, parent, _  ↦ ()   when item.thread_id = parent ∧ runs_thread item.kind thread
+  _, _, parent, agent           ✗
+      not_found ("agent " ⧺ agent ⧺ " is not part of parent thread " ⧺ parent)
+
+runs_thread : Kind × Text → Bool
+  Agent agent, thread  ↦ agent.thread = None ∨ agent.thread = Some thread
+  _, _                 ↦ False
+
+thread_changed : Tx × Text × ThreadChange → Task (Tx × Maybe Thread) ✗ DbError ⊎ Halt needs SQLite
+  tx, id, change ⇒
+    tx          ← allowed tx (_ ↦ change.config ▷ (Some config ↦ checked_config config; None ↦ ()))
+    tx          ← allowed tx (_ ↦ title_problem change.title)
+    (tx, found) ← found_thread tx id
+    chosen      = found ▷ (Some thread ↦ change_applied tx thread change; None ↦ given_back tx None)
+    ⇒ chosen
+
+change_applied : Tx × Thread × ThreadChange → Task (Tx × Maybe Thread) ✗ DbError ⊎ Halt needs SQLite
+  tx, before, change ⇒
+    titled       = before {
+        title = change.title ▷ (Some title ↦ Some title; None ↦ before.title),
+        is_archived = change.archived ▷ (Some state ↦ state; None ↦ before.is_archived)}
+    chosen       = change.archived = Some True ▷ (
+        True  ↦ pending_cleared tx titled;
+        False ↦ given_back tx titled)
+    (tx, thread) ← chosen
+    (tx, saved)  ← thread_edited tx before
+        (with_read (change.config ▷ (Some config ↦ thread {config}; None ↦ thread)) change.read_seq)
+    ! (tx, Some saved)
+
+with_read : Thread × Maybe ℤ → Thread
+  thread, None      ↦ thread
+  thread, Some seq  ↦ thread {
+      read_seq = larger thread.read_seq (smaller seq thread.activity_seq),
+      is_marked_unread = thread.is_marked_unread ∧ seq < thread.activity_seq}
+
+title_replaced : Tx × Text × Maybe Text × Text → Task (Tx × Maybe Thread) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, id, expected, title ⇒
+    tx          ← allowed tx (_ ↦ title_problem (Some title))
+    (tx, found) ← found_thread tx id
+    chosen      = found ▷ (
+        Some thread ↦ (thread.title = expected, thread.title = Some title) ▷ (
+            False, _    ↦ given_back tx None;
+            True, True  ↦ given_back tx (Some thread);
+            True, False ↦ metadata_saved tx (thread {title = Some title}));
+        None        ↦ given_back tx None)
+    ⇒ chosen
+
+metadata_saved : Tx × Thread → Task (Tx × Maybe Thread) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread ⇒
+    (tx, saved) ← thread_written tx thread thread.activity_seq
+    ! (tx, Some saved)
+
+marked_unread : Tx × Text → Task (Tx × Maybe Thread) ✗ DbError ⊎ Halt needs SQLite
+  tx, id ⇒
+    (tx, found) ← found_thread tx id
+    chosen      = found ▷ (
+        Some thread ↦ thread.is_marked_unread ▷ (
+            True  ↦ given_back tx (Some thread);
+            False ↦ metadata_saved tx (thread {is_marked_unread = True}));
+        None        ↦ given_back tx None)
+    ⇒ chosen
+
+thread_rested : Tx × Text × ℤ → Task (Tx × Maybe Thread) ✗ DbError ⊎ Halt needs SQLite
+  tx, id, observed ⇒
+    (tx, found) ← found_thread tx id
+    chosen      = found ▷ (
+        Some thread ↦ observed ≥ thread.activity_seq ▷ (
+            True  ↦ rested_now tx thread;
+            False ↦
+                rest_saved tx thread (thread {settled_seq = larger thread.settled_seq observed}));
+        None        ↦ given_back tx None)
+    ⇒ chosen
+
+rested_now : Tx × Thread → Task (Tx × Maybe Thread) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread ⇒
+    (tx, run) ← latest_run tx thread.id
+    is_busy   = thread.has_background_work ∨ (run ▷ (Some latest ↦ is_live latest; None ↦ False))
+    chosen    = is_busy ▷ (True ↦ given_back tx (Some thread); False ↦ rest_cleared tx thread)
+    ⇒ chosen
+
+rest_cleared : Tx × Thread → Task (Tx × Maybe Thread) ✗ DbError ⊎ Halt needs SQLite
+  tx, before ⇒
+    (tx, thread) ← pending_cleared tx before
+    ⇒ rest_saved tx before (thread {settled_seq = thread.activity_seq})
+
+rest_saved : Tx × Thread × Thread → Task (Tx × Maybe Thread) ✗ DbError ⊎ Halt needs SQLite
+  tx, before, thread ⇒
+    (tx, saved) ← thread_edited tx before thread
+    ! (tx, Some saved)

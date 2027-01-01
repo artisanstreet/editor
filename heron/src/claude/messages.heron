@@ -6,6 +6,7 @@ use std/data/list (flat_map, is_empty, numbered, sorted, unique_by)
 use std/data/map as maps
 use std/data/set as sets
 use event (Event, Target)
+use content (Content)
 use item (Item, Kind, Phase, Status)
 
 Messages = Messages {streamed : sets.Set Text, current : Maybe Text, open : maps.Map Text Draft}
@@ -37,7 +38,7 @@ opening : Text × Maybe Text → Event
       key,
       parent,
       status = Running,
-      kind = Message {text = "", phase = Commentary}})
+      kind = Message {text = Inline "", phase = Commentary}})
 
 thinking_opened : Messages → List Event
   messages ↦ messages.current ▷ (Some _ ↦ [Live Reasoning "" False]; None ↦ [])
@@ -87,7 +88,7 @@ settled : Messages × Text × Bool → Messages × List Event
               parent = message.parent,
               status = Done,
               kind = Message {
-                  text = words,
+                  text = Inline words,
                   phase = ends_turn ∧ (message.parent = None ∨ at = #message.texts - 1) ▷ (
                       True  ↦ Final;
                       False ↦ Commentary)}}))))
@@ -125,7 +126,7 @@ texts_told : List (0‥11) → List (ℤ × Text)
   story ↦ map story (at ↦ (at / 4, decimal at))
 
 text_in : Event → Text
-  Shown (Item {kind = Message words _})  ↦ words
+  Shown (Item {kind = Message (Inline words) _})  ↦ words
   _  ↦ ""
 
 key_in : Event → Text

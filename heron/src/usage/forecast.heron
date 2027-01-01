@@ -5,6 +5,7 @@ use std/data/list (any, count, find_first, flat_map, range, sum)
 use std/data/map as maps
 use std/data/map (Map)
 use std/number/elementary (exp2)
+use std/number/integer (larger, smaller)
 use api/usage
 
 Past = Past {at : ℤ, used_percent : F64, resets_at : Maybe ℤ}
@@ -53,7 +54,7 @@ forecast : Period × List Past × Map ℤ F64 × ℤ → Maybe UsageForecast
               None         ↦ by_pace period readings series now)))
 
 known_rate : Period × List Past × ℤ → Maybe F64
-  period, readings, now  ↦ None   when has_pattern period
+  period, _, _           ↦ None   when has_pattern period
   period, readings, now  ↦ reading_rate period readings session_pace now
 
 by_pattern : Period × Series × Array F64 × ℤ → UsageForecast
@@ -86,7 +87,7 @@ by_pace : Period × List Past × Series × ℤ → Maybe UsageForecast
       where pace = has_pattern period ▷ (True ↦ week_pace; False ↦ session_pace)
 
 at_pace : Period × F64 × ℤ → UsageForecast
-  period, rate, now  ↦ Lasts Pace   when rate ≤ 0.0
+  _, rate, _         ↦ Lasts Pace   when rate ≤ 0.0
   period, rate, now  ↦ now + nearest ((100.0 - period.used_percent) / rate) ▷ (
       at ↦ RunsOut {basis = Pace, likely = at, earliest = at, latest = LatestAt at}
           when at < period.resets_at;
@@ -157,11 +158,10 @@ scaled_in : Map ℤ F64 × List ℤ × Map ℤ F64 × Maybe F64 × ℤ × ℤ �
   hours, _, _, None, _, _                            ↦ hours
   hours, blocked, activity, Some scale, start, this  ↦ maps.first activity ▷ (
       None            ↦ hours;
-      Some (first, _) ↦
-          fold (range (first > start ▷ (True ↦ first; False ↦ start)) this) hours (hours, at ↦
-              maps.has hours at ∨ any blocked (known ↦ known = at) ▷ (
-                  True  ↦ hours;
-                  False ↦ maps.put hours at (weight_at activity at * scale))))
+      Some (first, _) ↦ fold (range (larger first start) this) hours (hours, at ↦
+          maps.has hours at ∨ any blocked (known ↦ known = at) ▷ (
+              True  ↦ hours;
+              False ↦ maps.put hours at (weight_at activity at * scale))))
 
 weight_at : Map ℤ F64 × ℤ → F64
   activity, at ↦ maps.find activity at ▷ (Some weight ↦ weight; None ↦ 0.0)
@@ -173,10 +173,8 @@ stretches : List Past → List Stretch
 stretch_of : Past × Past → List Stretch
   before, after  ↦ []   when after.at ≤ before.at ∨ after.at - before.at > longest_gap
   before, after  ↦ (before.resets_at, after.resets_at) ▷ (
-      (Some reset, Some next) ↦ [Used {
-          from = reset > before.at ▷ (True ↦ reset; False ↦ before.at),
-          until = after.at,
-          used = after.used_percent}]
+      (Some reset, Some next) ↦
+          [Used {from = larger reset before.at, until = after.at, used = after.used_percent}]
           when next > reset + hour ∧ reset < after.at;
       _                       ↦ before.used_percent ≥ 100.0 ▷ (
           True  ↦ [Exhausted {from = before.at, until = after.at}];
@@ -190,8 +188,7 @@ hourly_shares : ℤ × ℤ × Map ℤ F64 → List (ℤ × ℤ × F64)
       overlap from until at ▷ (time ↦ (at, time, weight_at activity at * float time / float hour)))
 
 overlap : ℤ × ℤ × ℤ → ℤ
-  from, until, at ↦ (until < (at + 1) * hour ▷ (True ↦ until; False ↦ (at + 1) * hour))
-      - (from > at * hour ▷ (True ↦ from; False ↦ at * hour))
+  from, until, at ↦ smaller until ((at + 1) * hour) - larger from (at * hour)
 
 calibration : F64 × F64 → Maybe F64
   percent, active  ↦ Some (percent / active)   when percent ≥ 1.0 ∧ active > 0.0
@@ -266,7 +263,7 @@ recent_rate : Series × ℤ → Maybe F64
   series, lookback ↦ seen ▷ (
       [] ↦ None;
       _  ↦ Some (fold seen 0.0 (total, used ↦ total + used) / float (#seen * hour)))
-      where hours = lookback / hour > 1 ▷ (True ↦ lookback / hour; False ↦ 1),
+      where hours = larger (lookback / hour) 1,
             seen  = flat_map (range (series.now - hours) (series.now - 1)) (at ↦
                 maps.find series.hours at ▷ (Some used ↦ [used]; None ↦ []))
 

@@ -177,7 +177,7 @@ model_by_id : Text × Text × Maybe Digest × ℤ → Model
   provider, name, digest, now ↦ (new_model id title) {
       evidence = [seen "id" "opencode.models" now] ⧺ digest_evidence known now,
       group = Some (title_in digest provider),
-      lab = (known ▷ (Some model ↦ lab_from None None known digest; None ↦ None)),
+      lab = (known ▷ (Some _ ↦ lab_from None None known digest; None ↦ None)),
       description = description_in known,
       context_window = context,
       context_windows = context ▷ (Some base ↦ context_choices OpenCode base base; None ↦ [])}

@@ -1,0 +1,105 @@
+gives Rule ⊎, RuleScope ⊎, Axis ⊎, Semantic ⊎, Level ⊎, Pace ⊎, model_rules, matches_model,
+    customizations_key
+
+use std/data/list (any, find_first, try_map)
+use std/format/json (Json)
+use std/text/text (characters, from_characters, take)
+use api/engine (EngineId)
+use api/failure (Failure, bad_request)
+use json (at, text_at)
+use text/spacing (is_blank, trimmed)
+use wire
+
+Level = Light ⊎ Medium ⊎ High ⊎ ExtraHigh ⊎ Max
+
+Pace = Normal ⊎ Fast ⊎ Superfast
+
+Axis = Activation ⊎ Thinking ⊎ Special ⊎ Variant ⊎ Speed ⊎ Context ⊎ Compaction
+
+Semantic = Default ⊎ Intensity Level ⊎ Switched Bool ⊎ Exceptional ⊎ Paced Pace ⊎ Native
+
+RuleScope = RuleScope {harness : Maybe EngineId, model : Maybe Text}
+
+Rule = Rule {
+    name : Text,
+    scope : RuleScope,
+    axis : Axis,
+    native_id : Text,
+    label : Maybe Text,
+    semantic : Maybe Semantic,
+    hidden : Maybe Bool}
+
+Stored = Stored {version : ℤ, rules : List Json}
+
+customizations_key = "model_customizations"
+
+most_rules = 1024
+
+longest_name = 256
+
+rule_styles : Text → Style
+  "Semantic"  ↦ (beside "kind" "value") {
+      names = [("Switched", "activation"), ("Exceptional", "special"), ("Paced", "speed")]}
+  _           ↦ plain_style
+
+model_rules : Json → List Rule ✗ Failure
+  value ↦ decoded value shape rule_styles ▷ (
+      ✗ Unfit _ why    ✗ undecodable why;
+      Stored 1 found   ↦ accepted (try_map (keep found has_axis) rule_from);
+      Stored version _ ✗ bad_request
+          ("model customization version " ⧺ decimal version ⧺ " is not supported; use version 1"))
+
+undecodable : Text → Failure
+  why ↦ bad_request ("decode the model customizations: " ⧺ why)
+
+has_axis : Json → Bool
+  rule ↦ text_at rule "axis" ≠ Some "permission"
+
+rule_from : Json → Rule ✗ Failure
+  value ↦ decoded value shape rule_styles ▷ (✗ Unfit _ why ✗ undecodable why)
+
+accepted : List Rule → List Rule ✗ Failure
+  rules ↦ #rules > most_rules ▷ (
+      True  ✗ bad_request
+          (decimal (#rules) ⧺ " model customization rules were given; at most 1024 are allowed");
+      False ↦ try_map rules checked)
+
+checked : Rule → Rule ✗ Failure
+  rule ↦ is_bad_name rule.name
+          ∨ is_bad_name rule.native_id
+          ∨ is_bad_given rule.label
+          ∨ is_bad_given rule.scope.model
+      ▷ (
+          True  ✗ bad_request
+              ("customization \"" ⧺ take rule.name longest_name
+                  ⧺ "\": names, model IDs, native IDs and labels must be nonempty and at most 256 bytes");
+          False ↦ is_allowed rule.axis rule.semantic ▷ (
+              True  ↦ rule;
+              False ✗ bad_request
+                  ("customization \"" ⧺ rule.name
+                      ⧺ "\" cannot change an option's execution domain or manufacture a default")))
+
+is_bad_given : Maybe Text → Bool
+  Some name  ↦ is_bad_name name
+  None       ↦ False
+
+is_bad_name : Text → Bool
+  name ↦ trimmed name = "" ∨ #(bytes name) > longest_name
+
+is_allowed : Axis × Maybe Semantic → Bool
+  _, None                ↦ True
+  _, Some Default        ↦ False
+  Speed, Some (Paced _)  ↦ True
+  Speed, Some Native     ↦ True
+  Speed, _               ↦ False
+  Context, _             ↦ False
+  Compaction, _          ↦ False
+  _, Some (Paced _)      ↦ False
+  _, _                   ↦ True
+
+matches_model : RuleScope × EngineId × Text → Bool
+  scope, engine, model ↦ (scope.harness = None ∨ scope.harness = Some engine)
+      ∧ (scope.model = None ∨ scope.model = Some model)
+
+law is_allowed
+  ∀ axis : Axis. ¬ is_allowed axis (Some Default)

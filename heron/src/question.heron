@@ -74,7 +74,7 @@ invalid_answer : Text × Text → Event
       key = "answer-error:" ⧺ key,
       parent = None,
       status = Done,
-      kind = Problem {problem = Execution, message, is_retryable = True}})
+      kind = Problem {problem = Execution, message = Inline message, is_retryable = True}})
 
 law chosen_labels
   ∀ questions. chosen_labels (Rows questions) (map questions (_ ↦ None)) = map questions (_ ↦ None)

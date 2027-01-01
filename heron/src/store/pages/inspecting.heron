@@ -1,0 +1,175 @@
+gives inspector, thread_with_goal
+
+use std/data/list (every, take, try_map)
+use std/database/sqlite (Plan, checked_query)
+use sqlite (DbError, SQLite)
+use std/text/text (characters, from_characters)
+use api/change (EditTotals)
+use api/failure (Failure, internal)
+use api/inspector (
+    Control, GoalState, InspectorAgent, InspectorSummary, InspectorTerminal, InspectorWorkflow,
+    OutlineEntry, Questionnaire, ThreadGoal, agent_from, control_from, goal_state)
+use api/thread (Config, Thread, thread_styles)
+use content (Content, Rows)
+use item (PlanStep, StepStatus)
+use names (fallback_name)
+use store/collection (rows_of)
+use store/content (read_range)
+use store/entries (projection_version)
+use store/keys (position_mask, whole_thread)
+use store/parts (content_bytes)
+use store/records (thread_in)
+use store/rows (
+    BodyRow, InspectorCurrentPlanRow, InspectorGoalRow, InspectorMetadataRow, InspectorOutlineRow,
+    MaybeBodyRow, StateThreadTranscriptRow)
+use store/tx (Halt, Tx, asked, first_of, given_back, granted, halted)
+use wire (decoded_text)
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/inspector/agents.sql" as agent_rows
+use sqlite "store/sql/inspector/controls.sql" as control_rows
+use sqlite "store/sql/inspector/current_plan.sql" as plan_row
+use sqlite "store/sql/inspector/goal.sql" as goal_row
+use sqlite "store/sql/inspector/metadata.sql" as metadata_row
+use sqlite "store/sql/inspector/outline.sql" as outline_rows
+use sqlite "store/sql/state/thread_transcript.sql" as transcript_row
+
+prefix_bytes = 1024
+
+unreadable : Text × Unfit → Failure
+  what, Unfit _ why ↦ internal ("decode " ⧺ what ⧺ ": " ⧺ why)
+
+inspector : Tx × Text × Maybe ℤ → Task (Tx × InspectorSummary) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, known ⇒
+    (tx, found) ← first_of tx (metadata_row thread)
+    chosen      = found ▷ (
+        Some row ↦ inspected tx thread known row;
+        None     ↦ halted tx (internal ("thread " ⧺ thread ⧺ " has no inspector")))
+    ⇒ chosen
+
+inspected : Tx × Text × Maybe ℤ × InspectorMetadataRow → Task (Tx × InspectorSummary)
+    ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, known, row ⇒
+    (tx, rows)     ← asked tx (control_rows thread)
+    (tx, controls) ← granted tx (_ ↦ try_map (bodies rows) (body ↦
+        control_from body ▷ (✗ wrong ✗ unreadable "a running task" wrong)))
+    (tx, living)   ← asked tx (agent_rows thread)
+    (tx, agents)   ← granted tx (_ ↦
+        try_map living (one ↦ agent_from one.body ▷ (✗ wrong ✗ unreadable "a running agent" wrong)))
+    (tx, plan)     ← current_plan tx thread
+    (tx, goal)     ← current_goal tx thread row.no
+    (tx, entries)  ← known = Some row.outline_revision ▷ (
+        True  ↦ given_back tx [];
+        False ↦ asked tx (outline_rows thread))
+    ! (
+        tx,
+        InspectorSummary {
+            goal,
+            questions = reverse (questions_in controls),
+            revision = row.revision,
+            terminals = terminals_in controls,
+            agents = map agents shown_agent,
+            workflows = workflows_in controls,
+            plan,
+            edits = row.added ▷ (
+                Some added ↦ Some (EditTotals added (row.removed ▷ (Some n ↦ n; None ↦ 0)));
+                None       ↦ None),
+            outline = map entries (one ↦ OutlineEntry one.id one.position one.label),
+            outline_revision = row.outline_revision})
+
+bodies : List MaybeBodyRow → List Text
+  []          ↦ []
+  row ∷ rest  ↦ row.body ▷ (Some body ↦ body ∷ bodies rest; None ↦ bodies rest)
+
+terminals_in : List Control → List InspectorTerminal
+  []                     ↦ []
+  Terminal found ∷ rest  ↦ found ∷ terminals_in rest
+  _ ∷ rest               ↦ terminals_in rest
+
+workflows_in : List Control → List InspectorWorkflow
+  []                 ↦ []
+  Flow found ∷ rest  ↦ found ∷ workflows_in rest
+  _ ∷ rest           ↦ workflows_in rest
+
+questions_in : List Control → List Questionnaire
+  []                   ↦ []
+  Asking found ∷ rest  ↦ found ∷ questions_in rest
+  _ ∷ rest             ↦ questions_in rest
+
+shown_agent : InspectorAgent → InspectorAgent
+  agent ↦ agent {
+      label = agent.label = "" ▷ (True ↦ fallback_name agent.id; False ↦ agent.label),
+      config = (agent.config, agent.model) ▷ (
+          (Some config, Some model) ↦ Some (config {model = Some model}) when agent.thread = None;
+          _                         ↦ agent.config)}
+
+current_plan : Tx × Text → Task (Tx × Rows PlanStep) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread ⇒
+    (tx, found) ← first_of tx (plan_row thread)
+    chosen      = found ▷ (
+        Some (InspectorCurrentPlanRow (Some steps) asked) ↦ plan_since tx steps asked;
+        _ ↦ given_back tx (Rows []))
+    ⇒ chosen
+
+plan_since : Tx × Text × Bool → Task (Tx × Rows PlanStep) ✗ DbError ⊎ Halt needs SQLite
+  tx, body, asked ⇒
+    (tx, plan) ← granted tx (_ ↦ steps_in body)
+    chosen     = asked ▷ (True ↦ unless_done tx plan; False ↦ given_back tx plan)
+    ⇒ chosen
+
+steps_in : Text → Rows PlanStep ✗ Failure
+  body ↦ decoded_text body shape thread_styles ▷ (✗ wrong ✗ unreadable "the current plan" wrong)
+
+unless_done : Tx × Rows PlanStep → Task (Tx × Rows PlanStep) ✗ DbError ⊎ Halt needs SQLite
+  tx, plan ⇒
+    (tx, steps) ← rows_of tx plan shape
+    ! (
+        tx,
+        every steps (step ↦ step.status = StepDone ∨ step.status = StepCancelled) ▷ (
+            True  ↦ Rows [];
+            False ↦ plan))
+
+current_goal : Tx × Text × Maybe ℤ → Task (Tx × Maybe ThreadGoal) ✗ DbError ⊎ Halt needs SQLite
+  tx, _, None              ⇒ ! (tx, None)
+  tx, thread, Some number  ⇒
+    keys        = whole_thread number
+    (tx, found) ←
+        first_of tx (goal_row thread keys.after keys.before position_mask projection_version)
+    chosen      = found ▷ (
+        Some (InspectorGoalRow (Some state) objective) ↦ goal_state state ▷ (
+            Some known ↦ goal_in tx known objective;
+            None       ↦ given_back tx None);
+        _ ↦ given_back tx None)
+    ⇒ chosen
+
+goal_in : Tx × GoalState × Text → Task (Tx × Maybe ThreadGoal) ✗ DbError ⊎ Halt needs SQLite
+  tx, state, body ⇒
+    (tx, objective) ← granted tx (_ ↦
+        decoded_text body shape thread_styles ▷ (✗ wrong ✗ unreadable "the goal" wrong))
+    (tx, prefix)    ← prefix_of tx objective
+    shown           = from_characters (take (characters prefix) 160)
+    summary         = content_bytes objective > #bytes shown ▷ (True ↦ shown ⧺ "…"; False ↦ shown)
+    ! (tx, Some (ThreadGoal objective summary state))
+
+prefix_of : Tx × Content → Task (Tx × Text) ✗ DbError ⊎ Halt needs SQLite
+  tx, Inline body     ⇒ ! (tx, body)
+  tx, Elided shown _  ⇒ ! (tx, shown)
+  tx, Stored source   ⇒
+    (tx, range) ← read_range tx source.id source.bytes 0 prefix_bytes
+    ! (tx, range.text)
+
+thread_with_goal : Tx × Text → Task (Tx × Maybe (Thread × Maybe ThreadGoal)) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, id ⇒
+    (tx, found) ← first_of tx (transcript_row id)
+    chosen      = found ▷ (Some row ↦ read_goal tx id row; None ↦ given_back tx None)
+    ⇒ chosen
+
+read_goal : Tx × Text × StateThreadTranscriptRow → Task (Tx × Maybe (Thread × Maybe ThreadGoal))
+    ✗ DbError ⊎ Halt needs SQLite
+  tx, id, row ⇒
+    (tx, thread) ← granted tx (_ ↦ thread_in row.body)
+    (tx, goal)   ← current_goal tx id row.no
+    ! (tx, Some (thread, goal))

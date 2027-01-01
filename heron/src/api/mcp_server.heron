@@ -1,7 +1,10 @@
-gives McpServer ⊎, new_server, server_json
+gives McpServer ⊎, new_server, server_json, servers_from, servers_json, Mutation ⊎
 
+use std/data/list (flat_map, sorted_by, try_map)
 use std/format/json (Json)
+use api/failure (Failure, internal)
 use api/fields
+use json (at, is_true, text_at)
 
 McpServer = McpServer {
     name : Text,
@@ -12,6 +15,8 @@ McpServer = McpServer {
     headers : List (Text × Text),
     is_sse : Bool,
     is_disabled : Bool}
+
+Mutation = Upsert {previous : Maybe McpServer, server : McpServer} ⊎ Remove {previous : McpServer}
 
 new_server : Text → McpServer
   name ↦ McpServer {
@@ -37,3 +42,42 @@ server_json : McpServer → Json
       (server.headers ▷ ([] ↦ []; rows ↦ [("headers", texts rows)])),
       flagged "sse" server.is_sse,
       flagged "disabled" server.is_disabled]
+
+servers_json : List McpServer → Json
+  servers ↦ Arr (map servers server_json)
+
+servers_from : Json → List McpServer ✗ Failure
+  Arr found  ↦ try_map found server_from
+  _          ✗ internal "decode the MCP servers: a list is needed here"
+
+server_from : Json → McpServer ✗ Failure
+  value ↦ text_at value "name" ▷ (
+      None      ✗ internal "decode the MCP servers: missing field `name`";
+      Some name ↦ McpServer {
+          name,
+          command = text_at value "command" ▷ (Some command ↦ command; None ↦ ""),
+          args = texts_in (at value "args"),
+          variables = pairs_in (at value "env"),
+          url = text_at value "url",
+          headers = pairs_in (at value "headers"),
+          is_sse = is_true value "sse",
+          is_disabled = is_true value "disabled"})
+
+texts_in : Json → List Text
+  Arr items  ↦ flat_map items (item ↦ item ▷ (Str words ↦ [words]; _ ↦ []))
+  _          ↦ []
+
+pairs_in : Json → List (Text × Text)
+  Obj fields  ↦ sorted_by
+      (flat_map fields (name, value ↦ value ▷ (Str words ↦ [(name, words)]; _ ↦ [])))
+      ((a, _), (b, _) ↦ a ≤ b)
+  _           ↦ []
+
+round_trip : Text × Text × Bool → Maybe McpServer
+  name, command, is_sse ↦ server_from (server_json ((new_server name) {command, is_sse})) ▷ (
+      server ↦ Some server;
+      ✗ _    ↦ None)
+
+law round_trip
+  ∀ name : Text, command : Text, is_sse : Bool.
+      round_trip name command is_sse = Some ((new_server name) {command, is_sse})

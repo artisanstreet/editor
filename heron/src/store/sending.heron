@@ -1,0 +1,149 @@
+gives Acceptance ⊎, Accepted ⊎, plain_acceptance, message_sent, message_inserted, command_accepted,
+    draft_kept
+
+use sqlite (DbError, SQLite)
+use std/database/sqlite (Plan, checked_query)
+use api/engine (EngineId)
+use api/failure (Failure, bad_request, conflicting, not_found)
+use api/message (DraftMark, SendMessage)
+use api/thread (Config, StoredItem, Thread)
+use content (Content, shortened)
+use item (Kind, Sender, Status)
+use store/choices (config_remembered)
+use store/drafts (draft_cleared)
+use store/items (item_found, item_of_row, item_recorded, item_row)
+use store/ledger (input_answered)
+use store/records (needed_thread, thread_in, thread_written)
+use store/recording (NewItem, fresh_item, new_item)
+use store/rows (ItemsMessageTargetRow)
+use store/runs (activity_advanced)
+use store/threads (checked_config)
+use store/tx (Halt, Tx, allowed, as_it_is, first_of, given_back, granted, halted, time_of, unless)
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/items/message_target.sql" as message_target
+
+Acceptance = Acceptance {
+    title : Maybe Text,
+    remembers_config : Bool,
+    from_agent : Maybe Text,
+    sender : Maybe Sender}
+
+Accepted = Accepted {item : StoredItem, is_new : Bool, engine : EngineId}
+
+plain_acceptance = Acceptance None False None None
+
+largest_message = 33554432
+
+checked_text : ℤ → 𝟙 ✗ Failure
+  size  ✗ bad_request ("the message text is " ⧺ decimal size ⧺ " bytes; the limit is 32 MiB")
+      when size > largest_message
+  _     ↦ ()
+
+input_size : Kind → ℤ
+  UserMessage {text = Inline body}    ↦ #(bytes body)
+  UserMessage {text = Stored source}  ↦ source.bytes
+  _  ↦ 0
+
+is_resent : Maybe StoredItem × NewItem → Bool
+  Some old, new  ↦ old.thread_id = new.thread_id ∧ is_same_input old.kind new.kind
+  None, _        ↦ False
+
+is_same_input : Kind × Kind → Bool
+  UserMessage {text = old, images = before}, UserMessage {text = body, images = after}  ↦
+      before = after ∧ shortened old = shortened body
+  _, _  ↦ False
+
+input_admitted : Tx × NewItem × Maybe StoredItem × Maybe Failure → Task (Tx × (StoredItem × Bool))
+    ✗ DbError ⊎ Halt needs SQLite
+  tx, new, known, images ⇒
+    chosen = (known, is_resent known new) ▷ (
+        Some old, True ↦ given_back tx (old, False);
+        Some _, False  ↦ halted tx
+            (conflicting
+                ("message id " ⧺ new.id ⧺ " was already used with different content or thread"));
+        None, _        ↦ input_begun tx new images)
+    ⇒ chosen
+
+input_begun : Tx × NewItem × Maybe Failure → Task (Tx × (StoredItem × Bool)) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, new, images ⇒
+    tx         ← allowed tx (_ ↦ checked_text (input_size new.kind))
+    tx         ← unless tx images
+    (tx, at)   = time_of tx
+    (tx, item) ← item_recorded tx (fresh_item new at) None None
+    ! (tx, (item, True))
+
+message_inserted : Tx × NewItem × Maybe Failure → Task (Tx × (StoredItem × Bool)) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, new, images ⇒
+    (tx, known)    ← item_found tx new.id
+    (tx, admitted) ← input_admitted tx new known images
+    chosen         = admitted ▷ (item, True ↦ input_counted tx item; _, False ↦ as_it_is tx)
+    tx             ← chosen
+    ! (tx, admitted)
+
+input_counted : Tx × StoredItem → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, item ⇒
+    (tx, thread) ← needed_thread tx item.thread_id
+    tx           ← input_answered tx thread item
+    ⇒ activity_advanced tx thread item.seq
+
+message_sent : Tx × Text × SendMessage × Acceptance × Maybe Failure → Task (Tx × Accepted)
+    ✗ DbError ⊎ Halt needs SQLite
+  tx, thread_id, message, acceptance, images ⇒
+    (tx, found) ← first_of tx (message_target thread_id message.id)
+    chosen      = found ▷ (
+        Some row ↦ sent_to tx row message acceptance images;
+        None     ↦ halted tx (not_found ("thread " ⧺ thread_id ⧺ " not found")))
+    ⇒ chosen
+
+known_message : ItemsMessageTargetRow → Maybe StoredItem ✗ Failure
+  row ↦ (row.body, row.id, row.thread_id, row.position) ▷ (
+      Some body, Some id, Some thread, Some position ↦
+          Some (item_of_row (item_row body id thread position));
+      _, _, _, _ ↦ None)
+
+sent_to : Tx × ItemsMessageTargetRow × SendMessage × Acceptance × Maybe Failure
+    → Task (Tx × Accepted) ✗ DbError ⊎ Halt needs SQLite
+  tx, row, message, acceptance, images ⇒
+    (tx, thread)   ← granted tx (_ ↦ thread_in row.thread)
+    (tx, known)    ← granted tx (_ ↦ known_message row)
+    (tx, admitted) ← input_admitted tx
+        (new_item message.id thread.id Running
+            (UserMessage (Inline message.text) message.images False acceptance.from_agent
+                acceptance.sender))
+        known images
+    chosen         = admitted ▷ (
+        item, True ↦ message_taken tx thread item message acceptance;
+        _, False   ↦ as_it_is tx)
+    tx             ← chosen
+    (item, is_new) = admitted
+    ! (tx, Accepted item is_new thread.config.engine)
+
+message_taken : Tx × Thread × StoredItem × SendMessage × Acceptance → Task Tx ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, thread, item, message, acceptance ⇒
+    tx ← input_answered tx thread item
+    tx ← allowed tx (_ ↦ message.config ▷ (Some config ↦ checked_config config; None ↦ ()))
+    ⇒ command_accepted tx
+        (thread {
+            config = message.config ▷ (Some config ↦ config; None ↦ thread.config),
+            title = thread.title ▷ (Some title ↦ Some title; None ↦ acceptance.title),
+            prompted_at = acceptance.from_agent = None ∧ acceptance.sender = None ▷ (
+                True  ↦ Some item.created_at;
+                False ↦ thread.prompted_at)})
+        item.seq acceptance.remembers_config (draft_kept message.draft)
+
+draft_kept : Maybe DraftMark → Maybe (Text × ℤ)
+  Some mark  ↦ Some (mark.scope, mark.revision)
+  None       ↦ None
+
+command_accepted : Tx × Thread × ℤ × Bool × Maybe (Text × ℤ) → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, seq, remembers_config, draft ⇒
+    chosen  = remembers_config ▷ (True ↦ config_remembered tx thread.config; False ↦ as_it_is tx)
+    tx      ← chosen
+    (tx, _) ← thread_written tx (thread {activity_seq = seq}) thread.activity_seq
+    ⇒ draft_cleared tx draft

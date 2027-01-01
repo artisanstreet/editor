@@ -1,0 +1,338 @@
+gives Page ⊎, normalized, rows_of, hydrated, questions_of, replies_of, record_page, edit_count
+
+use std/data/list (flat_map, take, try_fold, try_map, zip)
+use std/data/map as maps
+use std/data/map (Map)
+use std/database/sqlite (Plan, checked_query)
+use std/format/json (Json)
+use std/text/text (split)
+use sqlite (DbError, SQLite)
+use api/change (EditTotals)
+use api/failure (Failure, bad_request)
+use api/thread (StoredItem, item_body)
+use content (Content, Ref, Rows, reference, shortened)
+use item (Answer, FileChange, Kind, PlanStep, Question, Tool, item_styles)
+use json (at, text_at, read, written)
+use store/answers (answers_text)
+use store/content (
+    check_size, check_stored, damaged, edits_of, is_content_id, kept_source, read_range,
+    stored_text)
+use store/packing (Made, Weight, check_metadata, packed_kind, source_texts)
+use store/parts (content_bytes, sources_in, texts_in, typed_bytes, with_texts)
+use store/rows (CollectionHeaderRow, CollectionMetricsRow, CollectionRecordsRow, CountRow)
+use store/tx (
+    Halt, Tx, allowed, as_it_is, asked, done, first_of, given_back, granted, halted, stopped)
+use wire (decoded_text)
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/collection/count.sql" as count_of
+use sqlite "store/sql/collection/header.sql" as header_of
+use sqlite "store/sql/collection/insert.sql" as insert_collection
+use sqlite "store/sql/collection/insert_record.sql" as insert_record
+use sqlite "store/sql/collection/metrics.sql" as metrics_of
+use sqlite "store/sql/collection/records.sql" as records_of
+use sqlite "store/sql/content/insert_dependency.sql" as insert_dependency
+
+Page = Page {source : Ref, start : ℤ, end : ℤ, total : ℤ, records : List Json}
+
+Record = Record {ordinal : ℤ, start : ℤ, end : ℤ, key : Maybe Text, label : Maybe Text}
+
+most_item_bytes = 512 * 1024
+
+most_data_bytes = 64 * 1024 * 1024
+
+most_page_bytes = 128 * 1024
+
+usual_page = 64
+
+normalized : Tx × StoredItem × Maybe StoredItem → Task (Tx × StoredItem) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, item, previous ⇒
+    bodies       = texts_in item.kind
+    tx           ← allowed tx (_ ↦ check_size (total_bytes bodies))
+    tx           ← check_stored tx bodies
+    tx           ← each_body_kept tx bodies
+    (tx, known)  ← weights_of tx (sources_in item.kind) maps.empty
+    (tx, packed) ← granted tx (_ ↦ packed_kind (with_texts item.kind shortened) known)
+    (kind, made) = packed
+    tx           ← each_made tx made
+    (tx, kind)   ← with_answer_text tx kind item.kind previous
+    settled      = item {kind}
+    tx           ← allowed tx (_ ↦ check_item settled (weight_sum kind known made))
+    ! (tx, settled)
+
+total_bytes : List Content → ℤ
+  bodies ↦ fold bodies 0 (sum, body ↦ sum + content_bytes body)
+
+each_body_kept : Tx × List Content → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, []                  ⇒ ! tx
+  tx, Inline body ∷ rest  ⇒
+    tx ← long_body_kept tx (shortened (Inline body)) body
+    ⇒ each_body_kept tx rest
+  tx, _ ∷ rest ⇒ ⇒ each_body_kept tx rest
+
+long_body_kept : Tx × Content × Text → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, Stored source, body  ⇒ ⇒ kept_source tx source (bytes body)
+  tx, _, _                 ⇒ ! tx
+
+weights_of : Tx × List (Ref × ℤ) × Map Text Weight → Task (Tx × Map Text Weight) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, [], known                      ⇒ ! (tx, known)
+  tx, (source, count) ∷ rest, known  ⇒
+    (tx, weight) ← weight_in tx source count
+    ⇒ weights_of tx rest (maps.put known source.id weight)
+
+weight_in : Tx × Ref × ℤ → Task (Tx × Weight) ✗ DbError ⊎ Halt needs SQLite
+  tx, source, count ⇒
+    (tx, found) ← first_of tx (metrics_of source.id)
+    chosen      = found ▷ (
+        None     ↦ halted tx (bad_request ("content " ⧺ source.id ⧺ " is no longer stored"));
+        Some row ↦ matching tx source count row)
+    ⇒ chosen
+
+matching : Tx × Ref × ℤ × CollectionMetricsRow → Task (Tx × Weight) ✗ DbError ⊎ Halt needs SQLite
+  tx, source, count, row
+      when count = row.count ∧ source.bytes = row.bytes ∧ source.lines = row.lines ⇒
+    ! (tx, Weight row.authored_bytes row.structural_bytes)
+  tx, source, _, _ ⇒ ✗ Halt tx
+      (bad_request ("content " ⧺ source.id ⧺ " is unknown or does not match its reference"))
+
+each_made : Tx × List Made → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, []          ⇒ ! tx
+  tx, one ∷ rest  ⇒
+    tx ← made_kept tx one
+    ⇒ each_made tx rest
+
+made_kept : Tx × Made → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, one ⇒
+    id          = one.source.id
+    tx          ← each_source_kept tx (source_texts [one])
+    (tx, known) ← first_of tx (count_of id)
+    picked      = known ▷ (
+        None                  ↦ indexed tx one;
+        Some (CountRow count) ↦ same_count tx id count (#one.records))
+    tx          ← picked
+    ⇒ each_depends tx id one.depends
+
+each_source_kept : Tx × List (Ref × Text) → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, []                     ⇒ ! tx
+  tx, (source, body) ∷ rest  ⇒
+    tx ← kept_source tx source (bytes body)
+    ⇒ each_source_kept tx rest
+
+same_count : Tx × Text × ℤ × ℤ → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, _, known, count   when known = count ⇒ ! tx
+  tx, id, _, _  ⇒ ✗ Halt tx (damaged id "its reference does not match the stored bytes")
+
+indexed : Tx × Made → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, one ⇒
+    (tx, records) ← granted tx (_ ↦ records_from one.records 0 0)
+    tx            ← done tx
+        (insert_collection one.source.id (#records) one.weight.authored one.weight.structural)
+    ⇒ each_record tx one.source.id records
+
+records_from : List Text × ℤ × ℤ → List Record ✗ Failure
+  [], _, _                     ↦ []
+  body ∷ rest, ordinal, start  ↦
+      record_in body ordinal start end ∷ records_from rest (ordinal + 1) (end + 1)
+      where end = start + #(bytes body)
+
+record_in : Text × ℤ × ℤ × ℤ → Record ✗ Failure
+  body, ordinal, start, end ↦ read body ▷ (
+      value ↦ identified (Record ordinal start end (key_in value) (words_at value "label"));
+      ✗ _   ✗ bad_request "a collection record is not JSON")
+
+identified : Record → Record ✗ Failure
+  record  ✗ bad_request "a collection record's identity is empty or longer than 4096 bytes"
+      when record.key ▷ (Some key ↦ key = "" ∨ #(bytes key) > 4096; None ↦ False)
+  record  ↦ record
+
+key_in : Json → Maybe Text
+  Str key  ↦ Some key
+  value    ↦ words_at value "id"
+
+words_at : Json × Text → Maybe Text
+  value, name ↦ text_at value name
+
+each_record : Tx × Text × List Record → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, _, []              ⇒ ! tx
+  tx, id, record ∷ rest  ⇒
+    tx ← done tx (insert_record id record.ordinal record.start record.end record.key record.label)
+    ⇒ each_record tx id rest
+
+each_depends : Tx × Text × List Text → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, _, []             ⇒ ! tx
+  tx, id, child ∷ rest  ⇒
+    tx ← done tx (insert_dependency id child)
+    ⇒ each_depends tx id rest
+
+weight_sum : Kind × Map Text Weight × List Made → ℤ
+  kind, known, made ↦ fold (sources_in kind) 0 (sum, (source, _) ↦ maps.find weights source.id ▷ (
+      Some weight ↦ sum + weight.authored + weight.structural;
+      None        ↦ sum))
+      where weights = fold made known (found, one ↦ maps.put found one.source.id one.weight)
+
+check_item : StoredItem × ℤ → 𝟙 ✗ Failure
+  item, collections ↦ check_metadata (kind_value body) "" ▷ (_ ↦
+      checked_bytes size
+          (size + collections + total_bytes (texts_in item.kind) + typed_bytes item.kind))
+      where body = item_body item,
+            size = #(bytes (written body))
+
+kind_value : Json → Json
+  body ↦ at body "kind"
+
+checked_bytes : ℤ × ℤ → 𝟙 ✗ Failure
+  size, _   ✗
+      bad_request ("the item's metadata is " ⧺ decimal size ⧺ " bytes; the limit is 512 KiB")
+      when size > most_item_bytes
+  _, total  ✗ bad_request
+      ("the item's authored and structural data is " ⧺ decimal total
+          ⧺ " bytes; the limit is 64 MiB")
+      when total > most_data_bytes
+  _, _      ↦ ()
+
+with_answer_text : Tx × Kind × Kind × Maybe StoredItem → Task (Tx × Kind) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, Asked is_blocking questions (Some answers) None, original, previous ⇒
+    picked     = told_before previous questions answers ▷ (
+        Some content ↦ given_back tx content;
+        None         ↦ derived_text tx original)
+    (tx, told) ← picked
+    ! (tx, Asked is_blocking questions (Some answers) (Some told))
+  tx, kind, _, _ ⇒ ! (tx, kind)
+
+told_before : Maybe StoredItem × Rows Question × Rows (Maybe Answer) → Maybe Content
+  Some item, questions, answers  ↦ item.kind ▷ (
+      Asked _ asked_before (Some answered) told ↦ told
+          when asked_before = questions ∧ answered = answers;
+      _ ↦ None)
+  None, _, _                     ↦ None
+
+derived_text : Tx × Kind → Task (Tx × Content) ✗ DbError ⊎ Halt needs SQLite
+  tx, kind ⇒
+    (tx, full)  ← hydrated tx kind
+    (tx, words) ← granted tx (_ ↦ answer_words full)
+    content     = shortened (Inline words)
+    tx          ← long_body_kept tx content words
+    ! (tx, content)
+
+answer_words : Kind → Text ✗ Failure
+  Asked _ (Rows questions) (Some (Rows answers)) _  ↦ answers_text questions answers
+  _  ↦ ""
+
+hydrated : Tx × Kind → Task (Tx × Kind) ✗ DbError ⊎ Halt needs SQLite
+  tx, Plan steps proposal approval ⇒
+    (tx, rows) ← rows_of tx steps shape
+    ! (tx, Plan (Rows rows) proposal approval)
+  tx, Use (Edit changes) title output exit_code approval ⇒
+    (tx, rows) ← rows_of tx changes shape
+    ! (tx, Use (Edit (Rows rows)) title output exit_code approval)
+  tx, Asked is_blocking questions answers told ⇒
+    (tx, rows)    ← questions_of tx questions
+    (tx, replies) ← replies_of tx answers
+    ! (tx, Asked is_blocking (Rows rows) replies told)
+  tx, kind ⇒ ! (tx, kind)
+
+questions_of : Tx × Rows Question → Task (Tx × List Question) ✗ DbError ⊎ Halt needs SQLite
+  tx, questions ⇒
+    (tx, rows) ← rows_of tx questions shape
+    ⇒ each_question tx rows []
+
+each_question : Tx × List Question × List Question → Task (Tx × List Question) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, [], seen               ⇒ ! (tx, reverse seen)
+  tx, question ∷ rest, seen  ⇒
+    (tx, options) ← rows_of tx question.options shape
+    ⇒ each_question tx rest (question {options = Rows options} ∷ seen)
+
+replies_of : Tx × Maybe (Rows (Maybe Answer)) → Task (Tx × Maybe (Rows (Maybe Answer)))
+    ✗ DbError ⊎ Halt needs SQLite
+  tx, None          ⇒ ! (tx, None)
+  tx, Some answers  ⇒
+    (tx, rows) ← rows_of tx answers shape
+    (tx, full) ← each_reply tx rows []
+    ! (tx, Some (Rows full))
+
+each_reply : Tx × List (Maybe Answer) × List (Maybe Answer) → Task (Tx × List (Maybe Answer))
+    ✗ DbError ⊎ Halt needs SQLite
+  tx, [], seen                        ⇒ ! (tx, reverse seen)
+  tx, Some (Chosen ids) ∷ rest, seen  ⇒
+    (tx, rows) ← rows_of tx ids shape
+    ⇒ each_reply tx rest (Some (Chosen (Rows rows)) ∷ seen)
+  tx, answer ∷ rest, seen ⇒ ⇒ each_reply tx rest (answer ∷ seen)
+
+rows_of : ∀ A. Tx × Rows A × Shape A → Task (Tx × List A) ✗ DbError ⊎ Halt needs SQLite
+  tx, Rows rows, _                     ⇒ ! (tx, rows)
+  tx, StoredRows source count, wanted  ⇒
+    (tx, _)    ← weight_in tx source count
+    (tx, body) ← stored_text tx source
+    ⇒ granted tx (_ ↦ records_read (take (split body "\n") count) source.id wanted)
+
+records_read : ∀ A. List Text × Text × Shape A → List A ✗ Failure
+  lines, id, wanted ↦ try_map lines (line ↦ decoded_text line wanted item_styles ▷ (
+      row           ↦ row;
+      ✗ Unfit _ why ✗ damaged id ("a record does not read: " ⧺ why)))
+
+edit_count : Tx × Kind → Task (Tx × Maybe EditTotals) ✗ DbError ⊎ Halt needs SQLite
+  tx, Use {tool = Edit changes} ⇒
+    (tx, rows)   ← rows_of tx changes shape
+    (tx, totals) ← edits_of tx (flat_map rows patch_of) (EditTotals 0 0)
+    ! (tx, Some totals)
+  tx, _ ⇒ ! (tx, None)
+
+patch_of : FileChange → List Content
+  change ↦ change.patch ▷ (Some patch ↦ [patch]; None ↦ [])
+
+record_page : Tx × Text × ℤ × Maybe ℤ × ℤ → Task (Tx × Maybe Page) ✗ DbError ⊎ Halt needs SQLite
+  tx, id, _, _, _
+      when ¬ is_content_id id ⇒ ✗ Halt tx (bad_request (id ⧺ " is not a content identity"))
+  tx, _, _, Some limit, most
+      when limit < 1 ∨ limit > most ⇒ ✗ Halt tx
+          (bad_request ("a page of " ⧺ decimal limit ⧺ " records is outside 1.." ⧺ decimal most))
+  tx, id, offset, limit, most  ⇒
+    (tx, found) ← first_of tx (header_of id)
+    chosen      = found ▷ (
+        None     ↦ given_back tx None;
+        Some row ↦ some_page tx (Ref id row.bytes row.lines) row.count offset (limit ▷ (
+            Some count ↦ count;
+            None       ↦ most)))
+    ⇒ chosen
+
+some_page : Tx × Ref × ℤ × ℤ × ℤ → Task (Tx × Maybe Page) ✗ DbError ⊎ Halt needs SQLite
+  tx, source, total, offset, _
+      when offset > total ⇒ ✗ Halt tx
+          (bad_request
+              ("offset " ⧺ decimal offset ⧺ " is past the " ⧺ decimal total
+                  ⧺ " records of collection " ⧺ source.id))
+  tx, source, total, offset, _
+      when offset = total ⇒ ! (tx, Some (Page source offset offset total []))
+  tx, source, total, offset, limit  ⇒
+    (tx, rows) ← asked tx (records_of source.id offset limit)
+    chosen     = fitting rows ▷ (
+        []           ↦ halted tx (damaged source.id "its record index is missing or inconsistent");
+        first ∷ rest ↦ read_page tx source total offset (first ∷ rest) first.start)
+    ⇒ chosen
+
+fitting : List CollectionRecordsRow → List CollectionRecordsRow
+  rows ↦ within_bytes rows 0
+
+within_bytes : List CollectionRecordsRow × ℤ → List CollectionRecordsRow
+  row ∷ rest, size  ↦ row ∷ within_bytes rest (size + row.stop - row.start)
+      when size + row.stop - row.start ≤ most_page_bytes
+  _, _              ↦ []
+
+read_page : Tx × Ref × ℤ × ℤ × List CollectionRecordsRow × ℤ → Task (Tx × Maybe Page)
+    ✗ DbError ⊎ Halt needs SQLite
+  tx, source, total, offset, rows, start ⇒
+    end           = fold rows start (_, row ↦ row.stop)
+    (tx, range)   ← read_range tx source.id source.bytes start (end - start + 4)
+    (tx, records) ← granted tx (_ ↦ values_read (take (split range.text "\n") (#rows)) source.id)
+    ! (tx, Some (Page source offset (offset + #rows) total records))
+
+values_read : List Text × Text → List Json ✗ Failure
+  lines, id ↦ try_map lines (line ↦ read line ▷ (
+      value ↦ value;
+      ✗ _   ✗ damaged id "a record's bytes are incomplete"))

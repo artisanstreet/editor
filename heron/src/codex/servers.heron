@@ -369,7 +369,7 @@ swept : Servers × ℤ → Servers
       None    ↦ all)
 
 swept_one : Servers × ℤ × Server × ℤ → Servers
-  all, number, server, now  ↦ all   when server.stage ≠ Ready
+  all, _, server, _         ↦ all   when server.stage ≠ Ready
   all, number, server, now  ↦ r.sweep server.router now ▷ (router, acts ↦
       r.is_unresponsive router ▷ (
           True  ↦ closed all number (Unresponsive (r.silent_words ⧺ "; " ⧺ errors_words server));

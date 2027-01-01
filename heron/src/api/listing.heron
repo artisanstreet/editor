@@ -1,0 +1,35 @@
+gives ThreadsQuery ⊎, ThreadWindow ⊎, ThreadCursor ⊎, ThreadsPage ⊎, latest_threads,
+    threads_page_json, PendingItem ⊎, listing_styles
+
+use std/format/json (Json)
+use api/thread (Run, Thread, thread_styles)
+use wire
+
+ThreadCursor = ThreadCursor {activity_seq : ℤ, id : Text}
+
+ThreadWindow = Latest ⊎ Before ThreadCursor ⊎ After ThreadCursor
+
+ThreadsQuery = ThreadsQuery {
+    is_archived : Bool,
+    window : ThreadWindow,
+    limit : Maybe ℤ,
+    search : Maybe Text}
+
+ThreadsPage = ThreadsPage {
+    threads : List Thread,
+    runs : List Run,
+    next : Maybe ThreadCursor,
+    is_newer : Bool}
+
+PendingItem = PendingItem {id : Text, thread_id : Text}
+
+latest_threads : ℤ → ThreadsQuery
+  limit ↦ ThreadsQuery False Latest (Some limit) None
+
+listing_styles : Text → Style
+  "ThreadsPage"  ↦
+      plain_style {names = [("is_newer", "newer")], dropped = [("is_newer", Flag False)]}
+  name           ↦ thread_styles name
+
+threads_page_json : ThreadsPage → Json
+  page ↦ encoded page shape listing_styles

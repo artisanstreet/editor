@@ -1,0 +1,226 @@
+gives Queueing ⊎, message_queued, queued_removed, queued_changed, queued_message, next_delivered,
+    has_waiting_turn, continue_reason, has_runnable_input
+
+use std/data/list (any, find_first)
+use std/database/sqlite (Plan, checked_query)
+use sqlite (DbError, SQLite)
+use api/failure (Failure, bad_request, conflicting, not_found)
+use api/message (QueuedChange, SendMessage, message_from, message_json, queued_of)
+use api/thread (Continuation, Queued, StoredItem, Thread, continuation_named, is_live)
+use content (Content)
+use item as items
+use json (written)
+use store/choices (config_remembered)
+use store/drafts (draft_cleared)
+use store/items (item_found)
+use store/ledger (input_answered)
+use store/records (found_body, found_thread, latest_run, needed_thread, thread_written)
+use store/recording (new_item, item_begun)
+use store/rows (BodyRow, FoundRow, ReasonRow, ThreadRow)
+use store/sending (
+    Acceptance, Accepted, command_accepted, draft_kept, message_sent, plain_acceptance)
+use store/threads (checked_config)
+use store/tx (Halt, Tx, allowed, as_it_is, done, first_of, given_back, granted, halted, unless)
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/pending/continue_request.sql" as continue_row
+use sqlite "store/sql/pending/thread_has_input.sql" as runnable_input
+use sqlite "store/sql/queued/delete.sql" as delete_queued
+use sqlite "store/sql/queued/insert.sql" as insert_queued
+use sqlite "store/sql/queued/one.sql" as queued_row
+use sqlite "store/sql/queued/thread_of.sql" as queued_thread
+use sqlite "store/sql/queued/update.sql" as update_queued
+
+Queueing = Waiting Queued ⊎ Sent Accepted
+
+largest_message = 33554432
+
+queued_message : Tx × Text × Text → Task (Tx × Maybe SendMessage) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, id ⇒ ⇒ found_body tx (queued_row id thread) message_from
+
+not_queued : Text → Failure
+  id ↦ not_found ("message " ⧺ id ⧺ " is not queued")
+
+needed_queued : Tx × Text × Text → Task (Tx × SendMessage) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, id ⇒
+    (tx, found) ← queued_message tx thread id
+    chosen      = found ▷ (Some message ↦ given_back tx message; None ↦ halted tx (not_queued id))
+    ⇒ chosen
+
+continue_reason : Tx × Text → Task (Tx × Maybe Continuation) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread ⇒
+    (tx, found) ← first_of tx (continue_row thread)
+    ! (tx, found ▷ (Some row ↦ continuation_named row.reason; None ↦ None))
+
+has_runnable_input : Tx × Text → Task (Tx × Bool) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread ⇒
+    (tx, found) ← first_of tx (runnable_input thread)
+    ! (tx, found ▷ (Some row ↦ row.is_found; None ↦ False))
+
+has_waiting_turn : Tx × Text → Task (Tx × Bool) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread ⇒
+    (tx, reason) ← continue_reason tx thread
+    chosen       = reason ▷ (Some _ ↦ given_back tx True; None ↦ has_runnable_input tx thread)
+    ⇒ chosen
+
+is_occupied : Tx × Text → Task (Tx × Bool) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread ⇒
+    (tx, run) ← latest_run tx thread
+    is_busy   = run ▷ (Some latest ↦ is_live latest; None ↦ False)
+    chosen    = is_busy ▷ (True ↦ given_back tx True; False ↦ has_waiting_turn tx thread)
+    ⇒ chosen
+
+message_queued : Tx × Text × SendMessage × Maybe Failure → Task (Tx × Queueing) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, thread, message, images ⇒
+    (tx, before) ← queued_before tx thread message
+    chosen       = before ▷ (
+        Some waiting ↦ given_back tx (Waiting waiting);
+        None         ↦ sent_or_queued tx thread message images)
+    ⇒ chosen
+
+queued_before : Tx × Text × SendMessage → Task (Tx × Maybe Queued) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, message ⇒
+    (tx, holder) ← first_of tx (queued_thread message.id)
+    chosen       = holder ▷ (Some _ ↦ same_queued tx thread message; None ↦ given_back tx None)
+    ⇒ chosen
+
+same_queued : Tx × Text × SendMessage → Task (Tx × Maybe Queued) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, message ⇒
+    (tx, found) ← queued_message tx thread message.id
+    is_same     = found ▷ (
+        Some saved ↦ saved.text = message.text ∧ saved.images = message.images;
+        None       ↦ False)
+    chosen      = is_same ▷ (
+        True  ↦ given_back tx (Some (queued_of message));
+        False ↦ halted tx
+            (conflicting
+                ("message id " ⧺ message.id
+                    ⧺ " was already used with different content or thread")))
+    ⇒ chosen
+
+sent_or_queued : Tx × Text × SendMessage × Maybe Failure → Task (Tx × Queueing) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, thread, message, images ⇒
+    (tx, sent) ← item_found tx message.id
+    picked     = sent ▷ (Some _ ↦ given_back tx False; None ↦ is_occupied tx thread)
+    (tx, wait) ← picked
+    chosen     = wait ▷ (
+        True  ↦ put_in_line tx thread message images;
+        False ↦ sent_now tx thread message images)
+    ⇒ chosen
+
+sent_now : Tx × Text × SendMessage × Maybe Failure → Task (Tx × Queueing) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, thread, message, images ⇒
+    (tx, accepted) ←
+        message_sent tx thread message (plain_acceptance {remembers_config = True}) images
+    ! (tx, Sent accepted)
+
+checked_text : Text → 𝟙 ✗ Failure
+  body  ✗
+      bad_request ("the message text is " ⧺ decimal (#(bytes body)) ⧺ " bytes; the limit is 32 MiB")
+      when #(bytes body) > largest_message
+  _     ↦ ()
+
+put_in_line : Tx × Text × SendMessage × Maybe Failure → Task (Tx × Queueing) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, id, message, images ⇒
+    (tx, thread) ← needed_thread tx id
+    tx           ← allowed tx (_ ↦ checked_text message.text)
+    tx           ← unless tx images
+    tx           ← allowed tx (_ ↦ message.config ▷ (
+        Some config ↦ checked_config config;
+        None        ↦ ()))
+    chosen       = message.config ▷ (Some config ↦ config_remembered tx config; None ↦ as_it_is tx)
+    tx           ← chosen
+    tx           ← draft_cleared tx (draft_kept message.draft)
+    tx           ←
+        done tx (insert_queued message.id id (written (message_json (message {draft = None}))))
+    (tx, _)      ← thread_written tx (thread {queued = thread.queued ⧺ [queued_of message]})
+        thread.activity_seq
+    ! (tx, Waiting (queued_of message))
+
+without : Thread × Text → Thread
+  thread, id ↦ thread {queued = keep thread.queued (waiting ↦ waiting.id ≠ id)}
+
+queued_removed : Tx × Text × Text → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, id, message ⇒
+    (tx, thread) ← needed_thread tx id
+    (tx, _)      ← needed_queued tx id message
+    tx           ← done tx (delete_queued message id)
+    (tx, _)      ← thread_written tx (without thread message) thread.activity_seq
+    ! tx
+
+queued_changed : Tx × Text × Text × QueuedChange → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, id, message, change ⇒
+    (tx, thread)  ← needed_thread tx id
+    chosen        = change ▷ (
+        Reworded body ↦ queued_reworded tx thread message body;
+        Place before  ↦ granted tx (_ ↦ moved_queue thread.queued message before))
+    (tx, waiting) ← chosen
+    (tx, _)       ← thread_written tx (thread {queued = waiting}) thread.activity_seq
+    ! tx
+
+queued_reworded : Tx × Thread × Text × Text → Task (Tx × List Queued) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, id, body ⇒
+    (tx, message) ← needed_queued tx thread.id id
+    tx            ← allowed tx (_ ↦ checked_text body)
+    changed       = message {text = body}
+    tx            ← done tx (update_queued id thread.id (written (message_json changed)))
+    ! (
+        tx,
+        map thread.queued (waiting ↦ waiting.id = id ▷ (True ↦ queued_of changed; False ↦ waiting)))
+
+moved_queue : List Queued × Text × Maybe Text → List Queued ✗ Failure
+  queue, id, before ↦ find_first queue (waiting ↦ waiting.id = id) ▷ (
+      None         ✗ not_queued id;
+      Some message ↦ before ▷ (
+          None      ↦ others ⧺ [message];
+          Some next ↦ any others (waiting ↦ waiting.id = next) ▷ (
+              True  ↦ placed_before others message next;
+              False ↦ message ∷ others)))
+      where others = keep queue (waiting ↦ waiting.id ≠ id)
+
+placed_before : List Queued × Queued × Text → List Queued
+  [], message, _                 ↦ [message]
+  waiting ∷ rest, message, next  ↦ waiting.id = next ▷ (
+      True  ↦ message ∷ (waiting ∷ rest);
+      False ↦ waiting ∷ placed_before rest message next)
+
+next_delivered : Tx × Text → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, id ⇒
+    (tx, found) ← found_thread tx id
+    chosen      = found ▷ (Some thread ↦ next_of tx thread; None ↦ as_it_is tx)
+    ⇒ chosen
+
+next_of : Tx × Thread → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, thread ⇒
+    chosen = (thread.is_archived, thread.queued) ▷ (
+        False, next ∷ _ ↦ delivered_when_free tx thread next.id;
+        _, _            ↦ as_it_is tx)
+    ⇒ chosen
+
+delivered_when_free : Tx × Thread × Text → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, next ⇒
+    (tx, is_waiting) ← has_waiting_turn tx thread.id
+    chosen           = is_waiting ▷ (True ↦ as_it_is tx; False ↦ delivered tx thread next)
+    ⇒ chosen
+
+delivered : Tx × Thread × Text → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, next ⇒
+    (tx, message) ← needed_queued tx thread.id next
+    (tx, item)    ← item_begun tx
+        (new_item message.id thread.id items.Running
+            (items.UserMessage (Inline message.text) message.images False None None))
+        None
+    tx            ← done tx (delete_queued next thread.id)
+    left          = without thread next
+    tx            ← input_answered tx left item
+    ⇒ command_accepted tx
+        (left {
+            config = message.config ▷ (Some config ↦ config; None ↦ left.config),
+            prompted_at = Some item.created_at})
+        item.seq False None

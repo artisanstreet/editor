@@ -1,0 +1,195 @@
+gives texts_in, with_texts, sources_in, typed_bytes, content_bytes, rows_in, folds_into_work,
+    holds_the_turn, next_status, kind_name, preview
+
+use std/data/list (flat_map)
+use api/thread (StoredItem)
+use content (Content, Ref, Rows)
+use item (
+    Answer, Approval, Choice, FileChange, ImageSource, Kind, NoticeKind, Phase, PlanStep, Question,
+    Request, Status, Subagent, Tool, ToolOutput, advanced, is_settled)
+
+texts_in : Kind → List Content
+  UserMessage {text = body}       ↦ [body]
+  Message {text = body}           ↦ [body]
+  Notice {text = body}            ↦ [body]
+  Problem {message = body}        ↦ [body]
+  Agent agent                     ↦ agent.description ∷ (some agent.prompt ⧺ some agent.result)
+  Use tool _ output _ approval    ↦ tool_texts tool ⧺ output_texts output ⧺ approval_texts approval
+  Asked _ questions _ told        ↦ some told ⧺ flat_map (rows_in questions) question_texts
+  Plan steps proposal approval    ↦
+      map (rows_in steps) (step ↦ step.text) ⧺ some proposal ⧺ approval_texts approval
+  Image {caption = caption}       ↦ some caption
+  Compaction {summary = summary}  ↦ some summary
+
+tool_texts : Tool → List Content
+  AgentMessage {text = body}  ↦ [body]
+  Shell {command = command}   ↦ [command]
+  Mcp {input = input}         ↦ some input
+  Workflow {input = input}    ↦ some input
+  Other {input = input}       ↦ some input
+  Edit changes                ↦ flat_map (rows_in changes) (change ↦ some change.patch)
+  _                           ↦ []
+
+output_texts : Maybe ToolOutput → List Content
+  Some output  ↦ [output.text]
+  None         ↦ []
+
+approval_texts : Maybe Approval → List Content
+  Some approval  ↦ some approval.reason
+      ⧺ (approval.request ▷ (
+          RunCommand command _ ↦ [command];
+          Act description      ↦ [description];
+          ChangeFile           ↦ []))
+  None           ↦ []
+
+question_texts : Question → List Content
+  question ↦ question.text ∷ flat_map (rows_in question.options) (choice ↦ some choice.description)
+
+some : ∀ A. Maybe A → List A
+  Some value  ↦ [value]
+  None        ↦ []
+
+rows_in : ∀ A. Rows A → List A
+  Rows rows       ↦ rows
+  StoredRows _ _  ↦ []
+
+with_texts : Kind × (Content → Content) → Kind
+  kind, change ↦ kind ▷ (
+      UserMessage _ images is_steer from_agent sender ↦
+          UserMessage (change (said kind)) images is_steer from_agent sender;
+      Message body phase                              ↦ Message (change body) phase;
+      Notice notice body                              ↦ Notice notice (change body);
+      Problem problem message is_retryable            ↦
+          Problem problem (change message) is_retryable;
+      Agent agent ↦ Agent
+          (agent {
+              description = change agent.description,
+              prompt = each agent.prompt change,
+              result = each agent.result change});
+      Use tool title output exit_code approval        ↦
+          Use (changed_tool tool change) title
+              (each output (printed ↦ printed {text = change printed.text})) exit_code
+              (each approval (one ↦ changed_approval one change));
+      Asked is_blocking questions answers told        ↦
+          Asked is_blocking (each_row questions (question ↦ changed_question question change))
+              answers (each told change);
+      Plan steps proposal approval                    ↦
+          Plan (each_row steps (step ↦ step {text = change step.text})) (each proposal change)
+              (each approval (one ↦ changed_approval one change));
+      Image blob caption source                       ↦ Image blob (each caption change) source;
+      Compaction summary before after switch          ↦
+          Compaction (each summary change) before after switch)
+
+said : Kind → Content
+  UserMessage {text = body}  ↦ body
+  _                          ↦ Inline ""
+
+changed_tool : Tool × (Content → Content) → Tool
+  AgentMessage recipient target summary body direction, change  ↦
+      AgentMessage recipient target summary (change body) direction
+  Shell command cwd is_background is_watch, change  ↦
+      Shell (change command) cwd is_background is_watch
+  Mcp server tool input, change                     ↦ Mcp server tool (each input change)
+  Workflow name input progress, change              ↦ Workflow name (each input change) progress
+  Other name input, change                          ↦ Other name (each input change)
+  Edit changes, change                              ↦
+      Edit (each_row changes (one ↦ one {patch = each one.patch change}))
+  tool, _  ↦ tool
+
+changed_approval : Approval × (Content → Content) → Approval
+  approval, change ↦ approval {
+      reason = each approval.reason change,
+      request = approval.request ▷ (
+          RunCommand command cwd ↦ RunCommand (change command) cwd;
+          Act description        ↦ Act (change description);
+          ChangeFile             ↦ ChangeFile)}
+
+changed_question : Question × (Content → Content) → Question
+  question, change ↦ question {
+      text = change question.text,
+      options = each_row question.options (choice ↦
+          choice {description = each choice.description change})}
+
+each : ∀ A. Maybe A × (A → A) → Maybe A
+  Some value, change  ↦ Some (change value)
+  None, _             ↦ None
+
+each_row : ∀ A. Rows A × (A → A) → Rows A
+  Rows rows, change  ↦ Rows (map rows change)
+  stored, _          ↦ stored
+
+sources_in : Kind → List (Ref × ℤ)
+  Plan {steps = steps}         ↦ source_in steps
+  Use {tool = Edit changes}    ↦ source_in changes
+  Asked _ questions answers _  ↦ source_in questions
+      ⧺ flat_map (rows_in questions) (question ↦ source_in question.options)
+      ⧺ flat_map (some answers) answer_sources
+  _                            ↦ []
+
+answer_sources : Rows (Maybe Answer) → List (Ref × ℤ)
+  answers ↦ source_in answers
+      ⧺ flat_map (rows_in answers) (answer ↦ answer ▷ (Some (Chosen ids) ↦ source_in ids; _ ↦ []))
+
+source_in : ∀ A. Rows A → List (Ref × ℤ)
+  StoredRows source count  ↦ [(source, count)]
+  Rows _                   ↦ []
+
+typed_bytes : Kind → ℤ
+  Asked _ _ (Some (Rows answers)) _  ↦ fold answers 0 (size, answer ↦ answer ▷ (
+      Some (Typed body) ↦ size + #(bytes body);
+      _                 ↦ size))
+  _                                  ↦ 0
+
+content_bytes : Content → ℤ
+  Inline body    ↦ #(bytes body)
+  Stored source  ↦ source.bytes
+  Elided _ size  ↦ size
+
+folds_into_work : StoredItem → Bool
+  item ↦ item.kind ▷ (
+      UserMessage {is_steer, from_agent} ↦ is_steer ∧ item.run_id ≠ None ∨ from_agent ≠ None;
+      Message {phase} ↦ phase ≠ Final;
+      Use _ _ _ _ _   ↦ item.status ≠ AwaitingUser;
+      Plan _ _ _      ↦ item.status ≠ AwaitingUser;
+      Notice {notice} ↦ notice = Info;
+      Agent _         ↦ True;
+      Image {source}  ↦ source = FromScreen;
+      _               ↦ False)
+
+holds_the_turn : StoredItem → Bool
+  item ↦ item.parent_id = None ∧ item.status = Running ∧ keeps_waiting item.kind
+
+keeps_waiting : Kind → Bool
+  Agent agent                  ↦ ¬ agent.is_background
+  Use {tool = Shell {is_background = b}}  ↦ ¬ b
+  Use {tool = Workflow _ _ _}  ↦ False
+  Use _ _ _ _ _                ↦ True
+  _                            ↦ False
+
+next_status : StoredItem × Status → Status
+  item, next ↦ item.kind ▷ (
+      Plan _ _ _    ↦ next;
+      Agent _       ↦ next;
+      Asked _ _ _ _ ↦ next;
+      _             ↦ advanced item.status next)
+
+kind_name : Kind → Text
+  UserMessage _ _ _ _ _  ↦ "user_message"
+  Message _ _            ↦ "assistant_message"
+  Use _ _ _ _ _          ↦ "tool"
+  Agent _                ↦ "agent"
+  Asked _ _ _ _          ↦ "question"
+  Plan _ _ _             ↦ "plan"
+  Image _ _ _            ↦ "image"
+  Compaction _ _ _ _     ↦ "compaction"
+  Notice _ _             ↦ "notice"
+  Problem _ _ _          ↦ "error"
+
+preview : Kind → Maybe Text
+  UserMessage {text = Inline body}  ↦ Some body
+  Message {text = Inline body}      ↦ Some body
+  _                                 ↦ None
+
+law with_texts
+  ∀ kind : Kind. with_texts kind (body ↦ body) = kind
+  ∀ kind : Kind. #(texts_in (with_texts kind (_ ↦ Inline "x"))) = #(texts_in kind)

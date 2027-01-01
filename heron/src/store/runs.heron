@@ -1,0 +1,251 @@
+gives SavedRun ⊎, run_saved, run_settled, thread_settled, threads_recovered, Park ⊎,
+    activity_marked, activity_advanced, pending_cleared, carried_settled, may_carry_on,
+    runs_recovered, moved_message
+
+use std/data/list (try_map)
+use std/database/sqlite (Plan, checked_query)
+use sqlite (DbError, SQLite)
+use api/failure (conflicting)
+use api/thread (Continuation, Run, RunStatus, Thread, is_daemon, is_drone, is_stopped, run_json)
+use item as items
+use store/endings (inputs_cancelled, inputs_retried, items_carried, items_ended)
+use store/ledger (usage_recorded)
+use store/pauses (
+    background_set, continue_dropped, continue_requested, continued_times, parked_row, stop_noticed,
+    unwoken_cleared, wakes_forgotten, with_parked)
+use store/records (found_run, found_thread, needed_thread, run_in, run_written, thread_written)
+use store/rows (FoundRow, IdBodyRow, IdRow)
+use store/settings (switch_state)
+use store/tx (
+    Halt, Tx, as_it_is, asked, current_seq, first_of, given_back, granted, halted, next_seq,
+    time_of)
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/items/has_running_input.sql" as running_input
+use sqlite "store/sql/recovery/background_work.sql" as background_threads
+use sqlite "store/sql/recovery/runs.sql" as live_runs
+
+SavedRun = SavedRun {run : Run, thread : Maybe Thread}
+
+Park = Park {reason : Continuation, due_at : ℤ}
+
+most_restarts = 3
+
+restart_key = "continue_after_restart"
+
+moved_message : Run × Run → Text
+  old, run ↦ "run " ⧺ run.id ⧺ " belongs to thread " ⧺ old.thread_id ⧺ ", not " ⧺ run.thread_id
+
+activity_advanced : Tx × Thread × ℤ → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, seq   when seq > thread.activity_seq ⇒
+    (tx, _) ← thread_written tx (thread {activity_seq = seq}) thread.activity_seq
+    ! tx
+  tx, _, _ ⇒ ! tx
+
+activity_marked : Tx × Text × ℤ → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, id, seq ⇒
+    (tx, thread) ← needed_thread tx id
+    ⇒ activity_advanced tx thread seq
+
+run_activity : Tx × SavedRun → Task (Tx × Run) ✗ DbError ⊎ Halt needs SQLite
+  tx, saved ⇒
+    chosen = saved.thread ▷ (
+        Some thread ↦ activity_advanced tx thread saved.run.seq;
+        None        ↦ activity_marked tx saved.run.thread_id saved.run.seq)
+    tx     ← chosen
+    ! (tx, saved.run)
+
+run_saved : Tx × Run × Maybe Thread → Task (Tx × Run) ✗ DbError ⊎ Halt needs SQLite
+  tx, run, thread ⇒
+    (tx, old)   ← found_run tx run.id
+    (tx, saved) ← saved_over tx run old thread
+    has_changed = old ▷ (Some before ↦ before.status ≠ run.status; None ↦ True)
+    chosen      = has_changed ▷ (True ↦ run_activity tx saved; False ↦ given_back tx saved.run)
+    ⇒ chosen
+
+run_settled : Tx × Run × Maybe Thread → Task (Tx × Run) ✗ DbError ⊎ Halt needs SQLite
+  tx, run, thread ⇒
+    (tx, old)   ← found_run tx run.id
+    (tx, saved) ← saved_over tx run old thread
+    chosen      = saved.run.status = Interrupted ▷ (
+        True  ↦ restart_requested tx saved;
+        False ↦ as_it_is tx)
+    tx          ← chosen
+    ⇒ run_activity tx saved
+
+restart_requested : Tx × SavedRun → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, saved ⇒
+    (tx, is_enabled) ← switch_state tx restart_key
+    chosen           = is_enabled ▷ (True ↦ continued_after_restart tx saved; False ↦ as_it_is tx)
+    ⇒ chosen
+
+continued_after_restart : Tx × SavedRun → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, saved ⇒
+    (tx, is_allowed) ← may_carry_on tx saved.run saved.thread
+    chosen           = is_allowed ▷ (
+        True  ↦ continue_requested tx saved.run.thread_id Restarted;
+        False ↦ as_it_is tx)
+    ⇒ chosen
+
+may_carry_on : Tx × Run × Maybe Thread → Task (Tx × Bool) ✗ DbError ⊎ Halt needs SQLite
+  tx, run, thread ⇒
+    picked      = thread ▷ (
+        Some found ↦ given_back tx (Some found);
+        None       ↦ found_thread tx run.thread_id)
+    (tx, known) ← picked
+    is_active   = known ▷ (Some found ↦ ¬ found.is_archived; None ↦ False)
+    chosen      = run.session_id ≠ None ∧ is_active ▷ (
+        True  ↦ free_to_carry_on tx run;
+        False ↦ given_back tx False)
+    ⇒ chosen
+
+free_to_carry_on : Tx × Run → Task (Tx × Bool) ✗ DbError ⊎ Halt needs SQLite
+  tx, run ⇒
+    (tx, found) ← first_of tx (running_input run.thread_id)
+    is_pending  = found ▷ (Some row ↦ row.is_found; None ↦ False)
+    chosen      = (is_pending, run.status) ▷ (
+        True, _            ↦ given_back tx False;
+        False, Interrupted ↦ below_restart_limit tx run.thread_id;
+        False, _           ↦ given_back tx True)
+    ⇒ chosen
+
+below_restart_limit : Tx × Text → Task (Tx × Bool) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread ⇒
+    (tx, times) ← continued_times tx thread Restarted most_restarts
+    ! (tx, times < most_restarts)
+
+saved_over : Tx × Run × Maybe Run × Maybe Thread → Task (Tx × SavedRun) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, run, None, thread      ⇒ ⇒ stored_run tx run thread False
+  tx, run, Some old, thread  ⇒
+    chosen = old.thread_id ≠ run.thread_id ▷ (
+        True  ↦ halted tx (conflicting (moved_message old run));
+        False ↦ replaced_run tx run old thread)
+    ⇒ chosen
+
+replaced_run : Tx × Run × Run × Maybe Thread → Task (Tx × SavedRun) ✗ DbError ⊎ Halt needs SQLite
+  tx, run, old, thread ⇒
+    is_stopping  = old.status = Running ∧ run.status ≠ Running
+    picked       = is_stopping ▷ (
+        True  ↦ stopping_thread tx run thread;
+        False ↦ given_back tx thread)
+    (tx, thread) ← picked
+    chosen       = is_same_run (run {seq = old.seq}) old ▷ (
+        True  ↦ given_back tx (SavedRun old thread);
+        False ↦ stored_run tx run thread is_stopping)
+    ⇒ chosen
+
+is_same_run : Run × Run → Bool
+  a, b ↦ run_json a = run_json b
+
+stopping_thread : Tx × Run × Maybe Thread → Task (Tx × Maybe Thread) ✗ DbError ⊎ Halt needs SQLite
+  tx, run, known ⇒
+    picked       = known ▷ (
+        Some thread ↦ given_back tx (Some thread);
+        None        ↦ found_thread tx run.thread_id)
+    (tx, thread) ← picked
+    chosen       = thread ▷ (Some found ↦ usage_recorded tx run found; None ↦ as_it_is tx)
+    tx           ← chosen
+    ! (tx, thread)
+
+stored_run : Tx × Run × Maybe Thread × Bool → Task (Tx × SavedRun) ✗ DbError ⊎ Halt needs SQLite
+  tx, run, thread, is_stopping ⇒
+    (tx, seq) = next_seq tx
+    fresh     = run {seq}
+    tx        ← run_written tx fresh
+    ! (
+        is_stopping ∧ has_come_to_rest fresh thread ▷ (True ↦ stop_noticed tx fresh; False ↦ tx),
+        SavedRun fresh thread)
+
+has_come_to_rest : Run × Maybe Thread → Bool
+  run, Some thread  ↦ ¬ thread.has_background_work ∧ (run.status ≠ Finished ∨ thread.queued = [])
+  _, None           ↦ False
+
+thread_settled : Tx × Run × Bool × Maybe Park × List Text → Task (Tx × Maybe Thread)
+    ✗ DbError ⊎ Halt needs SQLite
+  tx, run, has_background_work, park, attempted ⇒
+    (tx, thread) ← background_set tx run.thread_id has_background_work
+    chosen       = is_stopped run.status ▷ (
+        True  ↦ given_back tx thread;
+        False ↦ pause_settled tx run thread park attempted)
+    ⇒ chosen
+
+pause_settled : Tx × Run × Maybe Thread × Maybe Park × List Text → Task (Tx × Maybe Thread)
+    ✗ DbError ⊎ Halt needs SQLite
+  tx, run, thread, park, attempted ⇒
+    chosen    = (run.status, park, thread) ▷ (
+        Failed, Some wanted, Some found ↦ parked tx run found wanted attempted;
+        _, _, _                         ↦ given_back tx None)
+    (tx, due) ← chosen
+    picked    = due ▷ (None ↦ unwoken_cleared tx run.thread_id; Some _ ↦ as_it_is tx)
+    tx        ← picked
+    ⇒ with_parked tx thread due
+
+parked : Tx × Run × Thread × Park × List Text → Task (Tx × Maybe ℤ) ✗ DbError ⊎ Halt needs SQLite
+  tx, run, thread, park, attempted ⇒
+    chosen           = ¬ thread.is_archived ∧ (is_daemon thread ∨ is_drone thread) ▷ (
+        True  ↦ inputs_retried tx run.thread_id attempted;
+        False ↦ may_carry_on tx run (Some thread))
+    (tx, is_allowed) ← chosen
+    picked           = is_allowed ▷ (True ↦ park_written tx run park; False ↦ given_back tx None)
+    ⇒ picked
+
+park_written : Tx × Run × Park → Task (Tx × Maybe ℤ) ✗ DbError ⊎ Halt needs SQLite
+  tx, run, park ⇒
+    tx ← parked_row tx run.thread_id park.reason park.due_at
+    ! (tx, Some park.due_at)
+
+pending_cleared : Tx × Thread → Task (Tx × Thread) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread ⇒
+    (tx, _)      ← continue_dropped tx thread.id
+    (tx, seq)    = current_seq tx
+    (tx, newest) ← inputs_cancelled tx thread.id seq
+    ! (
+        tx,
+        thread {
+            parked_until = None,
+            activity_seq = newest ▷ (Some at ↦ at; None ↦ thread.activity_seq)})
+
+carried_settled : Tx × Text × List Text × List (Text × items.Status) → Task (Tx × ℤ)
+    ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, carried, settled ⇒
+    (tx, count) ← items_carried tx thread carried settled
+    (tx, _)     ← background_set tx thread False
+    ! (tx, count)
+
+threads_recovered : Tx → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx ⇒
+    (tx, rows) ← asked tx (live_runs None)
+    (tx, runs) ← granted tx (_ ↦ try_map rows (row ↦ (row.id, run_in row.body)))
+    tx         ← wakes_forgotten tx
+    ⇒ recovered_from tx runs None
+
+runs_recovered : Tx × Text → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, thread ⇒
+    (tx, rows) ← asked tx (live_runs (Some thread))
+    (tx, runs) ← granted tx (_ ↦ try_map rows (row ↦ (row.id, run_in row.body)))
+    ⇒ recovered_from tx runs (Some thread)
+
+recovered_from : Tx × List (Text × Run) × Maybe Text → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, runs, scope ⇒
+    (tx, threads) ← asked tx (background_threads scope)
+    tx            ← each_background_ended tx threads
+    tx            ← each_interrupted tx runs
+    ⇒ items_ended tx scope
+
+each_background_ended : Tx × List IdRow → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, []          ⇒ ! tx
+  tx, row ∷ rest  ⇒
+    (tx, _) ← background_set tx row.id False
+    ⇒ each_background_ended tx rest
+
+each_interrupted : Tx × List (Text × Run) → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, []               ⇒ ! tx
+  tx, (_, run) ∷ rest  ⇒
+    (tx, at)    = time_of tx
+    (tx, old)   ← found_run tx run.id
+    (tx, saved) ← saved_over tx (run {status = Interrupted, ended_at = Some at}) old None
+    tx          ← restart_requested tx saved
+    ⇒ each_interrupted tx rest

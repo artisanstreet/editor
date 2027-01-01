@@ -22,7 +22,10 @@ explained_after : Text × Text × Maybe Text → Text
 
 rerouted : Text × Text × Text × Maybe Text → Kind
   from, to, reason, explanation ↦ Notice {
-      notice = Reroute {model = to, from, reason = spaced reason ▷ ("" ↦ None; words ↦ Some words)},
+      notice = Reroute {
+          model = to,
+          from = Some from,
+          reason = spaced reason ▷ ("" ↦ None; words ↦ Some words)},
       text = Inline
           (is_downgrade from to
               ▷ (

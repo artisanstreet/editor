@@ -1,0 +1,28 @@
+gives needle, folded_text
+
+use std/text/normalize (combining_class, nfd)
+use std/text/text (characters, from_characters, lower)
+use std/text/unicode (folded)
+
+needle : Text → Text
+  words ↦ nfd (folded words)
+
+folded_text : Text → Text
+  words ↦ #(bytes words) = scalars words ▷ (
+      True  ↦ lower words;
+      False ↦ join (map (clusters (characters words) []) folded_cluster) "")
+
+clusters : List Char × List Char → List (List Char)
+  [], []          ↦ []
+  [], open        ↦ [reverse open]
+  c ∷ rest, []    ↦ clusters rest [c]
+  c ∷ rest, open  ↦ combining_class c = 0 ▷ (
+      True  ↦ reverse open ∷ clusters rest [c];
+      False ↦ clusters rest (c ∷ open))
+
+folded_cluster : List Char → Text
+  cluster ↦ needle (from_characters cluster)
+
+test folded_text from "Unicode 16, CaseFolding.txt and canonical decomposition"
+  "STRASSE Straße"  ↦ "strasse strasse"
+  "Å"               ↦ "a\u{30a}"

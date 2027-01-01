@@ -1,0 +1,116 @@
+gives found_body, project_in, thread_in, run_in, found_project, found_thread, needed_thread,
+    found_run, latest_run, runs_in, project_written, thread_created, thread_edited, thread_written,
+    run_written
+
+use std/data/list (try_map)
+use std/database/sqlite (Plan, checked_query)
+use sqlite (DbError, SQLite)
+use api/change (Change, committed)
+use api/failure (Failure, internal, not_found)
+use api/thread (
+    Project, Run, Thread, project_from, project_json, run_from, run_json, run_status_name,
+    thread_from, thread_json)
+use json (written)
+use store/rows (BodyRow)
+use store/tx (Halt, Tx, done, emitted, first_of, given_back, granted, halted, next_seq, time_of)
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/runs/by_id.sql" as run_row
+use sqlite "store/sql/runs/latest.sql" as latest_run_row
+use sqlite "store/sql/runs/save.sql" as save_run
+use sqlite "store/sql/state/project.sql" as project_row
+use sqlite "store/sql/state/save_project.sql" as save_project
+use sqlite "store/sql/state/save_thread.sql" as save_thread
+use sqlite "store/sql/state/thread.sql" as thread_row
+
+unreadable : Text × Unfit → Failure
+  what, Unfit _ why ↦ internal ("decode a stored " ⧺ what ⧺ ": " ⧺ why)
+
+project_in : Text → Project ✗ Failure
+  body ↦ project_from body ▷ (✗ wrong ✗ unreadable "project" wrong)
+
+thread_in : Text → Thread ✗ Failure
+  body ↦ thread_from body ▷ (✗ wrong ✗ unreadable "thread" wrong)
+
+run_in : Text → Run ✗ Failure
+  body ↦ run_from body ▷ (✗ wrong ✗ unreadable "run" wrong)
+
+runs_in : List BodyRow → List Run ✗ Failure
+  rows ↦ try_map rows (row ↦ run_in row.body)
+
+found_body : ∀ A. Tx × Plan BodyRow × (Text → A ✗ Failure) → Task (Tx × Maybe A) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, plan, read ⇒
+    (tx, found) ← first_of tx plan
+    chosen      = found ▷ (Some row ↦ read_body tx row.body read; None ↦ given_back tx None)
+    ⇒ chosen
+
+read_body : ∀ A. Tx × Text × (Text → A ✗ Failure) → Task (Tx × Maybe A) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, body, read ⇒
+    (tx, value) ← granted tx (_ ↦ read body)
+    ! (tx, Some value)
+
+found_project : Tx × Text → Task (Tx × Maybe Project) ✗ DbError ⊎ Halt needs SQLite
+  tx, id ⇒ ⇒ found_body tx (project_row id) project_in
+
+found_thread : Tx × Text → Task (Tx × Maybe Thread) ✗ DbError ⊎ Halt needs SQLite
+  tx, id ⇒ ⇒ found_body tx (thread_row id) thread_in
+
+needed_thread : Tx × Text → Task (Tx × Thread) ✗ DbError ⊎ Halt needs SQLite
+  tx, id ⇒
+    (tx, found) ← found_thread tx id
+    chosen      = found ▷ (
+        Some thread ↦ given_back tx thread;
+        None        ↦ halted tx (not_found ("thread " ⧺ id ⧺ " not found")))
+    ⇒ chosen
+
+found_run : Tx × Text → Task (Tx × Maybe Run) ✗ DbError ⊎ Halt needs SQLite
+  tx, id ⇒ ⇒ found_body tx (run_row id) run_in
+
+latest_run : Tx × Text → Task (Tx × Maybe Run) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread ⇒ ⇒ found_body tx (latest_run_row thread) run_in
+
+project_written : Tx × Project → Task (Tx × Project) ✗ DbError ⊎ Halt needs SQLite
+  tx, project ⇒
+    (tx, seq) = next_seq tx
+    fresh     = project {seq}
+    tx        ← done tx (save_project fresh.id seq (written (project_json fresh)))
+    ! (emitted tx (committed seq (ProjectSaved fresh)), fresh)
+
+thread_created : Tx × Thread → Task (Tx × Thread) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread ⇒
+    (tx, seq) = next_seq tx
+    (tx, at)  = time_of tx
+    fresh     = thread {seq, updated_at = at, activity_at = at}
+    ⇒ thread_stored tx (fresh.activity_seq = 0 ▷ (
+        True  ↦ fresh {activity_seq = seq, read_seq = seq};
+        False ↦ fresh))
+
+thread_edited : Tx × Thread × Thread → Task (Tx × Thread) ✗ DbError ⊎ Halt needs SQLite
+  tx, before, thread   when thread = before ⇒ ! (tx, thread)
+  tx, before, thread  ⇒ ⇒ thread_written tx thread before.activity_seq
+
+thread_written : Tx × Thread × ℤ → Task (Tx × Thread) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, activity ⇒
+    (tx, seq) = next_seq tx
+    (tx, at)  = time_of tx
+    ⇒ thread_stored tx
+        (thread {
+            seq,
+            updated_at = at,
+            activity_at = thread.activity_seq > activity ▷ (True ↦ at; False ↦ thread.activity_at)})
+
+thread_stored : Tx × Thread → Task (Tx × Thread) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread ⇒
+    tx ← done tx (save_thread thread.id thread.seq (written (thread_json thread)))
+    ! (emitted tx (committed thread.seq (ThreadSaved thread)), thread)
+
+run_written : Tx × Run → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, run ⇒
+    tx ← done tx
+        (save_run run.id run.thread_id run.seq (run_status_name run.status)
+            (written (run_json run)))
+    ! emitted tx (committed run.seq (RunSaved run))

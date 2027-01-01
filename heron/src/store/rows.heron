@@ -1,0 +1,523 @@
+gives RecallTotalsRow ⊎, MaybeBodyRow ⊎, BodyRow ⊎, RecallIndexStateRow ⊎, BytesRow ⊎,
+    ContentOwnedRow ⊎, CountRow ⊎, ContinuesNextDueRow ⊎, RunsEngineRow ⊎, IdRow ⊎,
+    TranscriptAnsweredContinuationRow ⊎, FoundRow ⊎, MemoriesUpdateRow ⊎, ItemsNativeIdRow ⊎,
+    StateThreadExistsRow ⊎, NoRow ⊎, ReasonRow ⊎, PairingRevisionRow ⊎, RecallRowidRow ⊎,
+    StateMaxSeqRow ⊎, ContentChunkStartRow ⊎, ThreadRow ⊎, MaybeValueRow ⊎, ValueRow ⊎, ValueRow2 ⊎,
+    VersionRow ⊎, SettingsPairRow ⊎, CursorRow ⊎, EditsRow ⊎, StateChildContextRow ⊎,
+    StateThreadTranscriptRow ⊎, StateThreadPairRow ⊎, StateThreadWithLatestRunRow ⊎,
+    ItemsAgentTargetsRow ⊎, IdBodyRow ⊎, ContentUnreferencedRow ⊎, PendingRow ⊎, TitleRow ⊎,
+    ResourcesViewProjectRow ⊎, RunsChildLaunchRow ⊎, SettingsSyncRow ⊎, RunsPageRow ⊎,
+    ItemsRequestedChildrenRow ⊎, SettingRow ⊎, StateActiveAgentsRow ⊎,
+    RetainedTablesWithBodiesRow ⊎, PendingResultRow ⊎, PairingKeysRow ⊎, SettingsDraftRow ⊎,
+    DaemonStartRow ⊎, ChunkRow ⊎, InspectorGoalRow ⊎, InspectorCurrentPlanRow ⊎,
+    SettingsPromptRow ⊎, EntriesStandingRow ⊎, SettingsTripleRow ⊎, ItemsRunningRow ⊎,
+    CollectionHeaderRow ⊎, InactiveRow ⊎, InspectorOutlineRow ⊎, ItemsPendingRequestsRow ⊎,
+    HeldRow ⊎, DaemonPreferencesRow ⊎, NeighbourRow ⊎, CollectionRecordsByKeyRow ⊎,
+    CollectionRecordByKeyRow ⊎, CollectionRecordsRow ⊎, RecallItemsRow ⊎, SettingsFourRow ⊎,
+    ItemRow ⊎, DaemonConversationsRow ⊎, StateWatchedRemoteAgentsRow ⊎, MembersRow ⊎, SplitRow ⊎,
+    MemoriesIndexRow ⊎, SettingsPromptWithSwitchesRow ⊎, ItemsChildTaskRow ⊎, DaemonDelegatedRow ⊎,
+    ItemsRequestedRow ⊎, ItemsAgentPageRow ⊎, SpokenRow ⊎, ItemsInProjectRow ⊎,
+    CollectionMetricsRow ⊎, SpanRow ⊎, DeviceRow ⊎, ItemsCarriedRow ⊎, ShapeRow ⊎,
+    RecallIndexedRow ⊎, SourcesLeavesRow ⊎, MemoryNameRow ⊎, MemoriesSummariesRow ⊎,
+    InspectorMetadataRow ⊎, RollbacksCurrentRow ⊎, StateWatchedAgentRow ⊎, StateLocalAgentsRow ⊎,
+    StateChangesPageRow ⊎, ItemsContextRow ⊎, ItemsMessageTargetRow ⊎, ItemsSettlingAgentRow ⊎,
+    SourcesIndexHeaderRow ⊎, StateActivityRow ⊎, EntriesStaleRow ⊎, MemoryRow ⊎,
+    PairingCodeStateRow ⊎, TouchedRow ⊎, StateChangesSinceRow ⊎, HitRow ⊎, MemoriesBatchRow ⊎,
+    RevisionRow ⊎, MessageHitRow ⊎, PlacementRow ⊎, EntryRow ⊎, PlacedItemRow ⊎, ParkedItemRow ⊎,
+    RenewedItemRow ⊎
+
+RecallTotalsRow = RecallTotalsRow {block : Array Byte}
+
+MaybeBodyRow = MaybeBodyRow {body : Maybe Text}
+
+BodyRow = BodyRow {body : Text}
+
+RecallIndexStateRow = RecallIndexStateRow {building_after : Maybe ℤ}
+
+BytesRow = BytesRow {bytes : ℤ}
+
+ContentOwnedRow = ContentOwnedRow {content_id : Text}
+
+CountRow = CountRow {count : ℤ}
+
+ContinuesNextDueRow = ContinuesNextDueRow {due_at : Maybe ℤ}
+
+RunsEngineRow = RunsEngineRow {engine : Maybe Text}
+
+IdRow = IdRow {id : Text}
+
+TranscriptAnsweredContinuationRow = TranscriptAnsweredContinuationRow {is_answered : ℤ}
+
+FoundRow = FoundRow {is_found : Bool}
+
+MemoriesUpdateRow = MemoriesUpdateRow {kind : Text}
+
+ItemsNativeIdRow = ItemsNativeIdRow {native_id : Maybe Text}
+
+StateThreadExistsRow = StateThreadExistsRow {no : Maybe ℤ}
+
+NoRow = NoRow {no : ℤ}
+
+ReasonRow = ReasonRow {reason : Text}
+
+PairingRevisionRow = PairingRevisionRow {revision : ℤ}
+
+RecallRowidRow = RecallRowidRow {rowid : ℤ}
+
+StateMaxSeqRow = StateMaxSeqRow {seq : ℤ}
+
+ContentChunkStartRow = ContentChunkStartRow {start : ℤ}
+
+ThreadRow = ThreadRow {thread_id : Text}
+
+MaybeValueRow = MaybeValueRow {value : Maybe Text}
+
+ValueRow = ValueRow {value : Text}
+
+ValueRow2 = ValueRow2 {value : ℤ}
+
+VersionRow = VersionRow {version : ℤ}
+
+SettingsPairRow = SettingsPairRow {a : Maybe Text, b : Maybe Text}
+
+CursorRow = CursorRow {account_id : Text, revision : Maybe ℤ}
+
+EditsRow = EditsRow {added : ℤ, removed : ℤ}
+
+StateChildContextRow = StateChildContextRow {body : Maybe Text, is_waiting : Bool}
+
+StateThreadTranscriptRow = StateThreadTranscriptRow {body : Text, no : Maybe ℤ}
+
+StateThreadPairRow = StateThreadPairRow {body : Text, other : Maybe Text}
+
+StateThreadWithLatestRunRow = StateThreadWithLatestRunRow {body : Text, run : Maybe Text}
+
+ItemsAgentTargetsRow = ItemsAgentTargetsRow {id : Text, address : Maybe Text}
+
+IdBodyRow = IdBodyRow {id : Text, body : Text}
+
+ContentUnreferencedRow = ContentUnreferencedRow {id : Text, bytes : ℤ}
+
+PendingRow = PendingRow {id : Text, thread_id : Text}
+
+TitleRow = TitleRow {id : Text, title : Maybe Text}
+
+ResourcesViewProjectRow = ResourcesViewProjectRow {is_found : Bool, project : Maybe Text}
+
+RunsChildLaunchRow = RunsChildLaunchRow {is_own : Bool, body : Text}
+
+SettingsSyncRow = SettingsSyncRow {key : Maybe Text, value : Text}
+
+RunsPageRow = RunsPageRow {key : Maybe ℤ, body : Maybe Text}
+
+ItemsRequestedChildrenRow = ItemsRequestedChildrenRow {key : Maybe ℤ, body : Text}
+
+SettingRow = SettingRow {key : Text, value : Text}
+
+StateActiveAgentsRow = StateActiveAgentsRow {most : Text, active : ℤ}
+
+RetainedTablesWithBodiesRow = RetainedTablesWithBodiesRow {name : Text, wr : Bool}
+
+PendingResultRow = PendingResultRow {project : Text, run : Maybe Text}
+
+PairingKeysRow = PairingKeysRow {public_key : Text, id : Text}
+
+SettingsDraftRow = SettingsDraftRow {revision : ℤ, body : Text}
+
+DaemonStartRow = DaemonStartRow {seq : ℤ, profile : Maybe Text}
+
+ChunkRow = ChunkRow {start : ℤ, data : Array Byte}
+
+InspectorGoalRow = InspectorGoalRow {state : Maybe Text, objective : Text}
+
+InspectorCurrentPlanRow = InspectorCurrentPlanRow {steps : Maybe Text, is_asked_since : Bool}
+
+SettingsPromptRow = SettingsPromptRow {text : Maybe Text, version : ℤ}
+
+EntriesStandingRow = EntriesStandingRow {version : ℤ, complete : ℤ}
+
+SettingsTripleRow = SettingsTripleRow {a : Maybe Text, b : Maybe Text, c : Maybe Text}
+
+ItemsRunningRow = ItemsRunningRow {body : Text, id : Text, thread_id : Text}
+
+CollectionHeaderRow = CollectionHeaderRow {bytes : ℤ, lines : ℤ, count : ℤ}
+
+InactiveRow = InactiveRow {id : Text, parent : Maybe Text, is_inactive : Maybe Bool}
+
+InspectorOutlineRow = InspectorOutlineRow {id : Text, position : ℤ, label : Text}
+
+ItemsPendingRequestsRow =
+    ItemsPendingRequestsRow {id : Text, title : Maybe Text, is_question : Maybe Bool}
+
+HeldRow = HeldRow {key : Maybe Text, revision : Maybe ℤ, standing : Maybe Text}
+
+DaemonPreferencesRow = DaemonPreferencesRow {key : Text, value : Text, seq : ℤ}
+
+NeighbourRow = NeighbourRow {key : ℤ, run_id : Maybe Text, breaker : Maybe ℤ}
+
+CollectionRecordsByKeyRow =
+    CollectionRecordsByKeyRow {ordinal : Maybe ℤ, label : Maybe Text, is_shared : Bool}
+
+CollectionRecordByKeyRow =
+    CollectionRecordByKeyRow {ordinal : ℤ, label : Maybe Text, is_shared : Bool}
+
+CollectionRecordsRow = CollectionRecordsRow {ordinal : ℤ, start : ℤ, stop : ℤ}
+
+RecallItemsRow = RecallItemsRow {rowid : ℤ, body : Text, id : Text}
+
+SettingsFourRow = SettingsFourRow {a : Maybe Text, b : Maybe Text, c : Maybe Text, d : Maybe Text}
+
+ItemRow = ItemRow {body : Text, id : Text, thread_id : Text, position : ℤ}
+
+DaemonConversationsRow = DaemonConversationsRow {
+    id : Text,
+    is_new : Bool,
+    name : Maybe Text,
+    spoken_at : Maybe ℤ}
+
+StateWatchedRemoteAgentsRow = StateWatchedRemoteAgentsRow {
+    id : Text,
+    thread : Maybe Text,
+    machine : Maybe Text,
+    status : Maybe Text}
+
+MembersRow = MembersRow {items : ℤ, worked : ℤ, first : Maybe ℤ, last : Maybe ℤ}
+
+SplitRow = SplitRow {items : ℤ, worked : ℤ, left_end : Maybe ℤ, right_start : Maybe ℤ}
+
+MemoriesIndexRow = MemoriesIndexRow {
+    project_id : Maybe Text,
+    name : Text,
+    kind : Text,
+    description : Text}
+
+SettingsPromptWithSwitchesRow = SettingsPromptWithSwitchesRow {
+    text : Maybe Text,
+    version : ℤ,
+    a : Maybe Text,
+    b : Maybe Text}
+
+ItemsChildTaskRow = ItemsChildTaskRow {
+    body : Maybe Text,
+    id : Maybe Text,
+    thread_id : Maybe Text,
+    position : Maybe ℤ,
+    child : Text}
+
+DaemonDelegatedRow = DaemonDelegatedRow {
+    body : Text,
+    id : Text,
+    thread_id : Text,
+    position : ℤ,
+    child : Text}
+
+ItemsRequestedRow = ItemsRequestedRow {
+    body : Text,
+    id : Text,
+    thread_id : Text,
+    position : ℤ,
+    key : Maybe ℤ}
+
+ItemsAgentPageRow = ItemsAgentPageRow {
+    body : Text,
+    id : Text,
+    thread_id : Text,
+    position : ℤ,
+    no : Maybe ℤ}
+
+SpokenRow = SpokenRow {body : Text, id : Text, thread_id : Text, position : ℤ, spoken_at : ℤ}
+
+ItemsInProjectRow = ItemsInProjectRow {
+    body : Text,
+    id : Text,
+    thread_id : Text,
+    position : ℤ,
+    thread : Maybe Text}
+
+CollectionMetricsRow = CollectionMetricsRow {
+    count : ℤ,
+    bytes : ℤ,
+    lines : ℤ,
+    authored_bytes : ℤ,
+    structural_bytes : ℤ}
+
+SpanRow = SpanRow {first : ℤ, last : ℤ, run_id : Maybe Text, items : ℤ, worked : ℤ}
+
+DeviceRow = DeviceRow {
+    id : Text,
+    name : Text,
+    public_key : Text,
+    created_at : ℤ,
+    last_seen : Maybe ℤ}
+
+ItemsCarriedRow = ItemsCarriedRow {
+    id : Text,
+    native_id : Text,
+    run_id : Maybe Text,
+    parent_id : Maybe Text,
+    status : Text}
+
+ShapeRow = ShapeRow {
+    key : ℤ,
+    version : ℤ,
+    activity : Maybe Text,
+    item_id : Maybe Text,
+    run_id : Maybe Text}
+
+RecallIndexedRow = RecallIndexedRow {
+    kind : Text,
+    text : Text,
+    output : Text,
+    paths : Text,
+    folded : Text}
+
+SourcesLeavesRow = SourcesLeavesRow {
+    ordinal : ℤ,
+    source_start : ℤ,
+    source_end : ℤ,
+    metadata_start : ℤ,
+    metadata_end : ℤ}
+
+MemoryNameRow = MemoryNameRow {
+    project_id : Maybe Text,
+    name : Text,
+    kind : Text,
+    description : Text,
+    body : Text}
+
+MemoriesSummariesRow = MemoriesSummariesRow {
+    project_id : Maybe Text,
+    name : Text,
+    kind : Text,
+    description : Text,
+    updated_at : ℤ}
+
+InspectorMetadataRow = InspectorMetadataRow {
+    revision : ℤ,
+    outline_revision : ℤ,
+    no : Maybe ℤ,
+    added : Maybe ℤ,
+    removed : Maybe ℤ}
+
+RollbacksCurrentRow = RollbacksCurrentRow {
+    seq : ℤ,
+    found : Maybe ℤ,
+    restored : Maybe ℤ,
+    set_aside : Maybe Text,
+    at : Maybe ℤ}
+
+StateWatchedAgentRow = StateWatchedAgentRow {
+    body : Maybe Text,
+    id : Maybe Text,
+    thread_id : Maybe Text,
+    position : Maybe ℤ,
+    child : Maybe Text,
+    is_waiting : Bool}
+
+StateLocalAgentsRow = StateLocalAgentsRow {
+    body : Maybe Text,
+    id : Maybe Text,
+    thread_id : Maybe Text,
+    position : Maybe ℤ,
+    child : Text,
+    is_waiting : Bool}
+
+StateChangesPageRow = StateChangesPageRow {
+    body : Maybe Text,
+    id : Maybe Text,
+    thread_id : Maybe Text,
+    position : Maybe ℤ,
+    seq : ℤ,
+    kind : Text}
+
+ItemsContextRow = ItemsContextRow {
+    body : Maybe Text,
+    id : Maybe Text,
+    thread_id : Maybe Text,
+    position : Maybe ℤ,
+    thread : Maybe Text,
+    no : Maybe ℤ}
+
+ItemsMessageTargetRow = ItemsMessageTargetRow {
+    body : Maybe Text,
+    id : Maybe Text,
+    thread_id : Maybe Text,
+    position : Maybe ℤ,
+    thread : Text,
+    no : Maybe ℤ}
+
+ItemsSettlingAgentRow = ItemsSettlingAgentRow {
+    body : Text,
+    id : Text,
+    thread_id : Text,
+    position : ℤ,
+    is_waiting : Bool,
+    is_asking : Bool}
+
+SourcesIndexHeaderRow = SourcesIndexHeaderRow {
+    bytes : ℤ,
+    lines : ℤ,
+    metadata_id : Maybe Text,
+    metadata_bytes : Maybe ℤ,
+    metadata_lines : Maybe ℤ,
+    leaf_count : Maybe ℤ}
+
+StateActivityRow = StateActivityRow {
+    id : Text,
+    is_visible : Bool,
+    is_unread : Bool,
+    is_working : Bool,
+    questions : ℤ,
+    is_stopped : Bool}
+
+EntriesStaleRow = EntriesStaleRow {
+    key : ℤ,
+    thread_id : Maybe Text,
+    id : Maybe Text,
+    run_id : Maybe Text,
+    body : Maybe Text,
+    item_id : Maybe Text}
+
+MemoryRow = MemoryRow {
+    project_id : Maybe Text,
+    name : Text,
+    kind : Text,
+    description : Text,
+    body : Text,
+    updated_at : ℤ}
+
+PairingCodeStateRow = PairingCodeStateRow {
+    redeemed_by : Maybe Text,
+    id : Maybe Text,
+    name : Maybe Text,
+    public_key : Maybe Text,
+    created_at : Maybe ℤ,
+    last_seen : Maybe ℤ}
+
+TouchedRow = TouchedRow {
+    rowid : ℤ,
+    thread_id : Text,
+    title : Maybe Text,
+    item_id : Text,
+    paths : Text,
+    created_at : ℤ}
+
+StateChangesSinceRow = StateChangesSinceRow {
+    seq : ℤ,
+    kind : Text,
+    body : Maybe Text,
+    id : Text,
+    thread_id : Maybe Text,
+    position : Maybe ℤ}
+
+HitRow = HitRow {
+    thread_id : Text,
+    title : Maybe Text,
+    item_id : Text,
+    kind : Text,
+    created_at : ℤ,
+    snippet : Text}
+
+MemoriesBatchRow = MemoriesBatchRow {
+    project_id : Maybe Text,
+    name : Text,
+    kind : Text,
+    description : Text,
+    body : Text,
+    updated_at : ℤ,
+    key : Maybe ℤ}
+
+RevisionRow = RevisionRow {
+    project_id : Maybe Text,
+    name : Text,
+    kind : Text,
+    description : Text,
+    body : Text,
+    updated_at : ℤ,
+    origin : Text}
+
+MessageHitRow = MessageHitRow {
+    thread_id : Text,
+    item_id : Text,
+    created_at : ℤ,
+    position : ℤ,
+    title : Maybe Text,
+    project_id : Maybe Text,
+    text : Text,
+    folded : Text}
+
+PlacementRow = PlacementRow {
+    status : Text,
+    run_id : Maybe Text,
+    parent_id : Maybe Text,
+    work : ℤ,
+    kind_type : Maybe Text,
+    outline : Maybe Text,
+    edit_added : Maybe ℤ,
+    edit_removed : Maybe ℤ,
+    no : Maybe ℤ,
+    rowid : ℤ}
+
+EntryRow = EntryRow {
+    key : ℤ,
+    version : ℤ,
+    activity : Maybe Text,
+    item_id : Maybe Text,
+    run_id : Maybe Text,
+    parent_id : Maybe Text,
+    seq : Maybe ℤ,
+    status : Maybe Text,
+    created_at : Maybe ℤ,
+    updated_at : Maybe ℤ,
+    whole : Maybe ℤ,
+    entry : Maybe Text}
+
+PlacedItemRow = PlacedItemRow {
+    body : Text,
+    id : Text,
+    thread_id : Text,
+    position : ℤ,
+    status : Text,
+    run_id : Maybe Text,
+    parent_id : Maybe Text,
+    work : ℤ,
+    kind_type : Maybe Text,
+    outline : Maybe Text,
+    edit_added : Maybe ℤ,
+    edit_removed : Maybe ℤ,
+    no : Maybe ℤ,
+    rowid : ℤ}
+
+ParkedItemRow = ParkedItemRow {
+    body : Text,
+    id : Text,
+    thread_id : Text,
+    position : ℤ,
+    status : Text,
+    run_id : Maybe Text,
+    parent_id : Maybe Text,
+    work : ℤ,
+    kind_type : Maybe Text,
+    outline : Maybe Text,
+    edit_added : Maybe ℤ,
+    edit_removed : Maybe ℤ,
+    no : Maybe ℤ,
+    rowid : ℤ,
+    native_id : Maybe Text}
+
+RenewedItemRow = RenewedItemRow {
+    body : Text,
+    id : Text,
+    thread_id : Text,
+    position : ℤ,
+    status : Text,
+    run_id : Maybe Text,
+    parent_id : Maybe Text,
+    work : ℤ,
+    kind_type : Maybe Text,
+    outline : Maybe Text,
+    edit_added : Maybe ℤ,
+    edit_removed : Maybe ℤ,
+    no : Maybe ℤ,
+    rowid : ℤ,
+    value : Bool}

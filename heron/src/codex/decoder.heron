@@ -218,7 +218,7 @@ with_problem : Decoder × Maybe Text × ErrorKind × Text → Decoder
   decoder, parent, problem, message ↦ with_new decoder "error" (decoder, key ↦
       with_items decoder
           (items.track decoder.items key parent Done
-              (Problem {problem, message, is_retryable = False})))
+              (Problem {problem, message = Inline message, is_retryable = False})))
 
 with_failure : Decoder × Maybe Text × Maybe Failure × Maybe Retry × Text → Decoder
   decoder, parent, failure, retry, message ↦ is_refused failure ▷ (
@@ -438,19 +438,19 @@ item_seen : Decoder × Maybe Text × Text × Seen × Bool → Decoder × List Wo
                   (is_completed ▷ (
                       True  ↦ written decoder scope thread id words questions;
                       False ↦ writing_began decoder scope id))
-                  scope is_completed id status (Message {text = words, phase})),
+                  scope is_completed id status (Message {text = Inline words, phase})),
           []);
       MessageSeen _ None _ _               ↦ (decoder, []);
       PlanSeen id words                    ↦ (
           words ▷ (
               Some words ↦ settled decoder scope is_completed id status
-                  (Message {text = words, phase = Final});
+                  (Message {text = Inline words, phase = Final});
               None       ↦ decoder),
           []);
       PromptSeen prompt                    ↦ (prompted decoder scope prompt, []);
       ToolSeen id status tool title output exit_code ↦ (
           settled decoder scope is_completed id status
-              (used decoder id tool title (some_content output) exit_code),
+              (used decoder id tool title (shown_output output) exit_code),
           []);
       CallSeen id status tool output       ↦
           (called decoder scope is_completed id status tool output, []);
@@ -476,6 +476,10 @@ some_content : Maybe Text → Maybe Content
   Some words  ↦ Some (Inline words)
   None        ↦ None
 
+shown_output : Maybe Text → Maybe ToolOutput
+  Some words  ↦ Some (printed words)
+  None        ↦ None
+
 settled : Decoder × Maybe Text × Bool × Text × Status × Kind → Decoder
   decoder, scope, is_completed, key, status, kind ↦ key = "" ∨ items.is_past decoder.items key ▷ (
       True  ↦ decoder;
@@ -489,7 +493,7 @@ settled : Decoder × Maybe Text × Bool × Text × Status × Kind → Decoder
                   False ↦ status))
               kind))
 
-used : Decoder × Text × Tool × Maybe Text × Maybe Content × Maybe ℤ → Kind
+used : Decoder × Text × Tool × Maybe Text × Maybe ToolOutput × Maybe ℤ → Kind
   decoder, key, tool, title, output, exit_code ↦ items.found decoder.items key ▷ (
       Some (items.Tracked {kind = Use _ before _ _ approval}) ↦ Use {
           tool,
@@ -523,7 +527,8 @@ writing_began : Decoder × Maybe Text × Text → Decoder
               False ↦ with_items later (items.altered later.items before (known ↦ known.kind ▷ (
                   Message _ phase ↦ is_settled known.status ▷ (
                       True  ↦ None;
-                      False ↦ Some (known {status = Cancelled, kind = Message {text = "", phase}}));
+                      False ↦ Some
+                          (known {status = Cancelled, kind = Message {text = Inline "", phase}}));
                   _               ↦ None))));
           None        ↦ later))
 
@@ -547,7 +552,7 @@ called : Decoder × Maybe Text × Bool × Text × Maybe Status × Maybe Tool × 
                   "ChatGPT dynamicToolCall omitted its tool name";
               False ↦ decoder);
           (Some status, Some tool) ↦ settled decoder scope is_completed id status
-              (used decoder id tool None (some_content output) None)))
+              (used decoder id tool None (shown_output output) None)))
 
 question_over : Decoder × Text × Status → Decoder
   decoder, id, status ↦ items.altered decoder.items id (known ↦
@@ -567,11 +572,11 @@ searched : Decoder × Text × Maybe Text → Maybe Text
 compacted_by : Decoder × Maybe Text × Bool × Text × Status → Decoder
   decoder, scope, is_completed, id, status ↦ compaction_key decoder scope id ▷ (decoder, key ↦
       settled decoder scope is_completed key status
-          (Compaction {
-              before = items.found decoder.items key ▷ (
-                  Some (items.Tracked {kind = Compaction before _}) ↦ before;
-                  _ ↦ decoder.usage.context_used),
-              after = None}))
+          (compaction
+              (items.found decoder.items key ▷ (
+                  Some (items.Tracked {kind = Compaction _ before _ _}) ↦ before;
+                  _ ↦ decoder.usage.context_used))
+              None))
 
 compaction_key : Decoder × Maybe Text × Text → Decoder × Text
   decoder, Some _, id  ↦ (decoder, id)
@@ -634,6 +639,7 @@ contacted : Decoder × Maybe Text × Text × Text → Decoder
               (used decoder id
                   (AgentMessage {
                       recipient,
+                      target = None,
                       summary = Some "[This message is encrypted.]",
                       text = Inline "",
                       direction = Sent})
@@ -770,7 +776,7 @@ may_run : Decoder × Json × Maybe Text × Text × Maybe Text × Maybe Text × M
                       Some known ↦ is_input ▷ (
                           True  ↦ Act (Inline (known ▷ (
                               Inline words ↦ "Send input to `" ⧺ words ⧺ "`";
-                              Stored _     ↦ "Send input to the running command")));
+                              _            ↦ "Send input to the running command")));
                           False ↦ RunCommand known cwd);
                       None       ↦ Act (Inline (reason ▷ (
                           Some words ↦ is_blank words ▷ (
@@ -811,7 +817,7 @@ start_compaction : Decoder → Decoder × Said
           (with_items
               (decoder {compaction = decoder.compaction {count = place, pending = Some key}})
               (items.track decoder.items key None Running
-                  (Compaction {before = decoder.usage.context_used, after = None}))))
+                  (compaction decoder.usage.context_used None))))
       where place = decoder.compaction.count + 1,
             key   = "compaction:" ⧺ decimal place
 

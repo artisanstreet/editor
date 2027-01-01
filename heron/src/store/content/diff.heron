@@ -1,0 +1,41 @@
+gives edit_totals, with_totals
+
+use std/data/bytes (same_at, scan_to)
+use api/change (EditTotals)
+
+Scan = Scan {at : ℤ, in_hunk : Bool, added : ℤ, removed : ℤ}
+
+Line = FileHeader ⊎ HunkHeader ⊎ AddedLine ⊎ RemovedLine ⊎ OtherLine
+
+edit_totals : Text → EditTotals
+  diff ↦ scanned (bytes diff) 0 False (EditTotals 0 0)
+
+scanned : Array Byte × ℕ × Bool × EditTotals → EditTotals
+  shrinks b, at, _, _ ↦ #b - at
+  b, at, _, totals        ↦ totals   when at ≥ #b
+  b, at, in_hunk, totals  ↦ line_at b at in_hunk ▷ (
+      FileHeader  ↦ scanned b next False totals;
+      HunkHeader  ↦ scanned b next True totals;
+      AddedLine   ↦ scanned b next in_hunk (totals {added = totals.added + 1});
+      RemovedLine ↦ scanned b next in_hunk (totals {removed = totals.removed + 1});
+      OtherLine   ↦ scanned b next in_hunk totals)
+      where next = line_end b at
+
+line_end : Array Byte × ℕ → ℕ
+  b, at ↦ scan_to b 10 at ▷ (found ↦ found ≥ at ▷ (True ↦ found + 1; False ↦ at + 1))
+
+line_at : Array Byte × ℕ × Bool → Line
+  b, at, _        ↦ FileHeader    when same_at b at (bytes "diff --git ")
+  b, at, _        ↦ HunkHeader    when same_at b at (bytes "@@")
+  b, at, in_hunk  ↦ OtherLine
+      when ¬ in_hunk ∧ (same_at b at (bytes "+++") ∨ same_at b at (bytes "---"))
+  b, at, _        ↦ AddedLine     when same_at b at (bytes "+")
+  b, at, _        ↦ RemovedLine   when same_at b at (bytes "-")
+  _, _, _         ↦ OtherLine
+
+with_totals : EditTotals × EditTotals → EditTotals
+  a, b ↦ EditTotals (a.added + b.added) (a.removed + b.removed)
+
+test edit_totals from "a git diff of two files"
+  "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1,2 @@\n-a\n+b\n+++ c\ndiff --git a/y b/y\n--- a/y\n+++ b/y\n@@ -1 +0,0 @@\n--- old" ↦
+      EditTotals 2 2

@@ -1,0 +1,94 @@
+gives inputs_retried, inputs_cancelled, items_carried, items_ended
+
+use std/data/list (find_first, try_map)
+use std/database/sqlite (Plan, checked_query)
+use std/format/json (Json)
+use sqlite (DbError, SQLite)
+use api/failure (Failure)
+use api/thread (StoredItem)
+use item (Kind, Status, advanced)
+use json (written)
+use store/items (Prior, item_recorded, placed, revisable, status_saved)
+use store/parts (next_status)
+use store/rows (ParkedItemRow, PlacedItemRow)
+use store/tx (Halt, Tx, as_it_is, asked, granted)
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/items/parked.sql" as parked_items
+use sqlite "store/sql/items/pending_inputs_through.sql" as pending_inputs
+use sqlite "store/sql/recovery/items.sql" as live_items
+
+items_carried : Tx × Text × List Text × List (Text × Status) → Task (Tx × ℤ) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, thread, carried, settled ⇒
+    (tx, rows)  ← asked tx (parked_items thread (written (Arr (map carried (id ↦ Str id)))))
+    (tx, items) ← granted tx (_ ↦ try_map rows (row ↦ parked_prior row settled))
+    tx          ← each_carried tx items
+    ! (tx, #items)
+
+items_ended : Tx × Maybe Text → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, scope ⇒
+    (tx, rows)  ← asked tx (live_items scope)
+    (tx, items) ← granted tx (_ ↦ try_map rows placed)
+    ⇒ each_ended tx (keep items (prior ↦ is_abandoned prior.item))
+
+inputs_retried : Tx × Text × List Text → Task (Tx × Bool) ✗ DbError ⊎ Halt needs SQLite
+  tx, _, []              ⇒ ! (tx, True)
+  tx, thread, id ∷ rest  ⇒
+    (tx, found) ← revisable tx id
+    chosen      = found ▷ (Some prior ↦ input_retried tx thread prior; None ↦ as_it_is tx)
+    tx          ← chosen
+    ⇒ inputs_retried tx thread rest
+
+input_retried : Tx × Text × Prior → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, prior   when is_spent prior.item thread ⇒
+    (tx, _) ← item_recorded tx (prior.item {run_id = None, status = Running}) (Some prior) None
+    ! tx
+  tx, _, _ ⇒ ! tx
+
+is_spent : StoredItem × Text → Bool
+  item, thread ↦ item.thread_id = thread
+      ∧ item.status = Done
+      ∧ (item.kind ▷ (UserMessage _ _ _ _ _ ↦ True; _ ↦ False))
+
+inputs_cancelled : Tx × Text × ℤ → Task (Tx × Maybe ℤ) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, through ⇒
+    (tx, rows)  ← asked tx (pending_inputs thread through)
+    (tx, items) ← granted tx (_ ↦ try_map rows placed)
+    ⇒ each_cancelled tx items None
+
+each_cancelled : Tx × List Prior × Maybe ℤ → Task (Tx × Maybe ℤ) ✗ DbError ⊎ Halt needs SQLite
+  tx, [], newest       ⇒ ! (tx, newest)
+  tx, prior ∷ rest, _  ⇒
+    (tx, saved) ← status_saved tx prior Cancelled
+    ⇒ each_cancelled tx rest (Some saved.seq)
+
+parked_prior : ParkedItemRow × List (Text × Status) → Prior × Status ✗ Failure
+  row, settled ↦ (
+      placed
+          (PlacedItemRow row.body row.id row.thread_id row.position row.status row.run_id
+              row.parent_id row.work row.kind_type row.outline row.edit_added row.edit_removed
+              row.no row.rowid),
+      find_first settled (native, _ ↦ Some native = row.native_id) ▷ (
+          Some (_, status) ↦ status;
+          None             ↦ Cancelled))
+
+each_carried : Tx × List (Prior × Status) → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, []                      ⇒ ! tx
+  tx, (prior, status) ∷ rest  ⇒
+    (tx, _) ← status_saved tx prior (next_status prior.item status)
+    ⇒ each_carried tx rest
+
+is_abandoned : StoredItem → Bool
+  item ↦ item.kind ▷ (
+      Asked {is_blocking = False} ↦ item.status ≠ AwaitingUser;
+      Agent agent                 ↦ agent.thread = None;
+      _                           ↦ True)
+
+each_ended : Tx × List Prior → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, []            ⇒ ! tx
+  tx, prior ∷ rest  ⇒
+    (tx, _) ← status_saved tx prior (advanced prior.item.status Cancelled)
+    ⇒ each_ended tx rest

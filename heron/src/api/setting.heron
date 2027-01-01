@@ -1,0 +1,272 @@
+gives Setting ⊎, SettingOwner ⊎, SettingScope ⊎, SettingKind ⊎, Switched ⊎, settings, setting_named,
+    switch_in, is_on, checked_setting, superseded, setting_json, desktop_styles, Preferences ⊎
+
+use std/data/list (any, find_first)
+use std/format/json (Json)
+use api/failure (Failure, bad_request)
+use daemon/profile (profile_from)
+use json (written)
+use models/rules (model_rules)
+use wire
+
+SettingOwner = Forge ⊎ Editor
+
+SettingScope = Account ⊎ Device
+
+SettingKind = AgentLimit
+            ⊎ Switch
+            ⊎ SystemSwitch
+            ⊎ ModelRules
+            ⊎ Desktops
+            ⊎ Assistant
+            ⊎ Chosen (List (Maybe ℤ))
+            ⊎ Options (List Text)
+            ⊎ Words Text
+
+Setting = Setting {
+    key : Text,
+    owner : SettingOwner,
+    scope : SettingScope,
+    kind : SettingKind,
+    fallback : Json,
+    label : Text,
+    description : Text}
+
+Switched = Stored Bool ⊎ Unset Bool ⊎ Damaged Bool
+
+Quality = Clarity ⊎ Balanced ⊎ Competitive ⊎ Native
+
+LayoutKeys = Familiar ⊎ AsNative ⊎ Physical ⊎ Custom
+
+Limit = Unlimited ⊎ Ten ⊎ Fifty ⊎ Hundred
+
+Touch = Direct ⊎ Trackpad
+
+Chord = Chord {code : 0‥65535, flags : 0‥255}
+
+Preferences = Preferences {
+    quality : Quality,
+    keyboard : LayoutKeys,
+    bindings : List (Chord × Chord),
+    limit : Limit,
+    actual : Bool,
+    touch : Touch}
+
+largest_agent_limit = 2^32 - 1
+
+zooms =
+    [Some 67, Some 75, Some 80, Some 90, Some 100, Some 110, Some 125, Some 150, Some 175, Some 200]
+
+settings : List Setting = [
+    Setting "daemon_enabled" Forge Device Switch (Flag False) "Daemon"
+        "One assistant, one conversation per project and a briefing on Home. Your existing threads stay available.",
+    Setting "daemon_profile" Forge Device Assistant (Obj []) "Assistant"
+        "Configure the shared voice, initiative and models in Daemon settings.",
+    Setting "claude_enabled" Forge Account Switch (Flag True) "Claude Code"
+        "Allow this engine to start new turns.",
+    Setting "codex_enabled" Forge Account Switch (Flag True) "ChatGPT"
+        "Allow this engine to start new turns.",
+    Setting "opencode_enabled" Forge Account Switch (Flag True) "OpenCode"
+        "Allow this engine to start new turns.",
+    Setting "antigravity_enabled" Forge Account Switch (Flag True) "Antigravity"
+        "Allow this engine to start new turns.",
+    Setting "claude_code_mode" Forge Account Switch (Flag False) "Code mode"
+        "Request experimental Code Mode in Claude Code.",
+    Setting "codex_code_mode" Forge Account Switch (Flag False) "Code mode"
+        "Let ChatGPT call tools from JavaScript.",
+    Setting "codex_background_compaction" Forge Account Switch (Flag False) "Background compaction"
+        "Let ChatGPT summarise context while it works.",
+    Setting "opencode_code_mode" Forge Account Switch (Flag True) "Code mode"
+        "Use Code Mode for MCP servers provided by Forge.",
+    Setting "model_customizations" Forge Account ModelRules
+        (Obj [("version", Whole 1), ("rules", Arr [])]) "Model customizations"
+        "Scoped labels, normalized semantics and visibility for discovered native model options.",
+    Setting "suggestions" Forge Account Switch (Flag True) "Suggest the next message"
+        "After each turn, guess the user's next message and offer it in the composer.",
+    Setting "you_should_know" Forge Account Switch (Flag True) "You should know"
+        "Once a thread has done enough work, look for something the user might miss and note it.",
+    Setting "summary_titles" Forge Account Switch (Flag True) "Summary titles"
+        "Name threads with the engine's generated summary. Off, a thread keeps the title from its first message.",
+    Setting "continue_after_restart" Forge Account Switch (Flag True) "Continue after a restart"
+        "When Forge restarts (an update, a crash) while threads are working, carry on their turns where they stopped.",
+    Setting "retry_when_overloaded" Forge Account Switch (Flag True)
+        "Keep retrying when the provider is overloaded"
+        "When a turn fails because the provider is at capacity or briefly unavailable (overloaded, 5xx), park the thread and keep retrying it, waiting longer each time, until it goes through.",
+    Setting "continue_after_usage_limit" Forge Account Switch (Flag True)
+        "Continue when the usage limit resets"
+        "When a turn stops because the account ran out of usage, park the thread and carry its turn on once the limit resets.",
+    Setting "subagent_limit" Forge Device AgentLimit (Null) "Concurrent subagents"
+        "Maximum number of subagents a thread can run at once across engines. Null means unlimited.",
+    Setting "thread_retention_days" Forge Device
+        (Chosen [None, Some 7, Some 14, Some 30, Some 90, Some 365]) (Whole 30)
+        "Delete inactive threads"
+        "Delete a thread, its messages and its images once nothing has happened in it for this many days; null keeps every thread. Working, waiting and parked threads, and threads whose agents or handoffs are still active, are kept.",
+    Setting "curated_models" Forge Account Switch (Flag True) "Curated models"
+        "Show the newest model of each family and the recommended reasoning levels. Off, the model picker shows everything the engine offers.",
+    Setting "notifications" Editor Device Switch (Flag True) "Notifications"
+        "Notify when a thread finishes or needs the user while the Editor is in the background.",
+    Setting "daemon_groove" Editor Device Switch (Flag False) "Groove"
+        "Move the assistant to audio playing on this computer.",
+    Setting "cache_warnings" Editor Account Switch (Flag True) "Token cache warnings"
+        "Warn above a thread when its token cache has expired and the next message may cost more.",
+    Setting "remote_desktops" Editor Device Desktops (Obj []) "Remote Desktops"
+        "Picture quality, bandwidth, display size and keyboard shortcuts for all remote desktops.",
+    Setting "lower_refresh_rate" Editor Device Switch (Flag False) "Lower refresh rate"
+        "Cap the Editor's redraws at 60 frames per second; off, it matches the monitor's refresh rate.",
+    Setting "theme" Editor Account (Options ["system", "light", "dark"]) (Str "system") "Theme"
+        "Use a dark or light theme, or follow the system theme.",
+    Setting "voice_enabled" Editor Device Switch (Flag False) "Voice"
+        "Transcribe speech on this computer.",
+    Setting "speech_model" Editor Device
+        (Options ["auto", "cohere-transcribe-2.0-nano", "parakeet-ultra", "whisper-large-v3-turbo"])
+        (Str "auto") "Speech model" "Which model to use for local transcription.",
+    Setting "microphone" Editor Device (Words "Input device on this computer") (Str "") "Microphone"
+        "Use this input for speech on this computer.",
+    Setting "share_usage" Editor Account Switch (Flag False) "Usage analytics"
+        "Share which engines, models and settings you use. Never your prompts, code or file names.",
+    Setting "share_crashes" Editor Account Switch (Flag False) "Crash reports"
+        "Share where in the Editor's own code a crash happened. Never your prompts, code or file names.",
+    Setting "speech_language" Editor Account (Words "Language code or auto") (Str "auto")
+        "Speech language" "Use this language for speech model recommendations.",
+    Setting "artisan_system_prompt" Forge Account Switch (Flag True)
+        "System prompt for Artisan Editor"
+        "Include the built-in Artisan Editor instructions when starting an engine.",
+    Setting "memories" Forge Device Switch (Flag True) "Use memories"
+        "Let agents recall and save memories. Off, saved memories stay here but agents can't reach them.",
+    Setting "dark_mode" Editor Account Switch (Flag True) "Dark mode"
+        "Draw the Editor in its dark theme; off draws the light theme.",
+    Setting "font_set" Editor Account (Options ["spline", "system", "artisan"]) (Str "spline")
+        "Fonts"
+        "Choose \"artisan\" for Artisan Neo and Artisan Neo Mono, \"spline\" for Spline Sans and Spline Sans Mono, or \"system\" for the platform's UI and monospace fonts.",
+    Setting "streaming_mode" Editor Account (Options ["smooth", "swift"]) (Str "smooth")
+        "Text Streaming"
+        "How a reply appears while it streams: \"smooth\" fades new text in briefly as it arrives, \"swift\" shows it immediately without reveal animation.",
+    Setting "displayed_artwork" Editor Account
+        (Options ["none", "cherry_blossom", "swallows", "koi", "heron", "jellyfish"]) (Str "none")
+        "Artwork" "Show a grayscale watercolor along the edges of the conversation panel.",
+    Setting "graphics_vsync" Editor Device Switch (Flag True) "Match monitor refresh rate"
+        "Synchronize presentation to the current monitor; with this and the lower refresh rate both off, rendering is uncapped.",
+    Setting "reduced_motion" Editor Account SystemSwitch (Null) "Reduce motion"
+        "Turn off nonessential animation in the Editor; null follows the system's reduced motion setting.",
+    Setting "high_contrast" Editor Account Switch (Flag False) "Higher contrast"
+        "Draw text, borders and focus rings with stronger contrast.",
+    Setting "zoom" Editor Device (Chosen zooms) (Whole 100) "Scaling"
+        "How large the Editor draws everything, in percent of the display's own scale: text, spacing, icons and images grow together, like zooming a page in a browser."]
+
+setting_named : Text → Maybe Setting
+  key ↦ find_first settings (setting ↦ setting.key = key)
+
+superseded : Text → Maybe Text
+  "dark_mode"  ↦ Some "theme"
+  _            ↦ None
+
+switch_in : Text × Maybe Json → Switched
+  _, Some (Flag state)  ↦ Stored state
+  key, None             ↦ Unset (declared key)
+  key, Some _           ↦ Damaged (declared key)
+
+declared : Text → Bool
+  key ↦ setting_named key ▷ (Some setting ↦ setting.fallback = Flag True; None ↦ False)
+
+is_on : Switched → Bool
+  Stored state   ↦ state
+  Unset state    ↦ state
+  Damaged state  ↦ state
+
+checked_setting : Setting × Json → 𝟙 ✗ Failure
+  Setting {key, kind = AgentLimit}, value      ↦ value ▷ (
+      Null    ↦ ();
+      Whole n ↦ n ≥ 1 ∧ n ≤ largest_agent_limit ▷ (True ↦ (); False ✗ bad_limit key);
+      _       ✗ bad_limit key)
+  Setting {key, kind = Switch}, value          ↦ value ▷ (
+      Flag _ ↦ ();
+      _      ✗ bad_request (key ⧺ " takes true or false"))
+  Setting {key, kind = SystemSwitch}, value    ↦ value ▷ (
+      Flag _ ↦ ();
+      Null   ↦ ();
+      _      ✗ bad_request (key ⧺ " takes true, false or null to follow the system"))
+  Setting {key, kind = ModelRules}, value      ↦ model_rules value ▷ (
+      _     ↦ ();
+      ✗ why ✗ bad_request (key ⧺ " takes a model customization set: " ⧺ why.words))
+  Setting {key, kind = Desktops}, value        ↦ preferences_in value ▷ (
+      _             ↦ ();
+      ✗ Unfit _ why ✗ bad_request (key ⧺ " takes remote desktop preferences: " ⧺ why))
+  Setting {key, kind = Assistant}, value       ↦ profile_from (Some value) ▷ (
+      _     ↦ ();
+      ✗ why ✗ bad_request (key ⧺ " takes an assistant profile: " ⧺ why.words))
+  Setting {key, kind = Chosen values}, value   ↦ any values (known ↦ choice_json known = value) ▷ (
+      True  ↦ ();
+      False ✗ bad_request (key ⧺ " takes one of " ⧺ join (map values choice_text) ", "))
+  Setting {key, kind = Options values}, value  ↦ any values (known ↦ Str known = value) ▷ (
+      True  ↦ ();
+      False ✗ bad_request (key ⧺ " takes one of " ⧺ join values ", "))
+  Setting {key, kind = Words hint}, value      ↦ value ▷ (
+      Str _ ↦ ();
+      _     ✗ bad_request (key ⧺ " takes " ⧺ hint))
+
+bad_limit : Text → Failure
+  key ↦ bad_request (key ⧺ " takes a positive whole number up to 4294967295 or null for unlimited")
+
+choice_json : Maybe ℤ → Json
+  Some n  ↦ Whole n
+  None    ↦ Null
+
+choice_text : Maybe ℤ → Text
+  Some n  ↦ decimal n
+  None    ↦ "null"
+
+desktop_styles : Text → Style
+  "Preferences"  ↦ plain_style {
+      filled = [
+          ("quality", Str "Clarity"),
+          ("keyboard", Str "Familiar"),
+          ("bindings", Arr []),
+          ("limit", Str "Unlimited"),
+          ("actual", Flag False)],
+      dropped = [("touch", Str "Direct")],
+      is_strict = True}
+  "Quality"      ↦ plain_style {
+      names = [
+          ("Clarity", "Clarity"),
+          ("Balanced", "Balanced"),
+          ("Competitive", "Competitive"),
+          ("Native", "Native")]}
+  "LayoutKeys"   ↦ plain_style {
+      names = [
+          ("Familiar", "Familiar"),
+          ("AsNative", "Native"),
+          ("Physical", "Physical"),
+          ("Custom", "Custom")]}
+  "Limit"        ↦ plain_style {
+      names =
+          [("Unlimited", "Unlimited"), ("Ten", "Ten"), ("Fifty", "Fifty"), ("Hundred", "Hundred")]}
+  "Touch"        ↦ plain_style {names = [("Direct", "Direct"), ("Trackpad", "Trackpad")]}
+  _              ↦ plain_style
+
+preferences_in : Json → Preferences ✗ Unfit
+  value ↦ decoded value shape desktop_styles
+
+setting_json : Setting → Json
+  setting ↦ Obj [
+      ("key", Str setting.key),
+      ("owner", Str (setting.owner ▷ (Forge ↦ "forge"; Editor ↦ "editor"))),
+      ("scope", Str (setting.scope ▷ (Account ↦ "account"; Device ↦ "device"))),
+      ("kind", Obj (kind_json setting.kind)),
+      ("default", Str (written setting.fallback)),
+      ("label", Str setting.label),
+      ("description", Str setting.description)]
+
+kind_json : SettingKind → List (Text × Json)
+  AgentLimit      ↦ [("type", Str "subagent_limit")]
+  Switch          ↦ [("type", Str "bool")]
+  SystemSwitch    ↦ [("type", Str "system_switch")]
+  ModelRules      ↦ [("type", Str "model_customizations")]
+  Desktops        ↦ [("type", Str "remote_desktops")]
+  Assistant       ↦ [("type", Str "daemon")]
+  Chosen values   ↦ [("type", Str "choice"), ("values", Arr (map values choice_json))]
+  Options values  ↦ [("type", Str "options"), ("values", Arr (map values (one ↦ Str one)))]
+  Words hint      ↦ [("type", Str "text"), ("hint", Str hint)]
+
+test declared from "artisan-api src/settings.rs"
+  "continue_after_restart"  ↦ True
+  "daemon_enabled"          ↦ False

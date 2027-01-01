@@ -1,0 +1,71 @@
+gives SendMessage ⊎, DraftMark ⊎, Steer ⊎, QueuedChange ⊎, NewThread ⊎, ThreadChange ⊎,
+    message_json, message_from, queued_of, message_styles, blank_change, read_as
+
+use std/format/json (Json)
+use std/text/text (take)
+use api/failure (Failure, bad_request, internal)
+use api/thread (Config, Queued, thread_styles)
+use text/spacing (words)
+use wire
+
+Steer = Queue ⊎ Interrupt
+
+DraftMark = DraftMark {scope : Text, revision : ℤ}
+
+SendMessage = SendMessage {
+    id : Text,
+    text : Text,
+    images : List Text,
+    config : Maybe Config,
+    draft : Maybe DraftMark,
+    steer : Steer}
+
+QueuedChange = Reworded {text : Text} ⊎ Place {before : Maybe Text}
+
+NewThread = NewThread {
+    id : Text,
+    project_id : Text,
+    config : Config,
+    title : Maybe Text,
+    parent_thread_id : Maybe Text,
+    spawned_by : Maybe Text}
+
+ThreadChange = ThreadChange {
+    title : Maybe Text,
+    archived : Maybe Bool,
+    config : Maybe Config,
+    read_seq : Maybe ℤ}
+
+longest_preview = 200
+
+blank_change = ThreadChange None None None None
+
+message_styles : Text → Style
+  "SendMessage"   ↦ plain_style {
+      filled = [("images", Arr []), ("steer", Str "queue")],
+      kept = ["config", "draft"]}
+  "QueuedChange"  ↦ (tagged_by "change") {names = [("Reworded", "text")]}
+  "NewThread"     ↦ plain_style {kept = ["title", "parent_thread_id"]}
+  "ThreadChange"  ↦ plain_style {kept = ["title", "archived", "config", "read_seq"]}
+  name            ↦ thread_styles name
+
+message_json : SendMessage → Json
+  message ↦ encoded message shape message_styles
+
+message_from : Text → SendMessage ✗ Failure
+  body ↦ decoded_text body shape message_styles
+      ▷ (✗ Unfit _ why ✗ internal ("decode a queued message: " ⧺ why))
+
+read_as : ∀ A. Json × Shape A → A ✗ Failure
+  value, wanted ↦ decoded value wanted message_styles
+      ▷ (✗ Unfit path why ✗ bad_request (why ⧺ (path ▷ ([] ↦ ""; _ ↦ " at " ⧺ join path "."))))
+
+queued_of : SendMessage → Queued
+  message ↦ Queued message.id (preview_of message.text) (#message.images)
+
+preview_of : Text → Text
+  message ↦ scalars line > longest_preview ▷ (True ↦ take line longest_preview ⧺ "…"; False ↦ line)
+      where line = join (words message) " "
+
+test message_from from "serde_json on artisan-api's SendMessage"
+  "{\"id\":\"a\",\"text\":\"t\",\"config\":null}" ↦ SendMessage "a" "t" [] None None Queue

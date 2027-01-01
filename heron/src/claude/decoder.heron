@@ -233,29 +233,29 @@ changed_to : Maybe Text × Maybe Text × (Text → Event) → List Event
   known, Some seen, event_of  ↦ [event_of seen]   when known ≠ Some seen
   _, _, _                     ↦ []
 
-compaction : Text × Status × Maybe ℤ × Maybe ℤ → Event
+compacting : Text × Status × Maybe ℤ × Maybe ℤ → Event
   key, status, before, after ↦ Shown (Item {
       key,
       parent = None,
       status,
-      kind = Compaction {before, after}})
+      kind = compaction before after})
 
 compaction_started : Decoder × Maybe ℤ → Decoder × List Event
   decoder, before ↦ decoder.compacting ▷ (
       Some _ ↦ (decoder, []);
       None   ↦ next_key decoder "compaction" ▷ (decoder, key ↦
-          (decoder {compacting = Some key}, [compaction key Running before None])))
+          (decoder {compacting = Some key}, [compacting key Running before None])))
 
 compaction_ended : Decoder × Status → Decoder
   decoder, status ↦ decoder.compacting ▷ (
-      Some key ↦ say (decoder {compacting = None}) [compaction key status None None];
+      Some key ↦ say (decoder {compacting = None}) [compacting key status None None];
       None     ↦ decoder)
 
 compacted_to : Decoder × Maybe ℤ × Maybe ℤ → Decoder
   decoder, before, after ↦ (decoder.compacting ▷ (
           Some key ↦ (decoder, key);
           None     ↦ next_key decoder "compaction"))
-      ▷ (decoder, key ↦ say (decoder {compacting = None}) [compaction key Done before after])
+      ▷ (decoder, key ↦ say (decoder {compacting = None}) [compacting key Done before after])
 
 with_reroute : Decoder × Kind × Text → Decoder
   decoder, notice, fallback ↦ (fallback_key decoder.turn ▷ (
@@ -361,6 +361,7 @@ peer_said : Decoder × Maybe Text × Text × Text × Maybe Text → Decoder
           kind = Use {
               tool = AgentMessage {
                   recipient = sender,
+                  target = None,
                   summary = None,
                   text = Inline body,
                   direction = Received},
@@ -415,7 +416,7 @@ with_problem : Decoder × ErrorKind × Text × Bool → Decoder
           key,
           parent = None,
           status = Done,
-          kind = Problem {problem, message, is_retryable}})])
+          kind = Problem {problem, message = Inline message, is_retryable}})])
 
 asked : Decoder × Text × asks.Ask → Decoder
   decoder, key, ask ↦ jobs.started decoder.jobs key ask.name ask.input None ▷ (

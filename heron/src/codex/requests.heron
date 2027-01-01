@@ -153,7 +153,7 @@ later_question : ℤ × Json → Question
                   description = None}))}
 
 is_unasked : Question → Bool
-  question ↦ (question.text ▷ (Inline words ↦ is_blank words; Stored _ ↦ False))
+  question ↦ (question.text ▷ (Inline words ↦ is_blank words; _ ↦ False))
       ∨ (question.options ▷ (
           Rows options   ↦ any options (option ↦ is_blank option.label);
           StoredRows _ _ ↦ False))

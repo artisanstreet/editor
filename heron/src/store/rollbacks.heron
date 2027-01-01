@@ -1,0 +1,34 @@
+gives Rollback ⊎, Checkpoint ⊎, rollback_recorded, rollback_dismissed, store_checkpoint
+
+use std/database/sqlite (Plan, checked_query)
+use sqlite (DbError, SQLite)
+use store/rows (RollbacksCurrentRow)
+use store/tx (Halt, Tx, done, first_of)
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/rollbacks/current.sql" as current_row
+use sqlite "store/sql/rollbacks/dismiss.sql" as dismiss_notice
+use sqlite "store/sql/rollbacks/record.sql" as record_notice
+
+Rollback = Rollback {found : ℤ, restored : ℤ, set_aside : Text, at : ℤ}
+
+Checkpoint = Checkpoint {head : ℤ, rollback : Maybe Rollback}
+
+rollback_recorded : Tx × Rollback → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, rollback ⇒
+      ⇒ done tx (record_notice rollback.found rollback.restored rollback.set_aside rollback.at)
+
+rollback_dismissed : Tx → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx ⇒ ⇒ done tx dismiss_notice
+
+store_checkpoint : Tx → Task (Tx × Checkpoint) ✗ DbError ⊎ Halt needs SQLite
+  tx ⇒
+    (tx, found) ← first_of tx current_row
+    ! (tx, found ▷ (Some row ↦ checkpoint_of row; None ↦ Checkpoint 0 None))
+
+checkpoint_of : RollbacksCurrentRow → Checkpoint
+  RollbacksCurrentRow seq (Some found) (Some restored) (Some set_aside) (Some at)  ↦
+      Checkpoint seq (Some (Rollback found restored set_aside at))
+  RollbacksCurrentRow seq _ _ _ _  ↦ Checkpoint seq None

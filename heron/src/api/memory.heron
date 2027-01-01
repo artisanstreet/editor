@@ -1,0 +1,91 @@
+gives Scope ⊎, MemoryKind ⊎, Memory ⊎, Origin ⊎, Revision ⊎, memory_kind, kind_name, scope_path,
+    memory_json, checked_memory, checked_name, memory_styles
+
+use std/data/list (every, find_first)
+use std/format/json (Json)
+use std/text/text (characters, ends_with, starts_with)
+use api/failure (Failure, bad_request)
+use text/spacing (trimmed, words)
+use wire
+
+Scope = Global ⊎ Project {project : Text}
+
+MemoryKind = AboutUser ⊎ Feedback ⊎ AboutProject ⊎ Reference
+
+Memory = Memory {
+    scope : Scope,
+    name : Text,
+    kind : MemoryKind,
+    description : Text,
+    updated_at : ℤ,
+    body : Text}
+
+Origin = Existing ⊎ Stated {thread : Text} ⊎ Inferred {thread : Text}
+
+Revision = Revision {memory : Memory, origin : Origin}
+
+most_name_bytes = 80
+
+most_description = 200
+
+most_body_bytes = 8 * 1024
+
+kinds = [AboutUser, Feedback, AboutProject, Reference]
+
+kind_name : MemoryKind → Text
+  AboutUser     ↦ "user"
+  Feedback      ↦ "feedback"
+  AboutProject  ↦ "project"
+  Reference     ↦ "reference"
+
+memory_kind : Text → Maybe MemoryKind
+  name ↦ find_first kinds (kind ↦ kind_name kind = name)
+
+law memory_kind
+  ∀ kind : MemoryKind. memory_kind (kind_name kind) = Some kind
+
+scope_path : Scope × Text → Text
+  Global, name           ↦ "/memories/global/" ⧺ name
+  Project project, name  ↦ "/memories/projects/" ⧺ project ⧺ "/" ⧺ name
+
+memory_styles : Text → Style
+  "Scope"       ↦ tagged_by "reach"
+  "MemoryKind"  ↦ plain_style {names = [("AboutUser", "user"), ("AboutProject", "project")]}
+  "Origin"      ↦ tagged_by "kind"
+  _             ↦ plain_style
+
+memory_json : Memory → Json
+  memory ↦ encoded memory shape memory_styles
+
+checked_name : Text → Text ✗ Failure
+  given_name  ↦ name
+      when 1 ≤ #(bytes name)
+          ∧ #(bytes name) ≤ most_name_bytes
+          ∧ every (characters name) is_name_character
+          ∧ ¬ starts_with name "-"
+          ∧ ¬ ends_with name "-"
+      where name = trimmed given_name
+  given_name  ✗ bad_request
+      ("a memory name is 1 to 80 lowercase letters, digits and hyphens, not \"" ⧺ given_name ⧺ "\"")
+
+is_name_character : Char → Bool
+  c ↦ 'a' ≤ c ∧ c ≤ 'z' ∨ '0' ≤ c ∧ c ≤ '9' ∨ c = '-'
+
+checked_memory : Memory → Memory ✗ Failure
+  memory ↦ memory {
+      name = checked_name memory.name,
+      description = checked_description (join (words memory.description) " "),
+      body = checked_body (trimmed memory.body)}
+
+checked_description : Text → Text ✗ Failure
+  ""    ✗ bad_request "a memory description can't be empty"
+  line  ↦ line   when scalars line ≤ most_description
+  line  ✗ bad_request
+      ("a memory description is one line of at most 200 characters; this one has "
+          ⧺ decimal (scalars line))
+
+checked_body : Text → Text ✗ Failure
+  ""    ✗ bad_request "a memory body can't be empty"
+  body  ↦ body   when #(bytes body) ≤ most_body_bytes
+  body  ✗
+      bad_request ("a memory body is at most 8192 bytes; this one has " ⧺ decimal (#(bytes body)))

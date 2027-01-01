@@ -3,7 +3,7 @@ gives Seat ⊎, Pooling ⊎, seat_json, pooling_json
 use std/format/json (Json)
 use api/fields
 
-Seat = Primary ⊎ Pooled Text
+Seat = Primary ⊎ Pooled {account : Text}
 
 Pooling = Included ⊎ Excluded
 

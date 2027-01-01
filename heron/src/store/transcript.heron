@@ -1,0 +1,53 @@
+gives shown_kind, can_reuse_shown
+
+use activity (drawn_input, drawn_line, drawn_other_input)
+use api/thread (StoredItem)
+use content (Content, Rows)
+use item (Approval, FileChange, Kind, Request, Status, Tool, ToolOutput, is_settled)
+use store/parts (content_bytes)
+
+shown_kind : StoredItem → Kind
+  item ↦ item.kind ▷ (
+      Use _ _ _ _ _ ↦ item.kind when shows_approval item;
+      Use tool title output exit_code approval ↦ Use (shown_tool tool title) title
+          (output ▷ (Some printed ↦ Some (printed {text = elided printed.text ""}); None ↦ None))
+          exit_code (approval ▷ (Some asked ↦ Some (settled_approval asked); None ↦ None));
+      kind          ↦ kind)
+
+can_reuse_shown : StoredItem × StoredItem → Bool
+  item, previous ↦ item.kind = previous.kind ∧ shows_approval item = shows_approval previous
+
+shows_approval : StoredItem → Bool
+  item ↦ item.kind ▷ (
+      Use {approval = Some asked} ↦
+          item.status = AwaitingUser ∨ asked.decision = None ∧ ¬ is_settled item.status;
+      _                           ↦ False)
+
+elided : Content × Text → Content
+  Elided shown size, _  ↦ Elided shown size
+  Inline body, shown    ↦ Inline body   when body = shown
+  content, shown        ↦ Elided shown (content_bytes content)
+
+elided_some : Maybe Content × Text → Maybe Content
+  Some content, shown  ↦ Some (elided content shown)
+  None, _              ↦ None
+
+settled_approval : Approval → Approval
+  approval ↦ approval {
+      request = approval.request ▷ (
+          RunCommand command cwd ↦ RunCommand (elided command "") cwd;
+          Act description        ↦ Act (elided description "");
+          ChangeFile             ↦ ChangeFile),
+      reason = elided_some approval.reason ""}
+
+shown_tool : Tool × Maybe Text → Tool
+  Shell (Inline command) cwd is_background is_watch, _  ↦
+      Shell (elided (Inline command) (drawn_line command)) cwd is_background is_watch
+  Edit (Rows changes), _           ↦
+      Edit (Rows (map changes (change ↦ change {patch = elided_some change.patch ""})))
+  Mcp server tool input, _         ↦
+      Mcp server tool (elided_some input (drawn_input server tool input))
+  Workflow name input progress, _  ↦ Workflow name (elided_some input "") progress
+  Other name (Some input), title   ↦
+      Other name (Some (elided input (drawn_other_input name title input)))
+  tool, _                          ↦ tool

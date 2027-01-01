@@ -1,0 +1,283 @@
+gives Range ⊎, is_content_id, check_size, check_stored, stored_text, body_of, read_range,
+    content_range, kept_source, kept_body, owned_by, edits_of, collected, damaged, most_source_bytes
+
+use std/data/array (every_item)
+use std/data/bytes (joined)
+use std/data/list (any)
+use std/number/integer (smaller)
+use std/database/sqlite (Plan, checked_query)
+use sqlite (DbError, SQLite)
+use api/change (EditTotals)
+use api/failure (Failure, bad_request, internal, not_found)
+use content (Content, Ref, reference)
+use store/content/diff (edit_totals, with_totals)
+use store/rows (
+    BytesRow, ChunkRow, ContentChunkStartRow, ContentOwnedRow, ContentUnreferencedRow, EditsRow,
+    FoundRow)
+use store/tx (Halt, Tx, as_it_is, asked, done, first_of, given_back, halted, stopped, time_of)
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/content/all_chunks.sql" as all_chunks
+use sqlite "store/sql/content/bytes.sql" as size_of
+use sqlite "store/sql/content/chunk_start.sql" as chunk_start
+use sqlite "store/sql/content/chunks.sql" as chunks_within
+use sqlite "store/sql/content/delete_unreferenced.sql" as delete_unreferenced
+use sqlite "store/sql/content/diff_totals.sql" as diff_totals
+use sqlite "store/sql/content/disown.sql" as disown
+use sqlite "store/sql/content/exists.sql" as is_known
+use sqlite "store/sql/content/exists_with_size.sql" as is_exact
+use sqlite "store/sql/content/insert.sql" as insert_source
+use sqlite "store/sql/content/insert_chunk.sql" as insert_chunk
+use sqlite "store/sql/content/insert_diff_totals.sql" as insert_diff_totals
+use sqlite "store/sql/content/own.sql" as own
+use sqlite "store/sql/content/owned.sql" as owned
+use sqlite "store/sql/content/unreferenced.sql" as unreferenced
+
+Range = Range {id : Text, start : ℤ, end : ℤ, total : ℤ, text : Text}
+
+most_source_bytes = 64 * 1024 * 1024
+
+chunk_bytes = 32 * 1024
+
+usual_range_bytes = 64 * 1024
+
+most_range_bytes = 4 * 1024 * 1024
+
+grace = 24 * 60 * 60 * 1000
+
+most_collected_bytes = 16 * 1024 * 1024
+
+is_content_id : Text → Bool
+  id ↦ #b = 64 ∧ every_item b (byte ↦ 48 ≤ byte ∧ byte ≤ 57 ∨ 97 ≤ byte ∧ byte ≤ 102)
+      where b = bytes id
+
+damaged : Text × Text → Failure
+  id, damage ↦ internal ("stored content " ⧺ id ⧺ " is damaged: " ⧺ damage)
+
+missing : Text → Failure
+  id ↦ not_found ("content " ⧺ id ⧺ " is no longer stored")
+
+invalid_id : Text → Failure
+  id ↦ bad_request (id ⧺ " is not a content identity")
+
+check_size : ℤ → 𝟙 ✗ Failure
+  size  ✗ bad_request ("the text is " ⧺ decimal size ⧺ " bytes; the limit is 64 MiB")
+      when size > most_source_bytes
+  _     ↦ ()
+
+check_stored : Tx × List Content → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, []                    ⇒ ! tx
+  tx, Stored source ∷ rest  ⇒
+    tx ← check_source tx source
+    ⇒ check_stored tx rest
+  tx, _ ∷ rest ⇒ ⇒ check_stored tx rest
+
+check_source : Tx × Ref → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, source   when ¬ is_content_id source.id ⇒ ✗ Halt tx (invalid_id source.id)
+  tx, source  ⇒
+    (tx, found) ← first_of tx (is_exact source.id source.bytes source.lines)
+    ⇒ confirmed tx found source.id
+
+confirmed : Tx × Maybe FoundRow × Text → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, Some (FoundRow True), _  ⇒ ! tx
+  tx, _, id                    ⇒
+      ⇒ stopped tx (bad_request ("content " ⧺ id ⧺ " is unknown or does not match its reference"))
+
+stored_text : Tx × Ref → Task (Tx × Text) ✗ DbError ⊎ Halt needs SQLite
+  tx, source   when ¬ is_content_id source.id ⇒ ✗ Halt tx (invalid_id source.id)
+  tx, source  ⇒
+    (tx, rows) ← asked tx (all_chunks source.id source.bytes)
+    tx         ← known_source tx rows source
+    ⇒ assembled tx source (whole rows 0 [])
+
+known_source : Tx × List ChunkRow × Ref → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, _ ∷ _, _    ⇒ ! tx
+  tx, [], source  ⇒
+    (tx, found) ← first_of tx (size_of source.id)
+    chosen      = found ▷ (
+        None                 ↦ stopped tx (missing source.id);
+        Some (BytesRow size) ↦ matching_size tx source size)
+    ⇒ chosen
+
+matching_size : Tx × Ref × ℤ → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, source, size   when size = source.bytes ⇒ ! tx
+  tx, source, _  ⇒ ✗ Halt tx (damaged source.id "its reference does not match the stored bytes")
+
+whole : List ChunkRow × ℤ × List (Array Byte) → Maybe (List (Array Byte))
+  [], _, seen           ↦ Some (reverse seen)
+  row ∷ rest, at, seen  ↦ whole rest (at + #row.data) (row.data ∷ seen)   when row.start = at
+  _, _, _               ↦ None
+
+assembled : Tx × Ref × Maybe (List (Array Byte)) → Task (Tx × Text) ✗ DbError ⊎ Halt needs SQLite
+  tx, source, None        ⇒ ✗ Halt tx (damaged source.id "its chunks have a gap")
+  tx, source, Some parts  ⇒ ⇒ read_out tx source (joined parts)
+
+read_out : Tx × Ref × Array Byte → Task (Tx × Text) ✗ DbError ⊎ Halt needs SQLite
+  tx, source, b   when #b ≠ source.bytes ⇒ ✗ Halt tx (damaged source.id "a range is incomplete")
+  tx, source, b  ⇒
+    chosen = text_of_bytes b ▷ (
+        Some body ↦ given_back tx body;
+        None      ↦ halted tx (damaged source.id "a chunk is not UTF-8"))
+    ⇒ chosen
+
+body_of : Tx × Content → Task (Tx × Text) ✗ DbError ⊎ Halt needs SQLite
+  tx, Inline body     ⇒ ! (tx, body)
+  tx, Stored source   ⇒ ⇒ stored_text tx source
+  tx, Elided shown _  ⇒ ! (tx, shown)
+
+content_range : Tx × Text × ℤ × Maybe ℤ → Task (Tx × Maybe Range) ✗ DbError ⊎ Halt needs SQLite
+  tx, id, _, _   when ¬ is_content_id id ⇒ ✗ Halt tx (invalid_id id)
+  tx, _, _, Some limit
+      when limit < 4 ∨ limit > most_range_bytes ⇒ ⇒
+          halted tx
+              (bad_request
+                  ("a range of " ⧺ decimal limit ⧺ " bytes is outside 4..="
+                      ⧺ decimal most_range_bytes))
+  tx, id, offset, limit  ⇒
+    (tx, found) ← first_of tx (size_of id)
+    chosen      = found ▷ (
+        None                 ↦ given_back tx None;
+        Some (BytesRow size) ↦ some_range tx id size offset (limit ▷ (
+            Some most ↦ most;
+            None      ↦ usual_range_bytes)))
+    ⇒ chosen
+
+some_range : Tx × Text × ℤ × ℤ × ℤ → Task (Tx × Maybe Range) ✗ DbError ⊎ Halt needs SQLite
+  tx, id, total, offset, limit ⇒
+    (tx, range) ← read_range tx id total offset limit
+    ! (tx, Some range)
+
+read_range : Tx × Text × ℤ × ℤ × ℤ → Task (Tx × Range) ✗ DbError ⊎ Halt needs SQLite
+  tx, id, total, offset, _
+      when offset > total ⇒ ✗ Halt tx
+          (bad_request
+              ("offset " ⧺ decimal offset ⧺ " is past the end of content " ⧺ id ⧺ ", which has "
+                  ⧺ decimal total))
+  tx, id, total, offset, _   when offset = total ⇒ ! (tx, Range id total total total "")
+  tx, id, total, offset, limit  ⇒
+    (tx, found) ← first_of tx (chunk_start id offset)
+    start       = found ▷ (Some (ContentChunkStartRow at) ↦ at; None ↦ 0)
+    (tx, rows)  ← asked tx (chunks_within id start (offset + limit))
+    ⇒ cut_range tx id total offset limit start (whole rows start [])
+
+cut_range : Tx × Text × ℤ × ℤ × ℤ × ℤ × Maybe (List (Array Byte)) → Task (Tx × Range)
+    ✗ DbError ⊎ Halt needs SQLite
+  tx, id, _, _, _, _, None                         ⇒
+      ⇒ halted tx (damaged id "its chunks have a gap")
+  tx, id, _, _, _, _, Some []                      ⇒ ✗ Halt tx (damaged id "a chunk is missing")
+  tx, id, total, offset, limit, start, Some parts  ⇒
+    b      = joined parts
+    from   = boundary_at b (offset - start)
+    until  = boundary_at b (smaller (from + limit) (#b))
+    chosen = start + #b < smaller total (start + from + limit) ▷ (
+        True  ↦ halted tx (damaged id "a range is incomplete");
+        False ↦ ranged tx id total (start + from) (part b from (until - from)))
+    ⇒ chosen
+
+ranged : Tx × Text × ℤ × ℤ × Array Byte → Task (Tx × Range) ✗ DbError ⊎ Halt needs SQLite
+  tx, id, total, start, b ⇒
+    chosen = text_of_bytes b ▷ (
+        Some body ↦ given_back tx (Range id start (start + #b) total body);
+        None      ↦ halted tx (damaged id "a chunk is not UTF-8"))
+    ⇒ chosen
+
+boundary_at : Array Byte × ℤ → ℤ
+  b, at  ↦ at                       when at ≤ 0 ∨ at ≥ #b
+  b, at  ↦ boundary_at b (at - 1)   when 128 ≤ item_at b at ∧ item_at b at < 192
+  _, at  ↦ at
+
+kept_body : Tx × Content → Task (Tx × Content) ✗ DbError ⊎ Halt needs SQLite
+  tx, Inline body ⇒
+    source = reference body
+    tx     ← kept_source tx source (bytes body)
+    ! (tx, Stored source)
+  tx, content ⇒ ! (tx, content)
+
+kept_source : Tx × Ref × Array Byte → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, source, b ⇒
+    (tx, found) ← first_of tx (is_known source.id)
+    chosen      = found ▷ (Some (FoundRow True) ↦ as_it_is tx; _ ↦ added_source tx source b)
+    ⇒ chosen
+
+added_source : Tx × Ref × Array Byte → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, source, b ⇒
+    (tx, at) = time_of tx
+    tx       ← done tx (insert_source source.id source.bytes source.lines (Some at))
+    ⇒ added_chunks tx source.id b 0
+
+added_chunks : Tx × Text × Array Byte × ℤ → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, _, b, at   when at ≥ #b ⇒ ! tx
+  tx, id, b, at  ⇒
+    end = boundary_at b (smaller (at + chunk_bytes) (#b))
+    tx  ← done tx (insert_chunk id at (part b at (end - at)))
+    ⇒ added_chunks tx id b end
+
+owned_by : Tx × Text × List Text × Bool → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, item, wanted, True   ⇒ ⇒ each_owned tx item wanted
+  tx, item, wanted, False  ⇒
+    (tx, rows) ← asked tx (owned item)
+    before     = map rows (ContentOwnedRow id ↦ id)
+    tx         ← each_disowned tx item (without before wanted)
+    ⇒ each_owned tx item (without wanted before)
+
+without : List Text × List Text → List Text
+  ids, others ↦ keep ids (id ↦ ¬ any others (other ↦ other = id))
+
+each_owned : Tx × Text × List Text → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, _, []            ⇒ ! tx
+  tx, item, id ∷ rest  ⇒
+    tx ← done tx (own item id)
+    ⇒ each_owned tx item rest
+
+each_disowned : Tx × Text × List Text → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, _, []            ⇒ ! tx
+  tx, item, id ∷ rest  ⇒
+    tx ← done tx (disown item id)
+    ⇒ each_disowned tx item rest
+
+edits_of : Tx × List Content × EditTotals → Task (Tx × EditTotals) ✗ DbError ⊎ Halt needs SQLite
+  tx, [], totals              ⇒ ! (tx, totals)
+  tx, content ∷ rest, totals  ⇒
+    picked      = content ▷ (
+        Stored source ↦ stored_edits tx source;
+        Inline body   ↦ given_back tx (edit_totals body);
+        Elided _ _    ↦ given_back tx (EditTotals 0 0))
+    (tx, found) ← picked
+    ⇒ edits_of tx rest (with_totals totals found)
+
+stored_edits : Tx × Ref → Task (Tx × EditTotals) ✗ DbError ⊎ Halt needs SQLite
+  tx, source ⇒
+    (tx, known) ← first_of tx (diff_totals source.id)
+    chosen      = known ▷ (
+        Some (EditsRow added removed) ↦ given_back tx (EditTotals added removed);
+        None                          ↦ counted_edits tx source)
+    ⇒ chosen
+
+counted_edits : Tx × Ref → Task (Tx × EditTotals) ✗ DbError ⊎ Halt needs SQLite
+  tx, source ⇒
+    (tx, body) ← stored_text tx source
+    totals     = edit_totals body
+    tx         ← done tx (insert_diff_totals source.id totals.added totals.removed)
+    ! (tx, totals)
+
+collected : Tx → Task (Tx × ℤ) ✗ DbError ⊎ Halt needs SQLite
+  tx ⇒
+    (tx, at)   = time_of tx
+    (tx, rows) ← asked tx (unreferenced (at - grace))
+    chosen     = within_batch rows 0
+    tx         ← each_deleted tx chosen
+    ! (tx, #chosen)
+
+within_batch : List ContentUnreferencedRow × ℤ → List Text
+  [], _          ↦ []
+  row ∷ rest, n  ↦ row.id ∷ within_batch rest (n + row.bytes)
+      when n = 0 ∨ n + row.bytes ≤ most_collected_bytes
+  _, _           ↦ []
+
+each_deleted : Tx × List Text → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, []         ⇒ ! tx
+  tx, id ∷ rest  ⇒
+    tx ← done tx (delete_unreferenced id)
+    ⇒ each_deleted tx rest

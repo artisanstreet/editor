@@ -1,0 +1,85 @@
+gives Prompt ⊎, PromptEdit ⊎, Draft ⊎, prompt_known, prompt_saved, PromptSaved ⊎, draft_known,
+    draft_saved, draft_cleared
+
+use std/database/sqlite (Plan, checked_query)
+use std/format/json (Json)
+use sqlite (DbError, SQLite)
+use json (written)
+use store/rows (SettingsDraftRow, SettingsPromptRow, VersionRow)
+use store/settings (readable, setting_saved)
+use store/tx (Halt, Tx, as_it_is, done, first_of, given_back, granted, time_of)
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/settings/clear_draft.sql" as clear_draft
+use sqlite "store/sql/settings/draft.sql" as draft_row
+use sqlite "store/sql/settings/prompt.sql" as prompt_row
+use sqlite "store/sql/settings/save_prompt_version.sql" as save_version
+use sqlite "store/sql/settings/set_draft.sql" as set_draft
+
+Prompt = Prompt {text : Maybe Text, version : ℤ}
+
+PromptEdit = PromptEdit {base : ℤ, text : Text}
+
+PromptSaved = Kept ℤ ⊎ Overtaken ℤ
+
+Draft = Draft {revision : ℤ, body : Json}
+
+prompt_known : Tx → Task (Tx × Prompt) ✗ DbError ⊎ Halt needs SQLite
+  tx ⇒
+    (tx, found) ← first_of tx prompt_row
+    chosen      = found ▷ (Some row ↦ prompt_from tx row; None ↦ given_back tx (Prompt None 0))
+    ⇒ chosen
+
+prompt_from : Tx × SettingsPromptRow → Task (Tx × Prompt) ✗ DbError ⊎ Halt needs SQLite
+  tx, row ⇒
+    (tx, value) ← granted tx (_ ↦ row.text ▷ (Some body ↦ readable body; None ↦ Null))
+    ! (tx, Prompt (value ▷ (Str words ↦ Some words; _ ↦ None)) row.version)
+
+prompt_saved : Tx × PromptEdit → Task (Tx × PromptSaved) ✗ DbError ⊎ Halt needs SQLite
+  tx, edit ⇒
+    (tx, prompt) ← prompt_known tx
+    chosen       = prompt.version = edit.base ▷ (
+        True  ↦ prompt_replaced tx edit;
+        False ↦ given_back tx (Overtaken prompt.version))
+    ⇒ chosen
+
+prompt_replaced : Tx × PromptEdit → Task (Tx × PromptSaved) ✗ DbError ⊎ Halt needs SQLite
+  tx, edit ⇒
+    (tx, at) = time_of tx
+    version  = edit.base + 1
+    tx       ← done tx (save_version version edit.text at)
+    (tx, _)  ← setting_saved tx "global_prompt" (Str edit.text)
+    (tx, _)  ← setting_saved tx "global_prompt_version" (Whole version)
+    ! (tx, Kept version)
+
+draft_known : Tx × Text → Task (Tx × Draft) ✗ DbError ⊎ Halt needs SQLite
+  tx, scope ⇒
+    (tx, found) ← first_of tx (draft_row scope)
+    chosen      = found ▷ (Some row ↦ draft_from tx row; None ↦ given_back tx (Draft 0 Null))
+    ⇒ chosen
+
+draft_from : Tx × SettingsDraftRow → Task (Tx × Draft) ✗ DbError ⊎ Halt needs SQLite
+  tx, row ⇒
+    (tx, body) ← granted tx (_ ↦ readable row.body)
+    ! (tx, Draft row.revision body)
+
+draft_saved : Tx × Text × Draft → Task (Tx × (Bool × Draft)) ✗ DbError ⊎ Halt needs SQLite
+  tx, scope, asked ⇒
+    (tx, current) ← draft_known tx scope
+    chosen        = current.revision ≠ asked.revision ▷ (
+        True  ↦ given_back tx (False, current);
+        False ↦ current.body = asked.body ▷ (
+            True  ↦ given_back tx (True, current);
+            False ↦ draft_replaced tx scope (Draft (current.revision + 1) asked.body)))
+    ⇒ chosen
+
+draft_replaced : Tx × Text × Draft → Task (Tx × (Bool × Draft)) ✗ DbError ⊎ Halt needs SQLite
+  tx, scope, draft ⇒
+    tx ← done tx (set_draft scope (written draft.body) draft.revision)
+    ! (tx, (True, draft))
+
+draft_cleared : Tx × Maybe (Text × ℤ) → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, Some (scope, revision)  ⇒ ⇒ done tx (clear_draft scope revision)
+  tx, None                    ⇒ ! tx

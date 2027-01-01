@@ -156,7 +156,7 @@ asked_later : Asks × Items × Text × Maybe Text × List Question → Change
 
 words_of : Content → Text
   Inline words  ↦ words
-  Stored _      ↦ ""
+  _             ↦ ""
 
 answered : Asks × Items × Text × Given → Change
   asks, items, key, Decided decision  ↦ gates_at asks key ▷ (
@@ -278,7 +278,7 @@ queue_of : List (0‥9) → Change
   ids ↦ fold ids (unchanged no_asks no_items) (change, id ↦
       after change
           (gated change.asks change.items "gate" None ChangeFile None (Whole id) Deciding
-              ListAgents))
+              (towards ListAgents [])))
 
 after : Change × Change → Change
   before, change ↦

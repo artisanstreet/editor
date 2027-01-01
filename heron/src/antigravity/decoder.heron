@@ -176,7 +176,7 @@ compaction_item : Compacting × Status × Maybe ℤ → Event
       key = compacting.key,
       parent = None,
       status,
-      kind = Compaction {before = compacting.before, after}})
+      kind = compaction compacting.before after})
 
 compaction_over : Decoder × Status × Maybe ℤ → Decoder
   decoder, status, after ↦ decoder.compacting ▷ (
@@ -239,7 +239,7 @@ message : Text × Status × Text × Phase → Event
       key,
       parent = None,
       status,
-      kind = Message {text = words, phase}})
+      kind = Message {text = Inline words, phase}})
 
 text_taken : Decoder → Decoder × Maybe Writing
   decoder ↦ (notices.held decoder.filter ▷ (
@@ -425,7 +425,7 @@ form : Decoder × Json × Maybe Text × List (Text × Json) × Maybe Text × ℤ
                           status = Done,
                           kind = Problem {
                               problem = Execution,
-                              message = why,
+                              message = Inline why,
                               is_retryable = False}})]);
               asked ↦
                   (call ▷ (Some key ↦ key; None ↦ "form:" ⧺ decimal decoder.texts)) ▷ (key ↦

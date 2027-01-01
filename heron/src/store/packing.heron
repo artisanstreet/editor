@@ -1,0 +1,170 @@
+gives Weight ⊎, Made ⊎, packed_kind, check_metadata, source_texts
+
+use std/data/list (any, flat_map, try_fold, try_map)
+use std/data/map as maps
+use std/data/map (Map)
+use std/format/json (Json)
+use api/failure (Failure, bad_request)
+use content (Content, Ref, Rows, gathered, reference)
+use item (Answer, Choice, FileChange, Kind, PlanStep, Question, StepStatus, Tool, item_styles)
+use json (written)
+use store/parts (content_bytes)
+use wire (encoded)
+
+Weight = Weight {authored : ℤ, structural : ℤ}
+
+Made = Made {source : Ref, records : List Text, depends : List Text, weight : Weight}
+
+Load = Load {weight : Weight, depends : List Text}
+
+Packed A = Packed {rows : Rows A, load : Load, made : List Made}
+
+most_bytes = 64 * 1024 * 1024
+
+most_field_bytes = 4096
+
+most_field_entries = 256
+
+most_record_bytes = 64 * 1024
+
+nothing = Load (Weight 0 0) []
+
+packed_kind : Kind × Map Text Weight → Kind × List Made ✗ Failure
+  Plan steps proposal approval, known                        ↦
+      (Plan packed.rows proposal approval, packed.made)
+      where packed = packed_rows steps shape known (step ↦ text_load step.text)
+  Use (Edit changes) title output exit_code approval, known  ↦
+      (Use (Edit packed.rows) title output exit_code approval, packed.made)
+      where packed = packed_rows changes shape known (change ↦ some_load change.patch)
+  Asked is_blocking questions answers told, known            ↦
+      (Asked is_blocking asked.rows chosen told, nested ⧺ asked.made ⧺ answer_made)
+      where (inner, nested)       = packed_questions questions known,
+            (replied, given_made) = packed_answers answers known,
+            known_now             = with_made known (nested ⧺ given_made),
+            asked                 =
+                packed_rows inner shape known_now (question ↦ question_load question known_now),
+            (chosen, outer_made)  = packed_given replied known_now,
+            answer_made           = given_made ⧺ outer_made
+  kind, _  ↦ (kind, [])
+
+with_made : Map Text Weight × List Made → Map Text Weight
+  known, made ↦ fold made known (found, one ↦ maps.put found one.source.id one.weight)
+
+packed_questions : Rows Question × Map Text Weight → Rows Question × List Made ✗ Failure
+  Rows questions, known  ↦
+      (Rows (map pairs (question, _ ↦ question)), flat_map pairs (_, made ↦ made))
+      where pairs = try_map questions (question ↦ packed_options question known)
+  stored, _              ↦ (stored, [])
+
+packed_options : Question × Map Text Weight → Question × List Made ✗ Failure
+  question, known ↦ (question {options = packed.rows}, packed.made)
+      where packed =
+                packed_rows question.options shape known (choice ↦ some_load choice.description)
+
+question_load : Question × Map Text Weight → Load ✗ Failure
+  question, known ↦ joint (text_load question.text) (rows_load question.options known)
+
+rows_load : Rows Choice × Map Text Weight → Load
+  StoredRows source _, known  ↦ Load (weight_of known source.id) [source.id]
+  Rows choices, _             ↦
+      fold choices nothing (load, choice ↦ joint load (some_load choice.description))
+
+weight_of : Map Text Weight × Text → Weight
+  known, id ↦ maps.find known id ▷ (Some weight ↦ weight; None ↦ Weight 0 0)
+
+packed_answers : Maybe (Rows (Maybe Answer)) × Map Text Weight
+    → Maybe (Rows (Maybe Answer)) × List Made ✗ Failure
+  Some (Rows answers), known  ↦
+      (Some (Rows (map pairs (answer, _ ↦ answer))), flat_map pairs (_, made ↦ made))
+      where pairs = try_map answers (answer ↦ packed_answer answer known)
+  answers, _                  ↦ (answers, [])
+
+packed_answer : Maybe Answer × Map Text Weight → Maybe Answer × List Made ✗ Failure
+  Some (Chosen ids), known  ↦ (Some (Chosen packed.rows), packed.made)
+      where packed = packed_rows ids shape known (_ ↦ nothing)
+  answer, _                 ↦ (answer, [])
+
+packed_given : Maybe (Rows (Maybe Answer)) × Map Text Weight
+    → Maybe (Rows (Maybe Answer)) × List Made ✗ Failure
+  Some answers, known  ↦ (Some packed.rows, packed.made)
+      where packed = packed_rows answers shape known (answer ↦ answer_load answer known)
+  None, _              ↦ (None, [])
+
+answer_load : Maybe Answer × Map Text Weight → Load
+  Some (Chosen (StoredRows source _)), known  ↦ Load (weight_of known source.id) [source.id]
+  Some (Typed body), _  ↦ Load (Weight (#(bytes body)) 0) []
+  _, _                  ↦ nothing
+
+text_load : Content → Load
+  Stored source  ↦ Load (Weight source.bytes 0) [source.id]
+  content        ↦ Load (Weight (content_bytes content) 0) []
+
+some_load : Maybe Content → Load
+  Some content  ↦ text_load content
+  None          ↦ nothing
+
+joint : Load × Load → Load
+  a, b ↦ Load
+      (Weight (a.weight.authored + b.weight.authored) (a.weight.structural + b.weight.structural))
+      (a.depends ⧺ b.depends)
+
+packed_rows : ∀ A. Rows A × Shape A × Map Text Weight × (A → Load ✗ Failure) → Packed A ✗ Failure
+  StoredRows source count, _, known, _  ↦
+      Packed (StoredRows source count) (Load (weight_of known source.id) [source.id]) []
+  Rows rows, wanted, _, load_of         ↦ kept_or_stored rows records load
+      where records = try_map rows (row ↦ checked_record (encoded row wanted item_styles)),
+            load    = try_fold rows nothing (sum, row ↦ joint sum (load_of row))
+
+checked_record : Json → Text ✗ Failure
+  value ↦ check_metadata value "" ▷ (_ ↦ sized_record (written value))
+
+sized_record : Text → Text ✗ Failure
+  record  ✗ bad_request
+      ("a collection record is " ⧺ decimal (#(bytes record))
+          ⧺ " bytes; the limit is 64 KiB, so authored text needs a source reference")
+      when #(bytes record) > most_record_bytes
+  record  ↦ record
+
+kept_or_stored : ∀ A. List A × List Text × Load → Packed A ✗ Failure
+  rows, records, load ↦ gathered (Rows records) (record ↦ Str record) ▷ (
+      _ ✗ bad_request ("the collection's data is " ⧺ decimal total ⧺ " bytes; the limit is 64 MiB")
+          when total > most_bytes;
+      _ ↦ Packed (Rows rows) load [] when #rows ≤ 64 ∧ size + 1 ≤ most_record_bytes;
+      _ ↦ Packed (StoredRows source (#rows)) (Load weight [source.id]) [Made source records
+          (unique load.depends) weight])
+      where size   = fold records 0 (sum, record ↦ sum + #(bytes record) + 1),
+            total  = size + load.weight.authored + load.weight.structural,
+            source = reference (join (map records (record ↦ record ⧺ "\n")) ""),
+            weight = Weight load.weight.authored (load.weight.structural + size)
+
+unique : List Text → List Text
+  ids ↦ maps.keys (fold ids maps.empty (seen, id ↦ maps.put seen id ()))
+
+source_texts : List Made → List (Ref × Text)
+  made ↦ map made (one ↦ (one.source, join (map one.records (record ↦ record ⧺ "\n")) ""))
+
+check_metadata : Json × Text → 𝟙 ✗ Failure
+  Str body, key   ✗ bad_request
+      ("metadata field " ⧺ key ⧺ " is " ⧺ decimal (#(bytes body)) ⧺ " bytes; the limit is 4 KiB")
+      when #(bytes body) > most_field_bytes ∧ ¬ any authored_fields (name ↦ name = key)
+  Arr items, key  ✗
+      bad_request ("field " ⧺ key ⧺ " has " ⧺ decimal (#items) ⧺ " entries; the limit is 256")
+      when #items > most_field_entries
+  Arr items, key  ↦ try_fold items () (_, item ↦ check_metadata item key)
+  Obj members, _  ↦ try_fold members () (_, (key, value) ↦ check_metadata value key)
+  _, _            ↦ ()
+
+authored_fields = [
+    "text", "answer_text", "description", "prompt", "result", "proposal", "caption", "message",
+    "command", "input", "diff", "reason", "summary"]
+
+law packed_kind
+  ∀ count : 60‥70. packed_kind (Plan (Rows (steps count)) None None) maps.empty ▷ (
+      Plan (Rows rows) _ _, []              ↦ count ≤ 64 ∧ #rows = count;
+      Plan (StoredRows source n) _ _, [one] ↦
+          count > 64 ∧ n = count ∧ one.source = source ∧ #one.records = count;
+      _ ↦ False;
+      ✗ _ ↦ False)
+
+steps : ℤ → List PlanStep
+  n ↦ n ≤ 0 ▷ (True ↦ []; False ↦ PlanStep (Inline (decimal n)) StepDone ∷ steps (n - 1))

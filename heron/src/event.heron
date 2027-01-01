@@ -1,5 +1,5 @@
-gives Event ⊎, SlashCommand ⊎, Target ⊎, Usage ⊎, Issue ⊎, Trouble ⊎, Outcome ⊎, Retry ⊎, no_usage,
-    through, command_json, event_json, outcome_json
+gives Event ⊎, SlashCommand ⊎, Target ⊎, Usage ⊎, Issue ⊎, Outcome ⊎, Retry ⊎, no_usage, through,
+    command_json, event_json, outcome_json
 
 use std/format/json (Json)
 use item
@@ -29,8 +29,7 @@ Usage        = Usage {
     context_used : Maybe ℤ,
     context_window : Maybe ℤ,
     cost : Maybe F64}
-Issue        = Issue {name : Text, trouble : Trouble}
-Trouble      = NeedsSignIn ⊎ NotStarted ⊎ NoAnswer
+Issue        = Issue {name : Text, trouble : ServerProblem}
 Outcome      = Succeeded ⊎ Stopped ⊎ Refused ⊎ Broken {message : Text, retry : Maybe Retry}
 Retry        = Overloaded ⊎ SignIn ⊎ AfterReset (Maybe ℤ)
 
@@ -112,6 +111,7 @@ issue_json : Issue → Json
           "problem",
           Str (issue.trouble ▷ (
               NeedsSignIn ↦ "needs_sign_in";
+              NeedsToken  ↦ "needs_token";
               NotStarted  ↦ "failed";
               NoAnswer    ↦ "no_answer")))]
 

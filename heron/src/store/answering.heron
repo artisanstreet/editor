@@ -1,0 +1,176 @@
+gives AgentQuestion ⊎, question_answered, answers_checked, open_questions, questions_closed,
+    child_requests, ChildRequests ⊎, collections_resolved, open_question
+
+use std/data/list (zip, try_map)
+use std/database/sqlite (Plan, checked_query)
+use sqlite (DbError, SQLite)
+use api/failure (Failure, bad_request, conflicting, not_found)
+use api/thread (StoredItem)
+use content (Content, Rows)
+use item (Answer, Kind, Question, Status, is_settled)
+use store/answers (answer_words, check_answers, same_answers)
+use store/collection (hydrated, questions_of, replies_of)
+use store/content (body_of)
+use store/items (item_found, item_of_row, item_saved)
+use store/recording (new_item)
+use store/rows (ItemRow)
+use store/runs (activity_marked)
+use store/sending (message_inserted)
+use store/tx (Halt, Tx, allowed, as_it_is, asked, given_back, granted, halted)
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/items/child_requests.sql" as request_rows
+use sqlite "store/sql/items/open_questions.sql" as question_rows
+
+AgentQuestion = AgentQuestion {id : Text, is_blocking : Bool, questions : List Question}
+
+ChildRequests = ChildRequests {questions : List AgentQuestion, needs_approval : Bool}
+
+needed_question : Tx × Text → Task (Tx × StoredItem) ✗ DbError ⊎ Halt needs SQLite
+  tx, id ⇒
+    (tx, found) ← item_found tx id
+    chosen      = found ▷ (
+        Some item ↦ given_back tx item;
+        None      ↦ halted tx (not_found "the item does not exist"))
+    ⇒ chosen
+
+answers_checked : Tx × Text × List (Maybe Answer) → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, id, answers ⇒
+    (tx, item)      ← needed_question tx id
+    (tx, questions) ← asked_in tx item
+    ⇒ allowed tx (_ ↦ check_answers questions answers)
+
+asked_in : Tx × StoredItem → Task (Tx × List Question) ✗ DbError ⊎ Halt needs SQLite
+  tx, item ⇒
+    chosen = item.kind ▷ (
+        Asked _ questions _ _ ↦ questions_of tx questions;
+        _                     ↦ halted tx (bad_request ("item " ⧺ item.id ⧺ " is not a question")))
+    ⇒ chosen
+
+question_answered : Tx × Text × List (Maybe Answer) → Task (Tx × StoredItem) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, id, answers ⇒
+    (tx, old) ← needed_question tx id
+    chosen    = old.kind ▷ (
+        Asked False questions saved told ↦ old.status = AwaitingUser ▷ (
+            True  ↦ answered_now tx old questions answers told;
+            False ↦ answered_before tx old questions saved answers);
+        _                                ↦
+            halted tx (conflicting "This question needs its engine, which has stopped."))
+    ⇒ chosen
+
+answer_id : Text → Text
+  question ↦ "answer-" ⧺ question
+
+answered_before : Tx × StoredItem × Rows Question × Maybe (Rows (Maybe Answer))
+        × List (Maybe Answer)
+    → Task (Tx × StoredItem) ✗ DbError ⊎ Halt needs SQLite
+  tx, old, questions, saved, answers ⇒
+    (tx, asked_then) ← questions_of tx questions
+    tx               ← allowed tx (_ ↦ check_answers asked_then answers)
+    (tx, before)     ← replies_of tx saved
+    tx               ← allowed tx (_ ↦ same_as_before old.status before answers)
+    (tx, input)      ← item_found tx (answer_id old.id)
+    chosen           = input ▷ (
+        Some item ↦ given_back tx item;
+        None      ↦ halted tx (not_found ("question " ⧺ old.id ⧺ " not found")))
+    ⇒ chosen
+
+same_as_before : Status × Maybe (Rows (Maybe Answer)) × List (Maybe Answer) → 𝟙 ✗ Failure
+  status, _, _                    ✗ conflicting "This question is not waiting for an answer."
+      when ¬ is_settled status
+  _, Some (Rows before), answers  ↦ ()   when same_answers before answers
+  _, _, _                         ✗ conflicting "This question was already answered differently."
+
+answered_now : Tx × StoredItem × Rows Question × List (Maybe Answer) × Maybe Content
+    → Task (Tx × StoredItem) ✗ DbError ⊎ Halt needs SQLite
+  tx, old, questions, answers, told ⇒
+    (tx, asked_then) ← questions_of tx questions
+    tx               ← allowed tx (_ ↦ check_answers asked_then answers)
+    (tx, body)       ← answer_body tx (zip asked_then answers) "Answers to the agent's questions:\n"
+    (tx, item)       ← item_saved tx
+        (old {kind = Asked False questions (Some (Rows answers)) told, status = Done}) (Some old)
+    (tx, sent)       ← message_inserted tx
+        (new_item (answer_id old.id) item.thread_id Running
+            (UserMessage (Inline body) [] False None None))
+        None
+    (input, is_new)  = sent
+    chosen           = is_new ▷ (
+        True  ↦ as_it_is tx;
+        False ↦ activity_marked tx input.thread_id input.seq)
+    tx               ← chosen
+    ! (tx, input)
+
+answer_body : Tx × List (Question × Maybe Answer) × Text → Task (Tx × Text) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, [], body                         ⇒ ! (tx, body)
+  tx, (question, answer) ∷ rest, body  ⇒
+    (tx, wording) ← body_of tx question.text
+    (tx, reply)   ← granted tx (_ ↦ reply_words question answer)
+    ⇒ answer_body tx rest (body ⧺ wording ⧺ "\nAnswer: " ⧺ reply ⧺ "\n\n")
+
+reply_words : Question × Maybe Answer → Text ✗ Failure
+  _, None           ↦ "Skipped"
+  question, answer  ↦ answer_words question answer
+
+open_question : Tx × StoredItem → Task (Tx × Maybe AgentQuestion) ✗ DbError ⊎ Halt needs SQLite
+  tx, item ⇒
+    chosen = item.kind ▷ (
+        Asked is_blocking questions _ _ ↦ whole_question tx item.id is_blocking questions;
+        _                               ↦ given_back tx None)
+    ⇒ chosen
+
+whole_question : Tx × Text × Bool × Rows Question → Task (Tx × Maybe AgentQuestion) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, id, is_blocking, questions ⇒
+    (tx, rows)  ← questions_of tx questions
+    (tx, whole) ← each_wording tx rows []
+    ! (tx, Some (AgentQuestion id is_blocking whole))
+
+each_wording : Tx × List Question × List Question → Task (Tx × List Question) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, [], seen               ⇒ ! (tx, reverse seen)
+  tx, question ∷ rest, seen  ⇒
+    (tx, wording) ← body_of tx question.text
+    ⇒ each_wording tx rest (question {text = Inline wording} ∷ seen)
+
+open_questions : Tx × Text → Task (Tx × List AgentQuestion) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread ⇒
+    (tx, rows)  ← asked tx (question_rows thread)
+    (tx, items) ← granted tx (_ ↦ try_map rows item_of_row)
+    ⇒ each_open tx items []
+
+each_open : Tx × List StoredItem × List AgentQuestion → Task (Tx × List AgentQuestion)
+    ✗ DbError ⊎ Halt needs SQLite
+  tx, [], seen           ⇒ ! (tx, reverse seen)
+  tx, item ∷ rest, seen  ⇒
+    (tx, found) ← open_question tx item
+    ⇒ each_open tx rest (found ▷ (Some question ↦ question ∷ seen; None ↦ seen))
+
+questions_closed : Tx × Text → Task (Tx × List AgentQuestion) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread ⇒
+    (tx, rows)   ← asked tx (question_rows thread)
+    (tx, items)  ← granted tx (_ ↦ try_map rows item_of_row)
+    (tx, closed) ← each_open tx items []
+    tx           ← each_cancelled tx items
+    ! (tx, closed)
+
+each_cancelled : Tx × List StoredItem → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, []          ⇒ ! tx
+  tx, old ∷ rest  ⇒
+    (tx, _) ← item_saved tx (old {status = Cancelled}) (Some old)
+    ⇒ each_cancelled tx rest
+
+child_requests : Tx × Text → Task (Tx × ChildRequests) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread ⇒
+    (tx, rows)      ← asked tx (request_rows thread)
+    (tx, items)     ← granted tx (_ ↦ try_map rows item_of_row)
+    (tx, questions) ← each_open tx items []
+    ! (tx, ChildRequests questions (#questions < #items))
+
+collections_resolved : Tx × StoredItem → Task (Tx × StoredItem) ✗ DbError ⊎ Halt needs SQLite
+  tx, item ⇒
+    (tx, kind) ← hydrated tx item.kind
+    ! (tx, item {kind})

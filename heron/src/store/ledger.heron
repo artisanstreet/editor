@@ -1,0 +1,102 @@
+gives board_known, board_saved, usage_recorded, input_answered, context_invalidated, profile_known,
+    board_key, profile_key, enabled_key
+
+use std/database/sqlite (Plan, checked_query)
+use sqlite (DbError, SQLite)
+use api/thread (Run, StoredItem, Thread, is_daemon)
+use daemon/board (
+    Activity, Board, Detail, Tokens, answered, board_from, board_json, invalidated, new_board,
+    observed_message, recorded, settled_charge, with_usage)
+use daemon/profile (Profile, Role, profile_from, thread_role)
+use item (Kind)
+use store/settings (Known, setting_replaced, setting_value, stored_setting)
+use store/tx (Halt, Tx, as_it_is, current_seq, done, given_back, granted)
+use usd (reported)
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/daemon/invalidate.sql" as invalidate_one
+use sqlite "store/sql/daemon/invalidate_all.sql" as invalidate_all
+
+enabled_key = "daemon_enabled"
+
+profile_key = "daemon_profile"
+
+board_key = "daemon_board"
+
+board_known : Tx → Task (Tx × (Board × Maybe Known)) ✗ DbError ⊎ Halt needs SQLite
+  tx ⇒
+    (tx, known) ← stored_setting tx board_key
+    (tx, board) ← granted tx (_ ↦ known ▷ (Some old ↦ board_from old.value; None ↦ new_board ()))
+    ! (tx, (board, known))
+
+board_saved : Tx × Board × Maybe Known → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, board, known ⇒
+    (tx, _) ← setting_replaced tx board_key (board_json board) known
+    ! tx
+
+profile_known : Tx → Task (Tx × Profile) ✗ DbError ⊎ Halt needs SQLite
+  tx ⇒
+    (tx, value) ← setting_value tx profile_key
+    ⇒ granted tx (_ ↦ profile_from value)
+
+usage_recorded : Tx × Run × Thread → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, run, thread ⇒
+    chosen = thread_role thread ▷ (
+        Some role ↦ role_usage_recorded tx run thread role;
+        None      ↦ as_it_is tx)
+    ⇒ chosen
+
+role_usage_recorded : Tx × Run × Thread × Role → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, run, thread, role ⇒
+    (tx, held)     ← board_known tx
+    (board, known) = held
+    ⇒ board_saved tx (with_run board run thread role) known
+
+with_run : Board × Run × Thread × Role → Board
+  board, run, thread, role ↦ recorded (board {ledger = used}) (Activity {
+      at = run.ended_at ▷ (Some at ↦ at; None ↦ run.started_at),
+      project = thread.project_id,
+      role,
+      detail = Ran run.engine run.model run.status usage,
+      thread = Some thread.id})
+      where usage = Tokens run.usage.input run.usage.cache_read run.usage.output,
+            paid  = settled_charge board.ledger run.id (run.usage.cost ▷ (
+                Some dollars ↦ reported dollars;
+                None         ↦ None)),
+            used  = with_usage paid thread.project_id role run.started_at usage
+
+input_answered : Tx × Thread × StoredItem → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, input ⇒
+    chosen = is_daemon thread ∧ is_from_user input.kind ▷ (
+        True  ↦ answer_recorded tx thread input;
+        False ↦ as_it_is tx)
+    ⇒ chosen
+
+is_from_user : Kind → Bool
+  UserMessage {from_agent = None, sender = None}  ↦ True
+  _  ↦ False
+
+answer_recorded : Tx × Thread × StoredItem → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, input ⇒
+    (tx, held)     ← board_known tx
+    (board, known) = held
+    ⇒ board_saved tx
+        (answered (observed_message board thread.project_id input.updated_at) thread.project_id
+            input.seq)
+        known
+
+context_invalidated : Tx × Maybe Text → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, project ⇒
+    tx         ← done tx (project ▷ (Some id ↦ invalidate_one id; None ↦ invalidate_all))
+    (tx, held) ← board_known tx
+    chosen     = held ▷ (
+        board, Some known ↦ board_invalidated tx board known project;
+        _, None           ↦ as_it_is tx)
+    ⇒ chosen
+
+board_invalidated : Tx × Board × Known × Maybe Text → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, board, known, project ⇒
+    (tx, seq) = current_seq tx
+    ⇒ board_saved tx (invalidated board project seq) (Some known)

@@ -147,7 +147,7 @@ labelled_answers : Rows Question × List (Maybe (List Text)) → Json
 
 content_words : Content → Text
   Inline words  ↦ words
-  Stored _      ↦ ""
+  _             ↦ ""
 
 decided : Kind × Decision → (Pending → Reply)
   kind, decision ↦ (pending ↦ Reply {

@@ -78,6 +78,7 @@ tool_used : Text × Json → Tool ✗ Text
   "WebSearch", input         ↦ WebSearch (wanted "WebSearch" input "query")
   "SendMessage", input       ↦ AgentMessage {
       recipient = wanted "SendMessage" input "to",
+      target = None,
       text = Inline (wanted "SendMessage" input "message"),
       summary = text_at input "summary" ▷ (
           Some words ↦ is_blank words ▷ (True ↦ None; False ↦ Some words);
@@ -85,12 +86,13 @@ tool_used : Text × Json → Tool ✗ Text
       direction = Sent}
   "SubagentHandback", input  ↦ AgentMessage {
       recipient = "main",
+      target = None,
       summary = None,
       text = Inline (wanted "SubagentHandback" input "message"),
       direction = Report}
-  "ListAgents", _            ↦ ListAgents
-  "TaskStop", input          ↦ StopAgents (stopped input)
-  "KillShell", input         ↦ StopAgents (stopped input)
+  "ListAgents", _            ↦ towards ListAgents []
+  "TaskStop", input          ↦ towards StopAgents (stopped input)
+  "KillShell", input         ↦ towards StopAgents (stopped input)
   "Workflow", input          ↦
       Workflow {name = workflow_name input, input = input_content input, progress = None}
   name, input                ↦ mcp_tool name ▷ (

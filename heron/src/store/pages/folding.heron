@@ -1,0 +1,218 @@
+gives RowsOf ⊎, AgentPage ⊎, rows_page, agent_page
+
+use std/data/map (Map)
+use std/database/sqlite (Plan, checked_query)
+use std/number/integer (larger, smaller)
+use sqlite (DbError, SQLite)
+use api/page (
+    ItemsPage, ItemsQuery, PageRow, RowsPage, RowsView, WorkChain, lone_chain, with_member)
+use api/thread (Run, StoredItem)
+use item (Kind)
+use store/entries (number_of)
+use store/items (item_of_row)
+use store/pages/known (known_runs, latest_known, no_runs, run_noted, runs_for)
+use store/pages/reach (Reach, Towards, ordered, reach_of, within)
+use store/pages/reading (scoped_items, with_page_runs, work_of)
+use store/pages/rows (
+    Cut, Entry, Lane, Link, Slot, drawn_item, entries_in, link_of, slots_in, spans_in)
+use store/rows (ItemRow, ItemsAgentPageRow)
+use store/spans (Span, clipped)
+use store/tx (Halt, Tx, first_of, given_back, granted)
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/items/agent_page.sql" as agent_row
+
+RowsOf = WholeTranscript ⊎ AllWork ⊎ AgentWork Text
+
+AgentPage = NoAgent ⊎ NotInThread ⊎ AgentItems ItemsPage ⊎ AgentRows RowsPage
+
+Spot = Spot {thread : Text, number : ℤ, bounds : Reach, view : RowsView, limit : Maybe ℤ}
+
+Page = Page {
+    rows : List PageRow,
+    count : ℤ,
+    open : Maybe WorkChain,
+    runs : Map Text (Maybe Run),
+    is_full : Bool}
+
+chunk = 256
+
+blank_page : Map Text (Maybe Run) → Page
+  runs ↦ Page [] 0 None runs False
+
+is_reached : Spot × Page → Bool
+  spot, page ↦ spot.limit ▷ (Some limit ↦ page.count ≥ limit; None ↦ False)
+
+batch_size : Spot × Page → ℤ
+  spot, page ↦ spot.limit ▷ (Some limit ↦ smaller (limit - page.count + 1) chunk; None ↦ chunk)
+
+with_row : Page × PageRow → Page
+  page, row ↦ page {rows = row ∷ page.rows, count = page.count + 1}
+
+closed : Page → Page
+  page ↦ page.open ▷ (Some chain ↦ (with_row page (OneChain chain)) {open = None}; None ↦ page)
+
+filled : Page → Page
+  page ↦ page {is_full = True}
+
+rows_page : Tx × Text × RowsOf × ItemsQuery × RowsView → Task (Tx × RowsPage) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, thread, of, query, view ⇒
+    (tx, runs)   ← of = WholeTranscript ∧ query.before = None ∧ query.after = None ▷ (
+        True  ↦ latest_known tx thread;
+        False ↦ given_back tx no_runs)
+    (tx, number) ← number_of tx thread
+    ⇒ numbered_rows tx thread number of query view runs
+
+numbered_rows : Tx × Text × Maybe ℤ × RowsOf × ItemsQuery × RowsView × Map Text (Maybe Run)
+    → Task (Tx × RowsPage) ✗ DbError ⊎ Halt needs SQLite
+  tx, _, None, _, _, _, runs                      ⇒ ! (tx, RowsPage [] (known_runs runs) False)
+  tx, thread, Some number, of, query, view, runs  ⇒
+    reach      = reach_of query
+    spot       = Spot thread number reach view (query.limit ▷ (
+        Some n ↦ Some (larger n 1);
+        None   ↦ None))
+    (tx, page) ← of ▷ (
+        WholeTranscript ↦ each_cut tx spot (blank_page runs) (Some reach);
+        AllWork         ↦ each_work tx spot (blank_page runs) (Some reach);
+        AgentWork agent ↦ lane_read tx spot (OfAgent agent) (blank_page runs) reach)
+    (tx, runs) ← runs_for tx thread page.runs (map page.rows row_run)
+    ! (tx, RowsPage (ordered reach.towards page.rows) runs page.is_full)
+
+row_run : PageRow → Maybe Text
+  OneItem item    ↦ item.run_id
+  OneChain chain  ↦ chain.run_id
+  OneSpan _       ↦ None
+
+each_cut : Tx × Spot × Page × Maybe Reach → Task (Tx × Page) ✗ DbError ⊎ Halt needs SQLite
+  tx, spot, page, Some reach   when ¬ page.is_full ⇒
+    (tx, cut)  ← slots_in tx spot.thread spot.number reach (batch_size spot page)
+    (tx, page) ← each_slot tx spot page cut.found
+    ⇒ each_cut tx spot page cut.rest
+  tx, _, page, _ ⇒ ! (tx, page)
+
+each_slot : Tx × Spot × Page × List Slot → Task (Tx × Page) ✗ DbError ⊎ Halt needs SQLite
+  tx, _, page, []                         ⇒ ! (tx, page)
+  tx, _, page, _      when page.is_full ⇒ ! (tx, page)
+  tx, spot, page, _   when is_reached spot page ⇒ ! (tx, filled page)
+  tx, spot, page, EntrySlot entry ∷ rest  ⇒
+    (tx, item) ← drawn_item tx spot.thread entry
+    ⇒ each_slot tx spot (with_row page (OneItem item)) rest
+  tx, spot, page, SpanSlot span ∷ rest ⇒
+    (tx, (runs, expands)) ← run_noted tx spot.thread page.runs span.run
+    noted                 = page {runs}
+    chosen                = expands ▷ (
+        True  ↦ members_read tx spot noted span;
+        False ↦ with_work tx spot noted span)
+    (tx, page)            ← chosen
+    ⇒ each_slot tx spot page rest
+
+members_read : Tx × Spot × Page × Span → Task (Tx × Page) ✗ DbError ⊎ Halt needs SQLite
+  tx, spot, page, span ⇒ ⇒ lane_read tx spot Members page (within spot.bounds span.first span.last)
+
+with_work : Tx × Spot × Page × Span → Task (Tx × Page) ✗ DbError ⊎ Halt needs SQLite
+  tx, spot, page, span ⇒
+    (tx, found) ← clipped tx spot.number span (spot.bounds.after + 1) (spot.bounds.before - 1)
+    ! (tx, found ▷ (Some part ↦ with_row page (OneSpan (work_of part)); None ↦ page))
+
+each_work : Tx × Spot × Page × Maybe Reach → Task (Tx × Page) ✗ DbError ⊎ Halt needs SQLite
+  tx, spot, page, Some reach   when ¬ page.is_full ⇒
+    (tx, cut)  ← spans_in tx spot.thread reach (batch_size spot page)
+    (tx, page) ← each_span tx spot page cut.found
+    ⇒ each_work tx spot page cut.rest
+  tx, _, page, _ ⇒ ! (tx, page)
+
+each_span : Tx × Spot × Page × List Span → Task (Tx × Page) ✗ DbError ⊎ Halt needs SQLite
+  tx, _, page, []              ⇒ ! (tx, page)
+  tx, _, page, _      when page.is_full ⇒ ! (tx, page)
+  tx, spot, page, _   when is_reached spot page ⇒ ! (tx, filled page)
+  tx, spot, page, span ∷ rest  ⇒
+    (tx, page) ← members_read tx spot page span
+    ⇒ each_span tx spot page rest
+
+lane_read : Tx × Spot × Lane × Page × Reach → Task (Tx × Page) ✗ DbError ⊎ Halt needs SQLite
+  tx, spot, lane, page, reach ⇒
+    (tx, page) ← each_lane_cut tx spot lane page (Some reach)
+    ! (tx, closed page)
+
+each_lane_cut : Tx × Spot × Lane × Page × Maybe Reach → Task (Tx × Page) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, spot, lane, page, Some reach   when ¬ page.is_full ⇒
+    (tx, cut)  ← entries_in tx spot.number lane reach (spot.view ▷ (
+        Items  ↦ batch_size spot page;
+        Chains ↦ chunk))
+    (tx, page) ← each_member tx spot page cut.found
+    ⇒ each_lane_cut tx spot lane page cut.rest
+  tx, _, _, page, _ ⇒ ! (tx, page)
+
+each_member : Tx × Spot × Page × List Entry → Task (Tx × Page) ✗ DbError ⊎ Halt needs SQLite
+  tx, _, page, []               ⇒ ! (tx, page)
+  tx, _, page, _   when page.is_full ⇒ ! (tx, page)
+  tx, spot, page, entry ∷ rest  ⇒
+    chosen     = spot.view ▷ (
+        Items  ↦ plain_member tx spot page entry;
+        Chains ↦ folded_member tx spot page entry)
+    (tx, page) ← chosen
+    ⇒ each_member tx spot page rest
+
+plain_member : Tx × Spot × Page × Entry → Task (Tx × Page) ✗ DbError ⊎ Halt needs SQLite
+  tx, spot, page, _   when is_reached spot page ⇒ ! (tx, filled page)
+  tx, spot, page, entry  ⇒
+    (tx, item) ← drawn_item tx spot.thread entry
+    ! (tx, with_row page (OneItem item))
+
+folded_member : Tx × Spot × Page × Entry → Task (Tx × Page) ✗ DbError ⊎ Halt needs SQLite
+  tx, spot, page, entry ⇒
+    (tx, link) ← link_of tx spot.thread entry
+    ! (tx, linked spot page link)
+
+linked : Spot × Page × Link → Page
+  spot, page, Member position item run_id category  ↦ page.open ▷ (
+      Some chain ↦ page {open = Some (with_member chain position item category)}
+          when chain.run_id = run_id;
+      _          ↦ with_link spot (closed page) (Member position item run_id category))
+  spot, page, link                                  ↦ with_link spot (closed page) link
+
+with_link : Spot × Page × Link → Page
+  spot, page, link ↦ is_reached spot page ▷ (
+      True  ↦ filled page;
+      False ↦ link ▷ (
+          Member position item run_id category ↦
+              page {open = Some (lone_chain run_id position item category)};
+          Apart item                           ↦ with_row page (OneItem item)))
+
+agent_page : Tx × Text × Text × ItemsQuery × Maybe RowsView → Task (Tx × AgentPage) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, thread, agent, query, view ⇒
+    (tx, found) ← first_of tx (agent_row agent)
+    chosen      = found ▷ (
+        Some row ↦ owned_page tx thread row query view;
+        None     ↦ given_back tx NoAgent)
+    ⇒ chosen
+
+owned_page : Tx × Text × ItemsAgentPageRow × ItemsQuery × Maybe RowsView → Task (Tx × AgentPage)
+    ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, row, query, view ⇒
+    (tx, item) ← granted tx (_ ↦ item_of_row (ItemRow row.body row.id row.thread_id row.position))
+    chosen     = item.kind ▷ (
+        Agent _ ↦ view ▷ (
+            Some wanted ↦ agent_rows tx thread row query wanted;
+            None        ↦ agent_items tx thread row query)
+            when item.thread_id = thread;
+        _       ↦ given_back tx NotInThread)
+    ⇒ chosen
+
+agent_items : Tx × Text × ItemsAgentPageRow × ItemsQuery → Task (Tx × AgentPage) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, thread, row, query ⇒
+    (tx, page) ← scoped_items tx thread row.no query (Some row.id)
+    (tx, page) ← with_page_runs tx page
+    ! (tx, AgentItems page)
+
+agent_rows : Tx × Text × ItemsAgentPageRow × ItemsQuery × RowsView → Task (Tx × AgentPage)
+    ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, row, query, view ⇒
+    (tx, page) ← numbered_rows tx thread row.no (AgentWork row.id) query view no_runs
+    ! (tx, AgentRows page)

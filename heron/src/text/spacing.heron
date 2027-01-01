@@ -1,4 +1,4 @@
-gives is_space, trimmed, trimmed_start, trimmed_end, is_blank, words, cut_to_bytes,
+gives is_space, is_control, trimmed, trimmed_start, trimmed_end, is_blank, words, cut_to_bytes,
     cut_to_last_bytes
 
 use std/data/list (every, find_first, item)
@@ -8,6 +8,9 @@ use std/text/unicode (is_white_space)
 
 space = " \t\r\n\u{b}\u{c}\u{85}\u{a0}\u{1680}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}"
     ∪ '\u{2000}'‥'\u{200a}'
+
+is_control : Char → Bool
+  c ↦ c < ' ' ∨ '\u{7f}' ≤ c ∧ c ≤ '\u{9f}'
 
 rare_spaces : List Text = [
     "\u{b}", "\u{c}", "\u{85}", "\u{a0}", "\u{1680}", "\u{2000}", "\u{2001}", "\u{2002}",

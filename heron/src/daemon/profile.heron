@@ -1,0 +1,365 @@
+gives Profile ⊎, Role ⊎, Initiative ⊎, Avatar ⊎, Appearance ⊎, Body ⊎, Finish ⊎, Eyes ⊎, Extra ⊎,
+    Selected ⊎, Assignment ⊎, QuietHours ⊎, ProjectHours ⊎, ProjectOptions ⊎, default_profile,
+    profile_from, profile_json, checked_profile, role_name, role_named, role_label, roles,
+    is_background, is_maintenance, assignment, initiative_in, notifies_in, quiet_hours, is_quiet,
+    concurrency_in, conversation, scratch, is_scratch, project_role, thread_role, is_delegated_to,
+    profile_styles, same_model, hour_ms, day_ms
+
+use std/data/list (any, find_first)
+use std/format/json (Json)
+use std/text/text (characters)
+use api/engine (EngineId)
+use api/failure (Failure, bad_request)
+use api/thread (Thread, is_daemon, is_drone)
+use json (written)
+use table
+use text/spacing (is_control, trimmed)
+use wire
+
+Initiative = Passive ⊎ Proactive ⊎ Cracked
+
+Avatar = Studio ⊎ Robot ⊎ Sun ⊎ Moon ⊎ Bolt ⊎ User
+
+Body = Wisp ⊎ Orb ⊎ Bloom ⊎ Squircle ⊎ Pebble ⊎ Heart ⊎ Kitten ⊎ Star ⊎ Cloud ⊎ Pear ⊎ Gem ⊎ Drop
+
+Finish = Glacier ⊎ Aurora ⊎ Orchid ⊎ Sunset ⊎ Ember ⊎ Citrus ⊎ Lagoon ⊎ Moonstone ⊎ Obsidian
+       ⊎ Iridescent ⊎ Chrome ⊎ Gold ⊎ PurpleGold ⊎ CandyRed ⊎ BlackTitanium ⊎ Custom
+
+Eyes = Rune ⊎ Button ⊎ Joy ⊎ Sleepy ⊎ Wink ⊎ Cyclops
+
+Extra = Plain ⊎ Orbit ⊎ Crown ⊎ Wings ⊎ Antenna ⊎ Sprout
+
+Appearance = Appearance {
+    shape : Body,
+    finish : Finish,
+    eyes : Eyes,
+    extra : Extra,
+    pearl : ((0‥255) × (0‥255) × (0‥255)) × ((0‥255) × (0‥255) × (0‥255))}
+
+Role = Personal ⊎ Project ⊎ Drone ⊎ Stimuli ⊎ Summary ⊎ Memory
+
+Selected = Selected {engine : EngineId, model : Text, reasoning : Maybe Text}
+
+Assignment = Assignment {preferred : Maybe Selected, fallbacks : List Selected, instructions : Text}
+
+QuietHours = QuietHours {start_utc : ℤ, end_utc : ℤ}
+
+ProjectHours = Off ⊎ Window QuietHours
+
+ProjectOptions = ProjectOptions {
+    instructions : Text,
+    initiative : Maybe Initiative,
+    notifications : Maybe Bool,
+    concurrency : Maybe ℤ,
+    quiet : Maybe ProjectHours}
+
+Profile = Profile {
+    name : Text,
+    avatar : Avatar,
+    appearance : Appearance,
+    personality : Text,
+    initiative : Initiative,
+    notifications : Bool,
+    paused : Bool,
+    quiet : Maybe QuietHours,
+    reserve : ℤ,
+    concurrency : ℤ,
+    roles : Table Assignment,
+    projects : Table ProjectOptions}
+
+hour_ms = 3600000
+
+day_ms = 86400000
+
+largest_profile = 262144
+
+largest_instructions = 8192
+
+scratch = "scratch"
+
+roles = [Personal, Project, Drone, Stimuli, Summary, Memory]
+
+no_assignment : 𝟙 → Assignment
+  _ ↦ Assignment None [] ""
+
+default_profile : 𝟙 → Profile
+  _ ↦ Profile {
+      name = "Bev",
+      avatar = Studio,
+      appearance = Appearance Wisp Glacier Rune Plain ((148, 250, 239), (102, 96, 246)),
+      personality = "",
+      initiative = Passive,
+      notifications = True,
+      paused = False,
+      quiet = None,
+      reserve = 25,
+      concurrency = 2,
+      roles = no_entries (),
+      projects = no_entries ()}
+
+profile_styles : Text → Style
+  "Extra"           ↦ plain_style {names = [("Plain", "none")]}
+  "Appearance"      ↦ plain_style {
+      filled = [
+          ("shape", Str "wisp"),
+          ("finish", Str "glacier"),
+          ("eyes", Str "rune"),
+          ("extra", Str "none"),
+          ("pearl", Arr [colour 148 250 239, colour 102 96 246])],
+      is_strict = True}
+  "Selected"        ↦ plain_style {is_strict = True, kept = ["reasoning"]}
+  "Assignment"      ↦ plain_style {
+      filled = [("fallbacks", Arr []), ("instructions", Str "")],
+      kept = ["preferred"],
+      is_strict = True}
+  "QuietHours"      ↦ plain_style {is_strict = True}
+  "ProjectOptions"  ↦ plain_style {
+      filled = [("instructions", Str "")],
+      kept = ["initiative", "notifications", "concurrency", "quiet"],
+      is_strict = True}
+  "Profile"         ↦ plain_style {
+      filled = [
+          ("name", Str "Bev"),
+          ("avatar", Str "studio"),
+          ("appearance", Obj []),
+          ("personality", Str ""),
+          ("initiative", Str "passive"),
+          ("notifications", Flag True),
+          ("paused", Flag False),
+          ("reserve", Whole 25),
+          ("concurrency", Whole 2),
+          ("roles", Obj []),
+          ("projects", Obj [])],
+      kept = ["quiet"],
+      is_strict = True}
+  "Table"           ↦ keyed
+  _                 ↦ plain_style
+
+colour : ℤ × ℤ × ℤ → Json
+  red, green, blue ↦ Arr [Whole red, Whole green, Whole blue]
+
+profile_json : Profile → Json
+  profile ↦ encoded profile shape profile_styles ▷ (
+      Obj members ↦ Obj (map members (name, value ↦ (name, value) ▷ (
+          "projects", Obj found ↦ ("projects", Obj (map found (id, one ↦ (id, hours_on_wire one))));
+          _, _                  ↦ (name, value))));
+      value       ↦ value)
+
+hours_on_wire : Json → Json
+  Obj members  ↦ Obj (map members (name, value ↦ (name, value) ▷ (
+      "quiet", Obj [("window", window)] ↦ ("quiet", window);
+      _, _                              ↦ (name, value))))
+  value        ↦ value
+
+profile_from : Maybe Json → Profile ✗ Failure
+  None        ↦ default_profile ()
+  Some value  ↦ checked_profile
+      (decoded (modern value) shape profile_styles
+          ▷ (✗ Unfit _ why ✗ bad_request ("decode the assistant profile: " ⧺ why)))
+
+modern : Json → Json
+  Obj members  ↦ Obj (map (keep members is_current) (name, value ↦ modern_member name value))
+  value        ↦ value
+
+is_current : Text × Json → Bool
+  name, _ ↦ ¬ any ["background_limit", "metered_limit", "metered_cents"] (old ↦ old = name)
+
+modern_member : Text × Json → Text × Json
+  "roles", Obj found     ↦
+      ("roles", Obj (map found (name, value ↦ (name, without_members value ["daily_limit"]))))
+  "projects", Obj found  ↦ (
+      "projects",
+      Obj
+          (map found (name, value ↦
+              (name, hours_in_shape (without_members value ["daily_limit", "roles"])))))
+  name, value            ↦ (name, value)
+
+without_members : Json × List Text → Json
+  Obj members, retired  ↦ Obj (keep members (name, _ ↦ ¬ any retired (old ↦ old = name)))
+  value, _              ↦ value
+
+hours_in_shape : Json → Json
+  Obj members  ↦ Obj (map members (name, value ↦ (name, value) ▷ (
+      "quiet", Obj window ↦ ("quiet", Obj [("window", Obj window)]);
+      _, _                ↦ (name, value))))
+  value        ↦ value
+
+checked_profile : Profile → Profile ✗ Failure
+  profile ↦ problem_with profile ▷ (None ↦ profile; Some why ✗ bad_request why)
+
+problem_with : Profile → Maybe Text
+  profile ↦ first_problem [
+      has_bad_name profile.name ▷ (
+          True  ↦ Some "Choose a name with 1 to 40 characters on one line.";
+          False ↦ None),
+      profile.reserve < 0 ∨ profile.reserve > 100 ▷ (True ↦ Some bad_limits; False ↦ None),
+      options_problem profile.personality profile.concurrency profile.quiet,
+      roles_problem (entries_in profile.roles),
+      first_problem (map (entries_in profile.projects) (_, options ↦
+          options_problem options.instructions
+              (options.concurrency ▷ (Some count ↦ count; None ↦ profile.concurrency))
+              (options.quiet ▷ (Some (Window hours) ↦ Some hours; _ ↦ None)))),
+      #(bytes (written (profile_json profile))) > largest_profile ▷ (
+          True  ↦ Some "The assistant profile exceeds 256 KiB.";
+          False ↦ None)]
+
+bad_limits = "Choose a reserve of 0 to 100 percent and 1 to 8 parallel tasks."
+
+first_problem : List (Maybe Text) → Maybe Text
+  []            ↦ None
+  Some why ∷ _  ↦ Some why
+  None ∷ rest   ↦ first_problem rest
+
+has_bad_name : Text → Bool
+  name ↦ trimmed name = "" ∨ #(characters name) > 40 ∨ any (characters name) is_control
+
+options_problem : Text × ℤ × Maybe QuietHours → Maybe Text
+  words, concurrency, quiet ↦ first_problem [
+      concurrency < 1 ∨ concurrency > 8 ▷ (True ↦ Some bad_limits; False ↦ None),
+      quiet ▷ (
+          Some hours ↦ is_bad_hours hours ▷ (
+              True  ↦ Some "Quiet hours must be different hours between 0 and 23.";
+              False ↦ None);
+          None       ↦ None),
+      #(bytes words) > largest_instructions ▷ (
+          True  ↦ Some "Instructions must fit in 8,192 bytes.";
+          False ↦ None)]
+
+is_bad_hours : QuietHours → Bool
+  QuietHours start stop ↦ start < 0 ∨ stop < 0 ∨ start ≥ 24 ∨ stop ≥ 24 ∨ start = stop
+
+roles_problem : List (Text × Assignment) → Maybe Text
+  assigned ↦ first_problem (map assigned (name, one ↦ (role_named name ▷ (
+      None      ↦ Some ("unknown role `" ⧺ name ⧺ "`");
+      Some role ↦ #(bytes one.instructions) > largest_instructions ▷ (
+          True  ↦ Some "Instructions must fit in 8,192 bytes.";
+          False ↦ has_bad_choices one ▷ (
+              True  ↦ Some
+                  ("Select a model and up to four distinct alternatives for " ⧺ role_label role
+                      ⧺ ".");
+              False ↦ None))))))
+
+has_bad_choices : Assignment → Bool
+  one ↦ #one.fallbacks > 4 ∨ any chosen is_bad_choice ∨ has_twins chosen
+      where chosen = (one.preferred ▷ (Some first ↦ [first]; None ↦ [])) ⧺ one.fallbacks
+
+has_twins : List Selected → Bool
+  []             ↦ False
+  choice ∷ rest  ↦ any rest (other ↦ same_model choice other) ∨ has_twins rest
+
+same_model : Selected × Selected → Bool
+  a, b ↦ a.engine = b.engine ∧ a.model = b.model
+
+is_bad_choice : Selected → Bool
+  choice ↦ trimmed choice.model = ""
+      ∨ #(bytes choice.model) > 512
+      ∨ any (characters choice.model) is_control
+      ∨ (choice.reasoning ▷ (
+          Some effort ↦ #(bytes effort) > 128 ∨ any (characters effort) is_control;
+          None        ↦ False))
+
+role_name : Role → Text
+  Personal  ↦ "personal"
+  Project   ↦ "project"
+  Drone     ↦ "drone"
+  Stimuli   ↦ "stimuli"
+  Summary   ↦ "summary"
+  Memory    ↦ "memory"
+
+role_named : Text → Maybe Role
+  name ↦ find_first roles (role ↦ role_name role = name)
+
+role_label : Role → Text
+  Personal  ↦ "Personal chat"
+  Project   ↦ "Project chats"
+  Drone     ↦ "Drone"
+  Stimuli   ↦ "Stimuli"
+  Summary   ↦ "Summary"
+  Memory    ↦ "Memory"
+
+is_maintenance : Role → Bool
+  role ↦ role = Stimuli ∨ role = Memory ∨ role = Summary
+
+is_background : Role → Bool
+  role ↦ is_maintenance role ∨ role = Drone
+
+assignment : Profile × Role → Assignment
+  profile, role ↦ first_chosen (shared_with role) profile.roles ▷ (
+      Some source ↦ own {preferred = source.preferred, fallbacks = source.fallbacks};
+      None        ↦ own)
+      where own = assigned profile.roles role
+
+assigned : Table Assignment × Role → Assignment
+  held, role ↦ entry_at held (role_name role) ▷ (Some found ↦ found; None ↦ no_assignment ())
+
+shared_with : Role → List Role
+  Stimuli  ↦ [Stimuli, Memory]
+  Memory   ↦ [Stimuli, Memory]
+  Drone    ↦ [Drone]
+  _        ↦ [Personal, Project, Summary]
+
+first_chosen : List Role × Table Assignment → Maybe Assignment
+  [], _              ↦ None
+  role ∷ rest, held  ↦ one.preferred ≠ None ∨ one.fallbacks ≠ [] ▷ (
+      True  ↦ Some one;
+      False ↦ first_chosen rest held)
+      where one = assigned held role
+
+options_in : Profile × Text → Maybe ProjectOptions
+  profile, project ↦ entry_at profile.projects project
+
+initiative_in : Profile × Text → Initiative
+  profile, project ↦ options_in profile project ▷ (
+      Some (ProjectOptions {initiative = Some own}) ↦ own;
+      _ ↦ profile.initiative)
+
+notifies_in : Profile × Text → Bool
+  profile, project ↦ options_in profile project ▷ (
+      Some (ProjectOptions {notifications = Some own}) ↦ own;
+      _ ↦ profile.notifications)
+
+quiet_hours : Profile × Text → Maybe QuietHours
+  profile, project ↦ options_in profile project ▷ (
+      Some (ProjectOptions {quiet = Some Off})            ↦ None;
+      Some (ProjectOptions {quiet = Some (Window hours)}) ↦ Some hours;
+      _ ↦ profile.quiet)
+
+is_quiet : Profile × Text × ℤ → Bool
+  profile, project, at ↦ quiet_hours profile project ▷ (
+      Some hours ↦ is_within hours ((at mod day_ms) / hour_ms);
+      None       ↦ False)
+
+is_within : QuietHours × ℤ → Bool
+  QuietHours start stop, hour ↦ start < stop ▷ (
+      True  ↦ hour ≥ start ∧ hour < stop;
+      False ↦ hour ≥ start ∨ hour < stop)
+
+concurrency_in : Profile × Text → ℤ
+  profile, project ↦ options_in profile project ▷ (
+      Some (ProjectOptions {concurrency = Some own}) ↦ own;
+      _ ↦ profile.concurrency)
+
+conversation : Text → Text
+  project ↦ "daemon-" ⧺ project
+
+is_scratch : Text → Bool
+  project ↦ project = scratch
+
+project_role : Text → Role
+  project ↦ is_scratch project ▷ (True ↦ Personal; False ↦ Project)
+
+thread_role : Thread → Maybe Role
+  thread ↦ is_daemon thread ▷ (
+      True  ↦ Some (project_role thread.project_id);
+      False ↦ is_drone thread ▷ (True ↦ Some Drone; False ↦ None))
+
+is_delegated_to : Thread × Text → Bool
+  thread, chat ↦ ¬ thread.is_archived
+      ∧ thread.spawned_by ≠ None
+      ∧ ¬ is_scratch thread.project_id
+      ∧ thread.parent_thread_id = Some (conversation scratch)
+      ∧ conversation thread.project_id = chat
+
+law is_within
+  ∀ start : 0‥23, stop : 0‥23, hour : 0‥23.
+      start = stop ∨ is_within (QuietHours start stop) hour ≠ is_within (QuietHours stop start) hour

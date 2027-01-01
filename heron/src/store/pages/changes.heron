@@ -1,0 +1,158 @@
+gives StreamSeed ⊎, stream_seed, changes_since, stream_replay, highest_seq
+
+use std/data/map as maps
+use std/data/map (Map)
+use std/data/list (try_map)
+use std/database/sqlite (Plan, checked_query)
+use std/number/integer (smaller)
+use sqlite (DbError, SQLite)
+use api/change (Change, Edits, Envelope, committed)
+use api/failure (Failure, internal)
+use api/listing (PendingItem)
+use api/thread (Run, StoredItem)
+use item (Status, status_named)
+use std/format/json (Json)
+use json (read)
+use store/items (edits_in_thread, item_change, item_of_row)
+use store/pages/threads (items_awaiting_user, turn_holders)
+use store/parts (holds_the_turn)
+use store/records (project_in, run_in, thread_in)
+use store/rows (FoundRow, ItemRow, MaybeBodyRow, StateChangesSinceRow, StateMaxSeqRow)
+use store/settings (readable)
+use store/tx (Halt, Tx, asked, first_of, given_back, granted)
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/state/changes_since.sql" as change_rows
+use sqlite "store/sql/state/exceeds_change_limit.sql" as exceeds_limit
+use sqlite "store/sql/state/max_seq.sql" as newest_seq
+use sqlite "store/sql/state/seed_runs.sql" as seed_runs
+
+StreamSeed =
+    StreamSeed {active_runs : List Run, waiting : List PendingItem, turn_holders : List PendingItem}
+
+most_live_runs = 400
+
+most_replay_bytes = 16 * 1024 * 1024
+
+latest_seq = 2^63 - 1
+
+highest_seq : Tx → Task (Tx × ℤ) ✗ DbError ⊎ Halt needs SQLite
+  tx ⇒
+    (tx, found) ← first_of tx newest_seq
+    ! (tx, found ▷ (Some (StateMaxSeqRow seq) ↦ seq; None ↦ 0))
+
+stream_seed : Tx × ℤ × Maybe Text → Task (Tx × StreamSeed) ✗ DbError ⊎ Halt needs SQLite
+  tx, since, observed ⇒
+    (tx, rows)    ← since = 0 ▷ (
+        True  ↦ given_back tx [];
+        False ↦ asked tx (seed_runs most_live_runs (smaller since latest_seq)))
+    (tx, runs)    ← granted tx (_ ↦ try_map (bodies rows) run_in)
+    (tx, waiting) ← items_awaiting_user tx
+    (tx, holders) ← turn_holders tx observed
+    ! (tx, StreamSeed (map runs (run ↦ run {config = None, session_id = None})) waiting holders)
+
+bodies : List MaybeBodyRow → List Text
+  []          ↦ []
+  row ∷ rest  ↦ row.body ▷ (Some body ↦ body ∷ bodies rest; None ↦ bodies rest)
+
+changes_since : Tx × ℤ × ℤ × Bool × Maybe Text → Task (Tx × Maybe (List Envelope)) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, since, limit, summary, observed ⇒
+    (tx, newest) ← highest_seq tx
+    chosen       = newest - since ▷ (
+        0   ↦ given_back tx (Some []);
+        gap ↦ given_back tx None when gap < 0;
+        gap ↦ unless_exceeded tx since limit summary observed when gap > limit;
+        _   ↦ changes_read tx since limit summary observed)
+    ⇒ chosen
+
+unless_exceeded : Tx × ℤ × ℤ × Bool × Maybe Text → Task (Tx × Maybe (List Envelope))
+    ✗ DbError ⊎ Halt needs SQLite
+  tx, since, limit, summary, observed ⇒
+    (tx, found) ← first_of tx (exceeds_limit since limit)
+    chosen      = found ▷ (
+        Some (FoundRow True) ↦ given_back tx None;
+        _                    ↦ changes_read tx since limit summary observed)
+    ⇒ chosen
+
+changes_read : Tx × ℤ × ℤ × Bool × Maybe Text → Task (Tx × Maybe (List Envelope)) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, since, limit, summary, observed ⇒
+    (tx, rows) ← asked tx
+        (change_rows since (limit + 1) summary (observed ▷ (Some id ↦ id; None ↦ ""))
+            most_replay_bytes)
+    chosen     = #rows > limit ∨ is_too_big rows 0 ▷ (
+        True  ↦ given_back tx None;
+        False ↦ replayed tx rows)
+    ⇒ chosen
+
+is_too_big : List StateChangesSinceRow × ℤ → Bool
+  [], _              ↦ False
+  row ∷ rest, total  ↦ row.body ▷ (
+      Some body ↦ total + #bytes body > most_replay_bytes ∨ is_too_big rest (total + #bytes body);
+      None      ↦ True)
+
+replayed : Tx × List StateChangesSinceRow → Task (Tx × Maybe (List Envelope)) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, rows ⇒
+    (tx, changes) ← each_change tx rows maps.empty []
+    ! (tx, Some changes)
+
+each_change : Tx × List StateChangesSinceRow × Map Text Edits × List Envelope
+    → Task (Tx × List Envelope) ✗ DbError ⊎ Halt needs SQLite
+  tx, [], _, found              ⇒ ! (tx, reverse found)
+  tx, row ∷ rest, edits, found  ⇒
+    (tx, change)            ← granted tx (_ ↦ change_in row)
+    (tx, (edits, envelope)) ← enveloped tx row.seq change edits
+    ⇒ each_change tx rest edits (envelope ∷ found)
+
+enveloped : Tx × ℤ × Change × Map Text Edits → Task (Tx × (Map Text Edits × Envelope))
+    ✗ DbError ⊎ Halt needs SQLite
+  tx, _, ItemSaved item, edits ⇒
+    (tx, totals) ← maps.find edits item.thread_id ▷ (
+        Some known ↦ given_back tx known;
+        None       ↦ edits_in_thread tx item.thread_id)
+    ! (tx, (maps.put edits item.thread_id totals, item_change item totals))
+  tx, seq, change, edits ⇒ ! (tx, (edits, committed seq change))
+
+change_in : StateChangesSinceRow → Change ✗ Failure
+  row ↦ row.body ▷ (
+      None      ✗ misread row;
+      Some body ↦ row.kind ▷ (
+          "project"            ↦ ProjectSaved (project_in body);
+          "thread"             ↦ ThreadSaved (thread_in body);
+          "thread_removed"     ↦ ThreadRemoved row.id;
+          "item"               ↦ ItemSaved (item_in row body);
+          "item_state"         ↦ ItemState row.id (thread_of row) (status_in row body) (Some False);
+          "running_item_state" ↦ item_in row body ▷ (item ↦
+              ItemState item.id item.thread_id item.status (Some (holds_the_turn item)));
+          "run"                ↦ RunSaved (run_in body);
+          "setting"            ↦ SettingSaved row.id (readable body);
+          _                    ✗ misread row))
+
+misread : StateChangesSinceRow → Failure
+  row ↦ internal ("the " ⧺ row.kind ⧺ " change at " ⧺ decimal row.seq ⧺ " is not readable")
+
+thread_of : StateChangesSinceRow → Text ✗ Failure
+  row ↦ row.thread_id ▷ (Some thread ↦ thread; None ✗ misread row)
+
+item_in : StateChangesSinceRow × Text → StoredItem ✗ Failure
+  row, body ↦ item_of_row (ItemRow body row.id (thread_of row) (row.position ▷ (
+      Some at ↦ at;
+      None    ✗ misread row)))
+
+status_in : StateChangesSinceRow × Text → Status ✗ Failure
+  row, body ↦ read body ▷ (
+      Str name ↦ status_named name ▷ (Some status ↦ status; None ✗ misread row);
+      _        ✗ misread row;
+      ✗ _      ✗ misread row)
+
+stream_replay : Tx × ℤ × ℤ × Bool × Maybe Text → Task (Tx × (StreamSeed × Maybe (List Envelope)))
+    ✗ DbError ⊎ Halt needs SQLite
+  tx, since, limit, summary, observed ⇒
+    seen          = summary ▷ (True ↦ observed; False ↦ None)
+    (tx, seed)    ← stream_seed tx since seen
+    (tx, backlog) ← changes_since tx since limit summary seen
+    ! (tx, (seed, backlog))

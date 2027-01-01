@@ -1,0 +1,92 @@
+gives InspectorSummary ⊎, OutlineEntry ⊎, ThreadGoal ⊎, GoalState ⊎, goal_state, Questionnaire ⊎,
+    InspectorTerminal ⊎, InspectorWorkflow ⊎, InspectorAgent ⊎, Control ⊎, control_from, agent_from,
+    inspector_json, goal_json
+
+use std/format/json (Json)
+use api/change (EditTotals, change_styles)
+use api/engine (EngineId)
+use api/thread (Config)
+use content (Content, Rows)
+use item (Machine, PlanStep, Progress, Question, Status)
+use wire
+
+GoalState = Active ⊎ Paused ⊎ Blocked ⊎ UsageLimited ⊎ BudgetLimited
+
+ThreadGoal = ThreadGoal {objective : Content, summary : Text, state : GoalState}
+
+OutlineEntry = OutlineEntry {id : Text, position : ℤ, label : Text}
+
+Questionnaire = Questionnaire {id : Text, questions : Rows Question}
+
+InspectorTerminal = InspectorTerminal {
+    id : Text,
+    command : Content,
+    cwd : Maybe Text,
+    status : Status,
+    is_background : Bool,
+    is_watch : Bool}
+
+InspectorWorkflow = InspectorWorkflow {
+    id : Text,
+    name : Maybe Text,
+    status : Status,
+    progress : Maybe Progress}
+
+InspectorAgent = InspectorAgent {
+    id : Text,
+    label : Text,
+    description : Content,
+    status : Status,
+    engine : Maybe EngineId,
+    model : Maybe Text,
+    config : Maybe Config,
+    thread : Maybe Text,
+    machine : Maybe Machine,
+    is_background : Bool}
+
+Control = Terminal InspectorTerminal ⊎ Flow InspectorWorkflow ⊎ Asking Questionnaire
+
+InspectorSummary = InspectorSummary {
+    goal : Maybe ThreadGoal,
+    questions : List Questionnaire,
+    revision : ℤ,
+    terminals : List InspectorTerminal,
+    agents : List InspectorAgent,
+    workflows : List InspectorWorkflow,
+    plan : Rows PlanStep,
+    edits : Maybe EditTotals,
+    outline : List OutlineEntry,
+    outline_revision : ℤ}
+
+inspector_styles : Text → Style
+  "InspectorSummary"   ↦
+      plain_style {dropped = [("questions", Arr []), ("workflows", Arr []), ("outline", Arr [])]}
+  "InspectorTerminal"  ↦ plain_style {
+      names = [("is_background", "background"), ("is_watch", "watch")],
+      dropped = [("is_background", Flag False), ("is_watch", Flag False)]}
+  "InspectorAgent"     ↦ plain_style {
+      names = [("is_background", "background")],
+      dropped = [("is_background", Flag False)]}
+  "Control"            ↦
+      plain_style {names = [("Terminal", "Terminal"), ("Flow", "Workflow"), ("Asking", "Question")]}
+  name                 ↦ change_styles name
+
+goal_state : Text → Maybe GoalState
+  "active"         ↦ Some Active
+  "paused"         ↦ Some Paused
+  "blocked"        ↦ Some Blocked
+  "usageLimited"   ↦ Some UsageLimited
+  "budgetLimited"  ↦ Some BudgetLimited
+  _                ↦ None
+
+control_from : Text → Control ✗ Unfit
+  source ↦ decoded_text source shape inspector_styles
+
+agent_from : Text → InspectorAgent ✗ Unfit
+  source ↦ decoded_text source shape inspector_styles
+
+inspector_json : InspectorSummary → Json
+  summary ↦ encoded summary shape inspector_styles
+
+goal_json : ThreadGoal → Json
+  goal ↦ encoded goal shape inspector_styles

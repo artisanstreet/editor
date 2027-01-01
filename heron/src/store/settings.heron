@@ -1,0 +1,175 @@
+gives Known ⊎, stored_setting, setting_value, setting_text, switch_state, setting_saved,
+    setting_replaced, object_edited, readable, setting_changed, settings_changed, setting_filled,
+    revision_raised, entries_changed, settings_found
+
+use std/data/list (every, flat_map, try_map)
+use std/database/sqlite (Plan, checked_query)
+use std/format/json (Json, member)
+use sqlite (DbError, SQLite)
+use api/change (Change, committed)
+use api/failure (Failure, bad_request, internal)
+use api/setting (Switched, is_on, switch_in)
+use json (read, same, with_member, written)
+use models/rules (customizations_key, model_rules)
+use store/pauses (all_unparked, paused_by)
+use store/rows (BytesRow, SettingRow, ValueRow)
+use store/tx (
+    Halt, Tx, allowed, as_it_is, asked, current_seq, done, emitted, first_of, given_back, granted,
+    halted, next_seq, settings_total, stopped, with_settings_total)
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/settings/bytes.sql" as settings_bytes
+use sqlite "store/sql/settings/save.sql" as save_setting
+use sqlite "store/sql/settings/value.sql" as setting_row
+use sqlite "store/sql/settings/values.sql" as setting_rows
+
+Known = Known {value : Json, bytes : ℤ}
+
+most_bytes = 8388608
+
+readable : Text → Json ✗ Failure
+  body ↦ read body ▷ (✗ _ ✗ internal "decode a stored setting: it is not JSON")
+
+stored_setting : Tx × Text → Task (Tx × Maybe Known) ✗ DbError ⊎ Halt needs SQLite
+  tx, key ⇒
+    (tx, found) ← first_of tx (setting_row key)
+    chosen      = found ▷ (Some row ↦ known_from tx row; None ↦ given_back tx None)
+    ⇒ chosen
+
+known_from : Tx × ValueRow → Task (Tx × Maybe Known) ✗ DbError ⊎ Halt needs SQLite
+  tx, row ⇒
+    (tx, value) ← granted tx (_ ↦ readable row.value)
+    ! (tx, Some (Known value (#(bytes row.value))))
+
+setting_value : Tx × Text → Task (Tx × Maybe Json) ✗ DbError ⊎ Halt needs SQLite
+  tx, key ⇒
+    (tx, found) ← stored_setting tx key
+    ! (tx, found ▷ (Some known ↦ Some known.value; None ↦ None))
+
+setting_text : Tx × Text → Task (Tx × Maybe Text) ✗ DbError ⊎ Halt needs SQLite
+  tx, key ⇒
+    (tx, found) ← setting_value tx key
+    ! (tx, found ▷ (Some (Str words) ↦ Some words; _ ↦ None))
+
+switch_state : Tx × Text → Task (Tx × Bool) ✗ DbError ⊎ Halt needs SQLite
+  tx, key ⇒
+    (tx, found) ← setting_value tx key
+    ! (tx, is_on (switch_in key found))
+
+setting_saved : Tx × Text × Json → Task (Tx × ℤ) ✗ DbError ⊎ Halt needs SQLite
+  tx, key, value ⇒
+    (tx, known) ← stored_setting tx key
+    ⇒ setting_replaced tx key value known
+
+setting_replaced : Tx × Text × Json × Maybe Known → Task (Tx × ℤ) ✗ DbError ⊎ Halt needs SQLite
+  tx, _, value, Some known   when same known.value value ⇒ ! current_seq tx
+  tx, key, value, known  ⇒
+    body      = written value
+    before    = known ▷ (Some old ↦ old.bytes; None ↦ 0)
+    tx        ← sized tx key (#(bytes body)) before
+    (tx, seq) = next_seq tx
+    tx        ← done tx (save_setting key seq body)
+    tx        ← pauses_ended tx key value
+    ! (emitted tx (committed seq (SettingSaved key value)), seq)
+
+sized : Tx × Text × ℤ × ℤ → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, key, size, before ⇒
+    (tx, known) = settings_total tx
+    chosen      = (known, size > before) ▷ (
+        Some total, True  ↦ grown tx key (total + size - before);
+        None, True        ↦ counted tx key (size - before);
+        Some total, False ↦ as_it_is (with_settings_total tx (Some (total + size - before)));
+        None, False       ↦ as_it_is tx)
+    ⇒ chosen
+
+counted : Tx × Text × ℤ → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, key, more ⇒
+    (tx, found) ← first_of tx settings_bytes
+    ⇒ grown tx key (more + (found ▷ (Some row ↦ row.bytes; None ↦ 0)))
+
+grown : Tx × Text × ℤ → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, key, total
+      when total > most_bytes ⇒ ✗ Halt tx
+          (bad_request
+              ("saving setting " ⧺ key ⧺ " would make the settings " ⧺ decimal total
+                  ⧺ " bytes; the limit is 8 MiB"))
+  tx, _, total  ⇒ ! with_settings_total tx (Some total)
+
+pauses_ended : Tx × Text × Json → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, key, value ⇒
+    chosen = (paused_by key, value) ▷ (
+        Some reason, Flag False ↦ all_unparked tx reason;
+        _, _                    ↦ as_it_is tx)
+    ⇒ chosen
+
+object_edited : Tx × Text × Maybe Known × (List (Text × Json) → List (Text × Json)) → Task Tx
+    ✗ DbError ⊎ Halt needs SQLite
+  tx, key, known, edit ⇒
+    (tx, _) ← setting_replaced tx key (Obj (edit (fields_in known))) known
+    ! tx
+
+fields_in : Maybe Known → List (Text × Json)
+  Some (Known {value = Obj fields})  ↦ fields
+  _                                  ↦ []
+
+setting_changed : Tx × Text × Json → Task (Tx × ℤ) ✗ DbError ⊎ Halt needs SQLite
+  tx, key, value ⇒
+    tx ← allowed tx (_ ↦ storable key value)
+    ⇒ setting_saved tx key value
+
+storable : Text × Json → 𝟙 ✗ Failure
+  key, value  ↦ model_rules value ▷ (
+      _     ↦ ();
+      ✗ why ✗ bad_request ("the model customizations are invalid: " ⧺ why.words))
+      when key = customizations_key
+  _, _        ↦ ()
+
+settings_changed : Tx × List (Text × Json) → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, []                   ⇒ ! tx
+  tx, (key, value) ∷ rest  ⇒
+    (tx, _) ← setting_changed tx key value
+    ⇒ settings_changed tx rest
+
+setting_filled : Tx × Text × Json → Task (Tx × Bool) ✗ DbError ⊎ Halt needs SQLite
+  tx, key, value ⇒
+    (tx, known) ← stored_setting tx key
+    chosen      = known ▷ (Some _ ↦ given_back tx False; None ↦ first_saved tx key value)
+    ⇒ chosen
+
+first_saved : Tx × Text × Json → Task (Tx × Bool) ✗ DbError ⊎ Halt needs SQLite
+  tx, key, value ⇒
+    (tx, _) ← setting_replaced tx key value None
+    ! (tx, True)
+
+revision_raised : Tx × Text → Task (Tx × ℤ) ✗ DbError ⊎ Halt needs SQLite
+  tx, key ⇒
+    (tx, known) ← stored_setting tx key
+    revision    = known ▷ (Some (Known {value = Whole n}) ↦ n + 1 when n ≥ 0; _ ↦ 1)
+    (tx, _)     ← setting_replaced tx key (Whole revision) known
+    ! (tx, revision)
+
+settings_found : Tx × List Text → Task (Tx × List (Text × Json)) ✗ DbError ⊎ Halt needs SQLite
+  tx, keys ⇒
+    (tx, rows) ← asked tx (setting_rows (written (Arr (map keys (key ↦ Str key)))))
+    ⇒ granted tx (_ ↦ try_map rows (row ↦ (row.key, readable row.value)))
+
+entries_changed : Tx × Text × List (Text × Maybe Json) → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, key, changes ⇒
+    (tx, known) ← stored_setting tx key
+    chosen      = has_entries known changes ▷ (
+        True  ↦ as_it_is tx;
+        False ↦ object_edited tx key known (fields ↦ fold changes fields with_entry))
+    ⇒ chosen
+
+has_entries : Maybe Known × List (Text × Maybe Json) → Bool
+  Some (Known {value = Obj fields}), changes  ↦
+      every changes (name, value ↦ member (Obj fields) name = value)
+  _, _  ↦ False
+
+with_entry : List (Text × Json) × (Text × Maybe Json) → List (Text × Json)
+  fields, (name, Some value)  ↦ with_member (Obj fields) name value ▷ (
+      Obj changed ↦ changed;
+      _           ↦ fields)
+  fields, (name, None)        ↦ keep fields (known, _ ↦ known ≠ name)

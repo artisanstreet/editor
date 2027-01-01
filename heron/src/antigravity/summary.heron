@@ -9,6 +9,7 @@ use engine/guest (cancelled, next_input, say_event)
 use engine/input
 use engine/side
 use event
+use content (Content)
 use item
 use usd (reported)
 
@@ -59,7 +60,7 @@ nothing_heard = Heard {words = "", usage = no_side_usage, is_tooled = False, is_
 
 gathered : Heard × Event → Heard
   heard, event       ↦ heard {is_tooled = True}   when is_interaction event
-  heard, Shown (Item {status = Done, kind = Message words _})  ↦ heard {
+  heard, Shown (Item {status = Done, kind = Message (Inline words) _})  ↦ heard {
       words = heard.words ⧺ words,
       is_oversized = heard.is_oversized ∨ #(bytes (heard.words ⧺ words)) > longest_summary}
   heard, Used usage  ↦ heard {

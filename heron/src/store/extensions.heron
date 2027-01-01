@@ -1,0 +1,190 @@
+gives ServersChanged ⊎, SecretKind ⊎, servers_changed, skills_turned, secret_found, secret_set,
+    secret_or_kept, server_secret_set, servers_known, servers_key, disabled_skills_key, Bundle ⊎,
+    Bundled ⊎, bundle_applied
+
+use std/data/list (any, find_first, flat_map, sorted, sorted_by, unique_by)
+use std/database/sqlite (Plan, checked_query)
+use std/format/json (Json)
+use sqlite (DbError, SQLite)
+use api/failure (Failure, bad_request, conflicting)
+use api/mcp_server (McpServer, Mutation, servers_from, servers_json)
+use store/drafts (PromptEdit, prompt_known, prompt_saved)
+use store/rows (ValueRow)
+use store/settings (Known, setting_replaced, setting_saved, setting_value, stored_setting)
+use store/tx (Halt, Tx, as_it_is, done, first_of, given_back, granted)
+use text/spacing (trimmed)
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/mcp/forget.sql" as forget_secrets
+use sqlite "store/sql/secrets/delete.sql" as delete_secret
+use sqlite "store/sql/secrets/get.sql" as secret_row
+use sqlite "store/sql/secrets/insert_absent.sql" as insert_secret
+use sqlite "store/sql/secrets/set.sql" as set_secret
+
+ServersChanged = ServersChanged {servers : List McpServer, forgotten : List Text}
+
+Bundle = Bundle {
+    skills : List Text,
+    prompt : Maybe PromptEdit,
+    servers : List Mutation,
+    record : Json}
+
+Bundled = Applied {forgotten : List Text} ⊎ PromptChanged {latest : ℤ}
+
+SecretKind = Tokens ⊎ Client
+
+servers_key = "mcp_servers"
+
+disabled_skills_key = "disabled_skills"
+
+secret_key : SecretKind × Text → Text
+  Tokens, server  ↦ "mcp_oauth:" ⧺ server
+  Client, server  ↦ "mcp_oauth_client:" ⧺ server
+
+servers_in : Maybe Json → List McpServer ✗ Failure
+  Some value  ↦ servers_from value
+  None        ↦ []
+
+servers_known : Tx → Task (Tx × List McpServer) ✗ DbError ⊎ Halt needs SQLite
+  tx ⇒
+    (tx, value) ← setting_value tx servers_key
+    ⇒ granted tx (_ ↦ servers_in value)
+
+servers_changed : Tx × List Mutation → Task (Tx × ServersChanged) ✗ DbError ⊎ Halt needs SQLite
+  tx, mutations ⇒
+    (tx, known)   ← stored_setting tx servers_key
+    (tx, changed) ← granted tx (_ ↦
+        every_change mutations
+            (ServersChanged (servers_in (known ▷ (Some old ↦ Some old.value; None ↦ None))) []))
+    sorted_ones   = sorted_by changed.servers (a, b ↦ a.name ≤ b.name)
+    tx            ← each_forgotten tx changed.forgotten
+    (tx, _)       ← setting_replaced tx servers_key (servers_json sorted_ones) known
+    ! (tx, ServersChanged sorted_ones changed.forgotten)
+
+each_forgotten : Tx × List Text → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, []             ⇒ ! tx
+  tx, server ∷ rest  ⇒
+    tx ← done tx (forget_secrets (secret_key Tokens server) (secret_key Client server))
+    ⇒ each_forgotten tx rest
+
+every_change : List Mutation × ServersChanged → ServersChanged ✗ Failure
+  [], changed               ↦ changed
+  mutation ∷ rest, changed  ↦ every_change rest (one_change mutation changed)
+
+one_change : Mutation × ServersChanged → ServersChanged ✗ Failure
+  Remove previous, changed           ↦ without_server changed (unchanged changed previous)
+  Upsert None server, changed        ↦ added changed (accepted changed server None)
+  Upsert (Some old) server, changed  ↦ added
+      (server.name = previous.name ∧ server.url = previous.url ▷ (
+          True  ↦ changed {servers = others changed.servers previous.name};
+          False ↦ without_server changed previous))
+      (accepted changed server (Some previous.name))
+      where previous = unchanged changed old
+
+added : ServersChanged × McpServer → ServersChanged
+  changed, server ↦ changed {servers = changed.servers ⧺ [server]}
+
+without_server : ServersChanged × McpServer → ServersChanged
+  changed, previous ↦
+      ServersChanged (others changed.servers previous.name) (changed.forgotten ⧺ [previous.name])
+
+others : List McpServer × Text → List McpServer
+  servers, name ↦ keep servers (server ↦ server.name ≠ name)
+
+unchanged : ServersChanged × McpServer → McpServer ✗ Failure
+  changed, previous ↦
+      find_first changed.servers (server ↦ server.name = previous.name) = Some previous ▷ (
+          True  ↦ previous;
+          False ✗ conflicting ("MCP entry " ⧺ previous.name ⧺ " changed; reload before saving"))
+
+accepted : ServersChanged × McpServer × Maybe Text → McpServer ✗ Failure
+  _, server, _             ✗ bad_request "MCP server needs a name"   when trimmed server.name = ""
+  _, server, _             ✗ bad_request ("MCP server " ⧺ server.name ⧺ " needs a command or URL")
+      when trimmed server.command = "" ∧ (server.url ▷ (Some url ↦ trimmed url = ""; None ↦ True))
+  changed, server, before  ✗ conflicting ("MCP name " ⧺ server.name ⧺ " already exists")
+      when before ≠ Some server.name ∧ any changed.servers (other ↦ other.name = server.name)
+  _, server, _             ↦ server
+
+skills_turned : Tx × List Text × Bool → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, [], _            ⇒ ! tx
+  tx, ids, is_enabled  ⇒
+    (tx, known) ← stored_setting tx disabled_skills_key
+    (tx, _)     ← setting_replaced tx disabled_skills_key
+        (Arr (map (turned (names_in known) ids is_enabled) (id ↦ Str id))) known
+    ! tx
+
+names_in : Maybe Known → List Text
+  Some (Known {value = Arr items})  ↦ flat_map items (item ↦ item ▷ (Str id ↦ [id]; _ ↦ []))
+  _                                 ↦ []
+
+turned : List Text × List Text × Bool → List Text
+  disabled, ids, is_enabled ↦ sorted (is_enabled ▷ (
+      True  ↦ left;
+      False ↦ left ⧺ unique_by ids (id ↦ id)))
+      where left = keep disabled (id ↦ ¬ any ids (one ↦ one = id))
+
+law turned
+  ∀ ids : List Text. turned (turned [] ids False) ids True = []
+  ∀ ids : List Text. turned (turned [] ids False) ids False = turned [] ids False
+
+secret_found : Tx × Text → Task (Tx × Maybe Text) ✗ DbError ⊎ Halt needs SQLite
+  tx, key ⇒
+    (tx, found) ← first_of tx (secret_row key)
+    ! (tx, found ▷ (Some (ValueRow value) ↦ Some value; None ↦ None))
+
+secret_set : Tx × Text × Maybe Text → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, key, Some value  ⇒ ⇒ done tx (set_secret key value)
+  tx, key, None        ⇒ ⇒ done tx (delete_secret key)
+
+secret_or_kept : Tx × Text × Text → Task (Tx × Text) ✗ DbError ⊎ Halt needs SQLite
+  tx, key, value ⇒
+    tx          ← done tx (insert_secret key value)
+    (tx, found) ← secret_found tx key
+    ! (tx, found ▷ (Some kept ↦ kept; None ↦ value))
+
+server_secret_set : Tx × Text × Text × SecretKind × Text → Task (Tx × Bool) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, server, url, kind, value ⇒
+    (tx, servers) ← servers_known tx
+    is_listed     = any servers (one ↦ one.name = server ∧ one.url = Some url)
+    chosen        = is_listed ▷ (
+        True  ↦ secret_set tx (secret_key kind server) (Some value);
+        False ↦ as_it_is tx)
+    tx            ← chosen
+    ! (tx, is_listed)
+
+bundle_applied : Tx × Bundle → Task (Tx × Bundled) ✗ DbError ⊎ Halt needs SQLite
+  tx, bundle ⇒
+    (tx, latest) ← overtaking_version tx bundle.prompt
+    chosen       = latest ▷ (
+        Some version ↦ given_back tx (PromptChanged version);
+        None         ↦ rest_applied tx bundle)
+    ⇒ chosen
+
+overtaking_version : Tx × Maybe PromptEdit → Task (Tx × Maybe ℤ) ✗ DbError ⊎ Halt needs SQLite
+  tx, None       ⇒ ! (tx, None)
+  tx, Some edit  ⇒
+    (tx, prompt) ← prompt_known tx
+    ! (tx, prompt.version = edit.base ▷ (True ↦ None; False ↦ Some prompt.version))
+
+rest_applied : Tx × Bundle → Task (Tx × Bundled) ✗ DbError ⊎ Halt needs SQLite
+  tx, bundle ⇒
+    tx              ← skills_turned tx bundle.skills True
+    tx              ← bundled_prompt tx bundle.prompt
+    (tx, forgotten) ← bundled_servers tx bundle.servers
+    (tx, _)         ← setting_saved tx "config_sync" bundle.record
+    ! (tx, Applied forgotten)
+
+bundled_prompt : Tx × Maybe PromptEdit → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, None       ⇒ ! tx
+  tx, Some edit  ⇒
+    (tx, _) ← prompt_saved tx edit
+    ! tx
+
+bundled_servers : Tx × List Mutation → Task (Tx × List Text) ✗ DbError ⊎ Halt needs SQLite
+  tx, []         ⇒ ! (tx, [])
+  tx, mutations  ⇒
+    (tx, changed) ← servers_changed tx mutations
+    ! (tx, changed.forgotten)

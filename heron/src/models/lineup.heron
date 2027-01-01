@@ -1,0 +1,103 @@
+gives visible_models
+
+use std/data/list (any, drop, find_first, flat_map, numbered, sorted_by)
+use std/number/integer (whole)
+use std/text/text (split, split_once, without_start)
+use api/engine (EngineId)
+use api/model (Model)
+
+Placed = Placed {class : ℤ, version : ℤ × ℤ, index : ℤ}
+
+number : Text → Maybe ℤ
+  digits ↦ whole digits ▷ (
+      n   ↦ n ≥ 0 ▷ (True ↦ Some n; False ↦ None);
+      ✗ _ ↦ None)
+
+claude_model : Text → Maybe (ℤ × (ℤ × ℤ))
+  id ↦ without_start (split_once id "[" ▷ (Some (name, _) ↦ name; None ↦ id)) "claude-" ▷ (
+      Some rest ↦ split rest "-" ▷ (
+          name ∷ numbers ↦ claude_class name ▷ (
+              Some class ↦ claude_version numbers ▷ (
+                  Some version ↦ Some (class, version);
+                  None         ↦ None);
+              None       ↦ None);
+          []             ↦ None);
+      None      ↦ None)
+
+claude_class : Text → Maybe ℤ
+  "fable"   ↦ Some 0
+  "mythos"  ↦ Some 0
+  "opus"    ↦ Some 1
+  "sonnet"  ↦ Some 2
+  "haiku"   ↦ Some 3
+  _         ↦ None
+
+claude_version : List Text → Maybe (ℤ × ℤ)
+  major ∷ minor ∷ _  ↦ both (number major) (number minor)
+      when #(bytes major) ≤ 2 ∧ #(bytes minor) ≤ 2
+  major ∷ _          ↦ both (number major) (Some 0)   when #(bytes major) ≤ 2
+  _                  ↦ None
+
+both : Maybe ℤ × Maybe ℤ → Maybe (ℤ × ℤ)
+  Some a, Some b  ↦ Some (a, b)
+  _, _            ↦ None
+
+codex_model : Text → Maybe (ℤ × (ℤ × ℤ))
+  id ↦ without_start id "gpt-" ▷ (
+      Some rest ↦ reverse (split rest "-") ▷ (
+          class ∷ first ∷ others ↦ codex_class class ▷ (
+              Some n ↦ codex_version (join (reverse (first ∷ others)) "-") ▷ (
+                  Some version ↦ Some (n, version);
+                  None         ↦ None);
+              None   ↦ None);
+          _                      ↦ None);
+      None      ↦ None)
+
+codex_class : Text → Maybe ℤ
+  "astra"  ↦ Some 0
+  "sol"    ↦ Some 1
+  "terra"  ↦ Some 2
+  "luna"   ↦ Some 3
+  _        ↦ None
+
+codex_version : Text → Maybe (ℤ × ℤ)
+  version ↦ split_once version "." ▷ (
+      Some (major, minor) ↦ both (number major) (number minor);
+      None                ↦ both (number version) (Some 0))
+
+identified : EngineId × Text → Maybe (ℤ × (ℤ × ℤ))
+  Claude, id  ↦ claude_model id
+  Codex, id   ↦ codex_model id
+  _, _        ↦ None
+
+visible_models : EngineId × List Model × Bool → List Model
+  _, models, True        ↦ models
+  engine, models, False  ↦ latest ▷ (
+      [] ↦ models;
+      _  ↦ flat_map latest (place ↦ at_index models place.index)
+          ⧺ keep models (model ↦ identified engine model.id = None))
+      where placed = flat_map (numbered models) (index, model ↦ identified engine model.id ▷ (
+                Some (class, version) ↦ [Placed class version index];
+                None                  ↦ [])),
+            latest =
+                flat_map [0, 1, 2, 3] (class ↦ newest (keep placed (place ↦ place.class = class)))
+
+at_index : List Model × ℤ → List Model
+  models, index ↦ drop models index ▷ (model ∷ _ ↦ [model]; [] ↦ [])
+
+newest : List Placed → List Placed
+  []            ↦ []
+  place ∷ rest  ↦ newest rest ▷ (
+      other ∷ _ ↦ is_newer other.version place.version ▷ (True ↦ [other]; False ↦ [place]);
+      []        ↦ [place])
+
+is_newer : (ℤ × ℤ) × (ℤ × ℤ) → Bool
+  (a, b), (c, d) ↦ a > c ∨ a = c ∧ b > d
+
+test claude_model from "artisan-api tests/model/lineup.rs"
+  "claude-opus-4-20250514"  ↦ Some (1, (4, 0))
+  "claude-sonnet-5-1[1m]"   ↦ Some (2, (5, 1))
+
+test codex_model from "artisan-api tests/model/lineup.rs"
+  "gpt-5.2-sol"  ↦ Some (1, (5, 2))
+  "gpt-6-luna"   ↦ Some (3, (6, 0))

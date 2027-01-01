@@ -1,0 +1,80 @@
+gives AppliedSetting ⊎, Standing ⊎, Held ⊎, AccountSettings ⊎, standing_styles, account_settings,
+    account_settings_held
+
+use std/data/list (flat_map, try_map)
+use std/database/sqlite (Plan, checked_query)
+use sqlite (DbError, SQLite)
+use api/failure (Failure, internal)
+use store/rows (CursorRow, HeldRow)
+use store/tx (Halt, Tx, as_it_is, asked, done, first_of, granted)
+use wire
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/account_settings/advance.sql" as advance_cursor
+use sqlite "store/sql/account_settings/clear.sql" as clear_held
+use sqlite "store/sql/account_settings/cursor.sql" as cursor_row
+use sqlite "store/sql/account_settings/held.sql" as held_rows
+use sqlite "store/sql/account_settings/hold.sql" as hold_setting
+
+AppliedSetting = AppliedSetting {name : Text, fingerprint : Text}
+
+Standing = Applied AppliedSetting
+         ⊎ Removed
+         ⊎ Waiting {entry : Maybe Text, applied : Maybe AppliedSetting}
+
+Held = Held {key : Text, revision : ℤ, standing : Standing}
+
+AccountSettings = AccountSettings {cursor : Maybe ℤ, held : List Held}
+
+standing_styles : Text → Style
+  "Standing"  ↦ (tagged_by "type") {kept = ["entry", "applied"]}
+  _           ↦ plain_style
+
+standing_in : Text → Standing ✗ Failure
+  body ↦ decoded_text body shape standing_styles
+      ▷ (✗ Unfit _ why ✗ internal ("decode a held account setting: " ⧺ why))
+
+account_settings : Tx × Text → Task (Tx × AccountSettings) ✗ DbError ⊎ Halt needs SQLite
+  tx, account ⇒
+    (tx, rows) ← asked tx (held_rows account)
+    (tx, held) ← granted tx (_ ↦ try_map (flat_map rows held_parts) (key, revision, body ↦
+        Held key revision (standing_in body)))
+    ! (tx, AccountSettings (reached_in rows) held)
+
+held_parts : HeldRow → List (Text × ℤ × Text)
+  HeldRow (Some key) (Some revision) (Some body)  ↦ [(key, revision, body)]
+  _  ↦ []
+
+reached_in : List HeldRow → Maybe ℤ
+  HeldRow None revision _ ∷ _  ↦ revision
+  _ ∷ rest                     ↦ reached_in rest
+  []                           ↦ None
+
+account_settings_held : Tx × Text × List Held × Maybe ℤ → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, account, changes, reached ⇒
+    (tx, known) ← first_of tx cursor_row
+    is_holder   = known ▷ (Some row ↦ row.account_id = account; None ↦ False)
+    chosen      = is_holder ▷ (True ↦ as_it_is tx; False ↦ done tx clear_held)
+    tx          ← chosen
+    tx          ← each_held tx changes
+    moved       = is_further known account reached ▷ (
+        True  ↦ done tx (advance_cursor account reached);
+        False ↦ as_it_is tx)
+    ⇒ moved
+
+each_held : Tx × List Held → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, []           ⇒ ! tx
+  tx, held ∷ rest  ⇒
+    tx ← done tx
+        (hold_setting held.key held.revision (encoded_text held.standing shape standing_styles))
+    ⇒ each_held tx rest
+
+is_further : Maybe CursorRow × Text × Maybe ℤ → Bool
+  Some row, account, reached  ↦ (row.revision, reached) ▷ (
+      Some known, Some now ↦ now > known;
+      None, Some _         ↦ True;
+      _, None              ↦ False)
+      when row.account_id = account
+  _, _, _                     ↦ True

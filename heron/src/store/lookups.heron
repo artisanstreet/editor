@@ -1,0 +1,220 @@
+gives Asking ⊎, item_in_project, agent_labels, native_id, agent_targets, agent_by_address,
+    item_by_native, needs_root_notice, pending_requests, thread_pair, thread_with_run,
+    thread_with_depth, projects, thread_titles, thread_ids, settled_threads, agent_item,
+    agent_items, is_transcript_unchanged, token_history
+
+use std/data/list (find_first, try_map, unique_by)
+use std/data/map as maps
+use std/data/map (Map)
+use std/database/sqlite (Plan, checked_query)
+use std/format/json (Json)
+use sqlite (DbError, SQLite)
+use api/failure (Failure)
+use api/thread (Project, Run, StoredItem, Thread)
+use json (written)
+use names (agent_label)
+use store/items (item_found, item_of_row)
+use store/records (found_thread, project_in, run_in, thread_in)
+use store/rows (
+    BodyRow, CountRow, FoundRow, IdRow, ItemRow, ItemsAgentTargetsRow, ItemsChildTaskRow,
+    ItemsInProjectRow, ItemsNativeIdRow, ItemsPendingRequestsRow, StateThreadPairRow,
+    StateThreadWithLatestRunRow, TitleRow, ValueRow, ValueRow2)
+use store/settings (readable)
+use store/tx (Halt, Tx, asked, first_of, given_back, granted)
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/items/agent_by_address.sql" as address_row
+use sqlite "store/sql/items/agent_targets.sql" as target_rows
+use sqlite "store/sql/items/by_ids.sql" as items_by_ids
+use sqlite "store/sql/items/by_native.sql" as native_row
+use sqlite "store/sql/items/child_task.sql" as child_task
+use sqlite "store/sql/items/in_project.sql" as project_item
+use sqlite "store/sql/items/native_id.sql" as native_id_row
+use sqlite "store/sql/items/needs_root_notice.sql" as notice_row
+use sqlite "store/sql/items/pending_requests.sql" as request_rows
+use sqlite "store/sql/runs/usage.sql" as usage_rows
+use sqlite "store/sql/state/mentioned_titles.sql" as mentioned_titles
+use sqlite "store/sql/state/projects.sql" as project_rows
+use sqlite "store/sql/state/settled_threads.sql" as settled_count
+use sqlite "store/sql/state/thread_ids.sql" as thread_id_rows
+use sqlite "store/sql/state/thread_pair.sql" as pair_row
+use sqlite "store/sql/state/thread_with_latest_run.sql" as thread_run_row
+use sqlite "store/sql/state/titles.sql" as title_rows
+use sqlite "store/sql/state/transcript_unchanged.sql" as unchanged_row
+
+Asking = Asking {id : Text, thread_title : Maybe Text, is_question : Bool}
+
+most_waiting = 1000
+
+most_filter_bytes = 1024
+
+id_list : List Text → Text
+  ids ↦ written (Arr (map ids (id ↦ Str id)))
+
+item_in_project : Tx × Text × Text → Task (Tx × Maybe StoredItem) ✗ DbError ⊎ Halt needs SQLite
+  tx, id, project ⇒
+    (tx, found) ← first_of tx (project_item id)
+    ⇒ granted tx (_ ↦ found ▷ (
+        Some (ItemsInProjectRow body item thread_id position (Some thread)) ↦
+            (thread_in thread).project_id = project ▷ (
+                True  ↦ Some (item_of_row (ItemRow body item thread_id position));
+                False ↦ None);
+        _ ↦ None))
+
+agent_labels : Tx × List Text → Task (Tx × List (Text × Text)) ✗ DbError ⊎ Halt needs SQLite
+  tx, ids ⇒
+    (tx, rows)  ← asked tx (items_by_ids (id_list ids))
+    (tx, items) ← granted tx (_ ↦ try_map rows item_of_row)
+    ! (tx, labels_in items)
+
+labels_in : List StoredItem → List (Text × Text)
+  []           ↦ []
+  item ∷ rest  ↦ agent_label item ▷ (
+      Some label ↦ (item.id, label) ∷ labels_in rest;
+      None       ↦ labels_in rest)
+
+native_id : Tx × Text → Task (Tx × Maybe Text) ✗ DbError ⊎ Halt needs SQLite
+  tx, id ⇒
+    (tx, found) ← first_of tx (native_id_row id)
+    ! (tx, found ▷ (Some (ItemsNativeIdRow native) ↦ native; None ↦ None))
+
+agent_targets : Tx × Text × List Text → Task (Tx × List Text) ✗ DbError ⊎ Halt needs SQLite
+  tx, _, []              ⇒ ! (tx, [])
+  tx, thread, addresses  ⇒
+    (tx, rows) ← asked tx (target_rows thread (id_list (unique_by addresses (one ↦ one))))
+    ! (tx, targets_of addresses rows)
+
+targets_of : List Text × List ItemsAgentTargetsRow → List Text
+  [], _                 ↦ []
+  address ∷ rest, rows  ↦ find_first rows (row ↦ row.address = Some address) ▷ (
+      Some row ↦ row.id ∷ targets_of rest rows;
+      None     ↦ targets_of rest rows)
+
+agent_by_address : Tx × Text × Text → Task (Tx × Maybe Text) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, address ⇒
+    (tx, found) ← first_of tx (address_row thread address)
+    ! (tx, found ▷ (Some (IdRow id) ↦ Some id; None ↦ None))
+
+item_by_native : Tx × Text × Maybe Text × Text → Task (Tx × Maybe StoredItem) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, thread, run, native ⇒
+    (tx, found) ← first_of tx (native_row thread native run)
+    ⇒ granted tx (_ ↦ found ▷ (Some row ↦ Some (item_of_row row); None ↦ None))
+
+needs_root_notice : Tx × Text × Text → Task (Tx × Bool) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, item ⇒
+    (tx, found) ← first_of tx (notice_row thread item)
+    ! (tx, found ▷ (Some (FoundRow needed) ↦ needed; None ↦ False))
+
+pending_requests : Tx → Task (Tx × List Asking) ✗ DbError ⊎ Halt needs SQLite
+  tx ⇒
+    (tx, rows) ← asked tx (request_rows most_waiting)
+    ! (tx, map rows (row ↦ Asking row.id row.title (row.is_question = Some True)))
+
+thread_pair : Tx × Text × Text → Task (Tx × Maybe (Thread × Maybe Thread)) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, caller, target ⇒
+    (tx, found) ← first_of tx (pair_row caller target)
+    ⇒ granted tx (_ ↦ found ▷ (Some row ↦ Some (pair_in row); None ↦ None))
+
+pair_in : StateThreadPairRow → Thread × Maybe Thread ✗ Failure
+  StateThreadPairRow body (Some other)  ↦ (thread_in body, Some (thread_in other))
+  StateThreadPairRow body None          ↦ (thread_in body, None)
+
+thread_with_run : Tx × Text → Task (Tx × Maybe (Thread × Maybe Run)) ✗ DbError ⊎ Halt needs SQLite
+  tx, id ⇒
+    (tx, found) ← first_of tx (thread_run_row id)
+    ⇒ granted tx (_ ↦ found ▷ (Some row ↦ Some (run_beside row); None ↦ None))
+
+run_beside : StateThreadWithLatestRunRow → Thread × Maybe Run ✗ Failure
+  StateThreadWithLatestRunRow body (Some run)  ↦ (thread_in body, Some (run_in run))
+  StateThreadWithLatestRunRow body None        ↦ (thread_in body, None)
+
+thread_with_depth : Tx × Text × ℤ → Task (Tx × Maybe (Thread × ℤ)) ✗ DbError ⊎ Halt needs SQLite
+  tx, id, limit ⇒
+    (tx, found) ← found_thread tx id
+    chosen      = found ▷ (Some thread ↦ measured tx thread limit; None ↦ given_back tx None)
+    ⇒ chosen
+
+measured : Tx × Thread × ℤ → Task (Tx × Maybe (Thread × ℤ)) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, limit ⇒
+    (tx, depth) ← depth_of tx (Some thread) 0 limit
+    ! (tx, Some (thread, depth))
+
+depth_of : Tx × Maybe Thread × ℤ × ℤ → Task (Tx × ℤ) ✗ DbError ⊎ Halt needs SQLite
+  tx, Some thread, depth, limit   when depth < limit ∧ thread.spawned_by ≠ None ⇒
+    chosen = thread.parent_thread_id ▷ (
+        Some parent ↦ depth_above tx parent (depth + 1) limit when depth + 1 < limit;
+        _           ↦ given_back tx (depth + 1))
+    ⇒ chosen
+  tx, _, depth, _ ⇒ ! (tx, depth)
+
+depth_above : Tx × Text × ℤ × ℤ → Task (Tx × ℤ) ✗ DbError ⊎ Halt needs SQLite
+  tx, parent, depth, limit ⇒
+    (tx, found) ← found_thread tx parent
+    ⇒ depth_of tx found depth limit
+
+projects : Tx → Task (Tx × List Project) ✗ DbError ⊎ Halt needs SQLite
+  tx ⇒
+    (tx, rows) ← asked tx project_rows
+    ⇒ granted tx (_ ↦ try_map rows (row ↦ project_in row.body))
+
+thread_titles : Tx × Maybe Text → Task (Tx × List (Text × Text)) ✗ DbError ⊎ Halt needs SQLite
+  tx, message ⇒
+    (tx, rows) ← asked tx (message ▷ (
+        Some words ↦ mentioned_titles words when #bytes words ≤ most_filter_bytes;
+        _          ↦ title_rows))
+    ! (tx, map rows (row ↦ (row.id, row.title ▷ (Some title ↦ title; None ↦ ""))))
+
+thread_ids : Tx → Task (Tx × List Text) ✗ DbError ⊎ Halt needs SQLite
+  tx ⇒
+    (tx, rows) ← asked tx thread_id_rows
+    ! (tx, map rows (row ↦ row.id))
+
+settled_threads : Tx → Task (Tx × ℤ) ✗ DbError ⊎ Halt needs SQLite
+  tx ⇒
+    (tx, found) ← first_of tx settled_count
+    ! (tx, found ▷ (Some (CountRow count) ↦ count; None ↦ 0))
+
+agent_item : Tx × Text → Task (Tx × Maybe StoredItem) ✗ DbError ⊎ Halt needs SQLite
+  tx, id ⇒
+    (tx, found) ← item_found tx id
+    chosen      = found ▷ (Some item ↦ given_back tx (Some item); None ↦ child_item tx id)
+    ⇒ chosen
+
+child_item : Tx × Text → Task (Tx × Maybe StoredItem) ✗ DbError ⊎ Halt needs SQLite
+  tx, id ⇒
+    (tx, found) ← first_of tx (child_task id)
+    ⇒ granted tx (_ ↦ found ▷ (
+        Some (ItemsChildTaskRow (Some body) (Some item) (Some thread_id) (Some position) child) ↦
+            (thread_in child).spawned_by ▷ (
+                Some _ ↦ Some (item_of_row (ItemRow body item thread_id position));
+                None   ↦ None);
+        _ ↦ None))
+
+agent_items : Tx × List Text → Task (Tx × List (Maybe StoredItem)) ✗ DbError ⊎ Halt needs SQLite
+  tx, ids ⇒
+    (tx, rows)  ← asked tx (items_by_ids (id_list (unique_by ids (one ↦ one))))
+    (tx, items) ← granted tx (_ ↦ try_map rows item_of_row)
+    ⇒ each_agent tx ids (fold items maps.empty (known, item ↦ maps.put known item.id item)) []
+
+each_agent : Tx × List Text × Map Text StoredItem × List (Maybe StoredItem)
+    → Task (Tx × List (Maybe StoredItem)) ✗ DbError ⊎ Halt needs SQLite
+  tx, [], _, found             ⇒ ! (tx, reverse found)
+  tx, id ∷ rest, known, found  ⇒
+    (tx, item) ← maps.find known id ▷ (
+        Some item ↦ given_back tx (Some item);
+        None      ↦ child_item tx id)
+    ⇒ each_agent tx rest known (item ∷ found)
+
+is_transcript_unchanged : Tx × Text × ℤ → Task (Tx × Bool) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, since ⇒
+    (tx, found) ← first_of tx (unchanged_row thread since)
+    ! (tx, found ▷ (Some (ValueRow2 head) ↦ since ≤ head; None ↦ False))
+
+token_history : Tx × ℤ → Task (Tx × List Json) ✗ DbError ⊎ Halt needs SQLite
+  tx, now ⇒
+    (tx, rows) ← asked tx (usage_rows now)
+    ⇒ granted tx (_ ↦ try_map rows (row ↦ readable row.value))

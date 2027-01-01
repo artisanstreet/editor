@@ -6,6 +6,7 @@ use engine/input
 use engine/link (clock)
 use engine/side
 use event
+use content (Content)
 use item
 use json as json (at, count_at, number_at, text_at)
 use opencode/decoder as d
@@ -184,7 +185,7 @@ spoken : Side × Text → Side × Maybe SideAnswer
           False ↦ (side, None))))
 
 gathered : Side × Event → Side
-  side, Shown (Item {status = Done, kind = Message words Final})  ↦ side {words}
+  side, Shown (Item {status = Done, kind = Message (Inline words) Final})  ↦ side {words}
   side, Used usage  ↦ side {
       usage = SideUsage {
           cost = usage.cost ▷ (Some dollars ↦ reported dollars; None ↦ None),

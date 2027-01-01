@@ -2,7 +2,6 @@ gives Checking, state_of, signed_out
 
 use std/data/bytes (lossy_text)
 use std/format/json (Json)
-use std/system/environment
 use std/system/file (LockMode)
 use antigravity/probe as google
 use api/engine

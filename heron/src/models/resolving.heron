@@ -1,0 +1,132 @@
+gives Resolution ⊎, Dropped ⊎, resolved_config, chosen_window, chosen_compaction, token_option
+
+use std/data/list (any)
+use std/format/json (Json, member)
+use std/number/integer (whole)
+use api/engine (EngineId)
+use api/model (Model)
+use api/thread (Config)
+use json (written)
+use models/rules (Axis, Rule, matches_model)
+
+Dropped = Dropped {axis : Axis, requested : Text, reason : Text}
+
+Resolution = Resolution {effective : Config, changes : List Dropped}
+
+largest_window = 100000000
+
+custom_compaction = "custom_compaction_window"
+
+older_compaction = "compaction_window"
+
+token_option : Config × Text → Maybe ℤ
+  config, key ↦ member config.options key ▷ (
+      Some (Whole tokens) ↦ is_window tokens ▷ (True ↦ Some tokens; False ↦ None);
+      _                   ↦ None)
+
+is_window : ℤ → Bool
+  tokens ↦ 1 ≤ tokens ∧ tokens ≤ largest_window
+
+chosen_window : Config → Maybe ℤ
+  config ↦ token_option config "context_window"
+
+compaction_key : Config → Text
+  config ↦ member config.options custom_compaction = None ▷ (
+      True  ↦ older_compaction;
+      False ↦ custom_compaction)
+
+chosen_compaction : Config → Maybe ℤ
+  config ↦ token_option config (compaction_key config)
+
+without_options : Config × List Text → Config
+  config, keys ↦ config.options ▷ (
+      Obj members ↦ config {options = Obj (keep members (name, _ ↦ ¬ any keys (key ↦ key = name)))};
+      _           ↦ config)
+
+resolved_config : Model × Config × List Rule → Resolution
+  model, requested, rules ↦ without_old_window model requested ▷ (
+      Some migrated ↦ with_change (offered_only model migrated rules)
+          (Dropped Context "500000"
+              "Migrated the Claude 500K compaction window to the 500K context choice.");
+      None          ↦ offered_only model requested rules)
+
+with_change : Resolution × Dropped → Resolution
+  found, change ↦ found {changes = found.changes ⧺ [change]}
+
+without_old_window : Model × Config → Maybe Config
+  model, config ↦ config.engine = Claude
+          ∧ compaction_key config = older_compaction
+          ∧ chosen_compaction config = Some 500000
+          ∧ (model.context_window ▷ (Some capacity ↦ capacity ≥ 1000000; None ↦ False))
+      ▷ (True ↦ Some (with_window (without_options config [older_compaction])); False ↦ None)
+
+with_window : Config → Config
+  config ↦ (member config.options "context_window", config.options) ▷ (
+      None, Obj members ↦ config {options = Obj (members ⧺ [("context_window", Whole 500000)])};
+      _, _              ↦ config)
+
+offered_only : Model × Config × List Rule → Resolution
+  model, config, rules ↦ with_compaction
+      (with_context
+          (with_speed (with_variant (with_effort (Resolution config []) model) model) model) model)
+      model rules
+
+default_reason = "No longer advertised; using the engine default."
+
+with_effort : Resolution × Model → Resolution
+  found, model ↦ found.effective.effort ▷ (
+      Some effort ↦ any model.efforts (known ↦ known = effort) ▷ (
+          True  ↦ found;
+          False ↦ with_change (found {effective = found.effective {effort = None}})
+              (Dropped Thinking effort default_reason));
+      None        ↦ found)
+
+with_variant : Resolution × Model → Resolution
+  found, model ↦ found.effective.variant ▷ (
+      Some variant ↦ any model.variants (known ↦ known.id = variant) ▷ (
+          True  ↦ found;
+          False ↦ with_change (found {effective = found.effective {variant = None}})
+              (Dropped Variant variant default_reason));
+      None         ↦ found)
+
+with_speed : Resolution × Model → Resolution
+  found, model ↦ found.effective.speed ▷ (
+      Some speed ↦ any model.speeds (known ↦ known.id = speed) ▷ (
+          True  ↦ found;
+          False ↦ with_change (found {effective = found.effective {speed = None}})
+              (Dropped Speed speed default_reason));
+      None       ↦ found)
+
+with_context : Resolution × Model → Resolution
+  found, model ↦ member found.effective.options "context_window" ▷ (
+      Some value ↦ offers_window model (chosen_window found.effective) ▷ (
+          True  ↦ found;
+          False ↦ with_change
+              (found {effective = without_options found.effective ["context_window"]})
+              (Dropped Context (written value) gone_reason));
+      None       ↦ found)
+
+gone_reason = "No longer offered; using the engine default."
+
+offers_window : Model × Maybe ℤ → Bool
+  model, Some tokens  ↦
+      any model.context_windows (window ↦ window.chosen = Some tokens ∧ is_window window.tokens)
+  _, None             ↦ False
+
+with_compaction : Resolution × Model × List Rule → Resolution
+  found, model, rules ↦ member config.options key ▷ (
+      Some value ↦ offers_compaction config.engine model rules (chosen_compaction config) ▷ (
+          True  ↦ found;
+          False ↦ with_change (found {effective = without_options config [key, older_compaction]})
+              (Dropped Compaction (written value) gone_reason));
+      None       ↦ found)
+      where config = found.effective,
+            key    = compaction_key config
+
+offers_compaction : EngineId × Model × List Rule × Maybe ℤ → Bool
+  Claude, model, rules, Some tokens  ↦ any rules (rule ↦
+      rule.axis = Compaction
+          ∧ matches_model rule.scope Claude model.id
+          ∧ (whole rule.native_id ▷ (n ↦ n = tokens; ✗ _ ↦ False))
+          ∧ tokens ≤ (model.context_window ▷ (Some capacity ↦ capacity; None ↦ 0)))
+  _, _, _, _                         ↦ False
