@@ -1,0 +1,130 @@
+gives Phase ⊎, Holds ⊎, Peer ⊎, Overlap ⊎, Ask ⊎, Seen ⊎, Keeper, new_overlap, overlap_now, told,
+    owner_in, foreign_in, is_overlapping
+
+use std/data/list (any, flat_map, find_first)
+use std/data/map as maps
+use std/data/map (Map)
+use runs/generation/member (Member)
+
+Phase = Standby ⊎ Active ⊎ Draining
+
+Holds = Reported (List Text) ⊎ Unreported (List Text)
+
+Peer = Peer {member : Member, holds : Holds}
+
+Overlap = Overlap {phase : Phase, peers : Map Text Peer}
+
+Ask = Looking
+    ⊎ Becoming Phase
+    ⊎ Tracking (List Peer)
+    ⊎ Reporting {generation : Text, threads : List Text, is_unasked : Bool}
+    ⊎ Forgetting Text
+    ⊎ Following (Mailbox 𝟙)
+
+Seen = Seen {overlap : Overlap, released : List Text, bells : List (Mailbox 𝟙)}
+
+State = State {overlap : Overlap, bells : List (Mailbox 𝟙)}
+
+Keeper = Keeper (Service Ask Seen)
+
+nobody = Overlap Standby maps.empty
+
+keeping : Ask ⇝ Seen
+  Keeping (State nobody [])
+  Keeping _     ? ⊣    ⇒ ⊣
+  Keeping state ? ask  ! seen  ⇒ Keeping next   where (next, seen) = heard state ask
+
+heard : State × Ask → State × Seen
+  state, ask ↦ ask ▷ (
+      Looking               ↦ (state, Seen state.overlap [] []);
+      Following bell        ↦ (state {bells = bell ∷ state.bells}, Seen state.overlap [] []);
+      Becoming phase        ↦ changed state (state.overlap {phase}) [];
+      Tracking peers        ↦ changed state
+          (state.overlap {peers = maps.map_from (map peers (peer ↦ (peer.member.id, peer)))}) [];
+      Reporting generation threads is_unasked ↦
+          changed state (reported state.overlap generation threads is_unasked) [];
+      Forgetting generation ↦ changed state
+          (state.overlap {peers = maps.drop state.overlap.peers generation})
+          (maps.find state.overlap.peers generation ▷ (Some peer ↦ held_by peer; None ↦ [])))
+
+changed : State × Overlap × List Text → State × Seen
+  state, overlap, released ↦ (
+      state {overlap},
+      Seen overlap released (is_same overlap state.overlap ▷ (True ↦ []; False ↦ state.bells)))
+
+is_same : Overlap × Overlap → Bool
+  a, b ↦ a.phase = b.phase ∧ maps.entries a.peers = maps.entries b.peers
+
+reported : Overlap × Text × List Text × Bool → Overlap
+  overlap, generation, threads, is_unasked ↦ maps.find overlap.peers generation ▷ (
+      None      ↦ overlap;
+      Some peer ↦ (peer.holds, is_unasked) ▷ (
+          (Unreported _, True) ↦ overlap;
+          _                    ↦ overlap {
+              peers = maps.put overlap.peers generation (peer {holds = Reported threads})}))
+
+held_by : Peer → List Text
+  peer ↦ peer.holds ▷ (Reported threads ↦ threads; Unreported threads ↦ threads)
+
+new_overlap : 𝟙 → Task Keeper
+  () ⇒
+    service ← start keeping
+    ! Keeper service
+
+asked : Keeper × Ask → Task Seen
+  Keeper service, ask ⇒
+    seen ← ask @ service
+    ← each_rung seen.bells
+    ! seen
+
+each_rung : List (Mailbox 𝟙) → Task 𝟙
+  []            ⇒ ! ()
+  bell ∷ bells  ⇒
+    ← post bell ()
+    ⇒ each_rung bells
+
+overlap_now : Keeper → Task Overlap
+  keeper ⇒
+    seen ← asked keeper Looking
+    ! seen.overlap
+
+told : Keeper × Ask → Task (List Text)
+  keeper, ask ⇒
+    seen ← asked keeper ask
+    ! seen.released
+
+owner_in : Overlap × Text → Maybe Member
+  overlap, thread ↦
+      find_first (maps.values overlap.peers) (peer ↦ any (held_by peer) (held ↦ held = thread)) ▷ (
+          Some peer ↦ Some peer.member;
+          None      ↦ None)
+
+foreign_in : Overlap → List Text
+  overlap ↦ flat_map (maps.values overlap.peers) held_by
+
+is_overlapping : Overlap → Bool
+  overlap ↦ overlap.phase = Draining ∨ maps.values overlap.peers ≠ []
+
+after : List Ask → Phase × List Text × Maybe Text
+  asks ↦ (
+      overlap.phase,
+      foreign_in overlap,
+      owner_in overlap "b" ▷ (Some member ↦ Some member.id; None ↦ None))
+      where state   = fold asks (State nobody []) (state, ask ↦ heard state ask ▷ (next, _ ↦ next)),
+            overlap = state.overlap
+
+peer_with : Text × Holds → Peer
+  id, holds ↦ Peer (Member id "http://127.0.0.1:1" "token" "127.0.0.1:2" 1 2 47) holds
+
+test after from "crates/forge-runs/src/runtime/registry.rs"
+  [Becoming Active]  ↦ (Active, [], None)
+  [Tracking [peer_with "one" (Reported ["a", "b"])]]                              ↦
+      (Standby, ["a", "b"], Some "one")
+  [Tracking [peer_with "one" (Reported ["a", "b"])], Reporting "one" ["a"] True]  ↦
+      (Standby, ["a"], None)
+  [Tracking [peer_with "one" (Unreported ["b"])], Reporting "one" [] True]        ↦
+      (Standby, ["b"], Some "one")
+  [Tracking [peer_with "one" (Unreported ["b"])], Reporting "one" [] False]       ↦
+      (Standby, [], None)
+  [Tracking [peer_with "one" (Reported ["b"])], Forgetting "one"]                 ↦
+      (Standby, [], None)

@@ -1,0 +1,23 @@
+gives Member ⊎, member_json, member_from
+
+use std/format/json (Json)
+use api/failure (Failure, internal)
+use wire
+
+Member = Member {
+    id : Text,
+    control : Text,
+    token : Text,
+    address : Text,
+    pid : ℤ,
+    protocol : ℤ,
+    schema : ℤ}
+
+plainly : Text → Style
+  _ ↦ plain_style
+
+member_json : Member → Json
+  member ↦ encoded member shape plainly
+
+member_from : Text → Member ✗ Failure
+  body ↦ decoded_text body shape plainly ▷ (✗ Unfit _ why ✗ internal ("read a generation: " ⧺ why))

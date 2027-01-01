@@ -1,0 +1,82 @@
+gives Generation ⊎, Requesting, requested, is_accepting, is_draining, foreign_threads, owner_of,
+    overlap_of, overlap_told, other_members
+
+use std/data/bytes (lossy_text)
+use std/format/json (Json)
+use std/protocol/http (Client, HttpWrong, ask_with, defaults)
+use api/failure (Failure, internal, within)
+use json (read, written)
+use runs/generation/member (Member)
+use runs/generation/overlap (
+    Ask, Keeper, Overlap, Phase, foreign_in, new_overlap, overlap_now, owner_in, told)
+use runs/generation/registry (Registering, Registry, active_member, members)
+use runs/generation/wire (Control, control_json, control_name, reply_in)
+
+ports Requesting = Client
+
+patience = 30000
+
+Generation = Generation {registry : Registry, member : Member, keeper : Keeper}
+
+overlap_of : Maybe Generation → Task (Maybe Overlap)
+  None             ⇒ ! None
+  Some generation  ⇒
+    overlap ← overlap_now generation.keeper
+    ! Some overlap
+
+overlap_told : Generation × Ask → Task (List Text)
+  generation, ask ⇒ ⇒ told generation.keeper ask
+
+is_accepting : Maybe Generation → Task Bool
+  generation ⇒
+    overlap ← overlap_of generation
+    ! overlap ▷ (Some known ↦ known.phase = Active; None ↦ True)
+
+is_draining : Maybe Generation → Task Bool
+  generation ⇒
+    overlap ← overlap_of generation
+    ! overlap ▷ (Some known ↦ known.phase = Draining; None ↦ False)
+
+foreign_threads : Maybe Generation → Task (List Text)
+  generation ⇒
+    overlap ← overlap_of generation
+    ! overlap ▷ (Some known ↦ foreign_in known; None ↦ [])
+
+owner_of : Maybe Generation × Text → Task (Maybe Member) ✗ Failure needs Registering
+  None, _                  ⇒ ! None
+  Some generation, thread  ⇒
+    overlap ← overlap_now generation.keeper
+    ⇒ (owner_in overlap thread, overlap.phase) ▷ (
+        (Some owner, _)  ↦ just (Some owner);
+        (None, Draining) ↦ successor generation thread;
+        (None, _)        ↦ just None)
+
+just : Maybe Member → Task (Maybe Member) ✗ Failure
+  found ⇒ ! found
+
+successor : Generation × Text → Task (Maybe Member) ✗ Failure needs Registering
+  generation, thread ⇒
+    active ← active_member generation.registry
+        ▷ (✗ why ✗ within ("check where thread " ⧺ thread ⧺ " runs") why)
+    ! active ▷ (
+        Some member ↦ member.id = generation.member.id ▷ (True ↦ None; False ↦ Some member);
+        None        ↦ None)
+
+other_members : Generation → Task (List Member) ✗ Failure needs Registering
+  generation ⇒
+    found ← members generation.registry
+    ! keep found (member ↦ member.id ≠ generation.member.id)
+
+requested : Member × Control → Task Json ✗ Failure needs Requesting
+  member, control ⇒
+    step  = "send " ⧺ control_name control ⧺ " to generation " ⧺ member.id
+    reply ← ask_with (defaults {timeout = patience}) "POST" (member.control ⧺ "/control")
+            [("authorization", "Bearer " ⧺ member.token), ("content-type", "application/json")]
+            (bytes (written (control_json control)))
+        ▷ (✗ HttpWrong _ why ✗ internal (step ⧺ ": " ⧺ why))
+    value = reply.status ∈ 200‥299 ▷ (
+        True  ↦
+            read (lossy_text reply.content) ▷ (✗ _ ✗ internal (step ⧺ ": the answer is not JSON"));
+        False ✗ internal (step ⧺ ": it answered " ⧺ decimal reply.status))
+    found = reply_in value ▷ (✗ why ✗ why)
+    ! found
