@@ -1,0 +1,28 @@
+gives News ⊎, news_of, is_new
+
+use api/discovery (DiscoveryState)
+use api/engine
+use api/install as install
+use api/sign_in as sign_in
+use api/status
+use api/usage
+use fleet/bay
+
+News = Status EngineStatus
+     ⊎ Install {engine : EngineId, install : install.InstallState}
+     ⊎ Limits {engine : EngineId, usage : Maybe UsageLimits}
+     ⊎ Discovery {engine : EngineId, discovery : DiscoveryState}
+     ⊎ SignIn {engine : EngineId, sign_in : sign_in.SignInState}
+
+news_of : Bay × Change → News
+  bay, change ↦ change ▷ (
+      Full             ↦ Status status;
+      InstallMoved     ↦ Install {engine = bay.engine, install = status.install};
+      UsageChanged _   ↦ Limits {engine = bay.engine, usage = status.usage};
+      DiscoveryChanged ↦ Discovery {engine = bay.engine, discovery = status.discovery};
+      SignInChanged    ↦ SignIn {engine = bay.engine, sign_in = status.sign_in})
+      where status = status_of bay
+
+is_new : Change → Bool
+  UsageChanged is_new  ↦ is_new
+  _                    ↦ True
