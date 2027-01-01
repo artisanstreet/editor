@@ -1,0 +1,176 @@
+gives AgentReport ⊎, ParentAsked ⊎, Spawned ⊎, agent_spawned, agent_settled, parent_asked,
+    agent_capacity, repair_settled
+
+use std/data/list (any)
+use std/database/sqlite (Plan, checked_query)
+use std/format/json (Json)
+use sqlite (DbError, SQLite)
+use api/failure (Failure, conflicting)
+use api/message (NewThread, SendMessage)
+use api/thread (StoredItem, Thread)
+use daemon/board (Announcement, announcement)
+use daemon/profile (concurrency_in)
+use item (is_settled)
+use store/items (item_found)
+use store/ledger (profile_known)
+use store/records (found_thread)
+use store/recording (
+    NewItem, agent_updated, daemon_posted, is_daemon_id, item_applied, item_upserted)
+use store/rows (IdRow, StateActiveAgentsRow)
+use store/sending (Acceptance, Accepted, message_sent)
+use store/threads (thread_begun)
+use store/tx (Halt, Tx, allowed, as_it_is, asked, first_of, given_back, granted, halted)
+use json (read)
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/daemon/active_workers.sql" as active_workers
+use sqlite "store/sql/state/active_agents.sql" as active_agents
+
+AgentReport = AgentReport {thread : Text, message : SendMessage, acceptance : Acceptance}
+
+ParentAsked = AskedNow Accepted ⊎ AskedBefore ⊎ ParentArchived
+
+Spawned = Spawned {agent : StoredItem, child : Thread, prompt : StoredItem}
+
+limit_key = "subagent_limit"
+
+full : Text × ℤ → Failure
+  parent, limit ↦ conflicting
+      ("thread " ⧺ parent ⧺ " already has " ⧺ decimal limit
+          ⧺ " active subagents. Wait for one to finish before starting another")
+
+agent_capacity : Tx × Text → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, parent ⇒
+    (tx, found) ← first_of tx (active_agents limit_key parent)
+    ⇒ allowed tx (_ ↦ room_for_agent found parent)
+
+room_for_agent : Maybe StateActiveAgentsRow × Text → 𝟙 ✗ Failure
+  Some row, parent  ↦ read row.most ▷ (
+      Whole limit ↦ row.active ≥ limit ▷ (True ✗ full parent limit; False ↦ ());
+      _           ↦ ();
+      ✗ _         ↦ ())
+  None, _           ↦ ()
+
+is_repair : Text → Bool
+  id ↦ announcement id = Some Broken
+
+daemon_capacity : Tx × Text × Text × Text → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, project, parent, agent ⇒
+    (tx, profile) ← profile_known tx
+    (tx, workers) ← asked tx (active_workers project)
+    is_exclusive  = is_repair agent ∨ any workers (row ↦ is_repair row.id)
+    limit         = is_exclusive ▷ (True ↦ 1; False ↦ concurrency_in profile project)
+    ⇒ allowed tx (_ ↦ #workers ≥ limit ▷ (True ✗ full parent limit; False ↦ ()))
+
+agent_spawned : Tx × NewItem × NewThread × SendMessage × Acceptance × Maybe Failure
+    → Task (Tx × Spawned) ✗ DbError ⊎ Halt needs SQLite
+  tx, agent, child, prompt, acceptance, images ⇒
+    chosen         = is_daemon_id agent.thread_id ▷ (
+        True  ↦ daemon_task tx agent child.project_id;
+        False ↦ plain_task tx agent)
+    (tx, saved)    ← chosen
+    (tx, thread)   ← thread_begun tx child (Some saved)
+    (tx, accepted) ← message_sent tx thread.id prompt acceptance images
+    ! (tx, Spawned saved thread accepted.item)
+
+plain_task : Tx × NewItem → Task (Tx × StoredItem) ✗ DbError ⊎ Halt needs SQLite
+  tx, agent ⇒
+    tx ← agent_capacity tx agent.thread_id
+    ⇒ item_upserted tx agent
+
+daemon_task : Tx × NewItem × Text → Task (Tx × StoredItem) ✗ DbError ⊎ Halt needs SQLite
+  tx, agent, project ⇒
+    (tx, known) ← item_found tx agent.id
+    tx          ← allowed tx (_ ↦ known ▷ (
+        Some _ ✗ conflicting ("task " ⧺ agent.id ⧺ " was already accepted");
+        None   ↦ ()))
+    tx          ← daemon_capacity tx project agent.thread_id agent.id
+    tx          ← agent_capacity tx agent.thread_id
+    ⇒ item_applied tx agent None agent.native_id
+
+is_muted : Maybe Thread → Bool
+  Some parent  ↦ parent.is_archived ∨ parent.settled_seq ≥ parent.activity_seq
+  None         ↦ False
+
+agent_settled : Tx × Maybe NewItem × AgentReport × Maybe Failure → Task (Tx × Maybe Accepted)
+    ✗ DbError ⊎ Halt needs SQLite
+  tx, agent, report, images ⇒
+    (tx, parent) ← found_thread tx report.thread
+    (tx, source) ← reported_source tx report
+    chosen       = source ▷ (
+        Spent         ↦ given_back tx None;
+        Known checked ↦ settled_with tx agent checked report (is_muted parent) images)
+    ⇒ chosen
+
+Reporter = Spent ⊎ Known (Maybe StoredItem)
+
+reported_source : Tx × AgentReport → Task (Tx × Reporter) ✗ DbError ⊎ Halt needs SQLite
+  tx, report ⇒
+    chosen = (is_daemon_id report.thread, report.acceptance.from_agent) ▷ (
+        True, Some id ↦ live_source tx id;
+        _, _          ↦ given_back tx (Known None))
+    ⇒ chosen
+
+live_source : Tx × Text → Task (Tx × Reporter) ✗ DbError ⊎ Halt needs SQLite
+  tx, id ⇒
+    (tx, source) ← item_found tx id
+    ! (
+        tx,
+        source ▷ (
+            Some item ↦ is_settled item.status ▷ (True ↦ Spent; False ↦ Known (Some item));
+            None      ↦ Spent))
+
+settled_with : Tx × Maybe NewItem × Maybe StoredItem × AgentReport × Bool × Maybe Failure
+    → Task (Tx × Maybe Accepted) ✗ DbError ⊎ Halt needs SQLite
+  tx, agent, checked, report, muted, images ⇒
+    chosen = agent ▷ (Some update ↦ update_saved tx update checked; None ↦ as_it_is tx)
+    tx     ← chosen
+    picked = muted ▷ (True ↦ given_back tx None; False ↦ report_sent tx report images)
+    ⇒ picked
+
+update_saved : Tx × NewItem × Maybe StoredItem → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, update, checked ⇒
+    (tx, _) ← agent_updated tx update checked
+    ! tx
+
+report_sent : Tx × AgentReport × Maybe Failure → Task (Tx × Maybe Accepted) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, report, images ⇒
+    (tx, accepted) ← message_sent tx report.thread report.message report.acceptance images
+    ! (tx, Some accepted)
+
+parent_asked : Tx × AgentReport × Maybe Failure → Task (Tx × ParentAsked) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, report, images ⇒
+    (tx, parent) ← found_thread tx report.thread
+    (tx, known)  ← item_found tx report.message.id
+    is_closed    = parent ▷ (Some thread ↦ thread.is_archived; None ↦ True)
+    chosen       = (is_closed, known) ▷ (
+        True, _       ↦ given_back tx ParentArchived;
+        False, Some _ ↦ given_back tx AskedBefore;
+        False, None   ↦ asked_now tx report images)
+    ⇒ chosen
+
+asked_now : Tx × AgentReport × Maybe Failure → Task (Tx × ParentAsked) ✗ DbError ⊎ Halt needs SQLite
+  tx, report, images ⇒
+    (tx, accepted) ← message_sent tx report.thread report.message report.acceptance images
+    ! (tx, AskedNow accepted)
+
+repair_settled : Tx × NewItem × Text → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, update, report ⇒
+    (tx, found) ← item_found tx update.id
+    chosen      = found ▷ (
+        Some prior ↦ is_settled prior.status ▷ (
+            True  ↦ as_it_is tx;
+            False ↦ repair_reported tx update prior report);
+        None       ↦ as_it_is tx)
+    ⇒ chosen
+
+repair_reported : Tx × NewItem × StoredItem × Text → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, update, prior, report ⇒
+    (tx, saved) ← agent_updated tx update (Some prior)
+    (tx, _)     ←
+        daemon_posted tx saved.thread_id (prior.id ⧺ "-report-" ⧺ decimal prior.seq) None report
+    ! tx

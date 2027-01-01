@@ -1,4 +1,4 @@
-gives Page ⊎, normalized, rows_of, hydrated, questions_of, record_page, edit_count
+gives Page ⊎, normalized, rows_of, hydrated, questions_of, replies_of, record_page, edit_count
 
 use std/data/list (flat_map, take, try_fold, try_map, zip)
 use std/data/map as maps

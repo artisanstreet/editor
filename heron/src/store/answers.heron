@@ -1,4 +1,4 @@
-gives answers_text, check_answers, same_answers
+gives answer_words, answers_text, check_answers, same_answers
 
 use std/data/list (any, every, find_first, numbered, try_fold, try_map, zip)
 use text/spacing (is_blank)
