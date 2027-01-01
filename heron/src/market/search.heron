@@ -1,0 +1,67 @@
+gives Marketplace ⊎, Listing ⊎, usual_marketplace, searched, repository_in, is_part, listing_json
+
+use std/data/list (every, flat_map)
+use std/format/json (Json, member)
+use std/protocol/url (query_text)
+use std/text/text (characters, split_once)
+use api/fields
+use distribution/fetching
+use json as json (text_at)
+
+Marketplace = Marketplace {search : Text, archives : Text}
+
+Listing = Listing {id : Text, name : Text, publisher : Text, source : Text, installs : ℤ}
+
+usual_marketplace =
+    Marketplace {search = "https://skills.sh", archives = "https://codeload.github.com"}
+
+source_name = "skills.sh"
+
+searched : Text × Text → Task (List Listing) ✗ Text needs Fetching
+  base, query ⇒
+    url   = base ⧺ "/api/search?" ⧺ query_text [("q", query), ("limit", "20")]
+    value ← fetched_json url [] ▷ (✗ why ✗ "searching skills.sh: " ⧺ why)
+    ! listings_in value
+
+listings_in : Json → List Listing ✗ Text
+  value ↦ member value "skills" ▷ (
+      Some (Arr hits) ↦ flat_map hits listing_in;
+      _               ✗ "reading skills.sh's answer: it names no skills")
+
+listing_in : Json → List Listing
+  hit ↦ (text_at hit "source", text_at hit "skillId", text_at hit "name") ▷ (
+      (Some source, Some skill, Some name) ↦ repository_in source ≠ None ∧ is_part skill ▷ (
+          True  ↦ [Listing {
+              id = source_name ⧺ ":" ⧺ source ⧺ "/" ⧺ skill,
+              name,
+              publisher = source,
+              source = source_name,
+              installs = member hit "installs" ▷ (Some (Whole n) ↦ n; _ ↦ 0)}];
+          False ↦ []);
+      _ ↦ [])
+
+repository_in : Text → Maybe (Text × Text)
+  source ↦ split_once source "/" ▷ (
+      Some (owner, name) ↦ Some (owner, name) when is_part owner ∧ is_part name;
+      _                  ↦ None)
+
+is_part : Text → Bool
+  words ↦ words ≠ ""
+      ∧ words ≠ "."
+      ∧ words ≠ ".."
+      ∧ every (characters words) (c ↦
+          c ∈ 'a'‥'z' ∨ c ∈ 'A'‥'Z' ∨ c ∈ '0'‥'9' ∨ c = '.' ∨ c = '_' ∨ c = '-')
+
+listing_json : Listing → Json
+  listing ↦ object [
+      words "id" listing.id,
+      words "name" listing.name,
+      words "publisher" listing.publisher,
+      words "source" listing.source,
+      count "installs" listing.installs]
+
+test repository_in from "crates/forge-engines/src/marketplace.rs"
+  "owner/repo"   ↦ Some ("owner", "repo")
+  "owner/re/po"  ↦ None
+  "../repo"      ↦ None
+  "owner"        ↦ None

@@ -19,10 +19,11 @@ use engine/link
 use engine/tree
 use event (Outcome)
 use json as json
+use trace/keeper (begun_trace, trace_for)
 use trouble (reason)
 
-ports Living = Starting, Linking, read_bytes, read, open_at, read_at, file_size, close_file,
-    link_target, working_folder
+ports Living = begun_trace, Starting, Linking, read_bytes, read, open_at, read_at, file_size,
+    close_file, link_target, working_folder
 
 Stay = Stay {link : Link, decoder : d.Decoder, live : List Text, pending : List News}
 
@@ -151,7 +152,8 @@ Beginning = Begun Tree ⊎ Unbegun Text
 
 launched : Live × Tree → Task (Live × List Happening) needs Living
   live, tree ⇒
-    link ← attached live.link tree live.seat.binary
+    trace ← trace_for live.seat.label live.seat.environment
+    link  ← attached live.link tree live.seat.binary trace
     ! (live {link}, [Launched])
 
 program_for : Seat × Maybe Text → Command

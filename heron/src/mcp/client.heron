@@ -1,0 +1,284 @@
+gives Granting, Registered ⊎, Tokens ⊎, Proof ⊎, TokenWrong ⊎, registered, serves, new_proof,
+    authorize_url, exchanged, refreshed, is_stale, client_json, client_in, tokens_json, tokens_in,
+    explain_token
+
+use std/encoding/base64 (to_base64_url)
+use std/format/json (Json, json_text, member)
+use std/hash/sha256 (digest)
+use std/number/integer (whole)
+use std/protocol/url (query_text, url_text)
+use std/system/entropy
+use std/text/text (lower)
+use api/fields
+use mcp/address
+use mcp/calling
+use mcp/discovery
+use text/spacing (trimmed)
+
+ports Granting = Calling, now
+
+Registered = Registered {
+    id : Text,
+    secret : Maybe Text,
+    redirect : Text,
+    issuer : SafeUrl,
+    resource : SafeUrl}
+
+Tokens = Tokens {access : Text, refresh : Maybe Text, expires_at : Maybe ℤ}
+
+Proof = Proof {verifier : Text, challenge : Text, state : Text}
+
+TokenWrong = Revoked Text ⊎ NotGranted Text
+
+client_document = "https://api.artisan.st/.well-known/mcp-client.json"
+
+longest_life = 10 * 365 * 24 * 60 * 60
+
+renew_before = 60000
+
+new_proof : 𝟙 → Task Proof needs entropy
+  () ⇒
+    secret   ← 32 @ entropy
+    state    ← 24 @ entropy
+    verifier = to_base64_url secret
+    ! Proof {verifier, challenge = challenge_of verifier, state = to_base64_url state}
+
+challenge_of : Text → Text
+  verifier ↦ to_base64_url (digest (bytes verifier))
+
+serves : Registered × Discovery × Text → Bool
+  client, discovery, redirect ↦ client.redirect = redirect
+      ∧ safe_text client.issuer = safe_text discovery.issuer
+      ∧ safe_text client.resource = safe_text discovery.resource
+
+registered_as : Discovery × Text × Text × Maybe Text → Registered
+  discovery, redirect, id, secret ↦ Registered {
+      id,
+      secret,
+      redirect,
+      issuer = discovery.issuer,
+      resource = discovery.resource}
+
+authority : Text × Discovery → Text
+  server, discovery ↦
+      "authorization server " ⧺ shown (url_in discovery.issuer) ⧺ " for MCP server " ⧺ server
+
+registered : Text × Discovery × Text → Task Registered ✗ Text needs Calling
+  server, discovery, redirect ⇒ ⇒ discovery.enrollment ▷ (
+      Registration url ↦ registered_at server discovery redirect url;
+      ClientDocument   ↦ answer (registered_as discovery redirect client_document None);
+      Unsupported      ↦ unregistrable server discovery)
+
+unregistrable : Text × Discovery → Task Registered ✗ Text
+  server, discovery ⇒ ✗ authority server discovery
+      ⧺ " doesn't let apps register themselves, so it needs a token in a header instead"
+
+registered_at : Text × Discovery × Text × SafeUrl → Task Registered ✗ Text needs Calling
+  server, discovery, redirect, url ⇒
+    reply ← posted (url_in url) "application/json" (bytes (json_text (registration redirect)))
+            (is_local discovery.issuer)
+        ▷ (✗ why ✗ unregistered server discovery (told why))
+    value = succeeded reply ▷ (✗ why ✗ unregistered server discovery (told why))
+    id    = text_in value "client_id" ▷ (
+        Some id ↦ id;
+        None    ✗ unregistered server discovery
+            ("the answer from " ⧺ reply.at ⧺ " isn't what OAuth expects"))
+    _     = trimmed id ▷ (
+        "" ✗ authority server discovery ⧺ " registered Artisan without a client_id";
+        _  ↦ ())
+    ! registered_as discovery redirect id (filled (text_in value "client_secret"))
+
+unregistered : Text × Discovery × Text → Text
+  server, discovery, why ↦ "registering Artisan with " ⧺ authority server discovery ⧺ ": " ⧺ why
+
+registration : Text → Json
+  redirect ↦ object [
+      words "client_name" "Artisan",
+      listed "redirect_uris" [redirect] (uri ↦ Str uri),
+      listed "grant_types" ["authorization_code", "refresh_token"] (name ↦ Str name),
+      listed "response_types" ["code"] (name ↦ Str name),
+      words "token_endpoint_auth_method" "none"]
+
+text_in : Json × Text → Maybe Text
+  value, name ↦ member value name ▷ (Some (Str content) ↦ Some content; _ ↦ None)
+
+filled : Maybe Text → Maybe Text
+  Some ""  ↦ None
+  held     ↦ held
+
+authorize_url : Discovery × Registered × Proof → Text
+  discovery, client, proof ↦ url_text (url {query = Some (known ⧺ query_text pairs)})
+      where url   = url_in discovery.authorization,
+            known = url.query ▷ (Some "" ↦ ""; Some query ↦ query ⧺ "&"; None ↦ ""),
+            pairs = [
+                    ("response_type", "code"),
+                    ("client_id", client.id),
+                    ("redirect_uri", client.redirect),
+                    ("code_challenge", proof.challenge),
+                    ("code_challenge_method", "S256"),
+                    ("state", proof.state),
+                    ("resource", safe_text discovery.resource)] ⧺ pair_of "scope" discovery.scope
+
+pair_of : Text × Maybe Text → List (Text × Text)
+  name, Some value  ↦ [(name, value)]
+  _, None           ↦ []
+
+exchanged : Text × Discovery × Registered × Text × Text → Task Tokens ✗ TokenWrong needs Granting
+  server, discovery, client, grant, verifier ⇒ ⇒ granted server discovery
+      ([
+              ("grant_type", "authorization_code"),
+              ("code", grant),
+              ("redirect_uri", client.redirect),
+              ("client_id", client.id),
+              ("code_verifier", verifier),
+              ("resource", safe_text discovery.resource)] ⧺ pair_of "client_secret" client.secret)
+      None
+
+refreshed : Text × Discovery × Registered × Text → Task Tokens ✗ TokenWrong needs Granting
+  server, discovery, client, refresh ⇒ ⇒ granted server discovery
+      ([
+              ("grant_type", "refresh_token"),
+              ("refresh_token", refresh),
+              ("client_id", client.id),
+              ("resource", safe_text discovery.resource)] ⧺ pair_of "client_secret" client.secret)
+      (Some refresh)
+
+granted : Text × Discovery × List (Text × Text) × Maybe Text → Task Tokens ✗ TokenWrong
+    needs Granting
+  server, discovery, form, earlier ⇒
+    at    ← () @ now
+    reply ← posted (url_in discovery.token) "application/x-www-form-urlencoded"
+            (bytes (query_text form)) (is_local discovery.issuer)
+        ▷ (✗ why ✗ ungranted server discovery why)
+    value = succeeded reply ▷ (✗ why ✗ ungranted server discovery why)
+    ! tokens_from value earlier at (giver server discovery)
+        ▷ (✗ why ✗ NotGranted (why ▷ (
+            Malformed    ↦ asking server discovery ⧺ ": the answer from " ⧺ reply.at
+                ⧺ " isn't what OAuth expects";
+            Unusable why ↦ why)))
+
+giver : Text × Discovery → Text
+  server, discovery ↦
+      "authorization server " ⧺ shown (url_in discovery.issuer) ⧺ " gave MCP server " ⧺ server
+
+asking : Text × Discovery → Text
+  server, discovery ↦ "getting a token for MCP server " ⧺ server ⧺ " from authorization server "
+      ⧺ shown (url_in discovery.issuer)
+
+revocation : Text → Maybe Text
+  "invalid_grant"        ↦ Some "InvalidGrant"
+  "invalid_client"       ↦ Some "InvalidClient"
+  "unauthorized_client"  ↦ Some "UnauthorizedClient"
+  _                      ↦ None
+
+ungranted : Text × Discovery × Trouble → TokenWrong
+  server, discovery, why ↦ revoked_by why ▷ (
+      Some name ↦ Revoked
+          ("authorization server " ⧺ shown (url_in discovery.issuer)
+              ⧺ " no longer accepts Artisan's sign-in to MCP server " ⧺ server ⧺ " (" ⧺ name ⧺ ")");
+      None      ↦ NotGranted (asking server discovery ⧺ ": " ⧺ told why))
+
+revoked_by : Trouble → Maybe Text
+  Status _ status (Some code)  ↦ revocation code   when status = 400 ∨ status = 401
+  _                            ↦ None
+
+Answered = Malformed ⊎ Unusable Text
+
+tokens_from : Json × Maybe Text × ℤ × Text → Tokens ✗ Answered
+  value, earlier, at, giver ↦ text_in value "access_token" ▷ (
+      None        ✗ Malformed;
+      Some access ↦ trimmed access ▷ (
+          "" ✗ Unusable (giver ⧺ " an empty access token");
+          _  ↦ bearer value giver ▷ (_ ↦ Tokens {
+              access,
+              refresh = filled (text_in value "refresh_token") ▷ (None ↦ earlier; fresh ↦ fresh),
+              expires_at = ending value at giver})))
+
+bearer : Json × Text → 𝟙 ✗ Answered
+  value, giver ↦ member value "token_type" ▷ (
+      None            ↦ ();
+      Some Null       ↦ ();
+      Some (Str kind) ↦ lower kind = "bearer" ▷ (
+          True  ↦ ();
+          False ✗ Unusable (giver ⧺ " a " ⧺ kind ⧺ " token, which Artisan can't send"));
+      Some _          ✗ Malformed)
+
+ending : Json × ℤ × Text → Maybe ℤ ✗ Answered
+  value, at, giver ↦ member value "expires_in" ▷ (
+      None              ↦ None;
+      Some Null         ↦ None;
+      Some (Whole n)    ↦ Some (at + life n (decimal n) giver * 1000);
+      Some (Num digits) ✗ Unusable (ill_timed giver digits);
+      Some (Str digits) ↦ whole (trimmed digits) ▷ (
+          n   ↦ Some (at + life n digits giver * 1000);
+          ✗ _ ✗ Unusable (ill_timed giver digits));
+      Some _            ✗ Malformed)
+
+life : ℤ × Text × Text → ℤ ✗ Answered
+  seconds, _, _     ↦ seconds   when seconds ∈ 0‥longest_life
+  _, digits, giver  ✗ Unusable (ill_timed giver digits)
+
+ill_timed : Text × Text → Text
+  giver, digits ↦ giver ⧺ " a token expiring in " ⧺ digits
+
+explain_token : TokenWrong → Text
+  Revoked why     ↦ why
+  NotGranted why  ↦ why
+
+is_stale : Tokens × ℤ → Bool
+  tokens, at ↦ tokens.expires_at ▷ (Some end ↦ end - renew_before ≤ at; None ↦ False)
+
+or_null : Text × Maybe Text → List (Text × Json)
+  name, Some content  ↦ [(name, Str content)]
+  name, None          ↦ [(name, Null)]
+
+client_json : Registered → Json
+  client ↦ object [
+      words "client_id" client.id,
+      or_null "client_secret" client.secret,
+      words "redirect_uri" client.redirect,
+      words "issuer" (safe_text client.issuer),
+      words "resource" (safe_text client.resource)]
+
+client_in : Json → Maybe Registered
+  value ↦ (
+          text_in value "client_id",
+          text_in value "redirect_uri",
+          saved value "issuer",
+          saved value "resource")
+      ▷ (
+          (Some id, Some redirect, Some issuer, Some resource) ↦ Some (Registered {
+              id,
+              secret = text_in value "client_secret",
+              redirect,
+              issuer,
+              resource});
+          _ ↦ None)
+
+saved : Json × Text → Maybe SafeUrl
+  value, name ↦ text_in value name ▷ (
+      Some address ↦ safe_url address True ▷ (url ↦ Some url; ✗ _ ↦ None);
+      None         ↦ None)
+
+tokens_json : Tokens → Json
+  tokens ↦ object [
+      words "access_token" tokens.access,
+      or_null "refresh_token" tokens.refresh,
+      [("expires_at", tokens.expires_at ▷ (Some at ↦ Whole at; None ↦ Null))]]
+
+tokens_in : Json → Maybe Tokens
+  value ↦ text_in value "access_token" ▷ (
+      Some access ↦ Some
+          (Tokens {
+              access,
+              refresh = text_in value "refresh_token",
+              expires_at = member value "expires_at" ▷ (Some (Whole at) ↦ Some at; _ ↦ None)});
+      None        ↦ None)
+
+test challenge_of from "RFC 7636, appendix B"
+  "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk" ↦ "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+
+law tokens_in
+  ∀ access : Text, refresh : Maybe Text, expires_at : Maybe ℤ.
+      tokens_in (tokens_json (Tokens {access, refresh, expires_at}))
+          = Some (Tokens {access, refresh, expires_at})

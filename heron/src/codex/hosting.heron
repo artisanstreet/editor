@@ -1,8 +1,6 @@
 gives Hosts, Hosting, SeatNews ⊎, Notice ⊎, opened_house, notify, hosted
 
-use std/data/list (flat_map)
 use std/data/map as maps
-use std/format/json (Json)
 use std/system/clock (steady_time)
 use std/system/file (file_facts, make_folder, make_folders)
 use std/system/pipe (Pipe, read_pipe, write_pipe)
@@ -13,9 +11,11 @@ use engine/input
 use engine/lines as lines
 use engine/tree
 use json as json
+use trace/keeper
 use trouble (reason)
 
-ports Hosting = Starting, read_pipe, write_pipe, steady_time, sleep, make_folder, file_facts
+ports Hosting =
+    begun_trace, Starting, read_pipe, write_pipe, steady_time, sleep, make_folder, file_facts
 
 Hosts = Hosts (Mailbox Notice)
 
@@ -40,7 +40,8 @@ Host = Host {
     outgoing : Mailbox Outgoing,
     gate : Mailbox 𝟙,
     workers : List (Running 𝟙),
-    lines : lines.Lines}
+    lines : lines.Lines,
+    trace : Maybe Trace}
 
 House = House {
     box : Mailbox Notice,
@@ -116,12 +117,20 @@ noticed : House × Notice → Task House needs Hosting
 arrived : House × ℤ × Host × Maybe (Array Byte) → Task House needs Hosting
   house, server, host, Some part ⇒
     (kept, found) = lines.heard host.lines part longest_line
+    ← each_noted host.trace found
     house         ←
         each_line (house {hosts = maps.put house.hosts server (host {lines = kept})}) server found
     ⇒ happening house (s.Emptied server)
   house, server, host, None ⇒
     house ← each_line house server (lines.over host.lines longest_line)
     ⇒ happening house (s.Silenced server "ChatGPT app-server exited")
+
+each_noted : Maybe Trace × List lines.Line → Task 𝟙
+  _, []                           ⇒ ! ()
+  trace, lines.Line words ∷ rest  ⇒
+    ← noted trace Out words
+    ⇒ each_noted trace rest
+  trace, lines.TooLong ∷ rest ⇒ ⇒ each_noted trace rest
 
 each_line : House × ℤ × List lines.Line → Task House needs Hosting
   house, _, []                            ⇒ ! house
@@ -176,6 +185,8 @@ told_seat : House × ℤ × SeatNews → Task 𝟙
 ending : Host → Task 𝟙 needs Ending
   host ⇒
     ← each_stopped host.workers
+    ← noted host.trace Note "killing the process"
+    ← trace_over host.trace
     _ ← start (put_down host.tree)
     ! ()
 
@@ -195,7 +206,7 @@ beginning : House × ℤ × s.Launch → Task House needs Hosting
     begun ← spawned launch ▷ (tree ↦ Begun tree; ✗ why ↦ Unbegun (reason why))
     ⇒ begun ▷ (
         Unbegun why ↦ happening house (s.NotBegun server why);
-        Begun tree  ↦ settled house server tree)
+        Begun tree  ↦ settled house server tree launch)
 
 spawned : s.Launch → Task Tree ✗ FileError needs Starting, make_folder, file_facts
   launch ⇒
@@ -211,13 +222,15 @@ program_for : s.Launch → Command
           output = Piped,
           errors = Piped}
 
-settled : House × ℤ × Tree → Task House needs Hosting
-  house, server, tree ⇒
+settled : House × ℤ × Tree × s.Launch → Task House needs Hosting
+  house, server, tree, launch ⇒
+    trace    ← trace_for launch.label launch.environment
+    ← noted trace Note "started"
     outgoing ← mailbox ()
     gate     ← mailbox ()
     reader   ← start (reading house.box server gate tree.engine.output)
-    writer   ← start (writing house.box server outgoing tree.engine.input)
-    errors   ← start (counting house.box server tree.engine.errors)
+    writer   ← start (writing house.box server outgoing tree.engine.input trace)
+    errors   ← start (counting house.box server tree.engine.errors trace)
     ⇒ happening
         (house {
             hosts = maps.put house.hosts server (Host {
@@ -225,8 +238,9 @@ settled : House × ℤ × Tree → Task House needs Hosting
                 outgoing,
                 gate,
                 workers = [reader, writer, errors],
-                lines = lines.no_lines})})
-        (s.Began server)
+                lines = lines.no_lines,
+                trace})})
+        (s.Began server (trace_name trace))
 
 reading : Mailbox Notice × ℤ × Mailbox 𝟙 × Maybe Pipe → Task 𝟙 needs read_pipe
   box, server, _, None          ⇒ ⇒ post box (Arrived server None)
@@ -236,37 +250,39 @@ reading : Mailbox Notice × ℤ × Mailbox 𝟙 × Maybe Pipe → Task 𝟙 need
     ← post box (Arrived server more)
     ⇒ more ▷ (Some _ ↦ reading box server gate (Some pipe); None ↦ answer ())
 
-counting : Mailbox Notice × ℤ × Maybe Pipe → Task 𝟙 needs read_pipe
-  _, _, None              ⇒ ! ()
-  box, server, Some pipe  ⇒
+counting : Mailbox Notice × ℤ × Maybe Pipe × Maybe Trace → Task 𝟙 needs read_pipe
+  _, _, None, _                  ⇒ ! ()
+  box, server, Some pipe, trace  ⇒
     more ← pipe @ read_pipe ▷ (✗ _ ↦ None)
-    ⇒ more ▷ (Some part ↦ counted box server pipe (#part); None ↦ answer ())
+    ⇒ more ▷ (Some part ↦ counted box server pipe part trace; None ↦ answer ())
 
-counted : Mailbox Notice × ℤ × Pipe × ℤ → Task 𝟙 needs read_pipe
-  box, server, pipe, size ⇒
-    ← post box (Told (s.Counted server size))
-    ⇒ counting box server (Some pipe)
+counted : Mailbox Notice × ℤ × Pipe × Array Byte × Maybe Trace → Task 𝟙 needs read_pipe
+  box, server, pipe, content, trace ⇒
+    ← post box (Told (s.Counted server (#content)))
+    ← complained trace content
+    ⇒ counting box server (Some pipe) trace
 
-writing : Mailbox Notice × ℤ × Mailbox Outgoing × Maybe Pipe → Task 𝟙 needs write_pipe
-  box, server, _, None              ⇒
+writing : Mailbox Notice × ℤ × Mailbox Outgoing × Maybe Pipe × Maybe Trace → Task 𝟙 needs write_pipe
+  box, server, _, None, _                  ⇒
       ⇒ post box (Broke server "the ChatGPT app-server has no stdin")
-  box, server, outgoing, Some pipe  ⇒
+  box, server, outgoing, Some pipe, trace  ⇒
     found   ← letters outgoing
-    written ← each_written box pipe found
+    written ← each_written box pipe found trace
     ⇒ written ▷ (
-        Kept pipe ↦ writing box server outgoing (Some pipe);
+        Kept pipe ↦ writing box server outgoing (Some pipe) trace;
         Lost why  ↦ post box (Broke server why))
 
 Delivery = Kept Pipe ⊎ Lost Text
 
-each_written : Mailbox Notice × Pipe × List Outgoing → Task Delivery needs write_pipe
-  _, pipe, []            ⇒ ! Kept pipe
-  box, pipe, one ∷ rest  ⇒
+each_written : Mailbox Notice × Pipe × List Outgoing × Maybe Trace → Task Delivery needs write_pipe
+  _, pipe, [], _                ⇒ ! Kept pipe
+  box, pipe, one ∷ rest, trace  ⇒
+    ← noted trace In one.line
     sending   ← start (sent pipe one.line)
     is_sent   ← ended_within sending write_limit
     delivered ← is_sent ▷ (True ↦ delivery_of sending; False ↦ stalled sending)
     ← one.held ▷ ([] ↦ answer (); held ↦ post box (Released {run = one.run, held}))
-    ⇒ delivered ▷ (Kept pipe ↦ each_written box pipe rest; Lost why ↦ answer (Lost why))
+    ⇒ delivered ▷ (Kept pipe ↦ each_written box pipe rest trace; Lost why ↦ answer (Lost why))
 
 sent : Pipe × Text → Task Delivery needs write_pipe
   pipe, line ⇒

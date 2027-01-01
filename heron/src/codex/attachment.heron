@@ -10,6 +10,7 @@ use codex/servers as s
 use codex/settings
 use engine/guest (cancelled)
 use json as json
+use trace/label (Label)
 use trouble (reason)
 
 ports Joining = file_facts, read_bytes
@@ -21,7 +22,8 @@ Seat = Seat {
     home : Text,
     environment : List (Text × Text),
     settings : Settings,
-    members : Maybe Text}
+    members : Maybe Text,
+    label : Label}
 
 Place = Place {hosts : Hosts, run : ℤ}
 
@@ -59,7 +61,8 @@ wish_of : Seat × Maybe Text → s.Wish
           home = seat.home,
           config_home = codex_home seat,
           environment = seat.environment,
-          members = seat.members},
+          members = seat.members,
+          label = seat.label},
       key = "",
       session,
       window = seat.settings.context_window}

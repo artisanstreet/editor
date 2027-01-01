@@ -1,0 +1,135 @@
+gives Obtaining, skill_fetched
+
+use std/data/bytes (joined)
+use std/data/list (any)
+use std/format/tar as tar
+use std/system/file (Kind, close_file, folder_entries, make_folders, open_at, read_at)
+use std/system/path (file_name)
+use std/text/text (characters, split, without_start)
+use customise/skills/header
+use customise/skills/managed (header_at)
+use customise/skills/managed as managed
+use distribution/expansion
+use distribution/fetching
+use distribution/unpacking
+use market/search
+use trouble (reason)
+
+ports Obtaining = Fetching, Unpacking, folder_entries, read_at
+
+largest_archive = 64 * 1024 * 1024
+
+largest_file = 8 * 1024 * 1024
+
+deepest = 8
+
+limits = Limits {
+    bytes = 512 * 1024 * 1024,
+    files = 50000,
+    folders = 20000,
+    spare = 256 * 1024 * 1024}
+
+Wanted = Wanted {repository : Text, skill : Text}
+
+Parts = Parts {parts : List (Array Byte), size : ℤ}
+
+wanted_in : Text → Wanted ✗ Text
+  id ↦ without_start id "skills.sh:" ▷ (
+      Some rest ↦ split rest "/" ▷ (
+          [owner, name, skill] ↦ is_part owner ∧ is_part name ∧ is_part skill ▷ (
+              True  ↦ Wanted {repository = owner ⧺ "/" ⧺ name, skill};
+              False ✗ unlisted);
+          _                    ✗ unlisted);
+      None      ✗ unlisted)
+
+unlisted = "That isn't a skills.sh listing."
+
+skill_fetched : Text × Text × Text → Task Text ✗ Text needs Obtaining
+  archives, id, scratch ⇒
+    wanted     = wanted_in id
+    repository = wanted.repository
+    root       = scratch ⧺ "/repository"
+    packed     ← downloaded (archives ⧺ "/" ⧺ repository ⧺ "/tar.gz/HEAD") repository
+    ← make_folders root ▷ (✗ why ✗ "create " ⧺ root ⧺ ": " ⧺ reason why)
+    ← archive_unpacked packed repository root limits chosen
+        ▷ (✗ why ✗ "unpack " ⧺ repository ⧺ ": " ⧺ why)
+    found      ← searched_in root wanted.skill
+        ▷ (✗ why ✗ "search " ⧺ repository ⧺ " for " ⧺ wanted.skill ⧺ ": " ⧺ why)
+    ! found ▷ (
+        Some folder ↦ folder;
+        None        ✗ repository ⧺ " has no skill named " ⧺ wanted.skill ⧺ ".")
+
+downloaded : Text × Text → Task (Array Byte) ✗ Text needs Fetching
+  url, repository ⇒
+    streamed ← reached url [] (largest_archive * 2) ▷ (✗ why ✗ unreached repository why)
+    _        = streamed.size ▷ (Some size ↦ admitted repository size; None ↦ ())
+    held     ← each_part streamed (Parts {parts = [], size = 0}) (held, content ↦
+        kept_part repository held content)
+    ! joined (reverse held.parts)
+
+unreached : Text × Unfetched → Text
+  repository, Refused _ _  ↦ "GitHub has no repository " ⧺ repository ⧺ "."
+  repository, Unreached _  ↦ "Couldn't reach " ⧺ repository ⧺ " on GitHub."
+
+admitted : Text × ℤ → 𝟙 ✗ Text
+  repository, size  ✗ repository ⧺ " is too large to install from."   when size > largest_archive
+  _, _              ↦ ()
+
+kept_part : Text × Parts × Array Byte → Task Parts ✗ Text
+  repository, held, content ⇒
+    size = held.size + #content
+    _    = admitted repository size
+    ! Parts {parts = content ∷ held.parts, size}
+
+chosen : tar.Entry × ℤ → Choice
+  entry, size ↦ is_plain entry.kind ∧ size ≤ largest_file ▷ (
+      True  ↦ keep (split entry.name "/") (step ↦ step ≠ "" ∧ step ≠ ".") ▷ (
+          _ ∷ steps ↦ steps = [] ∨ any steps is_unsafe ▷ (
+              True  ↦ PassOver;
+              False ↦ AsFile steps (usual_mode entry.mode));
+          []        ↦ PassOver);
+      False ↦ PassOver)
+
+usual_mode : ℤ → ℤ
+  mode ↦ mode / 64 mod 2 = 1 ▷ (True ↦ 493; False ↦ 420)
+
+is_plain : tar.Kind → Bool
+  tar.File            ↦ True
+  tar.OtherKind 0x37  ↦ True
+  _                   ↦ False
+
+is_unsafe : Text → Bool
+  step ↦ step = ".." ∨ any (characters step) (c ↦ c = '\\' ∨ c = ':')
+
+Hunt = Hunt {named : Maybe Text, by_folder : Maybe Text}
+
+searched_in : Text × Text → Task (Maybe Text) ✗ Text needs Obtaining
+  root, skill ⇒
+    hunt ← hunted [(root, 1)] skill (Hunt {named = None, by_folder = None})
+    ! hunt.named ▷ (None ↦ hunt.by_folder; found ↦ found)
+
+hunted : List (Text × ℤ) × Text × Hunt → Task Hunt ✗ Text needs Obtaining
+  [], _, hunt                          ⇒ ! hunt
+  _, _, hunt   when hunt.named ≠ None ⇒ ! hunt
+  (folder, depth) ∷ rest, skill, hunt  ⇒
+    entries ← folder @ folder_entries ▷ (✗ why ✗ reason why)
+    next    ← any entries (name, kind ↦ name = "SKILL.md" ∧ kind = Plain) ▷ (
+        True  ↦ weighed folder skill hunt;
+        False ↦ answer hunt)
+    below   = depth < deepest ▷ (
+        True  ↦ map (keep entries (_, kind ↦ kind = Folder)) (name, _ ↦
+            (folder ⧺ "/" ⧺ name, depth + 1));
+        False ↦ [])
+    ⇒ hunted (below ⧺ rest) skill next
+
+weighed : Text × Text × Hunt → Task Hunt needs open_at, read_at, close_file
+  folder, skill, hunt ⇒
+    header ← header_at (folder ⧺ "/SKILL.md")
+    name   = header ▷ (
+        managed.Head words ↦ skill_metadata words ▷ (Some (name, _) ↦ Some name; None ↦ None);
+        _                  ↦ None)
+    ! name = Some skill ▷ (
+        True  ↦ hunt {named = Some folder};
+        False ↦ hunt.by_folder = None ∧ file_name folder = skill ▷ (
+            True  ↦ hunt {by_folder = Some folder};
+            False ↦ hunt))

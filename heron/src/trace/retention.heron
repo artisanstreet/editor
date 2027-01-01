@@ -1,0 +1,79 @@
+gives Trimming, Kept ⊎, trimmed, most_together
+
+use std/data/list (any, sorted_by)
+use std/system/file (Kind, folder_entries, link_facts)
+use std/text/text (ends_with)
+use trouble (reason)
+
+ports Trimming = folder_entries, link_facts, remove, now
+
+Listed = Listed {name : Text, size : ℤ, modified : ℤ}
+
+Kept = Kept {removed : ℤ, size : ℤ}
+
+Sorting = Sorting {total : ℤ, kept : ℤ, doomed : List Listed}
+
+most_together = 256 * 1024 * 1024
+
+oldest = 7 * 24 * 60 * 60 * 1000 * 1000000
+
+trimmed : Text × List Text × ℤ → Task Kept ✗ Text needs Trimming
+  folder, live, budget ⇒
+    entries ← folder
+        @ folder_entries
+        ▷ (✗ NoFile _ ↦ []; ✗ why ✗ "list the engine traces in " ⧺ folder ⧺ ": " ⧺ reason why)
+    found   ← each_listed folder
+        (keep (map entries (name, _ ↦ name)) (name ↦
+            ends_with name ".jsonl" ∧ ¬ any live (other ↦ other = name)))
+        []
+    at      ← () @ now
+    sorting = expired found (at * 1000000) budget
+    ← each_removed folder sorting.doomed
+    ! Kept {removed = #sorting.doomed, size = sorting.kept}
+
+each_listed : Text × List Text × List Listed → Task (List Listed) ✗ Text needs link_facts
+  _, [], found                ⇒ ! found
+  folder, name ∷ rest, found  ⇒
+    facts ← folder ⧺ "/" ⧺ name
+        @ link_facts
+        ▷ (
+            facts      ↦ Some facts;
+            ✗ NoFile _ ↦ None;
+            ✗ why      ✗ "read the size and age of the engine trace " ⧺ folder ⧺ "/" ⧺ name ⧺ ": "
+                ⧺ reason why)
+    ⇒ each_listed folder rest (facts ▷ (
+        Some known ↦ known.kind ▷ (
+            Plain ↦ Listed {name, size = known.size, modified = known.modified} ∷ found;
+            _     ↦ found);
+        None       ↦ found))
+
+expired : List Listed × ℤ × ℤ → Sorting
+  traces, at, budget ↦ fold (sorted_by traces (a, b ↦ a.modified ≥ b.modified))
+      (Sorting {total = 0, kept = 0, doomed = []})
+      (sorting, trace ↦
+          sorting.total + trace.size ▷ (total ↦ total > budget ∨ trace.modified < at - oldest ▷ (
+              True  ↦ sorting {total, doomed = trace ∷ sorting.doomed};
+              False ↦ sorting {total, kept = sorting.kept + trace.size})))
+
+each_removed : Text × List Listed → Task 𝟙 ✗ Text needs remove
+  _, []                 ⇒ ! ()
+  folder, trace ∷ rest  ⇒
+    path = folder ⧺ "/" ⧺ trace.name
+    ← path
+        @ remove
+        ▷ (✗ NoFile _ ↦ (); ✗ why ✗ "delete the engine trace " ⧺ path ⧺ ": " ⧺ reason why)
+    ⇒ each_removed folder rest
+
+doomed_names : List (Text × ℤ × ℤ) × ℤ → List Text
+  rows, budget ↦ map
+      (expired
+          (map rows (name, size, age ↦
+              Listed {name, size, modified = 100 * hour * 1000000 - age * hour * 1000000}))
+          (100 * hour * 1000000) budget).doomed
+      (trace ↦ trace.name)
+
+hour = 60 * 60 * 1000
+
+test doomed_names from "crates/forge-engines/tests/trace.rs"
+  ([("a", 1, 8 * 24), ("b", 1, 6 * 24)], 256)                        ↦ ["a"]
+  ([("c", 100, 1), ("b", 100, 2), ("a", 100, 3), ("z", 0, 4)], 256)  ↦ ["z", "a"]

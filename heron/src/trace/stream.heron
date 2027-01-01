@@ -1,0 +1,76 @@
+gives Stream, new_stream, fed, drained
+
+use std/data/bytes (joined, lossy_text)
+use trace/inline
+use trace/secrets
+
+Stream = Stream {held : Array Byte, inline : Inline}
+
+most_held = 16 * 1024
+
+new_stream = Stream {held = [], inline = Plain}
+
+fed : Stream × Secrets × Array Byte → Stream × Maybe Text
+  stream, secrets, more ↦
+      joined [stream.held, more] ▷ (content ↦
+      cut_in secrets content ▷ (cut ↦ cut > 0 ∧ cut ≤ #content ▷ (
+          True  ↦ told (stream {held = part content cut (#content - cut)}) (part content 0 cut);
+          False ↦ (stream {held = content}, None))))
+
+drained : Stream → Maybe Text
+  stream ↦ #stream.held = 0 ▷ (True ↦ None; False ↦ told stream stream.held ▷ (_, text ↦ text))
+
+told : Stream × Array Byte → Stream × Maybe Text
+  stream, framed ↦
+      elided stream.inline (lossy_text framed) ▷ (text, inline ↦ (stream {inline}, Some text))
+
+cut_in : Secrets × Array Byte → ℤ
+  secrets, content ↦ clear_of_secrets secrets content
+      (clear_of_mark content (whole_letters content (frame_end content)))
+
+frame_end : Array Byte → ℤ
+  content ↦ #content ≥ most_held ▷ (True ↦ #content; False ↦ after_line content (#content - 1))
+
+after_line : Array Byte × ℤ → ℤ
+  shrinks _, at ↦ at + 1
+  content, at  ↦ at ∈ 0‥(#content - 1) ▷ (
+      True  ↦ item_at content at = 10 ▷ (True ↦ at + 1; False ↦ after_line content (at - 1));
+      False ↦ 0)
+
+whole_letters : Array Byte × ℤ → ℤ
+  content, cut ↦ lead_before content (cut - 1) 3 ▷ (lead ↦ lead ∈ 0‥(#content - 1) ▷ (
+      True  ↦ lead + width (item_at content lead) > cut ▷ (True ↦ lead; False ↦ cut);
+      False ↦ cut))
+
+lead_before : Array Byte × ℤ × ℤ → ℤ
+  shrinks _, _, tries ↦ tries
+  content, at, tries  ↦ tries > 0 ∧ at ∈ 0‥(#content - 1) ▷ (
+      True  ↦ item_at content at ∈ 128‥191 ▷ (
+          True  ↦ lead_before content (at - 1) (tries - 1);
+          False ↦ at);
+      False ↦ -1)
+
+width : Byte → ℤ
+  b  ↦ 2   when b ∈ 192‥223
+  b  ↦ 3   when b ∈ 224‥239
+  b  ↦ 4   when b ∈ 240‥247
+  _  ↦ 1
+
+found : Maybe Text → Text
+  Some text  ↦ text
+  None       ↦ ""
+
+split_at : Text × ℤ → List (Array Byte)
+  text, at ↦ [part content 0 size, part content size (#content - size)]
+      where content = bytes text,
+            size    = at mod (#content + 1)
+
+streamed : Text × ℤ → Text
+  text, at ↦ fold (split_at text at) (new_stream, "") ((stream, text), more ↦
+          fed stream secrets more ▷ (stream, next ↦ (stream, text ⧺ redacted secrets (found next))))
+      ▷ (stream, text ↦ text ⧺ redacted secrets (found (drained stream)))
+      where secrets = secrets_from ["server-pässword-42"] []
+
+law streamed
+  ∀ at : 0‥60. streamed "error: login with server-pässword-42 failed\n" at
+      = "error: login with [redacted] failed\n"

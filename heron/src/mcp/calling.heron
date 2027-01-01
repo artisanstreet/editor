@@ -1,0 +1,139 @@
+gives Calling, Trouble ⊎, Reply ⊎, fetched, posted, succeeded, told, refusal_of, policy_for,
+    place_after, most_redirects
+
+use std/data/list (every)
+use std/format/json (Json)
+use std/protocol/http (Answer, Client, HttpWrong, Policy, ask_with, defaults, header)
+use std/protocol/url (Url, resolved, url_from, url_text)
+use std/text/text (characters)
+use json as json
+use mcp/address
+
+ports Calling = Client
+
+Trouble = Status {at : Text, status : ℤ, refusal : Maybe Text} ⊎ Unusable Text
+
+Reply = Reply {at : Text, status : ℤ, content : Array Byte}
+
+Method = Get ⊎ Post Text (Array Byte)
+
+patience = 20000
+
+largest_answer = 256 * 1024
+
+most_redirects = 5
+
+largest_code = 64
+
+user_agent = ("user-agent", "artisan-forge")
+
+policy_for : Bool → Policy
+  allows_loopback ↦ defaults {
+      timeout = patience,
+      most = largest_answer,
+      allowed = (_, place ↦ allows_loopback ∨ is_public place.address)}
+
+Asking = Asking {begun : Url, allows_loopback : Bool, keeps_origin : Bool}
+
+fetched : Url × Bool → Task Reply ✗ Trouble needs Calling
+  url, allows_loopback ⇒
+    ⇒ asked (Asking {begun = url, allows_loopback, keeps_origin = False}) url Get most_redirects
+
+posted : Url × Text × Array Byte × Bool → Task Reply ✗ Trouble needs Calling
+  url, kind, content, allows_loopback ⇒
+    ⇒ asked (Asking {begun = url, allows_loopback, keeps_origin = True}) url (Post kind content)
+        most_redirects
+
+asked : Asking × Url × Method × ℕ → Task Reply ✗ Trouble needs Calling
+  asking, url, method, left ⇒
+    answering ←
+        sent url method asking.allows_loopback ▷ (✗ why ✗ Unusable (failed asking.begun why))
+    next      = answering.status ∈ 300‥399 ▷ (
+        True  ↦ place_after url answering.headers;
+        False ↦ None)
+    ⇒ next ▷ (
+        Some place ↦ moved asking url place method answering left;
+        None       ↦ answer (reply_from asking.begun answering))
+
+reply_from : Url × Answer → Reply
+  begun, answering ↦
+      Reply {at = shown begun, status = answering.status, content = answering.content}
+
+failed : Url × HttpWrong → Text
+  url, HttpWrong 413 _  ↦
+      "the answer from " ⧺ shown url ⧺ " is over " ⧺ decimal largest_answer ⧺ " bytes"
+  url, HttpWrong _ why  ↦ "couldn't reach " ⧺ shown url ⧺ ": " ⧺ why
+
+sent : Url × Method × Bool → Task Answer ✗ HttpWrong needs Calling
+  url, Get, allows_loopback ⇒
+    ⇒ ask_with (policy_for allows_loopback) "GET" (url_text url)
+        [user_agent, ("accept", "application/json")] (bytes "")
+  url, Post kind content, allows_loopback ⇒
+    ⇒ ask_with (policy_for allows_loopback) "POST" (url_text url)
+        [user_agent, ("accept", "application/json"), ("content-type", kind)] content
+
+place_after : Url × List (Text × Text) → Maybe Url
+  url, headers ↦ header headers "location" ▷ (
+      None       ↦ None;
+      Some place ↦ url_from place ▷ (
+          to  ↦ parsed (url_text (resolved url to)) ▷ (next ↦ Some next; ✗ _ ↦ None);
+          ✗ _ ↦ None))
+
+moved : Asking × Url × Url × Method × Answer × ℕ → Task Reply ✗ Trouble needs Calling
+  asking, url, place, method, answering, left ⇒
+    ⇒ left > 0 ∧ may_follow asking place ▷ (
+        True  ↦ asked asking place (method_after answering.status method) (left - 1);
+        False ↦ stopped asking.begun url place answering)
+
+may_follow : Asking × Url → Bool
+  asking, place ↦ is_allowed place asking.allows_loopback
+      ∧ (¬ asking.keeps_origin ∨ same_origin asking.begun place)
+
+method_after : ℤ × Method → Method
+  status, Post kind content  ↦ Post kind content   when status = 307 ∨ status = 308
+  _, _                       ↦ Get
+
+stopped : Url × Url × Url × Answer → Task Reply ✗ Trouble
+  begun, _, place, _
+      when ¬ is_secure place ⇒ ✗
+          Unusable (shown begun ⧺ " redirected to " ⧺ shown place ⧺ ", which isn't HTTPS")
+  begun, url, place, _
+      when ¬ same_origin url place ⇒ ✗ Unusable
+          (shown begun ⧺ " redirected a request carrying credentials to " ⧺ shown place
+              ⧺ ", another origin")
+  begun, _, _, answering  ⇒ ! reply_from begun answering
+
+succeeded : Reply → Json ✗ Trouble
+  reply ↦ reply.status ∈ 200‥299 ▷ (
+      True  ↦ read_json_in reply.content ▷ (
+          Some value ↦ value;
+          None       ✗ Unusable ("the answer from " ⧺ reply.at ⧺ " isn't what OAuth expects"));
+      False ✗ refused reply)
+
+refused : Reply → Trouble
+  reply ↦ Status {at = reply.at, status = reply.status, refusal = refusal_of reply.content}
+
+read_json_in : Array Byte → Maybe Json
+  content ↦ text_of_bytes content ▷ (
+      Some words ↦ json.read words ▷ (value ↦ Some value; ✗ _ ↦ None);
+      None       ↦ None)
+
+refusal_of : Array Byte → Maybe Text
+  content ↦ read_json_in content ▷ (Some value ↦ json.text_at value "error"; None ↦ None)
+
+told : Trouble → Text
+  Unusable why              ↦ why
+  Status at status refusal  ↦ at ⧺ " answered HTTP " ⧺ decimal status
+      ⧺ (refusal ▷ (Some code ↦ " (" ⧺ shown_code code ⧺ ")"; None ↦ ""))
+
+shown_code : Text → Text
+  code ↦ code ≠ "" ∧ #(bytes code) ≤ largest_code ∧ every (characters code) is_code_letter ▷ (
+      True  ↦ code;
+      False ↦ "an OAuth error code Artisan can't show")
+
+is_code_letter : Char → Bool
+  c ↦ c ∈ 'a'‥'z' ∨ c ∈ 'A'‥'Z' ∨ c ∈ '0'‥'9' ∨ c = '_' ∨ c = '.' ∨ c = '-'
+
+test shown_code from "crates/forge-engines/tests/mcp_oauth/flows.rs"
+  "login_required"             ↦ "login_required"
+  "<script>alert(1)</script>"  ↦ "an OAuth error code Artisan can't show"

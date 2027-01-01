@@ -1,0 +1,300 @@
+gives Keeping, Traces, Trace, Mark ⊎, Tracing, begun_trace, TraceWish ⊎, opened_traces, kept_traces,
+    traces_folder, trace_started, noted, complained, trace_over, trace_name, trace_for, kept_in,
+    name_in_words
+
+use std/data/map as maps
+use std/format/json (Json, json_text)
+use std/system/file (
+    Access, OpenFile, close_file, file_facts, make_folder, open_at, set_mode, write_at)
+use std/data/bytes (joined, lossy_text)
+use files/private
+use trace/inline
+use trace/label
+use trace/retention
+use trace/secrets
+use trace/stream
+use trouble (reason, warned)
+
+ports Keeping = Trimming, make_folder, file_facts, set_mode, open_at, write_at, close_file, warned
+
+Mark = Out ⊎ In ⊎ Stderr ⊎ Note
+
+Words = Words {kept : Text, whole : ℤ}
+
+Letter = Begun {name : Text, secrets : Secrets}
+       ⊎ Recorded {name : Text, mark : Mark, words : Words}
+       ⊎ Complained Text (Array Byte)
+       ⊎ Over Text
+
+Traces = Traces (Mailbox Letter)
+
+Trace = Trace {box : Mailbox Letter, name : Text, secrets : Secrets}
+
+TraceWish = TraceWish {name : Text, words : List Text, environment : List (Text × Text)}
+
+Writing = Writing {
+    file : OpenFile,
+    path : Text,
+    size : ℤ,
+    dropped : ℤ,
+    pending : List (Array Byte),
+    written : ℤ,
+    stream : Stream,
+    secrets : Secrets}
+
+Desk = Desk {folder : Text, live : maps.Map Text Writing, finished : ℤ, held : ℤ}
+
+trace_for : Label × List (Text × Text) → Task (Maybe Trace) needs begun_trace
+  Label name words, environment ⇒ ⇒ TraceWish {name, words, environment} @ begun_trace
+
+kept_in : Maybe Trace → Text
+  trace ↦ name_in_words (trace_name trace)
+
+port begun_trace : TraceWish → Maybe Trace
+  _ ⇒ ! None
+
+ports Tracing = begun_trace
+
+most_in_trace = 64 * 1024 * 1024
+
+most_in_record = 0x40000
+
+end_room = 128
+
+traces_folder : Text → Text
+  data ↦ data ⧺ "/traces"
+
+opened_traces : 𝟙 → Task Traces
+  () ⇒
+    box ← mailbox ()
+    ! Traces box
+
+trace_started : Traces × TraceWish → Task (Maybe Trace) needs now
+  Traces box, wish ⇒
+    at      ← () @ now
+    name    = wish.name ⧺ "-" ⧺ decimal at ⧺ ".jsonl"
+    secrets = secrets_from wish.words wish.environment
+    ← post box (Begun {name, secrets})
+    ! Some (Trace {box, name, secrets})
+
+name_in_words : Maybe Text → Text
+  Some name  ↦ ", kept in the engine trace " ⧺ name
+  None       ↦ ""
+
+trace_name : Maybe Trace → Maybe Text
+  Some trace  ↦ Some trace.name
+  None        ↦ None
+
+noted : Maybe Trace × Mark × Text → Task 𝟙
+  None, _, _              ⇒ ! ()
+  Some trace, mark, text  ⇒
+    (short, _) = elided Plain text
+    ⇒ post trace.box
+        (Recorded {name = trace.name, mark, words = bounded (redacted trace.secrets short)})
+
+complained : Maybe Trace × Array Byte → Task 𝟙
+  None, _              ⇒ ! ()
+  Some trace, content  ⇒ ⇒ post trace.box (Complained trace.name content)
+
+trace_over : Maybe Trace → Task 𝟙
+  None        ⇒ ! ()
+  Some trace  ⇒ ⇒ post trace.box (Over trace.name)
+
+bounded : Text → Words
+  text ↦ #content > most_in_record ▷ (
+      True  ↦ Words {kept = lossy_text (part content 0 (letter_end content)), whole = #content};
+      False ↦ Words {kept = text, whole = #content})
+      where content = bytes text
+
+letter_end : Array Byte → 0‥0x40000
+  content ↦ begun_before content most_in_record 3
+
+begun_before : Array Byte × (0‥0x40000) × ℤ → 0‥0x40000
+  shrinks _, _, tries ↦ tries
+  content, at, tries  ↦ begun_before content (at - 1) (tries - 1)
+      when tries > 0 ∧ at > 0 ∧ at < #content ∧ item_at content at ∈ 128‥191
+  _, at, _            ↦ at
+
+kept_traces : Traces × Text → Task 𝟘 needs Keeping
+  Traces box, folder ⇒
+    finished ← room_made folder [] most_together
+    ⇒ keeping box (Desk {folder, live = maps.empty, finished, held = 0})
+
+room_made : Text × List Text × ℤ → Task ℤ needs Keeping
+  folder, live, budget ⇒ ⇒ trimmed folder live budget ▷ (kept ↦ kept.size; ✗ why ⇒ untrimmed why)
+
+untrimmed : Text → Task ℤ needs warned
+  why ⇒
+    ← "older engine traces stay until the next trace starts: " ⧺ why @ warned
+    ! 0
+
+keeping : Mailbox Letter × Desk → Task 𝟘 needs Keeping
+  box, desk ⇒
+    found ← letters box
+    desk  ← each_taken desk found
+    desk  ← each_flushed desk (maps.keys desk.live)
+    ⇒ keeping box desk
+
+each_taken : Desk × List Letter → Task Desk needs Keeping
+  desk, []             ⇒ ! desk
+  desk, letter ∷ rest  ⇒
+    desk ← taken desk letter
+    ⇒ each_taken desk rest
+
+taken : Desk × Letter → Task Desk needs Keeping
+  desk, Begun name secrets ⇒
+    opened ← opened_file desk name ▷ (✗ why ⇒ untraced desk why)
+    ⇒ opened ▷ (
+        (desk, Some (file, path)) ↦ answer (with_writing desk name (new_writing file path secrets));
+        (desk, None)              ↦ answer desk)
+  desk, Recorded name mark words  ⇒ ⇒ maps.find desk.live name ▷ (
+      Some writing ↦ recorded desk name writing mark words;
+      None         ↦ answer desk)
+  desk, Complained name content   ⇒ ⇒ maps.find desk.live name ▷ (
+      Some writing ↦ streamed desk name writing (fed writing.stream writing.secrets content);
+      None         ↦ answer desk)
+  desk, Over name                 ⇒ ⇒ maps.find desk.live name ▷ (
+      Some writing ↦ ended desk name writing;
+      None         ↦ answer desk)
+
+new_writing : OpenFile × Text × Secrets → Writing
+  file, path, secrets ↦ Writing {
+      file,
+      path,
+      size = end_room,
+      dropped = 0,
+      pending = [],
+      written = 0,
+      stream = new_stream,
+      secrets}
+
+with_writing : Desk × Text × Writing → Desk
+  desk, name, writing ↦ desk {
+      live = maps.put desk.live name writing,
+      held = desk.held - (maps.find desk.live name ▷ (Some before ↦ before.size; None ↦ 0))
+          + writing.size}
+
+untraced : Desk × Text → Task (Desk × Maybe (OpenFile × Text)) needs warned
+  desk, why ⇒
+    ← "this engine process runs without a diagnostic trace: " ⧺ why @ warned
+    ! (desk, None)
+
+opened_file : Desk × Text → Task (Desk × Maybe (OpenFile × Text)) ✗ Text needs Keeping
+  desk, name ⇒
+    ← made_private desk.folder
+        ▷ (✗ why ✗ "create the engine trace folder " ⧺ desk.folder ⧺ ": " ⧺ reason why)
+    finished ← room_made desk.folder (maps.keys desk.live)
+        (larger 0 (most_together - most_in_trace - desk.held))
+    _        = has_room desk.folder (finished + desk.held + end_room)
+    path     = desk.folder ⧺ "/" ⧺ name
+    file     ←
+        (path, Fresh) @ open_at ▷ (✗ why ✗ "create the engine trace " ⧺ path ⧺ ": " ⧺ reason why)
+    ← (path, only_owner)
+        @ set_mode
+        ▷ (✗ why ✗ "create the engine trace " ⧺ path ⧺ ": " ⧺ reason why)
+    ! (desk {finished}, Some (file, path))
+
+has_room : Text × ℤ → 𝟙 ✗ Text
+  folder, size ↦ size ≤ most_together ▷ (
+      True  ↦ ();
+      False ✗ "the engine traces in " ⧺ folder ⧺ " still being written fill the "
+          ⧺ decimal (most_together / (1024 * 1024)) ⧺ " MiB they may take together")
+
+larger : ℤ × ℤ → ℤ
+  a, b ↦ a > b ▷ (True ↦ a; False ↦ b)
+
+mark_name : Mark → Text
+  Out     ↦ "out"
+  In      ↦ "in"
+  Stderr  ↦ "stderr"
+  Note    ↦ "note"
+
+record_line : ℤ × Mark × Words → Array Byte
+  at, mark, words ↦ line_of
+      ([("at", Whole at), ("kind", Str (mark_name mark)), ("text", Str words.kept)]
+          ⧺ (words.whole > most_in_record ▷ (
+              True  ↦ [("truncated_from", Whole words.whole)];
+              False ↦ [])))
+
+line_of : List (Text × Json) → Array Byte
+  fields ↦ bytes (json_text (Obj fields) ⧺ "\n")
+
+recorded : Desk × Text × Writing × Mark × Words → Task Desk needs now
+  desk, name, writing, mark, words ⇒
+    at    ← () @ now
+    lost  = writing.dropped > 0 ▷ (
+        True  ↦ [line_of [
+            ("at", Whole at),
+            ("kind", Str "dropped"),
+            ("records", Whole writing.dropped)]];
+        False ↦ [])
+    lines = lost ⧺ [record_line at mark words]
+    ! admitted desk name writing lines
+
+admitted : Desk × Text × Writing × List (Array Byte) → Desk
+  desk, name, writing, lines ↦
+      writing.size + size ≤ most_in_trace ∧ desk.finished + desk.held + size ≤ most_together ▷ (
+          True  ↦ with_writing desk name
+              (writing {
+                  size = writing.size + size,
+                  dropped = 0,
+                  pending = reverse lines ⧺ writing.pending});
+          False ↦ with_writing desk name (writing {dropped = writing.dropped + 1}))
+      where size = fold lines 0 (sum, line ↦ sum + #line)
+
+streamed : Desk × Text × Writing × (Stream × Maybe Text) → Task Desk needs now
+  desk, name, writing, (stream, None)       ⇒ ! with_writing desk name (writing {stream})
+  desk, name, writing, (stream, Some text)  ⇒
+    ⇒ recorded desk name (writing {stream}) Stderr (bounded (redacted writing.secrets text))
+
+ended : Desk × Text × Writing → Task Desk needs Keeping
+  desk, name, writing ⇒
+    desk    ← streamed desk name writing (new_stream, drained writing.stream)
+    at      ← () @ now
+    last    = maps.find desk.live name ▷ (Some writing ↦ writing; None ↦ writing)
+    closing = line_of [("at", Whole at), ("dropped", Whole last.dropped), ("kind", Str "end")]
+    flushed ← flushed_to (last {pending = closing ∷ last.pending})
+    size    = flushed ▷ (Some writing ↦ writing.written; None ↦ last.written)
+    ← last.file @ close_file ▷ (✗ _ ↦ ())
+    ! desk {
+        live = maps.drop desk.live name,
+        held = desk.held - last.size,
+        finished = desk.finished + size}
+
+each_flushed : Desk × List Text → Task Desk needs Keeping
+  desk, []           ⇒ ! desk
+  desk, name ∷ rest  ⇒
+    desk ← maps.find desk.live name ▷ (
+        Some writing ↦ flushed_in desk name writing;
+        None         ↦ answer desk)
+    ⇒ each_flushed desk rest
+
+flushed_in : Desk × Text × Writing → Task Desk needs Keeping
+  desk, _, writing   when writing.pending = [] ⇒ ! desk
+  desk, name, writing  ⇒
+    next ← flushed_to writing
+    ⇒ next ▷ (
+        Some writing ↦ answer (with_writing desk name writing);
+        None         ↦ given_up desk name writing)
+
+given_up : Desk × Text × Writing → Task Desk needs close_file
+  desk, name, writing ⇒
+    ← writing.file @ close_file ▷ (✗ _ ↦ ())
+    ! desk {
+        live = maps.drop desk.live name,
+        held = desk.held - writing.size,
+        finished = desk.finished + writing.written}
+
+flushed_to : Writing → Task (Maybe Writing) needs write_at, warned
+  writing ⇒
+    content = joined (reverse writing.pending)
+    ⇒ (writing.file, writing.written, content)
+        @ write_at
+        ▷ (
+            _     ↦ Some (writing {pending = [], written = writing.written + #content});
+            ✗ why ⇒ stopped writing.path why)
+
+stopped : Text × FileError → Task (Maybe Writing) needs warned
+  path, why ⇒
+    ← "the engine trace " ⧺ path ⧺ " stopped writing: " ⧺ reason why @ warned
+    ! None

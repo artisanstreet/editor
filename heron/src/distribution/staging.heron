@@ -1,11 +1,9 @@
 gives Bringing, Staging, Pruning, Staged ⊎, staged, activated, discarded, trial_home, program_of,
     swept_leftovers, pruned, install_lock
 
-use std/data/list (any)
 use std/encoding/hex (to_hex)
 use std/system/entropy
-use std/system/file (
-    Kind, LockMode, OpenFile, folder_entries, make_folder, make_folders, file_facts, rename)
+use std/system/file (LockMode, OpenFile, folder_entries, make_folders, rename)
 use std/text/text (starts_with)
 use api/engine
 use distribution/download
