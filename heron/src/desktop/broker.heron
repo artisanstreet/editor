@@ -1,0 +1,114 @@
+gives Lease, Withdrawal ⊎, Endpoint ⊎, Attachment ⊎, Order ⊎, Word ⊎, Role ⊎, word_in, order_json,
+    Unwelcome ⊎
+
+use std/format/json (Json)
+use desktop/facts (Session)
+use desktop/reading (bytes_in, called, field_in, text_in, variant, whole_in)
+use desktop/stage (Access, access_in)
+
+Lease = Lease ℤ
+
+Withdrawal = SeatChanging ⊎ SeatTaken ⊎ NoDesktopForAgents ⊎ HelperBroke
+
+Endpoint = AtSocket Text ⊎ AtPipe Text
+
+Role = Screen ⊎ Agent
+
+Attachment = Attachment {lease : Lease, endpoint : Endpoint, ticket : Array Byte, session : Session}
+
+Unwelcome = NotOwner ⊎ UnrecognizedForge ⊎ Otherwise Text
+
+Order = Attach Role ⊎ Detach Lease ⊎ SecureAttention Lease
+
+Word = Leased Lease
+     ⊎ Done
+     ⊎ Refused Unwelcome
+     ⊎ AccessIs Access
+     ⊎ Attached Attachment
+     ⊎ Withdrawn Withdrawal
+     ⊎ SessionIs Session
+
+withdrawals = [
+    ("SeatChanging", SeatChanging),
+    ("AnotherAccount", SeatTaken),
+    ("NoDesktopForAgents", NoDesktopForAgents),
+    ("HelperFailed", HelperBroke)]
+
+largest_long = 2^64 - 1
+
+role_name : Role → Json
+  Screen  ↦ Str "Screen"
+  Agent   ↦ Str "Agent"
+
+order_json : Order → Json
+  Attach role                     ↦ Obj [("Attach", Obj [("role", role_name role)])]
+  Detach (Lease number)           ↦ Obj [("Detach", Obj [("lease", Whole number)])]
+  SecureAttention (Lease number)  ↦ Obj [("SecureAttention", Obj [("lease", Whole number)])]
+
+word_in : Json → Word ✗ Text
+  source ↦ variant source ▷ (
+      ("Reply", reply) ↦ reply_in reply;
+      ("Event", event) ↦ event_in event;
+      _                ✗ "unknown desktop service message")
+
+reply_in : Json → Word ✗ Text
+  source ↦ variant source ▷ (
+      ("Leased", Whole number) ↦ Leased (Lease number);
+      ("Done", Null)           ↦ Done;
+      ("Refused", Str name)    ↦ Refused (unwelcome name);
+      _                        ✗ "unknown desktop service reply")
+
+unwelcome : Text → Unwelcome ✗ Text
+  "NotOwner"            ↦ NotOwner
+  "UnrecognizedForge"   ↦ UnrecognizedForge
+  "NeedsAdministrator"  ↦
+      Otherwise "only an administrator at the computer can allow unattended access"
+  "UnknownLease"        ↦ Otherwise "the desktop lease is not held by this connection"
+  "AgentsAttached"      ↦ Otherwise "agents already have their helper on this desktop"
+  "SecureAttention"     ↦ Otherwise "the secure attention sequence could not be sent"
+  "Settings"            ↦ Otherwise "the remote desktop settings could not be saved"
+  name                  ✗ "unknown refusal `" ⧺ name ⧺ "`"
+
+event_in : Json → Word ✗ Text
+  source ↦ variant source ▷ (
+      ("Access", access)          ↦ AccessIs (access_in access);
+      ("Attached", body)          ↦ Attached (attachment_in body);
+      ("Withdrawn", body)         ↦ Withdrawn (called withdrawals (field_in body "reason"));
+      ("SessionChanged", session) ↦ SessionIs (session_in session);
+      _                           ✗ "unknown desktop service event")
+
+attachment_in : Json → Attachment ✗ Text
+  body ↦ Attachment {
+      lease = Lease (whole_in body "lease" 0 largest_long),
+      endpoint = endpoint_in (field_in body "endpoint"),
+      ticket = ticket_in (field_in body "ticket"),
+      session = session_in (field_in body "session")}
+
+endpoint_in : Json → Endpoint ✗ Text
+  source ↦ variant source ▷ (
+      ("Socket", Str path) ↦ AtSocket path;
+      ("Pipe", Str name)   ↦ AtPipe name;
+      _                    ✗ "unknown endpoint")
+
+ticket_in : Json → Array Byte ✗ Text
+  source ↦ bytes_in source ▷ (ticket ↦ #ticket = 32 ▷ (
+      True  ↦ ticket;
+      False ✗ "a ticket has 32 bytes"))
+
+session_in : Json → Session ✗ Text
+  source ↦ text_in source "id" ▷ (_ ↦ variant (field_in source "scene") ▷ (
+      ("SignIn", Null) ↦ AtSignIn;
+      ("Active", body) ↦ Account (text_in body "account");
+      ("Locked", body) ↦ Account (text_in body "account");
+      _                ✗ "unknown session scene"))
+
+test word_in from "crates/desktop-service/src/ipc/message.rs"
+  Obj [("Event", Obj [("Withdrawn", Obj [("lease", Whole 3), ("reason", Str "SeatChanging")])])]  ↦
+      Withdrawn SeatChanging
+  Obj [(
+      "Event",
+      Obj [(
+          "SessionChanged",
+          Obj [("id", Str "c2"), ("scene", Obj [("Locked", Obj [("account", Str "1000")])])])])]  ↦
+      SessionIs (Account "1000")
+  Obj [("Reply", Obj [("Refused", Str "NotOwner")])]  ↦ Refused NotOwner

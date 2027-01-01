@@ -1,0 +1,122 @@
+gives Ask ⊎, Answer ⊎, Sight ⊎, Heard ⊎, Viewed ⊎, question_json, heard_in, nothing_viewed
+
+use std/format/json (Json)
+use desktop/clip (ClipCommand, ClipContent, clip_command_json, content_in)
+use desktop/control (InputFailure, input_failure_in)
+use desktop/event (Action, action_json)
+use desktop/facts (Displays, cursor_in, displays_in)
+use desktop/failure (
+    CaptureFailure, ClipboardFailure, EntryFailure, capture_failure_in, clipboard_failure_in,
+    entry_failure_in)
+use desktop/reading (field_in, flag_in, items_in, maybe_in, variant, whole_in)
+use desktop/request (Watch, watch_json)
+use desktop/stage (Stage, stage_in)
+
+Ask = Act (List Action)
+    ⊎ Clip ClipCommand
+    ⊎ View {viewer : ℤ, watch : Watch, shape : Maybe ℤ}
+    ⊎ Admit {name : Text}
+    ⊎ Forget {viewer : ℤ}
+    ⊎ Withdraw {question : ℤ}
+
+Viewed = Viewed {picture : Json, shape : Json, shape_id : Maybe ℤ, notices : List Json}
+
+Answer = Acted (Maybe InputFailure)
+       ⊎ Clipped (Maybe ClipContent)
+       ⊎ Unclipped ClipboardFailure
+       ⊎ Seen Viewed
+       ⊎ Unseen CaptureFailure
+       ⊎ Admitted Bool
+       ⊎ Unadmitted EntryFailure
+       ⊎ Forgotten
+
+Sight = Sight {stage : Stage, displays : Maybe Displays, cursor : Json, is_touched : Bool}
+
+Heard = Answered {question : ℤ, answer : Answer} ⊎ Changed Sight ⊎ StoppedThere
+
+Outcome = Fine Json ⊎ Bad Json
+
+largest_long = 2^64 - 1
+
+nothing_viewed : Viewed = Viewed {picture = Null, shape = Null, shape_id = None, notices = []}
+
+question_json : ℤ × Ask → Json
+  id, ask ↦ Obj [("id", Whole id), ("ask", ask_json ask)]
+
+ask_json : Ask → Json
+  Act actions              ↦ Obj [("Act", Arr (map actions action_json))]
+  Clip command             ↦ Obj [("Clip", clip_command_json command)]
+  Admit name               ↦ Obj [("Admit", Obj [("name", Str name)])]
+  Forget viewer            ↦ Obj [("Forget", Obj [("viewer", Whole viewer)])]
+  Withdraw question        ↦ Obj [("Withdraw", Obj [("question", Whole question)])]
+  View viewer watch shape  ↦ Obj [(
+      "View",
+      Obj [
+          ("viewer", Whole viewer),
+          ("watch", watch_json watch),
+          ("shape", shape ▷ (Some id ↦ Whole id; None ↦ Null))])]
+
+heard_in : Json → Heard ✗ Text
+  source ↦ variant source ▷ (
+      ("StoppedAtTheComputer", Null) ↦ StoppedThere;
+      ("Sight", body)                ↦ Changed (sight_in body);
+      ("Answer", body)               ↦ Answered {
+          question = whole_in body "id" 0 largest_long,
+          answer = answer_in (field_in body "answer")};
+      _                              ✗ "unknown desktop helper message")
+
+sight_in : Json → Sight ✗ Text
+  body ↦ Sight {
+      stage = stage_in (field_in body "stage"),
+      displays = maybe_in body "displays" ▷ (
+          Some displays ↦ Some (displays_in displays);
+          None          ↦ None),
+      cursor = cursor_in (field_in body "cursor"),
+      is_touched = flag_in body "touched"}
+
+answer_in : Json → Answer ✗ Text
+  source ↦ variant source ▷ (
+      ("Forgotten", Null)  ↦ Forgotten;
+      ("Acted", result)    ↦ outcome_in result ▷ (
+          Fine _  ↦ Acted None;
+          Bad why ↦ Acted (Some (input_failure_in why)));
+      ("Clipped", result)  ↦ outcome_in result ▷ (
+          Fine Null    ↦ Clipped None;
+          Fine content ↦ Clipped (Some (content_in content));
+          Bad why      ↦ Unclipped (clipboard_failure_in why));
+      ("Viewed", result)   ↦ outcome_in result ▷ (
+          Fine viewed ↦ Seen (viewed_in viewed);
+          Bad why     ↦ Unseen (capture_failure_in why));
+      ("Admitted", result) ↦ outcome_in result ▷ (
+          Fine (Flag allowed) ↦ Admitted allowed;
+          Bad why             ↦ Unadmitted (entry_failure_in why);
+          _                   ✗ "expected whether the viewer was admitted");
+      _                    ✗ "unknown desktop answer")
+
+outcome_in : Json → Outcome ✗ Text
+  source ↦ variant source ▷ (
+      ("Ok", value)  ↦ Fine value;
+      ("Err", value) ↦ Bad value;
+      _              ✗ "expected Ok or Err")
+
+viewed_in : Json → Viewed ✗ Text
+  body ↦ Viewed {
+      picture = maybe_in body "picture" ▷ (Some picture ↦ picture; None ↦ Null),
+      shape = maybe_in body "shape" ▷ (Some shape ↦ shape; None ↦ Null),
+      shape_id = maybe_in body "shape" ▷ (
+          Some shape ↦ Some (whole_in shape "id" 0 largest_long);
+          None       ↦ None),
+      notices = items_in body "notices"}
+
+test heard_in from "crates/forge-desktop/src/shared/link/message.rs"
+  Str "StoppedAtTheComputer"  ↦ StoppedThere
+  Obj [(
+      "Answer",
+      Obj [("id", Whole 4), ("answer", Obj [("Acted", Obj [("Err", Str "Untypable")])])])]    ↦
+      Answered 4 (Acted (Some Untypable))
+  Obj [(
+      "Answer",
+      Obj [("id", Whole 5), ("answer", Obj [("Admitted", Obj [("Ok", Flag True)])])])]        ↦
+      Answered 5 (Admitted True)
+  Obj [("Answer", Obj [("id", Whole 6), ("answer", Obj [("Clipped", Obj [("Ok", Null)])])])]  ↦
+      Answered 6 (Clipped None)

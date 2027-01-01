@@ -1,0 +1,107 @@
+gives Request ⊎, Command ⊎, Watch ⊎, request_in, watch_json, protocol, protocol_json, without_last
+
+use std/data/list (any, try_map)
+use std/format/json (Json)
+use desktop/clip (ClipCommand, clip_command_in)
+use desktop/control (ControlCommand, control_in)
+use desktop/event (Event, event_in)
+use desktop/reading (field_in, items_in, maybe_in, text_in, variant, whole_in)
+
+Command = Input (List Event) ⊎ Control ControlCommand ⊎ Clipboard ClipCommand
+
+Watch = Paused
+      ⊎ Watching {display : ℤ, quality : Text, mbps : Maybe ℤ, codecs : List Text, last : Maybe ℤ}
+
+Request = Hello {oldest : ℤ, newest : ℤ}
+        ⊎ Open {version : ℤ, name : Text}
+        ⊎ Exchange {session : Text, sequence : ℤ, commands : List Command, watch : Watch}
+        ⊎ Close {session : Text}
+
+protocol = 2
+
+largest_long = 2^64 - 1
+
+qualities = ["Clarity", "Balanced", "Competitive", "Native"]
+
+video_codecs = ["H264", "Hevc", "Av1"]
+
+protocol_json : 𝟙 → Json
+  () ↦ Arr [Whole protocol, Whole protocol]
+
+request_in : Json → Request ✗ Text
+  source ↦ variant source ▷ (
+      ("Hello", body)    ↦ hello_in (field_in body "versions");
+      ("Open", body)     ↦ Open (whole_in body "version" 0 0xffff) (text_in body "name");
+      ("Close", body)    ↦ Close (text_in body "session");
+      ("Exchange", body) ↦ Exchange {
+          session = text_in body "session",
+          sequence = whole_in body "sequence" 0 largest_long,
+          commands = try_map (items_in body "commands") command_in,
+          watch = watch_in (field_in body "watch")};
+      _                  ✗ "unknown request")
+
+hello_in : Json → Request ✗ Text
+  Arr [Whole oldest, Whole newest]  ↦ 0 ≤ oldest ∧ oldest ≤ newest ∧ newest ≤ 0xffff ▷ (
+      True  ↦ Hello {oldest, newest};
+      False ✗ "the versions are in the wrong order")
+  _                                 ✗ "expected two versions"
+
+command_in : Json → Command ✗ Text
+  source ↦ variant source ▷ (
+      ("Input", Arr events)  ↦ Input (try_map events event_in);
+      ("Control", command)   ↦ Control (control_in command);
+      ("Clipboard", command) ↦ Clipboard (clip_command_in command);
+      _                      ✗ "unknown command")
+
+watch_in : Json → Watch ✗ Text
+  source ↦ variant source ▷ (
+      ("Paused", Null)  ↦ Paused;
+      ("Display", body) ↦ Watching {
+          display = whole_in body "display" 0 largest_long,
+          quality = one_of qualities (field_in body "quality"),
+          mbps = maybe_in body "mbps" ▷ (
+              Some _ ↦ Some (whole_in body "mbps" 1 (2^32 - 1));
+              None   ↦ None),
+          codecs = try_map (items_in body "codecs") (codec ↦ one_of video_codecs codec),
+          last = maybe_in body "shown" ▷ (
+              Some _ ↦ Some (whole_in body "shown" 0 largest_long);
+              None   ↦ None)};
+      _                 ✗ "unknown watch")
+
+one_of : List Text × Json → Text ✗ Text
+  known, Str name  ↦ any known (one ↦ one = name) ▷ (
+      True  ↦ name;
+      False ✗ "unknown variant `" ⧺ name ⧺ "`")
+  _, _             ✗ "expected a name"
+
+maybe_whole : Maybe ℤ → Json
+  Some n  ↦ Whole n
+  None    ↦ Null
+
+watch_json : Watch → Json
+  Paused  ↦ Str "Paused"
+  Watching display quality mbps codecs last  ↦ Obj [(
+      "Display",
+      Obj [
+          ("display", Whole display),
+          ("quality", Str quality),
+          ("mbps", maybe_whole mbps),
+          ("codecs", Arr (map codecs (codec ↦ Str codec))),
+          ("shown", maybe_whole last)])]
+
+without_last : Watch → Watch
+  Watching display quality mbps codecs _  ↦ Watching display quality mbps codecs None
+  Paused                                  ↦ Paused
+
+test request_in from "crates/artisan-api/src/desktop/shared/exchange.rs"
+  Obj [("Hello", Obj [("versions", Arr [Whole 2, Whole 3])])]  ↦ Hello 2 3
+  Obj [("Hello", Obj [("versions", Arr [Whole 3, Whole 2])])]  ✗
+      "the versions are in the wrong order"
+  Obj [(
+      "Exchange",
+      Obj [
+          ("session", Str "s"),
+          ("sequence", Whole 4),
+          ("commands", Arr [Obj [("Control", Str "Take")], Obj [("Clipboard", Str "Read")]]),
+          ("watch", Str "Paused")])]                           ↦
+      Exchange "s" 4 [Control Take, Clipboard ReadClip] Paused
