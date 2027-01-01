@@ -47,7 +47,7 @@ version_of : FileFacts → ResourceVersion
 
 eight_bytes : Array Byte × ℤ × ℤ → ℤ
   shrinks _, at, _ ↦ 8 - at
-  _, at, total  ↦ total   when at ≥ 8
+  _, at, total     ↦ total   when at ≥ 8
   hash, at, total  ↦ eight_bytes hash (at + 1) (total * 256 + item_at hash at)
 
 whole_of : Shown → Task (Array Byte) ✗ Missed needs Showing

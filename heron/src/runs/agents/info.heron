@@ -1,6 +1,5 @@
 gives AgentInfo ⊎, Child ⊎, Progress ⊎, View ⊎, Source ⊎, source_of, child_of, local_child, heading,
-    report_words, progress_of, view_of, described, remote_described, has_stopped, 
-    changed_item
+    report_words, progress_of, view_of, described, remote_described, has_stopped, changed_item
 
 use std/data/list (any)
 use api/agent as agents

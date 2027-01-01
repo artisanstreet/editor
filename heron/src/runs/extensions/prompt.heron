@@ -17,7 +17,6 @@ use store/live/store (Reading, Writing)
 use store/settings (revision_raised, setting_filled, switch_state)
 use store/tx (Halt, Tx)
 
-
 ports Prompting = Reading, Writing, Entering, Pointing, files.Prompting
 
 most_bytes = 64 * 1024
