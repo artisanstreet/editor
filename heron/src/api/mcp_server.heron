@@ -1,0 +1,39 @@
+gives McpServer ⊎, new_server, server_json
+
+use std/format/json (Json)
+use api/fields
+
+McpServer = McpServer {
+    name : Text,
+    command : Text,
+    args : List Text,
+    variables : List (Text × Text),
+    url : Maybe Text,
+    headers : List (Text × Text),
+    is_sse : Bool,
+    is_disabled : Bool}
+
+new_server : Text → McpServer
+  name ↦ McpServer {
+      name,
+      command = "",
+      args = [],
+      variables = [],
+      url = None,
+      headers = [],
+      is_sse = False,
+      is_disabled = False}
+
+texts : List (Text × Text) → Json
+  rows ↦ Obj (map rows (name, value ↦ (name, Str value)))
+
+server_json : McpServer → Json
+  server ↦ object [
+      words "name" server.name,
+      words "command" server.command,
+      listed "args" server.args (arg ↦ Str arg),
+      [("env", texts server.variables)],
+      known_words "url" server.url,
+      (server.headers ▷ ([] ↦ []; rows ↦ [("headers", texts rows)])),
+      flagged "sse" server.is_sse,
+      flagged "disabled" server.is_disabled]
