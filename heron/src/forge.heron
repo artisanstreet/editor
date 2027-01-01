@@ -31,7 +31,7 @@ use service/opening (Forge, Role, Setting, Starting, asked_to_leave, service_clo
 use store/recall/building (index_version)
 use store/schema/migrating (newest_version)
 use trouble (informed, warned)
-use version (forge_version)
+use version (forge_version, forge_release)
 
 valued : Text → Option
   name ↦ Option name None Valued Once
@@ -59,7 +59,7 @@ main : List Text → Task 𝟙 ✗ Text needs Serving, print
     _     = asked.rest ▷ ([] ↦ (); word ∷ _ ✗ "unexpected argument `" ⧺ word ⧺ "`")
     ⇒ (has_flag asked "help", has_flag asked "version", has_flag asked "schema-version") ▷ (
         (True, _, _) ↦ told usage;
-        (_, True, _) ↦ told ("forge " ⧺ forge_version ⧺ "\n");
+        (_, True, _) ↦ told ("forge " ⧺ forge_release ⧺ "\n");
         (_, _, True) ↦ told (storage_version ⧺ "\n");
         _            ↦ served (Wanted {
             data = option asked "data",
@@ -166,7 +166,7 @@ played : Wanted × Platform × Places × List (Text × Text) × Destination × L
     asked  = wanted.listen ▷ (Some text ↦ Some (listen_at_place text); None ↦ None)
     listen ← asked ▷ (Some listen ↦ taken listen; None ↦ listen_for places)
     ← logged log Info
-        ("starting Forge " ⧺ forge_version ⧺ " in " ⧺ places.data ⧺ " on " ⧺ listen_text listen)
+        ("starting Forge " ⧺ forge_release ⧺ " in " ⧺ places.data ⧺ " on " ⧺ listen_text listen)
     public = wanted.public ▷ (
         Some text ↦ place_from text ▷ (
             place ↦ Some place;

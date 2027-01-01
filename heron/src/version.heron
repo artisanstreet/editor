@@ -1,3 +1,7 @@
-gives forge_version
+gives forge_version, forge_release
 
 forge_version = "0.0.6"
+forge_commit  = "unknown"
+forge_target  = "unknown"
+
+forge_release = forge_version ⧺ " (" ⧺ forge_commit ⧺ ", " ⧺ forge_target ⧺ ")"
