@@ -1,0 +1,47 @@
+gives Synced ⊎, Known ⊎, synced
+
+use std/data/list (flat_map, try_map)
+use std/database/sqlite (Plan, checked_query)
+use std/format/json (Json)
+use sqlite (DbError, SQLite)
+use api/memory (Memory)
+use api/thread (Project)
+use json (written)
+use store/memories (Selection, memories_selected)
+use store/records (project_in)
+use store/rows (SettingsSyncRow)
+use store/settings (readable)
+use store/tx (Halt, Tx, asked, given_back, granted)
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/settings/sync.sql" as sync_rows
+
+Known = Ready {memories : List Memory} ⊎ Discover {projects : List Project}
+
+Synced = Synced {values : List (Text × Json), known : Known}
+
+synced : Tx × List Text × Bool → Task (Tx × Synced) ✗ DbError ⊎ Halt needs SQLite
+  tx, keys, has_every_project ⇒
+    (tx, rows)     ←
+        asked tx (sync_rows (written (Arr (map keys (key ↦ Str key)))) has_every_project)
+    (tx, values)   ←
+        granted tx (_ ↦ try_map (flat_map rows setting_parts) (key, body ↦ (key, readable body)))
+    (tx, projects) ← granted tx (_ ↦ try_map (flat_map rows project_bodies) project_in)
+    (tx, known)    ← memories_known tx projects
+    ! (tx, Synced values known)
+
+setting_parts : SettingsSyncRow → List (Text × Text)
+  SettingsSyncRow (Some key) body  ↦ [(key, body)]
+  _                                ↦ []
+
+project_bodies : SettingsSyncRow → List Text
+  SettingsSyncRow None body  ↦ [body]
+  _                          ↦ []
+
+memories_known : Tx × List Project → Task (Tx × Known) ✗ DbError ⊎ Halt needs SQLite
+  tx, [] ⇒
+    (tx, memories) ← memories_selected tx OnlyGlobal
+    ! (tx, Ready memories)
+  tx, projects ⇒ ! (tx, Discover projects)

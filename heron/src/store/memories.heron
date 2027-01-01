@@ -1,0 +1,240 @@
+gives Remembered ⊎, Selection ⊎, remembered, forgotten, revised, memory_index, memories_selected,
+    memories_named, memory_summaries, memory_found, memory_history, memories_searched
+
+use std/data/list (numbered, sorted_by, take, try_map)
+use std/database/sqlite (Plan, checked_query)
+use std/format/json (Json)
+use std/number/integer (smaller)
+use std/text/text (holds, lower)
+use std/text/unicode (is_alphabetic, numeric_value)
+use sqlite (DbError, SQLite)
+use api/failure (Failure, conflicting, internal)
+use api/memory (Memory, MemoryKind, Origin, Revision, Scope, kind_name, memory_kind, memory_styles)
+use json (written)
+use store/ledger (context_invalidated)
+use store/rows (
+    CountRow, FoundRow, MemoriesBatchRow, MemoriesIndexRow, MemoriesSummariesRow, MemoriesUpdateRow,
+    MemoryNameRow, MemoryRow, RevisionRow)
+use store/tx (
+    Halt, Tx, as_it_is, asked, done, first_of, given_back, granted, halted, stopped, time_of)
+use wire
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/memories/all.sql" as all_rows
+use sqlite "store/sql/memories/batch.sql" as named_rows
+use sqlite "store/sql/memories/count.sql" as count_row
+use sqlite "store/sql/memories/erase.sql" as erase_revisions
+use sqlite "store/sql/memories/exists.sql" as known_row
+use sqlite "store/sql/memories/forget.sql" as forget_row
+use sqlite "store/sql/memories/global.sql" as global_rows
+use sqlite "store/sql/memories/history.sql" as history_rows
+use sqlite "store/sql/memories/index.sql" as index_rows
+use sqlite "store/sql/memories/one.sql" as one_row
+use sqlite "store/sql/memories/revise.sql" as save_revision
+use sqlite "store/sql/memories/save.sql" as save_memory
+use sqlite "store/sql/memories/search.sql" as newest_revisions
+use sqlite "store/sql/memories/summaries.sql" as summary_rows
+use sqlite "store/sql/memories/trim.sql" as trim_revisions
+use sqlite "store/sql/memories/unordered.sql" as unordered_rows
+use sqlite "store/sql/memories/update.sql" as update_memory
+
+Remembered = Saved ⊎ Replaced ⊎ Known
+
+Selection = OnlyGlobal ⊎ InOrder ⊎ Unordered
+
+most_memories = 200
+
+most_found = 20
+
+most_query_words = 16
+
+project_of : Scope → Maybe Text
+  Global           ↦ None
+  Project project  ↦ Some project
+
+scope_of : Maybe Text → Scope
+  Some project  ↦ Project project
+  None          ↦ Global
+
+kind_of : Text → MemoryKind ✗ Failure
+  name ↦ memory_kind name ▷ (
+      Some kind ↦ kind;
+      None      ✗ internal ("a stored memory has the unknown kind " ⧺ name))
+
+memory_of : MemoryRow → Memory ✗ Failure
+  row ↦ Memory (scope_of row.project_id) row.name (kind_of row.kind) row.description row.updated_at
+      row.body
+
+remembered : Tx × Memory × Origin × Bool → Task (Tx × Remembered) ✗ DbError ⊎ Halt needs SQLite
+  tx, memory, origin, keeps_known ⇒
+    (tx, before) ← standing tx memory keeps_known
+    chosen       = before ▷ (
+        Known ↦ given_back tx Known;
+        found ↦ memory_saved tx memory origin found)
+    ⇒ chosen
+
+standing : Tx × Memory × Bool → Task (Tx × Remembered) ✗ DbError ⊎ Halt needs SQLite
+  tx, memory, True ⇒
+    (tx, found) ← first_of tx (known_row (project_of memory.scope) memory.name)
+    ! (tx, found = Some (FoundRow True) ▷ (True ↦ Known; False ↦ Saved))
+  tx, memory, False ⇒
+    (tx, found) ← first_of tx (forget_row (project_of memory.scope) memory.name)
+    ! (tx, found ▷ (Some _ ↦ Replaced; None ↦ Saved))
+
+memory_saved : Tx × Memory × Origin × Remembered → Task (Tx × Remembered) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, memory, origin, before ⇒
+    project  = project_of memory.scope
+    room     = before = Replaced ▷ (True ↦ as_it_is tx; False ↦ room_left tx project)
+    tx       ← room
+    (tx, at) = time_of tx
+    tx       ← done tx
+        (save_memory project memory.name (kind_name memory.kind) memory.description memory.body at)
+    tx       ← revision_saved tx (memory {updated_at = at}) origin
+    rest     = before = Replaced ▷ (True ↦ old_dropped tx project memory.name; False ↦ as_it_is tx)
+    tx       ← rest
+    ! (tx, before)
+
+room_left : Tx × Maybe Text → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, project ⇒
+    (tx, held) ← first_of tx (count_row project)
+    chosen     = held ▷ (
+        Some (CountRow n) ↦
+            stopped tx (conflicting "this scope already holds 200 memories; forget one first")
+            when n ≥ most_memories;
+        _                 ↦ as_it_is tx)
+    ⇒ chosen
+
+revision_saved : Tx × Memory × Origin → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, memory, origin ⇒ ⇒ done tx
+      (save_revision (project_of memory.scope) memory.name (kind_name memory.kind)
+          memory.description memory.body memory.updated_at
+          (encoded_text origin shape memory_styles))
+
+old_dropped : Tx × Maybe Text × Text → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, project, name ⇒
+    tx ← done tx (trim_revisions project name)
+    ⇒ context_invalidated tx project
+
+forgotten : Tx × Scope × Text → Task (Tx × Bool) ✗ DbError ⊎ Halt needs SQLite
+  tx, scope, name ⇒
+    project     = project_of scope
+    (tx, found) ← first_of tx (forget_row project name)
+    chosen      = found ▷ (Some _ ↦ erased tx project name; None ↦ as_it_is tx)
+    tx          ← chosen
+    ! (tx, found ≠ None)
+
+erased : Tx × Maybe Text × Text → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, project, name ⇒
+    tx ← done tx (erase_revisions project name)
+    ⇒ context_invalidated tx project
+
+revised : Tx × Memory → Task (Tx × Maybe Memory) ✗ DbError ⊎ Halt needs SQLite
+  tx, memory ⇒
+    (tx, at)    = time_of tx
+    (tx, found) ← first_of tx
+        (update_memory (project_of memory.scope) memory.name memory.description memory.body at)
+    chosen      = found ▷ (
+        Some row ↦ revision_kept tx (memory {updated_at = at}) row.kind;
+        None     ↦ given_back tx None)
+    ⇒ chosen
+
+revision_kept : Tx × Memory × Text → Task (Tx × Maybe Memory) ✗ DbError ⊎ Halt needs SQLite
+  tx, memory, kind ⇒
+    (tx, known) ← granted tx (_ ↦ kind_of kind)
+    kept        = memory {kind = known}
+    tx          ← revision_saved tx kept Existing
+    tx          ← old_dropped tx (project_of memory.scope) memory.name
+    ! (tx, Some kept)
+
+memory_index : Tx × Text → Task (Tx × List Memory) ✗ DbError ⊎ Halt needs SQLite
+  tx, project ⇒
+    (tx, rows) ← asked tx (index_rows project)
+    ⇒ granted tx (_ ↦ try_map rows (row ↦
+        memory_of (MemoryRow row.project_id row.name row.kind row.description "" 0)))
+
+memories_selected : Tx × Selection → Task (Tx × List Memory) ✗ DbError ⊎ Halt needs SQLite
+  tx, selection ⇒
+    (tx, rows) ← asked tx (selection ▷ (
+        OnlyGlobal ↦ global_rows;
+        InOrder    ↦ all_rows;
+        Unordered  ↦ unordered_rows))
+    ⇒ granted tx (_ ↦ try_map rows (row ↦
+        memory_of (MemoryRow row.project_id row.name row.kind row.description row.body 0)))
+
+memories_named : Tx × Text × List Text → Task (Tx × List (List Memory)) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, project, names ⇒
+    (tx, rows) ← asked tx (named_rows project (written (Arr (map names (name ↦ Str name)))))
+    ⇒ granted tx (_ ↦ try_map (numbered names) (place, _ ↦
+        try_map (keep rows (row ↦ row.key = Some place)) (row ↦
+            memory_of
+                (MemoryRow row.project_id row.name row.kind row.description row.body
+                    row.updated_at))))
+
+memory_summaries : Tx → Task (Tx × List Memory) ✗ DbError ⊎ Halt needs SQLite
+  tx ⇒
+    (tx, rows) ← asked tx summary_rows
+    ⇒ granted tx (_ ↦ try_map rows (row ↦
+        memory_of (MemoryRow row.project_id row.name row.kind row.description "" row.updated_at)))
+
+memory_found : Tx × Scope × Text → Task (Tx × Maybe Memory) ✗ DbError ⊎ Halt needs SQLite
+  tx, scope, name ⇒
+    (tx, rows)     ← asked tx (one_row (project_of scope) name)
+    (tx, memories) ← granted tx (_ ↦ try_map rows memory_of)
+    ! (tx, memories ▷ (memory ∷ _ ↦ Some memory; [] ↦ None))
+
+revision_of : RevisionRow → Revision ✗ Failure
+  row ↦ Revision
+      (memory_of
+          (MemoryRow row.project_id row.name row.kind row.description row.body row.updated_at))
+      (decoded_text row.origin shape memory_styles
+          ▷ (✗ Unfit _ why ✗ internal ("decode a stored memory origin: " ⧺ why)))
+
+memory_history : Tx × Scope × Text → Task (Tx × List Revision) ✗ DbError ⊎ Halt needs SQLite
+  tx, scope, name ⇒
+    (tx, rows) ← asked tx (history_rows (project_of scope) name)
+    ⇒ granted tx (_ ↦ try_map rows revision_of)
+
+memories_searched : Tx × Text × Text × ℤ → Task (Tx × List Revision) ✗ DbError ⊎ Halt needs SQLite
+  tx, project, query, limit ⇒
+    (tx, rows)  ← asked tx (newest_revisions project)
+    (tx, known) ← granted tx (_ ↦ try_map rows revision_of)
+    ! (
+        tx,
+        best_matches known (map (take (query_words query) most_query_words) lower)
+            (smaller limit most_found))
+
+best_matches : List Revision × List Text × ℤ → List Revision
+  revisions, sought, limit ↦ map (take ranked limit) (_, revision ↦ revision)
+      where scored = keep (map revisions (revision ↦ (relevance revision.memory sought, revision)))
+                (score, _ ↦ score > 0),
+            ranked = sorted_by scored ((a, one), (b, other) ↦
+                a > b ∨ a = b ∧ one.memory.updated_at ≥ other.memory.updated_at)
+
+relevance : Memory × List Text → ℤ
+  memory, sought ↦ fold sought 0 (score, word ↦
+      score + points memory.name word 8 + points description word 4 + points body word 1)
+      where description = lower memory.description,
+            body        = lower memory.body
+
+points : Text × Text × ℤ → ℤ
+  text, word, worth ↦ holds text word ▷ (True ↦ worth; False ↦ 0)
+
+query_words : Char ⇝ Text
+  Between
+  Between  ? ⊣  ⇒ ⊣
+  Between  ? c  ⇒ Inside (text c)       when is_word_character c
+  Between  ? _  ⇒ Between
+  Inside w ? ⊣  ! w
+  Inside w ? c  ⇒ Inside (w ⧺ text c)   when is_word_character c
+  Inside w ? _  ! w  ⇒ Between
+
+is_word_character : Char → Bool
+  c ↦ is_alphabetic c ∨ numeric_value c ≠ None
+
+test query_words from "Rust char::is_alphanumeric"
+  "fix the src/main.rs, naïve²!"  ↦ ["fix", "the", "src", "main", "rs", "naïve²"]
+  " -- "                          ↦ []
