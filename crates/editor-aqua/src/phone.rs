@@ -43,6 +43,7 @@ fn start_logging(files: &EditorFiles) -> Result<(), LaunchError> {
 }
 
 pub fn launch() -> Result<(), LaunchError> {
+    artisan_api::tls::use_hybrid_key_exchange_by_default();
     let files = EditorFiles::default_location().map_err(LaunchError::DataDir)?;
     start_logging(&files)?;
     let launched = run(files);

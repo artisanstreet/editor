@@ -855,7 +855,7 @@ async fn handle_frame(
                 machine: connection.peer.machine.clone(),
                 channel: channel.to_string(),
             };
-            let noise = NoiseChannel::responder(&fresh_static(channel)?, None, ctx)?;
+            let noise = NoiseChannel::responder(&fresh_static(channel)?, None, ctx);
             connection.channels.insert(
                 channel,
                 Channel {

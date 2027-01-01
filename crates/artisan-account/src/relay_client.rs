@@ -20,8 +20,8 @@ use tokio_util::sync::CancellationToken;
 use crate::ids::is_valid_id;
 use crate::{
     AuthenticateFrame, ChannelCtx, ChannelId, CoreSessionClient, Frame, FrameError, FrameKind,
-    HelloFrame, MachineKeyError, MachineKeypair, NoiseChannel, NoiseError, PROTOCOL_VERSION,
-    RelayErrorCode, RelayHop, ServerFrame, SessionToken, network::NetworkError,
+    HelloFrame, KeyExchange, MachineKeyError, MachineKeypair, NoiseChannel, NoiseError,
+    PROTOCOL_VERSION, RelayErrorCode, RelayHop, ServerFrame, SessionToken, network::NetworkError,
     network::RelayTicket, sign_relay_admission,
 };
 
@@ -365,6 +365,12 @@ impl OpenFailure {
     }
 }
 
+impl OpenFailure {
+    const fn peer_is_classical(&self) -> bool {
+        matches!(self, Self::Handshake(ExchangeError::Noise(error)) if error.peer_is_classical())
+    }
+}
+
 impl OpenChannelError {
     #[must_use]
     pub fn relay_close(&self) -> Option<RelayClose> {
@@ -615,6 +621,7 @@ impl RelayClient {
             account: account_id.to_owned(),
             machine: machine_id.to_owned(),
             forge_pub,
+            hybrid_seen: std::sync::atomic::AtomicBool::new(false),
             issuer,
         });
         Ok(Self::ready(route))
@@ -647,6 +654,7 @@ impl RelayClient {
             account: self.route.account.clone(),
             machine: self.route.machine.clone(),
             forge_pub: self.route.forge_pub,
+            hybrid_seen: std::sync::atomic::AtomicBool::new(self.route.spoke_hybrid()),
             issuer: self.route.issuer.clone(),
         }))
     }
@@ -657,15 +665,26 @@ impl RelayClient {
     ) -> Result<(), ConnectRelayError> {
         let conn = match admission {
             InitialTicket::Issued { ticket, cnf_secret } => {
-                self.route
+                let carrier = self.route.current();
+                let opened = self
+                    .route
                     .open_with(
                         "unary",
                         ticket,
                         cnf_secret,
                         &self.cancel,
-                        self.route.current(),
+                        carrier.clone(),
+                        KeyExchange::Hybrid,
                     )
-                    .await
+                    .await;
+                match opened {
+                    Err(error) if self.route.may_fall_back(&error) => {
+                        self.route
+                            .open_once("unary", &self.cancel, carrier, KeyExchange::Classical)
+                            .await
+                    }
+                    Ok(_) | Err(_) => opened,
+                }
             }
             InitialTicket::Request => self.route.open("unary", &self.cancel, Route::current).await,
         }
@@ -1072,6 +1091,7 @@ struct Route {
     account: String,
     machine: String,
     forge_pub: [u8; 32],
+    hybrid_seen: std::sync::atomic::AtomicBool,
     issuer: TicketIssuer,
 }
 
@@ -1132,6 +1152,34 @@ impl Route {
         parent: &CancellationToken,
         via: impl FnOnce(&Self) -> Carrier,
     ) -> Result<Conn, OpenChannelError> {
+        let carrier = via(self);
+        let opened = self
+            .open_once(prefix, parent, carrier.clone(), KeyExchange::Hybrid)
+            .await;
+        match opened {
+            Err(error) if self.may_fall_back(&error) => {
+                self.open_once(prefix, parent, carrier, KeyExchange::Classical)
+                    .await
+            }
+            Ok(_) | Err(_) => opened,
+        }
+    }
+
+    fn spoke_hybrid(&self) -> bool {
+        self.hybrid_seen.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn may_fall_back(&self, error: &OpenChannelError) -> bool {
+        error.failure.peer_is_classical() && !self.spoke_hybrid()
+    }
+
+    async fn open_once(
+        &self,
+        prefix: &'static str,
+        parent: &CancellationToken,
+        carrier: Carrier,
+        exchange: KeyExchange,
+    ) -> Result<Conn, OpenChannelError> {
         self.check_redial(prefix)?;
         let opening = |failure| OpenChannelError { prefix, failure };
         let keypair =
@@ -1146,8 +1194,15 @@ impl Route {
                 }
                 opening(OpenFailure::Ticket(source))
             })?;
-        self.open_with(prefix, &ticket.ticket, keypair.secret(), parent, via(self))
-            .await
+        self.open_with(
+            prefix,
+            &ticket.ticket,
+            keypair.secret(),
+            parent,
+            carrier,
+            exchange,
+        )
+        .await
     }
 
     async fn open_with(
@@ -1157,11 +1212,12 @@ impl Route {
         cnf_secret: &[u8; 32],
         parent: &CancellationToken,
         carrier: Carrier,
+        exchange: KeyExchange,
     ) -> Result<Conn, OpenChannelError> {
         self.check_redial(prefix)?;
         with_deadline(
             OPEN_DEADLINE,
-            Box::pin(self.open_channel(ticket, cnf_secret, parent, carrier)),
+            Box::pin(self.open_channel(ticket, cnf_secret, parent, carrier, exchange)),
         )
         .await
         .map_err(|_elapsed| OpenFailure::TimedOut)
@@ -1175,6 +1231,7 @@ impl Route {
         cnf_secret: &[u8; 32],
         parent: &CancellationToken,
         carrier: Carrier,
+        exchange: KeyExchange,
     ) -> Result<Conn, OpenFailure> {
         let channel = fresh_channel()?;
         let (socket, hop) = match carrier {
@@ -1244,7 +1301,8 @@ impl Route {
             socket,
             hop,
             channel,
-            noise: NoiseChannel::initiator(&random()?, None, ctx).map_err(OpenFailure::Noise)?,
+            noise: NoiseChannel::initiator(exchange, &random()?, None, ctx)
+                .map_err(OpenFailure::Noise)?,
             pending: VecDeque::new(),
             reassembly: Reassembly::new(),
             stream_decoder: None,
@@ -1252,6 +1310,10 @@ impl Route {
         conn.handshake(cnf_secret, &self.forge_pub)
             .await
             .map_err(OpenFailure::Handshake)?;
+        if exchange == KeyExchange::Hybrid {
+            self.hybrid_seen
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
         Ok(conn)
     }
 }
@@ -1603,11 +1665,11 @@ async fn connect_socket(
 #[cfg(not(target_arch = "wasm32"))]
 #[must_use]
 pub fn tls_connector() -> tokio_tungstenite::Connector {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = artisan_api::tls::provider();
     let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     let config = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
-        .expect("invariant: ring supports the default TLS protocol versions")
+        .expect("invariant: the hybrid provider supports the default TLS protocol versions")
         .with_root_certificates(roots)
         .with_no_client_auth();
     tokio_tungstenite::Connector::Rustls(Arc::new(config))

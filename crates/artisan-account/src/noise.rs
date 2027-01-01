@@ -1,4 +1,11 @@
-const NOISE_PROTOCOL: &str = "Noise_XX_25519_ChaChaPoly_BLAKE2b";
+use ml_kem::kem::{Decapsulate as _, Encapsulate as _, Kem as _, KeyExport as _};
+use ml_kem::{MlKem768, ml_kem_768};
+
+const CLASSICAL_PROTOCOL: &str = "Noise_XX_25519_ChaChaPoly_BLAKE2b";
+const HYBRID_PROTOCOL: &str = "Noise_XXpsk3_25519_ChaChaPoly_BLAKE2b";
+const HYBRID_PSK_SLOT: usize = 3;
+const CLASSICAL_FIRST_MESSAGE: usize = 32;
+const CLASSICAL_SECOND_MESSAGE: usize = 96;
 const PROLOGUE_DOMAIN: &str = "ast-relay-noise-v1";
 const BIND_DOMAIN: &str = "ast-relay-bind-v1";
 const ROLE_INITIATOR: u8 = 0x01;
@@ -43,6 +50,18 @@ pub enum NoiseFailure {
     WriteHandshake(#[source] snow::Error),
     #[error("read a Noise handshake message")]
     ReadHandshake(#[source] snow::Error),
+    #[error("the peer only speaks the classical Noise handshake")]
+    ClassicalPeer,
+    #[error("the peer's ML-KEM-768 key has {bytes} bytes")]
+    EncapsulationKeyLength { bytes: usize },
+    #[error("the peer's ML-KEM-768 key is not valid")]
+    EncapsulationKey(#[source] ml_kem::InvalidKey),
+    #[error("the peer's ML-KEM-768 ciphertext has {bytes} bytes")]
+    CiphertextLength { bytes: usize },
+    #[error("mix the ML-KEM-768 secret into the handshake")]
+    MixSecret(#[source] snow::Error),
+    #[error("it is the peer's turn to send the first handshake message")]
+    PeerSpeaksFirst,
     #[error("the peer's Noise key is not the expected one")]
     PeerKeyMismatch,
     #[error("finish the Noise handshake")]
@@ -69,6 +88,36 @@ pub enum NoiseFailure {
     UnexpectedConfirm,
     #[error("a message of {bytes} bytes is too large for one Noise frame")]
     TooLarge { bytes: usize },
+}
+
+impl NoiseError {
+    #[must_use]
+    pub const fn peer_is_classical(&self) -> bool {
+        matches!(self.failure, NoiseFailure::ClassicalPeer)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyExchange {
+    Hybrid,
+    Classical,
+}
+
+impl KeyExchange {
+    const fn protocol(self) -> &'static str {
+        match self {
+            Self::Hybrid => HYBRID_PROTOCOL,
+            Self::Classical => CLASSICAL_PROTOCOL,
+        }
+    }
+
+    const fn opened_by(first_message: &[u8]) -> Self {
+        if first_message.len() == CLASSICAL_FIRST_MESSAGE {
+            Self::Classical
+        } else {
+            Self::Hybrid
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -202,8 +251,126 @@ impl Open {
     }
 }
 
+enum Encapsulation {
+    Unused,
+    Offered(Box<ml_kem_768::DecapsulationKey>),
+    Answering(Box<ml_kem_768::Ciphertext>),
+    Mixed,
+}
+
+struct Handshake {
+    noise: snow::HandshakeState,
+    encapsulation: Encapsulation,
+}
+
+impl Handshake {
+    fn write(&mut self) -> Result<Vec<u8>, NoiseFailure> {
+        let payload = match &self.encapsulation {
+            Encapsulation::Offered(key) => key.encapsulation_key().to_bytes().to_vec(),
+            Encapsulation::Answering(ciphertext) => ciphertext.to_vec(),
+            Encapsulation::Unused | Encapsulation::Mixed => Vec::new(),
+        };
+        let mut message = vec![0_u8; MAX_MESSAGE];
+        let written = self
+            .noise
+            .write_message(&payload, &mut message)
+            .map_err(NoiseFailure::WriteHandshake)?;
+        message.truncate(written);
+        if matches!(self.encapsulation, Encapsulation::Answering(_)) {
+            self.encapsulation = Encapsulation::Mixed;
+        }
+        Ok(message)
+    }
+
+    fn read(&mut self, message: &[u8]) -> Result<(), NoiseFailure> {
+        if matches!(self.encapsulation, Encapsulation::Offered(_))
+            && message.len() == CLASSICAL_SECOND_MESSAGE
+        {
+            return Err(NoiseFailure::ClassicalPeer);
+        }
+        let payload = self.read_payload(message)?;
+        let Encapsulation::Offered(key) = &self.encapsulation else {
+            return Ok(());
+        };
+        let ciphertext = ml_kem_768::Ciphertext::try_from(payload.as_slice()).map_err(
+            |_length: core::array::TryFromSliceError| NoiseFailure::CiphertextLength {
+                bytes: payload.len(),
+            },
+        )?;
+        let secret = key.decapsulate(&ciphertext);
+        self.mix(&secret)?;
+        self.encapsulation = Encapsulation::Mixed;
+        Ok(())
+    }
+
+    fn answer(&mut self, first_message: &[u8]) -> Result<(), NoiseFailure> {
+        let payload = self.read_payload(first_message)?;
+        let encoded =
+            payload
+                .as_slice()
+                .try_into()
+                .map_err(|_length: core::array::TryFromSliceError| {
+                    NoiseFailure::EncapsulationKeyLength {
+                        bytes: payload.len(),
+                    }
+                })?;
+        let key =
+            ml_kem_768::EncapsulationKey::new(encoded).map_err(NoiseFailure::EncapsulationKey)?;
+        let (ciphertext, secret) = key.encapsulate();
+        self.mix(&secret)?;
+        self.encapsulation = Encapsulation::Answering(Box::new(ciphertext));
+        Ok(())
+    }
+
+    fn read_payload(&mut self, message: &[u8]) -> Result<Vec<u8>, NoiseFailure> {
+        let mut payload = vec![0_u8; message.len()];
+        let read = self
+            .noise
+            .read_message(message, &mut payload)
+            .map_err(NoiseFailure::ReadHandshake)?;
+        payload.truncate(read);
+        Ok(payload)
+    }
+
+    fn mix(&mut self, secret: &[u8]) -> Result<(), NoiseFailure> {
+        self.noise
+            .set_psk(HYBRID_PSK_SLOT, secret)
+            .map_err(NoiseFailure::MixSecret)
+    }
+}
+
+struct Keys {
+    static_secret: zeroize::Zeroizing<[u8; 32]>,
+    prologue: Vec<u8>,
+    fixed_ephemeral: Option<[u8; 32]>,
+}
+
+impl Keys {
+    fn build(
+        &self,
+        exchange: KeyExchange,
+        initiator: bool,
+    ) -> Result<snow::HandshakeState, NoiseFailure> {
+        let protocol = exchange.protocol().parse().map_err(NoiseFailure::Setup)?;
+        let mut builder = snow::Builder::new(protocol)
+            .prologue(&self.prologue)
+            .and_then(|builder| builder.local_private_key(self.static_secret.as_slice()))
+            .map_err(NoiseFailure::Setup)?;
+        if let Some(ephemeral) = &self.fixed_ephemeral {
+            builder = builder.fixed_ephemeral_key_for_testing_only(ephemeral);
+        }
+        if initiator {
+            builder.build_initiator()
+        } else {
+            builder.build_responder()
+        }
+        .map_err(NoiseFailure::Setup)
+    }
+}
+
 enum State {
-    Handshake(Box<snow::HandshakeState>),
+    Listening(Box<Keys>),
+    Handshake(Box<Handshake>),
     Open(Box<Open>),
     Closed,
 }
@@ -225,60 +392,74 @@ impl std::fmt::Debug for NoiseChannel {
 
 impl NoiseChannel {
     pub fn initiator(
+        exchange: KeyExchange,
         static_secret: &[u8; 32],
         peer_static: Option<[u8; 32]>,
         ctx: ChannelCtx,
     ) -> Result<Self, NoiseError> {
-        Self::build(true, static_secret, peer_static, ctx, None)
+        Self::dial(exchange, static_secret, peer_static, ctx, None)
     }
 
+    #[must_use]
     pub fn responder(
         static_secret: &[u8; 32],
         peer_static: Option<[u8; 32]>,
         ctx: ChannelCtx,
-    ) -> Result<Self, NoiseError> {
-        Self::build(false, static_secret, peer_static, ctx, None)
+    ) -> Self {
+        Self::listen(static_secret, peer_static, ctx, None)
     }
 
-    fn build(
-        initiator: bool,
+    fn dial(
+        exchange: KeyExchange,
         static_secret: &[u8; 32],
         expected_peer_static: Option<[u8; 32]>,
         ctx: ChannelCtx,
-        fixed_ephemeral: Option<&[u8; 32]>,
+        fixed_ephemeral: Option<[u8; 32]>,
     ) -> Result<Self, NoiseError> {
-        let setup = |failure| NoiseError {
+        let keys = Keys {
+            static_secret: zeroize::Zeroizing::new(*static_secret),
+            prologue: prologue_bytes(&ctx),
+            fixed_ephemeral,
+        };
+        let noise = keys.build(exchange, true).map_err(|failure| NoiseError {
             channel: ctx.channel.clone(),
             failure,
+        })?;
+        let encapsulation = match exchange {
+            KeyExchange::Hybrid => Encapsulation::Offered(Box::new(MlKem768::generate_keypair().0)),
+            KeyExchange::Classical => Encapsulation::Unused,
         };
-        let prologue = prologue_bytes(&ctx);
-        let protocol = NOISE_PROTOCOL
-            .parse()
-            .map_err(|source| setup(NoiseFailure::Setup(source)))?;
-        let mut builder = snow::Builder::new(protocol)
-            .prologue(&prologue)
-            .and_then(|builder| builder.local_private_key(static_secret))
-            .map_err(|source| setup(NoiseFailure::Setup(source)))?;
-        if let Some(ephemeral) = fixed_ephemeral {
-            builder = builder.fixed_ephemeral_key_for_testing_only(ephemeral);
-        }
-        let state = if initiator {
-            builder.build_initiator()
-        } else {
-            builder.build_responder()
-        }
-        .map_err(|source| setup(NoiseFailure::Setup(source)))?;
         Ok(Self {
-            state: State::Handshake(Box::new(state)),
+            state: State::Handshake(Box::new(Handshake {
+                noise,
+                encapsulation,
+            })),
             channel: ctx.channel,
             expected_peer_static,
         })
     }
 
+    fn listen(
+        static_secret: &[u8; 32],
+        expected_peer_static: Option<[u8; 32]>,
+        ctx: ChannelCtx,
+        fixed_ephemeral: Option<[u8; 32]>,
+    ) -> Self {
+        Self {
+            state: State::Listening(Box::new(Keys {
+                static_secret: zeroize::Zeroizing::new(*static_secret),
+                prologue: prologue_bytes(&ctx),
+                fixed_ephemeral,
+            })),
+            channel: ctx.channel,
+            expected_peer_static,
+        }
+    }
+
     #[must_use]
     pub fn phase(&self) -> Phase {
         match &self.state {
-            State::Handshake(_) => Phase::Handshake,
+            State::Listening(_) | State::Handshake(_) => Phase::Handshake,
             State::Open(open) if open.confirmed() => Phase::Open,
             State::Open(_) => Phase::Confirm,
             State::Closed => Phase::Closed,
@@ -294,12 +475,10 @@ impl NoiseChannel {
 
     pub fn next_handshake_message(&mut self, out: &mut Vec<u8>) -> Result<(), NoiseError> {
         let written = match &mut self.state {
-            State::Handshake(hand) => {
-                let mut buf = vec![0_u8; MAX_MESSAGE];
-                hand.write_message(&[], &mut buf)
-                    .map(|len| out.extend_from_slice(&buf[..len]))
-                    .map_err(NoiseFailure::WriteHandshake)
-            }
+            State::Listening(_) => Err(NoiseFailure::PeerSpeaksFirst),
+            State::Handshake(handshake) => handshake
+                .write()
+                .map(|message| out.extend_from_slice(&message)),
             State::Open(_) | State::Closed => Err(NoiseFailure::HandshakeOver),
         };
         written
@@ -309,43 +488,58 @@ impl NoiseChannel {
 
     pub fn receive_handshake_message(&mut self, message: &[u8]) -> Result<(), NoiseError> {
         let read = match &mut self.state {
-            State::Handshake(hand) => {
-                let mut buf = vec![0_u8; message.len()];
-                match hand.read_message(message, &mut buf) {
-                    Err(source) => Err(NoiseFailure::ReadHandshake(source)),
-                    Ok(_) => match self.expected_peer_static {
-                        Some(expected)
-                            if hand
-                                .get_remote_static()
-                                .is_some_and(|remote| remote != expected.as_slice()) =>
-                        {
-                            Err(NoiseFailure::PeerKeyMismatch)
-                        }
-                        Some(_) | None => Ok(()),
-                    },
+            State::Listening(keys) => Self::accept(keys, message).map(|handshake| {
+                self.state = State::Handshake(Box::new(handshake));
+            }),
+            State::Handshake(handshake) => handshake.read(message).and_then(|()| {
+                match (
+                    self.expected_peer_static,
+                    handshake.noise.get_remote_static(),
+                ) {
+                    (Some(expected), Some(remote)) if remote != expected.as_slice() => {
+                        Err(NoiseFailure::PeerKeyMismatch)
+                    }
+                    (Some(_) | None, Some(_) | None) => Ok(()),
                 }
-            }
+            }),
             State::Open(_) | State::Closed => Err(NoiseFailure::HandshakeOver),
         };
-        if matches!(read, Err(NoiseFailure::PeerKeyMismatch)) {
+        if matches!(
+            read,
+            Err(NoiseFailure::PeerKeyMismatch | NoiseFailure::ClassicalPeer)
+        ) {
             self.state = State::Closed;
         }
         read.and_then(|()| self.finish_handshake())
             .map_err(|failure| self.failed(failure))
     }
 
+    fn accept(keys: &Keys, first_message: &[u8]) -> Result<Handshake, NoiseFailure> {
+        let exchange = KeyExchange::opened_by(first_message);
+        let mut handshake = Handshake {
+            noise: keys.build(exchange, false)?,
+            encapsulation: Encapsulation::Unused,
+        };
+        match exchange {
+            KeyExchange::Hybrid => handshake.answer(first_message)?,
+            KeyExchange::Classical => handshake.read(first_message)?,
+        }
+        Ok(handshake)
+    }
+
     fn finish_handshake(&mut self) -> Result<(), NoiseFailure> {
-        let State::Handshake(hand) = &self.state else {
+        let State::Handshake(handshake) = &self.state else {
             return Ok(());
         };
-        if !hand.is_handshake_finished() {
+        if !handshake.noise.is_handshake_finished() {
             return Ok(());
         }
-        let State::Handshake(hand) = std::mem::replace(&mut self.state, State::Closed) else {
+        let State::Handshake(handshake) = std::mem::replace(&mut self.state, State::Closed) else {
             return Ok(());
         };
-        let handshake_hash = hand.get_handshake_hash().to_vec();
-        let transport = (*hand)
+        let handshake_hash = handshake.noise.get_handshake_hash().to_vec();
+        let transport = handshake
+            .noise
             .into_transport_mode()
             .map_err(NoiseFailure::FinishHandshake)?;
         self.state = State::Open(Box::new(Open {
@@ -363,7 +557,7 @@ impl NoiseChannel {
     ) -> Result<T, NoiseError> {
         let outcome = match &mut self.state {
             State::Open(open) => step(open, &self.channel),
-            State::Handshake(_) | State::Closed => Err(NoiseFailure::NotOpen),
+            State::Listening(_) | State::Handshake(_) | State::Closed => Err(NoiseFailure::NotOpen),
         };
         outcome.map_err(|failure| self.failed(failure))
     }

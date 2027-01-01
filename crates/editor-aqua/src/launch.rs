@@ -155,6 +155,7 @@ pub fn launch() -> Result<(), LaunchError> {
         }
         aqua::prelude::Launch::Ordinary => {}
     }
+    artisan_api::tls::use_hybrid_key_exchange_by_default();
     let launched = run(qualifying);
     if let Err(error) = &launched {
         logged(error);

@@ -206,6 +206,7 @@ fn disconnected_client(core_url: &str) -> RelayClient {
             account: "acct_00000000000000000000000000".to_owned(),
             machine: "mch_11111111111111111111111111".to_owned(),
             forge_pub: [0; 32],
+            hybrid_seen: std::sync::atomic::AtomicBool::new(false),
             issuer: TicketIssuer::Person {
                 core: CoreSessionClient::new(core_url).unwrap(),
                 session: SessionToken::new("session".to_owned()),
@@ -422,6 +423,7 @@ async fn every_socket_is_admitted_with_its_ticket_before_the_channel_opens() {
         account: "acct_01".to_owned(),
         machine: "mch_01".to_owned(),
         forge_pub: [2; 32],
+        hybrid_seen: std::sync::atomic::AtomicBool::new(false),
         issuer: TicketIssuer::Person {
             core: CoreSessionClient::new("http://127.0.0.1:1").unwrap(),
             session: SessionToken::new("session".to_owned()),
@@ -435,6 +437,7 @@ async fn every_socket_is_admitted_with_its_ticket_before_the_channel_opens() {
                 &[1; 32],
                 &CancellationToken::new(),
                 route.current(),
+                KeyExchange::Hybrid,
             )
             .await
             .err()
@@ -451,6 +454,119 @@ async fn every_socket_is_admitted_with_its_ticket_before_the_channel_opens() {
         );
     }
     relay.await.unwrap();
+}
+
+async fn admitted(
+    listener: &TcpListener,
+) -> tokio_tungstenite::WebSocketStream<tokio::net::TcpStream> {
+    let (tcp, _) = listener.accept().await.unwrap();
+    let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+    ws.next().await.unwrap().unwrap();
+    ws.send(Ws::Text(
+        r#"{"v":1,"t":"challenge","nonce":"bm9uY2U","timeout_ms":15000}"#.into(),
+    ))
+    .await
+    .unwrap();
+    ws.next().await.unwrap().unwrap();
+    ws.send(Ws::Text(
+        r#"{"v":1,"t":"ready","role":"client","forge_online":true,"quota_remaining_bytes":1000}"#
+            .into(),
+    ))
+    .await
+    .unwrap();
+    ws
+}
+
+async fn next_frame(ws: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>) -> Frame {
+    Frame::decode(&ws.next().await.unwrap().unwrap().into_data()).unwrap()
+}
+
+#[tokio::test]
+async fn an_editor_finishes_the_handshake_a_released_forge_speaks_and_only_when_never_hybrid() {
+    const RELEASED_FORGE: [u8; 32] = [7; 32];
+    let core = test_support::http::StubServer::serve(axum::Router::new().route(
+        "/v1/relay/ticket",
+        axum::routing::post(|| {
+            std::future::ready(axum::Json(serde_json::json!({
+                "ticket": "rtk_ticket",
+                "expires_at": "2027-01-30T12:00:30.000Z",
+                "relay_url": "wss://relay.test",
+                "quota": {"plan": "free"},
+            })))
+        }),
+    ))
+    .await;
+    let (listener, url) = listen().await;
+    let forge = tokio::spawn(async move {
+        let mut finished = Vec::new();
+        for _ in 0..3 {
+            let mut ws = admitted(&listener).await;
+            let open = next_frame(&mut ws).await;
+            let prologue = format!("ast-relay-noise-v1\0acct_01\0mch_01\0{}", open.channel);
+            let mut noise =
+                snow::Builder::new("Noise_XX_25519_ChaChaPoly_BLAKE2b".parse().unwrap())
+                    .prologue(prologue.as_bytes())
+                    .unwrap()
+                    .local_private_key(&RELEASED_FORGE)
+                    .unwrap()
+                    .build_responder()
+                    .unwrap();
+            let mut buffer = vec![0; 65_535];
+            let first = next_frame(&mut ws).await.payload;
+            noise.read_message(&first, &mut buffer).unwrap();
+            let written = noise.write_message(&[], &mut buffer).unwrap();
+            let answer = Frame {
+                kind: FrameKind::Noise,
+                channel: open.channel,
+                payload: buffer[..written].to_vec(),
+            };
+            ws.send(Ws::Binary(answer.encode().into())).await.unwrap();
+            let third = match ws.next().await {
+                Some(Ok(Ws::Binary(bytes))) => Frame::decode(&bytes).unwrap(),
+                Some(_) | None => continue,
+            };
+            if third.kind == FrameKind::Noise {
+                noise.read_message(&third.payload, &mut buffer).unwrap();
+                finished.push(noise.is_handshake_finished());
+            }
+        }
+        finished
+    });
+    let route = Route {
+        presence: std::sync::Mutex::new(None),
+        gate: RedialGate::default(),
+        punched: std::sync::Mutex::new(None),
+        carrier: Carrier::Relay { base_url: url },
+        account: "acct_01".to_owned(),
+        machine: "mch_01".to_owned(),
+        forge_pub: [2; 32],
+        hybrid_seen: std::sync::atomic::AtomicBool::new(false),
+        issuer: TicketIssuer::Person {
+            core: CoreSessionClient::new(core.url()).unwrap(),
+            session: SessionToken::new("session".to_owned()),
+        },
+    };
+    let unconfirmed = route
+        .open("unary", &CancellationToken::new(), Route::current)
+        .await
+        .err()
+        .unwrap();
+    assert!(!unconfirmed.failure.peer_is_classical(), "{unconfirmed:?}");
+
+    route
+        .hybrid_seen
+        .store(true, std::sync::atomic::Ordering::Release);
+    let refused = route
+        .open("unary", &CancellationToken::new(), Route::current)
+        .await
+        .err()
+        .unwrap();
+    assert!(refused.failure.peer_is_classical(), "{refused:?}");
+    assert_eq!(
+        forge.await.unwrap(),
+        [true],
+        "only the first call reaches a finished classical handshake"
+    );
 }
 
 #[test]
@@ -484,8 +600,9 @@ fn confirmed_ends(channel: &str) -> (NoiseChannel, NoiseChannel) {
         machine: "mch_11111111111111111111111111".to_owned(),
         channel: channel.to_owned(),
     };
-    let mut editor = NoiseChannel::initiator(&[3; 32], None, ctx.clone()).unwrap();
-    let mut forge = NoiseChannel::responder(&[4; 32], None, ctx).unwrap();
+    let mut editor =
+        NoiseChannel::initiator(KeyExchange::Hybrid, &[3; 32], None, ctx.clone()).unwrap();
+    let mut forge = NoiseChannel::responder(&[4; 32], None, ctx);
     let mut first = Vec::new();
     editor.next_handshake_message(&mut first).unwrap();
     forge.receive_handshake_message(&first).unwrap();
