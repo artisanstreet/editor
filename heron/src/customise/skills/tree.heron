@@ -1,0 +1,237 @@
+gives Walking, Handling, Item ⊎, Measure ⊎, copy_marker, walked, counted, measured, tree_copied,
+    entry_removed, leftover_discarded, tree_moved, swapped_in, renamed, staged_name,
+    left_by_another, is_present, is_file, entries_or_none
+
+use std/data/bytes (little_bytes)
+use std/data/list (every, sorted_by)
+use std/encoding/hex (to_hex)
+use std/hash/sha256 as sha256
+use std/system/entropy
+use std/system/file (
+    Kind, copy_file, file_facts, folder_entries, link_facts, make_folder, make_folders,
+    remove_folder, rename, set_mode)
+use std/system/path (folder_of)
+use std/system/process (own_number)
+use std/text/text (characters, replace, split_once, without_start)
+use files/tree
+use trouble (reason, warned)
+
+ports Walking  = link_facts, folder_entries
+ports Handling = Walking, file_facts, make_folder, copy_file, set_mode, remove, remove_folder,
+    rename, entropy, own_number, warned
+
+Item    = Item {path : Text, kind : Kind, size : ℤ, mode : 0‥0xfff}
+Measure = Measure {digest : Text, files : ℤ, size : ℤ}
+Walk    = Walk {waiting : List (Text × ℤ), found : List Item, count : ℤ, size : ℤ}
+Moving  = Moved ⊎ Elsewhere
+
+copy_marker = ".artisan-skill"
+
+most_depth = 64
+
+most_entries = 10000
+
+most_size = 128 * 1024 * 1024
+
+owner_writes = 128
+
+below : Text × Text → Text
+  "", name      ↦ name
+  folder, name  ↦ folder ⧺ "/" ⧺ name
+
+walked : Text → Task (List Item) ✗ Text needs Walking
+  root ⇒
+    facts ← root @ link_facts ▷ (✗ why ✗ reason why)
+    ⇒ facts.kind = Link ▷ (
+        True  ↦ refused "linked skill roots are unsupported";
+        False ↦ each_walked root (Walk {waiting = [("", 0)], found = [], count = 0, size = 0}))
+
+refused : ∀ A. Text → Task A ✗ Text
+  why ⇒ ✗ why
+
+each_walked : Text × Walk → Task (List Item) ✗ Text needs Walking
+  root, walk ⇒ ⇒ walk.waiting ▷ (
+      []                     ↦ answer (reverse walk.found);
+      (inside, depth) ∷ rest ↦ folder_walked root inside (depth + 1) walk {waiting = rest})
+
+folder_walked : Text × Text × ℤ × Walk → Task (List Item) ✗ Text needs Walking
+  root, inside, depth, walk ⇒
+    entries ← below root inside @ folder_entries ▷ (✗ why ✗ reason why)
+    next    ← each_looked_at root inside depth entries walk
+    ⇒ each_walked root next
+
+each_looked_at : Text × Text × ℤ × List (Text × Kind) × Walk → Task Walk ✗ Text needs link_facts
+  _, _, _, [], walk                            ⇒ ! walk
+  root, inside, depth, (name, _) ∷ rest, walk  ⇒
+    next ← name = copy_marker ▷ (
+        True  ↦ answer walk;
+        False ↦ looked_at root (below inside name) depth walk)
+    ⇒ each_looked_at root inside depth rest next
+
+looked_at : Text × Text × ℤ × Walk → Task Walk ✗ Text needs link_facts
+  root, path, depth, walk ⇒
+    facts ← root ⧺ "/" ⧺ path @ link_facts ▷ (✗ why ✗ reason why)
+    ! with_item walk depth (Item {path, kind = facts.kind, size = facts.size, mode = facts.mode})
+
+with_item : Walk × ℤ × Item → Walk ✗ Text
+  walk, depth, item ↦ depth > most_depth ∨ item.kind = Link ∨ walk.count ≥ most_entries ▷ (
+      True  ✗ "skill contains links or exceeds depth/file bounds";
+      False ↦ size > most_size ▷ (
+          True  ✗ "skill exceeds 128 MiB";
+          False ↦ Walk {
+              waiting = item.kind ▷ (Folder ↦ (item.path, depth) ∷ walk.waiting; _ ↦ walk.waiting),
+              found = item ∷ walk.found,
+              count = walk.count + 1,
+              size}))
+      where size = walk.size + (item.kind ▷ (Plain ↦ item.size; _ ↦ 0))
+
+plain_in : List Item → List Item
+  items ↦
+      sorted_by (keep items (item ↦ item.kind = Plain)) (a, b ↦ in_order a.path ≤ in_order b.path)
+
+in_order : Text → Text
+  path ↦ replace path "/" "\0"
+
+counted : Text → Task (ℤ × ℤ) ✗ Text needs Walking
+  root ⇒
+    items ← walked root
+    files = plain_in items
+    ! (#files, fold files 0 (sum, item ↦ sum + item.size))
+
+measured : Text → Task Measure ✗ Text needs Walking, read_bytes
+  root ⇒
+    items  ← walked root
+    files  = plain_in items
+    hashed ← each_hashed root files sha256.start 0
+    ! Measure {digest = to_hex (sha256.finish (fst hashed)), files = #files, size = snd hashed}
+
+fst : ∀ A B. A × B → A
+  a, _ ↦ a
+
+snd : ∀ A B. A × B → B
+  _, b ↦ b
+
+each_hashed : Text × List Item × sha256.Sha256 × ℤ → Task (sha256.Sha256 × ℤ) ✗ Text
+    needs read_bytes
+  _, [], hash, size              ⇒ ! (hash, size)
+  root, item ∷ rest, hash, size  ⇒
+    content ← root ⧺ "/" ⧺ item.path @ read_bytes ▷ (✗ why ✗ reason why)
+    total   = size + #content
+    ← total > most_size ▷ (True ↦ refused "skill grew beyond 128 MiB"; False ↦ answer ())
+    named   = sha256.add hash (bytes (item.path ⧺ "\0"))
+    sized   = sha256.add named (little_bytes item.size 8)
+    ⇒ each_hashed root rest (sha256.add sized content) total
+
+tree_copied : Text × Text → Task 𝟙 ✗ Text needs Handling
+  from, to ⇒
+    items ← walked from
+    ← make_folders to ▷ (✗ why ✗ reason why)
+    ⇒ each_copied from to items
+
+each_copied : Text × Text × List Item → Task 𝟙 ✗ Text needs Handling
+  _, _, []               ⇒ ! ()
+  from, to, item ∷ rest  ⇒
+    ← item_copied (from ⧺ "/" ⧺ item.path) (to ⧺ "/" ⧺ item.path) item ▷ (✗ why ✗ reason why)
+    ⇒ each_copied from to rest
+
+item_copied : Text × Text × Item → Task 𝟙 ✗ FileError needs Handling
+  from, to, item ⇒ ⇒ item.kind ▷ (
+      Folder ↦ make_folders to;
+      Plain  ↦ file_copied from to item.mode;
+      _      ↦ answer ())
+
+file_copied : Text × Text × (0‥0xfff) → Task 𝟙 ✗ FileError needs copy_file, set_mode
+  from, to, mode ⇒
+    ← (from, to) @ copy_file
+    ⇒ (to, writable mode) @ set_mode
+
+writable : 0‥0xfff → 0‥0xfff
+  mode ↦ mode / owner_writes mod 2 = 0 ∧ mode + owner_writes ≤ 0xfff ▷ (
+      True  ↦ mode + owner_writes;
+      False ↦ mode)
+
+entry_removed : Text → Task 𝟙 ✗ Text needs Clearing
+  path ⇒ ⇒ cleared path ▷ (✗ why ✗ reason why)
+
+leftover_discarded : Text → Task 𝟙 needs Clearing, warned
+  path ⇒ ⇒ quietly_cleared path "couldn't remove the leftover skill folder "
+
+quietly_cleared : Text × Text → Task 𝟙 needs Clearing, warned
+  path, words ⇒ ⇒ cleared path ▷ (✗ why ⇒ words ⧺ path ⧺ ": " ⧺ reason why @ warned)
+
+tree_moved : Text × Text → Task 𝟙 ✗ Text needs Handling
+  from, to ⇒
+    ← make_folders (folder_of to) ▷ (✗ why ✗ reason why)
+    moving ← (from, to) @ rename ▷ (_ ↦ Moved; ✗ FileTrouble _ 18 ↦ Elsewhere; ✗ why ✗ reason why)
+    ⇒ moving ▷ (Moved ↦ answer (); Elsewhere ↦ carried_over from to)
+
+carried_over : Text × Text → Task 𝟙 ✗ Text needs Handling
+  from, to ⇒
+    ← tree_copied from to ▷ (✗ why ⇒ abandoned to why)
+    ⇒ entry_removed from ▷ (✗ why ⇒ brought_back from to why)
+
+abandoned : Text × Text → Task 𝟙 ✗ Text needs Handling
+  to, why ⇒
+    ← leftover_discarded to
+    ✗ why
+
+brought_back : Text × Text × Text → Task 𝟙 ✗ Text needs Handling
+  from, to, why ⇒
+    ← tree_copied to from
+        ▷ (✗ again ✗ why ⧺ "; restore failed: " ⧺ again ⧺ "; complete backup retained at " ⧺ to)
+    ← leftover_discarded to
+    ✗ why ⧺ "; original source restored"
+
+swapped_in : Text × Text × Text → Task 𝟙 ✗ Text needs Handling
+  prepared, destination, retired ⇒
+    had_one ← (destination, retired) @ rename ▷ (_ ↦ True; ✗ NoFile _ ↦ False; ✗ why ✗ reason why)
+    ⇒ had_one ▷ (
+        True  ↦ put_in_place prepared destination retired;
+        False ↦ renamed prepared destination)
+
+renamed : Text × Text → Task 𝟙 ✗ Text needs rename
+  from, to ⇒ ⇒ (from, to) @ rename ▷ (✗ why ✗ reason why)
+
+put_in_place : Text × Text × Text → Task 𝟙 ✗ Text needs Handling
+  prepared, destination, retired ⇒
+    ← renamed prepared destination ▷ (✗ why ⇒ put_back destination retired why)
+    ⇒ quietly_cleared retired "couldn't remove the replaced skill copy "
+
+put_back : Text × Text × Text → Task 𝟙 ✗ Text needs rename
+  destination, retired, why ⇒
+    ← renamed retired destination
+        ▷ (✗ again ✗ why ⧺ "; the previous copy stays at " ⧺ retired ⧺ ": " ⧺ again)
+    ✗ why
+
+staged_name : Text × Text → Task Text needs own_number, entropy
+  kind, name ⇒
+    process ← () @ own_number
+    drawn   ← 6 @ entropy
+    ! "." ⧺ kind ⧺ "-" ⧺ decimal process ⧺ "-" ⧺ to_hex drawn ⧺ "-" ⧺ name
+
+is_digits : Text → Bool
+  words ↦ words ≠ "" ∧ every (characters words) (c ↦ c ≥ '0' ∧ c ≤ '9')
+
+left_by_another : Text × Text × ℤ → Maybe Text
+  file, kind, own ↦ without_start file ("." ⧺ kind ⧺ "-") ▷ (
+      Some rest ↦ split_once rest "-" ▷ (
+          Some (process, after) ↦ split_once after "-" ▷ (
+              Some (_, name) ↦ Some name when is_digits process ∧ process ≠ decimal own;
+              _              ↦ None);
+          None                  ↦ None);
+      None      ↦ None)
+
+is_present : Text → Task Bool needs file_facts
+  path ⇒ ⇒ path @ file_facts ▷ (_ ↦ True; ✗ _ ↦ False)
+
+is_file : Text → Task Bool needs file_facts
+  path ⇒ ⇒ path @ file_facts ▷ (facts ↦ facts.kind = Plain; ✗ _ ↦ False)
+
+entries_or_none : Text → Task (List (Text × Kind)) ✗ FileError needs folder_entries
+  path ⇒ ⇒ path @ folder_entries ▷ (✗ NoFile _ ↦ []; ✗ why ✗ why)
+
+test left_by_another from "crates/forge-engines/src/customise.rs"
+  (".incoming-4294967295-0-animation", "incoming", 7)  ↦ Some "animation"
+  (".incoming-7-0-animation", "incoming", 7)           ↦ None
+  (".retired-12-a1-two-words", "retired", 7)           ↦ Some "two-words"
+  (".incoming-x-0-animation", "incoming", 7)           ↦ None

@@ -1,0 +1,189 @@
+gives Reading, Managed ⊎, Header ⊎, header_at, managed, skills_wanted, skills_enabled, is_own_skill,
+    size_of
+
+use std/data/list (any, sorted_by)
+use std/data/map (Map, map_from)
+use std/system/file (
+    Access, Kind, OpenFile, close_file, file_facts, folder_entries, open_at, read_at)
+use std/text/text (starts_with)
+use api/skill
+use customise/choices
+use customise/configuration
+use customise/skills/budget
+use customise/skills/header
+use customise/skills/own
+use customise/skills/places
+use customise/skills/tree
+use trouble (reason, warned)
+
+ports Reading = Walking, file_facts, open_at, read_at, close_file, warned
+
+Managed = Managed {
+    id : Text,
+    name : Text,
+    description : Text,
+    origin : SkillOrigin,
+    folder : Text,
+    link_name : Text,
+    is_enabled : Bool,
+    is_shadowed : Bool}
+
+Header = Head Text ⊎ NoHeader ⊎ BadHeader Text
+
+Opened = Open OpenFile ⊎ Absent ⊎ Shut Text
+
+Gathered = Gathered {budget : Budget, skills : List Managed}
+
+own_mode = 420
+
+own_skill_id : Text → Text
+  folder ↦ "artisan." ⧺ folder
+
+user_skill_id : Text → Text
+  folder ↦ "local." ⧺ folder
+
+is_own_skill : Text → Bool
+  folder ↦ any own_skills (skill ↦ skill.folder = folder)
+
+size_of : Text → ℤ
+  words ↦ #(bytes words)
+
+header_at : Text → Task Header needs open_at, read_at, close_file
+  path ⇒
+    opened ← (path, Reading)
+        @ open_at
+        ▷ (file ↦ Open file; ✗ NoFile _ ↦ Absent; ✗ why ↦ Shut (reason why))
+    ⇒ opened ▷ (
+        Open file ↦ header_of file;
+        Absent    ↦ answer NoHeader;
+        Shut why  ↦ answer (BadHeader why))
+
+header_of : OpenFile → Task Header needs read_at, close_file
+  file ⇒
+    header ← (file, 0, most_header)
+        @ read_at
+        ▷ (content ↦ header_from content; ✗ why ↦ BadHeader (reason why))
+    ← file @ close_file ▷ (✗ _ ↦ ())
+    ! header
+
+header_from : Array Byte → Header
+  content ↦ header_in content ▷ (text ↦ Head text; ✗ why ↦ BadHeader why)
+
+own_written : Text × List (Text × Text) → Task 𝟙 ✗ Text needs Configuring
+  _, []                           ⇒ ! ()
+  folder, (path, content) ∷ rest  ⇒
+    ← kept_if_changed (folder ⧺ "/" ⧺ path) (bytes content) own_mode
+    ⇒ own_written folder rest
+
+each_own_written : Text × List OwnSkill → Task 𝟙 ✗ Text needs Configuring
+  _, []               ⇒ ! ()
+  root, skill ∷ rest  ⇒
+    ← own_written (root ⧺ "/" ⧺ skill.folder) skill.files
+    ⇒ each_own_written root rest
+
+managed : Customisation → Task (List Managed) ✗ Text needs Reading
+  choices ⇒
+    nothing = Gathered {budget = fresh, skills = []}
+    own     ← choices.has_own_skills ▷ (
+        True  ↦ each_own choices own_skills nothing;
+        False ↦ answer nothing)
+    names   ← choices.skills
+        @ folder_entries
+        ▷ (
+            found      ↦ map found (name, _ ↦ name);
+            ✗ NoFile _ ↦ [];
+            ✗ why      ✗ "read managed skills " ⧺ choices.skills ⧺ ": " ⧺ reason why)
+    users   ← each_user choices (keep names (name ↦ ¬ starts_with name ".")) own {skills = []}
+    ! reverse own.skills ⧺ sorted_by users.skills (a, b ↦ a.name ≤ b.name)
+
+with_skill : Gathered × Managed → Gathered ✗ Text
+  gathered, skill ↦ Gathered {
+      budget = admitted gathered.budget
+          (size_of skill.name + size_of skill.description + size_of skill.folder),
+      skills = skill ∷ gathered.skills}
+
+each_own : Customisation × List OwnSkill × Gathered → Task Gathered ✗ Text needs Reading
+  _, [], gathered                  ⇒ ! gathered
+  choices, skill ∷ rest, gathered  ⇒
+    folder = own_root choices.skills ⧺ "/" ⧺ skill.folder
+    header ← header_at (folder ⧺ "/SKILL.md")
+    found  = own_managed choices skill folder (own_header skill header)
+    next   = with_skill gathered found
+    ⇒ each_own choices rest next
+
+own_header : OwnSkill × Header → Text ✗ Text
+  _, Head text          ↦ text
+  skill, NoHeader       ↦ fold skill.files "" (held, (path, content) ↦ path ▷ (
+      "SKILL.md" ↦ content;
+      _          ↦ held))
+  skill, BadHeader why  ✗ "read first-party skill " ⧺ skill.folder ⧺ ": " ⧺ why
+
+own_managed : Customisation × OwnSkill × Text × Text → Managed ✗ Text
+  choices, skill, folder, text ↦ skill_metadata text ▷ (
+      None                     ✗ "invalid first-party skill metadata: " ⧺ skill.folder;
+      Some (name, description) ↦ Managed {
+          id,
+          name,
+          description,
+          origin = FirstParty,
+          folder,
+          link_name = skill.folder,
+          is_enabled = is_enabled choices id,
+          is_shadowed = False})
+      where id = own_skill_id skill.folder
+
+is_enabled : Customisation × Text → Bool
+  choices, id ↦ ¬ any choices.disabled (known ↦ known = id)
+
+each_user : Customisation × List Text × Gathered → Task Gathered ✗ Text needs Reading
+  _, [], gathered                 ⇒ ! gathered
+  choices, name ∷ rest, gathered  ⇒
+    found ← user_managed choices name
+    next  = found ▷ (Some skill ↦ with_skill gathered skill; None ↦ gathered)
+    ⇒ each_user choices rest next
+
+user_managed : Customisation × Text → Task (Maybe Managed) needs Reading
+  choices, name ⇒
+    folder    = choices.skills ⧺ "/" ⧺ name
+    is_folder ← folder @ file_facts ▷ (facts ↦ facts.kind = Folder; ✗ _ ↦ False)
+    header    ← is_folder ▷ (True ↦ header_at (folder ⧺ "/SKILL.md"); False ↦ answer NoHeader)
+    ← header ▷ (
+        BadHeader why ↦
+            "skipped the skill " ⧺ folder ⧺ ", whose SKILL.md can't be read: " ⧺ why @ warned;
+        _             ↦ answer ())
+    ! header ▷ (Head text ↦ user_found choices folder name text; _ ↦ None)
+
+user_found : Customisation × Text × Text × Text → Maybe Managed
+  choices, folder, link_name, text ↦ skill_metadata_in text (Some link_name) ▷ (
+      None                     ↦ None;
+      Some (name, description) ↦ Some (Managed {
+          id,
+          name,
+          description,
+          origin = User,
+          folder,
+          link_name,
+          is_enabled = is_enabled choices id,
+          is_shadowed = choices.has_own_skills ∧ is_own_skill link_name}))
+      where id = user_skill_id link_name
+
+usable : List Managed → List Managed
+  skills ↦ keep skills (skill ↦ skill.is_enabled ∧ ¬ skill.is_shadowed)
+
+own_placed : Text → Task 𝟙 ✗ Text needs Configuring
+  root ⇒ ⇒ each_own_written root own_skills
+      ▷ (✗ why ✗ "write Artisan's skills into " ⧺ root ⧺ ": " ⧺ why)
+
+skills_wanted : Customisation → Task (Map Text Text) ✗ Text needs Reading, Configuring
+  choices ⇒
+    ← choices.has_own_skills ▷ (True ↦ own_placed (own_root choices.skills); False ↦ answer ())
+    skills ← managed choices
+    ! map_from (map (usable skills) (skill ↦ (skill.link_name, skill.folder)))
+
+skills_enabled : Customisation → Task (List Skill) ✗ Text needs Reading
+  choices ⇒
+    skills ← managed choices
+    ! map (sorted_by (usable skills) (a, b ↦ a.name ≤ b.name)) (skill ↦ Skill {
+        name = skill.name,
+        description = skill.description ▷ ("" ↦ None; words ↦ Some words),
+        path = skill.folder})

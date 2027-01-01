@@ -1,0 +1,26 @@
+gives own_root, backups_root, quarantine_root, lock_path, owned_roots, is_inside
+
+use std/data/list (any)
+use std/system/path (folder_of)
+use std/text/text (starts_with)
+
+beside : Text × Text → Text
+  skills, name ↦ folder_of skills ⧺ "/" ⧺ name
+
+own_root : Text → Text
+  skills ↦ beside skills "artisan"
+
+backups_root : Text → Text
+  skills ↦ beside skills "backups"
+
+quarantine_root : Text → Text
+  skills ↦ beside skills "quarantine"
+
+lock_path : Text → Text
+  skills ↦ beside skills "skills.lock"
+
+owned_roots : Text → List Text
+  skills ↦ [skills, own_root skills, beside skills "store"]
+
+is_inside : Text × List Text → Bool
+  path, roots ↦ any roots (root ↦ path = root ∨ starts_with path (root ⧺ "/"))

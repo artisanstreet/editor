@@ -1,0 +1,13 @@
+gives Customisation ⊎, EngineHome ⊎
+
+use api/engine
+use api/mcp_server
+
+Customisation = Customisation {
+    prompt : Maybe Text,
+    servers : List McpServer,
+    skills : Text,
+    has_own_skills : Bool,
+    disabled : List Text}
+
+EngineHome = EngineHome {engine : EngineId, home : Maybe Text}
