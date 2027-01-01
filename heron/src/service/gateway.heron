@@ -1,0 +1,108 @@
+gives Bridging, gateway_started
+
+use std/format/json (Json)
+use std/protocol/ip (Place, loopback_v4, place_text)
+use std/system/clock (steady_time, wall_time)
+use std/system/entropy
+use std/system/tcp
+use json as js
+use places/listening (Listen, bound)
+use routes/app (App)
+use routes/reply (nothing_there, ok)
+use runs/calls (Caller, caller_at, caller_left, gateway_opened, servers_offered)
+use runs/gateway (Offered, Refusal, explain_refusal)
+use serving/call (Call)
+use serving/connection (Rules, Standing, handled, standing)
+use serving/door (Door, door_place, opened_door)
+use serving/line (Answer, Line, answered, heard_on)
+use serving/talk (Limits)
+use tools/artisan (Crafting, artisan_instructions, artisan_listing, artisan_tools, artisan_used)
+use tools/protocol (error_reply, refusals)
+use tools/serving as serving
+use tools/serving (ToolSet, instructed, tool_used, tools_listed)
+use trouble (warned)
+
+ports Serving = Crafting, warned
+
+ports Bridging = Serving, accept, close, finish_sending, peer_place, receive_within, send_bytes,
+    send_without_delay, secret_entropy, wall_time, steady_time, sleep, listen_at, listening_place
+
+most_streams = 200
+
+most_bytes = 2 * 1024 * 1024
+
+gateway_started : App → Task Door ✗ Text needs Bridging
+  app ⇒
+    listener ← bound (At (Place loopback_v4 0))
+    tools    = artisan_tools app.version
+    door     ← opened_door listener
+            (Rules {
+                limits = Limits {body = (_ ↦ most_bytes), streams = most_streams},
+                identity = None,
+                idle_ms = None})
+        given handled = (call ↦ call_met app tools call) given standing = (_ ↦ answer Paired)
+    place    ← door_place door
+    ← servers_offered app.hub (Offered {has_browser = False, has_computer = False})
+    ← place ▷ (
+        Some place ↦ gateway_opened app.hub ("http://" ⧺ place_text place ⧺ "/mcp/");
+        None       ↦ answer ())
+    ! door
+
+call_met : App × ToolSet × Call → Task 𝟙 needs Serving
+  app, tools, call ⇒ ⇒ (call.method, call.path) ▷ (
+      ("POST", ["mcp", "artisan", token]) ↦ knocked app tools call token;
+      (_, ["mcp", "artisan", _])          ↦ answered call.line (nothing_there {status = 405});
+      _ ↦ answered call.line nothing_there)
+
+Guest = Admitted Caller ⊎ Turned Refusal
+
+knocked : App × ToolSet × Call × Text → Task 𝟙 needs Serving
+  app, tools, call, token ⇒
+    guest ← caller_at app.hub token ▷ (caller ↦ Admitted caller; ✗ why ↦ Turned why)
+    ⇒ guest ▷ (
+        Admitted caller ↦ welcomed app tools call caller;
+        Turned Unknown  ↦ answered call.line unknown_address;
+        Turned why      ↦ answered call.line (body_of call ▷ (
+            Some body ↦ reply_answer (refusals (explain_refusal why) body);
+            None      ↦ not_json)))
+
+unknown_address = Answer 404 [("content-type", "text/plain; charset=utf-8")]
+    (bytes "This MCP address is not valid.")
+
+not_json = (ok (error_reply Null (-32700) "That isn't JSON.")) {status = 400}
+
+body_of : Call → Maybe Json
+  call ↦ text_of_bytes call.content ▷ (
+      Some body ↦ js.read body ▷ (body ↦ Some body; ✗ _ ↦ None);
+      None      ↦ None)
+
+reply_answer : Maybe Json → Answer
+  Some reply  ↦ ok reply
+  None        ↦ nothing_there {status = 202}
+
+welcomed : App × ToolSet × Call × Caller → Task 𝟙 needs Serving
+  app, tools, call, caller ⇒
+    heeding ← start (ended_with_line call.line caller)
+    reply   ← body_of call ▷ (Some body ↦ replied app tools caller body; None ↦ answer not_json)
+    ← stop heeding
+    ← caller_left app.hub caller
+    ⇒ answered call.line reply
+
+ended_with_line : Line × Caller → Task 𝟙
+  trust finishes
+  line, caller  ⇒
+    heard ← heard_on line
+    ⇒ has_ended heard ▷ (True ↦ post caller.ended (); False ↦ ended_with_line line caller)
+
+has_ended : List (Maybe (Array Byte)) → Bool
+  []         ↦ False
+  None ∷ _   ↦ True
+  _ ∷ later  ↦ has_ended later
+
+replied : App × ToolSet × Caller × Json → Task Answer needs Serving
+  app, tools, caller, body ⇒
+    reply ← (serving.handled tools caller body given instructed =
+        (_ ↦ artisan_instructions app.hub) given tools_listed =
+        (thread ↦ artisan_listing app.hub thread) given tool_used =
+        (asked ↦ artisan_used app asked))
+    ! reply_answer reply
