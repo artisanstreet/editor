@@ -6,10 +6,12 @@ use std/format/json (Json)
 use std/id/uuid (show_uuid, uuid_v7)
 use std/number/random (xoshiro)
 use std/system/entropy
+use api/engine (EngineId)
 use api/failure (Failure)
 use api/message (SendMessage, ThreadChange)
 use api/thread as threads
 use api/thread (Queued, StoredItem, Thread)
+use content (Content)
 use fleet/door (Fleet, reply_in)
 use reply (Given)
 use runs/agents/info (Child)
@@ -21,6 +23,7 @@ use runs/extensions/homes (Homes)
 use runs/gate (Gate)
 use runs/gateway as gateways
 use runs/harness (Crew)
+use runs/resources as resources
 use runs/servers/reach (Reachability)
 use runs/servers/signing (Mcp)
 use runs/store (looked_up)
@@ -47,8 +50,8 @@ Order = Order {command : Command, reply : Mailbox Outcome}
 
 Chore = Ordered Order
       ⊎ AfterTurn {thread : Text, run : Text}
-      ⊎ EarlyTitle {thread : Text, run : Text}
-      ⊎ SignInLost Text
+      ⊎ EarlyTitle {thread : Thread, messages : List Content}
+      ⊎ SignInLost EngineId
       ⊎ AgentMoved Text
       ⊎ QuestionsMissed {item : StoredItem, child : Child}
 
@@ -67,6 +70,7 @@ Hub = Hub {
     crew : Crew,
     gateway : GatewayService,
     desk : Desk,
+    resources : resources.Desk,
     gate : Gate,
     watch : Watch,
     chores : Mailbox Chore,

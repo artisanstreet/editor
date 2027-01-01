@@ -1,5 +1,5 @@
-gives Keeping, Collecting, Collected ⊎, Blob ⊎, blob_put, image_put, image_file_put, blob_found,
-    input_images, blobs_collected
+gives Keeping, Collecting, Collected ⊎, Blob ⊎, blob_put, image_put, image_file_put, image_made,
+    blob_found, input_images, blobs_collected
 
 use std/data/list (flat_map)
 use std/data/set as sets
@@ -67,7 +67,11 @@ image_file_put : Store × Text × Target → Task Blob ✗ Failure needs Keeping
   store, path, target ⇒
     content ←
         path @ read_bytes ▷ (✗ why ✗ internal ("store image from " ⧺ path ⧺ ": " ⧺ reason why))
-    made    ← aside (_ ↦ converted content target)
+    ⇒ image_made store content target
+
+image_made : Store × Array Byte × Target → Task Blob ✗ Failure needs Keeping
+  store, content, target ⇒
+    made ← aside (_ ↦ converted content target)
     ⇒ blob_put store made
 
 blob_kept : Store × Array Byte → Task Blob ✗ Failure needs Keeping

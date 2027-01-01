@@ -1,6 +1,6 @@
-gives Tracked ⊎, Work ⊎, new_work, id_of, status_at, parent_at, named, stored, settled_key,
-    remembered, hidden_by, is_hidden, run_for, open_items, is_awaiting_user, carried_in, forgot,
-    is_known, adds_to_transcript
+gives Tracked ⊎, Work ⊎, new_work, id_of, tracked_at, status_at, parent_at, named, stored,
+    settled_key, remembered, hidden_by, is_hidden, run_for, open_items, is_awaiting_user,
+    carried_in, forgot, is_known, adds_to_transcript
 
 use std/data/list (any, flat_map, range)
 use std/data/map as maps
@@ -72,6 +72,9 @@ without_recent : ∀ A. Recent A × Text → Recent A
 id_of : Tracked → Text
   Named id      ↦ id
   Saved id _ _  ↦ id
+
+tracked_at : Work × Text → Maybe Tracked
+  work, key ↦ maps.find work.items key
 
 status_at : Work × Text → Maybe Status
   work, key ↦ maps.find work.items key ▷ (Some (Saved _ _ status) ↦ Some status; _ ↦ None)

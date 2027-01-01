@@ -7,7 +7,7 @@ use api/thread (Thread)
 use runs/resources/nested (Nested, file_beneath)
 use runs/resources/shown (
     Missed, Showing, Shown, captured, kept_at_view, missed_words, opened, range_of, whole_of)
-use runs/resources/written (Host, Written, host_path, is_rooted, unescaped)
+use runs/resources/written (Host, Written, host_path, is_rooted, sources_in, unescaped)
 use runs/scratch (Foldering, thread_folder)
 use runs/store (project_known, thread_known)
 use store/live/snapshots (snapshot_path, view_of_resource)
@@ -120,7 +120,10 @@ found_beneath : Text × Text → Task Found ✗ Missed needs Resourcing
     nested ← file_beneath folder path
     ⇒ nested ▷ (Only found ↦ perhaps found; _ ↦ nothing ())
 
-resources_kept : Desk × Text × Text × List Written → Task 𝟙 needs Resourcing
+resources_kept : Desk × Text × Text × Text → Task 𝟙 needs Resourcing
+  desk, thread, item, markdown ⇒ ⇒ all_kept desk thread item (sources_in markdown)
+
+all_kept : Desk × Text × Text × List Written → Task 𝟙 needs Resourcing
   _, _, _, []                ⇒ ! ()
   desk, thread, item, shown  ⇒
     folder ← known_folder desk thread ▷ (folder ↦ Folder folder; ✗ why ↦ Without why.words)
