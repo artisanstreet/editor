@@ -1,0 +1,80 @@
+gives Close ⊎, Pace, close_from, close_words, first_pace, paced
+
+use std/number/integer (larger, smaller)
+
+Close = Replaced
+      ⊎ Revoked
+      ⊎ Unauthenticated
+      ⊎ Forbidden
+      ⊎ OutOfProtocol
+      ⊎ OverQuota
+      ⊎ SendFailed
+      ⊎ RoomFull
+      ⊎ OtherClose ℤ
+
+Redial = Backoff ⊎ Hold ⊎ GiveUp
+
+Pace = Pace ℤ
+
+held_redial = 10 * 60 * 1000
+
+shortest_wait = 1000
+
+longest_wait = 60000
+
+healthy_after = 60000
+
+close_from : ℤ → Close
+  4001  ↦ Replaced
+  4002  ↦ Revoked
+  4401  ↦ Unauthenticated
+  4403  ↦ Forbidden
+  4408  ↦ OutOfProtocol
+  4429  ↦ OverQuota
+  1011  ↦ SendFailed
+  1013  ↦ RoomFull
+  code  ↦ OtherClose code
+
+close_words : Close → Text
+  Replaced         ↦ "a newer connection for this machine replaced it"
+  Revoked          ↦ "the machine was removed from the account"
+  Unauthenticated  ↦ "the Relay did not accept the admission"
+  Forbidden        ↦ "the machine is not active in the account"
+  OutOfProtocol    ↦ "the Relay rejected a frame"
+  OverQuota        ↦ "the account is over its Relay quota"
+  SendFailed       ↦ "the Relay could not deliver a frame"
+  RoomFull         ↦ "the machine has too many connections"
+  OtherClose code  ↦ "close code " ⧺ decimal code
+
+redial_after : Maybe Close → Redial
+  Some Revoked        ↦ GiveUp
+  Some Forbidden      ↦ GiveUp
+  Some Replaced       ↦ Hold
+  Some OverQuota      ↦ Hold
+  Some OutOfProtocol  ↦ Hold
+  _                   ↦ Backoff
+
+redial_words : Redial × ℤ → Maybe ℤ
+  Backoff, wait  ↦ Some wait
+  Hold, wait     ↦ Some (larger wait held_redial)
+  GiveUp, _      ↦ None
+
+first_pace = Pace shortest_wait
+
+paced : Pace × ℤ × Maybe Close → Maybe ℤ × Pace
+  Pace known, lasted, close ↦
+      (redial_words (redial_after close) wait, Pace (smaller (wait * 2) longest_wait))
+      where wait = lasted ≥ healthy_after ▷ (True ↦ shortest_wait; False ↦ known)
+
+turns : List (ℤ × Maybe Close) → List (Maybe ℤ)
+  rows ↦ fold rows ([], first_pace) ((waits, pace), (lasted, close) ↦
+          paced pace lasted close ▷ (wait, pace ↦ (waits ⧺ [wait], pace)))
+      ▷ (waits, _ ↦ waits)
+
+test turns from "crates/forge-http/tests/account_service/unit.rs"
+  [(0, None), (0, None), (0, None)]                 ↦ [Some 1000, Some 2000, Some 4000]
+  [(0, None), (0, None), (60000, None), (0, None)]  ↦ [Some 1000, Some 2000, Some 1000, Some 2000]
+  [(0, Some Replaced), (0, Some SendFailed)]        ↦ [Some 600000, Some 2000]
+  [(0, Some Revoked)]                               ↦ [None]
+  [(0, None), (0, None), (0, None), (0, None), (0, None), (0, None), (0, None), (0, None)]  ↦
+      [Some 1000, Some 2000, Some 4000, Some 8000, Some 16000, Some 32000, Some 60000, Some 60000]

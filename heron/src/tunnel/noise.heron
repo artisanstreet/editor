@@ -1,0 +1,420 @@
+gives Noise, Route ⊎, Phase ⊎, Proof ⊎, forge_side, phase_of, next_shake, heard_shake, proof_heard,
+    proof_accepted, forge_proof, sealed, opened
+
+use std/crypto/chacha20_poly1305 as poly
+use std/crypto/ed25519 as ed25519
+use std/crypto/hkdf (extract, expand_short)
+use std/crypto/x25519 as x25519
+use std/data/bytes (little_bytes)
+use std/encoding/hex (to_hex)
+use std/hash/blake2b as blake2b
+use std/hash/blocks (Hidden)
+
+Route = Route {account : Text, machine : Text, channel : Text}
+
+Phase = Shaking ⊎ Proving ⊎ Open ⊎ Over
+
+Lock = Lock {key : Array Hidden, count : ℤ}
+
+Shake = Shake {
+    chain : Array Hidden,
+    hash : Array Byte,
+    lock : Maybe Lock,
+    own : Array Hidden,
+    once : Array Hidden,
+    peer : Array Byte,
+    peer_once : Array Byte,
+    step : ℤ}
+
+Way = Way {out : Lock, into : Lock, hash : Array Byte, has_proven : Bool, has_believed : Bool}
+
+Stage = Met Shake ⊎ Settled Way
+
+Noise = Noise {is_caller : Bool, channel : Text, stage : Stage}
+
+Proof = Proof {key : Array Byte, signature : Array Byte}
+
+Kind = Confirming ⊎ Speaking
+
+protocol = "Noise_XX_25519_ChaChaPoly_BLAKE2b"
+
+hash_size = 64
+
+key_size = 32
+
+tag_size = 16
+
+caller_role = 1
+
+forge_role = 2
+
+most_contents = 60000
+
+caller_side : Route × Array Hidden × Array Hidden → Noise
+  route, own, once ↦ begun route True own once
+
+forge_side : Route × Array Hidden × Array Hidden → Noise
+  route, own, once ↦ begun route False own once
+
+begun : Route × Bool × Array Hidden × Array Hidden → Noise
+  route, is_caller, own, once ↦ Noise {
+      is_caller,
+      channel = route.channel,
+      stage = Met (Shake {
+          chain = secret_bytes start,
+          hash = digested start (prologue route),
+          lock = None,
+          own,
+          once,
+          peer = [],
+          peer_once = [],
+          step = 1})}
+      where start = bytes protocol ⧺ freeze (array (hash_size - #(bytes protocol)) 0)
+
+prologue : Route → Array Byte
+  route ↦ bytes "ast-relay-noise-v1" ⧺ [0] ⧺ bytes route.account ⧺ [0] ⧺ bytes route.machine ⧺ [0]
+      ⧺ bytes route.channel
+
+digested : Array Byte × Array Byte → Array Byte
+  hash, more ↦ blake2b.digest (hash ⧺ more)
+
+phase_of : Noise → Phase
+  noise ↦ noise.stage ▷ (
+      Met _       ↦ Shaking;
+      Settled way ↦ is_trusted way ▷ (True ↦ Open; False ↦ Proving))
+
+is_trusted : Way → Bool
+  way ↦ way.has_proven ∧ way.has_believed
+
+with_hash : Shake × Array Byte → Shake
+  shake, more ↦ shake {hash = digested shake.hash more}
+
+two_keys : Array Hidden × Array Hidden → Array Hidden × Array Hidden
+  chain, material ↦ (part made 0 hash_size, part made hash_size key_size)
+      where made = expand_short blake2b.method (extract blake2b.method chain material) []
+                (hash_size * 2)
+
+with_shared : Shake × Array Hidden × Array Byte → Shake ✗ Text
+  shake, secret, point ↦ x25519.shared secret point ▷ (
+      shared ↦ two_keys shake.chain shared ▷ (chain, key ↦ shake {chain, lock = Some (Lock key 0)});
+      ✗ _    ✗ "the peer's Noise key is not usable")
+
+nonce : ℤ → Array Byte
+  count ↦ [0, 0, 0, 0] ⧺ little_bytes count 8
+
+locked : Lock × Array Byte × Array Byte → Lock × Array Byte ✗ Text
+  lock, context, contents ↦
+      poly.sealed lock.key (nonce lock.count) context (secret_bytes contents) ▷ (
+          made ↦ (lock {count = lock.count + 1}, made);
+          ✗ _  ✗ "encrypt a Noise message")
+
+unlocked : Lock × Array Byte × Array Byte → Lock × Array Byte ✗ Text
+  lock, context, content ↦ poly.opened lock.key (nonce lock.count) context content ▷ (
+      found ↦ (lock {count = lock.count + 1}, revealed_bytes found);
+      ✗ _   ✗ "decrypt a Noise message")
+
+said : Shake × Array Byte → Shake × Array Byte ✗ Text
+  shake, contents ↦ shake.lock ▷ (
+      None      ↦ (with_hash shake contents, contents);
+      Some lock ↦ locked lock shake.hash contents ▷ (lock, made ↦
+          (with_hash (shake {lock = Some lock}) made, made)))
+
+heard : Shake × Array Byte → Shake × Array Byte ✗ Text
+  shake, content ↦ shake.lock ▷ (
+      None      ↦ (with_hash shake content, content);
+      Some lock ↦ unlocked lock shake.hash content ▷ (lock, found ↦
+          (with_hash (shake {lock = Some lock}) content, found)))
+
+public_of : Array Hidden → Array Byte ✗ Text
+  secret ↦ x25519.public_key secret ▷ (✗ _ ✗ "make a Noise key")
+
+with_once_said : Shake → Shake × Array Byte ✗ Text
+  shake ↦ public_of shake.once ▷ (point ↦ (with_hash shake point, point))
+
+with_once_heard : Shake × Array Byte → Shake ✗ Text
+  shake, content ↦ #content ≥ key_size ▷ (
+      True  ↦ with_hash (shake {peer_once = point}) point;
+      False ✗ "the Noise handshake message is cut short")
+      where point = slice content 0 key_size
+
+with_own_said : Shake → Shake × Array Byte ✗ Text
+  shake ↦ public_of shake.own ▷ (point ↦ said shake point)
+
+with_peer_heard : Shake × Array Byte → Shake ✗ Text
+  shake, content ↦ #content = key_size + tag_size ▷ (
+      True  ↦ heard shake content ▷ (shake, point ↦ shake {peer = point});
+      False ✗ "the Noise handshake message is cut short")
+
+rest_of : Array Byte × ℕ → Array Byte
+  content, at ↦ at ≤ #content ▷ (True ↦ part content at (#content - at); False ↦ [])
+
+next_shake : Noise → Noise × Array Byte ✗ Text
+  noise ↦ noise.stage ▷ (
+      Met shake ↦ written shake noise.is_caller ▷ (shake, out ↦ (stepped noise shake, out));
+      _         ✗ "the Noise handshake is over")
+
+heard_shake : Noise × Array Byte → Noise ✗ Text
+  noise, content ↦ noise.stage ▷ (
+      Met shake ↦ stepped noise (read_in shake noise.is_caller content);
+      _         ✗ "the Noise handshake is over")
+
+written : Shake × Bool → Shake × Array Byte ✗ Text
+  shake, is_caller ↦ (shake.step, is_caller) ▷ (
+      (1, True)  ↦
+          with_once_said shake ▷ (shake, point ↦
+          said shake [] ▷ (shake, last ↦ (shake, point ⧺ last)));
+      (2, False) ↦
+          with_once_said shake ▷ (shake, point ↦
+          with_own_said (with_shared shake shake.once shake.peer_once) ▷ (shake, own ↦
+          said (with_shared shake shake.own shake.peer_once) [] ▷ (shake, last ↦
+          (shake, point ⧺ own ⧺ last))));
+      (3, True)  ↦
+          with_own_said shake ▷ (shake, own ↦
+          said (with_shared shake shake.own shake.peer_once) [] ▷ (shake, last ↦
+          (shake, own ⧺ last)));
+      _          ✗ "write a Noise handshake message out of turn")
+
+read_in : Shake × Bool × Array Byte → Shake ✗ Text
+  shake, is_caller, content ↦ (shake.step, is_caller) ▷ (
+      (1, False) ↦
+          with_once_heard shake content ▷ (shake ↦ empty_heard shake (rest_of content key_size));
+      (2, True)  ↦
+          with_once_heard shake content ▷ (shake ↦
+          with_peer_heard (with_shared shake shake.once shake.peer_once)
+              (slice content key_size (key_size + tag_size))
+          ▷ (shake ↦
+              empty_heard (with_shared shake shake.once shake.peer)
+                  (rest_of content (key_size * 2 + tag_size))));
+      (3, False) ↦ with_peer_heard shake (slice content 0 (key_size + tag_size)) ▷ (shake ↦
+          empty_heard (with_shared shake shake.once shake.peer)
+              (rest_of content (key_size + tag_size)));
+      _          ✗ "read a Noise handshake message out of turn")
+
+slice : Array Byte × ℕ × ℕ → Array Byte
+  content, at, size ↦ at + size ≤ #content ▷ (True ↦ part content at size; False ↦ [])
+
+empty_heard : Shake × Array Byte → Shake ✗ Text
+  shake, content ↦ heard shake content ▷ (shake, _ ↦ shake)
+
+stepped : Noise × Shake → Noise
+  noise, shake ↦ shake.step = 3 ▷ (
+      True  ↦ noise {stage = Settled (way_from shake noise.is_caller)};
+      False ↦ noise {stage = Met (shake {step = shake.step + 1})})
+
+way_from : Shake × Bool → Way
+  shake, is_caller ↦ two_ways shake.chain ▷ (first, second ↦ Way {
+      out = Lock (is_caller ▷ (True ↦ first; False ↦ second)) 0,
+      into = Lock (is_caller ▷ (True ↦ second; False ↦ first)) 0,
+      hash = shake.hash,
+      has_proven = False,
+      has_believed = False})
+
+two_ways : Array Hidden → Array Hidden × Array Hidden
+  chain ↦ two_keys chain [] ▷ (first, second ↦ (part first 0 key_size, second))
+
+framed : Text × Kind × Array Byte → Array Byte ✗ Text
+  channel, kind, body ↦ size ≥ 1 ∧ size ≤ 64 ▷ (
+      True  ↦ head ⧺ [size mod 256] ⧺ name ⧺ [kind ▷ (Confirming ↦ 0; Speaking ↦ 1)] ⧺ body;
+      False ✗ "the channel name is not 1 to 64 bytes")
+      where name = bytes channel,
+            size = #name,
+            head = bytes "AR1" ⧺ [1]
+
+unframed : Text × Array Byte → Kind × Array Byte ✗ Text
+  channel, content ↦ slice content 0 4 = bytes "AR1" ⧺ [1] ▷ (
+      False ✗ "the frame header is not AR1 version 1";
+      True  ↦ named_body channel (rest_of content 4))
+
+named_body : Text × Array Byte → Kind × Array Byte ✗ Text
+  channel, rest ↦ #rest < size + 2 ▷ (
+      True  ✗ "the frame is cut short";
+      False ↦ part rest 1 size = bytes channel ▷ (
+          False ✗ "the frame is for another channel";
+          True  ↦ item_at rest (size + 1) ▷ (
+              0    ↦ (Confirming, rest_of rest (size + 2));
+              1    ↦ (Speaking, rest_of rest (size + 2));
+              kind ✗ "the frame kind " ⧺ decimal kind ⧺ " is unknown")))
+      where size = #rest = 0 ▷ (True ↦ 0; False ↦ item_at rest 0)
+
+binding : ℤ × Array Byte → Array Byte
+  role, hash ↦ bytes "ast-relay-bind-v1" ⧺ [role mod 256] ⧺ hash
+
+bound : Array Hidden × ℤ × Array Byte → Array Byte ✗ Text
+  secret, role, hash ↦
+      ed25519.sign secret (binding role hash) ▷ (✗ _ ✗ "sign the Noise confirmation")
+
+is_bound : Array Byte × ℤ × Array Byte × Array Byte → Bool
+  key, role, hash, signature ↦
+      #key = 32 ∧ #signature = 64 ∧ ed25519.verify key (binding role hash) signature
+
+way_in : Noise → Way ✗ Text
+  noise ↦ noise.stage ▷ (Settled way ↦ way; _ ✗ "the Noise session is not open")
+
+spoken : Noise × Way × Kind × Array Byte → Noise × Array Byte ✗ Text
+  noise, way, kind, body ↦
+      framed noise.channel kind body ▷ (frame ↦
+      locked way.out [] frame ▷ (out, made ↦ (noise {stage = Settled (way {out})}, made)))
+
+understood : Noise × Way × Array Byte → Noise × Kind × Array Byte ✗ Text
+  noise, way, content ↦
+      unlocked way.into [] content ▷ (into, frame ↦
+      unframed noise.channel frame ▷ (kind, body ↦
+      (noise {stage = Settled (way {into})}, kind, body)))
+
+proving : Noise → Way ✗ Text
+  noise ↦ way_in noise ▷ (way ↦ way.has_proven ▷ (
+      True  ✗ "this side's confirm was already sent";
+      False ↦ way {has_proven = True}))
+
+caller_proof : Noise × Array Hidden → Noise × Array Byte ✗ Text
+  noise, secret ↦ proving noise ▷ (way ↦
+      spoken noise way Confirming (way.hash ⧺ signer secret ⧺ bound secret caller_role way.hash))
+
+signer : Array Hidden → Array Byte ✗ Text
+  secret ↦ ed25519.public_key secret ▷ (key ↦ key ⧺ []; ✗ _ ✗ "sign the Noise confirmation")
+
+forge_proof : Noise × Array Hidden → Noise × Array Byte ✗ Text
+  noise, secret ↦ proving noise ▷ (way ↦
+      spoken noise way Confirming (way.hash ⧺ bound secret forge_role way.hash))
+
+confirm_heard : Noise × Array Byte → Noise × Way × Array Byte ✗ Text
+  noise, content ↦
+      way_in noise ▷ (way ↦
+      understood noise way content ▷ (noise, kind, body ↦
+          (kind, slice body 0 hash_size = way.hash) ▷ (
+              (Speaking, _)       ✗ "expected the peer's confirm, got data";
+              (Confirming, False) ✗ "the confirm is for another handshake";
+              (Confirming, True)  ↦ (noise, way_in noise, rest_of body hash_size))))
+
+proof_heard : Noise × Array Byte → Noise × Proof ✗ Text
+  noise, content ↦ confirm_heard noise content ▷ (noise, _, rest ↦ #rest = 96 ▷ (
+      True  ↦ (noise, Proof {key = part rest 0 32, signature = part rest 32 64});
+      False ✗ "the confirm is cut short"))
+
+believing : Noise × Way → Noise
+  noise, way ↦ noise {stage = Settled (way {has_believed = True})}
+
+proof_accepted : Noise × Proof → Noise ✗ Text
+  noise, proof ↦ way_in noise ▷ (way ↦ is_bound proof.key caller_role way.hash proof.signature ▷ (
+      True  ↦ believing noise way;
+      False ✗ "the initiator confirm is not signed by the client key it names"))
+
+forge_proof_heard : Noise × Array Byte × Array Byte → Noise ✗ Text
+  noise, content, key ↦ confirm_heard noise content ▷ (noise, way, signature ↦
+      is_bound key forge_role way.hash signature ▷ (
+          True  ↦ believing noise way;
+          False ✗ "the Forge confirm is not signed by its enrolled key"))
+
+trusted : Noise → Way ✗ Text
+  noise ↦ way_in noise ▷ (way ↦ is_trusted way ▷ (
+      True  ↦ way;
+      False ✗ "the Noise session is not confirmed"))
+
+sealed : Noise × Array Byte → Noise × Array Byte ✗ Text
+  noise, contents ↦ #contents > most_contents ▷ (
+      True  ✗ "a message of " ⧺ decimal (#contents) ⧺ " bytes is too large for one Noise frame";
+      False ↦ trusted noise ▷ (way ↦ spoken noise way Speaking contents))
+
+opened : Noise × Array Byte → Noise × Array Byte ✗ Text
+  noise, content ↦
+      trusted noise ▷ (way ↦
+      understood noise way content ▷ (noise, kind, body ↦ kind ▷ (
+          Speaking   ↦ (noise, body);
+          Confirming ✗ "a confirm arrived on an open session")))
+
+test_route = Route {
+    account = "acct_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+    machine = "mch_01ARZ3NDEKTSV4RRFFQ69G5FB7",
+    channel = "fixture-ch"}
+
+filled : Byte → Array Hidden
+  seed ↦ secret_bytes (freeze (array 32 seed))
+
+shaken : 𝟙 → Noise × Noise × List Text ✗ Text
+  () ↦
+      next_shake (caller_side test_route (filled 0x11) (filled 0x33)) ▷ (caller, one ↦
+      next_shake (heard_shake (forge_side test_route (filled 0x22) (filled 0x44)) one)
+      ▷ (forge, two ↦
+          next_shake (heard_shake caller two) ▷ (caller, three ↦
+          (caller, heard_shake forge three, map [one, two, three] to_hex))))
+
+proven : 𝟙 → Noise × Noise × List Text ✗ Text
+  () ↦
+      shaken () ▷ (caller, forge, _ ↦
+      caller_proof caller (filled 0x55) ▷ (caller, one ↦
+      proof_heard forge one ▷ (forge, proof ↦
+      forge_proof (proof_accepted forge proof) (filled 0x66) ▷ (forge, two ↦
+      (forge_proof_heard caller two (signer (filled 0x66)), forge, [to_hex one, to_hex two])))))
+
+talked : Text × Text → List Text × Text × Text ✗ Text
+  question, reply ↦
+      proven () ▷ (caller, forge, _ ↦
+      sealed caller (bytes question) ▷ (caller, one ↦
+      opened forge one ▷ (forge, asked ↦
+      sealed forge (bytes reply) ▷ (_, two ↦
+      opened caller two ▷ (_, answered ↦
+      ([to_hex one, to_hex two], to_hex asked, to_hex answered))))))
+
+shake_words : 𝟙 → List Text ✗ Text
+  () ↦ shaken () ▷ (_, _, words ↦ words)
+
+proof_words : 𝟙 → List Text ✗ Text
+  () ↦ proven () ▷ (_, _, words ↦ words)
+
+Mishap = Replayed ⊎ Tampered ⊎ Early ⊎ Impostor ⊎ Foreign
+
+mishap : Mishap → Text ✗ Text
+  Replayed  ↦
+      proven () ▷ (caller, forge, _ ↦
+      sealed caller (bytes "once") ▷ (_, one ↦
+      opened forge one ▷ (forge, _ ↦ opened forge one ▷ (_, again ↦ to_hex again))))
+  Tampered  ↦
+      shaken () ▷ (caller, forge, _ ↦
+      caller_proof caller (filled 0x55) ▷ (_, one ↦
+      proof_heard forge (part one 0 (#one - 1) ⧺ [(item_at one (#one - 1) + 1) mod 256])
+      ▷ (_, proof ↦ to_hex proof.key)))
+  Early     ↦ shaken () ▷ (caller, _, _ ↦ sealed caller (bytes "x") ▷ (_, one ↦ to_hex one))
+  Impostor  ↦
+      shaken () ▷ (caller, forge, _ ↦
+      caller_proof caller (filled 0x55) ▷ (_, one ↦
+      proof_heard forge one ▷ (forge, proof ↦
+      phase_of (proof_accepted forge (proof {key = signer (filled 9)})) ▷ (_ ↦ "accepted"))))
+  Foreign   ↦ unframed "other" (framed "exec-1" Speaking (bytes "hi")) ▷ (_, body ↦ to_hex body)
+
+test mishap from "crates/artisan-account/tests/account/noise.rs"
+  Replayed  ✗ "decrypt a Noise message"
+  Tampered  ✗ "decrypt a Noise message"
+  Early     ✗ "the Noise session is not confirmed"
+  Impostor  ✗ "the initiator confirm is not signed by the client key it names"
+  Foreign   ✗ "the frame is for another channel"
+
+test shake_words from "crates/artisan-account/fixtures/noise-xx.json"
+  () ↦ [
+      "7b0d47d93427f8311160781c7c733fd89f88970aef490d8aa0ee19a4cb8a1b14",
+      "ff2ee45601ec1b67310c7790404585ae697331eee1c1f8cf2419731c1fff3e6bb9bd2b1152eb07fb"
+          ⧺ "e44dda26d885bba10c98baffc5f360eec6c7009f8a73507e7afe378e348ddbccfbbc8cf6584adbc6"
+          ⧺ "a5b4f618bbc361b14679676bd6e1436f",
+      "36a623ae1ee96b80978b36874a9edab0207e1cc76f8e83fda2c5a3c054b364912d46b938867d9988"
+          ⧺ "0945bffb83d2c77d08382e37cfed44c75d88ef0f5cf098c0"]
+
+test proof_words from "crates/artisan-account/fixtures/noise-xx.json"
+  () ↦ [
+      "4e7d053748e88a140b180d7a79db7b8588a9f6ec46a746496fdd95aa06c3c1a0cac4dcda1f171a81"
+          ⧺ "5f9b1a8e1164b81010af16d06effef018b4767dd6a1fa21a2f15214098cfcb9e0bf7dd4a38557f1b"
+          ⧺ "6564f5aeb6b8de15008edb3ac1664985d20a962c2f5f27714908a8548f8e61177f3061b6d0e1b965"
+          ⧺ "4013ddb7c1e4128a7ff5581fb03d5346a2c46ac92fb498f8f903af91809c825c7e50986d10b81fd8"
+          ⧺ "006d02a9849ece7839dc1149d45ea330e292695e33b2913d1610697339e33032",
+      "3681f8dc59b136d7218e8edef968c61146b5bf6292e7f0e93b7321fa6ac860a9c6ee77520bc28d76"
+          ⧺ "30dbf7c904cc7dda23271d160d139f6f50ed899e56f587ae4660cfa17fdbce809df2b9924729f252"
+          ⧺ "002c6c4f023caf9b344c00bf8212f615d0983643354544774a44bcd92af20ebe564ec3ebb2335bdd"
+          ⧺ "ab109823696746b040a0d7c2a58fcf1998bd1e3ac404131c6f40c17f56d81c01a5a5aa0cca7f5aac"]
+
+test talked from "crates/artisan-account/fixtures/noise-xx.json"
+  ("fixture message initiator to responder", "fixture reply responder to initiator") ↦ (
+      [
+          "0d0d96f48fbdc7edba66fe39cd43cba45810f80b20fd52245a4aaacdc4fa56e531f690fcd83cf4fe"
+              ⧺ "045cc45e6f13f90c37af5abdc75748ebf94e74a11a142d9670a845605351",
+          "46a01ee15bf57c338aa41e4df3f845cf899f9d079b486f7e5b8a4be5ee09f49675e57feb9046cefd"
+              ⧺ "f8f6a89ee97af4b1cf1c0f6bab3641ef83c0e951c351964f73165622"],
+      "66697874757265206d65737361676520696e69746961746f7220746f20726573706f6e646572",
+      "66697874757265207265706c7920726573706f6e64657220746f20696e69746961746f72")

@@ -1,0 +1,620 @@
+gives Carrier ⊎, Word ⊎, Ending ⊎, Attending, Serving, carried, parted, session_served
+
+use std/data/map as maps
+use std/data/map (Map)
+use std/encoding/base64 (to_base64_url)
+use std/encoding/hex (to_hex)
+use std/format/json (Json)
+use std/number/integer (larger, smaller)
+use std/system/clock (steady_time)
+use std/system/entropy
+use std/text/text (split_once)
+use account/core (Calling, Core, CoreWrong, posted, wrong_words)
+use account/proof (signature)
+use json (at, is_true, read, text_at)
+use serving/line (Line, Saying, gone_from)
+use serving/line as lines
+use serving/slots (Slot, slot_freed)
+use trouble (warned)
+use tunnel/answering (Delivering, Peer, pass_packed, reply_bytes, subscription)
+use tunnel/chunks (
+    Gathering, chunk_in, chunks_of, gathered, no_chunks, plain_budget, without_channel)
+use tunnel/closing (Close, close_from)
+use tunnel/frames (
+    Frame, FrameKind, ServerWord, frame_bytes, frame_from, hello_from, pledge_words, ready_words,
+    server_word, ticket_hash)
+use tunnel/messages (Ask, ask_in, error_bytes, fine_bytes, wants_packing)
+use tunnel/noise as noises
+use tunnel/noise (Noise, Route)
+use tunnel/wire (Signal, Wire, content_sent, ping_sent, understood, words_sent)
+
+ports Attending = Delivering, Calling, steady_time, secret_entropy, warned
+
+ports Serving = Attending, carried, parted
+
+port carried : Array Byte → Bool
+
+port parted : 𝟙 → 𝟙
+
+Carrier = FromRelay ⊎ FromLocal (Maybe (Array Byte)) ⊎ FromNear (Maybe Slot) ⊎ FromPunched
+
+Ending = Left ⊎ TurnedAway Close ⊎ Broke Text
+
+Told = Begun ⊎ Unwanted ⊎ Flowed (Array Byte) ⊎ Finished
+
+Mark = Mark {channel : ℤ, instance : ℤ, run : ℤ}
+
+Word = Came (Array Byte)
+     ⊎ HungUp
+     ⊎ Replied Mark (Array Byte)
+     ⊎ Judged Mark Verdict
+     ⊎ Streamed ℤ ℤ Told
+
+Verdict = Welcome Text Bool ⊎ Unwelcome Text
+
+Client = Awaiting (Maybe (Array Byte)) ⊎ Verifying ⊎ Verified Bool
+
+Flow = Flow {number : ℤ, ask : Ask, line : Line, run : Running 𝟙}
+
+Channel = Channel {instance : ℤ, noise : Noise, client : Client, flow : Maybe Flow, requests : ℤ}
+
+Session = Session {
+    peer : Peer,
+    carrier : Carrier,
+    wire : Wire,
+    words : Mailbox Word,
+    channels : Map ℤ Channel,
+    gathering : Gathering,
+    next : ℤ,
+    ping_due : Maybe ℤ,
+    pong_due : Maybe ℤ,
+    proof_due : Maybe ℤ,
+    runs : Map ℤ (Running 𝟙),
+    ending : Maybe Ending}
+
+ping_every = 25000
+
+pong_patience = 10000
+
+proof_patience = 10000
+
+parting_ms = 5000
+
+longest_rest = 3600000
+
+most_requests = 16
+
+moment : 𝟙 → Task ℤ needs steady_time
+  () ⇒
+    at ← () @ steady_time
+    ! at / 1000000
+
+session_served : Peer × Carrier × Wire × Mailbox Word × Mailbox Ending → Task 𝟙 needs Serving
+  peer, carrier, wire, words, endings ⇒
+    at      ← moment ()
+    session ← lived (Session {
+        peer,
+        carrier,
+        wire,
+        words,
+        channels = maps.empty,
+        gathering = no_chunks,
+        next = 1,
+        ping_due = pings carrier ▷ (True ↦ Some (at + ping_every); False ↦ None),
+        pong_due = None,
+        proof_due = carrier ▷ (FromNear _ ↦ Some (at + proof_patience); _ ↦ None),
+        runs = maps.empty,
+        ending = None})
+    ← freed carrier
+    ← () @ parted
+    ← post endings (session.ending ▷ (Some ending ↦ ending; None ↦ Left))
+    ← each_flow_cut (maps.values session.channels)
+    ⇒ each_waited (maps.values session.runs)
+
+pings : Carrier → Bool
+  FromRelay   ↦ True
+  FromNear _  ↦ True
+  _           ↦ False
+
+freed : Carrier → Task 𝟙
+  FromNear slot  ⇒ ⇒ slot_freed slot
+  _              ⇒ ! ()
+
+each_waited : List (Running 𝟙) → Task 𝟙
+  []          ⇒ ! ()
+  run ∷ rest  ⇒
+    ← wait run ▷ (✗ Fault _ ↦ ())
+    ⇒ each_waited rest
+
+each_flow_cut : List Channel → Task 𝟙
+  []              ⇒ ! ()
+  channel ∷ rest  ⇒
+    ← flow_cut channel
+    ⇒ each_flow_cut rest
+
+flow_cut : Channel → Task 𝟙
+  channel ⇒ ⇒ channel.flow ▷ (Some flow ↦ let_go flow; None ↦ done ())
+
+done : 𝟙 → Task 𝟙
+  () ⇒ ! ()
+
+let_go : Flow → Task 𝟙
+  flow ⇒
+    ← gone_from flow.line
+    _ ← start (cut_after flow.run)
+    ! ()
+
+cut_after : Running 𝟙 → Task 𝟙
+  run ⇒
+    _ ← ended_within run parting_ms
+    ⇒ stop run
+
+lived : Session → Task Session needs Serving
+  trust finishes
+  session   when session.ending ≠ None ⇒ ! session
+  session  ⇒
+    at      ← moment ()
+    words   ← letters_within session.words (rest_ms session at)
+    session ← each_word session words
+    at      ← moment ()
+    session ← rung session at
+    ⇒ lived session
+
+rest_ms : Session × ℤ → ℤ
+  session, at ↦ larger 0
+      (fold [session.ping_due, session.pong_due, session.proof_due] longest_rest (rest, due ↦
+          due ▷ (Some due ↦ smaller rest (due - at); None ↦ rest)))
+
+is_due : Maybe ℤ × ℤ → Bool
+  Some due, at  ↦ due ≤ at
+  None, _       ↦ False
+
+rung : Session × ℤ → Task Session needs Serving
+  session, _    when session.ending ≠ None ⇒ ! session
+  session, at
+      when is_due session.proof_due at ⇒
+          ! broken session "a direct client did not authenticate in time"
+  session, at
+      when is_due session.pong_due at ⇒ ! broken session "a direct client stopped answering pings"
+  session, at   when is_due session.ping_due at ⇒ ⇒ pinged session at
+  session, _  ⇒ ! session
+
+broken : Session × Text → Session
+  session, why ↦ session {ending = Some (Broke why)}
+
+pinged : Session × ℤ → Task Session needs Serving
+  session, at ⇒
+    later = session {ping_due = Some (at + ping_every)}
+    ⇒ session.carrier ▷ (
+        FromNear _ ↦ sent
+            (later {
+                pong_due = Some (session.pong_due ▷ (Some due ↦ due; None ↦ at + pong_patience))})
+            (ping_sent session.wire ▷ (sent ↦ Some sent; ✗ _ ↦ None));
+        _          ↦ said later "ping")
+
+sent : Session × Maybe (Wire × Array Byte) → Task Session needs carried
+  session, None              ⇒ ! broken session "send a Relay frame"
+  session, Some (wire, out)  ⇒
+    stays ← #out = 0 ▷ (True ↦ answer True; False ↦ out @ carried)
+    ! stays ▷ (True ↦ session {wire}; False ↦ broken (session {wire}) "send a Relay frame")
+
+said : Session × Text → Task Session needs carried
+  session, words ⇒ ⇒ sent session (words_sent session.wire words ▷ (sent ↦ Some sent; ✗ _ ↦ None))
+
+framed : Session × ℤ × FrameKind × Array Byte → Task Session needs carried
+  session, channel, kind, content ⇒ ⇒ session.ending ≠ None ▷ (
+      True  ↦ answer session;
+      False ↦
+          sent session (content_sent session.wire (frame_bytes (Frame {kind, channel, content})) ▷ (
+              sent ↦ Some sent;
+              ✗ _  ↦ None)))
+
+each_word : Session × List Word → Task Session needs Serving
+  session, []           ⇒ ! session
+  session, _   when session.ending ≠ None ⇒ ! session
+  session, word ∷ rest  ⇒
+    session ← worded session word
+    ⇒ each_word session rest
+
+worded : Session × Word → Task Session needs Serving
+  session, HungUp     ⇒ ! session.carrier ▷ (
+      FromRelay ↦ broken session "read a Relay frame: the connection ended without a goodbye";
+      _         ↦ session {ending = Some Left})
+  session, Came more  ⇒
+    (wire, signals, out) = understood session.wire more
+    session              ← sent session (Some (wire, out))
+    ⇒ each_signal session signals
+  session, Replied mark content     ⇒ ⇒ marked session mark ▷ (
+      Some channel ↦ delivered (settled session mark) mark.channel
+          (channel {requests = channel.requests - 1}) content;
+      None         ↦ answer (settled session mark))
+  session, Judged mark verdict      ⇒ ⇒ marked session mark ▷ (
+      Some channel ↦ admitted (settled session mark) mark.channel channel verdict;
+      None         ↦ answer (settled session mark))
+  session, Streamed id number told  ⇒ ⇒ maps.find session.channels id ▷ (
+      Some channel ↦ channel.flow ▷ (
+          Some flow ↦ flow.number = number ▷ (
+              True  ↦ streamed session id channel flow told;
+              False ↦ answer session);
+          None      ↦ answer session);
+      None         ↦ answer session)
+
+marked : Session × Mark → Maybe Channel
+  session, mark ↦ maps.find session.channels mark.channel ▷ (
+      Some channel ↦ channel.instance = mark.instance ▷ (True ↦ Some channel; False ↦ None);
+      None         ↦ None)
+
+settled : Session × Mark → Session
+  session, mark ↦ session {runs = maps.drop session.runs mark.run}
+
+mark_for : Session × ℤ × Channel → Mark
+  session, id, channel ↦ Mark {channel = id, instance = channel.instance, run = session.next}
+
+working : Session × Mark × Running 𝟙 → Session
+  session, mark, run ↦ session {next = session.next + 1, runs = maps.put session.runs mark.run run}
+
+each_signal : Session × List Signal → Task Session needs Serving
+  session, []             ⇒ ! session
+  session, _   when session.ending ≠ None ⇒ ! session
+  session, signal ∷ rest  ⇒
+    session ← signalled session signal
+    ⇒ each_signal session rest
+
+signalled : Session × Signal → Task Session needs Serving
+  session, Words words      ⇒ ⇒ told session words
+  session, Content content  ⇒ ⇒ frame_from content
+      ▷ (frame ↦ Fit frame; ✗ why ↦ Unfit why)
+      ▷ (
+          Fit frame ↦ on_frame session frame;
+          Unfit why ↦ answer (broken session ("decode a binary Relay frame: " ⧺ why)))
+  session, Ponged           ⇒ ! session {pong_due = None}
+  session, Gone code        ⇒ ! session {ending = Some (ending_for session.carrier code)}
+  session, Mangled why      ⇒ ! broken session ("read a Relay frame: " ⧺ why)
+
+Fitting = Fit Frame ⊎ Unfit Text
+
+ending_for : Carrier × Maybe ℤ → Ending
+  FromRelay, Some code  ↦ TurnedAway (close_from code)
+  _, _                  ↦ Left
+
+told : Session × Text → Task Session needs Serving
+  session, words ⇒ ⇒ (session.carrier, words) ▷ (
+      (FromRelay, "pong")   ↦ answer session;
+      (FromRelay, _)        ↦ controlled session (server_word words ▷ (
+          word  ↦ Known word;
+          ✗ why ↦ Unknown why));
+      (FromLocal None, _)   ↦ hello_from words ▷ (
+          ticket ↦
+              said (session {carrier = FromLocal (Some (ticket_hash ticket))}) (ready_words ());
+          ✗ why  ↦ answer (broken session why));
+      (FromLocal _, "ping") ↦ said session "pong";
+      (FromLocal _, _)      ↦
+          answer (broken session "the local client sent a control frame after its hello");
+      _                     ↦ answer (broken session "a direct client sent a Relay control frame"))
+
+Control = Known ServerWord ⊎ Unknown Text
+
+controlled : Session × Control → Task Session needs Serving
+  session, Unknown why                    ⇒ ! broken session why
+  session, Known (Challenged nonce)       ⇒
+      ⇒ said session (pledge_words (admission session.peer.core nonce))
+  session, Known (TurnedDown code words)  ⇒
+      ! broken session ("Relay refused the tunnel: " ⧺ code ⧺ " " ⧺ words)
+  session, Known _                        ⇒ ! session
+
+admission : Core × Text → Text
+  core, nonce ↦ signature core.identity.secret
+          (join ["relay-admit-v1", core.identity.account, core.identity.machine, nonce] "\n")
+      ▷ (✗ _ ↦ "")
+
+on_frame : Session × Frame → Task Session needs Serving
+  session, Frame OpenFrame id content   ⇒ ⇒ admission_in session.carrier content ▷ (
+      Some hash ↦ opened session id hash;
+      None      ↦ answer
+          (broken session
+              ("read the " ⧺ decimal (#content) ⧺ "-byte ticket hash for direct channel "
+                  ⧺ decimal id)))
+  session, Frame CloseFrame id _        ⇒ ⇒ forgotten session id
+  session, Frame NoiseFrame id content  ⇒ ⇒ maps.find session.channels id ▷ (
+      Some channel ↦ heard session id channel content;
+      None         ↦ shut session id)
+
+admission_in : Carrier × Array Byte → Maybe (Maybe (Array Byte))
+  FromRelay, _       ↦ Some None
+  FromLocal None, _  ↦ None
+  FromLocal hash, _  ↦ Some hash
+  _, content         ↦ #content = 32 ▷ (True ↦ Some (Some content); False ↦ None)
+
+opened : Session × ℤ × Maybe (Array Byte) → Task Session needs Serving
+  session, id, hash ⇒
+    session  ← forgotten session id
+    own      ← 32 @ secret_entropy
+    once     ← 32 @ secret_entropy
+    identity = session.peer.core.identity
+    route    = Route {account = identity.account, machine = identity.machine, channel = decimal id}
+    ! session {
+        next = session.next + 1,
+        channels = maps.put session.channels id (Channel {
+            instance = session.next,
+            noise = noises.forge_side route own once,
+            client = Awaiting hash,
+            flow = None,
+            requests = 0})}
+
+forgotten : Session × ℤ → Task Session
+  session, id ⇒
+    ← maps.find session.channels id ▷ (Some channel ↦ flow_cut channel; None ↦ done ())
+    ! session {
+        channels = maps.drop session.channels id,
+        gathering = without_channel session.gathering id}
+
+shut : Session × ℤ → Task Session needs Serving
+  session, id ⇒
+    session ← forgotten session id
+    ⇒ framed session id CloseFrame []
+
+kept : Session × ℤ × Channel → Session
+  session, id, channel ↦ session {channels = maps.put session.channels id channel}
+
+Step = Step Noise (Array Byte) ⊎ Stuck Text
+
+heard : Session × ℤ × Channel × Array Byte → Task Session needs Serving
+  session, id, channel, content ⇒ ⇒ noises.phase_of channel.noise ▷ (
+      noises.Shaking ↦ shaken session id channel content;
+      _              ↦ channel.client ▷ (
+          Awaiting hash ↦ proven session id channel hash content;
+          Verifying     ↦ shut session id;
+          Verified _    ↦ spoken session id channel content))
+
+shaken : Session × ℤ × Channel × Array Byte → Task Session needs Serving
+  session, id, channel, content ⇒ ⇒ shake_step channel.noise content ▷ (
+      Step noise out ↦ #out = 0 ▷ (
+          True  ↦ answer (kept session id (channel {noise}));
+          False ↦ framed (kept session id (channel {noise})) id NoiseFrame out);
+      Stuck _        ↦ shut session id)
+
+shake_step : Noise × Array Byte → Step
+  noise, content ↦ (noises.heard_shake noise content ▷ (noise ↦ noises.phase_of noise ▷ (
+          noises.Shaking ↦ noises.next_shake noise;
+          _              ↦ (noise, []))))
+      ▷ (noise, out ↦ Step noise out; ✗ why ↦ Stuck why)
+
+Proven = Proven Noise (Array Byte) ⊎ Unproven
+
+proof_step : Noise × Array Byte → Proven
+  noise, content ↦ (noises.proof_heard noise content ▷ (noise, proof ↦
+          (noises.proof_accepted noise proof, proof.key)))
+      ▷ (noise, key ↦ Proven noise key; ✗ _ ↦ Unproven)
+
+proven : Session × ℤ × Channel × Maybe (Array Byte) × Array Byte → Task Session needs Serving
+  session, id, channel, hash, content ⇒ ⇒ proof_step channel.noise content ▷ (
+      Proven noise key ↦ verifying session id (channel {noise, client = Verifying}) key hash;
+      Unproven         ↦ shut session id)
+
+verifying : Session × ℤ × Channel × Array Byte × Maybe (Array Byte) → Task Session needs Serving
+  session, id, channel, key, hash ⇒
+    mark = mark_for session id channel
+    run  ← start (judged session.peer.core key hash session.words mark)
+    ! working (kept session id channel) mark run
+
+judged : Core × Array Byte × Maybe (Array Byte) × Mailbox Word × Mark → Task 𝟙 needs Calling
+  core, key, hash, words, mark ⇒
+    asked   = Obj
+        ([("cnfPubX", Str (to_base64_url key))]
+            ⧺ (hash ▷ (Some hash ↦ [("directTicketHash", Str (to_hex hash))]; None ↦ [])))
+    verdict ← posted core "/v1/relay/peer" asked ▷ (
+        reply ↦ verdict_in reply;
+        ✗ why ↦ Unwelcome
+            ("confirm the client of channel " ⧺ decimal mark.channel ⧺ " with Core: "
+                ⧺ wrong_words "relay peer" why))
+    ⇒ post words (Judged mark verdict)
+
+verdict_in : Json → Verdict
+  reply ↦ text_at reply "account_id" ▷ (
+      Some account ↦ Welcome account (at (at reply "capabilities") "remote_desktop" ▷ (
+          Flag has ↦ has;
+          _        ↦ is_true reply "plus"));
+      None         ↦ Unwelcome "read Core's answer to relay peer")
+
+test verdict_in from "crates/forge-http/tests/core/unit.rs"
+  Obj [("account_id", Str "a")]                                ↦ Welcome "a" False
+  Obj [("account_id", Str "a"), ("plus", Flag True)]           ↦ Welcome "a" True
+  Obj [
+      ("account_id", Str "a"),
+      ("plus", Flag True),
+      ("capabilities", Obj [("remote_desktop", Flag False)])]  ↦ Welcome "a" False
+  Obj []  ↦ Unwelcome "read Core's answer to relay peer"
+
+admitted : Session × ℤ × Channel × Verdict → Task Session needs Serving
+  session, id, channel, verdict ⇒ ⇒ accepted session.peer.core channel.noise id verdict ▷ (
+      Welcomed noise out has_desktop ↦
+          welcomed session id (channel {noise, client = Verified has_desktop}) out;
+      Declined why                   ↦ declined session id why)
+
+Accepted = Welcomed Noise (Array Byte) Bool ⊎ Declined Text
+
+accepted : Core × Noise × ℤ × Verdict → Accepted
+  _, _, _, Unwelcome why                 ↦ Declined why
+  core, _, id, Welcome account _         ↦ Declined
+      ("Core admitted the client of channel " ⧺ decimal id ⧺ " for account " ⧺ account ⧺ ", not "
+          ⧺ core.identity.account)
+      when account ≠ core.identity.account
+  core, noise, _, Welcome _ has_desktop  ↦ noises.forge_proof noise core.identity.secret ▷ (
+      (noise, out) ↦ Welcomed noise out has_desktop;
+      ✗ why        ↦ Declined why)
+
+declined : Session × ℤ × Text → Task Session needs Serving
+  session, id, why ⇒
+    ← "Relay channel " ⧺ decimal id ⧺ " refused: " ⧺ why @ warned
+    ⇒ shut session id
+
+welcomed : Session × ℤ × Channel × Array Byte → Task Session needs Serving
+  session, id, channel, out ⇒
+    ← freed session.carrier
+    ⇒ framed ((kept session id channel) {proof_due = None}) id NoiseFrame out
+
+spoken : Session × ℤ × Channel × Array Byte → Task Session needs Serving
+  session, id, channel, content ⇒ ⇒ noises.opened channel.noise content ▷ (
+      (noise, plain) ↦ plainly (kept session id (channel {noise})) id (channel {noise}) plain;
+      ✗ _            ↦ shut session id)
+
+Heard = Whole Session Json ⊎ Partial Session ⊎ NotJson ⊎ Wrong
+
+plainly : Session × ℤ × Channel × Array Byte → Task Session needs Serving
+  session, id, channel, plain ⇒
+    found ← aside (_ ↦ made_of session id plain)
+    ⇒ found ▷ (
+        Partial session     ↦ answer session;
+        Whole session value ↦ asked session id channel (ask_in value ▷ (
+            ask   ↦ Asked ask;
+            ✗ why ↦ NoAsk why));
+        NotJson             ↦ asked session id channel (NoAsk "it is not JSON");
+        Wrong               ↦ shut session id)
+
+made_of : Session × ℤ × Array Byte → Heard
+  session, id, plain ↦ json_of plain ▷ (
+      None       ↦ NotJson;
+      Some value ↦ chunk_in value ▷ (
+          None       ↦ Whole session value;
+          Some chunk ↦ gathered session.gathering id chunk ▷ (
+              (gathering, None)       ↦ Partial (session {gathering});
+              (gathering, Some whole) ↦ json_of whole ▷ (
+                  Some value ↦ Whole (session {gathering}) value;
+                  None       ↦ NotJson);
+              ✗ _                     ↦ Wrong)))
+
+json_of : Array Byte → Maybe Json
+  content ↦ text_of_bytes content ▷ (
+      Some words ↦ read words ▷ (value ↦ Some value; ✗ _ ↦ None);
+      None       ↦ None)
+
+Asking = Asked Ask ⊎ NoAsk Text
+
+asked : Session × ℤ × Channel × Asking → Task Session needs Serving
+  session, id, channel, NoAsk why  ⇒ ⇒ delivered session id channel
+      (error_bytes "?" 400 ("tunneled call is not a request: " ⧺ why))
+  session, id, channel, Asked ask  ⇒ ⇒ ask.method ▷ (
+      "SUBSCRIBE"   ↦ subscribed session id channel ask;
+      "UNSUBSCRIBE" ↦ unsubscribed session id channel ask;
+      _             ↦ channel.requests ≥ most_requests ▷ (
+          True  ↦ delivered session id channel
+              (error_bytes ask.id 429
+                  "too many requests in flight on this channel; wait for one to finish");
+          False ↦ requested session id channel ask))
+
+requested : Session × ℤ × Channel × Ask → Task Session needs Serving
+  session, id, channel, ask ⇒
+    line ← line_for ()
+    mark = mark_for session id channel
+    run  ← start (reply_sent session.peer ask line session.words mark)
+    ! working (kept session id (channel {requests = channel.requests + 1})) mark run
+
+line_for : 𝟙 → Task Line
+  () ⇒
+    words  ← mailbox ()
+    room   ← mailbox ()
+    inflow ← mailbox ()
+    ! Line {id = 0, words, room, inflow}
+
+reply_sent : Peer × Ask × Line × Mailbox Word × Mark → Task 𝟙 needs Delivering
+  peer, ask, line, words, mark ⇒
+    content ← reply_bytes peer ask line
+    ⇒ post words (Replied mark content)
+
+delivered : Session × ℤ × Channel × Array Byte → Task Session needs carried
+  session, id, channel, content ⇒ ⇒ #content ≤ plain_budget ▷ (
+      True  ↦ each_sealed (kept session id channel) id [content];
+      False ↦ each_sealed ((kept session id channel) {next = session.next + 1}) id
+          (chunks_of (decimal id ⧺ ":" ⧺ decimal session.next) content))
+
+each_sealed : Session × ℤ × List (Array Byte) → Task Session needs carried
+  session, _, []           ⇒ ! session
+  session, id, one ∷ rest  ⇒ ⇒ sealed_by session id one ▷ (
+      None                ↦ answer session;
+      Some (session, out) ↦ sealed_then session id out rest)
+
+sealed_then : Session × ℤ × Array Byte × List (Array Byte) → Task Session needs carried
+  session, id, out, rest ⇒
+    session ← framed session id NoiseFrame out
+    ⇒ each_sealed session id rest
+
+sealed_by : Session × ℤ × Array Byte → Maybe (Session × Array Byte)
+  session, id, content ↦ maps.find session.channels id ▷ (
+      Some channel ↦ noises.sealed channel.noise content ▷ (
+          (noise, out) ↦ Some (kept session id (channel {noise}), out);
+          ✗ _          ↦ None);
+      None         ↦ None)
+
+subscribed : Session × ℤ × Channel × Ask → Task Session needs Serving
+  session, id, channel, ask ⇒ ⇒ (base_of ask.path = "/events", channel.flow) ▷ (
+      (False, _)     ↦ delivered session id channel (error_bytes ask.id 400 "bad subscribe path");
+      (True, Some _) ↦ delivered session id channel
+          (error_bytes ask.id 409 "one stream per channel; open another channel");
+      (True, None)   ↦ flowing session id channel ask)
+
+base_of : Text → Text
+  path ↦ split_once path "?" ▷ (Some (base, _) ↦ base; None ↦ path)
+
+flowing : Session × ℤ × Channel × Ask → Task Session needs Serving
+  session, id, channel, ask ⇒
+    line ← line_for ()
+    run  ← start (flow_run session.peer ask line session.words id session.next)
+    ! (kept session id (channel {flow = Some (Flow {number = session.next, ask, line, run})})) {
+        next = session.next + 1}
+
+flow_run : Peer × Ask × Line × Mailbox Word × ℤ × ℤ → Task 𝟙 needs Delivering
+  peer, ask, line, words, id, number ⇒
+    running ← start (subscription peer ask (decimal id) line)
+    ← passed_on line words id number (wants_packing ask.path)
+    ⇒ wait running ▷ (✗ Fault _ ↦ ())
+
+passed_on : Line × Mailbox Word × ℤ × ℤ × Bool → Task 𝟙
+  trust finishes
+  line, words, id, number, packs  ⇒
+    came  ← letters line.words
+    stays ← each_passed came words id number packs
+    ⇒ stays ▷ (True ↦ passed_on line words id number packs; False ↦ done ())
+
+each_passed : List lines.Word × Mailbox Word × ℤ × ℤ × Bool → Task Bool
+  [], _, _, _, _                         ⇒ ! True
+  word ∷ rest, words, id, number, packs  ⇒
+    told ← aside (_ ↦ told_of word packs)
+    ← told ▷ (Some told ↦ post words (Streamed id number told); None ↦ done ())
+    ⇒ told = Some Finished ∨ told = Some Unwanted ▷ (
+        True  ↦ answer False;
+        False ↦ each_passed rest words id number packs)
+
+told_of : lines.Word × Bool → Maybe Told
+  lines.Said _ saying, packs  ↦ saying ▷ (
+      lines.Opens _ _ ↦ Some Begun;
+      lines.Whole _   ↦ Some Unwanted;
+      lines.Piece b   ↦ Some (Flowed (packs ▷ (True ↦ pass_packed b; False ↦ b)));
+      _               ↦ Some Finished)
+  _, _                        ↦ None
+
+streamed : Session × ℤ × Channel × Flow × Told → Task Session needs Serving
+  session, id, channel, flow, Begun     ⇒ ⇒ delivered session id channel
+      (fine_bytes flow.ask.id
+          (Obj [
+              ("$stream", Obj [("stream", Str (decimal id))]),
+              ("views", Flag True),
+              ("push", Flag True)]))
+  session, id, channel, flow, Unwanted  ⇒ ⇒ delivered session id (channel {flow = None})
+      (error_bytes flow.ask.id 400 "bad subscribe path")
+  session, id, channel, flow, Flowed b  ⇒
+    session ← delivered session id channel b
+    ← post flow.line.room True
+    ! session
+  session, id, channel, flow, Finished ⇒
+      ⇒ delivered session id (channel {flow = None}) (finish_bytes flow id)
+
+finish_bytes : Flow × ℤ → Array Byte
+  flow, id ↦ wants_packing flow.ask.path ▷ (True ↦ pass_packed plain; False ↦ plain)
+      where plain = bytes ("{\"$event\":{\"stream\":\"" ⧺ decimal id ⧺ "\",\"end\":\"closed\"}}")
+
+unsubscribed : Session × ℤ × Channel × Ask → Task Session needs Serving
+  session, id, channel, ask ⇒
+    ← flow_cut channel
+    ⇒ delivered session id (channel {flow = None})
+        (fine_bytes ask.id
+            (Obj [("unsubscribed", Flag (channel.flow ▷ (Some _ ↦ True; None ↦ False)))]))

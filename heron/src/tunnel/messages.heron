@@ -1,0 +1,134 @@
+gives Ask ⊎, Passed ⊎, ask_in, without_packing, wants_packing, content_in, answer_bytes,
+    error_bytes, fine_bytes
+
+use std/encoding/base64 (from_base64, to_base64_url)
+use std/format/json (Json)
+use std/text/text (lower, split, split_once, trim)
+use json (text_at, written)
+use serving/line (Answer)
+use std/data/list (any)
+
+Ask = Ask {id : Text, method : Text, path : Text, body : Maybe Json}
+
+Passed = Passed {kind : Text, content : Array Byte}
+
+bytes_key = "$bytes"
+
+ask_in : Json → Ask ✗ Text
+  Obj fields  ↦ (
+          words_in fields "id",
+          words_in fields "method",
+          words_in fields "path",
+          unknown_in fields)
+      ▷ (
+          (_, _, _, Some name) ✗
+              "unknown field `" ⧺ name ⧺ "`, expected one of `id`, `method`, `path`, `body`";
+          (Some id, Some method, Some path, None) ↦ Ask {id, method, path, body = body_in fields};
+          (None, _, _, None)   ✗ "missing field `id`";
+          (_, None, _, None)   ✗ "missing field `method`";
+          (_, _, None, None)   ✗ "missing field `path`")
+  _           ✗ "invalid type, expected struct TunnelRequest"
+
+words_in : List (Text × Json) × Text → Maybe Text
+  fields, name ↦ text_at (Obj fields) name
+
+unknown_in : List (Text × Json) → Maybe Text
+  []                ↦ None
+  (name, _) ∷ rest  ↦ (name = "id" ∨ name = "method" ∨ name = "path" ∨ name = "body") ▷ (
+      True  ↦ unknown_in rest;
+      False ↦ Some name)
+
+body_in : List (Text × Json) → Maybe Json
+  []                   ↦ None
+  ("body", Null) ∷ _   ↦ None
+  ("body", value) ∷ _  ↦ Some value
+  _ ∷ rest             ↦ body_in rest
+
+test ask_in from "crates/artisan-api/src/tunnel.rs"
+  Obj [("id", Str "1"), ("method", Str "GET"), ("path", Str "/state")]  ↦
+      Ask "1" "GET" "/state" None
+  Obj [("id", Str "1"), ("method", Str "GET"), ("path", Str "/state"), ("body", Null)]  ↦
+      Ask "1" "GET" "/state" None
+  Obj [("id", Str "1"), ("method", Str "GET")]  ✗ "missing field `path`"
+  Obj [("id", Str "1"), ("x", Null)]            ✗
+      "unknown field `x`, expected one of `id`, `method`, `path`, `body`"
+  Arr []  ✗ "invalid type, expected struct TunnelRequest"
+
+content_in : Maybe Json → Passed ✗ Text
+  None        ↦ Passed "application/json" []
+  Some (Obj [("$bytes", envelope)])  ↦ enveloped envelope
+  Some value  ↦ Passed "application/json" (bytes (written value))
+
+enveloped : Json → Passed ✗ Text
+  envelope ↦ (text_at envelope "content_type", text_at envelope "b64u") ▷ (
+      (Some kind, Some packed) ↦ from_base64 packed ▷ (
+          content ↦ Passed {kind, content};
+          ✗ _     ✗ "invalid base64url in a $bytes envelope or chunk");
+      _                        ✗ "a $bytes envelope without a content type and base64url bytes")
+
+test content_in from "crates/artisan-api/src/tunnel.rs"
+  Some (Obj [("a", Whole 1)])  ↦ Passed "application/json" (bytes "{\"a\":1}")
+  Some (Obj [("$bytes", Obj [("content_type", Str "image/png"), ("b64u", Str "AAE")])])  ↦
+      Passed "image/png" [0, 1]
+  Some (Obj [("$bytes", Obj [("b64u", Str "AAE")])])  ✗
+      "a $bytes envelope without a content type and base64url bytes"
+  Some (Obj [("$bytes", Obj [("content_type", Str "a"), ("b64u", Str "*")])])            ✗
+      "invalid base64url in a $bytes envelope or chunk"
+
+without_packing : Text → Text × Bool
+  path ↦ split_once path "?" ▷ (
+      None               ↦ (path, False);
+      Some (base, query) ↦ rest_of (split query "&") ▷ (kept, is_packed ↦ is_packed ▷ (
+          False ↦ (path, False);
+          True  ↦ (kept = [] ▷ (True ↦ base; False ↦ base ⧺ "?" ⧺ join kept "&"), True))))
+
+wants_packing : Text → Bool
+  path ↦ without_packing path ▷ (_, is_packed ↦ is_packed)
+
+rest_of : List Text → List Text × Bool
+  pairs ↦ (keep pairs (pair ↦ pair ≠ "" ∧ pair ≠ "zstd=1"), any pairs (pair ↦ pair = "zstd=1"))
+
+test without_packing from "crates/forge-http/tests/relay/unit.rs"
+  "/state"               ↦ ("/state", False)
+  "/state?zstd=1"        ↦ ("/state", True)
+  "/state?a=1&zstd=1&b"  ↦ ("/state?a=1&b", True)
+  "/state?a=1&"          ↦ ("/state?a=1&", False)
+
+pass_bytes : Text × ℤ × Array Byte → Array Byte
+  id, status, body ↦ bytes
+          ("{\"id\":" ⧺ written (Str id) ⧺ ",\"status\":" ⧺ decimal status ⧺ ",\"body\":") ⧺ body
+      ⧺ bytes "}"
+
+fine_bytes : Text × Json → Array Byte
+  id, body ↦ pass_bytes id 200 (bytes (written body))
+
+error_bytes : Text × ℤ × Text → Array Byte
+  id, status, words ↦ pass_bytes id status
+      (bytes
+          (written (Obj [("error", Obj [("code", Str "tunnel_error"), ("message", Str words)])])))
+
+kind_of : Answer → Text
+  answer ↦ (keep answer.headers (name, _ ↦ lower name = "content-type")) ▷ (
+      (_, kind) ∷ _ ↦ kind;
+      []            ↦ "")
+
+is_json : Text → Bool
+  kind ↦ split kind ";" ▷ (first ∷ _ ↦ lower (trim first) = "application/json"; [] ↦ False)
+
+answer_bytes : Text × Answer → Array Byte
+  id, answer ↦ is_json kind ∧ #answer.content > 0 ▷ (
+      True  ↦ pass_bytes id answer.status answer.content;
+      False ↦ bytes
+          (written
+              (Obj [
+                  ("id", Str id),
+                  ("status", Whole answer.status),
+                  (
+                      "body",
+                      Obj [(
+                          bytes_key,
+                          Obj [
+                              ("content_type", Str kind),
+                              ("b64u", Str (to_base64_url answer.content))])]),
+                  ("content_type", Str kind)])))
+      where kind = kind_of answer

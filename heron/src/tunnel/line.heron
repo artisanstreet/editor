@@ -1,0 +1,33 @@
+gives Lining, line_served
+
+use std/system/tcp
+use tunnel/answering (Peer)
+use tunnel/session (Attending, Carrier, Ending, Word, carried, parted, session_served)
+use tunnel/wire (Wire)
+
+ports Lining = Attending, receive_within, send_bytes, close
+
+line_served : Connection × Wire × Peer × Carrier × Mailbox Ending → Task 𝟙 needs Lining
+  line, wire, peer, carrier, endings ⇒
+    words  ← mailbox ()
+    ← post words (Came [])
+    reader ← start (read_on line words)
+    ← session_served peer carrier wire words endings given carried =
+        (out ↦ sent_on line out) given parted = (() ↦ line @ close)
+    ⇒ stop reader
+
+sent_on : Connection × Array Byte → Task Bool needs send_bytes
+  line, out ⇒ ⇒ (line, out) @ send_bytes ▷ (_ ↦ True; ✗ _ ↦ False)
+
+read_on : Connection × Mailbox Word → Task 𝟙 needs receive_within
+  line, words ⇒
+    got ← (line, 60000) @ receive_within ▷ (✗ _ ↦ Closed)
+    ⇒ got ▷ (
+        Heard b ↦ read_again line words b;
+        Quiet   ↦ read_on line words;
+        Closed  ↦ post words HungUp)
+
+read_again : Connection × Mailbox Word × Array Byte → Task 𝟙 needs receive_within
+  line, words, b ⇒
+    ← post words (Came b)
+    ⇒ read_on line words

@@ -1,0 +1,253 @@
+gives Publishing, endpoints_kept
+
+use std/data/list (any, flat_map, range, sorted_by, take, unique_by)
+use std/format/json (Json)
+use std/protocol/ip (
+    Address, BadAddress, address_from, address_text, is_inside, is_link_local, is_loopback,
+    is_multicast, is_private, network_from)
+use std/system/file (link_facts)
+use std/system/interfaces (Interface, interfaces)
+use std/system/process (Stream, command)
+use std/text/text (lower, starts_with, trim)
+use account/core (Calling, Core, posted, wrong_words)
+use engine/probe (Probing, ran)
+use trouble (net_reason, warned)
+
+ports Publishing = Calling, Probing, interfaces, link_facts, sleep, warned
+
+Kind = Lan ⊎ Overlay ⊎ Public
+
+Tie = Virtual ⊎ Tunnelling ⊎ Physical
+
+Endpoint = Endpoint {kind : Kind, address : Address}
+
+Listening = Listening {is_dual : Bool, is_hidden : Bool}
+
+most_endpoints = 16
+
+scan_every = 30000
+
+patience = 10000
+
+most_output = 4096
+
+virtual_links : List Text = [
+    "loopback", "lo0", "docker", "br-", "veth", "virbr", "vethernet", "lxc", "lxd", "cni",
+    "flannel", "podman", "vmnet", "vboxnet"]
+
+overlay_links : List Text = ["tailscale", "utun", "wg", "zt", "nebula", "wt0"]
+
+never_reachable : List Text = [
+    "0.0.0.0/32", "255.255.255.255/32", "192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24",
+    "::/128"]
+
+overlay_ranges : List Text = ["100.64.0.0/10", "fd7a:115c:a1e0::/48", "fdaa::/16"]
+
+tie_of : Text → Tie
+  name  ↦ Virtual      when name = "lo" ∨ begins name virtual_links
+  name  ↦ Tunnelling   when begins name overlay_links
+  _     ↦ Physical
+
+begins : Text × List Text → Bool
+  name, starts ↦ any starts (one ↦ starts_with name one)
+
+within : Address × List Text → Bool
+  address, ranges ↦ any ranges (range ↦ network_from range ▷ (
+      network ↦ is_inside address network;
+      ✗ _     ↦ False))
+
+kind_of : Listening × Interface → Maybe Kind
+  listening, Interface name address ↦ kind_for (tie_of (lower name)) listening address
+
+kind_for : Tie × Listening × Address → Maybe Kind
+  _, _, address           ↦ None
+      when is_loopback address
+          ∨ is_link_local address
+          ∨ is_multicast address
+          ∨ within address never_reachable
+  _, listening, V6 _      ↦ None           when ¬ listening.is_dual
+  Virtual, _, _           ↦ None
+  Tunnelling, _, _        ↦ Some Overlay
+  Physical, listening, _  ↦ None           when listening.is_hidden
+  Physical, _, address    ↦ Some Overlay   when within address overlay_ranges
+  Physical, _, address    ↦ Some Lan       when is_private address
+  Physical, _, V4 _       ↦ Some Public
+  Physical, _, address    ↦ within address ["2000::/3"] ▷ (True ↦ Some Public; False ↦ None)
+
+endpoints_of : Listening × List Interface → List Endpoint
+  listening, found ↦ take
+      (unique_by
+          (sorted_by (flat_map found (one ↦ endpoint_at listening one)) (a, b ↦ rank a ≤ rank b))
+          (one ↦ decimal (rank one)))
+      most_endpoints
+
+endpoint_at : Listening × Interface → List Endpoint
+  listening, one ↦ kind_of listening one ▷ (
+      Some kind ↦ [Endpoint {kind, address = one.address}];
+      None      ↦ [])
+
+rank : Endpoint → ℤ
+  Endpoint kind address ↦ kind_rank kind * 2^130 + (address ▷ (V4 n ↦ n; V6 n ↦ 2^129 + n))
+
+kind_rank : Kind → ℤ
+  Lan      ↦ 0
+  Overlay  ↦ 1
+  Public   ↦ 2
+
+kind_name : Kind → Text
+  Lan      ↦ "lan"
+  Overlay  ↦ "overlay"
+  Public   ↦ "public"
+
+endpoint_json : Endpoint × ℤ → Json
+  Endpoint kind address, port ↦ Obj [
+      ("kind", Str (kind_name kind)),
+      ("address", Str (address_text address)),
+      ("port", Num (decimal port))]
+
+endpoints_kept : Core × ℤ × Bool → Task 𝟘 needs Publishing
+  core, port, is_dual ⇒
+    is_hidden ← behind_nat ()
+    ⇒ publishing core port (Listening {is_dual, is_hidden}) None False
+
+publishing : Core × ℤ × Listening × Maybe (List Endpoint) × Bool → Task 𝟘 needs Publishing
+  core, port, listening, known, is_failing ⇒
+    turn ← turned core port listening known ▷ (found ↦ Left found; ✗ why ↦ Missed why)
+    ← turn ▷ (
+        Missed why ↦ is_failing ▷ (
+            True  ↦ answer ();
+            False ↦ "direct endpoints unpublished: " ⧺ why @ warned);
+        Left _     ↦ answer ())
+    ← scan_every @ sleep
+    ⇒ turn ▷ (
+        Left found ↦ publishing core port listening (Some found) (is_failing ∧ known = Some found);
+        Missed _   ↦ publishing core port listening known True)
+
+Turn = Left (List Endpoint) ⊎ Missed Text
+
+turned : Core × ℤ × Listening × Maybe (List Endpoint) → Task (List Endpoint) ✗ Text needs Publishing
+  core, port, listening, known ⇒
+    machine = core.identity.machine
+    found   ← ()
+        @ interfaces
+        ▷ (✗ why ✗ "list the network interfaces of machine " ⧺ machine ⧺ ": " ⧺ net_reason why)
+    wanted  = endpoints_of listening found
+    ← known = Some wanted ▷ (True ↦ itself (); False ↦ published core port wanted)
+    ! wanted
+
+itself : 𝟙 → Task 𝟙 ✗ Text
+  () ⇒ ! ()
+
+published : Core × ℤ × List Endpoint → Task 𝟙 ✗ Text needs Calling
+  core, port, wanted ⇒
+    _ ← posted core "/v1/machines/self/endpoints"
+            (Obj [("endpoints", Arr (map wanted (one ↦ endpoint_json one port)))])
+        ▷ (✗ why ✗ "publish " ⧺ decimal (#wanted) ⧺ " direct endpoints of machine "
+            ⧺ core.identity.machine ⧺ ": " ⧺ wrong_words "machine endpoints" why)
+    ! ()
+
+behind_nat : 𝟙 → Task Bool needs Probing, link_facts, warned
+  () ⇒
+    early ← is_there "/proc/sys/fs/binfmt_misc/WSLInterop"
+    late  ← is_there "/proc/sys/fs/binfmt_misc/WSLInterop-late"
+    ⇒ early ∨ late ▷ (True ↦ hidden_by_wsl (); False ↦ answer False)
+
+is_there : Text → Task Bool needs link_facts
+  path ⇒ ⇒ path @ link_facts ▷ (_ ↦ True; ✗ _ ↦ False)
+
+hidden_by_wsl : 𝟙 → Task Bool needs Probing, warned
+  () ⇒
+    said ← ran
+            ((command ["wslinfo", "--networking-mode"]) {
+                input = Nowhere,
+                output = Piped,
+                errors = Nowhere})
+            patience most_output
+        ▷ (said ↦ Some said; ✗ _ ↦ None)
+    mode = said ▷ (
+        Some said ↦ said.is_ok ▷ (True ↦ Some said.output; False ↦ None);
+        None      ↦ None)
+    ← mode ▷ (
+        Some _ ↦ answer ();
+        None   ↦ "wslinfo failed or is missing; treating WSL as NAT, so only overlay addresses are published"
+            @ warned)
+    ! is_nat (mode ▷ (Some mode ↦ mode; None ↦ ""))
+
+is_nat : Text → Bool
+  mode ↦ trim mode ≠ "mirrored"
+
+told : Bool × Text × List (Text × Text) → Text ✗ BadAddress
+  is_dual, mode, rows ↦ join
+      (map
+          (endpoints_of (Listening {is_dual, is_hidden = mode ≠ "" ∧ is_nat mode}) (read_rows rows))
+          (one ↦ kind_name one.kind ⧺ " " ⧺ address_text one.address))
+      ", "
+
+read_rows : List (Text × Text) → List Interface ✗ BadAddress
+  []                      ↦ []
+  (name, address) ∷ rows  ↦ Interface name (address_from address) ∷ read_rows rows
+
+test told from "crates/forge-http/tests/endpoints/unit.rs"
+  (
+      True,
+      "",
+      [
+          ("Loopback Pseudo-Interface 1", "127.0.0.1"),
+          ("Ethernet", "192.168.0.49"),
+          ("Ethernet", "fe80::1c2b:3a4d:5e6f:7081"),
+          ("vEthernet (WSL (Hyper-V firewall))", "172.29.48.1"),
+          ("vEthernet (Default Switch)", "172.17.160.1"),
+          ("Tailscale", "100.101.102.103"),
+          ("Tailscale", "fd7a:115c:a1e0::3b01:6667")])  ↦
+      "lan 192.168.0.49, overlay 100.101.102.103, overlay fd7a:115c:a1e0::3b01:6667"
+  (
+      True,
+      "",
+      [
+          ("lo", "127.0.0.1"),
+          ("lo", "::1"),
+          ("lo", "10.255.255.254"),
+          ("eth0", "203.0.114.7"),
+          ("eth0", "2a01:4f8:c010:1::7"),
+          ("eth0", "169.254.10.20"),
+          ("docker0", "172.17.0.1"),
+          ("br-5f2c1a", "172.18.0.1"),
+          ("veth12ab", "fe80::4c1:2ff:fe03:405"),
+          ("virbr0", "192.168.122.1")])                 ↦
+      "public 203.0.114.7, public 2a01:4f8:c010:1::7"
+  (
+      True,
+      "",
+      [
+          ("en0", "10.0.0.12"),
+          ("en0", "fd12:3456:789a:1::12"),
+          ("utun4", "10.64.0.2"),
+          ("en1", "fdaa:0:1a2b:a7b:9c:1:2:3")])         ↦
+      "lan 10.0.0.12, lan fd12:3456:789a:1::12, overlay 10.64.0.2, overlay fdaa:0:1a2b:a7b:9c:1:2:3"
+  (False, "", [("eth0", "192.168.1.20"), ("eth0", "2001:db9:1::20"), ("eth0", "fd00::20")])  ↦
+      "lan 192.168.1.20"
+  (
+      True,
+      "nat\n",
+      [("lo", "10.255.255.254"), ("eth0", "172.29.53.12"), ("tailscale0", "100.88.1.2")])  ↦
+      "overlay 100.88.1.2"
+  (True, "virtioproxy\n", [("eth0", "172.29.53.12")])   ↦ ""
+  (
+      True,
+      "mirrored\n",
+      [("lo", "10.255.255.254"), ("eth0", "192.168.0.49"), ("docker0", "172.17.0.1")])  ↦
+      "lan 192.168.0.49"
+
+capped : ℕ → ℤ × Text ✗ BadAddress
+  count ↦ (#found, first_words found)
+      where found = endpoints_of (Listening {is_dual = True, is_hidden = False})
+                (read_rows
+                    (map (range 1 count) (n ↦ ("eth0", "192.168.1." ⧺ decimal n))
+                        ⧺ [("eth1", "192.168.1.1"), ("Tailscale", "100.64.0.9")]))
+
+first_words : List Endpoint → Text
+  found ↦ join (map (take found 2) (one ↦ address_text one.address)) ", "
+
+test capped from "crates/forge-http/tests/endpoints/unit.rs"
+  40  ↦ (16, "192.168.1.1, 192.168.1.2")
+  1   ↦ (2, "192.168.1.1, 100.64.0.9")

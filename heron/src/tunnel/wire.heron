@@ -1,0 +1,160 @@
+gives Wire, Signal ⊎, web_wire, covered, with_early, understood, words_sent, content_sent, ping_sent
+
+use std/data/bytes (big_bytes, big_number, joined)
+use std/protocol/websocket as web
+use std/protocol/websocket (Socket)
+use std/tls/connection as tls
+
+Signal = Words Text ⊎ Content (Array Byte) ⊎ Ponged ⊎ Gone (Maybe ℤ) ⊎ Mangled Text
+
+Codec = Web Socket ⊎ Piped (List (Array Byte)) ℤ
+
+Wire = Wire {cover : Maybe tls.Connection, codec : Codec, early : Array Byte}
+
+longest_piece = 1048576
+
+length_size = 4
+
+no_code = 1005
+
+web_wire : Socket → Wire
+  socket ↦ Wire None (Web socket) []
+
+piped_wire : Wire = Wire None (Piped [] 0) []
+
+covered : Wire × tls.Connection → Wire
+  wire, cover ↦ wire {cover = Some cover}
+
+with_early : Wire × Array Byte → Wire
+  wire, early ↦ wire {early}
+
+understood : Wire × Array Byte → Wire × List Signal × Array Byte
+  wire, more ↦ #wire.early = 0 ▷ (
+      True  ↦ passed_in wire more;
+      False ↦
+          uncovered (wire {early = []}) [tls.Got wire.early] [] [] ▷ (wire, first, out ↦
+          passed_in wire more ▷ (wire, signals, later ↦ (wire, first ⧺ signals, out ⧺ later))))
+
+passed_in : Wire × Array Byte → Wire × List Signal × Array Byte
+  wire, more ↦ wire.cover ▷ (
+      None       ↦ decoded wire more;
+      Some cover ↦ tls.read_more cover more ▷ (cover, events, out ↦
+          uncovered (wire {cover = Some cover}) events [] [out]))
+
+uncovered : Wire × List tls.Event × List (List Signal) × List (Array Byte)
+    → Wire × List Signal × Array Byte
+  wire, [], signals, out            ↦ (wire, flat (reverse signals), joined (reverse out))
+  wire, event ∷ rest, signals, out  ↦ event ▷ (
+      tls.Got b        ↦
+          decoded wire b ▷ (wire, more, reply ↦
+          worn wire reply ▷ (wire, sealed ↦ uncovered wire rest (more ∷ signals) (sealed ∷ out)));
+      tls.Ended        ↦ uncovered wire rest ([Gone None] ∷ signals) out;
+      tls.Refused code ↦ uncovered wire rest
+          ([Mangled ("the other side ended the connection with alert " ⧺ decimal code)] ∷ signals)
+          out;
+      tls.Broken _ why ↦ uncovered wire rest ([Mangled why] ∷ signals) out;
+      _                ↦ uncovered wire rest signals out)
+
+flat : List (List Signal) → List Signal
+  []          ↦ []
+  one ∷ rest  ↦ one ⧺ flat rest
+
+worn : Wire × Array Byte → Wire × Array Byte
+  wire, out ↦ #out = 0 ▷ (True ↦ (wire, out); False ↦ dressed wire out ▷ (✗ _ ↦ (wire, [])))
+
+dressed : Wire × Array Byte → Wire × Array Byte ✗ Text
+  wire, out ↦ wire.cover ▷ (
+      None       ↦ (wire, out);
+      Some cover ↦ tls.send cover out ▷ (
+          (cover, sealed)  ↦ (wire {cover = Some cover}, sealed);
+          ✗ tls.NotNow why ✗ why))
+
+decoded : Wire × Array Byte → Wire × List Signal × Array Byte
+  wire, more ↦ wire.codec ▷ (
+      Web socket        ↦ web.read_more socket more ▷ (socket, events, out ↦
+          (wire {codec = Web socket}, signals_in events, out));
+      Piped pieces size ↦ size + #more < wanted_by pieces more ▷ (
+          True  ↦ (wire {codec = Piped (more ∷ pieces) (size + #more)}, [], []);
+          False ↦ pieces_in (joined (reverse (more ∷ pieces))) 0 [] ▷ (signals, left ↦
+              (wire {codec = Piped [left] (#left)}, signals, []))))
+
+wanted_by : List (Array Byte) × Array Byte → ℤ
+  pieces, more ↦ (reverse pieces ⧺ [more]) ▷ (
+      first ∷ _ ↦ #first < length_size ▷ (
+          True  ↦ 0;
+          False ↦ length_size + big_number (part first 0 length_size));
+      []        ↦ 0)
+
+pieces_in : Array Byte × ℕ × List Signal → List Signal × Array Byte
+  shrinks content, at, _ ↦ #content - at
+  content, at, found  ↦ (reverse found, rest_from content at)   when #content - at < length_size
+  content, at, found  ↦ size > longest_piece ▷ (
+      True  ↦ (
+          reverse
+              (Mangled
+                      ("a frame on the punched path claims " ⧺ decimal size
+                          ⧺ " bytes, more than 1048576") ∷ found),
+          []);
+      False ↦ #content - at - length_size < size ▷ (
+          True  ↦ (reverse found, rest_from content at);
+          False ↦ pieces_in content (at + length_size + size)
+              (Content (part content (at + length_size) size) ∷ found)))
+      where size = big_number (part content at length_size)
+
+rest_from : Array Byte × ℕ → Array Byte
+  content, at ↦ at ≤ #content ▷ (True ↦ part content at (#content - at); False ↦ [])
+
+signals_in : List web.Event → List Signal
+  []            ↦ []
+  event ∷ rest  ↦ (event ▷ (
+          web.Said words    ↦ [Words words];
+          web.Sent content  ↦ [Content content];
+          web.Pinged _      ↦ [];
+          web.Ponged _      ↦ [Ponged];
+          web.Closed code _ ↦ [Gone (code = no_code ▷ (True ↦ None; False ↦ Some code))];
+          web.Broken _ why  ↦ [Mangled why])) ⧺ signals_in rest
+
+in_web : Wire × (Socket → Socket × Array Byte ✗ web.NotNow) → Wire × Array Byte ✗ Text
+  wire, act ↦ wire.codec ▷ (
+      Web socket ↦ act socket ▷ (
+          (socket, out)    ↦ dressed (wire {codec = Web socket}) out;
+          ✗ web.NotNow why ✗ why);
+      Piped _ _  ✗ "only whole frames go on a punched path")
+
+words_sent : Wire × Text → Wire × Array Byte ✗ Text
+  wire, words ↦ in_web wire (socket ↦ web.send_text socket words)
+
+ping_sent : Wire → Wire × Array Byte ✗ Text
+  wire ↦ in_web wire (socket ↦ web.ping socket [])
+
+content_sent : Wire × Array Byte → Wire × Array Byte ✗ Text
+  wire, content ↦ wire.codec ▷ (
+      Web _     ↦ in_web wire (socket ↦ web.send_bytes socket content);
+      Piped _ _ ↦ dressed wire (big_bytes (#content) length_size ⧺ content))
+
+cut_up : List (Array Byte) × List ℕ → List (Array Byte)
+  contents, cuts ↦ signals_of piped_wire (split_at (flowing contents) cuts)
+
+flowing : List (Array Byte) → Array Byte
+  contents ↦ joined (map contents (content ↦ content_sent piped_wire content ▷ (
+      _, out ↦ out;
+      ✗ _    ↦ [])))
+
+split_at : Array Byte × List ℕ → List (Array Byte)
+  content, []           ↦ [content]
+  content, size ∷ rest  ↦ size ≤ #content ▷ (
+      True  ↦ part content 0 size ∷ split_at (rest_from content size) rest;
+      False ↦ [content])
+
+signals_of : Wire × List (Array Byte) → List (Array Byte)
+  _, []              ↦ []
+  wire, more ∷ rest  ↦
+      understood wire more ▷ (wire, signals, _ ↦ contents_in signals ⧺ signals_of wire rest)
+
+contents_in : List Signal → List (Array Byte)
+  []                  ↦ []
+  Content one ∷ rest  ↦ one ∷ contents_in rest
+  _ ∷ rest            ↦ contents_in rest
+
+law cut_up
+  ∀ contents : List (Array Byte), cuts : List 0‥9. cut_up contents cuts = contents

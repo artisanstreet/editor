@@ -1,0 +1,133 @@
+gives Relaying, relay_url, relay_kept
+
+use std/protocol/websocket as web
+use std/system/clock (steady_time)
+use std/system/environment (variable)
+use std/text/text (ends_with, replace, starts_with, trim, without_end)
+use std/format/json (Json)
+use account/core (Core, posted, status_of, wrong_words)
+use json (text_at)
+use trouble (warned)
+use tunnel/answering (Peer)
+use tunnel/closing (Close, Pace, close_words, first_pace, paced)
+use tunnel/dialing (Dialing, dialed)
+use tunnel/frames (hello_words)
+use tunnel/line (Lining, line_served)
+use tunnel/session (Carrier, Ending)
+use tunnel/wire (Wire, words_sent)
+
+ports Relaying = Lining, Dialing, sleep
+
+usual_url = "wss://relay.editor.artisan.st"
+
+dial_patience = 30000
+
+healthy_after = 60000
+
+limits : web.Limits = web.usual_limits {message = 64 * 1024 * 1024}
+
+relay_url : List (Text × Text) → Maybe Text
+  known ↦ variable known "AST_RELAY_URL" ▷ (
+      Some url ↦ trim url = "" ▷ (True ↦ None; False ↦ Some (trim url));
+      None     ↦ Some usual_url)
+
+as_socket : Text → Text
+  url ↦ starts_with url "https://" ▷ (
+      True  ↦ replace url "https://" "wss://";
+      False ↦ starts_with url "http://" ▷ (True ↦ replace url "http://" "ws://"; False ↦ url))
+
+without_slash : Text → Text
+  url ↦ ends_with url "/" ▷ (
+      True  ↦ without_end url "/" ▷ (Some rest ↦ rest; None ↦ url);
+      False ↦ url)
+
+route_url : Text × Core → Text
+  url, core ↦ as_socket (without_slash url) ⧺ "/v1/route/" ⧺ core.identity.account ⧺ "/"
+      ⧺ core.identity.machine
+
+relay_kept : Text × Peer → Task 𝟙 needs Relaying
+  url, peer ⇒ ⇒ going (route_url url peer.core) peer first_pace False
+
+going : Text × Peer × Pace × Bool → Task 𝟙 needs Relaying
+  trust finishes
+  url, peer, pace, is_failing  ⇒
+    began        ← moment ()
+    ending       ← turned url peer
+    ended        ← moment ()
+    close        = ending ▷ (TurnedAway close ↦ Some close; _ ↦ None)
+    (wait, pace) = paced pace (ended - began) close
+    was_failing  = is_failing ∧ ended - began < healthy_after
+    ← wait ▷ (
+        None   ↦ "the Relay turned this machine away for good; the Relay connector stays off until Forge restarts"
+                ⧺ (close ▷ (Some close ↦ ": " ⧺ close_words close; None ↦ ""))
+            @ warned;
+        Some _ ↦ told ending was_failing)
+    ⇒ wait ▷ (None ↦ answer (); Some ms ↦ again url peer pace (was_failing ∨ is_broken ending) ms)
+
+is_broken : Ending → Bool
+  Broke _  ↦ True
+  _        ↦ False
+
+told : Ending × Bool → Task 𝟙 needs warned
+  TurnedAway close, _  ⇒ ⇒ "the Relay turned this machine away: " ⧺ close_words close @ warned
+  Broke why, False     ⇒ ⇒ "Relay connection ended: " ⧺ why @ warned
+  _, _                 ⇒ ! ()
+
+again : Text × Peer × Pace × Bool × ℤ → Task 𝟙 needs Relaying
+  url, peer, pace, is_failing, ms ⇒
+    ← ms @ sleep
+    ⇒ going url peer pace is_failing
+
+moment : 𝟙 → Task ℤ needs steady_time
+  () ⇒
+    at ← () @ steady_time
+    ! at / 1000000
+
+turned : Text × Peer → Task Ending needs Relaying
+  url, peer ⇒
+    asked ← posted peer.core "/v1/relay/ticket" (Obj []) ▷ (
+        reply ↦ text_at reply "ticket" ▷ (
+            Some ticket ↦ Issued ticket;
+            None        ↦ Denied (Broke "read Core's answer to relay ticket"));
+        ✗ why ↦ Denied (status_of why = Some 429 ▷ (
+            True  ↦ TurnedAway OverQuota;
+            False ↦ Broke
+                ("issue a Relay ticket for machine " ⧺ peer.core.identity.machine ⧺ ": "
+                    ⧺ wrong_words "relay ticket" why))))
+    ⇒ asked ▷ (Issued ticket ↦ joined url peer ticket; Denied ending ↦ itself ending)
+
+Asked = Issued Text ⊎ Denied Ending
+
+itself : Ending → Task Ending
+  ending ⇒ ! ending
+
+Joined = Joined Connection Wire ⊎ Missed Text
+
+joined : Text × Peer × Text → Task Ending needs Relaying
+  url, peer, ticket ⇒
+    found ← greeted url ticket ▷ (✗ why ↦ Missed ("connect to Relay at " ⧺ url ⧺ ": " ⧺ why))
+    ⇒ found ▷ (Joined line wire ↦ served line wire peer; Missed why ↦ itself (Broke why))
+
+greeted : Text × Text → Task Joined ✗ Text needs Relaying
+  url, ticket ⇒
+    found       ← dialed url limits dial_patience
+    (wire, out) = words_sent found.wire (hello_words ticket True)
+    ← (found.line, out) @ send_bytes ▷ (✗ _ ✗ "send the Relay hello frame")
+    ! Joined found.line wire
+
+served : Connection × Wire × Peer → Task Ending needs Relaying
+  line, wire, peer ⇒
+    endings ← mailbox ()
+    run     ← start (line_served line wire peer FromRelay endings)
+    ⇒ letters_or_end endings run
+
+letters_or_end : Mailbox Ending × Running 𝟙 → Task Ending
+  trust finishes
+  endings, run  ⇒
+    came    ← letters_within endings 5000
+    is_over ← came ▷ ([] ↦ ended_within run 0; _ ↦ answer False)
+    ⇒ came ▷ (
+        ending ∷ _ ↦ itself ending;
+        []         ↦ is_over ▷ (
+            True  ↦ itself (Broke "the Relay session failed");
+            False ↦ letters_or_end endings run))
