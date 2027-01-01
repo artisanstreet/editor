@@ -248,7 +248,7 @@ compaction_item : Decoder × Text × ℤ × Status → Event
       key = compaction_key session place,
       parent = agent_of decoder.sessions session,
       status,
-      kind = Compaction {before = None, after = None}})
+      kind = compaction None None})
 
 await_goal : Decoder × Maybe NativeGoal → Decoder
   decoder, goal ↦ decoder {awaited_goal = Some goal}
@@ -381,7 +381,7 @@ noticed : Decoder × Text × Text × Notice → Decoder
               key,
               parent = agent_of decoder.sessions session,
               status = Running,
-              kind = Message {text = "", phase = Commentary}})];
+              kind = Message {text = Inline "", phase = Commentary}})];
       TextGrew key words                 ↦ say decoder [Live (Words key) words True];
       TextEnded _ None                   ↦
           failed_with (with_problem decoder id session Api bodiless) session bodiless;
@@ -456,7 +456,7 @@ problem_item : Text × Maybe Text × ErrorKind × Text → Event
       key,
       parent,
       status = Done,
-      kind = Problem {problem, message, is_retryable = False}})
+      kind = Problem {problem, message = Inline message, is_retryable = False}})
 
 failed_with : Decoder × Text × Text → Decoder
   decoder, session, message ↦
@@ -485,7 +485,7 @@ message_items : Maybe Text × List (Text × Text) × Bool → List Event
           parent,
           status = Done,
           kind = Message {
-              text = words,
+              text = Inline words,
               phase = is_final ∧ more = [] ▷ (True ↦ Final; False ↦ Commentary)}})
       ∷ message_items parent more is_final
 
@@ -616,9 +616,10 @@ edited : Tool × Ran → Tool ✗ Text
   Edit changes, ran  ↦ Edit (with_files changes ran.files ran.is_overwrite)
   tool, _            ↦ tool
 
-shown_output : Maybe Text → Maybe Content
-  Some ""  ↦ None
-  words    ↦ some_content words
+shown_output : Maybe Text → Maybe ToolOutput
+  Some ""     ↦ None
+  Some words  ↦ Some (printed words)
+  None        ↦ None
 
 is_denied : Maybe Approval → Bool
   Some (Approval {decision = Some decision})  ↦ ¬ allows decision
@@ -647,7 +648,7 @@ tool_over : Decoder × Text × Maybe Status × Maybe ℤ × Maybe Text → Decod
                       Use tool title output before approval ↦ Use {
                           tool,
                           title,
-                          output = words ▷ (Some words ↦ Some (Inline words); None ↦ output),
+                          output = words ▷ (Some words ↦ Some (printed words); None ↦ output),
                           exit_code = exit_code ▷ (Some code ↦ Some code; None ↦ before),
                           approval};
                       kind ↦ kind)})))

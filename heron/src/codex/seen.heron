@@ -377,7 +377,7 @@ states_in : Json → List (Text × Maybe Text)
 
 talk_tool : Text × List Text × List (Text × Maybe Text) × Maybe Text → Maybe Tool
   "wait", threads, states, _     ↦ Some
-      (WaitForAgents
+      (towards WaitForAgents
           (threads
               ⧺ keep (map states (thread, _ ↦ thread)) (thread ↦
                   ¬ any threads (known ↦ known = thread))))
@@ -388,6 +388,7 @@ talk_tool : Text × List Text × List (Text × Maybe Text) × Maybe Text → May
               []            ↦ None;
               recipient ∷ _ ↦ Some (AgentMessage {
                   recipient,
+                  target = None,
                   summary = None,
                   text = Inline (prompt ▷ (Some words ↦ words; None ↦ "")),
                   direction = Sent})))
@@ -413,11 +414,11 @@ shell_named : ℤ → Text
 law talk_tool
   ∀ count : 0‥30. talk_tool "wait" (map (workers count) (id ↦ id) ⧺ ["worker-0"])
           (map (["a", "b"] ⧺ workers count) (id ↦ (id, None))) None
-      = Some (WaitForAgents (workers count ⧺ ["worker-0", "a", "b"]))
+      = Some (towards WaitForAgents (workers count ⧺ ["worker-0", "a", "b"]))
   ∀ threads, others : List Text, prompt : Text.
       talk_tool "sendInput" threads (map others (id ↦ (id, None))) (Some prompt)
           = (first (threads ⧺ others) ▷ (
-              Some recipient ↦ Some (AgentMessage recipient None (Inline prompt) Sent);
+              Some recipient ↦ Some (AgentMessage recipient None None (Inline prompt) Sent);
               None           ↦ None))
 
 workers : ℤ → List Text

@@ -51,7 +51,7 @@ invalid_tool : Text × Text → Event
       key = "invalid-tool:" ⧺ id,
       parent = None,
       status = Done,
-      kind = Problem {problem = Execution, message, is_retryable = False}})
+      kind = Problem {problem = Execution, message = Inline message, is_retryable = False}})
 
 changed : Jobs × Text × (Job → Maybe Job) → Jobs × List Event
   jobs, id, change ↦ job jobs id ▷ (
@@ -79,7 +79,7 @@ job_answered : Job × ToolResult × Bool → Maybe Job
                   kind = Use {
                       tool,
                       title,
-                      output = result.text ▷ ("" ↦ None; words ↦ Some (Inline words)),
+                      output = result.text ▷ ("" ↦ None; words ↦ Some (printed words)),
                       exit_code,
                       approval},
                   status = known.is_background ∧ ¬ result.is_failed ▷ (
@@ -113,9 +113,9 @@ with_background : Kind × Bool → Kind
 agent_began : Jobs × Text × Text × Kind × Bool → Jobs × List Event
   jobs, id, task, agent, is_background ↦ job jobs id ▷ (
       Some _ ↦ changed jobs id (known ↦ known.kind ▷ (
-          Agent (Subagent {agent_id = None})    ↦
+          Agent (Subagent {agent_id = None})      ↦
               Some (known {kind = with_agent_id known.kind task});
-          Use (AgentMessage _ _ _ Sent) _ _ _ _ ↦ Some
+          Use (AgentMessage _ _ _ _ Sent) _ _ _ _ ↦ Some
               (known {
                   kind = with_background agent runs_on,
                   status = Running,

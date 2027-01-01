@@ -3,6 +3,7 @@ gives Citations, no_citations, cited
 use std/data/map as maps
 use std/text/text (characters, repeat, starts_with)
 use event (Event, Target)
+use content (Content)
 use item (Kind, is_settled)
 
 Citations = Citations {streams : maps.Map Text Stream}
@@ -44,8 +45,8 @@ is_message : Kind → Bool
   _            ↦ False
 
 clean : Kind → Kind
-  Message body phase  ↦ Message {text = without_citations body, phase}
-  kind                ↦ kind
+  Message (Inline body) phase  ↦ Message {text = Inline (without_citations body), phase}
+  kind                         ↦ kind
 
 without_citations : Text → Text
   words ↦ grown quiet words ▷ (_, shown ↦ shown)

@@ -2,7 +2,8 @@ gives mcp_issues, workflow_progress
 
 use std/data/list (any, count, flat_map, flatten, sorted_by, try_map)
 use std/format/json (Json, member)
-use event (Issue, Trouble)
+use event (Issue)
+use item (ServerProblem)
 use item (Phased, Progress, Worker, WorkerState)
 use json (at, count_at, text_at)
 
@@ -29,7 +30,7 @@ issues_with : Json → List Issue ✗ Unfit
             status = text_in server "status",
             source = member server "source" ▷ (None ↦ ""; Some _ ↦ text_in server "source")
 
-trouble_named : Text → Maybe Trouble
+trouble_named : Text → Maybe ServerProblem
   "needs-auth"  ↦ Some NeedsSignIn
   "failed"      ↦ Some NotStarted
   "pending"     ↦ Some NoAnswer

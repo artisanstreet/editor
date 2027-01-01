@@ -5,6 +5,7 @@ use std/data/map as maps
 use std/text/text (holds, lines, starts_with)
 use final_reply/marker as marker
 use final_reply/marker (without_marker)
+use content (Content)
 use item
 use event
 use text/spacing (is_blank, trimmed_end)
@@ -42,9 +43,9 @@ kept_shown : FinalReply → FinalReply
 normalized : FinalReply × Event → FinalReply × List Event
   reply, event ↦ event ▷ (
       Live (Words key) words is_added         ↦ live reply key words is_added;
-      Shown (Item key parent status (Message words phase)) ↦ is_settled status ▷ (
-          True  ↦
-              settled reply (Item {key, parent, status, kind = Message words phase}) words phase;
+      Shown (Item key parent status (Message (Inline words) phase)) ↦ is_settled status ▷ (
+          True  ↦ settled reply (Item {key, parent, status, kind = Message (Inline words) phase})
+              words phase;
           False ↦ (reply {open = maps.put reply.open key (opened parent)}, [event]));
       Settled key status                      ↦ is_settled status ▷ (
           True  ↦ (reply {open = maps.drop reply.open key}, [Settled (shown_key reply key) status]);
@@ -143,7 +144,7 @@ message : Text × Maybe Text × Status × Text × Phase → Event
       key,
       parent,
       status,
-      kind = Message {text = words, phase}})
+      kind = Message {text = Inline words, phase}})
 
 settled : FinalReply × Item × Text × Phase → FinalReply × List Event
   reply, item, words, phase ↦ marker.split words ▷ (
@@ -216,13 +217,13 @@ streaming : List Text → FinalReply × List Event
 
 screen : List Event → maps.Map Text Seen
   events ↦ fold events maps.empty (seen, event ↦ event ▷ (
-      Shown (Item key _ status (Message words phase)) ↦
+      Shown (Item key _ status (Message (Inline words) phase)) ↦
           maps.put seen key (Seen {words, phase, status});
-      Live (Words key) words is_added                 ↦ maps.find seen key ▷ (
+      Live (Words key) words is_added ↦ maps.find seen key ▷ (
           Some shown ↦ maps.put seen key
               (shown {words = (is_added ▷ (True ↦ shown.words; False ↦ "")) ⧺ words});
           None       ↦ seen);
-      _ ↦ seen))
+      _                               ↦ seen))
 
 sketched : List (0‥7) → Text
   chunks ↦ join (map chunks sketch) ""

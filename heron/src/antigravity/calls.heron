@@ -42,7 +42,7 @@ updated : Kind × Call × List Text → Kind
       Use {
           tool,
           title = title_for call tool ▷ (Some words ↦ Some words; None ↦ title),
-          output = output_in call ▷ (Some words ↦ Some (Inline words); None ↦ output),
+          output = output_in call ▷ (Some words ↦ Some (printed words); None ↦ output),
           exit_code = exit_in call ▷ (Some code ↦ code; None ↦ exit_code),
           approval})
   kind, _, _  ↦ kind

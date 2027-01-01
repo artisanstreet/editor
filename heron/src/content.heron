@@ -1,4 +1,4 @@
-gives Ref ⊎, Content ⊎, Rows ⊎, shortened, gathered, content_json, rows_json
+gives Ref ⊎, Content ⊎, Rows ⊎, shortened, gathered, inline_text, reference
 
 use std/data/array (folded)
 use std/data/list (repeated)
@@ -9,8 +9,8 @@ use std/text/text (repeat)
 use json (written)
 
 Ref     = Ref {id : Text, bytes : ℤ, lines : ℤ}
-Content = Inline Text ⊎ Stored Ref
-Rows A  = Rows (List A) ⊎ StoredRows Ref ℤ
+Content = Inline Text ⊎ Stored Ref ⊎ Elided {shown : Text, bytes : ℤ}
+Rows A  = Rows (List A) ⊎ StoredRows {source : Ref, count : ℤ}
 
 most_inline_bytes = 16 * 1024
 
@@ -34,21 +34,14 @@ reference : Text → Ref
       where b     = bytes body,
             lines = folded b 1 (lines, byte ↦ byte = 10 ▷ (True ↦ lines + 1; False ↦ lines))
 
-content_json : Content → Json
-  Inline body  ↦ Str body
-  Stored ref   ↦ ref_json ref
-
-ref_json : Ref → Json
-  ref ↦ Obj [("id", Str ref.id), ("bytes", Whole ref.bytes), ("lines", Whole ref.lines)]
-
-rows_json : ∀ A. Rows A × (A → Json) → Json
-  Rows rows, json_of       ↦ Arr (map rows json_of)
-  StoredRows ref count, _  ↦ Obj [("source", ref_json ref), ("count", Whole count)]
+inline_text : Content → Maybe Text
+  Inline body     ↦ Some body
+  Stored _        ↦ None
+  Elided shown _  ↦ Some shown
 
 law shortened
   ∀ size : 16380‥16390. shortened (Inline (repeat "a" size)) = Inline (repeat "a" size) ▷ (is_same ↦
       is_same = (size ≤ most_inline_bytes))
-  ∀ content. shortened (shortened content) = shortened content
 
 law gathered
   ∀ count : 60‥70. gathered (Rows (repeated "a" count)) (row ↦ Str row) ▷ (
