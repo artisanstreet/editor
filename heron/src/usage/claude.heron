@@ -1,0 +1,174 @@
+gives claude_windows, printed_result
+
+use std/data/list (any, find_first, flat_map, range, zip)
+use std/number/float (read_float, show_float)
+use std/number/integer (whole)
+use std/text/text (lower, split, split_once, starts_with, without_end, without_start)
+use std/time/calendar (Day, civil_number, is_day, midnight)
+use std/time/instant (Instant, civil_in_utc, instant_from_milliseconds)
+use api/usage
+use json as json (text_at)
+use text/spacing (trimmed)
+use usage/window
+
+Head = Head {label : Text, cadence : UsageCadence, scope : Maybe Text}
+
+printed_result : Text → Text ✗ Text
+  output ↦ braced output ▷ (
+      None       ✗ "claude /usage printed no JSON";
+      Some words ↦ json.read words ▷ (
+          value ↦ text_at value "result" ▷ (
+              Some found ↦ found;
+              None       ✗ "claude /usage has no result text");
+          ✗ _   ✗ "decode claude /usage"))
+
+braced : Text → Maybe Text
+  output ↦ split_once output "{" ▷ (
+      None           ↦ None;
+      Some (_, rest) ↦ last_split rest "}" ▷ (
+          Some (inner, _) ↦ Some ("{" ⧺ inner ⧺ "}");
+          None            ↦ None))
+
+last_split : Text × Text → Maybe (Text × Text)
+  words, mark ↦ reverse (split words mark) ▷ (
+      last ∷ first ∷ rest ↦ Some (join (reverse (first ∷ rest)) mark, last);
+      _                   ↦ None)
+
+claude_windows : Text × ℤ → List UsageWindow
+  words, now ↦
+      reverse (fold (split words "\n") [] (found, line ↦ with_line found (trimmed line) now))
+
+with_line : List UsageWindow × Text × ℤ → List UsageWindow
+  found, line, now ↦ window_in line now ▷ (
+      Some window ↦ window ∷ found when ¬ any found (known ↦ known.label = window.label);
+      _           ↦ found)
+
+window_in : Text × ℤ → Maybe UsageWindow
+  line, now ↦ split_once line ":" ▷ (
+      None               ↦ None;
+      Some (title, rest) ↦ (head_in title, used_in rest) ▷ (
+          (Some head, Some used) ↦
+              Some (new_window head.label head.cadence head.scope used (claude_reset line now));
+          _                      ↦ None))
+
+head_in : Text → Maybe Head
+  "Current session"            ↦ Some (Head {label = "Session", cadence = Session, scope = None})
+  "Current week (all models)"  ↦ Some (Head {label = "Week", cadence = Week, scope = None})
+  title                        ↦ between title "Current week (" ")" ▷ (
+      Some model ↦ trimmed model ▷ (
+          ""   ↦ None;
+          name ↦ Some (Head {label = "Week (" ⧺ name ⧺ ")", cadence = Week, scope = Some name}));
+      None       ↦ None)
+
+between : Text × Text × Text → Maybe Text
+  words, begin, end ↦ without_start words begin ▷ (Some rest ↦ without_end rest end; None ↦ None)
+
+used_in : Text → Maybe F64
+  rest ↦ split_once rest "%" ▷ (
+      Some (percent, after) ↦ read_float (trimmed percent) ▷ (used ↦ Some used; ✗ _ ↦ None)
+          when starts_with (trimmed after) "used";
+      _                     ↦ None)
+
+claude_reset : Text × ℤ → Maybe ℤ
+  line, now ↦ last_split line "resets " ▷ (
+      None             ↦ None;
+      Some (_, clause) ↦ without_end (trimmed clause) ")" ▷ (
+          None        ↦ None;
+          Some inside ↦ last_split inside "(" ▷ (
+              Some (moment, zone) ↦ reset_in (trimmed moment) now when is_utc (trimmed zone);
+              _                   ↦ None)))
+
+is_utc : Text → Bool
+  zone ↦ lower zone ▷ ("utc" ↦ True; "gmt" ↦ True; "etc/utc" ↦ True; "z" ↦ True; _ ↦ False)
+
+reset_in : Text × ℤ → Maybe ℤ
+  moment, now ↦ last_split moment "," ▷ (
+      None              ↦ None;
+      Some (date, time) ↦ (date_in date, minute_in (lower (trimmed time))) ▷ (
+          (Some (year, month, day), Some minute) ↦
+              nearest (flat_map (years_near year now) (year ↦ moment_at year month day minute)) now;
+          _ ↦ None))
+
+date_in : Text → Maybe (Maybe ℤ × ℤ × ℤ)
+  date ↦ split_once date "," ▷ (
+      None                ↦ day_in date None;
+      Some (date, stated) ↦ whole_in stated ▷ (Some year ↦ day_in date (Some year); None ↦ None))
+
+day_in : Text × Maybe ℤ → Maybe (Maybe ℤ × ℤ × ℤ)
+  date, year ↦ keep (split date " ") (word ↦ word ≠ "") ▷ (
+      name ∷ number ∷ _ ↦ (month_in name, whole_in number) ▷ (
+          (Some month, Some day) ↦ Some (year, month, day);
+          _                      ↦ None);
+      _                 ↦ None)
+
+whole_in : Text → Maybe ℤ
+  words ↦ whole (trimmed words) ▷ (n ↦ Some n; ✗ _ ↦ None)
+
+month_in : Text → Maybe ℤ
+  name ↦ find_first (zip months (range 1 12)) (month, _ ↦ starts_with (lower name) month) ▷ (
+      Some (_, number) ↦ Some number;
+      None             ↦ None)
+
+months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+
+minute_in : Text → Maybe ℤ
+  time ↦ (without_end time "pm", without_end time "am") ▷ (
+      (Some clock, _) ↦ on_clock (trimmed clock) 720;
+      (_, Some clock) ↦ on_clock (trimmed clock) 0;
+      _               ↦ None)
+
+on_clock : Text × ℤ → Maybe ℤ
+  clock, half ↦ split_once clock ":" ▷ (
+      None                ↦ minute_of (whole_in clock) (Some 0) half;
+      Some (hour, minute) ↦ minute_of (whole_in hour) (whole_in minute) half)
+
+minute_of : Maybe ℤ × Maybe ℤ × ℤ → Maybe ℤ
+  Some hour, Some minute, half  ↦ Some (hour mod 12 * 60 + minute + half)
+      when hour ∈ 1‥12 ∧ minute ∈ 0‥59
+  _, _, _                       ↦ None
+
+years_near : Maybe ℤ × ℤ → List ℤ
+  Some year, _  ↦ [year]
+  None, now     ↦
+      (civil_in_utc (instant_from_milliseconds now)).date.year ▷ (year ↦ [year - 1, year, year + 1])
+
+moment_at : ℤ × ℤ × ℤ × ℤ → List ℤ
+  year, month, day, minute ↦ Day {year, month, day} ▷ (date ↦ is_day date ▷ (
+      True  ↦ [civil_number (midnight date) / 1000000 + minute * 60000];
+      False ↦ []))
+
+nearest : List ℤ × ℤ → Maybe ℤ
+  [], _              ↦ None
+  first ∷ rest, now  ↦ Some (fold rest first (best, at ↦ far at now < far best now ▷ (
+      True  ↦ at;
+      False ↦ best)))
+
+far : ℤ × ℤ → ℤ
+  a, b ↦ a > b ▷ (True ↦ a - b; False ↦ b - a)
+
+test claude_reset from "crates/forge-engines/tests/usage/unit.rs"
+  ("resets Jan 5, 2027, 10pm (UTC)", 1798581600000)  ↦ Some 1799186400000
+  ("resets Jan 5, 10pm (UTC)", 1798581600000)        ↦ Some 1799186400000
+  ("resets Dec 31, 10pm (UTC)", 1798581600000)       ↦ Some 1798754400000
+  ("resets Oct 11, 11:49am (UTC)", 1791709200000)    ↦ Some 1791719340000
+  ("resets Oct 11, 11:49am (Europe/Oslo)", 0)        ↦ None
+
+law claude_windows
+  ∀ session, week, model : 0‥100. map (claude_windows (printed session week model) 1791709200000)
+          (window ↦ (window.label, window.scope, show_float window.used_percent, window.resets_at))
+      = [
+          ("Session", None, show_float (float session), Some 1791719340000),
+          ("Week", None, show_float (float week), None),
+          ("Week (Fable)", Some "Fable", show_float (float model), None)]
+
+printed : ℤ × ℤ × ℤ → Text
+  session, week, model ↦ join
+      [
+          "You are currently using your subscription\n",
+          "Current session: " ⧺ decimal session ⧺ "% used · resets Oct 11, 11:49am (UTC)",
+          "Current week (all models): " ⧺ decimal week ⧺ "% used",
+          "Current week (Fable): " ⧺ decimal model ⧺ "% used",
+          "Current week (Fable): 7% used",
+          "Current week (Opus): 7% left",
+          "  62% of your usage came from subagent-heavy sessions\n"]
+      "\n"

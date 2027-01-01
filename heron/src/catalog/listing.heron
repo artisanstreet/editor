@@ -1,0 +1,110 @@
+gives Listing ⊎, new_listing, finished, most_models, context_choices, readable_name, told_at, inner,
+    evidence_of, has_space, standard_speed, standard
+
+use std/data/list (any, flat_map, take)
+use std/format/json (Json)
+use std/text/text (characters, from_characters)
+use api/engine
+use api/model
+use event (SlashCommand)
+use json as json (at, text_at)
+use text/spacing (is_space, trimmed)
+
+Listing =
+    Listing {models : List Model, default_model : Maybe Text, commands : Maybe (List SlashCommand)}
+
+most_models = 1024
+
+largest_window = 100000000
+
+standard_speed = "standard"
+
+standard = Speed {id = standard_speed, label = "Standard", description = None, is_default = True}
+
+new_listing : List Model → Listing
+  models ↦ Listing {models, default_model = None, commands = None}
+
+finished : Listing → Listing
+  listing ↦ listing {
+      models = map (take models most_models) (model ↦ model {name = readable_name model.name}),
+      default_model = listing.default_model ▷ (
+          Some id ↦ Some id when any models (model ↦ model.id = id);
+          _       ↦ None)}
+      where models = keep listing.models (model ↦ model.id ≠ "" ∧ ¬ has_space model.id)
+
+has_space : Text → Bool
+  text ↦ any (characters text) is_space
+
+readable_name : Text → Text
+  name ↦ join (keep (name_parts name) (part ↦ part ≠ "")) " "
+
+name_parts : Char ⇝ Text
+  Part ""
+  Part held ? ⊣    ! held
+  Part held ? '-'  ! held  ⇒ Part ""
+  Part held ? c    ! held  ⇒ Part ""   when is_space c
+  Part held ? c    ⇒ Part (held ⧺ text c)
+
+told_at : Json × Text → Maybe Text
+  value, name ↦ text_at value name ▷ (
+      None       ↦ None;
+      Some words ↦ trimmed words ▷ ("" ↦ None; kept ↦ Some kept))
+
+inner : Json × List Text → Json
+  value, []            ↦ value
+  value, name ∷ names  ↦ inner (at value name) names
+
+context_choices : EngineId × ℤ × ℤ → List ContextWindow
+  engine, base, most  ↦ [ContextWindow {tokens = base, chosen = None}]
+      ⧺ (engine = Codex ∧ most > base ∧ most ≤ largest_window ▷ (
+          True  ↦ [chosen_window most];
+          False ↦ []))
+      ⧺ (engine = Claude ∧ base ≥ 1000000 ▷ (True ↦ [chosen_window 500000]; False ↦ []))
+      when 0 < base ∧ base ≤ largest_window
+  _, _, _             ↦ []
+
+chosen_window : ℤ → ContextWindow
+  tokens ↦ ContextWindow {tokens, chosen = Some tokens}
+
+evidence_of : Json × List Text × Json × (Text → Text) × ℤ → List Evidence
+  value, fields, images, source, now ↦ flat_map fields (field ↦ has_member value field ▷ (
+          True  ↦ [seen field (source field) now];
+          False ↦ []))
+      ⧺ (images ▷ (
+          Flag _ ↦ [seen "images" (source "images") now];
+          Arr _  ↦ [seen "images" (source "images") now];
+          _      ↦ []))
+
+has_member : Json × Text → Bool
+  Obj fields, name  ↦ any fields (known, _ ↦ known = name)
+  _, _              ↦ False
+
+law readable_name
+  ∀ parts : List (0‥99).
+      readable_name (join (map parts decimal) "- ") = join (map parts decimal) " "
+
+test readable_name from "crates/forge-engines/tests/catalog/unit.rs"
+  "GPT-6.1 Terra"         ↦ "GPT 6.1 Terra"
+  "GPT-6.2-Sol"           ↦ "GPT 6.2 Sol"
+  "MiMo-V2.6-Flash Free"  ↦ "MiMo V2.6 Flash Free"
+
+law finished
+  ∀ ids : List Text, default_model : Maybe Text.
+      offers_its_default (finished ((new_listing (map ids (id ↦ new_model id id))) {default_model}))
+
+offers_its_default : Listing → Bool
+  listing ↦ listing.default_model ▷ (
+      None    ↦ True;
+      Some id ↦ any listing.models (model ↦ model.id = id))
+
+law context_choices
+  ∀ base, most : 0‥2000000. context_choices Codex base most = (base = 0 ▷ (
+      True  ↦ [];
+      False ↦ [ContextWindow {tokens = base, chosen = None}]
+          ⧺ keep [chosen_window most] (_ ↦ most > base)))
+
+test context_choices from "crates/forge-engines/tests/catalog/unit.rs"
+  (Claude, 1000000, 1000000)  ↦ [
+      ContextWindow {tokens = 1000000, chosen = None},
+      ContextWindow {tokens = 500000, chosen = Some 500000}]
+  (Claude, 200000, 200000)    ↦ [ContextWindow {tokens = 200000, chosen = None}]

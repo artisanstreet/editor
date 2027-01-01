@@ -1,0 +1,149 @@
+gives Checking, state_of, signed_out
+
+use std/data/bytes (lossy_text)
+use std/format/json (Json)
+use std/system/environment
+use std/system/file (LockMode)
+use antigravity/probe as google
+use api/engine
+use api/sign_in
+use credentials/files (engine_key, remove_key)
+use credentials/keychain
+use engine/launching (wanted_args)
+use engine/probe
+use engine/workshop
+use files/guarded
+use files/lock
+use files/private
+use json as json
+use sign_in/opencode
+use sign_in/status
+use text/spacing (is_blank)
+use trouble (reason)
+
+ports Checking = Working, google.Meeting, Vault, Staging
+
+patience = 30000
+
+state_of : Post → Task SignInState needs Checking
+  post ⇒
+    key ← engine_key post.engine post.home
+    ⇒ key ▷ (Some _ ↦ answer key_state; None ↦ asked_state post)
+
+asked_state : Post → Task SignInState needs Checking
+  post ⇒ ⇒ post.engine ▷ (
+      Claude      ↦ reported post ["auth", "status"];
+      Codex       ↦ reported post ["login", "status"];
+      OpenCode    ↦ opencode_state post;
+      Antigravity ↦ antigravity_state post)
+
+unchecked : Post × Text → SignInState
+  post, why ↦ Failed ("Couldn't check the " ⧺ display_name post.engine ⧺ " sign-in: " ⧺ why)
+
+reported : Post × List Text → Task SignInState needs Checking
+  post, args ⇒
+    done ← run_at post args patience ▷ (ran ↦ Reported ran; ✗ why ↦ Unreported why)
+    ⇒ done ▷ (Reported ran ↦ classified post ran; Unreported why ↦ answer (unchecked post why))
+
+Report = Reported Ran ⊎ Unreported Text
+
+classified : Post × Ran → Task SignInState needs read_bytes, Vault
+  post, ran ⇒
+    tier  ← post.engine = Claude ▷ (True ↦ claude_tier post; False ↦ answer None)
+    state = status_in post.engine ran.is_ok ran.output ran.errors tier
+    ⇒ post.engine = Codex ∧ is_nameless state ▷ (True ↦ codex_identity post; False ↦ answer state)
+
+is_nameless : SignInState → Bool
+  SignedIn None _  ↦ True
+  _                ↦ False
+
+json_at : Text → Task (Maybe Json) needs read_bytes
+  path ⇒
+    content ← path @ read_bytes ▷ (content ↦ Some content; ✗ _ ↦ None)
+    ! content ▷ (Some found ↦ json_in (lossy_text found); None ↦ None)
+
+json_in : Text → Maybe Json
+  words ↦ json.read words ▷ (value ↦ Some value; ✗ _ ↦ None)
+
+codex_identity : Post → Task SignInState needs read_bytes
+  post ⇒
+    auth ← json_at (post.home ⧺ "/.codex/auth.json")
+    ! identity_in (auth ▷ (Some value ↦ value; None ↦ Null))
+
+claude_tier : Post → Task (Maybe Text) needs read_bytes, Vault
+  post ⇒
+    path   = post.home ⧺ "/.claude/.credentials.json"
+    exists ← path @ read_bytes ▷ (_ ↦ True; ✗ NoFile _ ↦ False; ✗ _ ↦ True)
+    held   ← exists ▷ (True ↦ json_at path; False ↦ keychain_json post)
+    ! held ▷ (Some value ↦ tier_in value; None ↦ None)
+
+keychain_json : Post → Task (Maybe Json) needs Vault
+  post ⇒
+    secret ← kept_secret post.shop.platform post.home ▷ (✗ _ ↦ None)
+    ! secret ▷ (Some words ↦ json_in words; None ↦ None)
+
+opencode_state : Post → Task SignInState needs Working
+  post ⇒ ⇒ state_at post ▷ (✗ why ↦ unchecked post why)
+
+antigravity_state : Post → Task SignInState needs Checking
+  post ⇒
+    found ← met_antigravity post ▷ (found ↦ Met found; ✗ why ↦ Unmet why)
+    ⇒ found ▷ (
+        Met (google.SignedIn _) ↦ antigravity_account post;
+        Met google.SignedOut    ↦ answer SignedOut;
+        Unmet why               ↦ answer (unchecked post why))
+
+Meeting = Met google.Probed ⊎ Unmet Text
+
+met_antigravity : Post → Task google.Probed ✗ Text needs Checking
+  post ⇒
+    lock    ← locked (usage_lock post.home) SharedLock
+    command ← command_at post (["acp"] ⧺ wanted_args Antigravity post.home)
+    found   ← google.probed command post.home post.shop.version ▷ (
+        found ↦ Met found;
+        ✗ why ↦ Unmet ("talk to Antigravity: " ⧺ why))
+    ← unlocked lock
+    ⇒ found ▷ (Met one ↦ answer one; Unmet why ↦ failed why)
+
+failed : ∀ A. Text → Task A ✗ Text
+  why ⇒ ✗ why
+
+antigravity_account : Post → Task SignInState needs read_bytes
+  post ⇒
+    token ← json_at (post.home ⧺ "/.gemini/antigravity-cli/antigravity-oauth-token")
+    ! SignedIn {
+        account = (token ▷ (Some held ↦ json.text_at held "id_token_email"; None ↦ None)) ▷ (
+            Some email ↦ Some email when ¬ is_blank email;
+            _          ↦ None),
+        plan = None}
+
+signed_out : Post → Task 𝟙 needs Checking
+  post ⇒
+    key ← engine_key post.engine post.home
+    ⇒ key ▷ (
+        Some _ ↦ forgotten_key post;
+        None   ↦ post.engine ▷ (
+            Claude      ↦ told_out post ["auth", "logout"];
+            Codex       ↦ told_out post ["logout"];
+            OpenCode    ↦ opencode_out post;
+            Antigravity ↦ google_out post))
+
+forgotten_key : Post → Task 𝟙 needs Guarding, Staging
+  post ⇒ ⇒ remove_key post.home post.engine ▷ (✗ _ ↦ ())
+
+told_out : Post × List Text → Task 𝟙 needs Working
+  post, args ⇒ ⇒ run_at post args patience ▷ (_ ↦ (); ✗ _ ↦ ())
+
+opencode_out : Post → Task 𝟙 needs Working
+  post ⇒ ⇒ signed_out_at post ▷ (✗ _ ↦ ())
+
+google_out : Post → Task 𝟙 needs Checking
+  post ⇒
+    command ← command_at post (["acp"] ⧺ wanted_args Antigravity post.home)
+    talk    ← google.met command post.shop.version ▷ (talk ↦ Some talk; ✗ _ ↦ None)
+    ⇒ talk ▷ (Some open ↦ asked_out open; None ↦ answer ())
+
+asked_out : Talk → Task 𝟙 needs Probing
+  talk ⇒
+    ← google.called talk 2 "logout" (Obj []) ▷ (_ ↦ (); ✗ _ ↦ ())
+    ⇒ parted talk

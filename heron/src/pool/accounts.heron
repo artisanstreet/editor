@@ -1,0 +1,94 @@
+gives Listing, Marking, Joining, listed_accounts, created, retired, marked_retired, pooling_at,
+    marked, primary_marker, pooled_marker, retired_marker
+
+use std/data/list (sorted)
+use std/encoding/hex (to_hex)
+use std/system/entropy
+use std/system/file (Kind, file_facts, folder_entries, make_folder, make_folders)
+use std/system/path (folder_of)
+use api/engine
+use api/seat
+use distribution/platform (Platform)
+use files/private
+use pool/overlay
+use trouble (reason)
+
+ports Listing = folder_entries, file_facts
+ports Marking = make_folder, file_facts, write, remove
+ports Joining = Sharing, entropy
+
+retired_marker = "retired"
+
+primary_marker : Text → Text
+  folder ↦ folder ⧺ "/primary.excluded"
+
+pooled_marker : Text → Text
+  home ↦ home ⧺ "/excluded"
+
+pooling_at : Text → Task Pooling needs file_facts
+  marker ⇒ ⇒ marker @ file_facts ▷ (_ ↦ Excluded; ✗ _ ↦ Included)
+
+marked : Text × Pooling → Task 𝟙 ✗ Text needs Marking
+  marker, Excluded ⇒
+    ← make_folders (folder_of marker)
+        ▷ (✗ why ✗ "mark " ⧺ marker ⧺ " as excluded in the pool: " ⧺ reason why)
+    ⇒ (marker, "") @ write ▷ (✗ why ✗ "mark " ⧺ marker ⧺ " as excluded in the pool: " ⧺ reason why)
+  marker, Included ⇒ ⇒ marker
+      @ remove
+      ▷ (
+          ✗ NoFile _   ↦ ();
+          ✗ NoFolder _ ↦ ();
+          ✗ why        ✗ "mark " ⧺ marker ⧺ " as included in the pool: " ⧺ reason why)
+
+listed_accounts : Text → Task (List Text) ✗ Text needs Listing
+  folder ⇒
+    entries ← folder
+        @ folder_entries
+        ▷ (
+            ✗ NoFile _   ↦ [];
+            ✗ NoFolder _ ↦ [];
+            ✗ why        ✗ "list the pooled accounts in " ⧺ folder ⧺ ": " ⧺ reason why)
+    ⇒ each_account folder (map entries (name, _ ↦ name)) []
+
+each_account : Text × List Text × List Text → Task (List Text) needs file_facts
+  _, [], found                ⇒ ! sorted found
+  folder, name ∷ rest, found  ⇒
+    home       = folder ⧺ "/" ⧺ name
+    is_folder  ← home @ file_facts ▷ (facts ↦ facts.kind = Folder; ✗ _ ↦ False)
+    is_retired ← home ⧺ "/" ⧺ retired_marker @ file_facts ▷ (_ ↦ True; ✗ _ ↦ False)
+    ⇒ each_account folder rest (is_folder ∧ ¬ is_retired ▷ (True ↦ name ∷ found; False ↦ found))
+
+created : EngineId × Platform × Text × Text → Task (Text × Text) ✗ Text needs Joining
+  engine, platform, folder, primary ⇒
+    drawn ← 6 @ entropy
+    id    = to_hex drawn
+    home  = folder ⧺ "/" ⧺ id
+    ← make_folders home
+        ▷ (✗ why ✗
+            "create the " ⧺ display_name engine ⧺ " account folder " ⧺ home ⧺ ": " ⧺ reason why)
+    ← shared engine platform primary home
+        ▷ (✗ why ✗
+            "link the new " ⧺ display_name engine ⧺ " account to the shared configuration: " ⧺ why)
+    ! (id, home)
+
+retired : EngineId × Platform × Text × Text → Task 𝟙 ✗ Text needs Staging
+  engine, platform, account, home ⇒
+    ← each_removed engine account
+        (map (private_entries engine) (name ↦ config_folder engine platform home ⧺ "/" ⧺ name))
+    ⇒ marked_retired engine account home
+
+each_removed : EngineId × Text × List Text → Task 𝟙 ✗ Text needs remove
+  _, _, []                      ⇒ ! ()
+  engine, account, path ∷ rest  ⇒
+    ← path
+        @ remove
+        ▷ (
+            ✗ NoFile _   ↦ ();
+            ✗ NoFolder _ ↦ ();
+            ✗ why        ✗ "remove the " ⧺ display_name engine ⧺ " credential " ⧺ path
+                ⧺ " of account " ⧺ account ⧺ ": " ⧺ reason why)
+    ⇒ each_removed engine account rest
+
+marked_retired : EngineId × Text × Text → Task 𝟙 ✗ Text needs Staging
+  engine, account, home ⇒ ⇒ stored_private (home ⧺ "/" ⧺ retired_marker) (bytes "")
+      ▷ (✗ why ✗ "mark the " ⧺ display_name engine ⧺ " account " ⧺ account ⧺ " as removed: " ⧺ why)

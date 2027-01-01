@@ -1,0 +1,84 @@
+gives Guarding, guarded, read_capped, removed
+
+use std/system/file (FileFacts, Kind, link_facts)
+use std/system/path (file_name, folder_of)
+use trouble (reason)
+
+ports Guarding = link_facts, read_bytes
+
+guarded : Text × Text → Task Text ✗ Text needs link_facts
+  home, relative ⇒
+    path = home ⧺ "/" ⧺ relative
+    ← each_checked path (root_of home)
+    ! path
+
+root_of : Text → Text
+  home ↦ engines_above home ▷ (Some folder ↦ folder; None ↦ home)
+
+engines_above : Text → Maybe Text
+  shrinks path ↦ #(bytes path)
+  path  ↦ Some path                        when file_name path = "engines"
+  path  ↦ engines_above (folder_of path)   when #(bytes (folder_of path)) < #(bytes path)
+  _     ↦ None
+
+each_checked : Text × Text → Task 𝟙 ✗ Text needs link_facts
+  shrinks path, _ ↦ #(bytes path)
+  path, root  ⇒
+    ← checked path
+    above = folder_of path
+    ⇒ path = root ∨ #(bytes above) ≥ #(bytes path) ▷ (
+        True  ↦ answer ();
+        False ↦ each_checked above root)
+
+Look = Seen FileFacts ⊎ Nothing ⊎ Unseen Text
+
+checked : Text → Task 𝟙 ✗ Text needs link_facts
+  path ⇒
+    look ← looked_at path
+    ⇒ look ▷ (
+        Nothing    ↦ answer ();
+        Seen facts ↦ is_linked facts ▷ (
+            True  ↦ refused ("leave linked or special file " ⧺ path ⧺ " alone");
+            False ↦ answer ());
+        Unseen why ↦ refused ("inspect the engine login at " ⧺ path ⧺ ": " ⧺ why))
+
+looked_at : Text → Task Look needs link_facts
+  path ⇒ ⇒ path
+      @ link_facts
+      ▷ (facts ↦ Seen facts; ✗ NoFile _ ↦ Nothing; ✗ why ↦ Unseen (reason why))
+
+refused : ∀ A. Text → Task A ✗ Text
+  why ⇒ ✗ why
+
+is_linked : FileFacts → Bool
+  facts ↦ facts.kind ▷ (Plain ↦ facts.links ≠ 1; Folder ↦ False; _ ↦ True)
+
+Found = Kept (Array Byte) ⊎ Missing ⊎ Unread Text
+
+read_capped : Text × Text × ℤ → Task (Maybe (Array Byte)) ✗ Text needs Guarding
+  home, relative, most ⇒
+    path ← guarded home relative
+    look ← looked_at path
+    ⇒ look ▷ (
+        Nothing    ↦ answer None;
+        Seen facts ↦ facts.size > most ▷ (
+            True  ↦ refused ("the login at " ⧺ path ⧺ " is too large");
+            False ↦ contents path most);
+        Unseen why ↦ refused ("inspect the engine login at " ⧺ path ⧺ ": " ⧺ why))
+
+contents : Text × ℤ → Task (Maybe (Array Byte)) ✗ Text needs read_bytes
+  path, most ⇒
+    found ← path
+        @ read_bytes
+        ▷ (content ↦ Kept content; ✗ NoFile _ ↦ Missing; ✗ why ↦ Unread (reason why))
+    ⇒ found ▷ (
+        Kept content ↦ #content > most ▷ (
+            True  ↦ refused ("the login at " ⧺ path ⧺ " is too large");
+            False ↦ answer (Some content));
+        Missing      ↦ answer None;
+        Unread why   ↦ refused ("inspect the engine login at " ⧺ path ⧺ ": " ⧺ why))
+
+removed : Text → Task 𝟙 ✗ Text needs remove
+  path ⇒ ⇒ path
+      @ remove
+      ▷ (✗ NoFile _ ↦ (); ✗ why ✗ "remove the engine login at " ⧺ path ⧺ ": " ⧺ reason why)

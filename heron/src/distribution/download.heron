@@ -1,0 +1,83 @@
+gives Downloading, Received, progressed, downloaded, verified
+
+use std/encoding/hex (to_hex)
+use std/hash/sha256 as sha256 (Sha256)
+use std/hash/sha512 as sha512 (Sha512)
+use std/system/file (Access, OpenFile, close_file, open_at, sync, write_at)
+use distribution/fetching
+use distribution/progress (Event)
+use distribution/release (Digest)
+use trouble (reason)
+
+port progressed : Event → 𝟙
+
+ports Writing     = open_at, write_at, sync, close_file
+ports Downloading = Fetching, Writing, progressed
+
+Sum = In256 Sha256 ⊎ In512 Sha512
+
+Received = Received {size : ℤ, sum : Sum}
+
+Held = Held {file : OpenFile, path : Text, received : ℤ, told : ℤ, all : Maybe ℤ, sum : Sum}
+
+largest = 1024 * 1024 * 1024
+
+progress_step = 2 * 1024 * 1024
+
+downloaded : Text × Text × Digest → Task Received ✗ Text needs Downloading
+  url, path, digest ⇒
+    streamed ← opened url [] largest ▷ (✗ why ✗ "start the download: " ⧺ why)
+    _        = accepted_size url streamed.size
+    file     ← (path, Fresh) @ open_at ▷ (✗ why ✗ "create " ⧺ path ⧺ ": " ⧺ reason why)
+    ← Moved 0 streamed.size @ progressed
+    held     ← each_part streamed
+            (Held {file, path, received = 0, told = 0, all = streamed.size, sum = new_sum digest})
+            written
+        ▷ (✗ why ✗ "download " ⧺ url ⧺ ": " ⧺ why)
+    ← held.file @ sync ▷ (✗ why ✗ "sync " ⧺ path ⧺ ": " ⧺ reason why)
+    ← held.file @ close_file ▷ (✗ why ✗ "write " ⧺ path ⧺ ": " ⧺ reason why)
+    ← Moved held.received held.all @ progressed
+    ← Arrived @ progressed
+    ! Received {size = held.received, sum = held.sum}
+
+accepted_size : Text × Maybe ℤ → 𝟙 ✗ Text
+  url, Some size  ✗ url ⧺ " is " ⧺ decimal size ⧺ " bytes, more than we accept"
+      when size > largest
+  _, _            ↦ ()
+
+written : Held × Array Byte → Task Held ✗ Text needs write_at, progressed
+  held, content ⇒
+    ← (held.file, held.received, content)
+        @ write_at
+        ▷ (✗ why ✗ "write " ⧺ held.path ⧺ ": " ⧺ reason why)
+    received = held.received + #content
+    is_due   = received - held.told ≥ progress_step
+    ← is_due ▷ (True ↦ told_progress received held.all; False ↦ answer ())
+    ! held {
+        received,
+        told = is_due ▷ (True ↦ received; False ↦ held.told),
+        sum = with_content held.sum content}
+
+told_progress : ℤ × Maybe ℤ → Task 𝟙 needs progressed
+  received, all ⇒ ⇒ Moved received all @ progressed
+
+new_sum : Digest → Sum
+  Sha256 _ _  ↦ In256 sha256.start
+  Sha512 _    ↦ In512 sha512.start
+
+with_content : Sum × Array Byte → Sum
+  In256 sum, content  ↦ In256 (sha256.add sum content)
+  In512 sum, content  ↦ In512 (sha512.add sum content)
+
+verified : Digest × Received → 𝟙 ✗ Text
+  Sha256 _ size, Received received _     ✗
+      "size " ⧺ decimal received ⧺ " does not match the published " ⧺ decimal size
+      when received ≠ size
+  Sha256 hex _, Received _ (In256 sum)   ↦ to_hex (sha256.finish sum) ▷ (got ↦ got = hex ▷ (
+      True  ↦ ();
+      False ✗ "SHA-256 " ⧺ got ⧺ " does not match the published " ⧺ hex))
+  Sha512 wanted, Received _ (In512 sum)  ↦ ()   when wanted = these (sha512.finish sum)
+  _, _  ✗ "SHA-512 does not match the published integrity"
+
+these : Array Byte → Array Byte
+  content ↦ content

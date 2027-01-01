@@ -1,0 +1,86 @@
+gives UsageCadence ⊎, ForecastBasis ⊎, ForecastLatest ⊎, UsageForecast ⊎, UsageWindow ⊎,
+    SpendLine ⊎, UsageSpend ⊎, UsageLimits ⊎, UsageReset ⊎, cadence_name, reset_from, usage_json
+
+use std/format/json (Json)
+use api/fields
+use json as json (fraction)
+
+UsageCadence = Session ⊎ Week ⊎ Month ⊎ Other
+
+ForecastBasis = Pattern ⊎ Pace
+
+ForecastLatest = LatestAt ℤ ⊎ MayLast
+
+UsageForecast = RunsOut {basis : ForecastBasis, likely : ℤ, earliest : ℤ, latest : ForecastLatest}
+              ⊎ Lasts ForecastBasis
+
+UsageWindow = UsageWindow {
+    label : Text,
+    cadence : UsageCadence,
+    scope : Maybe Text,
+    used_percent : F64,
+    resets_at : Maybe ℤ,
+    forecast : Maybe UsageForecast}
+
+SpendLine = SpendLine {label : Text, cost_usd : F64, tokens : ℤ}
+
+UsageSpend = UsageSpend {periods : List SpendLine, models : List SpendLine}
+
+UsageLimits = UsageLimits {windows : List UsageWindow, spend : Maybe UsageSpend, read_at : ℤ}
+
+UsageReset = Ahead ℤ ⊎ AboutNow ⊎ Passed
+
+settles_within = 60 * 60 * 1000
+
+reset_from : ℤ × ℤ → UsageReset
+  resets_at, now  ↦ Ahead (resets_at - now)   when resets_at > now
+  resets_at, now  ↦ AboutNow                  when now - resets_at < settles_within
+  _, _            ↦ Passed
+
+cadence_name : UsageCadence → Text
+  Session  ↦ "session"
+  Week     ↦ "week"
+  Month    ↦ "month"
+  Other    ↦ "other"
+
+basis_name : ForecastBasis → Text
+  Pattern  ↦ "pattern"
+  Pace     ↦ "pace"
+
+usage_json : UsageLimits → Json
+  limits ↦ object [
+      listed "windows" limits.windows window_json,
+      member_if "spend" limits.spend spend_json,
+      count "read_at" limits.read_at]
+
+window_json : UsageWindow → Json
+  window ↦ object [
+      words "label" window.label,
+      words "cadence" (cadence_name window.cadence),
+      known_words "scope" window.scope,
+      [("used_percent", fraction window.used_percent)],
+      known_count "resets_at" window.resets_at,
+      member_if "forecast" window.forecast forecast_json]
+
+forecast_json : UsageForecast → Json
+  Lasts basis                           ↦
+      object [words "kind" "lasts", words "basis" (basis_name basis)]
+  RunsOut basis likely earliest latest  ↦ object [
+      words "kind" "runs_out",
+      words "basis" (basis_name basis),
+      count "likely" likely,
+      count "earliest" earliest,
+      [("latest", latest_json latest)]]
+
+latest_json : ForecastLatest → Json
+  LatestAt at  ↦ object [words "kind" "runs_out", count "at" at]
+  MayLast      ↦ object [words "kind" "may_last"]
+
+spend_json : UsageSpend → Json
+  spend ↦ object [listed "periods" spend.periods line_json, filled "models" spend.models line_json]
+
+line_json : SpendLine → Json
+  line ↦ object [
+      words "label" line.label,
+      [("cost_usd", fraction line.cost_usd)],
+      count "tokens" line.tokens]

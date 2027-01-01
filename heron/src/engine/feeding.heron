@@ -1,0 +1,51 @@
+gives Feeding, fed
+
+use std/system/pipe (Pipe, close_pipe, write_pipe)
+use std/system/process (Command, Ended, Stream)
+use engine/tree
+use trouble (reason)
+
+ports Feeding = Starting, write_pipe
+
+Outcome = Left Ended ⊎ Unfed Text
+
+fed : Command × Array Byte × ℤ → Task (Maybe Ended) ✗ Text needs Feeding
+  command, content, timeout ⇒
+    tree ← started (command {input = Piped, output = Nowhere, errors = Nowhere}) None
+        ▷ (✗ why ✗ "start " ⧺ join command.words " " ⧺ ": " ⧺ reason why)
+    work ← start (swallowed tree content)
+    done ← ended_within work timeout
+    ⇒ done ▷ (True ↦ outcome_of work tree; False ↦ gave_up work tree)
+
+swallowed : Tree × Array Byte → Task Outcome needs Ending, write_pipe
+  tree, content ⇒
+    sent ← tree.engine.input ▷ (Some pipe ↦ poured pipe content; None ↦ answer (Some "no input"))
+    ⇒ sent ▷ (Some why ↦ answer (Unfed why); None ↦ left tree)
+
+poured : Pipe × Array Byte → Task (Maybe Text) needs write_pipe, close_pipe
+  pipe, content ⇒
+    trouble ← (pipe, content) @ write_pipe ▷ (_ ↦ None; ✗ why ↦ Some (reason why))
+    ← pipe @ close_pipe ▷ (✗ _ ↦ ())
+    ! trouble
+
+left : Tree → Task Outcome needs Ending
+  tree ⇒ ⇒ ended tree ▷ (how ↦ Left how; ✗ why ↦ Unfed (reason why))
+
+outcome_of : Running Outcome × Tree → Task (Maybe Ended) ✗ Text needs Ending
+  work, tree ⇒
+    found ← wait work ▷ (✗ _ ↦ Unfed "it stopped")
+    ⇒ found ▷ (Left how ↦ answer (Some how); Unfed why ↦ dropped tree why)
+
+dropped : Tree × Text → Task (Maybe Ended) ✗ Text needs Ending
+  tree, why ⇒
+    ← put_down tree
+    ✗ why
+
+gave_up : Running Outcome × Tree → Task (Maybe Ended) needs Ending
+  work, tree ⇒
+    ← stop work
+    ← put_down tree
+    ! None
+
+put_down : Tree → Task 𝟙 needs Ending
+  tree ⇒ ⇒ killed tree ▷ (_ ↦ (); ✗ _ ↦ ())

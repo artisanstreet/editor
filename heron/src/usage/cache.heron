@@ -1,0 +1,111 @@
+gives Reading ⊎, Last, nothing_read, limits_in, plan_in, due_at, with_attempt, with_reading,
+    with_forecasts, retry_after
+
+use std/data/list (find_first, flat_map)
+use api/plan (PlanReading)
+use api/usage
+
+Reading = Reading {limits : UsageLimits, plan : Maybe PlanReading}
+
+Attempt = Attempt {ended : ℤ, ended_at : ℤ, is_failed : Bool}
+
+Last = Last {good : Maybe Reading, attempt : Maybe Attempt}
+
+usual_wait = 5 * 60 * 1000
+
+retry_after = 60 * 1000
+
+reset_slack = 5 * 1000
+
+nothing_read = Last {good = None, attempt = None}
+
+limits_in : Last → Maybe UsageLimits
+  last ↦ last.good ▷ (Some reading ↦ Some reading.limits; None ↦ None)
+
+plan_in : Last → Maybe PlanReading
+  last ↦ last.good ▷ (Some reading ↦ reading.plan; None ↦ None)
+
+due_at : Last → Maybe ℤ
+  last ↦ last.attempt ▷ (
+      None         ↦ None;
+      Some attempt ↦ Some
+          (attempt.ended
+              + fold (resets_in last) regular (wait, resets_at ↦
+                  shorter wait (wait_for resets_at attempt.ended_at)))
+          where regular = attempt.is_failed ▷ (True ↦ retry_after; False ↦ usual_wait))
+
+resets_in : Last → List ℤ
+  last ↦ limits_in last ▷ (
+      None        ↦ [];
+      Some limits ↦ flat_map limits.windows (window ↦ window.resets_at ▷ (
+          Some at ↦ [at];
+          None    ↦ [])))
+
+wait_for : ℤ × ℤ → Maybe ℤ
+  resets_at, read_at ↦ reset_from resets_at read_at ▷ (
+      Ahead left ↦ Some (left + reset_slack);
+      AboutNow   ↦ Some retry_after;
+      Passed     ↦ None)
+
+shorter : ℤ × Maybe ℤ → ℤ
+  wait, Some other  ↦ other   when other < wait
+  wait, _           ↦ wait
+
+with_attempt : Last × ℤ × ℤ × Bool → Last
+  last, ended, ended_at, is_failed ↦ last {attempt = Some (Attempt {ended, ended_at, is_failed})}
+
+with_reading : Last × Reading × ℤ × ℤ → Last
+  last, reading, ended, ended_at ↦ Last {
+      good = Some (reading {limits = carried (limits_in last) reading.limits}),
+      attempt = Some (Attempt {ended, ended_at, is_failed = False})}
+
+carried : Maybe UsageLimits × UsageLimits → UsageLimits
+  None, fresh      ↦ fresh
+  Some old, fresh  ↦ fresh {
+      windows = map fresh.windows (window ↦ window {
+          forecast = find_first old.windows (known ↦ known.label = window.label) ▷ (
+              Some known ↦ known.forecast;
+              None       ↦ None)})}
+
+with_forecasts : Last × ℤ × List (Maybe UsageForecast) → Last
+  last, read_at, forecasts ↦ last.good ▷ (
+      Some reading ↦ last {good = Some (reading {limits = foreseen reading.limits forecasts})}
+          when reading.limits.read_at = read_at;
+      _            ↦ last)
+
+foreseen : UsageLimits × List (Maybe UsageForecast) → UsageLimits
+  limits, forecasts ↦ limits {windows = each_foreseen limits.windows forecasts}
+
+each_foreseen : List UsageWindow × List (Maybe UsageForecast) → List UsageWindow
+  window ∷ windows, forecast ∷ rest  ↦ window {forecast} ∷ each_foreseen windows rest
+  windows, _                         ↦ windows
+
+law due_at
+  ∀ now : ℕ, ended : ℕ. map
+          [
+              (3600000, False),
+              (30000, False),
+              (30000, True),
+              (-1000, False),
+              (-7200000, False),
+              (-7200000, True)]
+          (apart, is_failed ↦
+              due_at (read_once (now + 7200000 + apart) (now + 7200000) ended is_failed))
+      = map [300000, 35000, 35000, 60000, 300000, 60000] (wait ↦ Some (ended + wait))
+
+read_once : ℤ × ℤ × ℤ × Bool → Last
+  resets_at, ended_at, ended, is_failed ↦ Last {
+      good = Some
+          (Reading {
+              limits = UsageLimits {
+                  windows = [UsageWindow {
+                      label = "Week",
+                      cadence = Week,
+                      scope = None,
+                      used_percent = 94.0,
+                      resets_at = Some resets_at,
+                      forecast = None}],
+                  spend = None,
+                  read_at = ended_at},
+              plan = None}),
+      attempt = Some (Attempt {ended, ended_at, is_failed})}

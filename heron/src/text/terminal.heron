@@ -1,0 +1,63 @@
+gives Terminal ⊎, blank_terminal, shown_on, plain_text
+
+use std/text/text (characters)
+
+Terminal = Showing ⊎ Escaped ⊎ Coded ⊎ Quoted ⊎ Closing
+
+blank_terminal : Terminal = Showing
+
+shown_on : Terminal × Text → Terminal × Text
+  terminal, chunk ↦ fold (characters chunk) (terminal, []) with_char ▷ (terminal, kept ↦
+      (terminal, join (reverse kept) ""))
+
+with_char : (Terminal × List Text) × Char → Terminal × List Text
+  (terminal, kept), c ↦ terminal ▷ (
+      Showing ↦ is_escape c ▷ (
+          True  ↦ (Escaped, kept);
+          False ↦ is_shown c ▷ (True ↦ (Showing, text c ∷ kept); False ↦ (Showing, kept)));
+      Escaped ↦ (after_escape c, kept);
+      Coded   ↦ (code_goes_on c ▷ (True ↦ Coded; False ↦ Showing), kept);
+      Quoted  ↦ (c ▷ ('\u{7}' ↦ Showing; '\u{1b}' ↦ Closing; _ ↦ Quoted), kept);
+      Closing ↦ (c = '\\' ▷ (True ↦ Showing; False ↦ after_escape c), kept))
+
+is_escape : Char → Bool
+  c ↦ c = '\u{1b}'
+
+is_shown : Char → Bool
+  c ↦ c = '\n' ∨ c = '\r' ∨ c = '\t' ∨ ¬ c ∈ '\u{0}'‥'\u{1f}' ∪ '\u{7f}'‥'\u{9f}'
+
+after_escape : Char → Terminal
+  c ↦ c ▷ (
+      '['      ↦ Coded;
+      ']'      ↦ Quoted;
+      'P'      ↦ Quoted;
+      'X'      ↦ Quoted;
+      '^'      ↦ Quoted;
+      '_'      ↦ Quoted;
+      '\u{1b}' ↦ Escaped;
+      _        ↦ c ∈ ' '‥'/' ▷ (True ↦ Escaped; False ↦ Showing))
+
+code_goes_on : Char → Bool
+  c ↦ ¬ c ∈ '@'‥'~'
+
+plain_text : Text → Text
+  words ↦ shown_on blank_terminal words ▷ (_, plain ↦ plain)
+
+law plain_text
+  ∀ before, after : Text, n : 0‥107. plain_text
+          (plain_text before ⧺ "\u{1b}[" ⧺ decimal n ⧺ "m" ⧺ plain_text after)
+      = plain_text before ⧺ plain_text after
+
+law in_two
+  ∀ first, second : Text. in_two first second = plain_text (first ⧺ second)
+
+in_two : Text × Text → Text
+  first, second ↦
+      shown_on blank_terminal first ▷ (terminal, early ↦
+      shown_on terminal second ▷ (_, late ↦ early ⧺ late))
+
+test plain_text from "ECMA-48, 5.4 and 5.6"
+  "a\u{1b}[94mb\u{1b}[0mc"         ↦ "abc"
+  "a\u{1b}]8;;https://x\u{1b}\\b"  ↦ "ab"
+  "a\u{1b}]0;title\u{7}b"          ↦ "ab"
+  "a\u{1b}(Bb"                     ↦ "ab"

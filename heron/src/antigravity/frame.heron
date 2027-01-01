@@ -1,5 +1,5 @@
 gives Frame ⊎, Change ⊎, Call ⊎, Wire ⊎, Part ⊎, Offer ⊎, Property ⊎, Ended ⊎, Spent ⊎,
-    Unreadable ⊎, heard, ended_in, model_in, property_in, config_shape, choice_fault
+    Unreadable ⊎, heard, ended_in, model_in, property_in, config_shape, choice_fault, is_signed_out
 
 use std/data/list (every, find_first, flat_map, range)
 use std/format/json (Json, member)
@@ -98,6 +98,12 @@ call_fields = [
     may "locations" (Listed (Record "Location" [must "path" Words, may "line" Count])),
     may "rawInput" AnyJson,
     may "rawOutput" AnyJson]
+
+sign_in_required = -32000
+
+is_signed_out : Refusal → Bool
+  Refusal (Some code) _  ↦ code = sign_in_required
+  _                      ↦ False
 
 config_shape = Record "ConfigOption" [
     must "id" Words,

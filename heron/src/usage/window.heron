@@ -1,0 +1,29 @@
+gives new_window, percent_from, stamp_at
+
+use std/number/float (equal)
+use std/time/instant (milliseconds_of)
+use std/time/iso8601 (instant_of, read_stamp)
+use api/usage
+
+new_window : Text × UsageCadence × Maybe Text × F64 × Maybe ℤ → UsageWindow
+  label, cadence, scope, used, resets_at ↦ UsageWindow {
+      label,
+      cadence,
+      scope,
+      used_percent = percent_from used,
+      resets_at,
+      forecast = None}
+
+percent_from : F64 → F64
+  used  ↦ 0.0     when used < 0.0
+  used  ↦ 100.0   when used > 100.0
+  used  ↦ used
+
+stamp_at : Text → Maybe ℤ
+  words ↦ read_stamp words ▷ (
+      stamp ↦ instant_of stamp ▷ (Some at ↦ Some (milliseconds_of at); None ↦ None);
+      ✗ _   ↦ None)
+
+law percent_from
+  ∀ used : -500‥500. 0.0 ≤ percent_from (float used) ∧ percent_from (float used) ≤ 100.0
+  ∀ used : 0‥100. equal (percent_from (float used)) (float used)

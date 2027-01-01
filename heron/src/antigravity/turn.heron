@@ -71,8 +71,6 @@ open_timeout = 90000
 
 cancel_grace = 5000
 
-sign_in_required = -32000
-
 sign_in = "Sign in to Antigravity in Settings, then send the message again."
 
 silent = "Antigravity stopped responding for 15 minutes, so Forge stopped the turn."
@@ -224,14 +222,10 @@ heard_calling : Turn × Call × ℤ × frame.Frame × ℤ → Turn
       _                              ↦ turn {backlog = turn.backlog ⧺ [heard]})
 
 unanswered : Turn × Call × Refusal × ℤ → Turn
-  turn, wanted, refusal, now ↦ (wanted, is_signed_out refusal) ▷ (
+  turn, wanted, refusal, now ↦ (wanted, frame.is_signed_out refusal) ▷ (
       (_, True)     ↦ broken turn sign_in;
       (Resume _, _) ↦ call (act turn [Say SessionGone]) Create now;
       _             ↦ broken turn (refused_words (method_of wanted) refusal))
-
-is_signed_out : Refusal → Bool
-  Refusal (Some code) _  ↦ code = sign_in_required
-  _                      ↦ False
 
 refused_words : Text × Refusal → Text
   method, refusal ↦ "Antigravity refused " ⧺ method ⧺ ": "
@@ -391,7 +385,7 @@ prompt_refused : Turn × Refusal → Turn
       False ↦ turn))
 
 refused_outcome : Refusal → Outcome
-  refusal  ↦ Broken {message = sign_in, retry = None}   when is_signed_out refusal
+  refusal  ↦ Broken {message = sign_in, retry = None}   when frame.is_signed_out refusal
   refusal  ↦ Broken {
       message,
       retry = any ["QUOTA_EXHAUSTED", "RESOURCE_EXHAUSTED", "quota"] (mark ↦ holds message mark) ▷ (

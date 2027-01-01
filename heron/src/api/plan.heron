@@ -1,0 +1,133 @@
+gives Plan ⊎, PlanReading ⊎, chatgpt_plan, claude_plan, google_plan, plan_json, plan_in, plan_label,
+    credits
+
+use std/data/list (find_first)
+use std/format/json (Json)
+use std/text/text (holds, lower)
+use json as json (text_at)
+
+Plan = ApiKey ⊎ ClaudeFree ⊎ ClaudePro ⊎ ClaudeMax ⊎ ClaudeUltra ⊎ ClaudeTeam ⊎ ClaudeEnterprise
+     ⊎ ChatGptFree ⊎ ChatGptGo ⊎ ChatGptPlus ⊎ ChatGptPro100 ⊎ ChatGptPro200 ⊎ ChatGptPro500
+     ⊎ ChatGptBusiness ⊎ ChatGptBusinessPremium ⊎ ChatGptEnterprise ⊎ ChatGptEdu ⊎ GoogleFree
+     ⊎ GooglePro ⊎ GoogleUltra ⊎ OpenCodeGo ⊎ OpenCodeZen
+
+PlanReading = Known Plan ⊎ Unrecognised Text
+
+plans : List (Plan × Text × Text) = [
+    (ApiKey, "api_key", "API Key"),
+    (ClaudeFree, "claude_free", "Free Plan"),
+    (ClaudePro, "claude_pro", "Claude Pro"),
+    (ClaudeMax, "claude_max", "Claude Max"),
+    (ClaudeUltra, "claude_ultra", "Claude Ultra"),
+    (ClaudeTeam, "claude_team", "Claude Team"),
+    (ClaudeEnterprise, "claude_enterprise", "Claude Enterprise"),
+    (ChatGptFree, "chatgpt_free", "Free Plan"),
+    (ChatGptGo, "chatgpt_go", "ChatGPT Go"),
+    (ChatGptPlus, "chatgpt_plus", "ChatGPT Plus"),
+    (ChatGptPro100, "chatgpt_pro100", "ChatGPT Pro 100"),
+    (ChatGptPro200, "chatgpt_pro200", "ChatGPT Pro 200"),
+    (ChatGptPro500, "chatgpt_pro500", "ChatGPT Pro 500"),
+    (ChatGptBusiness, "chatgpt_business", "ChatGPT Business"),
+    (ChatGptBusinessPremium, "chatgpt_business_premium", "ChatGPT Business Premium"),
+    (ChatGptEnterprise, "chatgpt_enterprise", "ChatGPT Enterprise"),
+    (ChatGptEdu, "chatgpt_edu", "ChatGPT Edu"),
+    (GoogleFree, "google_free", "Free Plan"),
+    (GooglePro, "google_pro", "Google AI Pro"),
+    (GoogleUltra, "google_ultra", "Google AI Ultra"),
+    (OpenCodeGo, "opencode_go", "OpenCode Go"),
+    (OpenCodeZen, "opencode_zen", "OpenCode Zen")]
+
+plan_name : Plan → Text
+  plan ↦ find_first plans (known, _, _ ↦ known = plan) ▷ (Some (_, name, _) ↦ name; None ↦ "")
+
+plan_label : Plan → Text
+  plan ↦ find_first plans (known, _, _ ↦ known = plan) ▷ (Some (_, _, label) ↦ label; None ↦ "")
+
+plan_named : Text → Maybe Plan
+  name ↦ find_first plans (_, known, _ ↦ known = name) ▷ (
+      Some (plan, _, _) ↦ Some plan;
+      None              ↦ None)
+
+credits : Plan → Maybe ℤ
+  ClaudePro      ↦ Some 20
+  ChatGptPlus    ↦ Some 20
+  ClaudeMax      ↦ Some 100
+  ChatGptPro100  ↦ Some 100
+  ClaudeUltra    ↦ Some 400
+  ChatGptPro200  ↦ Some 400
+  _              ↦ None
+
+chatgpt_plan : Text → PlanReading
+  "free"                         ↦ Known ChatGptFree
+  "go"                           ↦ Known ChatGptGo
+  "plus"                         ↦ Known ChatGptPlus
+  "prolite"                      ↦ Known ChatGptPro100
+  "pro"                          ↦ Known ChatGptPro200
+  "promax"                       ↦ Known ChatGptPro500
+  "self_serve_business_prolite"  ↦ Known ChatGptBusinessPremium
+  "team"                         ↦ Known ChatGptBusiness
+  "business"                     ↦ Known ChatGptBusiness
+  "self_serve_business_usage_based"  ↦ Known ChatGptBusiness
+  "enterprise"                   ↦ Known ChatGptEnterprise
+  "ent26"                        ↦ Known ChatGptEnterprise
+  "enterprise_cbp_automation"    ↦ Known ChatGptEnterprise
+  "enterprise_cbp_usage_based"   ↦ Known ChatGptEnterprise
+  "edu"                          ↦ Known ChatGptEdu
+  "edu_plus"                     ↦ Known ChatGptEdu
+  "edu_pro"                      ↦ Known ChatGptEdu
+  kind                           ↦ Unrecognised kind
+
+claude_plan : Text × Maybe Text → PlanReading
+  subscription, tier ↦ (lower subscription, weight tier) ▷ (
+      ("max", Some plan) ↦ Known plan;
+      ("ultra", _)       ↦ Known ClaudeUltra;
+      ("pro", _)         ↦ Known ClaudePro;
+      ("team", _)        ↦ Known ClaudeTeam;
+      ("enterprise", _)  ↦ Known ClaudeEnterprise;
+      ("free", _)        ↦ Known ClaudeFree;
+      _                  ↦
+          Unrecognised (subscription ⧺ "/" ⧺ (tier ▷ (Some name ↦ name; None ↦ "no tier"))))
+
+weight : Maybe Text → Maybe Plan
+  Some tier  ↦ Some ClaudeUltra   when holds tier "20x"
+  Some tier  ↦ Some ClaudeMax     when holds tier "5x"
+  _          ↦ None
+
+google_plan : Text → PlanReading
+  "g1-ultra-tier"  ↦ Known GoogleUltra
+  "g1-pro-tier"    ↦ Known GooglePro
+  "free-tier"      ↦ Known GoogleFree
+  tier             ↦ Unrecognised tier
+
+plan_json : PlanReading → Json
+  Known plan        ↦ Obj [("kind", Str "known"), ("plan", Str (plan_name plan))]
+  Unrecognised raw  ↦ Obj [("kind", Str "unrecognised"), ("raw", Str raw)]
+
+plan_in : Json → Maybe PlanReading
+  value ↦ text_at value "kind" ▷ (
+      Some "known"        ↦ (text_at value "plan" ▷ (Some name ↦ plan_named name; None ↦ None)) ▷ (
+          Some plan ↦ Some (Known plan);
+          None      ↦ None);
+      Some "unrecognised" ↦ text_at value "raw" ▷ (Some raw ↦ Some (Unrecognised raw); None ↦ None);
+      _                   ↦ None)
+
+law plan_in
+  ∀ n : 0‥21. (find_first (map plans (plan, _, _ ↦ plan)) (plan ↦ plan_rank plan = n)) ▷ (
+      Some plan ↦ plan_in (plan_json (Known plan)) = Some (Known plan);
+      None      ↦ False)
+  ∀ raw : Text. plan_in (plan_json (Unrecognised raw)) = Some (Unrecognised raw)
+
+plan_rank : Plan → ℤ
+  plan ↦ rank_in (map plans (known, _, _ ↦ known)) plan 0
+
+rank_in : List Plan × Plan × ℤ → ℤ
+  [], _, _              ↦ -1
+  one ∷ rest, plan, at  ↦ one = plan ▷ (True ↦ at; False ↦ rank_in rest plan (at + 1))
+
+test claude_plan from "crates/forge-engines/tests/plan/unit.rs"
+  ("max", Some "default_claude_max_20x")  ↦ Known ClaudeUltra
+  ("max", Some "default_claude_max_5x")   ↦ Known ClaudeMax
+  ("pro", None)                           ↦ Known ClaudePro
+  ("max", None)                           ↦ Unrecognised "max/no tier"
+  ("max", Some "default_claude_max_50x")  ↦ Unrecognised "max/default_claude_max_50x"
+  ("mystery", None)                       ↦ Unrecognised "mystery/no tier"

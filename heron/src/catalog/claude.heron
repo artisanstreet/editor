@@ -1,0 +1,170 @@
+gives merged, served_models, commands_in
+
+use std/data/list (any, find_first, flat_map, take, unique_by)
+use std/data/map as maps
+use std/format/json (Json)
+use api/engine
+use api/model
+use catalog/listing
+use event (SlashCommand)
+use json as json (at, count_at, items_at, text_at)
+
+fast = "fast"
+
+merged : Maybe Json × Maybe Json × ℤ → Listing
+  published, served, now ↦ new_listing
+      (unique_by
+          (flat_map rows (row ↦ model_from row account now ▷ (Some model ↦ [model]; None ↦ [])))
+          (model ↦ model.id))
+      where account = served ▷ (Some value ↦ served_models value; None ↦ []),
+            known   = published ▷ (Some value ↦ published_models value; None ↦ []),
+            rows    = account ▷ ([] ↦ known; _ ↦ completed account known)
+
+completed : List Json × List Json → List Json
+  account, known ↦ map account (row ↦ id_of row ▷ (
+      Some id ↦ maps.find index id ▷ (Some base ↦ overlaid base row; None ↦ row);
+      None    ↦ row))
+      where index = maps.map_from (flat_map known (row ↦ id_of row ▷ (
+                Some id ↦ [(id, row)];
+                None    ↦ [])))
+
+overlaid : Json × Json → Json
+  Obj base, Obj row  ↦ Obj (keep base (name, _ ↦ ¬ any row (other, _ ↦ other = name)) ⧺ row)
+  _, row             ↦ row
+
+id_of : Json → Maybe Text
+  row ↦ text_at row "id"
+
+served_models : Json → List Json
+  value ↦ text_at catalog "surface" = Some "cc" ∧ text_at config "id" = Some "cc" ▷ (
+      True  ↦ items_at config "models" ▷ (Some rows ↦ take rows most_models; None ↦ []);
+      False ↦ [])
+      where catalog = at value "catalog",
+            config  = at catalog "config"
+
+published_models : Json → List Json
+  value ↦ take
+      (items_at (inner value ["surfaces", "cc"]) "model_selector_config" ▷ (
+          None         ↦ [];
+          Some configs ↦ flat_map configs (config ↦ text_at config "id" = Some "cc" ▷ (
+              False ↦ [];
+              True  ↦ items_at config "models" ▷ (Some rows ↦ rows; None ↦ [])))))
+      most_models
+
+model_from : Json × List Json × ℤ → Maybe Model
+  row, account, now ↦ id_of row ▷ (
+      None    ↦ None;
+      Some id ↦ Some (described id row (find_first account (one ↦ id_of one = Some id)) now)
+          when id ≠ "" ∧ is_offered row;
+      _       ↦ None)
+
+is_offered : Json → Bool
+  row ↦ items_at row "offered_on" ▷ (
+      None          ↦ True;
+      Some surfaces ↦ any surfaces (surface ↦ surface = Str "first_party"))
+
+described : Text × Json × Maybe Json × ℤ → Model
+  id, row, account, now ↦ (new_model id (text_at row "name" ▷ (Some name ↦ name; None ↦ id))) {
+      evidence = evidence_of row ["id", "name", "thinking", "runtime", "fast_mode"]
+          (inner row ["capabilities", "mm_images"]) (field ↦ source_of account field) now,
+      description = told_at row "description",
+      efforts,
+      default_effort = (recommended options ▷ (
+              Some effort ↦ Some effort;
+              None        ↦ text_at (at row "runtime") "default_effort"))
+          ▷ (Some effort ↦ Some effort when any efforts (known ↦ known = effort); _ ↦ None),
+      effort_notes = flat_map options note_in,
+      context_windows = window ▷ (Some base ↦ context_choices Claude base base; None ↦ []),
+      context_window = window,
+      supports_images = inner row ["capabilities", "mm_images"] = Flag True,
+      speeds = speeds_in (at row "fast_mode")}
+      where options = effort_options (at row "thinking"),
+            efforts = flat_map options (option ↦ id_of option ▷ (
+                Some effort ↦ [effort];
+                None        ↦ [])),
+            window  = count_at (at row "runtime") "max_input_tokens"
+
+source_of : Maybe Json × Text → Text
+  account, field ↦ account ▷ (
+      Some row ↦ has_field row (field ▷ ("images" ↦ "capabilities"; name ↦ name)) ▷ (
+          True  ↦ "claude.account_catalog_cache";
+          False ↦ "claude.published_catalog");
+      None     ↦ "claude.published_catalog")
+
+has_field : Json × Text → Bool
+  Obj fields, name  ↦ any fields (known, _ ↦ known = name)
+  _, _              ↦ False
+
+effort_options : Json → List Json
+  thinking ↦ text_at thinking "type" = Some "none" ▷ (
+      True  ↦ [];
+      False ↦ items_at thinking "effort_options" ▷ (Some options ↦ options; None ↦ []))
+
+recommended : List Json → Maybe Text
+  options ↦ flat_map options (option ↦ text_at (at option "badge") "message" ▷ (
+          Some "Recommended" ↦ id_if_any option;
+          Some "Default"     ↦ id_if_any option;
+          _                  ↦ []))
+      ▷ (effort ∷ _ ↦ Some effort; [] ↦ None)
+
+id_if_any : Json → List Text
+  option ↦ id_of option ▷ (Some id ↦ [id]; None ↦ [])
+
+note_in : Json → List EffortNote
+  option ↦ (id_of option, description, advisory) ▷ (
+      (None, _, _)        ↦ [];
+      (_, None, None)     ↦ [];
+      (Some effort, _, _) ↦ [EffortNote {is_special = False, effort, description, advisory}])
+      where badge       = at option "badge",
+            description = told_at option "description" ▷ (
+                Some words ↦ Some words;
+                None       ↦ told_at (at option "tooltip") "content"),
+            advisory    = text_at badge "variant" = Some "warning" ▷ (
+                True  ↦ told_at badge "message";
+                False ↦ None)
+
+speeds_in : Json → List Speed
+  mode ↦ (items_at mode "options" ▷ (
+          Some options ↦ find_first options (option ↦ id_of option = Some fast);
+          None         ↦ None))
+      ▷ (
+          None        ↦ [];
+          Some option ↦ [
+              standard,
+              Speed {
+                  id = fast,
+                  label = told_at option "selector_label" ▷ (
+                      Some label ↦ label;
+                      None       ↦ told_at option "name" ▷ (Some label ↦ label; None ↦ "Fast")),
+                  description = None,
+                  is_default = False}])
+
+commands_in : Json → List SlashCommand
+  Arr rows  ↦ flat_map rows (row ↦ text_at row "name" ▷ (
+      None      ↦ [];
+      Some name ↦ [SlashCommand {
+          name,
+          description = told_at row "description" ▷ (Some words ↦ words; None ↦ ""),
+          hint = told_at row "argumentHint"}]))
+  _         ↦ []
+
+law merged
+  ∀ ids : List Text, extra : List Text. map
+          (merged (Some (published_as ids)) (Some (served_as (ids ⧺ extra))) 0).models
+          (model ↦ model.id)
+      = unique_by (keep (ids ⧺ extra) (id ↦ id ≠ "")) (id ↦ id)
+
+published_as : List Text → Json
+  ids ↦ Obj [(
+      "surfaces",
+      Obj [(
+          "cc",
+          Obj [("model_selector_config", Arr [Obj [("id", Str "cc"), ("models", rows_as ids)]])])])]
+
+served_as : List Text → Json
+  ids ↦ Obj [(
+      "catalog",
+      Obj [("surface", Str "cc"), ("config", Obj [("id", Str "cc"), ("models", rows_as ids)])])]
+
+rows_as : List Text → Json
+  ids ↦ Arr (map ids (id ↦ Obj [("id", Str id)]))

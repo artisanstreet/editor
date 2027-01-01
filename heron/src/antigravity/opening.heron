@@ -1,5 +1,5 @@
 gives Opening ⊎, Server ⊎, opened_in, configured_in, wanted_option, with_current, levels_in,
-    has_fixed_effort, greeting, opening_params
+    has_fixed_effort, is_of, is_orchestrator, fixed_level, rows_in, greeting, opening_params
 
 use std/data/list (any, find_first, flat_map)
 use std/format/json (Json)
@@ -8,7 +8,12 @@ use antigravity/frame (choice_fault, config_shape, model_in)
 use json as json (at, items_at, text_at, with_member)
 use shape
 
-Opening = Opening {session : Maybe Text, mode : Maybe Text, modes : List Text, options : List Json}
+Opening = Opening {
+    session : Maybe Text,
+    mode : Maybe Text,
+    modes : List Text,
+    options : List Json,
+    model_ids : List Text}
 
 Server = Local {name : Text, command : Text, args : List Text, environment : List (Text × Text)}
        ⊎ Remote {name : Text, url : Text, is_sse : Bool, headers : List (Text × Text)}
@@ -33,7 +38,9 @@ opened_in : Json → Opening ✗ Text
       modes = flat_map (rows_in (at opened "modes") "availableModes") (mode ↦ text_at mode "id" ▷ (
           Some id ↦ [id];
           None    ↦ [])),
-      options = with_known_choices (rows_in opened "configOptions")})
+      options = with_known_choices (rows_in opened "configOptions"),
+      model_ids = flat_map (rows_in (at opened "models") "availableModels") (model ↦
+          text_at model "modelId" ▷ (Some id ↦ [id]; None ↦ []))})
 
 configured_in : Json → Maybe (List Json) ✗ Text
   answer ↦ fitted answer configured_shape ▷ (configured ↦ items_at configured "configOptions" ▷ (
@@ -78,8 +85,11 @@ levels_in : List Json → List Text
 
 has_fixed_effort : List Json × List Text → Bool
   options, levels ↦ model_in (Arr options) ▷ (
-      Some model ↦ ¬ is_orchestrator model ∧ any levels (level ↦ ends_with model ("-" ⧺ level));
+      Some model ↦ ¬ is_orchestrator model ∧ fixed_level model levels ≠ None;
       None       ↦ False)
+
+fixed_level : Text × List Text → Maybe Text
+  model, levels ↦ find_first levels (level ↦ ends_with model ("-" ⧺ level))
 
 is_orchestrator : Text → Bool
   model ↦ starts_with model "gemini-" ∧ any (split model "-") (word ↦ word = "orchestrator")

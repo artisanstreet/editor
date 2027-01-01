@@ -1,0 +1,206 @@
+gives Letter ⊎, LoggingIn, prompt_seen, logged_in, key_saved
+
+use std/data/bytes (lossy_text)
+use std/system/clock (steady_time)
+use std/system/file (LockMode)
+use std/system/pipe (Pipe, read_pipe, write_pipe)
+use std/system/process (Command, Ended, Stream)
+use api/engine
+use credentials/denied
+use credentials/files
+use credentials/login as logins (key_login)
+use credentials/opencode as opencode
+use distribution/spec
+use engine/feeding
+use engine/launching (wanted_args)
+use engine/tree
+use engine/workshop
+use files/lock
+use sign_in/prompt
+use text/spacing (trimmed)
+use trouble (reason)
+
+port prompt_seen : Prompt → 𝟙
+
+ports LoggingIn = opencode.Holding, Keeping, read_pipe, prompt_seen
+
+Letter = Coded {code : Text, told : Mailbox (Maybe Text)} ⊎ Said Text ⊎ Silent ⊎ Left Ended ⊎ Lost
+
+patience = 15 * 60 * 1000
+
+key_patience = 30000
+
+last_words = 1000
+
+Login = Login {
+    post : Post,
+    tree : Tree,
+    box : Mailbox Letter,
+    reading : Reading,
+    until : ℤ,
+    open : ℤ}
+
+now_in : 𝟙 → Task ℤ needs steady_time
+  () ⇒
+    now ← () @ steady_time
+    ! now / 1000000
+
+logged_in : Post × Mailbox Letter → Task 𝟙 ✗ Text needs LoggingIn
+  post, box ⇒
+    lock    ← locked (usage_lock post.home) SharedLock
+        ▷ (✗ why ✗ "share the usage lock of " ⧺ display_name post.engine ⧺ ": " ⧺ why)
+    args    = (spec post.engine post.shop.platform).device_login
+    command ← command_at post (args ⧺ wanted_args post.engine post.home)
+    tree    ← started (quiet_browser command) None
+        ▷ (✗ why ✗ "start " ⧺ display_name post.engine ⧺ " " ⧺ join args " " ⧺ ": start "
+            ⧺ post.binary ⧺ ": " ⧺ reason why)
+    spoken  ← start (pumping box tree.engine.output)
+    warned  ← start (pumping box tree.engine.errors)
+    leaving ← start (watching_exit box tree)
+    now     ← now_in ()
+    trouble ← following (Login {
+        post,
+        tree,
+        box,
+        reading = no_reading,
+        until = now + patience,
+        open = 2})
+    ← stop spoken
+    ← stop warned
+    ← stop leaving
+    ← unlocked lock
+    ⇒ trouble ▷ (None ↦ answer (); Some why ↦ failed why)
+
+failed : ∀ A. Text → Task A ✗ Text
+  why ⇒ ✗ why
+
+quiet_browser : Command → Command
+  command ↦ command {
+      input = Piped,
+      environment = command.environment ▷ (
+          Some rows ↦ Some
+              (keep rows (name, _ ↦ name ≠ "BROWSER" ∧ name ≠ "NO_OPEN_BROWSER")
+                  ⧺ [("NO_OPEN_BROWSER", "1"), ("BROWSER", "true")]);
+          None      ↦ None)}
+
+pumping : Mailbox Letter × Maybe Pipe → Task 𝟙 needs read_pipe
+  box, None       ⇒ ⇒ post box Silent
+  box, Some pipe  ⇒
+    more ← pipe @ read_pipe ▷ (✗ _ ↦ None)
+    ← more ▷ (Some part ↦ post box (Said (lossy_text part)); None ↦ answer ())
+    ⇒ pumping box (more ▷ (Some _ ↦ Some pipe; None ↦ None))
+
+watching_exit : Mailbox Letter × Tree → Task 𝟙 needs Ending
+  box, tree ⇒
+    how ← ended tree ▷ (how ↦ Left how; ✗ _ ↦ Lost)
+    ⇒ post box how
+
+following : Login → Task (Maybe Text) needs write_pipe, steady_time, prompt_seen, Ending
+  login ⇒
+    now   ← now_in ()
+    found ← login.until > now ▷ (
+        True  ↦ letters_within login.box (login.until - now);
+        False ↦ answer [])
+    ⇒ found ▷ ([] ↦ too_late login; _ ↦ each_followed login found)
+
+too_late : Login → Task (Maybe Text) needs Ending
+  login ⇒
+    ← killed login.tree ▷ (_ ↦ (); ✗ _ ↦ ())
+    ! Some (display_name login.post.engine ⧺ " sign-in timed out")
+
+each_followed : Login × List Letter → Task (Maybe Text)
+    needs write_pipe, steady_time, prompt_seen, Ending
+  login, []              ⇒ ⇒ following login
+  login, letter ∷ later  ⇒ ⇒ letter ▷ (
+      Said words      ↦ read_further login words later;
+      Silent          ↦ each_followed (login {open = login.open - 1}) later;
+      Coded code told ↦ code_sent login code told later;
+      Left (Exited 0) ↦ answer None;
+      Left _          ↦ last_heard login later;
+      Lost            ↦
+          answer (Some ("wait for the " ⧺ display_name login.post.engine ⧺ " sign-in")))
+
+read_further : Login × Text × List Letter → Task (Maybe Text)
+    needs write_pipe, steady_time, prompt_seen, Ending
+  login, words, later ⇒
+    (reading, news) = read_on login.reading words
+    ← news ▷ (Some prompt ↦ prompt @ prompt_seen; None ↦ answer ())
+    ⇒ each_followed (login {reading}) later
+
+code_sent : Login × Text × Mailbox (Maybe Text) × List Letter → Task (Maybe Text)
+    needs write_pipe, steady_time, prompt_seen, Ending
+  login, code, told, later ⇒
+    trouble ← login.tree.engine.input ▷ (
+        Some pipe ↦ typed pipe (trimmed code ⧺ "\n") login.post.engine;
+        None      ↦ answer
+            (Some ("the " ⧺ display_name login.post.engine ⧺ " sign-in no longer accepts input")))
+    ← post told trouble
+    ⇒ each_followed login later
+
+typed : Pipe × Text × EngineId → Task (Maybe Text) needs write_pipe
+  pipe, words, engine ⇒ ⇒ (pipe, bytes words)
+      @ write_pipe
+      ▷ (
+          _     ↦ None;
+          ✗ why ↦ Some ("send the code to the " ⧺ display_name engine ⧺ " sign-in: " ⧺ reason why))
+
+last_heard : Login × List Letter → Task (Maybe Text) needs steady_time
+  login, later ⇒
+    now ← now_in ()
+    ⇒ draining login later (now + last_words)
+
+draining : Login × List Letter × ℤ → Task (Maybe Text) needs steady_time
+  login, [], until   when login.open > 0 ⇒
+    now   ← now_in ()
+    found ← until > now ▷ (True ↦ letters_within login.box (until - now); False ↦ answer [])
+    ⇒ found ▷ ([] ↦ answer (Some (failure login)); _ ↦ draining login found until)
+  login, [], _                  ⇒ ! Some (failure login)
+  login, letter ∷ later, until  ⇒ ⇒ letter ▷ (
+      Said words ↦
+          read_on login.reading words ▷ (reading, _ ↦ draining (login {reading}) later until);
+      Silent     ↦ draining (login {open = login.open - 1}) later until;
+      _          ↦ draining login later until)
+
+failure : Login → Text
+  login ↦ display_name login.post.engine ⧺ " sign-in failed: " ⧺ failure_in login.reading
+
+key_saved : Post × Text → Task 𝟙 ✗ Text needs LoggingIn
+  post, key ⇒
+    lock    ← locked (usage_lock post.home) SharedLock
+        ▷ (✗ why ✗ "share the usage lock of " ⧺ display_name post.engine ⧺ ": " ⧺ why)
+    trouble ← post.engine ▷ (
+        Codex    ↦ codex_key post key;
+        OpenCode ↦ opencode_key post key;
+        _        ↦ stored_key post key)
+    ← unlocked lock
+    ⇒ trouble ▷ (None ↦ answer (); Some why ↦ failed why)
+
+told_trouble : Denied → Maybe Text
+  why ↦ Some ("save the engine API key: " ⧺ denied_words why)
+
+opencode_key : Post × Text → Task (Maybe Text) needs opencode.Holding
+  post, key ⇒ ⇒ opencode.set_opencode_key post key ▷ (_ ↦ None; ✗ why ↦ told_trouble why)
+
+stored_key : Post × Text → Task (Maybe Text) needs Keeping
+  post, key ⇒ ⇒ key_login post.engine key ▷ (
+      login ↦ save_key post login;
+      ✗ why ↦ answer (told_trouble why))
+
+save_key : Post × logins.Login → Task (Maybe Text) needs Keeping
+  post, login ⇒ ⇒ save post.shop.platform post.home login ▷ (_ ↦ None; ✗ why ↦ told_trouble why)
+
+codex_key : Post × Text → Task (Maybe Text) needs Working, Feeding
+  post, key ⇒
+    command ← command_at post ["login", "--with-api-key"]
+    how     ← fed command (bytes key) key_patience ▷ (how ↦ Fed how; ✗ why ↦ Unfed why)
+    ! how ▷ (
+        Fed (Some (Exited 0)) ↦ None;
+        Fed (Some how)        ↦ Some ("codex did not accept the API key (" ⧺ exit_words how ⧺ ")");
+        Fed None              ↦ Some "codex API key sign-in timed out";
+        Unfed why             ↦ Some ("send the API key to the codex sign-in: " ⧺ why))
+
+Handing = Fed (Maybe Ended) ⊎ Unfed Text
+
+exit_words : Ended → Text
+  Exited number  ↦ "exit status: " ⧺ decimal number
+  Killed number  ↦ "signal: " ⧺ decimal number

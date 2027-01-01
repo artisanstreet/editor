@@ -1,0 +1,140 @@
+gives Week ⊎, Candidate ⊎, Activity ⊎, Binding ⊎, MoveReason ⊎, Decision ⊎, decide, seat_after
+
+use std/data/list (find_first)
+use api/seat
+
+Week = Unstarted ⊎ Started {used : F64, resets_at : ℤ}
+
+Candidate = Candidate {seat : Seat, week : Week, session_used : F64, resting_until : Maybe ℤ}
+
+Activity = Busy ⊎ IdleSince ℤ
+
+Binding = Binding {seat : Seat, activity : Activity}
+
+MoveReason = Unbound ⊎ Unavailable ⊎ ColdAndExpiringSooner
+
+Decision = Stay Seat ⊎ Move Seat MoveReason ⊎ Exhausted
+
+hour = 60 * 60 * 1000
+
+stays_warm = hour
+
+reset_margin = hour
+
+session_headroom = 95.0
+
+spent = 100.0
+
+can_continue : Candidate × ℤ → Bool
+  candidate, now ↦ candidate.session_used < spent
+      ∧ (candidate.resting_until ▷ (Some until ↦ until ≤ now; None ↦ True))
+      ∧ (candidate.week ▷ (Started used _ ↦ used < spent; Unstarted ↦ True))
+
+can_start : Candidate × ℤ → Bool
+  candidate, now ↦ can_continue candidate now ∧ candidate.session_used < session_headroom
+
+deadline : Candidate → Maybe ℤ
+  candidate ↦ candidate.week ▷ (Started _ at ↦ Some at; Unstarted ↦ None)
+
+is_sooner : Maybe ℤ × Maybe ℤ → Bool
+  Some a, Some b  ↦ a < b
+  Some _, None    ↦ True
+  None, _         ↦ False
+
+soonest : List Candidate → Maybe Candidate
+  []            ↦ None
+  first ∷ rest  ↦ Some (fold rest first (best, other ↦
+      is_sooner (deadline other) (deadline best) ▷ (True ↦ other; False ↦ best)))
+
+is_warm : Binding × ℤ → Bool
+  binding, now ↦ binding.activity ▷ (Busy ↦ True; IdleSince since ↦ now - since < stays_warm)
+
+decide : Maybe Binding × List Candidate × ℤ → Decision
+  binding, candidates, now ↦ (binding, kept_seat binding candidates now) ▷ (
+      (Some bound, Some current) ↦ is_warm bound now ▷ (
+          True  ↦ Stay current.seat;
+          False ↦ cooled current fresh);
+      _                          ↦ seated binding (fresh ▷ (
+          Some found ↦ Some found;
+          None       ↦ soonest (keep candidates (one ↦ can_continue one now)))))
+      where fresh = soonest (keep candidates (one ↦ can_start one now))
+
+kept_seat : Maybe Binding × List Candidate × ℤ → Maybe Candidate
+  None, _, _                     ↦ None
+  Some binding, candidates, now  ↦ find_first candidates (one ↦ one.seat = binding.seat) ▷ (
+      Some found ↦ Some found when can_continue found now;
+      _          ↦ None)
+
+cooled : Candidate × Maybe Candidate → Decision
+  current, Some other  ↦ Move other.seat ColdAndExpiringSooner
+      when other.seat ≠ current.seat ∧ is_sooner (later (deadline other)) (deadline current)
+  current, _           ↦ Stay current.seat
+
+later : Maybe ℤ → Maybe ℤ
+  Some at  ↦ Some (at + reset_margin)
+  None     ↦ None
+
+seated : Maybe Binding × Maybe Candidate → Decision
+  _, None                   ↦ Exhausted
+  None, Some found          ↦ Move found.seat Unbound
+  Some binding, Some found  ↦ binding.seat = found.seat ▷ (
+      True  ↦ Stay found.seat;
+      False ↦ Move found.seat Unavailable)
+
+seat_after : Decision × Maybe Binding → Seat
+  Stay seat, _             ↦ seat
+  Move seat _, _           ↦ seat
+  Exhausted, Some binding  ↦ binding.seat
+  Exhausted, None          ↦ Primary
+
+test choice from "crates/forge-engines/tests/pool/schedule.rs"
+  (None, used 10 30 120, used 10 80 20, 0)           ↦ "pro: unbound"
+  (None, used 97 40 100, unstarted, 0)               ↦ "pro: unbound"
+  (None, used 10 40 100, unstarted, 0)               ↦ "main: unbound"
+  (Some Busy, used 99 50 120, used 0 10 2, 0)        ↦ "main"
+  (Some (idle 0), used 99 50 120, used 0 10 2, 0)    ↦ "main"
+  (Some (idle 2), used 10 50 120, used 0 10 6, 0)    ↦ "pro: sooner"
+  (Some (idle 3), used 10 50 20, used 0 10 20, 0)    ↦ "main"
+  (Some Busy, used 100 60 4, used 20 30 50, 0)       ↦ "pro: unavailable"
+  (Some Busy, resting 1, used 20 30 50, 0)           ↦ "pro: unavailable"
+  (Some Busy, resting 1, used 20 30 50, 1)           ↦ "main"
+  (Some (idle 1), used 100 60 4, used 20 100 50, 0)  ↦ "main: exhausted"
+
+law choice
+  ∀ session, week : 0‥94, ahead : 2‥200, more : 2‥200.
+      choice (Some (idle 1)) (used session week (ahead + more)) (used session week ahead) 0
+          = "pro: sooner"
+  ∀ session, week : 0‥94, ahead : 1‥200, more : 0‥1.
+      choice (Some (idle 1)) (used session week (ahead + more)) (used session week ahead) 0 = "main"
+
+choice : Maybe Activity × Candidate × Candidate × ℤ → Text
+  activity, main, pro, later ↦ seat_name (seat_after decision binding)
+      ⧺ (decision ▷ (
+          Stay _                       ↦ "";
+          Move _ Unbound               ↦ ": unbound";
+          Move _ Unavailable           ↦ ": unavailable";
+          Move _ ColdAndExpiringSooner ↦ ": sooner";
+          Exhausted                    ↦ ": exhausted"))
+      where binding  = activity ▷ (
+                Some activity ↦ Some (Binding {seat = Primary, activity});
+                None          ↦ None),
+            decision = decide binding [main, pro {seat = Pooled "pro"}] (later * hour)
+
+seat_name : Seat → Text
+  Primary      ↦ "main"
+  Pooled name  ↦ name
+
+used : ℤ × ℤ × ℤ → Candidate
+  session, week, ahead ↦ Candidate {
+      seat = Primary,
+      week = Started {used = float week, resets_at = ahead * hour},
+      session_used = float session,
+      resting_until = None}
+
+unstarted = Candidate {seat = Primary, week = Unstarted, session_used = 0.0, resting_until = None}
+
+resting : ℤ → Candidate
+  until ↦ (used 10 60 4) {resting_until = Some (until * hour)}
+
+idle : ℤ → Activity
+  hours ↦ IdleSince (-(hours * hour))

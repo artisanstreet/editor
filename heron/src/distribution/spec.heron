@@ -1,0 +1,131 @@
+gives Spec ⊎, Artifact ⊎, Feed ⊎, Archive ⊎, spec, meets_minimum, entry_of, claude_releases,
+    npm_registry
+
+use api/engine
+use distribution/platform (Platform)
+use distribution/version (is_older)
+
+Feed = ClaudeFeed {platform : Text, binary : Text}
+     ⊎ NpmSuffixed {package : Text, suffix : Text}
+     ⊎ NpmBuilt {package : Text, build : Text}
+     ⊎ AntigravityFeed {platform : Text, folder : Text}
+
+Archive = Binary ⊎ TarGz
+
+Artifact = Artifact {
+    feed : Feed,
+    archive : Archive,
+    strip : Text,
+    entry : Text,
+    tool_folders : List Text}
+
+Spec = Spec {
+    artifact : Artifact,
+    minimum : Text,
+    device_login : List Text,
+    accepts_login_code : Bool,
+    config : Maybe (Text × Text)}
+
+claude_releases = "https://downloads.claude.ai/claude-code-releases"
+
+npm_registry = "https://registry.npmjs.org"
+
+spec : EngineId × Platform → Spec
+  Claude, platform       ↦ Spec {
+      artifact = claude_build platform,
+      minimum = "2.1.220",
+      device_login = ["auth", "login"],
+      accepts_login_code = True,
+      config = Some (".claude", "CLAUDE_CONFIG_DIR")}
+  Codex, platform        ↦ Spec {
+      artifact = codex_build platform,
+      minimum = "0.142.5",
+      device_login = ["login", "--device-auth"],
+      accepts_login_code = False,
+      config = Some (".codex", "CODEX_HOME")}
+  OpenCode, platform     ↦ Spec {
+      artifact = opencode_build platform,
+      minimum = "2.0.0",
+      device_login = ["auth", "login", "opencode", "--standalone", "--method", "device"],
+      accepts_login_code = False,
+      config = None}
+  Antigravity, platform  ↦ Spec {
+      artifact = antigravity_build platform,
+      minimum = "1.5.22",
+      device_login = ["acp", "--login"],
+      accepts_login_code = True,
+      config = None}
+
+claude_build : Platform → Artifact
+  platform ↦ claude_target platform ▷ ((name, binary) ↦ Artifact {
+      feed = ClaudeFeed {platform = name, binary},
+      archive = Binary,
+      strip = "",
+      entry = binary,
+      tool_folders = []})
+
+claude_target : Platform → Text × Text
+  LinuxX64        ↦ ("linux-x64", "claude")
+  LinuxX64Musl    ↦ ("linux-x64-musl", "claude")
+  LinuxArm64      ↦ ("linux-arm64", "claude")
+  LinuxArm64Musl  ↦ ("linux-arm64-musl", "claude")
+  WindowsX64      ↦ ("win32-x64", "claude.exe")
+  WindowsArm64    ↦ ("win32-arm64", "claude.exe")
+  MacArm64        ↦ ("darwin-arm64", "claude")
+
+codex_build : Platform → Artifact
+  platform ↦ codex_target platform ▷ ((suffix, folder, program) ↦ Artifact {
+      feed = NpmSuffixed {package = "@openai/codex", suffix},
+      archive = TarGz,
+      strip = "package/",
+      entry = "vendor/" ⧺ folder ⧺ "/bin/" ⧺ program,
+      tool_folders = ["vendor/" ⧺ folder ⧺ "/codex-path"]})
+
+codex_target : Platform → Text × Text × Text
+  LinuxX64        ↦ ("-linux-x64", "x86_64-unknown-linux-musl", "codex")
+  LinuxX64Musl    ↦ ("-linux-x64", "x86_64-unknown-linux-musl", "codex")
+  LinuxArm64      ↦ ("-linux-arm64", "aarch64-unknown-linux-musl", "codex")
+  LinuxArm64Musl  ↦ ("-linux-arm64", "aarch64-unknown-linux-musl", "codex")
+  WindowsX64      ↦ ("-win32-x64", "x86_64-pc-windows-msvc", "codex.exe")
+  WindowsArm64    ↦ ("-win32-arm64", "aarch64-pc-windows-msvc", "codex.exe")
+  MacArm64        ↦ ("-darwin-arm64", "aarch64-apple-darwin", "codex")
+
+opencode_build : Platform → Artifact
+  platform ↦ opencode_target platform ▷ ((name, program) ↦ Artifact {
+      feed = NpmBuilt {package = "@opencode/cli", build = "@opencode/cli-" ⧺ name},
+      archive = TarGz,
+      strip = "package/",
+      entry = "bin/" ⧺ program,
+      tool_folders = []})
+
+opencode_target : Platform → Text × Text
+  LinuxX64        ↦ ("linux-x64", "opencode")
+  LinuxX64Musl    ↦ ("linux-x64-musl", "opencode")
+  LinuxArm64      ↦ ("linux-arm64", "opencode")
+  LinuxArm64Musl  ↦ ("linux-arm64-musl", "opencode")
+  WindowsX64      ↦ ("windows-x64", "opencode.exe")
+  WindowsArm64    ↦ ("windows-arm64", "opencode.exe")
+  MacArm64        ↦ ("darwin-arm64", "opencode")
+
+antigravity_build : Platform → Artifact
+  platform ↦ antigravity_target platform ▷ ((name, folder, archive) ↦ Artifact {
+      feed = AntigravityFeed {platform = name, folder},
+      archive,
+      strip = "",
+      entry = archive ▷ (Binary ↦ "antigravity.exe"; TarGz ↦ "antigravity"),
+      tool_folders = []})
+
+antigravity_target : Platform → Text × Text × Archive
+  LinuxX64        ↦ ("linux_amd64", "linux-x64", TarGz)
+  LinuxX64Musl    ↦ ("linux_amd64_musl", "linux-x64-musl", TarGz)
+  LinuxArm64      ↦ ("linux_arm64", "linux-arm", TarGz)
+  LinuxArm64Musl  ↦ ("linux_arm64_musl", "linux-arm-musl", TarGz)
+  WindowsX64      ↦ ("windows_amd64", "windows-x64", Binary)
+  WindowsArm64    ↦ ("windows_arm64", "windows-arm", Binary)
+  MacArm64        ↦ ("darwin_arm64", "darwin-arm", TarGz)
+
+entry_of : EngineId × Platform → Text
+  engine, platform ↦ (spec engine platform).artifact.entry
+
+meets_minimum : EngineId × Text → Bool
+  engine, version ↦ ¬ is_older version (spec engine LinuxX64).minimum

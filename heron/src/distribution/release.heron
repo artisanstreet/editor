@@ -1,0 +1,263 @@
+gives Resolved ⊎, Digest ⊎, latest_version, published_versions, resolved
+
+use std/data/list (every, find_first, flat_map, range, repeated, sorted_by, take)
+use std/encoding/base64 (from_base64)
+use std/encoding/hex (from_hex)
+use std/format/json (Json)
+use std/text/text (characters, is_digit, lower, replace, starts_with, without_start)
+use distribution/fetching
+use distribution/layout (check_version)
+use distribution/spec
+use distribution/version (in_order)
+use json as json (at, count_at, text_at)
+use text/spacing (trimmed)
+
+Digest = Sha256 {hex : Text, size : ℤ} ⊎ Sha512 (Array Byte)
+
+Resolved = Resolved {version : Text, url : Text, digest : Digest}
+
+Release = Release {version : Text, build : Text}
+
+claude_package = "@anthropic-ai/claude-code"
+
+antigravity_updater = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app"
+
+antigravity_bucket = "https://storage.googleapis.com/antigravity-public/antigravity-cli"
+
+short_listing = [("accept", "application/vnd.npm.install-v1+json")]
+
+most_versions = 40
+
+package_path : Text → Text
+  package ↦ replace package "/" "%2f"
+
+latest_version : Feed → Task Text ✗ Text needs Fetching
+  feed ⇒
+    version ← newest feed
+    ! check_version version ▷ (✗ why ✗ "the feed's latest version is unusable: " ⧺ why)
+
+newest : Feed → Task Text ✗ Text needs Fetching
+  ClaudeFeed _ _ ⇒
+    words ← fetched (claude_releases ⧺ "/latest") [] ▷ (✗ why ✗ asking ⧺ why)
+    ! trimmed words
+  NpmSuffixed package _       ⇒ ⇒ newest_package package
+  NpmBuilt package _          ⇒ ⇒ newest_package package
+  AntigravityFeed platform _  ⇒
+    url   = antigravity_updater ⧺ "/manifests/" ⧺ platform ⧺ ".json"
+    found ← fetched_json url [] ▷ (✗ why ✗ asking ⧺ why)
+    ! text_at found "version" ▷ (Some version ↦ version; None ✗ url ⧺ " names no version")
+
+asking = "ask the feed for the latest version: "
+
+newest_package : Text → Task Text ✗ Text needs Fetching
+  package ⇒
+    url  = npm_registry ⧺ "/-/package/" ⧺ package_path package ⧺ "/dist-tags"
+    tags ← fetched_json url [] ▷ (✗ why ✗ asking ⧺ why)
+    ! text_at tags "latest" ▷ (Some version ↦ version; None ✗ package ⧺ " has no \"latest\" tag")
+
+published_versions : Feed → Task (List Text) ✗ Text needs Fetching
+  ClaudeFeed _ _         ⇒ ⇒ package_versions claude_package
+  NpmSuffixed package _  ⇒ ⇒ package_versions package
+  NpmBuilt package _     ⇒ ⇒ package_versions package
+  AntigravityFeed _ _    ⇒
+    releases ← antigravity_releases ()
+    ! newest_first (map releases (release ↦ release.version))
+
+package_versions : Text → Task (List Text) ✗ Text needs Fetching
+  package ⇒
+    found ← fetched_json (npm_registry ⧺ "/" ⧺ package_path package) short_listing
+    ! release_versions found
+
+release_versions : Json → List Text
+  packument ↦ at packument "versions" ▷ (
+      Obj fields ↦ newest_first
+          (keep (map fields (name, _ ↦ name)) (version ↦ every (characters version) (c ↦ c ≠ '-')));
+      _          ↦ [])
+
+newest_first : List Text → List Text
+  versions ↦ take (without_repeats (sorted_by (keep versions is_usable) (a, b ↦ in_order b a)))
+      most_versions
+
+is_usable : Text → Bool
+  version ↦ check_version version ▷ (_ ↦ True; ✗ _ ↦ False)
+
+without_repeats : List Text → List Text
+  a ∷ b ∷ rest  ↦ a = b ▷ (
+      True  ↦ without_repeats (b ∷ rest);
+      False ↦ a ∷ without_repeats (b ∷ rest))
+  rest          ↦ rest
+
+antigravity_releases : 𝟙 → Task (List Release) ✗ Text needs Fetching
+  () ⇒
+    url   = antigravity_updater ⧺ "/releases"
+    found ← fetched_json url []
+    ! releases_in found ▷ (
+        Some releases ↦ releases;
+        None          ✗ "parse " ⧺ url ⧺ ": it lists no releases")
+
+releases_in : Json → Maybe (List Release)
+  Arr entries  ↦ each_release entries []
+  _            ↦ None
+
+each_release : List Json × List Release → Maybe (List Release)
+  [], found            ↦ Some (reverse found)
+  entry ∷ rest, found  ↦ (text_at entry "version", text_at entry "execution_id") ▷ (
+      (Some version, Some build) ↦ each_release rest (Release {version, build} ∷ found);
+      _                          ↦ None)
+
+resolved : Feed × Text → Task Resolved ✗ Text needs Fetching
+  feed, version ⇒
+    _ = check_version version ▷ (✗ why ✗ "resolve the version: " ⧺ why)
+    ⇒ feed ▷ (
+        ClaudeFeed platform binary ↦ resolved_claude platform binary version;
+        NpmSuffixed package suffix ↦ resolved_package package (version ⧺ suffix) version;
+        NpmBuilt _ build           ↦ resolved_package build version version;
+        AntigravityFeed _ folder   ↦ resolved_antigravity folder version)
+
+manifest_at : Text × Text → Task Json ✗ Text needs Fetching
+  url, version ⇒
+    ⇒ fetched_json url [] ▷ (✗ why ✗ "fetch the manifest for " ⧺ version ⧺ ": " ⧺ why)
+
+resolved_claude : Text × Text × Text → Task Resolved ✗ Text needs Fetching
+  platform, binary, version ⇒
+    url      = claude_releases ⧺ "/" ⧺ version ⧺ "/manifest.json"
+    manifest ← manifest_at url version
+    ! claude_build manifest url version platform binary
+
+claude_build : Json × Text × Text × Text × Text → Resolved ✗ Text
+  manifest, url, version, platform, binary ↦ named manifest url version ▷ (_ ↦
+      at (at manifest "platforms") platform ▷ (
+          Null  ✗ version ⧺ " has no " ⧺ platform ⧺ " build";
+          entry ↦ Resolved {
+              version,
+              url = claude_releases ⧺ "/" ⧺ version ⧺ "/" ⧺ platform ⧺ "/" ⧺ binary,
+              digest = Sha256 {
+                  hex = lower (needed (text_at entry "checksum") version platform "checksum"),
+                  size = needed (count_at entry "size") version platform "size"}}))
+
+named : Json × Text × Text → 𝟙 ✗ Text
+  manifest, url, version  ↦ ()   when text_at manifest "version" = Some version
+  _, url, version         ✗ "the manifest " ⧺ url ⧺ " names another version than " ⧺ version
+
+needed : ∀ A. Maybe A × Text × Text × Text → A ✗ Text
+  Some value, _, _, _             ↦ value
+  None, version, platform, field  ✗ "the " ⧺ platform ⧺ " build of " ⧺ version ⧺ " has no " ⧺ field
+
+resolved_package : Text × Text × Text → Task Resolved ✗ Text needs Fetching
+  package, release, version ⇒
+    document ← manifest_at (npm_registry ⧺ "/" ⧺ package_path package ⧺ "/" ⧺ release) version
+    ! package_build document package version
+
+package_build : Json × Text × Text → Resolved ✗ Text
+  document, package, version ↦
+      at document "dist" ▷ (dist ↦
+      needed (text_at dist "tarball") version "npm" "tarball" ▷ (url ↦
+          starts_with url (npm_registry ⧺ "/" ⧺ package ⧺ "/-/") ▷ (
+              False ✗ package ⧺ " " ⧺ version ⧺ " points outside the registry: " ⧺ url;
+              True  ↦ Resolved {version, url, digest = integrity_in dist package version})))
+
+integrity_in : Json × Text × Text → Digest ✗ Text
+  dist, package, version ↦
+      (text_at dist "integrity" ▷ (Some words ↦ without_start words "sha512-"; None ↦ None)) ▷ (
+          None         ✗ "the npm build of " ⧺ version ⧺ " has no sha512 integrity";
+          Some encoded ↦ from_base64 encoded ▷ (
+              digest ↦ Sha512 digest;
+              ✗ _    ✗ "decode the npm integrity of " ⧺ package ⧺ " " ⧺ version))
+
+resolved_antigravity : Text × Text → Task Resolved ✗ Text needs Fetching
+  folder, version ⇒
+    releases ← antigravity_releases () ▷ (✗ why ✗ "fetch the manifest for " ⧺ version ⧺ ": " ⧺ why)
+    build    = build_folder releases folder version
+    url      = build ⧺ "manifest.json"
+    manifest ← manifest_at url version
+    ! antigravity_build manifest url build folder version
+
+build_folder : List Release × Text × Text → Text ✗ Text
+  releases, folder, version ↦ find_first releases (release ↦ release.version = version) ▷ (
+      None         ✗ "Antigravity's release list has no " ⧺ version;
+      Some release ↦ every (characters release.build) is_digit ▷ (
+          True  ↦ antigravity_bucket ⧺ "/" ⧺ version ⧺ "-" ⧺ release.build ⧺ "/" ⧺ folder ⧺ "/";
+          False ✗ "the " ⧺ folder ⧺ " build of " ⧺ version ⧺ " has no usable build id"))
+
+antigravity_build : Json × Text × Text × Text × Text → Resolved ✗ Text
+  manifest, url, build, folder, version ↦
+      named manifest url version ▷ (_ ↦
+      needed (text_at manifest "url") version folder "url" ▷ (place ↦ file_in place build ▷ (
+          None      ✗
+              "Antigravity " ⧺ version ⧺ " points outside Google's release bucket: " ⧺ place;
+          Some file ↦ Resolved {
+              version,
+              url = build ⧺ file,
+              digest = Sha512
+                  (needed (long_digest (text_at manifest "sha512")) version folder "sha512")})))
+
+file_in : Text × Text → Maybe Text
+  place, build ↦ without_start place build ▷ (
+      Some file ↦ Some file when file ≠ "" ∧ every (characters file) is_plain;
+      _         ↦ None)
+
+is_plain : Char → Bool
+  c ↦ c ∈ 'a'‥'z' ∪ 'A'‥'Z' ∪ '0'‥'9' ∪ ".-_"
+
+long_digest : Maybe Text → Maybe (Array Byte)
+  Some hex  ↦ from_hex hex ▷ (digest ↦ Some digest when #digest = 64; _ ↦ None; ✗ _ ↦ None)
+  None      ↦ None
+
+law release_versions
+  ∀ newest : 145‥400. #found = most_versions
+      ∧ take found 2 = ["0." ⧺ decimal newest ⧺ ".0", "0." ⧺ decimal (newest - 1) ⧺ ".0"]
+      where found =
+                release_versions (Obj [("versions", Obj (flat_map (range 100 newest) builds_of))])
+
+builds_of : ℤ → List (Text × Json)
+  minor ↦
+      map ["", "-linux-x64", "-alpha.2"] (suffix ↦ ("0." ⧺ decimal minor ⧺ ".0" ⧺ suffix, Obj []))
+
+law claude_build
+  ∀ size : ℕ. (claude_build (manifest_with size) "u" "2.1.300" "linux-x64" "claude" ▷ (
+          found ↦ Some found;
+          ✗ _   ↦ None))
+      = Some
+          (Resolved {
+              version = "2.1.300",
+              url = claude_releases ⧺ "/2.1.300/linux-x64/claude",
+              digest = Sha256 {hex = "ab12", size}})
+
+law refusal_of
+  ∀ size : ℕ. refusal_of (manifest_with size) "2.1.301" "linux-x64"
+      = "the manifest u names another version than 2.1.301"
+  ∀ size : ℕ. refusal_of (manifest_with size) "2.1.300" "mac" = "2.1.300 has no mac build"
+
+manifest_with : ℕ → Json
+  size ↦ Obj [
+      ("version", Str "2.1.300"),
+      ("platforms", Obj [("linux-x64", Obj [("checksum", Str "AB12"), ("size", Whole size)])])]
+
+refusal_of : Json × Text × Text → Text
+  manifest, version, platform ↦ claude_build manifest "u" version platform "claude" ▷ (
+      _     ↦ "";
+      ✗ why ↦ why)
+
+law tarball_from
+  ∀ name : Text. tarball_from (npm_registry ⧺ "/@opencode/cli/-/" ⧺ name) = "sha512"
+  ∀ name : Text. tarball_from ("https://elsewhere.example/" ⧺ name)
+      = "@opencode/cli 2.0.0 points outside the registry: https://elsewhere.example/" ⧺ name
+
+tarball_from : Text → Text
+  url ↦ package_build (Obj [("dist", Obj [("tarball", Str url), ("integrity", Str "sha512-AAAA")])])
+          "@opencode/cli" "2.0.0"
+      ▷ (Resolved _ _ (Sha512 _) ↦ "sha512"; _ ↦ "other"; ✗ why ↦ why)
+
+law file_found
+  ∀ n : 0‥99.
+      file_found ("agy_" ⧺ decimal n ⧺ ".tar.gz") = Some ("build/agy_" ⧺ decimal n ⧺ ".tar.gz")
+  ∀ n : 0‥99. file_found ("../" ⧺ decimal n) = None ∧ file_found (decimal n ⧺ "/x") = None
+
+file_found : Text → Maybe Text
+  file ↦ antigravity_build
+          (Obj [
+              ("version", Str "1.6.0"),
+              ("url", Str ("build/" ⧺ file)),
+              ("sha512", Str (join (repeated "ab" 64) ""))])
+          "u" "build/" "linux-x64" "1.6.0"
+      ▷ (found ↦ Some found.url; ✗ _ ↦ None)

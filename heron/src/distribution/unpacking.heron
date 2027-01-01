@@ -1,0 +1,188 @@
+gives Unpacking, unpacked, usual_limits
+
+use std/compress/gzip as gzip
+use std/format/tar as tar (Entry)
+use std/system/file (
+    Access, FileFacts, Kind, OpenFile, close_file, copy_file, file_facts, free_space, make_folder,
+    make_folders, map_file, open_at, rename, set_mode, write_at)
+use std/system/path (folder_of)
+use distribution/expansion
+use distribution/spec (Archive, Artifact)
+use files/tree
+use trouble (pack_reason, reason)
+
+ports Unpacking = Clearing, file_facts, make_folder, map_file, open_at, write_at, close_file,
+    set_mode, rename, copy_file, free_space
+
+usual_limits = Limits {
+    bytes = 4 * 1024 * 1024 * 1024,
+    files = 10000,
+    folders = 2000,
+    spare = 256 * 1024 * 1024}
+
+Target = Between ⊎ Passing ⊎ Filling {file : OpenFile, name : Text, at : ℤ}
+
+Held = Held {
+    root : Text,
+    strip : Text,
+    archive : tar.Unpacking,
+    expansion : Expansion,
+    target : Target}
+
+unpacked : Artifact × Text × Text × Limits → Task 𝟙 ✗ Text needs Unpacking
+  artifact, download, folder, limits ⇒
+    ← cleared folder ▷ (✗ why ✗ "clear " ⧺ folder ⧺ ": " ⧺ reason why)
+    ← made_folder folder
+    ← artifact.archive ▷ (
+        Binary ↦ moved download (folder ⧺ "/" ⧺ artifact.entry);
+        TarGz  ↦ opened_archive download folder artifact.strip limits)
+    ⇒ made_runnable folder artifact.entry
+
+made_folder : Text → Task 𝟙 ✗ Text needs make_folder, file_facts
+  path ⇒ ⇒ make_folders path ▷ (✗ why ✗ "create " ⧺ path ⧺ ": " ⧺ reason why)
+
+moved : Text × Text → Task 𝟙 ✗ Text needs rename, copy_file
+  from, to ⇒
+    is_moved ← (from, to) @ rename ▷ (_ ↦ True; ✗ _ ↦ False)
+    ⇒ is_moved ▷ (True ↦ answer (); False ↦ copied from to)
+
+copied : Text × Text → Task 𝟙 ✗ Text needs copy_file
+  from, to ⇒
+    ⇒ (from, to) @ copy_file ▷ (✗ why ✗ "move the download to " ⧺ to ⧺ ": " ⧺ reason why)
+
+opened_archive : Text × Text × Text × Limits → Task 𝟙 ✗ Text needs Unpacking
+  download, folder, strip, limits ⇒
+    packed ← download @ map_file ▷ (✗ why ✗ "open " ⧺ download ⧺ ": " ⧺ reason why)
+    piece  = first_piece packed ▷ (✗ why ✗ "read the archive " ⧺ download ⧺ ": " ⧺ why)
+    ⇒ each_piece download piece (Held {
+        root = folder,
+        strip,
+        archive = tar.unpacking,
+        expansion = new_expansion limits,
+        target = Between})
+
+largest_piece = 4 * 1024 * 1024 * 1024
+
+first_piece : Array Byte → gzip.Piece ✗ Text
+  packed ↦ gzip.unpacking packed ▷ (held ↦ piece_after held; ✗ why ✗ pack_reason why)
+
+piece_after : gzip.Unpacking → gzip.Piece ✗ Text
+  held ↦ gzip.next_piece held largest_piece ▷ (✗ why ✗ pack_reason why)
+
+each_piece : Text × gzip.Piece × Held → Task 𝟙 ✗ Text needs Unpacking
+  download, gzip.Last content, held ⇒
+    held ← with_content download held content
+    ! tar.ended held.archive ▷ (✗ why ✗ "read the archive " ⧺ download ⧺ ": " ⧺ pack_reason why)
+  download, gzip.More content rest, held ⇒
+    held ← with_content download held content
+    next = piece_after rest ▷ (✗ why ✗ "read the archive " ⧺ download ⧺ ": " ⧺ why)
+    ⇒ each_piece download next held
+
+with_content : Text × Held × Array Byte → Task Held ✗ Text needs Unpacking
+  download, held, content ⇒
+    (archive, events) = tar.take held.archive content
+        ▷ (✗ why ✗ "read the archive " ⧺ download ⧺ ": " ⧺ pack_reason why)
+    ⇒ each_event events (held {archive})
+
+each_event : List tar.Event × Held → Task Held ✗ Text needs Unpacking
+  [], held                            ⇒ ! held
+  tar.Opened entry size ∷ rest, held  ⇒
+    held ← begun held entry size
+    ⇒ each_event rest held
+  tar.Content content ∷ rest, held ⇒
+    held ← filled held content
+    ⇒ each_event rest held
+  tar.Closed ∷ rest, held ⇒
+    held ← finished held
+    ⇒ each_event rest held
+
+begun : Held × Entry × ℤ → Task Held ✗ Text needs Unpacking
+  held, entry, size ⇒
+    steps = inside entry.name held.strip
+    ⇒ (steps, entry.kind) ▷ (
+        (None, _)                        ↦ answer (held {target = Passing});
+        (Some steps, tar.Folder)         ↦ folder_begun held steps;
+        (Some steps, tar.File)           ↦ file_begun held steps entry.mode size;
+        (Some steps, tar.OtherKind 0x37) ↦ file_begun held steps entry.mode size;
+        (_, tar.HardLink)                ↦ linked entry.name;
+        (_, tar.SymbolicLink)            ↦ linked entry.name;
+        _                                ↦ answer (held {target = Passing}))
+
+linked : Text → Task Held ✗ Text
+  name ⇒ ✗ "the archive links " ⧺ name ⧺ " elsewhere"
+
+folder_begun : Held × List Text → Task Held ✗ Text needs Unpacking
+  held, steps ⇒
+    expansion = with_folder held.expansion steps ▷ (✗ why ✗ too_large ⧺ why)
+    ← made_folder (held.root ⧺ "/" ⧺ join steps "/")
+    ! held {expansion, target = Passing}
+
+too_large = "the archive is too large to unpack: "
+
+file_begun : Held × List Text × ℤ × ℤ → Task Held ✗ Text needs Unpacking
+  held, steps, mode, size ⇒
+    expansion = with_file held.expansion steps size ▷ (✗ why ✗ too_large ⧺ why)
+    name      = join steps "/"
+    room      ← held.root
+        @ free_space
+        ▷ (✗ why ✗ too_large ⧺ "checking the free space in " ⧺ held.root ⧺ ": " ⧺ reason why)
+    _         = enough_room name held.root (room_needed expansion size) room
+    path      = held.root ⧺ "/" ⧺ name
+    ← made_folder (folder_of path)
+    file      ← new_file path (mode mod 512) ▷ (✗ why ✗ "unpack " ⧺ name ⧺ ": " ⧺ reason why)
+    ! held {expansion, target = Filling {file, name, at = 0}}
+
+enough_room : Text × Text × ℤ × ℤ → 𝟙 ✗ Text
+  _, _, needed, room        ↦ ()   when room ≥ needed
+  name, root, needed, room  ✗ too_large ⧺ "unpacking " ⧺ name ⧺ " needs " ⧺ decimal needed
+      ⧺ " bytes free in " ⧺ root ⧺ ", which has " ⧺ decimal room
+
+new_file : Text × (0‥511) → Task OpenFile ✗ FileError needs remove, open_at, set_mode
+  path, mode ⇒
+    ← path @ remove ▷ (✗ NoFile _ ↦ (); ✗ why ✗ why)
+    file ← (path, Only) @ open_at
+    ← (path, mode) @ set_mode
+    ! file
+
+filled : Held × Array Byte → Task Held ✗ Text needs write_at
+  held, content ⇒ ⇒ held.target ▷ (
+      Filling file name at ↦ wrote held file name at content;
+      _                    ↦ answer held)
+
+wrote : Held × OpenFile × Text × ℤ × Array Byte → Task Held ✗ Text needs write_at
+  held, file, name, at, content ⇒
+    ← (file, at, content) @ write_at ▷ (✗ why ✗ "unpack " ⧺ name ⧺ ": " ⧺ reason why)
+    ! held {target = Filling {file, name, at = at + #content}}
+
+finished : Held → Task Held ✗ Text needs close_file
+  held ⇒ ⇒ held.target ▷ (
+      Filling file name _ ↦ shut held file name;
+      _                   ↦ answer (held {target = Between}))
+
+shut : Held × OpenFile × Text → Task Held ✗ Text needs close_file
+  held, file, name ⇒
+    ← file @ close_file ▷ (✗ why ✗ "unpack " ⧺ name ⧺ ": " ⧺ reason why)
+    ! held {target = Between}
+
+made_runnable : Text × Text → Task 𝟙 ✗ Text needs file_facts, set_mode
+  folder, entry ⇒
+    path  = folder ⧺ "/" ⧺ entry
+    found ← path @ file_facts ▷ (facts ↦ Some facts; ✗ _ ↦ None)
+    mode  = runnable_mode found entry
+    ⇒ (path, mode) @ set_mode ▷ (✗ why ✗ "make " ⧺ path ⧺ " executable: " ⧺ reason why)
+
+runnable_mode : Maybe FileFacts × Text → 0‥0xfff ✗ Text
+  Some facts, _  ↦ with_runs facts.mode   when facts.kind = Plain
+  _, entry       ✗ "the download has no " ⧺ entry
+
+with_runs : ℤ → 0‥0xfff
+  mode ↦ (mode / 512 * 512 + 448 + runs_too (mode / 8) * 8 + runs_too mode) mod 4096
+
+runs_too : ℤ → ℤ
+  digit ↦ digit mod 8 / 2 mod 2 * 2 + 5
+
+test with_runs from "crates/forge-engines/src/install.rs"
+  420   ↦ 493
+  384   ↦ 493
+  438   ↦ 511
+  2541  ↦ 2541

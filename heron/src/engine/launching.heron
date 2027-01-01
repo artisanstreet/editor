@@ -1,0 +1,117 @@
+gives Homing, home_made, engine_environment, launch_environment, checking, probe_command,
+    wanted_args, is_wsl
+
+use std/data/list (any, drop)
+use std/system/process (Command, Stream, command)
+use std/text/text (holds, lower, split)
+use std/system/path (folder_of)
+use std/system/file (file_facts, make_folder, make_folders)
+use api/engine
+use distribution/platform (Platform, is_windows)
+use distribution/spec
+
+ports Homing = make_folder, file_facts
+
+home_made : EngineId × Platform × Text → Task 𝟙 needs Homing
+  engine, platform, home ⇒
+    folder = (spec engine platform).config ▷ (Some (name, _) ↦ home ⧺ "/" ⧺ name; None ↦ home)
+    ⇒ make_folders folder ▷ (✗ _ ↦ ())
+
+user_folders : List (Text × Text) = [
+    ("XDG_CONFIG_HOME", "config"),
+    ("XDG_DATA_HOME", "data"),
+    ("XDG_CACHE_HOME", "cache"),
+    ("XDG_STATE_HOME", "state")]
+
+own_marks = ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"]
+
+engine_environment : EngineId × Platform × Maybe Text × Text × Maybe Text → List (Text × Text)
+  engine, platform, binary, home, path ↦ (known.config ▷ (
+          Some (folder, variable) ↦ [(variable, home ⧺ "/" ⧺ folder)];
+          None                    ↦ []))
+      ⧺ (engine ▷ (
+          Claude      ↦ [("DISABLE_UPDATES", "1")];
+          Codex       ↦ [];
+          Antigravity ↦ [("AGY_CLI_DISABLE_AUTO_UPDATE", "1")];
+          OpenCode    ↦ map user_folders (variable, folder ↦ (variable, home ⧺ "/" ⧺ folder))))
+      ⧺ (binary ▷ (
+          Some program ↦
+              [("PATH", path_with (root_above program known.artifact.entry) known platform path)];
+          None         ↦ []))
+      where known = spec engine platform
+
+path_with : Text × Spec × Platform × Maybe Text → Text
+  root, known, platform, path ↦ join
+      (map known.artifact.tool_folders (folder ↦ root ⧺ "/" ⧺ folder)
+          ⧺ [path ▷ (Some folders ↦ folders; None ↦ "")])
+      (is_windows platform ▷ (True ↦ ";"; False ↦ ":"))
+
+root_above : Text × Text → Text
+  program, entry ↦ fold (split entry "/") program (path, _ ↦ folder_of path)
+
+launch_environment : List (Text × Text) × List (Text × Text) × Maybe (EngineId × Text) × Platform
+    → List (Text × Text)
+  inherited, own, key, platform ↦ keep inherited (name, _ ↦ ¬ is_dropped name) ⧺ own ⧺ keys
+      where (keys, hidden) = key_variables key,
+            dropped        = own_marks ⧺ hidden ⧺ map (own ⧺ keys) (name, _ ↦ name),
+            is_dropped     = (name ↦ any dropped (other ↦ same_name platform name other))
+
+same_name : Platform × Text × Text → Bool
+  platform, a, b ↦ is_windows platform ▷ (True ↦ lower a = lower b; False ↦ a = b)
+
+key_variables : Maybe (EngineId × Text) → List (Text × Text) × List Text
+  Some (Claude, key)       ↦
+      ([("ANTHROPIC_API_KEY", key)], ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN"])
+  Some (Antigravity, key)  ↦ ([("GEMINI_API_KEY", key)], [])
+  _                        ↦ ([], [])
+
+is_wsl : Text → Bool
+  release ↦ holds (lower release) "microsoft"
+
+checking : List (Text × Text) × Bool → List (Text × Text)
+  environment, True   ↦
+      keep environment (name, _ ↦ name ≠ "WSL_INTEROP") ⧺ [("WSL_INTEROP", "/dev/null")]
+  environment, False  ↦ environment
+
+probe_command : Text × List Text × Text × List (Text × Text) → Command
+  binary, args, folder, environment ↦ (command (binary ∷ args)) {
+      folder = Some folder,
+      environment = Some environment,
+      input = Nowhere,
+      output = Piped,
+      errors = Piped}
+
+wanted_args : EngineId × Text → List Text
+  Antigravity, home  ↦ ["--gemini-dir", home ⧺ "/.gemini"]
+  _, _               ↦ []
+
+names_in : EngineId → List Text
+  engine ↦
+      map (engine_environment engine LinuxX64 None "/data/engines/x/home" None) (name, _ ↦ name)
+
+test names_in from "crates/forge-engines/tests/engines/reform.rs"
+  Claude       ↦ ["CLAUDE_CONFIG_DIR", "DISABLE_UPDATES"]
+  Codex        ↦ ["CODEX_HOME"]
+  OpenCode     ↦ ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"]
+  Antigravity  ↦ ["AGY_CLI_DISABLE_AUTO_UPDATE"]
+
+path_of : EngineId → Text
+  engine ↦ join
+      (map
+          (keep
+              (engine_environment engine LinuxX64 (Some ("/v/1/" ⧺ entry_of engine LinuxX64)) "/h"
+                  (Some "/bin:/usr/bin"))
+              (name, _ ↦ name = "PATH"))
+          (_, folders ↦ folders))
+      ""
+
+test path_of from "crates/forge-engines/src/engines.rs"
+  Claude  ↦ "/bin:/usr/bin"
+  Codex   ↦ "/v/1/vendor/x86_64-unknown-linux-musl/codex-path:/bin:/usr/bin"
+
+law launch_environment
+  ∀ name, old, new : Text.
+      launch_environment [(name, old)] [(name, new)] None LinuxX64 = [(name, new)]
+  ∀ key : Text. launch_environment [("ANTHROPIC_AUTH_TOKEN", "x"), ("CLAUDECODE", "1"), ("A", key)]
+          [] (Some (Claude, key)) LinuxX64
+      = [("A", key), ("ANTHROPIC_API_KEY", key)]

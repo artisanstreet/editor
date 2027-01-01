@@ -1,0 +1,42 @@
+gives object, words, known_words, count, known_count, flag, flagged, listed, filled, member_if
+
+use std/format/json (Json)
+
+object : List (List (Text × Json)) → Json
+  groups ↦ Obj (joined_groups groups)
+
+joined_groups : List (List (Text × Json)) → List (Text × Json)
+  []              ↦ []
+  group ∷ groups  ↦ group ⧺ joined_groups groups
+
+words : Text × Text → List (Text × Json)
+  name, text ↦ [(name, Str text)]
+
+known_words : Text × Maybe Text → List (Text × Json)
+  name, Some text  ↦ [(name, Str text)]
+  _, None          ↦ []
+
+count : Text × ℤ → List (Text × Json)
+  name, n ↦ [(name, Whole n)]
+
+known_count : Text × Maybe ℤ → List (Text × Json)
+  name, Some n  ↦ [(name, Whole n)]
+  _, None       ↦ []
+
+flag : Text × Bool → List (Text × Json)
+  name, state ↦ [(name, Flag state)]
+
+flagged : Text × Bool → List (Text × Json)
+  name, True  ↦ [(name, Flag True)]
+  _, False    ↦ []
+
+listed : ∀ A. Text × List A × (A → Json) → List (Text × Json)
+  name, items, told ↦ [(name, Arr (map items told))]
+
+filled : ∀ A. Text × List A × (A → Json) → List (Text × Json)
+  _, [], _           ↦ []
+  name, items, told  ↦ listed name items told
+
+member_if : ∀ A. Text × Maybe A × (A → Json) → List (Text × Json)
+  name, Some value, told  ↦ [(name, told value)]
+  _, None, _              ↦ []

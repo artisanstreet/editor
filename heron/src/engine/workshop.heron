@@ -1,0 +1,60 @@
+gives Shop ⊎, Post ⊎, Opening, Working, opened_shop, command_at, run_at, usage_lock
+
+use std/system/environment (environment, variable)
+use std/system/file (LockMode)
+use std/system/path (folder_of)
+use std/system/process (Command)
+use api/engine
+use credentials/files (engine_key)
+use distribution/platform
+use engine/launching
+use engine/probe
+use files/guarded
+use files/lock
+
+ports Opening = Placing, environment, read
+ports Working = Probing, Homing, Guarding, Locking
+
+Shop = Shop {platform : Platform, inherited : List (Text × Text), is_wsl : Bool, version : Text}
+
+Post = Post {shop : Shop, engine : EngineId, binary : Text, home : Text}
+
+most_output = 1024 * 1024
+
+opened_shop : Text → Task Shop needs Opening
+  version ⇒
+    platform  ← this_platform ()
+    inherited ← () @ environment
+    release   ← "/proc/sys/kernel/osrelease" @ read ▷ (✗ _ ↦ "")
+    ! Shop {platform, inherited, is_wsl = is_wsl release, version}
+
+usage_lock : Text → Text
+  home ↦ folder_of home ⧺ "/usage.lock"
+
+command_at : Post × List Text → Task Command needs Homing, Guarding
+  post, args ⇒
+    ← home_made post.engine post.shop.platform post.home
+    key ← engine_key post.engine post.home
+    ! probe_command post.binary args post.home
+        (checking
+            (launch_environment post.shop.inherited
+                (engine_environment post.engine post.shop.platform (Some post.binary) post.home
+                    (variable post.shop.inherited "PATH"))
+                key post.shop.platform)
+            post.shop.is_wsl)
+
+run_at : Post × List Text × ℤ → Task Ran ✗ Text needs Working
+  post, args, timeout ⇒
+    lock    ← locked (usage_lock post.home) SharedLock
+        ▷ (✗ why ✗ "share the usage lock of " ⧺ display_name post.engine ⧺ ": " ⧺ why)
+    command ← command_at post args
+    done    ← ran command timeout most_output ▷ (ran ↦ Done ran; ✗ why ↦ Undone why)
+    ← unlocked lock
+    ⇒ done ▷ (
+        Done ran   ↦ answer ran;
+        Undone why ↦ failed ("run " ⧺ display_name post.engine ⧺ " " ⧺ join args " " ⧺ ": " ⧺ why))
+
+Doing = Done Ran ⊎ Undone Text
+
+failed : ∀ A. Text → Task A ✗ Text
+  why ⇒ ✗ why

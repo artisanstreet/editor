@@ -1,0 +1,16 @@
+gives Seat ⊎, Pooling ⊎, seat_json, pooling_json
+
+use std/format/json (Json)
+use api/fields
+
+Seat = Primary ⊎ Pooled Text
+
+Pooling = Included ⊎ Excluded
+
+seat_json : Seat → Json
+  Primary         ↦ object [words "kind" "primary"]
+  Pooled account  ↦ object [words "kind" "pooled", words "account" account]
+
+pooling_json : Text × Pooling → List (Text × Json)
+  _, Included     ↦ []
+  name, Excluded  ↦ words name "excluded"

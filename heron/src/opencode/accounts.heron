@@ -1,0 +1,143 @@
+gives Account ⊎, accounts_in, accounts_text, same_login, with_key
+
+use std/data/list (any, count, every, find_first, sorted_by, try_map, unique_by)
+use std/format/json (Json)
+use std/text/text (characters, is_before, starts_with)
+use credentials/key (is_key)
+use json as json (at, count_at, text_at)
+use shape
+
+Account = Account {id : Text, integration : Text, label : Text, is_active : Bool, value : Json}
+
+NoAccounts = NoAccounts
+
+account_shape = Record "Account" [
+    must "id" Words,
+    must "integrationID" Words,
+    must "label" Words,
+    must "active" Truth,
+    must "value" AnyJson]
+
+accounts_in : Json → List Account ✗ NoAccounts
+  Arr rows  ↦ checked (try_map rows account_in)
+  _         ✗ NoAccounts
+
+account_in : Json → Account ✗ NoAccounts
+  row ↦ fitted row account_shape ▷ (
+      ✗ _ ✗ NoAccounts;
+      row ↦ Account {
+          id = words_at row "id",
+          integration = words_at row "integrationID",
+          label = words_at row "label",
+          is_active = at row "active" = Flag True,
+          value = at row "value"})
+
+words_at : Json × Text → Text
+  row, name ↦ text_at row name ▷ (Some words ↦ words; None ↦ "")
+
+checked : List Account → List Account ✗ NoAccounts
+  accounts  ↦ sorted_by accounts (a, b ↦ is_before a.id b.id)
+      when every accounts is_supported
+          ∧ #(unique_by accounts (one ↦ one.id)) = #accounts
+          ∧ #(unique_by active (one ↦ one.integration)) = #active
+      where active = keep accounts (one ↦ one.is_active)
+  _         ✗ NoAccounts
+
+is_supported : Account → Bool
+  one ↦ is_identifier one.id
+      ∧ is_identifier one.integration
+      ∧ (text_at one.value "type" ▷ (
+          Some "key"   ↦ holds_key one.value "key";
+          Some "oauth" ↦ (one.integration = "opencode" ∨ one.integration = "opencode-go")
+              ∧ holds_key one.value "access"
+              ∧ text_at one.value "refresh" ≠ None
+              ∧ text_at one.value "methodID" ≠ None
+              ∧ count_at one.value "expires" ≠ None;
+          _            ↦ False))
+
+holds_key : Json × Text → Bool
+  value, name ↦ text_at value name ▷ (Some key ↦ is_key key; None ↦ False)
+
+is_identifier : Text → Bool
+  ""    ↦ False
+  name  ↦ ¬ starts_with name "-"
+      ∧ #(bytes name) ≤ 256
+      ∧ every (characters name) (c ↦ c ∈ 'a'‥'z' ∪ 'A'‥'Z' ∪ '0'‥'9' ∪ "-_.")
+
+accounts_text : List Account → Text
+  accounts ↦ json.written (Arr (map accounts account_json))
+
+account_json : Account → Json
+  one ↦ Obj [
+      ("id", Str one.id),
+      ("integrationID", Str one.integration),
+      ("label", Str one.label),
+      ("active", Flag one.is_active),
+      ("value", one.value)]
+
+same_login : Account × Account → Bool
+  a, b ↦ a.id = b.id ∧ a.integration = b.integration ∧ a.label = b.label ∧ a.value = b.value
+
+with_key : List Account × Text × Text → List Account
+  accounts, key, id ↦ find_first accounts (one ↦ has_key one key) ▷ (
+      Some same ↦ map resting (one ↦ one.id = same.id ▷ (
+          True  ↦ one {is_active = True};
+          False ↦ one));
+      None      ↦ keep resting (one ↦ ¬ is_replaced one)
+          ⧺ [Account {
+              id,
+              integration = "opencode",
+              label = "OpenCode",
+              is_active = True,
+              value = Obj [("type", Str "key"), ("key", Str key)]}])
+      where resting     = map accounts (one ↦ one.integration = "opencode" ▷ (
+                True  ↦ one {is_active = False};
+                False ↦ one)),
+            current     = find_first accounts (one ↦
+                one.integration = "opencode"
+                    ∧ one.is_active
+                    ∧ one.label = "OpenCode"
+                    ∧ text_at one.value "type" = Some "key"),
+            is_replaced = (one ↦ is_same current one)
+
+is_same : Maybe Account × Account → Bool
+  Some old, one  ↦ old.id = one.id
+  None, _        ↦ False
+
+has_key : Account × Text → Bool
+  one, key ↦ one.integration = "opencode"
+      ∧ text_at one.value "type" = Some "key"
+      ∧ text_at one.value "key" = Some key
+
+law with_key
+  ∀ key, other : 1‥9.
+      summary (with_key (sketched other) ("k" ⧺ decimal key) "cred_new") = (key = other ▷ (
+          True  ↦ [("cred_1", False), ("cred_2", True), ("cred_3", True)];
+          False ↦ [("cred_2", False), ("cred_3", True), ("cred_new", True)]))
+
+sketched : ℤ → List Account
+  other ↦ [
+      key_account "cred_1" "opencode" "OpenCode" "old" True,
+      key_account "cred_2" "opencode" "Work" ("k" ⧺ decimal other) False,
+      key_account "cred_3" "elsewhere" "Other" "other" True]
+
+key_account : Text × Text × Text × Text × Bool → Account
+  id, integration, label, key, is_active ↦ Account {
+      id,
+      integration,
+      label,
+      is_active,
+      value = Obj [("type", Str "key"), ("key", Str key)]}
+
+summary : List Account → List (Text × Bool)
+  accounts ↦ map accounts (one ↦ (one.id, one.is_active))
+
+law accounts_in
+  ∀ other : 1‥9. accounts_in (Arr (map (reverse (sketched other)) account_json)) ▷ (
+      accounts ↦ accounts = sketched other;
+      ✗ _      ↦ False)
+  ∀ other : 1‥9, kind : Text. accounts_in
+          (Arr
+              (map (sketched other) (one ↦
+                  account_json (one {value = Obj [("type", Str kind), ("key", Str "k")]}))))
+      ▷ (_ ↦ kind = "key"; ✗ _ ↦ kind ≠ "key")

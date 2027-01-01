@@ -1,0 +1,133 @@
+gives Logged ⊎, logged
+
+use std/data/list (flat_map)
+use std/format/json (Json)
+use std/text/text (holds, lower, starts_with)
+use api/engine
+use json as json (at, count_at, number_at, text_at)
+use usage/codex (codex_cadence, seconds_at)
+use usage/forecast (Past)
+use usage/history
+use usage/window
+
+Logged = Logged {turn : Turn, seen : List Seen}
+
+logged : EngineId × Text → Maybe Logged
+  engine, line ↦ json.read line ▷ (
+      value ↦ engine ▷ (Claude ↦ claude_turn value; Codex ↦ codex_turn value; _ ↦ None);
+      ✗ _   ↦ None)
+
+claude_turn : Json → Maybe Logged
+  value ↦ (text_at value "type", text_at message "id", text_at message "model", stamp_of value) ▷ (
+      (Some "assistant", Some id, Some model, Some at) ↦
+          Some (Logged {turn = Turn {id, at, model, weight = claude_weight model usage}, seen = []})
+          when ¬ starts_with model "<";
+      _ ↦ None)
+      where message = at value "message",
+            usage   = at message "usage"
+
+stamp_of : Json → Maybe ℤ
+  value ↦ text_at value "timestamp" ▷ (Some words ↦ stamp_at words; None ↦ None)
+
+claude_weight : Text × Json → F64
+  model, usage ↦ price_of (lower model)
+      * weighed [
+          (1.0, amount usage "input_tokens"),
+          (1.25, short_lived),
+          (2.0, long_lived),
+          (0.1, amount usage "cache_read_input_tokens"),
+          (5.0, amount usage "output_tokens")]
+      where kept                      = at usage "cache_creation",
+            (short_lived, long_lived) = (
+                    number_at kept "ephemeral_5m_input_tokens",
+                    number_at kept "ephemeral_1h_input_tokens")
+                ▷ (
+                    (Some short, Some long) ↦ (short, long);
+                    _                       ↦ (amount usage "cache_creation_input_tokens", 0.0))
+
+price_of : Text → F64
+  model  ↦ 1.0   when holds model "haiku"
+  model  ↦ 3.0   when holds model "sonnet"
+  _      ↦ 5.0
+
+weighed : List (F64 × F64) → F64
+  terms ↦ fold terms 0.0 (total, (price, tokens) ↦ total + price * tokens) / 1000000.0
+
+amount : Json × Text → F64
+  usage, name ↦ number_at usage name ▷ (Some tokens ↦ tokens; None ↦ 0.0)
+
+codex_turn : Json → Maybe Logged
+  value ↦ (
+          text_at payload "type",
+          text_at value "timestamp",
+          stamp_of value,
+          count_at (at info "total_token_usage") "total_tokens")
+      ▷ (
+          (Some "token_count", Some stamp, Some at, Some total) ↦
+              Some
+                  (Logged {
+                      turn = Turn {
+                          id = stamp ⧺ ":" ⧺ decimal total,
+                          at,
+                          model = "",
+                          weight = codex_weight (json.at info "last_token_usage")},
+                      seen = codex_seen (json.at payload "rate_limits") at});
+          _ ↦ None)
+      where payload = at value "payload",
+            info    = at payload "info"
+
+codex_weight : Json → F64
+  last ↦ weighed [(1.0, fresh), (0.1, cached), (8.0, amount last "output_tokens")]
+      where cached = amount last "cached_input_tokens",
+            left   = amount last "input_tokens" - cached,
+            fresh  = left > 0.0 ▷ (True ↦ left; False ↦ 0.0)
+
+codex_seen : Json × ℤ → List Seen
+  limits, at ↦ flat_map ["primary", "secondary"] (slot ↦ seen_in (json.at limits slot) scope at)
+      where scope = text_at limits "limit_name" ▷ (Some "" ↦ None; found ↦ found)
+
+seen_in : Json × Maybe Text × ℤ → List Seen
+  window, scope, at ↦ number_at window "used_percent" ▷ (
+      None      ↦ [];
+      Some used ↦ [Seen {
+          key = window_key (codex_cadence (count_at window "window_minutes")) scope,
+          past = Past {
+              at,
+              used_percent = percent_from used,
+              resets_at = seconds_at window "resets_at"}}])
+
+law weight_of
+  ∀ tokens : 0‥9. map ["claude-haiku-5", "claude-sonnet-5", "claude-opus-5", "<synthetic>"] (model ↦
+          weight_of Claude (claude_line model tokens))
+      = map [1, 3, 5] (price ↦ Some (price * tokens)) ⧺ [None]
+
+weight_of : EngineId × Text → Maybe ℤ
+  engine, line ↦ logged engine line ▷ (
+      Some found ↦ whole_part (nearest found.turn.weight);
+      None       ↦ None)
+
+claude_line : Text × ℤ → Text
+  model, tokens ↦ "{\"type\":\"assistant\",\"timestamp\":\"2026-12-10T11:54:18.562Z\",\"message\":{\"id\":\"a\",\"model\":\""
+      ⧺ model ⧺ "\",\"content\":[{\"id\":\"b\"}],\"usage\":{\"input_tokens\":"
+      ⧺ decimal (tokens * 1000000) ⧺ "}}}"
+
+test told from "crates/forge-engines/tests/usage/backfill.rs"
+  codex_line  ↦
+      "2026-12-07T04:12:53.502Z:23654 1796616773502 session: 100 1796624362000 week: 79 never"
+  "{\"payload\":{\"type\":\"token_count\"}}"  ↦ "nothing"
+  "not json"  ↦ "nothing"
+
+codex_line = "{\"timestamp\":\"2026-12-07T04:12:53.502Z\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"total_tokens\":23654},\"last_token_usage\":{\"input_tokens\":9}},\"rate_limits\":{\"primary\":{\"used_percent\":120.0,\"window_minutes\":300,\"resets_at\":1796624362},\"secondary\":{\"used_percent\":79,\"window_minutes\":10080}}}}"
+
+told : Text → Text
+  line ↦ logged Codex line ▷ (
+      None       ↦ "nothing";
+      Some found ↦ join
+          ([found.turn.id, decimal found.turn.at]
+              ⧺ map found.seen (one ↦
+                  one.key ⧺ " " ⧺ decimal (rounded one.past.used_percent) ⧺ " "
+                      ⧺ (one.past.resets_at ▷ (Some at ↦ decimal at; None ↦ "never"))))
+          " ")
+
+rounded : F64 → ℤ
+  size ↦ whole_part (nearest size) ▷ (Some whole ↦ whole; None ↦ -1)

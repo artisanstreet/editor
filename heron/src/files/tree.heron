@@ -1,0 +1,28 @@
+gives Clearing, cleared
+
+use std/system/file (Kind, folder_entries, link_facts, remove_folder)
+
+ports Clearing = link_facts, folder_entries, remove, remove_folder
+
+cleared : Text → Task 𝟙 ✗ FileError needs Clearing
+  path ⇒
+    kind ← path @ link_facts ▷ (facts ↦ Some facts.kind; ✗ NoFile _ ↦ None; ✗ why ✗ why)
+    ⇒ kind ▷ (None ↦ answer (); Some Folder ↦ emptied path; Some _ ↦ dropped path)
+
+dropped : Text → Task 𝟙 ✗ FileError needs remove
+  path ⇒ ⇒ path @ remove ▷ (✗ NoFile _ ↦ (); ✗ why ✗ why)
+
+emptied : Text → Task 𝟙 ✗ FileError needs Clearing
+  path ⇒
+    entries ← path @ folder_entries
+    ← each_cleared path entries
+    ⇒ path @ remove_folder ▷ (✗ NoFile _ ↦ (); ✗ why ✗ why)
+
+each_cleared : Text × List (Text × Kind) → Task 𝟙 ✗ FileError needs Clearing
+  _, []                        ⇒ ! ()
+  path, (name, Folder) ∷ rest  ⇒
+    ← emptied (path ⧺ "/" ⧺ name)
+    ⇒ each_cleared path rest
+  path, (name, _) ∷ rest ⇒
+    ← dropped (path ⧺ "/" ⧺ name)
+    ⇒ each_cleared path rest

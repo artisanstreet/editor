@@ -1,0 +1,123 @@
+gives Turn ⊎, Seen ⊎, Scan ⊎, window_key, opened_history, recorded, scanned_offsets, scans_recorded,
+    past_readings, hourly_activity, pruned
+
+use sqlite
+use std/data/list (flat_map)
+use std/data/map as maps
+use std/data/map (Map)
+use std/database/sqlite (Plan, checked_query)
+use std/format/json (Json)
+use api/engine
+use api/usage
+use json as json
+use usage/forecast
+use "usage/history/schema.sql" as schema
+use "usage/history/start.sql" as starting
+
+reader sqlite = checked_query schema
+
+use sqlite "usage/history/readings.sql" as readings_since
+use sqlite "usage/history/insert_reading.sql" as insert_reading
+use sqlite "usage/history/insert_activity.sql" as insert_activity
+use sqlite "usage/history/set_offset.sql" as set_offset
+use sqlite "usage/history/offsets.sql" as offsets_of
+use sqlite "usage/history/activity.sql" as activity_since
+use sqlite "usage/history/model_activity.sql" as model_activity_since
+use sqlite "usage/history/windows.sql" as windows_of
+use sqlite "usage/history/prune_readings.sql" as prune_readings
+use sqlite "usage/history/prune_activity.sql" as prune_activity
+
+Row = Row {at : ℤ, used_percent : F64, resets_at : Maybe ℤ}
+
+Offset = Offset {path : Text, offset : ℤ}
+
+Hour = Hour {hour : ℤ, weight : F64}
+
+Window = Window {window_key : Text}
+
+Turn = Turn {id : Text, at : ℤ, model : Text, weight : F64}
+
+Seen = Seen {key : Text, past : Past}
+
+Scan = Scan {path : Text, offset : ℤ, turns : List Turn, seen : List Seen}
+
+kept_for = (history_weeks + 1) * 168 * hour
+
+window_key : UsageCadence × Maybe Text → Text
+  cadence, scope ↦ cadence_name cadence ⧺ ":" ⧺ (scope ▷ (Some name ↦ name; None ↦ ""))
+
+opened_history : Text → Task SharedDb ✗ Text needs SQLite
+  path ⇒
+    db ← open_shared path ▷ (✗ why ✗ "open the usage history at " ⧺ path ⧺ ": " ⧺ explain why)
+    ← with_shared db () prepared
+        ▷ (✗ why ✗ "create the usage history schema at " ⧺ path ⧺ ": " ⧺ explain why)
+    ! db
+
+prepared : Db × 𝟙 → Task (Db × 𝟙) ✗ DbError ⊎ QueryError needs SQLite
+  db, _ ⇒
+    db ← batch db starting
+    db ← batch db schema
+    ! (db, ())
+
+recorded : SharedDb × EngineId × List Seen → Task 𝟙 ✗ Text needs SQLite
+  db, engine, seen ⇒ ⇒ with_shared db (engine, seen) insert_seen
+      ▷ (✗ why ✗ "record " ⧺ engine_name engine ⧺ " usage readings: " ⧺ explain why)
+
+insert_seen : Db × (EngineId × List Seen) → Task (Db × 𝟙) ✗ DbError ⊎ QueryError needs SQLite
+  db, (engine, seen) ⇒
+    db ← execute_many db seen (one ↦ reading_row engine one)
+    ! (db, ())
+
+reading_row : EngineId × Seen → Plan 𝟙
+  engine, one ↦ insert_reading (engine_name engine) one.key one.past.at one.past.used_percent
+      one.past.resets_at
+
+scanned_offsets : SharedDb × EngineId × List Text → Task (Map Text ℤ) ✗ Text needs SQLite
+  db, engine, paths ⇒
+    rows ← ask db (offsets_of (json.written (Arr (map paths (path ↦ Str path)))))
+        ▷ (✗ why ✗ "read scan positions for " ⧺ engine_name engine ⧺ " logs: " ⧺ explain why)
+    ! maps.map_from (map rows (row ↦ (row.path, row.offset)))
+
+scans_recorded : SharedDb × EngineId × List Scan → Task 𝟙 ✗ Text needs SQLite
+  _, _, []           ⇒ ! ()
+  db, engine, scans  ⇒ ⇒ with_shared db (engine, scans) insert_scans
+      ▷ (✗ why ✗ "record " ⧺ engine_name engine ⧺ " activity: " ⧺ explain why)
+
+insert_scans : Db × (EngineId × List Scan) → Task (Db × 𝟙) ✗ DbError ⊎ QueryError needs SQLite
+  db, (engine, scans) ⇒
+    db ← execute_many db (flat_map scans (scan ↦ rows_of engine scan)) (row ↦ row)
+    ! (db, ())
+
+rows_of : EngineId × Scan → List (Plan 𝟙)
+  engine, scan ↦ map scan.turns (turn ↦
+          insert_activity (engine_name engine) turn.id turn.at turn.model turn.weight)
+      ⧺ map scan.seen (one ↦ reading_row engine one) ⧺ [set_offset scan.path scan.offset]
+
+past_readings : SharedDb × EngineId × Text × ℤ → Task (List Past) ✗ Text needs SQLite
+  db, engine, key, since ⇒
+    rows ← ask db (readings_since (engine_name engine) key since)
+        ▷ (✗ why ✗ "load " ⧺ engine_name engine ⧺ " usage readings: " ⧺ explain why)
+    ! map rows (row ↦
+        Past {at = row.at, used_percent = row.used_percent, resets_at = row.resets_at})
+
+hourly_activity : SharedDb × EngineId × Maybe Text × ℤ → Task (Map ℤ F64) ✗ Text needs SQLite
+  db, engine, scope, since ⇒
+    rows ← ask db (scope ▷ (
+            None       ↦ activity_since (engine_name engine) since;
+            Some model ↦ model_activity_since (engine_name engine) since model))
+        ▷ (✗ why ✗ "load " ⧺ engine_name engine ⧺ " activity: " ⧺ explain why)
+    ! maps.map_from (map rows (row ↦ (row.hour, row.weight)))
+
+pruned : SharedDb × EngineId × ℤ → Task 𝟙 ✗ Text needs SQLite
+  db, engine, now ⇒
+    before = now - kept_for
+    ⇒ with_shared db (engine, before) prune_engine
+        ▷ (✗ why ✗ "prune usage history older than " ⧺ decimal before ⧺ ": " ⧺ explain why)
+
+prune_engine : Db × (EngineId × ℤ) → Task (Db × 𝟙) ✗ DbError ⊎ QueryError needs SQLite
+  db, (engine, before) ⇒
+    name       = engine_name engine
+    (db, keys) ← execute db (windows_of name)
+    db         ← execute_many db keys (row ↦ prune_readings name row.window_key before)
+    (db, _)    ← execute db (prune_activity name before)
+    ! (db, ())

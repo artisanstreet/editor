@@ -1,0 +1,135 @@
+gives status_in, last_line, identity_in, tier_in
+
+use std/data/list (any, find_first, flat_map)
+use std/encoding/base64 (to_base64_url)
+use std/format/json (Json)
+use std/text/text (holds, lower, split, split_once, starts_with)
+use api/engine
+use api/plan
+use api/sign_in
+use credentials/login (jwt_claims)
+use json as json (at, text_at)
+use text/spacing (is_blank, trimmed, trimmed_start)
+use text/terminal (plain_text)
+
+status_in : EngineId × Bool × Text × Text × Maybe Text → SignInState
+  engine, is_ok, output, errors, tier ↦ engine = Claude ▷ (
+      True  ↦ claude_report output ▷ (
+          Some report ↦ claude_state report tier;
+          None        ↦ unavailable engine said);
+      False ↦ is_signed_out (lower said) ▷ (
+          True  ↦ SignedOut;
+          False ↦ is_ok ▷ (True ↦ signed_in engine said; False ↦ unavailable engine said)))
+      where said = plain_text (output ⧺ "\n" ⧺ errors)
+
+is_signed_out : Text → Bool
+  said ↦ holds said "not logged in" ∨ holds said "not authenticated"
+
+unavailable : EngineId × Text → SignInState
+  engine, said ↦ Failed (display_name engine ⧺ " sign-in status is unavailable: " ⧺ last_line said)
+
+signed_in : EngineId × Text → SignInState
+  engine, said ↦ engine = Codex ∧ uses_key (lower said) ▷ (
+      True  ↦ key_state;
+      False ↦ SignedIn {account = account_named said, plan = None})
+
+uses_key : Text → Bool
+  said ↦ holds said "logged in using an api key"
+      ∨ any (split said "\n") (line ↦ starts_with (trimmed_start line) "api key configured")
+
+account_named : Text → Maybe Text
+  said ↦ flat_map (split said "\n") (line ↦ named_on (trimmed line)) ▷ (
+      name ∷ _ ↦ Some name;
+      []       ↦ None)
+
+named_on : Text → List Text
+  line ↦ split_once (lower line) "logged in as " ▷ (
+      None             ↦ [];
+      Some (before, _) ↦ trimmed (text_from line (#(bytes before) + #(bytes "logged in as "))) ▷ (
+          ""   ↦ [];
+          name ↦ [name]))
+
+text_from : Text × ℤ → Text
+  words, from  ↦ text_of_bytes (part b from (#b - from)) ▷ (Some rest ↦ rest; None ↦ "")
+      when 0 ≤ from ∧ from ≤ #b
+      where b = bytes words
+  _, _         ↦ ""
+
+claude_report : Text → Maybe Json
+  output ↦ split_once output "{" ▷ (
+      None           ↦ None;
+      Some (_, rest) ↦ reverse (split rest "}") ▷ (
+          _ ∷ inner ∷ more ↦ json.read ("{" ⧺ join (reverse (inner ∷ more)) "}" ⧺ "}") ▷ (
+              report ↦ Some report;
+              ✗ _    ↦ None);
+          _                ↦ None))
+
+claude_state : Json × Maybe Text → SignInState
+  report, tier ↦ at report "loggedIn" = Flag True ▷ (
+      False ↦ SignedOut;
+      True  ↦ text_at report "authMethod" = Some "api_key" ▷ (
+          True  ↦ key_state;
+          False ↦ SignedIn {
+              account = text_at report "email",
+              plan = text_at report "subscriptionType" ▷ (
+                  Some kind ↦ Some (claude_plan kind tier);
+                  None      ↦ None)}))
+
+last_line : Text → Text
+  said ↦ find_first (reverse (split said "\n")) (line ↦ ¬ is_blank line) ▷ (
+      Some line ↦ trimmed line;
+      None      ↦ "no output")
+
+identity_in : Json → SignInState
+  auth ↦ (text_at (at auth "tokens") "id_token" ▷ (Some token ↦ jwt_claims token; None ↦ None)) ▷ (
+      Some claims ↦ named_by claims;
+      None        ↦ nobody)
+
+nobody = SignedIn {account = None, plan = None}
+
+named_by : Json → SignInState
+  claims ↦ (text_at claims "email" ▷ (Some email ↦ trimmed email; None ↦ "")) ▷ (
+      ""    ↦ nobody;
+      email ↦ SignedIn {
+          account = Some email,
+          plan = text_at (at claims "https://api.openai.com/auth") "chatgpt_plan_type" ▷ (
+              Some kind ↦ Some (chatgpt_plan kind);
+              None      ↦ None)})
+
+tier_in : Json → Maybe Text
+  held ↦ text_at (at held "claudeAiOauth") "rateLimitTier"
+
+test status_in from "crates/forge-engines/tests/account/unit.rs"
+  (Codex, True, "", "Logged in using an API key - test-preview", None)          ↦ key_state
+  (Codex, True, "", "API key configured - test-preview\nAuthentication is checked later.", None)  ↦
+      key_state
+  (
+      Claude,
+      True,
+      "{\n  \"loggedIn\": true,\n  \"authMethod\": \"claude.ai\",\n  \"email\": \"user@example.com\",\n  \"subscriptionType\": \"max\"\n}",
+      "",
+      Some "default_claude_max_20x")  ↦
+      SignedIn {account = Some "user@example.com", plan = Some (Known ClaudeUltra)}
+  (Claude, False, "{\"loggedIn\": false, \"authMethod\": \"none\"}", "", None)  ↦ SignedOut
+  (Claude, False, "", "error: unknown command 'auth'", None)                    ↦
+      Failed "Claude Code sign-in status is unavailable: error: unknown command 'auth'"
+  (Codex, True, "", "Logged in using ChatGPT\n", None)                          ↦
+      SignedIn {account = None, plan = None}
+  (Codex, False, "", "WARNING: proceeding\nNot logged in\n", None)              ↦ SignedOut
+  (Codex, True, "Logged in as  Ada Ånes \n", "", None)                          ↦
+      SignedIn {account = Some "Ada Ånes", plan = None}
+
+law identity_in
+  ∀ name : 1‥999. identity_in (Obj [("tokens", Obj [("id_token", Str (token_for name))])])
+      = SignedIn {account = Some (decimal name ⧺ "@example.com"), plan = Some (Known ChatGptPro100)}
+
+token_for : ℤ → Text
+  name ↦ "h."
+      ⧺ to_base64_url
+          (bytes
+              (json.written
+                  (Obj [
+                      ("email", Str (decimal name ⧺ "@example.com")),
+                      (
+                          "https://api.openai.com/auth",
+                          Obj [("chatgpt_plan_type", Str "prolite")])]))) ⧺ ".s"

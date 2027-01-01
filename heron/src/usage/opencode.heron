@@ -1,0 +1,145 @@
+gives Go ⊎, usage_address, go_answer, go_credential, spend_line, spend_by_model, no_spend
+
+use std/data/list (find_first, sorted_by)
+use std/format/json (Json)
+use std/number/float (equal, show_float)
+use api/usage
+use json as json (at, count_at, number_at, text_at)
+use usage/window
+
+Go = Subscribed (List UsageWindow) ⊎ Unsubscribed
+
+usage_address = "https://opencode.ai/zen/go/v1/usage"
+
+no_spend = UsageSpend {periods = [], models = []}
+
+go_answer : ℤ × Text → Go ✗ Text
+  status, body  ↦ json.read body ▷ (
+      value ↦ Subscribed (go_windows value);
+      ✗ _   ✗ "decode Go usage from " ⧺ usage_address)
+      when status ∈ 200‥299
+  403, body     ↦ Unsubscribed   when lacks_plan body
+  status, _     ✗ usage_address ⧺ " answered Go usage with " ⧺ decimal status
+
+lacks_plan : Text → Bool
+  body ↦ json.read body ▷ (
+      value ↦ text_at (at value "error") "type" = Some "EntitlementError";
+      ✗ _   ↦ False)
+
+go_windows : Json → List UsageWindow
+  body ↦ go_window usage "rolling" "Session" Session ⧺ go_window usage "weekly" "Week" Week
+      ⧺ go_window usage "monthly" "Month" Month
+      where usage = at body "usage"
+
+go_window : Json × Text × Text × UsageCadence → List UsageWindow
+  usage, name, label, cadence ↦ (text_at window "status" = Some "rate-limited" ▷ (
+          True  ↦ Some 100.0;
+          False ↦ number_at window "percent"))
+      ▷ (
+          None      ↦ [];
+          Some used ↦ [new_window label cadence (Some "OpenCode Go") used
+              (text_at window "resetsAt" ▷ (Some words ↦ stamp_at words; None ↦ None))])
+      where window = at usage name
+
+go_credential : Json × ℤ → Maybe (Text × Maybe Text)
+  listing, now ↦ (at listing "data" ▷ (Null ↦ listing; found ↦ found)) ▷ (
+      Arr items ↦ token_for items "opencode-go" now ▷ (
+          Some found ↦ Some found;
+          None       ↦ token_for items "opencode" now);
+      _         ↦ None)
+
+token_for : List Json × Text × ℤ → Maybe (Text × Maybe Text)
+  items, integration, now ↦ find_first items (item ↦ is_active item integration) ▷ (
+      None      ↦ None;
+      Some item ↦ at item "value" ▷ (value ↦ token_in value now ▷ (
+          Some ""    ↦ None;
+          Some token ↦ Some (token, text_at (at value "metadata") "orgID");
+          None       ↦ None)))
+
+is_active : Json × Text → Bool
+  item, integration ↦
+      text_at item "integrationID" = Some integration ∧ at item "active" ≠ Flag False
+
+token_in : Json × ℤ → Maybe Text
+  value, now ↦ text_at value "type" ▷ (
+      Some "key"   ↦ text_at value "key";
+      Some "oauth" ↦ count_at value "expires" ▷ (
+          Some at ↦ text_at value "access" when at > now;
+          _       ↦ None);
+      _            ↦ None)
+
+spend_line : Text × Json → SpendLine
+  label, entry ↦ SpendLine {
+      label,
+      cost_usd = number_at entry "cost" ▷ (Some cost ↦ cost; None ↦ 0.0),
+      tokens = tokens_at entry "input" + tokens_at entry "output" + tokens_at entry "reasoning"}
+
+tokens_at : Json × Text → ℤ
+  entry, kind ↦ count_at (at entry "tokens") kind ▷ (Some n ↦ n; None ↦ 0)
+
+spend_by_model : List Json → List SpendLine
+  entries ↦ sorted_by (reverse (fold entries [] with_entry)) costs_more
+
+costs_more : SpendLine × SpendLine → Bool
+  a, b ↦ a.cost_usd > b.cost_usd ∨ equal a.cost_usd b.cost_usd ∧ a.tokens > b.tokens
+
+with_entry : List SpendLine × Json → List SpendLine
+  lines, entry ↦ text_at (at entry "model") "id" ▷ (
+      None    ↦ lines;
+      Some id ↦ with_line lines (spend_line id entry))
+
+with_line : List SpendLine × SpendLine → List SpendLine
+  [], line            ↦ [line]
+  known ∷ rest, line  ↦ known.label = line.label ▷ (
+      True  ↦ known {cost_usd = known.cost_usd + line.cost_usd, tokens = known.tokens + line.tokens}
+          ∷ rest;
+      False ↦ known ∷ with_line rest line)
+
+law go_credential
+  ∀ now : ℕ. go_credential (Arr [console (now + 1), go_key]) now = Some ("go", None)
+      ∧ go_credential (Obj [("data", Arr [console (now + 1)])]) now = Some ("console", Some "org")
+      ∧ go_credential (Arr [console now]) now = None
+
+console : ℤ → Json
+  expires ↦ Obj [
+      ("integrationID", Str "opencode"),
+      ("active", Flag True),
+      (
+          "value",
+          Obj [
+              ("type", Str "oauth"),
+              ("access", Str "console"),
+              ("expires", Whole expires),
+              ("metadata", Obj [("orgID", Str "org")])])]
+
+go_key = Obj [
+    ("integrationID", Str "opencode-go"),
+    ("value", Obj [("type", Str "key"), ("key", Str "go")])]
+
+law spend_by_model
+  ∀ a, b, c : 0‥1000. map (spend_by_model [spent "free" a 0, spent "paid" b 2, spent "free" c 0])
+          (line ↦ (line.label, show_float line.cost_usd, line.tokens))
+      = [("paid", show_float 2.0, b * 2), ("free", show_float 0.0, a * 2 + c * 2)]
+
+spent : Text × ℤ × ℤ → Json
+  name, tokens, cost ↦ Obj [
+      ("model", Obj [("id", Str name)]),
+      ("tokens", Obj [("input", Whole tokens), ("output", Whole tokens)]),
+      ("cost", Whole cost)]
+
+law go_kind
+  ∀ used : 0‥100. go_kind 403 refused = "zen"
+      ∧ go_kind 200 (weekly used) = "go 1"
+      ∧ go_kind 403 (weekly used) = usage_address ⧺ " answered Go usage with 403"
+      ∧ go_kind 502 refused = usage_address ⧺ " answered Go usage with 502"
+
+go_kind : ℤ × Text → Text
+  status, body ↦ go_answer status body ▷ (
+      Subscribed windows ↦ "go " ⧺ decimal (#windows);
+      Unsubscribed       ↦ "zen";
+      ✗ why              ↦ why)
+
+refused = "{\"error\":{\"type\":\"EntitlementError\"}}"
+
+weekly : ℤ → Text
+  used ↦ "{\"usage\":{\"weekly\":{\"status\":\"ok\",\"percent\":" ⧺ decimal used ⧺ "}}}"

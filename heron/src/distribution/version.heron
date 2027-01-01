@@ -1,0 +1,132 @@
+gives Version, version_from, is_older, in_order
+
+use std/data/list (every, try_map)
+use std/number/integer (whole)
+use std/text/text (is_before, is_digit, split, split_once, starts_with, without_start, characters)
+
+Version = Version {numbers : ℤ × ℤ × ℤ, before_release : List Text}
+
+NotVersion = NotVersion
+
+largest_number = 2^64 - 1
+
+version_from : Text → Version ✗ NotVersion
+  words ↦ split_once words "+" ▷ (
+      None                ↦ release_from words;
+      Some (words, build) ↦ release_from words when every (split build ".") is_identifier;
+      Some _              ✗ NotVersion)
+
+release_from : Text → Version ✗ NotVersion
+  words ↦ split_once words "-" ▷ (
+      None                 ↦ Version {numbers = numbers_in words, before_release = []};
+      Some (words, before) ↦ Version {numbers = numbers_in words, before_release = split before "."}
+          when every (split before ".") is_named;
+      Some _               ✗ NotVersion)
+
+numbers_in : Text → ℤ × ℤ × ℤ ✗ NotVersion
+  words ↦ try_map (split words ".") number_from ▷ ([a, b, c] ↦ (a, b, c); _ ✗ NotVersion)
+
+number_from : Text → ℤ ✗ NotVersion
+  words  ↦ whole words ▷ (n ↦ n when n ≤ largest_number; _ ✗ NotVersion; ✗ _ ✗ NotVersion)
+      when is_number words ∧ ¬ has_leading_zero words
+  _      ✗ NotVersion
+
+is_number : Text → Bool
+  ""     ↦ False
+  words  ↦ every (characters words) is_digit
+
+has_leading_zero : Text → Bool
+  words ↦ words ≠ "0" ∧ starts_with words "0"
+
+is_identifier : Text → Bool
+  ""     ↦ False
+  words  ↦ every (characters words) (c ↦ c ∈ 'a'‥'z' ∪ 'A'‥'Z' ∪ '0'‥'9' ∪ "-")
+
+is_named : Text → Bool
+  words ↦ is_identifier words ∧ ¬ (is_number words ∧ has_leading_zero words)
+
+Order = Less ⊎ Same ⊎ More
+
+compared : Version × Version → Order
+  Version (a, b, c) early, Version (x, y, z) late ↦
+      first_difference [(a < x, a = x), (b < y, b = y), (c < z, c = z)] ▷ (
+          Same  ↦ (early, late) ▷ (
+              ([], [])      ↦ Same;
+              ([], _)       ↦ More;
+              (_, [])       ↦ Less;
+              (early, late) ↦ names_compared early late);
+          order ↦ order)
+
+first_difference : List (Bool × Bool) → Order
+  []                ↦ Same
+  (_, True) ∷ rest  ↦ first_difference rest
+  (True, _) ∷ _     ↦ Less
+  _                 ↦ More
+
+names_compared : List Text × List Text → Order
+  [], []               ↦ Same
+  [], _                ↦ Less
+  _, []                ↦ More
+  a ∷ early, b ∷ late  ↦ a = b ▷ (
+      True  ↦ names_compared early late;
+      False ↦ name_is_before a b ▷ (True ↦ Less; False ↦ More))
+
+name_is_before : Text × Text → Bool
+  a, b ↦ (is_number a, is_number b) ▷ (
+      (True, True)  ↦ number_of a < number_of b;
+      (True, False) ↦ True;
+      (False, True) ↦ False;
+      _             ↦ is_before a b)
+
+number_of : Text → ℤ
+  words ↦ whole words ▷ (✗ _ ↦ 0)
+
+published : Text → Version ✗ NotVersion
+  words ↦ without_start words "0.0.0-beta-" ▷ (
+      Some build ↦ version_from ("0.0.0-beta." ⧺ build) when every (characters build) is_digit;
+      _          ↦ version_from words)
+
+order_of : Text × Text → Order
+  a, b ↦ (read_in a, read_in b) ▷ (
+      (Some early, Some late) ↦ compared early late;
+      _                       ↦ a = b ▷ (
+          True  ↦ Same;
+          False ↦ is_before a b ▷ (True ↦ Less; False ↦ More)))
+
+read_in : Text → Maybe Version
+  words ↦ published words ▷ (version ↦ Some version; ✗ _ ↦ None)
+
+is_older : Text × Text → Bool
+  a, b ↦ order_of a b = Less
+
+in_order : Text × Text → Bool
+  a, b ↦ order_of a b ≠ More
+
+law is_older
+  ∀ a, b, c, x, y, z : 0‥30.
+      is_older (dotted a b c) (dotted x y z) = (a < x ∨ (a = x ∧ (b < y ∨ (b = y ∧ c < z))))
+  ∀ a : 0‥99. is_older (decimal a ⧺ ".0.0-beta") (decimal a ⧺ ".0.0")
+
+law in_order
+  ∀ a, b : Text. in_order a b ∨ in_order b a
+  ∀ a, b : 0‥20. in_order (beta a) (beta b) = (a ≤ b)
+
+dotted : ℤ × ℤ × ℤ → Text
+  a, b, c ↦ join (map [a, b, c] decimal) "."
+
+beta : ℤ → Text
+  build ↦ "0.0.0-beta-" ⧺ decimal build
+
+test is_older from "Semantic Versioning 2.0.0, 11"
+  ("1.0.0-alpha", "1.0.0-alpha.1")       ↦ True
+  ("1.0.0-alpha.1", "1.0.0-alpha.beta")  ↦ True
+  ("1.0.0-alpha.beta", "1.0.0-beta")     ↦ True
+  ("1.0.0-beta.2", "1.0.0-beta.11")      ↦ True
+  ("1.0.0-beta.11", "1.0.0-rc.1")        ↦ True
+  ("1.0.0-rc.1", "1.0.0")                ↦ True
+
+test order_of from "crates/forge-engines/tests/engines/reform.rs"
+  ("1.0.0", "1.0.0-beta.2")                  ↦ More
+  ("1.0.0+one", "1.0.0+two")                 ↦ Same
+  ("0.0.0-beta-19271", "0.0.0-beta-19270")   ↦ More
+  ("2026.10.01-e373342", "2026.09.30-acde")  ↦ More

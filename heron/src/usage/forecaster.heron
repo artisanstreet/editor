@@ -1,0 +1,45 @@
+gives forecasts
+
+use sqlite
+use std/data/list (flat_map)
+use std/data/map (Map)
+use api/engine
+use api/usage
+use usage/forecast
+use usage/history
+
+forecasts : SharedDb × EngineId × UsageLimits × ℤ → Task (List (Maybe UsageForecast)) ✗ Text
+    needs SQLite
+  db, engine, limits, now ⇒
+    ← recorded db engine
+        (map limits.windows (window ↦ Seen {
+            key = window_key window.cadence window.scope,
+            past = Past {
+                at = limits.read_at,
+                used_percent = window.used_percent,
+                resets_at = window.resets_at}}))
+    ← pruned db engine now
+    ⇒ each_window db engine limits.windows now []
+
+each_window : SharedDb × EngineId × List UsageWindow × ℤ × List (Maybe UsageForecast)
+    → Task (List (Maybe UsageForecast)) ✗ Text needs SQLite
+  _, _, [], _, found                     ⇒ ! reverse found
+  db, engine, window ∷ rest, now, found  ⇒
+    one ← period_of window now ▷ (
+        None        ↦ answer None;
+        Some period ↦ foreseen db engine window period now)
+    ⇒ each_window db engine rest now (one ∷ found)
+
+period_of : UsageWindow × ℤ → Maybe Period
+  window, now ↦ (window.resets_at, span_of window.cadence) ▷ (
+      (Some resets_at, Some span) ↦ is_spent period now ▷ (True ↦ None; False ↦ Some period)
+          where period = Period {used_percent = window.used_percent, resets_at, span};
+      _                           ↦ None)
+
+foreseen : SharedDb × EngineId × UsageWindow × Period × ℤ → Task (Maybe UsageForecast) ✗ Text
+    needs SQLite
+  db, engine, window, period, now ⇒
+    since    = now - history_weeks * 168 * hour
+    readings ← past_readings db engine (window_key window.cadence window.scope) since
+    activity ← hourly_activity db engine (engine ▷ (Claude ↦ window.scope; _ ↦ None)) since
+    ! forecast period readings activity now

@@ -1,0 +1,50 @@
+gives EngineId ⊎, engines, engine_name, engine_named, display_name, enabled_setting, pools_accounts,
+    signs_in_per_computer, is_special_effort
+
+use std/data/list (find_first)
+
+EngineId = Claude ⊎ Codex ⊎ OpenCode ⊎ Antigravity
+
+engines = [Claude, Codex, OpenCode, Antigravity]
+
+engine_name : EngineId → Text
+  Claude       ↦ "claude"
+  Codex        ↦ "codex"
+  OpenCode     ↦ "opencode"
+  Antigravity  ↦ "antigravity"
+
+engine_named : Text → Maybe EngineId
+  "opencode2"  ↦ Some OpenCode
+  name         ↦ find_first engines (engine ↦ engine_name engine = name)
+
+display_name : EngineId → Text
+  Claude       ↦ "Claude Code"
+  Codex        ↦ "ChatGPT"
+  OpenCode     ↦ "OpenCode"
+  Antigravity  ↦ "Antigravity"
+
+enabled_setting : EngineId → Text
+  engine ↦ engine_name engine ⧺ "_enabled"
+
+pools_accounts : EngineId → Bool
+  engine ↦ engine = Claude ∨ engine = Codex
+
+signs_in_per_computer : EngineId → Bool
+  engine ↦ engine = Claude ∨ engine = Antigravity
+
+is_special_effort : EngineId × Text → Bool
+  _, "ultra"            ↦ True
+  engine, "persistent"  ↦ engine = Codex
+  _, _                  ↦ False
+
+law engine_named
+  ∀ n : 0‥3. (engine_at n ▷ (
+      Some engine ↦ engine_named (engine_name engine) = Some engine;
+      None        ↦ False))
+
+engine_at : ℤ → Maybe EngineId
+  0  ↦ Some Claude
+  1  ↦ Some Codex
+  2  ↦ Some OpenCode
+  3  ↦ Some Antigravity
+  _  ↦ None

@@ -1,0 +1,97 @@
+gives Limits ⊎, Expansion, new_expansion, with_folder, with_file, room_needed, inside
+
+use std/data/list (any, every)
+use std/data/set as sets (Set)
+use std/text/text (characters, split)
+
+Limits = Limits {bytes : ℤ, files : ℤ, folders : ℤ, spare : ℤ}
+
+Expansion = Expansion {limits : Limits, bytes : ℤ, files : ℤ, folders : Set Text}
+
+new_expansion : Limits → Expansion
+  limits ↦ Expansion {limits, bytes = 0, files = 0, folders = sets.empty}
+
+with_folder : Expansion × List Text → Expansion ✗ Text
+  held, steps ↦ held {folders = sets.united held.folders (sets.set_from (above steps))} ▷ (next ↦
+      sets.size next.folders > held.limits.folders ▷ (
+          True  ✗ over steps held.limits.folders "folders";
+          False ↦ next))
+
+above : List Text → List Text
+  steps ↦ each_above steps []
+
+each_above : List Text × List Text → List Text
+  [], _                 ↦ []
+  step ∷ rest, earlier  ↦ join (reverse (step ∷ earlier)) "/" ∷ each_above rest (step ∷ earlier)
+
+with_file : Expansion × List Text × ℤ → Expansion ✗ Text
+  held, steps, size ↦
+      with_folder held (without_last steps) ▷ (held ↦
+      held {files = held.files + 1, bytes = held.bytes + size} ▷ (next ↦
+          next.files > held.limits.files ▷ (
+              True  ✗ over steps held.limits.files "files";
+              False ↦ next.bytes > held.limits.bytes ▷ (
+                  True  ✗ over steps held.limits.bytes "bytes";
+                  False ↦ next))))
+
+room_needed : Expansion × ℤ → ℤ
+  held, size ↦ size + held.limits.spare
+
+without_last : List Text → List Text
+  steps ↦ reverse steps ▷ (_ ∷ rest ↦ reverse rest; [] ↦ [])
+
+over : List Text × ℤ × Text → Text
+  steps, limit, kind ↦ "unpacking " ⧺ join steps "/" ⧺ " would pass " ⧺ decimal limit ⧺ " " ⧺ kind
+
+inside : Text × Text → Maybe (List Text) ✗ Text
+  name, strip ↦ below (steps_in name) (keep (split strip "/") (step ↦ step ≠ "")) ▷ (
+      None       ↦ None;
+      Some []    ↦ None;
+      Some steps ↦ every steps is_safe ▷ (
+          True  ↦ Some steps;
+          False ✗ "unsafe archive member " ⧺ name))
+
+steps_in : Text → List Text
+  name ↦ split name "/" ▷ (
+      "" ∷ rest    ↦ "/" ∷ keep rest (step ↦ step ≠ "");
+      first ∷ rest ↦ first ∷ keep rest (step ↦ step ≠ "" ∧ step ≠ ".");
+      []           ↦ [])
+
+below : List Text × List Text → Maybe (List Text)
+  steps, []             ↦ Some steps
+  a ∷ steps, b ∷ strip  ↦ a = b ▷ (True ↦ below steps strip; False ↦ None)
+  _, _                  ↦ None
+
+is_safe : Text → Bool
+  ".."  ↦ False
+  "."   ↦ False
+  step  ↦ ¬ any (characters step) (c ↦ c = '/' ∨ c = '\\' ∨ c = ':')
+
+test inside from "crates/forge-engines/src/install.rs"
+  ("package/bin/engine", "package/")  ↦ Some ["bin", "engine"]
+  ("package/", "package/")            ↦ None
+  ("other/bin", "package/")           ↦ None
+  ("packaged/bin", "package/")        ↦ None
+  ("a//./b", "")                      ↦ Some ["a", "b"]
+
+law refuses
+  ∀ name : Text. refuses ("package/../" ⧺ name) "package/"
+  ∀ name : Text. refuses ("/" ⧺ name) ""
+
+refuses : Text × Text → Bool
+  name, strip ↦ inside name strip ▷ (_ ↦ False; ✗ _ ↦ True)
+
+law fits
+  ∀ size : 1‥50. fits (fed size) ["data", "b"] size = (size * 3 ≤ 100)
+  ∀ room : 1‥6. fits (new_expansion (few room)) ["a", "b", "c", "d", "e"] 1 = (room ≥ 4)
+
+fits : Expansion × List Text × ℤ → Bool
+  held, steps, size ↦ with_file held steps size ▷ (_ ↦ True; ✗ _ ↦ False)
+
+few : ℤ → Limits
+  folders ↦ Limits {bytes = 100, files = 3, folders, spare = 0}
+
+fed : ℤ → Expansion
+  size ↦ with_file (new_expansion (few 9)) ["bin", "engine"] size ▷ (
+      held ↦ with_file held ["data", "a"] size ▷ (held ↦ held; ✗ _ ↦ new_expansion (few 0));
+      ✗ _  ↦ new_expansion (few 0))

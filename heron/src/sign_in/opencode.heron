@@ -1,0 +1,118 @@
+gives Grant, grants_in, grants_at, state_at, signed_out_at
+
+use std/data/list (any, every, find_first, flat_map, unique_by)
+use std/format/json (Json)
+use api/engine
+use api/plan
+use api/sign_in
+use engine/workshop
+use json as json (at, text_at)
+use shape
+use text/spacing (trimmed)
+
+Grant = Grant {integration : Text, id : Text, kind : Text, email : Maybe Text}
+
+patience = 30000
+
+grants_shape = Record "CredentialListing" [must "data"
+    (Listed
+        (Record "ListedCredential" [
+            must "id" Words,
+            must "integrationID" Words,
+            must "value"
+                (Record "CredentialValue" [
+                    must "type" Words,
+                    or_default "metadata" (Record "CredentialMetadata" [may "email" Words])])]))]
+
+integrations_shape = Record "IntegrationListing" [must "data"
+    (Listed (Record "Integration" [must "id" Words, may "name" Words]))]
+
+grants_in : Json → List Grant ✗ Text
+  listing ↦ fitted listing grants_shape ▷ (listing ↦ map (rows_in listing) grant_from)
+
+rows_in : Json → List Json
+  listing ↦ at listing "data" ▷ (Arr rows ↦ rows; _ ↦ [])
+
+grant_from : Json → Grant
+  row ↦ Grant {
+      integration = words_at row "integrationID",
+      id = words_at row "id",
+      kind = words_at value "type",
+      email = trimmed (words_at (at value "metadata") "email") ▷ ("" ↦ None; email ↦ Some email)}
+      where value = at row "value"
+
+words_at : Json × Text → Text
+  row, name ↦ text_at row name ▷ (Some words ↦ words; None ↦ "")
+
+state_in : List Grant × Json → SignInState
+  grants, integrations ↦ SignedIn {
+      account = Some
+          (join (unique_by (map grants (grant ↦ title_of integrations grant)) (name ↦ name)) ", "),
+      plan = every grants (grant ↦ grant.kind = "key" ∧ grant.email = None) ▷ (
+          True  ↦ Some (Known ApiKey);
+          False ↦ None)}
+
+title_of : Json × Grant → Text
+  integrations, grant ↦
+      find_first (rows_in integrations) (row ↦ text_at row "id" = Some grant.integration) ▷ (
+          Some row ↦ text_at row "name" ▷ (Some name ↦ name; None ↦ grant.integration);
+          None     ↦ grant.integration)
+
+listed : Post × Text × Shape → Task Json ✗ Text needs Working
+  post, operation, wanted ⇒
+    done ← run_at post ["api", "--standalone", operation] patience
+        ▷ (✗ why ✗ "run OpenCode's " ⧺ operation ⧺ ": " ⧺ why)
+    ⇒ done.is_ok ▷ (
+        True  ↦ decoded done.output operation wanted;
+        False ↦ failed
+            ("OpenCode refused " ⧺ operation ⧺ " (" ⧺ decimal (#(bytes done.errors))
+                ⧺ " bytes on stderr)"))
+
+decoded : Text × Text × Shape → Task Json ✗ Text
+  output, operation, wanted ⇒ ⇒ json.read output ▷ (
+      value ↦ fitted value wanted ▷ (
+          value ↦ answer value;
+          ✗ why ↦ failed ("decode OpenCode's " ⧺ operation ⧺ ": " ⧺ why));
+      ✗ _   ↦ failed ("decode OpenCode's " ⧺ operation))
+
+failed : ∀ A. Text → Task A ✗ Text
+  why ⇒ ✗ why
+
+grants_at : Post → Task (List Grant) ✗ Text needs Working
+  post ⇒
+    listing ← listed post "credential.list" grants_shape
+    ! map (rows_in listing) grant_from
+
+state_at : Post → Task SignInState ✗ Text needs Working
+  post ⇒
+    grants ← grants_at post
+    ⇒ grants ▷ (
+        [] ↦ answer SignedOut;
+        _  ↦ flat_map grants (grant ↦ grant.email ▷ (Some email ↦ [email]; None ↦ [])) ▷ (
+            email ∷ _ ↦ answer (SignedIn {account = Some email, plan = None});
+            []        ↦ named_providers post grants))
+
+named_providers : Post × List Grant → Task SignInState ✗ Text needs Working
+  post, grants ⇒
+    integrations ← listed post "integration.list" integrations_shape
+    ! state_in grants integrations
+
+signed_out_at : Post → Task 𝟙 ✗ Text needs Working
+  post ⇒
+    grants ← grants_at post ▷ (✗ why ✗ "find OpenCode's logins: " ⧺ why)
+    ⇒ each_signed_out post grants
+
+each_signed_out : Post × List Grant → Task 𝟙 ✗ Text needs Working
+  _, []                 ⇒ ! ()
+  post, grant ∷ grants  ⇒
+    done ← run_at post ["auth", "logout", "--standalone", grant.integration, grant.id] patience
+        ▷ (✗ why ✗ "sign out of " ⧺ grant_name grant ⧺ ": " ⧺ why)
+    ← done.is_ok ▷ (
+        True  ↦ answer ();
+        False ↦ failed
+            ("OpenCode refused to sign out of " ⧺ grant_name grant ⧺ " ("
+                ⧺ decimal (#(bytes done.errors)) ⧺ " bytes on stderr)"))
+    ⇒ each_signed_out post grants
+
+grant_name : Grant → Text
+  grant ↦ grant.integration ⧺ " credential " ⧺ grant.id
