@@ -1,0 +1,195 @@
+gives Placing, Placed ⊎, skill_placed, skill_undone, skill_retired
+
+use std/system/file (
+    Kind, OpenFile, close_file, file_facts, link_facts, link_target, open_at, read_at, real_path,
+    working_folder)
+use customise/choices
+use customise/folders
+use customise/skills/header
+use customise/skills/managed
+use customise/skills/places
+use customise/skills/replacing
+use customise/skills/tree
+use files/lock
+use files/private
+use trouble (reason, warned)
+
+ports Placing = Reading, Replacing, Staging, link_target, working_folder, now
+
+Placed = Placed {skills : Text, name : Text, backup : Maybe Text}
+
+Job = Job {from : Text, to : Text, name : Text, skills : Text, stamp : ℤ}
+
+skill_placed : List EngineHome × Customisation × Text × Bool → Task Placed ✗ Text needs Placing
+  homes, choices, asked, is_replacing ⇒
+    from   ← source_of asked
+    name   ← name_at from
+    to     = choices.skills ⧺ "/" ⧺ name
+    ← allowed homes choices from name
+    exists ← is_present to
+    ← exists ∧ ¬ is_replacing ▷ (
+        True  ↦
+            refused ("Artisan already has a skill named " ⧺ name ⧺ "; pass replace to update it.");
+        False ↦ answer ())
+    lock   ← one_at_a_time choices.skills
+    stamp  ← () @ now
+    placed ←
+        put_there (Job {from, to, name, skills = choices.skills, stamp}) ▷ (✗ why ⇒ let_go lock why)
+    ← unlocked lock
+    ! placed
+
+let_go : ∀ A. OpenFile × Text → Task A ✗ Text needs close_file
+  lock, why ⇒
+    ← unlocked lock
+    ✗ why
+
+refused : ∀ A. Text → Task A ✗ Text
+  why ⇒ ✗ why
+
+source_of : Text → Task Text ✗ Text needs file_facts, link_target, working_folder
+  asked ⇒
+    facts ← asked @ file_facts ▷ (✗ why ✗ unreadable asked why)
+    ← facts.kind ▷ (Folder ↦ answer (); _ ↦ refused (asked ⧺ " isn't a folder Forge can read"))
+    ⇒ real_path asked ▷ (✗ why ✗ unreadable asked why)
+
+unreadable : Text × FileError → Text
+  asked, why ↦ asked ⧺ " isn't a folder Forge can read: " ⧺ reason why
+
+name_at : Text → Task Text ✗ Text needs open_at, read_at, close_file
+  from ⇒
+    header ← header_at (from ⧺ "/SKILL.md")
+    ! named from header
+
+named : Text × Header → Text ✗ Text
+  from, NoHeader       ✗ unmarked from
+  from, BadHeader why  ✗ unmarked from ⧺ ": " ⧺ why
+  _, Head text         ↦ skill_metadata text ▷ (
+      Some (name, _) ↦ name;
+      None           ✗ "SKILL.md's front matter needs a `name` without spaces or slashes")
+
+unmarked : Text → Text
+  from ↦ from ⧺ " needs a SKILL.md that starts with YAML front matter"
+
+allowed : List EngineHome × Customisation × Text × Text → Task 𝟙 ✗ Text
+    needs link_target, working_folder
+  homes, choices, from, name ⇒
+    ← choices.has_own_skills ∧ is_own_skill name ▷ (
+        True  ↦ refused (name ⧺ " is one of Artisan's own skills; pick another name.");
+        False ↦ answer ())
+    is_installed ← lies_in from choices.skills
+    ← is_installed ▷ (True ↦ refused (name ⧺ " is already installed."); False ↦ answer ())
+    ⇒ outside_engines homes from
+
+lies_in : Text × Text → Task Bool needs link_target, working_folder
+  path, folder ⇒ ⇒ real_path folder ▷ (real ↦ is_inside path [real]; ✗ _ ↦ False)
+
+outside_engines : List EngineHome × Text → Task 𝟙 ✗ Text needs link_target, working_folder
+  [], _  ⇒ ! ()
+  EngineHome _ None ∷ rest, from              ⇒ ⇒ outside_engines rest from
+  EngineHome engine (Some home) ∷ rest, from  ⇒
+    is_within ← lies_in from (folders_in engine home).skills
+    ← is_within ▷ (True ↦ refused (within_engine from); False ↦ answer ())
+    ⇒ outside_engines rest from
+
+within_engine : Text → Text
+  from ↦ from ⧺ " is inside an engine's skills folder, where Artisan removes what it didn't put. "
+      ⧺ "Write the skill in another folder and install that."
+
+staging_of : Job → Text
+  job ↦ job.skills ⧺ "/" ⧺ install_staging ⧺ job.name ⧺ "-" ⧺ decimal job.stamp
+
+backup_name : Text × ℤ → Text
+  name, stamp ↦ name ⧺ "-" ⧺ decimal stamp
+
+put_there : Job → Task Placed ✗ Text needs Placing
+  job ⇒ ⇒ staged_and_put job ▷ (✗ why ⇒ cleaned_up job why)
+
+cleaned_up : Job × Text → Task Placed ✗ Text needs Handling
+  job, why ⇒
+    ← leftover_discarded (staging_of job)
+    ✗ why
+
+staged_and_put : Job → Task Placed ✗ Text needs Placing
+  job ⇒
+    ← tree_copied job.from (staging_of job) ▷ (✗ why ✗ "copying " ⧺ job.from ⧺ ": " ⧺ why)
+    is_old ← is_present job.to
+    ← is_old ▷ (True ↦ set_aside job; False ↦ answer ())
+    ← renamed (staging_of job) job.to ▷ (✗ why ⇒ unplaced job is_old why)
+    ← is_old ▷ (True ↦ record_forgotten (record_path job.skills job.name); False ↦ answer ())
+    ! Placed {
+        skills = job.skills,
+        name = job.name,
+        backup = is_old ▷ (True ↦ Some (backup_name job.name job.stamp); False ↦ None)}
+
+backup_of : Job → Text
+  job ↦ backups_root job.skills ⧺ "/" ⧺ backup_name job.name job.stamp
+
+set_aside : Job → Task 𝟙 ✗ Text needs Placing
+  job ⇒
+    record = record_path job.skills job.name
+    ← stored_private record (bytes (backup_name job.name job.stamp))
+        ▷ (✗ why ✗ "recording the replacement of " ⧺ job.name ⧺ ": " ⧺ why)
+    ⇒ tree_moved job.to (backup_of job) ▷ (✗ why ⇒ unmoved record job.name why)
+
+unmoved : Text × Text × Text → Task 𝟙 ✗ Text needs Handling
+  record, name, why ⇒
+    ← record_forgotten record
+    ✗ "backing up the old " ⧺ name ⧺ ": " ⧺ why
+
+unplaced : Job × Bool × Text → Task 𝟙 ✗ Text needs Handling
+  job, is_old, why ⇒
+    ← is_old ▷ (True ↦ old_restored job; False ↦ answer ())
+    ✗ "placing the skill " ⧺ job.name ⧺ ": " ⧺ why
+
+old_restored : Job → Task 𝟙 needs Handling
+  job ⇒
+    trouble ← tree_moved (backup_of job) job.to ▷ (_ ↦ None; ✗ why ↦ Some why)
+    ⇒ trouble ▷ (
+        None     ↦ record_forgotten (record_path job.skills job.name);
+        Some why ↦ "couldn't restore the old skill " ⧺ job.name
+                ⧺ "; the next launch restores it from " ⧺ backup_of job ⧺ ": " ⧺ why
+            @ warned)
+
+skill_undone : Placed → Task 𝟙 ✗ Text needs Placing
+  placed ⇒
+    lock ← one_at_a_time placed.skills
+    ← undone placed ▷ (✗ why ⇒ let_go lock why)
+    ⇒ unlocked lock
+
+undone : Placed → Task 𝟙 ✗ Text needs Placing
+  placed ⇒
+    name   = placed.name
+    path   = placed.skills ⧺ "/" ⧺ name
+    record = record_path placed.skills name
+    ← placed.backup ▷ (Some backup ↦ undo_recorded record name backup; None ↦ answer ())
+    stamp  ← () @ now
+    aside  = placed.skills ⧺ "/" ⧺ install_staging ⧺ "undo-" ⧺ name ⧺ "-" ⧺ decimal stamp
+    ← renamed path aside ▷ (✗ why ✗ "setting aside the new " ⧺ name ⧺ ": " ⧺ why)
+    ← placed.backup ▷ (
+        Some backup ↦ old_returned (backups_root placed.skills ⧺ "/" ⧺ backup) path name record;
+        None        ↦ answer ())
+    ⇒ leftover_discarded aside
+
+undo_recorded : Text × Text × Text → Task 𝟙 ✗ Text needs Staging
+  record, name, backup ⇒ ⇒ stored_private record (bytes backup)
+      ▷ (✗ why ✗ "recording the undo of " ⧺ name ⧺ ": " ⧺ why)
+
+old_returned : Text × Text × Text × Text → Task 𝟙 ✗ Text needs Handling
+  backup, path, name, record ⇒
+    ← tree_moved backup path
+        ▷ (✗ why ✗ "restoring the old " ⧺ name ⧺ " from " ⧺ backup ⧺ ": " ⧺ why)
+    ⇒ record_forgotten record
+
+skill_retired : Text × Text → Task 𝟙 ✗ Text needs Placing
+  skills, name ⇒
+    path     = skills ⧺ "/" ⧺ name
+    is_there ← path @ link_facts ▷ (_ ↦ True; ✗ NoFile _ ↦ False; ✗ _ ↦ True)
+    ⇒ is_there ▷ (True ↦ retired_alone skills name path; False ↦ answer ())
+
+retired_alone : Text × Text × Text → Task 𝟙 ✗ Text needs Placing
+  skills, name, path ⇒
+    lock  ← one_at_a_time skills
+    stamp ← () @ now
+    ← tree_moved path (backups_root skills ⧺ "/" ⧺ backup_name name stamp)
+        ▷ (✗ why ⇒ let_go lock ("move the skill " ⧺ name ⧺ " to the backups: " ⧺ why))
+    ⇒ unlocked lock

@@ -1,0 +1,99 @@
+gives Materialising, materialised, skills_reconciled
+
+use std/data/map (Map)
+use api/engine
+use api/mcp_server
+use customise/choices
+use customise/configuration
+use customise/folders
+use customise/launch
+use customise/prompt
+use customise/skills/linking
+use customise/skills/managed
+use customise/skills/places
+use customise/skills/quarantine
+use customise/skills/replacing
+
+ports Materialising = Prompting, Linking, Reading, Replacing
+
+claude_servers = ".artisan/claude-mcp.json"
+
+codex_settings = ".codex/config.toml"
+
+private_file = 384
+
+wanted_now : Customisation → Task (Map Text Text) ✗ Text needs Materialising
+  choices ⇒
+    ← replacements_recovered choices.skills
+        ▷ (✗ why ✗ "recovering an interrupted skill replacement: " ⧺ why)
+    ⇒ skills_wanted choices
+
+skills_reconciled : List EngineHome × Customisation → Task 𝟙 ✗ Text needs Materialising
+  homes, choices ⇒
+    wanted ← wanted_now choices ▷ (✗ why ✗ "prepare the skills: " ⧺ why)
+    ⇒ each_reconciled homes choices wanted
+
+each_reconciled : List EngineHome × Customisation × Map Text Text → Task 𝟙 ✗ Text
+    needs Materialising
+  [], _, _  ⇒ ! ()
+  EngineHome _ None ∷ rest, choices, wanted              ⇒ ⇒ each_reconciled rest choices wanted
+  EngineHome engine (Some home) ∷ rest, choices, wanted  ⇒
+    ← linked engine home choices wanted
+    ⇒ each_reconciled rest choices wanted
+
+linked : EngineId × Text × Customisation × Map Text Text → Task 𝟙 ✗ Text needs Materialising
+  engine, home, choices, wanted ⇒
+    owned  = owned_roots choices.skills
+    skills = (folders_in engine home).skills
+    ← foreign_quarantined engine home choices.skills owned
+    ⇒ skills_synced skills wanted owned
+        ▷ (✗ why ✗ "linking " ⧺ engine_name engine ⧺ " skills into " ⧺ skills ⧺ ": " ⧺ why)
+
+materialised : EngineId × Text × Customisation × (List McpServer → List McpServer) → Task Launch
+    ✗ Text needs Materialising
+  engine, home, choices, offered ⇒
+    ← choices.prompt ▷ (Some prompt ↦ prompt_in_line engine home prompt; None ↦ answer ())
+    wanted ←
+        wanted_now choices ▷ (✗ why ✗ "preparing the skills for " ⧺ engine_name engine ⧺ ": " ⧺ why)
+    ← linked engine home choices wanted
+    ⇒ launch_with engine home (offered choices.servers)
+        ▷ (✗ why ✗ "passing MCP servers to " ⧺ engine_name engine ⧺ ": " ⧺ why)
+
+prompt_in_line : EngineId × Text × Text → Task 𝟙 ✗ Text needs Prompting
+  engine, home, prompt ⇒
+    _ ← prompt_reconciled engine home prompt
+        ▷ (✗ why ✗ "bringing the global prompt in line for " ⧺ engine_name engine ⧺ ": " ⧺ why)
+    ! ()
+
+launch_with : EngineId × Text × List McpServer → Task Launch ✗ Text needs Configuring
+  engine, home, servers ⇒ ⇒ engine ▷ (
+      Claude ↦ claude_launch home servers;
+      Codex  ↦ codex_launch home servers;
+      _      ↦ answer new_launch {servers = servers})
+
+unconfigurable : Text × Text → Text
+  engine, why ↦ "write Forge's " ⧺ engine ⧺ " launch configuration: " ⧺ why
+
+claude_launch : Text × List McpServer → Task Launch ✗ Text needs Configuring
+  home, servers ⇒
+    plain = new_launch {servers = servers, variables = [("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")]}
+    ← claude_written home servers ▷ (✗ why ✗ unconfigurable "claude" why)
+    ! servers ▷ ([] ↦ plain; _ ↦ plain {args = ["--mcp-config", home ⧺ "/" ⧺ claude_servers]})
+
+claude_written : Text × List McpServer → Task 𝟙 ✗ Text needs Configuring
+  home, []       ⇒ ⇒ unconfigured Claude home claude_servers
+  home, servers  ⇒
+      ⇒ configured Claude home claude_servers (bytes (claude_config servers)) private_file
+
+codex_launch : Text × List McpServer → Task Launch ✗ Text needs Configuring
+  home, servers ⇒
+    path  = home ⧺ "/" ⧺ codex_settings
+    held  ← read_whole path ▷ (✗ why ✗ unconfigurable "codex" ("read " ⧺ path ⧺ ": " ⧺ why))
+    known = held ▷ (Some content ↦ Some (text_in path content); None ↦ None)
+    words = codex_config known servers ▷ (✗ why ✗ why)
+    ← configured Codex home codex_settings (bytes words) private_file
+        ▷ (✗ why ✗ unconfigurable "codex" why)
+    ! new_launch {servers = servers}
+
+text_in : Text × Array Byte → Text ✗ Text
+  path, content ↦ text_of_bytes content ▷ (Some text ↦ text; None ✗ path ⧺ " isn't UTF-8")

@@ -1,0 +1,17 @@
+gives Budget, fresh, admitted
+
+Budget = Budget {records : ℤ, size : ℤ}
+
+most_records = 4096
+
+most_size = 4 * 1024 * 1024
+
+fresh = Budget {records = 0, size = 0}
+
+admitted : Budget × ℤ → Budget ✗ Text
+  budget, size ↦ records > most_records ∨ total > most_size ▷ (
+      True  ✗ "skill catalog requires paging: records=" ⧺ decimal records ⧺ "/"
+          ⧺ decimal most_records ⧺ " metadata_bytes=" ⧺ decimal total ⧺ "/" ⧺ decimal most_size;
+      False ↦ Budget {records, size = total})
+      where records = budget.records + 1,
+            total   = budget.size + size

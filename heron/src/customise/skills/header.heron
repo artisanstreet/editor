@@ -1,0 +1,113 @@
+gives most_header, header_in, skill_metadata, skill_metadata_in
+
+use std/data/bytes (lossy_text)
+use std/data/list (any)
+use std/format/yaml (Yaml, read_yaml)
+use std/format/yaml as yaml
+use std/text/text (characters, lines, split_once, without_end, without_start)
+use text/mention (is_mention_name)
+use text/spacing (is_space, trimmed)
+
+most_header = 64 * 1024
+
+Front = Front {lines : List Text, size : ℤ}
+
+header_in : Array Byte → Text ✗ Text
+  content ↦ lines (lossy_text content) ▷ (
+      first ∷ rest ↦ is_fence (without_mark first) ▷ (
+          True  ↦ closed_in rest [first] ▷ (
+              Some found ↦ join (reverse found) "\n" ⧺ "\n";
+              None       ✗ "skill metadata is unclosed or exceeds 64 KiB");
+          False ✗ "skill lacks YAML frontmatter");
+      []           ✗ "skill lacks YAML frontmatter")
+
+closed_in : List Text × List Text → Maybe (List Text)
+  [], _              ↦ None
+  line ∷ rest, held  ↦ is_fence line ▷ (
+      True  ↦ Some (line ∷ held);
+      False ↦ closed_in rest (line ∷ held))
+
+is_fence : Text → Bool
+  line ↦ trimmed line = "---"
+
+without_mark : Text → Text
+  text ↦ without_start text "\u{feff}" ▷ (Some rest ↦ rest; None ↦ text)
+
+skill_metadata : Text → Maybe (Text × Text)
+  text ↦ skill_metadata_in text None
+
+skill_metadata_in : Text × Maybe Text → Maybe (Text × Text)
+  text, folder ↦ front_matter text ▷ (
+      None      ↦ None;
+      Some data ↦ (yaml.member data "name", field_in data "name", folder) ▷ (
+          (Some _, Some name, _)  ↦ named name data;
+          (Some _, None, _)       ↦ None;
+          (None, _, Some default) ↦ named default data;
+          _                       ↦ None))
+
+named : Text × Yaml → Maybe (Text × Text)
+  name, data  ↦ Some (name, field_in data "description" ▷ (Some words ↦ words; None ↦ ""))
+      when is_mention_name name
+  _, _        ↦ None
+
+field_in : Yaml × Text → Maybe Text
+  data, name ↦ yaml.member data name ▷ (
+      Some (yaml.Str words) ↦ trimmed words ▷ ("" ↦ None; kept ↦ Some kept);
+      _                     ↦ None)
+
+front_matter : Text → Maybe Yaml
+  text ↦ lines (without_mark text) ▷ (
+      first ∷ rest ↦ is_fence first ▷ (
+          True  ↦ fenced rest (Front {lines = [], size = 0}) ▷ (
+              Some inside ↦ data_in inside;
+              None        ↦ None);
+          False ↦ None);
+      []           ↦ None)
+
+fenced : List Text × Front → Maybe (List Text)
+  [], _               ↦ None
+  line ∷ rest, front  ↦ is_fence line ▷ (
+      True  ↦ Some (reverse front.lines);
+      False ↦ front.size + #(bytes line) > most_header ▷ (
+          True  ↦ None;
+          False ↦ fenced rest
+              (Front {lines = line ∷ front.lines, size = front.size + #(bytes line) + 1})))
+
+data_in : List Text → Maybe Yaml
+  inside ↦ read_yaml (join inside "\n" ⧺ "\n") ▷ (data ↦ Some data; ✗ _ ↦ loosely inside)
+
+loosely : List Text → Maybe Yaml
+  inside ↦ fold inside [] with_row ▷ (
+      []   ↦ None;
+      rows ↦ Some (yaml.Dict (map rows (name, words ↦ (yaml.Str name, yaml.Str words)))))
+
+with_row : List (Text × Text) × Text → List (Text × Text)
+  rows, line ↦ split_once line ":" ▷ (
+      Some (name, words) ↦ rows ⧺ [(name, unquoted (trimmed words))]
+          when is_plain_key name ∧ ¬ any rows (known, _ ↦ known = name);
+      _                  ↦ rows)
+
+is_plain_key : Text → Bool
+  name ↦ characters name ▷ (c ∷ _ ↦ ¬ is_space c; [] ↦ False)
+
+unquoted : Text → Text
+  words ↦ (within words "\"", within words "'") ▷ (
+      (Some inside, _) ↦ inside;
+      (_, Some inside) ↦ inside;
+      _                ↦ words)
+
+within : Text × Text → Maybe Text
+  words, quote ↦ without_start words quote ▷ (Some rest ↦ without_end rest quote; None ↦ None)
+
+test skill_metadata_in from "crates/forge-engines/tests/customise/reform.rs"
+  ("---\nname: 'review'\ndescription: >\n  First line\n  second line\n---\nbody", None)  ↦
+      Some ("review", "First line second line")
+  ("---\nname: '../outside'\ndescription: First line\n---", None)            ↦ None
+  ("\u{feff}---\nname: review\ndescription: Saved by Notepad\n---\n", None)  ↦
+      Some ("review", "Saved by Notepad")
+  ("---\nname: review\ndescription: Use when: X\n---\n", None)               ↦
+      Some ("review", "Use when: X")
+  ("---\ndescription: Reviews code\n---\n", Some "review")                   ↦
+      Some ("review", "Reviews code")
+  ("---\ndescription: Reviews code\n---\n", None)                            ↦ None
+  ("---\nname: 12\n---\n", Some "review")  ↦ None

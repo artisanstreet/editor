@@ -1,0 +1,10 @@
+gives OwnSkill ⊎, own_skills
+
+use "customise/skills/own/artisan-editor/SKILL.md" as artisan_editor
+use "customise/skills/own/artisan-editor/references/blocks.md" as artisan_editor_blocks
+
+OwnSkill = OwnSkill {folder : Text, files : List (Text × Text)}
+
+own_skills : List OwnSkill = [OwnSkill {
+    folder = "artisan-editor",
+    files = [("SKILL.md", artisan_editor), ("references/blocks.md", artisan_editor_blocks)]}]

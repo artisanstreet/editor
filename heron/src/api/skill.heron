@@ -1,0 +1,67 @@
+gives SkillOrigin ⊎, SkillEngineStatus ⊎, SkillEngineState ⊎, CatalogSkill ⊎, Skill ⊎,
+    catalog_skill_json, skill_json
+
+use std/format/json (Json)
+use api/engine
+use api/fields
+
+SkillOrigin = FirstParty ⊎ User ⊎ Discovered
+
+SkillEngineStatus = Synced ⊎ Off ⊎ EngineAbsent ⊎ Unavailable ⊎ Conflict ⊎ Native ⊎ NotPresent
+                  ⊎ Failed
+
+SkillEngineState =
+    SkillEngineState {engine : EngineId, status : SkillEngineStatus, reason : Maybe Text}
+
+CatalogSkill = CatalogSkill {
+    id : Text,
+    name : Text,
+    description : Text,
+    origin : SkillOrigin,
+    is_enabled : Bool,
+    file_count : ℤ,
+    byte_count : ℤ,
+    engines : List SkillEngineState}
+
+Skill = Skill {name : Text, description : Maybe Text, path : Text}
+
+origin_name : SkillOrigin → Text
+  FirstParty  ↦ "first_party"
+  User        ↦ "user"
+  Discovered  ↦ "discovered"
+
+status_name : SkillEngineStatus → Text
+  Synced        ↦ "synced"
+  Off           ↦ "off"
+  EngineAbsent  ↦ "engine_absent"
+  Unavailable   ↦ "unavailable"
+  Conflict      ↦ "conflict"
+  Native        ↦ "native"
+  NotPresent    ↦ "not_present"
+  Failed        ↦ "failed"
+
+words_or_null : Text × Maybe Text → List (Text × Json)
+  name, known ↦ [(name, known ▷ (Some text ↦ Str text; None ↦ Null))]
+
+state_json : SkillEngineState → Json
+  state ↦ object [
+      words "engine" (engine_name state.engine),
+      words "status" (status_name state.status),
+      words_or_null "reason" state.reason]
+
+catalog_skill_json : CatalogSkill → Json
+  skill ↦ object [
+      words "id" skill.id,
+      words "name" skill.name,
+      words "description" skill.description,
+      words "origin" (origin_name skill.origin),
+      flag "enabled" skill.is_enabled,
+      count "file_count" skill.file_count,
+      count "byte_count" skill.byte_count,
+      listed "engines" skill.engines state_json]
+
+skill_json : Skill → Json
+  skill ↦ object [
+      words "name" skill.name,
+      words_or_null "description" skill.description,
+      words "path" skill.path]

@@ -1,0 +1,178 @@
+gives PortableFile ⊎, PortableSkill ⊎, Packed ⊎, Packing, Unpacking, skills_packed, skill_unpacked,
+    portable_json, portable_in
+
+use std/data/bytes (lossy_text)
+use std/data/list (every, try_map)
+use std/data/map (Map, entries, find, map_from)
+use std/encoding/base64 (from_base64, to_base64)
+use std/format/json (Json, member)
+use std/system/file (Kind, OpenFile, close_file, file_facts, make_folder, make_folders, set_mode)
+use std/system/path (folder_of)
+use std/text/text (characters, holds, split, starts_with)
+use api/fields
+use customise/skills/header
+use customise/skills/replacing
+use customise/skills/tree
+use distribution/platform (Platform, is_windows)
+use files/lock
+use trouble (reason, warned)
+
+ports Packing   = Walking, Locking, file_facts, read_bytes
+ports Unpacking = make_folder, file_facts, write_bytes, set_mode
+
+PortableFile = PortableFile {content : Text, is_executable : Bool}
+
+PortableSkill = PortableSkill (Map Text PortableFile)
+
+Packed = Ready PortableSkill ⊎ Unpackable Text
+
+runnable = 493
+
+portable_json : PortableSkill → Json
+  PortableSkill files ↦ Obj
+      (map (entries files) (path, file ↦
+          (path, object [words "content" file.content, flagged "executable" file.is_executable])))
+
+portable_in : Json → PortableSkill ✗ Text
+  Obj rows  ↦ PortableSkill (map_from (try_map rows (path, value ↦ (path, file_in path value))))
+  _         ✗ "a shared skill is an object of files"
+
+file_in : Text × Json → PortableFile ✗ Text
+  path, value ↦ (member value "content", member value "executable") ▷ (
+      (Some (Str content), Some (Flag is_executable)) ↦ PortableFile {content, is_executable};
+      (Some (Str content), None) ↦ PortableFile {content, is_executable = False};
+      _                          ✗ "the shared file " ⧺ path ⧺ " has no readable content")
+
+has_name : Array Byte × Text → Bool
+  content, name ↦ skill_metadata (lossy_text content) ▷ (
+      Some (named, _) ↦ named = name;
+      None            ↦ False)
+
+skills_packed : Text × Platform → Task (Map Text Packed) ✗ Text needs Packing
+  skills, platform ⇒
+    is_there ← is_present skills
+    ⇒ is_there ▷ (True ↦ packed_alone skills platform; False ↦ answer (map_from []))
+
+packed_alone : Text × Platform → Task (Map Text Packed) ✗ Text needs Packing
+  skills, platform ⇒
+    lock  ← one_at_a_time skills
+    found ← entries_or_none skills ▷ (✗ why ⇒ let_go lock ("read " ⧺ skills ⧺ ": " ⧺ reason why))
+    names = keep (map found (name, _ ↦ name)) (name ↦ ¬ starts_with name ".")
+    rows  ← each_packed skills platform names []
+    ← unlocked lock
+    ! map_from rows
+
+let_go : ∀ A. OpenFile × Text → Task A ✗ Text needs close_file
+  lock, why ⇒
+    ← unlocked lock
+    ✗ why
+
+each_packed : Text × Platform × List Text × List (Text × Packed) → Task (List (Text × Packed))
+    needs Walking, file_facts, read_bytes
+  _, _, [], rows                       ⇒ ! rows
+  skills, platform, name ∷ rest, rows  ⇒
+    folder   = skills ⧺ "/" ⧺ name
+    is_skill ← is_file (folder ⧺ "/SKILL.md")
+    next     ← is_skill ▷ (True ↦ one_packed folder name platform rows; False ↦ answer rows)
+    ⇒ each_packed skills platform rest next
+
+one_packed : Text × Text × Platform × List (Text × Packed) → Task (List (Text × Packed))
+    needs Walking, read_bytes
+  folder, name, platform, rows ⇒
+    packed ← packed_from folder name platform ▷ (skill ↦ Ready skill; ✗ why ↦ Unpackable why)
+    ! (name, packed) ∷ rows
+
+packed_from : Text × Text × Platform → Task PortableSkill ✗ Text needs Walking, read_bytes
+  folder, name, platform ⇒
+    items ← walked folder ▷ (✗ why ✗ "read " ⧺ folder ⧺ ": " ⧺ why)
+    ⇒ each_file folder name platform items [] False
+
+each_file : Text × Text × Platform × List Item × List (Text × PortableFile) × Bool
+    → Task PortableSkill ✗ Text needs read_bytes
+  _, _, _, [], rows, True   ⇒ ! PortableSkill (map_from rows)
+  _, name, _, [], _, False  ⇒
+      ✗ "the skill's folder is called " ⧺ name ⧺ ", but its SKILL.md doesn't use that name"
+  folder, name, platform, item ∷ rest, rows, is_named  ⇒ ⇒ item.kind ▷ (
+      Plain ↦ file_packed folder name platform item rest rows is_named;
+      _     ↦ each_file folder name platform rest rows is_named)
+
+file_packed : Text × Text × Platform × Item × List Item × List (Text × PortableFile) × Bool
+    → Task PortableSkill ✗ Text needs read_bytes
+  folder, name, platform, item, rest, rows, is_named ⇒
+    path    = folder ⧺ "/" ⧺ item.path
+    content ← path @ read_bytes ▷ (✗ why ✗ "read " ⧺ path ⧺ ": " ⧺ reason why)
+    file    = PortableFile {
+        content = to_base64 content,
+        is_executable = is_executable platform item.mode content}
+    ⇒ each_file folder name platform rest ((item.path, file) ∷ rows) (item.path = "SKILL.md" ▷ (
+        True  ↦ has_name content name;
+        False ↦ is_named))
+
+is_executable : Platform × ℤ × Array Byte → Bool
+  platform, mode, content ↦ is_windows platform ▷ (
+      True  ↦ part content 0 2 = bytes "#!";
+      False ↦ mode mod 2 = 1 ∨ mode / 8 mod 2 = 1 ∨ mode / 64 mod 2 = 1)
+
+is_safe : Text → Bool
+  path ↦ ¬ holds path "\\"
+      ∧ ¬ names_drive path
+      ∧ every (split path "/") (step ↦ step ≠ "" ∧ step ≠ "." ∧ step ≠ "..")
+
+names_drive : Text → Bool
+  path ↦ characters path ▷ (_ ∷ ':' ∷ _ ↦ True; _ ↦ False)
+
+skill_unpacked : PortableSkill × Text × Text → Task 𝟙 ✗ Text needs Unpacking, warned
+  PortableSkill files, name, folder ⇒
+    ← readable_header files name
+    is_named = find files "SKILL.md" ▷ (
+        Some file ↦ from_base64 file.content ▷ (content ↦ has_name content name; ✗ _ ↦ False);
+        None      ↦ False)
+    ← is_named ▷ (
+        True  ↦ answer ();
+        False ↦ refused ("the shared skill " ⧺ name ⧺ " names itself something else"))
+    ⇒ each_written folder (entries files)
+
+readable_header : Map Text PortableFile × Text → Task 𝟙 needs warned
+  files, name ⇒ ⇒ find files "SKILL.md" ▷ (
+      Some file ↦ from_base64 file.content ▷ (
+          _   ↦ answer ();
+          ✗ _ ↦ "the shared SKILL.md of " ⧺ name ⧺ " isn't valid base64" @ warned);
+      None      ↦ answer ())
+
+refused : Text → Task 𝟙 ✗ Text
+  why ⇒ ✗ why
+
+each_written : Text × List (Text × PortableFile) → Task 𝟙 ✗ Text needs Unpacking
+  _, []                        ⇒ ! ()
+  folder, (path, file) ∷ rest  ⇒
+    ← is_safe path ▷ (
+        True  ↦ answer ();
+        False ↦ refused ("the skill has a file outside its folder: " ⧺ path))
+    content = from_base64 file.content ▷ (✗ _ ✗ "decode " ⧺ path ⧺ ": it isn't valid base64")
+    ← file_written (folder ⧺ "/" ⧺ path) content file.is_executable
+        ▷ (✗ why ✗ "write " ⧺ folder ⧺ "/" ⧺ path ⧺ ": " ⧺ reason why)
+    ⇒ each_written folder rest
+
+file_written : Text × Array Byte × Bool → Task 𝟙 ✗ FileError needs Unpacking
+  path, content, is_runnable ⇒
+    ← make_folders (folder_of path)
+    ← (path, content) @ write_bytes
+    ⇒ is_runnable ▷ (True ↦ (path, runnable) @ set_mode; False ↦ answer ())
+
+test is_safe from "crates/forge-engines/tests/customise/skills/portable.rs"
+  "scripts/run.sh"   ↦ True
+  "../escaped"       ↦ False
+  "/tmp/escaped"     ↦ False
+  "a/../../escaped"  ↦ False
+  "a\\..\\escaped"   ↦ False
+  "C:/escaped"       ↦ False
+
+law portable_in
+  ∀ content : Text, is_executable : Bool.
+      (portable_in (portable_json (one_file content is_executable)) ▷ (
+          skill ↦ skill = one_file content is_executable;
+          ✗ _   ↦ False))
+
+one_file : Text × Bool → PortableSkill
+  content, is_executable ↦
+      PortableSkill (map_from [("SKILL.md", PortableFile {content, is_executable})])

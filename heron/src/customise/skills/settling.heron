@@ -1,0 +1,112 @@
+gives Settling, skill_adopted, skill_discarded
+
+use std/system/file (make_folder, make_folders)
+use std/system/path (folder_of)
+use api/engine
+use customise/choices
+use customise/skills/catalog
+use customise/skills/managed
+use customise/skills/places
+use customise/skills/quarantine
+use customise/skills/tree
+use trouble (reason, warned)
+
+ports Settling = Cataloguing, Handling, now
+
+Backing = Backing {moved : List (Text × Text), trouble : Maybe Text}
+
+gone = "That skill is no longer in quarantine."
+
+stamp_forgotten : Found → Task 𝟙 needs Handling
+  copy ⇒
+    stamp = stamp_path (folder_of copy.folder) copy.link_name
+    ⇒ entry_removed stamp
+        ▷ (✗ why ⇒ "couldn't remove the quarantine marker " ⧺ stamp ⧺ ": " ⧺ why @ warned)
+
+each_stamp_forgotten : List Found → Task 𝟙 needs Handling
+  []           ⇒ ! ()
+  copy ∷ rest  ⇒
+    ← stamp_forgotten copy
+    ⇒ each_stamp_forgotten rest
+
+first_of : List Found → Found ✗ Text
+  first ∷ _  ↦ first
+  []         ✗ gone
+
+skill_discarded : List EngineHome × Customisation × Text → Task Text ✗ Text needs Settling
+  homes, choices, id ⇒
+    copies ← copies_of homes choices id
+    first  = first_of copies
+    ← each_discarded copies
+    ! first.name
+
+each_discarded : List Found → Task 𝟙 ✗ Text needs Handling
+  []           ⇒ ! ()
+  copy ∷ rest  ⇒
+    ← entry_removed copy.folder ▷ (✗ why ✗ "deleting " ⧺ copy.folder ⧺ ": " ⧺ why)
+    ← stamp_forgotten copy
+    ⇒ each_discarded rest
+
+skill_adopted : List EngineHome × Customisation × Text → Task Text ✗ Text needs Settling
+  homes, choices, id ⇒
+    copies  ← copies_of homes choices id
+    first   = first_of copies
+    name    = first.link_name
+    exists  ← is_present (choices.skills ⧺ "/" ⧺ name)
+    ← exists ∨ choices.has_own_skills ∧ is_own_skill name ▷ (True ↦ taken name; False ↦ answer ())
+    ← make_folders choices.skills ▷ (✗ why ✗ "creating " ⧺ choices.skills ⧺ ": " ⧺ reason why)
+    stamp   ← () @ now
+    staging = choices.skills ⧺ "/.adopt-" ⧺ name ⧺ "-" ⧺ decimal stamp
+    ← staging @ make_folder ▷ (✗ why ✗ "creating " ⧺ staging ⧺ ": " ⧺ reason why)
+    ← adopted_through staging choices.skills name stamp first copies
+        ▷ (✗ why ⇒ cleaned_up staging why)
+    ← leftover_discarded staging
+    ← each_stamp_forgotten copies
+    ! name
+
+taken : Text → Task 𝟙 ✗ Text
+  name ⇒ ✗ "Artisan already manages a skill named " ⧺ name ⧺ "."
+
+cleaned_up : Text × Text → Task 𝟙 ✗ Text needs Handling
+  staging, why ⇒
+    ← leftover_discarded staging
+    ✗ why
+
+adopted_through : Text × Text × Text × ℤ × Found × List Found → Task 𝟙 ✗ Text needs Handling
+  staging, skills, name, stamp, first, copies ⇒
+    staged  = staging ⧺ "/" ⧺ name
+    ← tree_copied first.folder staged
+        ▷ (✗ why ✗
+            "copy the skill " ⧺ name ⧺ ": copying " ⧺ first.folder ⧺ " into " ⧺ skills ⧺ ": " ⧺ why)
+    backing ← each_backed_up (backups_root skills) name stamp copies []
+    trouble ← backing.trouble ▷ (
+        Some why ↦ answer (Some why);
+        None     ↦ published staged (skills ⧺ "/" ⧺ name) name)
+    ⇒ trouble ▷ (Some why ↦ rolled_back backing.moved why []; None ↦ answer ())
+
+published : Text × Text × Text → Task (Maybe Text) needs Handling
+  staged, path, name ⇒ ⇒ renamed staged path ▷ (
+      _     ↦ None;
+      ✗ why ↦ Some ("publishing adopted skill " ⧺ name ⧺ ": " ⧺ why))
+
+each_backed_up : Text × Text × ℤ × List Found × List (Text × Text) → Task Backing needs Handling
+  _, _, _, [], moved                        ⇒ ! Backing {moved, trouble = None}
+  backups, name, stamp, copy ∷ rest, moved  ⇒
+    to      = backups ⧺ "/" ⧺ engine_name copy.engine ⧺ "-" ⧺ name ⧺ "-" ⧺ decimal stamp
+    trouble ← tree_moved copy.folder to ▷ (_ ↦ None; ✗ why ↦ Some why)
+    ⇒ trouble ▷ (
+        None     ↦ each_backed_up backups name (stamp + 1) rest ((copy.folder, to) ∷ moved);
+        Some why ↦ answer
+            (Backing {
+                moved,
+                trouble = Some
+                    ("backing up " ⧺ display_name copy.engine ⧺ "'s skill " ⧺ name ⧺ ": " ⧺ why)}))
+
+rolled_back : List (Text × Text) × Text × List Text → Task 𝟙 ✗ Text needs Handling
+  [], why, []        ⇒ ✗ why
+  [], why, stranded  ⇒ ✗ join (reverse stranded) "; " ⧺ ": " ⧺ why
+  (folder, backup) ∷ rest, why, stranded  ⇒
+    trouble ← tree_moved backup folder ▷ (_ ↦ None; ✗ again ↦ Some again)
+    ⇒ rolled_back rest why (trouble ▷ (
+        Some again ↦ (folder ⧺ " remains backed up at " ⧺ backup ⧺ ": " ⧺ again) ∷ stranded;
+        None       ↦ stranded))

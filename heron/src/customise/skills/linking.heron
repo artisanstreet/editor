@@ -1,0 +1,161 @@
+gives Linking, Entry ⊎, inspected, skills_synced, copy_published
+
+use std/data/list (any)
+use std/data/map (Map, entries, has)
+use std/system/file (Kind, file_facts, folder_entries, link, link_facts, link_target, make_folders)
+use std/system/path (file_name, folder_of)
+use std/system/process (own_number)
+use customise/skills/places
+use customise/skills/tree
+use trouble (reason, warned)
+
+ports Linking = Handling, read_bytes, write_bytes, link, link_target
+
+Entry = Missing ⊎ Ours (Maybe Text) ⊎ Theirs
+
+Linked = Made ⊎ NotAllowed
+
+most_marker = 64 * 1024
+
+inspected : Text × List Text → Task Entry ✗ Text needs link_facts, file_facts, link_target
+  path, owned ⇒
+    kind ← path @ link_facts ▷ (facts ↦ Some facts.kind; ✗ NoFile _ ↦ None; ✗ why ✗ reason why)
+    ⇒ kind ▷ (
+        None        ↦ answer Missing;
+        Some Link   ↦ link_inspected path owned;
+        Some Folder ↦ folder_inspected path;
+        Some _      ↦ answer Theirs)
+
+link_inspected : Text × List Text → Task Entry ✗ Text needs link_target
+  path, owned ⇒
+    target ← path @ link_target ▷ (✗ why ✗ reason why)
+    ! is_inside target owned ▷ (True ↦ Ours (Some target); False ↦ Theirs)
+
+folder_inspected : Text → Task Entry needs file_facts
+  path ⇒
+    is_copy ← is_file (path ⧺ "/" ⧺ copy_marker)
+    ! is_copy ▷ (True ↦ Ours None; False ↦ Theirs)
+
+skills_synced : Text × Map Text Text × List Text → Task 𝟙 ✗ Text needs Linking
+  skills, wanted, owned ⇒
+    is_there ← is_present skills
+    ⇒ entries wanted = [] ∧ ¬ is_there ▷ (
+        True  ↦ answer ();
+        False ↦ folder_synced skills wanted owned)
+
+staging_for : Text → Text
+  skills ↦ folder_of skills ⧺ "/.artisan-skills-staging"
+
+folder_synced : Text × Map Text Text × List Text → Task 𝟙 ✗ Text needs Linking
+  skills, wanted, owned ⇒
+    ← make_folders skills ▷ (✗ why ✗ reason why)
+    ← leftovers_cleared (staging_for skills)
+    found ← skills @ folder_entries ▷ (✗ why ✗ reason why)
+    ← each_stale_dropped skills wanted owned found
+    ⇒ each_placed skills owned (entries wanted)
+
+leftovers_cleared : Text → Task 𝟙 needs Handling
+  staging ⇒
+    found   ← entries_or_none staging ▷ (entries ↦ entries; ✗ why ⇒ unseen staging why)
+    process ← () @ own_number
+    ⇒ each_leftover_cleared staging (keep found (name, _ ↦ is_leftover name process))
+
+unseen : Text × FileError → Task (List (Text × Kind)) needs warned
+  staging, why ⇒
+    ← "couldn't look for leftover staged skills in " ⧺ staging ⧺ ": " ⧺ reason why @ warned
+    ! []
+
+is_leftover : Text × ℤ → Bool
+  name, process ↦
+      any ["prepared", "copy", "retired"] (kind ↦ left_by_another name kind process ≠ None)
+
+each_leftover_cleared : Text × List (Text × Kind) → Task 𝟙 needs Handling
+  _, []                      ⇒ ! ()
+  staging, (name, _) ∷ rest  ⇒
+    ← leftover_discarded (staging ⧺ "/" ⧺ name)
+    ⇒ each_leftover_cleared staging rest
+
+each_stale_dropped : Text × Map Text Text × List Text × List (Text × Kind) → Task 𝟙 ✗ Text
+    needs Linking
+  _, _, _, []                              ⇒ ! ()
+  skills, wanted, owned, (name, _) ∷ rest  ⇒
+    ← has wanted name ▷ (True ↦ answer (); False ↦ stale_dropped (skills ⧺ "/" ⧺ name) owned)
+    ⇒ each_stale_dropped skills wanted owned rest
+
+stale_dropped : Text × List Text → Task 𝟙 ✗ Text needs Linking
+  path, owned ⇒
+    entry ← inspected path owned
+    ⇒ entry ▷ (Ours _ ↦ entry_removed path; _ ↦ answer ())
+
+each_placed : Text × List Text × List (Text × Text) → Task 𝟙 ✗ Text needs Linking
+  _, _, []                              ⇒ ! ()
+  skills, owned, (name, target) ∷ rest  ⇒
+    ← settled skills owned name target
+    ⇒ each_placed skills owned rest
+
+settled : Text × List Text × Text × Text → Task 𝟙 ✗ Text needs Linking
+  skills, owned, name, target ⇒
+    path    = skills ⧺ "/" ⧺ name
+    entry   ← inspected path owned
+    is_done ← entry ▷ (
+        Theirs            ↦ answer True;
+        Ours (Some known) ↦ answer (known = target);
+        Ours None         ↦ copy_matches path target;
+        Missing           ↦ answer False)
+    ⇒ is_done ▷ (True ↦ answer (); False ↦ placed target path (staging_for skills))
+
+marker_of : Text × Text → Text
+  target, digest ↦ target ⧺ "\n" ⧺ digest
+
+copy_matches : Text × Text → Task Bool ✗ Text needs Walking, file_facts, read_bytes
+  path, target ⇒
+    marker = path ⧺ "/" ⧺ copy_marker
+    size   ← marker
+        @ file_facts
+        ▷ (
+            facts      ↦ facts.kind ▷ (Plain ↦ facts.size; _ ↦ most_marker + 1);
+            ✗ NoFile _ ↦ most_marker + 1;
+            ✗ why      ✗ reason why)
+    ⇒ size > most_marker ▷ (True ↦ answer False; False ↦ marker_matches marker target)
+
+marker_matches : Text × Text → Task Bool ✗ Text needs Walking, read_bytes
+  marker, target ⇒
+    content ← marker @ read_bytes ▷ (✗ why ✗ reason why)
+    measure ← measured target
+    ! content = bytes (marker_of target measure.digest)
+
+placed : Text × Text × Text → Task 𝟙 ✗ Text needs Linking
+  target, path, staging ⇒
+    ← make_folders staging ▷ (✗ why ✗ reason why)
+    name     ← staged_name "prepared" (file_name path)
+    prepared = staging ⧺ "/" ⧺ name
+    linked   ← (target, prepared) @ link ▷ (_ ↦ Made; ✗ NoAccess _ ↦ NotAllowed; ✗ why ✗ reason why)
+    ⇒ linked ▷ (
+        Made       ↦ published prepared path staging;
+        NotAllowed ↦ copy_published target path staging)
+
+published : Text × Text × Text → Task 𝟙 ✗ Text needs Handling
+  prepared, path, staging ⇒
+    name ← staged_name "retired" (file_name path)
+    ⇒ swapped_in prepared path (staging ⧺ "/" ⧺ name) ▷ (✗ why ⇒ dropped_for prepared why)
+
+dropped_for : Text × Text → Task 𝟙 ✗ Text needs Handling
+  prepared, why ⇒
+    ← leftover_discarded prepared
+    ✗ why
+
+copy_published : Text × Text × Text → Task 𝟙 ✗ Text needs Linking
+  target, path, staging ⇒
+    ← make_folders staging ▷ (✗ why ✗ reason why)
+    name     ← staged_name "copy" (file_name path)
+    prepared = staging ⧺ "/" ⧺ name
+    ← copied_with_marker target prepared ▷ (✗ why ⇒ dropped_for prepared why)
+    ⇒ published prepared path staging
+
+copied_with_marker : Text × Text → Task 𝟙 ✗ Text needs Linking
+  target, prepared ⇒
+    ← tree_copied target prepared
+    measure ← measured target
+    ⇒ (prepared ⧺ "/" ⧺ copy_marker, bytes (marker_of target measure.digest))
+        @ write_bytes
+        ▷ (✗ why ✗ reason why)
