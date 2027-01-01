@@ -1,0 +1,17 @@
+gives threads_working, is_working
+
+use std/data/list (any)
+use runs/desk as desks
+use runs/generation/peers (foreign_threads)
+use runs/hub (Hub)
+
+threads_working : Hub → Task (List Text)
+  hub ⇒
+    held    ← desks.asked hub.desk desks.Holding
+    foreign ← foreign_threads hub.generation
+    ! (held ▷ (desks.Held ids ↦ ids; _ ↦ [])) ⧺ foreign
+
+is_working : Hub × Text → Task Bool
+  hub, thread ⇒
+    working ← threads_working hub
+    ! any working (id ↦ id = thread)

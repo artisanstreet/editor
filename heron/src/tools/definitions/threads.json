@@ -1,0 +1,214 @@
+[
+  {
+    "name": "create_thread",
+    "description": "Starts a new top-level thread the user will see in the sidebar, and sends it the prompt. `host` names the machine it runs on (list_hosts). Engine, model, effort, speed, variant, context window and engine options default to this thread's; anything changed or filled in comes back as a warning. On another machine the thread takes this thread's settings as they are, its project defaults to the one with this project's name there, and you get back an artisan://thread/<machine>/<thread> link for read_thread. For work you need back, use spawn_agent instead.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": "string",
+          "description": "The machine to run it on: `here` for this thread's machine, or a name or id from list_hosts."
+        },
+        "title": {
+          "type": "string"
+        },
+        "prompt": {
+          "type": "string",
+          "description": "Its first message; empty starts it idle."
+        },
+        "project": {
+          "type": "string",
+          "description": "Default this thread's project."
+        },
+        "harness": {
+          "type": "string",
+          "description": "claude, codex, opencode or antigravity"
+        },
+        "model": {
+          "type": "string"
+        },
+        "effort": {
+          "type": "string",
+          "description": "An effort id from list_models. For OpenCode reasoning choices use variant."
+        },
+        "speed": {
+          "type": "string",
+          "description": "A speed id from list_models."
+        },
+        "variant": {
+          "type": "string",
+          "description": "A variant id from list_models (including OpenCode reasoning choices)."
+        },
+        "context_window": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000000,
+          "description": "A context_windows override_tokens value from list_models. Use options.context_window=null to restore the standard window."
+        },
+        "options": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Engine-specific options, merged over inherited options for the same harness and model. context_window takes precedence over options.context_window."
+        },
+        "images": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Absolute paths of image files on this machine to attach. Threads on another machine take none."
+        }
+      },
+      "required": [
+        "host",
+        "title"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": false
+    }
+  },
+  {
+    "name": "cancel_thread",
+    "description": "Stops another thread's running turn, and the agents it started.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "thread": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "thread"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": false
+    }
+  },
+  {
+    "name": "message_thread",
+    "description": "Sends a message to an existing thread, as this thread. A working thread takes it while it works; an idle one starts a turn. It cannot answer a question or approval waiting on the user. For agents you spawned use message_agent.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "thread": {
+          "type": "string",
+          "description": "The thread's id or artisan:// link. A thread on another machine takes text only."
+        },
+        "text": {
+          "type": "string"
+        },
+        "images": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Absolute paths of image files on this machine to attach. Threads on another machine take none."
+        },
+        "interrupt": {
+          "type": "boolean",
+          "description": "Stop what the thread is doing and hand it the message now. Default false, which waits for its next step. Only Claude threads need it; the others take a message while they work."
+        }
+      },
+      "required": [
+        "thread",
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": false
+    }
+  },
+  {
+    "name": "update_thread",
+    "description": "Renames, archives or unarchives a thread, settles it (marks it seen), marks it unread, or changes its harness, model and other run settings for its next turn. Left-out settings stay; a value that doesn't fit comes back as a warning. The thread defaults to this one.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "thread": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "archived": {
+          "type": "boolean"
+        },
+        "settled": {
+          "type": "boolean",
+          "description": "true marks it read and settled."
+        },
+        "unread": {
+          "type": "boolean",
+          "description": "true marks it unread."
+        },
+        "harness": {
+          "type": "string",
+          "description": "claude, codex, opencode or antigravity"
+        },
+        "model": {
+          "type": "string"
+        },
+        "effort": {
+          "type": "string",
+          "description": "An effort id from list_models. For OpenCode reasoning choices use variant."
+        },
+        "speed": {
+          "type": "string",
+          "description": "A speed id from list_models."
+        },
+        "variant": {
+          "type": "string",
+          "description": "A variant id from list_models (including OpenCode reasoning choices)."
+        },
+        "context_window": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000000,
+          "description": "A context_windows override_tokens value from list_models. Use options.context_window=null to restore the standard window."
+        },
+        "options": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Engine-specific options, merged over the thread's options when harness and model stay the same."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": false
+    }
+  },
+  {
+    "name": "list_requests",
+    "description": "Approvals and questions waiting on the user, across threads. Only the user answers them. Questions from agents go to the thread that started them instead.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": true
+    }
+  }
+]

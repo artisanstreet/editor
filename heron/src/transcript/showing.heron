@@ -1,0 +1,73 @@
+gives Showing ⊎, items_shown
+
+use sqlite (DbError, SQLite)
+use api/thread (StoredItem)
+use content (Content)
+use store/content (body_of, content_range, damaged)
+use store/tx (Halt, Tx, given_back, halted)
+use text/cutting (head_within)
+use transcript/pieces (Piece, listing_for, pieces_of)
+
+Showing = Showing {items : List StoredItem, is_whole : Bool, output : Bool}
+
+most_clipped = 4000
+
+most_whole = 4 * 1024 * 1024
+
+Written = Written {parts : List Text, size : ℤ, gap : Maybe ℤ}
+
+items_shown : Tx × Showing → Task (Tx × Text) ✗ DbError ⊎ Halt needs SQLite
+  tx, showing ⇒ ⇒ each_shown tx showing showing.items []
+
+each_shown : Tx × Showing × List StoredItem × List Text → Task (Tx × Text) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, _, [], shown                 ⇒ ! (tx, join (reverse shown) "")
+  tx, showing, item ∷ rest, shown  ⇒
+    (tx, listing) ← listing_for tx item False
+    (tx, seen)    ← each_written tx (pieces_of item listing showing.output)
+        (showing.is_whole ▷ (True ↦ most_whole; False ↦ most_clipped)) (Written [] 0 None)
+    words         = join (reverse seen.parts) ""
+        ⧺ (seen.gap ▷ (Some offset ↦ continued item.id offset showing.output; None ↦ ""))
+    ⇒ each_shown tx showing rest ((words ⧺ "\n") ∷ shown)
+
+continued : Text × ℤ × Bool → Text
+  item, offset, output ↦ "\nContinue with `read_thread_item` using `item=" ⧺ item ⧺ "`, `offset="
+      ⧺ decimal offset ⧺ "` and `include_output=" ⧺ (output ▷ (True ↦ "true"; False ↦ "false"))
+      ⧺ "`. Keep the same thread link for a remote read.\n"
+
+each_written : Tx × List Piece × ℤ × Written → Task (Tx × Written) ✗ DbError ⊎ Halt needs SQLite
+  tx, [], _, seen                            ⇒ ! (tx, seen)
+  tx, Said words ∷ rest, most, seen          ⇒ ⇒ each_written tx rest most (with_words seen words)
+  tx, LeftOut count noun ∷ rest, most, seen  ⇒
+      ⇒ each_written tx rest most (with_gap seen count noun)
+  tx, Body body ∷ rest, most, seen           ⇒
+    (tx, (words, left)) ← clipped tx body most
+    ⇒ each_written tx rest most (left > 0 ▷ (
+        True  ↦ with_gap (with_words seen words) left "bytes";
+        False ↦ with_words seen words))
+
+with_words : Written × Text → Written
+  seen, words ↦ seen {parts = words ∷ seen.parts, size = seen.size + #(bytes words)}
+
+with_gap : Written × ℤ × Text → Written
+  seen, count, noun ↦ with_words
+      (seen {gap = seen.gap ▷ (Some at ↦ Some at; None ↦ Some seen.size)})
+      ("\n\n_" ⧺ decimal count ⧺ " more " ⧺ noun ⧺ "._")
+
+clipped : Tx × Content × ℤ → Task (Tx × (Text × ℤ)) ✗ DbError ⊎ Halt needs SQLite
+  tx, Stored source, most  ⇒ ⇒ source.bytes = 0 ▷ (
+      True  ↦ given_back tx ("", 0);
+      False ↦ first_range tx source.id source.bytes (source.bytes < most ▷ (
+          True  ↦ source.bytes;
+          False ↦ most)))
+  tx, body, most           ⇒
+    (tx, words) ← body_of tx body
+    shown       = head_within words most
+    ! (tx, (shown, #(bytes words) - #(bytes shown)))
+
+first_range : Tx × Text × ℤ × ℤ → Task (Tx × (Text × ℤ)) ✗ DbError ⊎ Halt needs SQLite
+  tx, id, total, wanted ⇒
+    (tx, found) ← content_range tx id 0 (Some (wanted < 4 ▷ (True ↦ 4; False ↦ wanted)))
+    ⇒ found ▷ (
+        Some range ↦ given_back tx (range.text, total - #(bytes range.text));
+        None       ↦ halted tx (damaged id "its text is gone"))

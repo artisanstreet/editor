@@ -1,0 +1,341 @@
+[
+  {
+    "name": "list_mcp_servers",
+    "description": "The MCP servers every harness gets, with whether each is on and signed in. Environment and header values stay hidden.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": true
+    }
+  },
+  {
+    "name": "add_mcp_server",
+    "description": "Adds or replaces an MCP server for every harness: a command (with args and env) or a url (with headers and sse). Replacing the same url keeps its headers and sse unless given. New threads get it.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "command": {
+          "type": "string"
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "url": {
+          "type": "string"
+        },
+        "headers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "HTTP headers sent to a url server, such as Authorization. Values are kept secret and never shown again; {} removes them."
+        },
+        "sse": {
+          "type": "boolean",
+          "description": "The url speaks the older SSE transport (default false)."
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "false saves it turned off. Default on for a new server, unchanged for an existing one."
+        },
+        "navigate_user": {
+          "type": "boolean",
+          "description": "Also take the user to the page this changes in their Editor. Only when the user asked to be taken there; default false."
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": true,
+      "idempotentHint": false
+    }
+  },
+  {
+    "name": "remove_mcp_server",
+    "description": "Removes an MCP server from every harness.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": false,
+      "idempotentHint": false
+    }
+  },
+  {
+    "name": "set_mcp_server_enabled",
+    "description": "Turns a saved MCP server on or off in every harness without changing it. New threads follow it.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "enabled"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": false
+    }
+  },
+  {
+    "name": "sign_in_mcp_server",
+    "description": "Signs in to an HTTP MCP server that refuses without one (HTTP 401; list_mcp_servers says `needs sign-in`), with the OAuth flow MCP specifies. Returns the link the user approves in their browser; Artisan then keeps the token for every harness and new threads get the server's tools. Needs the Editor open. Don't open settings for this.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "navigate_user": {
+          "type": "boolean",
+          "description": "Also take the user to the page this changes in their Editor. Only when the user asked to be taken there; default false."
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": true,
+      "idempotentHint": false
+    }
+  },
+  {
+    "name": "sign_out_mcp_server",
+    "description": "Signs out of an MCP server that list_mcp_servers shows as signed in: Artisan forgets its token and new threads lose its tools until someone signs in again.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": false,
+      "idempotentHint": false
+    }
+  },
+  {
+    "name": "list_skills",
+    "description": "The skills Artisan manages and which are on.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": true
+    }
+  },
+  {
+    "name": "set_skill_enabled",
+    "description": "Turns a managed skill on or off in every harness.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "enabled"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": false
+    }
+  },
+  {
+    "name": "install_skill",
+    "description": "Installs a skill folder (with a SKILL.md) for every harness: Artisan copies it into its own store and keeps it in each harness. Use this instead of writing into a harness's skills folder. `replace` updates a skill of the same name.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Absolute path of the skill folder"
+        },
+        "replace": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": false
+    }
+  },
+  {
+    "name": "get_global_prompt",
+    "description": "The global prompt every harness reads.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": true
+    }
+  },
+  {
+    "name": "set_global_prompt",
+    "description": "Replaces the global prompt every harness reads.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "navigate_user": {
+          "type": "boolean",
+          "description": "Also take the user to the page this changes in their Editor. Only when the user asked to be taken there; default false."
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": false
+    }
+  },
+  {
+    "name": "set_harness_default_model",
+    "description": "The model new threads on a harness start with.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "harness": {
+          "type": "string",
+          "description": "claude, codex, opencode or antigravity"
+        },
+        "model": {
+          "type": "string"
+        },
+        "navigate_user": {
+          "type": "boolean",
+          "description": "Also take the user to the page this changes in their Editor. Only when the user asked to be taken there; default false."
+        }
+      },
+      "required": [
+        "harness",
+        "model"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": false
+    }
+  },
+  {
+    "name": "install_harness",
+    "description": "Installs or updates a harness. The install continues in the background (watch list_harnesses).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "harness": {
+          "type": "string",
+          "description": "claude, codex, opencode or antigravity"
+        },
+        "navigate_user": {
+          "type": "boolean",
+          "description": "Also take the user to the page this changes in their Editor. Only when the user asked to be taken there; default false."
+        }
+      },
+      "required": [
+        "harness"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": true,
+      "idempotentHint": false
+    }
+  }
+]

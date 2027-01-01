@@ -1,0 +1,169 @@
+gives thread_created, thread_stopped, thread_updated, thread_messaged, requests_listed, wanted_in
+
+use std/format/json (Json, member)
+use sqlite (DbError, SQLite)
+use api/failure (Failure, internal)
+use api/message (Steer, blank_change)
+use api/thread (Thread)
+use json (count_at, text_at)
+use runs/agents/choosing (Wanted, nothing_wanted)
+use runs/agents/info (Wish)
+use runs/agents/messaging (Messaging, Said, thread_set, thread_started, thread_told)
+use runs/commands/giving (thread_cancelled)
+use runs/hub (Hub)
+use runs/store (looked_up, saved, thread_known)
+use store/live/store (Reading, Writing)
+use store/lookups (Asking, pending_requests)
+use store/threads as stored
+use store/threads (marked_unread, thread_rested)
+use store/tx (Halt, Tx)
+use text/spacing (trimmed)
+use tools/arguments
+use tools/format as format
+use tools/format (with_warnings)
+use tools/images (Attaching, images_attached)
+use tools/live (is_working)
+
+wanted_in : Json → Wanted ✗ Failure
+  arguments ↦ Wanted {
+      engine = harness_if_any arguments,
+      model = text_at arguments "model",
+      effort = text_at arguments "effort",
+      speed = text_at arguments "speed",
+      variant = text_at arguments "variant",
+      context_window = count_at arguments "context_window",
+      options = member arguments "options" ▷ (Some (Obj fields) ↦ fields; _ ↦ [])}
+
+told : Hub × Thread → Task Text
+  hub, thread ⇒
+    is_live ← is_working hub thread.id
+    ! format.thread_told thread is_live
+
+thread_created : Hub × Text × Json → Task Text ✗ Failure needs Messaging, Attaching
+  hub, caller, arguments ⇒
+    title              = words_in arguments "title"
+    wanted             = wanted_in arguments
+    images             ← images_attached hub (texts_listed arguments "images")
+    (thread, warnings) ← thread_started hub caller (text_at arguments "project") (Wish {
+            task = title,
+            prompt = text_at arguments "prompt" ▷ (Some prompt ↦ prompt; None ↦ ""),
+            wanted,
+            is_background = False,
+            images})
+        ▷ (✗ why ✗ forge_step "start the thread" why)
+    shown              ← told hub thread
+    ! with_warnings ("Started " ⧺ shown) warnings
+
+no_thread : Text → Failure
+  id ↦ refused ("There is no thread " ⧺ id ⧺ ".")
+
+loaded : Hub × Text → Task Thread ✗ Failure needs Reading
+  hub, id ⇒
+    found  ← thread_known hub.store id ▷ (✗ why ✗ forge_step "load the thread" why)
+    thread = found ▷ (Some thread ↦ thread; None ✗ no_thread id)
+    ! thread
+
+thread_stopped : Hub × Text × Json → Task Text ✗ Failure needs Reading
+  hub, caller, arguments ⇒
+    id     = thread_in (words_in arguments "thread")
+    _      = id = caller ▷ (
+        True  ✗ refused "That's this thread; to stop, end your turn.";
+        False ↦ ())
+    thread ← loaded hub id
+    ← thread_cancelled hub id ▷ (✗ why ✗ forge_step "stop the thread" why)
+    shown  ← told hub thread
+    ! "Stopped " ⧺ shown
+
+thread_messaged : Hub × Text × Json → Task Text ✗ Failure needs Messaging, Attaching
+  hub, caller, arguments ⇒
+    id     = thread_in (words_in arguments "thread")
+    words  = words_in arguments "text"
+    images ← images_attached hub (texts_listed arguments "images")
+    thread ← thread_told hub caller id
+            (Said {
+                text = words,
+                images,
+                steer = flag_in arguments "interrupt" ▷ (True ↦ Interrupt; False ↦ Queue)})
+        ▷ (✗ why ✗ forge_step "message the thread" why)
+    shown  ← told hub thread
+    ! "Sent to " ⧺ shown
+
+flag_or_none : Json × Text → Maybe Bool
+  arguments, name ↦ member arguments name ▷ (Some (Flag state) ↦ Some state; _ ↦ None)
+
+Edit = Edit {id : Text, title : Maybe Text, archived : Maybe Bool}
+
+vanished : Text → Failure
+  id ↦ internal ("thread " ⧺ id ⧺ " disappeared while it was changed")
+
+thread_updated : Hub × Text × Json → Task Text ✗ Failure needs Messaging
+  hub, caller, arguments ⇒
+    wanted             = wanted_in arguments
+    id                 = text_at arguments "thread" ▷ (
+        Some written ↦ thread_in written;
+        None         ↦ caller)
+    edit               = Edit {
+        id,
+        title = text_at arguments "title" ▷ (Some title ↦ Some (trimmed title); None ↦ None),
+        archived = flag_or_none arguments "archived"}
+    thread             ← edit.title ≠ None ∨ edit.archived ≠ None ▷ (
+        True  ↦ edited hub edit;
+        False ↦ loaded hub id)
+    thread             ← flag_in arguments "settled" ▷ (
+        True  ↦ settled_now hub thread;
+        False ↦ same thread)
+    thread             ← flag_in arguments "unread" ▷ (
+        True  ↦ unread_now hub thread;
+        False ↦ same thread)
+    (thread, warnings) ← wanted = nothing_wanted ▷ (
+        True  ↦ unchanged thread;
+        False ↦ thread_set hub caller id wanted)
+    shown              ← told hub thread
+    ! with_warnings ("Now " ⧺ shown) warnings
+
+same : Thread → Task Thread ✗ Failure
+  thread ⇒ ! thread
+
+unchanged : Thread → Task (Thread × List Text) ✗ Failure
+  thread ⇒ ! (thread, [])
+
+edited : Hub × Edit → Task Thread ✗ Failure needs Writing
+  hub, edit ⇒
+    found  ← saved hub.store ("update thread " ⧺ edit.id) edit edit_made
+        ▷ (✗ why ✗ forge_step "update the thread" why)
+    thread = found ▷ (Some thread ↦ thread; None ✗ no_thread edit.id)
+    ! thread
+
+edit_made : Tx × Edit → Task (Tx × Maybe Thread) ✗ DbError ⊎ Halt needs SQLite
+  tx, edit ⇒ ⇒ stored.thread_changed tx edit.id
+      (blank_change {title = edit.title, archived = edit.archived})
+
+settled_now : Hub × Thread → Task Thread ✗ Failure needs Writing
+  hub, thread ⇒
+    found ← saved hub.store ("settle thread " ⧺ thread.id) (thread.id, thread.activity_seq) rested
+        ▷ (✗ why ✗ forge_step "settle the thread" why)
+    after = found ▷ (Some after ↦ after; None ✗ vanished thread.id)
+    ! after
+
+rested : Tx × (Text × ℤ) → Task (Tx × Maybe Thread) ✗ DbError ⊎ Halt needs SQLite
+  tx, (id, observed) ⇒ ⇒ thread_rested tx id observed
+
+unread_now : Hub × Thread → Task Thread ✗ Failure needs Writing
+  hub, thread ⇒
+    found ← saved hub.store ("mark thread " ⧺ thread.id ⧺ " unread") thread.id marked_unread
+        ▷ (✗ why ✗ forge_step "mark the thread unread" why)
+    after = found ▷ (Some after ↦ after; None ✗ vanished thread.id)
+    ! after
+
+requests_listed : Hub → Task Text ✗ Failure needs Reading
+  hub ⇒
+    found ← looked_up hub.store "list what waits on the user" () waiting
+    ! found ▷ ([] ↦ "Nothing waits on the user."; asked ↦ join (map asked asking_told) "\n")
+
+waiting : Tx × 𝟙 → Task (Tx × List Asking) ✗ DbError ⊎ Halt needs SQLite
+  tx, _ ⇒ ⇒ pending_requests tx
+
+asking_told : Asking → Text
+  asking ↦ "- A " ⧺ (asking.is_question ▷ (True ↦ "question"; False ↦ "approval")) ⧺ " in **"
+      ⧺ (asking.thread_title ▷ (Some title ↦ title; None ↦ "an untitled thread")) ⧺ "** `"
+      ⧺ asking.id ⧺ "`"

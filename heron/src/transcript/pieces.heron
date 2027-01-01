@@ -1,0 +1,161 @@
+gives Piece ⊎, Listing ⊎, pieces_of, moment_words, listing_for
+
+use std/data/list (flat_map, take)
+use std/text/text (lower, pad_start)
+use std/time/date (moment_from)
+use sqlite (DbError, SQLite)
+use api/engine (display_name)
+use api/thread (StoredItem)
+use content (Content, Rows)
+use item (
+    AgentAction, FileChange, Kind, Phase, PlanStep, Question, Status, StepStatus, Subagent, Tool,
+    ToolOutput)
+use store/collection (rows_of)
+use store/tx (Halt, Tx, given_back)
+
+Piece = Said Text ⊎ Body Content ⊎ LeftOut {count : ℤ, noun : Text}
+
+Listing = Listing {questions : List Question, steps : List PlanStep, more : ℤ}
+
+most_listed = 50
+
+listing_for : Tx × StoredItem × Bool → Task (Tx × Listing) ✗ DbError ⊎ Halt needs SQLite
+  tx, item, is_whole ⇒ ⇒ item.kind ▷ (
+      Asked {questions} ↦ questions_listed tx questions is_whole;
+      Plan {steps}      ↦ steps_listed tx steps is_whole;
+      _                 ↦ given_back tx (Listing [] [] 0))
+
+questions_listed : Tx × Rows Question × Bool → Task (Tx × Listing) ✗ DbError ⊎ Halt needs SQLite
+  tx, questions, is_whole ⇒
+    (tx, rows) ← rows_of tx questions shape
+    ! (tx, Listing (shown_of rows is_whole) [] (unshown rows is_whole))
+
+steps_listed : Tx × Rows PlanStep × Bool → Task (Tx × Listing) ✗ DbError ⊎ Halt needs SQLite
+  tx, steps, is_whole ⇒
+    (tx, rows) ← rows_of tx steps shape
+    ! (tx, Listing [] (shown_of rows is_whole) (unshown rows is_whole))
+
+shown_of : ∀ A. List A × Bool → List A
+  rows, True   ↦ rows
+  rows, False  ↦ take rows most_listed
+
+unshown : ∀ A. List A × Bool → ℤ
+  rows, False  ↦ #rows - most_listed   when #rows > most_listed
+  _, _         ↦ 0
+
+moment_words : ℤ → Text
+  at ↦ padded moment.year 4 ⧺ "-" ⧺ padded moment.month 2 ⧺ "-" ⧺ padded moment.day 2 ⧺ " "
+      ⧺ padded moment.hour 2 ⧺ ":" ⧺ padded moment.minute 2 ⧺ " UTC"
+      where moment = moment_from at
+
+padded : ℤ × ℤ → Text
+  n, width ↦ pad_start (decimal n) width '0'
+
+status_words : Status → Text
+  Done          ↦ ""
+  AwaitingUser  ↦ " · waiting for the user"
+  Running       ↦ " · running"
+  Failed        ↦ " · failed"
+  Declined      ↦ " · declined"
+  Cancelled     ↦ " · cancelled"
+
+head : StoredItem × Text → Piece
+  item, kind ↦ Said
+      ("**" ⧺ kind ⧺ "** · " ⧺ moment_words item.created_at ⧺ status_words item.status ⧺ " `"
+          ⧺ item.id ⧺ "`\n\n")
+
+line : Text × Content → List Piece
+  lead, body ↦ [Said lead, Body body, Said "\n"]
+
+line_if : Text × Maybe Content → List Piece
+  lead, Some body  ↦ line lead body
+  _, None          ↦ []
+
+line_or_blank : Maybe Content → List Piece
+  Some body  ↦ line "" body
+  None       ↦ [Said "\n"]
+
+pieces_of : StoredItem × Listing × Bool → List Piece
+  item, listing, output ↦ item.kind ▷ (
+      UserMessage {text}      ↦ head item "You" ∷ line "" text;
+      Message text Final      ↦ head item "Reply" ∷ line "" text;
+      Message text Commentary ↦ head item "Working note" ∷ line "" text;
+      Use {tool, title, output = printed, exit_code} ↦
+          head item "Tool" ∷ (title ▷ (Some words ↦ [Said (words ⧺ "\n")]; None ↦ []))
+              ⧺ tool_pieces tool
+              ⧺ (exit_code ▷ (Some n ↦ [Said ("exit code " ⧺ decimal n ⧺ "\n")]; None ↦ []))
+              ⧺ output_pieces printed (output ∨ has_failed exit_code);
+      Agent agent             ↦ head item "Agent" ∷ agent_pieces agent;
+      Asked {told}            ↦ head item "Question"
+          ∷ flat_map listing.questions (question ↦ line "? " question.text)
+          ⧺ more_pieces listing.more "questions" ⧺ line_if "answer: " told;
+      Plan {proposal}         ↦ head item "Plan" ∷ line_if "" proposal
+          ⧺ flat_map listing.steps (step ↦ line ("- [" ⧺ step_words step.status ⧺ "] ") step.text)
+          ⧺ more_pieces listing.more "steps";
+      Image {caption}         ↦ head item "Image" ∷ line_or_blank caption;
+      Compaction {summary}    ↦ head item "Compacted" ∷ line_or_blank summary;
+      Notice {text}           ↦ head item "Note" ∷ line "" text;
+      Problem {message}       ↦ head item "Error" ∷ line "" message)
+
+has_failed : Maybe ℤ → Bool
+  Some n  ↦ n ≠ 0
+  None    ↦ False
+
+more_pieces : ℤ × Text → List Piece
+  0, _        ↦ []
+  more, noun  ↦ [LeftOut more noun, Said "\n"]
+
+step_words : StepStatus → Text
+  StepPending     ↦ "Pending"
+  StepInProgress  ↦ "InProgress"
+  StepDone        ↦ "Done"
+  StepCancelled   ↦ "Cancelled"
+
+output_pieces : Maybe ToolOutput × Bool → List Piece
+  None, _             ↦ []
+  Some printed, True  ↦ line "output:\n" printed.text
+  Some _, False       ↦ [Said "_Output left out; include_output=true shows it._\n"]
+
+agent_pieces : Subagent → List Piece
+  agent ↦ Said
+          (label ⧺ (agent.engine ▷ (Some engine ↦ " on " ⧺ display_name engine; None ↦ ""))
+              ⧺ (agent.model ▷ (Some model ↦ " (" ⧺ model ⧺ ")"; None ↦ ""))
+              ⧺ (agent.thread ▷ (Some thread ↦ ", thread " ⧺ thread; None ↦ "")) ⧺ "\n")
+      ∷ line_if "result:\n" agent.result
+      where label = agent.label ▷ (
+                Some label ↦ label;
+                None       ↦ agent.description ▷ (Inline words ↦ words; _ ↦ ""))
+
+tool_pieces : Tool → List Piece
+  Shell {command}                     ↦ line "$ " command
+  Read {path}                         ↦ [Said ("read " ⧺ path ⧺ "\n")]
+  ViewImage path                      ↦ [Said ("viewed " ⧺ path ⧺ "\n")]
+  Edit changes                        ↦ [Said ("edited " ⧺ changed_words changes ⧺ "\n")]
+  Search {pattern, path}              ↦
+      [Said ("searched " ⧺ pattern ⧺ (path ▷ (Some path ↦ " in " ⧺ path; None ↦ "")) ⧺ "\n")]
+  WebFetch url                        ↦ [Said ("fetched " ⧺ url ⧺ "\n")]
+  WebSearch query                     ↦ [Said ("searched the web for " ⧺ query ⧺ "\n")]
+  Mcp server tool input               ↦ named_pieces (server ⧺ "." ⧺ tool) input
+  Workflow {name = Some name, input}  ↦ named_pieces ("Workflow " ⧺ name) input
+  Workflow {name = None, input}       ↦ named_pieces "Workflow" input
+  Other name input                    ↦ named_pieces name input
+  AgentMessage {recipient, text}      ↦ line ("message to " ⧺ recipient ⧺ ": ") text
+  Agents {action, addresses}          ↦
+      [Said (lower (action_words action ⧺ " agents " ⧺ join addresses ", ") ⧺ "\n")]
+
+action_words : AgentAction → Text
+  ListAgents     ↦ "list"
+  WaitForAgents  ↦ "wait"
+  StopAgents     ↦ "stop"
+
+changed_words : Rows FileChange → Text
+  Rows changes        ↦ join (map changes (change ↦ change.path)) ", "
+  StoredRows _ count  ↦ decimal count ⧺ " files"
+
+named_pieces : Text × Maybe Content → List Piece
+  name, Some input  ↦ line (name ⧺ " ") input
+  name, None        ↦ [Said (name ⧺ "\n")]
+
+test moment_words from "crates/forge-mcp/tests/transcript/unit.rs"
+  0              ↦ "1970-01-01 00:00 UTC"
+  1792066918056  ↦ "2026-10-15 12:21 UTC"

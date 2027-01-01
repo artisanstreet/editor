@@ -1,0 +1,126 @@
+gives argument_problem
+
+use std/data/list (any, first, flat_map, numbered)
+use std/format/json (Json, member)
+use json (at, count_at, items_at, number_at, text_at)
+
+deepest = 32
+
+argument_problem : Json × Json → Maybe Text
+  schema, value ↦ problem schema value "arguments" 0
+
+problem : Json × Json × Text × ℤ → Maybe Text
+  trust finishes
+  _, _, path, depth           ↦ Some (path ⧺ ": input nesting exceeds 32 levels")
+      when depth > deepest
+  schema, value, path, depth  ↦ first
+      (flat_map
+          [
+              choice_problem schema value path depth,
+              kind_problem schema value path,
+              bound_problem schema value path,
+              size_problem schema value path,
+              part_problem schema value path depth]
+          found)
+
+found : Maybe Text → List Text
+  Some why  ↦ [why]
+  None      ↦ []
+
+choice_problem : Json × Json × Text × ℤ → Maybe Text
+  trust finishes
+  schema, value, path, depth  ↦
+      (items_at schema "oneOf", member schema "const", items_at schema "enum") ▷ (
+          (Some shapes, _, _)  ↦
+              #(keep shapes (shape ↦ problem shape value path (depth + 1) = None)) = 1 ▷ (
+                  True  ↦ None;
+                  False ↦ Some (path ⧺ ": value must match exactly one supported shape"));
+          (_, Some wanted, _)  ↦ wanted = value ▷ (
+              True  ↦ None;
+              False ↦ Some (path ⧺ ": unexpected value"));
+          (_, _, Some allowed) ↦ any allowed (one ↦ one = value) ▷ (
+              True  ↦ None;
+              False ↦ Some (path ⧺ ": value is outside the allowed choices"));
+          _                    ↦ None)
+
+kind_problem : Json × Json × Text → Maybe Text
+  schema, value, path ↦ is_fitting ▷ (True ↦ None; False ↦ Some (path ⧺ ": incorrect value type"))
+      where is_fitting = at schema "type" ▷ (
+                Str kind  ↦ is_kind value kind;
+                Arr kinds ↦ any kinds (kind ↦ kind ▷ (Str name ↦ is_kind value name; _ ↦ False));
+                _         ↦ True)
+
+is_kind : Json × Text → Bool
+  Obj _, "object"     ↦ True
+  Arr _, "array"      ↦ True
+  Str _, "string"     ↦ True
+  Whole _, "integer"  ↦ True
+  Whole _, "number"   ↦ True
+  Num _, "number"     ↦ True
+  Flag _, "boolean"   ↦ True
+  Null, "null"        ↦ True
+  _, kind             ↦ ¬ any kinds (known ↦ known = kind)
+
+kinds = ["object", "array", "string", "integer", "number", "boolean", "null"]
+
+bound_problem : Json × Json × Text → Maybe Text
+  schema, value, path ↦ size_of value ▷ (
+      None      ↦ None;
+      Some size ↦ (number_at schema "minimum", number_at schema "maximum") ▷ (
+          (Some least, _) ↦ Some (broken "minimum" path schema) when size < least;
+          (_, Some most)  ↦ Some (broken "maximum" path schema) when size > most;
+          _               ↦ None))
+
+size_of : Json → Maybe F64
+  Whole n  ↦ Some (float n)
+  Num _    ↦ None
+  _        ↦ None
+
+broken : Text × Text × Json → Text
+  rule, path, schema ↦ path ⧺ ": violates " ⧺ rule ⧺ " "
+      ⧺ (count_at schema rule ▷ (Some bound ↦ decimal bound; None ↦ ""))
+
+size_problem : Json × Json × Text → Maybe Text
+  schema, Str words, path  ↦ length_problem schema path (scalars words) "minLength" "maxLength"
+  schema, Arr items, path  ↦ length_problem schema path (#items) "minItems" "maxItems"
+  _, _, _                  ↦ None
+
+length_problem : Json × Text × ℤ × Text × Text → Maybe Text
+  schema, path, size, lower, upper ↦ (count_at schema lower, count_at schema upper) ▷ (
+      (Some least, _) ↦ Some (length_words schema path size lower least) when size < least;
+      (_, Some most)  ↦ Some (length_words schema path size upper most) when size > most;
+      _               ↦ None)
+
+length_words : Json × Text × ℤ × Text × ℤ → Text
+  schema, path, size, rule, bound ↦ path ⧺ " has length " ⧺ decimal size ⧺ ". The " ⧺ rule ⧺ " is "
+      ⧺ decimal bound ⧺ "." ⧺ (text_at schema "description" ▷ (Some hint ↦ " " ⧺ hint; None ↦ ""))
+
+part_problem : Json × Json × Text × ℤ → Maybe Text
+  trust finishes
+  schema, Obj fields, path, depth  ↦ missing_fields schema fields path ▷ (
+      []     ↦ first
+          (flat_map fields (name, value ↦ found (field_problem schema name value path depth)));
+      absent ↦ Some ("Include the required fields " ⧺ join absent ", " ⧺ "."))
+  schema, Arr items, path, depth   ↦ member schema "items" ▷ (
+      Some shape ↦ first
+          (flat_map (numbered items) (place, item ↦
+              found (problem shape item (path ⧺ "[" ⧺ decimal place ⧺ "]") (depth + 1))));
+      None       ↦ None)
+  _, _, _, _                       ↦ None
+
+missing_fields : Json × List (Text × Json) × Text → List Text
+  schema, fields, path ↦ items_at schema "required" ▷ (
+      Some names ↦ flat_map names (name ↦ name ▷ (
+          Str key ↦ any fields (known, _ ↦ known = key) ▷ (True ↦ []; False ↦ [path ⧺ "." ⧺ key]);
+          _       ↦ []));
+      None       ↦ [])
+
+field_problem : Json × Text × Json × Text × ℤ → Maybe Text
+  trust finishes
+  schema, name, value, path, depth  ↦
+      (member (at schema "properties") name, at schema "additionalProperties") ▷ (
+          (Some shape, _)    ↦ problem shape value inner (depth + 1);
+          (None, Flag False) ↦ Some (inner ⧺ ": unknown argument");
+          (None, Obj fields) ↦ problem (Obj fields) value inner (depth + 1);
+          _                  ↦ None)
+      where inner = path ⧺ "." ⧺ name

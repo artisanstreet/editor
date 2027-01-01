@@ -1,0 +1,198 @@
+gives ToolSet ⊎, ToolCall ⊎, Toolkit, instructed, tools_listed, tool_used, handled
+
+use std/data/list (any, find_first)
+use std/format/json (Json)
+use api/error_code (ErrorCode)
+use api/failure (Failure)
+use json (at, text_at)
+use runs/calls (Caller, may_use_tools)
+use runs/gateway (explain_refusal)
+use tools/protocol (
+    Envelope, empty_batch, ended_code, envelope, error_reply, protocol_version, result_reply)
+use tools/told (Told, Content, told_json)
+use tools/validation (argument_problem)
+use trouble (warned)
+
+ToolSet = ToolSet {
+    name : Text,
+    title : Text,
+    version : Text,
+    canonical : Text → Text,
+    available : Text → List Json}
+
+ToolCall = ToolCall {caller : Text, name : Text, arguments : Json}
+
+ports Toolkit = instructed, tools_listed, tool_used, warned
+
+port instructed : Text → Text ✗ Failure
+
+port tools_listed : Text → List Json ✗ Failure
+
+port tool_used : ToolCall → Told ✗ Failure
+
+ended_words = "This MCP address is no longer valid: the run it was issued to has ended."
+
+handled : ToolSet × Caller × Json → Task (Maybe Json) needs Toolkit
+  _, _, Arr []                 ⇒ ! Some empty_batch
+  tools, caller, Arr messages  ⇒
+    replies ← each_handled tools caller messages
+    ! replies ▷ ([] ↦ None; some ↦ Some (Arr some))
+  tools, caller, message ⇒ ⇒ one_handled tools caller message
+
+each_handled : ToolSet × Caller × List Json → Task (List Json) needs Toolkit
+  _, _, []                       ⇒ ! []
+  tools, caller, message ∷ rest  ⇒
+    reply   ← one_handled tools caller message
+    replies ← each_handled tools caller rest
+    ! reply ▷ (Some one ↦ one ∷ replies; None ↦ replies)
+
+one_handled : ToolSet × Caller × Json → Task (Maybe Json) needs Toolkit
+  tools, caller, message ⇒ ⇒ envelope message ▷ (
+      Silent                   ↦ answer None;
+      Invalid id why           ↦ answer (Some (error_reply id (-32600) why));
+      Request id method params ↦ replied tools caller id method params)
+
+Ending = Result Json ⊎ Trouble ℤ Text ⊎ Over
+
+replied : ToolSet × Caller × Json × Text × Json → Task (Maybe Json) needs Toolkit
+  tools, caller, id, method, params ⇒
+    ending ← barred method caller ▷ (
+        Some why ↦ answer (Trouble ended_code ("Artisan refused this call: " ⧺ why ⧺ "."));
+        None     ↦ unless_ended tools caller method params)
+    ! Some (ending ▷ (
+        Result result        ↦ result_reply id result;
+        Trouble number words ↦ error_reply id number words;
+        Over                 ↦ error_reply id ended_code ended_words))
+
+barred : Text × Caller → Maybe Text
+  "tools/call", caller  ↦ may_use_tools caller ▷ (_ ↦ None; ✗ why ↦ Some (explain_refusal why))
+  _, _                  ↦ None
+
+unless_ended : ToolSet × Caller × Text × Json → Task Ending needs Toolkit
+  tools, caller, method, params ⇒
+    over ← letters_within caller.ended 0
+    ⇒ over ▷ ([] ↦ raced tools caller method params; _ ∷ _ ↦ ended_again caller)
+
+ended_again : Caller → Task Ending
+  caller ⇒
+    ← post caller.ended ()
+    ! Over
+
+raced : ToolSet × Caller × Text × Json → Task Ending needs Toolkit
+  tools, caller, method, params ⇒
+    working ← start (dispatched tools caller.thread method params)
+    ending  ← start (over_when caller)
+    first   ← first_ended [working, ending]
+    found   ← first = Some 1 ▷ (True ↦ answer Over; False ↦ outcome_of working)
+    ← stop working
+    ← stop ending
+    ! found
+
+over_when : Caller → Task Ending
+  caller ⇒
+    _ ← letters caller.ended
+    ⇒ ended_again caller
+
+outcome_of : Running Ending → Task Ending
+  working ⇒ ⇒ wait working ▷ (✗ Fault why ↦ Trouble (-32603) ("Forge couldn't do that: " ⧺ why))
+
+dispatched : ToolSet × Text × Text × Json → Task Ending needs Toolkit
+  tools, thread, method, params ⇒ ⇒ method ▷ (
+      "initialize" ↦ introduced tools thread params;
+      "ping"       ↦ answer (Result (Obj []));
+      "tools/list" ↦ listed tools thread;
+      "tools/call" ↦ called tools thread params;
+      name         ↦ answer (Trouble (-32601) ("Unknown method " ⧺ name)))
+
+introduced : ToolSet × Text × Json → Task Ending needs Toolkit
+  tools, thread, params ⇒
+    words ← thread @ instructed ▷ (words ↦ Fine words; ✗ why ↦ Bad why)
+    ⇒ words ▷ (
+        Fine words ↦ answer (Result (introduction tools params words));
+        Bad why    ↦ troubled "write MCP instructions" why
+            "Forge couldn't prepare the instructions for this conversation.")
+
+Ready A = Fine A ⊎ Bad Failure
+
+introduction : ToolSet × Json × Text → Json
+  tools, params, words ↦ Obj [
+      ("protocolVersion", Str (protocol_version params)),
+      ("capabilities", Obj [("tools", Obj [("listChanged", Flag False)])]),
+      (
+          "serverInfo",
+          Obj [
+              ("name", Str tools.name),
+              ("title", Str tools.title),
+              ("version", Str tools.version)]),
+      ("instructions", Str words)]
+
+troubled : Text × Failure × Text → Task Ending needs warned
+  step, why, words ⇒
+    ← step ⧺ ": " ⧺ why.words @ warned
+    ! Trouble (-32603) words
+
+listed : ToolSet × Text → Task Ending needs Toolkit
+  _, thread ⇒
+    found ← thread @ tools_listed ▷ (found ↦ Fine found; ✗ why ↦ Bad why)
+    ⇒ found ▷ (
+        Fine tools ↦ answer (Result (Obj [("tools", Arr tools)]));
+        Bad why    ↦
+            troubled "list MCP tools" why "Forge couldn't list the tools for this conversation.")
+
+called : ToolSet × Text × Json → Task Ending needs Toolkit
+  tools, thread, params ⇒ ⇒ text_at params "name" ▷ (
+      None      ↦ answer (Trouble (-32602) "tools/call needs a tool name");
+      Some name ↦ checked tools thread name (arguments_in params))
+
+arguments_in : Json → Json
+  params ↦ at params "arguments" ▷ (Null ↦ Obj []; found ↦ found)
+
+checked : ToolSet × Text × Text × Json → Task Ending needs Toolkit
+  tools, thread, name, arguments ⇒
+    known = tools.available thread
+    exact = tools.canonical name
+    ⇒ find_first known (tool ↦ text_at tool "name" = Some exact) ▷ (
+        None      ↦
+            answer (Trouble (-32602) ("Unknown tool " ⧺ name ⧺ ". " ⧺ hint_for tools name known));
+        Some tool ↦ fitting tool name exact arguments ▷ (
+            Some why ↦ answer (Result (misfit why));
+            None     ↦ used tools (ToolCall {caller = thread, name, arguments})))
+
+hint_for : ToolSet × Text × List Json → Text
+  tools, name, known ↦ tools.name = "artisan"
+          ∧ name = "thread_send"
+          ∧ any known (tool ↦ text_at tool "name" = Some "message_thread")
+      ▷ (
+          True  ↦
+              "Use message_agent for your own child agent and message_thread for another thread.";
+          False ↦ "Refresh tools/list to see which tools are available to this thread.")
+
+fitting : Json × Text × Text × Json → Maybe Text
+  tool, name, exact, arguments ↦ name = exact ▷ (
+      True  ↦ argument_problem (at tool "inputSchema") arguments;
+      False ↦ None)
+
+misfit : Text → Json
+  why ↦ told_json (Told [Words why] (Some (trouble_json "invalid_arguments" why))) True
+
+trouble_json : Text × Text → Json
+  kind, why ↦
+      Obj [("error", Obj [("code", Str kind), ("message", Str why), ("retryable", Flag False)])]
+
+used : ToolSet × ToolCall → Task Ending needs Toolkit
+  tools, call ⇒
+    outcome ← call @ tool_used ▷ (told ↦ Fine told; ✗ why ↦ Bad why)
+    ⇒ outcome ▷ (
+        Fine told ↦ answer (Result (told_json told False));
+        Bad why   ↦ failed tools call why)
+
+failed : ToolSet × ToolCall × Failure → Task Ending needs Toolkit
+  tools, call, why ⇒
+    is_broken = why.code = Internal
+    ← is_broken ▷ (
+        True  ↦ "the " ⧺ tools.name ⧺ " tool " ⧺ call.name ⧺ " failed for thread " ⧺ call.caller
+                ⧺ ": " ⧺ why.words
+            @ warned;
+        False ↦ answer ())
+    words     = is_broken ▷ (True ↦ "Forge couldn't do that: " ⧺ why.words; False ↦ why.words)
+    ! Result (told_json (Told [Words words] (Some (trouble_json "tool_failed" words))) True)

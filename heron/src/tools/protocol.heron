@@ -1,0 +1,99 @@
+gives Envelope ⊎, envelope, result_reply, error_reply, refusals, empty_batch, protocol_version,
+    ended_code
+
+use std/data/list (any, flat_map)
+use std/format/json (Json, member)
+use json (text_at)
+
+Envelope = Request {id : Json, method : Text, params : Json}
+         ⊎ Silent
+         ⊎ Invalid {id : Json, why : Text}
+
+versions = ["2025-06-18", "2025-03-26", "2024-11-05"]
+
+ended_code = -32001
+
+envelope : Json → Envelope
+  Obj fields  ↦ member (Obj fields) "id" ▷ (
+      None           ↦ with_id (Obj fields) None;
+      Some (Str id)  ↦ with_id (Obj fields) (Some (Str id));
+      Some (Whole n) ↦ with_id (Obj fields) (Some (Whole n));
+      Some (Num n)   ↦ with_id (Obj fields) (Some (Num n));
+      _              ↦ Invalid Null "A JSON-RPC id is a string or a number.")
+  _           ↦ Invalid Null "A JSON-RPC message is an object."
+
+with_id : Json × Maybe Json → Envelope
+  message, id  ↦ Invalid (id_or_null id) "A JSON-RPC message has jsonrpc \"2.0\"."
+      when text_at message "jsonrpc" ≠ Some "2.0"
+  message, id  ↦ (member message "method", id) ▷ (
+      (Some (Str method), _) ↦ with_method message id method;
+      (None, Some _)         ↦ has_answer message ▷ (
+          True  ↦ Silent;
+          False ↦ Invalid (id_or_null id) no_method);
+      _                      ↦ Invalid (id_or_null id) no_method)
+
+no_method = "A JSON-RPC request has a method name."
+
+has_answer : Json → Bool
+  message ↦ member message "result" ≠ None ∨ member message "error" ≠ None
+
+id_or_null : Maybe Json → Json
+  Some id  ↦ id
+  None     ↦ Null
+
+with_method : Json × Maybe Json × Text → Envelope
+  message, id, method ↦ member message "params" ▷ (
+      None              ↦ asked id method Null;
+      Some (Obj fields) ↦ asked id method (Obj fields);
+      Some (Arr items)  ↦ asked id method (Arr items);
+      _                 ↦ Invalid (id_or_null id) "JSON-RPC params are an object or an array.")
+
+asked : Maybe Json × Text × Json → Envelope
+  Some id, method, params  ↦ Request id method params
+  None, _, _               ↦ Silent
+
+result_reply : Json × Json → Json
+  id, result ↦ Obj [("jsonrpc", Str "2.0"), ("id", id), ("result", result)]
+
+error_reply : Json × ℤ × Text → Json
+  id, number, words ↦ Obj [
+      ("jsonrpc", Str "2.0"),
+      ("id", id),
+      ("error", Obj [("code", Whole number), ("message", Str words)])]
+
+empty_batch = error_reply Null (-32600) "A JSON-RPC batch holds at least one message."
+
+refusals : Text × Json → Maybe Json
+  _, Arr []          ↦ Some empty_batch
+  why, Arr messages  ↦ flat_map messages (message ↦ refusal why message) ▷ (
+      []      ↦ None;
+      replies ↦ Some (Arr replies))
+  why, message       ↦ refusal why message ▷ (reply ∷ _ ↦ Some reply; [] ↦ None)
+
+refusal : Text × Json → List Json
+  why, message ↦ envelope message ▷ (
+      Request id _ _   ↦ [error_reply id ended_code ("Artisan refused this call: " ⧺ why ⧺ ".")];
+      Silent           ↦ [];
+      Invalid id words ↦ [error_reply id (-32600) words])
+
+protocol_version : Json → Text
+  params ↦ text_at params "protocolVersion" ▷ (
+      Some wanted ↦ any versions (known ↦ known = wanted) ▷ (True ↦ wanted; False ↦ newest);
+      None        ↦ newest)
+
+newest = "2025-06-18"
+
+test envelope from "crates/forge-mcp/src/server.rs, Envelope::parse"
+  Arr []  ↦ Invalid Null "A JSON-RPC message is an object."
+  Obj [("jsonrpc", Str "2.0"), ("id", Null), ("method", Str "ping")]     ↦
+      Invalid Null "A JSON-RPC id is a string or a number."
+  Obj [("id", Whole 4), ("method", Str "ping")]                          ↦
+      Invalid (Whole 4) "A JSON-RPC message has jsonrpc \"2.0\"."
+  Obj [("jsonrpc", Str "2.0"), ("id", Whole 4), ("result", Null)]        ↦ Silent
+  Obj [("jsonrpc", Str "2.0"), ("result", Null)]                         ↦
+      Invalid Null "A JSON-RPC request has a method name."
+  Obj [("jsonrpc", Str "2.0"), ("method", Str "ping")]                   ↦ Silent
+  Obj [("jsonrpc", Str "2.0"), ("id", Str "a"), ("method", Str "ping")]  ↦
+      Request (Str "a") "ping" Null
+  Obj [("jsonrpc", Str "2.0"), ("id", Str "a"), ("method", Str "ping"), ("params", Null)]  ↦
+      Invalid (Str "a") "JSON-RPC params are an object or an array."

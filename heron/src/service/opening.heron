@@ -30,6 +30,7 @@ use runs/servers/watching (servers_watched)
 use runs/store (saved)
 use projects/shelf (new_shelf)
 use service/errands (Doing, customisation_settled, errands_done)
+use service/gateway (Bridging, gateway_started)
 use service/identity (Identifying, own_identity)
 use service/upkeep (Tidying, sources_hourly, tidied_at_start, tidied_hourly)
 use serving/call (Call)
@@ -51,15 +52,16 @@ use store/tx (Halt, Tx)
 use trouble (warned)
 
 ports Starting = stores.Opening, Owning, Keeping, Tending, Updating, Answering, Doing, Identifying,
-    Importing, Foldering, Introducing, Settling, accept, close, finish_sending, peer_place,
-    receive_within, send_bytes, send_without_delay, secret_entropy, wall_time, steady_time, warned,
-    sleep, listen_at, listening_place, stop_listening
+    Bridging, Importing, Foldering, Introducing, Settling, accept, close, finish_sending,
+    peer_place, receive_within, send_bytes, send_without_delay, secret_entropy, wall_time,
+    steady_time, warned, sleep, listen_at, listening_place, stop_listening
 
 Setting = Setting {places : Places, listen : Listen, version : Text}
 
 Forge = Forge {
     app : App,
     door : Door,
+    gateway : Door,
     place : Maybe Place,
     keeper : Running (Maybe Text),
     lock : OpenFile}
@@ -73,6 +75,8 @@ pairing_bytes = 4096
 most_upload = 32 * 1024 * 1024 + 1024
 
 grace_ms = 10000
+
+gateway_grace_ms = 500
 
 service_opened : Setting → Task Forge ✗ Text needs Starting
   Setting places listen version ⇒
@@ -92,12 +96,13 @@ with_store : Places × Listen × Text × OpenFile × Opened → Task Forge ✗ T
         data = places.data,
         cache = places.cache,
         state = places.state})
-    keeper   ← start (kept_hub kept)
     hub      = kept.hub
+    app      ← app_for hub store version
+    gateway  ← gateway_started app
+    keeper   ← start (kept_hub kept)
     ← tidied_at_start hub
     ← settled_at_start hub
     listener ← bound listen
-    app      ← app_for hub store version
     door     ← opened_door listener
             (Rules {
                 limits = Limits {body = largest_body, streams = most_streams},
@@ -106,7 +111,7 @@ with_store : Places × Listen × Text × OpenFile × Opened → Task Forge ✗ T
         given handled = (call ↦ call_met app call) given standing = (leaf ↦ standing_of app leaf)
     place    ← door_place door
     ← kept_going app
-    ! Forge {app, door, place, keeper, lock}
+    ! Forge {app, door, gateway, place, keeper, lock}
 
 largest_body : Request → ℤ
   request ↦ without_query request.target = "/pair" ▷ (True ↦ pairing_bytes; False ↦ most_upload)
@@ -205,5 +210,6 @@ each_over : List (Running 𝟙) → Task 𝟙
 service_closed : Forge → Task 𝟙 needs stop_listening, warned
   forge ⇒
     ← closed_hub forge.app.hub forge.keeper grace_ms
+    _ ← closed_door forge.gateway gateway_grace_ms
     _ ← closed_door forge.door grace_ms
     ! ()

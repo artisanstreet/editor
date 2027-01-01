@@ -1,0 +1,73 @@
+gives Path ⊎, normalized, absolute_path
+
+use std/data/list (any)
+use std/text/text (characters, holds, lower, replace, split, starts_with)
+use text/spacing (is_control, trimmed)
+
+Path = Absolute Text ⊎ Relative Text
+
+most_path_bytes = 4096
+
+normalized : Text → Maybe Path
+  written ↦ #(bytes path) > most_path_bytes
+          ∨ path = ""
+          ∨ any (characters path) is_control
+          ∨ ¬ is_absolute ∧ (holds path ":" ∨ path = "~" ∨ starts_with path "~/")
+      ▷ (
+          True  ↦ None;
+          False ↦ parts_of (split path "/") depth [] ▷ (
+              Some parts ↦ whole_path parts root has_drive ▷ (
+                  ""    ↦ None;
+                  found ↦ is_absolute ▷ (
+                      True  ↦ Some (Absolute (root = "//" ∨ has_drive ▷ (
+                          True  ↦ lower_ascii found;
+                          False ↦ found)));
+                      False ↦ Some (Relative found)));
+              None       ↦ None))
+      where path        = replace (trimmed written) "\\" "/",
+            has_drive   = starts_with_drive (characters path),
+            root        = starts_with path "//" ▷ (
+                True  ↦ "//";
+                False ↦ starts_with path "/" ▷ (True ↦ "/"; False ↦ "")),
+            is_absolute = has_drive ∨ root ≠ "",
+            depth       = root = "//" ▷ (
+                True  ↦ 2;
+                False ↦ has_drive ▷ (True ↦ 1; False ↦ 0))
+
+starts_with_drive : List Char → Bool
+  c ∷ ':' ∷ '/' ∷ _  ↦ c ∈ 'a'‥'z' ∪ 'A'‥'Z'
+  _                  ↦ False
+
+parts_of : List Text × ℤ × List Text → Maybe (List Text)
+  [], depth, seen           ↦ #seen < depth ▷ (True ↦ None; False ↦ Some (reverse seen))
+  "" ∷ rest, depth, seen    ↦ parts_of rest depth seen
+  "." ∷ rest, depth, seen   ↦ parts_of rest depth seen
+  ".." ∷ rest, depth, seen  ↦ seen ▷ (
+      _ ∷ before ↦ parts_of rest depth before when #seen > depth;
+      _          ↦ None)
+  part ∷ rest, depth, seen  ↦ parts_of rest depth (part ∷ seen)
+
+whole_path : List Text × Text × Bool → Text
+  [drive], root, True  ↦ root ⧺ drive ⧺ "/"
+  parts, root, _       ↦ root ⧺ join parts "/"
+
+lower_ascii : Text → Text
+  words ↦
+      join (map (characters words) (c ↦ c ∈ 'A'‥'Z' ▷ (True ↦ lower (text c); False ↦ text c))) ""
+
+absolute_path : Text → Maybe Text
+  written ↦ normalized written ▷ (Some (Absolute path) ↦ Some path; _ ↦ None)
+
+test normalized from "crates/forge-mcp/src/awareness.rs, normalized"
+  "/a/./b//c/../d"       ↦ Some (Absolute "/a/b/d")
+  "src/../lib.rs"        ↦ Some (Relative "lib.rs")
+  "/.."                  ↦ None
+  "../x"                 ↦ None
+  "C:\\Work\\App"        ↦ Some (Absolute "c:/work/app")
+  "C:\\"                 ↦ Some (Absolute "c:/")
+  "//Server/Share/../x"  ↦ None
+  "//Server/Share/x"     ↦ Some (Absolute "//server/share/x")
+  "~/x"                  ↦ None
+  "a:b"                  ↦ None
+  "  "                   ↦ None
+  "/"                    ↦ Some (Absolute "/")

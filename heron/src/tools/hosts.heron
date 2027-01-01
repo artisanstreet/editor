@@ -1,0 +1,87 @@
+gives Target ⊎, host_resolved, host_named, hosts_told, host_removed, host_switched
+
+use std/data/list (find_first, try_map)
+use std/format/json (Json)
+use std/text/text (lower)
+use api/failure (Failure, internal)
+use json (is_true, text_at)
+use runs/hub (Hub, Naming)
+use text/spacing (is_blank, trimmed)
+use tools/arguments
+use tools/editor (editor_asked)
+
+Host = Host {id : Text, name : Text, address : Text, is_connected : Bool, is_caller : Bool}
+
+Target = ThisMachine
+
+hosts_in : Json → List Host ✗ Failure
+  Arr hosts  ↦ try_map hosts host_in
+  _          ✗ internal "read the Editor's list_hosts answer: expected a list"
+
+host_in : Json → Host ✗ Failure
+  value ↦ (text_at value "id", text_at value "name", text_at value "address") ▷ (
+      (Some id, Some name, Some address) ↦ Host {
+          id,
+          name,
+          address,
+          is_connected = is_true value "connected",
+          is_caller = is_true value "is_caller"};
+      _ ✗ internal "read the Editor's list_hosts answer: a host misses a field")
+
+paired_hosts : Hub → Task (List Host) ✗ Failure needs Naming
+  hub ⇒
+    hosts ← editor_asked hub "list the hosts in the Editor" "hosts_list" []
+    ! hosts_in hosts
+
+host_named : Json → Text ✗ Failure
+  arguments ↦ text_at arguments "host" ▷ (
+      Some host ↦ is_blank host ▷ (True ✗ nameless; False ↦ host);
+      None      ✗ nameless)
+
+nameless = refused "Name the machine with `host`; list_hosts shows them."
+
+host_resolved : Hub × Text → Task Target ✗ Failure needs Naming
+  hub, host ⇒ ⇒ lower (trimmed host) = "here" ▷ (
+      True  ↦ this_machine ();
+      False ↦ paired_host hub (trimmed host))
+
+this_machine : 𝟙 → Task Target ✗ Failure
+  () ⇒ ! ThisMachine
+
+paired_host : Hub × Text → Task Target ✗ Failure needs Naming
+  hub, wanted ⇒
+    hosts ← paired_hosts hub
+    ! target_among hosts wanted
+
+target_among : List Host × Text → Target ✗ Failure
+  hosts, wanted ↦ find_first hosts (host ↦ host.id = wanted ∨ lower host.name = lower wanted) ▷ (
+      Some host ↦ host.is_caller ▷ (True ↦ ThisMachine; False ✗ unreachable host.name);
+      None      ✗ refused ("No host is called " ⧺ wanted ⧺ "; list_hosts shows them."))
+
+unreachable : Text → Failure
+  name ↦ refused
+      (name
+          ⧺ " is paired with the Editor, but this machine isn't on an Artisan account, so its agents can't reach other machines. Run `ae account login` here and on "
+          ⧺ name ⧺ " to put both on the account.")
+
+hosts_told : Hub → Task Text ✗ Failure needs Naming
+  hub ⇒
+    hosts ← paired_hosts hub
+    ! hosts ▷ ([] ↦ "No hosts."; _ ↦ join (map hosts host_told) "\n")
+
+host_told : Host → Text
+  host ↦ "- **" ⧺ host.name ⧺ "**, " ⧺ host.address
+      ⧺ (host.is_connected ▷ (True ↦ ", connected"; False ↦ ""))
+      ⧺ (host.is_caller ▷ (True ↦ ", this thread's host"; False ↦ "")) ⧺ " `" ⧺ host.id ⧺ "`"
+
+host_removed : Hub × Json → Task Text ✗ Failure needs Naming
+  hub, arguments ⇒
+    host = words_in arguments "host"
+    _    ← editor_asked hub "unpair the host in the Editor" "host_remove" [("host", Str host)]
+    ! "Unpaired " ⧺ host ⧺ "."
+
+host_switched : Hub × Json → Task Text ✗ Failure needs Naming
+  hub, arguments ⇒
+    host = words_in arguments "host"
+    _    ← editor_asked hub "switch the Editor host" "host_switch" [("host", Str host)]
+    ! "The Editor is on " ⧺ host ⧺ " now."

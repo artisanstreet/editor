@@ -1,0 +1,81 @@
+gives words_in, listed_in, texts_listed, flag_in, harness_in, harness_if_any, thread_in, misfit,
+    forge_step, refused, harness_names, without, Link ⊎, link_in, thread_link
+
+use std/data/list (find_first, flat_map, last)
+use std/format/json (Json)
+use std/text/text (lower, split, without_end, without_start)
+use api/engine (EngineId, engine_name, engines)
+use api/failure (Failure, conflicting)
+use api/error_code (ErrorCode)
+use json (is_true, items_at, text_at)
+use text/spacing (trimmed)
+
+harness_names = "claude, codex, opencode or antigravity"
+
+refused : Text → Failure
+  why ↦ conflicting why
+
+misfit : Text → Failure
+  why ↦ refused ("Those arguments don't fit: " ⧺ why)
+
+forge_step : Text × Failure → Failure
+  step, why ↦ why.code = Internal ▷ (True ↦ why {words = step ⧺ ": " ⧺ why.words}; False ↦ why)
+
+words_in : Json × Text → Text ✗ Failure
+  arguments, name ↦ text_at arguments name ▷ (
+      Some words ↦ words;
+      None       ✗ misfit ("missing field `" ⧺ name ⧺ "`"))
+
+listed_in : Json × Text → List Json ✗ Failure
+  arguments, name ↦ items_at arguments name ▷ (
+      Some items ↦ items;
+      None       ✗ misfit ("missing field `" ⧺ name ⧺ "`"))
+
+texts_listed : Json × Text → List Text
+  arguments, name ↦ items_at arguments name ▷ (
+      Some items ↦ flat_map items (item ↦ item ▷ (Str words ↦ [words]; _ ↦ []));
+      None       ↦ [])
+
+flag_in : Json × Text → Bool
+  arguments, name ↦ is_true arguments name
+
+without : Json × Text → Json
+  Obj fields, name  ↦ Obj (keep fields (known, _ ↦ known ≠ name))
+  value, _          ↦ value
+
+harness_in : Text → EngineId ✗ Failure
+  name ↦ find_first engines (engine ↦ engine_name engine = lower name) ▷ (
+      Some engine ↦ engine;
+      None        ✗ refused
+          ("There is no harness " ⧺ name ⧺ "; available harnesses are " ⧺ harness_names ⧺ "."))
+
+harness_if_any : Json → Maybe EngineId ✗ Failure
+  arguments ↦ text_at arguments "harness" ▷ (Some name ↦ Some (harness_in name); None ↦ None)
+
+Link = OnThisMachine Text ⊎ OnMachine {machine : Text, thread : Text}
+
+thread_scheme = "artisan://thread/"
+
+link_in : Text → Link
+  written ↦ without_start (trimmed written) thread_scheme ▷ (
+      None      ↦ OnThisMachine (trimmed written);
+      Some rest ↦ split (without_slashes rest) "/" ▷ (
+          [machine, thread] ↦ machine = "" ∨ thread = "" ▷ (
+              True  ↦ OnThisMachine thread;
+              False ↦ OnMachine machine thread);
+          parts             ↦ OnThisMachine (last parts ▷ (Some thread ↦ thread; None ↦ ""))))
+
+without_slashes : Text → Text
+  shrinks written ↦ #(bytes written)
+  written  ↦ without_end written "/" ▷ (Some shorter ↦ without_slashes shorter; None ↦ written)
+
+thread_in : Text → Text
+  written ↦ link_in written ▷ (OnThisMachine thread ↦ thread; OnMachine _ thread ↦ thread)
+
+thread_link : Text × Text → Text
+  machine, thread ↦ thread_scheme ⧺ machine ⧺ "/" ⧺ thread
+
+test link_in from "crates/forge-mcp/src/remote.rs, thread_ref"
+  " t1 "                     ↦ OnThisMachine "t1"
+  "artisan://thread/t1"      ↦ OnThisMachine "t1"
+  "artisan://thread/m1/t1/"  ↦ OnMachine "m1" "t1"

@@ -1,0 +1,107 @@
+gives Access ⊎, restricted
+
+use std/data/list (any)
+use std/format/json (Json)
+use sqlite (DbError, SQLite)
+use api/failure (Failure)
+use api/thread (StoredItem, Thread)
+use daemon/profile (Role, thread_role)
+use json (is_object, text_at, with_member)
+use runs/hub (Hub)
+use runs/store (looked_up, thread_known)
+use store/live/store (Reading)
+use store/lookups (item_in_project)
+use store/tx (Halt, Tx)
+use tools/arguments
+use tools/catalog (is_visible)
+
+Access = Unrestricted Json ⊎ Within {project : Text, arguments : Json} ⊎ OneItem StoredItem
+
+outside = refused
+    "That reference is outside this project. Ask the personal assistant for cross-project work."
+
+restricted : Hub × Thread × Text × Json → Task Access ✗ Failure needs Reading
+  hub, thread, name, arguments ⇒ ⇒ thread_role thread ▷ (
+      None      ↦ unrestricted arguments;
+      Some role ↦ for_role hub thread role name arguments)
+
+unrestricted : Json → Task Access ✗ Failure
+  arguments ⇒ ! Unrestricted arguments
+
+within_project : Text × Json → Task Access ✗ Failure
+  project, arguments ⇒ ! Within project arguments
+
+barred : Text → Task Access ✗ Failure
+  why ⇒ ✗ refused why
+
+for_role : Hub × Thread × Role × Text × Json → Task Access ✗ Failure needs Reading
+  _, _, role, name, _
+      when ¬ is_visible role name ⇒ ⇒
+          barred "This tool is unavailable here. Report back to the personal assistant."
+  _, _, _, "spawn_agent", arguments
+      when text_at arguments "host" ≠ Some "here" ⇒ ⇒
+          barred "Use daemon_task to delegate to another project."
+  _, _, Personal, _, arguments     ⇒ ⇒ unrestricted arguments
+  hub, thread, _, name, arguments  ⇒ ⇒ in_project hub thread.project_id name arguments
+
+listing = [
+    "search_threads", "grep_threads", "find_threads_touching_files", "list_threads",
+    "list_active_threads", "list_agents", "list_active_agents"]
+
+referring = ["read_thread", "read_thread_item", "open_thread", "cancel_thread", "update_thread"]
+
+in_project : Hub × Text × Text × Json → Task Access ✗ Failure needs Reading
+  hub, project, name, arguments ⇒ ⇒ is_profile name arguments ▷ (
+      True  ↦ turned_away ();
+      False ↦ any listing (one ↦ one = name) ▷ (
+          True  ↦ narrowed project arguments;
+          False ↦ any referring (one ↦ one = name) ▷ (
+              True  ↦ reference_checked hub project name arguments;
+              False ↦ within_project project arguments)))
+
+is_profile : Text × Json → Bool
+  name, arguments ↦ (name = "get_setting" ∨ name = "set_setting")
+      ∧ text_at arguments "key" = Some "daemon_profile"
+
+turned_away : 𝟙 → Task Access ✗ Failure
+  () ⇒ ✗ outside
+
+narrowed : Text × Json → Task Access ✗ Failure
+  project, arguments ⇒ ⇒ text_at arguments "project" ▷ (
+      Some other ↦ other = project ▷ (
+          True  ↦ within_project project arguments;
+          False ↦ turned_away ());
+      None       ↦ within_project project (is_object arguments ▷ (
+          True  ↦ with_member arguments "project" (Str project);
+          False ↦ arguments)))
+
+reference_checked : Hub × Text × Text × Json → Task Access ✗ Failure needs Reading
+  hub, project, name, arguments ⇒
+    ← text_at arguments "thread" ▷ (
+        Some written ↦ thread_checked hub project (link_in written);
+        None         ↦ nothing ())
+    ⇒ text_at arguments "item" ▷ (
+        Some item ↦ item_checked hub project name arguments item;
+        None      ↦ within_project project arguments)
+
+nothing : 𝟙 → Task 𝟙 ✗ Failure
+  () ⇒ ! ()
+
+thread_checked : Hub × Text × Link → Task 𝟙 ✗ Failure needs Reading
+  _, _, OnMachine _ _             ⇒ ✗ outside
+  hub, project, OnThisMachine id  ⇒
+    found ←
+        thread_known hub.store id ▷ (✗ why ✗ forge_step "check the referenced thread's project" why)
+    _     = found ▷ (
+        Some thread ↦ thread.project_id = project ▷ (True ↦ (); False ✗ outside);
+        None        ✗ outside)
+    ! ()
+
+item_checked : Hub × Text × Text × Json × Text → Task Access ✗ Failure needs Reading
+  hub, project, name, arguments, id ⇒
+    found ← looked_up hub.store "check the referenced item's project" (id, project) owned_item
+    item  = found ▷ (Some item ↦ item; None ✗ outside)
+    ! name = "read_thread_item" ▷ (True ↦ OneItem item; False ↦ Within project arguments)
+
+owned_item : Tx × (Text × Text) → Task (Tx × Maybe StoredItem) ✗ DbError ⊎ Halt needs SQLite
+  tx, (id, project) ⇒ ⇒ item_in_project tx id project

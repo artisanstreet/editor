@@ -1,0 +1,49 @@
+gives Registering, projects_told, project_registered, project_forgotten
+
+use std/format/json (Json)
+use std/system/file (Kind, file_facts)
+use sqlite (DbError, SQLite)
+use api/failure (Failure)
+use api/thread (Project)
+use json (text_at)
+use routes/app (App, Errand, errand_given)
+use runs/hub (Hub, Naming, fresh_id)
+use runs/store (project_known, projects_known, saved)
+use store/live/store (Reading, Writing)
+use store/threads (project_created, project_removed)
+use store/tx (Halt, Tx)
+use tools/arguments
+
+ports Registering = Writing, Naming, file_facts
+
+projects_told : Hub → Task Text ✗ Failure needs Reading
+  hub ⇒
+    projects ← projects_known hub.store ▷ (✗ why ✗ forge_step "load the projects" why)
+    ! projects ▷ ([] ↦ "No projects."; _ ↦ join (map projects (one ↦ "- " ⧺ project_told one)) "\n")
+
+project_told : Project → Text
+  project ↦ "**" ⧺ project.name ⧺ "** `" ⧺ project.path ⧺ "` `" ⧺ project.id ⧺ "`"
+
+project_registered : App × Json → Task Text ✗ Failure needs Registering
+  app, arguments ⇒
+    path      = words_in arguments "path"
+    is_folder ← path @ file_facts ▷ (facts ↦ facts.kind = Folder; ✗ _ ↦ False)
+    _         = is_folder ▷ (True ↦ (); False ✗ refused (path ⧺ " is not a folder on this host."))
+    id        ← fresh_id ()
+    project   ← saved app.hub.store ("add project " ⧺ path) (id, path, text_at arguments "name")
+            made
+        ▷ (✗ why ✗ forge_step "add the project" why)
+    ← errand_given app (LearnRepository project.id)
+    ! "Added " ⧺ project_told project
+
+made : Tx × (Text × Text × Maybe Text) → Task (Tx × Project) ✗ DbError ⊎ Halt needs SQLite
+  tx, (id, path, name) ⇒ ⇒ project_created tx id path name
+
+project_forgotten : Hub × Json → Task Text ✗ Failure needs Writing, Reading
+  hub, arguments ⇒
+    id      = words_in arguments "project"
+    found   ← project_known hub.store id ▷ (✗ why ✗ forge_step "load the project" why)
+    project = found ▷ (Some project ↦ project; None ✗ refused ("There is no project " ⧺ id ⧺ "."))
+    _       ← saved hub.store ("remove project " ⧺ id) id project_removed
+        ▷ (✗ why ✗ forge_step "remove the project" why)
+    ! "Removed " ⧺ project.name ⧺ "."

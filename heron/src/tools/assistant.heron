@@ -1,0 +1,140 @@
+gives Assisting, assistant_asked, is_assistant_tool
+
+use std/format/json (Json)
+use api/failure (Failure)
+use api/thread (Thread, is_daemon)
+use daemon/board as board
+use daemon/board (Condition)
+use daemon/control as control
+use daemon/control (Manage, Report, WatchRequest, reason_words)
+use daemon/profile (is_scratch)
+use daemon/wire (manage_from, report_json)
+use json (text_at)
+use runs/agents/choosing (nothing_wanted)
+use runs/agents/info (AgentInfo, Destination, Wish)
+use runs/agents/spawning (agent_wanted)
+use runs/daemon/managing (Managing, daemon_managed)
+use runs/daemon/relaying (
+    Brief, Relaying, brief_problem, declined_words, open_projects, places_json)
+use runs/hub (Hub)
+use runs/store (is_switched_on)
+use store/ledger (enabled_key)
+use tools/arguments
+use wire
+
+ports Assisting = Managing, Relaying
+
+is_assistant_tool : Text → Bool
+  name ↦ name = "daemon_workspace"
+      ∨ name = "daemon_watch"
+      ∨ name = "daemon_task"
+      ∨ name = "daemon_projects"
+
+assistant_asked : Hub × Thread × Text × Json → Task Json ✗ Failure needs Assisting
+  hub, thread, name, arguments ⇒
+    is_on ← is_switched_on hub.store enabled_key ▷ (✗ why ✗ forge_step "check Daemon mode" why)
+    _     = is_daemon thread ∧ is_on ▷ (
+        True  ↦ ();
+        False ✗ refused "Open a Daemon conversation to use this tool.")
+    ⇒ name ▷ (
+        "daemon_workspace" ↦ workspace_used hub thread.project_id arguments;
+        "daemon_watch"     ↦ watch_set hub thread.project_id arguments;
+        "daemon_projects"  ↦ projects_found hub thread.project_id;
+        _                  ↦ task_given hub thread arguments)
+
+unread : Text → Failure
+  why ↦ refused ("Check the arguments. " ⧺ why)
+
+managed : Hub × Manage → Task Json ✗ Failure needs Assisting
+  hub, command ⇒
+    report ← daemon_managed hub command ▷ (✗ why ✗ forge_step "manage Daemon" why)
+    _      = report ▷ (Refused why ✗ refused (reason_words why); _ ↦ ())
+    ! report_json report
+
+workspace_used : Hub × Text × Json → Task Json ✗ Failure needs Assisting
+  hub, project, arguments ⇒
+    command = manage_from
+            (Obj [("action", Str "workspace"), ("project", Str project), ("request", arguments)])
+        ▷ (✗ why ✗ unread why.words)
+    _       = text_at arguments "action" = Some "clear" ▷ (
+        True  ✗ refused "Clear the entire workspace in Daemon settings.";
+        False ↦ ())
+    ⇒ managed hub command
+
+Asked = Listing
+      ⊎ Tests {purpose : Text}
+      ⊎ Checks {purpose : Text}
+      ⊎ Reviews {purpose : Text}
+      ⊎ Remind {purpose : Text, minutes : ℤ}
+      ⊎ Defer {id : Text, minutes : ℤ}
+      ⊎ Remove {id : Text}
+
+Delegated = Delegated {host : Maybe Text, project : Text, task : Text, prompt : Text}
+
+asked_styles : Text → Style
+  "Asked"  ↦ (tagged_by "action") {is_strict = True, names = [("Listing", "list")]}
+  _        ↦ plain_style {is_strict = True}
+
+request_in : Json × ℤ → WatchRequest ✗ Failure
+  arguments, now ↦
+      request_of (decoded arguments shape asked_styles ▷ (✗ Unfit _ why ✗ unread why)) now
+
+request_of : Asked × ℤ → WatchRequest
+  Listing, _                   ↦ ListAll
+  Tests purpose, _             ↦ Add {purpose, condition = board.Tests}
+  Checks purpose, _            ↦ Add {purpose, condition = board.Checks}
+  Reviews purpose, _           ↦ Add {purpose, condition = board.Reviews}
+  Remind purpose minutes, now  ↦ Add {purpose, condition = Reminder (now + minutes * 60000)}
+  Defer id minutes, now        ↦ control.Defer {id, at = now + minutes * 60000}
+  Remove id, _                 ↦ control.Remove id
+
+watch_set : Hub × Text × Json → Task Json ✗ Failure needs Assisting
+  hub, project, arguments ⇒
+    now     ← () @ now
+    request = request_in arguments now
+    ⇒ managed hub (WatchOver {project, request})
+
+projects_found : Hub × Text → Task Json ✗ Failure needs Assisting
+  hub, project ⇒
+    _      = is_scratch project ▷ (
+        True  ↦ ();
+        False ✗ refused "This conversation is scoped to a single project.")
+    places ← open_projects hub ▷ (✗ why ✗ forge_step "find available projects" why)
+    ! Obj [
+        ("destinations", Arr [Obj [("host", Str "here"), ("projects", places_json places)]]),
+        ("unavailable", Arr [])]
+
+delegated_in : Json → Delegated ✗ Failure
+  arguments ↦ decoded arguments shape asked_styles ▷ (✗ Unfit _ why ✗ unread why)
+
+task_given : Hub × Thread × Json → Task Json ✗ Failure needs Assisting
+  hub, thread, arguments ⇒
+    asked   = delegated_in arguments
+    is_here = asked.host = None ∨ asked.host = Some "here"
+    _       = is_scratch thread.project_id ∨ thread.project_id = asked.project ∧ is_here ▷ (
+        True  ↦ ();
+        False ✗ refused "That project is outside this conversation.")
+    _       = brief_problem (Brief asked.project asked.task asked.prompt) ▷ (
+        Some why ✗ refused (declined_words why);
+        None     ↦ ())
+    _       = is_here ▷ (
+        True  ↦ ();
+        False ✗ refused
+            "That computer is unavailable. Check daemon_projects before choosing a destination.")
+    worker  ← agent_wanted hub thread.id
+            (Wish {
+                task = asked.task,
+                prompt = asked.prompt,
+                wanted = nothing_wanted,
+                is_background = True,
+                images = []})
+            (InProject asked.project)
+        ▷ (✗ why ✗ forge_step "delegate to the project" why)
+    ! worker_json worker
+
+worker_json : AgentInfo → Json
+  worker ↦ Obj [
+      ("agent", Str worker.agent),
+      ("thread", Str worker.thread),
+      ("task", Str worker.task),
+      ("state", encoded worker.state shape asked_styles)]

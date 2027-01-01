@@ -1,0 +1,177 @@
+gives memories_allowed, memory_saved, memory_forgotten, memories_sought, memory_past,
+    memories_recalled
+
+use std/data/list (flat_map, try_map, zip)
+use std/format/json (Json)
+use std/text/text (characters, holds, replace)
+use sqlite (DbError, SQLite)
+use api/error_code (ErrorCode)
+use api/failure (Failure)
+use api/memory
+use api/thread (Thread)
+use json (text_at)
+use runs/hub (Hub)
+use runs/store (is_switched_on, looked_up, saved)
+use store/live/store (Reading, Writing)
+use store/memories as kept
+use store/tx (Halt, Tx)
+use text/spacing (is_blank)
+use tools/arguments
+
+most_recalled = 20
+
+most_sought = 8
+
+memories_allowed : Hub → Task 𝟙 ✗ Failure needs Reading
+  hub ⇒
+    is_on ← is_switched_on hub.store "memories"
+        ▷ (✗ why ✗ forge_step "check whether agents may use memories" why)
+    _     = is_on ▷ (
+        True  ↦ ();
+        False ✗ refused "The user turned memories off in Settings. Carry on without them.")
+    ! ()
+
+full_stop : Failure → Failure
+  why ↦ refused (why.words ⧺ ".")
+
+name_in : Text → Text ✗ Failure
+  asked ↦ checked_name asked ▷ (✗ why ✗ full_stop why)
+
+reach_in : Json × Text → Scope
+  arguments, project ↦ text_at arguments "scope" = Some "global" ▷ (
+      True  ↦ Global;
+      False ↦ Project project)
+
+memory_in : Json × Text → Memory ✗ Failure
+  arguments, project ↦ checked_memory (Memory {
+          scope = reach_in arguments project,
+          name = words_in arguments "name",
+          kind = kind_in (words_in arguments "kind"),
+          description = words_in arguments "description",
+          updated_at = 0,
+          body = words_in arguments "body"})
+      ▷ (✗ why ✗ with_dots_named (words_in arguments "name") why)
+
+kind_in : Text → MemoryKind ✗ Failure
+  name ↦ memory_kind name ▷ (Some kind ↦ kind; None ✗ misfit ("unknown variant `" ⧺ name ⧺ "`"))
+
+with_dots_named : Text × Failure → Failure
+  name, why ↦ undotted name ▷ (
+      Some slug ↦ refused
+          (why.words ⧺ ". Check recall before saving as " ⧺ slug
+              ⧺ ". Keep the original version in body.");
+      None      ↦ full_stop why)
+
+undotted : Text → Maybe Text
+  name ↦ holds name "." ▷ (
+      True  ↦ checked_name (replace name "." "-") ▷ (slug ↦ Some slug; ✗ _ ↦ None);
+      False ↦ None)
+
+Saving = Saving {memory : Memory, origin : Origin}
+
+memory_saved : Hub × Thread × Json → Task Text ✗ Failure needs Writing
+  hub, caller, arguments ⇒
+    memory  = memory_in arguments caller.project_id
+    origin  = flag_in arguments "inferred" ▷ (True ↦ Inferred caller.id; False ↦ Stated caller.id)
+    outcome ← saved hub.store ("save memory " ⧺ memory.name) (Saving memory origin) put
+        ▷ (✗ why ✗ why.code = Internal ▷ (
+            True  ↦ forge_step "save the memory" why;
+            False ↦ full_stop why))
+    ! (outcome ▷ (kept.Replaced ↦ "Replaced "; _ ↦ "Remembered ")) ⧺ memory.name ⧺ "."
+
+put : Tx × Saving → Task (Tx × kept.Remembered) ✗ DbError ⊎ Halt needs SQLite
+  tx, Saving memory origin ⇒ ⇒ kept.remembered tx memory origin False
+
+memory_forgotten : Hub × Thread × Json → Task Text ✗ Failure needs Writing
+  hub, caller, arguments ⇒
+    name = name_in (words_in arguments "name")
+    was  ← saved hub.store ("forget memory " ⧺ name) (reach_in arguments caller.project_id, name)
+            dropped
+        ▷ (✗ why ✗ forge_step "forget the memory" why)
+    ! was ▷ (
+        True  ↦ "Forgot " ⧺ name ⧺ ".";
+        False ↦ "There is no memory " ⧺ name ⧺ " in that scope.")
+
+dropped : Tx × (Scope × Text) → Task (Tx × Bool) ✗ DbError ⊎ Halt needs SQLite
+  tx, (scope, name) ⇒ ⇒ kept.forgotten tx scope name
+
+memories_sought : Hub × Thread × Json → Task Text ✗ Failure needs Reading
+  hub, caller, arguments ⇒
+    query = words_in arguments "query"
+    _     = is_blank query ∨ #(characters query) > 512 ▷ (
+        True  ✗ refused "Search using 1 to 512 characters.";
+        False ↦ ())
+    found ← looked_up hub.store "search the memories" (caller.project_id, query) matching
+        ▷ (✗ why ✗ forge_step "search current memories" why)
+    ! revisions_told found "current"
+
+matching : Tx × (Text × Text) → Task (Tx × List Revision) ✗ DbError ⊎ Halt needs SQLite
+  tx, (project, query) ⇒ ⇒ kept.memories_searched tx project query most_sought
+
+memory_past : Hub × Thread × Json → Task Text ✗ Failure needs Reading
+  hub, caller, arguments ⇒
+    name  = name_in (words_in arguments "name")
+    found ← looked_up hub.store ("read the history of memory " ⧺ name)
+            (reach_in arguments caller.project_id, name) versions
+        ▷ (✗ why ✗ forge_step "read corrections" why)
+    ! revisions_told found "superseded"
+
+versions : Tx × (Scope × Text) → Task (Tx × List Revision) ✗ DbError ⊎ Halt needs SQLite
+  tx, (scope, name) ⇒ ⇒ kept.memory_history tx scope name
+
+memories_recalled : Hub × Text × Json → Task Text ✗ Failure needs Reading
+  hub, project, arguments ⇒
+    ← memories_allowed hub
+    ⇒ texts_listed arguments "names" ▷ (
+        []    ↦ index_told hub project;
+        names ↦ entries_told hub project names)
+
+index_told : Hub × Text → Task Text ✗ Failure needs Reading
+  hub, project ⇒
+    index ← looked_up hub.store "list the memories" project kept.memory_index
+        ▷ (✗ why ✗ forge_step "list the memories" why)
+    ! index ▷ ([] ↦ "No memories yet."; _ ↦ join (map index index_line) "")
+
+index_line : Memory → Text
+  memory ↦ "- " ⧺ heading memory ⧺ ": " ⧺ memory.description ⧺ "\n"
+
+heading : Memory → Text
+  memory ↦ memory.name ⧺ " (" ⧺ (memory.scope ▷ (Global ↦ "global"; Project _ ↦ "project")) ⧺ ", "
+      ⧺ kind_name memory.kind ⧺ ")"
+
+entries_told : Hub × Text × List Text → Task Text ✗ Failure needs Reading
+  hub, project, asked ⇒
+    _      = #asked > most_recalled ▷ (
+        True  ✗ refused ("Recall at most " ⧺ decimal most_recalled ⧺ " memories at once.");
+        False ↦ ())
+    names  = try_map asked name_in
+    groups ← looked_up hub.store "read the memories" (project, names) named
+        ▷ (✗ why ✗ forge_step "read the memory" why)
+    absent = flat_map (zip names groups) (name, group ↦ group ▷ ([] ↦ [name]; _ ↦ []))
+    ! join (map (flat_map groups (group ↦ group)) memory_told) ""
+        ⧺ (absent ▷ ([] ↦ ""; _ ↦ "No memory named " ⧺ join absent ", " ⧺ ".\n"))
+
+named : Tx × (Text × List Text) → Task (Tx × List (List Memory)) ✗ DbError ⊎ Halt needs SQLite
+  tx, (project, names) ⇒ ⇒ kept.memories_named tx project names
+
+memory_told : Memory → Text
+  memory ↦ "## " ⧺ heading memory ⧺ "\n" ⧺ memory.description ⧺ "\n\n" ⧺ memory.body ⧺ "\n\n"
+
+revisions_told : List Revision × Text → Text
+  [], _                 ↦ "No matching memories."
+  newest ∷ rest, state  ↦
+      revision_told newest "current" ⧺ join (map rest (revision ↦ revision_told revision state)) ""
+
+revision_told : Revision × Text → Text
+  revision, state ↦ state ⧺ " · " ⧺ source_told revision.origin ⧺ " · "
+      ⧺ decimal revision.memory.updated_at ⧺ " ms UTC\n" ⧺ memory_told revision.memory
+
+source_told : Origin → Text
+  Existing         ↦ "source unknown"
+  Stated thread    ↦ "stated in thread " ⧺ thread
+  Inferred thread  ↦ "inferred in thread " ⧺ thread
+
+test undotted from "crates/forge-mcp/src/memory.rs, remember"
+  "release-0.2.6"  ↦ Some "release-0-2-6"
+  "release"        ↦ None
+  "a b.c"          ↦ None

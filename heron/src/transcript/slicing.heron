@@ -1,0 +1,111 @@
+gives Slice ⊎, Window ⊎, item_sliced
+
+use std/data/list (sum)
+use std/number/integer (larger, smaller)
+use std/text/text (characters)
+use sqlite (DbError, SQLite)
+use api/thread (StoredItem)
+use content (Content, Ref)
+use store/content (content_range, damaged)
+use store/tx (Halt, Tx, given_back, halted)
+use text/cutting (last_boundary)
+use transcript/pieces (Piece, listing_for, pieces_of)
+
+Window = Window {item : StoredItem, output : Bool, offset : ℤ, limit : ℤ}
+
+Slice = Slice {text : Text, end : ℤ, total : ℤ} ⊎ OffBoundary ℤ
+
+Segment = Literal Text ⊎ Source Ref
+
+most_range = 4 * 1024 * 1024
+
+item_sliced : Tx × Window → Task (Tx × Slice) ✗ DbError ⊎ Halt needs SQLite
+  tx, window ⇒
+    (tx, listing) ← listing_for tx window.item True
+    segments      = segments_of (pieces_of window.item listing window.output ⧺ [Said "\n"]) []
+    total         = sum (map segments size_of)
+    ⇒ window.offset > total ▷ (
+        True  ↦ given_back tx (OffBoundary window.offset);
+        False ↦ gathered tx segments (Cut {
+            at = 0,
+            end = window.offset,
+            wanted = smaller (window.offset + larger window.limit 1) total,
+            total,
+            parts = []}))
+
+segments_of : List Piece × List Segment → List Segment
+  [], seen                                  ↦ reverse seen
+  Body (Stored source) ∷ rest, seen         ↦ segments_of rest (Source source ∷ seen)
+  Body (Inline words) ∷ rest, seen          ↦ segments_of rest (Literal words ∷ seen)
+  Body (Elided words _) ∷ rest, seen        ↦ segments_of rest (Literal words ∷ seen)
+  Said words ∷ rest, Literal before ∷ seen  ↦ segments_of rest (Literal (before ⧺ words) ∷ seen)
+  Said words ∷ rest, seen                   ↦ segments_of rest (Literal words ∷ seen)
+  LeftOut _ _ ∷ rest, seen                  ↦ segments_of rest seen
+
+size_of : Segment → ℤ
+  Literal words  ↦ #(bytes words)
+  Source source  ↦ source.bytes
+
+Cut = Cut {at : ℤ, end : ℤ, wanted : ℤ, total : ℤ, parts : List Text}
+
+gathered : Tx × List Segment × Cut → Task (Tx × Slice) ✗ DbError ⊎ Halt needs SQLite
+  tx, [], cut              ⇒ ! (tx, sliced cut)
+  tx, segment ∷ rest, cut  ⇒
+    to = cut.at + size_of segment
+    ⇒ to ≤ cut.end ∨ cut.at ≥ larger cut.wanted (cut.end + 1) ▷ (
+        True  ↦ gathered tx rest (cut {at = to});
+        False ↦ with_segment tx segment rest cut to)
+
+sliced : Cut → Slice
+  cut ↦ Slice {text = join (reverse cut.parts) "", end = cut.end, total = cut.total}
+
+Part = Part {start : ℤ, end : ℤ, text : Text}
+
+with_segment : Tx × Segment × List Segment × Cut × ℤ → Task (Tx × Slice) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, segment, rest, cut, to ⇒
+    local      = cut.end - cut.at
+    room       = larger (cut.wanted - cut.end) (cut.parts = [] ▷ (True ↦ 1; False ↦ 0))
+    (tx, part) ← part_of tx segment local room
+    ⇒ part.start ≠ local ▷ (
+        True  ↦ given_back tx (OffBoundary cut.end);
+        False ↦ moved_on tx rest
+            (cut {at = to, end = cut.at + part.end, parts = part.text ∷ cut.parts}))
+
+moved_on : Tx × List Segment × Cut → Task (Tx × Slice) ✗ DbError ⊎ Halt needs SQLite
+  tx, rest, cut ⇒ ⇒ cut.end ≥ cut.wanted ∨ cut.end < cut.at ▷ (
+      True  ↦ given_back tx (sliced cut);
+      False ↦ gathered tx rest cut)
+
+part_of : Tx × Segment × ℤ × ℤ → Task (Tx × Part) ✗ DbError ⊎ Halt needs SQLite
+  tx, Literal words, local, room  ⇒ ! (tx, literal_part (bytes words) local room)
+  tx, Source source, local, room  ⇒
+    (tx, found) ← content_range tx source.id local (Some (smaller (larger room 4) most_range))
+    ⇒ found ▷ (
+        Some range ↦ given_back tx (cut_part range.start range.text room);
+        None       ↦ halted tx (damaged source.id "its text is gone"))
+
+literal_part : Array Byte × ℤ × ℤ → Part
+  b, local, room ↦ last_boundary b local = local ▷ (
+      True  ↦ cut_part local (words_of (part b local (#b - local))) room;
+      False ↦ Part {start = -1, end = -1, text = ""})
+
+words_of : Array Byte → Text
+  b ↦ text_of_bytes b ▷ (Some words ↦ words; None ↦ "")
+
+cut_part : ℤ × Text × ℤ → Part
+  start, words, room ↦ Part {start, end = start + #(bytes kept), text = kept}
+      where b    = bytes words,
+            most = last_boundary b room,
+            kept = most = 0 ▷ (
+                True  ↦ characters words ▷ (c ∷ _ ↦ text c; [] ↦ "");
+                False ↦ words_of (part b 0 most))
+
+law read_through
+  ∀ words : Text, room : 1‥9. read_through (bytes words) 0 room = words
+
+read_through : Array Byte × ℤ × ℤ → Text
+  trust finishes
+  b, local, _     ↦ ""   when local ≥ #b
+  b, local, room  ↦ found.text ⧺ read_through b found.end room
+      where found = literal_part b local room

@@ -1,0 +1,102 @@
+gives tools_for, canonical_name, is_visible, is_memory_tool, role_of_conversation, name_of
+
+use std/data/list (any, flat_map)
+use std/format/json (Json)
+use daemon/profile (Role, conversation, scratch)
+use json (read, text_at)
+use store/recording (is_daemon_id)
+use "tools/definitions/discovery.json" as discovery
+use "tools/definitions/memories.json" as memories
+use "tools/definitions/history.json" as history
+use "tools/definitions/threads.json" as threads
+use "tools/definitions/agents.json" as agents
+use "tools/definitions/settings.json" as settings
+use "tools/definitions/hosts.json" as hosts
+use "tools/definitions/projects.json" as projects
+use "tools/definitions/extensions.json" as extensions
+use "tools/definitions/editor.json" as editor
+use "tools/definitions/marketplace.json" as marketplace
+use "tools/definitions/usage.json" as usage
+use "tools/definitions/assistant.json" as assistant
+
+common : List Json = flat_map
+    [
+        discovery, memories, history, threads, agents, settings, hosts, projects, extensions,
+        editor, marketplace, usage]
+    tools_in
+
+for_assistants : List Json = tools_in assistant
+
+tools_in : Text → List Json
+  source ↦ read source ▷ (Arr tools ↦ tools; _ ↦ []; ✗ _ ↦ [])
+
+name_of : Json → Text
+  tool ↦ text_at tool "name" ▷ (Some name ↦ name; None ↦ "")
+
+role_of_conversation : Text → Maybe Role
+  thread ↦ is_daemon_id thread ▷ (
+      True  ↦ Some (thread = conversation scratch ▷ (True ↦ Personal; False ↦ Project));
+      False ↦ None)
+
+tools_for : Maybe Role → List Json
+  None       ↦ common
+  Some role  ↦ keep (common ⧺ (role = Drone ▷ (True ↦ []; False ↦ for_assistants))) (tool ↦
+      is_visible role (name_of tool))
+
+is_memory_tool : Text → Bool
+  name ↦ any ["remember", "forget", "search_memories", "memory_history", "recall"] (known ↦
+      known = name)
+
+kept_from_projects = [
+    "create_thread", "daemon_projects", "list_requests", "list_settings", "list_hosts", "add_host",
+    "remove_host", "switch_host", "list_projects", "add_project", "remove_project"]
+
+open_to_drones = [
+    "recall", "memory_history", "search_memories", "search_threads", "grep_threads", "read_thread",
+    "read_thread_item", "get_thread", "get_agent", "read_agent", "find_threads_touching_files",
+    "list_active_agents", "list_active_threads", "list_agents", "list_threads", "list_skills"]
+
+is_visible : Role × Text → Bool
+  Personal, name  ↦ name ≠ "create_thread"
+  Project, name   ↦ ¬ any kept_from_projects (hidden ↦ hidden = name)
+  Drone, name     ↦ any open_to_drones (known ↦ known = name)
+  _, _            ↦ False
+
+canonical_name : Text → Text
+  "threads_search"             ↦ "search_threads"
+  "threads_grep"               ↦ "grep_threads"
+  "thread_read"                ↦ "read_thread"
+  "threads_touching"           ↦ "find_threads_touching_files"
+  "thread_list"                ↦ "list_threads"
+  "thread_create"              ↦ "create_thread"
+  "thread_cancel"              ↦ "cancel_thread"
+  "thread_update"              ↦ "update_thread"
+  "requests_list"              ↦ "list_requests"
+  "harnesses"                  ↦ "list_harnesses"
+  "agent_spawn"                ↦ "spawn_agent"
+  "agent_wait"                 ↦ "wait_for_agents"
+  "agent_read"                 ↦ "read_agent"
+  "agent_message"              ↦ "message_agent"
+  "agent_cancel"               ↦ "cancel_agent"
+  "agent_list"                 ↦ "list_agents"
+  "settings_list"              ↦ "list_settings"
+  "settings_get"               ↦ "get_setting"
+  "settings_set"               ↦ "set_setting"
+  "hosts_list"                 ↦ "list_hosts"
+  "host_remove"                ↦ "remove_host"
+  "host_switch"                ↦ "switch_host"
+  "projects_list"              ↦ "list_projects"
+  "project_add"                ↦ "add_project"
+  "project_remove"             ↦ "remove_project"
+  "mcp_servers_list"           ↦ "list_mcp_servers"
+  "mcp_server_add"             ↦ "add_mcp_server"
+  "mcp_server_remove"          ↦ "remove_mcp_server"
+  "mcp_server_sign_in"         ↦ "sign_in_mcp_server"
+  "skills_list"                ↦ "list_skills"
+  "skill_install"              ↦ "install_skill"
+  "skill_set_enabled"          ↦ "set_skill_enabled"
+  "global_prompt_get"          ↦ "get_global_prompt"
+  "global_prompt_set"          ↦ "set_global_prompt"
+  "harness_set_default_model"  ↦ "set_harness_default_model"
+  "harness_install"            ↦ "install_harness"
+  name                         ↦ name

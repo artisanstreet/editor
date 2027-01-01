@@ -1,0 +1,88 @@
+gives Delegating, agent_spawned, agents_waited, agent_messaged, agent_replied, own_agent_read,
+    agent_halted
+
+use std/data/list (try_map)
+use std/format/json (Json)
+use api/failure (Failure)
+use api/message (Steer)
+use json (count_at, text_at)
+use runs/agents/asked (Given)
+use runs/agents/info (Destination, Wish)
+use runs/agents/messaging (Messaging, Said, agent_answered, agent_stopped, agent_told)
+use runs/agents/spawning (agent_wanted)
+use runs/agents/waiting (Waiting, agent_known, agents_awaited)
+use runs/hub (Hub)
+use tools/arguments
+use tools/format as format
+use tools/format (agents_told)
+use tools/images (Attaching, images_attached)
+use tools/reading (Whose, thread_read)
+use tools/threads (wanted_in)
+
+ports Delegating = Messaging, Waiting, Attaching
+
+agent_spawned : Hub × Text × Json → Task Text ✗ Failure needs Attaching
+  hub, caller, arguments ⇒
+    task          = words_in arguments "task"
+    prompt        = words_in arguments "prompt"
+    wanted        = wanted_in arguments
+    is_background = flag_in arguments "background"
+    images        ← images_attached hub (texts_listed arguments "images")
+    info          ← agent_wanted hub caller (Wish {task, prompt, wanted, is_background, images})
+            Nearby
+        ▷ (✗ why ✗ forge_step "start the agent" why)
+    ! "Started " ⧺ format.agent_told info
+        ⧺ (is_background ▷ (
+            True  ↦ "\nIts result arrives as a message when it finishes.";
+            False ↦ "\nWait for it with wait_for_agents."))
+
+agents_waited : Hub × Text × Json → Task Text ✗ Failure needs Waiting
+  hub, caller, arguments ⇒
+    _     = listed_in arguments "agents"
+    time  = (count_at arguments "timeout_seconds" ▷ (Some n ↦ n; None ↦ 300)) * 1000
+    infos ← agents_awaited hub caller (texts_listed arguments "agents") (flag_in arguments "any")
+            time
+        ▷ (✗ why ✗ forge_step "wait for the agents" why)
+    ! agents_told infos
+
+agent_messaged : Hub × Text × Json → Task Text ✗ Failure needs Messaging, Attaching
+  hub, caller, arguments ⇒
+    agent  = words_in arguments "agent"
+    words  = words_in arguments "text"
+    images ← images_attached hub (texts_listed arguments "images")
+    info   ← agent_told hub caller agent (Said {text = words, images, steer = Queue})
+        ▷ (✗ why ✗ forge_step "message the agent" why)
+    ! "Sent to " ⧺ format.agent_told info
+
+agent_replied : Hub × Text × Json → Task Text ✗ Failure needs Messaging
+  hub, caller, arguments ⇒
+    agent    = words_in arguments "agent"
+    question = words_in arguments "question"
+    answers  = try_map (listed_in arguments "answers") given_in
+    info     ← agent_answered hub caller agent question answers
+        ▷ (✗ why ✗ forge_step "answer the agent" why)
+    ! "Answered " ⧺ format.agent_told info
+
+given_in : Json → Maybe Given ✗ Failure
+  Null       ↦ None
+  Str words  ↦ Some (OneOf words)
+  Arr words  ↦ Some (SeveralOf (try_map words label_in))
+  _          ✗ misfit "an answer is a text, a list of texts or null"
+
+label_in : Json → Text ✗ Failure
+  Str label  ↦ label
+  _          ✗ misfit "an answer is a text, a list of texts or null"
+
+own_agent_read : Hub × Text × Json → Task Text ✗ Failure needs Waiting
+  hub, caller, arguments ⇒
+    agent = text_at arguments "agent" ▷ (
+        Some agent ↦ agent;
+        None       ✗ refused "Name the agent to read.")
+    info  ← agent_known hub caller agent ▷ (✗ why ✗ forge_step "read the agent" why)
+    ⇒ thread_read hub (Only info.thread) arguments
+
+agent_halted : Hub × Text × Json → Task Text ✗ Failure needs Messaging
+  hub, caller, arguments ⇒
+    agent = words_in arguments "agent"
+    info  ← agent_stopped hub caller agent ▷ (✗ why ✗ forge_step "stop the agent" why)
+    ! format.agent_told info

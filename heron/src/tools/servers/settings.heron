@@ -1,0 +1,148 @@
+gives Serving, servers_listed, server_added, server_switched, server_removed, server_signed_in,
+    server_signed_out
+
+use std/data/list (any, find_first)
+use std/format/json (Json)
+use api/failure (Failure, internal)
+use api/mcp_server (McpServer, Mutation)
+use json (text_at)
+use runs/hub (Hub, Naming)
+use runs/servers/issues (AuthStatus)
+use runs/servers/signing (
+    Signing, servers_configured, servers_mutated, sign_ins_checked, signed_out, statuses)
+use store/live/store (Reading)
+use tools/arguments
+use tools/editor (editor_asked, page_opened_if)
+use tools/servers/adding (server_wanted)
+use tools/servers/redacting (destination_shown)
+
+ports Serving = Signing, Naming
+
+own_servers = ["artisan", "computer", "artisan_browser"]
+
+known_servers : Hub → Task (List McpServer) ✗ Failure needs Reading
+  hub ⇒ ⇒ servers_configured hub.store ▷ (✗ why ✗ forge_step "read the MCP servers" why)
+
+standing_of : Hub × Text → Task (Maybe AuthStatus) ✗ Failure needs Reading
+  hub, name ⇒
+    known ← statuses hub.mcp ▷ (✗ why ✗ forge_step "read the MCP sign-in states" why)
+    ! status_in known name
+
+status_in : List (Text × AuthStatus) × Text → Maybe AuthStatus
+  known, name ↦ find_first known (other, _ ↦ other = name) ▷ (
+      Some (_, status) ↦ Some status;
+      None             ↦ None)
+
+servers_listed : Hub → Task Text ✗ Failure needs Reading
+  hub ⇒
+    servers ← known_servers hub
+    ⇒ servers ▷ ([] ↦ just "No MCP servers besides Artisan's own."; _ ↦ rows_told hub servers)
+
+just : Text → Task Text ✗ Failure
+  words ⇒ ! words
+
+rows_told : Hub × List McpServer → Task Text ✗ Failure needs Reading
+  hub, servers ⇒
+    known ← statuses hub.mcp ▷ (✗ why ✗ forge_step "read the MCP sign-in states" why)
+    ! join (map servers (server ↦ server_told server (status_in known server.name))) "\n"
+
+server_told : McpServer × Maybe AuthStatus → Text
+  server, status ↦ "- **" ⧺ server.name ⧺ "** `" ⧺ destination_shown server ⧺ "`"
+      ⧺ names_told ", env " server.variables ⧺ names_told ", headers " server.headers
+      ⧺ (server.is_sse ▷ (True ↦ ", sse"; False ↦ ""))
+      ⧺ (server.is_disabled ▷ (True ↦ ", off"; False ↦ "")) ⧺ status_told status
+
+names_told : Text × List (Text × Text) → Text
+  _, []       ↦ ""
+  lead, rows  ↦ lead ⧺ join (map rows (name, _ ↦ name)) ", "
+
+status_told : Maybe AuthStatus → Text
+  Some WantsSignIn  ↦ ", needs sign-in (sign_in_mcp_server)"
+  Some SignedIn     ↦ ", signed in"
+  Some WantsToken   ↦
+      ", refused without a token: give it an Authorization header with add_mcp_server"
+  None              ↦ ""
+
+changed : Hub × Mutation → Task (List McpServer) ✗ Failure needs Serving
+  hub, mutation ⇒
+    servers ← servers_mutated hub.mcp [mutation] ▷ (✗ why ✗ forge_step "save the MCP servers" why)
+    ← sign_ins_checked hub.mcp
+    ! servers
+
+server_added : Hub × Json → Task Text ✗ Failure needs Serving
+  hub, arguments ⇒
+    name     = words_in arguments "name"
+    _        = any own_servers (own ↦ own = name) ▷ (
+        True  ✗ refused "That name is one of Artisan's own servers.";
+        False ↦ ())
+    known    ← known_servers hub
+    previous = find_first known (server ↦ server.name = name)
+    server   = server_wanted arguments previous
+    servers  ← changed hub (Upsert {previous, server})
+    status   ← standing_of hub name
+    note     ← page_opened_if hub (flag_in arguments "navigate_user") "extensions"
+    ! decimal (#servers) ⧺ " MCP servers; new threads get them."
+        ⧺ (server.is_disabled ▷ (
+            True  ↦ " " ⧺ name ⧺ " is off; set_mcp_server_enabled turns it on.";
+            False ↦ ""))
+        ⧺ (status ▷ (
+            Some WantsSignIn ↦ " It needs a sign-in first: sign_in_mcp_server.";
+            Some WantsToken  ↦ " It refuses without a token: call add_mcp_server again with an Authorization header.";
+            _                ↦ "")) ⧺ note
+
+needed : Hub × Text → Task McpServer ✗ Failure needs Reading
+  hub, name ⇒
+    known  ← known_servers hub
+    server = find_first known (server ↦ server.name = name) ▷ (
+        Some server ↦ server;
+        None        ✗ refused ("There is no MCP server " ⧺ name ⧺ "."))
+    ! server
+
+server_switched : Hub × Json → Task Text ✗ Failure needs Serving
+  hub, arguments ⇒
+    name     = words_in arguments "name"
+    is_on    = flag_in arguments "enabled"
+    state    = is_on ▷ (True ↦ "on"; False ↦ "off")
+    previous ← needed hub name
+    ⇒ previous.is_disabled ≠ is_on ▷ (
+        True  ↦ just (name ⧺ " is already " ⧺ state ⧺ ".");
+        False ↦ turned hub previous is_on (name ⧺ " is " ⧺ state ⧺ "; new threads follow it."))
+
+turned : Hub × McpServer × Bool × Text → Task Text ✗ Failure needs Serving
+  hub, previous, is_on, words ⇒
+    _ ← changed hub (Upsert {previous = Some previous, server = previous {is_disabled = ¬ is_on}})
+    ! words
+
+server_removed : Hub × Json → Task Text ✗ Failure needs Serving
+  hub, arguments ⇒
+    name     = words_in arguments "name"
+    previous ← needed hub name
+    _        ← changed hub (Remove previous)
+    ! "Removed " ⧺ name ⧺ "."
+
+server_signed_in : Hub × Json → Task Text ✗ Failure needs Naming
+  hub, arguments ⇒
+    name      = words_in arguments "name"
+    navigates = flag_in arguments "navigate_user"
+    begun     ← editor_asked hub "start the MCP sign-in in the Editor" "mcp_sign_in" [
+        ("server", Str name),
+        ("navigate_user", Flag navigates)]
+    url       = text_at begun "authorize_url" ▷ (
+        Some url ↦ url;
+        None     ✗ internal
+            "read the Editor's answer to sign_in_mcp_server: missing field `authorize_url`")
+    ! navigates ▷ (
+        True  ↦ "Opened " ⧺ name
+            ⧺ "'s sign-in page in the user's browser and its card in Settings → Extensions. Once they approve, new threads get its tools. If the page didn't open, the link is "
+            ⧺ url;
+        False ↦ "Give the user this link to sign in to " ⧺ name ⧺ ": " ⧺ url
+            ⧺ "\nOnce they approve it in their browser, new threads get its tools. The Sign in button on its card in Settings → Extensions does the same.")
+
+server_signed_out : Hub × Json → Task Text ✗ Failure needs Serving
+  hub, arguments ⇒
+    name   = words_in arguments "name"
+    _      ← needed hub name
+    status ← standing_of hub name
+    _      = status = Some SignedIn ▷ (True ↦ (); False ✗ refused (name ⧺ " is not signed in."))
+    ← signed_out hub.mcp name ▷ (✗ why ✗ forge_step "sign out of the MCP server" why)
+    ! "Signed out of " ⧺ name ⧺ ". sign_in_mcp_server signs in again."

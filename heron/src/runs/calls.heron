@@ -7,7 +7,7 @@ use api/change (Change)
 use api/failure (Failure, conflicting)
 use json (at, text_at)
 use runs/gateway as gateways
-use runs/gateway (Offered, editor_patience, explain_refusal, no_editor)
+use runs/gateway (Offered, editor_patience, no_editor)
 use runs/hub (Hub, Naming, fresh_id, live_view)
 use runs/turns (Phase)
 use store/live/feed (Origin)
@@ -41,30 +41,27 @@ each_told : List (Mailbox 𝟙) → Task 𝟙
     ← post watcher ()
     ⇒ each_told rest
 
-caller_at : Hub × Text → Task Caller ✗ Failure
+caller_at : Hub × Text → Task Caller ✗ gateways.Refusal
   hub, token ⇒
     ended           ← mailbox ()
     told            ← gateways.Calling {token, watcher = ended} @ hub.gateway
     (thread, watch) = told ▷ (
         gateways.Caller thread watch ↦ (thread, watch);
-        gateways.NotAdmitted why     ✗ refused why;
-        _                            ✗ refused gateways.Unknown)
+        gateways.NotAdmitted why     ✗ why;
+        _                            ✗ gateways.Unknown)
     view            ← live_view hub thread
     ← view ▷ (
         Some live ↦ live.phase = Working ▷ (True ↦ answer (); False ↦ post ended ());
         None      ↦ answer ())
     ! Caller {thread, watch, ended, run = view ▷ (Some live ↦ Some live.run; None ↦ None)}
 
-refused : gateways.Refusal → Failure
-  why ↦ conflicting (explain_refusal why)
-
 caller_left : Hub × Caller → Task 𝟙
   hub, caller ⇒
     _ ← gateways.HungUp {thread = caller.thread, watch = caller.watch} @ hub.gateway
     ! ()
 
-may_use_tools : Caller → 𝟙 ✗ Failure
-  caller ↦ caller.run ▷ (Some _ ↦ (); None ✗ refused (gateways.Idle caller.thread))
+may_use_tools : Caller → 𝟙 ✗ gateways.Refusal
+  caller ↦ caller.run ▷ (Some _ ↦ (); None ✗ gateways.Idle caller.thread)
 
 editor_called : Hub × Json → Task Json ✗ Failure needs Naming
   hub, call ⇒

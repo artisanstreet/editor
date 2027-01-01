@@ -1,0 +1,41 @@
+gives agent_near, thread_near
+
+use std/format/json (Json)
+use api/failure (Failure)
+use json (text_at, with_member)
+use runs/agents/finding (agent_named)
+use runs/agents/info (Child)
+use runs/hub (Hub, Naming)
+use store/live/store (Reading)
+use tools/arguments
+use tools/hosts (Target, host_resolved)
+
+thread_near : Hub × Json → Task Json ✗ Failure needs Naming
+  hub, arguments ⇒ ⇒ text_at arguments "thread" ▷ (
+      Some written ↦ link_followed hub arguments (link_in written);
+      None         ↦ same arguments)
+
+same : Json → Task Json ✗ Failure
+  arguments ⇒ ! arguments
+
+link_followed : Hub × Json × Link → Task Json ✗ Failure needs Naming
+  _, arguments, OnThisMachine _          ⇒ ! arguments
+  hub, arguments, OnMachine host thread  ⇒
+    ThisMachine ← host_resolved hub host
+    ! with_member arguments "thread" (Str thread)
+
+agent_near : Hub × Text × Json → Task 𝟙 ✗ Failure needs Reading
+  hub, caller, arguments ⇒ ⇒ text_at arguments "agent" ▷ (
+      Some agent ↦ child_checked hub caller agent;
+      None       ↦ nothing ())
+
+nothing : 𝟙 → Task 𝟙 ✗ Failure
+  () ⇒ ! ()
+
+child_checked : Hub × Text × Text → Task 𝟙 ✗ Failure needs Reading
+  hub, caller, agent ⇒
+    (_, child) ← agent_named hub caller agent ▷ (✗ why ✗ forge_step "find the agent" why)
+    _          = child ▷ (
+        Here _          ↦ ();
+        There machine _ ✗ refused (machine.label ⧺ " is no longer on this Artisan account."))
+    ! ()

@@ -1,0 +1,168 @@
+gives Whose ⊎, ItemAsked ⊎, ItemFound ⊎, thread_read, item_asked, item_read, page_read, page_json
+
+use std/format/json (Json)
+use std/number/integer (larger, smaller)
+use sqlite (DbError, SQLite)
+use api/failure (Failure, thread_refused)
+use api/page (ItemsPage, ItemsQuery)
+use api/refusal/thread as threads
+use api/thread (StoredItem, Thread)
+use json (count_at, text_at)
+use runs/hub (Hub)
+use runs/store (looked_up)
+use store/items (item_found)
+use store/live/store (Reading)
+use store/pages/context (ItemContext, item_context)
+use store/pages/reading (thread_transcript)
+use store/tx (Halt, Tx)
+use std/data/list (first, sorted_by)
+use tools/arguments
+use tools/format (thread_told)
+use tools/live (is_working)
+use transcript/showing (Showing, items_shown)
+use transcript/slicing (Slice, Window, item_sliced)
+
+Whose = AnyOf Text ⊎ Only Text
+
+Found = Found {thread : Thread, items : List StoredItem, more : Bool}
+
+usual_slice = 16000
+
+most_slice = 64000
+
+no_thread : Whose × Text → Failure
+  AnyOf _, id  ↦ refused
+      ("There is no thread " ⧺ id
+          ⧺ " on this Forge. For another machine, get its ID from list_hosts and pass artisan://thread/<machine>/"
+          ⧺ id ⧺ ".")
+  Only _, id   ↦ thread_refused (threads.NotFound id)
+
+thread_read : Hub × Whose × Json → Task Text ✗ Failure needs Reading
+  hub, whose, arguments ⇒
+    found   ← text_at arguments "item" ▷ (
+        Some item ↦ around hub whose item arguments;
+        None      ↦ latest hub whose arguments)
+    items   = sorted_by found.items (a, b ↦ a.position ≤ b.position)
+    is_live ← is_working hub found.thread.id
+    shown   ← looked_up hub.store "render the thread"
+        (Showing {
+            items,
+            is_whole = flag_in arguments "whole",
+            output = flag_in arguments "include_output"})
+        items_shown
+    ! thread_told found.thread is_live ⧺ "\n\n---\n\n" ⧺ shown ⧺ "---\n\n"
+        ⧺ boundary (first items) found.more
+
+boundary : Maybe StoredItem × Bool → Text
+  None, _          ↦ "That is the start of the thread.\n"
+  Some item, more  ↦ (more, item.parent_id) ▷ (
+      (True, Some _)  ↦ "Older items: call again with item " ⧺ item.id ⧺ " and before 50.\n";
+      (True, None)    ↦ "Older items: call again with cursor " ⧺ decimal item.position ⧺ ".\n";
+      (False, Some _) ↦ "That is the start of this agent's items.\n";
+      (False, None)   ↦ "That is the start of the thread.\n")
+
+required : Whose × Json → Maybe Text
+  Only id, _          ↦ Some id
+  AnyOf _, arguments  ↦ text_at arguments "thread" ▷ (
+      Some written ↦ Some (thread_in written);
+      None         ↦ None)
+
+owner_of : Whose → Text
+  Only id   ↦ id
+  AnyOf id  ↦ id
+
+number_or : Json × Text × ℤ → ℤ
+  arguments, name, usual ↦ count_at arguments name ▷ (Some n ↦ n; None ↦ usual)
+
+Nearby = Nearby {item : Text, thread : Maybe Text, before : ℤ, after : ℤ}
+
+around : Hub × Whose × Text × Json → Task Found ✗ Failure needs Reading
+  hub, whose, item, arguments ⇒
+    thread  = required whose arguments
+    context ← looked_up hub.store "read the transcript around the item"
+        (Nearby {
+            item,
+            thread,
+            before = smaller (number_or arguments "before" 5) 50,
+            after = smaller (number_or arguments "after" 5) 50})
+        around_it
+    ! found_around context whose thread item
+
+found_around : ItemContext × Whose × Maybe Text × Text → Found ✗ Failure
+  MissingThread id, whose, _, _       ✗ no_thread whose id
+  MissingItem, _, Some thread, item   ✗ refused ("Thread " ⧺ thread ⧺ " has no item " ⧺ item ⧺ ".")
+  MissingItem, _, None, item          ✗ refused ("There is no item " ⧺ item ⧺ ".")
+  Around thread items older, _, _, _  ↦ Found {thread, items, more = older ≠ None}
+
+around_it : Tx × Nearby → Task (Tx × ItemContext) ✗ DbError ⊎ Halt needs SQLite
+  tx, asked ⇒ ⇒ item_context tx asked.item asked.thread asked.before asked.after
+
+latest : Hub × Whose × Json → Task Found ✗ Failure needs Reading
+  hub, whose, arguments ⇒
+    id    = required whose arguments ▷ (Some id ↦ id; None ↦ owner_of whose)
+    limit = larger 1 (smaller 100 (number_or arguments "limit" 20))
+    page  ← looked_up hub.store "read a page of the thread"
+        (id, ItemsQuery {before = count_at arguments "cursor", after = None, limit = Some limit})
+        newest_page
+    found = page ▷ (
+        Some (thread, page) ↦ Found {thread, items = page.items, more = page.more};
+        None                ✗ no_thread whose id)
+    ! found
+
+newest_page : Tx × (Text × ItemsQuery) → Task (Tx × Maybe (Thread × ItemsPage)) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, (id, query) ⇒ ⇒ thread_transcript tx id query
+
+ItemAsked = ItemAsked {item : Text, offset : ℤ, limit : Maybe ℤ, output : Bool}
+
+ItemFound = PageOf {thread : Text, asked : ItemAsked, slice : Text, next : Maybe ℤ, total : ℤ}
+          ⊎ NoSuchItem Text
+          ⊎ BadOffset {item : Text, offset : ℤ}
+
+item_asked : Json → ItemAsked ✗ Failure
+  arguments ↦ ItemAsked {
+      item = words_in arguments "item",
+      offset = number_or arguments "offset" 0,
+      limit = count_at arguments "limit",
+      output = flag_in arguments "include_output"}
+
+item_read : Hub × Maybe Text × ItemAsked → Task ItemFound ✗ Failure needs Reading
+  hub, thread, asked ⇒
+    found ← looked_up hub.store ("load transcript item " ⧺ asked.item) asked.item item_found
+    ⇒ found ▷ (
+        Some item ↦ thread = None ∨ thread = Some item.thread_id ▷ (
+            True  ↦ page_read hub item asked;
+            False ↦ just (NoSuchItem asked.item));
+        None      ↦ just (NoSuchItem asked.item))
+
+just : ItemFound → Task ItemFound ✗ Failure
+  found ⇒ ! found
+
+page_read : Hub × StoredItem × ItemAsked → Task ItemFound ✗ Failure needs Reading
+  hub, item, asked ⇒
+    slice ← looked_up hub.store ("read item " ⧺ asked.item)
+        (Window {
+            item,
+            output = asked.output,
+            offset = asked.offset,
+            limit = larger 1 (smaller most_slice (asked.limit ▷ (Some n ↦ n; None ↦ usual_slice)))})
+        item_sliced
+    ! slice ▷ (
+        Slice text end total ↦ PageOf {
+            thread = item.thread_id,
+            asked,
+            slice = text,
+            next = end < total ▷ (True ↦ Some end; False ↦ None),
+            total};
+        OffBoundary offset   ↦ BadOffset {item = asked.item, offset})
+
+page_json : ItemFound × (Text → Failure) × (Text × ℤ → Failure) → Json ✗ Failure
+  NoSuchItem item, missing, _                 ✗ missing item
+  BadOffset item offset, _, unfit             ✗ unfit item offset
+  PageOf thread asked slice next total, _, _  ↦ Obj [
+      ("thread", Str thread),
+      ("item", Str asked.item),
+      ("offset", Whole asked.offset),
+      ("text", Str slice),
+      ("next_offset", next ▷ (Some n ↦ Whole n; None ↦ Null)),
+      ("total_bytes", Whole total)]

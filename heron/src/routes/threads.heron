@@ -37,6 +37,7 @@ use store/sending (plain_acceptance)
 use store/threads (editor_thread_begun, marked_unread, thread_rested)
 use store/turns (restart_cancelled)
 use store/tx (Halt, Tx, problem_failure)
+use tools/reading (ItemAsked, Whose, item_read, page_json, thread_read)
 use wire
 
 ports Threading = Paging, Routing, Writing, Waiting, Resourcing, Copying
@@ -63,6 +64,8 @@ threads_routed : App × Call × Text × List Text → Task Answer ✗ Failure ne
       ("DELETE", ["queue", item])           ↦ queued_dropped app id item;
       ("POST", ["peer-messages"])           ↦ peer_message_sent app call id;
       ("POST", ["agent-watch"])             ↦ agent_watched app call id;
+      ("POST", ["read"])                    ↦ read_by_peer app call id;
+      ("POST", ["read-item"])               ↦ item_read_by_peer app call id;
       ("POST", ["cancel"])                  ↦ cancelled app id;
       ("POST", ["continue"])                ↦ continued app id;
       ("POST", ["goal", "clear"])           ↦ goal_cleared app id;
@@ -282,6 +285,27 @@ agent_watched : App × Call × Text → Task Answer ✗ Failure needs Threading
     watch = watch_in call
     agent ← thread_watched app.hub id watch.after watch.wait_seconds
     ! ok (peer_agent_json agent)
+
+read_by_peer : App × Call × Text → Task Answer ✗ Failure needs Threading
+  app, call, id ⇒
+    arguments = json_in call
+    words     ← thread_read app.hub (Only id) arguments
+    ! ok (Obj [("text", Str words)])
+
+peer_item_in : Call → PeerItemRequest ✗ Failure
+  call ↦ asked_as (json_in call) shape
+
+item_read_by_peer : App × Call × Text → Task Answer ✗ Failure needs Threading
+  app, call, id ⇒
+    wanted = peer_item_in call
+    found  ← item_read app.hub (Some id) (ItemAsked {
+        item = wanted.item,
+        offset = wanted.offset,
+        limit = wanted.limit,
+        output = wanted.include_output})
+    ! ok
+        (page_json found (item ↦ thread_refused (threads.ItemNotFound item)) (item, offset ↦
+            thread_refused (threads.InvalidItemOffset item offset)))
 
 peer_agent_json : PeerAgent → Json
   agent ↦ encoded agent shape peer_agent_styles

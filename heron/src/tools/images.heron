@@ -1,0 +1,38 @@
+gives Attaching, images_attached
+
+use std/system/file (Kind, file_facts)
+use std/text/text (starts_with)
+use api/failure (Failure)
+use runs/hub (Hub)
+use store/live/blobs (Keeping, image_file_put, most_image_bytes)
+use store/live/pictures (Target)
+use tools/arguments (refused)
+use trouble (reason)
+
+ports Attaching = Keeping, read_bytes
+
+most_images = 128
+
+images_attached : Hub × List Text → Task (List Text) ✗ Failure needs Attaching
+  hub, paths ⇒
+    _ = #paths > most_images ▷ (
+        True  ✗ refused
+            (decimal (#paths) ⧺ " images are attached; a message takes at most "
+                ⧺ decimal most_images);
+        False ↦ ())
+    ⇒ each_attached hub paths
+
+each_attached : Hub × List Text → Task (List Text) ✗ Failure needs Attaching
+  _, []             ⇒ ! []
+  hub, path ∷ rest  ⇒
+    _      = starts_with path "/" ▷ (True ↦ (); False ✗ refused (path ⧺ " is not an absolute path"))
+    facts  ← path @ file_facts ▷ (✗ why ✗ refused ("read the image " ⧺ path ⧺ ": " ⧺ reason why))
+    _      = facts.kind = Plain ▷ (True ↦ (); False ✗ refused (path ⧺ " is not a file"))
+    _      = facts.size > most_image_bytes ▷ (
+        True  ✗ refused
+            (path ⧺ " is " ⧺ decimal facts.size ⧺ " bytes; an attached image is at most "
+                ⧺ decimal most_image_bytes ⧺ " bytes");
+        False ↦ ())
+    blob   ← image_file_put hub.store path Attached
+    hashes ← each_attached hub rest
+    ! blob.hash ∷ hashes

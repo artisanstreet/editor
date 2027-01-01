@@ -1,0 +1,222 @@
+[
+  {
+    "name": "search_threads",
+    "description": "Ranked full-text search over every thread's messages, plans, commands, errors and file paths. Use it when the user refers to another thread or to earlier work (\"like we did in the thread where...\"). Each hit names its thread and item; read around it with read_thread. Words of three letters or more match anywhere in a word.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "description": "Words to find; an exact phrase ranks first."
+        },
+        "include_output": {
+          "type": "boolean",
+          "description": "Also search tool output (slower; default false)."
+        },
+        "limit": {
+          "type": "integer",
+          "description": "Hits per page (default 15, at most 100)."
+        },
+        "cursor": {
+          "type": "string",
+          "description": "The cursor a previous page said continues."
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "project",
+            "host"
+          ],
+          "description": "Use project for the caller's project or host for all accessible projects on this Forge (default). An explicit project ID narrows either scope."
+        },
+        "thread": {
+          "type": "string",
+          "description": "Only this thread."
+        },
+        "project": {
+          "type": "string",
+          "description": "Only this project's threads (an id from list_projects)."
+        },
+        "harness": {
+          "type": "string",
+          "description": "Only threads on this harness: claude, codex, opencode or antigravity."
+        },
+        "kinds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "user",
+              "assistant",
+              "tool",
+              "agent",
+              "plan",
+              "question",
+              "notice",
+              "error",
+              "image",
+              "compaction"
+            ]
+          },
+          "description": "Only these item kinds."
+        },
+        "since_days": {
+          "type": "number",
+          "description": "Only items from the last this many days."
+        },
+        "skip_archived": {
+          "type": "boolean",
+          "description": "Leave archived threads out (default false)."
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": true
+    }
+  },
+  {
+    "name": "grep_threads",
+    "description": "Regex search, line by line, over every thread's messages, plans, commands and errors, newest first, like rg. Returns each matching line with its thread, item and context; when older items remain, it says which cursor continues.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "pattern": {
+          "type": "string",
+          "description": "A Rust regex."
+        },
+        "ignore_case": {
+          "type": "boolean"
+        },
+        "include_output": {
+          "type": "boolean",
+          "description": "Also read tool output."
+        },
+        "context": {
+          "type": "integer",
+          "description": "Lines around each match (at most 10)."
+        },
+        "max_matches": {
+          "type": "integer",
+          "description": "Default 50, at most 500."
+        },
+        "cursor": {
+          "type": "string",
+          "description": "The cursor a previous page said continues."
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "project",
+            "host"
+          ],
+          "description": "Use project for the caller's project or host for all accessible projects on this Forge (default). An explicit project ID narrows either scope."
+        },
+        "thread": {
+          "type": "string",
+          "description": "Only this thread."
+        },
+        "project": {
+          "type": "string",
+          "description": "Only this project's threads (an id from list_projects)."
+        },
+        "harness": {
+          "type": "string",
+          "description": "Only threads on this harness: claude, codex, opencode or antigravity."
+        },
+        "kinds": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "user",
+              "assistant",
+              "tool",
+              "agent",
+              "plan",
+              "question",
+              "notice",
+              "error",
+              "image",
+              "compaction"
+            ]
+          },
+          "description": "Only these item kinds."
+        },
+        "since_days": {
+          "type": "number",
+          "description": "Only items from the last this many days."
+        },
+        "skip_archived": {
+          "type": "boolean",
+          "description": "Leave archived threads out (default false)."
+        }
+      },
+      "required": [
+        "pattern"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": true
+    }
+  },
+  {
+    "name": "read_thread",
+    "description": "Reads a thread's items: the newest page, older pages by cursor, or the items around one item. Long texts are cut unless whole=true.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "thread": {
+          "type": "string",
+          "description": "The thread's id or artisan:// link (artisan://thread/<machine>/<thread> reads it on that machine); this one when left out."
+        },
+        "item": {
+          "type": "string",
+          "description": "Read around this item (from a search or grep hit)."
+        },
+        "before": {
+          "type": "integer",
+          "description": "With item: how many items before it (default 5)."
+        },
+        "after": {
+          "type": "integer",
+          "description": "With item: how many items after it (default 5)."
+        },
+        "cursor": {
+          "type": "integer",
+          "description": "Without item: read items older than this (`older` from a previous page)."
+        },
+        "limit": {
+          "type": "integer",
+          "description": "Without item: how many of the newest items (default 20, at most 100)."
+        },
+        "whole": {
+          "type": "boolean",
+          "description": "Don't cut long texts (use with item and before=0, after=0 for one whole item)."
+        },
+        "include_output": {
+          "type": "boolean",
+          "description": "Show tool output (failed commands always show theirs)."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": true
+    }
+  }
+]
