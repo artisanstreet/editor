@@ -1,5 +1,5 @@
-gives RecallTotalsRow ⊎, MaybeBodyRow ⊎, BodyRow ⊎, RecallIndexStateRow ⊎, BytesRow ⊎,
-    ContentOwnedRow ⊎, CountRow ⊎, ContinuesNextDueRow ⊎, RunsEngineRow ⊎, IdRow ⊎,
+gives MaybeNumberRow ⊎, RecallTotalsRow ⊎, MaybeBodyRow ⊎, BodyRow ⊎, RecallIndexStateRow ⊎,
+    BytesRow ⊎, ContentOwnedRow ⊎, CountRow ⊎, ContinuesNextDueRow ⊎, RunsEngineRow ⊎, IdRow ⊎,
     TranscriptAnsweredContinuationRow ⊎, FoundRow ⊎, MemoriesUpdateRow ⊎, ItemsNativeIdRow ⊎,
     StateThreadExistsRow ⊎, NoRow ⊎, ReasonRow ⊎, PairingRevisionRow ⊎, RecallRowidRow ⊎,
     StateMaxSeqRow ⊎, ContentChunkStartRow ⊎, ThreadRow ⊎, MaybeValueRow ⊎, ValueRow ⊎, ValueRow2 ⊎,
@@ -553,3 +553,5 @@ UnplacedRow = UnplacedRow {thread_id : Text, id : Text}
 JournalRow = JournalRow {mode : Text}
 
 ShapeOfFileRow = ShapeOfFileRow {version : ℤ, pages : ℤ, free : ℤ}
+
+MaybeNumberRow = MaybeNumberRow {number : Maybe ℤ}

@@ -20,6 +20,7 @@ ports Reading = SQLite, steady_time
 Store = Store {
     database : Text,
     folder : Text,
+    cache : Text,
     writer : SharedDb,
     feed : Service Question Answer,
     committed : Mailbox 𝟙,

@@ -66,8 +66,8 @@ data_locked : Text → Task OpenFile ✗ Text needs Locking
 in_use : Text → Task OpenFile ✗ Text
   folder ⇒ ✗ "another Forge is using " ⧺ folder
 
-opened : Text × Purpose → Task Opened ✗ Text needs Opening
-  folder, purpose ⇒
+opened : Text × Text × Purpose → Task Opened ✗ Text needs Opening
+  folder, cache, purpose ⇒
     database  = database_in folder
     ← prepared_folders folder
     ← purpose ▷ (Restoring ↦ put_back database; Serving ↦ answer ())
@@ -81,7 +81,7 @@ opened : Text × Purpose → Task Opened ✗ Text needs Opening
         ▷ (✗ why ✗ "prepare the recall index of " ⧺ database ⧺ ": " ⧺ (problem_failure why).words)
     ← indexed writer
     ← recovered writer database version
-    ⇒ started folder writer
+    ⇒ started folder cache writer
 
 needs_lock : Purpose × ℤ → Bool
   Restoring, _      ↦ False
@@ -165,36 +165,36 @@ recorded : Tx × Rollback → Task (Tx × 𝟙) ✗ DbError ⊎ Halt needs SQLit
     tx ← rollback_recorded tx rollback
     ! (tx, ())
 
-current_opened : Text → Task Opened ✗ Text needs Opening
-  folder ⇒
+current_opened : Text × Text → Task Opened ✗ Text needs Opening
+  folder, cache ⇒
     database = database_in folder
     is_there ← is_file database
     version  ← is_there ▷ (True ↦ version_at database; False ↦ answer 0)
     ⇒ version = 0 ∨ version = newest_version ▷ (
-        True  ↦ opened folder Serving;
+        True  ↦ opened folder cache Serving;
         False ↦ refused
             (database ⧺ " is at schema " ⧺ decimal version ⧺ " but this build works with schema "
                 ⧺ decimal newest_version ⧺ "; start Forge so it upgrades the database first"))
 
-joined : Text → Task Opened ✗ Text needs Opening
-  folder ⇒
+joined : Text × Text → Task Opened ✗ Text needs Opening
+  folder, cache ⇒
     database = database_in folder
     is_there ← is_file database
     version  ← is_there ▷ (True ↦ version_at database; False ↦ answer 0)
     ⇒ is_there ▷ (
         False ↦ refused ("there is no running Forge store to join at " ⧺ database);
         True  ↦ version = newest_version ▷ (
-            True  ↦ joined_at folder database;
+            True  ↦ joined_at folder cache database;
             False ↦ refused
                 ("online upgrade requires database schema " ⧺ decimal newest_version
                     ⧺ ", the running store uses " ⧺ decimal version
                     ⧺ "; the current Forge was left running")))
 
-joined_at : Text × Text → Task Opened ✗ Text needs Opening
-  folder, database ⇒
+joined_at : Text × Text × Text → Task Opened ✗ Text needs Opening
+  folder, cache, database ⇒
     writer ← writer_opened database
     ← indexed writer
-    ⇒ started folder writer
+    ⇒ started folder cache writer
 
 refused : ∀ A. Text → Task A ✗ Text
   why ⇒ ✗ why
@@ -202,8 +202,8 @@ refused : ∀ A. Text → Task A ✗ Text
 is_file : Text → Task Bool needs file_facts
   path ⇒ ⇒ path @ file_facts ▷ (facts ↦ facts.kind = Plain; ✗ _ ↦ False)
 
-started : Text × SharedDb → Task Opened ✗ Text needs Opening
-  folder, writer ⇒
+started : Text × Text × SharedDb → Task Opened ✗ Text needs Opening
+  folder, cache, writer ⇒
     database  = database_in folder
     feed      ← start feeding
     committed ← mailbox ()
@@ -218,7 +218,7 @@ started : Text × SharedDb → Task Opened ✗ Text needs Opening
         ▷ (✗ why ✗ "read the newest change: " ⧺ (problem_failure why).words)
     ← told feed (Committed head [] [] Relayed)
     store     = Store {
-        database, folder, writer, feed, committed, readers, scanners, reading, scanning}
+        database, folder, cache, writer, feed, committed, readers, scanners, reading, scanning}
     _         ← start (checkpointing checker committed)
     ← signal_prepared store
     _         ← start (changes_watched store)
