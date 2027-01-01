@@ -31,7 +31,6 @@ fn section<'a>(label: &str, text: &'a str) -> Section<'a> {
     match label {
         "notices/editor.txt"
         | "notices/ae.txt"
-        | "notices/forge.txt"
         | "notices/desktop.txt"
         | "notices/computer.txt" => Section::Crates(text),
         "LICENSE.md" => named("Artisan Editor"),
@@ -47,7 +46,7 @@ fn section<'a>(label: &str, text: &'a str) -> Section<'a> {
         "vendor/mermaid-rs-renderer/LICENSE" => named("mermaid-rs-renderer"),
         "notices/cua-MIT.txt" => named("Cua Driver"),
         "notices/cua-driver-THIRD-PARTY.md" => named("Cua Driver (third-party)"),
-        "notices/fff-MIT.txt" => named("fff"),
+        "notices/heron.txt" => named("Heron"),
         "notices/ffmpeg-LGPL-2.1.txt" => named("FFmpeg"),
         "notices/dav1d-BSD.txt" => named("dav1d"),
         "notices/aws-lc-LICENSE.txt" => named("AWS-LC (upstream)"),

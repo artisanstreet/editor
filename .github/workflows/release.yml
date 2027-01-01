@@ -89,8 +89,28 @@ jobs:
         with:
           path: *verify-outputs
           key: ${{ steps.cache.outputs.cache-primary-key }}${{ job.status == 'failure' && format('-{0}', github.run_id) || '' }}
-  programs:
+  forge:
     needs: select
+    if: github.run_attempt == '1'
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 30
+    steps:
+      - *checkout
+      - name: Build Forge for every platform with Heron
+        env:
+          RELEASE_VERSION: ${{ needs.select.outputs.version }}
+          RELEASE_SHA: ${{ needs.select.outputs.sha }}
+        run: |
+          python3 src/release.py forge --output forges --version "$RELEASE_VERSION" --commit "$RELEASE_SHA"
+          [[ "$(forges/linux/forge --version)" == "forge $RELEASE_VERSION ($RELEASE_SHA, x86_64-unknown-linux-gnu)" ]]
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: forges
+          path: forges/
+          if-no-files-found: error
+          retention-days: 1
+  programs:
+    needs: [select, forge]
     if: github.run_attempt == '1'
     strategy:
       fail-fast: false
@@ -157,12 +177,17 @@ jobs:
           ${{ matrix.shell }} cargo build --locked --release --target "$RELEASE_TARGET" --target-dir target --manifest-path computer-helper/Cargo.toml --bin artisan-computer
           python3 src/release.py desktop --os ${{ matrix.os }} --binaries "target/$RELEASE_TARGET/release" --output desktop --version "$RELEASE_VERSION" --identity "${ARTISAN_MAC_IDENTITY:--}"
           echo "ARTISAN_DESKTOP_PAYLOAD=$PWD/desktop/desktop.tar" >> "$GITHUB_ENV"
-      - name: Build Forge and the ae that carries it
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: forges
+          path: forges
+      - name: Build the ae that carries Forge
         run: |
-          forge="target/$RELEASE_TARGET/release/forge${{ matrix.suffix }}"
-          ${{ matrix.shell }} cargo build --locked --release --target "$RELEASE_TARGET" -p forge
+          forge="forges/${{ matrix.os }}/forge${{ matrix.suffix }}"
+          chmod 755 "$forge"
           if [[ "$RUNNER_OS" == macOS ]]; then
-            python3 src/release.py seal --program "$forge" --identifier com.artisanstreet.forge --identity "$ARTISAN_MAC_IDENTITY"
+            python3 src/release.py seal --program "$forge" --identifier com.artisanstreet.forge --identity "$ARTISAN_MAC_IDENTITY" --entitlements src/forge.entitlements
+            [[ "$("$forge" --version)" == "forge $RELEASE_VERSION ($ARTISAN_COMMIT, $RELEASE_TARGET)" ]]
           fi
           export ARTISAN_FORGE_PAYLOAD="$PWD/$forge"
           ${{ matrix.shell }} cargo build --locked --release --target "$RELEASE_TARGET" -p ae
@@ -193,7 +218,7 @@ jobs:
         if: matrix.os == 'windows'
         with:
           name: check-forge-windows
-          path: target/${{ matrix.target }}/release/forge.exe
+          path: forges/windows/forge.exe
           if-no-files-found: error
           retention-days: 1
       - &symbols
@@ -270,7 +295,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
   programs-macos:
-    needs: select
+    needs: [select, forge]
     if: github.run_attempt == '1'
     strategy:
       fail-fast: false
@@ -445,6 +470,7 @@ jobs:
         run: |
           python3 src/release.py stamp --version "$RELEASE_VERSION"
           SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" cargo cyclonedx --format json --spec-version 1.5 --target all
+          python3 src/release.py describe-forge --version "$RELEASE_VERSION"
       - name: Validate and assemble the complete release
         env:
           RELEASE_VERSION: ${{ needs.select.outputs.version }}

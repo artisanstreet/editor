@@ -12,9 +12,8 @@ fn shipped_notices_carry_the_dependency_licences_of_the_editor_and_the_programs_
         "crates/editor-assets/licenses/sigurd-NOTES.md",
         "notices/editor.txt",
         "notices/ae.txt",
-        "notices/forge.txt",
+        "notices/heron.txt",
         "notices/aws-lc-LICENSE.txt",
-        "notices/fff-MIT.txt",
     ] {
         assert!(
             notices.contains(&format!("==== {section} ====")),

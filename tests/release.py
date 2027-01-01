@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import tarfile
 import tempfile
@@ -516,6 +517,8 @@ class Release(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / "crates/ae").mkdir(parents=True)
+            (root / release.FORGE_VERSION).parent.mkdir(parents=True)
+            (root / release.FORGE_VERSION).write_text('forge_version = "0.0.0"\nforge_commit = "unknown"\nforge_release = forge_version\n')
             (root / "crates/ae/Cargo.toml").write_text('[package]\nname = "ae"\nversion.workspace = true\n')
             (root / "Cargo.toml").write_text('[workspace]\nmembers = ["crates/ae"]\n[workspace.package]\nversion = "0.0.0"\n')
             (root / "Cargo.lock").write_text('version = 4\n[[package]]\nname = "ae"\nversion = "0.0.0"\n[[package]]\nname = "dependency"\nversion = "1.0.0"\nsource = "registry"\n')
@@ -523,6 +526,39 @@ class Release(unittest.TestCase):
             self.assertIn('version = "1.2.3"', (root / "Cargo.toml").read_text())
             self.assertIn('name = "ae"\nversion = "1.2.3"', (root / "Cargo.lock").read_text())
             self.assertIn('name = "dependency"\nversion = "1.0.0"', (root / "Cargo.lock").read_text())
+            self.assertEqual((root / release.FORGE_VERSION).read_text(), 'forge_version = "1.2.3"\nforge_commit = "unknown"\nforge_release = forge_version\n')
+
+    def test_the_released_forge_names_its_version_commit_and_platform(self):
+        source = (Path(__file__).resolve().parents[1] / release.FORGE_VERSION).read_text(encoding="utf-8")
+        named = release.renamed(source, {"forge_version": "1.2.3", "forge_commit": "a" * 40, "forge_target": "aarch64-apple-darwin"})
+        assigned = dict(re.findall(r'(?m)^(\w+) *= "([^"]*)"$', named))
+        self.assertEqual(assigned, {"forge_version": "1.2.3", "forge_commit": "a" * 40, "forge_target": "aarch64-apple-darwin"})
+        with self.assertRaisesRegex(ValueError, "forge_target not found"):
+            release.renamed('forge_version = "0.0.0"\n', {"forge_target": "aarch64-apple-darwin"})
+
+    def test_forge_for_windows_opens_no_console_window(self):
+        program = bytearray(512)
+        struct.pack_into("<I", program, 0x3C, 128)
+        program[128:132] = b"PE\0\0"
+        struct.pack_into("<H", program, 128 + 92, 3)
+        changed = release.windowless(bytes(program))
+        self.assertEqual(struct.unpack_from("<H", changed, 128 + 92)[0], 2)
+        self.assertEqual(changed[:220] + changed[222:], bytes(program[:220] + program[222:]))
+        program[128:132] = b"NE\0\0"
+        with self.assertRaisesRegex(ValueError, "not a Windows program"):
+            release.windowless(bytes(program))
+
+    def test_the_forge_sbom_describes_the_heron_program_in_the_release(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "crates/forge").mkdir(parents=True)
+            (root / "out").mkdir()
+            release.describe_forge(root, "1.2.3")
+            release.bill(root, root / "out", "forge", "1.2.3")
+            document = json.loads((root / "out/forge.cdx.json").read_text())
+            known = {entry["bom-ref"] for entry in document["components"]}
+            self.assertEqual(set(document["dependencies"][0]["dependsOn"]), known)
+            self.assertIn(f"pkg:github/sandersonstabo/heron@{release.HERON_COMMIT}", known)
 
 
 if __name__ == "__main__":

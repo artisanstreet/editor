@@ -309,7 +309,7 @@ fn a_release_installs_through_its_own_ae() {
     for section in [
         "LICENSE.md",
         "notices/ae.txt",
-        "notices/forge.txt",
+        "notices/heron.txt",
         "notices/aws-lc-LICENSE.txt",
     ] {
         assert!(

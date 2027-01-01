@@ -13,12 +13,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     artisan_payload::embed_notices(
         "forge-notices.gz",
         &root,
-        &files(&[
-            "LICENSE.md",
-            "notices/forge.txt",
-            "notices/aws-lc-LICENSE.txt",
-            "notices/fff-MIT.txt",
-        ]),
+        &files(&["LICENSE.md", "notices/heron.txt"]),
     )?;
     artisan_payload::embed_notices(
         "ae-notices.gz",
@@ -26,9 +21,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &files(&[
             "LICENSE.md",
             "notices/ae.txt",
-            "notices/forge.txt",
+            "notices/heron.txt",
             "notices/aws-lc-LICENSE.txt",
-            "notices/fff-MIT.txt",
             "notices/desktop.txt",
             "notices/computer.txt",
             "notices/cua-MIT.txt",
