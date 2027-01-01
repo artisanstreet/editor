@@ -4,6 +4,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+pub(crate) mod identity;
+
+pub(crate) use identity::DiskId;
+
 const GIB: u64 = 1 << 30;
 const WARN: u64 = 10 * GIB;
 const STOP: u64 = 3 * GIB;
@@ -12,10 +16,12 @@ const MARGIN: u64 = GIB;
 const EXHAUSTED: u64 = GIB / 4;
 
 pub(crate) type FreeSpace = Arc<dyn Fn(&Path) -> std::io::Result<u64> + Send + Sync>;
+pub(crate) type DiskOf = Arc<dyn Fn(&Path) -> std::io::Result<DiskId> + Send + Sync>;
 
 #[derive(Clone)]
 pub(crate) struct Probe {
     pub(crate) free_space: FreeSpace,
+    pub(crate) disk_of: DiskOf,
     pub(crate) every: Duration,
 }
 
@@ -31,23 +37,36 @@ impl Probe {
     pub(crate) fn system() -> Self {
         Self {
             free_space: Arc::new(|path| fs2::available_space(path)),
+            disk_of: Arc::new(DiskId::holding),
             every: Duration::from_secs(15),
         }
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct DiskId(DiskKey);
-
-#[cfg(unix)]
-type DiskKey = u64;
-#[cfg(windows)]
-type DiskKey = PathBuf;
-
 #[derive(Clone, Debug)]
 pub(crate) struct Disk {
     id: DiskId,
     mount: PathBuf,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Role {
+    Forge,
+    Project,
+}
+
+impl Role {
+    fn stop_below(self, previous: Option<u64>, free: u64) -> u64 {
+        match self {
+            Self::Forge => match previous {
+                None => STOP.min(free.saturating_sub(MARGIN)),
+                Some(_) if free >= STOP => STOP,
+                Some(line) => line,
+            }
+            .max(EXHAUSTED),
+            Self::Project => EXHAUSTED,
+        }
+    }
 }
 
 enum Pressure {
@@ -56,63 +75,41 @@ enum Pressure {
     Recovered(DiskId),
 }
 
-impl Pressure {
-    fn measured(free: u64, id: DiskId, mount: impl FnOnce(&DiskId) -> PathBuf) -> Self {
-        if free < WARN {
-            let mount = mount(&id);
-            Self::Low(Disk { id, mount })
+struct Measured {
+    path: PathBuf,
+    id: DiskId,
+    free: u64,
+    pressure: Pressure,
+}
+
+impl Probe {
+    fn measure(&self, path: &Path) -> std::io::Result<Measured> {
+        let free = (self.free_space)(path)?;
+        let id = (self.disk_of)(path)?;
+        let pressure = if free < WARN {
+            Pressure::Low(Disk {
+                id: id.clone(),
+                mount: id.mount(path)?,
+            })
         } else if free >= REARM {
-            Self::Recovered(id)
+            Pressure::Recovered(id.clone())
         } else {
-            Self::Stable
-        }
-    }
-
-    #[cfg(unix)]
-    fn at(path: &Path, free: u64) -> std::io::Result<Self> {
-        use std::os::unix::fs::MetadataExt;
-        let path = path.canonicalize()?;
-        let device = path.metadata()?.dev();
-        Ok(Self::measured(free, DiskId(device), |id| {
-            path.ancestors()
-                .take_while(|folder| {
-                    folder
-                        .metadata()
-                        .is_ok_and(|metadata| metadata.dev() == id.0)
-                })
-                .last()
-                .unwrap_or(&path)
-                .to_path_buf()
-        }))
-    }
-
-    #[cfg(windows)]
-    fn at(path: &Path, free: u64) -> std::io::Result<Self> {
-        use std::path::{Component, Prefix};
-        let path = path.canonicalize()?;
-        let mount = match path.components().next() {
-            Some(Component::Prefix(prefix)) => match prefix.kind() {
-                Prefix::VerbatimDisk(letter) | Prefix::Disk(letter) => {
-                    PathBuf::from(format!("{}:", char::from(letter.to_ascii_uppercase())))
-                }
-                Prefix::VerbatimUNC(server, share) | Prefix::UNC(server, share) => {
-                    PathBuf::from(format!(
-                        r"\\{}\{}",
-                        server.to_string_lossy(),
-                        share.to_string_lossy()
-                    ))
-                }
-                Prefix::Verbatim(_) | Prefix::DeviceNS(_) => PathBuf::from(prefix.as_os_str()),
-            },
-            Some(
-                Component::RootDir
-                | Component::CurDir
-                | Component::ParentDir
-                | Component::Normal(_),
-            )
-            | None => path,
+            Pressure::Stable
         };
-        Ok(Self::measured(free, DiskId(mount), |id| id.0.clone()))
+        Ok(Measured {
+            path: path.to_path_buf(),
+            id,
+            free,
+            pressure,
+        })
+    }
+
+    fn measure_or_log(&self, path: &Path) -> Option<Measured> {
+        self.measure(path)
+            .inspect_err(|error| {
+                tracing::debug!(path = %path.display(), "read free disk space: {error}");
+            })
+            .ok()
     }
 }
 
@@ -127,6 +124,8 @@ pub(crate) struct Shortage {
     pub(crate) reading: Reading,
     pub(crate) free: u64,
     pub(crate) stop_below: u64,
+    role: Role,
+    folder: PathBuf,
 }
 
 pub(crate) enum Finding {
@@ -137,21 +136,23 @@ pub(crate) enum Finding {
 
 pub(crate) struct Watch {
     probe: Probe,
-    paths: Vec<PathBuf>,
+    project: PathBuf,
+    data: PathBuf,
     interval: tokio::time::Interval,
-    stop_below: Option<u64>,
+    stop_below: BTreeMap<DiskId, u64>,
 }
 
 impl Watch {
-    pub(crate) fn new(probe: Probe, paths: Vec<PathBuf>) -> Self {
+    pub(crate) fn new(probe: Probe, project: PathBuf, data: PathBuf) -> Self {
         let first = tokio::time::Instant::now() + probe.every;
         let mut interval = tokio::time::interval_at(first, probe.every);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         Self {
             probe,
-            paths,
+            project,
+            data,
             interval,
-            stop_below: None,
+            stop_below: BTreeMap::new(),
         }
     }
 
@@ -160,63 +161,55 @@ impl Watch {
     }
 
     pub(crate) async fn check(&mut self) -> Vec<Finding> {
-        let (probe, paths) = (Arc::clone(&self.probe.free_space), self.paths.clone());
+        let (probe, project, data) = (self.probe.clone(), self.project.clone(), self.data.clone());
         let started = Instant::now();
         let measured = tokio::task::spawn_blocking(move || {
-            paths
-                .into_iter()
-                .filter_map(|path| {
-                    match probe(&path).and_then(|free| Ok((Pressure::at(&path, free)?, free))) {
-                        Ok((pressure, free)) => Some((path, pressure, free)),
-                        Err(error) => {
-                            tracing::debug!(path = %path.display(), "read free disk space: {error}");
-                            None
-                        }
-                    }
-                })
-                .collect::<Vec<_>>()
+            (probe.measure_or_log(&project), probe.measure_or_log(&data))
         })
         .await;
-        let measured = match measured {
-            Ok(measured) => measured,
-            Err(error) => {
-                tracing::warn!(paths = ?self.paths, "read free disk space task: {error}");
-                return Vec::new();
-            }
-        };
         let reading = Reading {
             started,
             finished: Instant::now(),
         };
-        let Some((path, _, free)) = measured.iter().min_by_key(|(_, _, free)| *free) else {
-            return Vec::new();
+        let disks = match measured {
+            Ok((Some(project), Some(data))) if project.id != data.id => {
+                vec![(Role::Forge, data), (Role::Project, project)]
+            }
+            Ok((Some(only), _) | (None, Some(only))) => vec![(Role::Forge, only)],
+            Ok((None, None)) => Vec::new(),
+            Err(error) => {
+                tracing::warn!(
+                    project = %self.project.display(),
+                    data = %self.data.display(),
+                    "read free disk space task: {error}"
+                );
+                Vec::new()
+            }
         };
-        let stop_below = match self.stop_below {
-            None => STOP.min(free.saturating_sub(MARGIN)),
-            Some(_) if *free >= STOP => STOP,
-            Some(line) => line,
-        }
-        .max(EXHAUSTED);
-        self.stop_below = Some(stop_below);
-        if *free < stop_below {
-            return vec![Finding::Full {
-                path: path.clone(),
-                free: *free,
-            }];
-        }
-        measured
-            .into_iter()
-            .filter_map(|(_, pressure, free)| match pressure {
-                Pressure::Low(disk) => Some(Finding::Low(Shortage {
-                    disk,
+        let mut findings = Vec::new();
+        for (role, disk) in disks {
+            let stop_below = role.stop_below(self.stop_below.get(&disk.id).copied(), disk.free);
+            self.stop_below.insert(disk.id, stop_below);
+            if disk.free < stop_below {
+                return vec![Finding::Full {
+                    path: disk.path,
+                    free: disk.free,
+                }];
+            }
+            match disk.pressure {
+                Pressure::Low(low) => findings.push(Finding::Low(Shortage {
+                    disk: low,
                     reading,
-                    free,
+                    free: disk.free,
                     stop_below,
+                    role,
+                    folder: disk.path,
                 })),
-                Pressure::Recovered(id) => Some(Finding::Recovered(id, reading)),
-                Pressure::Stable => None,
-            })
-            .collect()
+                Pressure::Recovered(id) => findings.push(Finding::Recovered(id, reading)),
+                Pressure::Stable => {}
+            }
+        }
+        findings
     }
 }
 
@@ -288,12 +281,20 @@ pub(crate) fn steer(shortage: &Shortage, running: usize) -> String {
     } else {
         "picked you because yours is the only running thread".to_owned()
     };
+    let consequence = match shortage.role {
+        Role::Forge => "stops every thread using it.".to_owned(),
+        Role::Project => format!(
+            "stops every thread working on it, so files aren't left half-written. \
+             Start with your project folder, {}.",
+            shortage.folder.display()
+        ),
+    };
     format!(
         "<artisan_editor>\n\
          An Artisan Editor watchdog has interjected in your thread and {chosen}. \
          Resolve the following task:\n\n\
-         {} has less than {} left ({} free). Below {}, Artisan Editor automatically stops \
-         every thread using it. Free up storage by deleting build outputs, caches and \
+         {} has less than {} left ({} free). Below {}, Artisan Editor automatically \
+         {consequence} Free up storage by deleting build outputs, caches and \
          dependency folders that can be recreated. First check that no running process or \
          other thread is using them, and keep the ones your own project needs right now. \
          Remove a worktree only if it's clean, its branch is merged and nothing is using it. \
@@ -323,5 +324,8 @@ fn gib(bytes: u64) -> String {
     }
     #[expect(clippy::cast_precision_loss, reason = "a size shown to one decimal")]
     let gib = bytes as f64 / GIB as f64;
+    if bytes == EXHAUSTED {
+        return format!("{gib:.2} GiB");
+    }
     format!("{gib:.1} GiB")
 }
