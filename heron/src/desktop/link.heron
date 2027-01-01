@@ -160,8 +160,9 @@ dialed : State × ℤ × ℤ → Task State needs Linking
   state, at, pause ⇒
     orders ← mailbox ()
     line   = state.next
-    work   ←
-        start (service_kept orders given to_link = (said ↦ post state.box (ServiceSaid line said)))
+    work   ← start
+        (service_kept state.facts.host.platform orders given to_link =
+            (said ↦ post state.box (ServiceSaid line said)))
     ! state {next = line + 1, service = Dialed {line, began = at, pause, orders, work}}
 
 each_letter : State × List Letter → Task State needs Linking, facts_changed
@@ -311,7 +312,7 @@ helper_called : State × Attachment → Task State needs Linking
     questions ← mailbox ()
     line      = state.next
     work      ← start
-        (helper_kept attachment questions given from_helper =
+        (helper_kept state.facts.host.platform attachment questions given from_helper =
             (said ↦ post state.box (HelperSaid line said)))
     ! state {
         next = line + 1,

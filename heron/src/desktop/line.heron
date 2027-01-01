@@ -4,6 +4,7 @@ use std/system/entropy
 use desktop/broker (Attachment, Order, Role, Unwelcome, Word, order_json, word_in)
 use desktop/calling (Calling, helper_line, service_line)
 use desktop/envelope (opened)
+use desktop/facts (Platform)
 use desktop/helper (Heard, heard_in)
 use desktop/stream (
     Met, Stream, Streaming, framed, greeted, linked, next_frame, next_message, picture_limit,
@@ -22,18 +23,18 @@ port to_link : FromService → 𝟙
 
 port from_helper : FromHelper → 𝟙
 
-service_kept : Mailbox Order → Task 𝟙 needs Lining, to_link
-  orders ⇒
-    inner  ← start (service_met orders)
+service_kept : Platform × Mailbox Order → Task 𝟙 needs Lining, to_link
+  platform, orders ⇒
+    inner  ← start (service_met platform orders)
     ending ← wait inner ▷ (ending ↦ ending; ✗ Fault why ↦ Missing why)
     ⇒ Over ending @ to_link
 
-service_met : Mailbox Order → Task Ending needs Lining, to_link
-  orders ⇒ ⇒ service_heard orders ▷ (ending ↦ ending; ✗ why ↦ Missing why)
+service_met : Platform × Mailbox Order → Task Ending needs Lining, to_link
+  platform, orders ⇒ ⇒ service_heard platform orders ▷ (ending ↦ ending; ✗ why ↦ Missing why)
 
-service_heard : Mailbox Order → Task Ending ✗ Text needs Lining, to_link
-  orders ⇒
-    line          ← service_line ()
+service_heard : Platform × Mailbox Order → Task Ending ✗ Text needs Lining, to_link
+  platform, orders ⇒
+    line          ← service_line platform
     (stream, met) ← greeted (stream_on line) forge_version
     ⇒ met ▷ (
         Apart       ↦ answer (Outdated "the desktop service speaks another version");
@@ -77,18 +78,21 @@ word_passed : Stream × Word → Task Ending ✗ Text needs Lining, to_link
     ← Told word @ to_link
     ⇒ words_heard stream
 
-helper_kept : Attachment × Mailbox (Array Byte) → Task 𝟙 needs Lining, from_helper
-  attachment, questions ⇒
-    inner ← start (helper_met attachment questions)
+helper_kept : Platform × Attachment × Mailbox (Array Byte) → Task 𝟙 needs Lining, from_helper
+  platform, attachment, questions ⇒
+    inner ← start (helper_met platform attachment questions)
     why   ← wait inner ▷ (why ↦ why; ✗ Fault why ↦ why)
     ⇒ Left why @ from_helper
 
-helper_met : Attachment × Mailbox (Array Byte) → Task Text needs Lining, from_helper
-  attachment, questions ⇒ ⇒ helper_heard attachment questions ▷ (_ ↦ ""; ✗ why ↦ why)
+helper_met : Platform × Attachment × Mailbox (Array Byte) → Task Text needs Lining, from_helper
+  platform, attachment, questions ⇒ ⇒ helper_heard platform attachment questions ▷ (
+      _     ↦ "";
+      ✗ why ↦ why)
 
-helper_heard : Attachment × Mailbox (Array Byte) → Task 𝟙 ✗ Text needs Lining, from_helper
-  attachment, questions ⇒
-    line   ← helper_line attachment.endpoint
+helper_heard : Platform × Attachment × Mailbox (Array Byte) → Task 𝟙 ✗ Text
+    needs Lining, from_helper
+  platform, attachment, questions ⇒
+    line   ← helper_line platform attachment.endpoint
     stream ← linked (stream_on line) forge_version attachment.ticket
     ← Joined @ from_helper
     _      ← start (questions_sent stream questions)
