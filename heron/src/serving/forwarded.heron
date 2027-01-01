@@ -1,0 +1,80 @@
+gives Greeting ⊎, prefix_for, guest_named, heard_first
+
+use std/data/bytes (big_bytes, big_number, joined)
+use std/protocol/ip (Address, Place, loopback_v4)
+use std/system/clock (steady_time)
+use std/system/tcp
+
+prefix_size = 19
+
+patience_ms = 2000
+
+Greeting = Greeting {from : Place, early : Array Byte}
+
+canonical : Address → Address
+  V6 n     ↦ V4 (n mod 2^32)   when n / 2^32 = 0xffff
+  address  ↦ address
+
+prefix_for : Place → Array Byte
+  place ↦ (canonical place.address ▷ (
+          V4 n ↦ [4] ⧺ big_bytes n 4 ⧺ big_bytes 0 12;
+          V6 n ↦ [6] ⧺ big_bytes n 16)) ⧺ big_bytes place.port 2
+
+greeting_in : Array Byte → Maybe Greeting ✗ Text
+  heard  ↦ None   when #heard < prefix_size
+  heard  ↦ Some
+      (Greeting {
+          from = Place (address_in heard) (big_number (part heard 17 2) mod 65536),
+          early = part heard prefix_size (#heard - prefix_size)})
+
+address_in : Array Byte → Address ✗ Text
+  heard ↦ big_number (part heard 0 1) ▷ (
+      4      ↦ V4 (big_number (part heard 1 4) mod 2^32);
+      6      ↦ V6 (big_number (part heard 1 16) mod 2^128);
+      family ✗ "the gateway named a peer of unknown address family " ⧺ decimal family)
+
+read_back : Place × Array Byte → Maybe Greeting ✗ Text
+  place, early ↦ greeting_in (prefix_for place ⧺ early)
+
+test read_back from "crates/forge-http/tests/forwarded/unit.rs"
+  (Place loopback_v4 47900, bytes "hi")              ↦
+      Some (Greeting (Place loopback_v4 47900) (bytes "hi"))
+  (Place (V6 1) 80, [])                              ↦ Some (Greeting (Place (V6 1) 80) [])
+  (Place (V6 (0xffff * 2^32 + 0x0a000001)) 443, [])  ↦
+      Some (Greeting (Place (V4 0x0a000001) 443) [])
+
+test greeting_in from "crates/forge-http/tests/forwarded/unit.rs"
+  [4, 127, 0]            ↦ None
+  prefix_of_family_five  ✗ "the gateway named a peer of unknown address family 5"
+
+prefix_of_family_five = [5] ⧺ big_bytes 0 18
+
+guest_named : Connection → Task (Maybe Greeting) needs receive_within, steady_time
+  guest ⇒
+    at ← () @ steady_time
+    ⇒ heard_more guest [] (at / 1000000 + patience_ms)
+
+heard_more : Connection × Array Byte × ℤ → Task (Maybe Greeting) needs receive_within, steady_time
+  trust finishes
+  guest, heard, due  ⇒
+    at  ← () @ steady_time
+    got ← (guest, due - at / 1000000) @ receive_within ▷ (✗ _ ↦ Closed)
+    ⇒ got ▷ (
+        Heard more ↦ understood guest (heard ⧺ more) due;
+        Quiet      ↦ answer None;
+        Closed     ↦ answer None)
+
+understood : Connection × Array Byte × ℤ → Task (Maybe Greeting) needs receive_within, steady_time
+  trust finishes
+  guest, heard, due  ⇒ ⇒ greeting_in heard ▷ (
+      Some greeting ↦ answer (Some greeting);
+      None          ↦ heard_more guest heard due;
+      ✗ _           ↦ answer None)
+
+heard_first : Mailbox (Array Byte) × Connection × ℤ → Task Heard ✗ NetError needs receive_within
+  early, guest, time ⇒
+    waiting ← letters_within early 0
+    ⇒ waiting ▷ ([] ↦ (guest, time) @ receive_within; parts ↦ early_bytes (joined parts))
+
+early_bytes : Array Byte → Task Heard ✗ NetError
+  content ⇒ ! Heard content

@@ -1,0 +1,263 @@
+gives Serving, Ended ⊎, gateway_served
+
+use std/data/list (any)
+use std/encoding/hex (to_hex)
+use std/protocol/ip (Place, loopback_v4, place_text)
+use std/system/entropy
+use std/system/file (link_target, real_path, working_folder)
+use std/system/process (own_number, process_ended)
+use std/system/tcp
+use distribution/platform (Platform, this_platform, Placing)
+use gateway/binding (Binding, Bound, Setting, bound_gateway)
+use gateway/control (Controlling, gateway_door)
+use gateway/forwarding (Crowd, Forwarding, emptied_within, new_crowd, passed_through)
+use gateway/health (healthy)
+use gateway/manager (told_ready)
+use gateway/program (Launch, Program, asked_to_end, awaited_json, backend_begun)
+use gateway/record (AtStop, Gateway, current_gateway, gateway_json, gateway_recorded, kept_json)
+use gateway/replacing (swapping)
+use gateway/station (Station, Word, asked_quietly)
+use gateway/upkeep as upkeep
+use gateway/upkeep (upkept)
+use json (written)
+use places/listening as listening
+use places/listening (Listen)
+use runs/generation/member (Member, member_from)
+use runs/generation/peers (Requesting, requested)
+use runs/generation/registry (Registering, Registry, members, promoted)
+use runs/generation/wire (Control, protocol)
+use serving/door (Door, closed_door)
+use std/format/json (Json)
+use std/protocol/http (stop_listening)
+use trouble (reason, warned)
+
+ports Serving = Binding, Controlling, Forwarding, Placing, upkeep.Keeping, link_target,
+    working_folder, accept, entropy, stop_listening
+
+Ended = ForgeEnded ⊎ GatewayEnded
+
+settle_ms = 25000
+
+leaving_ms = 100
+
+flushing_ms = 500
+
+control_grace_ms = 10000
+
+accept_backoff_ms = 100
+
+gateway_served : Setting × Registry × Mailbox 𝟙 → Task Ended ✗ Text needs Serving
+  setting, registry, asked ⇒
+    bound   ← bound_gateway setting registry
+    launch  = Launch {
+        data = setting.places.data,
+        log = setting.log,
+        variables = setting.variables,
+        public = place_text bound.place}
+    binary  ← real_path "/proc/self/exe" ▷ (✗ why ✗ "find this Forge executable: " ⧺ reason why)
+    ready   = bound.folder ⧺ "/backend.json"
+    backend ← backend_begun launch binary ready
+    member  ← backend_member backend ready ▷ (✗ why ⇒ given_up backend why)
+    control ← listening.bound (At (Place loopback_v4 0))
+    station ← station_for setting launch registry bound binary member control
+    door    ← gateway_door station control
+    ← taken_over setting station bound ▷ (✗ why ⇒ given_up backend why)
+    ⇒ open_to_guests station door backend asked
+
+given_up : ∀ A. Program × Text → Task A ✗ Text needs Serving
+  backend, why ⇒
+    ← asked_to_end backend
+    ⇒ refused why
+
+refused : ∀ A. Text → Task A ✗ Text
+  why ⇒ ✗ why
+
+backend_member : Program × Text → Task Member ✗ Text needs Serving
+  backend, ready ⇒
+    value  ← awaited_json backend ready
+    member = member_from (written value) ▷ (✗ why ✗ why.words)
+    _      ← healthy member
+    ! member
+
+station_for : Setting × Launch × Registry × Bound × Text × Member × Listener → Task Station ✗ Text
+    needs Serving
+  setting, launch, registry, bound, binary, member, control ⇒
+    found    ← control @ listening_place
+    place    = found ▷ (Some place ↦ place; None ✗ "read the address of the gateway's control")
+    secret   ← 32 @ entropy
+    pid      ← () @ own_number
+    platform ← this_platform ()
+    swaps    ← mailbox ()
+    upkeep   ← mailbox ()
+    replaced ← mailbox ()
+    stopping ← mailbox ()
+    ! Station {
+        gateway = Gateway {
+            id = bound.id,
+            pid,
+            control = "http://" ⧺ place_text place,
+            token = to_hex secret,
+            address = place_text bound.place,
+            binary,
+            protocol,
+            backend = member,
+            at_stop = platform = MacArm64 ▷ (True ↦ LeavesProcesses; False ↦ EndsProcesses)},
+        launch,
+        registry,
+        listener = bound.listener,
+        lock = bound.lock,
+        swaps,
+        upkeep,
+        replaced,
+        stopping}
+
+taken_over : Setting × Station × Bound → Task 𝟙 ✗ Text needs Serving
+  setting, station, bound ⇒ ⇒ bound.is_successor ▷ (
+      True  ↦ kept_json (bound.folder ⧺ "/ready.json")
+          (Obj [("gateway", gateway_json station.gateway)]);
+      False ↦ led_alone setting station)
+
+led_alone : Setting × Station → Task 𝟙 ✗ Text needs Serving
+  setting, station ⇒
+    gateway = station.gateway
+    _       ← requested gateway.backend Activate
+        ▷ (✗ why ✗ "activate generation " ⧺ gateway.backend.id ⧺ ": " ⧺ why.words)
+    ← promoted station.registry gateway.backend ▷ (✗ why ✗ why.words)
+    ← gateway_recorded station.registry gateway
+    ⇒ told_ready setting.variables gateway.pid
+
+Came = Guest Connection ⊎ Trouble
+
+welcoming : Listener × Mailbox Connection → Task 𝟙 needs accept, sleep, warned
+  listener, guests ⇒
+    came ← listener @ accept ▷ (guest ↦ Guest guest; ✗ _ ↦ Trouble)
+    ← came ▷ (Guest guest ↦ post guests guest; Trouble ↦ rested ())
+    ⇒ welcoming listener guests
+
+rested : 𝟙 → Task 𝟙 needs sleep, warned
+  () ⇒
+    ← "the gateway couldn't accept a connection; it keeps serving" @ warned
+    ⇒ accept_backoff_ms @ sleep
+
+hosting : Station × Crowd × Mailbox 𝟙 × Mailbox Connection → Task 𝟙 needs Forwarding
+  station, crowd, wake, guests ⇒
+    came ← letters guests
+    ← each_hosted station crowd wake came
+    ⇒ hosting station crowd wake guests
+
+each_hosted : Station × Crowd × Mailbox 𝟙 × List Connection → Task 𝟙 needs Forwarding
+  _, _, _, []                          ⇒ ! ()
+  station, crowd, wake, guest ∷ later  ⇒
+    _ ← start (passed_through station.registry crowd guest wake)
+    ⇒ each_hosted station crowd wake later
+
+woken : Mailbox 𝟙 × Mailbox Word → Task 𝟙
+  wake, upkeep ⇒
+    _ ← letters wake
+    ← post upkeep Look
+    ⇒ woken wake upkeep
+
+open_to_guests : Station × Door × Program × Mailbox 𝟙 → Task Ended ✗ Text needs Serving
+  station, door, backend, asked ⇒
+    crowd     ← new_crowd ()
+    guests    ← mailbox ()
+    wake      ← mailbox ()
+    _         ← start (hosting station crowd wake guests)
+    _         ← start (woken wake station.upkeep)
+    _         ← start (swapping station)
+    accepting ← start (welcoming station.listener guests)
+    tending   ← start (upkept station backend)
+    asking    ← start (bell_heard asked)
+    stopping  ← start (bell_heard station.stopping)
+    succeeded ← start (bell_heard station.replaced)
+    first     ← first_ended [succeeded, asking, stopping]
+    ← stop accepting
+    ← post station.upkeep Halt
+    backend   ← wait tending ▷ (✗ Fault why ✗ "the upkeep of the gateway stopped: " ⧺ why)
+    ended     ← first ▷ (Some 0 ↦ outlived backend crowd; _ ↦ drained station backend crowd)
+    _         ← closed_door door control_grace_ms
+    ! ended
+
+bell_heard : Mailbox 𝟙 → Task 𝟙
+  bell ⇒
+    _ ← letters bell
+    ! ()
+
+outlived : Program × Crowd → Task Ended ✗ Text needs Serving
+  backend, crowd ⇒
+    ending  ← start (gone backend)
+    leaving ← start (everyone_gone crowd)
+    first   ← first_ended [leaving, ending]
+    _       ← first ▷ (Some 1 ↦ emptied_within crowd flushing_ms; _ ↦ answer True)
+    ! GatewayEnded
+
+gone : Program → Task 𝟙 needs Serving
+  backend ⇒
+    is_seen ← wait backend.over ▷ (_ ↦ True; ✗ Fault _ ↦ False)
+    ⇒ is_seen ▷ (True ↦ answer (); False ↦ ended_unseen backend)
+
+ended_unseen : Program → Task 𝟙 needs process_ended
+  backend ⇒ ⇒ backend.child @ process_ended ▷ (_ ↦ (); ✗ _ ↦ ())
+
+everyone_gone : Crowd → Task 𝟙
+  trust finishes
+  crowd  ⇒
+    is_empty ← emptied_within crowd 3600000
+    ⇒ is_empty ▷ (True ↦ answer (); False ↦ everyone_gone crowd)
+
+drained : Station × Program × Crowd → Task Ended ✗ Text needs Serving
+  station, backend, crowd ⇒
+    current ← current_gateway station.registry
+    is_ours = current ▷ (Some found ↦ found.id = station.gateway.id; None ↦ False)
+    ⇒ is_ours ▷ (
+        True  ↦ all_stopped station backend crowd;
+        False ↦ own_stopped station backend crowd)
+
+own_stopped : Station × Program × Crowd → Task Ended ✗ Text needs Serving
+  station, backend, crowd ⇒
+    ← asked_quietly station.gateway.backend Stop
+    ← settled station.registry [] backend crowd
+    ! GatewayEnded
+
+all_stopped : Station × Program × Crowd → Task Ended ✗ Text needs Serving
+  station, backend, crowd ⇒
+    alive ← members station.registry ▷ (✗ why ✗ why.words)
+    ← each_asked alive Drain
+    ← each_asked alive Stop
+    ← settled station.registry alive backend crowd
+    ! ForgeEnded
+
+each_asked : List Member × Control → Task 𝟙 needs Requesting, warned
+  [], _                   ⇒ ! ()
+  member ∷ rest, control  ⇒
+    ← asked_quietly member control
+    ⇒ each_asked rest control
+
+settled : Registry × List Member × Program × Crowd → Task 𝟙 ✗ Text needs Serving
+  registry, stopped, backend, crowd ⇒
+    settling   ← start (all_gone registry stopped backend)
+    is_settled ← ended_within settling settle_ms
+    _          ← is_settled ▷ (True ↦ emptied_within crowd flushing_ms; False ↦ answer False)
+    ← is_settled ▷ (
+        True  ↦ answer ();
+        False ↦ "the gateway stops before its generations have settled" @ warned)
+    ! ()
+
+all_gone : Registry × List Member × Program → Task 𝟙 needs Serving
+  registry, stopped, backend ⇒
+    ← gone backend
+    ⇒ unlisted registry stopped
+
+unlisted : Registry × List Member → Task 𝟙 needs Registering, sleep
+  trust finishes
+  registry, stopped  ⇒
+    alive ← members registry ▷ (✗ _ ↦ [])
+    ⇒ any alive (member ↦ any stopped (one ↦ one.id = member.id)) ▷ (
+        True  ↦ looked_again registry stopped;
+        False ↦ answer ())
+
+looked_again : Registry × List Member → Task 𝟙 needs Registering, sleep
+  trust finishes
+  registry, stopped  ⇒
+    ← 50 @ sleep
+    ⇒ unlisted registry stopped

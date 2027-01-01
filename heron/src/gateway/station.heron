@@ -1,0 +1,30 @@
+gives Station ⊎, Swap ⊎, Word ⊎, asked_quietly
+
+use std/system/file (OpenFile)
+use std/format/json (Json)
+use gateway/program (Launch)
+use gateway/record (Gateway, Outcome)
+use runs/generation/member (Member)
+use runs/generation/peers (Requesting, requested)
+use runs/generation/registry (Registry)
+use runs/generation/wire (Control)
+
+Word = Look ⊎ Halt
+
+Swap = Swap {binary : Text, reply : Mailbox Outcome}
+
+Station = Station {
+    gateway : Gateway,
+    launch : Launch,
+    registry : Registry,
+    listener : Listener,
+    lock : OpenFile,
+    swaps : Mailbox Swap,
+    upkeep : Mailbox Word,
+    replaced : Mailbox 𝟙,
+    stopping : Mailbox 𝟙}
+
+asked_quietly : Member × Control → Task 𝟙 needs Requesting
+  member, control ⇒
+    _ ← requested member control ▷ (✗ _ ↦ Null)
+    ! ()

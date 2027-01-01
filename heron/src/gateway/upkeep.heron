@@ -1,0 +1,152 @@
+gives Keeping, upkept
+
+use std/data/list (any)
+use files/lock (locked, unlocked)
+use std/system/file (LockMode, OpenFile)
+use gateway/health (healthy)
+use gateway/station (Station, Word, asked_quietly)
+use gateway/program (Awaiting, Launching, Program, awaited_json, backend_begun)
+use gateway/pruning (Pruning, pruned)
+use gateway/record (current_gateway, gateway_recorded)
+use json (written)
+use runs/generation/member (Member, member_from)
+use runs/generation/peers (Requesting, requested)
+use runs/generation/registry (Registering, active_member, members, promoted, upgrade_locked)
+use runs/generation/wire (Control)
+use runs/hub (Naming, fresh_id)
+use trouble (warned)
+
+ports Keeping = Awaiting, Launching, Naming, Pruning, Registering, Requesting, sleep, warned
+
+retry_after_ms = 10000
+
+Pass = Settled ⊎ Retiring ⊎ Upgrading ⊎ Failed Text
+
+Upkeep = Upkeep {backend : Program, pass : Pass}
+
+upkept : Station × Program → Task Program needs Keeping
+  station, backend ⇒
+    told ← start (exit_told backend station.upkeep)
+    done ← looked_after station backend
+    next ← next_word station done.pass
+    ← stop told
+    ⇒ next ▷ (Halt ↦ answer done.backend; Look ↦ upkept station done.backend)
+
+exit_told : Program × Mailbox Word → Task 𝟙
+  backend, upkeep ⇒
+    is_over ← ended_within backend.over 0
+    ⇒ is_over ▷ (True ↦ answer (); False ↦ told_later backend upkeep)
+
+told_later : Program × Mailbox Word → Task 𝟙
+  backend, upkeep ⇒
+    _ ← wait backend.over ▷ (✗ Fault why ↦ why)
+    ⇒ post upkeep Look
+
+next_word : Station × Pass → Task Word needs Keeping
+  station, pass ⇒ ⇒ pass ▷ (
+      Settled    ↦ heard_word station.upkeep;
+      Retiring   ↦ heard_soon station.upkeep;
+      Upgrading  ↦ upgrade_over station;
+      Failed why ↦ failed_word station why)
+
+heard_word : Mailbox Word → Task Word
+  upkeep ⇒
+    words ← letters upkeep
+    ! word_in words
+
+word_in : List Word → Word
+  words ↦ any words (word ↦ word = Halt) ▷ (True ↦ Halt; False ↦ Look)
+
+heard_soon : Mailbox Word → Task Word
+  upkeep ⇒
+    words ← letters_within upkeep retry_after_ms
+    ! word_in words
+
+failed_word : Station × Text → Task Word needs warned
+  station, why ⇒
+    ← "upkeep of the generations: " ⧺ why @ warned
+    ⇒ heard_soon station.upkeep
+
+upgrade_over : Station → Task Word needs Registering, warned
+  station ⇒
+    waiting ← start (released station)
+    word    ← heard_word station.upkeep
+    ← stop waiting
+    ! word
+
+released : Station → Task 𝟙 needs Registering, warned
+  station ⇒
+    missed ← locked (station.registry.root ⧺ "/upgrade.lock") ExclusiveLock ▷ (
+        lock  ↦ Held lock;
+        ✗ why ↦ Unheld why)
+    ← missed ▷ (
+        Held lock  ↦ unlocked lock;
+        Unheld why ↦ "wait for the upgrade lock: " ⧺ why @ warned)
+    ⇒ post station.upkeep Look
+
+Lock = Held OpenFile ⊎ Unheld Text
+
+looked_after : Station × Program → Task Upkeep needs Keeping
+  station, backend ⇒
+    lock ← upgrade_locked station.registry ▷ (
+        Some lock ↦ Taken lock;
+        None      ↦ Busy;
+        ✗ why     ↦ Broken why.words)
+    ⇒ lock ▷ (
+        Taken lock ↦ under_lock station backend lock;
+        Busy       ↦ answer (Upkeep backend Upgrading);
+        Broken why ↦ answer (Upkeep backend (Failed why)))
+
+Grip = Taken OpenFile ⊎ Busy ⊎ Broken Text
+
+under_lock : Station × Program × OpenFile → Task Upkeep needs Keeping
+  station, backend, lock ⇒
+    done ← passed station backend ▷ (✗ why ↦ Upkeep backend (Failed why))
+    ← unlocked lock
+    ! done
+
+passed : Station × Program → Task Upkeep ✗ Text needs Keeping
+  station, backend ⇒
+    current ← current_gateway station.registry
+    is_ours = current ▷ (Some gateway ↦ gateway.id = station.gateway.id; None ↦ False)
+    ⇒ is_ours ▷ (True ↦ tended station backend; False ↦ untended backend)
+
+untended : Program → Task Upkeep ✗ Text
+  backend ⇒ ! Upkeep backend Settled
+
+tended : Station × Program → Task Upkeep ✗ Text needs Keeping
+  station, backend ⇒
+    alive              ← members station.registry ▷ (✗ why ✗ why.words)
+    found              ← active_member station.registry ▷ (✗ why ✗ why.words)
+    active             = found ▷ (Some member ↦ member; None ✗ "the active generation is missing")
+    has_it             = any alive (member ↦ member.id = active.id)
+    (program, leading) ← has_it ▷ (True ↦ as_it_is backend active.id; False ↦ begun_again station)
+    others             = keep alive (member ↦ member.id ≠ leading)
+    ← each_let_go others
+    ← pruned station.registry station.gateway.id alive
+    ! Upkeep program (others = [] ▷ (True ↦ Settled; False ↦ Retiring))
+
+as_it_is : Program × Text → Task (Program × Text) ✗ Text
+  backend, leading ⇒ ! (backend, leading)
+
+each_let_go : List Member → Task 𝟙 needs Requesting, warned
+  []              ⇒ ! ()
+  member ∷ later  ⇒
+    ← asked_quietly member Drain
+    ← asked_quietly member Retire
+    ⇒ each_let_go later
+
+begun_again : Station → Task (Program × Text) ✗ Text needs Keeping
+  station ⇒
+    ← "the active generation is gone; starting it again" @ warned
+    id      ← fresh_id ()
+    ready   = station.registry.gateways ⧺ "/" ⧺ station.gateway.id ⧺ "/restart-" ⧺ id ⧺ ".json"
+    program ← backend_begun station.launch station.gateway.binary ready
+    value   ← awaited_json program ready
+    member  = member_from (written value) ▷ (✗ why ✗ why.words)
+    _       ← healthy member
+    _       ←
+        requested member Activate ▷ (✗ why ✗ "activate the restarted generation: " ⧺ why.words)
+    ← promoted station.registry member ▷ (✗ why ✗ why.words)
+    ← gateway_recorded station.registry (station.gateway {backend = member})
+    ! (program, member.id)

@@ -1,0 +1,15 @@
+gives gateway_stopped
+
+use std/protocol/http (Client, HttpWrong, ask_with, defaults)
+use gateway/record (Gateway)
+
+patience_ms = 5000
+
+gateway_stopped : Gateway → Task 𝟙 ✗ Text needs Client
+  gateway ⇒
+    reply ← ask_with (defaults {timeout = patience_ms}) "POST" (gateway.control ⧺ "/stop")
+            [("authorization", "Bearer " ⧺ gateway.token)] []
+        ▷ (✗ HttpWrong _ why ✗ "ask gateway " ⧺ gateway.id ⧺ " to stop: " ⧺ why)
+    ! reply.status ∈ 200‥299 ▷ (
+        True  ↦ ();
+        False ✗ "ask gateway " ⧺ gateway.id ⧺ " to stop: it answered " ⧺ decimal reply.status)

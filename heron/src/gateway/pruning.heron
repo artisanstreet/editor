@@ -1,0 +1,85 @@
+gives Pruning, pruned
+
+use std/data/list (any, drop, sorted_by)
+use std/data/map as maps
+use std/system/file (Kind, file_facts, folder_entries)
+use std/text/text (starts_with)
+use json (text_at)
+use gateway/record (read_json)
+use runs/generation/member (Member)
+use runs/generation/registry (Registry)
+use trees (Removing, remove_tree)
+use trouble (reason)
+
+ports Pruning = Removing, file_facts, read
+
+kept_folders = 2
+
+Aged = Aged {name : Text, modified : ℤ}
+
+to_remove : List Aged → List Text
+  folders ↦
+      map (drop (sorted_by folders (a, b ↦ a.modified ≥ b.modified)) kept_folders) (one ↦ one.name)
+
+test to_remove from "crates/forge-http/tests/upgrade/controller.rs"
+  [Aged "a" 1, Aged "b" 4, Aged "c" 2, Aged "d" 3]  ↦ ["c", "a"]
+  [Aged "a" 1, Aged "b" 4]                          ↦ []
+
+pruned : Registry × Text × List Member → Task 𝟙 ✗ Text needs Pruning
+  registry, own, members ⇒
+    binaries ← folders_in registry.binaries
+    gateways ← folders_in registry.gateways
+    folders  = keep
+        (maps.entries (maps.map_from (map (binaries ⧺ gateways) (one ↦ (one.name, one.modified)))))
+        (name, _ ↦ name ≠ own)
+    retired  ← each_retired registry members folders
+    ⇒ each_removed registry (to_remove retired)
+
+folders_in : Text → Task (List Aged) ✗ Text needs Pruning
+  root ⇒
+    entries ← listed root
+    ⇒ each_aged root (keep entries (_, kind ↦ kind = Folder))
+
+listed : Text → Task (List (Text × Kind)) ✗ Text needs folder_entries
+  root ⇒ ⇒ root @ folder_entries ▷ (✗ NoFile _ ↦ []; ✗ why ✗ "prune " ⧺ root ⧺ ": " ⧺ reason why)
+
+each_aged : Text × List (Text × Kind) → Task (List Aged) ✗ Text needs Pruning
+  _, []                   ⇒ ! []
+  root, (name, _) ∷ rest  ⇒
+    facts ←
+        root ⧺ "/" ⧺ name @ file_facts ▷ (✗ why ✗ "prune " ⧺ root ⧺ "/" ⧺ name ⧺ ": " ⧺ reason why)
+    later ← each_aged root rest
+    ! Aged name facts.modified ∷ later
+
+each_retired : Registry × List Member × List (Text × ℤ) → Task (List Aged) ✗ Text needs Pruning
+  _, _, []  ⇒ ! []
+  registry, members, (name, modified) ∷ rest  ⇒
+    folder  = registry.gateways ⧺ "/" ⧺ name
+    entries ← listed folder
+    is_live ← any_living folder members (keep (map entries (file, _ ↦ file)) names_a_backend)
+    later   ← each_retired registry members rest
+    ! is_live ▷ (True ↦ later; False ↦ Aged name modified ∷ later)
+
+names_a_backend : Text → Bool
+  file ↦ file = "backend.json" ∨ starts_with file "restart-"
+
+any_living : Text × List Member × List Text → Task Bool ✗ Text needs read
+  _, _, []                       ⇒ ! False
+  folder, members, file ∷ files  ⇒
+    found   ← read_json (folder ⧺ "/" ⧺ file)
+    id      = found ▷ (Some value ↦ text_at value "id"; None ↦ None)
+    is_here = any members (member ↦ Some member.id = id)
+    ⇒ is_here ▷ (True ↦ yes (); False ↦ any_living folder members files)
+
+yes : 𝟙 → Task Bool ✗ Text
+  () ⇒ ! True
+
+each_removed : Registry × List Text → Task 𝟙 ✗ Text needs Pruning
+  _, []                   ⇒ ! ()
+  registry, name ∷ names  ⇒
+    ← removed (registry.gateways ⧺ "/" ⧺ name)
+    ← removed (registry.binaries ⧺ "/" ⧺ name)
+    ⇒ each_removed registry names
+
+removed : Text → Task 𝟙 ✗ Text needs Removing
+  path ⇒ ⇒ remove_tree path ▷ (✗ NoFile _ ↦ (); ✗ why ✗ "prune " ⧺ path ⧺ ": " ⧺ reason why)

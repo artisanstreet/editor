@@ -1,0 +1,50 @@
+gives Telling, told_ready, kept_starting
+
+use std/system/environment (variable)
+use std/system/process (Ended, Stream, command, process_ended, start_process)
+use trouble (reason, warned)
+
+ports Telling = start_process, process_ended, sleep, warned
+
+extension_seconds = 300
+
+told_again_ms = 60000
+
+is_managed : List (Text × Text) → Bool
+  variables ↦ variable variables "NOTIFY_SOCKET" ≠ None
+
+told : List Text → Task 𝟙 ✗ Text needs Telling
+  words ⇒
+    child ← ((command ("systemd-notify" ∷ words)) {
+            input = Nowhere,
+            output = Nowhere,
+            errors = Nowhere})
+        @ start_process
+        ▷ (✗ why ✗ "tell the service manager about the gateway: " ⧺ reason why)
+    ended ← child
+        @ process_ended
+        ▷ (✗ why ✗ "tell the service manager about the gateway: " ⧺ reason why)
+    ! ended ▷ (Exited 0 ↦ (); _ ✗ "the service manager rejected what the gateway told it")
+
+nothing : 𝟙 → Task 𝟙 ✗ Text
+  () ⇒ ! ()
+
+told_ready : List (Text × Text) × ℤ → Task 𝟙 ✗ Text needs Telling
+  variables, pid ⇒ ⇒ is_managed variables ▷ (
+      True  ↦ told ["--pid=" ⧺ decimal pid, "--ready", "--status=Forge gateway ready"];
+      False ↦ nothing ())
+
+kept_starting : List (Text × Text) → Task 𝟙 needs Telling
+  variables ⇒ ⇒ is_managed variables ▷ (True ↦ still_starting (); False ↦ answer ())
+
+still_starting : 𝟙 → Task 𝟙 needs Telling
+  () ⇒
+    missed ← told [
+            "EXTEND_TIMEOUT_USEC=" ⧺ decimal (extension_seconds * 1000000),
+            "--status=Preparing the database"]
+        ▷ (_ ↦ None; ✗ why ↦ Some why)
+    ← missed ▷ (
+        Some why ↦ "systemd may stop Forge for starting too slowly: " ⧺ why @ warned;
+        None     ↦ answer ())
+    ← told_again_ms @ sleep
+    ⇒ still_starting ()

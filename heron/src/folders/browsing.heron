@@ -1,0 +1,116 @@
+gives Browsing, home_trail, folder_identity, children_of, drives
+
+use std/data/list (flat_map)
+use std/system/file (Kind, link_facts, link_target, folder_entries, real_path, working_folder)
+use std/text/text (drop, split, starts_with)
+use folders/picking
+
+ports Browsing = link_facts, link_target, folder_entries, working_folder
+
+most_children = 32768
+
+declined : FileError → Declined
+  NoFile _          ↦ Gone
+  NoFolder _        ↦ Gone
+  FileTrouble _ 20  ↦ Gone
+  FileTrouble _ 40  ↦ Gone
+  NoAccess _        ↦ Denied
+  _                 ↦ Unavailable
+
+is_drive_path : Text → Bool
+  path ↦ starts_with (drop path 1) ":\\" ∨ starts_with (drop path 1) ":/"
+
+trail_of : Text → List (Text × Text)
+  path ↦ is_drive_path path ▷ (
+      True  ↦ steps (split path "\\") "\\" "";
+      False ↦ steps (split path "/") "/" "" ▷ (_ ∷ rest ↦ ("/", "/") ∷ rest; [] ↦ [("/", "/")]))
+
+steps : List Text × Text × Text → List (Text × Text)
+  [], _, _                        ↦ []
+  "" ∷ rest, separator, ""        ↦ ("", "") ∷ steps rest separator separator
+  "" ∷ rest, separator, before    ↦ steps rest separator before
+  name ∷ rest, separator, ""      ↦
+      (name, name ⧺ separator) ∷ steps rest separator (name ⧺ separator)
+  name ∷ rest, separator, before  ↦
+      (name, before ⧺ name) ∷ steps rest separator (before ⧺ name ⧺ separator)
+
+test trail_of from "crates/artisan-folders/src/forge.rs, Folders::computer"
+  "/"               ↦ [("/", "/")]
+  "/home/ada"       ↦ [("/", "/"), ("home", "/home"), ("ada", "/home/ada")]
+  "C:\\Users\\Ada"  ↦ [("C:", "C:\\"), ("Users", "C:\\Users"), ("Ada", "C:\\Users\\Ada")]
+
+folder_identity : Text → Task Identity ✗ Declined needs link_facts
+  path ⇒
+    found ← each_identity (trail_of path)
+    ! found ▷ (last ∷ _ ↦ last.identity; [] ✗ Gone)
+
+each_identity : List (Text × Text) → Task (List Found) ✗ Declined needs link_facts
+  []                   ⇒ ! []
+  (name, path) ∷ rest  ⇒
+    one   ← found_at name path
+    later ← each_identity rest
+    ! later ⧺ [one]
+
+found_at : Text × Text → Task Found ✗ Declined needs link_facts
+  name, path ⇒
+    facts ← path @ link_facts ▷ (✗ why ✗ declined why)
+    _     = facts.kind ▷ (Folder ↦ (); _ ✗ Gone)
+    ! Found {
+        name,
+        path,
+        identity = Identity {device = facts.device, number = facts.number},
+        modified = facts.modified / 1000000000}
+
+home_trail : Text → Task (Place × List Found) ✗ Declined needs Browsing
+  home ⇒
+    path  ← is_drive_path home ▷ (True ↦ just home; False ↦ resolved home)
+    found ← each_identity (trail_of path)
+    trail = map (reverse found) (one ↦ one {modified = 0})
+    ! is_drive_path path ▷ (
+        True  ↦ (
+            Drives,
+            trail ▷ (drive ∷ rest ↦ drive {name = drive_letter drive.name} ∷ rest; [] ↦ []));
+        False ↦ trail ▷ (root ∷ rest ↦ (Directory "/" root.identity, rest); [] ✗ Gone))
+
+drive_letter : Text → Text
+  name ↦ split name ":" ▷ (letter ∷ _ ↦ letter; [] ↦ name)
+
+just : Text → Task Text ✗ Declined
+  path ⇒ ! path
+
+resolved : Text → Task Text ✗ Declined needs link_target, working_folder
+  path ⇒ ⇒ real_path path ▷ (✗ _ ✗ Unavailable)
+
+children_of : Text → Task (List Found) ✗ Declined needs Browsing
+  path ⇒
+    entries ← path @ folder_entries ▷ (✗ why ✗ declined why)
+    names   = flat_map entries (name, kind ↦ kind = Folder ∧ ¬ starts_with name "." ▷ (
+        True  ↦ [name];
+        False ↦ []))
+    _       = #names > most_children ▷ (True ✗ TooLarge; False ↦ ())
+    ⇒ each_child path names
+
+each_child : Text × List Text → Task (List Found) ✗ Declined needs Browsing
+  _, []              ⇒ ! []
+  path, name ∷ rest  ⇒
+    one   ← found_at name (beneath path name) ▷ (one ↦ [one]; ✗ Gone ↦ []; ✗ why ✗ why)
+    later ← each_child path rest
+    ! one ⧺ later
+
+beneath : Text × Text → Text
+  "/", name   ↦ "/" ⧺ name
+  path, name  ↦ is_drive_path path ▷ (
+      True  ↦ #(bytes path) = 3 ▷ (True ↦ path ⧺ name; False ↦ path ⧺ "\\" ⧺ name);
+      False ↦ path ⧺ "/" ⧺ name)
+
+drives : 𝟙 → Task (List Found) needs link_facts
+  () ⇒ ⇒ each_drive [
+      "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S",
+      "T", "U", "V", "W", "X", "Y", "Z"]
+
+each_drive : List Text → Task (List Found) needs link_facts
+  []             ⇒ ! []
+  letter ∷ rest  ⇒
+    one   ← found_at letter (letter ⧺ ":\\") ▷ (one ↦ [one]; ✗ _ ↦ [])
+    later ← each_drive rest
+    ! one ⧺ later

@@ -16,6 +16,7 @@ use routes/extensions as extensions
 use routes/folders as folders
 use routes/memories as memories
 use routes/pairing as pairing
+use routes/picker as picker
 use routes/projects as projects
 use routes/reply
 use routes/settings as settings
@@ -31,7 +32,7 @@ use store/tx (problem_failure)
 use trouble (warned)
 
 ports Answering = content.Serving, daemon.Managing, engines.Engineering, events.Streaming,
-    extensions.Extending, folders.Listing, memories.Remembering, pairing.Pairing,
+    extensions.Extending, folders.Listing, memories.Remembering, pairing.Pairing, picker.Choosing,
     projects.Projecting, settings.Settling, states.Stating, threads.Threading, warned
 
 standing_of : App × Array Byte → Task Standing needs Authorizing
@@ -43,7 +44,7 @@ standing_of : App × Array Byte → Task Standing needs Authorizing
 
 call_met : App × Call → Task 𝟙 needs Answering
   app, call ⇒ ⇒ (call.method, call.path) ▷ (
-      ("POST", ["pair"]) ↦ replied app call;
+      ("POST", ["pair"]) ↦ replied app call None;
       _                  ↦ authorised app call)
 
 authorised : App × Call → Task 𝟙 needs Answering
@@ -68,19 +69,19 @@ admitted : App × Call × Text → Task 𝟙 needs Answering
   app, call, device ⇒ ⇒ (call.method, call.path) ▷ (
       ("GET", ["events"]) ↦ events.events_streamed app call device;
       ("HEAD", _)         ↦ headed app call;
-      _                   ↦ replied app call)
+      _                   ↦ replied app call (Some device))
 
 headed : App × Call → Task 𝟙 needs Answering
   app, call ⇒
-    reply ← reply_to app (call {method = "GET"})
+    reply ← reply_to app (call {method = "GET"}) None
     ⇒ put call
         (reply {
             headers = reply.headers ⧺ [("content-length", decimal (#reply.content))],
             content = []})
 
-replied : App × Call → Task 𝟙 needs Answering
-  app, call ⇒
-    reply ← reply_to app call
+replied : App × Call × Maybe Text → Task 𝟙 needs Answering
+  app, call, device ⇒
+    reply ← reply_to app call device
     ⇒ put call reply
 
 put : Call × Answer → Task 𝟙
@@ -112,9 +113,9 @@ accepts : List Text → Bool
 is_zero : Text → Bool
   mark ↦ any ["q=0", "q=0.0", "q=0.00", "q=0.000"] (none ↦ none = mark)
 
-reply_to : App × Call → Task Answer needs Answering
-  app, call ⇒
-    outcome ← routed app call ▷ (reply ↦ Came reply; ✗ why ↦ Turned why)
+reply_to : App × Call × Maybe Text → Task Answer needs Answering
+  app, call, device ⇒
+    outcome ← for_device app call device ▷ (reply ↦ Came reply; ✗ why ↦ Turned why)
     ← outcome ▷ (
         Turned why ↦ why.code = Internal ▷ (
             True  ↦ call.method ⧺ " /" ⧺ join call.path "/" ⧺ " failed: " ⧺ why.words @ warned;
@@ -123,6 +124,12 @@ reply_to : App × Call → Task Answer needs Answering
     ! outcome ▷ (Came reply ↦ reply; Turned why ↦ refused why)
 
 Outcome = Came Answer ⊎ Turned Failure
+
+for_device : App × Call × Maybe Text → Task Answer ✗ Failure needs Answering
+  app, call, device ⇒ ⇒ (call.method, call.path, device) ▷ (
+      ("POST", ["fs", "folders", verb], Some device)    ↦ picker.picker_routed app call device verb;
+      ("POST", ["projects", id, "folder"], Some device) ↦ picker.folder_added app call device id;
+      _ ↦ routed app call)
 
 routed : App × Call → Task Answer ✗ Failure needs Answering
   app, call ⇒ ⇒ (call.method, call.path) ▷ (

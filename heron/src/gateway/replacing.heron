@@ -1,0 +1,166 @@
+gives Replacing, replaced_with, swapping
+
+use std/system/file (Kind, OpenFile, copy_file, file_facts, make_folder, set_mode)
+use std/system/path (folder_of, is_absolute)
+use std/system/process (signal_process)
+use std/format/json (Json)
+use files/lock (unlocked)
+use fleet/door (reply_in)
+use gateway/health (healthy)
+use gateway/manager (Telling, told_ready)
+use gateway/station (Station, Swap, asked_quietly)
+use gateway/program (Awaiting, Launching, Program, asked_to_end, awaited_json, successor_begun)
+use gateway/record (
+    Gateway, Keeping, Outcome, current_gateway, gateway_from, gateway_recorded, kept_json,
+    read_json)
+use gateway/stopping (gateway_stopped)
+use json (at, written)
+use runs/generation/member (Member, member_from)
+use runs/generation/peers (Requesting, requested)
+use runs/generation/registry (Registering, active_member, promoted, upgrade_locked)
+use runs/generation/wire (Control, protocol)
+use runs/hub (Naming, fresh_id)
+use trouble (reason, warned)
+
+ports Replacing = Awaiting, Keeping, Launching, Naming, Registering, Requesting, Telling, copy_file,
+    signal_process, warned
+
+only_owner_runs = 448
+
+release_files = ["release.json", "release.json.sig"]
+
+replaced_with : Station × Text → Task Outcome needs Replacing
+  station, binary ⇒
+    lock ← upgrade_locked station.registry ▷ (
+        Some held ↦ Taken held;
+        None      ↦ Busy "another Forge upgrade is in progress";
+        ✗ why     ↦ Busy ("take the upgrade lock: " ⧺ why.words))
+    ⇒ lock ▷ (Busy why ↦ answer (Error why); Taken held ↦ asked_under station binary held)
+
+Grip = Taken OpenFile ⊎ Busy Text
+
+asked_under : Station × Text × OpenFile → Task Outcome needs Replacing
+  station, binary, held ⇒
+    reply   ← mailbox ()
+    ← post station.swaps (Swap binary reply)
+    outcome ← reply_in reply
+    ← unlocked held
+    ! outcome
+
+swapping : Station → Task 𝟙 needs Replacing
+  station ⇒
+    swaps ← letters station.swaps
+    ← each_swapped station swaps
+    ⇒ swapping station
+
+each_swapped : Station × List Swap → Task 𝟙 needs Replacing
+  _, []                  ⇒ ! ()
+  station, swap ∷ later  ⇒
+    outcome ← swapped station swap.binary ▷ (gateway ↦ Ready gateway; ✗ why ↦ Error why)
+    ← post swap.reply outcome
+    ⇒ each_swapped station later
+
+Came = Up Gateway ⊎ Down Text
+
+swapped : Station × Text → Task Gateway ✗ Text needs Replacing
+  station, binary ⇒
+    found       ← current_gateway station.registry
+    current     = found ▷ (Some gateway ↦ gateway; None ✗ "the active gateway record is missing")
+    _           = current.id = station.gateway.id ▷ (
+        True  ↦ ();
+        False ✗ "gateway " ⧺ station.gateway.id ⧺ " was already replaced by " ⧺ current.id
+            ⧺ "; retry the current gateway")
+    replacement ← candidate station binary
+    active      ← active_member station.registry ▷ (✗ why ✗ why.words)
+    previous    = active ▷ (Some member ↦ member; None ✗ "the active generation is missing")
+    failed      ← committed station replacement ▷ (_ ↦ None; ✗ why ↦ Some why)
+    ← failed ▷ (Some why ↦ put_back station current previous replacement why; None ↦ nothing ())
+    ← asked_quietly previous Drain
+    ← post station.replaced ()
+    ! replacement
+
+nothing : 𝟙 → Task 𝟙 ✗ Text
+  () ⇒ ! ()
+
+committed : Station × Gateway → Task 𝟙 ✗ Text needs Replacing
+  station, replacement ⇒
+    _ ← requested replacement.backend Activate
+        ▷ (✗ why ✗ "activate generation " ⧺ replacement.backend.id ⧺ ": " ⧺ why.words)
+    ← told_ready station.launch.variables replacement.pid
+    ← gateway_recorded station.registry replacement
+    ⇒ promoted station.registry replacement.backend ▷ (✗ why ✗ why.words)
+
+put_back : Station × Gateway × Member × Gateway × Text → Task 𝟙 ✗ Text needs Replacing
+  station, current, previous, replacement, why ⇒
+    restored ← restored_to station current previous replacement ▷ (_ ↦ None; ✗ worse ↦ Some worse)
+    ✗ restored ▷ (
+        Some worse ↦ "restore gateway " ⧺ current.id ⧺ " after replacement " ⧺ replacement.id
+            ⧺ " failed to commit: " ⧺ worse ⧺ " (it failed because: " ⧺ why ⧺ ")";
+        None       ↦ "commit replacement gateway " ⧺ replacement.id ⧺ ": " ⧺ why)
+
+restored_to : Station × Gateway × Member × Gateway → Task 𝟙 ✗ Text needs Replacing
+  station, current, previous, replacement ⇒
+    ← asked_quietly previous Activate
+    ← promoted station.registry previous
+        ▷ (✗ why ✗ "promote generation " ⧺ previous.id ⧺ " again: " ⧺ why.words)
+    ← gateway_recorded station.registry current
+    told ← told_ready station.launch.variables current.pid ▷ (_ ↦ None; ✗ why ↦ Some why)
+    ← gateway_stopped replacement
+        ▷ (✗ why ⇒ "stop the replacement gateway " ⧺ replacement.id ⧺ ": " ⧺ why @ warned)
+    ! told ▷ (Some why ✗ why; None ↦ ())
+
+candidate : Station × Text → Task Gateway ✗ Text needs Replacing
+  station, binary ⇒
+    facts    ← binary @ file_facts ▷ (facts ↦ Some facts.kind; ✗ _ ↦ None)
+    _        = is_absolute binary ∧ facts = Some Plain ▷ (
+        True  ↦ ();
+        False ✗ "replacement executable " ⧺ binary ⧺ " must be an absolute regular file")
+    id       ← fresh_id ()
+    binaries = station.registry.binaries ⧺ "/" ⧺ id
+    folder   = station.registry.gateways ⧺ "/" ⧺ id
+    staged   = binaries ⧺ "/forge"
+    ← folder_staged binaries
+    ← folder = binaries ▷ (True ↦ nothing (); False ↦ folder_staged folder)
+    ← (binary, staged) @ copy_file ▷ (✗ why ✗ unstaged staged why)
+    ← (staged, only_owner_runs) @ set_mode ▷ (✗ why ✗ unstaged staged why)
+    ← each_beside (folder_of binary) binaries release_files
+    handoff  = folder ⧺ "/handoff.json"
+    ← kept_json handoff (Obj [("id", Str id)])
+        ▷ (✗ why ✗ "write the handoff of replacement " ⧺ id ⧺ ": " ⧺ why)
+    program  ← successor_begun station.launch staged handoff station.listener station.lock
+    came     ← came_up program folder ▷ (gateway ↦ Up gateway; ✗ why ↦ Down why)
+    ← came ▷ (Up _ ↦ answer (); Down _ ↦ abandoned program folder)
+    ! came ▷ (Up gateway ↦ gateway; Down why ✗ why)
+
+unstaged : Text × FileError → Text
+  path, why ↦ "stage the replacement in " ⧺ path ⧺ ": " ⧺ reason why
+
+folder_staged : Text → Task 𝟙 ✗ Text needs make_folder
+  path ⇒ ⇒ path @ make_folder ▷ (✗ why ✗ unstaged path why)
+
+each_beside : Text × Text × List Text → Task 𝟙 ✗ Text needs copy_file
+  _, _, []                ⇒ ! ()
+  from, to, name ∷ names  ⇒
+    ← (from ⧺ "/" ⧺ name, to ⧺ "/" ⧺ name)
+        @ copy_file
+        ▷ (✗ NoFile _ ↦ (); ✗ why ✗ unstaged (to ⧺ "/" ⧺ name) why)
+    ⇒ each_beside from to names
+
+came_up : Program × Text → Task Gateway ✗ Text needs Replacing
+  program, folder ⇒
+    value   ← awaited_json program (folder ⧺ "/ready.json")
+    gateway = gateway_from (at value "gateway")
+    _       = gateway.protocol = protocol ▷ (
+        True  ↦ ();
+        False ✗ "replacement gateway " ⧺ gateway.id ⧺ " has an incompatible gateway protocol")
+    _       ← healthy gateway.backend
+    ! gateway
+
+abandoned : Program × Text → Task 𝟙 needs Replacing
+  program, folder ⇒
+    found  ← read_json (folder ⧺ "/backend.json") ▷ (✗ _ ↦ None)
+    member = found ▷ (
+        Some value ↦ member_from (written value) ▷ (member ↦ Some member; ✗ _ ↦ None);
+        None       ↦ None)
+    ← member ▷ (Some member ↦ asked_quietly member Stop; None ↦ answer ())
+    ⇒ asked_to_end program

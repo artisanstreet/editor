@@ -211,7 +211,7 @@ beginning : House × ℤ × s.Launch → Task House needs Hosting
 spawned : s.Launch → Task Tree ✗ FileError needs Starting, make_folder, file_facts
   launch ⇒
     ← make_folders launch.config_home
-    ⇒ started (program_for launch) launch.members
+    ⇒ started (program_for launch)
 
 program_for : s.Launch → Command
   launch ↦

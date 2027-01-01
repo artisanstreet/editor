@@ -1,0 +1,145 @@
+gives Binding, Bound ⊎, Setting ⊎, bound_gateway
+
+use std/protocol/ip (Place)
+use std/system/clock (steady_time)
+use std/system/file (Access, LockMode, OpenFile, lock_file, make_folder, open_at, take_output)
+use std/system/path (folder_of)
+use std/system/process (own_number)
+use std/system/tcp
+use sqlite (DbError, SQLite)
+use files/lock (unlocked)
+use files/tree (Clearing)
+use gateway/manager (Telling, kept_starting)
+use gateway/record (read_json)
+use json (text_at)
+use opencode/errands (swept_servers)
+use places/layout (Places)
+use places/listening as listening
+use places/listening (Listen, address_recorded)
+use runs/generation/registry (Registering, Registry, members, unused_retired)
+use runs/hub (Naming, fresh_id)
+use runs/images (images_swept)
+use service/logging (Destination)
+use store/live/opening as stores
+use store/live/opening (data_locked, prepared)
+use store/lookups (thread_ids)
+use store/tx (Halt, Tx)
+use trees (Removing)
+use trouble (net_reason, reason, warned)
+
+ports Binding = stores.Opening, Clearing, Naming, Registering, Removing, Telling, listen_at,
+    listening_place, lock_file, make_folder, open_at, own_number, steady_time, take_listener,
+    take_output, warned, write
+
+Setting = Setting {
+    places : Places,
+    listen : Listen,
+    version : Text,
+    log : Destination,
+    variables : List (Text × Text),
+    handoff : Maybe Text}
+
+Bound = Bound {
+    listener : Listener,
+    place : Place,
+    lock : OpenFile,
+    id : Text,
+    folder : Text,
+    is_successor : Bool}
+
+patience_ms = 60000
+
+look_every_ms = 250
+
+bound_gateway : Setting × Registry → Task Bound ✗ Text needs Binding
+  setting, registry ⇒ ⇒ setting.handoff ▷ (
+      Some handoff ↦ handed_over handoff;
+      None         ↦ newly_bound setting registry)
+
+handed_over : Text → Task Bound ✗ Text needs Binding
+  handoff ⇒
+    value    ← read_json handoff
+    named    = value ▷ (Some found ↦ text_at found "id"; None ↦ None)
+    id       = named ▷ (
+        Some id ↦ id;
+        None    ✗ "the handoff " ⧺ handoff ⧺ " is missing or names no id")
+    listener ←
+        () @ take_listener ▷ (✗ why ✗ "take the listener handed over on stdin: " ⧺ net_reason why)
+    lock     ← () @ take_output ▷ (✗ why ✗ "take the lock handed over on stdout: " ⧺ reason why)
+    place    ← place_of listener
+    ! Bound {listener, place, lock, id, folder = folder_of handoff, is_successor = True}
+
+place_of : Listener → Task Place ✗ Text needs listening_place
+  listener ⇒
+    found ← listener @ listening_place
+    ! found ▷ (Some place ↦ place; None ✗ "read the address the gateway is bound to")
+
+newly_bound : Setting × Registry → Task Bound ✗ Text needs Binding
+  setting, registry ⇒
+    path     = registry.root ⧺ "/gateway.lock"
+    lock     ←
+        (path, Creating) @ open_at ▷ (✗ why ✗ "open the gateway lock " ⧺ path ⧺ ": " ⧺ reason why)
+    at       ← () @ steady_time
+    ← gateway_locked lock path (at / 1000000 + patience_ms) False
+    alive    ← members registry ▷ (✗ why ✗ why.words)
+    ← alive = [] ▷ (True ↦ prepared_alone setting registry; False ↦ nothing ())
+    listener ← listening.bound setting.listen
+    place    ← place_of listener
+    pid      ← () @ own_number
+    ← address_recorded setting.places.data pid place
+    id       ← fresh_id ()
+    folder   = registry.gateways ⧺ "/" ⧺ id
+    ← folder @ make_folder ▷ (✗ why ✗ "create the gateway folder " ⧺ folder ⧺ ": " ⧺ reason why)
+    ! Bound {listener, place, lock, id, folder, is_successor = False}
+
+nothing : 𝟙 → Task 𝟙 ✗ Text
+  () ⇒ ! ()
+
+gateway_locked : OpenFile × Text × ℤ × Bool → Task 𝟙 ✗ Text needs Binding
+  trust finishes
+  lock, path, due, is_told  ⇒
+    is_ours ← (lock, ExclusiveLock) @ lock_file ▷ (✗ why ✗ "lock " ⧺ path ⧺ ": " ⧺ reason why)
+    at      ← () @ steady_time
+    ⇒ is_ours ▷ (
+        True  ↦ nothing ();
+        False ↦ at / 1000000 ≥ due ▷ (
+            True  ↦ still_taken ();
+            False ↦ locked_later lock path due is_told))
+
+still_taken : 𝟙 → Task 𝟙 ✗ Text
+  () ⇒ ✗ "another Forge gateway was still running " ⧺ decimal (patience_ms / 1000)
+      ⧺ " s after this one started"
+
+locked_later : OpenFile × Text × ℤ × Bool → Task 𝟙 ✗ Text needs Binding
+  trust finishes
+  lock, path, due, is_told  ⇒
+    ← is_told ▷ (
+        True  ↦ answer ();
+        False ↦ "the previous Forge gateway is still stopping; waiting for it" @ warned)
+    ← look_every_ms @ sleep
+    ⇒ gateway_locked lock path due True
+
+prepared_alone : Setting × Registry → Task 𝟙 ✗ Text needs Binding
+  setting, registry ⇒
+    ← unused_retired registry ▷ (✗ why ✗ why.words)
+    lock    ← data_locked setting.places.data
+    telling ← start (kept_starting setting.variables)
+    threads ← prepared setting.places.data every_thread
+        ▷ (✗ why ✗ "migrate the store in " ⧺ setting.places.data ⧺ ": " ⧺ why)
+    ← leftovers_swept setting.places threads
+    ← stop telling
+    ⇒ unlocked lock
+
+every_thread : Tx × 𝟙 → Task (Tx × List Text) ✗ DbError ⊎ Halt needs SQLite
+  tx, _ ⇒ ⇒ thread_ids tx
+
+leftovers_swept : Places × List Text → Task 𝟙 needs Removing, Clearing, warned
+  places, threads ⇒
+    images  ← images_swept places.cache threads ▷ (_ ↦ None; ✗ why ↦ Some why.words)
+    ← noted images
+    servers ← swept_servers (places.data ⧺ "/engines") [] ▷ (_ ↦ None; ✗ why ↦ Some why)
+    ⇒ noted servers
+
+noted : Maybe Text → Task 𝟙 needs warned
+  None      ⇒ ! ()
+  Some why  ⇒ ⇒ why @ warned

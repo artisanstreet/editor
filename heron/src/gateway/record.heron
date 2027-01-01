@@ -1,0 +1,78 @@
+gives Gateway ⊎, AtStop ⊎, Outcome ⊎, Keeping, gateway_json, gateway_from, outcome_json, kept_json,
+    read_json, current_gateway, gateway_recorded
+
+use std/format/json (Json)
+use files/private (Staging, only_owner, stored)
+use json as js
+use runs/generation/member (Member)
+use runs/generation/registry (Registry)
+use trouble (reason)
+use wire
+
+ports Keeping = Staging, read
+
+AtStop = LeavesProcesses ⊎ EndsProcesses
+
+Gateway = Gateway {
+    id : Text,
+    pid : ℤ,
+    control : Text,
+    token : Text,
+    address : Text,
+    binary : Text,
+    protocol : ℤ,
+    backend : Member,
+    at_stop : AtStop}
+
+Outcome = Ready Gateway ⊎ Error Text
+
+styles : Text → Style
+  "Gateway"  ↦ plain_style {filled = [("at_stop", Str "leaves_processes")]}
+  "Outcome"  ↦ beside "status" "value"
+  _          ↦ plain_style
+
+gateway_json : Gateway → Json
+  gateway ↦ encoded gateway shape styles
+
+gateway_from : Json → Gateway ✗ Text
+  value ↦ decoded value shape styles ▷ (✗ Unfit _ why ✗ "read a gateway record: " ⧺ why)
+
+outcome_json : Outcome → Json
+  outcome ↦ encoded outcome shape styles
+
+again : Outcome → Text
+  outcome ↦ js.written (outcome_json outcome)
+
+test again from "crates/forge-http/src/upgrade/mod.rs"
+  Error "no" ↦ "{\"status\":\"error\",\"value\":\"no\"}"
+
+kept_json : Text × Json → Task 𝟙 ✗ Text needs Staging
+  path, value ⇒ ⇒ stored path (bytes (js.written value)) only_owner
+
+Found = Content Text ⊎ Nowhere
+
+read_json : Text → Task (Maybe Json) ✗ Text needs read
+  path ⇒
+    found ← path
+        @ read
+        ▷ (
+            body       ↦ Content body;
+            ✗ NoFile _ ↦ Nowhere;
+            ✗ why      ✗ "read the registry file " ⧺ path ⧺ ": " ⧺ reason why)
+    ! found ▷ (
+        Content body ↦
+            Some (js.read body ▷ (✗ _ ✗ "parse the registry file " ⧺ path ⧺ ": it is not JSON"));
+        Nowhere      ↦ None)
+
+record_path : Registry → Text
+  registry ↦ registry.root ⧺ "/gateway.json"
+
+current_gateway : Registry → Task (Maybe Gateway) ✗ Text needs read
+  registry ⇒
+    found ← read_json (record_path registry)
+    ! found ▷ (Some value ↦ Some (gateway_from value); None ↦ None)
+
+gateway_recorded : Registry × Gateway → Task 𝟙 ✗ Text needs Staging
+  registry, gateway ⇒
+    ← kept_json (record_path registry) (gateway_json gateway)
+    ⇒ kept_json registry.pid_file (Whole gateway.pid)

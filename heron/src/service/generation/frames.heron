@@ -1,0 +1,77 @@
+gives Frame ⊎, frame_line, frames_in, Unfinished ⊎
+
+use std/data/bytes (joined, lossy_text)
+use std/data/list (flat_map, try_map)
+use std/format/json (Json)
+use std/text/text (split)
+use api/change (Change, Envelope, envelope_json)
+use api/failure (Failure, internal)
+use json (at, items_at, read, text_at, written)
+use runs/generation/wire (change_in)
+
+Frame = Spoke Change ⊎ Committed ⊎ Holds (List Text)
+
+Unfinished = Unfinished {frames : List Frame, rest : Array Byte}
+
+largest_frame = 8 * 1024 * 1024
+
+newline = 10
+
+frame_json : Frame → Json
+  Spoke change   ↦
+      Obj [("frame", Str "live"), ("envelope", envelope_json (Envelope None None change))]
+  Committed      ↦ Obj [("frame", Str "committed")]
+  Holds threads  ↦
+      Obj [("frame", Str "holds"), ("threads", Arr (map threads (thread ↦ Str thread)))]
+
+frame_line : Frame → Array Byte
+  frame ↦ bytes (written (frame_json frame) ⧺ "\n")
+
+frame_in : Text → Frame ✗ Failure
+  line ↦ read line ▷ (
+      value ↦ named_frame value;
+      ✗ _   ✗ internal "decode a live frame of a generation: it is not JSON")
+
+named_frame : Json → Frame ✗ Failure
+  value ↦ text_at value "frame" ▷ (
+      Some "live"      ↦ Spoke (change_in (at value "envelope"));
+      Some "committed" ↦ Committed;
+      Some "holds"     ↦ Holds (flat_map (listed (items_at value "threads")) (one ↦ one ▷ (
+          Str id ↦ [id];
+          _      ↦ [])));
+      _                ✗ internal "a generation sent a live frame of an unknown kind")
+
+listed : Maybe (List Json) → List Json
+  Some items  ↦ items
+  None        ↦ []
+
+frames_in : Array Byte × Array Byte → Unfinished ✗ Failure
+  held, more ↦ last_newline more (#more) ▷ (
+      None    ↦ #held + #more > largest_frame ▷ (
+          True  ✗
+              internal ("a live frame of a generation exceeds " ⧺ decimal largest_frame ⧺ " bytes");
+          False ↦ Unfinished [] (held ⧺ more));
+      Some at ↦ Unfinished {
+          frames = try_map
+              (keep (split (lossy_text (held ⧺ part more 0 at)) "\n") (line ↦ line ≠ "")) frame_in,
+          rest = part more (at + 1) (#more - at - 1)})
+
+last_newline : Array Byte × ℤ → Maybe ℤ
+  shrinks _, at ↦ at
+  _, at      ↦ None   when at ≤ 0
+  found, at  ↦ part found (at - 1) 1 = [newline] ▷ (
+      True  ↦ Some (at - 1);
+      False ↦ last_newline found (at - 1))
+
+read_in_two : List Frame × ℤ → List Frame × ℤ ✗ Failure
+  frames, at ↦
+      frames_in [] (part whole 0 at) ▷ (first ↦
+      frames_in first.rest (part whole at (#whole - at)) ▷ (second ↦
+      (first.frames ⧺ second.frames, #second.rest)))
+      where whole = joined (map frames frame_line)
+
+test read_in_two from "crates/forge-http/tests/generation.rs"
+  ([Committed, Holds ["a", "b"], Spoke Reset], 5)   ↦
+      ([Committed, Holds ["a", "b"], Spoke Reset], 0)
+  ([Committed, Holds ["a", "b"], Spoke Reset], 30)  ↦
+      ([Committed, Holds ["a", "b"], Spoke Reset], 0)

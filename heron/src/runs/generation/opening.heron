@@ -1,0 +1,57 @@
+gives Opening, registry_opened
+
+use std/system/file (LockMode, file_facts)
+use files/lock (tried_lock, unlocked)
+use places/layout (Places, uses_folders_apart)
+use places/runtime (Settling, runtime_folder)
+use runs/generation/registry (Registering, Registry, registry_made)
+use trouble (warned)
+
+ports Opening = Registering, Settling, warned
+
+registry_opened : Places × List (Text × Text) → Task Registry ✗ Text needs Opening
+  places, variables ⇒
+    legacy   = places.data ⧺ "/runtime"
+    is_taken ← uses_folders_apart places ▷ (True ↦ gateway_holds legacy; False ↦ untaken ())
+    registry ← is_taken ▷ (
+        True  ↦ beside_data places legacy;
+        False ↦ usual_registry places variables)
+    ← registry_made registry ▷ (✗ why ✗ why.words)
+    ! registry
+
+untaken : 𝟙 → Task Bool ✗ Text
+  () ⇒ ! False
+
+beside_data : Places × Text → Task Registry ✗ Text
+  places, root ⇒ ! Registry {
+      root,
+      binaries = root ⧺ "/binaries",
+      gateways = root ⧺ "/binaries",
+      pid_file = places.data ⧺ "/forge.pid"}
+
+usual_registry : Places × List (Text × Text) → Task Registry ✗ Text needs Settling, warned
+  places, variables ⇒
+    folder   ← runtime_folder places variables
+    ← folder.is_fallback ▷ (
+        True  ↦ "XDG_RUNTIME_DIR is unset or relative; using the private runtime directory "
+                ⧺ folder.path
+            @ warned;
+        False ↦ answer ())
+    is_apart = uses_folders_apart places
+    ! Registry {
+        root = folder.path,
+        binaries = is_apart ▷ (True ↦ places.binaries; False ↦ folder.path ⧺ "/binaries"),
+        gateways = folder.path ⧺ (is_apart ▷ (True ↦ "/gateways"; False ↦ "/binaries")),
+        pid_file = (is_apart ▷ (True ↦ folder.path; False ↦ places.data)) ⧺ "/forge.pid"}
+
+gateway_holds : Text → Task Bool ✗ Text needs Registering
+  runtime ⇒
+    path     = runtime ⧺ "/gateway.lock"
+    is_there ← path @ file_facts ▷ (_ ↦ True; ✗ _ ↦ False)
+    ⇒ is_there ▷ (True ↦ is_held path; False ↦ untaken ())
+
+is_held : Text → Task Bool ✗ Text needs Registering
+  path ⇒
+    lock ← tried_lock path ExclusiveLock
+    ← lock ▷ (Some file ↦ unlocked file; None ↦ answer ())
+    ! lock ▷ (Some _ ↦ False; None ↦ True)

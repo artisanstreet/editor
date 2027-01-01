@@ -1,0 +1,127 @@
+gives Forwarding, Crowd, new_crowd, passed_through, is_empty, emptied_within
+
+use std/protocol/ip (Place, place_from)
+use std/system/tcp
+use runs/generation/registry (Registering, Registry, active_member)
+use serving/forwarded (prefix_for)
+use trouble (net_reason, warned)
+
+ports Forwarding = Registering, connect_to, peer_place, receive_within, send_bytes, finish_sending,
+    send_without_delay, close, warned
+
+connect_within_ms = 10000
+
+quiet_ms = 60000
+
+Move = Came ⊎ Went ⊎ Count
+
+counting : Move ⇝ ℤ
+  Counting 0
+  Counting _ ? ⊣      ⇒ ⊣
+  Counting n ? Came   ! n + 1  ⇒ Counting (n + 1)
+  Counting n ? Went   ! n - 1  ⇒ Counting (n - 1)
+  Counting n ? Count  ! n      ⇒ Counting n
+
+Crowd = Crowd {service : Service Move ℤ, bell : Mailbox 𝟙}
+
+new_crowd : 𝟙 → Task Crowd
+  () ⇒
+    service ← start counting
+    bell    ← mailbox ()
+    ! Crowd service bell
+
+is_empty : Crowd → Task Bool
+  crowd ⇒
+    count ← Count @ crowd.service
+    ! count = 0
+
+emptied_within : Crowd × ℤ → Task Bool
+  crowd, time ⇒
+    now ← is_empty crowd
+    _   ← now ▷ (True ↦ answer []; False ↦ letters_within crowd.bell time)
+    ⇒ is_empty crowd
+
+passed_through : Registry × Crowd × Connection × Mailbox 𝟙 → Task 𝟙 needs Forwarding
+  registry, crowd, guest, wake ⇒
+    _     ← Came @ crowd.service
+    run   ← start (forwarded registry guest)
+    why   ← wait run ▷ (✗ Fault why ↦ Some why)
+    ← why ▷ (Some why ↦ missed why wake; None ↦ answer ())
+    ← guest @ close
+    count ← Went @ crowd.service
+    ⇒ count = 0 ▷ (True ↦ post crowd.bell (); False ↦ answer ())
+
+missed : Text × Mailbox 𝟙 → Task 𝟙 needs warned
+  why, wake ⇒
+    ← "a connection to the gateway failed: " ⧺ why @ warned
+    ⇒ post wake ()
+
+Reached = Reached Connection ⊎ Missed Text
+
+forwarded : Registry × Connection → Task (Maybe Text) needs Forwarding
+  registry, guest ⇒
+    from ← guest @ peer_place
+    line ← reached registry ▷ (line ↦ Reached line; ✗ why ↦ Missed why)
+    ⇒ (from, line) ▷ (
+        (_, Missed why)           ↦ answer (Some why);
+        (None, Reached line)      ↦ line_closed line;
+        (Some from, Reached line) ↦ joined_up guest from line)
+
+line_closed : Connection → Task (Maybe Text) needs close
+  line ⇒
+    ← line @ close
+    ! None
+
+reached : Registry → Task Connection ✗ Text needs Forwarding
+  registry ⇒
+    active ← active_member registry ▷ (✗ why ✗ "find the active generation: " ⧺ why.words)
+    member = active ▷ (Some member ↦ member; None ✗ "no generation is active")
+    place  =
+        place_from member.address ▷ (✗ _ ✗ "generation " ⧺ member.id ⧺ " has no usable address")
+    ⇒ (place, connect_within_ms)
+        @ connect_to
+        ▷ (✗ why ✗ "connect to the backend at " ⧺ member.address ⧺ ": " ⧺ net_reason why)
+
+joined_up : Connection × Place × Connection → Task (Maybe Text) needs Forwarding
+  guest, from, line ⇒
+    ← guest @ send_without_delay
+    ← line @ send_without_delay
+    is_told ← (line, prefix_for from) @ send_bytes ▷ (_ ↦ True; ✗ _ ↦ False)
+    ← is_told ▷ (True ↦ both_ways guest line; False ↦ answer ())
+    ⇒ line_closed line
+
+both_ways : Connection × Connection → Task 𝟙 needs Forwarding
+  guest, line ⇒
+    inward  ← start (carried guest line)
+    outward ← start (carried line guest)
+    first   ← first_ended [inward, outward]
+    ⇒ first ▷ (Some 0 ↦ other_way inward outward; _ ↦ other_way outward inward)
+
+other_way : Running Bool × Running Bool → Task 𝟙
+  done, other ⇒
+    is_whole ← wait done ▷ (✗ Fault _ ↦ False)
+    ← is_whole ▷ (True ↦ answer (); False ↦ stop other)
+    _        ← wait other ▷ (✗ Fault _ ↦ False)
+    ! ()
+
+carried : Connection × Connection → Task Bool needs receive_within, send_bytes, finish_sending
+  trust finishes
+  from, to  ⇒
+    heard ← (from, quiet_ms) @ receive_within ▷ (heard ↦ Some heard; ✗ _ ↦ None)
+    ⇒ heard ▷ (
+        Some (Heard content) ↦ sent_on from to content;
+        Some Quiet           ↦ carried from to;
+        Some Closed          ↦ finished to;
+        None                 ↦ answer False)
+
+sent_on : Connection × Connection × Array Byte → Task Bool
+    needs receive_within, send_bytes, finish_sending
+  trust finishes
+  from, to, content  ⇒
+    stays ← (to, content) @ send_bytes ▷ (_ ↦ True; ✗ _ ↦ False)
+    ⇒ stays ▷ (True ↦ carried from to; False ↦ answer False)
+
+finished : Connection → Task Bool needs finish_sending
+  to ⇒
+    ← to @ finish_sending
+    ! True

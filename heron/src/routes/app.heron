@@ -2,6 +2,7 @@ gives App ⊎, Errand ⊎, errand_given
 
 use api/engine (EngineId)
 use fleet/door (Target)
+use folders/picking (Picker)
 use projects/icon (Icon)
 use projects/repository (Repository)
 use projects/shelf (Shelf)
@@ -33,7 +34,8 @@ App = App {
     icons : Shelf Icon,
     door : Gate,
     guessing : Guessing,
-    settled : Settled}
+    settled : Settled,
+    picker : Picker}
 
 errand_given : App × Errand → Task 𝟙
   app, errand ⇒ ⇒ post app.errands errand

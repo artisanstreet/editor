@@ -1,39 +1,43 @@
-gives Setting ⊎, Forge ⊎, Starting, service_opened, service_closed
+gives Setting ⊎, Role ⊎, Forge ⊎, Starting, service_opened, service_closed, asked_to_leave
 
 use std/protocol/ip (Place)
 use std/system/environment (variable)
 use sqlite (DbError, SQLite)
 use api/engine (EngineId, engines)
 use api/failure (Failure)
-use files/lock (locked)
 use fleet/door (Fleet)
 use fleet/owner (Owning, kept_fleet, opened_fleet)
 use fleet/tending (Tending, kept_fresh, refreshed)
 use fleet/updating (Updating, kept_updated)
+use folders/picking (new_picker)
 use places/layout (Places)
 use places/listening (Listen, bound)
 use routes/account (Introducing, this_account)
 use routes/app (App)
 use routes/guessing (new_guessing)
-use routes/projects (Projecting, repositories_learned)
+use routes/projects (repositories_learned)
 use routes/settled (new_settled)
 use routes/table (Answering, call_met, standing_of)
 use runs/agents/settling (Settling, agents_reconciled)
 use runs/claude_memories (Importing, memories_imported)
 use runs/gate (new_gate)
+use runs/generation/peers (Generation)
+use runs/generation/registry (Registering, Registry)
 use runs/hub (Hub)
 use runs/keeper as keepers
-use runs/keeper (Keeping, closed_hub, kept_hub, opened_hub)
+use runs/keeper (Keeping, Kept, closed_hub, kept_hub, opened_hub)
 use runs/scratch (Foldering, scratch_id, scratch_ready, scratch_root)
-use runs/servers/signing (Signing, sign_ins_checked)
+use runs/servers/signing (sign_ins_checked)
 use runs/servers/watching (servers_watched)
 use runs/store (saved)
 use projects/shelf (new_shelf)
 use service/errands (Doing, customisation_settled, errands_done)
 use service/gateway (Bridging, gateway_started)
+use service/generation/joining (
+    Belonging, Joining, Serving, membership_ended, membership_made, membership_served)
+use service/generation/leading (led, while_leading)
 use service/identity (Identifying, own_identity)
-use service/upkeep (Tidying, sources_hourly, tidied_at_start, tidied_hourly)
-use serving/call (Call)
+use service/upkeep (sources_hourly, tidied_at_start, tidied_hourly)
 use serving/connection (Rules, handled, standing)
 use serving/door (Door, closed_door, door_place, opened_door)
 use serving/talk (Limits)
@@ -45,7 +49,7 @@ use std/system/tcp (
 use std/text/text (split_once)
 use std/system/clock (steady_time, wall_time)
 use std/system/entropy
-use store/live/opening (Opened, Purpose, data_locked, opened)
+use store/live/opening (Opened, Purpose, data_locked, data_shared, joined, opened)
 use store/live/opening as stores
 use store/threads (project_created)
 use store/tx (Halt, Tx)
@@ -54,9 +58,13 @@ use trouble (warned)
 ports Starting = stores.Opening, Owning, Keeping, Tending, Updating, Answering, Doing, Identifying,
     Bridging, Importing, Foldering, Introducing, Settling, accept, close, finish_sending,
     peer_place, receive_within, send_bytes, send_without_delay, secret_entropy, wall_time,
-    steady_time, warned, sleep, listen_at, listening_place, stop_listening
+    steady_time, warned, sleep, listen_at, listening_place, stop_listening, Joining, Serving
 
-Setting = Setting {places : Places, listen : Listen, version : Text}
+ports Closing = Registering, stop_listening, warned
+
+Role = Alone ⊎ Joined Registry
+
+Setting = Setting {places : Places, listen : Listen, version : Text, role : Role}
 
 Forge = Forge {
     app : App,
@@ -64,7 +72,8 @@ Forge = Forge {
     gateway : Door,
     place : Maybe Place,
     keeper : Running (Maybe Text),
-    lock : OpenFile}
+    lock : OpenFile,
+    belonging : Maybe Belonging}
 
 most_streams = 200
 
@@ -79,39 +88,74 @@ grace_ms = 10000
 gateway_grace_ms = 500
 
 service_opened : Setting → Task Forge ✗ Text needs Starting
-  Setting places listen version ⇒
-    lock  ← data_locked places.data
-    store ← opened places.data places.cache Restoring
-    ⇒ with_store places listen version lock store
+  setting ⇒ ⇒ setting.role ▷ (
+      Alone           ↦ alone setting;
+      Joined registry ↦ beside_others setting registry)
 
-with_store : Places × Listen × Text × OpenFile × Opened → Task Forge ✗ Text needs Starting
-  places, listen, version, lock, store ⇒
-    identity ← own_identity store.store ▷ (✗ why ✗ why.words)
-    fleet    ← opened_fleet (places.data ⧺ "/engines") version
-    _        ← start (kept_fleet fleet)
-    kept     ← opened_hub (keepers.Setting {
+alone : Setting → Task Forge ✗ Text needs Starting
+  setting ⇒
+    places   = setting.places
+    lock     ← data_locked places.data
+    store    ← opened places.data places.cache Restoring
+    hub      ← hub_for setting store None
+    ← tidied_at_start hub.hub
+    ← settled_at_start hub.hub
+    listener ← bound setting.listen
+    ⇒ with_hub setting lock store hub listener None
+
+beside_others : Setting × Registry → Task Forge ✗ Text needs Starting
+  setting, registry ⇒
+    places     = setting.places
+    lock       ← data_shared places.data
+    store      ← joined places.data places.cache
+    listener   ← bound setting.listen
+    found      ← listener @ listening_place
+    place      = found ▷ (Some place ↦ place; None ✗ "read the address Forge listens on")
+    membership ← membership_made registry place
+    hub        ← hub_for setting store (Some membership.generation)
+    ← settled_at_start hub.hub
+    belonging  ← membership_served hub.hub membership
+    ⇒ with_hub setting lock store hub listener (Some belonging)
+
+hub_for : Setting × Opened × Maybe Generation → Task Kept ✗ Text needs Starting
+  Setting places _ version _, store, generation ⇒
+    fleet ← opened_fleet (places.data ⧺ "/engines") version
+    _     ← start (kept_fleet fleet)
+    ⇒ opened_hub (keepers.Setting {
         store = store.store,
         fleet,
-        generation = None,
+        generation,
         data = places.data,
         cache = places.cache,
         state = places.state})
-    hub      = kept.hub
-    app      ← app_for hub store version
+
+with_hub : Setting × OpenFile × Opened × Kept × Listener × Maybe Belonging → Task Forge ✗ Text
+    needs Starting
+  setting, lock, store, kept, listener, belonging ⇒
+    identity ← own_identity store.store ▷ (✗ why ✗ why.words)
+    app      ← app_for kept.hub store setting.version
     gateway  ← gateway_started app
     keeper   ← start (kept_hub kept)
-    ← tidied_at_start hub
-    ← settled_at_start hub
-    listener ← bound listen
-    door     ← opened_door listener
-            (Rules {
-                limits = Limits {body = largest_body, streams = most_streams},
-                identity = Some identity,
-                idle_ms = Some idle_ms})
+    door     ← opened_door listener (Rules {
+            limits = Limits {body = largest_body, streams = most_streams},
+            identity = Some identity,
+            idle_ms = Some idle_ms,
+            is_forwarded = setting.role ≠ Alone})
         given handled = (call ↦ call_met app call) given standing = (leaf ↦ standing_of app leaf)
     place    ← door_place door
     ← kept_going app
-    ! Forge {app, door, gateway, place, keeper, lock}
+    ! Forge {app, door, gateway, place, keeper, lock, belonging}
+
+asked_to_leave : Forge → Task (Maybe Text) needs sleep
+  forge ⇒
+    leaving ← forge.belonging ▷ (
+        Some belonging ↦ answer belonging.membership.leaving;
+        None           ↦ mailbox ())
+    _       ← letters leaving
+    ← leaving_ms @ sleep
+    ! None
+
+leaving_ms = 100
 
 largest_body : Request → ℤ
   request ↦ without_query request.target = "/pair" ▷ (True ↦ pairing_bytes; False ↦ most_upload)
@@ -159,6 +203,7 @@ app_for : Hub × Opened × Text → Task App needs Starting
     door         ← new_gate ()
     guessing     ← new_guessing ()
     settled      ← new_settled ()
+    picker       ← new_picker ()
     ! App {
         hub,
         version,
@@ -172,27 +217,34 @@ app_for : Hub × Opened × Text → Task App needs Starting
         icons,
         door,
         guessing,
-        settled}
+        settled,
+        picker}
 
 kept_going : App → Task 𝟙 needs Starting
   app ⇒
     hub = app.hub
+    own = hub.generation
     _   ← start (errands_done app)
-    _   ← start (engines_tended hub.fleet)
-    _   ← start (kept_updated hub.fleet)
+    _   ← start (engines_refreshed hub.fleet)
+    _   ← start (while_leading own given led = (() ↦ kept_fresh hub.fleet))
+    _   ← start (while_leading own given led = (() ↦ kept_updated hub.fleet))
+    _   ← start (while_leading own given led = (() ↦ ever (tidied_hourly hub)))
     _   ← start (repositories_learned app)
     _   ← start (servers_watched hub.store hub.reach)
     _   ← start (sign_ins_checked hub.mcp)
     _   ← start (agents_reconciled hub (_ ↦ False))
     _   ← start (sources_hourly hub)
-    _   ← start (tidied_hourly hub)
     ! ()
 
-engines_tended : Fleet → Task 𝟙 needs Starting
+ever : (Task 𝟘) → Task 𝟙
+  work ⇒
+    _ ← work
+    ! ()
+
+engines_refreshed : Fleet → Task 𝟙 needs Starting
   fleet ⇒
     looks ← each_looking fleet engines
-    ← each_over looks
-    ⇒ kept_fresh fleet
+    ⇒ each_over looks
 
 each_looking : Fleet × List EngineId → Task (List (Running 𝟙)) needs Tending
   _, []                 ⇒ ! []
@@ -207,9 +259,9 @@ each_over : List (Running 𝟙) → Task 𝟙
     ← wait run ▷ (✗ Fault _ ↦ ())
     ⇒ each_over runs
 
-service_closed : Forge → Task 𝟙 needs stop_listening, warned
+service_closed : Forge → Task 𝟙 needs Closing
   forge ⇒
     ← closed_hub forge.app.hub forge.keeper grace_ms
     _ ← closed_door forge.gateway gateway_grace_ms
     _ ← closed_door forge.door grace_ms
-    ! ()
+    ⇒ forge.belonging ▷ (Some belonging ↦ membership_ended belonging; None ↦ answer ())

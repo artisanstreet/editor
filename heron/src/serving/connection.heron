@@ -20,7 +20,7 @@ use trouble (warned)
 ports Serving = receive_within, send_bytes, finish_sending, steady_time, wall_time, secret_entropy,
     close, standing, handled, warned
 
-Rules = Rules {limits : Limits, identity : Maybe Identity, idle_ms : Maybe ℤ}
+Rules = Rules {limits : Limits, identity : Maybe Identity, idle_ms : Maybe ℤ, is_forwarded : Bool}
 
 Standing = Paired ⊎ Unpaired ⊎ Unsure
 

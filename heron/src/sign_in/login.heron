@@ -59,7 +59,7 @@ logged_in : Post × Mailbox Letter → Task 𝟙 ✗ Text needs LoggingIn
         ▷ (✗ why ✗ "share the usage lock of " ⧺ display_name post.engine ⧺ ": " ⧺ why)
     args    = (spec post.engine post.shop.platform).device_login
     command ← command_at post (args ⧺ wanted_args post.engine post.home)
-    tree    ← started (quiet_browser command) None
+    tree    ← started (quiet_browser command)
         ▷ (✗ why ✗ "start " ⧺ display_name post.engine ⧺ " " ⧺ join args " " ⧺ ": start "
             ⧺ post.binary ⧺ ": " ⧺ reason why)
     spoken  ← start (pumping box tree.engine.output)

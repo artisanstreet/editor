@@ -22,7 +22,6 @@ Seat = Seat {
     home : Text,
     environment : List (Text × Text),
     settings : Settings,
-    members : Maybe Text,
     label : Label}
 
 Place = Place {hosts : Hosts, run : ℤ}
@@ -61,7 +60,6 @@ wish_of : Seat × Maybe Text → s.Wish
           home = seat.home,
           config_home = codex_home seat,
           environment = seat.environment,
-          members = seat.members,
           label = seat.label},
       key = "",
       session,

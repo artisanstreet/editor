@@ -35,11 +35,11 @@ gateway_started : App → Task Door ✗ Text needs Bridging
   app ⇒
     listener ← bound (At (Place loopback_v4 0))
     tools    = artisan_tools app.version
-    door     ← opened_door listener
-            (Rules {
-                limits = Limits {body = (_ ↦ most_bytes), streams = most_streams},
-                identity = None,
-                idle_ms = None})
+    door     ← opened_door listener (Rules {
+            limits = Limits {body = (_ ↦ most_bytes), streams = most_streams},
+            identity = None,
+            idle_ms = None,
+            is_forwarded = False})
         given handled = (call ↦ call_met app tools call) given standing = (_ ↦ answer Paired)
     place    ← door_place door
     ← servers_offered app.hub (Offered {has_browser = False, has_computer = False})

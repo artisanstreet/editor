@@ -147,7 +147,6 @@ seat_for : Crew × Job × List (Text × Text) × Bool → Sat
           readable = job.launch.readable,
           agent_limit = job.launch.subagent_limit,
           is_root,
-          members = None,
           label = label_of job});
       Codex       ↦ AtCodex (codex_seat.Seat {
           hosts = crew.hosts,
@@ -156,7 +155,6 @@ seat_for : Crew × Job × List (Text × Text) × Bool → Sat
           home = job.home,
           environment,
           settings = codex_settings_of job,
-          members = None,
           label = label_of job});
       OpenCode    ↦ AtOpenCode (opencode_seat.Seat {
           binary = job.binary,
@@ -167,7 +165,6 @@ seat_for : Crew × Job × List (Text × Text) × Bool → Sat
           model = given_words job.config.model,
           variant = given_words job.config.variant,
           agent_limit = job.launch.subagent_limit,
-          members = None,
           label = label_of job});
       Antigravity ↦ AtAntigravity (antigravity.Seat {
           binary = job.binary,
@@ -175,7 +172,6 @@ seat_for : Crew × Job × List (Text × Text) × Bool → Sat
           home = job.home,
           folder = job.folder,
           environment,
-          members = None,
           label = label_of job}))
 
 claude_settings_of : Config → claude_settings.Settings

@@ -1,0 +1,162 @@
+gives Following, generations_followed
+
+use std/data/list (any)
+use std/number/integer (smaller)
+use std/protocol/http (
+    AnswerStream, Client, answer_head, ask_stream, close_answer, defaults, next_piece)
+use api/change (Change)
+use api/failure (Failure)
+use runs/generation/member (Member)
+use runs/generation/overlap (Ask, is_overlapping)
+use runs/generation/peers (Generation, overlap_of, overlap_told)
+use runs/generation/registry (Registering, members)
+use runs/generation/ruling (Ruling, peer_held, peers_followed, runtime_changed)
+use runs/hub (Hub)
+use service/generation/commits (Publishing, commits_heeded, commits_published)
+use service/generation/frames (Frame, frames_in)
+use store/live/feed (Origin)
+use store/live/store (spoken)
+use trouble (warned)
+
+ports Following = Ruling, Publishing, Client, sleep, warned
+
+soonest_ms = 50
+
+relay_soonest_ms = 100
+
+latest_ms = 10000
+
+answer_within_ms = 5000
+
+as_long_as_it_takes = 2^40
+
+whatever_size = 2^60
+
+Bells = Bells {committed : Mailbox 𝟙, peers : Mailbox 𝟙}
+
+Relay = Relay {id : Text, run : Running 𝟙}
+
+generations_followed : Hub × Generation → Task 𝟘 needs Following
+  hub, own ⇒
+    committed ← mailbox ()
+    peers     ← mailbox ()
+    bells     = Bells committed peers
+    _         ← start (commits_published hub.store committed)
+    _         ← start (commits_heeded hub)
+    _         ← overlap_told own (Following peers)
+    overlap   ← overlap_of (Some own)
+    ← overlap
+        ▷ (Some known ↦ is_overlapping known; None ↦ False)
+        ▷ (True ↦ post peers (); False ↦ answer ())
+    _         ← letters peers
+    ⇒ following hub own bells [] soonest_ms
+
+following : Hub × Generation × Bells × List Relay × ℤ → Task 𝟘 needs Following
+  hub, own, bells, relays, pause ⇒
+    found ← peers_followed hub ▷ (members ↦ Seen members; ✗ why ↦ Unseen why)
+    ⇒ found ▷ (
+        Seen members ↦ relayed hub own bells relays members;
+        Unseen why   ↦ followed_later hub own bells relays pause why)
+
+Found = Seen (List Member) ⊎ Unseen Failure
+
+followed_later : Hub × Generation × Bells × List Relay × ℤ × Failure → Task 𝟘 needs Following
+  hub, own, bells, relays, pause, why ⇒
+    ← "follow the other generations; trying again in " ⧺ decimal pause ⧺ " ms: " ⧺ why.words
+        @ warned
+    ← told_to_look hub bells
+    _ ← letters_within bells.peers pause
+    ⇒ following hub own bells relays (smaller (pause * 2) latest_ms)
+
+relayed : Hub × Generation × Bells × List Relay × List Member → Task 𝟘 needs Following
+  hub, own, bells, relays, members ⇒
+    kept  = keep relays (relay ↦ any members (member ↦ member.id = relay.id))
+    new   = keep members (member ↦
+        member.id ≠ own.member.id ∧ ¬ any kept (relay ↦ relay.id = member.id))
+    begun ← each_relay hub own bells new
+    ← told_to_look hub bells
+    _     ← letters bells.peers
+    ⇒ following hub own bells (begun ⧺ kept) soonest_ms
+
+told_to_look : Hub × Bells → Task 𝟙
+  hub, bells ⇒
+    ← post bells.committed ()
+    ⇒ runtime_changed hub
+
+each_relay : Hub × Generation × Bells × List Member → Task (List Relay) needs Following
+  _, _, _, []                     ⇒ ! []
+  hub, own, bells, member ∷ rest  ⇒
+    run    ← start (peer_relayed hub own bells member relay_soonest_ms)
+    others ← each_relay hub own bells rest
+    ! Relay member.id run ∷ others
+
+peer_relayed : Hub × Generation × Bells × Member × ℤ → Task 𝟙 needs Following
+  trust finishes
+  hub, own, bells, member, pause  ⇒
+    was_open ← listened hub bells member
+    ← post bells.committed ()
+    ← post bells.peers ()
+    is_gone  ← has_gone own member
+    ⇒ is_gone ▷ (
+        True  ↦ answer ();
+        False ↦ relayed_again hub own bells member (was_open ▷ (
+            True  ↦ relay_soonest_ms;
+            False ↦ pause)))
+
+relayed_again : Hub × Generation × Bells × Member × ℤ → Task 𝟙 needs Following
+  trust finishes
+  hub, own, bells, member, pause  ⇒
+    ← pause @ sleep
+    ⇒ peer_relayed hub own bells member (smaller (pause * 2) latest_ms)
+
+has_gone : Generation × Member → Task Bool needs Registering
+  own, member ⇒ ⇒ members own.registry ▷ (
+      alive ↦ ¬ any alive (other ↦ other.id = member.id);
+      ✗ _   ↦ False)
+
+listened : Hub × Bells × Member → Task Bool needs Following
+  hub, bells, member ⇒
+    line ← ask_stream (defaults {timeout = answer_within_ms, most = whatever_size}) "GET"
+            (member.control ⧺ "/live") [("authorization", "Bearer " ⧺ member.token)] []
+        ▷ (line ↦ Some line; ✗ _ ↦ None)
+    ⇒ line ▷ (Some line ↦ heard_out hub bells member line; None ↦ answer False)
+
+heard_out : Hub × Bells × Member × AnswerStream → Task Bool needs Following
+  hub, bells, member, line ⇒
+    (status, _) = answer_head line
+    ← status = 200 ▷ (True ↦ heard_over hub bells member line; False ↦ answer ())
+    ← close_answer line
+    ! status = 200
+
+heard_over : Hub × Bells × Member × AnswerStream → Task 𝟙 needs Following
+  hub, bells, member, line ⇒
+    ← spoken hub.store Reset Relayed
+    ← post bells.committed ()
+    missed ← each_piece hub bells member line [] ▷ (_ ↦ None; ✗ why ↦ Some why.words)
+    ⇒ missed ▷ (Some why ↦ "follow generation " ⧺ member.id ⧺ ": " ⧺ why @ warned; None ↦ answer ())
+
+each_piece : Hub × Bells × Member × AnswerStream × Array Byte → Task 𝟙 ✗ Failure needs Following
+  trust finishes
+  hub, bells, member, line, held  ⇒
+    next ← next_piece line as_long_as_it_takes ▷ (found ↦ Some found; ✗ _ ↦ None)
+    ⇒ next ▷ (Some (line, Some more) ↦ read_on hub bells member line held more; _ ↦ over ())
+
+over : 𝟙 → Task 𝟙 ✗ Failure
+  () ⇒ ! ()
+
+read_on : Hub × Bells × Member × AnswerStream × Array Byte × Array Byte → Task 𝟙 ✗ Failure
+    needs Following
+  trust finishes
+  hub, bells, member, line, held, more  ⇒
+    found = frames_in held more
+    ← each_frame hub bells member found.frames
+    ⇒ each_piece hub bells member line found.rest
+
+each_frame : Hub × Bells × Member × List Frame → Task 𝟙
+  _, _, _, []                     ⇒ ! ()
+  hub, bells, member, one ∷ rest  ⇒
+    ← one ▷ (
+        Spoke change  ↦ spoken hub.store change Relayed;
+        Committed     ↦ post bells.committed ();
+        Holds threads ↦ peer_held hub member.id threads)
+    ⇒ each_frame hub bells member rest
