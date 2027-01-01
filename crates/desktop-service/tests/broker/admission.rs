@@ -3,6 +3,7 @@ use super::{
     MANIFEST_SIGNATURE, RecordError, System, digest, installed,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use release_signature::Signer;
 use ring::signature::{Ed25519KeyPair, KeyPair as _};
 use std::{
     collections::BTreeMap,
@@ -38,9 +39,20 @@ fn listed(version: &str) -> String {
     )
 }
 
+fn sealer() -> Signer {
+    Signer::from_seed(&[9; 32]).expect("a throwaway ML-DSA-65 key")
+}
+
 fn publish(folder: &Path, manifest: &str, key: &Ed25519KeyPair) {
+    let manifest = sealer()
+        .seal(manifest.as_bytes())
+        .expect("seal the manifest");
+    publish_unsealed(folder, &manifest, key);
+}
+
+fn publish_unsealed(folder: &Path, manifest: &[u8], key: &Ed25519KeyPair) {
     std::fs::write(folder.join(MANIFEST), manifest).expect("write the manifest");
-    let signature = STANDARD.encode(key.sign(manifest.as_bytes()));
+    let signature = STANDARD.encode(key.sign(manifest));
     std::fs::write(folder.join(MANIFEST_SIGNATURE), signature).expect("write the signature");
 }
 
@@ -56,6 +68,7 @@ fn service(version: &str) -> Admissions {
     Admissions::trusting(
         Installed::of(version, &digests).expect("a version"),
         vec![public(&key(1)), public(&key(2))],
+        sealer().key(),
     )
 }
 
@@ -182,7 +195,7 @@ fn oversized_and_missing_manifests_are_refused() {
         judge(&service("0.0.5"), folder.path()),
         Err(AdmissionError::Read { .. })
     ));
-    publish(folder.path(), &" ".repeat(1024 * 1024 + 1), &key(1));
+    publish_unsealed(folder.path(), &vec![b' '; 1024 * 1024 + 1], &key(1));
     assert!(matches!(
         judge(&service("0.0.5"), folder.path()),
         Err(AdmissionError::TooLarge { .. })
@@ -335,4 +348,14 @@ fn a_release_on_another_computer_is_refused_before_it_is_opened() {
             "{folder} is refused for its place: {source}"
         );
     }
+}
+
+#[test]
+fn a_release_signed_only_with_ed25519_is_not_admitted() {
+    let folder = tempfile::tempdir().expect("a folder");
+    publish_unsealed(folder.path(), listed("1.0.0").as_bytes(), &key(1));
+    assert!(matches!(
+        service("1.0.0").admit(Application::Forge, &RUNNING, folder.path()),
+        Err(AdmissionError::Unsealed { .. })
+    ));
 }

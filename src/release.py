@@ -24,6 +24,7 @@ CHIPS = {("macos", "aarch64"): "Apple Silicon"}
 SBOMS = {"ae": "ae CLI", "forge": "Forge", "editor-aqua": "Artisan Editor"}
 SUPPORT = {"install.sh": "Install script for Linux and macOS", "release.json.sig": "Release manifest signature", "release.json.sshsig": "Release manifest signature for ssh-keygen", "release.json": "Signed release manifest"}
 STABLE = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+SEALER = os.environ.get("ARTISAN_RELEASE_SIGNATURE_TOOL", "target/release/release-signature")
 LATEST = "releases/latest/download/release.json"
 NOTES_LIMIT = 125000
 DISK_IMAGE = "Artisan-Editor-macos-aarch64.dmg"
@@ -618,6 +619,10 @@ def validate(output, sha=None):
     return manifest_data
 
 
+def seal_manifest(output):
+    run(SEALER, "seal", str(output / "release.json"))
+
+
 def verify(output, expected, sha):
     manifest = output / "release.json"
     with tempfile.TemporaryDirectory() as temporary, manifest.open("rb") as signed:
@@ -628,6 +633,7 @@ def verify(output, expected, sha):
             (directory / "signature").write_bytes(base64.b64decode((output / "release.json.sig").read_bytes(), validate=True))
             run("openssl", "pkeyutl", "-verify", "-rawin", "-pubin", "-keyform", "DER", "-inkey", str(directory / "public.der"), "-in", str(manifest), "-sigfile", str(directory / "signature"), stderr=subprocess.DEVNULL)
             run("ssh-keygen", "-Y", "verify", "-f", str(directory / "signers"), "-I", NAMESPACE, "-n", NAMESPACE, "-s", str(output / "release.json.sshsig"), stdin=signed, stderr=subprocess.DEVNULL)
+            run(SEALER, "verify", str(manifest), stderr=subprocess.DEVNULL)
         except (subprocess.CalledProcessError, ValueError) as error:
             raise ValueError("release.json is not signed by the release key") from error
     return validate(output, sha)
@@ -643,6 +649,7 @@ def sign(output, pem, expected):
         public = subprocess.check_output(["openssl", "pkey", "-in", str(key), "-pubout", "-outform", "DER"])
         if public != bytes.fromhex(SPKI + expected):
             raise ValueError("signing key does not match the release trust anchor")
+        seal_manifest(output)
         manifest = output / "release.json"
         message = directory / "sshsig-message"
         message.write_bytes(sshsig_message(manifest.read_bytes()))

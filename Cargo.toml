@@ -38,6 +38,7 @@ members = [
     "crates/forge-mcp",
     "crates/forge-runs",
     "crates/forge-store",
+    "crates/release-signature",
     "crates/test-support",
     "crates/workspace-hack",
 ]
@@ -89,6 +90,7 @@ forge-isolation = { path = "crates/forge-isolation" }
 forge-mcp = { path = "crates/forge-mcp" }
 forge-runs = { path = "crates/forge-runs" }
 forge-store = { path = "crates/forge-store" }
+release-signature = { path = "crates/release-signature" }
 test-support = { path = "crates/test-support" }
 semver = "=1.0.28"
 palette = "0.7"
@@ -221,6 +223,7 @@ webp = { version = "=0.3.1", default-features = false }
 rusqlite = { version = "=0.41.1", features = ["bundled"] }
 sha2 = "=0.11.0"
 ring = { version = "=0.17.14", default-features = false }
+aws-lc-rs = { version = "=1.19.0", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 num-bigint = "=0.4.8"
 hex = "=0.4.3"
 similar = "=2.7.0"

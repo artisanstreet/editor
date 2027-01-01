@@ -158,6 +158,7 @@ dependencies = [
  "getrandom 0.4.3",
  "hex",
  "keyring",
+ "release-signature",
  "reqwest",
  "rusqlite",
  "semver",
@@ -2377,6 +2378,7 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-io-kit",
  "objc2-security",
+ "release-signature",
  "ring",
  "rustix",
  "semver",
@@ -7191,6 +7193,18 @@ dependencies = [
  "log",
  "rustix",
  "tokio",
+]
+
+[[package]]
+name = "release-signature"
+version = "0.0.6"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.22.1",
+ "getrandom 0.4.3",
+ "hex",
+ "thiserror 2.0.20",
+ "zeroize",
 ]
 
 [[package]]

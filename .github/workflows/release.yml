@@ -565,8 +565,11 @@ jobs:
         env:
           VERSION: ${{ steps.candidate.outputs.version }}
         run: jq -e '.commit == env.RELEASE_SHA and .version == env.VERSION' dist/release.json
+      - name: Build the ML-DSA-65 signer
+        run: cargo build --locked --release -p release-signature
       - name: Sign and verify the manifest
         env:
+          ARTISAN_RELEASE_ML_DSA_SEED_HEX: ${{ secrets.ARTISAN_RELEASE_ML_DSA_SEED_HEX }}
           ARTISAN_RELEASE_SIGNING_KEY_PEM: ${{ secrets.ARTISAN_RELEASE_SIGNING_KEY_PEM }}
           ARTISAN_RELEASE_PUBLIC_KEY_HEX: ${{ vars.ARTISAN_RELEASE_PUBLIC_KEY_HEX }}
         run: python3 src/release.py sign --output dist

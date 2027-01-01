@@ -13,6 +13,7 @@ fn through_the_editor(home: &Path, stage: &Path, key: &SigningKey, args: &[&str]
             "ARTISAN_RELEASE_PUBLIC_KEY_HEX",
             hex::encode(key.verifying_key().to_bytes()),
         )
+        .env(release_signature::KEY_OVERRIDE, sealer().key().encoded())
         .env("ARTISAN_TEST_CARRIED_AE", test_support::built_binary!("ae"))
         .env("ARTISAN_TEST_CARRIED_STAGE", stage)
         .output()

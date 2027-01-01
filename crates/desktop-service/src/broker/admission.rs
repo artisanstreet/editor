@@ -1,4 +1,5 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use release_signature::ReleaseKey;
 use ring::{
     digest::{Context, SHA256},
     signature::{ED25519, UnparsedPublicKey},
@@ -126,6 +127,12 @@ pub enum AdmissionError {
         path: PathBuf,
         #[source]
         source: base64::DecodeError,
+    },
+    #[error("check the ML-DSA-65 signature of {path}")]
+    Unsealed {
+        path: PathBuf,
+        #[source]
+        source: release_signature::SealError,
     },
     #[error("{path} was not signed by Artisan")]
     Forged { path: PathBuf },
@@ -364,7 +371,11 @@ fn compiled_keys() -> Vec<Digest> {
         .collect()
 }
 
-fn signed_release(folder: &Path, keys: &[Digest]) -> Result<Release, AdmissionError> {
+fn signed_release(
+    folder: &Path,
+    keys: &[Digest],
+    seal: &ReleaseKey,
+) -> Result<Release, AdmissionError> {
     let path = folder.join(MANIFEST);
     let signature_path = folder.join(MANIFEST_SIGNATURE);
     let manifest = read_once(&path, MANIFEST_LIMIT)?;
@@ -384,6 +395,9 @@ fn signed_release(folder: &Path, keys: &[Digest]) -> Result<Release, AdmissionEr
     if !signed {
         return Err(AdmissionError::Forged { path });
     }
+    if let Err(source) = seal.verify(&manifest) {
+        return Err(AdmissionError::Unsealed { path, source });
+    }
     serde_json::from_slice(&manifest).map_err(|source| AdmissionError::Manifest { path, source })
 }
 
@@ -391,19 +405,21 @@ fn signed_release(folder: &Path, keys: &[Digest]) -> Result<Release, AdmissionEr
 pub struct Admissions {
     installed: Installed,
     keys: Vec<Digest>,
+    seal: ReleaseKey,
     admitted: Mutex<BTreeMap<(Application, Digest), Version>>,
 }
 
 impl Admissions {
     #[must_use]
     pub fn new(installed: Installed) -> Self {
-        Self::trusting(installed, compiled_keys())
+        Self::trusting(installed, compiled_keys(), ReleaseKey::compiled())
     }
 
-    fn trusting(installed: Installed, keys: Vec<Digest>) -> Self {
+    fn trusting(installed: Installed, keys: Vec<Digest>, seal: ReleaseKey) -> Self {
         Self {
             installed,
             keys,
+            seal,
             admitted: Mutex::default(),
         }
     }
@@ -430,7 +446,7 @@ impl Admissions {
         {
             return Ok(Ground::Release);
         }
-        let release = signed_release(folder, &self.keys)?;
+        let release = signed_release(folder, &self.keys, &self.seal)?;
         if release
             .version
             .cmp_precedence(&self.installed.version)

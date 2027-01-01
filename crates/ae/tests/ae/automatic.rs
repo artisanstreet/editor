@@ -35,6 +35,7 @@ fn run(home: &Path, key: &SigningKey, args: &[&str]) -> Output {
             "ARTISAN_RELEASE_PUBLIC_KEY_HEX",
             hex::encode(key.verifying_key().to_bytes()),
         )
+        .env(release_signature::KEY_OVERRIDE, sealer().key().encoded())
         .output()
         .expect("run the installed ae")
 }
@@ -142,11 +143,11 @@ fn a_shared_feed_does_not_roll_back_a_newer_install_or_push_a_preview() {
             "artifacts": [],
         })
         .to_string();
+        let manifest = sealer().seal(manifest.as_bytes()).unwrap();
         fs::write(release.join("release.json"), &manifest).unwrap();
         fs::write(
             release.join("release.json.sig"),
-            base64::engine::general_purpose::STANDARD
-                .encode(key.sign(manifest.as_bytes()).to_bytes()),
+            base64::engine::general_purpose::STANDARD.encode(key.sign(&manifest).to_bytes()),
         )
         .unwrap();
         let result = run(home, &key, &["maintain"]);
@@ -306,7 +307,10 @@ fn ordinary_use_updates_the_editor_on_disk_without_closing_it_or_changing_other_
     signed["artifacts"].as_array_mut().unwrap().push(serde_json::json!({
         "app":"editor", "os":"linux", "arch":std::env::consts::ARCH, "file":"editor", "sha256":hex::encode(Sha256::digest(&replacement)),
     }));
-    let contents = serde_json::to_vec(&signed).unwrap();
+    signed.as_object_mut().unwrap().remove("ml_dsa_65");
+    let contents = sealer()
+        .seal(&serde_json::to_vec(&signed).unwrap())
+        .unwrap();
     fs::write(manifest, &contents).unwrap();
     fs::write(
         release.join("release.json.sig"),

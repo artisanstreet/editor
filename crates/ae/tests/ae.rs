@@ -11,6 +11,14 @@ use std::path::Path;
 use std::process::{Command, Output};
 use test_support::sandbox::{artisan_install, artisan_street, isolate};
 
+#[expect(
+    clippy::unwrap_used,
+    reason = "a test fixture; a failure fails the test"
+)]
+fn sealer() -> release_signature::Signer {
+    release_signature::Signer::from_seed(&[9; 32]).unwrap()
+}
+
 fn ae() -> Command {
     Command::new(test_support::built_binary!("ae"))
 }
@@ -163,9 +171,10 @@ fn publish(dir: &Path, key: &SigningKey, version: &str) -> Vec<u8> {
         "artifacts": [{"app": carrier_app(), "os": std::env::consts::OS, "arch": std::env::consts::ARCH, "file": carrier_name(), "sha256": sha256}],
     })
     .to_string();
+    let manifest = sealer().seal(manifest.as_bytes()).unwrap();
     std::fs::write(dir.join("release.json"), &manifest).unwrap();
     let signature =
-        base64::engine::general_purpose::STANDARD.encode(key.sign(manifest.as_bytes()).to_bytes());
+        base64::engine::general_purpose::STANDARD.encode(key.sign(&manifest).to_bytes());
     std::fs::write(dir.join("release.json.sig"), signature).unwrap();
     carrier
 }
@@ -273,7 +282,8 @@ fn install(home: &Path, from: &Path, key: &SigningKey) -> Output {
         .env(
             "ARTISAN_RELEASE_PUBLIC_KEY_HEX",
             hex::encode(key.verifying_key().to_bytes()),
-        );
+        )
+        .env(release_signature::KEY_OVERRIDE, sealer().key().encoded());
     isolate(&mut command, home);
     command.output().unwrap()
 }

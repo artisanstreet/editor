@@ -58,6 +58,7 @@ fn run_ae(home: &Path, key: &SigningKey, args: &[&str]) -> Output {
             "ARTISAN_RELEASE_PUBLIC_KEY_HEX",
             hex::encode(key.verifying_key().to_bytes()),
         )
+        .env(release_signature::KEY_OVERRIDE, sealer().key().encoded())
         .output()
         .unwrap()
 }
@@ -151,9 +152,10 @@ fn publish_with_mac_editor(dir: &Path, key: &SigningKey, editor: &[u8]) {
         ],
     })
     .to_string();
+    let manifest = sealer().seal(manifest.as_bytes()).unwrap();
     std::fs::write(dir.join("release.json"), &manifest).unwrap();
     let signature =
-        base64::engine::general_purpose::STANDARD.encode(key.sign(manifest.as_bytes()).to_bytes());
+        base64::engine::general_purpose::STANDARD.encode(key.sign(&manifest).to_bytes());
     std::fs::write(dir.join("release.json.sig"), signature).unwrap();
 }
 
@@ -177,6 +179,7 @@ fn installing_the_editor_on_a_mac_hands_the_releases_installer_the_editor_from_i
             "ARTISAN_RELEASE_PUBLIC_KEY_HEX",
             hex::encode(key.verifying_key().to_bytes()),
         )
+        .env(release_signature::KEY_OVERRIDE, sealer().key().encoded())
         .env("ARTISAN_TEST_EDITOR", &handed)
         .output()
         .unwrap();
