@@ -1,0 +1,366 @@
+gives Record ⊎, Leaf ⊎, LeafKind ⊎, Context ⊎, Level ⊎, Spacing ⊎, Shape ⊎, records_of, leaf_count,
+    literal_record
+
+use std/data/map (Map)
+use std/data/map as maps
+use std/format/scan (text_between)
+use std/number/integer (larger, smaller)
+use api/media (Medium, medium_of)
+use markdown/events (Event, Said, Seen, Side, Tag)
+use markdown/reading (events_of)
+use std/text/text (repeat)
+use text/spacing (trimmed)
+
+Shape    = ParagraphShape ⊎ HeadingShape ℤ ⊎ CodeShape ⊎ HtmlShape ⊎ ListShape ⊎ TableShape
+Spacing  = Sibling {previous : Maybe Shape, current : Shape, in_item : Bool} ⊎ Between
+Level    = Level {source_start : ℤ, number : Maybe ℤ, task : Maybe Bool, first : Bool}
+Context  = Context {
+    lists : List Level,
+    quote_depth : ℤ,
+    table_sides : List Side,
+    table_source : Maybe ℤ,
+    spacing : List Spacing}
+LeafKind = Prose ⊎ Title ⊎ Code ⊎ Markup ⊎ Row Bool
+Leaf     = Leaf {from : ℤ, to : ℤ, context : ℤ, kind : LeafKind, events : List Seen}
+Record   = Record {leaf : Leaf, context : Context, table_continues : Bool}
+
+OpenList = OpenList {start : Maybe ℤ, source_start : ℤ, ordinal : ℤ}
+OpenItem = OpenItem {task : Maybe Bool, first : Bool, source_start : ℤ, previous : Maybe Shape}
+Active   = Active {leaf : Leaf, context : Context, is_implied : Bool}
+Build    = Build {
+    src : Array Byte,
+    lists : List OpenList,
+    items : List OpenItem,
+    sides : List Side,
+    table_source : Maybe ℤ,
+    quote_depth : ℤ,
+    previous : Maybe Shape,
+    spacing : List Spacing,
+    active : Maybe Active,
+    contexts : Map Context ℤ,
+    made : List (Leaf × Context)}
+
+most_pictures = 16
+
+literal_record : ℤ × ℤ → Record
+  from, to ↦ Record {
+      leaf = Leaf {
+          from,
+          to,
+          context = 0,
+          kind = Prose,
+          events = [Seen (Words (Here from to)) from to]},
+      context = Context {
+          lists = [],
+          quote_depth = 0,
+          table_sides = [],
+          table_source = None,
+          spacing = []},
+      table_continues = False}
+
+records_of : Text → Maybe (List Record)
+  t ↦ leaves_of t ▷ (Some made ↦ Some (recorded made None []); None ↦ None)
+
+leaf_count : Text → Maybe ℤ
+  t ↦ leaves_of t ▷ (Some made ↦ Some (#made); None ↦ None)
+
+recorded : List (Leaf × Context) × Maybe ℤ × List Record → List Record
+  [], _, found                         ↦ found
+  (leaf, context) ∷ rest, next, found  ↦ recorded rest context.table_source
+      (Record {
+              leaf = leaf {events = reverse leaf.events},
+              context,
+              table_continues = context.table_source ≠ None ∧ next = context.table_source} ∷ found)
+
+leaves_of : Text → Maybe (List (Leaf × Context))
+  t ↦ events_of t ▷ (
+      None      ↦ None;
+      Some seen ↦
+          fold seen
+              (Build {
+                  src = bytes t,
+                  lists = [],
+                  items = [],
+                  sides = [],
+                  table_source = None,
+                  quote_depth = 0,
+                  previous = None,
+                  spacing = [],
+                  active = None,
+                  contexts = maps.empty,
+                  made = []})
+              read_event
+          ▷ (b ↦ (b.active ▷ (None ↦ b; Some active ↦ finished b active)) ▷ (b ↦ Some b.made)))
+
+read_event : Build × Seen → Build
+  b, seen ↦ with_implied_closed b seen.event ▷ (b ↦ b.active ▷ (
+      Some active ↦ continued b active seen;
+      None        ↦ outside_read (with_empty_item b seen) seen))
+
+with_implied_closed : Build × Event → Build
+  b, event ↦ b.active ▷ (
+      None        ↦ b;
+      Some active ↦ active.is_implied ∧ is_boundary event ▷ (True ↦ finished b active; False ↦ b))
+
+is_boundary : Event → Bool
+  Started Paragraph    ↦ True
+  Started (Heading _)  ↦ True
+  Started (Fenced _)   ↦ True
+  Started Indented     ↦ True
+  Started HtmlBlock    ↦ True
+  Started (Listing _)  ↦ True
+  Started Quote        ↦ True
+  Started (Grid _)     ↦ True
+  Ended Entry          ↦ True
+  Rule                 ↦ True
+  _                    ↦ False
+
+finished : Build × Active → Build
+  b, active ↦ settled_items
+      (b {
+          active = None,
+          made = with_leaf b.src b.made
+              (active.is_implied ▷ (
+                  True  ↦ active.leaf ▷ (leaf ↦
+                      leaf {events = Seen (Ended Paragraph) leaf.from leaf.to ∷ leaf.events});
+                  False ↦ active.leaf))
+              active.context})
+
+settled_items : Build → Build
+  b ↦ b {items = map b.items (item ↦ item {first = False})}
+
+with_empty_item : Build × Seen → Build
+  b, Seen (Ended Entry) _ to  ↦ b.items ▷ (
+      OpenItem _ _ from None ∷ _ ↦ interned b ▷ (b, id, context ↦
+          settled_items
+              (b {
+                  made = (
+                          Leaf {
+                              from,
+                              to,
+                              context = id,
+                              kind = Prose,
+                              events = [
+                                  Seen (Ended Paragraph) from to,
+                                  Seen (Started Paragraph) from to]},
+                          context) ∷ b.made}));
+      _                          ↦ b)
+  b, _                        ↦ b
+
+interned : Build → Build × ℤ × Context
+  b ↦ Context {
+          lists = paired b.lists b.items [],
+          quote_depth = b.quote_depth,
+          table_sides = b.sides,
+          table_source = b.table_source,
+          spacing = reverse b.spacing}
+      ▷ (context ↦ known_context (b {spacing = []}) context)
+
+known_context : Build × Context → Build × ℤ × Context
+  b, context ↦ maps.find b.contexts context ▷ (
+      Some id ↦ (b, id, context);
+      None    ↦ maps.size b.contexts ▷ (id ↦
+          (b {contexts = maps.put b.contexts context id}, id, context)))
+
+paired : List OpenList × List OpenItem × List Level → List Level
+  list ∷ lists, item ∷ items, found  ↦ paired lists items
+      (Level {
+              source_start = list.source_start,
+              number = list.start ▷ (Some n ↦ Some (n + list.ordinal); None ↦ None),
+              task = item.task,
+              first = item.first} ∷ found)
+  _, _, found                        ↦ found
+
+outside_read : Build × Seen → Build
+  b, Seen event from to ↦ event ▷ (
+      Started (Listing start) ↦ spaced b ListShape ▷ (b ↦
+          b {lists = OpenList {start, source_start = from, ordinal = 0} ∷ b.lists});
+      Started Entry           ↦ b {
+          spacing = b.lists ▷ (
+              list ∷ _ ↦ list.ordinal > 0 ▷ (True ↦ Between ∷ b.spacing; False ↦ b.spacing);
+              []       ↦ b.spacing),
+          items =
+              OpenItem {task = None, first = True, source_start = from, previous = None} ∷ b.items};
+      Ended Entry             ↦ b {
+          items = without_first b.items,
+          lists = b.lists ▷ (list ∷ rest ↦ list {ordinal = list.ordinal + 1} ∷ rest; [] ↦ [])};
+      Ended (Listing _)       ↦ b {lists = without_first b.lists};
+      Started Quote           ↦ b {quote_depth = b.quote_depth + 1};
+      Ended Quote             ↦ b {quote_depth = larger 0 (b.quote_depth - 1)};
+      Started (Grid sides)    ↦ spaced b TableShape ▷ (b ↦ b {table_source = Some from, sides});
+      Ended (Grid _)          ↦ b {table_source = None, sides = []};
+      TaskMark ticked         ↦ b {items = with_task b.items ticked};
+      _                       ↦ leaf_of event ▷ (
+          None               ↦ b;
+          Some (kind, shape) ↦ begun b (Seen event from to) kind shape))
+
+without_first : ∀ A. List A → List A
+  _ ∷ rest  ↦ rest
+  []        ↦ []
+
+with_task : List OpenItem × Bool → List OpenItem
+  item ∷ rest, ticked  ↦ item {task = Some ticked} ∷ rest
+  [], _                ↦ []
+
+leaf_of : Event → Maybe (LeafKind × Maybe Shape)
+  Started (Heading level)  ↦ Some (Title, Some (HeadingShape level))
+  Started (Fenced _)       ↦ Some (Code, Some CodeShape)
+  Started Indented         ↦ Some (Code, Some CodeShape)
+  Started HtmlBlock        ↦ Some (Markup, Some HtmlShape)
+  Started GridHead         ↦ Some (Row True, None)
+  Started GridRow          ↦ Some (Row False, None)
+  Started Paragraph        ↦ Some (Prose, Some ParagraphShape)
+  Started Emphasis         ↦ Some (Prose, Some ParagraphShape)
+  Started Strong           ↦ Some (Prose, Some ParagraphShape)
+  Started (Link _ _ _ _)   ↦ Some (Prose, Some ParagraphShape)
+  Started (Image _ _ _ _)  ↦ Some (Prose, Some ParagraphShape)
+  Words _                  ↦ Some (Prose, Some ParagraphShape)
+  Coded _                  ↦ Some (Prose, Some ParagraphShape)
+  InlineHtml _             ↦ Some (Prose, Some ParagraphShape)
+  _                        ↦ None
+
+spaced : Build × Shape → Build
+  b, current ↦ b.items ▷ (
+      item ∷ rest ↦ b {
+          items = item {previous = Some current} ∷ rest,
+          spacing = Sibling {previous = item.previous, current, in_item = True} ∷ b.spacing};
+      []          ↦ b {
+          previous = Some current,
+          spacing = Sibling {previous = b.previous, current, in_item = False} ∷ b.spacing})
+
+begun : Build × Seen × LeafKind × Maybe Shape → Build
+  b, seen, kind, shape ↦
+      (shape ▷ (Some shape ↦ spaced b shape; None ↦ b)) ▷ (b ↦
+      interned b ▷ (b, id, context ↦
+      kind = Prose ∧ seen.event ≠ Started Paragraph ▷ (is_implied ↦
+      continued b
+          (Active {
+              leaf = Leaf {
+                  from = seen.from,
+                  to = seen.to,
+                  context = id,
+                  kind,
+                  events = is_implied ▷ (
+                      True  ↦ [Seen (Started Paragraph) seen.from seen.from];
+                      False ↦ [])},
+              context,
+              is_implied})
+          seen)))
+
+continued : Build × Active × Seen → Build
+  b, active, seen ↦
+      (seen.event ▷ (TaskMark ticked ↦ retasked b active ticked; _ ↦ (b, active))) ▷ (b, active ↦
+      active.leaf ▷ (leaf ↦
+      active {
+              leaf = leaf {
+                  from = smaller leaf.from seen.from,
+                  to = larger leaf.to seen.to,
+                  events = seen ∷ leaf.events}}
+          ▷ (active ↦ finishes seen.event leaf.kind ▷ (
+              True  ↦ finished b active;
+              False ↦ b {active = Some active}))))
+
+retasked : Build × Active × Bool → Build × Active
+  b, active, ticked ↦
+      active.context ▷ (context ↦
+      known_context (b {items = with_task b.items ticked})
+          (context {lists = last_ticked context.lists ticked})
+      ▷ (b, id, context ↦ (b, active {leaf = active.leaf ▷ (leaf ↦ leaf {context = id}), context})))
+
+last_ticked : List Level × Bool → List Level
+  [], _                 ↦ []
+  [level], ticked       ↦ [level {task = Some ticked}]
+  level ∷ rest, ticked  ↦ level ∷ last_ticked rest ticked
+
+finishes : Event × LeafKind → Bool
+  Ended Paragraph, Prose    ↦ True
+  Ended (Heading _), Title  ↦ True
+  Ended (Fenced _), Code    ↦ True
+  Ended Indented, Code      ↦ True
+  Ended HtmlBlock, Markup   ↦ True
+  Ended GridHead, Row True  ↦ True
+  Ended GridRow, Row False  ↦ True
+  _, _                      ↦ False
+
+with_leaf : Array Byte × List (Leaf × Context) × Leaf × Context → List (Leaf × Context)
+  src, (last, around) ∷ rest, next, context  ↦ joins src last around next context ▷ (
+      True  ↦ (
+              last {
+                  to = next.to,
+                  events = fold (without_first (reverse next.events))
+                      (Seen SoftBreak last.to next.from ∷ without_first last.events)
+                      (found, seen ↦ seen ∷ found)},
+              around) ∷ rest;
+      False ↦ (next, context) ∷ (last, around) ∷ rest)
+  _, [], next, context                       ↦ [(next, context)]
+
+joins : Array Byte × Leaf × Context × Leaf × Context → Bool
+  src, last, around, next, context ↦ last.to ≤ next.from
+      ∧ are_neighbours around context (trimmed (text_between src last.to next.from))
+      ∧ (pictures_in src next ▷ (count ↦
+          count > 0
+              ∧ (pictures_in src last ▷ (before ↦ before > 0 ∧ before + count ≤ most_pictures))))
+
+are_neighbours : Context × Context × Text → Bool
+  a, b, gap ↦ a.quote_depth = 0
+      ∧ b.quote_depth = 0
+      ∧ ((a.lists, b.lists) ▷ (
+          ([], [])         ↦ gap = "";
+          ([one], [other]) ↦ one = other
+              ∧ one.first
+              ∧ one.task = None
+              ∧ one.number = None
+              ∧ (gap = "-" ∨ gap = "*" ∨ gap = "+");
+          _                ↦ False))
+
+pictures_in : Array Byte × Leaf → ℤ
+  src, leaf ↦ leaf.kind = Prose ▷ (False ↦ 0; True ↦ pictures_on src (reverse leaf.events) 0 0)
+
+pictures_on : Array Byte × List Seen × ℤ × ℤ → ℤ
+  _, [], _, count                            ↦ count
+  src, Seen event _ _ ∷ rest, labels, count  ↦ event ▷ (
+      Started (Image _ destination _ _) ↦
+          picture_found src rest labels count (medium_of destination (Some Picture));
+      Started (Link _ destination _ _)  ↦
+          picture_found src rest labels count (medium_of destination None);
+      Ended (Image _ _ _ _)             ↦ pictures_on src rest (labels - 1) count;
+      Ended (Link _ _ _ _)              ↦ pictures_on src rest (labels - 1) count;
+      _                                 ↦ labels > 0 ∨ is_quiet src event ▷ (
+          True  ↦ pictures_on src rest labels count;
+          False ↦ 0))
+
+picture_found : Array Byte × List Seen × ℤ × ℤ × Maybe Medium → ℤ
+  src, rest, labels, count, medium ↦ labels > 0 ▷ (
+      True  ↦ pictures_on src rest (labels + 1) count;
+      False ↦ medium = Some Picture ∧ count < most_pictures ▷ (
+          True  ↦ pictures_on src rest 1 (count + 1);
+          False ↦ 0))
+
+is_quiet : Array Byte × Event → Bool
+  src, event ↦ event ▷ (
+      Words (Here from to) ↦ trimmed (text_between src from to) = "";
+      Words (Made t)       ↦ trimmed t = "";
+      Started Paragraph    ↦ True;
+      Started Emphasis     ↦ True;
+      Started Strong       ↦ True;
+      Ended Paragraph      ↦ True;
+      Ended Emphasis       ↦ True;
+      Ended Strong         ↦ True;
+      SoftBreak            ↦ True;
+      HardBreak            ↦ True;
+      _                    ↦ False)
+
+test leaf_count from "Artisan's Markdown index"
+  "a\n\n- b\n- c\n"                       ↦ Some 3
+  "|a|b|\n|-|-|\n|c|d|\n|e|\n"            ↦ Some 3
+  "![a](a.png)\n\n![b](b.png)\n"          ↦ Some 1
+  "![a](a.png)\n\ntext\n\n![b](b.png)\n"  ↦ Some 3
+  "- ![a](a.png)\n- ![b](b.png)\n"        ↦ Some 1
+  "1. ![a](a.png)\n2. ![b](b.png)\n"      ↦ Some 2
+  "- [x]\n- a\n"                          ↦ Some 2
+  "[a]: /u\n"                             ↦ Some 0
+
+law leaf_count
+  ∀ depth : 90‥100. leaf_count (repeat ">" depth ⧺ "a") = (depth < 96 ▷ (
+      True  ↦ Some 1;
+      False ↦ None))

@@ -1,0 +1,137 @@
+gives Target ⊎, label_from, raw_target, unescaped, entity_at
+
+use std/language/entities (named_character)
+use std/number/integer (smaller)
+use markdown/ground (Ground, is_blank, is_digit, is_plain, is_sign, line_break, past, seen, words)
+
+Target = Target {destination : Text, title : Text}
+
+most_label = 1000
+
+most_nested = 32
+
+label_from : Ground × ℤ × (ℤ → ℤ) → Maybe (ℤ × Text)
+  g, from, wrapped ↦ label_on g from from from 0 True "" wrapped
+
+label_on : Ground × ℤ × ℤ × ℤ × ℤ × Bool × Text × (ℤ → ℤ) → Maybe (ℤ × Text)
+  trust finishes
+  _, _, _, _, points, _, _, _                      ↦ None   when points ≥ most_label
+  g, from, at, mark, points, empty, done, wrapped  ↦ seen g at ▷ (
+      -1  ↦ None;
+      91  ↦ None;
+      93  ↦ empty ▷ (True ↦ None; False ↦ Some (at + 1, trimmed_label (done ⧺ words g mark at)));
+      124 ↦ label_on g from (at + 1) (at + 1) points False (done ⧺ words g mark (at - 1) ⧺ "|")
+          wrapped
+          when g.in_table ∧ at > from ∧ seen g (at - 1) = 92;
+      92  ↦ label_on g from (at + 2) (at + 2) (points + 1) False (done ⧺ words g mark at ⧺ "|")
+          wrapped
+          when g.in_table ∧ seen g (at + 1) = 124;
+      92  ↦ None when seen g (at + 1) = -1;
+      92  ↦ label_on g from (at + 2) mark (points + 2) False done wrapped
+          when is_sign (seen g (at + 1));
+      b   ↦ gaps_in g at 0 0 wrapped ▷ (end, width ↦ end < 0 ▷ (
+          True  ↦ None;
+          False ↦ width > 1 ▷ (
+              True  ↦ label_on g from end end (points + end - at) empty
+                  (done ⧺ words g mark at ⧺ " ") wrapped;
+              False ↦ label_on g from end mark (points + 1) empty done wrapped)))
+          when is_blank b;
+      b   ↦ label_on g from (at + 1) mark (b ≥ 128 ▷ (True ↦ points + 1; False ↦ points)) False done
+          wrapped)
+
+gaps_in : Ground × ℤ × ℤ × ℤ × (ℤ → ℤ) → ℤ × ℤ
+  trust finishes
+  g, at, width, breaks, wrapped  ↦ is_blank (seen g at) ▷ (
+      False ↦ (at, width);
+      True  ↦ line_break g at ▷ (
+          -1   ↦ gaps_in g (at + 1) (seen g at = 32 ▷ (True ↦ width + 1; False ↦ width + 2)) breaks
+              wrapped;
+          size ↦ breaks > 0 ▷ (
+              True  ↦ (-1, 0);
+              False ↦ wrapped (at + size) ▷ (next ↦ next < 0 ▷ (
+                  True  ↦ (-1, 0);
+                  False ↦ gaps_in g next (width + 2) 1 wrapped)))))
+
+trimmed_label : Text → Text
+  t ↦ label_ground t ▷ (g ↦ past g 0 is_trimmed ▷ (from ↦ words g from (last_kept g from g.stop)))
+
+label_ground : Text → Ground
+  t ↦ bytes t ▷ (src ↦ Ground {src, stop = #src, holders = [], in_table = False})
+
+is_trimmed : ℤ → Bool
+  b ↦ b = 32 ∨ b = 13 ∨ b = 10 ∨ b = 9
+
+last_kept : Ground × ℤ × ℤ → ℤ
+  g, from, to  ↦ last_kept g from (to - 1)   when to > from ∧ is_trimmed (seen g (to - 1))
+  _, _, to     ↦ to
+
+raw_target : Ground × ℤ → Maybe (ℤ × Text)
+  g, at ↦ seen g at = 60 ▷ (
+      True  ↦ pointed_end g (at + 1) ▷ (-1 ↦ None; end ↦ Some (end + 1, words g (at + 1) end));
+      False ↦ bare_end g at 0 ▷ (-1 ↦ None; end ↦ Some (end, words g at end)))
+
+pointed_end : Ground × ℤ → ℤ
+  trust finishes
+  g, from  ↦ past g from (b ↦ b ≠ 10 ∧ b ≠ 13 ∧ b ≠ 60 ∧ b ≠ 62 ∧ b ≠ 92) ▷ (at ↦ seen g at ▷ (
+      62 ↦ at;
+      92 ↦ pointed_end g (past_escape g at);
+      _  ↦ -1))
+
+past_escape : Ground × ℤ → ℤ
+  g, at ↦ is_sign (seen g (at + 1)) ▷ (True ↦ at + 2; False ↦ at + 1)
+
+bare_end : Ground × ℤ × ℤ → ℤ
+  trust finishes
+  g, from, depth  ↦ past g from (b ↦ b > 32 ∧ b ≠ 40 ∧ b ≠ 41 ∧ b ≠ 92) ▷ (at ↦ seen g at ▷ (
+      40 ↦ depth > most_nested ▷ (True ↦ -1; False ↦ bare_end g (at + 1) (depth + 1));
+      41 ↦ depth = 0 ▷ (True ↦ at; False ↦ bare_end g (at + 1) (depth - 1));
+      92 ↦ bare_end g (past_escape g at) depth;
+      _  ↦ depth = 0 ▷ (True ↦ at; False ↦ -1)))
+
+unescaped : Text × Bool → Text
+  t, in_table ↦ label_ground t ▷ (g ↦ unescaped_on (g {in_table}) 0 0 "")
+
+unescaped_on : Ground × ℤ × ℤ × Text → Text
+  trust finishes
+  g, from, mark, done  ↦ past g from (b ↦ b ≠ 92 ∧ b ≠ 38 ∧ b ≠ 13) ▷ (at ↦ seen g at ▷ (
+      -1 ↦ done ⧺ words g mark g.stop;
+      92 ↦ unescaped_on g (at + 3) (at + 2) (done ⧺ words g mark at)
+          when g.in_table ∧ seen g (at + 1) = 92 ∧ seen g (at + 2) = 124;
+      92 ↦ is_sign (seen g (at + 1)) ▷ (
+          True  ↦ unescaped_on g (at + 2) (at + 1) (done ⧺ words g mark at);
+          False ↦ unescaped_on g (at + 1) mark done);
+      38 ↦ entity_at g at ▷ (
+          Some (end, value) ↦ unescaped_on g end end (done ⧺ words g mark at ⧺ value);
+          None              ↦ unescaped_on g (at + 1) mark done);
+      _  ↦ unescaped_on g (at + 1) (at + 1) (done ⧺ words g mark at)))
+
+entity_at : Ground × ℤ → Maybe (ℤ × Text)
+  g, at ↦ seen g (at + 1) = 35 ▷ (
+      True  ↦ seen g (at + 2) = 120 ∨ seen g (at + 2) = 88 ▷ (
+          True  ↦ number_at g (at + 3) 16 6;
+          False ↦ number_at g (at + 2) 10 7);
+      False ↦ past g (at + 1) is_plain ▷ (end ↦ seen g end = 59 ▷ (
+          False ↦ None;
+          True  ↦ named_character (words g (at + 1) end) ▷ (
+              Some value ↦ Some (end + 1, value);
+              None       ↦ None))))
+
+number_at : Ground × ℤ × ℤ × ℤ → Maybe (ℤ × Text)
+  g, from, base, most ↦ digits_on g from (smaller (from + most) g.stop) base 0 ▷ (end, n ↦
+      end > from ∧ seen g end = 59 ▷ (True ↦ Some (end + 1, letter n); False ↦ None))
+
+digits_on : Ground × ℤ × ℤ × ℤ × ℤ → ℤ × ℤ
+  g, at, end, base, n  ↦ digits_on g (at + 1) end base (n * base + digit (seen g at))
+      when at < end ∧ digit (seen g at) < base
+  _, at, _, _, n       ↦ (at, n)
+
+digit : ℤ → ℤ
+  b  ↦ b - 48   when is_digit b
+  b  ↦ b - 87   when b ∈ 97‥102
+  b  ↦ b - 55   when b ∈ 65‥70
+  _  ↦ 99
+
+letter : ℤ → Text
+  n  ↦ text (scalar n)   when n ∈ 1‥0xd7ff
+  n  ↦ text (scalar n)   when n ∈ 0xe000‥0x10ffff
+  _  ↦ "\u{fffd}"

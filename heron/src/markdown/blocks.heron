@@ -1,0 +1,616 @@
+gives Block ⊎, Cells ⊎, Document ⊎, read_blocks
+
+use std/data/map (Map)
+use std/data/map as maps
+use std/number/integer (larger)
+use std/text/text (holds)
+use std/text/unicode (folded)
+use markdown/events (Event, Said, Side, Tag)
+use markdown/ground (
+    Ground, Holder, Line, Marker, after_quote, back_over, is_at_end, is_blank, is_digit, is_gap,
+    line_at, line_break, marker_at, next_line, past, past_blank, past_spaces, rule_end, seen,
+    spaces, task_at, walked, words)
+use markdown/html (html_closer, is_block_html, is_lone_tag)
+use markdown/pieces (
+    Ending, Mode, Piece, Read, What, column_count, read_line, table_sides, with_plain)
+use markdown/targets (Target, label_from, raw_target, unescaped)
+
+Block    = Quoted {from : ℤ, to : ℤ, inside : List Block}
+         ⊎ Series {from : ℤ, to : ℤ, is_tight : Bool, number : Maybe ℤ, entries : List Block}
+         ⊎ Entered {from : ℤ, to : ℤ, indent : ℤ, inside : List Block}
+         ⊎ Leaf {from : ℤ, to : ℤ, tag : Tag, pieces : List Piece}
+         ⊎ Table {from : ℤ, to : ℤ, sides : List Side, rows : List Cells}
+         ⊎ Lone {from : ℤ, to : ℤ, event : Event}
+Cells    = Cells {from : ℤ, to : ℤ, cells : List Piece}
+Document = Document {blocks : List Block, targets : Map Text Target}
+
+Frame = Frame {holder : Holder, from : ℤ, inside : List Block}
+State = State {
+    src : Array Byte,
+    frames : List Frame,
+    begun : Maybe ℤ,
+    was_blank : Bool,
+    targets : Map Text Target}
+
+most_missing_cells = 2^18
+
+read_blocks : Text → Document
+  t ↦
+      bytes t ▷ (src ↦
+      each_block
+          (State {
+              src,
+              frames = [Frame {holder = Page, from = 0, inside = []}],
+              begun = None,
+              was_blank = False,
+              targets = maps.empty})
+          0
+      ▷ (s ↦
+          popped_all s (#src) ▷ (s ↦
+          Document {blocks = reverse (top s).inside, targets = s.targets})))
+
+top : State → Frame
+  s ↦ s.frames ▷ (f ∷ _ ↦ f; [] ↦ Frame {holder = Page, from = 0, inside = []})
+
+bare_ground : State → Ground
+  s ↦ Ground {src = s.src, stop = #s.src, holders = [], in_table = False}
+
+ground : State → Ground
+  s ↦ Ground {
+      src = s.src,
+      stop = #s.src,
+      holders = fold s.frames [] (found, f ↦ f.holder ∷ found),
+      in_table = False}
+
+with_block : State × Block → State
+  s, block ↦ s.frames ▷ (f ∷ rest ↦ s {frames = f {inside = block ∷ f.inside} ∷ rest}; [] ↦ s)
+
+pushed : State × Holder × ℤ → State
+  s, holder, from ↦ s {frames = Frame {holder, from, inside = []} ∷ s.frames}
+
+popped : State × ℤ → State
+  s, to ↦ s.frames ▷ (
+      f ∷ rest ↦ s {frames = rest} ▷ (below ↦ f.holder ▷ (
+          Page        ↦ s;
+          Quotation   ↦ with_block below (Quoted {from = f.from, to, inside = reverse f.inside});
+          Item indent ↦ with_block below (Entered {
+              from = f.from,
+              to,
+              indent,
+              inside = reverse f.inside});
+          Listed is_tight _ mark number ↦
+              with_block (is_tight ▷ (True ↦ below {begun = None}; False ↦ below)) (Series {
+                  from = f.from,
+                  to,
+                  is_tight,
+                  number = mark = 46 ∨ mark = 41 ▷ (True ↦ Some number; False ↦ None),
+                  entries = reverse f.inside})));
+      []       ↦ s)
+
+popped_all : State × ℤ → State
+  trust finishes
+  s, to  ↦ (top s).holder ▷ (Page ↦ s; _ ↦ popped_all (popped s to) to)
+
+popped_by : State × ℤ × ℤ → State
+  shrinks _, left, _ ↦ left
+  s, left, _   ↦ s   when left ≤ 0
+  s, left, to  ↦ popped_by (popped s to) (left - 1) to
+
+each_block : State × ℤ → State
+  trust finishes
+  s, at  ↦ s   when at ≥ #s.src
+  s, at  ↦ block_at s at ▷ (s, next ↦ each_block s next)
+
+block_at : State × ℤ → State × ℤ
+  s, from ↦ noted (bare_ground s) (reverse s.frames) (line_at from) [] ▷ (line, frames, extra ↦
+      containers (popped_by (s {frames}) extra from) from line)
+
+noted : Ground × List Frame × Line × List Frame → Line × List Frame × ℤ
+  _, [], line, done        ↦ (line, done, 0)
+  g, f ∷ rest, line, done  ↦ f.holder ▷ (
+      Page        ↦ noted g rest line (f ∷ done);
+      Listed tight empty mark number ↦ is_at_end g line ▷ (
+          False ↦ noted g rest line (f {holder = Listed tight False mark number} ∷ done);
+          True  ↦ empty ∧ line.left = 0 ▷ (
+              True  ↦ (line, fold (f ∷ rest) done (found, f ↦ f ∷ found), 0);
+              False ↦ noted g rest line (f {holder = Listed tight True mark number} ∷ done)));
+      Quotation   ↦ spaces g line 3 ▷ (moved, _ ↦ after_quote g moved ▷ (
+          Some inside ↦ noted g rest inside (f ∷ done);
+          None        ↦ left_over (f ∷ rest) line done));
+      Item indent ↦ spaces g line indent ▷ (moved, short ↦ short = 0 ∨ is_at_end g moved ▷ (
+          True  ↦ noted g rest moved (f ∷ done);
+          False ↦ left_over (f ∷ rest) line done)))
+
+left_over : List Frame × Line × List Frame → Line × List Frame × ℤ
+  rest, line, done ↦ (line, fold rest done (found, f ↦ freshened f ∷ found), #rest)
+
+freshened : Frame → Frame
+  f ↦ f.holder ▷ (Listed tight _ mark number ↦ f {holder = Listed tight False mark number}; _ ↦ f)
+
+containers : State × ℤ × Line → State × ℤ
+  trust finishes
+  s, from, line  ↦
+      bare_ground s ▷ (g ↦
+      spaces g line 4 ▷ (moved, short ↦ short = 0 ▷ (
+          True  ↦ inside_read s (ground s) from line;
+          False ↦ marker_at g moved (4 - short) ▷ (
+              Some found ↦ entry_read s g from found (moved.at - 4 + short);
+              None       ↦ after_quote g moved ▷ (
+                  Some inside ↦
+                      containers (pushed (list_finished s from) Quotation moved.at) from inside;
+                  None        ↦ inside_read s (ground s) from line)))))
+
+entry_read : State × Ground × ℤ × Marker × ℤ → State × ℤ
+  trust finishes
+  s, g, from, Marker mark number indent line, start  ↦
+      pushed (list_continued s start mark number) (Item indent) start ▷ (s ↦
+          past_blank g line.at ▷ (
+              -1   ↦ task_at g line ▷ (
+                  None                  ↦ containers s from line;
+                  Some (ticked, inside) ↦ past_blank g inside.at ▷ (
+                      -1   ↦ paragraph s (past_spaces g inside).at [Piece (Simple (TaskMark ticked))
+                          line.at inside.at];
+                      next ↦ (
+                          with_block s
+                                  (Lone {from = line.at, to = inside.at, event = TaskMark ticked})
+                              ▷ (s ↦ s {begun = Some next}),
+                          next)));
+              next ↦ (s {begun = Some next}, next)))
+
+inside_read : State × Ground × ℤ × Line → State × ℤ
+  s, g, from, line ↦ past_blank g line.at ▷ (
+      -1   ↦ spaces g line 4 ▷ (moved, short ↦ short = 0 ▷ (
+          True  ↦ indented (list_finished s from) moved.at moved.left;
+          False ↦ leaf_read s g from moved line.left (4 - short)));
+      next ↦ (blank_read s, next))
+
+blank_read : State → State
+  s ↦ s.frames ▷ (
+      f ∷ rest ↦ f.holder ▷ (
+          Quotation ↦ s;
+          Item _    ↦ s.begun ▷ (
+              Some _ ↦ s {frames = f {holder = Item 0} ∷ rest, was_blank = True};
+              None   ↦ s {was_blank = True});
+          _         ↦ s {was_blank = True});
+      []       ↦ s {was_blank = True})
+
+leaf_read : State × Ground × ℤ × Line × ℤ × ℤ → State × ℤ
+  s, g, from, line, held, indent ↦ line.at ▷ (at ↦ seen g at ▷ (
+      60 ↦ html_closer g (at + 1) ▷ (
+          ""     ↦ is_block_html g (at + 1) ∨ is_lone_tag g at ▷ (
+              True  ↦ loose_html (list_finished s from) at (larger held indent);
+              False ↦ worded s g from line);
+          closer ↦ closed_html (list_finished s from) at closer (larger held indent));
+      35 ↦ heading_size g at ▷ (
+          0     ↦ worded s g from line;
+          level ↦ heading (list_finished s from) g at level);
+      b  ↦ fence_size g at ▷ (
+          0    ↦ worded s g from line;
+          size ↦ fenced (list_finished s from) g at indent b size)
+          when b = 96 ∨ b = 126;
+      _  ↦ rule_end g at ▷ (is_rule, end ↦ is_rule ▷ (
+          True  ↦
+              (with_block (list_finished s from) (Lone {from = at, to = end, event = Rule}), end);
+          False ↦ worded s g from line))))
+
+heading_size : Ground × ℤ → ℤ
+  g, at ↦ past g at (b ↦ b = 35) ▷ (end ↦
+      end - at ∈ 1‥6 ∧ (end = g.stop ∨ is_blank (seen g end)) ▷ (True ↦ end - at; False ↦ 0))
+
+fence_size : Ground × ℤ → ℤ
+  g, at ↦
+      seen g at ▷ (mark ↦
+      past g at (b ↦ b = mark) ▷ (end ↦
+          (mark = 96 ∨ mark = 126)
+                  ∧ end - at ≥ 3
+                  ∧ (mark = 126 ∨ seen g (past g end (b ↦ b ≠ 96 ∧ b ≠ 10)) ≠ 96)
+              ▷ (True ↦ end - at; False ↦ 0)))
+
+underline_at : Ground × ℤ → Maybe (ℤ × ℤ)
+  g, at ↦ seen g at ▷ (mark ↦ mark = 61 ∨ mark = 45 ▷ (
+      False ↦ None;
+      True  ↦ past_blank g (past g at (b ↦ b = mark)) ▷ (
+          -1  ↦ None;
+          end ↦ Some (end, mark = 61 ▷ (True ↦ 1; False ↦ 2)))))
+
+interrupts : Ground × ℤ × Bool → Bool
+  g, at, fits ↦ interrupts_plainly g at fits ∨ starts_table g at
+
+interrupts_plainly : Ground × ℤ × Bool → Bool
+  g, at, fits ↦ line_break g at ≥ 0
+      ∨ (rule_end g at ▷ (is_rule, _ ↦ is_rule))
+      ∨ heading_size g at > 0
+      ∨ fence_size g at > 0
+      ∨ seen g at = 62
+      ∨ starts_entry g at fits
+      ∨ seen g at = 60 ∧ (html_closer g (at + 1) ≠ "" ∨ is_block_html g (at + 1))
+
+starts_entry : Ground × ℤ × Bool → Bool
+  g, at, fits ↦ seen g at ▷ (
+      b ↦ entry_after g (at + 1) True fits when b = 45 ∨ b = 43 ∨ b = 42;
+      b ↦ number_over g at (at + 9) 0 ▷ (end, n ↦ seen g end = 46 ∨ seen g end = 41 ▷ (
+          True  ↦ entry_after g (end + 1) (n = 1) fits;
+          False ↦ False))
+          when is_digit b;
+      _ ↦ False)
+
+number_over : Ground × ℤ × ℤ × ℤ → ℤ × ℤ
+  g, at, most, n  ↦ number_over g (at + 1) most (n * 10 + seen g at - 48)
+      when at < most ∧ is_digit (seen g at)
+  _, at, _, n     ↦ (at, n)
+
+entry_after : Ground × ℤ × Bool × Bool → Bool
+  g, at, is_first, fits ↦ (seen g at = 32 ∨ seen g at = 9 ∨ line_break g at ≥ 0)
+      ∧ (¬ fits ∨ g.in_table ∨ is_first ∧ past_blank g at < 0)
+
+starts_table : Ground × ℤ → Bool
+  g, at ↦ seen g at = 124
+      ∧ (pipes_over g at False 0 at ▷ (end, pipes, last ↦
+          end < g.stop
+              ∧ (walked g g.holders (line_at (end + line_break g end)) ▷ (line, fits ↦
+                  fits
+                      ∧ (table_sides g line.at ▷ (
+                          Some (_, sides) ↦ #sides = column_count g at pipes last;
+                          None            ↦ False))))))
+
+pipes_over : Ground × ℤ × Bool × ℤ × ℤ → ℤ × ℤ × ℤ
+  shrinks g, at, _, _, _ ↦ g.stop - at
+  g, at, _, pipes, last        ↦ (at, pipes, last)   when at ≥ g.stop
+  g, at, escaped, pipes, last  ↦ seen g at ▷ (
+      92  ↦ pipes_over g (at + 1) True pipes last;
+      124 ↦ pipes_over g (at + 1) False (pipes + 1) at when ¬ escaped;
+      b   ↦ (at, pipes, last) when b = 10 ∨ b = 13;
+      _   ↦ pipes_over g (at + 1) False pipes last)
+
+empty_finished : State → State
+  s ↦ s.begun ▷ (
+      None    ↦ s;
+      Some at ↦ (s.was_blank ∧ is_item (top s) ▷ (True ↦ popped s at; False ↦ s)) ▷ (s ↦
+          s {begun = None}))
+
+is_item : Frame → Bool
+  f ↦ f.holder ▷ (Item _ ↦ True; _ ↦ False)
+
+list_finished : State × ℤ → State
+  s, at ↦
+      empty_finished s ▷ (s ↦
+      (is_list (top s) ▷ (True ↦ popped s at; False ↦ s)) ▷ (s ↦ s.was_blank ▷ (
+          False ↦ s;
+          True  ↦ (s.frames ▷ (
+              f ∷ below ∷ rest ↦ s {frames = f ∷ loosened below ∷ rest, was_blank = False};
+              _                ↦ s {was_blank = False})))))
+
+is_list : Frame → Bool
+  f ↦ f.holder ▷ (Listed _ _ _ _ ↦ True; _ ↦ False)
+
+loosened : Frame → Frame
+  f ↦ f.holder ▷ (Listed _ empty mark number ↦ f {holder = Listed False empty mark number}; _ ↦ f)
+
+list_continued : State × ℤ × ℤ × ℤ → State
+  s, start, mark, number ↦ empty_finished s ▷ (s ↦ s.frames ▷ (
+      f ∷ rest ↦ f.holder ▷ (
+          Listed _ _ before _ ↦ before = mark ▷ (
+              True  ↦ s.was_blank ▷ (
+                  True  ↦ s {frames = loosened f ∷ rest, was_blank = False};
+                  False ↦ s);
+              False ↦ list_begun (list_finished s start) start mark number);
+          Page                ↦ list_begun s start mark number;
+          _                   ↦ list_begun (list_finished s start) start mark number);
+      []       ↦ list_begun s start mark number))
+
+list_begun : State × ℤ × ℤ × ℤ → State
+  s, start, mark, number ↦ pushed (s {was_blank = False})
+      (Listed {is_tight = True, was_empty = False, mark, number}) start
+
+with_leaf : State × ℤ × ℤ × Tag × List Piece → State
+  s, from, to, tag, pieces ↦ with_block s (Leaf {from, to, tag, pieces = reverse pieces})
+
+held_space : List Piece × ℤ × ℤ → List Piece
+  pieces, held, at ↦ held ▷ (
+      1 ↦ Piece (Simple (Words (Made " "))) at at ∷ pieces;
+      2 ↦ Piece (Simple (Words (Made "  "))) at at ∷ pieces;
+      3 ↦ Piece (Simple (Words (Made "   "))) at at ∷ pieces;
+      _ ↦ pieces)
+
+html_row : Ground × List Piece × ℤ × ℤ × ℤ → List Piece
+  g, pieces, held, from, to ↦ held_space pieces held from ▷ (pieces ↦ seen g (to - 2) = 13 ▷ (
+      True  ↦ raw_html (to - 1) to ∷ raw_html from (to - 2) ∷ pieces;
+      False ↦ raw_html from to ∷ pieces))
+
+raw_html : ℤ × ℤ → Piece
+  from, to ↦ Piece (Simple (Html (Here from to))) from to
+
+code_row : Ground × List Piece × ℤ × ℤ × ℤ → List Piece
+  g, pieces, held, from, to ↦ held_space pieces held from ▷ (pieces ↦ seen g (to - 2) = 13 ▷ (
+      True  ↦ with_plain (with_plain pieces from (to - 2)) (to - 1) to;
+      False ↦ with_plain pieces from to))
+
+closed_html : State × ℤ × Text × ℤ → State × ℤ
+  s, from, closer, held ↦ html_until s (ground s) from from closer held []
+
+html_until : State × Ground × ℤ × ℤ × Text × ℤ × List Piece → State × ℤ
+  trust finishes
+  s, g, start, from, closer, held, pieces  ↦
+      next_line g from ▷ (next ↦
+      html_row g pieces held from next ▷ (pieces ↦
+      walked g g.holders (line_at next) ▷ (line, fits ↦
+          ¬ fits ∨ holds (words g from next) closer ▷ (
+              True  ↦ (with_leaf s start next HtmlBlock pieces, next);
+              False ↦ line.at = g.stop ▷ (
+                  True  ↦ (with_leaf s start line.at HtmlBlock pieces, next);
+                  False ↦ html_until s g start line.at closer line.left pieces)))))
+
+loose_html : State × ℤ × ℤ → State × ℤ
+  s, from, held ↦ html_to_blank s (ground s) from from held []
+
+html_to_blank : State × Ground × ℤ × ℤ × ℤ × List Piece → State × ℤ
+  trust finishes
+  s, g, start, from, held, pieces  ↦
+      next_line g from ▷ (next ↦
+      html_row g pieces held from next ▷ (pieces ↦
+      walked g g.holders (line_at next) ▷ (line, fits ↦ ¬ fits ∨ is_at_end g line ▷ (
+          True  ↦ (with_leaf s start next HtmlBlock pieces, next);
+          False ↦ past_blank g line.at ≥ 0 ▷ (
+              True  ↦ (with_leaf s start line.at HtmlBlock pieces, next);
+              False ↦ html_to_blank s g start line.at line.left pieces)))))
+
+Kept = Kept {end : ℤ, pieces : List Piece}
+
+indented : State × ℤ × ℤ → State × ℤ
+  s, from, held ↦
+      code_on (s {was_blank = False}) (ground s) from from held [] (Kept {end = 0, pieces = []})
+
+code_on : State × Ground × ℤ × ℤ × ℤ × List Piece × Kept → State × ℤ
+  trust finishes
+  s, g, start, from, held, pieces, kept  ↦
+      next_line g from ▷ (next ↦
+      code_row g pieces held from next ▷ (pieces ↦
+      (s.was_blank ▷ (True ↦ kept; False ↦ Kept {end = next, pieces})) ▷ (kept ↦
+      walked g g.holders (line_at next) ▷ (line, fits ↦
+      spaces g line 4 ▷ (moved, short ↦
+          fits ∧ (short = 0 ∨ is_at_end g moved) ∧ moved.at < g.stop ▷ (
+              True  ↦ code_on (s {was_blank = past_blank g moved.at ≥ 0}) g start moved.at
+                  moved.left pieces kept;
+              False ↦ (with_leaf s start kept.end Indented kept.pieces, next)))))))
+
+fenced : State × Ground × ℤ × ℤ × ℤ × ℤ → State × ℤ
+  s, _, at, indent, mark, size ↦
+      ground s ▷ (g ↦
+      past g (at + size) is_gap ▷ (from ↦
+      next_line g from ▷ (next ↦
+      Fenced (unescaped (words g from (back_over g from next is_blank)) False) ▷ (tag ↦
+      fence_on s g (Fence {start = at, tag, indent, mark, size}) next []))))
+
+Fence = Fence {start : ℤ, tag : Tag, indent : ℤ, mark : ℤ, size : ℤ}
+
+fence_on : State × Ground × Fence × ℤ × List Piece → State × ℤ
+  trust finishes
+  s, g, fence, from, pieces  ↦ walked g g.holders (line_at from) ▷ (line, fits ↦ fits ▷ (
+      False ↦ (with_leaf s fence.start from fence.tag pieces, from);
+      True  ↦ spaces g line fence.indent ▷ (line, _ ↦ fence_closed g line fence ▷ (
+          -1  ↦ next_line g line.at ▷ (next ↦
+              fence_on s g fence next (code_row g pieces line.left line.at next));
+          end ↦ (
+              with_leaf s fence.start end fence.tag pieces,
+              past_blank g end ▷ (-1 ↦ end; next ↦ next))))))
+
+fence_closed : Ground × Line × Fence → ℤ
+  g, line, fence ↦ spaces g line (4 - fence.indent) ▷ (moved, short ↦ short = 0 ▷ (
+      True  ↦ -1;
+      False ↦ moved.at ≥ g.stop ▷ (
+          True  ↦ g.stop;
+          False ↦ past g moved.at (b ↦ b = fence.mark) ▷ (end ↦ end - moved.at < fence.size ▷ (
+              True  ↦ -1;
+              False ↦ past g end (b ↦ b = 32) ▷ (end ↦ line_break g end ≥ 0 ▷ (
+                  True  ↦ end;
+                  False ↦ -1)))))))
+
+heading : State × Ground × ℤ × ℤ → State × ℤ
+  s, g, start, level ↦ line_break g (start + level) ▷ (
+      -1   ↦
+          past g (start + level) is_gap ▷ (from ↦
+          read_line g from Flowing [] ▷ (Read next ending pieces ↦
+          (ending ▷ (Broken (Piece Slash at end) ↦ with_plain pieces at end; _ ↦ pieces))
+          ▷ (pieces ↦
+              (with_leaf s start next (Heading level) (without_closer g from next pieces), next))));
+      size ↦ (with_leaf s start (start + level + size) (Heading level) [], start + level + size))
+
+without_closer : Ground × ℤ × ℤ × List Piece → List Piece
+  g, from, to, pieces ↦ pieces ▷ (
+      []          ↦ [];
+      last ∷ rest ↦
+          back_over g from to (b ↦ b = 10 ∨ b = 13 ∨ b = 32) ▷ (end ↦
+          back_over g from end (b ↦ b = 35) ▷ (closer ↦ closer = from ▷ (
+              True  ↦ [];
+              False ↦
+                  back_over g from closer (b ↦ b = 32) ▷ (before ↦
+                  (before < closer ▷ (True ↦ before; False ↦ end)) ▷ (end ↦ end = from ▷ (
+                      True  ↦ [];
+                      False ↦ last {to = end} ∷ rest)))))))
+
+worded : State × Ground × ℤ × Line → State × ℤ
+  trust finishes
+  s, g, from, line  ↦ target_at g line.at ▷ (
+      None                     ↦ paragraph s line.at [];
+      Some (end, name, target) ↦
+          folded name ▷ (key ↦
+          s {
+                  targets = maps.has s.targets key ▷ (
+                      True  ↦ s.targets;
+                      False ↦ maps.put s.targets key target)}
+              ▷ (s ↦ past_blank g end ▷ (
+                  -1   ↦ (list_finished s from, end);
+                  next ↦ next_worded g next ▷ (
+                      Some line ↦ worded s g next line;
+                      None      ↦ (list_finished s from, next))))))
+
+next_worded : Ground × ℤ → Maybe Line
+  g, from ↦
+      walked g g.holders (line_at from) ▷ (line, fits ↦
+      spaces g line 4 ▷ (moved, short ↦
+          short > 0 ∧ interrupts g moved.at fits ∨ past_blank g moved.at ≥ 0 ▷ (
+              True  ↦ None;
+              False ↦ Some (past_spaces g moved))))
+
+target_at : Ground × ℤ → Maybe (ℤ × Text × Target)
+  g, start ↦ seen g start = 91 ▷ (
+      False ↦ None;
+      True  ↦ label_from g (start + 1) (at ↦ label_wrapped g at) ▷ (
+          None            ↦ None;
+          Some (at, name) ↦ seen g at = 58 ▷ (
+              False ↦ None;
+              True  ↦ definition_at g (at + 1) ▷ (
+                  Some (end, target) ↦ Some (end, name, target);
+                  None               ↦ None))))
+
+label_wrapped : Ground × ℤ → ℤ
+  g, at ↦
+      walked g g.holders (line_at at) ▷ (line, fits ↦
+      spaces g line 4 ▷ (moved, short ↦ short = 0 ▷ (
+          True  ↦ moved.at;
+          False ↦ interrupts g moved.at fits ∨ fits ∧ underline_at g moved.at ≠ None ▷ (
+              True  ↦ -1;
+              False ↦ moved.at))))
+
+target_gap : Ground × ℤ × ℤ → Maybe (ℤ × ℤ)
+  trust finishes
+  g, from, breaks  ↦ past g from is_gap ▷ (at ↦ line_break g at ▷ (
+      -1   ↦ Some (at, breaks);
+      size ↦ breaks > 0 ▷ (
+          True  ↦ None;
+          False ↦ target_wrapped g (at + size) ▷ (-1 ↦ None; next ↦ target_gap g next 1))))
+
+target_wrapped : Ground × ℤ → ℤ
+  g, at ↦
+      walked g g.holders (line_at at) ▷ (line, fits ↦
+      spaces g line 4 ▷ (moved, short ↦
+          short > 0 ∧ (interrupts g moved.at fits ∨ underline_at g moved.at ≠ None) ▷ (
+              True  ↦ -1;
+              False ↦ moved.at)))
+
+definition_at : Ground × ℤ → Maybe (ℤ × Target)
+  g, start ↦ target_gap g start 0 ▷ (
+      None         ↦ None;
+      Some (at, _) ↦ raw_target g at ▷ (
+          None             ↦ None;
+          Some (end, name) ↦ end = at ▷ (
+              True  ↦ None;
+              False ↦ unescaped name False ▷ (destination ↦ with_title g end destination))))
+
+with_title : Ground × ℤ × Text → Maybe (ℤ × Target)
+  g, end, destination ↦ Target {destination, title = ""} ▷ (bare ↦ target_gap g end 0 ▷ (
+      None              ↦ Some (end, bare);
+      Some (at, breaks) ↦ at = end ∧ breaks = 0 ∧ end < g.stop ▷ (
+          True  ↦ None;
+          False ↦ titled g at ▷ (
+              Some (last, title) ↦ Some (last, bare {title = unescaped title False});
+              None               ↦ breaks > 0 ∨ end = g.stop ▷ (
+                  True  ↦ Some (end, bare);
+                  False ↦ None)))))
+
+titled : Ground × ℤ → Maybe (ℤ × Text)
+  g, at ↦ (seen g at ▷ (39 ↦ 39; 34 ↦ 34; 40 ↦ 41; _ ↦ -2)) ▷ (
+      -2     ↦ None;
+      closer ↦ title_on g closer (at + 1) (at + 1) "" ▷ (
+          Some (end, title) ↦ past_blank g end ≥ 0 ▷ (True ↦ Some (end, title); False ↦ None);
+          None              ↦ None))
+
+title_on : Ground × ℤ × ℤ × ℤ × Text → Maybe (ℤ × Text)
+  trust finishes
+  g, closer, from, mark, done  ↦
+      past g from (b ↦ b ≠ closer ∧ b ≠ 10 ∧ b ≠ 13 ∧ b ≠ 92 ∧ (b ≠ 40 ∨ closer ≠ 41)) ▷ (at ↦
+          seen g at ▷ (
+              -1 ↦ None;
+              92 ↦ seen g (at + 1) ▷ (b ↦ b = -1 ∨ b = 10 ∨ b = 13 ▷ (
+                  True  ↦ title_on g closer (at + 1) mark done;
+                  False ↦ title_on g closer (at + 2) mark done));
+              b  ↦ title_wrapped g (at + line_break g at) ▷ (
+                  -1   ↦ None;
+                  next ↦ title_on g closer next next (done ⧺ words g mark at ⧺ "\n"))
+                  when b = 10 ∨ b = 13;
+              b  ↦ b = closer ▷ (True ↦ Some (at + 1, done ⧺ words g mark at); False ↦ None)))
+
+title_wrapped : Ground × ℤ → ℤ
+  g, at ↦ target_wrapped g at ▷ (
+      -1   ↦ -1;
+      next ↦ (past_spaces g (line_at next)).at ▷ (next ↦ past_blank g next ≥ 0 ▷ (
+          True  ↦ -1;
+          False ↦ next)))
+
+paragraph : State × ℤ × List Piece → State × ℤ
+  s, start, pieces ↦
+      list_finished s start ▷ (s ↦ paragraph_on s (ground s) start start Scanning pieces)
+
+paragraph_on : State × Ground × ℤ × ℤ × Mode × List Piece → State × ℤ
+  trust finishes
+  s, g, start, from, mode, pieces  ↦ read_line g from mode pieces ▷ (Read next ending pieces ↦
+      ending ▷ (
+          Headed sides ↦ table s g start from next sides;
+          Broken piece ↦ paragraph_wrapped s g start next pieces piece;
+          Open         ↦ (with_leaf s start next Paragraph pieces, next)))
+
+paragraph_wrapped : State × Ground × ℤ × ℤ × List Piece × Piece → State × ℤ
+  trust finishes
+  s, g, start, next, pieces, piece  ↦
+      walked g g.holders (line_at next) ▷ (line, fits ↦
+      spaces g line 4 ▷ (moved, short ↦
+          (short > 0 ∧ fits ▷ (True ↦ underline_at g moved.at; False ↦ None)) ▷ (
+              Some (end, level) ↦ (
+                  with_leaf s start end (Heading level) (piece.what ▷ (
+                      Slash ↦ with_plain pieces piece.from (piece.from + 1);
+                      _     ↦ trimmed g start pieces)),
+                  end);
+              None              ↦ past_spaces g moved ▷ (inside ↦
+                  short > 0 ∧ interrupts g moved.at fits ∨ is_at_end g inside ▷ (
+                      True  ↦ (with_leaf s start next Paragraph (with_slash pieces piece), next);
+                      False ↦ paragraph_on s g start inside.at Flowing (piece ∷ pieces))))))
+
+with_slash : List Piece × Piece → List Piece
+  pieces, piece ↦ piece.what ▷ (Slash ↦ with_plain pieces piece.from (piece.from + 1); _ ↦ pieces)
+
+trimmed : Ground × ℤ × List Piece → List Piece
+  g, start, pieces ↦ pieces ▷ (
+      last ∷ rest ↦ last {to = back_over g start last.to is_gap} ∷ rest;
+      []          ↦ [])
+
+table : State × Ground × ℤ × ℤ × ℤ × List Side → State × ℤ
+  s, g, start, head, body, sides ↦ cells_read g head (#sides) 0 ▷ (
+      None                     ↦ (s, body);
+      Some (first, _, missing) ↦ rows_on (g {in_table = True}) body (#sides) missing [first]
+          ▷ (rows, end ↦
+              (with_block s (Table {from = start, to = end, sides, rows = reverse rows}), end)))
+
+rows_on : Ground × ℤ × ℤ × ℤ × List Cells → List Cells × ℤ
+  trust finishes
+  g, from, count, missing, rows  ↦
+      walked g g.holders (line_at from) ▷ (line, fits ↦
+      past_spaces g line ▷ (line ↦ ¬ fits ∨ interrupts_plainly g line.at fits ▷ (
+          True  ↦ (rows, from);
+          False ↦ cells_read g line.at count missing ▷ (
+              Some (row, next, missing) ↦ rows_on g next count missing (row ∷ rows);
+              None                      ↦ (rows, from)))))
+
+cells_read : Ground × ℤ × ℤ × ℤ → Maybe (Cells × ℤ × ℤ)
+  g, start, count, missing ↦ cells_on g start 0 count [] ▷ (cells, found, end ↦
+      found = 0 ∨ missing + count - found > most_missing_cells ▷ (
+          True  ↦ None;
+          False ↦ Some (
+              Cells {from = start, to = end, cells = reverse (filled cells (count - found) end)},
+              end,
+              missing + larger (count - found) 0)))
+
+filled : List Piece × ℤ × ℤ → List Piece
+  shrinks _, left, _ ↦ left
+  cells, left, _   ↦ cells   when left ≤ 0
+  cells, left, at  ↦ filled (Piece (Nested GridCell []) at at ∷ cells) (left - 1) at
+
+cells_on : Ground × ℤ × ℤ × ℤ × List Piece → List Piece × ℤ × ℤ
+  trust finishes
+  g, from, found, count, cells  ↦
+      (seen g from = 124 ▷ (True ↦ from + 1; False ↦ from)) ▷ (start ↦
+      past g start is_gap ▷ (at ↦ line_break g at ▷ (
+          -1   ↦ read_line g at InRow [] ▷ (Read next _ pieces ↦
+              cells_on g next (found + 1) count (found < count ▷ (
+                  True  ↦ Piece (Nested GridCell (reverse pieces)) start next ∷ cells;
+                  False ↦ cells)));
+          size ↦ (cells, found, at + size))))

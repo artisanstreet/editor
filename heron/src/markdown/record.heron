@@ -1,0 +1,177 @@
+gives record_text
+
+use std/data/list (flat_map)
+use std/format/json (Json)
+use json (written)
+use markdown/events (Event, LinkKind, Said, Seen, Side, Tag)
+use markdown/leaves (Context, Leaf, LeafKind, Level, Record, Shape, Spacing, records_of)
+
+record_text : Record → Text
+  record ↦ written
+      (Obj [
+          ("leaf", leaf_json record.leaf),
+          ("context", context_json record.context),
+          ("table_continues", Flag record.table_continues)])
+
+tagged : Text × Json → Json
+  name, value ↦ Obj [(name, value)]
+
+range_json : ℤ × ℤ → Json
+  from, to ↦ Obj [("start", Whole from), ("end", Whole to)]
+
+maybe_json : ∀ A. Maybe A × (A → Json) → Json
+  None, _        ↦ Null
+  Some value, f  ↦ f value
+
+leaf_json : Leaf → Json
+  leaf ↦ Obj [
+      ("range", range_json leaf.from leaf.to),
+      ("context", Whole leaf.context),
+      ("kind", kind_json leaf.kind),
+      ("events", Arr (map leaf.events seen_json))]
+
+kind_json : LeafKind → Json
+  Prose          ↦ Str "Paragraph"
+  Title          ↦ Str "Heading"
+  Code           ↦ Str "Code"
+  Markup         ↦ Str "Html"
+  Row is_header  ↦ tagged "TableRow" (Obj [("header", Flag is_header)])
+
+seen_json : Seen → Json
+  Seen event from to ↦ Obj [("token", token_json event), ("range", range_json from to)]
+
+token_json : Event → Json
+  Words said       ↦ tagged "Text" (said_json said)
+  Coded said       ↦ tagged "Code" (said_json said)
+  Html said        ↦ tagged "Html" (said_json said)
+  InlineHtml said  ↦ tagged "InlineHtml" (said_json said)
+  event            ↦ tagged "Structural" (event_json event)
+
+said_json : Said → Json
+  Here from to  ↦ tagged "Range" (range_json from to)
+  Made t        ↦ tagged "Decoded" (Str t)
+
+event_json : Event → Json
+  Started tag      ↦ tagged "Start" (tag_json tag)
+  Ended tag        ↦ tagged "End" (end_json tag)
+  SoftBreak        ↦ Str "SoftBreak"
+  HardBreak        ↦ Str "HardBreak"
+  Rule             ↦ Str "Rule"
+  TaskMark ticked  ↦ tagged "TaskListMarker" (Flag ticked)
+  _                ↦ Null
+
+tag_json : Tag → Json
+  Heading level                    ↦ tagged "Heading"
+      (Obj [
+          ("level", Str (level_name level)),
+          ("id", Null),
+          ("classes", Arr []),
+          ("attrs", Arr [])])
+  Quote                            ↦ tagged "BlockQuote" Null
+  Fenced info                      ↦ tagged "CodeBlock" (tagged "Fenced" (Str info))
+  Indented                         ↦ tagged "CodeBlock" (Str "Indented")
+  Listing start                    ↦ tagged "List" (maybe_json start (n ↦ Whole n))
+  Grid sides                       ↦ tagged "Table" (Arr (map sides (side ↦ Str (aligned side))))
+  Link kind destination title id   ↦ tagged "Link" (target_json kind destination title id)
+  Image kind destination title id  ↦ tagged "Image" (target_json kind destination title id)
+  tag                              ↦ end_json tag
+
+target_json : LinkKind × Text × Text × Text → Json
+  kind, destination, title, id ↦ Obj [
+      ("link_type", Str (link_name kind)),
+      ("dest_url", Str destination),
+      ("title", Str title),
+      ("id", Str id)]
+
+link_name : LinkKind → Text
+  Inline     ↦ "Inline"
+  Reference  ↦ "Reference"
+  Collapsed  ↦ "Collapsed"
+  Shortcut   ↦ "Shortcut"
+  Autolink   ↦ "Autolink"
+  Email      ↦ "Email"
+
+level_name : ℤ → Text
+  level ↦ "H" ⧺ decimal level
+
+aligned : Side → Text
+  Unset      ↦ "None"
+  LeftSide   ↦ "Left"
+  Centered   ↦ "Center"
+  RightSide  ↦ "Right"
+
+end_json : Tag → Json
+  Paragraph      ↦ Str "Paragraph"
+  Heading level  ↦ tagged "Heading" (Str (level_name level))
+  Quote          ↦ tagged "BlockQuote" Null
+  Fenced _       ↦ Str "CodeBlock"
+  Indented       ↦ Str "CodeBlock"
+  HtmlBlock      ↦ Str "HtmlBlock"
+  Listing start  ↦ tagged "List" (Flag (start ≠ None))
+  Entry          ↦ Str "Item"
+  Grid _         ↦ Str "Table"
+  GridHead       ↦ Str "TableHead"
+  GridRow        ↦ Str "TableRow"
+  GridCell       ↦ Str "TableCell"
+  Emphasis       ↦ Str "Emphasis"
+  Strong         ↦ Str "Strong"
+  Link _ _ _ _   ↦ Str "Link"
+  Image _ _ _ _  ↦ Str "Image"
+
+context_json : Context → Json
+  context ↦ Obj [
+      ("lists", Arr (map context.lists level_json)),
+      ("quote_depth", Whole context.quote_depth),
+      ("table_alignments", Arr (map context.table_sides (side ↦ Str (side_name side)))),
+      ("table_source", maybe_json context.table_source (n ↦ Whole n)),
+      ("spacing", Arr (map context.spacing spacing_json))]
+
+side_name : Side → Text
+  Unset      ↦ "Unset"
+  LeftSide   ↦ "Left"
+  Centered   ↦ "Center"
+  RightSide  ↦ "Right"
+
+level_json : Level → Json
+  level ↦ Obj [
+      ("source_start", Whole level.source_start),
+      ("number", maybe_json level.number (n ↦ Whole n)),
+      ("task", maybe_json level.task (ticked ↦ Flag ticked)),
+      ("first", Flag level.first)]
+
+spacing_json : Spacing → Json
+  Between                           ↦ Str "Item"
+  Sibling previous current in_item  ↦ tagged "Sibling"
+      (Obj [
+          ("previous", maybe_json previous shape_json),
+          ("current", shape_json current),
+          ("in_item", Flag in_item)])
+
+shape_json : Shape → Json
+  ParagraphShape      ↦ Str "Paragraph"
+  HeadingShape level  ↦ tagged "Heading" (Whole level)
+  CodeShape           ↦ Str "Code"
+  HtmlShape           ↦ Str "Html"
+  ListShape           ↦ Str "List"
+  TableShape          ↦ Str "Table"
+
+structures : Text → List Text
+  t ↦ records_of t ▷ (
+      None         ↦ ["too deep"];
+      Some records ↦ flat_map records (record ↦
+          map record.leaf.events (seen ↦ written (token_json seen.event))))
+
+test structures from "Events that pulldown-cmark 0.13.6 gives"
+  "*[a][B]*\n\n[b]: /u 't'"  ↦ [
+      "{\"Structural\":{\"Start\":\"Paragraph\"}}", "{\"Structural\":{\"Start\":\"Emphasis\"}}",
+      "{\"Structural\":{\"Start\":{\"Link\":{\"link_type\":\"Reference\",\"dest_url\":\"/u\",\"title\":\"t\",\"id\":\"B\"}}}}",
+      "{\"Text\":{\"Range\":{\"start\":2,\"end\":3}}}", "{\"Structural\":{\"End\":\"Link\"}}",
+      "{\"Structural\":{\"End\":\"Emphasis\"}}", "{\"Structural\":{\"End\":\"Paragraph\"}}"]
+  "`a\nb`\\\n&amp;"          ↦ [
+      "{\"Structural\":{\"Start\":\"Paragraph\"}}", "{\"Code\":{\"Decoded\":\"a b\"}}",
+      "{\"Structural\":\"HardBreak\"}", "{\"Text\":{\"Decoded\":\"&\"}}",
+      "{\"Structural\":{\"End\":\"Paragraph\"}}"]
+  "> ~~~ rs\n> x\n"          ↦ [
+      "{\"Structural\":{\"Start\":{\"CodeBlock\":{\"Fenced\":\"rs\"}}}}",
+      "{\"Text\":{\"Range\":{\"start\":11,\"end\":13}}}",
+      "{\"Structural\":{\"End\":\"CodeBlock\"}}"]

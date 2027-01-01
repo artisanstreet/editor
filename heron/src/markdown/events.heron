@@ -1,0 +1,32 @@
+gives Said ⊎, Side ⊎, LinkKind ⊎, Tag ⊎, Event ⊎, Seen ⊎
+
+Said     = Here ℤ ℤ ⊎ Made Text
+Side     = Unset ⊎ LeftSide ⊎ Centered ⊎ RightSide
+LinkKind = Inline ⊎ Reference ⊎ Collapsed ⊎ Shortcut ⊎ Autolink ⊎ Email
+Tag      = Paragraph
+         ⊎ Heading ℤ
+         ⊎ Quote
+         ⊎ Fenced Text
+         ⊎ Indented
+         ⊎ HtmlBlock
+         ⊎ Listing (Maybe ℤ)
+         ⊎ Entry
+         ⊎ Grid (List Side)
+         ⊎ GridHead
+         ⊎ GridRow
+         ⊎ GridCell
+         ⊎ Emphasis
+         ⊎ Strong
+         ⊎ Link {kind : LinkKind, destination : Text, title : Text, id : Text}
+         ⊎ Image {kind : LinkKind, destination : Text, title : Text, id : Text}
+Event    = Started Tag
+         ⊎ Ended Tag
+         ⊎ Words Said
+         ⊎ Coded Said
+         ⊎ Html Said
+         ⊎ InlineHtml Said
+         ⊎ SoftBreak
+         ⊎ HardBreak
+         ⊎ Rule
+         ⊎ TaskMark Bool
+Seen     = Seen {event : Event, from : ℤ, to : ℤ}

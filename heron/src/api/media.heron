@@ -1,0 +1,70 @@
+gives Medium ⊎, medium_of
+
+use std/data/list (any, last)
+use std/format/scan (skipped, text_between)
+use std/text/text (holds, lower, split, split_once, starts_with, without_start)
+use text/spacing (trimmed)
+
+Medium = Picture ⊎ Sound ⊎ Film
+
+pictures : List Text = split "png apng jpg jpeg webp gif bmp tiff tif ico avif avis heic svg" " "
+
+sounds : List Text = split "mp3 wav flac ogg oga m4a aac aiff opus" " "
+
+films : List Text = split "mp4 m4v mov webm mkv avi ogv" " "
+
+medium_of : Text × Maybe Medium → Maybe Medium
+  destination, otherwise ↦ local_part (path_of (bytes (trimmed destination))) ▷ (
+      None       ↦ None;
+      Some place ↦ lower (ending_of place) ▷ (ending ↦ is_in pictures ending ▷ (
+          True  ↦ Some Picture;
+          False ↦ is_in sounds ending ▷ (
+              True  ↦ Some Sound;
+              False ↦ is_in films ending ▷ (True ↦ Some Film; False ↦ otherwise)))))
+
+is_in : List Text × Text → Bool
+  known, ending ↦ any known (one ↦ one = ending)
+
+path_of : Array Byte → Text
+  src ↦ text_between src 0 (skipped src 0 (b ↦ b ≠ 63 ∧ b ≠ 35))
+
+ending_of : Text → Text
+  place ↦ split place "." ▷ (
+      _ ∷ rest ↦ last rest ▷ (Some ending ↦ ending; None ↦ "");
+      []       ↦ "")
+
+local_part : Text → Maybe Text
+  path ↦ path = "" ∨ starts_with path "//" ∨ starts_with path "\\\\" ▷ (
+      True  ↦ None;
+      False ↦ split_once path ":" ▷ (
+          None                ↦ Some path;
+          Some (scheme, rest) ↦ holds scheme "/" ∨ holds scheme "\\" ▷ (
+              True  ↦ Some path;
+              False ↦ under_scheme path (lower scheme) rest)))
+
+under_scheme : Text × Text × Text → Maybe Text
+  path, "file", _     ↦ Some path
+  _, "https", rest    ↦ behind_host rest
+  _, "http", rest     ↦ behind_host rest
+  path, scheme, rest  ↦ #(bytes scheme) = 1 ∧ (starts_with rest "/" ∨ starts_with rest "\\") ▷ (
+      True  ↦ Some path;
+      False ↦ None)
+
+behind_host : Text → Maybe Text
+  rest ↦ without_start rest "//" ▷ (
+      None       ↦ None;
+      Some place ↦ split_once place "/" ▷ (
+          None             ↦ None;
+          Some ("", _)     ↦ None;
+          Some (_, behind) ↦ Some behind))
+
+is_picture_link : Text → Bool
+  destination ↦ medium_of destination None = Some Picture
+
+test is_picture_link from "Artisan Editor's own media links"
+  "https://a.test/b.PNG?c#d"  ↦ True
+  "https://a.png"             ↦ False
+  "C:\\b.svg"                 ↦ True
+  "ftp://a/b.png"             ↦ False
+  " file:///a.b/c.webp "      ↦ True
+  "a.b/c.mp4"                 ↦ False

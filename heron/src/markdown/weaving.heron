@@ -1,0 +1,141 @@
+gives woven, is_starred
+
+use std/data/list (any, range)
+use std/data/map (Map)
+use std/data/map as maps
+use std/number/integer (smaller)
+use markdown/events (Event, Said, Tag)
+use markdown/pieces (Piece, What)
+
+Opened = Opened {
+    mark : ℤ,
+    from : ℤ,
+    count : ℤ,
+    size : ℤ,
+    is_both : Bool,
+    tail : ℤ,
+    after : List Piece}
+Weave  = Weave {base : List Piece, opened : List Opened, height : ℤ, floors : Map ℤ ℤ}
+Closer = Closer {mark : ℤ, size : ℤ, opens : Bool, at : ℤ, left : ℤ, tail : ℤ}
+
+is_starred : List Piece → Bool
+  pieces ↦ any pieces (piece ↦ piece.what ▷ (Stars _ _ _ _ ↦ True; _ ↦ False))
+
+woven : List Piece → List Piece
+  pieces ↦ fold (ended pieces) (Weave {base = [], opened = [], height = 0, floors = maps.empty})
+          laid
+      ▷ (w ↦
+          reverse
+              (fold (reverse w.opened) w.base (found, o ↦
+                  fold (reverse o.after) (fold (single_marks o.from o.count o.tail) found before)
+                      before)))
+
+before : List Piece × Piece → List Piece
+  found, piece ↦ piece ∷ found
+
+ended : List Piece → List Piece
+  pieces ↦ reverse pieces ▷ (
+      Piece Slash from to ∷ rest ↦ reverse (Piece (Simple (Words (Made "\\"))) from to ∷ rest);
+      _                          ↦ pieces)
+
+single_marks : ℤ × ℤ × ℤ → List Piece
+  from, count, tail ↦ map (range 1 count) (n ↦
+      Piece Plain (from + n - 1) (from + n + (n = count ▷ (True ↦ tail; False ↦ 0))))
+
+laid : Weave × Piece → Weave
+  w, piece ↦ piece.what ▷ (
+      Stars mark size opens closes ↦ Closer {
+              mark,
+              size,
+              opens,
+              at = piece.from,
+              left = size,
+              tail = piece.to - piece.from - size}
+          ▷ (c ↦ closes ▷ (True ↦ closing w c; False ↦ left_open w c False));
+      _                            ↦ put w piece)
+
+put : Weave × Piece → Weave
+  w, piece ↦ w.opened ▷ (
+      o ∷ rest ↦ w {opened = o {after = piece ∷ o.after} ∷ rest};
+      []       ↦ w {base = piece ∷ w.base})
+
+left_open : Weave × Closer × Bool → Weave
+  w, c, closes ↦ c.opens ▷ (
+      True  ↦ w {
+          opened = Opened {
+                  mark = c.mark,
+                  from = c.at,
+                  count = c.left,
+                  size = c.size,
+                  is_both = closes,
+                  tail = c.tail,
+                  after = []} ∷ w.opened,
+          height = w.height + 1};
+      False ↦ fold (single_marks c.at c.left c.tail) w put)
+
+closing : Weave × Closer → Weave
+  trust finishes
+  w, c  ↦ c.left ≤ 0 ▷ (
+      True  ↦ w;
+      False ↦ opener_of w.opened (w.height - 1) (smaller w.height (floor_of w c)) c ▷ (
+          -1    ↦ left_open (w {floors = with_floor w.floors c w.height}) c True;
+          place ↦ gathered w.opened (w.height - 1 - place) [] ▷ (
+              (Some o, below, inner) ↦ matched w c place o below inner;
+              _                      ↦ w)))
+
+matched : Weave × Closer × ℤ × Opened × List Opened × List Piece → Weave
+  trust finishes
+  w, c, place, o, below, inner  ↦
+      smaller c.left o.count ▷ (used ↦
+      wrapped inner (o.from + o.count) (o.from + o.count - used) c.at ▷ (made ↦
+      (used = c.left ▷ (True ↦ made {to = made.to + c.tail}; False ↦ made)) ▷ (made ↦
+      w {opened = below, height = place, floors = maps.mapped w.floors (_, n ↦ smaller n place)}
+      ▷ (w ↦
+          (o.count > used ▷ (
+              True  ↦ w {
+                  opened = o {count = o.count - used, after = [made]} ∷ w.opened,
+                  height = place + 1};
+              False ↦ put w made))
+          ▷ (w ↦ closing w (c {at = c.at + used, left = c.left - used}))))))
+
+wrapped : List Piece × ℤ × ℤ × ℤ → Piece
+  trust finishes
+  inner, from, low, to  ↦
+      (from > low + 1 ▷ (True ↦ 2; False ↦ 1)) ▷ (width ↦
+      Piece {
+              what = Nested (width = 2 ▷ (True ↦ Strong; False ↦ Emphasis)) inner,
+              from = from - width,
+              to = to + width}
+          ▷ (made ↦ from - width > low ▷ (
+              True  ↦ wrapped [made] (from - width) low (to + width);
+              False ↦ made)))
+
+gathered : List Opened × ℤ × List Piece → Maybe Opened × List Opened × List Piece
+  [], _, inner            ↦ (None, [], inner)
+  o ∷ rest, above, inner  ↦ fold o.after inner before ▷ (inner ↦ above ≤ 0 ▷ (
+      True  ↦ (Some o, rest, inner);
+      False ↦ gathered rest (above - 1)
+          (fold (reverse (single_marks o.from o.count o.tail)) inner before)))
+
+opener_of : List Opened × ℤ × ℤ × Closer → ℤ
+  [], _, _, _             ↦ -1
+  o ∷ rest, at, floor, c  ↦ at < floor ▷ (
+      True  ↦ -1;
+      False ↦ o.mark = c.mark
+              ∧ (¬ c.opens ∧ ¬ o.is_both ∨ (c.size + o.size) mod 3 ≠ 0 ∨ c.size mod 3 = 0)
+          ▷ (True ↦ at; False ↦ opener_of rest (at - 1) floor c))
+
+shared_floor : Closer → ℤ
+  c ↦ c.mark = 95 ▷ (True ↦ 10; False ↦ 20)
+
+floor_at : Map ℤ ℤ × ℤ → ℤ
+  floors, key ↦ maps.find floors key ▷ (Some n ↦ n; None ↦ 0)
+
+floor_of : Weave × Closer → ℤ
+  w, c ↦ floor_at w.floors (shared_floor c + c.size mod 3) ▷ (own ↦ c.opens ▷ (
+      True  ↦ own;
+      False ↦ smaller own (floor_at w.floors (shared_floor c + 5))))
+
+with_floor : Map ℤ ℤ × Closer × ℤ → Map ℤ ℤ
+  floors, c, height ↦ maps.put floors (shared_floor c + c.size mod 3) height ▷ (floors ↦
+      c.opens ▷ (True ↦ floors; False ↦ maps.put floors (shared_floor c + 5) height))

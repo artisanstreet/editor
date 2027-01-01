@@ -1,0 +1,213 @@
+gives Indexed ⊎, Prepared ⊎, Staged ⊎, index_page, unindexed_text, prepared, staged, published,
+    check_query
+
+use std/data/list (drop, take)
+use std/database/sqlite (checked_query)
+use sqlite (DbError, SQLite)
+use api/failure (Failure, bad_request, internal)
+use api/source_index (
+    Format, IndexHeader, IndexPage, IndexQuery, LeafPlace, format_name, most_leaves)
+use content (Ref, reference)
+use markdown/leaves (Record, literal_record, records_of)
+use markdown/record (record_text)
+use store/content (is_content_id, kept_source, stored_text)
+use store/rows (SourcesIndexHeaderRow, SourcesLeavesRow)
+use store/tx (Halt, Tx, asked, done, first_of, given_back, halted)
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/content/insert_dependency.sql" as insert_dependency
+use sqlite "store/sql/sources/index_header.sql" as header_of
+use sqlite "store/sql/sources/insert_index.sql" as insert_index
+use sqlite "store/sql/sources/leaves.sql" as leaves_of
+use sqlite "store/sql/sources/stage_leaf.sql" as stage_leaf
+
+Indexed A = Missing ⊎ Unindexed Ref ⊎ Published A
+
+Prepared = Prepared {
+    source : Ref,
+    format : Format,
+    metadata : Ref,
+    body : Text,
+    leaves : List LeafPlace,
+    count : ℤ}
+
+Staged = Staging (List LeafPlace) ⊎ Indexable ⊎ Done ⊎ Gone
+
+leaves_per_write = 2048
+
+cache_version : Format → ℤ
+  Markdown  ↦ 2
+  Literal   ↦ 1
+
+check_query : Text × IndexQuery → 𝟙 ✗ Failure
+  id, _     ✗ bad_request (id ⧺ " is not a source identity")   when ¬ is_content_id id
+  _, query  ↦ query.limit ▷ (
+      Some limit ✗ bad_request ("a page of " ⧺ decimal limit ⧺ " leaves is outside 1..64")
+          when ¬ (limit ∈ 1‥most_leaves);
+      _          ↦ ())
+
+header_in : Tx × Text × Format → Task (Tx × Indexed IndexHeader) ✗ DbError ⊎ Halt needs SQLite
+  tx, id, format ⇒
+    (tx, found) ← first_of tx (header_of id (cache_version format) (format_name format))
+    ! (tx, found ▷ (None ↦ Missing; Some row ↦ header_from id format row))
+
+header_from : Text × Format × SourcesIndexHeaderRow → Indexed IndexHeader
+  id, format,
+      SourcesIndexHeaderRow bytes lines (Some metadata) (Some size) (Some rows) (Some leaves)  ↦
+      Published (IndexHeader {
+          format,
+          source = Ref id bytes lines,
+          metadata = Ref metadata size rows,
+          leaves})
+  id, _, row  ↦ Unindexed (Ref id row.bytes row.lines)
+
+index_page : Tx × (Text × IndexQuery) → Task (Tx × Indexed IndexPage) ✗ DbError ⊎ Halt needs SQLite
+  tx, (id, query) ⇒
+    (tx, found) ← header_in tx id query.format
+    chosen      = found ▷ (
+        Missing          ↦ given_back tx Missing;
+        Unindexed source ↦ given_back tx (Unindexed source);
+        Published index  ↦ page_of tx index query)
+    ⇒ chosen
+
+page_of : Tx × IndexHeader × IndexQuery → Task (Tx × Indexed IndexPage) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, index, query ⇒
+    limit  = query.limit ▷ (Some limit ↦ limit; None ↦ most_leaves)
+    start  = query.offset ▷ (Some offset ↦ offset; None ↦ from_end index.leaves limit)
+    chosen = start > index.leaves ▷ (
+        True  ↦ halted tx
+            (bad_request
+                ("leaf offset " ⧺ decimal start ⧺ " is past the " ⧺ decimal index.leaves
+                    ⧺ " leaves of source " ⧺ index.source.id));
+        False ↦ page_read tx index start limit)
+    ⇒ chosen
+
+from_end : ℤ × ℤ → ℤ
+  leaves, limit ↦ leaves > limit ▷ (True ↦ leaves - limit; False ↦ 0)
+
+page_read : Tx × IndexHeader × ℤ × ℤ → Task (Tx × Indexed IndexPage) ✗ DbError ⊎ Halt needs SQLite
+  tx, index, start, limit ⇒
+    (tx, rows) ← asked tx
+        (leaves_of index.source.id (cache_version index.format) start limit
+            (format_name index.format))
+    leaves     = map rows place_from
+    end        = start + #leaves
+    chosen     = end < index.leaves ∧ #leaves < limit ▷ (
+        True  ↦ halted tx
+            (internal ("the stored topology of source " ⧺ index.source.id ⧺ " has a gap"));
+        False ↦ are_in_order leaves start ▷ (
+            True  ↦ given_back tx (Published (IndexPage {index, start, end, leaves}));
+            False ↦ halted tx
+                (internal
+                    ("the stored topology ordinals of source " ⧺ index.source.id
+                        ⧺ " are inconsistent"))))
+    ⇒ chosen
+
+place_from : SourcesLeavesRow → LeafPlace
+  row ↦ LeafPlace {
+      ordinal = row.ordinal,
+      source_start = row.source_start,
+      source_end = row.source_end,
+      metadata_start = row.metadata_start,
+      metadata_end = row.metadata_end}
+
+are_in_order : List LeafPlace × ℤ → Bool
+  [], _               ↦ True
+  leaf ∷ rest, place  ↦ leaf.ordinal = place ∧ are_in_order rest (place + 1)
+
+unindexed_text : Tx × (Text × Format) → Task (Tx × Indexed (Ref × Text)) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, (id, format) ⇒
+    (tx, found) ← header_in tx id format
+    chosen      = found ▷ (
+        Unindexed source ↦ text_read tx source;
+        Published index  ↦ given_back tx (Unindexed index.source);
+        Missing          ↦ given_back tx Missing)
+    ⇒ chosen
+
+text_read : Tx × Ref → Task (Tx × Indexed (Ref × Text)) ✗ DbError ⊎ Halt needs SQLite
+  tx, source ⇒
+    (tx, body) ← stored_text tx source
+    ! (tx, Published (source, body))
+
+prepared : Ref × Format × Text → Prepared ✗ Failure
+  source, _, body       ✗
+      internal ("the bytes of source " ⧺ source.id ⧺ " do not match its identity")
+      when reference body ≠ source
+  source, format, body  ↦
+      (format ▷ (Literal ↦ Some (each_line (bytes body) 0 0 []); Markdown ↦ records_of body)) ▷ (
+          None         ✗ bad_request
+              ("index the Markdown of source " ⧺ source.id ⧺ ": Markdown nesting exceeds 96 tags");
+          Some records ↦ gathered source format records 0 0 [] [])
+
+each_line : Array Byte × ℤ × ℤ × List Record → List Record
+  shrinks src, at, _, _ ↦ #src - at
+  src, at, from, found  ↦ reverse (literal_record from (#src) ∷ found)   when at < 0 ∨ at ≥ #src
+  src, at, from, found  ↦ item_at src at = 10 ▷ (
+      True  ↦ each_line src (at + 1) (at + 1) (literal_record from (at + 1) ∷ found);
+      False ↦ each_line src (at + 1) from found)
+
+gathered : Ref × Format × List Record × ℤ × ℤ × List Text × List LeafPlace → Prepared
+  source, format, [], count, _, texts, leaves                ↦ join (reverse texts) "" ▷ (body ↦
+      Prepared {source, format, metadata = reference body, body, leaves = reverse leaves, count})
+  source, format, record ∷ rest, ordinal, at, texts, leaves  ↦
+      record_text record ▷ (line ↦
+      at + #(bytes line) ▷ (end ↦
+      gathered source format rest (ordinal + 1) (end + 1) ((line ⧺ "\n") ∷ texts)
+          (LeafPlace {
+                  ordinal,
+                  source_start = record.leaf.from,
+                  source_end = record.leaf.to,
+                  metadata_start = at,
+                  metadata_end = end} ∷ leaves)))
+
+staged : Tx × Prepared → Task (Tx × Staged) ✗ DbError ⊎ Halt needs SQLite
+  tx, made ⇒
+    (tx, found) ← header_in tx made.source.id made.format
+    chosen      = found ▷ (
+        Published _      ↦ given_back tx Done;
+        Missing          ↦ given_back tx Gone;
+        Unindexed source ↦ source = made.source ▷ (
+            True  ↦ leaves_staged tx made;
+            False ↦ given_back tx Gone))
+    ⇒ chosen
+
+leaves_staged : Tx × Prepared → Task (Tx × Staged) ✗ DbError ⊎ Halt needs SQLite
+  tx, made ⇒
+    tx   ← each_staged tx made (take made.leaves leaves_per_write)
+    left = drop made.leaves leaves_per_write
+    ! (tx, left ▷ ([] ↦ Indexable; _ ↦ Staging left))
+
+each_staged : Tx × Prepared × List LeafPlace → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, _, []              ⇒ ! tx
+  tx, made, leaf ∷ rest  ⇒
+    tx ← done tx
+        (stage_leaf made.source.id (cache_version made.format) leaf.ordinal leaf.source_start
+            leaf.source_end leaf.metadata_start leaf.metadata_end (format_name made.format))
+    ⇒ each_staged tx made rest
+
+published : Tx × Prepared → Task (Tx × Bool) ✗ DbError ⊎ Halt needs SQLite
+  tx, made ⇒
+    (tx, found) ← header_in tx made.source.id made.format
+    chosen      = found ▷ (
+        Published _      ↦ given_back tx True;
+        Missing          ↦ given_back tx False;
+        Unindexed source ↦ source = made.source ▷ (
+            True  ↦ index_written tx made;
+            False ↦ given_back tx False))
+    ⇒ chosen
+
+index_written : Tx × Prepared → Task (Tx × Bool) ✗ DbError ⊎ Halt needs SQLite
+  tx, made
+      when made.metadata.id = made.source.id ⇒ ✗
+          Halt tx (internal ("the derived index of source " ⧺ made.source.id ⧺ " would own itself"))
+  tx, made  ⇒
+    tx ← kept_source tx made.metadata (bytes made.body)
+    tx ← done tx (insert_dependency made.source.id made.metadata.id)
+    tx ← done tx
+        (insert_index made.source.id (cache_version made.format) made.metadata.id made.count
+            (format_name made.format))
+    ! (tx, True)

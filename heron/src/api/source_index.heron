@@ -1,0 +1,59 @@
+gives Format ⊎, IndexQuery ⊎, IndexHeader ⊎, LeafPlace ⊎, IndexPage ⊎, format_name, format_named,
+    index_page_json, index_version, most_leaves
+
+use std/format/json (Json)
+use content (Ref)
+
+Format = Literal ⊎ Markdown
+
+IndexQuery = IndexQuery {format : Format, offset : Maybe ℤ, limit : Maybe ℤ}
+
+IndexHeader = IndexHeader {format : Format, source : Ref, metadata : Ref, leaves : ℤ}
+
+LeafPlace = LeafPlace {
+    ordinal : ℤ,
+    source_start : ℤ,
+    source_end : ℤ,
+    metadata_start : ℤ,
+    metadata_end : ℤ}
+
+IndexPage = IndexPage {index : IndexHeader, start : ℤ, end : ℤ, leaves : List LeafPlace}
+
+index_version = 1
+
+most_leaves = 64
+
+format_name : Format → Text
+  Literal   ↦ "literal"
+  Markdown  ↦ "markdown"
+
+format_named : Text → Maybe Format
+  "literal"   ↦ Some Literal
+  "markdown"  ↦ Some Markdown
+  _           ↦ None
+
+index_page_json : IndexPage → Json
+  page ↦ Obj [
+      ("index", header_json page.index),
+      ("start", Whole page.start),
+      ("end", Whole page.end),
+      ("leaves", Arr (map page.leaves place_json))]
+
+header_json : IndexHeader → Json
+  index ↦ Obj [
+      ("format", Str (format_name index.format)),
+      ("source", ref_json index.source),
+      ("metadata", ref_json index.metadata),
+      ("version", Whole index_version),
+      ("leaves", Whole index.leaves)]
+
+ref_json : Ref → Json
+  source ↦ Obj [("id", Str source.id), ("bytes", Whole source.bytes), ("lines", Whole source.lines)]
+
+place_json : LeafPlace → Json
+  leaf ↦ Obj [
+      ("ordinal", Whole leaf.ordinal),
+      ("source_start", Whole leaf.source_start),
+      ("source_end", Whole leaf.source_end),
+      ("metadata_start", Whole leaf.metadata_start),
+      ("metadata_end", Whole leaf.metadata_end)]
