@@ -4,7 +4,8 @@ use std/data/list (any)
 use std/encoding/hex (to_hex)
 use std/protocol/ip (Place, loopback_v4, place_text)
 use std/system/entropy
-use std/system/file (link_target, real_path, working_folder)
+use std/system/file (link_target, working_folder)
+use places/real (own_program)
 use std/system/process (own_number, process_ended)
 use std/system/tcp
 use distribution/platform (Platform, this_platform, Placing)
@@ -54,7 +55,7 @@ gateway_served : Setting × Registry × Mailbox 𝟙 → Task Ended ✗ Text nee
         log = setting.log,
         variables = setting.variables,
         public = place_text bound.place}
-    binary  ← real_path "/proc/self/exe" ▷ (✗ why ✗ "find this Forge executable: " ⧺ reason why)
+    binary  ← own_program () ▷ (✗ why ✗ "find this Forge executable: " ⧺ reason why)
     ready   = bound.folder ⧺ "/backend.json"
     backend ← backend_begun launch binary ready
     member  ← backend_member backend ready ▷ (✗ why ⇒ given_up backend why)

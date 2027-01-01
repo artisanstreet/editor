@@ -1,0 +1,46 @@
+gives Identifying, identified, product_name
+
+use browsing/presentation/linux (Peering, is_windows_near, owner_here)
+use browsing/presentation/mac as macs
+use browsing/presentation/mac (owner_on_mac)
+use browsing/presentation/naming (Presentation, Sockets, usual_name)
+use browsing/presentation/windows (owner_on_windows)
+use distribution/platform (Platform, is_windows)
+use engine/probe (Probing)
+
+ports Identifying = Peering, Probing, read_bytes, remove
+
+patience_ms = 6000
+
+product_name : Text × Text → Text
+  product, computer ↦ usual_name product computer
+
+identified : Platform × List (Text × Text) × Text × Text × (ℤ × ℤ)
+    → Task (Maybe (Text × Maybe Text)) needs Identifying
+  platform, variables, computer, scratch, (client, server) ⇒
+    looking ← start (looked platform variables computer scratch (Sockets {client, server}))
+    done    ← ended_within looking patience_ms
+    found   ← done ▷ (True ↦ outcome_of looking; False ↦ given_up looking)
+    ! found ▷ (Some known ↦ Some (known.name, known.icon); None ↦ None)
+
+outcome_of : Running (Maybe Presentation) → Task (Maybe Presentation)
+  looking ⇒ ⇒ wait looking ▷ (✗ Fault _ ↦ None)
+
+given_up : Running (Maybe Presentation) → Task (Maybe Presentation)
+  looking ⇒
+    ← stop looking
+    ! None
+
+looked : Platform × List (Text × Text) × Text × Text × Sockets → Task (Maybe Presentation)
+    needs Identifying
+  platform, variables, computer, scratch, sockets ⇒ ⇒ is_windows platform ▷ (
+      True  ↦ owner_on_windows sockets variables False;
+      False ↦ platform = MacArm64 ▷ (
+          True  ↦ owner_on_mac sockets variables computer scratch;
+          False ↦ from_linux variables computer sockets))
+
+from_linux : List (Text × Text) × Text × Sockets → Task (Maybe Presentation) needs Identifying
+  variables, computer, sockets ⇒
+    here ← owner_here sockets computer
+    near ← is_windows_near ()
+    ⇒ (here, near) ▷ ((None, True) ↦ owner_on_windows sockets variables True; _ ↦ answer here)

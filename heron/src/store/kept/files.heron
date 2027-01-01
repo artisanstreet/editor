@@ -7,7 +7,7 @@ use std/data/list (drop, flat_map, sorted_by)
 use std/number/integer (whole)
 use std/system/file (
     Access, Kind, close_file, file_facts, folder_entries, open_at, rename, set_mode, sync, write_at)
-use std/system/path (file_name, folder_of)
+use places/path (file_name, folder_of)
 use std/text/text (trim, without_start)
 use json (written)
 use store/kept/naming (Beside, Kept, beside_of, is_earlier, partial_path, sibling)

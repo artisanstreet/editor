@@ -1,5 +1,6 @@
 gives Cataloguing, Found ⊎, catalog, copies_of, digest_shown
 
+use places/path (native)
 use std/data/list (any, every, flat_map)
 use std/data/map (Map, entries, find, map_from, put)
 use std/system/file (file_facts, link_facts, link_target)
@@ -108,7 +109,7 @@ managed_state : EngineId × Maybe Text × List Text × Managed → Task SkillEng
 linked_state : EngineId × Text × List Text × Managed → Task SkillEngineState
     needs link_facts, file_facts, link_target
   engine, home, owned, skill ⇒
-    path = (folders_in engine home).skills ⧺ "/" ⧺ skill.link_name
+    path = native ((folders_in engine home).skills ⧺ "/" ⧺ skill.link_name)
     who  = display_name engine
     ⇒ inspected path owned ▷ (
         entry ↦ entry_state engine skill entry;
@@ -116,7 +117,8 @@ linked_state : EngineId × Text × List Text × Managed → Task SkillEngineStat
             (Some ("Artisan could not read " ⧺ path ⧺ " in " ⧺ who ⧺ "'s skills folder: " ⧺ why)))
 
 entry_state : EngineId × Managed × Entry → SkillEngineState
-  engine, skill, Ours (Some target)  ↦ state_of engine Synced None   when target = skill.folder
+  engine, skill, Ours (Some target)  ↦ state_of engine Synced None
+      when target = native skill.folder
   engine, _, Ours None               ↦ state_of engine Synced None
   engine, skill, Theirs              ↦ state_of engine Conflict
       (Some
@@ -158,7 +160,7 @@ folder_searched : EngineId × Text × List Text × Maybe Text × Search → Task
 each_found : EngineId × Text × List Text × List Text × Search → Task Search ✗ Text needs Cataloguing
   _, _, _, [], search                         ⇒ ! search
   engine, folder, owned, name ∷ rest, search  ⇒
-    path  = folder ⧺ "/" ⧺ name
+    path  = native (folder ⧺ "/" ⧺ name)
     entry ← inspected path owned ▷ (✗ why ✗ unread engine folder why)
     next  ← entry ▷ (Theirs ↦ native_read engine path name search; _ ↦ answer search)
     ⇒ each_found engine folder owned rest next

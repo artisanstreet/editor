@@ -100,7 +100,7 @@ attended : Connection × Peer × Maybe Slot × Mailbox 𝟙 → Task 𝟙 needs 
 talked : Connection × Peer × Maybe Slot → Task 𝟙 needs Offering
   guest, peer, slot ⇒
     ← guest @ send_without_delay
-    wire ← greeted guest limits upgrade_patience
+    wire ← greeted guest limits upgrade_patience (_ ↦ None)
     ← wire ▷ (Some wire ↦ served guest peer slot wire; None ↦ answer ())
     ⇒ guest @ close
 

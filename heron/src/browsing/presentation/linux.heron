@@ -1,0 +1,145 @@
+gives Peering, owner_here, is_windows_near
+
+use std/data/bytes (big_bytes)
+use std/data/list (any, every, find_first)
+use std/encoding/hex (to_hex)
+use std/system/file (file_facts, folder_entries, link_target)
+use std/text/text (characters, holds, is_digit, lines, lower, split, upper)
+use browsing/presentation/naming (Presentation, Sockets, display_name, icon_from)
+
+ports Peering = read, read_bytes, folder_entries, link_target, file_facts
+
+tables = [("/proc/net/tcp", "0100007F"), ("/proc/net/tcp6", "0000000000000000FFFF00000100007F")]
+
+artwork = [
+    "product_logo_48.png", "product_logo_64.png", "product_logo_128.png", "product_logo_256.png",
+    "product_logo_32.png"]
+
+largest_icon = 1024 * 1024
+
+owner_here : Sockets × Text → Task (Maybe Presentation) needs Peering
+  sockets, computer ⇒
+    socket    ← socket_in tables sockets
+    processes ← listed "/proc"
+    ⇒ socket ▷ (
+        Some socket ↦
+            owner_among (keep processes (name ↦ every (characters name) is_digit)) socket computer;
+        None        ↦ answer None)
+
+is_windows_near : 𝟙 → Task Bool needs file_facts
+  () ⇒
+    early ← is_there "/proc/sys/fs/binfmt_misc/WSLInterop"
+    late  ← is_there "/proc/sys/fs/binfmt_misc/WSLInterop-late"
+    ! early ∨ late
+
+is_there : Text → Task Bool needs file_facts
+  path ⇒ ⇒ path @ file_facts ▷ (_ ↦ True; ✗ _ ↦ False)
+
+listed : Text → Task (List Text) needs folder_entries
+  path ⇒
+    found ← path @ folder_entries ▷ (✗ _ ↦ [])
+    ! map found (name, _ ↦ name)
+
+socket_in : List (Text × Text) × Sockets → Task (Maybe Text) needs read
+  [], _                            ⇒ ! None
+  (path, address) ∷ rest, sockets  ⇒
+    table ← path @ read ▷ (✗ _ ↦ "")
+    ⇒ socket_for table address sockets ▷ (
+        Some found ↦ answer (Some found);
+        None       ↦ socket_in rest sockets)
+
+socket_for : Text × Text × Sockets → Maybe Text
+  table, address, sockets ↦ first_row (lines table) (address ⧺ ":" ⧺ port_text sockets.client)
+      (address ⧺ ":" ⧺ port_text sockets.server)
+
+port_text : ℤ → Text
+  port ↦ upper (to_hex (big_bytes port 2))
+
+first_row : List Text × Text × Text → Maybe Text
+  [], _, _                     ↦ None
+  line ∷ rest, client, server  ↦ keep (split line " ") (column ↦ column ≠ "") ▷ (
+      _ ∷ here ∷ there ∷ "01" ∷ _ ∷ _ ∷ _ ∷ _ ∷ _ ∷ number ∷ _ ↦
+          here = client ∧ there = server ∧ number ≠ "0" ▷ (
+              True  ↦ Some ("socket:[" ⧺ number ⧺ "]");
+              False ↦ first_row rest client server);
+      _ ↦ first_row rest client server)
+
+owner_among : List Text × Text × Text → Task (Maybe Presentation) needs Peering
+  [], _, _                          ⇒ ! None
+  process ∷ rest, socket, computer  ⇒
+    program ← "/proc/" ⧺ process ⧺ "/exe" @ link_target ▷ (✗ _ ↦ "")
+    owned   ← product_of program ▷ (
+        Some product ↦ owned_by process socket product;
+        None         ↦ answer None)
+    ⇒ owned ▷ (
+        Some product ↦ presented program product computer;
+        None         ↦ owner_among rest socket computer)
+
+owned_by : Text × Text × Text → Task (Maybe Text) needs folder_entries, link_target
+  process, socket, product ⇒
+    folder = "/proc/" ⧺ process ⧺ "/fd"
+    names  ← listed folder
+    found  ← holds_socket folder names socket
+    ! found ▷ (True ↦ Some product; False ↦ None)
+
+holds_socket : Text × List Text × Text → Task Bool needs link_target
+  _, [], _                     ⇒ ! False
+  folder, name ∷ rest, socket  ⇒
+    target ← folder ⧺ "/" ⧺ name @ link_target ▷ (✗ _ ↦ "")
+    ⇒ target = socket ▷ (True ↦ answer True; False ↦ holds_socket folder rest socket)
+
+presented : Text × Text × Text → Task (Maybe Presentation) needs read_bytes
+  program, product, computer ⇒
+    icon ← icon_in (folder_of program) artwork
+    ! Some (Presentation {name = display_name product computer, icon})
+
+icon_in : Text × List Text → Task (Maybe Text) needs read_bytes
+  _, []                ⇒ ! None
+  folder, name ∷ rest  ⇒
+    content ← folder ⧺ "/" ⧺ name @ read_bytes ▷ (content ↦ Some content; ✗ _ ↦ None)
+    ⇒ content ▷ (Some content ↦ drawn content; None ↦ icon_in folder rest)
+
+drawn : Array Byte → Task (Maybe Text)
+  content   when #content > largest_icon ⇒ ! None
+  content  ⇒ ⇒ aside (_ ↦ icon_from content)
+
+folder_of : Text → Text
+  program ↦ reverse (split program "/") ▷ (_ ∷ above ↦ join (reverse above) "/"; [] ↦ "")
+
+product_of : Text → Maybe Text
+  program ↦ reverse (split program "/") ▷ (
+      file ∷ parent ∷ _ ↦ product_for file (lower parent);
+      _                 ↦ None)
+
+product_for : Text × Text → Maybe Text
+  "helium", _                ↦ Some "Helium"
+  "helium-browser", _        ↦ Some "Helium"
+  "chrome", parent           ↦ Some (holds parent "helium" ▷ (
+      True  ↦ "Helium";
+      False ↦ parent = "chrome-linux64" ∨ holds parent "chromium" ▷ (
+          True  ↦ "Chromium";
+          False ↦ "Google Chrome")))
+  "google-chrome", _         ↦ Some "Google Chrome"
+  "google-chrome-stable", _  ↦ Some "Google Chrome"
+  "chromium", _              ↦ Some "Chromium"
+  "chromium-browser", _      ↦ Some "Chromium"
+  "brave", _                 ↦ Some "Brave"
+  "brave-browser", _         ↦ Some "Brave"
+  "msedge", _                ↦ Some "Microsoft Edge"
+  "microsoft-edge", _        ↦ Some "Microsoft Edge"
+  "vivaldi", _               ↦ Some "Vivaldi"
+  "vivaldi-bin", _           ↦ Some "Vivaldi"
+  "opera", _                 ↦ Some "Opera"
+  _, _                       ↦ None
+
+test product_of from "crates/forge-browser/tests/presentation/linux.rs"
+  "/opt/helium/chrome"         ↦ Some "Helium"
+  "/opt/google/chrome/chrome"  ↦ Some "Google Chrome"
+  "/usr/lib/chromium/chrome"   ↦ Some "Chromium"
+  "/opt/helium/update"         ↦ None
+
+test socket_for from "crates/forge-browser/tests/presentation/linux.rs"
+  (
+      "0: 0100007F:BB25 0100007F:C001 01 0 0 0 1000 0 11\n 1: 0100007F:C001 0100007F:BB26 01 0 0 0 1000 0 22\n 2: 0100007F:C001 0100007F:BB25 06 0 0 0 1000 0 33\n 3: 0100007F:C001 0100007F:BB25 01 0 0 0 1000 0 44",
+      "0100007F",
+      Sockets {client = 0xc001, server = 0xbb25}) ↦ Some "socket:[44]"

@@ -1,0 +1,133 @@
+gives pairings_known, codes_known, identity_kept, code_held, code_spent, pairing_added,
+    pairing_removed, pairing_changed, Identified ⊎
+
+use std/data/list (any)
+use sqlite (DbError, SQLite)
+use api/failure (Failure, internal)
+use browsing/pairings (
+    HeldCode, Pairing, codes_in, codes_text, pairings_in, pairings_text, renamed, with_held,
+    without_spent)
+use runs/store (looked_up, saved)
+use store/extensions (secret_found, secret_or_kept, secret_set)
+use store/live/store (Reading, Store, Writing)
+use store/tx (Halt, Tx)
+
+pairings_key = "browser_pairings"
+
+codes_key = "browser_pair_codes"
+
+identity_key = "browser_forge_identity"
+
+Identified = Identified {browser : Text, found : Maybe (Text × Maybe Text), fallback : Text}
+           ⊎ LastSeen {browser : Text, at_ms : ℤ}
+
+pairings_known : Store → Task (List Pairing) ✗ Failure needs Reading
+  store ⇒
+    found ← looked_up store "read the paired browsers" pairings_key secret_found
+    ! found ▷ (
+        Some text ↦ pairings_in text ▷ (✗ why ✗ internal ("parse the paired browsers: " ⧺ why));
+        None      ↦ [])
+
+codes_known : Store → Task (List HeldCode) ✗ Failure needs Reading
+  store ⇒
+    found ← looked_up store "read the open pairing codes" codes_key secret_found
+    ! found ▷ (
+        Some text ↦ codes_in text ▷ (✗ why ✗ internal ("parse the open pairing codes: " ⧺ why));
+        None      ↦ [])
+
+identity_kept : Store × Text → Task Text ✗ Failure needs Writing
+  store, fresh ⇒ ⇒ saved store "store Forge's browser identity" fresh first_kept
+
+first_kept : Tx × Text → Task (Tx × Text) ✗ DbError ⊎ Halt needs SQLite
+  tx, fresh ⇒ ⇒ secret_or_kept tx identity_key fresh
+
+code_held : Store × HeldCode × ℤ → Task Bool ✗ Failure needs Writing
+  store, code, at_ms ⇒ ⇒ saved store "save the open pairing codes" (code, at_ms) put_code
+
+put_code : Tx × (HeldCode × ℤ) → Task (Tx × Bool) ✗ DbError ⊎ Halt needs SQLite
+  tx, (code, at_ms) ⇒ ⇒ codes_changed tx (codes ↦ with_held codes code at_ms) (_ ↦ True)
+
+code_spent : Store × HeldCode × ℤ → Task Bool ✗ Failure needs Writing
+  store, code, at_ms ⇒ ⇒ saved store "save the open pairing codes" (code, at_ms) drop_code
+
+drop_code : Tx × (HeldCode × ℤ) → Task (Tx × Bool) ✗ DbError ⊎ Halt needs SQLite
+  tx, (code, at_ms) ⇒ ⇒ codes_changed tx (codes ↦ without_spent codes code at_ms) (codes ↦
+      any codes (held ↦ held.key = code.key))
+
+codes_changed : Tx × (List HeldCode → List HeldCode) × (List HeldCode → Bool) → Task (Tx × Bool)
+    ✗ DbError ⊎ Halt needs SQLite
+  tx, change, was_so ⇒
+    (tx, stored) ← secret_found tx codes_key
+    ⇒ codes_stored stored ▷ (
+        codes ↦ codes_put tx (change codes) (was_so codes);
+        ✗ why ↦ halted tx why)
+
+codes_stored : Maybe Text → List HeldCode ✗ Text
+  Some text  ↦ codes_in text ▷ (✗ why ✗ "parse the open pairing codes: " ⧺ why)
+  None       ↦ []
+
+codes_put : Tx × List HeldCode × Bool → Task (Tx × Bool) ✗ DbError ⊎ Halt needs SQLite
+  tx, codes, state ⇒
+    tx ← secret_set tx codes_key (Some (codes_text codes))
+    ! (tx, state)
+
+halted : ∀ B. Tx × Text → Task (Tx × B) ✗ DbError ⊎ Halt
+  tx, why ⇒ ✗ Halt tx (internal why)
+
+pairing_added : Store × Pairing × Maybe Text → Task (List Pairing × Maybe Text) ✗ Failure
+    needs Writing
+  store, pairing, previous ⇒
+    ⇒ saved store "save the paired browsers" (pairing, previous) put_pairing
+
+put_pairing : Tx × (Pairing × Maybe Text) → Task (Tx × (List Pairing × Maybe Text)) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, (pairing, previous) ⇒
+    (tx, (before, after)) ←
+        pairings_changed tx (pairings ↦ keep pairings (held ↦ Some held.id ≠ previous) ⧺ [pairing])
+    ! (tx, (after, any before (held ↦ Some held.id = previous) ▷ (True ↦ previous; False ↦ None)))
+
+pairing_removed : Store × Text → Task (List Pairing × Bool) ✗ Failure needs Writing
+  store, browser ⇒ ⇒ saved store ("unpair browser " ⧺ browser ⧺ ": save the paired browsers")
+      browser drop_pairing
+
+drop_pairing : Tx × Text → Task (Tx × (List Pairing × Bool)) ✗ DbError ⊎ Halt needs SQLite
+  tx, browser ⇒
+    (tx, (before, after)) ←
+        pairings_changed tx (pairings ↦ keep pairings (held ↦ held.id ≠ browser))
+    ! (tx, (after, #before ≠ #after))
+
+pairing_changed : Store × Identified → Task (List Pairing) ✗ Failure needs Writing
+  store, change ⇒ ⇒ saved store "save the paired browsers" change change_pairing
+
+change_pairing : Tx × Identified → Task (Tx × List Pairing) ✗ DbError ⊎ Halt needs SQLite
+  tx, change ⇒
+    (tx, (_, after)) ←
+        pairings_changed tx (pairings ↦ map pairings (held ↦ with_change held change))
+    ! (tx, after)
+
+with_change : Pairing × Identified → Pairing
+  held, Identified browser found fallback  ↦ held.id = browser ▷ (
+      True  ↦ renamed held found fallback;
+      False ↦ held)
+  held, LastSeen browser at_ms             ↦ held.id = browser ▷ (
+      True  ↦ held {last_seen = at_ms};
+      False ↦ held)
+
+pairings_changed : Tx × (List Pairing → List Pairing) → Task (Tx × (List Pairing × List Pairing))
+    ✗ DbError ⊎ Halt needs SQLite
+  tx, change ⇒
+    (tx, stored) ← secret_found tx pairings_key
+    ⇒ pairings_stored stored ▷ (
+        before ↦ pairings_put tx before (change before);
+        ✗ why  ↦ halted tx why)
+
+pairings_stored : Maybe Text → List Pairing ✗ Text
+  Some text  ↦ pairings_in text ▷ (✗ why ✗ "parse the paired browsers before changing them: " ⧺ why)
+  None       ↦ []
+
+pairings_put : Tx × List Pairing × List Pairing → Task (Tx × (List Pairing × List Pairing))
+    ✗ DbError ⊎ Halt needs SQLite
+  tx, before, after   when after = before ⇒ ! (tx, (before, after))
+  tx, before, after  ⇒
+    tx ← secret_set tx pairings_key (Some (pairings_text after))
+    ! (tx, (before, after))

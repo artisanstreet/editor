@@ -1,5 +1,5 @@
 gives Caller ⊎, caller_at, caller_left, may_use_tools, editor_called, editor_answered, open_calls,
-    gateway_opened, servers_offered, credential_revoked, tool_calls_ended
+    gateway_opened, browser_offered, computer_offered, credential_revoked, tool_calls_ended
 
 use std/data/list (first)
 use std/format/json (Json)
@@ -7,7 +7,7 @@ use api/change (Change)
 use api/failure (Failure, conflicting)
 use json (at, text_at)
 use runs/gateway as gateways
-use runs/gateway (Offered, editor_patience, no_editor)
+use runs/gateway (editor_patience, no_editor)
 use runs/hub (Hub, Naming, fresh_id, live_view)
 use runs/turns (Phase)
 use store/live/feed (Origin)
@@ -20,9 +20,14 @@ gateway_opened : Hub × Text → Task 𝟙
     _ ← gateways.Based base @ hub.gateway
     ! ()
 
-servers_offered : Hub × Offered → Task 𝟙
-  hub, offered ⇒
-    _ ← gateways.Offering offered @ hub.gateway
+browser_offered : Hub × Bool → Task 𝟙
+  hub, state ⇒
+    _ ← gateways.OfferingBrowser state @ hub.gateway
+    ! ()
+
+computer_offered : Hub × Bool → Task 𝟙
+  hub, state ⇒
+    _ ← gateways.OfferingComputer state @ hub.gateway
     ! ()
 
 credential_revoked : Hub × Text → Task 𝟙

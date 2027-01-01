@@ -1,7 +1,8 @@
 gives Browsing, home_trail, folder_identity, children_of, drives
 
 use std/data/list (flat_map)
-use std/system/file (Kind, link_facts, link_target, folder_entries, real_path, working_folder)
+use std/system/file (Kind, link_facts, link_target, folder_entries, working_folder)
+use places/real (real_path)
 use std/text/text (drop, split, starts_with)
 use folders/picking
 

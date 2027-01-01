@@ -5,7 +5,8 @@ use std/number/integer (smaller)
 use std/system/entropy
 use std/system/file (
     Access, FileFacts, Kind, close_file, file_facts, hard_link, link_target, make_folder, open_at,
-    read_at, real_path, working_folder, write_at)
+    read_at, working_folder, write_at)
+use places/real (real_path)
 use api/refusal/resource as resource
 use api/resource (ResourceRange, ResourceVersion, most_bytes, range_bytes)
 use store/live/snapshots (snapshot_kept)

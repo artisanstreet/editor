@@ -2,6 +2,8 @@ gives App ⊎, Errand ⊎, Begun ⊎, errand_given
 
 use api/engine (EngineId)
 use api/failure (Failure)
+use browsing/afar (Abroad)
+use browsing/lending (Lending)
 use fleet/door (Target)
 use folders/picking (Picker)
 use projects/icon (Icon)
@@ -37,6 +39,8 @@ App = App {
     avatars : Shelf (Maybe Blob),
     icons : Shelf Icon,
     door : Gate,
+    abroad : Abroad,
+    lending : Lending,
     guessing : Guessing,
     settled : Settled,
     picker : Picker}

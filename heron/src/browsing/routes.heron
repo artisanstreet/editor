@@ -1,0 +1,162 @@
+gives Far ⊎, Place ⊎, Routing ⊎, Routed ⊎, routing
+
+use std/data/list (find_first)
+use std/data/map as maps
+use std/data/map (Map)
+use std/format/json (Json)
+use std/text/text (lower)
+use browsing/table (Connection, Seen, Standing)
+use machines/peer (Peer)
+use text/quoted (quoted)
+use text/spacing (trimmed)
+
+Far = Far {machine : Peer, browser : Seen}
+
+Place = Here (Maybe Text) ⊎ There Far
+
+Pin = Pin {far : Far, used_at : ℤ}
+
+Routes = Routes {known : List Far, pins : Map Text Pin}
+
+Routing = Learning (List Far)
+        ⊎ Forgetting Text
+        ⊎ Choosing {thread : Text, wanted : Maybe Text, here : Standing, at_ms : ℤ}
+        ⊎ Listing {thread : Text, here : Standing}
+
+Routed = Noted ⊎ Chosen Place ⊎ Denied Text ⊎ Listed (List Json)
+
+pin_idle_ms = 60 * 60 * 1000
+
+routing : Routing ⇝ Routed
+  Roaming (Routes [] maps.empty)
+  Roaming _      ? ⊣      ⇒ ⊣
+  Roaming routes ? query  ! reply  ⇒ Roaming next   where (next, reply) = routed routes query
+
+routed : Routes × Routing → Routes × Routed
+  routes, query ↦ query ▷ (
+      Learning known                    ↦ (routes {known}, Noted);
+      Forgetting browser                ↦ (forgotten routes browser, Noted);
+      Choosing thread wanted here at_ms ↦ chosen (fresh routes at_ms) thread wanted here at_ms;
+      Listing thread here               ↦ (routes, Listed (listed routes thread here)))
+
+forgotten : Routes × Text → Routes
+  routes, browser ↦ Routes {
+      known = keep routes.known (far ↦ far.browser.id ≠ browser),
+      pins =
+          maps.map_from (keep (maps.entries routes.pins) (_, pin ↦ pin.far.browser.id ≠ browser))}
+
+fresh : Routes × ℤ → Routes
+  routes, at_ms ↦ routes {
+      pins = maps.map_from
+          (keep (maps.entries routes.pins) (_, pin ↦ at_ms - pin.used_at < pin_idle_ms))}
+
+chosen : Routes × Text × Maybe Text × Standing × ℤ → Routes × Routed
+  routes, thread, wanted, here, at_ms ↦ (wanted ▷ (
+          Some name ↦ found_place routes (trimmed name) here;
+          None      ↦ settled_place routes thread here))
+      ▷ (
+          ✗ why        ↦ (routes, Denied why);
+          Here browser ↦ (routes {pins = maps.drop routes.pins thread}, Chosen (Here browser));
+          There far    ↦ (
+              routes {pins = maps.put routes.pins thread (Pin {far, used_at = at_ms})},
+              Chosen (There far)))
+
+browsers_of : Standing → List Seen
+  Serving browsers _  ↦ browsers
+  Departed            ↦ []
+
+since_of : Seen → Maybe ℤ
+  seen ↦ seen.connection ▷ (Connected since _ ↦ Some since; Disconnected _ ↦ None)
+
+is_named : Seen × Text → Bool
+  seen, wanted ↦ seen.id = wanted ∨ lower seen.name = lower wanted
+
+found_place : Routes × Text × Standing → Place ✗ Text
+  routes, wanted, here ↦ (near ⧺ far) ▷ (
+      [(seen, place)] ↦ since_of seen ▷ (
+          Some _ ↦ place;
+          None   ✗ seen.name ⧺ " is offline. Open that browser to use it.");
+      []              ✗ "No browser is called " ⧺ quoted wanted ⧺ ". Paired browsers: "
+          ⧺ names_of routes here ⧺ ".";
+      _               ✗
+          "More than one browser is called " ⧺ quoted wanted ⧺ ". Pass the id that tabs lists.")
+      where near = map (keep (browsers_of here) (seen ↦ is_named seen wanted)) (seen ↦
+                (seen, Here (Some seen.id))),
+            far  = map (keep routes.known (one ↦ is_named one.browser wanted)) (one ↦
+                (one.browser, There one))
+
+settled_place : Routes × Text × Standing → Place ✗ Text
+  routes, thread, here ↦ maps.find routes.pins thread ▷ (
+      Some pin ↦ There pin.far;
+      None     ↦ answers_here here ▷ (
+          True  ↦ Here None;
+          False ↦ latest_far routes.known None ▷ (
+              Some far ↦ There far;
+              None     ✗ none_connected routes here)))
+
+answers_here : Standing → Bool
+  Departed               ↦ True
+  Serving _ (Some _)     ↦ True
+  Serving browsers None  ↦ keep browsers (seen ↦ since_of seen ≠ None) ≠ []
+
+latest_far : List Far × Maybe Far → Maybe Far
+  [], best          ↦ best
+  far ∷ rest, best  ↦ latest_far rest (newer far best)
+
+newer : Far × Maybe Far → Maybe Far
+  far, best ↦ (since_of far.browser, best) ▷ (
+      (None, _)               ↦ best;
+      (Some _, None)          ↦ Some far;
+      (Some since, Some held) ↦ since_of held.browser ▷ (
+          Some known ↦ since ≥ known ▷ (True ↦ Some far; False ↦ best);
+          None       ↦ Some far))
+
+none_connected : Routes × Standing → Text
+  routes, here ↦ browsers_of here = [] ∧ #routes.known = 0 ▷ (
+      True  ↦ "No browser is paired. Ask the user to install Artisan Editor for Browsers and pair it in Settings → Browser.";
+      False ↦ "No paired browser is connected: " ⧺ names_of routes here
+          ⧺ ". Ask the user to open one; the extension connects by itself.")
+
+everyone : Routes × Standing → List Seen
+  routes, here ↦ browsers_of here ⧺ map routes.known (far ↦ far.browser)
+
+names_of : Routes × Standing → Text
+  routes, here ↦ everyone routes here ▷ (
+      []    ↦ "none";
+      found ↦ join (map found (seen ↦ seen.name)) ", ")
+
+listed : Routes × Text × Standing → List Json
+  routes, thread, here ↦ map (everyone routes here) (seen ↦ Obj [
+      ("name", Str seen.name),
+      ("id", Str seen.id),
+      ("connected", Flag (since_of seen ≠ None)),
+      ("in_use", Flag (in_use = Some seen.id))])
+      where in_use = maps.find routes.pins thread ▷ (
+                Some pin ↦ Some pin.far.browser.id;
+                None     ↦ here ▷ (Serving _ working_in ↦ working_in; Departed ↦ None))
+
+place_words : List Seen × List Seen × Maybe Text → Text
+  near, far, wanted ↦ chosen
+          (Routes (map far (browser ↦ Far {machine = Peer "m" "Desk" "k", browser})) maps.empty) "t"
+          wanted (Serving near None) 0
+      ▷ (
+          (_, Chosen (Here None))      ↦ "here";
+          (_, Chosen (Here (Some id))) ↦ "here " ⧺ id;
+          (_, Chosen (There far))      ↦ "there " ⧺ far.browser.id;
+          (_, Denied why)              ↦ why;
+          _                            ↦ "")
+
+open_one : Text × ℤ → Seen
+  name, since ↦ Seen name name (Connected since "")
+
+closed_one : Text → Seen
+  name ↦ Seen name name (Disconnected 0)
+
+test place_words from "crates/forge-browser/tests/peers/route.rs"
+  ([], [open_one "a" 1, open_one "b" 2], None)    ↦ "there b"
+  ([open_one "h" 1], [open_one "b" 2], None)      ↦ "here"
+  ([closed_one "h"], [], Some "H")                ↦ "h is offline. Open that browser to use it."
+  ([open_one "a" 1], [open_one "A" 1], Some "a")  ↦
+      "More than one browser is called \"a\". Pass the id that tabs lists."
+  ([open_one "a" 1], [], Some "x")                ↦
+      "No browser is called \"x\". Paired browsers: a."

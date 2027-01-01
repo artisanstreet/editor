@@ -1,0 +1,113 @@
+gives owner_on_mac
+
+use std/number/integer (whole)
+use std/system/process (Stream, command)
+use std/text/text (lines, replace, split, split_once, without_end, without_start)
+use engine/probe (Probing, ran)
+use browsing/presentation/naming (Presentation, Sockets, display_name, icon_from)
+use text/spacing (trimmed)
+
+ports Asking = Probing, read_bytes, remove
+
+step_ms = 6000
+
+most_output = 1024 * 1024
+
+owner_on_mac : Sockets × List (Text × Text) × Text × Text → Task (Maybe Presentation) needs Asking
+  sockets, variables, computer, scratch ⇒
+    table  ← output_of variables [
+        "/usr/sbin/lsof",
+        "-nP",
+        "-a",
+        "-sTCP:ESTABLISHED",
+        "-Fpn",
+        "-iTCP:" ⧺ decimal sockets.server]
+    number = table ▷ (Some table ↦ owner_in (lines table) sockets None; None ↦ None)
+    path   ← number ▷ (
+        Some number ↦ output_of variables ["/bin/ps", "-o", "comm=", "-p", decimal number];
+        None        ↦ answer None)
+    bundle = path ▷ (Some path ↦ bundle_of (trimmed path); None ↦ None)
+    ⇒ bundle ▷ (Some bundle ↦ presented bundle variables computer scratch; None ↦ answer None)
+
+output_of : List (Text × Text) × List Text → Task (Maybe Text) needs Probing
+  variables, words ⇒
+    done ← ran
+            ((command words) {
+                environment = Some variables,
+                input = Nowhere,
+                output = Piped,
+                errors = Nowhere})
+            step_ms most_output
+        ▷ (ran ↦ Some ran; ✗ _ ↦ None)
+    ! done ▷ (
+        Some ran ↦ ran.is_ok ▷ (True ↦ Some ran.output; False ↦ None);
+        None     ↦ None)
+
+owner_in : List Text × Sockets × Maybe Text → Maybe ℤ
+  [], _, _                   ↦ None
+  line ∷ rest, sockets, pid  ↦ without_start line "p" ▷ (
+      Some number ↦ owner_in rest sockets (Some number);
+      None        ↦ line = ends_text sockets ▷ (
+          True  ↦ pid ▷ (
+              Some number ↦ whole number ▷ (n ↦ Some n; ✗ _ ↦ None);
+              None        ↦ None);
+          False ↦ owner_in rest sockets pid))
+
+ends_text : Sockets → Text
+  sockets ↦ "n127.0.0.1:" ⧺ decimal sockets.client ⧺ "->127.0.0.1:" ⧺ decimal sockets.server
+
+bundle_of : Text → Maybe Text
+  path ↦ split_once path ".app/" ▷ (Some (front, _) ↦ Some (front ⧺ ".app"); None ↦ None)
+
+name_of : Text → Text
+  path ↦ reverse (split path "/") ▷ (last ∷ _ ↦ last; [] ↦ path)
+
+without_app : Text → Text
+  name ↦ without_end name ".app" ▷ (Some bare ↦ bare; None ↦ name)
+
+presented : Text × List (Text × Text) × Text × Text → Task (Maybe Presentation) needs Asking
+  bundle, variables, computer, scratch ⇒
+    named ← output_of variables [
+        "/usr/bin/plutil",
+        "-extract",
+        "CFBundleIconFile",
+        "raw",
+        "-o",
+        "-",
+        bundle ⧺ "/Contents/Info.plist"]
+    icon  ← named ▷ (
+        Some file ↦ icon_of (bundle ⧺ "/Contents/Resources/" ⧺ as_icns (name_of (trimmed file)))
+            variables scratch;
+        None      ↦ answer None)
+    ! Some (Presentation {name = display_name (without_app (name_of bundle)) computer, icon})
+
+as_icns : Text → Text
+  file ↦ reverse (split file ".") ▷ (
+      _ ∷ first ∷ rest ↦ join (reverse (first ∷ rest)) "." ⧺ ".icns";
+      _                ↦ file ⧺ ".icns")
+
+icon_of : Text × List (Text × Text) × Text → Task (Maybe Text) needs Asking
+  path, variables, scratch ⇒
+    made    ← output_of variables [
+        "/usr/bin/sips", "-s", "format", "png", "-Z", "48", path, "--out", scratch]
+    content ← made ▷ (Some _ ↦ content_of scratch; None ↦ answer [])
+    ← scratch @ remove ▷ (✗ _ ↦ ())
+    ⇒ aside (_ ↦ icon_from content)
+
+content_of : Text → Task (Array Byte) needs read_bytes
+  path ⇒ ⇒ path @ read_bytes ▷ (✗ _ ↦ [])
+
+test owner_in from "crates/forge-browser/src/presentation/macos.rs"
+  (["p41", "n127.0.0.1:5->127.0.0.1:6", "p42", "n127.0.0.1:7->127.0.0.1:6"], Sockets 7 6, None)  ↦
+      Some 42
+  (["p41", "n127.0.0.1:6->127.0.0.1:7"], Sockets 7 6, None)  ↦ None
+
+test as_icns from "crates/forge-browser/src/presentation/macos.rs"
+  "app"           ↦ "app.icns"
+  "app.icns"      ↦ "app.icns"
+  "App.icon.png"  ↦ "App.icon.icns"
+
+test bundle_of from "crates/forge-browser/src/presentation/macos.rs"
+  "/Applications/Helium.app/Contents/Frameworks/Helper.app/Contents/MacOS/Helper"  ↦
+      Some "/Applications/Helium.app"
+  "/usr/bin/curl"  ↦ None

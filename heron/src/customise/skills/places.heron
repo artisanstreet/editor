@@ -1,8 +1,7 @@
 gives own_root, backups_root, quarantine_root, lock_path, owned_roots, is_inside
 
 use std/data/list (any)
-use std/system/path (folder_of)
-use std/text/text (starts_with)
+use places/path (folder_of, is_below, native)
 
 beside : Text × Text → Text
   skills, name ↦ folder_of skills ⧺ "/" ⧺ name
@@ -23,4 +22,4 @@ owned_roots : Text → List Text
   skills ↦ [skills, own_root skills, beside skills "store"]
 
 is_inside : Text × List Text → Bool
-  path, roots ↦ any roots (root ↦ path = root ∨ starts_with path (root ⧺ "/"))
+  path, roots ↦ any roots (root ↦ native path = native root ∨ is_below (native path) (native root))

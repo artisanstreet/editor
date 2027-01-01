@@ -1,0 +1,135 @@
+gives Pairing ⊎, HeldCode ⊎, Matched ⊎, pairings_in, pairings_text, codes_in, codes_text, new_code,
+    held_code, with_held, matching, without_spent, renamed
+
+use std/data/array (folded)
+use std/data/list (find_first, try_map)
+use std/encoding/base64 (from_base64)
+use std/encoding/hex (from_hex, to_hex)
+use std/format/json (Json)
+use std/text/text (drop, take)
+use browsing/keys (Offer, code_key_for, is_proven, point_in)
+use json (count_at, read, text_at, written)
+
+Pairing = Pairing {
+    id : Text,
+    name : Text,
+    icon : Maybe Text,
+    identity : Text,
+    paired_at : ℤ,
+    last_seen : ℤ}
+
+HeldCode = HeldCode {key : Array Byte, expires_at : ℤ}
+
+Matched = Open HeldCode ⊎ Wrong ⊎ Expired
+
+code_letters = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+code_lifetime = 10 * 60 * 1000
+
+most_codes = 4
+
+icon_size = 48 * 48 * 4
+
+pairings_in : Text → List Pairing ✗ Text
+  text ↦ read text ▷ (
+      Arr rows ↦ try_map rows pairing_in;
+      _        ✗ "the paired browsers are not a JSON array";
+      ✗ _      ✗ "the paired browsers are not JSON")
+
+pairing_in : Json → Pairing ✗ Text
+  row ↦ (
+          text_at row "id",
+          text_at row "name",
+          text_at row "identity",
+          count_at row "paired_at",
+          count_at row "last_seen")
+      ▷ (
+          (Some id, Some name, Some identity, Some paired_at, Some last_seen) ↦
+              point_in identity ▷ (
+                  _   ↦ Pairing {id, name, icon = icon_in row, identity, paired_at, last_seen};
+                  ✗ _ ✗ "a paired browser has an unusable identity");
+          _ ✗ "a paired browser misses a field")
+
+icon_in : Json → Maybe Text
+  row ↦ text_at row "icon" ▷ (
+      Some text ↦ from_base64 text ▷ (
+          pixels ↦ #pixels = icon_size ▷ (True ↦ Some text; False ↦ None);
+          ✗ _    ↦ None);
+      None      ↦ None)
+
+pairings_text : List Pairing → Text
+  pairings ↦ written (Arr (map pairings pairing_json))
+
+pairing_json : Pairing → Json
+  pairing ↦ Obj
+      ([("id", Str pairing.id), ("name", Str pairing.name)]
+          ⧺ (pairing.icon ▷ (Some icon ↦ [("icon", Str icon)]; None ↦ []))
+          ⧺ [
+              ("identity", Str pairing.identity),
+              ("paired_at", Whole pairing.paired_at),
+              ("last_seen", Whole pairing.last_seen)])
+
+renamed : Pairing × Maybe (Text × Maybe Text) × Text → Pairing
+  pairing, Some (name, icon), _  ↦
+      pairing {name, icon = icon ▷ (Some found ↦ Some found; None ↦ pairing.icon)}
+  pairing, None, fallback        ↦ pairing.icon = None ▷ (
+      True  ↦ pairing {name = fallback};
+      False ↦ pairing)
+
+new_code : Array Byte → Text
+  drawn ↦ folded drawn "" (code, byte ↦ code ⧺ letter_for byte) ▷ (code ↦
+      take code 4 ⧺ "-" ⧺ drop code 4)
+
+letter_for : Byte → Text
+  byte ↦ take (drop code_letters (byte mod 32)) 1
+
+held_code : Text × ℤ → HeldCode
+  code, now_ms ↦ HeldCode {key = code_key_for code, expires_at = now_ms + code_lifetime}
+
+codes_in : Text → List HeldCode ✗ Text
+  text ↦ read text ▷ (
+      Arr rows ↦ try_map rows code_in;
+      _        ✗ "the open pairing codes are not a JSON array";
+      ✗ _      ✗ "the open pairing codes are not JSON")
+
+code_in : Json → HeldCode ✗ Text
+  row ↦ (text_at row "code_key", count_at row "expires_at") ▷ (
+      (Some key, Some expires_at) ↦ from_hex key ▷ (
+          found ↦ #found = 32 ▷ (
+              True  ↦ HeldCode {key = found, expires_at};
+              False ✗ "an open pairing code isn't 64 hex digits");
+          ✗ _   ✗ "an open pairing code isn't 64 hex digits");
+      _                           ✗ "an open pairing code lacks its key or end")
+
+codes_text : List HeldCode → Text
+  codes ↦ written
+      (Arr
+          (map codes (code ↦
+              Obj [("code_key", Str (to_hex code.key)), ("expires_at", Whole code.expires_at)])))
+
+unexpired : List HeldCode × ℤ → List HeldCode
+  codes, now_ms ↦ keep codes (code ↦ code.expires_at > now_ms)
+
+with_held : List HeldCode × HeldCode × ℤ → List HeldCode
+  codes, code, now_ms ↦ unexpired codes now_ms ▷ (open ↦ #open ≥ most_codes ▷ (
+      True  ↦ (open ▷ (_ ∷ rest ↦ rest; [] ↦ [])) ⧺ [code];
+      False ↦ open ⧺ [code]))
+
+matching : List HeldCode × Offer × Text × ℤ → Matched
+  codes, offer, proof, now_ms ↦ find_first codes (code ↦ is_proven offer code.key proof) ▷ (
+      None      ↦ Wrong;
+      Some code ↦ code.expires_at ≤ now_ms ▷ (True ↦ Expired; False ↦ Open code))
+
+without_spent : List HeldCode × HeldCode × ℤ → List HeldCode
+  codes, spent, now_ms ↦ keep (unexpired codes now_ms) (code ↦ code.key ≠ spent.key)
+
+test new_code from "crates/forge-browser/src/pairings.rs"
+  [0, 1, 2, 3, 31, 32, 63, 255] ↦ "ABCD-9A99"
+
+lasting : List ℤ → List ℤ
+  ends ↦ map (fold ends [] (codes, end ↦ with_held codes (HeldCode [] end) 10)) (code ↦
+      code.expires_at)
+
+test lasting from "crates/forge-browser/src/pairings.rs"
+  [11, 12, 13, 14, 15]  ↦ [12, 13, 14, 15]
+  [9, 12, 5, 14]        ↦ [12, 14]

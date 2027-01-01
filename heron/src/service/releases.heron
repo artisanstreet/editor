@@ -1,0 +1,180 @@
+gives Checking, releases_watched
+
+use std/data/list (range)
+use std/format/json (Json)
+use std/number/integer (smaller)
+use std/system/clock (wall_time)
+use std/system/environment (variable)
+use std/system/file (Kind, file_facts, link_facts, link_target, working_folder)
+use places/real (own_program, real_path)
+use places/path (folder_of, is_below)
+use std/system/process (Child, Command, Ended, Group, Stream, command, process_ended, start_process)
+use std/text/text (starts_with)
+use distribution/platform (Platform, is_windows)
+use json as js
+use places/layout (Places, Program, program_place, updater_state)
+use service/updating (unit_options)
+use trouble (reason, warned)
+
+ports Checking = start_process, process_ended, read, file_facts, link_facts, link_target,
+    working_folder, wall_time, sleep, warned
+
+retry_ms = 60 * 1000
+
+interval_ms = 60 * 60 * 1000
+
+Watched = Watched {
+    platform : Platform,
+    variables : List (Text × Text),
+    places : Places,
+    binary : Text}
+
+Next = Unmanaged ⊎ Later ℤ ⊎ Run Text
+
+releases_watched : Platform × List (Text × Text) × Places → Task 𝟙 needs Checking
+  platform, variables, places ⇒
+    found ← own_program () ▷ (binary ↦ Ours binary; ✗ why ↦ Unknown (reason why))
+    ⇒ found ▷ (
+        Unknown why ↦ "could not identify the running program: " ⧺ why @ warned;
+        Ours binary ↦ following (Watched {platform, variables, places, binary}) retry_ms)
+
+Binary = Ours Text ⊎ Unknown Text
+
+following : Watched × ℤ → Task 𝟙 needs Checking
+  trust finishes
+  watched, retry  ⇒
+    stepped       ← step watched ▷ (rest ↦ Rest rest; ✗ why ↦ Trouble why)
+    ← stepped ▷ (
+        Trouble why ↦ "automatic release check failed: " ⧺ why @ warned;
+        Rest _      ↦ answer ())
+    (rest, retry) = stepped ▷ (
+        Rest rest ↦ (rest, retry_ms);
+        Trouble _ ↦ (retry, smaller (retry * 2) interval_ms))
+    ← rest @ sleep
+    ⇒ following watched retry
+
+Stepped = Rest ℤ ⊎ Trouble Text
+
+step : Watched → Task ℤ ✗ Text needs Checking
+  watched ⇒
+    next ← next_for watched
+    ⇒ next ▷ (
+        Unmanaged   ↦ waiting retry_ms;
+        Later ms    ↦ waiting ms;
+        Run updater ↦ maintained watched updater)
+
+waiting : ℤ → Task ℤ ✗ Text
+  ms ⇒ ! ms
+
+next_for : Watched → Task Next ✗ Text needs Checking
+  watched ⇒
+    is_ours ← is_installed watched
+    ⇒ is_ours ▷ (True ↦ next_check watched; False ↦ unmanaged ())
+
+unmanaged : 𝟙 → Task Next ✗ Text
+  () ⇒ ! Unmanaged
+
+is_installed : Watched → Task Bool ✗ Text needs Checking
+  watched ⇒
+    path     ← program_place watched.platform watched.variables Forge
+    expected ← real_path path ▷ (
+        real       ↦ Some real;
+        ✗ NoFile _ ↦ None;
+        ✗ why      ✗ "identify the installed program at " ⧺ path ⧺ ": " ⧺ reason why)
+    ! expected ▷ (
+        None      ↦ False;
+        Some real ↦ watched.binary = real
+            ∨ is_below watched.binary watched.places.binaries
+            ∨ is_below watched.binary (watched.places.data ⧺ "/runtime/binaries"))
+
+next_check : Watched → Task Next ✗ Text needs Checking
+  watched ⇒
+    updater ← program_place watched.platform watched.variables Ae
+    feed    = folder_of updater ⧺ "/release-feed"
+    source  ← feed
+        @ read
+        ▷ (
+            text       ↦ text;
+            ✗ NoFile _ ↦ "";
+            ✗ why      ✗ "read the release source at " ⧺ feed ⧺ ": " ⧺ reason why)
+    ⇒ starts_with source "https://" ∨ starts_with source "http://" ▷ (
+        True  ↦ due_by watched updater;
+        False ↦ unmanaged ())
+
+due_by : Watched × Text → Task Next ✗ Text needs Checking
+  watched, updater ⇒
+    state ← updater_state watched.platform watched.variables
+    rest  ← rest_until (state ⧺ "/release-check")
+    ! rest ▷ (Some ms ↦ Later ms; None ↦ Run updater)
+
+rest_until : Text → Task (Maybe ℤ) ✗ Text needs Checking
+  path ⇒
+    kept ← path
+        @ read
+        ▷ (
+            text       ↦ Some text;
+            ✗ NoFile _ ↦ None;
+            ✗ why      ✗ "read the update schedule " ⧺ path ⧺ ": " ⧺ reason why)
+    ⇒ kept ▷ (None ↦ at_once (); Some text ↦ rest_after path text)
+
+at_once : 𝟙 → Task (Maybe ℤ) ✗ Text
+  () ⇒ ! None
+
+rest_after : Text × Text → Task (Maybe ℤ) ✗ Text needs Checking
+  path, text ⇒
+    facts ← path @ file_facts ▷ (✗ why ✗ "read the update schedule " ⧺ path ⧺ ": " ⧺ reason why)
+    now   ← () @ wall_time
+    ! rest_left text ((now - facts.modified) / 1000000)
+
+rest_left : Text × ℤ → Maybe ℤ
+  text, age ↦ interval_after text ▷ (
+      Some interval ↦ age ≥ 0 ∧ age < interval ▷ (True ↦ Some (interval - age); False ↦ None);
+      None          ↦ None)
+
+interval_after : Text → Maybe ℤ
+  text ↦ js.read text ▷ (
+      Str "Checked" ↦ Some interval_ms;
+      value         ↦ js.count_at (js.at value "Failed") "attempts" ▷ (
+          Some attempts ↦ Some (pause_after (smaller attempts 7));
+          None          ↦ None);
+      ✗ _           ↦ None)
+
+pause_after : ℤ → ℤ
+  attempts ↦ fold (range 2 attempts) retry_ms (pause, _ ↦ smaller (2 * pause) interval_ms)
+
+test rest_left from "crates/artisan-updates/tests/schedule.rs"
+  ("\"Checked\"", 59 * 60000)     ↦ Some 60000
+  ("\"Checked\"", 60 * 60000)     ↦ None
+  ("\"Checked\"", -12 * 3600000)  ↦ None
+  ("{\"Failed\":{\"attempts\":1,\"step\":\"Manifest\"}}", 59000)  ↦ Some 1000
+  ("{\"Failed\":{\"attempts\":3,\"step\":\"Manifest\"}}", 0)  ↦ Some 240000
+  ("{\"Failed\":{\"attempts\":7,\"step\":\"Installer\"}}", 0)  ↦ Some 3600000
+  ("nonsense", 0)                 ↦ None
+
+maintained : Watched × Text → Task ℤ ✗ Text needs Checking
+  watched, updater ⇒
+    child ← ((command (maintain_words watched updater)) {
+            input = Nowhere,
+            output = Nowhere,
+            errors = Nowhere,
+            group = OwnGroup,
+            outlives = True})
+        @ start_process
+        ▷ (✗ why ✗ "run the update check with " ⧺ updater ⧺ ": " ⧺ reason why)
+    ended ←
+        child @ process_ended ▷ (✗ why ✗ "run the update check with " ⧺ updater ⧺ ": " ⧺ reason why)
+    _     = ended ▷ (
+        Exited 0    ↦ ();
+        Exited code ✗ failed_with updater ("exit status: " ⧺ decimal code);
+        Killed by   ✗ failed_with updater ("signal: " ⧺ decimal by))
+    ! retry_ms
+
+failed_with : Text × Text → Text
+  updater, how ↦ "the update check with " ⧺ updater ⧺ " failed (" ⧺ how ⧺ ")"
+
+maintain_words : Watched × Text → List Text
+  watched, updater ↦ (is_service ▷ (True ↦ unit_options watched.variables ⧺ ["--"]; False ↦ []))
+      ⧺ [updater, "maintain"]
+      where is_service = watched.platform ≠ MacArm64
+                ∧ ¬ is_windows watched.platform
+                ∧ variable watched.variables "INVOCATION_ID" ≠ None

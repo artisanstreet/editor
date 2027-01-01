@@ -7,7 +7,7 @@ use std/system/entropy
 use std/system/file (
     Access, Kind, close_file, file_facts, folder_entries, link_facts, make_folder, open_at, rename,
     set_mode, write_at)
-use std/system/path (file_name)
+use places/path (file_name, native)
 use std/text/text (ends_with)
 use api/failure (Failure, internal)
 use engine/input (Prompt)
@@ -32,7 +32,7 @@ root_of : Text → Text
   cache ↦ cache ⧺ "/" ⧺ root_name
 
 images_folder : Text × Text → Text
-  cache, thread ↦ root_of cache ⧺ "/" ⧺ folder_key thread
+  cache, thread ↦ native (root_of cache ⧺ "/" ⧺ folder_key thread)
 
 looked : Text × Text → Task Place needs link_facts
   path, what ⇒ ⇒ path
@@ -107,7 +107,7 @@ each_copied : Text × Text × List Text → Task (List (Maybe Text)) needs Copyi
 
 copied_into : Place × Text → Task (Maybe Text) needs Copying
   place, from ⇒ ⇒ place ▷ (
-      Ready folder  ↦ copied from (folder ⧺ "/" ⧺ file_name from) folder;
+      Ready folder  ↦ copied from (native (folder ⧺ "/" ⧺ file_name from)) folder;
       NotPlain path ↦ pathless (path ⧺ " is not a plain folder");
       Unusable why  ↦ pathless why;
       Missing       ↦ pathless "its folder is gone")

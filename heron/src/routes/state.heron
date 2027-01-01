@@ -8,6 +8,8 @@ use api/fields
 use api/listing (PendingItem, listing_styles)
 use api/status (EngineStatus, status_json, trimmed_json)
 use api/thread (Project, project_json, run_json, thread_json)
+use browsing/broker (table_now)
+use browsing/table (Table, browsers_json)
 use distribution/platform as platform
 use distribution/platform (Platform)
 use fleet/bay (status_of)
@@ -98,6 +100,7 @@ whole_told : App × Workspace × Bool → Task Answer ✗ Failure
   app, found, is_compact ⇒
     revision ← counted app.hub.fleet
     statuses ← each_status app engines
+    browsers ← table_now app.abroad.broker
     ! ok
         (object
             (rows_told app found is_compact
@@ -110,6 +113,8 @@ whole_told : App × Workspace × Bool → Task Answer ✗ Failure
                             trimmed_json status (preferred found.snapshot.settings status.engine);
                         False ↦ status_json status)),
                     count "engines_revision" revision,
+                    [("browsers", browsers_json browsers)],
+                    count "browsers_revision" browsers.revision,
                     [("account", account_json app.account)],
                     member_if "database_rollback" found.snapshot.rollback rollback_json]))
 

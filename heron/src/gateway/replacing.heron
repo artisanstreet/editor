@@ -1,7 +1,7 @@
 gives Replacing, replaced_with, swapping
 
 use std/system/file (Kind, OpenFile, copy_file, file_facts, make_folder, set_mode)
-use std/system/path (folder_of, is_absolute)
+use places/path (folder_of, is_absolute)
 use std/system/process (signal_process)
 use std/format/json (Json)
 use files/lock (unlocked)

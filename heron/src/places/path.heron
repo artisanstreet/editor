@@ -1,0 +1,117 @@
+gives is_absolute, folder_of, file_name, extension, join_path, segments, is_below, native, slashed
+
+use std/data/list (last)
+use std/system/path as plain
+use std/text/text (characters, from_characters, is_letter, replace, split, starts_with)
+
+Rooted = Rooted {root : Text, steps : List Text} ⊎ Unrooted
+
+rooted : Text → Rooted
+  path ↦ characters path ▷ (
+      letter ∷ ':' ∷ mark ∷ rest ↦ is_letter letter ∧ is_slash mark ▷ (
+          True  ↦ Rooted (from_characters [letter] ⧺ ":\\") (steps_in rest);
+          False ↦ Unrooted);
+      '\\' ∷ '\\' ∷ rest         ↦ steps_in rest ▷ (
+          server ∷ share ∷ steps ↦ Rooted ("\\\\" ⧺ server ⧺ "\\" ⧺ share ⧺ "\\") steps;
+          _                      ↦ Unrooted);
+      _                          ↦ Unrooted)
+
+is_slash : Char → Bool
+  mark ↦ mark = '/' ∨ mark = '\\'
+
+steps_in : List Char → List Text
+  rest ↦ keep (split (replace (from_characters rest) "\\" "/") "/") (step ↦ step ≠ "" ∧ step ≠ ".")
+
+is_absolute : Text → Bool
+  path ↦ plain.is_absolute path ∨ rooted path ≠ Unrooted
+
+segments : Text → List Text
+  path ↦ rooted path ▷ (Rooted _ steps ↦ steps; Unrooted ↦ plain.segments path)
+
+file_name : Text → Text
+  path ↦ rooted path ▷ (
+      Rooted _ steps ↦ last steps ▷ (Some name ↦ name; None ↦ "");
+      Unrooted       ↦ plain.file_name path)
+
+extension : Text → Text
+  path ↦ plain.extension (file_name path)
+
+folder_of : Text → Text
+  path ↦ rooted path ▷ (
+      Rooted root steps ↦ root ⧺ join (reverse (reverse steps ▷ (_ ∷ rest ↦ rest; [] ↦ []))) "\\";
+      Unrooted          ↦ plain.folder_of path)
+
+join_path : Text × Text → Text
+  _, path       ↦ native path   when rooted path ≠ Unrooted
+  folder, path  ↦ rooted folder ▷ (
+      Rooted root steps ↦ root ⧺ join (climbed (steps ⧺ steps_in (characters path)) []) "\\";
+      Unrooted          ↦ plain.join_path folder path)
+
+climbed : List Text × List Text → List Text
+  [], found               ↦ reverse found
+  ".." ∷ rest, _ ∷ found  ↦ climbed rest found
+  ".." ∷ rest, []         ↦ climbed rest []
+  step ∷ rest, found      ↦ climbed rest (step ∷ found)
+
+is_below : Text × Text → Bool
+  path, folder ↦ starts_with (forward path) (without_slash (forward folder) ⧺ "/")
+
+forward : Text → Text
+  path ↦ rooted path ≠ Unrooted ▷ (True ↦ replace path "\\" "/"; False ↦ path)
+
+without_slash : Text → Text
+  path ↦ reverse (characters path) ▷ ('/' ∷ rest ↦ from_characters (reverse rest); _ ↦ path)
+
+slashed : Text → Text
+  path ↦ characters path ▷ (
+      '\\' ∷ '\\' ∷ rest ↦ "/UNC/" ⧺ join (steps_in rest) "/";
+      _                  ↦ rooted path = Unrooted ▷ (
+          True  ↦ path;
+          False ↦ "/" ⧺ replace path "\\" "/"))
+
+native : Text → Text
+  path ↦ rooted path ▷ (
+      Rooted root steps ↦ root ⧺ join steps "\\";
+      Unrooted          ↦ plain.segments path ▷ (
+          "UNC" ∷ server ∷ share ∷ steps ↦ starts_with path "/UNC/" ▷ (
+              True  ↦ "\\\\" ⧺ join (server ∷ share ∷ steps) "\\";
+              False ↦ path);
+          drive ∷ steps ↦ characters drive ▷ (
+              [letter, ':'] ↦ is_letter letter ∧ plain.is_absolute path ▷ (
+                  True  ↦ drive ⧺ "\\" ⧺ join steps "\\";
+                  False ↦ path);
+              _             ↦ path);
+          []            ↦ path))
+
+test folder_of from "Rust's std::path::Path::parent on Windows"
+  "C:\\Users\\ada\\a.txt"        ↦ "C:\\Users\\ada"
+  "C:\\data/forge/a.txt"         ↦ "C:\\data\\forge"
+  "C:\\a.txt"                    ↦ "C:\\"
+  "\\\\server\\share\\a\\b.txt"  ↦ "\\\\server\\share\\a"
+  "/home/ada/a.txt"              ↦ "/home/ada"
+
+test file_name from "Rust's std::path::Path::file_name on Windows"
+  "C:\\Users\\ada\\a.txt"  ↦ "a.txt"
+  "C:\\data/a.txt"         ↦ "a.txt"
+  "/home/ada/a\\b"         ↦ "a\\b"
+
+test join_path from "Rust's std::path::Path::join on Windows"
+  ("C:\\data", "a/b.txt")    ↦ "C:\\data\\a\\b.txt"
+  ("C:\\data", "D:\\b.txt")  ↦ "D:\\b.txt"
+  ("C:\\data\\x", "../b")    ↦ "C:\\data\\b"
+
+test native from "docs/core.md, full paths on Windows"
+  "/C:/Users/ada"        ↦ "C:\\Users\\ada"
+  "C:\\Users/ada"        ↦ "C:\\Users\\ada"
+  "/UNC/server/share/a"  ↦ "\\\\server\\share\\a"
+  "/home/ada"            ↦ "/home/ada"
+
+test is_below from "Rust's std::path::Path::starts_with"
+  ("C:\\a\\b", "C:/a")  ↦ True
+  ("C:\\ab", "C:\\a")   ↦ False
+  ("/a/b", "/a/")       ↦ True
+
+test slashed from "docs/core.md, full paths on Windows"
+  "C:\\Users/ada"         ↦ "/C:/Users/ada"
+  "\\\\server\\share\\a"  ↦ "/UNC/server/share/a"
+  "/home/ada"             ↦ "/home/ada"

@@ -1,7 +1,7 @@
 gives Settling, skill_adopted, skill_discarded
 
 use std/system/file (make_folder, make_folders)
-use std/system/path (folder_of)
+use places/path (folder_of)
 use api/engine
 use customise/choices
 use customise/skills/catalog

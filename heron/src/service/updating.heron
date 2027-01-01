@@ -1,4 +1,4 @@
-gives Updating, updates_kept
+gives Updating, updates_kept, unit_options
 
 use std/data/bytes (lossy_text)
 use std/data/list (flat_map)
@@ -12,7 +12,7 @@ use std/text/text (trim)
 use api/failure (conflicting, internal)
 use distribution/platform (Platform, is_windows)
 use engine/workshop (Shop)
-use places/layout (updater_place)
+use places/layout (Program, program_place)
 use routes/app (Begun)
 use trouble (reason, warned)
 
@@ -92,8 +92,8 @@ launched : Shop → Task (Begun × Flight) ✗ Text needs Updating
 
 flown : Shop → Task Flight ✗ Text needs Updating
   shop ⇒
-    updater ←
-        updater_place shop.platform shop.inherited ▷ (✗ why ✗ "find where ae is installed: " ⧺ why)
+    updater ← program_place shop.platform shop.inherited Ae
+        ▷ (✗ why ✗ "find where ae is installed: " ⧺ why)
     _       ← updater
         @ link_facts
         ▷ (
@@ -116,16 +116,14 @@ unit_begun : Shop × Text → Task Flight ✗ Text needs Updating
         _        ✗ "systemd-run refused to start unit " ⧺ unit ⧺ ": " ⧺ complaint asked)
 
 unit_words : Shop × Text × Text → List Text
-  shop, unit, updater ↦ [
-          "systemd-run",
-          "--user",
-          "--collect",
-          "--quiet",
-          "--property=KillMode=process",
-          "--unit=" ⧺ unit]
-      ⧺ flat_map forwarded (name ↦ variable shop.inherited name ▷ (
+  shop, unit, updater ↦
+      unit_options shop.inherited ⧺ ["--unit=" ⧺ unit, "--", updater] ⧺ update_words
+
+unit_options : List (Text × Text) → List Text
+  variables ↦ ["systemd-run", "--user", "--collect", "--quiet", "--property=KillMode=process"]
+      ⧺ flat_map forwarded (name ↦ variable variables name ▷ (
           Some value ↦ ["--setenv=" ⧺ name ⧺ "=" ⧺ value];
-          None       ↦ [])) ⧺ ["--", updater] ⧺ update_words
+          None       ↦ []))
 
 process_begun : Text → Task Flight ✗ Text needs Updating
   updater ⇒

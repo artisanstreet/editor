@@ -2,7 +2,7 @@ gives Repository ⊎, Consulting, repository_at, remote_of, repository_json
 
 use std/data/list (find_first, first)
 use std/format/json (Json)
-use std/system/path (file_name)
+use places/path (file_name)
 use std/system/process (Stream, command)
 use std/text/text (lines, starts_with, trim, without_start)
 use engine/probe (Probing, ran)

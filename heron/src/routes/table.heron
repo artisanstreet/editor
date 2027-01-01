@@ -7,6 +7,7 @@ use api/error_code (ErrorCode)
 use api/failure (Failure, auth_refused)
 use api/refusal/auth as auth
 use routes/app (App)
+use routes/browsers as browsers
 use routes/content as content
 use routes/daemon as daemon
 use routes/engines as engines
@@ -32,9 +33,10 @@ use store/pairing (certificate_from)
 use store/tx (problem_failure)
 use trouble (warned)
 
-ports Answering = content.Serving, daemon.Managing, engines.Engineering, events.Streaming,
-    extensions.Extending, folders.Listing, memories.Remembering, pairing.Pairing, picker.Choosing,
-    projects.Projecting, settings.Settling, states.Stating, threads.Threading, warned
+ports Answering = browsers.Browsing, content.Serving, daemon.Managing, engines.Engineering,
+    events.Streaming, extensions.Extending, folders.Listing, memories.Remembering, pairing.Pairing,
+    picker.Choosing, projects.Projecting, settings.Settling, states.Stating, threads.Threading,
+    warned
 
 standing_of : App × Array Byte → Task Standing needs Authorizing
   app, leaf ⇒
@@ -178,6 +180,7 @@ routed : App × Call → Task Answer ✗ Failure needs Answering
       (_, "prompt" ∷ rest)              ↦ extensions.prompt_routed app call rest;
       (_, "daemon" ∷ rest)              ↦ daemon.daemon_routed app call rest;
       (_, "memories" ∷ rest)            ↦ memories.memories_routed app call rest;
+      (_, "browsers" ∷ rest)            ↦ browsers.browsers_routed app call rest;
       ("GET", ["fs", "list"])           ↦ folders.folder_listed app call;
       ("POST", ["update"])              ↦ update_begun app;
       ("POST", ["editor", "calls", id]) ↦ editor_replied app call id;

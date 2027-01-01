@@ -5,7 +5,7 @@ use std/format/tar as tar (Entry)
 use std/system/file (
     Access, FileFacts, Kind, OpenFile, close_file, copy_file, file_facts, free_space, make_folder,
     make_folders, map_file, open_at, rename, set_mode, write_at)
-use std/system/path (folder_of)
+use places/path (folder_of)
 use distribution/expansion
 use distribution/spec (Archive, Artifact)
 use files/tree

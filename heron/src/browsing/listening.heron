@@ -1,0 +1,131 @@
+gives Listening, browsers_served, browsers_retired, browser_place
+
+use std/number/integer (smaller)
+use std/protocol/ip (Place, loopback_v4, place_text)
+use std/system/clock (steady_time)
+use std/system/tcp
+use browsing/broker (Broker, asked, pairings_loaded)
+use browsing/connecting (Connecting, Host, connection_met)
+use browsing/link (moment)
+use browsing/table (Opening, Problem, Query)
+use trouble (net_reason, warned)
+
+ports Listening = Connecting, listen_at, listening_place, accept, sleep
+
+introducing_at_once = 4
+
+busy_pause_ms = 1000
+
+failed_pause_ms = 10000
+
+longest_pause_ms = 300000
+
+handover_ms = 30000
+
+parting_ms = 200
+
+browser_place : Place → Place
+  public ↦ Place loopback_v4 (next_port public.port)
+
+next_port : 0‥65535 → 0‥65535
+  port  ↦ port + 1   when port < 65535
+  _     ↦ 0
+
+browsers_served : Host × Place → Task 𝟙 needs Listening
+  host, place ⇒
+    problem  ← pairings_loaded host.broker ▷ (_ ↦ None; ✗ why ↦ Some why.words)
+    ← problem ▷ (
+        Some why ↦ "serve browsers without the paired list; browser tools retry reading it: " ⧺ why
+            @ warned;
+        None     ↦ answer ())
+    at       ← moment ()
+    listener ← listened host.broker place (at + handover_ms) failed_pause_ms
+    found    ← listener @ listening_place
+    _        ← asked host.broker (Opened (Open (place_text (found ▷ (
+        Some found ↦ found;
+        None       ↦ place)))))
+    through  ← mailbox ()
+    _        ← welcoming host listener through 0
+    ! ()
+
+browsers_retired : Broker → Task 𝟙 needs sleep
+  broker ⇒
+    _ ← asked broker (Opened Retired)
+    ⇒ parting_ms @ sleep
+
+Bound = Bound Listener ⊎ Unbound NetError
+
+listened : Broker × Place × ℤ × ℤ → Task Listener needs Listening
+  trust finishes
+  broker, place, until, pause  ⇒
+    bound ← place @ listen_at ▷ (listener ↦ Bound listener; ✗ why ↦ Unbound why)
+    ⇒ bound ▷ (
+        Bound listener ↦ answer listener;
+        Unbound why    ↦ listened_later broker place until pause why)
+
+listened_later : Broker × Place × ℤ × ℤ × NetError → Task Listener needs Listening
+  trust finishes
+  broker, place, until, pause, why  ⇒
+    ← "listen for browsers on " ⧺ place_text place ⧺ ": " ⧺ net_reason why @ warned
+    at ← moment ()
+    ⇒ problem_of why = PortInUse ∧ at < until ▷ (
+        True  ↦ again_after broker place until pause busy_pause_ms;
+        False ↦ shut_for broker place until pause (problem_of why))
+
+shut_for : Broker × Place × ℤ × ℤ × Problem → Task Listener needs Listening
+  trust finishes
+  broker, place, until, pause, problem  ⇒
+    _ ← asked broker (Opened (Shut problem))
+    ⇒ again_after broker place until (smaller (pause * 2) longest_pause_ms) pause
+
+again_after : Broker × Place × ℤ × ℤ × ℤ → Task Listener needs Listening
+  trust finishes
+  broker, place, until, pause, now_ms  ⇒
+    ← now_ms @ sleep
+    ⇒ listened broker place until pause
+
+problem_of : NetError → Problem
+  AddressTaken _  ↦ PortInUse
+  NetTrouble 13   ↦ NotPermitted
+  NetTrouble 99   ↦ AddressUnavailable
+  _               ↦ Unlistenable
+
+Arrival = Arrived Connection ⊎ Lost Text
+
+welcoming : Host × Listener × Mailbox 𝟙 × ℤ → Task 𝟘 needs Listening
+  host, listener, through, count ⇒
+    next  ← listener @ accept ▷ (line ↦ Arrived line; ✗ why ↦ Lost (net_reason why))
+    gone  ← letters_within through 0
+    count = count - #gone
+    added ← next ▷ (Arrived line ↦ let_in host line through count; Lost why ↦ paused why)
+    ⇒ welcoming host listener through (count + added)
+
+paused : Text → Task ℤ needs warned, sleep
+  why ⇒
+    ← "accept a browser connection: " ⧺ why @ warned
+    ← busy_pause_ms @ sleep
+    ! 0
+
+let_in : Host × Connection × Mailbox 𝟙 × ℤ → Task ℤ needs Listening
+  _, line, _, count   when count ≥ introducing_at_once ⇒
+    ← line @ close
+    ! 0
+  host, line, through, _ ⇒
+    _ ← start (met host line through)
+    ! 1
+
+met : Host × Connection × Mailbox 𝟙 → Task 𝟙 needs Listening
+  host, line, through ⇒
+    told  ← mailbox ()
+    inner ← start (connection_met host line told)
+    relay ← start (passed_on told through)
+    why   ← wait inner ▷ (_ ↦ None; ✗ Fault why ↦ Some why)
+    early ← ended_within relay 0
+    ← stop relay
+    ← early ▷ (True ↦ answer (); False ↦ post through ())
+    ⇒ why ▷ (Some why ↦ "a browser connection failed: " ⧺ why @ warned; None ↦ answer ())
+
+passed_on : Mailbox 𝟙 × Mailbox 𝟙 → Task 𝟙
+  told, through ⇒
+    _ ← letters told
+    ⇒ post through ()

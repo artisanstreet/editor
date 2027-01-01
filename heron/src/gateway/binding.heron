@@ -3,7 +3,7 @@ gives Binding, Bound ⊎, Setting ⊎, bound_gateway
 use std/protocol/ip (Place)
 use std/system/clock (steady_time)
 use std/system/file (Access, LockMode, OpenFile, lock_file, make_folder, open_at, take_output)
-use std/system/path (folder_of)
+use places/path (folder_of)
 use std/system/process (own_number)
 use std/system/tcp
 use sqlite (DbError, SQLite)

@@ -1,5 +1,4 @@
-gives Gateway, Query ⊎, Reply ⊎, Offered ⊎, Refusal ⊎, guarding, explain_refusal, editor_patience,
-    no_editor
+gives Gateway, Query ⊎, Reply ⊎, Refusal ⊎, guarding, explain_refusal, editor_patience, no_editor
 
 use std/data/list (flat_map, range, sorted)
 use std/data/map as maps
@@ -22,7 +21,8 @@ Gateway W A = Gateway {
     calls : Map Text (Call A)}
 
 Query W A = Based Text
-          ⊎ Offering Offered
+          ⊎ OfferingBrowser Bool
+          ⊎ OfferingComputer Bool
           ⊎ Admitting {thread : Text, token : Text}
           ⊎ Releasing {thread : Text, pass : ℤ}
           ⊎ Revoking Text
@@ -62,7 +62,10 @@ guarding : Query (Mailbox 𝟙) (Mailbox Json) ⇝ Reply (Mailbox 𝟙) (Mailbox
 replied : ∀ W A. Gateway W A × Query W A → Gateway W A × Reply W A
   gateway, query ↦ query ▷ (
       Based base                 ↦ (gateway {base = Some base}, Ended []);
-      Offering offered           ↦ (gateway {offered}, Ended []);
+      OfferingBrowser state      ↦
+          (gateway {offered = gateway.offered {has_browser = state}}, Ended []);
+      OfferingComputer state     ↦
+          (gateway {offered = gateway.offered {has_computer = state}}, Ended []);
       Admitting thread token     ↦ gateway.base ▷ (
           None      ↦ (gateway, Admitted None []);
           Some base ↦ admitted gateway base thread token);

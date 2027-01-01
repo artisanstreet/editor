@@ -1,0 +1,397 @@
+gives Table ⊎, Opening ⊎, Problem ⊎, Live ⊎, Guest ⊎, Letter ⊎, Query ⊎, Reply ⊎, Found ⊎, Bar ⊎,
+    Seen ⊎, Connection ⊎, Standing ⊎, tabled, browsers_json, address_of, seen_browsers,
+    standing_for, seen_json, seen_in
+
+use std/data/list (any, find_first, flat_map)
+use std/data/map as maps
+use std/data/map (Map)
+use std/format/json (Json)
+use browsing/pairings (Pairing)
+use browsing/wire (Notice, Refusal, notice_text)
+use json (at, count_at, text_at)
+
+Problem = PortInUse ⊎ NotPermitted ⊎ AddressUnavailable ⊎ Unlistenable
+
+Opening = Starting ⊎ Open Text ⊎ Shut Problem ⊎ Retired
+
+Live O = Live {session : ℤ, since : ℤ, product : Text, outbox : O}
+
+Pin = Pin {browser : Text, used_at : ℤ}
+
+Waiting A = Waiting {call : ℤ, browser : Text, session : ℤ, answer : A}
+
+Table O A = Table {
+    address : Text,
+    opening : Opening,
+    pairings : List Pairing,
+    live : Map Text (Live O),
+    calls : List (Waiting A),
+    pins : Map Text Pin,
+    next : ℤ,
+    revision : ℤ,
+    is_elsewhere : Bool}
+
+Guest O = Guest {browser : Text, product : Text, since : ℤ, outbox : O}
+
+Letter = Say Text ⊎ Leave ⊎ Came (Array Byte) ⊎ HungUp
+
+Query O A = Looking
+          ⊎ Loading (List Pairing)
+          ⊎ Refreshing (List Pairing)
+          ⊎ Opened Opening
+          ⊎ Elsewhere Bool
+          ⊎ Joining {stored : List Pairing, replaced : Maybe Text, guest : Guest O}
+          ⊎ Entering (Guest O)
+          ⊎ Answering {browser : Text, session : ℤ, call : ℤ}
+          ⊎ Leaving {browser : Text, session : ℤ, at_ms : ℤ}
+          ⊎ Calling {thread : Text, chosen : Maybe Text, at_ms : ℤ, answer : A}
+          ⊎ Withdrawing ℤ
+
+Bar = NonePaired ⊎ Offline ⊎ Away {name : Text} ⊎ Gone {browser : Text} ⊎ Updating
+
+Found O A = Nothing
+          ⊎ Entered ℤ
+          ⊎ WasLive
+          ⊎ Waiter A
+          ⊎ Placed {call : ℤ, browser : Text, outbox : O}
+          ⊎ Barred Bar
+
+Reply O A = Reply {
+    found : Found O A,
+    table : Table O A,
+    letters : List (O × Letter),
+    dropped : List A,
+    is_news : Bool}
+
+pin_idle_ms = 60 * 60 * 1000
+
+stepped_aside = notice_text
+    (Refused {
+        reason = Replaced,
+        message = "Another browser profile connected with this pairing, so this one stepped aside. Pair this profile on its own in the Artisan Editor."})
+
+new_table : ∀ O A. Text → Table O A
+  address ↦ Table {
+      address,
+      opening = Starting,
+      pairings = [],
+      live = maps.empty,
+      calls = [],
+      pins = maps.empty,
+      next = 1,
+      revision = 1,
+      is_elsewhere = False}
+
+tabled : ∀ O A. Maybe (Table O A) × Text × Query O A → Table O A × Reply O A
+  known, address, query ↦ replied (known ▷ (Some table ↦ table; None ↦ new_table address)) query
+      ▷ (reply ↦ (reply.table, reply))
+
+told : ∀ O A. Table O A × Found O A → Reply O A
+  table, found ↦ Reply {found, table, letters = [], dropped = [], is_news = False}
+
+news : ∀ O A. Reply O A → Reply O A
+  reply ↦ reply {is_news = True, table = reply.table {revision = reply.table.revision + 1}}
+
+replied : ∀ O A. Table O A × Query O A → Reply O A
+  table, query ↦ query ▷ (
+      Looking                        ↦ told table Nothing;
+      Loading stored                 ↦ news (retired (table {pairings = stored}));
+      Refreshing stored              ↦ refreshed table stored;
+      Opened opening                 ↦ opened table opening;
+      Elsewhere state                ↦ told (table {is_elsewhere = state}) Nothing;
+      Joining stored replaced guest  ↦ joined table stored replaced guest;
+      Entering guest                 ↦ entered table guest;
+      Answering browser session call ↦ answered table browser session call;
+      Leaving browser session at_ms  ↦ left table browser session at_ms;
+      Calling thread chosen at_ms answer ↦ called table thread chosen at_ms answer;
+      Withdrawing call               ↦ withdrawn table call)
+
+is_paired : List Pairing × Text → Bool
+  pairings, id ↦ any pairings (pairing ↦ pairing.id = id)
+
+refreshed : ∀ O A. Table O A × List Pairing → Reply O A
+  table, stored ↦ gone = [] ∧ table.pairings = stored ▷ (True ↦ reply; False ↦ news reply)
+      where gone  = keep (map (maps.entries table.live) (id, _ ↦ id)) (id ↦ ¬ is_paired stored id),
+            cut   = fold gone (told table Nothing) dropped_from,
+            reply = cut {
+                table = cut.table {
+                    pairings = stored,
+                    pins = maps.map_from
+                        (keep (maps.entries cut.table.pins) (_, pin ↦
+                            is_paired stored pin.browser))}}
+
+dropped_from : ∀ O A. Reply O A × Text → Reply O A
+  reply, id ↦ without_calls
+      (reply {
+          table = reply.table {live = maps.drop reply.table.live id},
+          letters = reply.letters
+              ⧺ (maps.find reply.table.live id ▷ (Some live ↦ [(live.outbox, Leave)]; None ↦ []))})
+      (waiting ↦ waiting.browser = id)
+
+without_calls : ∀ O A. Reply O A × (Waiting A → Bool) → Reply O A
+  reply, is_over ↦ reply {
+      table = reply.table {calls = keep reply.table.calls (waiting ↦ ¬ is_over waiting)},
+      dropped = reply.dropped ⧺ map (keep reply.table.calls is_over) (waiting ↦ waiting.answer)}
+
+opened : ∀ O A. Table O A × Opening → Reply O A
+  table, opening ↦ opening ▷ (
+      Retired ↦ news (retired (table {opening}));
+      Shut _  ↦ table.opening = opening ▷ (
+          True  ↦ told table Nothing;
+          False ↦ news (told (table {opening}) Nothing));
+      _       ↦ news (told (table {opening}) Nothing))
+
+retired : ∀ O A. Table O A → Reply O A
+  table ↦ Reply {
+      found = Nothing,
+      table = table {live = maps.empty, calls = []},
+      letters = map (maps.values table.live) (live ↦ (live.outbox, Leave)),
+      dropped = map table.calls (waiting ↦ waiting.answer),
+      is_news = False}
+
+joined : ∀ O A. Table O A × List Pairing × Maybe Text × Guest O → Reply O A
+  table, stored, replaced, guest ↦ seated
+      (replaced ▷ (
+          None     ↦ told (table {pairings = stored}) Nothing;
+          Some old ↦ moved (dropped_from (told (table {pairings = stored}) Nothing) old) old
+              guest.browser))
+      guest
+
+moved : ∀ O A. Reply O A × Text × Text → Reply O A
+  reply, old, browser ↦ reply {
+      table = reply.table {
+          pins = maps.map_from (map (maps.entries reply.table.pins) (thread, pin ↦ (
+              thread,
+              pin.browser = old ▷ (True ↦ pin {browser}; False ↦ pin))))}}
+
+entered : ∀ O A. Table O A × Guest O → Reply O A
+  table, guest ↦ is_paired table.pairings guest.browser ▷ (
+      True  ↦ seated (told table Nothing) guest;
+      False ↦ told table Nothing)
+
+seated : ∀ O A. Reply O A × Guest O → Reply O A
+  reply, guest ↦ without_calls reply (waiting ↦ waiting.browser = guest.browser) ▷ (reply ↦
+      news
+          (reply {
+              found = Entered reply.table.next,
+              letters = reply.letters
+                  ⧺ (maps.find reply.table.live guest.browser ▷ (
+                      Some live ↦ [(live.outbox, Say stepped_aside), (live.outbox, Leave)];
+                      None      ↦ [])),
+              table = reply.table {
+                  next = reply.table.next + 1,
+                  live = maps.put reply.table.live guest.browser (Live {
+                      session = reply.table.next,
+                      since = guest.since,
+                      product = guest.product,
+                      outbox = guest.outbox})}}))
+
+answered : ∀ O A. Table O A × Text × ℤ × ℤ → Reply O A
+  table, browser, session, call ↦ find_first table.calls (waiting ↦
+          waiting.call = call ∧ waiting.browser = browser ∧ waiting.session = session)
+      ▷ (
+          Some waiting ↦ told (table {calls = keep table.calls (other ↦ other.call ≠ call)})
+              (Waiter waiting.answer);
+          None         ↦ told table Nothing)
+
+left : ∀ O A. Table O A × Text × ℤ × ℤ → Reply O A
+  table, browser, session, at_ms ↦ without_calls
+      (is_current ▷ (
+          True  ↦ news
+              (told
+                  (table {
+                      live = maps.drop table.live browser,
+                      pairings = map table.pairings (pairing ↦ pairing.id = browser ▷ (
+                          True  ↦ pairing {last_seen = at_ms};
+                          False ↦ pairing))})
+                  WasLive);
+          False ↦ told table Nothing))
+      (waiting ↦ waiting.browser = browser ∧ waiting.session = session)
+      where is_current = maps.find table.live browser ▷ (
+                Some live ↦ live.session = session;
+                None      ↦ False)
+
+called : ∀ O A. Table O A × Text × Maybe Text × ℤ × A → Reply O A
+  table, thread, chosen, at_ms, answer ↦ table.opening = Retired ▷ (
+      True  ↦ told table (Barred Updating);
+      False ↦ table.pairings ▷ (
+          [] ↦ told table (Barred NonePaired);
+          _  ↦ picked fresh thread chosen ▷ (
+              ✗ bar           ↦ told fresh (Barred bar);
+              (browser, live) ↦ told
+                  (fresh {
+                      next = fresh.next + 1,
+                      calls = Waiting {call = fresh.next, browser, session = live.session, answer}
+                          ∷ fresh.calls,
+                      pins = maps.put fresh.pins thread (Pin {browser, used_at = at_ms})})
+                  (Placed {call = fresh.next, browser, outbox = live.outbox}))))
+      where fresh = table {
+                pins = maps.map_from (keep (maps.entries table.pins) (_, pin ↦ is_fresh pin at_ms))}
+
+is_fresh : Pin × ℤ → Bool
+  pin, at_ms ↦ at_ms - pin.used_at < pin_idle_ms
+
+picked : ∀ O A. Table O A × Text × Maybe Text → Text × Live O ✗ Bar
+  table, thread, chosen ↦ chosen ▷ (
+      Some id ↦ paired table id ▷ (Some pairing ↦ connected table pairing; None ✗ Gone id);
+      None    ↦ pinned table thread ▷ (
+          Some pairing ↦ connected table pairing;
+          None         ↦ latest (maps.entries table.live) ▷ (Some found ↦ found; None ✗ Offline)))
+
+paired : ∀ O A. Table O A × Text → Maybe Pairing
+  table, id ↦ find_first table.pairings (pairing ↦ pairing.id = id)
+
+pinned : ∀ O A. Table O A × Text → Maybe Pairing
+  table, thread ↦ maps.find table.pins thread ▷ (Some pin ↦ paired table pin.browser; None ↦ None)
+
+connected : ∀ O A. Table O A × Pairing → Text × Live O ✗ Bar
+  table, pairing ↦ maps.find table.live pairing.id ▷ (
+      Some live ↦ (pairing.id, live);
+      None      ✗ Away pairing.name)
+
+latest : ∀ O. List (Text × Live O) → Maybe (Text × Live O)
+  []          ↦ None
+  one ∷ rest  ↦ Some (fold rest one newer)
+
+newer : ∀ O. (Text × Live O) × (Text × Live O) → Text × Live O
+  (id, live), (other, later) ↦ later.since ≥ live.since ▷ (
+      True  ↦ (other, later);
+      False ↦ (id, live))
+
+withdrawn : ∀ O A. Table O A × ℤ → Reply O A
+  table, call ↦ find_first table.calls (waiting ↦ waiting.call = call) ▷ (
+      None         ↦ told table Nothing;
+      Some waiting ↦ (told (table {calls = keep table.calls (other ↦ other.call ≠ call)}) Nothing) {
+          letters = maps.find table.live waiting.browser ▷ (
+              Some live ↦ live.session = waiting.session ▷ (
+                  True  ↦ [(live.outbox, Say (notice_text (Cancels call)))];
+                  False ↦ []);
+              None      ↦ [])})
+
+Connection = Connected {since : ℤ, product : Text} ⊎ Disconnected {last_seen : ℤ}
+
+Seen = Seen {id : Text, name : Text, connection : Connection}
+
+Standing = Serving {browsers : List Seen, working_in : Maybe Text} ⊎ Departed
+
+connection_of : ∀ O A. Table O A × Pairing → Connection
+  table, pairing ↦ maps.find table.live pairing.id ▷ (
+      Some live ↦ Connected {since = live.since, product = live.product};
+      None      ↦ Disconnected pairing.last_seen)
+
+is_shown : Opening → Bool
+  Open _  ↦ True
+  Shut _  ↦ True
+  _       ↦ False
+
+seen_browsers : ∀ O A. Table O A → List Seen
+  table ↦ is_shown table.opening ▷ (
+      True  ↦ map table.pairings (pairing ↦
+          Seen {id = pairing.id, name = pairing.name, connection = connection_of table pairing});
+      False ↦ [])
+
+standing_for : ∀ O A. Table O A × Text × ℤ → Standing
+  table, thread, at_ms ↦ table.opening = Retired ▷ (
+      True  ↦ Departed;
+      False ↦ Serving {
+          browsers = seen_browsers table,
+          working_in = maps.find table.pins thread ▷ (
+              Some pin ↦ is_fresh pin at_ms ▷ (True ↦ Some pin.browser; False ↦ None);
+              None     ↦ None)})
+
+address_of : ∀ O A. Table O A → Text
+  table ↦ table.opening ▷ (Open place ↦ place; _ ↦ table.address)
+
+browsers_json : ∀ O A. Table O A → Json
+  table ↦ Obj (table.opening ▷ (
+      Open _       ↦ [("state", Str "listening"), address, paired];
+      Shut problem ↦ [
+          ("state", Str "unavailable"),
+          address,
+          ("problem", Obj [("kind", Str (problem_text problem))]),
+          paired];
+      _            ↦ [("state", Str "starting"), address]))
+      where address = ("address", Str (address_of table)),
+            paired  = ("paired", Arr (map table.pairings (pairing ↦ paired_json table pairing)))
+
+problem_text : Problem → Text
+  PortInUse           ↦ "port_in_use"
+  NotPermitted        ↦ "not_permitted"
+  AddressUnavailable  ↦ "address_unavailable"
+  Unlistenable        ↦ "failed"
+
+paired_json : ∀ O A. Table O A × Pairing → Json
+  table, pairing ↦ Obj
+      ([("id", Str pairing.id), ("name", Str pairing.name)]
+          ⧺ (pairing.icon ▷ (Some icon ↦ [("icon", Str icon)]; None ↦ []))
+          ⧺ [
+              ("paired_at", Whole pairing.paired_at),
+              ("connection", connection_json (connection_of table pairing))])
+
+connection_json : Connection → Json
+  Connected since product  ↦
+      Obj [("state", Str "connected"), ("since", Whole since), ("product", Str product)]
+  Disconnected last_seen   ↦ Obj [("state", Str "offline"), ("last_seen", Whole last_seen)]
+
+seen_json : Seen → Json
+  seen ↦ Obj [
+      ("id", Str seen.id),
+      ("name", Str seen.name),
+      ("connection", connection_json seen.connection)]
+
+seen_in : Json → Maybe Seen
+  row ↦ (text_at row "id", text_at row "name", connection_in (at row "connection")) ▷ (
+      (Some id, Some name, Some connection) ↦ Some (Seen {id, name, connection});
+      _ ↦ None)
+
+connection_in : Json → Maybe Connection
+  found ↦ text_at found "state" ▷ (
+      Some "connected" ↦ (count_at found "since", text_at found "product") ▷ (
+          (Some since, Some product) ↦ Some (Connected since product);
+          _                          ↦ None);
+      Some "offline"   ↦ count_at found "last_seen" ▷ (
+          Some last_seen ↦ Some (Disconnected last_seen);
+          None           ↦ None);
+      _                ↦ None)
+
+Move = Joins ℤ ⊎ Leaves ℤ ⊎ Asks ℤ ⊎ Withdraws ℤ ⊎ Forgets ℤ
+
+named : ℤ → Text
+  n ↦ "b" ⧺ decimal n
+
+pairing_for : ℤ → Pairing
+  n ↦ Pairing {
+      id = named n,
+      name = named n,
+      icon = None,
+      identity = "",
+      paired_at = 0,
+      last_seen = 0}
+
+played : Table ℤ ℤ × Move → Table ℤ ℤ
+  table, move ↦ move ▷ (
+      Joins n     ↦ played_out table
+          (Joining {
+              stored = keep table.pairings (pairing ↦ pairing.id ≠ named n) ⧺ [pairing_for n],
+              replaced = None,
+              guest = Guest (named n) "" n n});
+      Leaves n    ↦ maps.find table.live (named n) ▷ (
+          Some live ↦ played_out table (Leaving (named n) live.session n);
+          None      ↦ table);
+      Asks n      ↦ played_out table (Calling "t" (Some (named n)) 0 n);
+      Withdraws n ↦ played_out table (Withdrawing n);
+      Forgets n   ↦
+          played_out table (Refreshing (keep table.pairings (pairing ↦ pairing.id ≠ named n))))
+
+played_out : Table ℤ ℤ × Query ℤ ℤ → Table ℤ ℤ
+  table, query ↦ (replied table query).table
+
+holds_together : List Move → Bool
+  moves ↦ ¬ any table.calls (waiting ↦ maps.find table.live waiting.browser ▷ (
+          Some live ↦ live.session ≠ waiting.session;
+          None      ↦ True))
+      ∧ ¬ any (maps.entries table.live) (id, _ ↦ ¬ is_paired table.pairings id)
+      where table = fold moves (new_table "") played
+
+law holds_together
+  ∀ moves : List Move. holds_together moves = True

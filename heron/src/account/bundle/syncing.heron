@@ -8,7 +8,7 @@ use std/protocol/http (Answer, header)
 use std/protocol/url (url_from)
 use std/system/entropy
 use std/system/file (make_folders)
-use std/system/path (folder_of)
+use places/path (folder_of)
 use std/text/text (ends_with)
 use sqlite (DbError, SQLite)
 use account/bundle/manifest

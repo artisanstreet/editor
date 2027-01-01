@@ -230,7 +230,7 @@ host_here : Machine × Bool → Task Host needs Naming
   machine, is_windows ⇒
     known  ← () @ environment
     config ← machine ▷ (Wsl _ ↦ config_read (); Native ↦ answer "")
-    home   = variable known "HOME" ▷ (Some path ↦ Some path; None ↦ variable known "USERPROFILE")
+    home   = variable known (is_windows ▷ (True ↦ "USERPROFILE"; False ↦ "HOME"))
     ! machine ▷ (
         Native           ↦ Host {home, is_windows, drives = None, distribution = None};
         Wsl distribution ↦ Host {

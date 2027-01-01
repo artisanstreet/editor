@@ -1,0 +1,15 @@
+gives real_path, own_program
+
+use std/system/file as files
+use std/system/file (link_target, working_folder)
+use places/path (native, slashed)
+
+real_path : Text → Task Text ✗ FileError needs link_target, working_folder
+  path ⇒
+    found ← files.real_path (slashed path)
+    ! native found
+
+own_program : 𝟙 → Task Text ✗ FileError needs link_target
+  () ⇒
+    found ← "/proc/self/exe" @ link_target
+    ! native found

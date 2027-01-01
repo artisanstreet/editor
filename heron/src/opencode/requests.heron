@@ -5,7 +5,7 @@ gives Wish ⊎, agent_name, summary_agent, server_args, server_config, config_va
 
 use std/data/list (any, flat_map)
 use std/format/json (Json)
-use std/system/path (extension)
+use places/path (extension)
 use std/text/text (characters, split_once, take)
 use engine/command (named_argument)
 use event (SlashCommand)

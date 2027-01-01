@@ -5,7 +5,7 @@ use std/system/entropy
 use std/system/file (
     Kind, copy_file, file_facts, folder_entries, hard_link, link, link_facts, link_target,
     make_folder, set_mode)
-use std/system/path (file_name, folder_of, is_absolute)
+use places/path (file_name, folder_of, is_absolute, native)
 use std/data/list (every)
 use std/text/text (characters, ends_with, starts_with, without_start)
 use files/private (made_private)
@@ -88,7 +88,8 @@ each_copied : Text × Text × List (Text × Kind) → Task 𝟙 ✗ Text needs M
 
 link_copied : Text × Text → Task 𝟙 ✗ Text needs Moving
   from, to ⇒
-    target ← from @ link_target ▷ (✗ why ✗ "read legacy files from " ⧺ from ⧺ ": " ⧺ reason why)
+    found  ← from @ link_target ▷ (✗ why ✗ "read legacy files from " ⧺ from ⧺ ": " ⧺ reason why)
+    target = native found
     whole  = is_absolute target ▷ (True ↦ target; False ↦ folder_of from ⧺ "/" ⧺ target)
     ← made_private (folder_of to) ▷ (✗ why ✗ failed from to why)
     ⇒ (whole, to) @ link ▷ (✗ FileTrouble _ 17 ↦ (); ✗ why ✗ failed from to why)

@@ -9,7 +9,7 @@ use std/system/entropy
 use std/system/file (
     Access, Kind, close_file, folder_entries, hard_link, make_folder, file_facts, make_folders,
     open_at, write_at)
-use std/system/path (folder_of)
+use places/path (folder_of)
 use sqlite (DbError, SQLite)
 use api/failure (Failure, internal)
 use files/tree (Clearing, cleared)

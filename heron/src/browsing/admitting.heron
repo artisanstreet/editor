@@ -1,0 +1,231 @@
+gives Admission ⊎, Admitted ⊎, Challenged ⊎, Issued ⊎, Admitting, pair_code_made, pair_admitted,
+    challenged, proven, turned
+
+use std/data/list (find_first)
+use std/format/json (Json)
+use std/hash/blocks (Hidden)
+use std/system/entropy
+use std/text/text (replace)
+use api/failure (Failure, internal)
+use browsing/broker (Broker, Brokering, asked, browser_joined, browsers_freshened, table_now)
+use browsing/keeping (code_held, codes_known, identity_kept)
+use browsing/keys (
+    Identity, Offer, Session, Share, agreed, code_proof, encoded, identity_from, offer_transcript,
+    point_in, share_from, signature_in, signed_by_browser, signed_by_forge, stored_identity,
+    transcript)
+use browsing/pairings (HeldCode, Matched, Pairing, held_code, matching, new_code)
+use browsing/presentation (product_name)
+use browsing/table (Found, Guest, Letter, Query, address_of)
+use browsing/wire (HelloRequest, Notice, PairRequest, Refusal, notice_text)
+use runs/hub (Naming, fresh_id)
+
+ports Admitting = Brokering, Naming, secret_entropy
+
+Admitted = Admitted {
+    browser : Text,
+    session : ℤ,
+    product : Text,
+    keys : Session,
+    clear : Maybe Text,
+    welcome : Text}
+
+Admission = Let Admitted ⊎ Turned Refusal Text
+
+Issued = Issued {
+    browser : Text,
+    identity : Array Byte,
+    spoken : Array Byte,
+    keys : Session,
+    product : Text,
+    frame : Text}
+
+Challenged = Asked Issued ⊎ Dismissed Refusal Text
+
+unreadable_key = "The extension sent a key Forge can't read."
+
+no_pairing =
+    "This browser isn't paired with this Forge anymore. Pair it again in the Artisan Editor."
+
+bad_share = "The extension's key share isn't a point Forge can use."
+
+bad_code =
+    "That pairing code isn't one this Forge gave out. Pair a browser again in the Artisan Editor."
+
+turned : Refusal × Text → Task Admission ✗ Failure
+  reason, words ⇒ ! Turned reason words
+
+pair_code_made : Broker → Task Json ✗ Failure needs Admitting
+  broker ⇒
+    drawn ← 8 @ entropy
+    code  = new_code drawn
+    at_ms ← () @ now
+    held  ← aside (_ ↦ held_code code at_ms)
+    _     ← code_held broker.hub.store held at_ms
+    table ← table_now broker
+    ! Obj [
+        ("code", Str code),
+        ("address", Str (address_of table)),
+        ("expires_at", Whole held.expires_at)]
+
+identity_of : Broker → Task Identity ✗ Failure needs Admitting
+  broker ⇒
+    fresh  ← secret_drawn stored_identity
+    stored ← identity_kept broker.hub.store fresh
+    found  ← aside (_ ↦ identity_from stored ▷ (identity ↦ Good identity; ✗ why ↦ Bad why))
+    ! found ▷ (
+        Good identity ↦ identity;
+        Bad why       ✗ internal ("read Forge's stored browser identity: " ⧺ why))
+
+Read A = Good A ⊎ Bad Text
+
+secret_drawn : ∀ A. (Array Hidden → Maybe A) → Task A ✗ Failure needs secret_entropy
+  trust finishes
+  made  ⇒
+    secret ← 32 @ secret_entropy
+    found  ← aside (_ ↦ made secret)
+    ⇒ found ▷ (Some value ↦ itself value; None ↦ secret_drawn made)
+
+itself : ∀ A. A → Task A ✗ Failure
+  value ⇒ ! value
+
+welcome_of : Broker → Text
+  broker ↦ notice_text (Welcome {forge_version = broker.version})
+
+pair_admitted : Broker × PairRequest × Mailbox Letter → Task Admission ✗ Failure needs Admitting
+  broker, request, outbox ⇒
+    offer ← aside (_ ↦ offer_in request)
+    ⇒ offer ▷ (
+        Some offer ↦ offer_weighed broker request offer outbox;
+        None       ↦ turned Malformed unreadable_key)
+
+offer_in : PairRequest → Maybe Offer
+  request ↦ point_in request.share ▷ (
+      share ↦ point_in request.identity ▷ (identity ↦ Some (Offer {share, identity}); ✗ _ ↦ None);
+      ✗ _   ↦ None)
+
+offer_weighed : Broker × PairRequest × Offer × Mailbox Letter → Task Admission ✗ Failure
+    needs Admitting
+  broker, request, offer, outbox ⇒
+    at_ms ← () @ now
+    codes ← codes_known broker.hub.store
+    ⇒ matching codes offer request.code_proof at_ms ▷ (
+        Open code ↦ pairing_made broker request offer code at_ms outbox;
+        Wrong     ↦ turned BadCode bad_code;
+        Expired   ↦ turned ExpiredCode
+            "That pairing code expired. Pair a browser again in the Artisan Editor.")
+
+pairing_made : Broker × PairRequest × Offer × HeldCode × ℤ × Mailbox Letter → Task Admission
+    ✗ Failure needs Admitting
+  broker, request, offer, code, at_ms, outbox ⇒
+    id      ← fresh_id ()
+    browser = "brw_" ⧺ replace id "-" ""
+    forge   ← identity_of broker
+    ours    ← secret_drawn share_from
+    spoken  = paired_transcript offer browser forge ours
+    keys    ← aside (_ ↦ agreed ours offer.share spoken ▷ (keys ↦ Some keys; ✗ _ ↦ None))
+    pairing = Pairing {
+        id = browser,
+        name = product_name request.product broker.computer,
+        icon = None,
+        identity = encoded offer.identity,
+        paired_at = at_ms,
+        last_seen = at_ms}
+    guest   = Guest {browser, product = request.product, since = at_ms, outbox}
+    session ← keys ▷ (
+        Some _ ↦ browser_joined broker code pairing request.replaces guest;
+        None   ↦ itself None)
+    ! (keys, session) ▷ (
+        (Some keys, Some session) ↦ Let (Admitted {
+            browser,
+            session,
+            product = request.product,
+            keys,
+            clear = Some (notice_text (Paired {
+                browser,
+                forge = encoded forge.public,
+                share = encoded ours.public,
+                proof = code_proof code.key spoken})),
+            welcome = welcome_of broker});
+        (None, _)                 ↦ Turned Malformed bad_share;
+        (_, None)                 ↦ Turned BadCode bad_code)
+
+paired_transcript : Offer × Text × Identity × Share → Array Byte
+  offer, browser, forge, ours ↦ transcript "artisan-browser/2 paired" [
+      offer.share,
+      offer.identity,
+      bytes browser,
+      forge.public,
+      ours.public]
+
+challenged : Broker × HelloRequest → Task Challenged ✗ Failure needs Admitting
+  broker, hello ⇒ ⇒ point_in hello.share ▷ (
+      share ↦ hello_weighed broker hello share;
+      ✗ _   ↦ dismissed Malformed unreadable_key)
+
+dismissed : Refusal × Text → Task Challenged ✗ Failure
+  reason, words ⇒ ! Dismissed reason words
+
+hello_weighed : Broker × HelloRequest × Array Byte → Task Challenged ✗ Failure needs Admitting
+  broker, hello, theirs ⇒
+    ← browsers_freshened broker
+    table    ← table_now broker
+    identity = find_first table.pairings (pairing ↦ pairing.id = hello.browser) ▷ (
+        Some pairing ↦ point_in pairing.identity ▷ (point ↦ Some point; ✗ _ ↦ None);
+        None         ↦ None)
+    ⇒ identity ▷ (
+        Some identity ↦ challenge_made broker hello theirs identity;
+        None          ↦ dismissed Unpaired no_pairing)
+
+challenge_made : Broker × HelloRequest × Array Byte × Array Byte → Task Challenged ✗ Failure
+    needs Admitting
+  broker, hello, theirs, identity ⇒
+    forge  ← identity_of broker
+    ours   ← secret_drawn share_from
+    spoken = transcript "artisan-browser/2 hello" [
+        bytes hello.browser,
+        identity,
+        theirs,
+        forge.public,
+        ours.public]
+    made   ← aside (_ ↦ (
+        signed_by_forge forge spoken ▷ (signature ↦ Some signature; ✗ _ ↦ None),
+        agreed ours theirs spoken ▷ (keys ↦ Some keys; ✗ _ ↦ None)))
+    ! made ▷ (
+        (None, _) ✗ internal "sign the greeting to the browser";
+        (_, None) ↦ Dismissed Malformed bad_share;
+        (Some signature, Some keys) ↦ Asked (Issued {
+            browser = hello.browser,
+            identity,
+            spoken,
+            keys,
+            product = hello.product,
+            frame = notice_text (Challenge {share = encoded ours.public, signature})}))
+
+proven : Broker × Issued × Text × Mailbox Letter → Task Admission needs Admitting
+  broker, issued, shown, outbox ⇒
+    is_proven ← aside (_ ↦ signature_in shown ▷ (
+        signature ↦ signed_by_browser issued.identity issued.spoken signature;
+        ✗ _       ↦ False))
+    ⇒ is_proven ▷ (
+        True  ↦ seated broker issued outbox;
+        False ↦ answer
+            (Turned BadKey
+                "This browser's key doesn't match. Pair it again in the Artisan Editor."))
+
+seated : Broker × Issued × Mailbox Letter → Task Admission needs Admitting
+  broker, issued, outbox ⇒
+    since ← () @ now
+    reply ← asked broker (Entering (Guest {
+        browser = issued.browser,
+        product = issued.product,
+        since,
+        outbox}))
+    ! reply.found ▷ (
+        Entered session ↦ Let (Admitted {
+            browser = issued.browser,
+            session,
+            product = issued.product,
+            keys = issued.keys,
+            clear = None,
+            welcome = welcome_of broker});
+        _               ↦ Turned Unpaired no_pairing)

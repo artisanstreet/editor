@@ -1,0 +1,159 @@
+gives Lending ⊎, LentWord, new_lending, calls_lent, begun_for_peer, awaited_for_peer,
+    withdrawn_for_peer
+
+use std/data/list (flat_map)
+use std/data/map as maps
+use std/data/map (Map)
+use std/number/integer (larger, smaller)
+use std/system/clock (steady_time)
+use browsing/broker (Broker, Mark, browser_called, call_withdrawn)
+use browsing/relayed (PeerAnswer, PeerCall, failure_of)
+
+Lending = Lending (Mailbox LentWord)
+
+LentWord = Begin PeerCall (Mailbox PeerAnswer)
+         ⊎ Await Text (Mailbox PeerAnswer)
+         ⊎ Withdraw Text
+         ⊎ Finished Text PeerAnswer
+
+Lent = Lent {
+    run : Running 𝟙,
+    marks : Mailbox Mark,
+    answer : Maybe PeerAnswer,
+    waiting : List (Mailbox PeerAnswer),
+    due : ℤ}
+
+wait_ms = 20000
+
+lease_ms = 60000
+
+new_lending : 𝟙 → Task Lending
+  () ⇒
+    box ← mailbox ()
+    ! Lending box
+
+asked : Lending × (Mailbox PeerAnswer → LentWord) → Task PeerAnswer
+  Lending box, word ⇒
+    told    ← mailbox ()
+    ← post box (word told)
+    answers ← letters_within told wait_ms
+    ! answers ▷ (found ∷ _ ↦ found; [] ↦ Working)
+
+begun_for_peer : Lending × PeerCall → Task PeerAnswer
+  lending, call ⇒ ⇒ asked lending (told ↦ Begin call told)
+
+awaited_for_peer : Lending × Text → Task PeerAnswer
+  lending, id ⇒ ⇒ asked lending (told ↦ Await id told)
+
+withdrawn_for_peer : Lending × Text → Task PeerAnswer
+  Lending box, id ⇒
+    ← post box (Withdraw id)
+    ! Unknown
+
+moment : 𝟙 → Task ℤ needs steady_time
+  () ⇒
+    at ← () @ steady_time
+    ! at / 1000000
+
+calls_lent : Lending × Broker → Task 𝟙 needs steady_time, now
+  lending, broker ⇒ ⇒ lending_on lending broker maps.empty
+
+lending_on : Lending × Broker × Map Text Lent → Task 𝟙 needs steady_time, now
+  trust finishes
+  Lending box, broker, lent  ⇒
+    at    ← moment ()
+    words ← letters_within box (soonest (maps.values lent) at)
+    at    ← moment ()
+    lent  ← each_word box broker lent words at
+    lent  ← each_expired broker lent (maps.entries lent) at
+    ⇒ lending_on (Lending box) broker lent
+
+soonest : List Lent × ℤ → ℤ
+  lent, at ↦ larger 1 (fold lent lease_ms (rest, one ↦ smaller rest (one.due - at)))
+
+each_word : Mailbox LentWord × Broker × Map Text Lent × List LentWord × ℤ → Task (Map Text Lent)
+    needs now
+  _, _, lent, [], _                   ⇒ ! lent
+  box, broker, lent, word ∷ rest, at  ⇒
+    lent ← worded box broker lent word at
+    ⇒ each_word box broker lent rest at
+
+worded : Mailbox LentWord × Broker × Map Text Lent × LentWord × ℤ → Task (Map Text Lent) needs now
+  box, broker, lent, word, at ⇒ ⇒ word ▷ (
+      Begin call told     ↦ maps.find lent call.id ▷ (
+          Some known ↦ joined lent call.id known told at;
+          None       ↦ begun box broker lent call told at);
+      Await id told       ↦ maps.find lent id ▷ (
+          Some known ↦ joined lent id known told at;
+          None       ↦ unknown lent told);
+      Withdraw id         ↦ maps.find lent id ▷ (
+          Some known ↦ dropped broker lent id known;
+          None       ↦ answer lent);
+      Finished id outcome ↦ maps.find lent id ▷ (
+          Some known ↦ finished lent id known outcome;
+          None       ↦ answer lent))
+
+begun : Mailbox LentWord × Broker × Map Text Lent × PeerCall × Mailbox PeerAnswer × ℤ
+    → Task (Map Text Lent) needs now
+  box, broker, lent, call, told, at ⇒
+    marks ← mailbox ()
+    run   ← start (carried box broker call marks)
+    ! maps.put lent call.id (Lent {
+        run,
+        marks,
+        answer = None,
+        waiting = [told],
+        due = at + wait_ms + lease_ms})
+
+carried : Mailbox LentWord × Broker × PeerCall × Mailbox Mark → Task 𝟙 needs now
+  box, broker, call, marks ⇒
+    outcome ←
+        browser_called broker call.thread call.title (Some call.browser) call.command marks ▷ (
+            value ↦ Answered value;
+            ✗ why ↦ Unmet (failure_of why))
+    ⇒ post box (Finished call.id outcome)
+
+joined : Map Text Lent × Text × Lent × Mailbox PeerAnswer × ℤ → Task (Map Text Lent)
+  lent, id, known, told, at ⇒
+    ← known.answer ▷ (Some outcome ↦ post told outcome; None ↦ answer ())
+    ! maps.put lent id
+        (known {
+            waiting = known.answer = None ▷ (True ↦ told ∷ known.waiting; False ↦ []),
+            due = at + wait_ms + lease_ms})
+
+unknown : Map Text Lent × Mailbox PeerAnswer → Task (Map Text Lent)
+  lent, told ⇒
+    ← post told Unknown
+    ! lent
+
+finished : Map Text Lent × Text × Lent × PeerAnswer → Task (Map Text Lent)
+  lent, id, known, outcome ⇒
+    ← each_told known.waiting outcome
+    ! maps.put lent id (known {answer = Some outcome, waiting = []})
+
+each_told : List (Mailbox PeerAnswer) × PeerAnswer → Task 𝟙
+  [], _                ⇒ ! ()
+  box ∷ rest, outcome  ⇒
+    ← post box outcome
+    ⇒ each_told rest outcome
+
+dropped : Broker × Map Text Lent × Text × Lent → Task (Map Text Lent)
+  broker, lent, id, known ⇒
+    ← stop known.run
+    marks ← letters_within known.marks 0
+    ← each_withdrawn broker marks
+    ← each_told known.waiting Unknown
+    ! maps.drop lent id
+
+each_withdrawn : Broker × List Mark → Task 𝟙
+  _, []                         ⇒ ! ()
+  broker, OpenCall call ∷ rest  ⇒
+    ← call_withdrawn broker call
+    ⇒ each_withdrawn broker rest
+  broker, _ ∷ rest ⇒ ⇒ each_withdrawn broker rest
+
+each_expired : Broker × Map Text Lent × List (Text × Lent) × ℤ → Task (Map Text Lent)
+  _, lent, [], _                        ⇒ ! lent
+  broker, lent, (id, known) ∷ rest, at  ⇒
+    lent ← known.due ≤ at ▷ (True ↦ dropped broker lent id known; False ↦ answer lent)
+    ⇒ each_expired broker lent rest at

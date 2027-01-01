@@ -1,0 +1,363 @@
+gives Command ⊎, Request ⊎, Shape ⊎, request_in, command_json, command_from, answer_ms,
+    handoff_words, shape_of
+
+use std/data/list (any, every, first, try_map)
+use std/format/json (Json)
+use std/number/integer (smaller)
+use std/protocol/ip (Address, address_from)
+use std/text/text (
+    characters, ends_with, holds, is_digit, lower, split, split_once, starts_with, without_end,
+    without_start)
+use json (at, count_at, is_true, items_at, text_at)
+use text/quoted (quoted)
+use text/spacing (is_space, trimmed, trimmed_start)
+use wire (Style, decoded, encoded, plain_style, tagged_by)
+
+Command = Tabs
+        ⊎ Navigate {
+              url : Text,
+              tab : Maybe Text,
+              name : Maybe Text,
+              allowed_origins : Maybe (List Text),
+              read_only : Bool,
+              keep_open : Bool}
+        ⊎ History {tab : Text, action : Text}
+        ⊎ Close {tab : Text}
+        ⊎ Snapshot {tab : Text, max_items : ℤ}
+        ⊎ Click {tab : Text, target : Text, button : Text, count : ℤ}
+        ⊎ Hover {tab : Text, target : Text}
+        ⊎ Fill {tab : Text, target : Text, text : Text, submit : Bool}
+        ⊎ Type {tab : Text, text : Text}
+        ⊎ Press {tab : Text, key : Text}
+        ⊎ Select {tab : Text, target : Text, values : List Text}
+        ⊎ Scroll {tab : Text, target : Maybe Text, dy : Maybe ℤ}
+        ⊎ WaitFor {
+              tab : Text,
+              text : Maybe Text,
+              url : Maybe Text,
+              target : Maybe Text,
+              gone : Bool,
+              timeout_ms : ℤ}
+        ⊎ Screenshot {tab : Text, full_page : Bool, target : Maybe Text}
+        ⊎ Locate {tab : Text}
+        ⊎ Eval {tab : Text, expression : Text, document : Text}
+        ⊎ Handoff {tab : Text, message : Text, timeout_ms : ℤ}
+
+Request = Run {command : Command, browser : Maybe Text} ⊎ Evaluate {tab : Text, expression : Text}
+
+Shape = AsTabs ⊎ AsOpened ⊎ AsPage ⊎ AsClosed ⊎ AsSnapshot ⊎ AsScreenshot ⊎ AsEval ⊎ AsLocated
+      ⊎ AsWaited ⊎ AsHandoff
+
+usual_items = 400
+
+most_items = 4000
+
+wait_usual = 10000
+
+wait_most = 60000
+
+handoff_usual = 300000
+
+handoff_most = 540000
+
+margin = 15000
+
+usual_answer = 60000
+
+styles : Text → Style
+  "Command"  ↦ (tagged_by "op") {names = [("target", "ref")]}
+  _          ↦ plain_style
+
+command_json : Command → Json
+  command ↦ encoded command shape styles
+
+command_from : Json → Command ✗ Text
+  source ↦ decoded source shape styles ▷ (✗ Unfit _ why ✗ why)
+
+answer_ms : Command → ℤ
+  WaitFor {timeout_ms = limit}  ↦ limit + margin
+  Handoff _ _ limit             ↦ limit + margin
+  _                             ↦ usual_answer
+
+handoff_words : Command → Maybe Text
+  Handoff _ message _  ↦ Some message
+  _                    ↦ None
+
+shape_of : Command → Shape
+  Tabs              ↦ AsTabs
+  Close _           ↦ AsClosed
+  Snapshot _ _      ↦ AsSnapshot
+  Screenshot _ _ _  ↦ AsScreenshot
+  Eval _ _ _        ↦ AsEval
+  Locate _          ↦ AsLocated
+  Handoff _ _ _     ↦ AsHandoff
+  command           ↦ is_wait command ▷ (
+      True  ↦ AsWaited;
+      False ↦ is_opening command ▷ (True ↦ AsOpened; False ↦ AsPage))
+
+is_wait : Command → Bool
+  WaitFor {gone = _}  ↦ True
+  _                   ↦ False
+
+is_opening : Command → Bool
+  Navigate {url = _}  ↦ True
+  _                   ↦ False
+
+request_in : Text × Json → Request ✗ Text
+  "eval", input  ↦ Evaluate {tab = tab_at input "tab", expression = words_at input "expression"}
+  tool, input    ↦ Run {
+      command = command_in tool input,
+      browser = tool = "tabs" ∨ tool = "navigate" ▷ (
+          True  ↦ filled (text_at input "browser");
+          False ↦ None)}
+
+filled : Maybe Text → Maybe Text
+  Some words  ↦ trimmed words = "" ▷ (True ↦ None; False ↦ Some words)
+  None        ↦ None
+
+words_at : Json × Text → Text
+  source, name ↦ text_at source name ▷ (Some words ↦ words; None ↦ "")
+
+tab_at : Json × Text → Text ✗ Text
+  source, name ↦ tab_in (words_at source name)
+
+tab_in : Text → Text ✗ Text
+  words ↦ trimmed words ▷ (
+      ""   ✗ "tab is empty; pass a tab id from navigate or tabs, or a name you gave a tab";
+      name ↦ name)
+
+element_in : Text → Text ✗ Text
+  words ↦ without_marks (trimmed words) ▷ (bare ↦ without_start bare "e" ▷ (
+      Some digits ↦ are_digits digits ▷ (True ↦ bare; False ✗ no_element words);
+      None        ✗ no_element words))
+
+no_element : Text → Text
+  words ↦ quoted words ⧺ " isn't a ref; refs look like e12 and come from the latest snapshot"
+
+without_marks : Text → Text
+  shrinks words ↦ #(bytes words)
+  words  ↦ without_start words "ref=" ▷ (Some rest ↦ without_marks rest; None ↦ words)
+
+are_digits : Text → Bool
+  words ↦ words ≠ "" ∧ every (characters words) (c ↦ c ∈ '0'‥'9')
+
+web_address : Text → Text ✗ Text
+  words ↦ trimmed words ▷ (
+      "about:blank" ↦ "about:blank";
+      url           ↦ url = "" ∨ any (characters url) is_space ▷ (
+          True  ✗ no_address url;
+          False ↦ schemed url (split_once url "://")))
+
+no_address : Text → Text
+  url ↦ quoted url ⧺ " isn't a web address; only http and https pages can be opened"
+
+schemed : Text × Maybe (Text × Text) → Text ✗ Text
+  url, Some (scheme, _)  ↦ has_any scheme ["/", "?", "#"] ▷ (
+      True  ↦ completed url;
+      False ↦ lower scheme = "http" ∨ lower scheme = "https" ▷ (True ↦ url; False ✗ no_address url))
+  url, None              ↦ completed url
+
+completed : Text → Text ✗ Text
+  url ↦ host_in url (up_to url ["/", "?", "#"]) ▷ (host ↦
+      (is_loopback_name (lower host) ▷ (True ↦ "http://"; False ↦ "https://")) ⧺ url)
+
+has_any : Text × List Text → Bool
+  words, marks ↦ any marks (mark ↦ holds words mark)
+
+up_to : Text × List Text → Text
+  words, []            ↦ words
+  words, mark ∷ marks  ↦
+      up_to (split_once words mark ▷ (Some (before, _) ↦ before; None ↦ words)) marks
+
+is_loopback_name : Text → Bool
+  host ↦ host = "localhost" ∨ host = "127.0.0.1" ∨ host = "[::1]"
+
+last_colon : Text → Maybe (Text × Text)
+  words ↦ reverse (split words ":") ▷ (
+      port ∷ one ∷ more ↦ Some (join (reverse (one ∷ more)) ":", port);
+      _                 ↦ None)
+
+host_in : Text × Text → Text ✗ Text
+  url, authority ↦ last_colon authority ▷ (
+      None              ↦ authority;
+      Some (host, port) ↦ are_digits port ▷ (
+          True  ↦ host;
+          False ↦ is_bracketed authority ▷ (True ↦ authority; False ✗ no_address url)))
+
+is_bracketed : Text → Bool
+  authority ↦ without_start authority "[" ▷ (
+      Some rest ↦ without_end rest "]" ▷ (
+          Some inner ↦ address_from inner ▷ (V6 _ ↦ True; _ ↦ False; ✗ _ ↦ False);
+          None       ↦ False);
+      None      ↦ False)
+
+origin_in : Text → Text ✗ Text
+  words ↦ lower (without_slashes (trimmed words)) ▷ (plain ↦ split_once plain "://" ▷ (
+      Some (scheme, authority) ↦ scheme = "http" ∨ scheme = "https" ▷ (
+          True  ↦ scheme ⧺ "://" ⧺ shortened scheme (fit_authority words authority);
+          False ✗ no_origin words);
+      None                     ↦ fit_authority words plain))
+
+no_origin : Text → Text
+  words ↦ quoted words ⧺ " isn't an origin like https://example.com, example.com or *.example.com"
+
+without_slashes : Text → Text
+  shrinks words ↦ #(bytes words)
+  words  ↦ without_end words "/" ▷ (Some rest ↦ without_slashes rest; None ↦ words)
+
+fit_authority : Text × Text → Text ✗ Text
+  words, authority ↦ host = ""
+          ∨ has_any authority ["/", "?", "#", "@", "\\"]
+          ∨ any (characters authority) is_space
+      ▷ (True ✗ no_origin words; False ↦ authority)
+      where host = last_colon authority ▷ (Some (host, _) ↦ host; None ↦ authority)
+
+shortened : Text × Text → Text
+  scheme, authority ↦ (scheme, last_colon authority) ▷ (
+      ("https", Some (host, "443")) ↦ host;
+      ("http", Some (host, "80"))   ↦ host;
+      _                             ↦ authority)
+
+limited : Json × ℤ × ℤ → ℤ ✗ Text
+  source, usual, most ↦ count_at source "timeout_ms" ▷ (
+      None   ↦ usual;
+      Some n ↦ n < 1 ▷ (
+          True  ✗ "timeout_ms must be above 0";
+          False ↦ n > most ▷ (True ✗ "timeout_ms can be at most " ⧺ decimal most; False ↦ n)))
+
+command_in : Text × Json → Command ✗ Text
+  tool, source ↦ tool ▷ (
+      "tabs"       ↦ Tabs;
+      "navigate"   ↦ navigation source;
+      "history"    ↦ History {tab = tab_at source "tab", action = words_at source "action"};
+      "close"      ↦ Close {tab = tab_at source "tab"};
+      "snapshot"   ↦ Snapshot {tab = tab_at source "tab", max_items = items_wanted source};
+      "click"      ↦ Click {
+          tab = tab_at source "tab",
+          target = element_in (words_at source "ref"),
+          button = text_at source "button" ▷ (Some button ↦ button; None ↦ "left"),
+          count = clicks_in source};
+      "hover"      ↦ Hover {tab = tab_at source "tab", target = element_in (words_at source "ref")};
+      "fill"       ↦ Fill {
+          tab = tab_at source "tab",
+          target = element_in (words_at source "ref"),
+          text = words_at source "text",
+          submit = is_true source "submit"};
+      "type"       ↦ Type {tab = tab_at source "tab", text = words_at source "text"};
+      "press"      ↦ Press {
+          key = not_blank (words_at source "key") "key is empty; pass a key like Enter or ctrl+a",
+          tab = tab_at source "tab"};
+      "select"     ↦ Select {
+          tab = tab_at source "tab",
+          target = element_in (words_at source "ref"),
+          values = options_in source};
+      "scroll"     ↦ scrolling source;
+      "wait_for"   ↦ waiting source;
+      "screenshot" ↦ Screenshot {
+          tab = tab_at source "tab",
+          full_page = is_true source "full_page",
+          target = element_if_any source};
+      "handoff"    ↦ Handoff {
+          message = not_blank (words_at source "message")
+              "message is empty; tell the user what to do in the tab",
+          tab = tab_at source "tab",
+          timeout_ms = limited source handoff_usual handoff_most};
+      name         ✗ "There is no browser tool " ⧺ name ⧺ ".")
+
+not_blank : Text × Text → Text ✗ Text
+  words, why ↦ trimmed words ▷ ("" ✗ why; plain ↦ plain)
+
+items_wanted : Json → ℤ ✗ Text
+  source ↦ count_at source "max_items" ▷ (
+      None   ↦ usual_items;
+      Some n ↦ n < 1 ▷ (True ✗ "max_items must be above 0"; False ↦ smaller n most_items))
+
+clicks_in : Json → ℤ ✗ Text
+  source ↦ count_at source "count" ▷ (
+      None   ↦ 1;
+      Some n ↦ 1 ≤ n ∧ n ≤ 3 ▷ (True ↦ n; False ✗ "count must be 1, 2 or 3"))
+
+texts_at : Json × Text → List Text
+  source, name ↦ items_at source name ▷ (
+      Some items ↦ map items (item ↦ item ▷ (Str words ↦ words; _ ↦ ""));
+      None       ↦ [])
+
+options_in : Json → List Text ✗ Text
+  source ↦ texts_at source "values" ▷ (
+      []     ✗ "values is empty; pass the options to select";
+      values ↦ values)
+
+element_if_any : Json → Maybe Text ✗ Text
+  source ↦ text_at source "ref" ▷ (Some words ↦ Some (element_in words); None ↦ None)
+
+navigation : Json → Command ✗ Text
+  source ↦ (items_at source "allowed_origins", tab_name source) ▷ (origins, name ↦ Navigate {
+      allowed_origins = origins ▷ (
+          None    ↦ None;
+          Some [] ✗ "allowed_origins is empty; leave it out to allow every site";
+          Some _  ↦ Some (try_map (texts_at source "allowed_origins") origin_in)),
+      name,
+      url = web_address (words_at source "url"),
+      tab = text_at source "tab" ▷ (Some words ↦ Some (tab_in words); None ↦ None),
+      read_only = is_true source "read_only",
+      keep_open = is_true source "keep_open"})
+
+tab_name : Json → Maybe Text ✗ Text
+  source ↦ text_at source "name" ▷ (
+      None       ↦ None;
+      Some words ↦ trimmed words ▷ (
+          ""   ↦ None;
+          name ↦ is_tab_id name ▷ (
+              True  ✗ "names like t123 are tab ids; give the tab a word for a name";
+              False ↦ Some name)))
+
+is_tab_id : Text → Bool
+  name ↦ without_start name "t" ▷ (Some rest ↦ are_digits rest; None ↦ False)
+
+scrolling : Json → Command ✗ Text
+  source ↦ (text_at source "ref", at source "dy") ▷ (
+      (Some words, Null) ↦
+          Scroll {tab = tab_at source "tab", target = Some (element_in words), dy = None};
+      (None, Whole dy)   ↦ Scroll {tab = tab_at source "tab", target = None, dy = Some dy};
+      _                  ✗ "pass either ref (scroll it into view) or dy (pixels down)")
+
+waiting : Json → Command ✗ Text
+  source ↦ wait_target source ▷ (words, url, target ↦ WaitFor {
+      tab = tab_at source "tab",
+      text = words,
+      url,
+      target,
+      gone = is_true source "gone",
+      timeout_ms = limited source wait_usual wait_most})
+
+wait_target : Json → Maybe Text × Maybe Text × Maybe Text ✗ Text
+  source ↦ (text_at source "text", text_at source "url", text_at source "ref") ▷ (
+      (Some words, None, None)  ↦ (Some words, None, None);
+      (None, Some url, None)    ↦ (None, Some url, None);
+      (None, None, Some target) ↦ (None, None, Some (element_in target));
+      _                         ✗ "pass exactly one of text, url or ref to wait for")
+
+address_or_why : Text → Text
+  words ↦ web_address words ▷ (✗ why ↦ why)
+
+test address_or_why from "crates/forge-browser/tests/lib/unit.rs"
+  "example.com/a?b"      ↦ "https://example.com/a?b"
+  "localhost:3000/x"     ↦ "http://localhost:3000/x"
+  "[::1]:80"             ↦ "http://[::1]:80"
+  "HTTPS://Example.com"  ↦ "HTTPS://Example.com"
+  "about:blank"          ↦ "about:blank"
+  "example.com?u=a://b"  ↦ "https://example.com?u=a://b"
+  "javascript:alert(1)"  ↦
+      "\"javascript:alert(1)\" isn't a web address; only http and https pages can be opened"
+  "file:///etc/passwd"   ↦
+      "\"file:///etc/passwd\" isn't a web address; only http and https pages can be opened"
+
+origin_or_why : Text → Text
+  words ↦ origin_in words ▷ (✗ why ↦ why)
+
+test origin_or_why from "crates/forge-browser/tests/lib/unit.rs"
+  "https://Example.com:443/"  ↦ "https://example.com"
+  "http://a.b:8080"           ↦ "http://a.b:8080"
+  "*.example.com"             ↦ "*.example.com"
+  "ftp://a"                   ↦
+      "\"ftp://a\" isn't an origin like https://example.com, example.com or *.example.com"
