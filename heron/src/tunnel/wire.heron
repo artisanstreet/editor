@@ -1,5 +1,5 @@
-gives Wire, Signal ⊎, web_wire, covered, with_early, understood, words_sent, content_sent,
-    ping_sent, close_sent
+gives Wire, Signal ⊎, web_wire, piped_wire, covered, with_early, understood, words_sent,
+    content_sent, ping_sent, close_sent
 
 use std/data/bytes (big_bytes, big_number, joined)
 use std/protocol/websocket as web

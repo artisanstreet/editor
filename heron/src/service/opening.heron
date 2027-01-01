@@ -255,6 +255,7 @@ app_for : Hub × Opened × Text × Place → Task App needs Starting
     guessing     ← new_guessing ()
     settled      ← new_settled ()
     picker       ← new_picker ()
+    punches      ← mailbox ()
     ! App {
         hub,
         version,
@@ -272,7 +273,8 @@ app_for : Hub × Opened × Text × Place → Task App needs Starting
         lending,
         guessing,
         settled,
-        picker}
+        picker,
+        punches}
 
 kept_going : App × Place → Task 𝟙 needs Starting
   app, browsers ⇒

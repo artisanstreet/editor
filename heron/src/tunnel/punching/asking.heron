@@ -1,0 +1,47 @@
+gives punch_reply
+
+use std/protocol/ip (Address, Place)
+use tunnel/messages (Ask, error_bytes, fine_bytes)
+use tunnel/punching/offer (Asked, Told, offer_in, told_json)
+
+most_targets = 4
+
+answer_patience = 30000
+
+punch_reply : Mailbox Asked × Ask → Task (Array Byte)
+  asks, ask ⇒ ⇒ ask.body ▷ (
+      None      ↦ itself (error_bytes ask.id 400 "a punch needs an offer");
+      Some body ↦ (offer_in body ▷ (
+              places ↦ fitting places;
+              ✗ why  ↦ Unfit 400 ("the body is not a punch offer: " ⧺ why)))
+          ▷ (
+              Unfit status why ↦ itself (error_bytes ask.id status why);
+              Fit targets      ↦ answer_from asks ask targets))
+
+Offer = Fit (List Place) ⊎ Unfit ℤ Text
+
+fitting : List Place → Offer
+  places  ↦ Unfit 502
+      ("the punch offer lists " ⧺ decimal (#places) ⧺ " addresses, more than "
+          ⧺ decimal most_targets)
+      when #places > most_targets
+  places  ↦ keep places is_near ▷ (
+      []      ↦ Unfit 502 "the punch offer lists no IPv4 address";
+      targets ↦ Fit targets)
+
+is_near : Place → Bool
+  Place (V4 _) _  ↦ True
+  _               ↦ False
+
+itself : Array Byte → Task (Array Byte)
+  content ⇒ ! content
+
+answer_from : Mailbox Asked × Ask × List Place → Task (Array Byte)
+  asks, ask, targets ⇒
+    told ← mailbox ()
+    ← post asks (Asked {targets, told})
+    got  ← letters_within told answer_patience
+    ! got ▷ (
+        Opened place mark ∷ _ ↦ fine_bytes ask.id (told_json place mark);
+        Failed why ∷ _        ↦ error_bytes ask.id 502 why;
+        []                    ↦ error_bytes ask.id 502 "punch a path: nothing answered in time")

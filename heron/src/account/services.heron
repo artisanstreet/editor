@@ -25,10 +25,11 @@ use tunnel/answering (Peer)
 use tunnel/direct (Listening, Offering, direct_bound, direct_served)
 use tunnel/endpoints (Publishing, endpoints_kept)
 use tunnel/port (number_of, port_shown)
+use tunnel/punching/keeping (Keeping, punches_kept)
 use tunnel/relaying (Relaying, relay_kept, relay_url)
 
 ports Serving = Bundling, logins.Syncing, settings.Syncing, Doing, Reading, Offering, Publishing,
-    Relaying, read_bytes, warned
+    Relaying, Keeping, read_bytes, warned
 
 Look = Enrolled Identity ⊎ Alone ⊎ Unread Text
 
@@ -60,6 +61,7 @@ enrolled_served : App × Identity → Task 𝟙 needs Serving
     _    ← start (engines_provided hub told)
     _    ← start (reachable_directly (Peer {app, core}))
     _    ← start (reachable_by_relay (Peer {app, core}))
+    _    ← start (punches_kept (Peer {app, core}))
     ⇒ settings_kept hub (url_of hub) identity told
 
 reachable_by_relay : Peer → Task 𝟙 needs Serving

@@ -1,0 +1,34 @@
+gives Asked ⊎, Told ⊎, offer_in, told_json
+
+use std/data/list (try_map)
+use std/format/json (Json)
+use std/protocol/ip (Address, Place, place_from, place_text)
+
+Told = Opened {place : Place, fingerprint : Text} ⊎ Failed Text
+
+Asked = Asked {targets : List Place, told : Mailbox Told}
+
+offer_in : Json → List Place ✗ Text
+  Obj fields  ↦ (keep fields (name, _ ↦ name ≠ "editor"), fields) ▷ (
+      ((name, _) ∷ _, _)      ✗ "unknown field `" ⧺ name ⧺ "`, expected `editor`";
+      ([], [(_, Arr places)]) ↦ try_map places place_in;
+      ([], [])                ✗ "missing field `editor`";
+      ([], [_])               ✗ "invalid type, expected a sequence";
+      _                       ✗ "duplicate field `editor`")
+  _           ✗ "invalid type, expected struct PunchOffer"
+
+place_in : Json → Place ✗ Text
+  Str words  ↦ place_from words ▷ (✗ _ ✗ "invalid socket address syntax")
+  _          ✗ "invalid type, expected socket address"
+
+told_json : Place × Text → Json
+  place, fingerprint ↦
+      Obj [("forge", Arr [Str (place_text place)]), ("fingerprint", Str fingerprint)]
+
+test offer_in from "crates/artisan-account/src/punch.rs"
+  Obj [("editor", Arr [Str "192.0.2.1:5", Str "[::1]:6"])]  ↦
+      [Place (V4 0xc0000201) 5, Place (V6 1) 6]
+  Obj [("editor", Arr [Str "192.0.2.1"])]                   ✗ "invalid socket address syntax"
+  Obj [("editor", Arr []), ("more", Null)]                  ✗
+      "unknown field `more`, expected `editor`"
+  Obj []  ✗ "missing field `editor`"

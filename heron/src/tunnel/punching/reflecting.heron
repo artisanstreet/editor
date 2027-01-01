@@ -1,0 +1,100 @@
+gives Reflecting, reflected, punched
+
+use std/data/list (range)
+use std/number/integer (larger)
+use std/protocol/ip (Address, Place, place_text)
+use std/system/clock (steady_time)
+use std/system/entropy
+use std/system/names (Lookup, addresses_of, explain_name, usual_resolving)
+use std/system/udp (Socket, receive_from_within, send_to)
+use trouble (net_reason)
+use tunnel/punching/stun (asking, mapped_in)
+
+ports Reflecting = Lookup, read, sleep
+
+stun_host = "stun.cloudflare.com"
+
+stun_port = 3478
+
+stun_name = stun_host ⧺ ":" ⧺ decimal stun_port
+
+most_tries = 3
+
+try_ms = 600
+
+rounds = 5
+
+round_gap = 40
+
+greeting : Array Byte = bytes "artisan-punch"
+
+reflected : Socket → Task Place ✗ Text needs Reflecting
+  socket ⇒
+    resolving ← usual_resolving ()
+    found     ← addresses_of resolving stun_host
+        ▷ (✗ why ✗ "resolve the STUN server " ⧺ stun_name ⧺ ": " ⧺ explain_name why)
+    server    = first_v4 found
+    once      ← 12 @ entropy
+    ⇒ asked socket (Place server stun_port) once (range 1 most_tries)
+
+first_v4 : List Address → Address ✗ Text
+  V4 n ∷ _  ↦ V4 n
+  _ ∷ rest  ↦ first_v4 rest
+  []        ✗ "the STUN server " ⧺ stun_name ⧺ " has no IPv4 address"
+
+asked : Socket × Place × Array Byte × List ℤ → Task Place ✗ Text needs Reflecting
+  _, server, _, []                ⇒ ✗ "the STUN server " ⧺ place_text server ⧺ " didn't answer "
+      ⧺ decimal most_tries ⧺ " requests"
+  socket, server, once, _ ∷ rest  ⇒
+    ← (socket, server, asking once)
+        @ send_to
+        ▷ (✗ why ✗ "send a STUN request to " ⧺ place_text server ⧺ ": " ⧺ net_reason why)
+    at    ← moment ()
+    found ← heard socket server once (at + try_ms)
+    ⇒ found ▷ (Some place ↦ itself place; None ↦ asked socket server once rest)
+
+itself : Place → Task Place ✗ Text
+  place ⇒ ! place
+
+moment : 𝟙 → Task ℤ needs steady_time
+  () ⇒
+    at ← () @ steady_time
+    ! at / 1000000
+
+heard : Socket × Place × Array Byte × ℤ → Task (Maybe Place) ✗ Text needs Reflecting
+  trust finishes
+  socket, server, once, until  ⇒
+    at  ← moment ()
+    got ← (socket, larger 0 (until - at))
+        @ receive_from_within
+        ▷ (✗ why ✗ "read a STUN answer from " ⧺ place_text server ⧺ ": " ⧺ net_reason why)
+    ⇒ got ▷ (
+        None        ↦ nothing ();
+        Some parcel ↦
+            (parcel.from = server ▷ (True ↦ mapped_in parcel.content once; False ↦ None)) ▷ (
+                Some place ↦ found place;
+                None       ↦ heard socket server once until))
+
+nothing : 𝟙 → Task (Maybe Place) ✗ Text
+  () ⇒ ! None
+
+found : Place → Task (Maybe Place) ✗ Text
+  place ⇒ ! Some place
+
+punched : Socket × List Place → Task 𝟙 ✗ Text needs send_to, sleep
+  socket, targets ⇒ ⇒ each_round socket targets (range 1 rounds)
+
+each_round : Socket × List Place × List ℤ → Task 𝟙 ✗ Text needs send_to, sleep
+  _, _, []                   ⇒ ! ()
+  socket, targets, _ ∷ rest  ⇒
+    ← each_greeted socket targets
+    ← round_gap @ sleep
+    ⇒ each_round socket targets rest
+
+each_greeted : Socket × List Place → Task 𝟙 ✗ Text needs send_to
+  _, []                 ⇒ ! ()
+  socket, place ∷ rest  ⇒
+    ← (socket, place, greeting)
+        @ send_to
+        ▷ (✗ why ✗ "send a hole-punching packet to " ⧺ place_text place ⧺ ": " ⧺ net_reason why)
+    ⇒ each_greeted socket rest

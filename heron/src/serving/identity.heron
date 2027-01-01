@@ -1,4 +1,5 @@
-gives Identity ⊎, Minting, identity_minted, identity_text, identity_in, server_settings, fingerprint
+gives Identity ⊎, Minting, identity_minted, identity_text, identity_in, server_settings,
+    open_settings, fingerprint
 
 use std/crypto/p256 as p256
 use std/crypto/refused (Refused)
@@ -98,16 +99,16 @@ fingerprint : Array Byte → Text
   der ↦ to_hex (digest der)
 
 server_settings : Identity × List Text × ℤ × Array Hidden → tls.Config ✗ Text
+  identity, protocols, now, seed ↦ (open_settings identity protocols now seed) {
+      asking = tls.Demands,
+      judge = (chain, _ ↦ any_key chain),
+      schemes = usual_schemes}
+
+open_settings : Identity × List Text × ℤ × Array Hidden → tls.Config ✗ Text
   identity, protocols, now, seed ↦ identity_from [identity.certificate]
           (private_key_from identity.key ▷ (✗ _ ✗ "load this device's certificate and key"))
       ▷ (
-          known ↦ (usual_config [] now seed) {
-              identities = [known],
-              protocols,
-              asking = tls.Demands,
-              judge = (chain, _ ↦ any_key chain),
-              schemes = usual_schemes,
-              older = False};
+          known ↦ (usual_config [] now seed) {identities = [known], protocols, older = False};
           ✗ _   ✗ "load this device's certificate and key")
 
 any_key : List (Array Byte) → tls.Key ✗ tls.NotTrusted
