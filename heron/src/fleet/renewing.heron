@@ -1,0 +1,127 @@
+gives Renewing, Renewal ⊎, Unrenewed ⊎, unrenewed_words, renewed
+
+use std/format/json (Json)
+use api/engine
+use codex/probe as codex
+use credentials/denied
+use credentials/files
+use credentials/login
+use credentials/slot
+use engine/probe
+use engine/workshop
+use fleet/credentials
+use fleet/door
+use json as json
+
+ports Renewing = Syncing
+
+Renewal = Renewed Login ⊎ RevokedLogin ⊎ Unchanged
+
+Unrenewed = Uninstalled EngineId
+          ⊎ ChangedBefore EngineId
+          ⊎ NoAccess {engine : EngineId, why : Denied}
+          ⊎ NotRun {engine : EngineId, why : Text}
+
+patience = 60000
+
+look_every = 500
+
+claude_words = ["-p", "/usage", "--output-format", "json", "--strict-mcp-config"]
+
+unrenewed_words : Unrenewed → Text
+  Uninstalled engine    ↦ engine_name engine ⧺ " is not installed"
+  ChangedBefore engine  ↦ "the " ⧺ engine_name engine ⧺ " login changed before Forge could renew it"
+  NoAccess engine why   ↦
+      "read or write the " ⧺ engine_name engine ⧺ " login while renewing it: " ⧺ denied_words why
+  NotRun engine why     ↦ "run " ⧺ engine_name engine ⧺ " to renew its login: " ⧺ why
+
+unrenewed : ∀ A. Unrenewed → Task A ✗ Unrenewed
+  why ⇒ ✗ why
+
+renewed : Fleet × Slot × Login → Task Renewal ✗ Unrenewed needs Renewing
+  fleet, slot, login ⇒
+    lease ← leased fleet (engine_in slot)
+    ⇒ lease ▷ (
+        Some held ↦ renewed_under fleet slot login held;
+        None      ↦ unrenewed (Uninstalled (engine_in slot)))
+
+Try = Did Renewal ⊎ Failed Unrenewed
+
+renewed_under : Fleet × Slot × Login × Lease → Task Renewal ✗ Unrenewed needs Renewing
+  fleet, slot, login, lease ⇒
+    done ← renewed_with fleet slot login lease.binary ▷ (done ↦ Did done; ✗ why ↦ Failed why)
+    ← returned fleet (engine_in slot) lease
+    ! done ▷ (Did renewal ↦ renewal; Failed why ✗ why)
+
+renewed_with : Fleet × Slot × Login × Text → Task Renewal ✗ Unrenewed needs Renewing
+  fleet, slot, login, binary ⇒
+    engine = engine_in slot
+    held   ← stored_at fleet slot ▷ (✗ why ✗ NoAccess engine why)
+    ⇒ (login_of held = Some login, engine) ▷ (
+        (False, _)     ↦ unrenewed (ChangedBefore engine);
+        (True, Claude) ↦
+            claude_renewed fleet (post_at fleet engine binary (login_home fleet slot)) login;
+        (True, Codex)  ↦ codex_renewed (post_at fleet engine binary (login_home fleet slot)) login;
+        _              ↦ unrenewed (NoAccess engine (Unsupported engine)))
+
+held_by : Post → Task Stored ✗ Unrenewed needs Keeping
+  post ⇒ ⇒ load post.engine post.shop.platform post.home ▷ (✗ why ✗ NoAccess post.engine why)
+
+put_back : Post × Login → Task 𝟙 ✗ Unrenewed needs Keeping
+  post, login ⇒ ⇒ save post.shop.platform post.home login ▷ (✗ why ✗ NoAccess post.engine why)
+
+claude_renewed : Fleet × Post × Login → Task Renewal ✗ Unrenewed needs Renewing
+  fleet, errand, login ⇒
+    expired = expired_copy login
+    ← put_back errand expired
+    reply   ← mailbox ()
+    ← post fleet.box (Errand {post = errand, words = claude_words, time = patience, reply})
+    ⇒ claude_watched errand login expired reply
+
+claude_watched : Post × Login × Login × Mailbox (Maybe Text) → Task Renewal ✗ Unrenewed
+    needs Renewing
+  errand, login, expired, reply ⇒
+    ended ← letters_within reply look_every
+    ⇒ ended ▷ (
+        trouble ∷ _ ↦ claude_settled errand login expired trouble;
+        []          ↦ claude_looked errand login expired reply)
+
+claude_looked : Post × Login × Login × Mailbox (Maybe Text) → Task Renewal ✗ Unrenewed
+    needs Renewing
+  errand, login, expired, reply ⇒
+    held ← load Claude errand.shop.platform errand.home ▷ (✗ _ ↦ Present expired)
+    ⇒ held ▷ (
+        Present current ↦ answer (Renewed current) when current ≠ expired;
+        _               ↦ claude_watched errand login expired reply)
+
+claude_settled : Post × Login × Login × Maybe Text → Task Renewal ✗ Unrenewed needs Keeping
+  errand, login, expired, trouble ⇒
+    held ← held_by errand
+    ⇒ held ▷ (
+        Present current ↦ answer (Renewed current) when current ≠ expired;
+        Present _       ↦ claude_unmoved errand login trouble;
+        _               ↦ answer RevokedLogin)
+
+claude_unmoved : Post × Login × Maybe Text → Task Renewal ✗ Unrenewed needs Keeping
+  errand, login, trouble ⇒
+    ← put_back errand login
+    ! trouble ▷ (None ↦ Unchanged; Some why ✗ NotRun Claude why)
+
+codex_renewed : Post × Login → Task Renewal ✗ Unrenewed needs Renewing
+  errand, login ⇒
+    account ← codex_asked errand ▷ (✗ why ✗ NotRun Codex why)
+    held    ← held_by errand
+    ! held ▷ (
+        Present current ↦ current ≠ login ▷ (
+            True  ↦ Renewed current;
+            False ↦ account = Null ▷ (True ↦ RevokedLogin; False ↦ Unchanged));
+        _               ↦ RevokedLogin)
+
+codex_asked : Post → Task Json ✗ Text needs Working
+  errand ⇒
+    command         ← command_at errand []
+    talk            ← codex.opened command patience errand.shop.version
+    (talk, account) ← codex.asked talk 2 "account/read" (Obj [("refreshToken", Flag True)])
+        ▷ (✗ why ⇒ abandoned talk why)
+    ← parted talk
+    ! json.at account "account"
