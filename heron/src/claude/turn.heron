@@ -1,0 +1,60 @@
+gives Turn ⊎, Way ⊎, begun, is_active, is_flagged, stopped, fell_back, fallback_key, model_began,
+    refusal_of
+
+use claude/frame (Stop)
+use safety (refusal)
+
+Turn = Idle ⊎ Active Way
+Way  = Straight ⊎ Flagged {reason : Maybe Text} ⊎ Rerouting {key : Text, fallback : Text} ⊎ Rerouted
+
+begun : Turn × Bool → Turn
+  Idle, True  ↦ Active Straight
+  turn, _     ↦ turn
+
+is_active : Turn → Bool
+  Idle      ↦ False
+  Active _  ↦ True
+
+is_flagged : Turn → Bool
+  Active (Flagged _)  ↦ True
+  _                   ↦ False
+
+stopped : Turn × Stop → Turn
+  Active (Rerouting key fallback), _  ↦ Active (Rerouting key fallback)
+  _, RefusedStop reason               ↦ Active (Flagged {reason})
+  turn, NoStop                        ↦ turn
+  Active (Flagged _), _               ↦ Active Straight
+  turn, _                             ↦ turn
+
+fallback_key : Turn → Maybe Text
+  Active (Rerouting key _)  ↦ Some key
+  _                         ↦ None
+
+fell_back : Text × Text → Turn
+  key, fallback ↦ Active (Rerouting {key, fallback})
+
+model_began : Turn × Maybe Text → Turn
+  Active (Rerouting _ fallback), Some model  ↦ Active Rerouted   when model = fallback
+  turn, _  ↦ turn
+
+refusal_of : Turn → Maybe Text
+  Active (Flagged reason)  ↦ Some (refusal reason)
+  _                        ↦ None
+
+law begun
+  ∀ turn. is_active (begun turn True)
+  ∀ way, begins. begun (Active way) begins = Active way
+
+law stopped
+  ∀ key, fallback, stop. stopped (fell_back key fallback) stop = fell_back key fallback
+  ∀ reason. refusal_of (stopped Idle (RefusedStop reason)) = Some (refusal reason)
+  ∀ turn. is_flagged (stopped turn TurnEnd) = False
+
+law model_began
+  ∀ key, fallback. model_began (fell_back key fallback) (Some fallback) = Active Rerouted
+  ∀ key, fallback, model.
+      model_began (fell_back key fallback) (Some model) = fell_back key fallback
+      when model ≠ fallback
+
+law refusal_of
+  ∀ turn. (refusal_of turn = None) = (¬ is_flagged turn)

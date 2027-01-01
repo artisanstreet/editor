@@ -1,0 +1,630 @@
+gives Decoder, Said ⊎, Standing ⊎, fresh, succeeded, next_run, hear, answer, finish,
+    start_compaction, interrupt, ask_title, give_up_title, expect_replay, see_result, take_outcome,
+    standing
+
+use std/data/list (any, drop_while, find_first, flat_map, flatten, is_empty, numbered, repeated)
+use std/data/map as maps
+use std/data/set as sets
+use std/format/json (Json)
+use claude/account as account
+use claude/asks as asks
+use claude/frame
+use claude/jobs as jobs
+use claude/messages as messages
+use claude/replays
+use claude/tools (agent_kind)
+use claude/turn
+use event
+use final_reply as final
+use item
+use reasoning
+use content (Content)
+use safety (rerouted)
+use text/spacing (is_blank)
+
+Decoder = Decoder {
+    session : Maybe Text,
+    model : Maybe Text,
+    title : Title,
+    turn : Turn,
+    result : Result,
+    messages : messages.Messages,
+    jobs : jobs.Jobs,
+    asks : asks.Asks,
+    tasks : Tasks,
+    replays : List Replay,
+    account : account.Account,
+    limit : Maybe Limit,
+    has_lost_sign_in : Bool,
+    compacting : Maybe Text,
+    count : ℤ,
+    thought : Thought,
+    final_reply : final.FinalReply,
+    said : List Event,
+    replies : List Json}
+
+Title    = Untitled ⊎ TitleAsked ⊎ TitleGiven
+Result   = Awaited ⊎ Arrived Outcome ⊎ Seen Outcome
+Limit    = Limit {resets_at : Maybe ℤ}
+Tasks    = Tasks {
+    running : ℤ,
+    waiting : sets.Set Text,
+    agents : sets.Set Text,
+    tools : maps.Map Text Text}
+Said     = Said {events : List Event, replies : List Json, unreadable : Maybe Unreadable}
+Standing = Standing {
+    session : Maybe Text,
+    is_in_turn : Bool,
+    has_result : Bool,
+    has_background : Bool,
+    is_steering : Bool,
+    is_titling : Bool,
+    is_titled : Bool,
+    live : List Text}
+
+fresh : Decoder = Decoder {
+    session = None,
+    model = None,
+    title = Untitled,
+    turn = Idle,
+    result = Awaited,
+    messages = messages.no_messages,
+    jobs = jobs.no_jobs,
+    asks = asks.no_asks,
+    tasks = Tasks {running = 0, waiting = sets.empty, agents = sets.empty, tools = maps.empty},
+    replays = [],
+    account = account.fresh,
+    limit = None,
+    has_lost_sign_in = False,
+    compacting = None,
+    count = 0,
+    thought = no_thought,
+    final_reply = final.no_reply,
+    said = [],
+    replies = []}
+
+succeeded : Decoder → Decoder
+  decoder ↦ fresh {account = account.resumed decoder.account, count = decoder.count}
+
+next_run : Decoder → Decoder
+  decoder ↦ decoder {
+      final_reply = final.kept_shown decoder.final_reply,
+      account = account.kept_for_next decoder.account}
+
+standing : Decoder → Standing
+  decoder ↦ Standing {
+      session = decoder.session,
+      is_in_turn = is_active decoder.turn,
+      has_result = decoder.result ▷ (Arrived _ ↦ True; _ ↦ False),
+      has_background = decoder.tasks.running > 0,
+      is_steering = ¬ is_empty decoder.replays,
+      is_titling = decoder.title = TitleAsked,
+      is_titled = decoder.title = TitleGiven,
+      live = jobs.live_keys decoder.jobs}
+
+say : Decoder × List Event → Decoder
+  decoder, events ↦ decoder {said = decoder.said ⧺ events}
+
+reply : Decoder × Json → Decoder
+  decoder, response ↦ decoder {replies = decoder.replies ⧺ [response]}
+
+taken : Decoder → Decoder × Said
+  decoder ↦ (
+      decoder {said = [], replies = []},
+      Said {events = decoder.said, replies = decoder.replies, unreadable = None})
+
+unread : Decoder × Unreadable → Decoder × Said
+  decoder, why ↦ (
+      decoder {said = [], replies = []},
+      Said {events = [], replies = decoder.replies, unreadable = Some why})
+
+hear : Decoder × Text → Decoder × Said
+  decoder, line ↦ heard line ▷ (told ↦ heed decoder told; ✗ why ↦ unread decoder why)
+
+heed : Decoder × Heard → Decoder × Said
+  decoder, Heard begins_turn frame ↦
+      took (decoder {turn = begun decoder.turn begins_turn}) frame ▷ (
+          decoder               ↦ taken (tidied (normalized decoder));
+          ✗ Unheard why decoder ↦ unread decoder why)
+
+Unheard = Unheard Unreadable Decoder
+
+normalized : Decoder → Decoder
+  decoder ↦ through decoder.said decoder.thought labelled ▷ (thought, events ↦
+      final_said (decoder {thought, said = events}))
+
+final_said : Decoder → Decoder
+  decoder ↦ through decoder.said decoder.final_reply final.normalized ▷ (final_reply, events ↦
+      decoder {final_reply, said = events})
+
+through : ∀ S. List Event × S × (S × Event → S × List Event) → S × List Event
+  events, state, change ↦ fold events (state, []) ((state, before), event ↦
+          change state event ▷ (state, after ↦ (state, reversed_onto after before)))
+      ▷ (state, events ↦ (state, reverse events))
+
+reversed_onto : List Event × List Event → List Event
+  events, before ↦ fold events before (all, event ↦ event ∷ all)
+
+tidied : Decoder → Decoder
+  decoder ↦
+      decoder {jobs = jobs.tidied decoder.jobs decoder.said (id ↦ asks.is_asking decoder.asks id)}
+
+next_key : Decoder × Text → Decoder × Text
+  decoder, prefix ↦
+      (decoder {count = decoder.count + 1}, prefix ⧺ "-" ⧺ decimal (decoder.count + 1))
+
+with_jobs : Decoder × (jobs.Jobs × List Event) → Decoder
+  decoder, (changed, events) ↦ say (decoder {jobs = changed}) events
+
+with_messages : Decoder × (messages.Messages × List Event) → Decoder
+  decoder, (changed, events) ↦ say (decoder {messages = changed}) events
+
+took : Decoder × Frame → Decoder ✗ Unheard
+  decoder, frame ↦ frame ▷ (
+      Ignored                                ↦ decoder;
+      SessionStarted session model issues    ↦ session_started decoder session model ▷ (decoder ↦
+          issues ▷ (
+              Some found ↦ say decoder [McpServers found];
+              None       ✗ Unheard BadServers decoder));
+      BackgroundChanged running waiting      ↦
+          decoder {tasks = decoder.tasks {running, waiting = sets.set_from waiting}};
+      Compacting                             ↦
+          compaction_started decoder None ▷ (decoder, events ↦ say decoder events);
+      CompactionFailed                       ↦ compaction_ended decoder Failed;
+      Compacted before after                 ↦ compacted_to decoder before after;
+      Retrying attempt                       ↦
+          say decoder [Live StatusLine ("Retrying (attempt " ⧺ decimal attempt ⧺ ")") False];
+      Informed words                         ↦ is_flagged decoder.turn ▷ (
+          True  ↦ say decoder [Live StatusLine words False];
+          False ↦ decoder);
+      FellBack from to category explanation  ↦
+          with_reroute decoder (rerouted from to category explanation) to;
+      TaskStarted tool task agent background ↦ task_started decoder tool task agent background;
+      TaskBackgrounded task                  ↦ maps.find decoder.tasks.tools task ▷ (
+          Some tool ↦ with_jobs decoder (jobs.in_background decoder.jobs tool);
+          None      ↦ decoder);
+      TaskProgressed tool report             ↦ progressed decoder tool report;
+      TaskEnded tool task status summary report ↦
+          task_ended decoder tool task status summary report;
+      MessageStarted id model cache          ↦ message_started decoder id model cache;
+      TextOpened place                       ↦
+          say decoder (messages.text_opened decoder.messages place);
+      ThinkingOpened _                       ↦
+          say decoder (messages.thinking_opened decoder.messages);
+      TextGrew place words                   ↦
+          say decoder (messages.text_grew decoder.messages place words);
+      ThinkingGrew _ words                   ↦
+          say decoder (messages.thinking_grew decoder.messages words);
+      MessageStopped stop context            ↦ message_stopped decoder stop context;
+      GoalSaid parent state objective        ↦ say decoder [Shown (Item {
+          key = parent ▷ (Some agent ↦ "goal:" ⧺ agent; None ↦ "goal"),
+          parent,
+          status = Done,
+          kind = Notice {notice = Goal state, text = objective}})];
+      SignInLost                             ↦ decoder {has_lost_sign_in = True};
+      Answered parent id model context cache blocks ends_turn ↦
+          agent_used decoder parent model context cache
+              ▷ (decoder ↦ blocks_said decoder id parent blocks)
+              ▷ (decoder ↦ messages.is_streamed decoder.messages id ▷ (
+                  True  ↦ decoder;
+                  False ↦ with_messages decoder (messages.settled decoder.messages id ends_turn)));
+      PeerSaid parent sender body id         ↦ peer_said decoder parent sender body id;
+      Replayed blocks                        ↦ covered decoder.replays blocks ▷ (later, steers ↦
+          say (decoder {replays = later, final_reply = final.kept_shown decoder.final_reply})
+              (map steers (id ↦ InputAccepted id)));
+      ToolsAnswered results                  ↦ fold results decoder (decoder, result ↦
+          with_jobs decoder (jobs.answered decoder.jobs result));
+      Finished tokens cache cost window ending ↦
+          finished decoder (account.charged decoder.account tokens cache cost window) ending;
+      AskedToUse request key name input rules reason ↦ asked decoder key (asks.Ask {
+          request, name, input, rules, reason});
+      AskedOther request subtype             ↦
+          reply decoder (asks.refusal_reply request ("unsupported request " ⧺ subtype));
+      TitleAnswered title                    ↦ title_answered decoder title;
+      LimitReached resets_at                 ↦ decoder {limit = Some (Limit {resets_at})})
+
+session_started : Decoder × Maybe Text × Maybe Text → Decoder
+  decoder, session, model ↦ say
+      (decoder {session = newer decoder.session session, model = newer decoder.model model})
+      (changed_to decoder.session session (id ↦ Session id)
+          ⧺ changed_to decoder.model model (id ↦ Model id))
+
+newer : Maybe Text × Maybe Text → Maybe Text
+  known, None  ↦ known
+  _, seen      ↦ seen
+
+changed_to : Maybe Text × Maybe Text × (Text → Event) → List Event
+  known, Some seen, event_of  ↦ [event_of seen]   when known ≠ Some seen
+  _, _, _                     ↦ []
+
+compaction : Text × Status × Maybe ℤ × Maybe ℤ → Event
+  key, status, before, after ↦ Shown (Item {
+      key,
+      parent = None,
+      status,
+      kind = Compaction {before, after}})
+
+compaction_started : Decoder × Maybe ℤ → Decoder × List Event
+  decoder, before ↦ decoder.compacting ▷ (
+      Some _ ↦ (decoder, []);
+      None   ↦ next_key decoder "compaction" ▷ (decoder, key ↦
+          (decoder {compacting = Some key}, [compaction key Running before None])))
+
+compaction_ended : Decoder × Status → Decoder
+  decoder, status ↦ decoder.compacting ▷ (
+      Some key ↦ say (decoder {compacting = None}) [compaction key status None None];
+      None     ↦ decoder)
+
+compacted_to : Decoder × Maybe ℤ × Maybe ℤ → Decoder
+  decoder, before, after ↦ (decoder.compacting ▷ (
+          Some key ↦ (decoder, key);
+          None     ↦ next_key decoder "compaction"))
+      ▷ (decoder, key ↦ say (decoder {compacting = None}) [compaction key Done before after])
+
+with_reroute : Decoder × Kind × Text → Decoder
+  decoder, notice, fallback ↦ (fallback_key decoder.turn ▷ (
+          Some key ↦ (decoder, key);
+          None     ↦ next_key decoder "reroute"))
+      ▷ (decoder, key ↦ say (decoder {turn = fell_back key fallback}) [Shown (Item {
+          key,
+          parent = None,
+          status = Done,
+          kind = notice})])
+
+task_started : Decoder × Text × Maybe Text × Maybe Kind × Bool → Decoder
+  decoder, tool, task, agent, is_background ↦
+      with_agent (with_task decoder tool task agent) tool task agent is_background ▷ (decoder ↦
+          is_background ▷ (
+              True  ↦ with_jobs decoder (jobs.in_background decoder.jobs tool);
+              False ↦ decoder))
+
+with_task : Decoder × Text × Maybe Text × Maybe Kind → Decoder
+  decoder, _, None, _              ↦ decoder
+  decoder, tool, Some task, agent  ↦ decoder {
+      tasks = decoder.tasks {
+          tools = maps.put decoder.tasks.tools task tool,
+          agents = agent ▷ (
+              Some _ ↦ sets.put decoder.tasks.agents task;
+              None   ↦ decoder.tasks.agents)}}
+
+with_agent : Decoder × Text × Maybe Text × Maybe Kind × Bool → Decoder
+  decoder, tool, Some task, Some agent, is_background  ↦
+      with_jobs decoder (jobs.agent_began decoder.jobs tool task agent is_background)
+  decoder, _, _, _, _                                  ↦ decoder
+
+progressed : Decoder × Text × ProgressReport → Decoder ✗ Unheard
+  decoder, _, NoReport              ↦ decoder
+  decoder, tool, UnreadReport       ↦ jobs.is_workflow decoder.jobs tool ▷ (
+      True  ✗ Unheard BadProgress decoder;
+      False ↦ decoder)
+  decoder, tool, Reported progress  ↦ with_jobs decoder (jobs.progressed decoder.jobs tool progress)
+
+task_ended : Decoder × Text × Maybe Text × Status × Maybe Text × ProgressReport → Decoder ✗ Unheard
+  decoder, tool, task, status, summary, report ↦ progressed decoder tool report ▷ (advanced ↦
+      is_waiting decoder.tasks task ▷ (
+          True  ↦ advanced;
+          False ↦ jobs.task_ended advanced.jobs tool status summary ▷ (
+              (_, [])         ↦ advanced;
+              (ended, events) ↦ say (decoder {jobs = ended}) events)))
+
+is_waiting : Tasks × Maybe Text → Bool
+  tasks, Some task  ↦ sets.has tasks.agents task ∧ sets.has tasks.waiting task
+  _, None           ↦ False
+
+message_started : Decoder × Maybe Text × Maybe Text × Maybe ℤ → Decoder
+  decoder, id, model, cache ↦ decoder {
+      messages = id ▷ (Some id ↦ messages.started decoder.messages id; None ↦ decoder.messages),
+      account = account.with_cache decoder.account cache,
+      turn = model_began decoder.turn model}
+
+message_stopped : Decoder × Stop × Maybe ℤ → Decoder
+  decoder, stop, context ↦ messages.has_current decoder.messages ▷ (
+      False ↦ decoder;
+      True  ↦ with_messages (decoder {turn = stopped decoder.turn stop})
+              (messages.settled_current decoder.messages (stop = TurnEnd))
+          ▷ (decoder ↦ context ▷ (
+              Some used ↦ with_usage decoder (account.with_context decoder.account used);
+              None      ↦ decoder)))
+
+with_usage : Decoder × account.Account → Decoder
+  decoder, charged ↦ say (decoder {account = charged}) [Used (account.usage_of charged)]
+
+agent_used : Decoder × Maybe Text × Maybe Text × Maybe ℤ × Maybe ℤ → Decoder
+  decoder, Some agent, model, context, _  ↦
+      with_jobs decoder (jobs.agent_used decoder.jobs agent context model)
+  decoder, None, _, _, cache              ↦
+      decoder {account = account.with_cache decoder.account cache}
+
+blocks_said : Decoder × Text × Maybe Text × List Block → Decoder
+  decoder, id, parent, blocks ↦ messages.blocks_counted decoder.messages id parent (#blocks)
+      ▷ (counted, before ↦
+          fold (numbered blocks) (decoder {messages = counted}) (decoder, (at, block) ↦
+              block_said decoder id parent (before + at) block))
+
+block_said : Decoder × Text × Maybe Text × ℤ × Block → Decoder
+  decoder, id, parent, place, block ↦ block ▷ (
+      TextBlock words           ↦ is_blank words ▷ (
+          True  ↦ decoder;
+          False ↦
+              with_messages decoder (messages.text_said decoder.messages id parent place words));
+      ThinkingBlock words       ↦
+          say decoder (messages.thinking_said decoder.messages id parent words);
+      ToolBlock tool name input ↦ jobs.started decoder.jobs tool name input parent ▷ (
+          begun     ↦ with_jobs decoder begun;
+          ✗ message ↦ say decoder [jobs.invalid_tool tool message]);
+      OtherBlock                ↦ decoder)
+
+peer_said : Decoder × Maybe Text × Text × Text × Maybe Text → Decoder
+  decoder, parent, sender, body, id ↦ (id ▷ (
+          Some id ↦ (decoder, "peer:" ⧺ id);
+          None    ↦ next_key decoder "peer"))
+      ▷ (decoder, key ↦ say decoder [Shown (Item {
+          key,
+          parent,
+          status = Done,
+          kind = Use {
+              tool = AgentMessage {
+                  recipient = sender,
+                  summary = None,
+                  text = Inline body,
+                  direction = Received},
+              title = None,
+              output = None,
+              approval = None}})])
+
+finished : Decoder × account.Account × Ending → Decoder
+  decoder, charged, ending ↦ with_usage
+          (decoder {
+              jobs = jobs.interrupts_forgotten decoder.jobs,
+              turn = Idle,
+              final_reply = final.turn_ended decoder.final_reply,
+              asks = asks.no_asks})
+          charged
+      ▷ (decoder ↦ with_messages decoder (messages.settled_all decoder.messages (ending ▷ (
+          Aborted ↦ Cancelled;
+          _       ↦ Done))))
+      ▷ (decoder ↦ compaction_ended decoder (ending ▷ (
+          Aborted   ↦ Cancelled;
+          Completed ↦ Done;
+          _         ↦ Failed)))
+      ▷ (after ↦ concluded after ending (refusal_of decoder.turn))
+      ▷ (after, outcome ↦ after {limit = None, has_lost_sign_in = False, result = Arrived outcome})
+
+concluded : Decoder × Ending × Maybe Text → Decoder × Outcome
+  decoder, Aborted, _               ↦ (decoder, Stopped)
+  decoder, Completed, None          ↦ (decoder, Succeeded)
+  decoder, Completed, Some refusal  ↦ (with_problem decoder Refusal refusal False, Refused)
+  decoder, Errored problem message is_retryable lacks_credential is_limit is_overloaded, _  ↦ (
+      with_problem decoder
+          (limit ▷ (
+              Some (Limit resets_at) ↦ UsageLimit resets_at;
+              None                   ↦ is_signed_out ▷ (True ↦ SignedOut; False ↦ problem)))
+          message is_retryable,
+      Broken {
+          message,
+          retry = limit ▷ (
+              Some (Limit resets_at) ↦ Some (AfterReset resets_at);
+              None                   ↦ is_retryable ∨ is_overloaded ▷ (
+                  True  ↦ Some Overloaded;
+                  False ↦ is_signed_out ▷ (True ↦ Some SignIn; False ↦ None)))})
+      where is_signed_out = decoder.has_lost_sign_in ∨ lacks_credential,
+            limit         = (decoder.limit, is_limit) ▷ (
+                (None, True) ↦ Some (Limit {resets_at = None});
+                (known, _)   ↦ known)
+
+with_problem : Decoder × ErrorKind × Text × Bool → Decoder
+  decoder, problem, message, is_retryable ↦ next_key decoder "error" ▷ (decoder, key ↦
+      say decoder [Shown (Item {
+          key,
+          parent = None,
+          status = Done,
+          kind = Problem {problem, message, is_retryable}})])
+
+asked : Decoder × Text × asks.Ask → Decoder
+  decoder, key, ask ↦ jobs.started decoder.jobs key ask.name ask.input None ▷ (
+      begun, _  ↦ asks.asked decoder.asks begun key ask ▷ (
+          waiting, waited, events ↦ say (decoder {asks = waiting, jobs = waited}) events;
+          ✗ message               ↦
+              reply (decoder {jobs = begun}) (asks.refusal_reply ask.request message));
+      ✗ message ↦ say (reply decoder (asks.refusal_reply ask.request message)) [jobs.invalid_tool
+          key message])
+
+title_answered : Decoder × Maybe Text → Decoder
+  decoder, title ↦ (decoder.title, title) ▷ (
+      (TitleAsked, Some words) ↦ say (decoder {title = TitleGiven}) [Title words];
+      (TitleAsked, None)       ↦ decoder {title = Untitled};
+      _                        ↦ decoder)
+
+answer : Decoder × Text × asks.Given → Decoder × Said
+  decoder, id, chosen ↦
+      asks.answered decoder.asks decoder.jobs id chosen ▷ (waiting, answered, events, replies ↦
+          taken (tidied (decoder {
+              asks = waiting,
+              jobs = answered,
+              said = events,
+              replies = replies})))
+
+ask_title : Decoder × Text → Decoder × Json
+  decoder, words ↦ (
+      decoder {title = TitleAsked},
+      control title_request [
+          ("subtype", Str "generate_session_title"),
+          ("description", Str words),
+          ("persist", Flag True)])
+
+control : Text × List (Text × Json) → Json
+  id, request ↦
+      Obj [("type", Str "control_request"), ("request_id", Str id), ("request", Obj request)]
+
+give_up_title : Decoder → Decoder
+  decoder ↦ decoder {title = decoder.title = TitleAsked ▷ (True ↦ Untitled; False ↦ decoder.title)}
+
+expect_replay : Decoder × Maybe Text × Json → Decoder
+  decoder, steer, content ↦
+      decoder {replays = decoder.replays ⧺ [Replay {steer, blocks = content_blocks content}]}
+
+interrupt : Decoder → Decoder × Maybe Json
+  decoder ↦ jobs.holders decoder.jobs ▷ (
+      [] ↦ (decoder, None);
+      _  ↦ (
+          decoder {jobs = jobs.interrupted decoder.jobs},
+          Some (control "artisan-tool-interrupt" [("subtype", Str "interrupt")])))
+
+see_result : Decoder → Decoder × Bool
+  decoder ↦ decoder.result ▷ (
+      Arrived outcome ↦ (decoder {result = Seen outcome}, True);
+      _               ↦ (decoder, False))
+
+take_outcome : Decoder → Decoder × Maybe Outcome
+  decoder ↦ (
+      decoder {result = Awaited},
+      decoder.result ▷ (
+          Arrived outcome ↦ Some outcome;
+          Seen outcome    ↦ Some outcome;
+          Awaited         ↦ None))
+
+start_compaction : Decoder → Decoder × Said
+  decoder ↦ compaction_started decoder (account.usage_of decoder.account).context_used
+      ▷ (decoder, events ↦ taken (say decoder events))
+
+finish : Decoder → Decoder × Said
+  decoder ↦ with_messages decoder (messages.settled_all decoder.messages Cancelled)
+      ▷ (decoder ↦ with_jobs decoder (jobs.cancelled decoder.jobs))
+      ▷ (decoder ↦ decoder.compacting ▷ (
+          Some key ↦ say (decoder {compacting = None}) [Settled key Cancelled];
+          None     ↦ decoder))
+      ▷ (decoder ↦
+          taken
+              (final_said
+                  (give_up_title
+                      (decoder {
+                          asks = asks.no_asks,
+                          replays = [],
+                          messages = messages.without_current decoder.messages}))))
+
+law finish
+  ∀ story : List (0‥22). finish (after story) ▷ (ended, said ↦
+      cancelled_among said.events (standing (after story)).live = (standing (after story)).live
+          ∧ (standing ended).live = []
+          ∧ ¬ (standing ended).is_steering)
+  ∀ story : List (0‥22).
+      finish (left_by (finish (after story))) ▷ (_, said ↦ map said.events event_json = [])
+
+law hear
+  ∀ story : List (0‥22). hear (after story) "{" ▷ (decoder, said ↦
+      standing decoder = standing (after story)
+          ∧ map said.events event_json = []
+          ∧ said.unreadable = Some NoJson)
+
+law succeeded
+  ∀ story : List (0‥22). standing (succeeded (after story)) = Standing {
+      session = None,
+      is_in_turn = False,
+      has_result = False,
+      has_background = False,
+      is_steering = False,
+      is_titling = False,
+      is_titled = False,
+      live = []}
+  ∀ rounds : 0‥9. start_compaction (succeeded (after (flatten (repeated [17, 18] rounds))))
+      ▷ (_, said ↦ keys_in said.events = ["compaction-" ⧺ decimal (rounds + 1)])
+
+law take_outcome
+  ∀ story : List (0‥22), ending : 19‥20. take_outcome (after (story ⧺ [ending]))
+      ▷ (decoder, outcome ↦
+          outcome ≠ None
+              ∧ (outcome = Some Stopped) = (ending = 20)
+              ∧ (take_outcome decoder ▷ (_, again ↦ again = None)))
+
+law see_result
+  ∀ story : List (0‥22). see_result (after story) ▷ (decoder, is_new ↦
+      is_new = (standing (after story)).has_result ∧ (see_result decoder ▷ (_, again ↦ ¬ again)))
+
+law interrupt
+  ∀ story : List (0‥22).
+      interrupt (after story) ▷ (decoder, _ ↦ interrupt decoder ▷ (_, again ↦ again = None))
+
+law answer
+  ∀ story : List (0‥22). answer (after (story ⧺ [3])) "t1" (asks.Decided AllowOnce)
+      ▷ (decoder, said ↦
+          #(said_from (after story) [3]).replies + #said.replies = 1
+              ∧ (said_from decoder [21]).replies = [])
+
+law said_from
+  ∀ story : List (0‥22).
+      statuses_of (said_from fresh story).events "m2:0" = (any story (act ↦ act = 2) ▷ (
+          True  ↦ [Running, Done];
+          False ↦ []))
+  ∀ story : List (0‥22). statuses_of (said_from fresh story).events "t1" = command_statuses story
+      when ¬ any story (act ↦ act = 3 ∨ act = 21)
+
+command_statuses : List (0‥22) → List Status
+  story ↦ drop_while story (act ↦ act ≠ 0) ▷ (
+      []        ↦ [];
+      _ ∷ later ↦ [Running]
+          ⧺ (find_first later (act ↦ act = 5 ∨ act = 6) ▷ (
+              Some 5 ↦ [Done];
+              Some _ ↦ [Failed];
+              None   ↦ [])))
+
+keys_in : List Event → List Text
+  events ↦ flat_map events (event ↦ event ▷ (Shown item ↦ [item.key]; _ ↦ []))
+
+statuses_of : List Event × Text → List Status
+  events, key ↦ flat_map events (event ↦ event ▷ (
+      Shown item        ↦ [item.status] when item.key = key;
+      Settled of status ↦ [status] when of = key;
+      _                 ↦ []))
+
+cancelled_among : List Event × List Text → List Text
+  events, live ↦ flat_map events (event ↦ event ▷ (
+      Settled key Cancelled ↦ [key] when any live (known ↦ known = key);
+      _                     ↦ []))
+
+left_by : Decoder × Said → Decoder
+  decoder, _ ↦ decoder
+
+after : List (0‥22) → Decoder
+  story ↦ fold story fresh (decoder, act ↦ left_by (acted decoder act))
+
+said_from : Decoder × List (0‥22) → Said
+  decoder, story ↦ fold story (decoder, Said {events = [], replies = [], unreadable = None})
+          ((decoder, before), act ↦
+              acted decoder act ▷ (decoder, said ↦ (
+              decoder,
+              before {
+                  events = before.events ⧺ said.events,
+                  replies = before.replies ⧺ said.replies})))
+      ▷ (_, said ↦ said)
+
+acted : Decoder × 0‥22 → Decoder × Said
+  decoder, 21   ↦ answer decoder "t1" (asks.Decided AllowOnce)
+  decoder, 22   ↦ answer decoder "approval:t2" (asks.Decided DenyOnce)
+  decoder, act  ↦ heed decoder (Heard {begins_turn = act < 8, frame = frame_of act})
+
+frame_of : ℤ → Frame
+  0   ↦ said_in "m1" [ToolBlock "t1" "Bash" (Obj [("command", Str "ls")])]
+  1   ↦ said_in "m1" [ToolBlock "t2" "Agent" (Obj [("prompt", Str "p"), ("description", Str "d")])]
+  2   ↦ said_in "m2" [TextBlock "hi"]
+  3   ↦ AskedToUse "r1" "t1" "Bash" (Obj [("command", Str "ls")]) [] None
+  4   ↦ AskedToUse "r2" "t2" "Agent" (Obj [("prompt", Str "p"), ("description", Str "d")]) [] None
+  5   ↦ ToolsAnswered [ToolResult "t1" False "ok"]
+  6   ↦ ToolsAnswered [ToolResult "t1" True "no"]
+  7   ↦ ToolsAnswered [ToolResult "t2" False "ok"]
+  8   ↦ TaskStarted "t2" (Some "k1") (Some (agent_kind (Obj []) (Some "k1") True)) True
+  9   ↦ TaskBackgrounded "k1"
+  10  ↦ TaskEnded "t2" (Some "k1") Done (Some "it is done") NoReport
+  11  ↦ MessageStarted (Some "m3") (Some "opus") None
+  12  ↦ TextOpened 0
+  13  ↦ TextGrew 0 "a"
+  14  ↦ MessageStopped TurnEnd (Some 5)
+  15  ↦ MessageStopped (RefusedStop None) None
+  16  ↦ FellBack "opus" "sonnet" "" None
+  17  ↦ Compacting
+  18  ↦ Compacted (Some 9) (Some 1)
+  19  ↦ Finished (Tokens 1 1 0 0 0) None (Some 0.5) None Completed
+  20  ↦ Finished (Tokens 1 1 0 0 0) None None None Aborted
+  _   ↦ Ignored
+
+said_in : Text × List Block → Frame
+  id, blocks ↦ Answered None id None None None blocks True

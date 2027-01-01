@@ -1,0 +1,130 @@
+gives Piece ⊎, Scanner, fresh, scanned, split, without_marker
+
+use std/data/list (any, drop_while, first, take_while)
+use std/text/text (characters, holds, starts_with)
+use text/spacing (is_blank, is_space, trimmed, trimmed_end, trimmed_start)
+
+Piece   = Words Text ⊎ Marker
+Scanner = Scanner {line : Text, is_held : Bool, place : Place}
+Place   = Prose ⊎ AfterMarker ⊎ Fenced Char ℤ
+
+marker = "[[artisan:final]]"
+
+code_indent = 4
+
+fence = 3
+
+fresh = Scanner {line = "", is_held = True, place = Prose}
+
+scanned : Scanner × Text → Scanner × List Piece
+  scanner, chunk ↦ fold (characters chunk) (scanner, [], "") step ▷ ((scanner, pieces, words) ↦
+      (scanner, reverse (with_words pieces words)))
+
+with_words : List Piece × Text → List Piece
+  pieces, ""     ↦ pieces
+  pieces, words  ↦ Words words ∷ pieces
+
+step : (Scanner × List Piece × Text) × Char → Scanner × List Piece × Text
+  (scanner, pieces, words), c ↦ scanner.place = AfterMarker ∧ is_space c ▷ (
+      True  ↦ (scanner, pieces, words);
+      False ↦ opening scanner line c ▷ (
+          Whole   ↦ (fresh {place = AfterMarker}, Marker ∷ with_words pieces words, "");
+          Partial ↦ (scanner {line, place = Prose}, pieces, words);
+          Neither ↦ (
+              after_line scanner line c,
+              pieces,
+              words ⧺ (scanner.is_held ▷ (True ↦ line; False ↦ text c)))))
+      where line = scanner.line ⧺ text c
+
+Opening = Whole ⊎ Partial ⊎ Neither
+
+opening : Scanner × Text × Char → Opening
+  Scanner {is_held = False}, _, _     ↦ Neither
+  Scanner {place = Fenced _ _}, _, _  ↦ Neither
+  _, line, c                          ↦ #(bytes line) - #(bytes start) < code_indent ▷ (
+      True  ↦ start = marker ▷ (
+          True  ↦ Whole;
+          False ↦ c ≠ '\n' ∧ starts_with marker start ▷ (True ↦ Partial; False ↦ Neither));
+      False ↦ Neither)
+      where start = trimmed_start line
+
+after_line : Scanner × Text × Char → Scanner
+  scanner, line, '\n'  ↦ fresh {place = place_after scanner.place (trimmed line)}
+  scanner, line, _     ↦
+      Scanner {line, is_held = False, place = scanner.place ▷ (AfterMarker ↦ Prose; place ↦ place)}
+
+place_after : Place × Text → Place
+  place, line ↦ first (characters line) ▷ (
+      Some mark ↦ mark ∈ "`~" ▷ (True ↦ fenced place mark (#run) rest; False ↦ place)
+          where run  = take_while (characters line) (c ↦ c = mark),
+                rest = drop_while (characters line) (c ↦ c = mark);
+      None      ↦ place)
+
+fenced : Place × Char × ℤ × List Char → Place
+  Fenced open length, mark, run, []  ↦ Prose   when open = mark ∧ run ≥ length
+  Fenced open length, _, _, _        ↦ Fenced open length
+  place, mark, run, rest             ↦ run ≥ fence ∧ ¬ (mark = '`' ∧ any rest (c ↦ c = '`')) ▷ (
+      True  ↦ Fenced mark run;
+      False ↦ place)
+
+held : Scanner → Text
+  Scanner {line, is_held = True}  ↦ line
+  _                               ↦ ""
+
+split : Text → Maybe (Text × Text)
+  body ↦ holds body marker ▷ (True ↦ parted (scanned fresh body); False ↦ None)
+
+parted : Scanner × List Piece → Maybe (Text × Text)
+  scanner, pieces ↦ drop_while pieces (piece ↦ piece ≠ Marker) ▷ (
+      []    ↦ None;
+      after ↦ Some (said (take_while pieces (piece ↦ piece ≠ Marker)), said after ⧺ held scanner))
+
+said : List Piece → Text
+  pieces ↦ join (map pieces (piece ↦ piece ▷ (Words words ↦ words; Marker ↦ ""))) ""
+
+without_marker : Text → Text
+  body ↦ split body ▷ (
+      None                ↦ body;
+      Some (notes, reply) ↦ reply when is_blank notes;
+      Some (notes, reply) ↦ trimmed_end notes when is_blank reply;
+      Some (notes, reply) ↦ trimmed_end notes ⧺ "\n\n" ⧺ reply)
+
+law scanned
+  ∀ chunks : List (0‥11). scanned fresh (sketched chunks) ▷ (scanner, pieces ↦
+      said pieces ⧺ held scanner = sketched chunks)   when ¬ holds (sketched chunks) marker
+
+law in_chunks
+  ∀ chunks : List (0‥11). in_chunks (map chunks sketch) = scanned fresh (sketched chunks)
+
+in_chunks : List Text → Scanner × List Piece
+  chunks ↦ fold chunks (fresh, []) ((scanner, before), chunk ↦
+          scanned scanner chunk ▷ (scanner, after ↦ (scanner, fold after before run_on)))
+      ▷ (scanner, pieces ↦ (scanner, reverse pieces))
+
+run_on : List Piece × Piece → List Piece
+  Words a ∷ before, Words b  ↦ Words (a ⧺ b) ∷ before
+  before, piece              ↦ piece ∷ before
+
+sketched : List (0‥11) → Text
+  chunks ↦ join (map chunks sketch) ""
+
+sketch : 0‥11 → Text
+  chunk ↦ item_at sketches chunk
+
+sketches : Array Text =
+    [marker, "[[artisan", ":final]]", "\n", " ", "```", "~~~~", "`", "word", "    ", "\u{a0}", "[["]
+
+law split
+  ∀ notes, reply : Text.
+      split (notes ⧺ "\n" ⧺ marker ⧺ "\n" ⧺ reply) = Some (notes ⧺ "\n", trimmed_start reply)
+      when is_plain notes ∧ is_plain reply
+
+law without_marker
+  ∀ notes, reply : Text. without_marker (notes ⧺ "\n" ⧺ marker ⧺ "\n" ⧺ reply)
+      = join (keep [trimmed_end notes, trimmed_start reply] (words ↦ words ≠ "")) "\n\n"
+      when is_plain notes ∧ is_plain reply ∧ ¬ is_blank (notes ⧺ reply)
+  ∀ body : Text. without_marker ("```\n" ⧺ marker ⧺ body) = "```\n" ⧺ marker ⧺ body
+      when is_plain body
+
+is_plain : Text → Bool
+  body ↦ ¬ any (characters body) (c ↦ c ∈ "`~[")

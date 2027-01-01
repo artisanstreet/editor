@@ -935,6 +935,10 @@ mod cancellation_tests;
 mod background_tests;
 
 #[cfg(test)]
+#[path = "../tests/claude/decoded.rs"]
+mod decoded_tests;
+
+#[cfg(test)]
 #[path = "../tests/claude/door.rs"]
 mod door_tests;
 

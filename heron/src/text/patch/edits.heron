@@ -1,0 +1,116 @@
+gives Edit ⊎, Kind ⊎, edits
+
+use std/data/list (count, drop_while, take_while)
+use text/patch/inner/meeting
+
+Kind = Kept ⊎ Removed ⊎ Added
+Edit = Edit {kind : Kind, old : ℤ, new : ℤ, size : ℤ}
+
+edits : Array ℤ × Array ℤ → List Edit
+  a, b ↦ edits_in a b (Span {old = 0, old_end = #a, new = 0, new_end = #b}) []
+      ▷ (found ↦ slid a b Removed found)
+      ▷ (found ↦ slid a b Added found)
+
+edits_in : Array ℤ × Array ℤ × Span × List Edit → List Edit
+  shrinks _, _, span, _ ↦ (left_in span, 1)
+  a, b, span, rest  ↦ kept span.old span.new start
+      (between a b (cut {old_end = cut.old_end - end, new_end = cut.new_end - end})
+          (kept (cut.old_end - end) (cut.new_end - end) end rest))
+      where start = same_after a b span.old span.new
+                (least (span.old_end - span.old) (span.new_end - span.new)),
+            cut   = span {old = span.old + start, new = span.new + start},
+            end   = same_before a b cut.old_end cut.new_end
+                (least (cut.old_end - cut.old) (cut.new_end - cut.new))
+
+between : Array ℤ × Array ℤ × Span × List Edit → List Edit
+  shrinks _, _, span, _ ↦ (left_in span, 0)
+  _, _, span, rest  ↦ rest                  when left_in span = 0
+  _, _, span, rest  ↦ removed span ∷ rest   when span.new = span.new_end
+  _, _, span, rest  ↦ added span ∷ rest     when span.old = span.old_end
+  a, b, span, rest  ↦ meeting a b span ▷ (
+      Some (old, new) ↦ edits_in a b (span {old_end = old, new_end = new})
+          (edits_in a b (span {old = old, new = new}) rest);
+      None            ↦ removed span ∷ added span ∷ rest)
+
+left_in : Span → ℤ
+  span ↦ span.old_end - span.old + span.new_end - span.new
+
+kept : ℤ × ℤ × ℤ × List Edit → List Edit
+  _, _, 0, rest         ↦ rest
+  old, new, size, rest  ↦ Edit {kind = Kept, old, new, size} ∷ rest
+
+removed : Span → Edit
+  span ↦ Edit {kind = Removed, old = span.old, new = span.new, size = span.old_end - span.old}
+
+added : Span → Edit
+  span ↦ Edit {kind = Added, old = span.old, new = span.new, size = span.new_end - span.new}
+
+slid : Array ℤ × Array ℤ × Kind × List Edit → List Edit
+  a, b, kind, found ↦ slid_from a b kind [] found (count found (edit ↦ edit.kind = kind))
+
+slid_from : Array ℤ × Array ℤ × Kind × List Edit × List Edit × ℤ → List Edit
+  _, _, _, before, found, left     ↦ reverse before ⧺ found   when left ≤ 0
+  a, b, kind, before, found, left  ↦ drop_while found (edit ↦ edit.kind ≠ kind) ▷ (
+      []           ↦ reverse before ⧺ found;
+      edit ∷ after ↦
+          slid_up a b (reverse passed ⧺ before) edit after ▷ (before, edit, after ↦
+          slid_down a b before edit after ▷ (before, edit, after ↦
+          slid_from a b kind (edit ∷ before) after (left - 1)))
+          where passed = take_while found (edit ↦ edit.kind ≠ kind))
+
+slid_up : Array ℤ × Array ℤ × List Edit × Edit × List Edit → List Edit × Edit × List Edit
+  _, _, [], edit, after              ↦ ([], edit, after)
+  a, b, prior ∷ before, edit, after  ↦ (prior.kind, edit.kind) ▷ (
+      (Kept, Added) ↦ common = 0 ▷ (
+          True  ↦ (prior ∷ before, edit, after);
+          False ↦ common = prior.size ▷ (
+              True  ↦ slid_up a b before moved widened;
+              False ↦ (prior {size = prior.size - common} ∷ before, moved, widened)))
+          where common  =
+                    same_before a b (prior.old + prior.size) (edit.new + edit.size) prior.size,
+                moved   = edit {old = edit.old - common, new = edit.new - common},
+                widened = widened_up after (Edit {
+                    kind = Kept,
+                    old = prior.old + prior.size - common,
+                    new = edit.new + edit.size - common,
+                    size = common});
+      (Kept, _)     ↦ (prior ∷ before, edit, after);
+      (one, two)    ↦ one = two ▷ (
+          True  ↦ slid_up a b before (prior {size = prior.size + edit.size}) after;
+          False ↦ slid_up a b before edit (prior ∷ after)))
+
+widened_up : List Edit × Edit → List Edit
+  next ∷ after, gap  ↦ next {
+          old = next.old - gap.size,
+          new = next.new - gap.size,
+          size = next.size + gap.size} ∷ after
+      when next.kind = Kept
+  after, gap         ↦ gap ∷ after
+
+slid_down : Array ℤ × Array ℤ × List Edit × Edit × List Edit → List Edit × Edit × List Edit
+  _, _, before, edit, []            ↦ (before, edit, [])
+  a, b, before, edit, next ∷ after  ↦ (edit.kind, next.kind) ▷ (
+      (Added, Kept) ↦ common = 0 ▷ (
+          True  ↦ (before, edit, next ∷ after);
+          False ↦ common = next.size ▷ (
+              True  ↦ slid_down a b widened moved after;
+              False ↦ (widened, moved, less ∷ after)))
+          where common  = same_after a b next.old edit.new next.size,
+                moved   = edit {old = edit.old + common, new = edit.new + common},
+                less    = next {
+                    old = next.old + common,
+                    new = next.new + common,
+                    size = next.size - common},
+                widened = widened_down before (Edit {
+                    kind = Kept,
+                    old = next.old,
+                    new = edit.new,
+                    size = common});
+      (_, Kept)     ↦ (before, edit, next ∷ after);
+      (one, two)    ↦ one = two ▷ (
+          True  ↦ slid_down a b before (edit {size = edit.size + next.size}) after;
+          False ↦ slid_down a b (next ∷ before) edit after))
+
+widened_down : List Edit × Edit → List Edit
+  prior ∷ before, gap  ↦ prior {size = prior.size + gap.size} ∷ before   when prior.kind = Kept
+  before, gap          ↦ gap ∷ before

@@ -1,0 +1,133 @@
+gives Messages, no_messages, is_streamed, started, has_current, without_current, text_opened,
+    thinking_opened, text_grew, thinking_grew, blocks_counted, text_said, thinking_said, settled,
+    settled_current, settled_all
+
+use std/data/list (flat_map, is_empty, numbered, sorted, unique_by)
+use std/data/map as maps
+use std/data/set as sets
+use event (Event, Target)
+use item (Item, Kind, Phase, Status)
+
+Messages = Messages {streamed : sets.Set Text, current : Maybe Text, open : maps.Map Text Draft}
+
+Draft = Draft {parent : Maybe Text, count : ℤ, texts : List (Text × Text)}
+
+no_messages = Messages {streamed = sets.empty, current = None, open = maps.empty}
+
+is_streamed : Messages × Text → Bool
+  messages, id ↦ sets.has messages.streamed id
+
+started : Messages × Text → Messages
+  messages, id ↦ messages {streamed = sets.put messages.streamed id, current = Some id}
+
+has_current : Messages → Bool
+  messages ↦ messages.current ≠ None
+
+without_current : Messages → Messages
+  messages ↦ messages {current = None}
+
+block_key : Text × ℤ → Text
+  id, place ↦ id ⧺ ":" ⧺ decimal place
+
+text_opened : Messages × ℤ → List Event
+  messages, place ↦ messages.current ▷ (Some id ↦ [opening (block_key id place) None]; None ↦ [])
+
+opening : Text × Maybe Text → Event
+  key, parent ↦ Shown (Item {
+      key,
+      parent,
+      status = Running,
+      kind = Message {text = "", phase = Commentary}})
+
+thinking_opened : Messages → List Event
+  messages ↦ messages.current ▷ (Some _ ↦ [Live Reasoning "" False]; None ↦ [])
+
+text_grew : Messages × ℤ × Text → List Event
+  messages, place, words ↦ messages.current ▷ (
+      Some id ↦ [Live (Words (block_key id place)) words True];
+      None    ↦ [])
+
+thinking_grew : Messages × Text → List Event
+  messages, words ↦ messages.current ▷ (Some _ ↦ [Live Reasoning words True]; None ↦ [])
+
+blocks_counted : Messages × Text × Maybe Text × ℤ → Messages × ℤ
+  messages, _, _, 0            ↦ (messages, 0)
+  messages, id, parent, count  ↦ (
+      messages {open = maps.put messages.open id (message {count = message.count + count})},
+      message.count)
+      where message = maps.find messages.open id ▷ (
+                Some known ↦ known;
+                None       ↦ Draft {parent, count = 0, texts = []})
+
+text_said : Messages × Text × Maybe Text × ℤ × Text → Messages × List Event
+  messages, id, parent, place, words ↦ (
+      messages {
+          open = maps.find messages.open id ▷ (
+              Some message ↦
+                  maps.put messages.open id (message {texts = (key, words) ∷ message.texts});
+              None         ↦ messages.open)},
+      (is_streamed messages id ▷ (True ↦ []; False ↦ [opening key parent]))
+          ⧺ [Live (Words key) words False])
+      where key = block_key id place
+
+thinking_said : Messages × Text × Maybe Text × Text → List Event
+  _, _, _, ""                ↦ []
+  _, _, Some _, _            ↦ []
+  messages, id, None, words  ↦ is_streamed messages id ▷ (
+      True  ↦ [];
+      False ↦ [Live Reasoning words False])
+
+settled : Messages × Text × Bool → Messages × List Event
+  messages, id, ends_turn ↦ maps.find messages.open id ▷ (
+      None         ↦ (messages, []);
+      Some message ↦ (
+          messages {open = maps.put messages.open id (message {texts = []})},
+          map (numbered (reverse message.texts)) (at, (key, words) ↦ Shown (Item {
+              key,
+              parent = message.parent,
+              status = Done,
+              kind = Message {
+                  text = words,
+                  phase = ends_turn ∧ (message.parent = None ∨ at = #message.texts - 1) ▷ (
+                      True  ↦ Final;
+                      False ↦ Commentary)}}))))
+
+settled_current : Messages × Bool → Messages × List Event
+  messages, ends_turn ↦ messages.current ▷ (
+      Some id ↦ settled messages id ends_turn;
+      None    ↦ (messages, []))
+
+settled_all : Messages × Status → Messages × List Event
+  messages, status ↦ (
+      messages {open = maps.mapped messages.open (_, message ↦ message {texts = []})},
+      map
+          (sorted
+              (flat_map (maps.values messages.open) (message ↦ map message.texts (key, _ ↦ key))))
+          (key ↦ Settled key status))
+
+law settled
+  ∀ story : List (0‥11), id : 0‥2, ends_turn. settled (told story) (decimal id) ends_turn
+      ▷ (after, events ↦
+          map events text_in = map (keep (texts_told story) (of, _ ↦ of = id)) (_, words ↦ words)
+              ∧ (settled after (decimal id) ends_turn ▷ (_, again ↦ is_empty again)))
+
+law settled_all
+  ∀ story : List (0‥11), status. settled_all (told story) status ▷ (after, events ↦
+      #(unique_by (map events key_in) (key ↦ key)) = #(texts_told story)
+          ∧ (settled_all after status ▷ (_, again ↦ is_empty again)))
+
+told : List (0‥11) → Messages
+  story ↦ fold story no_messages (messages, at ↦
+      blocks_counted messages (decimal (at / 4)) None 1 ▷ (messages, place ↦
+      text_said messages (decimal (at / 4)) None place (decimal at) ▷ (messages, _ ↦ messages)))
+
+texts_told : List (0‥11) → List (ℤ × Text)
+  story ↦ map story (at ↦ (at / 4, decimal at))
+
+text_in : Event → Text
+  Shown (Item {kind = Message words _})  ↦ words
+  _  ↦ ""
+
+key_in : Event → Text
+  Settled key _  ↦ key
+  _              ↦ ""

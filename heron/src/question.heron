@@ -1,0 +1,67 @@
+gives chosen_labels
+
+use std/data/list (find_first, item, numbered, try_map, unique_by, zip)
+use std/data/set as sets
+use content
+use item (Answer, Choice, Question)
+use text/spacing (is_blank)
+
+most_answer_bytes = 16 * 1024
+
+chosen_labels : Rows Question × List (Maybe Answer) → List (Maybe (List Text)) ✗ Text
+  StoredRows _ _, _        ✗ "native questions must be inline"
+  Rows questions, answers  ✗ "question answer count differs from the request"
+      when #questions ≠ #answers
+  Rows questions, answers  ↦ try_map (zip questions answers) labels_in
+
+labels_in : Question × Maybe Answer → Maybe (List Text) ✗ Text
+  _, None                             ↦ None
+  _, Some (Typed words)               ↦ typed words ▷ (words ↦ Some [words])
+  _, Some (Chosen (StoredRows _ _))   ✗ "submitted choices must be inline"
+  question, Some (Chosen (Rows ids))  ↦
+      Some (try_map (checked question ids) (id ↦ label_of question id))
+
+typed : Text → Text ✗ Text
+  words  ✗ "answer text is empty"         when is_blank words
+  words  ✗ "answer text exceeds 16 KiB"   when #(bytes words) > most_answer_bytes
+  words  ↦ words
+
+checked : Question × List Text → List Text ✗ Text
+  _, []        ✗ "no choice was selected"
+  _, [id]      ↦ [id]
+  question, _  ✗ "question does not allow multiple choices"   when ¬ question.takes_many
+  _, ids       ✗ "choice was selected twice"   when sets.size (sets.set_from ids) ≠ #ids
+  _, ids       ↦ ids
+
+label_of : Question × Text → Text ✗ Text
+  question, id ↦ question.options ▷ (
+      StoredRows _ _ ✗ "native choices must be inline";
+      Rows options   ↦ find_first options (choice ↦ choice.id = id) ▷ (
+          Some choice ↦ choice.label;
+          None        ✗ "unknown choice " ⧺ id ⧺ " for question " ⧺ question.id))
+
+law chosen_labels
+  ∀ questions. chosen_labels (Rows questions) (map questions (_ ↦ None)) = map questions (_ ↦ None)
+  ∀ labels : List Text, picked : List (0‥9). chosen_labels (Rows [asked labels]) [Some
+          (Chosen (Rows (map ids (at ↦ "option-" ⧺ decimal at))))]
+      = [Some (map ids (at ↦ item labels at ▷ (Some label ↦ label; None ↦ "")))]   when ids ≠ []
+      where ids = unique_by (keep picked (at ↦ at < #labels)) decimal
+
+asked : List Text → Question
+  labels ↦ Question {
+      id = "0",
+      header = None,
+      text = Inline "Which?",
+      takes_many = True,
+      options = Rows
+          (map (numbered labels) (at, label ↦
+              Choice {id = "option-" ⧺ decimal at, label, description = None}))}
+
+refused : Question × Maybe Answer → Bool
+  question, answer ↦ labels_in question answer ▷ (_ ↦ False; ✗ _ ↦ True)
+
+law refused
+  ∀ question : Question, words : Text.
+      refused question (Some (Typed words)) = (is_blank words ∨ #(bytes words) > most_answer_bytes)
+  ∀ question : Question, a, b : Text. refused question (Some (Chosen (Rows [a, b])))
+      when ¬ question.takes_many ∨ a = b

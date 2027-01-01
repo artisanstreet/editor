@@ -1,0 +1,445 @@
+gives Heard ⊎, Frame ⊎, Unreadable ⊎, Block ⊎, Stop ⊎, Ending ⊎, ToolResult ⊎, ProgressReport ⊎,
+    Tokens ⊎, heard, content_blocks, title_request
+
+use std/data/list (any, count, flat_map, largest, try_map)
+use std/format/json (Json, member)
+use std/number/integer (smaller)
+use std/text/text (holds, lower, starts_with, without_start)
+use event (Issue)
+use item (ErrorKind, Kind, Progress, Status)
+use json as json
+use claude/reports
+use claude/tools (agent_kind)
+use text/spacing (is_blank, trimmed)
+
+Heard = Heard {begins_turn : Bool, frame : Frame}
+
+Unreadable = NoJson ⊎ NoObject ⊎ NoType ⊎ NoMessageId ⊎ BadBackground ⊎ BadFallback ⊎ BadServers
+           ⊎ BadProgress
+
+Frame = Ignored
+      ⊎ SessionStarted {session : Maybe Text, model : Maybe Text, issues : Maybe (List Issue)}
+      ⊎ BackgroundChanged {running : ℤ, waiting : List Text}
+      ⊎ Compacting
+      ⊎ CompactionFailed
+      ⊎ Compacted {before : Maybe ℤ, after : Maybe ℤ}
+      ⊎ Retrying ℤ
+      ⊎ Informed Text
+      ⊎ FellBack {from : Text, to : Text, category : Text, explanation : Maybe Text}
+      ⊎ TaskStarted {tool : Text, task : Maybe Text, agent : Maybe Kind, is_background : Bool}
+      ⊎ TaskBackgrounded Text
+      ⊎ TaskProgressed {tool : Text, report : ProgressReport}
+      ⊎ TaskEnded {
+            tool : Text,
+            task : Maybe Text,
+            status : Status,
+            summary : Maybe Text,
+            report : ProgressReport}
+      ⊎ MessageStarted {id : Maybe Text, model : Maybe Text, cache_seconds : Maybe ℤ}
+      ⊎ TextOpened ℤ
+      ⊎ ThinkingOpened ℤ
+      ⊎ TextGrew ℤ Text
+      ⊎ ThinkingGrew ℤ Text
+      ⊎ MessageStopped {stop : Stop, context : Maybe ℤ}
+      ⊎ GoalSaid {parent : Maybe Text, state : Text, objective : Text}
+      ⊎ SignInLost
+      ⊎ Answered {
+            parent : Maybe Text,
+            id : Text,
+            model : Maybe Text,
+            context : Maybe ℤ,
+            cache_seconds : Maybe ℤ,
+            blocks : List Block,
+            ends_turn : Bool}
+      ⊎ PeerSaid {parent : Maybe Text, sender : Text, body : Text, id : Maybe Text}
+      ⊎ Replayed ℤ
+      ⊎ ToolsAnswered (List ToolResult)
+      ⊎ Finished {
+            tokens : Tokens,
+            cache_seconds : Maybe ℤ,
+            session_cost : Maybe F64,
+            window : Maybe ℤ,
+            ending : Ending}
+      ⊎ AskedToUse {
+            request : Text,
+            key : Text,
+            name : Text,
+            input : Json,
+            rules : List Json,
+            reason : Maybe Text}
+      ⊎ AskedOther {request : Text, subtype : Text}
+      ⊎ TitleAnswered (Maybe Text)
+      ⊎ LimitReached (Maybe ℤ)
+
+ProgressReport = NoReport ⊎ UnreadReport ⊎ Reported Progress
+
+Block = TextBlock Text
+      ⊎ ThinkingBlock Text
+      ⊎ ToolBlock {id : Text, name : Text, input : Json}
+      ⊎ OtherBlock
+
+Stop = NoStop ⊎ TurnEnd ⊎ RefusedStop {reason : Maybe Text} ⊎ OtherStop
+
+ToolResult = ToolResult {tool : Text, is_failed : Bool, text : Text}
+
+Tokens = Tokens {input : ℤ, output : ℤ, reasoning : ℤ, cache_read : ℤ, cache_write : ℤ}
+
+Ending = Completed
+       ⊎ Aborted
+       ⊎ Errored {
+             problem : ErrorKind,
+             message : Text,
+             is_retryable : Bool,
+             lacks_credential : Bool,
+             is_limit : Bool,
+             is_overloaded : Bool}
+
+title_request = "artisan-title"
+
+largest_count = 2^64 - 1
+
+heard : Text → Heard ✗ Unreadable
+  line ↦ typed (json.read line ▷ (✗ _ ✗ NoJson))
+
+typed : Json → Heard ✗ Unreadable
+  Obj fields  ↦ json.text_at frame "type" ▷ (
+      Some kind ↦ Heard {
+          begins_turn = json.text_at frame "parent_tool_use_id" = None
+              ∧ any ["assistant", "user", "stream_event"] (main ↦ main = kind),
+          frame = framed kind frame};
+      None      ✗ NoType)
+      where frame = Obj fields
+  _           ✗ NoObject
+
+framed : Text × Json → Frame ✗ Unreadable
+  kind, frame ↦ kind ▷ (
+      "system"           ↦ system (named frame "subtype") frame;
+      "stream_event"     ↦ stream (json.at frame "event") when parent = None;
+      "assistant"        ↦ assistant frame parent;
+      "user"             ↦ user frame parent;
+      "result"           ↦ finished frame;
+      "control_request"  ↦ control_request frame (json.at frame "request");
+      "control_response" ↦ control_response (json.at frame "response");
+      "rate_limit_event" ↦ rate_limit (json.at frame "rate_limit_info");
+      _                  ↦ Ignored)
+      where parent = json.text_at frame "parent_tool_use_id"
+
+named : Json × Text → Text
+  value, name ↦ json.text_at value name ▷ (Some words ↦ words; None ↦ "")
+
+either : Maybe Text × Maybe Text → Maybe Text
+  Some words, _  ↦ Some words
+  None, other    ↦ other
+
+system : Text × Json → Frame ✗ Unreadable
+  subtype, frame ↦ subtype ▷ (
+      "init"                     ↦ SessionStarted {
+          session = json.text_at frame "session_id",
+          model = json.text_at frame "model",
+          issues = mcp_issues frame};
+      "background_tasks_changed" ↦ background frame;
+      "status"                   ↦ named frame "status" = "compacting" ▷ (
+          True  ↦ Compacting;
+          False ↦ json.text_at frame "compact_result" ▷ (
+              Some result ↦ CompactionFailed when result ≠ "success";
+              _           ↦ Ignored));
+      "compact_boundary"         ↦ Compacted {
+          before = json.count_at (json.at frame "compact_metadata") "pre_tokens",
+          after = json.count_at (json.at frame "compact_metadata") "post_tokens"};
+      "api_retry"                ↦ Retrying (json.count_at frame "attempt" ▷ (
+          Some attempt ↦ attempt;
+          None         ↦ 1));
+      "informational"            ↦ json.text_at frame "content" ▷ (
+          Some words ↦ Informed words;
+          None       ↦ Ignored);
+      "model_refusal_fallback"   ↦ fallback frame;
+      "task_started"             ↦ task_started frame;
+      "task_updated"             ↦ json.text_at frame "task_id" ▷ (
+          Some task ↦ TaskBackgrounded task
+              when json.is_true (json.at frame "patch") "is_backgrounded";
+          _         ↦ Ignored);
+      "task_progress"            ↦ json.text_at frame "tool_use_id" ▷ (
+          Some tool ↦ TaskProgressed {tool, report = progress_report frame};
+          None      ↦ Ignored);
+      "task_notification"        ↦ task_ended frame;
+      _                          ↦ Ignored)
+
+background : Json → Frame ✗ Unreadable
+  frame ↦ json.items_at frame "tasks" ▷ (
+      Some tasks ↦ try_map tasks background_task ▷ (read ↦ BackgroundChanged {
+          running = count read (is_ambient, _ ↦ ¬ is_ambient),
+          waiting = flat_map read (_, parent ↦ parent ▷ (Some task ↦ [task]; None ↦ []))});
+      None       ✗ BadBackground)
+
+background_task : Json → Bool × Maybe Text ✗ Unreadable
+  Obj fields  ↦ (
+      member task "ambient" ▷ (Some (Flag b) ↦ b; None ↦ False; _ ✗ BadBackground),
+      optional_text task "parent_task_id" ▷ (✗ NotText ✗ BadBackground))
+      where task = Obj fields
+  _           ✗ BadBackground
+
+NotText = NotText
+
+optional_text : Json × Text → Maybe Text ✗ NotText
+  value, name ↦ json.at value name ▷ (Null ↦ None; Str words ↦ Some words; _ ✗ NotText)
+
+required_text : Json × Text → Text ✗ NotText
+  value, name ↦ json.at value name ▷ (Str words ↦ words; _ ✗ NotText)
+
+fallback : Json → Frame ✗ Unreadable
+  frame ↦ fallback_fields frame ▷ (✗ NotText ✗ BadFallback)
+
+fallback_fields : Json → Frame ✗ NotText
+  frame ↦ FellBack {
+      from = required_text frame "original_model",
+      to = required_text frame "fallback_model",
+      category = optional_text frame "api_refusal_category" ▷ (Some words ↦ words; None ↦ ""),
+      explanation = optional_text frame "api_refusal_explanation"}
+
+task_started : Json → Frame
+  frame ↦ json.text_at frame "tool_use_id" ▷ (
+      Some tool ↦ TaskStarted {
+          tool,
+          task,
+          agent = named frame "task_type" = "local_agent" ∧ task ≠ None ▷ (
+              True  ↦ Some (agent_kind frame task True);
+              False ↦ None),
+          is_background = json.is_true frame "is_backgrounded"}
+          where task = json.text_at frame "task_id";
+      None      ↦ Ignored)
+
+task_ended : Json → Frame
+  frame ↦ json.text_at frame "tool_use_id" ▷ (
+      Some tool ↦ TaskEnded {
+          tool,
+          task = json.text_at frame "task_id",
+          status = named frame "status" ▷ ("completed" ↦ Done; "failed" ↦ Failed; _ ↦ Cancelled),
+          summary = json.text_at frame "summary",
+          report = progress_report frame};
+      None      ↦ Ignored)
+
+progress_report : Json → ProgressReport
+  frame ↦ json.items_at frame "workflow_progress" ▷ (
+      Some entries ↦ workflow_progress entries ▷ (
+          Some progress ↦ Reported progress;
+          None          ↦ UnreadReport);
+      None         ↦ NoReport)
+
+stream : Json → Frame
+  event ↦ named event "type" ▷ (
+      "message_start"       ↦ MessageStarted {
+          id = json.text_at message "id",
+          model = json.text_at message "model",
+          cache_seconds = cache_seconds (json.at message "usage")}
+          where message = json.at event "message";
+      "content_block_start" ↦
+          block_opened (json.count_at event "index") (named (json.at event "content_block") "type");
+      "content_block_delta" ↦ block_grew (json.count_at event "index") (json.at event "delta");
+      "message_delta"       ↦ MessageStopped {
+          stop = stop_in (json.at event "delta"),
+          context = context_tokens (json.at event "usage")};
+      _                     ↦ Ignored)
+
+block_opened : Maybe ℤ × Text → Frame
+  Some place, "text"      ↦ TextOpened place
+  Some place, "thinking"  ↦ ThinkingOpened place
+  _, _                    ↦ Ignored
+
+block_grew : Maybe ℤ × Json → Frame
+  None, _            ↦ Ignored
+  Some place, delta  ↦ named delta "type" ▷ (
+      "text_delta"     ↦ TextGrew place (named delta "text") when named delta "text" ≠ "";
+      "thinking_delta" ↦ ThinkingGrew place (named delta "thinking")
+          when named delta "thinking" ≠ "";
+      _                ↦ Ignored)
+
+stop_in : Json → Stop
+  delta ↦ json.text_at delta "stop_reason" ▷ (
+      None            ↦ NoStop;
+      Some "end_turn" ↦ TurnEnd;
+      Some "refusal"  ↦ RefusedStop {reason = json.text_at details "explanation"}
+          where details = json.at delta "stop_details";
+      _               ↦ OtherStop)
+
+cache_seconds : Json → Maybe ℤ
+  usage  ↦ Some 3600
+      when tokens_at (json.at usage "cache_creation") "ephemeral_1h_input_tokens" > 0
+  usage  ↦ Some 300
+      when tokens_at (json.at usage "cache_creation") "ephemeral_5m_input_tokens" > 0
+  _      ↦ None
+
+tokens_at : Json × Text → ℤ
+  usage, name ↦ json.count_at usage name ▷ (Some count ↦ count; None ↦ 0)
+
+context_tokens : Json → Maybe ℤ
+  usage ↦ json.count_at usage "input_tokens" ▷ (
+      Some input ↦ Some
+          (smaller largest_count
+              (input + tokens_at usage "cache_creation_input_tokens"
+                  + tokens_at usage "cache_read_input_tokens"));
+      None       ↦ None)
+
+assistant : Json × Maybe Text → Frame ✗ Unreadable
+  frame, parent ↦ either (json.text_at message "id") (json.text_at frame "uuid") ▷ (
+      Some id ↦ json.at (json.at frame "local_command_run") "command" = Str "goal" ▷ (
+          True  ↦ goal_said message parent;
+          False ↦ parent = None ∧ named frame "error" = "authentication_failed" ▷ (
+              True  ↦ SignInLost;
+              False ↦ answered message parent id))
+          when id ≠ "";
+      _       ✗ NoMessageId)
+      where message = json.at frame "message"
+
+answered : Json × Maybe Text × Text → Frame
+  message, parent, id ↦ Answered {
+      parent,
+      id,
+      model = json.text_at message "model",
+      context = context_tokens (json.at message "usage"),
+      cache_seconds = cache_seconds (json.at message "usage"),
+      blocks = map (listed message "content") block_from,
+      ends_turn = named message "stop_reason" = "end_turn"}
+
+listed : Json × Text → List Json
+  value, name ↦ json.items_at value name ▷ (Some items ↦ items; None ↦ [])
+
+block_from : Json → Block
+  block ↦ named block "type" ▷ (
+      "text"     ↦ TextBlock (named block "text");
+      "thinking" ↦ ThinkingBlock (named block "thinking");
+      "tool_use" ↦ (json.text_at block "id", json.text_at block "name") ▷ (
+          (Some id, Some name) ↦ ToolBlock {id, name, input = json.at block "input"};
+          _                    ↦ OtherBlock);
+      _          ↦ OtherBlock)
+
+goal_said : Json × Maybe Text → Frame
+  message, parent ↦ (without_start words "Goal set:", without_start words "Goal cleared:") ▷ (
+      (Some objective, _)    ↦ GoalSaid {parent, state = "active", objective = trimmed objective};
+      (None, Some objective) ↦ GoalSaid {parent, state = "cleared", objective = trimmed objective};
+      _                      ↦ Ignored)
+      where words = trimmed (goal_words message)
+
+goal_words : Json → Text
+  message ↦ texts_of (listed message "content") ▷ (first ∷ _ ↦ first; [] ↦ named message "content")
+
+texts_of : List Json → List Text
+  parts ↦ flat_map parts (part ↦ json.text_at part "text" ▷ (Some words ↦ [words]; None ↦ []))
+
+user : Json × Maybe Text → Frame
+  frame, parent ↦ json.text_at origin "kind" ▷ (
+      Some "peer" ↦ peer_said frame origin parent;
+      Some kind   ↦ Ignored when kind ≠ "user";
+      _           ↦ json.is_true frame "isReplay" ▷ (
+          True  ↦ Replayed (content_blocks content);
+          False ↦ ToolsAnswered (json.items_at (json.at frame "message") "content" ▷ (
+              Some blocks ↦ flat_map blocks tool_results;
+              None        ↦ []))))
+      where origin  = json.at frame "origin",
+            content = json.at (json.at frame "message") "content"
+
+content_blocks : Json → ℤ
+  Arr (block ∷ blocks)  ↦ #(block ∷ blocks)
+  _                     ↦ 1
+
+peer_said : Json × Json × Maybe Text → Frame
+  frame, origin, parent ↦ sender ▷ (
+      Some sender ↦ PeerSaid {
+          parent,
+          sender,
+          body = named origin "body",
+          id = either (json.text_at origin "msg_id") (json.text_at frame "uuid")}
+          when ¬ is_blank (named origin "body");
+      _           ↦ Ignored)
+      where sender = json.text_at origin "senderTaskId" ▷ (
+                Some _ ↦ json.text_at origin "from";
+                None   ↦ either (json.text_at origin "name") (json.text_at origin "from"))
+
+tool_results : Json → List ToolResult
+  block ↦ json.text_at block "tool_use_id" ▷ (
+      Some tool ↦ [ToolResult {
+          tool,
+          is_failed = json.is_true block "is_error",
+          text = content_text (json.at block "content")}]
+          when named block "type" = "tool_result";
+      _         ↦ [])
+
+content_text : Json → Text
+  Str words  ↦ words
+  Arr parts  ↦ join (texts_of parts) "\n"
+  Obj block  ↦ named (Obj block) "text"
+  _          ↦ ""
+
+finished : Json → Frame
+  frame ↦ Finished {
+      tokens = Tokens {
+          input = tokens_at usage "input_tokens",
+          output = tokens_at usage "output_tokens",
+          reasoning = tokens_at (json.at usage "output_tokens_details") "thinking_tokens",
+          cache_read = tokens_at usage "cache_read_input_tokens",
+          cache_write = tokens_at usage "cache_creation_input_tokens"},
+      cache_seconds = cache_seconds usage,
+      session_cost = json.number_at frame "total_cost_usd",
+      window = json.at frame "modelUsage" ▷ (
+          Obj models ↦ largest (flat_map models (_, model ↦ json.count_at model "contextWindow" ▷ (
+              Some window ↦ [window];
+              None        ↦ [])));
+          _          ↦ None),
+      ending = starts_with (named frame "terminal_reason") "aborted" ▷ (
+          True  ↦ Aborted;
+          False ↦ json.is_true frame "is_error" ∨ named frame "subtype" ≠ "success" ▷ (
+              True  ↦ errored frame;
+              False ↦ Completed))}
+      where usage = json.at frame "usage"
+
+errored : Json → Ending
+  frame ↦ Errored {
+      problem = subtype ▷ (
+          "error_max_turns"        ↦ MaxTurns;
+          "error_during_execution" ↦ Execution;
+          _                        ↦ Api),
+      message,
+      is_retryable = json.count_at frame "api_error_status" ▷ (
+          Some code ↦ code = 429 ∨ code ≥ 500;
+          None      ↦ False),
+      lacks_credential = named frame "api_error" = "no_credential",
+      is_limit = holds lowered "usage limit" ∨ holds lowered "hit your limit",
+      is_overloaded = holds lowered "overloaded"}
+      where subtype = json.text_at frame "subtype" ▷ (Some words ↦ words; None ↦ "error"),
+            errors  = join
+                (flat_map (listed frame "errors") (error ↦ error ▷ (Str words ↦ [words]; _ ↦ [])))
+                "\n",
+            message = errors ▷ (
+                ""    ↦ json.text_at frame "result" ▷ (Some words ↦ words; None ↦ subtype);
+                words ↦ words),
+            lowered = lower message
+
+control_request : Json × Json → Frame
+  frame, request ↦ json.text_at frame "request_id" ▷ (
+      None    ↦ Ignored;
+      Some id ↦ named request "subtype" ▷ (
+          "can_use_tool" ↦ AskedToUse {
+              request = id,
+              key = json.text_at request "tool_use_id" ▷ (Some key ↦ key; None ↦ id),
+              name = json.text_at request "tool_name" ▷ (Some name ↦ name; None ↦ "tool"),
+              input = json.at request "input",
+              rules = map
+                  (keep (listed request "permission_suggestions") (rule ↦
+                      named rule "type" = "addRules"))
+                  (rule ↦ json.with_member rule "destination" (Str "session")),
+              reason = either (json.text_at request "decision_reason")
+                  (either (json.text_at request "title") (json.text_at request "description"))};
+          subtype        ↦ AskedOther {request = id, subtype}))
+
+control_response : Json → Frame
+  response  ↦ TitleAnswered (json.text_at (json.at response "response") "title" ▷ (
+      Some title ↦ Some (trimmed title) when ¬ is_blank title;
+      _          ↦ None))
+      when json.text_at response "request_id" = Some title_request
+  _         ↦ Ignored
+
+rate_limit : Json → Frame
+  info  ↦ LimitReached (json.at info "resetsAt" ▷ (
+      Whole seconds ↦ Some (seconds * 1000) when seconds < 2^63;
+      _             ↦ None))
+      when named info "status" = "rejected"
+  _     ↦ Ignored

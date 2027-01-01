@@ -1,0 +1,134 @@
+gives Step ⊎, UnknownStep ⊎, step_from, played
+
+use std/data/list (try_map)
+use std/format/json (Json)
+use claude/asks (Given)
+use claude/decoder as decoder
+use claude/frame (Unreadable)
+use content
+use event (event_json, outcome_json)
+use item (Answer, Decision)
+use json (at, items_at, text_at)
+
+Step = Hear ℤ
+     ⊎ Frame Text
+     ⊎ Reply Text Given
+     ⊎ Replay (Maybe Text) Json
+     ⊎ AskTitle Text
+     ⊎ GiveUpTitle
+     ⊎ Compact
+     ⊎ Interrupt
+     ⊎ SeeResult
+     ⊎ TakeOutcome
+     ⊎ NextRun
+     ⊎ Succeed
+     ⊎ Finish
+
+UnknownStep = UnknownStep Json
+
+step_from : Json → Step ✗ UnknownStep
+  step ↦ step ▷ (
+      Str "give_up_title"            ↦ GiveUpTitle;
+      Str "compact"                  ↦ Compact;
+      Str "interrupt"                ↦ Interrupt;
+      Str "see_result"               ↦ SeeResult;
+      Str "take_outcome"             ↦ TakeOutcome;
+      Str "next_run"                 ↦ NextRun;
+      Str "succeed"                  ↦ Succeed;
+      Str "finish"                   ↦ Finish;
+      Obj [("hear", Whole line)]     ↦ Hear line;
+      Obj [("frame", Str line)]      ↦ Frame line;
+      Obj [("ask_title", Str words)] ↦ AskTitle words;
+      Obj [("replay", replay)]       ↦ Replay (text_at replay "steer") (at replay "content");
+      Obj [("answer", answer)]       ↦ text_at answer "key" ▷ (
+          Some key ↦ Reply key (given_from (at answer "answer"));
+          None     ✗ UnknownStep step);
+      _                              ✗ UnknownStep step)
+
+given_from : Json → Given ✗ UnknownStep
+  answer ↦ text_at answer "type" ▷ (
+      Some "approval" ↦ Decided (decision_from (at answer "decision"));
+      Some "question" ↦ items_at answer "answers" ▷ (
+          Some answers ↦ Told (try_map answers answer_from);
+          None         ✗ UnknownStep answer);
+      _               ✗ UnknownStep answer)
+
+decision_from : Json → Decision ✗ UnknownStep
+  Str "allow_once"    ↦ AllowOnce
+  Str "allow_always"  ↦ AllowAlways
+  Str "deny_once"     ↦ DenyOnce
+  Str "deny_always"   ↦ DenyAlways
+  Str "cancelled"     ↦ Cancel
+  other               ✗ UnknownStep other
+
+answer_from : Json → Maybe Answer ✗ UnknownStep
+  Null    ↦ None
+  answer  ↦ (text_at answer "text", items_at answer "ids") ▷ (
+      (Some words, _) ↦ Some (Typed words);
+      (_, Some ids)   ↦ Some (Chosen (Rows (try_map ids id_from)));
+      _               ✗ UnknownStep answer)
+
+id_from : Json → Text ✗ UnknownStep
+  Str id  ↦ id
+  other   ✗ UnknownStep other
+
+played : decoder.Decoder × Step × Array Text → decoder.Decoder × Json
+  current, step, transcript ↦ taken current step transcript ▷ (after, said, result ↦ (
+      after,
+      Obj [
+          ("events", Arr (map said.events event_json)),
+          ("failed", said.unreadable ▷ (Some why ↦ Str (unreadable_name why); None ↦ Null)),
+          ("result", result),
+          ("replies", Arr said.replies),
+          ("standing", standing_json (decoder.standing after))]))
+
+taken : decoder.Decoder × Step × Array Text → decoder.Decoder × decoder.Said × Json
+  current, step, transcript ↦ step ▷ (
+      Hear line              ↦ telling (decoder.hear current (line_at transcript line));
+      Frame line             ↦ telling (decoder.hear current line);
+      Reply key given_answer ↦ telling (decoder.answer current key given_answer);
+      Replay steer content   ↦ quiet (decoder.expect_replay current steer content) Null;
+      AskTitle words         ↦
+          decoder.ask_title current words ▷ (after, request ↦ quiet after request);
+      GiveUpTitle            ↦ quiet (decoder.give_up_title current) Null;
+      Compact                ↦ telling (decoder.start_compaction current);
+      Interrupt              ↦ decoder.interrupt current ▷ (after, request ↦
+          quiet after (request ▷ (Some asked ↦ asked; None ↦ Null)));
+      SeeResult              ↦
+          decoder.see_result current ▷ (after, is_new ↦ quiet after (Flag is_new));
+      TakeOutcome            ↦ decoder.take_outcome current ▷ (after, outcome ↦
+          quiet after (outcome ▷ (Some ended ↦ outcome_json ended; None ↦ Null)));
+      NextRun                ↦ quiet (decoder.next_run current) Null;
+      Succeed                ↦ quiet (decoder.succeeded current) Null;
+      Finish                 ↦ telling (decoder.finish current))
+
+telling : decoder.Decoder × decoder.Said → decoder.Decoder × decoder.Said × Json
+  after, said ↦ (after, said, Null)
+
+quiet : decoder.Decoder × Json → decoder.Decoder × decoder.Said × Json
+  after, result ↦ (after, decoder.Said {events = [], replies = [], unreadable = None}, result)
+
+line_at : Array Text × ℤ → Text
+  lines, at  ↦ item_at lines at   when 0 ≤ at ∧ at < #lines
+  _, _       ↦ ""
+
+unreadable_name : Unreadable → Text
+  NoJson         ↦ "json"
+  NoObject       ↦ "not_object"
+  NoType         ↦ "no_type"
+  NoMessageId    ↦ "no_message_id"
+  BadBackground  ↦ "background"
+  BadFallback    ↦ "fallback"
+  BadServers     ↦ "mcp_servers"
+  BadProgress    ↦ "workflow_progress"
+
+standing_json : decoder.Standing → Json
+  standing ↦ Obj [
+      ("session", standing.session ▷ (Some id ↦ Str id; None ↦ Null)),
+      ("in_turn", Flag standing.is_in_turn),
+      ("result_arrived", Flag standing.has_result),
+      ("background", Flag standing.has_background),
+      ("steering", Flag standing.is_steering),
+      ("titling", Flag standing.is_titling),
+      ("titled", Flag standing.is_titled),
+      ("live", Arr (map standing.live (key ↦ Str key)))]

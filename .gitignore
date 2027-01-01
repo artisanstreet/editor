@@ -20,5 +20,6 @@ __pycache__/
 
 !tests/fixtures/**/*.jsonl
 !crates/forge-engines/transcripts/**/*.jsonl
+!crates/forge-engines/tests/claude/decoded/*.jsonl
 
 /crates/editor-aqua/node_modules/

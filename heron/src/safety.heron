@@ -1,0 +1,103 @@
+gives refusal, rerouted
+
+use std/data/list (any, find_first, first, numbered)
+use std/number/integer (whole)
+use std/text/text (characters, replace, split)
+use std/text/unicode as unicode
+use item (Kind, NoticeKind)
+use text/spacing (is_blank, trimmed)
+
+Lineage = Lineage {names : List Text, version : List ℤ}
+Named   = Version ℤ ⊎ Date ⊎ Name Text
+
+largest_version = 2^32 - 1
+
+refusal : Maybe Text → Text
+  reason ↦ explained_after "The model’s safeguards flagged this request." "\n\n" reason
+
+explained_after : Text × Text × Maybe Text → Text
+  summary, gap, Some reason  ↦ summary ⧺ gap ⧺ trimmed reason   when ¬ is_blank reason
+  summary, _, _              ↦ summary
+
+rerouted : Text × Text × Text × Maybe Text → Kind
+  from, to, reason, explanation ↦ Notice {
+      notice = Reroute {model = to, from, reason = spaced reason ▷ ("" ↦ None; words ↦ Some words)},
+      text = is_downgrade from to
+          ▷ (
+              True  ↦ "Stopped before " ⧺ to ⧺ " could answer instead of " ⧺ from ⧺ ".";
+              False ↦ to ⧺ " answered instead of " ⧺ from ⧺ ".")
+          ▷ (handed ↦ explained_after handed " " explanation)}
+
+is_downgrade : Text × Text → Bool
+  from, to ↦ (tier before, tier after) ▷ (
+      (Some old, Some new) ↦ first after.version < first before.version when new > old;
+      _                    ↦ before.names ≠ after.names ∨ after.version < before.version)
+      where before = lineage from,
+            after  = lineage to
+
+lineage : Text → Lineage
+  model ↦ fold
+      (split
+          (replace (replace (first (split model "[") ▷ (Some id ↦ id; None ↦ "")) "." "-") "/" "-")
+          "-")
+      (Lineage {names = [], version = []})
+      (known, part ↦ named part ▷ (
+          Version n ↦ known {version = known.version ⧺ [n]};
+          Date      ↦ known;
+          Name name ↦ known {names = known.names ⧺ [name]}))
+
+named : Text → Named
+  ""    ↦ Date
+  part  ↦ whole part ▷ (
+      n   ↦ scalars part < 4 ▷ (True ↦ Version n; False ↦ Date) when 0 ≤ n ∧ n ≤ largest_version;
+      _   ↦ Name part;
+      ✗ _ ↦ Name part)
+
+tier : Lineage → Maybe ℤ
+  known ↦ find_first (numbered ["haiku", "sonnet", "opus", "fable"]) (_, name ↦
+          any known.names (other ↦ other = name))
+      ▷ (Some (rank, _) ↦ Some rank; None ↦ None)
+
+spaced : Text → Text
+  identifier ↦ trimmed
+      (join
+          (map (characters identifier) (letter ↦ letter ▷ (
+              '_' ↦ " ";
+              '-' ↦ " ";
+              _   ↦ " " ⧺ unicode.lower (text letter) when unicode.is_uppercase letter;
+              _   ↦ text letter)))
+          "")
+
+law is_downgrade
+  ∀ model. ¬ is_downgrade model model
+  ∀ from, to. is_downgrade from to ⊃ from ≠ to
+
+law refusal
+  ∀ reason : Text. refusal (Some reason) = "The model’s safeguards flagged this request."
+      when is_blank reason
+  ∀ reason : Text.
+      refusal (Some reason) = "The model’s safeguards flagged this request.\n\n" ⧺ trimmed reason
+      when ¬ is_blank reason
+
+downgraded : List (Text × Text) → List Bool
+  pairs ↦ map pairs is_downgrade
+
+test downgraded from "crates/forge-engines/tests/safety/unit.rs"
+  [
+      ("claude-opus-5-5", "claude-opus-5"),
+      ("claude-opus-5-5", "claude-opus-4-8"),
+      ("claude-opus-5-5[1m]", "claude-sonnet-5-5"),
+      ("claude-fable-5-2", "claude-opus-5-5"),
+      ("claude-haiku-5-5", "claude-opus-4-8"),
+      ("gpt-6.2", "gpt-5.6"),
+      ("gpt-6.2", "gpt-6.2-mini"),
+      ("gpt-6.2", "something-else")]  ↦ [True, True, True, True, True, True, True, True]
+  [
+      ("claude-opus-5-5", "claude-fable-5-2"),
+      ("claude-opus-5-5", "claude-opus-5-5-20260901"),
+      ("claude-opus-4-8", "claude-opus-5"),
+      ("gpt-5.6", "gpt-6.2")]         ↦ [False, False, False, False]
+
+test spaced from "crates/forge-engines/tests/safety/unit.rs"
+  "highRiskCyberActivity"  ↦ "high risk cyber activity"
+  " "                      ↦ ""

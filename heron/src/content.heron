@@ -1,0 +1,65 @@
+gives Ref ⊎, Content ⊎, Rows ⊎, shortened, gathered, content_json, rows_json
+
+use std/data/array (folded)
+use std/data/list (repeated)
+use std/encoding/hex (to_hex)
+use std/format/json (Json)
+use std/hash/sha256 (digest)
+use std/text/text (repeat)
+use json (written)
+
+Ref     = Ref {id : Text, bytes : ℤ, lines : ℤ}
+Content = Inline Text ⊎ Stored Ref
+Rows A  = Rows (List A) ⊎ StoredRows Ref ℤ
+
+most_inline_bytes = 16 * 1024
+
+most_inline_rows = 64
+
+most_row_bytes = 64 * 1024
+
+shortened : Content → Content
+  Inline body  ↦ Stored (reference body)   when #(bytes body) > most_inline_bytes
+  content      ↦ content
+
+gathered : ∀ A. Rows A × (A → Json) → Rows A
+  StoredRows source count, _  ↦ StoredRows source count
+  Rows rows, json_of          ↦ #rows > most_inline_rows ∨ source.bytes + 1 > most_row_bytes ▷ (
+      True  ↦ StoredRows source (#rows);
+      False ↦ Rows rows)
+      where source = reference (join (map rows (row ↦ written (json_of row) ⧺ "\n")) "")
+
+reference : Text → Ref
+  body ↦ Ref {id = to_hex (digest b), bytes = #b, lines}
+      where b     = bytes body,
+            lines = folded b 1 (lines, byte ↦ byte = 10 ▷ (True ↦ lines + 1; False ↦ lines))
+
+content_json : Content → Json
+  Inline body  ↦ Str body
+  Stored ref   ↦ ref_json ref
+
+ref_json : Ref → Json
+  ref ↦ Obj [("id", Str ref.id), ("bytes", Whole ref.bytes), ("lines", Whole ref.lines)]
+
+rows_json : ∀ A. Rows A × (A → Json) → Json
+  Rows rows, json_of       ↦ Arr (map rows json_of)
+  StoredRows ref count, _  ↦ Obj [("source", ref_json ref), ("count", Whole count)]
+
+law shortened
+  ∀ size : 16380‥16390. shortened (Inline (repeat "a" size)) = Inline (repeat "a" size) ▷ (is_same ↦
+      is_same = (size ≤ most_inline_bytes))
+  ∀ content. shortened (shortened content) = shortened content
+
+law gathered
+  ∀ count : 60‥70. gathered (Rows (repeated "a" count)) (row ↦ Str row) ▷ (
+      Rows rows           ↦ #rows = count ∧ count ≤ most_inline_rows;
+      StoredRows _ stored ↦ stored = count ∧ count > most_inline_rows)
+  ∀ size : 65530‥65540. gathered (Rows [repeat "a" size]) (row ↦ Str row) ▷ (
+      Rows _         ↦ size + 4 ≤ most_row_bytes;
+      StoredRows _ _ ↦ size + 4 > most_row_bytes)
+
+law reference
+  ∀ breaks : 0‥9. (reference (repeat "a\n" breaks)).lines = breaks + 1
+
+test reference from "FIPS 180-2, B.1"
+  "abc" ↦ Ref "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" 3 1

@@ -1,0 +1,247 @@
+gives Job ⊎, Jobs, no_jobs, job, with_job, started, invalid_tool, answered, in_background,
+    agent_began, agent_used, progressed, task_ended, is_workflow, holders, interrupted,
+    interrupts_forgotten, cancelled, live_keys, tidied
+
+use std/data/list (sorted)
+use std/data/map as maps
+use std/data/set as sets
+use std/format/json (Json)
+use claude/frame (ToolResult)
+use claude/retired
+use claude/tools (keeps_running, tool_kind)
+use content
+use event (Event)
+use final_reply (without_marker)
+use item
+
+Job = Job {key : Text, parent : Maybe Text, kind : Kind, status : Status, is_background : Bool}
+
+Jobs = Jobs {open : maps.Map Text Job, past : Retired, stopping : sets.Set Text}
+
+no_jobs = Jobs {open = maps.empty, past = none_retired, stopping = sets.empty}
+
+shown : Job → Event
+  job ↦ Shown (Item {key = job.key, parent = job.parent, status = job.status, kind = job.kind})
+
+job : Jobs × Text → Maybe Job
+  jobs, id ↦ maps.find jobs.open id
+
+with_job : Jobs × Text × Job → Jobs × List Event
+  jobs, id, job ↦ (jobs {open = maps.put jobs.open id job}, [shown job])
+
+is_known : Jobs × Text → Bool
+  jobs, id ↦ maps.has jobs.open id ∨ is_retired jobs.past id
+
+started : Jobs × Text × Text × Json × Maybe Text → Jobs × List Event ✗ Text
+  jobs, id, name, input, parent ↦ is_known jobs id ▷ (
+      True  ↦ (jobs, []);
+      False ↦ with_job jobs id (Job {
+          key = name = "TodoWrite" ▷ (True ↦ plan_key parent; False ↦ id),
+          parent,
+          kind = tool_kind name input,
+          status = name = "TodoWrite" ▷ (True ↦ Done; False ↦ Running),
+          is_background = keeps_running name input}))
+
+plan_key : Maybe Text → Text
+  Some agent  ↦ "plan:" ⧺ agent
+  None        ↦ "plan"
+
+invalid_tool : Text × Text → Event
+  id, message ↦ Shown (Item {
+      key = "invalid-tool:" ⧺ id,
+      parent = None,
+      status = Done,
+      kind = Problem {problem = Execution, message, is_retryable = False}})
+
+changed : Jobs × Text × (Job → Maybe Job) → Jobs × List Event
+  jobs, id, change ↦ job jobs id ▷ (
+      None       ↦ (jobs, []);
+      Some known ↦ change known ▷ (Some next ↦ with_job jobs id next; None ↦ (jobs, [])))
+
+answered : Jobs × ToolResult → Jobs × List Event
+  jobs, result ↦ changed (jobs {stopping = stopping}) result.tool (known ↦
+      job_answered known result (sets.has jobs.stopping result.tool))
+      where stopping = job jobs result.tool ▷ (
+                Some known ↦ is_settled known.status ▷ (
+                    True  ↦ jobs.stopping;
+                    False ↦ sets.drop jobs.stopping result.tool);
+                None       ↦ jobs.stopping)
+
+job_answered : Job × ToolResult × Bool → Maybe Job
+  known, result, is_stopping ↦ is_settled known.status ▷ (
+      True  ↦ None;
+      False ↦ known.kind ▷ (
+          Agent _ _ _ _ _ _ _ _     ↦ known.is_background ∧ ¬ result.is_failed ▷ (
+              True  ↦ None;
+              False ↦ Some (known {kind = with_result known.kind result.text, status = ended}));
+          Use tool title _ approval ↦ Some
+              (known {
+                  kind = Use {
+                      tool,
+                      title,
+                      output = result.text ▷ ("" ↦ None; words ↦ Some (Inline words)),
+                      approval},
+                  status = known.is_background ∧ ¬ result.is_failed ▷ (
+                      True  ↦ known.status;
+                      False ↦ ended)});
+          _                         ↦ Some (known {status = ended})))
+      where ended = (result.is_failed, is_stopping) ▷ (
+                (False, _)    ↦ Done;
+                (True, True)  ↦ Cancelled;
+                (True, False) ↦ Failed)
+
+with_result : Kind × Text → Kind
+  Agent name description prompt agent_id context_used model is_background _, words  ↦ Agent {
+      name,
+      description,
+      prompt,
+      agent_id,
+      context_used,
+      model,
+      is_background,
+      result = Some (Inline (without_marker words))}
+  kind, _  ↦ kind
+
+in_background : Jobs × Text → Jobs × List Event
+  jobs, id ↦ changed jobs id (known ↦ known.is_background ▷ (
+      True  ↦ None;
+      False ↦ Some (known {kind = with_background known.kind True, is_background = True})))
+
+with_background : Kind × Bool → Kind
+  Agent name description prompt agent_id context_used model _ result, is_background  ↦ Agent {
+      name, description, prompt, agent_id, context_used, model, is_background, result}
+  Use (Shell command _ is_watch) title output approval, is_background                ↦ Use {
+      tool = Shell {command, is_background, is_watch},
+      title,
+      output,
+      approval}
+  kind, _  ↦ kind
+
+agent_began : Jobs × Text × Text × Kind × Bool → Jobs × List Event
+  jobs, id, task, agent, is_background ↦ job jobs id ▷ (
+      Some _ ↦ changed jobs id (known ↦ known.kind ▷ (
+          Agent _ _ _ None _ _ _ _            ↦ Some (known {kind = with_agent_id known.kind task});
+          Use (AgentMessage _ _ _ Sent) _ _ _ ↦ Some
+              (known {
+                  kind = with_background agent runs_on,
+                  status = Running,
+                  is_background = runs_on})
+              where runs_on = known.is_background ∨ is_background;
+          _ ↦ None));
+      None   ↦ with_job jobs id (Job {
+          key = id,
+          parent = None,
+          kind = with_background agent True,
+          status = Running,
+          is_background = True}))
+
+with_agent_id : Kind × Text → Kind
+  Agent name description prompt _ context_used model is_background result, task  ↦ Agent {
+      name,
+      description,
+      prompt,
+      agent_id = Some task,
+      context_used,
+      model,
+      is_background,
+      result}
+  kind, _  ↦ kind
+
+agent_used : Jobs × Text × Maybe ℤ × Maybe Text → Jobs × List Event
+  jobs, _, None, _           ↦ (jobs, [])
+  jobs, id, Some used, seen  ↦ changed jobs id (known ↦ known.kind ▷ (
+      Agent name description prompt agent_id context_used model is_background result ↦
+          context_used = Some used ∧ (seen = None ∨ seen = model) ▷ (
+              True  ↦ None;
+              False ↦ Some
+                  (known {
+                      kind = Agent {
+                          name,
+                          description,
+                          prompt,
+                          agent_id,
+                          context_used = Some used,
+                          model = seen = None ▷ (True ↦ model; False ↦ seen),
+                          is_background,
+                          result}}));
+      _ ↦ None))
+
+progressed : Jobs × Text × Progress → Jobs × List Event
+  jobs, id, next ↦ changed jobs id (known ↦ known.kind ▷ (
+      Use (Workflow name input progress) title output approval ↦ progress = Some next ▷ (
+          True  ↦ None;
+          False ↦ Some
+              (known {
+                  kind = Use {
+                      tool = Workflow {name, input, progress = Some next},
+                      title,
+                      output,
+                      approval}}));
+      _ ↦ None))
+
+is_workflow : Jobs × Text → Bool
+  jobs, id ↦ job jobs id ▷ (Some (Job {kind = Use (Workflow _ _ _) _ _ _}) ↦ True; _ ↦ False)
+
+task_ended : Jobs × Text × Status × Maybe Text → Jobs × List Event
+  jobs, id, status, summary ↦ changed jobs id (known ↦ known.is_background ▷ (
+      False ↦ None;
+      True  ↦ (known.kind, summary) ▷ (
+          (Agent _ _ _ _ _ _ _ _, Some words) ↦
+              Some (known {kind = with_result known.kind words, status})
+              when status = Done;
+          _ ↦ is_settled known.status ▷ (True ↦ None; False ↦ Some (known {status})))))
+
+holders : Jobs → List Text
+  jobs ↦ map
+      (keep (maps.entries jobs.open) (id, known ↦
+          holds_the_turn known ∧ ¬ sets.has jobs.stopping id))
+      (id, _ ↦ id)
+
+holds_the_turn : Job → Bool
+  Job _ None kind Running False  ↦ kind ▷ (
+      Use _ _ _ _           ↦ True;
+      Agent _ _ _ _ _ _ _ _ ↦ True;
+      _                     ↦ False)
+  _                              ↦ False
+
+interrupted : Jobs → Jobs
+  jobs ↦ jobs {stopping = sets.united jobs.stopping (sets.set_from (holders jobs))}
+
+interrupts_forgotten : Jobs → Jobs
+  jobs ↦ jobs {stopping = sets.empty}
+
+unsettled : Jobs → List Job
+  jobs ↦ keep (maps.values jobs.open) (known ↦ ¬ is_settled known.status)
+
+live_keys : Jobs → List Text
+  jobs ↦ sorted (map (unsettled jobs) (known ↦ known.key))
+
+cancelled : Jobs → Jobs × List Event
+  jobs ↦ (
+      jobs {
+          open = maps.mapped jobs.open (_, known ↦ is_settled known.status ▷ (
+              True  ↦ known;
+              False ↦ known {status = Cancelled}))},
+      map (live_keys jobs) (key ↦ Settled key Cancelled))
+
+tidied : Jobs × List Event × (Text → Bool) → Jobs
+  jobs, events, is_asking ↦
+      fold events jobs with_compacted ▷ (jobs ↦
+      keep (maps.entries jobs.open) (id, known ↦ is_over known ∧ ¬ is_asking id) ▷ (over ↦ jobs {
+      open = fold over jobs.open (open, (id, _) ↦ maps.drop open id),
+      past = fold over jobs.past (past, (id, _) ↦ retired past id)}))
+
+is_over : Job → Bool
+  Job _ _ (Agent _ _ _ _ _ _ _ _) _ _  ↦ False
+  known                                ↦ is_settled known.status ∧ ¬ known.is_background
+
+with_compacted : Jobs × Event → Jobs
+  jobs, Shown item          ↦ kept_small jobs item.key item.status
+  jobs, Settled key status  ↦ kept_small jobs key status
+  jobs, _                   ↦ jobs
+
+kept_small : Jobs × Text × Status → Jobs
+  jobs, key, status ↦ (is_settled status, job jobs key) ▷ (
+      (True, Some known) ↦
+          jobs {open = maps.put jobs.open key (known {kind = compacted known.kind})};
+      _                  ↦ jobs)

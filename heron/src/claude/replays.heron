@@ -1,0 +1,31 @@
+gives Replay ⊎, covered
+
+use std/data/list (count, flat_map, range, sum, take)
+use std/number/integer (larger)
+
+Replay = Replay {steer : Maybe Text, blocks : ℤ}
+
+covered : List Replay × ℤ → List Replay × List Text
+  [], _                   ↦ ([], [])
+  replay ∷ later, blocks  ↦ goes_on later left ▷ (
+      True  ↦ covered later left ▷ (after, more ↦ (after, steers replay ⧺ more));
+      False ↦ (later, steers replay))
+      where left = blocks - replay.blocks
+
+goes_on : List Replay × ℤ → Bool
+  next ∷ _, left  ↦ next.blocks ≤ left
+  [], _           ↦ False
+
+steers : Replay → List Text
+  replay ↦ replay.steer ▷ (Some id ↦ [id]; None ↦ [])
+
+law covered
+  ∀ replays, blocks.
+      covered replays blocks ▷ (later, ids ↦ ids ⧺ flat_map later steers = flat_map replays steers)
+  ∀ sizes : List (1‥3), blocks : 1‥9. covered (map sizes unsteered) blocks ▷ (later, _ ↦
+      #sizes - #later
+          = larger 1 (count (range 1 (#sizes)) (taken ↦ sum (take sizes taken) ≤ blocks)))
+      when sizes ≠ []
+
+unsteered : ℤ → Replay
+  blocks ↦ Replay {steer = None, blocks}

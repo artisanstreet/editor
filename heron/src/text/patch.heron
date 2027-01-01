@@ -1,0 +1,122 @@
+gives patch
+
+use std/data/array (any_item, array_of, mapped)
+use std/data/list as lists
+use std/data/map as maps
+use std/number/integer (whole)
+use std/text/text (drop, ends_with, repeat, split, split_once, take)
+use text/patch/edits (edits)
+use text/patch/hunks
+
+patch : Text × Text → Text
+  before, after  ↦ ""   when before = after
+  before, after  ↦ join (map (hunks (changed_lines a b)) (hunk ↦ hunk_text a b hunk)) ""
+      where a = array_of (text_lines before),
+            b = array_of (text_lines after)
+
+text_lines : Char ⇝ Text
+  Line ""
+  Line ""     ? ⊣     ⇒ ⊣
+  Line line   ? ⊣     ! line
+  Line line   ? '\r'  ⇒ Return (line ⧺ "\r")
+  Line line   ? '\n'  ! line ⧺ "\n"  ⇒ Line ""
+  Line line   ? c     ⇒ Line (line ⧺ text c)
+  Return line ? '\n'  ! line ⧺ "\n"  ⇒ Line ""
+  Return line ? ⊣     ! line
+  Return line ? _     ! line         ⇒ Line "" ↩
+
+changed_lines : Array Text × Array Text → List Change
+  a, b ↦ any_item others (id ↦ id ≥ 0) ▷ (
+      True  ↦ changes (edits (mapped a (line ↦ id_of ids line)) others);
+      False ↦ [Changed {old = 0, gone = #a, new = 0, size = #b}])
+      where ids    = maps.map_from (map (lists.range 0 (#a - 1)) (at ↦ (item_at a at, at))),
+            others = mapped b (line ↦ id_of ids line)
+
+id_of : maps.Map Text ℤ × Text → ℤ
+  ids, line ↦ maps.find ids line ▷ (Some id ↦ id; None ↦ -1)
+
+hunk_text : Array Text × Array Text × List Change → Text
+  _, _, []            ↦ ""
+  a, b, first ∷ rest  ↦ "@@ -" ⧺ span_text (old_start first) (old_end final) ⧺ " +"
+      ⧺ span_text (new_start first) (new_end final) ⧺ " @@\n"
+      ⧺ join (map (first ∷ rest) (change ↦ change_text a b change)) ""
+      where final = lists.last rest ▷ (Some change ↦ change; None ↦ first)
+
+old_start : Change → ℤ
+  Same {old}     ↦ old
+  Changed {old}  ↦ old
+
+old_end : Change → ℤ
+  Same {old, size}     ↦ old + size
+  Changed {old, gone}  ↦ old + gone
+
+new_start : Change → ℤ
+  Same {new}     ↦ new
+  Changed {new}  ↦ new
+
+new_end : Change → ℤ
+  Same {new, size}     ↦ new + size
+  Changed {new, size}  ↦ new + size
+
+span_text : ℤ × ℤ → Text
+  start, end  ↦ decimal (start + 1)                                 when end - start = 1
+  start, end  ↦ decimal (start + 1) ⧺ "," ⧺ decimal (end - start)   when end > start
+  start, _    ↦ decimal start ⧺ ",0"
+
+change_text : Array Text × Array Text × Change → Text
+  a, _, Same {old, size}                ↦ marked " " a old size
+  a, b, Changed {old, gone, new, size}  ↦ marked "-" a old gone ⧺ marked "+" b new size
+
+marked : Text × Array Text × ℤ × ℤ → Text
+  mark, lines, from, count ↦
+      join (map (lists.range from (from + count - 1)) (at ↦ mark ⧺ ended (item_at lines at))) ""
+
+ended : Text → Text
+  line  ↦ line   when ends_with line "\n" ∨ ends_with line "\r"
+  line  ↦ line ⧺ "\n\\ No newline at end of file\n"
+
+law text_lines
+  ∀ text : Text. join (text_lines text) "" = text
+
+law patch
+  ∀ before, after : List (0‥5).
+      patched (sketched before) (patch (sketched before) (sketched after)) = sketched after
+  ∀ before, after : List (0‥5), gap : 0‥9.
+      patched (spread before gap) (patch (spread before gap) (spread after gap)) = spread after gap
+
+sketched : List (0‥5) → Text
+  pieces ↦ join (map pieces (piece ↦ item_at sketches piece)) ""
+
+spread : List (0‥5) × ℤ → Text
+  pieces, gap ↦ join (map pieces (piece ↦ item_at sketches piece ⧺ repeat "\nsame" gap)) ""
+
+sketches : Array Text = ["a\n", "b\n", "c\r", "\n", "d", "e\r\n"]
+
+patched : Text × Text → Text
+  before, ""      ↦ before
+  before, change  ↦ join (followed (text_lines before) 0 (text_lines change)) ""
+
+followed : List Text × ℤ × List Text → List Text
+  lines, _, []             ↦ lines
+  lines, at, step ∷ steps  ↦ (take step 1, drop step 1) ▷ (
+      ("@", _)   ↦ lists.take lines (hunk_start step - at)
+          ⧺ followed (lists.drop lines (hunk_start step - at)) (hunk_start step) steps;
+      ("+", new) ↦ [without_break new steps] ⧺ followed lines at steps;
+      ("-", _)   ↦ followed (lists.rest_of lines) (at + 1) steps;
+      (" ", _)   ↦ lists.take lines 1 ⧺ followed (lists.rest_of lines) (at + 1) steps;
+      _          ↦ followed lines at steps)
+
+without_break : Text × List Text → Text
+  line, "\\ No newline at end of file\n" ∷ _  ↦ take line (scalars line - 1)
+  line, _  ↦ line
+
+hunk_start : Text → ℤ
+  step ↦ lists.item (split step " ") 1 ▷ (
+      Some span ↦ split_once (drop span 1) "," ▷ (
+          Some (start, "0") ↦ count_in start;
+          Some (start, _)   ↦ count_in start - 1;
+          None              ↦ count_in (drop span 1) - 1);
+      None      ↦ 0)
+
+count_in : Text → ℤ
+  digits ↦ whole digits ▷ (✗ _ ↦ 0)

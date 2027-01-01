@@ -1,0 +1,190 @@
+gives Asks, Ask ⊎, Given ⊎, no_asks, is_asking, asked, answered, refusal_reply
+
+use std/data/map as maps
+use std/data/list (is_empty, zip)
+use std/format/json (Json)
+use claude/jobs (Job, Jobs, job, with_job)
+use content
+use event (Event)
+use item
+use json (text_at, with_member)
+use question (chosen_labels)
+
+Asks    = Asks {waiting : maps.Map Text Pending}
+Ask     = Ask {request : Text, name : Text, input : Json, rules : List Json, reason : Maybe Text}
+Pending = Pending {ask : Ask, status_when_allowed : Status}
+Reply   = Reply {response : Json, status : Status, kind : Kind}
+
+no_asks = Asks {waiting = maps.empty}
+
+is_asking : Asks × Text → Bool
+  asks, id ↦ maps.has asks.waiting id
+
+asked : Asks × Jobs × Text × Ask → Asks × Jobs × List Event ✗ Text
+  asks, jobs, id, ask ↦ job jobs id ▷ (
+      Some known ↦ known.kind ▷ (
+          Use tool title output _ ↦ waiting asks jobs id ask Running
+              (known {
+                  kind = Use {
+                      tool,
+                      title,
+                      output,
+                      approval = Some (approval_for ask (request_for tool ask))}});
+          Plan steps proposal _   ↦ waiting asks jobs id ask Running
+              (known {
+                  kind = Plan {
+                      steps,
+                      proposal,
+                      approval = Some (Approval {
+                          request = Act (Inline "Start implementing this plan"),
+                          reason = None,
+                          options = [AllowOnce, DenyOnce],
+                          decision = None})}});
+          Asked _ _               ↦ waiting asks jobs id ask Running known;
+          Agent _ _ _ _ _ _ _ _   ↦ waiting asks jobs ("approval:" ⧺ id) ask Done
+              (gate ("approval:" ⧺ id) known.parent ask);
+          _                       ✗ unanswerable ask);
+      None       ✗ unanswerable ask)
+
+unanswerable : Ask → Text
+  ask ↦ "Artisan can't ask the user about " ⧺ ask.name
+
+waiting : Asks × Jobs × Text × Ask × Status × Job → Asks × Jobs × List Event
+  asks, jobs, id, ask, status_when_allowed, known ↦
+      with_job jobs id (known {status = AwaitingUser}) ▷ (jobs, events ↦ (
+          asks {waiting = maps.put asks.waiting id (Pending {ask, status_when_allowed})},
+          jobs,
+          events))
+
+request_for : Tool × Ask → Request
+  Shell command _ _, _  ↦ RunCommand command
+  Edit _, _             ↦ ChangeFile
+  _, ask                ↦ Act (Inline (ask.reason ▷ (
+      Some reason ↦ reason;
+      None        ↦ "Use " ⧺ ask.name)))
+
+approval_for : Ask × Request → Approval
+  ask, request ↦ Approval {
+      request,
+      reason = ask.reason ▷ (Some reason ↦ Some (Inline reason); None ↦ None),
+      options = is_empty ask.rules ▷ (
+          True  ↦ [AllowOnce, DenyOnce];
+          False ↦ [AllowOnce, AllowAlways, DenyOnce]),
+      decision = None}
+
+gate : Text × Maybe Text × Ask → Job
+  key, parent, ask ↦ Job {
+      key,
+      parent,
+      kind = Use {
+          tool = Other {name = ask.name, input = None},
+          title = None,
+          output = None,
+          approval = Some (approval_for ask (Act (Inline ("Start " ⧺ agent_in ask.input))))},
+      status = AwaitingUser,
+      is_background = False}
+
+agent_in : Json → Text
+  input ↦ (text_at input "description", text_at input "subagent_type") ▷ (
+      (Some description, _) ↦ description;
+      (None, Some name)     ↦ name;
+      _                     ↦ "an agent")
+
+Given = Decided Decision ⊎ Told (List (Maybe Answer))
+
+answered : Asks × Jobs × Text × Given → Asks × Jobs × List Event × List Json
+  asks, jobs, id, given_answer ↦ (job jobs id, given_answer) ▷ (
+      (Some known, Told answers)     ↦ known.kind ▷ (
+          Asked questions _ ↦ chosen_labels questions answers ▷ (
+              labels    ↦ replied asks jobs id known (told questions answers labels);
+              ✗ message ↦ (asks, jobs, [invalid_answer id message], []));
+          _                 ↦ (asks, jobs, [], []));
+      (Some known, Decided decision) ↦ replied asks jobs id known (decided known.kind decision);
+      (None, Told _)                 ↦ (asks, jobs, [], []);
+      (None, Decided _)              ↦ (without asks id, jobs, [], []))
+
+without : Asks × Text → Asks
+  asks, id ↦ asks {waiting = maps.drop asks.waiting id}
+
+replied : Asks × Jobs × Text × Job × (Pending → Reply) → Asks × Jobs × List Event × List Json
+  asks, jobs, id, known, reply_to ↦ maps.find asks.waiting id ▷ (
+      None         ↦ (asks, jobs, [], []);
+      Some pending ↦
+          reply_to pending ▷ (reply ↦
+          with_job jobs id (known {kind = reply.kind, status = reply.status}) ▷ (jobs, events ↦ (
+          without asks id,
+          jobs,
+          events,
+          [reply_json
+              (Obj [
+                  ("subtype", Str "success"),
+                  ("request_id", Str pending.ask.request),
+                  ("response", reply.response)])]))))
+
+told : Rows Question × List (Maybe Answer) × List (Maybe (List Text)) → (Pending → Reply)
+  questions, answers, labels ↦ (pending ↦ labelled_answers questions labels ▷ (
+      Obj []   ↦ Reply {
+          response = denied "The user skipped the question." False,
+          status = Declined,
+          kind = Asked {questions, answers = Some (Rows answers)}};
+      labelled ↦ Reply {
+          response = allowed (with_member pending.ask.input "answers" labelled) [],
+          status = Running,
+          kind = Asked {questions, answers = Some (Rows answers)}}))
+
+labelled_answers : Rows Question × List (Maybe (List Text)) → Json
+  Rows questions, labels  ↦ fold (zip questions labels) (Obj []) (answers, (question, chosen) ↦
+      chosen ▷ (
+          Some (one ∷ more) ↦
+              with_member answers (content_words question.text) (Str (join (one ∷ more) ", "));
+          _                 ↦ answers))
+  _, _                    ↦ Obj []
+
+content_words : Content → Text
+  Inline words  ↦ words
+  Stored _      ↦ ""
+
+decided : Kind × Decision → (Pending → Reply)
+  kind, decision ↦ (pending ↦ Reply {
+      response = decision ▷ (
+          AllowOnce   ↦ allowed pending.ask.input [];
+          AllowAlways ↦ allowed pending.ask.input [("updatedPermissions", Arr pending.ask.rules)];
+          Cancel      ↦ denied "The user cancelled." True;
+          _           ↦ denied "The user denied this request." False),
+      status = decision ▷ (
+          AllowOnce   ↦ pending.status_when_allowed;
+          AllowAlways ↦ pending.status_when_allowed;
+          Cancel      ↦ Cancelled;
+          _           ↦ Declined),
+      kind = with_decision kind decision})
+
+with_decision : Kind × Decision → Kind
+  Use tool title output (Some approval), decision  ↦ Use {
+      tool,
+      title,
+      output,
+      approval = Some (approval {decision = Some decision})}
+  Plan steps proposal (Some approval), decision    ↦
+      Plan {steps, proposal, approval = Some (approval {decision = Some decision})}
+  kind, _  ↦ kind
+
+allowed : Json × List (Text × Json) → Json
+  input, more ↦ Obj ([("behavior", Str "allow"), ("updatedInput", input)] ⧺ more)
+
+denied : Text × Bool → Json
+  message, interrupts ↦
+      Obj [("behavior", Str "deny"), ("message", Str message), ("interrupt", Flag interrupts)]
+
+invalid_answer : Text × Text → Event
+  key, message ↦ Shown (Item {
+      key = "answer-error:" ⧺ key,
+      parent = None,
+      status = Done,
+      kind = Problem {problem = Execution, message, is_retryable = True}})
+
+refusal_reply : Text × Text → Json
+  request, message ↦ reply_json
+      (Obj [("subtype", Str "error"), ("request_id", Str request), ("error", Str message)])
+
+reply_json : Json → Json
+  response ↦ Obj [("type", Str "control_response"), ("response", response)]
