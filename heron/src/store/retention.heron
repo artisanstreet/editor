@@ -1,0 +1,147 @@
+gives Removal ⊎, retention_plan, family_removed, removal_batches
+
+use std/data/list (any, every, sorted)
+use std/data/map as maps
+use std/data/map (Map)
+use std/data/set as sets
+use std/data/set (Set)
+use std/database/sqlite (Plan, checked_query)
+use std/format/json (Json)
+use sqlite (DbError, SQLite)
+use api/change (Change, committed)
+use api/thread (Thread)
+use json (written)
+use store/entries (entries_removed)
+use store/recording (is_daemon_id)
+use store/records (found_thread)
+use store/rows (CountRow, FoundRow, InactiveRow, StateMaxSeqRow)
+use store/tx (Halt, Tx, as_it_is, asked, done, emitted, first_of, given_back, next_seq)
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/retention/eligible.sql" as eligible_row
+use sqlite "store/sql/retention/joined.sql" as joined_row
+use sqlite "store/sql/retention/remove/continues.sql" as remove_continues
+use sqlite "store/sql/retention/remove/drafts.sql" as remove_drafts
+use sqlite "store/sql/retention/remove/edits.sql" as remove_edits
+use sqlite "store/sql/retention/remove/items.sql" as remove_items
+use sqlite "store/sql/retention/remove/outlines.sql" as remove_outlines
+use sqlite "store/sql/retention/remove/queued.sql" as remove_queued
+use sqlite "store/sql/retention/remove/runs.sql" as remove_runs
+use sqlite "store/sql/retention/remove/spans.sql" as remove_spans
+use sqlite "store/sql/retention/remove/thread.sql" as remove_thread
+use sqlite "store/sql/retention/threads.sql" as inactive_rows
+use sqlite "store/sql/retention/tombstone.sql" as bury_thread
+use sqlite "store/sql/state/max_seq.sql" as newest_seq
+
+Removal = Removal {cutoff : ℤ, seq : ℤ, families : List (List Text)}
+
+Candidate = Candidate {parent : Maybe Text, is_inactive : Bool}
+
+Climb = Climb {root : Text, path : List Text}
+
+retention_plan : Tx × ℤ → Task (Tx × Removal) ✗ DbError ⊎ Halt needs SQLite
+  tx, cutoff ⇒
+    (tx, newest) ← first_of tx newest_seq
+    (tx, rows)   ← asked tx (inactive_rows cutoff)
+    ! (tx, Removal cutoff (newest ▷ (Some row ↦ row.seq; None ↦ 0)) (families rows))
+
+families : List InactiveRow → List (List Text)
+  rows ↦ any rows (row ↦ row.is_inactive = Some True) ▷ (
+      True  ↦ sorted
+          (keep (maps.values members) (family ↦ every family (id ↦ is_removable candidates id)));
+      False ↦ [])
+      where candidates = maps.map_from
+                (map rows (row ↦ (row.id, Candidate row.parent (row.is_inactive = Some True)))),
+            ids        = maps.keys candidates,
+            roots      = fold ids maps.empty (found, id ↦ with_root candidates found id),
+            members    =
+                fold (reverse ids) maps.empty (found, id ↦ with_member found (root_of roots id) id)
+
+is_removable : Map Text Candidate × Text → Bool
+  candidates, id ↦ ¬ is_daemon_id id
+      ∧ (maps.find candidates id ▷ (Some candidate ↦ candidate.is_inactive; None ↦ False))
+
+root_of : Map Text Text × Text → Text
+  roots, id ↦ maps.find roots id ▷ (Some root ↦ root; None ↦ id)
+
+with_member : Map Text (List Text) × Text × Text → Map Text (List Text)
+  members, root, id ↦
+      maps.put members root (id ∷ (maps.find members root ▷ (Some known ↦ known; None ↦ [])))
+
+with_root : Map Text Candidate × Map Text Text × Text → Map Text Text
+  candidates, roots, id ↦ fold climb.path roots (known, member ↦ maps.put known member climb.root)
+      where climb = climbed candidates roots id (sets.put sets.empty id) [] (maps.size candidates)
+
+climbed : Map Text Candidate × Map Text Text × Text × Set Text × List Text × ℤ → Climb
+  shrinks _, _, _, _, _, room ↦ room
+  candidates, roots, id, seen, path, room  ↦ maps.find roots id ▷ (
+      Some root ↦ Climb root path;
+      None      ↦ parent_of candidates id ▷ (
+          Some parent ↦
+              climbed candidates roots parent (sets.put seen parent) (id ∷ path) (room - 1)
+              when ¬ sets.has seen parent;
+          _           ↦ Climb id (id ∷ path)))
+      when room > 0
+  _, _, id, _, path, _                     ↦ Climb id (id ∷ path)
+
+parent_of : Map Text Candidate × Text → Maybe Text
+  candidates, id ↦ maps.find candidates id ▷ (
+      Some (Candidate (Some parent) _) ↦ maps.has candidates parent ▷ (
+          True  ↦ Some parent;
+          False ↦ None);
+      _                                ↦ None)
+
+removal_batches : List (List Text) × ℤ → List (List (List Text))
+  families, limit ↦ batched families limit [] 0
+
+batched : List (List Text) × ℤ × List (List Text) × ℤ → List (List (List Text))
+  [], _, [], _                       ↦ []
+  [], _, batch, _                    ↦ [reverse batch]
+  family ∷ rest, limit, batch, size  ↦ batch = [] ∨ size + #family ≤ limit ▷ (
+      True  ↦ batched rest limit (family ∷ batch) (size + #family);
+      False ↦ reverse batch ∷ batched rest limit [family] (#family))
+
+family_removed : Tx × Removal × List Text × Set Text → Task (Tx × List Thread) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, removal, family, live ⇒
+    (tx, is_allowed) ← still_removable tx removal family live
+    chosen           = is_allowed ▷ (True ↦ each_removed tx family []; False ↦ given_back tx [])
+    ⇒ chosen
+
+still_removable : Tx × Removal × List Text × Set Text → Task (Tx × Bool) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, removal, family, live ⇒
+    ids            = written (Arr (map family (id ↦ Str id)))
+    (tx, eligible) ← first_of tx (eligible_row removal.cutoff ids)
+    (tx, joined)   ← first_of tx (joined_row removal.seq ids)
+    ! (
+        tx,
+        ¬ any family (id ↦ sets.has live id)
+            ∧ eligible = Some (CountRow (#family))
+            ∧ joined = Some (FoundRow False))
+
+each_removed : Tx × List Text × List Thread → Task (Tx × List Thread) ✗ DbError ⊎ Halt needs SQLite
+  tx, [], removed         ⇒ ! (tx, reverse removed)
+  tx, id ∷ rest, removed  ⇒
+    (tx, found) ← found_thread tx id
+    chosen      = found ▷ (Some _ ↦ thread_removed tx id; None ↦ as_it_is tx)
+    tx          ← chosen
+    ⇒ each_removed tx rest (found ▷ (Some thread ↦ thread ∷ removed; None ↦ removed))
+
+thread_removed : Tx × Text → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, id ⇒
+    tx        ← entries_removed tx id
+    tx        ← done tx (remove_items id)
+    tx        ← done tx (remove_spans id)
+    tx        ← done tx (remove_outlines id)
+    tx        ← done tx (remove_runs id)
+    tx        ← done tx (remove_continues id)
+    tx        ← done tx (remove_edits id)
+    tx        ← done tx (remove_drafts id)
+    tx        ← done tx (remove_queued id)
+    tx        ← done tx (remove_thread id)
+    (tx, seq) = next_seq tx
+    tx        ← done tx (bury_thread id seq)
+    ! emitted tx (committed seq (ThreadRemoved id))
