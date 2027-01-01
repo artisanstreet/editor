@@ -1,0 +1,11 @@
+{"event":{"session":"00000000-0000-4000-8000-00000000c1a0"}}
+{"event":{"model":"claude-haiku-5-5"}}
+{"event":{"mcp_servers":[]}}
+{"event":{"input_accepted":"message"}}
+{"event":{"title":"Saying hello"}}
+{"event":{"item":{"key":"msg_reply:0","parent":null,"status":"running","kind":{"type":"assistant_message","text":"","phase":"commentary"}}}}
+{"event":{"live":{"target":{"text":"msg_reply:0"},"text":"Hello from the replay.","append":false}}}
+{"event":{"item":{"key":"msg_reply:0","parent":null,"status":"done","kind":{"type":"assistant_message","text":"Hello from the replay.","phase":"final"}}}}
+{"event":{"usage":{"cache_write":0}}}
+"closes input"
+{"outcome":"done"}

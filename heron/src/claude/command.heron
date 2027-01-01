@@ -1,0 +1,54 @@
+gives native_text, compact_argument
+
+use std/text/text (without_start)
+use text/spacing (is_space, trimmed, trimmed_start)
+
+native_text : Text → Text ✗ Text
+  words ↦ command_in words ▷ (
+      Command "/ultrathink" prompt ↦ keyword "ultrathink" prompt;
+      Command "/ultracode" prompt  ↦ keyword "ultracode" prompt;
+      _                            ↦ words)
+
+Command = Command {name : Text, rest : Text}
+
+keyword : Text × Text → Text ✗ Text
+  name, ""      ✗ "Usage: /" ⧺ name ⧺ " <prompt>"
+  name, prompt  ↦ name ⧺ "\n" ⧺ prompt
+
+compact_argument : Text → Maybe Text
+  words ↦ command_in words ▷ (Command "/compact" rest ↦ Some rest; _ ↦ None)
+
+command_in : Text → Command
+  words ↦ name_in begun ▷ (name ↦
+      Command {name, rest = without_start begun name ▷ (Some rest ↦ trimmed rest; None ↦ "")})
+      where begun = trimmed_start words
+
+name_in : Char ⇝¹ Text
+  Named ""
+  Named name ? ⊣  ! name
+  Named name ? c  ! name   when is_space c
+  Named name ? c  ⇒ Named (name ⧺ text c)
+
+law compact_argument
+  ∀ rest : Text. compact_argument (" /compact\n" ⧺ rest) = Some (trimmed rest)
+
+law native_text
+  ∀ rest : Text.
+      (native_text ("/ultracode " ⧺ rest) ▷ (words ↦ Some words; ✗ _ ↦ None)) = (trimmed rest ▷ (
+          ""     ↦ None;
+          prompt ↦ Some ("ultracode\n" ⧺ prompt)))
+  ∀ rest : Text. native_text ("/goal " ⧺ rest) = "/goal " ⧺ rest
+
+test native_text from "crates/forge-engines/tests/commands/unit.rs"
+  "/ultracode ship the parser"  ↦ "ultracode\nship the parser"
+  "  /ultrathink why?"          ↦ "ultrathink\nwhy?"
+  "/ultracode"                  ✗ "Usage: /ultracode <prompt>"
+  "/ultrathink  "               ✗ "Usage: /ultrathink <prompt>"
+  "plain text"                  ↦ "plain text"
+
+test compact_argument from "crates/forge-engines/tests/commands/unit.rs"
+  "/compact"         ↦ Some ""
+  "  /compact  "     ↦ Some ""
+  "/compact\n\nAnd use the real color token values"  ↦ Some "And use the real color token values"
+  "/compacting"      ↦ None
+  "please /compact"  ↦ None

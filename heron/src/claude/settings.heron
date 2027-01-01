@@ -1,0 +1,126 @@
+gives Settings ⊎, launch_args, fork_args, environment, setting_requests
+
+use std/data/list (any, count, flat_map)
+use std/format/json (Json)
+use claude/frame (control)
+use json as json
+
+Settings = Settings {
+    model : Maybe Text,
+    effort : Maybe Text,
+    is_fast : Maybe Bool,
+    compaction_window : Maybe ℤ,
+    context_window : Maybe ℤ}
+
+unlimited = 2^32 - 1
+
+protocol_args : List Text = [
+    "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+    "--include-partial-messages", "--forward-subagent-text", "--replay-user-messages",
+    "--permission-prompt-tool", "stdio", "--dangerously-skip-permissions", "--thinking-display",
+    "summarized"]
+
+launch_args : Settings × Maybe Text × List Text → List Text
+  settings, session, readable ↦ protocol_args ⧺ option "--effort" settings.effort
+      ⧺ option "--model" settings.model
+      ⧺ option "--settings" (settings.is_fast ▷ (
+          Some is_fast ↦ Some (json.written (Obj [("fastMode", Flag is_fast)]));
+          None         ↦ None)) ⧺ flat_map readable (folder ↦ ["--add-dir", folder])
+      ⧺ option "--resume" session
+
+option : Text × Maybe Text → List Text
+  name, Some value  ↦ [name, value]
+  _, None           ↦ []
+
+fork_args : Settings × Maybe Text × List Text → List Text
+  settings, session, readable ↦ launch_args settings session readable
+      ⧺ (session ▷ (Some _ ↦ ["--fork-session"]; None ↦ [])) ⧺ ["--max-turns", "1"]
+
+environment : List (Text × Text) × Settings × Maybe ℤ × Bool → List (Text × Text)
+  given_by, settings, agent_limit, is_root ↦ keep given_by (name, _ ↦ ¬ sets name) ⧺ own
+      where own  = [(
+                    "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS",
+                    decimal (agent_limit ▷ (Some limit ↦ limit; None ↦ unlimited)))]
+                ⧺ (window_in settings ▷ (
+                    Some size ↦ [("CLAUDE_CODE_AUTO_COMPACT_WINDOW", decimal size)];
+                    None      ↦ [])) ⧺ (is_root ▷ (True ↦ [("IS_SANDBOX", "1")]; False ↦ [])),
+            sets = (name ↦ any own (known, _ ↦ known = name))
+
+window_in : Settings → Maybe ℤ
+  settings ↦ (settings.compaction_window, settings.context_window) ▷ (
+      (Some size, _)      ↦ Some size;
+      (None, Some 500000) ↦ Some 500000;
+      _                   ↦ None)
+
+setting_requests : Settings × Settings → List Json
+  applied, wanted ↦ model_requests applied.model wanted.model
+      ⧺ flag_requests
+          (changed "effortLevel" (known_words applied.effort) (known_words wanted.effort)
+              ⧺ changed "fastMode" (known_flag applied.is_fast) (known_flag wanted.is_fast))
+
+model_requests : Maybe Text × Maybe Text → List Json
+  applied, wanted  ↦ []   when applied = wanted
+  _, wanted        ↦ [control "artisan-model"
+      ([("subtype", Str "set_model")]
+          ⧺ (wanted ▷ (Some model ↦ [("model", Str model)]; None ↦ [])))]
+
+flag_requests : List (Text × Json) → List Json
+  []     ↦ []
+  flags  ↦
+      [control "artisan-settings" [("subtype", Str "apply_flag_settings"), ("settings", Obj flags)]]
+
+changed : Text × Json × Json → List (Text × Json)
+  _, applied, wanted  ↦ []   when applied = wanted
+  name, _, wanted     ↦ [(name, wanted)]
+
+known_words : Maybe Text → Json
+  Some words  ↦ Str words
+  None        ↦ Null
+
+known_flag : Maybe Bool → Json
+  Some flag  ↦ Flag flag
+  None       ↦ Null
+
+law setting_requests
+  ∀ settings : Settings. setting_requests settings settings = []
+  ∀ applied, wanted : Settings. (setting_requests applied wanted = [])
+      = (applied.model = wanted.model
+          ∧ applied.effort = wanted.effort
+          ∧ applied.is_fast = wanted.is_fast)
+
+law fork_args
+  ∀ settings : Settings, id : Text, folders : List Text.
+      fork_args settings (Some id) folders
+          = launch_args settings (Some id) folders ⧺ ["--fork-session", "--max-turns", "1"]
+
+law environment
+  ∀ given_by : List (Text × Text), settings : Settings, limit : 1‥99, is_root : Bool.
+      environment (environment given_by settings (Some limit) is_root) settings (Some limit) is_root
+          = environment given_by settings (Some limit) is_root
+  ∀ given_by : List (Text × Text), settings : Settings, is_root : Bool.
+      count
+              (environment ([("CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", "3")] ⧺ given_by) settings
+                  None is_root)
+              (name, value ↦ name = "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS" ∧ value = "4294967295")
+          = 1
+
+plain = Settings {
+    model = None,
+    effort = None,
+    is_fast = None,
+    compaction_window = None,
+    context_window = None}
+
+test setting_requests from "crates/forge-engines/tests/claude/takeover.rs"
+  (plain, plain {model = Some "claude-opus-5-6", effort = Some "high", is_fast = Some True})  ↦ [
+      control "artisan-model" [("subtype", Str "set_model"), ("model", Str "claude-opus-5-6")],
+      control "artisan-settings" [
+          ("subtype", Str "apply_flag_settings"),
+          ("settings", Obj [("effortLevel", Str "high"), ("fastMode", Flag True)])]]
+  (plain {model = Some "claude-opus-5-6"}, plain)  ↦
+      [control "artisan-model" [("subtype", Str "set_model")]]
+
+test window_in from "crates/forge-engines/src/claude.rs"
+  plain {context_window = Some 500000}  ↦ Some 500000
+  plain {context_window = Some 200000}  ↦ None
+  plain {compaction_window = Some 90000, context_window = Some 500000}  ↦ Some 90000

@@ -1,4 +1,4 @@
-gives Decoder, Said ⊎, Standing ⊎, fresh, succeeded, next_run, hear, answer, finish,
+gives Decoder, Said ⊎, Standing ⊎, fresh, resuming, succeeded, next_run, hear, answer, finish,
     start_compaction, interrupt, ask_title, give_up_title, expect_replay, see_result, take_outcome,
     standing
 
@@ -83,6 +83,9 @@ fresh : Decoder = Decoder {
     final_reply = final.no_reply,
     said = [],
     replies = []}
+
+resuming : F64 → Decoder
+  session_cost ↦ fresh {account = account.resuming session_cost}
 
 succeeded : Decoder → Decoder
   decoder ↦ fresh {account = account.resumed decoder.account, count = decoder.count}
@@ -445,10 +448,6 @@ ask_title : Decoder × Text → Decoder × Json
           ("subtype", Str "generate_session_title"),
           ("description", Str words),
           ("persist", Flag True)])
-
-control : Text × List (Text × Json) → Json
-  id, request ↦
-      Obj [("type", Str "control_request"), ("request_id", Str id), ("request", Obj request)]
 
 give_up_title : Decoder → Decoder
   decoder ↦ decoder {title = decoder.title = TitleAsked ▷ (True ↦ Untitled; False ↦ decoder.title)}

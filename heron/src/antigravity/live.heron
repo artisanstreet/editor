@@ -1,30 +1,21 @@
-gives Seat ⊎, Input ⊎, Living, next_input, cancelled, say_event, run
+gives Seat ⊎, Living, run
 
-use std/data/list (item)
+use std/data/list (flat_map)
 use std/encoding/base64 (to_base64)
 use std/format/json (Json)
-use std/system/clock (steady_time, wall_time)
-use std/system/pipe (Pipe, read_pipe, write_pipe)
-use std/system/process (Child, Command, Stream, command)
+use std/system/clock (wall_time)
+use std/system/pipe (write_pipe)
+use std/system/process (Command, Stream, command)
 use std/text/text (lower, split)
 use antigravity/brain
 use antigravity/turn
-use engine/lines as lines
+use engine/input
+use engine/link
 use engine/tree
-use event (Event, Outcome)
+use event (Outcome)
 use json as json
-use reply (Given)
 
-port next_input : 𝟙 → Maybe Input
-
-port cancelled : 𝟙 → 𝟙
-
-port say_event : Event → 𝟙
-
-ports Living = Starting, BrainFiles, next_input, cancelled, say_event, read_pipe, write_pipe,
-    read_bytes, steady_time, wall_time, sleep
-
-Input = Steer Prompt ⊎ Reply Text Given
+ports Living = Starting, BrainFiles, Linking, read_bytes, wall_time
 
 Seat = Seat {
     binary : Text,
@@ -34,20 +25,7 @@ Seat = Seat {
     environment : List (Text × Text),
     members : Maybe Text}
 
-Source = Written Pipe (Array Byte) ⊎ Closed ⊎ Unread Text ⊎ Said (Maybe Input) ⊎ Cancel ⊎ Due
-
-Watch = Cancelling ⊎ Inputs ⊎ Output ⊎ Timer
-
-Live = Live {
-    seat : Seat,
-    engine : Child,
-    turn : Turn,
-    lines : lines.Lines,
-    began : ℤ,
-    errors : Service ℤ ℤ,
-    watched : List (Watch × Running Source)}
-
-longest_line = 32 * 1024 * 1024
+Live = Live {seat : Seat, link : Link, turn : Turn, began : ℤ}
 
 run : Seat × Order → Task Outcome ✗ Fault needs Living
   seat, order ⇒
@@ -70,81 +48,14 @@ gemini_folder : Seat → Text
 
 seated : Seat × Order × Tree → Task Outcome ✗ Fault needs Living
   seat, order, tree ⇒
-    errors          ← start counting
-    drain           ← start (counted tree.engine.errors errors)
-    cancel          ← start (until_cancelled ())
-    inputs          ← start (one_input ())
-    output          ← start (one_part tree.engine.output)
+    alone           ← linked ()
+    link            ← attached alone tree seat.binary
     now             ← clock ()
     (turn, acts)    = opened order now
-    (live, outcome) ← performing
-        (Live {
-            seat,
-            engine = tree.engine,
-            turn,
-            lines = lines.no_lines,
-            began = 0,
-            errors,
-            watched = [(Cancelling, cancel), (Inputs, inputs), (Output, output)]})
-        acts []
-    _               ← killed tree ▷ (_ ↦ (); ✗ _ ↦ ())
-    ← stop drain
-    ← all_stopped live.watched
+    (live, outcome) ← performing (Live {seat, link, turn, began = 0}) acts []
+    ← unlinked live.link
     ← all_said (finished live.turn)
     ! outcome
-
-counting : ℤ ⇝ ℤ
-  Sum 0
-  Sum _     ? ⊣     ⇒ ⊣
-  Sum total ? more  ! total + more  ⇒ Sum (total + more)
-
-counted : Maybe Pipe × Service ℤ ℤ → Task 𝟙 ✗ Fault needs read_pipe
-  None, _            ⇒ ! ()
-  Some pipe, errors  ⇒
-    more ← pipe @ read_pipe ▷ (✗ _ ↦ None)
-    size = more ▷ (Some part ↦ #part; None ↦ 0)
-    _    ← size @ errors
-    ⇒ counted (more ▷ (Some _ ↦ Some pipe; None ↦ None)) errors
-
-clock : 𝟙 → Task ℤ needs steady_time
-  () ⇒
-    now ← () @ steady_time
-    ! now / 1000000
-
-until_cancelled : 𝟙 → Task Source needs cancelled
-  () ⇒
-    ← () @ cancelled
-    ! Cancel
-
-one_input : 𝟙 → Task Source needs next_input
-  () ⇒
-    input ← () @ next_input
-    ! Said input
-
-one_part : Maybe Pipe → Task Source needs read_pipe
-  None       ⇒ ! Closed
-  Some pipe  ⇒
-    more ← pipe @ read_pipe ▷ (part ↦ Read part; ✗ why ↦ Trouble (explained why))
-    ! more ▷ (Read (Some part) ↦ Written pipe part; Read None ↦ Closed; Trouble why ↦ Unread why)
-
-Part = Read (Maybe (Array Byte)) ⊎ Trouble Text
-
-due_in : ℤ → Task Source needs sleep
-  time ⇒
-    ← time @ sleep
-    ! Due
-
-all_stopped : List (Watch × Running Source) → Task 𝟙
-  []                   ⇒ ! ()
-  (_, running) ∷ rest  ⇒
-    ← stop running
-    ⇒ all_stopped rest
-
-all_said : List Event → Task 𝟙 needs say_event
-  []              ⇒ ! ()
-  event ∷ events  ⇒
-    ← event @ say_event
-    ⇒ all_said events
 
 living : Live × List Happening → Task (Live × Outcome) ✗ Fault needs Living
   live, []                ⇒ ⇒ awaiting live
@@ -185,26 +96,15 @@ performed : Live × Act → Task Done ✗ Fault needs Living
         ✗ _   ↦ None)
     ! Carried live [Surveyed agents]
   live, Rest outcome ⇒
-    is_steered ← has_input live.watched
+    is_steered ← has_input live.link
     ! is_steered ▷ (True ↦ Carried live []; False ↦ Ended outcome)
   _, End outcome ⇒ ! Ended outcome
 
 sent : Live × Json → Task Done needs write_pipe
-  live, frame ⇒
-    ⇒ live.engine.input ▷ (
-        Some pipe ↦ written live pipe frame;
-        None      ↦ answer (Barred "write to Antigravity: its stdin is closed"))
-
-written : Live × Pipe × Json → Task Done needs write_pipe
-  live, pipe, frame ⇒
-    ⇒ (pipe, bytes (json.written frame ⧺ "\n"))
-        @ write_pipe
-        ▷ (_ ↦ Carried live []; ✗ why ↦ Barred ("write to Antigravity: " ⧺ explained why))
-
-has_input : List (Watch × Running Source) → Task Bool
-  []                     ⇒ ! False
-  (Inputs, running) ∷ _  ⇒ ⇒ ended_within running 0
-  _ ∷ rest               ⇒ ⇒ has_input rest
+  live, frame ⇒ ⇒ written_to live.link (json.written frame) ▷ (
+      _                 ↦ Carried live [];
+      ✗ NoInput         ↦ Barred "write to Antigravity: its stdin is closed";
+      ✗ WriteFailed why ↦ Barred ("write to Antigravity: " ⧺ why))
 
 images_at : List Text × List Json → Task (List Json) ✗ Text needs read_bytes
   [], found            ⇒ ! reverse found
@@ -231,66 +131,16 @@ last_after : Text × Text → Text
 
 awaiting : Live → Task (Live × Outcome) ✗ Fault needs Living
   live ⇒
-    now             ← clock ()
-    timer           ← timer_for (due_time live.turn) now
-    watched         =
-        keep (live.watched ⧺ timer) (watch, _ ↦ watch ≠ Inputs ∨ takes_input live.turn)
-    first           ← first_ended (map watched (_, running ↦ running))
-    (watch, source) ← heard_first watched first
-    ← all_stopped (keep timer (_ ↦ watch ≠ Timer))
-    ⇒ sourced live watch source
+    (link, news) ← next_news live.link (due_time live.turn) (takes_input live.turn)
+    ⇒ news ▷ (
+        [StopAsked] ↦ answer (live {link}, Stopped);
+        _           ↦ living (live {link}) (flat_map news happening_from))
 
-timer_for : Maybe ℤ × ℤ → Task (List (Watch × Running Source)) needs sleep
-  None, _       ⇒ ! []
-  Some at, now  ⇒
-    running ← start (due_in (at > now ▷ (True ↦ at - now; False ↦ 0)))
-    ! [(Timer, running)]
-
-heard_first : List (Watch × Running Source) × Maybe ℤ → Task (Watch × Source) ✗ Fault
-  watched, first ⇒
-    ⇒ (first ▷ (Some at ↦ item watched at; None ↦ None)) ▷ (
-        Some (watch, running) ↦ taken_from watch running;
-        None                  ↦ answer (Cancelling, Cancel))
-
-taken_from : Watch × Running Source → Task (Watch × Source) ✗ Fault
-  watch, running ⇒
-    source ← wait running
-    ! (watch, source)
-
-without : List (Watch × Running Source) × Watch → List (Watch × Running Source)
-  watched, watch ↦ keep watched (other, _ ↦ other ≠ watch)
-
-sourced : Live × Watch × Source → Task (Live × Outcome) ✗ Fault needs Living
-  live, _, Cancel             ⇒ ! (live, Stopped)
-  live, _, Due                ⇒ ⇒ living live [Passed]
-  live, _, Unread why         ⇒ ⇒ living live [Unheard why]
-  live, _, Said None          ⇒ ⇒ awaiting (live {watched = without live.watched Inputs})
-  live, _, Said (Some input)  ⇒
-    next ← start (one_input ())
-    ⇒ living (live {watched = with_next live.watched Inputs next}) [happening_from input]
-  live, _, Written pipe part ⇒
-    next          ← start (one_part (Some pipe))
-    (kept, found) = lines.heard live.lines part longest_line
-    ⇒ living (live {watched = with_next live.watched Output next, lines = kept})
-        (map found (line ↦ line_heard live.seat.binary line))
-  live, _, Closed ⇒
-    size ← 0 @ live.errors
-    ⇒ living (live {watched = without live.watched Output})
-        (map (lines.over live.lines longest_line) (line ↦ line_heard live.seat.binary line)
-            ⧺ [Exited (size = 0 ▷ (
-                True  ↦ "nothing on stderr";
-                False ↦ decimal size ⧺ " bytes on stderr"))])
-
-with_next : List (Watch × Running Source) × Watch × Running Source → List (Watch × Running Source)
-  watched, watch, next ↦ map watched (other, running ↦ other = watch ▷ (
-      True  ↦ (other, next);
-      False ↦ (other, running)))
-
-happening_from : Input → Happening
-  Steer prompt    ↦ Steered prompt
-  Reply key told  ↦ Chosen key told
-
-line_heard : Text × lines.Line → Happening
-  _, lines.Line words    ↦ Heard words
-  binary, lines.TooLong  ↦
-      Unheard (binary ⧺ " wrote a line over " ⧺ decimal longest_line ⧺ " bytes")
+happening_from : News → List Happening
+  Wrote line               ↦ [Heard line]
+  Unreadable why           ↦ [Unheard why]
+  Closed errors            ↦ [Exited errors]
+  Asked (Steer prompt _)   ↦ [Steered prompt]
+  Asked (Reply key reply)  ↦ [Chosen key reply]
+  Due                      ↦ [Passed]
+  _                        ↦ []

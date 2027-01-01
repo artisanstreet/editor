@@ -1,0 +1,306 @@
+gives Link, News ⊎, Unwritten ⊎, Linking, next_input, cancelled, say_event, clock, linked, attached,
+    next_news, has_input, written_to, input_closed, exit_awaited, engine_killed, alone, unlinked,
+    all_said
+
+use std/data/list (item, split_when)
+use std/system/clock (steady_time)
+use std/system/process (Ended)
+use std/system/pipe (Pipe, close_pipe, read_pipe, write_pipe)
+use engine/input
+use engine/lines as lines
+use engine/tree
+use event (Event)
+
+port next_input : 𝟙 → Maybe Input
+
+port cancelled : 𝟙 → 𝟙
+
+port say_event : Event → 𝟙
+
+ports Linking = Ending, next_input, cancelled, say_event, read_pipe, write_pipe, steady_time, sleep
+
+News = Wrote Text
+     ⊎ Unreadable Text
+     ⊎ Closed Text
+     ⊎ Left {how : Text, errors : Text}
+     ⊎ Asked Input
+     ⊎ StopAsked
+     ⊎ Due
+
+Source = Written Pipe (Array Byte)
+       ⊎ NoMore
+       ⊎ Unread Text
+       ⊎ Said (Maybe Input)
+       ⊎ Cancel
+       ⊎ Gone Text
+       ⊎ Late
+
+Watch = Cancelling ⊎ Exit ⊎ Inputs ⊎ Output ⊎ Timer
+
+Link = Link {engine : Maybe Engine, watched : List (Watch × Running Source)}
+
+Engine = Engine {
+    binary : Text,
+    tree : Tree,
+    input : Maybe Pipe,
+    lines : lines.Lines,
+    errors : Service ℤ ℤ,
+    drain : Running 𝟙,
+    is_killed : Bool}
+
+Unwritten = NoInput ⊎ WriteFailed Text
+
+longest_line = 32 * 1024 * 1024
+
+stopped_words = "was stopped by Forge after its output closed"
+
+linked : 𝟙 → Task Link needs next_input, cancelled
+  () ⇒
+    cancel ← start (until_cancelled ())
+    inputs ← start (one_input ())
+    ! Link {engine = None, watched = [(Cancelling, cancel), (Inputs, inputs)]}
+
+attached : Link × Tree × Text → Task Link needs read_pipe
+  link, tree, binary ⇒
+    errors ← start counting
+    drain  ← start (drained tree.engine.errors errors)
+    output ← start (one_part tree.engine.output)
+    ! with_watch
+        (link {
+            engine = Some (Engine {
+                binary,
+                tree,
+                input = tree.engine.input,
+                lines = lines.no_lines,
+                errors,
+                drain,
+                is_killed = False})})
+        Output output
+
+counting : ℤ ⇝ ℤ
+  Sum 0
+  Sum _     ? ⊣     ⇒ ⊣
+  Sum total ? more  ! total + more  ⇒ Sum (total + more)
+
+drained : Maybe Pipe × Service ℤ ℤ → Task 𝟙 needs read_pipe
+  pipe, errors ⇒ ⇒ counted pipe errors ▷ (✗ _ ↦ ())
+
+counted : Maybe Pipe × Service ℤ ℤ → Task 𝟙 ✗ Fault needs read_pipe
+  None, _            ⇒ ! ()
+  Some pipe, errors  ⇒
+    more ← pipe @ read_pipe ▷ (✗ _ ↦ None)
+    size = more ▷ (Some part ↦ #part; None ↦ 0)
+    _    ← size @ errors
+    ⇒ counted (more ▷ (Some _ ↦ Some pipe; None ↦ None)) errors
+
+clock : 𝟙 → Task ℤ needs steady_time
+  () ⇒
+    now ← () @ steady_time
+    ! now / 1000000
+
+until_cancelled : 𝟙 → Task Source needs cancelled
+  () ⇒
+    ← () @ cancelled
+    ! Cancel
+
+one_input : 𝟙 → Task Source needs next_input
+  () ⇒
+    input ← () @ next_input
+    ! Said input
+
+one_part : Maybe Pipe → Task Source needs read_pipe
+  None       ⇒ ! NoMore
+  Some pipe  ⇒
+    more ← pipe @ read_pipe ▷ (part ↦ Read part; ✗ why ↦ Trouble (explained why))
+    ! more ▷ (Read (Some part) ↦ Written pipe part; Read None ↦ NoMore; Trouble why ↦ Unread why)
+
+Part = Read (Maybe (Array Byte)) ⊎ Trouble Text
+
+one_exit : Tree → Task Source needs Ending
+  tree ⇒
+    how ← ended tree ▷ (how ↦ exit_words how; ✗ _ ↦ "couldn't be waited for")
+    ! Gone how
+
+exit_words : Ended → Text
+  Exited number  ↦ "exited with code " ⧺ decimal number
+  Killed _       ↦ "was ended by a signal"
+
+already_gone : Text → Task Source
+  how ⇒ ! Gone how
+
+due_in : ℤ → Task Source needs sleep
+  time ⇒
+    ← time @ sleep
+    ! Late
+
+without : List (Watch × Running Source) × Watch → List (Watch × Running Source)
+  watched, watch ↦ keep watched (other, _ ↦ other ≠ watch)
+
+with_watch : Link × Watch × Running Source → Link
+  link, watch, running ↦ link {
+      watched = keep link.watched (other, _ ↦ rank other < rank watch) ⧺ [(watch, running)]
+          ⧺ keep link.watched (other, _ ↦ rank other > rank watch)}
+
+rank : Watch → ℤ
+  Cancelling  ↦ 0
+  Exit        ↦ 1
+  Inputs      ↦ 2
+  Output      ↦ 3
+  Timer       ↦ 4
+
+next_news : Link × Maybe ℤ × Bool → Task (Link × List News) ✗ Fault needs Linking
+  link, due, takes_input ⇒
+    now             ← clock ()
+    timer           ← timer_for due now
+    watched         = keep (link.watched ⧺ timer) (watch, _ ↦ watch ≠ Inputs ∨ takes_input)
+    first           ← first_ended (map watched (_, running ↦ running))
+    (watch, source) ← heard_first watched first
+    ← all_stopped (keep timer (_ ↦ watch ≠ Timer))
+    ⇒ renewed link source
+
+timer_for : Maybe ℤ × ℤ → Task (List (Watch × Running Source)) needs sleep
+  None, _       ⇒ ! []
+  Some at, now  ⇒
+    running ← start (due_in (at > now ▷ (True ↦ at - now; False ↦ 0)))
+    ! [(Timer, running)]
+
+heard_first : List (Watch × Running Source) × Maybe ℤ → Task (Watch × Source) ✗ Fault
+  watched, first ⇒
+    ⇒ (first ▷ (Some at ↦ item watched at; None ↦ None)) ▷ (
+        Some (watch, running) ↦ taken_from watch running;
+        None                  ↦ answer (Cancelling, Cancel))
+
+taken_from : Watch × Running Source → Task (Watch × Source) ✗ Fault
+  watch, running ⇒
+    source ← wait running
+    ! (watch, source)
+
+all_stopped : List (Watch × Running Source) → Task 𝟙
+  []                   ⇒ ! ()
+  (_, running) ∷ rest  ⇒
+    ← stop running
+    ⇒ all_stopped rest
+
+renewed : Link × Source → Task (Link × List News) ✗ Fault needs read_pipe, next_input
+  link, Cancel             ⇒ ! (link {watched = without link.watched Cancelling}, [StopAsked])
+  link, Late               ⇒ ! (link, [Due])
+  link, Unread why         ⇒ ! (link {watched = without link.watched Output}, [Unreadable why])
+  link, Said None          ⇒ ! (link {watched = without link.watched Inputs}, [])
+  link, Said (Some input)  ⇒
+    next ← start (one_input ())
+    ! (with_watch link Inputs next, [Asked input])
+  link, Written pipe part ⇒
+    next ← start (one_part (Some pipe))
+    ! lines_read (with_watch link Output next) part
+  link, NoMore ⇒
+    errors ← errors_of link
+    ! output_over (link {watched = without link.watched Output}) errors
+  link, Gone how ⇒
+    errors ← errors_of link
+    ! (link {engine = None, watched = without link.watched Exit}, [Left {how, errors}])
+
+lines_read : Link × Array Byte → Link × List News
+  link, part ↦ link.engine ▷ (
+      Some engine ↦ lines.heard engine.lines part longest_line ▷ (kept, found ↦ (
+          link {engine = Some (engine {lines = kept})},
+          map found (line ↦ news_in engine.binary line)));
+      None        ↦ (link, []))
+
+output_over : Link × Text → Link × List News
+  link, errors ↦ (
+      link,
+      (link.engine ▷ (
+              Some engine ↦
+                  map (lines.over engine.lines longest_line) (line ↦ news_in engine.binary line);
+              None        ↦ [])) ⧺ [Closed errors])
+
+news_in : Text × lines.Line → News
+  _, lines.Line words    ↦ Wrote words
+  binary, lines.TooLong  ↦
+      Unreadable (binary ⧺ " wrote a line over " ⧺ decimal longest_line ⧺ " bytes")
+
+errors_of : Link → Task Text ✗ Fault
+  link ⇒ ⇒ link.engine ▷ (Some engine ↦ errors_words engine.errors; None ↦ answer (size_words 0))
+
+errors_words : Service ℤ ℤ → Task Text ✗ Fault
+  errors ⇒
+    size ← 0 @ errors
+    ! size_words size
+
+size_words : ℤ → Text
+  0     ↦ "nothing on stderr"
+  size  ↦ decimal size ⧺ " bytes on stderr"
+
+has_input : Link → Task Bool
+  link ⇒ ⇒ any_ready (keep link.watched (watch, _ ↦ watch = Inputs))
+
+any_ready : List (Watch × Running Source) → Task Bool
+  []                ⇒ ! False
+  (_, running) ∷ _  ⇒ ⇒ ended_within running 0
+
+written_to : Link × Text → Task 𝟙 ✗ Unwritten needs write_pipe
+  link, words ⇒ ⇒ (link.engine ▷ (Some engine ↦ engine.input; None ↦ None)) ▷ (
+      Some pipe ↦ written pipe words;
+      None      ↦ refused NoInput)
+
+written : Pipe × Text → Task 𝟙 ✗ Unwritten needs write_pipe
+  pipe, words ⇒ ⇒ (pipe, bytes (words ⧺ "\n")) @ write_pipe ▷ (✗ why ✗ WriteFailed (explained why))
+
+refused : Unwritten → Task 𝟙 ✗ Unwritten
+  why ⇒ ✗ why
+
+input_closed : Link → Task Link needs close_pipe
+  link ⇒
+    ← (link.engine ▷ (Some engine ↦ engine.input; None ↦ None)) ▷ (
+        Some pipe ↦ closed pipe;
+        None      ↦ answer ())
+    ! link {engine = link.engine ▷ (Some engine ↦ Some (engine {input = None}); None ↦ None)}
+
+closed : Pipe → Task 𝟙 needs close_pipe
+  pipe ⇒ ⇒ pipe @ close_pipe ▷ (✗ _ ↦ ())
+
+exit_awaited : Link → Task Link needs Ending
+  link ⇒ ⇒ link.engine ▷ (Some engine ↦ awaiting_exit link engine; None ↦ answer link)
+
+awaiting_exit : Link × Engine → Task Link needs Ending
+  link, engine ⇒
+    exit ← start (engine.is_killed ▷ (
+        True  ↦ already_gone stopped_words;
+        False ↦ one_exit engine.tree))
+    ! with_watch link Exit exit
+
+engine_killed : Link → Task Link needs Ending
+  link ⇒ ⇒ link.engine ▷ (Some engine ↦ killing link engine; None ↦ answer link)
+
+killing : Link × Engine → Task Link needs Ending
+  link, engine ⇒
+    exits = keep link.watched (watch, _ ↦ watch = Exit)
+    ← all_stopped exits
+    ← killed engine.tree ▷ (_ ↦ (); ✗ _ ↦ ())
+    gone  = link {engine = Some (engine {is_killed = True})}
+    ⇒ exits ▷ ([] ↦ answer gone; _ ↦ exit_awaited gone)
+
+alone : Link → Task Link
+  link ⇒
+    (others, own) = split_when link.watched (watch, _ ↦ watch = Exit ∨ watch = Output)
+    ← all_stopped own
+    ! link {watched = others}
+
+unlinked : Link → Task 𝟙 needs Ending
+  link ⇒
+    ← all_stopped link.watched
+    ⇒ link.engine ▷ (Some engine ↦ let_go engine; None ↦ answer ())
+
+let_go : Engine → Task 𝟙 needs Ending
+  engine ⇒
+    ← engine.is_killed ▷ (True ↦ answer (); False ↦ put_down engine.tree)
+    ⇒ stop engine.drain
+
+put_down : Tree → Task 𝟙 needs Ending
+  tree ⇒ ⇒ killed tree ▷ (_ ↦ (); ✗ _ ↦ ())
+
+all_said : List Event → Task 𝟙 needs say_event
+  []              ⇒ ! ()
+  event ∷ events  ⇒
+    ← event @ say_event
+    ⇒ all_said events

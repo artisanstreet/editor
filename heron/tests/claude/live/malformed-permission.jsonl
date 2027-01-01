@@ -1,0 +1,12 @@
+{"event":{"session":"00000000-0000-4000-8000-00000000c1a0"}}
+{"event":{"model":"claude-haiku-5-5"}}
+{"event":{"mcp_servers":[]}}
+{"event":{"input_accepted":"message"}}
+{"event":{"title":"Creating a file"}}
+{"event":{"item":{"key":"invalid-tool:toolu_malformed","parent":null,"status":"done","kind":{"type":"error","kind":"execution","message":"Claude Bash omitted a valid command"}}}}
+{"event":{"item":{"key":"msg_after:0","parent":null,"status":"running","kind":{"type":"assistant_message","text":"","phase":"commentary"}}}}
+{"event":{"live":{"target":{"text":"msg_after:0"},"text":"The command was refused, so nothing was created.","append":false}}}
+{"event":{"item":{"key":"msg_after:0","parent":null,"status":"done","kind":{"type":"assistant_message","text":"The command was refused, so nothing was created.","phase":"final"}}}}
+{"event":{"usage":{"cache_write":0}}}
+"closes input"
+{"outcome":"done"}

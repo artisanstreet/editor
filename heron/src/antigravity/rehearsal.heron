@@ -1,16 +1,13 @@
 gives rehearsed
 
-use std/data/list (flat_map)
 use std/format/json (Json)
-use std/text/text (lines)
 use antigravity/crew (Doing, Record)
 use antigravity/turn
+use engine/input (Prompt)
+use engine/recording
 use event (Outcome, outcome_json)
 use json as json (at, text_at)
 use replay (Step, steps_json)
-use text/spacing (is_blank)
-
-Entry = Sent Json ⊎ Told {line : Text, frame : Json} ⊎ Gate
 
 Rehearsal = Rehearsal {
     turn : Turn,
@@ -24,8 +21,8 @@ Rehearsal = Rehearsal {
     outcome : Maybe Outcome}
 
 rehearsed : Text → List Json
-  recording ↦
-      begun (entries_in recording) ▷ (start ↦ concluded (played start (4 * #start.script + 40)))
+  recording ↦ begun (keep (entries_in recording) (entry ↦ entry ≠ Began ∧ entry ≠ Ended)) ▷ (start ↦
+      concluded (played start (4 * #start.script + 40)))
 
 begun : List Entry → Rehearsal
   script ↦ opened (order_in script) 0 ▷ (turn, acts ↦
@@ -50,17 +47,6 @@ concluded : Rehearsal → List Json
       ⧺ map (ended.faults ⧺ map ended.script (_ ↦ "a recorded line was never reached")) (fault ↦
           Obj [("fault", Str fault)])
 
-entries_in : Text → List Entry
-  recording ↦ flat_map (keep (lines recording) (line ↦ ¬ is_blank line)) (line ↦
-      parsed line ▷ (entry ↦ (text_at entry "kind", text_at entry "text") ▷ (
-          (Some "in", Some sent)  ↦ [Sent (parsed sent)];
-          (Some "out", Some told) ↦ [Told {line = told, frame = parsed told}];
-          (Some "gate", _)        ↦ [Gate];
-          _                       ↦ [])))
-
-parsed : Text → Json
-  source ↦ json.read source ▷ (✗ _ ↦ Null)
-
 order_in : List Entry → Order
   script ↦ Order {
       version = "0.0.0",
@@ -74,13 +60,6 @@ order_in : List Entry → Order
       gateways = [],
       agent_limit = None,
       first = Prompt {id = "message", words = "Reply with the single word: pong", images = []}}
-
-first_text : List Entry × (Json → Maybe Text) → Maybe Text
-  script, found_in ↦ flat_map script (entry ↦
-          entry
-              ▷ (Sent frame ↦ found_in frame; Told _ frame ↦ found_in frame; Gate ↦ None)
-              ▷ (Some words ↦ [words]; None ↦ []))
-      ▷ (words ∷ _ ↦ Some words; [] ↦ None)
 
 agent_in : List Entry → Record
   script ↦ Record {
@@ -108,7 +87,7 @@ stepped : Rehearsal → Rehearsal
       (_, Sent frame ∷ rest)  ↦ rehearsal {
           script = rest,
           faults = rehearsal.faults ⧺ ["never sent " ⧺ json.written frame]};
-      (_, [])                 ↦ waited rehearsal)
+      _                       ↦ waited rehearsal)
 
 waited : Rehearsal → Rehearsal
   rehearsal ↦ due_time rehearsal.turn ▷ (

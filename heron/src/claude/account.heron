@@ -1,4 +1,4 @@
-gives Account, fresh, resumed, kept_for_next, with_cache, with_context, charged, usage_of
+gives Account, fresh, resuming, resumed, kept_for_next, with_cache, with_context, charged, usage_of
 
 use std/data/list (first, last, sum)
 use claude/frame (Tokens)
@@ -7,6 +7,9 @@ use event (Usage, no_usage)
 Account = Account {usage : Usage, session_cost : F64}
 
 fresh : Account = Account {usage = no_usage, session_cost = 0.0}
+
+resuming : F64 → Account
+  session_cost ↦ fresh {session_cost}
 
 usage_of : Account → Usage
   account ↦ account.usage
@@ -76,6 +79,13 @@ law costed
           Some cost ↦ float_bits cost = float_bits (float (total < before ▷ (
               True  ↦ before + total;
               False ↦ total)));
+          None      ↦ False)
+
+law resuming
+  ∀ before, total : 0‥99. (charged (resuming (float before)) (tokens_of 1) None (Some (float total))
+          None).usage.cost
+      ▷ (
+          Some cost ↦ float_bits cost = float_bits (turn_cost (float before) (float total));
           None      ↦ False)
 
 law charged

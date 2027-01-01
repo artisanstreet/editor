@@ -1,0 +1,574 @@
+gives Run, Order ⊎, Start ⊎, Parcel ⊎, Happening ⊎, Act ⊎, opened, happened, due_time, takes_input
+
+use std/data/list (any, count, last)
+use std/format/json (Json)
+use std/text/text (starts_with)
+use claude/command (compact_argument, native_text)
+use claude/decoder as d
+use claude/door as door
+use claude/frame (Unreadable, control)
+use engine/input (Prompt)
+use event
+use json as json
+use reply (Given)
+use text/spacing (is_blank)
+
+Order = Order {session : Maybe Text, is_titled : Bool, is_woken : Bool, first : Prompt}
+
+Start = Anew d.Decoder ⊎ TakingOver d.Decoder ⊎ Recovering d.Decoder ⊎ NothingParked
+
+Parcel = Parcel {prompt : Prompt, blocks : List Json, interrupts : Bool}
+
+Happening = Launched
+          ⊎ Unlaunched Text
+          ⊎ Loaded Parcel
+          ⊎ Delivered Parcel
+          ⊎ Undelivered Parcel Text
+          ⊎ TitleUnasked
+          ⊎ Heard Text
+          ⊎ Unheard Text
+          ⊎ Silent
+          ⊎ Exited Text Text
+          ⊎ Steered Prompt Bool
+          ⊎ Chosen Text Given
+          ⊎ CancelAsked
+          ⊎ TitleFound (Maybe Text)
+          ⊎ Passed
+
+Act = Launch (Maybe Text)
+    ⊎ Load Parcel
+    ⊎ Deliver Parcel (List Json)
+    ⊎ AskTitle Json
+    ⊎ Respond Json
+    ⊎ Interrupt Json
+    ⊎ Say Event
+    ⊎ CloseInput
+    ⊎ Kill
+    ⊎ Park d.Decoder (List Text)
+    ⊎ FindTitle Text
+    ⊎ End Outcome
+
+Step = Launching
+     ⊎ Delivering
+     ⊎ Driving
+     ⊎ Stopping ℤ
+     ⊎ Reaping {deadline : ℤ, is_cancelled : Bool}
+     ⊎ Titling Outcome
+     ⊎ Over
+
+Run = Run {
+    order : Order,
+    step : Step,
+    decoder : d.Decoder,
+    session : Maybe Text,
+    queue : List Prompt,
+    door : door.Door,
+    has_taken_over : Bool,
+    needs_title : Bool,
+    acts : List Act}
+
+interrupt_grace = 5000
+
+exit_grace = 5000
+
+long_after = 3600000
+
+recovery_words = "Your session ended unexpectedly while it worked in the background, so Artisan resumed it. Background work it was still running has stopped and its results will not arrive. Continue from where you left off; check the current state before repeating anything that may already have finished."
+
+opened : Order × Start → Run × List Act
+  order, start ↦ taken (start ▷ (
+      Anew decoder       ↦ launched
+          ((blank order decoder) {
+              queue = [order.first],
+              needs_title = order.session = None ∧ ¬ order.is_titled});
+      TakingOver decoder ↦ deliver_next
+          ((blank order decoder) {
+              queue = order.is_woken ▷ (True ↦ []; False ↦ [order.first]),
+              has_taken_over = True});
+      Recovering decoder ↦
+          recovering order (d.succeeded decoder) (known_session decoder order.session);
+      NothingParked      ↦ over (blank order d.fresh) Succeeded))
+
+recovering : Order × d.Decoder × Maybe Text → Run
+  order, decoder, session ↦ launched
+      ((blank order decoder) {
+          session,
+          queue = [order.is_woken ▷ (True ↦ recovery order; False ↦ order.first)],
+          needs_title = session = None ∧ ¬ order.is_titled})
+
+blank : Order × d.Decoder → Run
+  order, decoder ↦ Run {
+      order,
+      step = Launching,
+      decoder,
+      session = order.session,
+      queue = [],
+      door = door.Open,
+      has_taken_over = False,
+      needs_title = False,
+      acts = []}
+
+recovery : Order → Prompt
+  order ↦ Prompt {id = order.first.id, words = recovery_words, images = []}
+
+known_session : d.Decoder × Maybe Text → Maybe Text
+  decoder, before ↦ (d.standing decoder).session ▷ (Some id ↦ Some id; None ↦ before)
+
+taken : Run → Run × List Act
+  run ↦ (run {acts = []}, run.acts)
+
+act : Run × List Act → Run
+  run, acts ↦ run {acts = run.acts ⧺ acts}
+
+over : Run × Outcome → Run
+  run, outcome ↦ act (run {step = Over}) [End outcome]
+
+broken : Run × Text → Run
+  run, message ↦ over run (Broken {message, retry = None})
+
+launched : Run → Run
+  run ↦ act (run {step = Launching}) [Launch run.session]
+
+due_time : Run → Maybe ℤ
+  run ↦ run.step ▷ (Stopping deadline ↦ Some deadline; Reaping deadline _ ↦ Some deadline; _ ↦ None)
+
+takes_input : Run → Bool
+  run ↦ run.step = Driving
+
+happened : Run × Happening × ℤ → Run × List Act
+  run, happening, now ↦ taken (told run happening now)
+
+told : Run × Happening × ℤ → Run
+  run, _, _            ↦ run   when run.step = Over
+  run, happening, now  ↦ happening ▷ (
+      Launched               ↦ deliver_next run;
+      Unlaunched why         ↦ broken run ("Claude could not start: " ⧺ why);
+      Loaded parcel          ↦ delivering run parcel;
+      Delivered parcel       ↦ after_delivery (delivered run parcel);
+      Undelivered parcel why ↦ undelivered run parcel.prompt why;
+      TitleUnasked           ↦ run {decoder = d.give_up_title run.decoder};
+      Heard line             ↦ listens run ▷ (True ↦ heard run line; False ↦ run);
+      Unheard why            ↦ listens run ▷ (
+          True  ↦ exchange_failed run ("read Claude output: " ⧺ why);
+          False ↦ run);
+      Silent                 ↦ silent run now;
+      Exited how errors      ↦ exited run how errors;
+      Steered prompt sharply ↦ steered run prompt sharply;
+      Chosen key reply       ↦ listens run ▷ (
+          True  ↦ said run (d.answer run.decoder key reply);
+          False ↦ run);
+      CancelAsked            ↦ cancelled run now;
+      TitleFound title       ↦ titled run title;
+      Passed                 ↦ passed run now)
+
+listens : Run → Bool
+  run ↦ run.step ▷ (Driving ↦ True; Stopping _ ↦ True; _ ↦ False)
+
+deliver_next : Run → Run
+  run ↦ run.queue ▷ (
+      prompt ∷ rest ↦ loading (run {step = Delivering, queue = rest}) prompt False;
+      []            ↦ at_door (title_asked (run {step = Driving, door = door.Open})) door.Replied)
+
+loading : Run × Prompt × Bool → Run
+  run, prompt, interrupts ↦ native_text prompt.words ▷ (
+      ""      ↦ act run [Load (Parcel {prompt, blocks = [], interrupts})];
+      words   ↦ act run [Load
+          (Parcel {
+              prompt,
+              blocks = [Obj [("type", Str "text"), ("text", Str words)]],
+              interrupts})];
+      ✗ usage ↦
+          undelivered run prompt ("expand the command in message " ⧺ prompt.id ⧺ ": " ⧺ usage))
+
+undelivered : Run × Prompt × Text → Run
+  run, prompt, why ↦ run.step ▷ (
+      Delivering ↦ broken run ("Claude did not take the message: " ⧺ why);
+      _          ↦ run {queue = run.queue ⧺ [prompt]})
+
+delivering : Run × Parcel → Run
+  run, parcel ↦ interrupting run parcel.interrupts ▷ (run, requests ↦
+      act run [Deliver parcel (requests ⧺ [user_line parcel])])
+
+interrupting : Run × Bool → Run × List Json
+  run, False  ↦ (run, [])
+  run, True   ↦ d.interrupt run.decoder ▷ (decoder, request ↦ (
+      run {decoder},
+      request ▷ (Some frame ↦ [frame]; None ↦ [])))
+
+user_line : Parcel → Json
+  parcel ↦ Obj [
+      ("type", Str "user"),
+      ("message", Obj [("role", Str "user"), ("content", Arr parcel.blocks)]),
+      ("parent_tool_use_id", Null),
+      ("session_id", Str "")]
+
+delivered : Run × Parcel → Run
+  run, parcel ↦ run {
+          decoder = d.expect_replay run.decoder (Some parcel.prompt.id) (Arr parcel.blocks)}
+      ▷ (run ↦ compact_argument parcel.prompt.words ▷ (
+          Some _ ↦ said run (d.start_compaction run.decoder);
+          None   ↦ run))
+
+after_delivery : Run → Run
+  run ↦ run.step = Delivering ▷ (True ↦ deliver_next run; False ↦ run)
+
+title_asked : Run → Run
+  run ↦ run.needs_title ∧ run.session = None ∧ ¬ is_blank run.order.first.words ▷ (
+      True  ↦ d.ask_title run.decoder run.order.first.words ▷ (decoder, request ↦
+          act (run {decoder}) [AskTitle request]);
+      False ↦ run)
+
+said : Run × (d.Decoder × d.Said) → Run
+  run, (decoder, news) ↦ act (run {decoder})
+      (map news.events (event ↦ Say event) ⧺ map news.replies (frame ↦ Respond frame))
+
+heard : Run × Text → Run
+  run, line ↦ d.hear run.decoder line ▷ (decoder, news ↦ news.unreadable ▷ (
+      Some why ↦ exchange_failed (run {decoder}) ("decode Claude output: " ⧺ unreadable_words why);
+      None     ↦ at_door (said run (decoder, news)) (run.step = Driving ▷ (
+          True  ↦ door.Replied;
+          False ↦ door.Interrupted))))
+
+unreadable_words : Unreadable → Text
+  NoJson         ↦ "decode Claude protocol JSON"
+  NoObject       ↦ "a Claude protocol frame must be an object"
+  NoType         ↦ "a Claude protocol frame is missing its type"
+  NoMessageId    ↦ "a Claude assistant frame is missing its message id"
+  BadBackground  ↦ "read Claude's background task snapshot"
+  BadFallback    ↦ "read Claude's refusal fallback"
+  BadServers     ↦ "read the MCP servers Claude reports"
+  BadProgress    ↦ "read the progress Claude reports for a workflow"
+
+exchange_failed : Run × Text → Run
+  run, why ↦ broken (all_ended (act run [Kill])) ("Claude protocol exchange failed: " ⧺ why)
+
+all_ended : Run → Run
+  run ↦ said run (d.finish run.decoder)
+
+at_door : Run × door.Ending → Run
+  run, ending ↦ d.see_result run.decoder ▷ (decoder, has_result ↦
+      through_door (run {decoder}) (has_result ▷ (
+          True  ↦ door.after_result run.door (session_in decoder) ending;
+          False ↦ door.after_frame run.door (session_in decoder))))
+
+session_in : d.Decoder → door.Session
+  decoder ↦ awaiting (d.standing decoder)
+
+awaiting : d.Standing → door.Session
+  standing ↦ door.Session {
+      is_in_turn = standing.is_in_turn,
+      has_background = standing.has_background,
+      awaited = (standing.is_steering, standing.is_titling) ▷ (
+          (True, _) ↦ door.SteerAwaited;
+          (_, True) ↦ door.TitleAwaited;
+          _         ↦ door.NothingAwaited)}
+
+through_door : Run × door.Door → Run
+  run, next  ↦ run   when next = run.door
+  run, next  ↦ next ▷ (
+      door.Shut   ↦ act (run {door = next}) [CloseInput];
+      door.Parked ↦ parked (run {door = next});
+      _           ↦ run {door = next})
+
+parked : Run → Run
+  run ↦
+      d.take_outcome run.decoder ▷ (decoder, outcome ↦
+      d.next_run decoder ▷ (decoder ↦
+      concluded
+          (act (run {decoder, session = known_session decoder run.session}) [Park decoder
+              (d.standing decoder).live])
+          (outcome ▷ (Some outcome ↦ outcome; None ↦ Succeeded))))
+
+steered : Run × Prompt × Bool → Run
+  run, prompt, sharply  ↦ loading run prompt sharply
+      when run.step = Driving ∧ door.takes_input run.door
+  run, prompt, _        ↦ run {queue = run.queue ⧺ [prompt]}
+
+cancelled : Run × ℤ → Run
+  run, now ↦ run.step ▷ (
+      Driving     ↦ act (run {step = Stopping (now + interrupt_grace)}) [Interrupt
+          (control "artisan-interrupt" [("subtype", Str "interrupt")])];
+      Reaping _ _ ↦
+          act (run {step = Reaping {deadline = now + long_after, is_cancelled = True}}) [Kill];
+      _           ↦ run)
+
+passed : Run × ℤ → Run
+  run, now ↦ run.step ▷ (
+      Stopping _             ↦ act (run {step = Stopping (now + long_after)}) [Kill];
+      Reaping _ is_cancelled ↦
+          act (run {step = Reaping {deadline = now + long_after, is_cancelled}}) [Kill];
+      _                      ↦ run)
+
+silent : Run × ℤ → Run
+  run, now ↦ run {session = known_session run.decoder run.session} ▷ (run ↦ run.step ▷ (
+      Driving    ↦ run {step = Reaping {deadline = now + exit_grace, is_cancelled = False}};
+      Stopping _ ↦ run {step = Reaping {deadline = now, is_cancelled = True}};
+      _          ↦ run))
+
+exited : Run × Text × Text → Run
+  run, how, errors ↦ run.step ▷ (
+      Reaping _ True  ↦ over (all_ended run) Stopped;
+      Reaping _ False ↦ judged (all_ended run) how errors;
+      _               ↦ run)
+
+judged : Run × Text × Text → Run
+  run, how, errors ↦
+      d.take_outcome run.decoder ▷ (decoder, outcome ↦ left (run {decoder}) outcome how errors)
+
+left : Run × Maybe Outcome × Text × Text → Run
+  run, Some Succeeded, _, _  ↦ again run   when run.queue ≠ []
+  run, Some outcome, _, _    ↦ concluded run outcome
+  run, None, _, _            ↦
+      again (run {decoder = d.succeeded run.decoder, queue = recovery run.order ∷ run.queue})
+      when run.has_taken_over ∧ run.order.is_woken
+  run, None, how, errors     ↦ broken run ("Claude " ⧺ how ⧺ " before finishing; " ⧺ errors)
+
+again : Run → Run
+  run ↦ launched (run {has_taken_over = False, door = door.Open})
+
+concluded : Run × Outcome → Run
+  run, outcome ↦ (run.needs_title ∧ ¬ (d.standing run.decoder).is_titled, run.session) ▷ (
+      (True, Some id) ↦ act (run {step = Titling outcome}) [FindTitle id];
+      _               ↦ over run outcome)
+
+titled : Run × Maybe Text → Run
+  run, title ↦ run.step ▷ (
+      Titling outcome ↦
+          over (act run (title ▷ (Some words ↦ [Say (Title words)]; None ↦ []))) outcome;
+      _               ↦ run)
+
+Fault = NoFault ⊎ NoLaunch ⊎ NoDelivery
+
+Played = Played {run : Run, shown : List Text, waiting : List Happening}
+
+story : Text × Fault × List Text → List Text
+  start, fault, lines ↦ (played start fault lines).shown
+
+played : Text × Fault × List Text → Played
+  start, fault, lines ↦ fold lines
+      (opened (order_of start) (start_of start) ▷ (run, acts ↦
+          answered (acted (Played {run, shown = [], waiting = []}) acts fault) fault 9))
+      (before, line ↦ answered (stepped before (happening_in line) fault) fault 9)
+
+stepped : Played × Happening × Fault → Played
+  before, happening, fault ↦ happened before.run happening (due_time before.run ▷ (
+          Some at ↦ at;
+          None    ↦ 0))
+      ▷ (run, acts ↦ acted (before {run}) acts fault)
+
+answered : Played × Fault × ℤ → Played
+  shrinks _, _, room ↦ room
+  before, _, room      ↦ before   when room ≤ 0
+  before, fault, room  ↦ before.waiting ▷ (
+      []               ↦ before;
+      happening ∷ rest ↦
+          answered (stepped (before {waiting = rest}) happening fault) fault (room - 1))
+
+acted : Played × List Act × Fault → Played
+  before, acts, fault ↦ fold acts before (before, act ↦
+      before {shown = before.shown ⧺ [act_shown act], waiting = before.waiting ⧺ answers act fault})
+
+answers : Act × Fault → List Happening
+  Launch _, NoLaunch            ↦ [Unlaunched "gone"]
+  Launch _, _                   ↦ [Launched]
+  Load parcel, _                ↦ [Loaded parcel]
+  Deliver parcel _, NoDelivery  ↦ [Undelivered parcel "shut"]
+  Deliver parcel _, _           ↦ [Delivered parcel]
+  FindTitle _, _                ↦ [TitleFound (Some "found")]
+  _, _                          ↦ []
+
+act_shown : Act → Text
+  Launch None            ↦ "launch"
+  Launch (Some id)       ↦ "launch " ⧺ id
+  Load parcel            ↦ "load " ⧺ parcel.prompt.id
+  Deliver parcel frames  ↦ "deliver " ⧺ parcel.prompt.id ⧺ " in " ⧺ decimal (#frames)
+  AskTitle _             ↦ "ask title"
+  Respond _              ↦ "reply"
+  Interrupt _            ↦ "interrupt"
+  Say said               ↦ "say " ⧺ json.written (event_json said)
+  CloseInput             ↦ "close input"
+  Kill                   ↦ "kill"
+  Park _ live            ↦ "park " ⧺ decimal (#live)
+  FindTitle id           ↦ "find title " ⧺ id
+  End outcome            ↦ "end " ⧺ json.written (outcome_json outcome)
+
+order_of : Text → Order
+  start ↦ Order {
+      session = (start = "new" ▷ (True ↦ None; False ↦ Some "s")),
+      is_titled = False,
+      is_woken = any ["wakes", "wakes lost", "wakes none"] (woken ↦ woken = start),
+      first = Prompt {
+          id = "a",
+          words = (start = "bare" ▷ (True ↦ "/ultracode"; False ↦ "go")),
+          images = []}}
+
+start_of : Text → Start
+  start ↦ start ▷ (
+      "takes over" ↦ TakingOver waiting_on_work;
+      "wakes"      ↦ TakingOver waiting_on_work;
+      "wakes lost" ↦ Recovering waiting_on_work;
+      "lost"       ↦ Recovering waiting_on_work;
+      "wakes none" ↦ NothingParked;
+      _            ↦ Anew d.fresh)
+
+waiting_on_work : d.Decoder = d.hear d.fresh (frame_in "works") ▷ (decoder, _ ↦ decoder)
+
+happening_in : Text → Happening
+  line ↦ line ▷ (
+      "steer"  ↦ Steered (Prompt {id = "b", words = "more", images = []}) False;
+      "sharp"  ↦ Steered (Prompt {id = "b", words = "more", images = []}) True;
+      "cancel" ↦ CancelAsked;
+      "silent" ↦ Silent;
+      "exited" ↦ Exited "exited with code 1" "nothing on stderr";
+      "late"   ↦ Passed;
+      "unread" ↦ Unheard "gone";
+      _        ↦ Heard (frame_in line))
+
+frame_in : Text → Text
+  line ↦ line ▷ (
+      "starts" ↦ "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"n\"}";
+      "works"  ↦ "{\"type\":\"system\",\"subtype\":\"background_tasks_changed\",\"tasks\":[{\"task_id\":\"k\"}]}";
+      "idle"   ↦ "{\"type\":\"system\",\"subtype\":\"background_tasks_changed\",\"tasks\":[]}";
+      "reads"  ↦ "{\"type\":\"user\",\"isReplay\":true,\"message\":{\"content\":\"go\"}}";
+      "titles" ↦ "{\"type\":\"control_response\",\"response\":{\"request_id\":\"artisan-title\",\"response\":{\"title\":\"t\"}}}";
+      "result" ↦ "{\"type\":\"result\",\"subtype\":\"success\",\"usage\":{}}";
+      "fails"  ↦ "{\"type\":\"result\",\"subtype\":\"error\",\"is_error\":true,\"result\":\"no\",\"usage\":{}}";
+      _        ↦ line)
+
+test story from "crates/forge-engines/src/claude.rs"
+  ("new", NoFault, ["reads", "starts", "titles", "result", "silent", "exited"])    ↦ [
+      "launch", "load a", "deliver a in 1", "ask title", "say {\"input_accepted\":\"a\"}",
+      "say {\"session\":\"n\"}", "say {\"mcp_servers\":[]}", "say {\"title\":\"t\"}",
+      "say {\"usage\":{\"cache_write\":0}}", "close input", "end \"done\""]
+  ("new", NoFault, ["starts", "reads", "result", "titles", "silent", "exited"])    ↦ [
+      "launch", "load a", "deliver a in 1", "ask title", "say {\"session\":\"n\"}",
+      "say {\"mcp_servers\":[]}", "say {\"input_accepted\":\"a\"}",
+      "say {\"usage\":{\"cache_write\":0}}", "say {\"title\":\"t\"}", "close input", "end \"done\""]
+  ("resumes", NoFault, ["reads", "result", "silent", "exited"])                    ↦ [
+      "launch s", "load a", "deliver a in 1", "say {\"input_accepted\":\"a\"}",
+      "say {\"usage\":{\"cache_write\":0}}", "close input", "end \"done\""]
+  ("resumes", NoFault, ["reads", "fails", "silent", "exited"])                     ↦ [
+      "launch s", "load a", "deliver a in 1", "say {\"input_accepted\":\"a\"}",
+      "say {\"usage\":{\"cache_write\":0}}",
+      "say {\"item\":{\"key\":\"error-1\",\"parent\":null,\"status\":\"done\",\"kind\":{\"type\":\"error\",\"kind\":\"api\",\"message\":\"no\"}}}",
+      "close input", "end {\"failed\":{\"message\":\"no\",\"retry\":null}}"]
+  ("bare", NoFault, [])  ↦ [
+      "launch s",
+      "end {\"failed\":{\"message\":\"Claude did not take the message: expand the command in message a: Usage: /ultracode <prompt>\",\"retry\":null}}"]
+  ("resumes", NoLaunch, [])  ↦
+      ["launch s", "end {\"failed\":{\"message\":\"Claude could not start: gone\",\"retry\":null}}"]
+  ("resumes", NoDelivery, [])  ↦ [
+      "launch s", "load a", "deliver a in 1",
+      "end {\"failed\":{\"message\":\"Claude did not take the message: shut\",\"retry\":null}}"]
+  ("resumes", NoFault, ["reads", "steer", "result", "reads", "result", "silent", "exited"])  ↦ [
+      "launch s", "load a", "deliver a in 1", "say {\"input_accepted\":\"a\"}", "load b",
+      "deliver b in 1", "say {\"usage\":{\"cache_write\":0}}", "say {\"input_accepted\":\"b\"}",
+      "say {\"usage\":{\"cache_write\":0}}", "close input", "end \"done\""]
+  (
+      "resumes",
+      NoFault,
+      ["reads", "result", "steer", "silent", "exited", "reads", "result", "silent", "exited"])  ↦ [
+      "launch s", "load a", "deliver a in 1", "say {\"input_accepted\":\"a\"}",
+      "say {\"usage\":{\"cache_write\":0}}", "close input", "launch s", "load b", "deliver b in 1",
+      "say {\"input_accepted\":\"b\"}", "say {\"usage\":{\"cache_write\":0}}", "close input",
+      "end \"done\""]
+  ("resumes", NoFault, ["reads", "fails", "steer", "silent", "exited"])            ↦ [
+      "launch s", "load a", "deliver a in 1", "say {\"input_accepted\":\"a\"}",
+      "say {\"usage\":{\"cache_write\":0}}",
+      "say {\"item\":{\"key\":\"error-1\",\"parent\":null,\"status\":\"done\",\"kind\":{\"type\":\"error\",\"kind\":\"api\",\"message\":\"no\"}}}",
+      "close input", "end {\"failed\":{\"message\":\"no\",\"retry\":null}}"]
+  ("resumes", NoFault, ["starts", "silent", "exited"])                             ↦ [
+      "launch s", "load a", "deliver a in 1", "say {\"session\":\"n\"}", "say {\"mcp_servers\":[]}",
+      "end {\"failed\":{\"message\":\"Claude exited with code 1 before finishing; nothing on stderr\",\"retry\":null}}"]
+  ("resumes", NoFault, ["reads", "silent", "late", "exited"])                      ↦ [
+      "launch s", "load a", "deliver a in 1", "say {\"input_accepted\":\"a\"}", "kill",
+      "end {\"failed\":{\"message\":\"Claude exited with code 1 before finishing; nothing on stderr\",\"retry\":null}}"]
+  ("resumes", NoFault, ["reads", "result", "silent", "cancel", "exited"])          ↦ [
+      "launch s", "load a", "deliver a in 1", "say {\"input_accepted\":\"a\"}",
+      "say {\"usage\":{\"cache_write\":0}}", "close input", "kill", "end \"cancelled\""]
+  ("resumes", NoFault, ["reads", "cancel", "result", "silent", "exited"])          ↦ [
+      "launch s", "load a", "deliver a in 1", "say {\"input_accepted\":\"a\"}", "interrupt",
+      "say {\"usage\":{\"cache_write\":0}}", "close input", "end \"cancelled\""]
+  ("resumes", NoFault, ["reads", "cancel", "late", "silent", "late", "exited"])    ↦ [
+      "launch s", "load a", "deliver a in 1", "say {\"input_accepted\":\"a\"}", "interrupt", "kill",
+      "kill", "end \"cancelled\""]
+  ("resumes", NoFault, ["reads", "unread"])  ↦ [
+      "launch s", "load a", "deliver a in 1", "say {\"input_accepted\":\"a\"}", "kill",
+      "end {\"failed\":{\"message\":\"Claude protocol exchange failed: read Claude output: gone\",\"retry\":null}}"]
+  ("resumes", NoFault, ["reads", "{"])  ↦ [
+      "launch s", "load a", "deliver a in 1", "say {\"input_accepted\":\"a\"}", "kill",
+      "end {\"failed\":{\"message\":\"Claude protocol exchange failed: decode Claude output: decode Claude protocol JSON\",\"retry\":null}}"]
+  ("resumes", NoFault, ["reads", "works", "result"])                               ↦ [
+      "launch s", "load a", "deliver a in 1", "say {\"input_accepted\":\"a\"}",
+      "say {\"usage\":{\"cache_write\":0}}", "park 0", "end \"done\""]
+  ("new", NoFault, ["starts", "reads", "works", "result"])                         ↦ [
+      "launch", "load a", "deliver a in 1", "ask title", "say {\"session\":\"n\"}",
+      "say {\"mcp_servers\":[]}", "say {\"input_accepted\":\"a\"}",
+      "say {\"usage\":{\"cache_write\":0}}", "park 0", "find title n", "say {\"title\":\"found\"}",
+      "end \"done\""]
+  ("takes over", NoFault, ["reads", "idle", "result", "silent", "exited"])         ↦ [
+      "load a", "deliver a in 1", "say {\"input_accepted\":\"a\"}",
+      "say {\"usage\":{\"cache_write\":0}}", "close input", "end \"done\""]
+  ("wakes", NoFault, ["result"])  ↦
+      ["say {\"usage\":{\"cache_write\":0}}", "park 0", "end \"done\""]
+  ("wakes", NoFault, ["idle", "result", "silent", "exited"])                       ↦
+      ["say {\"usage\":{\"cache_write\":0}}", "close input", "end \"done\""]
+  ("wakes", NoFault, ["silent", "exited", "reads", "result", "silent", "exited"])  ↦ [
+      "launch s", "load a", "deliver a in 1", "say {\"input_accepted\":\"a\"}",
+      "say {\"usage\":{\"cache_write\":0}}", "close input", "end \"done\""]
+  ("takes over", NoFault, ["silent", "exited"])  ↦ [
+      "load a", "deliver a in 1",
+      "end {\"failed\":{\"message\":\"Claude exited with code 1 before finishing; nothing on stderr\",\"retry\":null}}"]
+  ("wakes lost", NoFault, ["reads", "result", "silent", "exited"])                 ↦ [
+      "launch s", "load a", "deliver a in 1", "say {\"input_accepted\":\"a\"}",
+      "say {\"usage\":{\"cache_write\":0}}", "close input", "end \"done\""]
+  ("lost", NoFault, ["reads", "result", "silent", "exited"])                       ↦ [
+      "launch s", "load a", "deliver a in 1", "say {\"input_accepted\":\"a\"}",
+      "say {\"usage\":{\"cache_write\":0}}", "close input", "end \"done\""]
+  ("wakes none", NoFault, [])  ↦ ["end \"done\""]
+
+law story
+  ∀ start : 0‥6, lines : List (0‥13).
+      ends_once (story (start_name start) NoFault (map lines line_name))
+  ∀ start : 0‥6, lines : List (0‥13).
+      writes_while_open (story (start_name start) NoFault (map lines line_name)) = True
+
+ends_once : List Text → Bool
+  shown ↦ count shown is_end ≤ 1
+      ∧ (count shown is_end = 0 ∨ (last shown ▷ (Some act ↦ is_end act; None ↦ False)))
+
+is_end : Text → Bool
+  act ↦ starts_with act "end "
+
+writes_while_open : List Text → Bool
+  shown ↦ fold shown (True, True) ((is_open, is_right), act ↦ act ▷ (
+          "close input" ↦ (False, is_right);
+          _             ↦ starts_with act "launch" ▷ (
+              True  ↦ (True, is_right);
+              False ↦ (is_open, is_right ∧ (is_open ∨ ¬ starts_with act "deliver ")))))
+      ▷ (_, is_right ↦ is_right)
+
+start_name : 0‥6 → Text
+  0  ↦ "new"
+  1  ↦ "resumes"
+  2  ↦ "takes over"
+  3  ↦ "wakes"
+  4  ↦ "wakes lost"
+  5  ↦ "lost"
+  _  ↦ "wakes none"
+
+line_name : 0‥13 → Text
+  0   ↦ "steer"
+  1   ↦ "sharp"
+  2   ↦ "cancel"
+  3   ↦ "silent"
+  4   ↦ "exited"
+  5   ↦ "late"
+  6   ↦ "unread"
+  7   ↦ "starts"
+  8   ↦ "works"
+  9   ↦ "idle"
+  10  ↦ "reads"
+  11  ↦ "titles"
+  12  ↦ "result"
+  _   ↦ "fails"
