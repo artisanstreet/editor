@@ -1,0 +1,324 @@
+gives Preferences ⊎, preferences, Conversation ⊎, conversations, Activation ⊎, activation,
+    Observation ⊎, observed_changes, recent_messages, observation_threads, workers, repair_checks,
+    spoken_summary, Resumed ⊎, resumed, Speaker ⊎, Excerpt ⊎, history, IncidentTarget ⊎,
+    incident_target, has_active_threads, reminder_delivered, Checkpoint ⊎, checkpoint_of,
+    checkpoint_saved
+
+use std/data/list (find_first, sorted_by, take, try_map, unique_by)
+use std/database/sqlite (Plan, checked_query)
+use std/format/json (Json)
+use std/number/integer (larger, smaller)
+use sqlite (DbError, SQLite)
+use api/engine (EngineId, enabled_setting, engines)
+use api/failure (Failure, internal)
+use api/setting (is_on, switch_in)
+use api/thread (Config, Project, StoredItem, Thread, config_from)
+use content (Content)
+use daemon/board (
+    Board, Condition, Source, Watch, board_json, reminder_id, reset_after, without_watch)
+use daemon/profile (Profile, checked_profile, conversation, is_quiet, profile_from)
+use item (Kind, Status)
+use json (written)
+use store/children (delegated_agents)
+use store/content (body_of, read_range)
+use store/items (item_of_row)
+use store/ledger (board_known, board_saved, enabled_key, profile_key, profile_known)
+use store/parts (content_bytes)
+use store/records (found_body, found_project, project_in, thread_in)
+use store/recording (daemon_posted)
+use store/rows (
+    BodyRow, DaemonConversationsRow, DaemonPreferencesRow, DaemonStartRow, FoundRow, IdBodyRow,
+    ItemRow, SpokenRow)
+use store/settings (Known, readable, switch_state)
+use store/tx (Halt, Tx, as_it_is, asked, done, first_of, given_back, granted, time_of)
+use table (entry_at)
+use text/spacing (cut_to_bytes)
+use text/summary (compact)
+use wire
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/daemon/active.sql" as active_threads
+use sqlite "store/sql/daemon/changes.sql" as change_rows
+use sqlite "store/sql/daemon/checkpoint.sql" as checkpoint_row
+use sqlite "store/sql/daemon/conversations.sql" as conversation_rows
+use sqlite "store/sql/daemon/incident_target.sql" as incident_row
+use sqlite "store/sql/daemon/observation_threads.sql" as observed_threads
+use sqlite "store/sql/daemon/preferences.sql" as preference_rows
+use sqlite "store/sql/daemon/recent.sql" as recent_rows
+use sqlite "store/sql/daemon/repair_checks.sql" as check_rows
+use sqlite "store/sql/daemon/replace.sql" as replace_checkpoint
+use sqlite "store/sql/daemon/start.sql" as start_row
+use sqlite "store/sql/daemon/updates.sql" as update_rows
+use sqlite "store/sql/daemon/working.sql" as working_rows
+
+Preferences = Preferences {
+    profile : Profile,
+    revision : ℤ,
+    default_model : Maybe Config,
+    engines : List EngineId}
+
+Conversation = Unopened {name : Text} ⊎ Opened {last_message : Maybe ℤ}
+
+Activation = Activation {since : ℤ, profile : Profile}
+
+Observation = Observation {item : StoredItem, input_cutoff : ℤ}
+
+Resumed = Resumed {updates : List (Text × Text), workers : List StoredItem}
+
+Speaker = User ⊎ Assistant
+
+Excerpt = Excerpt {id : Text, speaker : Speaker, is_truncated : Bool, text : Text}
+
+IncidentTarget = Handled ⊎ Gone ⊎ Reachable Project
+
+Checkpoint = Checkpoint {source : Source, text : Text, written : ℤ}
+
+Telling = Telling {reset : ℤ, covered : Maybe ℤ, remaining : ℤ, overlap : ℤ, told : List Excerpt}
+
+memories_key = "memories"
+
+default_model_key = "default_engine_config"
+
+summary_bytes = 700
+
+page_rows = 64
+
+most_workers = 8
+
+history_bytes = 24000
+
+excerpt_bytes = 4000
+
+found_setting : List DaemonPreferencesRow × Text → Maybe DaemonPreferencesRow
+  rows, key ↦ find_first rows (row ↦ row.key = key)
+
+preferences : Tx → Task (Tx × Preferences) ✗ DbError ⊎ Halt needs SQLite
+  tx ⇒
+    keys       =
+        map engines enabled_setting ⧺ [enabled_key, profile_key, memories_key, default_model_key]
+    (tx, rows) ← asked tx (preference_rows (written (Arr (map keys (key ↦ Str key)))))
+    ⇒ granted tx (_ ↦ preferences_in rows)
+
+preferences_in : List DaemonPreferencesRow → Preferences ✗ Failure
+  rows ↦ Preferences {
+      profile = profile_from (value_in rows profile_key),
+      revision =
+          fold (map [enabled_key, profile_key, memories_key] (key ↦ seq_in rows key)) 0 larger,
+      default_model = value_in rows default_model_key ▷ (
+          Some value ↦ Some
+              (config_from value ▷ (✗ Unfit _ why ✗ internal ("decode the default model: " ⧺ why)));
+          None       ↦ None),
+      engines = map (keep (try_map engines (engine ↦ engine_state rows engine)) (_, on ↦ on))
+          (engine, _ ↦ engine)}
+
+engine_state : List DaemonPreferencesRow × EngineId → EngineId × Bool ✗ Failure
+  rows, engine ↦
+      (engine, is_on (switch_in (enabled_setting engine) (value_in rows (enabled_setting engine))))
+
+seq_in : List DaemonPreferencesRow × Text → ℤ
+  rows, key ↦ found_setting rows key ▷ (Some row ↦ row.seq; None ↦ 0)
+
+value_in : List DaemonPreferencesRow × Text → Maybe Json ✗ Failure
+  rows, key ↦ found_setting rows key ▷ (Some row ↦ Some (readable row.value); None ↦ None)
+
+conversations : Tx → Task (Tx × List (Text × Conversation)) ✗ DbError ⊎ Halt needs SQLite
+  tx ⇒
+    (tx, rows) ← asked tx conversation_rows
+    ! (tx, map rows conversation_in)
+
+conversation_in : DaemonConversationsRow → Text × Conversation
+  row ↦ (
+      row.id,
+      row.is_new ▷ (
+          True  ↦ Unopened (row.name ▷ (Some name ↦ name; None ↦ ""));
+          False ↦ Opened row.spoken_at))
+
+activation : Tx × Maybe ℤ → Task (Tx × Maybe Activation) ✗ DbError ⊎ Halt needs SQLite
+  tx, expected ⇒
+    (tx, found) ← first_of tx (start_row enabled_key profile_key expected)
+    ⇒ granted tx (_ ↦ found ▷ (Some row ↦ Some (Activation row.seq (profile_in row)); None ↦ None))
+
+profile_in : DaemonStartRow → Profile ✗ Failure
+  row ↦ row.profile ▷ (
+      Some body ↦ checked_profile (profile_from (Some (readable body)));
+      None      ↦ profile_from None)
+
+observation_in : SpokenRow → Observation ✗ Failure
+  row ↦ Observation (item_of_row (ItemRow row.body row.id row.thread_id row.position)) row.spoken_at
+
+observed_changes : Tx × ℤ × ℤ → Task (Tx × (List Observation × ℤ)) ✗ DbError ⊎ Halt needs SQLite
+  tx, after, through ⇒
+    (tx, rows)  ← asked tx (change_rows after through page_rows)
+    (tx, items) ← granted tx (_ ↦ try_map rows observation_in)
+    ! (tx, (items, reverse items ▷ (last ∷ _ ↦ last.item.seq when #items = page_rows; _ ↦ through)))
+
+recent_messages : Tx × Text × ℤ × ℤ → Task (Tx × List Observation) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, before, limit ⇒
+    (tx, rows) ← asked tx (recent_rows thread (smaller before (2^63 - 1)) limit)
+    ⇒ granted tx (_ ↦ try_map rows observation_in)
+
+observation_threads : Tx × List Observation → Task (Tx × List (Text × Thread)) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, []    ⇒ ! (tx, [])
+  tx, seen  ⇒
+    ids        = unique_by (map seen (one ↦ one.item.thread_id)) (id ↦ id)
+    (tx, rows) ← asked tx (observed_threads (written (Arr (map ids (id ↦ Str id)))))
+    ⇒ granted tx (_ ↦ try_map rows named_thread)
+
+named_thread : IdBodyRow → Text × Thread ✗ Failure
+  row ↦ (row.id, thread_in row.body)
+
+workers : Tx × Text → Task (Tx × List StoredItem) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread ⇒
+    (tx, rows)      ← asked tx (working_rows thread)
+    (tx, items)     ← granted tx (_ ↦ try_map rows item_of_row)
+    (tx, delegated) ← delegated_agents tx thread
+    ! (tx, take (sorted_by (items ⧺ map delegated (_, item ↦ item)) comes_before) most_workers)
+
+comes_before : StoredItem × StoredItem → Bool
+  a, b ↦ (a.status = AwaitingUser) = (b.status = AwaitingUser) ▷ (
+      True  ↦ a.position ≥ b.position;
+      False ↦ a.status = AwaitingUser)
+
+repair_checks : Tx × Text → Task (Tx × List StoredItem) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread ⇒
+    (tx, rows) ← asked tx (check_rows thread)
+    ⇒ granted tx (_ ↦ try_map rows item_of_row)
+
+spoken_summary : Tx × Content → Task (Tx × Text) ✗ DbError ⊎ Halt needs SQLite
+  tx, body ⇒
+    (tx, words) ← body_of tx body
+    ! (tx, compact words summary_bytes)
+
+resumed : Tx × Text × ℤ × ℤ → Task (Tx × Resumed) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, after, before ⇒
+    (tx, rows)     ← asked tx (update_rows thread after before)
+    (tx, messages) ← granted tx (_ ↦ try_map (reverse rows) item_of_row)
+    (tx, updates)  ← each_summary tx messages []
+    (tx, working)  ← workers tx thread
+    ! (tx, Resumed updates working)
+
+each_summary : Tx × List StoredItem × List (Text × Text) → Task (Tx × List (Text × Text))
+    ✗ DbError ⊎ Halt needs SQLite
+  tx, [], told           ⇒ ! (tx, reverse told)
+  tx, item ∷ rest, told  ⇒
+    (tx, words) ← spoken_summary tx (words_in item)
+    ⇒ each_summary tx rest ((item.id, words) ∷ told)
+
+words_in : StoredItem → Content
+  item ↦ item.kind ▷ (Message {text = body} ↦ body; UserMessage {text = body} ↦ body; _ ↦ Inline "")
+
+history : Tx × Text × ℤ × ℤ × ℤ × Maybe ℤ → Task (Tx × List Excerpt) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, before, reset, count, covered ⇒
+    (tx, seen) ← recent_messages tx thread before count
+    ⇒ each_excerpt tx seen (Telling reset covered history_bytes 4 [])
+
+each_excerpt : Tx × List Observation × Telling → Task (Tx × List Excerpt) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, [], telling  ⇒ ! (tx, telling.told)
+  tx, one ∷ _, telling
+      when telling.remaining = 0 ∨ one.item.seq ≤ telling.reset ⇒ ! (tx, telling.told)
+  tx, one ∷ rest, telling   when one.input_cutoff ≤ telling.reset ⇒
+    ⇒ each_excerpt tx rest telling
+  tx, one ∷ rest, telling   when is_covered one telling ⇒
+    chosen = telling.overlap ▷ (
+        0    ↦ given_back tx telling.told;
+        left ↦ excerpt_added tx one rest
+            (telling {overlap = left - 1, remaining = smaller telling.remaining excerpt_bytes}))
+    ⇒ chosen
+  tx, one ∷ rest, telling ⇒ ⇒ excerpt_added tx one rest telling
+
+is_covered : Observation × Telling → Bool
+  one, telling ↦ telling.covered ▷ (Some through ↦ one.item.seq ≤ through; None ↦ False)
+
+excerpt_added : Tx × Observation × List Observation × Telling → Task (Tx × List Excerpt)
+    ✗ DbError ⊎ Halt needs SQLite
+  tx, one, rest, telling ⇒
+    body        = words_in one.item
+    (tx, words) ← excerpt_of tx body (smaller telling.remaining excerpt_bytes)
+    ⇒ each_excerpt tx rest
+        (telling {
+            remaining = telling.remaining - #bytes words,
+            told = Excerpt {
+                    id = one.item.id,
+                    speaker = one.item.kind ▷ (UserMessage {text = _} ↦ User; _ ↦ Assistant),
+                    is_truncated = #bytes words ≠ content_bytes body,
+                    text = words} ∷ telling.told})
+
+excerpt_of : Tx × Content × ℤ → Task (Tx × Text) ✗ DbError ⊎ Halt needs SQLite
+  tx, Inline body, limit     ⇒ ! (tx, cut_to_bytes body limit)
+  tx, Elided shown _, limit  ⇒ ! (tx, cut_to_bytes shown limit)
+  tx, Stored source, limit   ⇒
+    (tx, range) ← read_range tx source.id source.bytes 0 limit
+    ! (tx, range.text)
+
+incident_target : Tx × Text × Text → Task (Tx × IncidentTarget) ✗ DbError ⊎ Halt needs SQLite
+  tx, project, item ⇒
+    (tx, found) ← found_body tx (incident_row project item) project_in
+    ! (
+        tx,
+        found ▷ (
+            Some known ↦ known.is_removed ▷ (True ↦ Gone; False ↦ Reachable known);
+            None       ↦ Handled))
+
+has_active_threads : Tx × Text → Task (Tx × Bool) ✗ DbError ⊎ Halt needs SQLite
+  tx, project ⇒
+    (tx, found) ← first_of tx (active_threads project)
+    ! (tx, found ▷ (Some (FoundRow active) ↦ active; None ↦ False))
+
+reminder_delivered : Tx × Text × Watch → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, id, watch ⇒
+    (tx, now) = time_of tx
+    (tx, on)  ← switch_state tx enabled_key
+    chosen    = on ∧ is_due watch now ▷ (True ↦ unless_dropped tx id watch now; False ↦ as_it_is tx)
+    ⇒ chosen
+
+is_due : Watch × ℤ → Bool
+  watch, now ↦ watch.condition ▷ (Reminder at ↦ at ≤ now; _ ↦ False)
+
+unless_dropped : Tx × Text × Watch × ℤ → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, id, watch, now ⇒
+    (tx, held)     ← board_known tx
+    (board, known) = held
+    (tx, project)  ← found_project tx watch.project
+    (tx, profile)  ← profile_known tx
+    chosen         = entry_at board.watches id = Some watch
+            ∧ (project ▷ (Some one ↦ ¬ one.is_removed; None ↦ False))
+            ∧ ¬ is_quiet profile watch.project now
+        ▷ (True ↦ reminded tx id watch board known; False ↦ as_it_is tx)
+    ⇒ chosen
+
+reminded : Tx × Text × Watch × Board × Maybe Known → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, id, watch, board, known ⇒
+    (tx, _)   ← daemon_posted tx (conversation watch.project) (reminder_id id) None watch.purpose
+    (left, _) = without_watch board id
+    ⇒ board_saved tx left known
+
+checkpoint_styles : Text → Style
+  _ ↦ plain_style
+
+checkpoint_of : Tx × Text → Task (Tx × Maybe Checkpoint) ✗ DbError ⊎ Halt needs SQLite
+  tx, project ⇒ ⇒ found_body tx (checkpoint_row project) checkpoint_in
+
+checkpoint_in : Text → Checkpoint ✗ Failure
+  body ↦ decoded_text body shape checkpoint_styles
+      ▷ (✗ Unfit _ why ✗ internal ("decode a checkpoint: " ⧺ why))
+
+checkpoint_saved : Tx × Text × Checkpoint → Task (Tx × Bool) ✗ DbError ⊎ Halt needs SQLite
+  tx, project, fresh ⇒
+    (tx, held) ← board_known tx
+    (board, _) = held
+    (tx, old)  ← checkpoint_of tx project
+    is_newest  = (entry_at board.recent project ▷ (
+            Some entry ↦ entry.source = fresh.source;
+            None       ↦ False))
+        ∧ reset_after board project < fresh.source.seq
+        ∧ (old ▷ (Some kept ↦ kept.source.seq < fresh.source.seq; None ↦ True))
+    tx         ← is_newest ▷ (
+        True  ↦ done tx
+            (replace_checkpoint project fresh.source.seq
+                (encoded_text fresh shape checkpoint_styles));
+        False ↦ as_it_is tx)
+    ! (tx, is_newest)

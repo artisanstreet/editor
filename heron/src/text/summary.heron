@@ -1,0 +1,40 @@
+gives compact
+
+use std/text/text (characters)
+use text/spacing (is_space)
+
+Word = Between ⊎ Inside {previous : ℤ}
+
+Summary = Summary {kept : List Char, size : ℤ, word : Word}
+
+compact : Text × ℤ → Text
+  body, limit ↦ folded_words (characters body) (Summary [] 0 Between) limit
+
+folded_words : List Char × Summary × ℤ → Text
+  [], summary, _            ↦ told_back summary.kept
+  c ∷ rest, summary, limit  ↦ folded_words rest (summary {word = Between}) limit   when is_space c
+  c ∷ rest, summary, limit  ↦ size > limit ∨ previous = 0 ∧ size = limit ▷ (
+      True  ↦ told_back (cut_back (c ∷ kept) size (previous = 0 ▷ (True ↦ limit; False ↦ previous)))
+          ⧺ "…";
+      False ↦ folded_words rest (Summary (c ∷ kept) size (Inside previous)) limit)
+      where previous = summary.word ▷ (Inside at ↦ at; Between ↦ summary.size),
+            is_apart = summary.word = Between ∧ summary.size > 0,
+            kept     = is_apart ▷ (True ↦ ' ' ∷ summary.kept; False ↦ summary.kept),
+            size     = summary.size + (is_apart ▷ (True ↦ 1; False ↦ 0)) + width c
+
+width : Char → ℤ
+  c ↦ #bytes (text c)
+
+cut_back : List Char × ℤ × ℤ → List Char
+  c ∷ rest, size, limit  ↦ cut_back rest (size - width c) limit   when size > limit
+  kept, _, _             ↦ kept
+
+told_back : List Char → Text
+  kept ↦ join (map (reverse kept) text) ""
+
+test compact from "forge-store, daemon/summary.rs"
+  ("  one\n two ", 700)  ↦ "one two"
+  ("one two three", 9)   ↦ "one two…"
+  ("abcdef", 4)          ↦ "abcd…"
+  ("abcd", 4)            ↦ "abcd…"
+  ("åb cd", 2)           ↦ "å…"
