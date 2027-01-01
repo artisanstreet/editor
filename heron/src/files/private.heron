@@ -1,0 +1,78 @@
+gives Storing, stored, stored_in_home, made_private, only_owner, folder_only_owner
+
+use std/encoding/hex (to_hex)
+use std/system/entropy
+use std/system/file (
+    Access, Kind, OpenFile, close_file, file_facts, link_facts, link_target, make_folder, open_at,
+    real_path, rename, set_mode, sync, working_folder, write_at)
+use std/system/path (folder_of)
+use trouble (reason)
+
+ports Storing = Staging, link_facts, link_target, working_folder
+ports Staging =
+    make_folder, file_facts, set_mode, entropy, open_at, write_at, sync, close_file, rename, remove
+
+only_owner = 384
+
+folder_only_owner = 448
+
+stored_in_home : Text × Text × Array Byte × (0‥0xfff) → Task 𝟙 ✗ Text needs Storing
+  home, relative, content, mode ⇒
+    path ← destination (home ⧺ "/" ⧺ relative)
+    ⇒ stored path content mode
+
+destination : Text → Task Text ✗ Text needs link_facts, link_target, working_folder
+  path ⇒
+    kind ← path @ link_facts ▷ (facts ↦ Some facts.kind; ✗ _ ↦ None)
+    ⇒ kind ▷ (
+        Some Link   ↦ followed path;
+        Some Folder ↦
+            refused (path ⧺ " is a folder, so it is left alone rather than replaced by a file");
+        _           ↦ answer path)
+
+followed : Text → Task Text ✗ Text needs link_target, working_folder
+  path ⇒ ⇒ real_path path ▷ (✗ why ✗ "follow the link " ⧺ path ⧺ ": " ⧺ reason why)
+
+refused : ∀ A. Text → Task A ✗ Text
+  why ⇒ ✗ why
+
+stored : Text × Array Byte × (0‥0xfff) → Task 𝟙 ✗ Text needs Staging
+  path, content, mode ⇒ ⇒ staged path content mode ▷ (✗ why ✗ "store " ⧺ path ⧺ ": " ⧺ reason why)
+
+staged : Text × Array Byte × (0‥0xfff) → Task 𝟙 ✗ FileError needs Staging
+  path, content, mode ⇒
+    ← made_private (folder_of path)
+    name    ← 8 @ entropy
+    waiting = folder_of path ⧺ "/.artisan-" ⧺ to_hex name ⧺ ".tmp"
+    file    ← (waiting, Only) @ open_at
+    ← filled file waiting path content mode ▷ (✗ why ⇒ given_up waiting why)
+    ! ()
+
+filled : OpenFile × Text × Text × Array Byte × (0‥0xfff) → Task 𝟙 ✗ FileError needs Staging
+  file, waiting, path, content, mode ⇒
+    ← written file waiting content mode
+    ⇒ (waiting, path) @ rename
+
+written : OpenFile × Text × Array Byte × (0‥0xfff) → Task 𝟙 ✗ FileError needs Staging
+  file, waiting, content, mode ⇒
+    ← (waiting, mode) @ set_mode
+    ← (file, 0, content) @ write_at
+    ← file @ sync
+    ⇒ file @ close_file
+
+given_up : Text × FileError → Task 𝟙 ✗ FileError needs remove
+  waiting, why ⇒
+    ← waiting @ remove ▷ (✗ _ ↦ ())
+    ✗ why
+
+made_private : Text → Task 𝟙 ✗ FileError needs make_folder, file_facts, set_mode
+  path ⇒
+    exists ← path @ file_facts ▷ (facts ↦ facts.kind = Folder; ✗ _ ↦ False)
+    ⇒ exists ▷ (True ↦ answer (); False ↦ made_below path)
+
+made_below : Text → Task 𝟙 ✗ FileError needs make_folder, file_facts, set_mode
+  path ⇒
+    parent = folder_of path
+    ← parent = path ∨ parent = "" ▷ (True ↦ answer (); False ↦ made_private parent)
+    ← path @ make_folder
+    ⇒ (path, folder_only_owner) @ set_mode

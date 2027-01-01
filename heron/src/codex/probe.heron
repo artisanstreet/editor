@@ -1,0 +1,66 @@
+gives Asking, opened, asked
+
+use std/format/json (Json)
+use std/system/clock (steady_time)
+use std/system/pipe (write_pipe)
+use std/system/process (Command)
+use engine/probe
+use json as json
+use rpc (refusal_from, refusal_told)
+
+ports Asking = write_pipe, steady_time
+
+longest_line = 32 * 1024 * 1024
+
+longest_answer = 4 * 1024 * 1024
+
+opened : Command × ℤ × Text → Task Talk ✗ Text needs Probing
+  command, timeout, version ⇒
+    talk      ← talking (command {words = command.words ⧺ ["app-server", "--stdio"]}) timeout
+            longest_line
+        ▷ (✗ why ✗ "start the RPC probe: " ⧺ why)
+    (talk, _) ← asked talk 1 "initialize"
+            (Obj [
+                ("clientInfo", Obj [("name", Str "artisan-probe"), ("version", Str version)]),
+                ("capabilities", Obj [("experimentalApi", Flag False)])])
+        ▷ (✗ why ⇒ abandoned talk why)
+    ← tell talk (Obj [("method", Str "initialized"), ("params", Obj [])])
+        ▷ (✗ why ⇒ abandoned talk why)
+    ! talk
+
+asked : Talk × ℤ × Text × Json → Task (Talk × Json) ✗ Text needs Asking
+  talk, id, method, params ⇒
+    ← tell talk (Obj [("id", Whole id), ("method", Str method), ("params", params)])
+        ▷ (✗ why ✗ "send " ⧺ method ⧺ ": " ⧺ why)
+    ⇒ answered talk id method
+
+answered : Talk × ℤ × Text → Task (Talk × Json) ✗ Text needs Asking
+  talk, id, method ⇒
+    (talk, next) ← next_line talk
+    ⇒ next ▷ (
+        Line words ↦ weighed talk id method (#(bytes words)) words;
+        Broken why ↦ failed ("read the answer to " ⧺ method ⧺ ": " ⧺ why);
+        Finished   ↦ failed
+            ("the engine closed stdout while answering " ⧺ method ⧺ "; " ⧺ errors_written talk);
+        OutOfTime  ↦ failed "timed out")
+
+failed : ∀ A. Text → Task A ✗ Text
+  why ⇒ ✗ why
+
+weighed : Talk × ℤ × Text × ℤ × Text → Task (Talk × Json) ✗ Text needs Asking
+  _, _, method, size, _   when size > longest_answer ⇒
+    ✗ "the answer to " ⧺ method ⧺ " is over " ⧺ decimal longest_answer ⧺ " bytes"
+  talk, id, method, _, words ⇒ ⇒ read_in words ▷ (
+      None       ↦ failed ("decode the answer to " ⧺ method);
+      Some frame ↦ json.at frame "id" = Whole id ▷ (
+          False ↦ answered talk id method;
+          True  ↦ taken talk frame method))
+
+read_in : Text → Maybe Json
+  words ↦ json.read words ▷ (frame ↦ Some frame; ✗ _ ↦ None)
+
+taken : Talk × Json × Text → Task (Talk × Json) ✗ Text
+  talk, frame, method ⇒ ⇒ (json.at frame "error", json.at frame "result") ▷ (
+      (Null, Null)   ↦ failed ("the answer to " ⧺ method ⧺ " has no result");
+      (Null, result) ↦ answer (talk, result);
+      (error, _)     ↦ failed (method ⧺ " was refused: " ⧺ refusal_told (refusal_from error)))

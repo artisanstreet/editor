@@ -80,8 +80,8 @@ has_member : Json × Text → Bool
   _, _              ↦ False
 
 law readable_name
-  ∀ parts : List (0‥99). readable_name (join (map parts decimal) "- ")
-      = join (map parts decimal) " "
+  ∀ parts : List (0‥99).
+      readable_name (join (map parts decimal) "- ") = join (map parts decimal) " "
 
 test readable_name from "crates/forge-engines/tests/catalog/unit.rs"
   "GPT-6.1 Terra"         ↦ "GPT 6.1 Terra"

@@ -1,0 +1,120 @@
+gives Probed ⊎, Meeting, met, called, probed
+
+use std/format/json (Json)
+use std/system/clock (steady_time)
+use std/system/file (file_facts, make_folder, make_folders)
+use std/system/path (file_name, folder_of)
+use std/system/pipe (write_pipe)
+use std/system/process (Command)
+use antigravity/frame as f
+use antigravity/opening
+use engine/probe
+use json as json
+use rpc (method_not_found, refusal_told)
+
+ports Meeting = Probing, make_folder, file_facts
+
+Probed = SignedIn Opening ⊎ SignedOut
+
+Reply = Result Json ⊎ Refused {is_signed_out : Bool, why : Text}
+
+longest_line = 32 * 1024 * 1024
+
+patience = 90000
+
+met : Command × Text → Task Talk ✗ Text needs Probing
+  command, version ⇒
+    talk          ← talking command patience longest_line ▷ (✗ why ✗ "start Antigravity: " ⧺ why)
+    (talk, reply) ← called talk 1 "initialize" (greeting version) ▷ (✗ why ⇒ abandoned talk why)
+    ⇒ reply ▷ (Result _ ↦ answer talk; Refused _ why ↦ abandoned talk why)
+
+called : Talk × ℤ × Text × Json → Task (Talk × Reply) ✗ Text needs write_pipe, steady_time
+  talk, id, method, params ⇒
+    ← tell talk
+            (Obj [
+                ("jsonrpc", Str "2.0"),
+                ("id", Whole id),
+                ("method", Str method),
+                ("params", params)])
+        ▷ (✗ why ✗ "write " ⧺ method ⧺ " to Antigravity: " ⧺ why)
+    talk ← within talk patience
+    ⇒ answered talk id method
+
+answered : Talk × ℤ × Text → Task (Talk × Reply) ✗ Text needs write_pipe, steady_time
+  talk, id, method ⇒
+    (talk, next) ← next_line talk
+    ⇒ next ▷ (
+        Line words ↦ weighed talk id method (frame_in words);
+        Broken why ↦ failed ("read Antigravity's output: " ⧺ why);
+        Finished   ↦ failed ("Antigravity exited; " ⧺ errors_written talk);
+        OutOfTime  ↦ failed
+            ("Antigravity didn't answer " ⧺ method ⧺ " within " ⧺ decimal (patience / 1000) ⧺ "s"))
+
+failed : ∀ A. Text → Task A ✗ Text
+  why ⇒ ✗ why
+
+frame_in : Text → Maybe f.Frame
+  words ↦ f.heard words ▷ (frame ↦ Some frame; ✗ _ ↦ None)
+
+weighed : Talk × ℤ × Text × Maybe f.Frame → Task (Talk × Reply) ✗ Text needs write_pipe, steady_time
+  talk, id, method, frame ⇒ ⇒ frame ▷ (
+      None                            ↦ failed "decode Antigravity's output";
+      Some (f.Answered own result)    ↦ own = id ▷ (
+          True  ↦ answer (talk, Result result);
+          False ↦ answered talk id method);
+      Some (f.Unanswered own refusal) ↦ own = id ▷ (
+          True  ↦ answer (
+              talk,
+              Refused {
+                  is_signed_out = f.is_signed_out refusal,
+                  why = "Antigravity refused " ⧺ method ⧺ ": " ⧺ refusal_told refusal});
+          False ↦ answered talk id method);
+      Some (f.Unsupported rpc wanted) ↦ turned_down talk id method rpc wanted;
+      Some _                          ↦ answered talk id method)
+
+turned_down : Talk × ℤ × Text × Json × Text → Task (Talk × Reply) ✗ Text
+    needs write_pipe, steady_time
+  talk, id, method, rpc, wanted ⇒
+    ← tell talk
+        (Obj [
+            ("jsonrpc", Str "2.0"),
+            ("id", rpc),
+            (
+                "error",
+                Obj [
+                    ("code", Whole method_not_found),
+                    ("message", Str ("Artisan doesn't offer " ⧺ wanted))])])
+    ⇒ answered talk id method
+
+probed : Command × Text × Text → Task Probed ✗ Text needs Meeting
+  command, home, version ⇒
+    scratch       = folder_of home ⧺ "/" ⧺ file_name home ⧺ ".artisan/antigravity-probe"
+    ← make_folders scratch ▷ (✗ _ ↦ ())
+    talk          ← met command version
+    (talk, reply) ←
+        called talk 2 "session/new" (opening_params None scratch []) ▷ (✗ why ⇒ abandoned talk why)
+    found         ← reply ▷ (
+        Refused True _    ↦ answer (Found SignedOut);
+        Refused False why ↦ answer (Lost why);
+        Result result     ↦ seen_open talk result)
+    ← parted talk
+    ⇒ found ▷ (Found one ↦ answer one; Lost why ↦ failed why)
+
+Outcome = Found Probed ⊎ Lost Text
+
+seen_open : Talk × Json → Task Outcome needs write_pipe, steady_time
+  talk, result ⇒ ⇒ opening_of result ▷ (
+      None         ↦ answer (Lost "Antigravity answered session/new in a shape Forge can't read");
+      Some opening ↦ shut_session talk opening)
+
+opening_of : Json → Maybe Opening
+  result ↦ opened_in result ▷ (opening ↦ Some opening; ✗ _ ↦ None)
+
+shut_session : Talk × Opening → Task Outcome needs write_pipe, steady_time
+  talk, opening ⇒
+    ← opening.session ▷ (Some id ↦ closed_session talk id; None ↦ answer ())
+    ! Found (SignedIn opening)
+
+closed_session : Talk × Text → Task 𝟙 needs write_pipe, steady_time
+  talk, id ⇒
+    ⇒ called talk 3 "session/close" (Obj [("sessionId", Str id)]) ▷ (_ ↦ (); ✗ _ ↦ ())

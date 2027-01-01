@@ -1,0 +1,329 @@
+gives Seat ⊎, Finding, discovered
+
+use std/data/bytes (lossy_text)
+use std/data/list (any, take)
+use std/format/json (Json)
+use std/protocol/http (Client, ask_with, defaults)
+use std/system/clock (wall_time)
+use std/system/file (Kind, file_facts, folder_entries, link_facts, link_target, working_folder)
+use std/system/process (Command)
+use std/text/text (ends_with)
+use antigravity/probe (Meeting, Probed, probed)
+use api/engine
+use catalog/antigravity as antigravity
+use catalog/claude as claude
+use catalog/codex as codex
+use catalog/digest
+use catalog/listing
+use catalog/opencode as opencode
+use codex/probe as codex_probe
+use engine/launching (probe_command, wanted_args)
+use engine/probe
+use event (SlashCommand)
+use files/private
+use json as json
+use text/spacing (trimmed)
+use trouble (reason)
+
+ports Finding = Probing, Client, Storing, Meeting, folder_entries, read_bytes, wall_time
+
+Seat = Seat {
+    binary : Text,
+    home : Text,
+    environment : List (Text × Text),
+    version : Text,
+    is_gentle : Bool}
+
+claude_catalog = "https://downloads.claude.ai/model-catalog/v1/catalog.json"
+
+models_dev = "https://models.dev/api.json"
+
+digest_file = "cache/models-dev.json"
+
+patience = 15000
+
+largest_answer = 4 * 1024 * 1024
+
+largest_digest_source = 32 * 1024 * 1024
+
+longest_line = 32 * 1024 * 1024
+
+fresh_for = 12 * 60 * 60 * 1000000000
+
+most_caches = 256
+
+most_pages = 16
+
+discovered : EngineId × Seat → Task Listing ✗ Text needs Finding
+  engine, seat ⇒
+    now     ← epoch ()
+    listing ← engine ▷ (
+        Claude      ↦ claude_listing seat now;
+        Codex       ↦ codex_listing seat now;
+        OpenCode    ↦ opencode_listing seat now;
+        Antigravity ↦ antigravity_listing seat now)
+    ! finished listing
+
+epoch : 𝟙 → Task ℤ needs wall_time
+  () ⇒
+    now ← () @ wall_time
+    ! now / 1000000
+
+command_for : Seat × List Text → Command
+  seat, args ↦ probe_command seat.binary args seat.home seat.environment
+
+failed : ∀ A. Text → Task A ✗ Text
+  why ⇒ ✗ why
+
+fetched : Text × ℕ × ℕ → Task (Maybe Json) needs Client
+  url, timeout, most ⇒
+    found ← ask_with (defaults {timeout, most, redirects = 10}) "GET" url [] (bytes "") ▷ (
+        reply ↦ Some reply;
+        ✗ _   ↦ None)
+    ! found ▷ (Some reply ↦ read_in reply.content when reply.status ∈ 200‥299; _ ↦ None)
+
+read_in : Array Byte → Maybe Json
+  content ↦ json.read (lossy_text content) ▷ (value ↦ Some value; ✗ _ ↦ None)
+
+Cached = Cached Json ⊎ Uncached ⊎ Unusable Text
+
+cached_at : Text → Task Cached needs file_facts, read_bytes
+  path ⇒
+    size ← path @ file_facts ▷ (facts ↦ facts.size; ✗ _ ↦ 0)
+    ⇒ size > largest_answer ▷ (
+        True  ↦ answer
+            (Unusable
+                ("the model cache " ⧺ path ⧺ " exceeds " ⧺ decimal largest_answer ⧺ " bytes"));
+        False ↦ parsed_at path)
+
+parsed_at : Text → Task Cached needs read_bytes
+  path ⇒ ⇒ path
+      @ read_bytes
+      ▷ (
+          content    ↦ read_in content ▷ (
+              Some value ↦ Cached value;
+              None       ↦ Unusable ("parse the model cache " ⧺ path));
+          ✗ NoFile _ ↦ Uncached;
+          ✗ why      ↦ Unusable ("read the model cache " ⧺ path ⧺ ": " ⧺ reason why))
+
+claude_listing : Seat × ℤ → Task Listing ✗ Text needs Finding
+  seat, now ⇒
+    early     ← seat.is_gentle ▷ (True ↦ answer None; False ↦ started_commands seat)
+    published ← fetched claude_catalog 5000 largest_answer
+    served    ← newest_served (seat.home ⧺ "/.claude/cache/model-catalog")
+    listing   = claude.merged (usable published) (served_json served) now
+    ⇒ listing.models ▷ (
+        [] ↦ unlisted early (served ▷ (
+            Unusable why ↦ "the published Claude catalog is unavailable and the cached one can't be read: "
+                ⧺ why;
+            _            ↦ "neither the published nor the cached Claude catalog is available"));
+        _  ↦ with_commands seat listing early)
+
+started_commands : Seat → Task (Maybe (Running (Maybe (List SlashCommand)))) needs Probing
+  seat ⇒
+    work ← start (claude_commands seat)
+    ! Some work
+
+unlisted : Maybe (Running (Maybe (List SlashCommand))) × Text → Task Listing ✗ Text
+  early, why ⇒
+    ← early ▷ (Some work ↦ stop work; None ↦ answer ())
+    ✗ why
+
+with_commands : Seat × Listing × Maybe (Running (Maybe (List SlashCommand))) → Task Listing
+    needs Probing
+  seat, listing, early ⇒
+    commands ← early ▷ (Some work ↦ outcome_of work; None ↦ claude_commands seat)
+    ! listing {commands}
+
+outcome_of : Running (Maybe (List SlashCommand)) → Task (Maybe (List SlashCommand))
+  work ⇒ ⇒ wait work ▷ (✗ _ ↦ None)
+
+usable : Maybe Json → Maybe Json
+  Some value  ↦ Some value   when json.at value "schema_version" = Whole 1
+  _           ↦ None
+
+served_json : Cached → Maybe Json
+  Cached value  ↦ Some value
+  _             ↦ None
+
+newest_served : Text → Task Cached needs folder_entries, file_facts, read_bytes
+  folder ⇒
+    entries ← folder
+        @ folder_entries
+        ▷ (
+            entries      ↦ Listed entries;
+            ✗ NoFile _   ↦ Listed [];
+            ✗ NoFolder _ ↦ Listed [];
+            ✗ why        ↦ Unlisted ("list the model cache folder " ⧺ folder ⧺ ": " ⧺ reason why))
+    ⇒ entries ▷ (
+        Unlisted why ↦ answer (Unusable why);
+        Listed found ↦ newest_among folder
+            (keep (map found (name, _ ↦ name)) (name ↦ ends_with name "-cc.json")))
+
+Entries = Listed (List (Text × Kind)) ⊎ Unlisted Text
+
+newest_among : Text × List Text → Task Cached needs file_facts, read_bytes
+  _, names   when #names > most_caches ⇒ ! Uncached
+  folder, names  ⇒ ⇒ newest_of folder names None
+
+newest_of : Text × List Text × Maybe (ℤ × Json) → Task Cached needs file_facts, read_bytes
+  _, [], best                 ⇒ ! best ▷ (Some (_, value) ↦ Cached value; None ↦ Uncached)
+  folder, name ∷ names, best  ⇒
+    found ← cached_at (folder ⧺ "/" ⧺ name)
+    ⇒ newest_of folder names (found ▷ (Cached value ↦ newer best value; _ ↦ best))
+
+newer : Maybe (ℤ × Json) × Json → Maybe (ℤ × Json)
+  best, value ↦ claude.served_models value ▷ (
+      [] ↦ best;
+      _  ↦ best ▷ (
+          Some (at, held) ↦ Some (at, held) when at ≥ fetched_at;
+          _               ↦ Some (fetched_at, value)))
+      where fetched_at = json.count_at value "fetchedAt" ▷ (Some at ↦ at; None ↦ 0)
+
+claude_commands : Seat → Task (Maybe (List SlashCommand)) needs Probing
+  seat ⇒
+    talk ← talking
+            (command_for seat [
+                "-p", "--input-format", "stream-json", "--output-format", "stream-json",
+                "--verbose"])
+            patience longest_line
+        ▷ (talk ↦ Some talk; ✗ _ ↦ None)
+    ⇒ talk ▷ (Some talk ↦ commands_told talk; None ↦ answer None)
+
+commands_told : Talk → Task (Maybe (List SlashCommand)) needs Probing
+  talk ⇒
+    sent     ← tell talk
+            (Obj [
+                ("type", Str "control_request"),
+                ("request_id", Str "artisan-commands"),
+                ("request", Obj [("subtype", Str "initialize")])])
+        ▷ (_ ↦ True; ✗ _ ↦ False)
+    commands ← sent ▷ (True ↦ commands_heard talk; False ↦ answer None)
+    ← parted talk
+    ! commands
+
+commands_heard : Talk → Task (Maybe (List SlashCommand)) needs Probing
+  talk ⇒
+    (talk, next) ← next_line talk
+    ⇒ next ▷ (
+        Line words ↦ commands_among words ▷ (
+            Some commands ↦ answer (Some commands);
+            None          ↦ commands_heard talk);
+        _          ↦ answer None)
+
+commands_among : Text → Maybe (List SlashCommand)
+  words ↦ json.read words ▷ (
+      frame ↦ Some (claude.commands_in (inner frame ["response", "response", "commands"]))
+          when json.text_at frame "type" = Some "control_response"
+              ∧ json.text_at (json.at frame "response") "request_id" = Some "artisan-commands";
+      _     ↦ None;
+      ✗ _   ↦ None)
+
+codex_listing : Seat × ℤ → Task Listing ✗ Text needs Finding
+  seat, now ⇒
+    talk    ← codex_probe.opened (command_for seat []) patience seat.version
+        ▷ (✗ why ✗ "ask codex app-server for its models: " ⧺ why)
+    rows    ← codex_rows talk 2 None []
+        ▷ (✗ why ⇒ abandoned talk ("ask codex app-server for its models: " ⧺ why))
+    ← parted talk
+    windows ← cached_at (seat.home ⧺ "/.codex/models_cache.json")
+    ! codex.listed rows (windows ▷ (Cached value ↦ codex.windows_in value; _ ↦ [])) now
+
+codex_rows : Talk × ℤ × Maybe Text × List Json → Task (List Json) ✗ Text needs codex_probe.Asking
+  talk, id, cursor, rows ⇒
+    (talk, page) ← codex_probe.asked talk id "model/list"
+        (Obj
+            ([("includeHidden", Flag True)]
+                ⧺ (cursor ▷ (Some at ↦ [("cursor", Str at)]; None ↦ []))))
+    found        ← json.items_at page "data" ▷ (
+        Some found ↦ answer found;
+        None       ↦ failed "codex model/list omitted data")
+    ⇒ turned_page talk id (next_cursor page) (take (rows ⧺ found) most_models)
+
+next_cursor : Json → Maybe Text
+  page ↦ json.text_at page "nextCursor" ▷ (Some "" ↦ None; cursor ↦ cursor)
+
+turned_page : Talk × ℤ × Maybe Text × List Json → Task (List Json) ✗ Text needs codex_probe.Asking
+  talk, id, cursor, rows ⇒
+    ⇒ cursor = None ∨ #rows ≥ most_models ∨ id > most_pages ▷ (
+        True  ↦ answer rows;
+        False ↦ codex_rows talk (id + 1) cursor rows)
+
+run_for : Seat × List Text → Task Text ✗ Text needs Probing
+  seat, args ⇒
+    words = join args " "
+    done  ← ran (command_for seat args) patience largest_answer
+        ▷ (✗ why ✗ "ask OpenCode for its models: run `" ⧺ words ⧺ "`: " ⧺ why)
+    ⇒ done.is_ok ▷ (
+        True  ↦ answer done.output;
+        False ↦ failed
+            ("ask OpenCode for its models: `" ⧺ words ⧺ "` failed (" ⧺ done.how ⧺ "): "
+                ⧺ (trimmed done.errors ▷ ("" ↦ trimmed done.output; said ↦ said))))
+
+opencode_listing : Seat × ℤ → Task Listing ✗ Text needs Finding
+  seat, now ⇒
+    output ← run_for seat ["api", "--standalone", "model.list"]
+    models ← json.read output ▷ (value ↦ answer value; ✗ _ ↦ failed "parse OpenCode model.list")
+    ⇒ opencode.is_unlisted models ▷ (
+        True  ↦ opencode_by_id seat now;
+        False ↦ opencode_by_gateway seat models now)
+
+opencode_by_id : Seat × ℤ → Task Listing ✗ Text needs Finding
+  seat, now ⇒
+    ids    ← run_for seat ["models", "--standalone"]
+    digest ← models_digest seat.home
+    ⇒ some_listed (opencode.listed_by_id ids digest now)
+
+opencode_by_gateway : Seat × Json × ℤ → Task Listing ✗ Text needs Finding
+  seat, models, now ⇒
+    gateways ← run_for seat ["api", "--standalone", "integration.list"] ▷ (
+        output ↦ Some output;
+        ✗ _    ↦ None)
+    digest   ← models_digest seat.home
+    ⇒ some_listed (opencode.listed models (value_in gateways) digest now)
+
+value_in : Maybe Text → Maybe Json
+  None         ↦ None
+  Some output  ↦ json.read output ▷ (value ↦ Some value; ✗ _ ↦ None)
+
+some_listed : Listing → Task Listing ✗ Text
+  listing ⇒ ⇒ listing.models ▷ ([] ↦ failed "opencode listed no models"; _ ↦ answer listing)
+
+antigravity_listing : Seat × ℤ → Task Listing ✗ Text needs Finding
+  seat, now ⇒
+    reading ← start (models_digest seat.home)
+    found   ← probed (command_for seat (["acp"] ⧺ wanted_args Antigravity seat.home)) seat.home
+            seat.version
+        ▷ (✗ why ✗ "ask Antigravity for its models: talk to Antigravity: " ⧺ why)
+    digest  ← wait reading ▷ (✗ _ ↦ None)
+    ⇒ found ▷ (
+        SignedOut        ↦ failed "Antigravity is signed out, so it lists no models";
+        SignedIn opening ↦ offered (antigravity.lineup opening now) digest now)
+
+offered : antigravity.Lineup × Maybe Digest × ℤ → Task Listing ✗ Text
+  lineup, digest, now ⇒ ⇒ (lineup.listing.models, lineup.hidden) ▷ (
+      ([], 0)      ↦ failed "Antigravity listed no models";
+      ([], hidden) ↦ failed
+          ("Antigravity listed only its " ⧺ decimal hidden
+              ⧺ " orchestrator models, which Artisan doesn't offer");
+      _            ↦ answer (antigravity.enriched lineup.listing digest now))
+
+models_digest : Text → Task (Maybe Digest) needs Finding
+  home ⇒
+    path  = home ⧺ "/" ⧺ digest_file
+    held  ← cached_at path
+    known = held ▷ (Cached value ↦ digest_in value; _ ↦ None)
+    now   ← () @ wall_time
+    age   ← path @ file_facts ▷ (facts ↦ now - facts.modified; ✗ _ ↦ fresh_for)
+    ⇒ known ≠ None ∧ age < fresh_for ▷ (True ↦ answer known; False ↦ renewed_digest home known)
+
+renewed_digest : Text × Maybe Digest → Task (Maybe Digest) needs Finding
+  home, known ⇒
+    catalog ← fetched models_dev 10000 largest_digest_source
+    ⇒ catalog ▷ (Some value ↦ kept_digest home (digested value); None ↦ answer known)
+
+kept_digest : Text × Digest → Task (Maybe Digest) needs Storing
+  home, digest ⇒
+    ← stored_in_home home digest_file (bytes (json.written (digest_json digest))) only_owner
+        ▷ (✗ _ ↦ ())
+    ! Some digest

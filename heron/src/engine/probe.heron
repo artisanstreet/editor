@@ -1,0 +1,241 @@
+gives Probing, Ran ⊎, ran, Talk, Next ⊎, talking, within, tell, tell_raw, hang_up, next_line,
+    parted, abandoned, errors_written
+
+use std/data/bytes (joined, lossy_text)
+use std/format/json (Json)
+use std/number/integer (smaller)
+use std/system/clock (steady_time)
+use std/system/pipe (Pipe, close_pipe, read_pipe, write_pipe)
+use std/system/process (Command, Ended, Stream)
+use engine/lines as lines
+use engine/tree
+use json as json
+use trouble (reason)
+
+ports Probing = Starting, read_pipe, write_pipe, steady_time
+
+Ran = Ran {is_ok : Bool, how : Text, output : Text, errors : Text}
+
+most_errors = 8192
+
+Gathered = Whole Ran ⊎ Unread Text ⊎ TooLong ⊎ Unwaited Text
+
+ran : Command × ℤ × ℤ → Task Ran ✗ Text needs Probing
+  command, timeout, most ⇒
+    program = name_of command
+    tree    ←
+        started command None ▷ (✗ why ✗ "start the probe: start " ⧺ program ⧺ ": " ⧺ reason why)
+    work    ← start (gathered tree most)
+    done    ← ended_within work timeout
+    ⇒ done ▷ (True ↦ told_by work tree program most; False ↦ out_of_time work tree program timeout)
+
+name_of : Command → Text
+  command ↦ command.words ▷ (program ∷ _ ↦ program; [] ↦ "")
+
+told_by : Running Gathered × Tree × Text × ℤ → Task Ran ✗ Text needs Ending
+  work, tree, program, most ⇒
+    found ← wait work ▷ (✗ _ ↦ Unwaited "the probe stopped")
+    ⇒ found ▷ (
+        Whole ran    ↦ answer ran;
+        Unread why   ↦ given_up tree ("read the output of probe " ⧺ program ⧺ ": " ⧺ why);
+        TooLong      ↦
+            given_up tree ("probe " ⧺ program ⧺ " wrote over " ⧺ decimal most ⧺ " bytes");
+        Unwaited why ↦ failed ("wait for probe " ⧺ program ⧺ ": " ⧺ why))
+
+out_of_time : Running Gathered × Tree × Text × ℤ → Task Ran ✗ Text needs Ending
+  work, tree, program, timeout ⇒
+    ← stop work
+    ⇒ given_up tree ("probe " ⧺ program ⧺ " gave no answer in " ⧺ decimal (timeout / 1000) ⧺ "s")
+
+given_up : ∀ A. Tree × Text → Task A ✗ Text needs Ending
+  tree, why ⇒
+    ← put_down tree
+    ✗ why
+
+failed : ∀ A. Text → Task A ✗ Text
+  why ⇒ ✗ why
+
+put_down : Tree → Task 𝟙 needs Ending
+  tree ⇒ ⇒ killed tree ▷ (_ ↦ (); ✗ _ ↦ ())
+
+gathered : Tree × ℤ → Task Gathered needs Ending, read_pipe
+  tree, most ⇒
+    errors ← start (collected tree.engine.errors [] 0)
+    output ← whole_output tree.engine.output [] 0 most
+    ⇒ output ▷ (
+        Output content ↦ finished tree content errors;
+        Overlong       ↦ answer TooLong;
+        Unheard why    ↦ answer (Unread why))
+
+Output = Output (Array Byte) ⊎ Overlong ⊎ Unheard Text
+
+Part = Read (Maybe (Array Byte)) ⊎ Trouble Text
+
+whole_output : Maybe Pipe × List (Array Byte) × ℤ × ℤ → Task Output needs read_pipe
+  _, _, size, most   when size > most ⇒ ! Overlong
+  None, parts, _, _             ⇒ ! Output (joined (reverse parts))
+  Some pipe, parts, size, most  ⇒
+    more ← pipe @ read_pipe ▷ (part ↦ Read part; ✗ why ↦ Trouble (reason why))
+    ⇒ more ▷ (
+        Read (Some part) ↦ whole_output (Some pipe) (part ∷ parts) (size + #part) most;
+        Read None        ↦ whole_output None parts size most;
+        Trouble why      ↦ answer (Unheard why))
+
+collected : Maybe Pipe × List (Array Byte) × ℤ → Task (Array Byte) needs read_pipe
+  None, parts, _          ⇒ ! joined (reverse parts)
+  Some pipe, parts, size  ⇒
+    more ← pipe @ read_pipe ▷ (✗ _ ↦ None)
+    ⇒ more ▷ (
+        Some part ↦ size < most_errors ▷ (
+            True  ↦ collected (Some pipe) (part ∷ parts) (size + #part);
+            False ↦ collected (Some pipe) parts size);
+        None      ↦ collected None parts size)
+
+finished : Tree × Array Byte × Running (Array Byte) → Task Gathered needs Ending
+  tree, output, errors ⇒
+    how ← ended tree ▷ (how ↦ Left how; ✗ why ↦ Lost (reason why))
+    ⇒ how ▷ (Left how ↦ summed how output errors; Lost why ↦ answer (Unwaited why))
+
+Leaving = Left Ended ⊎ Lost Text
+
+summed : Ended × Array Byte × Running (Array Byte) → Task Gathered
+  how, output, errors ⇒
+    said ← wait errors ▷ (✗ _ ↦ bytes "")
+    ! Whole (Ran {
+        is_ok = how = Exited 0,
+        how = how_words how,
+        output = lossy_text output,
+        errors = lossy_text (part said 0 (smaller (#said) most_errors))})
+
+how_words : Ended → Text
+  Exited number  ↦ "exit status: " ⧺ decimal number
+  Killed number  ↦ "signal: " ⧺ decimal number
+
+News = Wrote Text ⊎ Unreadable Text ⊎ Silent ⊎ Complained ℤ
+
+Talk = Talk {
+    program : Text,
+    tree : Tree,
+    box : Mailbox News,
+    later : List News,
+    errors : ℤ,
+    until : ℤ,
+    workers : List (Running 𝟙)}
+
+Next = Line Text ⊎ Broken Text ⊎ Finished ⊎ OutOfTime
+
+talking : Command × ℤ × ℤ → Task Talk ✗ Text needs Probing
+  command, timeout, longest ⇒
+    program = name_of command
+    tree    ←
+        started (command {input = Piped}) None ▷ (✗ why ✗ "start " ⧺ program ⧺ ": " ⧺ reason why)
+    box     ← mailbox ()
+    output  ← start (printing box tree.engine.output lines.no_lines longest program)
+    errors  ← start (complaining box tree.engine.errors)
+    now     ← () @ steady_time
+    ! Talk {
+        program,
+        tree,
+        box,
+        later = [],
+        errors = 0,
+        until = now / 1000000 + timeout,
+        workers = [output, errors]}
+
+printing : Mailbox News × Maybe Pipe × lines.Lines × ℤ × Text → Task 𝟙 needs read_pipe
+  box, None, known, longest, program ⇒
+    ← each_posted box (map (lines.over known longest) (line ↦ news_in line longest program))
+    ⇒ post box Silent
+  box, Some pipe, known, longest, program ⇒
+    more ← pipe @ read_pipe ▷ (part ↦ Read part; ✗ why ↦ Trouble (reason why))
+    ⇒ more ▷ (
+        Read (Some part) ↦ printed box pipe (lines.heard known part longest) longest program;
+        Read None        ↦ printing box None known longest program;
+        Trouble why      ↦ post box (Unreadable ("read the output of " ⧺ program ⧺ ": " ⧺ why)))
+
+printed : Mailbox News × Pipe × (lines.Lines × List lines.Line) × ℤ × Text → Task 𝟙 needs read_pipe
+  box, pipe, (known, found), longest, program ⇒
+    ← each_posted box (map found (line ↦ news_in line longest program))
+    ⇒ printing box (Some pipe) known longest program
+
+news_in : lines.Line × ℤ × Text → News
+  lines.Line words, _, _           ↦ Wrote words
+  lines.TooLong, longest, program  ↦
+      Unreadable (program ⧺ " wrote a line over " ⧺ decimal longest ⧺ " bytes")
+
+each_posted : Mailbox News × List News → Task 𝟙
+  _, []            ⇒ ! ()
+  box, one ∷ rest  ⇒
+    ← post box one
+    ⇒ each_posted box rest
+
+complaining : Mailbox News × Maybe Pipe → Task 𝟙 needs read_pipe
+  _, None         ⇒ ! ()
+  box, Some pipe  ⇒
+    more ← pipe @ read_pipe ▷ (✗ _ ↦ None)
+    ← more ▷ (Some part ↦ post box (Complained (#part)); None ↦ answer ())
+    ⇒ complaining box (more ▷ (Some _ ↦ Some pipe; None ↦ None))
+
+within : Talk × ℤ → Task Talk needs steady_time
+  talk, time ⇒
+    now ← () @ steady_time
+    ! talk {until = now / 1000000 + time}
+
+tell : Talk × Json → Task 𝟙 ✗ Text needs write_pipe
+  talk, frame ⇒ ⇒ tell_raw talk (bytes (json.written frame ⧺ "\n"))
+
+tell_raw : Talk × Array Byte → Task 𝟙 ✗ Text needs write_pipe
+  talk, content ⇒ ⇒ talk.tree.engine.input ▷ (
+      None      ↦ failed ("stdin of " ⧺ talk.program ⧺ " is closed");
+      Some pipe ↦ written pipe content talk.program)
+
+written : Pipe × Array Byte × Text → Task 𝟙 ✗ Text needs write_pipe
+  pipe, content, program ⇒
+    ⇒ (pipe, content) @ write_pipe ▷ (✗ why ✗ "write to " ⧺ program ⧺ ": " ⧺ reason why)
+
+hang_up : Talk → Task Talk needs close_pipe
+  talk ⇒
+    ← talk.tree.engine.input ▷ (Some pipe ↦ closed pipe; None ↦ answer ())
+    ! talk {tree = talk.tree {engine = talk.tree.engine {input = None}}}
+
+closed : Pipe → Task 𝟙 needs close_pipe
+  pipe ⇒ ⇒ pipe @ close_pipe ▷ (✗ _ ↦ ())
+
+next_line : Talk → Task (Talk × Next) needs steady_time
+  talk ⇒ ⇒ first_line talk talk.later ▷ (
+      (talk, Some next) ↦ answer (talk, next);
+      (talk, None)      ↦ awaited talk)
+
+first_line : Talk × List News → Talk × Maybe Next
+  talk, []            ↦ (talk {later = []}, None)
+  talk, news ∷ later  ↦ news ▷ (
+      Wrote words     ↦ (talk {later}, Some (Line words));
+      Unreadable why  ↦ (talk {later}, Some (Broken why));
+      Silent          ↦ (talk {later = [Silent]}, Some Finished);
+      Complained size ↦ first_line (talk {errors = talk.errors + size}) later)
+
+awaited : Talk → Task (Talk × Next) needs steady_time
+  talk ⇒
+    now   ← () @ steady_time
+    left  = talk.until - now / 1000000
+    found ← left > 0 ▷ (True ↦ letters_within talk.box left; False ↦ answer [])
+    ⇒ found ▷ ([] ↦ answer (talk, OutOfTime); _ ↦ next_line (talk {later = found}))
+
+errors_written : Talk → Text
+  talk ↦ talk.errors ▷ (0 ↦ "nothing on stderr"; size ↦ decimal size ⧺ " bytes on stderr")
+
+parted : Talk → Task 𝟙 needs Ending
+  talk ⇒
+    ← put_down talk.tree
+    ⇒ each_stopped talk.workers
+
+abandoned : ∀ A. Talk × Text → Task A ✗ Text needs Ending
+  talk, why ⇒
+    ← parted talk
+    ✗ why
+
+each_stopped : List (Running 𝟙) → Task 𝟙
+  []             ⇒ ! ()
+  worker ∷ rest  ⇒
+    ← stop worker
+    ⇒ each_stopped rest
