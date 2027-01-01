@@ -1,0 +1,90 @@
+gives repair_report
+
+use sqlite (DbError, SQLite)
+use api/agent as agents
+use api/failure (Failure)
+use api/thread (StoredItem)
+use content (Content)
+use daemon/board (failed_test)
+use item (Kind, Status, Tool)
+use runs/agents/info (AgentInfo)
+use runs/daemon/testing (is_short, suite_key, test_command)
+use runs/store (looked_up)
+use store/content (body_of)
+use store/daemon (repair_checks)
+use store/items (item_found)
+use store/live/store (Reading, Store)
+use store/tx (Halt, Tx, given_back)
+use text/spacing (is_blank)
+use text/summary (compact)
+
+Verdict = Passed Text ⊎ StillFails Text ⊎ Unconfirmed
+
+longest_report = 440
+
+repair_report : Store × AgentInfo → Task Text ✗ Failure needs Reading
+  store, info ⇒ ⇒ info.state ▷ (agents.Done ↦ verified store info; _ ↦ unfinished ())
+
+unfinished : 𝟙 → Task Text ✗ Failure
+  () ⇒ ! "I couldn’t finish the test repair. See Activity for details."
+
+verified : Store × AgentInfo → Task Text ✗ Failure needs Reading
+  store, info ⇒
+    verdict ←
+        looked_up store ("check the repair " ⧺ info.agent) (info.agent, info.thread) verdict_on
+    ! reply_words verdict info.result
+
+reply_words : Verdict × Maybe Text → Text
+  Passed label, Some report  ↦ label ⧺ " passed on rerun.\n" ⧺ compact report longest_report
+      when ¬ is_blank report
+  Passed label, _            ↦ label ⧺ " passed on rerun."
+  StillFails label, _        ↦ label ⧺ " still fails. See Activity for the latest test output."
+  Unconfirmed, _             ↦
+      "I couldn’t confirm a passing rerun. Check Activity before using the changes."
+
+verdict_on : Tx × (Text × Text) → Task (Tx × Verdict) ✗ DbError ⊎ Halt needs SQLite
+  tx, (agent, thread) ⇒ ⇒ failed_test agent ▷ (
+      Some original ↦ against tx original thread;
+      None          ↦ given_back tx Unconfirmed)
+
+against : Tx × Text × Text → Task (Tx × Verdict) ✗ DbError ⊎ Halt needs SQLite
+  tx, original, thread ⇒
+    (tx, failure) ← item_found tx original
+    (tx, wanted)  ← failure ▷ (Some item ↦ signature tx item; None ↦ given_back tx None)
+    ⇒ wanted ▷ (Some (key, label) ↦ rerun_of tx key label thread; None ↦ given_back tx Unconfirmed)
+
+rerun_of : Tx × Text × Text × Text → Task (Tx × Verdict) ✗ DbError ⊎ Halt needs SQLite
+  tx, key, label, thread ⇒
+    (tx, checks) ← repair_checks tx thread
+    ⇒ each_check tx checks key label
+
+each_check : Tx × List StoredItem × Text × Text → Task (Tx × Verdict) ✗ DbError ⊎ Halt needs SQLite
+  tx, [], _, _                   ⇒ ! (tx, Unconfirmed)
+  tx, check ∷ later, key, label  ⇒
+    (tx, found) ← signature tx check
+    ⇒ found ▷ (
+        Some (own, _) ↦ own = key ▷ (
+            True  ↦ given_back tx (verdict_of check label);
+            False ↦ each_check tx later key label);
+        None          ↦ each_check tx later key label)
+
+verdict_of : StoredItem × Text → Verdict
+  check, label ↦ check.kind ▷ (
+      Use {exit_code = Some 0} ↦ check.status = Done ▷ (
+          True  ↦ Passed label;
+          False ↦ StillFails label);
+      Use {exit_code = Some _} ↦ StillFails label;
+      _                        ↦ Unconfirmed)
+
+signature : Tx × StoredItem → Task (Tx × Maybe (Text × Text)) ✗ DbError ⊎ Halt needs SQLite
+  tx, item ⇒ ⇒ item.kind ▷ (
+      Use {tool = Shell {command, cwd}} ↦ signed tx command cwd;
+      _                                 ↦ given_back tx None)
+
+signed : Tx × Content × Maybe Text → Task (Tx × Maybe (Text × Text)) ✗ DbError ⊎ Halt needs SQLite
+  tx, command, _   when ¬ is_short command ⇒ ! (tx, None)
+  tx, command, folder  ⇒
+    (tx, words) ← body_of tx command
+    ! (
+        tx,
+        test_command words ▷ (Some known ↦ Some (suite_key words folder, known.label); None ↦ None))

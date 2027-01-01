@@ -1,0 +1,83 @@
+gives Naming, Machine ⊎, this_machine, distribution_in, is_wsl_server
+
+use std/system/environment (environment, variable)
+use std/text/text (holds, lower, split_once, without_end, without_start)
+use engine/launching (is_wsl, probe_command)
+use engine/probe (Probing, Ran, ran)
+use text/spacing (trimmed)
+use trouble (warned)
+
+ports Naming = Probing, environment, read, warned
+
+Machine = Native ⊎ Wsl {distribution : Maybe Text}
+
+name_variable = "WSL_DISTRO_NAME"
+
+asks_within = 20 * 1000
+
+most_output = 64 * 1024
+
+this_machine : 𝟙 → Task Machine needs Naming
+  () ⇒
+    release ← "/proc/sys/kernel/osrelease" @ read ▷ (✗ _ ↦ "")
+    ⇒ is_wsl release ▷ (True ↦ named_wsl (); False ↦ answer Native)
+
+named_wsl : 𝟙 → Task Machine needs Naming
+  () ⇒
+    known ← () @ environment
+    name  ← variable known name_variable ▷ (
+        Some found ↦ trimmed found ▷ ("" ↦ asked (); name ↦ answer (Some name));
+        None       ↦ asked ())
+    ! Wsl name
+
+asked : 𝟙 → Task (Maybe Text) needs Probing, warned
+  () ⇒
+    found ← ran (probe_command "/usr/bin/wslpath" ["-w", "/"] "/" []) asks_within most_output ▷ (
+        ran   ↦ Ended ran;
+        ✗ why ↦ Unasked why)
+    name  = found ▷ (
+        Unasked why ↦ Unnamed why;
+        Ended ran   ↦ ran.is_ok ▷ (
+            True  ↦ distribution_in (trimmed ran.output) ▷ (
+                Some name ↦ Named name;
+                None      ↦ Unnamed
+                    ("wslpath placed the root folder at " ⧺ trimmed ran.output
+                        ⧺ ", which names no distribution"));
+            False ↦ Unnamed ("wslpath stopped with " ⧺ ran.how)))
+    ⇒ name ▷ (Named name ↦ answer (Some name); Unnamed why ↦ nameless why)
+
+Asked = Ended Ran ⊎ Unasked Text
+
+Found = Named Text ⊎ Unnamed Text
+
+nameless : Text → Task (Maybe Text) needs warned
+  why ⇒
+    ← "the Editor can't show this Forge's files in Explorer without its WSL distribution: " ⧺ why
+        @ warned
+    ! None
+
+distribution_in : Text → Maybe Text
+  root ↦ without_start root "\\\\" ▷ (
+      Some share ↦ split_once share "\\" ▷ (
+          Some (server, path) ↦ is_wsl_server server ▷ (
+              True  ↦ plain_name (without_slashes path);
+              False ↦ None);
+          None                ↦ None);
+      None       ↦ None)
+
+is_wsl_server : Text → Bool
+  server ↦ lower server = "wsl.localhost" ∨ lower server = "wsl$"
+
+without_slashes : Text → Text
+  shrinks path ↦ #(bytes path)
+  path  ↦ without_end path "\\" ▷ (Some rest ↦ without_slashes rest; None ↦ path)
+
+plain_name : Text → Maybe Text
+  name ↦ name = "" ∨ holds name "\\" ▷ (True ↦ None; False ↦ Some name)
+
+test distribution_in from "crates/forge-runs/tests/wsl/unit.rs"
+  "\\\\wsl.localhost\\Ubuntu-24.04\\"  ↦ Some "Ubuntu-24.04"
+  "\\\\wsl$\\Debian"                   ↦ Some "Debian"
+  "\\\\server\\share"                  ↦ None
+  "\\\\wsl.localhost\\"                ↦ None
+  "/"                                  ↦ None

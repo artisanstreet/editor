@@ -1,6 +1,6 @@
 gives Attention ⊎, Reason ⊎, current_attention, notifies
 
-use std/database/sqlite (Plan, checked_query)
+use std/database/sqlite (checked_query)
 use sqlite (DbError, SQLite)
 use api/failure (Failure)
 use api/thread (Run, RunStatus, Thread, is_daemon, is_unread)

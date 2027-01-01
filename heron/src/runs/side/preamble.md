@@ -1,0 +1,1 @@
+This message is not from the user. It is a side question from the Artisan Editor about the conversation so far; the user never sees it, and the conversation continues as if it was never asked. Do not use any tools and do not continue the work. Answer from the conversation alone, in the language the user writes in.

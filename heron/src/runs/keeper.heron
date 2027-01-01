@@ -1,0 +1,265 @@
+gives Setting ⊎, Keeping, Kept ⊎, opened_hub, kept_hub, closed_hub
+
+use std/data/list (any, drop, first)
+use codex/hosting as codex
+use codex/hosting (hosted, opened_house)
+use distribution/platform (is_windows)
+use engine/lodging as lodging
+use engine/lodging (Home, News, housed, open_house, reside)
+use claude/residing as claude
+use engine/guest (Errand, Guest)
+use std/system/clock (wall_time)
+use std/system/file (append_to, file_size)
+use runs/commands/stopping (Stopping)
+use runs/disk (Measuring)
+use runs/parking (Parking)
+use fleet/door (Fleet)
+use opencode/live as opencode
+use trace/keeper as traces
+use trace/keeper (Traces, begun_trace, kept_traces, opened_traces, trace_started, traces_folder)
+use runs/agents/waiting (missed_after)
+use runs/agents/watch as watch
+use runs/chores (Working, chores_done)
+use runs/daemon/serving as daemon
+use runs/daemon/serving (daemon_served)
+use runs/desk as desks
+use runs/dispatcher (Dispatching, dispatched_runs)
+use runs/extensions/homes (Homes)
+use runs/forwarding (engine_news_forwarded)
+use runs/gate (new_gate)
+use runs/gateway (guarding)
+use runs/generation/peers (Generation)
+use runs/harness (Crew)
+use runs/hub (Chore, Hub, chore_given, rung)
+use runs/machine (Naming)
+use runs/residents (Hearing, residents_heard)
+use runs/resources as resources
+use runs/servers/reach (Reaching, kept_reachability, new_reachability)
+use runs/servers/signing (new_mcp)
+use store/live/store (Reading, Store)
+use trouble (warned)
+
+ports Supervising = Working, Hearing, Reaching, Dispatching, lodging.Hosting, codex.Hosting,
+    daemon.Serving, traces.Keeping
+
+ports Keeping = Stopping, Measuring, Parking, Reaching, wall_time, append_to, file_size, write
+
+Setting = Setting {
+    store : Store,
+    fleet : Fleet,
+    generation : Maybe Generation,
+    data : Text,
+    cache : Text,
+    state : Text}
+
+Kept = Kept {hub : Hub, news : Mailbox News, traces : Traces}
+
+between_looks = 1000
+
+before_again = 1000
+
+opened_hub : Setting → Task Kept needs Naming
+  setting ⇒
+    claude    ← open_house ()
+    opencode  ← open_house ()
+    hosts     ← opened_house ()
+    desk      ← desks.new_desk setting.store
+    watch     ← watch.new_watch ()
+    reach     ← new_reachability ()
+    gate      ← new_gate ()
+    home_gate ← new_gate ()
+    mcp       ← new_mcp setting.store setting.fleet.shop.version
+    gateway   ← start guarding
+    files     ←
+        resources.opened_desk setting.store setting.data (is_windows setting.fleet.shop.platform)
+    chores    ← mailbox ()
+    dispatch  ← mailbox ()
+    daemon    ← mailbox ()
+    closing   ← mailbox ()
+    news      ← mailbox ()
+    traces    ← opened_traces ()
+    ! Kept {
+        hub = Hub {
+            store = setting.store,
+            generation = setting.generation,
+            fleet = setting.fleet,
+            data = setting.data,
+            cache = setting.cache,
+            state = setting.state,
+            homes = Homes {
+                store = setting.store,
+                fleet = setting.fleet,
+                data = setting.data,
+                gate = home_gate},
+            mcp,
+            reach,
+            crew = Crew {claude, opencode, hosts},
+            gateway,
+            desk,
+            resources = files,
+            gate,
+            watch,
+            chores,
+            dispatch,
+            daemon,
+            closing},
+        news,
+        traces}
+
+Role = EngineTraces ⊎ Turns ⊎ Reports ⊎ Reach ⊎ ClaudeHouse ⊎ OpenCodeHouse ⊎ CodexHosts
+     ⊎ Dispatcher ⊎ Chores ⊎ Residents ⊎ EngineNews ⊎ Leases ⊎ Assistant
+
+Worker = Worker {role : Role, run : Running 𝟙}
+
+roles = [
+    EngineTraces, Turns, Reports, Reach, ClaudeHouse, OpenCodeHouse, CodexHosts, Dispatcher, Chores,
+    Residents, EngineNews, Leases, Assistant]
+
+role_name : Role → Text
+  EngineTraces   ↦ "the keeper of engine traces"
+  Turns          ↦ "the keeper of running turns"
+  Reports        ↦ "the keeper of agent reports"
+  Reach          ↦ "the check of MCP servers"
+  ClaudeHouse    ↦ "the house of parked Claude sessions"
+  OpenCodeHouse  ↦ "the house of parked OpenCode sessions"
+  CodexHosts     ↦ "the keeper of Codex servers"
+  Dispatcher     ↦ "the dispatcher"
+  Chores         ↦ "the worker of Forge's chores"
+  Residents      ↦ "the listener to parked sessions"
+  EngineNews     ↦ "the teller of engine news"
+  Leases         ↦ "the watch over waiting agents"
+  Assistant      ↦ "the assistant"
+
+may_restart : Role → Bool
+  Residents   ↦ True
+  EngineNews  ↦ True
+  Leases      ↦ True
+  Assistant   ↦ True
+  _           ↦ False
+
+kept_hub : Kept → Task (Maybe Text) needs Keeping
+  kept ⇒ ⇒ watched_over kept given reside = resident_kept given begun_trace =
+      (wish ↦ trace_started kept.traces wish)
+
+resident_kept : Home × Guest → Task 𝟙 needs claude.Residing, opencode.Residing
+  home, guest ⇒ ⇒ guest.errand ▷ (
+      ForClaude _ _   ↦ claude.resided home guest;
+      ForOpenCode _ _ ↦ opencode.resided home guest)
+
+watched_over : Kept → Task (Maybe Text)
+    needs Working, Hearing, Reaching, Dispatching, lodging.Hosting, codex.Hosting, daemon.Serving,
+        traces.Keeping
+  kept ⇒
+    workers ← each_started kept roles
+    closing ← start (bell_heard kept.hub.closing)
+    ⇒ supervising kept closing workers
+
+bell_heard : Mailbox 𝟙 → Task 𝟙
+  bell ⇒
+    _ ← letters bell
+    ! ()
+
+each_started : Kept × List Role → Task (List Worker) needs Supervising
+  _, []               ⇒ ! []
+  kept, role ∷ roles  ⇒
+    run    ← start (played kept role)
+    others ← each_started kept roles
+    ! Worker role run ∷ others
+
+played : Kept × Role → Task 𝟙 needs Supervising
+  kept, role ⇒ ⇒ role ▷ (
+      Dispatcher    ↦ dispatched_runs kept.hub;
+      EngineTraces  ↦ ever (kept_traces kept.traces (traces_folder kept.hub.state));
+      Turns         ↦ ever (desks.kept_desk kept.hub.desk);
+      Reports       ↦ ever (watch.kept_watch kept.hub.watch);
+      Reach         ↦ ever (kept_reachability kept.hub.reach);
+      ClaudeHouse   ↦ ever (housed kept.hub.crew.claude kept.news);
+      OpenCodeHouse ↦ ever (housed kept.hub.crew.opencode kept.news);
+      CodexHosts    ↦ ever (hosted kept.hub.crew.hosts);
+      Chores        ↦ chores_done kept.hub [];
+      Residents     ↦ residents_heard kept.hub kept.news;
+      EngineNews    ↦ ever (engine_news_forwarded kept.hub.store kept.hub.fleet);
+      Leases        ↦ ever (leases_watched kept.hub);
+      Assistant     ↦ daemon_served kept.hub)
+
+ever : (Task 𝟘) → Task 𝟙
+  work ⇒
+    _ ← work
+    ! ()
+
+supervising : Kept × Running 𝟙 × List Worker → Task (Maybe Text) needs Supervising
+  kept, closing, workers ⇒
+    place ← first_ended (closing ∷ map workers (worker ↦ worker.run))
+    ⇒ place ▷ (
+        Some 0  ↦ closing_down kept workers;
+        Some at ↦ fallen kept closing workers at;
+        None    ↦ closing_down kept workers)
+
+fallen : Kept × Running 𝟙 × List Worker × ℤ → Task (Maybe Text) needs Supervising
+  kept, closing, workers, at ⇒ ⇒ first (drop workers (at - 1)) ▷ (
+      Some worker ↦ answered_for kept closing workers worker;
+      None        ↦ supervising kept closing workers)
+
+answered_for : Kept × Running 𝟙 × List Worker × Worker → Task (Maybe Text) needs Supervising
+  kept, closing, workers, worker ⇒
+    why   ← wait worker.run ▷ (_ ↦ "it ended"; ✗ Fault why ↦ why)
+    words = role_name worker.role ⧺ " stopped: " ⧺ why
+    ⇒ may_restart worker.role ▷ (
+        True  ↦ restarted kept closing workers worker.role words;
+        False ↦ answer (Some words))
+
+restarted : Kept × Running 𝟙 × List Worker × Role × Text → Task (Maybe Text) needs Supervising
+  kept, closing, workers, role, words ⇒
+    ← words ⧺ "; starting it again" @ warned
+    ← before_again @ sleep
+    run ← start (played kept role)
+    ⇒ supervising kept closing (map workers (worker ↦ worker.role = role ▷ (
+        True  ↦ worker {run};
+        False ↦ worker)))
+
+leases_watched : Hub → Task 𝟘 needs Reading, sleep, now, warned
+  hub ⇒
+    ← between_looks @ sleep
+    now    ← () @ now
+    told   ← watch.asked hub.watch (watch.Abandoned now)
+    missed ← missed_after hub (told ▷ (watch.Ids ids ↦ ids; _ ↦ [])) ▷ (
+        _     ↦ None;
+        ✗ why ↦ Some why.words)
+    ← missed ▷ (Some why ↦ why @ warned; None ↦ answer ())
+    ⇒ leases_watched hub
+
+closing_down : Kept × List Worker → Task (Maybe Text) needs Supervising
+  kept, workers ⇒
+    hub      = kept.hub
+    _        ← desks.asked hub.desk desks.Closing
+    ← rung hub
+    ← post hub.daemon ()
+    claude   ← start (lodging.closed hub.crew.claude)
+    opencode ← start (lodging.closed hub.crew.opencode)
+    ← each_over workers [Dispatcher, Assistant]
+    ← over claude
+    ← over opencode
+    ← post kept.news NoMore
+    ← each_over workers [Residents]
+    ← chore_given hub LastChore
+    ← each_over workers [Chores]
+    ! None
+
+over : Running 𝟙 → Task 𝟙
+  run ⇒ ⇒ wait run ▷ (✗ Fault _ ↦ ())
+
+each_over : List Worker × List Role → Task 𝟙
+  [], _                   ⇒ ! ()
+  worker ∷ rest, awaited  ⇒
+    ← any awaited (role ↦ role = worker.role) ▷ (True ↦ over worker.run; False ↦ answer ())
+    ⇒ each_over rest awaited
+
+closed_hub : Hub × Running (Maybe Text) × ℤ → Task 𝟙 needs warned
+  hub, keeper, grace ⇒
+    ← post hub.closing ()
+    is_over ← ended_within keeper grace
+    ← is_over ▷ (
+        True  ↦ answer ();
+        False ↦
+            "runs still settling after " ⧺ decimal (grace / 1000) ⧺ "s; stopping anyway" @ warned)
+    ⇒ stop keeper

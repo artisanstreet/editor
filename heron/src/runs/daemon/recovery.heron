@@ -1,0 +1,33 @@
+gives Recovery ⊎, brings_images, recovery_begun, seen
+
+use api/thread (StoredItem, Thread)
+use daemon/profile (Role)
+use item (Kind, Phase)
+use std/data/list (any)
+
+Recovery = Ordinary ⊎ Eligible {project : Text, role : Role, has_images : Bool} ⊎ Committed
+
+brings_images : Kind → Bool
+  UserMessage {images = _ ∷ _}  ↦ True
+  _                             ↦ False
+
+recovery_begun : Thread × Role × List StoredItem → Recovery
+  _, _, []               ↦ Committed
+  thread, role, pending  ↦ Eligible {
+      project = thread.project_id,
+      role,
+      has_images = any pending (item ↦ brings_images item.kind)}
+
+seen : Recovery × Kind → Recovery
+  Eligible project role has_images, kind  ↦ commits kind ▷ (
+      True  ↦ Committed;
+      False ↦ Eligible project role has_images)
+  recovery, _                             ↦ recovery
+
+commits : Kind → Bool
+  Message _ phase  ↦ phase = Final
+  Use _ _ _ _ _    ↦ True
+  Agent _          ↦ True
+  Asked _ _ _ _    ↦ True
+  Image _ _ _      ↦ True
+  _                ↦ False

@@ -1,8 +1,8 @@
 gives Prior ⊎, Placement ⊎, unplaced, placed, loaded, item_of_row, item_saved, item_recorded,
-    status_saved, item_found, item_row, item_change, edits_in_thread, with_native_id, placement_of,
-    revisable, images_kept
+    status_saved, status_told, item_found, item_row, item_change, edits_in_thread, with_native_id,
+    placement_of, revisable, images_kept
 
-use std/data/list (take, unique_by)
+use std/data/list (take)
 use std/database/sqlite (Plan, checked_query)
 use std/text/text (characters, from_characters, lines)
 use sqlite (DbError, SQLite)
@@ -10,18 +10,18 @@ use api/change (Change, EditTotals, Edits, Envelope)
 use api/failure (Failure, internal, not_found)
 use api/thread (StoredItem, item_body, item_from)
 use content (Content)
-use item (Kind, Status, status_name)
+use item (Kind, Status, advanced, status_name)
 use json (written)
 use store/collection (edit_count, normalized)
 use store/content (owned_by, stored_text)
 use store/entries (Before, entry_saved, thread_number)
-use store/parts (content_in, folds_into_work, kind_name, sources_in, texts_in)
+use store/parts (content_in, folds_into_work, kind_name)
 use store/recall/indexing (Origin, recall_indexed)
-use store/rows (EditsRow, ItemRow, ItemsNativeIdRow, PlacedItemRow, PlacementRow, RecallRowidRow)
+use store/rows (EditsRow, ItemRow, PlacedItemRow, PlacementRow, RecallRowidRow)
 use store/spans (Place, appended, lane_of, moved, place_of)
 use store/tx (
-    Halt, Notice, Tx, as_it_is, done, emitted, first_of, given_back, granted, halted, last_change,
-    next_seq, noticed, time_of)
+    Halt, Notice, Tx, done, emitted, first_of, given_back, granted, halted, last_change, next_seq,
+    noticed, time_of)
 use text/spacing (trimmed)
 use "store/tables.sql" as tables
 
@@ -114,6 +114,21 @@ loaded : Tx × Prior → Task (Tx × (ℤ × Maybe ℤ × Placement)) ✗ DbErro
 with_native_id : Tx × Text × Maybe Text → Task Tx ✗ DbError ⊎ Halt needs SQLite
   tx, id, Some native  ⇒ ⇒ done tx (set_native_id id (Some native))
   tx, _, None          ⇒ ! tx
+
+status_told : Tx × Text × Status → Task (Tx × Maybe StoredItem) ✗ DbError ⊎ Halt needs SQLite
+  tx, id, status ⇒
+    (tx, found) ← item_found tx id
+    ⇒ found ▷ (Some old ↦ status_moved tx old status; None ↦ given_back tx None)
+
+status_moved : Tx × StoredItem × Status → Task (Tx × Maybe StoredItem) ✗ DbError ⊎ Halt needs SQLite
+  tx, old, status ⇒
+    next       = old.kind ▷ (
+        Plan _ _ _    ↦ status;
+        Agent _       ↦ status;
+        Asked _ _ _ _ ↦ status;
+        _             ↦ advanced old.status status)
+    (tx, item) ← status_saved tx (unplaced old) next
+    ! (tx, Some item)
 
 status_saved : Tx × Prior × Status → Task (Tx × StoredItem) ✗ DbError ⊎ Halt needs SQLite
   tx, prior, status ⇒ ⇒ item_recorded tx (prior.item {status}) (Some prior) None

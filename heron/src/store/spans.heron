@@ -1,12 +1,12 @@
 gives Place ⊎, Span ⊎, place_of, inserted, lane_of, appended, moved, clipped, span_of
 
-use std/database/sqlite (Plan, checked_query)
+use std/database/sqlite (checked_query)
 use std/number/integer (larger, smaller)
 use sqlite (DbError, SQLite)
 use api/failure (internal)
-use store/keys (Between, Lane, entry_key, keys_between, position_of)
+use store/keys (Lane, entry_key, keys_between, position_of)
 use store/rows (MembersRow, NeighbourRow, SpanRow, SplitRow)
-use store/tx (Halt, Tx, as_it_is, done, first_of, given_back, halted, stopped)
+use store/tx (Halt, Tx, as_it_is, done, first_of)
 use "store/tables.sql" as tables
 
 reader sqlite = checked_query tables

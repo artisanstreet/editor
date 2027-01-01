@@ -1,4 +1,4 @@
-gives Prompting, PromptFile ⊎, Applied ⊎, prompt_normalized, prompt_digest, prompt_display,
+gives Prompting, PromptFile ⊎, Applied ⊎, Try ⊎, prompt_normalized, prompt_digest, prompt_display,
     prompt_file, prompt_inspected, prompt_applied, prompt_reconciled
 
 use std/encoding/hex (to_hex)

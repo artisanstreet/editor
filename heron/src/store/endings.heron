@@ -1,7 +1,7 @@
 gives inputs_retried, inputs_cancelled, items_carried, items_ended
 
 use std/data/list (find_first, try_map)
-use std/database/sqlite (Plan, checked_query)
+use std/database/sqlite (checked_query)
 use std/format/json (Json)
 use sqlite (DbError, SQLite)
 use api/failure (Failure)

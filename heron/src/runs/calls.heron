@@ -1,0 +1,102 @@
+gives Caller ⊎, caller_at, caller_left, may_use_tools, editor_called, editor_answered, open_calls,
+    gateway_opened, servers_offered, credential_revoked, tool_calls_ended
+
+use std/data/list (first)
+use std/format/json (Json)
+use api/change (Change)
+use api/failure (Failure, conflicting)
+use json (at, text_at)
+use runs/gateway as gateways
+use runs/gateway (Offered, editor_patience, explain_refusal, no_editor)
+use runs/hub (Hub, Naming, fresh_id, live_view)
+use runs/turns (Phase)
+use store/live/feed (Origin)
+use store/live/store (spoken)
+
+Caller = Caller {thread : Text, watch : ℤ, ended : Mailbox 𝟙, run : Maybe Text}
+
+gateway_opened : Hub × Text → Task 𝟙
+  hub, base ⇒
+    _ ← gateways.Based base @ hub.gateway
+    ! ()
+
+servers_offered : Hub × Offered → Task 𝟙
+  hub, offered ⇒
+    _ ← gateways.Offering offered @ hub.gateway
+    ! ()
+
+credential_revoked : Hub × Text → Task 𝟙
+  hub, thread ⇒
+    told ← gateways.Revoking thread @ hub.gateway
+    ⇒ told ▷ (gateways.Ended watchers ↦ each_told watchers; _ ↦ answer ())
+
+tool_calls_ended : Hub × Text → Task 𝟙
+  hub, thread ⇒
+    told ← gateways.Interrupting thread @ hub.gateway
+    ⇒ told ▷ (gateways.Ended watchers ↦ each_told watchers; _ ↦ answer ())
+
+each_told : List (Mailbox 𝟙) → Task 𝟙
+  []              ⇒ ! ()
+  watcher ∷ rest  ⇒
+    ← post watcher ()
+    ⇒ each_told rest
+
+caller_at : Hub × Text → Task Caller ✗ Failure
+  hub, token ⇒
+    ended           ← mailbox ()
+    told            ← gateways.Calling {token, watcher = ended} @ hub.gateway
+    (thread, watch) = told ▷ (
+        gateways.Caller thread watch ↦ (thread, watch);
+        gateways.NotAdmitted why     ✗ refused why;
+        _                            ✗ refused gateways.Unknown)
+    view            ← live_view hub thread
+    ← view ▷ (
+        Some live ↦ live.phase = Working ▷ (True ↦ answer (); False ↦ post ended ());
+        None      ↦ answer ())
+    ! Caller {thread, watch, ended, run = view ▷ (Some live ↦ Some live.run; None ↦ None)}
+
+refused : gateways.Refusal → Failure
+  why ↦ conflicting (explain_refusal why)
+
+caller_left : Hub × Caller → Task 𝟙
+  hub, caller ⇒
+    _ ← gateways.HungUp {thread = caller.thread, watch = caller.watch} @ hub.gateway
+    ! ()
+
+may_use_tools : Caller → 𝟙 ✗ Failure
+  caller ↦ caller.run ▷ (Some _ ↦ (); None ✗ refused (gateways.Idle caller.thread))
+
+editor_called : Hub × Json → Task Json ✗ Failure needs Naming
+  hub, call ⇒
+    id      ← fresh_id ()
+    box     ← mailbox ()
+    _       ← gateways.OpeningCall {id, call, answer = box} @ hub.gateway
+    ← spoken hub.store (EditorCall {id, call}) Local
+    replies ← letters_within box editor_patience
+    _       ← gateways.ClosingCall id @ hub.gateway
+    found   = first replies ▷ (
+        Some reply ↦ reply_of id reply;
+        None       ✗ conflicting
+            ("no Editor answered call " ⧺ id ⧺ " within " ⧺ decimal (editor_patience / 1000)
+                ⧺ " s: " ⧺ no_editor))
+    ! found
+
+reply_of : Text × Json → Json ✗ Failure
+  id, reply ↦ text_at reply "error" ▷ (
+      Some why ✗ conflicting ("the Editor refused call " ⧺ id ⧺ ": " ⧺ why);
+      None     ↦ at reply "ok")
+
+editor_answered : Hub × Text × Json → Task Bool
+  hub, id, reply ⇒
+    told ← gateways.ClosingCall id @ hub.gateway
+    ⇒ told ▷ (gateways.Closed (Some box) ↦ passed_on box reply; _ ↦ answer False)
+
+passed_on : Mailbox Json × Json → Task Bool
+  box, reply ⇒
+    ← post box reply
+    ! True
+
+open_calls : Hub → Task (List Change)
+  hub ⇒
+    told ← gateways.Waiting @ hub.gateway
+    ! told ▷ (gateways.Calls calls ↦ map calls (id, call ↦ EditorCall {id, call}); _ ↦ [])

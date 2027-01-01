@@ -1,0 +1,50 @@
+gives Nested ⊎, file_beneath
+
+use std/data/list (any, flat_map)
+use std/system/file (Kind, file_facts, folder_entries)
+use std/system/path (is_absolute, segments)
+
+Nested = Only Text ⊎ Nowhere ⊎ Several ⊎ TooManyFolders
+
+most_folders = 20000
+
+skipped = [".git", ".worktrees", "worktrees", "node_modules", "target"]
+
+file_beneath : Text × Text → Task Nested needs folder_entries, file_facts
+  root, written ⇒ ⇒ is_absolute written
+          ∨ any (segments written) (step ↦ step = "..")
+          ∨ segments written = []
+      ▷ (True ↦ answer Nowhere; False ↦ searching_in root (join (segments written) "/"))
+
+searching_in : Text × Text → Task Nested needs folder_entries, file_facts
+  root, wanted ⇒
+    folders ← folders_in root
+    ⇒ searched folders [] wanted None 0
+
+searched : List Text × List Text × Text × Maybe Text × ℤ → Task Nested
+    needs folder_entries, file_facts
+  trust finishes
+  [], [], _, None, _                         ⇒ ! Nowhere
+  [], [], _, Some found, _                   ⇒ ! Only found
+  [], later, wanted, found, seen             ⇒ ⇒ searched (reverse later) [] wanted found seen
+  _ ∷ _, _, _, _, seen   when seen = most_folders ⇒ ! TooManyFolders
+  folder ∷ rest, later, wanted, found, seen  ⇒
+    path     = folder ⧺ "/" ⧺ wanted
+    is_there ← path @ file_facts ▷ (facts ↦ facts.kind = Plain; ✗ _ ↦ False)
+    ⇒ (is_there, found) ▷ (
+        (True, Some _) ↦ answer Several;
+        (True, None)   ↦ deeper folder rest later wanted (Some path) seen;
+        (False, _)     ↦ deeper folder rest later wanted found seen)
+
+deeper : Text × List Text × List Text × Text × Maybe Text × ℤ → Task Nested
+    needs folder_entries, file_facts
+  folder, rest, later, wanted, found, seen ⇒
+    inner ← folders_in folder
+    ⇒ searched rest (reverse inner ⧺ later) wanted found (seen + 1)
+
+folders_in : Text → Task (List Text) needs folder_entries
+  folder ⇒
+    entries ← folder @ folder_entries ▷ (✗ _ ↦ [])
+    ! flat_map entries (name, kind ↦ kind = Folder ∧ ¬ any skipped (one ↦ one = name) ▷ (
+        True  ↦ [folder ⧺ "/" ⧺ name];
+        False ↦ []))

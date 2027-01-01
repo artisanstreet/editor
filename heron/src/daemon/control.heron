@@ -1,0 +1,90 @@
+gives Manage ⊎, WatchRequest ⊎, Report ⊎, Reason ⊎, reason_words, watches_changed
+
+use std/data/list (any)
+use std/text/text (characters)
+use daemon/board (Board, Condition, Watch, without_watch)
+use daemon/notes as notes
+use daemon/profile (day_ms, is_scratch)
+use table (entries_in, entry_at, with_entry)
+use text/spacing (trimmed)
+
+Manage = Refresh
+       ⊎ WatchOver {project : Text, request : WatchRequest}
+       ⊎ Workspace {project : Text, request : notes.Request}
+       ⊎ ClearCheckpoint {project : Text}
+
+WatchRequest = ListAll
+             ⊎ Add {purpose : Text, condition : Condition}
+             ⊎ Defer {id : Text, at : ℤ}
+             ⊎ Remove {id : Text}
+
+Report = Saved ⊎ Watches (List (Text × Watch)) ⊎ Notes notes.Response ⊎ Refused Reason
+
+Reason = Disabled ⊎ ProjectRemoved ⊎ ProjectNeeded ⊎ InvalidTime ⊎ BadPurpose ⊎ TooMany
+       ⊎ NoSuchWatch ⊎ NotReminder ⊎ Unavailable
+
+longest_purpose = 300
+
+most_watches = 64
+
+reason_words : Reason → Text
+  Disabled        ↦ "Turn on Daemon to do that."
+  ProjectRemoved  ↦ "This project is no longer available."
+  ProjectNeeded   ↦ "Choose a project to watch tests, checks or reviews."
+  InvalidTime     ↦ "Choose a future time within the next year."
+  BadPurpose      ↦ "Use a purpose between 1 and 300 characters."
+  TooMany         ↦ "This computer already has 64 watches. Remove one to make room."
+  NoSuchWatch     ↦ "That watch no longer exists."
+  NotReminder     ↦ "Only a reminder can be rescheduled."
+  Unavailable     ↦ "This note is unavailable or exceeds the workspace limit."
+
+is_soon : ℤ × ℤ → Bool
+  now, at ↦ at > now ∧ at - now ≤ 366 * day_ms
+
+watches_changed : Board × Text × ℤ × Text × WatchRequest → Board × Report
+  board, project, now, id, request ↦ changed board project now id request ▷ (
+      board ↦
+          (board, Watches (keep (entries_in board.watches) (_, watch ↦ watch.project = project)));
+      ✗ why ↦ (board, Refused why))
+
+changed : Board × Text × ℤ × Text × WatchRequest → Board ✗ Reason
+  board, project, now, fresh, request ↦ request ▷ (
+      ListAll               ↦ board;
+      Add purpose condition ↦ added board project now fresh (trimmed purpose) condition;
+      Defer id at           ↦ is_soon now at ▷ (
+          True  ↦ rescheduled board project id at;
+          False ✗ InvalidTime);
+      Remove id             ↦
+          own_watch board project id ▷ (_ ↦ without_watch board id ▷ (left, _ ↦ left)))
+
+own_watch : Board × Text × Text → Watch ✗ Reason
+  board, project, id ↦ entry_at board.watches id ▷ (
+      Some watch ↦ watch.project = project ▷ (True ↦ watch; False ✗ NoSuchWatch);
+      None       ✗ NoSuchWatch)
+
+rescheduled : Board × Text × Text × ℤ → Board ✗ Reason
+  board, project, id, at ↦ own_watch board project id ▷ (watch ↦ watch.condition ▷ (
+      Reminder _ ↦ board {watches = with_entry board.watches id (watch {condition = Reminder at})};
+      _          ✗ NotReminder))
+
+checked : Text × ℤ × Text × Condition → 𝟙 ✗ Reason
+  _, _, purpose, _        ✗ BadPurpose   when purpose = "" ∨ #(characters purpose) > longest_purpose
+  _, now, _, Reminder at  ↦ is_soon now at ▷ (True ↦ (); False ✗ InvalidTime)
+  project, _, _, _        ↦ is_scratch project ▷ (True ✗ ProjectNeeded; False ↦ ())
+
+is_same : Watch × Text × Text × Condition → Bool
+  watch, project, purpose, condition ↦ watch.project = project
+      ∧ watch.condition = condition
+      ∧ (condition ▷ (Reminder _ ↦ watch.purpose = purpose; _ ↦ True))
+
+added : Board × Text × ℤ × Text × Text × Condition → Board ✗ Reason
+  board, project, now, id, purpose, condition ↦ checked project now purpose condition ▷ (_ ↦
+      any (entries_in board.watches) (_, watch ↦ is_same watch project purpose condition) ▷ (
+          True  ↦ board;
+          False ↦ #(entries_in board.watches) ≥ most_watches ▷ (
+              True  ✗ TooMany;
+              False ↦ board {
+                  watches = with_entry board.watches id (Watch {project, purpose, condition}),
+                  poll_due = condition = Checks ∨ condition = Reviews ▷ (
+                      True  ↦ with_entry board.poll_due project now;
+                      False ↦ board.poll_due)})))

@@ -1,0 +1,139 @@
+gives Remote ⊎, remote_tracked, remote_seen, observation_begun, remote_applied, remotes_watched
+
+use sqlite (DbError, SQLite)
+use api/agent as agents
+use api/agent (WatchedAgent)
+use api/engine (display_name)
+use api/failure (Failure, internal, not_found)
+use api/thread as threads
+use api/thread (Config, StoredItem)
+use content (Content)
+use item as items
+use item (Kind, Machine, Subagent)
+use runs/agents/info (AgentInfo, Source, View, changed_item, new_info)
+use runs/agents/settling (Settling, agent_settles)
+use runs/agents/viewing (Settled, remote_view)
+use runs/agents/watch as watch
+use runs/gate (entered, left)
+use runs/hub (Chore, Hub, admission, answered_by, fresh_id)
+use runs/store (looked_up, saved)
+use store/children (watched_remote_agents)
+use store/items (item_found)
+use store/live/store (Reading)
+use store/lookups (thread_with_run)
+use store/recording (NewItem, item_upserted, new_item)
+use store/tx (Halt, Tx)
+
+Remote = Remote {
+    machine : Machine,
+    thread : Text,
+    task : Text,
+    prompt : Text,
+    config : Config,
+    is_background : Bool}
+
+remote_tracked : Hub × Text × Remote → Task AgentInfo ✗ Failure needs Settling
+  hub, parent, remote ⇒
+    found       ← looked_up hub.store ("read thread " ⧺ parent) parent thread_with_run
+    (_, latest) = found ▷ (
+        Some known ↦ known;
+        None       ✗ not_found ("thread " ⧺ parent ⧺ " does not exist"))
+    id          ← fresh_id ()
+    _           ← saved hub.store ("keep the remote agent of thread " ⧺ parent)
+        ((new_item id parent items.Running (Agent (Subagent {
+            name = Some (display_name remote.config.engine),
+            description = Inline remote.task,
+            prompt = Some (Inline remote.prompt),
+            agent_id = None,
+            context_used = None,
+            model = remote.config.model,
+            is_background = remote.is_background,
+            result = None,
+            label = None,
+            engine = Some remote.config.engine,
+            thread = Some remote.thread,
+            machine = Some remote.machine})))
+            {
+                run_id = latest ▷ (
+                    Some run ↦ run.status = threads.Running ▷ (True ↦ Some run.id; False ↦ None);
+                    None     ↦ None)})
+        item_upserted
+    ← watch.told_only hub.watch (watch.Moved [watch.OfAgent id])
+    ! (new_info id remote.thread remote.task remote.config []) {machine = Some remote.machine}
+
+observation_begun : Hub → Task ℤ
+  hub ⇒
+    told ← watch.asked hub.watch watch.Observing
+    ! told ▷ (watch.Number id ↦ id; _ ↦ 0)
+
+remote_seen : Hub × Text × ℤ × View × Maybe Text → Task Bool ✗ Failure
+  hub, agent, observation, view, result ⇒ ⇒ answered_by hub (told ↦ RemoteMoved {
+      agent, observation, view, result, told})
+
+Attempt = Made Bool ⊎ Failed Failure
+
+remote_applied : Hub × Text × ℤ × View × Maybe Text → Task Bool ✗ Failure needs Settling
+  hub, agent, observation, view, result ⇒
+    ← entered hub.gate admission
+    ended ← applied_inside hub agent observation view result ▷ (
+        is_new ↦ Made is_new;
+        ✗ why  ↦ Failed why)
+    ← left hub.gate admission
+    ⇒ ended ▷ (Made is_new ↦ just is_new; Failed why ↦ refused why)
+
+just : Bool → Task Bool ✗ Failure
+  is_new ⇒ ! is_new
+
+refused : Failure → Task Bool ✗ Failure
+  why ⇒ ✗ why
+
+applied_inside : Hub × Text × ℤ × View × Maybe Text → Task Bool ✗ Failure needs Settling
+  hub, agent, observation, view, result ⇒
+    told ← watch.asked hub.watch (watch.IsSuperseded {agent, observation})
+    ⇒ told ▷ (watch.Yes True ↦ just False; _ ↦ applied hub agent observation view result)
+
+remote_in : StoredItem → Subagent × Machine × Text ✗ Failure
+  item ↦ item.kind ▷ (
+      Agent agent ↦ (agent.thread, agent.machine) ▷ (
+          (Some thread, Some machine) ↦ (agent, machine, thread);
+          _                           ✗ not_remote item);
+      _           ✗ not_remote item)
+
+not_remote : StoredItem → Failure
+  item ↦ internal
+      ("item " ⧺ item.id ⧺ " of thread " ⧺ item.thread_id ⧺ " is not an agent on another machine")
+
+applied : Hub × Text × ℤ × View × Maybe Text → Task Bool ✗ Failure needs Settling
+  hub, id, observation, view, result ⇒
+    found                    ← looked_up hub.store ("read agent " ⧺ id) id item_found
+    item                     = found ▷ (
+        Some item ↦ item;
+        None      ✗ not_found ("agent " ⧺ id ⧺ " is gone"))
+    (agent, machine, thread) = remote_in item
+    state                    = view.state = agents.WaitingForUser ∧ view.questions ≠ [] ▷ (
+        True  ↦ agents.Working;
+        False ↦ view.state)
+    ← watch.told_only hub.watch (watch.RemoteAsks {agent = id, questions = view.questions})
+    info                     ←
+        remote_view hub item machine thread (Some (view {state})) None (agents.is_final state ▷ (
+            True  ↦ result;
+            False ↦ None))
+    ← watch.told_only hub.watch (watch.RemoteTold {agent = id, error = info.error})
+    ← agent_settles hub item
+        (Settled {info, update = update_for item agent info, source = FromAfar}) []
+    ← watch.told_only hub.watch (watch.Applied {agent = id, observation})
+    ← watch.told_only hub.watch (watch.Moved [watch.OfAgent id])
+    ! True
+
+update_for : StoredItem × Subagent × AgentInfo → Maybe NewItem
+  item, agent, info ↦ item.status ≠ status ∨ result ≠ agent.result ▷ (
+      True  ↦ Some (changed_item item (agent {result}) status);
+      False ↦ None)
+      where status = agents.status_of info.state,
+            result = info.result ▷ (Some words ↦ Some (Inline words); None ↦ agent.result)
+
+remotes_watched : Hub → Task (List WatchedAgent) ✗ Failure needs Reading
+  hub ⇒ ⇒ looked_up hub.store "list the agents on other machines" () all_watched
+
+all_watched : Tx × 𝟙 → Task (Tx × List WatchedAgent) ✗ DbError ⊎ Halt needs SQLite
+  tx, _ ⇒ ⇒ watched_remote_agents tx

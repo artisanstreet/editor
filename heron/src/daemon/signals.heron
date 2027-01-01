@@ -1,0 +1,82 @@
+gives Signal ⊎, heard_signal, fingerprint, revision_in, watched, condition_for, safe_label
+
+use std/data/list (any)
+use std/encoding/hex (to_hex)
+use std/hash/sha256 (digest)
+use std/text/text (characters, from_characters, is_digit, is_letter)
+use daemon/board (Board, Condition, Incident, Trigger)
+use daemon/profile (day_ms)
+use std/data/array (array_of)
+use table (entries_in, entries_kept, entry_at)
+
+Signal = Raised {project : Text, id : Text, trigger : Trigger}
+       ⊎ Passed {project : Text, suite : List (0‥255)}
+
+settling = 45000
+
+most_pending = 64
+
+most_seen = 512
+
+safe_label : Text × ℤ → Text
+  words, limit ↦ from_characters (first_of (keep (characters words) is_safe) limit)
+
+first_of : List Char × ℤ → List Char
+  one ∷ rest, n  ↦ one ∷ first_of rest (n - 1)   when n > 0
+  _, _           ↦ []
+
+is_safe : Char → Bool
+  one ↦ is_letter one ∨ is_digit one ∨ one ∈ " -_./:"
+
+revision_in : Trigger → Maybe Text
+  Test _ _ _ revision  ↦ revision
+  Check revision _ _   ↦ Some revision
+  Review {revision}    ↦ Some revision
+
+named_by : Trigger → Text × Array Byte
+  Test {suite}     ↦ ("local", array_of suite)
+  Check {name}     ↦ ("check", bytes name)
+  Review {review}  ↦ ("review", bytes review)
+
+fingerprint : Text × Trigger → Text
+  project, trigger ↦ named_by trigger ▷ (kind, label ↦
+      to_hex
+          (digest
+              (bytes
+                      (project ⧺ "\0" ⧺ kind ⧺ "\0"
+                          ⧺ (revision_in trigger ▷ (Some head ↦ head; None ↦ "")) ⧺ "\0") ⧺ label)))
+
+watched : Board × Text × Condition → Bool
+  board, project, condition ↦ any (entries_in board.watches) (_, watch ↦
+      watch.project = project ∧ watch.condition = condition)
+
+condition_for : Trigger → Condition
+  Test _ _ _ _    ↦ Tests
+  Check _ _ _     ↦ Checks
+  Review _ _ _ _  ↦ Reviews
+
+has_failed : Incident × Text × List (0‥255) → Bool
+  incident, project, suite ↦ incident.project = project
+      ∧ (incident.trigger ▷ (Test {suite = failed} ↦ failed = suite; _ ↦ False))
+
+heard_signal : Board × Signal × ℤ → Board
+  board, Passed project suite, _         ↦
+      board {pending = keep board.pending (incident ↦ ¬ has_failed incident project suite)}
+  board, Raised project id trigger, now  ↦ raised
+      (board {seen = entries_kept board.seen (_, at ↦ now - at < day_ms)}) project id trigger now
+
+raised : Board × Text × Text × Trigger × ℤ → Board
+  board, project, id, trigger, now ↦ is_known ∨ is_full ▷ (
+      True  ↦ board;
+      False ↦ board {
+          pending = board.pending
+              ⧺ [Incident {
+                  id,
+                  project,
+                  due = trigger ▷ (Test _ _ _ _ ↦ now + settling; _ ↦ now),
+                  trigger}]})
+      where key      = fingerprint project trigger,
+            is_known = entry_at board.seen key ≠ None
+                ∨ any board.pending (incident ↦
+                    incident.project = project ∧ fingerprint project incident.trigger = key),
+            is_full  = #board.pending ≥ most_pending ∨ #(entries_in board.seen) ≥ most_seen

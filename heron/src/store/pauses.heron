@@ -3,7 +3,7 @@ gives continue_requested, parked_row, unparked, unparked_saved, all_unparked, wi
     continued_times, wakes_forgotten
 
 use std/data/list (take_while)
-use std/database/sqlite (Plan, checked_query)
+use std/database/sqlite (checked_query)
 use sqlite (DbError, SQLite)
 use api/thread (Continuation, Run, RunStatus, Thread, continuation_name, continuation_named)
 use store/records (found_thread, latest_run, runs_in, thread_written)

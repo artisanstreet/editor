@@ -1,6 +1,6 @@
 gives Room ⊎, Disk ⊎, enough_room, positions_separated, items_placed
 
-use std/database/sqlite (Plan, checked_query)
+use std/database/sqlite (checked_query)
 use std/number/integer (larger, smaller)
 use sqlite (DbError, SQLite)
 use api/failure (Failure, internal)
@@ -10,7 +10,7 @@ use store/rows (
     NumberRow, PlacedCountRow, PositionRow, RecallRowidRow, SizeRow, StateMaxSeqRow, ThreadRow,
     UnplacedRow)
 use store/schema/spans (thread_spans_filled)
-use store/tx (Halt, Tx, as_it_is, asked, done, first_of, given_back, stopped, unless)
+use store/tx (Halt, Tx, as_it_is, asked, done, first_of, unless)
 use "store/tables.sql" as tables
 
 reader sqlite = checked_query tables

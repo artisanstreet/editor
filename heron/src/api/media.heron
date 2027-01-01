@@ -1,4 +1,4 @@
-gives Medium ⊎, medium_of
+gives Medium ⊎, medium_of, media_source
 
 use std/data/list (any, last)
 use std/format/scan (skipped, text_between)
@@ -21,6 +21,11 @@ medium_of : Text × Maybe Medium → Maybe Medium
           False ↦ is_in sounds ending ▷ (
               True  ↦ Some Sound;
               False ↦ is_in films ending ▷ (True ↦ Some Film; False ↦ otherwise)))))
+
+media_source : Text × Maybe Medium → Maybe Text
+  destination, otherwise ↦ medium_of destination otherwise ▷ (
+      Some _ ↦ Some (path_of (bytes (trimmed destination)));
+      None   ↦ None)
 
 is_in : List Text × Text → Bool
   known, ending ↦ any known (one ↦ one = ending)

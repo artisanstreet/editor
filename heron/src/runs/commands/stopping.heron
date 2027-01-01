@@ -1,0 +1,192 @@
+gives Stopping, tree_stopped, thread_stopped, session_let_go
+
+use std/data/list (flat_map)
+use sqlite (DbError, SQLite)
+use api/failure (Failure, internal, within)
+use engine/lodging (let_go)
+use runs/agents/settling (Settling, attention)
+use runs/calls (tool_calls_ended)
+use runs/desk as desks
+use runs/door (Door, Waiter, Word)
+use runs/gate (entered, left)
+use runs/generation/peers (Requesting, owner_of, requested)
+use runs/generation/member (Member)
+use runs/generation/registry (Registering)
+use runs/generation/wire (Control)
+use runs/hub (Hub, admission, rung)
+use runs/store (looked_up, saved)
+use runs/turns as turns
+use store/children (agent_tree)
+use store/live/store (Writing, measured)
+use store/pauses (unparked)
+use store/turns (Settlement, inputs_dropped, run_closed)
+use store/tx (Halt, Tx)
+
+ports Stopping = Settling, Writing, Requesting, Registering
+
+Place = Ours ⊎ Theirs Member ⊎ Lost Failure
+
+Halting = Halting {
+    saving : List (Text × Mailbox (Maybe Text)),
+    idle : List Text,
+    elsewhere : List (Text × Member),
+    failures : List Failure,
+    total : ℤ}
+
+nothing_halted = Halting [] [] [] [] 0
+
+session_let_go : Hub × Text → Task 𝟙
+  hub, thread ⇒
+    told ← desks.asked hub.desk (desks.Lodging thread)
+    ⇒ told ▷ (desks.LodgesAt (Some lodging) ↦ let_go_of hub thread lodging; _ ↦ answer ())
+
+let_go_of : Hub × Text × ℤ → Task 𝟙
+  hub, thread, lodging ⇒
+    ← let_go hub.crew.claude thread lodging
+    ⇒ let_go hub.crew.opencode thread lodging
+
+tree_stopped : Hub × Text → Task 𝟙 ✗ Failure needs Stopping
+  hub, thread ⇒
+    ← entered hub.gate admission
+    found ← halted_tree hub thread ▷ (halting ↦ Known halting; ✗ why ↦ Unknown why)
+    ← left hub.gate admission
+    ⇒ found ▷ (Known halting ↦ finished hub thread halting; Unknown why ↦ failed why)
+
+Look A = Known A ⊎ Unknown Failure
+
+failed : Failure → Task 𝟙 ✗ Failure
+  why ⇒ ✗ why
+
+halted_tree : Hub × Text → Task Halting ✗ Failure needs Stopping
+  hub, thread ⇒
+    tree ← looked_up hub.store ("list the agents that thread " ⧺ thread ⧺ " runs") thread agent_tree
+    ⇒ each_halted hub tree (nothing_halted {total = #tree})
+
+each_halted : Hub × List Text × Halting → Task Halting ✗ Failure needs Stopping
+  _, [], halting               ⇒ ! halting
+  hub, thread ∷ rest, halting  ⇒
+    place   ← place_of hub thread
+    halting ← place ▷ (
+        Theirs member ↦ answer (halting {elsewhere = (thread, member) ∷ halting.elsewhere});
+        Lost why      ↦ answer (halting {failures = why ∷ halting.failures});
+        Ours          ↦ owned_halted hub thread halting)
+    ⇒ each_halted hub rest halting
+
+place_of : Hub × Text → Task Place needs Stopping
+  hub, thread ⇒
+    held ← desks.asked hub.desk (desks.Holds thread)
+    ⇒ held ▷ (desks.Yes True ↦ answer Ours; _ ↦ owner_place hub thread)
+
+owner_place : Hub × Text → Task Place needs Stopping
+  hub, thread ⇒ ⇒ owner_of hub.generation thread ▷ (
+      Some member ↦ Theirs member;
+      None        ↦ Ours;
+      ✗ why       ↦ Lost why)
+
+owned_halted : Hub × Text × Halting → Task Halting needs Stopping
+  hub, thread, halting ⇒
+    measure ← measured hub.store
+    box     ← mailbox ()
+    told    ← desks.asked hub.desk
+        (desks.Stopping {thread, through = measure.through, waiter = Some (Waiter box)})
+    halting ← inputs_gone hub thread measure.through halting
+    ← session_let_go hub thread
+    ← tool_calls_ended hub thread
+    halting ← told ▷ (
+        desks.WasStopped (turns.StoppedLive door settled)    ↦
+            live_halted thread box door settled halting;
+        desks.WasStopped (turns.StoppedUnsettled settlement) ↦
+            settlement_saved hub thread settlement halting;
+        _ ↦ answer (halting {idle = thread ∷ halting.idle}))
+    ← rung hub
+    ! halting
+
+live_halted : Text × Mailbox (Maybe Text) × Door × Maybe (Maybe Text) × Halting → Task Halting
+  thread, box, Door words, settled, halting ⇒
+    ← post words StopWanted
+    ← settled ▷ (Some why ↦ post box why; None ↦ answer ())
+    ! halting {saving = (thread, box) ∷ halting.saving}
+
+inputs_gone : Hub × Text × ℤ × Halting → Task Halting needs Stopping
+  hub, thread, through, halting ⇒
+    found ←
+        saved hub.store ("cancel the messages of thread " ⧺ thread) (thread, through) dropped ▷ (
+            _     ↦ None;
+            ✗ why ↦ Some why)
+    ⇒ found ▷ (None ↦ answer halting; Some why ↦ at_least_unparked hub thread why halting)
+
+dropped : Tx × (Text × ℤ) → Task (Tx × 𝟙) ✗ DbError ⊎ Halt needs SQLite
+  tx, (thread, through) ⇒
+    tx ← inputs_dropped tx thread through
+    ! (tx, ())
+
+at_least_unparked : Hub × Text × Failure × Halting → Task Halting needs Stopping
+  hub, thread, why, halting ⇒
+    found ← saved hub.store ("unpark thread " ⧺ thread) thread woken ▷ (_ ↦ []; ✗ why ↦ [why])
+    ! halting {failures = found ⧺ [why] ⧺ halting.failures}
+
+woken : Tx × Text → Task (Tx × 𝟙) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread ⇒
+    tx ← unparked tx thread
+    ! (tx, ())
+
+settlement_saved : Hub × Text × Settlement × Halting → Task Halting needs Stopping
+  hub, thread, settlement, halting ⇒
+    found   ← saved hub.store ("save the end of run " ⧺ settlement.run.id) settlement run_closed ▷ (
+        _     ↦ None;
+        ✗ why ↦ Some why)
+    halting = halting {idle = thread ∷ halting.idle}
+    ⇒ found ▷ (
+        None     ↦ let_settle hub thread halting;
+        Some why ↦ answer (halting {failures = unsaved thread why ∷ halting.failures}))
+
+let_settle : Hub × Text × Halting → Task Halting
+  hub, thread, halting ⇒
+    _ ← desks.asked hub.desk (desks.Settling thread)
+    ! halting
+
+unsaved : Text × Failure → Failure
+  thread, why ↦ within ("save the stop of thread " ⧺ thread) why
+
+finished : Hub × Text × Halting → Task 𝟙 ✗ Failure needs Stopping
+  hub, thread, halting ⇒
+    late   ← each_saved halting.saving
+    ← each_noticed hub halting.idle
+    remote ← each_asked halting.elsewhere
+    ⇒ verdict thread halting.total (reverse halting.failures ⧺ late) remote
+
+each_saved : List (Text × Mailbox (Maybe Text)) → Task (List Failure)
+  []                    ⇒ ! []
+  (thread, box) ∷ rest  ⇒
+    answers ← letters box
+    later   ← each_saved rest
+    ! flat_map answers (answer ↦ answer ▷ (Some why ↦ [unsaved thread (internal why)]; None ↦ []))
+        ⧺ later
+
+each_noticed : Hub × List Text → Task 𝟙 needs Stopping
+  _, []               ⇒ ! ()
+  hub, thread ∷ rest  ⇒
+    ← attention hub thread
+    ⇒ each_noticed hub rest
+
+each_asked : List (Text × Member) → Task (List Failure) needs Stopping
+  []                       ⇒ ! []
+  (thread, member) ∷ rest  ⇒
+    found ← requested member (Cancel {thread}) ▷ (_ ↦ []; ✗ why ↦ [why])
+    later ← each_asked rest
+    ! found ⧺ later
+
+verdict : Text × ℤ × List Failure × List Failure → Task 𝟙 ✗ Failure
+  _, _, [], []                ⇒ ! ()
+  thread, total, here, there  ⇒
+    words = "stop thread " ⧺ thread ⧺ ": " ⧺ decimal (#(here ⧺ there)) ⧺ " of the " ⧺ decimal total
+        ⧺ " threads it runs did not stop cleanly: "
+        ⧺ join (map (here ⧺ there) (why ↦ why.words)) "; "
+    ✗ ((here, there) ▷ (([], [why]) ↦ why {words}; _ ↦ internal words))
+
+thread_stopped : Hub × Text → Task 𝟙 ✗ Failure needs Stopping
+  hub, thread ⇒
+    ← entered hub.gate admission
+    halting ← owned_halted hub thread (nothing_halted {total = 1})
+    ← left hub.gate admission
+    ⇒ finished hub thread halting

@@ -2,7 +2,7 @@ gives AgentReport ⊎, ParentAsked ⊎, Spawned ⊎, agent_spawned, agent_settle
     agent_capacity, repair_settled
 
 use std/data/list (any)
-use std/database/sqlite (Plan, checked_query)
+use std/database/sqlite (checked_query)
 use std/format/json (Json)
 use sqlite (DbError, SQLite)
 use api/failure (Failure, conflicting, internal)
@@ -19,7 +19,7 @@ use store/recording (
 use store/rows (IdRow, StateActiveAgentsRow)
 use store/sending (Acceptance, Accepted, message_sent)
 use store/threads (thread_begun)
-use store/tx (Halt, Tx, allowed, as_it_is, asked, first_of, given_back, granted, halted)
+use store/tx (Halt, Tx, allowed, as_it_is, asked, first_of, given_back)
 use json (read)
 use "store/tables.sql" as tables
 

@@ -1,0 +1,27 @@
+gives Changing, thread_updated
+
+use sqlite (DbError, SQLite)
+use api/failure (Failure)
+use api/message (ThreadChange)
+use api/thread (Thread)
+use runs/commands/stopping (session_let_go)
+use runs/desk as desks
+use runs/hub (Hub)
+use runs/store (saved)
+use store/live/store (Writing)
+use store/threads (thread_changed)
+use store/tx (Halt, Tx)
+
+ports Changing = Writing
+
+thread_updated : Hub × Text × ThreadChange → Task (Maybe Thread) ✗ Failure needs Changing
+  hub, thread, change ⇒
+    ← change.title ▷ (Some _ ↦ desks.told_only hub.desk (desks.Titled thread); None ↦ answer ())
+    found ← saved hub.store ("update thread " ⧺ thread) (thread, change) change_kept
+    ← change.archived = Some True ∧ found ≠ None ▷ (
+        True  ↦ session_let_go hub thread;
+        False ↦ answer ())
+    ! found
+
+change_kept : Tx × (Text × ThreadChange) → Task (Tx × Maybe Thread) ✗ DbError ⊎ Halt needs SQLite
+  tx, (thread, change) ⇒ ⇒ thread_changed tx thread change

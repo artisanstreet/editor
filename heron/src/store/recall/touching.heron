@@ -1,9 +1,8 @@
 gives Needles ⊎, touching, file_activity
 
 use std/data/bytes (lower_bytes)
-use std/data/list (any, find_first, flat_map, last, sorted, take, try_map, unique_by)
+use std/data/list (any, flat_map, last, sorted, take, unique_by)
 use std/database/sqlite (Plan, checked_query)
-use std/format/json (Json)
 use std/text/text (characters, holds, lines, replace, split, split_once, starts_with)
 use sqlite (DbError, SQLite)
 use api/engine (engine_name)

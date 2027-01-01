@@ -1,7 +1,7 @@
 gives Upgrades, upgraded, upgraded_to, stored_version
 
 use std/data/list (flat_map)
-use std/database/sqlite (Plan, checked_query)
+use std/database/sqlite (checked_query)
 use std/system/environment (environment, variable)
 use std/system/file (Kind, file_facts, free_space)
 use sqlite (DbError, SharedDb, SQLite, ask, explain)
@@ -11,7 +11,7 @@ use store/kept/safeguarding (Upgrading, finished)
 use store/rows (VersionRow)
 use store/schema/migrating (Step, migration, newest_version, stepped)
 use store/schema/placing (Disk, Room)
-use store/tx (Halt, StoreProblem, Tx, carried_out, given_back, problem_failure, ran)
+use store/tx (Halt, StoreProblem, Tx, carried_out, problem_failure, ran)
 use trouble (reason, warned)
 use "store/sql/pragma/tables.sql" as tables
 

@@ -3,7 +3,7 @@ gives shown_kind, can_reuse_shown
 use activity (drawn_input, drawn_line, drawn_other_input)
 use api/thread (StoredItem)
 use content (Content, Rows)
-use item (Approval, FileChange, Kind, Request, Status, Tool, ToolOutput, is_settled)
+use item (Approval, Kind, Request, Status, Tool, is_settled)
 use store/parts (content_bytes)
 
 shown_kind : StoredItem → Kind

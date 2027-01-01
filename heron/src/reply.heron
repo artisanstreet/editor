@@ -1,10 +1,11 @@
-gives Given ⊎, UnknownAnswer ⊎, given_from
+gives Given ⊎, UnknownAnswer ⊎, given_from, given_json
 
 use std/data/list (try_map)
 use std/format/json (Json)
 use content
-use item (Answer, Decision)
+use item (Answer, Decision, item_styles)
 use json (at, items_at, text_at)
+use wire (encoded)
 
 Given = Decided Decision ⊎ Told (List (Maybe Answer))
 
@@ -36,3 +37,18 @@ answer_from : Json → Maybe Answer ✗ UnknownAnswer
 id_from : Json → Text ✗ UnknownAnswer
   Str id  ↦ id
   other   ✗ UnknownAnswer other
+
+given_json : Given → Json
+  Decided decision  ↦
+      Obj [("type", Str "approval"), ("decision", encoded decision shape item_styles)]
+  Told answers      ↦ Obj [
+      ("type", Str "question"),
+      ("answers", Arr (map answers (answer ↦ encoded answer shape item_styles)))]
+
+round_trip : Given → Bool
+  reply ↦ (given_from (given_json reply) ▷ (✗ _ ↦ Told [])) = reply
+
+test round_trip from "crates/artisan-api/src/item.rs"
+  Decided AllowOnce  ↦ True
+  Decided Cancel     ↦ True
+  Told [None, Some (Typed "a"), Some (Chosen (Rows ["b"]))]  ↦ True

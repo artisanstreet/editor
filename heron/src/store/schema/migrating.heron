@@ -1,6 +1,5 @@
 gives Step ⊎, migration, newest_version, stepped
 
-use std/data/list (find_first)
 use std/database/sqlite (Plan, checked_query)
 use std/format/json (Json)
 use sqlite (DbError, SQLite)
@@ -10,14 +9,14 @@ use json (at, read, text_at, written)
 use store/collection (normalized, with_kept_texts)
 use store/content (owned_by)
 use store/parts (content_in)
-use store/rows (ApprovalRow, BlockRow, IdBodyRow, RecallItemsRow, RootRow, ThreadRow, ValueRow)
+use store/rows (ApprovalRow, BlockRow, IdBodyRow, RecallItemsRow, ValueRow)
 use store/schema/frozen (edit_totals_of, folds_into_work, label_of, needs_label)
 use store/schema/payloads (
     canonical_configs, canonical_default, canonical_question, canonical_thread, legacy_approval,
     legacy_output, moved_approval, with_model_permissions)
 use store/schema/placing (Room, enough_room, items_placed, positions_separated)
 use store/schema/spans (spans_filled)
-use store/tx (Halt, Tx, as_it_is, asked, done, first_of, given_back, granted, halted, ran, stopped)
+use store/tx (Halt, Tx, as_it_is, asked, done, first_of, given_back, granted, ran)
 use "store/tables.sql" as tables
 
 reader sqlite = checked_query tables

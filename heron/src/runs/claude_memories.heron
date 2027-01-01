@@ -1,0 +1,199 @@
+gives Importing, Imported ⊎, memories_imported
+
+use std/data/bytes (lossy_text)
+use std/data/list (find_first, flat_map, sorted_by)
+use std/format/json (Json)
+use std/format/yaml as yaml
+use std/system/file (Kind, folder_entries)
+use std/text/text (
+    characters, from_characters, is_digit, is_letter, split_once, without_end, without_start)
+use sqlite (DbError, SQLite)
+use api/failure (Failure, bad_request, internal)
+use api/memory (Memory, checked_memory, memory_kind)
+use api/memory as memories
+use api/thread (Project)
+use runs/scratch (scratch_id)
+use runs/store (projects_known, saved, setting, setting_kept)
+use store/live/store (Reading, Store, Writing)
+use store/memories (Remembered, remembered)
+use store/tx (Halt, Tx)
+use text/spacing (trimmed)
+use trouble (reason, warned)
+
+ports Importing = Reading, Writing, folder_entries, read_bytes
+
+imported_key = "claude_memories_imported"
+
+index_file = "MEMORY.md"
+
+Imported = AlreadyDone ⊎ Imported {saved : ℤ, known : ℤ, unreadable : ℤ}
+
+MemoryFile = MemoryFile {folder : Text, stem : Text, path : Text}
+
+memories_imported : Store × Text → Task Imported ✗ Failure needs Importing
+  store, home ⇒
+    done ← setting store imported_key
+    ⇒ done = Some (Flag True) ▷ (True ↦ nothing_new (); False ↦ imported_from store home)
+
+nothing_new : 𝟙 → Task Imported ✗ Failure
+  () ⇒ ! AlreadyDone
+
+imported_from : Store × Text → Task Imported ✗ Failure needs Importing
+  store, home ⇒
+    root     = home ⧺ "/.claude/projects"
+    files    ← memory_files root
+    projects ← files ▷ ([] ↦ no_projects (); _ ↦ projects_known store)
+    told     ← each_imported store projects files (Imported 0 0 0)
+    _        ← setting_kept store imported_key (Flag True)
+    ! told
+
+no_projects : 𝟙 → Task (List Project) ✗ Failure
+  () ⇒ ! []
+
+entries_of : Text → Task (List (Text × Kind)) ✗ Failure needs folder_entries
+  path ⇒ ⇒ path
+      @ folder_entries
+      ▷ (
+          ✗ NoFile _ ↦ [];
+          ✗ why      ✗ internal ("read Claude's memory files under " ⧺ path ⧺ ": " ⧺ reason why))
+
+memory_files : Text → Task (List MemoryFile) ✗ Failure needs folder_entries
+  root ⇒
+    folders ← entries_of root
+    files   ← each_folder root folders
+    ! sorted_by files (a, b ↦ a.path ≤ b.path)
+
+each_folder : Text × List (Text × Kind) → Task (List MemoryFile) ✗ Failure needs folder_entries
+  _, []                      ⇒ ! []
+  root, (_, Plain) ∷ later   ⇒ ⇒ each_folder root later
+  root, (folder, _) ∷ later  ⇒
+    entries ← entries_of (root ⧺ "/" ⧺ folder ⧺ "/memory")
+    files   ← each_folder root later
+    ! flat_map entries (name, kind ↦ file_in root folder name kind) ⧺ files
+
+file_in : Text × Text × Text × Kind → List MemoryFile
+  _, _, name, _              ↦ []   when name = index_file
+  root, folder, name, Plain  ↦ without_end name ".md" ▷ (
+      Some stem ↦ stem ≠ "" ▷ (
+          True  ↦ [MemoryFile folder stem (root ⧺ "/" ⧺ folder ⧺ "/memory/" ⧺ name)];
+          False ↦ []);
+      None      ↦ [])
+  _, _, _, _                 ↦ []
+
+each_imported : Store × List Project × List MemoryFile × Imported → Task Imported ✗ Failure
+    needs Importing
+  _, _, [], told                       ⇒ ! told
+  store, projects, file ∷ later, told  ⇒
+    content ← file.path
+        @ read_bytes
+        ▷ (✗ why ✗ internal ("read the memory file " ⧺ file.path ⧺ ": " ⧺ reason why))
+    told    ← parsed (scope_for file.folder projects) file.stem (lossy_text content) ▷ (
+        memory ↦ kept_memory store file.path memory told;
+        ✗ why  ↦ left_out file.path why told)
+    ⇒ each_imported store projects later told
+
+left_out : Text × Failure × Imported → Task Imported ✗ Failure needs warned
+  path, why, told ⇒
+    ← "left out the Claude memory file " ⧺ path ⧺ " Artisan can't read: " ⧺ why.words @ warned
+    ! counted told (0, 0, 1)
+
+counted : Imported × (ℤ × ℤ × ℤ) → Imported
+  Imported saved known unreadable, (a, b, c)  ↦ Imported (saved + a) (known + b) (unreadable + c)
+  AlreadyDone, _                              ↦ AlreadyDone
+
+kept_memory : Store × Text × Memory × Imported → Task Imported ✗ Failure needs Writing
+  store, path, memory, told ⇒
+    found ← saved store ("save the memory from " ⧺ path) memory remember_unless_known
+    ! counted told (found = Known ▷ (True ↦ (0, 1, 0); False ↦ (1, 0, 0)))
+
+remember_unless_known : Tx × Memory → Task (Tx × Remembered) ✗ DbError ⊎ Halt needs SQLite
+  tx, memory ⇒ ⇒ remembered tx memory memories.Existing True
+
+parsed : memories.Scope × Text × Text → Memory ✗ Failure
+  scope, stem, text ↦ split_front text ▷ (
+      None               ✗ bad_request "the file has no front matter";
+      Some (front, body) ↦ yaml.read_yaml (front ⧺ "\n") ▷ (
+          found ↦ memory_from scope stem found body;
+          ✗ _   ✗ bad_request "the front matter isn't valid YAML"))
+
+memory_from : memories.Scope × Text × yaml.Yaml × Text → Memory ✗ Failure
+  scope, stem, front, body ↦ kind_in front ▷ (
+      None      ✗ bad_request "the front matter names no memory type";
+      Some name ↦ memory_kind (trimmed name) ▷ (
+          Some kind ↦ checked_memory (Memory {
+              scope,
+              name = text_at front "name" ▷ (Some name ↦ name; None ↦ stem),
+              kind,
+              description = text_at front "description" ▷ (Some words ↦ words; None ↦ ""),
+              updated_at = 0,
+              body});
+          None      ✗ bad_request ("\"" ⧺ name ⧺ "\" is not a memory type")))
+
+kind_in : yaml.Yaml → Maybe Text
+  front ↦ (yaml.member front "metadata" ▷ (Some nested ↦ text_at nested "type"; None ↦ None)) ▷ (
+      Some kind ↦ Some kind;
+      None      ↦ text_at front "type")
+
+text_at : yaml.Yaml × Text → Maybe Text
+  data, name ↦ yaml.member data name ▷ (Some (yaml.Str words) ↦ Some words; _ ↦ None)
+
+split_front : Text → Maybe (Text × Text)
+  text ↦ fence_passed (without_start text "\u{feff}" ▷ (Some rest ↦ rest; None ↦ text)) ▷ (
+      Some rest ↦ split_once rest "\n---" ▷ (
+          Some (front, after) ↦ Some (
+              front,
+              split_once after "\n" ▷ (Some (_, body) ↦ body; None ↦ ""));
+          None                ↦ None);
+      None      ↦ None)
+
+fence_passed : Text → Maybe Text
+  text ↦ without_start text "---\n" ▷ (Some rest ↦ Some rest; None ↦ without_start text "---\r\n")
+
+claude_folder : Text → Text
+  path ↦ from_characters (map (characters path) (c ↦ is_letter c ∨ is_digit c ▷ (
+      True  ↦ c;
+      False ↦ '-')))
+
+scope_for : Text × List Project → memories.Scope
+  folder, projects ↦ find_first projects (project ↦
+          ¬ project.is_removed ∧ project.id ≠ scratch_id ∧ claude_folder project.path = folder)
+      ▷ (Some project ↦ memories.Project project.id; None ↦ memories.Global)
+
+project_at : Text × Text × Bool → Project
+  id, path, is_removed ↦ Project {
+      id,
+      path,
+      name = id,
+      seq = 0,
+      created_at = 0,
+      is_removed,
+      web_url = None}
+
+scope_named : Text → Text
+  folder ↦ scope_for folder [
+          project_at "editor" "/home/u/projects/editor" False,
+          project_at "docs" "/home/u/résumé.v2" False,
+          project_at "old" "/home/u/old.app" True,
+          project_at "scratch" "/home/u/.local/share/forge/scratch" False]
+      ▷ (memories.Global ↦ ""; memories.Project project ↦ project)
+
+test scope_named from "crates/forge-runs/tests/claude_memories/unit.rs"
+  "-home-u-projects-editor"             ↦ "editor"
+  "-home-u-r-sum--v2"                   ↦ "docs"
+  "-home-u-r-sum--v"                    ↦ ""
+  "-home-u-old-app"                     ↦ ""
+  "-home-u--local-share-forge-scratch"  ↦ ""
+
+read_as : Text → Text ✗ Text
+  text ↦ parsed memories.Global "stem" text ▷ (
+      memory ↦ memory.name ⧺ "|" ⧺ memory.description ⧺ "|" ⧺ memory.body;
+      ✗ why  ✗ why.words)
+
+test read_as from "crates/forge-runs/tests/claude_memories/unit.rs"
+  "---\nname: pnpm-only\ndescription: Use pnpm\nmetadata:\n  type: feedback\n---\n\nUse pnpm.\n**Why:** corepack broke.\n"  ↦
+      "pnpm-only|Use pnpm|Use pnpm.\n**Why:** corepack broke."
+  "---\r\ndescription: Dread over shock\r\ntype: user\r\n---\r\nNo jump scares."  ↦
+      "stem|Dread over shock|No jump scares."
+  "Just text."                                  ✗ "the file has no front matter"
+  "---\ndescription: d\n---\nbody"              ✗ "the front matter names no memory type"
+  "---\ndescription: d\ntype: todo\n---\nbody"  ✗ "\"todo\" is not a memory type"

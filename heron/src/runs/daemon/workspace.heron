@@ -1,0 +1,158 @@
+gives Noting, Unnoted ⊎, notes_changed
+
+use std/data/bytes (text_at)
+use std/data/list (any, flat_map, sorted_by)
+use std/encoding/hex (to_hex)
+use std/hash/sha256 (digest)
+use std/system/file (
+    Access, Kind, LockMode, OpenFile, disk_entry, file_size, folder_entries, link_facts,
+    link_target, make_folder, open_below, read_at, real_path, set_mode, working_folder)
+use api/failure (Failure, internal)
+use daemon/notes (Request, Response, is_note_name, most_note_bytes, most_notes, note_file, note_in)
+use files/lock (Locking, locked, unlocked)
+use files/private (Staging, stored)
+use runs/hub (Hub)
+use runs/store (project_known)
+use store/live/store (Reading)
+use trouble (reason)
+
+ports Noting = Reading, Locking, Staging, link_facts, link_target, working_folder, folder_entries,
+    disk_entry, open_below, read_at, file_size
+
+Unnoted = NotAllowed Text ⊎ Broke Failure
+
+only_owner = 0x1c0
+
+private_file = 0x180
+
+Place = Place {path : Text, held : OpenFile}
+
+broke : Text → Unnoted
+  why ↦ Broke (internal why)
+
+notes_changed : Hub × Text × Request → Task Response ✗ Unnoted needs Noting
+  hub, project, request ⇒
+    known    ← project_known hub.store project ▷ (✗ why ✗ Broke why)
+    _        = known ▷ (
+        Some found ↦ found.is_removed ▷ (True ✗ gone project; False ↦ ());
+        None       ✗ gone project)
+    data     ←
+        real_path hub.data ▷ (✗ why ✗ broke ("prepare workspace " ⧺ hub.data ⧺ ": " ⧺ reason why))
+    base     = data ⧺ "/daemon"
+    ← private_folder base
+    lock     ← locked (base ⧺ "/notes.lock") ExclusiveLock ▷ (✗ why ✗ broke why)
+    answered ← changed (base ⧺ "/" ⧺ to_hex (digest (bytes project))) request ▷ (
+        response ↦ Answered response;
+        ✗ why    ↦ Unanswered why)
+    ← unlocked lock
+    ⇒ answered ▷ (Answered response ↦ just response; Unanswered why ↦ refused why)
+
+gone : Text → Unnoted
+  project ↦ NotAllowed ("Project " ⧺ project ⧺ " is no longer available.")
+
+Ended = Answered Response ⊎ Unanswered Unnoted
+
+just : ∀ A. A → Task A ✗ Unnoted
+  found ⇒ ! found
+
+refused : ∀ A. Unnoted → Task A ✗ Unnoted
+  why ⇒ ✗ why
+
+private_folder : Text → Task 𝟙 ✗ Unnoted needs Noting
+  path ⇒
+    made  ← path
+        @ make_folder
+        ▷ (
+            _                  ↦ True;
+            ✗ FileTrouble _ 17 ↦ False;
+            ✗ why              ✗ broke ("prepare workspace " ⧺ path ⧺ ": " ⧺ reason why))
+    ← made ▷ (True ↦ restricted path; False ↦ just ())
+    facts ← path @ link_facts ▷ (✗ why ✗ broke ("open workspace " ⧺ path ⧺ ": " ⧺ reason why))
+    _     = facts.kind = Folder ▷ (True ↦ (); False ✗ broke (path ⧺ " is not a folder"))
+    ! ()
+
+restricted : Text → Task 𝟙 ✗ Unnoted needs Noting
+  path ⇒ ⇒ (path, only_owner)
+      @ set_mode
+      ▷ (✗ why ✗ broke ("prepare workspace " ⧺ path ⧺ ": " ⧺ reason why))
+
+changed : Text × Request → Task Response ✗ Unnoted needs Noting
+  path, request ⇒
+    ← private_folder path
+    notes ← notes_in path
+    ⇒ request ▷ (
+        ListNotes           ↦ contents path;
+        ReadNote name       ↦ note_read path notes name;
+        WriteNote name text ↦ note_written path notes name text;
+        DeleteNote name     ↦ any notes (note ↦ note = name) ▷ (
+            True  ↦ after_deleting path [name];
+            False ↦ refused (missing name));
+        ClearNotes          ↦ after_deleting path notes)
+
+missing : Text → Unnoted
+  name ↦ NotAllowed ("Note " ⧺ name ⧺ " is missing.")
+
+too_large = NotAllowed "Workspace notes must each fit in 32 KiB."
+
+contents : Text → Task Response ✗ Unnoted needs Noting
+  path ⇒
+    notes ← notes_in path
+    ! Contents {folder = path, notes}
+
+notes_in : Text → Task (List Text) ✗ Unnoted needs Noting
+  path ⇒
+    entries ← path @ folder_entries ▷ (✗ why ✗ broke ("list notes in " ⧺ path ⧺ ": " ⧺ reason why))
+    ! sorted_by
+        (flat_map entries (name, kind ↦ (kind, note_in name) ▷ (
+            (Plain, Some note) ↦ [note];
+            _                  ↦ [])))
+        (a, b ↦ a ≤ b)
+
+note_read : Text × List Text × Text → Task Response ✗ Unnoted needs Noting
+  path, notes, name ⇒
+    _           = any notes (note ↦ note = name) ▷ (True ↦ (); False ✗ missing name)
+    (folder, _) ← bytes path
+        @ disk_entry
+        ▷ (✗ code ✗ broke ("open workspace " ⧺ path ⧺ ": error " ⧺ decimal code))
+    file        ← (folder, bytes (note_file name))
+        @ open_below
+        ▷ (✗ _ ✗ NotAllowed (path ⧺ "/" ⧺ note_file name ⧺ " is not a regular workspace note"))
+    size        ← file @ file_size ▷ (✗ why ✗ unread path name (reason why))
+    content     ← (file, 0, most_note_bytes + 1) @ read_at ▷ (✗ why ✗ unread path name (reason why))
+    ← unlocked file
+    ← unlocked folder
+    _           = size > most_note_bytes ∨ #content > most_note_bytes ▷ (
+        True  ✗ too_large;
+        False ↦ ())
+    text        = text_at content 0 (#content) ▷ (
+        Some text ↦ text;
+        None      ✗ unread path name "it is not text")
+    ! Note {path = path ⧺ "/" ⧺ note_file name, name, text}
+
+unread : Text × Text × Text → Unnoted
+  path, name, why ↦ broke ("read note " ⧺ path ⧺ "/" ⧺ note_file name ⧺ ": " ⧺ why)
+
+note_written : Text × List Text × Text × Text → Task Response ✗ Unnoted needs Noting
+  path, notes, name, text ⇒
+    _    = is_note_name name ▷ (
+        True  ↦ ();
+        False ✗ NotAllowed "Use 1 to 64 lowercase letters, digits or dashes for a note name.")
+    _    = #(bytes text) > most_note_bytes ▷ (True ✗ too_large; False ↦ ())
+    _    = #notes ≥ most_notes ∧ ¬ any notes (note ↦ note = name) ▷ (
+        True  ✗ NotAllowed "This workspace already has 128 notes.";
+        False ↦ ())
+    full = path ⧺ "/" ⧺ note_file name
+    ← stored full (bytes text) private_file ▷ (✗ why ✗ broke ("save note " ⧺ full ⧺ ": " ⧺ why))
+    ! Note {path = full, name, text}
+
+after_deleting : Text × List Text → Task Response ✗ Unnoted needs Noting
+  path, names ⇒
+    ← each_deleted path names
+    ⇒ contents path
+
+each_deleted : Text × List Text → Task 𝟙 ✗ Unnoted needs Noting
+  _, []                ⇒ ! ()
+  path, name ∷ others  ⇒
+    full = path ⧺ "/" ⧺ note_file name
+    ← full @ remove ▷ (✗ why ✗ broke ("delete note " ⧺ full ⧺ ": " ⧺ reason why))
+    ⇒ each_deleted path others

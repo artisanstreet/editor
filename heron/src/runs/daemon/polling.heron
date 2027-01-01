@@ -1,0 +1,69 @@
+gives Polling, repository_polled
+
+use api/failure (Failure, internal)
+use daemon/board (Board, Condition, Trigger)
+use daemon/profile (Initiative, Profile, hour_ms, initiative_in)
+use daemon/pulls (pulls_in, triggers_in)
+use daemon/signals (Signal, heard_signal, watched)
+use runs/daemon/boards (board_noted)
+use runs/daemon/observing (Observing, project_for_tests)
+use runs/daemon/repository (pull_requests, revision)
+use runs/hub (Hub, Naming, fresh_id)
+use api/thread (Project)
+use table (with_entry, without_entry)
+
+ports Polling = Observing, Naming
+
+repository_polled : Hub × Profile × Board × Text → Task 𝟙 ✗ Failure needs Polling
+  hub, profile, board, id ⇒
+    wants   = watched board id Checks ∨ watched board id Reviews
+    project ← wants ▷ (True ↦ project_for_tests hub id; False ↦ nobody ())
+    ⇒ project ▷ (Some known ↦ asked_github hub profile known; None ↦ kept hub id [] None)
+
+nobody : 𝟙 → Task (Maybe Project) ✗ Failure
+  () ⇒ ! None
+
+asked_github : Hub × Profile × Project → Task 𝟙 ✗ Failure needs Polling
+  hub, profile, project ⇒
+    head   ← revision hub project
+    output ← pull_requests hub project
+    pulls  = pulls_in output
+        ▷ (✗ why ✗ internal ("decode pull requests for project " ⧺ project.id ⧺ ": " ⧺ why))
+    at     ← () @ now
+    pause  = initiative_in profile project.id = Passive ▷ (True ↦ hour_ms / 2; False ↦ hour_ms / 4)
+    events ← each_named (triggers_in pulls head True True)
+    ⇒ kept hub project.id events (Some (at + pause))
+
+each_named : List Trigger → Task (List (Text × Trigger)) needs Naming
+  []                ⇒ ! []
+  trigger ∷ others  ⇒
+    id    ← fresh_id ()
+    later ← each_named others
+    ! ("incident-" ⧺ id, trigger) ∷ later
+
+kept : Hub × Text × List (Text × Trigger) × Maybe ℤ → Task 𝟙 ✗ Failure needs Polling
+  hub, project, events, next ⇒
+    now ← () @ now
+    ⇒ board_noted hub.store (board ↦ with_events board project events next now)
+
+with_events : Board × Text × List (Text × Trigger) × Maybe ℤ × ℤ → Board
+  board, project, events, next, now ↦ (next, checks ∨ reviews) ▷ (
+      (Some at, True) ↦ fold events (cleared {poll_due = with_entry board.poll_due project at})
+          (board, (id, trigger) ↦ is_wanted trigger checks reviews ▷ (
+              True  ↦ heard_signal board (Raised {project, id, trigger}) now;
+              False ↦ board));
+      _               ↦ cleared {poll_due = without_entry board.poll_due project})
+      where checks  = watched board project Checks,
+            reviews = watched board project Reviews,
+            cleared = board {
+                pending = keep board.pending (incident ↦
+                    incident.project ≠ project ∨ is_test incident.trigger)}
+
+is_test : Trigger → Bool
+  Test _ _ _ _  ↦ True
+  _             ↦ False
+
+is_wanted : Trigger × Bool × Bool → Bool
+  Check _ _ _, checks, _      ↦ checks
+  Review _ _ _ _, _, reviews  ↦ reviews
+  _, _, _                     ↦ False

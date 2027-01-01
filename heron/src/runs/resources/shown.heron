@@ -1,0 +1,116 @@
+gives Showing, Shown ⊎, Missed ⊎, missed_words, opened, whole_of, range_of, captured, kept_at_view
+
+use std/hash/sha256 (digest)
+use std/number/integer (smaller)
+use std/system/entropy
+use std/system/file (
+    Access, FileFacts, Kind, close_file, file_facts, hard_link, link_target, make_folder, open_at,
+    read_at, real_path, working_folder, write_at)
+use api/resource (ResourceRange, ResourceVersion, most_bytes, range_bytes)
+use store/live/snapshots (snapshot_kept)
+use trouble (reason, warned)
+
+ports Showing = file_facts, link_target, working_folder, open_at, read_at, close_file, read_bytes,
+    make_folder, entropy, write_at, hard_link, remove, warned
+
+Shown = Shown {path : Text, facts : FileFacts}
+
+Missed = Missing ⊎ Blocked Text
+
+missed_words : Missed → Text
+  Missing      ↦ "resource not found"
+  Blocked why  ↦ why
+
+missed_at : Text × FileError → Missed
+  _, NoFile _    ↦ Missing
+  _, NoFolder _  ↦ Missing
+  path, why      ↦ Blocked ("read resource " ⧺ path ⧺ ": " ⧺ reason why)
+
+opened : Text → Task Shown ✗ Missed needs Showing
+  live ⇒
+    path  ← real_path live ▷ (✗ why ✗ missed_at live why)
+    facts ← path @ file_facts ▷ (✗ why ✗ missed_at path why)
+    ⇒ facts.kind = Plain ▷ (
+        True  ↦ found_at path facts;
+        False ↦ blocked (path ⧺ " is not a regular file"))
+
+found_at : Text × FileFacts → Task Shown ✗ Missed
+  path, facts ⇒ ! Shown path facts
+
+blocked : ∀ A. Text → Task A ✗ Missed
+  why ⇒ ✗ Blocked why
+
+version_of : FileFacts → ResourceVersion
+  facts ↦ ResourceVersion {size = facts.size, revision = eight_bytes (digest (bytes marks)) 0 0}
+      where marks =
+                join (map [facts.modified, facts.changed, facts.number, facts.device] decimal) ":"
+
+eight_bytes : Array Byte × ℤ × ℤ → ℤ
+  shrinks _, at, _ ↦ 8 - at
+  _, at, total     ↦ total   when at ≥ 8
+  hash, at, total  ↦ eight_bytes hash (at + 1) (total * 256 + item_at hash at)
+
+whole_of : Shown → Task (Array Byte) ✗ Missed needs Showing
+  shown   when shown.facts.size > most_bytes ⇒ ⇒ blocked (too_large shown.path shown.facts.size)
+  shown  ⇒
+    content ← shown.path @ read_bytes ▷ (✗ why ✗ missed_at shown.path why)
+    ⇒ #content > most_bytes ▷ (
+        True  ↦ blocked (too_large shown.path (#content));
+        False ↦ read_whole content)
+
+read_whole : Array Byte → Task (Array Byte) ✗ Missed
+  content ⇒ ! content
+
+too_large : Text × ℤ → Text
+  path, size ↦ path ⧺ " is " ⧺ decimal size ⧺ " bytes, more than one response can carry ("
+      ⧺ decimal most_bytes ⧺ ")"
+
+changed : Text × ℤ → Text
+  path, start ↦ path ⧺ " changed while reading from byte " ⧺ decimal start
+
+range_of : Shown × ℤ → Task ResourceRange ✗ Missed needs Showing
+  shown, start   when start ≥ shown.facts.size ∨ start < 0 ⇒ ⇒ blocked (changed shown.path start)
+  shown, start  ⇒
+    version = version_of shown.facts
+    size    = smaller (version.size - start) range_bytes
+    content ← part_at shown.path start size ▷ (✗ why ✗ missed_at shown.path why)
+    later   ← shown.path @ file_facts ▷ (✗ why ✗ missed_at shown.path why)
+    ⇒ #content = size ∧ version_of later = version ▷ (
+        True  ↦ ranged (ResourceRange {version, start, content});
+        False ↦ blocked (changed shown.path start))
+
+ranged : ResourceRange → Task ResourceRange ✗ Missed
+  range ⇒ ! range
+
+part_at : Text × ℤ × ℤ → Task (Array Byte) ✗ FileError needs Showing
+  path, at, size ⇒
+    file    ← (path, Reading) @ open_at
+    content ← (file, at, size) @ read_at ▷ (content ↦ Got content; ✗ why ↦ Lost why)
+    ← file @ close_file ▷ (✗ _ ↦ ())
+    ! content ▷ (Got found ↦ found; Lost why ✗ why)
+
+Look = Got (Array Byte) ⊎ Lost FileError
+
+Capture = Captured ⊎ Unsaved Text
+
+captured : Shown × Text → Task Capture ✗ Missed needs Showing
+  shown, target ⇒
+    version = version_of shown.facts
+    content ← shown.path @ read_bytes ▷ (✗ why ✗ missed_at shown.path why)
+    later   ← shown.path @ file_facts ▷ (✗ why ✗ missed_at shown.path why)
+    ⇒ #content = version.size ∧ version_of later = version ▷ (
+        True  ↦ saved_as target content;
+        False ↦ blocked (changed shown.path 0))
+
+saved_as : Text × Array Byte → Task Capture ✗ Missed needs Showing
+  target, content ⇒ ⇒ snapshot_kept target content ▷ (_ ↦ Captured; ✗ why ↦ Unsaved why.words)
+
+kept_at_view : Shown × Text → Task Shown ✗ Missed needs Showing
+  shown, target ⇒
+    capture ← captured shown target
+    ⇒ capture ▷ (Captured ↦ opened target; Unsaved why ↦ shown_anyway shown why)
+
+shown_anyway : Shown × Text → Task Shown ✗ Missed needs warned
+  shown, why ⇒
+    ← "resource not kept: " ⧺ why @ warned
+    ! shown

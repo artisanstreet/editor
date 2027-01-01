@@ -2,20 +2,20 @@ gives Known ⊎, stored_setting, setting_value, setting_text, switch_state, sett
     setting_replaced, object_edited, readable, setting_changed, settings_changed, setting_filled,
     revision_raised, entries_changed, settings_found
 
-use std/data/list (every, flat_map, try_map)
-use std/database/sqlite (Plan, checked_query)
+use std/data/list (every, try_map)
+use std/database/sqlite (checked_query)
 use std/format/json (Json, member)
 use sqlite (DbError, SQLite)
 use api/change (Change, committed)
 use api/failure (Failure, bad_request, internal)
-use api/setting (Switched, is_on, switch_in)
+use api/setting (is_on, switch_in)
 use json (read, same, with_member, written)
 use models/rules (customizations_key, model_rules)
 use store/pauses (all_unparked, paused_by)
 use store/rows (BytesRow, SettingRow, ValueRow)
 use store/tx (
     Halt, Tx, allowed, as_it_is, asked, current_seq, done, emitted, first_of, given_back, granted,
-    halted, next_seq, settings_total, stopped, with_settings_total)
+    next_seq, settings_total, with_settings_total)
 use "store/tables.sql" as tables
 
 reader sqlite = checked_query tables

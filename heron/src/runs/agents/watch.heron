@@ -1,0 +1,170 @@
+gives Watch, Ask ⊎, Told ⊎, Key ⊎, new_watch, kept_watch, asked, told_only, keys_of
+
+use std/data/list (any, flat_map)
+use std/data/map as maps
+use std/data/map (Map)
+use std/data/set as sets
+use std/data/set (Set)
+use runs/agents/info (local_child)
+use api/thread (StoredItem)
+use store/answering (AgentQuestion)
+
+lease = 3000
+
+Key = OfAgent Text ⊎ OfThread Text
+
+Watcher = Watcher {keys : List Key, bell : Mailbox 𝟙}
+
+Waiting = Waiting {agents : List Text, until : ℤ}
+
+State = State {
+    watchers : Map ℤ Watcher,
+    waiting : Map ℤ Waiting,
+    next : ℤ,
+    errors : Map Text Text,
+    questions : Map Text (List AgentQuestion),
+    observed : Map Text ℤ,
+    told : Set Text}
+
+Ask = Following {keys : List Key, bell : Mailbox 𝟙}
+    ⊎ Unfollowing ℤ
+    ⊎ Moved (List Key)
+    ⊎ MovedAll
+    ⊎ Awaiting {id : ℤ, agents : List Text, now : ℤ}
+    ⊎ NoLongerAwaiting ℤ
+    ⊎ IsAwaited {agent : Text, now : ℤ}
+    ⊎ Abandoned ℤ
+    ⊎ Observing
+    ⊎ IsSuperseded {agent : Text, observation : ℤ}
+    ⊎ Applied {agent : Text, observation : ℤ}
+    ⊎ RemoteTold {agent : Text, error : Maybe Text}
+    ⊎ RemoteAsks {agent : Text, questions : List AgentQuestion}
+    ⊎ RemoteKnown Text
+    ⊎ WhichUntold (List Text)
+    ⊎ Tell (List Text)
+
+Told = Noted
+     ⊎ Number ℤ
+     ⊎ Yes Bool
+     ⊎ Ids (List Text)
+     ⊎ Remote {error : Maybe Text, questions : List AgentQuestion}
+
+Letter = Letter {ask : Ask, reply : Maybe (Mailbox Told)}
+
+Watch = Watch (Mailbox Letter)
+
+keys_of : StoredItem → List Key
+  item ↦ OfAgent item.id ∷ (local_child item.kind ▷ (Some child ↦ [OfThread child]; None ↦ []))
+
+new_watch : 𝟙 → Task Watch
+  () ⇒
+    box ← mailbox ()
+    ! Watch box
+
+asked : Watch × Ask → Task Told
+  Watch box, ask ⇒
+    reply ← mailbox ()
+    ← post box (Letter ask (Some reply))
+    ⇒ told_in reply
+
+told_in : Mailbox Told → Task Told
+  reply ⇒
+    found ← letters reply
+    ⇒ found ▷ (told ∷ _ ↦ answer told; [] ↦ told_in reply)
+
+told_only : Watch × Ask → Task 𝟙
+  Watch box, ask ⇒ ⇒ post box (Letter ask None)
+
+kept_watch : Watch → Task 𝟘
+  Watch box ⇒ ⇒ keeping box nothing_watched
+
+nothing_watched = State {
+    watchers = maps.empty,
+    waiting = maps.empty,
+    next = 1,
+    errors = maps.empty,
+    questions = maps.empty,
+    observed = maps.empty,
+    told = sets.set_from []}
+
+keeping : Mailbox Letter × State → Task 𝟘
+  box, state ⇒
+    found ← letters box
+    state ← each_heard state found
+    ⇒ keeping box state
+
+each_heard : State × List Letter → Task State
+  state, []              ⇒ ! state
+  state, letter ∷ later  ⇒
+    (state, told, bells) = heard state letter.ask
+    ← each_rung bells
+    ← letter.reply ▷ (Some box ↦ post box told; None ↦ answer ())
+    ⇒ each_heard state later
+
+each_rung : List (Mailbox 𝟙) → Task 𝟙
+  []            ⇒ ! ()
+  bell ∷ later  ⇒
+    ← post bell ()
+    ⇒ each_rung later
+
+plain : State → State × Told × List (Mailbox 𝟙)
+  state ↦ (state, Noted, [])
+
+says : State × Told → State × Told × List (Mailbox 𝟙)
+  state, told ↦ (state, told, [])
+
+is_awaited : State × Text × ℤ → Bool
+  state, agent, now ↦
+      any (maps.values state.waiting) (one ↦ one.until > now ∧ any one.agents (id ↦ id = agent))
+
+unless_empty : ∀ A. Map Text A × Text × Maybe A → Map Text A
+  known, name, Some value  ↦ maps.put known name value
+  known, name, None        ↦ maps.drop known name
+
+heard : State × Ask → State × Told × List (Mailbox 𝟙)
+  state, ask ↦ ask ▷ (
+      Following keys bell            ↦ says
+          (state {
+              watchers = maps.put state.watchers state.next (Watcher keys bell),
+              next = state.next + 1})
+          (Number state.next);
+      Unfollowing id                 ↦ plain (state {watchers = maps.drop state.watchers id});
+      Moved moved                    ↦ (
+          state,
+          Noted,
+          flat_map (maps.values state.watchers) (one ↦
+              any one.keys (key ↦ any moved (other ↦ other = key)) ▷ (
+                  True  ↦ [one.bell];
+                  False ↦ [])));
+      MovedAll                       ↦
+          (state, Noted, map (maps.values state.watchers) (one ↦ one.bell));
+      Awaiting id agents now         ↦
+          plain (state {waiting = maps.put state.waiting id (Waiting agents (now + lease))});
+      NoLongerAwaiting id            ↦ plain (state {waiting = maps.drop state.waiting id});
+      IsAwaited agent now            ↦ says state (Yes (is_awaited state agent now));
+      Abandoned now                  ↦ abandoned state now;
+      Observing                      ↦ says (state {next = state.next + 1}) (Number state.next);
+      IsSuperseded agent observation ↦ says state (Yes (maps.find state.observed agent ▷ (
+          Some latest ↦ latest > observation;
+          None        ↦ False)));
+      Applied agent observation      ↦
+          plain (state {observed = maps.put state.observed agent observation});
+      RemoteTold agent error         ↦
+          plain (state {errors = unless_empty state.errors agent error});
+      RemoteAsks agent questions     ↦ plain
+          (state {
+              questions = unless_empty state.questions agent (questions ▷ (
+                  []   ↦ None;
+                  some ↦ Some some))});
+      RemoteKnown agent              ↦ says state
+          (Remote {
+              error = maps.find state.errors agent,
+              questions = maps.find state.questions agent ▷ (Some some ↦ some; None ↦ [])});
+      WhichUntold ids                ↦ says state (Ids (keep ids (id ↦ ¬ sets.has state.told id)));
+      Tell ids                       ↦ plain (state {told = fold ids state.told sets.put}))
+
+abandoned : State × ℤ → State × Told × List (Mailbox 𝟙)
+  state, now ↦ says
+      (state {waiting = fold gone state.waiting (known, (id, _) ↦ maps.drop known id)})
+      (Ids (flat_map gone (_, one ↦ one.agents)))
+      where gone = keep (maps.entries state.waiting) (_, one ↦ one.until ≤ now)

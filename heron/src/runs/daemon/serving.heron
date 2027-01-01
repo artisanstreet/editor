@@ -1,0 +1,466 @@
+gives Serving, daemon_served
+
+use std/data/list (any)
+use std/number/integer (larger, smaller)
+use sqlite (DbError, SQLite)
+use api/change (Change, Envelope)
+use api/engine (EngineId)
+use api/failure (Failure)
+use api/message (NewThread)
+use api/thread (Config, Thread, new_config)
+use daemon/board (
+    Activity, Board, Condition, Detail, Incident, Watch, observed_message, recorded, with_projects)
+use daemon/profile as profiles
+use daemon/profile (Profile, conversation, hour_ms, is_scratch, scratch)
+use daemon/scheduling (Action, next_action)
+use item (Kind, Status, Tool, is_settled)
+use runs/daemon/boards (board_edited, board_noted, board_seen)
+use runs/daemon/briefing (briefing_rewritten, project_remembered)
+use runs/daemon/inferring (Inference, inference_failure)
+use runs/daemon/observing (page_observed)
+use runs/daemon/polling (Polling, repository_polled)
+use runs/daemon/responding (Responding, incident_answered)
+use runs/daemon/route (default_config, profile_now)
+use runs/desk as desks
+use runs/generation/peers (is_accepting)
+use runs/hub (Hub)
+use runs/scratch (Foldering, scratch_id, scratch_ready, scratch_root)
+use runs/store (looked_up, saved)
+use store/daemon (
+    Activation, Conversation, Observation, activation, conversations, observed_changes,
+    reminder_delivered)
+use store/ledger (board_key, enabled_key, profile_key)
+use store/live/feed (Arrived, News, only)
+use store/live/following (Follower, followed, news_at_hand, unfollowed)
+use store/live/store (measured)
+use store/recording (is_daemon_id)
+use store/threads (project_created, thread_begun)
+use store/tx (Halt, Tx)
+use table (entry_at, with_entry)
+use trouble (warned)
+
+ports Serving = Responding, Polling, Foldering
+
+Wake = Skip ⊎ Schedule ⊎ Observe ⊎ Reload
+
+Active = Active {since : ℤ, profile : Profile, observed : ℤ, scheduled_through : ℤ}
+
+longest_rest = 2000
+
+after_trouble = 30000
+
+Job = Job {work : Running 𝟙}
+
+State = State {
+    follower : Follower,
+    active : Maybe Active,
+    due : Maybe ℤ,
+    pending : Wake,
+    job : Maybe Job}
+
+strength : Wake → ℤ
+  Skip      ↦ 0
+  Schedule  ↦ 1
+  Observe   ↦ 2
+  Reload    ↦ 3
+
+stronger : Wake × Wake → Wake
+  a, b ↦ strength a ≥ strength b ▷ (True ↦ a; False ↦ b)
+
+wake_for : Change → Wake
+  change ↦ change ▷ (
+      Reset                   ↦ Reload;
+      SettingSaved key _      ↦ key = enabled_key ∨ key = profile_key ▷ (
+          True  ↦ Reload;
+          False ↦ key = board_key ▷ (True ↦ Schedule; False ↦ Skip));
+      ProjectSaved _          ↦ Reload;
+      ThreadRemoved thread_id ↦ is_daemon_id thread_id ▷ (True ↦ Reload; False ↦ Skip);
+      ItemSaved item          ↦ is_settled item.status
+              ∧ (item.kind ▷ (
+                  Message _ _                ↦ is_daemon_id item.thread_id;
+                  Use {tool = Shell _ _ _ _} ↦ True;
+                  _                          ↦ False))
+          ▷ (True ↦ Observe; False ↦ Skip);
+      ItemState {status}      ↦ is_settled status ▷ (True ↦ Observe; False ↦ Skip);
+      _                       ↦ Skip)
+
+notification : Envelope × Maybe Active → Wake
+  envelope, active ↦ (wake_for envelope.change, active) ▷ (
+      (Reload, None)          ↦ envelope.change ▷ (
+          Reset              ↦ Reload;
+          SettingSaved key _ ↦ key = enabled_key ▷ (True ↦ Reload; False ↦ Skip);
+          _                  ↦ Skip);
+      (_, None)               ↦ Skip;
+      (Schedule, Some active) ↦ envelope.seq ▷ (
+          Some seq ↦ seq ≤ active.scheduled_through ▷ (True ↦ Skip; False ↦ Schedule);
+          None     ↦ Schedule);
+      (wake, _)               ↦ wake)
+
+wake_in : Arrived × Maybe Active → Wake
+  Lagged, _             ↦ Reload
+  Arrived news, active  ↦ fold news Skip (wake, one ↦ one ▷ (
+      Told published ↦ stronger wake (notification published.envelope active);
+      _              ↦ Reload))
+
+daemon_served : Hub → Task 𝟙 needs Serving
+  hub ⇒
+    follower ← followed hub.store.feed (only (change ↦ wake_for change ≠ Skip))
+    ← turning hub (State {follower, active = None, due = None, pending = Reload, job = None})
+    ⇒ unfollowed follower
+
+is_closing : Hub → Task Bool
+  hub ⇒
+    told ← desks.asked hub.desk desks.IsClosing
+    ! told ▷ (desks.Yes state ↦ state; _ ↦ False)
+
+turning : Hub × State → Task 𝟙 needs Serving
+  trust finishes
+  hub, state  ⇒
+    closing ← is_closing hub
+    ⇒ closing ▷ (True ↦ job_ended state.job; False ↦ one_turn hub state)
+
+job_ended : Maybe Job → Task 𝟙 needs warned
+  None      ⇒ ! ()
+  Some job  ⇒ ⇒ outcome_of job
+
+outcome_of : Job → Task 𝟙 needs warned
+  job ⇒
+    why ← wait job.work ▷ (_ ↦ None; ✗ Fault why ↦ Some why)
+    ⇒ why ▷ (Some words ↦ "reschedule the assistant's work: " ⧺ words @ warned; None ↦ answer ())
+
+one_turn : Hub × State → Task 𝟙 needs Serving
+  trust finishes
+  hub, state  ⇒
+    arrived ← news_at_hand state.follower
+    state   = state {pending = stronger state.pending (wake_in arrived state.active)}
+    state   ← state.pending = Skip ▷ (
+        True  ↦ answer state;
+        False ↦ processed hub (state {pending = Skip}) state.pending)
+    state   ← rested hub state
+    ⇒ turning hub state
+
+rested : Hub × State → Task State needs Serving
+  hub, state ⇒
+    now     ← () @ now
+    is_over ← has_ended state.job
+    told    ← letters_within hub.daemon 0
+    ⇒ (is_over, told, state.pending) ▷ (
+        (True, _, _)  ↦ with_job_ended state;
+        (_, _ ∷ _, _) ↦ answer (state {pending = Reload});
+        (_, _, Skip)  ↦ state.due ▷ (
+            Some at ↦ at ≤ now ▷ (
+                True  ↦ answer (state {pending = when_due state.active});
+                False ↦ waited state (smaller longest_rest (at - now)));
+            None    ↦ waited state longest_rest);
+        _             ↦ answer state)
+
+when_due : Maybe Active → Wake
+  Some _  ↦ Schedule
+  None    ↦ Reload
+
+waited : State × ℤ → Task State
+  state, time ⇒
+    _ ← letters_within state.follower.bell (larger 1 (smaller time 1000))
+    ! state
+
+has_ended : Maybe Job → Task Bool
+  None      ⇒ ! False
+  Some job  ⇒ ⇒ ended_within job.work 0
+
+with_job_ended : State → Task State needs Serving
+  state ⇒
+    ← job_ended state.job
+    ! state {job = None, pending = stronger state.pending Schedule}
+
+Attempt = Made State ⊎ Failed Failure
+
+processed : Hub × State × Wake → Task State needs Serving
+  hub, state, wake ⇒
+    made ← in_turn hub state wake ▷ (state ↦ Made state; ✗ why ↦ Failed why)
+    ⇒ made ▷ (Made state ↦ answer state; Failed why ↦ set_back state why)
+
+set_back : State × Failure → Task State needs Serving
+  state, why ⇒
+    ← "update the assistant: " ⧺ why.words @ warned
+    now ← () @ now
+    ! state {active = None, due = Some (now + after_trouble)}
+
+in_turn : Hub × State × Wake → Task State ✗ Failure needs Serving
+  hub, state, wake ⇒
+    accepting ← is_accepting hub.generation
+    ⇒ accepting ▷ (False ↦ just (state {active = None, due = None}); True ↦ reloaded hub state wake)
+
+just : State → Task State ✗ Failure
+  state ⇒ ! state
+
+reloaded : Hub × State × Wake → Task State ✗ Failure needs Serving
+  hub, state, wake ⇒
+    measure ← measured hub.store
+    active  ← wake = Reload ▷ (True ↦ activated hub; False ↦ kept state.active)
+    ⇒ active ▷ (
+        None       ↦ just (state {active = None, due = None});
+        Some known ↦ caught_up hub state known wake measure.through)
+
+kept : Maybe Active → Task (Maybe Active) ✗ Failure
+  active ⇒ ! active
+
+activation_now : Tx × Maybe ℤ → Task (Tx × Maybe Activation) ✗ DbError ⊎ Halt needs SQLite
+  tx, expected ⇒ ⇒ activation tx expected
+
+activated : Hub → Task (Maybe Active) ✗ Failure needs Serving
+  hub ⇒
+    found ← looked_up hub.store "read whether the assistant is on" None activation_now
+    ⇒ found ▷ (None ↦ kept None; Some known ↦ begun hub known)
+
+begun : Hub × Activation → Task (Maybe Active) ✗ Failure needs Serving
+  hub, found ⇒
+    observed ← set_up hub found
+    ! Some (Active {
+        since = found.since,
+        profile = found.profile,
+        observed,
+        scheduled_through = found.since})
+
+project_put : Tx × (Text × Text) → Task (Tx × 𝟙) ✗ DbError ⊎ Halt needs SQLite
+  tx, (id, path) ⇒
+    (tx, _) ← project_created tx id path (Some "No project")
+    ! (tx, ())
+
+all_conversations : Tx × 𝟙 → Task (Tx × List (Text × Conversation)) ✗ DbError ⊎ Halt needs SQLite
+  tx, _ ⇒ ⇒ conversations tx
+
+set_up : Hub × Activation → Task ℤ ✗ Failure needs Serving
+  hub, found ⇒
+    is_ready ← scratch_ready hub.data
+    ← is_ready ▷ (
+        True  ↦ saved hub.store "save the scratch project" (scratch_id, scratch_root hub.data)
+            project_put;
+        False ↦ nothing ())
+    chats    ← looked_up hub.store "read the assistant's conversations" () all_conversations
+    config   ← default_config hub.store
+    ← each_opened hub found.profile (config ▷ (Some config ↦ config; None ↦ new_config Claude))
+        chats
+    ⇒ board_edited hub.store (board ↦ readied board found.since chats)
+
+nothing : 𝟙 → Task 𝟙 ✗ Failure
+  () ⇒ ! ()
+
+each_opened : Hub × Profile × Config × List (Text × Conversation) → Task 𝟙 ✗ Failure needs Serving
+  _, _, _, []  ⇒ ! ()
+  hub, profile, config, (project, Unopened name) ∷ later  ⇒
+    _ ← saved hub.store ("open the assistant's conversation of project " ⧺ project)
+        (NewThread {
+            id = conversation project,
+            project_id = project,
+            config,
+            title = Some (is_scratch project ▷ (True ↦ profile.name; False ↦ name)),
+            parent_thread_id = None,
+            spawned_by = None})
+        thread_put
+    ⇒ each_opened hub profile config later
+  hub, profile, config, _ ∷ later ⇒ ⇒ each_opened hub profile config later
+
+thread_put : Tx × NewThread → Task (Tx × Thread) ✗ DbError ⊎ Halt needs SQLite
+  tx, new ⇒ ⇒ thread_begun tx new None
+
+readied : Board × ℤ × List (Text × Conversation) → Board × ℤ
+  board, since, chats ↦ (fresh, fresh.cursor)
+      where started = board.activation = since ▷ (
+                True  ↦ board;
+                False ↦ board {pending = [], activation = since, cursor = since}),
+            seen    = fold chats started (board, (project, chat) ↦ chat ▷ (
+                Opened (Some at) ↦ observed_message board project at;
+                _                ↦ board)),
+            fresh   = with_projects seen (id ↦ any chats (project, _ ↦ project = id))
+
+caught_up : Hub × State × Active × Wake × ℤ → Task State ✗ Failure needs Serving
+  hub, state, active, wake, through ⇒
+    seen ← wake = Reload ∨ wake = Observe ▷ (
+        True  ↦ each_page hub active wake through;
+        False ↦ seen_up_to active)
+    ⇒ seen ▷ (
+        UpTo active ↦ planned hub (state {active = Some active}) active;
+        Restart     ↦ just (state {active = Some active, due = None, pending = Reload});
+        Ceased      ↦ just (state {active = Some active, due = None}))
+
+Seen = UpTo Active ⊎ Restart ⊎ Ceased
+
+seen_up_to : Active → Task Seen ✗ Failure
+  active ⇒ ! UpTo active
+
+changes_between : Tx × (ℤ × ℤ) → Task (Tx × (List Observation × ℤ)) ✗ DbError ⊎ Halt needs SQLite
+  tx, (after, through) ⇒ ⇒ observed_changes tx after through
+
+each_page : Hub × Active × Wake × ℤ → Task Seen ✗ Failure needs Serving
+  trust finishes
+  hub, active, wake, through  ⇒ ⇒ active.observed ≥ through ▷ (
+      True  ↦ seen_up_to active;
+      False ↦ next_page hub active wake through)
+
+next_page : Hub × Active × Wake × ℤ → Task Seen ✗ Failure needs Serving
+  trust finishes
+  hub, active, wake, through  ⇒
+    (items, reached) ← looked_up hub.store "read what the assistant has not seen yet"
+        (active.observed, through) changes_between
+    profile          ← profile_now hub.store
+    closing          ← is_closing hub
+    ⇒ (reverse items, closing, wake = Observe ∧ profile ≠ active.profile) ▷ (
+        ([], _, _)       ↦ seen_up_to (active {observed = through});
+        (_, True, _)     ↦ ceased ();
+        (_, _, True)     ↦ restart ();
+        (last ∷ _, _, _) ↦ kept_page hub active wake through items reached last.item.seq)
+
+ceased : 𝟙 → Task Seen ✗ Failure
+  () ⇒ ! Ceased
+
+restart : 𝟙 → Task Seen ✗ Failure
+  () ⇒ ! Restart
+
+kept_page : Hub × Active × Wake × ℤ × List Observation × ℤ × ℤ → Task Seen ✗ Failure needs Serving
+  trust finishes
+  hub, active, wake, through, items, reached, cursor  ⇒
+    ← page_observed hub active.profile active.since items cursor
+    ⇒ each_page hub (active {observed = reached}) wake through
+
+planned : Hub × State × Active → Task State ✗ Failure needs Serving
+  hub, state, active ⇒
+    measure ← measured hub.store
+    active  = active {scheduled_through = measure.through}
+    state   = state {active = Some active}
+    board   ← board_seen hub.store
+    now     ← () @ now
+    ⇒ next_action board active.profile now (state.job ▷ (Some _ ↦ True; None ↦ False)) ▷ (
+        None      ↦ just (state {due = None});
+        Some next ↦ next.at > now ▷ (
+            True  ↦ just (state {due = Some next.at});
+            False ↦ if_unchanged hub state active board next.action now))
+
+if_unchanged : Hub × State × Active × Board × Action × ℤ → Task State ✗ Failure needs Serving
+  hub, state, active, board, action, now ⇒
+    found ← looked_up hub.store "check whether the assistant is still on" (Some active.since)
+        activation_now
+    ⇒ found ▷ (
+        Some known ↦ known.profile = active.profile ▷ (
+            True  ↦ acting hub state active.profile board action now;
+            False ↦ just (state {due = None}));
+        None       ↦ just (state {due = None}))
+
+acting : Hub × State × Profile × Board × Action × ℤ → Task State ✗ Failure needs Serving
+  hub, state, profile, board, action, now ⇒ ⇒ action ▷ (
+      Remind _ _ ↦ reminding hub state profile board action now;
+      _          ↦ working hub state profile board action now)
+
+reminding : Hub × State × Profile × Board × Action × ℤ → Task State ✗ Failure needs Serving
+  hub, state, profile, board, action, now ⇒
+    ← handled hub profile board action
+    ! state {due = Some now}
+
+working : Hub × State × Profile × Board × Action × ℤ → Task State ✗ Failure needs Serving
+  hub, state, profile, board, action, now ⇒
+    work ← start (handled hub profile board action)
+    ! state {job = Some (Job work), due = Some now}
+
+Result = Fine ⊎ Overtaken ⊎ Postponed Failure
+
+handled : Hub × Profile × Board × Action → Task 𝟙 needs Serving
+  hub, profile, board, action ⇒
+    result ← performed hub profile board action
+    ⇒ result ▷ (
+        Fine          ↦ answer ();
+        Overtaken     ↦ post hub.daemon ();
+        Postponed why ↦ put_off hub action why)
+
+delivered : Tx × (Text × Watch) → Task (Tx × 𝟙) ✗ DbError ⊎ Halt needs SQLite
+  tx, (id, watch) ⇒
+    tx ← reminder_delivered tx id watch
+    ! (tx, ())
+
+result_of : Inference → Result
+  Superseded  ↦ Overtaken
+  why         ↦ Postponed (inference_failure why)
+
+performed : Hub × Profile × Board × Action → Task Result needs Serving
+  hub, profile, board, action ⇒ ⇒ action ▷ (
+      Remind id watch  ↦ reminded hub id watch;
+      Summarize        ↦ summarized hub board;
+      Remember project ↦ remembered hub project board;
+      Poll project     ↦ polled hub profile board project;
+      Respond incident ↦ responded hub profile board incident)
+
+reminded : Hub × Text × Watch → Task Result needs Serving
+  hub, id, watch ⇒ ⇒ saved hub.store ("deliver reminder " ⧺ id) (id, watch) delivered ▷ (
+      _     ↦ Fine;
+      ✗ why ↦ Postponed why)
+
+summarized : Hub × Board → Task Result needs Serving
+  hub, board ⇒ ⇒ briefing_rewritten hub board ▷ (_ ↦ Fine; ✗ why ↦ result_of why)
+
+remembered : Hub × Text × Board → Task Result needs Serving
+  hub, project, board ⇒ ⇒ project_remembered hub project board ▷ (_ ↦ Fine; ✗ why ↦ result_of why)
+
+polled : Hub × Profile × Board × Text → Task Result needs Serving
+  hub, profile, board, project ⇒ ⇒ repository_polled hub profile board project ▷ (
+      _     ↦ Fine;
+      ✗ why ↦ Postponed why)
+
+responded : Hub × Profile × Board × Incident → Task Result needs Serving
+  hub, profile, board, incident ⇒ ⇒ incident_answered hub profile board incident ▷ (
+      _     ↦ Fine;
+      ✗ why ↦ result_of why)
+
+excuse : Action → Text
+  Poll _      ↦ "Couldn’t check GitHub. Check gh and repository access."
+  Summarize   ↦ "Saved the latest messages. The background update will retry later."
+  Remember _  ↦ "Saved the latest messages. The background update will retry later."
+  Respond _   ↦ "Couldn’t process a project update. Check available models and limits."
+  Remind _ _  ↦ "Couldn’t deliver the update. Will retry later."
+
+put_off : Hub × Action × Failure → Task 𝟙 needs Serving
+  hub, action, why ⇒
+    ← "background work postponed: " ⧺ why.words @ warned
+    now    ← () @ now
+    missed ← board_noted hub.store (board ↦ with_delay board action now) ▷ (
+        _     ↦ None;
+        ✗ why ↦ Some why)
+    ⇒ missed ▷ (Some why ↦ "postpone the assistant's work: " ⧺ why.words @ warned; None ↦ answer ())
+
+subject : Action → Text × profiles.Role
+  Remind _ watch    ↦ (watch.project, profiles.Stimuli)
+  Summarize         ↦ (scratch, profiles.Summary)
+  Remember project  ↦ (project, profiles.Memory)
+  Poll project      ↦ (project, profiles.Stimuli)
+  Respond incident  ↦ (incident.project, profiles.Stimuli)
+
+delayed : Board × Action × ℤ → Board
+  board, action, until ↦ action ▷ (
+      Remind id watch  ↦ entry_at board.watches id = Some watch ▷ (
+          True  ↦
+              board {watches = with_entry board.watches id (watch {condition = Reminder until})};
+          False ↦ board);
+      Summarize        ↦ board {summary_due = Some until, requested = False};
+      Remember project ↦ entry_at board.memory_due project ▷ (
+          Some _ ↦ board {memory_due = with_entry board.memory_due project until};
+          None   ↦ board);
+      Poll project     ↦ entry_at board.poll_due project ▷ (
+          Some _ ↦ board {poll_due = with_entry board.poll_due project until};
+          None   ↦ board);
+      Respond incident ↦ board {
+          pending = map board.pending (other ↦ other.id = incident.id ▷ (
+              True  ↦ other {due = until};
+              False ↦ other))})
+
+with_delay : Board × Action × ℤ → Board
+  board, action, now ↦ is_repeated ▷ (
+      True  ↦ later;
+      False ↦ recorded later (Activity {
+          at = now,
+          role,
+          project,
+          detail = Note (excuse action),
+          thread = None}))
+      where later           = delayed board action (now + hour_ms),
+            (project, role) = subject action,
+            is_repeated     = later.activity ▷ (
+                last ∷ _ ↦
+                    last.detail = Note (excuse action) ∧ last.project = project ∧ last.role = role;
+                []       ↦ False)

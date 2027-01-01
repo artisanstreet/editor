@@ -1,0 +1,132 @@
+gives Clearing, goal_cleared
+
+use api/engine (EngineId, display_name)
+use api/failure (Failure, conflicting, internal, not_found, within)
+use api/message (SendMessage, Steer)
+use api/thread (Thread)
+use content (Content)
+use engine/guest (cancelled, next_input, say_event)
+use engine/input (Input, Prompt)
+use event (Event)
+use fleet/door (leased, returned)
+use fleet/tending (looked_at)
+use item as items
+use item (Kind, NoticeKind)
+use runs/commands/sending (Sending, message_kept, title_for)
+use runs/desk as desks
+use runs/door (Word)
+use runs/harness (goal_dropped, has_goal_command, sat)
+use runs/hub (Hub, fresh_id, live_told, live_view)
+use runs/preparing (Prepared, Purpose, pass_released, prepared)
+use runs/run/readying (Grounding)
+use runs/seats (seat_kept)
+use runs/session (resumable)
+use runs/store (looked_up, saved)
+use std/system/file (append_to, link_facts)
+use store/pages/inspecting (thread_with_goal)
+use store/recording (item_upserted, new_item)
+use store/records (latest_run)
+use store/sending (plain_acceptance)
+
+ports Clearing = Sending, Grounding, append_to, link_facts
+
+goal_command = "/goal clear"
+
+refused : Text × Text → Failure
+  thread, why ↦ conflicting ("clear the goal of thread " ⧺ thread ⧺ ": " ⧺ why)
+
+goal_cleared : Hub × Text → Task 𝟙 ✗ Failure needs Clearing
+  hub, id ⇒
+    found          ← looked_up hub.store ("read the goal of thread " ⧺ id) id thread_with_goal
+    (thread, goal) = found ▷ (
+        Some (thread, Some goal) ↦ (thread, goal);
+        Some (_, None)           ✗ refused id "the thread has no goal";
+        None                     ✗ not_found ("thread " ⧺ id ⧺ " does not exist"))
+    view           ← live_view hub id
+    engine         = view ▷ (
+        Some (desks.LiveView {engine = Some engine}) ↦ engine;
+        _ ↦ thread.config.engine)
+    ⇒ has_goal_command engine ▷ (
+        True  ↦ by_message hub id;
+        False ↦ by_engine hub thread engine view goal.objective)
+
+by_message : Hub × Text → Task 𝟙 ✗ Failure needs Clearing
+  hub, thread ⇒
+    id ← fresh_id ()
+    _  ← message_kept hub thread
+            (SendMessage {
+                id,
+                text = goal_command,
+                images = [],
+                config = None,
+                draft = None,
+                steer = Queue})
+            (plain_acceptance {title = title_for goal_command, remembers_config = True})
+        ▷ (✗ why ✗ within ("send /goal clear to thread " ⧺ thread) why)
+    ! ()
+
+by_engine : Hub × Thread × EngineId × Maybe desks.LiveView × Content → Task 𝟙 ✗ Failure
+    needs Clearing
+  hub, thread, engine, view, objective ⇒
+    ← view ▷ (Some live ↦ told_live live; None ↦ offline hub thread engine)
+    id ← fresh_id ()
+    _  ← saved hub.store ("note that the goal of thread " ⧺ thread.id ⧺ " is cleared")
+        (new_item id thread.id items.Done (Notice (Goal "cleared") objective)) item_upserted
+    ! ()
+
+told_live : desks.LiveView → Task 𝟙 ✗ Failure
+  live ⇒ ⇒ live_told live GoalDropped
+
+Attempt A = Made A ⊎ Failed Failure
+
+came_of : ∀ A. Attempt A → Task A ✗ Failure
+  Made found  ⇒ ! found
+  Failed why  ⇒ ✗ why
+
+offline : Hub × Thread × EngineId → Task 𝟙 ✗ Failure needs Clearing
+  hub, thread, engine ⇒
+    latest  ←
+        looked_up hub.store ("read the latest run of thread " ⧺ thread.id) thread.id latest_run
+    session = resumable engine latest ▷ (
+        Some session ↦ session;
+        None         ✗
+            refused thread.id (display_name engine ⧺ " never started the thread's session"))
+    bay     ← looked_at hub.fleet engine
+    lease   ← leased hub.fleet engine
+    ready   ← prepared hub thread ForErrand (Some session) (Prompt "" "" [])
+            (lease ▷ (Some held ↦ Some held.binary; None ↦ None)) (seat_kept bay latest)
+        ▷ (
+            ready ↦ Made ready;
+            ✗ why ↦ Failed
+                (within
+                    ("prepare " ⧺ display_name engine ⧺ " to clear the goal of thread " ⧺ thread.id)
+                    why))
+    done    ← ready ▷ (Made ready ↦ dropped_by hub engine ready; Failed why ↦ answer (Failed why))
+    ← lease ▷ (Some held ↦ returned hub.fleet engine held; None ↦ answer ())
+    ⇒ came_of done
+
+dropped_by : Hub × EngineId × Prepared → Task (Attempt 𝟙) needs Clearing
+  hub, engine, ready ⇒
+    seat ← sat hub.crew ready.job
+    done ← (goal_dropped ready.job seat given cancelled = (_ ↦ never ()) given next_input =
+            (_ ↦ no_input ()) given say_event = (event ↦ unheard event))
+        ▷ (
+            _     ↦ Made ();
+            ✗ why ↦ Failed
+                (internal
+                    (display_name engine ⧺ " clearing the goal of thread " ⧺ ready.job.thread ⧺ ": "
+                        ⧺ why)))
+    ← ready.pass ▷ (Some pass ↦ pass_released hub ready.job.thread pass; None ↦ answer ())
+    ! done
+
+never : 𝟙 → Task 𝟙
+  () ⇒
+    box ← mailbox ()
+    _   ← letters box
+    ! ()
+
+no_input : 𝟙 → Task (List Input)
+  () ⇒ ! []
+
+unheard : Event → Task 𝟙
+  _ ⇒ ! ()

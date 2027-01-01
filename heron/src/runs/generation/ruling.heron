@@ -1,0 +1,282 @@
+gives Ruling, control_met, peers_followed, peer_held, peer_committed, runtime_changed, held_now,
+    editor_answered_anywhere
+
+use std/data/list (any, flat_map)
+use std/data/map (values)
+use std/format/json (Json)
+use sqlite (DbError, SQLite)
+use api/change (Change)
+use api/failure (Failure, internal, within)
+use api/thread as threads
+use fleet/door (reply_in)
+use item (Kind, Status, is_settled)
+use runs/agents/info (local_child)
+use runs/agents/watch as watch
+use runs/calls (editor_answered)
+use runs/commands/giving (control_answered)
+use runs/desk as desks
+use runs/generation/member (Member, member_json)
+use runs/generation/overlap (Ask, Holds, Peer, Phase, overlap_now, owner_in)
+use runs/generation/peers (
+    Generation, Requesting, is_accepting, other_members, overlap_told, requested)
+use runs/generation/registry (Registering, members)
+use runs/generation/wire (Control, changes_json, control_name, protocol)
+use runs/glimpse (live_here)
+use runs/hub (Chore, Hub, chore_given, rung)
+use runs/previews (Scope)
+use runs/store (looked_up, saved)
+use store/live/store (Reading, Writing)
+use store/recall/building (index_version)
+use store/runs (running_threads, runs_recovered)
+use store/schema/migrating (newest_version)
+use store/tx (Halt, Tx)
+use trouble (warned)
+
+ports Ruling = Reading, Writing, Requesting, Registering
+
+unmanaged = internal "this Forge is not a managed generation"
+
+control_met : Hub × Control → Task Json ✗ Failure needs Ruling
+  hub, control ⇒ ⇒ control ▷ (
+      Health               ↦ health hub;
+      Activate             ↦ activated hub;
+      Drain                ↦ drained hub;
+      Snapshot             ↦ glimpsed hub;
+      EditorReply id reply ↦ reply_taken hub id reply;
+      Retire               ↦ not_here control;
+      Stop                 ↦ not_here control;
+      _                    ↦ carried hub control)
+
+not_here : Control → Task Json ✗ Failure
+  control ⇒ ✗ internal (control_name control ⧺ " is handled by the generation server")
+
+carried : Hub × Control → Task Json ✗ Failure
+  hub, control ⇒
+    told  ← control_answered hub control
+    found = told ▷ (
+        Some value ↦ value;
+        None       ✗ internal (control_name control ⧺ " was not carried out"))
+    ! found
+
+health : Hub → Task Json ✗ Failure
+  hub ⇒
+    accepting ← is_accepting hub.generation
+    held      ← held_now hub
+    ! Obj [
+        ("protocol", Whole protocol),
+        ("schema", Whole newest_version),
+        ("recall_index", Whole index_version),
+        ("active", Flag (hub.generation ▷ (Some _ ↦ accepting; None ↦ False))),
+        ("runs", Whole (#held)),
+        ("generation", hub.generation ▷ (Some own ↦ member_json own.member; None ↦ Null))]
+
+held_now : Hub → Task (List Text)
+  hub ⇒
+    told ← desks.asked hub.desk desks.Holding
+    ! told ▷ (desks.Held threads ↦ threads; _ ↦ [])
+
+glimpsed : Hub → Task Json ✗ Failure
+  hub ⇒
+    (_, changes) ← live_here hub AllThreads
+    ! changes_json changes
+
+reply_taken : Hub × Text × Json → Task Json ✗ Failure
+  hub, id, reply ⇒
+    is_taken ← editor_answered hub id reply
+    ! Flag is_taken
+
+own_generation : Hub → Generation ✗ Failure
+  hub ↦ hub.generation ▷ (Some own ↦ own; None ✗ unmanaged)
+
+drained : Hub → Task Json ✗ Failure
+  hub ⇒
+    own   = own_generation hub
+    _     ← overlap_told own (Becoming Draining)
+    reply ← mailbox ()
+    ← chore_given hub (CountHeld reply)
+    held  ← reply_in reply
+    ! Arr (map held (thread ↦ Str thread))
+
+activated : Hub → Task Json ✗ Failure needs Ruling
+  hub ⇒
+    own          = own_generation hub
+    is_accepting ← is_accepting hub.generation
+    ← is_accepting ▷ (True ↦ nothing (); False ↦ taken_over hub own)
+    ! Null
+
+nothing : 𝟙 → Task 𝟙 ✗ Failure
+  () ⇒ ! ()
+
+taken_over : Hub × Generation → Task 𝟙 ✗ Failure needs Ruling
+  hub, own ⇒
+    others    ←
+        other_members own ▷ (✗ why ✗ within "list the other generations before taking over" why)
+    peers     ← each_drained others
+    local     ← held_now hub
+    running   ← looked_up hub.store "list the threads with a running turn" () running_threads
+    known     =
+        local ⧺ flat_map peers (peer ↦ peer.holds ▷ (Reported threads ↦ threads; Unreported _ ↦ []))
+    unclaimed = keep running (thread ↦ ¬ any known (held ↦ held = thread))
+    ← any peers is_unreported ▷ (True ↦ nothing (); False ↦ each_recovered hub unclaimed)
+    _         ← overlap_told own (Tracking (map peers (peer ↦ with_unclaimed peer unclaimed)))
+    _         ← overlap_told own (Becoming Active)
+    ⇒ dispatch_again hub
+
+dispatch_again : Hub → Task 𝟙 ✗ Failure
+  hub ⇒ ⇒ rung hub
+
+is_unreported : Peer → Bool
+  peer ↦ peer.holds ▷ (Unreported _ ↦ True; Reported _ ↦ False)
+
+with_unclaimed : Peer × List Text → Peer
+  peer, unclaimed ↦ is_unreported peer ▷ (True ↦ peer {holds = Unreported unclaimed}; False ↦ peer)
+
+recovered : Tx × Text → Task (Tx × 𝟙) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread ⇒
+    tx ← runs_recovered tx thread
+    ! (tx, ())
+
+each_recovered : Hub × List Text → Task 𝟙 ✗ Failure needs Writing
+  _, []                ⇒ ! ()
+  hub, thread ∷ later  ⇒
+    ← saved hub.store ("recover the turn of thread " ⧺ thread) thread recovered
+    ⇒ each_recovered hub later
+
+each_drained : List Member → Task (List Peer) ✗ Failure needs Ruling
+  []             ⇒ ! []
+  member ∷ rest  ⇒
+    told  ← drained_at member ▷ (report ↦ report; ✗ why ↦ Silent why)
+    holds ← holds_from member told
+    later ← each_drained rest
+    ! Peer member holds ∷ later
+
+Report = Holding (List Text) ⊎ Unable ⊎ Silent Failure
+
+drained_at : Member → Task Report ✗ Failure needs Requesting
+  member ⇒
+    value  ← requested member Drain
+    report = value ▷ (
+        Arr found ↦ Holding (flat_map found (one ↦ one ▷ (Str id ↦ [id]; _ ↦ [])));
+        Null      ↦ Unable;
+        _         ✗ internal ("read which threads generation " ⧺ member.id ⧺ " holds"))
+    ! report
+
+holds_from : Member × Report → Task Holds needs Requesting, warned
+  member, told ⇒ ⇒ told ▷ (
+      Holding threads ↦ answer (Reported threads);
+      Unable          ↦ stopped_instead member;
+      Silent why      ↦ unheard member why)
+
+unheard : Member × Failure → Task Holds needs warned
+  member, why ⇒
+    ← "drain generation " ⧺ member.id ⧺ " before taking over: " ⧺ why.words @ warned
+    ! Unreported []
+
+stopped_instead : Member → Task Holds needs Requesting, warned
+  member ⇒
+    missed ← requested member Stop ▷ (_ ↦ None; ✗ why ↦ Some why.words)
+    ← missed ▷ (
+        Some why ↦ "stop a generation that cannot report its threads: " ⧺ why @ warned;
+        None     ↦ answer ())
+    ! Unreported []
+
+peers_followed : Hub → Task (List Member) ✗ Failure needs Ruling
+  hub ⇒ ⇒ hub.generation ▷ (Some own ↦ followed hub own; None ↦ no_members ())
+
+no_members : 𝟙 → Task (List Member) ✗ Failure
+  () ⇒ ! []
+
+followed : Hub × Generation → Task (List Member) ✗ Failure needs Ruling
+  hub, own ⇒
+    overlap ← overlap_now own.keeper
+    alive   ← members own.registry ▷ (✗ why ✗ within "list the live generations" why)
+    ← each_followed hub own alive (values overlap.peers)
+    ! alive
+
+each_followed : Hub × Generation × List Member × List Peer → Task 𝟙 ✗ Failure needs Ruling
+  _, _, _, []                    ⇒ ! ()
+  hub, own, alive, peer ∷ later  ⇒
+    ← any alive (member ↦ member.id = peer.member.id) ▷ (
+        True  ↦ still_there own peer;
+        False ↦ departed hub own peer)
+    ⇒ each_followed hub own alive later
+
+departed : Hub × Generation × Peer → Task 𝟙 ✗ Failure needs Ruling
+  hub, own, peer ⇒
+    released ← overlap_told own (Forgetting peer.member.id)
+    overlap  ← overlap_now own.keeper
+    ⇒ each_recovered hub (keep released (thread ↦ owner_in overlap thread = None))
+
+still_there : Generation × Peer → Task 𝟙 ✗ Failure needs Requesting
+  own, peer ⇒ ⇒ peer.holds ▷ (Reported _ ↦ asked_again own peer.member; Unreported _ ↦ nothing ())
+
+asked_again : Generation × Member → Task 𝟙 ✗ Failure needs Requesting
+  own, member ⇒
+    told ← drained_at member ▷ (report ↦ report; ✗ why ↦ Silent why)
+    _    ← told ▷ (
+        Holding threads ↦
+            overlap_told own (Reporting {generation = member.id, threads, is_unasked = False});
+        _               ↦ answer [])
+    ! ()
+
+peer_held : Hub × Text × List Text → Task 𝟙
+  hub, generation, threads ⇒
+    _ ← hub.generation ▷ (
+        Some own ↦ overlap_told own (Reporting {generation, threads, is_unasked = True});
+        None     ↦ answer [])
+    ! ()
+
+runtime_changed : Hub → Task 𝟙
+  hub ⇒
+    ← post hub.daemon ()
+    ← watch.told_only hub.watch watch.MovedAll
+    ⇒ rung hub
+
+peer_committed : Hub × Change → Task 𝟙
+  hub, change ⇒ ⇒ change ▷ (
+      ThreadSaved thread ↦ thread_moved hub thread.id True;
+      ThreadRemoved id   ↦ thread_moved hub id False;
+      RunSaved run       ↦ thread_moved hub run.thread_id (run.status ≠ threads.Running);
+      ItemSaved item     ↦ agent_moved hub
+          ([watch.OfAgent item.id, watch.OfThread item.thread_id]
+              ⧺ (local_child item.kind ▷ (Some child ↦ [watch.OfThread child]; None ↦ [])))
+          (lets_a_turn_start item.kind item.status);
+      _                  ↦ answer ())
+
+lets_a_turn_start : Kind × Status → Bool
+  UserMessage _ _ _ _ _, status  ↦ status = Running
+  Agent _, status                ↦ is_settled status
+  _, _                           ↦ False
+
+thread_moved : Hub × Text × Bool → Task 𝟙
+  hub, thread, may_start ⇒ ⇒ agent_moved hub [watch.OfThread thread] may_start
+
+agent_moved : Hub × List watch.Key × Bool → Task 𝟙
+  hub, keys, may_start ⇒
+    ← watch.told_only hub.watch (watch.Moved keys)
+    ⇒ may_start ▷ (True ↦ rung hub; False ↦ answer ())
+
+editor_answered_anywhere : Hub × Text × Json → Task Bool ✗ Failure needs Registering, Requesting
+  hub, id, reply ⇒
+    is_ours ← editor_answered hub id reply
+    others  ← (is_ours, hub.generation) ▷ ((False, Some own) ↦ other_members own; _ ↦ no_members ())
+    ⇒ is_ours ▷ (True ↦ just True; False ↦ each_offered others id reply None)
+
+just : Bool → Task Bool ✗ Failure
+  state ⇒ ! state
+
+each_offered : List Member × Text × Json × Maybe Failure → Task Bool ✗ Failure needs Requesting
+  [], _, _, None                     ⇒ ! False
+  [], _, _, Some why                 ⇒ ✗ why
+  member ∷ rest, id, reply, trouble  ⇒
+    told ← requested member (EditorReply {id, reply}) ▷ (value ↦ Took value; ✗ why ↦ Missed why)
+    ⇒ told ▷ (
+        Took (Flag True) ↦ just True;
+        Took _           ↦ each_offered rest id reply trouble;
+        Missed why       ↦ each_offered rest id reply (trouble ▷ (
+            Some first ↦ Some first;
+            None       ↦ Some
+                (within ("ask generation " ⧺ member.id ⧺ " whether it waits for Editor call " ⧺ id)
+                    why))))
+
+Taken = Took Json ⊎ Missed Failure

@@ -1,6 +1,6 @@
 gives ItemContext ⊎, item_context
 
-use std/database/sqlite (Plan, checked_query)
+use std/database/sqlite (checked_query)
 use std/number/integer (larger)
 use sqlite (DbError, SQLite)
 use api/page (ItemsPage, ItemsQuery)

@@ -1,0 +1,98 @@
+gives Closing, stop_announced, closed_run, StoppedRun ⊎
+
+use api/failure (Failure)
+use api/thread as threads
+use api/thread (Run)
+use item as items
+use item (ErrorKind, Kind)
+use runs/desk as desks
+use runs/hub (Hub, Naming, fresh_id)
+use runs/run/applying (Riding)
+use runs/run/ending as endings
+use runs/run/ending (Ending)
+use runs/run/work (open_items)
+use engine/lodging (is_lodging)
+use runs/harness (house_of)
+use runs/store (saved)
+use runs/turns as turns
+use content (Content)
+use store/live/store (Writing)
+use store/recording (NewItem, new_item)
+use store/runs (Park)
+use store/turns (Settlement, run_closed)
+use trouble (warned)
+
+ports Closing = Writing, Naming, warned
+
+StoppedRun = StoppedRun {run : Run, ending : Ending, status : threads.RunStatus}
+
+Saved = Closed Run ⊎ Unsaved Failure
+
+over : Run × threads.RunStatus × Maybe Text × ℤ → Run
+  run, status, error, now ↦ run {
+      status,
+      error,
+      ended_at = (run.status = status, run.ended_at) ▷ ((True, Some at) ↦ Some at; _ ↦ Some now)}
+
+kept : Hub × Settlement → Task Saved needs Writing
+  hub, settlement ⇒
+      ⇒ saved hub.store ("save the end of run " ⧺ settlement.run.id) settlement run_closed ▷ (
+          (run, _) ↦ Closed run;
+          ✗ why    ↦ Unsaved why)
+
+stop_announced : Hub × Riding × List Text → Task Run needs Closing
+  hub, riding, attempted ⇒
+    now    ← () @ now
+    run    = riding.run
+    answer ← kept hub (Settlement {
+        run = over run threads.Cancelled None now,
+        open = open_items riding.work,
+        attempted,
+        park = None,
+        note = None,
+        has_background_work = False})
+    ← answer ▷ (Unsaved why ↦ why.words @ warned; Closed _ ↦ answered ())
+    ← desks.told_only hub.desk (desks.StopSaved run.thread_id (answer ▷ (
+        Closed _    ↦ None;
+        Unsaved why ↦ Some why.words)))
+    ! answer ▷ (Closed run ↦ run; Unsaved _ ↦ run)
+
+answered : 𝟙 → Task 𝟙
+  () ⇒ ! ()
+
+closed_run : Hub × Riding × StoppedRun × List Text × Maybe Park → Task turns.Ended needs Closing
+  hub, riding, stopped, attempted, park ⇒
+    now       ← () @ now
+    error     = endings.error_of stopped.ending
+    ← error ▷ (
+        Some why ↦ "run " ⧺ stopped.run.id ⧺ " ended with a failure: " ⧺ why @ warned;
+        None     ↦ answered ())
+    id        ← fresh_id ()
+    is_lodged ← still_lodged hub riding
+    settled   = Settlement {
+        run = over stopped.run stopped.status error now,
+        open = open_items riding.work,
+        attempted,
+        park,
+        note = note_of stopped id error riding.work.has_error,
+        has_background_work = is_lodged}
+    answer    ← kept hub settled
+    ← answer ▷ (Unsaved why ↦ why.words @ warned; Closed _ ↦ answered ())
+    ! answer ▷ (Closed _ ↦ turns.EndedSettled; Unsaved why ↦ turns.EndedUnsaved settled why.words)
+
+still_lodged : Hub × Riding → Task Bool
+  hub, riding ⇒ ⇒ (riding.work.lodging, house_of hub.crew riding.run.engine) ▷ (
+      (Some lodging, Some house) ↦ is_lodging house riding.run.thread_id lodging;
+      _                          ↦ not_lodged ())
+
+not_lodged : 𝟙 → Task Bool
+  () ⇒ ! False
+
+note_of : StoppedRun × Text × Maybe Text × Bool → Maybe NewItem
+  stopped, id, Some why, has_error  ↦ Some
+      ((new_item id stopped.run.thread_id items.Done (Problem kind (Inline why) False)) {
+          run_id = Some stopped.run.id})
+      when is_full ∨ ¬ has_error
+      where is_full = stopped.ending ▷ (DiskWasFull _ ↦ True; _ ↦ False),
+            kind    = is_full ▷ (True ↦ DiskFull; False ↦ Execution)
+  _, _, _, _                        ↦ None

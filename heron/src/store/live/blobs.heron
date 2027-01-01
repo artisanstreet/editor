@@ -1,15 +1,15 @@
-gives Keeping, Collecting, Collected ⊎, Blob ⊎, blob_put, image_put, image_file_put, blob_found,
-    input_images, blobs_collected
+gives Keeping, Collecting, Collected ⊎, Blob ⊎, blob_put, image_put, image_file_put, image_made,
+    blob_found, input_images, images_size, most_image_bytes, blobs_collected
 
 use std/data/list (flat_map)
 use std/data/set as sets
 use std/data/set (Set)
-use std/database/sqlite (Plan, checked_query)
+use std/database/sqlite (checked_query)
 use std/encoding/hex (to_hex)
 use std/hash/sha256 (digest)
 use std/system/file (
     Access, FileFacts, Kind, LockMode, OpenFile, close_file, file_facts, folder_entries, open_at,
-    read_at, write_at)
+    write_at)
 use std/system/path (folder_of)
 use sqlite (DbError, SQLite)
 use api/failure (Failure, bad_request, internal)
@@ -22,7 +22,7 @@ use store/live/pictures (Target, checked_webp, converted, webp_of)
 use store/live/store (Reading, Store, Writing, read_from, scanned, written)
 use store/pages/changes (highest_seq)
 use store/rows (MaybeValueRow)
-use store/tx (Halt, StoreProblem, Tx, asked, problem_failure)
+use store/tx (Halt, Tx, asked, problem_failure)
 use trouble (reason, warned)
 use "store/tables.sql" as tables
 
@@ -67,7 +67,11 @@ image_file_put : Store × Text × Target → Task Blob ✗ Failure needs Keeping
   store, path, target ⇒
     content ←
         path @ read_bytes ▷ (✗ why ✗ internal ("store image from " ⧺ path ⧺ ": " ⧺ reason why))
-    made    ← aside (_ ↦ converted content target)
+    ⇒ image_made store content target
+
+image_made : Store × Array Byte × Target → Task Blob ✗ Failure needs Keeping
+  store, content, target ⇒
+    made ← aside (_ ↦ converted content target)
     ⇒ blob_put store made
 
 blob_kept : Store × Array Byte → Task Blob ✗ Failure needs Keeping
@@ -145,6 +149,17 @@ each_input : Store × List Text × ℤ × List Text → Task (List Text) ✗ Fai
             ("the message's images total " ⧺ decimal (sum + size) ⧺ " bytes; the limit is 128 MiB");
         False ↦ answer ())
     ⇒ each_input store rest (sum + size) (path ∷ paths)
+
+images_size : Store × List Text → Task ℤ needs file_facts
+  store, hashes ⇒
+    found ← input_images store hashes ▷ (paths ↦ Some paths; ✗ _ ↦ None)
+    ⇒ found ▷ (Some paths ↦ each_size paths 0; None ↦ answer (most_image_bytes + 1))
+
+each_size : List Text × ℤ → Task ℤ needs file_facts
+  [], sum           ⇒ ! sum
+  path ∷ rest, sum  ⇒
+    size ← path @ file_facts ▷ (facts ↦ facts.size; ✗ _ ↦ most_image_bytes + 1)
+    ⇒ each_size rest (sum + size)
 
 over : Text → Task 𝟙 ✗ Failure
   why ⇒ ✗ bad_request why

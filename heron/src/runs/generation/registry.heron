@@ -1,0 +1,147 @@
+gives Registering, Registry ⊎, Registration ⊎, registry_made, active_member, promoted, members,
+    registered, resigned, upgrade_locked, unused_retired
+
+use std/text/text (without_end)
+use std/system/file (LockMode, OpenFile, file_facts, folder_entries, make_folders, set_mode)
+use api/failure (Failure, conflicting, internal)
+use files/lock (Locking, tried_lock, unlocked)
+use files/private (Staging, folder_only_owner, only_owner, stored)
+use json (written)
+use runs/generation/member (Member, member_from, member_json)
+use trees (Removing, remove_tree)
+use trouble (reason)
+
+ports Registering = Locking, Staging, Removing, read
+
+Registry = Registry {root : Text, binaries : Text, gateways : Text, pid_file : Text}
+
+Registration = Registration {member : Member, lock : OpenFile}
+
+retired = ["threads", "slots", "admission.lock", "services.lock"]
+
+generations : Registry → Text
+  registry ↦ registry.root ⧺ "/generations"
+
+active_path : Registry → Text
+  registry ↦ registry.root ⧺ "/active.json"
+
+registry_made : Registry → Task 𝟙 ✗ Failure needs Registering
+  registry ⇒
+    ← folder_made registry.root
+    ← (registry.root, folder_only_owner)
+        @ set_mode
+        ▷ (✗ why ✗ internal
+            ("restrict the registry folder " ⧺ registry.root ⧺ " to this user: " ⧺ reason why))
+    ← folder_made (generations registry)
+    ← folder_made registry.gateways
+    ⇒ folder_made registry.binaries
+
+folder_made : Text → Task 𝟙 ✗ Failure needs Registering
+  path ⇒ ⇒ make_folders path
+      ▷ (✗ why ✗ internal ("create the registry folder " ⧺ path ⧺ ": " ⧺ reason why))
+
+Found = Content Text ⊎ Nowhere
+
+member_at : Text → Task (Maybe Member) ✗ Failure needs Registering
+  path ⇒
+    found  ← path
+        @ read
+        ▷ (
+            body       ↦ Content body;
+            ✗ NoFile _ ↦ Nowhere;
+            ✗ why      ✗ internal ("read the registry file " ⧺ path ⧺ ": " ⧺ reason why))
+    member = found ▷ (Content body ↦ Some (member_from body); Nowhere ↦ None)
+    ! member
+
+active_member : Registry → Task (Maybe Member) ✗ Failure needs Registering
+  registry ⇒ ⇒ member_at (active_path registry)
+
+promoted : Registry × Member → Task 𝟙 ✗ Failure needs Registering
+  registry, member ⇒ ⇒ kept_at (active_path registry) member
+
+kept_at : Text × Member → Task 𝟙 ✗ Failure needs Registering
+  path, member ⇒
+      ⇒ stored path (bytes (written (member_json member))) only_owner ▷ (✗ why ✗ internal why)
+
+unused_retired : Registry → Task 𝟙 ✗ Failure needs Registering
+  registry ⇒
+    ← each_retired registry.root retired
+    _ ← members registry
+    ! ()
+
+each_retired : Text × List Text → Task 𝟙 ✗ Failure needs Registering
+  _, []               ⇒ ! ()
+  root, name ∷ names  ⇒
+    ← entry_retired (root ⧺ "/" ⧺ name)
+    ⇒ each_retired root names
+
+entry_retired : Text → Task 𝟙 ✗ Failure needs Registering
+  path ⇒ ⇒ remove_tree path ▷ (
+      ✗ NoFile _ ↦ ();
+      ✗ why      ✗ internal ("remove the retired registry entry " ⧺ path ⧺ ": " ⧺ reason why))
+
+members : Registry → Task (List Member) ✗ Failure needs Registering
+  registry ⇒
+    folder  = generations registry
+    entries ← folder
+        @ folder_entries
+        ▷ (✗ why ✗ internal ("list the registry folder " ⧺ folder ⧺ ": " ⧺ reason why))
+    ⇒ each_member folder (map entries (name, _ ↦ name))
+
+each_member : Text × List Text → Task (List Member) ✗ Failure needs Registering
+  _, []                 ⇒ ! []
+  folder, name ∷ names  ⇒
+    here  ← without_end name ".json" ▷ (Some id ↦ living (folder ⧺ "/" ⧺ id); None ↦ nobody ())
+    later ← each_member folder names
+    ! (here ▷ (Some member ↦ member ∷ later; None ↦ later))
+
+nobody : 𝟙 → Task (Maybe Member) ✗ Failure
+  () ⇒ ! None
+
+Liveness = Alive ⊎ Gone (Maybe OpenFile)
+
+living : Text → Task (Maybe Member) ✗ Failure needs Registering
+  stem ⇒
+    state ← liveness (stem ⧺ ".lock")
+    ⇒ state ▷ (Alive ↦ member_at (stem ⧺ ".json"); Gone lock ↦ buried stem lock)
+
+buried : Text × Maybe OpenFile → Task (Maybe Member) ✗ Failure needs Registering
+  stem, lock ⇒
+    ← entry_retired (stem ⧺ ".json")
+    ← entry_retired (stem ⧺ ".lock")
+    ← lock ▷ (Some file ↦ unlocked file; None ↦ answer ())
+    ! None
+
+liveness : Text → Task Liveness ✗ Failure needs Registering
+  path ⇒
+    is_there ← path @ file_facts ▷ (_ ↦ True; ✗ _ ↦ False)
+    ⇒ is_there ▷ (True ↦ grabbed path; False ↦ gone ())
+
+gone : 𝟙 → Task Liveness ✗ Failure
+  () ⇒ ! Gone None
+
+grabbed : Text → Task Liveness ✗ Failure needs Registering
+  path ⇒ ⇒ tried_lock path ExclusiveLock ▷ (
+      Some file ↦ Gone (Some file);
+      None      ↦ Alive;
+      ✗ why     ✗ internal why)
+
+registered : Registry × Member → Task Registration ✗ Failure needs Registering
+  registry, member ⇒
+    stem = generations registry ⧺ "/" ⧺ member.id
+    lock ← tried_lock (stem ⧺ ".lock") ExclusiveLock ▷ (✗ why ✗ internal why)
+    lock = lock ▷ (
+        Some file ↦ file;
+        None      ✗ conflicting ("generation " ⧺ member.id ⧺ " is already registered"))
+    ← kept_at (stem ⧺ ".json") member
+    ! Registration member lock
+
+resigned : Registry × Registration → Task 𝟙 ✗ Failure needs Registering
+  registry, registration ⇒
+    stem = generations registry ⧺ "/" ⧺ registration.member.id
+    ← entry_retired (stem ⧺ ".json")
+    ← entry_retired (stem ⧺ ".lock")
+    ⇒ unlocked registration.lock
+
+upgrade_locked : Registry → Task (Maybe OpenFile) ✗ Failure needs Registering
+  registry ⇒ ⇒ tried_lock (registry.root ⧺ "/upgrade.lock") ExclusiveLock ▷ (✗ why ✗ internal why)

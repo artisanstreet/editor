@@ -5,8 +5,8 @@ use std/data/list (flat_map, unique_by)
 use api/thread (StoredItem)
 use content (Content, Ref, Rows)
 use item (
-    Answer, Approval, Choice, FileChange, ImageSource, Kind, NoticeKind, Phase, PlanStep, Question,
-    Request, Status, Subagent, Tool, ToolOutput, advanced, is_settled)
+    Answer, Approval, ImageSource, Kind, NoticeKind, Phase, Question, Request, Status, Tool,
+    ToolOutput, advanced)
 
 texts_in : Kind → List Content
   UserMessage {text = body}       ↦ [body]

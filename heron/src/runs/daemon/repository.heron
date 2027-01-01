@@ -1,0 +1,114 @@
+gives Consulting, revision, is_clean, pull_requests, test_folder
+
+use std/system/path (join_path)
+use std/system/process (Stream, command)
+use std/system/file (link_target, real_path, working_folder)
+use std/text/text (characters, trim, without_start)
+use api/failure (Failure, internal)
+use api/thread (Project)
+use engine/probe (Probing, ran)
+use runs/hub (Hub)
+use trouble (reason)
+
+ports Consulting = Probing, link_target, working_folder
+
+patience = 20000
+
+most_output = 16 * 1024 * 1024
+
+told : Hub × Project × List Text → Task Text ✗ Failure needs Consulting
+  hub, project, words ⇒
+    program = words ▷ (name ∷ _ ↦ name; [] ↦ "")
+    answer  ← ran
+            ((command words) {
+                folder = Some project.path,
+                environment = Some
+                    (keep hub.fleet.shop.inherited (name, _ ↦ ¬ is_own name)
+                        ⧺ [
+                            ("GIT_TERMINAL_PROMPT", "0"),
+                            ("GIT_OPTIONAL_LOCKS", "0"),
+                            ("GH_PROMPT_DISABLED", "1"),
+                            ("GH_NO_UPDATE_NOTIFIER", "1")]),
+                input = Nowhere,
+                output = Piped,
+                errors = Nowhere})
+            patience most_output
+        ▷ (✗ why ✗ internal (program ⧺ " in project " ⧺ project.id ⧺ ": " ⧺ why))
+    output  = answer.is_ok ▷ (
+        True  ↦ answer.output;
+        False ✗ internal (program ⧺ " returned " ⧺ answer.how ⧺ " in project " ⧺ project.id))
+    ! output
+
+is_own : Text → Bool
+  name ↦ name = "GIT_TERMINAL_PROMPT"
+      ∨ name = "GIT_OPTIONAL_LOCKS"
+      ∨ name = "GH_PROMPT_DISABLED"
+      ∨ name = "GH_NO_UPDATE_NOTIFIER"
+
+hex_char = '0'‥'9' ∪ 'a'‥'f' ∪ 'A'‥'F'
+
+revision : Hub × Project → Task Text ✗ Failure needs Consulting
+  hub, project ⇒
+    output ← told hub project ["git", "rev-parse", "--verify", "HEAD"]
+    head   = trim output
+    signs  = characters head
+    _      = (#signs = 40 ∨ #signs = 64) ∧ keep signs (one ↦ one ∉ hex_char) = [] ▷ (
+        True  ↦ ();
+        False ✗ internal ("read the current revision in project " ⧺ project.id))
+    ! head
+
+is_clean : Hub × Project → Task Bool ✗ Failure needs Consulting
+  hub, project ⇒
+    output ← told hub project [
+        "git", "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "--untracked-files=normal"]
+    ! output = ""
+
+pull_requests : Hub × Project → Task Text ✗ Failure needs Consulting
+  hub, project ⇒
+    branch ← told hub project ["git", "branch", "--show-current"]
+    ⇒ trim branch ▷ ("" ↦ nothing_open (); name ↦ open_on hub project name)
+
+nothing_open : 𝟙 → Task Text ✗ Failure
+  () ⇒ ! "[]"
+
+open_on : Hub × Project × Text → Task Text ✗ Failure needs Consulting
+  hub, project, branch ⇒ ⇒ told hub project [
+      "gh", "pr", "list", "--head", branch, "--limit", "1", "--state", "open", "--json",
+      "headRefOid,url,number,statusCheckRollup,reviewDecision,reviews"]
+
+path_char = 'a'‥'z' ∪ 'A'‥'Z' ∪ '0'‥'9' ∪ " ._-/\\"
+
+longest_folder = 256
+
+test_folder : Project × Maybe Text → Task (Maybe Text) ✗ Failure needs Consulting
+  project, cwd ⇒ ⇒ cwd ▷ (
+      None      ↦ just (Some ".");
+      Some ""   ↦ just (Some ".");
+      Some "."  ↦ just (Some ".");
+      Some path ↦ below project path)
+
+just : Maybe Text → Task (Maybe Text) ✗ Failure
+  found ⇒ ! found
+
+below : Project × Text → Task (Maybe Text) ✗ Failure needs Consulting
+  project, path ⇒
+    root ← real_path project.path ▷ (✗ why ✗ lost project project.path (reason why))
+    full = join_path root path
+    real ← real_path full ▷ (
+        found      ↦ Some found;
+        ✗ NoFile _ ↦ None;
+        ✗ why      ✗ lost project full (reason why))
+    ! real ▷ (Some found ↦ relative root found; None ↦ None)
+
+lost : Project × Text × Text → Failure
+  project, path, why ↦
+      internal ("locate test directory " ⧺ path ⧺ " in project " ⧺ project.id ⧺ ": " ⧺ why)
+
+relative : Text × Text → Maybe Text
+  root, found  ↦ Some "."   when found = root
+  root, found  ↦ without_start found (root ⧺ "/") ▷ (
+      Some path ↦ is_plain path ▷ (True ↦ Some path; False ↦ None);
+      None      ↦ None)
+
+is_plain : Text → Bool
+  path ↦ #(bytes path) ≤ longest_folder ∧ keep (characters path) (one ↦ one ∉ path_char) = []

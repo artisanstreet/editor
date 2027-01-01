@@ -1,0 +1,127 @@
+gives turn_observed
+
+use api/engine (EngineId)
+use api/failure (Failure, not_found)
+use api/thread (Run, Thread)
+use content (Content)
+use item as items
+use item (Kind, NoticeKind)
+use runs/desk as desks
+use runs/door (Halts)
+use runs/hub (Hub, fresh_id)
+use runs/seats (seat_kept)
+use runs/session (resumable)
+use runs/side/asking (Findings, Parts, SideNote, asked_with, findings_in)
+use runs/side/errand (Attempt, inquired, logged)
+use runs/side/naming (Titling, title_kept, titles_key)
+use runs/store (is_switched_on, looked_up, saved)
+use store/lookups (thread_with_run)
+use store/recording (item_upserted, new_item)
+use trouble (warned)
+
+suggestions_key = "suggestions"
+
+notes_key = "you_should_know"
+
+turn_observed : Hub × Text × Text → Task 𝟙 needs Titling
+  hub, thread, run ⇒
+    slot ← desks.asked hub.desk (desks.SideSlot thread run)
+    ⇒ slot ▷ (desks.Halting (Some halts) ↦ observing hub thread run halts; _ ↦ answer ())
+
+observing : Hub × Text × Text × Halts → Task 𝟙 needs Titling
+  hub, thread, run, halts ⇒
+    parts ← wanted_parts hub thread
+    ⇒ parts.has_suggestion ∨ parts.has_note ∨ parts.has_title ▷ (
+        True  ↦ tried hub thread run halts parts;
+        False ↦ answer ())
+
+tried : Hub × Text × Text × Halts × Parts → Task 𝟙 needs Titling
+  hub, thread, run, halts, parts ⇒
+    ended ← observed hub thread run halts parts ▷ (_ ↦ Made (); ✗ why ↦ Failed why)
+    ⇒ logged ("ask on the side of thread " ⧺ thread) ended
+
+retitled : Hub × Thread × Text → Task 𝟙 needs Titling
+  hub, thread, title ⇒
+    ended ← title_kept hub thread title ▷ (_ ↦ Made (); ✗ why ↦ Failed why)
+    ⇒ logged ("save the title of thread " ⧺ thread.id) ended
+
+is_on : Hub × Text × Bool → Task Bool needs Titling
+  _, _, False     ⇒ ! False
+  hub, key, True  ⇒
+    found ← is_switched_on hub.store key ▷ (state ↦ Made state; ✗ why ↦ Failed why)
+    ⇒ found ▷ (Made state ↦ answer state; Failed why ↦ unread why)
+
+unread : Failure → Task Bool needs warned
+  why ⇒
+    ← why.words @ warned
+    ! False
+
+is_so : Hub × desks.Ask → Task Bool
+  hub, ask ⇒
+    told ← desks.asked hub.desk ask
+    ! told ▷ (desks.Yes state ↦ state; _ ↦ False)
+
+wanted_parts : Hub × Text → Task Parts needs Titling
+  hub, thread ⇒
+    due            ← is_so hub (desks.Noteworthy thread)
+    is_untitled    ← is_so hub (desks.TitleMissing thread)
+    is_titling     ← is_so hub (desks.BeingTitled thread)
+    has_suggestion ← is_on hub suggestions_key True
+    has_note       ← is_on hub notes_key due
+    has_title      ← is_on hub titles_key (is_untitled ∧ ¬ is_titling)
+    ! Parts {has_suggestion, has_note, has_title}
+
+observed : Hub × Text × Text × Halts × Parts → Task 𝟙 ✗ Failure needs Titling
+  hub, id, run, halts, parts ⇒
+    found            ← looked_up hub.store ("read thread " ⧺ id) id thread_with_run
+    (thread, latest) = found ▷ (
+        Some known ↦ known;
+        None       ✗ not_found ("thread " ⧺ id ⧺ " does not exist"))
+    session          = resumable thread.config.engine latest
+    ⇒ thread.config.engine = Antigravity ∨ session = None ▷ (
+        True  ↦ nothing ();
+        False ↦ asked_about hub thread latest run halts parts)
+
+nothing : 𝟙 → Task 𝟙 ✗ Failure
+  () ⇒ ! ()
+
+asked_about : Hub × Thread × Maybe Run × Text × Halts × Parts → Task 𝟙 ✗ Failure needs Titling
+  hub, thread, latest, run, halts, parts ⇒
+    reply ← inquired hub thread (resumable thread.config.engine latest) (asked_with parts)
+        (bay ↦ seat_kept bay latest) halts
+    ⇒ reply ▷ (
+        Some said ↦ findings_kept hub thread run parts (findings_in said.words);
+        None      ↦ nothing ())
+
+findings_kept : Hub × Thread × Text × Parts × Findings → Task 𝟙 ✗ Failure needs Titling
+  hub, thread, run, parts, findings ⇒
+    ← (parts.has_title, findings.title) ▷ (
+        (True, Some title) ↦ retitled hub thread title;
+        _                  ↦ answer ())
+    ← parts.has_note ▷ (
+        True  ↦ desks.told_only hub.desk
+            (desks.NoteChecked {
+                thread = thread.id,
+                is_found = findings.note ▷ (Some _ ↦ True; None ↦ False)});
+        False ↦ answer ())
+    slot ← desks.asked hub.desk (desks.SideSlot thread.id run)
+    ⇒ slot ▷ (
+        desks.Halting (Some _) ↦ findings_shown hub thread.id run parts findings;
+        _                      ↦ nothing ())
+
+findings_shown : Hub × Text × Text × Parts × Findings → Task 𝟙 ✗ Failure needs Titling
+  hub, thread, run, parts, findings ⇒
+    ← (parts.has_suggestion, findings.suggestion) ▷ (
+        (True, Some words) ↦ desks.told_only hub.desk (desks.Offering {thread, run, words});
+        _                  ↦ answer ())
+    ⇒ findings.note ▷ (Some note ↦ note_kept hub thread run note; None ↦ nothing ())
+
+note_kept : Hub × Text × Text × SideNote → Task 𝟙 ✗ Failure needs Titling
+  hub, thread, run, note ⇒
+    id ← fresh_id ()
+    _  ← saved hub.store ("save a note on thread " ⧺ thread)
+        ((new_item id thread items.Done
+            (Notice (YouShouldKnow note.is_heads_up) (Inline note.text)))
+            {run_id = Some run})
+        item_upserted
+    ! ()

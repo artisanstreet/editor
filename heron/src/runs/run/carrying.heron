@@ -1,0 +1,55 @@
+gives continue_prompt, carried_usage
+
+use std/data/list (flat_map, first)
+use std/text/text (lines, take)
+use api/thread (Config, Continuation, Run)
+use content (Content, inline_text)
+use event (Usage, no_usage)
+use item (Kind, Tool)
+use text/spacing (is_blank)
+
+careful = "check the current state before repeating anything that may already have finished."
+
+continue_prompt : Continuation × Bool × List Kind → Text
+  reason, has_moved, cancelled ↦ opening reason has_moved
+      ⧺ (flat_map cancelled ended_work ▷ (
+          []    ↦ "";
+          ended ↦ "\n\nThe stop ended this background work; its results will not arrive. Start again what is still needed:\n"
+              ⧺ join ended "\n"))
+
+opening : Continuation × Bool → Text
+  Restarted, _         ↦
+      "Artisan restarted and interrupted this turn. Continue from where you left off; " ⧺ careful
+  Overloaded, _        ↦ "The provider was overloaded or stopped answering, so this turn failed. It is available again: continue from where you left off; "
+      ⧺ careful
+  LimitReached, True   ↦ "The usage limit stopped this turn, so it continues on another account. Continue from where you left off; "
+      ⧺ careful
+  LimitReached, False  ↦ "The usage limit stopped this turn and has now reset. Continue from where you left off; "
+      ⧺ careful
+  _, _                 ↦ "Continue from where you left off."
+
+summary_of : Content → Maybe Text
+  content ↦ inline_text content ▷ (
+      Some text ↦ first (lines text) ▷ (
+          Some line ↦ is_blank (take line 120) ▷ (True ↦ None; False ↦ Some (take line 120));
+          None      ↦ None);
+      None      ↦ None)
+
+ended_work : Kind → List Text
+  Agent agent  ↦ agent.engine ▷ (
+      Some _ ↦ [];
+      None   ↦ ["- subagent: "
+          ⧺ (summary_of agent.description ▷ (
+              Some task ↦ task;
+              None      ↦ agent.name ▷ (Some name ↦ name; None ↦ "a task")))])
+  Use {tool = Shell {command, is_background = True}}  ↦
+      ["- background shell: " ⧺ (summary_of command ▷ (Some words ↦ words; None ↦ "a command"))]
+  _            ↦ []
+
+carried_usage : Maybe Run × Config → Usage
+  None, _           ↦ no_usage
+  Some run, config  ↦ no_usage {
+      cache_seconds = is_same ▷ (True ↦ run.usage.cache_seconds; False ↦ None),
+      context_used = run.usage.context_used,
+      context_window = is_same ▷ (True ↦ run.usage.context_window; False ↦ None)}
+      where is_same = run.model = config.model

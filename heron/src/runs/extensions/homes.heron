@@ -1,0 +1,80 @@
+gives Homes ⊎, Entering, skills_folder, homes_entered, homes_left, engine_homes, skill_choices,
+    disabled_skills, skills_in
+
+use std/data/list (try_map)
+use std/format/json (Json)
+use std/system/file (LockMode, OpenFile)
+use api/engine (EngineId, engines)
+use api/failure (Failure, internal)
+use customise/choices (Customisation, EngineHome)
+use distribution/layout (Pointing, home_of)
+use files/lock (Locking, locked, unlocked)
+use fleet/door (Fleet, binary_of)
+use runs/gate (Gate, entered, left)
+use runs/store (setting)
+use store/extensions (disabled_skills_key)
+use store/live/store (Reading, Store)
+use trouble (warned)
+
+ports Entering = Locking
+
+Homes = Homes {store : Store, fleet : Fleet, data : Text, gate : Gate}
+
+door = "homes"
+
+skills_folder : Homes → Text
+  homes ↦ homes.data ⧺ "/extensions/skills"
+
+homes_entered : Homes → Task OpenFile ✗ Failure needs Entering
+  homes ⇒
+    ← entered homes.gate door
+    path  = homes.data ⧺ "/homes.lock"
+    taken ← locked path ExclusiveLock ▷ (file ↦ Held file; ✗ why ↦ Unheld why)
+    ⇒ taken ▷ (Held file ↦ kept_lock file; Unheld why ↦ not_entered homes why)
+
+Taken = Held OpenFile ⊎ Unheld Text
+
+kept_lock : OpenFile → Task OpenFile ✗ Failure
+  file ⇒ ! file
+
+not_entered : Homes × Text → Task OpenFile ✗ Failure
+  homes, why ⇒
+    ← left homes.gate door
+    ✗ internal ("wait for the engine homes: " ⧺ why)
+
+homes_left : Homes × OpenFile → Task 𝟙 needs Entering
+  homes, file ⇒
+    ← unlocked file
+    ⇒ left homes.gate door
+
+engine_homes : Homes → Task (List EngineHome) needs Pointing, warned
+  homes ⇒ ⇒ each_home homes.fleet engines
+
+each_home : Fleet × List EngineId → Task (List EngineHome) needs Pointing, warned
+  _, []                   ⇒ ! []
+  fleet, engine ∷ others  ⇒
+    binary ← binary_of fleet engine
+    later  ← each_home fleet others
+    ! EngineHome engine (binary ▷ (Some _ ↦ Some (home_of fleet.root engine); None ↦ None)) ∷ later
+
+skills_in : Maybe Json → List Text ✗ Failure
+  None              ↦ []
+  Some (Arr names)  ↦ try_map names (name ↦ name ▷ (
+      Str id ↦ id;
+      _      ✗ internal "read the skills turned off in Forge's disabled_skills setting"))
+  Some _            ✗ internal "read the skills turned off in Forge's disabled_skills setting"
+
+disabled_skills : Homes → Task (List Text) ✗ Failure needs Reading
+  homes ⇒
+    found ← setting homes.store disabled_skills_key
+    ! skills_in found
+
+skill_choices : Homes → Task Customisation ✗ Failure needs Reading
+  homes ⇒
+    disabled ← disabled_skills homes
+    ! Customisation {
+        prompt = None,
+        servers = [],
+        skills = skills_folder homes,
+        has_own_skills = True,
+        disabled}

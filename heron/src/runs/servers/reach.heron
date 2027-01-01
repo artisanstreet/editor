@@ -1,0 +1,299 @@
+gives Reaching, Reachability, Letter ⊎, new_reachability, kept_reachability, servers_read,
+    answering_servers
+
+use std/data/list (any, count, every, flat_map, item, smallest, unique_by)
+use std/data/map as maps
+use std/data/map (Map)
+use std/data/set as sets
+use std/data/set (Set)
+use std/number/integer (larger)
+use std/protocol/ip (Place, address_from)
+use std/protocol/url (origin_of, url_from)
+use std/system/clock (steady_time)
+use std/system/names (Lookup, addresses_of, usual_resolving)
+use std/system/tcp (connect_to)
+use std/text/text (replace)
+use api/mcp_server (McpServer)
+
+ports Reaching = read, Lookup
+
+patience = 3000
+
+margin = 1000
+
+fresh_for = 60 * 1000
+
+recheck_after = 10 * 1000
+
+Endpoint = Endpoint {host : Text, port : 0‥65535}
+
+Entry = Probing {claim : ℤ}
+      ⊎ Probed {answers : Bool, at : ℤ, is_new : Bool}
+      ⊎ Reprobing {answers : Bool, claim : ℤ}
+
+Wait = Wait {servers : List McpServer, until : ℤ, reply : Mailbox (List Text)}
+
+Book W = Book {entries : Map Text (Endpoint × Entry), removed : Set Text, waits : List W, next : ℤ}
+
+Probe = Probe {endpoint : Endpoint, claim : ℤ}
+
+Reachability = Reachability (Mailbox Letter)
+
+Letter = Configured {servers : List McpServer, is_edited : Bool}
+       ⊎ Reported {endpoint : Endpoint, claim : ℤ, answers : Bool}
+       ⊎ Joining {servers : List McpServer, reply : Mailbox (List Text)}
+
+key_of : Endpoint → Text
+  endpoint ↦ endpoint.host ⧺ ":" ⧺ decimal endpoint.port
+
+endpoint_of : McpServer → Maybe Endpoint
+  server  ↦ None   when server.is_disabled
+  server  ↦ server.url ▷ (
+      None      ↦ None;
+      Some text ↦ (url_from text ▷ (url ↦ origin_of url; ✗ _ ↦ None)) ▷ (
+          Some (_, host, port) ↦ Some (Endpoint host port);
+          None                 ↦ None))
+
+endpoints_in : List McpServer → List Endpoint
+  servers ↦ unique_by
+      (flat_map servers (server ↦ endpoint_of server ▷ (Some one ↦ [one]; None ↦ []))) key_of
+
+empty_book : ∀ W. 𝟙 → Book W
+  () ↦ Book maps.empty sets.empty [] 0
+
+due_at : Entry → Maybe ℤ
+  Probed _ at True   ↦ Some (at + recheck_after)
+  Probed _ at False  ↦ Some (at + fresh_for)
+  _                  ↦ None
+
+is_due : Entry × ℤ → Bool
+  entry, now ↦ due_at entry ▷ (Some due ↦ now ≥ due; None ↦ False)
+
+claimed : ∀ W. Book W × List Endpoint × Bool × ℤ → Book W × List Probe
+  book, endpoints, takes_all, now ↦ fold endpoints (book, []) ((book, probes), endpoint ↦
+      claimed_one book endpoint takes_all now ▷ (
+          Some entry ↦ (
+              book {
+                  entries = maps.put book.entries (key_of endpoint) (endpoint, entry),
+                  next = book.next + 1},
+              Probe endpoint book.next ∷ probes);
+          None       ↦ (book, probes)))
+
+claimed_one : ∀ W. Book W × Endpoint × Bool × ℤ → Maybe Entry
+  book, endpoint, takes_all, now ↦ maps.find book.entries (key_of endpoint) ▷ (
+      None   ↦ sets.has book.removed (key_of endpoint) ▷ (
+          True  ↦ None;
+          False ↦ Some (Probing book.next));
+      Some (_, Probed answers at isnew) ↦ takes_all ∨ is_due (Probed answers at isnew) now ▷ (
+          True  ↦ Some (Reprobing answers book.next);
+          False ↦ None);
+      Some _ ↦ None)
+
+reported : ∀ W. Book W × Endpoint × ℤ × Bool × ℤ → Book W
+  book, endpoint, claim, answers, now ↦ maps.find book.entries (key_of endpoint) ▷ (
+      Some (_, Probing held)       ↦ held = claim ▷ (
+          True  ↦ with_entry book endpoint (Probed answers now True);
+          False ↦ book);
+      Some (_, Reprobing was held) ↦ held = claim ▷ (
+          True  ↦ with_entry book endpoint (Probed answers now (was ≠ answers));
+          False ↦ book);
+      _                            ↦ book)
+
+with_entry : ∀ W. Book W × Endpoint × Entry → Book W
+  book, endpoint, entry ↦ book {entries = maps.put book.entries (key_of endpoint) (endpoint, entry)}
+
+configured : ∀ W. Book W × List Endpoint → Book W
+  book, endpoints ↦ book {
+      entries = maps.kept book.entries (key, _ ↦ sets.has wanted key),
+      removed = sets.set_from
+          (keep (maps.keys book.entries ⧺ sets.items book.removed) (key ↦ ¬ sets.has wanted key))}
+      where wanted = sets.set_from (map endpoints key_of)
+
+is_pending : ∀ W. Book W × McpServer → Bool
+  book, server ↦ endpoint_of server ▷ (
+      Some endpoint ↦ maps.find book.entries (key_of endpoint) ▷ (
+          Some (_, Probing _) ↦ True;
+          _                   ↦ False);
+      None          ↦ False)
+
+does_answer : ∀ W. Book W × McpServer → Bool
+  book, server ↦ endpoint_of server ▷ (
+      Some endpoint ↦ maps.find book.entries (key_of endpoint) ▷ (
+          Some (_, Probed answers _ _)  ↦ answers;
+          Some (_, Reprobing answers _) ↦ answers;
+          _                             ↦ False);
+      None          ↦ True)
+
+names_answering : ∀ W. Book W × List McpServer → List Text
+  book, servers ↦ map (keep servers (server ↦ does_answer book server)) (server ↦ server.name)
+
+next_wake : Book Wait → Maybe ℤ
+  book ↦ smallest
+      (map book.waits (wait ↦ wait.until)
+          ⧺ flat_map (maps.values book.entries) (_, entry ↦ due_at entry ▷ (
+              Some due ↦ [due];
+              None     ↦ [])))
+
+new_reachability : 𝟙 → Task Reachability
+  () ⇒
+    box ← mailbox ()
+    ! Reachability box
+
+servers_read : Reachability × List McpServer × Bool → Task 𝟙
+  Reachability box, servers, is_edited ⇒ ⇒ post box (Configured servers is_edited)
+
+answering_servers : Reachability × List McpServer → Task (List Text)
+  _, []                      ⇒ ! []
+  Reachability box, servers  ⇒
+    reply ← mailbox ()
+    ← post box (Joining servers reply)
+    found ← letters_within reply (patience + 2 * margin)
+    ! found ▷ (names ∷ _ ↦ names; [] ↦ [])
+
+moment : 𝟙 → Task ℤ needs steady_time
+  () ⇒
+    at ← () @ steady_time
+    ! at / 1000000
+
+kept_reachability : Reachability → Task 𝟘 needs Reaching
+  reachability ⇒ ⇒ keeping_book reachability (empty_book ()) []
+
+keeping_book : Reachability × Book Wait × List (Running 𝟙) → Task 𝟘 needs Reaching
+  reachability, book, running ⇒
+    now            ← moment ()
+    found          ← next_letters reachability (next_wake book) now
+    now            ← moment ()
+    (book, probes) ← each_heard book found now []
+    (book, due)    = claimed book (due_endpoints book now) False now
+    started        ← each_started reachability (probes ⧺ due)
+    book           ← waits_served book now
+    running        ← still_running running
+    ⇒ keeping_book reachability book (started ⧺ running)
+
+due_endpoints : ∀ W. Book W × ℤ → List Endpoint
+  book, now ↦ flat_map (maps.values book.entries) (endpoint, entry ↦ is_due entry now ▷ (
+      True  ↦ [endpoint];
+      False ↦ []))
+
+next_letters : Reachability × Maybe ℤ × ℤ → Task (List Letter)
+  Reachability box, None, _         ⇒ ⇒ letters box
+  Reachability box, Some wake, now  ⇒ ⇒ letters_within box (larger 0 (wake - now))
+
+each_heard : Book Wait × List Letter × ℤ × List Probe → Task (Book Wait × List Probe)
+  book, [], _, probes                ⇒ ! (book, probes)
+  book, letter ∷ later, now, probes  ⇒
+    (book, more) = heard book letter now
+    ⇒ each_heard book later now (more ⧺ probes)
+
+heard : Book Wait × Letter × ℤ → Book Wait × List Probe
+  book, Configured servers is_edited, now     ↦
+      claimed (configured book endpoints) endpoints is_edited now
+      where endpoints = endpoints_in servers
+  book, Reported endpoint claim answers, now  ↦ (reported book endpoint claim answers now, [])
+  book, Joining servers reply, now            ↦
+      claimed (book {waits = Wait servers (now + patience + margin) reply ∷ book.waits})
+          (endpoints_in servers) False now
+
+waits_served : Book Wait × ℤ → Task (Book Wait)
+  book, now ⇒
+    ← each_served (keep book.waits (wait ↦ is_over book wait now)) book
+    ! book {waits = keep book.waits (wait ↦ ¬ is_over book wait now)}
+
+is_over : Book Wait × Wait × ℤ → Bool
+  book, wait, now ↦ now ≥ wait.until ∨ ¬ any wait.servers (server ↦ is_pending book server)
+
+each_served : List Wait × Book Wait → Task 𝟙
+  [], _               ⇒ ! ()
+  wait ∷ later, book  ⇒
+    ← post wait.reply (names_answering book wait.servers)
+    ⇒ each_served later book
+
+each_started : Reachability × List Probe → Task (List (Running 𝟙)) needs Reaching
+  _, []                      ⇒ ! []
+  reachability, one ∷ later  ⇒
+    running ← start (probed reachability one)
+    others  ← each_started reachability later
+    ! running ∷ others
+
+still_running : List (Running 𝟙) → Task (List (Running 𝟙))
+  []            ⇒ ! []
+  one ∷ others  ⇒
+    is_done ← ended_within one 0
+    left    ← still_running others
+    ! is_done ▷ (True ↦ left; False ↦ one ∷ left)
+
+probed : Reachability × Probe → Task 𝟙 needs Reaching
+  Reachability box, probe ⇒
+    connecting ← start (connects probe.endpoint)
+    is_done    ← ended_within connecting patience
+    answers    ← is_done ▷ (True ↦ came_out connecting; False ↦ given_up connecting)
+    ⇒ post box (Reported probe.endpoint probe.claim answers)
+
+came_out : Running Bool → Task Bool
+  connecting ⇒ ⇒ wait connecting ▷ (✗ Fault _ ↦ False)
+
+given_up : Running Bool → Task Bool
+  connecting ⇒
+    ← stop connecting
+    ! False
+
+connects : Endpoint → Task Bool needs Reaching
+  endpoint ⇒
+    host   = replace (replace endpoint.host "[" "") "]" ""
+    places ← address_from host ▷ (
+        address ↦ answer [Place address endpoint.port];
+        ✗ _     ↦ places_of host endpoint.port)
+    ⇒ any_connects places
+
+places_of : Text × 0‥65535 → Task (List Place) needs Reaching
+  host, port ⇒
+    resolving ← usual_resolving ()
+    found     ← addresses_of resolving host ▷ (✗ _ ↦ [])
+    ! map found (address ↦ Place address port)
+
+any_connects : List Place → Task Bool needs connect_to, close
+  []             ⇒ ! False
+  place ∷ later  ⇒
+    is_open ← (place, patience) @ connect_to ▷ (line ⇒ hung_up line; ✗ _ ↦ False)
+    ⇒ is_open ▷ (True ↦ answer True; False ↦ any_connects later)
+
+hung_up : Connection → Task Bool needs close
+  line ⇒
+    ← line @ close
+    ! True
+
+Move = Learn (List (0‥2)) Bool ⊎ Answered (0‥5) Bool ⊎ Pass (0‥70)
+
+State = State {book : Book 𝟙, probes : List Probe, now : ℤ}
+
+port_of : ℤ → Endpoint
+  n ↦ Endpoint "h" (n mod 65536)
+
+stepped : State × Move → State
+  state, Learn ports is_edited  ↦ claimed (configured state.book endpoints) endpoints is_edited
+          state.now
+      ▷ (book, more ↦ state {book, probes = state.probes ⧺ more})
+      where endpoints = unique_by (map ports port_of) key_of
+  state, Answered n answers     ↦ item state.probes n ▷ (
+      Some probe ↦ state {
+          book = reported state.book probe.endpoint probe.claim answers state.now,
+          probes = keep state.probes (other ↦ other.claim ≠ probe.claim)};
+      None       ↦ state)
+  state, Pass seconds           ↦ state {now = state.now + seconds * 1000}
+
+walked : List Move → State
+  moves ↦ fold moves (State (empty_book ()) [] 0) stepped
+
+one_probe_each : List Move → Bool
+  moves ↦ every (maps.entries state.book.entries) (key, (_, entry) ↦
+      count state.probes (probe ↦ key_of probe.endpoint = key ∧ Some probe.claim = claim_in entry)
+          = (claim_in entry ▷ (Some _ ↦ 1; None ↦ 0)))
+      where state = walked moves
+
+claim_in : Entry → Maybe ℤ
+  Probing claim      ↦ Some claim
+  Reprobing _ claim  ↦ Some claim
+  _                  ↦ None
+
+law one_probe_each
+  ∀ moves : List Move. one_probe_each moves

@@ -1,32 +1,29 @@
 gives Settlement ⊎, PendingTurn ⊎, PendingInputs ⊎, run_begun, run_claimed, run_closed,
     restart_cancelled, inputs_restored, inputs_dropped, pending_turn, wake_requested,
-    inputs_accepted, pending_threads, next_parked, carried_items, Carried ⊎, launch_inputs,
-    LaunchInputs ⊎, LaunchRun ⊎, cancelled_kinds
+    inputs_accepted, pending_threads, next_parked, carried_items, Carried ⊎, launch_history,
+    LaunchRun ⊎, cancelled_kinds, batch_of
 
-use std/data/list (flat_map, try_map)
-use std/database/sqlite (Plan, checked_query)
+use std/data/list (try_map)
+use std/database/sqlite (checked_query)
 use std/format/json (Json)
 use std/number/integer (larger, smaller)
 use sqlite (DbError, SQLite)
 use api/failure (Failure, bad_request, conflicting, internal)
-use api/thread (
-    Continuation, Run, StoredItem, Thread, continuation_name, run_status_name, item_from)
+use api/thread (Continuation, Run, StoredItem, Thread, run_status_name, item_from)
 use content (Content)
 use item (Kind, Status, is_settled, status_named)
 use json (written)
 use store/endings (inputs_cancelled)
-use store/items (Prior, item_found, item_of_row, item_recorded, placed, revisable, status_saved)
-use store/pauses (background_set, continue_requested, continue_taken, unparked_saved)
+use store/items (Prior, item_of_row, item_recorded, placed, revisable, status_saved)
+use store/pauses (continue_requested, continue_taken, unparked_saved)
 use store/queue (continue_reason, next_delivered)
-use store/records (found_body, found_thread, latest_run, needed_thread, run_in)
+use store/records (found_thread, latest_run, run_in)
 use store/recording (NewItem, item_upserted)
 use store/rows (
     BodyRow, ContinuesNextDueRow, FoundRow, ItemRow, ItemsCarriedRow, PlacedItemRow,
     RunsChildLaunchRow, ThreadRow)
 use store/runs (Park, activity_advanced, activity_marked, run_saved, run_settled, thread_settled)
-use store/tx (
-    Halt, Tx, allowed, as_it_is, asked, done, first_of, given_back, granted, halted, stopped,
-    time_of)
+use store/tx (Halt, Tx, allowed, as_it_is, asked, done, first_of, given_back, granted, stopped)
 use "store/tables.sql" as tables
 
 reader sqlite = checked_query tables
@@ -59,8 +56,6 @@ PendingTurn = Idle
 Carried = Carried {id : Text, native : Text, run : Text, parent : Maybe Text, status : Status}
 
 LaunchRun = Previous Run ⊎ Parent Run
-
-LaunchInputs = LaunchInputs {carried : List Carried, history : Maybe LaunchRun}
 
 most_batch_bytes = 4194304
 
@@ -337,12 +332,10 @@ carried_from : ItemsCarriedRow → Carried ✗ Failure
       Some run, Some status ↦ Carried row.id row.native_id run row.parent_id status;
       _, _                  ✗ internal ("carried item " ⧺ row.id ⧺ " has no run or known status"))
 
-launch_inputs : Tx × Text × Maybe Text → Task (Tx × LaunchInputs) ✗ DbError ⊎ Halt needs SQLite
-  tx, thread, parent ⇒
-    (tx, carried) ← carried_items tx thread
-    chosen        = parent ▷ (Some id ↦ child_run tx thread id; None ↦ previous_run tx thread)
-    (tx, history) ← chosen
-    ! (tx, LaunchInputs carried history)
+launch_history : Tx × (Text × Maybe Text) → Task (Tx × Maybe LaunchRun) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, (thread, Some parent)  ⇒ ⇒ child_run tx thread parent
+  tx, (thread, None)         ⇒ ⇒ previous_run tx thread
 
 previous_run : Tx × Text → Task (Tx × Maybe LaunchRun) ✗ DbError ⊎ Halt needs SQLite
   tx, thread ⇒

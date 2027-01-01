@@ -1,7 +1,6 @@
 gives Store ⊎, Writing, Reading, written, written_if_free, synchronized, read_from, scanned, spoken,
     measured, Attempted ⊎
 
-use std/database/sqlite (Plan, checked_query)
 use std/system/clock (steady_time)
 use sqlite (Db, DbError, QueryError, SQLite, SharedDb, batch, explain, with_shared)
 use api/change (Change)

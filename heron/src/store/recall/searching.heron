@@ -3,8 +3,6 @@ gives searched
 use std/data/largest (Largest, largest_by, offer, winners)
 use std/data/list (any, last, sum, take)
 use std/database/sqlite (Plan, checked_query)
-use std/number/integer (smaller)
-use std/text/text (holds)
 use sqlite (DbError, SQLite)
 use api/engine (engine_name)
 use api/failure (Failure, bad_request)

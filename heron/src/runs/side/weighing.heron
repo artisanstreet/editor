@@ -1,0 +1,134 @@
+gives Weighed ⊎, Attention, nothing_weighed, new_attention, finished, added, is_due, looked_over
+
+use std/data/list (any, flat_map)
+use std/data/set as sets
+use std/data/set (Set)
+use std/number/integer (larger, smaller)
+use std/text/text (holds, lower, split)
+use content (Content, Rows, inline_text)
+use item (FileChange, FileOp, Kind, Phase, Status, Tool)
+
+Weighed = Weighed {halves : ℤ, folders : Set Text}
+
+Attention = Attention {halves : ℤ, bar : ℤ, seen : Set Text}
+
+usual_bar = 12
+
+highest_bar = 96
+
+nothing_weighed = Weighed 0 sets.empty
+
+new_attention = Attention 0 usual_bar sets.empty
+
+finished : Weighed × Kind × Status → Weighed
+  before, kind, status ↦ Weighed {
+      halves = before.halves + weight_of kind status,
+      folders = fold (folders_in kind) before.folders sets.put}
+
+added : Attention × Weighed → Attention
+  attention, work ↦ fold (sets.items work.folders)
+      (attention {halves = attention.halves + work.halves})
+      (attention, folder ↦ sets.has attention.seen folder ▷ (
+          True  ↦ attention;
+          False ↦ attention {halves = attention.halves + 2, seen = sets.put attention.seen folder}))
+
+is_due : Attention → Bool
+  attention ↦ attention.halves ≥ attention.bar
+
+looked_over : Attention × Bool → Attention
+  attention, True   ↦ attention {halves = 0, bar = usual_bar}
+  attention, False  ↦ attention {halves = 0, bar = smaller (attention.bar * 2) highest_bar}
+
+changes_in : Kind → List FileChange
+  Use {tool = Edit (Rows changes)}  ↦ changes
+  _                                 ↦ []
+
+folders_in : Kind → List Text
+  kind ↦ flat_map (changes_in kind) (change ↦ folder_above change.path)
+
+folder_above : Text → List Text
+  path ↦ reverse (split path "/") ▷ (
+      last ∷ front ↦ reverse (split last "\\") ▷ (
+          _ ∷ inner ↦ above (reverse front) (reverse inner);
+          []        ↦ []);
+      []           ↦ [])
+
+above : List Text × List Text → List Text
+  [], []        ↦ []
+  front, []     ↦ [join front "/"]
+  front, inner  ↦ [join (front ⧺ [join inner "\\"]) "/"]
+
+change_weight : FileChange → ℤ
+  change ↦ change.op ▷ (Modify ↦ 4; _ ↦ 6)
+
+tool_weight : Tool → ℤ
+  Edit (Rows changes)  ↦ smaller 16 (fold changes 0 (sum, change ↦ sum + change_weight change))
+  Edit _               ↦ 2
+  Shell command _ _ _  ↦ changes_state command ▷ (True ↦ 6; False ↦ 1)
+  Mcp _ _ _            ↦ 2
+  Workflow _ _ _       ↦ 2
+  Other _ _            ↦ 2
+  _                    ↦ 0
+
+weight_of : Kind × Status → ℤ
+  Use {tool}, status           ↦ status = Failed ∨ status = Declined ▷ (
+      True  ↦ larger 2 (tool_weight tool);
+      False ↦ tool_weight tool)
+  Plan {proposal = Some _}, _  ↦ 6
+  Asked _ _ _ _, _             ↦ 6
+  Agent _, _                   ↦ 2
+  Problem _ _ _, _             ↦ 2
+  Message text Final, _        ↦ 2 * smaller 65535 (size_of text / 4096)
+  _, _                         ↦ 0
+
+size_of : Content → ℤ
+  Inline words   ↦ #(bytes words)
+  Stored source  ↦ source.bytes
+  Elided _ size  ↦ size
+
+state_changes = [
+    "rm ", "mv ", "git commit", "git push", "git reset", "git checkout", "git switch", "git rebase",
+    "git merge", "git stash", "git clean", "install", "cargo add", "pnpm add", "yarn add",
+    "migrate", "migration", "drop ", "truncate", "chmod", "chown", "sudo", "docker", "kubectl",
+    "terraform", "deploy", "publish", "curl -x", "systemctl"]
+
+changes_state : Content → Bool
+  command ↦ inline_text command ▷ (
+      Some words ↦ lower words ▷ (words ↦ any state_changes (change ↦ holds words change));
+      None       ↦ False)
+
+ran : Text → Kind
+  words ↦ Use {
+      tool = Shell {command = Inline words, cwd = None, is_background = False, is_watch = False},
+      title = None,
+      output = None,
+      exit_code = None,
+      approval = None}
+
+edited : List Text → Kind
+  paths ↦ Use {
+      tool = Edit (Rows (map paths (path ↦ FileChange {path, op = Modify, patch = None}))),
+      title = None,
+      output = None,
+      exit_code = None,
+      approval = None}
+
+is_due_after : List Text × List Text → Bool
+  commands, paths ↦ is_due
+      (added new_attention
+          (fold (map commands ran ⧺ [edited paths]) nothing_weighed (work, kind ↦
+              finished work kind Done)))
+
+test is_due_after from "crates/forge-runs/tests/side/unit.rs"
+  (["cargo test"], [])                       ↦ False
+  (["sqlx migrate run"], ["db/schema.sql"])  ↦ True
+
+due_again : List Bool → List Bool
+  findings ↦ fold findings (added new_attention work, []) ((attention, due), is_found ↦
+          (added (looked_over attention is_found) work, due ⧺ [is_due attention]))
+      ▷ (attention, due ↦ due ⧺ [is_due attention])
+      where work = finished nothing_weighed (edited ["a/x", "a/y", "a/z", "a/w"]) Done
+
+test due_again from "crates/forge-runs/tests/side/unit.rs"
+  [False]  ↦ [True, False]
+  [True]   ↦ [True, True]

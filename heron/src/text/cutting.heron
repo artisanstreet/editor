@@ -1,0 +1,50 @@
+gives head_within, tail_within, shortened_to, first_boundary, last_boundary
+
+ellipsis = "…"
+
+last_boundary : Array Byte × ℤ → ℤ
+  b, at  ↦ #b   when at ≥ #b
+  _, at  ↦ 0    when at ≤ 0
+  b, at  ↦ last_boundary b (at - 1)   when is_inside (item_at b at)
+  _, at  ↦ at
+
+first_boundary : Array Byte × ℤ → ℤ
+  _, at  ↦ 0    when at ≤ 0
+  b, at  ↦ #b   when at ≥ #b
+  b, at  ↦ first_boundary b (at + 1)   when is_inside (item_at b at)
+  _, at  ↦ at
+
+is_inside : ℤ → Bool
+  byte ↦ 128 ≤ byte ∧ byte < 192
+
+words_of : Array Byte → Text
+  b ↦ text_of_bytes b ▷ (Some body ↦ body; None ↦ "")
+
+head_within : Text × ℤ → Text
+  body, most  ↦ body   when #(bytes body) ≤ most
+  body, most  ↦ words_of (part b 0 (last_boundary b most))   where b = bytes body
+
+tail_within : Text × ℤ → Text
+  body, most  ↦ body   when #(bytes body) ≤ most
+  body, most  ↦ words_of (part b from (#b - from))
+      where b    = bytes body,
+            from = first_boundary b (#b - most)
+
+shortened_to : Text × ℤ → Text
+  body, most  ↦ body   when #(bytes body) ≤ most
+  body, most  ↦ head_within body (most - #(bytes ellipsis)) ⧺ ellipsis
+
+law head_within
+  ∀ body : Text, most : 0‥40. #(bytes (head_within body most)) ≤ most
+  ∀ body : Text, most : 0‥40. #(bytes (head_within body most)) > most - 4
+      when #(bytes body) > most
+
+law tail_within
+  ∀ body : Text, most : 0‥40. #(bytes (tail_within body most)) ≤ most
+  ∀ body : Text, most : 0‥40. #(bytes (tail_within body most)) > most - 4
+      when #(bytes body) > most
+
+test shortened_to from "crates/forge-runs/src/fit.rs"
+  ("abcdef", 6)   ↦ "abcdef"
+  ("abcdefg", 6)  ↦ "abc…"
+  ("aééé", 6)     ↦ "aé…"

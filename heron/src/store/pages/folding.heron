@@ -1,20 +1,19 @@
 gives RowsOf ⊎, AgentPage ⊎, rows_page, agent_page
 
 use std/data/map (Map)
-use std/database/sqlite (Plan, checked_query)
+use std/database/sqlite (checked_query)
 use std/number/integer (larger, smaller)
 use sqlite (DbError, SQLite)
 use api/page (
     ItemsPage, ItemsQuery, PageRow, RowsPage, RowsView, WorkChain, lone_chain, with_member)
-use api/thread (Run, StoredItem)
+use api/thread (Run)
 use item (Kind)
 use store/entries (number_of)
 use store/items (item_of_row)
 use store/pages/known (known_runs, latest_known, no_runs, run_noted, runs_for)
-use store/pages/reach (Reach, Towards, ordered, reach_of, within)
+use store/pages/reach (Reach, ordered, reach_of, within)
 use store/pages/reading (scoped_items, with_page_runs, work_of)
-use store/pages/rows (
-    Cut, Entry, Lane, Link, Slot, drawn_item, entries_in, link_of, slots_in, spans_in)
+use store/pages/rows (Entry, Lane, Link, Slot, drawn_item, entries_in, link_of, slots_in, spans_in)
 use store/rows (ItemRow, ItemsAgentPageRow)
 use store/spans (Span, clipped)
 use store/tx (Halt, Tx, first_of, given_back, granted)

@@ -2,7 +2,7 @@ gives AgentQuestion ⊎, question_answered, answers_checked, open_questions, que
     child_requests, ChildRequests ⊎, collections_resolved, open_question
 
 use std/data/list (zip, try_map)
-use std/database/sqlite (Plan, checked_query)
+use std/database/sqlite (checked_query)
 use sqlite (DbError, SQLite)
 use api/failure (Failure, bad_request, conflicting, not_found)
 use api/thread (StoredItem)

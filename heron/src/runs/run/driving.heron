@@ -1,0 +1,203 @@
+gives Driven ⊎, Driving, driven, broken_off
+
+use sqlite (DbError, SQLite)
+use std/data/list (flat_map)
+use std/number/integer (larger)
+use api/engine (EngineId)
+use api/failure (Failure)
+use event as events
+use api/thread as threads
+use api/thread (Run, StoredItem, is_daemon)
+use content (Content)
+use event (Outcome)
+use fleet/door (Leasing, leased, returned)
+use item (Kind)
+use runs/agents/settling (attention)
+use runs/agents/watch as watch
+use runs/daemon/recovery as recoveries
+use runs/daemon/recovery (Recovery, recovery_begun)
+use runs/daemon/route (retry_park)
+use runs/desk as desks
+use runs/door (Door, Halts, Word)
+use runs/gate (entered, left)
+use runs/harness (titles_early)
+use runs/hub (Hub, admission, fresh_id)
+use runs/parking (Parking, park_planned)
+use runs/run/applying (Riding, new_riding)
+use runs/run/closing (Closing, StoppedRun, closed_run)
+use runs/run/ending as endings
+use runs/run/ending (Ending, StoppedBy)
+use runs/run/executing (Executing, Execution, executed)
+use runs/run/readying (Starter)
+use runs/run/starting (Opening, Started, Starting, Unstarted, opened)
+use runs/run/work (carried_in, new_work)
+use runs/side/weighing (nothing_weighed)
+use runs/store (looked_up, saved)
+use store/records (latest_run)
+
+use runs/turns (AfterStop, Phase)
+
+use store/runs (Park)
+use store/tx (Halt, Tx)
+use store/turns (inputs_dropped, run_claimed)
+use trouble (warned)
+
+ports Driving = Starting, Executing, Parking, Leasing, Closing
+
+Driven = Nothing ⊎ Concluded {status : threads.RunStatus, checks_agent : Bool}
+
+driven : Hub × Text × Text × Mailbox Word → Task Driven ✗ Failure needs Driving
+  hub, thread, run, box ⇒
+    opening ← opened hub thread run
+    ⇒ opening ▷ (
+        NoTurn         ↦ nothing ();
+        Fell unstarted ↦ failed_early hub unstarted;
+        Began started  ↦ underway hub started box)
+
+nothing : 𝟙 → Task Driven ✗ Failure
+  () ⇒ ! Nothing
+
+failed_early : Hub × Unstarted → Task Driven ✗ Failure needs Driving
+  hub, unstarted ⇒
+    run   = unstarted.run
+    ← "run " ⧺ run.id ⧺ " of thread " ⧺ run.thread_id ⧺ " could not start: " ⧺ unstarted.why.words
+        @ warned
+    found ← saved hub.store ("start run " ⧺ run.id) run bare_claim
+    ⇒ found ▷ (
+        None     ↦ nothing ();
+        Some run ↦ ended hub (new_riding run (new_work ())) (endings.failed unstarted.why.words)
+            unstarted.attempted True)
+
+broken_off : Hub × Text × Text × Text → Task Driven ✗ Failure needs Driving
+  hub, thread, run, why ⇒
+    found ← looked_up hub.store ("read the latest run of thread " ⧺ thread) thread latest_run
+    ⇒ found ▷ (
+        Some last ↦ last.id = run ▷ (
+            True  ↦ ended hub (new_riding last (new_work ())) (endings.failed why) [] True;
+            False ↦ nothing ());
+        None      ↦ nothing ())
+
+bare_claim : Tx × Run → Task (Tx × Maybe Run) ✗ DbError ⊎ Halt needs SQLite
+  tx, run ⇒ ⇒ run_claimed tx run None
+
+ended : Hub × Riding × Ending × List Text × Bool → Task Driven ✗ Failure needs Driving
+  hub, riding, ending, attempted, checks_agent ⇒
+    status ← concluded hub riding ending attempted
+    ! Concluded status checks_agent
+
+underway : Hub × Started × Mailbox Word → Task Driven ✗ Failure needs Driving
+  hub, started, box ⇒
+    thread           = started.thread
+    checks_agent     = thread.spawned_by ≠ None
+    ← checks_agent ▷ (
+        True  ↦ attention hub thread.id;
+        False ↦ watch.told_only hub.watch (watch.Moved [watch.OfThread thread.id]))
+    riding           ← prepared_riding hub started checks_agent
+    handoff          ← fresh_id ()
+    lease            ← leased hub.fleet started.run.engine
+    (riding, ending) ← executed (Execution {
+        hub,
+        starter = Starter {started, lease, door = Door box, handoff},
+        riding,
+        box})
+    ← lease ▷ (Some held ↦ returned hub.fleet started.run.engine held; None ↦ answer ())
+    ← riding.weighed ▷ (
+        Some work ↦ desks.told_only hub.desk (desks.Weighing {thread = thread.id, work});
+        None      ↦ answer ())
+    ⇒ ended hub riding ending (map started.pending (item ↦ item.id)) checks_agent
+
+prepared_riding : Hub × Started × Bool → Task Riding
+  hub, started, checks_agent ⇒
+    thread   = started.thread
+    run      = started.run
+    is_plain = ¬ is_daemon thread ∧ thread.spawned_by = None
+    is_new   = (started.previous ▷ (Some _ ↦ False; None ↦ is_plain))
+    weighs   = thread.spawned_by = None ∧ (started.route ▷ (Some _ ↦ False; None ↦ True))
+    ← is_new ▷ (True ↦ desks.told_only hub.desk (desks.Untitled thread.id); False ↦ answer ())
+    ← weighs ▷ (True ↦ side_opened hub run; False ↦ answer ())
+    ! (new_riding run (carried_in (new_work ()) started.carried)) {
+        checks_agent,
+        recovery = started.route ▷ (
+            Some route ↦ recovery_begun thread route.role started.pending;
+            None       ↦ Ordinary),
+        weighed = weighs ▷ (True ↦ Some nothing_weighed; False ↦ None),
+        titling = is_new ∧ titles_early run.engine ▷ (
+            True  ↦ Some (thread, flat_map started.pending said_in);
+            False ↦ None)}
+
+said_in : StoredItem → List Content
+  item ↦ item.kind ▷ (UserMessage text _ _ _ _ ↦ [text]; _ ↦ [])
+
+side_opened : Hub × Run → Task 𝟙
+  hub, run ⇒
+    halts ← mailbox ()
+    ⇒ desks.told_only hub.desk (desks.OpeningSide run.thread_id (run.engine = Antigravity ▷ (
+        True  ↦ None;
+        False ↦ Some (run.id, Halts halts))))
+
+concluded : Hub × Riding × Ending × List Text → Task threads.RunStatus needs Driving
+  hub, riding, ending, attempted ⇒
+    park   ← planned hub riding ending
+    ← entered hub.gate admission
+    status ← settled_inside hub riding ending attempted park
+    ← left hub.gate admission
+    ! status
+
+planned : Hub × Riding × Ending → Task (Maybe Park) needs Driving
+  hub, riding, ending ⇒ ⇒ (ending, riding.recovery) ▷ (
+      (Finished (Broken _ retry), recoveries.Ordinary) ↦
+          park_planned hub.store hub.fleet riding.run retry;
+      (Finished (Broken _ (Some retry)), _)            ↦ rerouted hub riding retry;
+      _ ↦ answer None)
+
+Attempt A = Made A ⊎ Failed Failure
+
+rerouted : Hub × Riding × events.Retry → Task (Maybe Park) needs Driving
+  hub, riding, retry ⇒
+    found ← retry_park hub riding.recovery riding.run retry ▷ (park ↦ Made park; ✗ why ↦ Failed why)
+    ⇒ found ▷ (Made park ↦ answer park; Failed why ↦ no_reroute riding.run why)
+
+no_reroute : Run × Failure → Task (Maybe Park) needs warned
+  run, why ⇒
+    ← "find another model for run " ⧺ run.id ⧺ ": " ⧺ why.words @ warned
+    ! None
+
+settled_inside : Hub × Riding × Ending × List Text × Maybe Park → Task threads.RunStatus
+    needs Driving
+  hub, riding, ending, attempted, park ⇒
+    run           = riding.run
+    view          ← desks.asked hub.desk (desks.Viewing run.thread_id)
+    closing       ← desks.asked hub.desk desks.IsClosing
+    phase         = view ▷ (desks.Seen (Some live) ↦ live.phase; _ ↦ Working)
+    (run, ending) ← phase ▷ (
+        Stopping through Settle ↦ inputs_dropped_at hub run ending through;
+        _                       ↦ answer (run, ending))
+    stopped_by    = (phase, closing) ▷ (
+        (Stopping _ _, _)         ↦ Some ByUser;
+        (Working, desks.Yes True) ↦ Some ByShutdown;
+        _                         ↦ None)
+    ending        = stopped_by = Some ByUser ▷ (
+        True  ↦ endings.stopped_by_user ending;
+        False ↦ ending)
+    status        = endings.status_of ending stopped_by
+    park          = ending ▷ (Finished (Broken _ _) ↦ park; _ ↦ None)
+    over          ← closed_run hub riding (StoppedRun run ending status) attempted park
+    now           ← () @ now
+    ← desks.told_only hub.desk (desks.Ending run.thread_id over now)
+    ! status
+
+inputs_dropped_at : Hub × Run × Ending × ℤ → Task (Run × Ending) needs Driving
+  hub, run, ending, through ⇒
+    found ← saved hub.store ("cancel the messages of thread " ⧺ run.thread_id)
+            (run.thread_id, through) inputs_gone
+        ▷ (_ ↦ Made (); ✗ why ↦ Failed why)
+    ! found ▷ (
+        Made _     ↦ (run, ending);
+        Failed why ↦ (
+            run {input_cutoff = larger run.input_cutoff through},
+            endings.failed_cleanup ending ("persist cancellation: " ⧺ why.words)))
+
+inputs_gone : Tx × (Text × ℤ) → Task (Tx × 𝟙) ✗ DbError ⊎ Halt needs SQLite
+  tx, (thread, through) ⇒
+    tx ← inputs_dropped tx thread through
+    ! (tx, ())

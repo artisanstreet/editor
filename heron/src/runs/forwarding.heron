@@ -1,0 +1,70 @@
+gives engine_news_forwarded
+
+use std/data/map as maps
+use std/data/map (Map)
+use std/format/json (Json)
+use api/change (Change)
+use api/discovery (discovery_json)
+use api/engine (EngineId, engine_name)
+use api/install (install_json)
+use api/sign_in (sign_in_json)
+use api/status (status_json)
+use api/usage (UsageLimits, usage_json)
+use fleet/door (Fleet, counted, listening)
+use fleet/news (News)
+use store/live/feed (Origin)
+use store/live/store (Store, spoken)
+
+Known = Known (Map Text (Maybe Json))
+
+engine_news_forwarded : Store × Fleet → Task 𝟘
+  store, fleet ⇒
+    (_, news) ← listening fleet
+    ⇒ forwarding store fleet news (Known maps.empty)
+
+forwarding : Store × Fleet × Mailbox News × Known → Task 𝟘
+  store, fleet, box, known ⇒
+    found    ← letters box
+    revision ← counted fleet
+    known    ← each_forwarded store revision known found
+    ⇒ forwarding store fleet box known
+
+each_forwarded : Store × ℤ × Known × List News → Task Known
+  _, _, known, []                     ⇒ ! known
+  store, revision, known, one ∷ rest  ⇒
+    (known, change) = change_for known revision one
+    ← change ▷ (Some wanted ↦ spoken store wanted Local; None ↦ answer ())
+    ⇒ each_forwarded store revision known rest
+
+change_for : Known × ℤ × News → Known × Maybe Change
+  Known usages, revision, news ↦ news ▷ (
+      Status status              ↦ (
+          Known (maps.put usages (engine_name status.engine) (json_of status.usage)),
+          Some (EngineChanged {status = status_json status, revision = Some revision}));
+      Install engine install     ↦ (
+          Known usages,
+          Some (EngineInstall {engine, install = install_json install, revision = Some revision}));
+      Limits engine limits       ↦ json_of limits ▷ (usage ↦ is_told usages engine usage ▷ (
+          True  ↦ (Known usages, None);
+          False ↦ (
+              Known (maps.put usages (engine_name engine) usage),
+              Some (EngineUsage {engine, usage, revision = Some revision}))));
+      Discovery engine discovery ↦ (
+          Known usages,
+          Some
+              (EngineDiscovery {
+                  engine,
+                  discovery = discovery_json discovery,
+                  revision = Some revision}));
+      SignIn engine sign_in      ↦ (
+          Known usages,
+          Some (EngineSignIn {engine, sign_in = sign_in_json sign_in, revision = Some revision})))
+
+json_of : Maybe UsageLimits → Maybe Json
+  Some limits  ↦ Some (usage_json limits)
+  None         ↦ None
+
+is_told : Map Text (Maybe Json) × EngineId × Maybe Json → Bool
+  usages, engine, usage ↦ maps.find usages (engine_name engine) ▷ (
+      Some known ↦ known = usage;
+      None       ↦ usage = None)

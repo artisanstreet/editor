@@ -1,6 +1,6 @@
-gives Follower, followed, next_news, news_at_hand, unfollowed, while_blocked, told
+gives Follower ⊎, followed, next_news, news_at_hand, unfollowed, while_blocked, told
 
-use store/live/feed (Answer, Arrived, Interest, News, Question)
+use store/live/feed (Answer, Arrived, Interest, Question)
 
 Follower = Follower {id : ℤ, interest : Interest, bell : Mailbox 𝟙, feed : Service Question Answer}
 

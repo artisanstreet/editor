@@ -5,7 +5,7 @@ gives ChildActivity ⊎, AgentReply ⊎, ChildState ⊎, LocalAgent ⊎, RemoteA
     reply_text, is_same_reply
 
 use std/data/list (try_map)
-use std/database/sqlite (Plan, checked_query)
+use std/database/sqlite (checked_query)
 use std/format/json (Json)
 use std/text/text (starts_with)
 use sqlite (DbError, SQLite)
@@ -18,7 +18,7 @@ use item (Kind, status_named)
 use json (read)
 use store/content (body_of)
 use store/items (item_found, item_of_row)
-use store/queue (continue_reason, has_runnable_input)
+use store/queue (has_runnable_input)
 use store/records (found_thread, latest_run, thread_in)
 use store/rows (
     BodyRow, DaemonDelegatedRow, FoundRow, IdRow, ItemRow, ItemsSettlingAgentRow, MaybeValueRow,

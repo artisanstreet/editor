@@ -1,0 +1,628 @@
+gives Applying, Riding ⊎, applied, new_riding, title_switch
+
+use std/data/list (flat_map)
+use std/format/json (Json)
+use std/system/file as files
+use std/system/file (file_facts)
+use sqlite (DbError, SQLite)
+use api/change as changes
+use api/engine (EngineId)
+use api/failure as failures
+use api/failure (Failure)
+use api/message (blank_change)
+use api/thread (Run, StoredItem, Thread)
+use content (Content)
+use customise/launch (artisan_server)
+use event as events
+use event (Event, Usage)
+use fleet/bay as bays
+use fleet/door (noted)
+use item as items
+use item (
+    ErrorKind, ImageSource, Kind, NoticeKind, ServerIssue, ServerOrigin, Status, Tool, is_settled)
+use json as json
+use names (agent_label)
+use runs/agents/settling (Settling, attention)
+use runs/agents/watch as watch
+use runs/daemon/recovery as recoveries
+use runs/daemon/recovery (Recovery)
+use runs/desk as desks
+use runs/fit (fitted, fitted_title)
+use runs/hub (Chore, Hub, Naming, chore_given, fresh_id)
+use runs/resources (Resourcing, resources_kept)
+use runs/run/work as works
+use runs/run/work (Tracked, Work)
+use runs/servers/issues (merged_issues, notice_id)
+use runs/side/weighing (Weighed, finished)
+use runs/store (is_switched_on, looked_up, saved)
+use store/items (status_told)
+use store/live/blobs (Keeping, image_made)
+use store/live/pictures as pictures
+use store/live/store (Reading)
+use store/lookups (agent_by_address, agent_labels, agent_targets, item_by_native, needs_root_notice)
+use store/items (item_found)
+use store/records (found_thread)
+use store/recording (agent_reopened, is_daemon_id, item_upserted, new_item)
+use store/runs (run_saved)
+use store/threads (thread_changed)
+use store/turns (inputs_accepted)
+use store/tx (Halt, Tx)
+use text/spacing (is_blank, trimmed)
+use trouble (reason, warned)
+
+ports Applying = Settling, Resourcing, Keeping, file_facts, read_bytes
+
+titles_key = "summary_titles"
+
+Riding = Riding {
+    run : Run,
+    work : Work,
+    weighed : Maybe Weighed,
+    issues : Maybe (List ServerIssue),
+    titling : Maybe (Thread × List Content),
+    recovery : Recovery,
+    checks_agent : Bool}
+
+new_riding : Run × Work → Riding
+  run, work ↦ Riding {
+      run,
+      work,
+      weighed = None,
+      issues = None,
+      titling = None,
+      recovery = Ordinary,
+      checks_agent = False}
+
+kept_run : Hub × Riding × Run → Task Riding ✗ Failure needs Applying
+  hub, riding, run ⇒
+    saved ← saved hub.store ("save run " ⧺ run.id) run run_kept
+    ! riding {run = saved}
+
+run_kept : Tx × Run → Task (Tx × Run) ✗ DbError ⊎ Halt needs SQLite
+  tx, run ⇒ ⇒ run_saved tx run None
+
+same : Riding → Task Riding ✗ Failure
+  riding ⇒ ! riding
+
+moved : Hub × Riding → Task 𝟙 needs Applying
+  hub, riding ⇒ ⇒ riding.checks_agent ▷ (
+      True  ↦ attention hub riding.run.thread_id;
+      False ↦ watch.told_only hub.watch (watch.Moved [watch.OfThread riding.run.thread_id]))
+
+when_moved : Hub × Riding × Bool → Task 𝟙 needs Applying
+  hub, riding, True  ⇒ ⇒ moved hub riding
+  _, _, False        ⇒ ! ()
+
+title_switch : Hub → Task Bool needs Reading, warned
+  hub ⇒
+    found ← is_switched_on hub.store titles_key ▷ (is_on ↦ Is is_on; ✗ why ↦ Unread why)
+    ⇒ found ▷ (Is is_on ↦ answer is_on; Unread why ↦ off_for why)
+
+Switch = Is Bool ⊎ Unread Failure
+
+off_for : Failure → Task Bool needs warned
+  why ⇒
+    ← why.words @ warned
+    ! False
+
+applied : Hub × Riding × Event → Task Riding ✗ Failure needs Applying
+  _, riding, event
+      when riding.work.is_halted ∧ works.adds_to_transcript riding.work event ⇒ ! riding
+  hub, riding, event  ⇒ ⇒ event ▷ (
+      events.Session id                ↦ in_session hub riding id;
+      events.SessionGone               ↦ riding.run.session_id ▷ (
+          Some _ ↦ kept_run hub riding (riding.run {session_id = None});
+          None   ↦ same riding);
+      events.Model id                  ↦ riding.run.model = Some id ▷ (
+          True  ↦ same riding;
+          False ↦ kept_run hub riding (riding.run {model = Some id}));
+      events.Title title               ↦ named hub riding title;
+      events.Shown item                ↦ shown hub riding item;
+      events.Settled key state         ↦ state_told hub riding key state;
+      events.Drawn key parent path     ↦ drawn hub riding key parent path;
+      events.Live target text is_added ↦ live_shown hub riding target text is_added;
+      events.Used usage                ↦ used hub riding usage;
+      events.McpServers issues         ↦ servers_told hub riding issues;
+      events.InputAccepted id          ↦ input_read hub riding id;
+      events.Commands commands         ↦ commands_told hub riding commands)
+
+commands_told : Hub × Riding × List events.SlashCommand → Task Riding ✗ Failure
+  hub, riding, commands ⇒
+    ← noted hub.fleet riding.run.engine (bays.CommandsTold commands)
+    ! riding
+
+in_session : Hub × Riding × Text → Task Riding ✗ Failure needs Applying
+  hub, riding, id ⇒
+    riding ← riding.run.session_id = Some id ▷ (
+        True  ↦ same riding;
+        False ↦ kept_run hub riding (riding.run {session_id = Some id}))
+    ← riding.titling ▷ (
+        Some (thread, messages) ↦ chore_given hub (EarlyTitle {thread, messages});
+        None                    ↦ answer ())
+    riding = riding {titling = None}
+    ← (riding.run.engine, riding.issues) ▷ (
+        (Claude, _)        ↦ nothing ();
+        (_, Some (issues)) ↦ issues_shown hub riding issues;
+        (_, None)          ↦ nothing ())
+    ! riding
+
+nothing : 𝟙 → Task 𝟙 ✗ Failure
+  () ⇒ ! ()
+
+servers_told : Hub × Riding × List events.Issue → Task Riding ✗ Failure needs Applying
+  hub, riding, reported ⇒
+    ← riding.issues ▷ (
+        Some configured ↦
+            issues_shown hub riding (merged_issues (map reported own_issue) configured);
+        None            ↦ nothing ())
+    ! riding
+
+own_issue : events.Issue → ServerIssue
+  issue ↦ ServerIssue {name = issue.name, origin = ArtisanServer, problem = issue.trouble}
+
+issues_shown : Hub × Riding × List ServerIssue → Task 𝟙 ✗ Failure needs Applying
+  _, _, []             ⇒ ! ()
+  hub, riding, issues  ⇒
+    thread = riding.run.thread_id
+    id     = notice_id thread issues
+    ⇒ saved hub.store ("show the MCP servers that thread " ⧺ thread ⧺ " lacks")
+        (riding.run, id, fitted (Notice (ServerTrouble issues) (Inline ""))) notice_kept
+
+notice_kept : Tx × (Run × Text × Kind) → Task (Tx × 𝟙) ✗ DbError ⊎ Halt needs SQLite
+  tx, (run, id, kind) ⇒
+    (tx, is_needed) ← needs_root_notice tx run.thread_id id
+    tx              ← is_needed ▷ (True ↦ notice_put tx run id kind; False ↦ same_tx tx)
+    ! (tx, ())
+
+same_tx : Tx → Task Tx ✗ DbError ⊎ Halt
+  tx ⇒ ! tx
+
+notice_put : Tx × Run × Text × Kind → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, run, id, kind ⇒
+    (tx, _) ← item_upserted tx ((new_item id run.thread_id items.Done kind) {run_id = Some run.id})
+    ! tx
+
+named : Hub × Riding × Text → Task Riding ✗ Failure needs Applying
+  hub, riding, title ⇒
+    ← has_daemon_thread riding.run ∨ is_blank title ▷ (
+        True  ↦ nothing ();
+        False ↦ title_told hub riding.run.thread_id (fitted_title (trimmed title)))
+    ! riding
+
+has_daemon_thread : Run → Bool
+  run ↦ is_daemon_id run.thread_id
+
+title_told : Hub × Text × Text → Task 𝟙 ✗ Failure needs Applying
+  hub, thread, title ⇒
+    ← desks.told_only hub.desk (desks.Titled thread)
+    is_on ← title_switch hub
+    ⇒ is_on ▷ (
+        True  ↦ saved hub.store ("name thread " ⧺ thread) (thread, title) title_kept;
+        False ↦ nothing ())
+
+title_kept : Tx × (Text × Text) → Task (Tx × 𝟙) ✗ DbError ⊎ Halt needs SQLite
+  tx, (thread, title) ⇒
+    (tx, _) ← thread_changed tx thread (blank_change {title = Some title})
+    ! (tx, ())
+
+used : Hub × Riding × Usage → Task Riding ✗ Failure needs Applying
+  hub, riding, usage ⇒
+    before = riding.run.usage
+    next   = usage {
+        cache_seconds = either usage.cache_seconds before.cache_seconds,
+        context_used = either usage.context_used before.context_used,
+        context_window = either usage.context_window before.context_window}
+    ⇒ is_same_usage next before ▷ (
+        True  ↦ same riding;
+        False ↦ kept_run hub riding (riding.run {usage = next}))
+
+is_same_cost : Maybe F64 × Maybe F64 → Bool
+  Some a, Some b  ↦ a ≤ b ∧ b ≤ a
+  None, None      ↦ True
+  _, _            ↦ False
+
+is_same_usage : Usage × Usage → Bool
+  a, b ↦ a.input = b.input
+      ∧ a.output = b.output
+      ∧ a.reasoning = b.reasoning
+      ∧ a.cache_read = b.cache_read
+      ∧ a.cache_write = b.cache_write
+      ∧ a.cache_seconds = b.cache_seconds
+      ∧ a.context_used = b.context_used
+      ∧ a.context_window = b.context_window
+      ∧ is_same_cost a.cost b.cost
+
+either : Maybe ℤ × Maybe ℤ → Maybe ℤ
+  None, other  ↦ other
+  one, _       ↦ one
+
+input_read : Hub × Riding × Text → Task Riding ✗ Failure needs Applying
+  hub, riding, id ⇒
+    ← desks.told_only hub.desk (desks.MessageRead id)
+    (ids, is_first) = riding.work.initial ▷ (
+        Some (first, ids) ↦ first = id ▷ (True ↦ (ids, True); False ↦ ([id], False));
+        None              ↦ ([id], False))
+    ← saved hub.store ("note the messages that run " ⧺ riding.run.id ⧺ " read")
+        (riding.run.thread_id, riding.run.id, ids, ¬ is_first) inputs_kept
+    ! is_first ▷ (True ↦ riding {work = riding.work {initial = None}}; False ↦ riding)
+
+inputs_kept : Tx × (Text × Text × List Text × Bool) → Task (Tx × 𝟙) ✗ DbError ⊎ Halt needs SQLite
+  tx, (thread, run, ids, is_steer) ⇒
+    tx ← inputs_accepted tx thread run ids is_steer
+    ! (tx, ())
+
+identified : Hub × Riding × Text → Task (Riding × Text) ✗ Failure needs Applying
+  hub, riding, key ⇒
+    (work, known) = works.remembered riding.work key
+    riding        = riding {work}
+    ⇒ known ▷ (
+        Some tracked ↦ with_id riding (works.id_of tracked);
+        None         ↦ works.forgot work ▷ (
+            True  ↦ looked_for hub riding key (Some riding.run.id);
+            False ↦ new_id riding key))
+
+with_id : Riding × Text → Task (Riding × Text) ✗ Failure
+  riding, id ⇒ ! (riding, id)
+
+new_id : Riding × Text → Task (Riding × Text) ✗ Failure needs Naming
+  riding, key ⇒
+    id ← fresh_id ()
+    ! (riding {work = works.named riding.work key id}, id)
+
+with_stored : Riding × Text × StoredItem → Riding
+  riding, key, item ↦
+      riding {work = works.stored riding.work key item.id item.parent_id item.status}
+
+looked_for : Hub × Riding × Text × Maybe Text → Task (Riding × Text) ✗ Failure needs Applying
+  hub, riding, key, run ⇒
+    found ← looked_up hub.store ("find the item behind " ⧺ key) (riding.run.thread_id, run, key)
+        native_item
+    ⇒ found ▷ (Some item ↦ with_id (with_stored riding key item) item.id; None ↦ new_id riding key)
+
+native_item : Tx × (Text × Maybe Text × Text) → Task (Tx × Maybe StoredItem) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, (thread, run, key) ⇒ ⇒ item_by_native tx thread run key
+
+known_agent : Hub × Riding × Text → Task (Riding × Maybe Text) ✗ Failure needs Applying
+  hub, riding, key ⇒ ⇒ works.tracked_at riding.work key ▷ (
+      Some tracked ↦ found_id riding (Some (works.id_of tracked));
+      None         ↦ reopened_agent hub riding key)
+
+found_id : Riding × Maybe Text → Task (Riding × Maybe Text) ✗ Failure
+  riding, id ⇒ ! (riding, id)
+
+reopened_agent : Hub × Riding × Text → Task (Riding × Maybe Text) ✗ Failure needs Applying
+  hub, riding, key ⇒
+    found ← saved hub.store ("find the agent behind " ⧺ key)
+        (riding.run.thread_id, riding.run.id, key) agent_revived
+    ! found ▷ (Some item ↦ (with_stored riding key item, Some item.id); None ↦ (riding, None))
+
+agent_revived : Tx × (Text × Text × Text) → Task (Tx × Maybe StoredItem) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, (thread, run, key) ⇒
+    (tx, found) ← item_by_native tx thread None key
+    ⇒ found ▷ (Some item ↦ revived tx item run; None ↦ no_item tx)
+
+no_item : Tx → Task (Tx × Maybe StoredItem) ✗ DbError ⊎ Halt
+  tx ⇒ ! (tx, None)
+
+revived : Tx × StoredItem × Text → Task (Tx × Maybe StoredItem) ✗ DbError ⊎ Halt needs SQLite
+  tx, item, run ⇒
+    (tx, again) ← agent_reopened tx item.id run
+    ! (tx, again ▷ (Some now ↦ Some now; None ↦ Some item))
+
+parent_of : Hub × Riding × Maybe Text → Task (Riding × Maybe Text) ✗ Failure needs Applying
+  _, riding, None        ⇒ ! (riding, None)
+  hub, riding, Some key  ⇒ ⇒ works.tracked_at riding.work key ▷ (
+      Some (Saved id _ _) ↦ found_id riding (Some id);
+      Some (Named _)      ↦ found_id riding None;
+      None                ↦ reopened_agent hub riding key)
+
+state_told : Hub × Riding × Text × Status → Task Riding ✗ Failure needs Applying
+  hub, riding, key, state ⇒ ⇒ works.is_hidden riding.work key ▷ (
+      True  ↦ same riding;
+      False ↦ state_kept hub riding key state)
+
+state_kept : Hub × Riding × Text × Status → Task Riding ✗ Failure needs Applying
+  hub, riding, key, state ⇒
+    (riding, id) ← identified hub riding key
+    ⇒ works.status_at riding.work key ▷ (
+        Some before ↦ state_saved hub riding key id before state;
+        None        ↦ same riding)
+
+state_saved : Hub × Riding × Text × Text × Status × Status → Task Riding ✗ Failure needs Applying
+  hub, riding, key, id, before, state ⇒
+    found ← saved hub.store ("save the state of item " ⧺ id) (id, state) state_put
+    ⇒ found ▷ (Some item ↦ tracked_as hub riding key before item; None ↦ same riding)
+
+state_put : Tx × (Text × Status) → Task (Tx × Maybe StoredItem) ✗ DbError ⊎ Halt needs SQLite
+  tx, (id, state) ⇒ ⇒ status_told tx id state
+
+tracked_as : Hub × Riding × Text × Status × StoredItem → Task Riding ✗ Failure needs Applying
+  hub, riding, key, before, item ⇒
+    parent = works.parent_at riding.work key
+    riding = with_settled (with_stored riding key (item {parent_id = parent})) key item
+    ← when_moved hub riding ((before = AwaitingUser) ≠ (item.status = AwaitingUser))
+    ! riding
+
+with_settled : Riding × Text × StoredItem → Riding
+  riding, key, item ↦ is_settled item.status ∧ ¬ is_agent item.kind ▷ (
+      True  ↦ riding {work = works.settled_key riding.work key};
+      False ↦ riding)
+
+is_agent : Kind → Bool
+  Agent _  ↦ True
+  _        ↦ False
+
+target_key : events.Target → Maybe Text
+  events.Words key         ↦ Some key
+  events.ShellOutput key   ↦ Some key
+  events.ToolProgress key  ↦ Some key
+  _                        ↦ None
+
+live_shown : Hub × Riding × events.Target × Text × Bool → Task Riding ✗ Failure needs Applying
+  hub, riding, target, words, is_added ⇒
+    fits ← target_key target ▷ (
+        Some key ↦ works.is_known riding.work key ▷ (
+            True  ↦ answer True;
+            False ↦ has_room hub riding.run.thread_id);
+        None     ↦ answer True)
+    ⇒ fits ▷ (True ↦ live_put hub riding target words is_added; False ↦ same riding)
+
+has_room : Hub × Text → Task Bool
+  hub, thread ⇒
+    told ← desks.asked hub.desk (desks.Roominess thread)
+    ! told ▷ (desks.Yes state ↦ state; _ ↦ False)
+
+live_put : Hub × Riding × events.Target × Text × Bool → Task Riding ✗ Failure needs Applying
+  hub, riding, target, words, is_added ⇒
+    run          = riding.run.id
+    (riding, to) ← target ▷ (
+        events.Words key        ↦ item_target hub riding key (id ↦ changes.LiveText id);
+        events.ShellOutput key  ↦ item_target hub riding key (id ↦ changes.Shell id);
+        events.ToolProgress key ↦ item_target hub riding key (id ↦ changes.Progress id);
+        events.Reasoning        ↦ run_target riding (changes.Reasoning run);
+        events.StatusLine       ↦ run_target riding (changes.RunStatus run))
+    ← desks.told_only hub.desk (desks.Showing {
+        thread = riding.run.thread_id,
+        target = to,
+        text = words,
+        is_appended = is_added})
+    ! riding
+
+item_target : Hub × Riding × Text × (Text → changes.LiveTarget) → Task (Riding × changes.LiveTarget)
+    ✗ Failure needs Applying
+  hub, riding, key, made ⇒
+    (riding, id) ← identified hub riding key
+    ! (riding, made id)
+
+run_target : Riding × changes.LiveTarget → Task (Riding × changes.LiveTarget) ✗ Failure
+  riding, target ⇒ ! (riding, target)
+
+Pictured = Kept Text ⊎ Unkeepable Text ⊎ NotStored Failure
+
+drawn : Hub × Riding × Text × Maybe Text × Text → Task Riding ✗ Failure needs Applying
+  hub, riding, key, parent, path ⇒
+    picture ← pictured hub path
+    ← picture ▷ (Unkeepable why ↦ why @ warned; _ ↦ answer ())
+    kind    ← picture_kind picture
+    ⇒ shown hub riding (items.Item {key, parent, status = items.Done, kind})
+
+picture_kind : Pictured → Task Kind ✗ Failure
+  Kept blob       ⇒ ! Image blob None FromReply
+  Unkeepable why  ⇒ ! Notice ImageUnavailable (Inline why)
+  NotStored why   ⇒ ✗ why
+
+pictured : Hub × Text → Task Pictured needs Applying
+  hub, path ⇒
+    found ← path
+        @ file_facts
+        ▷ (
+            facts ↦ Kept (facts.kind = files.Plain ▷ (True ↦ ""; False ↦ "-"));
+            ✗ why ↦ Unkeepable ("Forge couldn't read the image at " ⧺ path ⧺ ": " ⧺ reason why))
+    ⇒ found ▷ (
+        Kept "" ↦ picture_read hub path;
+        Kept _  ↦ answer (Unkeepable ("the image at " ⧺ path ⧺ " is not a regular file"));
+        other   ↦ answer other)
+
+picture_read : Hub × Text → Task Pictured needs Applying
+  hub, path ⇒
+    content ← path @ read_bytes ▷ (content ↦ Read content; ✗ why ↦ NotRead (reason why))
+    ⇒ content ▷ (
+        Read content ↦ picture_put hub path content;
+        NotRead why  ↦
+            answer (Unkeepable ("Forge couldn't read the image at " ⧺ path ⧺ ": " ⧺ why)))
+
+Loaded = Read (Array Byte) ⊎ NotRead Text
+
+picture_put : Hub × Text × Array Byte → Task Pictured needs Applying
+  hub, path, content ⇒ ⇒ image_made hub.store content pictures.Generated ▷ (
+      blob  ↦ Kept blob.hash;
+      ✗ why ↦ why.code = failures.Internal ▷ (
+          True  ↦ NotStored why;
+          False ↦ Unkeepable ("Forge couldn't keep the image at " ⧺ path ⧺ ": " ⧺ why.words)))
+
+spawns_agent : Kind → Bool
+  Use {tool = Mcp "artisan" "agent_spawn" _}  ↦ True
+  _  ↦ False
+
+shown : Hub × Riding × items.Item → Task Riding ✗ Failure needs Applying
+  hub, riding, item ⇒
+    kind   = fitted item.kind
+    riding = riding {
+        recovery = recoveries.seen riding.recovery item.kind,
+        work = riding.work {has_error = riding.work.has_error ∨ is_problem kind}}
+    ← kind ▷ (Problem SignedOut _ _ ↦ chore_given hub (SignInLost riding.run.engine); _ ↦ answer ())
+    ⇒ works.is_hidden riding.work item.key ∨ spawns_agent kind ▷ (
+        True  ↦ same (riding {work = works.hidden_by riding.work item.key});
+        False ↦ item_shown hub riding (item {kind}))
+
+is_problem : Kind → Bool
+  Problem _ _ _  ↦ True
+  _              ↦ False
+
+item_shown : Hub × Riding × items.Item → Task Riding ✗ Failure needs Applying
+  hub, riding, item ⇒
+    kind             ← addressed hub riding.run.thread_id item.kind
+    (riding, parent) ← parent_of hub riding item.parent
+    (riding, known)  ← is_agent kind ▷ (
+        True  ↦ known_agent hub riding item.key;
+        False ↦ found_id riding None)
+    (riding, id)     ← known ▷ (
+        Some id ↦ with_id riding id;
+        None    ↦ is_agent kind ▷ (
+            True  ↦ new_id riding item.key;
+            False ↦ identified hub riding item.key))
+    riding           ← revived_if_over hub riding item id kind
+    ⇒ item_put hub riding (item {kind}) id parent
+
+revived_if_over : Hub × Riding × items.Item × Text × Kind → Task Riding ✗ Failure needs Applying
+  hub, riding, item, id, kind ⇒
+    ⇒ is_agent kind ∧ item.status = items.Running ∧ was_over (works.status_at riding.work item.key)
+        ▷ (True ↦ agent_again hub riding item.key id; False ↦ same riding)
+
+agent_again : Hub × Riding × Text × Text → Task Riding ✗ Failure needs Applying
+  hub, riding, key, id ⇒
+    found  ← saved hub.store ("reopen agent " ⧺ id) (id, riding.run.id) reopened
+    parent = works.parent_at riding.work key
+    ! found ▷ (Some item ↦ with_stored riding key (item {parent_id = parent}); None ↦ riding)
+
+reopened : Tx × (Text × Text) → Task (Tx × Maybe StoredItem) ✗ DbError ⊎ Halt needs SQLite
+  tx, (id, run) ⇒ ⇒ agent_reopened tx id run
+
+item_put : Hub × Riding × items.Item × Text × Maybe Text → Task Riding ✗ Failure needs Applying
+  hub, riding, item, id, parent ⇒
+    run     = riding.run
+    before  = works.status_at riding.work item.key
+    parent  = parent ▷ (Some id ↦ Some id; None ↦ works.parent_at riding.work item.key)
+    ← before = None ∧ parent = None ▷ (
+        True  ↦ desks.told_only hub.desk (desks.Clearing run.thread_id (changes.Reasoning run.id));
+        False ↦ answer ())
+    is_over = is_settled item.status
+    words   = (is_over, item.kind) ▷ ((True, Message (Inline words) _) ↦ Some words; _ ↦ None)
+    riding  = riding {
+        weighed = is_over ∧ ¬ was_over before ▷ (
+            True  ↦ riding.weighed ▷ (
+                Some weighed ↦ Some (finished weighed item.kind item.status);
+                None         ↦ None);
+            False ↦ riding.weighed)}
+    ← resources_kept hub.resources run.thread_id id (words ▷ (Some words ↦ words; None ↦ ""))
+    saved   ← saved hub.store ("save item " ⧺ id)
+        ((new_item id run.thread_id item.status item.kind) {
+            run_id = Some (works.run_for riding.work item.key run.id),
+            parent_id = parent,
+            native_id = Some item.key})
+        item_upserted
+    riding  = with_settled (with_stored riding item.key (saved {parent_id = parent})) item.key saved
+    ← when_moved hub riding ((before = Some AwaitingUser) ≠ (saved.status = AwaitingUser))
+    ← desks.told_only hub.desk (desks.Forgetting run.thread_id (over_targets item id))
+    ! riding
+
+was_over : Maybe Status → Bool
+  Some status  ↦ is_settled status
+  None         ↦ False
+
+over_targets : items.Item × Text → List changes.LiveTarget
+  item, id ↦ (is_settled item.status, item.kind) ▷ (
+      (True, Message _ _)   ↦ [changes.LiveText id];
+      (True, Use _ _ _ _ _) ↦ [changes.Shell id, changes.Progress id];
+      _                     ↦ [])
+
+addressed : Hub × Text × Kind → Task Kind ✗ Failure needs Applying
+  hub, thread, kind ⇒ ⇒ kind ▷ (
+      Use {tool = AgentMessage {target = None}}   ↦ resolved hub thread kind;
+      Use {tool = Agents {targets = []}}          ↦ resolved hub thread kind;
+      Use {tool = Mcp _ _ (Some _), title = None} ↦ resolved hub thread kind;
+      _ ↦ just kind)
+
+just : Kind → Task Kind ✗ Failure
+  kind ⇒ ! kind
+
+resolved : Hub × Text × Kind → Task Kind ✗ Failure needs Applying
+  hub, thread, kind ⇒
+      ⇒ looked_up hub.store "name what a tool call is about" (thread, kind) named_kind
+
+named_kind : Tx × (Text × Kind) → Task (Tx × Kind) ✗ DbError ⊎ Halt needs SQLite
+  tx, (thread, kind) ⇒ ⇒ kind ▷ (
+      Use tool title output exit_code approval ↦
+          named_use tx thread (Use {tool, title, output, exit_code, approval}) tool;
+      _ ↦ kind_back tx kind)
+
+kind_back : Tx × Kind → Task (Tx × Kind) ✗ DbError ⊎ Halt
+  tx, kind ⇒ ! (tx, kind)
+
+with_tool : Kind × Tool → Kind
+  Use _ title output exit_code approval, tool  ↦ Use {tool, title, output, exit_code, approval}
+  kind, _  ↦ kind
+
+with_title : Kind × Maybe Text → Kind
+  Use tool _ output exit_code approval, title  ↦ Use {tool, title, output, exit_code, approval}
+  kind, _  ↦ kind
+
+named_use : Tx × Text × Kind × Tool → Task (Tx × Kind) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, kind, tool ⇒ ⇒ tool ▷ (
+      AgentMessage recipient _ summary text direction ↦
+          message_named tx thread kind recipient (target ↦ AgentMessage {
+              recipient, target, summary, text, direction});
+      Agents action addresses _                       ↦
+          agents_named tx thread kind action addresses;
+      Mcp server _ (Some (Inline input))              ↦ server = artisan_server ▷ (
+          True  ↦ call_named tx kind input;
+          False ↦ kind_back tx kind);
+      _ ↦ kind_back tx kind)
+
+message_named : Tx × Text × Kind × Text × (Maybe Text → Tool) → Task (Tx × Kind) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, thread, kind, recipient, made ⇒
+    (tx, target) ← agent_by_address tx thread recipient
+    ! (tx, with_tool kind (made target))
+
+agents_named : Tx × Text × Kind × items.AgentAction × List Text → Task (Tx × Kind) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, thread, kind, action, addresses ⇒
+    (tx, targets) ← addresses ▷ (
+        [address] ↦ one_target tx thread address;
+        _         ↦ agent_targets tx thread addresses)
+    ! (tx, with_tool kind (Agents {action, addresses, targets}))
+
+one_target : Tx × Text × Text → Task (Tx × List Text) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, address ⇒
+    (tx, found) ← agent_by_address tx thread address
+    ! (tx, found ▷ (Some id ↦ [id]; None ↦ []))
+
+call_named : Tx × Kind × Text → Task (Tx × Kind) ✗ DbError ⊎ Halt needs SQLite
+  tx, kind, input ⇒
+    value       = json.read input ▷ (value ↦ value; ✗ _ ↦ Null)
+    (tx, title) ← json.text_at value "thread" ▷ (
+        Some thread ↦ thread_title tx thread;
+        None        ↦ agents_title tx (agents_in value))
+    ! (tx, with_title kind title)
+
+agents_in : Json → List Text
+  value ↦ (json.text_at value "agent", json.items_at value "agents") ▷ (
+      (Some agent, _)   ↦ [agent];
+      (None, Some rows) ↦ flat_map rows (row ↦ row ▷ (Str id ↦ [id]; _ ↦ []));
+      _                 ↦ [])
+
+thread_title : Tx × Text → Task (Tx × Maybe Text) ✗ DbError ⊎ Halt needs SQLite
+  tx, id ⇒
+    (tx, found) ← found_thread tx id
+    ! (
+        tx,
+        found ▷ (
+            Some thread ↦ thread.title ▷ (
+                Some title ↦ Some title;
+                None       ↦ Some "an untitled thread");
+            None        ↦ None))
+
+agents_title : Tx × List Text → Task (Tx × Maybe Text) ✗ DbError ⊎ Halt needs SQLite
+  tx, []    ⇒ ! (tx, None)
+  tx, [id]  ⇒
+    (tx, found) ← item_found tx id
+    ! (tx, found ▷ (Some item ↦ agent_label item; None ↦ None))
+  tx, ids ⇒
+    (tx, labels) ← agent_labels tx ids
+    names        = flat_map ids (id ↦ flat_map labels (known, label ↦ known = id ▷ (
+        True  ↦ [label];
+        False ↦ [])))
+    ! (tx, names ▷ ([] ↦ None; _ ↦ Some (join names ", ")))

@@ -1,7 +1,7 @@
 gives House, Home ⊎, News ⊎, Hosting, Stayed ⊎, reside, open_house, housed, visited, let_go,
     is_lodging, closed, lodged, vacating, left, woke
 
-use std/data/list (any, first)
+use std/data/list (first)
 use std/data/map as maps
 use engine/guest
 use engine/input
@@ -18,6 +18,7 @@ Home = Home {house : House, thread : Text, calls : Mailbox Call}
 
 News = Woke {thread : Text, lodging : ℤ}
      ⊎ Closed {thread : Text, lodging : ℤ, carried : List Text, settled : List (Text × Status)}
+     ⊎ NoMore
 
 Stayed = Stayed {outcome : Outcome, parked : Maybe (ℤ × List Text)}
 

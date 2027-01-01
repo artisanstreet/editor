@@ -1,0 +1,193 @@
+gives Wish ⊎, Destination ⊎, AgentInfo ⊎, Child ⊎, Progress ⊎, View ⊎, Source ⊎, source_of,
+    child_of, local_child, heading, report_words, progress_of, view_of, described, remote_described,
+    has_stopped, changed_item, new_info
+
+use std/data/list (any)
+use api/agent as agents
+use api/agent (AgentState, is_final, status_of)
+use api/engine (EngineId, display_name)
+use api/thread (Config, StoredItem, new_config)
+use content (Content)
+use item as items
+use item (Kind, Machine, Subagent)
+use runs/agents/choosing (Wanted)
+use runs/agents/asked (unanswered_words)
+use store/answering (AgentQuestion, ChildRequests)
+use store/children (AgentReply, ChildActivity, is_same_reply, reply_text)
+use store/recording (NewItem, new_item)
+
+AgentInfo = AgentInfo {
+    agent : Text,
+    thread : Text,
+    task : Text,
+    harness : EngineId,
+    model : Maybe Text,
+    effort : Maybe Text,
+    variant : Maybe Text,
+    state : AgentState,
+    result : Maybe Text,
+    error : Maybe Text,
+    warnings : List Text,
+    questions : List AgentQuestion,
+    machine : Maybe Machine}
+
+Child = Here Text ⊎ There {machine : Machine, thread : Text}
+
+Progress = Progress {state : AgentState, error : Maybe Text}
+
+View = View {state : AgentState, error : Maybe Text, questions : List AgentQuestion}
+
+Wish = Wish {task : Text, prompt : Text, wanted : Wanted, is_background : Bool, images : List Text}
+
+Destination = Nearby ⊎ ForPeer ⊎ InProject Text ⊎ ForIncident Text
+
+Source = FromHere ℤ ⊎ FromAfar ⊎ NoSource
+
+source_of : ChildActivity → Source
+  Completed seq  ↦ FromHere seq
+  Broken seq _   ↦ FromHere seq
+  _              ↦ NoSource
+
+local_child : Kind → Maybe Text
+  Agent agent  ↦ agent.thread   when agent.machine = None
+  _            ↦ None
+
+child_of : Text × Text × Maybe StoredItem → StoredItem × Child ✗ Text
+  caller, id, Some item  ↦ item.kind ▷ (
+      Agent agent ↦ (agent.thread, agent.machine) ▷ (
+          (Some child, None)         ↦ (item, Here child);
+          (Some child, Some machine) ↦ (item, There machine child);
+          (None, _)                  ✗ engines_own id);
+      _           ✗ engines_own id)
+      when item.thread_id = caller
+  caller, id, _          ✗ caller ⧺ " has no agent " ⧺ id
+      ⧺ ". Use the agent ID from spawn_agent. To find children on this Forge, call list_agents with parent="
+      ⧺ caller ⧺ "."
+
+engines_own : Text → Text
+  id ↦ id ⧺ " is one of the engine's own subagents; use the engine's tools for it."
+
+progress_of : ChildActivity → Progress
+  WaitingForAnswer  ↦ Progress agents.WaitingForUser None
+  RunnableInput     ↦ Progress agents.Working None
+  Busy              ↦ Progress agents.Working None
+  Completed _       ↦ Progress agents.Done None
+  Stopped           ↦ Progress agents.Cancelled None
+  Broken _ error    ↦ Progress agents.Failed error
+
+view_of : Progress × ChildRequests → View
+  progress, requests ↦ progress.state ▷ (
+      agents.WaitingForUser ↦ View {
+          state = requests.needs_approval ▷ (True ↦ agents.WaitingForUser; False ↦ agents.Working),
+          error = progress.error,
+          questions = requests.questions};
+      state                 ↦ View {state, error = progress.error, questions = []})
+
+changed_item : StoredItem × Subagent × items.Status → NewItem
+  item, agent, status ↦ (new_item item.id item.thread_id status (Agent agent)) {
+      run_id = item.run_id,
+      parent_id = item.parent_id}
+
+is_news : Maybe AgentReply × Maybe Content → Bool
+  None, _                   ↦ False
+  Some _, None              ↦ True
+  Some reply, Some current  ↦ ¬ is_same_reply reply current
+
+described : StoredItem × Subagent × Text × Maybe Config × View × Maybe AgentReply × Text
+    → AgentInfo × Maybe NewItem
+  item, agent, child, config, view, reply, task ↦ (info, update)
+      where status = status_of view.state,
+            result = reply ▷ (Some reply ↦ Some (reply_text reply); None ↦ None),
+            update = item.status ≠ status ∨ is_news reply agent.result ▷ (
+                True  ↦ Some
+                    (changed_item item
+                        (agent {
+                            result = result ▷ (
+                                Some words ↦ Some (Inline words);
+                                None       ↦ agent.result),
+                            machine = None})
+                        status);
+                False ↦ None),
+            info   = AgentInfo {
+                agent = item.id,
+                thread = child,
+                task,
+                harness = harness_of agent,
+                model = config ▷ (
+                    Some config ↦ config.model ▷ (Some model ↦ Some model; None ↦ agent.model);
+                    None        ↦ agent.model),
+                effort = config ▷ (
+                    Some config ↦ config.engine ▷ (OpenCode ↦ None; _ ↦ config.effort);
+                    None        ↦ None),
+                variant = config ▷ (Some config ↦ config.variant; None ↦ None),
+                state = view.state,
+                result,
+                error = view.error,
+                warnings = [],
+                questions = view.questions,
+                machine = None}
+
+harness_of : Subagent → EngineId
+  agent ↦ agent.engine ▷ (Some engine ↦ engine; None ↦ Claude)
+
+remote_described : StoredItem × Subagent × Machine × Text × Text × View × Maybe Text → AgentInfo
+  item, agent, machine, thread, task, view, result ↦ AgentInfo {
+      agent = item.id,
+      thread,
+      task,
+      harness = harness_of agent,
+      model = agent.model,
+      effort = None,
+      variant = None,
+      state = view.state,
+      result,
+      error = view.error,
+      warnings = [],
+      questions = view.questions,
+      machine = Some machine}
+
+new_info : Text × Text × Text × Config × List Text → AgentInfo
+  agent, thread, task, config, warnings ↦ AgentInfo {
+      agent,
+      thread,
+      task,
+      harness = config.engine,
+      model = config.model,
+      effort = config.effort,
+      variant = config.variant,
+      state = agents.Working,
+      result = None,
+      error = None,
+      warnings,
+      questions = [],
+      machine = None}
+
+has_stopped : AgentInfo × (Text → Bool) → Bool
+  info, is_told ↦ is_final info.state
+      ∨ info.state = agents.WaitingForUser
+      ∨ any info.questions (asked ↦ asked.is_blocking ∨ ¬ is_told asked.id)
+
+heading : AgentInfo → Text
+  info ↦ "[Artisan] Agent \"" ⧺ info.task ⧺ "\" (" ⧺ display_name info.harness ⧺ ", " ⧺ info.agent
+      ⧺ ")"
+
+after : Text × Maybe Text → Text
+  before, Some words  ↦ before ⧺ words
+  _, None             ↦ ""
+
+report_words : AgentInfo × List AgentQuestion → Text
+  info, unanswered ↦ heading info ⧺ " " ⧺ outcome ⧺ "." ⧺ unanswered_words unanswered
+      ⧺ after "\nError: " info.error ⧺ after "\nIts last reply:\n\n" info.result
+      where outcome = info.state ▷ (
+                agents.Done   ↦ "finished";
+                agents.Failed ↦ "failed";
+                _             ↦ "was cancelled")
+
+test report_words from "crates/forge-runs/src/agents.rs"
+  (sample agents.Done None (Some "All good."), [])  ↦
+      "[Artisan] Agent \"Review\" (ChatGPT, a1) finished.\nIts last reply:\n\nAll good."
+  (sample agents.Failed (Some "no disk") None, [])  ↦
+      "[Artisan] Agent \"Review\" (ChatGPT, a1) failed.\nError: no disk"
+
+sample : AgentState × Maybe Text × Maybe Text → AgentInfo
+  state, error, result ↦ (new_info "a1" "t1" "Review" (new_config Codex) []) {state, error, result}

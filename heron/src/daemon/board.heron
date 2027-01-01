@@ -1,9 +1,9 @@
 gives Board ⊎, Source ⊎, Entry ⊎, Briefing ⊎, Watch ⊎, Condition ⊎, Incident ⊎, Trigger ⊎,
     Allowance ⊎, Cooldown ⊎, Ledger ⊎, RoleUsage ⊎, Tokens ⊎, Activity ⊎, Detail ⊎, Receipt ⊎,
-    Announcement ⊎, new_board, board_json, board_from, board_styles, reminder_id, test_incident_id,
-    failed_test, announcement, is_automatic_repair, settled_charge, totals, with_usage, reset_after,
-    invalidated, observed_message, answered, recorded, updated, home, with_projects, without_watch,
-    reserved, rested, cooled, provider_of, rests, no_tokens
+    Announcement ⊎, new_board, board_json, board_from, reminder_id, test_incident_id, failed_test,
+    announcement, is_automatic_repair, settled_charge, totals, with_usage, reset_after, invalidated,
+    observed_message, answered, recorded, updated, home, with_projects, without_watch, reserved,
+    rested, cooled, provider_of, rests, no_tokens
 
 use std/data/list (any, sorted_by, take)
 use std/format/json (Json)

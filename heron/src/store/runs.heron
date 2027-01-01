@@ -1,9 +1,9 @@
 gives SavedRun ⊎, run_saved, run_settled, thread_settled, threads_recovered, Park ⊎,
     activity_marked, activity_advanced, pending_cleared, carried_settled, may_carry_on,
-    runs_recovered, moved_message
+    runs_recovered, running_threads, moved_message
 
 use std/data/list (try_map)
-use std/database/sqlite (Plan, checked_query)
+use std/database/sqlite (checked_query)
 use sqlite (DbError, SQLite)
 use api/failure (conflicting)
 use api/thread (Continuation, Run, RunStatus, Thread, is_daemon, is_drone, is_stopped, run_json)
@@ -14,7 +14,7 @@ use store/pauses (
     background_set, continue_dropped, continue_requested, continued_times, parked_row, stop_noticed,
     unwoken_cleared, wakes_forgotten, with_parked)
 use store/records (found_run, found_thread, needed_thread, run_in, run_written, thread_written)
-use store/rows (FoundRow, IdBodyRow, IdRow)
+use store/rows (FoundRow, IdBodyRow, IdRow, ThreadRow)
 use store/settings (switch_state)
 use store/tx (
     Halt, Tx, as_it_is, asked, current_seq, first_of, given_back, granted, halted, next_seq,
@@ -26,6 +26,7 @@ reader sqlite = checked_query tables
 use sqlite "store/sql/items/has_running_input.sql" as running_input
 use sqlite "store/sql/recovery/background_work.sql" as background_threads
 use sqlite "store/sql/recovery/runs.sql" as live_runs
+use sqlite "store/sql/recovery/threads.sql" as threads_running
 
 SavedRun = SavedRun {run : Run, thread : Maybe Thread}
 
@@ -221,6 +222,11 @@ threads_recovered : Tx → Task Tx ✗ DbError ⊎ Halt needs SQLite
     (tx, runs) ← granted tx (_ ↦ try_map rows (row ↦ (row.id, run_in row.body)))
     tx         ← wakes_forgotten tx
     ⇒ recovered_from tx runs None
+
+running_threads : Tx × 𝟙 → Task (Tx × List Text) ✗ DbError ⊎ Halt needs SQLite
+  tx, _ ⇒
+    (tx, rows) ← asked tx threads_running
+    ! (tx, map rows (row ↦ row.thread_id))
 
 runs_recovered : Tx × Text → Task Tx ✗ DbError ⊎ Halt needs SQLite
   tx, thread ⇒

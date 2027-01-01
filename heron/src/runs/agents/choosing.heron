@@ -1,0 +1,240 @@
+gives Wanted ⊎, Harness ⊎, nothing_wanted, harness_in, chosen_config
+
+use std/data/list (any, find_first, first)
+use std/format/json (Json, member)
+use api/engine (EngineId, display_name, engine_name)
+use api/install as install
+use api/model (ContextWindow, Model, Variant, new_model)
+use api/sign_in as sign_in
+use api/status (EngineStatus)
+use api/thread (Config, new_config)
+use json (written)
+use models/resolving (with_known_window)
+
+Wanted = Wanted {
+    engine : Maybe EngineId,
+    model : Maybe Text,
+    effort : Maybe Text,
+    speed : Maybe Text,
+    variant : Maybe Text,
+    context_window : Maybe ℤ,
+    options : List (Text × Json)}
+
+Harness = Harness {
+    engine : EngineId,
+    is_absent : Bool,
+    is_signed_out : Bool,
+    models : List Model,
+    default : Maybe Text}
+
+Choice = Choice {config : Config, warnings : List Text}
+
+nothing_wanted = Wanted None None None None None None []
+
+harness_in : EngineStatus → Harness
+  status ↦ Harness {
+      engine = status.engine,
+      is_absent = status.install ▷ (install.Absent ↦ True; _ ↦ False),
+      is_signed_out = status.sign_in ▷ (
+          sign_in.SignedOut ↦ True;
+          state             ↦ sign_in.is_logging_in state),
+      models = status.models,
+      default = status.default_model}
+
+chosen_config : Config × Wanted × Harness → Config × List Text ✗ Text
+  _, _, harness            ✗ display_name harness.engine
+      ⧺ " isn't installed. Install it in Settings → Engines, or spawn the agent on another harness."
+      when harness.is_absent
+  _, _, harness            ✗ name ⧺ " isn't signed in. Ask the user to sign in to " ⧺ name
+      ⧺ " in Settings → Engines, or spawn the agent on another harness."
+      when harness.is_signed_out
+      where name = display_name harness.engine
+  parent, wanted, harness  ↦ (choice.config, choice.warnings)
+      where start  = with_model parent wanted harness,
+            known  = start.config.model ▷ (Some id ↦ model_in harness id; None ↦ None),
+            paced  = with_speed (with_effort start parent wanted known) parent wanted known,
+            choice = fitted (with_options paced parent wanted) known
+
+model_in : Harness × Text → Maybe Model
+  harness, id ↦ find_first harness.models (model ↦ model.id = id)
+
+fallback_of : Harness → Maybe Text
+  harness ↦ (harness.default ▷ (Some id ↦ model_in harness id; None ↦ None)) ▷ (
+      Some model ↦ Some model.id;
+      None       ↦ first harness.models ▷ (Some model ↦ Some model.id; None ↦ None))
+
+warned_with : Choice × Text → Choice
+  choice, warning ↦ choice {warnings = choice.warnings ⧺ [warning]}
+
+named_or : Maybe Text × Text → Text
+  Some name, _  ↦ name
+  None, other   ↦ other
+
+with_model : Config × Wanted × Harness → Choice
+  parent, wanted, harness ↦ wanted.model ▷ (
+      Some id ↦ harness.models = [] ∨ model_in harness id ≠ None ▷ (
+          True  ↦ Choice (base {model = Some id}) [];
+          False ↦ Choice (base {model = fallback}) [name ⧺ " has no model " ⧺ id ⧺ "; using "
+              ⧺ named_or fallback "its default" ⧺ "."]);
+      None    ↦ harness.engine = parent.engine ▷ (
+          True  ↦ Choice (base {model = parent.model}) [];
+          False ↦ Choice (base {model = fallback}) ["No model given for " ⧺ name ⧺ "; using "
+              ⧺ named_or fallback "whatever it defaults to" ⧺ " (its default)."]))
+      where base     = new_config harness.engine,
+            name     = display_name harness.engine,
+            fallback = fallback_of harness
+
+either : Maybe Text × Maybe Text → Maybe Text
+  None, other  ↦ other
+  one, _       ↦ one
+
+with_effort : Choice × Config × Wanted × Maybe Model → Choice
+  choice, parent, wanted, known ↦ (choice.config.engine, wanted.effort) ▷ (
+      (OpenCode, Some _) ↦ warned_with choice
+          (display_name OpenCode
+              ⧺ " uses variant for reasoning; effort was ignored. Set variant instead.");
+      (OpenCode, None)   ↦ choice;
+      (_, asked)         ↦ effort_for choice (either asked parent.effort) known)
+
+effort_for : Choice × Maybe Text × Maybe Model → Choice
+  choice, Some effort, Some model  ↦ warned_with
+      (choice {config = choice.config {effort = model.default_effort}})
+      (model.id ⧺ " has no effort " ⧺ effort ⧺ "; using "
+          ⧺ named_or model.default_effort "its default" ⧺ ".")
+      when model.efforts ≠ [] ∧ ¬ any model.efforts (one ↦ one = effort)
+  choice, effort, _                ↦ choice {config = choice.config {effort}}
+
+with_speed : Choice × Config × Wanted × Maybe Model → Choice
+  choice, parent, wanted, known ↦ speed_for choice (either wanted.speed inherited) known
+      where inherited = choice.config.engine = parent.engine ▷ (True ↦ parent.speed; False ↦ None)
+
+speed_for : Choice × Maybe Text × Maybe Model → Choice
+  choice, Some speed, Some model  ↦
+      warned_with choice (model.id ⧺ " has no speed " ⧺ speed ⧺ "; using its default.")
+      when ¬ any model.speeds (tier ↦ tier.id = speed)
+  choice, speed, _                ↦ choice {config = choice.config {speed}}
+
+members_of : Json → List (Text × Json)
+  Obj members  ↦ members
+  _            ↦ []
+
+merged : List (Text × Json) × List (Text × Json) → List (Text × Json)
+  base, changes ↦ fold changes base (known, (name, value) ↦ any known (other, _ ↦ other = name) ▷ (
+      True  ↦ map known (other, old ↦ other = name ▷ (True ↦ (name, value); False ↦ (other, old)));
+      False ↦ known ⧺ [(name, value)]))
+
+with_options : Choice × Config × Wanted → Choice
+  choice, parent, wanted ↦ choice {
+      config = choice.config {
+          variant = either wanted.variant (is_same ▷ (True ↦ parent.variant; False ↦ None)),
+          options = Obj
+              (keep (merged (merged inherited wanted.options) window) (name, value ↦
+                  ¬ (name = "context_window" ∧ value = Null)))}}
+      where is_same   = choice.config.engine = parent.engine ∧ choice.config.model = parent.model,
+            inherited = is_same ▷ (True ↦ members_of parent.options; False ↦ []),
+            window    = wanted.context_window ▷ (
+                Some tokens ↦ [("context_window", Whole tokens)];
+                None        ↦ [])
+
+fitted : Choice × Maybe Model → Choice
+  choice, None        ↦ choice
+  choice, Some model  ↦ with_window (with_variant choice model) model
+
+with_variant : Choice × Model → Choice
+  choice, model ↦ choice.config.variant ▷ (
+      Some asked ↦ any model.variants (one ↦ one.id = asked) ▷ (
+          True  ↦ choice;
+          False ↦ warned_with plain
+              (model.id ⧺ " has no variant " ⧺ asked ⧺ "; using "
+                  ⧺ named_or model.default_variant "its default" ⧺ "."));
+      None       ↦ plain)
+      where plain = choice {config = choice.config {variant = model.default_variant}}
+
+with_window : Choice × Model → Choice
+  choice, model ↦
+      (member before.options "context_window", member after.options "context_window") ▷ (
+          (Some asked, None) ↦ warned_with next
+              (model.id ⧺ " has no context window override " ⧺ written asked
+                  ⧺ "; using its standard window.");
+          _                  ↦ next)
+      where before = choice.config,
+            after  = with_known_window model before,
+            next   = choice {config = after}
+
+test outcome from "crates/forge-runs/tests/agents/unit.rs"
+  (claude, nothing_wanted, harness Claude [plain "opus" ["low", "high"]])  ↦ "claude opus high - {}"
+  (
+      claude,
+      nothing_wanted {engine = Some Codex},
+      harness Codex [plain "gpt-a" ["low", "high"], plain "gpt-b" ["low"]])  ↦
+      "codex gpt-a high - {} | No model given for ChatGPT; using gpt-a (its default)."
+  (
+      claude,
+      nothing_wanted {model = Some "claude-opus", effort = Some "max"},
+      harness Codex [plain "gpt-b" ["low"]])                               ↦
+      "codex gpt-b low - {} | ChatGPT has no model claude-opus; using gpt-b. | gpt-b has no effort max; using low."
+  (
+      claude,
+      nothing_wanted {
+          model = Some "muse",
+          variant = Some "xhigh",
+          context_window = Some 1000000,
+          options = [("context_window", Whole 200000), ("custom", Flag True)]},
+      harness OpenCode [muse])  ↦
+      "opencode muse - xhigh {\"context_window\":1000000,\"custom\":true}"
+  (
+      claude,
+      nothing_wanted {model = Some "muse", variant = Some "unknown", context_window = Some 123},
+      harness OpenCode [muse])  ↦ "opencode muse - medium {} | muse has no variant unknown; using medium. | muse has no context window override 123; using its standard window."
+  (claude, nothing_wanted {model = Some "muse", effort = Some "xhigh"}, harness OpenCode [muse])  ↦
+      "opencode muse - medium {} | OpenCode uses variant for reasoning; effort was ignored. Set variant instead."
+  (opencode, nothing_wanted, harness OpenCode [muse])                      ↦
+      "opencode muse - xhigh {\"context_window\":1000000,\"keep\":true,\"replace\":\"old\"}"
+  (
+      opencode,
+      nothing_wanted {options = [("context_window", Null), ("replace", Str "new")]},
+      harness OpenCode [muse])  ↦ "opencode muse - xhigh {\"keep\":true,\"replace\":\"new\"}"
+  (
+      claude {variant = Some "xhigh", options = Obj [("custom", Flag True)]},
+      nothing_wanted {model = Some "muse"},
+      harness Claude [muse])  ↦ "claude muse high medium {}"
+  (claude, nothing_wanted, (harness Codex [plain "gpt-b" ["low"]]) {is_signed_out = True})  ↦
+      "ChatGPT isn't signed in. Ask the user to sign in to ChatGPT in Settings → Engines, or spawn the agent on another harness."
+
+outcome : Config × Wanted × Harness → Text
+  parent, wanted, harness ↦ chosen_config parent wanted harness ▷ (
+      (config, warnings) ↦ join (shown config ∷ warnings) " | ";
+      ✗ why              ↦ why)
+
+shown : Config → Text
+  config ↦ join
+      [
+          engine_name config.engine,
+          named_or config.model "-",
+          named_or config.effort "-",
+          named_or config.variant "-",
+          written config.options]
+      " "
+
+claude = (new_config Claude) {model = Some "opus", effort = Some "high"}
+
+opencode = (new_config OpenCode) {
+    model = Some "muse",
+    variant = Some "xhigh",
+    options = Obj [("context_window", Whole 1000000), ("keep", Flag True), ("replace", Str "old")]}
+
+plain : Text × List Text → Model
+  id, efforts ↦ (new_model id id) {efforts, default_effort = first efforts}
+
+muse = (new_model "muse" "muse") {
+    variants = [Variant "medium" "Medium", Variant "xhigh" "Extra high"],
+    default_variant = Some "medium",
+    context_windows = [ContextWindow 1000000 (Some 1000000)]}
+
+harness : EngineId × List Model → Harness
+  engine, models ↦ Harness {
+      engine,
+      is_absent = False,
+      is_signed_out = False,
+      models,
+      default = first models ▷ (Some model ↦ Some model.id; None ↦ None)}

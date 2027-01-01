@@ -1,0 +1,140 @@
+gives fitted_title, fitted
+
+use std/data/list (take)
+use content (Rows)
+use item (
+    Answer, Approval, FileChange, FileOp, Kind, Machine, ModelSwitch, NamedModel, NoticeKind,
+    Phased, Progress, Question, Request, Sender, Tool, Worker)
+use text/cutting (shortened_to)
+
+most_title_bytes = 1024
+
+most_field_bytes = 4096
+
+most_field_entries = 256
+
+most_address_bytes = 1024
+
+fitted_title : Text → Text
+  title ↦ shortened_to title most_title_bytes
+
+field : Text → Text
+  body ↦ shortened_to body most_field_bytes
+
+some_field : Maybe Text → Maybe Text
+  Some body  ↦ Some (field body)
+  None       ↦ None
+
+fitted : Kind → Kind
+  UserMessage body images is_steer from_agent sender  ↦ UserMessage {
+      text = body,
+      images = take images most_field_entries,
+      is_steer,
+      from_agent,
+      sender = sender ▷ (Some who ↦ Some (fitted_sender who); None ↦ None)}
+  Use tool title output exit_code approval            ↦ Use {
+      tool = fitted_tool tool,
+      title = some_field title,
+      output,
+      exit_code,
+      approval = fitted_approval approval}
+  Agent agent  ↦ Agent (agent {
+      name = some_field agent.name,
+      agent_id = some_field agent.agent_id,
+      model = some_field agent.model,
+      label = some_field agent.label,
+      machine = fitted_machine agent.machine})
+  Asked is_blocking questions answers told            ↦ Asked {
+      is_blocking,
+      questions = each_row questions fitted_question,
+      answers = answers ▷ (Some chosen ↦ Some (each_row chosen fitted_answer); None ↦ None),
+      told}
+  Plan steps proposal approval                        ↦
+      Plan {steps, proposal, approval = fitted_approval approval}
+  Compaction summary before after switch              ↦ Compaction {
+      summary,
+      before,
+      after,
+      switch = switch ▷ (
+          Some (ModelSwitch from to) ↦ Some (ModelSwitch (fitted_model from) (fitted_model to));
+          None                       ↦ None)}
+  Notice notice body                                  ↦
+      Notice {notice = fitted_notice notice, text = body}
+  kind  ↦ kind
+
+each_row : ∀ A. Rows A × (A → A) → Rows A
+  Rows rows, change  ↦ Rows (map rows change)
+  stored, _          ↦ stored
+
+fitted_sender : Sender → Sender
+  sender ↦ sender {title = some_field sender.title, machine = fitted_machine sender.machine}
+
+fitted_machine : Maybe Machine → Maybe Machine
+  Some machine  ↦ Some (machine {label = field machine.label})
+  None          ↦ None
+
+fitted_model : NamedModel → NamedModel
+  model ↦ model {name = field model.name}
+
+fitted_notice : NoticeKind → NoticeKind
+  Goal state                 ↦ Goal (field state)
+  Reroute model from reason  ↦ Reroute (field model) (some_field from) (some_field reason)
+  ServerTrouble servers      ↦ ServerTrouble
+      (map (take servers most_field_entries) (server ↦ server {name = field server.name}))
+  notice                     ↦ notice
+
+fitted_tool : Tool → Tool
+  AgentMessage recipient target summary body direction  ↦
+      AgentMessage (field recipient) target summary body direction
+  Agents action addresses targets           ↦ Agents {
+      action,
+      addresses = map (take addresses most_field_entries) (address ↦
+          shortened_to address most_address_bytes),
+      targets = take targets most_field_entries}
+  Shell command cwd is_background is_watch  ↦ Shell command (some_field cwd) is_background is_watch
+  Read path range                           ↦ Read (field path) range
+  ViewImage path                            ↦ ViewImage (field path)
+  Edit changes                              ↦ Edit (each_row changes fitted_change)
+  Search pattern path mode                  ↦ Search (field pattern) (some_field path) mode
+  WebFetch url                              ↦ WebFetch (field url)
+  WebSearch query                           ↦ WebSearch (field query)
+  Mcp server tool input                     ↦ Mcp (field server) (field tool) input
+  Workflow name input progress              ↦ Workflow {
+      name = some_field name,
+      input,
+      progress = progress ▷ (Some known ↦ Some (fitted_progress known); None ↦ None)}
+  Other name input                          ↦ Other (field name) input
+
+fitted_progress : Progress → Progress
+  Progress phases unphased ↦ Progress
+      (map phases (phase ↦
+          Phased {title = field phase.title, workers = map phase.workers fitted_worker}))
+      (map unphased fitted_worker)
+
+fitted_worker : Worker → Worker
+  worker ↦ worker {label = field worker.label}
+
+fitted_approval : Maybe Approval → Maybe Approval
+  None           ↦ None
+  Some approval  ↦ Some
+      (approval {
+          options = take approval.options most_field_entries,
+          request = approval.request ▷ (
+              RunCommand command cwd ↦ RunCommand command (some_field cwd);
+              request                ↦ request)})
+
+fitted_change : FileChange → FileChange
+  change ↦ change {
+      path = field change.path,
+      op = change.op ▷ (MovedFrom from ↦ MovedFrom (field from); op ↦ op)}
+
+fitted_question : Question → Question
+  question ↦ question {
+      id = field question.id,
+      header = some_field question.header,
+      options = each_row question.options (choice ↦
+          choice {id = field choice.id, label = field choice.label})}
+
+fitted_answer : Maybe Answer → Maybe Answer
+  Some (Chosen ids)  ↦ Some (Chosen (each_row ids field))
+  answer             ↦ answer

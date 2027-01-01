@@ -1,0 +1,298 @@
+gives Written ⊎, Host ⊎, sources_in, spelled, unescaped, automount_root, host_path, host_here,
+    is_rooted
+
+use std/data/bytes (joined, lossy_text)
+use std/data/list (any, flat_map)
+use std/data/set as sets
+use std/data/set (Set)
+use std/format/json (Json)
+use std/format/scan (text_between)
+use std/protocol/url (without_dots)
+use std/system/environment (environment, variable)
+use std/text/text (drop, lines, lower, replace, split, split_once, starts_with, take, without_start)
+use api/media (Medium, media_source)
+use json as json
+use markdown/events (Event, Said, Tag)
+use markdown/reading (events_of)
+use runs/machine (Machine, Naming, is_wsl_server)
+use text/spacing (trimmed)
+use trouble (reason, warned)
+
+Written = Written {path : Text, is_from_home : Bool}
+
+Host = Host {home : Maybe Text, is_windows : Bool, drives : Maybe Text, distribution : Maybe Text}
+
+Drives = Local Text ⊎ Elsewhere Text
+
+Meeting = Meeting {found : List Text, block : Maybe Text}
+
+artisan_blocks = ["artisan-image-compare", "artisan-model", "artisan-audio"]
+
+sources_in : Text → List Written
+  markdown ↦ events_of markdown ▷ (
+      Some events ↦ only_once (flat_map (reverse met.found) as_written) sets.empty
+          where met = fold events (Meeting [] None) (met, seen ↦
+                    meeting (bytes markdown) met seen.event);
+      None        ↦ [])
+
+as_written : Text → List Written
+  source ↦ spelled source ▷ (Some written ↦ [written]; None ↦ [])
+
+only_once : List Written × Set Text → List Written
+  [], _            ↦ []
+  one ∷ rest, met  ↦ sets.has met (key_of one) ▷ (
+      True  ↦ only_once rest met;
+      False ↦ one ∷ only_once rest (sets.put met (key_of one)))
+
+key_of : Written → Text
+  written ↦ (written.is_from_home ▷ (True ↦ "~/"; False ↦ "./")) ⧺ written.path
+
+meeting : Array Byte × Meeting × Event → Meeting
+  src, met, event ↦ event ▷ (
+      Started (Image {destination}) ↦ with_link met (media_source destination (Some Picture));
+      Started (Link {destination})  ↦ with_link met (media_source destination None);
+      Started (Fenced info)         ↦ is_artisan_block info ▷ (
+          True  ↦ met {block = Some ""};
+          False ↦ met);
+      Words said                    ↦ met.block ▷ (
+          Some body ↦ met {block = Some (body ⧺ said_text src said)};
+          None      ↦ met);
+      Ended (Fenced _)              ↦ met.block ▷ (
+          Some body ↦ met {found = reverse (block_sources body) ⧺ met.found, block = None};
+          None      ↦ met);
+      _                             ↦ met)
+
+with_link : Meeting × Maybe Text → Meeting
+  met, Some source  ↦ met {found = source ∷ met.found}
+  met, None         ↦ met
+
+said_text : Array Byte × Said → Text
+  src, Here from to  ↦ text_between src from to
+  _, Made text       ↦ text
+
+is_artisan_block : Text → Bool
+  info ↦ split (trimmed info) " " ▷ (name ∷ _ ↦ any artisan_blocks (one ↦ one = name); [] ↦ False)
+
+block_sources : Text → List Text
+  body ↦ json.read body ▷ (value ↦ sources_under value; ✗ _ ↦ [])
+
+sources_under : Json → List Text
+  Obj fields   ↦ flat_map fields (name, value ↦ (name, value) ▷ (
+      ("src", Str source) ↦ [source];
+      (_, inner)          ↦ sources_under inner))
+  Arr entries  ↦ flat_map entries sources_under
+  _            ↦ []
+
+is_remote : Text → Bool
+  source ↦ any ["http://", "https://", "data:"] (scheme ↦ starts_with (lower source) scheme)
+
+spelled : Text → Maybe Written
+  raw ↦ source = "" ∨ is_remote source ▷ (
+      True  ↦ None;
+      False ↦ Some (under_home source ▷ (
+          Some rest ↦ Written rest True;
+          None      ↦ Written source False)))
+      where source = trimmed raw
+
+under_home : Text → Maybe Text
+  "~"   ↦ Some ""
+  path  ↦ without_start path "~/" ▷ (Some rest ↦ Some rest; None ↦ without_start path "~\\")
+
+unescaped : Written → Maybe Written
+  written ↦ is_file_link written.path ∨ path = written.path ▷ (
+      True  ↦ None;
+      False ↦ Some (written {path}))
+      where path = percent_decoded written.path
+
+is_file_link : Text → Bool
+  path ↦ starts_with (lower (take path 7)) "file://"
+
+percent_decoded : Text → Text
+  text ↦ split text "%" ▷ (
+      first ∷ rest ↦ lossy_text (joined (bytes first ∷ map rest after_percent));
+      []           ↦ text)
+
+after_percent : Text → Array Byte
+  piece ↦ escaped_byte (bytes piece) ▷ (
+      Some byte ↦ [byte] ⧺ part (bytes piece) 2 (#(bytes piece) - 2);
+      None      ↦ bytes ("%" ⧺ piece))
+
+escaped_byte : Array Byte → Maybe Byte
+  piece  ↦ None   when #piece < 2
+  piece  ↦ (hex_digit (item_at piece 0), hex_digit (item_at piece 1)) ▷ (
+      (Some high, Some low) ↦ Some (high * 16 + low);
+      _                     ↦ None)
+
+hex_digit : Byte → Maybe (0‥15)
+  b  ↦ Some (b - 48)   when b ∈ 48‥57
+  b  ↦ Some (b - 87)   when b ∈ 97‥102
+  b  ↦ Some (b - 55)   when b ∈ 65‥70
+  _  ↦ None
+
+automount_root : Text → Text
+  config ↦ fold (lines config) (False, "") (state, line ↦ mount_line state (trimmed line)) ▷ (
+      (_, "")   ↦ "/mnt";
+      (_, root) ↦ root)
+
+mount_line : (Bool × Text) × Text → Bool × Text
+  (is_automount, root), line ↦ without_start line "[" ▷ (
+      Some section ↦ (lower (trimmed (replace section "]" "")) = "automount", root);
+      None         ↦ split_once line "=" ▷ (
+          Some (key, value) ↦ is_automount ∧ lower (trimmed key) = "root" ▷ (
+              True  ↦ (is_automount, without_quotes (trimmed value));
+              False ↦ (is_automount, root));
+          None              ↦ (is_automount, root)))
+
+without_quotes : Text → Text
+  value ↦ replace value "\"" ""
+
+is_drive : Text → Bool
+  path ↦ has_drive (bytes path)
+
+has_drive : Array Byte → Bool
+  path ↦ #path ≥ 3
+      ∧ is_letter (item_at path 0)
+      ∧ item_at path 1 = 58
+      ∧ (item_at path 2 = 47 ∨ item_at path 2 = 92)
+
+is_letter : Byte → Bool
+  b ↦ b ∈ 65‥90 ∨ b ∈ 97‥122
+
+without_scheme : Text → Text
+  path ↦ is_file_link path ▷ (False ↦ path; True ↦ behind_scheme (drop path 7))
+
+behind_scheme : Text → Text
+  rest ↦ split_once (before_query rest) "/" ▷ (
+      None              ↦ "//" ⧺ rest ⧺ "/";
+      Some (host, tail) ↦ on_host (lower host) (percent_decoded (without_dots ("/" ⧺ tail))))
+
+before_query : Text → Text
+  rest ↦ (split (split rest "#" ▷ (first ∷ _ ↦ first; [] ↦ "")) "?") ▷ (first ∷ _ ↦ first; [] ↦ "")
+
+on_host : Text × Text → Text
+  host, path ↦ host = "" ∨ host = "localhost" ▷ (
+      True  ↦ without_start path "/" ▷ (
+          Some rest ↦ is_drive rest ▷ (True ↦ rest; False ↦ path);
+          None      ↦ path);
+      False ↦ "//" ⧺ host ⧺ path)
+
+Shared = Unshared ⊎ Share {distribution : Text, rest : Text}
+
+wsl_share : Text → Shared
+  path ↦ starts_with forward "//" ▷ (
+      False ↦ Unshared;
+      True  ↦ split_once (drop forward 2) "/" ▷ (
+          Some (host, tail) ↦ is_wsl_server host ▷ (
+              True  ↦ split_once tail "/" ▷ (
+                  Some (distribution, rest) ↦ Share distribution rest;
+                  None                      ↦ Unshared);
+              False ↦ Unshared);
+          None              ↦ Unshared))
+      where forward = replace path "\\" "/"
+
+inside_wsl : Text × Text × Maybe Text → Drives
+  path, drives, own ↦ is_drive path ▷ (
+      True  ↦ Local (drives ⧺ "/" ⧺ lower (take path 1) ⧺ "/" ⧺ replace (drop path 3) "\\" "/");
+      False ↦ wsl_share path ▷ (
+          Unshared                ↦ Local path;
+          Share distribution rest ↦ is_own own distribution ▷ (
+              True  ↦ Local ("/" ⧺ rest);
+              False ↦ Elsewhere distribution)))
+
+is_own : Maybe Text × Text → Bool
+  Some own, named  ↦ lower own = lower named
+  None, _          ↦ False
+
+is_rooted : Text × Bool → Bool
+  path, is_windows ↦ starts_with path "/" ∨ is_windows ∧ (starts_with path "\\\\" ∨ is_drive path)
+
+host_path : Written × Text × Host → Text ✗ Text
+  written, folder, host ↦ inside_wsl_of host (without_scheme written.path) ▷ (
+      Elsewhere name ✗
+          "the file is in the WSL distribution " ⧺ name ⧺ ", which Forge does not run in";
+      Local path     ↦
+          under (written.is_from_home ▷ (True ↦ home_in host; False ↦ folder)) path host.is_windows)
+
+inside_wsl_of : Host × Text → Drives
+  host, path ↦ host.drives ▷ (
+      Some drives ↦ inside_wsl path drives host.distribution;
+      None        ↦ Local path)
+
+home_in : Host → Text ✗ Text
+  host ↦ host.home ▷ (Some home ↦ home; None ✗ "Forge has no home directory")
+
+under : Text × Text × Bool → Text
+  _, path, is_windows  ↦ path   when is_rooted path is_windows
+  folder, "", _        ↦ folder
+  folder, path, _      ↦ folder ⧺ "/" ⧺ path
+
+host_here : Machine × Bool → Task Host needs Naming
+  machine, is_windows ⇒
+    known  ← () @ environment
+    config ← machine ▷ (Wsl _ ↦ config_read (); Native ↦ answer "")
+    home   = variable known "HOME" ▷ (Some path ↦ Some path; None ↦ variable known "USERPROFILE")
+    ! machine ▷ (
+        Native           ↦ Host {home, is_windows, drives = None, distribution = None};
+        Wsl distribution ↦ Host {
+            home,
+            is_windows,
+            drives = Some (automount_root config),
+            distribution})
+
+config_read : 𝟙 → Task Text needs read, warned
+  () ⇒
+    found ← "/etc/wsl.conf"
+        @ read
+        ▷ (config ↦ Config config; ✗ NoFile _ ↦ Config ""; ✗ why ↦ Unread (reason why))
+    ⇒ found ▷ (Config words ↦ answer words; Unread why ↦ default_root why)
+
+Look = Config Text ⊎ Unread Text
+
+default_root : Text → Task Text needs warned
+  why ⇒
+    ← "Windows drives are looked for under the default mount root: " ⧺ why @ warned
+    ! ""
+
+from_folder : Text × Maybe Text → Text
+  path, distribution ↦ host_path (Written path False) "/work/project" (Host {
+          home = Some "/home/ada",
+          is_windows = False,
+          drives = Some "/mnt",
+          distribution})
+      ▷ (path ↦ path; ✗ why ↦ why)
+
+test from_folder from "crates/forge-runs/tests/resources/paths.rs"
+  ("D:/game/Saved/final/front.png", Some "Ubuntu")                ↦
+      "/mnt/d/game/Saved/final/front.png"
+  ("d:\\game\\Saved\\front.png", Some "Ubuntu")                   ↦ "/mnt/d/game/Saved/front.png"
+  ("file:///C:/Users/Ada/My%20Shots/a.png", Some "Ubuntu")        ↦
+      "/mnt/c/Users/Ada/My Shots/a.png"
+  ("\\\\wsl.localhost\\Ubuntu\\home\\ada\\a.png", Some "Ubuntu")  ↦ "/home/ada/a.png"
+  ("//wsl$/Ubuntu/tmp/shot.png", Some "Ubuntu")                   ↦ "/tmp/shot.png"
+  ("file://wsl.localhost/Ubuntu/tmp/shot.png", Some "Ubuntu")     ↦ "/tmp/shot.png"
+  ("//WSL.localhost/ubuntu/tmp/shot.png", Some "Ubuntu")          ↦ "/tmp/shot.png"
+  ("//wsl$/Debian/tmp/shot.png", Some "Ubuntu")                   ↦
+      "the file is in the WSL distribution Debian, which Forge does not run in"
+  ("//wsl$/Ubuntu/tmp/shot.png", None)                            ↦
+      "the file is in the WSL distribution Ubuntu, which Forge does not run in"
+  ("docs/assets/after.png", Some "Ubuntu")                        ↦
+      "/work/project/docs/assets/after.png"
+  ("file:///tmp/with%20space.png", Some "Ubuntu")                 ↦ "/tmp/with space.png"
+
+test automount_root from "crates/forge-runs/tests/resources/paths.rs"
+  ""  ↦ "/mnt"
+  "[boot]\nsystemd=true\n[automount]\nmountFsTab=false\n"      ↦ "/mnt"
+  "[interop]\nroot = /wrong\n[automount]\nroot = /windows/\n"  ↦ "/windows/"
+
+shown_in : Text → Text
+  markdown ↦ join (map (sources_in markdown) key_of) " "
+
+test shown_in from "crates/forge-runs/tests/resources/paths.rs"
+  "[Frame](shots/frame.PNG#first) ![Frame](shots/frame.PNG)"                 ↦ "./shots/frame.PNG"
+  "[Listen](~/out/mix.wav) [Watch](clip.mp4?download=1)"                     ↦
+      "~/out/mix.wav ./clip.mp4"
+  "[Code](src/lib.rs) [Web](https://example.org/movie.mp4) `[E](not.gif)`"   ↦ ""
+  "[Page](https://example.org/?q=cover.png) [Unsafe](javascript:cover.png)"  ↦ ""
+  "```artisan-audio\n{ \"tracks\": [{ \"src\": \"out/a.wav\" }] }\n```"      ↦ "./out/a.wav"
+  "```json\n{ \"src\": \"not-shown.png\" }\n```"                             ↦ ""
+  "```artisan-model\n{ \"src\": \"broken.obj\"\n```"                         ↦ ""

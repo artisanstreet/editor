@@ -1,0 +1,146 @@
+gives Hub ⊎, Chore ⊎, Order ⊎, Command ⊎, Outcome ⊎, Naming, Answered ⊎, answered_by, fresh_id,
+    rung, chore_given, ordered, admission, live_view, is_stopping, live_told
+
+use std/data/array (folded)
+use std/format/json (Json)
+use std/id/uuid (show_uuid, uuid_v7)
+use std/number/random (xoshiro)
+use std/system/entropy
+use api/engine (EngineId)
+use api/failure (Failure)
+use api/message (SendMessage, ThreadChange)
+use api/thread as threads
+use api/thread (Queued, StoredItem, Thread)
+use content (Content)
+use fleet/door (Fleet, reply_in)
+use reply (Given)
+use runs/agents/info (AgentInfo, Child, Destination, View, Wish)
+use runs/agents/watch (Watch)
+use runs/desk as desks
+use runs/desk (Desk, LiveView)
+use runs/door (Door, Word)
+use runs/extensions/homes (Homes)
+use runs/gate (Gate)
+use runs/gateway as gateways
+use runs/generation/peers (Generation)
+use runs/harness (Crew)
+use runs/resources as resources
+use runs/servers/reach (Reachability)
+use runs/servers/signing (Mcp)
+use runs/store (looked_up)
+use runs/turns (Phase)
+use store/live/store (Reading, Store)
+use store/records (latest_run)
+use store/sending (Acceptance)
+
+ports Naming = entropy, now
+
+admission = "admission"
+
+Command = Accept {thread : Text, message : SendMessage, acceptance : Acceptance}
+        ⊎ Enqueue {thread : Text, message : SendMessage}
+        ⊎ Respond {item : Text, reply : Given}
+        ⊎ CarryOn Text
+        ⊎ Update {thread : Text, change : ThreadChange}
+        ⊎ ClearGoal Text
+        ⊎ Cancel Text
+        ⊎ HaltHere Text
+
+Outcome = Sent StoredItem ⊎ InLine Queued ⊎ Updated (Maybe Thread) ⊎ Done ⊎ Denied Failure
+
+Order = Order {command : Command, reply : Mailbox Outcome}
+
+Answered A = Went A ⊎ Refused Failure
+
+Chore = Ordered Order
+      ⊎ AfterTurn {thread : Text, run : Text}
+      ⊎ EarlyTitle {thread : Thread, messages : List Content}
+      ⊎ SignInLost EngineId
+      ⊎ QuestionsMissed {item : StoredItem, child : Child}
+      ⊎ Spawn {
+            parent : Text,
+            wish : Wish,
+            destination : Destination,
+            told : Mailbox (Answered AgentInfo)}
+      ⊎ RemoteMoved {
+            agent : Text,
+            observation : ℤ,
+            view : View,
+            result : Maybe Text,
+            told : Mailbox (Answered Bool)}
+      ⊎ Reserving {parent : Text, granted : Mailbox (Maybe Failure), over : Mailbox 𝟙}
+      ⊎ CountHeld (Mailbox (List Text))
+      ⊎ LastChore
+
+GatewayService =
+    Service (gateways.Query (Mailbox 𝟙) (Mailbox Json)) (gateways.Reply (Mailbox 𝟙) (Mailbox Json))
+
+Hub = Hub {
+    store : Store,
+    generation : Maybe Generation,
+    fleet : Fleet,
+    data : Text,
+    cache : Text,
+    state : Text,
+    homes : Homes,
+    mcp : Mcp,
+    reach : Reachability,
+    crew : Crew,
+    gateway : GatewayService,
+    desk : Desk,
+    resources : resources.Desk,
+    gate : Gate,
+    watch : Watch,
+    chores : Mailbox Chore,
+    dispatch : Mailbox 𝟙,
+    daemon : Mailbox 𝟙,
+    closing : Mailbox 𝟙}
+
+fresh_id : 𝟙 → Task Text needs Naming
+  () ⇒
+    seed ← 32 @ entropy
+    at   ← () @ now
+    ! uuid_v7 at (xoshiro (folded seed 0 (n, byte ↦ n * 256 + byte))) ▷ (
+        (id, _) ↦ show_uuid id;
+        ✗ _     ↦ "")
+
+rung : Hub → Task 𝟙
+  hub ⇒ ⇒ post hub.dispatch ()
+
+chore_given : Hub × Chore → Task 𝟙
+  hub, chore ⇒ ⇒ post hub.chores chore
+
+ordered : Hub × Command → Task Outcome
+  hub, command ⇒
+    reply ← mailbox ()
+    ← post hub.chores (Ordered (Order command reply))
+    ⇒ reply_in reply
+
+answered_by : ∀ A. Hub × (Mailbox (Answered A) → Chore) → Task A ✗ Failure
+  hub, chore ⇒
+    box   ← mailbox ()
+    ← post hub.chores (chore box)
+    told  ← reply_in box
+    found = told ▷ (Went found ↦ found; Refused why ✗ why)
+    ! found
+
+live_view : Hub × Text → Task (Maybe LiveView)
+  hub, thread ⇒
+    told ← desks.asked hub.desk (desks.Viewing thread)
+    ! told ▷ (desks.Seen view ↦ view; _ ↦ None)
+
+live_told : LiveView × Word → Task 𝟙
+  LiveView {door = Door box}, word ⇒ ⇒ post box word
+
+is_stopping : Hub × Text → Task Bool ✗ Failure needs Reading
+  hub, thread ⇒
+    view ← live_view hub thread
+    ⇒ view ▷ (Some live ↦ just (live.phase ≠ Working); None ↦ was_cancelled hub thread)
+
+just : Bool → Task Bool ✗ Failure
+  state ⇒ ! state
+
+was_cancelled : Hub × Text → Task Bool ✗ Failure needs Reading
+  hub, thread ⇒
+    latest ← looked_up hub.store ("read the latest run of thread " ⧺ thread) thread latest_run
+    ! latest ▷ (Some run ↦ run.status = threads.Cancelled; None ↦ False)

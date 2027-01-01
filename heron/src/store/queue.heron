@@ -2,11 +2,11 @@ gives Queueing ⊎, message_queued, queued_removed, queued_changed, queued_messa
     has_waiting_turn, continue_reason, has_runnable_input
 
 use std/data/list (any, find_first)
-use std/database/sqlite (Plan, checked_query)
+use std/database/sqlite (checked_query)
 use sqlite (DbError, SQLite)
 use api/failure (Failure, bad_request, conflicting, not_found)
 use api/message (QueuedChange, SendMessage, message_from, message_json, queued_of)
-use api/thread (Continuation, Queued, StoredItem, Thread, continuation_named, is_live)
+use api/thread (Continuation, Queued, Thread, continuation_named, is_live)
 use content (Content)
 use item as items
 use json (written)
@@ -17,8 +17,7 @@ use store/ledger (input_answered)
 use store/records (found_body, found_thread, latest_run, needed_thread, thread_written)
 use store/recording (new_item, item_begun)
 use store/rows (BodyRow, FoundRow, ReasonRow, ThreadRow)
-use store/sending (
-    Acceptance, Accepted, command_accepted, draft_kept, message_sent, plain_acceptance)
+use store/sending (Accepted, command_accepted, draft_kept, message_sent, plain_acceptance)
 use store/threads (checked_config)
 use store/tx (Halt, Tx, allowed, as_it_is, done, first_of, given_back, granted, halted, unless)
 use "store/tables.sql" as tables

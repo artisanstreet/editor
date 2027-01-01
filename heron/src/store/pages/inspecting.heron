@@ -1,7 +1,7 @@
 gives inspector, thread_with_goal
 
 use std/data/list (every, take, try_map)
-use std/database/sqlite (Plan, checked_query)
+use std/database/sqlite (checked_query)
 use sqlite (DbError, SQLite)
 use std/text/text (characters, from_characters)
 use api/change (EditTotals)
@@ -9,7 +9,7 @@ use api/failure (Failure, internal)
 use api/inspector (
     Control, GoalState, InspectorAgent, InspectorSummary, InspectorTerminal, InspectorWorkflow,
     OutlineEntry, Questionnaire, ThreadGoal, agent_from, control_from, goal_state)
-use api/thread (Config, Thread, thread_styles)
+use api/thread (Thread, thread_styles)
 use content (Content, Rows)
 use item (PlanStep, StepStatus)
 use names (fallback_name)

@@ -1,0 +1,239 @@
+gives Starting, Opening ⊎, Started ⊎, Unstarted ⊎, opened
+
+use sqlite (DbError, SQLite)
+use std/system/file (file_facts)
+use api/failure (Failure, internal)
+use api/seat (Seat)
+use api/thread (Continuation, Run, RunStatus, StoredItem, Thread)
+use event (no_usage)
+use fleet/seating (account_in)
+use fleet/tending (looked_at)
+use item (Kind)
+use runs/daemon/context (reusable)
+use runs/daemon/route (Route, Routing, conversation_route, refusal_failure)
+use runs/desk as desks
+use runs/hub (Hub)
+use runs/run/carrying (carried_usage, continue_prompt)
+use runs/seats (Occupancy, seat_for, seat_kept)
+use runs/session (resumable)
+use runs/store (looked_up, saved)
+use store/live/blobs (images_size, most_image_bytes)
+use store/live/store (Reading, Store, Writing)
+use store/pauses (continue_taken)
+use store/turns (
+    Carried, LaunchRun, PendingInputs, PendingTurn, batch_of, cancelled_kinds, carried_items,
+    launch_history, pending_turn, run_claimed)
+use store/tx (Halt, Tx)
+
+ports Starting = Routing, file_facts
+
+Started = Started {
+    thread : Thread,
+    run : Run,
+    pending : List StoredItem,
+    route : Maybe Route,
+    previous : Maybe Run,
+    session : Maybe Text,
+    prompt : Maybe Text,
+    carried : List Carried}
+
+Unstarted = Unstarted {run : Run, attempted : List Text, why : Failure}
+
+Opening = NoTurn ⊎ Began Started ⊎ Fell Unstarted
+
+Turn = Turn {
+    thread : Thread,
+    pending : List StoredItem,
+    cutoff : ℤ,
+    continuation : Maybe Continuation}
+
+Attempt A = Made A ⊎ Failed Failure
+
+Bound = Bound {previous : Maybe Run, parent : Maybe Run}
+
+opened : Hub × Text × Text → Task Opening ✗ Failure needs Starting
+  hub, id, run ⇒
+    pending ← saved hub.store ("read the pending turn of thread " ⧺ id) id pending_turn
+    ⇒ pending ▷ (
+        Idle                     ↦ no_turn ();
+        ThreadGone               ↦ gone id;
+        Continuing thread reason ↦ turn_opened hub (Turn thread [] 0 (Some reason)) run;
+        Messages thread inputs   ↦ messages_opened hub thread inputs run)
+
+no_turn : 𝟙 → Task Opening ✗ Failure
+  () ⇒ ! NoTurn
+
+gone : Text → Task Opening ✗ Failure
+  thread ⇒ ✗ internal ("thread " ⧺ thread ⧺ " was removed before its run started")
+
+fell : Run × Turn × Failure → Task Opening ✗ Failure
+  run, turn, why ⇒ ! Fell (Unstarted run (map turn.pending (item ↦ item.id)) why)
+
+messages_opened : Hub × Thread × PendingInputs × Text → Task Opening ✗ Failure needs Starting
+  hub, thread, inputs, run ⇒
+    fitting ← within_images hub.store inputs.items 0
+    batch   = batch_of fitting
+    ⇒ turn_opened hub (Turn thread batch.items batch.cutoff None) run
+
+images_of : Kind → List Text
+  UserMessage {images}  ↦ images
+  _                     ↦ []
+
+within_images : Store × List StoredItem × ℤ → Task (List StoredItem) needs file_facts
+  store, item ∷ rest, 0 ⇒
+    size  ← images_size store (images_of item.kind)
+    later ← within_images store rest (size + 1)
+    ! item ∷ later
+  store, item ∷ rest, sum ⇒
+    size ← images_size store (images_of item.kind)
+    ⇒ sum - 1 + size > most_image_bytes ▷ (
+        True  ↦ answer [];
+        False ↦ with_later store item rest (sum + size))
+  _, [], _ ⇒ ! []
+
+with_later : Store × StoredItem × List StoredItem × ℤ → Task (List StoredItem) needs file_facts
+  store, item, rest, sum ⇒
+    later ← within_images store rest sum
+    ! item ∷ later
+
+run_of : Turn × Text × ℤ → Run
+  turn, id, now ↦ Run {
+      config = Some turn.thread.config,
+      id,
+      thread_id = turn.thread.id,
+      engine = turn.thread.config.engine,
+      model = turn.thread.config.model,
+      input_cutoff = turn.cutoff,
+      status = Running,
+      usage = no_usage,
+      session_id = None,
+      error = None,
+      seq = 0,
+      started_at = now,
+      ended_at = None,
+      continuation = turn.continuation,
+      seat = Primary}
+
+turn_opened : Hub × Turn × Text → Task Opening ✗ Failure needs Starting
+  hub, turn, run ⇒
+    found ← conversation_route hub turn.thread run turn.pending ▷ (
+        route ↦ Made route;
+        ✗ why ↦ Failed (refusal_failure why))
+    ⇒ found ▷ (
+        Made route ↦ routed hub (with_route turn route) route run;
+        Failed why ↦ fell_now turn run why)
+
+fell_now : Turn × Text × Failure → Task Opening ✗ Failure needs now
+  turn, run, why ⇒
+    at ← () @ now
+    ⇒ fell (run_of turn run at) turn why
+
+with_route : Turn × Maybe Route → Turn
+  turn, Some route  ↦ turn {thread = turn.thread {config = route.selection.config}}
+  turn, None        ↦ turn
+
+is_parked : Hub × Text → Task Bool
+  hub, thread ⇒
+    told ← desks.asked hub.desk (desks.Lodging thread)
+    ! told ▷ (desks.LodgesAt (Some _) ↦ True; _ ↦ False)
+
+routed : Hub × Turn × Maybe Route × Text → Task Opening ✗ Failure needs Starting
+  hub, turn, route, run ⇒
+    has_session ← is_parked hub turn.thread.id
+    ⇒ turn.continuation = Some Background ∧ ¬ has_session ▷ (
+        True  ↦ wake_dropped hub turn.thread.id;
+        False ↦ launched hub turn route run has_session)
+
+wake_dropped : Hub × Text → Task Opening ✗ Failure needs Writing
+  hub, thread ⇒
+    ← saved hub.store ("drop the wake of thread " ⧺ thread) thread wake_taken
+    ! NoTurn
+
+wake_taken : Tx × Text → Task (Tx × 𝟙) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread ⇒
+    (tx, _) ← continue_taken tx thread
+    ! (tx, ())
+
+launched : Hub × Turn × Maybe Route × Text × Bool → Task Opening ✗ Failure needs Starting
+  hub, turn, route, id, has_session ⇒
+    thread  = turn.thread
+    ← desks.told_only hub.desk (desks.Driving thread.id thread.config.engine)
+    carried ←
+        looked_up hub.store ("read the open work of thread " ⧺ thread.id) thread.id carried_items
+    at      ← () @ now
+    run     = run_of turn id at
+    found   ← history_of hub thread ▷ (found ↦ Made found; ✗ why ↦ Failed why)
+    ⇒ found ▷ (
+        Failed why ↦ fell run turn why;
+        Made bound ↦ claimed hub turn route run bound carried has_session)
+
+history_of : Hub × Thread → Task Bound ✗ Failure needs Reading
+  hub, thread ⇒
+    found ← looked_up hub.store ("read the last run of thread " ⧺ thread.id)
+        (thread.id, thread.parent_thread_id) launch_history
+    ! found ▷ (
+        Some (Previous run) ↦ Bound (Some run) None;
+        Some (Parent run)   ↦ Bound None (Some run);
+        None                ↦ Bound None None)
+
+seat_chosen : Hub × Turn × Maybe Route × Bound × Bool × ℤ → Task Seat
+  hub, turn, route, bound, has_session, now ⇒
+    bay ← looked_at hub.fleet turn.thread.config.engine
+    ! (turn.continuation = Some Background, route) ▷ (
+        (True, _)           ↦ seat_kept bay bound.previous;
+        (False, Some route) ↦ route.selection.seat;
+        (False, None)       ↦ seat_for bay
+            (bound.previous ▷ (Some run ↦ Some run; None ↦ bound.parent))
+            (has_session ▷ (True ↦ Parked; False ↦ Vacant)) now)
+
+compatible : Turn × Maybe Route × Run × Maybe Run → Maybe Run
+  turn, route, run, previous ↦ (turn.continuation = Some Background, route, previous) ▷ (
+      (False, Some route, Some before) ↦ reusable before run route.reset run.started_at ▷ (
+          True  ↦ Some before;
+          False ↦ None);
+      _                                ↦ previous)
+
+claimed : Hub × Turn × Maybe Route × Run × Bound × List Carried × Bool → Task Opening ✗ Failure
+    needs Starting
+  hub, turn, route, run, bound, carried, has_session ⇒
+    seat    ← seat_chosen hub turn route bound has_session run.started_at
+    run     = run {seat}
+    session = resumable run.engine (compatible turn route run bound.previous)
+    run     = run {
+        usage = carried_usage (session ▷ (Some _ ↦ bound.previous; None ↦ None)) turn.thread.config,
+        session_id = session}
+    found   ← begun hub run turn bound ▷ (found ↦ Made found; ✗ why ↦ Failed why)
+    ⇒ found ▷ (
+        Failed why                ↦ fell run turn why;
+        Made None                 ↦ no_turn ();
+        Made (Some (run, prompt)) ↦ began (Started {
+            thread = turn.thread,
+            run,
+            pending = turn.pending,
+            route,
+            previous = bound.previous,
+            session,
+            prompt,
+            carried}))
+
+began : Started → Task Opening ✗ Failure
+  started ⇒ ! Began started
+
+begun : Hub × Run × Turn × Bound → Task (Maybe (Run × Maybe Text)) ✗ Failure needs Starting
+  hub, run, turn, bound ⇒
+    prompt ← prompted hub run turn.continuation bound.previous
+    bay    ← looked_at hub.fleet run.engine
+    found  ← saved hub.store ("start run " ⧺ run.id) (run, account_in bay run.seat) run_taken
+    ! found ▷ (Some run ↦ Some (run, prompt); None ↦ None)
+
+run_taken : Tx × (Run × Maybe Text) → Task (Tx × Maybe Run) ✗ DbError ⊎ Halt needs SQLite
+  tx, (run, account) ⇒ ⇒ run_claimed tx run account
+
+prompted : Hub × Run × Maybe Continuation × Maybe Run → Task (Maybe Text) ✗ Failure needs Reading
+  _, _, None, _                         ⇒ ! None
+  _, _, Some Background, _              ⇒ ! None
+  _, _, Some reason, None               ⇒ ! Some (continue_prompt reason False [])
+  hub, run, Some reason, Some previous  ⇒
+    kinds ← looked_up hub.store ("read the work that run " ⧺ previous.id ⧺ " lost") previous.id
+        cancelled_kinds
+    ! Some (continue_prompt reason (previous.seat ≠ run.seat) kinds)

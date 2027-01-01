@@ -1,0 +1,33 @@
+gives board_seen, board_edited, board_noted
+
+use sqlite (DbError, SQLite)
+use api/failure (Failure)
+use daemon/board (Board)
+use runs/store (looked_up, saved)
+use store/ledger (board_known, board_saved)
+use store/live/store (Reading, Store, Writing)
+use store/tx (Halt, Tx, as_it_is)
+
+board_seen : Store → Task Board ✗ Failure needs Reading
+  store ⇒ ⇒ looked_up store "read the assistant's board" () stored_board
+
+stored_board : Tx × 𝟙 → Task (Tx × Board) ✗ DbError ⊎ Halt needs SQLite
+  tx, _ ⇒
+    (tx, held) ← board_known tx
+    (board, _) = held
+    ! (tx, board)
+
+board_edited : ∀ A. Store × (Board → Board × A) → Task A ✗ Failure needs Writing
+  store, change ⇒ ⇒ saved store "update the assistant's board" change edited
+
+edited : ∀ A. Tx × (Board → Board × A) → Task (Tx × A) ✗ DbError ⊎ Halt needs SQLite
+  tx, change ⇒
+    (tx, held)     ← board_known tx
+    (board, known) = held
+    (fresh, found) = change board
+    chosen         = fresh = board ▷ (True ↦ as_it_is tx; False ↦ board_saved tx fresh known)
+    tx             ← chosen
+    ! (tx, found)
+
+board_noted : Store × (Board → Board) → Task 𝟙 ✗ Failure needs Writing
+  store, change ⇒ ⇒ board_edited store (board ↦ (change board, ()))

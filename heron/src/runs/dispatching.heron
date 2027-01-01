@@ -1,0 +1,145 @@
+gives Dispatching, user_input, dispatched, dispatched_or_kept, sender_line, has_mention_start
+
+use sqlite (DbError, SQLite)
+use std/system/file (file_facts)
+use std/text/text (characters)
+use api/engine (EngineId, display_name)
+use api/failure (Failure, bad_request, internal)
+use api/message (Steer)
+use api/thread (StoredItem)
+use content (Content)
+use customise/mentions (with_skill_mentions, with_thread_mentions)
+use engine/command (native_text)
+use item (Kind, Sender)
+use runs/desk as desks
+use runs/door (Word)
+use runs/extensions/skills (Skilled, skills_on)
+use runs/hub (Hub, live_told, live_view, rung)
+use runs/images (Arrival)
+use runs/store (looked_up)
+use store/content (body_of)
+use store/live/blobs (input_images)
+use store/live/store (Reading)
+use store/lookups (thread_titles)
+use store/recording (is_daemon_id)
+use store/sending (Accepted)
+use store/tx (Halt, Tx)
+use text/spacing (is_space)
+use trouble (warned)
+
+ports Dispatching = Reading, Skilled, file_facts, warned
+
+sender_line : Sender → Text
+  sender ↦ "[A " ⧺ display_name sender.engine ⧺ " agent in the Artisan thread" ⧺ title ⧺ place
+      ⧺ " sent this message, not the user.]"
+      where title = sender.title ▷ (Some title ↦ " \"" ⧺ title ⧺ "\""; None ↦ ""),
+            place = sender.machine ▷ (
+                None         ↦ " (" ⧺ sender.thread ⧺ ")";
+                Some machine ↦ " on " ⧺ machine.label ⧺ " (artisan://thread/" ⧺ machine.id ⧺ "/"
+                    ⧺ sender.thread ⧺ ")")
+
+has_mention_start : Text × Char → Bool
+  words, sigil ↦ starts_in (characters words) sigil True
+
+starts_in : List Char × Char × Bool → Bool
+  one ∷ next ∷ rest, sigil, is_open  ↦
+      (is_open ∧ one = sigil ∧ ¬ is_space next) ∨ starts_in (next ∷ rest) sigil (is_space one)
+  _, _, _                            ↦ False
+
+test has_mention_start from "crates/forge-runs/src/lib.rs"
+  ("use $pdf", '$')    ↦ True
+  ("$pdf", '$')        ↦ True
+  ("costs 5$", '$')    ↦ False
+  ("a $ b", '$')       ↦ False
+  ("me@example", '@')  ↦ False
+
+whole_text : Tx × Content → Task (Tx × Text) ✗ DbError ⊎ Halt needs SQLite
+  tx, content ⇒ ⇒ body_of tx content
+
+user_input : Hub × StoredItem × EngineId × Maybe Text → Task Arrival ✗ Failure needs Dispatching
+  hub, item, engine, parent ⇒ ⇒ item.kind ▷ (
+      UserMessage text images _ _ sender ↦ worded hub item engine parent text images sender;
+      _ ↦ not_input item)
+
+not_input : StoredItem → Task Arrival ✗ Failure
+  item ⇒ ✗ internal ("input " ⧺ item.id ⧺ " of thread " ⧺ item.thread_id ⧺ " is not a user message")
+
+worded : Hub × StoredItem × EngineId × Maybe Text × Content × List Text × Maybe Sender
+    → Task Arrival ✗ Failure needs Dispatching
+  hub, item, engine, parent, text, images, sender ⇒
+    words  ← looked_up hub.store ("read the text of message " ⧺ item.id) text whole_text
+    words  = headed item engine parent sender words
+    words  ← with_skills hub item engine words
+    words  ← with_threads hub item words
+    stored ← input_images hub.store images
+    ! Arrival item.id words stored
+
+headed : StoredItem × EngineId × Maybe Text × Maybe Sender × Text → Text ✗ Failure
+  _, _, parent, Some sender, words  ↦ parent = Some sender.thread ▷ (
+      True  ↦ words;
+      False ↦ sender_line sender ⧺ "\n\n" ⧺ words)
+  item, _, _, None, words           ↦ native_text words ▷ (
+      words ↦ words;
+      ✗ why ✗ bad_request ("message " ⧺ item.id ⧺ " holds a command that cannot run: " ⧺ why))
+
+with_skills : Hub × StoredItem × EngineId × Text → Task Text needs Dispatching
+  hub, item, engine, words ⇒ ⇒ engine ≠ Codex ∧ has_mention_start words '$' ▷ (
+      True  ↦ skills_told hub item engine words;
+      False ↦ answer words)
+
+Look A = Known A ⊎ Unknown Failure
+
+noted_or : ∀ A. Look A × A × Text → Task A needs warned
+  Known found, _, _         ⇒ ! found
+  Unknown why, other, step  ⇒
+    ← step ⧺ ": " ⧺ why.words @ warned
+    ! other
+
+skills_told : Hub × StoredItem × EngineId × Text → Task Text needs Dispatching
+  hub, item, engine, words ⇒
+    found  ← skills_on hub.homes ▷ (found ↦ Known found; ✗ why ↦ Unknown why)
+    skills ← noted_or found [] ("list the skills for the mentions of message " ⧺ item.id)
+    ! with_skill_mentions engine words (map skills (skill ↦ skill.name))
+
+with_threads : Hub × StoredItem × Text → Task Text needs Dispatching
+  hub, item, words ⇒ ⇒ has_mention_start words '@' ▷ (
+      True  ↦ threads_told hub item words;
+      False ↦ answer words)
+
+threads_told : Hub × StoredItem × Text → Task Text needs Dispatching
+  hub, item, words ⇒
+    found   ← looked_up hub.store "read the thread titles" (Some words) thread_titles ▷ (
+        found ↦ Known found;
+        ✗ why ↦ Unknown why)
+    threads ← noted_or found [] ("list the threads for the mentions of message " ⧺ item.id)
+    ! with_thread_mentions words threads
+
+dispatched : Hub × Text × Accepted × Steer × Maybe Text → Task 𝟙 ✗ Failure needs Dispatching
+  hub, thread, accepted, steer, parent ⇒
+    view ← live_view hub thread
+    ⇒ (view, is_daemon_id thread) ▷ (
+        (Some live, False) ↦ steered hub live accepted steer parent;
+        _                  ↦ left_waiting hub thread)
+
+steered : Hub × desks.LiveView × Accepted × Steer × Maybe Text → Task 𝟙 ✗ Failure needs Dispatching
+  hub, live, accepted, steer, parent ⇒
+    engine  = live.engine ▷ (Some engine ↦ engine; None ↦ accepted.engine)
+    arrival ← user_input hub accepted.item engine parent
+    ⇒ live_told live (Steered {arrival, is_urgent = steer = Interrupt})
+
+left_waiting : Hub × Text → Task 𝟙 ✗ Failure
+  hub, thread ⇒
+    ← desks.told_only hub.desk (desks.Undeferring thread)
+    ⇒ rung hub
+
+dispatched_or_kept : Hub × Text × Accepted × Steer × Maybe Text → Task 𝟙 needs Dispatching
+  hub, thread, accepted, steer, parent ⇒
+    sent ← dispatched hub thread accepted steer parent ▷ (_ ↦ Known (); ✗ why ↦ Unknown why)
+    ← noted_or sent ()
+        ("hand message " ⧺ accepted.item.id ⧺ " of thread " ⧺ thread
+            ⧺ " to the live run; it waits for the next turn")
+    ⇒ rung_again hub sent
+
+rung_again : Hub × Look 𝟙 → Task 𝟙
+  hub, Unknown _  ⇒ ⇒ rung hub
+  _, Known _      ⇒ ! ()

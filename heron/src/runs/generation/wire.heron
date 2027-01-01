@@ -1,0 +1,99 @@
+gives changes_in, changes_json, Control ⊎, Reply ⊎, control_from, protocol, control_name,
+    control_json, reply_json, reply_in
+
+use std/data/list (find_first)
+use std/format/json (Json)
+use api/change (Change, change_styles)
+use api/failure (ErrorCode, Failure, bad_request, error_code_name, internal)
+use api/message (SendMessage, Steer, ThreadChange, message_styles)
+
+use json (at, text_at, written)
+use store/sending (Acceptance)
+use wire
+
+protocol = 2
+
+Control = Health
+        ⊎ Activate
+        ⊎ Drain
+        ⊎ Retire
+        ⊎ Stop
+        ⊎ Accept {thread : Text, message : SendMessage, acceptance : Acceptance}
+        ⊎ Queue {thread : Text, message : SendMessage}
+        ⊎ Answer {item : Text, answer : Json}
+        ⊎ Cancel {thread : Text}
+        ⊎ Continue {thread : Text}
+        ⊎ Update {thread : Text, update : ThreadChange}
+        ⊎ ClearGoal {thread : Text}
+        ⊎ EditorReply {id : Text, reply : Json}
+        ⊎ Snapshot
+
+control_styles : Text → Style
+  "Control"     ↦ (tagged_by "command") {is_strict = True}
+  "Acceptance"  ↦ plain_style {
+      names = [("remembers_config", "remember_config")],
+      kept = ["title", "from_agent", "sender"]}
+  name          ↦ message_styles name
+
+control_json : Control → Json
+  control ↦ encoded control shape control_styles
+
+control_from : Json → Control ✗ Failure
+  value ↦ decoded value shape control_styles
+      ▷ (✗ Unfit path why ✗ bad_request
+          ("decode a control command: " ⧺ why ⧺ (path ▷ ([] ↦ ""; _ ↦ " at " ⧺ join path "."))))
+
+control_name : Control → Text
+  control ↦ text_at (control_json control) "command" ▷ (Some name ↦ name; None ↦ "")
+
+Reply = Went Json ⊎ Failing Failure
+
+reply_json : Reply → Json
+  Went value   ↦ Obj [("status", Str "ok"), ("value", value)]
+  Failing why  ↦ Obj [
+      ("status", Str "error"),
+      (
+          "value",
+          Obj [
+              ("class", Str (error_code_name (remote_code why.code))),
+              ("message", Str why.words)])]
+
+remote_code : ErrorCode → ErrorCode
+  NotFound    ↦ NotFound
+  BadRequest  ↦ BadRequest
+  Conflict    ↦ Conflict
+  _           ↦ Internal
+
+reply_in : Json → Json ✗ Failure
+  value ↦ text_at value "status" ▷ (
+      Some "ok"    ↦ at value "value";
+      Some "error" ✗ remote_failure (at value "value");
+      _            ✗ internal "a generation answered with an unknown reply")
+
+remote_failure : Json → Failure
+  Str words  ↦ internal words
+  value      ↦ Failure (text_at value "class" ▷ (Some name ↦ code_named name; None ↦ Internal))
+      (text_at value "message" ▷ (Some words ↦ words; None ↦ "the generation gave no reason"))
+
+code_named : Text → ErrorCode
+  name ↦ find_first [NotFound, BadRequest, Conflict] (code ↦ error_code_name code = name) ▷ (
+      Some code ↦ code;
+      None      ↦ Internal)
+
+same_control : Control → Bool
+  control ↦ written (control_json (control_from (control_json control) ▷ (✗ _ ↦ Health)))
+      = written (control_json control)
+
+test same_control from "crates/forge-runs/src/runtime/mod.rs"
+  Drain  ↦ True
+  Accept "t" (SendMessage "m" "Hi" [] None None Interrupt)
+      (Acceptance (Some "Hi") True None None)                ↦ True
+  Update "t" (ThreadChange (Some "New") None None (Some 4))  ↦ True
+  EditorReply "c" (Obj [("ok", Null)])                       ↦ True
+
+changes_json : List Change → Json
+  changes ↦ Arr (map changes (change ↦ encoded change shape change_styles))
+
+changes_in : Json → List Change ✗ Failure
+  value ↦ decoded value shape change_styles
+      ▷ (✗ Unfit _ why ✗ internal ("read a generation's live text: " ⧺ why))

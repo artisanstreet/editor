@@ -1,8 +1,8 @@
 gives grepped, matching_lines, Pattern
 
-use std/data/list (drop, last, take)
+use std/data/list (last, take)
 use std/database/sqlite (Plan, checked_query)
-use std/number/integer (larger, smaller, whole)
+use std/number/integer (larger, whole)
 use std/text/regex as regex
 use std/text/text as t (holds, lines, split, without_start)
 use sqlite (DbError, SQLite)

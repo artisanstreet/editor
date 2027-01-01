@@ -4,9 +4,9 @@ use std/system/file (Kind, file_facts, rename)
 use store/kept/ahead (ahead_discarded)
 use store/kept/copying (Copying, backed_up, log_folded, set_aside, version_at)
 use store/kept/files (
-    KeptFile, attempt_begun, attempt_ended, attempted_from, companions_removed, discarded,
-    kept_files, notice_held, pruned, unfinished_removed)
-use store/kept/naming (Kept, aside_path, backup_path, newest_at_most)
+    attempt_begun, attempt_ended, attempted_from, companions_removed, discarded, kept_files,
+    notice_held, pruned, unfinished_removed)
+use store/kept/naming (aside_path, backup_path, newest_at_most)
 use store/rollbacks (Rollback)
 use trouble (reason, warned)
 

@@ -1,0 +1,253 @@
+gives Dispatching, dispatched_runs
+
+use std/number/integer (larger, smaller)
+use std/system/file (OpenFile, close_file)
+use sqlite (DbError, SQLite)
+use api/failure (Failure, internal)
+use api/thread as threads
+use files/lock (Locking)
+use runs/agents/settling (attention)
+use runs/agents/watch as watch
+use runs/desk as desks
+use runs/door (Door, Word)
+use runs/gate (entered, left)
+use runs/generation/peers (foreign_threads, is_accepting)
+use runs/hub (Chore, Hub, admission, chore_given, fresh_id, rung)
+use runs/maintenance (work_started)
+use runs/parking (Wake, wake)
+use runs/run/driving (Driven, Driving, broken_off, driven)
+use runs/store (looked_up, saved)
+use runs/turns as turns
+use runs/turns (retry_delay)
+use store/recording (is_daemon_id)
+use store/tx (Halt, Tx)
+use store/turns (Settlement, next_parked, pending_threads, run_closed)
+use trouble (warned)
+
+ports Dispatching = Driving, Locking, sleep
+
+Pace = Pace {unclaimed_at : Maybe ℤ, failures : ℤ, is_first : Bool}
+
+longest_rest = 600000
+
+dispatched_runs : Hub → Task 𝟙 needs Dispatching
+  hub ⇒ ⇒ turning hub (Pace None 0 True) []
+
+Rest = Rest {wait : ℤ, is_readable : Bool}
+
+turning : Hub × Pace × List (Running 𝟙) → Task 𝟙 needs Dispatching
+  hub, pace, runs ⇒
+    rest    ← resting hub pace
+    _       ← letters_within hub.dispatch rest.wait
+    closing ← is_closing hub
+    ⇒ closing ▷ (True ↦ each_ended runs; False ↦ passing hub pace rest runs)
+
+is_closing : Hub → Task Bool
+  hub ⇒
+    told ← desks.asked hub.desk desks.IsClosing
+    ! told ▷ (desks.Yes state ↦ state; _ ↦ False)
+
+each_ended : List (Running 𝟙) → Task 𝟙
+  []          ⇒ ! ()
+  run ∷ rest  ⇒
+    ← wait run ▷ (✗ Fault _ ↦ ())
+    ⇒ each_ended rest
+
+Look A = Known A ⊎ Unknown Failure
+
+resting : Hub × Pace → Task Rest needs Dispatching
+  _, Pace {is_first = True}  ⇒ ! Rest 0 True
+  hub, pace                  ⇒
+    now      ← () @ now
+    parked   ← looked_up hub.store "read when the next parked thread is due" () parked_due ▷ (
+        due   ↦ Known due;
+        ✗ why ↦ Unknown why)
+    ← parked ▷ (Unknown why ↦ why.words @ warned; Known _ ↦ answer ())
+    deferred ← desks.asked hub.desk (desks.Deferring now)
+    due      = deferred ▷ (desks.Deferred _ due ↦ due; _ ↦ None)
+    until    = parked ▷ (
+        Known due ↦ wake due now pace.unclaimed_at ▷ (After wait ↦ wait; Never ↦ longest_rest);
+        Unknown _ ↦ retry_delay pace.failures)
+    retry    = pace.failures = 0 ▷ (True ↦ longest_rest; False ↦ retry_delay pace.failures)
+    waits    = [until, retry, due ▷ (Some at ↦ larger 0 (at - now); None ↦ longest_rest)]
+    ! Rest (fold waits longest_rest smaller) (parked ▷ (Known _ ↦ True; Unknown _ ↦ False))
+
+parked_due : Tx × 𝟙 → Task (Tx × Maybe ℤ) ✗ DbError ⊎ Halt needs SQLite
+  tx, _ ⇒ ⇒ next_parked tx
+
+passing : Hub × Pace × Rest × List (Running 𝟙) → Task 𝟙 needs Dispatching
+  hub, pace, rest, runs ⇒
+    is_settled ← unsettled_saved hub
+    now        ← () @ now
+    runs       ← still_going runs
+    claimed    ← claiming hub (Claimed [] (Some now) True)
+    has_failed = ¬ (rest.is_readable ∧ is_settled ∧ claimed.went_well)
+    ⇒ turning hub
+        (Pace claimed.unclaimed_at (has_failed ▷ (True ↦ pace.failures + 1; False ↦ 0)) False)
+        (claimed.runs ⧺ runs)
+
+still_going : List (Running 𝟙) → Task (List (Running 𝟙))
+  []          ⇒ ! []
+  run ∷ rest  ⇒
+    is_over ← ended_within run 0
+    later   ← still_going rest
+    ! is_over ▷ (True ↦ later; False ↦ run ∷ later)
+
+Claimed = Claimed {runs : List (Running 𝟙), unclaimed_at : Maybe ℤ, went_well : Bool}
+
+claiming : Hub × Claimed → Task Claimed needs Dispatching
+  hub, claimed ⇒
+    ← entered hub.gate admission
+    found ← claimed_next hub
+    ← left hub.gate admission
+    ⇒ found ▷ (
+        Found run has_more ↦ has_more ▷ (
+            True  ↦ claiming hub (with_run claimed run);
+            False ↦ answer (with_run claimed run));
+        NothingWaits       ↦ answer claimed;
+        NotNow             ↦ answer (claimed {went_well = False, unclaimed_at = None});
+        Trouble why        ↦ troubled claimed why)
+
+with_run : Claimed × Running 𝟙 → Claimed
+  claimed, run ↦ claimed {runs = run ∷ claimed.runs, unclaimed_at = None}
+
+troubled : Claimed × Text → Task Claimed needs warned
+  claimed, why ⇒
+    ← "start the next run: " ⧺ why @ warned
+    ! claimed {went_well = False}
+
+Next = Found {run : Running 𝟙, has_more : Bool} ⊎ NothingWaits ⊎ NotNow ⊎ Trouble Text
+
+claimed_next : Hub → Task Next needs Dispatching
+  hub ⇒
+    closing  ← is_closing hub
+    held     ← desks.asked hub.desk desks.Holding
+    at       ← () @ now
+    deferred ← desks.asked hub.desk (desks.Deferring at)
+    foreign  ← foreign_threads hub.generation
+    accepts  ← is_accepting hub.generation
+    excluded = foreign ⧺ (held ▷ (desks.Held ids ↦ ids; _ ↦ []))
+        ⧺ (deferred ▷ (desks.Deferred waiting _ ↦ waiting; _ ↦ []))
+    waiting  ←
+        looked_up hub.store "read the threads waiting for a run" (excluded, at) candidates ▷ (
+            found ↦ Known found;
+            ✗ why ↦ Unknown why)
+    ⇒ (closing ∨ ¬ accepts, waiting) ▷ (
+        (True, _)                    ↦ answer NothingWaits;
+        (_, Unknown why)             ↦ answer (Trouble why.words);
+        (_, Known [])                ↦ answer NothingWaits;
+        (_, Known (thread ∷ others)) ↦ admitted hub thread (others ≠ []))
+
+candidates : Tx × (List Text × ℤ) → Task (Tx × List Text) ✗ DbError ⊎ Halt needs SQLite
+  tx, (excluded, at) ⇒ ⇒ pending_threads tx 2 excluded at
+
+Grip = Held OpenFile ⊎ Paused ⊎ Broken Text
+
+admitted : Hub × Text × Bool → Task Next needs Dispatching
+  hub, thread, has_more ⇒
+    grip ← work_started hub.data ▷ (Some file ↦ Held file; None ↦ Paused; ✗ why ↦ Broken why)
+    ⇒ grip ▷ (
+        Held file  ↦ run_begun_for hub thread file has_more;
+        Paused     ↦ answer NotNow;
+        Broken why ↦ answer (Trouble why))
+
+run_begun_for : Hub × Text × OpenFile × Bool → Task Next needs Dispatching
+  hub, thread, file, has_more ⇒
+    run     ← fresh_id ()
+    box     ← mailbox ()
+    _       ← desks.asked hub.desk (desks.Claiming {thread, run, door = Door box})
+    running ← start (lived hub thread run box file)
+    ! Found running has_more
+
+lived : Hub × Text × Text × Mailbox Word × OpenFile → Task 𝟙 needs Dispatching
+  hub, thread, run, box, file ⇒
+    work            ← start (tried hub thread run box)
+    drove           ← wait work ▷ (✗ Fault why ↦ Fell why)
+    drove           ← drove ▷ (Fell why ↦ cut_short hub thread run why; drove ↦ answer drove)
+    (status, looks) ← drove ▷ (
+        Drove (Concluded status looks) ↦ answer (Some status, looks);
+        Drove Nothing ↦ let_end hub thread turns.EndedSettled;
+        NotDriven why ↦ let_fail hub thread run why;
+        Fell why      ↦ let_fail hub thread run (internal why))
+    ← file @ close_file ▷ (✗ _ ↦ ())
+    closing         ← is_closing hub
+    ⇒ closing ▷ (True ↦ answer (); False ↦ afterwards hub thread run status looks)
+
+Drove = Drove Driven ⊎ NotDriven Failure ⊎ Fell Text
+
+tried : Hub × Text × Text × Mailbox Word → Task Drove needs Dispatching
+  hub, thread, run, box ⇒ ⇒ driven hub thread run box ▷ (drove ↦ Drove drove; ✗ why ↦ NotDriven why)
+
+cut_short : Hub × Text × Text × Text → Task Drove needs Dispatching
+  hub, thread, run, why ⇒ ⇒ broken_off hub thread run why ▷ (
+      drove ↦ Drove drove;
+      ✗ why ↦ NotDriven why)
+
+let_end : Hub × Text × turns.Ended → Task (Maybe threads.RunStatus × Bool) needs Dispatching
+  hub, thread, ended ⇒
+    now ← () @ now
+    ← entered hub.gate admission
+    _   ← desks.asked hub.desk (desks.Ending thread ended now)
+    ← left hub.gate admission
+    ! (None, True)
+
+let_fail : Hub × Text × Text × Failure → Task (Maybe threads.RunStatus × Bool) needs Dispatching
+  hub, thread, run, why ⇒
+    ← "run " ⧺ run ⧺ " of thread " ⧺ thread ⧺ " failed: " ⧺ why.words @ warned
+    ⇒ let_end hub thread turns.EndedDeferred
+
+afterwards : Hub × Text × Text × Maybe threads.RunStatus × Bool → Task 𝟙 needs Dispatching
+  hub, thread, run, status, checks_agent ⇒
+    ← rung hub
+    ← checks_agent ▷ (
+        True  ↦ attention hub thread;
+        False ↦ watch.told_only hub.watch (watch.Moved [watch.OfThread thread]))
+    ⇒ status = Some threads.Finished ∧ ¬ is_daemon_id thread ▷ (
+        True  ↦ chore_given hub (AfterTurn {thread, run});
+        False ↦ answer ())
+
+unsettled_saved : Hub → Task Bool needs Dispatching
+  hub ⇒
+    told ← desks.asked hub.desk desks.Unsettling
+    ⇒ told ▷ (
+        desks.Settlements [] ↦ answer True;
+        desks.Settlements _  ↦ settling_again hub;
+        _                    ↦ answer True)
+
+settling_again : Hub → Task Bool needs Dispatching
+  hub ⇒
+    ← entered hub.gate admission
+    told           ← desks.asked hub.desk desks.Unsettling
+    (ended, is_ok) ← each_settled hub (told ▷ (desks.Settlements found ↦ found; _ ↦ [])) []
+    ← left hub.gate admission
+    ← each_noticed hub ended
+    ! is_ok
+
+each_settled : Hub × List Settlement × List Text → Task (List Text × Bool) needs Dispatching
+  _, [], ended                   ⇒ ! (ended, True)
+  hub, settlement ∷ rest, ended  ⇒
+    run   = settlement.run
+    found ← saved hub.store ("save the end of run " ⧺ run.id) settlement run_closed ▷ (
+        _     ↦ Known ();
+        ✗ why ↦ Unknown why)
+    ⇒ found ▷ (
+        Known _     ↦ settled_then hub run.thread_id rest ended;
+        Unknown why ↦ still_unsaved hub why rest ended)
+
+settled_then : Hub × Text × List Settlement × List Text → Task (List Text × Bool) needs Dispatching
+  hub, thread, rest, ended ⇒
+    _ ← desks.asked hub.desk (desks.Settling thread)
+    ⇒ each_settled hub rest (thread ∷ ended)
+
+still_unsaved : Hub × Failure × List Settlement × List Text → Task (List Text × Bool)
+    needs Dispatching
+  hub, why, rest, ended ⇒
+    ← why.words @ warned
+    (ended, _) ← each_settled hub rest ended
+    ! (ended, False)
+
+each_noticed : Hub × List Text → Task 𝟙 needs Dispatching
+  _, []               ⇒ ! ()
+  hub, thread ∷ rest  ⇒
+    ← attention hub thread
+    ⇒ each_noticed hub rest

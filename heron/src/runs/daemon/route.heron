@@ -1,0 +1,293 @@
+gives Route ⊎, Refusal ⊎, Owner ⊎, Routing, refusal_failure, profile_now, default_config,
+    cooled_down, accepts_reply, route_foreseen, role_route, conversation_route, retry_park
+
+use std/data/list (any)
+use sqlite (DbError, SQLite)
+use api/engine (EngineId)
+use api/failure (Failure, internal)
+use api/seat (Seat)
+use api/status (EngineStatus)
+use api/thread (Config, Continuation, Run, StoredItem, Thread, config_from)
+use daemon/board (
+    Activity, Board, Detail, cooled, is_automatic_repair, recorded, reserved, reset_after, rested)
+use daemon/profile (
+    Initiative, Profile, Role, assignment, checked_profile, initiative_in, is_background,
+    is_maintenance, is_quiet, role_label, thread_role)
+use daemon/routing (Availability, Selection, availability_words, catalog_for, routed)
+use event as events
+use fleet/bay (status_of)
+use fleet/bay as bays
+use fleet/door (Fleet, noted)
+use fleet/tending (looked_at)
+use runs/daemon/boards (board_edited, board_noted, board_seen)
+use runs/daemon/recovery as recovery
+use runs/daemon/recovery (Recovery)
+use runs/hub (Hub, Naming, fresh_id)
+use runs/store (looked_up, setting)
+use store/daemon (Preferences, preferences)
+use store/ledger (enabled_key, profile_known)
+use store/live/store (Reading, Store, Writing)
+use store/runs (Park)
+use store/settings (switch_state)
+use store/tx (Halt, Tx)
+
+ports Routing = Reading, Writing, Naming
+
+overloaded_rest = 300000
+
+signed_out_rest = 60000
+
+unknown_reset = 900000
+
+Owner = Owner {thread : Text, run : Text}
+
+Route = Route {
+    run : Text,
+    selection : Selection,
+    profile : Profile,
+    role : Role,
+    reset : ℤ,
+    revision : ℤ}
+
+Refusal = Blocked {project : Text, role : Role, why : Availability} ⊎ Broke Failure
+
+Request = Request {
+    project : Text,
+    role : Role,
+    now : ℤ,
+    needs_images : Bool,
+    is_automatic : Bool,
+    engines : List EngineStatus,
+    default : Maybe Config,
+    profile : Profile,
+    revision : ℤ}
+
+Choice = Picked Selection ⊎ Barred Availability
+
+refusal_failure : Refusal → Failure
+  Broke failure             ↦ failure
+  Blocked project role why  ↦ internal
+      (role_label role ⧺ " could not start in project " ⧺ project ⧺ ": " ⧺ availability_words why)
+
+chosen_for : Request × Board → Choice
+  request, board ↦ is_held request ▷ (True ↦ Barred Paused; False ↦ picked_from request board)
+
+is_held : Request → Bool
+  request ↦ (request.is_automatic ∨ is_maintenance request.role)
+      ∧ (request.profile.paused ∨ is_quiet request.profile request.project request.now)
+
+picked_from : Request × Board → Choice
+  request, board ↦ Picked (routed catalog (assignment request.profile request.role) request.default)
+      ▷ (✗ why ↦ Barred why)
+      where catalog = catalog_for request.engines board request.profile request.now
+                (is_background request.role) request.needs_images
+
+admitted : Request × Maybe Text × Text × Board → Board × Choice
+  request, thread, run, board ↦ chosen_for request board ▷ (
+      Barred why       ↦ (board, Barred why);
+      Picked selection ↦ (
+          noted_switch
+              (reserved board request.project request.role request.now run selection.is_metered)
+              request thread selection,
+          Picked selection))
+
+noted_switch : Board × Request × Maybe Text × Selection → Board
+  board, request, thread, selection ↦ selection.fallback ▷ (
+      None     ↦ board;
+      Some why ↦ recorded board (Activity {
+          at = request.now,
+          project = request.project,
+          role = request.role,
+          detail = Note
+              ("Using " ⧺ (selection.config.model ▷ (Some model ↦ model; None ↦ "default model"))
+                  ⧺ ". " ⧺ availability_words why),
+          thread}))
+
+requested : Hub × Text × Role × Bool × Bool → Task Request ✗ Failure needs Reading, now
+  hub, project, role, needs_images, is_automatic ⇒
+    known   ← looked_up hub.store "read the assistant's preferences" () stored_preferences
+    profile = checked_profile known.profile
+    engines ← statuses hub.fleet known.engines
+    now     ← () @ now
+    ! Request {
+        project,
+        role,
+        now,
+        needs_images,
+        is_automatic,
+        engines,
+        default = known.default_model,
+        profile,
+        revision = known.revision}
+
+stored_preferences : Tx × 𝟙 → Task (Tx × Preferences) ✗ DbError ⊎ Halt needs SQLite
+  tx, _ ⇒ ⇒ preferences tx
+
+statuses : Fleet × List EngineId → Task (List EngineStatus)
+  _, []                 ⇒ ! []
+  fleet, engine ∷ rest  ⇒
+    bay    ← looked_at fleet engine
+    others ← statuses fleet rest
+    ! status_of bay ∷ others
+
+route_foreseen : Hub × Text × Role × Bool → Task Selection ✗ Refusal needs Reading, now
+  hub, project, role, is_automatic ⇒
+    request ← requested hub project role False is_automatic ▷ (✗ why ✗ Broke why)
+    board   ← board_seen hub.store ▷ (✗ why ✗ Broke why)
+    ⇒ granted_by project role (chosen_for request board)
+
+granted_by : Text × Role × Choice → Task Selection ✗ Refusal
+  _, _, Picked selection     ⇒ ! selection
+  project, role, Barred why  ⇒ ✗ Blocked project role why
+
+role_route : Hub × Text × Role × Maybe Owner × Bool × Bool → Task Route ✗ Refusal needs Routing
+  hub, project, role, owner, needs_images, is_automatic ⇒
+    request         ← requested hub project role needs_images is_automatic ▷ (✗ why ✗ Broke why)
+    run             ← run_for owner
+    thread          = owner ▷ (Some known ↦ Some known.thread; None ↦ None)
+    settled         ← board_edited hub.store (board ↦
+            with_reset (admitted request thread run board) project)
+        ▷ (✗ why ✗ Broke why)
+    (choice, reset) = settled
+    selection       ← granted_by project role choice
+    ! Route run selection request.profile role reset request.revision
+
+with_reset : (Board × Choice) × Text → Board × (Choice × ℤ)
+  (board, choice), project ↦ (board, (choice, reset_after board project))
+
+run_for : Maybe Owner → Task Text needs Naming
+  Some owner  ⇒ ! owner.run
+  None        ⇒ ⇒ fresh_id ()
+
+brings_images : List StoredItem → Bool
+  pending ↦ any pending (item ↦ recovery.brings_images item.kind)
+
+conversation_route : Hub × Thread × Text × List StoredItem → Task (Maybe Route) ✗ Refusal
+    needs Routing
+  hub, thread, run, pending ⇒
+    ⇒ thread_role thread ▷ (
+        Some role ↦ routed_thread hub thread role run pending;
+        None      ↦ unrouted ())
+
+unrouted : 𝟙 → Task (Maybe Route) ✗ Refusal
+  _ ⇒ ! None
+
+routed_thread : Hub × Thread × Role × Text × List StoredItem → Task (Maybe Route) ✗ Refusal
+    needs Routing
+  hub, thread, role, run, pending ⇒
+    is_automatic = is_automatic_repair thread
+    may_start    ← is_automatic
+        ▷ (True ↦ may_repair hub.store thread.project_id; False ↦ allowed ())
+        ▷ (✗ why ✗ Broke why)
+    ← unless_barred may_start thread.project_id role
+    route        ← role_route hub thread.project_id role (Some (Owner thread.id run))
+        (brings_images pending) is_automatic
+    ! Some route
+
+allowed : 𝟙 → Task Bool ✗ Failure
+  _ ⇒ ! True
+
+unless_barred : Bool × Text × Role → Task 𝟙 ✗ Refusal
+  True, _, _            ⇒ ! ()
+  False, project, role  ⇒ ✗ Blocked project role Paused
+
+may_repair : Store × Text → Task Bool ✗ Failure needs Reading
+  store, project ⇒
+    (is_on, profile) ← looked_up store "read the assistant's settings" () standing
+    ! (is_on ∧ initiative_in profile project = Cracked)
+
+standing : Tx × 𝟙 → Task (Tx × (Bool × Profile)) ✗ DbError ⊎ Halt needs SQLite
+  tx, _ ⇒
+    (tx, is_on)   ← switch_state tx enabled_key
+    (tx, profile) ← profile_known tx
+    ! (tx, (is_on, profile))
+
+profile_now : Store → Task Profile ✗ Failure needs Reading
+  store ⇒ ⇒ looked_up store "read the assistant's profile" () stored_profile
+
+stored_profile : Tx × 𝟙 → Task (Tx × Profile) ✗ DbError ⊎ Halt needs SQLite
+  tx, _ ⇒ ⇒ profile_known tx
+
+accepts_reply : Store × Text × Profile → Task Bool ✗ Failure needs Reading, now
+  store, project, expected ⇒
+    (is_on, profile) ← looked_up store "read the assistant's settings" () standing
+    now              ← () @ now
+    ! (is_on ∧ profile = expected ∧ ¬ is_quiet expected project now)
+
+default_config : Store → Task (Maybe Config) ✗ Failure needs Reading
+  store ⇒
+    found  ← setting store "default_engine_config"
+    config = found ▷ (
+        Some value ↦ Some
+            (config_from value ▷ (✗ Unfit _ why ✗ internal ("read the default model: " ⧺ why)));
+        None       ↦ None)
+    ! config
+
+cooled_down : Hub × EngineId × Text × Seat × events.Retry → Task Continuation ✗ Failure
+    needs Writing, now
+  hub, engine, model, seat, retry ⇒
+    now ← () @ now
+    ⇒ retry ▷ (
+        events.Overloaded        ↦ cooling hub.store engine model now overloaded_rest;
+        events.SignIn            ↦ cooling hub.store engine model now signed_out_rest;
+        events.AfterReset resets ↦ resting hub engine model seat now (later resets now))
+
+later : Maybe ℤ × ℤ → ℤ
+  Some resets, now  ↦ resets   when resets > now
+  _, now            ↦ now + unknown_reset
+
+cooling : Store × EngineId × Text × ℤ × ℤ → Task Continuation ✗ Failure needs Writing
+  store, engine, model, now, rest ⇒
+    ← board_noted store (board ↦ cooled board engine model now (now + rest))
+    ! Overloaded
+
+resting : Hub × EngineId × Text × Seat × ℤ × ℤ → Task Continuation ✗ Failure needs Writing
+  hub, engine, model, seat, now, until ⇒
+    ← engine ≠ OpenCode ▷ (
+        True  ↦ noted hub.fleet engine (bays.Resting seat until);
+        False ↦ nothing ())
+    ← board_noted hub.store (board ↦ rested board engine model seat now until)
+    ! LimitReached
+
+nothing : 𝟙 → Task 𝟙
+  _ ⇒ ! ()
+
+model_of : Run → Maybe Text
+  run ↦ (run.config ▷ (Some config ↦ config.model; None ↦ None)) ▷ (
+      Some model ↦ Some model;
+      None       ↦ run.model)
+
+retry_park : Hub × Recovery × Run × events.Retry → Task (Maybe Park) ✗ Failure
+    needs Reading, Writing, now
+  hub, recovery.Eligible project role has_images, run, retry ⇒
+    ⇒ model_of run ▷ (
+        Some model ↦ parked_for hub run model retry project role has_images;
+        None       ↦ no_park ())
+  _, _, _, _ ⇒ ! None
+
+no_park : 𝟙 → Task (Maybe Park) ✗ Failure
+  _ ⇒ ! None
+
+parked_for : Hub × Run × Text × events.Retry × Text × Role × Bool → Task (Maybe Park) ✗ Failure
+    needs Reading, Writing, now
+  hub, run, model, retry, project, role, has_images ⇒
+    reason  ← cooled_down hub run.engine model run.seat retry
+    request ← requested hub project role has_images False
+    board   ← board_seen hub.store
+    ⇒ chosen_for request board ▷ (
+        Picked _   ↦ just_park (Park reason request.now);
+        Barred why ↦ left_unparked hub.store run request why)
+
+just_park : Park → Task (Maybe Park) ✗ Failure
+  park ⇒ ! Some park
+
+left_unparked : Store × Run × Request × Availability → Task (Maybe Park) ✗ Failure needs Writing
+  store, run, request, why ⇒
+    entry = Activity {
+        at = request.now,
+        project = request.project,
+        role = request.role,
+        detail = Note ("No fallback available. " ⧺ availability_words why),
+        thread = Some run.thread_id}
+    ← board_noted store (board ↦ recorded board entry)
+    ! None

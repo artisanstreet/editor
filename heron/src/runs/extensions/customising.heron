@@ -1,0 +1,47 @@
+gives customised
+
+use std/data/map as maps
+use std/format/json (Json)
+use api/engine (EngineId)
+use api/failure (Failure)
+use api/mcp_server (servers_from)
+use api/setting (is_on, switch_in)
+use customise/choices (Customisation)
+use runs/extensions/homes (Homes, skills_folder, skills_in)
+use runs/extensions/prompt (Prompting, prompt_settled)
+use runs/extensions/system_prompt (composed, system_prompt)
+use runs/servers/signing (Mcp, Signing, with_tokens)
+use runs/store (settings_in)
+use store/extensions (disabled_skills_key, servers_key)
+
+setting_keys =
+    ["global_prompt", "artisan_system_prompt", "memories", servers_key, disabled_skills_key]
+
+customised : Homes × Mcp × EngineId → Task Customisation ✗ Failure needs Prompting, Signing
+  homes, mcp, engine ⇒
+    early    ← settings_in homes.store setting_keys
+    prompt   ← maps.find (maps.map_from early) "global_prompt" ▷ (
+        Some (Str text) ↦ already text;
+        _               ↦ settled_now homes)
+    known    ← settings_in homes.store setting_keys
+    found    = maps.map_from known
+    system   = system_prompt (
+        is_on (switch_in "artisan_system_prompt" (maps.find found "artisan_system_prompt")),
+        is_on (switch_in "memories" (maps.find found "memories")))
+    servers  = maps.find found servers_key ▷ (Some value ↦ servers_from value; None ↦ [])
+    disabled = skills_in (maps.find found disabled_skills_key)
+    servers  ← with_tokens mcp (keep servers (server ↦ ¬ server.is_disabled))
+    ! Customisation {
+        prompt = prompt ▷ (Some text ↦ Some (composed system engine text); None ↦ None),
+        servers,
+        skills = skills_folder homes,
+        has_own_skills = True,
+        disabled}
+
+already : Text → Task (Maybe Text) ✗ Failure
+  text ⇒ ! Some text
+
+settled_now : Homes → Task (Maybe Text) ✗ Failure needs Prompting
+  homes ⇒
+    prompt ← prompt_settled homes
+    ! prompt.candidates ▷ ([] ↦ Some prompt.text; _ ↦ None)

@@ -1,9 +1,9 @@
-gives ServersChanged ⊎, SecretKind ⊎, servers_changed, skills_turned, secret_found, secret_set,
-    secret_or_kept, server_secret_set, servers_known, servers_key, disabled_skills_key, Bundle ⊎,
-    Bundled ⊎, bundle_applied
+gives ServersChanged ⊎, SecretKind ⊎, secret_key, servers_changed, skills_turned, secret_found,
+    secret_set, secret_or_kept, server_secret_set, servers_known, servers_key, disabled_skills_key,
+    Bundle ⊎, Bundled ⊎, bundle_applied
 
 use std/data/list (any, find_first, flat_map, sorted, sorted_by, unique_by)
-use std/database/sqlite (Plan, checked_query)
+use std/database/sqlite (checked_query)
 use std/format/json (Json)
 use sqlite (DbError, SQLite)
 use api/failure (Failure, bad_request, conflicting)

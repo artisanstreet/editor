@@ -1,7 +1,7 @@
 gives Page ⊎, normalized, with_kept_texts, rows_of, hydrated, questions_of, replies_of, record_page,
     edit_count
 
-use std/data/list (flat_map, take, try_fold, try_map, zip)
+use std/data/list (flat_map, take, try_map)
 use std/data/map as maps
 use std/data/map (Map)
 use std/database/sqlite (Plan, checked_query)
@@ -11,8 +11,8 @@ use sqlite (DbError, SQLite)
 use api/change (EditTotals)
 use api/failure (Failure, bad_request)
 use api/thread (StoredItem, item_body)
-use content (Content, Ref, Rows, reference, shortened)
-use item (Answer, FileChange, Kind, PlanStep, Question, Tool, item_styles)
+use content (Content, Ref, Rows, shortened)
+use item (Answer, FileChange, Kind, Question, Tool, item_styles)
 use json (at, text_at, read, written)
 use store/answers (answers_text)
 use store/content (
@@ -21,8 +21,7 @@ use store/content (
 use store/packing (Made, Weight, check_metadata, packed_kind, source_texts)
 use store/parts (content_bytes, sources_in, texts_in, typed_bytes, with_texts)
 use store/rows (CollectionHeaderRow, CollectionMetricsRow, CollectionRecordsRow, CountRow)
-use store/tx (
-    Halt, Tx, allowed, as_it_is, asked, done, first_of, given_back, granted, halted, stopped)
+use store/tx (Halt, Tx, allowed, asked, done, first_of, given_back, granted, halted)
 use wire (decoded_text)
 use "store/tables.sql" as tables
 

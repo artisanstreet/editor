@@ -1,0 +1,70 @@
+gives Continuing, turn_continued
+
+use sqlite (DbError, SQLite)
+use api/failure (Failure, conflicting)
+use api/thread (Continuation, is_stopped)
+use runs/desk as desks
+use runs/gate (entered, left)
+use runs/hub (Hub, admission, rung)
+use runs/store (looked_up, saved)
+use runs/turns as turns
+use store/live/store (Reading, Writing)
+use store/pauses (continue_requested)
+use store/records (latest_run)
+use store/tx (Halt, Tx)
+
+ports Continuing = Reading, Writing
+
+turn_continued : Hub × Text → Task 𝟙 ✗ Failure needs Continuing
+  hub, thread ⇒
+    ← entered hub.gate admission
+    trouble ← continued_inside hub thread ▷ (_ ↦ None; ✗ why ↦ Some why)
+    ← left hub.gate admission
+    ⇒ trouble ▷ (None ↦ just (); Some why ↦ failed why)
+
+just : 𝟙 → Task 𝟙 ✗ Failure
+  () ⇒ ! ()
+
+failed : Failure → Task 𝟙 ✗ Failure
+  why ⇒ ✗ why
+
+refused : Text × Text → Task 𝟙 ✗ Failure
+  thread, why ⇒ ✗ conflicting ("continue thread " ⧺ thread ⧺ ": " ⧺ why)
+
+continued_inside : Hub × Text → Task 𝟙 ✗ Failure needs Continuing
+  hub, thread ⇒
+    told  ← desks.asked hub.desk (desks.CarryingOn thread)
+    state = told ▷ (desks.GoesOn state ↦ state; _ ↦ turns.NotHeld)
+    ⇒ state ▷ (
+        turns.Recorded       ↦ just ();
+        turns.Record         ↦ recorded hub thread;
+        turns.Busy           ↦ refused thread "The thread is already working.";
+        turns.NothingStopped ↦ refused thread "The thread has no stopped turn to continue.";
+        turns.NotHeld        ↦ from_rest hub thread)
+
+requested_now : Hub × Text → Task 𝟙 ✗ Failure needs Continuing
+  hub, thread ⇒ ⇒ saved hub.store ("ask to continue thread " ⧺ thread) thread asked_to_continue
+
+asked_to_continue : Tx × Text → Task (Tx × 𝟙) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread ⇒
+    tx ← continue_requested tx thread Requested
+    ! (tx, ())
+
+recorded : Hub × Text → Task 𝟙 ✗ Failure needs Continuing
+  hub, thread ⇒
+    ← requested_now hub thread
+    ⇒ desks.told_only hub.desk (desks.CarriedOn thread)
+
+from_rest : Hub × Text → Task 𝟙 ✗ Failure needs Continuing
+  hub, thread ⇒
+    latest    ← looked_up hub.store ("read the latest run of thread " ⧺ thread) thread latest_run
+    has_ended = latest ▷ (Some run ↦ is_stopped run.status; None ↦ False)
+    ⇒ has_ended ▷ (
+        True  ↦ started_again hub thread;
+        False ↦ refused thread "The thread has no stopped turn to continue.")
+
+started_again : Hub × Text → Task 𝟙 ✗ Failure needs Continuing
+  hub, thread ⇒
+    ← requested_now hub thread
+    ← desks.told_only hub.desk (desks.Undeferring thread)
+    ⇒ rung hub

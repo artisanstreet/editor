@@ -1,0 +1,113 @@
+gives TestCommand ⊎, test_command, suite_key, suite_digest, is_short, most_command_bytes
+
+use std/data/array (list_of)
+use std/data/list (any, every)
+use content (Content)
+use std/hash/sha256 (digest)
+use std/encoding/hex (to_hex)
+use std/number/integer (whole)
+use std/text/text (characters, holds, split, starts_with, trim, without_start)
+use text/spacing (words)
+
+most_command_bytes = 512
+
+TestCommand = TestCommand {label : Text, rerun : Maybe Text}
+
+is_short : Content → Bool
+  Inline body    ↦ #(bytes body) ≤ most_command_bytes
+  Stored source  ↦ source.bytes ≤ most_command_bytes
+  Elided _ _     ↦ False
+
+command_char = 'a'‥'z' ∪ 'A'‥'Z' ∪ '0'‥'9' ∪ " ._:-/="
+
+is_plain : Text → Bool
+  raw ↦ #(bytes raw) ≤ most_command_bytes ∧ every (characters raw) (one ↦ one ∈ command_char)
+
+is_cargo_target : Text → Bool
+  word ↦ without_start word "CARGO_TARGET_DIR=" ▷ (
+      Some target ↦ split target "/" ▷ (
+          "target" ∷ parts ↦ every parts (part ↦
+              ¬ any ["", ".", ".."] (bad ↦ bad = part) ∧ ¬ holds part ":" ∧ ¬ holds part "=");
+          _                ↦ False);
+      None        ↦ False)
+
+is_cargo_option : Text → Bool
+  "--message-format=short"  ↦ True
+  word                      ↦ without_start word "--test-threads=" ▷ (
+      Some count ↦ whole count ▷ (n ↦ 1 ≤ n ∧ n ≤ 65535; ✗ _ ↦ False);
+      None       ↦ False)
+
+options = [
+    "--", "-q", "-v", "-vv", "--quiet", "-p", "--package", "--locked", "--offline", "--workspace",
+    "--all", "--features", "--all-features", "--no-default-features", "--tests", "--lib", "--test",
+    "--bin", "--doc", "--exact", "--nocapture", "--no-fail-fast", "--test-threads", "--runInBand",
+    "-run", "--run", "-k", "-x"]
+
+is_selector : Text → Bool
+  word ↦ starts_with word "-" ▷ (
+      True  ↦ any options (option ↦ option = word);
+      False ↦ ¬ starts_with word "/" ∧ ¬ holds word ".." ∧ ¬ holds word ":/" ∧ #(bytes word) ≤ 128)
+
+runners =
+    ["pnpm", "npm", "yarn", "bun", "go", "zig", "dotnet", "deno", "./gradlew", "gradle", "mvn"]
+
+script_runners = ["npm", "pnpm", "yarn", "bun"]
+
+suite_in : List Text → Maybe (Text × List Text)
+  "cargo" ∷ "test" ∷ rest             ↦ Some ("cargo test", rest)
+  "cargo" ∷ "nextest" ∷ "run" ∷ rest  ↦ Some ("cargo nextest run", rest)
+  runner ∷ "test" ∷ rest              ↦ Some (runner ⧺ " test", rest)
+      when any runners (one ↦ one = runner)
+  runner ∷ "run" ∷ "test" ∷ rest      ↦ Some (runner ⧺ " run test", rest)
+      when any script_runners (one ↦ one = runner)
+  "pytest" ∷ rest                     ↦ Some ("pytest", rest)
+  "python" ∷ "-m" ∷ "pytest" ∷ rest   ↦ Some ("python -m pytest", rest)
+  "python3" ∷ "-m" ∷ "pytest" ∷ rest  ↦ Some ("python -m pytest", rest)
+  "vitest" ∷ "run" ∷ rest             ↦ Some ("vitest run", rest)
+  _  ↦ None
+
+without_target : List Text → List Text
+  prefix ∷ "cargo" ∷ rest  ↦ "cargo" ∷ rest   when is_cargo_target prefix
+  parts                    ↦ parts
+
+test_command : Text → Maybe TestCommand
+  raw  ↦ None   when ¬ is_plain raw
+  raw  ↦ suite_in parts ▷ (
+      Some (label, arguments) ↦ every arguments (one ↦ ¬ holds one "=" ∨ is_allowed one) ▷ (
+          True  ↦
+              Some (TestCommand label (every arguments (one ↦ holds one "=" ∨ is_selector one) ▷ (
+                  True  ↦ Some (trim raw);
+                  False ↦ None)));
+          False ↦ None);
+      None                    ↦ None)
+      where parts      = without_target (words raw),
+            is_allowed = (one ↦ is_cargo_option one ∧ (parts ▷ ("cargo" ∷ _ ↦ True; _ ↦ False)))
+
+suite_key : Text × Maybe Text → Text
+  command, folder ↦ to_hex (suite_hash command folder)
+
+suite_digest : Text × Maybe Text → List (0‥255)
+  command, folder ↦ list_of (suite_hash command folder)
+
+suite_hash : Text × Maybe Text → Array Byte
+  command, folder ↦ digest
+      (bytes
+          ((folder ▷ (Some path ↦ path; None ↦ ""))
+              ⧺ join (map (words command) (word ↦ "\0" ⧺ word)) ""))
+
+test shown_command from "crates/forge-runs/src/daemon/stimuli.rs"
+  "cargo test -p forge"                          ↦ "cargo test | cargo test -p forge"
+  "CARGO_TARGET_DIR=target/x cargo nextest run"  ↦
+      "cargo nextest run | CARGO_TARGET_DIR=target/x cargo nextest run"
+  "CARGO_TARGET_DIR=../x cargo test"             ↦ "-"
+  "cargo test --test-threads=4"                  ↦ "cargo test | cargo test --test-threads=4"
+  "cargo test --test-threads=0"                  ↦ "-"
+  "pnpm run test /etc"                           ↦ "pnpm run test | -"
+  "python3 -m pytest -k fast"                    ↦ "python -m pytest | python3 -m pytest -k fast"
+  "cargo test; rm x"                             ↦ "-"
+  "ls"  ↦ "-"
+
+shown_command : Text → Text
+  raw ↦ test_command raw ▷ (
+      Some command ↦ command.label ⧺ " | " ⧺ (command.rerun ▷ (Some words ↦ words; None ↦ "-"));
+      None         ↦ "-")
