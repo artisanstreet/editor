@@ -14,7 +14,7 @@ use item (Kind, Status, is_settled, kind_json)
 use json (text_at, written)
 use store/collection (hydrated)
 use store/content as contents
-use store/pages/reading (scoped_items)
+use store/pages/reading (thread_transcript)
 use store/tx (Halt, Tx, given_back)
 use text/spacing (cut_to_bytes, is_blank)
 
@@ -50,12 +50,12 @@ older : Tx × Text × Set Text × Maybe ℤ × List Entry × ℤ → Task (Tx ×
     needs SQLite
   trust finishes
   tx, thread, pending, before, entries, size  ⇒
-    (tx, page)          ←
-        scoped_items tx thread None (ItemsQuery before None (Some page_items)) None
-    items               = keep page.items (item ↦ counts pending item)
+    (tx, found)         ← thread_transcript tx thread (ItemsQuery before None (Some page_items))
+    (page, has_more)    = found ▷ (Some (_, page) ↦ (page.items, page.more); None ↦ ([], False))
+    items               = keep page (item ↦ counts pending item)
     (tx, entries, size) ← each_item tx (reverse items) entries size
-    next                = page.more ▷ (
-        True  ↦ page.items ▷ (item ∷ _ ↦ Some item.position; [] ↦ None);
+    next                = has_more ▷ (
+        True  ↦ page ▷ (item ∷ _ ↦ Some item.position; [] ↦ None);
         False ↦ None)
     ⇒ (size, next) ▷ (
         (Some size, Some at) ↦ older tx thread pending (Some at) entries size;
