@@ -80,7 +80,7 @@ plain : Connection × Address × Rules × Mailbox Word × Maybe Slot
   guest, address, rules, words, slot ⇒
     at        ← moment ()
     (talk, _) = talks.first_line rules.limits
-    ! Some (fresh guest Bare talk words (Caller address None) Never slot rules.idle_ms at, [])
+    ! Some (fresh guest Bare talk words (Caller address None True) Never slot rules.idle_ms at, [])
 
 fresh : Connection × Cover × Talk × Mailbox Word × Caller × Alarm × Maybe Slot × Maybe ℤ × ℤ → Live
   guest, cover, talk, words, caller, alarm, slot, idle_ms, at ↦ Live {
@@ -143,7 +143,7 @@ met : Connection × Address × Rules × Mailbox Word × Maybe Slot × tls.Connec
     (talk, greeting) = is_second ▷ (
         True  ↦ talks.second_line rules.limits;
         False ↦ talks.first_line rules.limits)
-    live             = fresh guest (Covered cover) talk words (Caller address (Some leaf))
+    live             = fresh guest (Covered cover) talk words (Caller address (Some leaf) True)
         (known ▷ (Paired ↦ Never; _ ↦ Recheck (at + unpaired_ms))) slot rules.idle_ms at
     ← known = Paired ▷ (True ↦ slot_freed slot; False ↦ answer ())
     live             ← sent live greeting

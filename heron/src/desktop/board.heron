@@ -1,0 +1,26 @@
+gives Board, new_board, pinned, facts_now
+
+use desktop/facts (Facts, Platform, first_facts)
+
+Board = Board (Service (Maybe Facts) Facts)
+
+keeping : Maybe Facts ⇝ Facts
+  Pinned (first_facts Linux)
+  Pinned _     ? ⊣           ⇒ ⊣
+  Pinned facts ? None        ! facts  ⇒ Pinned facts
+  Pinned _     ? Some facts  ! facts  ⇒ Pinned facts
+
+new_board : Platform → Task Board
+  platform ⇒
+    service ← start keeping
+    board   = Board service
+    ← pinned board (first_facts platform)
+    ! board
+
+pinned : Board × Facts → Task 𝟙
+  Board service, facts ⇒
+    _ ← Some facts @ service
+    ! ()
+
+facts_now : Board → Task Facts
+  Board service ⇒ ⇒ None @ service

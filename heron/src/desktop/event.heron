@@ -1,0 +1,198 @@
+gives At ⊎, Button ⊎, ButtonChange ⊎, KeyChange ⊎, Wheel ⊎, Phase ⊎, Pen ⊎, Event ⊎, Action ⊎,
+    event_in, action_json, button_rank, with_place, place_of, is_typable
+
+use std/data/list (any)
+use std/format/json (Json)
+use std/text/text (characters)
+use desktop/reading (called, field_in, flag_in, named, variant, whole_in)
+use text/spacing (is_control)
+
+At = At {display : ℤ, x : ℤ, y : ℤ}
+
+Button = Left ⊎ Right ⊎ Middle ⊎ Back ⊎ Forward
+
+ButtonChange = Pressed {clicks : ℤ} ⊎ Released
+
+KeyChange = Down ⊎ Repeat ⊎ Up
+
+Wheel = Notches {x : ℤ, y : ℤ} ⊎ Pixels {x : ℤ, y : ℤ}
+
+Phase = Hover ⊎ Contact ⊎ Drag ⊎ Lift ⊎ Cancel
+
+Pen = Pen {pressure : ℤ, tilt_x : ℤ, tilt_y : ℤ, is_eraser : Bool, is_barrel : Bool}
+
+Event = Key {key : ℤ, change : KeyChange, modifiers : ℤ}
+      ⊎ Typed Text
+      ⊎ Move {at : At}
+      ⊎ MoveBy {x : ℤ, y : ℤ}
+      ⊎ Click {at : At, button : Button, turn : ButtonChange, modifiers : ℤ}
+      ⊎ Scroll {at : At, by : Wheel, modifiers : ℤ}
+      ⊎ Touch {contact : ℤ, at : At, phase : Phase}
+      ⊎ Draw {at : At, phase : Phase, pen : Pen}
+      ⊎ SecureAttention
+      ⊎ ReleaseAll
+
+Action = TurnKey {key : ℤ, change : KeyChange}
+       ⊎ Type Text
+       ⊎ Point {at : At}
+       ⊎ Nudge {x : ℤ, y : ℤ}
+       ⊎ TurnButton {at : At, button : Button, turn : ButtonChange}
+       ⊎ Roll {at : At, by : Wheel}
+       ⊎ Finger {contact : ℤ, at : At, phase : Phase}
+       ⊎ Stylus {at : At, phase : Phase, pen : Pen}
+
+most_typed = 16 * 1024
+
+largest_display = 2^64 - 1
+
+largest_length = 2^32 - 1
+
+buttons =
+    [("Left", Left), ("Right", Right), ("Middle", Middle), ("Back", Back), ("Forward", Forward)]
+
+key_changes = [("Down", Down), ("Repeat", Repeat), ("Up", Up)]
+
+phases = [("Hover", Hover), ("Down", Contact), ("Move", Drag), ("Up", Lift), ("Cancel", Cancel)]
+
+button_rank : Button → ℤ
+  Left     ↦ 0
+  Right    ↦ 1
+  Middle   ↦ 2
+  Back     ↦ 3
+  Forward  ↦ 4
+
+is_key : ℤ → Bool
+  usage ↦ 0x04 ≤ usage ∧ usage ≤ 0xa4 ∨ 0xe0 ≤ usage ∧ usage ≤ 0xe7
+
+at_in : Json → At ✗ Text
+  source ↦ At (whole_in source "display" 0 largest_display) (whole_in source "x" 0 largest_length)
+      (whole_in source "y" 0 largest_length)
+
+at_json : At → Json
+  At display x y ↦ Obj [("display", Whole display), ("x", Whole x), ("y", Whole y)]
+
+place_in : Json → At ✗ Text
+  body ↦ at_in (field_in body "at")
+
+signed_in : Json × Text → ℤ ✗ Text
+  body, name ↦ whole_in body name (-(2^31)) (2^31 - 1)
+
+modifiers_in : Json → ℤ ✗ Text
+  body ↦ whole_in body "modifiers" 0 15
+
+key_in : Json → ℤ ✗ Text
+  body ↦ whole_in body "key" 0 0xffff ▷ (usage ↦ is_key usage ▷ (
+      True  ↦ usage;
+      False ✗ decimal usage ⧺ " is not a keyboard key"))
+
+is_typable : Text → Bool
+  words ↦ #(bytes words) ≤ most_typed ∧ ¬ any (characters words) is_control
+
+typed_in : Json → Text ✗ Text
+  Str words  ↦ is_typable words ▷ (
+      True  ↦ words;
+      False ✗ #(bytes words) > most_typed ▷ (
+          True  ↦ "typed text is " ⧺ decimal (#(bytes words)) ⧺ " bytes, more than 16 KB";
+          False ↦ "typed text contains control characters"))
+  _          ✗ "expected text"
+
+turn_in : Json → ButtonChange ✗ Text
+  source ↦ variant source ▷ (
+      ("Up", Null)   ↦ Released;
+      ("Down", body) ↦ Pressed (whole_in body "clicks" 1 255);
+      _              ✗ "unknown button change")
+
+turn_json : ButtonChange → Json
+  Released        ↦ Str "Up"
+  Pressed clicks  ↦ Obj [("Down", Obj [("clicks", Whole clicks)])]
+
+wheel_in : Json → Wheel ✗ Text
+  source ↦ variant source ▷ (
+      ("Notches120", body) ↦ Notches (signed_in body "x") (signed_in body "y");
+      ("Pixels", body)     ↦ Pixels (signed_in body "x") (signed_in body "y");
+      _                    ✗ "unknown wheel")
+
+wheel_json : Wheel → Json
+  Notches x y  ↦ Obj [("Notches120", Obj [("x", Whole x), ("y", Whole y)])]
+  Pixels x y   ↦ Obj [("Pixels", Obj [("x", Whole x), ("y", Whole y)])]
+
+pen_in : Json → Pen ✗ Text
+  source ↦ Pen (whole_in source "pressure" 0 1024) (whole_in source "tilt_x" (-128) 127)
+      (whole_in source "tilt_y" (-128) 127) (flag_in source "eraser") (flag_in source "barrel")
+
+pen_json : Pen → Json
+  pen ↦ Obj [
+      ("pressure", Whole pen.pressure),
+      ("tilt_x", Whole pen.tilt_x),
+      ("tilt_y", Whole pen.tilt_y),
+      ("eraser", Flag pen.is_eraser),
+      ("barrel", Flag pen.is_barrel)]
+
+phase_in : Json → Phase ✗ Text
+  body ↦ called phases (field_in body "phase")
+
+event_in : Json → Event ✗ Text
+  source ↦ variant source ▷ (
+      ("SecureAttention", Null) ↦ SecureAttention;
+      ("ReleaseAll", Null)      ↦ ReleaseAll;
+      ("Key", body)             ↦
+          Key (key_in body) (called key_changes (field_in body "change")) (modifiers_in body);
+      ("Text", words)           ↦ Typed (typed_in words);
+      ("Move", body)            ↦ Move (place_in body);
+      ("MoveBy", body)          ↦ MoveBy (signed_in body "x") (signed_in body "y");
+      ("Button", body)          ↦ Click (place_in body) (called buttons (field_in body "button"))
+          (turn_in (field_in body "change")) (modifiers_in body);
+      ("Wheel", body)           ↦
+          Scroll (place_in body) (wheel_in (field_in body "by")) (modifiers_in body);
+      ("Touch", body)           ↦
+          Touch (whole_in body "contact" 0 255) (place_in body) (phase_in body);
+      ("Pen", body)             ↦
+          Draw (place_in body) (phase_in body) (pen_in (field_in body "pen"));
+      (name, _)                 ✗ "unknown event `" ⧺ name ⧺ "`")
+
+action_json : Action → Json
+  TurnKey key change         ↦
+      Obj [("Key", Obj [("key", Whole key), ("change", named key_changes (one ↦ one = change))])]
+  Type words                 ↦ Obj [("Text", Str words)]
+  Point at                   ↦ Obj [("Move", Obj [("at", at_json at)])]
+  Nudge x y                  ↦ Obj [("MoveBy", Obj [("x", Whole x), ("y", Whole y)])]
+  TurnButton at button turn  ↦ Obj [(
+      "Button",
+      Obj [
+          ("at", at_json at),
+          ("button", named buttons (one ↦ one = button)),
+          ("change", turn_json turn)])]
+  Roll at by                 ↦ Obj [("Wheel", Obj [("at", at_json at), ("by", wheel_json by)])]
+  Finger contact at phase    ↦ Obj [(
+      "Touch",
+      Obj [
+          ("contact", Whole contact),
+          ("at", at_json at),
+          ("phase", named phases (one ↦ one = phase))])]
+  Stylus at phase pen        ↦ Obj [(
+      "Pen",
+      Obj [("at", at_json at), ("phase", named phases (one ↦ one = phase)), ("pen", pen_json pen)])]
+
+place_of : Event → Maybe At
+  Move at         ↦ Some at
+  Click at _ _ _  ↦ Some at
+  Scroll at _ _   ↦ Some at
+  Touch _ at _    ↦ Some at
+  Draw at _ _     ↦ Some at
+  _               ↦ None
+
+with_place : Event × At → Event
+  Move _, at                         ↦ Move at
+  Click _ button turn modifiers, at  ↦ Click at button turn modifiers
+  Scroll _ by modifiers, at          ↦ Scroll at by modifiers
+  Touch contact _ phase, at          ↦ Touch contact at phase
+  Draw _ phase pen, at               ↦ Draw at phase pen
+  event, _                           ↦ event
+
+test event_in from "crates/artisan-api/src/desktop/shared/input.rs"
+  Obj [("Key", Obj [("key", Whole 4), ("change", Str "Down"), ("modifiers", Whole 2)])]  ↦
+      Key 4 Down 2
+  Obj [("Key", Obj [("key", Whole 3), ("change", Str "Down"), ("modifiers", Whole 2)])]  ✗
+      "3 is not a keyboard key"
+  Obj [("Text", Str "a\nb")]  ✗ "typed text contains control characters"
+  Str "ReleaseAll"  ↦ ReleaseAll

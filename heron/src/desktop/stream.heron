@@ -1,0 +1,135 @@
+gives Stream, Streaming, stream_on, framed, next_frame, next_message, said_in, sent_whole, greeted,
+    linked, picture_limit, Met ⊎
+
+use std/data/bytes (joined, little_bytes, little_number)
+use std/format/json (Json)
+use std/crypto/hmac (hmac)
+use std/hash/sha256 as sha256
+use std/number/integer (smaller)
+use std/system/entropy
+use std/system/tcp
+use desktop/reading (bytes_in, bytes_json, field_in, text_in, whole_in)
+use json (read, written)
+use trouble (net_reason)
+
+ports Streaming = receive_within, send_bytes
+
+Stream = Stream {line : Connection, early : Array Byte}
+
+Met = Met {version : Text} ⊎ Apart
+
+message_limit = 64 * 1024
+
+picture_limit = 72 * 1024 * 1024
+
+protocol = 1
+
+forge_mark = "artisan desktop forge"
+
+helper_mark = "artisan desktop helper"
+
+stream_on : Connection → Stream
+  line ↦ Stream {line, early = []}
+
+framed : Array Byte × ℤ → Array Byte ✗ Text
+  content, limit  ✗ "a desktop service message of " ⧺ decimal (#content)
+      ⧺ " bytes is above the limit of " ⧺ decimal limit
+      when #content > limit
+  content, _      ↦ little_bytes (#content) 4 ⧺ content
+
+said_in : Stream × Json → Task 𝟙 ✗ Text needs send_bytes
+  stream, message ⇒
+    ready = framed (bytes (written message)) message_limit
+    ⇒ sent_whole stream ready
+
+sent_whole : Stream × Array Byte → Task 𝟙 ✗ Text needs send_bytes
+  stream, ready ⇒
+    ⇒ (stream.line, ready)
+        @ send_bytes
+        ▷ (✗ why ✗ "send a desktop service message: " ⧺ net_reason why)
+
+next_frame : Stream × ℤ → Task (Stream × Array Byte) ✗ Text needs receive_within
+  stream, limit ⇒
+    (stream, head) ← taken stream 4
+    size           = little_number head
+    _              = size > limit ▷ (
+        True  ✗ "a desktop service message of " ⧺ decimal size ⧺ " bytes is above the limit of "
+            ⧺ decimal limit;
+        False ↦ ())
+    ⇒ taken stream size
+
+taken : Stream × ℤ → Task (Stream × Array Byte) ✗ Text needs receive_within
+  stream, size ⇒ ⇒ gathered stream.line [stream.early] (#stream.early) size
+
+gathered : Connection × List (Array Byte) × ℤ × ℤ → Task (Stream × Array Byte) ✗ Text
+    needs receive_within
+  trust finishes
+  line, pieces, held, size   when held ≥ size ⇒
+    content = joined (reverse pieces)
+    ! (Stream {line, early = part content size (#content - size)}, part content 0 size)
+  line, pieces, held, size ⇒
+    got ← (line, 60000)
+        @ receive_within
+        ▷ (✗ why ✗ "receive a desktop service message: " ⧺ net_reason why)
+    ⇒ got ▷ (
+        Heard more ↦ gathered line (more ∷ pieces) (held + #more) size;
+        Quiet      ↦ gathered line pieces held size;
+        Closed     ↦ hung_up ())
+
+hung_up : 𝟙 → Task (Stream × Array Byte) ✗ Text
+  () ⇒ ✗ "the other end closed the desktop service connection"
+
+next_message : Stream → Task (Stream × Json) ✗ Text needs receive_within
+  stream ⇒
+    (stream, content) ← next_frame stream message_limit
+    message           = json_from content
+    ! (stream, message)
+
+json_from : Array Byte → Json ✗ Text
+  content ↦ text_of_bytes content ▷ (
+      Some words ↦ read words ▷ (✗ _ ✗ "read a desktop service message");
+      None       ✗ "read a desktop service message")
+
+greeting : Text → Json
+  version ↦ Obj [
+      ("protocols", Obj [("oldest", Whole protocol), ("newest", Whole protocol)]),
+      ("version", Str version)]
+
+met_in : Json → Met ✗ Text
+  source ↦
+      field_in source "protocols" ▷ (protocols ↦
+      whole_in protocols "oldest" 0 0xffff ▷ (oldest ↦
+      whole_in protocols "newest" 0 0xffff ▷ (newest ↦
+          smaller protocol newest ≥ protocol ∧ smaller protocol newest ≥ oldest ▷ (
+              True  ↦ Met (text_in source "version");
+              False ↦ Apart))))
+
+greeted : Stream × Text → Task (Stream × Met) ✗ Text needs Streaming
+  stream, version ⇒
+    ← said_in stream (greeting version)
+    (stream, theirs) ← next_message stream
+    met              = met_in theirs
+    ! (stream, met)
+
+proof : Array Byte × Text × Array Byte × Array Byte → Array Byte
+  ticket, mark, forge, helper ↦ hmac sha256.method ticket (bytes mark ⧺ forge ⧺ helper)
+
+linked : Stream × Text × Array Byte → Task Stream ✗ Text needs Streaming, entropy
+  stream, version, ticket ⇒
+    (stream, met)    ← greeted stream version
+    _                = met ▷ (Met _ ↦ (); Apart ✗ "the desktop helper speaks another version")
+    forge            ← 32 @ entropy
+    ← said_in stream (bytes_json forge)
+    (stream, answer) ← next_message stream
+    (helper, proven) = challenge_in answer
+    _                = proven = proof ticket helper_mark forge helper ▷ (
+        True  ↦ ();
+        False ✗ "the other end does not hold the ticket for this desktop connection")
+    ← said_in stream (bytes_json (proof ticket forge_mark forge helper))
+    ! stream
+
+challenge_in : Json → Array Byte × Array Byte ✗ Text
+  Arr [helper, proven]  ↦ bytes_in helper ▷ (helper ↦ #helper = 32 ▷ (
+      True  ↦ (helper, bytes_in proven);
+      False ✗ "a desktop challenge has 32 bytes"))
+  _                     ✗ "expected a desktop challenge"

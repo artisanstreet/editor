@@ -1,0 +1,144 @@
+gives Held, Step ⊎, nothing_held, is_empty, let_go, followed
+
+use std/data/list (any)
+use std/data/map as maps
+use std/data/map (Map)
+use desktop/event (Action, At, Button, ButtonChange, Event, KeyChange, Pen, Phase, button_rank)
+
+Held = Held {
+    keys : List ℤ,
+    implied : List ℤ,
+    buttons : Map ℤ (Button × At),
+    contacts : Map ℤ At,
+    pen : Maybe (At × Pen)}
+
+Step = Act Action ⊎ Attention
+
+nothing_held : Held = Held {
+    keys = [],
+    implied = [],
+    buttons = maps.empty,
+    contacts = maps.empty,
+    pen = None}
+
+is_empty : Held → Bool
+  held ↦ held.keys = []
+      ∧ held.implied = []
+      ∧ maps.size held.buttons = 0
+      ∧ maps.size held.contacts = 0
+      ∧ (held.pen ▷ (None ↦ True; Some _ ↦ False))
+
+let_go : Held → List Action
+  held ↦ map (maps.values held.buttons) (button, at ↦ TurnButton at button Released)
+      ⧺ map (maps.entries held.contacts) (contact, at ↦ Finger contact at Cancel)
+      ⧺ (held.pen ▷ (Some (at, pen) ↦ [Stylus at Cancel pen]; None ↦ []))
+      ⧺ map (reverse held.keys ⧺ reverse held.implied) (key ↦ TurnKey key Up)
+
+is_modifier : ℤ → Bool
+  key ↦ 0xe0 ≤ key ∧ key ≤ 0xe7
+
+modifier_keys = [(2, 0xe0), (1, 0xe1), (4, 0xe2), (8, 0xe3)]
+
+wanted_keys : Held × ℤ → List ℤ
+  held, modifiers ↦ map
+      (keep modifier_keys (bit, key ↦
+          (modifiers ∧ bit) ≠ 0 ∧ ¬ any held.keys (one ↦ one = key ∨ one = key + 4)))
+      (_, key ↦ key)
+
+implying : Held × ℤ → Held × List Step
+  held, modifiers ↦ (
+      held {implied = kept ⧺ fresh},
+      map (reverse stale) (key ↦ turned key Up) ⧺ map fresh (key ↦ turned key Down))
+      where wanted = wanted_keys held modifiers,
+            stale  = keep held.implied (key ↦ ¬ has wanted key),
+            kept   = keep held.implied (key ↦ has wanted key),
+            fresh  = keep wanted (key ↦ ¬ has held.implied key)
+
+has : List ℤ × ℤ → Bool
+  keys, key ↦ any keys (one ↦ one = key)
+
+turned : ℤ × KeyChange → Step
+  key, change ↦ Act (TurnKey key change)
+
+and_then : (Held × List Step) × Action → Held × List Step
+  (held, steps), action ↦ (held, steps ⧺ [Act action])
+
+followed : Held × Event → Held × List Step
+  held, event ↦ event ▷ (
+      ReleaseAll                     ↦ (nothing_held, map (let_go held) (action ↦ Act action));
+      SecureAttention                ↦
+          (nothing_held, map (let_go held) (action ↦ Act action) ⧺ [Attention]);
+      Typed words                    ↦ and_then (implying held 0) (Type words);
+      Key key change modifiers       ↦ pressed held key change modifiers;
+      Move at                        ↦ (
+          held {buttons = maps.mapped held.buttons (_, (button, _) ↦ (button, at))},
+          [Act (Point at)]);
+      MoveBy x y                     ↦ (held, [Act (Nudge x y)]);
+      Click at button turn modifiers ↦ clicked held at button turn modifiers;
+      Scroll at by modifiers         ↦ and_then (implying held modifiers) (Roll at by);
+      Touch contact at phase         ↦ touched held contact at phase;
+      Draw at phase pen              ↦ (
+          held {pen = phase = Lift ∨ phase = Cancel ▷ (True ↦ None; False ↦ Some (at, pen))},
+          [Act (Stylus at phase pen)]))
+
+clicked : Held × At × Button × ButtonChange × ℤ → Held × List Step
+  held, at, button, turn, modifiers ↦ known = (turn = Released) ▷ (
+      True  ↦ and_then (implying changed modifiers) (TurnButton at button turn);
+      False ↦ (changed, []))
+      where rank    = button_rank button,
+            known   = maps.find held.buttons rank ≠ None,
+            changed = held {
+                buttons = turn ▷ (
+                    Released  ↦ maps.drop held.buttons rank;
+                    Pressed _ ↦ maps.put held.buttons rank (button, at))}
+
+touched : Held × ℤ × At × Phase → Held × List Step
+  held, contact, at, phase ↦ (maps.find held.contacts contact ≠ None, phase) ▷ (
+      (_, Hover)       ↦ (held, []);
+      (False, Contact) ↦ (put, step);
+      (True, Contact)  ↦ (put, []);
+      (True, Drag)     ↦ (put, step);
+      (True, _)        ↦ (held {contacts = maps.drop held.contacts contact}, step);
+      _                ↦ (held, []))
+      where put  = held {contacts = maps.put held.contacts contact at},
+            step = [Act (Finger contact at phase)]
+
+pressed : Held × ℤ × KeyChange × ℤ → Held × List Step
+  held, key, Up, _         ↦
+      lifted (held {keys = keep held.keys (one ↦ one ≠ key)}) (has held.keys key ▷ (
+          True  ↦ [turned key Up];
+          False ↦ []))
+  held, key, _, _          ↦
+      (held {implied = keep held.implied (one ↦ one ≠ key), keys = held.keys ⧺ [key]}, [])
+      when is_modifier key ∧ has held.implied key
+  held, key, _, modifiers  ↦
+      is_modifier key
+          ▷ (True ↦ (held, []); False ↦ implying held modifiers)
+          ▷ (held, steps ↦ has held.keys key ▷ (
+              True  ↦ (held, steps ⧺ [turned key Repeat]);
+              False ↦ (held {keys = held.keys ⧺ [key]}, steps ⧺ [turned key Down])))
+
+lifted : Held × List Step → Held × List Step
+  held, steps ↦ any held.keys (key ↦ ¬ is_modifier key) ▷ (
+      True  ↦ (held, steps);
+      False ↦ implying held 0 ▷ (held, more ↦ (held, steps ⧺ more)))
+
+turns : List Event → List (ℤ × KeyChange)
+  events ↦ fold events (nothing_held, []) ((held, turns), event ↦
+          followed held event ▷ (held, steps ↦ (held, turns ⧺ key_turns steps)))
+      ▷ (_, turns ↦ turns)
+
+key_turns : List Step → List (ℤ × KeyChange)
+  []        ↦ []
+  Act (TurnKey key change) ∷ rest  ↦ (key, change) ∷ key_turns rest
+  _ ∷ rest  ↦ key_turns rest
+
+spot = At {display = 1, x = 4, y = 5}
+
+test turns from "crates/forge-desktop/tests/shared/held.rs"
+  [Click spot Left (Pressed 1) 2, Click spot Left Released 2, Key 4 Down 0]  ↦
+      [(0xe0, Down), (0xe0, Up), (4, Down)]
+  [Key 0xe5 Down 1, Key 4 Down 1, Key 4 Up 1, ReleaseAll]                    ↦
+      [(0xe5, Down), (4, Down), (4, Up), (0xe5, Up)]
+  [Key 4 Down 0, Key 4 Down 0, Key 4 Up 0, Key 4 Up 0]                       ↦
+      [(4, Down), (4, Repeat), (4, Up)]

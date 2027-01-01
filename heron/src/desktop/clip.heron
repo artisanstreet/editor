@@ -1,0 +1,51 @@
+gives ClipCommand ⊎, ClipContent ⊎, Item ⊎, clip_command_in, clip_command_json, content_in,
+    content_json, item_from, as_content, most_text
+
+use std/format/json (Json)
+use desktop/envelope (Envelope, blob_in)
+use desktop/failure (ClipboardFailure)
+use desktop/reading (variant)
+
+ClipContent = ClipText Text ⊎ ClipPng {blob : ℤ}
+
+ClipCommand = ReadClip ⊎ WriteClip ClipContent
+
+Item = Words Text ⊎ Picture (Array Byte)
+
+most_text = 1024 * 1024
+
+most_image = 16 * 1024 * 1024
+
+content_in : Json → ClipContent ✗ Text
+  source ↦ variant source ▷ (
+      ("Text", Str words) ↦ #(bytes words) > most_text ▷ (
+          True  ✗ "clipboard text is " ⧺ decimal (#(bytes words)) ⧺ " bytes, more than 1 MB";
+          False ↦ ClipText words);
+      ("Png", Whole blob) ↦ 0 ≤ blob ∧ blob < 2^32 ▷ (
+          True  ↦ ClipPng blob;
+          False ✗ "a clipboard image has no such attachment");
+      _                   ✗ "unknown clipboard content")
+
+content_json : ClipContent → Json
+  ClipText words  ↦ Obj [("Text", Str words)]
+  ClipPng blob    ↦ Obj [("Png", Whole blob)]
+
+clip_command_in : Json → ClipCommand ✗ Text
+  source ↦ variant source ▷ (
+      ("Read", Null)     ↦ ReadClip;
+      ("Write", content) ↦ WriteClip (content_in content);
+      _                  ✗ "unknown clipboard command")
+
+clip_command_json : ClipCommand → Json
+  ReadClip           ↦ Str "Read"
+  WriteClip content  ↦ Obj [("Write", content_json content)]
+
+item_from : ClipContent × Envelope → Item ✗ ClipboardFailure
+  ClipText words, _       ↦ Words words
+  ClipPng blob, envelope  ↦ blob_in envelope blob ▷ (
+      None     ✗ ClipFailed;
+      Some png ↦ #png > most_image ▷ (True ✗ ClipTooLarge; False ↦ Picture png))
+
+as_content : Item × ℤ → ClipContent × List (Array Byte)
+  Words words, _     ↦ (ClipText words, [])
+  Picture png, blob  ↦ (ClipPng blob, [png])

@@ -1,0 +1,140 @@
+gives EntryFailure ⊎, CaptureFailure ⊎, ClipboardFailure ⊎, Refusal ⊎, Notice ⊎, entry_failure_in,
+    capture_failure_in, clipboard_failure_in, refusal_json, notice_json, entry_words, capture_words,
+    clipboard_words, input_words
+
+use std/format/json (Json)
+use std/encoding/hex (to_hex)
+use std/data/bytes (big_bytes)
+use desktop/control (ControlFailure, InputFailure, control_failure_json, input_failure_json)
+use desktop/reading (called, named, text_in, variant, whole_in)
+use desktop/stage (Obstacle, Permission, obstacle_in, obstacle_json, permission_in, permission_json)
+
+EntryFailure = PlanRequired
+             ⊎ NoService
+             ⊎ OldService
+             ⊎ NoPermission Permission
+             ⊎ TurnedDown
+             ⊎ ApprovalExpired
+             ⊎ OtherAccount
+             ⊎ HelperFailed
+             ⊎ OnWindows {computer : Text}
+
+CaptureFailure = DisplayGone {display : ℤ} ⊎ CaptureBlocked Obstacle ⊎ CaptureFailed
+
+ClipboardFailure = ClipNotHolding ⊎ ClipDenied ⊎ ClipUnavailable ⊎ ClipEmpty ⊎ ClipTooLarge
+                 ⊎ ClipFailed
+
+Refusal = WrongVersion ⊎ Malformed ⊎ NoEntry EntryFailure ⊎ Expired ⊎ ApproverLeft ⊎ Stopped
+
+Notice = OfInput InputFailure
+       ⊎ OfControl ControlFailure
+       ⊎ ControlDeclined
+       ⊎ OfClipboard ClipboardFailure
+       ⊎ OfCapture CaptureFailure
+
+largest_display = 2^64 - 1
+
+entry_failures = [
+    ("PlanRequired", PlanRequired),
+    ("ServiceMissing", NoService),
+    ("ServiceOutdated", OldService),
+    ("Declined", TurnedDown),
+    ("ApprovalExpired", ApprovalExpired),
+    ("AnotherAccount", OtherAccount),
+    ("HelperFailed", HelperFailed)]
+
+clipboard_failures = [
+    ("NotHolding", ClipNotHolding),
+    ("Denied", ClipDenied),
+    ("Unavailable", ClipUnavailable),
+    ("Empty", ClipEmpty),
+    ("TooLarge", ClipTooLarge),
+    ("Failed", ClipFailed)]
+
+entry_failure_json : EntryFailure → Json
+  NoPermission permission  ↦ Obj [("PermissionMissing", permission_json permission)]
+  OnWindows computer       ↦ Obj [("OnWindows", Obj [("computer", Str computer)])]
+  failure                  ↦ named entry_failures (one ↦ one = failure)
+
+entry_failure_in : Json → EntryFailure ✗ Text
+  source ↦ variant source ▷ (
+      ("PermissionMissing", permission) ↦ NoPermission (permission_in permission);
+      ("OnWindows", body)               ↦ OnWindows (text_in body "computer");
+      _                                 ↦ called entry_failures source)
+
+capture_failure_json : CaptureFailure → Json
+  DisplayGone display      ↦ Obj [("DisplayGone", Obj [("display", Whole display)])]
+  CaptureBlocked obstacle  ↦ Obj [("Blocked", obstacle_json obstacle)]
+  CaptureFailed            ↦ Str "Failed"
+
+capture_failure_in : Json → CaptureFailure ✗ Text
+  source ↦ variant source ▷ (
+      ("DisplayGone", body) ↦ DisplayGone (whole_in body "display" 0 largest_display);
+      ("Blocked", obstacle) ↦ CaptureBlocked (obstacle_in obstacle);
+      ("Failed", Null)      ↦ CaptureFailed;
+      _                     ✗ "unknown capture failure")
+
+clipboard_failure_json : ClipboardFailure → Json
+  failure ↦ named clipboard_failures (one ↦ one = failure)
+
+clipboard_failure_in : Json → ClipboardFailure ✗ Text
+  source ↦ called clipboard_failures source
+
+refusal_json : Refusal × Json → Json
+  WrongVersion, versions  ↦ Obj [("Version", Obj [("host", versions)])]
+  Malformed, _            ↦ Str "Malformed"
+  NoEntry failure, _      ↦ Obj [("Entry", entry_failure_json failure)]
+  Expired, _              ↦ Str "Expired"
+  ApproverLeft, _         ↦ Str "ApproverLeft"
+  Stopped, _              ↦ Str "Stopped"
+
+notice_json : Notice → Json
+  OfInput failure      ↦ Obj [("Input", input_failure_json failure)]
+  OfControl failure    ↦ Obj [("Control", control_failure_json failure)]
+  ControlDeclined      ↦ Str "ControlDeclined"
+  OfClipboard failure  ↦ Obj [("Clipboard", clipboard_failure_json failure)]
+  OfCapture failure    ↦ Obj [("Capture", capture_failure_json failure)]
+
+entry_words : EntryFailure → Text
+  PlanRequired     ↦ "Remote desktop over ADR needs a plan that includes it."
+  NoService        ↦ "Finish setting up remote desktop on the computer."
+  OldService       ↦ "Update Artisan on the computer to finish setting up remote desktop."
+  NoPermission _   ↦ "Allow Artisan to share the screen in the computer's system settings."
+  TurnedDown       ↦ "The person at the computer declined the request."
+  ApprovalExpired  ↦ "Nobody answered the request at the computer in time."
+  OtherAccount     ↦ "Another account is using the computer."
+  HelperFailed     ↦ "The computer could not start screen sharing."
+  OnWindows name   ↦ "This Forge runs inside WSL, which has no desktop of its own. Connect to "
+      ⧺ name ⧺ " on Windows, where Artisan must be installed."
+
+capture_words : CaptureFailure → Text
+  DisplayGone display  ↦ "Display " ⧺ to_hex (big_bytes display 8) ⧺ " was disconnected."
+  CaptureBlocked _     ↦ "The computer does not allow its screen to be shown right now."
+  CaptureFailed        ↦ "The computer could not capture its screen."
+
+clipboard_words : ClipboardFailure → Text
+  ClipNotHolding   ↦ "Take control before using the computer's clipboard."
+  ClipDenied       ↦ "The computer did not allow clipboard access."
+  ClipUnavailable  ↦ "The computer cannot share its clipboard on this screen."
+  ClipEmpty        ↦ "The clipboard has no text or image."
+  ClipTooLarge     ↦ "The clipboard content is too large to transfer."
+  ClipFailed       ↦ "The clipboard could not be accessed."
+
+input_words : InputFailure → Text
+  NotHolding      ↦ "Someone else is controlling the computer."
+  InputBlocked _  ↦ "The computer does not accept input right now."
+  Untypable       ↦ "The keyboard layout on the computer cannot type this text."
+  Unsupported     ↦ "The computer does not support this kind of input."
+  InputFailed     ↦ "The computer could not send the input."
+
+law entry_failure_in
+  ∀ failure. entry_failure_in (entry_failure_json failure) = failure
+
+law capture_failure_in
+  ∀ obstacle.
+      capture_failure_in (capture_failure_json (CaptureBlocked obstacle)) = CaptureBlocked obstacle
+  ∀ display : 0‥9.
+      capture_failure_in (capture_failure_json (DisplayGone display)) = DisplayGone display
+
+test capture_failure_in from "crates/artisan-api/src/desktop.rs"
+  Str "Failed" ↦ CaptureFailed

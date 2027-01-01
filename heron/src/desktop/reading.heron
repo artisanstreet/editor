@@ -1,0 +1,54 @@
+gives variant, called, named, whole_in, text_in, flag_in, field_in, items_in, maybe_in, bytes_in,
+    bytes_json
+
+use std/data/array (array_of, list_of)
+use std/data/list (find_first, try_map)
+use std/format/json (Json, member)
+
+variant : Json → Text × Json ✗ Text
+  Str name             ↦ (name, Null)
+  Obj [(name, value)]  ↦ (name, value)
+  _                    ✗ "expected one named value"
+
+called : ∀ A. List (Text × A) × Json → A ✗ Text
+  known, source ↦ variant source ▷ (
+      (name, Null) ↦ find_first known (one, _ ↦ one = name) ▷ (
+          Some (_, found) ↦ found;
+          None            ✗ "unknown variant `" ⧺ name ⧺ "`");
+      _            ✗ "expected a name without content")
+
+named : ∀ A. List (Text × A) × (A → Bool) → Json
+  known, is_it ↦ find_first known (_, one ↦ is_it one) ▷ (Some (name, _) ↦ Str name; None ↦ Null)
+
+field_in : Json × Text → Json ✗ Text
+  source, name ↦ member source name ▷ (Some value ↦ value; None ✗ "missing field `" ⧺ name ⧺ "`")
+
+whole_in : Json × Text × ℤ × ℤ → ℤ ✗ Text
+  source, name, least, most ↦ field_in source name ▷ (
+      Whole n ↦ least ≤ n ∧ n ≤ most ▷ (True ↦ n; False ✗ "`" ⧺ name ⧺ "` is out of range");
+      _       ✗ "`" ⧺ name ⧺ "` is not a whole number")
+
+text_in : Json × Text → Text ✗ Text
+  source, name ↦ field_in source name ▷ (Str words ↦ words; _ ✗ "`" ⧺ name ⧺ "` is not text")
+
+flag_in : Json × Text → Bool ✗ Text
+  source, name ↦ field_in source name ▷ (
+      Flag state ↦ state;
+      _          ✗ "`" ⧺ name ⧺ "` is not true or false")
+
+items_in : Json × Text → List Json ✗ Text
+  source, name ↦ field_in source name ▷ (Arr items ↦ items; _ ✗ "`" ⧺ name ⧺ "` is not a list")
+
+maybe_in : Json × Text → Maybe Json
+  source, name ↦ member source name ▷ (Some Null ↦ None; found ↦ found)
+
+bytes_in : Json → Array Byte ✗ Text
+  Arr numbers  ↦ array_of (try_map numbers byte_in)
+  _            ✗ "expected bytes"
+
+byte_in : Json → Byte ✗ Text
+  Whole n  ↦ n   when n ∈ 0‥255
+  _        ✗ "expected a byte"
+
+bytes_json : Array Byte → Json
+  content ↦ Arr (map (list_of content) (byte ↦ Whole byte))

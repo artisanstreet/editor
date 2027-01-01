@@ -1,0 +1,108 @@
+gives Envelope ⊎, Misfit ⊎, plain, opened, sealed, blob_in, misfit_words
+
+use std/data/bytes (joined, little_bytes, little_number)
+use std/data/list (sum)
+use std/format/json (Json)
+use json (read, written)
+
+Envelope = Envelope {message : Json, blobs : List (Array Byte)}
+
+Misfit = LongMessage ℤ ⊎ LongBlobs ℤ ⊎ ManyBlobs ℤ
+
+mark : Array Byte = [65, 68, 83, 75]
+
+head_size = 12
+
+most_message = 4 * 1024 * 1024
+
+most_attached = 64 * 1024 * 1024
+
+most_blobs = 8192
+
+plain : Json → Envelope
+  message ↦ Envelope {message, blobs = []}
+
+misfit_words : Misfit → Text
+  LongMessage size  ↦ "the desktop message is " ⧺ decimal size ⧺ " bytes, more than 4 MB"
+  LongBlobs size    ↦ "the desktop attachments are " ⧺ decimal size ⧺ " bytes, more than 64 MB"
+  ManyBlobs count   ↦ "the desktop message has " ⧺ decimal count ⧺ " attachments, more than 8192"
+
+sealed : Envelope → Array Byte ✗ Misfit
+  envelope ↦
+      bytes (written envelope.message) ▷ (message ↦
+      map envelope.blobs (blob ↦ #blob) ▷ (sizes ↦
+      checked_sizes (#message) sizes ▷ (_ ↦
+      joined
+          ([mark, little_bytes (#message) 4, little_bytes (#sizes) 4]
+              ⧺ map sizes (size ↦ little_bytes size 4) ⧺ [message] ⧺ envelope.blobs))))
+
+checked_sizes : ℤ × List ℤ → 𝟙 ✗ Misfit
+  message, _  ✗ LongMessage message     when message > most_message
+  _, sizes    ✗ ManyBlobs (#sizes)      when #sizes > most_blobs
+  _, sizes    ✗ LongBlobs (sum sizes)   when sum sizes > most_attached
+  _, _        ↦ ()
+
+opened : Array Byte → Envelope ✗ Text
+  content  ✗ "the data is not a desktop message"
+      when #content < head_size ∨ part content 0 4 ≠ mark
+  content  ↦ sized content (little_number (part content 4 4)) (little_number (part content 8 4))
+
+sized : Array Byte × ℤ × ℤ → Envelope ✗ Text
+  _, message, _            ✗ misfit_words (LongMessage message)   when message > most_message
+  _, _, count              ✗ misfit_words (ManyBlobs count)       when count > most_blobs
+  content, message, count  ↦ start > #content ▷ (
+      True  ✗ "the desktop message ends early";
+      False ↦
+          sizes_at content head_size count ▷ (sizes ↦
+          checked_sizes message sizes
+              ▷ (_ ↦ (); ✗ why ✗ misfit_words why)
+              ▷ (_ ↦ start + message + sum sizes ≠ #content ▷ (
+                  True  ✗ "the desktop message is not as long as it says";
+                  False ↦ Envelope {
+                      message = read_message (part content start message),
+                      blobs = blobs_at content (start + message) sizes}))))
+      where start = head_size + 4 * count
+
+read_message : Array Byte → Json ✗ Text
+  content ↦ text_of_bytes content ▷ (
+      Some words ↦ read words ▷ (✗ _ ✗ "the desktop message is not JSON");
+      None       ✗ "the desktop message is not text")
+
+sizes_at : Array Byte × ℤ × ℤ → List ℤ
+  shrinks _, _, count ↦ count
+  content, at, count  ↦ count ≤ 0 ▷ (
+      True  ↦ [];
+      False ↦ little_number (part content at 4) ∷ sizes_at content (at + 4) (count - 1))
+
+blobs_at : Array Byte × ℤ × List ℤ → List (Array Byte)
+  _, _, []                  ↦ []
+  content, at, size ∷ rest  ↦ part content at size ∷ blobs_at content (at + size) rest
+
+blob_in : Envelope × ℤ → Maybe (Array Byte)
+  envelope, index ↦ nth envelope.blobs index
+
+nth : List (Array Byte) × ℤ → Maybe (Array Byte)
+  [], _            ↦ None
+  one ∷ _, 0       ↦ Some one
+  _ ∷ rest, index  ↦ nth rest (index - 1)
+
+reopened : Text × List (Array Byte) → Maybe (List (Array Byte))
+  words, blobs ↦ (sealed (Envelope {message = Str words, blobs}) ▷ (
+          content ↦ opened content;
+          ✗ _     ✗ "it does not fit"))
+      ▷ (
+          envelope ↦ envelope.message = Str words ▷ (True ↦ Some envelope.blobs; False ↦ None);
+          ✗ _      ↦ None)
+
+law reopened
+  ∀ words : Text, blobs : List (Array Byte). reopened words blobs = Some blobs
+
+test opened from "crates/artisan-api/src/desktop/shared/envelope.rs"
+  [65, 68, 83, 75, 2, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 51, 52, 9]  ↦
+      Envelope {message = Whole 34, blobs = [[9]]}
+  [65, 68, 83, 75, 2, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 51, 52]     ✗
+      "the desktop message is not as long as it says"
+  [65, 68, 83, 75, 2, 0, 0, 0, 255, 255, 255, 255]                 ✗
+      "the desktop message has 4294967295 attachments, more than 8192"
+  [65, 68, 83, 74, 2, 0, 0, 0, 0, 0, 0, 0, 51, 52]                 ✗
+      "the data is not a desktop message"

@@ -1,0 +1,66 @@
+gives Calling, service_line, helper_line
+
+use std/system/unix (Owner, connect_unix, peer_owner)
+use desktop/broker (Endpoint)
+use desktop/facts (Platform)
+use trouble (net_reason)
+
+ports Calling = connect_unix, peer_owner, close, sleep
+
+patience = 5000
+
+pipe_tries = 50
+
+pipe_gap = 100
+
+service_path : Platform → Text
+  Linux    ↦ "/run/artisan-desktop/service.sock"
+  Mac      ↦ "/var/run/artisan-desktop/service.sock"
+  Windows  ↦ "\\\\.\\pipe\\ArtisanStreet.DesktopService"
+
+service_line : Platform → Task Connection ✗ Text needs Calling
+  Linux     ⇒ ⇒ reached (service_path Linux)
+  platform  ⇒
+    line ← reached (service_path platform)
+    ⇒ owned line (service_path platform) [System]
+
+helper_line : Platform × Endpoint → Task Connection ✗ Text needs Calling
+  Windows, AtSocket _ ⇒
+    ✗ "a desktop helper on Windows cannot be reached through a socket"
+  Windows, AtPipe name ⇒
+    line ← piped name pipe_tries
+    ⇒ owned line name [System, Ourselves]
+  _, AtSocket path  ⇒ ⇒ reached path
+  _, AtPipe name    ⇒ ✗ name ⧺ " is a Windows pipe, which this computer does not have"
+
+piped : Text × ℤ → Task Connection ✗ Text needs Calling
+  trust finishes
+  name, left  ⇒
+    found ← reached name ▷ (line ↦ Some line; ✗ _ ↦ None)
+    ⇒ (found, left ≤ 1) ▷ (
+        (Some line, _) ↦ answer line;
+        (_, True)      ↦ reached name;
+        _              ↦ piped_later name left)
+
+piped_later : Text × ℤ → Task Connection ✗ Text needs Calling
+  trust finishes
+  name, left  ⇒
+    ← pipe_gap @ sleep
+    ⇒ piped name (left - 1)
+
+owned : Connection × Text × List Owner → Task Connection ✗ Text needs Calling
+  line, path, owners ⇒
+    owner ← line @ peer_owner
+    ⇒ is_one_of owner owners ▷ (True ↦ answer line; False ↦ impostor line path)
+
+is_one_of : Maybe Owner × List Owner → Bool
+  Some owner, one ∷ rest  ↦ owner = one ∨ is_one_of (Some owner) rest
+  _, _                    ↦ False
+
+impostor : Connection × Text → Task Connection ✗ Text needs close
+  line, path ⇒
+    ← line @ close
+    ✗ path ⧺ " belongs to another account, which cannot serve this desktop"
+
+reached : Text → Task Connection ✗ Text needs connect_unix
+  path ⇒ ⇒ (path, patience) @ connect_unix ▷ (✗ why ✗ "connect to " ⧺ path ⧺ ": " ⧺ net_reason why)

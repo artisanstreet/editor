@@ -10,6 +10,7 @@ use api/status (EngineStatus, status_json, trimmed_json)
 use api/thread (Project, project_json, run_json, thread_json)
 use browsing/broker (table_now)
 use browsing/table (Table, browsers_json)
+use desktop/place (Naming, place_json, support_name)
 use distribution/platform as platform
 use distribution/platform (Platform)
 use fleet/bay (status_of)
@@ -29,7 +30,7 @@ use store/rollbacks as rollbacks
 use store/tx (Halt, Tx)
 use wire (encoded)
 
-ports Stating = Reading, Writing
+ports Stating = Reading, Writing, Naming
 
 protocol = 7
 
@@ -49,14 +50,15 @@ peer_json : Project → Json
       words "name" project.name,
       flagged "removed" project.is_removed]
 
-Mode = Mode {query : WorkspaceQuery, is_compact : Bool}
+Mode = Mode {query : WorkspaceQuery, is_compact : Bool, takes_ask : Bool}
 
 mode_in : Call → Mode ✗ Failure
   call ↦ (asked_for call "view", flag_asked call "compact", count_asked call "resume") ▷ (
-      (Some "sidebar", compact, _) ↦ Mode Sidebar compact;
-      (_, True, None)              ↦ Mode Compact True;
-      (_, True, Some since)        ↦ Mode (Resume since) True;
-      (_, False, _)                ↦ Mode Full False)
+      (Some "sidebar", compact, _) ↦ Mode Sidebar compact False;
+      (_, True, None)              ↦ Mode Compact True takes_ask;
+      (_, True, Some since)        ↦ Mode (Resume since) True takes_ask;
+      (_, False, _)                ↦ Mode Full False takes_ask)
+      where takes_ask = flag_asked call "desktop_approval"
 
 workspace_told : App × Call → Task Answer ✗ Failure needs Stating
   app, call ⇒
@@ -64,7 +66,7 @@ workspace_told : App × Call → Task Answer ✗ Failure needs Stating
     found ← looked_up app.hub.store "read the state" mode.query workspace
     ⇒ mode.query = Sidebar ▷ (
         True  ↦ sidebar_told app found;
-        False ↦ whole_told app found mode.is_compact)
+        False ↦ whole_told app found mode.is_compact mode.takes_ask)
 
 pending_json : PendingItem → Json
   item ↦ encoded item shape listing_styles
@@ -96,8 +98,10 @@ sidebar_told : App × Workspace → Task Answer ✗ Failure
           (rows_told app found True
               ⧺ [words "desktop" "Unreported", [("settings", Obj [])], [("engines", Arr [])]]))
 
-whole_told : App × Workspace × Bool → Task Answer ✗ Failure
-  app, found, is_compact ⇒
+whole_told : App × Workspace × Bool × Bool → Task Answer ✗ Failure needs Stating
+  app, found, is_compact, takes_ask ⇒
+    sharing  ← support_name app.desktop takes_ask
+    place    ← place_json app.desktop
     revision ← counted app.hub.fleet
     statuses ← each_status app engines
     browsers ← table_now app.abroad.broker
@@ -106,7 +110,8 @@ whole_told : App × Workspace × Bool → Task Answer ✗ Failure
             (rows_told app found is_compact
                 ⧺ [
                     known_count "resumed_from" found.resumed_from,
-                    words "desktop" "Unsupported",
+                    words "desktop" sharing,
+                    [("desktop_place", place)],
                     [("settings", Obj found.snapshot.settings)],
                     listed "engines" statuses (status ↦ is_compact ▷ (
                         True  ↦

@@ -1,0 +1,128 @@
+gives Platform ⊎, Setup ⊎, Upkeep ⊎, Host ⊎, Session ⊎, Displays ⊎, Facts ⊎, host_json, displays_in,
+    setup_for, cursor_hidden, cursor_in, first_facts
+
+use std/data/list (any, try_map, unique_by)
+use std/format/json (Json)
+use desktop/floor (Display)
+use desktop/reading (called, field_in, items_in, text_in, variant, whole_in)
+use desktop/stage (Access, Obstacle, Permission, Stage, access_json, permission_json)
+
+Platform = Windows ⊎ Mac ⊎ Linux
+
+Setup = Ready Access ⊎ ServiceMissing ⊎ ServiceOutdated ⊎ PermissionsMissing Permission
+
+Upkeep = Current ⊎ UpdateLater
+
+Host = Host {platform : Platform, setup : Setup, upkeep : Upkeep}
+
+Session = Moving {is_other : Bool} ⊎ AtSignIn ⊎ Account Text
+
+Displays = Displays {primary : ℤ, all : List Display, source : Json}
+
+Facts = Facts {
+    host : Host,
+    session : Session,
+    stage : Stage,
+    displays : Maybe Displays,
+    cursor : Json,
+    touched : Maybe ℤ,
+    stops : ℤ}
+
+cursor_hidden : Json = Str "Hidden"
+
+first_facts : Platform → Facts
+  platform ↦ Facts {
+      host = Host {platform, setup = ServiceMissing, upkeep = Current},
+      session = Moving False,
+      stage = Starting,
+      displays = None,
+      cursor = cursor_hidden,
+      touched = None,
+      stops = 0}
+
+Rotation = Upright ⊎ Quarter ⊎ Half ⊎ ThreeQuarters
+
+largest_long = 2^64 - 1
+
+everywhere = ["LockScreen", "SignInScreen", "ClipboardText", "ClipboardImages"]
+
+rotations =
+    [("Upright", Upright), ("Quarter", Quarter), ("Half", Half), ("ThreeQuarters", ThreeQuarters)]
+
+only_windows = ["ProtectedPrompts", "SecureAttention", "Touch", "Pen"]
+
+capabilities : Platform → List Text
+  Windows  ↦ everywhere ⧺ only_windows
+  _        ↦ everywhere
+
+host_json : Host → Json
+  host ↦ Obj [
+      ("platform", Str (platform_name host.platform)),
+      ("setup", setup_json host.setup),
+      ("upkeep", Str (host.upkeep ▷ (Current ↦ "Current"; UpdateLater ↦ "UpdateLater"))),
+      ("capabilities", Arr (map (capabilities host.platform) (name ↦ Str name)))]
+
+platform_name : Platform → Text
+  Windows  ↦ "Windows"
+  Mac      ↦ "Macos"
+  Linux    ↦ "Linux"
+
+setup_json : Setup → Json
+  Ready access                   ↦ Obj [("Ready", Obj [("access", access_json access)])]
+  ServiceMissing                 ↦ Str "ServiceMissing"
+  ServiceOutdated                ↦ Str "ServiceOutdated"
+  PermissionsMissing permission  ↦ Obj [("PermissionsMissing", Arr [permission_json permission])]
+
+setup_for : Access × Stage → Setup
+  _, Hidden _ (Lacking ScreenRecording)  ↦ PermissionsMissing ScreenRecording
+  _, Hidden _ (Lacking RemoteDesktop)    ↦ PermissionsMissing RemoteDesktop
+  access, _                              ↦ Ready access
+
+cursor_in : Json → Json ✗ Text
+  source ↦ variant source ▷ (
+      ("Hidden", Null) ↦ source;
+      ("Shown", body)  ↦
+          (pointed (field_in body "at"), whole_in body "shape" 0 largest_long) ▷ (_ ↦ source);
+      _                ✗ "unknown cursor")
+
+pointed : Json → 𝟙 ✗ Text
+  source ↦ (
+          whole_in source "display" 0 largest_long,
+          whole_in source "x" 0 (2^32 - 1),
+          whole_in source "y" 0 (2^32 - 1))
+      ▷ (_ ↦ ())
+
+positioned : Json → 𝟙 ✗ Text
+  source ↦ (whole_in source "x" (-(2^31)) (2^31 - 1), whole_in source "y" (-(2^31)) (2^31 - 1))
+      ▷ (_ ↦ ())
+
+displays_in : Json → Displays ✗ Text
+  source ↦
+      whole_in source "primary" 0 largest_long ▷ (primary ↦
+      try_map (items_in source "all") display_in ▷ (all ↦
+          any all (display ↦ display.width = 0 ∨ display.height = 0) ▷ (
+              True  ✗ "a display has no pixels";
+              False ↦ #(unique_by all (display ↦ decimal display.id)) < #all ▷ (
+                  True  ✗ "a display is listed twice";
+                  False ↦ any all (display ↦ display.id = primary) ▷ (
+                      True  ↦ Displays {primary, all, source};
+                      False ✗ "the primary display is not in the list")))))
+
+display_in : Json → Display ✗ Text
+  source ↦
+      field_in source "pixels" ▷ (pixels ↦
+      checked source ▷ (_ ↦ Display {
+      id = whole_in source "id" 0 largest_long,
+      width = whole_in pixels "width" 0 (2^32 - 1),
+      height = whole_in pixels "height" 0 (2^32 - 1)}))
+
+checked : Json → 𝟙 ✗ Text
+  source ↦ (
+          text_in source "name",
+          whole_in source "scale" 25 1000,
+          positioned (field_in source "position"),
+          called rotations (field_in source "rotation"))
+      ▷ (_ ↦ ())
+
+test displays_in from "crates/artisan-api/src/desktop/shared/display.rs"
+  Obj [("primary", Whole 7), ("all", Arr [])] ✗ "the primary display is not in the list"

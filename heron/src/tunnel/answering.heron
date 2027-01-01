@@ -29,14 +29,15 @@ pack_effort = 3
 
 stream_mark : Byte = 1
 
-call_from : Ask × Text × Text × Array Byte × Line → Call
-  ask, path, kind, content, line ↦ call_of (Request ask.method path [("content-type", kind)])
-      content (Caller {address = loopback_v4, certificate = None}) line
+call_from : Ask × Text × Text × Array Byte × Bool × Line → Call
+  ask, path, kind, content, may_share, line ↦ call_of
+      (Request ask.method path [("content-type", kind)]) content
+      (Caller {address = loopback_v4, certificate = None, may_share}) line
 
-reply_bytes : Peer × Ask × Line → Task (Array Byte) needs Delivering
-  peer, ask, line ⇒
+reply_bytes : Peer × Ask × Bool × Line → Task (Array Byte) needs Delivering
+  peer, ask, may_share, line ⇒
     (path, is_packed) = without_packing ask.path
-    inner             ← start (replied peer ask path line)
+    inner             ← start (replied peer ask path may_share line)
     reply             ← wait inner ▷ (✗ Fault why ↦ broken ask why)
     ⇒ is_packed ▷ (True ↦ aside (_ ↦ unary_packed reply); False ↦ itself reply)
 
@@ -58,15 +59,16 @@ pass_packed : Array Byte → Array Byte
 
 Checked = Fit Call ⊎ Unfit Text
 
-checked : Ask × Text × Line → Checked
-  ask, path, line ↦ (any_of methods ask.method, path = "/events" ∨ starts_with path "/events?") ▷ (
-      (False, _)    ↦ Unfit "bad tunneled method";
-      (True, True)  ↦ Unfit "subscribe to /events with SUBSCRIBE on its own channel";
-      (True, False) ↦ content_in ask.body ▷ (
-          passed ↦ starts_with path "/" ▷ (
-              True  ↦ Fit (call_from ask path passed.kind passed.content line);
-              False ↦ Unfit "bad tunneled call: invalid uri character");
-          ✗ why  ↦ Unfit ("bad tunneled body: " ⧺ why)))
+checked : Ask × Text × Bool × Line → Checked
+  ask, path, may_share, line ↦
+      (any_of methods ask.method, path = "/events" ∨ starts_with path "/events?") ▷ (
+          (False, _)    ↦ Unfit "bad tunneled method";
+          (True, True)  ↦ Unfit "subscribe to /events with SUBSCRIBE on its own channel";
+          (True, False) ↦ content_in ask.body ▷ (
+              passed ↦ starts_with path "/" ▷ (
+                  True  ↦ Fit (call_from ask path passed.kind passed.content may_share line);
+                  False ↦ Unfit "bad tunneled call: invalid uri character");
+              ✗ why  ↦ Unfit ("bad tunneled body: " ⧺ why)))
 
 any_of : List Text × Text → Bool
   [], _             ↦ False
@@ -82,15 +84,15 @@ line_for : 𝟙 → Task Line
 answered_here : Peer × Ask → Task Answer needs Delivering
   peer, ask ⇒
     line ← line_for ()
-    ⇒ checked ask ask.path line ▷ (
+    ⇒ checked ask ask.path False line ▷ (
         Unfit why ↦ answer (refused (bad_request why));
         Fit call  ↦ reply_to peer.app call (device_of peer))
 
 device_of : Peer → Maybe Text
   peer ↦ Some ("tunnel-" ⧺ peer.core.identity.account)
 
-replied : Peer × Ask × Text × Line → Task (Array Byte) needs Delivering
-  peer, ask, path, line ⇒ ⇒ checked ask path line ▷ (
+replied : Peer × Ask × Text × Bool × Line → Task (Array Byte) needs Delivering
+  peer, ask, path, may_share, line ⇒ ⇒ checked ask path may_share line ▷ (
       Unfit why ↦ itself (error_bytes ask.id 400 why);
       Fit call  ↦ met peer ask call)
 
@@ -104,5 +106,5 @@ met : Peer × Ask × Call → Task (Array Byte) needs Delivering
 subscription : Peer × Ask × Text × Line → Task 𝟙 needs Delivering
   peer, ask, name, line ⇒
     (path, _) = without_packing ask.path
-    ⇒ events_tunnelled peer.app (call_from (ask {method = "GET"}) path "application/json" [] line)
-        name
+    ⇒ events_tunnelled peer.app
+        (call_from (ask {method = "GET"}) path "application/json" [] False line) name

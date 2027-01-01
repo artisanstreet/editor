@@ -6,7 +6,7 @@ use std/protocol/ip (Address)
 use std/text/text (split, split_once)
 use serving/line (Answer, Line)
 
-Caller = Caller {address : Address, certificate : Maybe (Array Byte)}
+Caller = Caller {address : Address, certificate : Maybe (Array Byte), may_share : Bool}
 
 Call = Call {
     method : Text,

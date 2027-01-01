@@ -518,14 +518,21 @@ requested : Session × ℤ × Channel × Ask → Task Session needs Serving
   session, id, channel, ask ⇒
     line ← line_for ()
     mark = mark_for session id channel
-    run  ← start (reply_sent session.peer ask line session.words mark)
+    run  ← start
+        (reply_sent session.peer ask (may_share session.carrier channel.client) line session.words
+            mark)
     ! working (kept session id (channel {requests = channel.requests + 1})) mark run
 
-reply_sent : Peer × Ask × Line × Mailbox Word × Mark → Task 𝟙 needs Delivering
-  peer, ask, line, words, mark ⇒
+may_share : Carrier × Client → Bool
+  FromRelay, Verified has_desktop  ↦ has_desktop
+  FromRelay, _                     ↦ False
+  _, _                             ↦ True
+
+reply_sent : Peer × Ask × Bool × Line × Mailbox Word × Mark → Task 𝟙 needs Delivering
+  peer, ask, may_share, line, words, mark ⇒
     content ← ask.method = "PUNCH" ▷ (
         True  ↦ punch_reply peer.app.punches ask;
-        False ↦ reply_bytes peer ask line)
+        False ↦ reply_bytes peer ask may_share line)
     ⇒ post words (Replied mark content)
 
 delivered : Session × ℤ × Channel × Array Byte → Task Session needs carried

@@ -1,0 +1,334 @@
+gives Floor, Entrant ⊎, Holder ⊎, Roster ⊎, Display ⊎, Outcome ⊎, new_floor, joined, left,
+    let_go_of, controlled, reached, given_input, shown, touched_at, settled, roster_for, roster_json
+
+use std/data/list (any, every, find_first)
+use std/data/map as maps
+use std/data/map (Map)
+use std/format/json (Json)
+use std/number/integer (larger, smaller)
+use desktop/control (ControlCommand, ControlFailure, InputFailure)
+use desktop/event (Action, Event, KeyChange, place_of, with_place)
+use desktop/held (Held, Step, followed, is_empty, let_go, nothing_held)
+use desktop/stage (Control, Obstacle, Prompt, Scene, Stage, is_controllable, is_open_to_agents)
+
+Display = Display {id : ℤ, width : ℤ, height : ℤ}
+
+Entrant = Person {name : Text} ⊎ Agent {name : Text, thread : Text}
+
+Grip = Grip {holder : ℤ, held : Held, used : ℤ}
+
+Outcome = Outcome {actions : List Action, wants_attention : Bool}
+
+Holder = Nobody ⊎ SomeoneThere ⊎ Participant ℤ
+
+Roster = Roster {you : ℤ, people : List (ℤ × Entrant), holder : Holder, asking : List ℤ}
+
+Floor = Floor {
+    stage : Stage,
+    people : Map ℤ Entrant,
+    grip : Maybe Grip,
+    asking : List ℤ,
+    touched : Maybe ℤ,
+    next : ℤ}
+
+quiet_ms = 5000
+
+new_floor : Floor = Floor {
+    stage = Starting,
+    people = maps.empty,
+    grip = None,
+    asking = [],
+    touched = None,
+    next = 1}
+
+joined : Floor × Entrant → Floor × ℤ
+  floor, entrant ↦
+      (floor {people = maps.put floor.people floor.next entrant, next = floor.next + 1}, floor.next)
+
+is_agent : Floor × ℤ → Bool
+  floor, id ↦ maps.find floor.people id ▷ (Some (Agent _ _) ↦ True; _ ↦ False)
+
+holder_of : Floor → Maybe ℤ
+  floor ↦ floor.grip ▷ (Some grip ↦ Some grip.holder; None ↦ None)
+
+holds : Floor × ℤ → Bool
+  floor, id ↦ holder_of floor = Some id
+
+dropped : Floor → Floor × List Action
+  floor ↦ (floor {grip = None}, floor.grip ▷ (Some grip ↦ let_go grip.held; None ↦ []))
+
+without : List ℤ × ℤ → List ℤ
+  ids, id ↦ keep ids (one ↦ one ≠ id)
+
+passed : Floor × ℤ × ℤ → Floor × List Action
+  floor, to, at ↦ dropped floor ▷ (floor, released ↦ (
+      floor {
+          asking = without floor.asking to,
+          grip = Some (Grip {holder = to, held = nothing_held, used = at})},
+      released))
+
+queued : Floor × ℤ → Floor
+  floor, id ↦ any floor.asking (one ↦ one = id) ▷ (
+      True  ↦ floor;
+      False ↦ floor {asking = floor.asking ⧺ [id]})
+
+left : Floor × ℤ → Floor × List Action
+  floor, id ↦
+      floor {people = maps.drop floor.people id, asking = without floor.asking id} ▷ (floor ↦
+          holds floor id ▷ (True ↦ dropped floor; False ↦ (floor, [])))
+
+let_go_of : Floor × ℤ → Floor × List Action
+  floor, id ↦ holds floor id ▷ (True ↦ loosened floor; False ↦ (floor, []))
+
+loosened : Floor → Floor × List Action
+  floor ↦ floor.grip ▷ (
+      Some grip ↦ (floor {grip = Some (grip {held = nothing_held})}, let_go grip.held);
+      None      ↦ (floor, []))
+
+is_used_there : Floor × ℤ → Bool
+  floor, at ↦ floor.touched ▷ (Some touched ↦ at - touched < quiet_ms; None ↦ False)
+
+is_free_for_agents : Floor × ℤ → Bool
+  floor, at ↦ is_open_to_agents floor.stage
+      ∧ ¬ is_used_there floor at
+      ∧ (floor.grip ▷ (
+          None      ↦ True;
+          Some grip ↦
+              ¬ is_agent floor grip.holder ∧ is_empty grip.held ∧ at - grip.used ≥ quiet_ms))
+
+controlled : Floor × ℤ × ControlCommand × ℤ → Floor × List Action ✗ ControlFailure
+  floor, id, command, at ↦ command ▷ (
+      Release        ↦ floor {asking = without floor.asking id} ▷ (floor ↦ holds floor id ▷ (
+          True  ↦ dropped floor;
+          False ↦ (floor, [])));
+      Give to        ↦ handed floor id to at;
+      Decline asking ↦ holds floor id ▷ (
+          True  ↦ (floor {asking = without floor.asking asking}, []);
+          False ✗ NoControl);
+      _              ↦ holds floor id ▷ (
+          True  ↦ (floor, []);
+          False ↦ is_agent floor id ▷ (
+              True  ↦ asked_by_agent floor id command at;
+              False ↦ asked_by_person floor id command at)))
+
+handed : Floor × ℤ × ℤ × ℤ → Floor × List Action ✗ ControlFailure
+  floor, id, _, _   ✗ NoControl    when ¬ holds floor id
+  floor, _, to, _   ✗ ViewerGone   when maps.find floor.people to = None
+  floor, _, to, _   ✗ PeopleOnly   when is_agent floor to ∧ ¬ is_open_to_agents floor.stage
+  floor, _, to, at  ↦ passed floor to at
+
+asked_by_agent : Floor × ℤ × ControlCommand × ℤ → Floor × List Action ✗ ControlFailure
+  _, _, Take, _     ✗ AgentCannotTake
+  floor, id, _, at  ↦ settled (queued floor id) at   when is_open_to_agents floor.stage
+  floor, _, _, _    ✗ PeopleOnly                     when is_controllable floor.stage
+  _, _, _, _        ✗ NotControllable
+
+asked_by_person : Floor × ℤ × ControlCommand × ℤ → Floor × List Action ✗ ControlFailure
+  floor, _, _, _         ✗ NotControllable         when ¬ is_controllable floor.stage
+  floor, id, Request, _  ↦ (queued floor id, [])   when is_held_by_person floor
+  floor, id, _, at       ↦ passed floor id at
+
+is_held_by_person : Floor → Bool
+  floor ↦ holder_of floor ▷ (Some holder ↦ ¬ is_agent floor holder; None ↦ False)
+
+reached : Floor × ℤ × ℤ → Maybe (Floor × List Action)
+  floor, id, at ↦ holds floor id ▷ (
+      True  ↦ Some (floor, []);
+      False ↦ is_agent floor id ∨ is_held_by_person floor ▷ (
+          True  ↦ None;
+          False ↦ passed floor id at ▷ (after, released ↦
+              Some (holder_of floor ▷ (Some agent ↦ queued after agent; None ↦ after), released))))
+
+blocked : Stage → Maybe Obstacle
+  Showing _ Possible            ↦ None
+  Showing _ (Blocked obstacle)  ↦ Some obstacle
+  Hidden _ obstacle             ↦ Some obstacle
+  _                             ↦ Some DisplayAsleep
+
+nothing_done = Outcome {actions = [], wants_attention = False}
+
+given_input : Floor × ℤ × List Event × List Display × ℤ → Floor × Outcome ✗ InputFailure
+  floor, _, [], _, _               ↦ (floor, nothing_done)
+  floor, id, events, displays, at  ↦ blocked floor.stage ▷ (
+      Some obstacle ✗ InputBlocked obstacle;
+      None          ↦ ¬ holds floor id ∧ every events (event ↦ event = ReleaseAll) ▷ (
+          True  ↦ (floor, nothing_done);
+          False ↦ reached floor id at ▷ (
+              None                   ✗ NotHolding;
+              Some (floor, released) ↦ used floor id events displays at released)))
+
+used : Floor × ℤ × List Event × List Display × ℤ × List Action → Floor × Outcome ✗ InputFailure
+  floor, id, _, _, at, _                    ✗ NotHolding
+      when is_agent floor id ∧ (is_used_there floor at ∨ ¬ is_open_to_agents floor.stage)
+  floor, id, events, _, _, _                ✗ Unsupported
+      when is_agent floor id ∧ any events (event ↦ event = SecureAttention)
+  floor, _, events, displays, at, released  ↦ floor.grip ▷ (
+      None      ✗ NotHolding;
+      Some grip ↦ fold events (grip.held, map released (action ↦ Act action))
+              ((held, steps), event ↦ placed event displays ▷ (
+                  Some event ↦ followed held event ▷ (held, more ↦ (held, steps ⧺ more));
+                  None       ↦ (held, steps)))
+          ▷ (held, steps ↦ (
+              floor {grip = Some (grip {held, used = at})},
+              Outcome {
+                  actions = actions_in steps,
+                  wants_attention = any steps (step ↦ step = Attention)})))
+
+actions_in : List Step → List Action
+  []                 ↦ []
+  Act action ∷ rest  ↦ action ∷ actions_in rest
+  Attention ∷ rest   ↦ actions_in rest
+
+placed : Event × List Display → Maybe Event
+  event, displays ↦ place_of event ▷ (
+      None    ↦ Some event;
+      Some at ↦ find_first displays (display ↦ display.id = at.display) ▷ (
+          Some display ↦ Some
+              (with_place event
+                  (at {
+                      x = smaller at.x (larger 0 (display.width - 1)),
+                      y = smaller at.y (larger 0 (display.height - 1))}));
+          None         ↦ None))
+
+shown : Floor × Stage → Floor × List Action
+  floor, stage ↦ floor.stage = stage ▷ (
+      True  ↦ (floor, []);
+      False ↦ floor {stage} ▷ (floor ↦ holding_agent floor ▷ (
+          Some agent ↦ is_open_to_agents stage ▷ (
+              True  ↦ (floor, []);
+              False ↦ dropped (queued floor agent));
+          None       ↦ loosened floor)))
+
+holding_agent : Floor → Maybe ℤ
+  floor ↦ holder_of floor ▷ (
+      Some holder ↦ is_agent floor holder ▷ (True ↦ Some holder; False ↦ None);
+      None        ↦ None)
+
+touched_at : Floor × ℤ → Floor × List Action
+  floor, at ↦ (floor.touched ▷ (Some last ↦ at ≤ last; None ↦ False)) ▷ (
+      True  ↦ (floor, []);
+      False ↦ floor {touched = Some at} ▷ (floor ↦ holding_agent floor ▷ (
+          Some agent ↦ dropped (queued floor agent);
+          None       ↦ (floor, []))))
+
+settled : Floor × ℤ → Floor × List Action
+  floor, at ↦ is_free_for_agents floor at ▷ (
+      False ↦ (floor, []);
+      True  ↦ find_first floor.asking (id ↦ is_agent floor id) ▷ (
+          Some agent ↦ passed floor agent at;
+          None       ↦ (floor, [])))
+
+roster_for : Floor × ℤ × ℤ → Roster
+  floor, you, at ↦ Roster {
+      you,
+      people = maps.entries floor.people,
+      holder = holder_of floor ▷ (
+          Some holder ↦ Participant holder;
+          None        ↦ is_used_there floor at ▷ (True ↦ SomeoneThere; False ↦ Nobody)),
+      asking = floor.asking}
+
+roster_json : Roster → Json
+  roster ↦ Obj [
+      ("you", Whole roster.you),
+      ("participants", Arr (map roster.people participant_json)),
+      ("holder", holder_json roster.holder),
+      ("asking", Arr (map roster.asking (id ↦ Whole id)))]
+
+participant_json : ℤ × Entrant → Json
+  id, Person name        ↦ Obj [("id", Whole id), ("name", Str name), ("role", Str "Person")]
+  id, Agent name thread  ↦ Obj [
+      ("id", Whole id),
+      ("name", Str name),
+      ("role", Obj [("Agent", Obj [("thread", Str thread)])])]
+
+holder_json : Holder → Json
+  Nobody          ↦ Str "Nobody"
+  SomeoneThere    ↦ Str "SomeoneAtTheComputer"
+  Participant id  ↦ Obj [("Participant", Whole id)]
+
+Move = Input ℤ (List Event)
+     ⊎ Command ℤ ControlCommand
+     ⊎ Show Stage
+     ⊎ TouchedThere
+     ⊎ Wait ℤ
+     ⊎ Leave ℤ
+     ⊎ LetGo ℤ
+
+Seen = Took ⊎ Denied ⊎ Released ⊎ Freed Holder
+
+free_desktop = Showing {scene = Desktop, control = Possible}
+
+hold_a : List Event = [Key {key = 4, change = Down, modifiers = 0}]
+
+told : List Move → List Seen
+  moves ↦ fold moves (ready_floor, 100000, []) ((floor, at, seen), move ↦
+          moved floor at move ▷ (floor, at, one ↦
+          settled floor at ▷ (floor, _ ↦ (floor, at, seen ⧺ [one]))))
+      ▷ (_, _, seen ↦ seen)
+
+ready_floor : Floor =
+    shown new_floor free_desktop ▷ (floor, _ ↦
+    joined floor (Person "Laptop") ▷ (floor, _ ↦
+    joined floor (Agent "Agent" "t") ▷ (floor, _ ↦
+    joined floor (Person "Phone") ▷ (floor, _ ↦ floor))))
+
+moved : Floor × ℤ × Move → Floor × ℤ × Seen
+  floor, at, move ↦ move ▷ (
+      Input id events    ↦ given_input floor id events [Display 1 100 80] at ▷ (
+          (floor, outcome) ↦ (
+              floor,
+              at,
+              releases_a outcome.actions ▷ (True ↦ Released; False ↦ Took));
+          ✗ _              ↦ (floor, at, Denied));
+      Command id command ↦ controlled floor id command at ▷ (
+          (floor, actions) ↦ (
+              floor,
+              at,
+              releases_a actions ▷ (True ↦ Released; False ↦ held_by floor at));
+          ✗ _              ↦ (floor, at, Denied));
+      Show stage         ↦ seen_after (shown floor stage) at;
+      TouchedThere       ↦ seen_after (touched_at floor at) at;
+      Leave id           ↦ seen_after (left floor id) at;
+      LetGo id           ↦ seen_after (let_go_of floor id) at;
+      Wait ms            ↦
+          settled floor (at + ms) ▷ (floor, _ ↦ (floor, at + ms, held_by floor (at + ms))))
+
+seen_after : (Floor × List Action) × ℤ → Floor × ℤ × Seen
+  (floor, actions), at ↦ (
+      floor,
+      at,
+      releases_a actions ▷ (True ↦ Released; False ↦ held_by floor at))
+
+held_by : Floor × ℤ → Seen
+  floor, at ↦ Freed (roster_for floor 1 at).holder
+
+releases_a : List Action → Bool
+  actions ↦ any actions (action ↦ action = TurnKey 4 Up)
+
+test told from "crates/forge-desktop/tests/shared/floor.rs"
+  [
+      Command 2 Request, Input 2 hold_a, Input 1 [ReleaseAll], Input 1 hold_a, Input 2 hold_a,
+      Command 2 Take, Wait 6000, LetGo 1, Wait 0]  ↦ [
+      Freed (Participant 2), Took, Took, Released, Denied, Denied, Freed (Participant 1), Released,
+      Freed (Participant 2)]
+  [
+      Command 2 Request, Input 2 hold_a, TouchedThere, Wait 0, Wait 4000, Input 2 hold_a, Wait 2000,
+      Input 2 hold_a]                              ↦ [
+      Freed (Participant 2), Took, Released, Freed SomeoneThere, Freed SomeoneThere, Denied,
+      Freed (Participant 2), Took]
+  [
+      Command 2 Request,
+      Input 2 hold_a,
+      Show (Showing (Protected Administrator) Possible),
+      Input 2 hold_a,
+      Command 2 Request,
+      Input 1 hold_a,
+      Command 1 (Give 2),
+      Show (Showing SignIn (Blocked SystemForbids)),
+      Input 1 hold_a]                              ↦
+      [Freed (Participant 2), Took, Released, Denied, Denied, Took, Denied, Released, Denied]
+  [
+      Input 1 hold_a, Input 3 hold_a, Command 3 Request, Command 1 (Give 3), Command 1 Take,
+      Input 1 hold_a, Leave 1, Wait 0]             ↦ [
+      Took, Denied, Freed (Participant 1), Released, Freed (Participant 1), Took, Released,
+      Freed Nobody]

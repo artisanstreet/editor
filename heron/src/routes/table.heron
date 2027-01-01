@@ -10,6 +10,7 @@ use routes/app (App)
 use routes/browsers as browsers
 use routes/content as content
 use routes/daemon as daemon
+use routes/desktop as desktops
 use routes/engines as engines
 use routes/events as events
 use routes/extensions as extensions
@@ -33,10 +34,10 @@ use store/pairing (certificate_from)
 use store/tx (problem_failure)
 use trouble (warned)
 
-ports Answering = browsers.Browsing, content.Serving, daemon.Managing, engines.Engineering,
-    events.Streaming, extensions.Extending, folders.Listing, memories.Remembering, pairing.Pairing,
-    picker.Choosing, projects.Projecting, settings.Settling, states.Stating, threads.Threading,
-    warned
+ports Answering = browsers.Browsing, content.Serving, daemon.Managing, desktops.Sharing,
+    engines.Engineering, events.Streaming, extensions.Extending, folders.Listing,
+    memories.Remembering, pairing.Pairing, picker.Choosing, projects.Projecting, settings.Settling,
+    states.Stating, threads.Threading, warned
 
 standing_of : App × Array Byte → Task Standing needs Authorizing
   app, leaf ⇒
@@ -102,7 +103,9 @@ compressed : Call × Answer → Answer
       False ↦ reply)
 
 is_packable : Answer → Bool
-  reply ↦ ¬ any reply.headers (name, value ↦ name = "content-type" ∧ starts_with value "image/")
+  reply ↦ ¬ any reply.headers (name, value ↦
+      name = "content-type"
+          ∧ (starts_with value "image/" ∨ value = "application/vnd.artisan.desktop"))
 
 takes_zstd : Call → Bool
   call ↦ header call "accept-encoding" ▷ (
@@ -133,6 +136,8 @@ for_device : App × Call × Maybe Text → Task Answer ✗ Failure needs Answeri
   app, call, device  ⇒ ⇒ (call.method, call.path, device) ▷ (
       ("POST", ["fs", "folders", verb], Some device)    ↦ picker.picker_routed app call device verb;
       ("POST", ["projects", id, "folder"], Some device) ↦ picker.folder_added app call device id;
+      ("POST", ["desktop"], Some device)                ↦ desktops.older_answered app call device;
+      ("POST", ["desktop", "session"], Some device)     ↦ desktops.session_served app call device;
       _ ↦ routed app call)
 
 is_misused : Call → Bool

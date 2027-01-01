@@ -1,0 +1,102 @@
+gives Sharing, session_served, older_answered
+
+use api/failure (Failure, bad_request)
+use desktop/envelope (misfit_words, opened)
+use desktop/failure (EntryFailure, Refusal)
+use desktop/hub (Job, Viewer)
+use desktop/older/message as older
+use desktop/older/serving (Aged, older_served)
+use desktop/place (Desktop, Here, Naming, attention_drawn, windows_name)
+use desktop/board (facts_now)
+use desktop/facts (Setup, Platform)
+use desktop/reply (Reply, whole_reply)
+use desktop/request (Request, request_in)
+use routes/app (App)
+use routes/reply
+use serving/call (Call)
+use serving/line (Answer)
+use trouble (warned)
+
+ports Sharing = Aged, Naming, warned
+
+most_content = 20 * 1024 * 1024
+
+most_older = 65536
+
+too_long = Answer 413 [("content-type", "text/plain; charset=utf-8")]
+    (bytes "Failed to buffer the request body: length limit exceeded")
+
+session_served : App × Call × Text → Task Answer needs Sharing
+  _, call, _   when #call.content > most_content ⇒ ! too_long
+  app, call, device  ⇒
+    reply ← call.caller.may_share ▷ (
+        True  ↦ shared app.desktop device call.content;
+        False ↦ answer (Refused (NoEntry PlanRequired)))
+    ready ← aside (_ ↦ readied reply)
+    ⇒ ready ▷ (Packed content ↦ answer (Answer 200 kinds content); TooBig why ↦ unsent why)
+
+Ready = Packed (Array Byte) ⊎ TooBig Text
+
+kinds = [("content-type", "application/vnd.artisan.desktop"), ("cache-control", "no-store")]
+
+readied : Reply → Ready
+  reply ↦ whole_reply reply ▷ (content ↦ Packed content; ✗ why ↦ TooBig (misfit_words why))
+
+unsent : Text → Task Answer needs warned
+  why ⇒
+    ← "couldn't answer a remote desktop request: " ⧺ why @ warned
+    ! Answer 500 [] []
+
+Asked = Asked {request : Request, blobs : List (Array Byte)} ⊎ Unread Text
+
+asked_in : Array Byte → Asked
+  content ↦ opened content
+      ▷ (envelope ↦ Asked {request = request_in envelope.message, blobs = envelope.blobs})
+      ▷ (✗ why ↦ Unread why)
+
+shared : Desktop × Text × Array Byte → Task Reply needs Sharing
+  InWsl names host, _, _ ⇒
+    computer ← windows_name names host
+    ! Refused (NoEntry (OnWindows computer))
+  OnThis here, device, content ⇒
+    ← attention_drawn here
+    asked ← aside (_ ↦ asked_in content)
+    ⇒ asked ▷ (
+        Asked request blobs ↦ put_to here device request blobs;
+        Unread why          ↦ misread device why)
+
+misread : Text × Text → Task Reply needs warned
+  device, why ⇒
+    ← "couldn't read a desktop request from " ⧺ device ⧺ ": " ⧺ why @ warned
+    ! Refused Malformed
+
+put_to : Here × Text × Request × List (Array Byte) → Task Reply
+  here, device, request, blobs ⇒
+    told  ← mailbox ()
+    ← post here.jobs (Serve (Viewer {device, request, blobs, told}))
+    heard ← letters told
+    ! heard ▷ (reply ∷ _ ↦ reply; [] ↦ Refused Expired)
+
+older_answered : App × Call × Text → Task Answer ✗ Failure needs Sharing
+  _, call, _   when #call.content > most_older ⇒ ! too_long
+  app, call, device  ⇒
+    source  = json_in call
+    request = older.request_in source ▷ (✗ why ✗ bad_request why)
+    reply   ← call.caller.may_share ▷ (
+        True  ↦ older_shared app.desktop device request;
+        False ↦ answer (older.Failed older.PlusRequired))
+    ! ok (older.reply_json reply)
+
+older_shared : Desktop × Text × older.Request → Task older.Reply needs Sharing
+  InWsl _ _, _, _               ⇒ ! older.Failed older.NoSupport
+  OnThis here, device, request  ⇒
+    ← attention_drawn here
+    facts ← facts_now here.board
+    ⇒ (facts.host.setup, here.platform) ▷ (
+        (ServiceMissing, platform)  ↦ answer (without_service platform);
+        (ServiceOutdated, platform) ↦ answer (without_service platform);
+        _                           ↦ older_served here.jobs here.board here.older device request)
+
+without_service : Platform → older.Reply
+  Mac  ↦ older.Failed older.Disabled
+  _    ↦ older.Failed older.NoSupport

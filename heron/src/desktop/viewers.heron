@@ -1,0 +1,194 @@
+gives Room ⊎, Standing ⊎, Left ⊎, new_room, let_in, kept_waiting, decided, closed, refreshed,
+    standing, is_in, seen_again
+
+use std/data/map as maps
+use std/data/map (Map)
+use std/number/integer (larger)
+use desktop/asking (Outcome)
+use desktop/event (Action)
+use desktop/facts (Facts, Session)
+use desktop/failure (EntryFailure, Refusal)
+use desktop/floor (
+    Entrant, Floor, Roster, joined, left, let_go_of, new_floor, roster_for, settled, shown,
+    touched_at)
+
+Entry = Asking {until : ℤ, outcome : Maybe Outcome}
+      ⊎ Inside {participant : ℤ, approver : Maybe Text, shape : Maybe ℤ}
+      ⊎ Gone Refusal
+
+Viewing = Viewing {device : Text, name : Text, stops : ℤ, sequence : ℤ, seen : ℤ, entry : Entry}
+
+Room = Room {floor : Floor, viewers : Map Text Viewing}
+
+Left = Left {actions : List Action, people : List ℤ, asking : List Text}
+
+Standing = Barred Refusal
+         ⊎ Waiting {seconds : ℤ}
+         ⊎ Standing {participant : ℤ, shape : Maybe ℤ, is_replay : Bool}
+
+idle_ms = 15000
+
+silence_ms = 2000
+
+approval_ms = 120000
+
+new_room : Room = Room {floor = new_floor, viewers = maps.empty}
+
+nobody_left : Left = Left {actions = [], people = [], asking = []}
+
+viewing_from : Text × Text × Facts × ℤ × Entry → Viewing
+  device, name, facts, at, entry ↦ Viewing {
+      device,
+      name,
+      stops = facts.stops,
+      sequence = 0,
+      seen = at,
+      entry}
+
+let_in : Room × Text × Text × Text × Facts × ℤ → Room
+  room, session, device, name, facts, at ↦ joined room.floor (Person name) ▷ (floor, participant ↦
+      room {
+          floor,
+          viewers = maps.put room.viewers session
+              (viewing_from device name facts at
+                  (Inside {participant, approver = None, shape = None}))})
+
+kept_waiting : Room × Text × Text × Text × Facts × ℤ → Room
+  room, session, device, name, facts, at ↦ room {
+      viewers = maps.put room.viewers session
+          (viewing_from device name facts at (Asking {until = at + approval_ms, outcome = None}))}
+
+decided : Room × Text × Outcome → Room
+  room, session, outcome ↦ maps.find room.viewers session ▷ (
+      Some viewing ↦ viewing.entry ▷ (
+          Asking until _ ↦ room {
+              viewers = maps.put room.viewers session
+                  (viewing {entry = Asking {until, outcome = Some outcome}})};
+          _              ↦ room);
+      None         ↦ room)
+
+is_in : Room × Text × Text → Bool
+  room, session, device ↦ maps.find room.viewers session ▷ (
+      Some viewing ↦ viewing.device = device;
+      None         ↦ False)
+
+closed : Room × Text → Room × Left
+  room, session ↦ maps.find room.viewers session ▷ (
+      Some viewing ↦ parted (room {viewers = maps.drop room.viewers session}) nobody_left session
+          viewing.entry;
+      None         ↦ (room, nobody_left))
+
+parted : Room × Left × Text × Entry → Room × Left
+  room, gone, session, entry ↦ entry ▷ (
+      Inside participant _ _ ↦ left room.floor participant ▷ (floor, actions ↦ (
+          room {floor},
+          gone {actions = gone.actions ⧺ actions, people = gone.people ⧺ [participant]}));
+      Asking _ _             ↦ (room, gone {asking = gone.asking ⧺ [session]});
+      Gone _                 ↦ (room, gone))
+
+is_valid : Maybe Text × Session → Bool
+  None, _                   ↦ True
+  _, Moving _               ↦ True
+  _, AtSignIn               ↦ False
+  Some approver, Account a  ↦ approver = a
+
+refreshed : Room × Facts × ℤ → Room × Left
+  room, facts, at ↦
+      shown room.floor facts.stage ▷ (floor, first ↦
+      (facts.touched ▷ (Some touched ↦ touched_at floor touched; None ↦ (floor, [])))
+      ▷ (floor, second ↦
+          fold (maps.entries room.viewers) (room {floor}, nobody_left {actions = first ⧺ second})
+              ((room, gone), (session, viewing) ↦ looked_after room gone session viewing facts at)
+          ▷ (room, gone ↦
+              settled room.floor at ▷ (floor, last ↦
+              (room {floor}, gone {actions = gone.actions ⧺ last})))))
+
+looked_after : Room × Left × Text × Viewing × Facts × ℤ → Room × Left
+  room, gone, session, viewing, facts, at ↦ at - viewing.seen ≥ idle_ms ▷ (
+      True  ↦ parted (room {viewers = maps.drop room.viewers session}) gone session viewing.entry;
+      False ↦ ending_for viewing facts ▷ (
+          Some refusal ↦ parted
+              (room {viewers = maps.put room.viewers session (viewing {entry = Gone refusal})}) gone
+              session viewing.entry;
+          None         ↦ quieted room gone viewing at))
+
+quieted : Room × Left × Viewing × ℤ → Room × Left
+  room, gone, viewing, at ↦ (viewing.entry, at - viewing.seen ≥ silence_ms) ▷ (
+      (Inside participant _ _, True) ↦ let_go_of room.floor participant ▷ (floor, actions ↦
+          (room {floor}, gone {actions = gone.actions ⧺ actions}));
+      _                              ↦ (room, gone))
+
+ending_for : Viewing × Facts → Maybe Refusal
+  viewing, facts ↦ viewing.entry ▷ (
+      Gone _              ↦ None;
+      Inside _ approver _ ↦ viewing.stops ≠ facts.stops ▷ (
+          True  ↦ Some Stopped;
+          False ↦ is_valid approver facts.session ▷ (True ↦ None; False ↦ Some ApproverLeft));
+      Asking _ _          ↦ viewing.stops ≠ facts.stops ▷ (True ↦ Some Stopped; False ↦ None))
+
+standing : Room × Text × Text × ℤ × Facts × ℤ → Room × Left × Standing
+  room, device, session, sequence, facts, at ↦ maps.find room.viewers session ▷ (
+      None         ↦ (room, nobody_left, Barred Expired);
+      Some viewing ↦ refusal_for viewing device sequence facts ▷ (
+          Some refusal ↦ (room, nobody_left, Barred refusal);
+          None         ↦ admitted room session
+              (viewing {seen = at, sequence = larger viewing.sequence (sequence + 1)})
+              (viewing.sequence = sequence + 1) facts at))
+
+refusal_for : Viewing × Text × ℤ × Facts → Maybe Refusal
+  viewing, device, sequence, facts ↦ viewing.device ≠ device ▷ (
+      True  ↦ Some Expired;
+      False ↦ viewing.stops ≠ facts.stops ▷ (
+          True  ↦ Some Stopped;
+          False ↦ sequence = viewing.sequence ∨ sequence + 1 = viewing.sequence ▷ (
+              True  ↦ None;
+              False ↦ Some Expired)))
+
+admitted : Room × Text × Viewing × Bool × Facts × ℤ → Room × Left × Standing
+  room, session, viewing, is_replay, facts, at ↦ viewing.entry ▷ (
+      Gone refusal                      ↦ removed room session viewing refusal;
+      Inside participant approver shape ↦ is_valid approver facts.session ▷ (
+          False ↦ removed room session viewing ApproverLeft;
+          True  ↦ (
+              room {viewers = maps.put room.viewers session viewing},
+              nobody_left,
+              Standing {participant, shape, is_replay}));
+      Asking until outcome              ↦ outcome ▷ (
+          Some (Turned failure) ↦ removed room session viewing (NoEntry failure);
+          Some Approved         ↦ facts.session ▷ (
+              Account account ↦ approved room session viewing is_replay account;
+              _               ↦ removed room session viewing ApproverLeft);
+          None                  ↦ at ≥ until ▷ (
+              True  ↦ removed room session viewing (NoEntry ApprovalExpired);
+              False ↦ (
+                  room {viewers = maps.put room.viewers session viewing},
+                  nobody_left,
+                  Waiting {seconds = (until - at) / 1000}))))
+
+approved : Room × Text × Viewing × Bool × Text → Room × Left × Standing
+  room, session, viewing, is_replay, account ↦ joined room.floor (Person viewing.name)
+      ▷ (floor, participant ↦ (
+          room {
+              floor,
+              viewers = maps.put room.viewers session
+                  (viewing {entry = Inside {participant, approver = Some account, shape = None}})},
+          nobody_left,
+          Standing {participant, shape = None, is_replay}))
+
+removed : Room × Text × Viewing × Refusal → Room × Left × Standing
+  room, session, viewing, refusal ↦ parted (room {viewers = maps.drop room.viewers session})
+          nobody_left session viewing.entry
+      ▷ (room, gone ↦ (room, gone, Barred refusal))
+
+seen_again : Room × Text × ℤ × Maybe ℤ × ℤ → Maybe (Room × Roster)
+  room, session, participant, shape, at ↦ maps.find room.viewers session ▷ (
+      None         ↦ None;
+      Some viewing ↦ Some (
+          room {
+              viewers = maps.put room.viewers session
+                  (viewing {seen = at, entry = with_shape viewing.entry shape})},
+          roster_for room.floor participant at))
+
+with_shape : Entry × Maybe ℤ → Entry
+  Inside participant approver _, Some id  ↦ Inside participant approver (Some id)
+  entry, _                                ↦ entry

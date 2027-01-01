@@ -1,0 +1,111 @@
+gives Desktop ⊎, Here ⊎, Placing, Naming, new_desktop, desktop_kept, place_json, support_name,
+    windows_name, attention_drawn
+
+use std/format/json (Json)
+use std/system/environment (environment)
+use std/system/process (Stream, command)
+use desktop/board (Board, facts_now, new_board, pinned)
+use desktop/facts (Facts, Host, Platform, Setup, first_facts, host_json)
+use desktop/hub (Hubbing, Job, hub_kept)
+use desktop/link (Letter, Linking, facts_changed, link_kept)
+use desktop/older/sessions (Sessions, new_sessions)
+use engine/probe (Probing, ran)
+use projects/shelf (Shelf, new_shelf, on_shelf, shelved)
+use text/spacing (trimmed)
+
+ports Placing = Hubbing, Linking
+
+ports Naming = Probing, environment
+
+Here = Here {
+    platform : Platform,
+    jobs : Mailbox Job,
+    link : Mailbox Letter,
+    board : Board,
+    older : Sessions}
+
+Desktop = OnThis Here ⊎ InWsl {names : Shelf Text, host : Text}
+
+name_patience = 5000
+
+longest_name = 4096
+
+name_lasts = 1000 * 60 * 60 * 24 * 365
+
+new_desktop : Platform × Bool × Text → Task Desktop
+  _, True, host ⇒
+    names ← new_shelf ()
+    ! InWsl {names, host}
+  platform, False, _ ⇒
+    jobs  ← mailbox ()
+    link  ← mailbox ()
+    board ← new_board platform
+    older ← new_sessions ()
+    ! OnThis (Here {platform, jobs, link, board, older})
+
+desktop_kept : Desktop → Task 𝟙 needs Placing
+  InWsl _ _    ⇒ ! ()
+  OnThis here  ⇒
+    facts = first_facts here.platform
+    _     ←
+        start (link_kept here.link facts given facts_changed = (facts ↦ facts_passed here facts))
+    _     ← hub_kept here.jobs here.link facts
+    ! ()
+
+facts_passed : Here × Facts → Task 𝟙
+  here, facts ⇒
+    ← pinned here.board facts
+    ⇒ post here.jobs (FactsAre facts)
+
+attention_drawn : Here → Task 𝟙
+  here ⇒ ⇒ post here.link Wanted
+
+hosted : Here → Task Host
+  here ⇒
+    ← attention_drawn here
+    facts ← facts_now here.board
+    ! facts.host
+
+place_json : Desktop → Task Json needs Naming
+  OnThis here ⇒
+    host ← hosted here
+    ! Obj [("Here", host_json host)]
+  InWsl names host ⇒
+    computer ← windows_name names host
+    ! Obj [("OnWindows", Obj [("computer", Str computer)])]
+
+windows_name : Shelf Text × Text → Task Text needs Naming
+  names, host ⇒
+    known ← on_shelf names "windows"
+    ⇒ known ▷ (Some name ↦ answer name; None ↦ name_learned names host)
+
+name_learned : Shelf Text × Text → Task Text needs Naming
+  names, host ⇒
+    known ← () @ environment
+    done  ← ran
+            ((command ["hostname.exe"]) {
+                environment = Some known,
+                input = Nowhere,
+                output = Piped,
+                errors = Nowhere})
+            name_patience longest_name
+        ▷ (ran ↦ named ran.is_ok ran.output host; ✗ _ ↦ host)
+    ← shelved names "windows" done name_lasts
+    ! done
+
+named : Bool × Text × Text → Text
+  is_ok, output, host ↦ (is_ok, trimmed output) ▷ ((_, "") ↦ host; (True, name) ↦ name; _ ↦ host)
+
+support_name : Desktop × Bool → Task Text
+  InWsl _ _, _            ⇒ ! "Unsupported"
+  OnThis here, takes_ask  ⇒
+    host ← hosted here
+    ! (host.setup, here.platform) ▷ (
+        (Ready _, Mac)     ↦ "Mac";
+        (Ready _, Windows) ↦ when_asked takes_ask "Windows";
+        (Ready _, Linux)   ↦ when_asked takes_ask "Wayland";
+        (_, Mac)           ↦ "MacSetupRequired";
+        _                  ↦ "Unsupported")
+
+when_asked : Bool × Text → Text
+  takes_ask, name ↦ takes_ask ▷ (True ↦ name; False ↦ "Unsupported")
