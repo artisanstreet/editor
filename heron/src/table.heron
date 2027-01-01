@@ -1,0 +1,47 @@
+gives Table ⊎, no_entries, table_of, entry_at, with_entry, without_entry, entries_kept, entries_in,
+    changed_at
+
+Table A = Table (List (Text × A))
+
+no_entries : ∀ A. 𝟙 → Table A
+  _ ↦ Table []
+
+table_of : ∀ A. List (Text × A) → Table A
+  pairs ↦ fold pairs (Table []) (table, (key, value) ↦ with_entry table key value)
+
+entries_in : ∀ A. Table A → List (Text × A)
+  Table pairs ↦ pairs
+
+entry_at : ∀ A. Table A × Text → Maybe A
+  Table pairs, key ↦ found pairs key
+
+found : ∀ A. List (Text × A) × Text → Maybe A
+  [], _                       ↦ None
+  (known, value) ∷ rest, key  ↦ known = key ▷ (True ↦ Some value; False ↦ found rest key)
+
+with_entry : ∀ A. Table A × Text × A → Table A
+  Table pairs, key, value ↦ Table (placed pairs key value)
+
+placed : ∀ A. List (Text × A) × Text × A → List (Text × A)
+  [], key, value                   ↦ [(key, value)]
+  (known, old) ∷ rest, key, value  ↦ known < key ▷ (
+      True  ↦ (known, old) ∷ placed rest key value;
+      False ↦ known = key ▷ (
+          True  ↦ (key, value) ∷ rest;
+          False ↦ (key, value) ∷ ((known, old) ∷ rest)))
+
+without_entry : ∀ A. Table A × Text → Table A
+  table, key ↦ entries_kept table (known, _ ↦ known ≠ key)
+
+entries_kept : ∀ A. Table A × (Text × A → Bool) → Table A
+  Table pairs, wanted ↦ Table (keep pairs wanted)
+
+changed_at : ∀ A. Table A × Text × A × (A → A) → Table A
+  table, key, fresh, change ↦ with_entry table key (change (entry_at table key ▷ (
+      Some old ↦ old;
+      None     ↦ fresh)))
+
+law entry_at
+  ∀ pairs : List (Text × ℤ), key : Text, value : ℤ.
+      entry_at (with_entry (table_of pairs) key value) key = Some value
+  ∀ pairs : List (Text × ℤ), key : Text. entry_at (without_entry (table_of pairs) key) key = None

@@ -1,8 +1,8 @@
 gives Unread ⊎, read, written, at, text_at, count_at, is_true, items_at, number_at, fraction,
-    with_member
+    with_member, same, is_object, json_kind
 
 use std/data/array (array_by)
-use std/data/list (any, try_map, unique_by)
+use std/data/list (any, sorted_by, try_map, unique_by)
 use std/data/map as maps
 use std/data/set as sets
 use std/format/json (Json, json_text, member, read_json)
@@ -166,6 +166,31 @@ with_member : Json × Text × Json → Json
       True  ↦ Obj (map fields (known, old ↦ (known, known = name ▷ (True ↦ value; False ↦ old))));
       False ↦ Obj (fields ⧺ [(name, value)]))
   other, _, _              ↦ other
+
+same : Json × Json → Bool
+  a, b ↦ a = b ∨ in_name_order a = in_name_order b
+
+in_name_order : Json → Json
+  Arr items   ↦ Arr (map items in_name_order)
+  Obj fields  ↦ Obj
+      (map (sorted_by fields ((a, _), (b, _) ↦ a ≤ b)) (name, value ↦ (name, in_name_order value)))
+  value       ↦ value
+
+is_object : Json → Bool
+  Obj _  ↦ True
+  _      ↦ False
+
+json_kind : Json → Text
+  Null     ↦ "null"
+  Flag _   ↦ "a boolean"
+  Whole _  ↦ "a number"
+  Num _    ↦ "a number"
+  Str _    ↦ "a string"
+  Arr _    ↦ "an array"
+  Obj _    ↦ "an object"
+
+law same
+  ∀ fields. same (Obj (last_of_each fields)) (Obj (reverse (last_of_each fields)))
 
 law read
   ∀ value : Json. read (json_text (without_rounding value)) ▷ (

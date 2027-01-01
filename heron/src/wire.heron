@@ -1,4 +1,4 @@
-gives Style ⊎, Tagging ⊎, Styles, plain_style, tagged_by, beside, bare, encoded, decoded,
+gives Style ⊎, Tagging ⊎, Styles, plain_style, tagged_by, beside, bare, keyed, encoded, decoded,
     encoded_text, decoded_text, snake
 
 use std/data/list (any, find_first)
@@ -7,7 +7,7 @@ use std/number/float (read_float)
 use std/text/text (characters, lower, split_once)
 use json (fraction, read, written, Unread)
 
-Tagging = External ⊎ Inside Text ⊎ Beside Text Text ⊎ Bare
+Tagging = External ⊎ Inside Text ⊎ Beside Text Text ⊎ Bare ⊎ Keyed
 
 Style = Style {
     tagging : Tagging,
@@ -38,6 +38,8 @@ beside : Text × Text → Style
   key, content ↦ plain_style {tagging = Beside key content}
 
 bare : Style = plain_style {tagging = Bare}
+
+keyed : Style = plain_style {tagging = Keyed}
 
 encoded : ∀ A. A × Shape A × Styles → Json
   value, wanted, styles ↦ told (taken_apart value wanted) d.root d.named styles
@@ -115,10 +117,25 @@ told : Value × Described × Named × Styles → Json
       Free            ↦ raw (TagValue tag fields);
       Answer          ↦ Flag (tag = "True");
       Possible inner  ↦ fields ▷ ((_, v) ∷ _ ↦ told v inner named styles; [] ↦ Null);
-      Through _ inner ↦ fields ▷ ((_, v) ∷ _ ↦ told v inner named styles; [] ↦ Null);
+      Through _ inner ↦ fields ▷ (
+          (_, v) ∷ _ ↦ keyed_shape inner one styles ▷ (
+              Some d ↦ Obj (each_entry_told v d named styles);
+              None   ↦ told v inner named styles);
+          []         ↦ Null);
       Chosen          ↦ chosen_told tag fields one named styles)
       where one = definition_at named n
   _, _, _, _                                ↦ Null
+
+keyed_shape : Described × Definition × Styles → Maybe Described
+  ListShape (TupleShape [TextShape, d]), one, styles  ↦ Some d
+      when (style_for styles one.name).tagging = Keyed
+  _, _, _  ↦ None
+
+each_entry_told : Value × Described × Named × Styles → List (Text × Json)
+  trust finishes
+  ListValue (ListValue [TextValue key, v] ∷ rest), d, named, styles  ↦
+      (key, told v d named styles) ∷ each_entry_told (ListValue rest) d named styles
+  _, _, _, _  ↦ []
 
 each_told : List Value × List Described × Named × Styles → List Json
   v ∷ vs, d ∷ ds, named, styles  ↦ told v d named styles ∷ each_told vs ds named styles
@@ -147,7 +164,7 @@ tagged_told : Text × Choice × List (Text × Value) × Style × Named × Styles
       Beside key content, _   ↦ choice.fields ▷ (
           [] ↦ Obj [(key, Str tag)];
           _  ↦ Obj [(key, Str tag), (content, body)]);
-      Bare, _                 ↦ body)
+      _, _                    ↦ body)
       where body = body_told choice fields style named styles
 
 body_told : Choice × List (Text × Value) × Style × Named × Styles → Json
@@ -197,10 +214,21 @@ heard : Json × Described × Named × Styles → Value ✗ Unfit
       Possible inner       ↦ value ▷ (
           Null ↦ TagValue "None" [];
           _    ↦ TagValue "Some" [("", heard value inner named styles)]);
-      Through choice inner ↦ TagValue choice.tag [("", heard value inner named styles)];
+      Through choice inner ↦ keyed_shape inner one styles ▷ (
+          Some d ↦ value ▷ (
+              Obj members ↦
+                  TagValue choice.tag [("", ListValue (each_entry_heard members d named styles))];
+              _           ↦ misfit "an object is needed here");
+          None   ↦ TagValue choice.tag [("", heard value inner named styles)]);
       Chosen               ↦ chosen_heard value one named styles)
       where one = definition_at named n
   _, d, _, _                            ↦ misfit (needed d ⧺ " is needed here")
+
+each_entry_heard : List (Text × Json) × Described × Named × Styles → List Value ✗ Unfit
+  trust finishes
+  [], _, _, _                        ↦ []
+  (key, v) ∷ rest, d, named, styles  ↦ ListValue [TextValue key, heard_at key v d named styles]
+      ∷ each_entry_heard rest d named styles
 
 needed : Described → Text
   WholeShape _ _  ↦ "a whole number"

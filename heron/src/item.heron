@@ -3,8 +3,10 @@ gives Item ⊎, Status ⊎, advanced, Kind ⊎, Sender ⊎, Machine ⊎, ImageSo
     Tool ⊎, AgentAction ⊎, Direction ⊎, SearchMode ⊎, FileOp ⊎, FileChange ⊎, Approval ⊎, Request ⊎,
     Decision ⊎, Question ⊎, Choice ⊎, Answer ⊎, PlanStep ⊎, StepStatus ⊎, NoticeKind ⊎,
     ServerIssue ⊎, ServerOrigin ⊎, ServerProblem ⊎, ErrorKind ⊎, Progress ⊎, Phased ⊎, Worker ⊎,
-    WorkerState ⊎, is_settled, compacted, item_json, kind_json, kind_from, item_styles, status_name
+    WorkerState ⊎, is_settled, compacted, item_json, kind_json, kind_from, item_styles, status_name,
+    status_named
 
+use std/data/list (find_first)
 use std/format/json (Json)
 use api/engine (EngineId)
 use content
@@ -357,6 +359,10 @@ towards : AgentAction × List Text → Tool
 
 printed : Text → ToolOutput
   words ↦ ToolOutput {text = Inline words, omitted = 0}
+
+status_named : Text → Maybe Status
+  name ↦ find_first [Running, AwaitingUser, Done, Failed, Declined, Cancelled] (status ↦
+      status_name status = name)
 
 status_name : Status → Text
   Running       ↦ "running"
