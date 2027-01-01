@@ -6,12 +6,15 @@ use api/thread (StoredItem, Thread)
 use daemon/profile (Role, thread_role)
 use json (text_at, with_member)
 use routes/app (App)
+use machines/peer (Peer)
+use machines/reach (Linked)
 use runs/hub (Hub)
 use runs/store (is_switched_on, thread_known)
 use runs/extensions/prompt (Prompting)
 use runs/servers/signing (Signing)
 use store/live/store (Reading, Writing)
-use tools/afar (agent_near, thread_near)
+use tools/afar as afar
+use tools/afar (Afar, Reached, remote_agent, thread_reached)
 use tools/agents as agents
 use tools/arguments
 use tools/assistant (Assisting, assistant_asked, is_assistant_tool)
@@ -35,7 +38,7 @@ use tools/usage (Measuring, usage_told)
 use tools/workers (
     files_found, harnesses_listed, models_listed, worker_shown, worker_thread, workers_listed)
 
-ports Crafting = Assisting, Measuring, Prompting, Writing, Signing, agents.Delegating,
+ports Crafting = Assisting, Afar, Measuring, Prompting, Writing, Signing, agents.Delegating,
     projects.Registering, skills.Collecting, harnesses.Harnessing, servers.Serving
 
 instructions = "Artisan provides access to this workspace. Use search_threads and read_thread for past decisions. Search and grep cover all accessible projects on this Forge by default. Use scope=project for this project. Lists and file activity default to this project. Only the personal assistant and regular threads can broaden discovery with scope=host. Top-level and child workers are both discoverable; parent restricts the scope. Administrative tools change only what the user asked for. navigate_user is false unless navigation was requested. User questions and approvals can only be answered by the user; questions from agents you started are yours to answer with answer_agent. Use the tools listed for this session."
@@ -129,10 +132,21 @@ owned_page : Hub × StoredItem × Json → Task Told ✗ Failure needs Reading
 
 item_page : Hub × Json → Task Told ✗ Failure needs Crafting
   hub, arguments ⇒
-    arguments ← thread_near hub arguments
-    asked     = item_asked arguments
-    owner     = text_at arguments "thread" ▷ (Some id ↦ Some (thread_in id); None ↦ None)
-    found     ← item_read hub owner asked ▷ (✗ why ✗ forge_step ("read item " ⧺ asked.item) why)
+    reached ← thread_reached hub arguments
+    ⇒ reached ▷ (
+        Near arguments         ↦ page_near hub arguments;
+        Far linked peer thread ↦ page_far linked peer thread arguments)
+
+page_far : Linked × Peer × Text × Json → Task Told ✗ Failure needs Crafting
+  linked, peer, thread, arguments ⇒
+    page ← afar.item_read_there linked peer thread arguments
+    ! shown page
+
+page_near : Hub × Json → Task Told ✗ Failure needs Crafting
+  hub, arguments ⇒
+    asked = item_asked arguments
+    owner = text_at arguments "thread" ▷ (Some id ↦ Some (thread_in id); None ↦ None)
+    found ← item_read hub owner asked ▷ (✗ why ✗ forge_step ("read item " ⧺ asked.item) why)
     ! page_told found
 
 used : App × Use → Task Told ✗ Failure needs Crafting
@@ -242,23 +256,34 @@ unknown : Text → Task Text ✗ Failure
 
 thread_begun : Hub × Use → Task Text ✗ Failure needs Crafting
   hub, asked ⇒
-    hosts.ThisMachine ← hosts.host_resolved hub (hosts.host_named asked.arguments)
-    ⇒ threads.thread_created hub asked.thread.id asked.arguments
+    target ← hosts.host_resolved hub (hosts.host_named asked.arguments)
+    ⇒ target ▷ (
+        hosts.ThisMachine              ↦ threads.thread_created hub asked.thread.id asked.arguments;
+        hosts.OtherMachine linked peer ↦
+            afar.thread_begun_there hub asked.thread.id linked peer asked.arguments)
 
 agent_begun : Hub × Use → Task Text ✗ Failure needs Crafting
   hub, asked ⇒
-    hosts.ThisMachine ← hosts.host_resolved hub (hosts.host_named asked.arguments)
-    ⇒ agents.agent_spawned hub asked.thread.id asked.arguments
+    target ← hosts.host_resolved hub (hosts.host_named asked.arguments)
+    ⇒ target ▷ (
+        hosts.ThisMachine              ↦ agents.agent_spawned hub asked.thread.id asked.arguments;
+        hosts.OtherMachine linked peer ↦
+            afar.agent_begun_there hub asked.thread.id linked peer asked.arguments)
 
 message_passed : Hub × Use → Task Text ✗ Failure needs Crafting
   hub, asked ⇒
-    arguments ← thread_near hub asked.arguments
-    ⇒ threads.thread_messaged hub asked.thread.id arguments
+    reached ← thread_reached hub asked.arguments
+    ⇒ reached ▷ (
+        Near arguments         ↦ threads.thread_messaged hub asked.thread.id arguments;
+        Far linked peer thread ↦
+            afar.thread_told_there hub asked.thread.id linked peer thread asked.arguments)
 
 transcript_read : Hub × Use → Task Text ✗ Failure needs Crafting
   hub, asked ⇒
-    arguments ← thread_near hub asked.arguments
-    ⇒ thread_read hub (AnyOf asked.thread.id) arguments
+    reached ← thread_reached hub asked.arguments
+    ⇒ reached ▷ (
+        Near arguments         ↦ thread_read hub (AnyOf asked.thread.id) arguments;
+        Far linked peer thread ↦ afar.thread_read_there linked peer thread asked.arguments)
 
 agent_read : Hub × Use → Task Text ✗ Failure needs Crafting
   hub, asked ⇒ ⇒ asked.raw = "agent_read" ▷ (
@@ -267,8 +292,10 @@ agent_read : Hub × Use → Task Text ✗ Failure needs Crafting
 
 own_read : Hub × Use → Task Text ✗ Failure needs Crafting
   hub, asked ⇒
-    ← agent_near hub asked.thread.id asked.arguments
-    ⇒ agents.own_agent_read hub asked.thread.id asked.arguments
+    remote ← remote_agent hub asked.thread.id asked.arguments
+    ⇒ remote ▷ (
+        Some remote ↦ afar.agent_read_there remote asked.arguments;
+        None        ↦ agents.own_agent_read hub asked.thread.id asked.arguments)
 
 worker_read : Hub × Use → Task Text ✗ Failure needs Crafting
   hub, asked ⇒
@@ -281,11 +308,16 @@ worker_read : Hub × Use → Task Text ✗ Failure needs Crafting
 
 with_child : Hub × Use → Task Text ✗ Failure needs Crafting
   hub, asked ⇒
-    ← agent_near hub asked.thread.id asked.arguments
-    ⇒ asked.name ▷ (
-        "message_agent" ↦ agents.agent_messaged hub asked.thread.id asked.arguments;
-        "answer_agent"  ↦ agents.agent_replied hub asked.thread.id asked.arguments;
-        _               ↦ agents.agent_halted hub asked.thread.id asked.arguments)
+    remote ← remote_agent hub asked.thread.id asked.arguments
+    ⇒ remote ▷ (
+        Some remote ↦ afar.agent_asked_there hub asked.thread.id remote asked.name asked.arguments;
+        None        ↦ child_asked hub asked)
+
+child_asked : Hub × Use → Task Text ✗ Failure needs Crafting
+  hub, asked ⇒ ⇒ asked.name ▷ (
+      "message_agent" ↦ agents.agent_messaged hub asked.thread.id asked.arguments;
+      "answer_agent"  ↦ agents.agent_replied hub asked.thread.id asked.arguments;
+      _               ↦ agents.agent_halted hub asked.thread.id asked.arguments)
 
 with_memory : Hub × Use → Task Text ✗ Failure needs Crafting
   hub, asked ⇒

@@ -1,41 +1,334 @@
-gives agent_near, thread_near
+gives Afar, Reached ⊎, Remote ⊎, thread_reached, remote_agent, thread_begun_there,
+    agent_begun_there, thread_told_there, thread_read_there, item_read_there, agent_read_there,
+    agent_asked_there
 
+use std/data/list (find_first, try_map)
 use std/format/json (Json)
+use std/text/text (lower)
+use api/agent as agents
+use api/agent (WatchedAgent)
 use api/failure (Failure)
-use json (text_at, with_member)
+use api/message (NewThread, message_styles)
+use api/request (PeerMessage, request_styles)
+use api/thread (StoredItem, Thread)
+use item as items
+use item (Sender)
+use json (is_true, items_at, text_at, with_member)
+use machines/peer (Peer)
+use machines/reach (
+    Linked, Machines, Reaching, Seen, agent_followed, all_machines, answers_given, called,
+    machine_found, observed, questions_asked)
+use runs/agents/asked (chosen_answers)
 use runs/agents/finding (agent_named)
-use runs/agents/info (Child)
-use runs/hub (Hub, Naming)
+use runs/agents/info (AgentInfo, Child, View)
+use runs/agents/remote as remotes
+use runs/agents/remote (observation_begun, remote_seen, remote_tracked)
+use runs/agents/settling (Settling)
+use runs/agents/spawning (remote_reserved, sender_of)
+use runs/agents/waiting (Waiting, agent_known)
+use runs/hub (Hub, Naming, fresh_id)
+use runs/store (project_known, thread_known)
 use store/live/store (Reading)
+use text/spacing (is_blank, trimmed)
+use tools/agents (given_in)
 use tools/arguments
-use tools/hosts (Target, host_resolved)
+use tools/format as format
+use tools/hosts (Resolving, Target, host_resolved)
+use wire
 
-thread_near : Hub × Json → Task Json ✗ Failure needs Naming
+ports Afar = Resolving, Settling, Waiting, Reading
+
+Reached = Near Json ⊎ Far {linked : Linked, peer : Peer, thread : Text}
+
+Remote = Remote {linked : Linked, peer : Peer, machine : items.Machine, agent : Text, thread : Text}
+
+thread_reached : Hub × Json → Task Reached ✗ Failure needs Resolving
   hub, arguments ⇒ ⇒ text_at arguments "thread" ▷ (
       Some written ↦ link_followed hub arguments (link_in written);
-      None         ↦ same arguments)
+      None         ↦ near arguments)
 
-same : Json → Task Json ✗ Failure
-  arguments ⇒ ! arguments
+near : Json → Task Reached ✗ Failure
+  arguments ⇒ ! Near arguments
 
-link_followed : Hub × Json × Link → Task Json ✗ Failure needs Naming
-  _, arguments, OnThisMachine _          ⇒ ! arguments
+link_followed : Hub × Json × Link → Task Reached ✗ Failure needs Resolving
+  _, arguments, OnThisMachine _          ⇒ ! Near arguments
   hub, arguments, OnMachine host thread  ⇒
-    ThisMachine ← host_resolved hub host
-    ! with_member arguments "thread" (Str thread)
+    target ← host_resolved hub host
+    ! target ▷ (
+        ThisMachine              ↦ Near (with_member arguments "thread" (Str thread));
+        OtherMachine linked peer ↦ Far {linked, peer, thread})
 
-agent_near : Hub × Text × Json → Task 𝟙 ✗ Failure needs Reading
+remote_agent : Hub × Text × Json → Task (Maybe Remote) ✗ Failure needs Reading, Reaching
   hub, caller, arguments ⇒ ⇒ text_at arguments "agent" ▷ (
-      Some agent ↦ child_checked hub caller agent;
-      None       ↦ nothing ())
+      Some agent ↦ child_reached hub caller agent;
+      None       ↦ nobody ())
+
+nobody : 𝟙 → Task (Maybe Remote) ✗ Failure
+  () ⇒ ! None
+
+child_reached : Hub × Text × Text → Task (Maybe Remote) ✗ Failure needs Reading, Reaching
+  hub, caller, agent ⇒
+    (item, child) ← agent_named hub caller agent ▷ (✗ why ✗ forge_step "find the agent" why)
+    ⇒ child ▷ (Here _ ↦ nobody (); There machine thread ↦ machine_reached hub item machine thread)
+
+machine_reached : Hub × StoredItem × items.Machine × Text → Task (Maybe Remote) ✗ Failure
+    needs Reaching
+  hub, item, machine, thread ⇒
+    linked = hub.machines ▷ (Enrolled linked ↦ linked; Unenrolled ✗ off_account machine)
+    found  ← machine_found linked machine.id ▷ (✗ why ✗ refused why)
+    peer   = found ▷ (Some peer ↦ peer; None ✗ off_account machine)
+    ! Some (Remote {linked, peer, machine, agent = item.id, thread})
+
+off_account : items.Machine → Failure
+  machine ↦ refused (machine.label ⧺ " is no longer on this Artisan account.")
+
+sent_to : Linked × Peer × Text × Text × Maybe Json → Task Json ✗ Failure
+  linked, peer, method, path, body ⇒ ⇒ called linked peer method path body ▷ (✗ why ✗ refused why)
+
+calling_thread : Hub × Text → Task Thread ✗ Failure needs Reading
+  hub, caller ⇒
+    found ← thread_known hub.store caller ▷ (✗ why ✗ forge_step "load this thread" why)
+    ! found ▷ (
+        Some thread ↦ thread;
+        None        ✗ refused ("thread " ⧺ caller ⧺ " disappeared while it was changed"))
+
+sender_from : Linked × Thread → Task Sender ✗ Failure needs Reaching
+  linked, thread ⇒
+    known ← all_machines linked ▷ (✗ why ✗ refused why)
+    here  = find_first known (_, is_here ↦ is_here) ▷ (
+        Some (peer, _) ↦ peer;
+        None           ✗ refused "This machine is no longer active on its Artisan account.")
+    ! (sender_of thread) {machine = Some (items.Machine here.id here.label)}
+
+message_passed : Linked × Peer × Text × Text × Thread → Task 𝟙 ✗ Failure needs Reaching, Naming
+  linked, peer, thread, text, from ⇒
+    sender ← sender_from linked from
+    id     ← fresh_id ()
+    _      ← sent_to linked peer "POST" ("/threads/" ⧺ thread ⧺ "/peer-messages")
+        (Some (encoded (PeerMessage {id, text, sender}) shape request_styles))
+    ! ()
+
+Beginning = Beginning {title : Text, prompt : Text, project : Maybe Text}
+
+Spawning = Spawning {task : Text, prompt : Text, background : Bool, project : Maybe Text}
+
+there_styles : Text → Style
+  "Beginning"  ↦ plain_style {is_strict = True, filled = [("prompt", Str "")]}
+  "Spawning"   ↦ plain_style {is_strict = True, filled = [("background", Flag False)]}
+  _            ↦ plain_style
+
+beginning_in : Json × Peer → Beginning ✗ Failure
+  arguments, peer ↦ decoded arguments shape there_styles
+      ▷ (✗ Unfit _ why ✗ refused
+          ("On " ⧺ peer.label
+              ⧺ " the thread starts with this thread's engine, model and settings; give only title, prompt and project ("
+              ⧺ why ⧺ ")."))
+
+spawning_in : Json × Peer → Spawning ✗ Failure
+  arguments, peer ↦ with_words
+      (decoded arguments shape there_styles
+          ▷ (✗ Unfit _ why ✗ refused
+              ("On " ⧺ peer.label
+                  ⧺ " the agent runs with this thread's engine, model and settings; give only task, prompt, background and project ("
+                  ⧺ why ⧺ ").")))
+
+with_words : Spawning → Spawning ✗ Failure
+  asked ↦ is_blank asked.task ∨ is_blank asked.prompt ▷ (
+      True  ✗ refused "An agent needs a task and a prompt.";
+      False ↦ asked)
+
+thread_made : Hub × Linked × Peer × Thread × Text × Text → Task Text ✗ Failure needs Naming
+  _, linked, peer, from, project, title ⇒
+    id    ← fresh_id ()
+    reply ← sent_to linked peer "POST" "/threads"
+        (Some
+            (encoded
+                (NewThread {
+                    id,
+                    project_id = project,
+                    config = from.config,
+                    title = Some title,
+                    parent_thread_id = None,
+                    spawned_by = None})
+                shape message_styles))
+    ! text_at reply "id" ▷ (
+        Some made ↦ made;
+        None      ✗
+            refused ("read machine " ⧺ peer.id ⧺ "'s answer to POST /threads: missing field `id`"))
+
+project_there : Hub × Linked × Peer × Thread × Maybe Text → Task Text ✗ Failure needs Reading
+  hub, linked, peer, from, asked ⇒
+    wanted   ← asked ▷ (Some name ↦ just name; None ↦ own_project hub from)
+    reply    ← sent_to linked peer "GET" "/state?compact=true&projects_only=true" None
+    projects = keep (items_at reply "projects" ▷ (Some rows ↦ rows; None ↦ [])) (project ↦
+        ¬ is_true project "removed")
+    found    = find_first projects (project ↦
+        text_at project "id" = Some (trimmed wanted)
+            ∨ lower (name_of project) = lower (trimmed wanted))
+    ! found ▷ (
+        Some project ↦ text_at project "id" ▷ (Some id ↦ id; None ↦ "");
+        None         ✗ refused
+            (peer.label ⧺ " has no project " ⧺ wanted ⧺ "; it has "
+                ⧺ join (map projects name_of) ", " ⧺ ". Name one with `project`."))
+
+name_of : Json → Text
+  project ↦ text_at project "name" ▷ (Some name ↦ name; None ↦ "")
+
+just : Text → Task Text ✗ Failure
+  name ⇒ ! name
+
+own_project : Hub × Thread → Task Text ✗ Failure needs Reading
+  hub, from ⇒
+    found ← project_known hub.store from.project_id
+        ▷ (✗ why ✗ forge_step "load this thread's project" why)
+    ! found ▷ (Some project ↦ project.name; None ↦ from.project_id)
+
+thread_begun_there : Hub × Text × Linked × Peer × Json → Task Text ✗ Failure needs Afar
+  hub, caller, linked, peer, arguments ⇒
+    asked   = beginning_in (without arguments "host") peer
+    from    ← calling_thread hub caller
+    project ← project_there hub linked peer from asked.project
+    thread  ← thread_made hub linked peer from project asked.title
+    ← is_blank asked.prompt ▷ (
+        True  ↦ nothing ();
+        False ↦ message_passed linked peer thread asked.prompt from)
+    ! "Started **" ⧺ asked.title ⧺ "** on " ⧺ peer.label ⧺ ": " ⧺ thread_link peer.id thread
 
 nothing : 𝟙 → Task 𝟙 ✗ Failure
   () ⇒ ! ()
 
-child_checked : Hub × Text × Text → Task 𝟙 ✗ Failure needs Reading
-  hub, caller, agent ⇒
-    (_, child) ← agent_named hub caller agent ▷ (✗ why ✗ forge_step "find the agent" why)
-    _          = child ▷ (
-        Here _          ↦ ();
-        There machine _ ✗ refused (machine.label ⧺ " is no longer on this Artisan account."))
+agent_begun_there : Hub × Text × Linked × Peer × Json → Task Text ✗ Failure needs Afar
+  hub, caller, linked, peer, arguments ⇒
+    asked   = spawning_in (without arguments "host") peer
+    from    ← calling_thread hub caller
+    project ← project_there hub linked peer from asked.project
+    over    ← remote_reserved hub caller ▷ (✗ why ✗ forge_step "reserve a remote agent slot" why)
+    done    ← agent_started hub caller linked peer asked from project ▷ (
+        info  ↦ Made info;
+        ✗ why ↦ Unmade why)
+    ← post over ()
+    info    = done ▷ (Made info ↦ info; Unmade why ✗ why)
+    ← agent_followed linked (WatchedAgent {
+        agent = info.agent,
+        machine = items.Machine peer.id peer.label,
+        thread = info.thread,
+        state = agents.Working})
+    ! "Started " ⧺ format.agent_told info
+        ⧺ (asked.background ▷ (
+            True  ↦ "\nIts result arrives as a message when it finishes.";
+            False ↦ "\nWait for it with wait_for_agents."))
+
+Starting = Made AgentInfo ⊎ Unmade Failure
+
+agent_started : Hub × Text × Linked × Peer × Spawning × Thread × Text → Task AgentInfo ✗ Failure
+    needs Afar
+  hub, caller, linked, peer, asked, from, project ⇒
+    thread ← thread_made hub linked peer from project asked.task
+    ← message_passed linked peer thread asked.prompt from
+    ⇒ remote_tracked hub caller (remotes.Remote {
+            machine = items.Machine peer.id peer.label,
+            thread,
+            task = asked.task,
+            prompt = asked.prompt,
+            config = from.config,
+            is_background = asked.background})
+        ▷ (✗ why ✗ forge_step "record the agent on another machine" why)
+
+text_only : Json × Peer → Text ✗ Failure
+  arguments, peer ↦ texts_listed arguments "images" = [] ∧ ¬ flag_in arguments "interrupt" ▷ (
+      True  ↦ words_in arguments "text";
+      False ✗ refused
+          ("A thread on " ⧺ peer.label ⧺ " takes text only: leave out images and interrupt."))
+
+thread_told_there : Hub × Text × Linked × Peer × Text × Json → Task Text ✗ Failure needs Afar
+  hub, caller, linked, peer, thread, arguments ⇒
+    text = text_only arguments peer
+    from ← calling_thread hub caller
+    ← message_passed linked peer thread text from
+    ! "Sent to " ⧺ thread_link peer.id thread ⧺ " on " ⧺ peer.label
+
+thread_read_there : Linked × Peer × Text × Json → Task Text ✗ Failure
+  linked, peer, thread, arguments ⇒
+    path  = "/threads/" ⧺ thread ⧺ "/read"
+    reply ← sent_to linked peer "POST" path (Some (without arguments "thread"))
+    ! text_at reply "text" ▷ (
+        Some words ↦ words;
+        None       ✗ refused
+            ("read machine " ⧺ peer.id ⧺ "'s answer to POST " ⧺ path ⧺ ": missing field `text`"))
+
+item_read_there : Linked × Peer × Text × Json → Task Json ✗ Failure
+  linked, peer, thread, arguments ⇒
+    page ← sent_to linked peer "POST" ("/threads/" ⧺ thread ⧺ "/read-item")
+        (Some (without arguments "thread"))
+    ! with_member page "thread" (Str (thread_link peer.id (text_at page "thread" ▷ (
+        Some known ↦ known;
+        None       ↦ thread))))
+
+agent_read_there : Remote × Json → Task Text ✗ Failure
+  remote, arguments ⇒
+      ⇒ thread_read_there remote.linked remote.peer remote.thread (without arguments "agent")
+
+agent_asked_there : Hub × Text × Remote × Text × Json → Task Text ✗ Failure needs Afar
+  hub, caller, remote, name, arguments ⇒ ⇒ name ▷ (
+      "message_agent" ↦ agent_told_there hub caller remote arguments;
+      "answer_agent"  ↦ agent_answered_there hub caller remote arguments;
+      _               ↦ agent_stopped_there hub caller remote)
+
+status_told : Hub × Text × Remote → Task Text ✗ Failure needs Afar
+  hub, caller, remote ⇒
+    info ← agent_known hub caller remote.agent ▷ (✗ why ✗ forge_step "read the agent" why)
+    ! format.agent_told info
+
+shown_moved : Hub × Remote × ℤ × Seen → Task 𝟙 ✗ Failure
+  hub, remote, observation, seen ⇒
+    _ ← remote_seen hub remote.agent observation
+            (View {state = seen.state, error = seen.error, questions = seen.questions}) seen.result
+        ▷ (✗ why ✗ forge_step "update the agent on another machine" why)
     ! ()
+
+looked_again : Hub × Remote → Task 𝟙 ✗ Failure needs Afar
+  hub, remote ⇒
+    observation ← observation_begun hub
+    seen        ← observed remote.linked remote.peer remote.thread None 0 ▷ (✗ why ✗ refused why)
+    ⇒ shown_moved hub remote observation seen
+
+agent_told_there : Hub × Text × Remote × Json → Task Text ✗ Failure needs Afar
+  hub, caller, remote, arguments ⇒
+    text        = text_only arguments remote.peer
+    from        ← calling_thread hub caller
+    ← message_passed remote.linked remote.peer remote.thread text from
+    observation ← observation_begun hub
+    ← shown_moved hub remote observation (Seen {
+        state = agents.Working,
+        result = None,
+        error = None,
+        questions = []})
+    ← agent_followed remote.linked (WatchedAgent {
+        agent = remote.agent,
+        machine = remote.machine,
+        thread = remote.thread,
+        state = agents.Working})
+    words       ← status_told hub caller remote
+    ! "Sent to " ⧺ words
+
+agent_answered_there : Hub × Text × Remote × Json → Task Text ✗ Failure needs Afar
+  hub, caller, remote, arguments ⇒
+    question = words_in arguments "question"
+    picks    = try_map (listed_in arguments "answers") given_in
+    open     ← questions_asked remote.linked remote.peer remote.thread ▷ (✗ why ✗ refused why)
+    asked    = find_first open (asked ↦ asked.id = question) ▷ (
+        Some asked ↦ asked;
+        None       ✗ refused
+            ("That agent has no open question " ⧺ question
+                ⧺ ". It was answered or the agent moved on; use message_agent to tell it something."))
+    answers  = chosen_answers asked picks ▷ (✗ why ✗ refused why)
+    ← answers_given remote.linked remote.peer question answers ▷ (✗ why ✗ refused why)
+    ← looked_again hub remote
+    words    ← status_told hub caller remote
+    ! "Answered " ⧺ words
+
+agent_stopped_there : Hub × Text × Remote → Task Text ✗ Failure needs Afar
+  hub, caller, remote ⇒
+    _ ← sent_to remote.linked remote.peer "POST" ("/threads/" ⧺ remote.thread ⧺ "/cancel") None
+    ← looked_again hub remote
+    ⇒ status_told hub caller remote

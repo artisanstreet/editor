@@ -1,0 +1,115 @@
+gives Watching, agents_followed
+
+use std/data/set as sets
+use std/data/set (Set)
+use api/agent as agents
+use api/agent (AgentState, WatchedAgent, is_final)
+use machines/reach (Following, Linked, Reaching, Seen, machine_found, observed)
+use runs/agents/info (View)
+use runs/agents/remote (observation_begun, remote_seen, remotes_watched)
+use runs/hub (Hub)
+use store/live/store (Reading)
+use trouble (warned)
+use std/number/integer (smaller)
+
+ports Watching = Reaching, Reading, sleep, warned
+
+watch_seconds = 20
+
+first_retry = 1000
+
+longest_retry = 60000
+
+agents_followed : Hub × Linked → Task 𝟘 needs Watching
+  hub, linked ⇒
+    found ← remotes_watched hub ▷ (found ↦ found; ✗ why ⇒ unread why.words)
+    ← each_wanted linked found
+    ⇒ following hub linked sets.empty
+
+unread : Text → Task (List WatchedAgent) needs warned
+  why ⇒
+    ← "reading the agents on other machines to follow: " ⧺ why @ warned
+    ! []
+
+each_wanted : Linked × List WatchedAgent → Task 𝟙
+  _, []                  ⇒ ! ()
+  linked, agent ∷ later  ⇒
+    ← post linked.following (Follow agent)
+    ⇒ each_wanted linked later
+
+following : Hub × Linked × Set Text → Task 𝟘 needs Watching
+  hub, linked, known ⇒
+    news  ← letters linked.following
+    known ← each_news hub linked news known
+    ⇒ following hub linked known
+
+each_news : Hub × Linked × List Following × Set Text → Task (Set Text) needs Watching
+  _, _, [], known                           ⇒ ! known
+  hub, linked, Followed id ∷ later, known   ⇒ ⇒ each_news hub linked later (sets.drop known id)
+  hub, linked, Follow agent ∷ later, known  ⇒
+    ← sets.has known agent.agent ▷ (True ↦ answer (); False ↦ begun hub linked agent)
+    ⇒ each_news hub linked later (sets.put known agent.agent)
+
+begun : Hub × Linked × WatchedAgent → Task 𝟙 needs Watching
+  hub, linked, agent ⇒
+    _ ← start (attended hub linked agent)
+    ! ()
+
+attended : Hub × Linked × WatchedAgent → Task 𝟙 needs Watching
+  hub, linked, agent ⇒
+    run ← start (watched hub linked agent agent.state first_retry)
+    why ← wait run ▷ (_ ↦ None; ✗ Fault why ↦ Some why)
+    ← why ▷ (
+        Some why ↦ "following an agent on another machine failed: " ⧺ why @ warned;
+        None     ↦ answer ())
+    ⇒ post linked.following (Followed agent.agent)
+
+Sight = Sighted Seen ⊎ Lost Text
+
+watched : Hub × Linked × WatchedAgent × AgentState × ℤ → Task 𝟙 needs Watching
+  trust finishes
+  hub, linked, agent, after, retry  ⇒
+    observation ← observation_begun hub
+    sight       ← looked linked agent after ▷ (seen ↦ Sighted seen; ✗ why ↦ Lost why)
+    ⇒ sight ▷ (
+        Lost why     ↦ tried_again hub linked agent after retry why;
+        Sighted seen ↦ moved hub linked agent after observation seen)
+
+looked : Linked × WatchedAgent × AgentState → Task Seen ✗ Text needs Reaching
+  linked, agent, after ⇒
+    peer ← machine_found linked agent.machine.id
+    ⇒ peer ▷ (
+        Some peer ↦ observed linked peer agent.thread (Some after) watch_seconds;
+        None      ↦ gone agent.machine.label)
+
+gone : Text → Task Seen ✗ Text
+  label ⇒ ! Seen {
+      state = agents.Failed,
+      result = None,
+      error = Some (label ⧺ " is no longer on this Artisan account."),
+      questions = []}
+
+tried_again : Hub × Linked × WatchedAgent × AgentState × ℤ × Text → Task 𝟙 needs Watching
+  hub, linked, agent, after, retry, why ⇒
+    ← "following an agent on another machine: " ⧺ why @ warned
+    ← retry @ sleep
+    ⇒ watched hub linked agent after (smaller (retry * 2) longest_retry)
+
+Applying = Applied Bool ⊎ Broke Text
+
+moved : Hub × Linked × WatchedAgent × AgentState × ℤ × Seen → Task 𝟙 needs Watching
+  hub, linked, agent, after, observation, seen ⇒
+    told ← seen.state ≠ after ∨ seen.state = agents.WaitingForUser ▷ (
+        True  ↦ applied hub agent.agent observation seen;
+        False ↦ answer (Applied True))
+    ⇒ told ▷ (
+        Broke why     ↦ "updating an agent on another machine: " ⧺ why @ warned;
+        Applied False ↦ watched hub linked agent after first_retry;
+        Applied True  ↦ is_final seen.state ▷ (
+            True  ↦ answer ();
+            False ↦ watched hub linked agent seen.state first_retry))
+
+applied : Hub × Text × ℤ × Seen → Task Applying
+  hub, agent, observation, seen ⇒ ⇒ remote_seen hub agent observation
+          (View {state = seen.state, error = seen.error, questions = seen.questions}) seen.result
+      ▷ (is_new ↦ Applied is_new; ✗ why ↦ Broke why.words)

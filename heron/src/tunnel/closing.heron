@@ -1,4 +1,4 @@
-gives Close ⊎, Pace, close_from, close_words, first_pace, paced
+gives Close ⊎, Redial ⊎, Pace, close_from, close_words, redial_after, held_redial, first_pace, paced
 
 use std/number/integer (larger, smaller)
 

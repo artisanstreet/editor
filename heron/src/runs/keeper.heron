@@ -10,6 +10,7 @@ use claude/residing as claude
 use engine/guest (Errand, Guest)
 use std/system/clock (wall_time)
 use std/system/file (append_to, file_size)
+use machines/reach (Machines)
 use runs/commands/stopping (Stopping)
 use runs/disk (Measuring)
 use runs/parking (Parking)
@@ -51,7 +52,8 @@ Setting = Setting {
     generation : Maybe Generation,
     data : Text,
     cache : Text,
-    state : Text}
+    state : Text,
+    machines : Machines}
 
 Kept = Kept {hub : Hub, news : Mailbox News, traces : Traces}
 
@@ -105,7 +107,8 @@ opened_hub : Setting → Task Kept needs Naming
             dispatch,
             daemon,
             closing,
-            direct_port = board},
+            direct_port = board,
+            machines = setting.machines},
         news,
         traces}
 

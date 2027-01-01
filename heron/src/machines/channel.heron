@@ -1,0 +1,193 @@
+gives Channel ⊎, Secrets ⊎, Told ⊎, begun, heard, asked, answer_in
+
+use std/compress/zstd (unpack_up_to)
+use std/data/bytes (lossy_text)
+use std/data/list (any)
+use std/encoding/base64 (from_base64)
+use std/format/json (Json, member)
+use std/hash/blocks (Hidden)
+use std/text/text (split, split_once)
+use json (at, count_at, read, text_at, written)
+use tunnel/chunks (Gathering, chunk_in, chunks_of, gathered, no_chunks, plain_budget, Chunk)
+use tunnel/frames (Frame, FrameKind)
+use tunnel/noise as noises
+use tunnel/noise (Noise, Route)
+
+Secrets = Secrets {own : Array Hidden, once : Array Hidden, signing : Array Hidden}
+
+Channel = Channel {
+    number : ℤ,
+    noise : Noise,
+    signing : Array Hidden,
+    key : Array Byte,
+    is_open : Bool,
+    gathering : Gathering}
+
+Told = Opened ⊎ Answered Json ⊎ Waiting
+
+most_unpacked = 48 * 1024 * 1024
+
+begun : Text × Text × ℤ × Array Byte × Secrets → Channel × List Frame ✗ Text
+  account, machine, number, key, secrets ↦
+      noises.next_shake (noises.caller_side route secrets.own secrets.once) ▷ (
+          (noise, first) ↦ (
+              Channel {
+                  number,
+                  noise,
+                  signing = secrets.signing,
+                  key,
+                  is_open = False,
+                  gathering = no_chunks},
+              [Frame OpenFrame number [], Frame NoiseFrame number first]);
+          ✗ why          ✗ secured why)
+      where route = Route {account, machine, channel = decimal number}
+
+secured : Text → Text
+  why ↦ "secure the channel: " ⧺ why
+
+heard : Channel × Frame → Channel × List Frame × Told ✗ Text
+  channel, frame                       ✗ "the Relay sent a frame on channel "
+      ⧺ decimal frame.channel ⧺ " to the socket of channel " ⧺ decimal channel.number
+      when frame.channel ≠ channel.number
+  channel, Frame CloseFrame _ _        ✗
+      "talk to the Relay: the Forge closed channel " ⧺ decimal channel.number
+  channel, Frame OpenFrame _ _         ✗ "the Relay sent an Open frame for channel "
+      ⧺ decimal channel.number ⧺ ", which this client opened"
+  channel, Frame NoiseFrame _ content  ↦ channel.is_open ▷ (
+      True  ↦ spoken channel content;
+      False ↦ shaken channel content)
+
+shaken : Channel × Array Byte → Channel × List Frame × Told ✗ Text
+  channel, content ↦ noises.phase_of channel.noise ▷ (
+      noises.Shaking ↦ proved channel content;
+      _              ↦ noises.forge_proof_heard channel.noise content channel.key ▷ (
+          noise ↦ (channel {noise, is_open = True}, [], Opened);
+          ✗ why ✗ secured why))
+
+proved : Channel × Array Byte → Channel × List Frame × Told ✗ Text
+  channel, content ↦ both_steps channel content ▷ (
+      (noise, third, proof) ↦ (
+          channel {noise},
+          [Frame NoiseFrame channel.number third, Frame NoiseFrame channel.number proof],
+          Waiting);
+      ✗ why                 ✗ secured why)
+
+both_steps : Channel × Array Byte → Noise × Array Byte × Array Byte ✗ Text
+  channel, content ↦
+      noises.next_shake (noises.heard_shake channel.noise content) ▷ (noise, third ↦
+      noises.caller_proof noise channel.signing ▷ (noise, proof ↦ (noise, third, proof)))
+
+spoken : Channel × Array Byte → Channel × List Frame × Told ✗ Text
+  channel, content ↦ noises.opened channel.noise content ▷ (
+      (noise, plain) ↦ worded (channel {noise}) plain;
+      ✗ why          ✗ secured why)
+
+worded : Channel × Array Byte → Channel × List Frame × Told ✗ Text
+  channel, plain ↦ chunk_held plain ▷ (
+      None       ↦ whole channel plain;
+      Some chunk ↦ gathered channel.gathering channel.number chunk ▷ (
+          (gathering, None)         ↦ (channel {gathering}, [], Waiting);
+          (gathering, Some content) ↦ whole (channel {gathering}) content;
+          ✗ why                     ✗ "reassemble a chunked answer: " ⧺ why))
+
+chunk_held : Array Byte → Maybe Chunk
+  plain ↦ read (lossy_text plain) ▷ (value ↦ chunk_in value; ✗ _ ↦ None)
+
+whole : Channel × Array Byte → Channel × List Frame × Told ✗ Text
+  channel, content ↦ (
+      channel,
+      [],
+      is_packed content ▷ (
+          False ↦ message_in content;
+          True  ↦ unpack_up_to content most_unpacked ▷ (
+              found ↦ message_in found;
+              ✗ _   ✗ "decompress the Forge's tunneled payload")))
+
+is_packed : Array Byte → Bool
+  content ↦ #content ≥ 4 ∧ part content 0 4 = [0x28, 0xB5, 0x2F, 0xFD]
+
+message_in : Array Byte → Told ✗ Text
+  content ↦ read (lossy_text content) ▷ (
+      value ↦ Answered value;
+      ✗ _   ✗ "read the Forge's answer: it is not JSON")
+
+with_packing : Text → Text
+  path ↦ split_once path "?" ▷ (
+      None            ↦ path ⧺ "?zstd=1";
+      Some (_, "")    ↦ path ⧺ "zstd=1";
+      Some (_, query) ↦ any (split query "&") (pair ↦ pair = "zstd=1") ▷ (
+          True  ↦ path;
+          False ↦ path ⧺ "&zstd=1"))
+
+asked : Channel × Text × Text × Text × Maybe Json → Channel × List Frame ✗ Text
+  channel, id, method, path, body ↦
+      each_sealed channel (pieces_of id (bytes (written (ask_json id method path body)))) []
+
+ask_json : Text × Text × Text × Maybe Json → Json
+  id, method, path, body ↦ Obj
+      ([("id", Str id), ("method", Str method), ("path", Str (with_packing path))]
+          ⧺ (body ▷ (Some value ↦ [("body", value)]; None ↦ [])))
+
+pieces_of : Text × Array Byte → List (Array Byte)
+  id, content ↦ #content ≤ plain_budget ▷ (True ↦ [content]; False ↦ chunks_of id content)
+
+each_sealed : Channel × List (Array Byte) × List Frame → Channel × List Frame ✗ Text
+  channel, [], done            ↦ (channel, reverse done)
+  channel, piece ∷ rest, done  ↦ noises.sealed channel.noise piece ▷ (
+      (noise, made) ↦
+          each_sealed (channel {noise}) rest (Frame NoiseFrame channel.number made ∷ done);
+      ✗ why         ✗ secured why)
+
+answer_in : Json × ℤ → Json ✗ Text
+  reply, limit ↦ count_at reply "status" ▷ (
+      None        ✗ "exchange the call with the Forge: read the Forge's answer";
+      Some status ↦ status ∈ 200‥299 ▷ (
+          True  ↦ content_of (at reply "body") limit;
+          False ✗ "the Forge refused the call: " ⧺ refusal_in (at reply "body") status))
+
+refusal_in : Json × ℤ → Text
+  body, status ↦ (text_at body "code", text_at body "message") ▷ (
+      (Some _, Some words) ↦ words;
+      _                    ↦ text_at (at body "error") "message" ▷ (
+          Some words ↦ words;
+          None       ↦ "Forge answered " ⧺ decimal status))
+
+content_of : Json × ℤ → Json ✗ Text
+  body, limit ↦ member body "$bytes" ▷ (
+      None          ↦ body;
+      Some envelope ↦ text_at envelope "b64u" ▷ (
+          None        ✗ "read the Forge's bytes: read the bytes envelope";
+          Some packed ↦ from_base64 packed ▷ (
+              content ↦ fitting content limit;
+              ✗ _     ✗ "read the Forge's bytes: decode the bytes envelope")))
+
+fitting : Array Byte × ℤ → Json ✗ Text
+  content, limit  ✗
+      "the Forge's answer of " ⧺ decimal (#content) ⧺ " bytes exceeds " ⧺ decimal limit ⧺ " bytes"
+      when #content > limit
+  content, _      ↦ #content = 0 ▷ (
+      True  ↦ Null;
+      False ↦ read (lossy_text content) ▷ (✗ _ ✗ "read the Forge's answer: it is not JSON"))
+
+test with_packing from "crates/artisan-account/tests/account/relay_client.rs"
+  "/state"           ↦ "/state?zstd=1"
+  "/state?"          ↦ "/state?zstd=1"
+  "/state?a=1"       ↦ "/state?a=1&zstd=1"
+  "/state?zstd=1&b"  ↦ "/state?zstd=1&b"
+
+test answer_in from "crates/artisan-account/src/relay_client.rs"
+  (Obj [("status", Whole 200), ("body", Obj [("a", Whole 1)])], 100)  ↦ Obj [("a", Whole 1)]
+  (
+      Obj [
+          ("status", Whole 204),
+          ("body", Obj [("$bytes", Obj [("content_type", Str ""), ("b64u", Str "")])])],
+      100)  ↦ Null
+  (
+      Obj [
+          ("status", Whole 409),
+          ("body", Obj [("code", Str "conflict"), ("message", Str "Busy.")])],
+      100)  ✗ "the Forge refused the call: Busy."
+  (Obj [("status", Whole 502), ("body", Null)], 100)                  ✗
+      "the Forge refused the call: Forge answered 502"
+  (Obj [("status", Whole 200), ("body", Obj [("$bytes", Obj [("b64u", Str "MTIz")])])], 2)  ✗
+      "the Forge's answer of 3 bytes exceeds 2 bytes"
