@@ -1,0 +1,118 @@
+gives Lining, Ending ⊎, FromService ⊎, FromHelper ⊎, service_kept, helper_kept, to_link, from_helper
+
+use std/system/entropy
+use desktop/broker (Attachment, Order, Role, Unwelcome, Word, order_json, word_in)
+use desktop/calling (Calling, helper_line, service_line)
+use desktop/envelope (opened)
+use desktop/helper (Heard, heard_in)
+use desktop/stream (
+    Met, Stream, Streaming, framed, greeted, linked, next_frame, next_message, picture_limit,
+    said_in, sent_whole, stream_on)
+use version (forge_version)
+
+ports Lining = Calling, Streaming, entropy
+
+Ending = Missing Text ⊎ Outdated Text
+
+FromService = Greeted {is_same : Bool} ⊎ Told Word ⊎ Over Ending
+
+FromHelper = Joined ⊎ Spoke {heard : Heard, blobs : List (Array Byte)} ⊎ Left {why : Text}
+
+port to_link : FromService → 𝟙
+
+port from_helper : FromHelper → 𝟙
+
+service_kept : Mailbox Order → Task 𝟙 needs Lining, to_link
+  orders ⇒
+    inner  ← start (service_met orders)
+    ending ← wait inner ▷ (ending ↦ ending; ✗ Fault why ↦ Missing why)
+    ⇒ Over ending @ to_link
+
+service_met : Mailbox Order → Task Ending needs Lining, to_link
+  orders ⇒ ⇒ service_heard orders ▷ (ending ↦ ending; ✗ why ↦ Missing why)
+
+service_heard : Mailbox Order → Task Ending ✗ Text needs Lining, to_link
+  orders ⇒
+    line          ← service_line ()
+    (stream, met) ← greeted (stream_on line) forge_version
+    ⇒ met ▷ (
+        Apart       ↦ answer (Outdated "the desktop service speaks another version");
+        Met version ↦ attended stream orders (version = forge_version))
+
+attended : Stream × Mailbox Order × Bool → Task Ending ✗ Text needs Lining, to_link
+  stream, orders, is_same ⇒
+    ← Greeted is_same @ to_link
+    ← said_in stream (order_json (Attach Screen))
+    _ ← start (orders_sent stream orders)
+    ⇒ words_heard stream
+
+orders_sent : Stream × Mailbox Order → Task 𝟙 needs Lining, to_link
+  trust finishes
+  stream, orders  ⇒
+    next ← letters orders
+    gone ← each_order stream next ▷ (_ ↦ None; ✗ why ↦ Some why)
+    ⇒ gone ▷ (Some why ↦ Over (Missing why) @ to_link; None ↦ orders_sent stream orders)
+
+each_order : Stream × List Order → Task 𝟙 ✗ Text needs Lining
+  _, []                 ⇒ ! ()
+  stream, order ∷ rest  ⇒
+    ← said_in stream (order_json order)
+    ⇒ each_order stream rest
+
+words_heard : Stream → Task Ending ✗ Text needs Lining, to_link
+  trust finishes
+  stream  ⇒
+    (stream, message) ← next_message stream
+    word              = word_in message
+    ⇒ word ▷ (
+        Refused NotOwner          ↦
+            answer (Missing "the desktop service belongs to another account");
+        Refused UnrecognizedForge ↦
+            answer (Outdated "the desktop service does not know this Forge");
+        _                         ↦ word_passed stream word)
+
+word_passed : Stream × Word → Task Ending ✗ Text needs Lining, to_link
+  trust finishes
+  stream, word  ⇒
+    ← Told word @ to_link
+    ⇒ words_heard stream
+
+helper_kept : Attachment × Mailbox (Array Byte) → Task 𝟙 needs Lining, from_helper
+  attachment, questions ⇒
+    inner ← start (helper_met attachment questions)
+    why   ← wait inner ▷ (why ↦ why; ✗ Fault why ↦ why)
+    ⇒ Left why @ from_helper
+
+helper_met : Attachment × Mailbox (Array Byte) → Task Text needs Lining, from_helper
+  attachment, questions ⇒ ⇒ helper_heard attachment questions ▷ (_ ↦ ""; ✗ why ↦ why)
+
+helper_heard : Attachment × Mailbox (Array Byte) → Task 𝟙 ✗ Text needs Lining, from_helper
+  attachment, questions ⇒
+    line   ← helper_line attachment.endpoint
+    stream ← linked (stream_on line) forge_version attachment.ticket
+    ← Joined @ from_helper
+    _      ← start (questions_sent stream questions)
+    ⇒ frames_heard stream
+
+questions_sent : Stream × Mailbox (Array Byte) → Task 𝟙 needs Lining, from_helper
+  trust finishes
+  stream, questions  ⇒
+    next ← letters questions
+    gone ← each_question stream next ▷ (_ ↦ None; ✗ why ↦ Some why)
+    ⇒ gone ▷ (Some why ↦ Left why @ from_helper; None ↦ questions_sent stream questions)
+
+each_question : Stream × List (Array Byte) → Task 𝟙 ✗ Text needs Lining
+  _, []                    ⇒ ! ()
+  stream, question ∷ rest  ⇒
+    ready = framed question picture_limit
+    ← sent_whole stream ready
+    ⇒ each_question stream rest
+
+frames_heard : Stream → Task 𝟙 ✗ Text needs Lining, from_helper
+  trust finishes
+  stream  ⇒
+    (stream, content) ← next_frame stream picture_limit
+    envelope          = opened content
+    heard             = heard_in envelope.message
+    ← Spoke heard envelope.blobs @ from_helper
+    ⇒ frames_heard stream

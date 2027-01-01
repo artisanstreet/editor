@@ -1,0 +1,411 @@
+gives Linking, Letter ⊎, Asking ⊎, facts_changed, link_kept
+
+use std/data/list (find_first)
+use std/number/integer (larger, smaller)
+use std/system/clock (steady_time)
+use desktop/broker (Attachment, Lease, Order, Withdrawal, Word)
+use desktop/control (InputFailure)
+use desktop/envelope (Envelope, misfit_words, sealed)
+use desktop/facts (Facts, Session, Setup, Upkeep, cursor_hidden, setup_for)
+use desktop/helper (Answer, Ask, Heard, Sight, question_json)
+use desktop/line (
+    Ending, FromHelper, FromService, Lining, from_helper, helper_kept, service_kept, to_link)
+use desktop/stage (Access, Obstacle, Scene, Stage)
+use trouble (warned)
+
+ports Linking = Lining, steady_time, warned
+
+port facts_changed : Facts → 𝟙
+
+Asking = Asking {
+    ask : Ask,
+    blobs : List (Array Byte),
+    patience : Maybe ℤ,
+    tag : Text,
+    told : Mailbox (Maybe (Answer × List (Array Byte)))}
+
+Letter = Wanted
+       ⊎ Question Asking
+       ⊎ Forgone {tag : Text}
+       ⊎ Attention (Mailbox (Maybe InputFailure))
+       ⊎ ServiceSaid {line : ℤ, said : FromService}
+       ⊎ HelperSaid {line : ℤ, said : FromHelper}
+
+Waiting = Waiting {
+    id : ℤ,
+    tag : Text,
+    until : Maybe ℤ,
+    told : Mailbox (Maybe (Answer × List (Array Byte)))}
+
+Call = Call {until : ℤ, told : Maybe (Mailbox (Maybe InputFailure))}
+
+Helper = Helper {
+    line : ℤ,
+    attachment : Attachment,
+    questions : Mailbox (Array Byte),
+    work : Running 𝟙,
+    is_joined : Bool}
+
+Reach = Resting {since : ℤ, until : ℤ, pause : ℤ}
+      ⊎ Dialed {line : ℤ, began : ℤ, pause : ℤ, orders : Mailbox Order, work : Running 𝟙}
+
+State = State {
+    box : Mailbox Letter,
+    facts : Facts,
+    access : Maybe Access,
+    service : Reach,
+    helper : Maybe Helper,
+    waiting : List Waiting,
+    calls : List Call,
+    next : ℤ,
+    is_wanted : Bool}
+
+short_pause = 2000
+
+long_pause = 120000
+
+healthy_ms = 60000
+
+answer_ms = 10000
+
+moment : 𝟙 → Task ℤ needs steady_time
+  () ⇒
+    at ← () @ steady_time
+    ! at / 1000000
+
+link_kept : Mailbox Letter × Facts → Task 𝟘 needs Linking, facts_changed
+  box, facts ⇒
+    at ← moment ()
+    ⇒ linking (State {
+        box,
+        facts,
+        access = None,
+        service = Resting {since = at, until = at, pause = short_pause},
+        helper = None,
+        waiting = [],
+        calls = [],
+        next = 0,
+        is_wanted = False})
+
+linking : State → Task 𝟘 needs Linking, facts_changed
+  state ⇒
+    at      ← moment ()
+    state   ← timed state at
+    arrived ← next_deadline state ▷ (
+        Some due ↦ letters_within state.box (larger 0 (due - at));
+        None     ↦ letters state.box)
+    state   ← each_letter state arrived
+    ⇒ linking state
+
+next_deadline : State → Maybe ℤ
+  state ↦ fold
+      ((state.service ▷ (Resting _ until _ ↦ [until]; _ ↦ [])) ⧺ dues state.waiting
+          ⧺ map (keep state.calls (call ↦ is_open call)) (call ↦ call.until))
+      None (soonest, due ↦ soonest ▷ (Some known ↦ Some (smaller known due); None ↦ Some due))
+
+dues : List Waiting → List ℤ
+  []          ↦ []
+  one ∷ rest  ↦ one.until ▷ (Some until ↦ until ∷ dues rest; None ↦ dues rest)
+
+is_open : Call → Bool
+  call ↦ call.told ▷ (Some _ ↦ True; None ↦ False)
+
+timed : State × ℤ → Task State needs Linking, facts_changed
+  state, at ⇒
+    late  = keep state.waiting (one ↦ is_late one at)
+    ← each_given_up state late
+    calls ← each_call_timed state.calls at
+    state = state {waiting = keep state.waiting (one ↦ ¬ is_late one at), calls}
+    ⇒ state.service ▷ (
+        Resting _ until pause ↦ at ≥ until ▷ (True ↦ dialed state at pause; False ↦ answer state);
+        _                     ↦ answer state)
+
+is_late : Waiting × ℤ → Bool
+  one, at ↦ one.until ▷ (Some until ↦ at ≥ until; None ↦ False)
+
+each_given_up : State × List Waiting → Task 𝟙 needs warned
+  _, []              ⇒ ! ()
+  state, one ∷ rest  ⇒
+    ← "the desktop helper did not answer in time" @ warned
+    ← given_up state one
+    ⇒ each_given_up state rest
+
+given_up : State × Waiting → Task 𝟙
+  state, one ⇒
+    ← post one.told None
+    ⇒ asked_of state one.id (Withdraw one.id) []
+
+asked_of : State × ℤ × Ask × List (Array Byte) → Task 𝟙
+  state, id, ask, blobs ⇒
+    ready = sealed (Envelope {message = question_json id ask, blobs}) ▷ (
+        content ↦ Some content;
+        ✗ _     ↦ None)
+    ⇒ (state.helper, ready) ▷ (
+        (Some helper, Some content) ↦ post helper.questions content;
+        _                           ↦ answer ())
+
+each_call_timed : List Call × ℤ → Task (List Call)
+  [], _            ⇒ ! []
+  call ∷ rest, at  ⇒
+    call ← at ≥ call.until ▷ (True ↦ call_ended call (Some InputFailed); False ↦ answer call)
+    rest ← each_call_timed rest at
+    ! call ∷ rest
+
+call_ended : Call × Maybe InputFailure → Task Call
+  call, outcome ⇒
+    ← call.told ▷ (Some told ↦ post told outcome; None ↦ answer ())
+    ! call {told = None}
+
+dialed : State × ℤ × ℤ → Task State needs Linking
+  state, at, pause ⇒
+    orders ← mailbox ()
+    line   = state.next
+    work   ←
+        start (service_kept orders given to_link = (said ↦ post state.box (ServiceSaid line said)))
+    ! state {next = line + 1, service = Dialed {line, began = at, pause, orders, work}}
+
+each_letter : State × List Letter → Task State needs Linking, facts_changed
+  state, []             ⇒ ! state
+  state, letter ∷ rest  ⇒
+    state ← lettered state letter
+    ⇒ each_letter state rest
+
+lettered : State × Letter → Task State needs Linking, facts_changed
+  state, letter ⇒ ⇒ letter ▷ (
+      Wanted                ↦ wanted state;
+      Question asking       ↦ questioned state asking;
+      Forgone tag           ↦ forgone state tag;
+      Attention told        ↦ attention_sent state told;
+      ServiceSaid line said ↦ state.service ▷ (
+          Dialed own _ _ _ _ ↦ own = line ▷ (True ↦ service_said state said; False ↦ answer state);
+          _                  ↦ answer state);
+      HelperSaid line said  ↦ state.helper ▷ (
+          Some helper ↦ helper.line = line ▷ (
+              True  ↦ helper_said state helper said;
+              False ↦ answer state);
+          None        ↦ answer state))
+
+wanted : State → Task State
+  state ⇒ ! state.service ▷ (
+      Resting since _ _ ↦
+          state {service = Resting {since, until = since + short_pause, pause = short_pause}};
+      _                 ↦ state {is_wanted = True})
+
+questioned : State × Asking → Task State needs Linking
+  state, asking ⇒ ⇒ state.helper ▷ (
+      Some helper ↦ helper.is_joined ▷ (
+          True  ↦ question_put state asking;
+          False ↦ unanswered state asking);
+      None        ↦ unanswered state asking)
+
+unanswered : State × Asking → Task State
+  state, asking ⇒
+    ← post asking.told None
+    ! state
+
+question_put : State × Asking → Task State needs Linking
+  state, asking ⇒
+    id    = state.next
+    ready = sealed (Envelope {message = question_json id asking.ask, blobs = asking.blobs}) ▷ (
+        content ↦ Fits content;
+        ✗ why   ↦ Misfits (misfit_words why))
+    ⇒ ready ▷ (
+        Misfits why  ↦ question_dropped state asking why;
+        Fits content ↦ question_sent state asking id content)
+
+Ready = Fits (Array Byte) ⊎ Misfits Text
+
+question_dropped : State × Asking × Text → Task State needs warned
+  state, asking, why ⇒
+    ← "couldn't write a desktop question: " ⧺ why @ warned
+    ⇒ unanswered state asking
+
+question_sent : State × Asking × ℤ × Array Byte → Task State needs steady_time
+  state, asking, id, content ⇒
+    at    ← moment ()
+    ← state.helper ▷ (Some helper ↦ post helper.questions content; None ↦ answer ())
+    until = asking.patience ▷ (Some patience ↦ Some (at + patience); None ↦ None)
+    ! state {
+        next = id + 1,
+        waiting = state.waiting ⧺ [Waiting {id, tag = asking.tag, until, told = asking.told}]}
+
+forgone : State × Text → Task State
+  state, tag ⇒
+    ← each_forgone state (keep state.waiting (one ↦ one.tag = tag))
+    ! state {waiting = keep state.waiting (one ↦ one.tag ≠ tag)}
+
+each_forgone : State × List Waiting → Task 𝟙
+  _, []              ⇒ ! ()
+  state, one ∷ rest  ⇒
+    ← given_up state one
+    ⇒ each_forgone state rest
+
+attention_sent : State × Mailbox (Maybe InputFailure) → Task State needs steady_time
+  state, told ⇒ ⇒ (state.helper, state.service) ▷ (
+      (Some helper, Dialed _ _ _ orders _) ↦ helper.is_joined ▷ (
+          True  ↦ attention_ordered state told orders helper.attachment.lease;
+          False ↦ attention_lost state told);
+      _ ↦ attention_lost state told)
+
+attention_lost : State × Mailbox (Maybe InputFailure) → Task State
+  state, told ⇒
+    ← post told (Some InputFailed)
+    ! state
+
+attention_ordered : State × Mailbox (Maybe InputFailure) × Mailbox Order × Lease → Task State
+    needs steady_time
+  state, told, orders, lease ⇒
+    at ← moment ()
+    ← post orders (SecureAttention lease)
+    ! state {calls = state.calls ⧺ [Call {until = at + answer_ms, told = Some told}]}
+
+attention_answered : State × Maybe InputFailure → Task State
+  state, outcome ⇒ ⇒ state.calls ▷ (
+      []          ↦ answer state;
+      call ∷ rest ↦ first_call_ended state call rest outcome)
+
+first_call_ended : State × Call × List Call × Maybe InputFailure → Task State
+  state, call, rest, outcome ⇒
+    _ ← call_ended call outcome
+    ! state {calls = rest}
+
+with_facts : State × Facts → Task State needs facts_changed
+  state, facts ⇒
+    ← facts @ facts_changed
+    ! state {facts}
+
+service_said : State × FromService → Task State needs Linking, facts_changed
+  state, said ⇒ ⇒ said ▷ (
+      Greeted is_same ↦ with_facts state
+          (state.facts {
+              host = state.facts.host {upkeep = is_same ▷ (True ↦ Current; False ↦ UpdateLater)}});
+      Told word       ↦ word_heard state word;
+      Over ending     ↦ service_over state ending)
+
+word_heard : State × Word → Task State needs Linking, facts_changed
+  state, word ⇒ ⇒ word ▷ (
+      Attached attachment ↦ helper_called state attachment;
+      Withdrawn reason    ↦ withdrawn state reason;
+      SessionIs session   ↦ with_facts state (state.facts {session});
+      AccessIs access     ↦
+          with_facts (state {access = Some access}) (admitting state.facts access);
+      Done                ↦ attention_answered state None;
+      Refused _           ↦ service_refused state;
+      Leased _            ↦ answer state)
+
+admitting : Facts × Access → Facts
+  facts, access ↦ facts {host = facts.host {setup = setup_for access facts.stage}}
+
+admitted : Facts × Maybe Access → Facts
+  facts, Some access  ↦ admitting facts access
+  facts, None         ↦ facts
+
+service_refused : State → Task State needs warned
+  state ⇒
+    ← "the desktop service refused a request" @ warned
+    ⇒ attention_answered state (Some Unsupported)
+
+helper_called : State × Attachment → Task State needs Linking
+  state, attachment ⇒
+    state     ← hung_up state
+    questions ← mailbox ()
+    line      = state.next
+    work      ← start
+        (helper_kept attachment questions given from_helper =
+            (said ↦ post state.box (HelperSaid line said)))
+    ! state {
+        next = line + 1,
+        helper = Some (Helper {line, attachment, questions, work, is_joined = False})}
+
+hung_up : State → Task State
+  state ⇒
+    ← state.helper ▷ (Some helper ↦ stop helper.work; None ↦ answer ())
+    ← each_unanswered state.waiting
+    ! state {helper = None, waiting = []}
+
+each_unanswered : List Waiting → Task 𝟙
+  []          ⇒ ! ()
+  one ∷ rest  ⇒
+    ← post one.told None
+    ⇒ each_unanswered rest
+
+withdrawn : State × Withdrawal → Task State needs facts_changed
+  state, reason ⇒
+    state ← hung_up state
+    ⇒ with_facts state (moving state.facts reason state.access)
+
+moving : Facts × Withdrawal × Maybe Access → Facts
+  facts, reason, access ↦ admitted
+      (facts {
+          session = Moving {is_other = reason = SeatTaken},
+          stage = stage_after reason,
+          displays = None,
+          cursor = cursor_hidden})
+      access
+
+stage_after : Withdrawal → Stage
+  SeatTaken    ↦ Hidden Desktop AnotherAccount
+  HelperBroke  ↦ Hidden Desktop SystemForbids
+  _            ↦ Starting
+
+service_over : State × Ending → Task State needs Linking, facts_changed
+  state, ending ⇒ ⇒ state.service ▷ (
+      Dialed _ began pause _ work ↦ service_ended state ending began pause work;
+      _                           ↦ answer state)
+
+service_ended : State × Ending × ℤ × ℤ × Running 𝟙 → Task State needs Linking, facts_changed
+  state, ending, began, pause, work ⇒
+    ← stop work
+    at    ← moment ()
+    state ← hung_up state
+    _     ← each_call_lost state.calls
+    setup = ending ▷ (Outdated _ ↦ ServiceOutdated; Missing _ ↦ ServiceMissing)
+    facts = state.facts {host = state.facts.host {setup}}
+    ⇒ with_facts
+        (state {
+            access = None,
+            calls = [],
+            is_wanted = False,
+            service = rested at (at - began ≥ healthy_ms ▷ (True ↦ short_pause; False ↦ pause))
+                state.is_wanted})
+        (moving facts SeatChanging None)
+
+each_call_lost : List Call → Task 𝟙
+  []           ⇒ ! ()
+  call ∷ rest  ⇒
+    _ ← call_ended call (Some InputFailed)
+    ⇒ each_call_lost rest
+
+rested : ℤ × ℤ × Bool → Reach
+  since, pause, is_wanted ↦ is_wanted ▷ (
+      True  ↦ Resting {since, until = since + short_pause, pause = short_pause};
+      False ↦ Resting {since, until = since + pause, pause = smaller (2 * pause) long_pause})
+
+helper_said : State × Helper × FromHelper → Task State needs Linking, facts_changed
+  state, helper, said ⇒ ⇒ said ▷ (
+      Joined            ↦ with_facts (state {helper = Some (helper {is_joined = True})})
+          (state.facts {session = helper.attachment.session});
+      Left _            ↦ hung_up state;
+      Spoke heard blobs ↦ heard ▷ (
+          Answered question told ↦ answered state question told blobs;
+          Changed sight          ↦ sighted state sight;
+          StoppedThere           ↦ with_facts state (state.facts {stops = state.facts.stops + 1})))
+
+sighted : State × Sight → Task State needs steady_time, facts_changed
+  state, sight ⇒
+    at ← moment ()
+    ⇒ with_facts state
+        (admitted
+            (state.facts {
+                stage = sight.stage,
+                displays = sight.displays,
+                cursor = sight.cursor,
+                touched = sight.is_touched ▷ (True ↦ Some at; False ↦ state.facts.touched)})
+            state.access)
+
+answered : State × ℤ × Answer × List (Array Byte) → Task State
+  state, question, told, blobs ⇒
+    ← find_first state.waiting (one ↦ one.id = question) ▷ (
+        Some one ↦ post one.told (Some (told, blobs));
+        None     ↦ answer ())
+    ! state {waiting = keep state.waiting (one ↦ one.id ≠ question)}

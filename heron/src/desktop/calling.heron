@@ -1,0 +1,21 @@
+gives Calling, service_line, helper_line
+
+use std/system/unix (connect_unix)
+use desktop/broker (Endpoint)
+use trouble (net_reason)
+
+ports Calling = connect_unix
+
+service_socket = "/run/artisan-desktop/service.sock"
+
+patience = 5000
+
+service_line : 𝟙 → Task Connection ✗ Text needs Calling
+  () ⇒ ⇒ reached service_socket
+
+helper_line : Endpoint → Task Connection ✗ Text needs Calling
+  AtSocket path  ⇒ ⇒ reached path
+  AtPipe name    ⇒ ✗ name ⧺ " is a Windows pipe, which this computer does not have"
+
+reached : Text → Task Connection ✗ Text needs Calling
+  path ⇒ ⇒ (path, patience) @ connect_unix ▷ (✗ why ✗ "connect to " ⧺ path ⧺ ": " ⧺ net_reason why)
