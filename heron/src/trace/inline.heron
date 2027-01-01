@@ -1,0 +1,85 @@
+gives Inline ⊎, elided, clear_of_mark
+
+use std/text/text (holds, split_once)
+
+Inline = Plain ⊎ Payload
+
+mark = ";base64,"
+
+elided : Inline × Text → Text × Inline
+  Plain, text    ↦ (text, Plain)   when ¬ holds text mark
+  Plain, text    ↦ each_mark text []
+  Payload, text  ↦
+      payload_size text ▷ (size ↦
+      rest_from text size ▷ (rest ↦ rest = "" ▷ (
+          True  ↦ (more_bytes size, Payload);
+          False ↦ each_mark rest [more_bytes size])))
+
+more_bytes : ℤ → Text
+  0     ↦ ""
+  size  ↦ "<" ⧺ decimal size ⧺ " more bytes>"
+
+some_bytes : ℤ → Text
+  0     ↦ ""
+  size  ↦ "<" ⧺ decimal size ⧺ " bytes>"
+
+each_mark : Text × List Text → Text × Inline
+  shrinks text, _ ↦ #(bytes text)
+  text, kept  ↦ split_once text mark ▷ (
+      None                 ↦ (join (reverse (text ∷ kept)) "", Plain);
+      Some (before, after) ↦
+          payload_size after ▷ (size ↦
+          rest_from after size ▷ (rest ↦
+          (some_bytes size ∷ mark ∷ before ∷ kept) ▷ (kept ↦
+              (rest = "", #(bytes rest) < #(bytes text)) ▷ (
+                  (False, True) ↦ each_mark rest kept;
+                  _             ↦ (join (reverse kept) "", Payload))))))
+
+payload_size : Text → ℤ
+  text ↦ counted (bytes text) 0
+
+counted : Array Byte × ℤ → ℤ
+  shrinks content, at ↦ #content - at
+  content, at  ↦ counted content (at + 1)
+      when 0 ≤ at ∧ at < #content ∧ is_payload (item_at content at)
+  _, at        ↦ at
+
+is_payload : Byte → Bool
+  b ↦ b ∈ 48‥57 ∨ b ∈ 65‥90 ∨ b ∈ 97‥122 ∨ b = 43 ∨ b = 47 ∨ b = 61
+
+rest_from : Text × ℤ → Text
+  text, size ↦ size ∈ 0‥#(bytes text) ▷ (
+      True  ↦ text_of_bytes (part (bytes text) size (#(bytes text) - size)) ▷ (
+          Some rest ↦ rest;
+          None      ↦ "");
+      False ↦ "")
+
+clear_of_mark : Array Byte × ℤ → ℤ
+  content, cut ↦ first_begun content (larger 0 (cut - #(bytes mark) + 1)) cut
+
+larger : ℤ × ℤ → ℤ
+  a, b ↦ a > b ▷ (True ↦ a; False ↦ b)
+
+first_begun : Array Byte × ℤ × ℤ → ℤ
+  shrinks _, at, cut ↦ cut - at
+  _, at, cut        ↦ cut   when at ≥ cut
+  content, at, cut  ↦ begins content at cut 0 ▷ (
+      True  ↦ at;
+      False ↦ first_begun content (at + 1) cut)
+
+begins : Array Byte × ℤ × ℤ × ℤ → Bool
+  shrinks _, at, cut, i ↦ cut - at - i
+  content, at, cut, i  ↦ at + i ≥ cut ∨ at + i ≥ #content ∨ i ≥ #(bytes mark) ▷ (
+      True  ↦ True;
+      False ↦ item_at content (at + i) = item_at (bytes mark) i ▷ (
+          True  ↦ begins content at cut (i + 1);
+          False ↦ False))
+
+shown : Text → Text
+  text ↦ elided Plain text ▷ (kept, _ ↦ kept)
+
+test shown from "crates/forge-engines/tests/trace.rs"
+  "{\"url\":\"data:image/webp;base64,iVBORw0KGgo+/=\"},{\"text\":\"look\"}"  ↦
+      "{\"url\":\"data:image/webp;base64,<14 bytes>\"},{\"text\":\"look\"}"
+  "a;base64,\"b;base64,QUJD"  ↦ "a;base64,\"b;base64,<4 bytes>"
+  "nothing here"              ↦ "nothing here"

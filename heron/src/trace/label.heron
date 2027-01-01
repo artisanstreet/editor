@@ -1,0 +1,5 @@
+gives Label ⊎, no_label
+
+Label = Label {name : Text, secrets : List Text}
+
+no_label = Label {name = "engine", secrets = []}
