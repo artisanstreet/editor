@@ -8,6 +8,7 @@ use api/failure (Failure, auth_refused)
 use api/refusal/auth as auth
 use routes/app (App)
 use routes/browsers as browsers
+use routes/computers (computers_routed)
 use routes/content as content
 use routes/daemon as daemon
 use routes/desktop as desktops
@@ -138,6 +139,7 @@ for_device : App × Call × Maybe Text → Task Answer ✗ Failure needs Answeri
       ("POST", ["projects", id, "folder"], Some device) ↦ picker.folder_added app call device id;
       ("POST", ["desktop"], Some device)                ↦ desktops.older_answered app call device;
       ("POST", ["desktop", "session"], Some device)     ↦ desktops.session_served app call device;
+      (_, "computer" ∷ rest, _)                         ↦ computers_routed app call device rest;
       _ ↦ routed app call)
 
 is_misused : Call → Bool

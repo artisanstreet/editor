@@ -1,0 +1,570 @@
+[
+  {
+    "name": "windows",
+    "description": "List the open windows, front to back, with the app and title of each. Also names the user's other computers.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "app": {
+          "type": "string",
+          "description": "Only windows whose app or title contains this."
+        },
+        "host": {
+          "type": "string",
+          "description": "Name of another computer on the user's account. Leave out for this one."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": true
+    }
+  },
+  {
+    "name": "open",
+    "description": "Start an installed app, or open files and addresses in it, without taking the user's focus. Returns its windows.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "app": {
+          "type": "string",
+          "description": "The app's name, like Notepad or Safari."
+        },
+        "with": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Files or addresses to open in it."
+        },
+        "host": {
+          "type": "string",
+          "description": "Name of another computer on the user's account. Leave out for this one."
+        }
+      },
+      "required": [
+        "app"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": false
+    }
+  },
+  {
+    "name": "look",
+    "description": "Read a window: an outline of its elements with refs (e12), and a picture. Works while the window is covered.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "window": {
+          "type": "string",
+          "description": "Window id from windows or open, like w3."
+        },
+        "query": {
+          "type": "string",
+          "description": "Only elements whose text contains this, and what holds them. a|b matches either."
+        },
+        "changes": {
+          "type": "boolean",
+          "default": false,
+          "description": "Only what changed since you last read this window."
+        },
+        "screenshot": {
+          "type": "boolean",
+          "default": true
+        },
+        "area": {
+          "type": "object",
+          "description": "Enlarge this part of the last picture, in its pixels.",
+          "properties": {
+            "x": {
+              "type": "number"
+            },
+            "y": {
+              "type": "number"
+            },
+            "width": {
+              "type": "number"
+            },
+            "height": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "x",
+            "y",
+            "width",
+            "height"
+          ]
+        },
+        "max_items": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3000,
+          "default": 300
+        },
+        "host": {
+          "type": "string",
+          "description": "Name of another computer on the user's account. Leave out for this one."
+        }
+      },
+      "required": [
+        "window"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": true
+    }
+  },
+  {
+    "name": "act",
+    "description": "Run steps in one window, in order, stopping at the first that fails. Returns what ran, how sure each step is, and what changed in the window.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "window": {
+          "type": "string",
+          "description": "Window id from windows or open, like w3."
+        },
+        "steps": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 30,
+          "items": {
+            "anyOf": [
+              {
+                "type": "object",
+                "description": "Click an element or a point.",
+                "properties": {
+                  "on": {
+                    "description": "Where to click: a ref like \"e12\", or {\"x\":310,\"y\":85} in pixels of the last picture of this window.",
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "x": {
+                            "type": "number"
+                          },
+                          "y": {
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "x",
+                          "y"
+                        ]
+                      }
+                    ]
+                  },
+                  "button": {
+                    "type": "string",
+                    "enum": [
+                      "left",
+                      "right",
+                      "middle"
+                    ],
+                    "default": "left"
+                  },
+                  "count": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 3,
+                    "default": 1
+                  },
+                  "do": {
+                    "type": "string",
+                    "enum": [
+                      "click"
+                    ]
+                  }
+                },
+                "required": [
+                  "do",
+                  "on"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "description": "Type text at the cursor, or into a field. Keeps what is already there.",
+                "properties": {
+                  "text": {
+                    "type": "string"
+                  },
+                  "on": {
+                    "type": "string",
+                    "description": "Ref of the field. Leave out to type where the cursor is."
+                  },
+                  "do": {
+                    "type": "string",
+                    "enum": [
+                      "type"
+                    ]
+                  }
+                },
+                "required": [
+                  "do",
+                  "text"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "description": "Replace a field's text, or choose an option of a menu or list box by its name.",
+                "properties": {
+                  "on": {
+                    "type": "string",
+                    "description": "Ref of the field."
+                  },
+                  "value": {
+                    "type": "string"
+                  },
+                  "do": {
+                    "type": "string",
+                    "enum": [
+                      "set"
+                    ]
+                  }
+                },
+                "required": [
+                  "do",
+                  "on",
+                  "value"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "description": "Press a key or a chord: Enter, Escape, Down, ctrl+s, mod+a. mod is cmd on a Mac and ctrl elsewhere.",
+                "properties": {
+                  "keys": {
+                    "type": "string"
+                  },
+                  "do": {
+                    "type": "string",
+                    "enum": [
+                      "keys"
+                    ]
+                  }
+                },
+                "required": [
+                  "do",
+                  "keys"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "description": "Scroll at an element or a point.",
+                "properties": {
+                  "on": {
+                    "description": "Where to scroll: a ref like \"e12\", or {\"x\":310,\"y\":85} in pixels of the last picture of this window.",
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "x": {
+                            "type": "number"
+                          },
+                          "y": {
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "x",
+                          "y"
+                        ]
+                      }
+                    ]
+                  },
+                  "direction": {
+                    "type": "string",
+                    "enum": [
+                      "up",
+                      "down",
+                      "left",
+                      "right"
+                    ]
+                  },
+                  "amount": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 50,
+                    "default": 5
+                  },
+                  "do": {
+                    "type": "string",
+                    "enum": [
+                      "scroll"
+                    ]
+                  }
+                },
+                "required": [
+                  "do",
+                  "on",
+                  "direction"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "description": "Drag from one place to another.",
+                "properties": {
+                  "from": {
+                    "description": "Where to start: a ref like \"e12\", or {\"x\":310,\"y\":85} in pixels of the last picture of this window.",
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "x": {
+                            "type": "number"
+                          },
+                          "y": {
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "x",
+                          "y"
+                        ]
+                      }
+                    ]
+                  },
+                  "to": {
+                    "description": "Where to let go: a ref like \"e12\", or {\"x\":310,\"y\":85} in pixels of the last picture of this window.",
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "x": {
+                            "type": "number"
+                          },
+                          "y": {
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "x",
+                          "y"
+                        ]
+                      }
+                    ]
+                  },
+                  "do": {
+                    "type": "string",
+                    "enum": [
+                      "drag"
+                    ]
+                  }
+                },
+                "required": [
+                  "do",
+                  "from",
+                  "to"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "description": "Choose from the app's menu bar, like [\"File\",\"Save As\"].",
+                "properties": {
+                  "path": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    },
+                    "minItems": 1
+                  },
+                  "do": {
+                    "type": "string",
+                    "enum": [
+                      "menu"
+                    ]
+                  }
+                },
+                "required": [
+                  "do",
+                  "path"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "description": "Wait until text appears in the window, or is gone, or for a number of milliseconds.",
+                "properties": {
+                  "text": {
+                    "type": "string"
+                  },
+                  "gone": {
+                    "type": "boolean",
+                    "default": false
+                  },
+                  "ms": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 20000,
+                    "description": "How long to wait at most. 5000 by default with text."
+                  },
+                  "do": {
+                    "type": "string",
+                    "enum": [
+                      "wait"
+                    ]
+                  }
+                },
+                "required": [
+                  "do"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "screenshot": {
+          "type": "boolean",
+          "description": "Return a picture of the window afterwards. On by default when a step uses coordinates."
+        },
+        "host": {
+          "type": "string",
+          "description": "Name of another computer on the user's account. Leave out for this one."
+        }
+      },
+      "required": [
+        "window",
+        "steps"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": false
+    }
+  },
+  {
+    "name": "screen",
+    "description": "See a whole display, or enlarge part of it. Only for looking; act works on windows.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "display": {
+          "type": "string",
+          "description": "Name or number of a display. The main one by default."
+        },
+        "area": {
+          "type": "object",
+          "description": "Enlarge this part of the last picture, in its pixels.",
+          "properties": {
+            "x": {
+              "type": "number"
+            },
+            "y": {
+              "type": "number"
+            },
+            "width": {
+              "type": "number"
+            },
+            "height": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "x",
+            "y",
+            "width",
+            "height"
+          ]
+        },
+        "host": {
+          "type": "string",
+          "description": "Name of another computer on the user's account. Leave out for this one."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": true
+    }
+  },
+  {
+    "name": "clipboard",
+    "description": "Read the text on the clipboard, or replace it with text.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string",
+          "description": "Text to copy. Leave out to read."
+        },
+        "host": {
+          "type": "string",
+          "description": "Name of another computer on the user's account. Leave out for this one."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": false
+    }
+  },
+  {
+    "name": "handoff",
+    "description": "Ask the user to do something themselves at the computer, such as signing in, answering an admin prompt or paying. Shows your message and waits until they are done.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "message": {
+          "type": "string",
+          "description": "What the user should do, in one sentence."
+        },
+        "host": {
+          "type": "string",
+          "description": "Name of another computer on the user's account. Leave out for this one."
+        }
+      },
+      "required": [
+        "message"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": false
+    }
+  }
+]

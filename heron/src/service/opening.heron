@@ -10,8 +10,13 @@ use api/engine (EngineId, engines)
 use api/failure (Failure)
 use browsing/afar (kept_looking, new_abroad)
 use distribution/platform (Platform, is_windows)
+use computer/afar (Computers, Home, Roaming)
+use computer/desk (DeskWord, Desking, desk_kept, new_desk)
+use computer/lending as borrowing
+use computer/offering (offers_kept)
+use desktop/facts (Facts)
 use desktop/facts as sharing
-use desktop/place (Placing, desktop_kept, new_desktop)
+use desktop/place (Desktop, Placing, desktop_kept, new_desktop)
 use browsing/broker (clerk_kept, new_broker)
 use browsing/connecting (Host)
 use browsing/lending (calls_lent, new_lending)
@@ -74,11 +79,12 @@ use trouble (warned)
 use tunnel/relaying (relay_url)
 use tunnel/local (Locally, local_route, local_served)
 
-ports Starting = Placing, stores.Opening, Owning, Keeping, Tending, Updating, Answering, Doing,
-    Identifying, Bridging, Importing, Foldering, Introducing, Settling, accept, close,
-    finish_sending, peer_place, receive_within, send_bytes, send_without_delay, secret_entropy,
-    wall_time, steady_time, warned, sleep, listen_at, listening_place, stop_listening, Joining,
-    Serving, accounts.Serving, Listening, Locally, Connecting, Watching, updating.Updating
+ports Starting = Placing, Desking, Roaming, borrowing.Borrowing, stores.Opening, Owning, Keeping,
+    Tending, Updating, Answering, Doing, Identifying, Bridging, Importing, Foldering, Introducing,
+    Settling, accept, close, finish_sending, peer_place, receive_within, send_bytes,
+    send_without_delay, secret_entropy, wall_time, steady_time, warned, sleep, listen_at,
+    listening_place, stop_listening, Joining, Serving, accounts.Serving, Listening, Locally,
+    Connecting, Watching, updating.Updating
 
 ports Closing = Registering, stop_listening, warned
 
@@ -264,6 +270,8 @@ app_for : Hub × Opened × Text × Place → Task App needs Starting
     punches      ← mailbox ()
     desktop      ←
         new_desktop (desktop_platform hub.fleet.shop.platform) hub.fleet.shop.is_wsl account.host
+    computers    ← computers_for hub desktop account.host
+    borrowed     ← borrowing.new_lending ()
     ! App {
         hub,
         version,
@@ -283,7 +291,30 @@ app_for : Hub × Opened × Text × Place → Task App needs Starting
         settled,
         picker,
         punches,
-        desktop}
+        desktop,
+        computers,
+        borrowing = borrowed}
+
+computers_for : Hub × Desktop × Text → Task Computers
+  hub, InWsl names windows, host  ⇒
+      ! Computers {hub, host, home = InsideWsl {names, host = windows}}
+  hub, OnThis here, host          ⇒
+    desk ← new_desk here.platform here.jobs here.link here.board
+    ! Computers {hub, host, home = AtDesk desk}
+
+facts_heard : Computers × Facts → Task 𝟙
+  computers, facts ⇒ ⇒ computers.home ▷ (
+      AtDesk desk   ↦ post desk.box (FactsAre facts);
+      InsideWsl _ _ ↦ answer ())
+
+computers_kept : App → Task 𝟙 needs Starting
+  app ⇒
+    _ ← app.computers.home ▷ (
+        AtDesk desk   ↦ start (ever (desk_kept desk));
+        InsideWsl _ _ ↦ start (answer ()))
+    _ ← start (ever (borrowing.calls_lent app.borrowing app.computers app.hub.store app.devices))
+    _ ← start (offers_kept app.computers)
+    ! ()
 
 kept_going : App × Place → Task 𝟙 needs Starting
   app, browsers ⇒
@@ -296,7 +327,8 @@ kept_going : App × Place → Task 𝟙 needs Starting
     _   ← start
         (while_leading_or_leaving own given led = (() ↦ browsers_met app browsers) given laid_off =
             (() ↦ browsers_retired app.abroad.broker))
-    _   ← start (desktop_kept app.desktop)
+    _   ← start (desktop_kept app.desktop (facts ↦ facts_heard app.computers facts))
+    ← computers_kept app
     _   ← start (updates_kept hub.fleet.shop app.updates)
     _   ← start (engines_refreshed hub.fleet)
     _   ← start (while_leading own given led = (() ↦ kept_fresh hub.fleet))

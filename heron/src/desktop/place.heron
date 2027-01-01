@@ -43,18 +43,19 @@ new_desktop : Platform × Bool × Text → Task Desktop
     older ← new_sessions ()
     ! OnThis (Here {platform, jobs, link, board, older})
 
-desktop_kept : Desktop → Task 𝟙 needs Placing
-  InWsl _ _    ⇒ ! ()
-  OnThis here  ⇒
+desktop_kept : Desktop × (Facts → Task 𝟙) → Task 𝟙 needs Placing
+  InWsl _ _, _          ⇒ ! ()
+  OnThis here, hearing  ⇒
     facts = first_facts here.platform
-    _     ←
-        start (link_kept here.link facts given facts_changed = (facts ↦ facts_passed here facts))
+    _     ← start
+        (link_kept here.link facts given facts_changed = (facts ↦ facts_passed here hearing facts))
     _     ← hub_kept here.jobs here.link facts
     ! ()
 
-facts_passed : Here × Facts → Task 𝟙
-  here, facts ⇒
+facts_passed : Here × (Facts → Task 𝟙) × Facts → Task 𝟙
+  here, hearing, facts ⇒
     ← pinned here.board facts
+    ← hearing facts
     ⇒ post here.jobs (FactsAre facts)
 
 attention_drawn : Here → Task 𝟙
