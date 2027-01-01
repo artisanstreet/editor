@@ -1,0 +1,318 @@
+gives usage_report, span_words, Bucket ⊎, bucket_from
+
+use std/data/list (any, flat_map, sorted_by)
+use std/data/map as maps
+use std/format/json (Json)
+use std/number/float (whole_and_power)
+use std/number/integer (larger, smaller)
+use std/text/text (lower, pad_start)
+use std/time/date (moment_from)
+use api/engine (EngineId, display_name, engine_named, engines)
+use api/sign_in as sign_in
+use api/status (EngineStatus)
+use api/usage (
+    SpendLine, UsageCadence, UsageLimits, UsageReset, UsageSpend, UsageWindow, reset_from)
+use json (count_at, number_at, text_at)
+use text/spacing (trimmed, trimmed_end)
+
+Bucket = Bucket {
+    at : ℤ,
+    engine : EngineId,
+    account : Text,
+    model : Text,
+    runs : ℤ,
+    input : ℤ,
+    cached : ℤ,
+    written : ℤ,
+    output : ℤ,
+    priced : ℤ,
+    cost : F64}
+
+Totals = Totals {input : ℤ, cached : ℤ, written : ℤ, output : ℤ, runs : ℤ, priced : ℤ, cost : F64}
+
+minute = 60000
+
+day = 86400000
+
+nothing_used = Totals 0 0 0 0 0 0 0.0
+
+bucket_from : Json → List Bucket
+  row ↦ (count_at row "at", text_at row "engine" ▷ (Some name ↦ engine_named name; None ↦ None)) ▷ (
+      (Some at, Some engine) ↦ [Bucket {
+          at,
+          engine,
+          account = account_name (named_at row "account") (text_at row "pooled"),
+          model = named_at row "model" ▷ (Some model ↦ model; None ↦ "unspecified model"),
+          runs = counted row "runs",
+          input = counted row "input",
+          cached = counted row "cached",
+          written = counted row "written",
+          output = counted row "output"
+              + (thinks_apart engine ▷ (True ↦ counted row "reasoning"; False ↦ 0)),
+          priced = counted row "priced",
+          cost = number_at row "cost_usd" ▷ (Some cost ↦ cost; None ↦ 0.0)}];
+      _                      ↦ [])
+
+counted : Json × Text → ℤ
+  row, name ↦ count_at row name ▷ (Some n ↦ n; None ↦ 0)
+
+named_at : Json × Text → Maybe Text
+  row, name ↦ text_at row name ▷ (
+      Some words ↦ trimmed words ▷ ("" ↦ None; name ↦ Some name);
+      None       ↦ None)
+
+thinks_apart : EngineId → Bool
+  engine ↦ engine = OpenCode ∨ engine = Antigravity
+
+account_name : Maybe Text × Maybe Text → Text
+  Some name, _       ↦ lower name
+  None, Some pooled  ↦ "added account " ⧺ pooled
+  None, None         ↦ "unnamed account"
+
+usage_report : ℤ × List EngineStatus × List Bucket × ℤ → Text
+  now, statuses, history, days ↦ trimmed_end
+      ("## Limits\n\n"
+          ⧺ (flat_map statuses (status ↦ seats_told now status) ▷ (
+              []    ↦ "No account limits reported.\n\n";
+              seats ↦ join seats ""))
+          ⧺ tokens_told now (map statuses (status ↦ status.engine)) history days)
+
+seats_told : ℤ × EngineStatus → List Text
+  now, status ↦ flat_map
+      ((status.sign_in, status.usage) ∷ map status.accounts (seat ↦ (seat.sign_in, seat.usage)))
+      (state, limits ↦ is_signed_in state ∨ (limits ▷ (Some _ ↦ True; None ↦ False)) ▷ (
+          True  ↦ [seat_told now status.engine state limits];
+          False ↦ []))
+
+is_signed_in : sign_in.SignInState → Bool
+  sign_in.SignedIn _ _  ↦ True
+  _                     ↦ False
+
+seat_told : ℤ × EngineId × sign_in.SignInState × Maybe UsageLimits → Text
+  now, engine, state, limits ↦ "### " ⧺ display_name engine
+      ⧺ (state ▷ (sign_in.SignedIn (Some account) _ ↦ ", " ⧺ account; _ ↦ "")) ⧺ "\n\n"
+      ⧺ (limits ▷ (None ↦ "No limits reported.\n\n"; Some limits ↦ limits_told now limits ⧺ "\n"))
+
+limits_told : ℤ × UsageLimits → Text
+  now, limits ↦ "Last checked " ⧺ checked_words limits.read_at now ⧺ ".\n\n"
+      ⧺ join (map (sorted_by shown is_before) (window ↦ window_told now window)) ""
+      ⧺ (limits.spend ▷ (
+          Some spend ↦ spend_told "Spend" spend.periods ⧺ spend_told "Spend by model" spend.models;
+          None       ↦ ""))
+      where shown = keep limits.windows (window ↦
+                0.0 ≤ window.used_percent ∧ window.used_percent ≤ 100.0)
+
+is_before : UsageWindow × UsageWindow → Bool
+  a, b ↦ place a ≤ place b
+
+place : UsageWindow → ℤ
+  window ↦ rank window.cadence * 2 + (window.scope ▷ (Some _ ↦ 1; None ↦ 0))
+
+rank : UsageCadence → ℤ
+  Session  ↦ 0
+  Week     ↦ 1
+  Month    ↦ 2
+  Other    ↦ 3
+
+cadence_title : UsageCadence → Text
+  Session  ↦ "Session"
+  Week     ↦ "Weekly"
+  Month    ↦ "Monthly"
+  Other    ↦ "Usage"
+
+window_told : ℤ × UsageWindow → Text
+  now, window ↦ "- " ⧺ cadence_title window.cadence ⧺ " limit, "
+      ⧺ (window.scope ▷ (Some scope ↦ scope; None ↦ "all models")) ⧺ ": "
+      ⧺ decimal (percent_left window.used_percent) ⧺ "% left."
+      ⧺ (window.resets_at ▷ (Some at ↦ reset_words at now; None ↦ "")) ⧺ "\n"
+
+percent_left : F64 → ℤ
+  used ↦ larger 0 (smaller 100 (100 - (whole_part (used + 0.5) ▷ (Some n ↦ n; None ↦ 0))))
+
+reset_words : ℤ × ℤ → Text
+  at, now ↦ reset_from at now ▷ (
+      Ahead left ↦ " It resets in " ⧺ span_words left ⧺ ".";
+      AboutNow   ↦ " It resets right about now.";
+      Passed     ↦ " It has reset since the last check.")
+
+spend_told : Text × List SpendLine → Text
+  title, lines ↦ join
+      (map lines (line ↦
+          "- " ⧺ title ⧺ ", " ⧺ line.label ⧺ ": $" ⧺ dollars line.cost_usd ⧺ " for "
+              ⧺ decimal line.tokens ⧺ " tokens.\n"))
+      ""
+
+counted_words : ℤ × Text → Text
+  1, noun  ↦ "1 " ⧺ noun
+  n, noun  ↦ decimal n ⧺ " " ⧺ noun ⧺ "s"
+
+two_units : (ℤ × Text) × (ℤ × Text) → Text
+  (n, noun), (0, _)         ↦ counted_words n noun
+  (n, noun), (less, minor)  ↦ counted_words n noun ⧺ " and " ⧺ counted_words less minor
+
+span_words : ℤ → Text
+  time ↦ minutes < 60 ▷ (
+      True  ↦ counted_words minutes "minute";
+      False ↦ minutes < 24 * 60 ▷ (
+          True  ↦ two_units (minutes / 60, "hour") (minutes mod 60, "minute");
+          False ↦ two_units (hours / 24, "day") (hours mod 24, "hour")))
+      where minutes = (time + minute - 1) / minute,
+            hours   = (minutes + 59) / 60
+
+checked_words : ℤ × ℤ → Text
+  read_at, now ↦ minutes < 1 ▷ (
+      True  ↦ "just now";
+      False ↦ (minutes < 60 ▷ (
+              True  ↦ counted_words minutes "minute";
+              False ↦ minutes < 24 * 60 ▷ (
+                  True  ↦ counted_words (minutes / 60) "hour";
+                  False ↦ counted_words (minutes / (24 * 60)) "day"))) ⧺ " ago")
+      where minutes = (now - read_at) / minute
+
+dollars : F64 → Text
+  cost ↦ decimal (cents / 100) ⧺ "." ⧺ pad_start (decimal (cents mod 100)) 2 '0'
+      where cents = cents_in cost
+
+cents_in : F64 → ℤ
+  cost ↦ whole_and_power cost ▷ (
+      Some (whole, power) ↦ power ≥ 0 ▷ (
+          True  ↦ whole * 100 * 2^(natural power);
+          False ↦ rounded_even (whole * 100) (2^(natural (-power))));
+      None                ↦ 0)
+
+natural : ℤ → ℕ
+  n  ↦ n   when n ≥ 0
+  _  ↦ 0
+
+rounded_even : ℤ × ℤ → ℤ
+  amount, unit ↦ twice > unit ∨ twice = unit ∧ low mod 2 = 1 ▷ (True ↦ low + 1; False ↦ low)
+      where low   = amount / unit,
+            twice = amount mod unit * 2
+
+with_bucket : Totals × Bucket → Totals
+  so_far, row ↦ Totals {
+      input = so_far.input + row.input,
+      cached = so_far.cached + row.cached,
+      written = so_far.written + row.written,
+      output = so_far.output + row.output,
+      runs = so_far.runs + row.runs,
+      priced = so_far.priced + row.priced,
+      cost = so_far.cost + row.cost}
+
+all_tokens : Totals → ℤ
+  totals ↦ totals.input + totals.cached + totals.written + totals.output
+
+summary : Totals → Text
+  totals ↦ decimal (all_tokens totals) ⧺ " tokens in " ⧺ counted_words totals.runs "run"
+
+grouped : List Bucket × (Bucket → Text) → List (Text × Totals)
+  rows, key_of ↦ maps.entries
+      (fold rows maps.empty (known, row ↦
+          maps.put known (key_of row)
+              (with_bucket
+                  (maps.find known (key_of row) ▷ (Some so_far ↦ so_far; None ↦ nothing_used))
+                  row)))
+
+tokens_told : ℤ × List EngineId × List Bucket × ℤ → Text
+  now, shown, history, days ↦ "## Tokens, last " ⧺ counted_words days "day" ⧺ " (UTC)\n\n"
+      ⧺ (all_tokens total = 0 ▷ (
+          True  ↦ "No tokens used.\n";
+          False ↦ totals_told total ⧺ "\n\nBy harness and account:\n"
+              ⧺ named_told rows shown (row ↦ row.account) ⧺ "\nBy model:\n"
+              ⧺ named_told rows shown (row ↦ row.model) ⧺ "\nBy day:\n"
+              ⧺ join
+                  (map (reverse (grouped rows (row ↦ date_words (row.at / day)))) (date, totals ↦
+                      "- " ⧺ date ⧺ ": " ⧺ summary totals ⧺ "\n"))
+                  ""))
+      where oldest = now / day - days + 1,
+            rows   = keep history (row ↦
+                row.at ≤ now ∧ row.at / day ≥ oldest ∧ any shown (engine ↦ engine = row.engine)),
+            total  = fold rows nothing_used with_bucket
+
+totals_told : Totals → Text
+  total ↦ "Total: " ⧺ summary total ⧺ "."
+      ⧺ (input > 0 ▷ (
+          True  ↦ " " ⧺ decimal (tenths / 10) ⧺ "." ⧺ decimal (tenths mod 10)
+              ⧺ "% of the input came from cache.";
+          False ↦ ""))
+      ⧺ (total.priced > 0 ▷ (
+          True  ↦ " The harnesses priced " ⧺ counted_words total.priced "run" ⧺ " at $"
+              ⧺ dollars total.cost ⧺ ".";
+          False ↦ ""))
+      where input  = total.input + total.written + total.cached,
+            tenths = (total.cached * 1000 + input / 2) / input
+
+named_told : List Bucket × List EngineId × (Bucket → Text) → Text
+  rows, _, name_of ↦ join
+      (flat_map engines (engine ↦
+          map (grouped (keep rows (row ↦ row.engine = engine)) name_of) (name, totals ↦
+              "- " ⧺ display_name engine ⧺ ", " ⧺ name ⧺ ": " ⧺ summary totals ⧺ "\n")))
+      ""
+
+date_words : ℤ → Text
+  number ↦ pad_start (decimal date.year) 4 '0' ⧺ "-" ⧺ pad_start (decimal date.month) 2 '0' ⧺ "-"
+      ⧺ pad_start (decimal date.day) 2 '0'
+      where date = moment_from (number * day)
+
+test span_words from "crates/forge-mcp/tests/usage/unit.rs"
+  406800000  ↦ "4 days and 17 hours"
+  403260000  ↦ "4 days and 17 hours"
+  86400000   ↦ "1 day"
+  90000000   ↦ "1 day and 1 hour"
+  11520000   ↦ "3 hours and 12 minutes"
+  3600000    ↦ "1 hour"
+  3540001    ↦ "1 hour"
+  2700000    ↦ "45 minutes"
+  1          ↦ "1 minute"
+
+test tokens_told from "crates/forge-mcp/tests/usage/unit.rs"
+  (1797768000000, [Claude, OpenCode], sample_rows, 2) ↦
+      "## Tokens, last 2 days (UTC)\n\nTotal: 472 tokens in 3 runs. 73.2% of the input came from cache. The harnesses priced 1 run at $0.25.\n\nBy harness and account:\n- Claude Code, one@example.com: 450 tokens in 1 run\n- OpenCode, added account spare: 22 tokens in 2 runs\n\nBy model:\n- Claude Code, fable: 450 tokens in 1 run\n- OpenCode, unspecified model: 22 tokens in 2 runs\n\nBy day:\n- 2026-12-20: 450 tokens in 1 run\n- 2026-12-19: 22 tokens in 2 runs\n"
+
+sample_rows = [
+    (sample 1797768000000 Claude "one@example.com" "fable") {
+        input = 100,
+        cached = 300,
+        output = 50,
+        priced = 1,
+        cost = 0.25},
+    (sample 1797681600000 OpenCode "added account spare" "unspecified model") {
+        runs = 2,
+        input = 10,
+        output = 12},
+    (sample 1797595200000 Claude "one@example.com" "fable") {input = 1000000},
+    (sample 1797768000000 Codex "unnamed account" "gpt") {input = 5000000}]
+
+sample : ℤ × EngineId × Text × Text → Bucket
+  at, engine, account, model ↦ Bucket {
+      at,
+      engine,
+      account,
+      model,
+      runs = 1,
+      input = 0,
+      cached = 0,
+      written = 0,
+      output = 0,
+      priced = 0,
+      cost = 0.0}
+
+test limits_told from "crates/forge-mcp/tests/usage/unit.rs"
+  (1797768000000, sample_limits) ↦ "Last checked 5 minutes ago.\n\n- Session limit, all models: 0% left. It resets in 45 minutes.\n- Weekly limit, all models: 60% left. It resets in 4 days and 17 hours.\n- Weekly limit, Sonnet: 80% left.\n- Spend, Today: $1.50 for 1200 tokens.\n"
+
+sample_limits = UsageLimits {
+    windows = [
+        UsageWindow "label" Week (Some "Sonnet") 19.6 None None,
+        UsageWindow "label" Week None 40.0 (Some 1798174800000) None,
+        UsageWindow "label" Session None 99.6 (Some 1797770700000) None,
+        UsageWindow "label" Other None 240.0 None None],
+    spend = Some (UsageSpend [SpendLine "Today" 1.5 1200] []),
+    read_at = 1797767700000}
+
+test dollars from "Rust 1.91, format!(\"{:.2}\")"
+  1.5     ↦ "1.50"
+  0.125   ↦ "0.12"
+  0.375   ↦ "0.38"
+  1.005   ↦ "1.00"
+  12.999  ↦ "13.00"
+  0.0     ↦ "0.00"
