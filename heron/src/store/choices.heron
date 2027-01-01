@@ -1,6 +1,6 @@
 gives config_remembered, model_config_remembered, engine_chosen, model_chosen, model_configured,
     model_group_opened, config_key, default_config_key, model_configs_key, harness_configs_key,
-    saved_config
+    model_groups_key, saved_config
 
 use std/data/list (every, find_first, flat_map, sorted_by)
 use std/format/json (Json, member)

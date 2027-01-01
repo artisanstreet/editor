@@ -1,4 +1,4 @@
-gives Streaming, events_streamed
+gives Streaming, events_streamed, events_tunnelled
 
 use std/data/bytes (joined)
 use std/data/set as sets
@@ -48,17 +48,21 @@ ports Streaming = Reading, Writing, Authorizing, Registering, Requesting, warned
 
 backlog_limit = 20000
 
-largest_event = 8 * 1024 * 1024
-
-piece_bytes = 256 * 1024
-
 heartbeat_patience = 8000
 
 recount_after = 250
 
 protocol = 7
 
-Stream = Stream {app : App, scope : Scope, line : Line, gate : Gate, follower : Follower}
+Stream = Stream {
+    app : App,
+    scope : Scope,
+    line : Line,
+    form : Form,
+    gate : Gate,
+    follower : Follower}
+
+Form = Lines ⊎ Tunnelled Text
 
 Flow = Flow {
     stream : Stream,
@@ -88,7 +92,7 @@ streamed : App × Call × Scope × Text → Task 𝟙 needs Streaming
         ("vary", "accept-encoding"),
         ("x-artisan-event-views", "1"),
         ("x-artisan-push", "1")]
-    stream   = Stream {app, scope, line = call.line, gate, follower}
+    stream   = Stream {app, scope, line = call.line, form = Lines, gate, follower}
     runs     ← each_started stream guard call.caller device
     _        ← first_ended runs
     ← each_stopped runs
@@ -148,6 +152,39 @@ is_known : App × Array Byte → Task Bool needs Streaming
     found ← device_for app.hub.store app.devices (certificate_from leaf) ▷ (✗ _ ↦ None)
     ! found ≠ None
 
+events_tunnelled : App × Call × Text → Task 𝟙 needs Streaming
+  app, call, name ⇒
+    asked = scope_in call ▷ (scope ↦ Wanted scope; ✗ why ↦ Unfit why)
+    ⇒ asked ▷ (
+        Wanted scope ↦ tunnelled app call (narrowed scope) name;
+        Unfit why    ↦ answered call.line (refused why))
+
+tunnelled : App × Call × Scope × Text → Task 𝟙 needs Streaming
+  app, call, scope, name ⇒
+    follower ← followed app.hub.store.feed (only (change ↦ sends scope change))
+    gate     ← new_gate ()
+    ← opened call.line 200 []
+    stream   = Stream {app, scope, line = call.line, form = Tunnelled name, gate, follower}
+    flowing  ← start (passed_along stream)
+    beating  ← start (beaten_steadily stream)
+    leaving  ← start (left_by stream.line)
+    runs     = [flowing, beating, leaving]
+    _        ← first_ended runs
+    ← each_stopped runs
+    ← unfollowed follower
+    ⇒ ended call.line
+
+beaten_steadily : Stream → Task 𝟙 needs Streaming
+  trust finishes
+  stream  ⇒
+    stays ← put_out stream (heartbeat stream.form)
+    ← heartbeat_ms stream.scope @ sleep
+    ⇒ stays ▷ (True ↦ beaten_steadily stream; False ↦ answer ())
+
+heartbeat : Form → Array Byte
+  Lines           ↦ bytes ":\n\n"
+  Tunnelled name  ↦ bytes ("{\"$event\":{\"stream\":\"" ⧺ name ⧺ "\"}}")
+
 beaten : Stream → Task 𝟙 needs Streaming
   trust finishes
   stream  ⇒
@@ -155,7 +192,7 @@ beaten : Stream → Task 𝟙 needs Streaming
     asking  ← start (is_reading stream.app)
     in_time ← ended_within asking heartbeat_patience
     reads   ← in_time ▷ (True ↦ told_by asking; False ↦ cut_short asking)
-    stays   ← reads ▷ (True ↦ put_out stream (bytes ":\n\n"); False ↦ held_back ())
+    stays   ← reads ▷ (True ↦ put_out stream (heartbeat stream.form); False ↦ held_back ())
     ⇒ stays ▷ (True ↦ beaten stream; False ↦ answer ())
 
 told_by : Running Bool → Task Bool
@@ -191,10 +228,22 @@ put : Stream × Array Byte → Task Bool
     writing ← start (put_out stream content)
     ⇒ while_blocked stream.follower writing ▷ (✗ Fault _ ↦ False)
 
-frame : Envelope → Maybe (Array Byte)
-  envelope ↦ bytes (written (envelope_json envelope)) ▷ (body ↦ #body > largest_event ▷ (
-      True  ↦ None;
-      False ↦ Some (numbered envelope.seq ⧺ bytes "data: " ⧺ body ⧺ bytes "\n\n")))
+frame : Form × Envelope → Maybe (Array Byte)
+  form, envelope ↦ bytes (written (envelope_json envelope)) ▷ (body ↦
+      #body > largest_event form ▷ (
+          True  ↦ None;
+          False ↦ Some (form ▷ (
+              Lines          ↦ numbered envelope.seq ⧺ bytes "data: " ⧺ body ⧺ bytes "\n\n";
+              Tunnelled name ↦ bytes ("{\"$event\":{\"stream\":\"" ⧺ name ⧺ "\",\"envelope\":")
+                  ⧺ body ⧺ bytes "}}"))))
+
+largest_event : Form → ℤ
+  Lines        ↦ 8 * 1024 * 1024
+  Tunnelled _  ↦ 64 * 1024 * 1024
+
+piece_bytes : Form → ℤ
+  Lines        ↦ 256 * 1024
+  Tunnelled _  ↦ 0
 
 numbered : Maybe ℤ → Array Byte
   Some seq  ↦ bytes ("id: " ⧺ decimal seq ⧺ "\n")
@@ -204,9 +253,9 @@ each_put : Stream × List Envelope × List (Array Byte) × ℤ → Task Bool
   stream, [], held, _             ⇒ ⇒ held ▷ (
       [] ↦ answer True;
       _  ↦ put stream (joined (reverse held)))
-  stream, one ∷ rest, held, size  ⇒ ⇒ frame one ▷ (
+  stream, one ∷ rest, held, size  ⇒ ⇒ frame stream.form one ▷ (
       None      ↦ cut_by stream held;
-      Some made ↦ size + #made > piece_bytes ▷ (
+      Some made ↦ size + #made > piece_bytes stream.form ▷ (
           True  ↦ put_then stream rest (made ∷ held);
           False ↦ each_put stream rest (made ∷ held) (size + #made)))
 
@@ -217,11 +266,11 @@ put_then : Stream × List Envelope × List (Array Byte) → Task Bool
 
 cut_by : Stream × List (Array Byte) → Task Bool
   stream, held ⇒
-    _ ← put stream (joined (reverse (bytes (reset_frame ()) ∷ held)))
+    _ ← put stream (joined (reverse (reset_frame stream.form ∷ held)))
     ! False
 
-reset_frame : 𝟙 → Text
-  _ ↦ "data: " ⧺ written (envelope_json (envelope_of None Reset)) ⧺ "\n\n"
+reset_frame : Form → Array Byte
+  form ↦ frame form (envelope_of None Reset) ▷ (Some made ↦ made; None ↦ [])
 
 all_put : Stream × List Envelope → Task Bool
   stream, envelopes ⇒ ⇒ each_put stream envelopes [] 0
@@ -232,6 +281,10 @@ alone : Stream × Change → Task Bool
 flowed : Stream × Text → Task 𝟙 needs Streaming
   stream, device ⇒
     ← saved stream.app.hub.store "record when the device was last seen" device touched ▷ (✗ _ ↦ ())
+    ⇒ passed_along stream
+
+passed_along : Stream → Task 𝟙 needs Streaming
+  stream ⇒
     why ← forwarded stream ▷ (_ ↦ None; ✗ why ↦ Some why.words)
     ⇒ why ▷ (Some words ↦ "the event stream ended: " ⧺ words @ warned; None ↦ answer ())
 

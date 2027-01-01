@@ -1,0 +1,173 @@
+gives Manifest ⊎, Offered ⊎, BundledSkill ⊎, BundledFile ⊎, Info ⊎, Latest ⊎, latest_in,
+    manifest_in, verified_copy, checked_skills
+
+use std/data/list (every, flat_map, try_map)
+use std/encoding/base64 (from_base64)
+use std/encoding/hex (to_hex)
+use std/format/json (Json, member)
+use std/hash/sha256 (digest)
+use std/data/bytes (lossy_text)
+use std/text/text (split, trim)
+use account/measure (in_order)
+use api/mcp_server (McpServer, new_server)
+use json (read, written)
+use wire
+
+Info = Info {id : Text, version : ℤ, content_hash : Text}
+
+Latest = Latest {bundle : Maybe Info, manifest : Maybe Json}
+
+ManifestServer = ManifestServer {
+    name : Text,
+    command : Maybe Text,
+    args : Maybe (List Text),
+    url : Maybe Text}
+
+BundledFile = BundledFile {path : Text, content_base64 : Text}
+
+SkillBundle = SkillBundle {files : List BundledFile}
+
+ManifestSkill = ManifestSkill {name : Text, bundle : Maybe SkillBundle}
+
+Written = Written {
+    format : Text,
+    mcp_servers : List ManifestServer,
+    skills : List ManifestSkill,
+    global_prompt : Maybe Text}
+
+BundledSkill = BundledSkill {name : Text, files : Maybe (List (Text × Array Byte))}
+
+Offered = Offered {servers : List McpServer, skills : List BundledSkill, prompt : Maybe Text}
+
+Manifest = Manifest Written
+
+known_format = "ast-editor-config/1"
+
+most_bytes = 64 * 1024 * 1024
+
+most_files = 4096
+
+styles : Text → Style
+  "Written"         ↦
+      plain_style {is_strict = True, filled = [("mcp_servers", Arr []), ("skills", Arr [])]}
+  "ManifestServer"  ↦ plain_style {is_strict = True}
+  _                 ↦ plain_style
+
+latest_in : Text → Latest ✗ Text
+  words ↦ read words ▷ (
+      value ↦ Latest {
+          bundle = member value "bundle" ▷ (
+              Some (Obj rows) ↦
+                  Some (decoded (Obj rows) shape styles ▷ (✗ Unfit _ why ✗ undecoded why));
+              Some Null       ↦ None;
+              None            ↦ None;
+              Some _          ✗ undecoded "the bundle is no object"),
+          manifest = member value "manifest" ▷ (Some Null ↦ None; held ↦ held)};
+      ✗ _   ✗ undecoded "it is not JSON")
+
+undecoded : Text → Text
+  why ↦ "decode the latest config bundle from Core: " ⧺ why
+
+verified_copy : Json × Text → Maybe Manifest
+  value, hash ↦ #(bytes words) ≤ most_bytes ∧ to_hex (digest (bytes words)) = hash ▷ (
+      True  ↦ decoded value shape styles ▷ (held ↦ Some (Manifest held); ✗ _ ↦ None);
+      False ↦ None)
+      where words = written (in_order value)
+
+manifest_in : Array Byte × Text → Manifest ✗ Text
+  content, hash  ✗ "the manifest does not match the bundle hash " ⧺ hash
+      when to_hex (digest content) ≠ hash
+  content, _     ↦ Manifest
+      (decoded_text (lossy_text content) shape styles
+          ▷ (✗ Unfit _ why ✗ "read the manifest: " ⧺ why))
+
+destinations : Manifest → List McpServer ✗ Text
+  Manifest held  ✗ "unknown manifest format " ⧺ held.format   when held.format ≠ known_format
+  Manifest held  ↦ each_apart (try_map held.mcp_servers destination)
+
+each_apart : List McpServer → List McpServer ✗ Text
+  servers ↦ twice servers [] ▷ (
+      Some name ✗ "the bundle lists MCP server " ⧺ name ⧺ " more than once";
+      None      ↦ servers)
+
+twice : List McpServer × List Text → Maybe Text
+  [], _                 ↦ None
+  server ∷ later, seen  ↦ keep seen (name ↦ name = server.name) ▷ (
+      [] ↦ twice later (server.name ∷ seen);
+      _  ↦ Some server.name)
+
+destination : ManifestServer → McpServer ✗ Text
+  server ↦ trim server.name = "" ▷ (
+      True  ✗ "the bundle has an MCP server without a name";
+      False ↦ is_aimless server ▷ (
+          True  ✗ "MCP server " ⧺ server.name ⧺ " in the bundle has neither a command nor a URL";
+          False ↦ (new_server server.name) {
+              command = or_empty server.command,
+              args = server.args ▷ (Some args ↦ args; None ↦ []),
+              url = server.url}))
+
+or_empty : Maybe Text → Text
+  Some words  ↦ words
+  None        ↦ ""
+
+is_aimless : ManifestServer → Bool
+  server ↦ trim (or_empty server.command) = "" ∧ trim (or_empty server.url) = ""
+
+files_in : List ManifestSkill → List BundledFile
+  skills ↦ flat_map skills (skill ↦ skill.bundle ▷ (Some bundle ↦ bundle.files; None ↦ []))
+
+checked_skills : Manifest → Offered ✗ Text
+  Manifest held  ✗ "the bundle carries " ⧺ decimal (#(files_in held.skills))
+      ⧺ " skill files; the limit is " ⧺ decimal most_files
+      when #(files_in held.skills) > most_files
+  Manifest held  ✗ "the bundle's skill files decode to about " ⧺ decimal (weight held.skills)
+      ⧺ " bytes; the limit is " ⧺ decimal most_bytes
+      when weight held.skills > most_bytes
+  Manifest held  ↦ Offered {
+      servers = destinations (Manifest held),
+      skills = try_map held.skills bundled_skill,
+      prompt = held.global_prompt}
+
+weight : List ManifestSkill → ℤ
+  skills ↦ fold (files_in skills) 0 (sum, file ↦ sum + #(bytes file.content_base64) / 4 * 3 + 3)
+
+bundled_skill : ManifestSkill → BundledSkill ✗ Text
+  skill ↦ BundledSkill {
+      name = skill.name,
+      files = skill.bundle ▷ (
+          Some bundle ↦ Some (try_map bundle.files (file ↦ file_in skill.name file));
+          None        ↦ None)}
+
+file_in : Text × BundledFile → (Text × Array Byte) ✗ Text
+  skill, file  ✗ installing skill ("the bundle has an unsafe path " ⧺ file.path)
+      when ¬ is_inside_path file.path
+  skill, file  ↦ (
+      file.path,
+      from_base64 file.content_base64 ▷ (✗ _ ✗ installing skill ("decode " ⧺ file.path)))
+
+installing : Text × Text → Text
+  skill, why ↦ "install skill " ⧺ skill ⧺ " from the bundle: " ⧺ why
+
+is_inside_path : Text → Bool
+  path ↦ path ≠ "" ∧ every (split path "/") (name ↦ name ≠ "" ∧ name ≠ "." ∧ name ≠ "..")
+
+told : Text → Text
+  words ↦ manifest_in (bytes words) (to_hex (digest (bytes words))) ▷ (
+      manifest ↦ checked_skills manifest ▷ (
+          offered ↦ join (map offered.servers (server ↦ server.name)) "," ⧺ " "
+              ⧺ join (map offered.skills (skill ↦ skill.name)) ",";
+          ✗ why   ↦ why);
+      ✗ why    ↦ why)
+
+test told from "crates/forge-http/tests/sync/unit.rs"
+  "{\"format\":\"ast-editor-config/2\"}"  ↦ "unknown manifest format ast-editor-config/2"
+  "{\"format\":\"ast-editor-config/1\",\"mcp_servers\":[{\"name\":\" \",\"url\":\"u\"}]}"                                 ↦
+      "the bundle has an MCP server without a name"
+  "{\"format\":\"ast-editor-config/1\",\"mcp_servers\":[{\"name\":\"a\",\"command\":\" \"}]}"                             ↦
+      "MCP server a in the bundle has neither a command nor a URL"
+  "{\"format\":\"ast-editor-config/1\",\"mcp_servers\":[{\"name\":\"a\",\"url\":\"u\"},{\"name\":\"a\",\"url\":\"v\"}]}"  ↦
+      "the bundle lists MCP server a more than once"
+  "{\"format\":\"ast-editor-config/1\",\"skills\":[{\"name\":\"s\",\"bundle\":{\"files\":[{\"path\":\"../x\",\"content_base64\":\"YQ\"}]}}]}"  ↦
+      "install skill s from the bundle: the bundle has an unsafe path ../x"
+  "{\"format\":\"ast-editor-config/1\",\"mcp_servers\":[{\"name\":\"a\",\"url\":\"u\"}],\"skills\":[{\"name\":\"s\"}]}"   ↦
+      "a s"

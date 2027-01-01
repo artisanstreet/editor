@@ -1,0 +1,145 @@
+gives Serving, account_served, notices_served
+
+use std/data/list (last)
+use std/format/json (Json)
+use account/bundle/syncing (Bundling, bundles_kept)
+use account/core (core_at, core_url)
+use account/logins/syncing as logins
+use account/logins/syncing (logins_kept, logins_settled)
+use account/machine (Identity, identity_at)
+use account/notifying (Notifying, notices_sent)
+use account/settings/syncing as settings
+use account/settings/syncing (Covered, settings_kept)
+use api/engine (EngineId, enabled_setting, engines)
+use api/install as install
+use fleet/bay (status_of)
+use fleet/door (Target)
+use fleet/tending (looked_at)
+use routes/app (App)
+use runs/hub (Hub)
+use runs/store (settings_in)
+use service/errands (Doing, version_changed)
+use store/live/store (Reading, measured)
+use trouble (warned)
+use tunnel/answering (Peer)
+use tunnel/direct (Listening, Offering, direct_bound, direct_served)
+use tunnel/endpoints (Publishing, endpoints_kept)
+use tunnel/port (number_of, port_shown)
+use tunnel/relaying (Relaying, relay_kept, relay_url)
+
+ports Serving = Bundling, logins.Syncing, settings.Syncing, Doing, Reading, Offering, Publishing,
+    Relaying, read_bytes, warned
+
+Look = Enrolled Identity ⊎ Alone ⊎ Unread Text
+
+looked : Hub → Task Look needs read_bytes
+  hub ⇒ ⇒ identity_at hub.data ▷ (
+      Some identity ↦ Enrolled identity;
+      None          ↦ Alone;
+      ✗ why         ↦ Unread why)
+
+url_of : Hub → Text
+  hub ↦ core_url hub.fleet.shop.inherited
+
+account_served : App → Task 𝟙 needs Serving
+  app ⇒
+    hub  = app.hub
+    look ← looked hub
+    ⇒ look ▷ (
+        Unread why        ↦ "account services off: " ⧺ why @ warned;
+        Alone             ↦ logins_settled hub.data hub.fleet (url_of hub);
+        Enrolled identity ↦ enrolled_served app identity)
+
+enrolled_served : App × Identity → Task 𝟙 needs Serving
+  app, identity ⇒
+    hub  = app.hub
+    core ← core_at (url_of hub) identity
+    told ← mailbox ()
+    _    ← start (logins_kept hub.data hub.fleet (url_of hub))
+    _    ← start (bundles_kept hub core)
+    _    ← start (engines_provided hub told)
+    _    ← start (reachable_directly (Peer {app, core}))
+    _    ← start (reachable_by_relay (Peer {app, core}))
+    ⇒ settings_kept hub (url_of hub) identity told
+
+reachable_by_relay : Peer → Task 𝟙 needs Serving
+  peer ⇒ ⇒ relay_url peer.app.hub.fleet.shop.inherited ▷ (
+      Some url ↦ relay_kept url peer;
+      None     ↦ answer ())
+
+reachable_directly : Peer → Task 𝟙 needs Serving
+  peer ⇒
+    found ← direct_bound () ▷ (listening ↦ Open listening; ✗ why ↦ Shut why)
+    ⇒ found ▷ (
+        Shut why       ↦ "direct connections off: " ⧺ why @ warned;
+        Open listening ↦ direct_kept listening peer)
+
+Bound = Open Listening ⊎ Shut Text
+
+direct_kept : Listening × Peer → Task 𝟙 needs Serving
+  Listening listener port is_dual, peer ⇒
+    ← port_shown peer.app.hub.direct_port (Some port)
+    _ ← start (endpoints_kept peer.core (number_of port) is_dual)
+    _ ← direct_served listener peer
+    ! ()
+
+notices_served : Hub → Task 𝟙 needs Notifying, read_bytes, warned
+  hub ⇒
+    look ← looked hub
+    ⇒ look ▷ (
+        Unread why        ↦
+            "device notifications are off and agents can reach only this machine: " ⧺ why @ warned;
+        Alone             ↦ answer ();
+        Enrolled identity ↦ sent_for hub identity)
+
+sent_for : Hub × Identity → Task 𝟙 needs Notifying
+  hub, identity ⇒
+    core ← core_at (url_of hub) identity
+    _    ← notices_sent hub.store core
+    ! ()
+
+engines_provided : Hub × Mailbox (Maybe Covered) → Task 𝟘 needs Serving
+  hub, told ⇒
+    rounds  ← letters told
+    covered = last rounds ▷ (Some (Some covered) ↦ Some covered; _ ↦ None)
+    is_due  ← needs_check hub covered
+    ← is_due ▷ (True ↦ each_provided hub engines; False ↦ answer ())
+    ⇒ engines_provided hub told
+
+needs_check : Hub × Maybe Covered → Task Bool
+  _, None            ⇒ ! True
+  hub, Some covered  ⇒
+    measure ← measured hub.store
+    lacking ← each_lacking hub covered.enabled
+    ! covered.through ≠ measure.through ∨ lacking
+
+each_lacking : Hub × List EngineId → Task Bool
+  _, []                 ⇒ ! False
+  hub, engine ∷ others  ⇒
+    is_lacking ← is_uninstalled hub engine
+    ⇒ is_lacking ▷ (True ↦ answer True; False ↦ each_lacking hub others)
+
+is_uninstalled : Hub × EngineId → Task Bool
+  hub, engine ⇒
+    bay ← looked_at hub.fleet engine
+    ! (status_of bay).install ▷ (install.Absent ↦ True; install.Failed _ ↦ True; _ ↦ False)
+
+each_provided : Hub × List EngineId → Task 𝟙 needs Serving
+  _, []                 ⇒ ! ()
+  hub, engine ∷ others  ⇒
+    is_wanted  ← wanted_here hub engine
+    is_lacking ← is_uninstalled hub engine
+    ← is_wanted ∧ is_lacking ▷ (True ↦ version_changed hub engine AnyVersion; False ↦ answer ())
+    ⇒ each_provided hub others
+
+wanted_here : Hub × EngineId → Task Bool needs Serving
+  hub, engine ⇒
+    found ← settings_in hub.store [enabled_setting engine] ▷ (
+        rows  ↦ Some rows;
+        ✗ why ⇒ unread why.words)
+    ! found = Some [(enabled_setting engine, Flag True)]
+
+unread : Text → Task (Maybe (List (Text × Json))) needs warned
+  why ⇒
+    ← "couldn't read whether an engine is on: " ⧺ why @ warned
+    ! None

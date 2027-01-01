@@ -1,0 +1,154 @@
+gives Wanted ⊎, Outgoing ⊎, Work ⊎, work_for, renewed
+
+use std/data/list (unique_by, sorted)
+use std/data/map as maps
+use std/data/map (Map)
+use std/format/json (Json)
+use account/measure (fingerprint)
+use account/settings/items
+use account/settings/own
+use account/settings/plan
+use account/settings/vault (Incoming)
+use store/accounts
+
+Wanted = Wanted {
+    key : Text,
+    revision : ℤ,
+    item : Item,
+    entry : Maybe Text,
+    value : Maybe Json,
+    applied : Maybe AppliedSetting}
+
+Outgoing = Outgoing {previous : ℤ, item : Item, key : Text, upload : Maybe (Text × Json)}
+
+Work = Work {held : List Held, wanted : List Wanted, pushes : List Outgoing}
+
+Subject = Subject {
+    key : Text,
+    held : Maybe Held,
+    here : Maybe (Item × Json),
+    incoming : Maybe Incoming}
+
+work_for : Own × List Held × Map Text Incoming × Map Text (Item × Json) → Work
+  own, held, incoming, here ↦ in_order (fold keys (Work [] [] []) (work, key ↦
+      considered own work (Subject {
+          key,
+          held = maps.find known key,
+          here = maps.find here key,
+          incoming = maps.find incoming key})))
+      where known = maps.map_from (map held (one ↦ (one.key, one))),
+            keys  = sorted
+                (unique_by (maps.keys known ⧺ maps.keys incoming ⧺ maps.keys here) (key ↦ key))
+
+in_order : Work → Work
+  work ↦ Work (reverse work.held) (reverse work.wanted) (reverse work.pushes)
+
+applied_in : Maybe Held → Maybe AppliedSetting
+  Some (Held _ _ (Applied applied))    ↦ Some applied
+  Some (Held _ _ (Waiting _ applied))  ↦ applied
+  _  ↦ None
+
+base_of : Maybe Held → Base
+  Some (Held _ revision Removed)  ↦ Gone revision
+  held                            ↦ (held, applied_in held) ▷ (
+      (Some known, Some applied) ↦ Based known.revision applied.fingerprint;
+      _                          ↦ Unknown)
+
+Update = StillWaiting ⊎ Check (Maybe Incoming)
+
+newest : Own × Subject → Update
+  own, subject ↦ subject.incoming ▷ (
+      Some fresh ↦ Check (Some fresh) when is_fresh fresh subject.held;
+      _          ↦ subject.held ▷ (
+          Some (Held _ revision (Waiting entry _)) ↦ subject.here = None ∧ waits own entry ▷ (
+              True  ↦ StillWaiting;
+              False ↦ Check (Some (Incoming revision entry)));
+          _ ↦ Check None))
+
+is_fresh : Incoming × Maybe Held → Bool
+  fresh, held ↦ held ▷ (Some known ↦ fresh.revision > known.revision; None ↦ True)
+
+waits : Own × Maybe Text → Bool
+  own, Some words  ↦ entry_in words ▷ (shared ↦ is_withheld own shared.item; ✗ _ ↦ False)
+  _, None          ↦ False
+
+holding : Work × Text × ℤ × Standing → Work
+  work, key, revision, standing ↦ work {held = Held {key, revision, standing} ∷ work.held}
+
+waiting : Work × Subject × Incoming → Work
+  work, subject, change ↦ holding work subject.key change.revision
+      (Waiting {entry = change.entry, applied = applied_in subject.held})
+
+Decoded = NoEntry ⊎ Shared Entry ⊎ Unreadable
+
+considered : Own × Work × Subject → Work
+  own, work, subject ↦ newest own subject ▷ (
+      StillWaiting ↦ work;
+      Check change ↦ (change, decoded change) ▷ (
+          (Some incoming, Unreadable) ↦ waiting work subject incoming;
+          (_, Shared entry)           ↦ weighed own work subject change (Some entry);
+          _                           ↦ weighed own work subject change None))
+
+decoded : Maybe Incoming → Decoded
+  Some (Incoming _ (Some words))  ↦ entry_in words ▷ (entry ↦ Shared entry; ✗ _ ↦ Unreadable)
+  _                               ↦ NoEntry
+
+item_of : Subject × Maybe Entry → Maybe Item
+  subject, entry ↦ (subject.here, entry) ▷ (
+      (Some (item, _), _) ↦ Some item;
+      (None, Some shared) ↦ Some shared.item;
+      (None, None)        ↦ applied_in subject.held ▷ (
+          Some known ↦ item_named known.name;
+          None       ↦ None))
+
+weighed : Own × Work × Subject × Maybe Incoming × Maybe Entry → Work
+  own, work, subject, change, shared ↦ item_of subject shared ▷ (
+      None      ↦ change ▷ (
+          Some incoming ↦ holding work subject.key incoming.revision Removed;
+          None          ↦ work);
+      Some item ↦ is_withheld own item ▷ (
+          True  ↦ change ▷ (Some incoming ↦ waiting work subject incoming; None ↦ work);
+          False ↦ stepped work subject change shared item))
+
+stepped : Work × Subject × Maybe Incoming × Maybe Entry × Item → Work
+  work, subject, change, shared, item ↦ planned (base_of subject.held) remote print ▷ (
+      Keep                 ↦ work;
+      Settle revision      ↦ upload ▷ (
+          Some (mine, _) ↦ holding work subject.key revision
+              (Applied (AppliedSetting {name = item_name item, fingerprint = mine}));
+          None           ↦ work);
+      Acknowledge revision ↦ holding work subject.key revision Removed;
+      Apply revision       ↦ wanting revision;
+      Delete revision      ↦ wanting revision;
+      Push previous        ↦ pushing previous;
+      Remove previous      ↦ pushing previous)
+      where upload  = subject.here ▷ (
+                Some (_, value) ↦ Some (fingerprint value, value);
+                None            ↦ None),
+            print   = upload ▷ (Some (mine, _) ↦ Some mine; None ↦ None),
+            remote  = change ▷ (
+                None          ↦ None;
+                Some incoming ↦ Some (shared ▷ (
+                    Some entry ↦ Set incoming.revision (fingerprint entry.value);
+                    None       ↦ Unset incoming.revision))),
+            wanting = (revision ↦ work {
+                wanted = Wanted {
+                        key = subject.key,
+                        revision,
+                        item,
+                        entry = change ▷ (Some incoming ↦ incoming.entry; None ↦ None),
+                        value = shared ▷ (Some entry ↦ Some entry.value; None ↦ None),
+                        applied = applied_in subject.held} ∷ work.wanted}),
+            pushing = (previous ↦ (awaiting work subject change) {
+                pushes = Outgoing {previous, item, key = subject.key, upload} ∷ work.pushes})
+
+awaiting : Work × Subject × Maybe Incoming → Work
+  work, subject, Some incoming  ↦ waiting work subject incoming
+      when is_fresh incoming subject.held
+  work, _, _                    ↦ work
+
+renewed : Outgoing × Map Item Json → Outgoing
+  outgoing, values ↦ outgoing {
+      upload = maps.find values outgoing.item ▷ (
+          Some value ↦ Some (fingerprint value, value);
+          None       ↦ None)}

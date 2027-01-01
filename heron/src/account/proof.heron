@@ -1,0 +1,31 @@
+gives signed, signature
+
+use std/crypto/ed25519 (sign)
+use std/crypto/refused (Refused)
+use std/encoding/base64 (to_base64_url)
+use std/encoding/hex (to_hex)
+use std/hash/blocks (Hidden)
+use std/hash/sha256 (digest)
+use std/text/text (upper)
+
+canonical : ℤ × Text × Text × Text × Array Byte → Text
+  at, nonce, method, path, body ↦
+      join [decimal at, nonce, upper method, path, to_hex (digest body)] "\n"
+
+signature : Array Hidden × Text → Text ✗ Refused
+  secret, words ↦ to_base64_url (sign secret (bytes words))
+
+signed : Text × Array Hidden × Text × Text × Array Byte × ℤ × Array Byte → List (Text × Text)
+    ✗ Refused
+  subject, secret, method, path, body, at, random ↦ [
+      ("x-ast-machine", subject),
+      ("x-ast-timestamp", decimal at),
+      ("x-ast-nonce", nonce),
+      ("authorization", "AST-Machine " ⧺ signature secret (canonical at nonce method path body))]
+      where nonce = to_base64_url random
+
+asked : Text × Text → Text
+  method, path ↦ canonical 1700000000 "bm9uY2U" method path (bytes "")
+
+test asked from "crates/artisan-account/tests/machine_proof/unit.rs"
+  ("post", "/v1/x?a=1") ↦ "1700000000\nbm9uY2U\nPOST\n/v1/x?a=1\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"

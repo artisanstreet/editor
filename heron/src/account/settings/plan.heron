@@ -1,0 +1,32 @@
+gives Base ⊎, Change ⊎, Step ⊎, planned
+
+Base = Unknown ⊎ Based {revision : ℤ, fingerprint : Text} ⊎ Gone {revision : ℤ}
+
+Change = Set {revision : ℤ, fingerprint : Text} ⊎ Unset {revision : ℤ}
+
+Step = Keep ⊎ Settle ℤ ⊎ Apply ℤ ⊎ Delete ℤ ⊎ Acknowledge ℤ ⊎ Push ℤ ⊎ Remove ℤ
+
+planned : Base × Maybe Change × Maybe Text → Step
+  _, Some (Set revision theirs), Some mine         ↦ Settle revision   when theirs = mine
+  Based _ known, Some (Set revision _), Some mine  ↦ Push revision     when known ≠ mine
+  _, Some (Set revision _), _                      ↦ Apply revision
+  _, Some (Unset revision), None                   ↦ Acknowledge revision
+  Based _ known, Some (Unset revision), Some mine  ↦ Delete revision   when known = mine
+  _, Some (Unset revision), Some _                 ↦ Push revision
+  Based revision known, None, Some mine            ↦ known = mine ▷ (
+      True  ↦ Keep;
+      False ↦ Push revision)
+  Gone revision, None, Some _                      ↦ Push revision
+  Based revision _, None, None                     ↦ Remove revision
+  Unknown, None, Some _                            ↦ Push 0
+  _, None, None  ↦ Keep
+
+test planned from "crates/forge-http/tests/settings/plan.rs"
+  (Based 3 "old", Some (Unset 5), Some "mine")         ↦ Push 5
+  (Based 3 "old", Some (Unset 5), Some "old")          ↦ Delete 5
+  (Based 3 "old", Some (Set 5 "theirs"), None)         ↦ Apply 5
+  (Based 3 "old", Some (Set 5 "theirs"), Some "mine")  ↦ Push 5
+  (Unknown, Some (Set 5 "theirs"), Some "mine")        ↦ Apply 5
+  (Unknown, None, Some "mine")                         ↦ Push 0
+  (Gone 4, None, None)                                 ↦ Keep
+  (Gone 4, None, Some "new")                           ↦ Push 4

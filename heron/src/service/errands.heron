@@ -1,4 +1,4 @@
-gives Doing, errands_done, customisation_settled
+gives Doing, errands_done, customisation_settled, version_changed
 
 use api/engine (EngineId)
 use fleet/door (Leasing, Switched, Target)

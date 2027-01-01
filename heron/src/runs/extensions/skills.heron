@@ -205,7 +205,7 @@ taken_back : Text × List Placed × Text → Task (List Placed) ✗ Failure need
   from, placed, why ⇒
     trouble ← each_undone placed ▷ (_ ↦ None; ✗ other ↦ Some other)
     ✗ conflicting
-        ("Couldn't place the skill in " ⧺ from
+        ("Couldn't place the skill in " ⧺ from ⧺ ": "
             ⧺ (trouble ▷ (
                 None       ↦ why;
                 Some other ↦ why ⧺ ", nor take back the skills placed before it: " ⧺ other)))

@@ -1,0 +1,137 @@
+gives Frame ⊎, FrameKind ⊎, Hop ⊎, ServerWord ⊎, frame_bytes, frame_from, ticket_hash, hello_words,
+    pledge_words, ready_words, server_word, hello_from
+
+use std/data/bytes (big_bytes, big_number)
+use std/format/json (Json)
+use std/hash/sha256 (digest)
+use json (at, count_at, is_true, read, text_at, written)
+
+FrameKind = NoiseFrame ⊎ OpenFrame ⊎ CloseFrame
+
+Frame = Frame {kind : FrameKind, channel : ℤ, content : Array Byte}
+
+Hop = Hosted ⊎ Local
+
+ServerWord = Challenged {nonce : Text}
+           ⊎ Admitted {is_online : Bool, hop : Hop}
+           ⊎ Seen {is_online : Bool}
+           ⊎ TurnedDown {code : Text, words : Text}
+           ⊎ AppAsked {id : Text, connection : Text, message : Json}
+
+protocol_version = 1
+
+header_size = 4
+
+most_bytes = 262144
+
+kind_number : FrameKind → Byte
+  NoiseFrame  ↦ 1
+  OpenFrame   ↦ 2
+  CloseFrame  ↦ 3
+
+frame_bytes : Frame → Array Byte
+  frame ↦ [1, kind_number frame.kind] ⧺ big_bytes frame.channel 2 ⧺ frame.content
+
+frame_from : Array Byte → Frame ✗ Text
+  raw  ✗ "the Relay frame has " ⧺ decimal (#raw) ⧺ " bytes, fewer than its 4-byte header"
+      when #raw < header_size
+  raw  ✗ "the Relay frame has " ⧺ decimal (#raw) ⧺ " bytes, more than " ⧺ decimal most_bytes
+      when #raw > most_bytes
+  raw  ✗ "the Relay frame has version " ⧺ decimal (item_at raw 0) ⧺ ", not 1"
+      when item_at raw 0 ≠ 1
+  raw  ↦ Frame {
+      kind = kind_in (item_at raw 1),
+      channel = some_channel (big_number (part raw 2 2)),
+      content = part raw header_size (#raw - header_size)}
+
+kind_in : Byte → FrameKind ✗ Text
+  1  ↦ NoiseFrame
+  2  ↦ OpenFrame
+  3  ↦ CloseFrame
+  n  ✗ "the Relay frame has unknown kind " ⧺ decimal n
+
+some_channel : ℤ → ℤ ✗ Text
+  0  ✗ "the Relay frame is on reserved channel 0"
+  n  ↦ n
+
+test frame_from from "crates/artisan-account/src/frames.rs"
+  [1, 1, 0, 7, 9, 8]  ↦ Frame NoiseFrame 7 [9, 8]
+  [1, 3, 1, 0]        ↦ Frame CloseFrame 256 []
+  [1, 1, 0]           ✗ "the Relay frame has 3 bytes, fewer than its 4-byte header"
+  [2, 1, 0, 1]        ✗ "the Relay frame has version 2, not 1"
+  [1, 4, 0, 1]        ✗ "the Relay frame has unknown kind 4"
+  [1, 2, 0, 0]        ✗ "the Relay frame is on reserved channel 0"
+
+law frame_from
+  ∀ channel : 1‥65535, content : Array Byte.
+      frame_from (frame_bytes (Frame NoiseFrame channel content)) = Frame NoiseFrame channel content
+
+ticket_hash : Text → Array Byte
+  ticket ↦ digest (bytes ticket)
+
+hello_words : Text × Bool → Text
+  ticket, serves_apps ↦ written
+      (Obj
+          ([("v", Whole protocol_version), ("ticket", Str ticket)]
+              ⧺ (serves_apps ▷ (True ↦ [("mcp", Flag True)]; False ↦ []))))
+
+pledge_words : Text → Text
+  signature ↦ written
+      (Obj [("t", Str "authenticate"), ("v", Whole protocol_version), ("sig", Str signature)])
+
+ready_words : 𝟙 → Text
+  () ↦ written
+      (Obj [
+          ("t", Str "ready"),
+          ("role", Str "client"),
+          ("forge_online", Flag True),
+          ("quota_remaining_bytes", Whole (2^64 - 1)),
+          ("hop", Str "local")])
+
+hello_from : Text → Text ✗ Text
+  words ↦ read words ▷ (
+      value ↦ (count_at value "v", text_at value "ticket") ▷ (
+          (Some 1, Some ticket) ↦ ticket;
+          (Some n, Some _)      ✗ "the local client speaks Relay protocol " ⧺ decimal n ⧺ ", not 1";
+          _                     ✗ "read the local client's hello");
+      ✗ _   ✗ "read the local client's hello")
+
+test hello_from from "crates/forge-http/src/relay.rs"
+  "{\"v\":1,\"ticket\":\"t\"}"  ↦ "t"
+  "{\"v\":2,\"ticket\":\"t\"}"  ✗ "the local client speaks Relay protocol 2, not 1"
+  "{\"ticket\":\"t\"}"          ✗ "read the local client's hello"
+
+unread = "read a Relay control frame"
+
+server_word : Text → ServerWord ✗ Text
+  words ↦ read words ▷ (
+      value ↦ text_at value "t" ▷ (
+          Some "challenge" ↦ Challenged (needed value "nonce");
+          Some "ready"     ↦ Admitted {
+              is_online = is_true value "forge_online",
+              hop = text_at value "hop" = Some "local" ▷ (True ↦ Local; False ↦ Hosted)};
+          Some "presence"  ↦ Seen (is_true value "forge_online");
+          Some "error"     ↦
+              TurnedDown {code = needed value "code", words = needed value "message"};
+          Some "mcp"       ↦ AppAsked {
+              id = needed value "id",
+              connection = needed value "connection",
+              message = at value "message"};
+          _                ✗ unread);
+      ✗ _   ✗ unread)
+
+needed : Json × Text → Text ✗ Text
+  value, name ↦ text_at value name ▷ (Some words ↦ words; None ✗ unread)
+
+test server_word from "crates/artisan-account/src/frames.rs"
+  "{\"t\":\"challenge\",\"nonce\":\"n\"}"                              ↦ Challenged "n"
+  "{\"t\":\"ready\",\"role\":\"forge\",\"forge_online\":true,\"quota_remaining_bytes\":5}"  ↦
+      Admitted True Hosted
+  "{\"t\":\"ready\",\"role\":\"client\",\"forge_online\":false,\"quota_remaining_bytes\":5,\"hop\":\"local\"}"  ↦
+      Admitted False Local
+  "{\"t\":\"presence\",\"forge_online\":false}"                        ↦ Seen False
+  "{\"t\":\"error\",\"code\":\"forge_offline\",\"message\":\"m\"}"     ↦
+      TurnedDown "forge_offline" "m"
+  "{\"t\":\"mcp\",\"id\":\"1\",\"connection\":\"c\",\"message\":[1]}"  ↦
+      AppAsked "1" "c" (Arr [Whole 1])
+  "{\"t\":\"nope\"}"  ✗ "read a Relay control frame"

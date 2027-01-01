@@ -8,7 +8,7 @@ use api/failure (Failure, bad_request)
 use json (read)
 use routes/reply (nothing_there, ok)
 use runs/generation/overlap (Ask, Phase)
-use runs/generation/peers (Generation, is_draining, overlap_told)
+use runs/generation/peers (Generation, is_accepting, is_draining, overlap_told)
 use runs/generation/ruling (Ruling, control_met, held_now)
 use runs/generation/wire (Control, Reply, control_from, reply_json)
 use runs/hub (Hub)
@@ -20,6 +20,7 @@ use serving/talk (Limits)
 use service/generation/live (live_told)
 use store/live/blobs (most_blob)
 use trouble (warned)
+use tunnel/port (port_name, port_open)
 
 ports Controlling = Ruling, accept, close, finish_sending, peer_place, receive_within, send_bytes,
     send_without_delay, secret_entropy, wall_time, steady_time, sleep, warned
@@ -70,7 +71,10 @@ followed_out : Backend × Call → Task Json ✗ Failure needs Controlling
 health : Backend → Task Json ✗ Failure needs Controlling
   backend ⇒
     found ← control_met backend.hub Health
-    ! found ▷ (Obj members ↦ Obj (members ⧺ [("direct_port", Null)]); other ↦ other)
+    leads ← is_accepting (Some backend.own)
+    port  ← leads ▷ (True ↦ port_open backend.hub.direct_port; False ↦ answer None)
+    shown = port ▷ (Some port ↦ Str (port_name port); None ↦ Null)
+    ! found ▷ (Obj members ↦ Obj (members ⧺ [("direct_port", shown)]); other ↦ other)
 
 retired : Backend → Task Json ✗ Failure
   backend ⇒

@@ -1,0 +1,34 @@
+gives DirectPort ⊎, Board, number_of, port_name, new_board, port_shown, port_open
+
+DirectPort = Primary ⊎ Fallback
+
+Board = Board (Service Ask (Maybe DirectPort))
+
+Ask = Show (Maybe DirectPort) ⊎ Look
+
+number_of : DirectPort → 0‥65535
+  Primary   ↦ 47910
+  Fallback  ↦ 27910
+
+port_name : DirectPort → Text
+  Primary   ↦ "primary"
+  Fallback  ↦ "fallback"
+
+keeping : Ask ⇝ Maybe DirectPort
+  Keeping None
+  Keeping _    ? ⊣          ⇒ ⊣
+  Keeping _    ? Show port  ! port  ⇒ Keeping port
+  Keeping port ? Look       ! port  ⇒ Keeping port
+
+new_board : 𝟙 → Task Board
+  () ⇒
+    service ← start keeping
+    ! Board service
+
+port_shown : Board × Maybe DirectPort → Task 𝟙
+  Board service, port ⇒
+    _ ← Show port @ service
+    ! ()
+
+port_open : Board → Task (Maybe DirectPort)
+  Board service ⇒ ⇒ Look @ service

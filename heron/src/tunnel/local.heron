@@ -1,0 +1,78 @@
+gives Locally, local_route, local_served
+
+use std/http/message (Request)
+use std/protocol/websocket as web
+use std/protocol/websocket (CompressionOffer)
+use account/core (core_at, core_url)
+use account/machine (Identity, identity_at)
+use routes/app (App)
+use serving/call (Call)
+use serving/line (Answer, Line, answered, ended, heard_on, said, taken_over)
+use tunnel/answering (Peer)
+use tunnel/session (Attending, Carrier, Word, carried, parted, session_served)
+use tunnel/wire (web_wire)
+
+ports Locally = Attending, read_bytes
+
+limits : web.Limits = web.usual_limits {message = 256 * 1024}
+
+local_route : Call → Maybe (Text × Text)
+  call ↦ (call.method, call.path) ▷ (
+      ("GET", ["v1", "route", account, machine]) ↦ Some (account, machine);
+      _ ↦ None)
+
+Look = Found Identity ⊎ Turned ℤ Text
+
+local_served : App × Call × Text × Text → Task 𝟙 needs Locally
+  app, call, account, machine ⇒
+    look ← identity_at app.hub.data ▷ (
+        Some identity ↦ matching identity account machine;
+        None          ↦ Turned 404 "this Forge is not enrolled in an account";
+        ✗ why         ↦ Turned 500 ("read this Forge's account enrollment: " ⧺ why))
+    ⇒ look ▷ (
+        Turned status why ↦ answered call.line (plain status why);
+        Found identity    ↦ asked app call identity)
+
+plain : ℤ × Text → Answer
+  status, words ↦ Answer status [("content-type", "text/plain; charset=utf-8")] (bytes words)
+
+matching : Identity × Text × Text → Look
+  identity, account, machine ↦ identity.account = account ∧ identity.machine = machine ▷ (
+      True  ↦ Found identity;
+      False ↦ Turned 404
+          ("this Forge is machine " ⧺ identity.machine ⧺ " of account " ⧺ identity.account
+              ⧺ ", not the requested route"))
+
+asked : App × Call × Identity → Task 𝟙 needs Locally
+  app, call, identity ⇒ ⇒ web.wanted_by (Request call.method "/" call.fields)
+      ▷ (wanted ↦ Some (web.answer_to wanted None NoCompression); ✗ _ ↦ None)
+      ▷ (
+          None               ↦
+              answered call.line (plain 400 "the request is not a WebSocket upgrade");
+          Some (response, _) ↦ upgraded app call.line identity response.status response.fields)
+
+upgraded : App × Line × Identity × ℤ × List (Text × Text) → Task 𝟙 needs Locally
+  app, line, identity, status, fields ⇒
+    core    ← core_at (core_url app.hub.fleet.shop.inherited) identity
+    ← taken_over line status fields
+    words   ← mailbox ()
+    endings ← mailbox ()
+    reader  ← start (read_on line words)
+    ← (session_served (Peer {app, core}) (FromLocal None) (web_wire (web.web_server limits None))
+            words endings
+        given carried = (out ↦ said line out) given parted = (() ↦ ended line))
+    ⇒ stop reader
+
+read_on : Line × Mailbox Word → Task 𝟙
+  trust finishes
+  line, words  ⇒
+    heard ← heard_on line
+    stays ← each_heard heard words
+    ⇒ stays ▷ (True ↦ read_on line words; False ↦ post words HungUp)
+
+each_heard : List (Maybe (Array Byte)) × Mailbox Word → Task Bool
+  [], _                       ⇒ ! True
+  None ∷ _, _                 ⇒ ! False
+  Some content ∷ rest, words  ⇒
+    ← post words (Came content)
+    ⇒ each_heard rest words

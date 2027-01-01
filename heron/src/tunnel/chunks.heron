@@ -1,0 +1,188 @@
+gives Chunk ⊎, Gathering, chunk_in, chunks_of, no_chunks, gathered, without_channel, plain_budget
+
+use std/data/list (range)
+use std/data/map as maps
+use std/data/map (Map)
+use std/data/bytes (joined)
+use std/encoding/base64 (from_base64, to_base64_url)
+use std/format/json (Json)
+use std/number/integer (smaller)
+use json (count_at, read, text_at, written)
+
+Chunk = Chunk {transfer : Text, index : ℤ, total : ℤ, size : ℤ, content : Text}
+
+Transfer = Transfer {channel : ℤ, size : ℤ, total : ℤ, parts : Map ℤ (Array Byte), heard : ℤ}
+
+Gathering = Gathering {transfers : Map Text Transfer, heard : ℤ}
+
+plain_budget = 60000
+
+chunk_size = 40 * 1024
+
+most_body = 32 * 1024 * 1024
+
+most_transfer = (most_body + 2) / 3 * 4 + 64 * 1024
+
+most_heard = 64 * 1024 * 1024
+
+most_parts = 1094
+
+most_transfers = 64
+
+chunk_count : ℤ → ℤ
+  size ↦ size = 0 ▷ (True ↦ 1; False ↦ (size + chunk_size - 1) / chunk_size)
+
+chunks_of : Text × Array Byte → List (Array Byte)
+  transfer, content ↦ map (range 0 (total - 1)) (index ↦ bytes (written (chunk_json (Chunk {
+      transfer,
+      index,
+      total,
+      size = #content,
+      content = to_base64_url (piece_at content index)}))))
+      where total = chunk_count (#content)
+
+piece_at : Array Byte × ℤ → Array Byte
+  content, index ↦ at ≥ 0 ∧ at < #content ▷ (
+      True  ↦ part content at (smaller chunk_size (#content - at));
+      False ↦ [])
+      where at = index * chunk_size
+
+chunk_json : Chunk → Json
+  chunk ↦ Obj [
+      ("transfer", Str chunk.transfer),
+      ("index", Whole chunk.index),
+      ("total", Whole chunk.total),
+      ("total_bytes", Whole chunk.size),
+      ("bytes_b64u", Str chunk.content)]
+
+chunk_in : Json → Maybe Chunk
+  value ↦ (
+          value,
+          text_at value "transfer",
+          count_at value "index",
+          count_at value "total",
+          count_at value "total_bytes",
+          text_at value "bytes_b64u")
+      ▷ (
+          (Obj [_, _, _, _, _], Some transfer, Some index, Some total, Some size, Some content) ↦
+              Some (Chunk {transfer, index, total, size, content});
+          _ ↦ None)
+
+no_chunks : Gathering = Gathering maps.empty 0
+
+key_of : ℤ × Text → Text
+  channel, transfer ↦ decimal channel ⧺ " " ⧺ transfer
+
+gathered : Gathering × ℤ × Chunk → Gathering × Maybe (Array Byte) ✗ Text
+  gathering, channel, chunk ↦ is_framed chunk ▷ (
+      False ✗ named chunk channel ⧺ " declares " ⧺ decimal chunk.size
+          ⧺ " bytes, outside the framing limits";
+      True  ↦ maps.find gathering.transfers key ▷ (
+          Some known ↦ with_part gathering key known channel chunk;
+          None       ↦ maps.size gathering.transfers ≥ most_transfers ▷ (
+              True  ✗ "transfer " ⧺ chunk.transfer ⧺ " on channel " ⧺ decimal channel
+                  ⧺ " would exceed 64 transfers in flight";
+              False ↦ with_part gathering key
+                  (Transfer {
+                      channel,
+                      size = chunk.size,
+                      total = chunk.total,
+                      parts = maps.empty,
+                      heard = 0})
+                  channel chunk)))
+      where key = key_of channel chunk.transfer
+
+named : Chunk × ℤ → Text
+  chunk, channel ↦ "chunk " ⧺ decimal chunk.index ⧺ " of transfer " ⧺ chunk.transfer
+      ⧺ " on channel " ⧺ decimal channel
+
+is_framed : Chunk → Bool
+  chunk ↦ chunk.total > 0
+      ∧ chunk.total ≤ most_parts
+      ∧ chunk.index ≥ 0
+      ∧ chunk.index < chunk.total
+      ∧ chunk.size ≥ 0
+      ∧ chunk.size ≤ most_transfer
+
+with_part : Gathering × Text × Transfer × ℤ × Chunk → Gathering × Maybe (Array Byte) ✗ Text
+  gathering, key, known, channel, chunk ↦ fitting known channel chunk ▷ (content ↦
+      (known.heard + #content > known.size ∨ gathering.heard + #content > most_heard) ▷ (
+          True  ✗ named chunk channel ⧺ " exceeds the reassembly budget";
+          False ↦ whole_or_kept gathering key
+              (known {
+                  parts = maps.put known.parts chunk.index content,
+                  heard = known.heard + #content})
+              (#content) chunk channel))
+
+fitting : Transfer × ℤ × Chunk → Array Byte ✗ Text
+  known, channel, chunk ↦ (known.total = chunk.total ∧ known.size = chunk.size) ▷ (
+      False ✗ named chunk channel ⧺ " disagrees with the transfer's size";
+      True  ↦ maps.find known.parts chunk.index ▷ (
+          Some _ ✗ named chunk channel ⧺ " arrived twice";
+          None   ↦ from_base64 chunk.content ▷ (✗ _ ✗ "decode " ⧺ named chunk channel)))
+
+whole_or_kept : Gathering × Text × Transfer × ℤ × Chunk × ℤ → Gathering × Maybe (Array Byte) ✗ Text
+  gathering, key, transfer, added, chunk, channel ↦ maps.size transfer.parts < transfer.total ▷ (
+      True  ↦ (
+          Gathering {
+              transfers = maps.put gathering.transfers key transfer,
+              heard = gathering.heard + added},
+          None);
+      False ↦ transfer.heard = transfer.size ▷ (
+          True  ↦ (
+              Gathering {
+                  transfers = maps.drop gathering.transfers key,
+                  heard = gathering.heard + added - transfer.heard},
+              Some (joined (maps.values transfer.parts)));
+          False ✗ "transfer " ⧺ chunk.transfer ⧺ " on channel " ⧺ decimal channel ⧺ " reassembled "
+              ⧺ decimal transfer.heard ⧺ " bytes, not the " ⧺ decimal transfer.size
+              ⧺ " it declared"))
+
+without_channel : Gathering × ℤ → Gathering
+  gathering, channel ↦ Gathering {
+      transfers = maps.map_from kept,
+      heard = fold kept 0 (sum, (_, transfer) ↦ sum + transfer.heard)}
+      where kept =
+                keep (maps.entries gathering.transfers) (_, transfer ↦ transfer.channel ≠ channel)
+
+each_gathered : Gathering × List Chunk × Maybe (Array Byte) → Maybe (Array Byte) ✗ Text
+  _, [], made                 ↦ made
+  gathering, chunk ∷ rest, _  ↦
+      gathered gathering 1 chunk ▷ (gathering, made ↦ each_gathered gathering rest made)
+
+carried : ℤ → Bool ✗ Text
+  size ↦ each_gathered no_chunks (flat_chunks (chunks_of "t" content)) None = Some content
+      where content = freeze (array (size mod 200000) 7)
+
+chunk_from : Array Byte → Maybe Chunk
+  content ↦ text_of_bytes content ▷ (
+      Some words ↦ read words ▷ (value ↦ chunk_in value; ✗ _ ↦ None);
+      None       ↦ None)
+
+flat_chunks : List (Array Byte) → List Chunk
+  []          ↦ []
+  one ∷ rest  ↦ (chunk_from one ▷ (Some chunk ↦ [chunk]; None ↦ [])) ⧺ flat_chunks rest
+
+test carried from "crates/artisan-api/tests/api/reassembly.rs"
+  0       ↦ True
+  40960   ↦ True
+  40961   ↦ True
+  150000  ↦ True
+
+pieces : List (Text × ℤ × ℤ × ℤ × Text) → Maybe (Array Byte) ✗ Text
+  rows ↦ each_gathered no_chunks
+      (map rows (transfer, index, total, size, content ↦ Chunk {
+          transfer, index, total, size, content}))
+      None
+
+test pieces from "crates/artisan-api/tests/api/reassembly.rs"
+  [("t", 1, 2, 4, "AgM"), ("t", 0, 2, 4, "AAE")]  ↦ Some [0, 1, 2, 3]
+  [("t", 0, 2, 4, "AAE"), ("t", 0, 2, 4, "AAE")]  ✗
+      "chunk 0 of transfer t on channel 1 arrived twice"
+  [("t", 0, 2, 4, "AAE"), ("t", 1, 2, 5, "AAE")]  ✗
+      "chunk 1 of transfer t on channel 1 disagrees with the transfer's size"
+  [("t", 0, 2, 1, "AAE")]  ✗ "chunk 0 of transfer t on channel 1 exceeds the reassembly budget"
+  [("t", 0, 1, 3, "AAE")]  ✗ "transfer t on channel 1 reassembled 2 bytes, not the 3 it declared"
+  [("t", 2, 2, 3, "AAE")]  ✗
+      "chunk 2 of transfer t on channel 1 declares 3 bytes, outside the framing limits"
+  [("t", 0, 1, 3, "*")]    ✗ "decode chunk 0 of transfer t on channel 1"

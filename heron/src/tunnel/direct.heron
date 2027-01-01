@@ -1,0 +1,110 @@
+gives Offering, Listening ⊎, direct_bound, direct_served
+
+use std/protocol/ip (Address, Place, any_v4, loopback_v4)
+use std/protocol/websocket (Limits)
+use std/protocol/websocket as web
+use std/system/tcp
+use serving/slots (Slot, Slots, new_slots, slot_freed, slot_taken)
+use trouble (net_reason, warned)
+use tunnel/answering (Peer)
+use tunnel/dialing (greeted)
+use tunnel/line (Lining, line_served)
+use tunnel/port (DirectPort, number_of)
+use tunnel/session (Carrier)
+use tunnel/wire (Wire)
+
+ports Offering = Lining, listen_at, accept, peer_place, send_without_delay, close, sleep
+
+Listening = Listening {listener : Listener, port : DirectPort, is_dual : Bool}
+
+most_connections = 64
+
+upgrade_patience = 10000
+
+limits : Limits = web.usual_limits {message = 64 * 1024 * 1024}
+
+direct_bound : 𝟙 → Task Listening ✗ Text needs listen_at
+  () ⇒
+    first ← bound Primary ▷ (found ↦ Some found; ✗ _ ↦ None)
+    ⇒ first ▷ (Some found ↦ itself found; None ↦ bound Fallback)
+
+itself : Listening → Task Listening ✗ Text
+  found ⇒ ! found
+
+bound : DirectPort → Task Listening ✗ Text needs listen_at
+  port ⇒
+    dual ← Place (V6 0) (number_of port) @ listen_at ▷ (listener ↦ Some listener; ✗ _ ↦ None)
+    ⇒ dual ▷ (
+        Some listener ↦ itself (Listening {listener, port, is_dual = True});
+        None          ↦ narrow port)
+
+narrow : DirectPort → Task Listening ✗ Text needs listen_at
+  port ⇒
+    listener ← Place any_v4 (number_of port)
+        @ listen_at
+        ▷ (✗ why ✗ "listen for direct connections on port " ⧺ decimal (number_of port) ⧺ ": "
+            ⧺ net_reason why)
+    ! Listening {listener, port, is_dual = False}
+
+direct_served : Listener × Peer → Task 𝟘 needs Offering
+  listener, peer ⇒
+    slots ← new_slots ()
+    left  ← mailbox ()
+    ⇒ welcoming listener peer slots left 0 1
+
+Arrival = Arrived Connection ⊎ Trouble Text
+
+welcoming : Listener × Peer × Slots × Mailbox 𝟙 × ℤ × ℤ → Task 𝟘 needs Offering
+  listener, peer, slots, left, count, id ⇒
+    next  ← listener @ accept ▷ (guest ↦ Arrived guest; ✗ why ↦ Trouble (net_reason why))
+    gone  ← letters_within left 0
+    count = count - #gone
+    added ← next ▷ (Trouble why ↦ paused why; Arrived guest ↦ let_in guest peer slots left count id)
+    ⇒ welcoming listener peer slots left (count + added) (id + 1)
+
+paused : Text → Task ℤ needs warned, sleep
+  why ⇒
+    ← "accept a direct connection: " ⧺ why @ warned
+    ← 100 @ sleep
+    ! 0
+
+let_in : Connection × Peer × Slots × Mailbox 𝟙 × ℤ × ℤ → Task ℤ needs Offering
+  guest, peer, slots, left, count, id ⇒
+    place   ← guest @ peer_place
+    address = place ▷ (Some known ↦ known.address; None ↦ loopback_v4)
+    slot    ← count < most_connections ▷ (True ↦ slot_taken slots id address; False ↦ none ())
+    ⇒ slot ▷ (None ↦ turned_away guest; Some _ ↦ taken_in guest peer slot left)
+
+none : 𝟙 → Task (Maybe Slot)
+  () ⇒ ! None
+
+turned_away : Connection → Task ℤ needs close, warned
+  guest ⇒
+    ← "refused a direct connection over the limit" @ warned
+    ← guest @ close
+    ! 0
+
+taken_in : Connection × Peer × Maybe Slot × Mailbox 𝟙 → Task ℤ needs Offering
+  guest, peer, slot, left ⇒
+    _ ← start (attended guest peer slot left)
+    ! 1
+
+attended : Connection × Peer × Maybe Slot × Mailbox 𝟙 → Task 𝟙 needs Offering
+  guest, peer, slot, left ⇒
+    inner ← start (talked guest peer slot)
+    why   ← wait inner ▷ (_ ↦ None; ✗ Fault why ↦ Some why)
+    ← why ▷ (Some why ↦ "a direct connection failed: " ⧺ why @ warned; None ↦ answer ())
+    ← slot_freed slot
+    ⇒ post left ()
+
+talked : Connection × Peer × Maybe Slot → Task 𝟙 needs Offering
+  guest, peer, slot ⇒
+    ← guest @ send_without_delay
+    wire ← greeted guest limits upgrade_patience
+    ← wire ▷ (Some wire ↦ served guest peer slot wire; None ↦ answer ())
+    ⇒ guest @ close
+
+served : Connection × Peer × Maybe Slot × Wire → Task 𝟙 needs Offering
+  guest, peer, slot, wire ⇒
+    endings ← mailbox ()
+    ⇒ line_served guest wire peer (FromNear slot) endings

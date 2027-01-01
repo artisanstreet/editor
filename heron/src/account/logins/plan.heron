@@ -1,0 +1,134 @@
+gives Origin ⊎, Status ⊎, Record ⊎, Here ⊎, Remote ⊎, Action ⊎, Settlement ⊎, planned, settled,
+    is_restored
+
+use credentials/login (Age)
+
+Origin = Local ⊎ Restored
+
+Status = Bound {fingerprint : Text, origin : Origin} ⊎ Independent {fingerprint : Text} ⊎ Removed
+
+Record = Record {account : Text, revision : ℤ, status : Status}
+
+Here = Nothing ⊎ Revoked ⊎ Present {fingerprint : Text, is_due : Bool}
+
+Remote = Remote {revision : ℤ, is_available : Bool}
+
+Action = Keep
+       ⊎ Save ℤ
+       ⊎ Renew ℤ
+       ⊎ GiveUp
+       ⊎ Withdraw ℤ
+       ⊎ Apply ℤ
+       ⊎ Compare ℤ
+       ⊎ Clear ℤ
+       ⊎ Acknowledge ℤ
+       ⊎ Detach
+       ⊎ Stale
+
+Settlement = Bind ⊎ Adopt ⊎ Publish ⊎ Diverge
+
+fingerprint_here : Here → Maybe Text
+  Present print _  ↦ Some print
+  _                ↦ None
+
+is_restored : Record × Maybe Text → Bool
+  record, here ↦ record.status ▷ (Bound print Restored ↦ here = Some print; _ ↦ False)
+
+planned : Text × Maybe Record × Maybe Remote × Here × Bool → Action
+  account, Some record, _, here, _           ↦ is_restored record print ∨ print = None ▷ (
+      True  ↦ Detach;
+      False ↦ Keep)
+      when record.account ≠ account
+      where print = fingerprint_here here
+  _, Some _, None, _, _                      ↦ Stale
+  _, None, None, Present _ _, False          ↦ Save 0
+  _, None, None, _, _                        ↦ Keep
+  _, record, Some remote, here, is_removing  ↦ against record remote here is_removing
+
+against : Maybe Record × Remote × Here × Bool → Action
+  Some record, remote, _, _  ↦ Stale   when record.revision > remote.revision
+  Some (Record _ at (Bound _ _)), remote, here, True  ↦ Withdraw at
+      when fingerprint_here here = None ∧ remote.is_available ∧ at = remote.revision
+  record, remote, here, _    ↦ remote.is_available ▷ (
+      True  ↦ available record remote.revision here;
+      False ↦ withdrawn record remote.revision (fingerprint_here here))
+
+available : Maybe Record × ℤ × Here → Action
+  _, revision, Nothing  ↦ Apply revision
+  Some (Record _ at (Bound _ _)), revision, Revoked                   ↦ GiveUp   when at = revision
+  _, revision, Revoked  ↦ Apply revision
+  Some (Record _ at (Bound known _)), revision, Present print is_due  ↦ is_due ▷ (
+      True  ↦ Renew revision;
+      False ↦ known = print ▷ (True ↦ Keep; False ↦ Save revision))
+      when at = revision
+  Some (Record _ _ (Bound known _)), revision, Present print _        ↦ Apply revision
+      when known = print
+  Some (Record _ at (Independent known)), revision, Present print _   ↦ Keep
+      when known = print ∧ at = revision
+  _, revision, Present _ _  ↦ Compare revision
+
+withdrawn : Maybe Record × ℤ × Maybe Text → Action
+  Some (Record _ _ (Bound known _)), revision, Some print  ↦ Clear revision   when known = print
+  Some (Record _ at Removed), revision, here               ↦ here ▷ (
+      Some _ ↦ Save revision;
+      None   ↦ Keep)
+      when at = revision
+  _, revision, None  ↦ Acknowledge revision
+  _, _, Some _  ↦ Keep
+
+settled : Bool × Maybe Age → Settlement
+  True, _            ↦ Bind
+  False, Some Newer  ↦ Publish
+  False, Some _      ↦ Adopt
+  False, None        ↦ Diverge
+
+saved : Origin → Maybe Record
+  origin ↦ Some (Record "alice" 3 (Bound "saved" origin))
+
+on_its_own : Maybe Record = Some (Record "alice" 3 (Independent "mine"))
+
+taken_away : Maybe Record = Some (Record "alice" 3 Removed)
+
+test planned from "crates/forge-http/tests/credentials/state.rs"
+  ("alice", None, None, Present "saved" False, False)                                 ↦ Save 0
+  ("alice", None, Some (Remote 3 True), Nothing, False)                               ↦ Apply 3
+  ("alice", None, Some (Remote 3 True), Present "mine" False, False)                  ↦ Compare 3
+  ("alice", on_its_own, Some (Remote 3 True), Present "mine" False, False)            ↦ Keep
+  ("alice", on_its_own, Some (Remote 4 False), Present "mine" False, False)           ↦ Keep
+  ("bob", saved Restored, Some (Remote 5 True), Present "saved" False, False)         ↦ Detach
+  ("bob", saved Restored, None, Present "different" False, False)                     ↦ Keep
+  ("bob", saved Local, None, Present "saved" False, False)                            ↦ Keep
+  ("bob", saved Local, None, Nothing, False)  ↦ Detach
+  ("alice", saved Restored, Some (Remote 3 True), Present "saved" False, False)       ↦ Keep
+  ("alice", saved Restored, Some (Remote 3 True), Present "rotated" False, False)     ↦ Save 3
+  ("alice", saved Restored, Some (Remote 4 True), Present "saved" False, False)       ↦ Apply 4
+  ("alice", saved Restored, Some (Remote 4 True), Present "different" False, False)   ↦ Compare 4
+  ("alice", saved Restored, Some (Remote 4 False), Present "saved" False, False)      ↦ Clear 4
+  ("alice", saved Restored, Some (Remote 4 False), Present "different" False, False)  ↦ Keep
+  ("alice", saved Restored, Some (Remote 2 True), Nothing, False)                     ↦ Stale
+  ("alice", saved Restored, None, Present "saved" False, False)                       ↦ Stale
+  ("alice", saved Local, Some (Remote 3 True), Nothing, False)                        ↦ Apply 3
+  ("alice", saved Local, Some (Remote 3 True), Present "saved" False, True)           ↦ Keep
+  ("alice", saved Local, Some (Remote 3 True), Present "new" False, True)             ↦ Save 3
+  ("alice", saved Local, Some (Remote 3 True), Nothing, True)                         ↦ Withdraw 3
+  ("alice", saved Local, Some (Remote 4 False), Nothing, True)                        ↦
+      Acknowledge 4
+  ("alice", taken_away, Some (Remote 3 False), Nothing, False)                        ↦ Keep
+  ("alice", taken_away, Some (Remote 3 False), Present "new" False, False)            ↦ Save 3
+  ("alice", saved Local, Some (Remote 3 True), Revoked, False)                        ↦ GiveUp
+  ("alice", saved Local, Some (Remote 4 True), Revoked, False)                        ↦ Apply 4
+  ("alice", on_its_own, Some (Remote 3 True), Revoked, False)                         ↦ Apply 3
+  ("alice", None, Some (Remote 3 True), Revoked, False)                               ↦ Apply 3
+  ("alice", None, None, Revoked, False)  ↦ Keep
+  ("alice", saved Restored, Some (Remote 3 True), Present "saved" True, False)        ↦ Renew 3
+  ("alice", saved Restored, Some (Remote 3 True), Present "rotated" True, False)      ↦ Renew 3
+  ("alice", saved Restored, Some (Remote 4 True), Present "saved" True, False)        ↦ Apply 4
+  ("alice", on_its_own, Some (Remote 3 True), Present "mine" True, False)             ↦ Keep
+  ("alice", None, None, Present "saved" True, False)                                  ↦ Save 0
+
+test settled from "crates/forge-http/tests/credentials/state.rs"
+  (True, None)           ↦ Bind
+  (False, Some Newer)    ↦ Publish
+  (False, Some Older)    ↦ Adopt
+  (False, Some SameAge)  ↦ Adopt
+  (False, None)          ↦ Diverge

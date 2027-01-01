@@ -1,0 +1,354 @@
+gives Syncing, Covered ⊎, settings_kept
+
+use std/data/list (any, find_first, flat_map)
+use std/data/map as maps
+use std/data/map (Map)
+use std/data/set as sets
+use std/data/set (Set)
+use std/number/integer (larger)
+use std/system/clock (steady_time)
+use std/system/entropy
+use sqlite (DbError, SQLite)
+use account/core (Core, core_at, sends_safely)
+use account/first_settings (Adopting, first_settings_adopted)
+use account/machine (Identity)
+use account/measure (fingerprint)
+use account/settings/applying
+use account/settings/items
+use account/settings/own
+use account/settings/vault
+use account/settings/work
+use api/change (Change, Envelope)
+use api/engine (EngineId)
+use runs/hub (Hub)
+use runs/store (looked_up, saved)
+use store/accounts (
+    AccountSettings, AppliedSetting, Held, Standing, account_settings, account_settings_held)
+use store/accounts as accounts
+use store/live/feed (Arrived, Interest, News, Origin)
+use store/live/following (Follower, followed, news_within)
+use store/live/store (Reading, Writing, measured)
+use store/tx (Halt, Tx)
+use trouble (warned)
+
+ports Syncing = Vaulting, Applying, Looking, Adopting, Reading, Writing, sleep
+
+pause = 30 * 1000
+
+settling = 1000
+
+most_rounds = 4
+
+Covered = Covered {through : ℤ, enabled : List EngineId}
+
+Ring = Ring {hub : Hub, core : Core, vault : Vault, told : Mailbox (Maybe Covered)}
+
+State = State {
+    remotes : Remotes,
+    oversized : Set (Item × Text),
+    first_revision : Maybe ℤ,
+    trouble : Maybe Text}
+
+Round = Agreed (List EngineId) ⊎ Pending ⊎ Conflicted
+
+Wrong = Unkept ⊎ Failed Text
+
+wrong_from : SettingsWrong → Wrong
+  Unsupported  ↦ Unkept
+  why          ↦ Failed (settings_words why)
+
+settings_kept : Hub × Text × Identity × Mailbox (Maybe Covered) → Task 𝟙 needs Syncing
+  hub, url, identity, told ⇒ ⇒ sends_safely url ▷ (
+      True  ↦ begun hub url identity told;
+      False ↦ "settings stay on this computer: account settings require a secure Core connection"
+          @ warned)
+
+begun : Hub × Text × Identity × Mailbox (Maybe Covered) → Task 𝟙 needs Syncing
+  hub, url, identity, told ⇒
+    core     ← core_at url identity
+    vault    ← new_vault core
+    follower ← followed hub.store.feed (Changes shares)
+    ⇒ keeping (Ring hub core vault told) follower (State no_remotes sets.empty None None)
+
+shares : Envelope × Origin → Bool
+  envelope, _ ↦ envelope.change ▷ (SettingSaved key _ ↦ is_shared key; _ ↦ False)
+
+Turn = Turn {state : State, covered : Maybe Covered} ⊎ Upset {state : State, why : Text}
+
+keeping : Ring × Follower × State → Task 𝟙 needs Syncing
+  ring, follower, state ⇒
+    turn             ← turned ring state
+    (state, covered) ← concluded ring turn
+    now              ← steady_ms ()
+    is_changed       ← changed follower covered (now + pause)
+    ← is_changed ▷ (True ↦ settling @ sleep; False ↦ answer ())
+    ⇒ keeping ring follower state
+
+steady_ms : 𝟙 → Task ℤ needs steady_time
+  () ⇒
+    at ← () @ steady_time
+    ! at / 1000000
+
+concluded : Ring × Turn → Task (State × Maybe Covered) needs warned
+  ring, Turn state covered ⇒
+    ← post ring.told covered
+    ! (state {trouble = None}, covered)
+  _, Upset state why ⇒
+    ← state.trouble = Some why ▷ (
+        True  ↦ answer ();
+        False ↦ "could not share settings between computers: " ⧺ why @ warned)
+    ! (state {trouble = Some why}, None)
+
+changed : Follower × Maybe Covered × ℤ → Task Bool needs steady_time
+  follower, covered, until ⇒
+    now  ← steady_ms ()
+    came ← news_within follower (larger (until - now) 0)
+    ⇒ came ▷ (
+        Lagged       ↦ answer True;
+        Arrived []   ↦ answer False;
+        Arrived news ↦ any news (one ↦ is_beyond one covered) ▷ (
+            True  ↦ answer True;
+            False ↦ changed follower covered until))
+
+is_beyond : News × Maybe Covered → Bool
+  Told published, Some covered  ↦ published.envelope.seq ▷ (
+      Some seq ↦ seq > covered.through;
+      None     ↦ True)
+  _, _                          ↦ True
+
+Snapshot = Snapshot AccountSettings ⊎ Unseen Text
+
+turned : Ring × State → Task Turn needs Syncing
+  ring, state ⇒
+    measure  ← measured ring.hub.store
+    snapshot ← snapshot_of ring ▷ (found ↦ Snapshot found; ✗ why ↦ Unseen why)
+    ⇒ snapshot ▷ (
+        Unseen why     ↦ answer (Upset state why);
+        Snapshot found ↦ turned_from ring state measure.through found)
+
+turned_from : Ring × State × ℤ × AccountSettings → Task Turn needs Syncing
+  ring, state, through, found ⇒
+    is_first     = found.cursor = None
+    (state, why) ← is_first ▷ (True ↦ first_adopted ring state; False ↦ answer (state, None))
+    ⇒ why ▷ (
+        Some why ↦ answer (Upset state why);
+        None     ↦ reconciled_from ring state through found is_first)
+
+first_adopted : Ring × State → Task (State × Maybe Text) needs Syncing
+  ring, state ⇒
+    found ← first_settings_adopted ring.hub ring.core state.first_revision ▷ (
+        revision ↦ (Some revision, None);
+        ✗ why    ↦ (None, Some why))
+    ! found ▷ (
+        (Some revision, why) ↦ (state {first_revision = Some revision}, why);
+        (None, why)          ↦ (state, why))
+
+Ended = Ended {state : State, round : Round} ⊎ Stopped {state : State, why : Wrong}
+
+reconciled_from : Ring × State × ℤ × AccountSettings × Bool → Task Turn needs Syncing
+  ring, state, through, found, is_first ⇒
+    ended ← reconciled ring state found 1
+    ⇒ ended ▷ (
+        Ended state (Agreed enabled) ↦ answer (Turn state (Some (Covered through enabled)));
+        Ended state _                ↦ answer (Turn state None);
+        Stopped state (Failed why)   ↦ answer (Upset state why);
+        Stopped state Unkept         ↦ is_first ▷ (
+            True  ↦ answer (Turn state None);
+            False ↦ without_keeping ring state))
+
+without_keeping : Ring × State → Task Turn needs Syncing
+  ring, state ⇒
+    (state, why) ← first_adopted ring state
+    ! why ▷ (Some why ↦ Upset state why; None ↦ Turn state None)
+
+reading : Tx × Text → Task (Tx × AccountSettings) ✗ DbError ⊎ Halt needs SQLite
+  tx, account ⇒ ⇒ account_settings tx account
+
+snapshot_of : Ring → Task AccountSettings ✗ Text needs Reading
+  ring ⇒
+    account = vault_account ring.vault
+    ⇒ looked_up ring.hub.store
+            ("read what this computer holds of account " ⧺ account ⧺ "'s settings") account reading
+        ▷ (✗ why ✗ why.words)
+
+holding : Tx × (Text × List Held × Maybe ℤ) → Task (Tx × 𝟙) ✗ DbError ⊎ Halt needs SQLite
+  tx, (account, changes, reached) ⇒
+    tx ← account_settings_held tx account changes reached
+    ! (tx, ())
+
+held_now : Ring × List Held × Maybe ℤ → Task 𝟙 ✗ Wrong needs Writing
+  ring, changes, reached ⇒
+    account = vault_account ring.vault
+    ⇒ saved ring.hub.store ("record what this computer holds of account " ⧺ account ⧺ "'s settings")
+            (account, changes, reached) holding
+        ▷ (✗ why ✗ Failed why.words)
+
+reconciled : Ring × State × AccountSettings × ℤ → Task Ended needs Syncing
+  ring, state, found, attempt ⇒
+    found = attempt = most_rounds ▷ (True ↦ found {cursor = None}; False ↦ found)
+    ended ← one_round ring state found
+    ⇒ ended ▷ (
+        Ended state Conflicted ↦ once_more ring state attempt when attempt < most_rounds;
+        _                      ↦ answer ended)
+
+once_more : Ring × State × ℤ → Task Ended needs Syncing
+  ring, state, attempt ⇒
+    found ← snapshot_of ring ▷ (found ↦ Snapshot found; ✗ why ↦ Unseen why)
+    ⇒ found ▷ (
+        Snapshot found ↦ reconciled ring state found (attempt + 1);
+        Unseen why     ↦ answer (Stopped state (Failed why)))
+
+Ready = Ready {cipher : Cipher, pulled : Pulled, own : Own, remotes : Remotes} ⊎ Unready Wrong
+
+one_round : Ring × State × AccountSettings → Task Ended needs Syncing
+  ring, state, found ⇒
+    ready ← prepared ring state found ▷ (✗ why ↦ Unready why)
+    ⇒ ready ▷ (
+        Unready why                     ↦ answer (Stopped state why);
+        Ready cipher pulled own remotes ↦ worked ring (state {remotes}) found cipher pulled own)
+
+prepared : Ring × State × AccountSettings → Task Ready ✗ Wrong needs Syncing
+  ring, state, found ⇒
+    pulled         ←
+        pulled ring.vault (found.cursor ▷ (Some at ↦ at; None ↦ 0)) ▷ (✗ why ✗ wrong_from why)
+    (own, remotes) ←
+        own_read ring.hub state.remotes (needs_projects found.held pulled) ▷ (✗ why ✗ Failed why)
+    cipher         ← unlocked ring.vault ▷ (✗ why ✗ wrong_from why)
+    ! Ready cipher pulled own remotes
+
+needs_projects : List Held × Pulled → Bool
+  held, pulled ↦ any (maps.entries pulled.entries) (key, change ↦ maps.find known key ▷ (
+          Some revision ↦ change.revision > revision;
+          None          ↦ True))
+      ∨ any held (one ↦ one.standing ▷ (
+          accounts.Waiting _ _     ↦ True;
+          accounts.Applied applied ↦ names_project applied.name;
+          accounts.Removed         ↦ False))
+      where known = maps.map_from (map held (one ↦ (one.key, one.revision)))
+
+names_project : Text → Bool
+  name ↦ item_named name ▷ (Some (Remembered (Some _) _) ↦ True; Some _ ↦ False; None ↦ True)
+
+worked : Ring × State × AccountSettings × Cipher × Pulled × Own → Task Ended needs Syncing
+  ring, state, found, cipher, pulled, own ⇒
+    here = maps.map_from
+        (map (maps.entries own.values) (item, value ↦ (key_for cipher item, (item, value))))
+    work = work_for own found.held pulled.entries here
+    ⇒ work.wanted ▷ (
+        [] ↦ settled ring state found cipher pulled work.held work.pushes (Agreed own.enabled);
+        _  ↦ taken_up ring state found cipher pulled own work)
+
+Look = Seen Own Remotes ⊎ Unread Text
+
+taken_up : Ring × State × AccountSettings × Cipher × Pulled × Own × Work → Task Ended needs Syncing
+  ring, state, found, cipher, pulled, own, work ⇒
+    applied ← each_applied ring.hub own work.wanted
+    fresh   ← own_read ring.hub state.remotes True ▷ (
+        (own, remotes) ↦ Seen own remotes;
+        ✗ why          ↦ Unread why)
+    ⇒ fresh ▷ (
+        Unread why       ↦ answer (Stopped state (Failed why));
+        Seen own remotes ↦ settled ring (state {remotes}) found cipher pulled
+            (work.held ⧺ map applied (one ↦ standing_after own one))
+            (map work.pushes (push ↦ renewed push own.values))
+            (any applied (one ↦ is_waiting (standing_after own one).standing) ▷ (
+                True  ↦ Pending;
+                False ↦ Agreed own.enabled)))
+
+is_waiting : Standing → Bool
+  accounts.Waiting _ _  ↦ True
+  _                     ↦ False
+
+standing_after : Own × Taken → Held
+  own, one ↦ Held {
+      key = one.key,
+      revision = one.revision,
+      standing = one.result ▷ (
+          Dropped       ↦ accounts.Removed;
+          Kept standing ↦ standing;
+          Written entry ↦ maps.find own.values one.item ▷ (
+              Some value ↦ accounts.Applied
+                  (AppliedSetting {name = item_name one.item, fingerprint = fingerprint value});
+              None       ↦ accounts.Waiting {entry, applied = None}))}
+
+settled : Ring × State × AccountSettings × Cipher × Pulled × List Held × List Outgoing × Round
+    → Task Ended needs Syncing
+  ring, state, found, cipher, pulled, held, pushes, round ⇒
+    known   = maps.map_from (map found.held (one ↦ (one.key, one)))
+    changes = keep held (one ↦ maps.find known one.key ≠ Some one)
+    why     ← changes ≠ [] ∨ found.cursor ≠ Some pulled.reached ▷ (
+        True  ↦ held_or_why ring changes (Some pulled.reached);
+        False ↦ answer None)
+    ⇒ why ▷ (Some why ↦ answer (Stopped state why); None ↦ sent ring state cipher pushes round)
+
+held_or_why : Ring × List Held × Maybe ℤ → Task (Maybe Wrong) needs Writing
+  ring, changes, reached ⇒ ⇒ held_now ring changes reached ▷ (_ ↦ None; ✗ why ↦ Some why)
+
+sent : Ring × State × Cipher × List Outgoing × Round → Task Ended needs Syncing
+  _, state, _, [], round              ⇒ ! Ended state round
+  ring, state, cipher, pushes, round  ⇒
+    bundle ← each_sealed cipher pushes (Bundle [] maps.empty state.oversized) ▷ (
+        bundle ↦ Sealed bundle;
+        ✗ why  ↦ Unsealed (wrong_from why))
+    ⇒ bundle ▷ (
+        Unsealed why  ↦ answer (Stopped state why);
+        Sealed bundle ↦ bundle_sent ring (state {oversized = bundle.oversized}) bundle round)
+
+Bundle = Bundle {edits : List Edit, standings : Map Text Standing, oversized : Set (Item × Text)}
+
+Sealing = Sealed Bundle ⊎ Unsealed Wrong
+
+each_sealed : Cipher × List Outgoing × Bundle → Task Bundle ✗ SettingsWrong needs entropy, warned
+  _, [], bundle                  ⇒ ! bundle {edits = reverse bundle.edits}
+  cipher, push ∷ others, bundle  ⇒
+    print = push.upload ▷ (Some (print, _) ↦ print; None ↦ "")
+    ⇒ sets.has bundle.oversized (push.item, print) ▷ (
+        True  ↦ each_sealed cipher others bundle;
+        False ↦ one_sealed cipher push others bundle print)
+
+one_sealed : Cipher × Outgoing × List Outgoing × Bundle × Text → Task Bundle ✗ SettingsWrong
+    needs entropy, warned
+  cipher, push, others, bundle, print ⇒
+    nonce    ← 12 @ entropy
+    content  = push.upload ▷ (Some (_, value) ↦ Some (push.item, value); None ↦ None)
+    edit     = edit_of cipher push.key push.previous content nonce
+    standing = push.upload ▷ (
+        Some _ ↦
+            accounts.Applied (AppliedSetting {name = item_name push.item, fingerprint = print});
+        None   ↦ accounts.Removed)
+    ← edit ▷ (
+        Some _ ↦ answer ();
+        None   ↦ "too large to share with other computers; it stays on this one: "
+                ⧺ item_name push.item
+            @ warned)
+    ⇒ each_sealed cipher others (edit ▷ (
+        Some made ↦ bundle {
+            edits = made ∷ bundle.edits,
+            standings = maps.put bundle.standings push.key standing};
+        None      ↦ bundle {oversized = sets.put bundle.oversized (push.item, print)}))
+
+Answers = Heard (List Outcome) ⊎ Unheard Wrong
+
+bundle_sent : Ring × State × Bundle × Round → Task Ended needs Syncing
+  ring, state, bundle, round ⇒
+    answers ← pushed ring.vault bundle.edits ▷ (
+        outcomes ↦ Heard outcomes;
+        ✗ why    ↦ Unheard (wrong_from why))
+    ⇒ answers ▷ (
+        Unheard why    ↦ answer (Stopped state why);
+        Heard outcomes ↦ kept_after ring state bundle outcomes round)
+
+kept_after : Ring × State × Bundle × List Outcome × Round → Task Ended needs Syncing
+  ring, state, bundle, outcomes, round ⇒
+    held  = flat_map outcomes (one ↦ (one.revision, maps.find bundle.standings one.key) ▷ (
+        (Some revision, Some standing) ↦ [Held {key = one.key, revision, standing}];
+        _                              ↦ []))
+    wrong = find_first outcomes (one ↦ maps.find bundle.standings one.key = None)
+    why   ← held ▷ ([] ↦ answer None; _ ↦ held_or_why ring held None)
+    ! (wrong, why) ▷ (
+        (Some one, _)      ↦
+            Stopped state (Failed ("Core answered for a setting that wasn't pushed: " ⧺ one.key));
+        (None, Some other) ↦ Stopped state other;
+        (None, None)       ↦ Ended state (any outcomes (one ↦ one.revision = None) ▷ (
+            True  ↦ Conflicted;
+            False ↦ round)))

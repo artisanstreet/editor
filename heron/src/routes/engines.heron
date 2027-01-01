@@ -4,6 +4,7 @@ use std/data/list (any, every, first, flat_map)
 use std/format/json (Json)
 use std/text/text (characters)
 use sqlite (DbError, SQLite)
+use account/logins/records (Filing, removal_requested)
 use api/engine
 use api/failure (Failure, bad_request, engine_refused)
 use api/model (Model)
@@ -11,6 +12,8 @@ use api/refusal/engine as refusals
 use api/request
 use api/seat
 use api/status (EngineStatus, compact_json, status_json)
+use credentials/slot as slots
+use credentials/slot (Slot, pooled_slot, primary_slot)
 use event (command_json)
 use fleet/bay (status_of)
 use fleet/door (Fleet, Target)
@@ -29,9 +32,10 @@ use serving/line (Answer)
 use store/live/store (Reading)
 use store/lookups (token_history)
 use store/tx (Halt, Tx)
+use trouble (warned)
 use wire
 
-ports Engineering = Settling, Reading, Joining, Tending, now
+ports Engineering = Settling, Reading, Joining, Tending, Filing, now, warned
 
 Command = Install
         ⊎ Update
@@ -127,14 +131,14 @@ obeyed : App × EngineId × Command → Task 𝟙 ✗ Failure needs Engineering
       LoginApiKey key            ↦ key_given app.hub.fleet engine (checked_key engine key);
       LoginCode code             ↦ code_given app.hub.fleet engine Primary code;
       CancelLogin                ↦ login_cancelled app.hub.fleet engine Primary;
-      Logout                     ↦ logged_out app.hub.fleet engine;
+      Logout                     ↦ signed_out_here app engine;
       Refresh                    ↦ looked_anew app engine;
       RefreshUsage               ↦ given_later app (ReadUsage engine);
       Versions                   ↦ versions_read app engine;
       AddAccount                 ↦ account_joined app engine;
       AccountLoginCode account code ↦ code_given app.hub.fleet engine (Pooled account) code;
       CancelAccountLogin account ↦ login_cancelled app.hub.fleet engine (Pooled account);
-      RemoveAccount account      ↦ account_removed app.hub.fleet engine account;
+      RemoveAccount account      ↦ account_taken_away app engine account;
       SetPooling seat pooling    ↦ pooling_marked app.hub.fleet engine seat pooling)
 
 moving : App × EngineId × Target → Task 𝟙 ✗ Failure
@@ -150,6 +154,26 @@ checked_key : EngineId × Text → Text ✗ Failure
       True  ↦ key;
       False ✗ engine_refused (refusals.ApiKeyInvalid engine))
       where size = #(bytes key)
+
+removal_noted : App × Slot → Task 𝟙 needs Filing, warned
+  app, slot ⇒
+    trouble ← removal_requested app.hub.data slot ▷ (_ ↦ None; ✗ why ↦ Some why)
+    ⇒ trouble ▷ (
+        Some why ↦ "cannot record the removal of a " ⧺ display_name (slots.engine_in slot)
+                ⧺ " account: " ⧺ why
+            @ warned;
+        None     ↦ answer ())
+
+signed_out_here : App × EngineId → Task 𝟙 ✗ Failure needs Engineering
+  app, engine ⇒
+    ← removal_noted app (primary_slot engine)
+    ⇒ logged_out app.hub.fleet engine
+
+account_taken_away : App × EngineId × Text → Task 𝟙 ✗ Failure needs Engineering
+  app, engine, account ⇒
+    slot = pooled_slot engine account ▷ (slot ↦ Some slot; ✗ _ ↦ None)
+    ← slot ▷ (Some slot ↦ removal_noted app slot; None ↦ answer ())
+    ⇒ account_removed app.hub.fleet engine account
 
 looked_anew : App × EngineId → Task 𝟙 ✗ Failure needs Engineering
   app, engine ⇒

@@ -1,0 +1,95 @@
+gives Filing, folder_in, under_lock, record_at, record_kept, slot_detached, removal_requested,
+    removal_marked, is_removing
+
+use std/data/bytes (lossy_text)
+use std/system/file (LockMode)
+use account/logins/plan
+use account/machine (identity_at)
+use api/engine (engine_name)
+use credentials/slot
+use files/lock
+use files/private
+use trouble (reason)
+use wire
+
+ports Filing = Locking, Staging, read_bytes
+
+folder_in : Text → Text
+  data ↦ data ⧺ "/engine-logins"
+
+path_of : Text × Slot × Text → Text
+  data, slot, kind ↦
+      folder_in data ⧺ "/" ⧺ engine_name (engine_in slot) ⧺ "-" ⧺ slot_name slot ⧺ "." ⧺ kind
+
+record_styles : Text → Style
+  "Status"  ↦ plain_style {
+      names = [("Bound", "Bound"), ("Independent", "Independent"), ("Removed", "Removed")]}
+  "Origin"  ↦ plain_style {names = [("Local", "Local"), ("Restored", "Restored")]}
+  _         ↦ plain_style
+
+Ended A = Well A ⊎ Ill Text
+
+under_lock : ∀ A. Text × (𝟙 → Task A ✗ Text) → Task A ✗ Text needs Filing
+  data, work ⇒
+    ← made_private (folder_in data)
+        ▷ (✗ why ✗ "creating the private folder " ⧺ folder_in data ⧺ ": " ⧺ reason why)
+    lock  ← locked (folder_in data ⧺ "/sync.lock") ExclusiveLock
+    ended ← work () ▷ (found ↦ Well found; ✗ why ↦ Ill why)
+    ← unlocked lock
+    ! ended ▷ (Well found ↦ found; Ill why ✗ why)
+
+Found = Held Text ⊎ Missing ⊎ Unread Text
+
+read_at : Text → Task (Maybe Text) ✗ Text needs read_bytes
+  path ⇒
+    found ← path
+        @ read_bytes
+        ▷ (content ↦ Held (lossy_text content); ✗ NoFile _ ↦ Missing; ✗ why ↦ Unread (reason why))
+    ! found ▷ (
+        Held words ↦ Some words;
+        Missing    ↦ None;
+        Unread why ✗ "open engine credential sync state at " ⧺ path ⧺ ": " ⧺ why)
+
+dropped : Text → Task 𝟙 ✗ Text needs remove
+  path ⇒ ⇒ path
+      @ remove
+      ▷ (
+          ✗ NoFile _ ↦ ();
+          ✗ why      ✗ "open engine credential sync state at " ⧺ path ⧺ ": " ⧺ reason why)
+
+record_at : Text × Slot → Task (Maybe Record) ✗ Text needs Filing
+  data, slot ⇒
+    path  = path_of data slot "json"
+    words ← read_at path
+    ! words ▷ (
+        None      ↦ None;
+        Some text ↦ Some
+            (decoded_text text shape record_styles
+                ▷ (✗ Unfit _ why ✗ "read the engine credential revision at " ⧺ path ⧺ ": " ⧺ why)))
+
+record_kept : Text × Slot × Record → Task 𝟙 ✗ Text needs Filing
+  data, slot, record ⇒
+    ← stored_private (path_of data slot "json") (bytes (encoded_text record shape record_styles))
+    ⇒ dropped (path_of data slot "remove")
+
+slot_detached : Text × Slot → Task 𝟙 ✗ Text needs Filing
+  data, slot ⇒
+    ← dropped (path_of data slot "json")
+    ⇒ dropped (path_of data slot "remove")
+
+removal_marked : Text × Slot → Task 𝟙 ✗ Text needs Filing
+  data, slot ⇒
+    record ← record_at data slot
+    ⇒ record ▷ (
+        Some known ↦ stored_private (path_of data slot "remove") (bytes (decimal known.revision));
+        None       ↦ answer ())
+
+is_removing : Text × Slot × Maybe Record → Task Bool ✗ Text needs Filing
+  data, slot, record ⇒
+    marker ← read_at (path_of data slot "remove")
+    ! (marker, record) ▷ ((Some words, Some known) ↦ words = decimal known.revision; _ ↦ False)
+
+removal_requested : Text × Slot → Task 𝟙 ✗ Text needs Filing
+  data, slot ⇒
+    identity ← identity_at data
+    ⇒ identity ▷ (Some _ ↦ under_lock data (() ↦ removal_marked data slot); None ↦ answer ())

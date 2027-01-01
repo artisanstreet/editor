@@ -1,0 +1,91 @@
+gives Peer ⊎, Delivering, reply_bytes, pass_packed, subscription
+
+use std/compress/zstd as zstd
+use std/data/bytes (big_bytes)
+use std/protocol/ip (loopback_v4)
+use std/http/message (Request)
+use std/text/text (starts_with)
+use account/core (Core)
+use api/failure (internal)
+use routes/app (App)
+use routes/events (events_tunnelled)
+use routes/reply (refused)
+use routes/table (Answering, reply_to)
+use serving/call (Call, Caller, call_of)
+use serving/line (Line)
+use tunnel/messages (Ask, answer_bytes, content_in, error_bytes, without_packing)
+
+ports Delivering = Answering
+
+Peer = Peer {app : App, core : Core}
+
+methods = ["GET", "POST", "PUT", "PATCH", "DELETE"]
+
+least_packed = 256
+
+largest_reply = 32 * 1024 * 1024
+
+pack_effort = 3
+
+stream_mark : Byte = 1
+
+call_from : Ask × Text × Text × Array Byte × Line → Call
+  ask, path, kind, content, line ↦ call_of (Request ask.method path [("content-type", kind)])
+      content (Caller {address = loopback_v4, certificate = None}) line
+
+reply_bytes : Peer × Ask × Line → Task (Array Byte) needs Delivering
+  peer, ask, line ⇒
+    (path, is_packed) = without_packing ask.path
+    inner             ← start (replied peer ask path line)
+    reply             ← wait inner ▷ (✗ Fault why ↦ broken ask why)
+    ⇒ is_packed ▷ (True ↦ aside (_ ↦ unary_packed reply); False ↦ itself reply)
+
+itself : Array Byte → Task (Array Byte)
+  content ⇒ ! content
+
+broken : Ask × Text → Array Byte
+  ask, why ↦ answer_bytes ask.id (refused (internal why))
+
+unary_packed : Array Byte → Array Byte
+  content ↦ #content < least_packed ▷ (
+      True  ↦ content;
+      False ↦ zstd.pack_with content pack_effort ▷ (packed ↦ #packed < #content ▷ (
+          True  ↦ packed;
+          False ↦ content)))
+
+pass_packed : Array Byte → Array Byte
+  content ↦ [stream_mark] ⧺ zstd.pack_with (big_bytes (#content) 4 ⧺ content) pack_effort
+
+Checked = Fit Call ⊎ Unfit Text
+
+checked : Ask × Text × Line → Checked
+  ask, path, line ↦ (any_of methods ask.method, path = "/events" ∨ starts_with path "/events?") ▷ (
+      (False, _)    ↦ Unfit "bad tunneled method";
+      (True, True)  ↦ Unfit "subscribe to /events with SUBSCRIBE on its own channel";
+      (True, False) ↦ content_in ask.body ▷ (
+          passed ↦ starts_with path "/" ▷ (
+              True  ↦ Fit (call_from ask path passed.kind passed.content line);
+              False ↦ Unfit "bad tunneled call: invalid uri character");
+          ✗ why  ↦ Unfit ("bad tunneled body: " ⧺ why)))
+
+any_of : List Text × Text → Bool
+  [], _             ↦ False
+  one ∷ rest, name  ↦ one = name ∨ any_of rest name
+
+replied : Peer × Ask × Text × Line → Task (Array Byte) needs Delivering
+  peer, ask, path, line ⇒ ⇒ checked ask path line ▷ (
+      Unfit why ↦ itself (error_bytes ask.id 400 why);
+      Fit call  ↦ met peer ask call)
+
+met : Peer × Ask × Call → Task (Array Byte) needs Delivering
+  peer, ask, call ⇒
+    answer ← reply_to peer.app call (Some ("tunnel-" ⧺ peer.core.identity.account))
+    ⇒ aside (_ ↦ #answer.content > largest_reply ▷ (
+        True  ↦ error_bytes ask.id 502 "read the Forge response: length limit exceeded";
+        False ↦ answer_bytes ask.id answer))
+
+subscription : Peer × Ask × Text × Line → Task 𝟙 needs Delivering
+  peer, ask, name, line ⇒
+    (path, _) = without_packing ask.path
+    ⇒ events_tunnelled peer.app (call_from (ask {method = "GET"}) path "application/json" [] line)
+        name

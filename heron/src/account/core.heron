@@ -1,0 +1,125 @@
+gives Core ⊎, CoreWrong ⊎, Calling, core_url, core_at, sends_safely, posted, fetched, fetched_as,
+    wrong_words, status_of, is_lost
+
+use std/crypto/refused (explain_refused)
+use std/data/bytes (lossy_text)
+use std/format/json (Json)
+use std/protocol/http (Answer, Client, HttpWrong, Policy, Pool, ask_with, connection_pool, defaults)
+use std/protocol/url (url_from)
+use std/system/clock (wall_time)
+use std/system/entropy
+use std/system/environment (variable)
+use std/text/text (ends_with, trim, without_end)
+use account/machine
+use account/proof
+use json as json
+
+ports Calling = Client, wall_time, entropy
+
+Core = Core {base : Text, identity : Identity, pool : Pool}
+
+CoreWrong = Unreached Text
+          ⊎ Refused {status : ℤ, code : Maybe Text, request : Maybe Text}
+          ⊎ Unreadable Text
+          ⊎ Unproven Text
+
+usual_url = "https://api.artisan.st"
+
+patience = 30000
+
+largest_answer = 256 * 1024 * 1024
+
+idle_connections = 2
+
+core_url : List (Text × Text) → Text
+  known ↦ variable known "AST_CORE_BASE_URL" ▷ (
+      Some url ↦ trim url = "" ▷ (True ↦ usual_url; False ↦ url);
+      None     ↦ usual_url)
+
+without_slashes : Text → Text
+  shrinks url ↦ #(bytes url)
+  url  ↦ without_slashes (part_of url)
+      when ends_with url "/" ∧ #(bytes (part_of url)) < #(bytes url)
+  url  ↦ url
+
+part_of : Text → Text
+  url ↦ without_end url "/" ▷ (Some rest ↦ rest; None ↦ url)
+
+core_at : Text × Identity → Task Core
+  url, identity ⇒
+    pool ← connection_pool idle_connections
+    ! Core {base = without_slashes url, identity, pool}
+
+sends_safely : Text → Bool
+  text ↦ url_from text ▷ (
+      url ↦ url.user = None
+          ∧ (url.scheme = "https"
+              ∨ url.scheme = "http"
+                  ∧ (url.host = Some "127.0.0.1"
+                      ∨ url.host = Some "[::1]"
+                      ∨ url.host = Some "localhost"));
+      ✗ _ ↦ False)
+
+policy : Core → Policy
+  core ↦ defaults {timeout = patience, most = largest_answer, redirects = 0, pool = Some core.pool}
+
+asked : Core × Text × Text × List (Text × Text) × Array Byte → Task Answer ✗ CoreWrong needs Calling
+  core, method, path, headers, body ⇒
+    now    ← () @ wall_time
+    random ← 16 @ entropy
+    proof  = signed core.identity.machine core.identity.secret method path body (now / 1000000000)
+            random
+        ▷ (✗ why ✗ Unproven (explain_refused why))
+    ⇒ ask_with (policy core) method (core.base ⧺ path) (proof ⧺ headers) body
+        ▷ (✗ HttpWrong _ why ✗ Unreached why)
+
+fetched_as : Core × Text × List (Text × Text) → Task Answer ✗ CoreWrong needs Calling
+  core, path, headers ⇒ ⇒ asked core "GET" path headers (bytes "")
+
+fetched : Core × Text → Task Json ✗ CoreWrong needs Calling
+  core, path ⇒
+    given_back ← fetched_as core path []
+    ! answer_in given_back
+
+posted : Core × Text × Json → Task Json ✗ CoreWrong needs Calling
+  core, path, body ⇒
+    given_back ←
+        asked core "POST" path [("content-type", "application/json")] (bytes (json.written body))
+    ! answer_in given_back
+
+answer_in : Answer → Json ✗ CoreWrong
+  given_back  ↦ json.read (lossy_text given_back.content) ▷ (✗ _ ✗ Unreadable "it is not JSON")
+      when given_back.status ∈ 200‥299
+  given_back  ✗ refused given_back
+
+refused : Answer → CoreWrong
+  given_back ↦ Refused {
+      status = given_back.status,
+      code = json.text_at trouble "code",
+      request = json.text_at trouble "request_id"}
+      where trouble = json.at
+                (json.read (lossy_text given_back.content) ▷ (value ↦ value; ✗ _ ↦ Null)) "error"
+
+wrong_words : Text × CoreWrong → Text
+  call, Unreached why       ↦ "reach Core for " ⧺ call ⧺ ": " ⧺ why
+  call, Refused _ (Some code) (Some request)  ↦
+      call ⧺ ": Core refused the call: " ⧺ code ⧺ " (request " ⧺ request ⧺ ")"
+  call, Refused status _ _  ↦ "Core answered " ⧺ call ⧺ " with " ⧺ decimal status
+  call, Unreadable why      ↦ "read Core's answer to " ⧺ call ⧺ ": " ⧺ why
+  call, Unproven why        ↦ "sign the Core " ⧺ call ⧺ " request: " ⧺ why
+
+status_of : CoreWrong → Maybe ℤ
+  Refused status _ _  ↦ Some status
+  _                   ↦ None
+
+is_lost : CoreWrong → Bool
+  Refused status _ _  ↦ status ∈ 500‥599
+  _                   ↦ True
+
+test sends_safely from "crates/forge-http/tests/core/unit.rs"
+  "https://api.artisan.st"     ↦ True
+  "http://127.0.0.1:8787"      ↦ True
+  "http://localhost:8787"      ↦ True
+  "http://api.artisan.st"      ↦ False
+  "https://me@api.artisan.st"  ↦ False
+  "not a url"                  ↦ False

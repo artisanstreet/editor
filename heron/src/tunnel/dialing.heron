@@ -1,0 +1,177 @@
+gives Dialing, Dialed ⊎, dialed, greeted
+
+use std/data/bytes (place_of_all)
+use std/http/h1 as h1
+use std/http/message (Request, Response)
+use std/number/integer (larger)
+use std/protocol/http (Client)
+use std/protocol/url (Url, url_from)
+use std/protocol/websocket as web
+use std/protocol/websocket (CompressionOffer, Limits)
+use std/system/clock (steady_time, wall_time)
+use std/system/entropy
+use std/system/names (usual_resolving)
+use std/system/roots (trusted_roots)
+use std/system/stream (Stream, StreamIo, StreamWrong, explain_stream, hear, reach, say, sealed)
+use std/system/tcp
+use std/text/text (replace, trim)
+use std/tls/certified (usual_config)
+use tunnel/wire (Wire, covered, web_wire, with_early)
+
+ports Dialing = Client, steady_time, send_without_delay
+
+Dialed = Dialed {line : Connection, wire : Wire}
+
+largest_head = 65536
+
+head_mark : Array Byte = [13, 10, 13, 10]
+
+as_http : Text → Text
+  url ↦ replace (replace url "wss://" "https://") "ws://" "http://"
+
+dialed : Text × Limits × ℤ → Task Dialed ✗ Text needs Dialing
+  address, limits, time ⇒
+    url                   = url_from (as_http address) ▷ (✗ _ ✗ "read the address " ⧺ address)
+    host                  = url.host ▷ (Some host ↦ host; None ✗ "read the address " ⧺ address)
+    due                   ← due_in time
+    line                  ← line_to url host time
+    ← line @ send_without_delay
+    stream                ← (url.scheme = "https" ▷ (
+        True  ↦ sealed_for line host time;
+        False ↦ plain line))
+    random                ← 16 @ entropy
+    seed                  ← 32 @ entropy
+    (key, fields)         = web.asking random [] NoCompression
+    asked                 = h1.request_bytes
+            (Request "GET" (target_of url) ([("host", authority url host)] ⧺ fields))
+        ▷ (✗ _ ✗ "ask for a WebSocket at " ⧺ address)
+    stream                ← say stream asked ▷ (✗ why ✗ words_of why)
+    (stream, head, early) ← headed stream [] due
+    _                     = agreed_in key head
+    ! Dialed {line, wire = with_early (wire_over stream (web.web_client limits None seed)) early}
+
+due_in : ℤ → Task ℤ needs steady_time
+  time ⇒
+    at ← () @ steady_time
+    ! at / 1000000 + time
+
+words_of : StreamWrong → Text
+  why ↦ trim (explain_stream why)
+
+plain : Connection → Task Stream ✗ Text
+  line ⇒ ! Plain line
+
+line_to : Url × Text × ℤ → Task Connection ✗ Text needs Client
+  url, host, time ⇒
+    resolving ← usual_resolving ()
+    ⇒ reach resolving (bare host) (port_in url) time ▷ (✗ why ✗ words_of why)
+
+port_in : Url → 0‥65535
+  url ↦ url.port ▷ (
+      Some port ↦ port;
+      None      ↦ url.scheme = "https" ▷ (True ↦ 443; False ↦ 80))
+
+bare : Text → Text
+  host ↦ replace (replace host "[" "") "]" ""
+
+authority : Url × Text → Text
+  url, host ↦ url.port ▷ (Some port ↦ host ⧺ ":" ⧺ decimal port; None ↦ host)
+
+target_of : Url → Text
+  url ↦ (url.path = "" ▷ (True ↦ "/"; False ↦ url.path))
+      ⧺ (url.query ▷ (Some query ↦ "?" ⧺ query; None ↦ ""))
+
+sealed_for : Connection × Text × ℤ → Task Stream ✗ Text needs Client
+  line, host, time ⇒
+    roots ← trusted_roots ()
+    now   ← () @ wall_time
+    seed  ← 32 @ secret_entropy
+    ⇒ sealed line ((usual_config roots (now / 1000000) seed) {protocols = ["http/1.1"]}) (bare host)
+            time
+        ▷ (✗ why ✗ words_of why)
+
+headed : Stream × Array Byte × ℤ → Task (Stream × Array Byte × Array Byte) ✗ Text
+    needs StreamIo, steady_time
+  trust finishes
+  stream, held, due  ⇒
+    at             ← () @ steady_time
+    (stream, more) ← hear stream (larger 1 (due - at / 1000000)) ▷ (✗ why ✗ words_of why)
+    held           = held
+        ⧺ (more ▷ (
+            Heard b ↦ b;
+            Closed  ✗ "the connection closed before the WebSocket opened";
+            Quiet   ✗ "the WebSocket did not open in time"))
+    ⇒ cut_head held ▷ (
+        Some (head, early) ↦ found stream head early;
+        None               ↦ #held > largest_head ▷ (
+            True  ↦ too_long ();
+            False ↦ headed stream held due))
+
+found : Stream × Array Byte × Array Byte → Task (Stream × Array Byte × Array Byte) ✗ Text
+  stream, head, early ⇒ ! (stream, head, early)
+
+too_long : 𝟙 → Task (Stream × Array Byte × Array Byte) ✗ Text
+  () ⇒ ✗ "the answer to the WebSocket request is too long"
+
+cut_head : Array Byte → Maybe (Array Byte × Array Byte)
+  held ↦ place_of_all held head_mark 0 ▷ (
+      Some at ↦ at + 4 ≤ #held ▷ (
+          True  ↦ Some (part held 0 (at + 4), part held (at + 4) (#held - at - 4));
+          False ↦ None);
+      None    ↦ None)
+
+test cut_head from "RFC 9112"
+  bytes "a\r\n\r\nb"  ↦ Some (bytes "a\r\n\r\n", bytes "b")
+  bytes "a\r\n\r"     ↦ None
+
+agreed_in : Text × Array Byte → 𝟙 ✗ Text
+  key, head ↦
+      h1.read_more (h1.expecting (h1.response_reader h1.usual_limits) "GET") head ▷ (_, events ↦
+          answer_among events ▷ (
+              Some response ↦ web.agreed key [] NoCompression response ▷ (
+                  _                      ↦ ();
+                  ✗ web.NotWebSocket why ✗ why ⧺ " (status " ⧺ decimal response.status ⧺ ")");
+              None          ✗ "the answer to the WebSocket request is not HTTP"))
+
+answer_among : List h1.Event → Maybe Response
+  []        ↦ None
+  h1.ResponseHead response _ _ ∷ _  ↦ Some response
+  _ ∷ rest  ↦ answer_among rest
+
+wire_over : Stream × web.Socket → Wire
+  Plain _, socket               ↦ web_wire socket
+  Sealed _ cover _ _ _, socket  ↦ covered (web_wire socket) cover
+
+greeted : Connection × Limits × ℤ → Task (Maybe Wire) needs receive_within, send_bytes, steady_time
+  line, limits, time ⇒
+    due ← due_in time
+    got ← headed (Plain line) [] due ▷ (_, head, early ↦ Some (head, early); ✗ _ ↦ None)
+    ⇒ got ▷ (Some (head, early) ↦ welcomed line (answer_for head) limits early; None ↦ nobody ())
+
+nobody : 𝟙 → Task (Maybe Wire)
+  () ⇒ ! None
+
+answer_for : Array Byte → Array Byte × Bool
+  head ↦ h1.read_more (h1.request_reader h1.usual_limits) head ▷ (_, events ↦
+      request_among events ▷ (
+          None         ↦ (turned_down, False);
+          Some request ↦ web.wanted_by request ▷ (
+              wanted ↦ web.answer_to wanted None NoCompression ▷ (response, _ ↦
+                  h1.response_bytes response ▷ (b ↦ (b, True); ✗ _ ↦ (turned_down, False)));
+              ✗ _    ↦ (turned_down, False))))
+
+turned_down : Array Byte =
+    bytes "HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+
+request_among : List h1.Event → Maybe Request
+  []        ↦ None
+  h1.RequestHead request _ _ ∷ _  ↦ Some request
+  _ ∷ rest  ↦ request_among rest
+
+welcomed : Connection × (Array Byte × Bool) × Limits × Array Byte → Task (Maybe Wire)
+    needs send_bytes
+  line, (out, fits), limits, early ⇒
+    went ← (line, out) @ send_bytes ▷ (_ ↦ True; ✗ _ ↦ False)
+    ! went ∧ fits ▷ (
+        True  ↦ Some (with_early (web_wire (web.web_server limits None)) early);
+        False ↦ None)

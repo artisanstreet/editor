@@ -1,0 +1,66 @@
+gives Item ⊎, Entry ⊎, item_name, item_named, entry_in, packed, unpacked
+
+use std/compress/zstd (pack, unpack_up_to)
+use std/format/json (Json, member)
+use json (read, written)
+use wire
+
+Item = Setting {key : Text}
+     ⊎ DefaultEngine
+     ⊎ ModelConfig {model : Text}
+     ⊎ HarnessConfig {engine : Text}
+     ⊎ ModelGroups {engine : Text}
+     ⊎ Prompt
+     ⊎ Server {name : Text}
+     ⊎ Skill {name : Text}
+     ⊎ DisabledSkill {id : Text}
+     ⊎ Remembered {project : Maybe Text, name : Text}
+
+Entry = Entry {item : Item, value : Json}
+
+most_entry_bytes = 256 * 1024 * 1024
+
+item_styles : Text → Style
+  "Item"  ↦ (tagged_by "type") {names = [("Remembered", "memory")], kept = ["project"]}
+  _       ↦ plain_style
+
+item_name : Item → Text
+  item ↦ encoded_text item shape item_styles
+
+item_named : Text → Maybe Item
+  name ↦ decoded_text name shape item_styles ▷ (item ↦ Some item; ✗ _ ↦ None)
+
+entry_in : Text → Entry ✗ Text
+  words ↦ read words ▷ (
+      value ↦ (member value "item", member value "value") ▷ (
+          (Some item, Some held) ↦
+              Entry (decoded item shape item_styles ▷ (✗ Unfit _ why ✗ why)) held;
+          _                      ✗ "a shared setting needs an item and a value");
+      ✗ _   ✗ "a shared setting is not JSON")
+
+packed : Item × Json → Array Byte
+  item, value ↦
+      pack (bytes (written (Obj [("item", encoded item shape item_styles), ("value", value)])))
+
+unpacked : Array Byte → Text ✗ Text
+  content ↦ unpack_up_to content most_entry_bytes ▷ (
+      plain ↦ text_of_bytes plain ▷ (Some words ↦ words; None ✗ "an account setting isn't Unicode");
+      ✗ _   ✗ "decompress an account setting")
+
+test item_name from "crates/forge-http/src/settings/item.rs"
+  Setting "suggestions"                ↦ "{\"type\":\"setting\",\"key\":\"suggestions\"}"
+  DefaultEngine                        ↦ "{\"type\":\"default_engine\"}"
+  ModelConfig "m"                      ↦ "{\"type\":\"model_config\",\"model\":\"m\"}"
+  DisabledSkill "local.a"              ↦ "{\"type\":\"disabled_skill\",\"id\":\"local.a\"}"
+  Remembered None "a"                  ↦ "{\"type\":\"memory\",\"project\":null,\"name\":\"a\"}"
+  Remembered (Some "https://x/y") "a"  ↦
+      "{\"type\":\"memory\",\"project\":\"https://x/y\",\"name\":\"a\"}"
+
+test item_named from "crates/forge-http/src/settings/item.rs"
+  "{\"type\":\"memory\",\"project\":null,\"name\":\"a\"}"  ↦ Some (Remembered None "a")
+  "{\"type\":\"server\",\"name\":\"b\",\"extra\":1}"       ↦ Some (Server "b")
+  "{\"type\":\"planet\",\"name\":\"b\"}"                   ↦ None
+
+law unpacked
+  ∀ id, words : Text.
+      entry_in (unpacked (packed (Skill id) (Str words))) = Entry (Skill id) (Str words)

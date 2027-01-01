@@ -1,0 +1,113 @@
+gives Identity ⊎, Account ⊎, identity_at
+
+use std/crypto/ed25519 (public_key)
+use std/data/bytes (lossy_text)
+use std/encoding/base64 (from_base64)
+use std/hash/blocks (Hidden)
+use trouble (reason)
+use wire
+
+Identity = Identity {machine : Text, account : Text, secret : Array Hidden}
+
+Account = Unkeyed ⊎ Keyed ⊎ Pending {enrollment : Text} ⊎ Enrolled Identity
+
+MachineFile = MachineFile {
+    secret_b64u : Maybe Text,
+    public_b64u : Maybe Text,
+    enrollment_id : Maybe Text,
+    machine_id : Maybe Text,
+    account_id : Maybe Text,
+    email : Maybe Text}
+
+account_in : Text → Account ✗ Text
+  words ↦ decoded_text words shape (_ ↦ plain_style) ▷ (
+      file          ↦ standing_of file (key_in file);
+      ✗ Unfit _ why ✗ "the account file is not the JSON `ae account` writes: " ⧺ why)
+
+standing_of : MachineFile × Maybe (Array Hidden) → Account ✗ Text
+  file, key ↦ (key, file.enrollment_id, file.machine_id, file.account_id) ▷ (
+      (None, None, None, None)      ↦ Unkeyed when file.email = None;
+      (Some _, None, None, None)    ↦ Keyed when file.email = None;
+      (Some _, Some id, None, None) ↦ Pending id when file.email = None;
+      (Some secret, None, Some machine, Some account) ↦
+          Enrolled (Identity {machine, account, secret});
+      _                             ✗ inconsistent file)
+
+inconsistent : MachineFile → Text
+  file ↦ "the account file holds " ⧺ join (present_fields file) ", "
+      ⧺ ", which is not a state `ae account` writes"
+
+present_fields : MachineFile → List Text
+  file ↦ map
+      (keep
+          [
+              ("secret_b64u", file.secret_b64u),
+              ("public_b64u", file.public_b64u),
+              ("enrollment_id", file.enrollment_id),
+              ("machine_id", file.machine_id),
+              ("account_id", file.account_id),
+              ("email", file.email)]
+          (_, held ↦ held ≠ None))
+      (name, _ ↦ name)
+
+key_in : MachineFile → Maybe (Array Hidden) ✗ Text
+  file ↦ (file.secret_b64u, file.public_b64u) ▷ (
+      (None, None)               ↦ None;
+      (Some secret, Some public) ↦ Some (key_of secret public);
+      _                          ✗ inconsistent file)
+
+key_of : Text × Text → Array Hidden ✗ Text
+  secret, public  ↦ secret_bytes seed   when public_of seed = thirty_two public "public key"
+      where seed = thirty_two secret "secret"
+  _, _            ✗ unusable "the public key does not match the secret"
+
+thirty_two : Text × Text → Array Byte ✗ Text
+  encoded, name ↦ from_base64 encoded ▷ (
+      content ↦ content when #content = 32;
+      content ✗ unusable ("the " ⧺ name ⧺ " is " ⧺ decimal (#content) ⧺ " bytes, not 32");
+      ✗ _     ✗ unusable ("the " ⧺ name ⧺ " is not base64url"))
+
+public_of : Array Byte → Array Byte ✗ Text
+  seed ↦ public_key (secret_bytes seed) ▷ (
+      key ↦ part key 0 32;
+      ✗ _ ✗ unusable "the secret is not a usable key")
+
+unusable : Text → Text
+  why ↦ "the account file holds an unusable machine key: " ⧺ why
+
+Found = Held (Array Byte) ⊎ Missing ⊎ Unread Text
+
+identity_at : Text → Task (Maybe Identity) ✗ Text needs read_bytes
+  data ⇒
+    path  = data ⧺ "/ast_account.json"
+    found ← path
+        @ read_bytes
+        ▷ (content ↦ Held content; ✗ NoFile _ ↦ Missing; ✗ why ↦ Unread (reason why))
+    ! found ▷ (
+        Missing      ↦ None;
+        Unread why   ✗ "read " ⧺ path ⧺ ": " ⧺ why;
+        Held content ↦ account_in (lossy_text content) ▷ (
+            Enrolled identity ↦ Some identity;
+            _                 ↦ None;
+            ✗ why             ✗ "read the machine account in " ⧺ path ⧺ ": " ⧺ why))
+
+told : Text → Text
+  words ↦ account_in words ▷ (
+      Unkeyed           ↦ "unkeyed";
+      Keyed             ↦ "keyed";
+      Pending id        ↦ "pending " ⧺ id;
+      Enrolled identity ↦ identity.machine ⧺ " of " ⧺ identity.account;
+      ✗ why             ↦ why)
+
+test told from "crates/artisan-account/src/machine_file.rs"
+  "{}"  ↦ "unkeyed"
+  "{\"email\":\"a@b.c\"}"  ↦
+      "the account file holds email, which is not a state `ae account` writes"
+  "{\"secret_b64u\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\"}"  ↦
+      "the account file holds secret_b64u, which is not a state `ae account` writes"
+  "{\"secret_b64u\":\"AQ\",\"public_b64u\":\"AQ\"}"                    ↦
+      "the account file holds an unusable machine key: the secret is 1 bytes, not 32"
+  "{\"secret_b64u\":\"nWGxne_9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A\",\"public_b64u\":\"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\",\"machine_id\":\"m1\",\"account_id\":\"a1\"}"  ↦
+      "m1 of a1"
+  "{\"secret_b64u\":\"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE\",\"public_b64u\":\"11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo\"}"  ↦
+      "the account file holds an unusable machine key: the public key does not match the secret"
