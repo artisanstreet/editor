@@ -145,7 +145,7 @@ note_written : Text × List Text × Text × Text → Task Response ✗ Unnoted n
         False ↦ ())
     full = path ⧺ "/" ⧺ note_file name
     ← stored full (bytes text) private_file ▷ (✗ why ✗ broke ("save note " ⧺ full ⧺ ": " ⧺ why))
-    ! Note {path = full, name, text}
+    ! Note {path = native full, name, text}
 
 after_deleting : Text × List Text → Task Response ✗ Unnoted needs Noting
   path, names ⇒

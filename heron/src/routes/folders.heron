@@ -3,8 +3,8 @@ gives Listing, folder_listed
 use std/data/list (sorted_by)
 use std/format/json (Json)
 use std/system/file (Kind, folder_entries)
-use places/path (folder_of)
-use std/text/text (drop, ends_with, lower, split, starts_with)
+use places/path (folder_of, native)
+use std/text/text (drop, ends_with, lower, starts_with)
 use api/failure (Failure, resource_refused)
 use api/refusal/resource as resource
 use routes/app (App)
@@ -74,23 +74,17 @@ parent_json : Text → Json
   path ↦ parent_of path ▷ (Some parent ↦ Str parent; None ↦ Null)
 
 parent_of : Text → Maybe Text
-  path  ↦ windows_parent path   when is_windows_path path
-  path  ↦ folder_of path ▷ (parent ↦ path = "/" ∨ parent = path ▷ (
-      True  ↦ None;
-      False ↦ Some parent))
+  path ↦ folder_above (native path)
 
-windows_parent : Text → Maybe Text
-  path ↦ reverse (keep (split path "\\") (part_ ↦ part_ ≠ "")) ▷ (
-      _ ∷ []     ↦ None;
-      []         ↦ None;
-      _ ∷ [root] ↦ Some (root ⧺ "\\");
-      _ ∷ rest   ↦ Some (join (reverse rest) "\\"))
+folder_above : Text → Maybe Text
+  path ↦ folder_of path ▷ (parent ↦ path = "/" ∨ parent = path ▷ (True ↦ None; False ↦ Some parent))
 
 test parent_of from "std::path::Path::parent"
   "/"               ↦ None
   "/home"           ↦ Some "/"
   "/home/ada"       ↦ Some "/home"
   "C:\\"            ↦ None
+  "C:/"             ↦ None
   "C:\\Users"       ↦ Some "C:\\"
   "C:\\Users\\ada"  ↦ Some "C:\\Users"
 

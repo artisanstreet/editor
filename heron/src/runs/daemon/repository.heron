@@ -1,6 +1,6 @@
 gives Consulting, revision, is_clean, pull_requests, test_folder
 
-use places/path (join_path)
+use places/path (join_path, slashed)
 use std/system/process (Stream, command)
 use std/system/file (link_target, working_folder)
 use places/real (real_path)
@@ -107,7 +107,7 @@ lost : Project × Text × Text → Failure
 
 relative : Text × Text → Maybe Text
   root, found  ↦ Some "."   when found = root
-  root, found  ↦ without_start found (root ⧺ "/") ▷ (
+  root, found  ↦ without_start (slashed found) (slashed root ⧺ "/") ▷ (
       Some path ↦ is_plain path ▷ (True ↦ Some path; False ↦ None);
       None      ↦ None)
 

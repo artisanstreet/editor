@@ -625,7 +625,7 @@ failed : Fleet × Conn × Fault → Task Fleet needs Connecting
 
 given_up : Fleet × Conn × Job × Text → Task Fleet needs Connecting
   fleet, conn, job, why ⇒
-    ← post job.ask.told (conn.stage ▷ (Talking _ ↦ Unheard why; _ ↦ Unsent why))
+    ← post job.ask.told (is_open conn ▷ (True ↦ Unheard why; False ↦ Unsent why))
     ⇒ conn.lane ▷ (Shared ↦ advanced fleet conn.peer; Alone ↦ answer fleet)
 
 may_retry : Fleet × Conn × Job × Fault → Bool

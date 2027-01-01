@@ -1,5 +1,6 @@
 gives Presentation ⊎, Sockets ⊎, display_name, usual_name, icon_from
 
+use text/spacing (words)
 use std/data/list (any)
 use std/encoding/base64 (to_base64)
 use std/format/picture (raster, with_channels, with_eight_bits)
@@ -18,12 +19,8 @@ icon_edge = 48
 largest_edge = 1024
 
 tidy : Text → Text
-  words ↦
-      from_characters (first_of (keep (characters (join (pieces words) " ")) is_plain) longest_part)
-
-pieces : Text → List Text
-  words ↦ keep (split (fold ["\t", "\r", "\n"] words (words, mark ↦ replace words mark " ")) " ")
-      (piece ↦ piece ≠ "")
+  text ↦
+      from_characters (first_of (keep (characters (join (words text) " ")) is_plain) longest_part)
 
 first_of : List Char × ℕ → List Char
   [], _           ↦ []
@@ -70,9 +67,10 @@ icon_from : Array Byte → Maybe Text
               ✗ _   ↦ None))))
 
 test display_name from "crates/forge-browser/tests/presentation/unit.rs"
-  (" Helium\r\n", "DESKTOP-71328")  ↦ "Helium Browser on DESKTOP-71328"
-  ("Brave Browser", "Studio\tPC")   ↦ "Brave Browser on Studio PC"
-  ("Google Chrome", "   ")          ↦ "Google Chrome"
+  (" Helium\r\n", "DESKTOP-71328")   ↦ "Helium Browser on DESKTOP-71328"
+  ("Brave Browser", "Studio\tPC")    ↦ "Brave Browser on Studio PC"
+  ("Helium", "Studio\u{a0}\u{b}PC")  ↦ "Helium Browser on Studio PC"
+  ("Google Chrome", "   ")           ↦ "Google Chrome"
 
 test usual_name from "crates/forge-browser/tests/presentation/unit.rs"
   ("Chrome/159.0.0.0", "a")     ↦ "Google Chrome on a"

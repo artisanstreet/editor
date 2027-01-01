@@ -6,7 +6,7 @@ use std/hash/sha256 (digest)
 use std/system/environment (variable)
 use std/system/file (link_facts)
 use places/path (is_absolute)
-use std/text/text (ends_with, without_end)
+use std/text/text (ends_with, starts_with, without_end)
 use distribution/platform (Platform, is_windows)
 use trouble (reason)
 
@@ -31,9 +31,12 @@ set_to : Known × Text → Maybe Text
 absolute_set : Known × Text → Text ✗ Text
   known, name ↦ set_to known name ▷ (
       None       ✗ name ⧺ " is not set";
-      Some value ↦ is_absolute value ▷ (
+      Some value ↦ is_full known.platform value ▷ (
           True  ↦ value;
           False ✗ name ⧺ " is " ⧺ value ⧺ ", which is not an absolute path"))
+
+is_full : Platform × Text → Bool
+  platform, path ↦ is_windows platform ▷ (True ↦ is_absolute path; False ↦ starts_with path "/")
 
 home_name : Platform → Text
   platform ↦ is_windows platform ▷ (True ↦ "USERPROFILE"; False ↦ "HOME")

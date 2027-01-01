@@ -1,7 +1,7 @@
 gives PeerCall ⊎, PeerAnswer ⊎, PeerFailure ⊎, call_json, call_in, answer_json, answer_in,
     failure_of, failure_words
 
-use std/format/json (Json)
+use std/format/json (Json, member)
 use browsing/broker (CallWrong)
 use browsing/command (Command, command_from, command_json)
 use browsing/table (Bar)
@@ -57,7 +57,9 @@ failure_json : PeerFailure → Json
 answer_in : Json → PeerAnswer ✗ Text
   source ↦ text_at source "state" ▷ (
       Some "working"  ↦ Working;
-      Some "answered" ↦ Answered (at source "value");
+      Some "answered" ↦ member source "value" ▷ (
+          Some value ↦ Answered value;
+          None       ✗ "missing field `value`");
       Some "failed"   ↦ Unmet (failure_in (at source "failure"));
       Some "unknown"  ↦ Unknown;
       _               ✗ "unknown browser call state")

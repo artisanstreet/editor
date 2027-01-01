@@ -2,7 +2,7 @@ gives Pairing ⊎, HeldCode ⊎, Matched ⊎, pairings_in, pairings_text, codes_
     held_code, with_held, matching, without_spent, renamed
 
 use std/data/array (folded)
-use std/data/list (find_first, flat_map, try_map)
+use std/data/list (find_first, try_map)
 use std/encoding/base64 (from_base64)
 use std/encoding/hex (from_hex, to_hex)
 use std/format/json (Json)
@@ -32,11 +32,11 @@ icon_size = 48 * 48 * 4
 
 pairings_in : Text → List Pairing ✗ Text
   text ↦ read text ▷ (
-      Arr rows ↦ flat_map rows kept;
+      Arr rows ↦ try_map rows pairing_in;
       _        ✗ "the paired browsers are not a JSON array";
       ✗ _      ✗ "the paired browsers are not JSON")
 
-kept : Json → List Pairing
+pairing_in : Json → Pairing ✗ Text
   row ↦ (
           text_at row "id",
           text_at row "name",
@@ -46,9 +46,9 @@ kept : Json → List Pairing
       ▷ (
           (Some id, Some name, Some identity, Some paired_at, Some last_seen) ↦
               point_in identity ▷ (
-                  _   ↦ [Pairing {id, name, icon = icon_in row, identity, paired_at, last_seen}];
-                  ✗ _ ↦ []);
-          _ ↦ [])
+                  _   ↦ Pairing {id, name, icon = icon_in row, identity, paired_at, last_seen};
+                  ✗ _ ✗ "a paired browser has an unusable identity");
+          _ ✗ "a paired browser misses a field")
 
 icon_in : Json → Maybe Text
   row ↦ text_at row "icon" ▷ (

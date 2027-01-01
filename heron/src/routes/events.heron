@@ -439,9 +439,7 @@ browser_change : Stream → Task (List Change) ✗ Failure
     table ← table_now stream.app.abroad.broker
     ! stream.scope.browsers_since = Some table.revision ▷ (
         True  ↦ [];
-        False ↦ [BrowsersChanged {
-            browsers = browsers_json table,
-            revision = stream.scope.deltas ▷ (True ↦ Some table.revision; False ↦ None)}])
+        False ↦ [browsers_told table stream.scope])
 
 none_changed : 𝟙 → Task (List Change) ✗ Failure
   () ⇒ ! []
@@ -550,13 +548,24 @@ recounted_settled : Flow × Maybe ℤ → Task Flow ✗ Failure needs Streaming
 freshened : Stream × Envelope → Task Envelope ✗ Failure
   stream, envelope ⇒ ⇒ engine_in envelope.change ▷ (
       Some engine ↦ refreshed_engine stream envelope engine;
-      None        ↦ unchanged (without_revision envelope stream.scope))
+      None        ↦ envelope.change ▷ (
+          BrowsersChanged _ _ ↦ refreshed_browsers stream envelope;
+          _                   ↦ unchanged envelope))
 
-without_revision : Envelope × Scope → Envelope
-  envelope, scope ↦ envelope.change ▷ (
-      BrowsersChanged browsers revision ↦ envelope_of envelope.seq
-          (BrowsersChanged {browsers, revision = scope.deltas ▷ (True ↦ revision; False ↦ None)});
-      _                                 ↦ envelope)
+refreshed_browsers : Stream × Envelope → Task Envelope ✗ Failure
+  stream, envelope ⇒
+    change ← browsers_now stream
+    ! envelope_of envelope.seq change
+
+browsers_now : Stream → Task Change ✗ Failure
+  stream ⇒
+    table ← table_now stream.app.abroad.broker
+    ! browsers_told table stream.scope
+
+browsers_told : ∀ O A. Table O A × Scope → Change
+  table, scope ↦ BrowsersChanged {
+      browsers = browsers_json table,
+      revision = scope.deltas ▷ (True ↦ Some table.revision; False ↦ None)}
 
 engine_in : Change → Maybe EngineId
   EngineChanged status _      ↦ text_at status "engine" ▷ (

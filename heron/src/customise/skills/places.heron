@@ -22,4 +22,4 @@ owned_roots : Text → List Text
   skills ↦ [skills, own_root skills, beside skills "store"]
 
 is_inside : Text × List Text → Bool
-  path, roots ↦ any roots (root ↦ native path = native root ∨ is_below path root)
+  path, roots ↦ any roots (root ↦ native path = native root ∨ is_below (native path) (native root))

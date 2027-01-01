@@ -2,7 +2,7 @@ gives owner_on_mac
 
 use std/number/integer (whole)
 use std/system/process (Stream, command)
-use std/text/text (ends_with, lines, replace, split, split_once, without_end, without_start)
+use std/text/text (lines, replace, split, split_once, without_end, without_start)
 use engine/probe (Probing, ran)
 use browsing/presentation/naming (Presentation, Sockets, display_name, icon_from)
 use text/spacing (trimmed)
@@ -82,7 +82,9 @@ presented : Text × List (Text × Text) × Text × Text → Task (Maybe Presenta
     ! Some (Presentation {name = display_name (without_app (name_of bundle)) computer, icon})
 
 as_icns : Text → Text
-  file ↦ ends_with file ".icns" ▷ (True ↦ file; False ↦ file ⧺ ".icns")
+  file ↦ reverse (split file ".") ▷ (
+      _ ∷ first ∷ rest ↦ join (reverse (first ∷ rest)) "." ⧺ ".icns";
+      _                ↦ file ⧺ ".icns")
 
 icon_of : Text × List (Text × Text) × Text → Task (Maybe Text) needs Asking
   path, variables, scratch ⇒
@@ -99,6 +101,11 @@ test owner_in from "crates/forge-browser/src/presentation/macos.rs"
   (["p41", "n127.0.0.1:5->127.0.0.1:6", "p42", "n127.0.0.1:7->127.0.0.1:6"], Sockets 7 6, None)  ↦
       Some 42
   (["p41", "n127.0.0.1:6->127.0.0.1:7"], Sockets 7 6, None)  ↦ None
+
+test as_icns from "crates/forge-browser/src/presentation/macos.rs"
+  "app"           ↦ "app.icns"
+  "app.icns"      ↦ "app.icns"
+  "App.icon.png"  ↦ "App.icon.icns"
 
 test bundle_of from "crates/forge-browser/src/presentation/macos.rs"
   "/Applications/Helium.app/Contents/Frameworks/Helper.app/Contents/MacOS/Helper"  ↦
