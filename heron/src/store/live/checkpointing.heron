@@ -1,0 +1,36 @@
+gives checkpointing
+
+use sqlite (SharedDb, SQLite, batch, explain, with_shared)
+use trouble (warned)
+use sqlite (Db, DbError, QueryError)
+
+due_after = 15000
+
+due_commits = 512
+
+checkpointing : SharedDb × Mailbox 𝟙 → Task 𝟙 needs SQLite, now, warned
+  trust finishes
+  store, committed  ⇒
+    first ← letters committed
+    at    ← () @ now
+    ← gathered committed (#first) (at + due_after)
+    ← with_shared store () folded ▷ (✗ why ⇒ "checkpoint the store: " ⧺ explain why @ warned)
+    ⇒ checkpointing store committed
+
+gathered : Mailbox 𝟙 × ℤ × ℤ → Task 𝟙 needs now
+  trust finishes
+  _, count, _   when count ≥ due_commits ⇒ ! ()
+  committed, count, until  ⇒
+    at ← () @ now
+    ⇒ at ≥ until ▷ (True ↦ answer (); False ↦ gathered_more committed count until (until - at))
+
+gathered_more : Mailbox 𝟙 × ℤ × ℤ × ℤ → Task 𝟙 needs now
+  trust finishes
+  committed, count, until, left  ⇒
+    more ← letters_within committed left
+    ⇒ gathered committed (count + #more) until
+
+folded : Db × 𝟙 → Task (Db × 𝟙) ✗ DbError ⊎ QueryError needs SQLite
+  db, _ ⇒
+    db ← batch db "pragma wal_checkpoint(passive)"
+    ! (db, ())

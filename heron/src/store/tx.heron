@@ -1,7 +1,7 @@
-gives Tx ⊎, Notes ⊎, Halt ⊎, Notice ⊎, Commit ⊎, StoreProblem ⊎, Attempt ⊎, transacted, observed,
-    carried_out, asked, first_of, done, ran, attempted, allowed, granted, halted, stopped, unless,
-    as_it_is, given_back, next_seq, current_seq, time_of, emitted, noticed, last_change,
-    settings_total, with_settings_total, problem_failure
+gives Tx ⊎, Notes ⊎, Halt ⊎, Notice ⊎, Commit ⊎, StoreProblem ⊎, Attempt ⊎, Ended ⊎, transacted,
+    observed, carried_out, begun, viewed, concluded, asked, first_of, done, ran, attempted, allowed,
+    granted, halted, stopped, unless, as_it_is, given_back, next_seq, current_seq, time_of, emitted,
+    noticed, last_change, settings_total, with_settings_total, problem_failure
 
 use std/data/list (sorted_by)
 use std/database/sqlite (Plan, checked_query)
@@ -58,8 +58,13 @@ concluded : ∀ B. Ended B → Task (B × Commit) ✗ StoreProblem
 
 written : ∀ A B. Db × (ℤ × A × (Tx × A → Task (Tx × B) ✗ DbError ⊎ Halt)) → Task (Db × Ended B)
     ✗ DbError ⊎ QueryError needs SQLite
+  db, work ⇒
+    db ← batch db "begin immediate"
+    ⇒ begun db work
+
+begun : ∀ A B. Db × (ℤ × A × (Tx × A → Task (Tx × B) ✗ DbError ⊎ Halt)) → Task (Db × Ended B)
+    ✗ DbError ⊎ QueryError needs SQLite
   db, (at, input, job) ⇒
-    db          ← batch db "begin immediate"
     (db, found) ← execute db newest_seq
     seq         = highest found
     ⇒ job (Tx db (Notes seq at [] [] None)) input ▷ (

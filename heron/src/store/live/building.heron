@@ -1,0 +1,132 @@
+gives RecallIndex ⊎, Progressing, recall_showing, recall_shown, recall_built, entries_rebuilt
+
+use std/number/integer (smaller)
+use std/system/file (free_space)
+use api/failure (Failure)
+use store/live/store (Attempted, Store, Writing, written_if_free)
+use store/rebuilding (Stage, rebuilt)
+use store/recall/building as batches
+use store/recall/building (batch_indexed, next_size)
+use store/tx (problem_failure)
+use trouble (reason, warned)
+
+ports Progressing = Writing, sleep, free_space
+
+RecallIndex = Building ⊎ Built ⊎ Incomplete
+
+Showing = Showing RecallIndex
+
+recall_showing : Maybe RecallIndex ⇝ RecallIndex
+  Showing Building
+  Showing _     ? ⊣           ⇒ ⊣
+  Showing index ? None        ! index  ⇒ Showing index
+  Showing _     ? Some index  ! index  ⇒ Showing index
+
+lock_wait = 100
+
+first_retry = 1000
+
+last_retry = 300000
+
+rows_per_write = 64
+
+room_retry = 60000
+
+room_left = 16 * 1024 * 4096
+
+recall_shown : Service (Maybe RecallIndex) RecallIndex → Task RecallIndex
+  board ⇒ ⇒ None @ board
+
+recall_built : Store × Service (Maybe RecallIndex) RecallIndex → Task 𝟙 needs Writing, sleep
+  store, board ⇒
+    reached ← each_batch store 16 first_retry
+    _       ← Some reached @ board
+    ! ()
+
+Step = Went batches.Batch ⊎ Waiting ⊎ Broke Text
+
+each_batch : Store × ℤ × ℤ → Task RecallIndex needs Writing, sleep
+  trust finishes
+  store, size, retry  ⇒
+    began ← () @ now
+    step  ← written_if_free store lock_wait size batch_indexed ▷ (
+        Wrote batch ↦ Went batch;
+        LockHeld _  ↦ Waiting;
+        ✗ why       ↦ Broke (problem_failure why).words)
+    ended ← () @ now
+    ⇒ step ▷ (
+        Went (batches.Indexed _ _)  ↦ each_batch store (next_size size (ended - began)) first_retry;
+        Went (batches.Finished _ _) ↦ reached Built;
+        Went batches.AlreadyBuilt   ↦ reached Built;
+        Went batches.StaleIndex     ↦ reached Incomplete;
+        Waiting                     ↦ batch_after store size first_retry first_retry;
+        Broke why                   ↦ batch_after_trouble store size retry why)
+
+reached : RecallIndex → Task RecallIndex
+  index ⇒ ! index
+
+batch_after : Store × ℤ × ℤ × ℤ → Task RecallIndex needs Writing, sleep
+  trust finishes
+  store, size, pause, retry  ⇒
+    ← pause @ sleep
+    ⇒ each_batch store size retry
+
+batch_after_trouble : Store × ℤ × ℤ × Text → Task RecallIndex needs Writing, sleep
+  trust finishes
+  store, size, retry, why  ⇒
+    ← "a recall index batch failed; search covers what was indexed and the build carries on from there: "
+            ⧺ why
+        @ warned
+    ⇒ batch_after store size retry (smaller (retry * 2) last_retry)
+
+Move = Moved Stage ⊎ Held ⊎ Failed Text
+
+entries_rebuilt : Store → Task 𝟙 needs Progressing
+  store ⇒ ⇒ each_stage store Begin False
+
+each_stage : Store × Stage × Bool → Task 𝟙 needs Progressing
+  trust finishes
+  _, Finished, _           ⇒ ! ()
+  store, stage, was_short  ⇒
+    is_enough ← has_room store.folder was_short
+    ⇒ is_enough ▷ (
+        True  ↦ stage_written store stage;
+        False ↦ stage_after store stage room_retry True)
+
+stage_after : Store × Stage × ℤ × Bool → Task 𝟙 needs Progressing
+  trust finishes
+  store, stage, pause, was_short  ⇒
+    ← pause @ sleep
+    ⇒ each_stage store stage was_short
+
+stage_written : Store × Stage → Task 𝟙 needs Progressing
+  trust finishes
+  store, stage  ⇒
+    move ← written_if_free store lock_wait (stage, rows_per_write) rebuilt ▷ (
+        Wrote next ↦ Moved next;
+        LockHeld _ ↦ Held;
+        ✗ why      ↦ Failed (problem_failure why).words)
+    ⇒ move ▷ (
+        Moved next ↦ each_stage store next False;
+        Held       ↦ stage_after store stage first_retry False;
+        Failed why ↦ rebuild_failed why)
+
+rebuild_failed : Text → Task 𝟙 needs warned
+  why ⇒ ⇒ "projecting transcript entries failed; reads use the items until the next start: " ⧺ why
+      @ warned
+
+has_room : Text × Bool → Task Bool needs free_space, warned
+  folder, was_short ⇒
+    found ← folder
+        @ free_space
+        ▷ (
+            free  ↦ free ≥ room_left ▷ (
+                True  ↦ None;
+                False ↦ Some ("the disk has only " ⧺ decimal free ⧺ " bytes free"));
+            ✗ why ↦ Some ("the free space is unknown: " ⧺ reason why))
+    ← found ▷ (Some why ↦ short_told why was_short; None ↦ answer ())
+    ! found = None
+
+short_told : Text × Bool → Task 𝟙 needs warned
+  _, True     ⇒ ! ()
+  why, False  ⇒ ⇒ why ⧺ ", so transcripts are read from the items until it has space again" @ warned

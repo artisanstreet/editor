@@ -1,0 +1,277 @@
+gives Purpose ⊎, Opening, Opened ⊎, opened, joined, current_opened, data_locked
+
+use std/database/sqlite (Plan, checked_query)
+use std/system/clock (steady_time)
+use std/system/file (Kind, LockMode, OpenFile, append_to, file_facts)
+use std/text/text (lower)
+use sqlite (SharedDb, SQLite, ask, close_shared, explain, open_shared_with)
+use files/lock (Locking, tried_lock, unlocked)
+use store/kept/copying (Copying, version_at)
+use store/kept/files (notice_pending, notice_released)
+use store/kept/safeguarding (Reverted, rolled_back, safeguarded)
+use store/live/building (Progressing, RecallIndex, entries_rebuilt, recall_built, recall_showing)
+use store/live/checkpointing (checkpointing)
+use store/live/devices (Known, changes_watched, keys_known, signal_prepared)
+use store/live/feed (Answer, Origin, Question, feeding)
+use store/live/folders (Preparing, prepared_folders)
+use store/live/following (told)
+use store/live/slots (sharing)
+use store/live/store (Store)
+use store/pages/changes (highest_seq)
+use store/rebuilding (Standing, standing)
+use store/recall/building as batches
+use store/recall/building (index_prepared, index_state, index_version)
+use store/rollbacks (Rollback, rollback_recorded)
+use store/rows (JournalRow)
+use store/runs (threads_recovered)
+use store/schema/migrating (newest_version)
+use store/schema/upgrading (Upgrades, stored_version, upgraded)
+use store/tx (Halt, Tx, observed, problem_failure, ran, transacted)
+use sqlite (DbError)
+use trouble (reason, warned)
+use "store/sql/pragma/tables.sql" as tables
+use "store/sql/retention/index.sql" as parents_index
+use "store/sql/state/index_unread.sql" as unread_index
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/pragma/journal_mode.sql" as journal_mode
+
+ports Opening = Upgrades, Preparing, Locking, Progressing, steady_time, append_to
+
+Purpose = Serving ⊎ Restoring
+
+Opened = Opened {
+    store : Store,
+    recall : Service (Maybe RecallIndex) RecallIndex,
+    devices : Service (Maybe Known) Known}
+
+read_settings = "pragma busy_timeout = 5000"
+
+write_settings = "pragma busy_timeout = 5000; pragma synchronous = normal; "
+    ⧺ "pragma cache_size = -32768; pragma wal_autocheckpoint = 16384"
+
+read_connections = 4
+
+scan_connections = 2
+
+database_in : Text → Text
+  folder ↦ folder ⧺ "/forge.sqlite3"
+
+data_locked : Text → Task OpenFile ✗ Text needs Locking
+  folder ⇒
+    found ← tried_lock (folder ⧺ "/forge.lock") ExclusiveLock
+    ⇒ found ▷ (Some lock ↦ answer lock; None ↦ in_use folder)
+
+in_use : Text → Task OpenFile ✗ Text
+  folder ⇒ ✗ "another Forge is using " ⧺ folder
+
+opened : Text × Purpose → Task Opened ✗ Text needs Opening
+  folder, purpose ⇒
+    database  = database_in folder
+    ← prepared_folders folder
+    ← purpose ▷ (Restoring ↦ put_back database; Serving ↦ answer ())
+    version   ← version_at database
+    lock      ← needs_lock purpose version ▷ (True ↦ held_lock folder; False ↦ answer None)
+    upgrading ← safeguarded database newest_version ▷ (✗ why ✗ "upgrade " ⧺ database ⧺ ": " ⧺ why)
+    writer    ← writer_opened database
+    ← upgraded writer database upgrading ▷ (✗ why ✗ "upgrade " ⧺ database ⧺ ": " ⧺ why)
+    ← lock ▷ (Some file ↦ unlocked file; None ↦ answer ())
+    _         ← observed writer () index_prepared
+        ▷ (✗ why ✗ "prepare the recall index of " ⧺ database ⧺ ": " ⧺ (problem_failure why).words)
+    ← indexed writer
+    ← recovered writer database version
+    ⇒ started folder writer
+
+needs_lock : Purpose × ℤ → Bool
+  Restoring, _      ↦ False
+  Serving, version  ↦ 0 < version ∧ version < newest_version
+
+held_lock : Text → Task (Maybe OpenFile) ✗ Text needs Locking
+  folder ⇒
+    lock ← data_locked folder
+    ! Some lock
+
+put_back : Text → Task 𝟙 ✗ Text needs Copying
+  database ⇒
+    at       ← () @ now
+    reverted ← rolled_back database newest_version at
+        ▷ (✗ why ✗ "roll " ⧺ database ⧺ " back to a schema this Forge supports: " ⧺ why)
+    ⇒ reverted ▷ (
+        AsItWas                       ↦ answer ();
+        Restored found restored aside ↦ put_back_told database found restored aside)
+
+put_back_told : Text × ℤ × ℤ × Text → Task 𝟙 needs warned
+  database, found, restored, aside ⇒ ⇒ "rolled " ⧺ database ⧺ " back from schema " ⧺ decimal found
+          ⧺ " to schema " ⧺ decimal restored ⧺ "; newer data was set aside as " ⧺ aside
+      @ warned
+
+writer_opened : Text → Task SharedDb ✗ Text needs SQLite
+  database ⇒
+    writer ← open_shared_with database ("pragma journal_mode = wal; " ⧺ write_settings)
+        ▷ (✗ e ✗ "open " ⧺ database ⧺ ": " ⧺ explain e)
+    rows   ← ask writer journal_mode ▷ (✗ e ✗ "open " ⧺ database ⧺ ": " ⧺ explain e)
+    ⇒ rows ▷ ([JournalRow mode] ↦ in_wal writer database mode; _ ↦ in_wal writer database "unknown")
+
+in_wal : SharedDb × Text × Text → Task SharedDb ✗ Text
+  writer, database, mode   when lower mode = "wal" ⇒ ! writer
+  _, database, mode  ⇒ ✗ database ⧺ " refused WAL journaling (mode " ⧺ mode ⧺ ")"
+
+indexed : SharedDb → Task 𝟙 ✗ Text needs SQLite
+  writer ⇒ ⇒ observed writer () indexes_made
+      ▷ (✗ why ✗ "prepare the database's indexes: " ⧺ (problem_failure why).words)
+
+indexes_made : Tx × 𝟙 → Task (Tx × 𝟙) ✗ DbError ⊎ Halt needs SQLite
+  tx, _ ⇒
+    tx ← ran tx unread_index
+    tx ← ran tx parents_index
+    ! (tx, ())
+
+recovered : SharedDb × Text × ℤ → Task 𝟙 ✗ Text needs Copying
+  writer, database, from ⇒
+    at      ← () @ now
+    _       ← transacted writer at () all_recovered
+        ▷ (✗ why ✗ "recover the runs the last Forge left live: " ⧺ (problem_failure why).words)
+    pending ← notice_pending database
+    ⇒ pending ▷ (
+        Some rollback ↦ rollback_settled writer database from at rollback;
+        None          ↦ answer ())
+
+all_recovered : Tx × 𝟙 → Task (Tx × 𝟙) ✗ DbError ⊎ Halt needs SQLite
+  tx, _ ⇒
+    tx ← threads_recovered tx
+    ! (tx, ())
+
+rollback_settled : SharedDb × Text × ℤ × ℤ × Rollback → Task 𝟙 ✗ Text needs Copying
+  writer, database, from, at, rollback ⇒
+    ← from < rollback.found ▷ (
+        True  ↦ rollback_kept writer database at rollback;
+        False ↦ never_swapped database)
+    ⇒ notice_released database
+
+never_swapped : Text → Task 𝟙 needs warned
+  database ⇒ ⇒ "a rollback of " ⧺ database
+          ⧺ " was started but the database was never swapped; nothing was rolled back"
+      @ warned
+
+rollback_kept : SharedDb × Text × ℤ × Rollback → Task 𝟙 ✗ Text needs SQLite
+  writer, database, at, rollback ⇒
+    _ ← transacted writer at rollback recorded
+        ▷ (✗ why ✗ "record that " ⧺ database ⧺ " was rolled back: " ⧺ (problem_failure why).words)
+    ! ()
+
+recorded : Tx × Rollback → Task (Tx × 𝟙) ✗ DbError ⊎ Halt needs SQLite
+  tx, rollback ⇒
+    tx ← rollback_recorded tx rollback
+    ! (tx, ())
+
+current_opened : Text → Task Opened ✗ Text needs Opening
+  folder ⇒
+    database = database_in folder
+    is_there ← is_file database
+    version  ← is_there ▷ (True ↦ version_at database; False ↦ answer 0)
+    ⇒ version = 0 ∨ version = newest_version ▷ (
+        True  ↦ opened folder Serving;
+        False ↦ refused
+            (database ⧺ " is at schema " ⧺ decimal version ⧺ " but this build works with schema "
+                ⧺ decimal newest_version ⧺ "; start Forge so it upgrades the database first"))
+
+joined : Text → Task Opened ✗ Text needs Opening
+  folder ⇒
+    database = database_in folder
+    is_there ← is_file database
+    version  ← is_there ▷ (True ↦ version_at database; False ↦ answer 0)
+    ⇒ is_there ▷ (
+        False ↦ refused ("there is no running Forge store to join at " ⧺ database);
+        True  ↦ version = newest_version ▷ (
+            True  ↦ joined_at folder database;
+            False ↦ refused
+                ("online upgrade requires database schema " ⧺ decimal newest_version
+                    ⧺ ", the running store uses " ⧺ decimal version
+                    ⧺ "; the current Forge was left running")))
+
+joined_at : Text × Text → Task Opened ✗ Text needs Opening
+  folder, database ⇒
+    writer ← writer_opened database
+    ← indexed writer
+    ⇒ started folder writer
+
+refused : ∀ A. Text → Task A ✗ Text
+  why ⇒ ✗ why
+
+is_file : Text → Task Bool needs file_facts
+  path ⇒ ⇒ path @ file_facts ▷ (facts ↦ facts.kind = Plain; ✗ _ ↦ False)
+
+started : Text × SharedDb → Task Opened ✗ Text needs Opening
+  folder, writer ⇒
+    database  = database_in folder
+    feed      ← start feeding
+    committed ← mailbox ()
+    recall    ← start recall_showing
+    devices   ← start keys_known
+    reading   ← start sharing
+    scanning  ← start sharing
+    readers   ← connections database read_connections
+    scanners  ← connections database scan_connections
+    checker   ← connection database
+    head      ← observed writer () newest
+        ▷ (✗ why ✗ "read the newest change: " ⧺ (problem_failure why).words)
+    ← told feed (Committed head [] [] Relayed)
+    store     = Store {
+        database, folder, writer, feed, committed, readers, scanners, reading, scanning}
+    _         ← start (checkpointing checker committed)
+    ← signal_prepared store
+    _         ← start (changes_watched store)
+    index     ← recall_known store
+    _         ← start (recall_kept store index recall)
+    entries   ← observed writer () entries_state
+        ▷ (✗ why ✗
+            "read whether the transcript entries are current: " ⧺ (problem_failure why).words)
+    _         ← start (entries_kept store entries)
+    ! Opened store recall devices
+
+newest : Tx × 𝟙 → Task (Tx × ℤ) ✗ DbError ⊎ Halt needs SQLite
+  tx, _ ⇒ ⇒ highest_seq tx
+
+connections : Text × ℤ → Task (List SharedDb) ✗ Text needs SQLite
+  _, count   when count ≤ 0 ⇒ ! []
+  database, count  ⇒
+    one  ← connection database
+    rest ← connections database (count - 1)
+    ! one ∷ rest
+
+connection : Text → Task SharedDb ✗ Text needs SQLite
+  database ⇒
+      ⇒ open_shared_with database read_settings ▷ (✗ e ✗ "open " ⧺ database ⧺ ": " ⧺ explain e)
+
+recall_state : Tx × 𝟙 → Task (Tx × batches.IndexState) ✗ DbError ⊎ Halt needs SQLite
+  tx, _ ⇒ ⇒ index_state tx
+
+entries_state : Tx × 𝟙 → Task (Tx × Standing) ✗ DbError ⊎ Halt needs SQLite
+  tx, _ ⇒ ⇒ standing tx
+
+recall_known : Store → Task batches.IndexState ✗ Text needs SQLite
+  store ⇒
+    state ← observed store.writer () recall_state
+        ▷ (✗ why ✗
+            "read the recall index state of " ⧺ store.database ⧺ ": " ⧺ (problem_failure why).words)
+    ⇒ state ▷ (batches.Stale built ↦ stale_index store.database built; _ ↦ as_known state)
+
+as_known : batches.IndexState → Task batches.IndexState ✗ Text
+  state ⇒ ! state
+
+stale_index : Text × Maybe ℤ → Task batches.IndexState ✗ Text
+  database, built ⇒ ✗ "the recall index of " ⧺ database ⧺ " is at version "
+      ⧺ (built ▷ (Some version ↦ decimal version; None ↦ "none")) ⧺ ", not " ⧺ decimal index_version
+      ⧺ "; start the Forge that owns it so it rebuilds the index"
+
+recall_kept : Store × batches.IndexState × Service (Maybe RecallIndex) RecallIndex → Task 𝟙
+    needs Progressing
+  _, batches.Built, board ⇒
+    _ ← Some Built @ board
+    ! ()
+  store, _, board ⇒ ⇒ recall_built store board
+
+entries_kept : Store × Standing → Task 𝟙 needs Progressing
+  _, Current       ⇒ ! ()
+  store, Outdated  ⇒ ⇒ entries_rebuilt store
