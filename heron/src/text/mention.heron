@@ -1,0 +1,69 @@
+gives is_mention_name, is_thread_title, skills_mentioned, titles_mentioned
+
+use std/data/list (any, find_first, sorted_by, unique_by)
+use std/text/text (characters, holds, starts_with)
+use text/spacing (is_space, trimmed)
+
+longest_name = 255
+
+longest_title = 512
+
+closing = ",.;:!?)]}\"'"
+
+is_mention_name : Text → Bool
+  name ↦ name ≠ ""
+      ∧ #(bytes name) ≤ longest_name
+      ∧ ¬ starts_with name "."
+      ∧ ¬ holds name "/"
+      ∧ ¬ holds name "\\"
+      ∧ ¬ any (characters name) is_space
+
+is_thread_title : Text → Bool
+  title ↦ title ≠ ""
+      ∧ #(bytes title) ≤ longest_title
+      ∧ trimmed title = title
+      ∧ ¬ holds title "\n"
+      ∧ ¬ holds title "\r"
+
+skills_mentioned : Text × List Text → List Text
+  text, names ↦ mentioned text '$' (keep names is_mention_name)
+
+titles_mentioned : Text × List Text → List Text
+  text, titles ↦ mentioned text '@' (keep titles is_thread_title)
+
+mentioned : Text × Char × List Text → List Text
+  _, _, []            ↦ []
+  text, sigil, names  ↦ unique_by (found_in text sigil (longest_first names)) (name ↦ name)
+
+longest_first : List Text → List Text
+  names ↦ sorted_by names (a, b ↦ #(bytes a) ≥ #(bytes b))
+
+found_in : Text × Char × List Text → List Text
+  text, sigil, names ↦ matches (after_sigils (characters text) sigil True) names
+
+after_sigils : List Char × Char × Bool → List (List Char)
+  [], _, _               ↦ []
+  c ∷ rest, sigil, True  ↦ rest ∷ after_sigils rest sigil False   when c = sigil
+  c ∷ rest, sigil, _     ↦ after_sigils rest sigil (is_space c)
+
+matches : List (List Char) × List Text → List Text
+  [], _               ↦ []
+  rest ∷ more, names  ↦ find_first names (name ↦ stands_at rest (characters name)) ▷ (
+      Some name ↦ name ∷ matches more names;
+      None      ↦ matches more names)
+
+stands_at : List Char × List Char → Bool
+  [], []              ↦ True
+  next ∷ _, []        ↦ is_space next ∨ next ∈ closing
+  a ∷ rest, b ∷ name  ↦ a = b ∧ stands_at rest name
+  [], _               ↦ False
+
+test titles_mentioned from "crates/forge-engines/tests/mentions/unit.rs"
+  ("Like @Fix sidebar lag, twice: @Fix sidebar lag", ["Fix sidebar lag"])  ↦ ["Fix sidebar lag"]
+  ("mail me@Fix sidebar lag", ["Fix sidebar lag"])                         ↦ []
+  ("see @Fix it now.", ["Fix", "Fix it", "Fix it now"])                    ↦ ["Fix it now"]
+
+test skills_mentioned from "crates/artisan-mentions/src/lib.rs"
+  ("$review this, then ($deploy) and $pdf.", ["review", "deploy", "pdf"])  ↦ ["review", "pdf"]
+  ("$reviewer", ["review"])  ↦ []
+  ("$a.b", ["a", "a.b"])     ↦ ["a.b"]

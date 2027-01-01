@@ -1,0 +1,34 @@
+gives with_skill_mentions, with_thread_mentions
+
+use std/data/list (find_first, flat_map)
+use api/engine
+use text/mention
+
+with_skill_mentions : EngineId × Text × List Text → Text
+  Codex, text, _  ↦ text
+  _, text, names  ↦ skills_mentioned text names ▷ (
+      []    ↦ text;
+      found ↦ text ⧺ "\n\n(The user asked for the " ⧺ (found ▷ ([_] ↦ "skill "; _ ↦ "skills "))
+          ⧺ join (map found (name ↦ "`" ⧺ name ⧺ "`")) ", "
+          ⧺ ": load and follow it for this request.)")
+
+with_thread_mentions : Text × List (Text × Text) → Text
+  text, threads ↦ flat_map (titles_mentioned text (map threads (_, title ↦ title))) (title ↦
+          find_first threads (_, known ↦ known = title) ▷ (
+              Some (id, _) ↦ ["\"" ⧺ title ⧺ "\" (`" ⧺ id ⧺ "`)"];
+              None         ↦ []))
+      ▷ (
+          []    ↦ text;
+          found ↦ text ⧺ "\n\n(The user mentioned "
+              ⧺ (found ▷ ([_] ↦ "the Artisan thread "; _ ↦ "the Artisan threads "))
+              ⧺ join found ", "
+              ⧺ ". Use the artisan read_thread tool to read the relevant context.)")
+
+test with_thread_mentions from "crates/forge-engines/tests/mentions/unit.rs"
+  ("Like @Fix lag, twice: @Fix lag", [("new", "Fix lag"), ("old", "Fix lag")]) ↦
+      "Like @Fix lag, twice: @Fix lag\n\n(The user mentioned the Artisan thread \"Fix lag\" (`new`). Use the artisan read_thread tool to read the relevant context.)"
+
+test with_skill_mentions from "crates/forge-engines/src/mentions.rs"
+  (Codex, "$pdf", ["pdf"])   ↦ "$pdf"
+  (Claude, "$pdf", ["pdf"])  ↦
+      "$pdf\n\n(The user asked for the skill `pdf`: load and follow it for this request.)"
