@@ -1,0 +1,81 @@
+gives Ending ⊎, Cleanup ⊎, StoppedBy ⊎, stop_patience, after_stop, stopped_by_user, unconfirmed,
+    failed_cleanup, joined_by, error_of, status_of, failed, retry_of
+
+use std/text/text (holds)
+use api/thread as threads
+use event (Outcome, Retry)
+
+Cleanup = Confirmed ⊎ Dirty Text ⊎ Unconfirmed
+
+Ending = DiskWasFull Text ⊎ Finished Outcome ⊎ Halted Cleanup
+
+StoppedBy = ByUser ⊎ ByShutdown
+
+stop_patience = 45 * 1000
+
+unconfirmed_words =
+    "The engine did not confirm it stopped within 45 seconds; underlying work may still be running."
+
+failed : Text → Ending
+  why ↦ Finished (Broken {message = why, retry = None})
+
+after_stop : Outcome → Ending
+  Broken why _  ↦ Halted (Dirty why)
+  _             ↦ Halted Confirmed
+
+stopped_by_user : Ending → Ending
+  DiskWasFull why          ↦ Halted (Dirty why)
+  Finished (Broken why _)  ↦ Halted (Dirty why)
+  ending                   ↦ ending
+
+also : Text × Text → Text
+  first, second ↦ first ⧺ "\n\n" ⧺ second
+
+unconfirmed : Ending → Ending
+  Halted (Dirty why)           ↦ Halted (Dirty (also why unconfirmed_words))
+  Halted _                     ↦ Halted Unconfirmed
+  DiskWasFull why              ↦ DiskWasFull (also why unconfirmed_words)
+  Finished (Broken why retry)  ↦ Finished (Broken {message = also why unconfirmed_words, retry})
+  Finished _                   ↦ failed unconfirmed_words
+
+failed_cleanup : Ending × Text → Ending
+  Halted _, why           ↦ Halted (Dirty why)
+  DiskWasFull first, why  ↦ DiskWasFull (also first why)
+  Finished _, why         ↦ failed why
+
+joined_by : Ending × Outcome → Ending
+  Halted Confirmed, Broken why _  ↦ Halted (Dirty why)
+  Finished (Broken why retry), _  ↦ Finished (Broken why retry)
+  Finished _, Broken why retry    ↦ Finished (Broken why retry)
+  ending, _                       ↦ ending
+
+error_of : Ending → Maybe Text
+  DiskWasFull why          ↦ Some why
+  Halted (Dirty why)       ↦ Some why
+  Halted Unconfirmed       ↦ Some unconfirmed_words
+  Finished (Broken why _)  ↦ Some why
+  _                        ↦ None
+
+retry_of : Ending → Maybe Retry
+  Finished (Broken _ retry)  ↦ retry
+  _                          ↦ None
+
+status_of : Ending × Maybe StoppedBy → threads.RunStatus
+  DiskWasFull _, _                   ↦ threads.Failed
+  Halted _, Some ByShutdown          ↦ threads.Interrupted
+  Halted _, _                        ↦ threads.Cancelled
+  Finished Stopped, Some ByShutdown  ↦ threads.Interrupted
+  Finished outcome, _                ↦ outcome ▷ (
+      Succeeded  ↦ threads.Finished;
+      Stopped    ↦ threads.Cancelled;
+      Refused    ↦ threads.Refused;
+      Broken _ _ ↦ threads.Failed)
+
+law unconfirmed
+  ∀ why : Text. error_of (unconfirmed (failed why)) ▷ (
+      Some told ↦ holds told why ∧ holds told unconfirmed_words;
+      None      ↦ False)
+  ∀ why : Text. error_of (unconfirmed (Halted (Dirty why))) ▷ (
+      Some told ↦ holds told why ∧ holds told unconfirmed_words;
+      None      ↦ False)
+  ∀ why : Text, retry : Maybe Retry. retry_of (unconfirmed (Finished (Broken why retry))) = retry

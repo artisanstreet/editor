@@ -1,0 +1,155 @@
+gives Tracked ⊎, Work ⊎, new_work, id_of, status_at, parent_at, named, stored, settled_key,
+    remembered, hidden_by, is_hidden, run_for, open_items, is_awaiting_user, carried_in, forgot,
+    is_known, adds_to_transcript
+
+use std/data/list (any, flat_map, range)
+use std/data/map as maps
+use std/data/map (Map)
+use std/data/set as sets
+use std/data/set (Set)
+use event (Event)
+use item (Status, is_settled)
+use store/turns (Carried)
+
+Tracked = Named Text ⊎ Saved {id : Text, parent : Maybe Text, status : Status}
+
+Recent A = Recent {entries : Map Text (ℤ × A), order : Map ℤ Text, next : ℤ, has_forgotten : Bool}
+
+Work = Work {
+    items : Map Text Tracked,
+    carried : Map Text Text,
+    settled : Recent Tracked,
+    hidden : Recent 𝟙,
+    kept : Set Text,
+    lodging : Maybe ℤ,
+    initial : Maybe (Text × List Text),
+    has_error : Bool,
+    is_halted : Bool}
+
+most_recent = 1024
+
+handoff_key = "forge:handoff"
+
+no_recent : ∀ A. 𝟙 → Recent A
+  () ↦ Recent {entries = maps.empty, order = maps.empty, next = 0, has_forgotten = False}
+
+new_work : 𝟙 → Work
+  () ↦ Work {
+      items = maps.empty,
+      carried = maps.empty,
+      settled = no_recent (),
+      hidden = no_recent (),
+      kept = sets.empty,
+      lodging = None,
+      initial = None,
+      has_error = False,
+      is_halted = False}
+
+with_recent : ∀ A. Recent A × Text × A → Recent A
+  recent, key, value ↦ trimmed_recent (maps.find recent.entries key ▷ (
+      Some (place, _) ↦ recent {entries = maps.put recent.entries key (place, value)};
+      None            ↦ recent {
+          entries = maps.put recent.entries key (recent.next, value),
+          order = maps.put recent.order recent.next key,
+          next = recent.next + 1}))
+
+trimmed_recent : ∀ A. Recent A → Recent A
+  recent ↦ maps.size recent.order > most_recent ▷ (
+      False ↦ recent;
+      True  ↦ maps.entries recent.order ▷ (
+          (place, oldest) ∷ _ ↦ recent {
+              entries = maps.drop recent.entries oldest,
+              order = maps.drop recent.order place,
+              has_forgotten = True};
+          []                  ↦ recent))
+
+without_recent : ∀ A. Recent A × Text → Recent A
+  recent, key ↦ maps.find recent.entries key ▷ (
+      Some (place, _) ↦
+          recent {entries = maps.drop recent.entries key, order = maps.drop recent.order place};
+      None            ↦ recent)
+
+id_of : Tracked → Text
+  Named id      ↦ id
+  Saved id _ _  ↦ id
+
+status_at : Work × Text → Maybe Status
+  work, key ↦ maps.find work.items key ▷ (Some (Saved _ _ status) ↦ Some status; _ ↦ None)
+
+parent_at : Work × Text → Maybe Text
+  work, key ↦ maps.find work.items key ▷ (Some (Saved _ parent _) ↦ parent; _ ↦ None)
+
+is_known : Work × Text → Bool
+  work, key ↦ maps.has work.items key
+
+named : Work × Text × Text → Work
+  work, key, id ↦ work {items = maps.put work.items key (Named id)}
+
+stored : Work × Text × Text × Maybe Text × Status → Work
+  work, key, id, parent, status ↦
+      work {items = maps.put work.items key (Saved {id, parent, status})}
+
+settled_key : Work × Text → Work
+  work, key  ↦ work   when key = handoff_key
+  work, key  ↦ maps.find work.items key ▷ (
+      Some tracked ↦
+          work {items = maps.drop work.items key, settled = with_recent work.settled key tracked};
+      None         ↦ work)
+
+remembered : Work × Text → Work × Maybe Tracked
+  work, key ↦ maps.find work.items key ▷ (
+      Some tracked ↦ (work, Some tracked);
+      None         ↦ maps.find work.settled.entries key ▷ (
+          Some (_, tracked) ↦ (
+              work {
+                  items = maps.put work.items key tracked,
+                  settled = without_recent work.settled key},
+              Some tracked);
+          None              ↦ (work, None)))
+
+forgot : Work → Bool
+  work ↦ work.settled.has_forgotten
+
+hidden_by : Work × Text → Work
+  work, key ↦ work {hidden = with_recent work.hidden key ()}
+
+is_hidden : Work × Text → Bool
+  work, key ↦ maps.has work.hidden.entries key
+
+run_for : Work × Text × Text → Text
+  work, key, run ↦ maps.find work.carried key ▷ (Some owner ↦ owner; None ↦ run)
+
+carried_in : Work × List Carried → Work
+  work, found ↦ fold found work (work, one ↦
+      (stored work one.native one.id one.parent one.status) {
+          carried = maps.put work.carried one.native one.run})
+
+open_items : Work → List Text
+  work ↦ flat_map (maps.entries work.items) (key, tracked ↦ tracked ▷ (
+      Saved id _ status ↦ is_settled status ∨ sets.has work.kept key ▷ (True ↦ []; False ↦ [id]);
+      Named _           ↦ []))
+
+is_awaiting_user : Work → Bool
+  work ↦ any (maps.values work.items) (tracked ↦ tracked ▷ (
+      Saved _ _ AwaitingUser ↦ True;
+      _                      ↦ False))
+
+adds_to_transcript : Work × Event → Bool
+  work, Shown item     ↦ ¬ is_known work item.key
+  work, Drawn key _ _  ↦ ¬ is_known work key
+  _, Live _ _ _        ↦ True
+  _, McpServers _      ↦ True
+  _, _                 ↦ False
+
+law settled_key
+  ∀ key, id : Text. remembered (settled_key (stored (new_work ()) key id None Done) key) key
+      ▷ (_, tracked ↦ tracked = Some (Saved id None Done))
+
+seen_after : ℤ → ℤ × Bool
+  many ↦ (maps.size work.settled.entries, forgot work)
+      where work = fold (range 1 many) (new_work ()) (work, at ↦
+                settled_key (stored work ("k" ⧺ decimal at) "i" None Done) ("k" ⧺ decimal at))
+
+test seen_after from "crates/forge-runs/src/run.rs"
+  1024  ↦ (1024, False)
+  1030  ↦ (1024, True)
