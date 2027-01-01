@@ -1,0 +1,63 @@
+gives Step ⊎, steps_json, brief_step
+
+use std/format/json (Json)
+use event (Event, Target, event_json)
+use json (at, is_true, text_at, written)
+
+Step = Shows Event ⊎ Says Json
+
+steps_json : List Step → List Json
+  steps ↦ map (merged steps) step_json
+
+merged : List Step → List Step
+  steps ↦ reverse (fold steps [] (before, step ↦ (before, step) ▷ (
+      (Shows (Live target words added) ∷ rest, Shows (Live next more is_added)) ↦
+          target = next ∧ target ≠ StatusLine ∧ added = is_added ∧ (added ∨ words ≠ "" ∧ more ≠ "")
+              ▷ (
+                  True  ↦ Shows (Live target (added ▷ (True ↦ words ⧺ more; False ↦ more)) added)
+                      ∷ rest;
+                  False ↦ step ∷ before);
+      _ ↦ step ∷ before)))
+
+step_json : Step → Json
+  Shows event  ↦ Obj [("event", event_json event)]
+  Says step    ↦ step
+
+brief_step : Json → Text
+  Obj [("event", Obj [("item", shown)])]      ↦
+      join
+          (keep
+              [
+                  word shown "key",
+                  word shown "parent" ▷ ("" ↦ ""; parent ↦ "in " ⧺ parent),
+                  word shown "status",
+                  brief_kind (at shown "kind")]
+              (part ↦ part ≠ ""))
+          " "
+  Obj [("event", Obj [("session", Str id)])]  ↦ "session " ⧺ id
+  Obj [("response", Obj [("method", Str method), ("refused", Null)])]  ↦ method ⧺ " ok"
+  Str words  ↦ words
+  step  ↦ written step
+
+word : Json × Text → Text
+  value, name ↦ text_at value name ▷ (Some words ↦ words; None ↦ "")
+
+brief_kind : Json → Text
+  kind ↦ word kind "type" ▷ (
+      "tool"  ↦ joined [
+          written (at kind "tool") ⧺ word kind "title",
+          noted "output" (word (at kind "output") "text"),
+          at kind "exit_code" ▷ (Whole code ↦ "exit=" ⧺ decimal code; _ ↦ ""),
+          noted "decision" (word (at kind "approval") "decision")];
+      "agent" ↦ joined
+          (map ["name", "description", "prompt", "agent_id", "model", "result"] (name ↦
+                  noted name (word kind name))
+              ⧺ [is_true kind "background" ▷ (True ↦ "in background"; False ↦ "")]);
+      _       ↦ written kind)
+
+noted : Text × Text → Text
+  _, ""        ↦ ""
+  name, words  ↦ name ⧺ "=" ⧺ words
+
+joined : List Text → Text
+  parts ↦ join (keep parts (part ↦ part ≠ "")) " "

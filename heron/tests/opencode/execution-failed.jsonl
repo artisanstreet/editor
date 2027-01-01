@@ -1,0 +1,3 @@
+{"event":{"item":{"key":"error:evt_15d762aac001pvix7abf5boPnL","parent":null,"status":"done","kind":{"type":"error","kind":"api","message":"Model unavailable: anthropic/claude-nonexistent"}}}}
+{"idle":true}
+{"run_error":"Model unavailable: anthropic/claude-nonexistent"}

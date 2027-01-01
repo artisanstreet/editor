@@ -1,0 +1,5 @@
+{"event":{"model":"opencode-go/minimax-m3.1-flash-free"}}
+{"event":{"item":{"key":"call_01a15d777a8a71d0b955c4f2","parent":null,"status":"awaiting_user","kind":{"type":"question","blocking":true,"questions":[{"id":"q0","header":"Favourite fruits","text":"Which fruits do you like?","multi_select":true,"options":[{"id":"option-0","label":"Apple","description":"Apple"},{"id":"option-1","label":"Pear","description":"Pear"},{"id":"option-2","label":"Plum","description":"Plum"}]}]}}}}
+{"event":{"item":{"key":"call_01a15d777a8a71d0b955c4f2","parent":null,"status":"declined","kind":{"type":"question","blocking":true,"questions":[{"id":"q0","header":"Favourite fruits","text":"Which fruits do you like?","multi_select":true,"options":[{"id":"option-0","label":"Apple","description":"Apple"},{"id":"option-1","label":"Pear","description":"Pear"},{"id":"option-2","label":"Plum","description":"Plum"}]}],"answers":[null]}}}}
+{"reply":{"method":"delete","path":"/api/session/ses_ea28ed706ffeIjmWlwiN403xfs/form/frm_15d77861a001c3jSHgbUEHaabS","body":null}}
+{"idle":true}

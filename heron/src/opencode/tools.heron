@@ -1,0 +1,107 @@
+gives tool_in, filled, with_files, files_in
+
+use std/data/list (any)
+use std/format/json (Json)
+use std/number/integer (larger, smaller)
+use std/text/text (split_once)
+use content
+use item (FileChange, FileOp, SearchMode, Tool)
+use json (count_at, is_true, items_at, text_at, written)
+use text/spacing (is_blank)
+
+largest_line = 2^64 - 1
+
+filled : Json × Text → Maybe Text
+  value, name ↦ text_at value name ▷ (Some "" ↦ None; words ↦ words)
+
+given_words : Json × Text → Maybe Text
+  input, name ↦ text_at input name ▷ (Some words ↦ Some words when ¬ is_blank words; _ ↦ None)
+
+tool_in : Text × Json → Tool ✗ Text
+  name, _      ✗ unfit name   when is_blank name
+  name, input  ↦ name ▷ (
+      "shell"     ↦ Shell {
+          command = Inline (needed name input "command"),
+          cwd = given_words input "workdir",
+          is_background = is_true input "background",
+          is_watch = False};
+      "read"      ↦ Read {
+          path = needed name input "path",
+          range = range_from (count_at input "offset") (count_at input "limit")};
+      "write"     ↦ changed (needed name input "path") Add;
+      "edit"      ↦ changed (needed name input "path") Modify;
+      "grep"      ↦ searched (needed name input "pattern") input Grep;
+      "glob"      ↦ searched (needed name input "pattern") input Glob;
+      "webfetch"  ↦ WebFetch (needed name input "url");
+      "websearch" ↦ WebSearch (needed name input "query");
+      _           ↦ split_once name "_" ▷ (
+          Some (server, tool) ↦ Mcp {server, tool, input = raw_input input};
+          None                ↦ Other {name, input = raw_input input}))
+
+needed : Text × Json × Text → Text ✗ Text
+  name, input, field ↦ given_words input field ▷ (Some words ↦ words; None ✗ unfit name)
+
+unfit : Text → Text
+  name ↦ "OpenCode " ⧺ name ⧺ " omitted required native tool fields"
+
+changed : Text × FileOp → Tool
+  path, op ↦ Edit (Rows [FileChange {path, op, patch = None}])
+
+searched : Text × Json × SearchMode → Tool
+  pattern, input, mode ↦ Search {pattern, path = given_words input "path", mode}
+
+raw_input : Json → Maybe Content
+  Null   ↦ None
+  input  ↦ Some (Inline (written input))
+
+range_from : Maybe ℤ × Maybe ℤ → Maybe (ℤ × ℤ)
+  None, None         ↦ None
+  offset, None       ↦ Some (first_line offset, largest_line)
+  offset, Some size  ↦
+      Some (first_line offset, smaller (first_line offset + larger (size - 1) 0) largest_line)
+
+first_line : Maybe ℤ → ℤ
+  Some offset  ↦ offset
+  None         ↦ 1
+
+files_in : Json → Maybe (List FileChange)
+  metadata ↦ items_at metadata "files" ▷ (Some files ↦ Some (map files file_in); None ↦ None)
+
+file_in : Json → FileChange
+  file ↦ FileChange {
+      path = (filled file "file", filled file "path") ▷ (
+          (Some path, _)    ↦ path;
+          (None, Some path) ↦ path;
+          _                 ↦ ""),
+      op = text_at file "status" ▷ (Some "added" ↦ Add; Some "deleted" ↦ Delete; _ ↦ Modify),
+      patch = filled file "patch" ▷ (Some words ↦ Some (Inline words); None ↦ None)}
+
+with_files : Rows FileChange × Maybe (List FileChange) × Bool → Rows FileChange ✗ Text
+  _, Some files, _            ↦ Rows files
+  changes, None, False        ↦ changes
+  Rows changes, None, True    ↦ Rows (map changes (change ↦ change {op = Modify}))
+  StoredRows _ _, None, True  ✗ "late native edit correction requires explicit file records"
+
+law range_from
+  ∀ offset : 1‥99, size : 1‥99. range_from (Some offset) (Some size) ▷ (
+      Some (first, last) ↦ first = offset ∧ last - first + 1 = size;
+      None               ↦ False)
+
+law tool_in
+  ∀ name : Text, words : Text. tool_in name
+          (Obj (map ["command", "path", "pattern", "url", "query"] (field ↦ (field, Str words))))
+      ▷ (
+          _     ↦ ¬ is_blank name ∧ (¬ is_blank words ∨ ¬ is_native name);
+          ✗ why ↦ why = "OpenCode " ⧺ name ⧺ " omitted required native tool fields")
+
+is_native : Text → Bool
+  name ↦ any ["shell", "read", "write", "edit", "grep", "glob", "webfetch", "websearch"] (known ↦
+      known = name)
+
+test tool_in from "crates/forge-engines/transcripts/opencode/tools.jsonl"
+  ("github_create_issue", Null)                           ↦
+      Mcp {server = "github", tool = "create_issue", input = None}
+  ("todo", Obj [])  ↦ Other {name = "todo", input = Some (Inline "{}")}
+  ("read", Obj [("path", Str "a"), ("limit", Whole 5)])   ↦ Read {path = "a", range = Some (1, 5)}
+  ("read", Obj [("path", Str "a"), ("offset", Whole 5)])  ↦
+      Read {path = "a", range = Some (5, 18446744073709551615)}

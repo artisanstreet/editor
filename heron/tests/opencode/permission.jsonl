@@ -1,0 +1,28 @@
+{"event":{"title":"Shell command and two-item todo request"}}
+{"event":{"model":"opencode-go/minimax-m3.1-flash-free"}}
+{"event":{"item":{"key":"msg_15d7153b50017PTQzjpg5fIQcU/0","parent":null,"status":"running","kind":{"type":"assistant_message","text":"","phase":"commentary"}}}}
+{"event":{"live":{"target":{"text":"msg_15d7153b50017PTQzjpg5fIQcU/0"},"text":"I'll run the shell command first.","append":true}}}
+{"event":{"item":{"key":"call_01a15d716a8b728b9493668a","parent":null,"status":"running","kind":{"type":"tool","tool":{"kind":"shell","command":"echo hello-probe"}}}}}
+{"event":{"live":{"target":{"text":"msg_15d7153b50017PTQzjpg5fIQcU/0"},"text":"I'll run the shell command first.","append":false}}}
+{"event":{"item":{"key":"call_01a15d716a8b728b9493668a","parent":null,"status":"awaiting_user","kind":{"type":"tool","tool":{"kind":"shell","command":"echo hello-probe"},"approval":{"request":{"type":"command","command":"echo hello-probe"},"options":["allow_once","allow_always","deny_once"]}}}}}
+{"event":{"item":{"key":"call_01a15d716a8b728b9493668a","parent":null,"status":"running","kind":{"type":"tool","tool":{"kind":"shell","command":"echo hello-probe"},"approval":{"request":{"type":"command","command":"echo hello-probe"},"options":["allow_once","allow_always","deny_once"],"decision":"allow_once"}}}}}
+{"reply":{"method":"post","path":"/api/session/ses_ea28ed706ffeIjmWlwiN403xfs/permission/per_15d7172bd001naln9I2BcBY6Yj/reply","body":{"decision":"once"}}}
+{"event":{"item":{"key":"call_01a15d716a8b728b9493668a","parent":null,"status":"done","kind":{"type":"tool","tool":{"kind":"shell","command":"echo hello-probe"},"output":{"text":"hello-probe\n"},"exit_code":0,"approval":{"request":{"type":"command","command":"echo hello-probe"},"options":["allow_once","allow_always","deny_once"],"decision":"allow_once"}}}}}
+{"event":{"usage":{"input":8070,"output":37,"cache_read":1722,"cache_write":0,"context_used":9792,"cost_usd":0.0}}}
+{"event":{"item":{"key":"msg_15d7153b50017PTQzjpg5fIQcU/0","parent":null,"status":"done","kind":{"type":"assistant_message","text":"I'll run the shell command first.","phase":"commentary"}}}}
+{"event":{"live":{"target":"reasoning","text":"","append":false}}}
+{"event":{"live":{"target":"reasoning","text":"Let me try","append":false}}}
+{"event":{"item":{"key":"call_01a15d727b007535bb963696","parent":null,"status":"running","kind":{"type":"tool","tool":{"kind":"other","name":"execute","input":"{\"code\":\"const matches = search(\\\"todo\\\"); return matches;\"}"}}}}}
+{"event":{"item":{"key":"call_01a15d727b007535bb963696","parent":null,"status":"done","kind":{"type":"tool","tool":{"kind":"other","name":"execute","input":"{\"code\":\"const matches = search(\\\"todo\\\"); return matches;\"}"},"output":{"text":"Invalid input for tool 'search': SchemaError(Expected object)"}}}}}
+{"event":{"usage":{"input":8126,"output":73,"reasoning":148,"cache_read":11514,"cache_write":0,"context_used":9848,"cost_usd":0.0}}}
+{"event":{"live":{"target":"reasoning","text":"","append":false}}}
+{"event":{"live":{"target":"reasoning","text":"Let me try search with an object first to be thorough","append":false}}}
+{"event":{"item":{"key":"call_01a15d729da573be9ba6c4e9","parent":null,"status":"running","kind":{"type":"tool","tool":{"kind":"other","name":"execute","input":"{\"code\":\"try { return search({ query: \\\"todo\\\" }); } catch (e) { return String(e); }\"}"}}}}}
+{"event":{"item":{"key":"call_01a15d729da573be9ba6c4e9","parent":null,"status":"done","kind":{"type":"tool","tool":{"kind":"other","name":"execute","input":"{\"code\":\"try { return search({ query: \\\"todo\\\" }); } catch (e) { return String(e); }\"}"},"output":{"text":"{\n  \"items\": [],\n  \"remaining\": 0,\n  \"next\": null\n}"}}}}}
+{"event":{"usage":{"input":8337,"output":121,"reasoning":305,"cache_read":21362,"cache_write":0,"context_used":10059,"cost_usd":0.0}}}
+{"event":{"live":{"target":"reasoning","text":"","append":false}}}
+{"event":{"live":{"target":"reasoning","text":"Let me check the working directory contents first, to avoid clobbering","append":false}}}
+{"event":{"item":{"key":"call_01a15d72af27748c809cb4a0","parent":null,"status":"running","kind":{"type":"tool","tool":{"kind":"shell","command":"ls -la"}}}}}
+{"event":{"item":{"key":"call_01a15d72af27748c809cb4a0","parent":null,"status":"awaiting_user","kind":{"type":"tool","tool":{"kind":"shell","command":"ls -la"},"approval":{"request":{"type":"command","command":"ls -la"},"options":["allow_once","allow_always","deny_once"]}}}}}
+{"event":{"item":{"key":"call_01a15d72af27748c809cb4a0","parent":null,"status":"cancelled","kind":{"type":"tool","tool":{"kind":"shell","command":"ls -la"},"output":{"text":"Tool execution interrupted"},"approval":{"request":{"type":"command","command":"ls -la"},"options":["allow_once","allow_always","deny_once"]}}}}}
+{"idle":true}

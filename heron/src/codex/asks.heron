@@ -6,7 +6,7 @@ use std/data/map as maps
 use std/data/set as sets
 use std/format/json (Json)
 use std/text/text (lines)
-use codex/items
+use items
 use content
 use event (Event)
 use reply (Given)

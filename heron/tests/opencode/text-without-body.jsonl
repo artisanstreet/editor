@@ -1,0 +1,3 @@
+{"event":{"item":{"key":"error:evt_006","parent":null,"status":"done","kind":{"type":"error","kind":"api","message":"OpenCode completed a text without its required final body"}}}}
+{"idle":true}
+{"run_error":"OpenCode completed a text without its required final body"}

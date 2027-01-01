@@ -1,0 +1,26 @@
+gives quoted
+
+use std/number/integer (hex)
+use std/text/text (characters)
+use text/spacing (is_space)
+
+unseen = '\u{0}'‥'\u{1f}' ∪ '\u{7f}'‥'\u{9f}' ∪ "\u{ad}\u{61c}\u{180e}\u{feff}"
+    ∪ '\u{200b}'‥'\u{200f}' ∪ '\u{202a}'‥'\u{202e}' ∪ '\u{2060}'‥'\u{206f}'
+
+quoted : Text → Text
+  words ↦ "\"" ⧺ join (map (characters words) quoted_letter) "" ⧺ "\""
+
+quoted_letter : Char → Text
+  '"'      ↦ "\\\""
+  '\\'     ↦ "\\\\"
+  '\n'     ↦ "\\n"
+  '\r'     ↦ "\\r"
+  '\t'     ↦ "\\t"
+  '\u{0}'  ↦ "\\0"
+  ' '      ↦ " "
+  letter   ↦ "\\u{" ⧺ hex (code letter) ⧺ "}"   when letter ∈ unseen ∨ is_space letter
+  letter   ↦ text letter
+
+test quoted from "Rust 1.90, core::fmt::Debug for str"
+  "it's \"so\"\\ \n"  ↦ "\"it's \\\"so\\\"\\\\ \\n\""
+  "a\u{7f}\u{a0}ø"    ↦ "\"a\\u{7f}\\u{a0}ø\""

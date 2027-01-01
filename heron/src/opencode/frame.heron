@@ -1,0 +1,320 @@
+gives Frame ⊎, Heard ⊎, Notice ⊎, Ran ⊎, Fault ⊎, Report ⊎, Tokens ⊎, Unreadable ⊎, heard
+
+use std/data/list (flat_map)
+use std/format/json (Json)
+use std/text/text (starts_with)
+use event (Retry)
+use item (Decision, FileChange, Status)
+use json as json (at, count_at, is_true, number_at, text_at)
+use opencode/goal (NativeGoal, goal_in)
+use opencode/sessions (Newcomer)
+use opencode/tools (filled, files_in)
+use provider (exceeds_context)
+use text/spacing (is_blank)
+
+Unreadable = NotJson ⊎ NotObject ⊎ NoType ⊎ NoIdentity ⊎ EmptyIdentity
+
+Frame = Frame {id : Text, heard : Heard}
+
+Heard = SessionBegan Text Newcomer
+      ⊎ ShellExited {shell : Text, status : Status, exit_code : Maybe ℤ}
+      ⊎ FormAsked {session : Text, form : Text, key : Text, fields : Json}
+      ⊎ FormSettled {form : Text, answers : Json}
+      ⊎ InSession Text Notice
+      ⊎ Skipped
+
+Notice = GoalMoved (Maybe NativeGoal)
+       ⊎ GoalUnread
+       ⊎ Renamed Text
+       ⊎ Enqueued {message : Maybe Text, report : Maybe Report}
+       ⊎ Delivered Text
+       ⊎ ExecutionBegan
+       ⊎ ExecutionEnded Status
+       ⊎ ExecutionFailed Fault
+       ⊎ StepBegan (Maybe Text)
+       ⊎ StepEnded {tokens : Tokens, is_final : Bool}
+       ⊎ StepFailed (Maybe Text)
+       ⊎ TextBegan Text
+       ⊎ TextGrew Text Text
+       ⊎ TextEnded (Maybe Text) (Maybe Text)
+       ⊎ ReasoningBegan
+       ⊎ ReasoningGrew Text
+       ⊎ ToolNamed Text Text
+       ⊎ ToolCalled Text Json
+       ⊎ ToolMoved {call : Text, child : Text}
+       ⊎ ToolEnded Text Ran
+       ⊎ Retrying {attempt : ℤ, message : Text}
+       ⊎ CompactionBegan
+       ⊎ CompactionEnded Status
+       ⊎ PermissionAsked {request : Text, key : Text, action : Text, resources : List Text}
+       ⊎ PermissionSettled Text Decision
+       ⊎ Ignored
+
+Ran = Ran {
+    is_success : Bool,
+    is_aborted : Bool,
+    words : Maybe Text,
+    exit_code : Maybe ℤ,
+    files : Maybe (List FileChange),
+    is_overwrite : Bool,
+    left_shell : Maybe Text,
+    left_child : Maybe Text}
+
+Fault = Fault {message : Text, is_over_limit : Bool, retry : Maybe Retry}
+
+Report = ShellReport {shell : Text, status : Maybe Status, exit_code : Maybe ℤ, words : Maybe Text}
+       ⊎ ChildReport {child : Text, status : Maybe Status, words : Maybe Text}
+
+Tokens = Tokens {
+    input : ℤ,
+    output : ℤ,
+    reasoning : ℤ,
+    cache_read : ℤ,
+    cache_write : ℤ,
+    cost : Maybe F64}
+
+largest_code = 2^31 - 1
+
+heard : Text → Frame ✗ Unreadable
+  line ↦ json.read line ▷ (Obj fields ↦ frame_in (Obj fields); _ ✗ NotObject; ✗ _ ✗ NotJson)
+
+frame_in : Json → Frame ✗ Unreadable
+  frame ↦ (text_at frame "type", text_at frame "id") ▷ (
+      (None, _)            ✗ NoType;
+      (_, None)            ✗ NoIdentity;
+      (Some kind, Some id) ↦ is_blank id ▷ (
+          True  ✗ EmptyIdentity;
+          False ↦ Frame {id, heard = heard_in kind (at frame "data")}))
+
+heard_in : Text × Json → Heard
+  "session.created", data  ↦ (text_at data "sessionID", text_at data "parentID") ▷ (
+      (Some session, Some parent) ↦ SessionBegan session
+          (Newcomer {parent, name = filled data "agent", title = filled data "title"});
+      _                           ↦ Skipped)
+  "shell.exited", data     ↦ exit_in data (code_at data "exit")
+  "form.created", data     ↦ form_in (at data "form")
+  "form.replied", data     ↦ settled_form data (at data "answer")
+  "form.cancelled", data   ↦ settled_form data Null
+  kind, data               ↦ text_at data "sessionID" ▷ (
+      Some session ↦ InSession session (notice_in kind data);
+      None         ↦ Skipped)
+
+code_at : Json × Text → Maybe ℤ
+  value, name ↦ at value name ▷ (
+      Whole n ↦ Some n when -largest_code - 1 ≤ n ∧ n ≤ largest_code;
+      _       ↦ None)
+
+exit_in : Json × Maybe ℤ → Heard
+  data, exit_code ↦ (text_at data "id", text_at data "status", exit_code) ▷ (
+      (None, _, _)                        ↦ Skipped;
+      (_, Some "exited", None)            ↦ Skipped;
+      (Some shell, Some "exited", Some 0) ↦ ShellExited {shell, status = Done, exit_code};
+      (Some shell, Some "killed", _)      ↦ ShellExited {shell, status = Cancelled, exit_code};
+      (Some shell, _, _)                  ↦ ShellExited {shell, status = Failed, exit_code})
+
+form_in : Json → Heard
+  form ↦ (text_at form "sessionID", text_at form "id") ▷ (
+      (Some session, Some id) ↦ FormAsked {
+          session,
+          form = id,
+          key = text_at (at (at form "metadata") "tool") "id" ▷ (Some call ↦ call; None ↦ id),
+          fields = at form "fields"};
+      _                       ↦ Skipped)
+
+settled_form : Json × Json → Heard
+  data, answers ↦ text_at data "id" ▷ (Some form ↦ FormSettled {form, answers}; None ↦ Skipped)
+
+notice_in : Text × Json → Notice
+  kind, data ↦ kind ▷ (
+      "rpc.opencode.goal.changed"     ↦ goal_in (at data "goal") ▷ (
+          goal ↦ GoalMoved goal;
+          ✗ _  ↦ GoalUnread);
+      "session.renamed"               ↦ some_words data "title" (title ↦ Renamed title);
+      "session.inbox.enqueued"        ↦
+          enqueued_in (text_at data "inboxID") (at data "item") (text_at (at data "item") "type");
+      "session.inbox.delivered"       ↦ some_words data "inboxID" (message ↦ Delivered message);
+      "session.execution.started"     ↦ ExecutionBegan;
+      "session.execution.succeeded"   ↦ ExecutionEnded Done;
+      "session.execution.interrupted" ↦ ExecutionEnded Cancelled;
+      "session.execution.failed"      ↦ ExecutionFailed (fault_in (at data "error"));
+      "session.step.started"          ↦ StepBegan (model_in (at data "model"));
+      "session.step.ended"            ↦ StepEnded {
+          tokens = tokens_in (at data "tokens") (number_at data "cost"),
+          is_final = text_at data "finish" ≠ Some "tool-calls"};
+      "session.step.failed"           ↦ StepFailed (is_aborted data ▷ (
+          True  ↦ None;
+          False ↦ Some (message_of (at data "error"))));
+      "session.text.started"          ↦ text_key data ▷ (Some key ↦ TextBegan key; None ↦ Ignored);
+      "session.text.delta"            ↦ (text_key data, text_at data "delta") ▷ (
+          (Some key, Some words) ↦ TextGrew key words;
+          _                      ↦ Ignored);
+      "session.text.ended"            ↦ TextEnded (text_key data) (text_at data "text");
+      "session.reasoning.started"     ↦ ReasoningBegan;
+      "session.reasoning.delta"       ↦ some_words data "delta" (words ↦ ReasoningGrew words);
+      "session.tool.input.started"    ↦
+          some_words data "id" (call ↦ some_words data "name" (name ↦ ToolNamed call name));
+      "session.tool.called"           ↦
+          some_words data "id" (call ↦ ToolCalled call (at data "input"));
+      "session.tool.progress"         ↦ some_words data "id" (call ↦
+          some_words (at data "metadata") "sessionID" (child ↦ ToolMoved {call, child}));
+      "session.tool.success"          ↦ some_words data "id" (call ↦
+          ToolEnded call (ran_in data True (content_text (at data "content"))));
+      "session.tool.failed"           ↦ some_words data "id" (call ↦
+          ToolEnded call (ran_in data False (Some (message_of (at data "error")))));
+      "session.retry.scheduled"       ↦ Retrying {
+          attempt = count_at data "attempt" ▷ (Some n ↦ n; None ↦ 0),
+          message = message_of (at data "error")};
+      "session.compaction.started"    ↦ CompactionBegan;
+      "session.compaction.ended"      ↦ CompactionEnded Done;
+      "session.compaction.failed"     ↦ CompactionEnded Failed;
+      "permission.asked"              ↦ some_words data "id" (request ↦ PermissionAsked {
+          request,
+          key = text_at (at data "source") "id" ▷ (Some key ↦ key; None ↦ request),
+          action = text_at data "action" ▷ (Some action ↦ action; None ↦ ""),
+          resources = texts_in (at data "resources")});
+      "permission.replied"            ↦ some_words data "requestID" (request ↦
+          PermissionSettled request (text_at data "reply" ▷ (
+              Some "once"   ↦ AllowOnce;
+              Some "always" ↦ AllowAlways;
+              _             ↦ DenyOnce)));
+      _                               ↦ Ignored)
+
+some_words : Json × Text × (Text → Notice) → Notice
+  value, name, notice_of ↦ text_at value name ▷ (Some words ↦ notice_of words; None ↦ Ignored)
+
+texts_in : Json → List Text
+  Arr rows  ↦ flat_map rows (row ↦ row ▷ (Str words ↦ [words]; _ ↦ []))
+  _         ↦ []
+
+text_key : Json → Maybe Text
+  data ↦ (filled data "assistantMessageID", count_at data "ordinal") ▷ (
+      (Some message, Some ordinal) ↦ Some (message ⧺ "/" ⧺ decimal ordinal);
+      _                            ↦ None)
+
+model_in : Json → Maybe Text
+  model ↦ (text_at model "providerID", text_at model "id") ▷ (
+      (Some provider, Some id) ↦ Some (provider ⧺ "/" ⧺ id);
+      _                        ↦ None)
+
+tokens_in : Json × Maybe F64 → Tokens
+  tokens, cost ↦ Tokens {
+      input = counted tokens "input",
+      output = counted tokens "output",
+      reasoning = counted tokens "reasoning",
+      cache_read = counted (at tokens "cache") "read",
+      cache_write = counted (at tokens "cache") "write",
+      cost}
+
+counted : Json × Text → ℤ
+  value, name ↦ count_at value name ▷ (Some n ↦ n; None ↦ 0)
+
+message_of : Json → Text
+  Str words  ↦ words
+  error      ↦ (text_at error "message", text_at error "type") ▷ (
+      (Some words, _)    ↦ words;
+      (None, Some words) ↦ words;
+      _                  ↦ "OpenCode reported an error")
+
+is_aborted : Json → Bool
+  data ↦ text_at (at data "error") "type" = Some "aborted"
+
+fault_in : Json → Fault
+  error ↦ Fault {
+      message = message_of error,
+      is_over_limit = is_over_limit error,
+      retry = is_overloaded (text_at error "type") (count_at error "status") ▷ (
+          True  ↦ Some Overloaded;
+          False ↦ None)}
+
+is_overloaded : Maybe Text × Maybe ℤ → Bool
+  Some "provider.rate-limit", None  ↦ True
+  Some kind, Some status            ↦
+      starts_with kind "provider." ∧ (status = 429 ∨ status ∈ 500‥599)
+  _, _                              ↦ False
+
+is_over_limit : Json → Bool
+  error ↦ text_at error "type" = Some "provider.invalid-request"
+      ∧ (count_at error "status" = Some 413
+          ∨ (text_at (at error "response") "body" ▷ (
+              Some body ↦ json.read body ▷ (read ↦ exceeds_context (at read "error"); ✗ _ ↦ False);
+              None      ↦ False)))
+
+content_text : Json → Maybe Text
+  Str words   ↦ Some words
+  Arr parts   ↦ flat_map parts (part ↦ text_at part "text" ▷ (Some words ↦ [words]; None ↦ [])) ▷ (
+      []    ↦ None;
+      texts ↦ Some (join texts "\n"))
+  Obj fields  ↦ text_at (Obj fields) "text"
+  _           ↦ None
+
+ran_in : Json × Bool × Maybe Text → Ran
+  data, is_success, words ↦ Ran {
+      is_success,
+      is_aborted = is_aborted data,
+      words,
+      exit_code = code_at metadata "exit",
+      files = files_in metadata,
+      is_overwrite = is_true metadata "existed",
+      left_shell = still_running "shellID",
+      left_child = still_running "sessionID"}
+      where metadata      = at data "metadata",
+            still_running = (name ↦ is_success ∧ text_at metadata "status" = Some "running" ▷ (
+                True  ↦ filled metadata name;
+                False ↦ None))
+
+enqueued_in : Maybe Text × Json × Maybe Text → Notice
+  message, item, Some "synthetic"  ↦ Enqueued {message, report = report_in (at item "payload")}
+  message, _, Some "user"          ↦ Enqueued {message, report = None}
+  _, _, _                          ↦ Ignored
+
+report_in : Json → Maybe Report
+  payload ↦ (text_at metadata "source", text_at metadata "shellID", text_at metadata "childID") ▷ (
+      (Some "shell", Some shell, _)    ↦ Some (ShellReport {
+          shell,
+          status = shell_status metadata exit_code,
+          exit_code,
+          words = text_at payload "text"});
+      (Some "subagent", _, Some child) ↦
+          Some (ChildReport {child, status = status_in metadata, words = filled payload "text"});
+      _                                ↦ None)
+      where metadata  = at payload "metadata",
+            exit_code = code_at metadata "exit"
+
+status_in : Json → Maybe Status
+  metadata ↦ text_at metadata "state" ▷ (
+      Some "cancelled" ↦ Some Cancelled;
+      Some "error"     ↦ Some Failed;
+      Some "completed" ↦ Some Done;
+      _                ↦ None)
+
+shell_status : Json × Maybe ℤ → Maybe Status
+  metadata, exit_code ↦ status_in metadata ▷ (
+      Some Done ↦
+          Some (is_true metadata "timeout" ∨ (exit_code ▷ (Some code ↦ code ≠ 0; None ↦ False)) ▷ (
+              True  ↦ Failed;
+              False ↦ Done));
+      status    ↦ status)
+
+unreadable : Text → Maybe Unreadable
+  line ↦ heard line ▷ (_ ↦ None; ✗ why ↦ Some why)
+
+test unreadable from "crates/forge-engines/transcripts/opencode/malformed.jsonl"
+  "{"                              ↦ Some NotJson
+  "[]"                             ↦ Some NotObject
+  "{\"id\":\"evt_1\"}"             ↦ Some NoType
+  "{\"type\":\"x\"}"               ↦ Some NoIdentity
+  "{\"type\":\"x\",\"id\":\" \"}"  ↦ Some EmptyIdentity
+  "{\"type\":\"x\",\"id\":\"a\"}"  ↦ None
+
+fault_kind : Text × Json → Bool × Bool
+  kind, status ↦ fault_in (Obj [("type", Str kind), ("status", status)]) ▷ (fault ↦
+      (fault.is_over_limit, fault.retry = Some Overloaded))
+
+test fault_kind from "crates/forge-engines/src/opencode/decoder.rs"
+  ("provider.rate-limit", Null)            ↦ (False, True)
+  ("provider.rate-limit", Whole 400)       ↦ (False, False)
+  ("provider.internal", Whole 503)         ↦ (False, True)
+  ("provider.internal", Whole 600)         ↦ (False, False)
+  ("api", Whole 503)                       ↦ (False, False)
+  ("provider.invalid-request", Whole 413)  ↦ (True, False)
+  ("provider.invalid-request", Whole 400)  ↦ (False, False)

@@ -1,0 +1,584 @@
+gives replayed
+
+use std/data/list (any, find_first, flat_map, is_empty, numbered)
+use std/data/list as lists
+use std/format/json (Json)
+use std/text/text (lines, split_once, starts_with)
+use content
+use event (Event)
+use item (Answer, Decision)
+use json as json (at, items_at, text_at)
+use opencode/decoder
+use opencode/frame (Unreadable)
+use opencode/goal (goal_in)
+use replay (Step, brief_step, steps_json)
+use reply (Given)
+use text/spacing (is_blank)
+
+Replay = Replay {decoder : Decoder, root : Maybe Text, prompts : ℤ, steps : List Step}
+
+Wanted = Wanted {key : Text, answer : Given}
+
+replayed : Text → List Json
+  transcript ↦ steps_json
+      (ended
+          (played (Replay {decoder = fresh, root = None, prompts = 0, steps = []})
+              (map (keep (lines transcript) (line ↦ ¬ is_blank line)) (line ↦ (
+                  line,
+                  json.read line ▷ (frame ↦ frame; ✗ _ ↦ Null))))))
+
+ended : Replay → List Step
+  replay ↦ replay.steps ⧺ [Says (Obj [("idle", Flag (is_idle replay.decoder))])]
+      ⧺ (failure replay.decoder ▷ (
+          Some (OverLimit message) ↦ [Says (Obj [("run_error", Str message)])];
+          Some (Failing message _) ↦ [Says (Obj [("run_error", Str message)])];
+          None                     ↦ []))
+
+played : Replay × List (Text × Json) → Replay
+  replay, []                     ↦ replay
+  replay, (line, frame) ∷ later  ↦ played
+      (frame_played (rooted replay (at frame "data")) line frame (map later (_, frame ↦ frame)))
+      later
+
+rooted : Replay × Json → Replay
+  replay, data ↦ (replay.root, text_at data "sessionID") ▷ (
+      (None, Some session) ↦
+          replay {root = Some session, decoder = follow_root replay.decoder session};
+      _                    ↦ replay)
+
+frame_played : Replay × Text × Json × List Json → Replay
+  replay, line, frame, later ↦ hear replay.decoder line ▷ (
+      (decoder, events) ↦ followed_up (shown (replay {decoder}) events) frame later;
+      ✗ why             ↦ says replay (Obj [("protocol_error", Str (unreadable_name why))]))
+
+says : Replay × Json → Replay
+  replay, step ↦ replay {steps = replay.steps ⧺ [Says step]}
+
+shown : Replay × List Event → Replay
+  replay, events ↦ replay {steps = replay.steps ⧺ map events (event ↦ Shows event)}
+
+unreadable_name : Unreadable → Text
+  NotJson        ↦ "not_json"
+  NotObject      ↦ "not_object"
+  NoType         ↦ "no_type"
+  NoIdentity     ↦ "no_id"
+  EmptyIdentity  ↦ "empty_id"
+
+followed_up : Replay × Json × List Json → Replay
+  replay, frame, later ↦ text_at frame "type" ▷ (
+      Some "session.inbox.enqueued" ↦ prompted replay data;
+      Some "permission.asked"       ↦ answered replay
+          (wanted_in later (text_at data "id") Null (text_at (at data "source") "id"));
+      Some "form.created"           ↦ answered replay
+          (wanted_in later (text_at form "id") form
+              (text_at (at (at form "metadata") "tool") "id" ▷ (
+                  Some call ↦ Some call;
+                  None      ↦ text_at form "id")));
+      _                             ↦ replay)
+      where data = at frame "data",
+            form = at data "form"
+
+prompted : Replay × Json → Replay
+  replay, data ↦ (text_at (at data "item") "type", text_at data "inboxID") ▷ (
+      (Some "user", Some message) ↦ replay.root = text_at data "sessionID" ▷ (
+          False ↦ replay;
+          True  ↦ prompt_sent replay.decoder message (place > 1 ▷ (
+                  True  ↦ Some ("steer-" ⧺ decimal place);
+                  False ↦ None))
+              ▷ (decoder, events ↦ shown (replay {decoder, prompts = place}) events));
+      _                           ↦ replay)
+      where place = replay.prompts + 1
+
+answered : Replay × Maybe Wanted → Replay
+  replay, None                      ↦ replay
+  replay, Some (Wanted key answer)  ↦ given_to replay key answer
+
+given_to : Replay × Text × Given → Replay
+  replay, key, chosen ↦ answer replay.decoder key chosen ▷ (decoder, answered ↦ answered ▷ (
+      Replied reply events ↦ says (shown (replay {decoder}) events) (reply_json reply);
+      Invalid event        ↦ shown replay [event];
+      Unexpected           ↦ replay))
+
+reply_json : Reply → Json
+  reply ↦ Obj [(
+      "reply",
+      Obj [
+          ("method", Str (reply.method ▷ (Post ↦ "post"; Delete ↦ "delete"))),
+          ("path", Str reply.path),
+          ("body", reply.body ▷ (Some body ↦ body; None ↦ Null))])]
+
+wanted_in : List Json × Maybe Text × Json × Maybe Text → Maybe Wanted
+  later, Some request, form, Some key  ↦ lists.first (flat_map later (frame ↦
+      recorded frame request form ▷ (Some answer ↦ [Wanted {key, answer}]; None ↦ [])))
+  _, _, _, _                           ↦ None
+
+recorded : Json × Text × Json → Maybe Given
+  frame, request, form ↦ (text_at frame "type", text_at data "requestID", text_at data "id") ▷ (
+      (Some "permission.replied", Some asked, _) ↦ Some (Decided (text_at data "reply" ▷ (
+          Some "once"   ↦ AllowOnce;
+          Some "always" ↦ AllowAlways;
+          _             ↦ DenyOnce)))
+          when asked = request;
+      (Some "form.cancelled", _, Some asked)     ↦ Some (Told (map fields (_ ↦ None)))
+          when asked = request;
+      (Some "form.replied", _, Some asked)       ↦ Some (Told (map fields (field ↦
+          picked field (at (at data "answer") (text_at field "key" ▷ (
+              Some key ↦ key;
+              None     ↦ ""))))))
+          when asked = request;
+      _ ↦ None)
+      where data   = at frame "data",
+            fields = items_at form "fields" ▷ (Some rows ↦ rows; None ↦ [])
+
+picked : Json × Json → Maybe Answer
+  field, value ↦ (is_empty words ∨ any ids (id ↦ id = None)) ▷ (
+      True  ↦ Some (Typed (join words ", "));
+      False ↦ Some (Chosen (Rows (flat_map ids (id ↦ id ▷ (Some id ↦ [id]; None ↦ []))))))
+      where words   = value ▷ (
+                Str one  ↦ [one];
+                Arr many ↦ flat_map many (each ↦ each ▷ (Str one ↦ [one]; _ ↦ []));
+                _        ↦ []),
+            options = numbered (items_at field "options" ▷ (Some rows ↦ rows; None ↦ [])),
+            ids     = map words (word ↦
+                find_first options (_, option ↦ at option "value" = Str word) ▷ (
+                    Some (place, _) ↦ Some ("option-" ⧺ decimal place);
+                    None            ↦ None))
+
+brief : List Text → List Text
+  acts ↦ map (steps_json (fold acts opened acted).steps) brief_step
+
+opened : Replay = Replay {
+    decoder = follow_root fresh "root",
+    root = Some "root",
+    prompts = 0,
+    steps = []}
+
+acted : Replay × Text → Replay
+  replay, act ↦ (split_once act " " ▷ (Some parts ↦ parts; None ↦ (act, ""))) ▷ (
+      ("idle", _)         ↦ says replay (Str (standing replay.decoder));
+      ("sends", message)  ↦ done replay (prompt_sent replay.decoder message None);
+      ("steers", message) ↦ done replay (prompt_sent replay.decoder message (Some "steer"));
+      ("compacts", _)     ↦ done replay (start_compaction replay.decoder "root");
+      ("queues", id)      ↦ replay {
+          decoder = queue_after_compaction replay.decoder (Follow {id, text = id, images = []})};
+      ("takes", _)        ↦ take_after_compaction replay.decoder ▷ (decoder, follow ↦
+          says (replay {decoder}) (Str (follow ▷ (
+              Some next ↦ "follow " ⧺ next.id;
+              None      ↦ "nothing to follow"))));
+      ("cannot", _)       ↦ done replay (fail_compaction replay.decoder "root");
+      ("leaves", _)       ↦ done replay (clear_background_wait replay.decoder);
+      ("cancels", _)      ↦ done replay (cancel replay.decoder);
+      ("finishes", _)     ↦ done replay (finish replay.decoder);
+      ("rests", _)        ↦ replay {decoder = start_next_run replay.decoder};
+      ("awaits", goal)    ↦ goal_in (parsed goal) ▷ (
+          goal ↦ done (replay {decoder = await_goal replay.decoder goal})
+              (goal_changed (await_goal replay.decoder goal) "root" goal);
+          ✗ _  ↦ replay);
+      ("types", words)    ↦ given_to replay "call" (Told [Some (Typed words)]);
+      ("picks", id)       ↦ given_to replay "call" (Told [Some (Chosen (Rows [id]))]);
+      ("skips", _)        ↦ given_to replay "call" (Told [None]);
+      ("allows", _)       ↦ given_to replay "call" (Decided AllowOnce);
+      ("denies", _)       ↦ given_to replay "call" (Decided DenyOnce);
+      (kind, fields)      ↦ frame_text kind fields ▷ (line ↦ hear replay.decoder line ▷ (
+          said  ↦ done replay said;
+          ✗ why ↦ says replay (Str (unreadable_name why)))))
+
+standing : Decoder → Text
+  decoder ↦ is_idle decoder ▷ (
+      True  ↦ "idle";
+      False ↦ (should_park decoder ▷ (
+              True  ↦ "parked with " ⧺ join (live_keys decoder) " " ⧺ ", ";
+              False ↦ is_open decoder ▷ (True ↦ "open, "; False ↦ "busy, ")))
+          ⧺ background_summary decoder)
+
+done : Replay × (Decoder × List Event) → Replay
+  replay, (decoder, events) ↦ shown (replay {decoder}) events
+
+parsed : Text → Json
+  source ↦ json.read source ▷ (value ↦ value; ✗ _ ↦ Null)
+
+frame_text : Text × Text → Text
+  kind, fields ↦ "{\"id\":\"evt\",\"type\":\""
+      ⧺ (is_session_event kind ▷ (True ↦ "session." ⧺ kind; False ↦ kind)) ⧺ "\",\"data\":{"
+      ⧺ in_root fields ⧺ "}}"
+
+is_session_event : Text → Bool
+  kind ↦ ¬ any ["form.", "shell.", "permission.", "rpc."] (start ↦ starts_with kind start)
+
+in_root : Text → Text
+  ""      ↦ "\"sessionID\":\"root\""
+  fields  ↦ starts_with fields "\"sessionID\"" ▷ (
+      True  ↦ fields;
+      False ↦ "\"sessionID\":\"root\"," ⧺ fields)
+
+test brief from "crates/forge-engines/tests/opencode/unit.rs"
+  [
+      "sends p", "execution.started", "inbox.delivered \"inboxID\":\"p\"",
+      "tool.input.started \"id\":\"call\",\"name\":\"shell\"",
+      "tool.called \"id\":\"call\",\"input\":{\"command\":\"make\",\"background\":true}",
+      "tool.success \"id\":\"call\",\"metadata\":{\"status\":\"running\",\"shellID\":\"sh\"},\"content\":[{\"type\":\"text\",\"text\":\"moved\"}]",
+      "execution.succeeded", "idle", "shell.exited \"id\":\"sh\",\"status\":\"exited\",\"exit\":0",
+      "idle",
+      "inbox.enqueued \"sessionID\":\"other\",\"inboxID\":\"note\",\"item\":{\"type\":\"synthetic\",\"payload\":{\"text\":\"output\",\"metadata\":{\"source\":\"shell\",\"shellID\":\"sh\",\"state\":\"completed\",\"exit\":0}}}",
+      "inbox.enqueued \"sessionID\":\"root\",\"inboxID\":\"note\",\"item\":{\"type\":\"synthetic\",\"payload\":{\"text\":\"output\",\"metadata\":{\"source\":\"shell\",\"shellID\":\"sh\",\"state\":\"completed\",\"exit\":0}}}",
+      "idle", "execution.started", "inbox.delivered \"inboxID\":\"note\"", "idle",
+      "execution.succeeded", "idle"]  ↦ [
+      "call running {\"kind\":\"shell\",\"command\":\"make\",\"background\":true}",
+      "call running {\"kind\":\"shell\",\"command\":\"make\",\"background\":true} output=moved",
+      "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"OpenCode is waiting on a background job\",\"append\":false}}}",
+      "parked with call, 1 background shell(s), 0 subagent(s)",
+      "call done {\"kind\":\"shell\",\"command\":\"make\",\"background\":true} output=moved exit=0",
+      "parked with , 1 background shell(s), 0 subagent(s)",
+      "call done {\"kind\":\"shell\",\"command\":\"make\",\"background\":true} output=output exit=0",
+      "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"\",\"append\":false}}}",
+      "busy, 0 background shell(s), 0 subagent(s)", "open, 0 background shell(s), 0 subagent(s)",
+      "idle"]
+  [
+      "tool.input.started \"id\":\"call\",\"name\":\"shell\"",
+      "tool.called \"id\":\"call\",\"input\":{\"command\":\"make\",\"background\":true}",
+      "tool.success \"id\":\"call\",\"metadata\":{\"status\":\"running\",\"shellID\":\"sh\"},\"content\":[{\"type\":\"text\",\"text\":\"moved\"}]",
+      "shell.exited \"id\":\"sh\",\"status\":\"exited\",\"exit\":1",
+      "inbox.enqueued \"sessionID\":\"root\",\"inboxID\":\"note\",\"item\":{\"type\":\"synthetic\",\"payload\":{\"text\":\"output\",\"metadata\":{\"source\":\"shell\",\"shellID\":\"sh\",\"state\":\"completed\",\"exit\":1}}}"]     ↦
+      [
+          "call running {\"kind\":\"shell\",\"command\":\"make\",\"background\":true}",
+          "call running {\"kind\":\"shell\",\"command\":\"make\",\"background\":true} output=moved",
+          "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"OpenCode is waiting on a background job\",\"append\":false}}}",
+          "call failed {\"kind\":\"shell\",\"command\":\"make\",\"background\":true} output=moved exit=1",
+          "call failed {\"kind\":\"shell\",\"command\":\"make\",\"background\":true} output=output exit=1",
+          "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"\",\"append\":false}}}"]
+  [
+      "tool.input.started \"id\":\"call\",\"name\":\"shell\"",
+      "tool.called \"id\":\"call\",\"input\":{\"command\":\"make\",\"background\":true}",
+      "tool.success \"id\":\"call\",\"metadata\":{\"status\":\"running\",\"shellID\":\"sh\"},\"content\":[{\"type\":\"text\",\"text\":\"moved\"}]",
+      "shell.exited \"id\":\"sh\",\"status\":\"killed\"",
+      "inbox.enqueued \"sessionID\":\"root\",\"inboxID\":\"note\",\"item\":{\"type\":\"synthetic\",\"payload\":{\"text\":\"output\",\"metadata\":{\"source\":\"shell\",\"shellID\":\"sh\",\"state\":\"cancelled\",\"exit\":null}}}"]  ↦
+      [
+          "call running {\"kind\":\"shell\",\"command\":\"make\",\"background\":true}",
+          "call running {\"kind\":\"shell\",\"command\":\"make\",\"background\":true} output=moved",
+          "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"OpenCode is waiting on a background job\",\"append\":false}}}",
+          "call cancelled {\"kind\":\"shell\",\"command\":\"make\",\"background\":true} output=moved",
+          "call cancelled {\"kind\":\"shell\",\"command\":\"make\",\"background\":true} output=output",
+          "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"\",\"append\":false}}}"]
+
+test brief from "crates/forge-engines/tests/opencode/endings.rs"
+  [
+      "step.started", "text.started \"assistantMessageID\":\"m\",\"ordinal\":0",
+      "text.ended \"assistantMessageID\":\"m\",\"ordinal\":0,\"text\":\"Half\"",
+      "step.failed \"error\":{\"type\":\"api\",\"message\":\"busy\"}",
+      "execution.failed \"error\":{\"type\":\"provider.internal\",\"status\":503,\"message\":\"busy\"}",
+      "idle"]  ↦ [
+      "m/0 running {\"type\":\"assistant_message\",\"text\":\"\",\"phase\":\"commentary\"}",
+      "{\"event\":{\"live\":{\"target\":{\"text\":\"m/0\"},\"text\":\"Half\",\"append\":false}}}",
+      "m/0 done {\"type\":\"assistant_message\",\"text\":\"Half\",\"phase\":\"commentary\"}",
+      "error:evt done {\"type\":\"error\",\"kind\":\"api\",\"message\":\"busy\"}", "idle"]
+  [
+      "created \"sessionID\":\"child\",\"parentID\":\"root\",\"title\":\"Audit\",\"agent\":\"general\"",
+      "step.started \"sessionID\":\"child\"", "execution.succeeded \"sessionID\":\"child\""]  ↦ [
+      "agent:child running name=general description=Audit",
+      "{\"event\":{\"status\":{\"key\":\"agent:child\",\"status\":\"done\"}}}"]
+  [
+      "tool.input.started \"id\":\"call\",\"name\":\"shell\"",
+      "tool.called \"id\":\"call\",\"input\":{\"command\":\"make\",\"background\":true}",
+      "tool.success \"id\":\"call\",\"metadata\":{\"status\":\"running\",\"shellID\":\"sh\"},\"content\":[{\"type\":\"text\",\"text\":\"moved\"}]",
+      "shell.exited \"id\":\"sh\",\"status\":\"exited\"",
+      "inbox.enqueued \"sessionID\":\"root\",\"inboxID\":\"note\",\"item\":{\"type\":\"synthetic\",\"payload\":{\"text\":\"output\",\"metadata\":{\"source\":\"shell\",\"shellID\":\"sh\",\"state\":\"completed\",\"exit\":2}}}"]  ↦
+      [
+          "call running {\"kind\":\"shell\",\"command\":\"make\",\"background\":true}",
+          "call running {\"kind\":\"shell\",\"command\":\"make\",\"background\":true} output=moved",
+          "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"OpenCode is waiting on a background job\",\"append\":false}}}",
+          "call failed {\"kind\":\"shell\",\"command\":\"make\",\"background\":true} output=output exit=2",
+          "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"\",\"append\":false}}}"]
+  [
+      "compacts", "idle", "compaction.started", "compaction.ended", "idle", "compacts", "compacts",
+      "cannot", "compaction.started", "cancels"]  ↦ [
+      "compaction:root:1 running {\"type\":\"compaction\"}",
+      "busy, 0 background shell(s), 0 subagent(s)",
+      "compaction:root:1 done {\"type\":\"compaction\"}", "idle",
+      "compaction:root:2 running {\"type\":\"compaction\"}",
+      "compaction:root:2 failed {\"type\":\"compaction\"}",
+      "compaction:root:3 running {\"type\":\"compaction\"}",
+      "{\"event\":{\"status\":{\"key\":\"compaction:root:3\",\"status\":\"cancelled\"}}}"]
+  [
+      "step.started", "text.started \"assistantMessageID\":\"m1\",\"ordinal\":0",
+      "text.ended \"assistantMessageID\":\"m1\",\"ordinal\":0,\"text\":\"[[artisan:final]]\\nThe fix is in PR 15.\"",
+      "tool.input.started \"id\":\"c1\",\"name\":\"shell\"",
+      "tool.called \"id\":\"c1\",\"input\":{\"command\":\"ls\"}",
+      "step.ended \"finish\":\"tool-calls\"", "step.started",
+      "text.started \"assistantMessageID\":\"m2\",\"ordinal\":0",
+      "text.ended \"assistantMessageID\":\"m2\",\"ordinal\":0,\"text\":\"Done, pushed.\"",
+      "step.ended \"finish\":\"stop\""]           ↦ [
+      "m1/0 running {\"type\":\"assistant_message\",\"text\":\"\",\"phase\":\"commentary\"}",
+      "m1/0 running {\"type\":\"assistant_message\",\"text\":\"\",\"phase\":\"final\"}",
+      "{\"event\":{\"live\":{\"target\":{\"text\":\"m1/0\"},\"text\":\"The fix is in PR 15.\",\"append\":false}}}",
+      "c1 running {\"kind\":\"shell\",\"command\":\"ls\"}",
+      "{\"event\":{\"usage\":{\"cache_write\":0,\"context_used\":0}}}",
+      "m1/0 done {\"type\":\"assistant_message\",\"text\":\"The fix is in PR 15.\",\"phase\":\"final\"}",
+      "m2/0 running {\"type\":\"assistant_message\",\"text\":\"\",\"phase\":\"commentary\"}",
+      "{\"event\":{\"live\":{\"target\":{\"text\":\"m2/0\"},\"text\":\"Done, pushed.\",\"append\":false}}}",
+      "{\"event\":{\"usage\":{\"cache_write\":0,\"context_used\":0}}}",
+      "m2/0 done {\"type\":\"assistant_message\",\"text\":\"Done, pushed.\",\"phase\":\"commentary\"}"]
+  [
+      "step.started", "text.started \"assistantMessageID\":\"m1\",\"ordinal\":0",
+      "text.ended \"assistantMessageID\":\"m1\",\"ordinal\":0,\"text\":\"[[artisan:final]]\\nWhich colour?\"",
+      "step.ended \"finish\":\"stop\"", "sends p", "inbox.delivered \"inboxID\":\"p\"",
+      "step.started", "text.started \"assistantMessageID\":\"m3\",\"ordinal\":0",
+      "text.ended \"assistantMessageID\":\"m3\",\"ordinal\":0,\"text\":\"[[artisan:final]]\\nPainted it blue.\"",
+      "step.ended \"finish\":\"stop\""]           ↦ [
+      "m1/0 running {\"type\":\"assistant_message\",\"text\":\"\",\"phase\":\"commentary\"}",
+      "m1/0 running {\"type\":\"assistant_message\",\"text\":\"\",\"phase\":\"final\"}",
+      "{\"event\":{\"live\":{\"target\":{\"text\":\"m1/0\"},\"text\":\"Which colour?\",\"append\":false}}}",
+      "{\"event\":{\"usage\":{\"cache_write\":0,\"context_used\":0}}}",
+      "m1/0 done {\"type\":\"assistant_message\",\"text\":\"Which colour?\",\"phase\":\"final\"}",
+      "m3/0 running {\"type\":\"assistant_message\",\"text\":\"\",\"phase\":\"commentary\"}",
+      "m3/0 running {\"type\":\"assistant_message\",\"text\":\"\",\"phase\":\"final\"}",
+      "{\"event\":{\"live\":{\"target\":{\"text\":\"m3/0\"},\"text\":\"Painted it blue.\",\"append\":false}}}",
+      "{\"event\":{\"usage\":{\"cache_write\":0,\"context_used\":0}}}",
+      "m3/0 done {\"type\":\"assistant_message\",\"text\":\"Painted it blue.\",\"phase\":\"final\"}"]
+
+test brief from "crates/forge-engines/tests/opencode/background.rs"
+  [
+      "execution.started", "tool.input.started \"id\":\"call\",\"name\":\"shell\"",
+      "tool.called \"id\":\"call\",\"input\":{\"command\":\"make\",\"background\":true}",
+      "tool.success \"id\":\"call\",\"metadata\":{\"status\":\"running\",\"shellID\":\"sh\"},\"content\":[{\"type\":\"text\",\"text\":\"moved\"}]",
+      "execution.succeeded", "idle", "execution.started"]  ↦ [
+      "call running {\"kind\":\"shell\",\"command\":\"make\",\"background\":true}",
+      "call running {\"kind\":\"shell\",\"command\":\"make\",\"background\":true} output=moved",
+      "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"OpenCode is waiting on a background job\",\"append\":false}}}",
+      "parked with call, 1 background shell(s), 0 subagent(s)",
+      "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"\",\"append\":false}}}"]
+  [
+      "execution.started", "tool.input.started \"id\":\"call\",\"name\":\"subagent\"",
+      "tool.called \"id\":\"call\",\"input\":{\"agent\":\"explore\",\"description\":\"Look\",\"prompt\":\"work\"}",
+      "created \"sessionID\":\"kid\",\"parentID\":\"root\",\"agent\":\"explore\",\"title\":\"t\"",
+      "tool.progress \"id\":\"call\",\"metadata\":{\"sessionID\":\"kid\"}",
+      "tool.success \"id\":\"call\",\"metadata\":{\"sessionID\":\"kid\",\"status\":\"running\"},\"content\":[{\"type\":\"text\",\"text\":\"working\"}]",
+      "execution.succeeded", "idle",
+      "inbox.enqueued \"sessionID\":\"other\",\"inboxID\":\"in\",\"item\":{\"type\":\"synthetic\",\"payload\":{\"text\":\"wrong\",\"metadata\":{\"source\":\"subagent\",\"childID\":\"kid\",\"state\":\"completed\"}}}",
+      "inbox.enqueued \"sessionID\":\"root\",\"inboxID\":\"in\",\"item\":{\"type\":\"synthetic\",\"payload\":{\"text\":\"All clean\",\"metadata\":{\"source\":\"subagent\",\"childID\":\"kid\",\"state\":\"completed\"}}}",
+      "idle", "inbox.delivered \"inboxID\":\"in\"", "execution.started", "execution.succeeded",
+      "idle"]  ↦ [
+      "call running name=explore description=Look prompt=work",
+      "call running name=explore description=Look prompt=work in background",
+      "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"OpenCode is waiting on a background job\",\"append\":false}}}",
+      "busy, 0 background shell(s), 1 subagent(s)",
+      "call done name=explore description=Look prompt=work result=All clean in background",
+      "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"\",\"append\":false}}}",
+      "busy, 0 background shell(s), 0 subagent(s)", "idle"]
+  [
+      "tool.input.started \"id\":\"call\",\"name\":\"subagent\"",
+      "tool.called \"id\":\"call\",\"input\":{\"agent\":\"explore\",\"description\":\"Look\",\"prompt\":\"work\"}",
+      "created \"sessionID\":\"kid\",\"parentID\":\"root\",\"agent\":\"explore\",\"title\":\"t\"",
+      "tool.progress \"id\":\"call\",\"metadata\":{\"sessionID\":\"kid\"}",
+      "tool.success \"id\":\"call\",\"metadata\":{\"sessionID\":\"kid\",\"status\":\"running\"},\"content\":[{\"type\":\"text\",\"text\":\"working\"}]",
+      "tool.input.started \"id\":\"two\",\"name\":\"subagent\"",
+      "tool.called \"id\":\"two\",\"input\":{\"agent\":\"explore\",\"description\":\"Look\",\"prompt\":\"work\"}",
+      "created \"sessionID\":\"duo\",\"parentID\":\"root\",\"agent\":\"explore\",\"title\":\"t\"",
+      "tool.progress \"id\":\"two\",\"metadata\":{\"sessionID\":\"duo\"}",
+      "tool.success \"id\":\"two\",\"metadata\":{\"sessionID\":\"duo\",\"status\":\"running\"},\"content\":[{\"type\":\"text\",\"text\":\"working\"}]",
+      "inbox.enqueued \"sessionID\":\"root\",\"inboxID\":\"a\",\"item\":{\"type\":\"synthetic\",\"payload\":{\"text\":\"Broke\",\"metadata\":{\"source\":\"subagent\",\"childID\":\"kid\",\"state\":\"error\"}}}",
+      "inbox.delivered \"inboxID\":\"a\"", "idle",
+      "inbox.enqueued \"sessionID\":\"root\",\"inboxID\":\"b\",\"item\":{\"type\":\"synthetic\",\"payload\":{\"text\":\"Stopped\",\"metadata\":{\"source\":\"subagent\",\"childID\":\"duo\",\"state\":\"cancelled\"}}}",
+      "inbox.delivered \"inboxID\":\"b\"", "idle"]         ↦ [
+      "call running name=explore description=Look prompt=work",
+      "call running name=explore description=Look prompt=work in background",
+      "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"OpenCode is waiting on a background job\",\"append\":false}}}",
+      "two running name=explore description=Look prompt=work",
+      "two running name=explore description=Look prompt=work in background",
+      "call failed name=explore description=Look prompt=work result=Broke in background",
+      "busy, 0 background shell(s), 1 subagent(s)",
+      "two cancelled name=explore description=Look prompt=work result=Stopped in background",
+      "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"\",\"append\":false}}}", "idle"]
+
+test brief from "crates/forge-engines/tests/opencode/goal.rs"
+  [
+      "rpc.opencode.goal.changed \"sessionID\":\"other\",\"goal\":{\"id\":\"g\",\"objective\":\"Ship\",\"status\":\"active\",\"updatedAt\":1}",
+      "rpc.opencode.goal.changed \"sessionID\":\"root\",\"goal\":null", "idle",
+      "rpc.opencode.goal.changed \"sessionID\":\"root\",\"goal\":{\"id\":\"g\",\"objective\":\"Ship\",\"status\":\"active\",\"updatedAt\":1}",
+      "execution.started", "execution.succeeded", "idle",
+      "rpc.opencode.goal.changed \"sessionID\":\"root\",\"goal\":{\"id\":\"g\",\"objective\":\"Ship\",\"status\":\"paused\",\"updatedAt\":2}",
+      "idle",
+      "rpc.opencode.goal.changed \"sessionID\":\"root\",\"goal\":{\"id\":\"g\",\"objective\":\"Ship\",\"status\":\"complete\",\"updatedAt\":4}",
+      "idle", "rpc.opencode.goal.changed \"sessionID\":\"root\",\"goal\":null",
+      "rpc.opencode.goal.changed \"sessionID\":\"root\",\"goal\":null"]          ↦ [
+      "idle",
+      "goal done {\"type\":\"notice\",\"kind\":{\"type\":\"goal\",\"state\":\"active\"},\"text\":\"Ship\"}",
+      "busy, 0 background shell(s), 0 subagent(s)",
+      "goal done {\"type\":\"notice\",\"kind\":{\"type\":\"goal\",\"state\":\"paused\"},\"text\":\"Ship\"}",
+      "idle",
+      "goal done {\"type\":\"notice\",\"kind\":{\"type\":\"goal\",\"state\":\"complete\"},\"text\":\"Ship\"}",
+      "idle",
+      "goal done {\"type\":\"notice\",\"kind\":{\"type\":\"goal\",\"state\":\"cleared\"},\"text\":\"Ship\"}"]
+  [
+      "created \"sessionID\":\"child\",\"parentID\":\"root\"",
+      "rpc.opencode.goal.changed \"sessionID\":\"child\",\"goal\":{\"id\":\"g\",\"objective\":\"Ship\",\"status\":\"active\",\"updatedAt\":1}",
+      "idle", "rpc.opencode.goal.changed \"sessionID\":\"root\",\"goal\":null"]  ↦ [
+      "agent:child running",
+      "goal:agent:child in agent:child done {\"type\":\"notice\",\"kind\":{\"type\":\"goal\",\"state\":\"active\"},\"text\":\"Ship\"}",
+      "idle"]
+  [
+      "awaits {\"id\":\"g\",\"objective\":\"Ship\",\"status\":\"active\",\"updatedAt\":3}",
+      "rpc.opencode.goal.changed \"sessionID\":\"root\",\"goal\":{\"id\":\"g\",\"objective\":\"Ship\",\"status\":\"paused\",\"updatedAt\":2}",
+      "idle",
+      "rpc.opencode.goal.changed \"sessionID\":\"root\",\"goal\":{\"id\":\"g\",\"objective\":\"Ship\",\"status\":\"active\",\"updatedAt\":3}",
+      "idle",
+      "rpc.opencode.goal.changed \"sessionID\":\"root\",\"goal\":{\"id\":\"g\",\"objective\":\"Ship\",\"status\":\"complete\",\"updatedAt\":4}",
+      "idle"]  ↦ [
+      "goal done {\"type\":\"notice\",\"kind\":{\"type\":\"goal\",\"state\":\"active\"},\"text\":\"Ship\"}",
+      "goal done {\"type\":\"notice\",\"kind\":{\"type\":\"goal\",\"state\":\"paused\"},\"text\":\"Ship\"}",
+      "busy, 0 background shell(s), 0 subagent(s)",
+      "goal done {\"type\":\"notice\",\"kind\":{\"type\":\"goal\",\"state\":\"active\"},\"text\":\"Ship\"}",
+      "busy, 0 background shell(s), 0 subagent(s)",
+      "goal done {\"type\":\"notice\",\"kind\":{\"type\":\"goal\",\"state\":\"complete\"},\"text\":\"Ship\"}",
+      "idle"]
+  [
+      "rpc.opencode.goal.changed \"sessionID\":\"root\",\"goal\":{\"id\":\"g\",\"objective\":\"Ship\",\"status\":\"active\",\"updatedAt\":1}",
+      "rpc.opencode.goal.changed \"sessionID\":\"root\",\"goal\":{}",
+      "rpc.opencode.goal.changed \"sessionID\":\"root\",\"goal\":{\"objective\":\"bad\",\"status\":\"other\"}",
+      "rpc.opencode.goal.changed \"sessionID\":\"root\",\"goal\":{\"id\":\"b\",\"objective\":\" \",\"status\":\"paused\",\"updatedAt\":2}",
+      "idle", "execution.failed \"error\":{\"message\":\"failed\"}", "idle"]     ↦ [
+      "goal done {\"type\":\"notice\",\"kind\":{\"type\":\"goal\",\"state\":\"active\"},\"text\":\"Ship\"}",
+      "busy, 0 background shell(s), 0 subagent(s)",
+      "error:evt done {\"type\":\"error\",\"kind\":\"api\",\"message\":\"failed\"}", "idle"]
+
+test brief from "crates/forge-engines/tests/opencode/forms.rs"
+  [
+      "form.created \"form\":{\"id\":\"frm\",\"sessionID\":\"root\",\"metadata\":{\"tool\":{\"id\":\"call\"}},\"fields\":[{\"key\":\"count\",\"title\":\"How many?\",\"type\":\"integer\"}]}",
+      "types 1.5", "types tomorrow", "types 3"]           ↦ [
+      "call awaiting_user {\"type\":\"question\",\"blocking\":true,\"questions\":[{\"id\":\"count\",\"text\":\"How many?\",\"options\":[]}]}",
+      "answer-error:call done {\"type\":\"error\",\"kind\":\"execution\",\"message\":\"count needs a whole number, not \\\"1.5\\\": invalid digit found in string\",\"retryable\":true}",
+      "answer-error:call done {\"type\":\"error\",\"kind\":\"execution\",\"message\":\"count needs a whole number, not \\\"tomorrow\\\": invalid digit found in string\",\"retryable\":true}",
+      "call done {\"type\":\"question\",\"blocking\":true,\"questions\":[{\"id\":\"count\",\"text\":\"How many?\",\"options\":[]}],\"answers\":[{\"kind\":\"text\",\"text\":\"3\"}]}",
+      "{\"reply\":{\"method\":\"post\",\"path\":\"/api/session/root/form/frm/reply\",\"body\":{\"answer\":{\"count\":3}}}}"]
+  [
+      "form.created \"form\":{\"id\":\"frm\",\"sessionID\":\"root\",\"metadata\":{\"tool\":{\"id\":\"call\"}},\"fields\":[{\"key\":\"count\",\"title\":\"How many?\",\"type\":\"number\"}]}",
+      "types tomorrow", "types 1.5"]                      ↦ [
+      "call awaiting_user {\"type\":\"question\",\"blocking\":true,\"questions\":[{\"id\":\"count\",\"text\":\"How many?\",\"options\":[]}]}",
+      "answer-error:call done {\"type\":\"error\",\"kind\":\"execution\",\"message\":\"count needs a number, not \\\"tomorrow\\\": invalid float literal\",\"retryable\":true}",
+      "call done {\"type\":\"question\",\"blocking\":true,\"questions\":[{\"id\":\"count\",\"text\":\"How many?\",\"options\":[]}],\"answers\":[{\"kind\":\"text\",\"text\":\"1.5\"}]}",
+      "{\"reply\":{\"method\":\"post\",\"path\":\"/api/session/root/form/frm/reply\",\"body\":{\"answer\":{\"count\":1.5}}}}"]
+  [
+      "form.created \"form\":{\"id\":\"frm\",\"sessionID\":\"root\",\"metadata\":{\"tool\":{\"id\":\"call\"}},\"fields\":[{\"key\":\"count\",\"title\":\"How many?\",\"type\":\"string\",\"options\":[{\"value\":\"eu\",\"label\":\"Production\"},{\"value\":\"us\",\"label\":\"Production\"}]}]}",
+      "picks option-7", "picks option-1", "types again"]  ↦ [
+      "call awaiting_user {\"type\":\"question\",\"blocking\":true,\"questions\":[{\"id\":\"count\",\"text\":\"How many?\",\"options\":[{\"id\":\"option-0\",\"label\":\"Production\"},{\"id\":\"option-1\",\"label\":\"Production\"}]}]}",
+      "answer-error:call done {\"type\":\"error\",\"kind\":\"execution\",\"message\":\"unknown choice option-7 for count\",\"retryable\":true}",
+      "call done {\"type\":\"question\",\"blocking\":true,\"questions\":[{\"id\":\"count\",\"text\":\"How many?\",\"options\":[{\"id\":\"option-0\",\"label\":\"Production\"},{\"id\":\"option-1\",\"label\":\"Production\"}]}],\"answers\":[{\"kind\":\"choices\",\"ids\":[\"option-1\"]}]}",
+      "{\"reply\":{\"method\":\"post\",\"path\":\"/api/session/root/form/frm/reply\",\"body\":{\"answer\":{\"count\":\"us\"}}}}"]
+
+test brief from "crates/forge-engines/src/opencode/decoder.rs"
+  [
+      "sends p", "steers q", "inbox.delivered \"inboxID\":\"p\"",
+      "inbox.delivered \"inboxID\":\"q\"", "steers q",
+      "inbox.enqueued \"inboxID\":\"r\",\"item\":{\"type\":\"user\"}", "idle"]     ↦ [
+      "{\"event\":{\"input_accepted\":\"steer\"}}", "{\"event\":{\"input_accepted\":\"steer\"}}",
+      "busy, 0 background shell(s), 0 subagent(s)"]
+  [
+      "permission.asked \"id\":\"per\",\"action\":\"shell\",\"resources\":[\"ls\"],\"source\":{\"id\":\"call\"}",
+      "denies", "tool.input.started \"id\":\"call\",\"name\":\"shell\"",
+      "tool.called \"id\":\"call\",\"input\":{\"command\":\"ls\"}",
+      "tool.failed \"id\":\"call\",\"error\":{\"message\":\"no\"}",
+      "permission.asked \"id\":\"per2\",\"action\":\"shell\",\"resources\":[\"ls\"],\"source\":{\"id\":\"call\"}"]  ↦
+      [
+          "call awaiting_user {\"kind\":\"shell\",\"command\":\"ls\"}",
+          "call declined {\"kind\":\"shell\",\"command\":\"ls\"} decision=deny_once",
+          "{\"reply\":{\"method\":\"post\",\"path\":\"/api/session/root/permission/per/reply\",\"body\":{\"decision\":\"reject\"}}}",
+          "call declined {\"kind\":\"shell\",\"command\":\"ls\"} decision=deny_once",
+          "call declined {\"kind\":\"shell\",\"command\":\"ls\"} output=no decision=deny_once"]
+  [
+      "permission.asked \"id\":\"per\",\"action\":\"bash\",\"resources\":[\"a\",\"b\"]",
+      "permission.replied \"requestID\":\"per\",\"reply\":\"always\"", "cancels"]  ↦ [
+      "per awaiting_user {\"kind\":\"other\",\"name\":\"bash\",\"input\":\"{\\\"command\\\":\\\"a\\\\nb\\\",\\\"path\\\":\\\"a\\\"}\"}",
+      "per running {\"kind\":\"other\",\"name\":\"bash\",\"input\":\"{\\\"command\\\":\\\"a\\\\nb\\\",\\\"path\\\":\\\"a\\\"}\"} decision=allow_always",
+      "{\"event\":{\"status\":{\"key\":\"per\",\"status\":\"cancelled\"}}}"]
+  [
+      "tool.input.started \"id\":\"call\",\"name\":\"edit\"",
+      "tool.called \"id\":\"call\",\"input\":{\"path\":\"a\"}",
+      "tool.success \"id\":\"call\",\"metadata\":{\"files\":[{\"file\":\"a\",\"status\":\"deleted\",\"patch\":\"-x\"},{\"path\":\"b\",\"status\":\"added\"}]},\"content\":[]"]  ↦
+      [
+          "call running {\"kind\":\"edit\",\"changes\":[{\"path\":\"a\",\"op\":{\"op\":\"modify\"}}]}",
+          "call done {\"kind\":\"edit\",\"changes\":[{\"path\":\"a\",\"op\":{\"op\":\"delete\"},\"diff\":\"-x\"},{\"path\":\"b\",\"op\":{\"op\":\"add\"}}]}"]
+  [
+      "tool.input.started \"id\":\"call\",\"name\":\"write\"",
+      "tool.called \"id\":\"call\",\"input\":{\"path\":\"a\"}",
+      "tool.success \"id\":\"call\",\"metadata\":{\"existed\":true,\"exit\":0},\"content\":\"ok\"",
+      "tool.called \"id\":\"call\",\"input\":{\"path\":\"a\"}"]                    ↦ [
+      "call running {\"kind\":\"edit\",\"changes\":[{\"path\":\"a\",\"op\":{\"op\":\"add\"}}]}",
+      "call done {\"kind\":\"edit\",\"changes\":[{\"path\":\"a\",\"op\":{\"op\":\"modify\"}}]} output=ok exit=0"]
+  [
+      "tool.input.started \"id\":\"call\",\"name\":\"shell\"",
+      "tool.called \"id\":\"call\",\"input\":{\"command\":\"ls\"}",
+      "tool.failed \"id\":\"call\",\"error\":{\"type\":\"aborted\"}"]              ↦ [
+      "call running {\"kind\":\"shell\",\"command\":\"ls\"}",
+      "call cancelled {\"kind\":\"shell\",\"command\":\"ls\"} output=aborted"]
+  [
+      "form.created \"form\":{\"id\":\"frm\",\"sessionID\":\"root\",\"metadata\":{\"tool\":{\"id\":\"call\"}},\"fields\":[{\"key\":\"count\",\"title\":\"How many?\",\"type\":\"multiselect\",\"options\":[{\"value\":\"a\",\"label\":\"A\"}]}]}",
+      "form.cancelled \"id\":\"frm\"", "finishes"]                                 ↦ [
+      "call awaiting_user {\"type\":\"question\",\"blocking\":true,\"questions\":[{\"id\":\"count\",\"text\":\"How many?\",\"multi_select\":true,\"options\":[{\"id\":\"option-0\",\"label\":\"A\"}]}]}",
+      "call declined {\"type\":\"question\",\"blocking\":true,\"questions\":[{\"id\":\"count\",\"text\":\"How many?\",\"multi_select\":true,\"options\":[{\"id\":\"option-0\",\"label\":\"A\"}]}],\"answers\":[null]}"]
+  [
+      "form.created \"form\":{\"id\":\"frm\",\"sessionID\":\"root\",\"metadata\":{\"tool\":{\"id\":\"call\"}},\"fields\":[{\"key\":\"count\",\"title\":\"How many?\",\"type\":\"boolean\",\"description\":\"Sure?\"}]}",
+      "form.replied \"id\":\"frm\",\"answer\":{\"count\":true}", "finishes"]       ↦ [
+      "call awaiting_user {\"type\":\"question\",\"blocking\":true,\"questions\":[{\"id\":\"count\",\"header\":\"How many?\",\"text\":\"Sure?\",\"options\":[{\"id\":\"option-0\",\"label\":\"Yes\"},{\"id\":\"option-1\",\"label\":\"No\"}]}]}",
+      "call done {\"type\":\"question\",\"blocking\":true,\"questions\":[{\"id\":\"count\",\"header\":\"How many?\",\"text\":\"Sure?\",\"options\":[{\"id\":\"option-0\",\"label\":\"Yes\"},{\"id\":\"option-1\",\"label\":\"No\"}]}],\"answers\":[{\"kind\":\"text\",\"text\":\"true\"}]}"]
+  [
+      "form.created \"form\":{\"id\":\"frm\",\"sessionID\":\"root\",\"metadata\":{\"tool\":{\"id\":\"call\"}},\"fields\":[{\"key\":\"count\",\"title\":\"How many?\",\"type\":\"file\"}]}",
+      "idle"]  ↦ [
+      "error:evt done {\"type\":\"error\",\"kind\":\"execution\",\"message\":\"OpenCode asked a form Artisan can't show\"}",
+      "idle"]
+  [
+      "renamed \"title\":\"Work\"", "renamed \"title\":\"Work\"", "renamed \"title\":\"\"",
+      "retry.scheduled \"attempt\":2,\"error\":{\"message\":\"busy\"}", "reasoning.started",
+      "reasoning.delta \"delta\":\"**Plan**\""]  ↦ [
+      "{\"event\":{\"title\":\"Work\"}}",
+      "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"Retrying (attempt 2): busy\",\"append\":false}}}",
+      "{\"event\":{\"live\":{\"target\":\"reasoning\",\"text\":\"\",\"append\":false}}}",
+      "{\"event\":{\"live\":{\"target\":\"reasoning\",\"text\":\"Plan\",\"append\":false}}}"]
+  [
+      "step.ended \"tokens\":{\"input\":3,\"output\":4,\"reasoning\":1,\"cache\":{\"read\":5,\"write\":6}},\"cost\":0.5,\"finish\":\"stop\"",
+      "created \"sessionID\":\"child\",\"parentID\":\"root\"",
+      "step.ended \"sessionID\":\"child\",\"tokens\":{\"input\":10},\"cost\":1"]   ↦ [
+      "{\"event\":{\"usage\":{\"input\":3,\"output\":4,\"reasoning\":1,\"cache_read\":5,\"cache_write\":6,\"context_used\":14,\"cost_usd\":0.5}}}",
+      "{\"event\":{\"usage\":{\"input\":13,\"output\":4,\"reasoning\":1,\"cache_read\":5,\"cache_write\":6,\"context_used\":14,\"cost_usd\":1.5}}}"]
+  [
+      "tool.input.started \"id\":\"call\",\"name\":\"shell\"",
+      "tool.called \"id\":\"call\",\"input\":{\"command\":\"make\",\"background\":true}",
+      "tool.success \"id\":\"call\",\"metadata\":{\"status\":\"running\",\"shellID\":\"sh\"},\"content\":[{\"type\":\"text\",\"text\":\"moved\"}]",
+      "rests", "leaves", "idle"]  ↦ [
+      "call running {\"kind\":\"shell\",\"command\":\"make\",\"background\":true}",
+      "call running {\"kind\":\"shell\",\"command\":\"make\",\"background\":true} output=moved",
+      "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"OpenCode is waiting on a background job\",\"append\":false}}}",
+      "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"\",\"append\":false}}}",
+      "parked with call, 1 background shell(s), 0 subagent(s)"]
+
+test brief from "crates/forge-engines/src/opencode.rs"
+  ["compacts", "queues next", "takes", "cannot", "idle", "takes", "takes", "idle"]       ↦ [
+      "compaction:root:1 running {\"type\":\"compaction\"}", "nothing to follow",
+      "compaction:root:1 failed {\"type\":\"compaction\"}",
+      "busy, 0 background shell(s), 0 subagent(s)", "follow next", "nothing to follow", "idle"]
+  ["queues next", "execution.failed", "idle", "takes"]  ↦ [
+      "error:evt done {\"type\":\"error\",\"kind\":\"api\",\"message\":\"OpenCode reported an error\"}",
+      "idle", "nothing to follow"]
+  [
+      "tool.input.started \"id\":\"call\",\"name\":\"shell\"",
+      "tool.called \"id\":\"call\",\"input\":{\"command\":\"ls\"}",
+      "tool.success \"id\":\"call\",\"metadata\":{\"exit\":2147483648},\"content\":[]"]  ↦ [
+      "call running {\"kind\":\"shell\",\"command\":\"ls\"}",
+      "call done {\"kind\":\"shell\",\"command\":\"ls\"}"]
+  [
+      "tool.input.started \"id\":\"call\",\"name\":\"shell\"",
+      "tool.called \"id\":\"call\",\"input\":{\"command\":\"ls\"}",
+      "tool.success \"id\":\"call\",\"metadata\":{\"exit\":-2147483648},\"content\":[{\"text\":\"a\"},{\"text\":\"b\"}]"]  ↦
+      [
+          "call running {\"kind\":\"shell\",\"command\":\"ls\"}",
+          "call done {\"kind\":\"shell\",\"command\":\"ls\"} output=a\nb exit=-2147483648"]
+  [
+      "retry.scheduled", "step.failed \"error\":\"gone\"", "execution.failed \"error\":\"gone\"",
+      "idle"]  ↦ [
+      "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"Retrying (attempt 0): OpenCode reported an error\",\"append\":false}}}",
+      "error:evt done {\"type\":\"error\",\"kind\":\"api\",\"message\":\"gone\"}", "idle"]
+  [
+      "tool.input.started \"id\":\"call\",\"name\":\"shell\"",
+      "tool.called \"id\":\"call\",\"input\":{\"command\":\"ls\"}", "cancels",
+      "tool.failed \"id\":\"call\",\"error\":{\"message\":\"no\"}"]                      ↦ [
+      "call running {\"kind\":\"shell\",\"command\":\"ls\"}",
+      "{\"event\":{\"status\":{\"key\":\"call\",\"status\":\"cancelled\"}}}",
+      "call cancelled {\"kind\":\"shell\",\"command\":\"ls\"} output=no"]

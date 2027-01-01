@@ -1,0 +1,47 @@
+gives Inbox, empty_inbox, sent, enqueued, delivered, is_heard
+
+use std/data/list (any, unique_by)
+use std/data/map as maps
+use std/data/set as sets
+
+Inbox =
+    Inbox {asked : maps.Map Text (Maybe Text), admitted : sets.Set Text, delivered : sets.Set Text}
+
+empty_inbox = Inbox {asked = maps.empty, admitted = sets.empty, delivered = sets.empty}
+
+enqueued : Inbox × Text → Inbox
+  inbox, message ↦ inbox {admitted = sets.put inbox.admitted message}
+
+sent : Inbox × Text × Maybe Text → Inbox × Maybe (Maybe Text)
+  inbox, message, steer ↦ sets.has inbox.delivered message ▷ (
+      True  ↦ (enqueued inbox message, Some steer);
+      False ↦ (
+          (enqueued inbox message) {
+              asked = maps.put inbox.asked message (steer ▷ (
+                  Some id ↦ Some id;
+                  None    ↦ maps.find inbox.asked message ▷ (Some before ↦ before; None ↦ None)))},
+          None))
+
+delivered : Inbox × Text → Inbox × Maybe (Maybe Text)
+  inbox, message ↦ (
+      inbox {asked = maps.drop inbox.asked message, delivered = sets.put inbox.delivered message},
+      maps.find inbox.asked message)
+
+is_heard : Inbox → Bool
+  inbox ↦ sets.is_within inbox.admitted inbox.delivered
+
+law started_by
+  ∀ others : List (0‥5), message : 0‥5. started_by (others ⧺ [message, message + 10])
+      = started_by (others ⧺ [message + 10, message])   when ¬ any others (act ↦ act = message)
+  ∀ story : List (0‥5). started_by (story ⧺ map story (act ↦ act + 10)) ▷ (steers, is_done ↦
+      is_done ∧ #steers = #(unique_by story decimal))
+
+started_by : List ℤ → List Text × Bool
+  acts ↦ fold acts (empty_inbox, []) ((inbox, steers), act ↦
+          (act ≥ 10 ▷ (
+              True  ↦ delivered inbox (decimal (act - 10));
+              False ↦ sent inbox (decimal act) (Some (decimal act))))
+          ▷ (inbox, started ↦ (
+              inbox,
+              started ▷ (Some (Some steer) ↦ steers ⧺ [steer]; _ ↦ steers))))
+      ▷ (inbox, steers ↦ (steers, is_heard inbox))

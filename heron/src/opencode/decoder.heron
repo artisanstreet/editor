@@ -1,0 +1,988 @@
+gives Decoder, Answered ⊎, Reply ⊎, Method ⊎, Failing ⊎, Follow ⊎, fresh, follow_root,
+    start_next_run, prompt_sent, hear, answer, start_compaction, fail_compaction,
+    queue_after_compaction, take_after_compaction, await_goal, goal_changed, clear_background_wait,
+    cancel, finish, failure, is_idle, should_park, is_open, live_keys, background_summary
+
+use std/data/list (
+    any, count, every, find_first, first, flat_map, is_empty, last, numbered, rest_of, sum)
+use std/data/map as maps
+use std/data/set as sets
+use std/format/json (Json)
+use content
+use event
+use final_reply (FinalReply, kept_shown, no_reply, normalized, turn_ended, without_marker)
+use item
+use items as items
+use json as json
+use opencode/forms as forms
+use opencode/frame
+use opencode/goal (NativeGoal, GoalState, state_name)
+use opencode/inbox
+use opencode/sessions
+use opencode/tools (filled, tool_in, with_files)
+use question (invalid_answer)
+use reasoning (Thought, no_thought, titled)
+use reply (Given)
+use text/spacing (is_blank, trimmed)
+
+Decoder = Decoder {
+    sessions : Sessions,
+    items : items.Items,
+    names : maps.Map Text Text,
+    awaited : sets.Set Text,
+    asks : maps.Map Text Pending,
+    shells : maps.Map Text Text,
+    children : maps.Map Text Text,
+    texts : maps.Map Text (List (Text × Text)),
+    writing : sets.Set Text,
+    compaction : Compacting,
+    follows : List Follow,
+    inbox : Inbox,
+    is_open : Bool,
+    is_waiting : Bool,
+    is_cancelled : Bool,
+    usage : Usage,
+    model : Maybe Text,
+    title : Maybe Text,
+    step_error : Maybe Text,
+    failing : Maybe Failing,
+    goals : maps.Map Text NativeGoal,
+    awaited_goal : Maybe (Maybe NativeGoal),
+    thought : Thought,
+    reply : FinalReply,
+    said : List Event}
+
+Pending = Permission {session : Text, request : Text}
+        ⊎ Form {session : Text, form : Text, fields : List forms.Field}
+
+Compacting = Compacting {counts : maps.Map Text ℤ, requested : sets.Set Text, is_running : Bool}
+
+Follow = Follow {id : Text, text : Text, images : List Text}
+
+Failing = OverLimit Text ⊎ Failing {message : Text, retry : Maybe Retry}
+
+Answered = Replied Reply (List Event) ⊎ Invalid Event ⊎ Unexpected
+
+Reply = Reply {method : Method, path : Text, body : Maybe Json}
+
+Method = Post ⊎ Delete
+
+fresh : Decoder = Decoder {
+    sessions = no_sessions,
+    items = items.no_items,
+    names = maps.empty,
+    awaited = sets.empty,
+    asks = maps.empty,
+    shells = maps.empty,
+    children = maps.empty,
+    texts = maps.empty,
+    writing = sets.empty,
+    compaction = Compacting {counts = maps.empty, requested = sets.empty, is_running = False},
+    follows = [],
+    inbox = empty_inbox,
+    is_open = False,
+    is_waiting = False,
+    is_cancelled = False,
+    usage = no_usage,
+    model = None,
+    title = None,
+    step_error = None,
+    failing = None,
+    goals = maps.empty,
+    awaited_goal = None,
+    thought = no_thought,
+    reply = no_reply,
+    said = []}
+
+follow_root : Decoder × Text → Decoder
+  decoder, session ↦ decoder {sessions = followed decoder.sessions session}
+
+start_next_run : Decoder → Decoder
+  decoder ↦ decoder {reply = kept_shown decoder.reply}
+
+say : Decoder × List Event → Decoder
+  decoder, events ↦ decoder {said = decoder.said ⧺ events}
+
+taken : Decoder → Decoder × List Event
+  decoder ↦ (decoder {said = []}, decoder.said)
+
+prompt_sent : Decoder × Text × Maybe Text → Decoder × List Event
+  decoder, message, steer ↦ sent decoder.inbox message steer ▷ (inbox, begun ↦
+      taken (prompt_heard (decoder {inbox}) begun))
+
+prompt_heard : Decoder × Maybe (Maybe Text) → Decoder
+  decoder, None        ↦ decoder
+  decoder, Some steer  ↦ say (decoder {reply = kept_shown decoder.reply}) (steer ▷ (
+      Some id ↦ [InputAccepted id];
+      None    ↦ []))
+
+hear : Decoder × Text → Decoder × List Event ✗ Unreadable
+  decoder, line ↦ heed decoder (heard line)
+
+heed : Decoder × Frame → Decoder × List Event
+  decoder, frame ↦ taken (with_wait (tidied (told (heeded decoder frame))))
+
+told : Decoder → Decoder
+  decoder ↦
+      through decoder.said decoder.thought titled ▷ (thought, events ↦
+      through events decoder.reply normalized ▷ (reply, events ↦
+      decoder {thought, reply, said = events}))
+
+tidied : Decoder → Decoder
+  decoder ↦ decoder {items = items.tidied decoder.items decoder.said (key ↦ is_held decoder key)}
+
+is_held : Decoder × Text → Bool
+  decoder, key ↦ maps.has decoder.asks key
+      ∨ sets.has decoder.awaited key
+      ∨ any (maps.values decoder.shells) (call ↦ call = key)
+
+with_wait : Decoder → Decoder
+  decoder ↦ is_waiting = decoder.is_waiting ▷ (
+      True  ↦ decoder;
+      False ↦ say (decoder {is_waiting}) [waiting_line is_waiting])
+      where is_waiting = ¬ decoder.is_open ∧ has_background decoder ∧ ¬ is_over decoder
+
+waiting_line : Bool → Event
+  is_waiting ↦ Live {
+      target = StatusLine,
+      text = is_waiting ▷ (True ↦ "OpenCode is waiting on a background job"; False ↦ ""),
+      is_added = False}
+
+clear_background_wait : Decoder → Decoder × List Event
+  decoder ↦ (
+      decoder {is_waiting = False},
+      decoder.is_waiting ▷ (True ↦ [waiting_line False]; False ↦ []))
+
+has_background : Decoder → Bool
+  decoder ↦ maps.size decoder.shells > 0 ∨ maps.size decoder.children > 0
+
+background_summary : Decoder → Text
+  decoder ↦ decimal (maps.size decoder.shells) ⧺ " background shell(s), "
+      ⧺ decimal (maps.size decoder.children) ⧺ " subagent(s)"
+
+is_open : Decoder → Bool
+  decoder ↦ decoder.is_open
+
+is_over : Decoder → Bool
+  decoder ↦ decoder.failing ≠ None ∨ decoder.is_cancelled
+
+failure : Decoder → Maybe Failing
+  decoder ↦ decoder.failing
+
+is_settled_turn : Decoder → Bool
+  decoder ↦ ¬ decoder.is_open
+      ∧ ¬ decoder.compaction.is_running
+      ∧ decoder.awaited_goal = None
+      ∧ is_heard decoder.inbox
+      ∧ (is_over decoder ∨ is_empty decoder.follows ∧ ¬ is_pursuing decoder)
+
+is_pursuing : Decoder → Bool
+  decoder ↦ root_of decoder.sessions ▷ (
+      Some root ↦ maps.find decoder.goals root ▷ (Some goal ↦ goal.state = Active; None ↦ False);
+      None      ↦ False)
+
+is_idle : Decoder → Bool
+  decoder ↦ is_settled_turn decoder ∧ (¬ has_background decoder ∨ is_over decoder)
+
+should_park : Decoder → Bool
+  decoder ↦ is_settled_turn decoder
+      ∧ maps.size decoder.shells > 0
+      ∧ maps.size decoder.children = 0
+      ∧ ¬ is_over decoder
+
+live_keys : Decoder → List Text
+  decoder ↦ map (items.unfinished decoder.items) (key, _ ↦ key)
+
+queue_after_compaction : Decoder × Follow → Decoder
+  decoder, follow ↦ decoder {follows = decoder.follows ⧺ [follow]}
+
+take_after_compaction : Decoder → Decoder × Maybe Follow
+  decoder  ↦ (decoder, None)   when decoder.compaction.is_running ∨ is_over decoder
+  decoder  ↦ (decoder {follows = rest_of decoder.follows}, first decoder.follows)
+
+start_compaction : Decoder × Text → Decoder × List Event
+  decoder, session ↦ with_running decoder session True ▷ (decoder ↦
+      sets.has decoder.compaction.requested session ▷ (
+          True  ↦ (decoder, []);
+          False ↦ compaction_began decoder session ▷ (decoder ↦
+              taken
+                  (decoder {
+                      compaction = decoder.compaction {
+                          requested = sets.put decoder.compaction.requested session}}))))
+
+fail_compaction : Decoder × Text → Decoder × List Event
+  decoder, session ↦ sets.has decoder.compaction.requested session
+      ▷ (True ↦ compaction_ended decoder session Failed; False ↦ with_running decoder session False)
+      ▷ taken
+
+with_running : Decoder × Text × Bool → Decoder
+  decoder, session, is_running  ↦ decoder {compaction = decoder.compaction {is_running}}
+      when is_root decoder.sessions session
+  decoder, _, _                 ↦ decoder
+
+compaction_began : Decoder × Text → Decoder
+  decoder, session ↦ say
+      (decoder {
+          compaction =
+              decoder.compaction {counts = maps.put decoder.compaction.counts session place}})
+      [compaction_item decoder session place Running]
+      where place = compactions decoder session + 1
+
+compaction_ended : Decoder × Text × Status → Decoder
+  decoder, session, status ↦ with_running decoder session False ▷ (decoder ↦
+      say
+          (decoder {
+              compaction =
+                  decoder.compaction {requested = sets.drop decoder.compaction.requested session}})
+          [compaction_item decoder session (compactions decoder session) status])
+
+compactions : Decoder × Text → ℤ
+  decoder, session ↦ maps.find decoder.compaction.counts session ▷ (Some n ↦ n; None ↦ 0)
+
+compaction_key : Text × ℤ → Text
+  session, place ↦ "compaction:" ⧺ session ⧺ ":" ⧺ decimal place
+
+compaction_item : Decoder × Text × ℤ × Status → Event
+  decoder, session, place, status ↦ Shown (Item {
+      key = compaction_key session place,
+      parent = agent_of decoder.sessions session,
+      status,
+      kind = Compaction {before = None, after = None}})
+
+await_goal : Decoder × Maybe NativeGoal → Decoder
+  decoder, goal ↦ decoder {awaited_goal = Some goal}
+
+goal_changed : Decoder × Text × Maybe NativeGoal → Decoder × List Event
+  decoder, session, goal  ↦ taken (goal_moved decoder session goal)
+      when is_known decoder.sessions session
+  decoder, _, _           ↦ (decoder, [])
+
+goal_moved : Decoder × Text × Maybe NativeGoal → Decoder
+  decoder, session, Some goal  ↦ is_blank goal.objective ▷ (
+      True  ↦ decoder;
+      False ↦ say (decoder {goals = maps.put decoder.goals session goal}) [goal_item decoder session
+          (state_name goal.state) goal.objective])
+  decoder, session, None       ↦ maps.find decoder.goals session ▷ (
+      Some goal ↦ say (decoder {goals = maps.drop decoder.goals session}) [goal_item decoder session
+          "cleared" goal.objective];
+      None      ↦ decoder)
+
+goal_item : Decoder × Text × Text × Text → Event
+  decoder, session, state, objective ↦ Shown (Item {
+      key = agent ▷ (Some key ↦ "goal:" ⧺ key; None ↦ "goal"),
+      parent = agent,
+      status = Done,
+      kind = Notice {notice = Goal state, text = Inline objective}})
+      where agent = agent_of decoder.sessions session
+
+cancel : Decoder → Decoder × List Event
+  decoder ↦ finish (decoder {is_cancelled = True})
+
+finish : Decoder → Decoder × List Event
+  decoder ↦ through events decoder.reply normalized ▷ (reply, events ↦ (
+      decoder {
+          reply,
+          writing = sets.empty,
+          compaction = decoder.compaction {requested = sets.empty, is_running = False}},
+      events))
+      where compacting = decoder.compaction.is_running ▷ (
+                True  ↦ root_of decoder.sessions ▷ (
+                    Some root ↦ sets.put decoder.compaction.requested root;
+                    None      ↦ decoder.compaction.requested);
+                False ↦ decoder.compaction.requested),
+            events     = map
+                (map (sets.items compacting) (session ↦
+                        compaction_key session (compactions decoder session))
+                    ⧺ sets.items decoder.writing ⧺ live_keys decoder)
+                (key ↦ Settled key Cancelled)
+
+heeded : Decoder × Frame → Decoder
+  decoder, Frame id frame ↦ frame ▷ (
+      Skipped                            ↦ decoder;
+      SessionBegan session newcomer      ↦
+          decoder {sessions = joined decoder.sessions session newcomer};
+      ShellExited shell status exit_code ↦ maps.find decoder.shells shell ▷ (
+          Some call ↦ tool_over decoder call (Some status) exit_code None;
+          None      ↦ decoder);
+      FormAsked session form key fields  ↦ is_known decoder.sessions session ▷ (
+          True  ↦ form_asked decoder id session form key (forms.form_in fields);
+          False ↦ decoder);
+      FormSettled form answers           ↦ form_settled decoder form answers;
+      InSession session notice           ↦ met decoder session notice ▷ (decoder ↦
+          is_known decoder.sessions session ▷ (
+              True  ↦ noticed (farewelled decoder session notice) id session notice;
+              False ↦ decoder)))
+
+met : Decoder × Text × Notice → Decoder
+  decoder, session, notice  ↦ introduced decoder.sessions session ▷ (sessions, met ↦ met ▷ (
+      None                   ↦ decoder;
+      Some (agent, newcomer) ↦ say (decoder {sessions}) [Shown (Item {
+          key = agent,
+          parent = agent_of decoder.sessions newcomer.parent,
+          status = Running,
+          kind = worker newcomer.name (newcomer.title ▷ (Some title ↦ title; None ↦ "")) None
+              False})]))
+      when is_introduction notice
+  decoder, _, _             ↦ decoder
+
+is_introduction : Notice → Bool
+  StepBegan _  ↦ True
+  GoalMoved _  ↦ True
+  GoalUnread   ↦ True
+  _            ↦ False
+
+worker : Maybe Text × Text × Maybe Text × Bool → Kind
+  name, description, prompt, is_background ↦ Agent {
+      name,
+      description = Inline description,
+      prompt = some_content prompt,
+      agent_id = None,
+      context_used = None,
+      model = None,
+      is_background,
+      result = None}
+
+some_content : Maybe Text → Maybe Content
+  Some words  ↦ Some (Inline words)
+  None        ↦ None
+
+farewelled : Decoder × Text × Notice → Decoder
+  decoder, session, notice ↦ end_of notice ▷ (
+      None        ↦ decoder;
+      Some status ↦ without_unclaimed decoder.sessions session ▷ (sessions, agent ↦
+          say (decoder {sessions}) (agent ▷ (Some key ↦ [Settled key status]; None ↦ []))))
+
+end_of : Notice → Maybe Status
+  ExecutionEnded status  ↦ Some status
+  ExecutionFailed _      ↦ Some Failed
+  _                      ↦ None
+
+noticed : Decoder × Text × Text × Notice → Decoder
+  decoder, id, session, notice ↦ notice ▷ (
+      GoalMoved goal                     ↦ goal_moved
+          (decoder.awaited_goal = Some goal ∧ is_root decoder.sessions session ▷ (
+              True  ↦ decoder {awaited_goal = None};
+              False ↦ decoder))
+          session goal;
+      Enqueued message report            ↦
+          (report ▷ (Some report ↦ reported decoder report; None ↦ decoder)) ▷ (decoder ↦
+              of_root decoder session (decoder ↦ message ▷ (
+                  Some message ↦ decoder {inbox = enqueued decoder.inbox message};
+                  None         ↦ decoder)));
+      ExecutionFailed fault              ↦ execution_failed decoder id session fault;
+      StepBegan model                    ↦ of_root decoder session (decoder ↦
+              with_model decoder model)
+          ▷ (decoder ↦ decoder {texts = maps.drop decoder.texts session});
+      StepEnded tokens is_final          ↦ texts_settled
+          (counted decoder (is_root decoder.sessions session) tokens) session is_final;
+      StepFailed message                 ↦ texts_settled decoder session False ▷ (decoder ↦
+          message ▷ (
+              Some words ↦ with_problem (decoder {step_error = message}) id session Api words;
+              None       ↦ decoder));
+      TextBegan key                      ↦ say (decoder {writing = sets.put decoder.writing key}) [Shown
+          (Item {
+              key,
+              parent = agent_of decoder.sessions session,
+              status = Running,
+              kind = Message {text = "", phase = Commentary}})];
+      TextGrew key words                 ↦ say decoder [Live (Words key) words True];
+      TextEnded _ None                   ↦
+          failed_with (with_problem decoder id session Api bodiless) session bodiless;
+      TextEnded None _                   ↦ decoder;
+      TextEnded (Some key) (Some words)  ↦ say
+          (decoder {
+              writing = sets.drop decoder.writing key,
+              texts = maps.put decoder.texts session (texts_of decoder session ⧺ [(key, words)])})
+          [Live (Words key) words False];
+      ToolNamed call name                ↦ items.is_past decoder.items call ▷ (
+          True  ↦ decoder;
+          False ↦ decoder {names = maps.put decoder.names call name});
+      ToolCalled call input              ↦ items.is_past decoder.items call ▷ (
+          True  ↦ decoder;
+          False ↦ maps.find decoder.names call ▷ (
+              Some name ↦ tool_called decoder session call name input;
+              None      ↦ decoder));
+      ToolMoved call child               ↦ items.found decoder.items call ▷ (
+          Some (items.Tracked {kind = Agent _ _ _ _ _ _ _ _}) ↦
+              decoder {sessions = claimed decoder.sessions child call};
+          _ ↦ decoder);
+      ToolEnded call ran                 ↦ tool_ended
+          (decoder {names = maps.drop decoder.names call, awaited = sets.drop decoder.awaited call})
+          call ran;
+      CompactionBegan                    ↦
+          native_compaction (with_running decoder session True) session;
+      CompactionEnded status             ↦ compaction_ended decoder session status;
+      PermissionAsked request key action resources ↦
+          permission_asked decoder session request key action resources;
+      PermissionSettled request decision ↦ find_first (maps.entries decoder.asks) (_, pending ↦
+              pending ▷ (Permission _ asked ↦ asked = request; Form _ _ _ ↦ False))
+          ▷ (Some (key, _) ↦ answered_within decoder key (Decided decision); None ↦ decoder);
+      GoalUnread                         ↦ decoder;
+      Ignored                            ↦ decoder;
+      _ ↦ of_root decoder session (decoder ↦ root_noticed decoder notice))
+
+bodiless = "OpenCode completed a text without its required final body"
+
+of_root : Decoder × Text × (Decoder → Decoder) → Decoder
+  decoder, session, change  ↦ change decoder   when is_root decoder.sessions session
+  decoder, _, _             ↦ decoder
+
+root_noticed : Decoder × Notice → Decoder
+  decoder, notice ↦ notice ▷ (
+      Renamed title            ↦ title = "" ∨ decoder.title = Some title ▷ (
+          True  ↦ decoder;
+          False ↦ say (decoder {title = Some title}) [Title title]);
+      Delivered message        ↦
+          delivered decoder.inbox message ▷ (inbox, begun ↦ prompt_heard (decoder {inbox}) begun);
+      ExecutionBegan           ↦ decoder {is_open = True, step_error = None};
+      ExecutionEnded _         ↦ closed decoder;
+      ReasoningBegan           ↦ say decoder [Live Reasoning "" False];
+      ReasoningGrew words      ↦ say decoder [Live Reasoning words True];
+      Retrying attempt message ↦ say decoder [Live StatusLine
+          ("Retrying (attempt " ⧺ decimal attempt ⧺ "): " ⧺ message) False];
+      _                        ↦ decoder)
+
+closed : Decoder → Decoder
+  decoder ↦ decoder {is_open = False, reply = turn_ended decoder.reply}
+
+with_model : Decoder × Maybe Text → Decoder
+  decoder, Some model  ↦ say (decoder {model = Some model}) [Model model]
+      when decoder.model ≠ Some model
+  decoder, _           ↦ decoder
+
+with_problem : Decoder × Text × Text × ErrorKind × Text → Decoder
+  decoder, id, session, problem, message ↦
+      say decoder [problem_item ("error:" ⧺ id) (agent_of decoder.sessions session) problem message]
+
+problem_item : Text × Maybe Text × ErrorKind × Text → Event
+  key, parent, problem, message ↦ Shown (Item {
+      key,
+      parent,
+      status = Done,
+      kind = Problem {problem, message, is_retryable = False}})
+
+failed_with : Decoder × Text × Text → Decoder
+  decoder, session, message ↦
+      of_root decoder session (decoder ↦ decoder {failing = Some (Failing {message, retry = None})})
+
+execution_failed : Decoder × Text × Text × Fault → Decoder
+  decoder, id, session, fault ↦ (decoder.step_error = Some fault.message ▷ (
+          True  ↦ decoder;
+          False ↦ with_problem decoder id session Api fault.message))
+      ▷ (decoder ↦ of_root (decoder {step_error = None}) session (decoder ↦ (closed decoder) {
+          failing = Some (fault.is_over_limit ▷ (
+              True  ↦ OverLimit fault.message;
+              False ↦ Failing {message = fault.message, retry = fault.retry}))}))
+
+texts_of : Decoder × Text → List (Text × Text)
+  decoder, session ↦ maps.find decoder.texts session ▷ (Some texts ↦ texts; None ↦ [])
+
+texts_settled : Decoder × Text × Bool → Decoder
+  decoder, session, is_final ↦ say (decoder {texts = maps.drop decoder.texts session})
+      (message_items (agent_of decoder.sessions session) (texts_of decoder session) is_final)
+
+message_items : Maybe Text × List (Text × Text) × Bool → List Event
+  _, [], _                               ↦ []
+  parent, (key, words) ∷ more, is_final  ↦ Shown (Item {
+          key,
+          parent,
+          status = Done,
+          kind = Message {
+              text = words,
+              phase = is_final ∧ more = [] ▷ (True ↦ Final; False ↦ Commentary)}})
+      ∷ message_items parent more is_final
+
+counted : Decoder × Bool × Tokens → Decoder
+  decoder, is_root, tokens ↦ say (decoder {usage}) [Used usage]
+      where before = decoder.usage,
+            usage  = before {
+                input = before.input + tokens.input,
+                output = before.output + tokens.output,
+                reasoning = before.reasoning + tokens.reasoning,
+                cache_read = before.cache_read + tokens.cache_read,
+                cache_write =
+                    Some ((before.cache_write ▷ (Some n ↦ n; None ↦ 0)) + tokens.cache_write),
+                cost = tokens.cost ▷ (
+                    Some cost ↦ Some ((before.cost ▷ (Some paid ↦ paid; None ↦ 0.0)) + cost);
+                    None      ↦ before.cost),
+                context_used = is_root ▷ (
+                    True  ↦ Some (tokens.input + tokens.cache_read + tokens.cache_write);
+                    False ↦ before.context_used)}
+
+with_items : Decoder × (items.Items × List Event) → Decoder
+  decoder, (changed, events) ↦ say (decoder {items = changed}) (map events (event ↦ event ▷ (
+      Shown item ↦ Shown
+          (item {
+              parent = item.parent ▷ (
+                  Some session ↦ agent_of decoder.sessions session;
+                  None         ↦ None)});
+      _          ↦ event)))
+
+tool_called : Decoder × Text × Text × Text × Json → Decoder
+  decoder, session, call, name, input ↦ name ▷ (
+      "question" ↦ decoder;
+      "subagent" ↦ kept_as
+          (worker (filled input "agent")
+              (filled input "description" ▷ (Some words ↦ words; None ↦ "")) (filled input "prompt")
+              (json.is_true input "background"));
+      _          ↦ tool_in name input ▷ (
+          tool  ↦ kept_as (Use {
+              tool,
+              title = filled input "description",
+              output = None,
+              exit_code = None,
+              approval = known ▷ (
+                  Some (items.Tracked {kind = Use _ _ _ _ approval}) ↦ approval;
+                  _ ↦ None)});
+          ✗ why ↦ say decoder [problem_item ("invalid-tool:" ⧺ call)
+              (agent_of decoder.sessions session) Execution why]))
+      where known   = items.found decoder.items call,
+            kept_as = (kind ↦
+                with_items decoder
+                    (items.renewed decoder.items call (Some session)
+                        (known ▷ (Some before ↦ before.status; None ↦ Running)) kind))
+
+tool_ended : Decoder × Text × Ran → Decoder
+  decoder, call, ran ↦ items.found decoder.items call ▷ (
+      Some known ↦ known.kind ▷ (
+          Agent _ _ _ _ _ _ _ _ ↦ ran.left_child ▷ (
+              Some child ↦ with_known
+                  (decoder {
+                      sessions = claimed decoder.sessions child call,
+                      children = maps.put decoder.children child call})
+                  call (known {status = Running, kind = with_worker known.kind True None});
+              None       ↦ with_known decoder call
+                  (known {
+                      status = ending ran (decoder.is_cancelled ∨ ran.is_aborted) False,
+                      kind = with_worker known.kind False (Some ran.words)}));
+          Use _ _ _ _ _         ↦ use_ended decoder call known ran;
+          _                     ↦ decoder);
+      None       ↦ decoder)
+
+with_known : Decoder × Text × items.Tracked → Decoder
+  decoder, call, next ↦ with_items decoder (items.altered decoder.items call (_ ↦ Some next))
+
+with_worker : Kind × Bool × Maybe (Maybe Text) → Kind
+  Agent name description prompt agent_id context_used model is_background result, is_left, words  ↦
+      Agent {
+          name,
+          description,
+          prompt,
+          agent_id,
+          context_used,
+          model,
+          is_background = is_background ∨ is_left,
+          result = words ▷ (
+              Some (Some words) ↦ Some (Inline (without_marker words));
+              Some None         ↦ None;
+              None              ↦ result)}
+  kind, _, _  ↦ kind
+
+ending : Ran × Bool × Bool → Status
+  ran, is_cancelled, is_denied ↦ (ran.is_success, is_denied, is_cancelled) ▷ (
+      (True, _, _)          ↦ Done;
+      (False, True, _)      ↦ Declined;
+      (False, False, True)  ↦ Cancelled;
+      (False, False, False) ↦ Failed)
+
+use_ended : Decoder × Text × items.Tracked × Ran → Decoder
+  decoder, call, known, ran ↦ known.kind ▷ (
+      Use tool title _ _ approval ↦ edited tool ran ▷ (
+          ✗ why ↦ with_known (say decoder [problem_item ("edit-error:" ⧺ call) None Execution why])
+              call
+              (known {
+                  status = Failed,
+                  kind = Use {
+                      tool,
+                      title,
+                      output = shown_output ran.words,
+                      exit_code = ran.exit_code,
+                      approval}});
+          tool  ↦ (tool, ran.left_shell) ▷ (
+              (Shell command cwd _ is_watch, Some shell) ↦ with_known
+                  (decoder {shells = maps.put decoder.shells shell call}) call
+                  (known {
+                      status = Running,
+                      kind = Use {
+                          tool = Shell {command, cwd, is_background = True, is_watch},
+                          title,
+                          output = shown_output ran.words,
+                          exit_code = ran.exit_code,
+                          approval}});
+              _ ↦ with_known decoder call
+                  (known {
+                      status =
+                          ending ran (decoder.is_cancelled ∨ ran.is_aborted) (is_denied approval),
+                      kind = Use {
+                          tool,
+                          title,
+                          output = shown_output ran.words,
+                          exit_code = ran.exit_code,
+                          approval}})));
+      _                           ↦ decoder)
+
+edited : Tool × Ran → Tool ✗ Text
+  Edit changes, ran  ↦ Edit (with_files changes ran.files ran.is_overwrite)
+  tool, _            ↦ tool
+
+shown_output : Maybe Text → Maybe Content
+  Some ""  ↦ None
+  words    ↦ some_content words
+
+is_denied : Maybe Approval → Bool
+  Some (Approval {decision = Some decision})  ↦ ¬ allows decision
+  _  ↦ False
+
+allows : Decision → Bool
+  decision ↦ decision = AllowOnce ∨ decision = AllowAlways
+
+reported : Decoder × Report → Decoder
+  decoder, ShellReport shell status exit_code words  ↦ maps.find decoder.shells shell ▷ (
+      Some call ↦
+          tool_over (decoder {shells = maps.drop decoder.shells shell}) call status exit_code words;
+      None      ↦ decoder)
+  decoder, ChildReport child status words            ↦ maps.find decoder.children child ▷ (
+      Some call ↦
+          child_over (decoder {children = maps.drop decoder.children child}) call status words;
+      None      ↦ decoder)
+
+tool_over : Decoder × Text × Maybe Status × Maybe ℤ × Maybe Text → Decoder
+  decoder, call, status, exit_code, words ↦ with_items decoder
+      (items.altered decoder.items call (known ↦
+          Some
+              (known {
+                  status = status ▷ (Some next ↦ next; None ↦ known.status),
+                  kind = known.kind ▷ (
+                      Use tool title output before approval ↦ Use {
+                          tool,
+                          title,
+                          output = words ▷ (Some words ↦ Some (Inline words); None ↦ output),
+                          exit_code = exit_code ▷ (Some code ↦ Some code; None ↦ before),
+                          approval};
+                      kind ↦ kind)})))
+
+child_over : Decoder × Text × Maybe Status × Maybe Text → Decoder
+  decoder, call, status, words ↦ with_items decoder
+      (items.altered decoder.items call (known ↦
+          Some
+              (known {
+                  status = status ▷ (Some next ↦ next; None ↦ known.status),
+                  kind = with_worker known.kind False (words ▷ (
+                      Some words ↦ Some (Some words);
+                      None       ↦ None))})))
+
+native_compaction : Decoder × Text → Decoder
+  decoder, session ↦ sets.has decoder.compaction.requested session ▷ (
+      True  ↦ decoder {
+          compaction =
+              decoder.compaction {requested = sets.drop decoder.compaction.requested session}};
+      False ↦ compaction_began decoder session)
+
+permission_asked : Decoder × Text × Text × Text × Text × List Text → Decoder
+  decoder, session, request, key, action, resources ↦ items.is_past decoder.items key ▷ (
+      True  ↦ decoder;
+      False ↦ (items.has decoder.items key ▷ (
+              True  ↦ items.altered decoder.items key (known ↦
+                  Some (known {status = AwaitingUser, kind = with_approval known.kind approval}));
+              False ↦ items.renewed decoder.items key (Some session) AwaitingUser (Use {
+                  tool = wanted_tool action resources,
+                  title = None,
+                  output = None,
+                  exit_code = None,
+                  approval = Some approval})))
+          ▷ (change ↦
+              with_items
+                  (decoder {asks = maps.put decoder.asks key (Permission {session, request})})
+                  change))
+      where approval = Approval {
+                request = request_for action resources,
+                reason = None,
+                options = [AllowOnce, AllowAlways, DenyOnce],
+                decision = None}
+
+request_for : Text × List Text → Request
+  "shell", resources  ↦ RunCommand (Inline (join resources "\n")) None
+  "edit", _           ↦ ChangeFile
+  "write", _          ↦ ChangeFile
+  action, resources   ↦ Act (Inline (trimmed (action ⧺ " " ⧺ join resources ", ")))
+
+wanted_tool : Text × List Text → Tool
+  action, resources ↦ tool_in action
+          (Obj [
+              ("command", Str (join resources "\n")),
+              ("path", resources ▷ (path ∷ _ ↦ Str path; [] ↦ Null))])
+      ▷ (✗ _ ↦ Other {
+          name = action,
+          input = Some
+              (Inline (json.written (Obj [("resources", Arr (map resources (each ↦ Str each)))])))})
+
+with_approval : Kind × Approval → Kind
+  Use tool title output exit_code _, approval  ↦ Use {
+      tool,
+      title,
+      output,
+      exit_code,
+      approval = Some approval}
+  kind, _  ↦ kind
+
+form_asked : Decoder × Text × Text × Text × Text × Maybe (List (Question × forms.Field)) → Decoder
+  decoder, id, session, form, key, asked ↦ items.is_past decoder.items key ▷ (
+      True  ↦ decoder;
+      False ↦ asked ▷ (
+          None      ↦ failed_with (with_problem decoder id session Execution unshowable) session
+                  unshowable
+              ▷ (decoder ↦ of_root decoder session (decoder ↦ decoder {is_open = False}));
+          Some rows ↦ with_items
+              (decoder {
+                  asks = maps.put decoder.asks key
+                      (Form {session, form, fields = map rows (_, field ↦ field)})})
+              (items.renewed decoder.items key (Some session) AwaitingUser
+                  (Asked {
+                      is_blocking = True,
+                      questions = Rows (map rows (question, _ ↦ question)),
+                      answers = None}))))
+
+unshowable = "OpenCode asked a form Artisan can't show"
+
+form_settled : Decoder × Text × Json → Decoder
+  decoder, form, answers ↦ first (flat_map (maps.entries decoder.asks) (key, pending ↦ pending ▷ (
+          Form _ asked fields ↦ [(key, fields)] when asked = form;
+          _                   ↦ [])))
+      ▷ (
+          Some (key, fields) ↦ answered_within decoder key
+              (Told (map fields (field ↦ recorded_answer (json.at answers field.key))));
+          None               ↦ decoder)
+
+recorded_answer : Json → Maybe Answer
+  Null       ↦ None
+  Str words  ↦ Some (Typed words)
+  Arr rows   ↦ Some (Typed (join (flat_map rows (row ↦ row ▷ (Str words ↦ [words]; _ ↦ []))) ", "))
+  value      ↦ Some (Typed (json.written value))
+
+answered_within : Decoder × Text × Given → Decoder
+  decoder, key, chosen ↦ replied decoder key chosen ▷ (decoder, answered ↦ answered ▷ (
+      Replied _ events ↦ say decoder events;
+      _                ↦ decoder))
+
+answer : Decoder × Text × Given → Decoder × Answered
+  decoder, key, chosen ↦ replied decoder key chosen ▷ (decoder, answered ↦ answered ▷ (
+      Replied reply events ↦ (tidied (say decoder events)
+          ▷ taken
+          ▷ (decoder, events ↦ (decoder, Replied reply events)));
+      _                    ↦ (decoder, answered)))
+
+replied : Decoder × Text × Given → Decoder × Answered
+  decoder, key, chosen ↦ (maps.find decoder.asks key, chosen) ▷ (
+      (Some (Permission session request), Decided decision) ↦
+          permitted decoder key session request decision;
+      (Some (Form session form fields), Told answers)       ↦ items.found decoder.items key ▷ (
+          Some (items.Tracked {kind = Asked _ questions _}) ↦
+              forms.form_answer questions fields answers ▷ (
+                  body  ↦ form_told decoder key session form answers body;
+                  ✗ why ↦ (decoder, Invalid (invalid_answer key why)));
+          _ ↦ (decoder, Unexpected));
+      _ ↦ (decoder, Unexpected))
+
+permitted : Decoder × Text × Text × Text × Decision → Decoder × Answered
+  decoder, key, session, request, decision ↦ settled_with decoder key
+      (known ↦ known {
+          status = allows decision ▷ (True ↦ Running; False ↦ Declined),
+          kind = known.kind ▷ (
+              Use _ _ _ _ (Some approval) ↦
+                  with_approval known.kind (approval {decision = Some decision});
+              kind                        ↦ kind)})
+      (¬ allows decision)
+      (Reply {
+          method = Post,
+          path = "/api/session/" ⧺ session ⧺ "/permission/" ⧺ request ⧺ "/reply",
+          body = Some
+              (Obj [(
+                  "decision",
+                  Str (decision ▷ (AllowOnce ↦ "once"; AllowAlways ↦ "always"; _ ↦ "reject")))])})
+
+form_told : Decoder × Text × Text × Text × List (Maybe Answer) × Json → Decoder × Answered
+  decoder, key, session, form, answers, body ↦ settled_with decoder key
+      (known ↦ known {
+          status = is_skipped ▷ (True ↦ Declined; False ↦ Done),
+          kind = known.kind ▷ (
+              Asked is_blocking questions _ ↦
+                  Asked {is_blocking, questions, answers = Some (Rows answers)};
+              kind                          ↦ kind)})
+      (form ≠ key)
+      (is_skipped ▷ (
+          True  ↦ Reply {method = Delete, path, body = None};
+          False ↦
+              Reply {method = Post, path = path ⧺ "/reply", body = Some (Obj [("answer", body)])}))
+      where is_skipped = every answers (answer ↦ answer = None),
+            path       = "/api/session/" ⧺ session ⧺ "/form/" ⧺ form
+
+settled_with : Decoder × Text × (items.Tracked → items.Tracked) × Bool × Reply → Decoder × Answered
+  decoder, key, change, is_awaited, reply ↦ with_items
+          (decoder {
+              said = [],
+              asks = maps.drop decoder.asks key,
+              awaited = is_awaited ▷ (
+                  True  ↦ sets.put decoder.awaited key;
+                  False ↦ decoder.awaited)})
+          (items.altered decoder.items key (known ↦ Some (change known)))
+      ▷ (later ↦ (later {said = decoder.said}, Replied reply later.said))
+
+law message_items
+  ∀ texts : List (Text × Text), is_final : Bool.
+      map (message_items None texts is_final) phase_in ▷ (phases ↦
+          #phases = #texts
+              ∧ count phases (phase ↦ phase = Some Final) = (is_final ∧ texts ≠ [] ▷ (
+                  True  ↦ 1;
+                  False ↦ 0))
+              ∧ (is_final ∧ texts ≠ [] ▷ (True ↦ last phases = Some (Some Final); False ↦ True)))
+
+phase_in : Event → Maybe Phase
+  Shown (Item {kind = Message _ phase})  ↦ Some phase
+  _  ↦ None
+
+law about_run
+  ∀ story : List (0‥18). about_run [0, 1] story = []
+  ∀ story : List (0‥18). about_run [0, 2, 4] story = []
+
+about_run : List (0‥18) × List (0‥18) → List Text
+  before, story ↦ fold story (after before, []) ((decoder, said), act ↦
+          acted decoder act ▷ (decoder, events ↦ (decoder, said ⧺ flat_map events key_of)))
+      ▷ (_, said ↦ keep said (key ↦ key = "run"))
+
+key_of : Event → List Text
+  Shown item     ↦ [item.key]
+  Settled key _  ↦ [key]
+  _              ↦ []
+
+law waits_in
+  ∀ story : List (0‥18). waits_in story ▷ (waits ↦
+      waits = map (numbered waits) (at, _ ↦ at mod 2 = 0)
+          ∧ (last waits = Some True)
+              = (after story ▷ (decoder ↦
+                  ¬ is_open decoder ∧ has_background decoder ∧ ¬ is_over decoder)))
+      when ¬ any story (act ↦ act = 17)
+
+waits_in : List (0‥18) → List Bool
+  story ↦ flat_map (said_in story) (event ↦ event ▷ (
+      Live StatusLine words _ ↦ [words ≠ ""];
+      _                       ↦ []))
+
+law standing
+  ∀ story : List (0‥18). standing story ▷ (idle, parks, open, over ↦
+      ¬ (idle ∧ parks) ∧ ¬ (open ∧ (idle ∨ parks)) ∧ ¬ (over ∧ parks))
+
+standing : List (0‥18) → Bool × Bool × Bool × Bool
+  story ↦ after story ▷ (decoder ↦
+      (is_idle decoder, should_park decoder, is_open decoder, is_over decoder))
+
+law finish
+  ∀ story : List (0‥18). finish (after story) ▷ (ended, events ↦
+      every events (event ↦ event ▷ (Settled _ Cancelled ↦ True; _ ↦ False))
+          ∧ every (live_keys (after story)) (key ↦ any (flat_map events key_of) (told ↦ told = key))
+          ∧ count (flat_map events key_of) (key ↦ key = "text/0")
+              = (last (keep story (act ↦ act = 12 ∨ act = 13)) = Some 12 ▷ (True ↦ 1; False ↦ 0))
+          ∧ flat_map (finish ended ▷ (_, again ↦ again)) key_of = live_keys (after story))
+
+law requests_answered
+  ∀ story : List (0‥18).
+      requests_answered story ≤ count story (act ↦ act = 7) + count story (act ↦ act = 9)
+  ∀ story : List (0‥18). requests_answered (story ⧺ [9, 10, 10]) = requests_answered story + 1
+
+requests_answered : List (0‥18) → ℤ
+  story ↦ fold story (begun, 0) ((decoder, count), act ↦ act ▷ (
+          10 ↦ answer decoder "ask" (Told [None]) ▷ (decoder, answered ↦ (
+              decoder,
+              count + (answered ▷ (Replied _ _ ↦ 1; _ ↦ 0))));
+          _  ↦ acted decoder act ▷ (decoder, _ ↦ (decoder, count))))
+      ▷ (_, count ↦ count)
+
+law counted_all
+  ∀ rows : List (Bool × Tokens). counted_all rows ▷ (usage ↦
+      usage.input = sum (map rows (_, tokens ↦ tokens.input))
+          ∧ usage.output = sum (map rows (_, tokens ↦ tokens.output))
+          ∧ usage.reasoning = sum (map rows (_, tokens ↦ tokens.reasoning))
+          ∧ usage.cache_read = sum (map rows (_, tokens ↦ tokens.cache_read))
+          ∧ usage.cache_write = (is_empty rows ▷ (
+              True  ↦ None;
+              False ↦ Some (sum (map rows (_, tokens ↦ tokens.cache_write)))))
+          ∧ is_priced usage.cost = any rows (_, tokens ↦ is_priced tokens.cost)
+          ∧ usage.context_used = (last (keep rows (is_root, _ ↦ is_root)) ▷ (
+              Some (_, tokens) ↦ Some (tokens.input + tokens.cache_read + tokens.cache_write);
+              None             ↦ None)))
+
+is_priced : Maybe F64 → Bool
+  Some _  ↦ True
+  None    ↦ False
+
+counted_all : List (Bool × Tokens) → Usage
+  rows ↦ (fold rows begun (decoder, (is_root, tokens) ↦ counted decoder is_root tokens)).usage
+
+begun : Decoder = follow_root fresh "root"
+
+after : List (0‥18) → Decoder
+  story ↦ played story ▷ (decoder, _ ↦ decoder)
+
+said_in : List (0‥18) → List Event
+  story ↦ played story ▷ (_, said ↦ said)
+
+played : List (0‥18) → Decoder × List Event
+  story ↦ fold story (begun, []) ((decoder, before), act ↦
+      acted decoder act ▷ (decoder, events ↦ (decoder, before ⧺ events)))
+
+acted : Decoder × 0‥18 → Decoder × List Event
+  decoder, 0    ↦ heed (heed decoder (in_root (ToolNamed "run" "shell")) ▷ (named, _ ↦ named))
+      (in_root (ToolCalled "run" (Obj [("command", Str "ls")])))
+  decoder, 17   ↦ prompt_sent decoder "message" (Some "steer")
+  decoder, act  ↦ heed decoder (frame_of act)
+
+frame_of : ℤ → Frame
+  1   ↦ in_root (ToolEnded "run" (ran None))
+  2   ↦ in_root (ToolEnded "run" (ran (Some "shell")))
+  3   ↦ to_all (ShellExited {shell = "shell", status = Done, exit_code = Some 0})
+  4   ↦ in_root
+      (Enqueued {
+          message = Some "report",
+          report = Some (ShellReport {
+              shell = "shell",
+              status = Some Done,
+              exit_code = Some 0,
+              words = Some "ok"})})
+  5   ↦ in_root ExecutionBegan
+  6   ↦ in_root (ExecutionEnded Done)
+  7   ↦ in_root (PermissionAsked {
+      request = "permission",
+      key = "run",
+      action = "shell",
+      resources = ["ls"]})
+  8   ↦ in_root (PermissionSettled "permission" AllowOnce)
+  9   ↦ to_all (FormAsked {
+      session = "root",
+      form = "ask",
+      key = "ask",
+      fields = Arr [Obj [("key", Str "a"), ("type", Str "string")]]})
+  10  ↦ to_all (FormSettled {form = "ask", answers = Null})
+  11  ↦ in_root (ExecutionFailed (Fault {message = "no", is_over_limit = False, retry = None}))
+  12  ↦ in_root (TextBegan "text/0")
+  13  ↦ in_root (TextEnded (Some "text/0") (Some "hi"))
+  14  ↦ in_root (StepFailed None)
+  15  ↦ in_root CompactionBegan
+  16  ↦ in_root (CompactionEnded Done)
+  18  ↦ in_root (Delivered "message")
+  _   ↦ to_all Skipped
+
+in_root : Notice → Frame
+  notice ↦ to_all (InSession "root" notice)
+
+to_all : Heard → Frame
+  heard ↦ Frame {id = "event", heard}
+
+ran : Maybe Text → Ran
+  left_shell ↦ Ran {
+      is_success = True,
+      is_aborted = False,
+      words = Some "ok",
+      exit_code = Some 0,
+      files = None,
+      is_overwrite = False,
+      left_shell,
+      left_child = None}

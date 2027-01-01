@@ -1,0 +1,77 @@
+gives Sessions, Newcomer ⊎, no_sessions, followed, root_of, is_root, is_known, agent_of, joined,
+    claimed, introduced, without_unclaimed
+
+use std/data/list (drop_while, first)
+use std/data/map as maps
+
+Sessions = Sessions {
+    root : Maybe Text,
+    agents : maps.Map Text (Maybe Text),
+    newcomers : maps.Map Text Newcomer,
+    unclaimed : maps.Map Text Text}
+
+Newcomer = Newcomer {parent : Text, name : Maybe Text, title : Maybe Text}
+
+no_sessions = Sessions {
+    root = None,
+    agents = maps.empty,
+    newcomers = maps.empty,
+    unclaimed = maps.empty}
+
+followed : Sessions × Text → Sessions
+  known, session ↦ known {root = Some session, agents = maps.put known.agents session None}
+
+root_of : Sessions → Maybe Text
+  known ↦ known.root
+
+is_root : Sessions × Text → Bool
+  known, session ↦ known.root = Some session
+
+is_known : Sessions × Text → Bool
+  known, session ↦ maps.has known.agents session
+
+agent_of : Sessions × Text → Maybe Text
+  known, session ↦ maps.find known.agents session ▷ (Some agent ↦ agent; None ↦ None)
+
+joined : Sessions × Text × Newcomer → Sessions
+  known, session, newcomer  ↦ known {
+      agents = maps.put known.agents session None,
+      newcomers = maps.put known.newcomers session newcomer}
+      when ¬ is_known known session ∧ is_known known newcomer.parent
+  known, _, _               ↦ known
+
+claimed : Sessions × Text × Text → Sessions
+  known, session, agent ↦ known {
+      agents = maps.put known.agents session (Some agent),
+      newcomers = maps.drop known.newcomers session}
+
+introduced : Sessions × Text → Sessions × Maybe (Text × Newcomer)
+  known, session ↦ maps.find known.newcomers session ▷ (
+      Some newcomer ↦ (
+          (claimed known session agent) {unclaimed = maps.put known.unclaimed session agent},
+          Some (agent, newcomer))
+          where agent = "agent:" ⧺ session;
+      None          ↦ (known, None))
+
+without_unclaimed : Sessions × Text → Sessions × Maybe Text
+  known, session ↦
+      (known {unclaimed = maps.drop known.unclaimed session}, maps.find known.unclaimed session)
+
+law introductions
+  ∀ story : List (0‥3).
+      introductions story = (drop_while (keep story (act ↦ act ≠ 3)) (act ↦ act = 1) ▷ (
+          0 ∷ rest ↦ first (keep rest (act ↦ act ≠ 0)) = Some 1 ▷ (True ↦ 1; False ↦ 0);
+          _        ↦ 0))
+
+introductions : List (0‥3) → ℤ
+  story ↦ fold story (followed no_sessions "root", 0) ((known, count), act ↦ act ▷ (
+          0 ↦ (joined known "child" (newcomer_of "root"), count);
+          1 ↦ introduced known "child" ▷ (known, said ↦ (
+              known,
+              said = None ▷ (True ↦ count; False ↦ count + 1)));
+          2 ↦ (claimed known "child" "call", count);
+          _ ↦ (joined known "other" (newcomer_of "stranger"), count)))
+      ▷ (_, count ↦ count)
+
+newcomer_of : Text → Newcomer
+  parent ↦ Newcomer {parent, name = None, title = None}

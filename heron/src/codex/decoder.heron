@@ -9,7 +9,7 @@ use codex/asks as asks
 use codex/citations (Citations, cited, no_citations)
 use codex/crew
 use codex/frame
-use codex/items as items
+use items as items
 use codex/requests
 use codex/seen
 use content
