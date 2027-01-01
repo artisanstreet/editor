@@ -128,13 +128,14 @@ pub(crate) fn composer_card(
     let measurement = parts.measurement;
     let owner = workspace.composer.as_ref().ok_or(BuildError::NoComposer)?;
     let host = composer_host(owner, core)?;
+    let now = core.clock().now();
     let placeholder = {
         let composer = owner.controller.borrow();
         let question = workspace
             .conversation
             .question_pages
             .current_question(&composer.questionnaire);
-        composer.placeholder(host, question, crate::composer::view::by_touch(theme))
+        owner.placeholder(theme, host, question, now)
     };
     let card = if let Some(history) = workspace.history_footer(core, host, theme) {
         history
@@ -148,7 +149,7 @@ pub(crate) fn composer_card(
             parts.attachments,
             None,
             None,
-            core.clock().now(),
+            now,
         )
     };
     let measure = aqua_ui::element::Canvas::new()

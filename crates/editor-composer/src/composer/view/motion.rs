@@ -21,6 +21,33 @@ impl ComposerOwner {
                 .feedback_elapsed(web_time::Instant::now())
     }
 
+    pub fn placeholder(
+        &self,
+        theme: &ArtisanTheme,
+        host: &editor_core::HostData,
+        question: Option<&artisan_api::Question>,
+        now: web_time::Instant,
+    ) -> &'static str {
+        let controller = self.controller.borrow();
+        let hint = self
+            .steer_hint
+            .get()
+            .observe(controller.live_steer(host), now);
+        self.steer_hint.set(hint);
+        controller.placeholder(host, question, super::by_touch(theme), hint.shown())
+    }
+
+    pub fn settle_placeholder(&self, now: web_time::Instant) -> bool {
+        let hint = self.steer_hint.get();
+        let settled = hint.settle(now);
+        self.steer_hint.set(settled);
+        settled != hint
+    }
+
+    pub fn placeholder_deadline(&self) -> Option<web_time::Instant> {
+        self.steer_hint.get().deadline()
+    }
+
     pub fn advance_model_menu(&self, app: &mut aqua::UiApp, now: web_time::Instant) -> ModelUpdate {
         use super::super::model_list::ListUpdate;
         let mut controller = self.controller.borrow_mut();

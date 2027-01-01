@@ -575,6 +575,7 @@ impl<V: SectionViews> ShellApplication<V> {
             for deadline in [
                 owner.tooltip_deadline(),
                 owner.attachment_waiting_deadline(now),
+                owner.placeholder_deadline(),
             ]
             .into_iter()
             .flatten()
@@ -628,8 +629,10 @@ impl<V: SectionViews> ShellApplication<V> {
             .and_then(|workspace| workspace.composer.as_ref())
         {
             use crate::composer::view::ModelUpdate;
+            let now = self.shell.core.clock().now();
             causes.note(Cause::ComposerStrip, owner.needs_card_refresh());
-            match owner.advance_model_menu(self.ui.ui_mut(), self.shell.core.clock().now()) {
+            causes.note(Cause::ComposerStrip, owner.settle_placeholder(now));
+            match owner.advance_model_menu(self.ui.ui_mut(), now) {
                 ModelUpdate::Unchanged => {}
                 ModelUpdate::Repaint => ctx.request_frame(id, FrameReason::ANIMATION),
                 ModelUpdate::Rebuild => {

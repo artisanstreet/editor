@@ -1862,6 +1862,7 @@ impl Composer {
         host: &HostData,
         question: Option<&artisan_api::Question>,
         by_touch: bool,
+        steer: Steer,
     ) -> &'static str {
         match (&self.target, self.questionnaire.writing_answer(), question) {
             (_, true, None) => "Loading question…",
@@ -1871,7 +1872,7 @@ impl Composer {
             (_, true, Some(_)) => "Pick an answer above, or type your own",
             (_, false, _) if host.switch(editor_core::HostSwitch::Daemon) => "Send a message",
             (ComposerTarget::NewThread { .. }, false, _) => "What should we work on?",
-            (ComposerTarget::Thread { thread, .. }, false, _) if host.steer_interrupts(thread) => {
+            (ComposerTarget::Thread { .. }, false, _) if steer == Steer::Interrupt => {
                 "Interrupt and steer"
             }
             (ComposerTarget::Thread { thread, .. }, false, _)
@@ -1883,6 +1884,19 @@ impl Composer {
                 "Steer the run"
             }
             (ComposerTarget::Thread { .. }, false, _) => "Reply",
+        }
+    }
+
+    pub(crate) fn live_steer(&self, host: &HostData) -> Option<Steer> {
+        match &self.target {
+            ComposerTarget::Thread { thread, .. } if host.has_live_run(thread) => {
+                Some(if host.steer_interrupts(thread) {
+                    Steer::Interrupt
+                } else {
+                    Steer::Queue
+                })
+            }
+            ComposerTarget::Thread { .. } | ComposerTarget::NewThread { .. } => None,
         }
     }
 
