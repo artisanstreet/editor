@@ -38,9 +38,9 @@ use store/live/devices (Authorizing, device_for)
 use store/live/feed (Arrived, Interest, News, only)
 use store/live/following (Follower, followed, news_within, next_news, unfollowed, while_blocked)
 use store/live/store (Reading, Writing, measured)
-use store/pages/changes (ChangesPage, StreamSeed, changes_page, changes_since, stream_replay)
+use store/pages/changes (StreamSeed, changes_page, changes_since, stream_replay)
 use store/pairing (certificate_from, device_touched)
-use store/tx (Halt, Tx, first_of)
+use store/tx (Halt, Tx)
 use store/pages/changes as changes
 use trouble (warned)
 

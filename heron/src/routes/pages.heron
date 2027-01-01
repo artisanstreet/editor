@@ -1,4 +1,4 @@
-gives Paging, transcript_shown, items_shown, work_shown, agent_shown, page_query, without_secrets
+gives Paging, transcript_shown, items_shown, work_shown, agent_shown, without_secrets
 
 use std/data/list (any)
 use std/format/json (Json)

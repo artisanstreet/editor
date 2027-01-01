@@ -3,7 +3,7 @@ gives memories_allowed, memory_saved, memory_forgotten, memories_sought, memory_
 
 use std/data/list (flat_map, try_map, zip)
 use std/format/json (Json)
-use std/text/text (characters, holds, replace)
+use std/text/text (holds, replace)
 use sqlite (DbError, SQLite)
 use api/error_code (ErrorCode)
 use api/failure (Failure)
@@ -98,7 +98,7 @@ dropped : Tx × (Scope × Text) → Task (Tx × Bool) ✗ DbError ⊎ Halt needs
 memories_sought : Hub × Thread × Json → Task Text ✗ Failure needs Reading
   hub, caller, arguments ⇒
     query = words_in arguments "query"
-    _     = is_blank query ∨ #(characters query) > 512 ▷ (
+    _     = is_blank query ∨ scalars query > 512 ▷ (
         True  ✗ refused "Search using 1 to 512 characters.";
         False ↦ ())
     found ← looked_up hub.store "search the memories" (caller.project_id, query) matching
