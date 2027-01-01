@@ -1,4 +1,4 @@
-gives Given ⊎, chosen_answers, question_described, ask_words, unanswered_words
+gives Given ⊎, chosen_answers, ask_words, unanswered_words
 
 use std/data/list (find_first, flat_map, numbered, try_map, zip)
 use std/text/text (lower)

@@ -1,0 +1,258 @@
+gives Waiting, agents_awaited, missed_after, agent_known, agents_of, thread_watched, PeerAgent ⊎
+
+use std/data/list (any, flat_map, zip)
+use std/number/integer (larger, smaller)
+use api/agent as agents
+use api/agent (AgentState)
+use api/failure (Failure, bad_request, internal, not_found)
+use api/thread (Config, StoredItem)
+use runs/agents/finding (agent_allowed, agent_named)
+use runs/agents/info (AgentInfo, Child, has_stopped)
+use runs/agents/viewing (
+    Settled, agent_looked, agent_saved, child_reply, child_state, remote_view, snapshot_view)
+use runs/agents/watch as watch
+use runs/desk as desks
+use runs/hub (Chore, Hub, chore_given)
+use runs/store (looked_up)
+use store/children as children
+use store/children (agent_snapshots, awaits_user, child_context, parent_agents, reply_text)
+use store/live/store (Reading, Writing)
+use store/lookups (agent_items)
+use store/recording (is_daemon_id)
+
+ports Waiting = Reading, Writing, now
+
+longest_wait = 540000
+
+longest_peer_wait = 20000
+
+renewal = 1000
+
+PeerAgent = PeerAgent {state : AgentState, result : Maybe Text, error : Maybe Text}
+
+agent_known : Hub × Text × Text → Task AgentInfo ✗ Failure needs Waiting
+  hub, caller, id ⇒
+    (item, child) ← agent_named hub caller id
+    ⇒ agent_looked hub item child
+
+agents_of : Hub × Text → Task (List AgentInfo) ✗ Failure needs Waiting
+  hub, caller ⇒
+    found  ← looked_up hub.store ("list the agents of thread " ⧺ caller) caller parent_agents
+    local  ← each_local hub caller found.local
+    remote ← each_remote hub caller found.remote
+    ! local ⧺ remote
+
+each_local : Hub × Text × List children.LocalAgent → Task (List AgentInfo) ✗ Failure needs Waiting
+  _, _, []                    ⇒ ! []
+  hub, caller, entry ∷ later  ⇒
+    settled  ← snapshot_view hub entry.item entry.thread.id (Some entry.thread.config) entry.state
+        entry.task
+    ← kept_unless_daemon hub entry.item settled
+    others   ← each_local hub caller later
+    is_shown = entry.item.thread_id = caller ∨ ¬ agents.is_final settled.info.state
+    ! is_shown ▷ (True ↦ settled.info ∷ others; False ↦ others)
+
+kept_unless_daemon : Hub × StoredItem × Settled → Task 𝟙 ✗ Failure needs Writing
+  hub, item, settled ⇒ ⇒ (settled.update, is_daemon_id item.thread_id) ▷ (
+      (Some update, False) ↦ agent_saved hub item update;
+      _                    ↦ nothing ())
+
+nothing : 𝟙 → Task 𝟙 ✗ Failure
+  () ⇒ ! ()
+
+each_remote : Hub × Text × List children.RemoteAgent → Task (List AgentInfo) ✗ Failure needs Waiting
+  _, _, []                    ⇒ ! []
+  hub, caller, entry ∷ later  ⇒
+    (item, child) ← agent_allowed hub caller entry.item.id (Some entry.item)
+    info          ← child ▷ (
+        There machine thread ↦ remote_view hub item machine thread None entry.task entry.result;
+        Here _               ↦ agent_looked hub item child)
+    others        ← each_remote hub caller later
+    ! info ∷ others
+
+agents_awaited : Hub × Text × List Text × Bool × ℤ → Task (List AgentInfo) ✗ Failure needs Waiting
+  hub, caller, ids, wants_any, time ⇒
+    _      = ids = [] ▷ (
+        True  ✗ bad_request ("name at least one agent of thread " ⧺ caller ⧺ " to wait for");
+        False ↦ ())
+    items  ← looked_up hub.store "find the agents to wait for" ids agent_items
+    found  ← each_allowed hub caller (zip ids items)
+    now    ← () @ now
+    bell   ← mailbox ()
+    number ← watch.asked hub.watch (watch.Following {keys = flat_map found keys_for, bell})
+    id     = number ▷ (watch.Number id ↦ id; _ ↦ 0)
+    ended  ←
+        round hub (Waited {found, bell, id, wants_any, until = now + smaller time longest_wait}) ▷ (
+            infos ↦ Made infos;
+            ✗ why ↦ Failed why)
+    ← watch.told_only hub.watch (watch.Unfollowing id)
+    ← watch.told_only hub.watch (watch.NoLongerAwaiting id)
+    ← each_missed hub found
+    ⇒ came_of ended
+
+Attempt = Made (List AgentInfo) ⊎ Failed Failure
+
+came_of : Attempt → Task (List AgentInfo) ✗ Failure
+  Made infos  ⇒ ! infos
+  Failed why  ⇒ ✗ why
+
+each_allowed : Hub × Text × List (Text × Maybe StoredItem) → Task (List (StoredItem × Child))
+    ✗ Failure needs Waiting
+  _, _, []                         ⇒ ! []
+  hub, caller, (id, item) ∷ later  ⇒
+    one    ← agent_allowed hub caller id item
+    others ← each_allowed hub caller later
+    ! one ∷ others
+
+keys_for : StoredItem × Child → List watch.Key
+  item, Here child  ↦ [watch.OfAgent item.id, watch.OfThread child]
+  item, There _ _   ↦ [watch.OfAgent item.id]
+
+each_missed : Hub × List (StoredItem × Child) → Task 𝟙
+  _, []                       ⇒ ! ()
+  hub, (item, child) ∷ later  ⇒
+    ← chore_given hub (QuestionsMissed {item, child})
+    ⇒ each_missed hub later
+
+missed_after : Hub × List Text → Task 𝟙 ✗ Failure needs Reading
+  _, []     ⇒ ! ()
+  hub, ids  ⇒
+    items ← looked_up hub.store "find the agents nobody waits for any more" ids agent_items
+    ⇒ each_left hub items
+
+each_left : Hub × List (Maybe StoredItem) → Task 𝟙 ✗ Failure needs Reading
+  _, []                   ⇒ ! ()
+  hub, None ∷ later       ⇒ ⇒ each_left hub later
+  hub, Some item ∷ later  ⇒
+    (item, child) ← agent_allowed hub item.thread_id item.id (Some item)
+    ← chore_given hub (QuestionsMissed {item, child})
+    ⇒ each_left hub later
+
+Waited = Waited {
+    found : List (StoredItem × Child),
+    bell : Mailbox 𝟙,
+    id : ℤ,
+    wants_any : Bool,
+    until : ℤ}
+
+round : Hub × Waited → Task (List AgentInfo) ✗ Failure needs Waiting
+  hub, waited ⇒
+    ← renewed hub waited
+    snapshots ← looked_up hub.store "read the agents being waited for" (map waited.found target_for)
+        agent_snapshots
+    infos     ← each_viewed hub (zip waited.found snapshots)
+    told      ← watch.asked hub.watch (watch.WhichUntold (asked_ids infos))
+    untold    = told ▷ (watch.Ids ids ↦ ids; _ ↦ [])
+    stopped   = (info ↦ has_stopped info (id ↦ ¬ any untold (one ↦ one = id)))
+    ⇒ (waited.wants_any ▷ (True ↦ any infos stopped; False ↦ ¬ any infos (info ↦ ¬ stopped info)))
+        ▷ (True ↦ finished hub infos; False ↦ another hub waited infos)
+
+asked_ids : List AgentInfo → List Text
+  infos ↦ flat_map infos (info ↦ map info.questions (asked ↦ asked.id))
+
+finished : Hub × List AgentInfo → Task (List AgentInfo) ✗ Failure
+  hub, infos ⇒
+    ← watch.told_only hub.watch (watch.Tell (asked_ids infos))
+    ! infos
+
+renewed : Hub × Waited → Task 𝟙 needs now
+  hub, waited ⇒
+    now ← () @ now
+    ⇒ watch.told_only hub.watch
+        (watch.Awaiting {id = waited.id, agents = map waited.found (item, _ ↦ item.id), now})
+
+Woken = Rung ⊎ OutOfTime
+
+another : Hub × Waited × List AgentInfo → Task (List AgentInfo) ✗ Failure needs Waiting
+  hub, waited, infos ⇒
+    woken ← resting hub waited.bell waited.until (renewed hub waited)
+    ⇒ woken ▷ (Rung ↦ round hub waited; OutOfTime ↦ just infos)
+
+just : ∀ A. A → Task A ✗ Failure
+  found ⇒ ! found
+
+resting : Hub × Mailbox 𝟙 × ℤ × (Task 𝟙) → Task Woken needs now
+  hub, bell, until, renewing ⇒
+    now     ← () @ now
+    rung    ← letters_within bell (larger 0 (smaller renewal (until - now)))
+    ← renewing
+    closing ← desks.asked hub.desk desks.IsClosing
+    ⇒ (rung, closing, now ≥ until) ▷ (
+        (_, desks.Yes True, _) ↦ answer OutOfTime;
+        (_ ∷ _, _, _)          ↦ answer Rung;
+        (_, _, True)           ↦ answer OutOfTime;
+        _                      ↦ resting hub bell until renewing)
+
+target_for : StoredItem × Child → children.Target
+  item, Here child  ↦ children.Local item.id child
+  item, There _ _   ↦ children.Remote item.id
+
+each_viewed : Hub × List ((StoredItem × Child) × children.Watched) → Task (List AgentInfo) ✗ Failure
+    needs Waiting
+  _, []  ⇒ ! []
+  hub, ((item, child), snapshot) ∷ later  ⇒
+    info   ← (child, snapshot) ▷ (
+        (Here child, children.WatchedLocal now_item thread state task)      ↦
+            local_viewed hub (latest now_item item) child
+                (thread ▷ (Some known ↦ Some known.config; None ↦ None)) state task;
+        (There machine thread, children.WatchedRemote now_item task result) ↦
+            remote_view hub (latest now_item item) machine thread None task result;
+        _ ↦ mixed_up item)
+    others ← each_viewed hub later
+    ! info ∷ others
+
+mixed_up : StoredItem → Task AgentInfo ✗ Failure
+  item ⇒ ✗ internal ("the snapshot of agent " ⧺ item.id ⧺ " does not match where it runs")
+
+latest : Maybe StoredItem × StoredItem → StoredItem
+  Some item, _  ↦ item
+  None, item    ↦ item
+
+local_viewed : Hub × StoredItem × Text × Maybe Config × children.ChildState × Maybe Text
+    → Task AgentInfo ✗ Failure needs Waiting
+  hub, item, child, config, state, task ⇒
+    settled ← snapshot_view hub item child config state task
+    ← settled.update ▷ (Some update ↦ agent_saved hub item update; None ↦ nothing ())
+    ! settled.info
+
+thread_watched : Hub × Text × Maybe AgentState × ℤ → Task PeerAgent ✗ Failure needs Waiting
+  hub, thread, after, time ⇒
+    bell    ← mailbox ()
+    number  ← watch.asked hub.watch (watch.Following {keys = [watch.OfThread thread], bell})
+    now     ← () @ now
+    context ← looked_up hub.store ("read thread " ⧺ thread) thread child_context
+    _       = context.config ▷ (
+        Some _ ↦ ();
+        None   ✗ not_found ("thread " ⧺ thread ⧺ " does not exist"))
+    ended   ← peer_round hub thread after bell (now + smaller time longest_peer_wait) ▷ (
+        peer  ↦ Seen peer;
+        ✗ why ↦ Unseen why)
+    ← number ▷ (watch.Number id ↦ watch.told_only hub.watch (watch.Unfollowing id); _ ↦ answer ())
+    ⇒ ended ▷ (Seen peer ↦ just peer; Unseen why ↦ not_seen why)
+
+Peered = Seen PeerAgent ⊎ Unseen Failure
+
+not_seen : Failure → Task PeerAgent ✗ Failure
+  why ⇒ ✗ why
+
+peer_round : Hub × Text × Maybe AgentState × Mailbox 𝟙 × ℤ → Task PeerAgent ✗ Failure needs Waiting
+  hub, thread, after, bell, until ⇒
+    awaits ← looked_up hub.store ("check what thread " ⧺ thread ⧺ " waits for") thread awaits_user
+    state  ← child_state hub thread awaits
+    ⇒ Some state.state = after ▷ (
+        True  ↦ peer_unchanged hub thread after bell until (PeerAgent state.state None state.error);
+        False ↦ peer_told hub thread state.state state.error)
+
+peer_unchanged : Hub × Text × Maybe AgentState × Mailbox 𝟙 × ℤ × PeerAgent → Task PeerAgent
+    ✗ Failure needs Waiting
+  hub, thread, after, bell, until, peer ⇒
+    woken ← resting hub bell until (answer ())
+    ⇒ woken ▷ (
+        Rung      ↦ peer_round hub thread after bell until;
+        OutOfTime ↦ peer_told hub thread peer.state peer.error)
+
+peer_told : Hub × Text × AgentState × Maybe Text → Task PeerAgent ✗ Failure needs Waiting
+  hub, thread, state, error ⇒
+    reply  ← agents.is_final state ▷ (True ↦ child_reply hub thread; False ↦ just None)
+    result = reply ▷ (Some words ↦ Some (reply_text words); None ↦ None)
+    ! PeerAgent {state, result, error}

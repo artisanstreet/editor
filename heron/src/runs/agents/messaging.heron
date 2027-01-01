@@ -1,0 +1,199 @@
+gives Messaging, Said ⊎, agent_told, thread_told, peer_told, agent_stopped, agent_answered,
+    thread_started, thread_set
+
+use std/data/list (find_first, first)
+use std/text/text (lines, take, trim)
+use sqlite (DbError, SQLite)
+use api/engine (EngineId)
+use api/failure (Failure, bad_request, conflicting, not_found)
+use api/message (NewThread, SendMessage, Steer, blank_change)
+use api/thread (Config, StoredItem, Thread)
+use item (Sender)
+use reply as replies
+use runs/agents/asked (Given, chosen_answers)
+use runs/agents/choosing (Wanted, chosen_config)
+use runs/agents/finding (local_agent)
+use runs/agents/info (AgentInfo, Child, Wish)
+use runs/agents/spawning (harness_for, sender_of)
+use runs/agents/viewing (agent_looked)
+use runs/commands/giving (Routing, answer_given, message_accepted, thread_cancelled, thread_given)
+use runs/desk as desks
+use runs/hub (Hub, Naming, fresh_id, live_view)
+use runs/store (looked_up, project_known, saved, thread_known)
+use store/answering (open_questions)
+use store/live/store (Writing)
+use store/lookups (thread_pair)
+use store/sending (plain_acceptance)
+use store/threads (thread_begun)
+use store/tx (Halt, Tx)
+
+ports Messaging = Routing, Writing, Naming
+
+Said = Said {text : Text, images : List Text, steer : Steer}
+
+needed : Hub × Text → Task Thread ✗ Failure needs Messaging
+  hub, id ⇒
+    found  ← thread_known hub.store id
+    thread = found ▷ (Some thread ↦ thread; None ✗ not_found ("thread " ⧺ id ⧺ " does not exist"))
+    ! thread
+
+unless_empty : Said × Text → 𝟙 ✗ Failure
+  said, whose ↦ trim said.text = "" ∧ said.images = [] ▷ (
+      True  ✗ bad_request ("the message " ⧺ whose ⧺ " is empty");
+      False ↦ ())
+
+sent_as_agent : Hub × Text × Text × Said → Task StoredItem ✗ Failure needs Messaging
+  hub, caller, thread, said ⇒
+    pair ← looked_up hub.store ("read threads " ⧺ caller ⧺ " and " ⧺ thread) (caller, thread)
+        both_threads
+    from = pair ▷ (
+        Some (from, Some _) ↦ from;
+        Some (_, None)      ✗ conflicting
+            ("thread " ⧺ caller ⧺ " cannot message thread " ⧺ thread ⧺ ": There is no thread "
+                ⧺ thread ⧺ ".");
+        None                ✗ not_found ("thread " ⧺ caller ⧺ " does not exist"))
+    id   ← fresh_id ()
+    ⇒ message_accepted hub thread (message_of id said)
+        (plain_acceptance {sender = Some (sender_of from)})
+
+message_of : Text × Said → SendMessage
+  id, said ↦ SendMessage {
+      id,
+      text = said.text,
+      images = said.images,
+      config = None,
+      draft = None,
+      steer = said.steer}
+
+both_threads : Tx × (Text × Text) → Task (Tx × Maybe (Thread × Maybe Thread)) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, (caller, thread) ⇒ ⇒ thread_pair tx caller thread
+
+agent_told : Hub × Text × Text × Said → Task AgentInfo ✗ Failure needs Messaging
+  hub, caller, id, said ⇒
+    (item, child) ← local_agent hub caller id
+    _             = unless_empty said ("to agent " ⧺ id ⧺ " of thread " ⧺ caller)
+    _             ← sent_as_agent hub caller child said
+    ⇒ agent_looked hub item (Here child)
+
+thread_told : Hub × Text × Text × Said → Task Thread ✗ Failure needs Messaging
+  hub, caller, id, said ⇒
+    _      = unless_empty said ("from thread " ⧺ caller ⧺ " to thread " ⧺ id)
+    target ← target_of hub caller id
+    view   ← live_view hub id
+    engine = view ▷ (
+        Some (desks.LiveView {engine = Some engine}) ↦ engine;
+        _ ↦ target.config.engine)
+    _      ← sent_as_agent hub caller id (engine = Claude ▷ (
+        True  ↦ said;
+        False ↦ said {steer = Queue}))
+    after  ← thread_known hub.store id
+    ! after ▷ (Some thread ↦ thread; None ↦ target)
+
+target_of : Hub × Text × Text → Task Thread ✗ Failure needs Messaging
+  hub, caller, id ⇒
+    _      = caller = id ▷ (
+        True  ✗ barred caller id "That's this thread; a thread cannot message itself.";
+        False ↦ ())
+    found  ← thread_known hub.store id
+    target = found ▷ (
+        Some thread ↦ thread;
+        None        ✗ barred caller id ("There is no thread " ⧺ id ⧺ "."))
+    ! target
+
+barred : Text × Text × Text → Failure
+  caller, id, why ↦ conflicting ("thread " ⧺ caller ⧺ " cannot message thread " ⧺ id ⧺ ": " ⧺ why)
+
+peer_told : Hub × Text × Text × Text × Sender → Task StoredItem ✗ Failure needs Messaging
+  hub, thread, id, text, sender ⇒
+    _ = sender.machine ▷ (
+        Some _ ↦ ();
+        None   ✗ bad_request
+            ("a message for thread " ⧺ thread ⧺ " from thread " ⧺ sender.thread
+                ⧺ " names no sending machine"))
+    _ ← needed hub thread
+    ⇒ message_accepted hub thread (message_of id (Said {text, images = [], steer = Queue}))
+        (plain_acceptance {sender = Some sender})
+
+agent_stopped : Hub × Text × Text → Task AgentInfo ✗ Failure needs Messaging
+  hub, caller, id ⇒
+    (item, child) ← local_agent hub caller id
+    ← thread_cancelled hub child
+    ⇒ agent_looked hub item (Here child)
+
+agent_answered : Hub × Text × Text × Text × List (Maybe Given) → Task AgentInfo ✗ Failure
+    needs Messaging
+  hub, caller, id, question, replied ⇒
+    (item, child) ← local_agent hub caller id
+    open          ←
+        looked_up hub.store ("read the open questions of thread " ⧺ child) child open_questions
+    asked         = find_first open (asked ↦ asked.id = question) ▷ (
+        Some asked ↦ asked;
+        None       ✗ bad_request
+            ("That agent has no open question " ⧺ question
+                ⧺ ". It was answered or the agent moved on; use message_agent to tell it something."))
+    answers       = chosen_answers asked replied ▷ (✗ why ✗ bad_request why)
+    ← answer_given hub question (replies.Told answers)
+    ⇒ agent_looked hub item (Here child)
+
+thread_started : Hub × Text × Maybe Text × Wish → Task (Thread × List Text) ✗ Failure
+    needs Messaging
+  hub, caller, project, wish ⇒
+    from               ← needed hub caller
+    project_id         = project ▷ (Some id ↦ id; None ↦ from.project_id)
+    known              ← project_known hub.store project_id
+    _                  = known ▷ (
+        Some _ ↦ ();
+        None   ✗ not_started caller ("There is no project " ⧺ project_id ⧺ "."))
+    (config, warnings) ← config_for hub from wish.wanted (why ↦ not_started caller why)
+    id                 ← fresh_id ()
+    title              = some_title (trim wish.task)
+    thread             ← saved hub.store ("start a thread for thread " ⧺ caller)
+        (NewThread {id, project_id, config, title, parent_thread_id = None, spawned_by = None})
+        thread_put
+    ← trim wish.prompt = "" ∧ wish.images = [] ▷ (
+        True  ↦ nothing ();
+        False ↦ first_sent hub from thread wish title)
+    ! (thread, warnings)
+
+not_started : Text × Text → Failure
+  caller, why ↦ conflicting ("start a thread for thread " ⧺ caller ⧺ ": " ⧺ why)
+
+some_title : Text → Maybe Text
+  ""     ↦ None
+  title  ↦ Some title
+
+nothing : 𝟙 → Task 𝟙 ✗ Failure
+  () ⇒ ! ()
+
+config_for : Hub × Thread × Wanted × (Text → Failure) → Task (Config × List Text) ✗ Failure
+  hub, thread, wanted, barred ⇒
+    harness ← harness_for hub (wanted.engine ▷ (Some engine ↦ engine; None ↦ thread.config.engine))
+    chosen  = chosen_config thread.config wanted harness ▷ (✗ why ✗ barred why)
+    ! chosen
+
+thread_put : Tx × NewThread → Task (Tx × Thread) ✗ DbError ⊎ Halt needs SQLite
+  tx, new ⇒ ⇒ thread_begun tx new None
+
+first_sent : Hub × Thread × Thread × Wish × Maybe Text → Task 𝟙 ✗ Failure needs Messaging
+  hub, from, thread, wish, title ⇒
+    id   ← fresh_id ()
+    line = first (lines wish.prompt) ▷ (Some line ↦ take (trim line) 80; None ↦ "")
+    _    ← message_accepted hub thread.id
+        (message_of id (Said {text = wish.prompt, images = wish.images, steer = Queue}))
+        (plain_acceptance {
+            title = title ▷ (Some words ↦ Some words; None ↦ some_title line),
+            sender = Some (sender_of from)})
+    ! ()
+
+thread_set : Hub × Text × Text × Wanted → Task (Thread × List Text) ✗ Failure needs Messaging
+  hub, caller, id, wanted ⇒
+    target             ← needed hub id
+    (config, warnings) ← config_for hub target wanted (why ↦
+        conflicting
+            ("thread " ⧺ caller ⧺ " cannot change the settings of thread " ⧺ id ⧺ ": " ⧺ why))
+    updated            ← thread_given hub id (blank_change {config = Some config})
+    thread             = updated ▷ (
+        Some thread ↦ thread;
+        None        ✗ not_found ("thread " ⧺ id ⧺ " disappeared while its settings changed"))
+    ! (thread, warnings)

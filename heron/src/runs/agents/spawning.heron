@@ -1,0 +1,241 @@
+gives Spawning, agent_wanted, agent_begun, remote_reserved, spawn_held, sender_of, harness_for
+
+use std/text/text (trim)
+use sqlite (DbError, SQLite)
+use std/system/file (file_facts)
+use api/engine (EngineId, display_name)
+use api/failure (Failure, conflicting, not_found)
+use api/message (NewThread, SendMessage, Steer)
+use api/thread (Config, Thread, is_daemon)
+use content (Content)
+use daemon/profile as profiles
+use daemon/profile (is_scratch)
+use fleet/bay (status_of)
+use fleet/door (reply_in)
+use fleet/tending (looked_at)
+use item as items
+use item (Kind, Sender, Subagent)
+use runs/agents/choosing (Harness, chosen_config, harness_in)
+use runs/agents/info (AgentInfo, Destination, Wish, new_info)
+use runs/agents/watch as watch
+use runs/daemon/route (refusal_failure, route_foreseen)
+use runs/gate (entered, left)
+use runs/hub (Chore, Hub, Naming, answered_by, fresh_id, rung)
+use runs/store (looked_up, saved)
+use store/agents (Spawned, agent_capacity, agent_spawned)
+use store/live/blobs (input_images)
+use store/live/store (Reading, Writing)
+use store/lookups (thread_with_depth)
+use store/recording (NewItem, is_daemon_id, new_item)
+use store/records (latest_run)
+use store/sending (Acceptance, plain_acceptance)
+use store/tx (Halt, Tx)
+use api/thread as threads
+
+ports Spawning = Reading, Writing, Naming, file_facts
+
+deepest = 3
+
+Assigned = Assigned {
+    project : Text,
+    agent : Text,
+    run : Maybe Text,
+    config : Config,
+    warnings : List Text}
+
+sender_of : Thread → Sender
+  thread ↦ Sender {
+      thread = thread.id,
+      engine = thread.config.engine,
+      title = thread.title,
+      machine = None}
+
+harness_for : Hub × EngineId → Task Harness
+  hub, engine ⇒
+    bay ← looked_at hub.fleet engine
+    ! harness_in (status_of bay)
+
+refused : Text × Text → Failure
+  parent, why ↦ conflicting ("start an agent for thread " ⧺ parent ⧺ ": " ⧺ why)
+
+spawn_door : Text → Text
+  parent ↦ "spawns " ⧺ parent
+
+spawn_held : Hub × Text × Mailbox (Maybe Failure) × Mailbox 𝟙 → Task 𝟙 needs Reading
+  hub, parent, granted, over ⇒
+    ← entered hub.gate (spawn_door parent)
+    trouble ← looked_up hub.store ("check capacity for a remote agent of thread " ⧺ parent) parent
+            room_checked
+        ▷ (_ ↦ None; ✗ why ↦ Some why)
+    ← post granted trouble
+    ← trouble ▷ (Some _ ↦ answer (); None ↦ finished over)
+    ⇒ left hub.gate (spawn_door parent)
+
+remote_reserved : Hub × Text → Task (Mailbox 𝟙) ✗ Failure
+  hub, parent ⇒
+    granted ← mailbox ()
+    over    ← mailbox ()
+    ← post hub.chores (Reserving {parent, granted, over})
+    trouble ← reply_in granted
+    _       = trouble ▷ (Some why ✗ why; None ↦ ())
+    ! over
+
+agent_wanted : Hub × Text × Wish × Destination → Task AgentInfo ✗ Failure
+  hub, parent, wish, destination ⇒ ⇒ answered_by hub (told ↦ Spawn {
+      parent, wish, destination, told})
+
+finished : Mailbox 𝟙 → Task 𝟙
+  over ⇒
+    _ ← letters_within over 120000
+    ! ()
+
+room_checked : Tx × Text → Task (Tx × 𝟙) ✗ DbError ⊎ Halt needs SQLite
+  tx, parent ⇒
+    tx ← agent_capacity tx parent
+    ! (tx, ())
+
+Attempt A = Made A ⊎ Failed Failure
+
+came_of : ∀ A. Attempt A → Task A ✗ Failure
+  Made found  ⇒ ! found
+  Failed why  ⇒ ✗ why
+
+agent_begun : Hub × Text × Wish × Destination → Task AgentInfo ✗ Failure needs Spawning
+  hub, parent, wish, destination ⇒
+    task            = trim wish.task ▷ (
+        ""   ✗ refused parent "An agent needs a task and a prompt.";
+        task ↦ task)
+    _               = trim wish.prompt ▷ (
+        "" ✗ refused parent "An agent needs a task and a prompt.";
+        _  ↦ ())
+    found           ← looked_up hub.store ("read thread " ⧺ parent) parent above
+    (thread, depth) = found ▷ (
+        Some known ↦ known;
+        None       ✗ not_found ("thread " ⧺ parent ⧺ " does not exist"))
+    _               = depth ≥ deepest ▷ (
+        True  ✗ refused parent
+            ("Agents can start agents only " ⧺ decimal deepest
+                ⧺ " deep; do this work here instead.");
+        False ↦ ())
+    assigned        ← assigned_for hub thread wish destination
+    ← entered hub.gate (spawn_door parent)
+    made            ← begun hub thread (wish {task}) destination assigned ▷ (
+        info  ↦ Made info;
+        ✗ why ↦ Failed why)
+    ← left hub.gate (spawn_door parent)
+    ⇒ came_of made
+
+above : Tx × Text → Task (Tx × Maybe (Thread × ℤ)) ✗ DbError ⊎ Halt needs SQLite
+  tx, parent ⇒ ⇒ thread_with_depth tx parent deepest
+
+project_for : Thread × Destination → Text × Maybe Text ✗ Failure
+  thread, destination ↦ destination ▷ (
+      Nearby            ↦ (own, None);
+      ForPeer           ↦ is_open ∧ ¬ is_scratch own ▷ (True ↦ (own, None); False ✗ outside);
+      InProject project ↦ is_open ∧ (is_scratch own ∨ project = own) ▷ (
+          True  ↦ (project, None);
+          False ✗ outside);
+      ForIncident id    ↦ is_open ▷ (True ↦ (own, Some id); False ✗ outside))
+      where own     = thread.project_id,
+            is_open = is_daemon thread,
+            outside = refused thread.id "That project is outside this conversation."
+
+assigned_for : Hub × Thread × Wish × Destination → Task Assigned ✗ Failure needs Spawning
+  hub, thread, wish, destination ⇒
+    _                  = thread.parent_thread_id ▷ (
+        Some parent ↦ is_daemon_id parent ▷ (
+            True  ✗ refused thread.id "Report the work to the assistant before delegating further.";
+            False ↦ ());
+        None        ↦ ())
+    (project, named)   = project_for thread destination
+    fresh              ← fresh_id ()
+    is_automatic       = named ≠ None
+    (config, warnings) ← is_daemon thread ▷ (
+        True  ↦ daemon_choice hub project is_automatic;
+        False ↦ own_choice hub thread wish)
+    run                ← is_automatic ∨ destination = ForPeer ▷ (
+        True  ↦ no_run ();
+        False ↦ running_run hub thread.id)
+    ! Assigned {project, agent = named ▷ (Some id ↦ id; None ↦ fresh), run, config, warnings}
+
+daemon_choice : Hub × Text × Bool → Task (Config × List Text) ✗ Failure needs Spawning
+  hub, project, is_automatic ⇒
+    selection ← route_foreseen hub project profiles.Drone is_automatic
+        ▷ (✗ why ✗ refused_route (refusal_failure why))
+    ! (selection.config, [])
+
+refused_route : Failure → Failure
+  why ↦ conflicting why.words
+
+own_choice : Hub × Thread × Wish → Task (Config × List Text) ✗ Failure needs Spawning
+  hub, thread, wish ⇒
+    harness ← harness_for hub (wish.wanted.engine ▷ (
+        Some engine ↦ engine;
+        None        ↦ thread.config.engine))
+    chosen  = chosen_config thread.config wish.wanted harness ▷ (✗ why ✗ refused thread.id why)
+    ! chosen
+
+no_run : 𝟙 → Task (Maybe Text) ✗ Failure
+  () ⇒ ! None
+
+running_run : Hub × Text → Task (Maybe Text) ✗ Failure needs Reading
+  hub, thread ⇒
+    latest ← looked_up hub.store ("read the latest run of thread " ⧺ thread) thread latest_run
+    ! latest ▷ (
+        Some run ↦ run.status = threads.Running ▷ (True ↦ Some run.id; False ↦ None);
+        None     ↦ None)
+
+Planned = Planned {
+    agent : NewItem,
+    child : NewThread,
+    prompt : SendMessage,
+    acceptance : Acceptance,
+    trouble : Maybe Failure}
+
+begun : Hub × Thread × Wish × Destination × Assigned → Task AgentInfo ✗ Failure needs Spawning
+  hub, thread, wish, destination, assigned ⇒
+    child   ← fresh_id ()
+    message ← fresh_id ()
+    trouble ← input_images hub.store wish.images ▷ (_ ↦ None; ✗ why ↦ Some why)
+    config  = assigned.config
+    runs_on = destination ≠ ForPeer ∧ (is_daemon thread ∨ wish.is_background)
+    _       ← saved hub.store ("start an agent for thread " ⧺ thread.id)
+        (Planned {
+            agent = (new_item assigned.agent thread.id items.Running (Agent (Subagent {
+                name = Some (display_name config.engine),
+                description = Inline wish.task,
+                prompt = Some (Inline wish.prompt),
+                agent_id = None,
+                context_used = None,
+                model = config.model,
+                is_background = runs_on,
+                result = None,
+                label = None,
+                engine = Some config.engine,
+                thread = Some child,
+                machine = None})))
+                {run_id = assigned.run},
+            child = NewThread {
+                id = child,
+                project_id = assigned.project,
+                config,
+                title = Some wish.task,
+                parent_thread_id = Some thread.id,
+                spawned_by = Some assigned.agent},
+            prompt = SendMessage {
+                id = message,
+                text = wish.prompt,
+                images = wish.images,
+                config = None,
+                draft = None,
+                steer = Queue},
+            acceptance = plain_acceptance {sender = Some (sender_of thread)},
+            trouble})
+        spawn_kept
+    ← rung hub
+    ← watch.told_only hub.watch (watch.Moved [watch.OfAgent assigned.agent, watch.OfThread child])
+    ! new_info assigned.agent child wish.task config assigned.warnings
+
+spawn_kept : Tx × Planned → Task (Tx × Spawned) ✗ DbError ⊎ Halt needs SQLite
+  tx, planned ⇒ ⇒ agent_spawned tx planned.agent planned.child planned.prompt planned.acceptance
+      planned.trouble

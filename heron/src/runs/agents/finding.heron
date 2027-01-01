@@ -1,0 +1,67 @@
+gives agent_named, agent_allowed, local_agent
+
+use api/agent as agents
+use api/failure (Failure, conflicting)
+use api/thread (StoredItem, Thread)
+use daemon/profile (conversation, is_delegated_to, scratch)
+use item (is_settled)
+use runs/agents/info (Child, child_of, local_child)
+use runs/agents/viewing (child_state)
+use runs/hub (Hub)
+use runs/store (looked_up, thread_known)
+use store/children (awaits_user)
+use store/live/store (Reading)
+use store/lookups (agent_item)
+use store/recording (is_daemon_id)
+
+agent_named : Hub × Text × Text → Task (StoredItem × Child) ✗ Failure needs Reading
+  hub, caller, id ⇒
+    item ← looked_up hub.store ("find agent " ⧺ id) id agent_item
+    ⇒ agent_allowed hub caller id item
+
+agent_allowed : Hub × Text × Text × Maybe StoredItem → Task (StoredItem × Child) ✗ Failure
+    needs Reading
+  hub, caller, id, item ⇒
+    owner ← item ▷ (Some task ↦ owner_for hub caller task; None ↦ just caller)
+    found = child_of owner id item ▷ (✗ why ✗ conflicting why)
+    ! found
+
+just : Text → Task Text ✗ Failure
+  owner ⇒ ! owner
+
+owner_for : Hub × Text × StoredItem → Task Text ✗ Failure needs Reading
+  hub, caller, task ⇒
+    is_shared = is_daemon_id caller
+        ∧ task.thread_id ≠ caller
+        ∧ task.thread_id = conversation scratch
+        ∧ ¬ is_settled task.status
+    ⇒ (is_shared, local_child task.kind) ▷ (
+        (True, Some child) ↦ delegated_owner hub caller task child;
+        _                  ↦ just caller)
+
+delegated_owner : Hub × Text × StoredItem × Text → Task Text ✗ Failure needs Reading
+  hub, caller, task, child ⇒
+    worker ← thread_known hub.store child
+    ⇒ is_working_for worker caller task ▷ (
+        True  ↦ owner_while_working hub caller task child;
+        False ↦ just caller)
+
+is_working_for : Maybe Thread × Text × StoredItem → Bool
+  Some worker, caller, task  ↦ is_delegated_to worker caller ∧ worker.spawned_by = Some task.id
+  None, _, _                 ↦ False
+
+owner_while_working : Hub × Text × StoredItem × Text → Task Text ✗ Failure needs Reading
+  hub, caller, task, child ⇒
+    awaits   ← looked_up hub.store ("check what thread " ⧺ child ⧺ " waits for") child awaits_user
+    progress ← child_state hub child awaits
+    ! agents.is_final progress.state ▷ (True ↦ caller; False ↦ task.thread_id)
+
+local_agent : Hub × Text × Text → Task (StoredItem × Text) ✗ Failure needs Reading
+  hub, caller, id ⇒
+    (item, child) ← agent_named hub caller id
+    thread        = child ▷ (
+        Here thread     ↦ thread;
+        There machine _ ✗ conflicting
+            ("agent " ⧺ item.id ⧺ " of thread " ⧺ caller ⧺ " runs on another machine, "
+                ⧺ machine.id))
+    ! (item, thread)
