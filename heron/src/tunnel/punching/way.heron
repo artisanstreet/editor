@@ -22,7 +22,7 @@ ports Pathing = Attending, send_to, receive_from
 
 Word = Arrived Parcel ⊎ Saying ℤ (Array Byte) (Mailbox 𝟙) ⊎ Finished ℤ
 
-Talk = Open (Mailbox session.Word) ⊎ Shut
+Talk = Open (Mailbox session.Word) ⊎ HeardOut (Mailbox session.Word) ⊎ Shut
 
 Way = Way {
     socket : Socket,
@@ -135,9 +135,19 @@ worded : Way × Word × ℤ → Way
       Arrived _              ↦ way {quic = hearing way.quic word at};
       Saying id content told ↦
           way {quic = sent way.quic id content MoreComing, waits = way.waits ⧺ [(id, told)]};
-      Finished id            ↦ way {
-          quic = unheard (sent way.quic id [] FinalPiece) id,
-          talks = maps.put way.talks id Shut})
+      Finished id            ↦
+          way {quic = unheard (sent way.quic id [] FinalPiece) id, talks = finished way.talks id})
+
+finished : Map ℤ Talk × ℤ → Map ℤ Talk
+  talks, id ↦ maps.find talks id ▷ (
+      Some (HeardOut _) ↦ maps.drop talks id;
+      _                 ↦ maps.put talks id Shut)
+
+heard_out : Map ℤ Talk × ℤ → Map ℤ Talk
+  talks, id ↦ maps.find talks id ▷ (
+      Some (Open words) ↦ maps.put talks id (HeardOut words);
+      Some Shut         ↦ maps.drop talks id;
+      _                 ↦ talks)
 
 sent : Quic × ℤ × Array Byte × StreamEnd → Quic
   quic, id, content, ends ↦ quics.send quic id content ends ▷ (quic ↦ quic; ✗ quics.NotNow _ ↦ quic)
@@ -190,11 +200,15 @@ evented : Way × Event → Task Way needs Pathing
   way, quics.Got id content ends ⇒
     way ← met_talk (way {quic = quics.consumed way.quic id (#content)}) id
     ← told_talk way id (session.Came content)
-    ← ends ▷ (True ↦ told_talk way id session.HungUp; False ↦ answer ())
-    ! way
-  way, quics.WasReset id _   ⇒ ⇒ hung_up way id
+    ⇒ ends ▷ (True ↦ ended way id; False ↦ answer way)
+  way, quics.WasReset id _   ⇒ ⇒ ended way id
   way, quics.WantsStop id _  ⇒ ⇒ hung_up way id
   way, _                     ⇒ ! way
+
+ended : Way × ℤ → Task Way
+  way, id ⇒
+    way ← hung_up way id
+    ! way {talks = heard_out way.talks id}
 
 hung_up : Way × ℤ → Task Way
   way, id ⇒
@@ -202,7 +216,10 @@ hung_up : Way × ℤ → Task Way
     ! way
 
 told_talk : Way × ℤ × session.Word → Task 𝟙
-  way, id, word ⇒ ⇒ maps.find way.talks id ▷ (Some (Open words) ↦ post words word; _ ↦ answer ())
+  way, id, word ⇒ ⇒ maps.find way.talks id ▷ (
+      Some (Open words)     ↦ post words word;
+      Some (HeardOut words) ↦ post words word;
+      _                     ↦ answer ())
 
 met_talk : Way × ℤ → Task Way needs Pathing
   way, id   when maps.find way.talks id ≠ None ∨ id mod 4 ≠ 0 ⇒ ! way
@@ -215,7 +232,7 @@ met_talk : Way × ℤ → Task Way needs Pathing
     ! way {talks = maps.put way.talks id (Open words)}
 
 open_talks : Way → ℤ
-  way ↦ count (maps.values way.talks) (talk ↦ talk ▷ (Open _ ↦ True; Shut ↦ False))
+  way ↦ count (maps.values way.talks) (talk ↦ talk ▷ (Shut ↦ False; _ ↦ True))
 
 talked : Peer × Mailbox Word × ℤ × Mailbox session.Word → Task 𝟙 needs Pathing
   peer, box, id, words ⇒
