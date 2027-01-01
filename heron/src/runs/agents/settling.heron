@@ -1,0 +1,218 @@
+gives Settling, attention, agent_settled, agent_settles, missed_questions, questions_brought,
+    agents_reconciled
+
+use std/data/list (any)
+use sqlite (DbError, SQLite)
+use api/agent as agents
+use api/failure (Failure)
+use api/message (SendMessage, Steer)
+use api/thread (StoredItem)
+use daemon/board (Announcement, announcement)
+use item (Kind, is_settled)
+use runs/agents/asked (ask_words)
+use runs/agents/info (AgentInfo, Child, Source, heading, report_words)
+use runs/agents/viewing (Settled, agent_looked, agent_saved, agents_moved, local_view)
+use runs/agents/watch as watch
+use runs/daemon/repairing (repair_report)
+use runs/dispatching (Dispatching, dispatched)
+use runs/gate (entered, left)
+use runs/hub (Hub, Naming, admission, fresh_id, is_stopping, rung)
+use runs/store (looked_up, saved)
+use store/agents as store_agents
+use store/agents (AgentReport)
+use store/answering (AgentQuestion, questions_closed)
+use store/children (SettlingAgent, settling_agent, working_local_agents)
+use store/live/store (Writing)
+use store/recording (NewItem, is_daemon_id)
+use store/sending (Accepted, plain_acceptance)
+use store/tx (Halt, Tx)
+use trouble (warned)
+
+ports Settling = Dispatching, Writing, Naming
+
+attention : Hub × Text → Task 𝟙 needs Settling
+  hub, thread ⇒
+    ended ← agent_settled hub thread ▷ (_ ↦ Well; ✗ why ↦ Ill why)
+    ← noted ended ("update the agent that thread " ⧺ thread ⧺ " runs")
+    ⇒ watch.told_only hub.watch (watch.Moved [watch.OfThread thread])
+
+Ended = Well ⊎ Ill Failure
+
+noted : Ended × Text → Task 𝟙 needs warned
+  Well, _        ⇒ ! ()
+  Ill why, step  ⇒ ⇒ step ⧺ ": " ⧺ why.words @ warned
+
+came_of : Ended → Task 𝟙 ✗ Failure
+  Well     ⇒ ! ()
+  Ill why  ⇒ ✗ why
+
+nothing : 𝟙 → Task 𝟙 ✗ Failure
+  () ⇒ ! ()
+
+agent_settled : Hub × Text → Task 𝟙 ✗ Failure needs Settling
+  hub, thread ⇒
+    ← entered hub.gate admission
+    ended ← settled_inside hub thread ▷ (_ ↦ Well; ✗ why ↦ Ill why)
+    ← left hub.gate admission
+    ⇒ came_of ended
+
+settled_inside : Hub × Text → Task 𝟙 ✗ Failure needs Settling
+  hub, thread ⇒
+    found ←
+        looked_up hub.store ("read the agent that thread " ⧺ thread ⧺ " runs") thread settling_agent
+    ⇒ found ▷ (Some agent ↦ settled_for hub thread agent; None ↦ nothing ())
+
+settled_for : Hub × Text × SettlingAgent → Task 𝟙 ✗ Failure needs Settling
+  hub, thread, agent ⇒
+    settled    ← local_view hub agent.item thread (Some agent.config) agent.awaits_user
+    unanswered ← agent.has_open_questions ∧ agents.is_final settled.info.state ▷ (
+        True  ↦ saved hub.store ("close the questions of thread " ⧺ thread) thread questions_closed;
+        False ↦ no_questions ())
+    ⇒ agent_settles hub agent.item settled unanswered
+
+no_questions : 𝟙 → Task (List AgentQuestion) ✗ Failure
+  () ⇒ ! []
+
+is_reportable : StoredItem × Settled → Bool
+  item, settled ↦ runs_behind
+      ∧ ¬ is_settled item.status
+      ∧ agents.is_final settled.info.state
+      ∧ settled.info.state ≠ agents.Cancelled
+      ∧ (settled.source ▷ (FromHere seq ↦ seq > item.seq; FromAfar ↦ True; NoSource ↦ False))
+      where runs_behind = item.kind ▷ (Agent agent ↦ agent.is_background; _ ↦ False)
+
+is_free : Hub × Text × Text → Task Bool ✗ Failure needs Settling
+  hub, agent, parent ⇒
+    at       ← () @ now
+    told     ← watch.asked hub.watch (watch.IsAwaited {agent, now = at})
+    stopping ← is_stopping hub parent
+    ! told ≠ watch.Yes True ∧ ¬ stopping
+
+never : 𝟙 → Task Bool ✗ Failure
+  () ⇒ ! False
+
+agent_settles : Hub × StoredItem × Settled × List AgentQuestion → Task 𝟙 ✗ Failure needs Settling
+  hub, item, settled, unanswered ⇒
+    reports ← is_reportable item settled ▷ (
+        True  ↦ is_free hub item.id item.thread_id;
+        False ↦ never ())
+    ⇒ reports ▷ (True ↦ reported hub item settled unanswered; False ↦ unreported hub item settled)
+
+unreported : Hub × StoredItem × Settled → Task 𝟙 ✗ Failure needs Settling
+  hub, item, settled ⇒
+    ← settled.update ▷ (Some update ↦ kept_quietly hub item settled.info update; None ↦ nothing ())
+    ⇒ settled.info.questions ▷ ([] ↦ nothing (); _ ↦ questions_brought hub item settled.info)
+
+kept_quietly : Hub × StoredItem × AgentInfo × NewItem → Task 𝟙 ✗ Failure needs Settling
+  hub, item, info, update ⇒
+    ← agent_saved hub item update
+    ⇒ is_daemon_id item.thread_id ∧ agents.is_final info.state ▷ (
+        True  ↦ rung hub;
+        False ↦ nothing ())
+
+reported : Hub × StoredItem × Settled × List AgentQuestion → Task 𝟙 ✗ Failure needs Settling
+  hub, item, settled, unanswered ⇒
+    ⇒ (is_daemon_id item.thread_id ∧ announcement item.id = Some Broken, settled.update) ▷ (
+        (True, Some update) ↦ repaired hub item settled.info update;
+        _                   ↦ report_given hub item settled unanswered)
+
+repaired : Hub × StoredItem × AgentInfo × NewItem → Task 𝟙 ✗ Failure needs Settling
+  hub, item, info, update ⇒
+    report ← repair_report hub.store info
+    ← saved hub.store ("settle repair " ⧺ item.id) (update, report) repair_kept
+    ⇒ agents_moved hub item
+
+repair_kept : Tx × (NewItem × Text) → Task (Tx × 𝟙) ✗ DbError ⊎ Halt needs SQLite
+  tx, (update, report) ⇒
+    tx ← store_agents.repair_settled tx update report
+    ! (tx, ())
+
+report_to : Text × Text × Text × Text → AgentReport
+  id, parent, agent, words ↦ AgentReport {
+      thread = parent,
+      message = SendMessage {
+          id,
+          text = words,
+          images = [],
+          config = None,
+          draft = None,
+          steer = Queue},
+      acceptance = plain_acceptance {from_agent = Some agent}}
+
+report_given : Hub × StoredItem × Settled × List AgentQuestion → Task 𝟙 ✗ Failure needs Settling
+  hub, item, settled, unanswered ⇒
+    id     ← fresh_id ()
+    report = report_to id item.thread_id item.id (report_words settled.info unanswered)
+    queued ← saved hub.store ("report agent " ⧺ item.id) (settled.update, report) report_kept
+    ← agents_moved hub item
+    ⇒ queued ▷ (
+        Some accepted ↦ dispatched hub item.thread_id accepted Queue None;
+        None          ↦ nothing ())
+
+report_kept : Tx × (Maybe NewItem × AgentReport) → Task (Tx × Maybe Accepted) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, (update, report) ⇒ ⇒ store_agents.agent_settled tx update report None
+
+questions_brought : Hub × StoredItem × AgentInfo → Task 𝟙 ✗ Failure needs Settling
+  hub, item, info ⇒
+    free   ← is_free hub item.id item.thread_id
+    untold ← watch.asked hub.watch (watch.WhichUntold (map info.questions (asked ↦ asked.id)))
+    ids    = untold ▷ (watch.Ids ids ↦ ids; _ ↦ [])
+    ⇒ free ▷ (
+        True  ↦
+            each_brought hub item info (keep info.questions (asked ↦ any ids (id ↦ id = asked.id)));
+        False ↦ nothing ())
+
+each_brought : Hub × StoredItem × AgentInfo × List AgentQuestion → Task 𝟙 ✗ Failure needs Settling
+  _, _, _, []                     ⇒ ! ()
+  hub, item, info, asked ∷ later  ⇒
+    report  = report_to ("ask-" ⧺ asked.id) item.thread_id item.id (ask_words (heading info) asked)
+    outcome ← saved hub.store ("bring question " ⧺ asked.id ⧺ " to its parent") report question_put
+    ← outcome ▷ (
+        store_agents.ParentArchived ↦ answer ();
+        _                           ↦ watch.told_only hub.watch (watch.Tell [asked.id]))
+    ← outcome ▷ (
+        store_agents.AskedNow accepted ↦ dispatched hub item.thread_id accepted Queue None;
+        _                              ↦ nothing ())
+    ⇒ each_brought hub item info later
+
+question_put : Tx × AgentReport → Task (Tx × store_agents.ParentAsked) ✗ DbError ⊎ Halt needs SQLite
+  tx, report ⇒ ⇒ store_agents.parent_asked tx report None
+
+missed_questions : Hub × StoredItem × Child → Task 𝟙 needs Settling
+  hub, item, child ⇒
+    ended ← missed_brought hub item child ▷ (_ ↦ Well; ✗ why ↦ Ill why)
+    ⇒ noted ended ("bring the questions of agent " ⧺ item.id ⧺ " to its parent")
+
+missed_brought : Hub × StoredItem × Child → Task 𝟙 ✗ Failure needs Settling
+  hub, item, child ⇒
+    info ← agent_looked hub item child
+    ⇒ info.questions ▷ ([] ↦ nothing (); _ ↦ brought_inside hub item info)
+
+brought_inside : Hub × StoredItem × AgentInfo → Task 𝟙 ✗ Failure needs Settling
+  hub, item, info ⇒
+    ← entered hub.gate admission
+    ended ← questions_brought hub item info ▷ (_ ↦ Well; ✗ why ↦ Ill why)
+    ← left hub.gate admission
+    ⇒ came_of ended
+
+agents_reconciled : Hub × (Text → Bool) → Task 𝟙 needs Settling
+  hub, is_elsewhere ⇒
+    found ← looked_up hub.store "read the working agents" () working ▷ (
+        children ↦ Children children;
+        ✗ why    ↦ Unread why)
+    ⇒ found ▷ (
+        Children children ↦ each_reconciled hub (keep children (child ↦ ¬ is_elsewhere child));
+        Unread why        ↦ noted (Ill why) "reconcile the agents")
+
+Working = Children (List Text) ⊎ Unread Failure
+
+working : Tx × 𝟙 → Task (Tx × List Text) ✗ DbError ⊎ Halt needs SQLite
+  tx, _ ⇒ ⇒ working_local_agents tx
+
+each_reconciled : Hub × List Text → Task 𝟙 needs Settling
+  _, []               ⇒ ! ()
+  hub, child ∷ later  ⇒
+    ended ← agent_settled hub child ▷ (_ ↦ Well; ✗ why ↦ Ill why)
+    ← noted ended ("update the agent that thread " ⧺ child ⧺ " runs")
+    ⇒ each_reconciled hub later

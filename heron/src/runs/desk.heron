@@ -3,7 +3,7 @@ gives Desk, Ask ⊎, Told ⊎, LiveView ⊎, new_desk, kept_desk, asked, told_on
 use std/data/list (any, flat_map)
 use std/data/map as maps
 use std/data/map (Map)
-use api/change (Change, Coverage, LiveTarget)
+use api/change (Change, LiveTarget)
 use api/engine (EngineId)
 use runs/desk/parked (Parked, lodging_of, parked_gateway, taken_if, taken_out)
 use runs/desk/side as sides

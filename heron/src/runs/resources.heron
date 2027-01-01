@@ -3,7 +3,7 @@ gives Resourcing, Desk ⊎, resource_read, resource_range, resources_kept
 use std/system/file (Kind, file_facts, folder_entries)
 use api/failure (Failure, internal, not_found)
 use api/resource (ResourceRange)
-use api/thread (Project, Thread)
+use api/thread (Thread)
 use runs/resources/nested (Nested, file_beneath)
 use runs/resources/shown (
     Missed, Showing, Shown, captured, kept_at_view, missed_words, opened, range_of, whole_of)

@@ -1,10 +1,10 @@
 gives Prompting, prompt_shown, prompt_settled, prompt_replaced, prompt_resolved
 
-use std/data/list (any, find_first, flat_map)
+use std/data/list (any, find_first)
 use std/format/json (Json)
 use sqlite (DbError, SQLite)
 use api/engine (EngineId, display_name)
-use api/failure (Failure, conflicting, not_found)
+use api/failure (Failure, conflicting)
 use api/prompt (Candidate, EngineState, GlobalPrompt, PromptStatus, Resolution)
 use customise/choices (EngineHome)
 use customise/prompt as files
@@ -16,7 +16,7 @@ use store/drafts (Prompt, PromptEdit, PromptSaved, prompt_known, prompt_saved)
 use store/live/store (Reading, Writing)
 use store/settings (revision_raised, setting_filled, switch_state)
 use store/tx (Halt, Tx)
-use trouble (warned)
+
 
 ports Prompting = Reading, Writing, Entering, Pointing, files.Prompting
 

@@ -1,7 +1,7 @@
 gives Job ⊎, Crew ⊎, Driving, Sitting, Siding, Sat, sat, ridden, side_asked, compacted, kept_busy,
     session_named, goal_dropped, has_goal_command, titles_early, house_of
 
-use std/data/list (any, flat_map, last)
+use std/data/list (flat_map, last)
 use std/system/environment (variable)
 use std/system/file (append_to, file_facts, link_facts)
 use std/text/text (split)

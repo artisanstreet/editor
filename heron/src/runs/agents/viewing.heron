@@ -1,0 +1,161 @@
+gives Settled ⊎, child_state, local_view, snapshot_view, remote_view, agent_looked, agent_saved,
+    agents_moved, child_reply, observed
+
+use sqlite (DbError, SQLite)
+use api/agent as agents
+use api/failure (Failure, internal)
+use api/thread (Config, StoredItem)
+use content (Content)
+use item (Kind, Machine, Subagent, is_settled)
+use runs/agents/info (
+    AgentInfo, Child, Progress, Source, View, described, progress_of, remote_described, source_of,
+    view_of)
+use runs/agents/watch as watch
+use runs/hub (Hub, live_view)
+use runs/store (looked_up, saved)
+use store/answering (ChildRequests, child_requests)
+use store/children (AgentReply, ChildState, activity_of, child_context, child_result, last_reply)
+use store/content (body_of)
+use store/live/store (Reading, Writing)
+use store/recording (NewItem, agent_reopened, is_daemon_id, item_upserted)
+use store/tx (Halt, Tx)
+
+Settled = Settled {info : AgentInfo, update : Maybe NewItem, source : Source}
+
+observed : Hub × Text × Bool → Task (Maybe Progress)
+  _, _, True         ⇒ ! Some (Progress agents.WaitingForUser None)
+  hub, child, False  ⇒
+    live ← live_view hub child
+    ! live ▷ (Some _ ↦ Some (Progress agents.Working None); None ↦ None)
+
+child_state : Hub × Text × Bool → Task Progress ✗ Failure needs Reading
+  hub, child, awaits ⇒
+    seen ← observed hub child awaits
+    ⇒ seen ▷ (Some progress ↦ just progress; None ↦ stored_state hub child)
+
+just : ∀ A. A → Task A ✗ Failure
+  found ⇒ ! found
+
+stored_state : Hub × Text → Task Progress ✗ Failure needs Reading
+  hub, child ⇒
+    activity ← looked_up hub.store ("read what thread " ⧺ child ⧺ " is doing") child activity_of
+    ! progress_of activity
+
+child_reply : Hub × Text → Task (Maybe AgentReply) ✗ Failure needs Reading
+  hub, child ⇒ ⇒ looked_up hub.store ("read the last reply of thread " ⧺ child) child last_reply
+
+requests_of : Hub × Text × Progress → Task View ✗ Failure needs Reading
+  hub, child, progress ⇒
+    requests ← progress.state ▷ (
+        agents.WaitingForUser ↦
+            looked_up hub.store ("read what thread " ⧺ child ⧺ " asks") child child_requests;
+        _                     ↦ just (ChildRequests [] False))
+    ! view_of progress requests
+
+whole : Tx × Content → Task (Tx × Text) ✗ DbError ⊎ Halt needs SQLite
+  tx, content ⇒ ⇒ body_of tx content
+
+read_words : Hub × Text × Content → Task Text ✗ Failure needs Reading
+  hub, agent, content ⇒ ⇒ looked_up hub.store ("read the texts of agent " ⧺ agent) content whole
+
+task_of : Hub × Text × Subagent × Maybe Text → Task Text ✗ Failure needs Reading
+  hub, id, agent, known ⇒ ⇒ (known, agent.label) ▷ (
+      (Some task, _)     ↦ just task;
+      (None, Some label) ↦ just label;
+      (None, None)       ↦ read_words hub id agent.description)
+
+agent_in : StoredItem → Task Subagent ✗ Failure
+  item ⇒ ! item.kind ▷ (Agent agent ↦ agent; _ ✗ internal ("item " ⧺ item.id ⧺ " is not an agent"))
+
+local_view : Hub × StoredItem × Text × Maybe Config × Bool → Task Settled ✗ Failure needs Reading
+  hub, item, child, config, awaits ⇒
+    seen                      ← observed hub child awaits
+    state                     ← seen ▷ (
+        Some progress ↦ just (progress, None, NoSource);
+        None          ↦ ended hub child)
+    (progress, reply, source) = state
+    ⇒ viewed hub item child config progress reply source None
+
+ended : Hub × Text → Task (Progress × Maybe AgentReply × Source) ✗ Failure needs Reading
+  hub, child ⇒
+    found ← looked_up hub.store ("read the result of thread " ⧺ child) child child_result
+    ! (progress_of found.activity, found.last_reply, source_of found.activity)
+
+snapshot_view : Hub × StoredItem × Text × Maybe Config × ChildState × Maybe Text → Task Settled
+    ✗ Failure needs Reading
+  hub, item, child, config, state, task ⇒
+    seen     ← observed hub child ((progress_of state.activity).state = agents.WaitingForUser)
+    progress = seen ▷ (Some progress ↦ progress; None ↦ progress_of state.activity)
+    ⇒ viewed hub item child config progress state.last_reply NoSource task
+
+viewed : Hub × StoredItem × Text × Maybe Config × Progress × Maybe AgentReply × Source × Maybe Text
+    → Task Settled ✗ Failure needs Reading
+  hub, item, child, config, progress, reply, source, known ⇒
+    agent          ← agent_in item
+    view           ← requests_of hub child progress
+    task           ← task_of hub item.id agent known
+    result         = agents.is_final view.state ▷ (True ↦ reply; False ↦ None)
+    (info, update) = described item agent child config view result task
+    ! Settled info update source
+
+remote_view : Hub × StoredItem × Machine × Text × Maybe View × Maybe Text × Maybe Text
+    → Task AgentInfo ✗ Failure needs Reading
+  hub, item, machine, thread, incoming, known_task, known_result ⇒
+    agent              ← agent_in item
+    task               ← task_of hub item.id agent known_task
+    told               ← watch.asked hub.watch (watch.RemoteKnown item.id)
+    result             ← (incoming, agent.result, known_result) ▷ (
+        (Some _, _, result)        ↦ just result;
+        (None, None, _)            ↦ just None;
+        (None, Some _, Some words) ↦ just (Some words);
+        (None, Some body, None)    ↦ some_words hub item.id body)
+    (error, questions) = told ▷ (watch.Remote error questions ↦ (error, questions); _ ↦ (None, []))
+    view               = incoming ▷ (
+        Some view ↦ view {questions};
+        None      ↦ View (agents.state_of item.status) error questions)
+    ! remote_described item agent machine thread task view result
+
+some_words : Hub × Text × Content → Task (Maybe Text) ✗ Failure needs Reading
+  hub, agent, body ⇒
+    words ← read_words hub agent body
+    ! Some words
+
+agents_moved : Hub × StoredItem → Task 𝟙
+  hub, item ⇒ ⇒ watch.told_only hub.watch (watch.Moved (watch.keys_of item))
+
+agent_saved : Hub × StoredItem × NewItem → Task 𝟙 ✗ Failure needs Writing
+  hub, item, update ⇒
+    ← saved hub.store ("save agent " ⧺ item.id) (item, update) agent_written
+    ⇒ agents_moved hub item
+
+agent_written : Tx × (StoredItem × NewItem) → Task (Tx × 𝟙) ✗ DbError ⊎ Halt needs SQLite
+  tx, (item, update) ⇒
+    tx      ← reopened_first tx item update
+    (tx, _) ← item_upserted tx update
+    ! (tx, ())
+
+reopened_first : Tx × StoredItem × NewItem → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, item, update ⇒ ⇒ (is_settled item.status ∧ ¬ is_settled update.status, item.run_id) ▷ (
+      (True, Some run) ↦ reopened tx item.id run;
+      _                ↦ same tx)
+
+reopened : Tx × Text × Text → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, id, run ⇒
+    (tx, _) ← agent_reopened tx id run
+    ! tx
+
+same : Tx → Task Tx ✗ DbError ⊎ Halt
+  tx ⇒ ! tx
+
+agent_looked : Hub × StoredItem × Child → Task AgentInfo ✗ Failure needs Reading, Writing
+  hub, item, Here child ⇒
+    context ← looked_up hub.store ("read thread " ⧺ child) child child_context
+    settled ← local_view hub item child context.config context.awaits_user
+    ← settled.update ▷ (Some update ↦ unless_daemon hub item update; None ↦ just ())
+    ! settled.info
+  hub, item, There machine thread ⇒ ⇒ remote_view hub item machine thread None None None
+
+unless_daemon : Hub × StoredItem × NewItem → Task 𝟙 ✗ Failure needs Writing
+  hub, item, update ⇒ ⇒ is_daemon_id item.thread_id ▷ (
+      True  ↦ just ();
+      False ↦ agent_saved hub item update)

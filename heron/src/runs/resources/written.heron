@@ -12,7 +12,7 @@ use std/system/environment (environment, variable)
 use std/text/text (drop, lines, lower, replace, split, split_once, starts_with, take, without_start)
 use api/media (Medium, media_source)
 use json as json
-use markdown/events (Event, Said, Seen, Tag)
+use markdown/events (Event, Said, Tag)
 use markdown/reading (events_of)
 use runs/machine (Machine, Naming, is_wsl_server)
 use text/spacing (trimmed)

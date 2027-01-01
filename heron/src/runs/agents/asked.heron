@@ -1,0 +1,117 @@
+gives Given ⊎, chosen_answers, question_described, ask_words, unanswered_words
+
+use std/data/list (find_first, flat_map, numbered, try_map, zip)
+use std/text/text (lower)
+use content
+use item (Answer, Choice, Question)
+use question (known_answer)
+use store/answering (AgentQuestion)
+use text/spacing (trimmed)
+
+Given = OneOf Text ⊎ SeveralOf (List Text)
+
+chosen_answers : AgentQuestion × List (Maybe Given) → List (Maybe Answer) ✗ Text
+  asked, replies  ✗ "Question " ⧺ asked.id ⧺ " has " ⧺ decimal (#asked.questions)
+      ⧺ " parts; give that many answers in the same order, with null to skip one."
+      when #asked.questions ≠ #replies
+  asked, replies  ↦ try_map (zip asked.questions replies) chosen
+
+chosen : Question × Maybe Given → Maybe Answer ✗ Text
+  _, None               ↦ None
+  question, Some reply  ↦ fitting question (answer_from question reply)
+
+fitting : Question × Answer → Maybe Answer ✗ Text
+  question, reply ↦ known_answer question (Some reply) ▷ (
+      found ↦ found;
+      ✗ why ✗ "That answer doesn't fit: " ⧺ why ⧺ ".")
+
+answer_from : Question × Given → Answer ✗ Text
+  question, OneOf words       ↦ option_named question words ▷ (
+      Some id ↦ Chosen (Rows [id]);
+      None    ↦ Typed words)
+  question, SeveralOf labels  ↦ Chosen (Rows (try_map labels (label ↦
+      option_named question label ▷ (
+          Some id ↦ id;
+          None    ✗ "\"" ⧺ label ⧺ "\" is not one of the options."))))
+
+options_of : Question → List Choice
+  question ↦ question.options ▷ (Rows options ↦ options; StoredRows _ _ ↦ [])
+
+option_named : Question × Text → Maybe Text
+  question, words ↦ find_first (options_of question) (option ↦
+          option.id = name ∨ lower (trimmed option.label) = lower name)
+      ▷ (Some option ↦ Some option.id; None ↦ None)
+      where name = trimmed words
+
+prompt_of : Question → Text
+  question ↦ question.text ▷ (Inline words ↦ words; _ ↦ "(a long question; read_agent shows it)")
+
+question_described : AgentQuestion → Text
+  asked ↦ join
+      (("Question `" ⧺ asked.id ⧺ "`:")
+          ∷ flat_map (numbered asked.questions) (place, question ↦
+              (decimal (place + 1) ⧺ ". " ⧺ prompt_of question
+                      ⧺ (question.takes_many ▷ (
+                          True  ↦ " (several options can be chosen)";
+                          False ↦ ""))) ∷ map (options_of question) option_described))
+      "\n"
+
+option_described : Choice → Text
+  option ↦
+      "   - " ⧺ option.label ⧺ (option.description ▷ (Some (Inline words) ↦ ": " ⧺ words; _ ↦ ""))
+
+ask_words : Text × AgentQuestion → Text
+  heading, asked ↦ heading ⧺ " "
+      ⧺ (asked.is_blocking ▷ (
+          True  ↦ "asks you something and waits for the answer";
+          False ↦ "asks you something and keeps working meanwhile")) ⧺ ".\n\n"
+      ⧺ question_described asked
+      ⧺ "\n\nAnswer it with answer_agent from what you know. If only the user can decide this, ask the user in this thread first and pass the answer on."
+
+unanswered_words : List AgentQuestion → Text
+  asked ↦ flat_map asked (one ↦ map one.questions (question ↦ "- " ⧺ prompt_of question)) ▷ (
+      []    ↦ "";
+      lines ↦ "\nIt finished without an answer to:\n" ⧺ join lines "\n")
+
+test answers_shown from "crates/forge-runs/tests/agents/questions.rs"
+  [
+      Some (OneOf " the other agent "),
+      Some (SeveralOf ["Linux", "macOS"]),
+      Some (OneOf "Keep it small")]                          ↦
+      "[option-1] [option-0 option-2] Keep it small"
+  [None]  ↦ "Question question has 3 parts; give that many answers in the same order, with null to skip one."
+  [None, Some (SeveralOf ["BSD"]), None]                     ↦ "\"BSD\" is not one of the options."
+  [Some (SeveralOf ["You", "The other agent"]), None, None]  ↦
+      "That answer doesn't fit: question does not allow multiple choices."
+
+test question_described from "crates/forge-runs/src/agents/questions.rs"
+  asked_sample ↦ "Question `question`:\n1. Who opens the PR?\n   - You\n   - The other agent\n2. Which targets? (several options can be chosen)\n   - Linux\n   - Windows\n   - macOS\n3. Anything else?"
+
+answers_shown : List (Maybe Given) → Text
+  replies ↦ chosen_answers asked_sample replies ▷ (
+      answers ↦ join (map answers answer_word) " ";
+      ✗ why   ↦ why)
+
+answer_word : Maybe Answer → Text
+  None                      ↦ "-"
+  Some (Typed words)        ↦ words
+  Some (Chosen (Rows ids))  ↦ "[" ⧺ join ids " " ⧺ "]"
+  Some (Chosen _)           ↦ "?"
+
+asked_sample = AgentQuestion {
+    id = "question",
+    is_blocking = True,
+    questions = [
+        sample "Who opens the PR?" False ["You", "The other agent"],
+        sample "Which targets?" True ["Linux", "Windows", "macOS"],
+        sample "Anything else?" False []]}
+
+sample : Text × Bool × List Text → Question
+  words, takes_many, labels ↦ Question {
+      id = words,
+      header = None,
+      text = Inline words,
+      takes_many,
+      options = Rows
+          (map (numbered labels) (at, label ↦
+              Choice {id = "option-" ⧺ decimal at, label, description = None}))}

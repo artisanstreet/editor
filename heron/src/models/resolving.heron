@@ -1,4 +1,5 @@
-gives Resolution ⊎, Dropped ⊎, resolved_config, chosen_window, chosen_compaction, token_option
+gives Resolution ⊎, Dropped ⊎, resolved_config, with_known_window, chosen_window, chosen_compaction,
+    token_option
 
 use std/data/list (any)
 use std/format/json (Json, member)
@@ -49,6 +50,17 @@ resolved_config : Model × Config × List Rule → Resolution
           (Dropped Context "500000"
               "Migrated the Claude 500K compaction window to the 500K context choice.");
       None          ↦ offered_only model requested rules)
+
+with_known_window : Model × Config → Config
+  model, requested ↦ member config.options "context_window" = None ∨ is_listed ▷ (
+      True  ↦ config;
+      False ↦ without_options config ["context_window"])
+      where config    = without_old_window model requested ▷ (
+                Some migrated ↦ migrated;
+                None          ↦ requested),
+            is_listed = chosen_window config ▷ (
+                Some tokens ↦ any model.context_windows (window ↦ window.chosen = Some tokens);
+                None        ↦ False)
 
 with_change : Resolution × Dropped → Resolution
   found, change ↦ found {changes = found.changes ⧺ [change]}
