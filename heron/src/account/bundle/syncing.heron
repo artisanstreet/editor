@@ -1,0 +1,389 @@
+gives Bundling, bundles_kept
+
+use std/data/bytes (lossy_text)
+use std/data/list (any, find_first)
+use std/encoding/hex (to_hex)
+use std/format/json (Json)
+use std/protocol/http (Answer, header)
+use std/protocol/url (url_from)
+use std/system/entropy
+use std/system/file (make_folders)
+use std/system/path (folder_of)
+use std/text/text (ends_with)
+use sqlite (DbError, SQLite)
+use account/bundle/manifest
+use account/bundle/record
+use account/core (Calling, Core, CoreWrong, fetched_as, posted, wrong_words)
+use api/mcp_server (McpServer, Mutation)
+use api/skill (CatalogSkill)
+use customise/skills/placing (Placed)
+use files/tree (Clearing, cleared)
+use mcp/address (same_origin)
+use runs/extensions/prompt (Prompting, prompt_settled)
+use runs/extensions/skills (Skilled, skills_kept, skills_known, skills_placed, skills_undone)
+use runs/hub (Hub)
+use runs/servers/signing (Signing, servers_configured, servers_forgotten, sign_ins_checked)
+use runs/store (looked_up, saved)
+use store/drafts (Prompt, PromptEdit, prompt_known)
+use store/extensions (Bundle, bundle_applied)
+use store/extensions as kept
+use store/tx (Halt, Tx)
+use trouble (reason, warned)
+
+ports Bundling =
+    Calling, Recording, Signing, Skilled, Prompting, Clearing, write_bytes, sleep, warned
+
+pause = 5 * 60 * 1000
+
+latest_path = "/v1/config/bundles/latest"
+
+state_path = "/v1/config/state"
+
+most_manifest = 64 * 1024 * 1024
+
+fetching_latest = "fetch the latest config bundle"
+
+fetching_manifest = "fetch the bundle's manifest"
+
+bundles_kept : Hub × Core → Task 𝟘 needs Bundling
+  hub, core ⇒ ⇒ keeping hub core False
+
+keeping : Hub × Core × Bool → Task 𝟘 needs Bundling
+  hub, core, is_failing ⇒
+    trouble ← bundle_synced hub core ▷ (_ ↦ None; ✗ why ↦ Some why)
+    ← (trouble, is_failing) ▷ (
+        (Some why, False) ↦ "config sync failed: " ⧺ why @ warned;
+        _                 ↦ answer ())
+    ← pause @ sleep
+    ⇒ keeping hub core (trouble ≠ None)
+
+asked : Core × Text × Text × List (Text × Text) → Task Answer ✗ Text needs Calling
+  core, step, path, headers ⇒
+    found ← fetched_as core path headers ▷ (✗ why ✗ wrong_words step why)
+    ! found.status ∈ 200‥299 ∨ found.status = 304 ▷ (
+        True  ↦ found;
+        False ✗ "Core refused to " ⧺ step ⧺ ": HTTP " ⧺ decimal found.status)
+
+bundle_synced : Hub × Core → Task 𝟙 ✗ Text needs Bundling
+  hub, core ⇒
+    file     ← record_known hub.store hub.data
+    etag     = file.applied ▷ (Some state ↦ state.etag; None ↦ "")
+    answered ← asked core fetching_latest latest_path (etag ▷ (
+        ""    ↦ [];
+        known ↦ [("if-none-match", known)]))
+    ⇒ answered.status = 304 ▷ (
+        True  ↦ as_before hub core file "Core answered 304 but this Forge has applied no bundle";
+        False ↦ latest_read hub core file
+            (header answered.headers "etag" ▷ (Some tag ↦ tag; None ↦ ""))
+            (latest_in (lossy_text answered.content)))
+
+no_bundle = "Core has no config bundle yet"
+
+as_before : Hub × Core × SyncFile × Text → Task 𝟙 ✗ Text needs Bundling
+  hub, core, file, missing ⇒ ⇒ file.applied ▷ (
+      Some _ ↦ delivered hub core file;
+      None   ↦ failed missing)
+
+failed : ∀ A. Text → Task A ✗ Text
+  why ⇒ ✗ why
+
+latest_read : Hub × Core × SyncFile × Text × Latest → Task 𝟙 ✗ Text needs Bundling
+  hub, core, file, etag, latest ⇒ ⇒ latest.bundle ▷ (
+      None      ↦ as_before hub core file no_bundle;
+      Some info ↦ is_applied file info ▷ (
+          True  ↦ as_before hub core file no_bundle;
+          False ↦ taken_on hub core file etag info latest))
+
+is_applied : SyncFile × Info → Bool
+  file, info ↦ file.applied ▷ (
+      Some state ↦ state.bundle_id = info.id ∧ state.content_hash = info.content_hash;
+      None       ↦ False)
+
+taken_on : Hub × Core × SyncFile × Text × Info × Latest → Task 𝟙 ✗ Text needs Bundling
+  hub, core, file, etag, info, latest ⇒
+    copy = latest.manifest ▷ (Some value ↦ verified_copy value info.content_hash; None ↦ None)
+    sent ← asked core fetching_manifest ("/v1/config/bundles/" ⧺ decimal info.version ⧺ "/manifest")
+        (copy ▷ (Some _ ↦ [("if-none-match", "\"" ⧺ info.content_hash ⧺ "\"")]; None ↦ []))
+    _    = #sent.content > most_manifest ▷ (
+        True  ✗ "the bundle's manifest is larger than " ⧺ decimal most_manifest ⧺ " bytes";
+        False ↦ ())
+    next ← applied_anew hub file (Stamp info etag) (sent.status = 304) copy sent.content ▷ (
+        next  ↦ Done next;
+        ✗ why ↦ Unplaced why)
+    ⇒ next ▷ (Done next ↦ delivered hub core next; Unplaced why ↦ failure_reported core info why)
+
+Course = Done SyncFile ⊎ Unplaced Text
+
+Stamp = Stamp {info : Info, etag : Text}
+
+failure_reported : Core × Info × Text → Task 𝟙 ✗ Text needs Calling
+  core, info, why ⇒
+    _ ← reported core info.id "failed" why ▷ (_ ↦ (); ✗ _ ↦ ())
+    ✗ "apply config bundle " ⧺ info.id ⧺ " version " ⧺ decimal info.version ⧺ ": " ⧺ why
+
+reported : Core × Text × Text × Text → Task 𝟙 ✗ CoreWrong needs Calling
+  core, bundle, status, detail ⇒
+    _ ← posted core state_path
+        (Obj [("bundleId", Str bundle), ("status", Str status), ("detail", Str detail)])
+    ! ()
+
+delivered : Hub × Core × SyncFile → Task 𝟙 ✗ Text needs Bundling
+  hub, core, file ⇒ ⇒ file.applied ▷ (
+      Some state ↦ state.report ▷ (
+          Pending changed ↦ told hub core file state changed;
+          Delivered       ↦ fine ());
+      None       ↦ fine ())
+
+fine : 𝟙 → Task 𝟙 ✗ Text
+  () ⇒ ! ()
+
+told : Hub × Core × SyncFile × ConfigState × List Text → Task 𝟙 ✗ Text needs Bundling
+  hub, core, file, state, changed ⇒
+    trouble ← reported core state.bundle_id "applied" (join changed ",") ▷ (
+        _     ↦ None;
+        ✗ why ↦ Some (wrong_words "config state" why))
+    ⇒ trouble ▷ (
+        None     ↦ record_saved hub.store (file {applied = Some (state {report = Delivered})});
+        Some why ↦ told_later state why)
+
+told_later : ConfigState × Text → Task 𝟙 ✗ Text needs warned
+  state, why ⇒
+    ← "applied config bundle " ⧺ state.bundle_id ⧺ " version " ⧺ decimal state.version
+            ⧺ " but could not tell Core; telling it on the next sync: " ⧺ why
+        @ warned
+    ! ()
+
+applied_anew : Hub × SyncFile × Stamp × Bool × Maybe Manifest × Array Byte → Task SyncFile ✗ Text
+    needs Bundling
+  hub, file, stamp, is_unchanged, copy, content ⇒
+    manifest = (is_unchanged, copy) ▷ (
+        (True, Some known) ↦ known;
+        _                  ↦ manifest_in content stamp.info.content_hash)
+    offered  = checked_skills manifest
+    random   ← 8 @ entropy
+    folder   = hub.data ⧺ "/marketplace/bundle-" ⧺ to_hex random
+    next     ← placed_from hub file stamp offered folder ▷ (next ↦ Done next; ✗ why ↦ Unplaced why)
+    ← has_files offered ▷ (True ↦ staging_cleared folder; False ↦ answer ())
+    ! next ▷ (Done next ↦ next; Unplaced why ✗ why)
+
+has_files : Offered → Bool
+  offered ↦ any offered.skills (skill ↦ skill.files ≠ None)
+
+staging_cleared : Text → Task 𝟙 needs Clearing
+  folder ⇒ ⇒ cleared folder ▷ (✗ _ ↦ ())
+
+placed_from : Hub × SyncFile × Stamp × Offered × Text → Task SyncFile ✗ Text needs Bundling
+  hub, file, stamp, offered, folder ⇒
+    staged  ← each_staged offered.skills folder 0
+    ← all_known hub offered.skills
+    prompt  ← prompt_plan hub offered.prompt
+    servers ← offered.servers = [] ∧ file.claimed_mcp_servers = [] ▷ (
+        True  ↦ untouched ();
+        False ↦ servers_plan hub offered.servers file.claimed_mcp_servers)
+    placed  ← skills_placed hub.homes (map staged (_, path ↦ path))
+        ▷ (✗ why ✗ "place the bundle's skills: " ⧺ why.words)
+    next    ← committed hub stamp offered (map staged (name, _ ↦ name)) placed prompt servers ▷ (
+        next  ↦ Done next;
+        ✗ why ↦ Unplaced why)
+    ⇒ next ▷ (
+        Done next    ↦ settled hub offered placed prompt next;
+        Unplaced why ↦ taken_back hub placed why)
+
+taken_back : Hub × List Placed × Text → Task SyncFile ✗ Text needs Bundling
+  hub, placed, why ⇒
+    trouble ← skills_undone hub.homes placed ▷ (_ ↦ None; ✗ other ↦ Some other.words)
+    ✗ trouble ▷ (
+        None       ↦ why;
+        Some other ↦
+            why ⧺ "; the bundle's skills placed before it couldn't be taken back: " ⧺ other)
+
+settled : Hub × Offered × List Placed × Maybe PromptEdit × SyncFile → Task SyncFile ✗ Text
+    needs Bundling
+  hub, offered, placed, prompt, next ⇒
+    skills ← offered.skills ▷ ([] ↦ answer None; _ ↦ trouble_keeping hub placed)
+    ← skills ▷ (
+        Some why ↦ "applied the config bundle's skills but couldn't put them into the engines yet; the next launch does: "
+                ⧺ why
+            @ warned;
+        None     ↦ answer ())
+    words  ← prompt ▷ (Some _ ↦ trouble_prompting hub; None ↦ answer None)
+    ← words ▷ (
+        Some why ↦ "applied the config bundle's global prompt but couldn't put it into the engines yet; the next launch does: "
+                ⧺ why
+            @ warned;
+        None     ↦ answer ())
+    ← sign_ins_checked hub.mcp
+    ! next
+
+trouble_keeping : Hub × List Placed → Task (Maybe Text) needs Bundling
+  hub, placed ⇒ ⇒ skills_kept hub.homes placed ▷ (_ ↦ None; ✗ why ↦ Some why.words)
+
+trouble_prompting : Hub → Task (Maybe Text) needs Bundling
+  hub ⇒ ⇒ prompt_settled hub.homes ▷ (_ ↦ None; ✗ why ↦ Some why.words)
+
+each_staged : List BundledSkill × Text × ℤ → Task (List (Text × Text)) ✗ Text needs Bundling
+  [], _, _                    ⇒ ! []
+  skill ∷ others, folder, at  ⇒
+    path  = folder ⧺ "/" ⧺ decimal at
+    ← skill.files ▷ (Some files ↦ staged_at skill.name path files; None ↦ fine ())
+    later ← each_staged others folder (at + 1)
+    ! skill.files ▷ (Some _ ↦ (skill.name, path) ∷ later; None ↦ later)
+
+staged_at : Text × Text × List (Text × Array Byte) → Task 𝟙 ✗ Text needs Bundling
+  name, path, files ⇒
+    ← make_folders path
+        ▷ (✗ why ✗
+            "install skill " ⧺ name ⧺ " from the bundle: stage a skill bundle: " ⧺ reason why)
+    ⇒ each_written name path files
+
+each_written : Text × Text × List (Text × Array Byte) → Task 𝟙 ✗ Text needs Bundling
+  _, _, []  ⇒ ! ()
+  name, folder, (relative, content) ∷ later  ⇒
+    path = folder ⧺ "/" ⧺ relative
+    ← make_folders (folder_of path)
+        ▷ (✗ why ✗ "install skill " ⧺ name ⧺ " from the bundle: create the folder of " ⧺ relative
+            ⧺ ": " ⧺ reason why)
+    ← (path, content)
+        @ write_bytes
+        ▷ (✗ why ✗
+            "install skill " ⧺ name ⧺ " from the bundle: write " ⧺ relative ⧺ ": " ⧺ reason why)
+    ⇒ each_written name folder later
+
+catalog_of : Hub → Task (List CatalogSkill) ✗ Text needs Skilled
+  hub ⇒ ⇒ skills_known hub.homes ▷ (✗ why ✗ "read the skill catalog: " ⧺ why.words)
+
+entry_of : List CatalogSkill × Text → Maybe CatalogSkill
+  catalog, name ↦ find_first catalog (skill ↦
+      skill.id = name ∨ skill.name = name ∨ ends_with skill.id ("." ⧺ name))
+
+missing : Text → Text
+  name ↦ "skill " ⧺ name ⧺ " is not installed and the bundle carries none"
+
+all_known : Hub × List BundledSkill → Task 𝟙 ✗ Text needs Skilled
+  _, []        ⇒ ! ()
+  hub, skills  ⇒
+    catalog ← catalog_of hub
+    ! find_first skills (skill ↦ skill.files = None ∧ entry_of catalog skill.name = None) ▷ (
+        Some skill ✗ missing skill.name;
+        None       ↦ ())
+
+prompt_read : Tx × 𝟙 → Task (Tx × Prompt) ✗ DbError ⊎ Halt needs SQLite
+  tx, _ ⇒ ⇒ prompt_known tx
+
+prompt_plan : Hub × Maybe Text → Task (Maybe PromptEdit) ✗ Text needs Bundling
+  _, None         ⇒ ! None
+  hub, Some text  ⇒
+    current ← looked_up hub.store "read the global prompt and its version" () prompt_read
+        ▷ (✗ why ✗ why.words)
+    ! current.text = Some text ▷ (
+        True  ↦ None;
+        False ↦ Some (PromptEdit {base = current.version, text}))
+
+Plan = Plan {
+    changes : List Mutation,
+    changed : List Text,
+    placed : List Text,
+    kept_local : List Text}
+
+no_plan = Plan [] [] [] []
+
+untouched : 𝟙 → Task Plan ✗ Text
+  () ⇒ ! no_plan
+
+servers_plan : Hub × List McpServer × List Text → Task Plan ✗ Text needs Bundling
+  hub, wanted, claimed ⇒
+    current ← servers_configured hub.store ▷ (✗ why ✗ "read the MCP servers: " ⧺ why.words)
+    ! without_dropped (fold wanted no_plan (plan, server ↦ with_server plan current claimed server))
+        current claimed
+
+with_server : Plan × List McpServer × List Text × McpServer → Plan
+  plan, current, claimed, wanted ↦ (previous, any claimed (name ↦ name = wanted.name)) ▷ (
+      (Some _, False)   ↦ plan {kept_local = plan.kept_local ⧺ [wanted.name]};
+      (Some held, True) ↦ placing plan previous (rebound held wanted);
+      (None, _)         ↦ placing plan None wanted)
+      where previous = find_first current (server ↦ server.name = wanted.name)
+
+placing : Plan × Maybe McpServer × McpServer → Plan
+  plan, previous, server ↦ previous = Some server ▷ (
+      True  ↦ placed;
+      False ↦ placed {
+          changes = placed.changes ⧺ [Upsert {previous, server}],
+          changed = placed.changed ⧺ ["mcp:" ⧺ server.name]})
+      where placed = plan {placed = plan.placed ⧺ [server.name]}
+
+without_dropped : Plan × List McpServer × List Text → Plan
+  plan, current, claimed ↦ plan {
+      changes = plan.changes ⧺ map dropped (server ↦ Remove {previous = server}),
+      changed = plan.changed ⧺ map dropped (server ↦ "mcp-removed:" ⧺ server.name)}
+      where dropped = keep current (server ↦
+                any claimed (name ↦ name = server.name)
+                    ∧ ¬ any plan.placed (name ↦ name = server.name))
+
+rebound : McpServer × McpServer → McpServer
+  held, wanted ↦ leads_to_same held wanted ▷ (
+      True  ↦ next {variables = held.variables, headers = held.headers};
+      False ↦ next)
+      where next = wanted {is_sse = held.is_sse, is_disabled = held.is_disabled}
+
+leads_to_same : McpServer × McpServer → Bool
+  a, b ↦ (a.url, b.url) ▷ (
+      (Some one, Some other) ↦ is_one_origin one other;
+      (None, None)           ↦ a.command = b.command ∧ a.args = b.args;
+      _                      ↦ False)
+
+is_one_origin : Text × Text → Bool
+  a, b ↦ (url_from a ▷ (url ↦ Some url; ✗ _ ↦ None), url_from b ▷ (url ↦ Some url; ✗ _ ↦ None)) ▷ (
+      (Some one, Some other) ↦ same_origin one other;
+      _                      ↦ False)
+
+committed : Hub × Stamp × Offered × List Text × List Placed × Maybe PromptEdit × Plan
+    → Task SyncFile ✗ Text needs Bundling
+  hub, stamp, offered, staged, placed, prompt, plan ⇒
+    fresh     = map placed (skill ↦ "local." ⧺ skill.name)
+    catalog   ← offered.skills ▷ ([] ↦ empty_catalog (); _ ↦ catalog_of hub)
+    asleep    = each_asleep catalog offered.skills fresh
+    changed   = map staged (name ↦ "skill:" ⧺ name) ⧺ map asleep (id ↦ "skill:" ⧺ id)
+        ⧺ (prompt ▷ (Some _ ↦ ["globalPrompt"]; None ↦ [])) ⧺ plan.changed
+    file      = SyncFile {
+        applied = Some (ConfigState {
+            bundle_id = stamp.info.id,
+            version = stamp.info.version,
+            content_hash = stamp.info.content_hash,
+            etag = stamp.etag,
+            mcp_servers = plan.placed,
+            report = Pending changed}),
+        claimed_mcp_servers = plan.placed}
+    bundled   ← saved hub.store "save the bundle's skills, global prompt and MCP servers together"
+            (Bundle {
+                skills = fresh ⧺ asleep,
+                prompt,
+                servers = plan.changes,
+                record = record_json file})
+            bundle_applied
+        ▷ (✗ why ✗ why.words)
+    forgotten = bundled ▷ (
+        kept.Applied forgotten    ↦ forgotten;
+        kept.PromptChanged latest ✗
+            "the global prompt changed while syncing (now version " ⧺ decimal latest ⧺ ")")
+    ← servers_forgotten hub.mcp forgotten
+    ← each_kept_local plan.kept_local
+    ! file
+
+empty_catalog : 𝟙 → Task (List CatalogSkill) ✗ Text
+  () ⇒ ! []
+
+each_asleep : List CatalogSkill × List BundledSkill × List Text → List Text ✗ Text
+  _, [], _                        ↦ []
+  catalog, skill ∷ others, awake  ↦ entry_of catalog skill.name ▷ (
+      None       ✗ missing skill.name;
+      Some entry ↦ entry.is_enabled ∨ any awake (id ↦ id = entry.id) ▷ (
+          True  ↦ each_asleep catalog others awake;
+          False ↦ entry.id ∷ each_asleep catalog others (entry.id ∷ awake)))
+
+each_kept_local : List Text → Task 𝟙 needs warned
+  []             ⇒ ! ()
+  name ∷ others  ⇒
+    ← "kept the MCP server " ⧺ name
+            ⧺ " created on this machine over the account's server of the same name"
+        @ warned
+    ⇒ each_kept_local others

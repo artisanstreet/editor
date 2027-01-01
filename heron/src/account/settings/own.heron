@@ -1,0 +1,204 @@
+gives Own ⊎, Remotes, Looking, no_remotes, own_read, is_withheld, is_shared, shared_setting
+
+use std/data/list (any, find_first, try_map)
+use std/data/map as maps
+use std/data/map (Map)
+use std/data/set as sets
+use std/data/set (Set)
+use std/format/json (Json)
+use std/system/clock (steady_time)
+use std/text/text (lower)
+use sqlite (DbError, SQLite)
+use account/settings/items
+use api/engine (EngineId, enabled_setting, engines)
+use api/mcp_server (server_json, servers_from)
+use api/memory as memory
+use api/memory (Memory, kind_name)
+use api/setting as settings
+use api/setting (checked_setting)
+use api/thread (Project)
+use customise/skills/portable as portable
+use customise/skills/portable (Packed, portable_json)
+use projects/remote (web_url)
+use projects/repository (Consulting, remote_of)
+use runs/extensions/homes (Entering)
+use runs/extensions/skills (skills_exported)
+use runs/hub (Hub)
+use runs/store (looked_up)
+use store/choices (default_config_key, harness_configs_key, model_configs_key, model_groups_key)
+use store/extensions (disabled_skills_key, servers_key)
+use store/live/store (Reading)
+use store/memories (Selection, memories_selected)
+use store/syncing (Synced, synced)
+use store/syncing as syncing
+use store/tx (Halt, Tx)
+
+ports Looking = Reading, Entering, portable.Packing, Consulting, steady_time
+
+Own = Own {
+    enabled : List EngineId,
+    values : Map Item Json,
+    projects : Map Text (List Text),
+    unreadable : Set Item}
+
+Remotes = Remotes (Map Text (ℤ × Maybe Text))
+
+no_remotes : Remotes = Remotes maps.empty
+
+remote_lifetime = 10 * 60 * 1000
+
+prompt_key = "global_prompt"
+
+skills_revision_key = "skills_revision"
+
+extra_keys = [
+    default_config_key, disabled_skills_key, prompt_key, servers_key, model_configs_key,
+    harness_configs_key, model_groups_key]
+
+shared_settings : List settings.Setting =
+    keep settings.settings (setting ↦ setting.owner = settings.Forge)
+
+shared_setting : Text → Maybe settings.Setting
+  key ↦ find_first shared_settings (setting ↦ setting.key = key)
+
+is_shared : Text → Bool
+  key ↦ key = skills_revision_key ∨ any extra_keys (extra ↦ extra = key) ∨ shared_setting key ≠ None
+
+own_read : Hub × Remotes × Bool → Task (Own × Remotes) ✗ Text needs Looking
+  hub, remotes, has_every_project ⇒
+    skills ← skills_exported hub.homes ▷ (✗ why ✗ "read this computer's skills: " ⧺ why.words)
+    found  ← looked_up hub.store "read the settings to share"
+            (map shared_settings (setting ↦ setting.key) ⧺ extra_keys, has_every_project) everything
+        ▷ (✗ why ✗ why.words)
+    own    = with_settings (with_skills (maps.entries skills)) (maps.map_from found.values)
+    ⇒ with_memories hub own remotes found.known
+
+everything : Tx × (List Text × Bool) → Task (Tx × Synced) ✗ DbError ⊎ Halt needs SQLite
+  tx, (keys, has_every_project) ⇒ ⇒ synced tx keys has_every_project
+
+with_skills : List (Text × Packed) → Own
+  skills ↦ fold skills (Own [] maps.empty maps.empty sets.empty) (own, (name, packed) ↦ packed ▷ (
+      portable.Ready skill  ↦ own {values = maps.put own.values (Skill name) (portable_json skill)};
+      portable.Unpackable _ ↦ own {unreadable = sets.put own.unreadable (Skill name)}))
+
+with_value : Own × (Item × Json) → Own
+  own, (item, value) ↦ own {values = maps.put own.values item value}
+
+with_settings : Own × Map Text Json → Own ✗ Text
+  own, found ↦ (fold (rest_in found) declared with_value) {
+      enabled = keep engines (engine ↦ maps.find found (enabled_setting engine) = Some (Flag True))}
+      where declared = fold shared_settings own (own, setting ↦ maps.find found setting.key ▷ (
+                Some value ↦ with_setting own setting value;
+                None       ↦ own))
+
+with_setting : Own × settings.Setting × Json → Own
+  own, setting, value ↦ checked_setting setting value ▷ (
+      _   ↦ with_value own (Setting setting.key, value);
+      ✗ _ ↦ own {unreadable = sets.put own.unreadable (Setting setting.key)})
+
+rest_in : Map Text Json → List (Item × Json) ✗ Text
+  found ↦ (maps.find found default_config_key ▷ (Some value ↦ [(DefaultEngine, value)]; None ↦ []))
+      ⧺ map (fields_at found model_configs_key) (model, value ↦ (ModelConfig model, value))
+      ⧺ map (fields_at found harness_configs_key) (engine, value ↦ (HarnessConfig engine, value))
+      ⧺ map (fields_at found model_groups_key) (engine, value ↦ (ModelGroups engine, value))
+      ⧺ map (names_at found disabled_skills_key) (id ↦ (DisabledSkill id, Flag True))
+      ⧺ prompt_in (held_at found prompt_key) ⧺ servers_in (held_at found servers_key)
+
+held_at : Map Text Json × Text → Json
+  found, key ↦ maps.find found key ▷ (Some value ↦ value; None ↦ Null)
+
+undecoded : Text → Text
+  key ↦ "decode this computer's " ⧺ key
+
+fields_at : Map Text Json × Text → List (Text × Json) ✗ Text
+  found, key ↦ held_at found key ▷ (Obj fields ↦ fields; Null ↦ []; _ ✗ undecoded key)
+
+names_at : Map Text Json × Text → List Text ✗ Text
+  found, key ↦ held_at found key ▷ (
+      Arr names ↦ try_map names (name ↦ name ▷ (Str id ↦ id; _ ✗ undecoded key));
+      Null      ↦ [];
+      _         ✗ undecoded key)
+
+prompt_in : Json → List (Item × Json) ✗ Text
+  Null    ↦ []
+  Str ""  ↦ []
+  Str t   ↦ [(Prompt, Str t)]
+  _       ✗ undecoded prompt_key
+
+servers_in : Json → List (Item × Json) ✗ Text
+  Null   ↦ []
+  value  ↦ servers_from value ▷ (
+      servers ↦ map servers (server ↦ (Server server.name, server_json server));
+      ✗ _     ✗ undecoded servers_key)
+
+Places = Places {own : Own, remotes : Remotes, repositories : Map Text Text}
+
+with_memories : Hub × Own × Remotes × syncing.Known → Task (Own × Remotes) ✗ Text needs Looking
+  _, own, remotes, syncing.Ready memories       ⇒ ! (fold memories own global_kept, remotes)
+  hub, own, remotes, syncing.Discover projects  ⇒
+    places   ← each_located hub projects (Places own remotes maps.empty)
+    memories ← looked_up hub.store "read the memories to share" (selection_for places) chosen
+        ▷ (✗ why ✗ why.words)
+    ! (
+        fold memories places.own (own, held ↦ held.scope ▷ (
+            memory.Global     ↦ global_kept own held;
+            memory.Project id ↦ maps.find places.repositories id ▷ (
+                Some repository ↦ with_memory own (Some repository) held;
+                None            ↦ own))),
+        places.remotes)
+
+chosen : Tx × Selection → Task (Tx × List Memory) ✗ DbError ⊎ Halt needs SQLite
+  tx, selection ⇒ ⇒ memories_selected tx selection
+
+selection_for : Places → Selection
+  places  ↦ OnlyGlobal   when maps.size places.repositories = 0
+  places  ↦ maps.size places.own.projects = maps.size places.repositories ▷ (
+      True  ↦ Unordered;
+      False ↦ InOrder)
+
+global_kept : Own × Memory → Own
+  own, held ↦ with_memory own None held
+
+with_memory : Own × Maybe Text × Memory → Own
+  own, project, held ↦ with_value own (
+      Remembered {project, name = held.name},
+      Obj [
+          ("kind", Str (kind_name held.kind)),
+          ("description", Str held.description),
+          ("body", Str held.body)])
+
+each_located : Hub × List Project × Places → Task Places needs Consulting, steady_time
+  _, [], places                  ⇒ ! places
+  hub, project ∷ others, places  ⇒
+    (remotes, remote) ← located hub places.remotes project
+    ⇒ each_located hub others (remote ▷ (
+        None            ↦ places {remotes};
+        Some repository ↦ Places {
+            own = places.own {
+                projects = maps.put places.own.projects repository
+                    ((maps.find places.own.projects repository ▷ (Some ids ↦ ids; None ↦ []))
+                        ⧺ [project.id])},
+            remotes,
+            repositories = maps.put places.repositories project.id repository}))
+
+located : Hub × Remotes × Project → Task (Remotes × Maybe Text) needs Consulting, steady_time
+  hub, Remotes known, project ⇒
+    at  ← () @ steady_time
+    now = at / 1000000
+    ⇒ maps.find known project.id ▷ (
+        Some (read_at, remote) ↦ answer (Remotes known, remote)
+            when now - read_at < remote_lifetime;
+        _                      ↦ located_anew hub known project now)
+
+located_anew : Hub × Map Text (ℤ × Maybe Text) × Project × ℤ → Task (Remotes × Maybe Text)
+    needs Consulting
+  hub, known, project, now ⇒
+    address ← remote_of hub.fleet project.path
+    remote  = address ▷ (
+        Some words ↦ web_url words ▷ (Some url ↦ Some (lower url); None ↦ None);
+        None       ↦ None)
+    ! (Remotes (maps.put known project.id (now, remote)), remote)
+
+is_withheld : Own × Item → Bool
+  own, Remembered (Some repository) _  ↦ maps.find own.projects repository = None
+  own, item                            ↦ sets.has own.unreadable item

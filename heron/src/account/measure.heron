@@ -1,0 +1,16 @@
+gives fingerprint, in_order
+
+use std/data/list (sorted_by)
+use std/encoding/hex (to_hex)
+use std/format/json (Json)
+use std/hash/sha256 (digest)
+use json (written)
+
+fingerprint : Json → Text
+  value ↦ to_hex (digest (bytes (written value)))
+
+in_order : Json → Json
+  Arr items   ↦ Arr (map items in_order)
+  Obj fields  ↦
+      Obj (map (sorted_by fields ((a, _), (b, _) ↦ a ≤ b)) (name, value ↦ (name, in_order value)))
+  value       ↦ value

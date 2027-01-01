@@ -1,0 +1,152 @@
+gives Notifying, notices_sent
+
+use std/format/json (Json)
+use sqlite (DbError, SQLite)
+use account/core (Calling, Core, CoreWrong, is_lost, posted, status_of, wrong_words)
+use api/thread as threads
+use json as json
+use runs/store (looked_up)
+use store/attention (Attention, Reason, current_attention)
+use store/live/feed (Arrived, Interest, News)
+use store/live/following (Follower, followed, next_news)
+use store/live/store (Reading, Store)
+use store/tx as txs
+use store/tx (Halt, Tx)
+use trouble (warned)
+
+ports Notifying = Calling, Reading, sleep, warned
+
+most_at_once = 4
+
+settling = 400
+
+kind_of : Reason → Maybe Text
+  Questioned                 ↦ Some "Question"
+  Ended threads.Finished     ↦ Some "Finished"
+  Ended threads.Failed       ↦ Some "Failed"
+  Ended threads.Refused      ↦ Some "Refused"
+  Ended threads.Interrupted  ↦ Some "Interrupted"
+  Ended _                    ↦ None
+
+notices_sent : Store × Core → Task 𝟘 needs Notifying
+  store, core ⇒
+    follower ← followed store.feed Notices
+    ⇒ sending store core follower []
+
+sending : Store × Core × Follower × List (Running 𝟙) → Task 𝟘 needs Notifying
+  store, core, follower, runs ⇒
+    came ← next_news follower
+    runs ← came ▷ (Arrived news ↦ each_sent store core news runs; Lagged ↦ overflowed runs)
+    runs ← still_running runs
+    ⇒ sending store core follower runs
+
+overflowed : List (Running 𝟙) → Task (List (Running 𝟙)) needs warned
+  runs ⇒
+    ← "the notification queue overflowed" @ warned
+    ! runs
+
+still_running : List (Running 𝟙) → Task (List (Running 𝟙))
+  []            ⇒ ! []
+  run ∷ others  ⇒
+    is_over ← ended_within run 0
+    later   ← still_running others
+    ! is_over ▷ (True ↦ later; False ↦ run ∷ later)
+
+each_sent : Store × Core × List News × List (Running 𝟙) → Task (List (Running 𝟙)) needs Notifying
+  _, _, [], runs                   ⇒ ! runs
+  store, core, news ∷ later, runs  ⇒
+    room ← with_room runs
+    runs ← news ▷ (Noticed notice ↦ one_sent store core (attention_of notice) room; _ ↦ answer room)
+    ⇒ each_sent store core later runs
+
+with_room : List (Running 𝟙) → Task (List (Running 𝟙))
+  runs ⇒ ⇒ #runs < most_at_once ▷ (True ↦ answer runs; False ↦ one_awaited runs)
+
+one_awaited : List (Running 𝟙) → Task (List (Running 𝟙))
+  runs ⇒
+    _ ← first_ended runs
+    ⇒ still_running runs
+
+one_sent : Store × Core × Attention × List (Running 𝟙) → Task (List (Running 𝟙)) needs Notifying
+  store, core, attention, runs ⇒
+    run ← start (notified store core attention)
+    ! run ∷ runs
+
+attention_of : txs.Notice → Attention
+  txs.Question thread item  ↦ AskedUser thread item
+  txs.Stopped thread run    ↦ RunEnded thread run
+
+thread_of : Attention → Text
+  AskedUser thread _  ↦ thread
+  RunEnded thread _   ↦ thread
+
+notified : Store × Core × Attention → Task 𝟙 needs Notifying
+  store, core, attention ⇒
+    ← settling @ sleep
+    trouble ← told store core attention ▷ (_ ↦ None; ✗ why ↦ Some why)
+    ⇒ trouble ▷ (
+        Some why ↦ "could not deliver device notification for thread " ⧺ thread_of attention ⧺ ": "
+                ⧺ why
+            @ warned;
+        None     ↦ answer ())
+
+reading : Tx × Attention → Task (Tx × Maybe Reason) ✗ DbError ⊎ Halt needs SQLite
+  tx, attention ⇒ ⇒ current_attention tx attention
+
+still_wanted : Store × Attention → Task (Maybe Text) ✗ Text needs Reading
+  store, attention ⇒
+    reason ← looked_up store "check pending attention" attention reading ▷ (✗ why ✗ why.words)
+    ! reason ▷ (Some known ↦ kind_of known; None ↦ None)
+
+told : Store × Core × Attention → Task 𝟙 ✗ Text needs Notifying
+  store, core, attention ⇒
+    kind      ← still_wanted store attention
+    has_guest ← kind ▷ (Some _ ↦ has_recipients core [1, 3]; None ↦ nobody ())
+    kind      ← has_guest ▷ (True ↦ still_wanted store attention; False ↦ unwanted ())
+    ⇒ kind ▷ (Some kind ↦ sent core (thread_of attention) kind; None ↦ fine ())
+
+nobody : 𝟙 → Task Bool ✗ Text
+  () ⇒ ! False
+
+unwanted : 𝟙 → Task (Maybe Text) ✗ Text
+  () ⇒ ! None
+
+fine : 𝟙 → Task 𝟙 ✗ Text
+  () ⇒ ! ()
+
+Look = Answered Json ⊎ Unanswered CoreWrong
+
+checking = "check for devices receiving notifications"
+
+has_recipients : Core × List ℤ → Task Bool ✗ Text needs Notifying
+  core, pauses ⇒
+    look ← posted core "/v1/editor/push/status" (Obj []) ▷ (
+        reply ↦ Answered reply;
+        ✗ why ↦ Unanswered why)
+    ⇒ (look, pauses) ▷ (
+        (Answered reply, _)             ↦ enabled_in reply;
+        (Unanswered why, pause ∷ later) ↦ status_of why = Some 404 ▷ (
+            True  ↦ nobody ();
+            False ↦ is_lost why ▷ (True ↦ asked_again core pause later; False ↦ unknown why));
+        (Unanswered why, [])            ↦ status_of why = Some 404 ▷ (
+            True  ↦ nobody ();
+            False ↦ unknown why))
+
+enabled_in : Json → Task Bool ✗ Text
+  reply ⇒ ! json.at reply "enabled" ▷ (
+      Flag is_on ↦ is_on;
+      _          ✗ "look up notification recipients: read Core's answer")
+
+unknown : CoreWrong → Task Bool ✗ Text
+  why ⇒ ✗ "look up notification recipients: " ⧺ wrong_words checking why
+
+asked_again : Core × ℤ × List ℤ → Task Bool ✗ Text needs Notifying
+  core, pause, later ⇒
+    ← pause * 1000 @ sleep
+    ⇒ has_recipients core later
+
+sent : Core × Text × Text → Task 𝟙 ✗ Text needs Notifying
+  core, thread, kind ⇒
+    _ ← posted core "/v1/editor/push/notify" (Obj [("thread", Str thread), ("kind", Str kind)])
+        ▷ (✗ why ✗ "deliver " ⧺ kind ⧺ ": " ⧺ wrong_words "notify this account's devices" why)
+    ! ()

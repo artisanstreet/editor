@@ -1,0 +1,213 @@
+gives Cipher, Vault, Incoming ⊎, Pulled ⊎, Outcome ⊎, Edit ⊎, SettingsWrong ⊎, Vaulting, new_vault,
+    vault_account, unlocked, key_for, edit_of, pulled, pushed, settings_words
+
+use std/crypto/hmac (hmac_secret)
+use std/data/list (last, range, try_map, flat_map)
+use std/data/map as maps
+use std/data/map (Map)
+use std/encoding/base64 (from_base64, to_base64_url)
+use std/format/json (Json, member)
+use std/hash/blocks (Hidden)
+use std/hash/sha256 as sha256
+use std/number/integer (larger)
+use std/system/clock (steady_time)
+use account/core (Calling, Core, CoreWrong, posted, wrong_words)
+use account/envelope
+use account/settings/items
+use json as json
+use projects/shelf
+
+ports Vaulting = Calling, steady_time
+
+Vault = Vault {core : Core, ciphers : Shelf Cipher}
+
+Cipher = Cipher {names : Array Hidden, values : Array Hidden, account : Text}
+
+Incoming = Incoming {revision : ℤ, entry : Maybe Text}
+
+Pulled = Pulled {reached : ℤ, entries : Map Text Incoming}
+
+Edit = Edit {key : Text, previous : ℤ, value : Maybe Text}
+
+Outcome = Outcome {key : Text, revision : Maybe ℤ}
+
+SettingsWrong = Unsupported ⊎ OtherAccount ⊎ Broken Text
+
+longest_value = 2796203
+
+most_in_batch = 64
+
+longest_batch = 8 * 1024 * 1024
+
+cipher_kept_for = 24 * 60 * 60 * 1000
+
+settings_words : SettingsWrong → Text
+  Unsupported   ↦ "this Core doesn't keep account settings yet"
+  OtherAccount  ↦ "this computer's account has changed"
+  Broken why    ↦ why
+
+new_vault : Core → Task Vault
+  core ⇒
+    ciphers ← new_shelf ()
+    ! Vault core ciphers
+
+vault_account : Vault → Text
+  vault ↦ vault.core.identity.account
+
+asked : Vault × Text × Json → Task Json ✗ SettingsWrong needs Calling
+  vault, path, body ⇒ ⇒ posted vault.core ("/v1/editor/settings/" ⧺ path) body ▷ (
+      ✗ Refused 404 _ _ ✗ Unsupported;
+      ✗ why             ✗ Broken (wrong_words "account settings sync" why))
+
+of_this_account : Vault × Json → 𝟙 ✗ SettingsWrong
+  vault, reply  ↦ ()   when json.text_at reply "account_id" = Some (vault_account vault)
+  _, _          ✗ OtherAccount
+
+keyed : Array Hidden × Text → Array Hidden
+  key, words ↦ hmac_secret sha256.method key (secret_bytes (bytes words))
+
+cipher_from : Text × Array Byte → Cipher
+  account, key ↦ Cipher {
+      names = keyed root "artisan:editor:settings:names",
+      values = keyed root "artisan:editor:settings:values",
+      account}
+      where root = secret_bytes key
+
+unlocked : Vault → Task Cipher ✗ SettingsWrong needs Vaulting
+  vault ⇒
+    known ← on_shelf vault.ciphers "cipher"
+    ⇒ known ▷ (Some cipher ↦ held cipher; None ↦ asked_for_key vault)
+
+held : Cipher → Task Cipher ✗ SettingsWrong
+  cipher ⇒ ! cipher
+
+asked_for_key : Vault → Task Cipher ✗ SettingsWrong needs Vaulting
+  vault ⇒
+    reply  ← asked vault "key" (Obj [("version", Whole 1)])
+    _      = of_this_account vault reply
+    key    = json.text_at reply "key" ▷ (
+        Some words ↦ from_base64 words ▷ (✗ _ ✗ Broken "decode the account settings key");
+        None       ✗ Broken "read Core's account settings key")
+    cipher = cipher_from (vault_account vault) key
+    ← shelved vault.ciphers "cipher" cipher cipher_kept_for
+    ! cipher
+
+key_for : Cipher × Item → Text
+  cipher, item ↦ to_base64_url (revealed_bytes (keyed cipher.names (item_name item)))
+
+context : Cipher × Text → Array Byte
+  cipher, key ↦ bytes ("artisan:editor:settings:1:" ⧺ cipher.account ⧺ ":" ⧺ key)
+
+value_opened : Cipher × Text × Text → Text ✗ SettingsWrong
+  cipher, key, value ↦ plain_text (revealed cipher key value)
+
+plain_text : Array Byte → Text ✗ SettingsWrong
+  content ↦ unpacked content ▷ (✗ why ✗ Broken why)
+
+revealed : Cipher × Text × Text → Array Byte ✗ SettingsWrong
+  cipher, key, value ↦ opened cipher.values (context cipher key) value
+      ▷ (✗ why ✗ Broken ("protect an account setting: " ⧺ why))
+
+edit_of : Cipher × Text × ℤ × Maybe (Item × Json) × Array Byte → Maybe Edit ✗ SettingsWrong
+  _, key, previous, None, _                         ↦ Some (Edit key previous None)
+  cipher, key, previous, Some (item, value), nonce  ↦
+      sealed cipher.values (context cipher key) (packed item value) nonce ▷ (
+          envelope ↦ #(bytes envelope) > longest_value ▷ (
+              True  ↦ None;
+              False ↦ Some (Edit key previous (Some envelope)));
+          ✗ why    ✗ Broken ("protect an account setting: " ⧺ why))
+
+pulled : Vault × ℤ → Task Pulled ✗ SettingsWrong needs Vaulting
+  vault, after ⇒
+    cipher ← unlocked vault
+    ⇒ each_page vault cipher after maps.empty
+
+Row = Row {key : Text, revision : ℤ, value : Maybe Text}
+
+row_in : Json → Row ✗ SettingsWrong
+  value ↦ (json.text_at value "key", json.count_at value "revision", member value "value") ▷ (
+      (Some key, Some revision, Some (Str words)) ↦ Row key revision (Some words);
+      (Some key, Some revision, Some Null)        ↦ Row key revision None;
+      (Some key, Some revision, None)             ↦ Row key revision None;
+      _ ✗ Broken "read Core's page of account settings")
+
+each_page : Vault × Cipher × ℤ × Map Text Incoming → Task Pulled ✗ SettingsWrong needs Vaulting
+  vault, cipher, after, found ⇒
+    page  ← asked vault "pull" (Obj [("after", Whole after)])
+    _     = of_this_account vault page
+    rows  = json.items_at page "entries" ▷ (
+        Some entries ↦ try_map entries row_in;
+        None         ✗ Broken "read Core's page of account settings")
+    head  = json.count_at page "head" ▷ (
+        Some head ↦ head;
+        None      ✗ Broken "read Core's page of account settings")
+    added = try_map rows (row ↦ (
+        row.key,
+        Incoming {
+            revision = row.revision,
+            entry = row.value ▷ (
+                Some words ↦ Some (value_opened cipher row.key words);
+                None       ↦ None)}))
+    found = fold added found (known, (key, incoming) ↦ maps.put known key incoming)
+    ⇒ last rows ▷ (
+        None     ↦ reached_at (larger after head) found;
+        Some row ↦ row.revision = head ▷ (
+            True  ↦ reached_at head found;
+            False ↦ each_page vault cipher row.revision found))
+
+reached_at : ℤ × Map Text Incoming → Task Pulled ✗ SettingsWrong
+  reached, entries ⇒ ! Pulled {reached, entries}
+
+Batch = Batch {edits : List Edit, count : ℤ, size : ℤ}
+
+batches : List Edit → List (List Edit)
+  edits ↦ ended (fold edits ([], Batch [] 0 0) with_edit)
+
+with_edit : (List (List Edit) × Batch) × Edit → List (List Edit) × Batch
+  (full, batch), edit ↦
+      batch.count > 0 ∧ (batch.count = most_in_batch ∨ batch.size + size > longest_batch) ▷ (
+          True  ↦ (reverse batch.edits ∷ full, Batch [edit] 1 size);
+          False ↦ (full, Batch (edit ∷ batch.edits) (batch.count + 1) (batch.size + size)))
+      where size = edit.value ▷ (Some words ↦ #(bytes words); None ↦ 0)
+
+ended : List (List Edit) × Batch → List (List Edit)
+  full, batch ↦ reverse (batch.edits ▷ ([] ↦ full; edits ↦ reverse edits ∷ full))
+
+edit_json : Edit → Json
+  edit ↦ Obj [
+      ("key", Str edit.key),
+      ("previous", Whole edit.previous),
+      ("value", edit.value ▷ (Some words ↦ Str words; None ↦ Null))]
+
+pushed : Vault × List Edit → Task (List Outcome) ✗ SettingsWrong needs Vaulting
+  vault, edits ⇒ ⇒ each_batch vault (batches edits) []
+
+each_batch : Vault × List (List Edit) × List Outcome → Task (List Outcome) ✗ SettingsWrong
+    needs Vaulting
+  _, [], found                 ⇒ ! found
+  vault, batch ∷ later, found  ⇒
+    reply   ← asked vault "push" (Obj [("entries", Arr (map batch edit_json))])
+    results = json.items_at reply "results" ▷ (
+        Some results ↦ try_map results outcome_in;
+        None         ✗ Broken "read Core's answer about pushed account settings")
+    _       = #results = #batch ▷ (
+        True  ↦ ();
+        False ✗ Broken
+            ("Core answered a push of " ⧺ decimal (#batch) ⧺ " settings with " ⧺ decimal (#results)
+                ⧺ " results"))
+    ⇒ each_batch vault later (found ⧺ results)
+
+outcome_in : Json → Outcome ✗ SettingsWrong
+  value ↦ json.text_at value "key" ▷ (
+      Some key ↦ Outcome key (json.count_at value "revision");
+      None     ✗ Broken "read Core's answer about pushed account settings")
+
+law batches
+  ∀ count : 0‥200. join_all (batches (many count)) = many count
+  ∀ count : 0‥200. #(batches (many count)) = (count + 63) / 64
+
+join_all : List (List Edit) → List Edit
+  found ↦ flat_map found (batch ↦ batch)
+
+many : ℤ → List Edit
+  count ↦ map (range 1 count) (n ↦ Edit (decimal n) n None)

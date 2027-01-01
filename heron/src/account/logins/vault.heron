@@ -1,0 +1,144 @@
+gives Vault ⊎, Entry ⊎, VaultWrong ⊎, Vaulting, vault_at, listed, login_read, login_written,
+    lease_taken, vault_words
+
+use std/data/list (try_map)
+use std/encoding/base64 (from_base64)
+use std/format/json (Json)
+use std/hash/blocks (Hidden)
+use std/system/clock (steady_time)
+use std/system/entropy
+use account/core (Calling, Core, CoreWrong, posted, wrong_words)
+use account/envelope
+use credentials/denied
+use credentials/login
+use credentials/slot
+use json as json
+use projects/shelf
+
+ports Vaulting = Calling, steady_time
+
+Vault = Vault {core : Core, keys : Shelf (Array Hidden)}
+
+Entry = Entry {slot : Slot, revision : ℤ, is_available : Bool}
+
+VaultWrong = Asked CoreWrong ⊎ OtherAccount ⊎ Unusable Text
+
+last_revision = 2^31 - 1
+
+longest_envelope = 349526
+
+key_kept_for = 5 * 60 * 1000
+
+nonce_size = 12
+
+version_one = Obj [("version", Whole 1)]
+
+vault_words : VaultWrong → Text
+  Asked (Refused status _ _)  ↦ "Core refused engine credential sync with HTTP " ⧺ decimal status
+  Asked why                   ↦ wrong_words "engine credential sync" why
+  OtherAccount                ↦ "this computer's account has changed"
+  Unusable why                ↦ why
+
+vault_at : Core → Task Vault
+  core ⇒
+    keys ← new_shelf ()
+    ! Vault core keys
+
+asked : Vault × Text × Json → Task Json ✗ VaultWrong needs Calling
+  vault, path, body ⇒
+    ⇒ posted vault.core ("/v1/editor/credentials/" ⧺ path) body ▷ (✗ why ✗ Asked why)
+
+of_this_account : Vault × Json → 𝟙 ✗ VaultWrong
+  vault, reply  ↦ ()   when json.text_at reply "account_id" = Some vault.core.identity.account
+  _, _          ✗ OtherAccount
+
+key_of : Vault → Task (Array Hidden) ✗ VaultWrong needs Vaulting
+  vault ⇒
+    known ← on_shelf vault.keys "key"
+    ⇒ known ▷ (Some key ↦ held key; None ↦ unlocked vault)
+
+held : Array Hidden → Task (Array Hidden) ✗ VaultWrong
+  key ⇒ ! key
+
+unlocked : Vault → Task (Array Hidden) ✗ VaultWrong needs Vaulting
+  vault ⇒
+    reply ← asked vault "key" version_one
+    _     = of_this_account vault reply
+    key   = json.text_at reply "key" ▷ (
+        Some words ↦ secret_bytes
+            (from_base64 words
+                ▷ (✗ _ ✗ Unusable "protect the engine credential: decode the protected value"));
+        None       ✗ Unusable "read Core's engine credential key")
+    ← shelved vault.keys "key" key key_kept_for
+    ! key
+
+listed : Vault → Task (List Entry) ✗ VaultWrong needs Vaulting
+  vault ⇒
+    reply ← asked vault "list" version_one
+    _     = of_this_account vault reply
+    ! json.items_at reply "entries" ▷ (
+        Some entries ↦ try_map entries entry_in;
+        None         ✗ Unusable "read Core's list of engine credentials")
+
+entry_in : Json → Entry ✗ VaultWrong
+  value ↦ (json.count_at value "revision", json.at value "available") ▷ (
+      (Some revision, Flag is_available) ↦ revision ∈ 1‥last_revision ▷ (
+          True  ↦ Entry {slot = slot_from value ▷ (✗ why ✗ Unusable why), revision, is_available};
+          False ✗ Unusable "invalid engine credential revision");
+      _ ✗ Unusable "read Core's list of engine credentials")
+
+with_slot : Slot × List (Text × Json) → Json
+  slot, more ↦ slot_json slot ▷ (Obj fields ↦ Obj (fields ⧺ more); other ↦ other)
+
+context : Vault × Slot × ℤ → Array Byte
+  vault, slot, revision ↦ bytes
+      (json.written
+          (Arr [version_one, Str vault.core.identity.account, slot_json slot, Whole revision]))
+
+login_read : Vault × Slot × ℤ → Task Login ✗ VaultWrong needs Vaulting
+  vault, slot, revision ⇒
+    reply  ← asked vault "read" (with_slot slot [("revision", Whole revision)])
+    sealed = json.text_at reply "credential" ▷ (
+        Some words ↦ words;
+        None       ✗ Unusable "read Core's engine credential")
+    key    ← key_of vault
+    _      = #(bytes sealed) > longest_envelope ▷ (
+        True  ✗ Unusable "the protected engine credential is too large";
+        False ↦ ())
+    plain  = opened key (context vault slot revision) sealed
+        ▷ (✗ why ✗ Unusable ("protect the engine credential: " ⧺ why))
+    words  = text_of_bytes plain ▷ (
+        Some words ↦ words;
+        None       ✗ Unusable "read the engine credential")
+    ! login_in (engine_in slot) words ▷ (✗ why ✗ Unusable (denied_words why))
+
+lease_taken : Vault × Slot × ℤ → Task Bool ✗ VaultWrong needs Vaulting
+  vault, slot, revision ⇒
+    reply ← asked vault "renew" (with_slot slot [("revision", Whole revision)]) ▷ (
+        value ↦ value;
+        ✗ Asked (Refused 404 _ _) ↦ Obj [("granted", Flag False)];
+        ✗ why ✗ why)
+    ! json.at reply "granted" ▷ (
+        Flag is_granted ↦ is_granted;
+        _               ✗ Unusable "read Core's answer about renewing an engine credential")
+
+login_written : Vault × Slot × ℤ × Maybe Login → Task ℤ ✗ VaultWrong needs Vaulting
+  vault, slot, previous, next ⇒
+    revision = previous + 1
+    content  ← next ▷ (Some login ↦ protected vault slot revision login; None ↦ nothing_held ())
+    reply    ←
+        asked vault "write" (with_slot slot [("previous", Whole previous), ("credential", content)])
+    ! json.count_at reply "revision" = Some revision ▷ (
+        True  ↦ revision;
+        False ✗ Unusable "invalid engine credential revision")
+
+nothing_held : 𝟙 → Task Json ✗ VaultWrong
+  () ⇒ ! Null
+
+protected : Vault × Slot × ℤ × Login → Task Json ✗ VaultWrong needs Vaulting
+  vault, slot, revision, login ⇒
+    key   ← key_of vault
+    nonce ← nonce_size @ entropy
+    ! Str
+        (sealed key (context vault slot revision) (bytes (contents login)) nonce
+            ▷ (✗ why ✗ Unusable ("protect the engine credential: " ⧺ why)))

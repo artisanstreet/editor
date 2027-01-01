@@ -1,0 +1,199 @@
+gives Adopting, first_settings_adopted
+
+use std/data/list (every, find_first, flat_map, sorted_by, any)
+use std/format/json (Json)
+use std/protocol/url (url_from)
+use sqlite (DbError, SQLite)
+use account/core (Calling, Core, fetched, wrong_words)
+use api/failure (Failure)
+use api/mcp_server (McpServer, Mutation, servers_from)
+use api/setting as settings
+use api/setting (checked_setting, setting_named)
+use api/skill as skills
+use api/thread (config_from)
+use json as json
+use json (same)
+use runs/extensions/prompt (Prompting, prompt_replaced)
+use runs/extensions/skills (Skilled, skill_switched, skills_known)
+use runs/hub (Hub)
+use runs/servers/signing (Signing, servers_configured, servers_mutated)
+use runs/store (looked_up, saved)
+use store/choices (default_config_key, harness_configs_key, model_configs_key, model_groups_key)
+use store/drafts (Prompt, prompt_known)
+
+use store/settings (settings_changed, settings_found)
+use store/tx (Halt, Tx)
+
+ports Adopting = Calling, Signing, Skilled, Prompting
+
+fleet_path = "/v1/config/fleet"
+
+prompt_key = "global_prompt"
+
+skills_key = "skill_states"
+
+endpoints_key = "mcp_endpoints"
+
+usable : Text × Text → Maybe Json
+  key, encoded ↦ json.read encoded ▷ (
+      value ↦ is_accepted key value ▷ (True ↦ Some value; False ↦ None);
+      ✗ _   ↦ None)
+
+is_accepted : Text × Json → Bool
+  key, value  ↦ is_switches value                   when key = skills_key
+  key, value  ↦ is_endpoints value                  when key = endpoints_key
+  key, value  ↦ is_config value                     when key = default_config_key
+  key, value  ↦ value ▷ (Str _ ↦ True; _ ↦ False)   when key = prompt_key
+  key, value  ↦ is_object_of value is_config
+      when key = model_configs_key ∨ key = harness_configs_key
+  key, value  ↦ is_object_of value is_switches      when key = model_groups_key
+  key, value  ↦ setting_named key ▷ (
+      Some setting ↦ setting.scope = settings.Account
+          ∧ setting.owner = settings.Forge
+          ∧ (checked_setting setting value ▷ (_ ↦ True; ✗ _ ↦ False));
+      None         ↦ False)
+
+is_object_of : Json × (Json → Bool) → Bool
+  Obj rows, is_such  ↦ every rows (_, held ↦ is_such held)
+  _, _               ↦ False
+
+is_switches : Json → Bool
+  value ↦ is_object_of value (held ↦ held ▷ (Flag _ ↦ True; _ ↦ False))
+
+is_config : Json → Bool
+  value ↦ config_from value ▷ (_ ↦ True; ✗ _ ↦ False)
+
+server_of : Json → Maybe McpServer
+  value ↦ servers_from (Arr [value]) ▷ ([server] ↦ Some server; _ ↦ None; ✗ _ ↦ None)
+
+is_endpoints : Json → Bool
+  Obj rows  ↦ every rows (name, held ↦ (held, server_of held) ▷ (
+      (Null, _)        ↦ True;
+      (_, Some server) ↦ server.name = name ∧ is_portable server;
+      _                ↦ False))
+  _         ↦ False
+
+is_portable : McpServer → Bool
+  server ↦ server.command = ""
+      ∧ server.args = []
+      ∧ server.variables = []
+      ∧ server.headers = []
+      ∧ (server.url ▷ (Some url ↦ is_plain_address url; None ↦ False))
+
+is_plain_address : Text → Bool
+  text ↦ url_from text ▷ (
+      url ↦ url.scheme = "https"
+          ∧ url.user = None
+          ∧ url.query = None
+          ∧ url.fragment = None
+          ∧ any_of ["", "/", "/mcp", "/sse", "/mcp/", "/sse/"] url.path;
+      ✗ _ ↦ False)
+
+any_of : List Text × Text → Bool
+  known, text ↦ any known (one ↦ one = text)
+
+first_settings_adopted : Hub × Core × Maybe ℤ → Task ℤ ✗ Text needs Adopting
+  hub, core, known ⇒
+    reply    ← fetched core fleet_path
+        ▷ (✗ why ✗ "load the account's first settings: " ⧺ wrong_words "read fleet settings" why)
+    revision = json.count_at reply "revision" ▷ (
+        Some revision ↦ revision;
+        None          ✗ "load the account's first settings: read Core's answer")
+    ← known = Some revision ▷ (
+        True  ↦ fine ();
+        False ↦ adopted hub (preferences_in (json.at reply "preferences")) revision)
+    ! revision
+
+fine : 𝟙 → Task 𝟙 ✗ Text
+  () ⇒ ! ()
+
+preferences_in : Json → List (Text × Json)
+  Obj rows  ↦ flat_map (sorted_by rows ((a, _), (b, _) ↦ a ≤ b)) (key, held ↦ held ▷ (
+      Str encoded ↦ usable key encoded ▷ (Some value ↦ [(key, value)]; None ↦ []);
+      _           ↦ []))
+  _         ↦ []
+
+adopted : Hub × List (Text × Json) × ℤ → Task 𝟙 ✗ Text needs Adopting
+  hub, preferences, revision ⇒ ⇒ each_adopted hub preferences
+      ▷ (✗ why ✗
+          "apply the account's first settings at revision " ⧺ decimal revision ⧺ ": " ⧺ why.words)
+
+each_adopted : Hub × List (Text × Json) → Task 𝟙 ✗ Failure needs Adopting
+  hub, preferences ⇒
+    plain = keep preferences (key, _ ↦ key ≠ skills_key ∧ key ≠ endpoints_key ∧ key ≠ prompt_key)
+    ← skills_adopted hub (held_in preferences skills_key)
+    ← endpoints_adopted hub (held_in preferences endpoints_key)
+    ← prompt_adopted hub (held_in preferences prompt_key)
+    ⇒ settings_adopted hub plain
+
+held_in : List (Text × Json) × Text → Maybe Json
+  rows, name ↦ find_first rows (key, _ ↦ key = name) ▷ (Some (_, value) ↦ Some value; None ↦ None)
+
+settings_adopted : Hub × List (Text × Json) → Task 𝟙 ✗ Failure needs Adopting
+  hub, wanted ⇒
+    known   ← looked_up hub.store "read the settings before applying fleet settings"
+        (map wanted (key, _ ↦ key)) settings_found
+    changes = keep wanted (key, value ↦ held_in known key ▷ (
+        Some held ↦ ¬ same held value;
+        None      ↦ True))
+    ⇒ changes ▷ (
+        [] ↦ nothing ();
+        _  ↦ saved hub.store "write the fleet settings" changes settings_job)
+
+nothing : 𝟙 → Task 𝟙 ✗ Failure
+  () ⇒ ! ()
+
+settings_job : Tx × List (Text × Json) → Task (Tx × 𝟙) ✗ DbError ⊎ Halt needs SQLite
+  tx, changes ⇒
+    tx ← settings_changed tx changes
+    ! (tx, ())
+
+prompt_adopted : Hub × Maybe Json → Task 𝟙 ✗ Failure needs Adopting
+  hub, Some (Str text) ⇒
+    current ← looked_up hub.store "read the global instructions and their revision" () prompt_read
+    ⇒ current.text = Some text ▷ (True ↦ nothing (); False ↦ prompt_put hub current.version text)
+  _, _ ⇒ ! ()
+
+prompt_read : Tx × 𝟙 → Task (Tx × Prompt) ✗ DbError ⊎ Halt needs SQLite
+  tx, _ ⇒ ⇒ prompt_known tx
+
+prompt_put : Hub × ℤ × Text → Task 𝟙 ✗ Failure needs Adopting
+  hub, version, text ⇒
+    _ ← prompt_replaced hub.homes version text
+    ! ()
+
+skills_adopted : Hub × Maybe Json → Task 𝟙 ✗ Failure needs Adopting
+  hub, Some (Obj (row ∷ rows)) ⇒
+    catalog ← skills_known hub.homes
+    ⇒ each_switched hub (flat_map catalog (skill ↦ held_in (row ∷ rows) skill.id ▷ (
+        Some (Flag is_on) ↦ skill.origin ≠ skills.Discovered ∧ is_on ≠ skill.is_enabled ▷ (
+            True  ↦ [(skill.id, is_on)];
+            False ↦ []);
+        _                 ↦ [])))
+  _, _ ⇒ ! ()
+
+each_switched : Hub × List (Text × Bool) → Task 𝟙 ✗ Failure needs Adopting
+  _, []                     ⇒ ! ()
+  hub, (id, is_on) ∷ later  ⇒
+    _ ← skill_switched hub.homes id is_on
+    ⇒ each_switched hub later
+
+endpoints_adopted : Hub × Maybe Json → Task 𝟙 ✗ Failure needs Adopting
+  hub, Some (Obj (row ∷ rows)) ⇒
+    servers ← servers_configured hub.store
+    changes = flat_map (row ∷ rows) (name, held ↦ endpoint_change servers name (server_of held))
+    ⇒ changes ▷ ([] ↦ nothing (); _ ↦ servers_put hub changes)
+  _, _ ⇒ ! ()
+
+servers_put : Hub × List Mutation → Task 𝟙 ✗ Failure needs Adopting
+  hub, changes ⇒
+    _ ← servers_mutated hub.mcp changes
+    ! ()
+
+endpoint_change : List McpServer × Text × Maybe McpServer → List Mutation
+  servers, name, wanted ↦ (previous, wanted) ▷ (
+      (Some held, _)    ↦ [] when ¬ is_portable held ∨ previous = wanted;
+      (_, Some server)  ↦ [Upsert {previous, server}];
+      (Some held, None) ↦ [Remove {previous = held}];
+      (None, None)      ↦ [])
+      where previous = find_first servers (server ↦ server.name = name)

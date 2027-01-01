@@ -1,0 +1,33 @@
+gives sealed, opened
+
+use std/crypto/aes_gcm as gcm
+use std/data/array (array_by)
+use std/encoding/base64 (from_base64, to_base64_url)
+use std/hash/blocks (Hidden)
+
+nonce_size = 12
+
+sealed : Array Hidden × Array Byte × Array Byte × Array Byte → Text ✗ Text
+  key, context, contents, nonce ↦ gcm.sealed key nonce context (secret_bytes contents) ▷ (
+      content ↦ to_base64_url (nonce ⧺ content);
+      ✗ _     ✗ "authenticate the protected value")
+
+opened : Array Hidden × Array Byte × Text → Array Byte ✗ Text
+  key, context, envelope ↦ from_base64 envelope ▷ (
+      content ↦ gcm.opened key (part content 0 nonce_size) context
+              (part content nonce_size (#content - nonce_size))
+          ▷ (found ↦ revealed_bytes found; ✗ _ ✗ "authenticate the protected value")
+          when #content ≥ nonce_size;
+      _       ✗ "authenticate the protected value";
+      ✗ _     ✗ "decode the protected value")
+
+law opened
+  ∀ seed : 0‥255, context, contents : Text. opened (key_of seed) (bytes context)
+          (sealed (key_of seed) (bytes context) (bytes contents) (nonce_of seed))
+      = bytes contents
+
+key_of : (0‥255) → Array Hidden
+  seed ↦ secret_bytes (array_by 32 (_ ↦ seed))
+
+nonce_of : (0‥255) → Array Byte
+  seed ↦ array_by nonce_size (_ ↦ seed)

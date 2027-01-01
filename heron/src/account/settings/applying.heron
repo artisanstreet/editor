@@ -1,0 +1,336 @@
+gives Applying, Taken ⊎, Result ⊎, each_applied
+
+use std/data/map as maps
+use std/data/list (every, sorted_by, try_map)
+use std/encoding/hex (to_hex)
+use std/format/json (Json)
+use std/system/entropy
+use std/system/file (make_folders)
+use sqlite (DbError, SQLite)
+use account/settings/items
+use account/settings/own
+use account/settings/work
+use api/failure (Failure, bad_request, conflicting, internal)
+use api/mcp_server (McpServer, Mutation, servers_from)
+use api/memory as memory
+use api/memory (Memory, Scope, checked_memory, checked_name, memory_kind)
+use api/setting (checked_setting)
+use api/thread (config_from)
+use customise/skills/portable (PortableSkill, Unpacking, portable_in, skill_unpacked)
+use files/tree (Clearing, cleared)
+use json as json
+use runs/extensions/prompt (Prompting, prompt_replaced)
+use runs/extensions/skills (Skilled, skill_retired_from, skills_kept, skills_placed, skills_settled)
+use runs/hub (Hub)
+use runs/servers/signing (Signing, servers_mutated, sign_ins_checked)
+use runs/store (looked_up, saved)
+use store/accounts (Standing)
+use store/accounts as accounts
+use store/choices (default_config_key, harness_configs_key, model_configs_key, model_groups_key)
+use store/drafts as drafts
+use store/drafts (prompt_known)
+use store/extensions (skills_turned)
+use store/memories (forgotten, remembered)
+use store/settings (entries_changed, settings_changed)
+use store/tx (Halt, Tx)
+use trouble (reason, warned)
+
+ports Applying = Signing, Skilled, Prompting, Unpacking, Clearing, entropy, warned
+
+Taken = Taken {key : Text, revision : ℤ, item : Item, result : Result}
+
+Result = Dropped ⊎ Written {entry : Maybe Text} ⊎ Kept Standing
+
+Family = Settings ⊎ Mapped Text ⊎ Switched Bool ⊎ Lone
+
+most_batch_bytes = 8 * 1024 * 1024
+
+family_of : Wanted → Family
+  wanted ↦ wanted.item ▷ (
+      Setting _       ↦ Settings;
+      ModelConfig _   ↦ Mapped model_configs_key;
+      HarnessConfig _ ↦ Mapped harness_configs_key;
+      ModelGroups _   ↦ Mapped model_groups_key;
+      DisabledSkill _ ↦ Switched (wanted.value = None);
+      _               ↦ Lone)
+
+is_together : Wanted × Wanted → Bool
+  a, b ↦ family_of a ≠ Lone ∧ family_of a = family_of b ∧ (a.value = None) = (b.value = None)
+
+in_steps : List Wanted → List Wanted
+  wanted ↦ sorted_by wanted (a, b ↦ (a.value ≠ None, a.item) ≤ (b.value ≠ None, b.item))
+
+groups : List Wanted → List (List Wanted)
+  wanted ↦ reverse (map (fold wanted [] with_group) (group ↦ reverse group))
+
+with_group : List (List Wanted) × Wanted → List (List Wanted)
+  (last ∷ group) ∷ full, wanted  ↦ (wanted ∷ last ∷ group) ∷ full   when is_together last wanted
+  full, wanted                   ↦ [wanted] ∷ full
+
+size_of : List Wanted → ℤ
+  group ↦ fold group 0 (sum, wanted ↦
+      sum + (wanted.entry ▷ (Some words ↦ #(bytes words); None ↦ 0)))
+
+each_applied : Hub × Own × List Wanted → Task (List Taken) needs Applying
+  hub, own, wanted ⇒
+    found ← each_group hub own (groups (in_steps wanted)) []
+    ← touches found (item ↦ item ▷ (DisabledSkill _ ↦ True; _ ↦ False)) ▷ (
+        True  ↦ skills_followed hub;
+        False ↦ answer ())
+    ← touches found (item ↦ item ▷ (Server _ ↦ True; _ ↦ False)) ▷ (
+        True  ↦ sign_ins_checked hub.mcp;
+        False ↦ answer ())
+    ! found
+
+touches : List Taken × (Item → Bool) → Bool
+  found, is_such ↦ keep found (one ↦ is_such one.item ∧ is_done one.result) ≠ []
+
+is_done : Result → Bool
+  Kept _  ↦ False
+  _       ↦ True
+
+skills_followed : Hub → Task 𝟙 needs Applying
+  hub ⇒
+    trouble ← skills_settled hub.homes ▷ (_ ↦ None; ✗ why ↦ Some why.words)
+    ⇒ trouble ▷ (
+        Some why ↦ "turned skills on or off but couldn't change the engines yet; the next launch does: "
+                ⧺ why
+            @ warned;
+        None     ↦ answer ())
+
+each_group : Hub × Own × List (List Wanted) × List Taken → Task (List Taken) needs Applying
+  _, _, [], found                 ⇒ ! found
+  hub, own, group ∷ later, found  ⇒
+    is_done ← #group > 1 ∧ size_of group ≤ most_batch_bytes ▷ (
+        True  ↦ batch_tried hub group;
+        False ↦ answer False)
+    some    ← is_done ▷ (True ↦ answer (map group finished); False ↦ each_alone hub own group)
+    ⇒ each_group hub own later (found ⧺ some)
+
+finished : Wanted → Taken
+  wanted ↦ Taken {
+      key = wanted.key,
+      revision = wanted.revision,
+      item = wanted.item,
+      result = wanted.value ▷ (None ↦ Dropped; Some _ ↦ Written wanted.entry)}
+
+batch_tried : Hub × List Wanted → Task Bool needs Applying
+  hub, group ⇒ ⇒ batch_applied hub group ▷ (_ ↦ True; ✗ _ ↦ False)
+
+batch_applied : Hub × List Wanted → Task 𝟙 ✗ Failure needs Applying
+  _, []                ⇒ ! ()
+  hub, first ∷ others  ⇒ ⇒ family_of first ▷ (
+      Settings       ↦ settings_put hub (try_map (first ∷ others) setting_edit);
+      Mapped key     ↦ entries_put hub key (try_map (first ∷ others) entry_edit);
+      Switched is_on ↦ skills_put hub (map (first ∷ others) skill_id) is_on;
+      Lone           ↦ no_batch ())
+
+no_batch : 𝟙 → Task 𝟙 ✗ Failure
+  () ⇒ ✗ internal "a lone setting is no batch"
+
+setting_edit : Wanted → (Text × Json) ✗ Failure
+  wanted ↦ wanted.item ▷ (
+      Setting key ↦ (key, usable_setting key wanted.value);
+      _           ✗ internal "only settings are saved together as settings")
+
+usable_setting : Text × Maybe Json → Json ✗ Failure
+  key, value ↦ shared_setting key ▷ (
+      None          ✗ bad_request ("this version of Artisan doesn't know the setting " ⧺ key);
+      Some declared ↦ checked_setting declared chosen ▷ (_ ↦ chosen)
+          where chosen = value ▷ (Some given_value ↦ given_value; None ↦ declared.fallback))
+
+entry_edit : Wanted → (Text × Maybe Json) ✗ Failure
+  wanted ↦ wanted.item ▷ (
+      ModelConfig model    ↦ (model, usable_config wanted.value);
+      HarnessConfig engine ↦ (engine, usable_config wanted.value);
+      ModelGroups engine   ↦ (engine, usable_groups wanted.value);
+      _                    ✗ internal "only configuration entries are saved together")
+
+usable_config : Maybe Json → Maybe Json ✗ Failure
+  None        ↦ None
+  Some value  ↦ config_from value ▷ (
+      _             ↦ Some value;
+      ✗ Unfit _ why ✗ bad_request ("decode the shared value: " ⧺ why))
+
+usable_groups : Maybe Json → Maybe Json ✗ Failure
+  Some (Obj rows)  ↦ Some (Obj rows)   when every rows (_, held ↦ held ▷ (Flag _ ↦ True; _ ↦ False))
+  None             ↦ None
+  _                ✗ bad_request "decode the shared value: switches by name are needed here"
+
+skill_id : Wanted → Text
+  wanted ↦ wanted.item ▷ (DisabledSkill id ↦ id; _ ↦ "")
+
+settings_put : Hub × List (Text × Json) → Task 𝟙 ✗ Failure needs Applying
+  hub, edits ⇒
+    ⇒ saved hub.store ("save " ⧺ decimal (#edits) ⧺ " shared settings") edits settings_job
+
+settings_job : Tx × List (Text × Json) → Task (Tx × 𝟙) ✗ DbError ⊎ Halt needs SQLite
+  tx, edits ⇒
+    tx ← settings_changed tx edits
+    ! (tx, ())
+
+entries_put : Hub × Text × List (Text × Maybe Json) → Task 𝟙 ✗ Failure needs Applying
+  hub, key, edits ⇒ ⇒ saved hub.store ("change entries of setting " ⧺ key) (key, edits) entries_job
+
+entries_job : Tx × (Text × List (Text × Maybe Json)) → Task (Tx × 𝟙) ✗ DbError ⊎ Halt needs SQLite
+  tx, (key, edits) ⇒
+    tx ← entries_changed tx key edits
+    ! (tx, ())
+
+skills_put : Hub × List Text × Bool → Task 𝟙 ✗ Failure needs Applying
+  hub, ids, is_on ⇒ ⇒ saved hub.store "save which skills are on" (ids, is_on) skills_job
+
+skills_job : Tx × (List Text × Bool) → Task (Tx × 𝟙) ✗ DbError ⊎ Halt needs SQLite
+  tx, (ids, is_on) ⇒
+    tx ← skills_turned tx ids is_on
+    ! (tx, ())
+
+each_alone : Hub × Own × List Wanted → Task (List Taken) needs Applying
+  _, _, []                   ⇒ ! []
+  hub, own, wanted ∷ others  ⇒
+    trouble ← one_applied hub own wanted ▷ (_ ↦ None; ✗ why ↦ Some why.words)
+    done    = trouble ▷ (
+        None   ↦ finished wanted;
+        Some _ ↦ (finished wanted) {
+            result = Kept (accounts.Waiting {entry = wanted.entry, applied = wanted.applied})})
+    ← trouble ▷ (
+        Some why ↦ "an account setting doesn't work on this computer yet: " ⧺ item_name wanted.item
+                ⧺ " at revision " ⧺ decimal wanted.revision ⧺ ": " ⧺ why
+            @ warned;
+        None     ↦ answer ())
+    later   ← each_alone hub own others
+    ! done ∷ later
+
+one_applied : Hub × Own × Wanted → Task 𝟙 ✗ Failure needs Applying
+  hub, own, wanted ⇒ ⇒ (wanted.item, wanted.value) ▷ (
+      (Setting _, _)                   ↦ settings_put hub [setting_edit wanted];
+      (DefaultEngine, Some value)      ↦ default_put hub value;
+      (DefaultEngine, None)            ↦ nothing ();
+      (ModelConfig _, _)               ↦ entries_put hub model_configs_key [entry_edit wanted];
+      (HarnessConfig _, _)             ↦ entries_put hub harness_configs_key [entry_edit wanted];
+      (ModelGroups _, _)               ↦ entries_put hub model_groups_key [entry_edit wanted];
+      (DisabledSkill id, value)        ↦ skills_put hub [id] (value = None);
+      (Prompt, value)                  ↦ prompt_put hub (text_held (own_value own Prompt)) value;
+      (Server name, value)             ↦ server_put hub name (own_value own (Server name)) value;
+      (Skill name, Some value)         ↦ skill_put hub name value;
+      (Skill name, None)               ↦ skill_retired_from hub.homes name;
+      (Remembered project name, value) ↦ memory_put hub (scopes_of own project) name value)
+
+nothing : 𝟙 → Task 𝟙 ✗ Failure
+  () ⇒ ! ()
+
+own_value : Own × Item → Maybe Json
+  own, item ↦ maps.find own.values item
+
+text_held : Maybe Json → Maybe Text
+  Some (Str words)  ↦ Some words
+  _                 ↦ None
+
+default_put : Hub × Json → Task 𝟙 ✗ Failure needs Applying
+  hub, value ⇒ ⇒ settings_put hub [(default_config_key, usable_default value)]
+
+usable_default : Json → Json ✗ Failure
+  value ↦ usable_config (Some value) ▷ (_ ↦ value)
+
+prompt_read : Tx × 𝟙 → Task (Tx × drafts.Prompt) ✗ DbError ⊎ Halt needs SQLite
+  tx, _ ⇒ ⇒ prompt_known tx
+
+prompt_put : Hub × Maybe Text × Maybe Json → Task 𝟙 ✗ Failure needs Applying
+  hub, planned, value ⇒
+    text    = value ▷ (
+        None             ↦ "";
+        Some (Str words) ↦ words;
+        Some _           ✗ bad_request "decode the shared value: text is needed here")
+    current ← looked_up hub.store "read the global prompt and its version" () prompt_read
+    _       = (current.text ▷ (Some "" ↦ None; held ↦ held)) = planned ▷ (
+        True  ↦ ();
+        False ✗ conflicting
+            ("local prompt changed to version " ⧺ decimal current.version ⧺ " during account sync"))
+    _       ← prompt_replaced hub.homes current.version text
+    ! ()
+
+server_named : Text × Json → McpServer ✗ Failure
+  name, value ↦ servers_from (Arr [json.with_member value "name" (Str name)]) ▷ (
+      [server] ↦ server;
+      _        ✗ bad_request "decode the shared value: an MCP server is needed here")
+
+server_put : Hub × Text × Maybe Json × Maybe Json → Task 𝟙 ✗ Failure needs Applying
+  hub, name, before, value ⇒
+    previous = before ▷ (Some held ↦ Some (server_named name held); None ↦ None)
+    change   = (value, previous) ▷ (
+        (Some next, _)    ↦ [Upsert {previous, server = server_named name next}];
+        (None, Some held) ↦ [Remove {previous = held}];
+        (None, None)      ↦ [])
+    ⇒ change ▷ ([] ↦ nothing (); _ ↦ servers_put hub change)
+
+servers_put : Hub × List Mutation → Task 𝟙 ✗ Failure needs Applying
+  hub, changes ⇒
+    _ ← servers_mutated hub.mcp changes
+    ! ()
+
+Ended = Well ⊎ Ill Failure
+
+skill_put : Hub × Text × Json → Task 𝟙 ✗ Failure needs Applying
+  hub, name, value ⇒
+    skill  = portable_in value ▷ (✗ why ✗ bad_request ("decode the shared value: " ⧺ why))
+    random ← 8 @ entropy
+    folder = hub.data ⧺ "/marketplace/shared-" ⧺ to_hex random
+    ← make_folders folder
+        ▷ (✗ why ✗ internal ("make a staging folder for the shared skill: " ⧺ reason why))
+    ended  ← skill_staged hub name skill folder ▷ (_ ↦ Well; ✗ why ↦ Ill why)
+    ← cleared folder ▷ (✗ _ ↦ ())
+    ! ended ▷ (Well ↦ (); Ill why ✗ why)
+
+skill_staged : Hub × Text × PortableSkill × Text → Task 𝟙 ✗ Failure needs Applying
+  hub, name, skill, folder ⇒
+    ← skill_unpacked skill name folder ▷ (✗ why ✗ internal ("unpack a shared skill: " ⧺ why))
+    placed ← skills_placed hub.homes [folder]
+    ⇒ skills_kept hub.homes placed
+
+scopes_of : Own × Maybe Text → List Scope ✗ Failure
+  _, None               ↦ [memory.Global]
+  own, Some repository  ↦ maps.find own.projects repository ▷ (
+      Some ids ↦ map ids (id ↦ memory.Project id);
+      None     ✗ bad_request ("no project on this computer uses " ⧺ repository))
+
+memory_from : Text × Json → Memory ✗ Failure
+  name, value ↦ (
+          json.text_at value "kind" ▷ (Some kind ↦ memory_kind kind; None ↦ None),
+          json.text_at value "description",
+          json.text_at value "body")
+      ▷ (
+          (Some kind, Some description, Some body) ↦ checked_memory (Memory {
+              scope = memory.Global,
+              name,
+              kind,
+              description,
+              updated_at = 0,
+              body});
+          _ ✗ bad_request "decode the shared value: a memory is needed here")
+
+memory_put : Hub × List Scope × Text × Maybe Json → Task 𝟙 ✗ Failure needs Applying
+  hub, scopes, name, value ⇒
+    known = checked_name name
+    ⇒ value ▷ (
+        Some held ↦ memories_written hub scopes (memory_from name held);
+        None      ↦ memories_forgotten hub scopes known)
+
+memories_written : Hub × List Scope × Memory → Task 𝟙 ✗ Failure needs Applying
+  _, [], _                   ⇒ ! ()
+  hub, scope ∷ others, held  ⇒
+    _ ← saved hub.store ("save memory " ⧺ held.name) (held {scope}) memory_job
+    ⇒ memories_written hub others held
+
+memory_job : Tx × Memory → Task (Tx × 𝟙) ✗ DbError ⊎ Halt needs SQLite
+  tx, held ⇒
+    (tx, _) ← remembered tx held memory.Existing False
+    ! (tx, ())
+
+memories_forgotten : Hub × List Scope × Text → Task 𝟙 ✗ Failure needs Applying
+  _, [], _                   ⇒ ! ()
+  hub, scope ∷ others, name  ⇒
+    _ ← saved hub.store ("forget memory " ⧺ name) (scope, name) forget_job
+    ⇒ memories_forgotten hub others name
+
+forget_job : Tx × (Scope × Text) → Task (Tx × Bool) ✗ DbError ⊎ Halt needs SQLite
+  tx, (scope, name) ⇒ ⇒ forgotten tx scope name

@@ -1,0 +1,595 @@
+gives Syncing, logins_settled, logins_kept
+
+use std/data/list (any, find_first)
+use std/data/map as maps
+use std/data/map (Map)
+use std/number/integer (larger)
+use std/system/clock (steady_time)
+use account/core (CoreWrong, core_at, sends_safely)
+use account/logins/plan
+use account/logins/records
+use account/logins/vault
+use account/machine (Identity, identity_at)
+use api/engine
+use api/install as install
+use api/sign_in as sign_in
+use credentials/denied (Denied, denied_words)
+use credentials/denied as denials
+use credentials/files as files
+use credentials/login (Login, age_against, fingerprint, renews_at)
+use credentials/slot
+use customise/skills/tree (is_present)
+use fleet/bay
+use fleet/credentials as accounts
+use fleet/door (Fleet, binary_of, listening, moment, noted)
+use fleet/news (News)
+use fleet/renewing as renewing
+use fleet/tending (Tending, looked_at, refreshed)
+use trouble (warned)
+
+ports Syncing = Filing, Vaulting, accounts.Syncing, renewing.Renewing, Tending, read_bytes
+
+usual_pause = 60 * 1000
+
+revoked_pause = 5 * 1000
+
+revoked_patience = 180 * 1000
+
+settling = 250
+
+Wrong = MachineChanged ⊎ Expected Text ⊎ SignedOutThere EngineId ⊎ Unsynced Text
+
+Ring = Ring {data : Text, fleet : Fleet, vault : Vault}
+
+Reports = Reports {open : Map Text Text, revoked : Map Text ℤ}
+
+State = State {vault : Maybe Vault, seen : Map Text Record, reports : Reports}
+
+wrong_told : Wrong → Text
+  MachineChanged         ↦ "the enrolled computer changed during engine sign-in"
+  Expected why           ↦ why
+  Unsynced why           ↦ why
+  SignedOutThere engine  ↦ engine_name engine
+      ⧺ " signed this computer out and no newer sign-in is synced; sign in again on any computer"
+
+failed : ∀ A. Wrong → Task A ✗ Wrong
+  why ⇒ ✗ why
+
+denied_wrong : Denied → Wrong
+  denials.Changed engine  ↦ Expected (denied_words (denials.Changed engine))
+  why                     ↦ Unsynced (denied_words why)
+
+vault_wrong : VaultWrong → Wrong
+  why ↦ Unsynced (vault_words why)
+
+unrenewed_wrong : renewing.Unrenewed → Wrong
+  why ↦ why ▷ (renewing.ChangedBefore _ ↦ Expected words; _ ↦ Unsynced words)
+      where words = renewing.unrenewed_words why
+
+is_same : Identity × Identity → Bool
+  a, b ↦ a.machine = b.machine ∧ a.account = b.account
+
+still_ours : Ring → Task 𝟙 ✗ Wrong needs read_bytes
+  ring ⇒
+    identity ← identity_at ring.data ▷ (✗ why ✗ Unsynced why)
+    ! identity ▷ (
+        Some known ↦ is_same known ring.vault.core.identity ▷ (True ↦ (); False ✗ MachineChanged);
+        None       ✗ MachineChanged)
+
+account_of : Ring → Text
+  ring ↦ ring.vault.core.identity.account
+
+kept : Ring × Slot × ℤ × Status → Task 𝟙 ✗ Wrong needs Syncing
+  ring, slot, revision, status ⇒
+    ← record_kept ring.data slot (Record {account = account_of ring, revision, status})
+        ▷ (✗ why ✗ Unsynced why)
+    ⇒ still_ours ring
+
+saved : Ring × Slot × Maybe Record × ℤ × Login → Task 𝟙 ✗ Wrong needs Syncing
+  ring, slot, record, revision, login ⇒
+    state ← accounts.login_verified ring.fleet slot ▷ (✗ why ✗ denied_wrong why)
+    ⇒ state ▷ (
+        sign_in.SignedIn _ _ ↦ published ring slot record revision login;
+        _                    ↦ failed (denied_wrong (denials.Rejected (engine_in slot))))
+
+published : Ring × Slot × Maybe Record × ℤ × Login → Task 𝟙 ✗ Wrong needs Syncing
+  ring, slot, record, revision, login ⇒
+    ← still_ours ring
+    revision ← login_written ring.vault slot revision (Some login) ▷ (✗ why ✗ vault_wrong why)
+    ⇒ kept ring slot revision (Bound (fingerprint login) (origin_of record))
+
+origin_of : Maybe Record → Origin
+  Some (Record _ _ (Bound _ origin))  ↦ origin
+  _  ↦ Local
+
+restored : Ring × Slot × Maybe Login × ℤ → Task 𝟙 ✗ Wrong needs Syncing
+  ring, slot, here, revision ⇒
+    login ← login_read ring.vault slot revision ▷ (✗ why ✗ vault_wrong why)
+    ⇒ adopted ring slot here revision login
+
+adopted : Ring × Slot × Maybe Login × ℤ × Login → Task 𝟙 ✗ Wrong needs Syncing
+  ring, slot, here, revision, login ⇒
+    ← still_ours ring
+    ← here = Some login ▷ (True ↦ nothing (); False ↦ replaced ring.fleet slot here (Some login))
+    ⇒ kept ring slot revision (Bound (fingerprint login) Restored)
+
+nothing : 𝟙 → Task 𝟙 ✗ Wrong
+  () ⇒ ! ()
+
+replaced : Fleet × Slot × Maybe Login × Maybe Login → Task 𝟙 ✗ Wrong needs Syncing
+  fleet, slot, here, next ⇒
+    ⇒ accounts.credential_replaced fleet slot here next ▷ (✗ why ✗ denied_wrong why)
+
+renewed : Ring × Slot × Maybe Record × ℤ × Login → Task 𝟙 ✗ Wrong needs Syncing
+  ring, slot, record, revision, login ⇒
+    is_ours ← lease_taken ring.vault slot revision ▷ (✗ why ✗ vault_wrong why)
+    ⇒ is_ours ▷ (True ↦ renewed_here ring slot record revision login; False ↦ nothing ())
+
+renewed_here : Ring × Slot × Maybe Record × ℤ × Login → Task 𝟙 ✗ Wrong needs Syncing
+  ring, slot, record, revision, login ⇒
+    ← still_ours ring
+    renewal ← renewing.renewed ring.fleet slot login ▷ (✗ why ✗ unrenewed_wrong why)
+    ⇒ renewal ▷ (
+        renewing.Renewed fresh ↦ published ring slot record revision fresh;
+        renewing.Unchanged     ↦ failed
+            (Unsynced
+                (engine_name (engine_in slot)
+                    ⧺ " kept its login unchanged when asked to renew it"));
+        renewing.RevokedLogin  ↦ failed (SignedOutThere (engine_in slot)))
+
+here_from : files.Stored × ℤ → Here
+  stored, now ↦ stored ▷ (
+      files.Present login ↦ Present {
+          fingerprint = fingerprint login,
+          is_due = renews_at login ▷ (Some at ↦ at ≤ now; None ↦ False)};
+      files.Revoked       ↦ Revoked;
+      files.Absent        ↦ Nothing)
+
+reconciled : Ring × Slot × Maybe Remote → Task Bool ✗ Wrong needs Syncing
+  ring, slot, remote ⇒
+    ← still_ours ring
+    record      ← record_at ring.data slot ▷ (✗ why ✗ Unsynced why)
+    stored      ← accounts.stored_at ring.fleet slot ▷ (✗ why ✗ denied_wrong why)
+    is_removing ← is_removing ring.data slot record ▷ (✗ why ✗ Unsynced why)
+    now         ← () @ now
+    action      = planned (account_of ring) record remote (here_from stored now) is_removing
+    ⇒ carried_out ring slot record remote (files.login_of stored) action
+
+carried_out : Ring × Slot × Maybe Record × Maybe Remote × Maybe Login × Action → Task Bool ✗ Wrong
+    needs Syncing
+  ring, slot, record, remote, here, action ⇒ ⇒ (action, here) ▷ (
+      (Keep, _)                      ↦ settled_as False;
+      (Stale, _)                     ↦ failed
+          (Unsynced
+              ("the saved login for " ⧺ engine_name (engine_in slot)
+                  ⧺ " is older than the applied revision"));
+      (GiveUp, _)                    ↦ failed (SignedOutThere (engine_in slot));
+      (Detach, _)                    ↦ detached ring slot remote here;
+      (Withdraw at, _)               ↦ withdrawn_there ring slot at;
+      (Clear revision, _)            ↦ cleared ring slot here revision;
+      (Acknowledge revision, _)      ↦ acknowledged ring slot revision;
+      (Apply revision, _)            ↦ applied ring slot here revision;
+      (Renew revision, Some login)   ↦ after_renewing ring slot record revision login;
+      (Save revision, Some login)    ↦ after_saving ring slot record revision login;
+      (Compare revision, Some login) ↦ compared ring slot record revision login;
+      (_, None)                      ↦ settled_as False)
+
+settled_as : Bool → Task Bool ✗ Wrong
+  has_changed ⇒ ! has_changed
+
+after_renewing : Ring × Slot × Maybe Record × ℤ × Login → Task Bool ✗ Wrong needs Syncing
+  ring, slot, record, revision, login ⇒
+    ← renewed ring slot record revision login
+    ! False
+
+after_saving : Ring × Slot × Maybe Record × ℤ × Login → Task Bool ✗ Wrong needs Syncing
+  ring, slot, record, revision, login ⇒
+    ← saved ring slot record revision login
+    ! False
+
+applied : Ring × Slot × Maybe Login × ℤ → Task Bool ✗ Wrong needs Syncing
+  ring, slot, here, revision ⇒
+    ← restored ring slot here revision
+    ! True
+
+acknowledged : Ring × Slot × ℤ → Task Bool ✗ Wrong needs Syncing
+  ring, slot, revision ⇒
+    ← kept ring slot revision Removed
+    ! False
+
+cleared : Ring × Slot × Maybe Login × ℤ → Task Bool ✗ Wrong needs Syncing
+  ring, slot, here, revision ⇒
+    ← replaced ring.fleet slot here None
+    ← kept ring slot revision Removed
+    ! True
+
+withdrawn_there : Ring × Slot × ℤ → Task Bool ✗ Wrong needs Syncing
+  ring, slot, at ⇒
+    ← still_ours ring
+    revision ← login_written ring.vault slot at None ▷ (✗ why ✗ vault_wrong why)
+    ← kept ring slot revision Removed
+    ! False
+
+detached : Ring × Slot × Maybe Remote × Maybe Login → Task Bool ✗ Wrong needs Syncing
+  ring, slot, remote, here ⇒
+    ← here ▷ (Some _ ↦ replaced ring.fleet slot here None; None ↦ nothing ())
+    ← slot_detached ring.data slot ▷ (✗ why ✗ Unsynced why)
+    ← remote ▷ (Some (Remote revision True) ↦ restored ring slot None revision; _ ↦ nothing ())
+    ! True
+
+compared : Ring × Slot × Maybe Record × ℤ × Login → Task Bool ✗ Wrong needs Syncing
+  ring, slot, record, revision, mine ⇒
+    theirs ← login_read ring.vault slot revision ▷ (✗ why ✗ vault_wrong why)
+    ⇒ settled (mine = theirs) (age_against mine theirs) ▷ (
+        Bind    ↦ bound_here ring slot revision mine;
+        Adopt   ↦ taken_over ring slot revision mine theirs;
+        Publish ↦ after_saving ring slot record revision mine;
+        Diverge ↦ left_alone ring slot revision mine)
+
+bound_here : Ring × Slot × ℤ × Login → Task Bool ✗ Wrong needs Syncing
+  ring, slot, revision, mine ⇒
+    ← kept ring slot revision (Bound (fingerprint mine) Local)
+    ! False
+
+taken_over : Ring × Slot × ℤ × Login × Login → Task Bool ✗ Wrong needs Syncing
+  ring, slot, revision, mine, theirs ⇒
+    ← adopted ring slot (Some mine) revision theirs
+    ! True
+
+left_alone : Ring × Slot × ℤ × Login → Task Bool ✗ Wrong needs Syncing
+  ring, slot, revision, mine ⇒
+    ← kept ring slot revision (Independent (fingerprint mine))
+    ← "kept this computer's own " ⧺ engine_name (engine_in slot) ⧺ " sign-in in " ⧺ slot_name slot
+            ⧺ " because it is not a copy of the synced one"
+        @ warned
+    ! False
+
+slots_of : Bay × List Entry → List Slot
+  bay, entries ↦ fold entries own (slots, entry ↦ is_new slots entry bay.engine ▷ (
+      True  ↦ slots ⧺ [entry.slot];
+      False ↦ slots))
+      where own = primary_slot bay.engine ∷ map bay.pooled (berth ↦ seated bay.engine berth.seat)
+
+is_new : List Slot × Entry × EngineId → Bool
+  slots, entry, engine ↦ engine_in entry.slot = engine ∧ ¬ any slots (known ↦ known = entry.slot)
+
+installed_engines : Fleet × List EngineId → Task (List EngineId) needs Syncing
+  _, []                   ⇒ ! []
+  fleet, engine ∷ others  ⇒
+    binary ← binary_of fleet engine
+    later  ← installed_engines fleet others
+    ! binary ▷ (Some _ ↦ engine ∷ later; None ↦ later)
+
+released : Text × Fleet × Slot × Maybe Text → Task 𝟙 ✗ Wrong needs Syncing
+  data, fleet, slot, active ⇒
+    record ← record_at data slot ▷ (✗ why ✗ Unsynced why)
+    ⇒ record ▷ (
+        Some known ↦ dropped_import data fleet slot known
+            when active ≠ Some known.account ∧ is_import known;
+        _          ↦ nothing ())
+
+is_import : Record → Bool
+  Record _ _ (Bound _ Restored)  ↦ True
+  _                              ↦ False
+
+dropped_import : Text × Fleet × Slot × Record → Task 𝟙 ✗ Wrong needs Syncing
+  data, fleet, slot, record ⇒
+    stored ← accounts.stored_at fleet slot ▷ (✗ why ✗ denied_wrong why)
+    here   = files.login_of stored
+    print  = here ▷ (Some login ↦ Some (fingerprint login); None ↦ None)
+    ⇒ is_restored record print ▷ (True ↦ import_cleared data fleet slot here; False ↦ nothing ())
+
+import_cleared : Text × Fleet × Slot × Maybe Login → Task 𝟙 ✗ Wrong needs Syncing
+  data, fleet, slot, here ⇒
+    ← replaced fleet slot here None
+    ⇒ slot_detached data slot ▷ (✗ why ✗ Unsynced why)
+
+imports_released : Text × Fleet × List EngineId × Maybe Text → Task 𝟙 needs Syncing
+  _, _, [], _                           ⇒ ! ()
+  data, fleet, engine ∷ others, active  ⇒
+    bay ← looked_at fleet engine
+    ← each_released data fleet (slots_of bay []) active
+    ⇒ imports_released data fleet others active
+
+each_released : Text × Fleet × List Slot × Maybe Text → Task 𝟙 needs Syncing
+  _, _, [], _                         ⇒ ! ()
+  data, fleet, slot ∷ others, active  ⇒
+    ← released data fleet slot active ▷ (✗ _ ↦ ())
+    ⇒ each_released data fleet others active
+
+Round = Round {state : State, refreshing : List EngineId, trouble : Maybe Wrong}
+
+synchronized : Text × Fleet × Text × State → Task Round ✗ Text needs Syncing
+  data, fleet, url, state ⇒
+    identity ← identity_at data
+    has_kept ← is_present (folder_in data)
+    ⇒ (identity, has_kept) ▷ ((None, False) ↦ unmoved state; _ ↦ for_installed data fleet url state)
+
+unmoved : State → Task Round ✗ Text
+  state ⇒ ! Round state [] None
+
+for_installed : Text × Fleet × Text × State → Task Round ✗ Text needs Syncing
+  data, fleet, url, state ⇒
+    installed ← installed_engines fleet engines
+    ⇒ installed ▷ (
+        [] ↦ unmoved state;
+        _  ↦ under_lock data (() ↦ locked_round data fleet url state installed))
+
+locked_round : Text × Fleet × Text × State × List EngineId → Task Round ✗ Text needs Syncing
+  data, fleet, url, state, installed ⇒
+    identity ← identity_at data
+    ⇒ identity ▷ (
+        Some known ↦ enrolled_round data fleet url state installed known;
+        None       ↦ unenrolled_round data fleet state installed)
+
+unenrolled_round : Text × Fleet × State × List EngineId → Task Round ✗ Text needs Syncing
+  data, fleet, state, installed ⇒
+    ← imports_released data fleet installed None
+    ! Round (state {vault = None}) [] None
+
+enrolled_round : Text × Fleet × Text × State × List EngineId × Identity → Task Round ✗ Text
+    needs Syncing
+  data, fleet, url, state, installed, identity ⇒
+    _       = sends_safely url ▷ (
+        True  ↦ ();
+        False ✗ "engine credentials require a secure Core connection")
+    vault   ← vault_for state url identity
+    ring    = Ring {data, fleet, vault}
+    state   = state {vault = Some vault}
+    entries ← listed vault ▷ (found ↦ Listed found; ✗ why ↦ Unlisted why)
+    ⇒ entries ▷ (
+        Listed found ↦ each_engine ring found installed (Round state [] None);
+        Unlisted why ↦ unlisted ring state installed why)
+
+Listing = Listed (List Entry) ⊎ Unlisted VaultWrong
+
+vault_for : State × Text × Identity → Task Vault
+  state, url, identity ⇒ ⇒ state.vault ▷ (
+      Some vault ↦ answer vault when is_same vault.core.identity identity;
+      _          ↦ new_vault url identity)
+
+new_vault : Text × Identity → Task Vault
+  url, identity ⇒
+    core ← core_at url identity
+    ⇒ vault_at core
+
+unlisted : Ring × State × List EngineId × VaultWrong → Task Round ✗ Text needs Syncing
+  ring, state, installed, why ⇒
+    is_ours ← still_ours ring ▷ (_ ↦ True; ✗ _ ↦ False)
+    ← is_ours ▷ (
+        True  ↦ imports_released ring.data ring.fleet installed (is_turned_away why ▷ (
+            True  ↦ None;
+            False ↦ Some (account_of ring)));
+        False ↦ answer ())
+    ! Round state [] (Some (is_ours ▷ (True ↦ vault_wrong why; False ↦ MachineChanged)))
+
+is_turned_away : VaultWrong → Bool
+  OtherAccount                ↦ True
+  Asked (Refused status _ _)  ↦ status = 401 ∨ status = 403
+  _                           ↦ False
+
+each_engine : Ring × List Entry × List EngineId × Round → Task Round ✗ Text needs Syncing
+  _, _, [], round                        ⇒ ! round
+  ring, entries, engine ∷ others, round  ⇒
+    bay   ← looked_at ring.fleet engine
+    found ← each_slot ring entries (slots_of bay entries) (round {refreshing = []})
+    ⇒ found.trouble ▷ (
+        Some _ ↦ over found;
+        None   ↦ each_engine ring entries others
+            (found {
+                refreshing = round.refreshing
+                    ⧺ (found.refreshing ≠ [] ∨ (status_of bay).install = install.Absent ▷ (
+                        True  ↦ [engine];
+                        False ↦ []))}))
+
+over : Round → Task Round ✗ Text
+  round ⇒ ! round
+
+each_slot : Ring × List Entry × List Slot × Round → Task Round ✗ Text needs Syncing
+  _, _, [], round                      ⇒ ! round
+  ring, entries, slot ∷ others, round  ⇒
+    remote = find_first entries (entry ↦ entry.slot = slot) ▷ (
+        Some entry ↦ Some (Remote entry.revision entry.is_available);
+        None       ↦ None)
+    went   ← reconciled ring slot remote ▷ (has_changed ↦ Went has_changed; ✗ why ↦ Stuck why)
+    ⇒ went ▷ (
+        Stuck MachineChanged ↦ over (round {trouble = Some MachineChanged});
+        Stuck why            ↦ each_stuck ring entries slot others round why;
+        Went has_changed     ↦ each_settled ring entries slot others round has_changed)
+
+Course = Went Bool ⊎ Stuck Wrong
+
+subject_of : Slot → Text
+  slot ↦ engine_name (engine_in slot) ⧺ " " ⧺ slot_name slot
+
+each_stuck : Ring × List Entry × Slot × List Slot × Round × Wrong → Task Round ✗ Text needs Syncing
+  ring, entries, slot, others, round, why ⇒
+    reports ← reported round.state.reports (subject_of slot) why
+    ⇒ each_slot ring entries others (round {state = round.state {reports}})
+
+each_settled : Ring × List Entry × Slot × List Slot × Round × Bool → Task Round ✗ Text needs Syncing
+  ring, entries, slot, others, round, has_changed ⇒
+    record ← record_at ring.data slot
+    is_new = maps.find round.state.seen (subject_of slot) ≠ record
+    ← is_new ▷ (True ↦ reconciled_here ring.fleet slot; False ↦ fine ())
+    state  = round.state {
+        reports = recovered round.state.reports (subject_of slot),
+        seen = record ▷ (
+            Some known ↦ maps.put round.state.seen (subject_of slot) known;
+            None       ↦ maps.drop round.state.seen (subject_of slot))}
+    ⇒ each_slot ring entries others
+        (round {
+            state,
+            refreshing = has_changed ∨ is_new ▷ (
+                True  ↦ [engine_in slot];
+                False ↦ round.refreshing)})
+
+fine : 𝟙 → Task 𝟙 ✗ Text
+  () ⇒ ! ()
+
+reconciled_here : Fleet × Slot → Task 𝟙 ✗ Text needs Syncing
+  fleet, slot ⇒ ⇒ accounts.login_reconciled fleet slot ▷ (✗ why ✗ denied_words why)
+
+new_reports : Reports = Reports maps.empty maps.empty
+
+recovered : Reports × Text → Reports
+  reports, subject ↦ Reports (maps.drop reports.open subject) (maps.drop reports.revoked subject)
+
+reported : Reports × Text × Wrong → Task Reports needs steady_time, now, warned
+  reports, subject, why ⇒
+    at      ← moment ()
+    words   = wrong_told why
+    revoked = (why, maps.find reports.revoked subject) ▷ (
+        (SignedOutThere _, None) ↦ maps.put reports.revoked subject at.steady;
+        _                        ↦ reports.revoked)
+    is_news = is_unexpected why ∧ maps.find reports.open subject ≠ Some words
+    ← is_news ▷ (
+        True  ↦ "engine sign-in sync failed for " ⧺ subject ⧺ ": " ⧺ words @ warned;
+        False ↦ answer ())
+    ! Reports {
+        open = is_news ▷ (True ↦ maps.put reports.open subject words; False ↦ reports.open),
+        revoked}
+
+is_unexpected : Wrong → Bool
+  MachineChanged  ↦ False
+  Expected _      ↦ False
+  _               ↦ True
+
+pause_after : Reports × ℤ → ℤ
+  reports, now ↦ any (maps.values reports.revoked) (since ↦ now - since < revoked_patience) ▷ (
+      True  ↦ revoked_pause;
+      False ↦ usual_pause)
+
+new_state : State = State {vault = None, seen = maps.empty, reports = new_reports}
+
+settled_once : Text × Fleet × Text × State × Bool → Task State needs Syncing
+  data, fleet, url, state, is_watching ⇒
+    round   ← synchronized data fleet url state ▷ (
+        round ↦ round;
+        ✗ why ↦ Round state [] (Some (Unsynced why)))
+    ← is_watching ∧ round.trouble = None ▷ (
+        True  ↦ each_refreshed fleet round.refreshing;
+        False ↦ answer ())
+    reports ← round.trouble ▷ (
+        Some why ↦ reported round.state.reports everything why;
+        None     ↦ answer (recovered round.state.reports everything))
+    ! round.state {reports}
+
+everything = "every engine"
+
+logins_settled : Text × Fleet × Text → Task 𝟙 needs Syncing
+  data, fleet, url ⇒
+    _ ← settled_once data fleet url new_state False
+    ! ()
+
+each_refreshed : Fleet × List EngineId → Task 𝟙 needs Syncing
+  _, []                   ⇒ ! ()
+  fleet, engine ∷ others  ⇒
+    ← refreshed fleet engine
+    ← noted fleet engine Announced
+    ⇒ each_refreshed fleet others
+
+Accounts = Accounts {
+    engine : EngineId,
+    install : install.InstallState,
+    primary : sign_in.SignInState,
+    pooled : List (Text × sign_in.SignInState)}
+
+accounts_now : Fleet × List EngineId → Task (List Accounts)
+  _, []                   ⇒ ! []
+  fleet, engine ∷ others  ⇒
+    bay    ← looked_at fleet engine
+    later  ← accounts_now fleet others
+    status = status_of bay
+    ! Accounts {
+            engine,
+            install = status.install,
+            primary = status.sign_in,
+            pooled = map status.accounts (one ↦ (one.id, one.sign_in))} ∷ later
+
+logins_kept : Text × Fleet × Text → Task 𝟘 needs Syncing
+  data, fleet, url ⇒
+    (_, news) ← listening fleet
+    ⇒ keeping data fleet url news new_state
+
+keeping : Text × Fleet × Text × Mailbox News × State → Task 𝟘 needs Syncing
+  data, fleet, url, news, state ⇒
+    before ← accounts_now fleet engines
+    state  ← settled_once data fleet url state True
+    ← duplicates_merged data fleet engines
+    at     ← moment ()
+    ← waited fleet news before (at.steady + pause_after state.reports at.steady)
+    ← settling @ sleep
+    _      ← letters_within news 0
+    ⇒ keeping data fleet url news state
+
+waited : Fleet × Mailbox News × List Accounts × ℤ → Task 𝟙 needs steady_time, now
+  fleet, news, before, until ⇒
+    at    ← moment ()
+    heard ← letters_within news (larger (until - at.steady) 0)
+    ⇒ heard ▷ (
+        [] ↦ answer ();
+        _  ↦ any heard tells_account ▷ (
+            True  ↦ looked_over fleet news before until;
+            False ↦ waited fleet news before until))
+
+looked_over : Fleet × Mailbox News × List Accounts × ℤ → Task 𝟙 needs steady_time, now
+  fleet, news, before, until ⇒
+    after ← accounts_now fleet engines
+    ⇒ after = before ▷ (True ↦ waited fleet news before until; False ↦ answer ())
+
+tells_account : News → Bool
+  SignIn _ (sign_in.SignedIn _ _)    ↦ True
+  SignIn _ sign_in.SignedOut         ↦ True
+  Install _ (install.Installed _ _)  ↦ True
+  Status _                           ↦ True
+  _                                  ↦ False
+
+duplicates_merged : Text × Fleet × List EngineId → Task 𝟙 needs Syncing
+  _, _, []                      ⇒ ! ()
+  data, fleet, engine ∷ others  ⇒
+    binary ← binary_of fleet engine
+    pairs  ← binary ▷ (Some _ ↦ pairs_of fleet engine; None ↦ answer [])
+    ← each_merged data fleet pairs
+    ⇒ duplicates_merged data fleet others
+
+pairs_of : Fleet × EngineId → Task (List accounts.Duplicate) needs Syncing
+  fleet, engine ⇒ ⇒ accounts.duplicate_logins fleet engine ▷ (✗ _ ↦ [])
+
+each_merged : Text × Fleet × List accounts.Duplicate → Task 𝟙 needs Syncing
+  _, _, []                    ⇒ ! ()
+  data, fleet, pair ∷ others  ⇒
+    trouble ← merged data fleet pair ▷ (_ ↦ None; ✗ why ↦ Some why)
+    ← trouble ▷ (
+        Some why ↦ "couldn't merge two " ⧺ engine_name (engine_in pair.extra)
+                ⧺ " sign-ins of one account: " ⧺ why
+            @ warned;
+        None     ↦ answer ())
+    ⇒ each_merged data fleet others
+
+merged : Text × Fleet × accounts.Duplicate → Task 𝟙 ✗ Text needs Syncing
+  data, fleet, pair ⇒
+    identity  ← identity_at data
+    is_shared ← identity ▷ (
+        Some _ ↦ under_lock data (() ↦ extra_given_up data pair.extra);
+        None   ↦ answer_yes ())
+    ⇒ is_shared ▷ (True ↦ joined_up fleet pair; False ↦ fine ())
+
+answer_yes : 𝟙 → Task Bool ✗ Text
+  () ⇒ ! True
+
+joined_up : Fleet × accounts.Duplicate → Task 𝟙 ✗ Text needs Syncing
+  fleet, pair ⇒ ⇒ accounts.duplicate_merged fleet pair ▷ (✗ why ✗ denied_words why)
+
+extra_given_up : Text × Slot → Task Bool ✗ Text needs Filing
+  data, slot ⇒
+    record ← record_at data slot
+    ⇒ record ▷ (Some (Record _ _ (Bound _ _)) ↦ marked_shared data slot; _ ↦ answer_no ())
+
+answer_no : 𝟙 → Task Bool ✗ Text
+  () ⇒ ! False
+
+marked_shared : Text × Slot → Task Bool ✗ Text needs Filing
+  data, slot ⇒
+    ← removal_marked data slot
+    ! True

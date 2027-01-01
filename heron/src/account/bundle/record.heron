@@ -1,0 +1,87 @@
+gives ConfigState ⊎, Report ⊎, SyncFile ⊎, Recording, record_json, record_known, record_saved
+
+use std/data/bytes (lossy_text)
+use std/format/json (Json, member)
+use json (read, written)
+use runs/store (setting, setting_kept)
+use store/live/store (Reading, Store, Writing)
+use trouble (reason)
+use wire
+
+ports Recording = Reading, Writing, read_bytes
+
+Report = Delivered ⊎ Pending {changed : List Text}
+
+ConfigState = ConfigState {
+    bundle_id : Text,
+    version : ℤ,
+    content_hash : Text,
+    etag : Text,
+    mcp_servers : List Text,
+    report : Report}
+
+SyncFile = SyncFile {applied : Maybe ConfigState, claimed_mcp_servers : List Text}
+
+config_key = "config_sync"
+
+nothing_synced = SyncFile None []
+
+record_styles : Text → Style
+  "Report"       ↦ tagged_by "status"
+  "ConfigState"  ↦ plain_style {
+      filled = [("mcp_servers", Arr []), ("report", Obj [("status", Str "delivered")])]}
+  "SyncFile"     ↦ plain_style {kept = ["applied"]}
+  _              ↦ plain_style
+
+record_json : SyncFile → Json
+  file ↦ encoded file shape record_styles
+
+record_in : Json → SyncFile ✗ Text
+  value ↦ decoded value shape record_styles ▷ (✗ Unfit _ why ✗ why)
+
+state_in : Json → ConfigState ✗ Text
+  value ↦ decoded value shape record_styles ▷ (✗ Unfit _ why ✗ why)
+
+older_in : Json → SyncFile ✗ Text
+  value ↦ member value "claimed_mcp_servers" ▷ (
+      Some _ ↦ record_in value;
+      None   ↦ state_in value ▷ (state ↦ SyncFile (Some state) state.mcp_servers))
+
+Found = Held Text ⊎ Missing ⊎ Unread Text
+
+record_known : Store × Text → Task SyncFile ✗ Text needs Recording
+  store, data ⇒
+    known ← setting store config_key ▷ (✗ why ✗ "read the config sync record: " ⧺ why.words)
+    ⇒ known ▷ (Some value ↦ decoded_record value; None ↦ older_record (data ⧺ "/ast_sync.json"))
+
+decoded_record : Json → Task SyncFile ✗ Text
+  value ⇒ ! record_in value ▷ (✗ why ✗ "decode the config sync record: " ⧺ why)
+
+older_record : Text → Task SyncFile ✗ Text needs read_bytes
+  path ⇒
+    found ← path
+        @ read_bytes
+        ▷ (content ↦ Held (lossy_text content); ✗ NoFile _ ↦ Missing; ✗ why ↦ Unread (reason why))
+    ! found ▷ (
+        Missing    ↦ nothing_synced;
+        Unread why ✗ "read " ⧺ path ⧺ ": " ⧺ why;
+        Held words ↦ read words ▷ (
+            value ↦ older_in value ▷ (✗ why ✗ "parse " ⧺ path ⧺ ": " ⧺ why);
+            ✗ _   ✗ "parse " ⧺ path))
+
+record_saved : Store × SyncFile → Task 𝟙 ✗ Text needs Writing
+  store, file ⇒
+    _ ← setting_kept store config_key (record_json file)
+        ▷ (✗ why ✗ "save the config sync record: " ⧺ why.words)
+    ! ()
+
+told : Text → Text
+  words ↦ read words ▷ (
+      value ↦ older_in value ▷ (file ↦ written (record_json file); ✗ why ↦ why);
+      ✗ _   ↦ "not JSON")
+
+test told from "crates/forge-http/src/sync.rs"
+  "{\"bundle_id\":\"b\",\"version\":3,\"content_hash\":\"h\",\"etag\":\"e\",\"mcp_servers\":[\"m\"]}"  ↦
+      "{\"applied\":{\"bundle_id\":\"b\",\"version\":3,\"content_hash\":\"h\",\"etag\":\"e\",\"mcp_servers\":[\"m\"],\"report\":{\"status\":\"delivered\"}},\"claimed_mcp_servers\":[\"m\"]}"
+  "{\"applied\":{\"bundle_id\":\"b\",\"version\":3,\"content_hash\":\"h\",\"etag\":\"\",\"report\":{\"status\":\"pending\",\"changed\":[\"x\"]}},\"claimed_mcp_servers\":[]}"  ↦
+      "{\"applied\":{\"bundle_id\":\"b\",\"version\":3,\"content_hash\":\"h\",\"etag\":\"\",\"mcp_servers\":[],\"report\":{\"status\":\"pending\",\"changed\":[\"x\"]}},\"claimed_mcp_servers\":[]}"
