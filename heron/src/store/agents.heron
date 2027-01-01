@@ -5,7 +5,7 @@ use std/data/list (any)
 use std/database/sqlite (Plan, checked_query)
 use std/format/json (Json)
 use sqlite (DbError, SQLite)
-use api/failure (Failure, conflicting)
+use api/failure (Failure, conflicting, internal)
 use api/message (NewThread, SendMessage)
 use api/thread (StoredItem, Thread)
 use daemon/board (Announcement, announcement)
@@ -41,6 +41,8 @@ full : Text × ℤ → Failure
       ("thread " ⧺ parent ⧺ " already has " ⧺ decimal limit
           ⧺ " active subagents. Wait for one to finish before starting another")
 
+unreadable_limit = internal "decode the subagent limit: a positive whole number or null is needed"
+
 agent_capacity : Tx × Text → Task Tx ✗ DbError ⊎ Halt needs SQLite
   tx, parent ⇒
     (tx, found) ← first_of tx (active_agents limit_key parent)
@@ -48,9 +50,10 @@ agent_capacity : Tx × Text → Task Tx ✗ DbError ⊎ Halt needs SQLite
 
 room_for_agent : Maybe StateActiveAgentsRow × Text → 𝟙 ✗ Failure
   Some row, parent  ↦ read row.most ▷ (
-      Whole limit ↦ row.active ≥ limit ▷ (True ✗ full parent limit; False ↦ ());
-      _           ↦ ();
-      ✗ _         ↦ ())
+      Whole limit ↦ row.active ≥ limit ▷ (True ✗ full parent limit; False ↦ ()) when limit > 0;
+      Null        ↦ ();
+      _           ✗ unreadable_limit;
+      ✗ _         ✗ unreadable_limit)
   None, _           ↦ ()
 
 is_repair : Text → Bool

@@ -1,5 +1,6 @@
 gives ServersChanged ⊎, SecretKind ⊎, servers_changed, skills_turned, secret_found, secret_set,
-    secret_or_kept, server_secret_set, servers_known, servers_key, disabled_skills_key
+    secret_or_kept, server_secret_set, servers_known, servers_key, disabled_skills_key, Bundle ⊎,
+    Bundled ⊎, bundle_applied
 
 use std/data/list (any, find_first, flat_map, sorted, sorted_by, unique_by)
 use std/database/sqlite (Plan, checked_query)
@@ -7,9 +8,10 @@ use std/format/json (Json)
 use sqlite (DbError, SQLite)
 use api/failure (Failure, bad_request, conflicting)
 use api/mcp_server (McpServer, Mutation, servers_from, servers_json)
+use store/drafts (PromptEdit, prompt_known, prompt_saved)
 use store/rows (ValueRow)
-use store/settings (Known, setting_replaced, setting_value, stored_setting)
-use store/tx (Halt, Tx, as_it_is, done, first_of, granted)
+use store/settings (Known, setting_replaced, setting_saved, setting_value, stored_setting)
+use store/tx (Halt, Tx, as_it_is, done, first_of, given_back, granted)
 use text/spacing (trimmed)
 use "store/tables.sql" as tables
 
@@ -22,6 +24,14 @@ use sqlite "store/sql/secrets/insert_absent.sql" as insert_secret
 use sqlite "store/sql/secrets/set.sql" as set_secret
 
 ServersChanged = ServersChanged {servers : List McpServer, forgotten : List Text}
+
+Bundle = Bundle {
+    skills : List Text,
+    prompt : Maybe PromptEdit,
+    servers : List Mutation,
+    record : Json}
+
+Bundled = Applied {forgotten : List Text} ⊎ PromptChanged {latest : ℤ}
 
 SecretKind = Tokens ⊎ Client
 
@@ -144,3 +154,37 @@ server_secret_set : Tx × Text × Text × SecretKind × Text → Task (Tx × Boo
         False ↦ as_it_is tx)
     tx            ← chosen
     ! (tx, is_listed)
+
+bundle_applied : Tx × Bundle → Task (Tx × Bundled) ✗ DbError ⊎ Halt needs SQLite
+  tx, bundle ⇒
+    (tx, latest) ← overtaking_version tx bundle.prompt
+    chosen       = latest ▷ (
+        Some version ↦ given_back tx (PromptChanged version);
+        None         ↦ rest_applied tx bundle)
+    ⇒ chosen
+
+overtaking_version : Tx × Maybe PromptEdit → Task (Tx × Maybe ℤ) ✗ DbError ⊎ Halt needs SQLite
+  tx, None       ⇒ ! (tx, None)
+  tx, Some edit  ⇒
+    (tx, prompt) ← prompt_known tx
+    ! (tx, prompt.version = edit.base ▷ (True ↦ None; False ↦ Some prompt.version))
+
+rest_applied : Tx × Bundle → Task (Tx × Bundled) ✗ DbError ⊎ Halt needs SQLite
+  tx, bundle ⇒
+    tx              ← skills_turned tx bundle.skills True
+    tx              ← bundled_prompt tx bundle.prompt
+    (tx, forgotten) ← bundled_servers tx bundle.servers
+    (tx, _)         ← setting_saved tx "config_sync" bundle.record
+    ! (tx, Applied forgotten)
+
+bundled_prompt : Tx × Maybe PromptEdit → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, None       ⇒ ! tx
+  tx, Some edit  ⇒
+    (tx, _) ← prompt_saved tx edit
+    ! tx
+
+bundled_servers : Tx × List Mutation → Task (Tx × List Text) ✗ DbError ⊎ Halt needs SQLite
+  tx, []         ⇒ ! (tx, [])
+  tx, mutations  ⇒
+    (tx, changed) ← servers_changed tx mutations
+    ! (tx, changed.forgotten)
