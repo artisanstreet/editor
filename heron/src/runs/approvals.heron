@@ -1,0 +1,70 @@
+gives Approving, Ask ⊎, usual_patience, allowed_by_user
+
+use api/failure (Failure, conflicting)
+use content (Content)
+use item as items
+use item (Approval, Decision, Kind, Request, Status, Tool)
+use runs/desk as desks
+use runs/hub (Hub, Naming, fresh_id)
+use runs/store (saved)
+use store/live/store (Writing)
+use store/recording (NewItem, item_upserted, new_item)
+
+ports Approving = Writing, Naming
+
+usual_patience = 540000
+
+Ask = Ask {server : Text, thread : Text, tool : Text, description : Text}
+
+allowed_by_user : Hub × Ask × Mailbox Decision × ℤ → Task 𝟙 ✗ Failure needs Approving
+  hub, ask, box, patience ⇒
+    item     ← fresh_id ()
+    told     ← desks.asked hub.desk (desks.CardOpened {thread = ask.thread, item, box})
+    run      = told ▷ (desks.CardBy run ↦ run; _ ↦ None)
+    shown    ← saved hub.store ("show the approval card for " ⧺ ask.tool)
+            (card ask item run AwaitingUser None) item_upserted
+        ▷ (_ ↦ None; ✗ why ↦ Some why)
+    answers  ← shown ▷ (None ↦ letters_within box patience; Some _ ↦ answer [])
+    ← desks.told_only hub.desk (desks.CardWithdrawn item)
+    ← refused_by shown
+    decision = answers ▷ (one ∷ _ ↦ one; [] ↦ Cancel)
+    _        ← saved hub.store ("settle the approval card for " ⧺ ask.tool)
+        (card ask item run (status_for decision) (Some decision)) item_upserted
+    ⇒ verdict decision
+
+refused_by : Maybe Failure → Task 𝟙 ✗ Failure
+  None      ⇒ ! ()
+  Some why  ⇒ ✗ why
+
+allows : Decision → Bool
+  AllowOnce    ↦ True
+  AllowAlways  ↦ True
+  _            ↦ False
+
+status_for : Decision → Status
+  Cancel    ↦ items.Cancelled
+  decision  ↦ allows decision ▷ (True ↦ items.Done; False ↦ items.Declined)
+
+card : Ask × Text × Maybe Text × Status × Maybe Decision → NewItem
+  ask, item, run, status, decision ↦ (new_item item ask.thread status (Use {
+      tool = Mcp ask.server ask.tool None,
+      title = Some ask.description,
+      output = None,
+      exit_code = None,
+      approval = Some (Approval {
+          request = Act (Inline ask.description),
+          reason = None,
+          options = [AllowOnce, DenyOnce],
+          decision})}))
+      {run_id = run}
+
+verdict : Decision → Task 𝟙 ✗ Failure
+  Cancel    ⇒ ✗ conflicting
+      "The user didn't answer the approval card, or stopped the thread; nothing changed."
+  decision  ⇒ ⇒ allows decision ▷ (True ↦ just (); False ↦ declined ())
+
+just : 𝟙 → Task 𝟙 ✗ Failure
+  () ⇒ ! ()
+
+declined : 𝟙 → Task 𝟙 ✗ Failure
+  () ⇒ ✗ conflicting "The user declined; nothing changed."

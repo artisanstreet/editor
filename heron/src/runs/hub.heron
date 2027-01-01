@@ -22,6 +22,7 @@ use runs/door (Door, Word)
 use runs/extensions/homes (Homes)
 use runs/gate (Gate)
 use runs/gateway as gateways
+use runs/generation/peers (Generation)
 use runs/harness (Crew)
 use runs/resources as resources
 use runs/servers/reach (Reachability)
@@ -43,8 +44,9 @@ Command = Accept {thread : Text, message : SendMessage, acceptance : Acceptance}
         ⊎ Update {thread : Text, change : ThreadChange}
         ⊎ ClearGoal Text
         ⊎ Cancel Text
+        ⊎ HaltHere Text
 
-Outcome = Sent StoredItem ⊎ InLine Queued ⊎ Updated (Maybe Thread) ⊎ Carried ⊎ Denied Failure
+Outcome = Sent StoredItem ⊎ InLine Queued ⊎ Updated (Maybe Thread) ⊎ Done ⊎ Denied Failure
 
 Order = Order {command : Command, reply : Mailbox Outcome}
 
@@ -60,6 +62,7 @@ GatewayService =
 
 Hub = Hub {
     store : Store,
+    generation : Maybe Generation,
     fleet : Fleet,
     data : Text,
     cache : Text,

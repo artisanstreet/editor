@@ -1,0 +1,100 @@
+gives Answering, item_to_answer, item_answered
+
+use std/data/list (any)
+use sqlite (DbError, SQLite)
+use api/failure (Failure, conflicting, internal, not_found)
+use api/thread (StoredItem)
+use item (Answer, Approval, Decision, Kind, Status)
+use reply (Given)
+use runs/agents/settling (Settling, attention)
+use runs/desk as desks
+use runs/door (Word)
+use runs/hub (Hub, live_told, live_view, rung)
+use runs/store (looked_up, saved)
+use store/answering (answers_checked, question_answered)
+use store/items (item_found)
+use store/live/store (Reading, Writing)
+use store/lookups (native_id)
+use store/tx (Halt, Tx)
+
+ports Answering = Settling
+
+item_to_answer : Hub × Text → Task StoredItem ✗ Failure needs Reading
+  hub, id ⇒
+    found ← looked_up hub.store ("read item " ⧺ id) id item_found
+    item  = found ▷ (Some item ↦ item; None ✗ not_found ("item " ⧺ id ⧺ " does not exist"))
+    ! item
+
+refused : ∀ A. Text × Text → Task A ✗ Failure
+  id, why ⇒ ✗ conflicting ("answer item " ⧺ id ⧺ ": " ⧺ why)
+
+item_answered : Hub × StoredItem × Given → Task 𝟙 ✗ Failure needs Answering
+  hub, item, Decided decision  ⇒ ⇒ approval_in item.kind ▷ (
+      Some approval ↦ decided hub item approval decision;
+      None          ↦ refused item.id "the item is not an approval request")
+  hub, item, Told answers      ⇒
+    ← looked_up hub.store ("check the answers to item " ⧺ item.id) (item.id, answers) fitting
+    door ← door_of hub item
+    ⇒ (door, item.kind) ▷ (
+        (None, Asked False _ _ _) ↦ answered_late hub item answers;
+        _                         ↦ passed_on hub item (Told answers) door)
+
+fitting : Tx × (Text × List (Maybe Answer)) → Task (Tx × 𝟙) ✗ DbError ⊎ Halt needs SQLite
+  tx, (id, answers) ⇒
+    tx ← answers_checked tx id answers
+    ! (tx, ())
+
+approval_in : Kind → Maybe Approval
+  Use _ _ _ _ approval  ↦ approval
+  Plan _ _ approval     ↦ approval
+  _                     ↦ None
+
+decided : Hub × StoredItem × Approval × Decision → Task 𝟙 ✗ Failure needs Answering
+  hub, item, approval, decision ⇒ ⇒ any approval.options (one ↦ one = decision) ▷ (
+      True  ↦ decided_here hub item decision;
+      False ↦ refused item.id "the request does not offer that decision")
+
+decided_here : Hub × StoredItem × Decision → Task 𝟙 ✗ Failure needs Answering
+  hub, item, decision ⇒
+    told ← desks.asked hub.desk (desks.CardAnswered item.id decision)
+    ⇒ told ▷ (desks.Yes True ↦ just (); _ ↦ given_on hub item decision)
+
+given_on : Hub × StoredItem × Decision → Task 𝟙 ✗ Failure needs Answering
+  hub, item, decision ⇒
+    door ← door_of hub item
+    ⇒ passed_on hub item (Decided decision) door
+
+just : 𝟙 → Task 𝟙 ✗ Failure
+  () ⇒ ! ()
+
+door_of : Hub × StoredItem → Task (Maybe desks.LiveView)
+  hub, item ⇒
+    view ← live_view hub item.thread_id
+    ! view ▷ (
+        Some live ↦ item.run_id = Some live.run ▷ (True ↦ Some live; False ↦ None);
+        None      ↦ None)
+
+answered_late : Hub × StoredItem × List (Maybe Answer) → Task 𝟙 ✗ Failure needs Answering
+  hub, item, answers ⇒
+    _ ← saved hub.store ("save the answer to item " ⧺ item.id) (item.id, answers) answer_kept
+    ⇒ rung hub
+
+answer_kept : Tx × (Text × List (Maybe Answer)) → Task (Tx × StoredItem) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, (id, answers) ⇒ ⇒ question_answered tx id answers
+
+passed_on : Hub × StoredItem × Given × Maybe desks.LiveView → Task 𝟙 ✗ Failure needs Answering
+  hub, item, reply, view ⇒ ⇒ (item.status, view) ▷ (
+      (AwaitingUser, Some live) ↦ told_engine hub item reply live;
+      (AwaitingUser, None)      ↦ refused item.id "the run that asked has ended";
+      _                         ↦ refused item.id "the item is not waiting for an answer")
+
+told_engine : Hub × StoredItem × Given × desks.LiveView → Task 𝟙 ✗ Failure needs Answering
+  hub, item, reply, live ⇒
+    found ← looked_up hub.store ("read the engine id of item " ⧺ item.id) item.id native_id
+    key   = found ▷ (
+        Some key ↦ key;
+        None     ✗
+            internal ("item " ⧺ item.id ⧺ " waits for an answer but has no engine id to answer"))
+    ← live_told live (Answered {key, answer = reply})
+    ⇒ attention hub item.thread_id

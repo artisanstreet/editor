@@ -1,0 +1,235 @@
+gives Giving, Routing, carried_out, message_given, message_accepted, message_queued, answer_given,
+    turn_resumed, thread_given, goal_dropped, thread_cancelled, control_answered
+
+use std/format/json (Json)
+use api/failure (Failure, internal, within)
+use api/message (SendMessage, ThreadChange, message_styles)
+use api/thread (Queued, StoredItem, Thread, item_body, item_in, thread_from, thread_json)
+use json (at, text_at, written)
+use reply (Given, UnknownAnswer, given_from, given_json)
+use api/failure (bad_request)
+use runs/commands/answering (Answering, item_answered, item_to_answer)
+use runs/commands/changing (Changing, thread_updated)
+use runs/commands/clearing (Clearing, goal_cleared)
+use runs/commands/continuing (Continuing, turn_continued)
+use runs/commands/sending (Sending, command_checked, message_kept, message_lined_up, title_for)
+use runs/commands/stopping (Stopping, thread_stopped, tree_stopped)
+use runs/desk as desks
+use runs/generation/member (Member)
+use runs/generation/peers (Requesting, owner_of, requested)
+use runs/generation/registry (Registering)
+use runs/generation/wire as wires
+use runs/hub as hubs
+use runs/hub (Hub, Outcome, ordered)
+use store/live/store (Reading)
+use store/queue as queues
+use store/sending (Acceptance, plain_acceptance)
+use wire
+
+ports Giving = Answering, Changing, Clearing, Continuing, Sending, Stopping
+
+ports Routing = Reading, Requesting, Registering
+
+carried_out : Hub × hubs.Command → Task Outcome needs Giving
+  hub, command ⇒ ⇒ outcome_of hub command ▷ (✗ why ↦ Denied why)
+
+outcome_of : Hub × hubs.Command → Task Outcome ✗ Failure needs Giving
+  hub, command ⇒ ⇒ command ▷ (
+      hubs.Accept thread message acceptance ↦ accepted hub thread message acceptance;
+      hubs.Enqueue thread message           ↦ lined_up hub thread message;
+      hubs.Respond item reply               ↦ responded hub item reply;
+      hubs.CarryOn thread                   ↦ continued hub thread;
+      hubs.Update thread change             ↦ changed hub thread change;
+      hubs.ClearGoal thread                 ↦ goal_gone hub thread;
+      hubs.Cancel thread                    ↦ stopped_all hub thread;
+      hubs.HaltHere thread                  ↦ stopped_here hub thread)
+
+accepted : Hub × Text × SendMessage × Acceptance → Task Outcome ✗ Failure needs Giving
+  hub, thread, message, acceptance ⇒
+    item ← message_kept hub thread message acceptance
+    ! Sent item
+
+lined_up : Hub × Text × SendMessage → Task Outcome ✗ Failure needs Giving
+  hub, thread, message ⇒
+    queueing ← message_lined_up hub thread message
+    ! queueing ▷ (queues.Waiting queued ↦ InLine queued; queues.Sent accepted ↦ Sent accepted.item)
+
+responded : Hub × Text × Given → Task Outcome ✗ Failure needs Giving
+  hub, id, reply ⇒
+    item ← item_to_answer hub id
+    ← item_answered hub item reply
+    ! Done
+
+continued : Hub × Text → Task Outcome ✗ Failure needs Giving
+  hub, thread ⇒
+    ← turn_continued hub thread
+    ! Done
+
+changed : Hub × Text × ThreadChange → Task Outcome ✗ Failure needs Giving
+  hub, thread, change ⇒
+    found ← thread_updated hub thread change
+    ! Updated found
+
+goal_gone : Hub × Text → Task Outcome ✗ Failure needs Giving
+  hub, thread ⇒
+    ← goal_cleared hub thread
+    ! Done
+
+stopped_all : Hub × Text → Task Outcome ✗ Failure needs Giving
+  hub, thread ⇒
+    ← tree_stopped hub thread
+    ! Done
+
+stopped_here : Hub × Text → Task Outcome ✗ Failure needs Giving
+  hub, thread ⇒
+    ← thread_stopped hub thread
+    ! Done
+
+routed : Hub × Text × hubs.Command × Text → Task Outcome ✗ Failure needs Routing
+  hub, thread, command, step ⇒
+    held  ← desks.asked hub.desk (desks.Holds thread)
+    owner ← held ▷ (desks.Yes True ↦ no_owner (); _ ↦ owner_of hub.generation thread)
+    ⇒ owner ▷ (None ↦ done_here hub command; Some member ↦ done_there member command step)
+
+no_owner : 𝟙 → Task (Maybe Member) ✗ Failure
+  () ⇒ ! None
+
+done_here : Hub × hubs.Command → Task Outcome ✗ Failure
+  hub, command ⇒
+    outcome ← ordered hub command
+    ⇒ outcome ▷ (Denied why ↦ denied why; other ↦ came other)
+
+denied : Failure → Task Outcome ✗ Failure
+  why ⇒ ✗ why
+
+came : Outcome → Task Outcome ✗ Failure
+  outcome ⇒ ! outcome
+
+done_there : Member × hubs.Command × Text → Task Outcome ✗ Failure needs Routing
+  member, command, step ⇒
+    value   ← requested member (control_for command)
+        ▷ (✗ why ✗ within (step ⧺ " to the generation running it") why)
+    outcome = outcome_from command value
+    ! outcome
+
+control_for : hubs.Command → wires.Control
+  command ↦ command ▷ (
+      hubs.Accept thread message acceptance ↦ wires.Accept {thread, message, acceptance};
+      hubs.Enqueue thread message           ↦ wires.Queue {thread, message};
+      hubs.Respond item reply               ↦ wires.Answer {item, answer = given_json reply};
+      hubs.CarryOn thread                   ↦ wires.Continue {thread};
+      hubs.Update thread update             ↦ wires.Update {thread, update};
+      hubs.ClearGoal thread                 ↦ wires.ClearGoal {thread};
+      hubs.Cancel thread                    ↦ wires.Cancel {thread};
+      hubs.HaltHere thread                  ↦ wires.Cancel {thread})
+
+command_in : wires.Control → Maybe hubs.Command ✗ Failure
+  control ↦ control ▷ (
+      wires.Accept thread message acceptance ↦ Some (hubs.Accept {thread, message, acceptance});
+      wires.Queue thread message             ↦ Some (hubs.Enqueue {thread, message});
+      wires.Answer item answer               ↦ Some
+          (hubs.Respond {
+              item,
+              reply = given_from answer
+                  ▷ (✗ UnknownAnswer _ ✗ bad_request "the answer has an unknown form")});
+      wires.Continue thread                  ↦ Some (hubs.CarryOn thread);
+      wires.Update thread change             ↦ Some (hubs.Update {thread, change});
+      wires.ClearGoal thread                 ↦ Some (hubs.ClearGoal thread);
+      wires.Cancel thread                    ↦ Some (hubs.HaltHere thread);
+      _ ↦ None)
+
+outcome_from : hubs.Command × Json → Outcome ✗ Failure
+  command, value ↦ command ▷ (
+      hubs.Accept _ _ _ ↦ Sent (item_within value);
+      hubs.Enqueue _ _  ↦ text_at value "outcome" ▷ (
+          Some "sent" ↦ Sent (item_within (at value "item"));
+          _           ↦ InLine
+              (decoded (at value "message") shape message_styles
+                  ▷ (✗ Unfit _ why ✗ internal ("read the queued message: " ⧺ why))));
+      hubs.Update _ _   ↦ value ▷ (
+          Null ↦ Updated None;
+          _    ↦ Updated
+              (Some
+                  (thread_from (written value)
+                      ▷ (✗ Unfit _ why ✗ internal ("read the updated thread: " ⧺ why)))));
+      _                 ↦ Done)
+
+item_within : Json → StoredItem ✗ Failure
+  value ↦ item_in value ▷ (✗ Unfit _ why ✗ internal ("read the sent message: " ⧺ why))
+
+outcome_json : Outcome × Bool → Json ✗ Failure
+  outcome, is_queue ↦ outcome ▷ (
+      Sent item             ↦ is_queue ▷ (
+          True  ↦ Obj [("outcome", Str "sent"), ("item", item_body item)];
+          False ↦ item_body item);
+      InLine queued         ↦
+          Obj [("outcome", Str "waiting"), ("message", encoded queued shape message_styles)];
+      Updated None          ↦ Null;
+      Updated (Some thread) ↦ thread_json thread;
+      Done                  ↦ Null;
+      Denied why            ✗ why)
+
+is_queue_command : wires.Control → Bool
+  wires.Queue _ _  ↦ True
+  _                ↦ False
+
+control_answered : Hub × wires.Control → Task (Maybe Json) ✗ Failure
+  hub, control ⇒
+    command = command_in control
+    ⇒ command ▷ (Some known ↦ answered_json hub known (is_queue_command control); None ↦ unknown ())
+
+unknown : 𝟙 → Task (Maybe Json) ✗ Failure
+  () ⇒ ! None
+
+answered_json : Hub × hubs.Command × Bool → Task (Maybe Json) ✗ Failure
+  hub, command, is_queue ⇒
+    outcome ← ordered hub command
+    value   = outcome_json outcome is_queue
+    ! Some value
+
+message_given : Hub × Text × SendMessage → Task StoredItem ✗ Failure needs Routing
+  hub, thread, message ⇒
+    ← command_checked hub thread message
+    ⇒ message_accepted hub thread message
+        (plain_acceptance {title = title_for message.text, remembers_config = True})
+
+message_accepted : Hub × Text × SendMessage × Acceptance → Task StoredItem ✗ Failure needs Routing
+  hub, thread, message, acceptance ⇒
+    outcome ← routed hub thread (hubs.Accept {thread, message, acceptance})
+        ("hand message " ⧺ message.id ⧺ " for thread " ⧺ thread)
+    item    = outcome ▷ (Sent item ↦ item; _ ✗ internal "the message was not saved")
+    ! item
+
+message_queued : Hub × Text × SendMessage → Task Outcome ✗ Failure needs Routing
+  hub, thread, message ⇒
+    ← command_checked hub thread message
+    ⇒ routed hub thread (hubs.Enqueue {thread, message})
+        ("hand message " ⧺ message.id ⧺ " for thread " ⧺ thread)
+
+answer_given : Hub × Text × Given → Task 𝟙 ✗ Failure needs Routing
+  hub, id, reply ⇒
+    item ← item_to_answer hub id
+    _    ← routed hub item.thread_id (hubs.Respond {item = id, reply})
+        ("hand the answer to item " ⧺ id)
+    ! ()
+
+turn_resumed : Hub × Text → Task 𝟙 ✗ Failure needs Routing
+  hub, thread ⇒
+    _ ← routed hub thread (hubs.CarryOn thread) ("hand the Continue of thread " ⧺ thread)
+    ! ()
+
+thread_given : Hub × Text × ThreadChange → Task (Maybe Thread) ✗ Failure needs Routing
+  hub, thread, change ⇒
+    outcome ←
+        routed hub thread (hubs.Update {thread, change}) ("hand the update of thread " ⧺ thread)
+    ! outcome ▷ (Updated found ↦ found; _ ↦ None)
+
+goal_dropped : Hub × Text → Task 𝟙 ✗ Failure needs Routing
+  hub, thread ⇒
+    _ ← routed hub thread (hubs.ClearGoal thread) ("hand clearing the goal of thread " ⧺ thread)
+    ! ()
+
+thread_cancelled : Hub × Text → Task 𝟙 ✗ Failure
+  hub, thread ⇒
+    _ ← done_here hub (hubs.Cancel thread)
+    ! ()

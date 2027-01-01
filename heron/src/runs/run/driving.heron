@@ -1,4 +1,4 @@
-gives Driven ⊎, Driving, driven
+gives Driven ⊎, Driving, driven, broken_off
 
 use sqlite (DbError, SQLite)
 use std/data/list (flat_map)
@@ -32,7 +32,8 @@ use runs/run/readying (Starter)
 use runs/run/starting (Opening, Started, Starting, Unstarted, opened)
 use runs/run/work (carried_in, new_work)
 use runs/side/weighing (nothing_weighed)
-use runs/store (saved)
+use runs/store (looked_up, saved)
+use store/records (latest_run)
 
 use runs/turns (AfterStop, Phase)
 
@@ -66,6 +67,15 @@ failed_early : Hub × Unstarted → Task Driven ✗ Failure needs Driving
         None     ↦ nothing ();
         Some run ↦ ended hub (new_riding run (new_work ())) (endings.failed unstarted.why.words)
             unstarted.attempted True)
+
+broken_off : Hub × Text × Text × Text → Task Driven ✗ Failure needs Driving
+  hub, thread, run, why ⇒
+    found ← looked_up hub.store ("read the latest run of thread " ⧺ thread) thread latest_run
+    ⇒ found ▷ (
+        Some last ↦ last.id = run ▷ (
+            True  ↦ ended hub (new_riding last (new_work ())) (endings.failed why) [] True;
+            False ↦ nothing ());
+        None      ↦ nothing ())
 
 bare_claim : Tx × Run → Task (Tx × Maybe Run) ✗ DbError ⊎ Halt needs SQLite
   tx, run ⇒ ⇒ run_claimed tx run None

@@ -1,0 +1,134 @@
+gives Sending, command_checked, message_kept, message_lined_up, title_for
+
+use std/data/list (first)
+use std/system/file (file_facts)
+use std/text/text (lines, starts_with, take, trim, trim_start)
+use sqlite (DbError, SQLite)
+use api/engine (EngineId, display_name, enabled_setting)
+use api/failure (Failure, bad_request, not_found, within)
+use api/message (SendMessage, Steer)
+use api/thread (Queued, StoredItem, Thread, is_daemon)
+use engine/command (native_text)
+use runs/desk as desks
+use runs/dispatching (Dispatching, dispatched_or_kept)
+use runs/hub (Hub, live_view)
+use runs/run/applying (title_switch)
+use runs/store (is_switched_on, looked_up, saved, thread_known)
+use store/items (item_found)
+use store/live/blobs (input_images)
+use store/live/store (Reading, Writing)
+use store/queue (Queueing, message_queued)
+use store/sending (Acceptance, Accepted, message_sent, plain_acceptance)
+use store/tx (Halt, Tx)
+use trouble (warned)
+
+ports Sending = Dispatching, Writing
+
+longest_title = 80
+
+title_for : Text → Maybe Text
+  words ↦ first (lines words) ▷ (
+      Some line ↦ take (trim line) longest_title ▷ ("" ↦ None; title ↦ Some title);
+      None      ↦ None)
+
+engine_for : Hub × Thread × SendMessage → Task EngineId
+  hub, thread, message ⇒
+    view ← live_view hub thread.id
+    ! view ▷ (
+        Some (desks.LiveView {engine = Some engine}) ↦ engine;
+        _ ↦ message.config ▷ (Some config ↦ config.engine; None ↦ thread.config.engine))
+
+needed_thread : Hub × Text → Task Thread ✗ Failure needs Reading
+  hub, id ⇒
+    found  ← thread_known hub.store id
+    thread = found ▷ (Some thread ↦ thread; None ✗ not_found ("thread " ⧺ id ⧺ " does not exist"))
+    ! thread
+
+command_checked : Hub × Text × SendMessage → Task 𝟙 ✗ Failure needs Reading
+  hub, id, message   when starts_with (trim_start message.text) "/" ⇒
+    thread ← needed_thread hub id
+    engine ← engine_for hub thread message
+    _      = native_text message.text
+        ▷ (✗ why ✗ bad_request
+            (display_name engine ⧺ " cannot read the command sent to thread " ⧺ id ⧺ ": " ⧺ why))
+    ! ()
+  _, _, _ ⇒ ! ()
+
+settings_checked : Hub × Thread × SendMessage → Task 𝟙 ✗ Failure needs Reading
+  hub, thread, message ⇒
+    engine ← engine_for hub thread message
+    is_on  ← is_switched_on hub.store (enabled_setting engine)
+    ⇒ is_on ▷ (True ↦ just (); False ↦ known_already hub thread message engine)
+
+just : 𝟙 → Task 𝟙 ✗ Failure
+  () ⇒ ! ()
+
+known_already : Hub × Thread × SendMessage × EngineId → Task 𝟙 ✗ Failure needs Reading
+  hub, thread, message, engine ⇒
+    found ← looked_up hub.store ("look up message " ⧺ message.id) message.id item_found
+    ⇒ found ▷ (Some _ ↦ just (); None ↦ turned_off thread engine)
+
+turned_off : Thread × EngineId → Task 𝟙 ✗ Failure
+  thread, engine ⇒ ✗ bad_request (display_name engine ⧺ " is turned off for thread " ⧺ thread.id)
+
+title_kept : Hub × Thread × Acceptance → Task Acceptance needs Reading, warned
+  hub, thread, acceptance ⇒
+    summarizes ← thread.title = None ∧ acceptance.title ≠ None ▷ (
+        True  ↦ title_switch hub;
+        False ↦ answer False)
+    ! summarizes ▷ (True ↦ acceptance {title = None}; False ↦ acceptance)
+
+image_trouble : Hub × SendMessage → Task (Maybe Failure) needs file_facts
+  hub, message ⇒ ⇒ input_images hub.store message.images ▷ (_ ↦ None; ✗ why ↦ Some why)
+
+message_kept : Hub × Text × SendMessage × Acceptance → Task StoredItem ✗ Failure needs Sending
+  hub, id, message, acceptance ⇒
+    thread                ← needed_thread hub id
+    (message, acceptance) ← is_daemon thread ▷ (
+        True  ↦ answered (
+            message {config = None, steer = Queue},
+            acceptance {title = None, remembers_config = False});
+        False ↦ checked_first hub thread message acceptance)
+    trouble               ← image_trouble hub message
+    accepted              ← saved hub.store ("save message " ⧺ message.id)
+        (id, message, acceptance, trouble) sent_inside
+    ← accepted.is_new ▷ (
+        True  ↦ dispatched_or_kept hub id accepted message.steer thread.parent_thread_id;
+        False ↦ answer ())
+    ! accepted.item
+
+answered : SendMessage × Acceptance → Task (SendMessage × Acceptance) ✗ Failure
+  message, acceptance ⇒ ! (message, acceptance)
+
+checked_first : Hub × Thread × SendMessage × Acceptance → Task (SendMessage × Acceptance) ✗ Failure
+    needs Sending
+  hub, thread, message, acceptance ⇒
+    ← settings_checked hub thread message
+    acceptance ← title_kept hub thread acceptance
+    ! (message, acceptance)
+
+sent_inside : Tx × (Text × SendMessage × Acceptance × Maybe Failure) → Task (Tx × Accepted)
+    ✗ DbError ⊎ Halt needs SQLite
+  tx, (thread, message, acceptance, trouble) ⇒ ⇒ message_sent tx thread message acceptance trouble
+
+message_lined_up : Hub × Text × SendMessage → Task Queueing ✗ Failure needs Sending
+  hub, id, message ⇒
+    thread   ← needed_thread hub id
+    ← settings_checked hub thread message
+    trouble  ← image_trouble hub message
+    queueing ← saved hub.store ("queue message " ⧺ message.id) (id, message, trouble) queued_inside
+    ← queueing ▷ (
+        Sent accepted ↦ accepted.is_new ▷ (
+            True  ↦ dispatched_or_kept hub id accepted Queue thread.parent_thread_id;
+            False ↦ answer ());
+        Waiting _     ↦ answer ())
+    ! queueing
+
+queued_inside : Tx × (Text × SendMessage × Maybe Failure) → Task (Tx × Queueing) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, (thread, message, trouble) ⇒ ⇒ message_queued tx thread message trouble
+
+test title_for from "crates/forge-runs/src/lib.rs"
+  "  Fix it  \nplease"  ↦ Some "Fix it"
+  "   \nplease"         ↦ None
+  ""                    ↦ None

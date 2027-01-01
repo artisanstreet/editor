@@ -5,6 +5,7 @@ use std/data/map as maps
 use std/data/map (Map)
 use api/change (Change, LiveTarget)
 use api/engine (EngineId)
+use item (Decision)
 use runs/desk/parked (Parked, lodging_of, parked_gateway, taken_if, taken_out)
 use runs/desk/side as sides
 use runs/desk/side (Side)
@@ -24,7 +25,10 @@ State = State {
     parked : Map Text Parked,
     side : Side Halts,
     cleanups : Cleanups,
+    cards : Map Text Card,
     is_closing : Bool}
+
+Card = Card {thread : Text, has_run : Bool, box : Mailbox Decision}
 
 LiveView = LiveView {run : Text, door : Door, engine : Maybe EngineId, phase : Phase}
 
@@ -40,6 +44,7 @@ Ask = Claiming {thread : Text, run : Text, door : Door}
     ⊎ Undeferring Text
     ⊎ Deferring ℤ
     ⊎ Holding
+    ⊎ Holds Text
     ⊎ Viewing Text
     ⊎ Counting
     ⊎ Showing {thread : Text, target : LiveTarget, text : Text, is_appended : Bool}
@@ -69,6 +74,9 @@ Ask = Claiming {thread : Text, run : Text, door : Door}
     ⊎ BeingTitled Text
     ⊎ Closing
     ⊎ IsClosing
+    ⊎ CardOpened {thread : Text, item : Text, box : Mailbox Decision}
+    ⊎ CardAnswered {item : Text, decision : Decision}
+    ⊎ CardWithdrawn Text
 
 Told = Noted
      ⊎ WasStopped (Stopped Door)
@@ -84,8 +92,13 @@ Told = Noted
      ⊎ LodgesAt (Maybe ℤ)
      ⊎ AskedToClean (Maybe Door)
      ⊎ Halting (Maybe Halts)
+     ⊎ CardBy (Maybe Text)
 
-Act = Speak Change ⊎ Ring Waiter (Maybe Text) ⊎ Halt Halts ⊎ Close Door
+Act = Speak Change
+    ⊎ Ring Waiter (Maybe Text)
+    ⊎ Halt Halts
+    ⊎ Close Door
+    ⊎ Decide (Mailbox Decision) Decision
 
 Letter = Letter {ask : Ask, reply : Maybe (Mailbox Told)}
 
@@ -116,6 +129,7 @@ kept_desk : Desk → Task 𝟘
       parked = maps.empty,
       side = sides.no_side (),
       cleanups = no_cleanups,
+      cards = maps.empty,
       is_closing = False})
 
 keeping : Desk × State → Task 𝟘
@@ -145,7 +159,8 @@ each_act : Desk × List Act → Task 𝟙
         Speak change          ↦ spoken desk.store change Local;
         Ring (Waiter box) why ↦ post box why;
         Halt (Halts box)      ↦ post box ();
-        Close (Door box)      ↦ post box ForgeClosing)
+        Close (Door box)      ↦ post box ForgeClosing;
+        Decide box decision   ↦ post box decision)
     ⇒ each_act desk later
 
 plain : State → State × Told × List Act
@@ -176,12 +191,26 @@ heard : State × Ask → State × Told × List Act
       Driving thread engine             ↦ plain
           (state {turns = turns.with_live state.turns thread (run ↦ run {engine = Some engine})});
       Stopping thread through waiter    ↦ turns.stopped state.turns thread through waiter
-          ▷ (next, stopped ↦ says (state {turns = next}) (WasStopped stopped));
+          ▷ (next, stopped ↦
+              cards_cancelled (says (state {turns = next}) (WasStopped stopped)) (card ↦
+                  card.thread = thread));
       StopSaved thread why              ↦ rung state (turns.stop_resolved state.turns thread why);
       CarryingOn thread                 ↦ says state (GoesOn (turns.carried_on state.turns thread));
       CarriedOn thread                  ↦
           plain (state {turns = turns.continued state.turns thread});
-      Ending thread ended now           ↦ rung state (turns.ended state.turns thread ended now);
+      Ending thread ended now           ↦ cards_cancelled
+          (rung state (turns.ended state.turns thread ended now)) (card ↦ card.thread = thread);
+      CardOpened thread item box        ↦ turns.live_run state.turns thread ▷ (found ↦
+          says
+              (state {
+                  cards = maps.put state.cards item
+                      (Card {thread, has_run = found ▷ (Some _ ↦ True; None ↦ False), box})})
+              (CardBy (found ▷ (Some run ↦ Some run.id; None ↦ None))));
+      CardAnswered item decision        ↦ maps.find state.cards item ▷ (
+          Some card ↦
+              (state {cards = maps.drop state.cards item}, Yes True, [Decide card.box decision]);
+          None      ↦ says state (Yes False));
+      CardWithdrawn item                ↦ plain (state {cards = maps.drop state.cards item});
       Unsettling                        ↦ says state (Settlements (turns.unsettled state.turns));
       Settling thread                   ↦ plain (state {turns = turns.settled state.turns thread});
       Undeferring thread                ↦
@@ -191,6 +220,7 @@ heard : State × Ask → State × Told × List Act
               waiting = turns.waiting state.turns now,
               due = turns.next_due state.turns now});
       Holding                           ↦ says state (Held (turns.held_threads state.turns));
+      Holds thread                      ↦ says state (Yes (turns.holds state.turns thread));
       Viewing thread                    ↦ says state (Seen (turns.live_run state.turns thread ▷ (
           Some run ↦ Some (view_of run);
           None     ↦ None)));
@@ -242,6 +272,15 @@ heard : State × Ask → State × Told × List Act
       TitlingOver thread                ↦
           plain (state {side = sides.titling_over state.side thread});
       BeingTitled thread                ↦ says state (Yes (sides.is_titling state.side thread)))
+
+cards_cancelled : (State × Told × List Act) × (Card → Bool) → State × Told × List Act
+  (state, told, acts), wanted ↦ (
+      state {cards = maps.kept state.cards (_, card ↦ ¬ (card.has_run ∧ wanted card))},
+      told,
+      acts
+          ⧺ flat_map (maps.values state.cards) (card ↦ card.has_run ∧ wanted card ▷ (
+              True  ↦ [Decide card.box Cancel];
+              False ↦ [])))
 
 closing : State → State × Told × List Act
   state ↦ sides.all_dropped state.side ▷ (side, halts ↦ (
