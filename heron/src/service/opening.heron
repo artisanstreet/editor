@@ -44,6 +44,8 @@ use service/generation/joining (
     Belonging, Joining, Serving, membership_ended, membership_made, membership_served)
 use service/generation/leading (led, while_leading)
 use service/identity (Identifying, own_identity)
+use service/updating as updating
+use service/updating (updates_kept)
 use service/upkeep (sources_hourly, tidied_at_start, tidied_hourly)
 use serving/call (Call)
 use serving/connection (Rules, handled, standing)
@@ -69,7 +71,7 @@ ports Starting = stores.Opening, Owning, Keeping, Tending, Updating, Answering, 
     Bridging, Importing, Foldering, Introducing, Settling, accept, close, finish_sending,
     peer_place, receive_within, send_bytes, send_without_delay, secret_entropy, wall_time,
     steady_time, warned, sleep, listen_at, listening_place, stop_listening, Joining, Serving,
-    accounts.Serving, Locally, Connecting, Watching
+    accounts.Serving, Locally, Connecting, Watching, updating.Updating
 
 ports Closing = Registering, stop_listening, warned
 
@@ -228,6 +230,7 @@ app_for : Hub × Opened × Text → Task App needs Starting
     known        = hub.fleet.shop.inherited
     account      ← this_account hub.fleet.shop.is_wsl
     errands      ← mailbox ()
+    updates      ← mailbox ()
     repositories ← new_shelf ()
     avatars      ← new_shelf ()
     icons        ← new_shelf ()
@@ -243,6 +246,7 @@ app_for : Hub × Opened × Text → Task App needs Starting
         recall = store.recall,
         devices = store.devices,
         errands,
+        updates,
         repositories,
         avatars,
         icons,
@@ -256,6 +260,7 @@ kept_going : App → Task 𝟙 needs Starting
     hub = app.hub
     own = hub.generation
     _   ← start (errands_done app)
+    _   ← start (updates_kept hub.fleet.shop app.updates)
     _   ← start (engines_refreshed hub.fleet)
     _   ← start (while_leading own given led = (() ↦ kept_fresh hub.fleet))
     _   ← start (while_leading own given led = (() ↦ kept_updated hub.fleet))

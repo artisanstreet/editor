@@ -1,6 +1,7 @@
-gives App ⊎, Errand ⊎, errand_given
+gives App ⊎, Errand ⊎, Begun ⊎, errand_given
 
 use api/engine (EngineId)
+use api/failure (Failure)
 use fleet/door (Target)
 use folders/picking (Picker)
 use projects/icon (Icon)
@@ -21,6 +22,8 @@ Errand = ChangeVersion {engine : EngineId, target : Target}
        ⊎ RemoveExpired
        ⊎ LearnRepository {project : Text}
 
+Begun = Accepted ⊎ Unstarted Failure
+
 App = App {
     hub : Hub,
     version : Text,
@@ -29,6 +32,7 @@ App = App {
     recall : Service (Maybe RecallIndex) RecallIndex,
     devices : Service (Maybe Known) Known,
     errands : Mailbox Errand,
+    updates : Mailbox (Mailbox Begun),
     repositories : Shelf (Maybe Repository),
     avatars : Shelf (Maybe Blob),
     icons : Shelf Icon,

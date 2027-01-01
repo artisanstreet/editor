@@ -1,8 +1,9 @@
-gives Places ⊎, Runtime ⊎, usual_places, places_for, uses_folders_apart
+gives Places ⊎, Runtime ⊎, usual_places, places_for, uses_folders_apart, updater_place
 
 use std/encoding/hex (to_hex)
 use std/hash/sha256 (digest)
 use std/system/environment (variable)
+use std/system/file (link_facts)
 use std/system/path (is_absolute)
 use std/text/text (ends_with, without_end)
 use distribution/platform (Platform, is_windows)
@@ -97,11 +98,46 @@ named : Text × Text → Task (Maybe Text) ✗ Text
     folder = named_in pointer text
     ! Some folder
 
-usual_data : Known → Task Text ✗ Text needs read
+usual_root : Known → Task Text ✗ Text needs read
   known ⇒
     folders = pointer_folders known ▷ (✗ why ✗ unfound why)
     chosen  ← chosen_root folders
     root    = chosen ▷ (Some root ↦ root; None ↦ default_root known ▷ (✗ why ✗ unfound why))
+    ! root
+
+updater_place : Platform × List (Text × Text) → Task Text ✗ Text needs read, link_facts
+  platform, variables ⇒
+    known  = Known platform variables
+    root   ← usual_root known
+    places = updater_places known root ▷ (✗ why ✗ unfound why)
+    ⇒ places ▷ ((installed, older) ↦ installed = older ▷ (
+        True  ↦ answer installed;
+        False ↦ first_present installed older))
+
+updater_places : Known × Text → Text × Text ✗ Text
+  known, root ↦ (folder ⧺ name, root ⧺ "/ae/" ⧺ name)
+      where name   = is_windows known.platform ▷ (True ↦ "ae.exe"; False ↦ "ae"),
+            folder = is_linux known.platform ∧ root = default_root known ▷ (
+                True  ↦ home_in known ⧺ "/.local/lib/artisan-street/ae/";
+                False ↦ root ⧺ "/ae/")
+
+first_present : Text × Text → Task Text ✗ Text needs link_facts
+  installed, older ⇒
+    is_installed ← present installed
+    is_older     ← is_installed ▷ (True ↦ absent (); False ↦ present older)
+    ! is_older ▷ (True ↦ older; False ↦ installed)
+
+absent : 𝟙 → Task Bool ✗ Text
+  () ⇒ ! False
+
+present : Text → Task Bool ✗ Text needs link_facts
+  path ⇒ ⇒ path
+      @ link_facts
+      ▷ (_ ↦ True; ✗ NoFile _ ↦ False; ✗ why ✗ "inspect " ⧺ path ⧺ ": " ⧺ reason why)
+
+usual_data : Known → Task Text ✗ Text needs read
+  known ⇒
+    root ← usual_root known
     ! root ⧺ "/" ⧺ own_folder known.platform ⧺ "/data"
 
 unfound : Text → Text
@@ -183,3 +219,10 @@ test named_in from "crates/artisan-paths/tests/paths/location.rs"
   ("/p", "/some where \n")  ↦ "/some where "
   ("/p", "relative\n")      ✗
       "the location pointer /p names relative, which is not an absolute folder"
+
+test updater_places from "crates/artisan-paths/src/lib.rs, install_dir_under"
+  (Known LinuxX64 [("HOME", "/home/ada")], "/home/ada/.local/share/artisan-street")  ↦
+      ("/home/ada/.local/lib/artisan-street/ae/ae", "/home/ada/.local/share/artisan-street/ae/ae")
+  (Known LinuxX64 [("HOME", "/home/ada")], "/big")  ↦ ("/big/ae/ae", "/big/ae/ae")
+  (Known WindowsX64 [], "C:/Artisan Street")        ↦
+      ("C:/Artisan Street/ae/ae.exe", "C:/Artisan Street/ae/ae.exe")
