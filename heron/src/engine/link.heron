@@ -1,11 +1,12 @@
 gives Link, News ⊎, Unwritten ⊎, Linking, clock, linked, attached, next_news, has_input, written_to,
-    input_closed, exit_awaited, engine_killed, alone, unlinked, all_said
+    input_closed, exit_awaited, engine_killed, alone, rejoined, with_calls, without_calls, unlinked,
+    all_said
 
 use std/data/list (item, split_when)
 use std/system/clock (steady_time)
 use std/system/process (Ended)
 use std/system/pipe (Pipe, close_pipe, read_pipe, write_pipe)
-use engine/guest (Visiting, cancelled, next_input, say_event)
+use engine/guest (Call, Visiting, cancelled, next_input, say_event)
 use engine/input
 use engine/lines as lines
 use engine/tree
@@ -20,17 +21,19 @@ News = Wrote Text
      ⊎ Left {how : Text, errors : Text}
      ⊎ Asked Input
      ⊎ StopAsked
+     ⊎ Called Call
      ⊎ Due
 
 Source = Written Pipe (Array Byte)
        ⊎ NoMore
        ⊎ Unread Text
-       ⊎ Said (Maybe Input)
+       ⊎ Said (List Input)
+       ⊎ Rang (Mailbox Call) (List Call)
        ⊎ Cancel
        ⊎ Gone Text
        ⊎ Late
 
-Watch = Cancelling ⊎ Exit ⊎ Inputs ⊎ Output ⊎ Timer
+Watch = Calls ⊎ Cancelling ⊎ Exit ⊎ Inputs ⊎ Output ⊎ Timer
 
 Link = Link {engine : Maybe Engine, watched : List (Watch × Running Source)}
 
@@ -100,8 +103,29 @@ until_cancelled : 𝟙 → Task Source needs cancelled
 
 one_input : 𝟙 → Task Source needs next_input
   () ⇒
-    input ← () @ next_input
-    ! Said input
+    found ← () @ next_input
+    ! Said found
+
+with_calls : Link × Mailbox Call → Task Link
+  link, calls ⇒
+    ringing ← start (one_call calls)
+    ! with_watch link Calls ringing
+
+without_calls : Link → Task Link
+  link ⇒
+    ← all_stopped (keep link.watched (watch, _ ↦ watch = Calls))
+    ! link {watched = without link.watched Calls}
+
+one_call : Mailbox Call → Task Source
+  calls ⇒
+    found ← letters calls
+    ! Rang calls found
+
+rejoined : Link → Task Link needs next_input, cancelled
+  link ⇒
+    cancel ← start (until_cancelled ())
+    inputs ← start (one_input ())
+    ! with_watch (with_watch link Cancelling cancel) Inputs inputs
 
 one_part : Maybe Pipe → Task Source needs read_pipe
   None       ⇒ ! NoMore
@@ -137,6 +161,7 @@ with_watch : Link × Watch × Running Source → Link
           ⧺ keep link.watched (other, _ ↦ rank other > rank watch)}
 
 rank : Watch → ℤ
+  Calls       ↦ -1
   Cancelling  ↦ 0
   Exit        ↦ 1
   Inputs      ↦ 2
@@ -177,13 +202,16 @@ all_stopped : List (Watch × Running Source) → Task 𝟙
     ⇒ all_stopped rest
 
 renewed : Link × Source → Task (Link × List News) ✗ Fault needs read_pipe, next_input
-  link, Cancel             ⇒ ! (link {watched = without link.watched Cancelling}, [StopAsked])
-  link, Late               ⇒ ! (link, [Due])
-  link, Unread why         ⇒ ! (link {watched = without link.watched Output}, [Unreadable why])
-  link, Said None          ⇒ ! (link {watched = without link.watched Inputs}, [])
-  link, Said (Some input)  ⇒
+  link, Rang calls found ⇒
+    link ← with_calls link calls
+    ! (link, map found (call ↦ Called call))
+  link, Cancel       ⇒ ! (link {watched = without link.watched Cancelling}, [StopAsked])
+  link, Late         ⇒ ! (link, [Due])
+  link, Unread why   ⇒ ! (link {watched = without link.watched Output}, [Unreadable why])
+  link, Said []      ⇒ ! (link {watched = without link.watched Inputs}, [])
+  link, Said inputs  ⇒
     next ← start (one_input ())
-    ! (with_watch link Inputs next, [Asked input])
+    ! (with_watch link Inputs next, map inputs (input ↦ Asked input))
   link, Written pipe part ⇒
     next ← start (one_part (Some pipe))
     ! lines_read (with_watch link Output next) part
@@ -277,7 +305,8 @@ killing : Link × Engine → Task Link needs Ending
 
 alone : Link → Task Link
   link ⇒
-    (others, own) = split_when link.watched (watch, _ ↦ watch = Exit ∨ watch = Output)
+    (others, own) =
+        split_when link.watched (watch, _ ↦ watch = Exit ∨ watch = Output ∨ watch = Calls)
     ← all_stopped own
     ! link {watched = others}
 

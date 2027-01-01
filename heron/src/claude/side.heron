@@ -1,0 +1,258 @@
+gives Siding, side_question, compacted, name_session
+
+use std/data/list (any)
+use std/format/json (Json)
+use std/number/integer (larger)
+use std/system/file (append_to, folder_entries, link_facts, remove_folder)
+use std/text/text (holds, lower, trim)
+use claude/frame (control)
+use claude/live
+use claude/seat
+use claude/settings
+use claude/transcript (title_record)
+use engine/guest (next_input)
+use engine/input
+use engine/link
+use engine/side
+use engine/tree
+use event (Retry)
+use final_reply (without_marker)
+use json as json (at, count_at, is_true, number_at, text_at)
+use trees
+use trouble (reason)
+use usd (reported)
+
+ports Siding = Living, Removing
+
+refuse_tools = "artisan-side-refuse-tools"
+
+no_tools = "A side question cannot use tools; answer from the conversation."
+
+usual_patience = 120000
+
+compact_patience = 300000
+
+exit_grace = 5000
+
+Fork = Fork {
+    seat : Seat,
+    session : Maybe Text,
+    link : Link,
+    name : Maybe Text,
+    patience : ℤ,
+    until : ℤ}
+
+side_question : Seat × Maybe Text × Text → Task SideAnswer needs Siding
+  seat, session, words ⇒ ⇒ asked seat session words usual_patience
+
+compacted : Seat × Maybe Text × Text → Task SideAnswer needs Siding
+  seat, session, words ⇒ ⇒ asked seat session words compact_patience
+
+failing : Text → SideAnswer
+  why ↦ NoReply (Unanswered {why, retry = None})
+
+Beginning = Begun Tree ⊎ Unbegun Text
+
+asked : Seat × Maybe Text × Text × ℤ → Task SideAnswer needs Siding
+  seat, session, words, patience ⇒
+    begun ←
+        started (program_with seat (fork_args seat.settings session seat.readable)) seat.members ▷ (
+            tree  ↦ Begun tree;
+            ✗ why ↦ Unbegun ("start the Claude fork: start " ⧺ seat.binary ⧺ ": " ⧺ reason why))
+    ⇒ begun ▷ (
+        Unbegun why ↦ answer (failing why);
+        Begun tree  ↦ forked seat session words patience tree)
+
+forked : Seat × Maybe Text × Text × ℤ × Tree → Task SideAnswer needs Siding
+  seat, session, words, patience, tree ⇒
+    link   ← linked ()
+    link   ← attached link tree seat.binary
+    now    ← clock ()
+    fork   = Fork {seat, session, link, name = None, patience, until = now + patience}
+    hooked ← frames_written link seat.binary [greeting]
+    asked  ← hooked ▷ (
+        None   ↦ frames_written link seat.binary [question words];
+        Some _ ↦ answer None)
+    ⇒ (hooked, asked) ▷ (
+        (Some why, _) ↦ ended fork (failing ("register the tool hook in the Claude fork: " ⧺ why));
+        (_, Some why) ↦ ended fork (failing ("send the side query in the Claude fork: " ⧺ why));
+        _             ↦ listening fork)
+
+greeting = control "artisan-side-init" [
+    ("subtype", Str "initialize"),
+    (
+        "hooks",
+        Obj [(
+            "PreToolUse",
+            Arr [Obj [("matcher", Str "*"), ("hookCallbackIds", Arr [Str refuse_tools])]])])]
+
+question : Text → Json
+  words ↦ Obj [
+      ("type", Str "user"),
+      (
+          "message",
+          Obj [
+              ("role", Str "user"),
+              ("content", Arr [Obj [("type", Str "text"), ("text", Str words)]])]),
+      ("parent_tool_use_id", Null),
+      ("session_id", Str "")]
+
+Ending = Result Json ⊎ Silent Text ⊎ Unread Text ⊎ Dropped ⊎ Late
+
+listening : Fork → Task SideAnswer needs Siding
+  fork ⇒
+    (link, news)             ←
+        next_news fork.link (Some fork.until) False ▷ (✗ _ ↦ (fork.link, [Closed ""]))
+    (fork, refusals, ending) = heard_all (fork {link}) news []
+    problem                  ← frames_written link fork.seat.binary refusals
+    ⇒ (problem, ending) ▷ (
+        (Some why, None)          ↦
+            ended fork (failing ("refuse a tool in the Claude fork: " ⧺ why));
+        (_, None)                 ↦ listening fork;
+        (_, Some (Result frame))  ↦ finished fork (reply_of frame);
+        (_, Some (Silent errors)) ↦ exited fork errors;
+        (_, Some (Unread why))    ↦ ended fork (failing ("read the Claude fork: " ⧺ why));
+        (_, Some Dropped)         ↦ ended fork (NoReply Abandoned);
+        (_, Some Late)            ↦ ended fork
+            (failing ("the Claude fork gave no answer in " ⧺ decimal (fork.patience / 1000) ⧺ "s")))
+
+heard_all : Fork × List News × List Json → Fork × List Json × Maybe Ending
+  fork, [], refusals           ↦ (fork, reverse refusals, None)
+  fork, news ∷ rest, refusals  ↦ news ▷ (
+      Wrote line     ↦ json.read line ▷ (
+          frame ↦ named fork frame ▷ (fork ↦ text_at frame "type" ▷ (
+              Some "result"          ↦ (fork, reverse refusals, Some (Result frame));
+              Some "control_request" ↦ heard_all fork rest (refusal_of frame ∷ refusals);
+              _                      ↦ heard_all fork rest refusals));
+          ✗ _   ↦ heard_all fork rest refusals);
+      Unreadable why ↦ (fork, reverse refusals, Some (Unread why));
+      Closed errors  ↦ (fork, reverse refusals, Some (Silent errors));
+      StopAsked      ↦ (fork, reverse refusals, Some Dropped);
+      Due            ↦ (fork, reverse refusals, Some Late);
+      _              ↦ heard_all fork rest refusals)
+
+named : Fork × Json → Fork
+  fork, frame ↦ (fork.name, text_at frame "session_id") ▷ (
+      (None, Some id) ↦ fork {name = Some id} when Some id ≠ fork.session;
+      _               ↦ fork)
+
+refusal_of : Json → Json
+  frame ↦ Obj [
+      ("type", Str "control_response"),
+      (
+          "response",
+          Obj [
+              ("subtype", Str "success"),
+              ("request_id", at frame "request_id"),
+              (
+                  "response",
+                  text_at (at frame "request") "subtype" ▷ (
+                      Some "hook_callback" ↦ Obj [
+                          ("decision", Str "block"),
+                          ("reason", Str no_tools),
+                          (
+                              "hookSpecificOutput",
+                              Obj [
+                                  ("hookEventName", Str "PreToolUse"),
+                                  ("permissionDecision", Str "deny"),
+                                  ("permissionDecisionReason", Str no_tools)])];
+                      Some "can_use_tool"  ↦ Obj [
+                          ("behavior", Str "deny"),
+                          ("message", Str no_tools),
+                          ("interrupt", Flag False)];
+                      _                    ↦ Obj []))])]
+
+reply_of : Json → SideAnswer
+  frame ↦ is_true frame "is_error" ∧ ¬ is_out_of_turns ▷ (
+      True  ↦ NoReply (trouble_in frame);
+      False ↦ Replied
+          (SideReply {
+              words = is_out_of_turns ▷ (
+                  True  ↦ "";
+                  False ↦ without_marker (trim (text_at frame "result" ▷ (
+                      Some words ↦ words;
+                      None       ↦ "")))),
+              usage = SideUsage {
+                  cost = number_at frame "total_cost_usd" ▷ (
+                      Some dollars ↦ reported dollars;
+                      None         ↦ None),
+                  input = tokens "input_tokens" + tokens "cache_creation_input_tokens" + cached,
+                  cached_input = cached,
+                  output = tokens "output_tokens"}}))
+      where is_out_of_turns = text_at frame "subtype" = Some "error_max_turns",
+            tokens          = (name ↦ count_at (at frame "usage") name ▷ (Some n ↦ n; None ↦ 0)),
+            cached          = tokens "cache_read_input_tokens"
+
+trouble_in : Json → SideTrouble
+  frame ↦ text_at frame "terminal_reason" ▷ (
+      Some "prompt_too_long" ↦ over_context "prompt_too_long" why;
+      Some "blocking_limit"  ↦ over_context "blocking_limit" why;
+      _                      ↦ Unanswered {
+          why = "the Claude fork failed: " ⧺ why,
+          retry = retry_for (count_at frame "api_error_status") why})
+      where why = text_at frame "result" ▷ (
+                Some words ↦ words;
+                None       ↦ text_at frame "subtype" ▷ (
+                    Some words ↦ words;
+                    None       ↦ "no reason given"))
+
+over_context : Text × Text → SideTrouble
+  limit, why ↦ OverContext
+      ("the Claude fork's prompt is over the model's context limit (" ⧺ limit ⧺ "): " ⧺ why)
+
+retry_for : Maybe ℤ × Text → Maybe Retry
+  status, why ↦ (status = None ∨ status = Some 429) ∧ is_limit ▷ (
+      True  ↦ Some (AfterReset None);
+      False ↦ status ▷ (Some code ↦ Some Overloaded when code = 429 ∨ code ∈ 500‥599; _ ↦ None))
+      where lowered  = lower why,
+            is_limit = holds lowered "usage limit" ∨ holds lowered "hit your limit"
+
+finished : Fork × SideAnswer → Task SideAnswer needs Siding
+  fork, found ⇒
+    link      ← input_closed fork.link
+    now       ← clock ()
+    (link, _) ← until_left link (now + exit_grace)
+    ⇒ ended (fork {link}) found
+
+exited : Fork × Text → Task SideAnswer needs Siding
+  fork, errors ⇒
+    link        ← exit_awaited fork.link
+    now         ← clock ()
+    (link, how) ← until_left link (now + exit_grace)
+    ⇒ ended (fork {link})
+        (failing ("the Claude fork ended without an answer; " ⧺ errors ⧺ ": " ⧺ how))
+
+until_left : Link × ℤ → Task (Link × Text) needs Siding
+  link, limit ⇒
+    (link, news) ← next_news link (Some limit) False ▷ (✗ _ ↦ (link, [Due]))
+    link         ← any news (one ↦ one ▷ (Closed _ ↦ True; _ ↦ False)) ▷ (
+        True  ↦ exit_awaited link;
+        False ↦ answer link)
+    ⇒ exit_in news ▷ (Some how ↦ answer (link, how); None ↦ until_left link limit)
+
+exit_in : List News → Maybe Text
+  []              ↦ None
+  Left how _ ∷ _  ↦ Some how
+  Due ∷ _         ↦ Some "was ended by a signal"
+  _ ∷ rest        ↦ exit_in rest
+
+ended : Fork × SideAnswer → Task SideAnswer needs Siding
+  fork, found ⇒
+    ← unlinked fork.link
+    ← fork.name ▷ (Some name ↦ discarded fork.seat name; None ↦ answer ())
+    ! found
+
+discarded : Seat × Text → Task 𝟙 needs Siding
+  seat, name ⇒
+    folder ← sessions_folder seat
+    ← remove_tree (folder ⧺ "/" ⧺ name ⧺ ".jsonl") ▷ (✗ _ ↦ ())
+    ⇒ remove_tree (folder ⧺ "/" ⧺ name) ▷ (✗ _ ↦ ())
+
+name_session : Seat × Text × Text → Task 𝟙 ✗ Text needs Siding, append_to, link_facts
+  seat, session, title ⇒
+    folder ← sessions_folder seat
+    path   = folder ⧺ "/" ⧺ session ⧺ ".jsonl"
+    _      ← path @ link_facts ▷ (✗ why ✗ "append the title to " ⧺ path ⧺ ": " ⧺ reason why)
+    ⇒ (path, bytes (title_record session title))
+        @ append_to
+        ▷ (✗ why ✗ "append the title to " ⧺ path ⧺ ": " ⧺ reason why)

@@ -46,13 +46,14 @@ began : Seat × Order × Mailbox SeatNews × Place × List SeatNews → Task Out
 
 passing_inputs : Mailbox SeatNews → Task 𝟙 needs next_input
   box ⇒
-    input ← () @ next_input
-    ⇒ input ▷ (Some input ↦ passing_input box input; None ↦ answer ())
+    found ← () @ next_input
+    ⇒ found ▷ ([] ↦ answer (); _ ↦ passing_on box found)
 
-passing_input : Mailbox SeatNews × Input → Task 𝟙 needs next_input
-  box, input ⇒
+passing_on : Mailbox SeatNews × List Input → Task 𝟙 needs next_input
+  box, []            ⇒ ⇒ passing_inputs box
+  box, input ∷ rest  ⇒
     ← post box (Put input)
-    ⇒ passing_inputs box
+    ⇒ passing_on box rest
 
 living : Live × List Happening → Task Outcome needs Living
   live, []                ⇒ ⇒ awaiting live

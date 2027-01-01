@@ -6,7 +6,7 @@ use engine/input
 use event (Event, Outcome)
 use opencode/seat as opencode
 
-port next_input : 𝟙 → Maybe Input
+port next_input : 𝟙 → List Input
 
 port cancelled : 𝟙 → 𝟙
 

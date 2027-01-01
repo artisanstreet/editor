@@ -15,11 +15,10 @@ Seat = Seat {
     is_root : Bool,
     members : Maybe Text}
 
-changes : Seat × Seat × Bool → List Change
-  before, now, is_other_session ↦ (is_other_session
-              ∨ before.home ≠ now.home
-              ∨ before.folder ≠ now.folder
-          ▷ (True ↦ [Stranding]; False ↦ []))
+changes : Seat × Seat → List Change
+  before, now ↦ (before.home ≠ now.home ∨ before.folder ≠ now.folder ▷ (
+          True  ↦ [Stranding];
+          False ↦ []))
       ⧺ (before {home = now.home, folder = now.folder, members = now.members} ≠ now ▷ (
           True  ↦ [Adjusting];
           False ↦ []))

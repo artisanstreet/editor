@@ -2,7 +2,7 @@ gives SideReply ⊎, SideUsage ⊎, SideTrouble ⊎, SideAnswer ⊎, no_side_usa
 
 use event (Retry)
 
-SideUsage = SideUsage {cost : Maybe F64, input : ℤ, cached_input : ℤ, output : ℤ}
+SideUsage = SideUsage {cost : Maybe ℤ, input : ℤ, cached_input : ℤ, output : ℤ}
 
 SideReply = SideReply {words : Text, usage : SideUsage}
 

@@ -1,4 +1,4 @@
-gives Living, Finish ⊎, Stay ⊎, run
+gives Living, Finish ⊎, Stay ⊎, Opening ⊎, run, frames_written, program_with, sessions_folder
 
 use std/data/bytes (lossy_text)
 use std/data/list (any, find_first, flat_map)
@@ -24,20 +24,32 @@ use trouble (reason)
 ports Living = Starting, Linking, read_bytes, read, open_at, read_at, file_size, close_file,
     link_target, working_folder
 
-Stay = Stay {link : Link, decoder : d.Decoder, live : List Text}
+Stay = Stay {link : Link, decoder : d.Decoder, live : List Text, pending : List News}
 
 Finish = Finish {outcome : Outcome, stay : Maybe Stay}
 
-Live = Live {seat : Seat, link : Link, run : Run, stay : Maybe Stay}
+Live = Live {seat : Seat, link : Link, run : Run, stay : Maybe Stay, pending : List News}
 
 cost_reach = 65536
 
-run : Seat × Order → Task Finish ✗ Fault needs Living
+Opening = Fresh ⊎ Taking Link d.Decoder (List News) ⊎ Lost d.Decoder ⊎ Unfound
+
+run : Seat × Order × Opening → Task Finish ✗ Fault needs Living
+  seat, order, opening ⇒
+    link        ← (opening ▷ (Taking link _ _ ↦ rejoined link; _ ↦ linked ()))
+    begin       ← (opening ▷ (
+        Fresh              ↦ anew seat order;
+        Taking _ decoder _ ↦ answer (TakingOver decoder);
+        Lost decoder       ↦ answer (Recovering decoder);
+        Unfound            ↦ answer NothingParked))
+    (run, acts) = opened order begin
+    pending     = opening ▷ (Taking _ _ pending ↦ pending; _ ↦ [])
+    ⇒ performing (Live {seat, link, run, stay = None, pending}) acts []
+
+anew : Seat × Order → Task Start needs Living
   seat, order ⇒
-    link        ← linked ()
-    cost        ← cost_before seat order.session
-    (run, acts) = opened order (Anew (d.resuming cost))
-    ⇒ performing (Live {seat, link, run, stay = None}) acts []
+    cost ← cost_before seat order.session
+    ! Anew (d.resuming cost)
 
 living : Live × List Happening → Task Finish ✗ Fault needs Living
   live, []                ⇒ ⇒ awaiting live
@@ -47,13 +59,23 @@ living : Live × List Happening → Task Finish ✗ Fault needs Living
     ⇒ performing (live {run}) acts rest
 
 awaiting : Live → Task Finish ✗ Fault needs Living
-  live ⇒
-    (link, news) ← next_news live.link (due_time live.run) (takes_input live.run)
-    ready        ← news_closes news ▷ (True ↦ exit_awaited link; False ↦ answer link)
-    ⇒ living (live {link = ready}) (flat_map news happening_from)
+  live ⇒ ⇒ heeded live.pending ▷ (
+      Some (news, pending) ↦ noticing (live {pending}) news;
+      None                 ↦ fetching live)
 
-news_closes : List News → Bool
-  news ↦ any news (one ↦ one ▷ (Closed _ ↦ True; _ ↦ False))
+heeded : List News → Maybe (News × List News)
+  []            ↦ None
+  news ∷ later  ↦ happening_from news ▷ ([] ↦ heeded later; _ ↦ Some (news, later))
+
+fetching : Live → Task Finish ✗ Fault needs Living
+  live ⇒
+    (link, pending) ← next_news live.link (due_time live.run) (takes_input live.run)
+    ⇒ awaiting (live {link, pending})
+
+noticing : Live × News → Task Finish ✗ Fault needs Living
+  live, news ⇒
+    link ← news ▷ (Closed _ ↦ exit_awaited live.link; _ ↦ answer live.link)
+    ⇒ living (live {link}) (happening_from news)
 
 happening_from : News → List Happening
   Wrote line                ↦ [Heard line]
@@ -64,6 +86,7 @@ happening_from : News → List Happening
   Asked (Reply key reply)   ↦ [Chosen key reply]
   Asked DropGoal            ↦ []
   StopAsked                 ↦ [CancelAsked]
+  Called _                  ↦ []
   Due                       ↦ [Passed]
 
 performing : Live × List Act × List Happening → Task Finish ✗ Fault needs Living
@@ -76,7 +99,9 @@ performing : Live × List Act × List Happening → Task Finish ✗ Fault needs 
 settled : Live × Outcome → Task Finish needs Living
   live, outcome ⇒
     ← live.stay ▷ (Some _ ↦ answer (); None ↦ unlinked live.link)
-    ! Finish {outcome, stay = live.stay}
+    ! Finish {
+        outcome,
+        stay = live.stay ▷ (Some stay ↦ Some (stay {pending = live.pending}); None ↦ None)}
 
 performed : Live × Act → Task (Live × List Happening) ✗ Fault needs Living
   live, Launch session         ⇒ ⇒ launching live session
@@ -109,7 +134,7 @@ performed : Live × Act → Task (Live × List Happening) ✗ Fault needs Living
     ! (live {link}, [])
   live, Park decoder keys ⇒
     link ← alone live.link
-    ! (live {link, stay = Some (Stay {link, decoder, live = keys})}, [])
+    ! (live {link, stay = Some (Stay {link, decoder, live = keys, pending = []})}, [])
   live, FindTitle session ⇒
     title ← title_of live.seat session
     ! (live, [TitleFound title])
@@ -130,23 +155,27 @@ launched : Live × Tree → Task (Live × List Happening) needs Living
     ! (live {link}, [Launched])
 
 program_for : Seat × Maybe Text → Command
-  seat, session ↦
-      (command ([seat.binary] ⧺ launch_args seat.settings session seat.readable ⧺ seat.args)) {
-          folder = Some seat.folder,
-          environment =
-              Some (environment seat.environment seat.settings seat.agent_limit seat.is_root),
-          input = Piped,
-          output = Piped,
-          errors = Piped}
+  seat, session ↦ program_with seat (launch_args seat.settings session seat.readable)
+
+program_with : Seat × List Text → Command
+  seat, args ↦ (command ([seat.binary] ⧺ args ⧺ seat.args)) {
+      folder = Some seat.folder,
+      environment = Some (environment seat.environment seat.settings seat.agent_limit seat.is_root),
+      input = Piped,
+      output = Piped,
+      errors = Piped}
 
 all_written : Live × List Json → Task (Maybe Text) needs Linking
-  _, []                 ⇒ ! None
-  live, frame ∷ frames  ⇒
-    problem ← written_to live.link (json.written frame) ▷ (
+  live, frames ⇒ ⇒ frames_written live.link live.seat.binary frames
+
+frames_written : Link × Text × List Json → Task (Maybe Text) needs Linking
+  _, _, []                      ⇒ ! None
+  link, binary, frame ∷ frames  ⇒
+    problem ← written_to link (json.written frame) ▷ (
         _                 ↦ None;
-        ✗ NoInput         ↦ Some ("stdin of " ⧺ live.seat.binary ⧺ " is closed");
-        ✗ WriteFailed why ↦ Some ("write to " ⧺ live.seat.binary ⧺ ": " ⧺ why))
-    ⇒ problem ▷ (None ↦ all_written live frames; Some why ↦ answer (Some why))
+        ✗ NoInput         ↦ Some ("stdin of " ⧺ binary ⧺ " is closed");
+        ✗ WriteFailed why ↦ Some ("write to " ⧺ binary ⧺ ": " ⧺ why))
+    ⇒ problem ▷ (None ↦ frames_written link binary frames; Some why ↦ answer (Some why))
 
 loading : Live × Parcel → Task (Live × List Happening) needs Living
   live, parcel ⇒
@@ -178,8 +207,13 @@ title_of : Seat × Text → Task (Maybe Text) needs Living
 
 transcript_path : Seat × Text → Task Text needs link_target, working_folder
   seat, session ⇒
+    folder ← sessions_folder seat
+    ! folder ⧺ "/" ⧺ session ⧺ ".jsonl"
+
+sessions_folder : Seat → Task Text needs link_target, working_folder
+  seat ⇒
     folder ← real_path seat.folder ▷ (✗ _ ↦ seat.folder)
-    ! config_folder seat ⧺ "/projects/" ⧺ project_name folder ⧺ "/" ⧺ session ⧺ ".jsonl"
+    ! config_folder seat ⧺ "/projects/" ⧺ project_name folder
 
 config_folder : Seat → Text
   seat ↦ find_first seat.environment (name, _ ↦ name = "CLAUDE_CONFIG_DIR") ▷ (

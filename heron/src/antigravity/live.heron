@@ -145,5 +145,6 @@ happening_from : News → List Happening
   Asked (Steer prompt _)   ↦ [Steered prompt]
   Asked (Reply key reply)  ↦ [Chosen key reply]
   Asked DropGoal           ↦ []
+  Called _                 ↦ []
   Due                      ↦ [Passed]
   _                        ↦ []

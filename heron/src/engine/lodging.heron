@@ -147,13 +147,14 @@ visited : House × Text × Errand × Bool → Task Stayed needs Visiting
 
 passing_inputs : Mailbox Input → Task 𝟙 needs next_input
   box ⇒
-    input ← () @ next_input
-    ⇒ input ▷ (Some input ↦ passing_input box input; None ↦ answer ())
+    found ← () @ next_input
+    ⇒ found ▷ ([] ↦ answer (); _ ↦ passing_on box found)
 
-passing_input : Mailbox Input × Input → Task 𝟙 needs next_input
-  box, input ⇒
+passing_on : Mailbox Input × List Input → Task 𝟙 needs next_input
+  box, []            ⇒ ⇒ passing_inputs box
+  box, input ∷ rest  ⇒
     ← post box input
-    ⇒ passing_inputs box
+    ⇒ passing_on box rest
 
 passing_stop : Mailbox 𝟙 → Task 𝟙 needs cancelled
   box ⇒
