@@ -1,0 +1,235 @@
+gives HandingOff, Handing ⊎, handed_over
+
+use std/data/list (find_first)
+use std/number/integer (larger, smaller)
+use sqlite (DbError, SQLite)
+use api/engine (EngineId, display_name, engine_name)
+use api/failure (Failure, internal, within)
+use api/model
+use api/thread (Config, Run, Thread, new_config)
+use catalog/desk (models_in)
+use content (Content)
+use customise/compaction (compaction_nudge, compaction_prompt, is_compaction_summary)
+use engine/input (Prompt)
+use engine/side (SideAnswer, SideTrouble)
+use fleet/door (Lease, Leasing, leased, returned)
+use fleet/tending (looked_at)
+use item as items
+use item (Kind, ModelSwitch)
+use runs/door (Door, Word)
+use runs/handoff/history (Transcript, history_read, recent, rendered, serialized)
+use runs/harness (Job, Sat, Siding, Sitting, compacted, sat)
+use runs/hub (Hub)
+use runs/preparing (Prepared, Preparing, Purpose, pass_released, prepared)
+use runs/seats (seat_kept)
+use runs/session (resumable)
+use runs/store (looked_up, saved)
+use store/live/store (Reading, Writing)
+use store/lookups (thread_with_run)
+use store/recording (NewItem, item_upserted, new_item)
+use store/tx (Halt, Tx)
+use text/spacing (is_blank, trimmed)
+use trouble (warned)
+
+ports HandingOff = Preparing, Leasing, Sitting, Siding, Reading, Writing, warned
+
+most_summary_bytes = 128000
+
+shares = [100, 70, 50, 35]
+
+Handing = Handing {run : Run, item : Text, switch : Maybe ModelSwitch, door : Door}
+
+Origin = Origin {thread : Thread, session : Maybe Run}
+
+Attempt A = Made A ⊎ Failed Failure
+
+came_of : ∀ A. Attempt A → Task A ✗ Failure
+  Made found  ⇒ ! found
+  Failed why  ⇒ ✗ why
+
+handed_over : Hub × Thread × Maybe Run × List Text × Handing → Task (Maybe Text) ✗ Failure
+    needs HandingOff
+  hub, thread, previous, pending, handing ⇒
+    transcript           ← transcript_of hub thread.id pending
+    (origin, transcript) ← (transcript.entries, thread.spawned_by, thread.parent_thread_id) ▷ (
+        ([], None, Some parent) ↦ from_parent hub thread parent;
+        _                       ↦ from_here thread previous transcript)
+    ⇒ transcript.entries ▷ ([] ↦ nothing (); _ ↦ summed_up hub thread origin transcript handing)
+
+nothing : 𝟙 → Task (Maybe Text) ✗ Failure
+  () ⇒ ! None
+
+transcript_of : Hub × Text × List Text → Task Transcript ✗ Failure needs Reading
+  hub, thread, pending ⇒ ⇒ looked_up hub.store ("read the transcript of thread " ⧺ thread)
+      (thread, pending) history_read
+
+from_here : Thread × Maybe Run × Transcript → Task (Origin × Transcript) ✗ Failure
+  thread, session, transcript ⇒ ! (Origin thread session, transcript)
+
+from_parent : Hub × Thread × Text → Task (Origin × Transcript) ✗ Failure needs Reading
+  hub, thread, parent ⇒
+    found      ← looked_up hub.store ("read parent thread " ⧺ parent ⧺ " of thread " ⧺ thread.id)
+        parent thread_with_run
+    origin     = found ▷ (
+        Some (thread, session) ↦ Origin thread session;
+        None                   ✗
+            internal ("parent thread " ⧺ parent ⧺ " of thread " ⧺ thread.id ⧺ " is gone"))
+    transcript ← transcript_of hub parent []
+    ! (origin, transcript)
+
+summed_up : Hub × Thread × Origin × Transcript × Handing → Task (Maybe Text) ✗ Failure
+    needs HandingOff
+  hub, thread, origin, transcript, handing ⇒
+    ← compaction_kept hub handing items.Running None
+    summary ← summary_or_other hub thread origin transcript
+    ← compaction_kept hub handing items.Done (Some summary)
+    ! Some (rendered summary (recent transcript.entries))
+
+compaction_kept : Hub × Handing × items.Status × Maybe Text → Task 𝟙 ✗ Failure needs Writing
+  hub, handing, status, summary ⇒
+    _        ← saved hub.store ("save the handoff's compaction " ⧺ handing.item)
+        ((new_item handing.item handing.run.thread_id status (Compaction {
+            summary = summary ▷ (Some words ↦ Some (Inline words); None ↦ None),
+            before = None,
+            after = None,
+            switch = handing.switch}))
+            {run_id = Some handing.run.id})
+        item_upserted
+    Door box = handing.door
+    ⇒ post box (Compacting status)
+
+engine_of : Origin → EngineId
+  origin ↦ origin.session ▷ (Some run ↦ run.engine; None ↦ origin.thread.config.engine)
+
+summary_or_other : Hub × Thread × Origin × Transcript → Task Text ✗ Failure needs HandingOff
+  hub, thread, origin, transcript ⇒
+    first ← summary_from hub origin transcript ▷ (words ↦ Made words; ✗ why ↦ Failed why)
+    ⇒ first ▷ (
+        Made words ↦ came_of (Made words);
+        Failed why ↦ engine_of origin = thread.config.engine ▷ (
+            True  ↦ came_of (Failed why);
+            False ↦ from_target hub thread transcript why))
+
+from_target : Hub × Thread × Transcript × Failure → Task Text ✗ Failure needs HandingOff
+  hub, thread, transcript, why ⇒
+    ← "summarize the handoff of thread " ⧺ thread.id ⧺ " on " ⧺ engine_name thread.config.engine
+            ⧺ " instead: " ⧺ why.words
+        @ warned
+    ⇒ summary_from hub (Origin thread None) transcript
+
+config_of : Origin → Config
+  origin ↦ (origin.session ▷ (
+      Some run ↦ run.config ▷ (Some config ↦ config; None ↦ new_config engine);
+      None     ↦ new_config engine))
+      {engine, model}
+      where engine = engine_of origin,
+            own    = origin.thread.config.engine = engine ▷ (
+                True  ↦ origin.thread.config.model;
+                False ↦ None),
+            model  = origin.session ▷ (
+                Some run ↦ run.model ▷ (Some id ↦ Some id; None ↦ own);
+                None     ↦ own)
+
+summary_from : Hub × Origin × Transcript → Task Text ✗ Failure needs HandingOff
+  hub, origin, transcript ⇒
+    engine = engine_of origin
+    thread = origin.thread {config = config_of origin}
+    bay    ← looked_at hub.fleet engine
+    lease  ← leased hub.fleet engine
+    ready  ← prepared hub thread ForErrand (resumable engine origin.session)
+            (Prompt "" compaction_prompt []) (binary_in lease) (seat_kept bay origin.session)
+        ▷ (ready ↦ Made ready; ✗ why ↦ Failed why)
+    window = find_first (models_in bay.shelf) (model ↦ Some model.id = thread.config.model) ▷ (
+        Some model ↦ model.context_window ▷ (Some size ↦ size; None ↦ 200000);
+        None       ↦ 200000)
+    budget = smaller 2000000 (larger 16000 ((larger 0 (window - 20000)) * 3))
+    answer ← ready ▷ (
+        Made ready ↦ asked_of hub ready transcript budget;
+        Failed why ↦ unprepared thread why)
+    ← lease ▷ (Some held ↦ returned hub.fleet engine held; None ↦ nothing_held ())
+    ⇒ came_of answer
+
+nothing_held : 𝟙 → Task 𝟙
+  () ⇒ ! ()
+
+unprepared : Thread × Failure → Task (Attempt Text)
+  thread, why ⇒ ! Failed
+      (within ("prepare " ⧺ engine_name thread.config.engine ⧺ " to summarize thread " ⧺ thread.id)
+          why)
+
+binary_in : Maybe Lease → Maybe Text
+  Some lease  ↦ Some lease.binary
+  None        ↦ None
+
+asked_of : Hub × Prepared × Transcript × ℤ → Task (Attempt Text) needs HandingOff
+  hub, ready, transcript, budget ⇒
+    seat   ← sat hub.crew ready.job
+    answer ← ready.job.session ▷ (
+        Some _ ↦ natively ready.job seat transcript budget;
+        None   ↦ each_share ready.job seat transcript budget shares "no attempt was made")
+    ← ready.pass ▷ (Some pass ↦ pass_released hub ready.job.thread pass; None ↦ nothing_held ())
+    ! answer
+
+Try = Summed Text ⊎ Useless Text ⊎ OverFull Text ⊎ Over Failure
+
+natively : Job × Sat × Transcript × ℤ → Task (Attempt Text) needs HandingOff
+  job, seat, transcript, budget ⇒
+    found ← tried job seat compaction_prompt False
+    fresh = job {session = None}
+    ⇒ found ▷ (
+        Summed words ↦ answer (Made words);
+        Over why     ↦ answer (Failed why);
+        Useless why  ↦ each_share fresh seat transcript budget shares why;
+        OverFull why ↦ each_share fresh seat transcript budget shares why)
+
+each_share : Job × Sat × Transcript × ℤ × List ℤ × Text → Task (Attempt Text) needs HandingOff
+  job, _, _, _, [], last                                ⇒
+      ! Failed
+          (internal
+              (display_name job.config.engine ⧺ " could not summarize the conversation of thread "
+                  ⧺ job.thread ⧺ ": the summary request failed: " ⧺ last))
+  job, seat, transcript, budget, share ∷ smaller, last  ⇒
+    words = rendered "" (serialized transcript (budget * share / 100)) ⧺ "\n\n" ⧺ compaction_prompt
+    found ← tried job seat words False
+    ⇒ found ▷ (
+        Summed words ↦ answer (Made words);
+        Over why     ↦ answer (Failed why);
+        Useless why  ↦ each_share job seat transcript budget smaller why;
+        OverFull why ↦ each_share job seat transcript budget smaller why)
+
+tried : Job × Sat × Text × Bool → Task Try needs HandingOff
+  trust finishes
+  job, seat, words, is_again  ⇒
+    found ← compacted job seat (Prompt "" words [])
+    ⇒ found ▷ (
+        SideReplied reply ↦ judged job seat words is_again reply.words;
+        NoReply trouble   ↦ answer (failed_with job trouble))
+
+judged : Job × Sat × Text × Bool × Text → Task Try needs HandingOff
+  trust finishes
+  job, seat, words, is_again, reply  ⇒
+    ⇒ is_usable reply ▷ (
+        True  ↦ answer (Summed (trimmed reply));
+        False ↦ is_blank reply ∧ job.session ≠ None ▷ (
+            True  ↦ answer (Useless "the session answered with nothing");
+            False ↦ is_again ▷ (
+                True  ↦ answer
+                    (Over
+                        (internal
+                            (engine_name job.config.engine ⧺ "'s summary of thread " ⧺ job.thread
+                                ⧺ " did not match the required template or size limit")));
+                False ↦ tried job seat (words ⧺ "\n\n" ⧺ compaction_nudge) True)))
+
+is_usable : Text → Bool
+  reply ↦ #(bytes reply) ≤ most_summary_bytes ∧ is_compaction_summary reply
+
+failed_with : Job × SideTrouble → Try
+  job, trouble ↦ trouble ▷ (
+      OverContext why  ↦ OverFull why;
+      Abandoned        ↦ refused "the request was stopped";
+      Unanswered why _ ↦ job.session ▷ (Some _ ↦ Useless why; None ↦ refused why))
+      where refused = (why ↦
+                Over
+                    (internal
+                        ("summarize the handoff of thread " ⧺ job.thread ⧺ " on "
+                            ⧺ engine_name job.config.engine ⧺ ": " ⧺ why)))

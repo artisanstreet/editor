@@ -1,0 +1,231 @@
+gives Preparing, Purpose ⊎, Prepared ⊎, prepared, pass_released
+
+use std/data/list (any, find_first, first)
+use std/data/map as maps
+use std/data/map (Map)
+use std/encoding/hex (to_hex)
+use std/format/json (Json)
+use std/system/entropy
+use std/system/environment (variable)
+use std/text/text (lines)
+use api/engine (EngineId, display_name, engine_name)
+use api/failure (Failure, internal, within)
+use api/model (Model)
+use api/seat (Seat)
+use api/setting (is_on, switch_in)
+use api/thread (Config, Thread)
+use catalog/desk (models_in)
+use customise/choices (Customisation)
+use api/mcp_server (McpServer)
+use customise/launch (Behaviour, Launch, behaviours, new_launch, with_behaviour, with_gateway)
+use customise/materialise (Materialising, materialised)
+use daemon/board (is_automatic_repair)
+use daemon/profile (is_scratch, thread_role)
+use engine/input (Prompt)
+use fleet/bay (home_at)
+use fleet/tending (looked_at)
+use item (ServerIssue)
+use models/resolving (resolved_config)
+use models/rules (Rule, customizations_key, model_rules)
+use runs/extensions/customising (customised)
+use runs/extensions/homes (Entering, disabled_skills, homes_entered, homes_left)
+use runs/extensions/prompt (Prompting)
+use runs/gateway as gateways
+use runs/harness (Job)
+use runs/hub (Hub)
+use runs/images (Copying, grantable)
+use runs/scratch (Foldering, thread_folder)
+use runs/servers/reach (answering_servers)
+use runs/servers/signing (Signing, issues_for)
+use runs/store (project_known, settings_in)
+use store/live/store (Reading)
+use trouble (warned)
+
+ports Preparing = Foldering, Prompting, Signing, Materialising, Copying, entropy
+
+Purpose = ForTurn ⊎ ForErrand
+
+Prepared = Prepared {job : Job, first : Prompt, pass : Maybe ℤ, issues : Maybe (List ServerIssue)}
+
+limit_key = "subagent_limit"
+
+prepared : Hub × Thread × Purpose × Maybe Text × Prompt × Maybe Text × Seat → Task Prepared
+    ✗ Failure needs Preparing
+  hub, thread, purpose, session, first, binary, seat ⇒
+    engine           = thread.config.engine
+    program          = binary ▷ (
+        Some path ↦ path;
+        None      ✗ internal (display_name engine ⧺ " is not installed"))
+    bay              ← looked_at hub.fleet engine
+    home             = home_at bay seat ▷ (
+        Some path ↦ path;
+        None      ✗ internal
+            ("find the account thread " ⧺ thread.id ⧺ " runs on: it is no longer signed in"))
+    folder           ← working_folder hub thread first.words
+    is_isolated      = is_automatic_repair thread
+    has_report       = purpose = ForTurn ∧ thread.parent_thread_id = None
+    (launch, issues) ← is_isolated ▷ (
+        True  ↦ bare_launch has_report;
+        False ↦ dressed hub engine bay.primary.home has_report)
+    model            = thread.config.model ▷ (
+        Some id ↦ find_first (models_in bay.shelf) (model ↦ model.id = id);
+        None    ↦ None)
+    known            ← settings_in hub.store
+        (customizations_key ∷ limit_key ∷ map (behaviours engine) behaviour_key)
+    settings         = maps.map_from known
+    rules            = maps.find settings customizations_key ▷ (
+        Some value ↦ model_rules value;
+        None       ↦ [])
+    launch           = is_isolated ▷ (True ↦ launch; False ↦ behaved hub engine launch settings)
+    readable         ← is_isolated ▷ (
+        True  ↦ no_folder ();
+        False ↦ grantable hub.cache thread.id (purpose = ForTurn))
+    pass             ← is_isolated ▷ (True ↦ no_pass (); False ↦ gateway_pass hub thread.id)
+    launch           = (fold pass.servers launch (launch, (name, url) ↦
+        with_gateway engine launch name url hub.fleet.shop.inherited))
+        {
+            readable = launch.readable ⧺ (readable ▷ (Some path ↦ [path]; None ↦ [])),
+            session_title = thread_role thread ▷ (
+                Some _ ↦ Some (thread.title ▷ (Some title ↦ title; None ↦ "Artisan Daemon"));
+                None   ↦ None)}
+    config           ← config_for hub thread.config model rules
+    ! Prepared {
+        job = Job {
+            thread = thread.id,
+            shop = hub.fleet.shop,
+            binary = program,
+            home,
+            folder,
+            config,
+            session,
+            launch},
+        first,
+        pass = pass.pass,
+        issues}
+
+Pass = Pass {pass : Maybe ℤ, servers : List (Text × Text)}
+
+no_folder : 𝟙 → Task (Maybe Text) ✗ Failure
+  () ⇒ ! None
+
+no_pass : 𝟙 → Task Pass ✗ Failure
+  () ⇒ ! Pass None []
+
+working_folder : Hub × Thread × Text → Task Text ✗ Failure needs Foldering, Reading
+  hub, thread, words ⇒
+    project ← project_known hub.store thread.project_id
+    title   = thread.title ▷ (
+        Some title ↦ Some title;
+        None       ↦ is_scratch thread.project_id ▷ (True ↦ first (lines words); False ↦ None))
+    ⇒ thread_folder hub.data (thread {title}) project
+        ▷ (✗ why ✗ within ("prepare the folder of thread " ⧺ thread.id) why)
+
+bare_launch : Bool → Task (Launch × Maybe (List ServerIssue)) ✗ Failure
+  has_report ⇒ ! (new_launch, has_report ▷ (True ↦ Some []; False ↦ None))
+
+Attempt A = Made A ⊎ Failed Failure
+
+came_of : ∀ A. Attempt A → Task A ✗ Failure
+  Made found  ⇒ ! found
+  Failed why  ⇒ ✗ why
+
+dressed : Hub × EngineId × Text × Bool → Task (Launch × Maybe (List ServerIssue)) ✗ Failure
+    needs Preparing
+  hub, engine, home, has_report ⇒
+    custom    ← customised hub.homes hub.mcp engine
+        ▷ (✗ why ✗ within ("read what " ⧺ engine_name engine ⧺ " gets at launch") why)
+    answering ← answering_servers hub.reach custom.servers
+    file      ← homes_entered hub.homes
+    made      ← written_home hub engine home custom answering ▷ (
+        launch ↦ Made launch;
+        ✗ why  ↦ Failed why)
+    ← homes_left hub.homes file
+    launch    ← came_of made
+    issues    ← has_report ▷ (True ↦ told_issues hub custom launch; False ↦ no_issues ())
+    ! (launch, issues)
+
+no_issues : 𝟙 → Task (Maybe (List ServerIssue))
+  () ⇒ ! None
+
+told_issues : Hub × Customisation × Launch → Task (Maybe (List ServerIssue)) needs Reading, warned
+  hub, custom, launch ⇒
+    found ← issues_for hub.mcp (map custom.servers name_of) (map launch.servers name_of)
+    ! Some found
+
+name_of : McpServer → Text
+  server ↦ server.name
+
+written_home : Hub × EngineId × Text × Customisation × List Text → Task Launch ✗ Failure
+    needs Preparing
+  hub, engine, home, custom, answering ⇒
+    disabled ← disabled_skills hub.homes
+    ⇒ materialised engine home (custom {disabled}) (servers ↦
+            keep servers (server ↦ any answering (name ↦ name = server.name)))
+        ▷ (✗ why ✗ internal ("write " ⧺ engine_name engine ⧺ "'s home: " ⧺ why))
+
+behaviour_key : Behaviour → Text
+  ClaudeCodeMode             ↦ "claude_code_mode"
+  CodexCodeMode              ↦ "codex_code_mode"
+  CodexBackgroundCompaction  ↦ "codex_background_compaction"
+  OpenCodeCodeMode           ↦ "opencode_code_mode"
+
+limit_in : Maybe Json → Maybe ℤ ✗ Failure
+  None                ↦ None
+  Some Null           ↦ None
+  Some (Whole limit)  ↦ Some limit   when limit > 0
+  Some _              ✗
+      internal "decode the subagent limit: a positive whole number or null is needed"
+
+behaved : Hub × EngineId × Launch × Map Text Json → Launch ✗ Failure
+  hub, engine, launch, settings ↦ fold (behaviours engine)
+      (launch {subagent_limit = limit_in (maps.find settings limit_key)})
+      (launch, behaviour ↦
+          with_behaviour launch behaviour
+              (is_on
+                  (switch_in (behaviour_key behaviour)
+                      (maps.find settings (behaviour_key behaviour))))
+              (user_folders hub.fleet.shop.inherited))
+
+user_folders : List (Text × Text) → List (Text × Text)
+  inherited ↦ map ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"] (name ↦
+      (name, variable inherited name ▷ (Some path ↦ path; None ↦ "")))
+
+gateway_pass : Hub × Text → Task Pass ✗ Failure needs entropy
+  hub, thread ⇒
+    seed  ← 24 @ entropy
+    reply ← gateways.Admitting {thread, token = to_hex seed} @ hub.gateway
+    ! reply ▷ (gateways.Admitted pass servers ↦ Pass pass servers; _ ↦ Pass None [])
+
+pass_released : Hub × Text × ℤ → Task 𝟙
+  hub, thread, pass ⇒
+    reply ← gateways.Releasing {thread, pass} @ hub.gateway
+    ⇒ reply ▷ (gateways.Ended watchers ↦ each_told watchers; _ ↦ answer ())
+
+each_told : List (Mailbox 𝟙) → Task 𝟙
+  []              ⇒ ! ()
+  watcher ∷ rest  ⇒
+    ← post watcher ()
+    ⇒ each_told rest
+
+config_for : Hub × Config × Maybe Model × List Rule → Task Config ✗ Failure needs warned
+  hub, config, model, rules ⇒
+    config = config {
+        options = config.options ▷ (
+            Obj members ↦ Obj (keep members (name, _ ↦ name ≠ "transport"));
+            other       ↦ other)}
+    ⇒ model ▷ (Some known ↦ fitted_config known config rules; None ↦ kept_config config)
+
+kept_config : Config → Task Config ✗ Failure
+  config ⇒ ! config
+
+fitted_config : Model × Config × List Rule → Task Config ✗ Failure needs warned
+  model, config, rules ⇒
+    found = resolved_config model config rules
+    ← each_dropped model.id (map found.changes (change ↦ change.requested ⧺ ": " ⧺ change.reason))
+    ! found.effective
+
+each_dropped : Text × List Text → Task 𝟙 needs warned
+  _, []                 ⇒ ! ()
+  model, change ∷ rest  ⇒
+    ← "a setting for " ⧺ model ⧺ " was changed: " ⧺ change @ warned
+    ⇒ each_dropped model rest

@@ -2,6 +2,7 @@ gives Door ⊎, Waiter ⊎, Halts ⊎, Word ⊎
 
 use engine/lodging (Stayed)
 use event (Event)
+use item (Status)
 use reply (Given)
 use runs/images (Arrival)
 
@@ -12,7 +13,8 @@ Word = Steered {arrival : Arrival, is_urgent : Bool}
      ⊎ ForgeClosing
      ⊎ EngineSaid Event
      ⊎ EngineOver Stayed
-     ⊎ EngineFailed Text
+     ⊎ Compacting Status
+     ⊎ BeginReady
      ⊎ DiskDue
 
 Door = Door (Mailbox Word)
