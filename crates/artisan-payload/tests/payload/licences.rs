@@ -55,7 +55,7 @@ fn notices() -> String {
             "Attestation notes",
         ),
         ("notices/editor.txt", editor.as_str()),
-        ("notices/forge.txt", forge.as_str()),
+        ("notices/desktop.txt", forge.as_str()),
     ]
     .map(|(label, text)| format!("==== {label} ====\n\n{text}\n\n"))
     .concat()
