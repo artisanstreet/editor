@@ -1,0 +1,179 @@
+gives Gateway, Query ⊎, Reply ⊎, Offered ⊎, Refusal ⊎, guarding, explain_refusal, editor_patience,
+    no_editor
+
+use std/data/list (flat_map, range, sorted)
+use std/data/map as maps
+use std/data/map (Map)
+use std/format/json (Json)
+use customise/launch (artisan_server, browser_server, computer_server)
+
+Offered = Offered {has_browser : Bool, has_computer : Bool}
+
+Credential W = Credential {token : Text, passes : List ℤ, watchers : List (ℤ × W)}
+
+Call A = Call {call : Json, answer : A}
+
+Gateway W A = Gateway {
+    base : Maybe Text,
+    offered : Offered,
+    holders : Map Text Text,
+    credentials : Map Text (Credential W),
+    next : ℤ,
+    calls : Map Text (Call A)}
+
+Query W A = Based Text
+          ⊎ Offering Offered
+          ⊎ Admitting {thread : Text, token : Text}
+          ⊎ Releasing {thread : Text, pass : ℤ}
+          ⊎ Revoking Text
+          ⊎ Calling {token : Text, watcher : W}
+          ⊎ HungUp {thread : Text, watch : ℤ}
+          ⊎ OpeningCall {id : Text, call : Json, answer : A}
+          ⊎ ClosingCall Text
+          ⊎ Waiting
+
+Refusal = Unknown ⊎ Idle {thread : Text}
+
+Reply W A = Admitted {pass : Maybe ℤ, servers : List (Text × Text)}
+          ⊎ Ended (List W)
+          ⊎ Caller {thread : Text, watch : ℤ}
+          ⊎ NotAdmitted Refusal
+          ⊎ Closed (Maybe A)
+          ⊎ Calls (List (Text × Json))
+
+editor_patience = 90 * 1000
+
+no_editor = "No Editor answered. This needs the Artisan Editor open and connected to this Forge."
+
+no_gateway : ∀ W A. 𝟙 → Gateway W A
+  () ↦ Gateway None (Offered False False) maps.empty maps.empty 0 maps.empty
+
+explain_refusal : Refusal → Text
+  Unknown      ↦ "this MCP address is not valid"
+  Idle thread  ↦ "thread " ⧺ thread
+      ⧺ " has no live run, so its Artisan tools are unavailable until its next turn"
+
+guarding : Query (Mailbox 𝟙) (Mailbox Json) ⇝ Reply (Mailbox 𝟙) (Mailbox Json)
+  Guarding (no_gateway ())
+  Guarding _       ? ⊣      ⇒ ⊣
+  Guarding gateway ? query  ! reply  ⇒ Guarding next   where (next, reply) = replied gateway query
+
+replied : ∀ W A. Gateway W A × Query W A → Gateway W A × Reply W A
+  gateway, query ↦ query ▷ (
+      Based base                 ↦ (gateway {base = Some base}, Ended []);
+      Offering offered           ↦ (gateway {offered}, Ended []);
+      Admitting thread token     ↦ gateway.base ▷ (
+          None      ↦ (gateway, Admitted None []);
+          Some base ↦ admitted gateway base thread token);
+      Releasing thread pass      ↦ maps.find gateway.credentials thread ▷ (
+          Some known ↦ released gateway thread known pass;
+          None       ↦ (gateway, Ended []));
+      Revoking thread            ↦ maps.find gateway.credentials thread ▷ (
+          Some known ↦ (
+              gateway {
+                  credentials = maps.drop gateway.credentials thread,
+                  holders = maps.drop gateway.holders known.token},
+              Ended (map known.watchers (_, watcher ↦ watcher)));
+          None       ↦ (gateway, Ended []));
+      Calling token watcher      ↦ maps.find gateway.holders token ▷ (
+          None        ↦ (gateway, NotAdmitted Unknown);
+          Some thread ↦ maps.find gateway.credentials thread ▷ (
+              Some known ↦ known.passes ▷ (
+                  [] ↦ (gateway, NotAdmitted (Idle thread));
+                  _  ↦ watched gateway thread known watcher);
+              None       ↦ (gateway, NotAdmitted Unknown)));
+      HungUp thread watch        ↦ (
+          with_credential gateway thread (known ↦
+              known {watchers = keep known.watchers (id, _ ↦ id ≠ watch)}),
+          Ended []);
+      OpeningCall id call answer ↦
+          (gateway {calls = maps.put gateway.calls id (Call call answer)}, Ended []);
+      ClosingCall id             ↦ (
+          gateway {calls = maps.drop gateway.calls id},
+          Closed (maps.find gateway.calls id ▷ (Some open ↦ Some open.answer; None ↦ None)));
+      Waiting                    ↦
+          (gateway, Calls (map (maps.entries gateway.calls) (id, open ↦ (id, open.call)))))
+
+with_credential : ∀ W A. Gateway W A × Text × (Credential W → Credential W) → Gateway W A
+  gateway, thread, change ↦ maps.find gateway.credentials thread ▷ (
+      Some known ↦ gateway {credentials = maps.put gateway.credentials thread (change known)};
+      None       ↦ gateway)
+
+admitted : ∀ W A. Gateway W A × Text × Text × Text → Gateway W A × Reply W A
+  gateway, base, thread, token ↦ (
+      gateway {
+          holders = maps.put gateway.holders known.token thread,
+          credentials =
+              maps.put gateway.credentials thread (known {passes = gateway.next ∷ known.passes}),
+          next = gateway.next + 1},
+      Admitted {pass = Some gateway.next, servers = addresses gateway.offered base known.token})
+      where known = maps.find gateway.credentials thread ▷ (
+                Some known ↦ known;
+                None       ↦ Credential token [] [])
+
+addresses : Offered × Text × Text → List (Text × Text)
+  offered, base, token ↦ flat_map
+      [
+          (artisan_server, True),
+          (browser_server, offered.has_browser),
+          (computer_server, offered.has_computer)]
+      (name, is_offered ↦ is_offered ▷ (True ↦ [(name, base ⧺ name ⧺ "/" ⧺ token)]; False ↦ []))
+
+released : ∀ W A. Gateway W A × Text × Credential W × ℤ → Gateway W A × Reply W A
+  gateway, thread, known, pass ↦ keep known.passes (held ↦ held ≠ pass) ▷ (
+      []     ↦ (
+          with_credential gateway thread (known ↦ known {passes = [], watchers = []}),
+          Ended (map known.watchers (_, watcher ↦ watcher)));
+      passes ↦ (with_credential gateway thread (known ↦ known {passes}), Ended []))
+
+watched : ∀ W A. Gateway W A × Text × Credential W × W → Gateway W A × Reply W A
+  gateway, thread, known, watcher ↦ (
+      gateway {
+          credentials = maps.put gateway.credentials thread
+              (known {watchers = (gateway.next, watcher) ∷ known.watchers}),
+          next = gateway.next + 1},
+      Caller thread gateway.next)
+
+Step = Admit ⊎ Release ⊎ Revoke
+
+State = State {gateway : Gateway ℤ ℤ, held : List ℤ}
+
+stepped : State × Step → State
+  state, Admit    ↦ replied state.gateway (Admitting "t" "k") ▷ (
+      gateway, Admitted (Some pass) _ ↦ State gateway (pass ∷ state.held);
+      gateway, _                      ↦ state {gateway})
+  state, Release  ↦ state.held ▷ (
+      pass ∷ held ↦ replied state.gateway (Releasing "t" pass) ▷ (gateway, _ ↦ State gateway held);
+      []          ↦ state)
+  state, Revoke   ↦ replied state.gateway (Revoking "t") ▷ (gateway, _ ↦ State gateway [])
+
+is_open : List Step → Bool × Bool
+  steps ↦ (
+      replied state.gateway (Calling "k" 1) ▷ (_, Caller _ _ ↦ True; _, _ ↦ False),
+      state.held ≠ [])
+      where state = fold steps (State (based ()) []) stepped
+
+based : 𝟙 → Gateway ℤ ℤ
+  () ↦ (no_gateway ()) {base = Some "http://127.0.0.1:1/mcp/"}
+
+law is_open
+  ∀ steps : List Step. is_open steps ▷ (is_answered, is_held ↦ is_answered = is_held)
+
+told_of_the_end : ℤ → List ℤ
+  many ↦ replied
+          (fold (range 1 many) admitted_once (gateway, watcher ↦
+              replied gateway (Calling "k" watcher) ▷ (gateway, _ ↦ gateway)))
+          (Releasing "t" 0)
+      ▷ (_, Ended watchers ↦ sorted watchers; _, _ ↦ [])
+      where admitted_once = replied (based ()) (Admitting "t" "k") ▷ (gateway, _ ↦ gateway)
+
+law told_of_the_end
+  ∀ many : 0‥20. told_of_the_end many = range 1 many
+
+test addresses from "crates/forge-runs/src/gateway.rs"
+  (Offered False False, "http://127.0.0.1:9/mcp/", "ab")  ↦
+      [("artisan", "http://127.0.0.1:9/mcp/artisan/ab")]
+  (Offered True True, "b/", "ab")                         ↦ [
+      ("artisan", "b/artisan/ab"),
+      ("artisan_browser", "b/artisan_browser/ab"),
+      ("computer", "b/computer/ab")]

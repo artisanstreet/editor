@@ -1,0 +1,15 @@
+gives resumable
+
+use std/text/text (starts_with)
+use api/engine (EngineId)
+use api/thread (Run)
+
+retired_session = "claude.ai:"
+
+resumable : EngineId × Maybe Run → Maybe Text
+  engine, Some run  ↦ run.session_id ▷ (
+      Some ""      ↦ None;
+      Some session ↦ starts_with session retired_session ▷ (True ↦ None; False ↦ Some session);
+      None         ↦ None)
+      when run.engine = engine
+  _, _              ↦ None

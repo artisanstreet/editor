@@ -1,0 +1,68 @@
+gives Gate, new_gate, entered, left
+
+use std/data/list (range)
+use std/data/map as maps
+use std/data/map (Map)
+
+Gate = Gate (Service (Text × Move (Mailbox 𝟙)) (Maybe (Mailbox 𝟙)))
+
+Move A = Entering A ⊎ Leaving
+
+Line A = Free ⊎ Taken {front : List A, back : List A}
+
+keeping : Text × Move (Mailbox 𝟙) ⇝ Maybe (Mailbox 𝟙)
+  Keeping maps.empty
+  Keeping _     ? ⊣             ⇒ ⊣
+  Keeping lines ? (door, move)  ! bell  ⇒ Keeping next   where (next, bell) = passed lines door move
+
+passed : ∀ A. Map Text (Line A) × Text × Move A → Map Text (Line A) × Maybe A
+  lines, door, move ↦ moved (maps.find lines door ▷ (Some line ↦ line; None ↦ Free)) move ▷ (
+      Free, bell ↦ (maps.drop lines door, bell);
+      line, bell ↦ (maps.put lines door line, bell))
+
+moved : ∀ A. Line A × Move A → Line A × Maybe A
+  Free, Entering one                ↦ (Taken [] [], Some one)
+  Free, Leaving                     ↦ (Free, None)
+  Taken front back, Entering one    ↦ (Taken front (one ∷ back), None)
+  Taken [] back, Leaving            ↦ reverse back ▷ (
+      []         ↦ (Free, None);
+      one ∷ rest ↦ (Taken rest [], Some one))
+  Taken (one ∷ rest) back, Leaving  ↦ (Taken rest back, Some one)
+
+new_gate : 𝟙 → Task Gate
+  () ⇒
+    service ← start keeping
+    ! Gate service
+
+entered : Gate × Text → Task 𝟙
+  Gate service, door ⇒
+    bell ← mailbox ()
+    next ← (door, Entering bell) @ service
+    ← rung next
+    _    ← letters bell
+    ! ()
+
+left : Gate × Text → Task 𝟙
+  Gate service, door ⇒
+    next ← (door, Leaving) @ service
+    ⇒ rung next
+
+rung : Maybe (Mailbox 𝟙) → Task 𝟙
+  Some bell  ⇒ ⇒ post bell ()
+  None       ⇒ ! ()
+
+served : ℤ → List ℤ
+  many ↦ (fold (range 1 many) (entering many) ((line, seen), _ ↦
+          seen_next (moved line Leaving) seen))
+      ▷ (_, seen ↦ reverse seen)
+
+entering : ℤ → Line ℤ × List ℤ
+  many ↦ fold (range 1 many) (Free, []) ((line, seen), one ↦
+      seen_next (moved line (Entering one)) seen)
+
+seen_next : (Line ℤ × Maybe ℤ) × List ℤ → Line ℤ × List ℤ
+  (line, Some one), seen  ↦ (line, one ∷ seen)
+  (line, None), seen      ↦ (line, seen)
+
+law served
+  ∀ many : 0‥30. served many = range 1 many

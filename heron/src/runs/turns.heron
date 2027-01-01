@@ -1,0 +1,238 @@
+gives Turns, no_turns, LiveRun ⊎, Phase ⊎, AfterStop ⊎, Stop ⊎, Stopped ⊎, Continued ⊎, Ended ⊎,
+    Resolved ⊎, live_run, with_live, live_runs, held_threads, holds, waiting, next_due, undeferred,
+    claimed, phase_of, stopped, stop_resolved, carried_on, continued, ended, unsettled, settled,
+    retry_delay
+
+use std/data/list (flat_map, range, smallest)
+use std/data/map as maps
+use std/data/map (Map)
+use std/number/integer (smaller)
+use api/engine (EngineId)
+use api/thread (is_stopped)
+use runs/previews (Previews, no_previews)
+use store/turns (Settlement)
+
+first_retry = 1000
+
+longest_retry = 60 * 1000
+
+AfterStop = Settle ⊎ Continue
+
+Phase = Working ⊎ Stopping {through : ℤ, next : AfterStop}
+
+Stop W = Unasked ⊎ Asked (List W) ⊎ Saved ⊎ Unsaved Text
+
+LiveRun D W = LiveRun {
+    id : Text,
+    door : D,
+    engine : Maybe EngineId,
+    previews : Previews,
+    phase : Phase,
+    stop : Stop W,
+    retries : ℤ}
+
+Turn D W = Live (LiveRun D W) ⊎ Unsettled Settlement ⊎ Deferred {until : ℤ, retries : ℤ}
+
+Turns D W = Turns (Map Text (Turn D W))
+
+Stopped D = StoppedLive {door : D, answer : Maybe (Maybe Text)}
+          ⊎ StoppedUnsettled Settlement
+          ⊎ StoppedIdle
+
+Continued = Recorded ⊎ Record ⊎ Busy ⊎ NothingStopped ⊎ NotHeld
+
+Ended = EndedSettled ⊎ EndedDeferred ⊎ EndedUnsaved {settlement : Settlement, why : Text}
+
+Resolved W = Resolved {waiters : List W, why : Maybe Text}
+
+no_turns : ∀ D W. 𝟙 → Turns D W
+  () ↦ Turns maps.empty
+
+retry_delay : ℤ → ℤ
+  failures ↦
+      smaller longest_retry (fold (range 2 (smaller 7 failures)) first_retry (delay, _ ↦ delay * 2))
+
+live_run : ∀ D W. Turns D W × Text → Maybe (LiveRun D W)
+  Turns turns, thread ↦ maps.find turns thread ▷ (Some (Live run) ↦ Some run; _ ↦ None)
+
+with_live : ∀ D W. Turns D W × Text × (LiveRun D W → LiveRun D W) → Turns D W
+  Turns turns, thread, change ↦ maps.find turns thread ▷ (
+      Some (Live run) ↦ Turns (maps.put turns thread (Live (change run)));
+      _               ↦ Turns turns)
+
+live_runs : ∀ D W. Turns D W → List (Text × LiveRun D W)
+  Turns turns ↦ flat_map (maps.entries turns) (thread, turn ↦ turn ▷ (
+      Live run ↦ [(thread, run)];
+      _        ↦ []))
+
+held_threads : ∀ D W. Turns D W → List Text
+  Turns turns ↦ flat_map (maps.entries turns) (thread, turn ↦ turn ▷ (
+      Deferred _ _ ↦ [];
+      _            ↦ [thread]))
+
+holds : ∀ D W. Turns D W × Text → Bool
+  Turns turns, thread ↦ maps.find turns thread ▷ (
+      Some (Deferred _ _) ↦ False;
+      Some _              ↦ True;
+      None                ↦ False)
+
+due_times : ∀ D W. Turns D W × ℤ → List (Text × ℤ)
+  Turns turns, now ↦ flat_map (maps.entries turns) (thread, turn ↦ turn ▷ (
+      Deferred until _ ↦ until > now ▷ (True ↦ [(thread, until)]; False ↦ []);
+      _                ↦ []))
+
+waiting : ∀ D W. Turns D W × ℤ → List Text
+  turns, now ↦ map (due_times turns now) (thread, _ ↦ thread)
+
+next_due : ∀ D W. Turns D W × ℤ → Maybe ℤ
+  turns, now ↦ smallest (map (due_times turns now) (_, until ↦ until))
+
+undeferred : ∀ D W. Turns D W × Text → Turns D W
+  Turns turns, thread ↦ maps.find turns thread ▷ (
+      Some (Deferred _ _) ↦ Turns (maps.drop turns thread);
+      _                   ↦ Turns turns)
+
+claimed : ∀ D W. Turns D W × Text × Text × D → Turns D W
+  Turns turns, thread, id, door ↦ Turns (maps.put turns thread (Live (LiveRun {
+      id,
+      door,
+      engine = None,
+      previews = no_previews,
+      phase = Working,
+      stop = Unasked,
+      retries = maps.find turns thread ▷ (Some (Deferred _ retries) ↦ retries; _ ↦ 0)})))
+
+phase_of : ∀ D W. Turns D W × Text → Phase
+  turns, thread ↦ live_run turns thread ▷ (Some run ↦ run.phase; None ↦ Working)
+
+stopped : ∀ D W. Turns D W × Text × ℤ × Maybe W → Turns D W × Stopped D
+  Turns turns, thread, through, waiter ↦ maps.find turns thread ▷ (
+      Some (Live run)             ↦ (
+          Turns
+              (maps.put turns thread
+                  (Live
+                      (run {
+                          phase = Stopping {through, next = Settle},
+                          stop = asked_of run.stop waiter}))),
+          StoppedLive {
+              door = run.door,
+              answer = run.stop ▷ (Saved ↦ Some None; Unsaved why ↦ Some (Some why); _ ↦ None)});
+      Some (Unsettled settlement) ↦
+          (Turns (maps.put turns thread (Unsettled ended_now)), StoppedUnsettled ended_now)
+          where ended_now = settlement {park = None};
+      _                           ↦ (Turns turns, StoppedIdle))
+
+asked_of : ∀ W. Stop W × Maybe W → Stop W
+  Unasked, Some waiter        ↦ Asked [waiter]
+  Unasked, None               ↦ Asked []
+  Asked waiters, Some waiter  ↦ Asked (waiter ∷ waiters)
+  stop, _                     ↦ stop
+
+stop_resolved : ∀ D W. Turns D W × Text × Maybe Text → Turns D W × Resolved W
+  turns, thread, why ↦ live_run turns thread ▷ (
+      Some run ↦ (
+          with_live turns thread (run ↦ run {stop = resolved_as run.stop why}),
+          Resolved (waiters_of run.stop) why);
+      None     ↦ (turns, Resolved [] why))
+
+resolved_as : ∀ W. Stop W × Maybe Text → Stop W
+  Saved, _        ↦ Saved
+  Unsaved why, _  ↦ Unsaved why
+  _, Some why     ↦ Unsaved why
+  _, None         ↦ Saved
+
+waiters_of : ∀ W. Stop W → List W
+  Asked waiters  ↦ reverse waiters
+  _              ↦ []
+
+carried_on : ∀ D W. Turns D W × Text → Continued
+  Turns turns, thread ↦ maps.find turns thread ▷ (
+      Some (Live run)             ↦ run.phase ▷ (
+          Working             ↦ Busy;
+          Stopping _ Continue ↦ Recorded;
+          Stopping _ Settle   ↦ Record);
+      Some (Unsettled settlement) ↦ is_stopped settlement.run.status ▷ (
+          True  ↦ Record;
+          False ↦ NothingStopped);
+      _                           ↦ NotHeld)
+
+continued : ∀ D W. Turns D W × Text → Turns D W
+  turns, thread ↦ with_live turns thread (run ↦ run {
+      phase = run.phase ▷ (
+          Stopping through _ ↦ Stopping {through, next = Continue};
+          Working            ↦ Working)})
+
+ended : ∀ D W. Turns D W × Text × Ended × ℤ → Turns D W × Resolved W
+  Turns turns, thread, ending, now ↦ live_run (Turns turns) thread ▷ (
+      Some run ↦ ending ▷ (
+          EndedSettled                ↦
+              (Turns (maps.drop turns thread), Resolved (waiters_of run.stop) None);
+          EndedDeferred               ↦ (
+              Turns
+                  (maps.put turns thread
+                      (Deferred {
+                          until = now + retry_delay (run.retries + 1),
+                          retries = run.retries + 1})),
+              Resolved (waiters_of run.stop) None);
+          EndedUnsaved settlement why ↦ (
+              Turns (maps.put turns thread (Unsettled settlement)),
+              Resolved (waiters_of run.stop) (Some why)));
+      None     ↦ (Turns turns, Resolved [] None))
+
+unsettled : ∀ D W. Turns D W → List Settlement
+  Turns turns ↦ flat_map (maps.values turns) (turn ↦ turn ▷ (
+      Unsettled settlement ↦ [settlement];
+      _                    ↦ []))
+
+settled : ∀ D W. Turns D W × Text → Turns D W
+  Turns turns, thread ↦ maps.find turns thread ▷ (
+      Some (Unsettled _) ↦ Turns (maps.drop turns thread);
+      _                  ↦ Turns turns)
+
+law retry_delay
+  ∀ failures : 1‥6. retry_delay (failures + 1) = smaller longest_retry (2 * retry_delay failures)
+  ∀ failures : 7‥1000. retry_delay failures = longest_retry
+
+test delays from "crates/forge-runs/tests/turns/unit.rs"
+  9 ↦ [1, 2, 4, 8, 16, 32, 60, 60, 60]
+
+delays : ℤ → List ℤ
+  times ↦ (fold (range 1 times) (no_turns (), []) ((turns, found), at ↦
+          (ended (claimed turns "t" (decimal at) ()) "t" EndedDeferred 0) ▷ ((next, _) ↦
+          (next, found ⧺ [next_due next 0 ▷ (Some due ↦ due / 1000; None ↦ 0)]))))
+      ▷ (_, found ↦ found)
+
+Step = Claim ⊎ Stop ⊎ Resolve Bool ⊎ GoOn ⊎ Undefer ⊎ End ⊎ Defer ⊎ Wait
+
+State = State {turns : Turns 𝟙 ℤ, asked : ℤ, answers : List ℤ}
+
+stepped : State × Step → State
+  state, step ↦ step ▷ (
+      Claim           ↦ holds state.turns "t" ▷ (
+          True  ↦ state;
+          False ↦ state {turns = claimed state.turns "t" "r" ()});
+      Stop            ↦ stopped state.turns "t" 7 (Some state.asked) ▷ (
+          turns, StoppedLive _ None ↦ state {turns, asked = state.asked + 1};
+          turns, StoppedLive _ _    ↦
+              state {turns, asked = state.asked + 1, answers = state.asked ∷ state.answers};
+          turns, _                  ↦ state {turns});
+      Resolve is_well ↦ answered state (stop_resolved state.turns "t" (is_well ▷ (
+          True  ↦ None;
+          False ↦ Some "full")));
+      GoOn            ↦ carried_on state.turns "t" ▷ (
+          Record ↦ state {turns = continued state.turns "t"};
+          _      ↦ state);
+      Undefer         ↦ state {turns = undeferred state.turns "t"};
+      End             ↦ answered state (ended state.turns "t" EndedSettled 0);
+      Defer           ↦ answered state (ended state.turns "t" EndedDeferred 0);
+      Wait            ↦ state)
+
+answered : State × (Turns 𝟙 ℤ × Resolved ℤ) → State
+  state, (turns, resolved) ↦ state {turns, answers = resolved.waiters ⧺ state.answers}
+
+walked : List Step → State
+  steps ↦ stepped (fold steps (State (no_turns ()) 0 []) stepped) End
+
+law walked
+  ∀ steps : List Step. walked steps ▷ (state ↦ #state.answers = state.asked)
+  ∀ steps : List Step. held_threads (walked steps).turns = []

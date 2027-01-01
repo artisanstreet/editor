@@ -1,0 +1,145 @@
+gives Previews, Preview ⊎, no_previews, Scope ⊎, shows, shown, previewed, forgotten, has_room,
+    is_showing, entries_in
+
+use std/data/list (count)
+use std/data/map as maps
+use std/data/map (Map)
+use std/number/integer (larger, smaller)
+use api/change (Coverage, LiveTarget)
+use text/cutting (head_within, tail_within)
+
+Scope = AllThreads ⊎ Conversation Text ⊎ NoThreads
+
+Preview = Preview {text : Text, coverage : Coverage}
+
+Previews = Previews {shown : Map Text (LiveTarget × Preview), foreground : ℤ}
+
+Spoken = Spoken {text : Text, is_appended : Bool, coverage : Coverage}
+
+most_target_bytes = 256 * 1024
+
+most_foreground_bytes = 2 * 1024 * 1024
+
+most_terminal_bytes = 1024 * 1024
+
+most_targets = 128
+
+no_previews = Previews maps.empty 0
+
+is_terminal : LiveTarget → Bool
+  Shell _     ↦ True
+  Progress _  ↦ True
+  _           ↦ False
+
+shows : Scope × Text × LiveTarget → Bool
+  AllThreads, _, _               ↦ True
+  Conversation id, thread, goal  ↦ id = thread ∧ ¬ is_terminal goal
+  NoThreads, _, _                ↦ False
+
+key_of : LiveTarget → Text
+  LiveText id   ↦ "0" ⧺ id
+  Reasoning id  ↦ "1" ⧺ id
+  Shell id      ↦ "2" ⧺ id
+  Progress id   ↦ "3" ⧺ id
+  RunStatus id  ↦ "4" ⧺ id
+
+shown : Previews × LiveTarget → Maybe Preview
+  previews, goal ↦ maps.find previews.shown (key_of goal) ▷ (
+      Some (_, preview) ↦ Some preview;
+      None              ↦ None)
+
+entries_in : Previews → List (LiveTarget × Preview)
+  previews ↦ maps.values previews.shown
+
+has_room : Previews → Bool
+  previews ↦ maps.size previews.shown < most_targets
+
+is_showing : Previews × LiveTarget → Bool
+  previews, goal ↦ shown previews goal ▷ (Some preview ↦ preview.text ≠ ""; None ↦ False)
+
+size_of : Text → ℤ
+  body ↦ #(bytes body)
+
+forgotten : Previews × LiveTarget → Previews
+  previews, goal ↦ shown previews goal ▷ (
+      Some preview ↦ Previews {
+          shown = maps.drop previews.shown (key_of goal),
+          foreground = released previews goal (size_of preview.text)};
+      None         ↦ previews)
+
+released : Previews × LiveTarget × ℤ → ℤ
+  previews, goal, size ↦ is_terminal goal ▷ (
+      True  ↦ previews.foreground;
+      False ↦ larger 0 (previews.foreground - size))
+
+previewed : Previews × LiveTarget × Text × Bool → Maybe (Previews × Spoken)
+  previews, goal, words, is_appended ↦ (shown previews goal, has_room previews) ▷ (
+      (None, False)     ↦ None;
+      (None, _)         ↦
+          Some (held previews goal (Preview "" (Coverage 0 0)) words is_appended True);
+      (Some preview, _) ↦ Some (held previews goal preview words is_appended False))
+
+held : Previews × LiveTarget × Preview × Text × Bool × Bool → Previews × Spoken
+  previews, goal, preview, words, is_appended, is_new ↦ is_terminal goal ▷ (
+      True  ↦
+          stored shrunk goal before (terminal_text (within preview share) share words is_appended)
+          where share  = terminal_share previews is_new,
+                shrunk = shrunk_terminals previews share;
+      False ↦ stored previews goal before
+          (foreground_text preview (foreground_room previews before) words is_appended))
+      where before = size_of preview.text
+
+stored : Previews × LiveTarget × ℤ × (Preview × Spoken) → Previews × Spoken
+  previews, goal, before, (preview, spoken) ↦ (
+      Previews {
+          shown = maps.put previews.shown (key_of goal) (goal, preview),
+          foreground = released previews goal before
+              + (is_terminal goal ▷ (True ↦ 0; False ↦ size_of preview.text))},
+      spoken)
+
+foreground_room : Previews × ℤ → ℤ
+  previews, before ↦ smaller most_target_bytes
+      (larger 0 (most_foreground_bytes - larger 0 (previews.foreground - before)))
+
+terminal_share : Previews × Bool → ℤ
+  previews, is_new ↦ smaller most_target_bytes (most_terminal_bytes / larger 1 terminals)
+      where terminals = count (maps.values previews.shown) (goal, _ ↦ is_terminal goal)
+                + (is_new ▷ (True ↦ 1; False ↦ 0))
+
+shrunk_terminals : Previews × ℤ → Previews
+  previews, share ↦ previews {
+      shown = maps.mapped previews.shown (_, (goal, preview) ↦ is_terminal goal ▷ (
+          True  ↦ (goal, within preview share);
+          False ↦ (goal, preview)))}
+
+within : Preview × ℤ → Preview
+  preview, share  ↦ preview   when size_of preview.text ≤ share
+  preview, share  ↦ Preview kept
+      (preview.coverage {start = preview.coverage.start + size_of preview.text - size_of kept})
+      where kept = tail_within preview.text share
+
+spanned : Coverage × ℤ × Bool → Coverage
+  coverage, size, True  ↦ coverage {total = coverage.total + size}
+  _, size, False        ↦ Coverage 0 size
+
+foreground_text : Preview × ℤ × Text × Bool → Preview × Spoken
+  preview, limit, words, True   ↦
+      (Preview (preview.text ⧺ kept) coverage, Spoken kept True coverage)
+      where kept     = head_within words (larger 0 (limit - size_of preview.text)),
+            coverage = spanned preview.coverage (size_of words) True
+  preview, limit, words, False  ↦ (Preview kept coverage, Spoken kept False coverage)
+      where kept     = head_within words limit,
+            coverage = spanned preview.coverage (size_of words) False
+
+terminal_text : Preview × ℤ × Text × Bool → Preview × Spoken
+  preview, limit, words, True   ↦ size_of preview.text + size ≤ limit ▷ (
+      True  ↦ (Preview (preview.text ⧺ words) coverage, Spoken words True coverage);
+      False ↦ (Preview kept moved, Spoken kept False moved))
+      where size     = size_of words,
+            coverage = spanned preview.coverage size True,
+            window   = limit / 2,
+            kept     = size ≥ window ▷ (
+                True  ↦ tail_within words window;
+                False ↦ tail_within preview.text (window - size) ⧺ words),
+            moved    = coverage {start = larger 0 (coverage.total - size_of kept)}
+  preview, limit, words, False  ↦ foreground_text preview limit words False

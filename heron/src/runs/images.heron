@@ -1,0 +1,266 @@
+gives Copying, Arrival ⊎, images_folder, granted_folder, grantable, delivered,
+    thread_images_removed, images_swept, with_image_paths
+
+use std/data/list (any, flat_map, numbered)
+use std/encoding/hex (to_hex)
+use std/system/entropy
+use std/system/file (
+    Access, Kind, close_file, file_facts, folder_entries, link_facts, make_folder, open_at, rename,
+    set_mode, write_at)
+use std/system/path (file_name)
+use std/text/text (ends_with)
+use api/failure (Failure, internal)
+use engine/input (Prompt)
+use files/private (made_private)
+use files/tree (Clearing, cleared)
+use runs/scratch (folder_key)
+use trouble (reason, warned)
+
+ports Making = make_folder, file_facts, set_mode, link_facts
+
+ports Copying = Making, read_bytes, entropy, open_at, write_at, close_file, rename, remove, warned
+
+root_name = "run-images"
+
+partial_end = ".partial"
+
+Arrival = Arrival {id : Text, words : Text, images : List Text}
+
+Place = Ready Text ⊎ Missing ⊎ NotPlain Text ⊎ Unusable Text
+
+root_of : Text → Text
+  cache ↦ cache ⧺ "/" ⧺ root_name
+
+images_folder : Text × Text → Text
+  cache, thread ↦ root_of cache ⧺ "/" ⧺ folder_key thread
+
+looked : Text × Text → Task Place needs link_facts
+  path, what ⇒ ⇒ path
+      @ link_facts
+      ▷ (
+          facts      ↦ facts.kind = Folder ▷ (True ↦ Ready path; False ↦ NotPlain path);
+          ✗ NoFile _ ↦ Missing;
+          ✗ why      ↦ Unusable ("check " ⧺ what ⧺ " " ⧺ path ⧺ ": " ⧺ reason why))
+
+ensured : Text × Text → Task Place needs Making
+  cache, thread ⇒
+    made ← made_private (root_of cache) ▷ (
+        _     ↦ None;
+        ✗ why ↦ Some ("check the image cache " ⧺ root_of cache ⧺ ": " ⧺ reason why))
+    ⇒ made ▷ (Some why ↦ answer (Unusable why); None ↦ ensured_in cache thread)
+
+ensured_in : Text × Text → Task Place needs Making
+  cache, thread ⇒
+    root ← looked (root_of cache) "the image cache"
+    ⇒ root ▷ (Ready _ ↦ made_folder (images_folder cache thread) thread; other ↦ answer other)
+
+made_folder : Text × Text → Task Place needs Making
+  path, thread ⇒
+    trouble ← path @ make_folder ▷ (_ ↦ None; ✗ why ↦ Some (reason why))
+    found   ← looked path "the image folder"
+    ! (found, trouble) ▷ (
+        (Missing, Some why) ↦
+            Unusable ("create the image folder " ⧺ path ⧺ " of thread " ⧺ thread ⧺ ": " ⧺ why);
+        (Missing, None)     ↦
+            Unusable ("the image folder " ⧺ path ⧺ " of thread " ⧺ thread ⧺ " is gone");
+        (place, _)          ↦ place)
+
+present : Text × Text → Task Place needs link_facts
+  cache, thread ⇒
+    root ← looked (root_of cache) "the image cache"
+    ⇒ root ▷ (
+        Ready _ ↦ looked (images_folder cache thread) "the image folder";
+        other   ↦ answer other)
+
+grantable : Text × Text × Bool → Task (Maybe Text) ✗ Failure needs Making, warned
+  cache, thread, is_made ⇒
+    place ← is_made ▷ (True ↦ ensured cache thread; False ↦ present cache thread)
+    ⇒ place ▷ (
+        Ready path    ↦ granted_folder (Some path);
+        Missing       ↦ granted_folder None;
+        NotPlain path ↦ without_folder path;
+        Unusable why  ↦ unusable why)
+
+granted_folder : Maybe Text → Task (Maybe Text) ✗ Failure
+  path ⇒ ! path
+
+without_folder : Text → Task (Maybe Text) ✗ Failure needs warned
+  path ⇒
+    ← path ⧺ " is not a plain folder, so the engine runs without its image folder" @ warned
+    ! None
+
+unusable : Text → Task (Maybe Text) ✗ Failure
+  why ⇒ ✗ internal why
+
+delivered : Text × Text × Arrival → Task Prompt needs Copying
+  cache, thread, arrival ⇒
+    copies ← each_copied cache thread arrival.images
+    ! Prompt arrival.id (with_image_paths arrival.words copies) arrival.images
+
+each_copied : Text × Text × List Text → Task (List (Maybe Text)) needs Copying
+  _, _, []                     ⇒ ! []
+  cache, thread, from ∷ later  ⇒
+    place  ← ensured cache thread
+    copy   ← copied_into place from
+    copies ← each_copied cache thread later
+    ! copy ∷ copies
+
+copied_into : Place × Text → Task (Maybe Text) needs Copying
+  place, from ⇒ ⇒ place ▷ (
+      Ready folder  ↦ copied from (folder ⧺ "/" ⧺ file_name from) folder;
+      NotPlain path ↦ pathless (path ⧺ " is not a plain folder");
+      Unusable why  ↦ pathless why;
+      Missing       ↦ pathless "its folder is gone")
+
+pathless : Text → Task (Maybe Text) needs warned
+  why ⇒
+    ← "the image goes without its file path: " ⧺ why @ warned
+    ! None
+
+copied : Text × Text × Text → Task (Maybe Text) needs Copying
+  from, to, folder ⇒
+    trouble ← copied_whole from to folder ▷ (_ ↦ None; ✗ why ↦ Some (reason why))
+    ⇒ trouble ▷ (
+        None     ↦ answer (Some to);
+        Some why ↦ pathless ("copy the image " ⧺ from ⧺ " to " ⧺ to ⧺ ": " ⧺ why))
+
+copied_whole : Text × Text × Text → Task 𝟙 ✗ FileError needs Copying
+  from, to, folder ⇒
+    content  ← from @ read_bytes
+    is_whole ← is_intact to content
+    ⇒ is_whole ▷ (True ↦ nothing (); False ↦ copied_afresh content to folder)
+
+nothing : 𝟙 → Task 𝟙 ✗ FileError
+  () ⇒ ! ()
+
+is_intact : Text × Array Byte → Task Bool needs link_facts, read_bytes
+  path, content ⇒
+    is_alike ← path @ link_facts ▷ (facts ↦ facts.kind = Plain ∧ facts.size = #content; ✗ _ ↦ False)
+    ⇒ is_alike ▷ (True ↦ holds_content path content; False ↦ answer False)
+
+holds_content : Text × Array Byte → Task Bool needs read_bytes
+  path, content ⇒ ⇒ path @ read_bytes ▷ (found ↦ found = content; ✗ _ ↦ False)
+
+copied_afresh : Array Byte × Text × Text → Task 𝟙 ✗ FileError needs Copying
+  content, to, folder ⇒
+    name    ← 8 @ entropy
+    partial = folder ⧺ "/." ⧺ to_hex name ⧺ partial_end
+    ← filled partial content ▷ (✗ why ⇒ dropped partial why)
+    ⇒ (partial, to) @ rename ▷ (✗ why ⇒ kept_if_intact partial to content why)
+
+filled : Text × Array Byte → Task 𝟙 ✗ FileError needs Copying
+  path, content ⇒
+    file ← (path, Only) @ open_at
+    ← (path, 384) @ set_mode
+    ← (file, 0, content) @ write_at
+    ⇒ file @ close_file
+
+dropped : Text × FileError → Task 𝟙 ✗ FileError needs remove
+  path, why ⇒
+    ← path @ remove ▷ (✗ _ ↦ ())
+    ✗ why
+
+kept_if_intact : Text × Text × Array Byte × FileError → Task 𝟙 ✗ FileError needs Copying
+  partial, to, content, why ⇒
+    ← partial @ remove ▷ (✗ _ ↦ ())
+    is_whole ← is_intact to content
+    ⇒ is_whole ▷ (True ↦ nothing (); False ↦ failed why)
+
+failed : FileError → Task 𝟙 ✗ FileError
+  why ⇒ ✗ why
+
+with_image_paths : Text × List (Maybe Text) → Text
+  words, []      ↦ words
+  "", images     ↦ places_of images
+  words, images  ↦ words ⧺ "\n\n" ⧺ places_of images
+
+places_of : List (Maybe Text) → Text
+  images ↦ join
+      (map (numbered images) (at, path ↦ path ▷ (
+          Some path ↦ "[Image " ⧺ decimal (at + 1) ⧺ " is saved at " ⧺ path ⧺ "]";
+          None      ↦ "[The file path of image " ⧺ decimal (at + 1) ⧺ " isn't available.]")))
+      "\n"
+
+thread_images_removed : Text × Text → Task 𝟙 ✗ Failure needs Clearing
+  cache, thread ⇒
+    place ← present cache thread
+    ⇒ place ▷ (
+        Ready path    ↦ removed path;
+        NotPlain path ↦ removed path;
+        Missing       ↦ all_gone ();
+        Unusable why  ↦ not_removed why)
+
+all_gone : 𝟙 → Task 𝟙 ✗ Failure
+  () ⇒ ! ()
+
+not_removed : Text → Task 𝟙 ✗ Failure
+  why ⇒ ✗ internal why
+
+removed : Text → Task 𝟙 ✗ Failure needs Clearing
+  path ⇒
+      ⇒ cleared path ▷ (✗ why ✗ internal ("remove the image copies at " ⧺ path ⧺ ": " ⧺ reason why))
+
+images_swept : Text × List Text → Task ℤ ✗ Failure needs Clearing, warned
+  cache, threads ⇒
+    root ← looked (root_of cache) "the image cache"
+    ⇒ root ▷ (
+        Ready path    ↦ swept_root path (map threads folder_key);
+        Missing       ↦ swept_none ();
+        NotPlain path ↦ not_swept
+            ("the image cache " ⧺ path ⧺ " is not a plain folder, so Forge leaves it alone");
+        Unusable why  ↦ not_swept why)
+
+swept_none : 𝟙 → Task ℤ ✗ Failure
+  () ⇒ ! 0
+
+not_swept : Text → Task ℤ ✗ Failure
+  why ⇒ ✗ internal why
+
+swept_root : Text × List Text → Task ℤ ✗ Failure needs Clearing, warned
+  root, live ⇒
+    entries ← root
+        @ folder_entries
+        ▷ (✗ why ✗ internal ("list the image folders in " ⧺ root ⧺ ": " ⧺ reason why))
+    ⇒ each_swept root entries live 0
+
+each_swept : Text × List (Text × Kind) × List Text × ℤ → Task ℤ ✗ Failure needs Clearing, warned
+  _, [], _, count                         ⇒ ! count
+  root, (name, kind) ∷ rest, live, count  ⇒
+    path  = root ⧺ "/" ⧺ name
+    found ← (any live (key ↦ key = name), kind) ▷ (
+        (False, _)     ↦ answer [path];
+        (True, Folder) ↦ partials path;
+        (True, _)      ↦ answer [])
+    more  ← each_dropped found 0
+    ⇒ each_swept root rest live (count + more)
+
+partials : Text → Task (List Text) needs folder_entries, warned
+  folder ⇒
+    entries ← folder @ folder_entries ▷ (found ↦ Listed found; ✗ why ↦ Unlisted (reason why))
+    ⇒ entries ▷ (
+        Listed found ↦ answer (flat_map found (name, _ ↦ ends_with name partial_end ▷ (
+            True  ↦ [folder ⧺ "/" ⧺ name];
+            False ↦ [])));
+        Unlisted why ↦ no_partials folder why)
+
+Entries = Listed (List (Text × Kind)) ⊎ Unlisted Text
+
+no_partials : Text × Text → Task (List Text) needs warned
+  folder, why ⇒
+    ← "list a live thread's image copies in " ⧺ folder ⧺ ": " ⧺ why @ warned
+    ! []
+
+each_dropped : List Text × ℤ → Task ℤ needs Clearing, warned
+  [], count           ⇒ ! count
+  path ∷ rest, count  ⇒
+    trouble ← cleared path ▷ (_ ↦ None; ✗ why ↦ Some (reason why))
+    ← trouble ▷ (
+        Some why ↦ "the sweep left the image copy " ⧺ path ⧺ ": " ⧺ why @ warned;
+        None     ↦ answer ())
+    ⇒ each_dropped rest (trouble ▷ (None ↦ count + 1; Some _ ↦ count))
+
+test with_image_paths from "crates/forge-runs/src/images.rs"
+  ("look", [])                 ↦ "look"
+  ("", [Some "/a.webp"])       ↦ "[Image 1 is saved at /a.webp]"
+  ("look", [Some "/a", None])  ↦
+      "look\n\n[Image 1 is saved at /a]\n[The file path of image 2 isn't available.]"

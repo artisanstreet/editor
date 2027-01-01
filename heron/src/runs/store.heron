@@ -1,0 +1,49 @@
+gives saved, looked_up, setting, settings_in, is_switched_on, setting_kept, thread_known,
+    project_known, projects_known
+
+use std/format/json (Json)
+use sqlite (DbError, SQLite)
+use api/failure (Failure, within)
+use api/thread (Project, Thread)
+use store/live/store (Reading, Store, Writing, read_from, written)
+use store/lookups (projects)
+use store/records (found_project, found_thread)
+use store/settings (setting_changed, setting_value, settings_found, switch_state)
+use store/tx (Halt, Tx, problem_failure)
+
+saved : ∀ A B. Store × Text × A × (Tx × A → Task (Tx × B) ✗ DbError ⊎ Halt) → Task B ✗ Failure
+    needs Writing
+  store, step, input, job ⇒
+    ⇒ written store input job ▷ (✗ why ✗ within step (problem_failure why))
+
+looked_up : ∀ A B. Store × Text × A × (Tx × A → Task (Tx × B) ✗ DbError ⊎ Halt) → Task B ✗ Failure
+    needs Reading
+  store, step, input, job ⇒
+    ⇒ read_from store input job ▷ (✗ why ✗ within step (problem_failure why))
+
+setting : Store × Text → Task (Maybe Json) ✗ Failure needs Reading
+  store, key ⇒ ⇒ looked_up store ("read Forge's " ⧺ key ⧺ " setting") key setting_value
+
+settings_in : Store × List Text → Task (List (Text × Json)) ✗ Failure needs Reading
+  store, keys ⇒ ⇒ looked_up store ("read Forge's settings " ⧺ join keys ", ") keys settings_found
+
+is_switched_on : Store × Text → Task Bool ✗ Failure needs Reading
+  store, key ⇒ ⇒ looked_up store ("read Forge's " ⧺ key ⧺ " setting") key switch_state
+
+setting_kept : Store × Text × Json → Task ℤ ✗ Failure needs Writing
+  store, key, value ⇒ ⇒ saved store ("save Forge's " ⧺ key ⧺ " setting") (key, value) one_setting
+
+one_setting : Tx × (Text × Json) → Task (Tx × ℤ) ✗ DbError ⊎ Halt needs SQLite
+  tx, (key, value) ⇒ ⇒ setting_changed tx key value
+
+thread_known : Store × Text → Task (Maybe Thread) ✗ Failure needs Reading
+  store, id ⇒ ⇒ looked_up store ("read thread " ⧺ id) id found_thread
+
+project_known : Store × Text → Task (Maybe Project) ✗ Failure needs Reading
+  store, id ⇒ ⇒ looked_up store ("read project " ⧺ id) id found_project
+
+projects_known : Store → Task (List Project) ✗ Failure needs Reading
+  store ⇒ ⇒ looked_up store "read the projects" () all_projects
+
+all_projects : Tx × 𝟙 → Task (Tx × List Project) ✗ DbError ⊎ Halt needs SQLite
+  tx, _ ⇒ ⇒ projects tx

@@ -1,0 +1,183 @@
+gives Disk ⊎, Pressure ⊎, Measured ⊎, Reading ⊎, Shortage ⊎, Finding ⊎, Cleanups, Watch, new_watch,
+    checked, no_cleanups, needs_agent, asked_of, read_by, recovered, steer, stopped_words, measured
+
+use std/data/map as maps
+use std/data/map (Map)
+use std/number/integer (larger, smaller)
+use std/system/clock (steady_time)
+use std/system/file (file_facts, free_space, link_target, real_path, working_folder)
+use std/system/path (folder_of)
+
+gib = 1073741824
+
+warn_below = 10 * gib
+
+stop_line = 3 * gib
+
+rearm_at = 12 * gib
+
+margin = gib
+
+exhausted = gib / 4
+
+Disk = Disk {id : ℤ, mount : Text}
+
+Pressure = Low Disk ⊎ Stable ⊎ Rested ℤ
+
+Measured = Measured {path : Text, pressure : Pressure, free : ℤ}
+
+Reading = Reading {started : ℤ, finished : ℤ}
+
+Shortage = Shortage {disk : Disk, reading : Reading, free : ℤ, stop_below : ℤ}
+
+Finding = Full {path : Text, free : ℤ} ⊎ Short Shortage ⊎ Recovered ℤ Reading
+
+Watch = Watch (Maybe ℤ)
+
+Request = Sent {run : Text, message : Text} ⊎ Read
+
+Cleanups = Cleanups {requests : Map ℤ Request, changed : Map ℤ ℤ}
+
+new_watch = Watch None
+
+no_cleanups = Cleanups maps.empty maps.empty
+
+pressure_of : ℤ × ℤ × Text → Pressure
+  free, id, mount  ↦ Low (Disk id mount)   when free < warn_below
+  free, id, _      ↦ Rested id             when free ≥ rearm_at
+  _, _, _          ↦ Stable
+
+line_for : Maybe ℤ × ℤ → ℤ
+  before, free ↦ larger exhausted (before ▷ (
+      None      ↦ smaller stop_line (larger 0 (free - margin));
+      Some line ↦ free ≥ stop_line ▷ (True ↦ stop_line; False ↦ line)))
+
+checked : Watch × List Measured × Reading → Watch × List Finding
+  Watch before, found, reading ↦ smallest_free found ▷ (
+      None       ↦ (Watch before, []);
+      Some least ↦ (
+          Watch (Some line),
+          least.free < line ▷ (
+              True  ↦ [Full least.path least.free];
+              False ↦ findings found reading line))
+          where line = line_for before least.free)
+
+smallest_free : List Measured → Maybe Measured
+  []            ↦ None
+  first ∷ rest  ↦ Some (fold rest first (least, one ↦ one.free < least.free ▷ (
+      True  ↦ one;
+      False ↦ least)))
+
+findings : List Measured × Reading × ℤ → List Finding
+  [], _, _                   ↦ []
+  one ∷ rest, reading, line  ↦ one.pressure ▷ (
+      Low disk  ↦ Short (Shortage disk reading one.free line) ∷ findings rest reading line;
+      Rested id ↦ Recovered id reading ∷ findings rest reading line;
+      Stable    ↦ findings rest reading line)
+
+is_outdated : Cleanups × ℤ × Reading → Bool
+  cleanups, id, reading ↦ maps.find cleanups.changed id ▷ (
+      Some changed ↦ reading.started < changed;
+      None         ↦ False)
+
+needs_agent : Cleanups × Shortage × (Text → Bool) → Bool
+  cleanups, shortage, is_live ↦ ¬ is_outdated cleanups shortage.disk.id shortage.reading
+      ∧ (maps.find cleanups.requests shortage.disk.id ▷ (
+          None              ↦ True;
+          Some (Sent run _) ↦ ¬ is_live run;
+          Some Read         ↦ False))
+
+asked_of : Cleanups × Shortage × Text × Text → Cleanups
+  cleanups, shortage, run, message ↦ Cleanups {
+      requests = maps.put cleanups.requests shortage.disk.id (Sent run message),
+      changed = maps.put cleanups.changed shortage.disk.id shortage.reading.finished}
+
+read_by : Cleanups × Text → Cleanups
+  cleanups, accepted ↦ cleanups {
+      requests = maps.mapped cleanups.requests (_, request ↦ request ▷ (
+          Sent run message ↦ message = accepted ▷ (True ↦ Read; False ↦ Sent run message);
+          Read             ↦ Read))}
+
+recovered : Cleanups × ℤ × Reading → Cleanups
+  cleanups, id, reading  ↦ cleanups   when is_outdated cleanups id reading
+  cleanups, id, reading  ↦ Cleanups {
+      requests = maps.drop cleanups.requests id,
+      changed = maps.put cleanups.changed id reading.finished}
+
+steer : Shortage × ℤ → Text
+  shortage, running ↦ "<artisan_editor>\nAn Artisan Editor watchdog has interjected in your thread and "
+      ⧺ chosen_among running ⧺ ". Resolve the following task:\n\n" ⧺ shortage.disk.mount
+      ⧺ " has less than " ⧺ sized warn_below ⧺ " left (" ⧺ sized shortage.free ⧺ " free). Below "
+      ⧺ sized shortage.stop_below
+      ⧺ ", Artisan Editor automatically stops every thread using it. Free up storage by deleting build outputs, caches and dependency folders that can be recreated. First check that no running process or other thread is using them, and keep the ones your own project needs right now. Remove a worktree only if it's clean, its branch is merged and nothing is using it. Never delete source, uncommitted or unmerged work, or data directories. If you're unsure about something, leave it and say so.\n\nDo this yourself without handing it to other agents. Continue your original request once finished.\n</artisan_editor>"
+
+chosen_among : ℤ → Text
+  running  ↦ "picked you as the only recipient among " ⧺ decimal running ⧺ " running threads"
+      when running > 1
+  _        ↦ "picked you because yours is the only running thread"
+
+stopped_words : Text × ℤ → Text
+  path, free ↦ "Stopped: only " ⧺ sized free ⧺ " free on " ⧺ path
+      ⧺ ". Free space, then send a message to carry on."
+
+sized : ℤ → Text
+  size  ↦ decimal (size / gib) ⧺ " GiB"   when size mod gib = 0
+  size  ↦ decimal (tenths / 10) ⧺ "." ⧺ decimal (tenths mod 10) ⧺ " GiB"
+      where tenths = rounded_tenths size
+
+rounded_tenths : ℤ → ℤ
+  size ↦ 2 * rest > gib ∨ 2 * rest = gib ∧ whole mod 2 = 1 ▷ (True ↦ whole + 1; False ↦ whole)
+      where whole = size * 10 / gib,
+            rest  = size * 10 mod gib
+
+ports Measuring = free_space, file_facts, link_target, working_folder, steady_time
+
+measured : List Text → Task (List Measured × Reading) needs Measuring
+  paths ⇒
+    started  ← () @ steady_time
+    found    ← each_measured paths
+    finished ← () @ steady_time
+    ! (found, Reading (started / 1000000) (finished / 1000000))
+
+each_measured : List Text → Task (List Measured) needs Measuring
+  []            ⇒ ! []
+  path ∷ paths  ⇒
+    one   ← one_measured path ▷ (found ↦ [found]; ✗ _ ↦ [])
+    later ← each_measured paths
+    ! one ⧺ later
+
+one_measured : Text → Task Measured ✗ FileError needs Measuring
+  path ⇒
+    free  ← path @ free_space
+    whole ← real_path path
+    facts ← whole @ file_facts
+    mount ← mount_of whole facts.device
+    ! Measured path (pressure_of free facts.device mount) free
+
+mount_of : Text × ℤ → Task Text needs file_facts
+  path, device ⇒
+    above        = folder_of path
+    device_above ← above @ file_facts ▷ (facts ↦ Some facts.device; ✗ _ ↦ None)
+    ⇒ above ≠ path ∧ device_above = Some device ▷ (
+        True  ↦ mount_of above device;
+        False ↦ answer path)
+
+test sized from "crates/forge-runs/tests/disk/guard.rs"
+  8053063680  ↦ "7.5 GiB"
+  2147483648  ↦ "2 GiB"
+
+law checked
+  ∀ free : ℤ. (checked new_watch [Measured "p" Stable free] (Reading 0 0)) ▷ (_, found ↦
+      found = (free < exhausted ▷ (True ↦ [Full "p" free]; False ↦ [])))   when free ≥ 0
+  ∀ first, second : 0‥20.
+      (checked new_watch [at first] (Reading 0 0)) ▷ (watch, _ ↦
+      checked watch [at second] (Reading 0 0) ▷ (_, found ↦
+      found = (second < line_then first second ▷ (
+          True  ↦ [Full "p" (second * gib)];
+          False ↦ []))))   when first ≥ 2
+
+at : ℤ → Measured
+  size ↦ Measured "p" Stable (size * gib)
+
+line_then : ℤ × ℤ → ℤ
+  first, second ↦ second ≥ 3 ▷ (True ↦ 3; False ↦ smaller 3 (first - 1))

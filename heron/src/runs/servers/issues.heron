@@ -1,0 +1,68 @@
+gives AuthStatus ⊎, statuses_from, statuses_json, configured_issues, merged_issues, notice_id
+
+use std/data/list (any, find_first, flat_map, sorted, try_map)
+use std/format/json (Json)
+use api/failure (Failure, internal)
+use item (ServerIssue, ServerOrigin, ServerProblem)
+
+AuthStatus = SignedIn ⊎ WantsSignIn ⊎ WantsToken
+
+statuses_from : Maybe Json → List (Text × AuthStatus) ✗ Failure
+  None                ↦ []
+  Some (Obj entries)  ↦ try_map entries (name, value ↦ (name, status_from value))
+  Some _              ✗ internal "decode Forge's mcp_auth setting: it is not an object"
+
+status_from : Json → AuthStatus ✗ Failure
+  Str "signed_in"      ↦ SignedIn
+  Str "needs_sign_in"  ↦ WantsSignIn
+  Str "needs_token"    ↦ WantsToken
+  _                    ✗ internal "decode Forge's mcp_auth setting: a state is unknown"
+
+statuses_json : List (Text × AuthStatus) → Json
+  statuses ↦ Obj (map statuses (name, status ↦ (
+      name,
+      Str (status ▷ (
+          SignedIn    ↦ "signed_in";
+          WantsSignIn ↦ "needs_sign_in";
+          WantsToken  ↦ "needs_token")))))
+
+configured_issues : List Text × List Text × List (Text × AuthStatus) → List ServerIssue
+  servers, answering, statuses ↦ flat_map servers (name ↦ problem_of name answering statuses ▷ (
+      Some problem ↦ [ServerIssue {name, origin = ArtisanServer, problem}];
+      None         ↦ []))
+
+problem_of : Text × List Text × List (Text × AuthStatus) → Maybe ServerProblem
+  name, answering, statuses ↦ find_first statuses (known, _ ↦ known = name) ▷ (
+      Some (_, WantsSignIn) ↦ Some NeedsSignIn;
+      Some (_, WantsToken)  ↦ Some NeedsToken;
+      _                     ↦ any answering (one ↦ one = name) ▷ (
+          True  ↦ None;
+          False ↦ Some NoAnswer))
+
+merged_issues : List ServerIssue × List ServerIssue → List ServerIssue
+  reported, configured ↦ configured
+      ⧺ keep reported (issue ↦
+          ¬ any configured (known ↦ known.origin = issue.origin ∧ known.name = issue.name))
+
+notice_id : Text × List ServerIssue → Text
+  thread, issues ↦ "mcp-servers:" ⧺ thread ⧺ ":" ⧺ join (sorted (map issues issue_key)) ","
+
+issue_key : ServerIssue → Text
+  issue ↦ (issue.origin ▷ (
+          ArtisanServer   ↦ "Artisan";
+          EngineServer    ↦ "Engine";
+          ConnectorServer ↦ "Connector")) ⧺ ":"
+      ⧺ (issue.problem ▷ (
+          NeedsSignIn ↦ "NeedsSignIn";
+          NeedsToken  ↦ "NeedsToken";
+          NotStarted  ↦ "Failed";
+          NoAnswer    ↦ "NoAnswer")) ⧺ ":" ⧺ issue.name
+
+law merged_issues
+  ∀ reported, configured : List ServerIssue. merged_issues (merged_issues reported configured)
+          configured
+      = merged_issues reported configured   when configured ≠ []
+
+test notice_id from "crates/forge-runs/src/mcp_issues.rs"
+  ("t", [ServerIssue "b" ArtisanServer NoAnswer, ServerIssue "a" ArtisanServer NeedsSignIn]) ↦
+      "mcp-servers:t:Artisan:NeedsSignIn:a,Artisan:NoAnswer:b"

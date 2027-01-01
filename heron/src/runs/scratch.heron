@@ -1,0 +1,193 @@
+gives Foldering, scratch_id, scratch_root, folder_key, scratch_ready, thread_folder,
+    scratch_removed, day_of
+
+use std/data/list (find_first, flat_map, last, take)
+use std/encoding/hex (to_hex)
+use std/hash/sha256 (digest)
+use std/id/uuid (read_uuid, show_uuid)
+use std/system/file (Kind, file_facts, folder_entries, make_folder, make_folders)
+use std/system/path (folder_of)
+use std/text/text (
+    characters, drop, ends_with, from_characters, is_digit, is_letter, lower, pad_start, replace,
+    split, starts_with)
+use std/time/calendar (day_at)
+use api/failure (Failure, internal)
+use api/thread (Project, Thread)
+use files/tree (Clearing, cleared)
+use trouble (reason)
+
+ports Foldering = make_folder, file_facts, folder_entries
+
+scratch_id = "scratch"
+
+most_words = 4
+
+most_word_bytes = 48
+
+legacy_length = 12
+
+scratch_root : Text → Text
+  data ↦ data ⧺ "/scratch"
+
+Key = Canonical {key : Text, legacy : Text} ⊎ Hashed Text
+
+key_of : Text → Key
+  id ↦ read_uuid id ▷ (
+      parsed ↦ show_uuid parsed = id ▷ (
+          True  ↦ Canonical {key = plain, legacy = drop plain (scalars plain - legacy_length)}
+              where plain = replace id "-" "";
+          False ↦ hashed id);
+      ✗ _    ↦ hashed id)
+
+hashed : Text → Key
+  id ↦ Hashed ("x" ⧺ to_hex (part (digest (bytes id)) 0 16))
+
+current : Key → Text
+  Canonical key _  ↦ key
+  Hashed key       ↦ key
+
+folder_key : Text → Text
+  thread ↦ current (key_of thread)
+
+day_of : ℤ → Text
+  at ↦ padded day.year 4 ⧺ "-" ⧺ padded day.month 2 ⧺ "-" ⧺ padded day.day 2
+      where day = day_at (at / 86400000)
+
+padded : ℤ × ℤ → Text
+  n, size ↦ pad_start (decimal n) size '0'
+
+folder_words : Text → Text
+  title ↦ trimmed_dashes
+      (lossy_start
+          (join
+              (take
+                  (keep (split (from_characters (map (characters title) word_char)) " ") (word ↦
+                      word ≠ ""))
+                  most_words)
+              "-"))
+
+word_char : Char → Char
+  c ↦ is_digit c ∨ is_letter c ▷ (True ↦ c; False ↦ ' ')
+
+lossy_start : Text → Text
+  words ↦ text_of_bytes (part b 0 (#b > most_word_bytes ▷ (True ↦ most_word_bytes; False ↦ #b))) ▷ (
+      Some kept ↦ lower kept;
+      None      ↦ "")
+      where b = bytes words
+
+trimmed_dashes : Text → Text
+  shrinks name ↦ #(bytes name)
+  name  ↦ ends_with name "-" ▷ (
+      True  ↦ trimmed_dashes (lossy_part name (#(bytes name) - 1));
+      False ↦ name)
+
+lossy_part : Text × ℤ → Text
+  name, size ↦ text_of_bytes (part (bytes name) 0 size) ▷ (Some kept ↦ kept; None ↦ "")
+
+folder_name : Thread → Text
+  thread ↦ join
+      (keep
+          [
+              day_of thread.created_at,
+              thread.title ▷ (Some title ↦ folder_words title; None ↦ ""),
+              folder_key thread.id]
+          (step ↦ step ≠ ""))
+      "-"
+
+existing : Thread × List (Text × Kind) → Maybe Text
+  thread, entries ↦ find_first folders (name ↦ ends_with name ("-" ⧺ current key)) ▷ (
+      Some name ↦ Some name;
+      None      ↦ key ▷ (
+          Canonical _ legacy ↦ last
+              (keep folders (name ↦
+                  starts_with name (day_of thread.created_at) ∧ ends_with name ("-" ⧺ legacy)));
+          Hashed _           ↦ None))
+      where key     = key_of thread.id,
+            folders = flat_map entries (name, kind ↦ kind = Folder ▷ (True ↦ [name]; False ↦ []))
+
+thread_folder : Text × Thread × Maybe Project → Task Text ✗ Failure needs Foldering
+  _, thread, Some project   when thread.project_id ≠ scratch_id ⇒ ! project.path
+  _, thread, None
+      when thread.project_id ≠ scratch_id ⇒ ✗ internal
+          ("thread " ⧺ thread.id ⧺ " belongs to project " ⧺ thread.project_id
+              ⧺ ", which Forge doesn't have")
+  data, thread, _  ⇒
+    root  = scratch_root data
+    ← made root
+    found ← found_folder root thread
+    ⇒ found ▷ (Some name ↦ kept_folder (root ⧺ "/" ⧺ name); None ↦ new_folder root thread)
+
+kept_folder : Text → Task Text ✗ Failure
+  path ⇒ ! path
+
+new_folder : Text × Thread → Task Text ✗ Failure needs Foldering
+  root, thread ⇒
+    path = root ⧺ "/" ⧺ folder_name thread
+    ← made path
+    ! path
+
+made : Text → Task 𝟙 ✗ Failure needs make_folder, file_facts
+  path ⇒ ⇒ make_folders path ▷ (✗ why ✗ internal ("create " ⧺ path ⧺ ": " ⧺ reason why))
+
+found_folder : Text × Thread → Task (Maybe Text) ✗ Failure needs folder_entries
+  root, thread ⇒
+    entries ← root
+        @ folder_entries
+        ▷ (✗ why ✗ internal ("list the scratch folders in " ⧺ root ⧺ ": " ⧺ reason why))
+    ! existing thread entries
+
+scratch_removed : Text × Thread → Task 𝟙 ✗ Failure needs Foldering, Clearing
+  data, thread ⇒
+    root     = scratch_root data
+    is_there ← root @ file_facts ▷ (facts ↦ facts.kind = Folder; ✗ _ ↦ False)
+    found    ← is_there ▷ (True ↦ found_folder root thread; False ↦ nothing_found ())
+    ⇒ found ▷ (Some name ↦ folder_gone (root ⧺ "/" ⧺ name); None ↦ already_gone ())
+
+nothing_found : 𝟙 → Task (Maybe Text) ✗ Failure
+  () ⇒ ! None
+
+already_gone : 𝟙 → Task 𝟙 ✗ Failure
+  () ⇒ ! ()
+
+folder_gone : Text → Task 𝟙 ✗ Failure needs Clearing
+  path ⇒ ⇒ cleared path ▷ (✗ why ✗ internal ("remove " ⧺ path ⧺ ": " ⧺ reason why))
+
+scratch_ready : Text → Task Bool ✗ Failure needs Foldering
+  data ⇒
+    is_inside ← in_work_tree data
+    ⇒ is_inside ▷ (True ↦ not_ready (); False ↦ made_ready data)
+
+not_ready : 𝟙 → Task Bool ✗ Failure
+  () ⇒ ! False
+
+made_ready : Text → Task Bool ✗ Failure needs Foldering
+  data ⇒
+    ← made (scratch_root data)
+    ! True
+
+in_work_tree : Text → Task Bool ✗ Failure needs file_facts
+  shrinks path ↦ #(bytes path)
+  path  ⇒
+    is_tree ← path ⧺ "/.git" @ file_facts ▷ (_ ↦ True; ✗ _ ↦ False)
+    above   = folder_of path
+    ⇒ is_tree ∨ #(bytes above) ≥ #(bytes path) ▷ (
+        True  ↦ decided is_tree;
+        False ↦ in_work_tree above)
+
+decided : Bool → Task Bool ✗ Failure
+  is_tree ⇒ ! is_tree
+
+test folder_words from "crates/forge-runs/src/scratch.rs"
+  "Plan the trip"                      ↦ "plan-the-trip"
+  "  Fix: the (big) bug, now please!"  ↦ "fix-the-big-bug"
+  "Ærlig talt"                         ↦ "rlig-talt"
+  "—"                                  ↦ ""
+
+test folder_key from "crates/forge-runs/src/scratch.rs"
+  "0190a4c2-8f5e-7c3d-9a1b-2c3d4e5f6071"  ↦ "0190a4c28f5e7c3d9a1b2c3d4e5f6071"
+  "abc"  ↦ "xba7816bf8f01cfea414140de5dae2223"
+
+test day_of from "GNU date -u"
+  0              ↦ "1970-01-01"
+  1798761600000  ↦ "2027-01-01"
+  951782400000   ↦ "2000-02-29"

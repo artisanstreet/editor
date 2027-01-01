@@ -1,0 +1,572 @@
+gives Signing, Mcp ⊎, Started ⊎, new_mcp, servers_configured, issues_for, sign_in_started,
+    sign_in_finished, sign_in_cancelled, signed_out, servers_mutated, sign_ins_checked, with_tokens
+
+use std/data/list (any, find_first, sorted_by)
+use std/data/map as maps
+use std/data/map (Map)
+use std/format/json (Json, member)
+use std/system/clock (steady_time)
+use std/system/entropy
+use std/text/text (lower)
+use sqlite (DbError, SQLite)
+use api/failure (Failure, bad_request, conflicting, internal, not_found, within)
+use api/mcp_server (McpServer, Mutation, servers_from)
+use item (ServerIssue)
+use json as json
+use mcp/calling (Calling)
+use mcp/client (
+    Granting, Registered, TokenWrong, Tokens, authorize_url, client_in, client_json, exchanged,
+    explain_token, is_stale, new_proof, refreshed, registered, serves, tokens_in, tokens_json)
+use mcp/discovery (
+    CallbackIssuer, Discovery, Probe, checked_callback, discovery_in, discovery_json, probed)
+use runs/gate (Gate, entered, left, new_gate)
+use runs/servers/issues (AuthStatus, configured_issues, statuses_from, statuses_json)
+use runs/store (saved, looked_up, setting, settings_in, setting_kept)
+use store/extensions (
+    secret_found, secret_key, secret_set, server_secret_set, servers_changed, servers_key)
+use store/extensions as secrets
+use store/live/store (Reading, Store, Writing)
+use store/tx (Halt, Tx)
+use text/spacing (trimmed)
+use trouble (warned)
+
+ports Signing = Reading, Writing, Granting, entropy
+
+auth_key = "mcp_auth"
+
+flow_lasts = 10 * 60 * 1000
+
+Flow = Flow {
+    server : Text,
+    url : Text,
+    era : ℤ,
+    discovery : Discovery,
+    client : Registered,
+    verifier : Text,
+    authorize : Text,
+    started : ℤ}
+
+Flows = Flows {flows : Map Text Flow, eras : Map Text ℤ}
+
+Ask = Finding {server : Text, url : Text, redirect : Text, at : ℤ}
+    ⊎ Opening {state : Text, flow : Flow}
+    ⊎ Taking {state : Text, at : ℤ}
+    ⊎ Dropping Text
+    ⊎ Ending Text
+
+Told = Found {era : ℤ, flow : Maybe (Text × Flow)}
+
+Started = Started {authorize : Text, state : Text}
+
+Mcp = Mcp {store : Store, version : Text, flows : Service Ask Told, gate : Gate}
+
+Kept = Kept {url : Text, discovery : Discovery, client : Registered, tokens : Tokens}
+
+new_mcp : Store × Text → Task Mcp
+  store, version ⇒
+    flows ← start flowing
+    gate  ← new_gate ()
+    ! Mcp {store, version, flows, gate}
+
+flowing : Ask ⇝ Told
+  Flowing (Flows maps.empty maps.empty)
+  Flowing _     ? ⊣    ⇒ ⊣
+  Flowing flows ? ask  ! told  ⇒ Flowing next   where (next, told) = flowed flows ask
+
+era_of : Flows × Text → ℤ
+  flows, server ↦ maps.find flows.eras server ▷ (Some era ↦ era; None ↦ 0)
+
+is_alive : Flow × ℤ → Bool
+  flow, at ↦ at - flow.started < flow_lasts
+
+flowed : Flows × Ask → Flows × Told
+  flows, Finding server url redirect at  ↦ (living, Found era found)
+      where living = flows {flows = maps.kept flows.flows (_, flow ↦ is_alive flow at)},
+            era    = era_of flows server,
+            found  = find_first (maps.entries living.flows) (_, flow ↦
+                flow.server = server
+                    ∧ flow.url = url
+                    ∧ flow.era = era
+                    ∧ serves flow.client flow.discovery redirect)
+  flows, Opening state flow              ↦
+      (flows {flows = maps.put flows.flows state flow}, Found flow.era None)
+  flows, Taking state at                 ↦ maps.find flows.flows state ▷ (
+      Some flow ↦ (
+          flows {flows = maps.drop flows.flows state},
+          Found (era_of flows flow.server) (is_alive flow at ▷ (
+              True  ↦ Some (state, flow);
+              False ↦ None)));
+      None      ↦ (flows, Found 0 None))
+  flows, Dropping state                  ↦
+      (flows {flows = maps.drop flows.flows state}, Found 0 None)
+  flows, Ending server                   ↦ (
+      Flows {
+          flows = maps.kept flows.flows (_, flow ↦ flow.server ≠ server),
+          eras = maps.put flows.eras server era},
+      Found era None)
+      where era = era_of flows server + 1
+
+door_of : Text → Text
+  server ↦ "server:" ⧺ server
+
+writes_door = "writes"
+
+http_url : McpServer → Maybe Text
+  server ↦ server.url ▷ (
+      Some url ↦ trimmed url = "" ▷ (True ↦ None; False ↦ Some url);
+      None     ↦ None)
+
+has_authorization : McpServer → Bool
+  server ↦ any server.headers (name, _ ↦ lower name = "authorization")
+
+servers_in : Maybe Json → List McpServer ✗ Failure
+  Some value  ↦ servers_from value
+  None        ↦ []
+
+servers_configured : Store → Task (List McpServer) ✗ Failure needs Reading
+  store ⇒
+    found ← setting store servers_key
+    ! servers_in found
+
+statuses : Mcp → Task (List (Text × AuthStatus)) ✗ Failure needs Reading
+  mcp ⇒
+    found ← setting mcp.store auth_key
+    ! statuses_from found
+
+issues_for : Mcp × List Text × List Text → Task (List ServerIssue) needs Reading, warned
+  _, [], _                    ⇒ ! []
+  mcp, configured, answering  ⇒
+    known ← statuses mcp ▷ (found ↦ Known found; ✗ why ↦ Unknown why)
+    found ← known ▷ (
+        Known found ↦ answer found;
+        Unknown why ↦ none_known ("reading MCP sign-ins for the turn: " ⧺ why.words))
+    ! configured_issues configured answering found
+
+Statuses = Known (List (Text × AuthStatus)) ⊎ Unknown Failure
+
+none_known : Text → Task (List (Text × AuthStatus)) needs warned
+  why ⇒
+    ← why @ warned
+    ! []
+
+with_status : List (Text × AuthStatus) × Text × Maybe AuthStatus → List (Text × AuthStatus)
+  known, name, status ↦ sorted_by
+      (keep known (other, _ ↦ other ≠ name)
+          ⧺ (status ▷ (Some status ↦ [(name, status)]; None ↦ [])))
+      (a, b ↦ name_of a ≤ name_of b)
+
+name_of : Text × AuthStatus → Text
+  name, _ ↦ name
+
+recorded : Mcp × Text × Maybe AuthStatus → Task 𝟙 ✗ Failure needs Signing
+  mcp, name, status ⇒
+    ← entered mcp.gate writes_door
+    trouble ← rewritten mcp name status ▷ (_ ↦ None; ✗ why ↦ Some why)
+    ← left mcp.gate writes_door
+    ⇒ trouble ▷ (
+        None     ↦ fine ();
+        Some why ↦ declined (within ("record the sign-in state of MCP server " ⧺ name) why))
+
+rewritten : Mcp × Text × Maybe AuthStatus → Task ℤ ✗ Failure needs Signing
+  mcp, name, status ⇒
+    known ← statuses mcp
+    ⇒ setting_kept mcp.store auth_key (statuses_json (with_status known name status))
+
+fine : 𝟙 → Task 𝟙 ✗ Failure
+  () ⇒ ! ()
+
+declined : ∀ A. Failure → Task A ✗ Failure
+  why ⇒ ✗ why
+
+moment : 𝟙 → Task ℤ needs steady_time
+  () ⇒
+    at ← () @ steady_time
+    ! at / 1000000
+
+sign_in_started : Mcp × Text × Text → Task Started ✗ Failure needs Signing
+  mcp, name, redirect ⇒
+    servers ← servers_configured mcp.store
+    server  = find_first servers (server ↦ server.name = name) ▷ (
+        Some server ↦ server;
+        None        ✗ not_found ("There is no MCP server " ⧺ name ⧺ "."))
+    url     = http_url server ▷ (
+        Some url ↦ url;
+        None     ✗ bad_request (name ⧺ " runs as a program; only HTTP servers sign in."))
+    ← entered mcp.gate (door_of name)
+    ended   ← started_under mcp server url redirect ▷ (found ↦ Well found; ✗ why ↦ Ill why)
+    ← left mcp.gate (door_of name)
+    ⇒ came_of ended
+
+Outcome A = Well A ⊎ Ill Failure
+
+came_of : ∀ A. Outcome A → Task A ✗ Failure
+  Well found  ⇒ ! found
+  Ill why     ⇒ ✗ why
+
+started_under : Mcp × McpServer × Text × Text → Task Started ✗ Failure needs Signing
+  mcp, server, url, redirect ⇒
+    at              ← moment ()
+    Found era known ← Finding server.name url redirect at @ mcp.flows
+    ⇒ known ▷ (
+        Some (state, flow) ↦ begun (Started flow.authorize state);
+        None               ↦ started_anew mcp server url redirect era)
+
+begun : Started → Task Started ✗ Failure
+  started ⇒ ! started
+
+started_anew : Mcp × McpServer × Text × Text × ℤ → Task Started ✗ Failure needs Signing
+  mcp, server, url, redirect, era ⇒
+    found ← probed server.name url server.headers mcp.version
+        ▷ (✗ why ✗ conflicting ("Couldn't check how " ⧺ server.name ⧺ " signs in: " ⧺ why))
+    ⇒ found ▷ (
+        SignIn discovery ↦ started_with mcp server.name url redirect era discovery;
+        Open             ↦
+            not_started mcp server.name None (server.name ⧺ " answers without signing in.");
+        NeedsToken       ↦ not_started mcp server.name (Some WantsToken)
+            (server.name
+                ⧺ " doesn't offer OAuth sign-in; it needs a token in an Authorization header."))
+
+not_started : Mcp × Text × Maybe AuthStatus × Text → Task Started ✗ Failure needs Signing
+  mcp, name, status, why ⇒
+    ← recorded mcp name status
+    ✗ conflicting why
+
+started_with : Mcp × Text × Text × Text × ℤ × Discovery → Task Started ✗ Failure needs Signing
+  mcp, name, url, redirect, era, discovery ⇒
+    client    ← client_for mcp name url discovery redirect
+    proof     ← new_proof ()
+    authorize = authorize_url discovery client proof
+    at        ← moment ()
+    _         ← Opening proof.state (Flow {
+            server = name,
+            url,
+            era,
+            discovery,
+            client,
+            verifier = proof.verifier,
+            authorize,
+            started = at})
+        @ mcp.flows
+    ← recorded mcp name (Some WantsSignIn)
+    ! Started authorize proof.state
+
+secret_of : Mcp × Text × secrets.SecretKind → Task (Maybe Text) ✗ Failure needs Reading
+  mcp, name, kind ⇒ ⇒ looked_up mcp.store ("read the sign-in of MCP server " ⧺ name)
+      (secret_key kind name) secret_found
+
+secret_dropped : Mcp × Text × secrets.SecretKind → Task 𝟙 ✗ Failure needs Writing
+  mcp, name, kind ⇒
+      ⇒ saved mcp.store ("forget the sign-in of MCP server " ⧺ name) (secret_key kind name) dropping
+
+dropping : Tx × Text → Task (Tx × 𝟙) ✗ DbError ⊎ Halt needs SQLite
+  tx, key ⇒
+    tx ← secret_set tx key None
+    ! (tx, ())
+
+secret_kept : Mcp × Text × Text × secrets.SecretKind × Text → Task Bool ✗ Failure needs Writing
+  mcp, name, url, kind, value ⇒
+      ⇒ saved mcp.store ("save the sign-in of MCP server " ⧺ name) (name, url, kind, value) keeping
+
+keeping : Tx × (Text × Text × secrets.SecretKind × Text) → Task (Tx × Bool) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, (name, url, kind, value) ⇒ ⇒ server_secret_set tx name url kind value
+
+client_for : Mcp × Text × Text × Discovery × Text → Task Registered ✗ Failure needs Signing
+  mcp, name, url, discovery, redirect ⇒
+    stored ← secret_of mcp name secrets.Client
+    ⇒ client_stored stored ▷ (
+        Some client ↦ serves client discovery redirect ▷ (
+            True  ↦ settled_client client;
+            False ↦ client_made mcp name url discovery redirect);
+        None        ↦ client_made mcp name url discovery redirect)
+
+client_stored : Maybe Text → Maybe Registered
+  Some text  ↦ json.read text ▷ (value ↦ client_in value; ✗ _ ↦ None)
+  None       ↦ None
+
+settled_client : Registered → Task Registered ✗ Failure
+  client ⇒ ! client
+
+client_made : Mcp × Text × Text × Discovery × Text → Task Registered ✗ Failure needs Signing
+  mcp, name, url, discovery, redirect ⇒
+    client  ← registered name discovery redirect
+        ▷ (✗ why ✗ conflicting ("Couldn't register Artisan to sign in to " ⧺ name ⧺ ": " ⧺ why))
+    is_kept ← secret_kept mcp name url secrets.Client (json.written (client_json client))
+    ⇒ is_kept ▷ (True ↦ settled_client client; False ↦ declined (moved_away name))
+
+moved_away : Text → Failure
+  name ↦ conflicting (name ⧺ " was removed or changed while signing in; nothing was saved.")
+
+sign_in_finished : Mcp × Text × Text × CallbackIssuer → Task Text ✗ Failure needs Signing
+  mcp, state, grant, issuer ⇒
+    at            ← moment ()
+    Found _ found ← Taking state at @ mcp.flows
+    flow          = found ▷ (
+        Some (_, flow) ↦ flow;
+        None           ✗ bad_request "That sign-in expired or was cancelled; start it again.")
+    ← entered mcp.gate (door_of flow.server)
+    ended         ← finished_under mcp flow grant issuer ▷ (_ ↦ Well flow.server; ✗ why ↦ Ill why)
+    ← left mcp.gate (door_of flow.server)
+    ⇒ came_of ended
+
+finished_under : Mcp × Flow × Text × CallbackIssuer → Task 𝟙 ✗ Failure needs Signing
+  mcp, flow, grant, issuer ⇒
+    at          ← moment ()
+    Found era _ ← Finding flow.server flow.url "" at @ mcp.flows
+    _           = era = flow.era ▷ (
+        True  ↦ ();
+        False ✗ conflicting (flow.server ⧺ " was signed out while signing in; nothing was saved."))
+    _           = checked_callback flow.discovery flow.server issuer
+        ▷ (✗ why ✗
+            conflicting ("Couldn't trust the answer for signing in to " ⧺ flow.server ⧺ ": " ⧺ why))
+    tokens      ← exchanged flow.server flow.discovery flow.client grant flow.verifier
+        ▷ (✗ why ✗ conflicting ("Couldn't sign in to " ⧺ flow.server ⧺ ": " ⧺ explain_token why))
+    is_kept     ← tokens_kept mcp flow.server (Kept flow.url flow.discovery flow.client tokens)
+    ⇒ is_kept ▷ (
+        True  ↦ recorded mcp flow.server (Some SignedIn);
+        False ↦ declined (moved_away flow.server))
+
+sign_in_cancelled : Mcp × Text → Task 𝟙
+  mcp, state ⇒
+    _ ← Dropping state @ mcp.flows
+    ! ()
+
+kept_json : Kept → Json
+  kept ↦ Obj [
+      ("url", Str kept.url),
+      ("discovery", discovery_json kept.discovery),
+      ("client", client_json kept.client),
+      ("tokens", tokens_json kept.tokens)]
+
+kept_in : Text → Maybe Kept
+  text ↦ json.read text ▷ (value ↦ kept_from value; ✗ _ ↦ None)
+
+kept_from : Json → Maybe Kept
+  value ↦ (
+          json.text_at value "url",
+          part value "discovery" discovery_in,
+          part value "client" client_in,
+          part value "tokens" tokens_in)
+      ▷ (
+          Some url, Some discovery, Some client, Some tokens ↦
+              Some (Kept url discovery client tokens);
+          _ ↦ None)
+
+part : ∀ A. Json × Text × (Json → Maybe A) → Maybe A
+  value, name, read ↦ member value name ▷ (Some found ↦ read found; None ↦ None)
+
+tokens_kept : Mcp × Text × Kept → Task Bool ✗ Failure needs Writing
+  mcp, name, kept ⇒ ⇒ secret_kept mcp name kept.url secrets.Tokens (json.written (kept_json kept))
+
+signed_out : Mcp × Text → Task 𝟙 ✗ Failure needs Signing
+  mcp, name ⇒
+    ← entered mcp.gate (door_of name)
+    _     ← Ending name @ mcp.flows
+    ended ← tokens_forgotten mcp name ▷ (_ ↦ Well (); ✗ why ↦ Ill why)
+    ← left mcp.gate (door_of name)
+    ⇒ came_of ended
+
+tokens_forgotten : Mcp × Text → Task 𝟙 ✗ Failure needs Signing
+  mcp, name ⇒
+    ← secret_dropped mcp name secrets.Tokens
+    ⇒ recorded mcp name (Some WantsSignIn)
+
+servers_mutated : Mcp × List Mutation → Task (List McpServer) ✗ Failure needs Signing
+  mcp, mutations ⇒
+    changed ← saved mcp.store "change the MCP servers" mutations servers_changed
+    ← each_ended mcp changed.forgotten
+    ! changed.servers
+
+each_ended : Mcp × List Text → Task 𝟙
+  _, []              ⇒ ! ()
+  mcp, name ∷ later  ⇒
+    ← entered mcp.gate (door_of name)
+    _ ← Ending name @ mcp.flows
+    ← left mcp.gate (door_of name)
+    ⇒ each_ended mcp later
+
+kept_for : Mcp × Text × Text → Task (Maybe Kept) ✗ Failure needs Reading
+  mcp, name, url ⇒
+    stored ← secret_of mcp name secrets.Tokens
+    ! stored ▷ (
+        None      ↦ None;
+        Some text ↦ kept_in text ▷ (
+            Some kept ↦ kept.url = url ▷ (True ↦ Some kept; False ↦ None);
+            None      ✗ internal ("decode the tokens of MCP server " ⧺ name)))
+
+is_signed_in : Mcp × Text × Text → Task Bool needs Reading, warned
+  mcp, name, url ⇒
+    found ← kept_for mcp name url ▷ (Some _ ↦ Well True; None ↦ Well False; ✗ why ↦ Ill why)
+    ⇒ found ▷ (Well state ↦ answer state; Ill why ↦ not_signed_in name why)
+
+not_signed_in : Text × Failure → Task Bool needs warned
+  name, why ⇒
+    ← "reading saved MCP tokens of " ⧺ name ⧺ ": " ⧺ why.words @ warned
+    ! False
+
+sign_ins_checked : Mcp → Task 𝟙 needs Signing
+  mcp ⇒
+    trouble ← all_checked mcp ▷ (_ ↦ None; ✗ why ↦ Some why)
+    ⇒ trouble ▷ (Some why ↦ "checking MCP sign-ins: " ⧺ why.words @ warned; None ↦ answer ())
+
+Seen = Seen {name : Text, url : Text, probe : Probe}
+
+all_checked : Mcp → Task 𝟙 ✗ Failure needs Signing
+  mcp ⇒
+    servers ← servers_configured mcp.store
+    seen    ← each_probed mcp servers []
+    ← entered mcp.gate writes_door
+    ended   ← all_recorded mcp seen ▷ (_ ↦ Well (); ✗ why ↦ Ill why)
+    ← left mcp.gate writes_door
+    ⇒ came_of ended
+
+each_probed : Mcp × List McpServer × List Seen → Task (List Seen) needs Signing
+  _, [], seen                ⇒ ! seen
+  mcp, server ∷ later, seen  ⇒
+    found ← probed_if_open mcp server
+    ⇒ each_probed mcp later (found ▷ (Some one ↦ one ∷ seen; None ↦ seen))
+
+probed_if_open : Mcp × McpServer → Task (Maybe Seen) needs Signing
+  mcp, server ⇒
+    url   = server.is_disabled ∨ has_authorization server ▷ (True ↦ None; False ↦ http_url server)
+    is_in ← url ▷ (Some url ↦ is_signed_in mcp server.name url; None ↦ answer True)
+    ⇒ (url, is_in) ▷ ((Some url, False) ↦ probed_now mcp server url; _ ↦ answer None)
+
+probed_now : Mcp × McpServer × Text → Task (Maybe Seen) needs Calling
+  mcp, server, url ⇒ ⇒ probed server.name url server.headers mcp.version ▷ (
+      probe ↦ Some (Seen server.name url probe);
+      ✗ _   ↦ None)
+
+all_recorded : Mcp × List Seen → Task 𝟙 ✗ Failure needs Signing
+  mcp, seen ⇒
+    found   ← settings_in mcp.store [servers_key, auth_key]
+    servers = servers_in (value_in found servers_key)
+    before  = statuses_from (value_in found auth_key)
+    after   ← each_judged mcp servers seen
+        (keep before (name, _ ↦ any servers (server ↦ server.name = name)))
+    ⇒ after = before ▷ (True ↦ fine (); False ↦ all_kept mcp after)
+
+all_kept : Mcp × List (Text × AuthStatus) → Task 𝟙 ✗ Failure needs Writing
+  mcp, found ⇒
+    _ ← setting_kept mcp.store auth_key (statuses_json found)
+    ! ()
+
+value_in : List (Text × Json) × Text → Maybe Json
+  found, key ↦ find_first found (name, _ ↦ name = key) ▷ (Some (_, value) ↦ Some value; None ↦ None)
+
+each_judged : Mcp × List McpServer × List Seen × List (Text × AuthStatus)
+    → Task (List (Text × AuthStatus)) needs Reading, warned
+  _, [], _, known                   ⇒ ! known
+  mcp, server ∷ later, seen, known  ⇒
+    url   = server.is_disabled ∨ has_authorization server ▷ (True ↦ None; False ↦ http_url server)
+    is_in ← url ▷ (Some url ↦ is_signed_in mcp server.name url; None ↦ answer False)
+    ⇒ each_judged mcp later seen (server.is_disabled ▷ (
+        True  ↦ known;
+        False ↦ url ▷ (
+            None     ↦ with_status known server.name None;
+            Some url ↦ judged known server.name is_in
+                (find_first seen (one ↦ one.name = server.name ∧ one.url = url)))))
+
+judged : List (Text × AuthStatus) × Text × Bool × Maybe Seen → List (Text × AuthStatus)
+  known, name, True, _           ↦ with_status known name (Some SignedIn)
+  known, name, False, Some seen  ↦ with_status known name (seen.probe ▷ (
+      Open       ↦ None;
+      SignIn _   ↦ Some WantsSignIn;
+      NeedsToken ↦ Some WantsToken))
+  known, _, False, None          ↦ known
+
+with_tokens : Mcp × List McpServer → Task (List McpServer) needs Signing
+  _, []                ⇒ ! []
+  mcp, server ∷ later  ⇒
+    server ← with_token mcp server
+    others ← with_tokens mcp later
+    ! server ∷ others
+
+with_token : Mcp × McpServer → Task McpServer needs Signing
+  mcp, server ⇒
+    url   = has_authorization server ▷ (True ↦ None; False ↦ http_url server)
+    token ← url ▷ (Some url ↦ token_or_none mcp server.name url; None ↦ answer None)
+    ! token ▷ (
+        Some token ↦ server {
+            headers = sorted_by (("Authorization", "Bearer " ⧺ token) ∷ server.headers) (a, b ↦
+                header_name a ≤ header_name b)};
+        None       ↦ server)
+
+header_name : Text × Text → Text
+  name, _ ↦ name
+
+token_or_none : Mcp × Text × Text → Task (Maybe Text) needs Signing
+  mcp, name, url ⇒
+    found ← fresh_token mcp name url ▷ (token ↦ Well token; ✗ why ↦ Ill why)
+    ⇒ found ▷ (Well token ↦ answer token; Ill why ↦ tokenless name why.words)
+
+tokenless : Text × Text → Task (Maybe Text) needs warned
+  name, why ⇒
+    ← "MCP token of " ⧺ name ⧺ ": " ⧺ why @ warned
+    ! None
+
+fresh_token : Mcp × Text × Text → Task (Maybe Text) ✗ Failure needs Signing
+  mcp, name, url ⇒
+    kept ← kept_for mcp name url
+    at   ← () @ now
+    ⇒ kept ▷ (
+        None      ↦ no_token ();
+        Some kept ↦ is_stale kept.tokens at ▷ (
+            True  ↦ renewed_alone mcp name url;
+            False ↦ this_token kept.tokens.access))
+
+no_token : 𝟙 → Task (Maybe Text) ✗ Failure
+  () ⇒ ! None
+
+this_token : Text → Task (Maybe Text) ✗ Failure
+  token ⇒ ! Some token
+
+renewed_alone : Mcp × Text × Text → Task (Maybe Text) ✗ Failure needs Signing
+  mcp, name, url ⇒
+    ← entered mcp.gate (door_of name)
+    ended ← renewed mcp name url ▷ (token ↦ Well token; ✗ why ↦ Ill why)
+    ← left mcp.gate (door_of name)
+    ⇒ came_of ended
+
+renewed : Mcp × Text × Text → Task (Maybe Text) ✗ Failure needs Signing
+  mcp, name, url ⇒
+    kept ← kept_for mcp name url
+    at   ← () @ now
+    ⇒ kept ▷ (
+        None      ↦ no_token ();
+        Some kept ↦ (is_stale kept.tokens at, kept.tokens.refresh) ▷ (
+            (False, _)          ↦ this_token kept.tokens.access;
+            (True, None)        ↦ forgotten_token mcp name;
+            (True, Some secret) ↦ renewed_with mcp name kept secret))
+
+forgotten_token : Mcp × Text → Task (Maybe Text) ✗ Failure needs Signing
+  mcp, name ⇒
+    ← tokens_forgotten mcp name
+    ! None
+
+Renewal = Renewed Tokens ⊎ Refused TokenWrong
+
+renewed_with : Mcp × Text × Kept × Text → Task (Maybe Text) ✗ Failure needs Signing
+  mcp, name, kept, secret ⇒
+    found ← refreshed name kept.discovery kept.client secret ▷ (
+        tokens ↦ Renewed tokens;
+        ✗ why  ↦ Refused why)
+    ⇒ found ▷ (
+        Renewed tokens            ↦ tokens_replaced mcp name (kept {tokens});
+        Refused (Revoked _ drops) ↦ revoked_token mcp name drops;
+        Refused (NotGranted why)  ↦ old_token name kept why)
+
+tokens_replaced : Mcp × Text × Kept → Task (Maybe Text) ✗ Failure needs Writing
+  mcp, name, kept ⇒
+    is_kept ← tokens_kept mcp name kept
+    ! is_kept ▷ (True ↦ Some kept.tokens.access; False ↦ None)
+
+old_token : Text × Kept × Text → Task (Maybe Text) ✗ Failure needs warned
+  name, kept, why ⇒
+    ← "refreshing the MCP token of " ⧺ name ⧺ ": " ⧺ why @ warned
+    ! Some kept.tokens.access
+
+revoked_token : Mcp × Text × Bool → Task (Maybe Text) ✗ Failure needs Signing
+  mcp, name, drops_client ⇒
+    ← drops_client ▷ (True ↦ secret_dropped mcp name secrets.Client; False ↦ fine ())
+    ⇒ forgotten_token mcp name

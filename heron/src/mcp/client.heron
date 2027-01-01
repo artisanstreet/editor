@@ -28,7 +28,7 @@ Tokens = Tokens {access : Text, refresh : Maybe Text, expires_at : Maybe ℤ}
 
 Proof = Proof {verifier : Text, challenge : Text, state : Text}
 
-TokenWrong = Revoked Text ⊎ NotGranted Text
+TokenWrong = Revoked {why : Text, drops_client : Bool} ⊎ NotGranted Text
 
 client_document = "https://api.artisan.st/.well-known/mcp-client.json"
 
@@ -175,7 +175,8 @@ ungranted : Text × Discovery × Trouble → TokenWrong
   server, discovery, why ↦ revoked_by why ▷ (
       Some name ↦ Revoked
           ("authorization server " ⧺ shown (url_in discovery.issuer)
-              ⧺ " no longer accepts Artisan's sign-in to MCP server " ⧺ server ⧺ " (" ⧺ name ⧺ ")");
+              ⧺ " no longer accepts Artisan's sign-in to MCP server " ⧺ server ⧺ " (" ⧺ name ⧺ ")")
+          (name ≠ "InvalidGrant");
       None      ↦ NotGranted (asking server discovery ⧺ ": " ⧺ told why))
 
 revoked_by : Trouble → Maybe Text
@@ -222,7 +223,7 @@ ill_timed : Text × Text → Text
   giver, digits ↦ giver ⧺ " a token expiring in " ⧺ digits
 
 explain_token : TokenWrong → Text
-  Revoked why     ↦ why
+  Revoked why _   ↦ why
   NotGranted why  ↦ why
 
 is_stale : Tokens × ℤ → Bool
