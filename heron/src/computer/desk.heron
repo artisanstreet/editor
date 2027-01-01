@@ -1,0 +1,382 @@
+gives Desk ⊎, DeskWord ⊎, Errand ⊎, Desking, new_desk, desk_kept, errand_run, errand_dropped
+
+use std/data/list (any)
+use std/data/map as maps
+use std/data/map (Map)
+use std/number/integer (larger)
+use std/system/clock (steady_time)
+use computer/command as command
+use computer/driver (
+    Driver, Driving, agent_gone, asks_withdrawn, driver_kept, helper_ready, helper_released,
+    new_driver)
+use computer/openness (Entry, entry_for, is_installed, open_for_agents, refusal_for)
+use computer/pilot (Hand, Piloting)
+use computer/reply (DeskFailure, PeerAnswer)
+use computer/working/serving (Book, command_run, new_book, seat_cleared)
+use desktop/asking as asking
+use desktop/asking (admission_asked, ask_ended)
+use desktop/board (Board)
+use desktop/facts (Facts, Platform, Session, first_facts)
+use desktop/failure (EntryFailure)
+use desktop/hub as hub
+use desktop/hub (AgentWord)
+use desktop/link (Letter)
+
+ports Desking = Driving, Piloting
+
+Errand = Errand {
+    key : Text,
+    is_far : Bool,
+    thread : Text,
+    name : Text,
+    command : command.Command,
+    told : Mailbox PeerAnswer}
+
+DeskWord = Begin Errand
+         ⊎ Withdraw Text
+         ⊎ Finished {key : Text, book : Maybe Book, answer : PeerAnswer}
+         ⊎ Decided {thread : Text, outcome : asking.Outcome}
+         ⊎ FactsAre Facts
+
+Desk = Desk {
+    box : Mailbox DeskWord,
+    flips : Mailbox Bool,
+    platform : Platform,
+    hub : Mailbox hub.Job,
+    link : Mailbox Letter,
+    board : Board}
+
+Gate = Settled {account : Text, is_allowed : Bool}
+     ⊎ Asking {key : Text, account : Text, run : Running 𝟙}
+
+Seat = Seat {agent : ℤ, used : ℤ}
+
+Current = Current {errand : Errand, run : Running 𝟙}
+
+State = State {
+    desk : Desk,
+    driver : Driver,
+    facts : Facts,
+    book : Book,
+    seats : Map Text Seat,
+    gates : Map Text Gate,
+    held : List Errand,
+    line : List Errand,
+    current : Maybe Current,
+    sweep_at : ℤ}
+
+idle_ms = 600000
+
+sweep_ms = 60000
+
+approval_ms = 120000
+
+new_desk : Platform × Mailbox hub.Job × Mailbox Letter × Board → Task Desk
+  platform, hub, link, board ⇒
+    box   ← mailbox ()
+    flips ← mailbox ()
+    ! Desk {box, flips, platform, hub, link, board}
+
+errand_run : Desk × Errand → Task 𝟙
+  desk, errand ⇒ ⇒ post desk.box (Begin errand)
+
+errand_dropped : Desk × Text → Task 𝟙
+  desk, key ⇒ ⇒ post desk.box (Withdraw key)
+
+moment : 𝟙 → Task ℤ needs steady_time
+  () ⇒
+    at ← () @ steady_time
+    ! at / 1000000
+
+desk_kept : Desk → Task 𝟘 needs Desking
+  desk ⇒
+    driver ← new_driver ()
+    _      ← start (driver_kept driver desk.platform)
+    ⇒ serving (State {
+        desk,
+        driver,
+        facts = first_facts desk.platform,
+        book = new_book,
+        seats = maps.empty,
+        gates = maps.empty,
+        held = [],
+        line = [],
+        current = None,
+        sweep_at = 0})
+
+serving : State → Task 𝟘 needs Desking
+  state ⇒
+    arrived ← next_words state
+    state   ← each_word state arrived
+    state   ← swept state
+    ⇒ serving state
+
+next_words : State → Task (List DeskWord) needs Desking
+  state ⇒ ⇒ maps.size state.seats = 0 ▷ (
+      True  ↦ letters state.desk.box;
+      False ↦ words_until state.desk.box state.sweep_at)
+
+words_until : Mailbox DeskWord × ℤ → Task (List DeskWord) needs Desking
+  box, until ⇒
+    at ← moment ()
+    ⇒ letters_within box (larger 1 (until - at))
+
+each_word : State × List DeskWord → Task State needs Desking
+  state, []           ⇒ ! state
+  state, word ∷ rest  ⇒
+    state ← worded state word
+    ⇒ each_word state rest
+
+worded : State × DeskWord → Task State needs Desking
+  state, word ⇒ ⇒ word ▷ (
+      Begin errand             ↦ begun state errand;
+      Withdraw key             ↦ withdrawn state key;
+      Finished key book answer ↦ finished state key book answer;
+      Decided thread outcome   ↦ decided state thread outcome;
+      FactsAre facts           ↦ informed state facts)
+
+informed : State × Facts → Task State
+  state, facts ⇒
+    is_there = is_installed facts
+    ← is_there ≠ is_installed state.facts ▷ (
+        True  ↦ post state.desk.flips is_there;
+        False ↦ answer ())
+    ! state {
+        facts,
+        gates = facts.session = AtSignIn ▷ (
+            True  ↦ maps.kept state.gates (_, gate ↦ gate ▷ (Asking _ _ _ ↦ True; _ ↦ False));
+            False ↦ state.gates)}
+
+refused : State × Errand × DeskFailure → Task State
+  state, errand, why ⇒
+    ← post errand.told (Unmet why)
+    ! state
+
+begun : State × Errand → Task State needs Desking
+  state, errand ⇒ ⇒ open_for_agents state.facts ▷ (
+      Some why ↦ refused state errand why;
+      None     ↦ errand.is_far ▷ (True ↦ let_in state errand; False ↦ lined_up state errand))
+
+let_in : State × Errand → Task State needs Desking
+  state, errand ⇒ ⇒ entry_for state.facts ▷ (
+      Free            ↦ lined_up state errand;
+      NoOneThere      ↦ refused state errand NoDesktop;
+      AskedOf account ↦ at_gate state errand account)
+
+at_gate : State × Errand × Text → Task State needs Desking
+  state, errand, account ⇒ ⇒ maps.find state.gates errand.thread ▷ (
+      Some (Asking _ _ _)                ↦ answer (state {held = state.held ⧺ [errand]});
+      Some (Settled approver is_allowed) ↦ (approver = account, is_allowed) ▷ (
+          (True, True)  ↦ lined_up state errand;
+          (True, False) ↦ refused state errand SaidNo;
+          _             ↦ someone_asked state errand account);
+      None                               ↦ someone_asked state errand account)
+
+someone_asked : State × Errand × Text → Task State needs Desking
+  state, errand, account ⇒
+    run ← start (admission_awaited state.desk errand)
+    ! state {
+        held = state.held ⧺ [errand],
+        gates = maps.put state.gates errand.thread (Asking {key = errand.key, account, run})}
+
+admission_awaited : Desk × Errand → Task 𝟙 needs Desking
+  desk, errand ⇒
+    box     ← mailbox ()
+    asked   ← start (admission_heard desk errand box)
+    heard   ← letters_within box approval_ms
+    ← stop asked
+    outcome ← heard ▷ (outcome ∷ _ ↦ answer outcome; [] ↦ nobody_answered desk errand.key)
+    ⇒ post desk.box (Decided {thread = errand.thread, outcome})
+
+admission_heard : Desk × Errand × Mailbox asking.Outcome → Task 𝟙
+  desk, errand, box ⇒
+    outcome ← admission_asked desk.link errand.name errand.key
+    ⇒ post box outcome
+
+nobody_answered : Desk × Text → Task asking.Outcome
+  desk, key ⇒
+    ← ask_ended desk.link key
+    ! asking.Turned ApprovalExpired
+
+decided : State × Text × asking.Outcome → Task State needs Desking
+  state, thread, outcome ⇒ ⇒ maps.find state.gates thread ▷ (
+      Some (Asking key account _) ↦ settled state thread key account outcome;
+      _                           ↦ answer state)
+
+settled : State × Text × Text × Text × asking.Outcome → Task State needs Desking
+  state, thread, key, account, outcome ⇒
+    refusal = refusal_for outcome
+    gates   = refusal ▷ (
+        None        ↦ maps.put state.gates thread (Settled {account, is_allowed = True});
+        Some SaidNo ↦ maps.put state.gates thread (Settled {account, is_allowed = False});
+        Some _      ↦ maps.drop state.gates thread)
+    waiting = keep state.held (errand ↦ errand.thread = thread)
+    state   = state {gates, held = keep state.held (errand ↦ errand.thread ≠ thread)}
+    ⇒ each_settled state waiting key refusal
+
+each_settled : State × List Errand × Text × Maybe DeskFailure → Task State needs Desking
+  state, [], _, _                     ⇒ ! state
+  state, errand ∷ rest, key, refusal  ⇒
+    state ← (errand.key = key, refusal) ▷ (
+        (True, Some why) ↦ refused state errand why;
+        (True, None)     ↦ lined_up state errand;
+        _                ↦ let_in state errand)
+    ⇒ each_settled state rest key refusal
+
+lined_up : State × Errand → Task State needs Desking
+  state, errand ⇒ ⇒ moved_on (state {line = state.line ⧺ [errand]})
+
+moved_on : State → Task State needs Desking
+  state ⇒ ⇒ (state.current, state.line) ▷ (
+      (None, errand ∷ rest) ↦ carried (state {line = rest}) errand;
+      _                     ↦ answer state)
+
+carried : State × Errand → Task State needs Desking
+  state, errand ⇒
+    (state, agent) ← seated state errand
+    desk           = state.desk
+    hand           = Hand {
+        platform = desk.platform,
+        driver = state.driver,
+        hub = desk.hub,
+        link = desk.link,
+        board = desk.board,
+        agent,
+        thread = errand.thread}
+    run            ← start (errand_done desk hand state.book errand)
+    ! state {current = Some (Current {errand, run})}
+
+seated : State × Errand → Task (State × ℤ) needs Desking
+  state, errand ⇒
+    at    ← moment ()
+    agent ← maps.find state.seats errand.thread ▷ (
+        Some seat ↦ answer seat.agent;
+        None      ↦ agent_joined state.desk errand)
+    ! (
+        state {
+            seats = maps.put state.seats errand.thread (Seat {agent, used = at}),
+            sweep_at = maps.size state.seats = 0 ▷ (True ↦ at + sweep_ms; False ↦ state.sweep_at)},
+        agent)
+
+agent_joined : Desk × Errand → Task ℤ
+  desk, errand ⇒
+    told ← mailbox ()
+    ← post desk.hub (hub.Acts (Joins {name = errand.name, thread = errand.thread, told}))
+    ids  ← letters told
+    ! ids ▷ (id ∷ _ ↦ id; [] ↦ 0)
+
+Done = Done {book : Maybe Book, answer : PeerAnswer}
+
+errand_done : Desk × Hand × Book × Errand → Task 𝟙 needs Desking
+  desk, hand, book, errand ⇒
+    work ← start (errand_tried hand book errand.command)
+    done ← wait work ▷ (✗ Fault why ↦ Done {book = None, answer = Unmet (Turned why)})
+    ⇒ post desk.box (Finished {key = errand.key, book = done.book, answer = done.answer})
+
+errand_tried : Hand × Book × command.Command → Task Done needs Desking
+  hand, book, command ⇒
+    trouble ← helper_ready hand.driver ▷ (_ ↦ None; ✗ why ↦ Some why)
+    ⇒ trouble ▷ (
+        Some cause ↦ answer (Done {book = None, answer = Unmet (Unavailable cause)});
+        None       ↦ command_done hand book command)
+
+command_done : Hand × Book × command.Command → Task Done needs Desking
+  hand, book, command ⇒
+    ⇒ command_run hand book command ▷ (
+        (book, reply) ↦ Done {book = Some book, answer = Answered reply};
+        ✗ why         ↦ Done {book = None, answer = Unmet why})
+
+agent_rested : State × Text → Task State needs Desking
+  state, thread ⇒ ⇒ maps.find state.seats thread ▷ (
+      Some seat ↦ let_go state thread seat.agent;
+      None      ↦ answer state)
+
+let_go : State × Text × ℤ → Task State needs Desking
+  state, thread, agent ⇒
+    at ← moment ()
+    ← post state.desk.hub (hub.Acts LooksAway)
+    ← post state.desk.hub (hub.Acts (LetsGo agent))
+    ! state {seats = maps.put state.seats thread (Seat {agent, used = at})}
+
+finished : State × Text × Maybe Book × PeerAnswer → Task State needs Desking
+  state, key, book, answer ⇒ ⇒ state.current ▷ (
+      Some current ↦ current.errand.key = key ▷ (
+          True  ↦ concluded state current.errand book answer;
+          False ↦ untouched state);
+      None         ↦ untouched state)
+
+untouched : State → Task State
+  state ⇒ ! state
+
+concluded : State × Errand × Maybe Book × PeerAnswer → Task State needs Desking
+  state, errand, book, answer ⇒
+    state ← agent_rested state errand.thread
+    ← post errand.told answer
+    ⇒ moved_on (state {current = None, book = book ▷ (Some book ↦ book; None ↦ state.book)})
+
+withdrawn : State × Text → Task State needs Desking
+  state, key ⇒ ⇒ state.current ▷ (
+      Some current ↦ current.errand.key = key ▷ (
+          True  ↦ cut_off state current;
+          False ↦ unlisted state key);
+      None         ↦ unlisted state key)
+
+cut_off : State × Current → Task State needs Desking
+  state, current ⇒
+    ← stop current.run
+    ← asks_withdrawn state.driver
+    state ← agent_rested state current.errand.thread
+    ⇒ moved_on (state {current = None})
+
+unlisted : State × Text → Task State needs Desking
+  state, key ⇒
+    state = state {
+        line = keep state.line (errand ↦ errand.key ≠ key),
+        held = keep state.held (errand ↦ errand.key ≠ key)}
+    ⇒ asker_of state key ▷ (
+        Some (thread, run) ↦ question_dropped state thread key run;
+        None               ↦ answer state)
+
+asker_of : State × Text → Maybe (Text × Running 𝟙)
+  state, key ↦ find_asker (maps.entries state.gates) key
+
+find_asker : List (Text × Gate) × Text → Maybe (Text × Running 𝟙)
+  [], _          ↦ None
+  (thread, Asking asker _ run) ∷ rest, key  ↦ asker = key ▷ (
+      True  ↦ Some (thread, run);
+      False ↦ find_asker rest key)
+  _ ∷ rest, key  ↦ find_asker rest key
+
+question_dropped : State × Text × Text × Running 𝟙 → Task State needs Desking
+  state, thread, key, run ⇒
+    ← stop run
+    ← ask_ended state.desk.link key
+    waiting = keep state.held (errand ↦ errand.thread = thread)
+    ⇒ each_settled
+        (state {
+            gates = maps.drop state.gates thread,
+            held = keep state.held (errand ↦ errand.thread ≠ thread)})
+        waiting "" None
+
+swept : State → Task State needs Desking
+  state ⇒
+    at ← moment ()
+    ⇒ maps.size state.seats > 0 ∧ at ≥ state.sweep_at ▷ (
+        True  ↦ idle_left (state {sweep_at = at + sweep_ms})
+            (keep (maps.entries state.seats) (thread, seat ↦
+                at - seat.used ≥ idle_ms ∧ ¬ is_busy state thread));
+        False ↦ answer state)
+
+is_busy : State × Text → Bool
+  state, thread ↦ any state.line (errand ↦ errand.thread = thread)
+      ∨ (state.current ▷ (Some current ↦ current.errand.thread = thread; None ↦ False))
+
+idle_left : State × List (Text × Seat) → Task State needs Desking
+  state, [] ⇒
+    ← maps.size state.seats = 0 ▷ (True ↦ helper_released state.driver; False ↦ answer ())
+    ! state
+  state, (thread, seat) ∷ rest ⇒
+    ← agent_gone state.driver thread
+    ← post state.desk.hub (hub.Acts (Leaves seat.agent))
+    ⇒ idle_left
+        (state {seats = maps.drop state.seats thread, book = seat_cleared state.book thread}) rest

@@ -1,0 +1,78 @@
+gives Press ⊎, delivered, pressed, pressed_at, reread, mishap, prompt_words, changed_words
+
+use computer/act (Act, Aim, Next, Outcome, Snag)
+use computer/apps (Window)
+use computer/command (Button, Spot)
+use computer/manual (by_hand)
+use computer/pilot (Hand, Job, Piloting, Tried, performed, snag_failure)
+use computer/protected (Protection, kept_for_user)
+use computer/reply (failure_words)
+use computer/report (Ground)
+use computer/sight (Sitting, read_once)
+use computer/view (aim_for, target_for)
+
+Press = Pressed Ground ⊎ Lapsed ⊎ Barred Text
+
+changed_words = "The window changed. Look at it again."
+
+prompt_words = kept_for_user Prompt
+
+mishap : Snag → Text
+  snag ↦ failure_words (snag_failure snag)
+
+delivered : Hand × Sitting × Window × Act × Ground × Next → Task (Sitting × Tried) needs Piloting
+  hand, sitting, window, act, after, next ⇒
+    (front, tried) ← performed hand sitting.front (Do {
+        target = target_for sitting.view window,
+        act,
+        after,
+        next})
+    sitting        = sitting {front}
+    ⇒ tried ▷ (
+        Did ground effect ByHand ↦ beyond_app act ▷ (
+            Some outcome ↦ answer (sitting, Did ground effect outcome);
+            None         ↦ by_hand hand sitting window act);
+        _                        ↦ answer (sitting, tried))
+
+beyond_app : Act → Maybe Outcome
+  Menu path  ↦ Some
+      (NoSuchMenu
+          ("This window shows no menu called " ⧺ (path ▷ (name ∷ _ ↦ name; [] ↦ ""))
+              ⧺ ". Look at it for its menus."))
+  Set _ _    ↦ Some (NoDirectWay "This element can't be set to a value.")
+  _          ↦ None
+
+pressed_at : Hand × Sitting × Window × Aim × Next → Task (Sitting × Press) needs Piloting
+  hand, sitting, window, aim, next ⇒
+    (sitting, tried) ← delivered hand sitting window (Click aim Left 1) Background next
+    ! (sitting, press_of tried)
+
+press_of : Tried → Press
+  Missed snag                ↦ Barred (mishap snag)
+  Did ground _ (Given _ _)   ↦ Pressed ground
+  Did _ _ Stale              ↦ Lapsed
+  Did _ _ Protected          ↦ Barred prompt_words
+  Did _ _ (NoSuchMenu why)   ↦ Barred why
+  Did _ _ (NoDirectWay why)  ↦ Barred why
+  Did _ _ (Denied why)       ↦ Barred why
+  _                          ↦ Barred changed_words
+
+pressed : Hand × Sitting × Window × ℤ × Next → Task (Sitting × Press) needs Piloting
+  hand, sitting, window, id, next ⇒
+    aim = aim_for sitting.view (OnRef id) ▷ (aim ↦ Aimed aim; ✗ why ↦ Unaimed (failure_words why))
+    ⇒ aim ▷ (
+        Unaimed why ↦ answer (sitting, Barred why);
+        Aimed aim   ↦ pressed_surely hand sitting window aim next)
+
+Aiming = Aimed Aim ⊎ Unaimed Text
+
+pressed_surely : Hand × Sitting × Window × Aim × Next → Task (Sitting × Press) needs Piloting
+  hand, sitting, window, aim, next ⇒
+    (sitting, press) ← pressed_at hand sitting window aim next
+    ! (sitting, press ▷ (Lapsed ↦ Barred changed_words; _ ↦ press))
+
+reread : Hand × Sitting × Window × Bool → Task (Sitting × Maybe Text) needs Piloting
+  hand, sitting, window, has_picture ⇒
+    ⇒ read_once hand sitting.view window has_picture ▷ (
+        (view, _) ↦ (sitting {view}, None);
+        ✗ why     ↦ (sitting, Some (failure_words why)))

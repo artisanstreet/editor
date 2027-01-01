@@ -1,0 +1,209 @@
+gives by_hand, announced, copied, copy_made
+
+use computer/act (Act, Aim, Outcome, Snag, Whereabouts, aimed_at, nothing_given, with_aim)
+use computer/apps (Window, place_of_window, prompts_user)
+use computer/command (Spot)
+use computer/hands as hands
+use computer/hands (Beat, beats_for, displays_from, pasted, reach_words)
+use computer/outline (holder, is_terminal)
+use computer/pilot (FaceFailure, Hand, Piloting, Tried, faced)
+use computer/reply (DeskFailure, failure_words)
+use computer/report as report
+use computer/sight (Sitting, read_once, records_now)
+use computer/space (Area)
+use computer/view (View, aim_for, target_for)
+use desktop/asking (clipped)
+use desktop/board (facts_now)
+use desktop/clip (Item, most_text)
+use desktop/control (InputFailure)
+use desktop/event as event
+use desktop/facts (Facts)
+use desktop/failure (ClipboardFailure, clipboard_words)
+use desktop/hub as hub
+use desktop/hub (AgentWord)
+
+Slip = OfSnag Snag ⊎ OfPrompt ⊎ OfWords Text ⊎ OfLetters
+
+paste_ms = 400
+
+slipped : Slip → Tried
+  OfSnag snag    ↦ Missed snag
+  OfPrompt       ↦ Did report.Foreground report.Unconfirmed Protected
+  OfWords words  ↦ Did report.Foreground report.Unconfirmed (Denied words)
+  OfLetters      ↦ Did report.Foreground report.Unconfirmed (Denied (reach_words hands.Untypable))
+
+sent : Hand × List event.Event → Task 𝟙 ✗ Slip
+  hand, events ⇒
+    failed ← input_sent hand events
+    ← failed ▷ (Some _ ↦ let_go hand; None ↦ answer ())
+    _      = failed ▷ (Some why ✗ input_slip why; None ↦ ())
+    ! ()
+
+let_go : Hand → Task 𝟙
+  hand ⇒
+    _ ← input_sent hand [event.ReleaseAll]
+    ! ()
+
+input_sent : Hand × List event.Event → Task (Maybe InputFailure)
+  hand, events ⇒
+    told  ← mailbox ()
+    ← post hand.hub (hub.Acts (Sends hand.agent events told))
+    heard ← letters told
+    ! heard ▷ (failed ∷ _ ↦ failed; [] ↦ Some InputFailed)
+
+input_slip : InputFailure → Slip
+  Untypable       ↦ OfLetters
+  NotHolding      ↦ OfSnag TakenOver
+  InputBlocked _  ↦ OfSnag NoOpenDesktop
+  _               ↦ OfSnag Broken
+
+announced : Hand → Task (Maybe Tried)
+  hand ⇒ ⇒ sent hand [event.MoveBy {x = 0, y = 0}] ▷ (_ ↦ None; ✗ slip ↦ Some (slipped slip))
+
+copied : Hand → Task (Maybe Item) ✗ ClipboardFailure
+  hand ⇒ ⇒ clipped hand.link None ▷ (found ↦ found; ✗ ClipEmpty ↦ None; ✗ failure ✗ failure)
+
+copy_made : Hand × Text → Task 𝟙 ✗ ClipboardFailure
+  hand, words ⇒
+    _ = #(bytes words) > most_text ▷ (True ✗ ClipTooLarge; False ↦ ())
+    _ ← clipped hand.link (Some (Words words))
+    ! ()
+
+clip_slip : ClipboardFailure → Slip
+  why ↦ OfWords (clipboard_words why)
+
+put_in_by_paste : Hand × Text × Bool → Task 𝟙 ✗ Slip needs Piloting
+  hand, words, terminal ⇒
+    before ← copied hand ▷ (✗ why ✗ clip_slip why)
+    ← copy_made hand words ▷ (✗ why ✗ clip_slip why)
+    slip   ← keys_pasted hand terminal ▷ (_ ↦ None; ✗ slip ↦ Some slip)
+    ← clip_restored hand before ▷ (✗ why ✗ clip_slip why)
+    _      = slip ▷ (Some slip ✗ slip; None ↦ ())
+    ! ()
+
+clip_restored : Hand × Maybe Item → Task 𝟙 ✗ ClipboardFailure
+  hand, None    ⇒ ⇒ copy_made hand ""
+  hand, before  ⇒
+    _ ← clipped hand.link before
+    ! ()
+
+keys_pasted : Hand × Bool → Task 𝟙 ✗ Slip needs Piloting
+  hand, terminal ⇒
+    beats = pasted terminal ▷ (✗ why ✗ OfWords (reach_words why))
+    ← each_beat hand beats
+    ← paste_ms @ sleep
+    ! ()
+
+each_beat : Hand × List Beat → Task 𝟙 ✗ Slip needs Piloting
+  _, []              ⇒ ! ()
+  hand, beat ∷ rest  ⇒
+    ← sent hand beat.events
+    ← beat.rest @ sleep
+    ⇒ each_beat hand rest
+
+by_hand : Hand × Sitting × Window × Act → Task (Sitting × Tried) needs Piloting
+  hand, sitting, window, act ⇒
+    stopped ← announced hand
+    ⇒ stopped ▷ (
+        Some tried ↦ answer (sitting, tried);
+        None       ↦ brought_forward hand sitting window act)
+
+Facing = Faced {front : Maybe ℤ, above : List Area} ⊎ Unfaced FaceFailure
+
+brought_forward : Hand × Sitting × Window × Act → Task (Sitting × Tried) needs Piloting
+  hand, sitting, window, act ⇒
+    facing ← faced hand sitting.front (target_for sitting.view window) ▷ (
+        (front, above) ↦ Faced {front, above};
+        ✗ failure      ↦ Unfaced failure)
+    ⇒ facing ▷ (
+        Unfaced failure   ↦ answer (sitting, slipped (face_slip failure));
+        Faced front above ↦ worked_by_hand hand (sitting {front}) window act above)
+
+face_slip : FaceFailure → Slip
+  NoHelper         ↦ OfSnag Gone
+  NeedsSignIn why  ↦ OfWords why
+  Stayed           ↦ OfWords "This window couldn't be brought to the front, so nothing was sent."
+
+worked_by_hand : Hand × Sitting × Window × Act × List Area → Task (Sitting × Tried) needs Piloting
+  hand, sitting, window, act, above ⇒ ⇒ moved hand sitting.view window act above ▷ (
+      view   ↦ (sitting {view}, Did report.Foreground report.Unconfirmed nothing_given);
+      ✗ slip ↦ (sitting, slipped slip))
+
+desk_slip : DeskFailure → Slip
+  why ↦ OfWords (failure_words why)
+
+moved : Hand × View × Window × Act × List Area → Task View ✗ Slip needs Piloting
+  hand, view, window, act, above ⇒
+    bounds          ← whereabouts hand window
+    (view, act)     ← aimed_anew hand view window act ▷ (✗ why ✗ desk_slip why)
+    facts           ← facts_now hand.board
+    displays        = displays_of facts
+    (width, height) = view.size ▷ (
+        Some (width, height) ↦ (float width, float height);
+        None                 ↦ (bounds.width, bounds.height))
+    beats           = beats_for act (hands.Ground {window = bounds, width, height, above, displays})
+        ▷ (✗ why ✗ OfWords (reach_words why))
+    terminal        = view.outline ▷ (Some outline ↦ is_terminal outline; None ↦ False)
+    ← each_move hand beats terminal
+    ! view
+
+displays_of : Facts → List hands.Display ✗ Slip
+  facts ↦ facts.displays ▷ (
+      Some displays ↦ displays_from displays.source ▷ (✗ _ ✗ OfSnag NoOpenDesktop);
+      None          ✗ OfSnag NoOpenDesktop)
+
+whereabouts : Hand × Window → Task Area ✗ Slip needs Piloting
+  hand, window ⇒
+    records ← records_now hand ▷ (✗ why ✗ desk_slip why)
+    bounds  = prompts_user records ▷ (
+        True  ✗ OfPrompt;
+        False ↦ place_of_window records window ▷ (
+            Some bounds ↦ bounds;
+            None        ✗ OfWords (reach_words hands.NoPlace)))
+    ! bounds
+
+aimed_anew : Hand × View × Window × Act → Task (View × Act) ✗ DeskFailure needs Piloting
+  hand, view, window, act ⇒ ⇒ (unplaced_ref view act, view.size) ▷ (
+      (Some id, _) ↦ placed_anew hand view window act id;
+      (None, None) ↦ read_for hand view window act;
+      _            ↦ as_aimed view act)
+
+as_aimed : View × Act → Task (View × Act) ✗ DeskFailure
+  view, act ⇒ ! (view, act)
+
+read_for : Hand × View × Window × Act → Task (View × Act) ✗ DeskFailure needs Piloting
+  hand, view, window, act ⇒
+    (view, _) ← read_once hand view window True
+    ! (view, act)
+
+placed_anew : Hand × View × Window × Act × ℤ → Task (View × Act) ✗ DeskFailure needs Piloting
+  hand, view, window, act, id ⇒
+    (view, _) ← read_once hand view window True
+    aim       = aim_for view (OnRef id)
+    ! (view, with_aim act aim)
+
+unplaced_ref : View × Act → Maybe ℤ
+  view, act ↦ (aimed_at act, view.outline) ▷ (
+      (Some (Element token Unplaced _), Some outline) ↦ holder outline token;
+      _ ↦ None)
+
+each_move : Hand × List Beat × Bool → Task 𝟙 ✗ Slip needs Piloting
+  _, [], _                     ⇒ ! ()
+  hand, beat ∷ rest, terminal  ⇒
+    ← one_move hand beat terminal
+    ← beat.rest @ sleep
+    ⇒ each_move hand rest terminal
+
+one_move : Hand × Beat × Bool → Task 𝟙 ✗ Slip needs Piloting
+  hand, beat, terminal ⇒
+    slip ← sent hand beat.events ▷ (_ ↦ None; ✗ slip ↦ Some slip)
+    ⇒ (slip, beat.events) ▷ (
+        (Some OfLetters, [event.Typed words]) ↦ put_in_by_paste hand words terminal;
+        (Some slip, _) ↦ failed_with slip;
+        _              ↦ all_sent ())
+
+failed_with : Slip → Task 𝟙 ✗ Slip
+  slip ⇒ ✗ slip
+
+all_sent : 𝟙 → Task 𝟙 ✗ Slip
+  () ⇒ ! ()

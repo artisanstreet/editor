@@ -1,0 +1,203 @@
+gives Sitting ⊎, asked, refreshed, read_once, observed, looked, pictured, guarded, known_window,
+    records_now, unreadable
+
+use std/format/json (Json)
+use std/format/picture (Picture)
+use computer/act (Outcome)
+use computer/apps (Record, Window, Windows, learnt, window_at, windows_in)
+use computer/command (Detail, window_id)
+use computer/outline (
+    Coverage, Outline, changes_since, coverage, everything, hides_places, is_sparse, is_web,
+    outline_of, rendered)
+use computer/picture (shot_in, shown_part, sides)
+use computer/pilot (Hand, Job, Piloting, Tried, performed, snag_failure)
+use computer/protected (Protection, kept_for_user, protection)
+use computer/read/node (window_in)
+use computer/reply (DeskFailure, Reply, Shown, unpictured)
+use computer/report (changes_told)
+use computer/space (Area, whole_frame)
+use computer/view (Pace, View, is_cut_short, outlined)
+use desktop/facts (Platform)
+use text/quoted (quoted)
+use text/spacing (trimmed)
+
+Sitting = Sitting {windows : Windows, view : View, front : Maybe ℤ}
+
+tree_ms = 4000
+
+slow_tree_ms = 15000
+
+most_elements = 2500
+
+deepest = 60
+
+most_reads = 6
+
+settling_reads = 3
+
+reread_ms = 350
+
+guarded : Text → 𝟙 ✗ DeskFailure
+  app ↦ protection app ▷ (Some kind ✗ Turned (kept_for_user kind); None ↦ ())
+
+known_window : Windows × ℤ → Window ✗ DeskFailure
+  windows, id ↦ window_at windows id ▷ (
+      Some window ↦ window;
+      None        ✗
+          Turned (window_id id ⧺ " isn't open anymore. Call windows for the current ones."))
+
+asked : Hand × Text × Json → Task (Json × Maybe Text) ✗ DeskFailure needs Piloting
+  hand, tool, arguments ⇒
+    (_, tried) ← performed hand None (Ask {tool, arguments})
+    ! outcome_of tried
+
+outcome_of : Tried → Json × Maybe Text ✗ DeskFailure
+  tried ↦ tried ▷ (
+      Missed snag                ✗ snag_failure snag;
+      Did _ _ (Given data image) ↦ (data, image);
+      Did _ _ Stale              ✗ Turned "The window changed while it was read. Try again.";
+      Did _ _ Protected          ✗ Turned (kept_for_user Prompt);
+      Did _ _ InPart             ✗ Turned "The computer answered only in part. Try again.";
+      Did _ _ (NoSuchMenu why)   ✗ Turned why;
+      Did _ _ (NoDirectWay why)  ✗ Turned why;
+      Did _ _ (Denied why)       ✗ Turned why;
+      Did _ _ ByHand             ✗ Turned "The action failed.")
+
+records_now : Hand → Task (List Record) ✗ DeskFailure needs Piloting
+  hand ⇒
+    (data, _) ← asked hand "list_windows" (Obj [])
+    found     = windows_in data ▷ (✗ why ✗ unreadable "its windows" why)
+    ! found
+
+unreadable : Text × Unfit → DeskFailure
+  what, Unfit _ reason ↦
+      Turned ("The computer's answer about " ⧺ what ⧺ " couldn't be read: " ⧺ reason)
+
+refreshed : Hand × Windows → Task (Windows × List ℤ) ✗ DeskFailure needs Piloting
+  hand, windows ⇒
+    records ← records_now hand
+    ! learnt windows records
+
+read_once : Hand × View × Window × Bool → Task (View × Maybe Picture) ✗ DeskFailure needs Piloting
+  hand, view, window, has_picture ⇒
+    (read, shown) ← read_within hand view window has_picture (view.pace ▷ (
+        Slow ↦ slow_tree_ms;
+        _    ↦ tree_ms))
+    ⇒ (view.pace, is_cut_short read) ▷ (
+        (Untried, True)   ↦ read_slowly hand read window has_picture;
+        (Slow, True)      ↦ itself (read {pace = Hopeless}) shown;
+        (Hopeless, False) ↦ itself (read {pace = Untried}) shown;
+        _                 ↦ itself read shown)
+
+itself : View × Maybe Picture → Task (View × Maybe Picture) ✗ DeskFailure
+  view, shown ⇒ ! (view, shown)
+
+read_slowly : Hand × View × Window × Bool → Task (View × Maybe Picture) ✗ DeskFailure needs Piloting
+  hand, view, window, has_picture ⇒
+    (read, shown) ← read_within hand view window has_picture slow_tree_ms
+    ! (read {pace = is_cut_short read ▷ (True ↦ Hopeless; False ↦ Slow)}, shown)
+
+read_within : Hand × View × Window × Bool × ℤ → Task (View × Maybe Picture) ✗ DeskFailure
+    needs Piloting
+  hand, view, window, has_picture, patience ⇒
+    (data, shot) ← asked hand "get_window_state"
+        (Obj [
+            ("pid", Whole window.process),
+            ("window_id", Whole window.handle),
+            ("tree_format", Str "elements"),
+            ("max_elements", Whole most_elements),
+            ("max_depth", Whole deepest),
+            ("timeout_ms", Whole patience),
+            ("max_image_dimension", Whole 0),
+            ("include_screenshot", Flag (has_picture ∨ hand.platform = Linux))])
+    ⇒ aside (_ ↦ read_into view data shot has_picture)
+
+read_into : View × Json × Maybe Text × Bool → View × Maybe Picture ✗ DeskFailure
+  view, data, shot, has_picture ↦
+      outline_of (window_in data ▷ (✗ why ✗ unreadable "the window" why)) view.refs
+      ▷ (outline, refs ↦
+          view {refs, outline = Some outline} ▷ (view ↦ shot ▷ (
+              None       ↦ (view, None);
+              Some image ↦ (shot_in image ▷ (✗ why ✗ unpictured why)) ▷ (shown ↦ (
+                  view {size = Some (sides shown)},
+                  has_picture ▷ (True ↦ Some shown; False ↦ None))))))
+
+observed : Hand × View × Window × Bool → Task (View × Maybe Picture) ✗ DeskFailure needs Piloting
+  hand, view, window, has_picture ⇒ ⇒ settled hand view window has_picture
+      (view.outline ▷ (Some outline ↦ Some (rendered outline None everything); None ↦ None))
+      (view.outline ▷ (None ↦ True; _ ↦ False)) 1
+
+settled : Hand × View × Window × Bool × Maybe Text × Bool × ℤ → Task (View × Maybe Picture)
+    ✗ DeskFailure needs Piloting
+  trust finishes
+  hand, view, window, has_picture, lines, is_first, attempt  ⇒
+    (view, shown) ← read_once hand view window has_picture
+    outline       = outlined view
+    now           = rendered outline None everything
+    is_settled    = lines = Some now
+    is_suspicious = view.pace ≠ Hopeless
+        ∧ (is_sparse outline
+            ∨ ((is_web outline ∨ is_first) ∧ ¬ is_settled ∧ attempt < settling_reads))
+    ⇒ ¬ is_suspicious ∨ is_settled ∨ attempt ≥ most_reads ▷ (
+        True  ↦ itself view shown;
+        False ↦ settled_later hand view window has_picture now is_first (attempt + 1))
+
+settled_later : Hand × View × Window × Bool × Text × Bool × ℤ → Task (View × Maybe Picture)
+    ✗ DeskFailure needs Piloting
+  trust finishes
+  hand, view, window, has_picture, lines, is_first, attempt  ⇒
+    ← reread_ms @ sleep
+    ⇒ settled hand view window has_picture (Some lines) is_first attempt
+
+pictured : View × Window × Maybe Picture × Maybe Area → View × Maybe Shown ✗ DeskFailure
+  view, _, None, _                ↦ (view, None)
+  view, window, Some shown, area  ↦
+      (view.frame ▷ (
+          Some frame ↦ frame;
+          None       ↦ sides shown ▷ (width, height ↦ whole_frame width height)))
+      ▷ (base ↦
+          (shown_part shown (area ▷ (Some area ↦ Some (base, area); None ↦ None))
+              ▷ (✗ why ✗ unpictured why))
+          ▷ (frame, shot ↦ (
+              view {frame = Some frame},
+              Some
+                  (Shown {
+                      caption = trimmed window.title = "" ▷ (
+                          True  ↦ window.app;
+                          False ↦ window.title),
+                      shot}))))
+
+looked : Hand × View × ℤ × Window × Detail × Maybe Text × ℤ × Bool × Maybe Area
+    → Task (View × Reply) ✗ DeskFailure needs Piloting
+  hand, view, id, window, detail, query, items, has_picture, area ⇒
+    before        = view.outline
+    (view, shown) ← observed hand view window has_picture
+    outline       = outlined view
+    body          = (detail, before) ▷ (
+        (Changes, Some before) ↦ changes_told (changes_since outline before);
+        _                      ↦ rendered outline query items)
+    (view, shown) ← aside (_ ↦ pictured view window shown area)
+    ! (
+        view,
+        Seen {
+            words = window_id id ⧺ " " ⧺ window.app ⧺ ": " ⧺ quoted window.title ⧺ "\n" ⧺ body
+                ⧺ missing hand.platform outline ⧺ unplaced outline ⧺ sized shown,
+            picture = shown})
+
+missing : Platform × Outline → Text
+  platform, outline ↦ (platform, is_sparse outline, coverage outline) ▷ (
+      (_, _, OutOfTime) ↦ "\nContent is missing: the app answered too slowly to be read in full. Look again, or use the picture.";
+      (Linux, True, _)  ↦ "\nThis app may only share its content if it is started after you began using this computer. Ask the user before you close and reopen it, or use the picture.";
+      (_, _, Partial)   ↦
+          "\nContent is missing: the app shared only part of it. Look again, or use the picture.";
+      _                 ↦ "")
+
+unplaced : Outline → Text
+  outline ↦ hides_places outline ▷ (
+      True  ↦ "\nPositions are unknown: this app reports the same place for all its elements. Refs still work for type, set and pressing buttons. To put the cursor in a field, scroll, drag, right click or reach something without a ref, use coordinates from the picture.";
+      False ↦ "")
+
+sized : Maybe Shown → Text
+  None        ↦ ""
+  Some shown  ↦ "\nPicture: " ⧺ decimal shown.shot.width ⧺ "x" ⧺ decimal shown.shot.height
+      ⧺ ". Coordinates in act are pixels of this picture."

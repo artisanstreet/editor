@@ -1,0 +1,341 @@
+gives chosen, walked, confirmed
+
+use computer/act (Act, Aim, Next, Outcome)
+use computer/apps (Window)
+use computer/chord (enter, escape)
+use computer/command as command
+use computer/command (Button, Spot)
+use computer/outline (Outline, element_at, entries_since, entry_called, open_list)
+use computer/pilot (Hand, Piloting, Tried)
+use computer/report (Effect, Ground, StepReport)
+use computer/reply (failure_words)
+use computer/sight (Sitting)
+use computer/space (centre, holds_point)
+use computer/view (Checked, View, aim_for, checked, is_closed_again)
+use computer/working/delivery (
+    Press, changed_words, delivered, mishap, pressed, pressed_at, prompt_words, reread)
+use desktop/facts (Platform)
+
+checks = 4
+
+poll_ms = 300
+
+menu_rest_ms = 250
+
+confirmed : Hand × Sitting × Window × command.Step × Ground × Effect → Task (Sitting × StepReport)
+    needs Piloting
+  hand, sitting, window, step, ground, effect ⇒ ⇒ (step, effect) ▷ (
+      (command.Type words (Some field), Unconfirmed) ↦
+          field_watched hand sitting window field words False ground Unreadable checks;
+      (command.Set field value, Unconfirmed)         ↦
+          field_watched hand sitting window field value True ground Unreadable checks;
+      _ ↦ answer (sitting, Ran {ground, effect}))
+
+field_watched : Hand × Sitting × Window × ℤ × Text × Bool × Ground × Checked × ℤ
+    → Task (Sitting × StepReport) needs Piloting
+  trust finishes
+  hand, sitting, window, field, wanted, is_exact, ground, last, left  ⇒ ⇒ left = 0 ▷ (
+      True  ↦ answer (sitting, field_told ground last);
+      False ↦ field_seen hand sitting window field wanted is_exact ground last left)
+
+field_seen : Hand × Sitting × Window × ℤ × Text × Bool × Ground × Checked × ℤ
+    → Task (Sitting × StepReport) needs Piloting
+  trust finishes
+  hand, sitting, window, field, wanted, is_exact, ground, last, left  ⇒
+    ← poll_ms @ sleep
+    (sitting, trouble) ← reread hand sitting window False
+    now                = trouble ▷ (
+        None   ↦ checked sitting.view field wanted is_exact;
+        Some _ ↦ last)
+    ⇒ now ▷ (
+        Holds ↦ answer (sitting, field_told ground now);
+        _     ↦ field_watched hand sitting window field wanted is_exact ground now (left - 1))
+
+field_told : Ground × Checked → StepReport
+  ground, Holds       ↦ Ran {ground, effect = Confirmed}
+  ground, Unreadable  ↦ Ran {ground, effect = Unconfirmed}
+  ground, Reads now   ↦ Differs {ground, now}
+
+entry_awaited : Hand × Sitting × Window × Text × Outline × ℤ → Task (Sitting × Maybe ℤ)
+    needs Piloting
+  trust finishes
+  hand, sitting, window, name, before, left  ⇒ ⇒ left = 0 ▷ (
+      True  ↦ answer (sitting, None);
+      False ↦ entry_sought hand sitting window name before left)
+
+entry_sought : Hand × Sitting × Window × Text × Outline × ℤ → Task (Sitting × Maybe ℤ)
+    needs Piloting
+  trust finishes
+  hand, sitting, window, name, before, left  ⇒
+    (sitting, trouble) ← reread hand sitting window False
+    entry              = trouble ▷ (None ↦ entry_in sitting.view name before; Some _ ↦ None)
+    ⇒ entry ▷ (
+        Some _ ↦ answer (sitting, entry);
+        None   ↦ entry_later hand sitting window name before left)
+
+entry_later : Hand × Sitting × Window × Text × Outline × ℤ → Task (Sitting × Maybe ℤ) needs Piloting
+  trust finishes
+  hand, sitting, window, name, before, left  ⇒
+    ← poll_ms @ sleep
+    ⇒ entry_awaited hand sitting window name before (left - 1)
+
+entry_in : View × Text × Outline → Maybe ℤ
+  view, name, before ↦ view.outline ▷ (Some outline ↦ entry_called outline name before; None ↦ None)
+
+list_closed : Hand × Sitting × Window → Task Sitting needs Piloting
+  hand, sitting, window ⇒
+    (sitting, _) ← delivered hand sitting window (Keys escape) Foreground Anything
+    ! sitting
+
+is_list_open : View × Outline → Bool
+  view, before ↦ view.outline ▷ (
+      Some outline ↦ open_list outline before ▷ (Some _ ↦ True; None ↦ False);
+      None         ↦ False)
+
+chosen : Hand × Sitting × Window × ℤ × Text × StepReport → Task (Sitting × StepReport)
+    needs Piloting
+  hand, sitting, window, field, value, unchosen ⇒ ⇒ sitting.view.outline ▷ (
+      None        ↦ answer (sitting, unchosen);
+      Some before ↦ chosen_from hand sitting window field value unchosen before)
+
+chosen_from : Hand × Sitting × Window × ℤ × Text × StepReport × Outline
+    → Task (Sitting × StepReport) needs Piloting
+  hand, sitting, window, field, value, unchosen, before ⇒
+    (sitting, press) ← pressed hand sitting window field ChoosesFromIt
+    ⇒ press ▷ (
+        Pressed _  ↦ option_taken hand sitting window field value unchosen before;
+        Barred why ↦ answer (sitting, Failed why);
+        Lapsed     ↦ answer (sitting, Failed changed_words))
+
+option_taken : Hand × Sitting × Window × ℤ × Text × StepReport × Outline
+    → Task (Sitting × StepReport) needs Piloting
+  hand, sitting, window, field, value, unchosen, before ⇒
+    (sitting, option) ← entry_awaited hand sitting window value before checks
+    ⇒ option ▷ (
+        None        ↦ left_unchosen hand sitting window unchosen;
+        Some option ↦ option_picked hand sitting window field value option before)
+
+left_unchosen : Hand × Sitting × Window × StepReport → Task (Sitting × StepReport) needs Piloting
+  hand, sitting, window, unchosen ⇒
+    sitting ← list_closed hand sitting window
+    ! (sitting, unchosen)
+
+option_picked : Hand × Sitting × Window × ℤ × Text × ℤ × Outline → Task (Sitting × StepReport)
+    needs Piloting
+  hand, sitting, window, field, value, option, before ⇒
+    (sitting, press) ← picked hand sitting window option value before
+    ⇒ press ▷ (
+        Pressed ground ↦ option_kept hand sitting window field value option before ground;
+        Barred why     ↦ answer (sitting, Failed why);
+        Lapsed         ↦ answer (sitting, Failed closed_words))
+
+closed_words = "The list closed before anything was chosen."
+
+option_kept : Hand × Sitting × Window × ℤ × Text × ℤ × Outline × Ground
+    → Task (Sitting × StepReport) needs Piloting
+  hand, sitting, window, field, value, option, before, ground ⇒
+    (sitting, trouble) ← settled_on hand sitting window option before
+    ⇒ trouble ▷ (
+        Some why ↦ answer (sitting, Failed why);
+        None     ↦ choice_confirmed hand sitting window field value before ground)
+
+choice_confirmed : Hand × Sitting × Window × ℤ × Text × Outline × Ground
+    → Task (Sitting × StepReport) needs Piloting
+  hand, sitting, window, field, value, before, ground ⇒
+    (sitting, report) ← confirmed hand sitting window (command.Set field value) ground Unconfirmed
+    sitting           ← is_list_open sitting.view before ▷ (
+        True  ↦ list_closed hand sitting window;
+        False ↦ answer sitting)
+    ! (sitting, report)
+
+picked : Hand × Sitting × Window × ℤ × Text × Outline → Task (Sitting × Press) needs Piloting
+  hand, sitting, window, option, name, before ⇒
+    aim = aim_for sitting.view (OnRef option) ▷ (
+        aim   ↦ picking_by aim hand.platform;
+        ✗ why ↦ Unusable (failure_words why))
+    ⇒ aim ▷ (
+        Unusable why ↦ answer (sitting, Barred why);
+        Blind        ↦ picked_by_sight hand sitting window name before;
+        Known aim    ↦ picked_directly hand sitting window aim name before)
+
+Picking = Known Aim ⊎ Blind ⊎ Unusable Text
+
+picking_by : Aim × Platform → Picking
+  Element _ _ False, Mac  ↦ Blind
+  aim, _                  ↦ Known aim
+
+picked_directly : Hand × Sitting × Window × Aim × Text × Outline → Task (Sitting × Press)
+    needs Piloting
+  hand, sitting, window, aim, name, before ⇒
+    (sitting, press) ← pressed_at hand sitting window aim ChoosesFromIt
+    ⇒ press ▷ (
+        Lapsed ↦ picked_by_sight hand sitting window name before;
+        _      ↦ answer (sitting, press))
+
+picked_by_sight : Hand × Sitting × Window × Text × Outline → Task (Sitting × Press) needs Piloting
+  hand, sitting, window, name, before ⇒
+    (sitting, trouble) ← reread hand sitting window True
+    ⇒ (trouble, place_called sitting.view name before) ▷ (
+        (Some why, _)      ↦ answer (sitting, Barred why);
+        (None, None)       ↦ answer (sitting, Lapsed);
+        (None, Some place) ↦ pressed_at hand sitting window place ChoosesFromIt)
+
+place_called : View × Text × Outline → Maybe Aim
+  view, name, before ↦ (view.outline, entry_in view name before) ▷ (
+      (Some outline, Some id) ↦ centre_of outline id;
+      _                       ↦ None)
+
+centre_of : Outline × ℤ → Maybe Aim
+  outline, id ↦ element_at outline id ▷ (
+      Some element ↦ element.area ▷ (Some area ↦ Some (Pixel (centre area)); None ↦ None);
+      None         ↦ None)
+
+settled_on : Hand × Sitting × Window × ℤ × Outline → Task (Sitting × Maybe Text) needs Piloting
+  hand, sitting, window, option, before ⇒ ⇒ hand.platform = Linux ▷ (
+      False ↦ answer (sitting, None);
+      True  ↦ settled_there hand sitting window option before)
+
+settled_there : Hand × Sitting × Window × ℤ × Outline → Task (Sitting × Maybe Text) needs Piloting
+  hand, sitting, window, option, before ⇒
+    ← poll_ms @ sleep
+    (sitting, trouble) ← reread hand sitting window False
+    ⇒ (trouble, closing_act sitting.view option before) ▷ (
+        (Some _, _)      ↦ answer (sitting, trouble);
+        (None, None)     ↦ answer (sitting, None);
+        (None, Some act) ↦ list_settled hand sitting window act)
+
+closing_act : View × ℤ × Outline → Maybe Act
+  view, option, before ↦ view.outline ▷ (
+      None         ↦ None;
+      Some outline ↦ open_list outline before ▷ (
+          None      ↦ None;
+          Some list ↦ Some (element_at outline option ▷ (
+              Some element ↦ element.area ▷ (
+                  Some area ↦ holds_point list (centre area) ▷ (
+                      True  ↦ Click (Pixel (centre area)) Left 1;
+                      False ↦ Keys enter);
+                  None      ↦ Keys enter);
+              None         ↦ Keys enter))))
+
+list_settled : Hand × Sitting × Window × Act → Task (Sitting × Maybe Text) needs Piloting
+  hand, sitting, window, act ⇒
+    (sitting, tried) ← delivered hand sitting window act Foreground Anything
+    ! (
+        sitting,
+        tried ▷ (
+            Missed snag               ↦ Some (mishap snag);
+            Did _ _ (Given _ _)       ↦ None;
+            Did _ _ Protected         ↦ Some prompt_words;
+            Did _ _ (NoSuchMenu why)  ↦ Some why;
+            Did _ _ (NoDirectWay why) ↦ Some why;
+            Did _ _ (Denied why)      ↦ Some why;
+            _                         ↦ Some changed_words))
+
+Way = Way {above : Maybe Text, opener : Maybe ℤ, before : Outline, ground : Ground}
+
+walked : Hand × Sitting × Window × List Text × Text → Task (Sitting × StepReport) needs Piloting
+  hand, sitting, window, path, refusal ⇒ ⇒ sitting.view.outline ▷ (
+      None        ↦ answer (sitting, Failed refusal);
+      Some closed ↦ walked_from hand sitting window path refusal closed)
+
+walked_from : Hand × Sitting × Window × List Text × Text × Outline → Task (Sitting × StepReport)
+    needs Piloting
+  hand, sitting, window, path, refusal, closed ⇒
+    (sitting, trouble) ← reread hand sitting window False
+    (above, rest)      = open_part sitting.view closed path None ([], path)
+    ⇒ trouble ▷ (
+        Some why ↦ answer (sitting, Failed why);
+        None     ↦ each_entry hand sitting window rest refusal (Way {
+            above = above ▷ (name ∷ _ ↦ Some name; [] ↦ None),
+            opener = None,
+            before = closed,
+            ground = Foreground}))
+
+open_part : View × Outline × List Text × Maybe Text × (List Text × List Text)
+    → List Text × List Text
+  _, _, [], _, found                          ↦ found
+  view, closed, name ∷ rest, previous, found  ↦
+      open_part view closed rest (Some name) (is_newly_there view closed name ▷ (
+          True  ↦ (previous ▷ (Some above ↦ [above]; None ↦ []), name ∷ rest);
+          False ↦ found))
+
+is_newly_there : View × Outline × Text → Bool
+  view, closed, name ↦ entry_in view name closed ▷ (
+      Some id ↦ element_at closed id ▷ (None ↦ True; Some _ ↦ False);
+      None    ↦ False)
+
+each_entry : Hand × Sitting × Window × List Text × Text × Way → Task (Sitting × StepReport)
+    needs Piloting
+  trust finishes
+  _, sitting, _, [], _, way  ⇒
+    ! (sitting, Ran {ground = way.ground, effect = Unconfirmed})
+  hand, sitting, window, name ∷ rest, refusal, way ⇒
+    (sitting, found) ← entry_found hand sitting window name way
+    ⇒ found ▷ (
+        Blocked why ↦ answer (sitting, Failed why);
+        Missing     ↦ nowhere_there hand sitting window name refusal way;
+        Entry id    ↦ entry_opened hand sitting window name id rest refusal way)
+
+Found = Entry ℤ ⊎ Missing ⊎ Blocked Text
+
+found_as : Maybe ℤ → Found
+  Some id  ↦ Entry id
+  None     ↦ Missing
+
+entry_found : Hand × Sitting × Window × Text × Way → Task (Sitting × Found) needs Piloting
+  hand, sitting, window, name, way ⇒ ⇒ way.above ▷ (
+      None   ↦ answer (sitting, found_as (entry_called way.before name way.before));
+      Some _ ↦ entry_below hand sitting window name way)
+
+entry_below : Hand × Sitting × Window × Text × Way → Task (Sitting × Found) needs Piloting
+  hand, sitting, window, name, way ⇒
+    (sitting, entry) ← entry_awaited hand sitting window name way.before checks
+    ⇒ (entry, way.opener, is_closed_again sitting.view way.before) ▷ (
+        (None, Some opener, True) ↦ opened_again hand sitting window name way opener;
+        _                         ↦ answer (sitting, found_as entry))
+
+opened_again : Hand × Sitting × Window × Text × Way × ℤ → Task (Sitting × Found) needs Piloting
+  hand, sitting, window, name, way, opener ⇒
+    (sitting, press) ← pressed hand sitting window opener ChoosesFromIt
+    ⇒ press ▷ (
+        Pressed _  ↦ entry_awaited_again hand sitting window name way;
+        Barred why ↦ answer (sitting, Blocked why);
+        Lapsed     ↦ answer (sitting, Blocked changed_words))
+
+entry_awaited_again : Hand × Sitting × Window × Text × Way → Task (Sitting × Found) needs Piloting
+  hand, sitting, window, name, way ⇒
+    (sitting, entry) ← entry_awaited hand sitting window name way.before checks
+    ! (sitting, found_as entry)
+
+nowhere_there : Hand × Sitting × Window × Text × Text × Way → Task (Sitting × StepReport)
+    needs Piloting
+  hand, sitting, window, name, refusal, way ⇒ ⇒ way.above ▷ (
+      None       ↦ answer (sitting, Failed refusal);
+      Some above ↦ dead_end hand sitting window name way.before above)
+
+dead_end : Hand × Sitting × Window × Text × Outline × Text → Task (Sitting × StepReport)
+    needs Piloting
+  hand, sitting, window, name, before, above ⇒
+    there   = sitting.view.outline ▷ (
+        Some outline ↦ join (entries_since outline before) ", ";
+        None         ↦ "")
+    sitting ← list_closed hand sitting window
+    ! (
+        sitting,
+        Failed (above ⧺ " has no " ⧺ name ⧺ (there ▷ ("" ↦ ""; held ↦ "; it holds " ⧺ held))))
+
+entry_opened : Hand × Sitting × Window × Text × ℤ × List Text × Text × Way
+    → Task (Sitting × StepReport) needs Piloting
+  trust finishes
+  hand, sitting, window, name, id, rest, refusal, way  ⇒
+    before           = sitting.view.outline ▷ (Some outline ↦ outline; None ↦ way.before)
+    ← (way.above, hand.platform) ▷ ((Some _, Linux) ↦ menu_rest_ms @ sleep; _ ↦ answer ())
+    (sitting, press) ← pressed hand sitting window id ChoosesFromIt
+    ⇒ press ▷ (
+        Pressed ground ↦ each_entry hand sitting window rest refusal (Way {
+            above = Some name,
+            opener = Some id,
+            before,
+            ground});
+        Barred why     ↦ answer (sitting, Failed why);
+        Lapsed         ↦ answer (sitting, Failed changed_words))

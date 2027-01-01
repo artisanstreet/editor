@@ -1,0 +1,126 @@
+gives View ⊎, Pace ⊎, Checked ⊎, new_view, element_for, aim_for, place_for, checked, next_after,
+    scrolls_blindly, target_for, is_cut_short, picks, takes_text, is_closed_again, outlined
+
+use std/data/list (any)
+use std/text/text (holds)
+use computer/act (Aim, Next, Target, Whereabouts)
+use computer/apps (Window)
+use computer/command (Spot, Step)
+use computer/outline (
+    Coverage, Outline, coverage, described, element_at, entries_since, hides_places, is_web)
+use computer/read/node (Content)
+use computer/read/node as node
+use computer/read/refs (Refs, no_refs, ref_text, spelled)
+use computer/reply (DeskFailure)
+use computer/space (Frame, Point, centre, native_point, point_words)
+use text/spacing (words)
+
+Pace = Untried ⊎ Slow ⊎ Hopeless
+
+View = View {
+    refs : Refs,
+    outline : Maybe Outline,
+    frame : Maybe Frame,
+    size : Maybe (ℤ × ℤ),
+    pace : Pace}
+
+Checked = Holds ⊎ Reads Text ⊎ Unreadable
+
+new_view : View = View {refs = no_refs, outline = None, frame = None, size = None, pace = Untried}
+
+outlined : View → Outline ✗ DeskFailure
+  view ↦ view.outline ▷ (
+      Some outline ↦ outline;
+      None         ✗ Turned "The window changed while it was read. Try again.")
+
+element_for : View × ℤ → node.Element ✗ DeskFailure
+  view, id ↦ found view id ▷ (
+      None         ✗
+          Turned (spelled id ⧺ " isn't in this window anymore. Look again for current refs.");
+      Some element ↦ element.token = "" ∧ is_unplaced element ▷ (
+          True  ✗ Turned (spelled id ⧺ " can be read but not used.");
+          False ↦ element.is_enabled ▷ (
+              True  ↦ element;
+              False ✗ Turned (described element ⧺ " " ⧺ ref_text id ⧺ " is disabled."))))
+
+found : View × ℤ → Maybe node.Element
+  view, id ↦ view.outline ▷ (Some outline ↦ element_at outline id; None ↦ None)
+
+is_unplaced : node.Element → Bool
+  element ↦ element.area ▷ (None ↦ True; Some _ ↦ False)
+
+aim_for : View × Spot → Aim ✗ DeskFailure
+  view, OnPoint at  ↦ Pixel (native_for view at)
+  view, OnRef id    ↦ aim_at view (element_for view id)
+
+aim_at : View × node.Element → Aim
+  view, element ↦ element.area ▷ (
+      Some area ↦ element.token = "" ▷ (
+          True  ↦ Pixel (centre area);
+          False ↦ Element element.token (Centre (centre area)) element.is_pressable);
+      None      ↦ Element element.token (hides view ▷ (True ↦ Misreported; False ↦ Unplaced))
+          element.is_pressable)
+
+hides : View → Bool
+  view ↦ view.outline ▷ (Some outline ↦ hides_places outline; None ↦ False)
+
+native_for : View × Point → Point ✗ DeskFailure
+  view, at ↦ view.frame ▷ (
+      None       ✗ Turned "Look with a screenshot first, so coordinates mean something.";
+      Some frame ↦ native_point frame at ▷ (
+          Some spot ↦ spot;
+          None      ✗ Turned (point_words at ⧺ " is outside the last picture of this window.")))
+
+place_for : View × Spot → Point ✗ DeskFailure
+  view, OnPoint at  ↦ native_for view at
+  view, OnRef id    ↦ (element_for view id).area ▷ (
+      Some area ↦ centre area;
+      None      ✗ Turned (spelled id ⧺ " has no place on screen. Use coordinates."))
+
+next_after : List Step → Next
+  []                 ↦ Anything
+  Wait _ _ _ ∷ rest  ↦ next_after rest
+  Keys _ ∷ _         ↦ GoesToFocus
+  Type _ None ∷ _    ↦ GoesToFocus
+  _                  ↦ Anything
+
+scrolls_blindly : View × Step → Bool
+  view, Scroll (OnRef id) _ _  ↦ ¬ hides view
+      ∧ (found view id ▷ (
+          Some element ↦ is_unplaced element ∧ element.scroller = None;
+          None         ↦ False))
+  _, _                         ↦ False
+
+target_for : View × Window → Target
+  view, window ↦ Target {
+      process = window.process,
+      window = window.handle,
+      is_web = view.outline ▷ (Some outline ↦ is_web outline; None ↦ False)}
+
+is_cut_short : View → Bool
+  view ↦ view.outline ▷ (Some outline ↦ coverage outline = OutOfTime; None ↦ False)
+
+picks : Text → Bool
+  role ↦ holds role "combo" ∨ role = "menu button" ∨ role = "pop up button"
+
+takes_text : Text → Bool
+  role ↦ any ["edit", "text", "entry"] (part ↦ holds role part)
+
+is_closed_again : View × Outline → Bool
+  view, before ↦ view.outline ▷ (Some outline ↦ entries_since outline before = []; None ↦ False)
+
+flat : Text → Text
+  written ↦ join (keep (words written) (word ↦ word ≠ "")) " "
+
+checked : View × ℤ × Text × Bool → Checked
+  view, field, wanted, is_exact ↦ found view field ▷ (
+      None         ↦ Unreadable;
+      Some element ↦ element.content ▷ (
+          Some (Shown now) ↦ agrees (flat now) (flat wanted) is_exact ▷ (
+              True  ↦ Holds;
+              False ↦ Reads (flat now));
+          _                ↦ Unreadable))
+
+agrees : Text × Text × Bool → Bool
+  now, wanted, True   ↦ now = wanted
+  now, wanted, False  ↦ holds now wanted

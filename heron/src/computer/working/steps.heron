@@ -1,0 +1,375 @@
+gives acted_on
+
+use std/data/list (any)
+use std/format/picture (Picture)
+use std/system/clock (steady_time)
+use std/text/text (starts_with)
+use computer/act (Act, Next, Outcome)
+use computer/apps (Window, Windows, window_at, windows_told)
+use computer/chord (all_selected, backspace, chord_in)
+use computer/command as command
+use computer/command (Spot, is_by_sight, patience_of, uses_picture, window_id)
+use computer/manual (announced)
+use computer/outline (Outline, changes_since, element_at, mentions)
+use computer/picture (sides)
+use computer/pilot (Hand, Job, Piloting, Tried, performed)
+use computer/reply (DeskFailure, Reply, failure_words)
+use computer/report (
+    Effect, Ground, StepReport, changes_told, ground_of, or_incomplete, steps_told, stops)
+use computer/sight (Sitting, observed, pictured, read_once, refreshed)
+use computer/space (whole_frame)
+use computer/view (
+    View, aim_for, element_for, next_after, outlined, picks, place_for, scrolls_blindly, takes_text)
+use computer/working/choosing (chosen, confirmed, walked)
+use computer/working/delivery (
+    Press, changed_words, delivered, mishap, pressed, prompt_words, reread)
+use text/quoted (quoted)
+
+between_ms = 80
+
+settle_ms = 300
+
+poll_ms = 300
+
+acted_on : Hand × Sitting × ℤ × Window × List command.Step × Bool → Task (Sitting × Reply)
+    ✗ DeskFailure needs Piloting
+  hand, sitting, id, window, steps, has_picture ⇒
+    before             = sitting.view.outline ▷ (
+        Some outline ↦ outline;
+        None         ✗
+            Turned ("Look at " ⧺ window_id id ⧺ " first, so the steps refer to what is there now."))
+    (sitting, reports) ← each_step hand sitting window steps Background []
+    ← settle_ms @ sleep
+    head               = steps_told steps reports
+    after              ← seen_after hand sitting id window head before has_picture ▷ (
+        (sitting, reply) ↦ Good sitting reply;
+        ✗ why            ↦ Bad why)
+    ← front_returned hand (after ▷ (Good sitting _ ↦ sitting.front; Bad _ ↦ sitting.front))
+    ! after ▷ (Good sitting reply ↦ (sitting {front = None}, reply); Bad why ✗ why)
+
+Ending = Good {sitting : Sitting, reply : Reply} ⊎ Bad DeskFailure
+
+front_returned : Hand × Maybe ℤ → Task 𝟙 needs Piloting
+  hand, front ⇒
+    ← front ▷ (Some _ ↦ announced_back hand; None ↦ answer ())
+    _ ← performed hand front HandBack
+    ! ()
+
+announced_back : Hand → Task 𝟙
+  hand ⇒
+    _ ← announced hand
+    ! ()
+
+each_step : Hand × Sitting × Window × List command.Step × Ground × List StepReport
+    → Task (Sitting × List StepReport) needs Piloting
+  trust finishes
+  _, sitting, _, [], _, reports                       ⇒ ! (sitting, reverse reports)
+  hand, sitting, window, step ∷ rest, after, reports  ⇒
+    ← reports = [] ▷ (True ↦ answer (); False ↦ between_ms @ sleep)
+    (sitting, report) ← stepped hand sitting window step after (next_after rest)
+    ⇒ stops report ▷ (
+        True  ↦ answer (sitting, reverse (report ∷ reports));
+        False ↦ each_step hand sitting window rest
+            (ground_of report ▷ (Some ground ↦ ground; None ↦ after)) (report ∷ reports))
+
+stepped : Hand × Sitting × Window × command.Step × Ground × Next → Task (Sitting × StepReport)
+    needs Piloting
+  hand, sitting, window, step, after, next ⇒ ⇒ step ▷ (
+      command.Wait words gone ms ↦ waited hand sitting window words gone (patience_of words ms);
+      _                          ↦ tried_step hand sitting window step after next True)
+
+tried_step : Hand × Sitting × Window × command.Step × Ground × Next × Bool
+    → Task (Sitting × StepReport) needs Piloting
+  trust finishes
+  hand, sitting, window, step, after, next, is_first  ⇒
+    (sitting, plan) ← planned hand sitting window step
+    ⇒ plan ▷ (
+        Unplanned why ↦ answer (sitting, Failed why);
+        Planned act   ↦ carried_out hand sitting window step act after next is_first)
+
+carried_out : Hand × Sitting × Window × command.Step × Act × Ground × Next × Bool
+    → Task (Sitting × StepReport) needs Piloting
+  trust finishes
+  hand, sitting, window, step, act, after, next, is_first  ⇒
+    (sitting, tried) ← delivered hand sitting window act after next
+    ⇒ tried ▷ (
+        Missed snag                   ↦ answer (sitting, Failed (mishap snag));
+        Did ground effect (Given _ _) ↦ step_done hand sitting window step next ground effect;
+        Did ground _ InPart           ↦ step_in_part hand sitting window step ground;
+        Did _ _ Protected             ↦ answer (sitting, Failed prompt_words);
+        Did _ _ (NoSuchMenu why)      ↦ without_menu hand sitting window step why;
+        Did _ _ (NoDirectWay why)     ↦ without_setting hand sitting window step why;
+        Did _ _ ByHand                ↦ answer (sitting, Failed changed_words);
+        Did _ _ (Denied why)          ↦ finished hand sitting window step next (Failed why);
+        Did _ _ Stale                 ↦ gone_stale hand sitting window step after next is_first)
+
+gone_stale : Hand × Sitting × Window × command.Step × Ground × Next × Bool
+    → Task (Sitting × StepReport) needs Piloting
+  trust finishes
+  hand, sitting, window, step, after, next, is_first  ⇒ ⇒ (is_by_sight step, is_first) ▷ (
+      (True, _)      ↦ answer (
+          sitting,
+          Failed "The window changed since the picture, so nothing was done. Look at it again.");
+      (False, False) ↦ answer (
+          sitting,
+          Failed "The window keeps changing, so nothing was done. Look at it again.");
+      (False, True)  ↦ tried_again hand sitting window step after next)
+
+tried_again : Hand × Sitting × Window × command.Step × Ground × Next → Task (Sitting × StepReport)
+    needs Piloting
+  trust finishes
+  hand, sitting, window, step, after, next  ⇒
+    (sitting, trouble) ← reread hand sitting window (uses_picture step)
+    ⇒ trouble ▷ (
+        Some why ↦ answer (sitting, Failed why);
+        None     ↦ tried_step hand sitting window step after next False)
+
+step_done : Hand × Sitting × Window × command.Step × Next × Ground × Effect
+    → Task (Sitting × StepReport) needs Piloting
+  hand, sitting, window, step, next, ground, effect ⇒
+    (sitting, report) ← confirmed hand sitting window step ground effect
+    ⇒ finished hand sitting window step next report
+
+step_in_part : Hand × Sitting × Window × command.Step × Ground → Task (Sitting × StepReport)
+    needs Piloting
+  hand, sitting, window, step, ground ⇒
+    (sitting, report) ← confirmed hand sitting window step ground Unconfirmed
+    ! (sitting, or_incomplete report)
+
+without_menu : Hand × Sitting × Window × command.Step × Text → Task (Sitting × StepReport)
+    needs Piloting
+  hand, sitting, window, step, why ⇒ ⇒ step ▷ (
+      command.Menu path ↦ walked hand sitting window path why;
+      _                 ↦ answer (sitting, Failed why))
+
+without_setting : Hand × Sitting × Window × command.Step × Text → Task (Sitting × StepReport)
+    needs Piloting
+  hand, sitting, window, step, why ⇒ ⇒ step ▷ (
+      command.Set field value ↦ replaced hand sitting window field value why;
+      _                       ↦ answer (sitting, Failed why))
+
+role_of : View × ℤ → Maybe Text
+  view, field ↦ view.outline ▷ (
+      Some outline ↦ element_at outline field ▷ (Some element ↦ Some element.role; None ↦ None);
+      None         ↦ None)
+
+finished : Hand × Sitting × Window × command.Step × Next × StepReport → Task (Sitting × StepReport)
+    needs Piloting
+  hand, sitting, window, step, next, report ⇒ ⇒ step ▷ (
+      command.Set field value ↦ role_of sitting.view field ▷ (
+          Some role ↦ set_finished hand sitting window field value role next report;
+          None      ↦ answer (sitting, report));
+      _                       ↦ answer (sitting, report))
+
+Follow = Choose ⊎ Replace ⊎ PutCursor ⊎ Leave
+
+follow_up : Text × Text × Next × StepReport → Follow
+  role, value, next, report ↦ report ▷ (
+      Differs _ now ↦ picks role ▷ (
+          True  ↦ Choose;
+          False ↦ takes_text role ∧ starts_with value now ▷ (True ↦ Replace; False ↦ Leave));
+      Failed _      ↦ picks role ▷ (True ↦ Choose; False ↦ Leave);
+      Ran _ effect  ↦ (effect, picks role, next, takes_text role) ▷ (
+          (Unconfirmed, True, _, _) ↦ Choose;
+          (_, _, GoesToFocus, True) ↦ PutCursor;
+          _                         ↦ Leave);
+      _             ↦ Leave)
+
+set_finished : Hand × Sitting × Window × ℤ × Text × Text × Next × StepReport
+    → Task (Sitting × StepReport) needs Piloting
+  hand, sitting, window, field, value, role, next, report ⇒
+    ⇒ follow_up role value next report ▷ (
+        Choose    ↦ chosen hand sitting window field value report;
+        Replace   ↦ replaced hand sitting window field value "";
+        PutCursor ↦ cursor_put hand sitting window field;
+        Leave     ↦ answer (sitting, report))
+
+cursor_put : Hand × Sitting × Window × ℤ → Task (Sitting × StepReport) needs Piloting
+  hand, sitting, window, field ⇒
+    (sitting, press) ← pressed hand sitting window field GoesToFocus
+    ! (
+        sitting,
+        press ▷ (
+            Pressed ground ↦ Ran {ground, effect = Confirmed};
+            Barred why     ↦ Failed (uncursored why);
+            Lapsed         ↦ Failed (uncursored changed_words)))
+
+uncursored : Text → Text
+  why ↦ "The text is set, but the cursor couldn't be put there: " ⧺ why
+
+replaced : Hand × Sitting × Window × ℤ × Text × Text → Task (Sitting × StepReport) needs Piloting
+  hand, sitting, window, field, value, refusal ⇒
+    role = element_for sitting.view field ▷ (
+        element ↦ Right element.role;
+        ✗ why   ↦ Wrong (failure_words why))
+    ⇒ role ▷ (
+        Wrong why  ↦ answer (sitting, Failed why);
+        Right role ↦ takes_text role ▷ (
+            True  ↦ rewritten hand sitting window field value;
+            False ↦ chosen hand sitting window field value (Failed refusal)))
+
+Role = Right Text ⊎ Wrong Text
+
+rewritten : Hand × Sitting × Window × ℤ × Text → Task (Sitting × StepReport) needs Piloting
+  hand, sitting, window, field, value ⇒
+    (sitting, press) ← pressed hand sitting window field GoesToFocus
+    ⇒ press ▷ (
+        Barred why ↦ answer (sitting, Failed why);
+        Lapsed     ↦ answer (sitting, Failed changed_words);
+        Pressed _  ↦ written_anew hand sitting window field value)
+
+written_anew : Hand × Sitting × Window × ℤ × Text → Task (Sitting × StepReport) needs Piloting
+  hand, sitting, window, field, value ⇒
+    (sitting, trouble) ← each_act hand sitting window [
+        Keys (all_selected hand.platform),
+        value = "" ▷ (True ↦ Keys backspace; False ↦ Type value None)]
+    ⇒ trouble ▷ (
+        Some why ↦ answer (sitting, Failed why);
+        None     ↦ confirmed hand sitting window (command.Set field value) Foreground Unconfirmed)
+
+each_act : Hand × Sitting × Window × List Act → Task (Sitting × Maybe Text) needs Piloting
+  _, sitting, _, []                  ⇒ ! (sitting, None)
+  hand, sitting, window, act ∷ rest  ⇒
+    (sitting, tried) ← delivered hand sitting window act Foreground GoesToFocus
+    ⇒ tried ▷ (
+        Missed snag               ↦ answer (sitting, Some (mishap snag));
+        Did _ _ (Given _ _)       ↦ each_act hand sitting window rest;
+        Did _ _ Protected         ↦ answer (sitting, Some prompt_words);
+        Did _ _ (NoSuchMenu why)  ↦ answer (sitting, Some why);
+        Did _ _ (NoDirectWay why) ↦ answer (sitting, Some why);
+        Did _ _ (Denied why)      ↦ answer (sitting, Some why);
+        _                         ↦ answer (sitting, Some changed_words))
+
+Plan = Planned Act ⊎ Unplanned Text
+
+planned : Hand × Sitting × Window × command.Step → Task (Sitting × Plan) needs Piloting
+  hand, sitting, window, step ⇒
+    has_frame = sitting.view.frame ▷ (Some _ ↦ True; None ↦ False)
+    view      ← (uses_picture step ∧ ¬ has_frame) ∨ scrolls_blindly sitting.view step ▷ (
+        True  ↦ framed hand sitting.view window;
+        False ↦ answer (Framed sitting.view))
+    ⇒ view ▷ (
+        Unframed why ↦ answer (sitting, Unplanned why);
+        Framed view  ↦ answer (
+            sitting {view},
+            act_for hand view step ▷ (act ↦ Planned act; ✗ why ↦ Unplanned (failure_words why))))
+
+Framing = Framed View ⊎ Unframed Text
+
+framed : Hand × View × Window → Task Framing needs Piloting
+  hand, view, window ⇒ ⇒ read_once hand view window True ▷ (
+      (view, shown) ↦ Framed
+          (view {
+              frame = (view.frame, shown) ▷ (
+                  (None, Some shown) ↦
+                      sides shown ▷ (width, height ↦ Some (whole_frame width height));
+                  _                  ↦ view.frame)});
+      ✗ why         ↦ Unframed (failure_words why))
+
+act_for : Hand × View × command.Step → Act ✗ DeskFailure
+  hand, view, step ↦ step ▷ (
+      command.Click on button count      ↦ Click (aim_for view on) button count;
+      command.Type words None            ↦ Type words None;
+      command.Type words (Some on)       ↦ Type words (Some (aim_for view (OnRef on)));
+      command.Set on value               ↦ Set (element_for view on).token value;
+      command.Keys keys                  ↦
+          Keys (chord_in hand.platform keys ▷ (✗ why ✗ Turned why));
+      command.Scroll on direction amount ↦
+          Scroll (aim_for view on) (scroller_for view on) direction amount;
+      command.Drag from to               ↦ Drag (place_for view from) (place_for view to);
+      command.Menu path                  ↦ Menu path;
+      command.Wait _ _ _                 ✗ Turned changed_words)
+
+scroller_for : View × Spot → Maybe Text ✗ DeskFailure
+  view, OnRef id  ↦ (element_for view id).scroller
+  _, OnPoint _    ↦ None
+
+waited : Hand × Sitting × Window × Maybe Text × Bool × ℤ → Task (Sitting × StepReport)
+    needs Piloting
+  hand, sitting, window, words, gone, patience ⇒ ⇒ words ▷ (
+      None       ↦ rested sitting patience;
+      Some words ↦ waited_for hand sitting window words gone patience)
+
+rested : Sitting × ℤ → Task (Sitting × StepReport) needs sleep
+  sitting, patience ⇒
+    ← patience @ sleep
+    ! (sitting, Waited)
+
+waited_for : Hand × Sitting × Window × Text × Bool × ℤ → Task (Sitting × StepReport) needs Piloting
+  hand, sitting, window, words, gone, patience ⇒
+    at ← () @ steady_time
+    ⇒ watched hand sitting window words gone patience (at / 1000000 + patience)
+
+watched : Hand × Sitting × Window × Text × Bool × ℤ × ℤ → Task (Sitting × StepReport) needs Piloting
+  trust finishes
+  hand, sitting, window, words, gone, patience, until  ⇒
+    (sitting, trouble) ← reread hand sitting window False
+    at                 ← () @ steady_time
+    is_there           = sitting.view.outline ▷ (
+        Some outline ↦ mentions outline words;
+        None         ↦ False)
+    ⇒ (trouble, is_there ≠ gone, at / 1000000 ≥ until) ▷ (
+        (Some why, _, _) ↦ answer (sitting, Failed why);
+        (_, True, _)     ↦ answer (sitting, Waited);
+        (_, _, True)     ↦ answer (sitting, Failed (too_late words gone (patience / 1000)));
+        _                ↦ watched_on hand sitting window words gone patience until)
+
+watched_on : Hand × Sitting × Window × Text × Bool × ℤ × ℤ → Task (Sitting × StepReport)
+    needs Piloting
+  trust finishes
+  hand, sitting, window, words, gone, patience, until  ⇒
+    ← poll_ms @ sleep
+    ⇒ watched hand sitting window words gone patience until
+
+too_late : Text × Bool × ℤ → Text
+  words, True, seconds   ↦ quoted words ⧺ " is still there after " ⧺ decimal seconds ⧺ " s."
+  words, False, seconds  ↦ quoted words ⧺ " didn't appear within " ⧺ decimal seconds ⧺ " s."
+
+After = Unread DeskFailure ⊎ Read {sitting : Sitting, ids : List ℤ}
+
+seen_after : Hand × Sitting × ℤ × Window × Text × Outline × Bool → Task (Sitting × Reply)
+    ✗ DeskFailure needs Piloting
+  hand, sitting, id, window, head, before, has_picture ⇒
+    after ← refreshed hand sitting.windows ▷ (
+        (windows, ids) ↦ Read (sitting {windows}) ids;
+        ✗ why          ↦ Unread why)
+    ⇒ after ▷ (
+        Unread why       ↦ told sitting (head ⧺ unread_words why);
+        Read sitting ids ↦ any ids (one ↦ one = id) ▷ (
+            False ↦ told sitting
+                (head ⧺ "\n" ⧺ window_id id ⧺ " is closed now. Open windows:\n"
+                    ⧺ windows_told sitting.windows ids None);
+            True  ↦ seen_still hand sitting id window head before has_picture ids))
+
+unread_words : DeskFailure → Text
+  why ↦ "\nThe window couldn't be read afterwards: " ⧺ failure_words why
+
+told : Sitting × Text → Task (Sitting × Reply) ✗ DeskFailure
+  sitting, words ⇒ ! (sitting, Seen {words, picture = None})
+
+seen_still : Hand × Sitting × ℤ × Window × Text × Outline × Bool × List ℤ → Task (Sitting × Reply)
+    ✗ DeskFailure needs Piloting
+  hand, sitting, id, window, head, before, has_picture, ids ⇒
+    seen ← observed hand sitting.view window has_picture ▷ (
+        (view, shown) ↦ Saw view shown;
+        ✗ why         ↦ Blinded why)
+    ⇒ seen ▷ (
+        Blinded why    ↦ told sitting (head ⧺ unread_words why);
+        Saw view shown ↦ compared sitting view window shown
+            (head ⧺ "\nNow in " ⧺ window_id id ⧺ ":\n") before
+            (others_told sitting.windows window (keep ids (one ↦ one ≠ id))))
+
+Look = Saw {view : View, shown : Maybe Picture} ⊎ Blinded DeskFailure
+
+compared : Sitting × View × Window × Maybe Picture × Text × Outline × Text → Task (Sitting × Reply)
+    ✗ DeskFailure
+  sitting, view, window, shown, head, before, others ⇒
+    changes       = changes_told (changes_since (outlined view) before)
+    (view, shown) ← aside (_ ↦ pictured view window shown None)
+    ! (sitting {view}, Seen {words = head ⧺ changes ⧺ others, picture = shown})
+
+others_told : Windows × Window × List ℤ → Text
+  windows, window, ids ↦ keep ids (id ↦ window_at windows id ▷ (
+          Some other ↦ other.process = window.process;
+          None       ↦ False))
+      ▷ ([] ↦ ""; same ↦ "\nOther windows of this app:\n" ⧺ windows_told windows same None)

@@ -1,0 +1,278 @@
+gives Hand ⊎, Job ⊎, Tried ⊎, Piloting, performed, faced, FaceFailure ⊎, snag_failure
+
+use std/data/list (try_map)
+use std/format/json (Json)
+use std/data/bytes (big_number)
+use std/encoding/hex (from_hex)
+use std/system/clock (steady_time)
+use std/text/text (repeat, without_start)
+use computer/act (
+    Act, Aim, Answer, Attempt, Next, Outcome, Snag, Target, Way, Whereabouts, aims_wrong,
+    is_raised_first, no_place, nothing_given, order_for, settled, sleeps_while_covered,
+    goes_by_hand, way_for)
+use computer/command (Button)
+use computer/driver (Driver, asks_withdrawn, helper_asked)
+use computer/reply (DeskFailure)
+use computer/report (Effect, Ground)
+use computer/space (Area)
+use desktop/board (Board, facts_now)
+use desktop/control (ControlFailure, control_words)
+use desktop/facts (Platform)
+use desktop/hub as hub
+use desktop/link (Letter)
+use desktop/hub (AgentWord, Grant)
+use desktop/stage (is_open_to_agents)
+use json (items_at, number_at, text_at)
+
+ports Piloting = steady_time, sleep
+
+Hand = Hand {
+    platform : Platform,
+    driver : Driver,
+    hub : Mailbox hub.Job,
+    link : Mailbox Letter,
+    board : Board,
+    agent : ℤ,
+    thread : Text}
+
+Job = Ask {tool : Text, arguments : Json}
+    ⊎ Do {target : Target, act : Act, after : Ground, next : Next}
+    ⊎ HandBack
+
+Tried = Did {ground : Ground, effect : Effect, outcome : Outcome} ⊎ Missed Snag
+
+FaceFailure = Stayed ⊎ NeedsSignIn Text ⊎ NoHelper
+
+Word = Fronted (Maybe ℤ) ⊎ Finished Attempt ⊎ Cut
+
+come_forward_ms = 200
+
+hold_ms = 5000
+
+retry_ms = 250
+
+snag_failure : Snag → DeskFailure
+  NeedsForeground               ↦
+      Turned "This app only accepts that in the foreground, so nothing was done."
+  ForegroundTaken PersonActive  ↦ Busy
+  ForegroundTaken failure       ↦ Turned (control_words failure)
+  NoOpenDesktop                 ↦ NoDesktop
+  TakenOver                     ↦ Interrupted
+  Unmanaged                     ↦ Turned "This computer doesn't support that action."
+  Broken                        ↦ Turned "The action failed."
+  Gone                          ↦ HelperGone
+
+performed : Hand × Maybe ℤ × Job → Task (Maybe ℤ × Tried) needs Piloting
+  hand, front, job ⇒
+    (front, first) ← attempted hand front job Background
+    ⇒ first ▷ (Missed NeedsForeground ↦ brought hand front job; tried ↦ answer (front, tried))
+
+brought : Hand × Maybe ℤ × Job → Task (Maybe ℤ × Tried) needs Piloting
+  hand, front, job ⇒
+    at    ← () @ steady_time
+    taken ← control_taken hand (at / 1000000 + hold_ms)
+    ⇒ taken ▷ (
+        Some failure ↦ answer (front, Missed (ForegroundTaken failure));
+        None         ↦ attempted hand front job Foreground)
+
+control_taken : Hand × ℤ → Task (Maybe ControlFailure) needs Piloting
+  trust finishes
+  hand, until  ⇒
+    told   ← mailbox ()
+    at     ← () @ steady_time
+    ← post hand.hub (hub.Acts (Asks hand.agent told))
+    grants ← letters told
+    ⇒ grants ▷ (
+        Granted ∷ _          ↦ answer None;
+        Withheld failure ∷ _ ↦ answer (Some failure);
+        _                    ↦ at / 1000000 ≥ until ▷ (
+            True  ↦ answer (Some PersonActive);
+            False ↦ asked_again hand until))
+
+asked_again : Hand × ℤ → Task (Maybe ControlFailure) needs Piloting
+  trust finishes
+  hand, until  ⇒
+    ← retry_ms @ sleep
+    ⇒ control_taken hand until
+
+attempted : Hand × Maybe ℤ × Job × Ground → Task (Maybe ℤ × Tried) needs Piloting
+  hand, front, job, ground ⇒
+    facts ← facts_now hand.board
+    ⇒ is_open_to_agents facts.stage ▷ (
+        False ↦ answer (front, Missed NoOpenDesktop);
+        True  ↦ raced hand front job ground)
+
+raced : Hand × Maybe ℤ × Job × Ground → Task (Maybe ℤ × Tried) needs Piloting
+  hand, front, job, ground ⇒
+    box            ← mailbox ()
+    ← post hand.hub (hub.Acts (Watches hand.agent (ground = Foreground) (() ↦ post box Cut)))
+    run            ← start (carried_out hand front job ground box)
+    (front, ended) ← ending box front
+    ← stop run
+    ← post hand.hub (hub.Acts LooksAway)
+    ⇒ ended ▷ (
+        None                       ↦ cut_short hand front;
+        Some (Snagged snag)        ↦ answer (front, Missed snag);
+        Some (Came effect outcome) ↦ answer (front, Did ground effect outcome))
+
+cut_short : Hand × Maybe ℤ → Task (Maybe ℤ × Tried)
+  hand, front ⇒
+    ← asks_withdrawn hand.driver
+    ! (front, Missed TakenOver)
+
+ending : Mailbox Word × Maybe ℤ → Task (Maybe ℤ × Maybe Attempt)
+  trust finishes
+  box, front  ⇒
+    words          ← letters box
+    (front, ended) = ended_in words front
+    ⇒ ended ▷ (Some ended ↦ answer (front, ended); None ↦ ending box front)
+
+ended_in : List Word × Maybe ℤ → Maybe ℤ × Maybe (Maybe Attempt)
+  [], front                    ↦ (front, None)
+  Fronted front ∷ rest, _      ↦ ended_in rest front
+  Cut ∷ _, front               ↦ (front, Some None)
+  Finished attempt ∷ _, front  ↦ (front, Some (Some attempt))
+
+carried_out : Hand × Maybe ℤ × Job × Ground × Mailbox Word → Task 𝟙 needs Piloting
+  hand, front, job, ground, box ⇒
+    attempt ← job ▷ (
+        Ask tool arguments       ↦ called hand tool arguments ground;
+        HandBack                 ↦ handed_back hand front ground box;
+        Do target act after next ↦ acted hand front target act after next ground box)
+    ⇒ post box (Finished attempt)
+
+called : Hand × Text × Json × Ground → Task Attempt
+  hand, tool, arguments, ground ⇒
+    reply ← helper_asked hand.driver hand.thread tool arguments
+    ! reply ▷ (Some reply ↦ settled reply ground; None ↦ Snagged Gone)
+
+handed_back : Hand × Maybe ℤ × Ground × Mailbox Word → Task Attempt
+  hand, front, ground, box ⇒ ⇒ (front, ground) ▷ (
+      (None, _)                  ↦ answer (Came Unconfirmed nothing_given);
+      (Some _, Background)       ↦ answer (Snagged NeedsForeground);
+      (Some back_to, Foreground) ↦ given_back hand back_to box)
+
+given_back : Hand × ℤ × Mailbox Word → Task Attempt
+  hand, back_to, box ⇒
+    ← post box (Fronted None)
+    reply ← helper_asked hand.driver hand.thread "bring_to_front"
+        (Obj [("pid", Whole 0), ("window_id", Whole back_to)])
+    ! reply ▷ (Some _ ↦ Came Unconfirmed nothing_given; None ↦ Snagged Gone)
+
+acted : Hand × Maybe ℤ × Target × Act × Ground × Next × Ground × Mailbox Word → Task Attempt
+    needs Piloting
+  hand, front, target, act, after, next, ground, box ⇒
+    attempt ← way_for hand.platform target act after next ground ▷ (
+        Nowhere      ↦ answer (Came Unconfirmed (Denied no_place));
+        Brought      ↦ answer (Snagged NeedsForeground);
+        InBackground ↦ taken_covered hand target act;
+        InForeground ↦ goes_by_hand hand.platform act ▷ (
+            True  ↦ answer (Came Unconfirmed ByHand);
+            False ↦ taken_in_front hand front target act next box))
+    ! attempt ▷ (
+        Snagged NeedsForeground ↦ aims_wrong act ▷ (
+            True  ↦ Came Unconfirmed (Denied no_place);
+            False ↦ attempt);
+        _                       ↦ attempt)
+
+taken_covered : Hand × Target × Act → Task Attempt
+  hand, target, act ⇒
+    attempt ← taken hand target act Background
+    ! attempt ▷ (
+        Came _ (Denied _) ↦ sleeps_while_covered hand.platform target.is_web act ▷ (
+            True  ↦ Snagged NeedsForeground;
+            False ↦ attempt);
+        _                 ↦ attempt)
+
+taken_in_front : Hand × Maybe ℤ × Target × Act × Next × Mailbox Word → Task Attempt needs Piloting
+  hand, front, target, act, next, box ⇒
+    is_there ← (front, is_raised_first hand.platform target.is_web next) ▷ (
+        (None, True) ↦ raised hand target box;
+        _            ↦ answer True)
+    ⇒ is_there ▷ (True ↦ taken hand target act Foreground; False ↦ answer (Snagged Gone))
+
+taken : Hand × Target × Act × Ground → Task Attempt
+  hand, target, act, ground ⇒
+    attempt ← ordered hand target act ground
+    ⇒ (attempt, act, hand.platform) ▷ (
+        (Snagged NeedsForeground, Type words (Some aim), Mac) ↦
+            typed_after_click hand target words aim;
+        _ ↦ answer attempt)
+
+ordered : Hand × Target × Act × Ground → Task Attempt
+  hand, target, act, ground ⇒
+    (tool, arguments) = order_for hand.platform target ground act
+    ⇒ called hand tool arguments ground
+
+typed_after_click : Hand × Target × Text × Aim → Task Attempt
+  hand, target, words, aim ⇒
+    place   = aim ▷ (Element _ (Centre at) _ ↦ Pixel at; _ ↦ aim)
+    clicked ← ordered hand target (Click place Left 1) Background
+    ⇒ clicked ▷ (
+        Came _ (Given _ _) ↦ ordered hand target (Type words None) Background;
+        _                  ↦ answer clicked)
+
+front_order : Target → Json
+  target ↦ Obj [("pid", Whole target.process), ("window_id", Whole target.window)]
+
+raised : Hand × Target × Mailbox Word → Task Bool needs sleep
+  hand, target, box ⇒
+    reply ← helper_asked hand.driver hand.thread "bring_to_front" (front_order target)
+    ⇒ reply ▷ (
+        None                 ↦ answer False;
+        Some (Undone _ _ _)  ↦ answer True;
+        Some (Served data _) ↦ lent target data ▷ (
+            Some back_to ↦ come_forward box back_to;
+            None         ↦ answer True))
+
+come_forward : Mailbox Word × ℤ → Task Bool needs sleep
+  box, back_to ⇒
+    ← post box (Fronted (Some back_to))
+    ← come_forward_ms @ sleep
+    ! True
+
+lent : Target × Json → Maybe ℤ
+  target, data ↦ window_before data ▷ (
+      Some back_to ↦ back_to = target.window ▷ (True ↦ None; False ↦ Some back_to);
+      None         ↦ None)
+
+window_before : Json → Maybe ℤ
+  data ↦ text_at data "previous_fg_hwnd" ▷ (
+      None         ↦ None;
+      Some written ↦ without_start written "0x" ▷ (
+          None        ↦ None;
+          Some digits ↦ from_hex (repeat "0" (#(bytes digits) mod 2) ⧺ digits) ▷ (
+              window ↦ hex_window window;
+              ✗ _    ↦ None)))
+
+hex_window : Array Byte → Maybe ℤ
+  content ↦ big_number content ▷ (window ↦ 0 < window ∧ window < 2^64 ▷ (
+      True  ↦ Some window;
+      False ↦ None))
+
+faced : Hand × Maybe ℤ × Target → Task (Maybe ℤ × List Area) ✗ FaceFailure needs sleep
+  hand, front, target ⇒
+    reply ← helper_asked hand.driver hand.thread "bring_to_front" (front_order target)
+    data  = reply ▷ (
+        None                 ✗ NoHelper;
+        Some (Undone (Some "front_needs_sign_in") why _) ✗ NeedsSignIn why;
+        Some (Undone _ _ _)  ✗ Stayed;
+        Some (Served data _) ↦ data)
+    above = areas_in data
+    front ← lent target data ▷ (Some back_to ↦ now_lent front back_to; None ↦ answer front)
+    ! (front, above)
+
+now_lent : Maybe ℤ × ℤ → Task (Maybe ℤ) needs sleep
+  front, back_to ⇒
+    ← come_forward_ms @ sleep
+    ! front ▷ (None ↦ Some back_to; _ ↦ front)
+
+areas_in : Json → List Area ✗ FaceFailure
+  data ↦ try_map (items_at data "above" ▷ (Some items ↦ items; None ↦ [])) (one ↦ area_in one ▷ (
+      Some area ↦ area;
+      None      ✗ Stayed))
+
+area_in : Json → Maybe Area
+  one ↦ (number_at one "x", number_at one "y", number_at one "width", number_at one "height") ▷ (
+      (Some x, Some y, Some width, Some height) ↦ Some (Area x y width height);
+      _ ↦ None)

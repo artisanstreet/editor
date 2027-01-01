@@ -1,0 +1,173 @@
+gives Talking, Said ⊎, Saying ⊎, to_driver, helper_talked
+
+use std/data/bytes (joined, place_of)
+use std/format/json (Json)
+use computer/act (Answer)
+use desktop/broker (Attachment, Order, Role, Unwelcome, Withdrawal, Word, order_json, word_in)
+use desktop/calling (helper_line, service_line)
+use desktop/facts (Platform)
+use desktop/line (Lining)
+use desktop/reading (field_in, maybe_in, text_in, variant, whole_in)
+use desktop/stream (Met, Stream, greeted, linked, next_message, said_in, sent_whole, stream_on)
+use std/system/tcp
+use json (read, written)
+use trouble (net_reason)
+use version (forge_version)
+
+ports Talking = Lining
+
+Saying = Call {id : ℤ, agent : Text, tool : Text, arguments : Json}
+       ⊎ Withdraw {id : ℤ}
+       ⊎ Leave {agent : Text}
+
+Said = Ready ⊎ Answered {id : ℤ, answer : Answer} ⊎ Ended {why : Text}
+
+port to_driver : Said → 𝟙
+
+quiet_ms = 60000
+
+largest_long = 2^64 - 1
+
+saying_json : Saying → Json
+  Call id agent tool arguments  ↦ Obj [(
+      "call",
+      Obj [("id", Whole id), ("agent", Str agent), ("tool", Str tool), ("arguments", arguments)])]
+  Withdraw id                   ↦ Obj [("withdraw", Obj [("id", Whole id)])]
+  Leave agent                   ↦ Obj [("leave", Obj [("agent", Str agent)])]
+
+said_by : Json → Said ✗ Text
+  source ↦ variant source ▷ (
+      ("ready", Null)  ↦ Ready;
+      ("answer", body) ↦ Answered {
+          id = whole_in body "id" 0 largest_long,
+          answer = answer_in (field_in body "outcome")};
+      _                ✗ "unknown report")
+
+answer_in : Json → Answer ✗ Text
+  source ↦ variant source ▷ (
+      ("done", body)   ↦
+          Served {data = field_in body "data", picture = text_or_none body "picture"};
+      ("failed", body) ↦ Undone {
+          code = text_or_none body "code",
+          words = text_in body "text",
+          data = field_in body "data"};
+      _                ✗ "unknown outcome")
+
+text_or_none : Json × Text → Maybe Text ✗ Text
+  source, name ↦ maybe_in source name ▷ (
+      None             ↦ None;
+      Some (Str words) ↦ Some words;
+      _                ✗ "`" ⧺ name ⧺ "` is not text")
+
+withdrawal_name : Withdrawal → Text
+  SeatChanging        ↦ "SeatChanging"
+  SeatTaken           ↦ "AnotherAccount"
+  NoDesktopForAgents  ↦ "NoDesktopForAgents"
+  HelperBroke         ↦ "HelperFailed"
+
+unwelcome_words : Unwelcome → Text
+  NotOwner           ↦ "only the account that set up remote desktop can use it"
+  UnrecognizedForge  ↦ "this Forge is not the one that remote desktop was set up with"
+  Otherwise why      ↦ why
+
+helper_talked : Platform × Mailbox Saying → Task 𝟙 needs Talking, to_driver
+  platform, sayings ⇒
+    inner ← start (helper_met platform sayings)
+    why   ← wait inner ▷ (why ↦ why; ✗ Fault why ↦ why)
+    ⇒ Ended why @ to_driver
+
+helper_met : Platform × Mailbox Saying → Task Text needs Talking, to_driver
+  platform, sayings ⇒ ⇒ helper_heard platform sayings ▷ (_ ↦ ""; ✗ why ↦ why)
+
+helper_heard : Platform × Mailbox Saying → Task 𝟙 ✗ Text needs Talking, to_driver
+  platform, sayings ⇒
+    broker           ← service_line platform ▷ (✗ why ✗ "connect to the desktop service: " ⧺ why)
+    (service, met)   ← greeted (stream_on broker) forge_version
+    _                = met ▷ (
+        Met _ ↦ ();
+        Apart ✗ "greet the desktop service: the desktop service speaks another version")
+    ← said_in service (order_json (Attach Agent))
+    attachment       ← attached service
+    line             ← helper_line platform attachment.endpoint
+        ▷ (✗ why ✗ "connect to the desktop service: " ⧺ why)
+    stream           ← linked (stream_on line) forge_version attachment.ticket
+    (stream, report) ← next_report stream ▷ (✗ why ✗ "start the computer use helper: " ⧺ why)
+    _                = report ▷ (
+        Ready ↦ ();
+        _     ✗
+            "start the computer use helper: the computer use helper answered before it was asked")
+    ← Ready @ to_driver
+    _                ← start (sayings_sent stream sayings)
+    ⇒ reports_heard stream
+
+attached : Stream → Task Attachment ✗ Text needs Talking
+  trust finishes
+  service  ⇒
+    (service, message) ← next_message service ▷ (✗ why ✗ "receive from the desktop service: " ⧺ why)
+    word               = word_in message
+    ⇒ word ▷ (
+        Attached attachment ↦ itself_attached attachment;
+        Withdrawn reason    ↦ not_attached
+            ("the desktop service has no desktop for agents: " ⧺ withdrawal_name reason);
+        Refused why         ↦ not_attached
+            ("the desktop service refused a helper for agents: " ⧺ unwelcome_words why);
+        _                   ↦ attached service)
+
+itself_attached : Attachment → Task Attachment ✗ Text
+  attachment ⇒ ! attachment
+
+not_attached : Text → Task Attachment ✗ Text
+  why ⇒ ✗ why
+
+sayings_sent : Stream × Mailbox Saying → Task 𝟙 needs Talking, to_driver
+  trust finishes
+  stream, sayings  ⇒
+    next ← letters sayings
+    gone ← sent_whole stream
+            (bytes (join (map next (saying ↦ written (saying_json saying) ⧺ "\n")) ""))
+        ▷ (_ ↦ None; ✗ why ↦ Some why)
+    ⇒ gone ▷ (Some why ↦ Ended why @ to_driver; None ↦ sayings_sent stream sayings)
+
+reports_heard : Stream → Task 𝟙 ✗ Text needs Talking, to_driver
+  trust finishes
+  stream  ⇒
+    (stream, report) ← next_report stream
+    ← report @ to_driver
+    ⇒ reports_heard stream
+
+next_report : Stream → Task (Stream × Said) ✗ Text needs Talking
+  stream ⇒
+    (stream, line) ← line_gathered stream.line [] stream.early
+    report         = report_from line
+    ! (stream, report)
+
+report_from : Array Byte → Said ✗ Text
+  line ↦ text_of_bytes line ▷ (
+      Some words ↦ read words ▷ (source ↦ said_by source; ✗ _ ✗ misread);
+      None       ✗ misread)
+
+misread = "understand the computer use helper"
+
+newline = 10
+
+line_gathered : Connection × List (Array Byte) × Array Byte → Task (Stream × Array Byte) ✗ Text
+    needs Talking
+  trust finishes
+  line, pieces, more  ⇒ ⇒ place_of more newline 0 ▷ (
+      Some at ↦ line_done line (part more 0 at ∷ pieces) (part more (at + 1) (#more - at - 1));
+      None    ↦ line_going line (more ∷ pieces))
+
+line_done : Connection × List (Array Byte) × Array Byte → Task (Stream × Array Byte) ✗ Text
+  line, pieces, early ⇒ ! (Stream {line, early}, joined (reverse pieces))
+
+line_going : Connection × List (Array Byte) → Task (Stream × Array Byte) ✗ Text needs Talking
+  trust finishes
+  line, pieces  ⇒
+    got ← (line, quiet_ms) @ receive_within ▷ (✗ why ✗ "read: " ⧺ net_reason why)
+    ⇒ got ▷ (
+        Heard more ↦ line_gathered line pieces more;
+        Quiet      ↦ line_going line pieces;
+        Closed     ↦ line_lost ())
+
+line_lost : 𝟙 → Task (Stream × Array Byte) ✗ Text
+  () ⇒ ✗ "the computer use helper ended before it was ready"
