@@ -1,0 +1,85 @@
+gives Side, Slot ⊎, no_side, opened, slot_for, offered, suggestions, dropped, weighed,
+    is_noteworthy, noted, untitled, titled, is_untitled, titling_begun, titling_over, is_titling
+
+use std/data/list (flat_map)
+use std/data/map as maps
+use std/data/map (Map)
+use std/data/set as sets
+use std/data/set (Set)
+use runs/side/weighing (Attention, Weighed, added, is_due, looked_over, new_attention)
+
+Slot W = Slot {run : Text, halts : W, text : Maybe Text}
+
+Side W = Side {
+    slots : Map Text (Slot W),
+    attention : Map Text Attention,
+    untitled : Set Text,
+    titling : Map Text W}
+
+no_side : ∀ W. 𝟙 → Side W
+  () ↦ Side maps.empty maps.empty sets.empty maps.empty
+
+opened : ∀ W. Side W × Text × Maybe (Text × W) → Side W × Maybe (Slot W)
+  side, thread, slot ↦ (
+      side {
+          slots = slot ▷ (
+              Some (run, halts) ↦ maps.put side.slots thread (Slot run halts None);
+              None              ↦ maps.drop side.slots thread)},
+      maps.find side.slots thread)
+
+slot_for : ∀ W. Side W × Text × Text → Maybe W
+  side, thread, run ↦ maps.find side.slots thread ▷ (
+      Some slot ↦ slot.run = run ▷ (True ↦ Some slot.halts; False ↦ None);
+      None      ↦ None)
+
+offered : ∀ W. Side W × Text × Text × Text → Maybe (Side W)
+  side, thread, run, words ↦ maps.find side.slots thread ▷ (
+      Some slot ↦ slot.run = run ▷ (
+          True  ↦ Some (side {slots = maps.put side.slots thread (slot {text = Some words})});
+          False ↦ None);
+      None      ↦ None)
+
+suggestions : ∀ W. Side W → List (Text × Text)
+  side ↦ flat_map (maps.entries side.slots) (thread, slot ↦ slot.text ▷ (
+      Some words ↦ [(thread, words)];
+      None       ↦ []))
+
+attention_on : ∀ W. Side W × Text → Attention
+  side, thread ↦ maps.find side.attention thread ▷ (Some known ↦ known; None ↦ new_attention)
+
+weighed : ∀ W. Side W × Text × Weighed → Side W
+  side, thread, work ↦
+      side {attention = maps.put side.attention thread (added (attention_on side thread) work)}
+
+is_noteworthy : ∀ W. Side W × Text → Bool
+  side, thread ↦ is_due (attention_on side thread)
+
+noted : ∀ W. Side W × Text × Bool → Side W
+  side, thread, is_found ↦ side {
+      attention = maps.put side.attention thread (looked_over (attention_on side thread) is_found)}
+
+untitled : ∀ W. Side W × Text → Side W
+  side, thread ↦ side {untitled = sets.put side.untitled thread}
+
+titled : ∀ W. Side W × Text → Side W × Maybe W
+  side, thread ↦ (side {untitled = sets.drop side.untitled thread}, maps.find side.titling thread)
+
+is_untitled : ∀ W. Side W × Text → Bool
+  side, thread ↦ sets.has side.untitled thread
+
+titling_begun : ∀ W. Side W × Text × W → Side W × Bool
+  side, thread, halts ↦ maps.has side.titling thread ▷ (
+      True  ↦ (side, False);
+      False ↦ (side {titling = maps.put side.titling thread halts}, True))
+
+titling_over : ∀ W. Side W × Text → Side W
+  side, thread ↦ side {titling = maps.drop side.titling thread}
+
+is_titling : ∀ W. Side W × Text → Bool
+  side, thread ↦ maps.has side.titling thread
+
+dropped : ∀ W. Side W × Text → Side W × List W
+  side, thread ↦ titled side thread ▷ (side, naming ↦ (
+      side {slots = maps.drop side.slots thread, attention = maps.drop side.attention thread},
+      (maps.find side.slots thread ▷ (Some slot ↦ [slot.halts]; None ↦ []))
+          ⧺ (naming ▷ (Some halts ↦ [halts]; None ↦ []))))

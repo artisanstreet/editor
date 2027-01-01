@@ -1,0 +1,22 @@
+gives Parked ⊎, parked_gateway, taken_out, taken_if, lodging_of
+
+use std/data/map as maps
+use std/data/map (Map)
+
+Parked = Parked {lodging : ℤ, pass : Maybe ℤ}
+
+parked_gateway : Map Text Parked × Text × Parked → Map Text Parked × Maybe Parked
+  known, thread, parked ↦ (maps.put known thread parked, maps.find known thread)
+
+taken_out : Map Text Parked × Text → Map Text Parked × Maybe Parked
+  known, thread ↦ (maps.drop known thread, maps.find known thread)
+
+taken_if : Map Text Parked × Text × ℤ → Map Text Parked × Maybe Parked
+  known, thread, lodging ↦ maps.find known thread ▷ (
+      Some parked ↦ parked.lodging = lodging ▷ (
+          True  ↦ (maps.drop known thread, Some parked);
+          False ↦ (known, None));
+      None        ↦ (known, None))
+
+lodging_of : Map Text Parked × Text → Maybe ℤ
+  known, thread ↦ maps.find known thread ▷ (Some parked ↦ Some parked.lodging; None ↦ None)

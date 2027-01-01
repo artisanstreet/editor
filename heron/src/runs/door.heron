@@ -1,0 +1,22 @@
+gives Door ⊎, Waiter ⊎, Halts ⊎, Word ⊎
+
+use engine/lodging (Stayed)
+use event (Event)
+use reply (Given)
+use runs/images (Arrival)
+
+Word = Steered {arrival : Arrival, is_urgent : Bool}
+     ⊎ Answered {key : Text, answer : Given}
+     ⊎ GoalDropped
+     ⊎ StopWanted
+     ⊎ ForgeClosing
+     ⊎ EngineSaid Event
+     ⊎ EngineOver Stayed
+     ⊎ EngineFailed Text
+     ⊎ DiskDue
+
+Door = Door (Mailbox Word)
+
+Waiter = Waiter (Mailbox (Maybe Text))
+
+Halts = Halts (Mailbox 𝟙)

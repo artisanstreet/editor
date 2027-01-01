@@ -1,5 +1,5 @@
 gives Previews, Preview ⊎, no_previews, Scope ⊎, shows, shown, previewed, forgotten, has_room,
-    is_showing, entries_in
+    is_showing, entries_in, Spoken ⊎
 
 use std/data/list (count)
 use std/data/map as maps

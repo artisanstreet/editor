@@ -1,0 +1,282 @@
+gives Desk, Ask ⊎, Told ⊎, LiveView ⊎, new_desk, kept_desk, asked, told_only
+
+use std/data/list (any, flat_map)
+use std/data/map as maps
+use std/data/map (Map)
+use api/change (Change, Coverage, LiveTarget)
+use api/engine (EngineId)
+use runs/desk/parked (Parked, lodging_of, parked_gateway, taken_if, taken_out)
+use runs/desk/side as sides
+use runs/desk/side (Side)
+use runs/disk (Cleanups, Reading, Shortage, asked_of, needs_agent, no_cleanups, read_by, recovered)
+use runs/door (Door, Halts, Waiter)
+use runs/previews as previews
+use runs/previews (Scope)
+use runs/side/weighing (Weighed)
+use runs/turns as turns
+use runs/turns (Continued, Ended, LiveRun, Phase, Resolved, Stopped, Turns)
+use store/live/feed (Origin)
+use store/live/store (Store, measured, spoken)
+use store/turns (Settlement)
+
+State = State {
+    turns : Turns Door Waiter,
+    parked : Map Text Parked,
+    side : Side Halts,
+    cleanups : Cleanups}
+
+LiveView = LiveView {run : Text, door : Door, engine : Maybe EngineId, phase : Phase}
+
+Ask = Claiming {thread : Text, run : Text, door : Door}
+    ⊎ Driving {thread : Text, engine : EngineId}
+    ⊎ Stopping {thread : Text, through : ℤ, waiter : Maybe Waiter}
+    ⊎ StopSaved {thread : Text, why : Maybe Text}
+    ⊎ CarryingOn Text
+    ⊎ CarriedOn Text
+    ⊎ Ending {thread : Text, ended : Ended, now : ℤ}
+    ⊎ Unsettling
+    ⊎ Settling Text
+    ⊎ Undeferring Text
+    ⊎ Deferring ℤ
+    ⊎ Holding
+    ⊎ Viewing Text
+    ⊎ Counting
+    ⊎ Showing {thread : Text, target : LiveTarget, text : Text, is_appended : Bool}
+    ⊎ Clearing {thread : Text, target : LiveTarget}
+    ⊎ Forgetting {thread : Text, targets : List LiveTarget}
+    ⊎ Roominess Text
+    ⊎ Snapshot Scope
+    ⊎ Parking {thread : Text, parked : Parked}
+    ⊎ Unparking Text
+    ⊎ UnparkingLodging {thread : Text, lodging : ℤ}
+    ⊎ Lodging Text
+    ⊎ DiskShort {thread : Text, shortage : Shortage, message : Text}
+    ⊎ MessageRead Text
+    ⊎ DiskRecovered {disk : ℤ, reading : Reading}
+    ⊎ OpeningSide {thread : Text, slot : Maybe (Text × Halts)}
+    ⊎ SideSlot {thread : Text, run : Text}
+    ⊎ Offering {thread : Text, run : Text, words : Text}
+    ⊎ DroppingSide Text
+    ⊎ Weighing {thread : Text, work : Weighed}
+    ⊎ Noteworthy Text
+    ⊎ NoteChecked {thread : Text, is_found : Bool}
+    ⊎ Untitled Text
+    ⊎ Titled Text
+    ⊎ TitleMissing Text
+    ⊎ BeginTitling {thread : Text, halts : Halts}
+    ⊎ TitlingOver Text
+    ⊎ BeingTitled Text
+
+Told = Noted
+     ⊎ WasStopped (Stopped Door)
+     ⊎ GoesOn Continued
+     ⊎ Settlements (List Settlement)
+     ⊎ Deferred {waiting : List Text, due : Maybe ℤ}
+     ⊎ Held (List Text)
+     ⊎ Seen (Maybe LiveView)
+     ⊎ Count ℤ
+     ⊎ Yes Bool
+     ⊎ Shown {revision : ℤ, changes : List Change}
+     ⊎ WasParked (Maybe Parked)
+     ⊎ LodgesAt (Maybe ℤ)
+     ⊎ AskedToClean (Maybe Door)
+     ⊎ Halting (Maybe Halts)
+
+Act = Speak Change ⊎ Ring Waiter (Maybe Text) ⊎ Halt Halts
+
+Letter = Letter {ask : Ask, reply : Maybe (Mailbox Told)}
+
+Desk = Desk {box : Mailbox Letter, store : Store}
+
+new_desk : Store → Task Desk
+  store ⇒
+    box ← mailbox ()
+    ! Desk {box, store}
+
+asked : Desk × Ask → Task Told
+  desk, ask ⇒
+    reply ← mailbox ()
+    ← post desk.box (Letter ask (Some reply))
+    ⇒ told_in reply
+
+told_in : Mailbox Told → Task Told
+  reply ⇒
+    found ← letters reply
+    ⇒ found ▷ (told ∷ _ ↦ answer told; [] ↦ told_in reply)
+
+told_only : Desk × Ask → Task 𝟙
+  desk, ask ⇒ ⇒ post desk.box (Letter ask None)
+
+kept_desk : Desk → Task 𝟘
+  desk ⇒ ⇒ keeping desk (State {
+      turns = turns.no_turns (),
+      parked = maps.empty,
+      side = sides.no_side (),
+      cleanups = no_cleanups})
+
+keeping : Desk × State → Task 𝟘
+  desk, state ⇒
+    found ← letters desk.box
+    state ← each_heard desk state found
+    ⇒ keeping desk state
+
+each_heard : Desk × State × List Letter → Task State
+  _, state, []                ⇒ ! state
+  desk, state, letter ∷ rest  ⇒
+    (state, told, acts) = heard state letter.ask
+    ← each_act desk acts
+    told                ← told ▷ (Shown _ changes ↦ at_revision desk changes; told ↦ answer told)
+    ← letter.reply ▷ (Some box ↦ post box told; None ↦ answer ())
+    ⇒ each_heard desk state rest
+
+at_revision : Desk × List Change → Task Told
+  desk, changes ⇒
+    measure ← measured desk.store
+    ! Shown measure.revision changes
+
+each_act : Desk × List Act → Task 𝟙
+  _, []              ⇒ ! ()
+  desk, act ∷ later  ⇒
+    ← act ▷ (
+        Speak change          ↦ spoken desk.store change Local;
+        Ring (Waiter box) why ↦ post box why;
+        Halt (Halts box)      ↦ post box ())
+    ⇒ each_act desk later
+
+plain : State → State × Told × List Act
+  state ↦ (state, Noted, [])
+
+says : State × Told → State × Told × List Act
+  state, told ↦ (state, told, [])
+
+rung : State × (Turns Door Waiter × Resolved Waiter) → State × Told × List Act
+  state, (next, resolved) ↦
+      (state {turns = next}, Noted, map resolved.waiters (waiter ↦ Ring waiter resolved.why))
+
+view_of : LiveRun Door Waiter → LiveView
+  run ↦ LiveView {run = run.id, door = run.door, engine = run.engine, phase = run.phase}
+
+heard : State × Ask → State × Told × List Act
+  state, ask ↦ ask ▷ (
+      Claiming thread run door          ↦
+          plain (state {turns = turns.claimed state.turns thread run door});
+      Driving thread engine             ↦ plain
+          (state {turns = turns.with_live state.turns thread (run ↦ run {engine = Some engine})});
+      Stopping thread through waiter    ↦ turns.stopped state.turns thread through waiter
+          ▷ (next, stopped ↦ says (state {turns = next}) (WasStopped stopped));
+      StopSaved thread why              ↦ rung state (turns.stop_resolved state.turns thread why);
+      CarryingOn thread                 ↦ says state (GoesOn (turns.carried_on state.turns thread));
+      CarriedOn thread                  ↦
+          plain (state {turns = turns.continued state.turns thread});
+      Ending thread ended now           ↦ rung state (turns.ended state.turns thread ended now);
+      Unsettling                        ↦ says state (Settlements (turns.unsettled state.turns));
+      Settling thread                   ↦ plain (state {turns = turns.settled state.turns thread});
+      Undeferring thread                ↦
+          plain (state {turns = turns.undeferred state.turns thread});
+      Deferring now                     ↦ says state
+          (Deferred {
+              waiting = turns.waiting state.turns now,
+              due = turns.next_due state.turns now});
+      Holding                           ↦ says state (Held (turns.held_threads state.turns));
+      Viewing thread                    ↦ says state (Seen (turns.live_run state.turns thread ▷ (
+          Some run ↦ Some (view_of run);
+          None     ↦ None)));
+      Counting                          ↦ says state (Count (#(turns.live_runs state.turns)));
+      Showing thread target words is_appended ↦ showing state thread target words is_appended;
+      Clearing thread target            ↦ is_shown state thread target ▷ (
+          True  ↦ showing state thread target "" False;
+          False ↦ plain state);
+      Forgetting thread targets         ↦ plain
+          (state {
+              turns = turns.with_live state.turns thread (run ↦
+                  run {previews = fold targets run.previews previews.forgotten})});
+      Roominess thread                  ↦ says state (Yes (turns.live_run state.turns thread ▷ (
+          Some run ↦ previews.has_room run.previews;
+          None     ↦ False)));
+      Snapshot scope                    ↦ says state (Shown 0 (shown_in state scope));
+      Parking thread parked             ↦ parked_gateway state.parked thread parked
+          ▷ (next, before ↦ says (state {parked = next}) (WasParked before));
+      Unparking thread                  ↦ taken_out state.parked thread ▷ (next, parked ↦
+          says (state {parked = next}) (WasParked parked));
+      UnparkingLodging thread lodging   ↦ taken_if state.parked thread lodging ▷ (next, parked ↦
+          says (state {parked = next}) (WasParked parked));
+      Lodging thread                    ↦ says state (LodgesAt (lodging_of state.parked thread));
+      DiskShort thread shortage message ↦ cleaning state thread shortage message;
+      MessageRead message               ↦ plain (state {cleanups = read_by state.cleanups message});
+      DiskRecovered disk reading        ↦
+          plain (state {cleanups = recovered state.cleanups disk reading});
+      OpeningSide thread slot           ↦ side_opened state thread slot;
+      SideSlot thread run               ↦
+          says state (Halting (sides.slot_for state.side thread run));
+      Offering thread run words         ↦ sides.offered state.side thread run words ▷ (
+          Some side ↦ (state {side}, Noted, [Speak (Suggestion thread (Some words))]);
+          None      ↦ plain state);
+      DroppingSide thread               ↦ sides.dropped state.side thread ▷ (side, halts ↦
+          (state {side}, Noted, map halts (one ↦ Halt one)));
+      Weighing thread work              ↦
+          plain (state {side = sides.weighed state.side thread work});
+      Noteworthy thread                 ↦ says state (Yes (sides.is_noteworthy state.side thread));
+      NoteChecked thread is_found       ↦
+          plain (state {side = sides.noted state.side thread is_found});
+      Untitled thread                   ↦ plain (state {side = sides.untitled state.side thread});
+      Titled thread                     ↦ sides.titled state.side thread ▷ (side, halts ↦ (
+          state {side},
+          Noted,
+          halts ▷ (Some one ↦ [Halt one]; None ↦ [])));
+      TitleMissing thread               ↦ says state (Yes (sides.is_untitled state.side thread));
+      BeginTitling thread halts         ↦ sides.titling_begun state.side thread halts
+          ▷ (side, is_first ↦ says (state {side}) (Yes is_first));
+      TitlingOver thread                ↦
+          plain (state {side = sides.titling_over state.side thread});
+      BeingTitled thread                ↦ says state (Yes (sides.is_titling state.side thread)))
+
+is_shown : State × Text × LiveTarget → Bool
+  state, thread, target ↦ turns.live_run state.turns thread ▷ (
+      Some run ↦ previews.is_showing run.previews target;
+      None     ↦ False)
+
+showing : State × Text × LiveTarget × Text × Bool → State × Told × List Act
+  state, thread, target, words, is_appended ↦ turns.live_run state.turns thread ▷ (
+      None     ↦ plain state;
+      Some run ↦ previews.previewed run.previews target words is_appended ▷ (
+          None                ↦ plain state;
+          Some (next, spoken) ↦ (
+              state {turns = turns.with_live state.turns thread (run ↦ run {previews = next})},
+              Noted,
+              [Speak (Live {
+                  thread_id = thread,
+                  target,
+                  text = spoken.text,
+                  is_appended = spoken.is_appended,
+                  coverage = spoken.coverage})])))
+
+shown_in : State × Scope → List Change
+  state, scope ↦ flat_map (turns.live_runs state.turns) (thread, run ↦
+          flat_map (previews.entries_in run.previews) (target, preview ↦
+              previews.shows scope thread target ▷ (
+                  True  ↦ [Live {
+                      thread_id = thread,
+                      target,
+                      text = preview.text,
+                      is_appended = False,
+                      coverage = preview.coverage}];
+                  False ↦ [])))
+      ⧺ map (sides.suggestions state.side) (thread, words ↦ Suggestion thread (Some words))
+
+cleaning : State × Text × Shortage × Text → State × Told × List Act
+  state, thread, shortage, message ↦ turns.live_run state.turns thread ▷ (
+      Some run ↦ needs_agent state.cleanups shortage is_live ▷ (
+          True  ↦ says (state {cleanups = asked_of state.cleanups shortage run.id message})
+              (AskedToClean (Some run.door));
+          False ↦ says state (AskedToClean None));
+      None     ↦ says state (AskedToClean None))
+      where is_live = (id ↦ any (turns.live_runs state.turns) (_, run ↦ run.id = id))
+
+side_opened : State × Text × Maybe (Text × Halts) → State × Told × List Act
+  state, thread, slot ↦ sides.opened state.side thread slot ▷ (side, before ↦ (
+      state {side},
+      Noted,
+      before ▷ (
+          None      ↦ [];
+          Some slot ↦ Halt slot.halts
+              ∷ (slot.text ▷ (Some _ ↦ [Speak (Suggestion thread None)]; None ↦ [])))))

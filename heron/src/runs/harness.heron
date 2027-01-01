@@ -1,0 +1,303 @@
+gives Job ⊎, Crew ⊎, Driving, Sitting, Siding, Sat, sat, ridden, side_asked, compacted, kept_busy,
+    session_named, goal_dropped, has_goal_command, titles_early, house_of
+
+use std/data/list (any, flat_map, last)
+use std/system/environment (variable)
+use std/system/file (append_to, file_facts, link_facts)
+use std/text/text (split)
+use antigravity/live as antigravity
+use antigravity/opening as opening
+use antigravity/summary as summaries
+use antigravity/turn as antigravity_turn
+use api/engine (EngineId, display_name, engine_name)
+use api/mcp_server (McpServer)
+use api/thread (Config)
+use claude/run as claude_run
+use claude/seat as claude_seat
+use claude/settings as claude_settings
+use claude/side as claude_side
+use codex/attachment as codex_seat
+use codex/errands as codex_errands
+use codex/hosting (Hosts)
+use codex/live as codex
+use codex/settings as codex_settings
+use codex/side as codex_side
+use codex/turn as codex_turn
+use credentials/files (engine_key)
+use customise/launch (Launch, gateway_args, gateway_variables)
+use engine/guest (Errand, Visiting)
+use engine/input (Prompt)
+use engine/launching (Homing, engine_environment, home_made, launch_environment, wanted_args)
+use engine/lodging (House, Stayed, visited)
+use engine/side (SideAnswer, SideTrouble)
+use engine/workshop (Shop)
+use event (Outcome)
+use files/guarded (Guarding)
+use models/resolving (chosen_compaction, chosen_window)
+use opencode/errands as opencode_errands
+use opencode/seat as opencode_seat
+use opencode/side as opencode_side
+use trace/label (Label)
+
+ports Sitting = Homing, Guarding, file_facts
+ports Driving = Visiting, codex.Living, antigravity.Living
+ports Siding  = claude_side.Siding, codex_side.Siding, opencode_side.Siding, summaries.Summing
+
+Crew = Crew {claude : House, opencode : House, hosts : Hosts}
+
+Job = Job {
+    thread : Text,
+    shop : Shop,
+    binary : Text,
+    home : Text,
+    folder : Text,
+    config : Config,
+    session : Maybe Text,
+    launch : Launch}
+
+Sat = AtClaude claude_seat.Seat
+    ⊎ AtCodex codex_seat.Seat
+    ⊎ AtOpenCode opencode_seat.Seat
+    ⊎ AtAntigravity antigravity.Seat
+
+has_goal_command : EngineId → Bool
+  engine ↦ engine = Claude
+
+titles_early : EngineId → Bool
+  engine ↦ engine = Codex
+
+house_of : Crew × EngineId → Maybe House
+  crew, Claude    ↦ Some crew.claude
+  crew, OpenCode  ↦ Some crew.opencode
+  _, _            ↦ None
+
+given_words : Maybe Text → Maybe Text
+  Some ""  ↦ None
+  words    ↦ words
+
+words_of : Launch → List Text
+  launch ↦ flat_map launch.servers (server ↦
+          (server.url ▷ (Some url ↦ [url]; None ↦ []))
+              ⧺ map (server.headers ⧺ server.variables) (_, value ↦ value))
+      ⧺ flat_map launch.gateways (_, url ↦
+          [url] ⧺ (last (split url "/") ▷ (Some token ↦ [token]; None ↦ [])))
+
+label_of : Job → Label
+  job ↦
+      Label {name = engine_name job.config.engine ⧺ "-" ⧺ job.thread, secrets = words_of job.launch}
+
+environment_of : Job → Task (List (Text × Text)) needs Sitting
+  job ⇒
+    engine   = job.config.engine
+    platform = job.shop.platform
+    ← home_made engine platform job.home
+    key      ← engine_key engine job.home
+    own      = engine_environment engine platform (Some job.binary) job.home
+        (variable job.shop.inherited "PATH")
+    ! launch_environment job.shop.inherited
+        (latest (own ⧺ job.launch.variables ⧺ gateways_told engine job.launch)) key platform
+
+gateways_told : EngineId × Launch → List (Text × Text)
+  Claude, launch  ↦ gateway_variables launch.gateways
+  _, _            ↦ []
+
+latest : List (Text × Text) → List (Text × Text)
+  rows ↦
+      fold rows [] (known, (name, value) ↦ keep known (other, _ ↦ other ≠ name) ⧺ [(name, value)])
+
+args_of : Job → List Text
+  job ↦ (job.config.engine, job.launch.gateways) ▷ (
+      (Claude, _ ∷ _) ↦ gateway_args job.launch.gateways job.launch.args;
+      (engine, _)     ↦ wanted_args engine job.home ⧺ job.launch.args)
+
+sat : Crew × Job → Task Sat needs Sitting
+  crew, job ⇒
+    environment ← environment_of job
+    is_root     ← runs_as_root job.shop.inherited
+    ! seat_for crew job environment is_root
+
+runs_as_root : List (Text × Text) → Task Bool needs file_facts
+  inherited ⇒
+    owner ← "/proc/self" @ file_facts ▷ (facts ↦ Some facts.owner; ✗ _ ↦ None)
+    ! owner ▷ (Some id ↦ id = 0; None ↦ variable inherited "USER" = Some "root")
+
+seat_for : Crew × Job × List (Text × Text) × Bool → Sat
+  crew, job, environment, is_root ↦ job.config.engine ▷ (
+      Claude      ↦ AtClaude (claude_seat.Seat {
+          binary = job.binary,
+          args = args_of job,
+          home = job.home,
+          folder = job.folder,
+          environment,
+          settings = claude_settings_of job.config,
+          readable = job.launch.readable,
+          agent_limit = job.launch.subagent_limit,
+          is_root,
+          members = None,
+          label = label_of job});
+      Codex       ↦ AtCodex (codex_seat.Seat {
+          hosts = crew.hosts,
+          binary = job.binary,
+          args = args_of job,
+          home = job.home,
+          environment,
+          settings = codex_settings_of job,
+          members = None,
+          label = label_of job});
+      OpenCode    ↦ AtOpenCode (opencode_seat.Seat {
+          binary = job.binary,
+          args = args_of job,
+          home = job.home,
+          folder = job.folder,
+          environment,
+          model = given_words job.config.model,
+          variant = given_words job.config.variant,
+          agent_limit = job.launch.subagent_limit,
+          members = None,
+          label = label_of job});
+      Antigravity ↦ AtAntigravity (antigravity.Seat {
+          binary = job.binary,
+          args = args_of job,
+          home = job.home,
+          folder = job.folder,
+          environment,
+          members = None,
+          label = label_of job}))
+
+claude_settings_of : Config → claude_settings.Settings
+  config ↦ claude_settings.Settings {
+      model = given_words config.model,
+      effort = given_words config.effort,
+      is_fast = config.speed ▷ (Some "fast" ↦ Some True; Some "standard" ↦ Some False; _ ↦ None),
+      compaction_window = chosen_compaction config,
+      context_window = chosen_window config}
+
+codex_settings_of : Job → codex_settings.Settings
+  job ↦ codex_settings.Settings {
+      folder = job.folder,
+      model = given_words job.config.model,
+      effort = given_words job.config.effort,
+      speed = given_words job.config.speed,
+      context_window = chosen_window job.config,
+      agent_limit = job.launch.subagent_limit,
+      servers = job.launch.gateways}
+
+antigravity_order : Job × Prompt → antigravity_turn.Order
+  job, first ↦ antigravity_turn.Order {
+      version = job.shop.version,
+      folder = job.folder,
+      session = given_words job.session,
+      model = given_words job.config.model,
+      effort = given_words job.config.effort,
+      servers = map job.launch.servers opened_server,
+      gateways = map job.launch.gateways (name, _ ↦ name),
+      agent_limit = job.launch.subagent_limit,
+      first}
+
+opened_server : McpServer → opening.Server
+  server ↦ server.url ▷ (
+      Some url ↦ opening.Remote {
+          name = server.name,
+          url,
+          is_sse = server.is_sse,
+          headers = server.headers};
+      None     ↦ opening.Local {
+          name = server.name,
+          command = server.command,
+          args = server.args,
+          environment = server.variables})
+
+codex_order : Job × Prompt → codex_turn.Order
+  job, first ↦ codex_turn.Order {settings = codex_settings_of job, session = job.session, first}
+
+ridden : Crew × Job × Sat × Prompt × Bool → Task Stayed needs Driving
+  crew, job, seat, first, is_woken ⇒ ⇒ seat ▷ (
+      AtClaude seat      ↦ visited crew.claude job.thread
+          (ForClaude seat (claude_run.Order {
+              session = job.session,
+              is_titled = job.launch.session_title ≠ None,
+              is_woken,
+              first}))
+          is_woken;
+      AtOpenCode seat    ↦ visited crew.opencode job.thread
+          (ForOpenCode seat
+              (opencode_seat.Order {
+                  session = job.session,
+                  title = job.launch.session_title,
+                  first}))
+          is_woken;
+      AtCodex seat       ↦ codex_ridden seat (codex_order job first) is_woken;
+      AtAntigravity seat ↦ antigravity_ridden seat (antigravity_order job first) is_woken)
+
+never_parks : EngineId → Task Stayed
+  engine ⇒ ! over (Broken {message = engine_name engine ⧺ " never parks a session", retry = None})
+
+over : Outcome → Stayed
+  outcome ↦ Stayed {outcome, parked = None}
+
+codex_ridden : codex_seat.Seat × codex_turn.Order × Bool → Task Stayed needs codex.Living
+  _, _, True          ⇒ ⇒ never_parks Codex
+  seat, order, False  ⇒
+    outcome ← codex.run seat order
+    ! over outcome
+
+antigravity_ridden : antigravity.Seat × antigravity_turn.Order × Bool → Task Stayed
+    needs antigravity.Living
+  _, _, True          ⇒ ⇒ never_parks Antigravity
+  seat, order, False  ⇒
+    outcome ← antigravity.run seat order ▷ (✗ Fault why ↦ Broken {message = why, retry = None})
+    ! over outcome
+
+side_asked : Job × Sat × Prompt → Task SideAnswer needs Siding
+  job, seat, question ⇒ ⇒ seat ▷ (
+      AtClaude seat   ↦ claude_side.side_question seat job.session question.words;
+      AtCodex seat    ↦ codex_side.side_question seat job.session question.words;
+      AtOpenCode seat ↦ opencode_side.side_question seat job.session question;
+      AtAntigravity _ ↦ without_sides Antigravity)
+
+compacted : Job × Sat × Prompt → Task SideAnswer needs Siding
+  job, seat, question ⇒ ⇒ seat ▷ (
+      AtClaude seat   ↦ claude_side.compacted seat job.session question.words;
+      AtCodex seat    ↦ codex_side.compacted seat job.session question.words;
+      AtOpenCode seat ↦ opencode_side.compacted seat job.session question;
+      AtAntigravity _ ↦ without_sides Antigravity)
+
+without_sides : EngineId → Task SideAnswer
+  engine ⇒ ! NoReply (Unanswered {why = engine_name engine ⧺ " has no side queries", retry = None})
+
+kept_busy : Job × Sat × Prompt → Task SideAnswer needs Siding
+  job, seat, question ⇒ ⇒ seat ▷ (
+      AtAntigravity place ↦ summaries.summary place (antigravity_order job question);
+      _                   ↦ side_asked job seat question)
+
+session_of : Job → Task Text ✗ Text
+  job ⇒ ⇒ job.session ▷ (Some session ↦ known_session session; None ↦ no_session job)
+
+known_session : Text → Task Text ✗ Text
+  session ⇒ ! session
+
+no_session : Job → Task Text ✗ Text
+  job ⇒ ✗ "thread " ⧺ job.thread ⧺ " has no " ⧺ display_name job.config.engine ⧺ " session"
+
+session_named : Job × Sat × Text → Task 𝟙 ✗ Text needs Siding, append_to, link_facts
+  job, seat, title ⇒
+    session ← session_of job
+    ⇒ seat ▷ (
+        AtClaude seat   ↦ claude_side.name_session seat session title;
+        AtCodex seat    ↦ codex_errands.name_session seat session title;
+        AtOpenCode seat ↦ opencode_errands.name_session seat session title;
+        AtAntigravity _ ↦ nothing_to_name ())
+
+nothing_to_name : 𝟙 → Task 𝟙 ✗ Text
+  () ⇒ ! ()
+
+goal_dropped : Job × Sat → Task 𝟙 ✗ Text needs Siding
+  job, seat ⇒
+    session ← session_of job
+    ⇒ seat ▷ (
+        AtCodex seat    ↦ codex_errands.clear_goal seat session;
+        AtOpenCode seat ↦ opencode_errands.clear_goal seat session;
+        _               ↦ no_goals job.config.engine)
+
+no_goals : EngineId → Task 𝟙 ✗ Text
+  engine ⇒ ✗ engine_name engine ⧺ " can't clear a goal"
