@@ -5,7 +5,7 @@ gives Preferences ⊎, preferences, Conversation ⊎, conversations, Activation 
     checkpoint_saved
 
 use std/data/list (find_first, sorted_by, take, try_map, unique_by)
-use std/database/sqlite (Plan, checked_query)
+use std/database/sqlite (checked_query)
 use std/format/json (Json)
 use std/number/integer (larger, smaller)
 use sqlite (DbError, SQLite)
@@ -14,8 +14,7 @@ use api/failure (Failure, internal)
 use api/setting (is_on, switch_in)
 use api/thread (Config, Project, StoredItem, Thread, config_from)
 use content (Content)
-use daemon/board (
-    Board, Condition, Source, Watch, board_json, reminder_id, reset_after, without_watch)
+use daemon/board (Board, Condition, Source, Watch, reminder_id, reset_after, without_watch)
 use daemon/profile (Profile, checked_profile, conversation, is_quiet, profile_from)
 use item (Kind, Status)
 use json (written)

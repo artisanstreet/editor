@@ -1,12 +1,11 @@
 gives ResourceView ⊎, resource_view, snapshot_place
 
 use std/data/list (every)
-use std/database/sqlite (Plan, checked_query)
+use std/database/sqlite (checked_query)
 use std/encoding/hex (to_hex)
 use std/hash/sha256 (digest)
 use std/text/text (characters, take)
 use sqlite (DbError, SQLite)
-use api/thread (Project)
 use store/records (project_in)
 use store/rows (ResourcesViewProjectRow)
 use store/tx (Halt, Tx, first_of, given_back, granted)

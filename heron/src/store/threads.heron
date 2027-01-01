@@ -2,13 +2,13 @@ gives project_created, project_addressed, project_removed, thread_begun, editor_
     thread_changed, title_replaced, marked_unread, thread_rested, checked_config, title_problem,
     last_project_key
 
-use std/database/sqlite (Plan, checked_query)
+use std/database/sqlite (checked_query)
 use std/format/json (Json, member)
 use std/number/integer (larger, smaller)
 use std/text/text (drop, replace, starts_with)
 use std/system/path (file_name)
 use sqlite (DbError, SQLite)
-use api/failure (Failure, bad_request, conflicting, not_found)
+use api/failure (Failure, bad_request, not_found)
 use api/message (NewThread, ThreadChange)
 use api/thread (Config, Project, StoredItem, Thread, config_json, is_live)
 use api/engine (EngineId)
@@ -22,7 +22,7 @@ use store/records (
 use store/rows (CountRow)
 use store/runs (pending_cleared)
 use store/settings (setting_saved)
-use store/tx (Halt, Tx, allowed, as_it_is, first_of, given_back, granted, stopped, time_of)
+use store/tx (Halt, Tx, allowed, as_it_is, first_of, given_back, stopped, time_of)
 use "store/tables.sql" as tables
 
 reader sqlite = checked_query tables

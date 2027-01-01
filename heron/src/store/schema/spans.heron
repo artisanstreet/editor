@@ -1,11 +1,10 @@
 gives spans_filled, thread_spans_filled
 
-use std/data/list (last)
-use std/database/sqlite (Plan, checked_query)
+use std/database/sqlite (checked_query)
 use sqlite (DbError, SQLite)
 use store/rows (RootRow, ThreadRow)
 use store/spans (Place, Span, inserted, place_of)
-use store/tx (Halt, Tx, as_it_is, asked)
+use store/tx (Halt, Tx, asked)
 use "store/tables.sql" as tables
 
 reader sqlite = checked_query tables

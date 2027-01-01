@@ -1,0 +1,97 @@
+gives Working, chores_done
+
+use api/failure (internal)
+use fleet/tending (Tending, refreshed)
+use runs/agents/info (AgentInfo, Destination, View, Wish)
+use runs/agents/remote (remote_applied)
+use runs/agents/settling (Settling, missed_questions)
+use runs/agents/spawning (Spawning, agent_begun, spawn_held)
+use runs/commands/giving (Giving, carried_out)
+use runs/desk as desks
+use runs/gate (entered, left)
+use runs/hub as hubs
+use runs/hub (Answered, Chore, Hub, Order, admission)
+use runs/side/naming (Titling, thread_titled)
+use runs/side/observing (turn_observed)
+
+ports Working = Giving, Tending, Settling, Spawning, Titling
+
+chores_done : Hub × List (Running 𝟙) → Task 𝟙 needs Working
+  hub, runs ⇒
+    found             ← letters hub.chores
+    runs              ← still_going runs
+    (runs, is_ending) ← each_begun hub found runs False
+    ⇒ is_ending ▷ (True ↦ each_finished runs; False ↦ chores_done hub runs)
+
+each_begun : Hub × List Chore × List (Running 𝟙) × Bool → Task (List (Running 𝟙) × Bool)
+    needs Working
+  _, [], runs, is_ending               ⇒ ! (runs, is_ending)
+  hub, LastChore ∷ later, runs, _      ⇒ ⇒ each_begun hub later runs True
+  hub, chore ∷ later, runs, is_ending  ⇒
+    run ← start (done hub chore)
+    ⇒ each_begun hub later (run ∷ runs) is_ending
+
+still_going : List (Running 𝟙) → Task (List (Running 𝟙))
+  []          ⇒ ! []
+  run ∷ rest  ⇒
+    is_over ← ended_within run 0
+    later   ← still_going rest
+    ! is_over ▷ (True ↦ later; False ↦ run ∷ later)
+
+each_finished : List (Running 𝟙) → Task 𝟙
+  []          ⇒ ! ()
+  run ∷ rest  ⇒
+    ← wait run ▷ (✗ Fault _ ↦ ())
+    ⇒ each_finished rest
+
+done : Hub × Chore → Task 𝟙 needs Working
+  hub, chore ⇒ ⇒ chore ▷ (
+      Ordered order                      ↦ order_met hub order;
+      AfterTurn thread run               ↦ turn_observed hub thread run;
+      EarlyTitle thread messages         ↦ thread_titled hub thread messages;
+      SignInLost engine                  ↦ refreshed hub.fleet engine;
+      QuestionsMissed item child         ↦ missed_questions hub item child;
+      Spawn parent wish destination told ↦ spawn_told hub parent wish destination told;
+      RemoteMoved agent observation view result told ↦
+          move_told hub agent observation view result told;
+      Reserving parent granted over      ↦ spawn_held hub parent granted over;
+      CountHeld told                     ↦ held_told hub told;
+      LastChore                          ↦ answer ())
+
+order_met : Hub × Order → Task 𝟙 needs Working
+  hub, order ⇒
+    work    ← start (carried_out hub order.command)
+    outcome ← wait work ▷ (✗ Fault why ↦ hubs.Denied (internal why))
+    ⇒ post order.reply outcome
+
+spawned : Hub × Text × Wish × Destination → Task (Answered AgentInfo) needs Working
+  hub, parent, wish, destination ⇒ ⇒ agent_begun hub parent wish destination ▷ (
+      info  ↦ Went info;
+      ✗ why ↦ Refused why)
+
+moved : Hub × Text × ℤ × View × Maybe Text → Task (Answered Bool) needs Working
+  hub, agent, observation, view, result ⇒ ⇒ remote_applied hub agent observation view result ▷ (
+      is_new ↦ Went is_new;
+      ✗ why  ↦ Refused why)
+
+replied : ∀ A. Mailbox (Answered A) × Running (Answered A) → Task 𝟙
+  box, run ⇒
+    found ← wait run ▷ (✗ Fault why ↦ Refused (internal why))
+    ⇒ post box found
+
+spawn_told : Hub × Text × Wish × Destination × Mailbox (Answered AgentInfo) → Task 𝟙 needs Working
+  hub, parent, wish, destination, told ⇒
+    run ← start (spawned hub parent wish destination)
+    ⇒ replied told run
+
+move_told : Hub × Text × ℤ × View × Maybe Text × Mailbox (Answered Bool) → Task 𝟙 needs Working
+  hub, agent, observation, view, result, told ⇒
+    run ← start (moved hub agent observation view result)
+    ⇒ replied told run
+
+held_told : Hub × Mailbox (List Text) → Task 𝟙
+  hub, told ⇒
+    ← entered hub.gate admission
+    held ← desks.asked hub.desk desks.Holding
+    ← left hub.gate admission
+    ⇒ post told (held ▷ (desks.Held threads ↦ threads; _ ↦ []))

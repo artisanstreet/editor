@@ -2,11 +2,11 @@ gives Acceptance ⊎, Accepted ⊎, plain_acceptance, message_sent, message_inse
     draft_kept
 
 use sqlite (DbError, SQLite)
-use std/database/sqlite (Plan, checked_query)
+use std/database/sqlite (checked_query)
 use api/engine (EngineId)
 use api/failure (Failure, bad_request, conflicting, not_found)
 use api/message (DraftMark, SendMessage)
-use api/thread (Config, StoredItem, Thread)
+use api/thread (StoredItem, Thread)
 use content (Content, shortened)
 use item (Kind, Sender, Status)
 use store/choices (config_remembered)

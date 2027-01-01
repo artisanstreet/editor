@@ -1,6 +1,6 @@
 gives Rollback ⊎, Checkpoint ⊎, rollback_recorded, rollback_dismissed, store_checkpoint
 
-use std/database/sqlite (Plan, checked_query)
+use std/database/sqlite (checked_query)
 use sqlite (DbError, SQLite)
 use store/rows (RollbacksCurrentRow)
 use store/tx (Halt, Tx, done, first_of)

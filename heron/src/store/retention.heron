@@ -5,7 +5,7 @@ use std/data/map as maps
 use std/data/map (Map)
 use std/data/set as sets
 use std/data/set (Set)
-use std/database/sqlite (Plan, checked_query)
+use std/database/sqlite (checked_query)
 use std/format/json (Json)
 use sqlite (DbError, SQLite)
 use api/change (Change, committed)

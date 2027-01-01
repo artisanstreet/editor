@@ -1,6 +1,6 @@
 gives messages_found
 
-use std/data/list (count, find_first, last, take)
+use std/data/list (last)
 use std/data/map as maps
 use std/data/map (Map)
 use std/database/sqlite (Plan, checked_query)

@@ -4,7 +4,7 @@ gives StreamSeed ⊎, ChangesPage ⊎, stream_seed, changes_since, changes_page,
 use std/data/map as maps
 use std/data/map (Map)
 use std/data/list (try_map)
-use std/database/sqlite (Plan, checked_query)
+use std/database/sqlite (checked_query)
 use std/number/integer (smaller)
 use sqlite (DbError, SQLite)
 use api/change (Change, Edits, Envelope, committed)

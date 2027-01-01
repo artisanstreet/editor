@@ -1,9 +1,9 @@
 gives Kept ⊎, Beside ⊎, beside_of, backup_path, aside_path, partial_path, sibling, is_earlier,
     newest_at_most
 
-use std/data/list (any, every, last, sorted_by)
+use std/data/list (every)
 use std/number/integer (whole)
-use std/text/text (characters, holds, is_digit, split_once, without_start)
+use std/text/text (characters, is_digit, split_once, without_start)
 
 Kept = Backup {version : ℤ} ⊎ Aside {found : ℤ, attempt : ℤ}
 

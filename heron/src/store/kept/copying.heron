@@ -8,7 +8,7 @@ use std/text/text (lower)
 use sqlite (Db, DbError, QueryError, SQLite, batch, db_close, db_open_existing, execute, explain)
 use store/kept/ahead (ahead_mark, ahead_discarded, ahead_taken, mark_of)
 use store/kept/files (Keeping, family_removed, in_folder, published)
-use store/kept/naming (aside_path, backup_path, partial_path)
+use store/kept/naming (backup_path, partial_path)
 use store/rows (JournalRow, ShapeOfFileRow)
 use trouble (reason, warned)
 use "store/sql/pragma/tables.sql" as tables

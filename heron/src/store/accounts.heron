@@ -2,7 +2,7 @@ gives AppliedSetting ⊎, Standing ⊎, Held ⊎, AccountSettings ⊎, standing_
     account_settings_held
 
 use std/data/list (flat_map, try_map)
-use std/database/sqlite (Plan, checked_query)
+use std/database/sqlite (checked_query)
 use sqlite (DbError, SQLite)
 use api/failure (Failure, internal)
 use store/rows (CursorRow, HeldRow)

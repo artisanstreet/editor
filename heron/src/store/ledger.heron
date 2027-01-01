@@ -1,7 +1,7 @@
 gives board_known, board_saved, usage_recorded, input_answered, context_invalidated, profile_known,
     board_key, profile_key, enabled_key
 
-use std/database/sqlite (Plan, checked_query)
+use std/database/sqlite (checked_query)
 use sqlite (DbError, SQLite)
 use api/thread (Run, StoredItem, Thread, is_daemon)
 use daemon/board (
@@ -10,7 +10,7 @@ use daemon/board (
 use daemon/profile (Profile, Role, profile_from, thread_role)
 use item (Kind)
 use store/settings (Known, setting_replaced, setting_value, stored_setting)
-use store/tx (Halt, Tx, as_it_is, current_seq, done, given_back, granted)
+use store/tx (Halt, Tx, as_it_is, current_seq, done, granted)
 use usd (reported)
 use "store/tables.sql" as tables
 

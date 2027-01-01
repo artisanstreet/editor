@@ -1,6 +1,6 @@
 gives edit_totals_of, folds_into_work, needs_label, label_of
 
-use std/data/list (take, try_fold)
+use std/data/list (take)
 use std/format/json (Json)
 use std/text/text (characters, from_characters, lines)
 use api/change (EditTotals)

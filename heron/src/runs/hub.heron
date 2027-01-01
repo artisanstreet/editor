@@ -56,7 +56,6 @@ Chore = Ordered Order
       ⊎ AfterTurn {thread : Text, run : Text}
       ⊎ EarlyTitle {thread : Thread, messages : List Content}
       ⊎ SignInLost EngineId
-      ⊎ AgentMoved Text
       ⊎ QuestionsMissed {item : StoredItem, child : Child}
       ⊎ Spawn {
             parent : Text,
@@ -70,6 +69,8 @@ Chore = Ordered Order
             result : Maybe Text,
             told : Mailbox (Answered Bool)}
       ⊎ Reserving {parent : Text, granted : Mailbox (Maybe Failure), over : Mailbox 𝟙}
+      ⊎ CountHeld (Mailbox (List Text))
+      ⊎ LastChore
 
 GatewayService =
     Service (gateways.Query (Mailbox 𝟙) (Mailbox Json)) (gateways.Reply (Mailbox 𝟙) (Mailbox Json))
@@ -92,7 +93,8 @@ Hub = Hub {
     watch : Watch,
     chores : Mailbox Chore,
     dispatch : Mailbox 𝟙,
-    daemon : Mailbox 𝟙}
+    daemon : Mailbox 𝟙,
+    closing : Mailbox 𝟙}
 
 fresh_id : 𝟙 → Task Text needs Naming
   () ⇒

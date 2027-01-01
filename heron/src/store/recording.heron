@@ -2,7 +2,7 @@ gives NewItem ⊎, new_item, fresh_item, item_upserted, item_applied, item_begun
     agent_updated, agent_reopened, is_daemon_id
 
 use std/data/list (drop_while, flat_map)
-use std/database/sqlite (Plan, checked_query)
+use std/database/sqlite (checked_query)
 use std/text/text (characters, from_characters, starts_with)
 use std/text/unicode (lower)
 use sqlite (DbError, SQLite)
@@ -15,7 +15,7 @@ use store/items (Prior, item_found, item_recorded, item_saved, placed, unplaced,
 use store/parts (next_status)
 use store/rows (MaybeValueRow, PlacedItemRow, RenewedItemRow)
 use store/runs (activity_marked)
-use store/tx (Halt, Tx, allowed, asked, first_of, given_back, granted, halted, time_of)
+use store/tx (Halt, Tx, allowed, asked, first_of, given_back, granted, time_of)
 use text/spacing (trimmed)
 use "store/tables.sql" as tables
 

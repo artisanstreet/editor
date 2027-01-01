@@ -2,7 +2,7 @@ gives Tally ⊎, recounted
 
 use std/data/map as maps
 use std/data/map (Map)
-use std/database/sqlite (Plan, checked_query)
+use std/database/sqlite (checked_query)
 use sqlite (DbError, SQLite)
 use api/change (Activity)
 use store/pages/changes (highest_seq)

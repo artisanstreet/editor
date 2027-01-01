@@ -1,13 +1,14 @@
-gives Resourcing, Desk ⊎, resource_read, resource_range, resources_kept
+gives Resourcing, Desk ⊎, opened_desk, resource_read, resource_range, resources_kept
 
 use std/system/file (Kind, file_facts, folder_entries)
 use api/failure (Failure, internal, not_found)
 use api/resource (ResourceRange)
 use api/thread (Thread)
+use runs/machine (Naming, this_machine)
 use runs/resources/nested (Nested, file_beneath)
 use runs/resources/shown (
     Missed, Showing, Shown, captured, kept_at_view, missed_words, opened, range_of, whole_of)
-use runs/resources/written (Host, Written, host_path, is_rooted, sources_in, unescaped)
+use runs/resources/written (Host, Written, host_here, host_path, is_rooted, sources_in, unescaped)
 use runs/scratch (Foldering, thread_folder)
 use runs/store (project_known, thread_known)
 use store/live/snapshots (snapshot_path, view_of_resource)
@@ -18,6 +19,12 @@ use trouble (warned)
 ports Resourcing = Reading, Showing, Foldering, folder_entries, warned
 
 Desk = Desk {store : Store, data : Text, host : Host}
+
+opened_desk : Store × Text × Bool → Task Desk needs Naming
+  store, data, is_windows ⇒
+    machine ← this_machine ()
+    host    ← host_here machine is_windows
+    ! Desk {store, data, host}
 
 resource_read : Desk × Thread × Maybe Text × Written → Task (Array Byte) ✗ Failure needs Resourcing
   desk, thread, item, written ⇒

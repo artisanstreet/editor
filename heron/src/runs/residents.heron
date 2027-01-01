@@ -1,0 +1,100 @@
+gives Hearing, residents_heard
+
+use engine/lodging (House, News, is_lodging, let_go)
+use api/engine (EngineId)
+use api/failure (Failure)
+use api/thread (Thread)
+use item (Status)
+use runs/desk as desks
+use runs/harness (house_of)
+use runs/hub (Hub, rung)
+use runs/preparing (pass_released)
+use runs/store (saved, thread_known)
+use sqlite (DbError, SQLite)
+use store/live/store (Reading, Writing)
+use store/runs (carried_settled)
+use store/turns (wake_requested)
+use store/tx (Halt, Tx)
+use trouble (warned)
+
+ports Hearing = Reading, Writing
+
+residents_heard : Hub × Mailbox News → Task 𝟙 needs Hearing
+  hub, news ⇒
+    found    ← letters news
+    is_ended ← each_heard hub found
+    ⇒ is_ended ▷ (True ↦ answer (); False ↦ residents_heard hub news)
+
+each_heard : Hub × List News → Task Bool needs Hearing
+  _, []             ⇒ ! False
+  hub, one ∷ later  ⇒ ⇒ one ▷ (
+      NoMore              ↦ answer True;
+      Woke thread lodging ↦ then_rest hub later (woken hub thread lodging);
+      Closed thread lodging carried settled ↦
+          then_rest hub later (gone hub thread lodging carried settled))
+
+then_rest : Hub × List News × (Task 𝟙) → Task Bool needs Hearing
+  hub, later, first ⇒
+    ← first
+    ⇒ each_heard hub later
+
+woken : Hub × Text × ℤ → Task 𝟙 needs Hearing
+  hub, thread, lodging ⇒
+    told ← desks.asked hub.desk desks.IsClosing
+    ⇒ told ▷ (desks.Yes True ↦ answer (); _ ↦ each_woken hub thread lodging [Claude, OpenCode])
+
+each_woken : Hub × Text × ℤ × List EngineId → Task 𝟙 needs Hearing
+  _, _, _, []                          ⇒ ! ()
+  hub, thread, lodging, engine ∷ rest  ⇒
+    ← house_of hub.crew engine ▷ (
+        Some house ↦ woken_at hub thread lodging engine house;
+        None       ↦ answer ())
+    ⇒ each_woken hub thread lodging rest
+
+Attempt A = Made A ⊎ Failed Failure
+
+woken_at : Hub × Text × ℤ × EngineId × House → Task 𝟙 needs Hearing
+  hub, thread, lodging, engine, house ⇒
+    is_there ← is_lodging house thread lodging
+    ⇒ is_there ▷ (True ↦ still_wanted hub thread lodging engine house; False ↦ answer ())
+
+still_wanted : Hub × Text × ℤ × EngineId × House → Task 𝟙 needs Hearing
+  hub, thread, lodging, engine, house ⇒
+    found ← thread_known hub.store thread ▷ (found ↦ Made found; ✗ why ↦ Failed why)
+    ⇒ found ▷ (
+        Failed why ↦ lost ("read thread " ⧺ thread ⧺ ", whose parked session woke") why;
+        Made known ↦ runs_on known engine ▷ (
+            True  ↦ wake_asked hub thread;
+            False ↦ let_go house thread lodging))
+
+runs_on : Maybe Thread × EngineId → Bool
+  Some thread, engine  ↦ ¬ thread.is_archived ∧ thread.config.engine = engine
+  None, _              ↦ False
+
+lost : Text × Failure → Task 𝟙 needs warned
+  step, why ⇒ ⇒ step ⧺ ": " ⧺ why.words @ warned
+
+asked_to_wake : Tx × Text → Task (Tx × 𝟙) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread ⇒
+    tx ← wake_requested tx thread
+    ! (tx, ())
+
+wake_asked : Hub × Text → Task 𝟙 needs Hearing
+  hub, thread ⇒
+    step  = "ask for a run to take over the woken session of thread " ⧺ thread
+    asked ← saved hub.store step thread asked_to_wake ▷ (_ ↦ Made (); ✗ why ↦ Failed why)
+    ⇒ asked ▷ (Made _ ↦ rung hub; Failed why ↦ why.words @ warned)
+
+settled_from : Tx × (Text × List Text × List (Text × Status)) → Task (Tx × ℤ) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, (thread, carried, settled) ⇒ ⇒ carried_settled tx thread carried settled
+
+gone : Hub × Text × ℤ × List Text × List (Text × Status) → Task 𝟙 needs Hearing
+  hub, thread, lodging, carried, settled ⇒
+    parked ← desks.asked hub.desk (desks.UnparkingLodging {thread, lodging})
+    ← parked ▷ (desks.WasParked (Some pass) ↦ pass_released hub thread pass; _ ↦ answer ())
+    step   = "settle the work the parked session of thread " ⧺ thread ⧺ " carried"
+    ended  ← saved hub.store step (thread, carried, settled) settled_from ▷ (
+        _     ↦ Made ();
+        ✗ why ↦ Failed why)
+    ⇒ ended ▷ (Made _ ↦ answer (); Failed why ↦ why.words @ warned)

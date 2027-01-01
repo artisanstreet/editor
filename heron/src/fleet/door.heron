@@ -1,6 +1,6 @@
 gives Fleet ⊎, Letter ⊎, Target ⊎, Switched ⊎, Lease ⊎, Leasing, told, noted, bay_when, bay_within,
-    listening, unlistened, post_at, binary_of, leased, returned, joined_overlay, moment, missing,
-    reply_in
+    listening, counted, unlistened, post_at, binary_of, leased, returned, joined_overlay, moment,
+    missing, reply_in
 
 use sqlite
 use std/system/clock (steady_time)
@@ -76,6 +76,12 @@ listening : Fleet → Task (ℤ × Mailbox News)
     ← post fleet.box (Listening reply news)
     id    ← reply_in reply
     ! (id, news)
+
+counted : Fleet → Task ℤ
+  fleet ⇒
+    reply ← mailbox ()
+    ← post fleet.box (Counting reply)
+    ⇒ reply_in reply
 
 unlistened : Fleet × ℤ → Task 𝟙
   fleet, id ⇒ ⇒ post fleet.box (Unlistened id)

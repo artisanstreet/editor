@@ -2,7 +2,7 @@ gives Prior ⊎, Placement ⊎, unplaced, placed, loaded, item_of_row, item_save
     status_saved, status_told, item_found, item_row, item_change, edits_in_thread, with_native_id,
     placement_of, revisable, images_kept
 
-use std/data/list (take, unique_by)
+use std/data/list (take)
 use std/database/sqlite (Plan, checked_query)
 use std/text/text (characters, from_characters, lines)
 use sqlite (DbError, SQLite)
@@ -15,13 +15,13 @@ use json (written)
 use store/collection (edit_count, normalized)
 use store/content (owned_by, stored_text)
 use store/entries (Before, entry_saved, thread_number)
-use store/parts (content_in, folds_into_work, kind_name, sources_in, texts_in)
+use store/parts (content_in, folds_into_work, kind_name)
 use store/recall/indexing (Origin, recall_indexed)
-use store/rows (EditsRow, ItemRow, ItemsNativeIdRow, PlacedItemRow, PlacementRow, RecallRowidRow)
+use store/rows (EditsRow, ItemRow, PlacedItemRow, PlacementRow, RecallRowidRow)
 use store/spans (Place, appended, lane_of, moved, place_of)
 use store/tx (
-    Halt, Notice, Tx, as_it_is, done, emitted, first_of, given_back, granted, halted, last_change,
-    next_seq, noticed, time_of)
+    Halt, Notice, Tx, done, emitted, first_of, given_back, granted, halted, last_change, next_seq,
+    noticed, time_of)
 use text/spacing (trimmed)
 use "store/tables.sql" as tables
 

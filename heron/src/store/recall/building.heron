@@ -1,13 +1,12 @@
 gives IndexState ⊎, Batch ⊎, index_version, index_state, index_prepared, batch_indexed, next_size
 
-use std/database/sqlite (Plan, checked_query)
+use std/database/sqlite (checked_query)
 use std/number/integer (larger, smaller)
 use sqlite (DbError, SQLite)
 use api/thread (StoredItem, item_from)
 use store/recall/indexing (Origin, recall_indexed)
 use store/rows (FoundRow, RecallIndexStateRow, RecallItemsRow, RecallRowidRow, VersionRow)
-use store/tx (
-    Attempt, Halt, Tx, as_it_is, asked, attempted, done, first_of, given_back, halted, ran)
+use store/tx (Attempt, Halt, Tx, asked, attempted, done, first_of, given_back, halted, ran)
 use api/failure (internal)
 use "store/tables.sql" as tables
 use "store/sql/recall/rebuild.sql" as rebuild

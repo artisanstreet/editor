@@ -1,7 +1,7 @@
 gives Synced ⊎, Known ⊎, synced
 
 use std/data/list (flat_map, try_map)
-use std/database/sqlite (Plan, checked_query)
+use std/database/sqlite (checked_query)
 use std/format/json (Json)
 use sqlite (DbError, SQLite)
 use api/memory (Memory)
@@ -11,7 +11,7 @@ use store/memories (Selection, memories_selected)
 use store/records (project_in)
 use store/rows (SettingsSyncRow)
 use store/settings (readable)
-use store/tx (Halt, Tx, asked, given_back, granted)
+use store/tx (Halt, Tx, asked, granted)
 use "store/tables.sql" as tables
 
 reader sqlite = checked_query tables

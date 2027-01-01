@@ -3,19 +3,18 @@ gives transcript_page, items_page, work_page, scoped_items, thread_transcript, w
 
 use std/data/map (Map)
 use std/data/set as sets
-use std/database/sqlite (Plan, checked_query)
+use std/database/sqlite (checked_query)
 use std/format/json (Json)
 use sqlite (DbError, SQLite)
 use api/page (ItemsPage, ItemsQuery, WorkSpan, no_items)
 use api/thread (Run, StoredItem, Thread)
-use item (Kind)
 use json (written)
 use store/entries (number_of)
 use store/items (item_of_row)
 use store/pages/known (known_runs, latest_known, no_runs, run_noted, runs_for)
 use store/pages/reach (
-    Budget, Reach, Towards, admitted, around, budget_of, ordered, page_limit, reach_of, within)
-use store/pages/rows (Cut, Lane, Slot, Entry, entries_in, full_item, item_bodies, slots_in)
+    Budget, Reach, Towards, admitted, budget_of, ordered, page_limit, reach_of, within)
+use store/pages/rows (Lane, Slot, Entry, entries_in, full_item, item_bodies, slots_in)
 use store/records (runs_in, thread_in)
 use store/rows (BodyRow, ItemRow, StateThreadTranscriptRow)
 use store/spans (Span, clipped)

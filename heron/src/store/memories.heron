@@ -2,7 +2,7 @@ gives Remembered ⊎, Selection ⊎, remembered, forgotten, revised, memory_inde
     memories_named, memory_summaries, memory_found, memory_history, memories_searched
 
 use std/data/list (numbered, sorted_by, take, try_map)
-use std/database/sqlite (Plan, checked_query)
+use std/database/sqlite (checked_query)
 use std/format/json (Json)
 use std/number/integer (smaller)
 use std/text/text (holds, lower)
@@ -15,8 +15,7 @@ use store/ledger (context_invalidated)
 use store/rows (
     CountRow, FoundRow, MemoriesBatchRow, MemoriesIndexRow, MemoriesSummariesRow, MemoriesUpdateRow,
     MemoryNameRow, MemoryRow, RevisionRow)
-use store/tx (
-    Halt, Tx, as_it_is, asked, done, first_of, given_back, granted, halted, stopped, time_of)
+use store/tx (Halt, Tx, as_it_is, asked, done, first_of, given_back, granted, stopped, time_of)
 use wire
 use "store/tables.sql" as tables
 

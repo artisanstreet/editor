@@ -1,9 +1,8 @@
 gives Naming, Machine ⊎, this_machine, distribution_in, is_wsl_server
 
 use std/system/environment (environment, variable)
-use std/system/process (command)
 use std/text/text (holds, lower, split_once, without_end, without_start)
-use engine/launching (is_wsl)
+use engine/launching (is_wsl, probe_command)
 use engine/probe (Probing, Ran, ran)
 use text/spacing (trimmed)
 use trouble (warned)
@@ -33,7 +32,7 @@ named_wsl : 𝟙 → Task Machine needs Naming
 
 asked : 𝟙 → Task (Maybe Text) needs Probing, warned
   () ⇒
-    found ← ran (command ["/usr/bin/wslpath", "-w", "/"]) asks_within most_output ▷ (
+    found ← ran (probe_command "/usr/bin/wslpath" ["-w", "/"] "/" []) asks_within most_output ▷ (
         ran   ↦ Ended ran;
         ✗ why ↦ Unasked why)
     name  = found ▷ (

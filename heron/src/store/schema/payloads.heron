@@ -1,7 +1,7 @@
 gives canonical_thread, canonical_default, canonical_configs, canonical_question,
     with_model_permissions, legacy_approval, legacy_output, moved_approval
 
-use std/data/list (any, find_first, numbered, try_map, zip)
+use std/data/list (any, find_first, numbered, try_map)
 use std/format/json (Json)
 use api/failure (Failure, internal)
 use json (at, count_at, is_object, items_at, text_at, with_member)

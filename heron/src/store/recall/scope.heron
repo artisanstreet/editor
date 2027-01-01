@@ -1,8 +1,7 @@
 gives kinds_text, newest_row, clamped
 
-use std/format/json (Json)
 use std/number/integer (larger, smaller)
-use api/recall (RecallKind, RecallScope, recall_styles)
+use api/recall (RecallScope, recall_styles)
 use wire
 
 newest_row = 2^63 - 1

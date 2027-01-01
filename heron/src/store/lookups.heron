@@ -6,7 +6,7 @@ gives Asking ⊎, item_in_project, agent_labels, native_id, agent_targets, agent
 use std/data/list (find_first, try_map, unique_by)
 use std/data/map as maps
 use std/data/map (Map)
-use std/database/sqlite (Plan, checked_query)
+use std/database/sqlite (checked_query)
 use std/format/json (Json)
 use sqlite (DbError, SQLite)
 use api/failure (Failure)

@@ -1,13 +1,13 @@
 gives Prompt ⊎, PromptEdit ⊎, Draft ⊎, prompt_known, prompt_saved, PromptSaved ⊎, draft_known,
     draft_saved, draft_cleared
 
-use std/database/sqlite (Plan, checked_query)
+use std/database/sqlite (checked_query)
 use std/format/json (Json)
 use sqlite (DbError, SQLite)
 use json (written)
-use store/rows (SettingsDraftRow, SettingsPromptRow, VersionRow)
+use store/rows (SettingsDraftRow, SettingsPromptRow)
 use store/settings (readable, setting_saved)
-use store/tx (Halt, Tx, as_it_is, done, first_of, given_back, granted, time_of)
+use store/tx (Halt, Tx, done, first_of, given_back, granted, time_of)
 use "store/tables.sql" as tables
 
 reader sqlite = checked_query tables

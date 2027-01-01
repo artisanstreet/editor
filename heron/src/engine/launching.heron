@@ -1,7 +1,7 @@
 gives Homing, home_made, engine_environment, launch_environment, checking, probe_command,
     wanted_args, is_wsl
 
-use std/data/list (any, drop)
+use std/data/list (any)
 use std/system/process (Command, Stream, command)
 use std/text/text (holds, lower, split)
 use std/system/path (folder_of)

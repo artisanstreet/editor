@@ -3,7 +3,7 @@ gives Device ⊎, CodeState ⊎, code_hash, certificate_from, certificate_text, 
     device_keys, devices_revision, gone_devices
 
 use std/data/list (any)
-use std/database/sqlite (Plan, checked_query)
+use std/database/sqlite (checked_query)
 use std/encoding/base64 (from_base64, to_base64)
 use std/encoding/hex (to_hex)
 use std/hash/sha256 (digest)

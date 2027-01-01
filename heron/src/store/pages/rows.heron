@@ -2,7 +2,7 @@ gives Lane ⊎, Slot ⊎, Entry ⊎, Link ⊎, Cut ⊎, slots_in, spans_in, entr
     link_of, item_bodies, entry_position
 
 use std/data/list (sorted_by, take)
-use std/database/sqlite (Plan, checked_query)
+use std/database/sqlite (checked_query)
 use sqlite (DbError, SQLite)
 use activity (Category, category_from, chain_member)
 use api/failure (Failure, internal)
