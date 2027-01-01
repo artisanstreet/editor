@@ -1,0 +1,178 @@
+gives Wanted ⊎, Prompts ⊎, Unasked ⊎, request_in, later_questions
+
+use std/data/list (any, is_empty, numbered, try_map, unique_by)
+use std/format/json (Json)
+use codex/seen (shown_command, words_at)
+use content
+use item (Choice, Question)
+use json (at, is_true, items_at, text_at)
+use shape
+use text/spacing (is_blank)
+
+Wanted = MayRun {
+             thread : Text,
+             key : Text,
+             command : Maybe Text,
+             cwd : Maybe Text,
+             reason : Maybe Text,
+             is_input : Bool}
+       ⊎ MayChange {thread : Text, key : Text, reason : Maybe Text}
+       ⊎ MayWiden {thread : Text, key : Maybe Text, reason : Maybe Text, permissions : Json}
+       ⊎ Inquiry {thread : Text, key : Text, is_blocking : Bool, prompts : Prompts}
+       ⊎ Elicitation {thread : Maybe Text, server : Text, message : Text}
+       ⊎ Unserved
+
+Prompts = NoPrompts ⊎ SecretPrompts ⊎ BadPrompts Text ⊎ Prompts (List Question)
+
+Unasked = Unasked {thread : Maybe Text, why : Text}
+
+request_shape : Text → Maybe Shape
+  "item/commandExecution/requestApproval"  ↦ asking "CommandApproval" [
+      may "command" Words,
+      may "cwd" Words,
+      may "reason" Words,
+      may "kind" Words]
+  "item/fileChange/requestApproval"        ↦ asking "Approval" [may "reason" Words]
+  "item/permissions/requestApproval"       ↦
+      asking "PermissionsApproval" [may "reason" Words, or_default "permissions" AnyJson]
+  "item/tool/requestUserInput"             ↦ asking "UserInputRequest" [
+      or_default "isBlocking" Truth,
+      may "questions"
+          (Listed
+              (Record "UserQuestion" [
+                  or_default "isSecret" Truth,
+                  may "id" Words,
+                  may "header" Words,
+                  may "question" Words,
+                  may "options"
+                      (Listed
+                          (Record "UserOption" [may "label" Words, may "description" Words]))]))]
+  "mcpServer/elicitation/request"          ↦ Some
+      (Record "Elicitation" [may "threadId" Words, must "serverName" Words, must "message" Words])
+  _  ↦ None
+
+asking : Text × List Field → Maybe Shape
+  name, fields ↦ Some (Record name ([must "threadId" Words, may "itemId" Words] ⧺ fields))
+
+request_in : Text × Json → Wanted ✗ Unasked
+  method, params ↦ request_shape method ▷ (
+      None       ↦ Unserved;
+      Some shape ↦ fitted params shape ▷ (
+          fit   ↦ asked method fit (words_at fit "threadId") (item_in fit);
+          ✗ why ✗ Unasked {
+              thread = text_at params "threadId",
+              why = "Artisan could not read ChatGPT's " ⧺ method ⧺ ": " ⧺ why}))
+
+item_in : Json → Maybe Text
+  params ↦ text_at params "itemId" ▷ (Some key ↦ Some key when ¬ is_blank key; _ ↦ None)
+
+asked : Text × Json × Text × Maybe Text → Wanted ✗ Unasked
+  "mcpServer/elicitation/request", params, _, _                      ↦ Elicitation {
+      thread = text_at params "threadId",
+      server = words_at params "serverName",
+      message = words_at params "message"}
+  "item/permissions/requestApproval", params, thread, key            ↦ MayWiden {
+      thread,
+      key,
+      reason = text_at params "reason",
+      permissions = at params "permissions"}
+  _, _, thread, None  ✗
+      Unasked {thread = Some thread, why = "ChatGPT request omitted its required item ID"}
+  "item/commandExecution/requestApproval", params, thread, Some key  ↦ MayRun {
+      thread,
+      key,
+      command = text_at params "command" ▷ (
+          Some command ↦ Some (shown_command command) when ¬ is_blank command;
+          _            ↦ None),
+      cwd = text_at params "cwd",
+      reason = text_at params "reason",
+      is_input = text_at params "kind" = Some "writeStdin"}
+  "item/fileChange/requestApproval", params, thread, Some key        ↦
+      MayChange {thread, key, reason = text_at params "reason"}
+  _, params, thread, Some key  ↦ Inquiry {
+      thread,
+      key,
+      is_blocking = at params "isBlocking" ≠ Flag False,
+      prompts = prompts_in (items_at params "questions" ▷ (Some rows ↦ rows; None ↦ []))}
+
+prompts_in : List Json → Prompts
+  []         ↦ NoPrompts
+  questions  ↦ SecretPrompts   when any questions (question ↦ is_true question "isSecret")
+  questions  ↦ try_map questions question_in ▷ (
+      ✗ _  ↦ BadPrompts "ChatGPT supplied malformed user-input prompts or options";
+      read ↦ #(unique_by read (question ↦ question.id)) = #read ▷ (
+          True  ↦ Prompts read;
+          False ↦ BadPrompts "ChatGPT supplied duplicate user-input question IDs"))
+
+Unfit = Unfit
+
+question_in : Json → Question ✗ Unfit
+  question ↦ Question {
+      id = needed question "id",
+      header = unless_empty (text_at question "header"),
+      text = Inline (needed question "question"),
+      takes_many = False,
+      options = Rows
+          (try_map (numbered options) (place, option ↦ Choice {
+              id = "option-" ⧺ decimal place,
+              label = needed option "label",
+              description = unless_empty (text_at option "description") ▷ (
+                  Some words ↦ Some (Inline words);
+                  None       ↦ None)}))}
+      where options = items_at question "options" ▷ (Some rows ↦ rows; None ↦ [])
+
+needed : Json × Text → Text ✗ Unfit
+  value, name ↦ text_at value name ▷ (Some words ↦ words when ¬ is_blank words; _ ✗ Unfit)
+
+unless_empty : Maybe Text → Maybe Text
+  Some ""  ↦ None
+  words    ↦ words
+
+later_shape = Listed (Record "AsyncQuestion" [must "title" Words, may "options" (Listed Words)])
+
+later_questions : Json → List Question ✗ Text
+  questions ↦ fitted questions later_shape
+      ▷ (
+          ✗ why ✗ "invalid ChatGPT asynchronous questions: " ⧺ why;
+          fit   ↦ map (numbered (fit ▷ (Arr rows ↦ rows; _ ↦ []))) later_question)
+      ▷ (read ↦ any read is_unasked ▷ (
+          True  ✗ "ChatGPT asynchronous questions require nonempty prompts and option labels";
+          False ↦ read))
+
+later_question : ℤ × Json → Question
+  place, question ↦ Question {
+      id = decimal place,
+      header = None,
+      text = Inline (words_at question "title"),
+      takes_many = False,
+      options = Rows
+          (map (numbered (items_at question "options" ▷ (Some rows ↦ rows; None ↦ []))) (at, label ↦
+              Choice {
+                  id = "option-" ⧺ decimal at,
+                  label = label ▷ (Str words ↦ words; _ ↦ ""),
+                  description = None}))}
+
+is_unasked : Question → Bool
+  question ↦ (question.text ▷ (Inline words ↦ is_blank words; Stored _ ↦ False))
+      ∨ (question.options ▷ (
+          Rows options   ↦ any options (option ↦ is_blank option.label);
+          StoredRows _ _ ↦ False))
+
+law prompts_in
+  ∀ ids : List Text. prompts_in (map ids prompt_with) ▷ (
+      NoPrompts     ↦ is_empty ids;
+      SecretPrompts ↦ False;
+      BadPrompts _  ↦ any ids (id ↦ is_blank id) ∨ #(unique_by ids (id ↦ id)) < #ids;
+      Prompts read  ↦ map read (question ↦ question.id) = ids ∧ ¬ is_empty ids)
+  ∀ before, after : List Text. prompts_in
+          (map before prompt_with ⧺ [Obj [("isSecret", Flag True)]] ⧺ map after prompt_with)
+      = SecretPrompts
+
+prompt_with : Text → Json
+  id ↦ Obj [("id", Str id), ("question", Str "Which?")]
+
+law later_questions
+  ∀ titles : List Text. later_questions (Arr (map titles (title ↦ Obj [("title", Str title)]))) ▷ (
+      read ↦ map read (question ↦ (question.id, question.text)) = map (numbered titles) (at, title ↦
+          (decimal at, Inline title));
+      ✗ _  ↦ any titles (title ↦ is_blank title))

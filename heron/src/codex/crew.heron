@@ -1,0 +1,98 @@
+gives Crew, Held ⊎, no_crew, worker_of, is_spawning, spawning, spawn_over, held_count, held_back,
+    bound, let_go, with_report, without_report
+
+use std/data/list (range, sum)
+use std/data/map as maps
+use codex/frame (Frame)
+use content (Content)
+
+Crew = Crew {
+    workers : maps.Map Text Text,
+    spawning : List Text,
+    waiting : maps.Map Text (List Held),
+    waiting_bytes : ℤ,
+    reports : maps.Map Text Content}
+
+Held = Held {frame : Frame, size : ℤ}
+
+most_held_frames = 256
+
+most_held_bytes = 4 * 1024 * 1024
+
+no_crew = Crew {
+    workers = maps.empty,
+    spawning = [],
+    waiting = maps.empty,
+    waiting_bytes = 0,
+    reports = maps.empty}
+
+worker_of : Crew × Text → Maybe Text
+  crew, thread ↦ maps.find crew.workers thread
+
+is_spawning : Crew → Bool
+  crew ↦ crew.spawning ≠ []
+
+spawning : Crew × Text → Crew
+  crew, key ↦ crew {spawning = crew.spawning ⧺ [key]}
+
+spawn_over : Crew × Text → Crew
+  crew, key ↦ crew {spawning = keep crew.spawning (spawn ↦ spawn ≠ key)}
+
+held_count : Crew → ℤ
+  crew ↦ sum (map (maps.values crew.waiting) (held ↦ #held))
+
+held_back : Crew × Text × Held → Maybe Crew
+  crew, _, held       ↦ None
+      when crew.waiting_bytes + held.size > most_held_bytes ∨ held_count crew ≥ most_held_frames
+  crew, thread, held  ↦ Some
+      (crew {
+          waiting = maps.put crew.waiting thread (held_for crew thread ⧺ [held]),
+          waiting_bytes = crew.waiting_bytes + held.size})
+
+held_for : Crew × Text → List Held
+  crew, thread ↦ maps.find crew.waiting thread ▷ (Some held ↦ held; None ↦ [])
+
+let_go : Crew → Crew
+  crew ↦ crew {waiting = maps.empty, waiting_bytes = 0}
+
+bound : Crew × Text × Text → Crew × List Held
+  crew, thread, key ↦ (
+      (spawn_over crew key) {
+          workers = maps.put crew.workers thread key,
+          waiting = maps.drop crew.waiting thread,
+          waiting_bytes = crew.waiting_bytes - sum (map held (each ↦ each.size))},
+      held)
+      where held = held_for crew thread
+
+with_report : Crew × Text × Content → Crew
+  crew, thread, report ↦ crew {reports = maps.put crew.reports thread report}
+
+without_report : Crew × Text → Crew × Maybe Content
+  crew, thread ↦ (crew {reports = maps.drop crew.reports thread}, maps.find crew.reports thread)
+
+law bound
+  ∀ sizes : List (1‥9), other : 1‥9. bound (after sizes other) "child" "spawn" ▷ (crew, held ↦
+      map held (each ↦ each.size) = map sizes (size ↦ size)
+          ∧ crew.waiting_bytes = other
+          ∧ held_count crew = 1
+          ∧ worker_of crew "child" = Some "spawn"
+          ∧ ¬ is_spawning crew)
+
+after : List (1‥9) × 1‥9 → Crew
+  sizes, other ↦ fold (map sizes (size ↦ ("child", size)) ⧺ [("other", other)])
+      (spawning no_crew "spawn")
+      (crew, (thread, size) ↦ held_back crew thread (Held {frame = Skipped, size}) ▷ (
+          Some later ↦ later;
+          None       ↦ crew))
+
+law many
+  ∀ frames : 250‥260. held_count (many frames 1) = (frames ≤ most_held_frames ▷ (
+      True  ↦ frames;
+      False ↦ most_held_frames))
+  ∀ frames : 1‥9. (many frames (1024 * 1024)).waiting_bytes = (frames ≤ 4 ▷ (
+      True  ↦ frames * 1024 * 1024;
+      False ↦ most_held_bytes))
+
+many : ℤ × ℤ → Crew
+  frames, size ↦ fold (range 1 frames) no_crew (crew, _ ↦
+      held_back crew "child" (Held {frame = Skipped, size}) ▷ (Some later ↦ later; None ↦ crew))

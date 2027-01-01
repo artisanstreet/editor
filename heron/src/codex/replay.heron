@@ -1,0 +1,338 @@
+gives replayed
+
+use std/data/list (any)
+use std/data/map as maps
+use std/format/json (Json)
+use std/text/text (holds, lines, split_once)
+use codex/decoder
+use codex/frame (Unreadable)
+use event (Event, Target, event_json, outcome_json)
+use reply (Given, given_from)
+use item (Decision)
+use json as json (at, text_at, written)
+use rpc (Response, refusal_words)
+use text/spacing (is_blank)
+
+Replay = Replay {decoder : Decoder, waiting : maps.Map Text Text, steps : List Step}
+
+Step = Shows Event ⊎ Says Json
+
+replayed : Text → List Json
+  transcript ↦
+      fold (keep (lines transcript) (line ↦ ¬ is_blank line)) opened line_played ▷ (replay ↦
+      finish replay.decoder ▷ (_, said ↦
+      map (merged (replay.steps ⧺ map said.events (event ↦ Shows event))) step_json))
+
+opened : Replay = ask fresh "initialize" (Obj []) ▷ (decoder, _, _ ↦
+    Replay {decoder, waiting = maps.empty, steps = []})
+
+line_played : Replay × Text → Replay
+  replay, line ↦ (at message "answer", at message "client") ▷ (
+      (Str "compact", _)            ↦ taken replay (start_compaction replay.decoder);
+      (Str "give up compacting", _) ↦ taken replay (fail_compaction replay.decoder);
+      (Null, Null)                  ↦ taken
+          (replay {
+              waiting =
+                  (at message "method", at message "id", text_at (at message "params") "itemId") ▷ (
+                      (Str _, id, Some key) ↦ maps.put replay.waiting (written id) key;
+                      _                     ↦ replay.waiting)})
+          (hear replay.decoder line);
+      (Null, client)                ↦ client_played replay client;
+      (reply, _)                    ↦ given_from (at reply "answer") ▷ (
+          chosen ↦ taken replay
+              (answer replay.decoder (text_at reply "key" ▷ (Some key ↦ key; None ↦ "")) chosen);
+          ✗ _    ↦ replay {steps = replay.steps ⧺ [Says (Str "unread answer")]}))
+      where message = json.read line ▷ (value ↦ value; ✗ _ ↦ Null)
+
+client_played : Replay × Json → Replay
+  replay, client ↦ text_at client "method" ▷ (
+      Some method ↦
+          ask replay.decoder method (at client "params") ▷ (decoder, _, _ ↦ replay {decoder});
+      None        ↦ maps.find replay.waiting (written (at client "id")) ▷ (
+          Some key ↦ taken replay
+              (answer replay.decoder key
+                  (Decided (decision_from (at (at client "result") "decision"))));
+          None     ↦ replay {steps = replay.steps ⧺ [Says (Str "unasked answer")]}))
+
+decision_from : Json → Decision
+  Str "accept"            ↦ AllowOnce
+  Str "acceptForSession"  ↦ AllowAlways
+  Str "decline"           ↦ DenyOnce
+  _                       ↦ Cancel
+
+taken : Replay × (Decoder × Said) → Replay
+  replay, (decoder, said) ↦ replay {
+      decoder,
+      steps = replay.steps ⧺ map said.events (event ↦ Shows event)
+          ⧺ (said.unreadable ▷ (
+              Some why ↦ [Says (Obj [("protocol_error", Str (unreadable_name why))])];
+              None     ↦ [])) ⧺ map said.replies (reply ↦ Says (Obj [("reply", reply)]))
+          ⧺ map said.messages (message ↦ Says (Obj [("message", Str message)]))
+          ⧺ map said.responses response_step
+          ⧺ (said.turned ▷ (
+              Some turned ↦ [Says (Obj [("turn_end", outcome_json turned.outcome)])];
+              None        ↦ []))}
+
+response_step : Response → Step
+  answer ↦ Says
+      (Obj [(
+          "response",
+          Obj [
+              ("method", Str answer.method),
+              ("refused", answer.refusal ▷ (Some why ↦ Str (refusal_words why); None ↦ Null))])])
+
+unreadable_name : Unreadable → Text
+  NoFrame         ↦ "frame"
+  NoAddress       ↦ "unaddressed"
+  BadTurnEnd _ _  ↦ "turn_completed"
+
+merged : List Step → List Step
+  steps ↦ reverse (fold steps [] (before, step ↦ (before, step) ▷ (
+      (Shows (Live target words added) ∷ rest, Shows (Live next more is_added)) ↦
+          target = next ∧ target ≠ StatusLine ∧ added = is_added ∧ (added ∨ words ≠ "" ∧ more ≠ "")
+              ▷ (
+                  True  ↦ Shows (Live target (added ▷ (True ↦ words ⧺ more; False ↦ more)) added)
+                      ∷ rest;
+                  False ↦ step ∷ before);
+      _ ↦ step ∷ before)))
+
+brief : List Text → List Text
+  frames ↦ map (replayed (join (opening ⧺ map frames framed) "\n")) brief_step ▷ (steps ↦
+      keep steps (step ↦ ¬ any opened_steps (known ↦ known = step)))
+
+opening = [
+    "{\"client\":{\"id\":2,\"method\":\"thread/start\"}}",
+    "{\"id\":2,\"result\":{\"thread\":{\"id\":\"root\"}}}"]
+
+opened_steps = ["session root", "thread/start ok"]
+
+framed : Text → Text
+  frame ↦ split_once frame " " ▷ (
+      Some ("start", item)  ↦ item_frame "item/started" "root" item;
+      Some ("done", item)   ↦ item_frame "item/completed" "root" item;
+      Some ("child", item)  ↦ item_frame "item/completed" "child" item;
+      Some ("ends", turn)   ↦ "{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"root\",\"turn\":{\"id\":\"t\","
+          ⧺ turn ⧺ "}}}";
+      Some (method, params) ↦ "{\"method\":\"" ⧺ method ⧺ "\",\"params\":{" ⧺ params ⧺ "}}"
+          when holds method "/" ∨ method = "error" ∨ method = "warning";
+      _                     ↦ frame)
+
+item_frame : Text × Text × Text → Text
+  method, thread, item ↦ "{\"method\":\"" ⧺ method ⧺ "\",\"params\":{\"threadId\":\"" ⧺ thread
+      ⧺ "\",\"item\":{" ⧺ item ⧺ "}}}"
+
+brief_step : Json → Text
+  Obj [("event", Obj [("item", shown)])]      ↦
+      join
+          (keep
+              [
+                  word shown "key",
+                  word shown "parent" ▷ ("" ↦ ""; parent ↦ "in " ⧺ parent),
+                  word shown "status",
+                  brief_kind (at shown "kind")]
+              (part ↦ part ≠ ""))
+          " "
+  Obj [("event", Obj [("session", Str id)])]  ↦ "session " ⧺ id
+  Obj [("response", Obj [("method", Str method), ("refused", Null)])]  ↦ method ⧺ " ok"
+  step  ↦ written step
+
+word : Json × Text → Text
+  value, name ↦ text_at value name ▷ (Some words ↦ words; None ↦ "")
+
+brief_kind : Json → Text
+  kind ↦ word kind "type" ▷ (
+      "tool"  ↦ written (at kind "tool") ⧺ word kind "title";
+      "agent" ↦ join
+          (keep
+              (map ["name", "description", "prompt", "agent_id", "model", "result"] (name ↦
+                  word kind name ▷ ("" ↦ ""; words ↦ name ⧺ "=" ⧺ words)))
+              (part ↦ part ≠ ""))
+          " ";
+      _       ↦ written kind)
+
+step_json : Step → Json
+  Shows event  ↦ Obj [("event", event_json event)]
+  Says step    ↦ step
+
+test brief from "crates/forge-engines/tests/codex/activity.rs"
+  [
+      "done \"type\":\"subAgentActivity\",\"id\":\"spawn\",\"agentThreadId\":\"child\",\"agentPath\":\"/root/worker\",\"kind\":\"started\",\"model\":\"m\"",
+      "child \"type\":\"agentMessage\",\"id\":\"reply\",\"text\":\"report\",\"phase\":\"final_answer\"",
+      "done \"type\":\"subAgentActivity\",\"id\":\"done\",\"agentThreadId\":\"child\",\"agentPath\":\"/root/worker\",\"kind\":\"completed\",\"model\":\"m\"",
+      "done \"type\":\"subAgentActivity\",\"id\":\"more\",\"agentThreadId\":\"child\",\"agentPath\":\"/root/worker\",\"kind\":\"interacted\",\"model\":\"m\"",
+      "turn/started \"threadId\":\"child\",\"turn\":{\"id\":\"t2\"}",
+      "done \"type\":\"subAgentActivity\",\"id\":\"stop\",\"agentThreadId\":\"child\",\"agentPath\":\"/root/worker\",\"kind\":\"interrupted\",\"model\":\"m\""]  ↦
+      [
+          "child running name=/root/worker description=/root/worker agent_id=child model=m",
+          "reply in child done {\"type\":\"assistant_message\",\"text\":\"report\",\"phase\":\"final\"}",
+          "child done name=/root/worker description=/root/worker agent_id=child model=m result=report",
+          "more done {\"kind\":\"agent_message\",\"recipient\":\"child\",\"summary\":\"[This message is encrypted.]\",\"text\":\"\"}",
+          "child running name=/root/worker description=/root/worker agent_id=child model=m",
+          "child cancelled name=/root/worker description=/root/worker agent_id=child model=m"]
+  [
+      "done \"type\":\"subAgentActivity\",\"id\":\"more\",\"agentThreadId\":\"child\",\"agentPath\":\"/root/worker\",\"kind\":\"interacted\",\"model\":\"m\"",
+      "done \"type\":\"subAgentActivity\",\"id\":\"done\",\"agentThreadId\":\"child\",\"agentPath\":\"/root/worker\",\"kind\":\"completed\",\"model\":\"m\""]    ↦
+      [
+          "more done {\"kind\":\"agent_message\",\"recipient\":\"child\",\"summary\":\"[This message is encrypted.]\",\"text\":\"\"}",
+          "child running name=/root/worker description=/root/worker agent_id=child model=m",
+          "child done name=/root/worker description=/root/worker agent_id=child model=m"]
+  [
+      "thread/started \"thread\":{\"id\":\"child\",\"parentThreadId\":\"root\",\"agentNickname\":\"Helper\"}",
+      "done \"type\":\"subAgentActivity\",\"id\":\"spawn\",\"agentThreadId\":\"child\",\"agentPath\":\"/root/worker\",\"kind\":\"started\",\"model\":\"m\""]     ↦
+      [
+          "child running name=Helper agent_id=child",
+          "child running name=/root/worker agent_id=child model=m",
+          "{\"event\":{\"status\":{\"key\":\"child\",\"status\":\"cancelled\"}}}"]
+  [
+      "done \"type\":\"subAgentActivity\",\"id\":\"spawn\",\"agentThreadId\":\"child\",\"agentPath\":\"/root/worker\",\"kind\":\"started\",\"model\":\"m\"",
+      "child \"type\":\"userMessage\",\"id\":\"task\",\"content\":[{\"type\":\"text\",\"text\":\"Check it.\"}]",
+      "done \"type\":\"subAgentActivity\",\"id\":\"done\",\"agentThreadId\":\"child\",\"agentPath\":\"/root/worker\",\"kind\":\"completed\",\"model\":\"m\""]    ↦
+      [
+          "child running name=/root/worker description=/root/worker agent_id=child model=m",
+          "child running name=/root/worker description=/root/worker prompt=Check it. agent_id=child model=m",
+          "child done name=/root/worker description=/root/worker prompt=Check it. agent_id=child model=m"]
+  [
+      "done \"type\":\"subAgentActivity\",\"id\":\"spawn\",\"agentThreadId\":\"child\",\"agentPath\":\"/root/worker\",\"kind\":\"started\",\"model\":\"m\"",
+      "child \"type\":\"subAgentActivity\",\"id\":\"up\",\"agentThreadId\":\"root\",\"agentPath\":\"/root/root\",\"kind\":\"interacted\"",
+      "child \"type\":\"subAgentActivity\",\"id\":\"across\",\"agentThreadId\":\"peer\",\"agentPath\":\"/root/peer\",\"kind\":\"interacted\"",
+      "done \"type\":\"subAgentActivity\",\"id\":\"done\",\"agentThreadId\":\"child\",\"agentPath\":\"/root/worker\",\"kind\":\"completed\",\"model\":\"m\""]    ↦
+      [
+          "child running name=/root/worker description=/root/worker agent_id=child model=m",
+          "up in child done {\"kind\":\"agent_message\",\"recipient\":\"root\",\"summary\":\"[This message is encrypted.]\",\"text\":\"\"}",
+          "across in child done {\"kind\":\"agent_message\",\"recipient\":\"peer\",\"summary\":\"[This message is encrypted.]\",\"text\":\"\"}",
+          "child done name=/root/worker description=/root/worker agent_id=child model=m"]
+  [
+      "done \"type\":\"collabAgentToolCall\",\"id\":\"say\",\"tool\":\"followupTask\",\"status\":\"completed\",\"receiverThreadIds\":[\"z\",\"y\"],\"prompt\":\"Use it.\"",
+      "done \"type\":\"collabAgentToolCall\",\"id\":\"ask\",\"tool\":\"sendInput\",\"status\":\"completed\",\"agentsStates\":{\"b\":{},\"a\":{}}"]               ↦
+      [
+          "say done {\"kind\":\"agent_message\",\"recipient\":\"z\",\"text\":\"Use it.\"}",
+          "ask done {\"kind\":\"agent_message\",\"recipient\":\"a\",\"text\":\"\"}"]
+
+test brief from "crates/forge-engines/tests/codex/unit.rs"
+  [
+      "start \"type\":\"collabAgentToolCall\",\"id\":\"spawn-a\",\"tool\":\"spawnAgent\",\"status\":\"inProgress\",\"prompt\":\"a\",\"receiverThreadIds\":[]",
+      "start \"type\":\"collabAgentToolCall\",\"id\":\"spawn-b\",\"tool\":\"spawnAgent\",\"status\":\"inProgress\",\"prompt\":\"b\",\"receiverThreadIds\":[]",
+      "thread/started \"thread\":{\"id\":\"child\",\"parentThreadId\":\"root\"}",
+      "child \"type\":\"agentMessage\",\"id\":\"reply\",\"text\":\"B\"",
+      "done \"type\":\"collabAgentToolCall\",\"id\":\"spawn-b\",\"tool\":\"spawnAgent\",\"status\":\"inProgress\",\"prompt\":\"b\",\"receiverThreadIds\":[\"child\"]"]  ↦
+      [
+          "spawn-a running prompt=a", "spawn-b running prompt=b",
+          "spawn-b running prompt=b agent_id=child",
+          "reply in spawn-b done {\"type\":\"assistant_message\",\"text\":\"B\",\"phase\":\"final\"}",
+          "{\"event\":{\"status\":{\"key\":\"spawn-a\",\"status\":\"cancelled\"}}}",
+          "{\"event\":{\"status\":{\"key\":\"spawn-b\",\"status\":\"cancelled\"}}}"]
+  [
+      "done \"type\":\"collabAgentToolCall\",\"id\":\"wait\",\"tool\":\"wait\",\"status\":\"completed\",\"receiverThreadIds\":[],\"agentsStates\":{\"b\":{\"message\":null},\"a\":{\"message\":null}}",
+      "done \"type\":\"sleep\",\"id\":\"nap\",\"durationMs\":30000"]         ↦ [
+      "wait done {\"kind\":\"agents\",\"action\":\"wait\",\"addresses\":[\"a\",\"b\"]}",
+      "nap done {\"kind\":\"other\",\"name\":\"sleep\"}30 s"]
+  ["{\"id\":42,\"method\":\"item/tool/requestUserInput\",\"params\":{\"threadId\":\"root\",\"itemId\":\"asks\",\"questions\":[{\"id\":\"a\",\"question\":\"Name?\"},{\"id\":\"b\",\"question\":\"Private\",\"isSecret\":true}]}}"]  ↦
+      ["{\"reply\":{\"id\":42,\"error\":{\"code\":-32602,\"message\":\"Artisan cannot accept secret answers in chat\"}}}"]
+  ["done \"type\":\"agentMessage\",\"id\":\"asks\",\"text\":\"Where?\",\"questions\":[{\"title\":\"Where is it?\",\"options\":null}]"]  ↦
+      [
+          "asks:questions awaiting_user {\"type\":\"question\",\"blocking\":false,\"questions\":[{\"id\":\"0\",\"text\":\"Where is it?\",\"options\":[]}]}",
+          "asks done {\"type\":\"assistant_message\",\"text\":\"Where?\",\"phase\":\"final\"}"]
+  [
+      "start \"type\":\"agentMessage\",\"id\":\"dropped\",\"text\":\"\"",
+      "start \"type\":\"agentMessage\",\"id\":\"answer\",\"text\":\"\"",
+      "done \"type\":\"agentMessage\",\"id\":\"answer\",\"text\":\"Yes.\""]  ↦ [
+      "dropped running {\"type\":\"assistant_message\",\"text\":\"\",\"phase\":\"final\"}",
+      "dropped cancelled {\"type\":\"assistant_message\",\"text\":\"\",\"phase\":\"final\"}",
+      "answer running {\"type\":\"assistant_message\",\"text\":\"\",\"phase\":\"final\"}",
+      "answer done {\"type\":\"assistant_message\",\"text\":\"Yes.\",\"phase\":\"final\"}"]
+  [
+      "thread/goal/cleared \"threadId\":\"root\"",
+      "thread/goal/updated \"threadId\":\"root\",\"goal\":{\"objective\":\"Ship it\",\"status\":\"active\"}",
+      "thread/goal/cleared \"threadId\":\"root\""]                           ↦ [
+      "goal done {\"type\":\"notice\",\"kind\":{\"type\":\"goal\",\"state\":\"active\"},\"text\":\"Ship it\"}",
+      "goal done {\"type\":\"notice\",\"kind\":{\"type\":\"goal\",\"state\":\"cleared\"},\"text\":\"Ship it\"}"]
+  ["ends \"status\":\"paused\""]  ↦ ["{\"protocol_error\":\"turn_completed\"}"]
+  ["ends \"status\":\"failed\",\"error\":{\"message\":\"Busy\",\"codexErrorInfo\":\"serverOverloaded\"}"]  ↦
+      [
+          "error-1 done {\"type\":\"error\",\"kind\":\"api\",\"message\":\"Busy\"}",
+          "{\"turn_end\":{\"failed\":{\"message\":\"Busy\",\"retry\":\"overloaded\"}}}"]
+  ["ends \"status\":\"failed\",\"error\":{\"message\":\"Full\",\"codexErrorInfo\":\"usageLimitExceeded\"}"]  ↦
+      [
+          "error-1 done {\"type\":\"error\",\"kind\":{\"usage_limit\":{\"resets_at\":null}},\"message\":\"Full\"}",
+          "{\"turn_end\":{\"failed\":{\"message\":\"Full\",\"retry\":{\"usage_limit\":null}}}}"]
+  ["done \"type\":\"imageGeneration\",\"id\":\"art\",\"savedPath\":\"art.png\",\"revisedPrompt\":\"A banner\""]  ↦
+      ["{\"event\":{\"image\":{\"key\":\"art\",\"parent\":null,\"path\":\"art.png\"}}}"]
+  [
+      "done \"type\":\"contextCompaction\",\"id\":\"c\"",
+      "done \"type\":\"contextCompaction\",\"id\":\"c\""]                    ↦
+      ["c done {\"type\":\"compaction\"}"]
+  [
+      "{\"answer\":\"compact\"}", "{\"answer\":\"compact\"}",
+      "start \"type\":\"contextCompaction\",\"id\":\"native\"",
+      "done \"type\":\"contextCompaction\",\"id\":\"native\""]               ↦ [
+      "compaction:1 running {\"type\":\"compaction\"}",
+      "compaction:1 running {\"type\":\"compaction\"}",
+      "compaction:1 done {\"type\":\"compaction\"}"]
+  [
+      "{\"answer\":\"compact\"}", "{\"answer\":\"give up compacting\"}", "{\"answer\":\"compact\"}",
+      "ends \"status\":\"interrupted\""]  ↦ [
+      "compaction:1 running {\"type\":\"compaction\"}",
+      "compaction:1 failed {\"type\":\"compaction\"}",
+      "compaction:2 running {\"type\":\"compaction\"}",
+      "compaction:2 cancelled {\"type\":\"compaction\"}", "{\"turn_end\":\"cancelled\"}"]
+
+test brief from "crates/forge-engines/src/codex/decoder.rs"
+  [
+      "thread/started \"thread\":{\"id\":\"child\",\"parentThreadId\":\"root\"}",
+      "turn/plan/updated \"threadId\":\"child\",\"plan\":[{\"step\":\"Read\",\"status\":\"inProgress\"}]",
+      "warning \"threadId\":\"child\",\"message\":\"Low\"",
+      "warning \"threadId\":\"root\",\"message\":\" \""]                           ↦ [
+      "child running agent_id=child",
+      "plan:child in child running {\"type\":\"plan\",\"steps\":[{\"text\":\"Read\",\"status\":\"in_progress\"}]}",
+      "warning-1 in child done {\"type\":\"notice\",\"kind\":{\"type\":\"provider_warning\"},\"text\":\"Low\"}",
+      "{\"event\":{\"status\":{\"key\":\"child\",\"status\":\"cancelled\"}}}",
+      "{\"event\":{\"status\":{\"key\":\"plan:child\",\"status\":\"done\"}}}"]
+  [
+      "thread/started \"thread\":{\"id\":\"child\",\"parentThreadId\":\"root\"}",
+      "item/reasoning/summaryTextDelta \"threadId\":\"child\",\"delta\":\"Hidden\"",
+      "item/agentMessage/delta \"threadId\":\"child\",\"itemId\":\"m\",\"delta\":\"Hi\"",
+      "item/commandExecution/outputDelta \"threadId\":\"root\",\"itemId\":\"r\",\"delta\":\"out\"",
+      "item/mcpToolCall/progress \"threadId\":\"root\",\"itemId\":\"p\",\"message\":\"half\"",
+      "item/agentMessage/delta \"threadId\":\"root\",\"itemId\":\"\",\"delta\":\"lost\"",
+      "item/reasoning/summaryTextDelta \"threadId\":\"root\",\"delta\":\"**Plan**\"",
+      "item/reasoning/summaryPartAdded \"threadId\":\"root\",\"summaryIndex\":0"]  ↦ [
+      "child running agent_id=child",
+      "{\"event\":{\"live\":{\"target\":{\"text\":\"m\"},\"text\":\"Hi\",\"append\":true}}}",
+      "{\"event\":{\"live\":{\"target\":{\"shell\":\"r\"},\"text\":\"out\",\"append\":true}}}",
+      "{\"event\":{\"live\":{\"target\":{\"progress\":\"p\"},\"text\":\"half\",\"append\":false}}}",
+      "{\"event\":{\"live\":{\"target\":\"reasoning\",\"text\":\"Plan\",\"append\":false}}}",
+      "{\"event\":{\"live\":{\"target\":\"reasoning\",\"text\":\"\",\"append\":false}}}",
+      "{\"event\":{\"status\":{\"key\":\"child\",\"status\":\"cancelled\"}}}"]
+  [
+      "thread/started \"thread\":{\"id\":\"child\",\"parentThreadId\":\"root\"}",
+      "thread/name/updated \"threadId\":\"child\",\"threadName\":\"Not mine\"",
+      "thread/name/updated \"threadId\":\"root\",\"threadName\":\" Mine \""]       ↦ [
+      "child running agent_id=child", "{\"event\":{\"title\":\"Mine\"}}",
+      "{\"event\":{\"status\":{\"key\":\"child\",\"status\":\"cancelled\"}}}"]
+  [
+      "{\"id\":1,\"method\":\"item/permissions/requestApproval\",\"params\":{\"threadId\":\"root\",\"permissions\":{\"network\":true,\"paths\":null}}}",
+      "{\"answer\":{\"key\":\"permissions:1\",\"answer\":{\"type\":\"approval\",\"decision\":\"allow_once\"}}}"]  ↦
+      [
+          "permissions:1 awaiting_user {\"kind\":\"other\",\"name\":\"permissions\",\"input\":\"{\\\"network\\\":true,\\\"paths\\\":null}\"}",
+          "permissions:1 done {\"kind\":\"other\",\"name\":\"permissions\",\"input\":\"{\\\"network\\\":true,\\\"paths\\\":null}\"}",
+          "{\"reply\":{\"id\":1,\"result\":{\"permissions\":{\"network\":true},\"scope\":\"turn\"}}}"]
+  [
+      "done \"type\":\"commandExecution\",\"id\":\"run\",\"status\":\"completed\",\"command\":\"ls\",\"exitCode\":0",
+      "{\"id\":1,\"method\":\"item/commandExecution/requestApproval\",\"params\":{\"threadId\":\"root\",\"itemId\":\"run\"}}"]  ↦
+      [
+          "run done {\"kind\":\"shell\",\"command\":\"ls\"}",
+          "{\"reply\":{\"id\":1,\"result\":{\"decision\":\"decline\"}}}"]
+  [
+      "{\"id\":1,\"method\":\"item/commandExecution/requestApproval\",\"params\":{\"threadId\":\"stranger\",\"itemId\":\"run\"}}",
+      "{\"id\":2,\"method\":\"mcpServer/elicitation/request\",\"params\":{\"serverName\":\"docs\",\"message\":\"Which?\"}}",
+      "{\"id\":3,\"method\":\"item/fileChange/requestApproval\",\"params\":{\"threadId\":\"root\",\"itemId\":5}}"]  ↦
+      [
+          "{\"reply\":{\"id\":1,\"error\":{\"code\":-32601,\"message\":\"Artisan does not handle item/commandExecution/requestApproval\"}}}",
+          "{\"reply\":{\"id\":2,\"result\":{\"action\":\"decline\",\"content\":null,\"_meta\":null}}}",
+          "error-2 done {\"type\":\"error\",\"kind\":\"execution\",\"message\":\"Artisan could not read ChatGPT's item/fileChange/requestApproval: invalid type: integer `5`, expected a string\"}",
+          "{\"reply\":{\"id\":3,\"error\":{\"code\":-32602,\"message\":\"Artisan could not read ChatGPT's item/fileChange/requestApproval: invalid type: integer `5`, expected a string\"}}}"]
+  [
+      "error \"threadId\":\"root\",\"error\":{\"message\":\"Busy\",\"codexErrorInfo\":\"serverOverloaded\"}",
+      "ends \"status\":\"failed\",\"error\":{\"message\":\"Busy\"}"]               ↦ [
+      "error-1 done {\"type\":\"error\",\"kind\":\"api\",\"message\":\"Busy\"}",
+      "{\"turn_end\":{\"failed\":{\"message\":\"Busy\",\"retry\":\"overloaded\"}}}"]

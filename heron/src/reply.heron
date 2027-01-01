@@ -1,0 +1,38 @@
+gives Given ⊎, UnknownAnswer ⊎, given_from
+
+use std/data/list (try_map)
+use std/format/json (Json)
+use content
+use item (Answer, Decision)
+use json (at, items_at, text_at)
+
+Given = Decided Decision ⊎ Told (List (Maybe Answer))
+
+UnknownAnswer = UnknownAnswer Json
+
+given_from : Json → Given ✗ UnknownAnswer
+  answer ↦ text_at answer "type" ▷ (
+      Some "approval" ↦ Decided (decision_from (at answer "decision"));
+      Some "question" ↦ items_at answer "answers" ▷ (
+          Some answers ↦ Told (try_map answers answer_from);
+          None         ✗ UnknownAnswer answer);
+      _               ✗ UnknownAnswer answer)
+
+decision_from : Json → Decision ✗ UnknownAnswer
+  Str "allow_once"    ↦ AllowOnce
+  Str "allow_always"  ↦ AllowAlways
+  Str "deny_once"     ↦ DenyOnce
+  Str "deny_always"   ↦ DenyAlways
+  Str "cancelled"     ↦ Cancel
+  other               ✗ UnknownAnswer other
+
+answer_from : Json → Maybe Answer ✗ UnknownAnswer
+  Null    ↦ None
+  answer  ↦ (text_at answer "text", items_at answer "ids") ▷ (
+      (Some words, _) ↦ Some (Typed words);
+      (_, Some ids)   ↦ Some (Chosen (Rows (try_map ids id_from)));
+      _               ✗ UnknownAnswer answer)
+
+id_from : Json → Text ✗ UnknownAnswer
+  Str id  ↦ id
+  other   ✗ UnknownAnswer other

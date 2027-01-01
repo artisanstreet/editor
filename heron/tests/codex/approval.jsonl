@@ -1,0 +1,21 @@
+{"event":{"session":"01a129cf-53b1-7d63-92db-25c9281f4dfa"}}
+{"event":{"model":"gpt-5.6-luna"}}
+{"response":{"method":"thread/start","refused":null}}
+{"response":{"method":"turn/start","refused":null}}
+{"event":{"item":{"key":"msg_0afb52a7e8a41c07016acb372027bc8191b814b71bc355bc16","parent":null,"status":"running","kind":{"type":"assistant_message","text":"","phase":"commentary"}}}}
+{"event":{"live":{"target":{"text":"msg_0afb52a7e8a41c07016acb372027bc8191b814b71bc355bc16"},"text":"I’ll run the two requested shell calls separately, requesting escalation for each.","append":true}}}
+{"event":{"item":{"key":"msg_0afb52a7e8a41c07016acb372027bc8191b814b71bc355bc16","parent":null,"status":"done","kind":{"type":"assistant_message","text":"I’ll run the two requested shell calls separately, requesting escalation for each.","phase":"commentary"}}}}
+{"event":{"item":{"key":"exec-b4033401-a5d0-4d33-b2c7-805d01aba6e3","parent":null,"status":"running","kind":{"type":"tool","tool":{"kind":"shell","command":"touch a.txt","cwd":"/work"}}}}}
+{"event":{"item":{"key":"exec-b4033401-a5d0-4d33-b2c7-805d01aba6e3","parent":null,"status":"awaiting_user","kind":{"type":"tool","tool":{"kind":"shell","command":"touch a.txt","cwd":"/work"},"approval":{"request":{"type":"command","command":"touch a.txt","cwd":"/work"},"reason":"May I create a.txt in the workspace as requested?","options":["allow_once","allow_always","deny_once","cancelled"]}}}}}
+{"event":{"item":{"key":"exec-b4033401-a5d0-4d33-b2c7-805d01aba6e3","parent":null,"status":"running","kind":{"type":"tool","tool":{"kind":"shell","command":"touch a.txt","cwd":"/work"},"approval":{"request":{"type":"command","command":"touch a.txt","cwd":"/work"},"reason":"May I create a.txt in the workspace as requested?","options":["allow_once","allow_always","deny_once","cancelled"],"decision":"allow_always"}}}}}
+{"reply":{"id":0,"result":{"decision":"acceptForSession"}}}
+{"event":{"item":{"key":"exec-b4033401-a5d0-4d33-b2c7-805d01aba6e3","parent":null,"status":"done","kind":{"type":"tool","tool":{"kind":"shell","command":"touch a.txt","cwd":"/work"},"exit_code":0,"approval":{"request":{"type":"command","command":"touch a.txt","cwd":"/work"},"reason":"May I create a.txt in the workspace as requested?","options":["allow_once","allow_always","deny_once","cancelled"],"decision":"allow_always"}}}}}
+{"event":{"usage":{"input":4323,"output":136,"reasoning":17,"cache_read":9984,"cache_write":0,"context_used":14443,"context_window":258400}}}
+{"event":{"item":{"key":"exec-fc0750ea-5fb6-4820-8300-d2658a83fcd0","parent":null,"status":"running","kind":{"type":"tool","tool":{"kind":"shell","command":"touch a.txt","cwd":"/work"}}}}}
+{"event":{"item":{"key":"exec-fc0750ea-5fb6-4820-8300-d2658a83fcd0","parent":null,"status":"done","kind":{"type":"tool","tool":{"kind":"shell","command":"touch a.txt","cwd":"/work"},"exit_code":0}}}}
+{"event":{"usage":{"input":4713,"output":232,"reasoning":17,"cache_read":24064,"cache_write":0,"context_used":14566,"context_window":258400}}}
+{"event":{"item":{"key":"msg_0afb52a7e8a41c07016acb37229f38819180080ededfefb0c8","parent":null,"status":"running","kind":{"type":"assistant_message","text":"","phase":"final"}}}}
+{"event":{"live":{"target":{"text":"msg_0afb52a7e8a41c07016acb37229f38819180080ededfefb0c8"},"text":"done","append":true}}}
+{"event":{"item":{"key":"msg_0afb52a7e8a41c07016acb37229f38819180080ededfefb0c8","parent":null,"status":"done","kind":{"type":"assistant_message","text":"done","phase":"final"}}}}
+{"event":{"usage":{"input":5226,"output":237,"reasoning":17,"cache_read":38144,"cache_write":0,"context_used":14598,"context_window":258400}}}
+{"turn_end":"done"}

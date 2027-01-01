@@ -1,0 +1,7 @@
+{"event":{"session":"root"}}
+{"event":{"model":"gpt-5.6-luna"}}
+{"response":{"method":"thread/start","refused":null}}
+{"event":{"item":{"key":"plan","parent":null,"status":"running","kind":{"type":"plan","steps":[{"text":"Read","status":"done"},{"text":"Write","status":"in_progress"}]}}}}
+{"event":{"item":{"key":"error-1","parent":null,"status":"done","kind":{"type":"error","kind":"execution","message":"ChatGPT supplied malformed plan steps"}}}}
+{"event":{"item":{"key":"plan","parent":null,"status":"done","kind":{"type":"plan","steps":[{"text":"Read","status":"done"},{"text":"Write","status":"done"}]}}}}
+{"turn_end":"done"}

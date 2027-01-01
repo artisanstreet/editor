@@ -1,0 +1,53 @@
+gives shell_words
+
+use std/text/text (replace)
+
+shell_words : Text → Maybe (List Text)
+  line ↦ fold (words_in line) (Some []) (words, word ↦ (words, word) ▷ (
+      (Some before, Whole found) ↦ Some (before ⧺ [found]);
+      _                          ↦ None))
+
+Word = Whole Text ⊎ Unclosed
+
+words_in : Char ⇝ Word
+  Between
+  Between            ? ⊣     ⇒ ⊣
+  Between            ? '#'   ⇒ Comment
+  Between            ? c     ⇒ Between                  when c ∈ " \t\n"
+  Between            ? _     ⇒ Bare "" ↩
+  Comment            ? ⊣     ⇒ ⊣
+  Comment            ? '\n'  ⇒ Between
+  Comment            ? _     ⇒ Comment
+  Bare word          ? ⊣     ! Whole word
+  Bare word          ? '"'   ⇒ Double word
+  Bare word          ? '\''  ⇒ Single word
+  Bare word          ? '\\'  ⇒ Escaped word
+  Bare word          ? c     ! Whole word  ⇒ Between    when c ∈ " \t\n"
+  Bare word          ? c     ⇒ Bare (word ⧺ text c)
+  Escaped _          ? ⊣     ! Unclosed
+  Escaped word       ? '\n'  ⇒ Bare word
+  Escaped word       ? c     ⇒ Bare (word ⧺ text c)
+  Single _           ? ⊣     ! Unclosed
+  Single word        ? '\''  ⇒ Bare word
+  Single word        ? c     ⇒ Single (word ⧺ text c)
+  Double _           ? ⊣     ! Unclosed
+  Double word        ? '"'   ⇒ Bare word
+  Double word        ? '\\'  ⇒ DoubleEscaped word
+  Double word        ? c     ⇒ Double (word ⧺ text c)
+  DoubleEscaped _    ? ⊣     ! Unclosed
+  DoubleEscaped word ? '\n'  ⇒ Double word
+  DoubleEscaped word ? c     ⇒ Double (word ⧺ text c)   when c ∈ "$`\"\\"
+  DoubleEscaped word ? c     ⇒ Double (word ⧺ "\\" ⧺ text c)
+
+law shell_words
+  ∀ words : List Text. shell_words (join (map words quoted) " ") = Some words
+  ∀ words : List Text. shell_words (join (map words quoted) "\t\n" ⧺ " # it's") = Some words
+  ∀ words : List Text. shell_words (join (map words quoted) " " ⧺ " 'open") = None
+
+quoted : Text → Text
+  word ↦ "'" ⧺ replace word "'" "'\\''" ⧺ "'"
+
+test shell_words from "POSIX.1-2024, 2.2 Quoting and 2.3 Token Recognition"
+  "/bin/bash -lc 'printf \"a  b\"'"  ↦ Some ["/bin/bash", "-lc", "printf \"a  b\""]
+  "a\\ b \"c\\$d\\e\\\nf\" g#h"      ↦ Some ["a b", "c$d\\ef", "g#h"]
+  "ends \\"                          ↦ None

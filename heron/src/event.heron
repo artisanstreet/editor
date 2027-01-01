@@ -1,5 +1,5 @@
-gives Event ⊎, Target ⊎, Usage ⊎, Issue ⊎, Trouble ⊎, Outcome ⊎, Retry ⊎, no_usage, event_json,
-    outcome_json
+gives Event ⊎, Target ⊎, Usage ⊎, Issue ⊎, Trouble ⊎, Outcome ⊎, Retry ⊎, no_usage, through,
+    event_json, outcome_json
 
 use std/format/json (Json)
 use item
@@ -10,11 +10,12 @@ Event   = Session Text
         ⊎ Title Text
         ⊎ Shown Item
         ⊎ Settled Text Status
+        ⊎ Drawn {key : Text, parent : Maybe Text, path : Text}
         ⊎ Live {target : Target, text : Text, is_added : Bool}
         ⊎ Used Usage
         ⊎ McpServers (List Issue)
         ⊎ InputAccepted Text
-Target  = Words Text ⊎ Reasoning ⊎ StatusLine
+Target  = Words Text ⊎ ShellOutput Text ⊎ ToolProgress Text ⊎ Reasoning ⊎ StatusLine
 Usage   = Usage {
     input : ℤ,
     output : ℤ,
@@ -41,6 +42,14 @@ no_usage = Usage {
     context_window = None,
     cost = None}
 
+through : ∀ S. List Event × S × (S × Event → S × List Event) → S × List Event
+  events, state, change ↦ fold events (state, []) ((state, before), event ↦
+          change state event ▷ (state, after ↦ (state, reversed_onto after before)))
+      ▷ (state, events ↦ (state, reverse events))
+
+reversed_onto : List Event × List Event → List Event
+  events, before ↦ fold events before (all, event ↦ event ∷ all)
+
 event_json : Event → Json
   Session id              ↦ Obj [("session", Str id)]
   Model id                ↦ Obj [("model", Str id)]
@@ -48,6 +57,12 @@ event_json : Event → Json
   Shown item              ↦ Obj [("item", item_json item)]
   Settled key status      ↦
       Obj [("status", Obj [("key", Str key), ("status", Str (status_name status))])]
+  Drawn key parent path   ↦ Obj [(
+      "image",
+      Obj [
+          ("key", Str key),
+          ("parent", parent ▷ (Some of ↦ Str of; None ↦ Null)),
+          ("path", Str path)])]
   Live target body added  ↦ Obj [(
       "live",
       Obj [("target", target_json target), ("text", Str body), ("append", Flag added)])]
@@ -56,9 +71,11 @@ event_json : Event → Json
   InputAccepted id        ↦ Obj [("input_accepted", Str id)]
 
 target_json : Target → Json
-  Words key   ↦ Obj [("text", Str key)]
-  Reasoning   ↦ Str "reasoning"
-  StatusLine  ↦ Str "status"
+  Words key         ↦ Obj [("text", Str key)]
+  ShellOutput key   ↦ Obj [("shell", Str key)]
+  ToolProgress key  ↦ Obj [("progress", Str key)]
+  Reasoning         ↦ Str "reasoning"
+  StatusLine        ↦ Str "status"
 
 usage_json : Usage → Json
   usage ↦ Obj

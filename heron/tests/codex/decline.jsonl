@@ -1,0 +1,20 @@
+{"event":{"session":"01a12bc9-a98a-7e12-a482-d3917b3556c5"}}
+{"event":{"model":"gpt-5.6-luna"}}
+{"response":{"method":"thread/start","refused":null}}
+{"response":{"method":"turn/start","refused":null}}
+{"event":{"live":{"target":"reasoning","text":"","append":false}}}
+{"event":{"live":{"target":"reasoning","text":"Planning precise shell command usage","append":false}}}
+{"event":{"item":{"key":"msg_0ed5c64db33721b3016acbb8c1c1b087d286fec31de222db70","parent":null,"status":"running","kind":{"type":"assistant_message","text":"","phase":"commentary"}}}}
+{"event":{"live":{"target":{"text":"msg_0ed5c64db33721b3016acbb8c1c1b087d286fec31de222db70"},"text":"I’m requesting permission to run the exact command `touch b.txt`.","append":true}}}
+{"event":{"item":{"key":"msg_0ed5c64db33721b3016acbb8c1c1b087d286fec31de222db70","parent":null,"status":"done","kind":{"type":"assistant_message","text":"I’m requesting permission to run the exact command `touch b.txt`.","phase":"commentary"}}}}
+{"event":{"item":{"key":"exec-76879e33-b360-471c-ae2c-13a814f3b99d","parent":null,"status":"running","kind":{"type":"tool","tool":{"kind":"shell","command":"touch b.txt","cwd":"/work"}}}}}
+{"event":{"item":{"key":"exec-76879e33-b360-471c-ae2c-13a814f3b99d","parent":null,"status":"awaiting_user","kind":{"type":"tool","tool":{"kind":"shell","command":"touch b.txt","cwd":"/work"},"approval":{"request":{"type":"command","command":"touch b.txt","cwd":"/work"},"reason":"May I run the exact requested command `touch b.txt`?","options":["allow_once","allow_always","deny_once","cancelled"]}}}}}
+{"event":{"item":{"key":"exec-76879e33-b360-471c-ae2c-13a814f3b99d","parent":null,"status":"declined","kind":{"type":"tool","tool":{"kind":"shell","command":"touch b.txt","cwd":"/work"},"approval":{"request":{"type":"command","command":"touch b.txt","cwd":"/work"},"reason":"May I run the exact requested command `touch b.txt`?","options":["allow_once","allow_always","deny_once","cancelled"],"decision":"deny_once"}}}}}
+{"reply":{"id":0,"result":{"decision":"decline"}}}
+{"event":{"item":{"key":"exec-76879e33-b360-471c-ae2c-13a814f3b99d","parent":null,"status":"declined","kind":{"type":"tool","tool":{"kind":"shell","command":"touch b.txt","cwd":"/work"},"approval":{"request":{"type":"command","command":"touch b.txt","cwd":"/work"},"reason":"May I run the exact requested command `touch b.txt`?","options":["allow_once","allow_always","deny_once","cancelled"],"decision":"deny_once"}}}}}
+{"event":{"usage":{"input":4297,"output":107,"reasoning":17,"cache_read":9984,"cache_write":0,"context_used":14388,"context_window":258400}}}
+{"event":{"item":{"key":"msg_0ed5c64db33721b3016acbb8c3e68087d29b8933ed2b24f92e","parent":null,"status":"running","kind":{"type":"assistant_message","text":"","phase":"final"}}}}
+{"event":{"live":{"target":{"text":"msg_0ed5c64db33721b3016acbb8c3e68087d29b8933ed2b24f92e"},"text":"declined","append":true}}}
+{"event":{"item":{"key":"msg_0ed5c64db33721b3016acbb8c3e68087d29b8933ed2b24f92e","parent":null,"status":"done","kind":{"type":"assistant_message","text":"declined","phase":"final"}}}}
+{"event":{"usage":{"input":4650,"output":113,"reasoning":17,"cache_read":24064,"cache_write":0,"context_used":14439,"context_window":258400}}}
+{"turn_end":"done"}

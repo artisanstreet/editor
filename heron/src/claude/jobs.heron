@@ -7,12 +7,12 @@ use std/data/map as maps
 use std/data/set as sets
 use std/format/json (Json)
 use claude/frame (ToolResult)
-use claude/retired
 use claude/tools (keeps_running, tool_kind)
 use content
 use event (Event)
 use final_reply (without_marker)
 use item
+use retired
 
 Job = Job {key : Text, parent : Maybe Text, kind : Kind, status : Status, is_background : Bool}
 
@@ -71,20 +71,21 @@ job_answered : Job × ToolResult × Bool → Maybe Job
   known, result, is_stopping ↦ is_settled known.status ▷ (
       True  ↦ None;
       False ↦ known.kind ▷ (
-          Agent _ _ _ _ _ _ _ _     ↦ known.is_background ∧ ¬ result.is_failed ▷ (
+          Agent _ _ _ _ _ _ _ _               ↦ known.is_background ∧ ¬ result.is_failed ▷ (
               True  ↦ None;
               False ↦ Some (known {kind = with_result known.kind result.text, status = ended}));
-          Use tool title _ approval ↦ Some
+          Use tool title _ exit_code approval ↦ Some
               (known {
                   kind = Use {
                       tool,
                       title,
                       output = result.text ▷ ("" ↦ None; words ↦ Some (Inline words)),
+                      exit_code,
                       approval},
                   status = known.is_background ∧ ¬ result.is_failed ▷ (
                       True  ↦ known.status;
                       False ↦ ended)});
-          _                         ↦ Some (known {status = ended})))
+          _ ↦ Some (known {status = ended})))
       where ended = (result.is_failed, is_stopping) ▷ (
                 (False, _)    ↦ Done;
                 (True, True)  ↦ Cancelled;
@@ -110,18 +111,20 @@ in_background : Jobs × Text → Jobs × List Event
 with_background : Kind × Bool → Kind
   Agent name description prompt agent_id context_used model _ result, is_background  ↦ Agent {
       name, description, prompt, agent_id, context_used, model, is_background, result}
-  Use (Shell command _ is_watch) title output approval, is_background                ↦ Use {
-      tool = Shell {command, is_background, is_watch},
+  Use (Shell command cwd _ is_watch) title output exit_code approval, is_background  ↦ Use {
+      tool = Shell {command, cwd, is_background, is_watch},
       title,
       output,
+      exit_code,
       approval}
   kind, _  ↦ kind
 
 agent_began : Jobs × Text × Text × Kind × Bool → Jobs × List Event
   jobs, id, task, agent, is_background ↦ job jobs id ▷ (
       Some _ ↦ changed jobs id (known ↦ known.kind ▷ (
-          Agent _ _ _ None _ _ _ _            ↦ Some (known {kind = with_agent_id known.kind task});
-          Use (AgentMessage _ _ _ Sent) _ _ _ ↦ Some
+          Agent _ _ _ None _ _ _ _              ↦
+              Some (known {kind = with_agent_id known.kind task});
+          Use (AgentMessage _ _ _ Sent) _ _ _ _ ↦ Some
               (known {
                   kind = with_background agent runs_on,
                   status = Running,
@@ -168,7 +171,7 @@ agent_used : Jobs × Text × Maybe ℤ × Maybe Text → Jobs × List Event
 
 progressed : Jobs × Text × Progress → Jobs × List Event
   jobs, id, next ↦ changed jobs id (known ↦ known.kind ▷ (
-      Use (Workflow name input progress) title output approval ↦ progress = Some next ▷ (
+      Use (Workflow name input progress) title output exit_code approval ↦ progress = Some next ▷ (
           True  ↦ None;
           False ↦ Some
               (known {
@@ -176,11 +179,12 @@ progressed : Jobs × Text × Progress → Jobs × List Event
                       tool = Workflow {name, input, progress = Some next},
                       title,
                       output,
+                      exit_code,
                       approval}}));
       _ ↦ None))
 
 is_workflow : Jobs × Text → Bool
-  jobs, id ↦ job jobs id ▷ (Some (Job {kind = Use (Workflow _ _ _) _ _ _}) ↦ True; _ ↦ False)
+  jobs, id ↦ job jobs id ▷ (Some (Job {kind = Use (Workflow _ _ _) _ _ _ _}) ↦ True; _ ↦ False)
 
 task_ended : Jobs × Text × Status × Maybe Text → Jobs × List Event
   jobs, id, status, summary ↦ changed jobs id (known ↦ known.is_background ▷ (
@@ -199,7 +203,7 @@ holders : Jobs → List Text
 
 holds_the_turn : Job → Bool
   Job _ None kind Running False  ↦ kind ▷ (
-      Use _ _ _ _           ↦ True;
+      Use _ _ _ _ _         ↦ True;
       Agent _ _ _ _ _ _ _ _ ↦ True;
       _                     ↦ False)
   _                              ↦ False

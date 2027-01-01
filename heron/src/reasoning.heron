@@ -1,10 +1,10 @@
-gives Thought, no_thought, labelled
+gives Thought, no_thought, labelled, titled
 
-use std/data/list (flatten, last)
+use std/data/list (find_first, first, flatten, last)
 use std/language/markdown/tree (Block, Inline, read_commonmark)
-use std/text/text (lines, repeat, starts_with, take)
+use std/text/text (characters, drop, from_characters, lines, repeat, split, starts_with, take)
 use event (Event, Target, event_json)
-use text/spacing (cut_to_bytes, is_space, trimmed, words)
+use text/spacing (cut_to_bytes, cut_to_last_bytes, is_blank, is_space, trimmed, words)
 
 Thought = Thought {heard : Text, label : Text}
 
@@ -19,22 +19,70 @@ no_thought = Thought {heard = "", label = ""}
 labelled : Thought × Event → Thought × List Event
   thought, Live Reasoning words is_added  ↦ relabelled
       (thought {heard = heard ⧺ cut_to_bytes words (most_heard_bytes - #(bytes heard))})
-      (words = "" ∧ ¬ is_added)
+      (words = "" ∧ ¬ is_added) label_of
       where heard = is_added ▷ (True ↦ thought.heard; False ↦ "")
   thought, event                          ↦ (thought, [event])
 
-relabelled : Thought × Bool → Thought × List Event
-  thought, is_cleared ↦ label = thought.label ∧ ¬ is_cleared ▷ (
+titled : Thought × Event → Thought × List Event
+  thought, Live Reasoning words is_added  ↦ relabelled
+      (thought {heard = cut_to_last_bytes (heard ⧺ words) most_heard_bytes})
+      (words = "" ∧ ¬ is_added) title_of
+      where heard = is_added ▷ (True ↦ thought.heard; False ↦ "")
+  thought, event                          ↦ (thought, [event])
+
+relabelled : Thought × Bool × (Text → Text) → Thought × List Event
+  thought, is_cleared, label_from ↦ label = thought.label ∧ ¬ is_cleared ▷ (
       True  ↦ (thought, []);
       False ↦ (thought {label}, [Live {target = Reasoning, text = label, is_added = False}]))
-      where label = label_of (lines thought.heard)
+      where label = label_from thought.heard
 
-label_of : List Text → Text
+title_of : Text → Text
+  heard ↦ shortened (trimmed (first_sentence (heading_in sections ▷ (
+      Some heading ↦ heading;
+      None         ↦ find_first sections (section ↦ ¬ is_blank section) ▷ (
+          Some section ↦ plain section;
+          None         ↦ "")))))
+      where sections = map (split (backwards heard) "\n\n") backwards
+
+backwards : Text → Text
+  words ↦ from_characters (reverse (characters words))
+
+heading_in : List Text → Maybe Text
+  []                  ↦ None
+  section ∷ sections  ↦ first (lines section) ▷ (
+      Some line ↦ starts_with (trimmed line) "**" ∨ starts_with (trimmed line) "#" ▷ (
+          True  ↦ Some (plain (heading_words (trimmed line)));
+          False ↦ heading_in sections);
+      None      ↦ heading_in sections)
+
+heading_words : Text → Text
+  line ↦ trimmed
+      (without_leading (backwards (without_leading (backwards (without_leading line '*')) '*')) '#')
+
+without_leading : Text × Char → Text
+  shrinks line, _ ↦ scalars line
+  line, mark  ↦ starts_with line (text mark) ▷ (
+      True  ↦ without_leading (drop line 1) mark;
+      False ↦ line)
+
+first_sentence : Char ⇝¹ Text
+  Reading ""
+  Reading before     ? ⊣  ! before
+  Reading before     ? c  ⇒ Ending before c   when c ∈ ".!?" ∧ before ≠ ""
+  Reading before     ? c  ⇒ Reading (before ⧺ text c)
+  Ending before _    ? ⊣  ! before
+  Ending before _    ? c  ! before            when is_space c
+  Ending before last ? _  ⇒ Reading (before ⧺ text last) ↩
+
+label_of : Text → Text
+  heard ↦ label_in (lines heard)
+
+label_in : List Text → Text
   []           ↦ ""
   line ∷ rest  ↦ is_fence (trimmed line) ▷ (
-      True  ↦ label_of rest;
+      True  ↦ label_in rest;
       False ↦ plain (first_clause line) ▷ (
-          ""   ↦ label_of rest;
+          ""   ↦ label_in rest;
           said ↦ shortened (trimmed (first_clause said))))
 
 is_fence : Text → Bool
@@ -107,7 +155,7 @@ law labelled
 
 law heard_in
   ∀ chunks : List (0‥9). heard_in chunks ▷ (thought, events ↦
-      thought.label = label_of (lines (join (map chunks sketch) ""))
+      thought.label = label_of (join (map chunks sketch) "")
           ∧ (last events ▷ (
               Some shown ↦ event_json shown = event_json (Live Reasoning thought.label False);
               None       ↦ thought.label = "")))
@@ -124,4 +172,18 @@ sketches : Array Text =
     ["Reading ", "the file", ", then", ": ", "**bold** ", "\n", "```", "`code`.", "\n\n", "- "]
 
 test label_of from "crates/forge-engines/tests/reasoning/unit.rs"
-  ["17*23: breaking it into 17*20 gives 340"] ↦ "17*23"
+  "17*23: breaking it into 17*20 gives 340" ↦ "17*23"
+
+law first_sentence
+  ∀ line : Text. starts_with line (first_sentence line)
+
+law title_of
+  ∀ heading, later : 0‥9999. title_of
+          ("## Old\n\n**Check " ⧺ decimal heading ⧺ "**\n\nI will read " ⧺ decimal later ⧺ ". Then")
+      = "Check " ⧺ decimal heading
+  ∀ first, later : 0‥9999. title_of
+          (decimal first ⧺ " files. Next\n\nReading 2.5 of " ⧺ decimal later ⧺ "! Good\n\n ")
+      = "Reading 2.5 of " ⧺ decimal later
+
+test title_of from "crates/forge-engines/tests/reasoning/unit.rs"
+  "**Check ownership**\n\nI will check the run." ↦ "Check ownership"

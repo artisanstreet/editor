@@ -1,4 +1,4 @@
-gives Difference ⊎, differences, explained_difference
+gives Difference ⊎, differences, replay_differences, explained_difference
 
 use std/data/array (array_of)
 use std/data/list (flat_map)
@@ -9,6 +9,7 @@ use claude/steps
 use json (at, written)
 
 Difference = Difference {line : ℤ, step : Json, field : Text, expected : Json, found : Json}
+           ⊎ OtherStep {line : ℤ, expected : Maybe Json, found : Maybe Json}
            ⊎ BadLine ℤ
 
 fields = ["events", "failed", "result", "replies", "standing"]
@@ -40,9 +41,38 @@ expected_from : Text → Maybe (Step × Json)
       value ↦ step_from (at value "step") ▷ (step ↦ Some (step, value); ✗ _ ↦ None);
       ✗ _   ↦ None)
 
+replay_differences : Text × List Json → List Difference
+  expected, found ↦ steps_compared 1
+      (map (lines expected) (line ↦ read_json line ▷ (step ↦ Some step; ✗ _ ↦ None))) found
+
+steps_compared : ℤ × List (Maybe Json) × List Json → List Difference
+  _, [], []                ↦ []
+  place, None ∷ _, _       ↦ [BadLine place]
+  place, Some expected ∷ steps, found ∷ more  ↦ expected = found ▷ (
+      True  ↦ steps_compared (place + 1) steps more;
+      False ↦ OtherStep {line = place, expected = Some expected, found = Some found}
+          ∷ steps_compared (place + 1) steps more)
+  place, expected ∷ _, []  ↦ [OtherStep {line = place, expected, found = None}]
+  place, [], found ∷ _     ↦ [OtherStep {line = place, expected = None, found = Some found}]
+
 explained_difference : Text × Difference → Text
   name, BadLine place                               ↦
       name ⧺ ":" ⧺ decimal place ⧺ " is not a step with what was said\n"
   name, Difference place step field expected found  ↦
       name ⧺ ":" ⧺ decimal place ⧺ " " ⧺ field ⧺ " after " ⧺ written step ⧺ "\n  expected "
           ⧺ written expected ⧺ "\n  found    " ⧺ written found ⧺ "\n"
+  name, OtherStep place expected found              ↦
+      name ⧺ ":" ⧺ decimal place ⧺ "\n  expected " ⧺ shown_step expected ⧺ "\n  found    "
+          ⧺ shown_step found ⧺ "\n"
+
+shown_step : Maybe Json → Text
+  Some step  ↦ written step
+  None       ↦ "nothing more"
+
+law steps_compared
+  ∀ steps : List (0‥9).
+      steps_compared 1 (map steps (n ↦ Some (Whole n))) (map steps (n ↦ Whole n)) = []
+  ∀ steps, more : List (0‥9). (steps_compared 1 (map steps (n ↦ Some (Whole n)))
+              (map more (n ↦ Whole n))
+          = [])
+      = (steps = more)

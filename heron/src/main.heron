@@ -1,17 +1,21 @@
 use std/text/text (ends_with)
 use claude/decoder (Decoder, fresh)
 use claude/steps
+use codex/replay
 use compare
 use json as json
 
 main : List Text → Task ℤ ✗ Text needs line, folder, read, print
   ["decode"] ⇒
     ⇒ decode fresh
+  ["compare", "codex", expected, transcripts] ⇒
+    ⇒ compare_all expected (Some transcripts) (said, transcript ↦
+        replay_differences said (replayed transcript))
   ["compare", expected] ⇒
-    ⇒ compare_all expected None
+    ⇒ compare_all expected None differences
   ["compare", expected, transcripts] ⇒
-    ⇒ compare_all expected (Some transcripts)
-  _ ⇒ ✗ "Give decode, or compare EXPECTED [TRANSCRIPTS]."
+    ⇒ compare_all expected (Some transcripts) differences
+  _ ⇒ ✗ "Give decode, compare EXPECTED [TRANSCRIPTS], or compare codex EXPECTED TRANSCRIPTS."
 
 decode : Decoder → Task ℤ ✗ Text needs line, print
   decoder ⇒
@@ -30,24 +34,26 @@ step_in : Text → Step ✗ Text
       step ↦ step_from step ▷ (✗ _ ✗ "no such step: " ⧺ source);
       ✗ _  ✗ "a step is not JSON: " ⧺ source)
 
-compare_all : Text × Maybe Text → Task ℤ ✗ Text needs folder, read, print
-  expected, transcripts ⇒
+compare_all : Text × Maybe Text × (Text × Text → List Difference) → Task ℤ ✗ Text
+    needs folder, read, print
+  expected, transcripts, compare ⇒
     names ← expected @ folder ▷ (✗ e ✗ explained e)
-    ⇒ compare_each expected transcripts
+    ⇒ compare_each expected transcripts compare
         (keep names (name ↦ ¬ ends_with name "/" ∧ ¬ ends_with name ".steps")) 0 0
 
-compare_each : Text × Maybe Text × List Text × ℤ × ℤ → Task ℤ ✗ Text needs read, print
-  _, _, [], same, wrong ⇒
+compare_each : Text × Maybe Text × (Text × Text → List Difference) × List Text × ℤ × ℤ → Task ℤ
+    ✗ Text needs read, print
+  _, _, _, [], same, wrong ⇒
     ← decimal same ⧺ " sessions are the same, " ⧺ decimal wrong ⧺ " differ\n" @ print
     ! wrong = 0 ∧ same > 0 ▷ (True ↦ 0; False ↦ 1)
-  expected, transcripts, name ∷ names, same, wrong ⇒
+  expected, transcripts, compare, name ∷ names, same, wrong ⇒
     said       ← expected ⧺ "/" ⧺ name @ read ▷ (✗ e ✗ explained e)
     transcript ← transcript_of transcripts name
-    found      = differences said transcript
+    found      = compare said transcript
     ← join (map found (difference ↦ explained_difference name difference)) "" @ print
     ⇒ found ▷ (
-        [] ↦ compare_each expected transcripts names (same + 1) wrong;
-        _  ↦ compare_each expected transcripts names same (wrong + 1))
+        [] ↦ compare_each expected transcripts compare names (same + 1) wrong;
+        _  ↦ compare_each expected transcripts compare names same (wrong + 1))
 
 transcript_of : Maybe Text × Text → Task Text ✗ Text needs read
   None, _          ⇒ ! ""

@@ -1,0 +1,424 @@
+gives Seen ⊎, Activity ⊎, item_shape, error_shape, words_at, seen_in, shown_command
+
+use std/data/list (any, find_first, first, flat_map, last, numbered, range)
+use std/data/map as maps
+use std/format/json (Json)
+use std/text/text (replace, split)
+use content
+use item
+use json (at, items_at, text_at, written)
+use shape
+use text/shell (shell_words)
+use text/spacing (is_blank)
+
+Seen = MessageSeen {id : Text, text : Maybe Text, phase : Phase, questions : Maybe Json}
+     ⊎ PlanSeen {id : Text, text : Maybe Text}
+     ⊎ PromptSeen (Maybe Text)
+     ⊎ ToolSeen {
+           id : Text,
+           status : Status,
+           tool : Tool,
+           title : Maybe Text,
+           output : Maybe Text,
+           exit_code : Maybe ℤ}
+     ⊎ CallSeen {id : Text, status : Maybe Status, tool : Maybe Tool, output : Maybe Text}
+     ⊎ SearchSeen {id : Text, query : Maybe Text}
+     ⊎ PictureSeen {id : Text, path : Text}
+     ⊎ PictureMissed {id : Text, why : Text}
+     ⊎ CompactionSeen Text
+     ⊎ SpawnSeen {
+           id : Text,
+           description : Text,
+           prompt : Maybe Text,
+           threads : List Text,
+           status : Maybe Status}
+     ⊎ TalkSeen {id : Text, status : Status, tool : Maybe Tool, reports : List (Text × Text)}
+     ⊎ WorkerSeen {
+           id : Text,
+           thread : Text,
+           path : Text,
+           activity : Maybe Activity,
+           model : Maybe Text}
+     ⊎ Malformed Text
+     ⊎ NothingSeen
+
+Activity = Began ⊎ Contacted ⊎ Interrupted ⊎ Finished
+
+shells = ["sh", "bash", "zsh", "dash", "fish"]
+
+item_shape = Tagged {tag = "type", name = "Item", cases = item_cases, is_open = True}
+
+execution_status = Named {names = [], is_open = True}
+
+error_shape = Record "CodexError" [may "message" Words, may "codexErrorInfo" AnyJson]
+
+item_cases : List (Text × List Field) = [
+    (
+        "agentMessage",
+        [must "id" Words, may "text" Words, may "phase" execution_status, may "questions" AnyJson]),
+    ("plan", [must "id" Words, may "text" Words]),
+    (
+        "userMessage",
+        [may "content" (Listed (Tagged {
+            tag = "type",
+            name = "UserInput",
+            cases = [("text", [must "text" Words])],
+            is_open = True}))]),
+    (
+        "commandExecution",
+        [
+            must "id" Words,
+            may "status" execution_status,
+            may "command" Words,
+            may "cwd" Words,
+            may "aggregatedOutput" Words,
+            may "exitCode" Signed]),
+    (
+        "fileChange",
+        [
+            must "id" Words,
+            may "status" execution_status,
+            may "changes"
+                (Listed
+                    (Record "FileChange" [
+                        must "path" Words,
+                        must "kind" (Tagged {
+                            tag = "type",
+                            name = "PatchKind",
+                            cases =
+                                [("add", []), ("delete", []), ("update", [may "move_path" Words])],
+                            is_open = False}),
+                        or_default "diff" Words]))]),
+    (
+        "mcpToolCall",
+        [
+            must "id" Words,
+            may "status" execution_status,
+            may "server" Words,
+            may "tool" Words,
+            or_default "arguments" AnyJson,
+            may "result" (Record "McpResult" [or_default "content" AnyJson]),
+            may "error" error_shape]),
+    (
+        "dynamicToolCall",
+        [
+            must "id" Words,
+            may "status" execution_status,
+            may "success" Truth,
+            may "tool" Words,
+            or_default "arguments" AnyJson,
+            or_default "contentItems" AnyJson]),
+    (
+        "webSearch",
+        [
+            must "id" Words,
+            may "query" Words,
+            may "action"
+                (Record "WebAction" [
+                    may "query" Words,
+                    may "url" Words,
+                    may "queries" (Listed AnyJson)])]),
+    ("imageView", [must "id" Words, may "path" Words]),
+    (
+        "imageGeneration",
+        [
+            must "id" Words,
+            may "savedPath" Words,
+            may "failure" (Tagged {
+                tag = "type",
+                name = "ImageFailure",
+                cases = [],
+                is_open = True})]),
+    ("contextCompaction", [must "id" Words]),
+    (
+        "collabAgentToolCall",
+        [
+            must "id" Words,
+            must "tool" execution_status,
+            must "status" execution_status,
+            may "receiverThreadIds" (Listed Words),
+            may "prompt" Words,
+            may "description" Words,
+            may "agentsStates" (Mapped (Record "AgentState" [may "message" Words]))]),
+    (
+        "subAgentActivity",
+        [
+            must "id" Words,
+            must "agentThreadId" Words,
+            must "agentPath" Words,
+            must "kind" execution_status,
+            may "model" Words]),
+    ("sleep", [must "id" Words, may "durationMs" Count])]
+
+seen_in : Json × Bool → Seen
+  item, is_completed ↦ kind_of item ▷ (
+      "agentMessage"        ↦ MessageSeen {
+          id,
+          text = text_at item "text",
+          phase = text_at item "phase" ▷ (Some "commentary" ↦ Commentary; _ ↦ Final),
+          questions = at item "questions" ▷ (Null ↦ None; questions ↦ Some questions)};
+      "plan"                ↦ PlanSeen {id, text = text_at item "text"};
+      "userMessage"         ↦ PromptSeen (prompt_in item);
+      "commandExecution"    ↦ executed item is_completed (command_in item);
+      "fileChange"          ↦ executed item is_completed (changes_in item);
+      "mcpToolCall"         ↦ (call_status item is_completed, mcp_tool item) ▷ (
+          (Some status, Some tool) ↦ ToolSeen {
+              id,
+              status,
+              tool,
+              title = None,
+              output = text_at (at item "error") "message" ▷ (
+                  Some message ↦ Some message;
+                  None         ↦ content_text (at (at item "result") "content")),
+              exit_code = None};
+          _                        ↦ NothingSeen);
+      "dynamicToolCall"     ↦ CallSeen {
+          id,
+          status = call_status item is_completed,
+          tool = filled item "tool" ▷ (
+              Some name ↦ Some (Other {name, input = arguments_in item});
+              None      ↦ None),
+          output = content_text (at item "contentItems")};
+      "webSearch"           ↦ SearchSeen {id, query = query_in item};
+      "imageView"           ↦ filled item "path" ▷ (
+          Some path ↦ simple id (settled is_completed) (ViewImage path) None;
+          None      ↦ malformed is_completed "ChatGPT imageView omitted its path");
+      "imageGeneration"     ↦ picture_in item is_completed;
+      "contextCompaction"   ↦ CompactionSeen id;
+      "collabAgentToolCall" ↦ together item is_completed;
+      "subAgentActivity"    ↦ WorkerSeen {
+          id,
+          thread = words_at item "agentThreadId",
+          path = words_at item "agentPath",
+          activity = activity_named (words_at item "kind"),
+          model = text_at item "model"};
+      "sleep"               ↦ simple id (settled is_completed)
+          (Other {name = "sleep", input = None})
+          (Some (decimal ((milliseconds item + 999) / 1000) ⧺ " s"));
+      _                     ↦ NothingSeen)
+      where id = words_at item "id"
+
+kind_of : Json → Text
+  item ↦ words_at item "type"
+
+words_at : Json × Text → Text
+  value, name ↦ text_at value name ▷ (Some words ↦ words; None ↦ "")
+
+filled : Json × Text → Maybe Text
+  value, name ↦ text_at value name ▷ (Some words ↦ Some words when ¬ is_blank words; _ ↦ None)
+
+milliseconds : Json → ℤ
+  item ↦ at item "durationMs" ▷ (Whole n ↦ n when n ≥ 0; _ ↦ 0)
+
+settled : Bool → Status
+  is_completed ↦ is_completed ▷ (True ↦ Done; False ↦ Running)
+
+malformed : Bool × Text → Seen
+  is_completed, why ↦ is_completed ▷ (True ↦ Malformed why; False ↦ NothingSeen)
+
+simple : Text × Status × Tool × Maybe Text → Seen
+  id, status, tool, title ↦ ToolSeen {id, status, tool, title, output = None, exit_code = None}
+
+Called = Called Tool ⊎ Uncalled Text
+
+executed : Json × Bool × Called → Seen
+  item, is_completed, called ↦ (execution_status_in item, called) ▷ (
+      (None, _)                  ↦ NothingSeen;
+      (Some _, Uncalled why)     ↦ malformed is_completed why;
+      (Some status, Called tool) ↦ ToolSeen {
+          id = words_at item "id",
+          status,
+          tool,
+          title = None,
+          output = text_at item "aggregatedOutput" ▷ (Some "" ↦ None; output ↦ output),
+          exit_code = at item "exitCode" ▷ (
+              Whole code ↦ Some code when -(2^31) ≤ code ∧ code < 2^31;
+              _          ↦ None)})
+
+execution_status_in : Json → Maybe Status
+  item ↦ text_at item "status" ▷ (
+      Some "inProgress" ↦ Some Running;
+      Some "completed"  ↦ Some Done;
+      Some "failed"     ↦ Some Failed;
+      Some "declined"   ↦ Some Declined;
+      _                 ↦ None)
+
+call_status : Json × Bool → Maybe Status
+  item, is_completed ↦ text_at item "status" ▷ (
+      Some "inProgress" ↦ Some (unless_unsuccessful Running);
+      Some "completed"  ↦ Some (unless_unsuccessful Done);
+      Some "failed"     ↦ Some Failed;
+      _                 ↦ None)
+      where unless_unsuccessful = (status ↦ is_completed ∧ at item "success" = Flag False ▷ (
+                True  ↦ Failed;
+                False ↦ status))
+
+command_in : Json → Called
+  item ↦ filled item "command" ▷ (
+      Some command ↦ Called (Shell {
+          command = Inline (shown_command command),
+          cwd = text_at item "cwd",
+          is_background = False,
+          is_watch = False});
+      None         ↦ Uncalled "ChatGPT commandExecution omitted its command")
+
+shown_command : Text → Text
+  command ↦ shell_words command ▷ (
+      Some [shell, flag, script] ↦ script
+          when any shells (known ↦ Some known = file_name shell) ∧ (flag = "-c" ∨ flag = "-lc");
+      _                          ↦ command)
+
+file_name : Text → Maybe Text
+  path ↦ last (keep (split path "/") (part ↦ part ≠ "" ∧ part ≠ "."))
+
+changes_in : Json → Called
+  item ↦ items_at item "changes" ▷ (
+      None         ↦ Uncalled "ChatGPT fileChange omitted its changes";
+      Some changes ↦ any changes (change ↦ is_blank (words_at change "path")) ▷ (
+          True  ↦ Uncalled "ChatGPT fileChange supplied an invalid file change";
+          False ↦ Called (Edit (Rows (map changes file_change)))))
+
+file_change : Json → FileChange
+  change ↦ (kind_of kind, text_at kind "move_path")
+      ▷ (
+          ("add", _)    ↦ (path, Add);
+          ("delete", _) ↦ (path, Delete);
+          (_, Some to)  ↦ (to, MovedFrom path);
+          _             ↦ (path, Modify))
+      ▷ (path, op ↦ FileChange {
+          path,
+          op,
+          patch = words_at change "diff" ▷ ("" ↦ None; patch ↦ Some (Inline patch))})
+      where kind = at change "kind",
+            path = words_at change "path"
+
+mcp_tool : Json → Maybe Tool
+  item ↦ (words_at item "server", words_at item "tool") ▷ (
+      ("", _)        ↦ None;
+      (_, "")        ↦ None;
+      (server, tool) ↦ Some (Mcp {server, tool, input = arguments_in item}))
+
+arguments_in : Json → Maybe Content
+  item ↦ at item "arguments" ▷ (
+      Null      ↦ None;
+      Obj []    ↦ None;
+      Str words ↦ Some (Inline words);
+      value     ↦ Some (Inline (written value)))
+
+content_text : Json → Maybe Text
+  Str words  ↦ Some words
+  Arr parts  ↦ flat_map parts (part ↦ text_at part "text" ▷ (Some words ↦ [words]; None ↦ [])) ▷ (
+      []    ↦ None;
+      texts ↦ Some (join texts "\n"))
+  Obj block  ↦ text_at (Obj block) "text"
+  _          ↦ None
+
+prompt_in : Json → Maybe Text
+  item ↦ (items_at item "content" ▷ (Some parts ↦ parts; None ↦ []))
+      ▷ (parts ↦ keep parts (part ↦ kind_of part = "text"))
+      ▷ ([] ↦ None; parts ↦ Some (join (map parts (part ↦ words_at part "text")) "\n"))
+
+query_in : Json → Maybe Text
+  item ↦ find_first [filled item "query", filled action "query", filled action "url"] (query ↦
+          query ≠ None)
+      ▷ (
+          Some query ↦ query;
+          None       ↦
+              flat_map (items_at action "queries" ▷ (Some rows ↦ rows; None ↦ [])) worded ▷ (
+                  []      ↦ None;
+                  queries ↦ Some (join queries "; ")))
+      where action = at item "action"
+
+worded : Json → List Text
+  Str words  ↦ [words]   when ¬ is_blank words
+  _          ↦ []
+
+picture_in : Json × Bool → Seen
+  _, False    ↦ NothingSeen
+  item, True  ↦ (at item "failure", words_at item "savedPath") ▷ (
+      (Null, "")   ↦ NothingSeen;
+      (Null, path) ↦ PictureSeen {id, path};
+      (failure, _) ↦ PictureMissed {
+          id,
+          why = kind_of failure ▷ (
+              "usageLimitExceeded" ↦ "ChatGPT reached the image generation limit.";
+              _                    ↦ "ChatGPT couldn’t generate the image.")})
+      where id = words_at item "id"
+
+together : Json × Bool → Seen
+  item, is_completed ↦ words_at item "tool" ▷ (
+      "spawnAgent" ↦ SpawnSeen {
+          id,
+          description = words_at item "description",
+          prompt = text_at item "prompt",
+          threads,
+          status = broken ▷ (Some status ↦ Some status when is_completed; _ ↦ None)};
+      name         ↦ TalkSeen {
+          id,
+          status = broken ▷ (Some status ↦ status; None ↦ settled is_completed),
+          tool = talk_tool name threads states (text_at item "prompt"),
+          reports = flat_map states (thread, message ↦ message ▷ (
+              Some words ↦ [(thread, words)];
+              None       ↦ []))})
+      where id      = words_at item "id",
+            threads = flat_map (items_at item "receiverThreadIds" ▷ (Some rows ↦ rows; None ↦ []))
+                (thread ↦ thread ▷ (Str words ↦ [words]; _ ↦ [])),
+            states  = states_in item,
+            broken  = words_at item "status" ▷ (
+                "failed"      ↦ Some Failed;
+                "interrupted" ↦ Some Cancelled;
+                _             ↦ None)
+
+states_in : Json → List (Text × Maybe Text)
+  item ↦ at item "agentsStates" ▷ (
+      Obj states ↦ maps.entries
+          (maps.map_from (map states (thread, state ↦ (thread, text_at state "message"))));
+      _          ↦ [])
+
+talk_tool : Text × List Text × List (Text × Maybe Text) × Maybe Text → Maybe Tool
+  "wait", threads, states, _     ↦ Some
+      (WaitForAgents
+          (threads
+              ⧺ keep (map states (thread, _ ↦ thread)) (thread ↦
+                  ¬ any threads (known ↦ known = thread))))
+  name, threads, states, prompt  ↦
+      any ["sendInput", "sendMessage", "followupTask"] (known ↦ known = name) ▷ (
+          False ↦ None;
+          True  ↦ threads ⧺ map states (thread, _ ↦ thread) ▷ (
+              []            ↦ None;
+              recipient ∷ _ ↦ Some (AgentMessage {
+                  recipient,
+                  summary = None,
+                  text = Inline (prompt ▷ (Some words ↦ words; None ↦ "")),
+                  direction = Sent})))
+
+activity_named : Text → Maybe Activity
+  "started"      ↦ Some Began
+  "interacted"   ↦ Some Contacted
+  "interrupted"  ↦ Some Interrupted
+  "completed"    ↦ Some Finished
+  _              ↦ None
+
+law shown_command
+  ∀ script : Text, shell : 0‥4, folder : Text. shown_command
+          ("'" ⧺ replace folder "'" "" ⧺ "/" ⧺ shell_named shell ⧺ "' -lc '" ⧺ replace script "'" ""
+              ⧺ "'")
+      = replace script "'" ""
+  ∀ word, script : 0‥9999. shown_command ("run" ⧺ decimal word ⧺ " -c " ⧺ decimal script)
+      = "run" ⧺ decimal word ⧺ " -c " ⧺ decimal script
+
+shell_named : ℤ → Text
+  at ↦ find_first (numbered shells) (place, _ ↦ place = at) ▷ (Some (_, name) ↦ name; None ↦ "sh")
+
+law talk_tool
+  ∀ count : 0‥30. talk_tool "wait" (map (workers count) (id ↦ id) ⧺ ["worker-0"])
+          (map (["a", "b"] ⧺ workers count) (id ↦ (id, None))) None
+      = Some (WaitForAgents (workers count ⧺ ["worker-0", "a", "b"]))
+  ∀ threads, others : List Text, prompt : Text.
+      talk_tool "sendInput" threads (map others (id ↦ (id, None))) (Some prompt)
+          = (first (threads ⧺ others) ▷ (
+              Some recipient ↦ Some (AgentMessage recipient None (Inline prompt) Sent);
+              None           ↦ None))
+
+workers : ℤ → List Text
+  count ↦ map (range 0 (count - 1)) (at ↦ "worker-" ⧺ decimal at)

@@ -1,0 +1,1009 @@
+gives Decoder, Said ⊎, Turned ⊎, fresh, ask, hear, answer, start_compaction, fail_compaction, finish
+
+use std/data/list (any, count, every, find_first, flat_map, last, sum, take)
+use std/data/map as maps
+use std/format/json (Json)
+use std/number/integer (larger)
+use std/text/text (starts_with, without_start)
+use codex/asks as asks
+use codex/citations (Citations, cited, no_citations)
+use codex/crew
+use codex/frame
+use codex/items as items
+use codex/requests
+use codex/seen
+use content
+use event
+use reply (Given)
+use item
+use json as json
+use reasoning (Thought, no_thought, titled)
+use rpc (
+    Response, Rpc, invalid_params, method_not_found, no_requests, refused, replied, request,
+    responded)
+use safety (refusal, rerouted)
+use text/spacing (is_blank)
+
+Decoder = Decoder {
+    rpc : Rpc,
+    root : Maybe Text,
+    turn : Maybe Text,
+    items : items.Items,
+    crew : Crew,
+    asks : asks.Asks,
+    writing : maps.Map Text Text,
+    is_unanswered : Bool,
+    usage : Usage,
+    last_failure : Maybe Known,
+    count : ℤ,
+    compaction : Compacting,
+    thought : Thought,
+    citations : Citations,
+    said : Said}
+
+Known = Known {message : Text, retry : Maybe Retry}
+
+Compacting = Compacting {count : ℤ, pending : Maybe Text, keys : maps.Map Text Text}
+
+Turned = Turned {outcome : Outcome, is_stranded : Bool}
+
+Said = Said {
+    events : List Event,
+    replies : List Json,
+    responses : List Response,
+    messages : List Text,
+    turned : Maybe Turned,
+    unreadable : Maybe Unreadable}
+
+Work = Hearing Frame ℤ
+     ⊎ Binding {thread : Text, key : Text, is_known : Bool}
+     ⊎ EndingSpawn {key : Text, status : Status}
+
+nothing_said = Said {
+    events = [],
+    replies = [],
+    responses = [],
+    messages = [],
+    turned = None,
+    unreadable = None}
+
+fresh : Decoder = Decoder {
+    rpc = no_requests,
+    root = None,
+    turn = None,
+    items = items.no_items,
+    crew = no_crew,
+    asks = asks.no_asks,
+    writing = maps.empty,
+    is_unanswered = False,
+    usage = no_usage,
+    last_failure = None,
+    count = 0,
+    compaction = Compacting {count = 0, pending = None, keys = maps.empty},
+    thought = no_thought,
+    citations = no_citations,
+    said = nothing_said}
+
+ask : Decoder × Text × Json → Decoder × ℤ × Json
+  decoder, method, params ↦
+      request decoder.rpc method params ▷ (rpc, id, frame ↦ (decoder {rpc}, id, frame))
+
+say : Decoder × List Event → Decoder
+  decoder, events ↦ decoder {said = decoder.said {events = decoder.said.events ⧺ events}}
+
+reply : Decoder × Json → Decoder
+  decoder, frame ↦ decoder {said = decoder.said {replies = decoder.said.replies ⧺ [frame]}}
+
+turned : Decoder × Outcome × Bool → Decoder
+  decoder, outcome, is_stranded ↦
+      decoder {said = decoder.said {turned = Some (Turned {outcome, is_stranded})}}
+
+taken : Decoder → Decoder × Said
+  decoder ↦ (decoder {said = nothing_said}, decoder.said)
+
+hear : Decoder × Text → Decoder × Said
+  decoder, line ↦ heard line ▷ (
+      frame ↦ heed decoder frame (#(bytes line));
+      ✗ why ↦ (decoder, nothing_said {unreadable = Some why}))
+
+heed : Decoder × Frame × ℤ → Decoder × Said
+  decoder, frame, size ↦ taken (tidied (normalized (worked decoder [Hearing frame size])))
+
+normalized : Decoder → Decoder
+  decoder ↦
+      through decoder.said.events decoder.thought titled ▷ (thought, events ↦
+      through events decoder.citations cited ▷ (citations, events ↦
+      decoder {thought, citations, said = decoder.said {events}}))
+
+tidied : Decoder → Decoder
+  decoder ↦ decoder {
+      items = items.tidied decoder.items decoder.said.events (key ↦ asks.is_held decoder.asks key)}
+
+worked : Decoder × List Work → Decoder
+  shrinks decoder, works ↦ (
+      held_count decoder.crew + count works is_hearing,
+      count works (work ↦ ¬ is_hearing work),
+      #works)
+  decoder, []            ↦ decoder
+  decoder, work ∷ works  ↦ work_done decoder work ▷ (decoder, more ↦ worked decoder (more ⧺ works))
+
+is_hearing : Work → Bool
+  Hearing _ _  ↦ True
+  _            ↦ False
+
+work_done : Decoder × Work → Decoder × List Work
+  decoder, Hearing frame size      ↦ heeded decoder frame size
+  decoder, Binding thread _ False  ↦ (decoder, [])   when worker_of decoder.crew thread ≠ None
+  decoder, Binding thread key _    ↦ bound decoder.crew thread key ▷ (crew, held ↦
+      (decoder {crew}, map held (each ↦ Hearing each.frame each.size)))
+  decoder, EndingSpawn key status  ↦ (
+      with_items (decoder {crew = spawn_over decoder.crew key})
+          (items.altered decoder.items key (known ↦
+              Some (known {status = advanced known.status status}))),
+      [])
+
+heeded : Decoder × Frame × ℤ → Decoder × List Work
+  decoder, frame, size ↦ frame ▷ (
+      Skipped                    ↦ (decoder, []);
+      Answered id result error   ↦ (response decoder id result error, []);
+      Requested id method params ↦ (requested decoder id method params, []);
+      ThreadNamed thread title   ↦ decoder.root = Some thread ▷ (
+          True  ↦ (say decoder [Title title], []);
+          False ↦ (decoder, []));
+      ThreadBegan newcomer       ↦ joined decoder newcomer size;
+      Notified thread notice     ↦ scope_of decoder thread ▷ (
+          Some scope ↦ noticed decoder scope thread notice;
+          None       ↦ is_spawning decoder.crew ▷ (
+              True  ↦ (held decoder thread frame size, []);
+              False ↦ (decoder, []))))
+
+held : Decoder × Text × Frame × ℤ → Decoder
+  decoder, thread, frame, size ↦ held_back decoder.crew thread (Held {frame, size}) ▷ (
+      Some crew ↦ decoder {crew};
+      None      ↦ turned (decoder {crew = let_go decoder.crew})
+          (Broken {
+              message =
+                  "ChatGPT omitted child spawn relations and exceeded the pending-event budget",
+              retry = None})
+          False)
+
+scope_of : Decoder × Text → Maybe (Maybe Text)
+  decoder, thread ↦ decoder.root = Some thread ▷ (
+      True  ↦ Some None;
+      False ↦ worker_of decoder.crew thread ▷ (Some key ↦ Some (Some key); None ↦ None))
+
+with_items : Decoder × (items.Items × List Event) → Decoder
+  decoder, (changed, events) ↦ say (decoder {items = changed}) events
+
+with_change : Decoder × asks.Change → Decoder
+  decoder, change ↦ decoder {
+      asks = change.asks,
+      items = change.items,
+      said = decoder.said {
+          events = decoder.said.events ⧺ change.events,
+          replies = decoder.said.replies ⧺ change.replies,
+          messages = decoder.said.messages ⧺ change.messages}}
+
+response : Decoder × Json × Json × Json → Decoder
+  decoder, id, result, error ↦ responded decoder.rpc id result error ▷ (rpc, answer ↦ answer ▷ (
+      None       ↦ decoder {rpc};
+      Some known ↦ with_response
+          (known.refusal ▷ (
+              None   ↦ started (decoder {rpc}) (started_in result);
+              Some _ ↦ decoder {rpc}))
+          known))
+
+with_response : Decoder × Response → Decoder
+  decoder, answer ↦ decoder {said = decoder.said {responses = decoder.said.responses ⧺ [answer]}}
+
+started : Decoder × Started → Decoder
+  decoder, Started thread model turn ↦ (thread ▷ (
+          None    ↦ decoder;
+          Some id ↦ say (decoder {root = Some id})
+              ([Session id] ⧺ (model ▷ (Some name ↦ [Model name]; None ↦ [])))))
+      ▷ (decoder ↦ turn ▷ (Some id ↦ decoder {turn = Some id}; None ↦ decoder))
+
+with_new : Decoder × Text × (Decoder × Text → Decoder) → Decoder
+  decoder, prefix, change ↦
+      change (decoder {count = decoder.count + 1}) (prefix ⧺ "-" ⧺ decimal (decoder.count + 1))
+
+with_problem : Decoder × Maybe Text × ErrorKind × Text → Decoder
+  decoder, parent, problem, message ↦ with_new decoder "error" (decoder, key ↦
+      with_items decoder
+          (items.track decoder.items key parent Done
+              (Problem {problem, message, is_retryable = False})))
+
+with_failure : Decoder × Maybe Text × Maybe Failure × Maybe Retry × Text → Decoder
+  decoder, parent, failure, retry, message ↦ is_refused failure ▷ (
+      True  ↦ with_problem decoder parent Refusal (refusal (Some message));
+      False ↦ with_problem decoder parent
+          (retry ▷ (
+              Some (AfterReset resets_at) ↦ UsageLimit resets_at;
+              Some SignIn                 ↦ SignedOut;
+              _                           ↦ Api))
+          message)
+
+is_refused : Maybe Failure → Bool
+  Some failure  ↦ failure.is_refusal
+  None          ↦ False
+
+with_notice : Decoder × Text × Maybe Text × Kind → Decoder
+  decoder, key, parent, kind ↦ items.is_past decoder.items key ▷ (
+      True  ↦ decoder;
+      False ↦ with_items decoder (items.renewed decoder.items key parent Done kind))
+
+notice_kind : NoticeKind × Text → Kind
+  notice, words ↦ Notice {notice, text = Inline words}
+
+noticed : Decoder × Maybe Text × Text × Notice → Decoder × List Work
+  decoder, scope, thread, notice ↦ notice ▷ (
+      ItemSeen seen is_completed ↦
+          item_seen (answering decoder scope seen is_completed) scope thread seen is_completed;
+      TurnBegan id               ↦ (turn_began decoder scope id, []);
+      TurnEnded status failure   ↦ (turn_ended decoder scope thread status failure, []);
+      TextGrew key words         ↦ (
+          items.is_past decoder.items key ▷ (
+              True  ↦ decoder;
+              False ↦ say decoder [Live (Words key) words True]),
+          []);
+      ReasoningGrew words        ↦ (of_root decoder scope [Live Reasoning words True], []);
+      ReasoningPart 0            ↦ (of_root decoder scope [Live Reasoning "" False], []);
+      ReasoningPart _            ↦ (of_root decoder scope [Live Reasoning "\n\n" True], []);
+      OutputGrew key words       ↦ (say decoder [Live (ShellOutput key) words True], []);
+      ToolReported key words     ↦ (say decoder [Live (ToolProgress key) words False], []);
+      Planned steps              ↦ (planned decoder scope steps, []);
+      Counted tokens             ↦ (counted decoder (scope = None) tokens, []);
+      Moved turn from to reason  ↦
+          (with_notice decoder ("reroute:" ⧺ turn) scope (rerouted from to reason None), []);
+      HeldForSafety turn         ↦ (
+          items.has decoder.items ("safety:" ⧺ turn) ▷ (
+              True  ↦ decoder;
+              False ↦ with_notice decoder ("safety:" ⧺ turn) scope
+                  (notice_kind Safety "ChatGPT is holding this reply for a safety check.")),
+          []);
+      GoalSet objective state    ↦
+          (with_notice decoder (goal_key scope) scope (notice_kind (Goal state) objective), []);
+      GoalCleared                ↦ (goal_cleared decoder scope, []);
+      Failing                    ↦ (say decoder [Live StatusLine "Retrying the request" False], []);
+      FailedWith failure         ↦ (failed decoder scope failure, []);
+      Warned words               ↦ (
+          with_new decoder "warning" (decoder, key ↦
+              with_notice decoder key scope (notice_kind ProviderWarning words)),
+          []);
+      RequestSettled id          ↦
+          (with_change decoder (asks.resolved decoder.asks decoder.items id), []);
+      Ignored                    ↦ (decoder, []))
+
+of_root : Decoder × Maybe Text × List Event → Decoder
+  decoder, None, events  ↦ say decoder events
+  decoder, _, _          ↦ decoder
+
+answering : Decoder × Maybe Text × Seen × Bool → Decoder
+  decoder, None, PromptSeen _, True   ↦ decoder {is_unanswered = True}
+  decoder, None, PromptSeen _, False  ↦ decoder
+  decoder, None, _, False             ↦ decoder {is_unanswered = False}
+  decoder, _, _, _                    ↦ decoder
+
+goal_key : Maybe Text → Text
+  None      ↦ "goal"
+  Some key  ↦ "goal:" ⧺ key
+
+goal_cleared : Decoder × Maybe Text → Decoder
+  decoder, scope ↦ items.found decoder.items (goal_key scope) ▷ (
+      Some (items.Tracked {kind = Notice _ words}) ↦ words = Inline "" ▷ (
+          True  ↦ decoder;
+          False ↦ with_notice decoder (goal_key scope) scope
+              (Notice {notice = Goal "cleared", text = words}));
+      _ ↦ decoder)
+
+failed : Decoder × Maybe Text × Failure → Decoder
+  decoder, scope, failure ↦ with_failure
+      (scope ▷ (
+          None   ↦ decoder {last_failure = Some (Known {message, retry = failure.retry})};
+          Some _ ↦ decoder))
+      scope (Some failure) failure.retry message
+      where message = failure.message ▷ (Some words ↦ words; None ↦ "ChatGPT reported an error")
+
+planned : Decoder × Maybe Text × Maybe (List PlanStep) → Decoder
+  decoder, scope, None        ↦
+      with_problem decoder scope Execution "ChatGPT supplied malformed plan steps"
+  decoder, scope, Some steps  ↦ with_items decoder
+      (items.renewed decoder.items (scope ▷ (Some key ↦ "plan:" ⧺ key; None ↦ "plan")) scope
+          (every steps (step ↦ step.status = StepDone) ▷ (True ↦ Done; False ↦ Running))
+          (Plan {steps = Rows steps, proposal = None, approval = None}))
+
+counted : Decoder × Bool × Tokens → Decoder
+  decoder, is_root, tokens ↦ say (decoder {usage}) [Used usage]
+      where before = decoder.usage,
+            usage  = before {
+                input = before.input + larger (tokens.input - tokens.cached) 0,
+                cache_read = before.cache_read + tokens.cached,
+                output = before.output + tokens.output,
+                reasoning = before.reasoning + tokens.reasoning,
+                cache_write = Some ((before.cache_write ▷ (Some n ↦ n; None ↦ 0)) + tokens.written),
+                context_used = is_root ▷ (True ↦ Some tokens.total; False ↦ before.context_used),
+                context_window = (is_root, tokens.window) ▷ (
+                    (True, Some window) ↦ Some window;
+                    _                   ↦ before.context_window)}
+
+turn_began : Decoder × Maybe Text × Text → Decoder
+  decoder, None, id     ↦ decoder {turn = Some id, is_unanswered = False}
+  decoder, Some key, _  ↦ with_items decoder (items.altered decoder.items key (known ↦
+      is_settled known.status ▷ (
+          True  ↦ with_worker known (worker ↦ worker {status = Running, result = None});
+          False ↦ None)))
+
+Worker = Worker {
+    status : Status,
+    name : Maybe Text,
+    prompt : Maybe Content,
+    agent_id : Maybe Text,
+    model : Maybe Text,
+    result : Maybe Content}
+
+with_worker : items.Tracked × (Worker → Worker) → Maybe items.Tracked
+  known, change ↦ known.kind ▷ (
+      Agent name description prompt agent_id context_used model is_background result ↦
+          change (Worker {status = known.status, name, prompt, agent_id, model, result}) ▷ (worker ↦
+              Some
+                  (known {
+                      status = worker.status,
+                      kind = Agent {
+                          name = worker.name,
+                          description,
+                          prompt = worker.prompt,
+                          agent_id = worker.agent_id,
+                          context_used,
+                          model = worker.model,
+                          is_background,
+                          result = worker.result}}));
+      _ ↦ None)
+
+new_worker : Maybe Text × Text × Maybe Text × Maybe Text → Kind
+  name, description, prompt, agent_id ↦ Agent {
+      name,
+      description = Inline description,
+      prompt = prompt ▷ (Some words ↦ Some (Inline words); None ↦ None),
+      agent_id,
+      context_used = None,
+      model = None,
+      is_background = False,
+      result = None}
+
+turn_ended : Decoder × Maybe Text × Text × Status × Maybe Failure → Decoder
+  decoder, scope, thread, status, failure ↦ scope ▷ (
+      None     ↦
+          root_ended (compaction_over (decoder {turn = None, writing}) status) status failure;
+      Some key ↦ without_report decoder.crew thread ▷ (crew, report ↦
+          with_items (decoder {writing, crew})
+              (items.altered decoder.items key (known ↦ with_worker known (worker ↦ worker {
+                  status = advanced worker.status status,
+                  result = report ▷ (
+                      Some words ↦ Some words;
+                      None       ↦ message_of failure ▷ (
+                          Some words ↦ Some (Inline words);
+                          None       ↦ worker.result))})))))
+      where writing = maps.drop decoder.writing (scope_key scope)
+
+scope_key : Maybe Text → Text
+  None      ↦ "root"
+  Some key  ↦ "worker:" ⧺ key
+
+message_of : Maybe Failure → Maybe Text
+  Some failure  ↦ failure.message
+  None          ↦ None
+
+compaction_over : Decoder × Status → Decoder
+  decoder, status ↦ decoder.compaction.pending ▷ (
+      None     ↦ decoder;
+      Some key ↦ with_items (decoder {compaction = decoder.compaction {pending = None}})
+          (items.altered decoder.items key (known ↦ Some (known {status}))))
+
+root_ended : Decoder × Status × Maybe Failure → Decoder
+  decoder, status, failure ↦ (status ▷ (
+          Done      ↦ turned decoder Succeeded decoder.is_unanswered;
+          Cancelled ↦ turned decoder Stopped False;
+          _         ↦ root_failed decoder failure))
+      ▷ (decoder ↦ decoder {is_unanswered = False, last_failure = None})
+
+root_failed : Decoder × Maybe Failure → Decoder
+  decoder, failure ↦ (known_message decoder = Some message ▷ (
+          True  ↦ decoder;
+          False ↦ with_failure decoder None failure retry message))
+      ▷ (decoder ↦
+          turned decoder (is_refused failure ▷ (True ↦ Refused; False ↦ Broken {message, retry}))
+              False)
+      where message = message_of failure ▷ (Some words ↦ words; None ↦ "ChatGPT failed this turn"),
+            retry   = failure ▷ (
+                Some (Failure {is_explained = True, retry}) ↦ retry;
+                _ ↦ decoder.last_failure ▷ (Some known ↦ known.retry; None ↦ None))
+
+known_message : Decoder → Maybe Text
+  decoder ↦ decoder.last_failure ▷ (Some known ↦ Some known.message; None ↦ None)
+
+joined : Decoder × Newcomer × ℤ → Decoder × List Work
+  decoder, newcomer, size ↦ decoder.root = Some thread ▷ (
+      True  ↦ (decoder, []);
+      False ↦ (worker_of decoder.crew thread, scope_of decoder newcomer.parent) ▷ (
+          (Some key, _)     ↦ (with_items decoder (named decoder.items key newcomer), []);
+          (None, None)      ↦ (decoder, []);
+          (None, Some into) ↦ is_spawning decoder.crew ▷ (
+              True  ↦ (held decoder thread (ThreadBegan newcomer) size, []);
+              False ↦ (
+                  with_items decoder
+                      (items.track decoder.items thread into Running
+                          (new_worker newcomer.nickname "" None (Some thread))),
+                  [Binding {thread, key = thread, is_known = True}]))))
+      where thread = newcomer.thread
+
+named : items.Items × Text × Newcomer → items.Items × List Event
+  known_items, key, newcomer ↦ items.altered known_items key (known ↦
+      with_worker known (worker ↦ worker {
+              agent_id = Some newcomer.thread,
+              name = worker.name = None ▷ (True ↦ newcomer.nickname; False ↦ worker.name)})
+          ▷ (
+              Some next ↦ next = known ▷ (True ↦ None; False ↦ Some next);
+              None      ↦ None))
+
+item_seen : Decoder × Maybe Text × Text × Seen × Bool → Decoder × List Work
+  decoder, scope, thread, seen, is_completed ↦ seen ▷ (
+      NothingSeen                          ↦ (decoder, []);
+      Malformed why                        ↦ (with_problem decoder scope Execution why, []);
+      MessageSeen id (Some words) phase questions ↦ (
+          items.is_past decoder.items id ▷ (
+              True  ↦ decoder;
+              False ↦ settled
+                  (is_completed ▷ (
+                      True  ↦ written decoder scope thread id words questions;
+                      False ↦ writing_began decoder scope id))
+                  scope is_completed id status (Message {text = words, phase})),
+          []);
+      MessageSeen _ None _ _               ↦ (decoder, []);
+      PlanSeen id words                    ↦ (
+          words ▷ (
+              Some words ↦ settled decoder scope is_completed id status
+                  (Message {text = words, phase = Final});
+              None       ↦ decoder),
+          []);
+      PromptSeen prompt                    ↦ (prompted decoder scope prompt, []);
+      ToolSeen id status tool title output exit_code ↦ (
+          settled decoder scope is_completed id status
+              (used decoder id tool title (some_content output) exit_code),
+          []);
+      CallSeen id status tool output       ↦
+          (called decoder scope is_completed id status tool output, []);
+      SearchSeen id query                  ↦ (
+          searched decoder id query ▷ (
+              Some query ↦ settled decoder scope is_completed id status
+                  (used decoder id (WebSearch query) None None None);
+              None       ↦ decoder),
+          []);
+      PictureSeen id path                  ↦
+          (say decoder [Drawn {key = id, parent = scope, path}], []);
+      PictureMissed id why                 ↦
+          (with_notice decoder id scope (notice_kind ProviderWarning why), []);
+      CompactionSeen id                    ↦
+          (compacted_by decoder scope is_completed id status, []);
+      TalkSeen id status tool reports      ↦ (talked decoder scope id status tool reports, []);
+      SpawnSeen id description prompt threads status ↦
+          spawned decoder scope id description prompt threads status;
+      WorkerSeen id of path activity model ↦ worker_seen decoder scope id of path activity model)
+      where status = is_completed ▷ (True ↦ Done; False ↦ Running)
+
+some_content : Maybe Text → Maybe Content
+  Some words  ↦ Some (Inline words)
+  None        ↦ None
+
+settled : Decoder × Maybe Text × Bool × Text × Status × Kind → Decoder
+  decoder, scope, is_completed, key, status, kind ↦ key = "" ∨ items.is_past decoder.items key ▷ (
+      True  ↦ decoder;
+      False ↦ with_items
+          (is_completed ▷ (
+              True  ↦ decoder {asks = asks.settled_ask decoder.asks key};
+              False ↦ decoder))
+          (items.track decoder.items key scope
+              (¬ is_completed ∧ asks.is_gated decoder.asks key ▷ (
+                  True  ↦ AwaitingUser;
+                  False ↦ status))
+              kind))
+
+used : Decoder × Text × Tool × Maybe Text × Maybe Content × Maybe ℤ → Kind
+  decoder, key, tool, title, output, exit_code ↦ items.found decoder.items key ▷ (
+      Some (items.Tracked {kind = Use _ before _ _ approval}) ↦ Use {
+          tool,
+          title = title = None ▷ (True ↦ before; False ↦ title),
+          output,
+          exit_code,
+          approval};
+      _ ↦ Use {tool, title, output, exit_code, approval = None})
+
+written : Decoder × Maybe Text × Text × Text × Text × Maybe Json → Decoder
+  decoder, scope, thread, id, words, questions ↦
+      decoder {
+              writing = maps.find decoder.writing (scope_key scope) = Some id ▷ (
+                  True  ↦ maps.drop decoder.writing (scope_key scope);
+                  False ↦ decoder.writing),
+              crew = scope = None ∨ words = "" ▷ (
+                  True  ↦ decoder.crew;
+                  False ↦ with_report decoder.crew thread (shortened (Inline words)))}
+          ▷ (decoder ↦ questions ▷ (
+              None       ↦ decoder;
+              Some asked ↦ later_questions asked ▷ (
+                  read  ↦ with_change decoder
+                      (asks.asked_later decoder.asks decoder.items (id ⧺ ":questions") scope read);
+                  ✗ why ↦ with_problem decoder scope Execution why)))
+
+writing_began : Decoder × Maybe Text × Text → Decoder
+  decoder, scope, id ↦ decoder {writing = maps.put decoder.writing (scope_key scope) id} ▷ (later ↦
+      maps.find decoder.writing (scope_key scope) ▷ (
+          Some before ↦ before = id ▷ (
+              True  ↦ later;
+              False ↦ with_items later (items.altered later.items before (known ↦ known.kind ▷ (
+                  Message _ phase ↦ is_settled known.status ▷ (
+                      True  ↦ None;
+                      False ↦ Some (known {status = Cancelled, kind = Message {text = "", phase}}));
+                  _               ↦ None))));
+          None        ↦ later))
+
+prompted : Decoder × Maybe Text × Maybe Text → Decoder
+  decoder, Some key, Some prompt  ↦ with_items decoder (items.altered decoder.items key (known ↦
+      known.kind ▷ (
+          Agent _ _ None _ _ _ _ _ ↦
+              with_worker known (worker ↦ worker {prompt = Some (Inline prompt)});
+          _                        ↦ None)))
+  decoder, _, _                   ↦ decoder
+
+called : Decoder × Maybe Text × Bool × Text × Maybe Status × Maybe Tool × Maybe Text → Decoder
+  decoder, scope, is_completed, id, status, tool, output ↦ items.found decoder.items id ▷ (
+      Some (items.Tracked {kind = Asked _ _ _}) ↦ (is_completed, status) ▷ (
+          (True, Some status) ↦ question_over decoder id status;
+          _                   ↦ decoder);
+      _ ↦ (status, tool) ▷ (
+          (None, _)                ↦ decoder;
+          (Some _, None)           ↦ is_completed ▷ (
+              True  ↦ with_problem decoder scope Execution
+                  "ChatGPT dynamicToolCall omitted its tool name";
+              False ↦ decoder);
+          (Some status, Some tool) ↦ settled decoder scope is_completed id status
+              (used decoder id tool None (some_content output) None)))
+
+question_over : Decoder × Text × Status → Decoder
+  decoder, id, status ↦ items.altered decoder.items id (known ↦
+          advanced known.status status = known.status ▷ (
+              True  ↦ None;
+              False ↦ Some (known {status = advanced known.status status})))
+      ▷ (changed, events ↦
+          say (decoder {items = changed, asks = asks.settled_question decoder.asks id})
+              (map events (_ ↦ Settled id status)))
+
+searched : Decoder × Text × Maybe Text → Maybe Text
+  _, _, Some query   ↦ Some query
+  decoder, id, None  ↦ items.found decoder.items id ▷ (
+      Some (items.Tracked {kind = Use (WebSearch query) _ _ _ _}) ↦ Some query;
+      _ ↦ None)
+
+compacted_by : Decoder × Maybe Text × Bool × Text × Status → Decoder
+  decoder, scope, is_completed, id, status ↦ compaction_key decoder scope id ▷ (decoder, key ↦
+      settled decoder scope is_completed key status
+          (Compaction {
+              before = items.found decoder.items key ▷ (
+                  Some (items.Tracked {kind = Compaction before _}) ↦ before;
+                  _ ↦ decoder.usage.context_used),
+              after = None}))
+
+compaction_key : Decoder × Maybe Text × Text → Decoder × Text
+  decoder, Some _, id  ↦ (decoder, id)
+  decoder, None, id    ↦ (maps.find known.keys id, known.pending) ▷ (
+      (Some key, _)    ↦ (decoder, key);
+      (None, Some key) ↦
+          (decoder {compaction = known {pending = None, keys = maps.put known.keys id key}}, key);
+      (None, None)     ↦ (decoder, id))
+      where known = decoder.compaction
+
+talked : Decoder × Maybe Text × Text × Status × Maybe Tool × List (Text × Text) → Decoder
+  decoder, scope, id, status, tool, reports ↦ (tool ▷ (
+          Some tool ↦ items.is_past decoder.items id ▷ (
+              True  ↦ decoder;
+              False ↦ with_items decoder
+                  (items.track decoder.items id scope status
+                      (used decoder id tool None None None)));
+          None      ↦ decoder))
+      ▷ (decoder ↦ fold reports decoder reported)
+
+reported : Decoder × (Text × Text) → Decoder
+  decoder, (thread, words) ↦ worker_of decoder.crew thread ▷ (
+      None     ↦ decoder;
+      Some key ↦ with_items decoder (items.altered decoder.items key (known ↦ known.kind ▷ (
+          Agent _ _ _ _ _ _ _ None ↦
+              with_worker known (worker ↦ worker {result = Some (Inline words)});
+          _                        ↦ None))))
+
+spawned : Decoder × Maybe Text × Text × Text × Maybe Text × List Text × Maybe Status
+    → Decoder × List Work
+  decoder, scope, id, description, prompt, threads, status ↦ (
+      items.has decoder.items id ▷ (
+          True  ↦ decoder;
+          False ↦ with_items
+              (threads = [] ▷ (True ↦ decoder {crew = spawning decoder.crew id}; False ↦ decoder))
+              (items.track decoder.items id scope Running
+                  (new_worker None description prompt None))),
+      flat_map threads (thread ↦ is_blank thread ▷ (
+              True  ↦ [];
+              False ↦ [Binding {thread, key = id, is_known = False}]))
+          ⧺ (status ▷ (Some status ↦ [EndingSpawn {key = id, status}]; None ↦ [])))
+
+worker_seen : Decoder × Maybe Text × Text × Text × Text × Maybe Activity × Maybe Text
+    → Decoder × List Work
+  decoder, scope, id, thread, path, activity, model ↦ is_blank thread ▷ (
+      True  ↦ (decoder, []);
+      False ↦ activity ▷ (
+          None           ↦ (decoder, []);
+          Some Contacted ↦ contacted decoder scope id thread ▷ (later ↦
+              is_recovered decoder scope thread path ▷ (
+                  True  ↦ met later scope thread path Contacted model;
+                  False ↦ (later, [])));
+          Some activity  ↦ met decoder scope thread path activity model))
+
+contacted : Decoder × Maybe Text × Text × Text → Decoder
+  decoder, scope, id, recipient ↦ items.is_past decoder.items id ▷ (
+      True  ↦ decoder;
+      False ↦ with_items decoder
+          (items.track decoder.items id scope Done
+              (used decoder id
+                  (AgentMessage {
+                      recipient,
+                      summary = Some "[This message is encrypted.]",
+                      text = Inline "",
+                      direction = Sent})
+                  None None None)))
+
+is_recovered : Decoder × Maybe Text × Text × Text → Bool
+  decoder, scope, thread, path ↦ worker_of decoder.crew thread = None
+      ∧ (parent_path ▷ (
+          Some parent ↦ without_start path parent ▷ (
+              Some rest ↦ starts_with rest "/";
+              None      ↦ False);
+          None        ↦ False))
+      where parent_path = scope ▷ (
+                None     ↦ Some "/root";
+                Some key ↦ items.found decoder.items key ▷ (
+                    Some (items.Tracked {kind = Agent name _ _ _ _ _ _ _}) ↦ name;
+                    _ ↦ None))
+
+met : Decoder × Maybe Text × Text × Text × Activity × Maybe Text → Decoder × List Work
+  decoder, scope, thread, path, activity, model ↦ decoder.root = Some thread ▷ (
+      True  ↦ (decoder, []);
+      False ↦ (activity = Began ▷ (
+              True  ↦ (decoder.crew, None);
+              False ↦ without_report decoder.crew thread))
+          ▷ (crew, report ↦ (
+              with_items (decoder {crew})
+                  (items.altered (with_newcomer decoder key scope thread path) key (known ↦
+                      Some (met_as known thread path activity model report))),
+              [Binding {thread, key, is_known = True}])))
+      where key = worker_of decoder.crew thread ▷ (Some key ↦ key; None ↦ thread)
+
+with_newcomer : Decoder × Text × Maybe Text × Text × Text → items.Items
+  decoder, key, scope, thread, path ↦ items.has decoder.items key ▷ (
+      True  ↦ decoder.items;
+      False ↦ items.track decoder.items key scope Running (new_worker None path None (Some thread))
+          ▷ (tracked, _ ↦ tracked))
+
+met_as : items.Tracked × Text × Text × Activity × Maybe Text × Maybe Content → items.Tracked
+  known, thread, path, activity, model, report ↦
+      with_worker (known {status}) (worker ↦ worker {
+              agent_id = Some thread,
+              name = is_blank path ▷ (True ↦ worker.name; False ↦ Some path),
+              model = model = None ▷ (True ↦ worker.model; False ↦ model),
+              result = (activity, report) ▷ (
+                  (Began, _) ↦ None;
+                  (_, None)  ↦ worker.result;
+                  _          ↦ report)})
+          ▷ (Some next ↦ next; None ↦ known {status})
+      where status = activity ▷ (
+                Began       ↦ Running;
+                Contacted   ↦ Running;
+                Interrupted ↦ Cancelled;
+                Finished    ↦ advanced known.status Done)
+
+requested : Decoder × Json × Text × Json → Decoder
+  decoder, rpc, method, params ↦ request_in method params ▷ (
+      ✗ Unasked thread why              ↦
+          unasked decoder rpc (thread ▷ (Some of ↦ scope_of decoder of; None ↦ None)) why;
+      Elicitation thread server message ↦ elicited decoder rpc thread server message;
+      Unserved                          ↦ unserved decoder rpc method;
+      wanted                            ↦ scope_of decoder (thread_of wanted) ▷ (
+          None       ↦ unserved decoder rpc method;
+          Some scope ↦ served decoder rpc scope wanted))
+
+thread_of : Wanted → Text
+  MayRun thread _ _ _ _ _  ↦ thread
+  MayChange thread _ _     ↦ thread
+  MayWiden thread _ _ _    ↦ thread
+  Inquiry thread _ _ _     ↦ thread
+  _                        ↦ ""
+
+unserved : Decoder × Json × Text → Decoder
+  decoder, rpc, method ↦
+      reply decoder (refused rpc method_not_found ("Artisan does not handle " ⧺ method))
+
+unasked : Decoder × Json × Maybe (Maybe Text) × Text → Decoder
+  decoder, rpc, scope, why ↦ reply decoder (refused rpc invalid_params why) ▷ (decoder ↦ scope ▷ (
+      Some parent ↦ with_problem decoder parent Execution why;
+      None        ↦ decoder))
+
+elicited : Decoder × Json × Maybe Text × Text × Text → Decoder
+  decoder, rpc, thread, server, message ↦ with_new decoder "elicitation" (decoder, key ↦
+          (thread ▷ (Some of ↦ scope_of decoder of; None ↦ None)) ▷ (
+              Some scope ↦ with_notice decoder key scope
+                  (notice_kind UnsupportedInput (server ⧺ " requested input.\n\n" ⧺ message));
+              None       ↦ decoder))
+      ▷ (decoder ↦
+          reply decoder
+              (replied rpc (Obj [("action", Str "decline"), ("content", Null), ("_meta", Null)])))
+
+served : Decoder × Json × Maybe Text × Wanted → Decoder
+  decoder, rpc, scope, wanted ↦ wanted ▷ (
+      MayRun _ key command cwd reason is_input ↦
+          may_run decoder rpc scope key command cwd reason is_input;
+      MayChange _ key reason                   ↦
+          gate decoder key scope ChangeFile reason rpc asks.Deciding (Edit (Rows []));
+      MayWiden _ key reason permissions        ↦ gate decoder
+          (key ▷ (Some known ↦ known; None ↦ "permissions:" ⧺ json.written rpc)) scope
+          (Act (Inline (reason ▷ (
+              Some words ↦ words;
+              None       ↦ "Grant more permissions: " ⧺ json.written permissions))))
+          reason rpc
+          (asks.Widening {permissions = without_nulls permissions, is_alone = key = None})
+          (Other {name = "permissions", input = Some (Inline (json.written permissions))});
+      Inquiry _ key is_blocking prompts        ↦ prompts ▷ (
+          NoPrompts      ↦ reply decoder (replied rpc (Obj [("answers", Obj [])]));
+          SecretPrompts  ↦ reply decoder
+              (refused rpc invalid_params "Artisan cannot accept secret answers in chat");
+          BadPrompts why ↦ unasked decoder rpc (Some scope) why;
+          Prompts read   ↦ with_change decoder
+              (asks.inquired decoder.asks decoder.items key scope is_blocking rpc read));
+      _ ↦ decoder)
+
+gate : Decoder × Text × Maybe Text × Request × Maybe Text × Json × asks.Reply × Tool → Decoder
+  decoder, key, scope, wanted, reason, rpc, reply, host ↦
+      with_change decoder
+          (asks.gated decoder.asks decoder.items key scope wanted reason rpc reply host)
+
+may_run : Decoder × Json × Maybe Text × Text × Maybe Text × Maybe Text × Maybe Text × Bool → Decoder
+  decoder, rpc, scope, key, command, cwd, reason, is_input ↦
+      (command, shell_at decoder key)
+          ▷ (
+              (Some words, Some (_, before)) ↦ (
+                  Some (Inline words),
+                  cwd = None ▷ (True ↦ before; False ↦ cwd));
+              (Some words, None)             ↦ (Some (Inline words), cwd);
+              (None, Some (known, before))   ↦ (
+                  known = Inline "" ▷ (True ↦ None; False ↦ Some known),
+                  cwd = None ▷ (True ↦ before; False ↦ cwd));
+              (None, None)                   ↦ (None, cwd))
+          ▷ (command, cwd ↦
+              gate decoder key scope
+                  (command ▷ (
+                      Some known ↦ is_input ▷ (
+                          True  ↦ Act (Inline (known ▷ (
+                              Inline words ↦ "Send input to `" ⧺ words ⧺ "`";
+                              Stored _     ↦ "Send input to the running command")));
+                          False ↦ RunCommand known cwd);
+                      None       ↦ Act (Inline (reason ▷ (
+                          Some words ↦ is_blank words ▷ (
+                              True  ↦ unnamed_command is_input;
+                              False ↦ words);
+                          None       ↦ unnamed_command is_input)))))
+                  reason rpc asks.Deciding
+                  (command ▷ (
+                      Some known ↦ Shell {
+                          command = known,
+                          cwd,
+                          is_background = False,
+                          is_watch = False};
+                      None       ↦ Other {name = "command", input = None})))
+
+unnamed_command : Bool → Text
+  True   ↦ "Send input to a running command"
+  False  ↦ "Approve command execution"
+
+shell_at : Decoder × Text → Maybe (Content × Maybe Text)
+  decoder, key ↦ items.found decoder.items key ▷ (
+      Some (items.Tracked {kind = Use (Shell command cwd _ _) _ _ _ _}) ↦ Some (command, cwd);
+      _ ↦ None)
+
+without_nulls : Json → Json
+  Obj fields  ↦
+      Obj (map (keep fields (_, value ↦ value ≠ Null)) (name, value ↦ (name, without_nulls value)))
+  value       ↦ value
+
+answer : Decoder × Text × Given → Decoder × Said
+  decoder, key, chosen ↦
+      taken (tidied (with_change decoder (asks.answered decoder.asks decoder.items key chosen)))
+
+start_compaction : Decoder → Decoder × Said
+  decoder ↦ decoder.compaction.pending ▷ (
+      Some _ ↦ (decoder, nothing_said);
+      None   ↦ taken
+          (with_items
+              (decoder {compaction = decoder.compaction {count = place, pending = Some key}})
+              (items.track decoder.items key None Running
+                  (Compaction {before = decoder.usage.context_used, after = None}))))
+      where place = decoder.compaction.count + 1,
+            key   = "compaction:" ⧺ decimal place
+
+fail_compaction : Decoder → Decoder × Said
+  decoder ↦ taken (compaction_over decoder Failed)
+
+finish : Decoder → Decoder × Said
+  decoder ↦ taken (with_items (decoder {asks = asks.no_asks}) (items.cancelled decoder.items))
+
+law hear
+  ∀ story : List (0‥19). hear (after story) "{" ▷ (decoder, said ↦
+      facts_of decoder = facts_of (after story)
+          ∧ map said.events event_json = []
+          ∧ said.unreadable = Some NoFrame)
+
+law finish
+  ∀ story : List (0‥19). finish (after story) ▷ (ended, said ↦
+      map said.events event_json = map (items.unfinished (after story).items) (key, known ↦
+              event_json (Settled key (known.kind ▷ (Plan _ _ _ ↦ Done; _ ↦ Cancelled))))
+          ∧ items.unfinished ended.items = []
+          ∧ map (finish ended ▷ (_, again ↦ again.events)) event_json = [])
+
+law children_of
+  ∀ story : List (8‥13). children_of ([0] ⧺ child_acts story ⧺ [1]) ▷ (events ↦
+      events = children_of ([0, 1] ⧺ child_acts story)
+          ∧ any events (key, _ ↦ key = "pong") = any story (act ↦ act = 8)
+          ∧ any events (key, _ ↦ key = "spawn") = any story (act ↦ act = 10))
+      when count story (act ↦ act = 8) ≤ 1 ∧ count story (act ↦ act = 9) ≤ 1
+
+child_acts : List (8‥13) → List (0‥19)
+  story ↦ story
+
+children_of : List (0‥19) → List (Text × Json)
+  story ↦ flat_map (said_in story).events (event ↦ event ▷ (
+      Shown (Item key parent status _) ↦
+          parent = Some "spawn" ∨ key = "spawn" ∧ is_settled status ▷ (
+              True  ↦ [(key, event_json event)];
+              False ↦ []);
+      _                                ↦ []))
+
+law statuses_in
+  ∀ story : List (0‥19). settles_once (statuses_in story "run")
+  ∀ story : List (0‥19). settles_once (statuses_in story "reply")
+
+settles_once : List Status → Bool
+  statuses ↦ count statuses (status ↦ is_settled status) ≤ 1
+      ∧ every (take statuses (#statuses - 1)) (status ↦ ¬ is_settled status)
+
+statuses_in : List (0‥19) × Text → List Status
+  story, key ↦ flat_map (said_in story).events (event ↦ event ▷ (
+      Shown item        ↦ [item.status] when item.key = key;
+      Settled of status ↦ [status] when of = key;
+      _                 ↦ []))
+
+law replies_in
+  ∀ story : List (0‥19). #(replies_in story) ≤ count story (act ↦ act = 16)
+  ∀ story : List (0‥19). #(replies_in (story ⧺ answers_for story)) = #(answers_for story)
+      when ¬ any story (act ↦ act = 3 ∨ act = 17)
+
+answers_for : List (0‥19) → List (0‥19)
+  story ↦ flat_map story (act ↦ act = 16 ▷ (True ↦ [17]; False ↦ []))
+
+replies_in : List (0‥19) → List Json
+  story ↦ (said_in story).replies
+
+law counted_all
+  ∀ rows : List (Bool × Tokens). counted_all rows ▷ (usage ↦
+      usage.input = sum (map rows (_, tokens ↦ larger (tokens.input - tokens.cached) 0))
+          ∧ usage.cache_read = sum (map rows (_, tokens ↦ tokens.cached))
+          ∧ usage.output = sum (map rows (_, tokens ↦ tokens.output))
+          ∧ usage.reasoning = sum (map rows (_, tokens ↦ tokens.reasoning))
+          ∧ usage.cache_write = (rows = [] ▷ (
+              True  ↦ None;
+              False ↦ Some (sum (map rows (_, tokens ↦ tokens.written)))))
+          ∧ usage.context_used = (last (keep rows (is_root, _ ↦ is_root)) ▷ (
+              Some (_, tokens) ↦ Some tokens.total;
+              None             ↦ None))
+          ∧ usage.context_window
+              = (last (keep rows (is_root, tokens ↦ is_root ∧ tokens.window ≠ None)) ▷ (
+                  Some (_, tokens) ↦ tokens.window;
+                  None             ↦ None)))
+
+counted_all : List (Bool × Tokens) → Usage
+  rows ↦ (fold rows begun (decoder, (is_root, tokens) ↦ counted decoder is_root tokens)).usage
+
+law overheld
+  ∀ extra : -9‥9. overheld (4 * 1024 * 1024 + extra) = (extra ≤ 0 ▷ (
+      True  ↦ None;
+      False ↦ Some
+          (Broken {
+              message =
+                  "ChatGPT omitted child spawn relations and exceeded the pending-event budget",
+              retry = None})))
+
+overheld : ℤ → Maybe Outcome
+  size ↦ heed (after [0]) (frame_of 8) size ▷ (_, said ↦ said.turned ▷ (
+      Some ended ↦ Some ended.outcome;
+      None       ↦ None))
+
+law turned_in
+  ∀ story : List (0‥19). turned_in (story ⧺ [6])
+      = Some
+          (Turned {
+              outcome = Succeeded,
+              is_stranded = (find_first (reverse story) (act ↦
+                      any [0, 2, 4, 6, 7, 14, 18] (known ↦ known = act))
+                  = Some 18)})
+
+turned_in : List (0‥19) → Maybe Turned
+  story ↦ (said_in story).turned
+
+facts_of : Decoder → Maybe Text × Maybe Text × Json × List (Text × items.Tracked)
+  decoder ↦
+      (decoder.root, decoder.turn, event_json (Used decoder.usage), items.unfinished decoder.items)
+
+begun : Decoder =
+    started fresh (Started {thread = Some "root", model = None, turn = None}) ▷ (decoder ↦
+    taken decoder ▷ (decoder, _ ↦ decoder))
+
+after : List (0‥19) → Decoder
+  story ↦ played story ▷ (decoder, _ ↦ decoder)
+
+said_in : List (0‥19) → Said
+  story ↦ played story ▷ (_, said ↦ said)
+
+played : List (0‥19) → Decoder × Said
+  story ↦ fold story (begun, nothing_said) ((decoder, before), act ↦
+      acted decoder act ▷ (decoder, said ↦ (
+      decoder,
+      said {events = before.events ⧺ said.events, replies = before.replies ⧺ said.replies})))
+
+acted : Decoder × 0‥19 → Decoder × Said
+  decoder, 17   ↦ answer decoder "run" (Decided AllowOnce)
+  decoder, act  ↦ heed decoder (frame_of act) 10
+
+frame_of : ℤ → Frame
+  0   ↦ root_item (SpawnSeen "spawn" "" (Some "Say pong") [] None) False
+  1   ↦ root_item (SpawnSeen "spawn" "" None ["child"] None) True
+  2   ↦ root_item (command Running) False
+  3   ↦ root_item (command Done) True
+  4   ↦ root_item (MessageSeen "reply" (Some "") Final None) False
+  5   ↦ root_item (MessageSeen "reply" (Some "hi") Final None) True
+  6   ↦ to_root (TurnEnded Done None)
+  7   ↦ root_item (MessageSeen "other" (Some "") Final None) False
+  8   ↦ to_child (ItemSeen (MessageSeen "pong" (Some "pong") Final None) True)
+  9   ↦ to_child (ItemSeen (command_named "deep" Done) True)
+  10  ↦ to_child (TurnEnded Done None)
+  11  ↦ to_child (TurnBegan "t2")
+  12  ↦ to_child (ItemSeen (PromptSeen (Some "Go on")) True)
+  13  ↦ to_child (GoalSet "Ship it" "active")
+  14  ↦ to_root (TurnBegan "t1")
+  15  ↦ to_root GoalCleared
+  16  ↦ Requested (Whole 7) "item/commandExecution/requestApproval"
+      (Obj [("threadId", Str "root"), ("itemId", Str "run")])
+  18  ↦ root_item (PromptSeen (Some "And?")) True
+  _   ↦ Skipped
+
+root_item : Seen × Bool → Frame
+  seen, is_completed ↦ to_root (ItemSeen seen is_completed)
+
+to_root : Notice → Frame
+  notice ↦ Notified "root" notice
+
+to_child : Notice → Frame
+  notice ↦ Notified "child" notice
+
+command : Status → Seen
+  status ↦ command_named "run" status
+
+command_named : Text × Status → Seen
+  id, status ↦ ToolSeen {
+      id,
+      status,
+      tool = Shell {command = Inline "ls", cwd = None, is_background = False, is_watch = False},
+      title = None,
+      output = None,
+      exit_code = None}

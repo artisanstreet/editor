@@ -1,0 +1,12 @@
+{"event":{"session":"root"}}
+{"event":{"model":"gpt-5.6-luna"}}
+{"response":{"method":"thread/start","refused":null}}
+{"event":{"item":{"key":"error-1","parent":null,"status":"done","kind":{"type":"error","kind":"execution","message":"ChatGPT commandExecution omitted its command"}}}}
+{"event":{"item":{"key":"error-2","parent":null,"status":"done","kind":{"type":"error","kind":"execution","message":"ChatGPT dynamicToolCall omitted its tool name"}}}}
+{"event":{"item":{"key":"error-3","parent":null,"status":"done","kind":{"type":"error","kind":"execution","message":"ChatGPT imageView omitted its path"}}}}
+{"event":{"item":{"key":"error-4","parent":null,"status":"done","kind":{"type":"error","kind":"execution","message":"ChatGPT fileChange omitted its changes"}}}}
+{"event":{"item":{"key":"error-5","parent":null,"status":"done","kind":{"type":"error","kind":"execution","message":"ChatGPT fileChange supplied an invalid file change"}}}}
+{"event":{"item":{"key":"unsuccessful","parent":null,"status":"failed","kind":{"type":"tool","tool":{"kind":"other","name":"lookup","input":"{\"q\":1}"},"output":{"text":"not found"}}}}}
+{"event":{"item":{"key":"mcp","parent":null,"status":"failed","kind":{"type":"tool","tool":{"kind":"mcp","server":"docs","tool":"search"},"output":{"text":"server down"}}}}}
+{"event":{"item":{"key":"moved","parent":null,"status":"declined","kind":{"type":"tool","tool":{"kind":"edit","changes":[{"path":"new.rs","op":{"op":"move","from":"old.rs"}}]}}}}}
+{"turn_end":"done"}

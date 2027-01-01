@@ -49,7 +49,7 @@ normalized : FinalReply × Event → FinalReply × List Event
       Settled key status ↦ is_settled status ▷ (
           True  ↦ (reply {open = maps.drop reply.open key}, [Settled (shown_key reply key) status]);
           False ↦ (reply, [event]));
-      Shown (Item _ parent _ (Use _ _ _ _))                ↦ (work_began reply parent, [event]);
+      Shown (Item _ parent _ (Use _ _ _ _ _))              ↦ (work_began reply parent, [event]);
       Shown (Item _ parent _ (Agent _ _ _ _ _ _ _ _))      ↦ (work_began reply parent, [event]);
       _ ↦ (reply, [event]))
 

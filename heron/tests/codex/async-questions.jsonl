@@ -1,0 +1,13 @@
+{"event":{"session":"root"}}
+{"event":{"model":"gpt-5.6-luna"}}
+{"response":{"method":"thread/start","refused":null}}
+{"event":{"item":{"key":"none","parent":null,"status":"done","kind":{"type":"assistant_message","text":"No questions.","phase":"commentary"}}}}
+{"event":{"item":{"key":"error-1","parent":null,"status":"done","kind":{"type":"error","kind":"execution","message":"invalid ChatGPT asynchronous questions: missing field `title`"}}}}
+{"event":{"item":{"key":"broken","parent":null,"status":"done","kind":{"type":"assistant_message","text":"Broken.","phase":"commentary"}}}}
+{"event":{"item":{"key":"error-2","parent":null,"status":"done","kind":{"type":"error","kind":"execution","message":"ChatGPT asynchronous questions require nonempty prompts and option labels"}}}}
+{"event":{"item":{"key":"blank","parent":null,"status":"done","kind":{"type":"assistant_message","text":"Blank.","phase":"commentary"}}}}
+{"event":{"item":{"key":"asks:questions","parent":null,"status":"awaiting_user","kind":{"type":"question","blocking":false,"questions":[{"id":"0","text":"Pick a colour\nfor the logo","options":[{"id":"option-0","label":"Red"},{"id":"option-1","label":"Red"},{"id":"option-2","label":"Blue"}]},{"id":"1","text":"Size?","options":[]}]}}}}
+{"event":{"item":{"key":"asks","parent":null,"status":"done","kind":{"type":"assistant_message","text":"Which?","phase":"final"}}}}
+{"turn_end":"done"}
+{"event":{"item":{"key":"asks:questions","parent":null,"status":"done","kind":{"type":"question","blocking":false,"questions":[{"id":"0","text":"Pick a colour\nfor the logo","options":[{"id":"option-0","label":"Red"},{"id":"option-1","label":"Red"},{"id":"option-2","label":"Blue"}]},{"id":"1","text":"Size?","options":[]}],"answers":[{"kind":"choices","ids":["option-1"]},{"kind":"text","text":"Large"}]}}}}
+{"message":"> Pick a colour\n> for the logo\n\nRed\n\n> Size?\n\nLarge"}
