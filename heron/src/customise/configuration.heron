@@ -1,0 +1,41 @@
+gives Configuring, read_whole, kept_if_changed, configured, unconfigured
+
+use std/system/file (Kind, link_facts)
+use api/engine
+use files/private
+use trouble (reason)
+
+ports Configuring = Storing, read_bytes
+
+read_whole : Text → Task (Maybe (Array Byte)) ✗ Text needs read_bytes
+  path ⇒ ⇒ path
+      @ read_bytes
+      ▷ (content ↦ Some content; ✗ NoFile _ ↦ None; ✗ NoFolder _ ↦ None; ✗ why ✗ reason why)
+
+kept_if_changed : Text × Array Byte × (0‥0xfff) → Task 𝟙 ✗ Text needs Configuring
+  path, content, mode ⇒
+    known ← read_whole path
+    ⇒ known = Some content ▷ (True ↦ answer (); False ↦ stored path content mode)
+
+configured : EngineId × Text × Text × Array Byte × (0‥0xfff) → Task 𝟙 ✗ Text needs Configuring
+  engine, home, relative, content, mode ⇒ ⇒ stored_in_home home relative content mode
+      ▷ (✗ why ✗
+          "write " ⧺ engine_name engine ⧺ "'s configuration " ⧺ home ⧺ "/" ⧺ relative ⧺ ": " ⧺ why)
+
+unconfigured : EngineId × Text × Text → Task 𝟙 ✗ Text needs link_facts, remove
+  engine, home, relative ⇒ ⇒ plainly_removed (home ⧺ "/" ⧺ relative)
+      ▷ (✗ why ✗
+          "remove " ⧺ engine_name engine ⧺ "'s configuration " ⧺ home ⧺ "/" ⧺ relative ⧺ ": " ⧺ why)
+
+plainly_removed : Text → Task 𝟙 ✗ Text needs link_facts, remove
+  path ⇒
+    kind ← path @ link_facts ▷ (facts ↦ Some facts.kind; ✗ _ ↦ None)
+    ⇒ kind ▷ (Some Folder ↦ kept_folder path; _ ↦ dropped path)
+
+kept_folder : Text → Task 𝟙 ✗ Text
+  path ⇒ ✗ path ⧺ " is a folder, so it is left alone rather than removed as a file"
+
+dropped : Text → Task 𝟙 ✗ Text needs remove
+  path ⇒ ⇒ path
+      @ remove
+      ▷ (✗ NoFile _ ↦ (); ✗ NoFolder _ ↦ (); ✗ why ✗ "remove " ⧺ path ⧺ ": " ⧺ reason why)

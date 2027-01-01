@@ -1,0 +1,229 @@
+gives Prompting, PromptFile ⊎, Applied ⊎, prompt_normalized, prompt_digest, prompt_display,
+    prompt_file, prompt_inspected, prompt_applied, prompt_reconciled
+
+use std/encoding/hex (to_hex)
+use std/hash/sha256 (digest)
+use std/system/entropy
+use std/system/file (file_facts)
+use std/system/path (file_name)
+use std/text/text (holds, replace, without_start)
+use api/engine
+use customise/configuration
+use customise/folders
+use files/private
+use text/spacing (trimmed)
+use trouble (warned)
+
+ports Prompting = Configuring, warned, now
+
+PromptFile = PromptFile {display : Text, text : Try}
+
+Try = Got (Maybe Text) ⊎ Missed Text
+
+Applied = Synced ⊎ Drifted Text ⊎ Unapplied Text
+
+Source = Source {read : Text, overrides : List Text, prompt : Text}
+
+Refusal = Refusal {path : Text, why : Text}
+
+Step = Done Applied ⊎ Broken {told : Text, short : Text}
+
+prompt_mode = 420
+
+record_name = "global-prompt.sha256"
+
+old_record = ".artisan/global-prompt.sha256"
+
+prompt_normalized : Text → Text
+  text ↦ holds kept "\r" ▷ (True ↦ replace kept "\r\n" "\n"; False ↦ kept)
+      where kept = trimmed text
+
+is_same : Text × Text → Bool
+  on_disk, canonical ↦ on_disk = canonical ∨ prompt_normalized on_disk = prompt_normalized canonical
+
+prompt_digest : Text → Text
+  text ↦ to_hex (digest (bytes text))
+
+record_path : Text → Text
+  home ↦ forge_records home ⧺ "/" ⧺ record_name
+
+inside : Text × Text → Text
+  home, path ↦ without_start path (home ⧺ "/") ▷ (Some rest ↦ rest; None ↦ path)
+
+shown : Text × Text → Text
+  home, path ↦ replace (inside home path) "\\" "/"
+
+source_of : EngineId × Text → Task Source needs file_facts
+  engine, home ⇒
+    folders   = folders_in engine home
+    overrides ← each_present folders.shadows []
+    ! Source {
+        read = overrides ▷ (first ∷ _ ↦ first; [] ↦ folders.prompt),
+        overrides,
+        prompt = folders.prompt}
+
+each_present : List Text × List Text → Task (List Text) needs file_facts
+  [], found           ⇒ ! reverse found
+  path ∷ rest, found  ⇒
+    is_there ← path @ file_facts ▷ (_ ↦ True; ✗ NoFile _ ↦ False; ✗ NoFolder _ ↦ False; ✗ _ ↦ True)
+    ⇒ each_present rest (is_there ▷ (True ↦ path ∷ found; False ↦ found))
+
+text_at : Text → Task Try needs read_bytes
+  path ⇒
+    found ← read_whole path ▷ (content ↦ Read content; ✗ why ↦ Unread why)
+    ! found ▷ (
+        Read None           ↦ Got None;
+        Read (Some content) ↦ text_of_bytes content ▷ (
+            Some text ↦ Got (Some text);
+            None      ↦ Missed "it isn't UTF-8");
+        Unread why          ↦ Missed why)
+
+Found = Read (Maybe (Array Byte)) ⊎ Unread Text
+
+or_empty : Maybe Text → Text
+  Some text  ↦ text
+  None       ↦ ""
+
+prompt_display : EngineId × Text → Task Text needs file_facts
+  engine, home ⇒
+    source ← source_of engine home
+    ! shown home source.read
+
+prompt_file : EngineId × Text → Task PromptFile needs file_facts, read_bytes
+  engine, home ⇒
+    source ← source_of engine home
+    found  ← text_at source.read
+    ! PromptFile {
+        display = shown home source.read,
+        text = found ▷ (Missed why ↦ Missed (unreadable source.read why); text ↦ text)}
+
+unreadable : Text × Text → Text
+  path, why ↦ "Couldn't read " ⧺ path ⧺ ": " ⧺ why ⧺ "."
+
+prompt_inspected : EngineId × Text × Text → Task Applied needs file_facts, read_bytes
+  engine, home, canonical ⇒
+    source ← source_of engine home
+    found  ← text_at source.read
+    ! found ▷ (
+        Missed why ↦ Unapplied (unreadable source.read why);
+        Got text   ↦ source.overrides = [] ∧ is_same (or_empty text) canonical ▷ (
+            True  ↦ Synced;
+            False ↦ Drifted (or_empty text)))
+
+prompt_applied : EngineId × Text × Text × Bool → Task Applied needs Prompting
+  engine, home, canonical, is_forced ⇒
+    step ← settled engine home canonical is_forced
+    ! step ▷ (Done applied ↦ applied; Broken _ short ↦ Unapplied short)
+
+prompt_reconciled : EngineId × Text × Text → Task Applied ✗ Text needs Prompting
+  engine, home, canonical ⇒
+    step ← settled engine home canonical False
+    ! step ▷ (Done applied ↦ applied; Broken told _ ✗ told)
+
+settled : EngineId × Text × Text × Bool → Task Step needs Prompting
+  engine, home, canonical, is_forced ⇒
+    source ← source_of engine home
+    found  ← text_at source.read
+    ⇒ found ▷ (
+        Missed why ↦ answer (broken engine home "reading" source.read why);
+        Got text   ↦ compared engine home canonical is_forced source (or_empty text))
+
+broken : EngineId × Text × Text × Text × Text → Step
+  engine, home, verb, path, why ↦ Broken {
+      told = verb ⧺ " the " ⧺ engine_name engine ⧺ " global prompt " ⧺ path ⧺ ": " ⧺ why,
+      short = "Couldn't " ⧺ (verb ▷ ("reading" ↦ "read "; _ ↦ "write ")) ⧺ shown home path ⧺ ": "
+          ⧺ why ⧺ "."}
+
+compared : EngineId × Text × Text × Bool × Source × Text → Task Step needs Prompting
+  engine, home, canonical, is_forced, source, on_disk ⇒
+    ⇒ source.overrides = [] ∧ is_same on_disk canonical ▷ (
+        True  ↦ already_synced engine home on_disk;
+        False ↦ weighed engine home canonical is_forced source on_disk)
+
+already_synced : EngineId × Text × Text → Task Step needs Prompting
+  engine, home, on_disk ⇒
+    trouble ← record_kept home (prompt_digest on_disk) ▷ (_ ↦ None; ✗ why ↦ Some why)
+    ← trouble ▷ (
+        Some why ↦
+            "couldn't record the global prompt of " ⧺ engine_name engine ⧺ ": " ⧺ why @ warned;
+        None     ↦ answer ())
+    ! Done Synced
+
+record_kept : Text × Text → Task 𝟙 ✗ Text needs Configuring
+  home, hash ⇒ ⇒ kept_if_changed (record_path home) (bytes hash) prompt_mode
+
+weighed : EngineId × Text × Text × Bool × Source × Text → Task Step needs Prompting
+  engine, home, canonical, is_forced, source, on_disk ⇒
+    record ← recorded home ▷ (found ↦ Got found; ✗ why ↦ Missed why)
+    ⇒ record ▷ (
+        Missed why ↦ answer (broken engine home "reading" (record_path home) why);
+        Got known  ↦ is_drifted known on_disk is_forced ▷ (
+            True  ↦ answer (Done (Drifted on_disk));
+            False ↦ taken_over engine home canonical source on_disk
+                (is_forced ∨ known = None ∨ source.overrides ≠ [])))
+
+is_drifted : Maybe Text × Text × Bool → Bool
+  Some known, on_disk, False  ↦ known ≠ prompt_digest on_disk
+  _, _, _                     ↦ False
+
+recorded : Text → Task (Maybe Text) ✗ Text needs read_bytes
+  home ⇒
+    newer ← read_whole (record_path home)
+    found ← newer ▷ (None ↦ read_whole (home ⧺ "/" ⧺ old_record); Some _ ↦ answer newer)
+    ! found ▷ (
+        Some content ↦ Some (text_of_bytes content ▷ (Some hash ↦ trimmed hash; None ↦ ""));
+        None         ↦ None)
+
+taken_over : EngineId × Text × Text × Source × Text × Bool → Task Step needs Prompting
+  engine, home, canonical, source, on_disk, needs_backup ⇒
+    done ← replaced engine home canonical source on_disk needs_backup ▷ (
+        _                  ↦ Done Synced;
+        ✗ Refusal path why ↦ broken engine home "writing" path why)
+    ! done
+
+replaced : EngineId × Text × Text × Source × Text × Bool → Task 𝟙 ✗ Refusal needs Prompting
+  engine, home, canonical, source, on_disk, needs_backup ⇒
+    stamp ← () @ now
+    ← needs_backup ▷ (
+        True  ↦ each_backed_up (forge_records home ⧺ "/backups") stamp source on_disk
+            (source.overrides ⧺ [source.prompt]);
+        False ↦ answer ())
+    ← each_override engine home source.overrides
+    ← written engine home source.prompt canonical ▷ (✗ why ✗ Refusal source.prompt why)
+    ⇒ record_kept home (prompt_digest (trimmed canonical ▷ ("" ↦ ""; _ ↦ canonical)))
+        ▷ (✗ why ✗ Refusal (record_path home) why)
+
+written : EngineId × Text × Text × Text → Task 𝟙 ✗ Text needs Configuring
+  engine, home, prompt, canonical ⇒ ⇒ trimmed canonical ▷ (
+      "" ↦ unconfigured engine home (inside home prompt);
+      _  ↦ configured engine home (inside home prompt) (bytes canonical) prompt_mode)
+
+each_override : EngineId × Text × List Text → Task 𝟙 ✗ Refusal needs Prompting
+  _, _, []                   ⇒ ! ()
+  engine, home, path ∷ rest  ⇒
+    ← unconfigured engine home (inside home path) ▷ (✗ why ✗ Refusal path why)
+    ⇒ each_override engine home rest
+
+original : Text × Source × Text → Task (Maybe (Array Byte)) ✗ Text needs read_bytes
+  path, source, on_disk ⇒ ⇒ path = source.read ▷ (
+      False ↦ read_whole path;
+      True  ↦ answer (Some (bytes on_disk)))
+
+each_backed_up : Text × ℤ × Source × Text × List Text → Task 𝟙 ✗ Refusal needs Prompting
+  _, _, _, _, []                                ⇒ ! ()
+  backups, stamp, source, on_disk, path ∷ rest  ⇒
+    content ← original path source on_disk ▷ (✗ why ✗ Refusal path why)
+    ← content ▷ (Some held ↦ backed_up backups stamp path held; None ↦ answer ())
+    ⇒ each_backed_up backups stamp source on_disk rest
+
+backed_up : Text × ℤ × Text × Array Byte → Task 𝟙 ✗ Refusal needs Prompting
+  backups, stamp, path, content ⇒ ⇒ #content = 0 ▷ (
+      True  ↦ answer ();
+      False ↦ written_aside backups stamp path content)
+
+written_aside : Text × ℤ × Text × Array Byte → Task 𝟙 ✗ Refusal needs Prompting
+  backups, stamp, path, content ⇒
+    drawn ← 4 @ entropy
+    ⇒ stored (backups ⧺ "/" ⧺ file_name path ⧺ "." ⧺ decimal stamp ⧺ "." ⧺ to_hex drawn) content
+            only_owner
+        ▷ (✗ why ✗ Refusal path why)

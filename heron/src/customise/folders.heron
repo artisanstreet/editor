@@ -1,0 +1,21 @@
+gives Folders ⊎, folders_in, forge_records
+
+use std/system/path (file_name, folder_of)
+use api/engine
+
+Folders = Folders {prompt : Text, shadows : List Text, skills : Text}
+
+folders_in : EngineId × Text → Folders
+  Claude, home       ↦ folders (home ⧺ "/.claude") "CLAUDE.md" [] "skills"
+  Codex, home        ↦ folders (home ⧺ "/.codex") "AGENTS.md" ["AGENTS.override.md"] "skills"
+  OpenCode, home     ↦ folders (home ⧺ "/config/opencode") "AGENTS.md" [] "skills"
+  Antigravity, home  ↦ folders (home ⧺ "/.gemini") "GEMINI.md" [] "config/skills"
+
+folders : Text × Text × List Text × Text → Folders
+  config, prompt, shadows, skills ↦ Folders {
+      prompt = config ⧺ "/" ⧺ prompt,
+      shadows = map shadows (name ↦ config ⧺ "/" ⧺ name),
+      skills = config ⧺ "/" ⧺ skills}
+
+forge_records : Text → Text
+  home ↦ folder_of home ⧺ "/" ⧺ file_name home ⧺ ".artisan"
