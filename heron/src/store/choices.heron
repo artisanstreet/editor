@@ -1,0 +1,191 @@
+gives config_remembered, model_config_remembered, engine_chosen, model_chosen, model_configured,
+    model_group_opened, config_key, default_config_key, model_configs_key, harness_configs_key,
+    saved_config
+
+use std/data/list (every, find_first, flat_map, sorted_by)
+use std/format/json (Json, member)
+use sqlite (DbError, SQLite)
+use api/engine (EngineId, engine_name)
+use api/failure (Failure, internal)
+use api/model (Model)
+use api/thread (Config, config_from, config_json, new_config)
+use json (at, is_object, same, text_at, with_member)
+use models/resolving (resolved_config)
+use models/rules (Rule, customizations_key, model_rules)
+use store/settings (Known, object_edited, setting_replaced, setting_value, stored_setting)
+use store/tx (Halt, Tx, as_it_is, granted)
+
+default_config_key = "default_engine_config"
+
+model_configs_key = "model_engine_configs"
+
+harness_configs_key = "harness_engine_configs"
+
+model_groups_key = "model_groups"
+
+config_key : EngineId × Text → Text
+  engine, model ↦ engine_name engine ⧺ "/" ⧺ model
+
+fields_of : Maybe Known → List (Text × Json)
+  Some (Known {value = Obj fields})  ↦ fields
+  _                                  ↦ []
+
+is_candidate : Json × Text → Bool
+  value, model ↦ ¬ is_object value ∨ text_at value "model" = Some model
+
+readable_config : Json → Maybe Config
+  value ↦ config_from value ▷ (config ↦ Some config; ✗ _ ↦ None)
+
+saved_config : Maybe Known × EngineId × Text → Maybe Config
+  known, engine, model ↦
+      find_first (own ⧺ others) (config ↦ config.engine = engine ∧ config.model = Some model)
+      where wanted = config_key engine model,
+            found  = flat_map (sorted_by (fields_of known) ((a, _), (b, _) ↦ a ≤ b)) (key, value ↦
+                is_candidate value model ▷ (
+                    True  ↦ readable_config value ▷ (Some config ↦ [(key, config)]; None ↦ []);
+                    False ↦ [])),
+            own    = map (keep found (key, _ ↦ key = wanted)) (_, config ↦ config),
+            others = map found (_, config ↦ config)
+
+config_remembered : Tx × Config → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, config ⇒
+    (tx, default)   ← stored_setting tx default_config_key
+    (tx, harnesses) ← stored_setting tx harness_configs_key
+    (tx, models)    ← stored_setting tx model_configs_key
+    (tx, _)         ← setting_replaced tx default_config_key (config_json config) default
+    ⇒ model_config_remembered tx config harnesses models
+
+model_config_remembered : Tx × Config × Maybe Known × Maybe Known → Task Tx ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, config, harnesses, models ⇒
+    chosen = is_remembered harnesses config ▷ (
+        True  ↦ as_it_is tx;
+        False ↦ object_edited tx harness_configs_key harnesses (fields ↦
+            with_field fields (engine_name config.engine) (config_json config)))
+    tx     ← chosen
+    picked = models_remembered (fields_of models) config ▷ (
+        Some fields ↦ object_edited tx model_configs_key models (_ ↦ fields);
+        None        ↦ as_it_is tx)
+    ⇒ picked
+
+is_remembered : Maybe Known × Config → Bool
+  Some known, config  ↦ member known.value (engine_name config.engine) ▷ (
+      Some value ↦ same value (config_json config);
+      None       ↦ False)
+  None, _             ↦ False
+
+with_field : List (Text × Json) × Text × Json → List (Text × Json)
+  fields, name, value ↦ with_member (Obj fields) name value ▷ (Obj found ↦ found; _ ↦ fields)
+
+models_remembered : List (Text × Json) × Config → Maybe (List (Text × Json))
+  fields, config ↦ config.model ▷ (
+      None       ↦ None;
+      Some model ↦ member (Obj fields) (config_key config.engine model) ▷ (
+          Some kept ↦ is_settled fields kept config model ▷ (
+              True  ↦ None;
+              False ↦ Some (with_model fields config model));
+          None      ↦ Some (with_model fields config model)))
+
+is_settled : List (Text × Json) × Json × Config × Text → Bool
+  fields, kept, config, model ↦ readable_config kept = None
+      ∨ same kept (config_json config)
+          ∧ every fields (name, value ↦
+              name = config_key config.engine model ∨ is_other value config model)
+
+is_other : Json × Config × Text → Bool
+  value, config, model ↦ ¬ is_candidate value model
+      ∨ (readable_config value ▷ (
+          Some saved ↦ saved.engine ≠ config.engine ∨ saved.model ≠ Some model;
+          None       ↦ True))
+
+with_model : List (Text × Json) × Config × Text → List (Text × Json)
+  fields, config, model ↦ with_field (keep fields (_, value ↦ is_other value config model))
+      (config_key config.engine model) (config_json config)
+
+config_of : Maybe Json × EngineId → Maybe Config ✗ Failure
+  None, _             ↦ None
+  Some value, engine  ↦ config_from value ▷ (
+      config        ↦ config.engine = engine ▷ (True ↦ Some config; False ↦ None);
+      ✗ Unfit _ why ✗ internal ("decode a remembered engine config: " ⧺ why))
+
+value_in : Maybe Known → Maybe Json
+  Some known  ↦ Some known.value
+  None        ↦ None
+
+harness_value : Maybe Known × EngineId → Maybe Json
+  Some known, engine  ↦ member known.value (engine_name engine)
+  None, _             ↦ None
+
+first_known : List (Maybe Config) → Maybe Config
+  Some config ∷ _  ↦ Some config
+  None ∷ rest      ↦ first_known rest
+  []               ↦ None
+
+engine_chosen : Tx × EngineId → Task (Tx × Config) ✗ DbError ⊎ Halt needs SQLite
+  tx, engine ⇒
+    (tx, default)   ← stored_setting tx default_config_key
+    (tx, harnesses) ← stored_setting tx harness_configs_key
+    (tx, models)    ← stored_setting tx model_configs_key
+    (tx, config)    ← granted tx (_ ↦ usual_config default harnesses models engine)
+    (tx, _)         ← setting_replaced tx default_config_key (config_json config) default
+    tx              ← model_config_remembered tx config harnesses models
+    ! (tx, config)
+
+usual_config : Maybe Known × Maybe Known × Maybe Known × EngineId → Config ✗ Failure
+  default, harnesses, models, engine ↦ config.model ▷ (
+      Some model ↦ saved_config models engine model ▷ (Some saved ↦ saved; None ↦ config);
+      None       ↦ config)
+      where current  = config_of (value_in default) engine,
+            previous = config_of (harness_value harnesses engine) engine,
+            config   = first_known [current, previous] ▷ (
+                Some found ↦ found;
+                None       ↦ new_config engine)
+
+rules_from : Maybe Json → List Rule ✗ Failure
+  Some value  ↦ model_rules value
+  None        ↦ []
+
+model_chosen : Tx × EngineId × Model → Task (Tx × Config) ✗ DbError ⊎ Halt needs SQLite
+  tx, engine, model ⇒
+    (tx, harnesses) ← stored_setting tx harness_configs_key
+    (tx, models)    ← stored_setting tx model_configs_key
+    (tx, default)   ← stored_setting tx default_config_key
+    (tx, rules)     ← setting_value tx customizations_key
+    (tx, config)    ← granted tx (_ ↦ chosen_config harnesses models default rules engine model)
+    (tx, _)         ← setting_replaced tx default_config_key (config_json config) default
+    tx              ← model_config_remembered tx config harnesses models
+    ! (tx, config)
+
+chosen_config : Maybe Known × Maybe Known × Maybe Known × Maybe Json × EngineId × Model → Config
+    ✗ Failure
+  harnesses, models, default, rules, engine, model ↦
+      (resolved_config model (base {model = Some model.id}) (rules_from rules)).effective
+      where base = saved_config models engine model.id ▷ (
+                Some saved ↦ saved;
+                None       ↦ config_of
+                        (harness_value harnesses engine ▷ (
+                            Some value ↦ Some value;
+                            None       ↦ value_in default))
+                        engine
+                    ▷ (Some config ↦ config; None ↦ new_config engine))
+
+model_configured : Tx × Config × Model → Task (Tx × Config) ✗ DbError ⊎ Halt needs SQLite
+  tx, asked, model ⇒
+    (tx, rules)     ← setting_value tx customizations_key
+    (tx, harnesses) ← stored_setting tx harness_configs_key
+    (tx, models)    ← stored_setting tx model_configs_key
+    (tx, known)     ← granted tx (_ ↦ rules_from rules)
+    config          = (resolved_config model (asked {model = Some model.id}) known).effective
+    tx              ← model_config_remembered tx config harnesses models
+    ! (tx, config)
+
+model_group_opened : Tx × EngineId × Text × Bool → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, engine, group, is_open ⇒
+    (tx, known) ← stored_setting tx model_groups_key
+    ⇒ object_edited tx model_groups_key known (fields ↦
+        with_field fields (engine_name engine)
+            (with_member (object_or_new (at (Obj fields) (engine_name engine))) group
+                (Flag is_open)))
+
+object_or_new : Json → Json
+  value ↦ is_object value ▷ (True ↦ value; False ↦ Obj [])

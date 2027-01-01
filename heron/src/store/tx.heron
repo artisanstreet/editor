@@ -1,6 +1,6 @@
 gives Tx ⊎, Notes ⊎, Halt ⊎, Notice ⊎, Commit ⊎, StoreProblem ⊎, Attempt ⊎, transacted, observed,
-    asked, first_of, done, attempted, allowed, granted, halted, stopped, as_it_is, given_back,
-    next_seq, current_seq, time_of, emitted, noticed, last_change, settings_total,
+    asked, first_of, done, attempted, allowed, granted, halted, stopped, unless, as_it_is,
+    given_back, next_seq, current_seq, time_of, emitted, noticed, last_change, settings_total,
     with_settings_total, problem_failure
 
 use std/data/list (sorted_by)
@@ -148,6 +148,11 @@ allowed : Tx × (𝟙 → 𝟙 ✗ Failure) → Task Tx ✗ DbError ⊎ Halt nee
 granted : ∀ A. Tx × (𝟙 → A ✗ Failure) → Task (Tx × A) ✗ DbError ⊎ Halt needs SQLite
   tx, find ⇒
     chosen = find () ▷ (value ↦ given_back tx value; ✗ why ↦ halted tx why)
+    ⇒ chosen
+
+unless : Tx × Maybe Failure → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, problem ⇒
+    chosen = problem ▷ (None ↦ as_it_is tx; Some why ↦ stopped tx why)
     ⇒ chosen
 
 as_it_is : Tx → Task Tx ✗ DbError ⊎ Halt needs SQLite

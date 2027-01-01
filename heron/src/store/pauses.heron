@@ -1,0 +1,120 @@
+gives continue_requested, parked_row, unparked, unparked_saved, all_unparked, with_parked,
+    background_set, continue_dropped, continue_taken, unwoken_cleared, stop_noticed, paused_by,
+    continued_times, wakes_forgotten
+
+use std/data/list (take_while)
+use std/database/sqlite (Plan, checked_query)
+use sqlite (DbError, SQLite)
+use api/thread (Continuation, Run, RunStatus, Thread, continuation_name, continuation_named)
+use store/records (found_thread, latest_run, runs_in, thread_written)
+use store/rows (BodyRow, ReasonRow, ThreadRow)
+use store/tx (
+    Halt, Notice, Tx, as_it_is, asked, current_seq, done, first_of, given_back, granted, noticed)
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/continues/clear_unwoken.sql" as clear_unwoken
+use sqlite "store/sql/continues/forget_wakes.sql" as forget_wakes
+use sqlite "store/sql/continues/park.sql" as park
+use sqlite "store/sql/continues/parked_for.sql" as parked_for
+use sqlite "store/sql/continues/request.sql" as request
+use sqlite "store/sql/continues/take.sql" as take_reason
+use sqlite "store/sql/continues/unpark.sql" as unpark
+use sqlite "store/sql/runs/chain.sql" as newest_runs
+
+paused_by : Text → Maybe Continuation
+  "retry_when_overloaded"       ↦ Some Overloaded
+  "continue_after_usage_limit"  ↦ Some LimitReached
+  _                             ↦ None
+
+continue_requested : Tx × Text × Continuation → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, reason ⇒
+    (tx, seq) = current_seq tx
+    ⇒ done tx (request thread seq (continuation_name reason))
+
+parked_row : Tx × Text × Continuation × ℤ → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, reason, due ⇒
+    (tx, seq) = current_seq tx
+    ⇒ done tx (park thread seq (continuation_name reason) (Some due))
+
+wakes_forgotten : Tx → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx ⇒ ⇒ done tx forget_wakes
+
+unwoken_cleared : Tx × Text → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, thread ⇒ ⇒ done tx (clear_unwoken thread (continuation_name Background))
+
+unparked : Tx × Text → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, id ⇒
+    (tx, thread) ← found_thread tx id
+    ⇒ unparked_saved tx id thread
+
+unparked_saved : Tx × Text × Maybe Thread → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, id, thread ⇒
+    tx      ← done tx (unpark id)
+    (tx, _) ← with_parked tx thread None
+    ! tx
+
+all_unparked : Tx × Continuation → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, reason ⇒
+    (tx, rows) ← asked tx (parked_for (continuation_name reason))
+    ⇒ each_unparked tx rows
+
+each_unparked : Tx × List ThreadRow → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, []          ⇒ ! tx
+  tx, row ∷ rest  ⇒
+    tx ← unparked tx row.thread_id
+    ⇒ each_unparked tx rest
+
+with_parked : Tx × Maybe Thread × Maybe ℤ → Task (Tx × Maybe Thread) ✗ DbError ⊎ Halt needs SQLite
+  tx, None, _             ⇒ ! (tx, None)
+  tx, Some thread, until   when thread.parked_until = until ⇒ ! (tx, Some thread)
+  tx, Some thread, until  ⇒
+    (tx, saved) ← thread_written tx (thread {parked_until = until}) thread.activity_seq
+    ! (tx, Some saved)
+
+stop_noticed : Tx × Run → Tx
+  tx, run ↦ run.status = Running ∨ run.status = Cancelled ▷ (
+      True  ↦ tx;
+      False ↦ noticed tx (Stopped run.thread_id run.id))
+
+background_set : Tx × Text × Bool → Task (Tx × Maybe Thread) ✗ DbError ⊎ Halt needs SQLite
+  tx, id, is_running ⇒
+    (tx, found) ← found_thread tx id
+    chosen      = found ▷ (
+        None        ↦ given_back tx None;
+        Some thread ↦ thread.has_background_work = is_running ▷ (
+            True  ↦ given_back tx (Some thread);
+            False ↦ background_changed tx thread is_running))
+    ⇒ chosen
+
+background_changed : Tx × Thread × Bool → Task (Tx × Maybe Thread) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, is_running ⇒
+    (tx, saved) ← thread_written tx (thread {has_background_work = is_running}) thread.activity_seq
+    chosen      = is_running ▷ (True ↦ as_it_is tx; False ↦ last_stop_noticed tx thread.id)
+    tx          ← chosen
+    ! (tx, Some saved)
+
+last_stop_noticed : Tx × Text → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, thread ⇒
+    (tx, found) ← latest_run tx thread
+    ! found ▷ (Some run ↦ stop_noticed tx run; None ↦ tx)
+
+continue_dropped : Tx × Text → Task (Tx × Maybe Continuation) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread ⇒
+    (tx, found) ← first_of tx (take_reason thread)
+    ! (tx, found ▷ (Some row ↦ continuation_named row.reason; None ↦ None))
+
+continue_taken : Tx × Text → Task (Tx × (Maybe Continuation × Maybe Thread)) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, id ⇒
+    (tx, reason) ← continue_dropped tx id
+    (tx, found)  ← found_thread tx id
+    (tx, thread) ← with_parked tx found None
+    ! (tx, (reason, thread))
+
+continued_times : Tx × Text × Continuation × ℤ → Task (Tx × ℤ) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, reason, limit ⇒
+    (tx, rows) ← asked tx (newest_runs thread limit)
+    (tx, runs) ← granted tx (_ ↦ runs_in rows)
+    ! (tx, #(take_while runs (run ↦ run.continuation = Some reason)))
