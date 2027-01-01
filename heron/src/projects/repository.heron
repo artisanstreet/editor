@@ -1,0 +1,85 @@
+gives Repository ⊎, Consulting, repository_at, remote_of, repository_json
+
+use std/data/list (find_first, first)
+use std/format/json (Json)
+use std/system/path (file_name)
+use std/system/process (Stream, command)
+use std/text/text (lines, starts_with, trim, without_start)
+use engine/probe (Probing, ran)
+use fleet/door (Fleet)
+use projects/remote (host_kind, web_url)
+use wire
+
+ports Consulting = Probing, read_bytes
+
+Repository = Repository {
+    branch : Maybe Text,
+    host : Maybe Text,
+    web_url : Maybe Text,
+    worktree : Maybe Text}
+
+patience = 3000
+
+most_output = 64 * 1024
+
+most_head = 64 * 1024
+
+repository_json : Repository → Json
+  repository ↦
+      encoded repository shape (_ ↦ plain_style {kept = ["branch", "host", "web_url", "worktree"]})
+
+git : Fleet × Text × List Text → Task (Maybe Text) needs Consulting
+  fleet, folder, words ⇒
+    done ← ran
+            ((command (["git", "-C", folder] ⧺ words)) {
+                environment = Some
+                    (keep fleet.shop.inherited (name, _ ↦ name ≠ "GIT_TERMINAL_PROMPT")
+                        ⧺ [("GIT_TERMINAL_PROMPT", "0")]),
+                input = Nowhere,
+                output = Piped,
+                errors = Nowhere})
+            patience most_output
+        ▷ (ran ↦ Some ran; ✗ _ ↦ None)
+    ! done ▷ (
+        Some ran ↦ ran.is_ok ▷ (True ↦ Some (trim ran.output); False ↦ None);
+        None     ↦ None)
+
+remote_of : Fleet × Text → Task (Maybe Text) needs Consulting
+  fleet, folder ⇒
+    found ← git fleet folder ["remote"]
+    names = found ▷ (Some words ↦ keep (lines words) (name ↦ name ≠ ""); None ↦ [])
+    name  = find_first names (name ↦ name = "origin") ▷ (Some name ↦ Some name; None ↦ first names)
+    ⇒ name ▷ (Some name ↦ git fleet folder ["remote", "get-url", "--", name]; None ↦ answer None)
+
+repository_at : Fleet × Text → Task (Maybe Repository) needs Consulting
+  fleet, folder ⇒
+    found ← git fleet folder [
+        "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", "--show-toplevel"]
+    ⇒ found ▷ (Some words ↦ described fleet folder (lines words); None ↦ answer None)
+
+described : Fleet × Text × List Text → Task (Maybe Repository) needs Consulting
+  fleet, folder, [git_folder, shared, top] ⇒
+    branch ← head_branch (git_folder ⧺ "/HEAD")
+    remote ← remote_of fleet folder
+    url    = remote ▷ (Some address ↦ web_url address; None ↦ None)
+    ! Some (Repository {
+        branch,
+        host = url ▷ (Some page ↦ Some (host_kind page); None ↦ None),
+        web_url = url,
+        worktree = git_folder = shared ▷ (True ↦ None; False ↦ Some (file_name top))})
+  _, _, _ ⇒ ! None
+
+head_branch : Text → Task (Maybe Text) needs read_bytes
+  path ⇒
+    content ← path @ read_bytes ▷ (content ↦ Some content; ✗ _ ↦ None)
+    ! content ▷ (Some content ↦ branch_in content; None ↦ None)
+
+branch_in : Array Byte → Maybe Text
+  content ↦ #content > most_head ▷ (
+      True  ↦ None;
+      False ↦ text_of_bytes content ▷ (
+          Some words ↦ without_start (trim words) "ref: refs/heads/" ▷ (
+              Some ""   ↦ None;
+              Some name ↦ Some name;
+              None      ↦ None);
+          None       ↦ None))

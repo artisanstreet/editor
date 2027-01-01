@@ -1,0 +1,133 @@
+gives web_url, host_kind, Source ⊎, avatar_source
+
+use std/data/list (every, last)
+use std/text/text (
+    characters, drop, ends_with, holds, lower, replace, split, split_once, starts_with, trim,
+    without_end, without_start)
+
+Source = Source {page : Text, fields : List (List Text)}
+
+schemes = ["https://", "http://", "ssh://", "git://"]
+
+web_url : Text → Maybe Text
+  given_remote ↦ placed (trim given_remote) ▷ (
+      Some (host, path) ↦ tidy path ▷ (name ↦ host = "" ∨ name = "" ▷ (
+          True  ↦ None;
+          False ↦ Some ("https://" ⧺ lower host ⧺ "/" ⧺ name)));
+      None              ↦ None)
+
+tidy : Text → Text
+  path ↦ without_end bare ".git" ▷ (Some name ↦ name; None ↦ bare)
+      where bare = without_slashes path
+
+without_slashes : Text → Text
+  path ↦ join (keep_edges (split path "/")) "/"
+
+keep_edges : List Text → List Text
+  parts ↦ reverse (without_blanks (reverse (without_blanks parts)))
+
+without_blanks : List Text → List Text
+  "" ∷ rest  ↦ without_blanks rest
+  parts      ↦ parts
+
+placed : Text → Maybe (Text × Text)
+  remote ↦ schemed remote schemes ▷ (
+      Some rest ↦ split_once rest "/" ▷ (
+          Some (authority, path) ↦ Some (host_in authority (starts_with remote "ssh://"), path);
+          None                   ↦ None);
+      None      ↦ holds remote "://" ∨ starts_with remote "/" ▷ (
+          True  ↦ None;
+          False ↦ split_once remote ":" ▷ (
+              Some (authority, path) ↦ #(bytes authority) = 1 ▷ (
+                  True  ↦ None;
+                  False ↦ Some (host_in authority False, path));
+              None                   ↦ None)))
+
+schemed : Text × List Text → Maybe Text
+  _, []                   ↦ None
+  remote, scheme ∷ later  ↦ without_start remote scheme ▷ (
+      Some rest ↦ Some rest;
+      None      ↦ schemed remote later)
+
+host_in : Text × Bool → Text
+  authority, drops_port ↦ drops_port ▷ (
+      True  ↦ split_once host ":" ▷ (Some (name, _) ↦ name; None ↦ host);
+      False ↦ host)
+      where host = last (split authority "@") ▷ (Some name ↦ name; None ↦ authority)
+
+test web_url from "crates/forge-http/tests/repository/unit.rs"
+  "git@github.com:artisanstreet/editor.git"       ↦ Some "https://github.com/artisanstreet/editor"
+  "https://github.com/owner/shooter"              ↦ Some "https://github.com/owner/shooter"
+  "ssh://git@gitlab.com:2222/group/sub/repo.git"  ↦ Some "https://gitlab.com/group/sub/repo"
+  "git@GitHub.COM:ProjectOwner/Repo.git"          ↦ Some "https://github.com/ProjectOwner/Repo"
+  "https://GitLab.com/Group/Project.git"          ↦ Some "https://gitlab.com/Group/Project"
+  "/srv/git/repo.git"                             ↦ None
+  "C:\\repos\\thing"                              ↦ None
+
+host_of : Text → Text
+  url ↦ split (without_start url "https://" ▷ (Some rest ↦ rest; None ↦ url)) "/" ▷ (
+      host ∷ _ ↦ host;
+      []       ↦ "")
+
+host_kind : Text → Text
+  url ↦ kind_of (host_of url)
+
+kind_of : Text → Text
+  host  ↦ "github"      when is_under host "github.com"
+  host  ↦ "gitlab"      when is_under host "gitlab.com" ∨ starts_with host "gitlab."
+  host  ↦ "bitbucket"   when is_under host "bitbucket.org"
+  host  ↦ "codeberg"    when is_under host "codeberg.org"
+  host  ↦ "sourcehut"   when is_under host "sr.ht"
+  host  ↦ "azure"       when is_under host "dev.azure.com" ∨ is_under host "visualstudio.com"
+  host  ↦ "gitea"       when holds host "gitea"
+  _     ↦ "other"
+
+is_under : Text × Text → Bool
+  host, domain ↦ host = domain ∨ ends_with host ("." ⧺ domain)
+
+test host_kind from "crates/forge-http/tests/repository/unit.rs"
+  "https://github.com/o/r"       ↦ "github"
+  "https://git.example.com/o/r"  ↦ "other"
+  "https://gitlab.acme.org/o/r"  ↦ "gitlab"
+
+avatar_source : Text → Maybe Source
+  url ↦ (host_of url, path_of url) ▷ (
+      ("github.com", path)   ↦ owner_source (owner_of path);
+      ("gitlab.com", path)   ↦ Some
+          (Source {
+              page = "https://gitlab.com/api/v4/projects/" ⧺ replace path "/" "%2F",
+              fields = [["avatar_url"], ["namespace", "avatar_url"], ["owner", "avatar_url"]]});
+      ("codeberg.org", path) ↦ Some
+          (Source {
+              page = "https://codeberg.org/api/v1/repos/" ⧺ path,
+              fields = [["avatar_url"], ["owner", "avatar_url"]]});
+      _                      ↦ None)
+
+path_of : Text → Text
+  url ↦ drop url (scalars "https://" + scalars (host_of url) + 1)
+
+owner_of : Text → Text
+  path ↦ split path "/" ▷ (owner ∷ _ ↦ owner; [] ↦ path)
+
+owner_source : Text → Maybe Source
+  owner ↦ is_owner owner ▷ (
+      True  ↦
+          Some (Source {page = "https://api.github.com/users/" ⧺ owner, fields = [["avatar_url"]]});
+      False ↦ None)
+
+owner_char = 'a'‥'z' ∪ 'A'‥'Z' ∪ '0'‥'9' ∪ "-_."
+
+is_owner : Text → Bool
+  owner ↦
+      owner ≠ "" ∧ owner ≠ "." ∧ owner ≠ ".." ∧ every (characters owner) (one ↦ one ∈ owner_char)
+
+page_asked : Text → Maybe Text
+  url ↦ avatar_source url ▷ (Some source ↦ Some source.page; None ↦ None)
+
+test page_asked from "crates/forge-http/src/repository.rs"
+  "https://github.com/user-name_1.2/r"  ↦ Some "https://api.github.com/users/user-name_1.2"
+  "https://github.com/../r"             ↦ None
+  "https://github.com/a?q=1/r"          ↦ None
+  "https://gitlab.com/g/s/r"            ↦ Some "https://gitlab.com/api/v4/projects/g%2Fs%2Fr"
+  "https://codeberg.org/o/r"            ↦ Some "https://codeberg.org/api/v1/repos/o/r"
+  "https://git.example.com/o/r"         ↦ None
