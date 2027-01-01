@@ -30,7 +30,7 @@ use service/releases (Checking, releases_watched)
 use service/opening (Forge, Role, Setting, Starting, asked_to_leave, service_closed, service_opened)
 use store/recall/building (index_version)
 use store/schema/migrating (newest_version)
-use trouble (warned)
+use trouble (informed, warned)
 use version (forge_version)
 
 valued : Text → Option
@@ -137,7 +137,8 @@ after_a_crash : Wanted × Places × Text → Task 𝟙 ✗ Text needs Serving
     watched = whole number ▷ (✗ _ ✗ "`" ⧺ number ⧺ "` is not a process ID")
     log     ← log_opened (destination_of wanted)
     ended   ← (recovered (options_of wanted) (Keeping {data = places.data, number = watched})
-            given warned = (why ↦ logged log Warning why))
+            given warned = (why ↦ logged log Warning why) given informed =
+            (what ↦ logged log Info what))
         ▷ (_ ↦ None; ✗ why ↦ Some why)
     ← ended ▷ (Some why ↦ logged log Trouble ("restart Forge: " ⧺ why); None ↦ answer ())
     ← log_closed log
@@ -151,7 +152,7 @@ watched_over : Wanted × Platform × Places × List (Text × Text) → Task 𝟙
     ← each_told log guarded.outcomes
     ended       ← (played wanted platform places variables destination log guarded.engines
             given shelter = (() ↦ answer (shelter_on platform guarded.engines)) given warned =
-            (why ↦ logged log Warning why))
+            (why ↦ logged log Warning why) given informed = (what ↦ logged log Info what))
         ▷ (_ ↦ None; ✗ why ↦ Some why)
     ← ended ▷ (Some why ↦ logged log Trouble ("Forge stopped: " ⧺ why); None ↦ answer ())
     ← log_closed log
@@ -267,7 +268,7 @@ pipe_closed : Pipe → Task 𝟙 needs close_pipe
 kept_serving : Scene × Forge × Maybe Keeping → Task 𝟙 ✗ Text needs Serving
   scene, forge, kept ⇒
     ← logged scene.log Info
-        ("Forge is serving on " ⧺ (forge.place ▷ (Some place ↦ place_text place; None ↦ "?")))
+        ("Forge is serving address=" ⧺ (forge.place ▷ (Some place ↦ place_text place; None ↦ "?")))
     stop    ← start (stop_asked ())
     leaving ← start (asked_to_leave forge)
     filed   ← start (kept ▷ (Some kept ↦ asked_by_file kept; None ↦ never ()))

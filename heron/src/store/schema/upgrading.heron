@@ -12,7 +12,7 @@ use store/rows (VersionRow)
 use store/schema/migrating (Step, migration, newest_version, stepped)
 use store/schema/placing (Disk, Room)
 use store/tx (Halt, StoreProblem, Tx, carried_out, problem_failure, ran)
-use trouble (reason, warned)
+use trouble (informed, reason)
 use "store/sql/pragma/tables.sql" as tables
 
 ports Upgrades = Copying, environment
@@ -41,9 +41,10 @@ each_step : Tx × Room × List Step → Task Tx ✗ DbError ⊎ Halt needs SQLit
     tx ← stepped tx room step
     ⇒ each_step tx room rest
 
-step_told : ℤ → Task 𝟙 needs warned
+step_told : ℤ → Task 𝟙 needs informed
   next ⇒
-    ⇒ "upgrading the database to schema " ⧺ decimal next ⧺ " of " ⧺ decimal newest_version @ warned
+    ⇒ "upgrading the database to schema " ⧺ decimal next ⧺ " of " ⧺ decimal newest_version
+        @ informed
 
 each_upgraded : SharedDb × Text × Bool × ℤ × ℤ → Task 𝟙 ✗ Text needs Upgrades
   _, _, _, _, next   when next > newest_version ⇒ ! ()

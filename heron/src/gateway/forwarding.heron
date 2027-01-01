@@ -41,19 +41,19 @@ emptied_within : Crowd × ℤ → Task Bool
     _   ← now ▷ (True ↦ answer []; False ↦ letters_within crowd.bell time)
     ⇒ is_empty crowd
 
-passed_through : Registry × Crowd × Connection × Mailbox 𝟙 → Task 𝟙 needs Forwarding
-  registry, crowd, guest, wake ⇒
+passed_through : Registry × Text × Crowd × Connection × Mailbox 𝟙 → Task 𝟙 needs Forwarding
+  registry, gateway, crowd, guest, wake ⇒
     _     ← Came @ crowd.service
     run   ← start (forwarded registry guest)
     why   ← wait run ▷ (✗ Fault why ↦ Some why)
-    ← why ▷ (Some why ↦ missed why wake; None ↦ answer ())
+    ← why ▷ (Some why ↦ missed gateway why wake; None ↦ answer ())
     ← guest @ close
     count ← Went @ crowd.service
     ⇒ count = 0 ▷ (True ↦ post crowd.bell (); False ↦ answer ())
 
-missed : Text × Mailbox 𝟙 → Task 𝟙 needs warned
-  why, wake ⇒
-    ← "a connection to the gateway failed: " ⧺ why @ warned
+missed : Text × Text × Mailbox 𝟙 → Task 𝟙 needs warned
+  gateway, why, wake ⇒
+    ← "a connection to the gateway " ⧺ gateway ⧺ " failed: " ⧺ why @ warned
     ⇒ post wake ()
 
 Reached = Reached Connection ⊎ Missed Text
@@ -80,7 +80,8 @@ reached : Registry → Task Connection ✗ Text needs Forwarding
         place_from member.address ▷ (✗ _ ✗ "generation " ⧺ member.id ⧺ " has no usable address")
     ⇒ (place, connect_within_ms)
         @ connect_to
-        ▷ (✗ why ✗ "connect to the backend at " ⧺ member.address ⧺ ": " ⧺ net_reason why)
+        ▷ (✗ why ✗
+            "connect to generation " ⧺ member.id ⧺ " at " ⧺ member.address ⧺ ": " ⧺ net_reason why)
 
 joined_up : Connection × Place × Connection → Task (Maybe Text) needs Forwarding
   guest, from, line ⇒

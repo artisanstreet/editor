@@ -1,4 +1,4 @@
-gives warned, reason, net_reason, pack_reason
+gives warned, informed, reason, net_reason, pack_reason
 
 use std/compress/output
 
@@ -7,6 +7,9 @@ use places/path (native)
 
 port warned : Text → 𝟙 needs report
   why ⇒ ⇒ why ⧺ "\n" @ report
+
+port informed : Text → 𝟙 needs report
+  what ⇒ ⇒ what ⧺ "\n" @ report
 
 reason : FileError → Text
   why ↦ without_code (explained (at_home why))
