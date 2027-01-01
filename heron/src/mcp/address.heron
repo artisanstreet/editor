@@ -1,0 +1,138 @@
+gives SafeUrl, safe_url, safe_text, shown, shown_text, parsed, is_loopback_url, is_secure,
+    is_allowed, is_public, same_origin, origin_text, path_of, url_in
+
+use std/data/list (any)
+use std/encoding/hex (to_hex)
+use std/hash/sha256 (digest)
+use std/protocol/ip (Address, address_from, is_inside, is_loopback, network_from, unmapped)
+use std/protocol/url (Url, origin_of, url_from, url_text, usual_port, without_dots)
+use std/text/text (ends_with, lower, without_end, without_start)
+
+SafeUrl = SafeUrl Url
+
+parsed : Text → Url ✗ Text
+  words ↦ url_from words ▷ (url ↦ normal url words; ✗ _ ✗ shown_raw words ⧺ " isn't a URL")
+
+normal : Url × Text → Url ✗ Text
+  url, words ↦ url.host ▷ (
+      Some host ↦ host = "" ▷ (
+          True  ✗ shown_raw words ⧺ " isn't a URL";
+          False ↦ url {
+              host = Some (lower host),
+              port = url.port = usual_port url.scheme ▷ (True ↦ None; False ↦ url.port),
+              path = url.path ▷ ("" ↦ "/"; path ↦ without_dots path)});
+      None      ✗ shown_raw words ⧺ " isn't a URL")
+
+mark_of : Text → Text
+  words ↦ "(#" ⧺ to_hex (part (digest (bytes words)) 0 4) ⧺ ")"
+
+shown_raw : Text → Text
+  words ↦ "a URL " ⧺ mark_of words
+
+shown : Url → Text
+  url ↦ origin_text url ⧺ " " ⧺ mark_of (url_text url)
+
+shown_text : Text → Text
+  words ↦ parsed words ▷ (url ↦ shown url; ✗ _ ↦ shown_raw words)
+
+origin_text : Url → Text
+  url ↦ url.scheme ⧺ "://" ⧺ (url.host ▷ (Some host ↦ host; None ↦ ""))
+      ⧺ (url.port ▷ (Some port ↦ ":" ⧺ decimal port; None ↦ ""))
+
+same_origin : Url × Url → Bool
+  a, b ↦ origin_of a = origin_of b
+
+url_in : SafeUrl → Url
+  SafeUrl url ↦ url
+
+safe_text : SafeUrl → Text
+  SafeUrl url ↦ url_text url
+
+path_of : Url → Text
+  url ↦ without_slashes url.path
+
+without_slashes : Text → Text
+  shrinks path ↦ #(bytes path)
+  path  ↦ without_end path "/" ▷ (
+      Some rest ↦ without_slashes rest when #(bytes rest) < #(bytes path);
+      _         ↦ path)
+
+address_in : Url → Maybe Address
+  url ↦ url.host ▷ (
+      Some host ↦ address_from (bare host) ▷ (address ↦ Some address; ✗ _ ↦ None);
+      None      ↦ None)
+
+bare : Text → Text
+  host ↦ without_start host "[" ▷ (
+      Some rest ↦ without_end rest "]" ▷ (Some inside ↦ inside; None ↦ rest);
+      None      ↦ host)
+
+is_loopback_url : Url → Bool
+  url ↦ address_in url ▷ (
+      Some address ↦ is_loopback address;
+      None         ↦ url.host ▷ (
+          Some host ↦ host = "localhost" ∨ ends_with host ".localhost";
+          None      ↦ False))
+
+is_secure : Url → Bool
+  url ↦ url.scheme = "https" ∨ url.scheme = "http" ∧ is_loopback_url url
+
+closed_networks = [
+    "0.0.0.0/32", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12",
+    "192.0.2.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24",
+    "224.0.0.0/4", "255.255.255.255/32", "::/128", "::1/128", "fc00::/7", "fe80::/10", "ff00::/8"]
+
+is_public : Address → Bool
+  address ↦ ¬ any closed_networks (row ↦ lies_in (unmapped address) row)
+
+lies_in : Address × Text → Bool
+  address, row ↦ network_from row ▷ (network ↦ is_inside address network; ✗ _ ↦ True)
+
+is_allowed : Url × Bool → Bool
+  url, allows_loopback ↦ is_secure url ∧ (allows_loopback ∨ leads_outside url)
+
+leads_outside : Url → Bool
+  url ↦ url.scheme = "https"
+      ∧ ¬ is_loopback_url url
+      ∧ (address_in url ▷ (Some address ↦ is_public address; None ↦ True))
+
+safe_url : Text × Bool → SafeUrl ✗ Text
+  words, allows_loopback ↦ checked (parsed words) allows_loopback
+
+checked : Url × Bool → SafeUrl ✗ Text
+  url, allows_loopback ↦ is_secure url ▷ (
+      False ✗ shown url ⧺ " isn't HTTPS";
+      True  ↦ is_allowed url allows_loopback ▷ (
+          True  ↦ SafeUrl url;
+          False ✗ shown url ⧺ " points to a local or private network address"))
+
+reaches : Text → Bool
+  words ↦ safe_url words False ▷ (_ ↦ True; ✗ _ ↦ False)
+
+test reaches from "crates/forge-engines/tests/mcp_oauth/flows.rs"
+  "https://mcp.example.com/mcp"               ↦ True
+  "https://8.8.8.8/mcp"                       ↦ True
+  "http://mcp.example.com/mcp"                ↦ False
+  "http://127.0.0.1:8080/meta"                ↦ False
+  "http://localhost:8080/meta"                ↦ False
+  "https://localhost/meta"                    ↦ False
+  "https://app.localhost/meta"                ↦ False
+  "https://127.0.0.1/meta"                    ↦ False
+  "https://169.254.169.254/latest/meta-data"  ↦ False
+  "https://10.0.0.1/meta"                     ↦ False
+  "https://172.31.0.1/meta"                   ↦ False
+  "https://172.32.0.1/meta"                   ↦ True
+  "https://100.100.0.1/meta"                  ↦ False
+  "https://[::1]/meta"                        ↦ False
+  "https://[::ffff:10.0.0.1]/meta"            ↦ False
+  "https://[fd00::1]/meta"                    ↦ False
+  "https://[2606:4700::1111]/meta"            ↦ True
+  "ftp://mcp.example.com/"                    ↦ False
+
+normal_text : Text → Text ✗ Text
+  words ↦ url_text (parsed words)
+
+test normal_text from "the url crate"
+  "HTTPS://Auth.Example.com"             ↦ "https://auth.example.com/"
+  "https://auth.example.com:443/a/../b"  ↦ "https://auth.example.com/b"
+  "https://auth.example.com:8443?x=1"    ↦ "https://auth.example.com:8443/?x=1"

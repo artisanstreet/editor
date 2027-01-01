@@ -1,0 +1,343 @@
+gives Discovery ⊎, Enrollment ⊎, Probe ⊎, CallbackIssuer ⊎, probed, discovered, built,
+    checked_callback, discovery_json, discovery_in, is_local, AuthorizationServer ⊎, server_in
+
+use std/data/list (any, try_map)
+use std/format/json (Json, json_text, member)
+use std/protocol/http (Client, HttpWrong, answer_head, ask_stream, close_answer, header)
+use std/protocol/url (Url, url_text)
+use std/text/text (
+    characters, from_characters, lower, split, split_once, starts_with, without_end, without_start)
+use api/fields
+use json as json (text_at)
+use mcp/address
+use mcp/calling
+use text/spacing (is_space, trimmed, trimmed_start)
+
+Enrollment = Registration SafeUrl ⊎ ClientDocument ⊎ Unsupported
+
+Discovery = Discovery {
+    issuer : SafeUrl,
+    resource : SafeUrl,
+    authorization : SafeUrl,
+    token : SafeUrl,
+    enrollment : Enrollment,
+    names_issuer : Bool,
+    scope : Maybe Text}
+
+Probe = Open ⊎ SignIn Discovery ⊎ NeedsToken
+
+CallbackIssuer = Unreported ⊎ Absent ⊎ Named Text
+
+Resource = Resource {resource : Maybe Text, servers : List Text, scopes : Maybe (List Text)}
+
+AuthorizationServer = AuthorizationServer {
+    issuer : Text,
+    authorization : Text,
+    token : Text,
+    registration : Maybe Text,
+    methods : Maybe (List Text),
+    takes_documents : Bool,
+    names_issuer : Bool}
+
+is_local : SafeUrl → Bool
+  url ↦ is_loopback_url (url_in url)
+
+probed : Text × Text × List (Text × Text) × Text → Task Probe ✗ Text needs Calling
+  server, address, headers, version ⇒
+    url                 =
+        parsed address ▷ (✗ why ✗ "MCP server " ⧺ server ⧺ "'s address isn't usable: " ⧺ why)
+    (status, challenge) ← hello url url headers version most_redirects
+        ▷ (✗ HttpWrong _ why ✗ "couldn't reach MCP server " ⧺ server ⧺ ": " ⧺ why)
+    ⇒ status ▷ (
+        status ↦ answer Open when status ∈ 200‥299;
+        401    ↦ challenged server url challenge;
+        _      ↦ unavailable server status)
+
+unavailable : Text × ℤ → Task Probe ✗ Text
+  server, status ⇒ ✗ "MCP server " ⧺ server ⧺ " answered HTTP " ⧺ decimal status
+      ⧺ ", so it can't be told whether it needs a sign-in"
+
+hello : Url × Url × List (Text × Text) × Text × ℕ → Task (ℤ × Text) ✗ HttpWrong needs Calling
+  begun, url, headers, version, left ⇒
+    answering        ← ask_stream (policy_for (is_loopback_url begun)) "POST" (url_text url)
+        ([
+                ("user-agent", "artisan-forge"),
+                ("content-type", "application/json"),
+                ("accept", "application/json, text/event-stream")] ⧺ headers)
+        (bytes (json_text (greeting version)))
+    (status, fields) = answer_head answering
+    ← close_answer answering
+    ⇒ next_place begun url status fields ▷ (
+        Some place ↦ hello begun place headers version (left - 1) when left > 0;
+        _          ↦ answer (status, join (challenges fields) ", "))
+
+next_place : Url × Url × ℤ × List (Text × Text) → Maybe Url
+  begun, url, status, fields ↦ status = 307 ∨ status = 308 ▷ (
+      True  ↦ place_after url fields ▷ (
+          Some place ↦ Some place
+              when same_origin begun place ∧ is_allowed place (is_loopback_url begun);
+          _          ↦ None);
+      False ↦ None)
+
+challenges : List (Text × Text) → List Text
+  fields ↦ map (keep fields (name, _ ↦ lower name = "www-authenticate")) (_, value ↦ value)
+
+greeting : Text → Json
+  version ↦ object [
+      words "jsonrpc" "2.0",
+      count "id" 0,
+      words "method" "initialize",
+      [(
+          "params",
+          object [
+              words "protocolVersion" "2025-06-18",
+              [("capabilities", Obj [])],
+              [("clientInfo", object [words "name" "artisan", words "version" version])]])]]
+
+challenged : Text × Url × Text → Task Probe ✗ Text needs Calling
+  server, url, challenge ⇒
+    found ← discovered server url challenge
+    ! found ▷ (Some discovery ↦ SignIn discovery; None ↦ NeedsToken)
+
+endpoint : Text × Text × Text × Bool → SafeUrl ✗ Text
+  server, field, address, allows_loopback ↦ safe_url address allows_loopback
+      ▷ (✗ why ✗ "MCP server " ⧺ server ⧺ "'s metadata names an unusable " ⧺ field ⧺ ": " ⧺ why)
+
+discovered : Text × Url × Text → Task (Maybe Discovery) ✗ Text needs Calling
+  server, url, challenge ⇒
+    allows   = is_loopback_url url
+    own      = safe_url (url_text url) allows
+        ▷ (✗ why ✗ "MCP server " ⧺ server
+            ⧺ " isn't served over HTTPS, so Artisan won't sign in to it: " ⧺ why)
+    places   = resource_places server url challenge allows
+    known    ← first_document server places allows resource_in
+    resource = (known ▷ (Some row ↦ row.resource; None ↦ None)) ▷ (
+        Some address ↦ endpoint server "resource" address allows;
+        None         ↦ own)
+    issuer   = (known ▷ (Some row ↦ row.servers; None ↦ [])) ▷ (
+        address ∷ _ ↦ endpoint server "authorization_servers" address allows;
+        []          ↦ endpoint server "issuer" (origin_text url) allows)
+    scopes   = known ▷ (
+        Some row ↦ row.scopes ▷ (Some names ↦ Some (join names " "); None ↦ None);
+        None     ↦ None)
+    _        = covering server (url_in resource) url
+    found    ← first_document server (issuer_places server issuer allows) allows server_in
+    ! found ▷ (
+        Some metadata ↦ Some (built server issuer resource metadata challenge scopes allows);
+        None          ↦ None)
+
+resource_places : Text × Url × Text × Bool → List SafeUrl ✗ Text
+  server, url, challenge, allows ↦ try_map (named ⧺ nested ⧺ [known]) (address ↦
+      endpoint server "resource_metadata" address allows)
+      where known  = origin_text url ⧺ "/.well-known/oauth-protected-resource",
+            named  = param challenge "resource_metadata" ▷ (Some address ↦ [address]; None ↦ []),
+            nested = path_of url ▷ ("" ↦ []; path ↦ [known ⧺ path])
+
+issuer_places : Text × SafeUrl × Bool → List SafeUrl ✗ Text
+  server, issuer, allows ↦ try_map
+      (path_of url ▷ (
+          ""   ↦ [
+              origin ⧺ "/.well-known/oauth-authorization-server",
+              origin ⧺ "/.well-known/openid-configuration"];
+          path ↦ [
+              origin ⧺ "/.well-known/oauth-authorization-server" ⧺ path,
+              origin ⧺ "/.well-known/openid-configuration" ⧺ path,
+              origin ⧺ path ⧺ "/.well-known/openid-configuration"]))
+      (address ↦ endpoint server "issuer" address allows)
+      where url    = url_in issuer,
+            origin = origin_text url
+
+covering : Text × Url × Url → 𝟙 ✗ Text
+  server, resource, url ↦ covers resource url ▷ (
+      True  ↦ ();
+      False ✗
+          "MCP server " ⧺ server ⧺ "'s metadata is for " ⧺ shown resource ⧺ ", not " ⧺ shown url)
+
+covers : Url × Url → Bool
+  resource, url ↦ same_origin resource url
+      ∧ (without_start (path_of url) (path_of resource) ▷ (
+          Some rest ↦ rest = "" ∨ starts_with rest "/";
+          None      ↦ False))
+
+first_document : ∀ A. Text × List SafeUrl × Bool × (Json → Maybe A) → Task (Maybe A) ✗ Text
+    needs Calling
+  _, [], _, _                            ⇒ ! None
+  server, place ∷ rest, allows, decoded  ⇒
+    reply ← fetched (url_in place) allows ▷ (✗ why ✗ unfetched server why)
+    found = reply.status ≥ 500 ▷ (
+        True  ✗ unfetched server
+            (Status {at = reply.at, status = reply.status, refusal = refusal_of reply.content});
+        False ↦ succeeded reply ▷ (value ↦ decoded value; ✗ _ ↦ None))
+    ⇒ found ▷ (Some _ ↦ answer found; None ↦ first_document server rest allows decoded)
+
+unfetched : Text × Trouble → Text
+  server, why ↦ "fetching MCP server " ⧺ server ⧺ "'s sign-in metadata: " ⧺ told why
+
+known_text : Json × Text → Maybe Text ✗ 𝟙
+  value, name ↦ member value name ▷ (
+      None               ↦ None;
+      Some Null          ↦ None;
+      Some (Str content) ↦ Some content;
+      Some _             ✗ ())
+
+needed_text : Json × Text → Text ✗ 𝟙
+  value, name ↦ member value name ▷ (Some (Str content) ↦ content; _ ✗ ())
+
+texts_in : Json → List Text ✗ 𝟙
+  Arr items  ↦ try_map items (item ↦ item ▷ (Str content ↦ content; _ ✗ ()))
+  _          ✗ ()
+
+known_texts : Json × Text → Maybe (List Text) ✗ 𝟙
+  value, name ↦ member value name ▷ (
+      None      ↦ None;
+      Some Null ↦ None;
+      Some held ↦ Some (texts_in held))
+
+flag_in : Json × Text → Bool ✗ 𝟙
+  value, name ↦ member value name ▷ (None ↦ False; Some (Flag state) ↦ state; Some _ ✗ ())
+
+resource_in : Json → Maybe Resource
+  value ↦ read_resource value ▷ (found ↦ Some found; ✗ _ ↦ None)
+
+read_resource : Json → Resource ✗ 𝟙
+  value ↦ Resource {
+      resource = known_text value "resource",
+      servers = member value "authorization_servers" ▷ (None ↦ []; Some held ↦ texts_in held),
+      scopes = known_texts value "scopes_supported"}
+
+server_in : Json → Maybe AuthorizationServer
+  value ↦ read_server value ▷ (found ↦ Some found; ✗ _ ↦ None)
+
+read_server : Json → AuthorizationServer ✗ 𝟙
+  value ↦ AuthorizationServer {
+      issuer = needed_text value "issuer",
+      authorization = needed_text value "authorization_endpoint",
+      token = needed_text value "token_endpoint",
+      registration = known_text value "registration_endpoint",
+      methods = known_texts value "code_challenge_methods_supported",
+      takes_documents = flag_in value "client_id_metadata_document_supported",
+      names_issuer = flag_in value "authorization_response_iss_parameter_supported"}
+
+same_issuer : Text × SafeUrl → Bool
+  claimed, issuer ↦ bare claimed = bare (safe_text issuer)
+
+bare : Text → Text
+  shrinks address ↦ #(bytes address)
+  address  ↦ without_end address "/" ▷ (
+      Some rest ↦ bare rest when #(bytes rest) < #(bytes address);
+      _         ↦ address)
+
+authority : Text × SafeUrl → Text
+  server, issuer ↦ "authorization server " ⧺ shown (url_in issuer) ⧺ " for MCP server " ⧺ server
+
+built : Text × SafeUrl × SafeUrl × AuthorizationServer × Text × Maybe Text × Bool → Discovery ✗ Text
+  server, issuer, resource, metadata, challenge, scopes, allows ↦
+      agreed server issuer metadata ▷ (_ ↦ Discovery {
+          issuer,
+          resource,
+          authorization = endpoint server "authorization_endpoint" metadata.authorization allows,
+          token = own_endpoint server issuer "token_endpoint" allows metadata.token,
+          enrollment = metadata.registration ▷ (
+              Some address ↦
+                  Registration (own_endpoint server issuer "registration_endpoint" allows address);
+              None         ↦ metadata.takes_documents ▷ (
+                  True  ↦ ClientDocument;
+                  False ↦ Unsupported)),
+          names_issuer = metadata.names_issuer,
+          scope = (param challenge "scope" ▷ (None ↦ scopes; named ↦ named)) ▷ (
+              Some words ↦ trimmed words ▷ ("" ↦ None; _ ↦ Some words);
+              None       ↦ None)})
+
+agreed : Text × SafeUrl × AuthorizationServer → 𝟙 ✗ Text
+  server, issuer, metadata ↦ same_issuer metadata.issuer issuer ▷ (
+      False ✗ authority server issuer ⧺ " calls itself " ⧺ shown_text metadata.issuer;
+      True  ↦ metadata.methods ▷ (
+          Some names ↦ any names (name ↦ name = "S256") ▷ (
+              True  ↦ ();
+              False ✗
+                  authority server issuer ⧺ " doesn't support PKCE with S256, which MCP requires");
+          None       ↦ ()))
+
+own_endpoint : Text × SafeUrl × Text × Bool × Text → SafeUrl ✗ Text
+  server, issuer, field, allows, address ↦ endpoint server field address allows ▷ (found ↦
+      same_origin (url_in found) (url_in issuer) ▷ (
+          True  ↦ found;
+          False ✗ authority server issuer ⧺ " names " ⧺ field ⧺ " on another origin ("
+              ⧺ shown (url_in found) ⧺ ")"))
+
+param : Text × Text → Maybe Text
+  challenge, key ↦ param_after challenge key
+
+param_after : Text × Text → Maybe Text
+  shrinks challenge, _ ↦ #(bytes challenge)
+  challenge, key  ↦ split_once challenge key ▷ (
+      Some (before, after) ↦ (ends_in_word before, without_start (trimmed_start after) "=") ▷ (
+          (False, Some value) ↦ Some (value_in (trimmed_start value));
+          _ ↦ param_after after key when #(bytes after) < #(bytes challenge);
+          _ ↦ None);
+      None                 ↦ None)
+
+ends_in_word : Text → Bool
+  before ↦ reverse (characters before) ▷ (c ∷ _ ↦ is_word_letter c; [] ↦ False)
+
+is_word_letter : Char → Bool
+  c ↦ c ∈ 'a'‥'z' ∨ c ∈ 'A'‥'Z' ∨ c ∈ '0'‥'9' ∨ c = '_' ∨ code c > 127 ∧ ¬ is_space c
+
+value_in : Text → Text
+  value ↦ without_start value "\"" ▷ (
+      Some quoted ↦ before_mark quoted "\"";
+      None        ↦ before_mark (before_mark value ",") " ")
+
+before_mark : Text × Text → Text
+  words, mark ↦ split_once words mark ▷ (Some (kept, _) ↦ kept; None ↦ words)
+
+checked_callback : Discovery × Text × CallbackIssuer → 𝟙 ✗ Text
+  discovery, server, Named claimed  ✗ "the browser came back from " ⧺ shown_text claimed
+      ⧺ ", not from " ⧺ shown (url_in discovery.issuer) ⧺ ", which MCP server " ⧺ server
+      ⧺ " signs in with"
+      when ¬ same_issuer claimed discovery.issuer
+  discovery, server, Absent         ✗ "the browser came back without naming "
+      ⧺ shown (url_in discovery.issuer) ⧺ ", which MCP server " ⧺ server ⧺ " signs in with"
+      when discovery.names_issuer
+  _, _, _                           ↦ ()
+
+discovery_json : Discovery → Json
+  discovery ↦ object [
+      words "issuer" (safe_text discovery.issuer),
+      words "resource" (safe_text discovery.resource),
+      words "authorization_endpoint" (safe_text discovery.authorization),
+      words "token_endpoint" (safe_text discovery.token),
+      [(
+          "registration_endpoint",
+          discovery.enrollment ▷ (Registration url ↦ Str (safe_text url); _ ↦ Null))],
+      flag "client_documents" (discovery.enrollment = ClientDocument),
+      flag "callback_names_issuer" discovery.names_issuer,
+      [("scope", discovery.scope ▷ (Some scope ↦ Str scope; None ↦ Null))]]
+
+discovery_in : Json → Maybe Discovery
+  value ↦ read_discovery value ▷ (found ↦ Some found; ✗ _ ↦ None)
+
+saved_url : Json × Text → SafeUrl ✗ 𝟙
+  value, name ↦ safe_url (needed_text value name) True ▷ (✗ _ ✗ ())
+
+read_discovery : Json → Discovery ✗ 𝟙
+  value ↦ Discovery {
+      issuer = saved_url value "issuer",
+      resource = saved_url value "resource",
+      authorization = saved_url value "authorization_endpoint",
+      token = saved_url value "token_endpoint",
+      enrollment = known_text value "registration_endpoint" ▷ (
+          Some _ ↦ Registration (saved_url value "registration_endpoint");
+          None   ↦ flag_in value "client_documents" ▷ (True ↦ ClientDocument; False ↦ Unsupported)),
+      names_issuer = flag_in value "callback_names_issuer",
+      scope = known_text value "scope"}
+
+test param from "crates/forge-engines/tests/mcp_oauth/flows.rs"
+  (
+      "Bearer error=\"invalid_token\", resource_metadata=\"https://mcp.example.com/.well-known/oauth-protected-resource/mcp\", scope=\"read write\"",
+      "resource_metadata")              ↦
+      Some "https://mcp.example.com/.well-known/oauth-protected-resource/mcp"
+  ("Bearer error=\"invalid_token\", scope=\"read write\"", "scope")  ↦ Some "read write"
+  ("Bearer realm=x, scope=a", "scope")  ↦ Some "a"
+  ("Bearer xscope=a", "scope")          ↦ None
+  ("Bearer", "scope")                   ↦ None
