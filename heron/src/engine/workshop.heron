@@ -1,4 +1,4 @@
-gives Shop ⊎, Post ⊎, Opening, Working, opened_shop, command_at, run_at, usage_lock
+gives Shop ⊎, Post ⊎, Opening, Working, opened_shop, environment_at, command_at, run_at, usage_lock
 
 use std/system/environment (environment, variable)
 use std/system/file (LockMode)
@@ -31,17 +31,21 @@ opened_shop : Text → Task Shop needs Opening
 usage_lock : Text → Text
   home ↦ folder_of home ⧺ "/usage.lock"
 
-command_at : Post × List Text → Task Command needs Homing, Guarding
-  post, args ⇒
+environment_at : Post → Task (List (Text × Text)) needs Homing, Guarding
+  post ⇒
     ← home_made post.engine post.shop.platform post.home
     key ← engine_key post.engine post.home
-    ! probe_command post.binary args post.home
-        (checking
-            (launch_environment post.shop.inherited
-                (engine_environment post.engine post.shop.platform (Some post.binary) post.home
-                    (variable post.shop.inherited "PATH"))
-                key post.shop.platform)
-            post.shop.is_wsl)
+    ! checking
+        (launch_environment post.shop.inherited
+            (engine_environment post.engine post.shop.platform (Some post.binary) post.home
+                (variable post.shop.inherited "PATH"))
+            key post.shop.platform)
+        post.shop.is_wsl
+
+command_at : Post × List Text → Task Command needs Homing, Guarding
+  post, args ⇒
+    known ← environment_at post
+    ! probe_command post.binary args post.home known
 
 run_at : Post × List Text × ℤ → Task Ran ✗ Text needs Working
   post, args, timeout ⇒
