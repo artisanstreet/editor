@@ -1,0 +1,336 @@
+gives Talk, Deed ⊎, Limits ⊎, first_line, second_line, heard, told, drained, is_idle, is_first
+
+use std/data/bytes (joined, lossy_text)
+use std/data/map as maps
+use std/data/map (Map)
+use std/data/set as sets
+use std/data/set (Set)
+use std/http/fields (request_of)
+use std/http/h1 as h1
+use std/http/h2 as h2
+use std/http/message (Request, Response, field, has_word, with_field)
+use std/number/integer (whole)
+use std/protocol/options (StreamEnd)
+use serving/line (Answer, Saying)
+
+Deed = Asked ℤ Request (Array Byte) ⊎ Roomy ℤ ⊎ Dropped ℤ ⊎ Inflow ℤ (Array Byte) ⊎ Stops
+
+Limits = Limits {body : Request → ℤ, streams : ℤ}
+
+Hearing = Hearing {request : Request, parts : List (Array Byte), size : ℤ, most : ℤ, minor : ℤ}
+
+Saying1 = Waits ⊎ Chunks ⊎ Plainly ⊎ Passing
+
+Busy = Busy {id : ℤ, minor : ℤ, is_last : Bool, is_quiet : Bool, saying : Saying1}
+
+One = One {
+    reader : h1.Reader,
+    next : ℤ,
+    hearing : Maybe Hearing,
+    busy : Maybe Busy,
+    waiting : List h1.Event,
+    is_leaving : Bool,
+    limits : Limits}
+
+Two = Two {h : h2.H2, hearing : Map ℤ Hearing, quiet : Set ℤ, pressed : Set ℤ, limits : Limits}
+
+Talk = First One ⊎ Second Two
+
+Turn = Turn {talk : Talk, out : List (Array Byte), deeds : List Deed}
+
+room_bytes = 256 * 1024
+
+first_line : Limits → Talk × Array Byte
+  limits ↦ (
+      First (One {
+          reader = h1.request_reader h1.usual_limits,
+          next = 0,
+          hearing = None,
+          busy = None,
+          waiting = [],
+          is_leaving = False,
+          limits}),
+      [])
+
+second_line : Limits → Talk × Array Byte
+  limits ↦ h2.h2_server (h2.usual_settings {streams = limits.streams mod 65536}) ▷ (h, greeting ↦ (
+      Second (Two {h, hearing = maps.empty, quiet = sets.empty, pressed = sets.empty, limits}),
+      greeting))
+
+came_of : Turn → Talk × Array Byte × List Deed
+  turn ↦ (turn.talk, joined (reverse turn.out), reverse turn.deeds)
+
+heard : Talk × Array Byte → Talk × Array Byte × List Deed
+  First one, more   ↦ came_of
+      (h1.read_more one.reader more ▷ (reader, events ↦ each_first (one {reader}) events [] []))
+  Second two, more  ↦
+      came_of (h2.read_more two.h more ▷ (h, events, out ↦ each_second (two {h}) events [out] []))
+
+told : Talk × ℤ × Saying → Talk × Array Byte × List Deed
+  First one, id, saying   ↦ one.busy ▷ (
+      Some busy ↦ busy.id = id ▷ (
+          True  ↦ came_of (told_first one busy saying);
+          False ↦ (First one, [], []));
+      None      ↦ (First one, [], []))
+  Second two, id, saying  ↦ came_of (told_second two id saying)
+
+drained : Talk → Talk × Array Byte
+  First one   ↦ (First (one {is_leaving = True}), [])
+  Second two  ↦ h2.shut_down two.h 0 ▷ (h, out ↦ (Second (two {h}), out))
+
+is_idle : Talk → Bool
+  First one   ↦ one.busy = None ∧ one.hearing = None
+  Second two  ↦ h2.open_streams two.h h2.Peer = 0
+
+started_hearing : Request × ℤ × Limits → Hearing
+  request, minor, limits ↦ Hearing {
+      request,
+      parts = [],
+      size = 0,
+      most = limits.body request,
+      minor}
+
+is_stated_over : Hearing → Bool
+  hearing ↦ field hearing.request.fields "content-length" ▷ (
+      Some size ↦ whole size ▷ (n ↦ n > hearing.most; ✗ _ ↦ False);
+      None      ↦ False)
+
+too_large = Answer {
+    status = 413,
+    headers = [("content-type", "text/plain; charset=utf-8")],
+    content = bytes "length limit exceeded"}
+
+broke_off = Answer {status = 500, headers = [], content = []}
+
+each_first : One × List h1.Event × List (Array Byte) × List Deed → Turn
+  trust finishes
+  one, [], out, deeds            ↦ Turn (First one) out deeds
+  one, event ∷ rest, out, deeds  ↦ (one.busy, event) ▷ (
+      (Some busy, h1.Passed b)     ↦ each_first one rest out (Inflow busy.id b ∷ deeds);
+      (Some _, _)                  ↦
+          Turn (First (one {waiting = one.waiting ⧺ (event ∷ rest)})) out deeds;
+      (None, h1.RequestHead request _ minor) ↦
+          headed one (started_hearing request minor one.limits) rest out deeds;
+      (None, h1.Content b)         ↦ one.hearing ▷ (
+          Some hearing ↦ hearing.size + #b > hearing.most ▷ (
+              True  ↦ refused one 413 "length limit exceeded" out deeds;
+              False ↦ each_first (one {hearing = Some (with_piece hearing b)}) rest out deeds);
+          None         ↦ refused one 400 "" out deeds);
+      (None, h1.Done)              ↦ one.hearing ▷ (
+          Some hearing ↦ asked_first one hearing rest out deeds;
+          None         ↦ each_first one rest out deeds);
+      (None, h1.Broken status why) ↦ refused one status why out deeds;
+      _                            ↦ each_first one rest out deeds)
+
+with_piece : Hearing × Array Byte → Hearing
+  hearing, b ↦ hearing {parts = b ∷ hearing.parts, size = hearing.size + #b}
+
+headed : One × Hearing × List h1.Event × List (Array Byte) × List Deed → Turn
+  trust finishes
+  one, hearing, rest, out, deeds  ↦ is_stated_over hearing ▷ (
+      True  ↦ refused one 413 "length limit exceeded" out deeds;
+      False ↦ each_first (one {hearing = Some hearing}) rest
+          (has_word hearing.request.fields "expect" "100-continue" ▷ (
+              True  ↦ bytes "HTTP/1.1 100 Continue\r\n\r\n" ∷ out;
+              False ↦ out))
+          deeds)
+
+asked_first : One × Hearing × List h1.Event × List (Array Byte) × List Deed → Turn
+  trust finishes
+  one, hearing, rest, out, deeds  ↦ each_first
+      (one {
+          next = one.next + 1,
+          hearing = None,
+          busy = Some (Busy {
+              id = one.next,
+              minor = hearing.minor,
+              is_last = ¬ h1.keeps_open hearing.minor hearing.request.fields,
+              is_quiet = hearing.request.method = "HEAD",
+              saying = Waits})})
+      rest out (Asked one.next hearing.request (joined (reverse hearing.parts)) ∷ deeds)
+
+refused : One × ℤ × Text × List (Array Byte) × List Deed → Turn
+  one, status, why, out, deeds ↦ Turn (First (one {hearing = None}))
+      (whole_first (Answer status [("content-type", "text/plain; charset=utf-8")] (bytes why)) True
+              False ∷ out)
+      (Stops ∷ deeds)
+
+head_bytes : ℤ × List (Text × Text) → Maybe (Array Byte)
+  status, headers ↦ h1.response_bytes (Response status headers) ▷ (b ↦ Some b; ✗ _ ↦ None)
+
+bare_error : Array Byte = bytes "HTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\n\r\n"
+
+with_ending : List (Text × Text) × Bool → List (Text × Text)
+  headers, True   ↦ headers ⧺ [("connection", "close")]
+  headers, False  ↦ headers
+
+has_no_content : ℤ → Bool
+  status ↦ status = 204 ∨ status = 304 ∨ status ∈ 100‥199
+
+sized : Answer → List (Text × Text)
+  answer ↦ has_no_content answer.status ▷ (
+      True  ↦ answer.headers;
+      False ↦ with_field answer.headers "content-length" (decimal (#answer.content)))
+
+whole_first : Answer × Bool × Bool → Array Byte
+  answer, is_last, is_quiet ↦ head_bytes answer.status (with_ending (sized answer) is_last) ▷ (
+      Some head ↦ is_quiet ∨ has_no_content answer.status ▷ (
+          True  ↦ head;
+          False ↦ head ⧺ answer.content);
+      None      ↦ bare_error)
+
+told_first : One × Busy × Saying → Turn
+  one, busy, saying ↦ (busy.saying, saying) ▷ (
+      (Waits, Whole answer)         ↦
+          rested one is_last [whole_first answer is_last busy.is_quiet] [];
+      (Waits, Opens status headers) ↦ head_bytes status (busy.minor = 0 ▷ (
+              True  ↦ with_ending headers True;
+              False ↦ with_ending (headers ⧺ [("transfer-encoding", "chunked")]) is_last))
+          ▷ (
+              Some head ↦ busied one
+                  (busy {
+                      saying = busy.minor = 0 ▷ (True ↦ Plainly; False ↦ Chunks),
+                      is_last = is_last ∨ busy.minor = 0})
+                  [head] [];
+              None      ↦ rested one True [bare_error] []);
+      (Waits, Takes status headers) ↦ head_bytes status headers ▷ (
+          Some head ↦ h1.pass_through one.reader ▷ (reader, kept ↦
+              busied (one {reader}) (busy {saying = Passing, is_last = True}) [head] (#kept = 0 ▷ (
+                  True  ↦ [];
+                  False ↦ [Inflow busy.id kept])));
+          None      ↦ rested one True [bare_error] []);
+      (Waits, Piece _)              ↦ busied one busy [] [Roomy busy.id];
+      (Waits, _)                    ↦
+          rested one is_last [whole_first broke_off is_last busy.is_quiet] [];
+      (_, Piece b)                  ↦ busied one busy
+          [busy.is_quiet ▷ (
+              True  ↦ [];
+              False ↦ busy.saying ▷ (Chunks ↦ h1.chunk_bytes b; _ ↦ b))]
+          [Roomy busy.id];
+      (Chunks, Ends)                ↦
+          rested one is_last [busy.is_quiet ▷ (True ↦ []; False ↦ bytes "0\r\n\r\n")] [];
+      (_, Ends)                     ↦ rested one True [] [];
+      (_, Fails)                    ↦ rested one True [] [];
+      _                             ↦ busied one busy [] [])
+      where is_last = busy.is_last ∨ one.is_leaving
+
+busied : One × Busy × List (Array Byte) × List Deed → Turn
+  one, busy, out, deeds ↦ Turn (First (one {busy = Some busy})) out deeds
+
+rested : One × Bool × List (Array Byte) × List Deed → Turn
+  one, True, out, deeds   ↦ Turn (First (one {busy = None})) out (Stops ∷ deeds)
+  one, False, out, deeds  ↦ h1.go_on one.reader ▷ (reader, events ↦
+      each_first (one {reader, busy = None, waiting = []}) (one.waiting ⧺ events) out deeds)
+
+each_second : Two × List h2.Event × List (Array Byte) × List Deed → Turn
+  two, [], out, deeds            ↦ Turn (Second two) out deeds
+  two, event ∷ rest, out, deeds  ↦ event ▷ (
+      h2.Requested id ask ↦ started_hearing (request_of ask) 2 two.limits ▷ (hearing ↦
+          is_stated_over hearing ▷ (
+              True  ↦ too_big two id ▷ (two, b ↦ each_second two rest (b ∷ out) deeds);
+              False ↦ each_second
+                  (two {
+                      hearing = maps.put two.hearing id hearing,
+                      quiet = ask.method = "HEAD" ▷ (
+                          True  ↦ sets.put two.quiet id;
+                          False ↦ two.quiet)})
+                  rest out deeds));
+      h2.Content id b     ↦
+          h2.consumed two.h id (#b) ▷ (h, more ↦
+          gathered (two {h}) id b ▷ (two, refusal ↦
+          each_second two rest (refusal ∷ more ∷ out) deeds));
+      h2.Done id          ↦ maps.find two.hearing id ▷ (
+          Some hearing ↦ each_second (two {hearing = maps.drop two.hearing id}) rest out
+              (Asked id hearing.request (joined (reverse hearing.parts)) ∷ deeds);
+          None         ↦ each_second two rest out deeds);
+      h2.Reset id _       ↦ each_second
+          (two {hearing = maps.drop two.hearing id, quiet = sets.drop two.quiet id}) rest out
+          (Dropped id ∷ deeds);
+      h2.Emptied id       ↦ sets.has two.pressed id ▷ (
+          True  ↦
+              each_second (two {pressed = sets.drop two.pressed id}) rest out (Roomy id ∷ deeds);
+          False ↦ each_second two rest out deeds);
+      h2.Broken _ _       ↦ Turn (Second two) out (Stops ∷ deeds);
+      _                   ↦ each_second two rest out deeds)
+
+gathered : Two × ℤ × Array Byte → Two × Array Byte
+  two, id, b ↦ maps.find two.hearing id ▷ (
+      Some hearing ↦ hearing.size + #b > hearing.most ▷ (
+          True  ↦ too_big (two {hearing = maps.drop two.hearing id}) id;
+          False ↦ (two {hearing = maps.put two.hearing id (with_piece hearing b)}, []));
+      None         ↦ (two, []))
+
+too_big : Two × ℤ → Two × Array Byte
+  two, id ↦
+      whole_second two.h id too_large False ▷ (h, first ↦
+      h2.reset h id 0 ▷ (h, last ↦ (two {h}, first ⧺ last)))
+
+whole_second : h2.H2 × ℤ × Answer × Bool → h2.H2 × Array Byte
+  h, id, answer, is_quiet ↦ #answer.content = 0 ∨ is_quiet ∨ has_no_content answer.status ▷ (
+      True  ↦ h2.send_head h id (Response answer.status (sized answer)) FinalPiece ▷ (
+          sent ↦ sent;
+          ✗ _  ↦ h2.reset h id 2);
+      False ↦ h2.send_head h id (Response answer.status (sized answer)) MoreComing ▷ (
+          (h, head) ↦ h2.send_content h id answer.content FinalPiece ▷ (
+              (h, body) ↦ (h, head ⧺ body);
+              ✗ _       ↦ h2.reset h id 2);
+          ✗ _       ↦ h2.reset h id 2))
+
+told_second : Two × ℤ × Saying → Turn
+  two, id, saying ↦ saying ▷ (
+      Whole answer         ↦ whole_second two.h id answer is_quiet ▷ (h, out ↦ closed h out);
+      Opens status headers ↦ h2.send_head two.h id (Response status headers) MoreComing ▷ (
+          (h, out) ↦ Turn (Second (two {h})) [out] [];
+          ✗ _      ↦ lost ());
+      Takes _ _            ↦ lost ();
+      Piece _              ↦ Turn (Second two) [] [Roomy id] when is_quiet;
+      Piece b              ↦ h2.send_content two.h id b MoreComing ▷ (
+          (h, out) ↦ h2.unsent h id ≤ room_bytes ▷ (
+              True  ↦ Turn (Second (two {h})) [out] [Roomy id];
+              False ↦ Turn (Second (two {h, pressed = sets.put two.pressed id})) [out] []);
+          ✗ _      ↦ lost ());
+      Ends                 ↦ h2.send_content two.h id [] FinalPiece ▷ (
+          (h, out) ↦ closed h out;
+          ✗ _      ↦ lost ());
+      Fails                ↦ whole_second two.h id broke_off is_quiet ▷ (h, out ↦ closed h out))
+      where is_quiet = sets.has two.quiet id,
+            closed   = (h, out ↦ Turn (Second (two {h, quiet = sets.drop two.quiet id})) [out] []),
+            lost     =
+                (() ↦ h2.reset two.h id 2 ▷ (h, out ↦ Turn (Second (two {h})) [out] [Dropped id]))
+
+plain_limits = Limits {body = (_ ↦ 10), streams = 100}
+
+asking : Text → List Deed
+  request ↦ first_line plain_limits ▷ (talk, _ ↦ heard talk (bytes request) ▷ (_, _, deeds ↦ deeds))
+
+test asking from "RFC 9112, and axum 0.8's answer to a body over the limit"
+  "GET /a HTTP/1.1\r\nHost: x\r\n\r\n"                        ↦
+      [Asked 0 (Request "GET" "/a" [("Host", "x")]) []]
+  "PUT /a HTTP/1.1\r\nHost: x\r\nContent-Length: 11\r\n\r\n"  ↦ [Stops]
+  "PUT /a HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\nhiGET /b HTTP/1.1\r\nHost: x\r\n\r\n"  ↦
+      [Asked 0 (Request "PUT" "/a" [("Host", "x"), ("Content-Length", "2")]) (bytes "hi")]
+
+replying : Text × List Saying → Text × List Deed
+  request, sayings ↦
+      first_line plain_limits ▷ (talk, _ ↦
+      heard talk (bytes request) ▷ (talk, _, _ ↦
+      fold sayings (talk, "", []) ((talk, out, deeds), saying ↦
+          told talk 0 saying ▷ (talk, more, new ↦ (talk, out ⧺ lossy_text more, deeds ⧺ new)))
+      ▷ (_, out, deeds ↦ (out, deeds))))
+
+test replying from "RFC 9112"
+  (
+      "GET / HTTP/1.1\r\nHost: x\r\n\r\nGET /b HTTP/1.1\r\nHost: x\r\n\r\n",
+      [Whole (Answer 200 [("a", "b")] (bytes "hi"))])  ↦ (
+      "HTTP/1.1 200 OK\r\na: b\r\ncontent-length: 2\r\n\r\nhi",
+      [Asked 1 (Request "GET" "/b" [("Host", "x")]) []])
+  ("GET / HTTP/1.1\r\nHost: x\r\n\r\n", [Opens 200 [], Piece (bytes "abc"), Ends])        ↦
+      ("HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n", [Roomy 0])
+  ("GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n", [Whole (Answer 204 [] [])])  ↦
+      ("HTTP/1.1 204 No Content\r\nconnection: close\r\n\r\n", [Stops])
+  ("GET / HTTP/1.1\r\nHost: x\r\n\r\n", [Fails])  ↦
+      ("HTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\n\r\n", [])
+
+is_first : Talk → Bool
+  First _   ↦ True
+  Second _  ↦ False

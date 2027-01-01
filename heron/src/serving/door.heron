@@ -1,0 +1,120 @@
+gives Door, Opening, opened_door, closed_door, door_place
+
+use std/data/map as maps
+use std/data/map (Map)
+use std/protocol/http (stop_listening)
+use std/protocol/ip (Address, Place, loopback_v4)
+use std/system/tcp
+use serving/connection (Rules, Serving, connection_served)
+use serving/line (Word)
+use serving/slots (Slots, new_slots, slot_taken)
+use trouble (warned)
+
+ports Opening = Serving, accept, sleep, peer_place, send_without_delay
+
+Move = Arrive ℤ (Mailbox Word) ⊎ Leave ℤ ⊎ Close ⊎ Look
+
+Guests = Guests {boxes : List (Mailbox Word), count : ℤ, is_closing : Bool}
+
+Registry = Registry (Service Move Guests)
+
+Door = Door {listener : Listener, running : Running 𝟙, registry : Registry, emptied : Mailbox 𝟙}
+
+hosting : Move ⇝ Guests
+  Hosting maps.empty False
+  Hosting _ _       ? ⊣      ⇒ ⊣
+  Hosting here ends ? Arrive id box  ! counted here ends
+      ⇒ Hosting (ends ▷ (True ↦ here; False ↦ maps.put here id box)) ends
+  Hosting here ends ? Leave id  ! counted (maps.drop here id) ends
+      ⇒ Hosting (maps.drop here id) ends
+  Hosting here _    ? Close  ! Guests (maps.values here) (maps.size here) True  ⇒ Hosting here True
+  Hosting here ends ? Look   ! counted here ends                                ⇒ Hosting here ends
+
+counted : Map ℤ (Mailbox Word) × Bool → Guests
+  here, is_closing ↦ Guests {boxes = [], count = maps.size here, is_closing}
+
+opened_door : Listener × Rules → Task Door needs Opening
+  listener, rules ⇒
+    service ← start hosting
+    emptied ← mailbox ()
+    slots   ← new_slots ()
+    running ← start (welcoming listener rules (Registry service) emptied slots 1)
+    ! Door {listener, running, registry = Registry service, emptied}
+
+Arrival = Came Connection ⊎ Trouble Text
+
+welcoming : Listener × Rules × Registry × Mailbox 𝟙 × Slots × ℤ → Task 𝟙 needs Opening
+  listener, rules, registry, emptied, slots, id ⇒
+    next ← listener @ accept ▷ (guest ↦ Came guest; ✗ _ ↦ Trouble "accept a connection")
+    ⇒ next ▷ (
+        Came guest  ↦ let_in guest listener rules registry emptied slots id;
+        Trouble why ↦ unwelcome why listener rules registry emptied slots id)
+
+unwelcome : Text × Listener × Rules × Registry × Mailbox 𝟙 × Slots × ℤ → Task 𝟙 needs Opening
+  why, listener, rules, Registry service, emptied, slots, id ⇒
+    guests ← Look @ service
+    ⇒ guests.is_closing ▷ (
+        True  ↦ waiting_out emptied;
+        False ↦ tried_later why listener rules (Registry service) emptied slots id)
+
+tried_later : Text × Listener × Rules × Registry × Mailbox 𝟙 × Slots × ℤ → Task 𝟙 needs Opening
+  why, listener, rules, registry, emptied, slots, id ⇒
+    ← why @ warned
+    ← 100 @ sleep
+    ⇒ welcoming listener rules registry emptied slots id
+
+waiting_out : Mailbox 𝟙 → Task 𝟙
+  emptied ⇒
+    _ ← letters emptied
+    ! ()
+
+let_in : Connection × Listener × Rules × Registry × Mailbox 𝟙 × Slots × ℤ → Task 𝟙 needs Opening
+  guest, listener, rules, Registry service, emptied, slots, id ⇒
+    words  ← mailbox ()
+    guests ← Arrive id words @ service
+    _      ← start (guests.is_closing ▷ (
+        True  ↦ guest @ close;
+        False ↦ attended guest rules (Registry service) emptied slots id words))
+    ⇒ welcoming listener rules (Registry service) emptied slots (id + 1)
+
+attended : Connection × Rules × Registry × Mailbox 𝟙 × Slots × ℤ × Mailbox Word → Task 𝟙
+    needs Opening
+  guest, rules, Registry service, emptied, slots, id, words ⇒
+    inner  ← start (taken_in guest rules slots id words)
+    why    ← wait inner ▷ (_ ↦ None; ✗ Fault why ↦ Some why)
+    ← why ▷ (Some why ↦ "a connection failed: " ⧺ why @ warned; None ↦ answer ())
+    guests ← Leave id @ service
+    ⇒ guests.is_closing ∧ guests.count = 0 ▷ (True ↦ post emptied (); False ↦ answer ())
+
+taken_in : Connection × Rules × Slots × ℤ × Mailbox Word → Task 𝟙 needs Opening
+  guest, rules, slots, id, words ⇒
+    place   ← guest @ peer_place
+    address = place ▷ (Some known ↦ known.address; None ↦ loopback_v4)
+    ← guest @ send_without_delay
+    ⇒ rules.identity ▷ (
+        None   ↦ connection_served guest address rules words None;
+        Some _ ↦ if_room guest address rules slots id words)
+
+if_room : Connection × Address × Rules × Slots × ℤ × Mailbox Word → Task 𝟙 needs Opening
+  guest, address, rules, slots, id, words ⇒
+    slot ← slot_taken slots id address
+    ⇒ slot ▷ (None ↦ guest @ close; held ↦ connection_served guest address rules words held)
+
+door_place : Door → Task (Maybe Place) needs listening_place
+  door ⇒ ⇒ door.listener @ listening_place
+
+closed_door : Door × ℤ → Task Bool needs stop_listening
+  Door listener running (Registry service) emptied, grace_ms ⇒
+    guests ← Close @ service
+    ← listener @ stop_listening
+    ← each_told guests.boxes
+    ← guests.count = 0 ▷ (True ↦ post emptied (); False ↦ answer ())
+    ended  ← ended_within running grace_ms
+    ← stop running
+    ! ended
+
+each_told : List (Mailbox Word) → Task 𝟙
+  []           ⇒ ! ()
+  box ∷ later  ⇒
+    ← post box Drained
+    ⇒ each_told later

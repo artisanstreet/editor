@@ -1,0 +1,49 @@
+gives Line ⊎, Word ⊎, Saying ⊎, Answer ⊎, answered, opened, taken_over, said, ended, heard_on,
+    gone_from
+
+Answer = Answer {status : ℤ, headers : List (Text × Text), content : Array Byte}
+
+Saying = Whole Answer
+       ⊎ Opens ℤ (List (Text × Text))
+       ⊎ Takes ℤ (List (Text × Text))
+       ⊎ Piece (Array Byte)
+       ⊎ Ends
+       ⊎ Fails
+
+Word = Came (Array Byte) ⊎ HungUp ⊎ Said ℤ Saying ⊎ Left ℤ ⊎ Drained
+
+Line = Line {
+    id : ℤ,
+    words : Mailbox Word,
+    room : Mailbox Bool,
+    inflow : Mailbox (Maybe (Array Byte))}
+
+answered : Line × Answer → Task 𝟙
+  line, answer ⇒ ⇒ post line.words (Said line.id (Whole answer))
+
+opened : Line × ℤ × List (Text × Text) → Task 𝟙
+  line, status, headers ⇒ ⇒ post line.words (Said line.id (Opens status headers))
+
+taken_over : Line × ℤ × List (Text × Text) → Task 𝟙
+  line, status, headers ⇒ ⇒ post line.words (Said line.id (Takes status headers))
+
+said : Line × Array Byte → Task Bool
+  line, content ⇒
+    ← post line.words (Said line.id (Piece content))
+    found ← letters line.room
+    ! ¬ has_gone found
+
+has_gone : List Bool → Bool
+  []               ↦ False
+  is_open ∷ later  ↦ ¬ is_open ∨ has_gone later
+
+ended : Line → Task 𝟙
+  line ⇒ ⇒ post line.words (Said line.id Ends)
+
+heard_on : Line → Task (List (Maybe (Array Byte)))
+  line ⇒ ⇒ letters line.inflow
+
+gone_from : Line → Task 𝟙
+  line ⇒
+    ← post line.room False
+    ⇒ post line.inflow None

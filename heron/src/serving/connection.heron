@@ -1,0 +1,372 @@
+gives Serving, Rules ⊎, Standing ⊎, standing, handled, connection_served
+
+use std/data/map as maps
+use std/data/map (Map)
+use std/number/integer (larger, smaller)
+use std/protocol/ip (Address)
+use std/system/clock
+use std/system/entropy
+use std/system/stream (Stream, sealed_guest)
+use std/system/tcp
+use std/tls/connection as tls
+use serving/call (Call, Caller, call_of)
+use serving/identity (Identity, server_settings)
+use serving/line (Line, Saying, Word, gone_from)
+use serving/slots (Slot, slot_freed)
+use serving/talk as talks
+use serving/talk (Limits, Talk)
+use trouble (warned)
+
+ports Serving = receive_within, send_bytes, finish_sending, steady_time, wall_time, secret_entropy,
+    close, standing, handled, warned
+
+Rules = Rules {limits : Limits, identity : Maybe Identity, idle_ms : Maybe ℤ}
+
+Standing = Paired ⊎ Unpaired ⊎ Unsure
+
+port standing : Array Byte → Standing
+
+port handled : Call → 𝟙
+
+handshake_ms = 10000
+
+unpaired_ms = 30000
+
+leaving_ms = 10000
+
+Cover = Bare ⊎ Covered tls.Connection
+
+Open = Open {line : Line, run : Running 𝟙, is_answered : Bool, is_flowing : Bool}
+
+Alarm = Never ⊎ Recheck ℤ
+
+Live = Live {
+    guest : Connection,
+    cover : Cover,
+    talk : Talk,
+    words : Mailbox Word,
+    caller : Caller,
+    opens : Map ℤ Open,
+    alarm : Alarm,
+    slot : Maybe Slot,
+    idle_ms : Maybe ℤ,
+    rested : ℤ,
+    leaves : Maybe ℤ,
+    has_left : Bool,
+    is_over : Bool}
+
+connection_served : Connection × Address × Rules × Mailbox Word × Maybe Slot → Task 𝟙 needs Serving
+  guest, address, rules, words, slot ⇒
+    ready ← greeted guest address rules words slot
+    ← ready ▷ (Some (live, first) ↦ lived live first; None ↦ answer ())
+    ← slot_freed slot
+    ⇒ guest @ close
+
+moment : 𝟙 → Task ℤ needs steady_time
+  () ⇒
+    at ← () @ steady_time
+    ! at / 1000000
+
+greeted : Connection × Address × Rules × Mailbox Word × Maybe Slot
+    → Task (Maybe (Live × List (Array Byte))) needs Serving
+  guest, address, rules, words, slot ⇒ ⇒ rules.identity ▷ (
+      Some identity ↦ sealed guest address rules identity words slot;
+      None          ↦ plain guest address rules words slot)
+
+plain : Connection × Address × Rules × Mailbox Word × Maybe Slot
+    → Task (Maybe (Live × List (Array Byte))) needs Serving
+  guest, address, rules, words, slot ⇒
+    at        ← moment ()
+    (talk, _) = talks.first_line rules.limits
+    ! Some (fresh guest Bare talk words (Caller address None) Never slot rules.idle_ms at, [])
+
+fresh : Connection × Cover × Talk × Mailbox Word × Caller × Alarm × Maybe Slot × Maybe ℤ × ℤ → Live
+  guest, cover, talk, words, caller, alarm, slot, idle_ms, at ↦ Live {
+      guest,
+      cover,
+      talk,
+      words,
+      caller,
+      opens = maps.empty,
+      alarm,
+      slot,
+      idle_ms,
+      rested = at,
+      leaves = None,
+      has_left = False,
+      is_over = False}
+
+shaken : Connection × Identity → Task (Maybe Stream) needs Serving
+  guest, identity ⇒
+    now  ← () @ wall_time
+    seed ← 64 @ secret_entropy
+    ⇒ made guest identity (now / 1000000000) seed ▷ (✗ _ ↦ None)
+
+made : Connection × Identity × ℤ × Array (Secret (ℤ mod 2^8)) → Task (Maybe Stream) ✗ Text
+    needs Serving
+  guest, identity, now, seed ⇒
+    settings = server_settings identity ["h2", "http/1.1"] now seed
+    ⇒ sealed_guest guest settings handshake_ms ▷ (stream ↦ Some stream; ✗ _ ↦ None)
+
+sealed : Connection × Address × Rules × Identity × Mailbox Word × Maybe Slot
+    → Task (Maybe (Live × List (Array Byte))) needs Serving
+  guest, address, rules, identity, words, slot ⇒
+    shaking ← start (shaken guest identity)
+    in_time ← ended_within shaking handshake_ms
+    found   ← in_time ▷ (True ↦ came_of shaking; False ↦ cut_short shaking)
+    ⇒ found ▷ (
+        Some (Sealed line cover meeting waiting False) ↦ meeting.chain ▷ (
+            leaf ∷ _ ↦
+                met line address rules words slot cover leaf (meeting.protocol = Some "h2") waiting;
+            []       ↦ nobody ());
+        _ ↦ nobody ())
+
+nobody : 𝟙 → Task (Maybe (Live × List (Array Byte)))
+  () ⇒ ! None
+
+came_of : Running (Maybe Stream) → Task (Maybe Stream)
+  run ⇒ ⇒ wait run ▷ (✗ Fault _ ↦ None)
+
+cut_short : Running (Maybe Stream) → Task (Maybe Stream)
+  run ⇒
+    ← stop run
+    ! None
+
+met : Connection × Address × Rules × Mailbox Word × Maybe Slot × tls.Connection × Array Byte × Bool
+        × List (Array Byte)
+    → Task (Maybe (Live × List (Array Byte))) needs Serving
+  guest, address, rules, words, slot, cover, leaf, is_second, waiting ⇒
+    known            ← leaf @ standing
+    at               ← moment ()
+    (talk, greeting) = is_second ▷ (
+        True  ↦ talks.second_line rules.limits;
+        False ↦ talks.first_line rules.limits)
+    live             = fresh guest (Covered cover) talk words (Caller address (Some leaf))
+        (known ▷ (Paired ↦ Never; _ ↦ Recheck (at + unpaired_ms))) slot rules.idle_ms at
+    ← known = Paired ▷ (True ↦ slot_freed slot; False ↦ answer ())
+    live             ← sent live greeting
+    ! known = Unsure ▷ (True ↦ None; False ↦ Some (live, waiting))
+
+sent : Live × Array Byte → Task Live needs send_bytes
+  live, out ⇒ ⇒ #out = 0 ∨ live.is_over ▷ (
+      True  ↦ answer live;
+      False ↦ live.cover ▷ (
+          Bare          ↦ put live out;
+          Covered cover ↦ tls.send cover out ▷ (
+              (cover, sealed) ↦ put (live {cover = Covered cover}) sealed;
+              ✗ _             ↦ answer (live {is_over = True}))))
+
+put : Live × Array Byte → Task Live needs send_bytes
+  live, out ⇒ ⇒ (live.guest, out) @ send_bytes ▷ (_ ↦ live; ✗ _ ↦ live {is_over = True})
+
+lived : Live × List (Array Byte) → Task 𝟙 needs Serving
+  live, first ⇒
+    reader ← start (read_on live.guest live.words)
+    live   ← each_understood live first
+    ← going live
+    ⇒ stop reader
+
+read_on : Connection × Mailbox Word → Task 𝟙 needs receive_within
+  guest, words ⇒
+    got ← (guest, 60000) @ receive_within ▷ (✗ _ ↦ Closed)
+    ⇒ got ▷ (
+        Heard b ↦ read_again guest words b;
+        Quiet   ↦ read_on guest words;
+        Closed  ↦ post words HungUp)
+
+read_again : Connection × Mailbox Word × Array Byte → Task 𝟙 needs receive_within
+  guest, words, b ⇒
+    ← post words (Came b)
+    ⇒ read_on guest words
+
+each_understood : Live × List (Array Byte) → Task Live needs Serving
+  live, []         ⇒ ! live
+  live, b ∷ later  ⇒
+    live ← understood live b
+    ⇒ each_understood live later
+
+soonest : Live × ℤ → ℤ
+  live, at ↦ larger 0 (smaller (smaller longest alarm) (smaller idle leaves))
+      where longest = 3600000,
+            alarm   = live.alarm ▷ (Recheck due ↦ due - at; Never ↦ longest),
+            leaves  = live.leaves ▷ (Some due ↦ due - at; None ↦ longest),
+            idle    = live.idle_ms ▷ (
+                Some most ↦ is_resting live ▷ (True ↦ live.rested + most - at; False ↦ longest);
+                None      ↦ longest)
+
+is_resting : Live → Bool
+  live ↦ maps.size live.opens = 0 ∧ talks.is_first live.talk
+
+going : Live → Task 𝟙 needs Serving
+  live
+      when live.is_over
+          ∨ (live.leaves ≠ None ∧ maps.size live.opens = 0 ∧ talks.is_idle live.talk) ⇒ ⇒
+          finished live
+  live  ⇒
+    at    ← moment ()
+    words ← letters_within live.words (soonest live at)
+    live  ← each_word live words
+    live  ← words ▷ ([] ↦ rung live; _ ↦ answer live)
+    ⇒ going live
+
+rung : Live → Task Live needs Serving
+  live ⇒
+    at ← moment ()
+    ⇒ live.leaves
+        ▷ (Some due ↦ due ≤ at; None ↦ False)
+        ▷ (
+            True  ↦ answer (live {is_over = True});
+            False ↦ live.alarm ▷ (
+                Recheck due ↦ rechecked live when due ≤ at;
+                _           ↦ answer (live {is_over = has_idled live at})))
+
+has_idled : Live × ℤ → Bool
+  live, at ↦ is_resting live ∧ (live.idle_ms ▷ (Some most ↦ live.rested + most ≤ at; None ↦ False))
+
+rechecked : Live → Task Live needs Serving
+  live ⇒
+    known ← live.caller.certificate ▷ (Some leaf ↦ leaf @ standing; None ↦ answer Paired)
+    ← known = Paired ▷ (True ↦ slot_freed live.slot; False ↦ answer ())
+    ! known = Paired ▷ (True ↦ live {alarm = Never}; False ↦ live {is_over = True})
+
+each_word : Live × List Word → Task Live needs Serving
+  live, []            ⇒ ! live
+  live, word ∷ later  ⇒
+    live ← worded live word
+    ⇒ each_word live later
+
+worded : Live × Word → Task Live needs Serving
+  live, Came b          ⇒ ⇒ live.is_over ▷ (True ↦ answer live; False ↦ heard live b)
+  live, HungUp          ⇒ ! live {is_over = True}
+  live, Said id saying  ⇒ ⇒ told live id saying
+  live, Left id         ⇒
+    live ← maps.find live.opens id ▷ (
+        Some open ↦ open.is_answered ▷ (True ↦ answer live; False ↦ told live id Fails);
+        None      ↦ answer live)
+    ! live {opens = maps.drop live.opens id}
+  live, Drained ⇒
+    at          ← moment ()
+    (talk, out) = talks.drained live.talk
+    ⇒ sent (live {talk, leaves = Some (at + leaving_ms)}) out
+
+heard : Live × Array Byte → Task Live needs Serving
+  live, b ⇒ ⇒ live.cover ▷ (Bare ↦ understood live b; Covered cover ↦ uncovered live cover b)
+
+uncovered : Live × tls.Connection × Array Byte → Task Live needs Serving
+  live, cover, b ⇒
+    (cover, events, out) = tls.read_more cover b
+    live                 ← out = [] ▷ (
+        True  ↦ answer (live {cover = Covered cover});
+        False ↦ put (live {cover = Covered cover}) out)
+    ⇒ each_event live events
+
+each_event : Live × List tls.Event → Task Live needs Serving
+  live, []             ⇒ ! live
+  live, event ∷ later  ⇒
+    live ← event ▷ (
+        tls.Got b      ↦ understood live b;
+        tls.Ended      ↦ answer (live {is_over = True});
+        tls.Refused _  ↦ answer (live {is_over = True});
+        tls.Broken _ _ ↦ answer (live {is_over = True});
+        _              ↦ answer live)
+    ⇒ each_event live later
+
+understood : Live × Array Byte → Task Live needs Serving
+  live, b ⇒
+    at                 ← moment ()
+    (talk, out, deeds) = talks.heard live.talk b
+    live               ← sent (live {talk, rested = at}) out
+    ⇒ each_deed live deeds
+
+told : Live × ℤ × Saying → Task Live needs Serving
+  live, id, saying ⇒
+    at                 ← moment ()
+    (talk, out, deeds) = talks.told live.talk id saying
+    live               ← sent
+        (live {talk, rested = at, opens = with_open live.opens id (open ↦ noted open saying)}) out
+    ⇒ each_deed live deeds
+
+with_open : Map ℤ Open × ℤ × (Open → Open) → Map ℤ Open
+  opens, id, change ↦ maps.find opens id ▷ (
+      Some open ↦ maps.put opens id (change open);
+      None      ↦ opens)
+
+noted : Open × Saying → Open
+  open, Whole _    ↦ open {is_answered = True}
+  open, Ends       ↦ open {is_answered = True}
+  open, Fails      ↦ open {is_answered = True}
+  open, Opens _ _  ↦ open {is_flowing = True}
+  open, Takes _ _  ↦ open {is_flowing = True}
+  open, Piece _    ↦ open
+
+each_deed : Live × List talks.Deed → Task Live needs Serving
+  live, []            ⇒ ! live
+  live, deed ∷ later  ⇒
+    live ← done live deed
+    ⇒ each_deed live later
+
+done : Live × talks.Deed → Task Live needs Serving
+  live, talks.Asked id request content ⇒
+    room   ← mailbox ()
+    inflow ← mailbox ()
+    line   = Line {id, words = live.words, room, inflow}
+    run    ← start (attended (call_of request content live.caller line))
+    ! live {
+        opens = maps.put live.opens id (Open {line, run, is_answered = False, is_flowing = False})}
+  live, talks.Roomy id ⇒
+    ← maps.find live.opens id ▷ (Some open ↦ post open.line.room True; None ↦ answer ())
+    ! live
+  live, talks.Inflow id b ⇒
+    ← maps.find live.opens id ▷ (Some open ↦ post open.line.inflow (Some b); None ↦ answer ())
+    ! live
+  live, talks.Dropped id ⇒
+    ← maps.find live.opens id ▷ (Some open ↦ let_go open; None ↦ answer ())
+    ! live {opens = with_open live.opens id (open ↦ open {is_answered = True})}
+  live, talks.Stops ⇒ ! live {is_over = True}
+
+let_go : Open → Task 𝟙
+  open ⇒
+    ← gone_from open.line
+    ⇒ open.is_flowing ▷ (True ↦ stop open.run; False ↦ answer ())
+
+attended : Call → Task 𝟙 needs handled, warned
+  call ⇒
+    inner ← start (each_call call)
+    why   ← wait inner ▷ (_ ↦ None; ✗ Fault why ↦ Some why)
+    ← why ▷ (
+        Some why ↦ call.method ⧺ " /" ⧺ join call.path "/" ⧺ " failed: " ⧺ why @ warned;
+        None     ↦ answer ())
+    ⇒ post call.line.words (Left call.line.id)
+
+each_call : Call → Task 𝟙 needs handled
+  call ⇒ ⇒ call @ handled
+
+finished : Live → Task 𝟙 needs Serving
+  live ⇒
+    ← live.cover ▷ (Covered cover ↦ parting live.guest cover; Bare ↦ answer ())
+    ← live.guest @ finish_sending
+    ← each_left (maps.values live.opens)
+    ⇒ live.has_left ▷ (True ↦ answer (); False ↦ settled_down live.words 50)
+
+parting : Connection × tls.Connection → Task 𝟙 needs send_bytes
+  guest, cover ⇒
+    (_, out) = tls.close cover
+    ⇒ (guest, out) @ send_bytes ▷ (✗ _ ↦ ())
+
+settled_down : Mailbox Word × ℤ → Task 𝟙
+  _, 0         ⇒ ! ()
+  words, left  ⇒
+    came ← letters_within words 20
+    ⇒ has_hung_up came ▷ (True ↦ answer (); False ↦ settled_down words (left - 1))
+
+has_hung_up : List Word → Bool
+  []          ↦ False
+  HungUp ∷ _  ↦ True
+  _ ∷ later   ↦ has_hung_up later
+
+each_left : List Open → Task 𝟙
+  []            ⇒ ! ()
+  open ∷ later  ⇒
+    ← let_go open
+    ← each_left later
+    ⇒ wait open.run ▷ (✗ Fault _ ↦ ())
