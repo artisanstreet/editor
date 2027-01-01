@@ -27,14 +27,13 @@ Seat = Seat {
     home : Text,
     folder : Text,
     environment : List (Text × Text),
-    members : Maybe Text,
     label : Label}
 
 Live = Live {seat : Seat, link : Link, turn : Turn, began : ℤ}
 
 run : Seat × Order → Task Outcome ✗ Fault needs Living
   seat, order ⇒
-    tree ← started (program_for seat) seat.members ▷ (tree ↦ Some tree; ✗ _ ↦ None)
+    tree ← started (program_for seat) ▷ (tree ↦ Some tree; ✗ _ ↦ None)
     ⇒ tree ▷ (
         Some tree ↦ seated seat order tree;
         None      ↦

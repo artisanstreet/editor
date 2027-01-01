@@ -8,6 +8,8 @@ use distribution/platform (Placing, this_platform)
 use json (written)
 use std/format/json (Json)
 use places/layout (Places, places_for, usual_places)
+use engine/tree (engines_group)
+use isolation/guarding (Guarding, Guarded, Outcome, forge_guarded, leftovers_ended)
 use places/listening (Listen, address_recorded, listen_at_place, listen_for, listen_text)
 use places/moving (Moving, diagnostics_moved)
 use service/logging (Destination, Level, Log, Logging, log_closed, log_opened, logged)
@@ -37,8 +39,8 @@ usage = "Artisan Forge\n\n" ⧺ "Usage: forge [OPTIONS]\n\n" ⧺ "Options:\n"
     ⧺ "      --log <FILE>        Append the log to this file instead of the terminal\n"
     ⧺ "      --help              Print help\n" ⧺ "      --version           Print version\n"
 
-ports Serving =
-    Starting, Logging, Placing, Moving, environment, own_number, signals, next_signal, write
+ports Serving = Starting, Logging, Placing, Moving, Guarding, environment, own_number, signals,
+    next_signal, write
 
 main : List Text → Task 𝟙 ✗ Text needs Serving, print
   words ⇒
@@ -64,12 +66,26 @@ served : Maybe Text × Maybe Text × Maybe Text → Task 𝟙 ✗ Text needs Ser
         Some folder ↦ places_for platform variables folder;
         None        ↦ usual_places platform variables)
     log       ← log_opened (log ▷ (Some path ↦ File path; None ↦ Terminal))
-    ended     ← (serving places listen log given warned = (why ↦ logged log Warning why)) ▷ (
-        _     ↦ None;
-        ✗ why ↦ Some why)
+    guarded   ← forge_guarded variables
+    ← each_told log guarded.outcomes
+    ended     ← (serving places listen log given engines_group =
+            (() ↦ answer guarded.engines) given warned = (why ↦ logged log Warning why))
+        ▷ (_ ↦ None; ✗ why ↦ Some why)
+    left      ← guarded.engines ▷ (Some engines ↦ leftovers_ended engines; None ↦ answer None)
+    ← left ▷ (
+        Some why ↦ logged log Warning ("end the workers the engines left running: " ⧺ why);
+        None     ↦ answer ())
     ← ended ▷ (Some why ↦ logged log Trouble ("Forge stopped: " ⧺ why); None ↦ answer ())
     ← log_closed log
     ⇒ ended ▷ (Some why ↦ stopped_by why; None ↦ stopped ())
+
+each_told : Log × List Outcome → Task 𝟙 needs Serving
+  _, []              ⇒ ! ()
+  log, one ∷ others  ⇒
+    ← one ▷ (
+        Applied measure     ↦ logged log Info ("isolation: " ⧺ measure);
+        Skipped measure why ↦ logged log Warning ("isolation unavailable: " ⧺ measure ⧺ ": " ⧺ why))
+    ⇒ each_told log others
 
 stopped : 𝟙 → Task 𝟙 ✗ Text
   () ⇒ ! ()

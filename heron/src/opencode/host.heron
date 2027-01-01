@@ -94,7 +94,7 @@ made_host : Seat × Mailbox Letter × Maybe ℤ → Task Host ✗ Text needs Ser
     folder      = servers_folder seat.home ⧺ "/server-" ⧺ to_hex name
     ← prepared seat folder ▷ (✗ why ⇒ cleared_then_failed folder why)
     environment ← () @ environment
-    tree        ← started (program_for seat environment folder password) seat.members
+    tree        ← started (program_for seat environment folder password)
         ▷ (✗ why ⇒ cleared_then_failed folder ("start OpenCode: " ⧺ reason why))
     trace       ← trace_for seat.label (("OPENCODE_SERVER_PASSWORD", password) ∷ seat.environment)
     ← noted trace Note "started"

@@ -1,0 +1,245 @@
+gives Guarding, Outcome ⊎, Guarded ⊎, forge_guarded, leftovers_ended
+
+use std/data/list (flat_map)
+use std/system/environment (variable)
+use std/system/file (Kind, file_facts, folder_entries, make_folder, remove_folder)
+use std/system/path (folder_of)
+use std/system/process (Child, Stream, command, own_number, process_ended, start_process)
+use isolation/cgroups
+use text/spacing (words)
+use trouble (reason)
+
+ports Guarding = read, write, file_facts, folder_entries, make_folder, remove_folder, own_number,
+    start_process, process_ended, sleep
+
+Outcome = Applied Text ⊎ Skipped {measure : Text, why : Text}
+
+Guarded = Guarded {engines : Maybe Text, outcomes : List Outcome}
+
+hierarchy = "/sys/fs/cgroup"
+
+separation = "engines run in a cgroup of their own, ended whole when Forge stops"
+
+sweep = "run cgroups left by an earlier Forge are killed and removed"
+
+Layout = Layout {root : Text, forge : Text, engines : Text}
+
+layout_at : Text → Layout
+  forge ↦ Layout {root, forge, engines = root ⧺ "/engines"}   where root = folder_of forge
+
+located : List (Text × Text) → Task (Layout × Standing) ✗ Text needs Guarding
+  environment ⇒
+    listing    ← "/proc/self/cgroup" @ read ▷ (✗ why ✗ "read /proc/self/cgroup: " ⧺ reason why)
+    own        = unified_membership listing ▷ (
+        Some path ↦ path;
+        None      ✗ "this system has no unified cgroup hierarchy")
+    layout     = layout_at (hierarchy ⧺ own)
+    started_as = variable environment "SYSTEMD_EXEC_PID" ▷ (
+        Some words ↦ count_in words ▷ (
+            Some number ↦ Some number;
+            None        ✗ "SYSTEMD_EXEC_PID `" ⧺ words ⧺ "` isn't a pid");
+        None       ↦ None)
+    me         ← () @ own_number
+    has_any    ← is_folder layout.engines
+    ! (layout, standing_of layout.forge started_as me has_any)
+
+is_folder : Text → Task Bool needs file_facts
+  path ⇒ ⇒ path @ file_facts ▷ (facts ↦ facts.kind = Folder; ✗ _ ↦ False)
+
+forge_guarded : List (Text × Text) → Task Guarded needs Guarding
+  environment ⇒
+    placed ← located environment ▷ (found ↦ Found found; ✗ why ↦ Lost why)
+    ⇒ placed ▷ (
+        Lost why                ↦ answer (unguarded why);
+        Found (_, Outsider)     ↦
+            answer (unguarded "Forge wasn't started by systemd in a delegated `forge` subgroup");
+        Found (layout, Member)  ↦ separated layout [];
+        Found (layout, Founder) ↦ founded layout)
+
+Placed = Found (Layout × Standing) ⊎ Lost Text
+
+unguarded : Text → Guarded
+  why ↦ Guarded {
+      engines = None,
+      outcomes = [Skipped {
+          measure = separation,
+          why = why
+              ⧺ "; an engine run is killed by its process group instead, so a process it detaches with setsid outlives the run"}]}
+
+founded : Layout → Task Guarded needs Guarding
+  layout ⇒
+    trouble ← layout.engines
+        @ make_folder
+        ▷ (
+            _                  ↦ None;
+            ✗ FileTrouble _ 17 ↦ None;
+            ✗ why              ↦ Some ("create " ⧺ layout.engines ⧺ ": " ⧺ reason why))
+    ⇒ trouble ▷ (Some why ↦ answer (unguarded why); None ↦ shared layout)
+
+shared : Layout → Task Guarded needs Guarding
+  layout ⇒
+    shares ← forge_favoured layout
+    ⇒ separated layout shares
+
+separated : Layout × List Outcome → Task Guarded needs Guarding
+  layout, shares ⇒
+    swept ← runs_swept layout.engines
+    ! Guarded {engines = Some layout.engines, outcomes = Applied separation ∷ swept ⧺ shares}
+
+forge_favoured : Layout → Task (List Outcome) needs Guarding
+  layout ⇒
+    memory ← enabled layout "memory"
+    capped ← memory_capped layout memory
+    swap   ← knob_set memory (layout.forge ⧺ "/memory.swap.max") "0"
+    cpu    ← enabled layout "cpu"
+    cpu    ← knob_set cpu (layout.forge ⧺ "/cpu.weight") "1000"
+    io     ← enabled layout "io"
+    io     ← knob_set io (layout.forge ⧺ "/io.weight") "default 1000"
+    ! [
+        capped,
+        outcome "Forge is never swapped out" swap,
+        outcome "Forge is scheduled ahead of engines" cpu,
+        outcome "Forge's disk requests go ahead of engines'" io]
+
+outcome : Text × Maybe Text → Outcome
+  measure, None      ↦ Applied measure
+  measure, Some why  ↦ Skipped {measure, why}
+
+enabled : Layout × Text → Task (Maybe Text) needs Guarding
+  layout, controller ⇒
+    path   = layout.root ⧺ "/cgroup.controllers"
+    listed ← path @ read ▷ (listing ↦ Read listing; ✗ why ↦ Unread (reason why))
+    ⇒ listed ▷ (
+        Unread why   ↦ answer (Some ("read " ⧺ path ⧺ ": " ⧺ why));
+        Read listing ↦ is_delegated listing controller ▷ (
+            True  ↦ knob_set None (layout.root ⧺ "/cgroup.subtree_control") ("+" ⧺ controller);
+            False ↦ answer
+                (Some ("the " ⧺ controller ⧺ " controller isn't delegated to this service"))))
+
+Listed = Read Text ⊎ Unread Text
+
+knob_set : Maybe Text × Text × Text → Task (Maybe Text) needs Guarding
+  Some why, _, _     ⇒ ! Some why
+  None, path, value  ⇒ ⇒ (path, value)
+      @ write
+      ▷ (_ ↦ None; ✗ why ↦ Some ("write " ⧺ path ⧺ ": " ⧺ reason why))
+
+memory_capped : Layout × Maybe Text → Task Outcome needs Guarding
+  layout, memory ⇒
+    listing ← "/proc/meminfo" @ read ▷ (✗ _ ↦ "")
+    ⇒ total_memory listing ▷ (
+        Some total ↦ capped_at layout memory (memory_ceiling total);
+        None       ↦ answer (outcome reclaiming (Some "/proc/meminfo names no MemTotal")))
+
+reclaiming = "engines reclaim their own memory"
+
+capped_at : Layout × Maybe Text × ℤ → Task Outcome needs Guarding
+  layout, memory, ceiling ⇒
+    trouble ← knob_set memory (layout.engines ⧺ "/memory.high") (decimal ceiling)
+    ! trouble ▷ (
+        Some why ↦ Skipped {measure = reclaiming, why};
+        None     ↦ Applied (reclaiming ⧺ " above " ⧺ decimal (ceiling / 1048576) ⧺ " MiB"))
+
+runs_swept : Text → Task (List Outcome) needs Guarding
+  engines ⇒
+    entries  ← engines @ folder_entries ▷ (✗ _ ↦ [])
+    outcomes ← each_swept engines entries
+    troubles = flat_map outcomes (one ↦ one ▷ (Ended ↦ []; Stuck why ↦ [why]; InUse ↦ []))
+    ! Applied
+            (decimal (#(keep outcomes (one ↦ one = Ended)))
+                ⧺ " run cgroups left by an earlier Forge were killed and removed")
+        ∷ map troubles (why ↦ Skipped {measure = sweep, why})
+
+Swept = Ended ⊎ InUse ⊎ Stuck Text
+
+each_swept : Text × List (Text × Kind) → Task (List Swept) needs Guarding
+  _, []                        ⇒ ! []
+  engines, (name, _) ∷ others  ⇒
+    one  ← run_owner name ▷ (
+        Some owner ↦ run_swept (engines ⧺ "/" ⧺ name) owner;
+        None       ↦ answer InUse)
+    rest ← each_swept engines others
+    ! one ∷ rest
+
+run_swept : Text × RunOwner → Task Swept needs Guarding
+  folder, owner ⇒
+    stat ← "/proc/" ⧺ decimal owner.process ⧺ "/stat" @ read ▷ (stat ↦ Some stat; ✗ _ ↦ None)
+    ⇒ is_abandoned owner stat ▷ (True ↦ run_ended folder; False ↦ answer InUse)
+
+is_abandoned : RunOwner × Maybe Text → Bool
+  _, None           ↦ True
+  owner, Some stat  ↦ owner.started ≠ None ∧ start_time stat ≠ owner.started
+
+test is_abandoned from "crates/forge-isolation/src/linux.rs, abandoned"
+  (RunOwner 1 (Some 7), None)  ↦ True
+  (RunOwner 1 None, Some "1 (a) S")  ↦ False
+  (RunOwner 1 (Some 7), Some "1 (a) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 7 0")  ↦ False
+  (RunOwner 1 (Some 7), Some "1 (a) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 8 0")  ↦ True
+
+run_ended : Text → Task Swept needs Guarding
+  folder ⇒
+    stuck ← group_killed folder 200
+    ⇒ stuck ▷ (Some why ↦ answer (Stuck why); None ↦ folder_dropped folder)
+
+folder_dropped : Text → Task Swept needs remove_folder
+  folder ⇒ ⇒ folder
+      @ remove_folder
+      ▷ (
+          _          ↦ Ended;
+          ✗ NoFile _ ↦ Ended;
+          ✗ why      ↦ Stuck ("remove engine run cgroup " ⧺ folder ⧺ ": " ⧺ reason why))
+
+group_killed : Text × ℤ → Task (Maybe Text) needs Guarding
+  folder, tries ⇒
+    why ← (folder ⧺ "/cgroup.kill", "1") @ write ▷ (✗ why ↦ Some (reason why); _ ↦ None)
+    ⇒ why ▷ (
+        Some why ↦ answer (Some ("kill the processes of engine run cgroup " ⧺ folder ⧺ ": " ⧺ why));
+        None     ↦ emptied folder tries)
+
+emptied : Text × ℤ → Task (Maybe Text) needs Guarding
+  folder, 0      ⇒ ! Some (folder ⧺ " still had processes after they were asked to end")
+  folder, tries  ⇒
+    events ← folder ⧺ "/cgroup.events" @ read ▷ (✗ _ ↦ "")
+    ⇒ is_populated events ▷ (True ↦ emptied_later folder (tries - 1); False ↦ answer None)
+
+emptied_later : Text × ℤ → Task (Maybe Text) needs Guarding
+  folder, tries ⇒
+    ← 50 @ sleep
+    ⇒ emptied folder tries
+
+processes_under : Text → Task (List Text) needs Guarding
+  trust finishes
+  folder  ⇒
+    listing ← folder ⧺ "/cgroup.procs" @ read ▷ (✗ _ ↦ "")
+    entries ← folder @ folder_entries ▷ (✗ _ ↦ [])
+    below   ← each_under folder entries
+    ! words listing ⧺ below
+
+each_under : Text × List (Text × Kind) → Task (List Text) needs Guarding
+  trust finishes
+  _, []                          ⇒ ! []
+  folder, (name, Folder) ∷ rest  ⇒
+    here  ← processes_under (folder ⧺ "/" ⧺ name)
+    later ← each_under folder rest
+    ! here ⧺ later
+  folder, _ ∷ rest ⇒ ⇒ each_under folder rest
+
+leftovers_ended : Text → Task (Maybe Text) needs Guarding
+  engines ⇒
+    left ← processes_under engines
+    ⇒ left ▷ ([] ↦ answer None; _ ↦ all_asked engines left)
+
+all_asked : Text × List Text → Task (Maybe Text) needs Guarding
+  engines, left ⇒
+    asked ← ((command (["/bin/sh", "-c", "kill -s TERM \"$@\"", "sh"] ⧺ left)) {
+            input = Nowhere,
+            output = Nowhere,
+            errors = Nowhere})
+        @ start_process
+        ▷ (child ↦ Some child; ✗ _ ↦ None)
+    ← asked ▷ (Some child ↦ waited_for child; None ↦ answer ())
+    stuck ← emptied engines 60
+    ⇒ stuck ▷ (None ↦ answer None; Some _ ↦ group_killed engines 20)
+
+waited_for : Child → Task 𝟙 needs process_ended
+  child ⇒ ⇒ child @ process_ended ▷ (_ ↦ (); ✗ _ ↦ ())

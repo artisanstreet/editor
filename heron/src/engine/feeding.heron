@@ -11,7 +11,7 @@ Outcome = Left Ended ⊎ Unfed Text
 
 fed : Command × Array Byte × ℤ → Task (Maybe Ended) ✗ Text needs Feeding
   command, content, timeout ⇒
-    tree ← started (command {input = Piped, output = Nowhere, errors = Nowhere}) None
+    tree ← started (command {input = Piped, output = Nowhere, errors = Nowhere})
         ▷ (✗ why ✗ "start " ⧺ join command.words " " ⧺ ": " ⧺ reason why)
     work ← start (swallowed tree content)
     done ← ended_within work timeout

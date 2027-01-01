@@ -16,7 +16,6 @@ Launch = Launch {
     home : Text,
     config_home : Text,
     environment : List (Text × Text),
-    members : Maybe Text,
     label : Label}
 
 Wish = Wish {launch : Launch, key : Text, session : Maybe Text, window : Maybe ℤ}
@@ -421,7 +420,6 @@ asked_for : Scene × Text × Maybe Text → Scene
           home = "/h",
           config_home = "/h/.codex",
           environment = [],
-          members = None,
           label = no_label},
       key,
       session,

@@ -14,13 +14,12 @@ Seat = Seat {
     readable : List Text,
     agent_limit : Maybe ℤ,
     is_root : Bool,
-    members : Maybe Text,
     label : Label}
 
 changes : Seat × Seat → List Change
   before, now ↦ (before.home ≠ now.home ∨ before.folder ≠ now.folder ▷ (
           True  ↦ [Stranding];
           False ↦ []))
-      ⧺ (before {home = now.home, folder = now.folder, members = now.members, label = now.label}
-              ≠ now
-          ▷ (True ↦ [Adjusting]; False ↦ []))
+      ⧺ (before {home = now.home, folder = now.folder, label = now.label} ≠ now ▷ (
+          True  ↦ [Adjusting];
+          False ↦ []))

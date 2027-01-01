@@ -143,7 +143,7 @@ performed : Live × Act → Task (Live × List Happening) ✗ Fault needs Living
 
 launching : Live × Maybe Text → Task (Live × List Happening) needs Living
   live, session ⇒
-    tree ← started (program_for live.seat session) live.seat.members ▷ (
+    tree ← started (program_for live.seat session) ▷ (
         tree  ↦ Begun tree;
         ✗ why ↦ Unbegun ("start " ⧺ live.seat.binary ⧺ ": " ⧺ reason why))
     ⇒ tree ▷ (Begun tree ↦ launched live tree; Unbegun why ↦ answer (live, [Unlaunched why]))

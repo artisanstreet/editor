@@ -23,8 +23,7 @@ Gathered = Whole Ran ⊎ Unread Text ⊎ TooLong ⊎ Unwaited Text
 ran : Command × ℤ × ℤ → Task Ran ✗ Text needs Probing
   command, timeout, most ⇒
     program = name_of command
-    tree    ←
-        started command None ▷ (✗ why ✗ "start the probe: start " ⧺ program ⧺ ": " ⧺ reason why)
+    tree    ← started command ▷ (✗ why ✗ "start the probe: start " ⧺ program ⧺ ": " ⧺ reason why)
     work    ← start (gathered tree most)
     done    ← ended_within work timeout
     ⇒ done ▷ (True ↦ told_by work tree program most; False ↦ out_of_time work tree program timeout)
@@ -127,8 +126,7 @@ Next = Line Text ⊎ Broken Text ⊎ Finished ⊎ OutOfTime
 talking : Command × ℤ × ℤ → Task Talk ✗ Text needs Probing
   command, timeout, longest ⇒
     program = name_of command
-    tree    ←
-        started (command {input = Piped}) None ▷ (✗ why ✗ "start " ⧺ program ⧺ ": " ⧺ reason why)
+    tree    ← started (command {input = Piped}) ▷ (✗ why ✗ "start " ⧺ program ⧺ ": " ⧺ reason why)
     box     ← mailbox ()
     output  ← start (printing box tree.engine.output lines.no_lines longest program)
     errors  ← start (complaining box tree.engine.errors)

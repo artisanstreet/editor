@@ -1,10 +1,13 @@
-gives Tree ⊎, Starting, Ending, started, ended, killed
+gives Tree ⊎, Starting, Ending, engines_group, started, ended, killed
 
 use std/system/pipe (close_pipe)
 use std/system/process
 
 ports Ending   = signal_group, process_ended, close_pipe
-ports Starting = start_process, Ending
+ports Starting = start_process, engines_group, Ending
+
+port engines_group : 𝟙 → Maybe Text
+  () ⇒ ! None
 
 Tree = Tree {watcher : Child, engine : Child}
 
@@ -16,9 +19,10 @@ own_score = ("/proc/self/oom_score_adj", "500")
 
 when_forge_ends = "trap '' TERM; read -r _; kill -s KILL 0"
 
-started : Command × Maybe Text → Task Tree ✗ FileError needs Starting
-  engine, members ⇒
-    writes  = (members ▷ (Some path ↦ [(path, "0")]; None ↦ [])) ⧺ [own_score]
+started : Command → Task Tree ✗ FileError needs Starting
+  engine ⇒
+    group   ← () @ engines_group
+    writes  = (group ▷ (Some folder ↦ [(folder ⧺ "/cgroup.procs", "0")]; None ↦ [])) ⧺ [own_score]
     watcher ← (watching {writes}) @ start_process
     child   ← (engine {group = GroupOf watcher, niceness, writes})
         @ start_process

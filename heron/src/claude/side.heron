@@ -55,10 +55,9 @@ Beginning = Begun Tree ⊎ Unbegun Text
 
 asked : Seat × Maybe Text × Text × ℤ → Task SideAnswer needs Siding
   seat, session, words, patience ⇒
-    begun ←
-        started (program_with seat (fork_args seat.settings session seat.readable)) seat.members ▷ (
-            tree  ↦ Begun tree;
-            ✗ why ↦ Unbegun ("start the Claude fork: start " ⧺ seat.binary ⧺ ": " ⧺ reason why))
+    begun ← started (program_with seat (fork_args seat.settings session seat.readable)) ▷ (
+        tree  ↦ Begun tree;
+        ✗ why ↦ Unbegun ("start the Claude fork: start " ⧺ seat.binary ⧺ ": " ⧺ reason why))
     ⇒ begun ▷ (
         Unbegun why ↦ answer (failing why);
         Begun tree  ↦ forked seat session words patience tree)

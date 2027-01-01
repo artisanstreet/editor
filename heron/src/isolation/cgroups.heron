@@ -1,0 +1,106 @@
+gives Standing ⊎, standing_of, unified_membership, is_delegated, total_memory, memory_ceiling,
+    RunOwner ⊎, run_owner, start_time, is_populated, count_in
+
+use std/data/list (any, drop, first, last)
+use std/number/integer (larger, smaller, whole)
+use std/system/path (file_name)
+use std/text/text (lines, split, without_end, without_start)
+use text/spacing (trimmed, words)
+
+Standing = Founder ⊎ Member ⊎ Outsider
+
+standing_of : Text × Maybe ℤ × ℤ × Bool → Standing
+  own, started_as, me, has_engines ↦
+      (file_name own = "forge", started_as = Some me, has_engines) ▷ (
+          (True, True, _)     ↦ Founder;
+          (True, False, True) ↦ Member;
+          _                   ↦ Outsider)
+
+test standing_of from "crates/forge-isolation/tests/linux.rs"
+  ("/sys/fs/cgroup/app.slice/artisan-forge.service/forge", Some 479, 479, False)    ↦ Founder
+  ("/sys/fs/cgroup/app.slice/artisan-forge.service/forge", Some 479, 479, True)     ↦ Founder
+  ("/sys/fs/cgroup/app.slice/artisan-forge.service/forge", Some 479, 566, True)     ↦ Member
+  ("/sys/fs/cgroup/app.slice/artisan-forge.service", Some 479, 479, False)          ↦ Outsider
+  ("/sys/fs/cgroup/app.slice/artisan-forge.service/engines", Some 479, 9001, True)  ↦ Outsider
+  ("/sys/fs/cgroup/user.slice/session-3.scope", None, 41, False)                    ↦ Outsider
+
+count_in : Text → Maybe ℤ
+  written ↦ whole written ▷ (n ↦ Some n; ✗ _ ↦ None)
+
+after : Text × Text → Maybe Text
+  listing, start ↦ fold (lines listing) None (found, line ↦ found ▷ (
+      Some known ↦ Some known;
+      None       ↦ without_start line start))
+
+unified_membership : Text → Maybe Text
+  listing ↦ after listing "0::" ▷ (
+      Some path ↦ Some (without_end path " (deleted)" ▷ (Some known ↦ known; None ↦ path));
+      None      ↦ None)
+
+test unified_membership from "crates/forge-isolation/tests/linux.rs"
+  "12:memory:/user.slice\n1:name=systemd:/user.slice/session-3.scope\n0::/user.slice/artisan-forge.service\n"  ↦
+      Some "/user.slice/artisan-forge.service"
+  "12:memory:/user.slice\n1:name=systemd:/init.scope\n"  ↦ None
+  "0::/a/forge (deleted)\n"                              ↦ Some "/a/forge"
+
+is_delegated : Text × Text → Bool
+  listing, controller ↦ any (words listing) (name ↦ name = controller)
+
+test is_delegated from "crates/forge-isolation/tests/linux.rs"
+  ("cpuset memory pids", "memory")  ↦ True
+  ("cpuset memory pids", "cpu")     ↦ False
+
+total_memory : Text → Maybe ℤ
+  listing ↦ after listing "MemTotal:" ▷ (
+      Some rest ↦ words rest ▷ (
+          [size, "kB"] ↦ count_in size ▷ (Some kilobytes ↦ Some (kilobytes * 1024); None ↦ None);
+          _            ↦ None);
+      None      ↦ None)
+
+test total_memory from "crates/forge-isolation/tests/linux.rs"
+  "MemTotal:       16377764 kB\nMemFree:  100 kB\n"  ↦ Some 16770830336
+  "MemFree:  100 kB\n"                               ↦ None
+
+gib = 1024 * 1024 * 1024
+
+memory_ceiling : ℤ → ℤ
+  total ↦ total - smaller (larger (2 * gib) (smaller (4 * gib) (total / 5))) (total / 2)
+
+test memory_ceiling from "crates/forge-isolation/tests/linux.rs"
+  17179869184   ↦ 13743895348
+  8589934592    ↦ 6442450944
+  137438953472  ↦ 133143986176
+  2147483648    ↦ 1073741824
+
+RunOwner = RunOwner {process : ℤ, started : Maybe ℤ}
+
+run_owner : Text → Maybe RunOwner
+  name ↦ without_start name "run-" ▷ (
+      None      ↦ None;
+      Some rest ↦ map (split rest "-") count_in ▷ (
+          [Some process, Some started, Some _] ↦ Some (RunOwner {process, started = Some started});
+          [Some process, Some _]               ↦ Some (RunOwner {process, started = None});
+          _ ↦ None))
+
+test run_owner from "crates/forge-isolation/tests/linux.rs"
+  "run-4182-998877-3"  ↦ Some (RunOwner 4182 (Some 998877))
+  "run-4182-3"         ↦ Some (RunOwner 4182 None)
+  "forge"              ↦ None
+  "engines"            ↦ None
+  "run-"               ↦ None
+  "run-x-1"            ↦ None
+  "run-1-2-3-4"        ↦ None
+  "run-1-2-x"          ↦ None
+
+start_time : Text → Maybe ℤ
+  stat ↦ last (split stat ")") ▷ (
+      Some rest ↦ first (drop (words rest) 19) ▷ (Some n ↦ count_in n; None ↦ None);
+      None      ↦ None)
+
+test start_time from "crates/forge-isolation/tests/linux.rs"
+  "4182 (forge (worker) 2) S 1 4182 4182 0 -1 4194560 2385 0 0 0 9 4 0 0 20 0 7 0 998877 1234 5"  ↦
+      Some 998877
+  "4182 (forge) S 1"  ↦ None
+
+is_populated : Text → Bool
+  events ↦ after events "populated " ▷ (Some state ↦ trimmed state ≠ "0"; None ↦ False)
