@@ -13,7 +13,7 @@ use api/refusal/resource
 use files/lock (unlocked)
 use projects/shelf (Shelf, on_shelf, shelved)
 use store/live/blobs (Blob, Keeping, blob_found, blob_put)
-use store/live/pictures (Target, converted, most_bytes)
+use store/live/pictures (Target, converted, most_bytes, webp_of)
 use store/live/store (Store)
 use trouble (reason, warned)
 
@@ -74,16 +74,20 @@ still_kept : Store × Shelf Icon × Text × Origin × Blob → Task (Maybe Blob)
 drawn_anew : Store × Shelf Icon × Text × Origin → Task (Maybe Blob) needs Drawing
   store, shelf, name, origin ⇒
     loaded ← loaded_from origin
-    drew   ← loaded ▷ (Loaded content ↦ drew_from store content; Absent ↦ answer Missed)
+    drew   ← loaded ▷ (Loaded content ↦ drew_from store content origin; Absent ↦ answer Missed)
     ← drew ▷ (
         Drew blob  ↦ shelved shelf name (Drawn blob) long_time;
         Undrawable ↦ shelved shelf name Unusable long_time;
         Missed     ↦ answer ())
     ! drew ▷ (Drew blob ↦ Some blob; _ ↦ None)
 
-drew_from : Store × Array Byte → Task Drew needs Drawing
-  store, content ⇒
-    made ← aside (_ ↦ converted content ProjectIcon) ▷ (made ↦ Some made; ✗ _ ↦ None)
+drawing_of : Array Byte × Origin → Array Byte ✗ Failure
+  content, OnDisk _ _  ↦ converted content ProjectIcon
+  content, InHand _    ↦ webp_of content
+
+drew_from : Store × Array Byte × Origin → Task Drew needs Drawing
+  store, content, origin ⇒
+    made ← aside (_ ↦ drawing_of content origin) ▷ (made ↦ Some made; ✗ _ ↦ None)
     ⇒ made ▷ (Some picture ↦ kept_from store picture; None ↦ answer Undrawable)
 
 kept_from : Store × Array Byte → Task Drew needs Drawing
