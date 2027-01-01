@@ -1,0 +1,85 @@
+gives events_of
+
+use std/data/map (Map)
+use markdown/blocks (Block, Cells, read_blocks)
+use markdown/events (Event, Said, Seen, Tag)
+use markdown/ground (Ground, Holder)
+use markdown/inline (linked_budget, settled)
+use markdown/pieces (Piece, What)
+use markdown/targets (Target)
+
+Place = Place {src : Array Byte, holders : List Holder, depth : ℤ, targets : Map Text Target}
+Out   = Out {seen : List Seen, budget : ℤ, is_deep : Bool}
+
+most_depth = 96
+
+events_of : Text → Maybe (List Seen)
+  t ↦
+      read_blocks t ▷ (page ↦
+      each_shown page.blocks False
+              (Place {src = bytes t, holders = [], depth = 0, targets = page.targets})
+              (Out {seen = [], budget = linked_budget (#(bytes t)), is_deep = False})
+          ▷ (out ↦ out.is_deep ▷ (True ↦ None; False ↦ Some (reverse out.seen))))
+
+said : Out × Event × ℤ × ℤ → Out
+  out, event, from, to ↦ out {seen = Seen event from to ∷ out.seen}
+
+within : Out × Place × Tag × ℤ × ℤ × (Out × Place → Out) → Out
+  out, place, tag, from, to, inside ↦ out.is_deep ∨ place.depth ≥ most_depth ▷ (
+      True  ↦ out {is_deep = True};
+      False ↦ said (inside (said out (Started tag) from to) (place {depth = place.depth + 1}))
+          (Ended tag) from to)
+
+each_shown : List Block × Bool × Place × Out → Out
+  [], _, _, out                       ↦ out
+  block ∷ rest, is_tight, place, out  ↦
+      each_shown rest is_tight place (shown block is_tight place out)
+
+shown : Block × Bool × Place × Out → Out
+  block, is_tight, place, out ↦ block ▷ (
+      Quoted from to inside               ↦ within out place Quote from to (out, place ↦
+          each_shown inside False (held place Quotation) out);
+      Series from to tight number entries ↦ within out place (Listing number) from to (out, place ↦
+          each_shown entries tight place out);
+      Entered from to indent inside       ↦ within out place Entry from to (out, place ↦
+          each_shown inside is_tight (held place (Item indent)) out);
+      Lone from to event                  ↦ said out event from to;
+      Table from to sides rows            ↦
+          within out place (Grid sides) from to (out, place ↦ each_row rows GridHead place out);
+      Leaf from to Paragraph pieces       ↦ is_tight ▷ (
+          True  ↦ leaf_shown out place to pieces;
+          False ↦ within out place Paragraph from to (out, place ↦ leaf_shown out place to pieces));
+      Leaf from to tag pieces             ↦
+          within out place tag from to (out, place ↦ leaf_shown out place to pieces))
+
+held : Place × Holder → Place
+  place, holder ↦ place {holders = holder ∷ place.holders}
+
+leaf_shown : Out × Place × ℤ × List Piece → Out
+  out, place, stop, pieces ↦ settled (ground place stop False) pieces place.targets out.budget
+      ▷ (pieces, budget ↦ each_piece pieces place (out {budget}))
+
+ground : Place × ℤ × Bool → Ground
+  place, stop, in_table ↦ Ground {src = place.src, stop, holders = reverse place.holders, in_table}
+
+each_row : List Cells × Tag × Place × Out → Out
+  [], _, _, out                ↦ out
+  row ∷ rest, tag, place, out  ↦ each_row rest GridRow place
+      (within out place tag row.from row.to (out, place ↦ each_cell row.cells place out))
+
+each_cell : List Piece × Place × Out → Out
+  [], _, out            ↦ out
+  Piece (Nested tag pieces) from to ∷ rest, place, out  ↦
+      each_cell rest place
+          (within out place tag from to (out, place ↦
+              settled (ground place to True) pieces place.targets out.budget ▷ (pieces, budget ↦
+              each_piece pieces place (out {budget}))))
+  _ ∷ rest, place, out  ↦ each_cell rest place out
+
+each_piece : List Piece × Place × Out → Out
+  [], _, out                             ↦ out
+  Piece what from to ∷ rest, place, out  ↦ each_piece rest place (what ▷ (
+      Simple event      ↦ said out event from to;
+      Nested tag inside ↦ within out place tag from to (out, place ↦ each_piece inside place out);
+      Slash             ↦ said out HardBreak from to;
+      _                 ↦ said out (Words (Here from to)) from to))

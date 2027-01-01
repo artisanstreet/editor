@@ -1,0 +1,163 @@
+gives Ground ⊎, Holder ⊎, Line ⊎, seen, words, past, back_over, line_break, past_blank, next_line,
+    line_at, spaces, past_spaces, is_at_end, walked, past_prefix, after_quote, marker_at, task_at,
+    rule_end, Marker ⊎, is_gap, is_blank, is_sign, is_letter, is_digit, is_plain, lead
+
+use std/data/bytes (same_at)
+use std/format/scan (text_between)
+use std/number/integer (smaller)
+
+Ground = Ground {src : Array Byte, stop : ℤ, holders : List Holder, in_table : Bool}
+Holder = Page
+       ⊎ Quotation
+       ⊎ Listed {is_tight : Bool, was_empty : Bool, mark : ℤ, number : ℤ}
+       ⊎ Item ℤ
+Line   = Line {at : ℤ, tab : ℤ, left : ℤ, tried : ℤ}
+Marker = Marker {mark : ℤ, number : ℤ, indent : ℤ, line : Line}
+
+seen : Ground × ℤ → ℤ
+  g, at  ↦ item_at g.src at   when 0 ≤ at ∧ at < #g.src ∧ at < g.stop
+  _, _   ↦ -1
+
+words : Ground × ℤ × ℤ → Text
+  g, from, to ↦ text_between g.src from to
+
+lead : Ground × ℤ × Text → Bool
+  g, at, t ↦ at + #(bytes t) ≤ g.stop ∧ same_at g.src at (bytes t)
+
+is_gap : ℤ → Bool
+  b ↦ b = 32 ∨ b = 9 ∨ b = 11 ∨ b = 12
+
+is_blank : ℤ → Bool
+  b ↦ b = 32 ∨ b ∈ 9‥13
+
+is_sign : ℤ → Bool
+  b ↦ b ∈ 33‥47 ∨ b ∈ 58‥64 ∨ b ∈ 91‥96 ∨ b ∈ 123‥126
+
+is_letter : ℤ → Bool
+  b ↦ b ∈ 97‥122 ∨ b ∈ 65‥90
+
+is_digit : ℤ → Bool
+  b ↦ b ∈ 48‥57
+
+is_plain : ℤ → Bool
+  b ↦ is_letter b ∨ is_digit b
+
+past : Ground × ℤ × (ℤ → Bool) → ℤ
+  shrinks g, at, _ ↦ g.stop - at
+  g, at, f  ↦ past g (at + 1) f   when at < g.stop ∧ f (seen g at)
+  _, at, _  ↦ at
+
+back_over : Ground × ℤ × ℤ × (ℤ → Bool) → ℤ
+  g, from, to, f  ↦ back_over g from (to - 1) f   when to > from ∧ f (seen g (to - 1))
+  _, _, to, _     ↦ to
+
+line_break : Ground × ℤ → ℤ
+  g, at ↦ seen g at ▷ (
+      -1 ↦ 0;
+      10 ↦ 1;
+      13 ↦ seen g (at + 1) = 10 ▷ (True ↦ 2; False ↦ 1);
+      _  ↦ -1)
+
+past_blank : Ground × ℤ → ℤ
+  g, from ↦
+      past g from is_gap ▷ (at ↦
+      line_break g at ▷ (size ↦ size < 0 ▷ (True ↦ -1; False ↦ at + size)))
+
+next_line : Ground × ℤ → ℤ
+  g, from ↦ past g from (b ↦ b ≠ 10) ▷ (at ↦ at < g.stop ▷ (True ↦ at + 1; False ↦ g.stop))
+
+line_at : ℤ → Line
+  at ↦ Line {at, tab = at, left = 0, tried = at}
+
+spaces : Ground × Line × ℤ → Line × ℤ
+  g, line, n ↦
+      smaller line.left n ▷ (used ↦ spaces_from g (line {left = line.left - used}) (n - used))
+
+spaces_from : Ground × Line × ℤ → Line × ℤ
+  trust finishes
+  _, line, n  ↦ (line, n)   when n ≤ 0
+  g, line, n  ↦ seen g line.at ▷ (
+      32 ↦ spaces_from g (line {at = line.at + 1}) (n - 1);
+      9  ↦
+          4 - (line.at - line.tab) mod 4 ▷ (width ↦
+          smaller width n ▷ (used ↦
+          spaces_from g (line {at = line.at + 1, tab = line.at + 1, left = width - used})
+              (n - used)));
+      _  ↦ (line, n))
+
+past_spaces : Ground × Line → Line
+  g, line ↦ line {at = past g line.at (b ↦ b = 32 ∨ b = 9), left = 0}
+
+is_at_end : Ground × Line → Bool
+  g, line ↦ seen g line.at ▷ (b ↦ b = -1 ∨ b = 10 ∨ b = 13)
+
+after_quote : Ground × Line → Maybe Line
+  g, line ↦ seen g line.at = 62 ▷ (
+      False ↦ None;
+      True  ↦ spaces g (line {at = line.at + 1}) 1 ▷ (moved, _ ↦ Some moved))
+
+walked : Ground × List Holder × Line → Line × Bool
+  _, [], line                  ↦ (line, True)
+  g, Quotation ∷ rest, line    ↦ spaces g line 3 ▷ (moved, _ ↦ after_quote g moved ▷ (
+      Some inside ↦ walked g rest inside;
+      None        ↦ (line, False)))
+  g, Item indent ∷ rest, line  ↦ spaces g line indent ▷ (moved, short ↦
+      short = 0 ∨ is_at_end g moved ▷ (True ↦ walked g rest moved; False ↦ (line, False)))
+  g, _ ∷ rest, line            ↦ walked g rest line
+
+past_prefix : Ground × ℤ → ℤ
+  g, at ↦ walked g g.holders (line_at at) ▷ (line, _ ↦ line.at)
+
+rule_end : Ground × ℤ → Bool × ℤ
+  g, at ↦ seen g at ▷ (mark ↦ g.stop - at < 3 ∨ mark ≠ 42 ∧ mark ≠ 45 ∧ mark ≠ 95 ▷ (
+      True  ↦ (False, at);
+      False ↦ rule_on g mark at 0))
+
+rule_on : Ground × ℤ × ℤ × ℤ → Bool × ℤ
+  shrinks g, _, at, _ ↦ g.stop - at
+  g, _, at, count     ↦ (count ≥ 3, at)   when at ≥ g.stop
+  g, mark, at, count  ↦ seen g at ▷ (
+      b ↦ rule_on g mark (at + 1) (count + 1) when b = mark;
+      b ↦ rule_on g mark (at + 1) count when b = 32 ∨ b = 9;
+      b ↦ (count ≥ 3, at + line_break g at) when b = 10 ∨ b = 13;
+      _ ↦ (False, at))
+
+marker_at : Ground × Line × ℤ → Maybe Marker
+  g, line, outer ↦ seen g line.at ▷ (
+      b ↦ bullet_at g line outer b when b = 45 ∨ b = 43 ∨ b = 42;
+      b ↦ number_on g line outer (line.at + 1) (b - 48) when is_digit b;
+      _ ↦ None)
+
+bullet_at : Ground × Line × ℤ × ℤ → Maybe Marker
+  g, line, outer, mark ↦ (line.at ≥ line.tried ▷ (
+          True  ↦ rule_end g line.at;
+          False ↦ (False, line.tried)))
+      ▷ (is_rule, tried ↦ is_rule ▷ (
+          True  ↦ None;
+          False ↦ marked g (line {at = line.at + 1, tried}) mark 0 (outer + 2)))
+
+number_on : Ground × Line × ℤ × ℤ × ℤ → Maybe Marker
+  shrinks g, _, _, at, _ ↦ g.stop - at
+  g, line, _, at, _           ↦ None   when at ≥ g.stop ∨ at - line.at ≥ 10
+  g, line, outer, at, number  ↦ seen g at ▷ (
+      b ↦ number_on g line outer (at + 1) (number * 10 + b - 48) when is_digit b;
+      b ↦ marked g (line {at = at + 1}) b number (outer + 2 + at - line.at) when b = 41 ∨ b = 46;
+      _ ↦ None)
+
+marked : Ground × Line × ℤ × ℤ × ℤ → Maybe Marker
+  g, line, mark, number, indent ↦ spaces g line 1 ▷ (line, short ↦ short = 0 ∨ is_at_end g line ▷ (
+      False ↦ None;
+      True  ↦ past_blank g line.at ≥ 0 ▷ (
+          True  ↦ Some (Marker {mark, number, indent, line});
+          False ↦ spaces g line 4 ▷ (moved, short ↦ short = 0 ▷ (
+              True  ↦ Some (Marker {mark, number, indent, line});
+              False ↦ Some (Marker {mark, number, indent = indent + 4 - short, line = moved}))))))
+
+task_at : Ground × Line → Maybe (Bool × Line)
+  g, line ↦ spaces g line 3 ▷ (line, _ ↦
+      seen g line.at = 91 ∧ seen g (line.at + 2) = 93 ∧ is_blank (seen g (line.at + 3)) ▷ (
+          False ↦ None;
+          True  ↦ seen g (line.at + 1) ▷ (
+              b ↦ Some (False, line {at = line.at + 3}) when is_gap b;
+              b ↦ Some (True, line {at = line.at + 3}) when b = 120 ∨ b = 88;
+              _ ↦ None)))

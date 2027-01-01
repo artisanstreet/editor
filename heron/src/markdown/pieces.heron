@@ -1,0 +1,249 @@
+gives What ⊎, Piece ⊎, Mode ⊎, Ending ⊎, Read ⊎, read_line, with_plain, table_sides, column_count
+
+use std/text/unicode (Category, category, is_white_space)
+use markdown/events (Event, Said, Side, Tag)
+use markdown/ground (
+    Ground, back_over, is_gap, is_sign, line_at, line_break, past, past_blank, seen, walked)
+use markdown/targets (entity_at)
+
+What   = Plain
+       ⊎ Simple Event
+       ⊎ Nested Tag (List Piece)
+       ⊎ Stars {mark : ℤ, size : ℤ, opens : Bool, closes : Bool}
+       ⊎ Ticks ℤ Bool
+       ⊎ Angle
+       ⊎ Opener Bool
+       ⊎ Closer
+       ⊎ Slash
+Piece  = Piece {what : What, from : ℤ, to : ℤ}
+Mode   = Scanning ⊎ InRow ⊎ Flowing
+Ending = Open ⊎ Broken Piece ⊎ Headed (List Side)
+Read   = Read {next : ℤ, ending : Ending, pieces : List Piece}
+Row    = Row {start : ℤ, mode : Mode, pipes : ℤ, last_pipe : ℤ}
+
+with_plain : List Piece × ℤ × ℤ → List Piece
+  pieces, from, to                     ↦ pieces                     when to ≤ from
+  Piece Plain at end ∷ rest, from, to  ↦ Piece Plain at to ∷ rest   when end = from
+  pieces, from, to                     ↦ Piece Plain from to ∷ pieces
+
+read_line : Ground × ℤ × Mode × List Piece → Read
+  g, start, mode, pieces ↦
+      line_on g (Row {start, mode, pipes = 0, last_pipe = start}) start start pieces
+
+is_special : ℤ → Bool
+  b ↦ b = 10 ∨ b = 13 ∨ b = 42 ∨ b = 95 ∨ b = 38 ∨ b ∈ 91‥93 ∨ b = 60 ∨ b = 33 ∨ b = 96 ∨ b = 124
+
+line_on : Ground × Row × ℤ × ℤ × List Piece → Read
+  trust finishes
+  g, row, from, begun, pieces  ↦ past g from (b ↦ ¬ is_special b) ▷ (at ↦ seen g at ▷ (
+      -1   ↦ closed g at begun pieces;
+      10   ↦ line_ended g row at begun pieces;
+      13   ↦ line_ended g row at begun pieces;
+      92   ↦ escape_read g row at begun pieces;
+      96   ↦ past g at (b ↦ b = 96) ▷ (end ↦
+          line_on g row end end
+              (Piece (Ticks (end - at) False) at end ∷ with_plain pieces begun at));
+      60   ↦ seen g (at + 1) = 92 ▷ (
+          True  ↦ line_on g row (at + 1) begun pieces;
+          False ↦ line_on g row (at + 1) (at + 1)
+              (Piece Angle at (at + 1) ∷ with_plain pieces begun at));
+      33   ↦ seen g (at + 1) = 91 ▷ (
+          False ↦ line_on g row (at + 1) begun pieces;
+          True  ↦ line_on g row (at + 2) (at + 2)
+              (Piece (Opener True) at (at + 2) ∷ with_plain pieces begun at));
+      91   ↦ line_on g row (at + 1) (at + 1)
+          (Piece (Opener False) at (at + 1) ∷ with_plain pieces begun at);
+      93   ↦
+          line_on g row (at + 1) (at + 1) (Piece Closer at (at + 1) ∷ with_plain pieces begun at);
+      38   ↦ entity_at g at ▷ (
+          None              ↦ line_on g row (at + 1) begun pieces;
+          Some (end, value) ↦ line_on g row end end
+              (Piece (Simple (Words (Made value))) at end ∷ with_plain pieces begun at));
+      124  ↦ at > 0 ∧ seen g (at - 1) = 92 ▷ (
+          True  ↦ line_on g row (at + 1) begun pieces;
+          False ↦ row.mode ▷ (
+              InRow ↦ closed g at begun pieces;
+              _     ↦
+                  line_on g (row {pipes = row.pipes + 1, last_pipe = at}) (at + 1) begun pieces));
+      mark ↦ stars_read g row mark at begun pieces))
+
+closed : Ground × ℤ × ℤ × List Piece → Read
+  g, at, begun, pieces ↦ Read {
+      next = at,
+      ending = Open,
+      pieces = with_plain pieces begun (back_over g begun at is_gap)}
+
+line_ended : Ground × Row × ℤ × ℤ × List Piece → Read
+  g, row, at, begun, pieces ↦ row.mode ▷ (
+      InRow ↦ closed g at begun pieces;
+      _     ↦
+          at + line_break g at ▷ (next ↦
+          at - back_over g 0 at (b ↦ b = 92) ▷ (slashes ↦ slashes mod 2 = 1 ∧ next < g.stop ▷ (
+              True  ↦ Read {
+                  next,
+                  ending = Broken (Piece Slash (at - 1) next),
+                  pieces = with_plain pieces begun (at - 1)};
+              False ↦ table_head g row at next ▷ (
+                  Some (end, sides) ↦ Read {next = end, ending = Headed sides, pieces};
+                  None              ↦ line_broken g at next begun pieces)))))
+
+line_broken : Ground × ℤ × ℤ × ℤ × List Piece → Read
+  g, at, next, begun, pieces ↦
+      back_over g 0 at is_gap ▷ (end ↦
+      with_plain pieces begun end ▷ (pieces ↦ at - end ≥ 2 ▷ (
+          True  ↦ Read {next, ending = Broken (Piece (Simple HardBreak) end next), pieces};
+          False ↦ Read {next, ending = Broken (Piece (Simple SoftBreak) at next), pieces})))
+
+table_head : Ground × Row × ℤ × ℤ → Maybe (ℤ × List Side)
+  g, Row start Scanning pipes last, _, next  ↦ walked g g.holders (line_at next) ▷ (line, fits ↦
+      fits ▷ (
+          False ↦ None;
+          True  ↦ table_sides g line.at ▷ (
+              None              ↦ None;
+              Some (end, sides) ↦ #sides = column_count g start pipes last ▷ (
+                  True  ↦ Some (end, sides);
+                  False ↦ None))))
+      when pipes > 0
+  _, _, _, _                                 ↦ None
+
+column_count : Ground × ℤ × ℤ × ℤ → ℤ
+  g, start, pipes, last ↦ (seen g (past g start is_gap) = 124 ▷ (True ↦ pipes - 1; False ↦ pipes))
+      + (past_blank g (last + 1) ≥ 0 ▷ (True ↦ 0; False ↦ 1))
+
+Column = Column {
+    side : Side,
+    is_fresh : Bool,
+    has_dash : Bool,
+    any_pipe : Bool,
+    any_dash : Bool,
+    sides : List Side}
+
+table_sides : Ground × ℤ → Maybe (ℤ × List Side)
+  g, from ↦ indent_end g from 0 ▷ (at, width ↦ width > 3 ∨ at ≥ g.stop ▷ (
+      True  ↦ None;
+      False ↦ sides_on g (seen g at = 124 ▷ (True ↦ at + 1; False ↦ at)) (Column {
+          side = Unset,
+          is_fresh = True,
+          has_dash = False,
+          any_pipe = seen g at = 124,
+          any_dash = False,
+          sides = []})))
+
+indent_end : Ground × ℤ × ℤ → ℤ × ℤ
+  trust finishes
+  g, at, width  ↦ seen g at ▷ (
+      32 ↦ width = 3 ▷ (True ↦ (at, 4); False ↦ indent_end g (at + 1) (width + 1));
+      9  ↦ width = 0 ▷ (True ↦ indent_end g (at + 1) 4; False ↦ (at, 4));
+      _  ↦ (at, width))
+
+sides_on : Ground × ℤ × Column → Maybe (ℤ × List Side)
+  trust finishes
+  g, at, c  ↦ line_break g at ≥ 0 ▷ (
+      True  ↦ c.any_pipe ∧ c.any_dash ▷ (
+          False ↦ None;
+          True  ↦ Some (
+              at + line_break g at,
+              reverse (c.is_fresh ▷ (True ↦ c.sides; False ↦ c.side ∷ c.sides))));
+      False ↦ seen g at ▷ (
+          32  ↦ sides_on g (at + 1) c;
+          58  ↦ sides_on g (at + 1) (c {side = with_colon c.is_fresh c.side, is_fresh = False});
+          45  ↦ sides_on g (at + 1) (c {is_fresh = False, any_dash = True, has_dash = True});
+          124 ↦ c.has_dash ▷ (
+              False ↦ None;
+              True  ↦ sides_on g (at + 1) (c {
+                  side = Unset,
+                  is_fresh = True,
+                  has_dash = False,
+                  any_pipe = True,
+                  sides = c.side ∷ c.sides}));
+          _   ↦ None))
+
+with_colon : Bool × Side → Side
+  True, Unset      ↦ LeftSide
+  False, LeftSide  ↦ Centered
+  False, Unset     ↦ RightSide
+  _, side          ↦ side
+
+escape_read : Ground × Row × ℤ × ℤ × List Piece → Read
+  trust finishes
+  g, row, at, begun, pieces  ↦ seen g (at + 1) ▷ (
+      96 ↦ past g (at + 1) (b ↦ b = 96) ▷ (end ↦
+          line_on g row end end
+              (Piece (Ticks (end - at - 1) True) (at + 1) end ∷ with_plain pieces begun at));
+      92 ↦ line_on g row (at + 3) (at + 2) (with_plain pieces begun at)
+          when row.mode = InRow ∧ seen g (at + 2) = 124;
+      b  ↦ line_on g row (at + 2) (at + 1) (with_plain pieces begun at) when is_sign b;
+      _  ↦ line_on g row (at + 1) begun pieces)
+
+stars_read : Ground × Row × ℤ × ℤ × ℤ × List Piece → Read
+  trust finishes
+  g, row, mark, at, begun, pieces  ↦
+      past g at (b ↦ b = mark) ▷ (end ↦
+      Edges {
+          mark,
+          before = at ≤ row.start ▷ (True ↦ -1; False ↦ letter_before g at),
+          after = letter_at g end,
+          in_row = row.mode = InRow,
+          is_cell_start = seen g (at - 1) = 124 ∧ seen g (at - 2) ≠ 92}
+      ▷ (e ↦
+          can_open e ▷ (opens ↦
+          can_close e ▷ (closes ↦ opens ∨ closes ▷ (
+              False ↦ line_on g row end begun pieces;
+              True  ↦ line_on g row end end
+                  (Piece (Stars {mark, size = end - at, opens, closes}) at end
+                      ∷ with_plain pieces begun at))))))
+
+Edges = Edges {mark : ℤ, before : ℤ, after : ℤ, in_row : Bool, is_cell_start : Bool}
+
+can_open : Edges → Bool
+  e  ↦ False   when e.after < 0 ∨ is_space e.after
+  e  ↦ True    when e.before < 0
+  e  ↦ True    when e.in_row ∧ e.is_cell_start
+  e  ↦ False   when e.in_row ∧ e.after = 124
+  e  ↦ True    when e.mark = 42 ∧ ¬ is_mark e.after
+  e  ↦ is_space e.before ∨ is_mark e.before
+
+can_close : Edges → Bool
+  e  ↦ False   when e.before < 0 ∨ is_space e.before
+  e  ↦ True    when e.after < 0
+  e  ↦ False   when e.in_row ∧ e.is_cell_start
+  e  ↦ True    when e.in_row ∧ e.after = 124
+  e  ↦ True    when e.mark = 42 ∧ ¬ is_mark e.before
+  e  ↦ is_space e.after ∨ is_mark e.after
+
+is_space : ℤ → Bool
+  c  ↦ is_gap c ∨ c = 10 ∨ c = 13   when c < 128
+  c  ↦ False                        when c ∈ 0xd800‥0xdfff ∨ c > 0x10ffff
+  c  ↦ is_white_space (scalar c)
+
+is_mark : ℤ → Bool
+  c  ↦ is_sign c   when c < 128
+  c  ↦ False       when c ∈ 0xd800‥0xdfff ∨ c > 0x10ffff
+  c  ↦ category (scalar c) ▷ (
+      ConnectorPunctuation ↦ True;
+      DashPunctuation      ↦ True;
+      OpenPunctuation      ↦ True;
+      ClosePunctuation     ↦ True;
+      InitialPunctuation   ↦ True;
+      FinalPunctuation     ↦ True;
+      OtherPunctuation     ↦ True;
+      MathSymbol           ↦ True;
+      CurrencySymbol       ↦ True;
+      ModifierSymbol       ↦ True;
+      OtherSymbol          ↦ True;
+      _                    ↦ False)
+
+letter_at : Ground × ℤ → ℤ
+  g, at ↦ seen g at ▷ (
+      b ↦ b when b < 128;
+      b ↦ (b - 192) * 64 + tail_at g (at + 1) when b < 224;
+      b ↦ (b - 224) * 4096 + tail_at g (at + 1) * 64 + tail_at g (at + 2) when b < 240;
+      b ↦ (b - 240) * 262144 + tail_at g (at + 1) * 4096 + tail_at g (at + 2) * 64
+          + tail_at g (at + 3))
+
+tail_at : Ground × ℤ → ℤ
+  g, at ↦ seen g at mod 64
+
+letter_before : Ground × ℤ → ℤ
+  g, at  ↦ letter_before g (at - 1)   when at > 0 ∧ seen g (at - 1) ∈ 128‥191
+  g, at  ↦ letter_at g (at - 1)

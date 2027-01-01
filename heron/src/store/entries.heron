@@ -10,6 +10,7 @@ use antigravity/notices (held, line_start, shown)
 use api/failure (not_found)
 use api/thread (StoredItem)
 use content (Content)
+use markdown/leaves (leaf_count)
 use item (Kind, Tool, kind_json, status_name)
 use json (written)
 use store/keys (Between, Lane, entry_key, whole_thread)
@@ -119,7 +120,7 @@ projected : Kind × Kind → Shown
           None       ↦ None),
       bytes = drawn_text drawn ▷ (Some content ↦ content_bytes content; None ↦ 0),
       lines = drawn_text drawn ▷ (Some content ↦ line_count content; None ↦ 0),
-      leaves = None,
+      leaves = markdown_text drawn ▷ (Some (Inline body) ↦ leaf_count body; _ ↦ None),
       whole = kind = drawn ▷ (True ↦ 1; False ↦ 0),
       entry = written (kind_json drawn)}
 
@@ -140,6 +141,11 @@ run_engine : Tx × Maybe Text → Task (Tx × Maybe Text) ✗ DbError ⊎ Halt n
 cleaned : Text → Text
   body ↦ shown line_start body ▷ (filter, words ↦
       words ⧺ (held filter ▷ (Some rest ↦ rest; None ↦ "")))
+
+markdown_text : Kind → Maybe Content
+  Message {text = body}       ↦ Some body
+  Plan {proposal = proposal}  ↦ proposal
+  _                           ↦ None
 
 drawn_text : Kind → Maybe Content
   UserMessage {text = body}   ↦ Some body

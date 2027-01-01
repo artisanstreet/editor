@@ -1,0 +1,310 @@
+gives settled, linked_budget
+
+use std/data/list (any)
+use std/data/map (Map)
+use std/data/map as maps
+use std/number/integer (larger, smaller)
+use std/text/unicode (folded)
+use markdown/events (Event, LinkKind, Said, Tag)
+use markdown/ground (Ground, is_gap, is_sign, lead, line_break, past, past_prefix, seen, words)
+use markdown/html (Guards, address_at, inline_html, no_guards)
+use markdown/pieces (Piece, What)
+use markdown/targets (Target, entity_at, label_from, raw_target, unescaped)
+use markdown/weaving (is_starred, woven)
+
+Bracket = Bracket {is_image : Bool, place : ℤ, from : ℤ, to : ℤ}
+Scan    = Scan {
+    found : List Piece,
+    count : ℤ,
+    brackets : List Bracket,
+    height : ℤ,
+    dead : ℤ,
+    ticks : Map ℤ ℤ,
+    plain_closer : ℤ,
+    guards : Guards,
+    targets : Map Text Target,
+    budget : ℤ}
+
+least_budget = 100000
+
+linked_budget : ℤ → ℤ
+  size ↦ larger size least_budget
+
+settled : Ground × List Piece × Map Text Target × ℤ → List Piece × ℤ
+  g, pieces, targets, budget ↦ any pieces is_open ▷ (
+      False ↦ (pieces, budget);
+      True  ↦ each_piece g pieces (Scan {
+              found = [],
+              count = 0,
+              brackets = [],
+              height = 0,
+              dead = 0,
+              ticks = last_ticks pieces maps.empty,
+              plain_closer = -1,
+              guards = no_guards,
+              targets,
+              budget})
+          ▷ (n ↦ (woven (reverse n.found), n.budget)))
+
+is_open : Piece → Bool
+  piece ↦ piece.what ▷ (
+      Stars _ _ _ _ ↦ True;
+      Ticks _ _     ↦ True;
+      Angle         ↦ True;
+      Opener _      ↦ True;
+      Closer        ↦ True;
+      _             ↦ False)
+
+last_ticks : List Piece × Map ℤ ℤ → Map ℤ ℤ
+  [], found        ↦ found
+  Piece (Ticks size _) from _ ∷ rest, found  ↦ last_ticks rest (maps.put found size from)
+  _ ∷ rest, found  ↦ last_ticks rest found
+
+with_piece : Scan × Piece → Scan
+  n, piece ↦ n {found = piece ∷ n.found, count = n.count + 1}
+
+plainly : Scan × Piece → Scan
+  n, piece ↦ with_piece n (piece {what = Plain})
+
+each_piece : Ground × List Piece × Scan → Scan
+  trust finishes
+  _, [], n            ↦ n
+  g, piece ∷ rest, n  ↦ piece.what ▷ (
+      Angle           ↦ angle_read g piece rest n;
+      Ticks size held ↦ ticks_read g piece (held ▷ (True ↦ size - 1; False ↦ size)) held rest n;
+      Opener is_image ↦ each_piece g rest
+          (plainly
+              (n {
+                  brackets = Bracket {is_image, place = n.count, from = piece.from, to = piece.to}
+                      ∷ n.brackets,
+                  height = n.height + 1})
+              piece);
+      Closer          ↦ closer_read g piece rest n;
+      _               ↦ each_piece g rest (with_piece n piece))
+
+beyond : List Piece × ℤ → List Piece
+  pieces, at ↦ until pieces at ▷ (
+      []           ↦ [];
+      piece ∷ rest ↦ piece {from = larger piece.from at} ∷ rest)
+
+until : List Piece × ℤ → List Piece
+  [], _             ↦ []
+  piece ∷ rest, at  ↦ piece.to ≤ at ▷ (True ↦ until rest at; False ↦ piece ∷ rest)
+
+angle_read : Ground × Piece × List Piece × Scan → Scan
+  trust finishes
+  g, piece, [], n    ↦ each_piece g [] (plainly n piece)
+  g, piece, rest, n  ↦ first_from rest ▷ (at ↦ address_at g at ▷ (
+      Some (end, destination, kind) ↦ each_piece g (beyond rest end)
+          (with_piece n
+              (Piece {
+                  what = Nested (Link {kind, destination, title = "", id = ""}) [Piece Plain
+                      (piece.from + 1) (end - 1)],
+                  from = piece.from,
+                  to = end}));
+      None                          ↦
+          inline_html g at n.guards ▷ (found, guards ↦
+          n {guards} ▷ (n ↦ found ▷ (
+              None             ↦ each_piece g rest (plainly n piece);
+              Some (end, made) ↦ each_piece g (beyond rest end)
+                  (with_piece n
+                      (Piece {
+                          what = Simple (InlineHtml (made ▷ (
+                              "" ↦ Here piece.from end;
+                              _  ↦ Made made))),
+                          from = piece.from,
+                          to = end})))))))
+
+first_from : List Piece → ℤ
+  piece ∷ _  ↦ piece.from
+  []         ↦ 0
+
+ticks_read : Ground × Piece × ℤ × Bool × List Piece × Scan → Scan
+  trust finishes
+  g, piece, size, held, rest, n  ↦ (size > 0
+              ∧ (maps.find n.ticks size ▷ (Some last ↦ last > piece.from; None ↦ False))
+          ▷ (True ↦ closing_ticks rest size; False ↦ None))
+      ▷ (
+          None                 ↦ each_piece g rest (plainly n piece);
+          Some (closer, after) ↦ code_between g piece.to closer.from ▷ (said ↦
+              each_piece g after (held ▷ (
+                  False ↦ with_piece n (Piece (Simple (Coded said)) piece.from closer.to);
+                  True  ↦ with_piece (with_piece n (Piece Plain piece.from (piece.from + 1)))
+                      (Piece (Simple (Coded said)) (piece.from + 1) closer.to)))))
+
+closing_ticks : List Piece × ℤ → Maybe (Piece × List Piece)
+  [], _               ↦ None
+  piece ∷ rest, size  ↦ piece.what ▷ (
+      Ticks found _ ↦ found = size ▷ (True ↦ Some (piece, rest); False ↦ closing_ticks rest size);
+      _             ↦ closing_ticks rest size)
+
+code_between : Ground × ℤ × ℤ → Said
+  g, from, to ↦
+      g {stop = to} ▷ (g ↦
+      code_on g from from "" False ▷ (made, is_made ↦ is_made ▷ (
+          False ↦ is_padded g from to ▷ (True ↦ Here (from + 1) (to - 1); False ↦ Here from to);
+          True  ↦
+              bytes made ▷ (src ↦
+              g {src, stop = #src} ▷ (own ↦ is_padded own 0 own.stop ▷ (
+                  True  ↦ Made (words own 1 (own.stop - 1));
+                  False ↦ Made made))))))
+
+is_padded : Ground × ℤ × ℤ → Bool
+  g, from, to ↦ seen g from = 32 ∧ seen g (to - 1) = 32 ∧ past g from (b ↦ b = 32) < to
+
+code_on : Ground × ℤ × ℤ × Text × Bool → Text × Bool
+  trust finishes
+  g, from, mark, done, is_made  ↦
+      past g from (b ↦ b ≠ 10 ∧ b ≠ 13 ∧ (b ≠ 92 ∨ ¬ g.in_table)) ▷ (at ↦ seen g at ▷ (
+          -1 ↦ (is_made ▷ (True ↦ done ⧺ words g mark g.stop; False ↦ ""), is_made);
+          92 ↦ seen g (at + 1) = 124 ▷ (
+              True  ↦ code_on g (at + 2) (at + 2) (done ⧺ words g mark at ⧺ "|") True;
+              False ↦ code_on g (at + 1) mark done is_made);
+          _  ↦ past_prefix g (at + 1) ▷ (next ↦
+              code_on g next next (done ⧺ words g mark at ⧺ " ") True)))
+
+closer_read : Ground × Piece × List Piece × Scan → Scan
+  trust finishes
+  g, piece, rest, n  ↦ n.brackets ▷ (
+      []           ↦ each_piece g rest (plainly n piece);
+      b ∷ brackets ↦
+          n.height - 1 < n.dead ∧ ¬ b.is_image ▷ (is_dead ↦
+          n {brackets, height = n.height - 1, dead = smaller n.dead (n.height - 1)} ▷ (n ↦
+              is_dead ▷ (
+                  True  ↦ each_piece g rest (plainly n piece);
+                  False ↦ inline_target g piece.to rest ▷ (
+                      Some (end, destination, title) ↦ each_piece g (beyond rest end)
+                          (bound n b end Inline destination title "");
+                      None                           ↦ reference_read g b piece rest n)))))
+
+bound : Scan × Bracket × ℤ × LinkKind × Text × Text × Text → Scan
+  n, b, end, kind, destination, title, id ↦
+      taken n.found (n.count - b.place - 1) [] ▷ (inner, outer ↦
+      (is_starred inner ▷ (True ↦ woven inner; False ↦ inner)) ▷ (inner ↦
+      with_piece
+          (n {
+              found = outer,
+              count = b.place,
+              dead = b.is_image ▷ (True ↦ n.dead; False ↦ n.height)})
+          (Piece {
+              what = Nested
+                  (b.is_image ▷ (
+                      True  ↦ Image {kind, destination, title, id};
+                      False ↦ Link {kind, destination, title, id}))
+                  inner,
+              from = b.from,
+              to = end})))
+
+taken : List Piece × ℤ × List Piece → List Piece × List Piece
+  [], _, found            ↦ (found, [])
+  piece ∷ rest, n, found  ↦ n ≤ 0 ▷ (
+      True  ↦ (found, rest);
+      False ↦ taken rest (n - 1) (piece ∷ found))
+
+Referred = Referred {label : Maybe (ℤ × Text), kind : LinkKind, after : List Piece}
+
+reference_read : Ground × Bracket × Piece × List Piece × Scan → Scan
+  trust finishes
+  g, b, piece, rest, n  ↦ first_label g rest ▷ (
+      Some (end, label) ↦ until rest (end - 1) ▷ (
+          []             ↦ each_piece g rest (plainly n piece);
+          closer ∷ after ↦ resolved g b piece rest
+              (Referred {label = Some (end, label), kind = Reference, after})
+              (n {plain_closer = closer.from}));
+      None              ↦ piece.from = n.plain_closer ▷ (
+          True  ↦ each_piece g rest (plainly n piece);
+          False ↦ own_label g b piece ▷ (label ↦ starts_empty g rest ▷ (
+              True  ↦ resolved g b piece rest
+                  (Referred {label, kind = Collapsed, after = second_after rest}) n;
+              False ↦
+                  resolved g b piece rest (Referred {label, kind = Shortcut, after = rest}) n))))
+
+starts_empty : Ground × List Piece → Bool
+  _, []         ↦ False
+  g, piece ∷ _  ↦ lead g piece.from "[]"
+
+second_after : List Piece → List Piece
+  _ ∷ _ ∷ rest  ↦ rest
+  _             ↦ []
+
+first_label : Ground × List Piece → Maybe (ℤ × Text)
+  _, []         ↦ None
+  g, piece ∷ _  ↦ label_at g piece.from
+
+label_at : Ground × ℤ → Maybe (ℤ × Text)
+  g, at ↦ seen g at = 91 ∧ at + 2 ≤ g.stop ▷ (
+      True  ↦ label_from g (at + 1) (at ↦ past_prefix g at);
+      False ↦ None)
+
+own_label : Ground × Bracket × Piece → Maybe (ℤ × Text)
+  g, b, piece ↦ label_at (g {stop = piece.to}) (b.to - 1) ▷ (
+      Some (end, label) ↦ end = piece.to ▷ (True ↦ Some (end, label); False ↦ None);
+      None              ↦ None)
+
+resolved : Ground × Bracket × Piece × List Piece × Referred × Scan → Scan
+  trust finishes
+  g, b, piece, rest, Referred label kind after, n  ↦
+      (label ▷ (
+              Some (end, name) ↦ n.budget > 0 ▷ (
+                  True  ↦ maps.find n.targets (folded name) ▷ (
+                      Some target ↦ Some (end, name, target);
+                      None        ↦ None);
+                  False ↦ None);
+              None             ↦ None))
+          ▷ (
+              None ↦ each_piece g rest (plainly n piece);
+              Some (end, name, Target destination title) ↦ each_piece g after
+                  (bound (n {budget = larger 0 (n.budget - #(bytes destination) - #(bytes title))})
+                      b end kind destination title name))
+
+inline_target : Ground × ℤ × List Piece → Maybe (ℤ × Text × Text)
+  g, at, rest ↦ seen g at = 40 ▷ (
+      False ↦ None;
+      True  ↦ raw_target g (past_gap g (at + 1)) ▷ (
+          None             ↦ None;
+          Some (end, name) ↦
+              unescaped name g.in_table ▷ (destination ↦
+              past_gap g end ▷ (at ↦
+              (title_at g at rest ▷ (Some (end, title) ↦ (past_gap g end, title); None ↦ (at, "")))
+                  ▷ (at, title ↦ seen g at = 41 ▷ (
+                      True  ↦ Some (at + 1, destination, title);
+                      False ↦ None))))))
+
+past_gap : Ground × ℤ → ℤ
+  g, from ↦ past g from is_gap ▷ (at ↦ line_break g at ▷ (
+      -1   ↦ at;
+      size ↦ past g (past_prefix g (at + size)) is_gap))
+
+title_at : Ground × ℤ × List Piece → Maybe (ℤ × Text)
+  g, at, rest ↦ seen g at ▷ (
+      39 ↦ title_on g 39 39 (at + 1) (at + 1) "" rest;
+      34 ↦ title_on g 34 34 (at + 1) (at + 1) "" rest;
+      40 ↦ title_on g 40 41 (at + 1) (at + 1) "" rest;
+      _  ↦ None)
+
+title_on : Ground × ℤ × ℤ × ℤ × ℤ × Text × List Piece → Maybe (ℤ × Text)
+  trust finishes
+  g, opener, closer, from, mark, done, rest  ↦
+      past g from (b ↦ b ≠ closer ∧ b ≠ opener ∧ b ≠ 10 ∧ b ≠ 13 ∧ b ≠ 38 ∧ b ≠ 92) ▷ (at ↦
+          seen g at ▷ (
+              -1 ↦ None;
+              b  ↦ Some (at + 1, done ⧺ words g mark at) when b = closer;
+              b  ↦ None when b = opener;
+              38 ↦ entity_at g at ▷ (
+                  Some (end, value) ↦
+                      title_on g opener closer end end (done ⧺ words g mark at ⧺ value) rest;
+                  None              ↦ title_on g opener closer (at + 1) mark done rest);
+              92 ↦ title_escape g at ▷ (
+                  0    ↦ title_on g opener closer (at + 1) mark done rest;
+                  size ↦ title_on g opener closer (at + size + 1) (at + size)
+                      (done ⧺ words g mark at) rest);
+              _  ↦ until rest (at + 1) ▷ (
+                  piece ∷ after ↦ title_on g opener closer piece.from piece.from
+                      (done ⧺ words g mark at ⧺ "\n") (piece ∷ after)
+                      when piece.from > at;
+                  _             ↦ title_on g opener closer (at + 1) mark done rest)))
+
+title_escape : Ground × ℤ → ℤ
+  g, at ↦ g.in_table ∧ seen g (at + 1) = 92 ∧ seen g (at + 2) = 124 ▷ (
+      True  ↦ is_sign (seen g (at + 3)) ▷ (True ↦ 3; False ↦ 2);
+      False ↦ is_sign (seen g (at + 1)) ▷ (True ↦ 1; False ↦ 0))

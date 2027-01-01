@@ -1,0 +1,67 @@
+gives source_index
+
+use api/failure (Failure)
+use api/source_index (IndexPage, IndexQuery)
+use content (Ref)
+use store/live/store (Reading, Store, Writing, read_from, written)
+use store/sources (
+    Indexed, Prepared, Staged, check_query, index_page, prepared, published, staged, unindexed_text)
+use store/tx (StoreProblem)
+
+source_index : Store × Text × IndexQuery → Task (Maybe IndexPage) ✗ StoreProblem
+    needs Reading, Writing
+  store, id, query ⇒
+    _     ← checked id query
+    found ← read_from store (id, query) index_page
+    ⇒ found ▷ (
+        Missing        ↦ answered None;
+        Published page ↦ answered (Some page);
+        Unindexed _    ↦ indexed store id query)
+
+checked : Text × IndexQuery → Task 𝟙 ✗ StoreProblem
+  id, query ⇒
+    chosen = check_query id query ▷ (_ ↦ None; ✗ why ↦ Some why)
+    ⇒ chosen ▷ (None ↦ allowed (); Some why ↦ declined why)
+
+allowed : 𝟙 → Task 𝟙 ✗ StoreProblem
+  _ ⇒ ! ()
+
+declined : Failure → Task 𝟙 ✗ StoreProblem
+  why ⇒ ✗ Declined why
+
+answered : Maybe IndexPage → Task (Maybe IndexPage) ✗ StoreProblem
+  page ⇒ ! page
+
+indexed : Store × Text × IndexQuery → Task (Maybe IndexPage) ✗ StoreProblem needs Reading, Writing
+  store, id, query ⇒
+    found ← read_from store (id, query.format) unindexed_text
+    ⇒ found ▷ (
+        Missing                  ↦ answered None;
+        Published (source, body) ↦ indexed_from store query source body;
+        Unindexed _              ↦ page_after store id query True)
+
+indexed_from : Store × IndexQuery × Ref × Text → Task (Maybe IndexPage) ✗ StoreProblem
+    needs Reading, Writing
+  store, query, source, body ⇒
+    made  ← aside (_ ↦ prepared source query.format body) ▷ (✗ why ✗ Declined why)
+    is_in ← each_batch store made
+    ⇒ page_after store source.id query is_in
+
+each_batch : Store × Prepared → Task Bool ✗ StoreProblem needs Writing
+  trust finishes
+  store, made  ⇒
+    step ← written store made staged
+    ⇒ step ▷ (
+        Staging left ↦ each_batch store (made {leaves = left});
+        Indexable    ↦ written store made published;
+        Done         ↦ settled True;
+        Gone         ↦ settled False)
+
+settled : Bool → Task Bool ✗ StoreProblem
+  is_in ⇒ ! is_in
+
+page_after : Store × Text × IndexQuery × Bool → Task (Maybe IndexPage) ✗ StoreProblem needs Reading
+  _, _, _, False          ⇒ ! None
+  store, id, query, True  ⇒
+    found ← read_from store (id, query) index_page
+    ! found ▷ (Published page ↦ Some page; _ ↦ None)

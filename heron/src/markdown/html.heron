@@ -1,0 +1,235 @@
+gives Guards ⊎, no_guards, html_closer, is_block_html, is_lone_tag, inline_html, address_at
+
+use std/data/list (any)
+use std/text/text (lower, split)
+use markdown/events (LinkKind)
+use markdown/ground (
+    Ground, is_blank, is_gap, is_letter, is_plain, lead, line_break, past, past_blank, past_prefix,
+    seen, words)
+
+Guards = Guards {cdata : ℤ, processing : ℤ, declaration : ℤ, comment : ℤ}
+Cut    = Cut {last : ℤ, done : Text}
+
+no_guards = Guards {cdata = 0, processing = 0, declaration = 0, comment = 0}
+
+block_names : List Text = split
+    "address article aside base basefont blockquote body caption center col colgroup dd details dialog dir div dl dt fieldset figcaption figure footer form frame frameset h1 h2 h3 h4 h5 h6 head header hr html iframe legend li link main menu menuitem nav noframes ol optgroup option p param search section summary table tbody td tfoot th thead title tr track ul"
+    " "
+
+html_closer : Ground × ℤ → Text
+  g, at ↦ raw_closer g at ["pre", "style", "script", "textarea"] ▷ (
+      "" ↦ lead g at "!--" ▷ (
+          True  ↦ "-->";
+          False ↦ seen g at = 63 ▷ (
+              True  ↦ "?>";
+              False ↦ lead g at "![CDATA[" ▷ (
+                  True  ↦ "]]>";
+                  False ↦ seen g at = 33 ∧ is_letter (seen g (at + 1)) ▷ (
+                      True  ↦ ">";
+                      False ↦ ""))));
+      t  ↦ t)
+
+raw_closer : Ground × ℤ × List Text → Text
+  _, _, []            ↦ ""
+  g, at, name ∷ rest  ↦ at + #(bytes name) ▷ (end ↦
+      end ≤ g.stop
+              ∧ lower (words g at end) = name
+              ∧ (end = g.stop ∨ is_blank (seen g end) ∨ seen g end = 62)
+          ▷ (True ↦ "</" ⧺ name ⧺ ">"; False ↦ raw_closer g at rest))
+
+is_block_html : Ground × ℤ → Bool
+  g, from ↦
+      (seen g from = 47 ▷ (True ↦ from + 1; False ↦ from)) ▷ (at ↦
+      past g at is_plain ▷ (end ↦
+      end - at < 12
+          ∧ (seen g end ▷ (b ↦
+              b = -1 ∨ b = 32 ∨ b = 9 ∨ b = 13 ∨ b = 10 ∨ b = 62 ∨ b = 47 ∧ seen g (end + 1) = 62))
+          ∧ is_block_name (lower (words g at end))))
+
+is_block_name : Text → Bool
+  name ↦ any block_names (known ↦ known = name)
+
+is_lone_tag : Ground × ℤ → Bool
+  g, at ↦ tag_at g at False ▷ (Some (end, _) ↦ past_blank g end ≥ 0; None ↦ False)
+
+skip_to : Ground × Cut × ℤ × Bool → Maybe (ℤ × Cut)
+  _, _, _, False    ↦ None
+  g, cut, at, True  ↦ past_prefix g at ▷ (next ↦ next > at ▷ (
+      True  ↦ Some (next, Cut {last = next, done = cut.done ⧺ words g cut.last at});
+      False ↦ Some (at, cut)))
+
+tag_at : Ground × ℤ × Bool → Maybe (ℤ × Text)
+  g, at, can_wrap ↦ seen g (at + 1) = 47 ▷ (
+      True  ↦ name_end g (at + 2) ▷ (end ↦ end = at + 2 ▷ (
+          True  ↦ None;
+          False ↦ closed_tag g (past g end is_gap) (Cut {last = at, done = ""})));
+      False ↦ name_end g (at + 1) ▷ (end ↦ end = at + 1 ▷ (
+          True  ↦ None;
+          False ↦ attributes g end (Cut {last = at, done = ""}) can_wrap ▷ (
+              None           ↦ None;
+              Some (at, cut) ↦ past g at is_gap ▷ (at ↦
+                  closed_tag g (seen g at = 47 ▷ (True ↦ at + 1; False ↦ at)) cut)))))
+
+closed_tag : Ground × ℤ × Cut → Maybe (ℤ × Text)
+  g, at, cut ↦ seen g at = 62 ▷ (
+      False ↦ None;
+      True  ↦ Some (at + 1, cut.done ▷ ("" ↦ ""; done ↦ done ⧺ words g cut.last (at + 1))))
+
+name_end : Ground × ℤ → ℤ
+  g, at ↦ is_letter (seen g at) ▷ (True ↦ past g at (b ↦ is_plain b ∨ b = 45); False ↦ at)
+
+attributes : Ground × ℤ × Cut × Bool → Maybe (ℤ × Cut)
+  trust finishes
+  g, from, cut, can_wrap  ↦ gaps_over g from cut can_wrap ▷ (
+      None           ↦ None;
+      Some (at, cut) ↦ seen g at ▷ (
+          b ↦ Some (at, cut) when b = 47 ∨ b = 62;
+          _ ↦ at = from ▷ (
+              True  ↦ None;
+              False ↦ attribute g at cut can_wrap ▷ (
+                  Some (at, cut) ↦ attributes g at cut can_wrap;
+                  None           ↦ None))))
+
+gaps_over : Ground × ℤ × Cut × Bool → Maybe (ℤ × Cut)
+  trust finishes
+  g, from, cut, can_wrap  ↦ past g from is_gap ▷ (at ↦ line_break g at ▷ (
+      -1   ↦ Some (at, cut);
+      0    ↦ None;
+      size ↦ skip_to g cut (at + size) can_wrap ▷ (
+          Some (at, cut) ↦ gaps_over g at cut can_wrap;
+          None           ↦ None)))
+
+blanks_over : Ground × ℤ × Cut × Bool → Maybe (ℤ × Cut)
+  trust finishes
+  g, at, cut, can_wrap  ↦ is_blank (seen g at) ▷ (
+      False ↦ Some (at, cut);
+      True  ↦ line_break g at ▷ (
+          -1   ↦ blanks_over g (at + 1) cut can_wrap;
+          size ↦ skip_to g cut (at + size) can_wrap ▷ (
+              Some (at, cut) ↦ blanks_over g at cut can_wrap;
+              None           ↦ None)))
+
+attribute : Ground × ℤ × Cut × Bool → Maybe (ℤ × Cut)
+  g, from, cut, can_wrap ↦ seen g from ▷ (b ↦ is_letter b ∨ b = 95 ∨ b = 58 ▷ (
+      False ↦ None;
+      True  ↦ past g from (b ↦ is_plain b ∨ b = 95 ∨ b = 46 ∨ b = 58 ∨ b = 45) ▷ (end ↦
+          blanks_over g end cut can_wrap ▷ (
+              None            ↦ None;
+              Some (at, over) ↦ seen g at = 61 ▷ (
+                  False ↦ Some (end, cut);
+                  True  ↦ blanks_over g (at + 1) over can_wrap ▷ (
+                      None           ↦ None;
+                      Some (at, cut) ↦ attribute_value g at cut can_wrap))))))
+
+attribute_value : Ground × ℤ × Cut × Bool → Maybe (ℤ × Cut)
+  g, at, cut, can_wrap ↦ seen g at ▷ (
+      b ↦ quoted_value g (at + 1) cut can_wrap b when b = 34 ∨ b = 39;
+      b ↦ None when is_ended b;
+      _ ↦ Some (past g at (b ↦ ¬ is_ended b ∧ b ≠ 34 ∧ b ≠ 39), cut))
+
+is_ended : ℤ → Bool
+  b ↦ b = -1 ∨ b = 32 ∨ b = 61 ∨ b = 62 ∨ b = 60 ∨ b = 96 ∨ b = 10 ∨ b = 13
+
+quoted_value : Ground × ℤ × Cut × Bool × ℤ → Maybe (ℤ × Cut)
+  trust finishes
+  g, from, cut, can_wrap, quote  ↦ past g from (b ↦ b ≠ quote ∧ b ≠ 10 ∧ b ≠ 13) ▷ (at ↦
+      seen g at ▷ (
+          -1 ↦ None;
+          b  ↦ Some (at + 1, cut) when b = quote;
+          _  ↦ skip_to g cut (at + line_break g at) can_wrap ▷ (
+              Some (at, cut) ↦ quoted_value g at cut can_wrap quote;
+              None           ↦ None)))
+
+inline_html : Ground × ℤ × Guards → Maybe (ℤ × Text) × Guards
+  g, at, guards ↦ seen g at ▷ (
+      33 ↦ special_end g (at + 1) guards;
+      63 ↦ processing_end g (at + 1) guards;
+      -1 ↦ (None, guards);
+      _  ↦ (tag_at g (at - 1) True, guards))
+
+found_at : ℤ × Guards → Maybe (ℤ × Text) × Guards
+  end, guards ↦ (Some (end, ""), guards)
+
+processing_end : Ground × ℤ × Guards → Maybe (ℤ × Text) × Guards
+  _, from, guards  ↦ (None, guards)   when from ≤ guards.processing
+  g, from, guards  ↦ mark_followed g 63 from ▷ (end, last ↦ end < 0 ▷ (
+      True  ↦ (None, guards {processing = last});
+      False ↦ found_at (end + 1) guards))
+
+mark_followed : Ground × ℤ × ℤ → ℤ × ℤ
+  g, mark, from ↦ follow g mark from from
+
+follow : Ground × ℤ × ℤ × ℤ → ℤ × ℤ
+  trust finishes
+  g, mark, from, last  ↦ past g from (b ↦ b ≠ mark) ▷ (at ↦ at ≥ g.stop ▷ (
+      True  ↦ (-1, last);
+      False ↦ seen g (at + 1) = 62 ▷ (
+          True  ↦ (at + 1, at + 1);
+          False ↦ follow g mark (at + 1) (at + 1))))
+
+special_end : Ground × ℤ × Guards → Maybe (ℤ × Text) × Guards
+  g, at, guards ↦ seen g at ▷ (
+      45 ↦ comment_end g (at + 1) guards when at + 1 > guards.comment;
+      91 ↦ cdata_end g (at + 7) guards when lead g (at + 1) "CDATA[" ∧ at + 1 > guards.cdata;
+      b  ↦ declaration_end g (at + 1) guards when is_letter b ∧ at + 1 > guards.declaration;
+      _  ↦ (None, guards))
+
+comment_end : Ground × ℤ × Guards → Maybe (ℤ × Text) × Guards
+  g, at, guards ↦ seen g at = 45 ▷ (False ↦ (None, guards); True ↦ dashes g (at - 1) guards)
+
+dashes : Ground × ℤ × Guards → Maybe (ℤ × Text) × Guards
+  trust finishes
+  g, from, guards  ↦ past g from (b ↦ b ≠ 45) ▷ (at ↦ at ≥ g.stop ▷ (
+      True  ↦ (None, guards);
+      False ↦ guards {comment = at + 1} ▷ (guards ↦ seen g (at + 1) = 45 ∧ seen g (at + 2) = 62 ▷ (
+          True  ↦ found_at (at + 3) guards;
+          False ↦ dashes g (at + 1) guards))))
+
+cdata_end : Ground × ℤ × Guards → Maybe (ℤ × Text) × Guards
+  g, from, guards ↦
+      past g from (b ↦ b ≠ 93) ▷ (at ↦
+      past g at (b ↦ b = 93) ▷ (end ↦ end > at ∧ seen g end = 62 ▷ (
+          True  ↦ found_at (end + 1) guards;
+          False ↦ (None, guards {cdata = end}))))
+
+declaration_end : Ground × ℤ × Guards → Maybe (ℤ × Text) × Guards
+  g, from, guards ↦ past g from (b ↦ b ≠ 62) ▷ (at ↦ at < g.stop ▷ (
+      True  ↦ found_at (at + 1) guards;
+      False ↦ (None, guards {declaration = at})))
+
+address_at : Ground × ℤ → Maybe (ℤ × Text × LinkKind)
+  g, at ↦ web_end g at ▷ (
+      -1  ↦ mail_end g at ▷ (-1 ↦ None; end ↦ Some (end + 1, words g at end, Email));
+      end ↦ Some (end + 1, words g at end, Autolink))
+
+web_end : Ground × ℤ → ℤ
+  g, at ↦ past g at (b ↦ is_plain b ∨ b = 46 ∨ b = 45 ∨ b = 43) ▷ (colon ↦
+      is_letter (seen g at) ∧ seen g colon = 58 ∧ colon - at ∈ 2‥32 ▷ (
+          False ↦ -1;
+          True  ↦ past g (colon + 1) (b ↦ b > 32 ∧ b ≠ 60 ∧ b ≠ 62) ▷ (end ↦ seen g end = 62 ▷ (
+              True  ↦ end;
+              False ↦ -1))))
+
+mail_end : Ground × ℤ → ℤ
+  g, from ↦ past g from is_mail_letter ▷ (at ↦ at > from ∧ seen g at = 64 ▷ (
+      True  ↦ hosts_end g (at + 1);
+      False ↦ -1))
+
+is_mail_letter : ℤ → Bool
+  b ↦ is_plain b
+      ∨ b = 33
+      ∨ b ∈ 35‥39
+      ∨ b = 42
+      ∨ b = 43
+      ∨ b ∈ 45‥47
+      ∨ b = 61
+      ∨ b = 63
+      ∨ b ∈ 94‥96
+      ∨ b ∈ 123‥126
+
+hosts_end : Ground × ℤ → ℤ
+  trust finishes
+  g, from  ↦ past g from (b ↦ is_plain b ∨ b = 45) ▷ (at ↦
+      at = from ∨ at - from > 63 ∨ seen g from = 45 ∨ seen g (at - 1) = 45 ▷ (
+          True  ↦ -1;
+          False ↦ seen g at ▷ (62 ↦ at; 46 ↦ hosts_end g (at + 1); _ ↦ -1)))
