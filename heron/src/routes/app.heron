@@ -3,6 +3,7 @@ gives App ⊎, Errand ⊎, Begun ⊎, errand_given
 use api/engine (EngineId)
 use api/failure (Failure)
 use browsing/afar (Abroad)
+use desktop/place (Desktop)
 use browsing/lending (Lending)
 use fleet/door (Target)
 use folders/picking (Picker)
@@ -45,7 +46,8 @@ App = App {
     guessing : Guessing,
     settled : Settled,
     picker : Picker,
-    punches : Mailbox Asked}
+    punches : Mailbox Asked,
+    desktop : Desktop}
 
 errand_given : App × Errand → Task 𝟙
   app, errand ⇒ ⇒ post app.errands errand

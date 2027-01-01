@@ -25,6 +25,8 @@ methods_at : List Text → List Text
   ["content", _, "index"]               ↦ ["GET"]
   ["content", _, "records"]             ↦ ["GET"]
   ["settings", _]                       ↦ ["PUT"]
+  ["desktop"]                           ↦ ["POST"]
+  ["desktop", "session"]                ↦ ["POST"]
   ["daemon"]                            ↦ ["POST"]
   ["daemon", "projects"]                ↦ ["GET"]
   ["daemon", "tasks"]                   ↦ ["POST"]

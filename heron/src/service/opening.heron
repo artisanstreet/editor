@@ -1,7 +1,6 @@
 gives Setting ⊎, Role ⊎, Forge ⊎, Starting, service_opened, service_closed, asked_to_leave
 
 use std/protocol/ip (Place, place_text)
-use std/system/environment (variable)
 use sqlite (DbError, SQLite)
 use account/core (core_at, core_url)
 use account/machine (Identity, identity_at)
@@ -10,7 +9,10 @@ use account/services (account_served, notices_served)
 use api/engine (EngineId, engines)
 use api/failure (Failure)
 use browsing/afar (kept_looking, new_abroad)
-use browsing/broker (Brokering, clerk_kept, new_broker)
+use distribution/platform (Platform, is_windows)
+use desktop/facts as sharing
+use desktop/place (Placing, desktop_kept, new_desktop)
+use browsing/broker (clerk_kept, new_broker)
 use browsing/connecting (Host)
 use browsing/lending (calls_lent, new_lending)
 use browsing/listening (Listening, browser_place, browsers_retired, browsers_served)
@@ -72,11 +74,11 @@ use trouble (warned)
 use tunnel/relaying (relay_url)
 use tunnel/local (Locally, local_route, local_served)
 
-ports Starting = stores.Opening, Owning, Keeping, Tending, Updating, Answering, Doing, Identifying,
-    Bridging, Importing, Foldering, Introducing, Settling, accept, close, finish_sending,
-    peer_place, receive_within, send_bytes, send_without_delay, secret_entropy, wall_time,
-    steady_time, warned, sleep, listen_at, listening_place, stop_listening, Joining, Serving,
-    accounts.Serving, Listening, Locally, Connecting, Watching, updating.Updating
+ports Starting = Placing, stores.Opening, Owning, Keeping, Tending, Updating, Answering, Doing,
+    Identifying, Bridging, Importing, Foldering, Introducing, Settling, accept, close,
+    finish_sending, peer_place, receive_within, send_bytes, send_without_delay, secret_entropy,
+    wall_time, steady_time, warned, sleep, listen_at, listening_place, stop_listening, Joining,
+    Serving, accounts.Serving, Listening, Locally, Connecting, Watching, updating.Updating
 
 ports Closing = Registering, stop_listening, warned
 
@@ -239,6 +241,10 @@ scratch_put : Tx × Text → Task (Tx × 𝟙) ✗ DbError ⊎ Halt needs SQLite
     (tx, _) ← project_created tx scratch_id path (Some "No project")
     ! (tx, ())
 
+desktop_platform : Platform → sharing.Platform
+  MacArm64  ↦ sharing.Mac
+  platform  ↦ is_windows platform ▷ (True ↦ sharing.Windows; False ↦ sharing.Linux)
+
 app_for : Hub × Opened × Text × Place → Task App needs Starting
   hub, store, version, browsers ⇒
     known        = hub.fleet.shop.inherited
@@ -256,6 +262,8 @@ app_for : Hub × Opened × Text × Place → Task App needs Starting
     settled      ← new_settled ()
     picker       ← new_picker ()
     punches      ← mailbox ()
+    desktop      ←
+        new_desktop (desktop_platform hub.fleet.shop.platform) hub.fleet.shop.is_wsl account.host
     ! App {
         hub,
         version,
@@ -274,7 +282,8 @@ app_for : Hub × Opened × Text × Place → Task App needs Starting
         guessing,
         settled,
         picker,
-        punches}
+        punches,
+        desktop}
 
 kept_going : App × Place → Task 𝟙 needs Starting
   app, browsers ⇒
@@ -287,6 +296,7 @@ kept_going : App × Place → Task 𝟙 needs Starting
     _   ← start
         (while_leading_or_leaving own given led = (() ↦ browsers_met app browsers) given laid_off =
             (() ↦ browsers_retired app.abroad.broker))
+    _   ← start (desktop_kept app.desktop)
     _   ← start (updates_kept hub.fleet.shop app.updates)
     _   ← start (engines_refreshed hub.fleet)
     _   ← start (while_leading own given led = (() ↦ kept_fresh hub.fleet))
