@@ -1,0 +1,30 @@
+gives Failure ⊎, ErrorCode ⊎, error_code_name, internal, not_found, bad_request, conflicting, within
+
+ErrorCode = NotFound ⊎ BadRequest ⊎ Conflict ⊎ Unauthorized ⊎ VersionMismatch ⊎ EngineUnavailable
+          ⊎ Internal
+
+Failure = Failure {code : ErrorCode, words : Text}
+
+error_code_name : ErrorCode → Text
+  NotFound           ↦ "not_found"
+  BadRequest         ↦ "bad_request"
+  Conflict           ↦ "conflict"
+  Unauthorized       ↦ "unauthorized"
+  VersionMismatch    ↦ "version_mismatch"
+  EngineUnavailable  ↦ "engine_unavailable"
+  Internal           ↦ "internal"
+
+internal : Text → Failure
+  words ↦ Failure Internal words
+
+not_found : Text → Failure
+  words ↦ Failure NotFound words
+
+bad_request : Text → Failure
+  words ↦ Failure BadRequest words
+
+conflicting : Text → Failure
+  words ↦ Failure Conflict words
+
+within : Text × Failure → Failure
+  step, failure ↦ failure {words = step ⧺ ": " ⧺ failure.words}

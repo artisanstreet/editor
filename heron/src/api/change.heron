@@ -1,0 +1,100 @@
+gives Change ⊎, Envelope ⊎, Edits ⊎, EditTotals ⊎, LiveTarget ⊎, Coverage ⊎, Activity ⊎, committed,
+    change_thread, envelope_json, change_styles
+
+use std/format/json (Json)
+use api/engine (EngineId)
+use api/thread (Project, Thread, StoredItem, Run, thread_styles)
+use event (Usage)
+use item (Status)
+use wire
+
+Activity = Activity {unread : ℤ, running : ℤ, questions : ℤ, stopped : ℤ}
+
+Coverage = Coverage {start : ℤ, total : ℤ}
+
+LiveTarget = LiveText {item_id : Text}
+           ⊎ Reasoning {run_id : Text}
+           ⊎ Shell {item_id : Text}
+           ⊎ Progress {item_id : Text}
+           ⊎ RunStatus {run_id : Text}
+
+EditTotals = EditTotals {added : ℤ, removed : ℤ}
+
+Edits = Unedited ⊎ Edited EditTotals
+
+Change = Hello {head : ℤ, protocol : ℤ, forge_version : Text, heartbeat_ms : Maybe ℤ}
+       ⊎ ProjectSaved {project : Project}
+       ⊎ ThreadSaved {thread : Thread}
+       ⊎ ThreadRemoved {thread_id : Text}
+       ⊎ ItemSaved {item : StoredItem}
+       ⊎ RunSaved {run : Run}
+       ⊎ RunUsage {id : Text, thread_id : Text, usage : Usage}
+       ⊎ ItemState {id : Text, thread_id : Text, status : Status, holds_the_turn : Maybe Bool}
+       ⊎ SettingSaved {key : Text, value : Json}
+       ⊎ Live {
+             thread_id : Text,
+             target : LiveTarget,
+             text : Text,
+             is_appended : Bool,
+             coverage : Coverage}
+       ⊎ Suggestion {thread_id : Text, text : Maybe Text}
+       ⊎ EngineChanged {status : Json, revision : Maybe ℤ}
+       ⊎ EngineInstall {engine : EngineId, install : Json, revision : Maybe ℤ}
+       ⊎ EngineUsage {engine : EngineId, usage : Maybe Json, revision : Maybe ℤ}
+       ⊎ EngineDiscovery {engine : EngineId, discovery : Json, revision : Maybe ℤ}
+       ⊎ EngineSignIn {engine : EngineId, sign_in : Json, revision : Maybe ℤ}
+       ⊎ EditorCall {id : Text, call : Json}
+       ⊎ BrowsersChanged {browsers : Json, revision : Maybe ℤ}
+       ⊎ ActivityChanged {activity : Activity}
+       ⊎ SettledThreads {count : ℤ}
+       ⊎ Reset
+
+Envelope = Envelope {seq : Maybe ℤ, edits : Maybe Edits, change : Change}
+
+change_styles : Text → Style
+  "Change"      ↦ (tagged_by "type") {
+      names = [
+          ("ProjectSaved", "project"),
+          ("ThreadSaved", "thread"),
+          ("ItemSaved", "item"),
+          ("RunSaved", "run"),
+          ("SettingSaved", "setting"),
+          ("EngineChanged", "engine"),
+          ("BrowsersChanged", "browsers"),
+          ("ActivityChanged", "activity"),
+          ("is_appended", "append")],
+      kept = ["holds_the_turn", "text"]}
+  "LiveTarget"  ↦ (tagged_by "kind") {names = [("LiveText", "text"), ("RunStatus", "status")]}
+  "Edits"       ↦ tagged_by "state"
+  name          ↦ thread_styles name
+
+committed : ℤ × Change → Envelope
+  seq, change ↦ Envelope (Some seq) None change
+
+envelope_json : Envelope → Json
+  envelope ↦ Obj
+      (numbered envelope.seq ⧺ counted envelope.edits
+          ⧺ members (encoded envelope.change shape change_styles))
+
+numbered : Maybe ℤ → List (Text × Json)
+  Some seq  ↦ [("seq", Whole seq)]
+  None      ↦ []
+
+counted : Maybe Edits → List (Text × Json)
+  Some edits  ↦ [("edits", encoded edits shape change_styles)]
+  None        ↦ []
+
+members : Json → List (Text × Json)
+  Obj found  ↦ found
+  _          ↦ []
+
+change_thread : Change → Maybe Text
+  ThreadSaved {thread = found}       ↦ Some found.id
+  ItemSaved {item = found}           ↦ Some found.thread_id
+  RunSaved {run = found}             ↦ Some found.thread_id
+  Live {thread_id = found}           ↦ Some found
+  ThreadRemoved {thread_id = found}  ↦ Some found
+  RunUsage {thread_id = found}       ↦ Some found
+  ItemState {thread_id = found}      ↦ Some found
+  Suggestion {thread_id = found}     ↦ Some found
+  _                                  ↦ None

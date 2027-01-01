@@ -14,6 +14,7 @@ Style = Style {
     names : List (Text × Text),
     dropped : List (Text × Json),
     filled : List (Text × Json),
+    constant : List (Text × Json),
     kept : List Text,
     is_strict : Bool}
 
@@ -26,6 +27,7 @@ plain_style = Style {
     names = [],
     dropped = [],
     filled = [],
+    constant = [],
     kept = [],
     is_strict = False}
 
@@ -288,15 +290,22 @@ labels_heard : List Text × List Described × List (Text × Json) × Style × Na
   _, _, _, _, _, _  ↦ []
 
 member_heard : Text × Described × List (Text × Json) × Style × Named × Styles → Value ✗ Unfit
-  label, d, members, style, named, styles ↦ found_in members name ▷ (
-      Some value ↦ heard_at name value d named styles;
-      None       ↦ (found_in style.dropped label, found_in style.filled label) ▷ (
-          Some value, _ ↦ heard_at name value d named styles;
-          _, Some value ↦ heard_at name value d named styles;
-          _, _          ↦ is_possible d named ▷ (
+  label, d, members, style, named, styles ↦ first_known [
+          found_in style.constant label,
+          found_in members name,
+          found_in style.dropped label,
+          found_in style.filled label]
+      ▷ (
+          Some value ↦ heard_at name value d named styles;
+          None       ↦ is_possible d named ▷ (
               True  ↦ TagValue "None" [];
-              False ↦ misfit ("missing field `" ⧺ name ⧺ "`"))))
+              False ↦ misfit ("missing field `" ⧺ name ⧺ "`")))
       where name = name_in style label
+
+first_known : List (Maybe Json) → Maybe Json
+  []              ↦ None
+  Some value ∷ _  ↦ Some value
+  None ∷ rest     ↦ first_known rest
 
 test snake from "serde 1.0, rename_all = \"snake_case\""
   "AwaitingUser"  ↦ "awaiting_user"
