@@ -219,6 +219,21 @@ impl RootViews {
         let provider = core
             .source_provider(&scope.host, scope.instance)
             .ok_or_else(host_gone)?;
+        let outline_actions = Rc::clone(&self.transcript.conversation_actions);
+        let outline_scope = scope.clone();
+        let pictures = crate::conversation::view::navigator::Pictures {
+            images: blob_images.clone(),
+            scale: media_resources.scale,
+            load: Rc::new(move |hash, edge| {
+                outline_actions
+                    .borrow_mut()
+                    .push_back(ConversationAction::OutlineImage(
+                        outline_scope.clone(),
+                        hash,
+                        edge,
+                    ));
+            }),
+        };
         let blob_actions = Rc::clone(&self.transcript.conversation_actions);
         let blob_scope = scope.clone();
         let source_actions = Rc::clone(&self.transcript.conversation_actions);
@@ -510,7 +525,10 @@ impl RootViews {
                     viewport,
                     theme,
                     now,
-                    Rc::clone(&dispatch),
+                    crate::conversation::view::navigator::Services {
+                        dispatch: Rc::clone(&dispatch),
+                        pictures,
+                    },
                 )
             });
             if workspace.conversation.is_landing() {

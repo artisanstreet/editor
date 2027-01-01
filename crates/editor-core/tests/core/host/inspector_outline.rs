@@ -16,6 +16,7 @@ fn entry(position: Seq, label: &str) -> OutlineEntry {
         id: ItemId(label.into()),
         position,
         label: label.into(),
+        images: Vec::new(),
     }
 }
 
@@ -118,6 +119,7 @@ fn a_large_outline_is_shown_and_survives_a_refresh_that_omits_it() {
             id: ItemId(format!("message-{position}")),
             position,
             label: "a".repeat(16 * 1024),
+            images: Vec::new(),
         })
         .collect();
     outline.push(entry(1025, "Build complete"));

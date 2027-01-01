@@ -429,6 +429,7 @@ impl<V: SectionViews> ShellApplication<V> {
             | Section::Page
             | Section::Header
             | Section::Composer
+            | Section::Navigator
             | Section::SidePanel
             | Section::Settings
             | Section::Palette
@@ -1606,6 +1607,7 @@ const fn section_label(section: Section) -> &'static str {
         Section::Sidebar => "sidebar_subtree",
         Section::Settings => "settings_subtree",
         Section::Palette => "palette_subtree",
+        Section::Navigator => "navigator_subtree",
         Section::Preview => "preview_subtree",
         Section::Dialogs => "dialogs_subtree",
         Section::Cover => "cover_subtree",

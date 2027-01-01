@@ -106,21 +106,21 @@ addr2line = { version = "=0.27.1", default-features = false, features = ["std", 
 backtrace = "=0.3.76"
 libc = "=0.2.189"
 object = { version = "=0.37.3", default-features = false, features = ["read", "std"] }
-aqua = { git = "https://github.com/artisanstreet/aqua", rev = "5356b94ebe593a50d6cbc24cb9e79120f1d29a27", features = ["host"] }
-aqua-core = { git = "https://github.com/artisanstreet/aqua", rev = "5356b94ebe593a50d6cbc24cb9e79120f1d29a27" }
-aqua-protocol = { git = "https://github.com/artisanstreet/aqua", rev = "5356b94ebe593a50d6cbc24cb9e79120f1d29a27" }
-aqua-text = { git = "https://github.com/artisanstreet/aqua", rev = "5356b94ebe593a50d6cbc24cb9e79120f1d29a27" }
-aqua-ui = { git = "https://github.com/artisanstreet/aqua", rev = "5356b94ebe593a50d6cbc24cb9e79120f1d29a27" }
-aqua-reactive = { git = "https://github.com/artisanstreet/aqua", rev = "5356b94ebe593a50d6cbc24cb9e79120f1d29a27" }
-aqua-runtime = { git = "https://github.com/artisanstreet/aqua", rev = "5356b94ebe593a50d6cbc24cb9e79120f1d29a27" }
-aqua-media = { git = "https://github.com/artisanstreet/aqua", rev = "5356b94ebe593a50d6cbc24cb9e79120f1d29a27" }
-aqua-gpu-d3d11 = { git = "https://github.com/artisanstreet/aqua", rev = "5356b94ebe593a50d6cbc24cb9e79120f1d29a27" }
-aqua-gpu-ref = { git = "https://github.com/artisanstreet/aqua", rev = "5356b94ebe593a50d6cbc24cb9e79120f1d29a27" }
-aqua-shader-build = { git = "https://github.com/artisanstreet/aqua", rev = "5356b94ebe593a50d6cbc24cb9e79120f1d29a27" }
-aqua-fonts-system = { git = "https://github.com/artisanstreet/aqua", rev = "5356b94ebe593a50d6cbc24cb9e79120f1d29a27" }
+aqua = { git = "https://github.com/artisanstreet/aqua", rev = "a86da642fd26bf75c71241dfd232db3e471593a6", features = ["host"] }
+aqua-core = { git = "https://github.com/artisanstreet/aqua", rev = "a86da642fd26bf75c71241dfd232db3e471593a6" }
+aqua-protocol = { git = "https://github.com/artisanstreet/aqua", rev = "a86da642fd26bf75c71241dfd232db3e471593a6" }
+aqua-text = { git = "https://github.com/artisanstreet/aqua", rev = "a86da642fd26bf75c71241dfd232db3e471593a6" }
+aqua-ui = { git = "https://github.com/artisanstreet/aqua", rev = "a86da642fd26bf75c71241dfd232db3e471593a6" }
+aqua-reactive = { git = "https://github.com/artisanstreet/aqua", rev = "a86da642fd26bf75c71241dfd232db3e471593a6" }
+aqua-runtime = { git = "https://github.com/artisanstreet/aqua", rev = "a86da642fd26bf75c71241dfd232db3e471593a6" }
+aqua-media = { git = "https://github.com/artisanstreet/aqua", rev = "a86da642fd26bf75c71241dfd232db3e471593a6" }
+aqua-gpu-d3d11 = { git = "https://github.com/artisanstreet/aqua", rev = "a86da642fd26bf75c71241dfd232db3e471593a6" }
+aqua-gpu-ref = { git = "https://github.com/artisanstreet/aqua", rev = "a86da642fd26bf75c71241dfd232db3e471593a6" }
+aqua-shader-build = { git = "https://github.com/artisanstreet/aqua", rev = "a86da642fd26bf75c71241dfd232db3e471593a6" }
+aqua-fonts-system = { git = "https://github.com/artisanstreet/aqua", rev = "a86da642fd26bf75c71241dfd232db3e471593a6" }
 accesskit_consumer = "=0.39.3"
-aqua-a11y-uia = { git = "https://github.com/artisanstreet/aqua", rev = "5356b94ebe593a50d6cbc24cb9e79120f1d29a27" }
-aqua-ime-tsf = { git = "https://github.com/artisanstreet/aqua", rev = "5356b94ebe593a50d6cbc24cb9e79120f1d29a27" }
+aqua-a11y-uia = { git = "https://github.com/artisanstreet/aqua", rev = "a86da642fd26bf75c71241dfd232db3e471593a6" }
+aqua-ime-tsf = { git = "https://github.com/artisanstreet/aqua", rev = "a86da642fd26bf75c71241dfd232db3e471593a6" }
 ropey = "=1.6.1"
 glam = "=0.34.1"
 color = "=0.3.3"

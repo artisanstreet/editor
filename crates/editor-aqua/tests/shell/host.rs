@@ -175,7 +175,12 @@ fn only_screen_settings_and_connection_changes_rebuild_the_window() {
     for (event, sections) in [
         (
             host_event("a", HostEvent::ImagesChanged),
-            &[Section::Transcript, Section::Composer, Section::Preview][..],
+            &[
+                Section::Transcript,
+                Section::Composer,
+                Section::Navigator,
+                Section::Preview,
+            ][..],
         ),
         (changed("open", ThreadChange::Run), thread),
         (changed("open", ThreadChange::Archived), thread),

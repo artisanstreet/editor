@@ -3,12 +3,15 @@ use std::ops::Range;
 
 use super::editor::{StyledToken, TokenGlyph};
 use crate::ui::carved::face::Outline;
+use crate::ui::kit::TextRole;
 use crate::ui::theme::{ArtisanTheme, Oklch, Opacity};
 use aqua_text::{InlineCellError, StyledSpan, TextStyle};
 
 pub(crate) const MENTION_GLYPH_CELL_PX: f32 = 20.0;
 
 const IMAGE_CELL_EM: f32 = 1.25;
+
+pub(crate) const IMAGE_SLOT: char = '\u{fffc}';
 
 #[must_use]
 pub(crate) fn image_cell_px(text_size_px: f32) -> f32 {
@@ -27,6 +30,64 @@ pub(crate) fn image_paint(
         roundness: 0.30,
         rings: Outline::of(theme).rings(),
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PictureSlot {
+    pub range: Range<usize>,
+    pub image: Option<aqua_core::ImageRef>,
+}
+
+#[must_use]
+pub fn pictured(
+    role: TextRole,
+    theme: &ArtisanTheme,
+    text: &str,
+    slots: Vec<PictureSlot>,
+) -> aqua_ui::element::Text {
+    let style = role.style(theme);
+    let mut spans = Vec::with_capacity(slots.len() * 2 + 1);
+    let mut paints = Vec::with_capacity(slots.len());
+    let mut shown = 0;
+    for PictureSlot { range, image } in slots {
+        if shown < range.start {
+            spans.push(StyledSpan::new(
+                slice(text, shown..range.start),
+                style.clone(),
+            ));
+        }
+        spans.push(
+            StyledSpan::new(slice(text, range.clone()), style.clone())
+                .hsl_color([0.0, 0.0, 0.0, 0.0])
+                .inline_cell(image_cell_px(style.size_px))
+                .expect("invariant: a picture slot is one grapheme in a fixed cell"),
+        );
+        paints.push(aqua_ui::tree::TextInlinePaint {
+            bytes: range.clone(),
+            content: image.map_or_else(
+                || aqua_ui::tree::TextInlinePaintContent::Svg {
+                    source: editor_assets::get(editor_assets::AssetId::TABLER_PHOTO)
+                        .source
+                        .into(),
+                    tint: Some(
+                        theme
+                            .colors
+                            .text_muted
+                            .at(Opacity::MentionGlyph)
+                            .to_reference_paint(),
+                    ),
+                },
+                |image| image_paint(image, style.size_px, theme),
+            ),
+        });
+        shown = range.end;
+    }
+    if shown < text.len() {
+        spans.push(StyledSpan::new(slice(text, shown..), style));
+    }
+    role.text(theme, text.to_owned())
+        .spans(spans)
+        .inline_paints(paints)
 }
 
 #[derive(Clone, Debug, PartialEq)]
