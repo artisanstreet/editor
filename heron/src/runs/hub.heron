@@ -32,6 +32,7 @@ use runs/turns (Phase)
 use store/live/store (Reading, Store)
 use store/records (latest_run)
 use store/sending (Acceptance)
+use tunnel/port (Board)
 
 ports Naming = entropy, now
 
@@ -94,7 +95,8 @@ Hub = Hub {
     chores : Mailbox Chore,
     dispatch : Mailbox 𝟙,
     daemon : Mailbox 𝟙,
-    closing : Mailbox 𝟙}
+    closing : Mailbox 𝟙,
+    direct_port : Board}
 
 fresh_id : 𝟙 → Task Text needs Naming
   () ⇒

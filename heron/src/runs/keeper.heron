@@ -38,6 +38,7 @@ use runs/servers/reach (Reaching, kept_reachability, new_reachability)
 use runs/servers/signing (new_mcp)
 use store/live/store (Reading, Store)
 use trouble (warned)
+use tunnel/port (new_board)
 
 ports Supervising = Working, Hearing, Reaching, Dispatching, lodging.Hosting, codex.Hosting,
     daemon.Serving, traces.Keeping
@@ -78,6 +79,7 @@ opened_hub : Setting → Task Kept needs Naming
     closing   ← mailbox ()
     news      ← mailbox ()
     traces    ← opened_traces ()
+    board     ← new_board ()
     ! Kept {
         hub = Hub {
             store = setting.store,
@@ -102,7 +104,8 @@ opened_hub : Setting → Task Kept needs Naming
             chores,
             dispatch,
             daemon,
-            closing},
+            closing,
+            direct_port = board},
         news,
         traces}
 

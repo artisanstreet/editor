@@ -3,6 +3,8 @@ gives Setting ⊎, Role ⊎, Forge ⊎, Starting, service_opened, service_closed
 use std/protocol/ip (Place)
 use std/system/environment (variable)
 use sqlite (DbError, SQLite)
+use account/services as accounts
+use account/services (account_served, notices_served)
 use api/engine (EngineId, engines)
 use api/failure (Failure)
 use fleet/door (Fleet)
@@ -38,6 +40,7 @@ use service/generation/joining (
 use service/generation/leading (led, while_leading)
 use service/identity (Identifying, own_identity)
 use service/upkeep (sources_hourly, tidied_at_start, tidied_hourly)
+use serving/call (Call)
 use serving/connection (Rules, handled, standing)
 use serving/door (Door, closed_door, door_place, opened_door)
 use serving/talk (Limits)
@@ -54,11 +57,13 @@ use store/live/opening as stores
 use store/threads (project_created)
 use store/tx (Halt, Tx)
 use trouble (warned)
+use tunnel/local (Locally, local_route, local_served)
 
 ports Starting = stores.Opening, Owning, Keeping, Tending, Updating, Answering, Doing, Identifying,
     Bridging, Importing, Foldering, Introducing, Settling, accept, close, finish_sending,
     peer_place, receive_within, send_bytes, send_without_delay, secret_entropy, wall_time,
-    steady_time, warned, sleep, listen_at, listening_place, stop_listening, Joining, Serving
+    steady_time, warned, sleep, listen_at, listening_place, stop_listening, Joining, Serving,
+    accounts.Serving, Locally
 
 ports Closing = Registering, stop_listening, warned
 
@@ -141,10 +146,15 @@ with_hub : Setting × OpenFile × Opened × Kept × Listener × Maybe Belonging 
             identity = Some identity,
             idle_ms = Some idle_ms,
             is_forwarded = setting.role ≠ Alone})
-        given handled = (call ↦ call_met app call) given standing = (leaf ↦ standing_of app leaf)
+        given handled = (call ↦ received app call) given standing = (leaf ↦ standing_of app leaf)
     place    ← door_place door
     ← kept_going app
     ! Forge {app, door, gateway, place, keeper, lock, belonging}
+
+received : App × Call → Task 𝟙 needs Starting
+  app, call ⇒ ⇒ local_route call ▷ (
+      Some (account, machine) ↦ local_served app call account machine;
+      None                    ↦ call_met app call)
 
 asked_to_leave : Forge → Task (Maybe Text) needs sleep
   forge ⇒
@@ -229,6 +239,8 @@ kept_going : App → Task 𝟙 needs Starting
     _   ← start (while_leading own given led = (() ↦ kept_fresh hub.fleet))
     _   ← start (while_leading own given led = (() ↦ kept_updated hub.fleet))
     _   ← start (while_leading own given led = (() ↦ ever (tidied_hourly hub)))
+    _   ← start (while_leading own given led = (() ↦ account_served app))
+    _   ← start (notices_served hub)
     _   ← start (repositories_learned app)
     _   ← start (servers_watched hub.store hub.reach)
     _   ← start (sign_ins_checked hub.mcp)
