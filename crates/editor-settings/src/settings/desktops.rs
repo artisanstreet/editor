@@ -1,3 +1,6 @@
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod computer;
+
 use super::{
     controller::{Menu, SettingsController},
     search::{Detail, Row, Section},
@@ -33,6 +36,8 @@ pub enum Action {
     Record,
     Cancel,
     Remove(Chord),
+    #[cfg(not(target_arch = "wasm32"))]
+    Computer(editor_core::desktop::Step),
 }
 
 impl SettingsController {
@@ -72,6 +77,11 @@ impl SettingsController {
             }
             Action::Cancel => {
                 self.mapping = Mapping::Idle;
+                return;
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            Action::Computer(step) => {
+                self.computer.change(core.this_computer(), step);
                 return;
             }
             Action::Quality(quality) => prefs.quality = quality,
@@ -298,7 +308,9 @@ pub(super) fn page(
     let picture = match prefs.quality {
         Quality::Clarity => "Lossless text and colour at up to 60 fps.",
         Quality::Balanced => "Up to 90 fps. Moving areas sharpen when they stop.",
-        Quality::Competitive => "Stronger compression for fast motion at up to 240 fps.",
+        Quality::Competitive => {
+            "Stronger compression for fast motion, as fast as the remote screen refreshes."
+        }
         Quality::Native => "Lossless updates at up to 120 fps on a fast connection.",
     };
     let keyboard = match prefs.keyboard {
@@ -318,6 +330,8 @@ pub(super) fn page(
     };
 
     let mut sections = vec![
+        #[cfg(not(target_arch = "wasm32"))]
+        controller.computer.section(theme, actions),
         Section::rows(
             "Display",
             vec![

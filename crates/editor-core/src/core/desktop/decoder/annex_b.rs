@@ -56,6 +56,18 @@ impl<'a> AccessUnit<'a> {
         })
     }
 
+    #[cfg(any(windows, target_arch = "wasm32", test))]
+    pub(super) fn with_sequence(&self, sequence: &[u8]) -> Vec<u8> {
+        self.units.iter().fold(Vec::new(), |mut stream, unit| {
+            stream.extend([0, 0, 0, 1]);
+            stream.extend_from_slice(match kind(unit) {
+                SEQUENCE_PARAMETERS => sequence,
+                _ => unit,
+            });
+            stream
+        })
+    }
+
     #[cfg(any(target_vendor = "apple", test))]
     pub(super) fn length_prefixed(&self) -> Vec<u8> {
         let mut sample = Vec::new();

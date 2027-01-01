@@ -155,7 +155,7 @@ impl BrowserSocket {
                         if self.awaiting_pong.get() {
                             return Err(SocketError::NoPong { within: PING_INTERVAL });
                         }
-                        self.awaiting_pong.set(matches!(frames, super::Incoming::Fleet(_)));
+                        self.awaiting_pong.set(frames.answers_pings());
                         self.socket.send_with_str(RELAY_PING).map_err(dom).map_err(SocketError::Send)?;
                         break;
                     }

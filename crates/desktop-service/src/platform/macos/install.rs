@@ -352,7 +352,7 @@ fn settings_for(owner: Account) -> Result<Settings, InstallError> {
     }
     Ok(Settings {
         owner,
-        access: Access::AskSomeone,
+        access: Access::Unattended,
     })
 }
 
@@ -395,6 +395,10 @@ fn restore(previous: &Path, kept: &Kept) -> Result<(), InstallError> {
         std::fs::rename(previous, &app).map_err(failed("put back", &app))?;
         kept.put_back()?;
         load()
+    } else if places::earlier_app().exists() {
+        remove(&app)?;
+        kept.put_back()?;
+        load()
     } else {
         kept.put_back()?;
         remove(&app)?;
@@ -411,13 +415,17 @@ fn place(installation: &Installation) -> Result<(), InstallError> {
     }
     let programs = Installed::of(&installation.version, &installation.digests)?;
     let app = places::app();
-    let next = app.with_file_name(".Artisan Remote Desktop.next.app");
-    let previous = app.with_file_name(".Artisan Remote Desktop.previous.app");
+    let next = app.with_file_name(".Remote Desktops for Artisan Editor.next.app");
+    let previous = app.with_file_name(".Remote Desktops for Artisan Editor.previous.app");
     copied(&files.join(places::APP_NAME), &next)?;
     unchanged(&next, installation)?;
     let identity = checked(&next)?;
-    let first = !app.exists();
-    if !first && let Err(error) = identity.check(&app) {
+    let earlier = places::earlier_app();
+    let installed = [&app, &earlier].into_iter().find(|app| app.exists());
+    let first = installed.is_none();
+    if let Some(installed) = installed
+        && let Err(error) = identity.check(installed)
+    {
         tracing::warn!(error = %diagnostics::chain(&error), "the new helper has another signer, so macOS asks for its permissions again");
     }
     let state = places::state();
@@ -431,7 +439,7 @@ fn place(installation: &Installation) -> Result<(), InstallError> {
         places::agent_plist(),
     ])?;
     remove(&previous)?;
-    if !first {
+    if app.exists() {
         run("/usr/bin/ditto", [&app, &previous])?;
     }
     let switched = unload_everything()
@@ -446,6 +454,7 @@ fn place(installation: &Installation) -> Result<(), InstallError> {
         });
     }
     remove(&previous)?;
+    remove(&earlier)?;
     if let Err(error) = retire_artisan_screen(&owner) {
         tracing::warn!(%owner, error = %diagnostics::chain(&error), "remove the old Artisan Screen app");
     }
@@ -522,6 +531,7 @@ fn take_away() -> Result<(), InstallError> {
         places::daemon_plist(),
         places::agent_plist(),
         places::app(),
+        places::earlier_app(),
         places::state(),
         places::runtime(),
         logs::shared_folder(),
@@ -541,7 +551,7 @@ fn elevated() -> Result<(), InstallError> {
 
 fn installed() -> Result<(), InstallError> {
     elevated()?;
-    if places::app().is_dir() {
+    if places::app().is_dir() || places::earlier_app().is_dir() {
         Ok(())
     } else {
         Err(InstallError::Missing)

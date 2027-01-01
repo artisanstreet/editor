@@ -1,20 +1,23 @@
-use super::{Macos, held, permissions::Grants, setup, sharing};
+use super::{Macos, capture::rehearse, held, permissions::Grants, setup, sharing};
 use crate::shared::run_helper;
 use desktop_service::platform::macos::{LogError, keep_log, reside};
 use dispatch2::DispatchQueue;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSEvent, NSEventModifierFlags, NSEventType,
+    NSModalResponse,
 };
 use objc2_foundation::NSPoint;
 use std::{
     io::Write as _,
     process::{ExitCode, Stdio},
-    sync::atomic::{AtomicU8, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU8, Ordering},
+    },
 };
 
-const USAGE: &str =
-    "artisan-desktop-helper [session | setup | review | permissions | sharing | ask NAME]";
+const USAGE: &str = "artisan-desktop-helper [session | setup | review | permissions | rehearse | sharing | ask NAME]";
 
 static OUTCOME: AtomicU8 = AtomicU8::new(0);
 
@@ -37,11 +40,29 @@ enum ModeError {
 pub(super) fn finish(outcome: u8) {
     OUTCOME.store(outcome, Ordering::Relaxed);
     DispatchQueue::main().exec_async(|| {
-        let marker = MainThreadMarker::new()
-            .expect("invariant: the main queue runs on the main thread");
+        let marker =
+            MainThreadMarker::new().expect("invariant: the main queue runs on the main thread");
         let app = NSApplication::sharedApplication(marker);
         app.stop(None);
-        let nudge = NSEvent::otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(
+        nudge(&app);
+    });
+}
+
+pub(super) fn leave_dialog(answered: Arc<AtomicBool>, response: NSModalResponse) {
+    DispatchQueue::main().exec_async(move || {
+        if answered.load(Ordering::Relaxed) {
+            return;
+        }
+        let marker =
+            MainThreadMarker::new().expect("invariant: the main queue runs on the main thread");
+        let app = NSApplication::sharedApplication(marker);
+        app.stopModalWithCode(response);
+        nudge(&app);
+    });
+}
+
+fn nudge(app: &NSApplication) {
+    let nudge = NSEvent::otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(
             NSEventType::ApplicationDefined,
             NSPoint::ZERO,
             NSEventModifierFlags::empty(),
@@ -52,10 +73,9 @@ pub(super) fn finish(outcome: u8) {
             0,
             0,
         );
-        if let Some(nudge) = nudge {
-            app.postEvent_atStart(&nudge, true);
-        }
-    });
+    if let Some(nudge) = nudge {
+        app.postEvent_atStart(&nudge, true);
+    }
 }
 
 pub(super) fn run_app(marker: MainThreadMarker, policy: NSApplicationActivationPolicy) -> ExitCode {
@@ -63,6 +83,16 @@ pub(super) fn run_app(marker: MainThreadMarker, policy: NSApplicationActivationP
     app.setActivationPolicy(policy);
     app.run();
     ExitCode::from(OUTCOME.load(Ordering::Relaxed))
+}
+
+async fn show_once() -> u8 {
+    match rehearse().await {
+        Ok(()) => 0,
+        Err(error) => {
+            tracing::warn!(error = %diagnostics::chain(&error), "show this screen once");
+            1
+        }
+    }
 }
 
 async fn share() -> u8 {
@@ -75,7 +105,10 @@ async fn share() -> u8 {
     }
 }
 
-fn help(marker: MainThreadMarker) -> Result<ExitCode, ModeError> {
+fn work(
+    marker: MainThreadMarker,
+    work: impl Future<Output = u8> + Send + 'static,
+) -> Result<ExitCode, ModeError> {
     keep_log("helper")?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -84,7 +117,7 @@ fn help(marker: MainThreadMarker) -> Result<ExitCode, ModeError> {
     std::thread::Builder::new()
         .name("desktop-helper".to_owned())
         .spawn(move || {
-            let outcome = runtime.block_on(share());
+            let outcome = runtime.block_on(work);
             runtime.shutdown_background();
             finish(outcome);
         })
@@ -156,7 +189,8 @@ fn start(marker: MainThreadMarker) -> Result<ExitCode, ModeError> {
         .collect();
     let words: Vec<&str> = arguments.iter().map(String::as_str).collect();
     match words.as_slice() {
-        [] => help(marker),
+        [] => work(marker, share()),
+        ["rehearse"] => work(marker, show_once()),
         ["session"] => stay(),
         ["permissions"] => print_grants(),
         ["setup"] => Ok(setup::guide(marker)),

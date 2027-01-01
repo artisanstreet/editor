@@ -46,7 +46,7 @@ use windows::{
 };
 
 const NAME: &str = "ArtisanDesktopService";
-const TITLE: PCWSTR = w!("Artisan Remote Desktop");
+const TITLE: PCWSTR = w!("Remote Desktops for Artisan Editor");
 const DESCRIPTION: &str = "Lets remote desktop in Artisan follow the sign-in, lock and administrator screens of this computer.";
 const FOLDER_ACCESS: &str = "O:BAG:SYD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)";
 const SERVICE_ACCESS: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;0x2008d;;;AU)";
@@ -342,7 +342,7 @@ fn settle(installation: &Installation) -> Result<(), ServiceError> {
     if !kept {
         Settings {
             owner: installation.owner.clone(),
-            access: Access::AskSomeone,
+            access: Access::Unattended,
         }
         .save(&settings)?;
     }

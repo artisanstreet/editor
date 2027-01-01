@@ -10,13 +10,13 @@ use artisan_api::{
     desktop::shared::{
         Access, ClipboardCommand, ClipboardContent, ClipboardFailure, Command, ControlCommand,
         ControlFailure, Cursor, DecodeError, EncodeError, EntryFailure, Envelope, Event, Holder,
-        InputFailure, Notice, PROTOCOL, ParticipantId, Refusal, Reply, Request, Roster,
-        SessionToken, Setup, ShapeId, Update, Watch,
+        InputFailure, Notice, PROTOCOL, ParticipantId, PictureId, Refusal, Reply, Request, Roster,
+        SessionToken, Setup, ShapeId, Start, Update, Watch,
     },
 };
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio::{
-    sync::{Mutex, OwnedMutexGuard, oneshot},
+    sync::{Mutex, OwnedMutexGuard, oneshot, watch},
     time::Instant,
 };
 
@@ -26,6 +26,7 @@ const TICK: Duration = Duration::from_millis(250);
 const APPROVAL: Duration = Duration::from_secs(120);
 const PROBE: Duration = Duration::from_millis(350);
 const HOLD: Duration = Duration::from_secs(5);
+const OVERTAKEN: Duration = Duration::from_secs(2);
 
 enum Entry {
     Asking {
@@ -42,11 +43,18 @@ struct Inside {
     shape: Option<ShapeId>,
 }
 
+#[derive(Clone, Copy, Default)]
+struct Reel {
+    turn: u64,
+    sent: Option<PictureId>,
+}
+
 struct Viewing {
+    reel: watch::Sender<Reel>,
     device: DeviceId,
     name: String,
     stops: u64,
-    sequence: u64,
+    order: watch::Sender<u64>,
     seen: Instant,
     entry: Entry,
 }
@@ -311,7 +319,10 @@ impl<B: Backend> Hub<B> {
     ) -> Result<Envelope<Reply>, Refusal> {
         let session = match &request.message {
             Request::Exchange { session, .. } => Some(key(session)),
-            Request::Hello { .. } | Request::Open { .. } | Request::Close { .. } => None,
+            Request::Hello { .. }
+            | Request::Open { .. }
+            | Request::Look { .. }
+            | Request::Close { .. } => None,
         };
         let abandoned = Abandoned {
             hub: Arc::clone(self),
@@ -325,7 +336,7 @@ impl<B: Backend> Hub<B> {
         reply
     }
 
-    pub(super) fn subscribe(&self) -> tokio::sync::watch::Receiver<Facts> {
+    pub(super) fn subscribe(&self) -> watch::Receiver<Facts> {
         self.backend.facts()
     }
 
@@ -356,6 +367,15 @@ impl<B: Backend> Hub<B> {
             }
             Request::Close { session } => self.close(viewer, &key(session)).await,
             Request::Exchange { .. } => self.exchange(viewer, request).await,
+            Request::Look {
+                session,
+                turn,
+                start,
+                watch,
+            } => {
+                self.look(viewer, &key(session), *turn, *start, watch.clone())
+                    .await
+            }
         }
     }
 
@@ -396,10 +416,11 @@ impl<B: Backend> Hub<B> {
         state.viewers.insert(
             key(&session),
             Viewing {
+                reel: watch::Sender::default(),
                 device: viewer.device.clone(),
                 name,
                 stops: facts.stops,
-                sequence: 0,
+                order: watch::Sender::new(0),
                 seen: now,
                 entry,
             },
@@ -470,16 +491,19 @@ impl<B: Backend> Hub<B> {
         if viewing.stops != facts.stops {
             return Err(Refusal::Stopped);
         }
-        let replay = match viewing.sequence.checked_sub(sequence) {
+        let next = *viewing.order.borrow();
+        let replay = match next.checked_sub(sequence) {
             Some(0) => false,
-            Some(1) => true,
-            Some(_) | None => return Err(Refusal::Expired),
+            Some(_) => true,
+            None => return Err(Refusal::Expired),
         };
         viewing.seen = now;
         if !replay {
-            viewing.sequence = sequence
-                .checked_add(1)
-                .expect("invariant: desktop sequence fits in u64");
+            viewing.order.send_replace(
+                sequence
+                    .checked_add(1)
+                    .expect("invariant: desktop sequence fits in u64"),
+            );
         }
         if let Entry::Asking { answer, until } = &mut viewing.entry {
             viewing.entry = match decide(answer, *until, now) {
@@ -538,6 +562,7 @@ impl<B: Backend> Hub<B> {
             unreachable!("invariant: only exchanges reach the exchange step");
         };
         let session = key(&session);
+        self.in_order(viewer, &session, sequence).await?;
         let facts = self.facts();
         let now = Instant::now();
         let mut state = self.state.lock().await;
@@ -585,19 +610,12 @@ impl<B: Backend> Hub<B> {
             Watch::Paused => Watch::Paused,
         };
         let mut answer = self
-            .backend
-            .view(Envelope::new(View {
+            .view(View {
                 viewer: participant,
                 watch,
                 shape: outline.filter(|_| !replay),
-            }))
-            .await
-            .unwrap_or_else(|failure| {
-                Envelope::new(Viewed {
-                    notices: vec![Notice::Capture(failure)],
-                    ..Viewed::default()
-                })
-            });
+            })
+            .await;
         let facts = self.facts();
         let shape = answer.message.shape.as_ref().map(|shape| shape.id);
         let roster = self.seen(&session, participant, shape).await?;
@@ -616,6 +634,171 @@ impl<B: Backend> Hub<B> {
                 notices,
             }))
         }))
+    }
+
+    async fn in_order(&self, viewer: &Viewer, session: &str, sequence: u64) -> Result<(), Refusal> {
+        let mut order = self
+            .state
+            .lock()
+            .await
+            .viewers
+            .get(session)
+            .filter(|viewing| viewing.device == viewer.device)
+            .ok_or(Refusal::Expired)?
+            .order
+            .subscribe();
+        let arrived = order.wait_for(|next| *next >= sequence);
+        match tokio::time::timeout(OVERTAKEN, arrived).await {
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(closed)) => {
+                tracing::debug!(sequence, error = %closed, "the viewer left before its input");
+                Err(Refusal::Expired)
+            }
+            Err(elapsed) => {
+                tracing::debug!(sequence, %elapsed, "earlier desktop input never arrived");
+                Err(Refusal::Expired)
+            }
+        }
+    }
+
+    async fn view(&self, view: View) -> Envelope<Viewed> {
+        self.backend
+            .view(Envelope::new(view))
+            .await
+            .unwrap_or_else(|failure| {
+                Envelope::new(Viewed {
+                    notices: vec![Notice::Capture(failure)],
+                    ..Viewed::default()
+                })
+            })
+    }
+
+    async fn look(
+        &self,
+        viewer: &Viewer,
+        session: &str,
+        turn: u64,
+        start: Start,
+        watch: Watch,
+    ) -> Result<Envelope<Reply>, Refusal> {
+        let mut turns = {
+            let mut state = self.state.lock().await;
+            let viewing = state
+                .viewers
+                .get_mut(session)
+                .filter(|viewing| viewing.device == viewer.device)
+                .ok_or(Refusal::Expired)?;
+            viewing.seen = Instant::now();
+            if start == Start::Afresh {
+                viewing.reel.send_if_modified(|reel| {
+                    let ahead = reel.turn < turn;
+                    if ahead {
+                        *reel = Reel { turn, sent: None };
+                    }
+                    ahead
+                });
+            }
+            viewing.reel.subscribe()
+        };
+        let reel = *turns
+            .wait_for(|reel| reel.turn >= turn)
+            .await
+            .map_err(|closed| {
+                tracing::debug!(turn, error = %closed, "the viewer left before its turn");
+                Refusal::Expired
+            })?;
+        if reel.turn != turn {
+            return Err(Refusal::Expired);
+        }
+        let facts = self.facts();
+        let (participant, outline) = {
+            let mut state = self.state.lock().await;
+            let released = state.floor.show(facts.stage);
+            self.release(released).await;
+            let viewing = state.viewers.get(session).ok_or(Refusal::Expired)?;
+            if viewing.stops != facts.stops {
+                return Err(Refusal::Stopped);
+            }
+            match &viewing.entry {
+                Entry::Inside(inside) if valid(&inside.approval, &facts.session) => {
+                    (inside.participant, inside.shape)
+                }
+                Entry::Inside(_) => return Err(Refusal::ApproverLeft),
+                Entry::Ended(refusal) => return Err(refusal.clone()),
+                Entry::Asking { .. } => return Err(Refusal::Expired),
+            }
+        };
+        let watch = match watch {
+            Watch::Display {
+                display,
+                quality,
+                mbps,
+                codecs,
+                ..
+            } => Watch::Display {
+                display,
+                quality,
+                mbps,
+                codecs,
+                shown: match start {
+                    Start::Continue => reel.sent,
+                    Start::Afresh => None,
+                },
+            },
+            Watch::Paused => Watch::Paused,
+        };
+        let answer = self
+            .view(View {
+                viewer: participant,
+                watch,
+                shape: outline,
+            })
+            .await;
+        let shape = answer.message.shape.as_ref().map(|shape| shape.id);
+        let roster = self.seen(session, participant, shape).await?;
+        self.advance(
+            session,
+            turn,
+            answer.message.picture.as_ref().map(|picture| picture.id),
+        )
+        .await?;
+        let facts = self.facts();
+        Ok(answer.map(|viewed| {
+            Reply::Update(Box::new(Update {
+                sequence: turn,
+                stage: facts.stage,
+                displays: facts.displays,
+                roster,
+                cursor: facts.cursor,
+                shape: viewed.shape,
+                picture: viewed.picture,
+                clipboard: None,
+                notices: viewed.notices,
+            }))
+        }))
+    }
+
+    async fn advance(
+        &self,
+        session: &str,
+        turn: u64,
+        sent: Option<PictureId>,
+    ) -> Result<(), Refusal> {
+        let state = self.state.lock().await;
+        let viewing = state.viewers.get(session).ok_or(Refusal::Expired)?;
+        viewing.reel.send_if_modified(|reel| {
+            let current = reel.turn == turn;
+            if current {
+                *reel = Reel {
+                    turn: turn
+                        .checked_add(1)
+                        .expect("invariant: desktop picture turns fit in u64"),
+                    sent: sent.or(reel.sent),
+                };
+            }
+            current
+        });
+        Ok(())
     }
 
     async fn seen(

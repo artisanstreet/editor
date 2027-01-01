@@ -1210,6 +1210,11 @@ impl Core {
         }
     }
 
+    #[must_use]
+    pub fn this_computer(&self) -> crate::core::desktop::ThisComputer {
+        crate::core::desktop::ThisComputer(self.account.services().ae.clone())
+    }
+
     pub fn update_editor(&self) -> Result<(), crate::core::AeError> {
         self.account.services().ae.detach(&["update", "--yes"])
     }
@@ -1744,7 +1749,14 @@ impl Core {
             self.dial(&HostId(machine_id));
         }
         for machine in access::live_machines(&profile) {
-            self.dial(&HostId(machine.id.clone()));
+            let id = HostId(machine.id.clone());
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(host) = self.hosts.get(&id)
+                && !machine.endpoints.is_empty()
+            {
+                host.reachable_at(&machine.endpoints);
+            }
+            self.dial(&id);
         }
         if let Some(screen) = self.pending_screen.take() {
             self.navigate(screen);

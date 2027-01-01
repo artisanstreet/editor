@@ -1,3 +1,4 @@
+use crate::raw::RawPart;
 use std::collections::HashMap;
 
 use crate::tunnel::{
@@ -87,20 +88,47 @@ impl Reassembly {
         channel: &str,
         chunk: &TunnelChunk<impl AsRef<str>>,
     ) -> Result<Option<Vec<u8>>, ReassemblyError> {
-        let index = chunk.index;
-        let named = || (channel.to_owned(), chunk.transfer.as_ref().to_owned());
-        if chunk.total == 0
-            || chunk.total > TRANSFER_MAX_PARTS
-            || chunk.index >= chunk.total
-            || chunk.total_bytes > TRANSFER_MAX_BYTES
+        self.place(
+            channel,
+            chunk.transfer.as_ref(),
+            (chunk.index, chunk.total, chunk.total_bytes),
+            || crate::tunnel::decode_chunk_bytes(chunk),
+        )
+    }
+
+    pub fn feed_raw(
+        &mut self,
+        channel: &str,
+        part: &RawPart<'_>,
+    ) -> Result<Option<Vec<u8>>, ReassemblyError> {
+        self.place(
+            channel,
+            &format!("raw:{}", part.transfer),
+            (part.index, part.total, part.total_bytes),
+            || Ok(part.bytes.to_vec()),
+        )
+    }
+
+    fn place(
+        &mut self,
+        channel: &str,
+        transfer: &str,
+        (index, total, total_bytes): (u32, u32, u64),
+        decode: impl FnOnce() -> Result<Vec<u8>, BodyDecodeError>,
+    ) -> Result<Option<Vec<u8>>, ReassemblyError> {
+        let named = || (channel.to_owned(), transfer.to_owned());
+        if total == 0
+            || total > TRANSFER_MAX_PARTS
+            || index >= total
+            || total_bytes > TRANSFER_MAX_BYTES
         {
             let (channel, transfer) = named();
             return Err(ReassemblyError::Framing {
                 channel,
                 transfer,
                 index,
-                total: chunk.total,
-                total_bytes: chunk.total_bytes,
+                total,
+                total_bytes,
             });
         }
         let key = named();
@@ -112,12 +140,12 @@ impl Reassembly {
             .transfers
             .entry(key.clone())
             .or_insert_with(|| InProgress {
-                total_bytes: chunk.total_bytes,
-                parts: vec![None; chunk.total as usize],
+                total_bytes,
+                parts: vec![None; total as usize],
                 filled: 0,
                 received_bytes: 0,
             });
-        if entry.parts.len() != chunk.total as usize || entry.total_bytes != chunk.total_bytes {
+        if entry.parts.len() != total as usize || entry.total_bytes != total_bytes {
             let (channel, transfer) = key;
             return Err(ReassemblyError::Mismatch {
                 channel,
@@ -134,7 +162,7 @@ impl Reassembly {
                 index,
             });
         }
-        let bytes = match crate::tunnel::decode_chunk_bytes(chunk) {
+        let bytes = match decode() {
             Ok(bytes) => bytes,
             Err(source) => {
                 let (channel, transfer) = key;
@@ -148,8 +176,8 @@ impl Reassembly {
         };
         let length = bytes.len() as u64;
         let received_bytes = entry.received_bytes.saturating_add(length);
-        let total_bytes = self.total_bytes.saturating_add(length);
-        if received_bytes > entry.total_bytes || total_bytes > REASSEMBLY_MAX_BYTES_PER_CONN {
+        let held_bytes = self.total_bytes.saturating_add(length);
+        if received_bytes > entry.total_bytes || held_bytes > REASSEMBLY_MAX_BYTES_PER_CONN {
             let (channel, transfer) = key;
             return Err(ReassemblyError::OverBudget {
                 channel,
@@ -160,7 +188,7 @@ impl Reassembly {
         *slot = Some(bytes);
         entry.filled += 1;
         entry.received_bytes = received_bytes;
-        self.total_bytes = total_bytes;
+        self.total_bytes = held_bytes;
         if entry.filled < entry.parts.len() {
             return Ok(None);
         }

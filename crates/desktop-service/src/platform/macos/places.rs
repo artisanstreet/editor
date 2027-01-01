@@ -1,7 +1,8 @@
 use std::path::{Path, PathBuf};
 
 pub const BUNDLE_ID: &str = "st.artisan.desktop";
-pub const APP_NAME: &str = "Artisan Remote Desktop.app";
+pub const APP_NAME: &str = "Remote Desktops for Artisan Editor.app";
+const EARLIER_APP_NAME: &str = "Artisan Remote Desktop.app";
 pub(super) const DAEMON: &str = "st.artisan.desktop.service";
 pub(super) const AGENT: &str = "st.artisan.desktop.session";
 pub(super) const SERVICE_PROGRAM: &str = "Contents/MacOS/artisan-desktop-service";
@@ -13,6 +14,10 @@ const RUNTIME: &str = "/var/run/artisan-desktop";
 #[must_use]
 pub fn app() -> PathBuf {
     Path::new(APPS).join(APP_NAME)
+}
+
+pub(super) fn earlier_app() -> PathBuf {
+    Path::new(APPS).join(EARLIER_APP_NAME)
 }
 
 #[must_use]

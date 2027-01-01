@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+pub mod computer;
 pub mod keys;
 pub mod shared;
 

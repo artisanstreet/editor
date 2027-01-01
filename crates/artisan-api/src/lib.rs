@@ -20,6 +20,7 @@ pub mod media;
 mod memory;
 mod model;
 pub mod platform;
+mod raw;
 mod reassembly;
 mod request;
 mod resource;
@@ -85,6 +86,7 @@ pub use model::{
     ResolutionChange, ResolvedModelConfig, SpeedLevel, ThinkingLevel, curated_model,
     model_customizations, model_customizations_value, token_label, visible_models,
 };
+pub use raw::{RAW_QUERY, RawPart, is_raw_answer, raw_answer, read_raw_answer};
 pub use reassembly::{Reassembly, ReassemblyError};
 pub use request::{
     Account, AgentQuestion, AgentState, Answer, BlobRef, CreateProject, CreateThread,

@@ -2925,6 +2925,15 @@ pub fn setup_speech(
         .build()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub fn setup_computer(
+    controller: &SettingsController,
+    theme: &ArtisanTheme,
+    emit: &Rc<dyn Fn(ViewAction)>,
+) -> Element {
+    section_view(theme, controller.computer.section(theme, emit))
+}
+
 pub fn setup_appearance(
     controller: &SettingsController,
     core: &Core,

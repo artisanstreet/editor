@@ -229,6 +229,10 @@ pub enum ExchangeError {
     Encode(#[source] serde_json::Error),
     #[error("read the Forge's answer")]
     Answer(#[source] serde_json::Error),
+    #[error("the Forge answered a plain call with raw bytes")]
+    UnaskedRaw,
+    #[error("the Forge sent an unreadable raw answer")]
+    CorruptRaw,
     #[error("read the Forge event")]
     Event(#[source] serde_json::Error),
     #[error("decompress the Forge's tunneled payload")]
@@ -334,6 +338,8 @@ impl ExchangeError {
             | Self::Reassembly(_)
             | Self::Encode(_)
             | Self::Answer(_)
+            | Self::UnaskedRaw
+            | Self::CorruptRaw
             | Self::Event(_)
             | Self::Decompress(_)
             | Self::DecompressedTooLarge { .. }
@@ -631,6 +637,14 @@ impl RelayClient {
     }
 
     #[must_use]
+    pub fn lane(&self) -> Self {
+        Self {
+            unary: Arc::new(tokio::sync::Mutex::new(None)),
+            ..self.clone()
+        }
+    }
+
+    #[must_use]
     pub fn fresh(&self, carrier: Carrier) -> Self {
         let gate = match &carrier {
             Carrier::Relay { .. } => self.route.gate.clone(),
@@ -821,6 +835,45 @@ impl RelayClient {
         Ok(bytes)
     }
 
+    pub async fn bulk_bytes(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<serde_json::Value>,
+        limit: usize,
+    ) -> Result<Vec<u8>, RelayCallError> {
+        let separator = if path.contains('?') { '&' } else { '?' };
+        let wire_path = with_zstd_query(&format!("{path}{separator}{}", artisan_api::RAW_QUERY));
+        let request = request(method, &wire_path, body);
+        let answer = self
+            .cancel
+            .run_until_cancelled(Box::pin(self.call(&request)))
+            .await
+            .ok_or(CallFailure::Closed)
+            .flatten()
+            .map_err(|failure| failed(method, path, failure))?;
+        let bytes = match answer {
+            Answer::Raw(bytes) => bytes,
+            Answer::Response(response) => {
+                check_tunnel(&response)
+                    .map_err(|refusal| failed(method, path, CallFailure::Refused(refusal)))?;
+                decode_tunnel_bytes(&response)
+                    .map_err(|source| failed(method, path, CallFailure::Bytes(source)))?
+            }
+        };
+        if bytes.len() > limit {
+            return Err(failed(
+                method,
+                path,
+                CallFailure::TooLarge {
+                    bytes: bytes.len(),
+                    limit,
+                },
+            ));
+        }
+        Ok(bytes)
+    }
+
     pub async fn subscribe(&self, path: &str) -> Result<RelayEventStream, RelayCallError> {
         self.subscribe_reusing(path, None).await
     }
@@ -894,14 +947,15 @@ impl RelayClient {
             .await
             .ok_or(CallFailure::Closed)
             .flatten()
-            .and_then(|response| {
+            .and_then(|answer| {
+                let response = answer.plain().map_err(CallFailure::Exchange)?;
                 check_tunnel(&response).map_err(CallFailure::Refused)?;
                 Ok(response)
             });
         response.map_err(|failure| failed(method, path, failure))
     }
 
-    async fn call(&self, request: &TunnelRequest) -> Result<TunnelResponse, CallFailure> {
+    async fn call(&self, request: &TunnelRequest) -> Result<Answer, CallFailure> {
         let mut unary = self.unary.lock().await;
         let mut result = self.call_once(&mut unary, request).await;
         if matches!(request.method.as_str(), "GET" | "HEAD")
@@ -919,7 +973,7 @@ impl RelayClient {
         &self,
         unary: &mut Option<Conn>,
         request: &TunnelRequest,
-    ) -> Result<TunnelResponse, CallFailure> {
+    ) -> Result<Answer, CallFailure> {
         let mut conn = match unary.take().filter(Conn::usable) {
             Some(conn) => {
                 self.route
@@ -933,7 +987,7 @@ impl RelayClient {
                 .await
                 .map_err(CallFailure::Open)?,
         };
-        let response = with_deadline(self.exchange_deadline, conn.call(request))
+        let response = with_deadline(self.exchange_deadline, conn.answer(request))
             .await
             .map_err(|_elapsed| CallFailure::TimedOut)?
             .map_err(CallFailure::Exchange)?;
@@ -1195,7 +1249,13 @@ impl Route {
                     }
                     TicketIssuer::Person { .. } => {
                         let url = format!("{base}/v1/route/{}/{}", self.account, self.machine);
-                        connect_socket(&url, parent.child_token(), self.gate.clone()).await?
+                        connect_socket(
+                            &url,
+                            parent.child_token(),
+                            self.gate.clone(),
+                            SocketPeer::Relay,
+                        )
+                        .await?
                     }
                 };
                 let hop = admit(
@@ -1218,6 +1278,7 @@ impl Route {
                     &format!("ws://{}", endpoint.socket()),
                     parent.child_token(),
                     self.gate.clone(),
+                    SocketPeer::Forge,
                 )
                 .await?,
                 None,
@@ -1339,12 +1400,25 @@ impl Conn {
     }
 
     async fn call(&mut self, request: &TunnelRequest) -> Result<TunnelResponse, ExchangeError> {
+        self.answer(request).await?.plain()
+    }
+
+    async fn answer(&mut self, request: &TunnelRequest) -> Result<Answer, ExchangeError> {
         self.send_request(request)?;
         loop {
-            if let Message::Response(response) = read_message(&self.next_plaintext().await?)?
+            let plaintext = self.next_plaintext().await?;
+            if artisan_api::is_raw_answer(&plaintext) {
+                let (id, bytes) =
+                    artisan_api::read_raw_answer(&plaintext).ok_or(ExchangeError::CorruptRaw)?;
+                if id == request.id {
+                    return Ok(Answer::Raw(bytes.to_vec()));
+                }
+                continue;
+            }
+            if let Message::Response(response) = read_message(&plaintext)?
                 && response.id == request.id
             {
-                return Ok(response);
+                return Ok(Answer::Response(response));
             }
         }
     }
@@ -1384,7 +1458,18 @@ impl Conn {
             }
             let raw = self.next_data().await?;
             let plaintext = self.noise.receive_data(&raw)?;
-            let whole = if let Ok(chunk) = TunnelChunk::from_slice(&plaintext) {
+            let whole = if let Some(part) = artisan_api::RawPart::read(&plaintext) {
+                let Some(whole) = self
+                    .reassembly
+                    .feed_raw(&self.channel.to_string(), &part)
+                    .map_err(ExchangeError::Reassembly)?
+                else {
+                    continue;
+                };
+                whole
+            } else if artisan_api::is_raw_answer(&plaintext) {
+                plaintext
+            } else if let Ok(chunk) = TunnelChunk::from_slice(&plaintext) {
                 let Some(whole) = self
                     .reassembly
                     .feed(&self.channel.to_string(), &chunk)
@@ -1446,10 +1531,6 @@ impl Conn {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-type WsConnection =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
-
 enum Outbound {
     Text(String),
     Binary(Vec<u8>),
@@ -1478,8 +1559,15 @@ enum Incoming {
     Dedicated {
         frames: mpsc::Sender<Result<Inbound, SocketError>>,
         gate: RedialGate,
+        peer: SocketPeer,
     },
     Fleet(Arc<fleet::Router>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SocketPeer {
+    Relay,
+    Forge,
 }
 
 fn control(text: &str, shared: bool) -> Result<Option<Inbound>, SocketError> {
@@ -1524,9 +1612,35 @@ impl Incoming {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn ping(&self) -> Ws {
+        match self {
+            Self::Dedicated {
+                peer: SocketPeer::Forge,
+                ..
+            } => Ws::Ping(Vec::new().into()),
+            Self::Fleet(_)
+            | Self::Dedicated {
+                peer: SocketPeer::Relay,
+                ..
+            } => Ws::Text(RELAY_PING.into()),
+        }
+    }
+
+    const fn answers_pings(&self) -> bool {
+        matches!(
+            self,
+            Self::Fleet(_)
+                | Self::Dedicated {
+                    peer: SocketPeer::Forge,
+                    ..
+                }
+        )
+    }
+
     fn end(self, error: SocketError) {
         match self {
-            Self::Dedicated { frames, gate } => {
+            Self::Dedicated { frames, gate, .. } => {
                 gate.observe_failure(&error);
                 if let Err(
                     mpsc::error::TrySendError::Closed(Err(error))
@@ -1586,11 +1700,13 @@ async fn connect_socket(
     url: &str,
     token: CancellationToken,
     gate: RedialGate,
+    peer: SocketPeer,
 ) -> Result<Socket, OpenFailure> {
     let (incoming, frames) = mpsc::channel(INBOX);
     let incoming = Incoming::Dedicated {
         frames: incoming,
         gate,
+        peer,
     };
     let out = begin_socket(url, token.clone(), incoming).await?;
     Ok(Socket {
@@ -1664,6 +1780,7 @@ async fn punched_socket(
             Incoming::Dedicated {
                 frames: incoming,
                 gate: RedialGate::default(),
+                peer: SocketPeer::Forge,
             }
             .end(error);
         }
@@ -1713,11 +1830,14 @@ async fn run_punched_pump(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-async fn run_pump(
-    ws: WsConnection,
+async fn run_pump<Stream>(
+    ws: tokio_tungstenite::WebSocketStream<Stream>,
     mut outgoing: mpsc::Receiver<Outbound>,
     frames: &Incoming,
-) -> Result<(), SocketError> {
+) -> Result<(), SocketError>
+where
+    Stream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
     let (mut sink, mut source) = ws.split();
     let mut ping_ticks = tokio::time::interval(PING_INTERVAL);
     ping_ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -1729,8 +1849,8 @@ async fn run_pump(
                 if awaiting_pong {
                     return Err(SocketError::NoPong { within: PING_INTERVAL });
                 }
-                awaiting_pong = matches!(frames, Incoming::Fleet(_));
-                sink.send(Ws::Text(RELAY_PING.into())).await.map_err(SocketError::Send)?;
+                awaiting_pong = frames.answers_pings();
+                sink.send(frames.ping()).await.map_err(SocketError::Send)?;
             }
             item = outgoing.recv() => {
                 let Some(item) = item else { return Ok(()) };
@@ -1750,9 +1870,24 @@ async fn run_pump(
                         return Err(SocketError::Closed(RelayClose::from_code(u16::from(frame.code))));
                     }
                     Ws::Close(None) => return Err(SocketError::PeerClosed),
-                    Ws::Pong(_) | Ws::Frame(_) => {}
+                    Ws::Pong(_) => awaiting_pong = false,
+                    Ws::Frame(_) => {}
                 }
             }
+        }
+    }
+}
+
+enum Answer {
+    Response(TunnelResponse),
+    Raw(Vec<u8>),
+}
+
+impl Answer {
+    fn plain(self) -> Result<TunnelResponse, ExchangeError> {
+        match self {
+            Self::Response(response) => Ok(response),
+            Self::Raw(_) => Err(ExchangeError::UnaskedRaw),
         }
     }
 }

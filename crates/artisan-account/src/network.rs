@@ -242,6 +242,20 @@ impl std::fmt::Debug for RelayTicket {
     }
 }
 
+impl AccountProfile {
+    fn learn_endpoints(&mut self, listed: Vec<MachineEntry>) {
+        for listed in listed {
+            if let Some(machine) = self
+                .machines
+                .iter_mut()
+                .find(|machine| machine.id == listed.id)
+            {
+                machine.endpoints = listed.endpoints;
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountProfile {
     pub account_id: String,
@@ -596,14 +610,24 @@ impl CoreSessionClient {
                 }
             }
         }
-        match self
-            .get::<AccountDetails>("/v1/account/profile", Some(session), "load the profile")
-            .await
-        {
+        let (details, country, listed) = futures::future::join3(
+            self.get::<AccountDetails>("/v1/account/profile", Some(session), "load the profile"),
+            self.session_country(session),
+            self.machines(session),
+        )
+        .await;
+        match listed {
+            Ok(listed) => profile.learn_endpoints(listed),
+            Err(error) => tracing::warn!(
+                %error,
+                "load where the computers can be reached; they are reached through the Relay"
+            ),
+        }
+        match details {
             Ok(details) => profile.username = details.username,
             Err(error) => tracing::warn!(%error, "load the profile; the account shows no username"),
         }
-        match self.session_country(session).await {
+        match country {
             Ok(country) => profile.country = country,
             Err(error) => tracing::warn!(
                 %error,

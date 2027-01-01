@@ -1,5 +1,6 @@
 mod content;
 mod error;
+mod lane;
 mod resource;
 mod routes;
 
@@ -17,6 +18,7 @@ pub use error::{
     CallError, CallFailure, CopyContentError, ExportContentError, ForgeFault, ForgeName,
     NewClientError, Outdated, RangeError, ReadBodyError, RelayClientError, ResponseError,
 };
+pub(crate) use lane::Lane;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::future::ready;
@@ -40,6 +42,7 @@ pub struct ForgeClient {
     http: reqwest::Client,
     transport: Transport,
     initial_state: Arc<std::sync::Mutex<InitialState>>,
+    lane: Option<Arc<Lane>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,6 +150,7 @@ impl ForgeClient {
             http,
             transport: Transport::Direct(format!("https://{address}")),
             initial_state: Arc::new(std::sync::Mutex::new(InitialState::Empty)),
+            lane: None,
         })
     }
 
@@ -154,6 +158,14 @@ impl ForgeClient {
     pub(crate) fn on(self, computer: &str) -> Self {
         Self {
             name: Arc::new(std::sync::RwLock::new(ForgeName::on(computer))),
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn through(self, lane: &Arc<Lane>) -> Self {
+        Self {
+            lane: Some(Arc::clone(lane)),
             ..self
         }
     }
@@ -319,6 +331,7 @@ impl ForgeClient {
         finish: impl FnOnce(Vec<u8>) -> F + Send + 'static,
     ) -> Result<T, CallError> {
         let transport = self.transport.clone();
+        let lane = self.lane.clone();
         let Request {
             method,
             path,
@@ -330,11 +343,16 @@ impl ForgeClient {
                 Transport::Direct(_) => direct_bytes(builder, limit.0).await?,
                 Transport::Relay(relay) => {
                     let (method, path, body) = relay_parts(builder)?;
-                    relay
-                        .current()
-                        .raw_bytes(&method, &path, body, limit.0)
-                        .await
-                        .map_err(CallFailure::Relay)?
+                    let route = relay.current();
+                    match lane {
+                        Some(lane) => {
+                            lane.over(route)
+                                .bulk_bytes(&method, &path, body, limit.0)
+                                .await
+                        }
+                        None => route.raw_bytes(&method, &path, body, limit.0).await,
+                    }
+                    .map_err(CallFailure::Relay)?
                 }
             };
             finish(bytes).await
@@ -371,6 +389,7 @@ impl ForgeClient {
             http: self.http.clone(),
             transport: self.transport.clone(),
             initial_state: Arc::new(std::sync::Mutex::new(InitialState::Empty)),
+            lane: None,
         };
         runtime().spawn(async move {
             let result = client.fetch_state().await;
@@ -1606,6 +1625,7 @@ impl ForgeClient {
             http: reqwest::Client::new(),
             transport: Transport::Relay(Arc::new(routes::Routes::new(relay, None))),
             initial_state: Arc::new(std::sync::Mutex::new(InitialState::Empty)),
+            lane: None,
         })
     }
 }

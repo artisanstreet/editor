@@ -1,26 +1,35 @@
 use super::{
-    modes::fresh_grants,
+    modes::{fresh_grants, leave_dialog},
     permissions::{ControlName, Grant, Grants, SystemVersion},
     sharing::{in_front, run_beside_system_prompts},
 };
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSAlertThirdButtonReturn,
-    NSWorkspace,
+    NSModalResponse, NSWorkspace,
 };
 use objc2_application_services::{AXIsProcessTrustedWithOptions, kAXTrustedCheckOptionPrompt};
 use objc2_core_foundation::{CFBoolean, CFDictionary};
 use objc2_core_graphics::CGRequestScreenCaptureAccess;
 use objc2_foundation::{NSArray, NSBundle, NSString, NSURL};
-use std::process::{Command, ExitCode};
+use std::{
+    process::{Child, Command, ExitCode, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
+const LOOK: Duration = Duration::from_secs(1);
+const MOVED_ON: NSModalResponse = 4100;
 const PRIVACY: &str = "x-apple.systempreferences:com.apple.preference.security";
 const SCREEN: &str = "?Privacy_ScreenCapture";
 const CONTROL: &str = "?Privacy_Accessibility";
 const SHARING: &str = "x-apple.systempreferences:com.apple.Sharing-Settings.extension";
 const LOGIN_WINDOW: &str = "Artisan shows the login window and types there itself. Some macOS versions ignore that typing, and Artisan then says that the login window can only be viewed. If you see that, you can turn on Apple's Screen Sharing and sign in with a Screen Sharing app instead. Artisan never turns it on for you. While it is on, anyone you allow there can connect to this Mac over the network with their password.";
-const WINDOW_PICKER: &str = "When someone connects, macOS asks whether Artisan Remote Desktop may bypass the window picker, and it can ask again later. Choose Allow.";
-const REMOTE_DESKTOP: &str = "macOS also has a Remote Desktop list under Privacy & Security. It does not tell apps whether they are allowed there, so check it yourself: if Artisan Remote Desktop is listed, turn it on.";
+const WINDOW_PICKER: &str = "macOS may ask whether Remote Desktops for Artisan Editor may bypass the window picker now. Choose Allow. It can ask again later.";
+const REMOTE_DESKTOP: &str = "macOS also has a Remote Desktop list under Privacy & Security. It does not tell apps whether they are allowed there, so check it yourself: if Remote Desktops for Artisan Editor is listed, turn it on.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Step {
@@ -47,12 +56,12 @@ fn page(step: Step) -> Page {
     match step {
         Step::ScreenRecording => Page {
             title: "Let Artisan show this screen",
-            text: "Open Screen & System Audio Recording and turn on Artisan Remote Desktop. If it is not listed, add it with the + button. Then come back and choose Check Again.".to_owned(),
+            text: "Open Screen & System Audio Recording and turn on Remote Desktops for Artisan Editor. If it is not listed, add it with the + button.".to_owned(),
             settings: format!("{PRIVACY}{SCREEN}"),
         },
         Step::Control(name) => Page {
             title: "Let Artisan use the keyboard and pointer",
-            text: format!("{} Then come back and choose Check Again.", name.steps()),
+            text: name.steps().to_owned(),
             settings: match name {
                 ControlName::Accessibility | ControlName::DeviceControl => {
                     format!("{PRIVACY}{CONTROL}")
@@ -140,12 +149,87 @@ pub(super) fn guide_when_incomplete(marker: MainThreadMarker) -> ExitCode {
     }
 }
 
+fn missing(grants: Grants, name: ControlName) -> impl Iterator<Item = Step> {
+    [
+        (grants.screen_recording, Step::ScreenRecording),
+        (grants.control, Step::Control(name)),
+    ]
+    .into_iter()
+    .filter(|(grant, _)| *grant == Grant::Missing)
+    .map(|(_, step)| step)
+}
+
+fn ask_for_everything(grants: Grants, name: ControlName) {
+    for step in missing(grants, name) {
+        forget_unusable_grant(step);
+        ask_macos(step);
+    }
+}
+
+fn rehearse() -> Option<Child> {
+    let started = std::env::current_exe().and_then(|program| {
+        Command::new(program)
+            .arg("rehearse")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+    });
+    match started {
+        Ok(child) => Some(child),
+        Err(error) => {
+            tracing::warn!(%error, "show this screen once so macOS asks about it now");
+            None
+        }
+    }
+}
+
+struct Watch(Arc<AtomicBool>);
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+fn move_on_after(step: Step, name: ControlName) -> Watch {
+    let answered = Arc::new(AtomicBool::new(false));
+    let watch = Watch(Arc::clone(&answered));
+    let started = std::thread::Builder::new()
+        .name("permission-watch".to_owned())
+        .spawn(move || {
+            while !answered.load(Ordering::Relaxed) {
+                std::thread::sleep(LOOK);
+                if fresh_grants().is_some_and(|grants| next_step(grants, name) != step) {
+                    leave_dialog(answered, MOVED_ON);
+                    return;
+                }
+            }
+        });
+    if let Err(error) = started {
+        tracing::warn!(%error, "watch for the permission");
+    }
+    watch
+}
+
+fn finish_rehearsal(rehearsal: Option<Child>) {
+    if let Some(mut rehearsal) = rehearsal
+        && let Err(error) = rehearsal.wait()
+    {
+        tracing::warn!(%error, "wait for the first picture");
+    }
+}
+
 pub(super) fn guide(marker: MainThreadMarker) -> ExitCode {
     let name = ControlName::on(SystemVersion::current());
-    let mut asked = None;
+    ask_for_everything(fresh_grants().unwrap_or_else(Grants::now), name);
+    let mut rehearsal = None;
     loop {
         in_front(marker);
-        let step = next_step(fresh_grants().unwrap_or_else(Grants::now), name);
+        let grants = fresh_grants().unwrap_or_else(Grants::now);
+        if grants.screen_recording == Grant::Given && rehearsal.is_none() {
+            rehearsal = rehearse();
+        }
+        let step = next_step(grants, name);
         let page = page(step);
         let alert = NSAlert::new(marker);
         alert.setMessageText(&NSString::from_str(page.title));
@@ -153,17 +237,14 @@ pub(super) fn guide(marker: MainThreadMarker) -> ExitCode {
         let buttons: &[&str] = if step == Step::Finished {
             &["Done", "Open Settings", "Login Window…"]
         } else {
-            &[
-                "Open Settings",
-                "Check Again",
-                "Show App in Finder",
-                "Later",
-            ]
+            &["Open Settings", "Later", "Show App in Finder"]
         };
         for button in buttons {
             alert.addButtonWithTitle(&NSString::from_str(button));
         }
+        let watch = (step != Step::Finished).then(|| move_on_after(step, name));
         let chosen = run_beside_system_prompts(marker, &alert);
+        drop(watch);
         match step {
             Step::Finished => {
                 if chosen == NSAlertSecondButtonReturn {
@@ -171,19 +252,16 @@ pub(super) fn guide(marker: MainThreadMarker) -> ExitCode {
                 } else if chosen == NSAlertThirdButtonReturn {
                     explain_login_window(marker);
                 }
+                finish_rehearsal(rehearsal);
                 return ExitCode::SUCCESS;
             }
             Step::ScreenRecording | Step::Control(_) => {
                 if chosen == NSAlertFirstButtonReturn {
-                    if asked != Some(step) {
-                        forget_unusable_grant(step);
-                        ask_macos(step);
-                        asked = Some(step);
-                    }
                     open_settings(&page.settings);
                 } else if chosen == NSAlertThirdButtonReturn {
                     show_app();
-                } else if chosen != NSAlertSecondButtonReturn {
+                } else if chosen != MOVED_ON {
+                    finish_rehearsal(rehearsal);
                     return ExitCode::from(1);
                 }
             }

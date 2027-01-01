@@ -72,6 +72,9 @@ impl RunAe for UnenrolledAe {
             ["account", .., "status", "--json"] => {
                 Ok(r#"{"enrolled":false,"status":"none"}"#.to_owned())
             }
+            ["desktop", "status", "--json"] => {
+                Ok(r#"{"state":"not_installed","version":null,"forge_version":"0.0.7","needs_update":false,"can_install":true,"access":null,"starts_before_sign_in":null}"#.to_owned())
+            }
             _ => Err(AeError::Failed {
                 command: args.join(" "),
                 detail: "the signed-in fixture has no `ae`".to_owned(),

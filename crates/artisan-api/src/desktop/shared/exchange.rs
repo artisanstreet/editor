@@ -87,6 +87,12 @@ pub enum Watch {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Start {
+    Continue,
+    Afresh,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Command {
     Input(Vec<Event>),
@@ -107,6 +113,12 @@ pub enum Request {
         session: SessionToken,
         sequence: u64,
         commands: Vec<Command>,
+        watch: Watch,
+    },
+    Look {
+        session: SessionToken,
+        turn: u64,
+        start: Start,
         watch: Watch,
     },
     Close {

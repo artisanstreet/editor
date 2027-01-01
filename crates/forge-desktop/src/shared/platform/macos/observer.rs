@@ -36,7 +36,7 @@ const POINTER: Duration = Duration::from_millis(8);
 const SURVEY: Duration = Duration::from_millis(250);
 const RECHECK: Duration = Duration::from_secs(3);
 const AGENT_MARK: i64 = i64::from_be_bytes(*b"CUA_AGNT");
-const REASON: &str = "Artisan Remote Desktop is showing this screen";
+const REASON: &str = "Remote Desktops for Artisan Editor is showing this screen";
 
 #[derive(Debug, thiserror::Error)]
 enum WatchError {

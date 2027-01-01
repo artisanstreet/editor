@@ -1,4 +1,6 @@
 pub(crate) mod elevation;
+#[cfg(target_os = "macos")]
+mod permissions;
 mod startup;
 pub(crate) mod task;
 #[cfg(target_os = "linux")]
@@ -6,6 +8,7 @@ mod traces;
 
 use crate::paths::{self, LocateError};
 use crate::ui;
+use artisan_api::desktop::computer::{Admission, Allowed, EXTENSION, Report, State};
 use artisan_paths::App;
 use desktop_service::{
     broker::{LoadSettingsError, Settings},
@@ -19,7 +22,7 @@ use std::process::Command;
 use task::{BeforeSignIn, Finished, Firewall, Install, Program, Task};
 
 pub(crate) const ARCHIVE: &str = "desktop.tar";
-const INSTALL_REASON: &str = "Artisan needs administrator rights once to set up remote desktop: it installs the service that shows the lock, sign-in and administrator screens, and lets Forge start before you sign in.";
+const INSTALL_REASON: &str = "Remote Desktops for Artisan Editor needs administrator rights once: it installs the service that shows the lock, sign-in and administrator screens, and lets Forge start before you sign in.";
 const REMOVE_REASON: &str =
     "Artisan needs administrator rights once to remove the remote desktop service.";
 const ACCESS_REASON: &str = "Artisan needs administrator rights to change who may connect to this computer when nobody is there to approve.";
@@ -38,6 +41,15 @@ impl From<AccessArg> for Access {
     fn from(access: AccessArg) -> Self {
         match access {
             AccessArg::Ask => Self::AskSomeone,
+            AccessArg::Unattended => Self::Unattended,
+        }
+    }
+}
+
+impl From<AccessArg> for Admission {
+    fn from(access: AccessArg) -> Self {
+        match access {
+            AccessArg::Ask => Self::Ask,
             AccessArg::Unattended => Self::Unattended,
         }
     }
@@ -73,6 +85,8 @@ pub(crate) enum DesktopCommand {
         #[arg(value_enum)]
         access: AccessArg,
     },
+    #[command(about = "Ask macOS for every permission remote desktop still needs")]
+    Permissions,
     #[command(about = "Remove remote desktop's service and everything it installed")]
     Remove,
 }
@@ -97,6 +111,9 @@ pub(crate) enum DesktopError {
     Installed(#[from] crate::install::InstalledError),
     #[error("check the remote desktop service")]
     Status(#[source] ServiceError),
+    #[cfg(target_os = "macos")]
+    #[error("ask macOS for the missing permissions")]
+    Permissions(#[from] permissions::AskError),
     #[error("find the account that runs Forge")]
     Account(#[source] PlatformError),
     #[error("read {}", path.display())]
@@ -117,26 +134,6 @@ pub(crate) enum DesktopError {
     Forget(#[source] crate::sys::RemoveError),
     #[error("remember that Artisan keeps this account's services running")]
     Linger(#[source] Box<crate::service::LingerError>),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum State {
-    OnWindows,
-    NotInstalled,
-    Stopped,
-    Running,
-}
-
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Report {
-    state: State,
-    version: Option<String>,
-    forge_version: Option<String>,
-    needs_update: bool,
-    can_install: bool,
-    access: Option<AccessArg>,
-    starts_before_sign_in: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -180,6 +177,16 @@ fn archive() -> Result<PathBuf, LocateError> {
     Ok(paths::dir(App::Forge)?.join(ARCHIVE))
 }
 
+#[cfg(target_os = "macos")]
+fn allowed() -> Allowed {
+    permissions::allowed()
+}
+
+#[cfg(not(target_os = "macos"))]
+const fn allowed() -> Allowed {
+    Allowed::Fully
+}
+
 fn needs_update(service: Option<&str>, forge: Option<&str>) -> bool {
     matches!((service, forge), (Some(service), Some(forge)) if service != forge)
 }
@@ -208,7 +215,9 @@ fn report(
     };
     let needs_update = needs_update(version.as_deref(), forge_version.as_deref());
     let can_install = carried && forge_version.is_some();
-    let access = access.filter(|_| state != State::NotInstalled);
+    let access = access
+        .filter(|_| state != State::NotInstalled)
+        .map(Admission::from);
     Report {
         state,
         version,
@@ -217,6 +226,7 @@ fn report(
         can_install,
         access,
         starts_before_sign_in,
+        allowed: Allowed::Fully,
     }
 }
 
@@ -230,56 +240,70 @@ pub(crate) fn current() -> Result<Report, DesktopError> {
             can_install: false,
             access: None,
             starts_before_sign_in: None,
+            allowed: Allowed::Fully,
         });
     }
-    Ok(report(
+    let report = report(
         status()?,
         forge_version()?,
         archive()?.is_file(),
         access(),
         startup::registered(),
-    ))
+    );
+    Ok(Report {
+        allowed: if report.state == State::Running {
+            allowed()
+        } else {
+            Allowed::Fully
+        },
+        ..report
+    })
 }
 
-impl Report {
-    pub(crate) fn lines(&self) -> Vec<String> {
-        let version = self.version.as_deref().unwrap_or("unknown version");
-        let mut lines = vec![match self.state {
+pub(crate) fn lines(report: &Report) -> Vec<String> {
+    let version = report.version.as_deref().unwrap_or("unknown version");
+    let mut lines = vec![match report.state {
             State::OnWindows => {
                 "Forge runs inside WSL here, which has no desktop of its own. Install Artisan on Windows and set up remote desktop there.".to_owned()
             }
-            State::NotInstalled if self.can_install => {
+            State::NotInstalled if report.can_install => {
                 "Remote desktop isn't set up here. Set it up with `ae desktop install`.".to_owned()
             }
             State::NotInstalled => "Remote desktop isn't set up here.".to_owned(),
             State::Stopped => format!(
                 "Remote desktop {version} is installed but its service is stopped. Repair it with `ae desktop repair`."
             ),
-            State::Running => format!("Remote desktop {version} is ready."),
+            State::Running => match report.allowed {
+                Allowed::Fully => format!("Remote desktop {version} is ready."),
+                Allowed::OnlyToShow => format!(
+                    "Remote desktop {version} can show this Mac but not control it yet. Run `ae desktop permissions` at this Mac and follow the steps it opens."
+                ),
+                Allowed::NotToShow => format!(
+                    "Remote desktop {version} may not show this Mac's screen yet. Run `ae desktop permissions` at this Mac and follow the steps it opens."
+                ),
+            },
         }];
-        if self.needs_update {
-            lines.push(
-                "It doesn't match the installed Forge. Update it with `ae desktop update`."
-                    .to_owned(),
-            );
-        }
-        lines.extend(self.access.map(|access| {
-            match access {
-                AccessArg::Ask => "Someone at this computer must approve each viewer.",
-                AccessArg::Unattended => "Your own computers may connect when nobody is here.",
-            }
-            .to_owned()
-        }));
-        lines.extend(self.starts_before_sign_in.map(|starts| {
-            if starts {
-                "Forge starts before you sign in."
-            } else {
-                "Forge starts when you sign in."
-            }
-            .to_owned()
-        }));
-        lines
+    if report.needs_update {
+        lines.push(
+            "It doesn't match the installed Forge. Update it with `ae desktop update`.".to_owned(),
+        );
     }
+    lines.extend(report.access.map(|access| {
+        match access {
+            Admission::Ask => "Someone at this computer must approve each viewer.",
+            Admission::Unattended => "Your own computers may connect when nobody is here.",
+        }
+        .to_owned()
+    }));
+    lines.extend(report.starts_before_sign_in.map(|starts| {
+        if starts {
+            "Forge starts before you sign in."
+        } else {
+            "Forge starts when you sign in."
+        }
+        .to_owned()
+    }));
+    lines
 }
 
 fn show(json: bool) -> Result<(), DesktopError> {
@@ -287,7 +311,7 @@ fn show(json: bool) -> Result<(), DesktopError> {
     if json {
         crate::report::write(&report);
     } else {
-        for line in report.lines() {
+        for line in lines(&report) {
             ui::print(line);
         }
     }
@@ -338,7 +362,12 @@ pub(crate) fn install(access: Option<AccessArg>) -> Result<(), DesktopError> {
         )),
     }
     crate::sys::write(&record()?, &format!("{version}\n")).map_err(DesktopError::Remember)?;
-    ui::success(format!("Remote desktop {version} is ready."));
+    match allowed() {
+        Allowed::Fully => ui::success(format!("{EXTENSION} {version} is ready.")),
+        Allowed::OnlyToShow | Allowed::NotToShow => ui::warning(format!(
+            "Remote desktop {version} is installed, but macOS doesn't fully allow it yet. Follow the steps in the window that opened on this Mac before you leave it."
+        )),
+    }
     Ok(())
 }
 
@@ -355,6 +384,25 @@ fn change_access(access: AccessArg) -> Result<(), DesktopError> {
         AccessArg::Ask => "Someone at this computer must now approve each viewer.",
         AccessArg::Unattended => "Your own computers may now connect when nobody is here.",
     });
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn ask_for_permissions() -> Result<(), DesktopError> {
+    if status()? == ServiceStatus::Missing {
+        return Err(DesktopError::NotInstalled);
+    }
+    permissions::guide()?;
+    ui::success("macOS asks for the missing permissions on this Mac now.");
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn ask_for_permissions() -> Result<(), DesktopError> {
+    if status()? == ServiceStatus::Missing {
+        return Err(DesktopError::NotInstalled);
+    }
+    ui::info("Remote desktop needs no further permissions on this computer.");
     Ok(())
 }
 
@@ -406,6 +454,7 @@ pub(crate) fn run(
         }
         DesktopCommand::Install { access } => install(*access)?,
         DesktopCommand::Access { access } => change_access(*access)?,
+        DesktopCommand::Permissions => ask_for_permissions()?,
         DesktopCommand::Remove => {
             if !remove()? {
                 ui::info("Remote desktop isn't set up here.");

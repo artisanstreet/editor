@@ -3,6 +3,8 @@ use artisan_account::endpoint::Endpoint;
 use artisan_account::network::{CoreSessionClient, MachineEntry, SessionToken};
 use artisan_account::relay_client::{Carrier, Fleet, RelayClient, TicketIssuer};
 use std::sync::{Arc, Mutex};
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Duration;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::core::runtime::{AbortOnDropHandle, runtime};
@@ -10,8 +12,22 @@ use crate::core::runtime::{AbortOnDropHandle, runtime};
 #[derive(Debug)]
 pub(super) struct Routes {
     #[cfg(not(target_arch = "wasm32"))]
-    endpoints: Option<Arc<[Endpoint]>>,
+    endpoints: Mutex<Option<Arc<[Endpoint]>>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    losses: std::sync::atomic::AtomicU32,
     path: Mutex<Path>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+const FIRST_RETURN: Duration = Duration::from_secs(15);
+#[cfg(not(target_arch = "wasm32"))]
+const SLOWEST_RETURN: Duration = Duration::from_mins(16);
+
+#[cfg(not(target_arch = "wasm32"))]
+fn return_after(losses: u32) -> Duration {
+    FIRST_RETURN
+        .saturating_mul(2_u32.saturating_pow(losses))
+        .min(SLOWEST_RETURN)
 }
 
 #[derive(Debug)]
@@ -47,7 +63,9 @@ impl Routes {
         drop(endpoints);
         Self {
             #[cfg(not(target_arch = "wasm32"))]
-            endpoints,
+            endpoints: Mutex::new(endpoints),
+            #[cfg(not(target_arch = "wasm32"))]
+            losses: std::sync::atomic::AtomicU32::new(0),
             path: Mutex::new(Path::Hosted(client)),
         }
     }
@@ -85,8 +103,26 @@ impl Routes {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn prefer_direct(self: &Arc<Self>, retry: Arc<tokio::sync::Notify>) {
-        let Some(endpoints) = self.endpoints.clone() else {
+    fn known(&self) -> std::sync::MutexGuard<'_, Option<Arc<[Endpoint]>>> {
+        self.endpoints
+            .lock()
+            .expect("invariant: learning endpoints never panics")
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn learn(&self, endpoints: &[Endpoint]) -> bool {
+        let mut known = self.known();
+        let news = known.as_deref().is_some_and(|known| known != endpoints);
+        if news {
+            *known = Some(endpoints.into());
+            self.losses.store(0, std::sync::atomic::Ordering::Relaxed);
+        }
+        news
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn prefer_direct(self: &Arc<Self>, retry: Arc<tokio::sync::Notify>, after: Duration) {
+        let Some(endpoints) = self.known().clone() else {
             return;
         };
         let mut path = self.path();
@@ -97,6 +133,7 @@ impl Routes {
         let attempt = Arc::new(());
         let id = Arc::clone(&attempt);
         let task = runtime().spawn(async move {
+            tokio::time::sleep(after).await;
             let direct = connect_direct(&source, &endpoints).await;
             if let Some(routes) = routes.upgrade() {
                 let mut path = routes.path();
@@ -144,7 +181,6 @@ impl Routes {
 async fn connect_direct(source: &RelayClient, endpoints: &[Endpoint]) -> Option<RelayClient> {
     use artisan_account::connector::{self, Unreached};
     use artisan_account::relay_client::InitialTicket;
-    use std::time::Duration;
     if !endpoints.is_empty() {
         let attempts = connector::ladder(endpoints, None);
         let race = connector::race(attempts, |carrier| {
@@ -213,6 +249,7 @@ impl ForgeClient {
             http: reqwest::Client::new(),
             transport: Transport::Relay(Arc::new(routes)),
             initial_state: Arc::new(Mutex::new(InitialState::Empty)),
+            lane: None,
         })
     }
 
@@ -229,7 +266,7 @@ impl ForgeClient {
             routes.resume();
             #[cfg(not(target_arch = "wasm32"))]
             if active {
-                routes.prefer_direct(retry);
+                routes.prefer_direct(retry, Duration::ZERO);
             } else {
                 routes.use_hosted(None);
             }
@@ -239,15 +276,46 @@ impl ForgeClient {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn fallback(&self, failed: Option<&Arc<RelayClient>>) -> bool {
-        failed.is_some()
-            && self
-                .routes()
-                .is_some_and(|routes| routes.use_hosted(failed))
+    pub(crate) fn reachable_at(
+        &self,
+        endpoints: &[Endpoint],
+        active: bool,
+        retry: Arc<tokio::sync::Notify>,
+    ) {
+        if let Some(routes) = self.routes()
+            && routes.learn(endpoints)
+            && active
+        {
+            routes.use_hosted(None);
+            routes.prefer_direct(retry, Duration::ZERO);
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn fallback(
+        &self,
+        failed: Option<&Arc<RelayClient>>,
+        retry: &Arc<tokio::sync::Notify>,
+    ) -> bool {
+        let Some(routes) = self.routes() else {
+            return false;
+        };
+        let lost = failed.is_some() && routes.use_hosted(failed);
+        if lost {
+            let losses = routes
+                .losses
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            routes.prefer_direct(Arc::clone(retry), return_after(losses));
+        }
+        lost
     }
 
     #[cfg(target_arch = "wasm32")]
-    pub(crate) const fn fallback(&self, _failed: Option<&Arc<RelayClient>>) -> bool {
+    pub(crate) const fn fallback(
+        &self,
+        _failed: Option<&Arc<RelayClient>>,
+        _retry: &Arc<tokio::sync::Notify>,
+    ) -> bool {
         false
     }
 }

@@ -254,8 +254,8 @@ fn a_program_is_taken_only_from_its_own_place() {
             Application::Computer,
             System::Macos,
             [
-                "Artisan Remote Desktop.app/Contents/MacOS/artisan-computer",
-                "Artisan Remote Desktop.app/Contents/Resources/artisan-computer.icns",
+                "Remote Desktops for Artisan Editor.app/Contents/MacOS/artisan-computer",
+                "Remote Desktops for Artisan Editor.app/Contents/Resources/artisan-computer.icns",
             ],
         ),
         (

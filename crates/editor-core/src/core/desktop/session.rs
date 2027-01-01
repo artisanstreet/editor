@@ -1,4 +1,5 @@
 mod flight;
+mod looks;
 
 use super::{
     feed::{Clip, Ended, Link, News, ProtocolError, Publisher, Shape, Status},
@@ -7,7 +8,7 @@ use super::{
     painter::{self, Painter},
 };
 use crate::core::{
-    client::{CallError, CallFailure, ForgeClient, ResponseError},
+    client::{CallError, CallFailure, ForgeClient, Lane, ResponseError},
     runtime::{TimerInstant, defer, timeout_at},
 };
 use artisan_api::desktop::{
@@ -19,7 +20,8 @@ use artisan_api::desktop::{
     },
 };
 use flight::{Flights, Landing, Trouble};
-use std::time::Duration;
+use looks::{Look, Looks};
+use std::{sync::Arc, time::Duration};
 
 const ANSWER: Duration = Duration::from_secs(10);
 const RESUME: Duration = Duration::from_secs(60);
@@ -29,6 +31,15 @@ const RESTING: Duration = Duration::from_secs(1);
 const SETTLE_LEAST: Duration = Duration::from_millis(20);
 const TALK_INSTEAD: Duration = Duration::from_millis(10);
 const EXPIRED_AGAIN: Duration = Duration::from_secs(5);
+const LOOKS: usize = 4;
+const TALKS: usize = 4;
+const TALK_APART: Duration = Duration::from_millis(8);
+
+#[derive(Default)]
+struct Lanes {
+    input: [Arc<Lane>; TALKS],
+    looks: [Arc<Lane>; LOOKS],
+}
 
 enum Attended {
     Left,
@@ -47,6 +58,7 @@ enum Greeted {
 
 pub(super) async fn run(name: String, orders: Orders, publisher: Publisher) -> Result<(), Ended> {
     let painter = painter::start(publisher.clone()).await;
+    let lanes = Lanes::default();
     let mut resumed = false;
     while orders.open() {
         let opened = TimerInstant::now();
@@ -89,8 +101,14 @@ pub(super) async fn run(name: String, orders: Orders, publisher: Publisher) -> R
             orders: &orders,
             publisher: &publisher,
             painter: &painter,
+            lanes: &lanes,
         };
-        match visit.attend().await {
+        let attended = if greeting.version.streams_pictures() {
+            visit.stream().await
+        } else {
+            visit.attend().await
+        };
+        match attended {
             Ok(Attended::Left) => {
                 visit.leave().await;
                 return Ok(());
@@ -221,6 +239,7 @@ struct Visit<'a> {
     orders: &'a Orders,
     publisher: &'a Publisher,
     painter: &'a Painter,
+    lanes: &'a Lanes,
 }
 
 struct Packed {
@@ -390,6 +409,10 @@ impl Visit<'_> {
         lost: Landing,
     ) -> Result<Option<Landing>, Ended> {
         let (sequence, bytes) = flights.newest(lost);
+        self.resend(sequence, bytes).await
+    }
+
+    async fn resend(&mut self, sequence: u64, bytes: Vec<u8>) -> Result<Option<Landing>, Ended> {
         self.publisher.publish(News::Interrupted);
         self.resuming = true;
         self.shown = None;
@@ -463,47 +486,11 @@ impl Visit<'_> {
         update: Update,
         attached: Envelope<()>,
     ) -> Result<(), Ended> {
-        let Update {
-            stage,
-            displays,
-            roster,
-            cursor,
-            shape,
-            picture,
-            clipboard,
-            notices,
-            ..
-        } = update;
-        self.inside = true;
-        if self.latest.is_none_or(|latest| sequence > latest) {
+        let fresh = self.latest.is_none_or(|latest| sequence > latest);
+        if fresh {
             self.latest = Some(sequence);
-            if displays.is_some() {
-                self.displays.clone_from(&displays);
-            }
-            self.publisher.publish(News::Status(Box::new(Status {
-                stage,
-                roster,
-                cursor,
-                displays,
-            })));
         }
-        if let Some(shape) = shape {
-            self.shaped(&shape, &attached)?;
-        }
-        if !notices.is_empty() {
-            self.publisher.publish(News::Notices(notices));
-        }
-        if let Some(clipboard) = clipboard {
-            self.publisher.publish(News::Clipboard(match clipboard {
-                ClipboardContent::Text(text) => Clip::Text(text.into()),
-                ClipboardContent::Png(png) => {
-                    Clip::Png(attached.bytes(png).map_err(ProtocolError::from)?.to_vec())
-                }
-            }));
-        }
-        if std::mem::take(&mut self.resuming) {
-            self.orders.release();
-        }
+        let picture = self.heard(update, &attached, fresh)?;
         if watched {
             let wish = self.orders.wish();
             let resting = self.subject(wish).is_none();
@@ -519,6 +506,183 @@ impl Visit<'_> {
             self.painter.show(attached.map(|()| picture)).await;
         }
         Ok(())
+    }
+
+    fn heard(
+        &mut self,
+        update: Update,
+        attached: &Envelope<()>,
+        fresh: bool,
+    ) -> Result<Option<Picture>, Ended> {
+        let Update {
+            stage,
+            displays,
+            roster,
+            cursor,
+            shape,
+            picture,
+            clipboard,
+            notices,
+            ..
+        } = update;
+        self.inside = true;
+        if fresh {
+            if displays.is_some() {
+                self.displays.clone_from(&displays);
+            }
+            self.publisher.publish(News::Status(Box::new(Status {
+                stage,
+                roster,
+                cursor,
+                displays,
+            })));
+        }
+        if let Some(shape) = shape {
+            self.shaped(&shape, attached)?;
+        }
+        if !notices.is_empty() {
+            self.publisher.publish(News::Notices(notices));
+        }
+        if let Some(clipboard) = clipboard {
+            self.publisher.publish(News::Clipboard(match clipboard {
+                ClipboardContent::Text(text) => Clip::Text(text.into()),
+                ClipboardContent::Png(png) => {
+                    Clip::Png(attached.bytes(png).map_err(ProtocolError::from)?.to_vec())
+                }
+            }));
+        }
+        if std::mem::take(&mut self.resuming) {
+            self.orders.release();
+        }
+        Ok(picture)
+    }
+
+    fn looks_ahead(&self, frame: Duration) -> usize {
+        let frames = self.round_trip.as_micros().div_ceil(frame.as_micros());
+        usize::try_from(frames).map_or(LOOKS, |frames| (frames + 1).clamp(2, LOOKS))
+    }
+
+    fn look(&self, looks: &mut Looks, display: DisplayId, wish: Wish) -> Result<(), Ended> {
+        let (turn, start) = looks.turn();
+        let bytes = Envelope::new(Request::Look {
+            session: self.session.clone(),
+            turn,
+            start,
+            watch: Watch::Display {
+                display,
+                quality: wish.quality,
+                mbps: wish.mbps,
+                codecs: self.painter.codecs(),
+                shown: None,
+            },
+        })
+        .encode()
+        .map_err(ProtocolError::from)?;
+        let lane = usize::try_from(turn % LOOKS as u64)
+            .expect("invariant: a remainder of a small number fits usize");
+        looks.depart(self.orders.client().through(&self.lanes.looks[lane]), bytes);
+        Ok(())
+    }
+
+    fn talk(&mut self, talks: &mut Flights) -> Result<(), Ended> {
+        let (sequence, bytes) = self.exchange(Watch::Paused)?;
+        let lane = usize::try_from(sequence % TALKS as u64)
+            .expect("invariant: a remainder of a small number fits usize");
+        talks.talk(
+            self.orders.client().through(&self.lanes.input[lane]),
+            sequence,
+            bytes,
+        );
+        Ok(())
+    }
+
+    async fn stream(&mut self) -> Result<Attended, Ended> {
+        let painter = self.painter;
+        let mut talks = Flights::default();
+        let mut looks = Looks::new();
+        let mut newest = None;
+        let mut next_talk = TimerInstant::now();
+        while self.orders.open() {
+            let now = TimerInstant::now();
+            let wish = self.orders.wish();
+            let frame = Duration::from_secs(1) / frames_per_second(wish.quality);
+            let subject = self.subject(wish).filter(|_| self.inside);
+            if painter.repaint_needed() || (subject.is_none() && looks.ahead() > 0) {
+                looks.restart();
+            }
+            let room = looks.ahead() < self.looks_ahead(frame);
+            if let Some(display) = subject.filter(|_| room && now >= self.due) {
+                self.look(&mut looks, display, wish)?;
+                self.due = now + frame;
+                continue;
+            }
+            let resting = subject.is_none();
+            let calling = !self.inside || self.orders.waiting() || (resting && now >= self.due);
+            let listening = talks.count() < if self.inside { TALKS } else { 1 };
+            if calling && listening && now >= next_talk {
+                self.talk(&mut talks)?;
+                next_talk = now + TALK_APART;
+                if resting {
+                    self.due = now + RESTING;
+                }
+                continue;
+            }
+            let wake = [
+                (calling && listening).then_some(next_talk),
+                ((resting || room) && self.due > now).then_some(self.due),
+            ]
+            .into_iter()
+            .flatten()
+            .min()
+            .unwrap_or(now + ANSWER);
+            tokio::select! {
+                landing = talks.land(), if !talks.is_empty() => {
+                    if matches!(landing.answer, Err(Trouble::Unreachable(_) | Trouble::Silent)) {
+                        looks.restart();
+                        for (sequence, bytes) in talks.unanswered(landing) {
+                            match self.resend(sequence, bytes).await? {
+                                Some(landing) => self.landed(landing).await?,
+                                None => return Ok(Attended::Lost),
+                            }
+                        }
+                    } else {
+                        self.landed(landing).await?;
+                    }
+                    if resting && self.subject(self.orders.wish()).is_some() {
+                        self.due = TimerInstant::now();
+                    }
+                }
+                Look { turn, answer } = looks.land(), if looks.flying() => match answer {
+                    Err(Trouble::Unreachable(_) | Trouble::Silent) => {
+                        looks.restart();
+                        if !talks.talking() {
+                            self.talk(&mut talks)?;
+                        }
+                        self.due = TimerInstant::now() + RETRY_FIRST;
+                    }
+                    answer => {
+                        let (reply, attached) = answer?.split();
+                        let Reply::Update(update) = reply else {
+                            return Err(unexpected("a look", &reply));
+                        };
+                        let fresh = newest.is_none_or(|newest| turn > newest);
+                        if fresh {
+                            newest = Some(turn);
+                        }
+                        let picture = self.heard(*update, &attached, fresh)?;
+                        looks.keep(turn, picture.map(|picture| attached.map(|()| picture)));
+                    }
+                },
+                easel = painter.reserve(), if looks.deliverable() => easel.show(looks.deliver()),
+                () = self.orders.changed() => {
+                    if resting && self.subject(self.orders.wish()).is_some() {
+                        self.due = TimerInstant::now();
+                    }
+                }
+                () = defer(wake.saturating_duration_since(now)) => {}
+            }
+        }
+        Ok(Attended::Left)
     }
 
     fn shaped(&self, shape: &CursorShape, attached: &Envelope<()>) -> Result<(), Ended> {

@@ -104,6 +104,10 @@ pub trait Capture: Send + 'static {
         &mut self,
         display: DisplayId,
     ) -> impl Future<Output = Result<Image, CaptureFailure>> + Send;
+
+    fn arrivals(&self, _display: DisplayId) -> Option<watch::Receiver<u64>> {
+        None
+    }
 }
 
 pub trait Input: Send + 'static {

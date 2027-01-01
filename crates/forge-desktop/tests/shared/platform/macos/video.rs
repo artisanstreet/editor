@@ -45,6 +45,26 @@ fn a_key_picture_can_be_decoded_alone_and_the_next_one_refers_to_it() {
 }
 
 #[test]
+fn a_whole_picture_is_sent_only_when_it_is_asked_for() {
+    let mut video = MacVideo::default();
+    let whole = (0..300_u32)
+        .filter(|index| {
+            let shade = u8::try_from(index % 200).unwrap();
+            let stream = video
+                .encode(
+                    VideoCodec::H264,
+                    &picture(320, 200, shade),
+                    *index == 0,
+                    None,
+                )
+                .unwrap();
+            units(&stream).contains(&5)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(whole, [0], "unasked whole pictures make the video stutter");
+}
+
+#[test]
 fn a_large_display_and_a_new_size_can_be_encoded() {
     let mut video = MacVideo::default();
     for (width, height) in [(3840, 2160), (5120, 2880), (6016, 3384)] {

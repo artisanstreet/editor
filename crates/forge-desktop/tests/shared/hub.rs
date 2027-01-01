@@ -266,6 +266,62 @@ async fn a_repeated_request_resends_the_picture_without_repeating_its_input() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn input_that_overtakes_earlier_input_waits_for_it() {
+    let setting = start(Access::Unattended, None, false);
+    let device = DeviceId::new();
+    let session = open(&setting.hub, &device).await;
+    let letter = |usage| {
+        Command::Input(vec![Event::Key {
+            key: PhysicalKey::try_from(usage).expect("a letter key"),
+            change: KeyChange::Down,
+            modifiers: Modifiers::NONE,
+        }])
+    };
+    let (later, earlier) = tokio::join!(
+        ask(
+            &setting.hub,
+            &device,
+            exchange(&session, 1, vec![letter(5)])
+        ),
+        async {
+            sleep(Duration::from_millis(30)).await;
+            ask(
+                &setting.hub,
+                &device,
+                exchange(&session, 0, vec![letter(4)]),
+            )
+            .await
+        },
+    );
+    update(later);
+    update(earlier);
+    let typed: Vec<_> = setting
+        .seen
+        .lock()
+        .expect("test lock")
+        .actions
+        .iter()
+        .filter(|action| {
+            matches!(
+                action,
+                Action::Key {
+                    change: KeyChange::Down,
+                    ..
+                }
+            )
+        })
+        .cloned()
+        .collect();
+    assert_eq!(
+        typed,
+        [4, 5].map(|usage| Action::Key {
+            key: PhysicalKey::try_from(usage).expect("a letter key"),
+            change: KeyChange::Down,
+        })
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn another_device_cannot_use_a_viewers_session() {
     let setting = start(Access::Unattended, None, false);
     let owner = DeviceId::new();

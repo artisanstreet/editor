@@ -1,4 +1,4 @@
-use super::{AccessArg, DesktopChoice, Next, Person, Presence, State, next, report};
+use super::{AccessArg, DesktopChoice, Next, Person, Presence, State, lines, next, report};
 use desktop_service::platform::ServiceStatus;
 
 fn running(version: &str) -> ServiceStatus {
@@ -55,7 +55,7 @@ fn a_service_from_another_release_asks_to_be_updated() {
     );
     assert!(old.needs_update);
     assert!(
-        old.lines()
+        lines(&old)
             .iter()
             .any(|line| line.contains("ae desktop update"))
     );

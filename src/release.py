@@ -50,7 +50,7 @@ BUNDLE = "Artisan Editor.app"
 EXECUTABLE = "artisan-editor"
 IDENTIFIER = "com.artisanstreet.editor"
 ICON = "artisan-editor"
-DESKTOP_BUNDLE = "Artisan Remote Desktop.app"
+DESKTOP_BUNDLE = "Remote Desktops for Artisan Editor.app"
 DESKTOP_ARCHIVE = "desktop.tar"
 DESKTOP_IDENTIFIER = "st.artisan.desktop"
 DESKTOP_PROGRAMS = (
@@ -311,7 +311,7 @@ def info_plist(version):
 
 def desktop_plist(version):
     return plistlib.dumps({
-        **bundle_fields("Artisan Remote Desktop", DESKTOP_PROGRAMS[-1][0], DESKTOP_IDENTIFIER, version, "15.0"),
+        **bundle_fields("Remote Desktops for Artisan Editor", DESKTOP_PROGRAMS[-1][0], DESKTOP_IDENTIFIER, version, "15.0"),
         "LSUIElement": True,
         "NSPasteboardUsageDescription": "Artisan shares the clipboard with the people you let control this Mac.",
     })

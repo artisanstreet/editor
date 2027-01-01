@@ -66,6 +66,14 @@ impl Entry {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn desktop(&self, theme: &ArtisanTheme) -> Body {
+        Body::Step {
+            content: view::setup_computer(&self.controller, theme, &self.emit()),
+            proceed: self.primary(theme, "Continue", Action::Next),
+        }
+    }
+
     pub(super) fn personalize(&self, core: &Core, theme: &ArtisanTheme) -> Body {
         let send = self.emit();
         let field = EditorController::from_shared(Rc::clone(&self.setup.instructions), move |_| {

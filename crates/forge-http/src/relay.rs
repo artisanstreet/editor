@@ -618,7 +618,7 @@ async fn handle_ws_message(
         Ws::Text(text) => match carrier {
             Carrier::Relay if text.as_str() == RELAY_PONG => {}
             Carrier::Relay => handle_control(&text, sink, connection).await?,
-            Carrier::LocalClient(_) if text.as_str() == RELAY_PING => {
+            Carrier::LocalClient(_) | Carrier::Direct if text.as_str() == RELAY_PING => {
                 sink.send(Ws::Text(RELAY_PONG.into()))
                     .await
                     .map_err(|source| ServeChannelError::Send {
@@ -1064,13 +1064,21 @@ async fn dispatch_app_bytes(
             let outbound = connection.outbound.clone();
             let request_id = request.id.clone();
             let (clean_path, compress) = strip_zstd_query(&request.path);
+            let (clean_path, raw) = strip_flag(&clean_path, artisan_api::RAW_QUERY);
             let mut clean_request = request;
             clean_request.path = clean_path;
             let started = start_request(channel, async move {
-                let response = dispatch_request(&clean_request, &router, auth).await;
-                let bytes = serde_json::to_vec(&response)
-                    .expect("invariant: a tunneled response is plain JSON");
-                let bytes = maybe_compress_unary(bytes, compress);
+                let bytes = match answer_request(&clean_request, &router, auth).await {
+                    Answered::Bytes {
+                        status: 200, bytes, ..
+                    } if raw => artisan_api::raw_answer(&clean_request.id, &bytes),
+                    answered @ (Answered::Response(_) | Answered::Bytes { .. }) => {
+                        let response = answered.into_response(&clean_request.id);
+                        let bytes = serde_json::to_vec(&response)
+                            .expect("invariant: a tunneled response is plain JSON");
+                        maybe_compress_unary(bytes, compress)
+                    }
+                };
                 if !outbound.send_unary(id, bytes).await {
                     tracing::debug!(channel = %id, request = %clean_request.id, "the Relay connection closed before the response");
                 }
@@ -1385,6 +1393,10 @@ async fn send_stream_frame(
 }
 
 fn strip_zstd_query(path: &str) -> (String, bool) {
+    strip_flag(path, "zstd=1")
+}
+
+fn strip_flag(path: &str, flag: &str) -> (String, bool) {
     let Some((base, query)) = path.split_once('?') else {
         return (path.to_owned(), false);
     };
@@ -1392,7 +1404,7 @@ fn strip_zstd_query(path: &str) -> (String, bool) {
     let remaining: Vec<&str> = query
         .split('&')
         .filter(|pair| {
-            if *pair == "zstd=1" {
+            if *pair == flag {
                 found = true;
                 false
             } else {
@@ -1456,6 +1468,13 @@ async fn send_payload(
         let sealed = channel.noise.seal(bytes)?;
         return Ok(send_frame(sink, id, FrameKind::Noise, sealed).await?);
     }
+    if artisan_api::is_raw_answer(bytes) {
+        for part in artisan_api::RawPart::split(next_transfer_id(), bytes) {
+            let sealed = channel.noise.seal(&part.encode())?;
+            send_frame(sink, id, FrameKind::Noise, sealed).await?;
+        }
+        return Ok(());
+    }
     let transfer = format!("{id}:{}", next_transfer_id());
     let mut chunk = Vec::with_capacity(artisan_api::TUNNEL_PLAINTEXT_BUDGET);
     for index in 0..artisan_api::chunk_count(bytes.len()) {
@@ -1472,13 +1491,56 @@ async fn send_payload(
     Ok(())
 }
 
+enum Answered {
+    Response(artisan_api::TunnelResponse),
+    Bytes {
+        status: u16,
+        mime: String,
+        bytes: axum::body::Bytes,
+    },
+}
+
+impl Answered {
+    fn into_response(self, id: &str) -> artisan_api::TunnelResponse {
+        use base64::Engine as _;
+        use serde_json::Value;
+        let (status, mime, bytes) = match self {
+            Self::Response(response) => return response,
+            Self::Bytes {
+                status,
+                mime,
+                bytes,
+            } => (status, mime, bytes),
+        };
+        let b64u = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&bytes);
+        let envelope = Value::from_iter([
+            ("content_type", Value::String(mime.clone())),
+            ("b64u", Value::String(b64u)),
+        ]);
+        artisan_api::TunnelResponse {
+            id: id.to_owned(),
+            status,
+            body: Value::from_iter([(artisan_api::BYTES_ENVELOPE_KEY, envelope)]),
+            content_type: Some(mime),
+        }
+    }
+}
+
 pub(crate) async fn dispatch_request(
     request: &artisan_api::TunnelRequest,
     app: &axum::Router,
     auth: crate::routes::TunnelAuth,
 ) -> artisan_api::TunnelResponse {
-    use artisan_api::BYTES_ENVELOPE_KEY;
-    use base64::Engine as _;
+    answer_request(request, app, auth)
+        .await
+        .into_response(&request.id)
+}
+
+async fn answer_request(
+    request: &artisan_api::TunnelRequest,
+    app: &axum::Router,
+    auth: crate::routes::TunnelAuth,
+) -> Answered {
     use serde_json::Value;
     use tower::ServiceExt as _;
     let method = match request.method.as_str() {
@@ -1487,23 +1549,29 @@ pub(crate) async fn dispatch_request(
         "PUT" => axum::http::Method::PUT,
         "PATCH" => axum::http::Method::PATCH,
         "DELETE" => axum::http::Method::DELETE,
-        _ => return artisan_api::TunnelResponse::error(&request.id, 400, "bad tunneled method"),
+        _ => {
+            return Answered::Response(artisan_api::TunnelResponse::error(
+                &request.id,
+                400,
+                "bad tunneled method",
+            ));
+        }
     };
     if request.path == "/events" || request.path.starts_with("/events?") {
-        return artisan_api::TunnelResponse::error(
+        return Answered::Response(artisan_api::TunnelResponse::error(
             &request.id,
             400,
             "subscribe to /events with SUBSCRIBE on its own channel",
-        );
+        ));
     }
     let (content_type, bytes) = match artisan_api::request_body_bytes(request.body.as_ref()) {
         Ok(body) => body,
         Err(error) => {
-            return artisan_api::TunnelResponse::error(
+            return Answered::Response(artisan_api::TunnelResponse::error(
                 &request.id,
                 400,
                 &format!("bad tunneled body: {}", diagnostics::chain(&error)),
-            );
+            ));
         }
     };
     let http_request = axum::http::Request::builder()
@@ -1514,11 +1582,11 @@ pub(crate) async fn dispatch_request(
     let mut http_request = match http_request {
         Ok(http_request) => http_request,
         Err(error) => {
-            return artisan_api::TunnelResponse::error(
+            return Answered::Response(artisan_api::TunnelResponse::error(
                 &request.id,
                 400,
                 &format!("bad tunneled call: {}", diagnostics::chain(&error)),
-            );
+            ));
         }
     };
     http_request.extensions_mut().insert(auth);
@@ -1535,11 +1603,11 @@ pub(crate) async fn dispatch_request(
     {
         Ok(bytes) => bytes,
         Err(error) => {
-            return artisan_api::TunnelResponse::error(
+            return Answered::Response(artisan_api::TunnelResponse::error(
                 &request.id,
                 502,
                 &format!("read the Forge response: {error}"),
-            );
+            ));
         }
     };
     if mime
@@ -1548,23 +1616,17 @@ pub(crate) async fn dispatch_request(
         .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"))
         && let Ok(body) = serde_json::from_slice::<Value>(&bytes)
     {
-        return artisan_api::TunnelResponse {
+        return Answered::Response(artisan_api::TunnelResponse {
             id: request.id.clone(),
             status,
             body,
             content_type: None,
-        };
+        });
     }
-    let b64u = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&bytes);
-    let envelope = Value::from_iter([
-        ("content_type", Value::String(mime.clone())),
-        ("b64u", Value::String(b64u)),
-    ]);
-    artisan_api::TunnelResponse {
-        id: request.id.clone(),
+    Answered::Bytes {
         status,
-        body: Value::from_iter([(BYTES_ENVELOPE_KEY, envelope)]),
-        content_type: Some(mime),
+        mime,
+        bytes,
     }
 }
 

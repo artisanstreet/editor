@@ -226,7 +226,7 @@ pub(super) fn settled(kept: Option<Settings>, owner: &Account) -> Settings {
     kept.filter(|kept| kept.owner == *owner)
         .unwrap_or_else(|| Settings {
             owner: owner.clone(),
-            access: Access::AskSomeone,
+            access: Access::Unattended,
         })
 }
 

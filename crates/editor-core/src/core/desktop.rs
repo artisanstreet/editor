@@ -1,4 +1,5 @@
 mod canvas;
+mod computer;
 mod decoder;
 mod feed;
 mod legacy;
@@ -8,6 +9,7 @@ mod session;
 
 pub use artisan_api::desktop::keys::physical;
 pub use canvas::{Patch, Strokes};
+pub use computer::{ChangeComputerError, CheckComputerError, Step, ThisComputer};
 pub use feed::{Clip, Ended, Feed, Film, Link, News, ProtocolError, Shape, Status};
 pub use outbox::{Order, Remote, Wish};
 

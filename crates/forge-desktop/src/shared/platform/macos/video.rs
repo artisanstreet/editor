@@ -18,9 +18,9 @@ use objc2_video_toolbox::{
     VTCompressionSession, VTEncodeInfoFlags, VTSessionSetProperty,
     kVTCompressionPropertyKey_AllowFrameReordering, kVTCompressionPropertyKey_AverageBitRate,
     kVTCompressionPropertyKey_DataRateLimits, kVTCompressionPropertyKey_ExpectedFrameRate,
-    kVTCompressionPropertyKey_MaxFrameDelayCount, kVTCompressionPropertyKey_ProfileLevel,
-    kVTCompressionPropertyKey_RealTime, kVTEncodeFrameOptionKey_ForceKeyFrame,
-    kVTProfileLevel_H264_High_AutoLevel,
+    kVTCompressionPropertyKey_MaxFrameDelayCount, kVTCompressionPropertyKey_MaxKeyFrameInterval,
+    kVTCompressionPropertyKey_ProfileLevel, kVTCompressionPropertyKey_RealTime,
+    kVTEncodeFrameOptionKey_ForceKeyFrame, kVTProfileLevel_H264_High_AutoLevel,
 };
 use std::{
     ptr::NonNull,
@@ -170,6 +170,11 @@ impl Encoding {
         } {
             encoding.set("set up the video encoder", key, value)?;
         }
+        encoding.set(
+            "send whole pictures only when asked",
+            unsafe { kVTCompressionPropertyKey_MaxKeyFrameInterval },
+            &CFNumber::new_i32(i32::MAX),
+        )?;
         encoding.set(
             "set the video frame rate",
             unsafe { kVTCompressionPropertyKey_ExpectedFrameRate },
