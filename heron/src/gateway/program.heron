@@ -1,0 +1,121 @@
+gives Launching, Launch ⊎, Program ⊎, Awaiting, backend_begun, successor_begun, awaited_json,
+    asked_to_end
+
+use std/format/json (Json)
+use std/system/clock (steady_time)
+use std/system/file (OpenFile)
+use std/system/process (
+    Child, Command, Ended, Stream, command, process_ended, signal_process, start_process)
+use gateway/record (read_json)
+use service/logging (Destination)
+use trouble (reason, warned)
+
+ports Launching = start_process, process_ended
+
+ports Awaiting = read, sleep, steady_time
+
+Launch = Launch {data : Text, log : Destination, variables : List (Text × Text), public : Text}
+
+Program = Program {child : Child, over : Running Text}
+
+ready_within_ms = 120000
+
+look_every_ms = 25
+
+terminate = 15
+
+logging_to : Destination → List Text
+  Terminal   ↦ []
+  File path  ↦ ["--log", path]
+
+without : List (Text × Text) × List Text → List (Text × Text)
+  variables, []             ↦ variables
+  variables, name ∷ others  ↦ without (keep variables (key, _ ↦ key ≠ name)) others
+
+begun : Command × Text → Task Program ✗ Text needs Launching
+  wanted, what ⇒
+    child ← wanted @ start_process ▷ (✗ why ✗ "start the " ⧺ what ⧺ ": " ⧺ reason why)
+    over  ← start (ending_of child)
+    ! Program child over
+
+ending_of : Child → Task Text needs process_ended
+  child ⇒ ⇒ child
+      @ process_ended
+      ▷ (
+          Exited code ↦ "it exited with code " ⧺ decimal code;
+          Killed by   ↦ "signal " ⧺ decimal by ⧺ " ended it";
+          ✗ why       ↦ "its end went unseen: " ⧺ reason why)
+
+backend_begun : Launch × Text × Text → Task Program ✗ Text needs Launching
+  launch, binary, ready ⇒ ⇒ begun
+      ((command
+          ([binary] ⧺ logging_to launch.log
+              ⧺ [
+                  "--data", launch.data, "--listen", "127.0.0.1:0", "--public", launch.public,
+                  "--backend", "--ready-file", ready]))
+          {
+              environment = Some (without launch.variables ["LD_LIBRARY_PATH", "NOTIFY_SOCKET"]),
+              input = Nowhere,
+              output = Nowhere,
+              outlives = True})
+      ("backend " ⧺ binary)
+
+successor_begun : Launch × Text × Text × Listener × OpenFile → Task Program ✗ Text needs Launching
+  launch, binary, handoff, listener, lock ⇒ ⇒ begun
+      ((command ([binary] ⧺ logging_to launch.log ⧺ ["--data", launch.data, "--handoff", handoff]))
+          {
+              environment = Some (without launch.variables ["LD_LIBRARY_PATH"]),
+              input = HandedListener listener,
+              output = HandedFile lock,
+              outlives = True})
+      ("gateway " ⧺ binary)
+
+awaited_json : Program × Text → Task Json ✗ Text needs Awaiting
+  program, path ⇒
+    at ← () @ steady_time
+    ⇒ awaited_until program path (at / 1000000 + ready_within_ms)
+
+awaited_until : Program × Text × ℤ → Task Json ✗ Text needs Awaiting
+  trust finishes
+  program, path, due  ⇒
+    is_over ← ended_within program.over 0
+    ended   ← is_over ▷ (True ↦ last_words program; False ↦ answer None)
+    _       = ended ▷ (
+        Some how ✗ "the new process " ⧺ decimal program.child.number
+            ⧺ " ended before it was ready: " ⧺ how;
+        None     ↦ ())
+    found   ← read_json path
+    at      ← () @ steady_time
+    ⇒ found ▷ (
+        Some value ↦ ready value;
+        None       ↦ at / 1000000 ≥ due ▷ (
+            True  ↦ too_late program;
+            False ↦ looked_again program path due))
+
+last_words : Program → Task (Maybe Text)
+  program ⇒
+    how ← wait program.over ▷ (✗ Fault why ↦ why)
+    ! Some how
+
+ready : Json → Task Json ✗ Text
+  value ⇒ ! value
+
+too_late : Program → Task Json ✗ Text
+  program ⇒ ✗ "the new process " ⧺ decimal program.child.number
+      ⧺ " was not ready in time; the current Forge remains active"
+
+looked_again : Program × Text × ℤ → Task Json ✗ Text needs Awaiting
+  trust finishes
+  program, path, due  ⇒
+    ← look_every_ms @ sleep
+    ⇒ awaited_until program path due
+
+asked_to_end : Program → Task 𝟙 needs signal_process, warned
+  program ⇒
+    is_over ← ended_within program.over 0
+    ⇒ is_over ▷ (True ↦ answer (); False ↦ signalled program.child)
+
+signalled : Child → Task 𝟙 needs signal_process, warned
+  child ⇒ ⇒ (child, terminate)
+      @ signal_process
+      ▷ (✗ why ⇒ "stop the process " ⧺ decimal child.number ⧺ ": " ⧺ reason why @ warned)

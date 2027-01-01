@@ -1,0 +1,87 @@
+gives Settling, Chosen ⊎, runtime_folder
+
+use std/system/environment (variable)
+use std/system/file (Kind, FileFacts, link_facts, make_folder, set_mode)
+use std/system/path (is_absolute)
+use places/layout (Places, Runtime)
+use trouble (reason)
+
+ports Settling = link_facts, make_folder, set_mode
+
+Chosen = Chosen {path : Text, is_fallback : Bool}
+
+only_owner = 448
+
+runtime_folder : Places × List (Text × Text) → Task Chosen ✗ Text needs Settling
+  places, variables ⇒ ⇒ places.runtime ▷ (
+      BesideData   ↦ answer (Chosen (places.data ⧺ "/runtime") False);
+      Shared space ↦ shared_folder space variables)
+
+shared_folder : Text × List (Text × Text) → Task Chosen ✗ Text needs Settling
+  space, variables ⇒
+    me   ← "/proc/self"
+        @ link_facts
+        ▷ (facts ↦ facts.owner; ✗ why ✗ "read which user runs Forge: " ⧺ reason why)
+    base ← absolute (variable variables "XDG_RUNTIME_DIR") ▷ (
+        Some base ↦ given_base base me;
+        None      ↦ usual_base me (absolute (variable variables "TMPDIR")))
+    ← private_made base.path me
+    path = base.path ⧺ "/" ⧺ space
+    ← private_made path me
+    ! Chosen path base.is_fallback
+
+absolute : Maybe Text → Maybe Text
+  found ↦ found ▷ (
+      Some path ↦ is_absolute path ▷ (True ↦ Some path; False ↦ None);
+      None      ↦ None)
+
+given_base : Text × ℤ → Task Chosen ✗ Text needs link_facts
+  base, me ⇒
+    ← private_checked base me
+    ! Chosen (base ⧺ "/artisan-street") False
+
+usual_base : ℤ × Maybe Text → Task Chosen ✗ Text needs link_facts
+  me, temporary ⇒
+    usual = "/run/user/" ⧺ decimal me
+    found ← usual
+        @ link_facts
+        ▷ (facts ↦ Some (is_private facts me); ✗ NoFile _ ↦ None; ✗ why ✗ uninspected usual why)
+    place = found ▷ (
+        Some True  ↦ usual ⧺ "/artisan-street";
+        Some False ✗ not_private usual;
+        None       ↦ (temporary ▷ (Some folder ↦ folder; None ↦ "/tmp"))
+            ⧺ "/artisan-street-runtime-" ⧺ decimal me)
+    ! Chosen place True
+
+is_private : FileFacts × ℤ → Bool
+  facts, me ↦ facts.kind = Folder ∧ facts.owner = me ∧ facts.mode = only_owner
+
+not_private : Text → Text
+  path ↦ "the runtime directory " ⧺ path ⧺ " must be owned by this user with permissions 0700"
+
+uninspected : Text × FileError → Text
+  path, why ↦ "inspect the private runtime directory " ⧺ path ⧺ ": " ⧺ reason why
+
+private_checked : Text × ℤ → Task 𝟙 ✗ Text needs link_facts
+  path, me ⇒
+    facts ← path @ link_facts ▷ (✗ why ✗ uninspected path why)
+    ! is_private facts me ▷ (True ↦ (); False ✗ not_private path)
+
+private_made : Text × ℤ → Task 𝟙 ✗ Text needs Settling
+  path, me ⇒
+    is_new ← path
+        @ make_folder
+        ▷ (
+            _                  ↦ True;
+            ✗ FileTrouble _ 17 ↦ False;
+            ✗ why              ✗ "create the private runtime directory " ⧺ path ⧺ ": " ⧺ reason why)
+    ← is_new ▷ (True ↦ restricted path; False ↦ untouched ())
+    ⇒ private_checked path me
+
+restricted : Text → Task 𝟙 ✗ Text needs set_mode
+  path ⇒ ⇒ (path, only_owner)
+      @ set_mode
+      ▷ (✗ why ✗ "create the private runtime directory " ⧺ path ⧺ ": " ⧺ reason why)
+
+untouched : 𝟙 → Task 𝟙 ✗ Text
+  () ⇒ ! ()

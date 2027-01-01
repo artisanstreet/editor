@@ -1,16 +1,17 @@
-gives Guarding, Outcome ⊎, Guarded ⊎, forge_guarded, leftovers_ended
+gives Guarding, Outcome ⊎, Guarded ⊎, forge_guarded, kept_resident, leftovers_ended
 
 use std/data/list (flat_map)
 use std/system/environment (variable)
 use std/system/file (Kind, file_facts, folder_entries, make_folder, remove_folder)
 use std/system/path (folder_of)
-use std/system/process (Child, Stream, command, own_number, process_ended, start_process)
+use std/system/process (
+    Child, Staying, Stream, command, own_number, process_ended, start_process, stay_in_memory)
 use isolation/cgroups
 use text/spacing (words)
 use trouble (reason)
 
 ports Guarding = read, write, file_facts, folder_entries, make_folder, remove_folder, own_number,
-    start_process, process_ended, sleep
+    start_process, process_ended, sleep, Staying
 
 Outcome = Applied Text ⊎ Skipped {measure : Text, why : Text}
 
@@ -26,6 +27,13 @@ Layout = Layout {root : Text, forge : Text, engines : Text}
 
 layout_at : Text → Layout
   forge ↦ Layout {root, forge, engines = root ⧺ "/engines"}   where root = folder_of forge
+
+resident = "Forge's code stays in RAM when the page cache is dropped or reclaimed"
+
+kept_resident : 𝟙 → Task Outcome needs Staying
+  () ⇒ ⇒ stay_in_memory () ▷ (
+      _     ↦ Applied resident;
+      ✗ why ↦ Skipped {measure = resident, why = reason why})
 
 located : List (Text × Text) → Task (Layout × Standing) ✗ Text needs Guarding
   environment ⇒

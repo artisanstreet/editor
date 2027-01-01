@@ -1,0 +1,69 @@
+gives Joining, Serving, Membership ⊎, Belonging ⊎, membership_made, membership_served,
+    membership_ended
+
+use std/encoding/hex (to_hex)
+use std/protocol/ip (Place, loopback_v4, place_text)
+use std/protocol/http (stop_listening)
+use std/system/entropy
+use std/system/process (own_number)
+use std/system/tcp
+use places/listening (Listen, bound)
+use runs/generation/member (Member)
+use runs/generation/overlap (new_overlap)
+use runs/generation/peers (Generation)
+use runs/generation/registry (Registering, Registration, Registry, registered, resigned)
+use runs/generation/wire (protocol)
+use runs/hub (Hub, Naming, fresh_id)
+use serving/door (Door, closed_door)
+use service/generation/control (Controlling, control_door)
+use service/generation/following (Following, generations_followed)
+use store/schema/migrating (newest_version)
+use trouble (warned)
+
+ports Joining = Registering, Naming, entropy, own_number, listen_at, listening_place
+
+ports Serving = Controlling, Following
+
+Membership = Membership {
+    generation : Generation,
+    registration : Registration,
+    listener : Listener,
+    leaving : Mailbox 𝟙}
+
+membership_made : Registry × Place → Task Membership ✗ Text needs Joining
+  registry, place ⇒
+    listener     ← bound (At (Place loopback_v4 0))
+    found        ← listener @ listening_place
+    control      = found ▷ (Some known ↦ known; None ✗ "read the generation control address")
+    secret       ← 32 @ entropy
+    id           ← fresh_id ()
+    pid          ← () @ own_number
+    member       = Member {
+        id,
+        control = "http://" ⧺ place_text control,
+        token = to_hex secret,
+        address = place_text place,
+        pid,
+        protocol,
+        schema = newest_version}
+    registration ← registered registry member ▷ (✗ why ✗ why.words)
+    keeper       ← new_overlap ()
+    leaving      ← mailbox ()
+    ! Membership {generation = Generation registry member keeper, registration, listener, leaving}
+
+Belonging = Belonging {membership : Membership, door : Door}
+
+membership_served : Hub × Membership → Task Belonging needs Serving
+  hub, membership ⇒
+    own  = membership.generation
+    door ← control_door hub own membership.listener membership.leaving
+    _    ← start (generations_followed hub own)
+    ! Belonging membership door
+
+grace_ms = 1000
+
+membership_ended : Belonging → Task 𝟙 needs Registering, stop_listening, warned
+  Belonging membership door ⇒
+    ← resigned membership.generation.registry membership.registration ▷ (✗ why ⇒ why.words @ warned)
+    _ ← closed_door door grace_ms
+    ! ()

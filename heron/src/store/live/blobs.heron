@@ -1,5 +1,5 @@
-gives Keeping, Collecting, Collected ⊎, Blob ⊎, blob_put, image_put, image_file_put, image_made,
-    blob_found, input_images, images_size, most_image_bytes, blobs_collected
+gives Keeping, Collecting, Collected ⊎, most_blob, Blob ⊎, blob_put, image_put, image_file_put,
+    image_made, blob_found, input_images, images_size, most_image_bytes, blobs_collected
 
 use std/data/list (flat_map)
 use std/data/set as sets

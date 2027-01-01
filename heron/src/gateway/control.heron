@@ -1,0 +1,82 @@
+gives Controlling, gateway_door
+
+use std/format/json (Json)
+use gateway/health (healthy)
+use gateway/record (Gateway, Outcome, current_gateway, gateway_json, outcome_json)
+use gateway/replacing (Replacing, replaced_with)
+use gateway/station (Station, Word)
+use json (read, text_at)
+use routes/reply (nothing_there, ok)
+use serving/call (Call, header)
+use serving/connection (Rules, Standing, handled, standing)
+use serving/door (Door, opened_door)
+use serving/line (Answer, answered)
+use serving/talk (Limits)
+use std/system/clock (steady_time, wall_time)
+use std/system/entropy
+use std/system/tcp
+use trouble (warned)
+
+ports Controlling = Replacing, accept, close, finish_sending, peer_place, receive_within,
+    send_bytes, send_without_delay, secret_entropy, wall_time, steady_time, sleep, warned
+
+most_bytes = 1024 * 1024
+
+most_streams = 50
+
+gateway_door : Station × Listener → Task Door needs Controlling
+  station, control ⇒ ⇒ opened_door control (Rules {
+          limits = Limits {body = (_ ↦ most_bytes), streams = most_streams},
+          identity = None,
+          idle_ms = None,
+          is_forwarded = False})
+      given handled = (call ↦ call_met station call) given standing = (_ ↦ answer Paired)
+
+call_met : Station × Call → Task 𝟙 needs Controlling
+  station, call ⇒ ⇒ (call.method, call.path, is_known station.gateway call) ▷ (
+      ("GET", ["health"], True)   ↦ told_health station call;
+      ("POST", ["upgrade"], True) ↦ upgraded station call;
+      ("POST", ["stop"], True)    ↦ stopped station call;
+      (_, _, False)               ↦ answered call.line (nothing_there {status = 401});
+      (_, ["health"], True)       ↦ answered call.line wrong_method;
+      (_, ["upgrade"], True)      ↦ answered call.line wrong_method;
+      (_, ["stop"], True)         ↦ answered call.line wrong_method;
+      _                           ↦ answered call.line nothing_there)
+
+wrong_method = nothing_there {status = 405}
+
+is_known : Gateway × Call → Bool
+  gateway, call ↦ header call "authorization" = Some ("Bearer " ⧺ gateway.token)
+
+told_health : Station × Call → Task 𝟙 needs Controlling
+  station, call ⇒
+    recorded ← current_gateway station.registry ▷ (✗ _ ↦ None)
+    gateway  = recorded ▷ (
+        Some found ↦ found.id = station.gateway.id ▷ (True ↦ found; False ↦ station.gateway);
+        None       ↦ station.gateway)
+    reply    ← healthy gateway.backend ▷ (
+        port  ↦ ok (Obj [("gateway", gateway_json gateway), ("direct_port", port)]);
+        ✗ why ↦ Answer 503 [("content-type", "text/plain; charset=utf-8")] (bytes why))
+    ⇒ answered call.line reply
+
+stopped : Station × Call → Task 𝟙
+  station, call ⇒
+    ← answered call.line (nothing_there {status = 202})
+    ⇒ post station.stopping ()
+
+binary_in : Call → Maybe Text
+  call ↦ text_of_bytes call.content ▷ (
+      Some body ↦ read body ▷ (value ↦ text_at value "binary"; ✗ _ ↦ None);
+      None      ↦ None)
+
+upgraded : Station × Call → Task 𝟙 needs Controlling
+  station, call ⇒ ⇒ binary_in call ▷ (
+      None        ↦ answered call.line (nothing_there {status = 422});
+      Some binary ↦ upgraded_to station call binary)
+
+upgraded_to : Station × Call × Text → Task 𝟙 needs Controlling
+  station, call, binary ⇒
+    outcome ← replaced_with station binary
+    ← outcome ▷ (Error why ↦ "upgrade failed: " ⧺ why @ warned; Ready _ ↦ answer ())
+    ← post station.upkeep Look
+    ⇒ answered call.line (ok (outcome_json outcome))

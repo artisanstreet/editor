@@ -1,0 +1,63 @@
+gives live_told
+
+use std/data/bytes (joined)
+use std/data/list (any, flat_map)
+use api/change (Change)
+use runs/generation/overlap (Ask)
+use runs/generation/peers (Generation, is_draining, overlap_told)
+use runs/generation/ruling (held_now)
+use runs/hub (Hub)
+use serving/line (Line, ended, opened, said)
+use service/generation/frames (Frame, frame_line)
+use store/live/feed (Arrived, Interest, News, Origin)
+use store/live/following (Follower, followed, news_within, unfollowed, while_blocked)
+
+look_again_ms = 1000
+
+live_told : Hub × Generation × Line → Task 𝟙
+  hub, own, line ⇒
+    follower ← followed hub.store.feed (Changes (_, origin ↦ origin = Local))
+    _        ← overlap_told own (Following follower.bell)
+    ← opened line 200 []
+    ← telling hub own line follower None
+    ← unfollowed follower
+    ⇒ ended line
+
+telling : Hub × Generation × Line × Follower × Maybe (List Text) → Task 𝟙
+  trust finishes
+  hub, own, line, follower, known  ⇒
+    holds   ← held_if_draining hub own
+    arrived ← news_within follower look_again_ms
+    frames  = (holds = known ▷ (
+            True  ↦ [];
+            False ↦ holds ▷ (Some threads ↦ [Holds threads]; None ↦ []))) ⧺ frames_of arrived
+    stays   ← frames ▷ ([] ↦ answer True; _ ↦ put line follower (joined (map frames frame_line)))
+    ⇒ stays ▷ (True ↦ telling hub own line follower holds; False ↦ answer ())
+
+held_if_draining : Hub × Generation → Task (Maybe (List Text))
+  hub, own ⇒
+    is_leaving ← is_draining (Some own)
+    ⇒ is_leaving ▷ (True ↦ held_here hub; False ↦ answer None)
+
+held_here : Hub → Task (Maybe (List Text))
+  hub ⇒
+    threads ← held_now hub
+    ! Some threads
+
+frames_of : Arrived → List Frame
+  Lagged        ↦ [Spoke Reset, Committed]
+  Arrived news  ↦ flat_map news spoken_in ⧺ (any news is_commit ▷ (True ↦ [Committed]; False ↦ []))
+
+spoken_in : News → List Frame
+  Told published  ↦ published.envelope.seq ▷ (None ↦ [Spoke published.envelope.change]; Some _ ↦ [])
+  _               ↦ []
+
+is_commit : News → Bool
+  Told published  ↦ published.envelope.seq ≠ None
+  Missed _        ↦ True
+  _               ↦ False
+
+put : Line × Follower × Array Byte → Task Bool
+  line, follower, content ⇒
+    writing ← start (said line content)
+    ⇒ while_blocked follower writing ▷ (✗ Fault _ ↦ False)

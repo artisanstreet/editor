@@ -4,16 +4,23 @@ use std/system/arguments (
 use std/system/environment (environment)
 use std/system/process (own_number)
 use std/system/signal (Signal, Signals, next_signal, signals)
-use distribution/platform (Placing, this_platform)
+use distribution/platform (Placing, Platform, is_windows, this_platform)
 use json (written)
 use std/format/json (Json)
 use places/layout (Places, places_for, usual_places)
 use engine/tree (engines_group)
-use isolation/guarding (Guarding, Guarded, Outcome, forge_guarded, leftovers_ended)
+use gateway/binding as gateways
+use gateway/record (kept_json)
+use gateway/serving as gateway
+use gateway/serving (Ended, gateway_served)
+use isolation/guarding (Guarding, Outcome, forge_guarded, kept_resident, leftovers_ended)
 use places/listening (Listen, address_recorded, listen_at_place, listen_for, listen_text)
 use places/moving (Moving, diagnostics_moved)
 use service/logging (Destination, Level, Log, Logging, log_closed, log_opened, logged)
-use service/opening (Forge, Setting, Starting, service_closed, service_opened)
+use runs/generation/member (member_json)
+use runs/generation/opening as generations
+use runs/generation/opening (registry_opened)
+use service/opening (Forge, Role, Setting, Starting, asked_to_leave, service_closed, service_opened)
 use store/recall/building (index_version)
 use store/schema/migrating (newest_version)
 use trouble (warned)
@@ -26,12 +33,8 @@ switch : Text → Option
   name ↦ Option name None Switch Once
 
 known_options = [
-    valued "data",
-    valued "listen",
-    valued "log",
-    switch "schema-version",
-    switch "version",
-    switch "help"]
+    valued "data", valued "listen", valued "log", switch "schema-version", switch "backend",
+    valued "ready-file", valued "public", valued "handoff", switch "version", switch "help"]
 
 usage = "Artisan Forge\n\n" ⧺ "Usage: forge [OPTIONS]\n\n" ⧺ "Options:\n"
     ⧺ "      --data <DIR>        The data folder (default: Forge's folder under Artisan Street)\n"
@@ -39,8 +42,8 @@ usage = "Artisan Forge\n\n" ⧺ "Usage: forge [OPTIONS]\n\n" ⧺ "Options:\n"
     ⧺ "      --log <FILE>        Append the log to this file instead of the terminal\n"
     ⧺ "      --help              Print help\n" ⧺ "      --version           Print version\n"
 
-ports Serving = Starting, Logging, Placing, Moving, Guarding, environment, own_number, signals,
-    next_signal, write
+ports Serving = Starting, gateway.Serving, generations.Opening, Logging, Placing, Moving, Guarding,
+    environment, own_number, signals, next_signal, write
 
 main : List Text → Task 𝟙 ✗ Text needs Serving, print
   words ⇒
@@ -50,7 +53,13 @@ main : List Text → Task 𝟙 ✗ Text needs Serving, print
         (True, _, _) ↦ told usage;
         (_, True, _) ↦ told ("forge " ⧺ forge_version ⧺ "\n");
         (_, _, True) ↦ told (storage_version ⧺ "\n");
-        _            ↦ served (option asked "data") (option asked "listen") (option asked "log"))
+        _            ↦ served (Wanted {
+            data = option asked "data",
+            listen = option asked "listen",
+            log = option asked "log",
+            ready_file = option asked "ready-file",
+            handoff = option asked "handoff",
+            is_backend = has_flag asked "backend"}))
 
 told : Text → Task 𝟙 ✗ Text needs print
   words ⇒ ⇒ words @ print
@@ -58,26 +67,118 @@ told : Text → Task 𝟙 ✗ Text needs print
 storage_version =
     written (Obj [("schema", Whole newest_version), ("recall_index", Whole index_version)])
 
-served : Maybe Text × Maybe Text × Maybe Text → Task 𝟙 ✗ Text needs Serving
-  data, listen, log ⇒
-    variables ← () @ environment
-    platform  ← this_platform ()
-    places    ← data ▷ (
+Wanted = Wanted {
+    data : Maybe Text,
+    listen : Maybe Text,
+    log : Maybe Text,
+    ready_file : Maybe Text,
+    handoff : Maybe Text,
+    is_backend : Bool}
+
+Scene = Scene {
+    platform : Platform,
+    places : Places,
+    listen : Listen,
+    variables : List (Text × Text),
+    destination : Destination,
+    log : Log,
+    engines : Maybe Text}
+
+served : Wanted → Task 𝟙 ✗ Text needs Serving
+  wanted ⇒
+    variables   ← () @ environment
+    platform    ← this_platform ()
+    places      ← wanted.data ▷ (
         Some folder ↦ places_for platform variables folder;
         None        ↦ usual_places platform variables)
-    log       ← log_opened (log ▷ (Some path ↦ File path; None ↦ Terminal))
-    guarded   ← forge_guarded variables
-    ← each_told log guarded.outcomes
-    ended     ← (serving places listen log given engines_group =
-            (() ↦ answer guarded.engines) given warned = (why ↦ logged log Warning why))
+    destination = wanted.log ▷ (Some path ↦ File path; None ↦ Terminal)
+    log         ← log_opened destination
+    guarded     ← forge_guarded variables
+    resident    ← kept_resident ()
+    ← each_told log (guarded.outcomes ⧺ [resident])
+    ended       ← (played wanted platform places variables destination log guarded.engines
+            given engines_group = (() ↦ answer guarded.engines) given warned =
+            (why ↦ logged log Warning why))
         ▷ (_ ↦ None; ✗ why ↦ Some why)
-    left      ← guarded.engines ▷ (Some engines ↦ leftovers_ended engines; None ↦ answer None)
-    ← left ▷ (
-        Some why ↦ logged log Warning ("end the workers the engines left running: " ⧺ why);
-        None     ↦ answer ())
     ← ended ▷ (Some why ↦ logged log Trouble ("Forge stopped: " ⧺ why); None ↦ answer ())
     ← log_closed log
     ⇒ ended ▷ (Some why ↦ stopped_by why; None ↦ stopped ())
+
+played : Wanted × Platform × Places × List (Text × Text) × Destination × Log × Maybe Text → Task 𝟙
+    ✗ Text needs Serving
+  wanted, platform, places, variables, destination, log, engines ⇒
+    moved  ← diagnostics_moved places ▷ (_ ↦ None; ✗ why ↦ Some why)
+    ← moved ▷ (Some why ↦ why @ warned; None ↦ answer ())
+    asked  = wanted.listen ▷ (Some text ↦ Some (listen_at_place text); None ↦ None)
+    listen ← asked ▷ (Some listen ↦ taken listen; None ↦ listen_for places)
+    ← logged log Info
+        ("starting Forge " ⧺ forge_version ⧺ " in " ⧺ places.data ⧺ " on " ⧺ listen_text listen)
+    scene  = Scene platform places listen variables destination log engines
+    ⇒ (wanted.is_backend, wanted.ready_file) ▷ (
+        (True, Some ready) ↦ behind_gateway scene ready;
+        (True, None)       ↦ stopped_by "a backend Forge needs --ready-file";
+        (False, _)         ↦ is_windows platform ▷ (
+            True  ↦ by_itself scene;
+            False ↦ as_gateway scene wanted.handoff))
+
+as_gateway : Scene × Maybe Text → Task 𝟙 ✗ Text needs Serving
+  scene, handoff ⇒
+    registry ← registry_opened scene.places scene.variables
+    asked    ← mailbox ()
+    _        ← start (told_to_stop asked)
+    ended    ← gateway_served
+        (gateways.Setting {
+            places = scene.places,
+            listen = scene.listen,
+            version = forge_version,
+            log = scene.destination,
+            variables = scene.variables,
+            handoff})
+        registry asked
+    ← logged scene.log Info "the gateway stopped"
+    ⇒ (ended, scene.engines) ▷ ((ForgeEnded, Some engines) ↦ left_over engines; _ ↦ stopped ())
+
+told_to_stop : Mailbox 𝟙 → Task 𝟙 needs signals, next_signal, warned
+  asked ⇒
+    _ ← stop_asked ()
+    ⇒ post asked ()
+
+left_over : Text → Task 𝟙 ✗ Text needs Serving
+  engines ⇒
+    left ← leftovers_ended engines
+    ← left ▷ (
+        Some why ↦ "end the workers the engines left running: " ⧺ why @ warned;
+        None     ↦ answer ())
+    ! ()
+
+behind_gateway : Scene × Text → Task 𝟙 ✗ Text needs Serving
+  scene, ready ⇒
+    registry ← registry_opened scene.places scene.variables
+    forge    ← service_opened (Setting scene.places scene.listen forge_version (Joined registry))
+    member   = forge.belonging ▷ (
+        Some belonging ↦ belonging.membership.generation.member;
+        None           ✗ "a backend Forge runs as a generation")
+    ← kept_json ready (member_json member)
+        ▷ (✗ why ✗ "write the readiness file " ⧺ ready ⧺ ": " ⧺ why)
+    ⇒ kept_serving scene forge
+
+by_itself : Scene → Task 𝟙 ✗ Text needs Serving
+  scene ⇒
+    forge  ← service_opened (Setting scene.places scene.listen forge_version Alone)
+    number ← () @ own_number
+    ← forge.place ▷ (
+        Some place ↦ address_recorded scene.places.data number place;
+        None       ↦ stopped ())
+    ⇒ kept_serving scene forge
+
+kept_serving : Scene × Forge → Task 𝟙 ✗ Text needs Serving
+  scene, forge ⇒
+    ← logged scene.log Info
+        ("Forge is serving on " ⧺ (forge.place ▷ (Some place ↦ place_text place; None ↦ "?")))
+    stop    ← start (stop_asked ())
+    leaving ← start (asked_to_leave forge)
+    first   ← first_ended [forge.keeper, stop, leaving]
+    ⇒ first ▷ (Some 0 ↦ fallen forge; _ ↦ asked_to_stop forge scene.log)
 
 each_told : Log × List Outcome → Task 𝟙 needs Serving
   _, []              ⇒ ! ()
@@ -92,23 +193,6 @@ stopped : 𝟙 → Task 𝟙 ✗ Text
 
 stopped_by : Text → Task 𝟙 ✗ Text
   why ⇒ ✗ why
-
-serving : Places × Maybe Text × Log → Task 𝟙 ✗ Text needs Serving
-  places, wanted, log ⇒
-    moved  ← diagnostics_moved places ▷ (_ ↦ None; ✗ why ↦ Some why)
-    ← moved ▷ (Some why ↦ why @ warned; None ↦ answer ())
-    asked  = wanted ▷ (Some text ↦ Some (listen_at_place text); None ↦ None)
-    listen ← asked ▷ (Some listen ↦ taken listen; None ↦ listen_for places)
-    ← logged log Info
-        ("starting Forge " ⧺ forge_version ⧺ " in " ⧺ places.data ⧺ " on " ⧺ listen_text listen)
-    stop   ← start (stop_asked ())
-    forge  ← service_opened (Setting places listen forge_version)
-    number ← () @ own_number
-    ← forge.place ▷ (Some place ↦ address_recorded places.data number place; None ↦ stopped ())
-    ← logged log Info
-        ("Forge is serving on " ⧺ (forge.place ▷ (Some place ↦ place_text place; None ↦ "?")))
-    place  ← first_ended [stop, forge.keeper]
-    ⇒ place ▷ (Some 1 ↦ fallen forge; _ ↦ asked_to_stop forge log)
 
 taken : Listen → Task Listen ✗ Text
   listen ⇒ ! listen

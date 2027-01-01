@@ -1,10 +1,11 @@
-gives Purpose ⊎, Opening, Opened ⊎, opened, joined, current_opened, data_locked
+gives Purpose ⊎, Opening, Opened ⊎, opened, joined, prepared, current_opened, data_locked,
+    data_shared
 
 use std/database/sqlite (checked_query)
 use std/system/clock (steady_time)
 use std/system/file (Kind, LockMode, OpenFile, append_to, file_facts)
 use std/text/text (lower)
-use sqlite (SharedDb, SQLite, ask, explain, open_shared_with)
+use sqlite (SharedDb, SQLite, ask, close_shared, explain, open_shared_with)
 use files/lock (Locking, tried_lock, unlocked)
 use store/kept/copying (Copying, version_at)
 use store/kept/files (notice_pending, notice_released)
@@ -63,11 +64,25 @@ data_locked : Text → Task OpenFile ✗ Text needs Locking
     found ← tried_lock (folder ⧺ "/forge.lock") ExclusiveLock
     ⇒ found ▷ (Some lock ↦ answer lock; None ↦ in_use folder)
 
+data_shared : Text → Task OpenFile ✗ Text needs Locking
+  folder ⇒
+    found ← tried_lock (folder ⧺ "/forge.lock") SharedLock
+    ⇒ found ▷ (Some lock ↦ answer lock; None ↦ owned_by_older folder)
+
+owned_by_older : Text → Task OpenFile ✗ Text
+  folder ⇒ ✗ "an older Forge still exclusively owns " ⧺ folder
+      ⧺ "; bootstrap the upgrade-capable service first"
+
 in_use : Text → Task OpenFile ✗ Text
   folder ⇒ ✗ "another Forge is using " ⧺ folder
 
 opened : Text × Text × Purpose → Task Opened ✗ Text needs Opening
   folder, cache, purpose ⇒
+    writer ← brought_up folder purpose
+    ⇒ started folder cache writer
+
+brought_up : Text × Purpose → Task SharedDb ✗ Text needs Opening
+  folder, purpose ⇒
     database  = database_in folder
     ← prepared_folders folder
     ← purpose ▷ (Restoring ↦ put_back database; Serving ↦ answer ())
@@ -81,7 +96,15 @@ opened : Text × Text × Purpose → Task Opened ✗ Text needs Opening
         ▷ (✗ why ✗ "prepare the recall index of " ⧺ database ⧺ ": " ⧺ (problem_failure why).words)
     ← indexed writer
     ← recovered writer database version
-    ⇒ started folder cache writer
+    ! writer
+
+prepared : ∀ A. Text × (Tx × 𝟙 → Task (Tx × A) ✗ DbError ⊎ Halt) → Task A ✗ Text needs Opening
+  folder, asked ⇒
+    writer ← brought_up folder Restoring
+    found  ← observed writer () asked
+        ▷ (✗ why ✗ "read " ⧺ database_in folder ⧺ ": " ⧺ (problem_failure why).words)
+    ← close_shared writer ▷ (✗ why ✗ "close " ⧺ database_in folder ⧺ ": " ⧺ explain why)
+    ! found
 
 needs_lock : Purpose × ℤ → Bool
   Restoring, _      ↦ False

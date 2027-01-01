@@ -1,0 +1,87 @@
+gives Controlling, control_door
+
+use std/format/json (Json)
+use std/system/clock (steady_time, wall_time)
+use std/system/entropy
+use std/system/tcp
+use api/failure (Failure, bad_request)
+use json (read)
+use routes/reply (nothing_there, ok)
+use runs/generation/overlap (Ask, Phase)
+use runs/generation/peers (Generation, is_draining, overlap_told)
+use runs/generation/ruling (Ruling, control_met, held_now)
+use runs/generation/wire (Control, Reply, control_from, reply_json)
+use runs/hub (Hub)
+use serving/call (Call, header)
+use serving/connection (Rules, Standing, handled, standing)
+use serving/door (Door, opened_door)
+use serving/line (answered)
+use serving/talk (Limits)
+use service/generation/live (live_told)
+use store/live/blobs (most_blob)
+use trouble (warned)
+
+ports Controlling = Ruling, accept, close, finish_sending, peer_place, receive_within, send_bytes,
+    send_without_delay, secret_entropy, wall_time, steady_time, sleep, warned
+
+Backend = Backend {hub : Hub, own : Generation, leaving : Mailbox 𝟙}
+
+most_streams = 200
+
+control_door : Hub × Generation × Listener × Mailbox 𝟙 → Task Door needs Controlling
+  hub, own, listener, leaving ⇒ ⇒ opened_door listener (Rules {
+          limits = Limits {body = (_ ↦ most_blob + 1024), streams = most_streams},
+          identity = None,
+          idle_ms = None,
+          is_forwarded = False})
+      given handled = (call ↦ call_met (Backend hub own leaving) call) given standing =
+      (_ ↦ answer Paired)
+
+call_met : Backend × Call → Task 𝟙 needs Controlling
+  backend, call ⇒ ⇒ (call.method, call.path, is_known backend.own call) ▷ (
+      (_, _, False)               ↦ answered call.line (nothing_there {status = 401});
+      ("GET", ["live"], True)     ↦ live_told backend.hub backend.own call.line;
+      ("POST", ["control"], True) ↦ commanded backend call;
+      _                           ↦ answered call.line nothing_there)
+
+is_known : Generation × Call → Bool
+  own, call ↦ header call "authorization" = Some ("Bearer " ⧺ own.member.token)
+
+commanded : Backend × Call → Task 𝟙 needs Controlling
+  backend, call ⇒
+    reply ← followed_out backend call ▷ (value ↦ Went value; ✗ why ↦ Failing why)
+    ⇒ answered call.line (ok (reply_json reply))
+
+command_in : Array Byte → Control ✗ Failure
+  content ↦ text_of_bytes content ▷ (
+      Some body ↦
+          control_from (read body ▷ (✗ _ ✗ bad_request "decode a control command: it is not JSON"));
+      None      ✗ bad_request "decode a control command: it is not text")
+
+followed_out : Backend × Call → Task Json ✗ Failure needs Controlling
+  backend, call ⇒
+    command = command_in call.content
+    ⇒ command ▷ (
+        Retire ↦ retired backend;
+        Stop   ↦ stopped backend;
+        Health ↦ health backend;
+        _      ↦ control_met backend.hub command)
+
+health : Backend → Task Json ✗ Failure needs Controlling
+  backend ⇒
+    found ← control_met backend.hub Health
+    ! found ▷ (Obj members ↦ Obj (members ⧺ [("direct_port", Null)]); other ↦ other)
+
+retired : Backend → Task Json ✗ Failure
+  backend ⇒
+    is_leaving ← is_draining (Some backend.own)
+    held       ← held_now backend.hub
+    may_go     = is_leaving ∧ held = []
+    ← may_go ▷ (True ↦ post backend.leaving (); False ↦ answer ())
+    ! Flag may_go
+
+stopped : Backend → Task Json ✗ Failure
+  backend ⇒
+    _ ← overlap_told backend.own (Becoming Draining)
+    ← post backend.leaving ()
+    ! Null

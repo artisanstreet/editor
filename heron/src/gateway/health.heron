@@ -1,0 +1,23 @@
+gives healthy
+
+use std/format/json (Json)
+use json (at, count_at)
+use runs/generation/member (Member)
+use runs/generation/peers (Requesting, requested)
+use runs/generation/wire (Control, protocol)
+use store/recall/building (index_version)
+use store/schema/migrating (newest_version)
+
+healthy : Member → Task Json ✗ Text needs Requesting
+  member ⇒
+    value ← requested member Health ▷ (✗ why ✗ why.words)
+    _     = count_at value "protocol" = Some protocol ▷ (
+        True  ↦ ();
+        False ✗ "generation " ⧺ member.id ⧺ " has an incompatible runtime protocol")
+    _     = count_at value "schema" = Some newest_version
+            ∧ count_at value "recall_index" = Some index_version
+        ▷ (
+            True  ↦ ();
+            False ✗ "generation " ⧺ member.id
+                ⧺ " requires an incompatible database schema or recall index")
+    ! at value "direct_port"

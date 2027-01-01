@@ -1,4 +1,4 @@
-gives changes_in, changes_json, Control ⊎, Reply ⊎, control_from, protocol, control_name,
+gives changes_in, change_in, changes_json, Control ⊎, Reply ⊎, control_from, protocol, control_name,
     control_json, reply_json, reply_in
 
 use std/data/list (find_first)
@@ -101,3 +101,7 @@ changes_json : List Change → Json
 changes_in : Json → List Change ✗ Failure
   value ↦ decoded value shape change_styles
       ▷ (✗ Unfit _ why ✗ internal ("read a generation's live text: " ⧺ why))
+
+change_in : Json → Change ✗ Failure
+  value ↦ decoded value shape change_styles
+      ▷ (✗ Unfit _ why ✗ internal ("decode a live event of a generation: " ⧺ why))

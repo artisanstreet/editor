@@ -1,9 +1,8 @@
 gives Tidying, tidied_at_start, threads_retired, tidied_hourly, sources_hourly
 
 use std/data/set as sets
-use std/system/file (folder_entries)
 use sqlite (DbError, SQLite)
-use api/failure (Failure, internal)
+use api/failure (Failure)
 use api/thread (Thread)
 use files/tree (Clearing)
 use opencode/errands (swept_servers)

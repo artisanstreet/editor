@@ -6,6 +6,7 @@ use std/protocol/http (stop_listening)
 use std/protocol/ip (Address, Place, loopback_v4)
 use std/system/tcp
 use serving/connection (Rules, Serving, connection_served)
+use serving/forwarded (Greeting, guest_named, heard_first)
 use serving/line (Word)
 use serving/slots (Slots, new_slots, slot_taken)
 use trouble (warned)
@@ -88,12 +89,33 @@ attended : Connection × Rules × Registry × Mailbox 𝟙 × Slots × ℤ × Ma
 
 taken_in : Connection × Rules × Slots × ℤ × Mailbox Word → Task 𝟙 needs Opening
   guest, rules, slots, id, words ⇒
-    place   ← guest @ peer_place
-    address = place ▷ (Some known ↦ known.address; None ↦ loopback_v4)
     ← guest @ send_without_delay
-    ⇒ rules.identity ▷ (
-        None   ↦ connection_served guest address rules words None;
-        Some _ ↦ if_room guest address rules slots id words)
+    ⇒ rules.is_forwarded ▷ (
+        True  ↦ forwarded guest rules slots id words;
+        False ↦ direct guest rules slots id words)
+
+direct : Connection × Rules × Slots × ℤ × Mailbox Word → Task 𝟙 needs Opening
+  guest, rules, slots, id, words ⇒
+    place ← guest @ peer_place
+    ⇒ known_guest guest (place ▷ (Some known ↦ known.address; None ↦ loopback_v4)) rules slots id
+        words
+
+forwarded : Connection × Rules × Slots × ℤ × Mailbox Word → Task 𝟙 needs Opening
+  guest, rules, slots, id, words ⇒
+    named ← guest_named guest
+    ⇒ named ▷ (Some greeting ↦ on_behalf guest greeting rules slots id words; None ↦ guest @ close)
+
+on_behalf : Connection × Greeting × Rules × Slots × ℤ × Mailbox Word → Task 𝟙 needs Opening
+  guest, greeting, rules, slots, id, words ⇒
+    early ← mailbox ()
+    ← greeting.early = [] ▷ (True ↦ answer (); False ↦ post early greeting.early)
+    ⇒ known_guest guest greeting.from.address rules slots id words given receive_within =
+        (line, time ↦ heard_first early line time)
+
+known_guest : Connection × Address × Rules × Slots × ℤ × Mailbox Word → Task 𝟙 needs Opening
+  guest, address, rules, slots, id, words ⇒ ⇒ rules.identity ▷ (
+      None   ↦ connection_served guest address rules words None;
+      Some _ ↦ if_room guest address rules slots id words)
 
 if_room : Connection × Address × Rules × Slots × ℤ × Mailbox Word → Task 𝟙 needs Opening
   guest, address, rules, slots, id, words ⇒

@@ -1,0 +1,33 @@
+gives led, while_leading
+
+use runs/generation/overlap (Ask)
+use runs/generation/peers (Generation, is_accepting, overlap_told)
+
+port led : 𝟙 → 𝟙
+
+while_leading : Maybe Generation → Task 𝟙 needs led
+  None      ⇒ ⇒ () @ led
+  Some own  ⇒
+    bell ← mailbox ()
+    _    ← overlap_told own (Following bell)
+    ⇒ led_from own bell None
+
+led_from : Generation × Mailbox 𝟙 × Maybe (Running 𝟙) → Task 𝟙 needs led
+  own, bell, run ⇒
+    is_leading ← is_accepting (Some own)
+    run        ← (is_leading, run) ▷ (
+        (True, None)      ↦ taken_up ();
+        (False, Some run) ↦ laid_down run;
+        (_, run)          ↦ answer run)
+    _          ← letters bell
+    ⇒ led_from own bell run
+
+taken_up : 𝟙 → Task (Maybe (Running 𝟙)) needs led
+  () ⇒
+    run ← start (() @ led)
+    ! Some run
+
+laid_down : Running 𝟙 → Task (Maybe (Running 𝟙))
+  run ⇒
+    ← stop run
+    ! None

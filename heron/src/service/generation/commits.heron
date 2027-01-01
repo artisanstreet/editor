@@ -1,0 +1,57 @@
+gives Publishing, commits_published, commits_heeded
+
+use std/number/integer (smaller)
+use runs/generation/ruling (peer_committed, runtime_changed)
+use runs/hub (Hub)
+use store/live/feed (Arrived, Interest, News, peer_commits)
+use store/live/following (Follower, followed, next_news)
+use store/live/store (Store, Writing, synchronized)
+use store/tx (problem_failure)
+use trouble (warned)
+
+ports Publishing = Writing, sleep
+
+soonest_ms = 50
+
+latest_ms = 10000
+
+commits_published : Store × Mailbox 𝟙 → Task 𝟘 needs Publishing
+  store, bell ⇒
+    _ ← letters bell
+    ← published store soonest_ms
+    ⇒ commits_published store bell
+
+published : Store × ℤ → Task 𝟙 needs Publishing
+  trust finishes
+  store, pause  ⇒
+    missed ← synchronized store ▷ (_ ↦ None; ✗ why ↦ Some (problem_failure why).words)
+    ⇒ missed ▷ (None ↦ answer (); Some why ↦ tried_again store pause why)
+
+tried_again : Store × ℤ × Text → Task 𝟙 needs Publishing
+  trust finishes
+  store, pause, why  ⇒
+    ← "read the changes another generation committed; trying again in " ⧺ decimal pause ⧺ " ms: "
+            ⧺ why
+        @ warned
+    ← pause @ sleep
+    ⇒ published store (smaller (pause * 2) latest_ms)
+
+commits_heeded : Hub → Task 𝟘
+  hub ⇒
+    follower ← followed hub.store.feed (Changes peer_commits)
+    ⇒ heeding hub follower
+
+heeding : Hub × Follower → Task 𝟘
+  hub, follower ⇒
+    arrived ← next_news follower
+    ← arrived ▷ (Lagged ↦ runtime_changed hub; Arrived news ↦ each_heeded hub news)
+    ⇒ heeding hub follower
+
+each_heeded : Hub × List News → Task 𝟙
+  _, []             ⇒ ! ()
+  hub, one ∷ later  ⇒
+    ← one ▷ (
+        Told published ↦ peer_committed hub published.envelope.change;
+        Missed _       ↦ runtime_changed hub;
+        _              ↦ answer ())
+    ⇒ each_heeded hub later
