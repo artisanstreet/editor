@@ -1,0 +1,176 @@
+gives Scanning, Backfilled ⊎, backfilled, has_logs
+
+use sqlite
+use std/data/bytes (fold_matching_lines, joined, lossy_text)
+use std/data/list (drop, flat_map, is_empty, take)
+use std/data/map as maps
+use std/data/map (Map)
+use std/system/file (
+    Access, FileFacts, Kind, OpenFile, close_file, file_facts, folder_entries, open_at, read_at)
+use std/text/text (ends_with)
+use api/engine
+use trouble (reason)
+use usage/history
+use usage/log
+
+ports Scanning = SQLite, file_facts, folder_entries, open_at, read_at, close_file
+
+Backfilled = Backfilled {files : ℤ, turns : ℤ, troubles : List Text}
+
+Log = Log {path : Text, size : ℤ}
+
+Found = Found {logs : List Log, troubles : List Text}
+
+Read = Read {scan : Scan, held : Array Byte}
+
+at_once = 64
+
+most_rows = 2000
+
+piece_size = 1024 * 1024
+
+has_logs : EngineId → Bool
+  engine ↦ ¬ is_empty (roots engine "")
+
+roots : EngineId × Text → List Text
+  Claude, home  ↦ [home ⧺ "/.claude/projects"]
+  Codex, home   ↦ [home ⧺ "/.codex/sessions", home ⧺ "/.codex/archived_sessions"]
+  _, _          ↦ []
+
+mark_of : EngineId → Array Byte
+  Claude  ↦ bytes "\"assistant\""
+  _       ↦ bytes "\"token_count\""
+
+backfilled : SharedDb × EngineId × Text × ℤ → Task Backfilled ✗ Text needs Scanning
+  db, engine, home, changed_since ⇒
+    found ← each_root (roots engine home) changed_since (Found {logs = [], troubles = []})
+    ⇒ in_groups db engine (reverse found.logs)
+        (Backfilled {files = 0, turns = 0, troubles = found.troubles})
+
+each_root : List Text × ℤ × Found → Task Found needs file_facts, folder_entries
+  [], _, found               ⇒ ! found
+  root ∷ rest, since, found  ⇒
+    facts ← root @ file_facts ▷ (facts ↦ facts.kind; ✗ _ ↦ Plain)
+    found ← facts = Folder ▷ (True ↦ walked [root] since found; False ↦ answer found)
+    ⇒ each_root rest since found
+
+walked : List Text × ℤ × Found → Task Found needs file_facts, folder_entries
+  [], _, found                 ⇒ ! found
+  folder ∷ rest, since, found  ⇒
+    entries ← folder @ folder_entries ▷ (entries ↦ Listed entries; ✗ why ↦ Hidden (reason why))
+    ⇒ entries ▷ (
+        Hidden why     ↦ walked rest since (troubled found ("walk " ⧺ folder ⧺ ": " ⧺ why));
+        Listed entries ↦ sorted_out folder entries rest since found)
+
+Listing = Listed (List (Text × Kind)) ⊎ Hidden Text
+
+sorted_out : Text × List (Text × Kind) × List Text × ℤ × Found → Task Found
+    needs file_facts, folder_entries
+  folder, entries, rest, since, found ⇒
+    found   ← each_log
+        (flat_map entries (name, kind ↦ kind = Plain ∧ ends_with name ".jsonl" ▷ (
+            True  ↦ [folder ⧺ "/" ⧺ name];
+            False ↦ [])))
+        since found
+    folders = flat_map entries (name, kind ↦ kind = Folder ▷ (
+        True  ↦ [folder ⧺ "/" ⧺ name];
+        False ↦ []))
+    ⇒ walked (folders ⧺ rest) since found
+
+each_log : List Text × ℤ × Found → Task Found needs file_facts
+  [], _, found               ⇒ ! found
+  path ∷ rest, since, found  ⇒
+    facts ← path @ file_facts ▷ (facts ↦ Known facts; ✗ why ↦ Unknown (reason why))
+    ⇒ each_log rest since (facts ▷ (
+        Known facts ↦ found {logs = Log {path, size = facts.size} ∷ found.logs}
+            when facts.modified ≥ since * 1000000;
+        Known _     ↦ found;
+        Unknown why ↦ troubled found ("read " ⧺ path ⧺ ": " ⧺ why)))
+
+Facts = Known FileFacts ⊎ Unknown Text
+
+troubled : Found × Text → Found
+  found, why ↦ found {troubles = why ∷ found.troubles}
+
+in_groups : SharedDb × EngineId × List Log × Backfilled → Task Backfilled ✗ Text needs Scanning
+  _, _, [], done          ⇒ ! done
+  db, engine, logs, done  ⇒
+    group   = take logs at_once
+    offsets ← scanned_offsets db engine (map group (log ↦ log.path))
+    done    ← each_scanned db engine group offsets [] done
+    ⇒ in_groups db engine (drop logs at_once) done
+
+each_scanned : SharedDb × EngineId × List Log × Map Text ℤ × List Scan × Backfilled
+    → Task Backfilled ✗ Text needs Scanning
+  db, engine, [], _, pending, done ⇒
+    ← scans_recorded db engine (reverse pending)
+    ! done
+  db, engine, log ∷ rest, offsets, pending, done ⇒
+    stored = maps.find offsets log.path ▷ (Some at ↦ at; None ↦ 0)
+    result ← stored = log.size ▷ (True ↦ answer (Scanned None); False ↦ tried engine log stored)
+    ⇒ result ▷ (
+        Scanned None        ↦ each_scanned db engine rest offsets pending done;
+        Scanned (Some scan) ↦ kept db engine scan rest offsets pending
+            (done {files = done.files + 1, turns = done.turns + #scan.turns});
+        Unscanned why       ↦ each_scanned db engine rest offsets pending
+            (done {troubles = ("read " ⧺ log.path ⧺ ": " ⧺ why) ∷ done.troubles}))
+
+Scanned = Scanned (Maybe Scan) ⊎ Unscanned Text
+
+tried : EngineId × Log × ℤ → Task Scanned needs file_facts, open_at, read_at, close_file
+  engine, log, stored ⇒
+    ⇒ scanned engine log stored ▷ (scan ↦ Scanned scan; ✗ why ↦ Unscanned why)
+
+kept : SharedDb × EngineId × Scan × List Log × Map Text ℤ × List Scan × Backfilled → Task Backfilled
+    ✗ Text needs Scanning
+  db, engine, scan, rest, offsets, pending, done ⇒
+    full = fold (scan ∷ pending) 0 (rows, one ↦ rows + #one.turns + #one.seen + 1) > most_rows
+    ← full ▷ (True ↦ scans_recorded db engine (reverse (scan ∷ pending)); False ↦ answer ())
+    ⇒ each_scanned db engine rest offsets (full ▷ (True ↦ []; False ↦ scan ∷ pending)) done
+
+scanned : EngineId × Log × ℤ → Task (Maybe Scan) ✗ Text
+    needs file_facts, open_at, read_at, close_file
+  engine, log, stored ⇒
+    facts ← log.path @ file_facts ▷ (✗ why ✗ reason why)
+    start = stored > facts.size ▷ (True ↦ 0; False ↦ stored)
+    file  ← (log.path, Reading) @ open_at ▷ (✗ why ✗ reason why)
+    read  ← pieces engine file
+            (Read {
+                scan = Scan {path = log.path, offset = start, turns = [], seen = []},
+                held = bytes ""})
+            start
+        ▷ (✗ why ⇒ given_up file why)
+    ← file @ close_file ▷ (✗ _ ↦ ())
+    ! read.scan.offset = stored ▷ (True ↦ None; False ↦ Some (in_order read.scan))
+
+in_order : Scan → Scan
+  scan ↦ scan {turns = reverse scan.turns, seen = reverse scan.seen}
+
+given_up : ∀ A. OpenFile × Text → Task A ✗ Text needs close_file
+  file, why ⇒
+    ← file @ close_file ▷ (✗ _ ↦ ())
+    ✗ why
+
+pieces : EngineId × OpenFile × Read × ℤ → Task Read ✗ Text needs read_at
+  engine, file, read, at ⇒
+    piece ← (file, at, piece_size) @ read_at ▷ (✗ why ✗ reason why)
+    ⇒ #piece ▷ (0 ↦ answer read; size ↦ pieces engine file (heard engine read piece) (at + size))
+
+heard : EngineId × Read × Array Byte → Read
+  engine, read, piece ↦ line_end piece (#piece) ▷ (
+      0   ↦ read {held = joined [read.held, piece]};
+      end ↦ Read {scan = with_lines engine read.scan whole, held = part piece end (#piece - end)}
+          where whole = joined [read.held, part piece 0 end])
+
+line_end : Array Byte × ℤ → ℤ
+  shrinks _, at ↦ at
+  piece, at  ↦ line_end piece (at - 1)   when 0 < at ∧ at ≤ #piece ∧ item_at piece (at - 1) ≠ 10
+  _, at      ↦ at
+
+with_lines : EngineId × Scan × Array Byte → Scan
+  engine, scan, whole ↦ fold_matching_lines whole (mark_of engine) scan
+          {offset = scan.offset + #whole}
+          (scan, _, line ↦ logged engine (lossy_text line) ▷ (
+              None       ↦ scan;
+              Some found ↦ scan {turns = found.turn ∷ scan.turns, seen = found.seen ⧺ scan.seen}))
+      ▷ (scan, _ ↦ scan)

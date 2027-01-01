@@ -1,0 +1,66 @@
+gives google_windows, google_plan_in
+
+use std/data/list (flat_map)
+use std/format/json (Json)
+use std/number/float (show_float)
+use api/plan
+use api/usage
+use json as json (at, items_at, number_at, text_at)
+use usage/window
+
+google_windows : Text → List UsageWindow ✗ Text
+  output ↦ json.read output ▷ (
+      value ↦ at (at value "command") "data" ▷ (
+          Obj fields ↦ flat_map (items_in (Obj fields) "groups") in_group;
+          _          ✗ "decode agy usage --json");
+      ✗ _   ✗ "decode agy usage --json")
+
+items_in : Json × Text → List Json
+  value, name ↦ items_at value name ▷ (Some items ↦ items; None ↦ [])
+
+in_group : Json → List UsageWindow
+  group ↦ map (items_in group "buckets") (bucket ↦ in_bucket bucket scope)
+      where scope = text_at group "name" ▷ (Some "" ↦ None; found ↦ found)
+
+in_bucket : Json × Maybe Text → UsageWindow
+  bucket, scope ↦ named_span (text_at bucket "window") ▷ (label, cadence ↦
+      new_window label cadence scope ((1.0 - left) * 100.0) resets_at)
+      where left      = number_at bucket "remaining_fraction" ▷ (Some part ↦ part; None ↦ 0.0),
+            resets_at = text_at bucket "reset_time" ▷ (
+                Some words ↦ stamp_at words ▷ (Some at ↦ Some at when at > 0; _ ↦ None);
+                None       ↦ None)
+
+named_span : Maybe Text → Text × UsageCadence
+  Some "5h"       ↦ ("5 hours", Session)
+  Some "weekly"   ↦ ("Weekly", Week)
+  Some "monthly"  ↦ ("Monthly", Month)
+  Some other      ↦ (other, Other)
+  None            ↦ ("Usage", Other)
+
+google_plan_in : Text → Maybe PlanReading ✗ Text
+  body ↦ json.read body ▷ (
+      value ↦ (tier_at value "paidTier", tier_at value "currentTier") ▷ (
+          (Some tier, _) ↦ Some (google_plan tier);
+          (_, Some tier) ↦ Some (google_plan tier);
+          _              ↦ None);
+      ✗ _   ✗ "decode Antigravity's answer")
+
+tier_at : Json × Text → Maybe Text
+  value, name ↦ text_at (at value name) "id"
+
+law google_windows
+  ∀ left : 0‥4. (google_windows (printed left) ▷ (windows ↦ map windows told; ✗ why ↦ [why])) = ["5 hours Gemini "
+      ⧺ show_float (100.0 - float left * 25.0) ⧺ " 1792587070000"]
+
+told : UsageWindow → Text
+  window ↦ join
+      [
+          window.label,
+          window.scope ▷ (Some name ↦ name; None ↦ "-"),
+          show_float window.used_percent,
+          window.resets_at ▷ (Some at ↦ decimal at; None ↦ "never")]
+      " "
+
+printed : ℤ → Text
+  left ↦ "{\"command\":{\"data\":{\"groups\":[{\"name\":\"Gemini\",\"buckets\":[{\"window\":\"5h\",\"remaining_fraction\":"
+      ⧺ show_float (float left / 4.0) ⧺ ",\"reset_time\":\"2026-10-21T12:51:10Z\"}]}]}}}"

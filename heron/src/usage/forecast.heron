@@ -1,0 +1,301 @@
+gives Past ⊎, Period ⊎, hour, history_weeks, is_spent, span_of, forecast
+
+use std/data/array (array_by)
+use std/data/list (any, count, find_first, flat_map, range, sum)
+use std/data/map as maps
+use std/data/map (Map)
+use std/number/elementary (exp2)
+use api/usage
+
+Past = Past {at : ℤ, used_percent : F64, resets_at : Maybe ℤ}
+
+Period = Period {used_percent : F64, resets_at : ℤ, span : ℤ}
+
+Rhythm = Rhythm {lookback : ℤ, shortest : ℤ}
+
+Series = Series {start : ℤ, now : ℤ, hours : Map ℤ F64}
+
+Stretch = Used {from : ℤ, until : ℤ, used : F64} ⊎ Exhausted {from : ℤ, until : ℤ}
+
+hour = 3600000
+
+week_hours = 168
+
+history_weeks = 5
+
+longest_gap = 3 * hour
+
+pace_hours = 12
+
+session_pace = Rhythm {lookback = hour, shortest = hour / 3}
+
+week_pace = Rhythm {lookback = 6 * hour, shortest = hour}
+
+span_of : UsageCadence → Maybe ℤ
+  Session  ↦ Some (5 * hour)
+  Week     ↦ Some (168 * hour)
+  Month    ↦ Some (720 * hour)
+  Other    ↦ None
+
+has_pattern : Period → Bool
+  period ↦ period.span ≥ week_hours * hour
+
+is_spent : Period × ℤ → Bool
+  period, now ↦ period.resets_at ≤ now ∨ period.used_percent ≥ 100.0
+
+forecast : Period × List Past × Map ℤ F64 × ℤ → Maybe UsageForecast
+  period, _, _, now                ↦ None   when is_spent period now
+  period, readings, activity, now  ↦ known_rate period readings now ▷ (
+      Some rate ↦ Some (at_pace period rate now);
+      None      ↦ series_of period readings activity now ▷ (series ↦
+          (has_pattern period ▷ (True ↦ profile_of series; False ↦ None)) ▷ (
+              Some profile ↦ Some (by_pattern period series profile now);
+              None         ↦ by_pace period readings series now)))
+
+known_rate : Period × List Past × ℤ → Maybe F64
+  period, readings, now  ↦ None   when has_pattern period
+  period, readings, now  ↦ reading_rate period readings session_pace now
+
+by_pattern : Period × Series × Array F64 × ℤ → UsageForecast
+  period, series, profile, now ↦ run_out profile pace remaining now period.resets_at ▷ (
+      None        ↦ Lasts Pattern;
+      Some likely ↦ RunsOut {
+          basis = Pattern,
+          likely,
+          earliest = fold ends likely (best, end ↦ end ▷ (Some at ↦ at when at < best; _ ↦ best)),
+          latest = any ends is_nothing ▷ (
+              True  ↦ MayLast;
+              False ↦ LatestAt (fold ends likely (best, end ↦ end ▷ (
+                  Some at ↦ at when at > best;
+                  _       ↦ best))))})
+      where remaining = 100.0 - period.used_percent,
+            pace      = pace_of series profile now,
+            ends      =
+                map (weeks_of series) (rates ↦ run_out rates pace remaining now period.resets_at)
+
+is_nothing : Maybe ℤ → Bool
+  None  ↦ True
+  _     ↦ False
+
+by_pace : Period × List Past × Series × ℤ → Maybe UsageForecast
+  period, readings, series, now ↦ reading_rate period readings pace now ▷ (
+      Some rate ↦ Some (at_pace period rate now);
+      None      ↦ recent_rate series pace.lookback ▷ (
+          Some rate ↦ Some (at_pace period rate now);
+          None      ↦ None))
+      where pace = has_pattern period ▷ (True ↦ week_pace; False ↦ session_pace)
+
+at_pace : Period × F64 × ℤ → UsageForecast
+  period, rate, now  ↦ Lasts Pace   when rate ≤ 0.0
+  period, rate, now  ↦ now + nearest ((100.0 - period.used_percent) / rate) ▷ (
+      at ↦ RunsOut {basis = Pace, likely = at, earliest = at, latest = LatestAt at}
+          when at < period.resets_at;
+      _  ↦ Lasts Pace)
+
+reading_rate : Period × List Past × Rhythm × ℤ → Maybe F64
+  period, readings, pace, now ↦ keep readings (reading ↦
+          reading.at ≥ now - pace.lookback
+              ∧ reading.at ≤ now
+              ∧ is_same_reset reading.resets_at period.resets_at)
+      ▷ (first ∷ rest ↦ rate_between first (last_of rest first) pace.shortest; [] ↦ None)
+
+is_same_reset : Maybe ℤ × ℤ → Bool
+  Some reset, other  ↦ reset - other < hour ∧ other - reset < hour
+  None, _            ↦ False
+
+last_of : List Past × Past → Past
+  [], last        ↦ last
+  next ∷ rest, _  ↦ last_of rest next
+
+rate_between : Past × Past × ℤ → Maybe F64
+  first, last, shortest  ↦
+      Some (not_below (last.used_percent - first.used_percent) / float (last.at - first.at))
+      when last.at - first.at ≥ shortest
+  _, _, _                ↦ None
+
+not_below : F64 → F64
+  n ↦ n > 0.0 ▷ (True ↦ n; False ↦ 0.0)
+
+series_of : Period × List Past × Map ℤ F64 × ℤ → Series
+  period, readings, activity, now ↦ Series {
+      start,
+      now = this,
+      hours = scaled_in (fold blocked measured.hours maps.drop) blocked activity
+          (calibration measured.percent measured.active ▷ (
+              Some scale ↦ Some scale;
+              None       ↦ window_calibration period activity now))
+          start this}
+      where this     = now / hour,
+            start    = this - history_weeks * week_hours,
+            parts    = stretches readings,
+            measured = fold parts (Measured {hours = maps.empty, percent = 0.0, active = 0.0})
+                (held, part ↦ with_stretch held part activity start this),
+            blocked  = flat_map parts (part ↦ part ▷ (
+                Exhausted from until ↦
+                    keep (range (from / hour) ((until - 1) / hour)) (at ↦ start ≤ at ∧ at ≤ this);
+                _                    ↦ []))
+
+Measured = Measured {hours : Map ℤ F64, percent : F64, active : F64}
+
+with_stretch : Measured × Stretch × Map ℤ F64 × ℤ × ℤ → Measured
+  held, Exhausted _ _, _, _, _                       ↦ held
+  held, Used from until used, activity, start, this  ↦ Measured {
+      hours = fold shares held.hours (hours, (at, time, weight) ↦ start ≤ at ∧ at ≤ this ▷ (
+          False ↦ hours;
+          True  ↦ maps.changed hours at 0.0 (known ↦
+              known
+                  + used
+                      * (active > 0.0 ▷ (
+                          True  ↦ weight / active;
+                          False ↦ float time / float (until - from)))))),
+      percent = active > 0.0 ▷ (True ↦ held.percent + used; False ↦ held.percent),
+      active = held.active + active}
+      where shares = hourly_shares from until activity,
+            active = fold shares 0.0 (total, (_, _, weight) ↦ total + weight)
+
+scaled_in : Map ℤ F64 × List ℤ × Map ℤ F64 × Maybe F64 × ℤ × ℤ → Map ℤ F64
+  hours, _, _, None, _, _                            ↦ hours
+  hours, blocked, activity, Some scale, start, this  ↦ maps.first activity ▷ (
+      None            ↦ hours;
+      Some (first, _) ↦
+          fold (range (first > start ▷ (True ↦ first; False ↦ start)) this) hours (hours, at ↦
+              maps.has hours at ∨ any blocked (known ↦ known = at) ▷ (
+                  True  ↦ hours;
+                  False ↦ maps.put hours at (weight_at activity at * scale))))
+
+weight_at : Map ℤ F64 × ℤ → F64
+  activity, at ↦ maps.find activity at ▷ (Some weight ↦ weight; None ↦ 0.0)
+
+stretches : List Past → List Stretch
+  before ∷ after ∷ rest  ↦ stretch_of before after ⧺ stretches (after ∷ rest)
+  _                      ↦ []
+
+stretch_of : Past × Past → List Stretch
+  before, after  ↦ []   when after.at ≤ before.at ∨ after.at - before.at > longest_gap
+  before, after  ↦ (before.resets_at, after.resets_at) ▷ (
+      (Some reset, Some next) ↦ [Used {
+          from = reset > before.at ▷ (True ↦ reset; False ↦ before.at),
+          until = after.at,
+          used = after.used_percent}]
+          when next > reset + hour ∧ reset < after.at;
+      _                       ↦ before.used_percent ≥ 100.0 ▷ (
+          True  ↦ [Exhausted {from = before.at, until = after.at}];
+          False ↦ [Used {
+              from = before.at,
+              until = after.at,
+              used = not_below (after.used_percent - before.used_percent)}]))
+
+hourly_shares : ℤ × ℤ × Map ℤ F64 → List (ℤ × ℤ × F64)
+  from, until, activity ↦ map (range (from / hour) ((until - 1) / hour)) (at ↦
+      overlap from until at ▷ (time ↦ (at, time, weight_at activity at * float time / float hour)))
+
+overlap : ℤ × ℤ × ℤ → ℤ
+  from, until, at ↦ (until < (at + 1) * hour ▷ (True ↦ until; False ↦ (at + 1) * hour))
+      - (from > at * hour ▷ (True ↦ from; False ↦ at * hour))
+
+calibration : F64 × F64 → Maybe F64
+  percent, active  ↦ Some (percent / active)   when percent ≥ 1.0 ∧ active > 0.0
+  _, _             ↦ None
+
+window_calibration : Period × Map ℤ F64 × ℤ → Maybe F64
+  period, activity, now ↦ calibration period.used_percent
+      (fold ((maps.between activity ((period.resets_at - period.span) / hour) (now / hour))) 0.0
+          (total, (_, weight) ↦ total + weight))
+
+profile_of : Series → Maybe (Array F64)
+  series ↦ covered ▷ (
+      (first, _) ∷ _ ↦ Some (profile_from series.now covered)
+          when #covered ≥ 120 ∧ first ≤ series.now - week_hours;
+      _              ↦ None)
+      where covered = keep (maps.entries series.hours) (at, _ ↦
+                series.start ≤ at ∧ at < series.now - pace_hours)
+
+Sums = Sums {total : F64, weight : F64}
+
+profile_from : ℤ × List (ℤ × F64) → Array F64
+  now, covered ↦ smoothed (array_by week_hours (slot ↦ mean_in slots slot ▷ (
+      Some mean ↦ mean;
+      None      ↦ mean_in days (slot mod 24) ▷ (Some mean ↦ mean; None ↦ overall))))
+      where slots   = summed now covered week_hours,
+            days    = summed now covered 24,
+            whole   = fold (maps.entries days) (Sums {total = 0.0, weight = 0.0}) (held, (_, more) ↦
+                Sums {total = held.total + more.total, weight = held.weight + more.weight}),
+            overall = whole.total / whole.weight
+
+summed : ℤ × List (ℤ × F64) × (1‥) → Map ℤ Sums
+  now, covered, size ↦ fold covered maps.empty (found, (at, used) ↦
+      halved (float (now - at) / float week_hours) ▷ (weight ↦
+      maps.changed found (at mod week_hours mod size) (Sums {total = 0.0, weight = 0.0}) (held ↦
+          Sums {total = held.total + used * weight, weight = held.weight + weight})))
+
+mean_in : Map ℤ Sums × ℤ → Maybe F64
+  found, slot ↦ maps.find found slot ▷ (
+      Some held ↦ Some (held.total / held.weight) when held.weight > 0.0;
+      _         ↦ None)
+
+weeks_of : Series → List (Array F64)
+  series ↦
+      flat_map (range 1 history_weeks) (age ↦ rates_from series (series.now - age * week_hours))
+
+rates_from : Series × ℤ → List (Array F64)
+  series, from ↦
+      count (range from (from + week_hours - 1)) (at ↦ maps.has series.hours at) ≥ 134 ▷ (
+          False ↦ [];
+          True  ↦ [smoothed
+              (array_by week_hours (slot ↦
+                  weight_at series.hours (from + (slot - from) mod week_hours)))])
+
+pace_of : Series × Array F64 × ℤ → F64
+  series, profile, now ↦ within ((actual + 0.5) / (expected + 0.5)) 0.25 4.0
+      where elapsed  = float (now - series.now * hour) / float hour,
+            seen     = flat_map (range (series.now - pace_hours) series.now) (at ↦
+                maps.find series.hours at ▷ (
+                    Some used ↦ [(
+                        used,
+                        rate_at profile at * (at = series.now ▷ (True ↦ elapsed; False ↦ 1.0)))];
+                    None      ↦ [])),
+            actual   = fold seen 0.0 (total, (used, _) ↦ total + used),
+            expected = fold seen 0.0 (total, (_, wanted) ↦ total + wanted)
+
+within : F64 × F64 × F64 → F64
+  n, least, _  ↦ least   when n < least
+  n, _, most   ↦ most    when n > most
+  n, _, _      ↦ n
+
+recent_rate : Series × ℤ → Maybe F64
+  series, lookback ↦ seen ▷ (
+      [] ↦ None;
+      _  ↦ Some (fold seen 0.0 (total, used ↦ total + used) / float (#seen * hour)))
+      where hours = lookback / hour > 1 ▷ (True ↦ lookback / hour; False ↦ 1),
+            seen  = flat_map (range (series.now - hours) (series.now - 1)) (at ↦
+                maps.find series.hours at ▷ (Some used ↦ [used]; None ↦ []))
+
+Run = Run {at : ℤ, spent : F64}
+
+run_out : Array F64 × F64 × F64 × ℤ × ℤ → Maybe ℤ
+  rates, pace, remaining, now, reset ↦
+      each_hour rates pace remaining now reset (Run {at = now, spent = 0.0})
+
+each_hour : Array F64 × F64 × F64 × ℤ × ℤ × Run → Maybe ℤ
+  shrinks _, _, _, _, reset, Run at _ ↦ reset - at
+  _, _, _, _, reset, Run at _                       ↦ None   when at ≥ reset
+  rates, pace, remaining, now, reset, Run at spent  ↦ used > 0.0 ∧ spent + used ≥ remaining ▷ (
+      True  ↦ Some (at + nearest ((remaining - spent) / used * float (until - at)));
+      False ↦ each_hour rates pace remaining now reset (Run {at = until, spent = spent + used}))
+      where end        = (at / hour + 1) * hour,
+            until      = end < reset ▷ (True ↦ end; False ↦ reset),
+            multiplier = (pace - 1.0) * halved (float (at - now) / (12.0 * float hour)) + 1.0,
+            used       = rate_at rates (at / hour) * multiplier * float (until - at) / float hour
+
+halved : F64 → F64
+  times ↦ exp2 (0.0 - times)
+
+nearest : F64 → ℤ
+  n ↦ whole_part (n + 0.5) ▷ (Some at ↦ at; None ↦ 2^53)
+
+rate_at : Array F64 × ℤ → F64
+  rates, at ↦ item_at rates (at mod #rates)
+
+smoothed : Array F64 → Array F64
+  raw ↦ array_by (#raw) (slot ↦
+      0.25 * (rate_at raw (slot - 1) + rate_at raw (slot + 1)) + 0.5 * rate_at raw slot)

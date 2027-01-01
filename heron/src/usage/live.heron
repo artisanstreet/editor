@@ -1,0 +1,213 @@
+gives Asking, read_usage
+
+use std/data/bytes (lossy_text)
+use std/format/json (Json)
+use std/protocol/http (Client, HttpWrong, ask_with, defaults)
+use std/system/file (LockMode)
+use std/system/process (Command)
+use api/engine
+use api/plan (Plan, PlanReading)
+use api/usage
+use codex/probe as codex
+use engine/probe
+use engine/workshop
+use files/lock
+use json as json
+use trouble (reason)
+use usage/antigravity
+use usage/cache (Reading)
+use usage/claude
+use usage/codex
+use usage/opencode
+
+ports Asking = Working, Client, read, now
+
+claude_patience = 90000
+
+codex_patience = 15000
+
+usual_patience = 30000
+
+plan_patience = 15000
+
+most_output = 1024 * 1024
+
+plan_address = "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist"
+
+read_usage : Post → Task Reading ✗ Text needs Asking
+  post ⇒ ⇒ usage_of post ▷ (✗ why ✗ purpose post.engine ⧺ ": " ⧺ why)
+
+purpose : EngineId → Text
+  Claude       ↦ "read Claude's usage"
+  Codex        ↦ "read ChatGPT's rate limits"
+  OpenCode     ↦ "read OpenCode's usage"
+  Antigravity  ↦ "read Antigravity's quota"
+
+usage_of : Post → Task Reading ✗ Text needs Asking
+  post ⇒ ⇒ post.engine ▷ (
+      Claude      ↦ claude_usage post;
+      Codex       ↦ codex_usage post;
+      OpenCode    ↦ opencode_usage post;
+      Antigravity ↦ google_usage post)
+
+with_variables : Command × List (Text × Text) → Command
+  command, own ↦ command {
+      environment = command.environment ▷ (
+          None       ↦ Some own;
+          Some known ↦ Some (keep known (name, _ ↦ ¬ is_own name) ⧺ own))}
+      where is_own = (name ↦ fold own False (found, (other, _) ↦ found ∨ other = name))
+
+read_with : List UsageWindow × Maybe UsageSpend × Maybe PlanReading → Task Reading ✗ Text needs now
+  [], None, _           ⇒ ✗ "it has no limits to show"
+  windows, spend, plan  ⇒
+    read_at ← () @ now
+    ! Reading {limits = UsageLimits {windows, spend, read_at}, plan}
+
+claude_usage : Post → Task Reading ✗ Text needs Asking
+  post ⇒
+    command ← command_at post ["-p", "/usage", "--output-format", "json", "--strict-mcp-config"]
+    done    ← ran (with_variables command [("TZ", "UTC")]) claude_patience most_output
+        ▷ (✗ why ✗ "run claude /usage: " ⧺ why)
+    moment  ← () @ now
+    windows = claude_windows (printed_result done.output) moment
+    ⇒ read_with windows None None
+
+codex_usage : Post → Task Reading ✗ Text needs Asking
+  post ⇒
+    command ← command_at post []
+    talk    ← codex.opened command codex_patience post.shop.version ▷ (✗ why ✗ asking why)
+    limits  ← codex_limits talk ▷ (✗ why ⇒ abandoned talk why)
+    ← parted talk
+    ⇒ read_with (codex_windows limits) None (codex_plan limits)
+
+asking : Text → Text
+  why ↦ "ask codex app-server: " ⧺ why
+
+codex_limits : Talk → Task Json ✗ Text needs codex.Asking
+  talk ⇒
+    (talk, account) ← codex.asked talk 2 "account/read" (Obj []) ▷ (✗ why ✗ asking why)
+    ← json.at account "account" = Null ▷ (True ↦ failed "codex is not signed in"; False ↦ answer ())
+    (_, limits)     ← codex.asked talk 3 "account/rateLimits/read" (Obj []) ▷ (✗ why ✗ asking why)
+    ! limits
+
+failed : ∀ A. Text → Task A ✗ Text
+  why ⇒ ✗ why
+
+Try A = Got A ⊎ Missed Text
+
+opencode_usage : Post → Task Reading ✗ Text needs Asking
+  post ⇒
+    asking_go ← start (tried_go post)
+    spend     ← spend_of post ▷ (spend ↦ Got spend; ✗ why ↦ Missed why)
+    go        ← wait asking_go ▷ (✗ _ ↦ Missed "the reading stopped")
+    ⇒ (go, spend) ▷ (
+        (Missed go_why, Missed why) ↦
+            failed ("neither OpenCode Go limits nor spend could be read: " ⧺ go_why ⧺ ": " ⧺ why);
+        (_, _)                      ↦ read_with (windows_in go) (got spend) (plan_in go))
+
+tried_go : Post → Task (Try Go) needs Asking
+  post ⇒ ⇒ go_of post ▷ (go ↦ Got go; ✗ why ↦ Missed why)
+
+got : ∀ A. Try A → Maybe A
+  Got found  ↦ Some found
+  Missed _   ↦ None
+
+windows_in : Try Go → List UsageWindow
+  Got (Subscribed windows)  ↦ windows
+  _                         ↦ []
+
+plan_in : Try Go → Maybe PlanReading
+  Got (Subscribed _)  ↦ Some (Known OpenCodeGo)
+  Got Unsubscribed    ↦ Some (Known OpenCodeZen)
+  Missed _            ↦ None
+
+go_of : Post → Task Go ✗ Text needs Asking
+  post ⇒
+    done    ← run_at post ["api", "--standalone", "credential.list"] usual_patience
+        ▷ (✗ why ✗ "list OpenCode credentials: " ⧺ why)
+    ← done.is_ok ▷ (
+        True  ↦ answer ();
+        False ↦ failed
+            ("OpenCode could not list its credentials (" ⧺ decimal (#(bytes done.errors))
+                ⧺ " bytes on stderr)"))
+    moment  ← () @ now
+    listing = json.read done.output ▷ (✗ _ ✗ "read OpenCode's credentials")
+    ⇒ go_credential listing moment ▷ (
+        None              ↦ failed "no OpenCode Console or Go credential";
+        Some (token, org) ↦ asked_go token org)
+
+asked_go : Text × Maybe Text → Task Go ✗ Text needs Client
+  token, org ⇒
+    given_back ← ask_with (defaults {timeout = usual_patience}) "GET" usage_address
+            (("authorization", "Bearer " ⧺ token)
+                ∷ (org ▷ (Some id ↦ [("x-org-id", id)]; None ↦ [])))
+            (bytes "")
+        ▷ (✗ HttpWrong _ why ✗ "ask " ⧺ usage_address ⧺ " for Go usage: " ⧺ why)
+    ! go_answer given_back.status (lossy_text given_back.content)
+
+spend_of : Post → Task UsageSpend ✗ Text needs Working
+  post ⇒ ⇒ each_period post [("0", "Today"), ("7", "Last 7 days"), ("30", "Last 30 days")] no_spend
+
+each_period : Post × List (Text × Text) × UsageSpend → Task UsageSpend ✗ Text needs Working
+  _, [], spend                       ⇒ ! spend {periods = reverse spend.periods}
+  post, (days, label) ∷ rest, spend  ⇒
+    done  ← run_at post ["stats", "--standalone", "--json", "--days", days] usual_patience
+        ▷ (✗ why ✗ "run opencode stats for " ⧺ days ⧺ " days: " ⧺ why)
+    ← done.is_ok ▷ (
+        True  ↦ answer ();
+        False ↦ failed
+            ("opencode stats for " ⧺ days ⧺ " days failed (" ⧺ decimal (#(bytes done.errors))
+                ⧺ " bytes on stderr)"))
+    stats = json.read done.output ▷ (✗ _ ✗ "read opencode stats for " ⧺ days ⧺ " days")
+    ⇒ each_period post rest
+        (UsageSpend {
+            periods = spend_line label stats ∷ spend.periods,
+            models = spend_by_model (json.items_at stats "models" ▷ (
+                Some items ↦ items;
+                None       ↦ []))})
+
+google_usage : Post → Task Reading ✗ Text needs Asking
+  post ⇒
+    lock    ← locked (usage_lock post.home) SharedLock
+        ▷ (✗ why ✗ "share the usage lock of Antigravity in " ⧺ post.home ⧺ ": " ⧺ why)
+    printed ← printed_quota post ▷ (words ↦ Got words; ✗ why ↦ Missed why)
+    plan    ← printed ▷ (Got _ ↦ google_plan_of post.home; Missed _ ↦ answer None)
+    ← unlocked lock
+    ⇒ printed ▷ (Missed why ↦ failed why; Got words ↦ shown_quota words plan)
+
+shown_quota : Text × Maybe PlanReading → Task Reading ✗ Text needs now
+  words, plan ⇒
+    windows = google_windows words
+    ⇒ read_with windows None plan
+
+printed_quota : Post → Task Text ✗ Text needs Working
+  post ⇒
+    command ← command_at post ["usage", "--json"]
+    done    ← ran (with_variables command [("HOME", post.home), ("USERPROFILE", post.home)])
+            usual_patience most_output
+        ▷ (✗ why ✗ "run agy usage: " ⧺ why)
+    ⇒ done.is_ok ▷ (True ↦ answer done.output; False ↦ failed ("agy usage exited with " ⧺ done.how))
+
+google_plan_of : Text → Task (Maybe PlanReading) needs Client, read
+  home ⇒ ⇒ asked_plan home ▷ (✗ _ ↦ None)
+
+asked_plan : Text → Task (Maybe PlanReading) ✗ Text needs Client, read
+  home ⇒
+    path       = home ⧺ "/.gemini/antigravity-cli/antigravity-oauth-token"
+    words      ←
+        path @ read ▷ (✗ why ✗ "read the Antigravity token file " ⧺ path ⧺ ": " ⧺ reason why)
+    value      = json.read words ▷ (✗ _ ✗ "parse the Antigravity token file " ⧺ path)
+    token      ← json.text_at (json.at value "token") "access_token" ▷ (
+        Some token ↦ answer token;
+        None       ↦ failed ("parse the Antigravity token file " ⧺ path))
+    given_back ← ask_with (defaults {timeout = plan_patience}) "POST" plan_address
+            [
+                ("user-agent", "antigravity"),
+                ("authorization", "Bearer " ⧺ token),
+                ("content-type", "application/json")]
+            (bytes "{\"metadata\":{\"ideType\":\"ANTIGRAVITY\"}}")
+        ▷ (✗ HttpWrong _ why ✗ "ask Antigravity at " ⧺ plan_address ⧺ ": " ⧺ why)
+    ⇒ given_back.status ∈ 200‥299 ▷ (
+        True  ↦ answer (google_plan_in (lossy_text given_back.content));
+        False ↦
+            failed ("Antigravity answered " ⧺ plan_address ⧺ " with " ⧺ decimal given_back.status))

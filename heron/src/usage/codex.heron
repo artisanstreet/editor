@@ -1,0 +1,95 @@
+gives codex_windows, codex_plan, codex_cadence, seconds_at
+
+use std/data/list (flat_map)
+use std/format/json (Json)
+use std/number/float (show_float)
+use api/plan
+use api/usage
+use json as json (at, count_at, number_at, text_at)
+use usage/window
+
+codex_plan : Json → Maybe PlanReading
+  result ↦ first_plan (at result "rateLimits" ∷ values_in (at result "rateLimitsByLimitId"))
+
+first_plan : List Json → Maybe PlanReading
+  []             ↦ None
+  bucket ∷ rest  ↦ text_at bucket "planType" ▷ (
+      Some name ↦ Some (chatgpt_plan name);
+      None      ↦ first_plan rest)
+
+values_in : Json → List Json
+  Obj fields  ↦ map fields (_, value ↦ value)
+  _           ↦ []
+
+codex_windows : Json → List UsageWindow
+  result ↦ flat_map buckets in_bucket
+      where buckets = at result "rateLimitsByLimitId" ▷ (
+                Obj fields ↦ map fields (_, value ↦ value);
+                _          ↦ [at result "rateLimits"])
+
+in_bucket : Json → List UsageWindow
+  bucket ↦ window_at bucket name "primary" ⧺ window_at bucket name "secondary"
+      where name = text_at bucket "limitName" ▷ (Some "" ↦ None; found ↦ found)
+
+window_at : Json × Maybe Text × Text → List UsageWindow
+  bucket, name, slot ↦ number_at window "usedPercent" ▷ (
+      None      ↦ [];
+      Some used ↦ [new_window (titled name (span_label minutes slot)) (codex_cadence minutes) name
+          used (seconds_at window "resetsAt")])
+      where window  = at bucket slot,
+            minutes = count_at window "windowDurationMins"
+
+seconds_at : Json × Text → Maybe ℤ
+  value, name ↦ at value name ▷ (Whole seconds ↦ Some (seconds * 1000); _ ↦ None)
+
+titled : Maybe Text × Text → Text
+  None, span       ↦ span
+  Some name, span  ↦ name ⧺ " (" ⧺ span ⧺ ")"
+
+codex_cadence : Maybe ℤ → UsageCadence
+  Some 300    ↦ Session
+  Some 10080  ↦ Week
+  _           ↦ Other
+
+span_label : Maybe ℤ × Text → Text
+  None, slot       ↦ slot
+  Some minutes, _  ↦ minutes ▷ (
+      300   ↦ "Session";
+      10080 ↦ "Week";
+      n     ↦ decimal (n / 1440) ⧺ " days" when n mod 1440 = 0;
+      n     ↦ decimal (n / 60) ⧺ " hours" when n mod 60 = 0;
+      n     ↦ decimal n ⧺ " minutes")
+
+law codex_windows
+  ∀ used, other : 0‥100, at : ℕ. map (codex_windows (answer_with "GPT-5" used other at)) told = [
+          "GPT-5 (Session) " ⧺ show_float (float used) ⧺ " " ⧺ decimal (at * 1000),
+          "GPT-5 (Week) " ⧺ show_float (float other) ⧺ " " ⧺ decimal (at * 1000)]
+      ∧ map (codex_windows (answer_with "" 2 150 at)) told = [
+          "Session " ⧺ show_float 2.0 ⧺ " " ⧺ decimal (at * 1000),
+          "Week " ⧺ show_float 100.0 ⧺ " " ⧺ decimal (at * 1000)]
+
+told : UsageWindow → Text
+  window ↦ window.label ⧺ " " ⧺ show_float window.used_percent ⧺ " "
+      ⧺ (window.resets_at ▷ (Some at ↦ decimal at; None ↦ "never"))
+
+answer_with : Text × ℤ × ℤ × ℤ → Json
+  name, used, other, at ↦ Obj [(
+      "rateLimitsByLimitId",
+      Obj [(
+          "codex",
+          Obj [
+              ("limitName", Str name),
+              ("primary", slot_with used 300 at),
+              ("secondary", slot_with other 10080 at)])])]
+
+slot_with : ℤ × ℤ × ℤ → Json
+  used, minutes, at ↦ Obj [
+      ("usedPercent", Whole used),
+      ("windowDurationMins", Whole minutes),
+      ("resetsAt", Whole at)]
+
+test span_label from "crates/forge-engines/src/usage.rs"
+  (Some 2880, "primary")  ↦ "2 days"
+  (Some 120, "primary")   ↦ "2 hours"
+  (Some 45, "primary")    ↦ "45 minutes"
+  (None, "secondary")     ↦ "secondary"
