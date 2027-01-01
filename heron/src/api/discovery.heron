@@ -1,0 +1,48 @@
+gives DiscoveryState ⊎, known, last_success, failing, discovery_json, discovery_words
+
+use std/format/json (Json)
+use std/number/integer (larger)
+use api/fields
+
+DiscoveryState = Unknown
+               ⊎ Refreshing (Maybe ℤ)
+               ⊎ Fresh ℤ
+               ⊎ Stale {last_success_at : ℤ, error : Text}
+               ⊎ Unavailable Text
+
+known : DiscoveryState → Maybe DiscoveryState
+  Unknown  ↦ None
+  state    ↦ Some state
+
+last_success : DiscoveryState → Maybe ℤ
+  Fresh at       ↦ Some at
+  Stale at _     ↦ Some at
+  Refreshing at  ↦ at
+  _              ↦ None
+
+failing : DiscoveryState × Text → DiscoveryState
+  state, error ↦ last_success state ▷ (
+      Some at ↦ Stale {last_success_at = at, error};
+      None    ↦ Unavailable error)
+
+discovery_json : DiscoveryState → Json
+  Unknown            ↦ object [words "state" "unknown"]
+  Refreshing at      ↦ object [words "state" "refreshing", told_or_null "last_success_at" at]
+  Fresh at           ↦ object [words "state" "fresh", count "observed_at" at]
+  Stale at error     ↦
+      object [words "state" "stale", count "last_success_at" at, words "error" error]
+  Unavailable error  ↦ object [words "state" "unavailable", words "error" error]
+
+told_or_null : Text × Maybe ℤ → List (Text × Json)
+  name, at ↦ [(name, at ▷ (Some known ↦ Whole known; None ↦ Null))]
+
+discovery_words : DiscoveryState × ℤ → Text
+  state, now ↦ state ▷ (
+      Unknown              ↦ "Model discovery has not completed.";
+      Refreshing (Some at) ↦ "Refreshing models; previous result is " ⧺ age at ⧺ " seconds old.";
+      Refreshing None      ↦ "Discovering models…";
+      Fresh at             ↦ "Models discovered " ⧺ age at ⧺ " seconds ago.";
+      Stale at error       ↦ "Showing models discovered " ⧺ age at
+          ⧺ " seconds ago. Refresh failed: " ⧺ error ⧺ ". Retrying automatically.";
+      Unavailable error    ↦ "Model discovery failed: " ⧺ error ⧺ ". Retrying automatically.")
+      where age = (at ↦ decimal (larger 0 ((now - at) / 1000)))
