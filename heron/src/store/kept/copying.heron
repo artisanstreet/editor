@@ -81,15 +81,14 @@ set_aside : Text × ℤ × Text → Task Text ✗ Text needs Copying
     ← stop beat
     ! done
 
-copy_failed : Running 𝟙 × Text × Text → Task Text ✗ Text needs Copying
+copy_failed : Running 𝟘 × Text × Text → Task Text ✗ Text needs Copying
   beat, partial, why ⇒
     ← stop beat
     ← family_removed partial ▷ (✗ other ⇒ other @ warned)
     ✗ why
 
-beating : Text × ℤ → Task 𝟙 needs sleep, warned, beaten
-  trust finishes
-  step, elapsed  ⇒
+beating : Text × ℤ → Task 𝟘 needs sleep, warned, beaten
+  step, elapsed ⇒
     ← () @ beaten
     ← beat_every @ sleep
     ← "still " ⧺ step ⧺ " after " ⧺ decimal (elapsed + beat_every / 1000) ⧺ " s" @ warned
