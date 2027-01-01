@@ -1,0 +1,564 @@
+gives Frame ⊎, Change ⊎, Call ⊎, Wire ⊎, Part ⊎, Offer ⊎, Property ⊎, Ended ⊎, Spent ⊎,
+    Unreadable ⊎, heard, ended_in, model_in, property_in
+
+use std/data/list (every, find_first, flat_map, range)
+use std/format/json (Json, member)
+use std/text/text (lower)
+use event (SlashCommand)
+use item (Decision, PlanStep, Status, StepStatus)
+use content
+use json as json (at, count_at, items_at, number_at, text_at)
+use rpc (Refusal, refusal_from)
+use shape
+use text/spacing (is_blank)
+
+Unreadable = NotJson ⊎ Shapeless ⊎ BadParams {method : Text, why : Text}
+
+Frame = Answered {id : ℤ, result : Json}
+      ⊎ Unanswered {id : ℤ, refusal : Refusal}
+      ⊎ Updated Change
+      ⊎ MayUse {rpc : Json, call : Call, offers : List Offer}
+      ⊎ FormAsked {
+            rpc : Json,
+            key : Maybe Text,
+            message : Maybe Text,
+            properties : List (Text × Json)}
+      ⊎ Unsupported {rpc : Json, method : Text}
+      ⊎ Noticed Text
+
+Change = Wrote Text
+       ⊎ Thought Text
+       ⊎ Called Call
+       ⊎ Planned (List PlanStep)
+       ⊎ Offered (List SlashCommand)
+       ⊎ Configured (Maybe Text)
+       ⊎ Titled Text
+       ⊎ Spending {used : Maybe ℤ, size : Maybe ℤ, cost : Maybe F64}
+       ⊎ Unchanged
+
+Call = Call {
+    key : Text,
+    name : Maybe Text,
+    title : Maybe Text,
+    wire : Maybe Wire,
+    status : Maybe Status,
+    parts : Maybe (List Part),
+    paths : Maybe (List Text),
+    input : Maybe Json,
+    output : Maybe Json}
+
+Wire = ToRead ⊎ ToEdit ⊎ ToDelete ⊎ ToMove ⊎ ToSearch ⊎ ToRun ⊎ ToFetch ⊎ ToElse
+
+Part = Spoken Text ⊎ Changed {path : Text, before : Maybe Text, after : Maybe Text} ⊎ OtherPart
+
+Offer = Offer {id : Text, decision : Decision}
+
+Property = Property {
+    title : Maybe Text,
+    description : Maybe Text,
+    takes_many : Bool,
+    options : List (Text × Text)}
+
+Ended = Ended {is_cancelled : Bool, spent : Maybe Spent}
+
+Spent = Spent {
+    input : ℤ,
+    output : ℤ,
+    thought : Maybe ℤ,
+    cache_read : Maybe ℤ,
+    cache_write : Maybe ℤ}
+
+deepest_items = 127
+
+block_shape = Tagged "type" "Block"
+    [
+        ("text", [must "text" Words]),
+        ("image", [may "mimeType" Words]),
+        ("resource_link", [must "uri" Words, may "name" Words]),
+        ("resource", [must "resource" AnyJson])]
+    True
+
+call_fields = [
+    must "toolCallId" Words,
+    may "name" Words,
+    may "title" Words,
+    may "kind"
+        (Named
+            ["read", "edit", "delete", "move", "search", "execute", "think", "fetch", "switch_mode"]
+            True),
+    may "status" (Named ["pending", "in_progress", "completed", "failed"] False),
+    may "content"
+        (Listed
+            (Tagged "type" "ToolContent"
+                [
+                    ("content", [must "content" block_shape]),
+                    ("diff", [must "path" Words, may "oldText" Words, may "newText" Words]),
+                    ("terminal", [must "terminalId" Words])]
+                True)),
+    may "locations" (Listed (Record "Location" [must "path" Words, may "line" Count])),
+    may "rawInput" AnyJson,
+    may "rawOutput" AnyJson]
+
+config_shape = Record "ConfigOption" [
+    must "id" Words,
+    may "name" Words,
+    may "category" Words,
+    may "currentValue" Words,
+    or_default "options" (Listed AnyJson)]
+
+update_shape = Record "SessionUpdate" [must "update"
+    (Tagged "sessionUpdate" "Change"
+        [
+            ("user_message_chunk", [must "content" block_shape]),
+            ("agent_message_chunk", [must "content" block_shape]),
+            ("agent_thought_chunk", [must "content" block_shape]),
+            ("tool_call", call_fields),
+            ("tool_call_update", call_fields),
+            (
+                "plan",
+                [must "entries"
+                    (Listed
+                        (Record "PlanEntry" [
+                            must "content" Words,
+                            must "status"
+                                (Named ["pending", "in_progress", "completed"] False)]))]),
+            (
+                "available_commands_update",
+                [must "availableCommands"
+                    (Listed
+                        (Record "Command" [
+                            must "name" Words,
+                            or_default "description" Words,
+                            may "input" (Record "CommandInput" [may "hint" Words])]))]),
+            ("current_mode_update", [must "currentModeId" Words]),
+            ("config_option_update", [must "configOptions" (Listed config_shape)]),
+            ("session_info_update", [may "title" Words]),
+            (
+                "usage_update",
+                [
+                    may "used" Count,
+                    may "size" Count,
+                    may "cost" (Record "Cost" [must "amount" Decimal, may "currency" Words])])]
+        True)]
+
+permission_shape = Record "PermissionRequest" [
+    must "sessionId" Words,
+    must "toolCall" (Record "Call" call_fields),
+    must "options"
+        (Listed
+            (Record "PermissionOption" [
+                must "optionId" Words,
+                must "name" Words,
+                must "kind"
+                    (Named ["allow_once", "allow_always", "reject_once", "reject_always"] False)]))]
+
+form_shape = Record "FormRequest" [
+    may "toolCallId" Words,
+    may "message" Words,
+    must "requestedSchema" (Record "FormSchema" [or_default "properties" (Mapped AnyJson)])]
+
+choices_shape = Listed (Record "FormChoice" [must "const" Words, may "title" Words])
+
+property_shape : Shape = fold (range 1 deepest_items) AnyJson (inner, _ ↦ Record "FormProperty" [
+    may "type" Words,
+    may "title" Words,
+    may "description" Words,
+    or_default "oneOf" choices_shape,
+    or_default "anyOf" choices_shape,
+    or_default "enum" (Listed Words),
+    may "items" inner])
+
+prompted_shape = Record "Prompted" [
+    must "stopReason"
+        (Named ["end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled"] False),
+    may "usage"
+        (Record "TurnUsage" [
+            or_default "inputTokens" Count,
+            or_default "outputTokens" Count,
+            may "thoughtTokens" Count,
+            may "cachedReadTokens" Count,
+            may "cachedWriteTokens" Count])]
+
+heard : Text → Frame ✗ Unreadable
+  line ↦ json.read line ▷ (frame ↦ frame_in frame; ✗ _ ✗ NotJson)
+
+frame_in : Json → Frame ✗ Unreadable
+  frame ↦ (text_at frame "method", at frame "id") ▷ (
+      (None, Null)        ✗ Shapeless;
+      (None, Whole id)    ↦ answer_in id frame when id ≥ 0;
+      (None, _)           ✗ Shapeless;
+      (Some method, Null) ↦ method ▷ (
+          "session/update" ↦ updated_in method (at (params_in method frame update_shape) "update");
+          _                ↦ Noticed method);
+      (Some method, rpc)  ↦ method ▷ (
+          "session/request_permission" ↦ params_in method frame permission_shape ▷ (request ↦
+              MayUse {
+                  rpc,
+                  call = call_in (at request "toolCall"),
+                  offers = map (rows_in request "options") offer_in});
+          "elicitation/create"         ↦ params_in method frame form_shape ▷ (request ↦ FormAsked {
+              rpc,
+              key = text_at request "toolCallId",
+              message = text_at request "message",
+              properties = at (at request "requestedSchema") "properties" ▷ (
+                  Obj fields ↦ fields;
+                  _          ↦ [])});
+          _                            ↦ Unsupported {rpc, method}))
+
+updated_in : Text × Json → Frame ✗ Unreadable
+  method, update ↦ every (rows_in update "configOptions") (option ↦
+              every (rows_in option "options") is_choice)
+          ∨ text_at update "sessionUpdate" ≠ Some "config_option_update"
+      ▷ (
+          True  ↦ Updated (change_in update);
+          False ✗ BadParams {
+              method,
+              why = "data did not match any variant of untagged enum ConfigChoice"})
+
+is_choice : Json → Bool
+  choice ↦ fits choice
+          (Record "Value" [must "value" Words, may "name" Words, may "description" Words])
+      ∨ fits choice (Record "Group" [may "name" Words, must "options" (Listed AnyJson)])
+          ∧ every (rows_in choice "options") is_choice
+
+params_in : Text × Json × Shape → Json ✗ Unreadable
+  method, frame, shape ↦ fitted (at frame "params") shape ▷ (
+      params ↦ params;
+      ✗ why  ✗ BadParams {method, why})
+
+answer_in : ℤ × Json → Frame
+  id, frame ↦ member frame "error" ▷ (
+      Some error ↦ Unanswered {id, refusal = refusal_from error};
+      None       ↦ Answered {id, result = at frame "result"})
+
+rows_in : Json × Text → List Json
+  value, name ↦ items_at value name ▷ (Some rows ↦ rows; None ↦ [])
+
+words_in : Json × Text → Text
+  value, name ↦ text_at value name ▷ (Some words ↦ words; None ↦ "")
+
+change_in : Json → Change
+  update ↦ words_in update "sessionUpdate" ▷ (
+      "agent_message_chunk"       ↦ told_in (at update "content") ▷ (
+          Some words ↦ Wrote words;
+          None       ↦ Unchanged);
+      "agent_thought_chunk"       ↦ told_in (at update "content") ▷ (
+          Some words ↦ Thought words;
+          None       ↦ Unchanged);
+      "tool_call"                 ↦ Called (call_in update);
+      "tool_call_update"          ↦ Called (call_in update);
+      "plan"                      ↦ Planned (map (rows_in update "entries") step_in);
+      "available_commands_update" ↦ Offered (map (rows_in update "availableCommands") command_in);
+      "config_option_update"      ↦ Configured (model_in (at update "configOptions"));
+      "session_info_update"       ↦ text_at update "title" ▷ (
+          Some title ↦ Titled title when ¬ is_blank title;
+          _          ↦ Unchanged);
+      "usage_update"              ↦ Spending {
+          used = count_at update "used",
+          size = count_at update "size",
+          cost = dollars_in (at update "cost")};
+      _                           ↦ Unchanged)
+
+told_in : Json → Maybe Text
+  block ↦ words_in block "type" ▷ ("text" ↦ text_at block "text"; _ ↦ None)
+
+dollars_in : Json → Maybe F64
+  cost ↦ text_at cost "currency" ▷ (
+      Some currency ↦ None when lower currency ≠ "usd";
+      _             ↦ number_at cost "amount")
+
+step_in : Json → PlanStep
+  entry ↦ PlanStep {
+      text = Inline (words_in entry "content"),
+      status = words_in entry "status" ▷ (
+          "completed"   ↦ StepDone;
+          "in_progress" ↦ StepInProgress;
+          _             ↦ StepPending)}
+
+command_in : Json → SlashCommand
+  command ↦ SlashCommand {
+      name = words_in command "name",
+      description = words_in command "description",
+      hint = text_at (at command "input") "hint"}
+
+model_in : Json → Maybe Text
+  Arr options  ↦ find_first options (option ↦
+          text_at option "category" = Some "model" ∨ text_at option "id" = Some "model")
+      ▷ (Some option ↦ text_at option "currentValue"; None ↦ None)
+  _            ↦ None
+
+call_in : Json → Call
+  call ↦ Call {
+      key = words_in call "toolCallId",
+      name = text_at call "name",
+      title = text_at call "title",
+      wire = text_at call "kind" ▷ (Some kind ↦ Some (wire_named kind); None ↦ None),
+      status = text_at call "status" ▷ (
+          Some "completed" ↦ Some Done;
+          Some "failed"    ↦ Some Failed;
+          Some _           ↦ Some Running;
+          None             ↦ None),
+      parts = items_at call "content" ▷ (Some rows ↦ Some (map rows part_in); None ↦ None),
+      paths = items_at call "locations" ▷ (
+          Some rows ↦ Some (map rows (row ↦ words_in row "path"));
+          None      ↦ None),
+      input = some_json (at call "rawInput"),
+      output = some_json (at call "rawOutput")}
+
+some_json : Json → Maybe Json
+  Null   ↦ None
+  value  ↦ Some value
+
+wire_named : Text → Wire
+  "read"     ↦ ToRead
+  "edit"     ↦ ToEdit
+  "delete"   ↦ ToDelete
+  "move"     ↦ ToMove
+  "search"   ↦ ToSearch
+  "execute"  ↦ ToRun
+  "fetch"    ↦ ToFetch
+  _          ↦ ToElse
+
+part_in : Json → Part
+  part ↦ words_in part "type" ▷ (
+      "content" ↦ told_in (at part "content") ▷ (Some words ↦ Spoken words; None ↦ OtherPart);
+      "diff"    ↦ Changed {
+          path = words_in part "path",
+          before = text_at part "oldText",
+          after = text_at part "newText"};
+      _         ↦ OtherPart)
+
+offer_in : Json → Offer
+  option ↦ Offer {
+      id = words_in option "optionId",
+      decision = words_in option "kind" ▷ (
+          "allow_once"   ↦ AllowOnce;
+          "allow_always" ↦ AllowAlways;
+          "reject_once"  ↦ DenyOnce;
+          _              ↦ DenyAlways)}
+
+ended_in : Json → Ended ✗ Text
+  result ↦ fitted result prompted_shape ▷ (prompted ↦ Ended {
+      is_cancelled = text_at prompted "stopReason" = Some "cancelled",
+      spent = some_json (at prompted "usage") ▷ (
+          None       ↦ None;
+          Some usage ↦ Some (Spent {
+              input = count_at usage "inputTokens" ▷ (Some n ↦ n; None ↦ 0),
+              output = count_at usage "outputTokens" ▷ (Some n ↦ n; None ↦ 0),
+              thought = count_at usage "thoughtTokens",
+              cache_read = count_at usage "cachedReadTokens",
+              cache_write = count_at usage "cachedWriteTokens"}))})
+
+property_in : Json → Property ✗ Text
+  raw ↦ fitted raw property_shape ▷ (property ↦ Property {
+      title = text_at property "title",
+      description = text_at property "description",
+      takes_many = text_at property "type" = Some "array",
+      options = options_in (text_at property "type" = Some "array" ▷ (
+          True  ↦ at property "items";
+          False ↦ property))})
+
+options_in : Json → List (Text × Text)
+  listed ↦ (rows_in listed "oneOf" ⧺ rows_in listed "anyOf") ▷ (
+      []      ↦ flat_map (rows_in listed "enum") (value ↦ value ▷ (
+          Str words ↦ [(words, words)];
+          _         ↦ []));
+      choices ↦ map choices (choice ↦ (
+          words_in choice "const",
+          text_at choice "title" ▷ (Some title ↦ title; None ↦ words_in choice "const"))))
+
+update_reads : Text → Bool
+  update ↦ heard ("{\"method\":\"session/update\",\"params\":{\"update\":" ⧺ update ⧺ "}}") ▷ (
+      _   ↦ True;
+      ✗ _ ↦ False)
+
+test update_reads from "crates/forge-engines/src/antigravity/protocol.rs"
+  "{\"sessionUpdate\":\"user_message_chunk\"}"  ↦ False
+  "{\"sessionUpdate\":\"user_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"a\"}}"            ↦
+      True
+  "{\"sessionUpdate\":\"agent_message_chunk\"}"  ↦ False
+  "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\",\"text\":\"a\"}}"           ↦
+      True
+  "{\"sessionUpdate\":\"agent_thought_chunk\"}"  ↦ False
+  "{\"sessionUpdate\":\"agent_thought_chunk\",\"content\":{\"type\":\"text\",\"text\":\"a\"}}"           ↦
+      True
+  "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\"}}"                          ↦
+      False
+  "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"image\",\"mimeType\":1}}"          ↦
+      False
+  "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"resource_link\",\"name\":\"a\"}}"  ↦
+      False
+  "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"resource_link\",\"uri\":\"a\",\"name\":1}}"  ↦
+      False
+  "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"resource\"}}"                      ↦
+      False
+  "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"audio\"}}"                         ↦
+      True
+  "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"text\":\"a\"}}"                             ↦
+      False
+  "{\"sessionUpdate\":\"tool_call\"}"  ↦ False
+  "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"a\"}"  ↦ True
+  "{\"sessionUpdate\":\"tool_call_update\"}"  ↦ False
+  "{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"a\"}"  ↦ True
+  "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"a\",\"name\":1}"  ↦ False
+  "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"a\",\"title\":1}"  ↦ False
+  "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"a\",\"kind\":\"dance\"}"                            ↦
+      True
+  "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"a\",\"kind\":1}"  ↦ False
+  "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"a\",\"status\":\"pending\"}"                        ↦
+      True
+  "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"a\",\"status\":\"in_progress\"}"                    ↦
+      True
+  "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"a\",\"status\":\"completed\"}"                      ↦
+      True
+  "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"a\",\"status\":\"failed\"}"                         ↦
+      True
+  "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"a\",\"status\":\"lost\"}"                           ↦
+      False
+  "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"a\",\"content\":[{\"type\":\"content\"}]}"          ↦
+      False
+  "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"a\",\"content\":[{\"type\":\"content\",\"content\":{\"type\":\"text\"}}]}"  ↦
+      False
+  "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"a\",\"content\":[{\"type\":\"diff\"}]}"             ↦
+      False
+  "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"a\",\"content\":[{\"type\":\"diff\",\"path\":\"a\",\"oldText\":1}]}"  ↦
+      False
+  "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"a\",\"content\":[{\"type\":\"diff\",\"path\":\"a\",\"newText\":1}]}"  ↦
+      False
+  "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"a\",\"content\":[{\"type\":\"terminal\"}]}"         ↦
+      False
+  "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"a\",\"content\":[{\"type\":\"chart\"}]}"            ↦
+      True
+  "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"a\",\"locations\":[{\"line\":1}]}"                  ↦
+      False
+  "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"a\",\"locations\":[{\"path\":\"a\",\"line\":-1}]}"  ↦
+      False
+  "{\"sessionUpdate\":\"plan\"}"  ↦ False
+  "{\"sessionUpdate\":\"plan\",\"entries\":[{\"status\":\"pending\"}]}"                                  ↦
+      False
+  "{\"sessionUpdate\":\"plan\",\"entries\":[{\"content\":\"a\"}]}"  ↦ False
+  "{\"sessionUpdate\":\"plan\",\"entries\":[{\"content\":\"a\",\"status\":\"pending\"}]}"                ↦
+      True
+  "{\"sessionUpdate\":\"plan\",\"entries\":[{\"content\":\"a\",\"status\":\"in_progress\"}]}"            ↦
+      True
+  "{\"sessionUpdate\":\"plan\",\"entries\":[{\"content\":\"a\",\"status\":\"completed\"}]}"              ↦
+      True
+  "{\"sessionUpdate\":\"plan\",\"entries\":[{\"content\":\"a\",\"status\":\"skipped\"}]}"                ↦
+      False
+  "{\"sessionUpdate\":\"available_commands_update\"}"  ↦ False
+  "{\"sessionUpdate\":\"available_commands_update\",\"availableCommands\":[{}]}"                         ↦
+      False
+  "{\"sessionUpdate\":\"available_commands_update\",\"availableCommands\":[{\"name\":\"a\"}]}"           ↦
+      True
+  "{\"sessionUpdate\":\"available_commands_update\",\"availableCommands\":[{\"name\":\"a\",\"description\":null}]}"  ↦
+      False
+  "{\"sessionUpdate\":\"available_commands_update\",\"availableCommands\":[{\"name\":\"a\",\"input\":1}]}"  ↦
+      False
+  "{\"sessionUpdate\":\"available_commands_update\",\"availableCommands\":[{\"name\":\"a\",\"input\":{\"hint\":1}}]}"  ↦
+      False
+  "{\"sessionUpdate\":\"current_mode_update\"}"  ↦ False
+  "{\"sessionUpdate\":\"current_mode_update\",\"currentModeId\":\"a\"}"                                  ↦
+      True
+  "{\"sessionUpdate\":\"config_option_update\"}"  ↦ False
+  "{\"sessionUpdate\":\"config_option_update\",\"configOptions\":[{}]}"                                  ↦
+      False
+  "{\"sessionUpdate\":\"config_option_update\",\"configOptions\":[{\"id\":\"a\"}]}"                      ↦
+      True
+  "{\"sessionUpdate\":\"config_option_update\",\"configOptions\":[{\"id\":\"a\",\"name\":1}]}"           ↦
+      False
+  "{\"sessionUpdate\":\"config_option_update\",\"configOptions\":[{\"id\":\"a\",\"category\":1}]}"       ↦
+      False
+  "{\"sessionUpdate\":\"config_option_update\",\"configOptions\":[{\"id\":\"a\",\"currentValue\":1}]}"   ↦
+      False
+  "{\"sessionUpdate\":\"config_option_update\",\"configOptions\":[{\"id\":\"a\",\"options\":1}]}"        ↦
+      False
+  "{\"sessionUpdate\":\"config_option_update\",\"configOptions\":[{\"id\":\"a\",\"options\":[{\"value\":\"b\"},{\"name\":\"c\",\"options\":[{\"value\":\"d\"}]}]}]}"  ↦
+      True
+  "{\"sessionUpdate\":\"config_option_update\",\"configOptions\":[{\"id\":\"a\",\"options\":[{\"value\":\"b\",\"name\":1}]}]}"  ↦
+      False
+  "{\"sessionUpdate\":\"config_option_update\",\"configOptions\":[{\"id\":\"a\",\"options\":[{\"value\":\"b\",\"description\":1}]}]}"  ↦
+      False
+  "{\"sessionUpdate\":\"config_option_update\",\"configOptions\":[{\"id\":\"a\",\"options\":[{\"name\":\"c\"}]}]}"  ↦
+      False
+  "{\"sessionUpdate\":\"config_option_update\",\"configOptions\":[{\"id\":\"a\",\"options\":[{\"options\":[{}]}]}]}"  ↦
+      False
+  "{\"sessionUpdate\":\"config_option_update\",\"configOptions\":[{\"id\":\"a\",\"options\":[{\"name\":1,\"options\":[]}]}]}"  ↦
+      False
+  "{\"sessionUpdate\":\"session_info_update\",\"title\":1}"  ↦ False
+  "{\"sessionUpdate\":\"usage_update\",\"used\":-1}"  ↦ False
+  "{\"sessionUpdate\":\"usage_update\",\"size\":-1}"  ↦ False
+  "{\"sessionUpdate\":\"usage_update\",\"cost\":-1}"  ↦ False
+  "{\"sessionUpdate\":\"usage_update\",\"cost\":{}}"  ↦ False
+  "{\"sessionUpdate\":\"usage_update\",\"cost\":{\"amount\":1,\"currency\":1}}"                          ↦
+      False
+  "{\"sessionUpdate\":\"usage_update\",\"cost\":{\"amount\":1}}"  ↦ True
+  "{\"sessionUpdate\":\"something_new\"}"  ↦ True
+
+heading : Text → Text
+  line ↦ heard line ▷ (
+      Answered id _        ↦ "answered " ⧺ decimal id;
+      Unanswered id _      ↦ "unanswered " ⧺ decimal id;
+      Updated _            ↦ "updated";
+      MayUse _ call _      ↦ "may use " ⧺ call.key;
+      FormAsked _ _ _ _    ↦ "form";
+      Unsupported _ method ↦ "unsupported " ⧺ method;
+      Noticed method       ↦ "noticed " ⧺ method;
+      ✗ NotJson            ↦ "not JSON";
+      ✗ Shapeless          ↦ "shapeless";
+      ✗ BadParams method _ ↦ "bad " ⧺ method)
+
+test heading from "crates/forge-engines/src/antigravity/protocol.rs"
+  "{"  ↦ "not JSON"
+  "[]"  ↦ "shapeless"
+  "{\"id\":-1}"  ↦ "shapeless"
+  "{\"id\":\"a\"}"  ↦ "shapeless"
+  "{\"id\":1}"  ↦ "answered 1"
+  "{\"id\":1,\"error\":{\"message\":\"no\"}}"  ↦ "unanswered 1"
+  "{\"method\":\"session/update\"}"  ↦ "bad session/update"
+  "{\"method\":\"other\"}"  ↦ "noticed other"
+  "{\"id\":1,\"method\":\"other\"}"  ↦ "unsupported other"
+  "{\"id\":1,\"method\":\"session/update\"}"  ↦ "unsupported session/update"
+  "{\"method\":\"session/request_permission\"}"  ↦ "noticed session/request_permission"
+  "{\"id\":1,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s\",\"toolCall\":{\"toolCallId\":\"a\"},\"options\":[{\"optionId\":\"o\",\"name\":\"n\",\"kind\":\"allow_once\"}]}}"  ↦
+      "may use a"
+  "{\"id\":1,\"method\":\"session/request_permission\",\"params\":{\"toolCall\":{\"toolCallId\":\"a\"},\"options\":[{\"optionId\":\"o\",\"name\":\"n\",\"kind\":\"allow_once\"}]}}"  ↦
+      "bad session/request_permission"
+  "{\"id\":1,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s\",\"options\":[{\"optionId\":\"o\",\"name\":\"n\",\"kind\":\"allow_once\"}]}}"  ↦
+      "bad session/request_permission"
+  "{\"id\":1,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s\",\"toolCall\":{\"toolCallId\":\"a\"}}}"  ↦
+      "bad session/request_permission"
+  "{\"id\":1,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s\",\"toolCall\":{\"toolCallId\":\"a\"},\"options\":[{\"name\":\"n\",\"kind\":\"allow_once\"}]}}"  ↦
+      "bad session/request_permission"
+  "{\"id\":1,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s\",\"toolCall\":{\"toolCallId\":\"a\"},\"options\":[{\"optionId\":\"o\",\"kind\":\"allow_once\"}]}}"  ↦
+      "bad session/request_permission"
+  "{\"id\":1,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s\",\"toolCall\":{\"toolCallId\":\"a\"},\"options\":[{\"optionId\":\"o\",\"name\":\"n\"}]}}"  ↦
+      "bad session/request_permission"
+  "{\"id\":1,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s\",\"toolCall\":{\"toolCallId\":\"a\"},\"options\":[{\"optionId\":\"o\",\"name\":\"n\",\"kind\":\"maybe\"}]}}"  ↦
+      "bad session/request_permission"
+  "{\"id\":1,\"method\":\"elicitation/create\",\"params\":{\"requestedSchema\":{}}}"                   ↦
+      "form"
+  "{\"id\":1,\"method\":\"elicitation/create\",\"params\":{}}"  ↦ "bad elicitation/create"
+  "{\"id\":1,\"method\":\"elicitation/create\",\"params\":{\"requestedSchema\":{},\"toolCallId\":1}}"  ↦
+      "bad elicitation/create"
+  "{\"id\":1,\"method\":\"elicitation/create\",\"params\":{\"requestedSchema\":{},\"message\":1}}"     ↦
+      "bad elicitation/create"
+  "{\"id\":1,\"method\":\"elicitation/create\",\"params\":{\"requestedSchema\":{\"properties\":[]}}}"  ↦
+      "bad elicitation/create"
+
+stop_reads : Text × Json → Bool
+  reason, usage ↦ ended_in (Obj [("stopReason", Str reason), ("usage", usage)]) ▷ (
+      _   ↦ True;
+      ✗ _ ↦ False)
+
+test stop_reads from "crates/forge-engines/src/antigravity/protocol.rs"
+  ("end_turn", Null)                              ↦ True
+  ("max_tokens", Null)                            ↦ True
+  ("max_turn_requests", Null)                     ↦ True
+  ("refusal", Null)                               ↦ True
+  ("cancelled", Null)                             ↦ True
+  ("bored", Null)                                 ↦ False
+  ("end_turn", Obj [("inputTokens", Str "a")])    ↦ False
+  ("end_turn", Obj [("outputTokens", Str "a")])   ↦ False
+  ("end_turn", Obj [("thoughtTokens", Str "a")])  ↦ False
+  ("end_turn", Obj [("cachedReadTokens", Str "a")])  ↦ False
+  ("end_turn", Obj [("cachedWriteTokens", Str "a")])  ↦ False

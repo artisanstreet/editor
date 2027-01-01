@@ -1,0 +1,687 @@
+gives Decoder, Permitted ⊎, Formed ⊎, Answered ⊎, Rpc ⊎, serving, hear, configured, permission,
+    form, answer, ended, prompted, abandoned, due, known_agents, surveyed, lapse, probed, cancel,
+    finish, is_quiet
+
+use std/data/list (
+    any, count, every, find_first, first, flat_map, is_empty, last, numbered, rest_of, sum, zip)
+use std/data/map as maps
+use std/format/json (Json)
+use antigravity/calls
+use antigravity/crew as crew
+use antigravity/forms
+use antigravity/frame (Call, Change, Ended, Offer, Spent, Wire)
+use antigravity/notices as notices
+use antigravity/wake
+use content
+use event
+use final_reply (FinalReply, kept_shown, no_reply, normalized, turn_ended, work_began)
+use item
+use question (answer_shown, invalid_answer)
+use reply (Given)
+
+Decoder = Decoder {
+    texts : ℤ,
+    plans : ℤ,
+    compactions : ℤ,
+    writing : Maybe Writing,
+    filter : notices.Filter,
+    reply : FinalReply,
+    is_thinking : Bool,
+    plan : Maybe Text,
+    compacting : Maybe Compacting,
+    tools : maps.Map Text Tracked,
+    asks : maps.Map Text Pending,
+    model : Maybe Text,
+    commands : Maybe (List SlashCommand),
+    usage : Usage,
+    wake : Wake,
+    is_waiting : Bool,
+    crew : crew.Crew,
+    servers : List Text,
+    said : List Event}
+
+Writing = Writing {key : Text, body : Text}
+
+Compacting = Compacting {key : Text, before : Maybe ℤ}
+
+Tracked = Tracked {status : Status, kind : Kind, life : Life, is_left : Bool}
+
+Pending = Permission {rpc : Json, offers : List Offer} ⊎ Form {rpc : Json, asked : List Posed}
+
+Rpc = Rpc {id : Json, result : Json}
+
+Permitted = Asking ⊎ Granted Rpc
+
+Formed = Showing ⊎ Unshowable Rpc
+
+Answered = Replied Rpc ⊎ Invalid ⊎ Unexpected
+
+fresh : Decoder = Decoder {
+    texts = 0,
+    plans = 0,
+    compactions = 0,
+    writing = None,
+    filter = notices.line_start,
+    reply = no_reply,
+    is_thinking = False,
+    plan = None,
+    compacting = None,
+    tools = maps.empty,
+    asks = maps.empty,
+    model = None,
+    commands = None,
+    usage = no_usage,
+    wake = Quiet,
+    is_waiting = False,
+    crew = crew.empty_crew,
+    servers = [],
+    said = []}
+
+serving : List Text → Decoder
+  servers ↦ fresh {servers}
+
+say : Decoder × List Event → Decoder
+  decoder, events ↦ decoder {said = decoder.said ⧺ events}
+
+taken : Decoder → Decoder × List Event
+  decoder ↦ (decoder {said = []}, decoder.said)
+
+with_reply : Decoder × Event → Decoder
+  decoder, event ↦ normalized decoder.reply event ▷ (reply, events ↦ say (decoder {reply}) events)
+
+see : Decoder × Seen × ℤ → Decoder
+  decoder, seen, now ↦ announced (decoder {wake = next_wake decoder.wake seen now})
+
+announced : Decoder → Decoder
+  decoder ↦ is_waiting = decoder.is_waiting ▷ (
+      True  ↦ decoder;
+      False ↦ say (decoder {is_waiting}) [Live {
+          target = StatusLine,
+          text = is_waiting ▷ (True ↦ "Antigravity is waiting on a background job"; False ↦ ""),
+          is_added = False}])
+      where is_waiting = is_after_prompt decoder.wake ∧ hold_of decoder ≠ Free
+
+quieted : Decoder → Decoder
+  decoder ↦ announced (decoder {wake = Quiet})
+
+is_quiet : Decoder → Bool
+  decoder ↦ decoder.wake = Quiet
+
+holds : Tracked → Hold
+  Tracked status _ Scheduled _  ↦ OnSchedule   when ¬ is_settled status
+  Tracked Running _ Command _   ↦ OnCommands
+  _                             ↦ Free
+
+hold_of : Decoder → Hold
+  decoder ↦ (any held (hold ↦ hold = OnSchedule), crew.is_working decoder.crew) ▷ (
+      (True, _)      ↦ OnSchedule;
+      (False, True)  ↦ OnAgents;
+      (False, False) ↦ any held (hold ↦ hold = OnCommands) ▷ (True ↦ OnCommands; False ↦ Free))
+      where held = map (maps.values decoder.tools) holds
+
+due : Decoder → Maybe (ℤ × Due)
+  decoder ↦ (crew.survey_at decoder.crew, wake) ▷ (
+      (Some survey, Some (at, reason)) ↦ survey ≤ at ▷ (
+          True  ↦ Some (survey, Survey);
+          False ↦ Some (at, reason));
+      (Some survey, None)              ↦ Some (survey, Survey);
+      (None, _)                        ↦ wake)
+      where wake = maps.size decoder.asks = 0 ▷ (
+                True  ↦
+                    due_at decoder.wake (hold_of decoder) (any (maps.values decoder.tools) is_busy);
+                False ↦ None)
+
+is_busy : Tracked → Bool
+  tool ↦ ¬ is_settled tool.status ∧ tool.life ≠ Daemon ∧ ¬ tool.is_left
+
+is_waiting_on_user : Decoder → Bool
+  decoder ↦ maps.size decoder.asks > 0
+
+lapse : Decoder × ℤ → Decoder × List Event
+  decoder, now ↦ taken (see decoder Lapsed now)
+
+probed : Decoder × Bool × ℤ → Decoder × List Event
+  decoder, is_queued, now ↦ taken (see decoder (Probed {is_queued}) now)
+
+known_agents : Decoder × List Text → Decoder
+  decoder, conversations ↦ decoder {crew = crew.with_known decoder.crew conversations}
+
+surveyed : Decoder × List crew.Record × ℤ → Decoder × List Event
+  decoder, records, now ↦
+      crew.surveyed decoder.crew records now ▷ (members, events ↦
+      say (decoder {crew = members}) events ▷ (decoder ↦ taken (is_empty events ▷ (
+      True  ↦ decoder;
+      False ↦ see decoder Stirred now))))
+
+prompted : Decoder × Bool × ℤ → Decoder × List Event
+  decoder, is_compacting, now ↦
+      see (decoder {reply = kept_shown decoder.reply}) PromptSent now ▷ (decoder ↦
+          taken (is_compacting ∧ decoder.compacting = None ▷ (
+              True  ↦ compaction_began decoder;
+              False ↦ decoder)))
+
+compaction_began : Decoder → Decoder
+  decoder ↦ say (decoder {compactions = place, compacting = Some compacting}) [compaction_item
+      compacting Running None]
+      where place      = decoder.compactions + 1,
+            compacting = Compacting {
+                key = "compaction:" ⧺ decimal place,
+                before = decoder.usage.context_used}
+
+compaction_item : Compacting × Status × Maybe ℤ → Event
+  compacting, status, after ↦ Shown (Item {
+      key = compacting.key,
+      parent = None,
+      status,
+      kind = Compaction {before = compacting.before, after}})
+
+compaction_over : Decoder × Status × Maybe ℤ → Decoder
+  decoder, status, after ↦ decoder.compacting ▷ (
+      Some compacting ↦ say (decoder {compacting = None}) [compaction_item compacting status after];
+      None            ↦ decoder)
+
+abandoned : Decoder → Decoder × List Event
+  decoder ↦ taken (quieted (compaction_over decoder Cancelled None))
+
+hear : Decoder × Change × ℤ → Decoder × List Event
+  decoder, change, now ↦ taken (announced (changed (see decoder Stirred now) change now))
+
+changed : Decoder × Change × ℤ → Decoder
+  decoder, change, now ↦ change ▷ (
+      Wrote words             ↦ wrote (compaction_over decoder Done None) words now;
+      Thought words           ↦ thought (see (compaction_over decoder Done None) Output now) words;
+      Called call             ↦ called (compaction_over decoder Done None) call now;
+      Planned steps           ↦ planned (see (compaction_over decoder Done None) Output now) steps;
+      Offered commands        ↦ decoder.commands = Some commands ▷ (
+          True  ↦ decoder;
+          False ↦ say (decoder {commands = Some commands}) [Commands commands]);
+      Configured model        ↦ with_model decoder model;
+      Titled title            ↦ say decoder [Title title];
+      Spending used size cost ↦ step_ended (spending decoder used size cost) now;
+      Unchanged               ↦ decoder)
+
+configured : Decoder × Maybe Text → Decoder × List Event
+  decoder, model ↦ taken (with_model decoder model)
+
+with_model : Decoder × Maybe Text → Decoder
+  decoder, Some model  ↦ say (decoder {model = Some model}) [Model model]
+      when decoder.model ≠ Some model
+  decoder, _           ↦ decoder
+
+wrote : Decoder × Text × ℤ → Decoder
+  decoder, words, now ↦
+      see (is_reply_closed decoder.wake ▷ (True ↦ closed_text decoder; False ↦ decoder)) Output now
+      ▷ (decoder ↦
+          notices.shown decoder.filter words ▷ (filter, visible ↦ visible = "" ▷ (
+              True  ↦ decoder {filter};
+              False ↦ visible_text (decoder {filter}) visible)))
+
+visible_text : Decoder × Text → Decoder
+  decoder, words ↦ (decoder.writing ▷ (
+          Some _ ↦ decoder;
+          None   ↦ text_opened decoder ▷ (decoder, key ↦
+              with_reply decoder (message key Running "" Commentary))))
+      ▷ (decoder ↦ decoder.writing ▷ (
+          Some (Writing key body) ↦ with_reply
+              (decoder {is_thinking = False, writing = Some (Writing {key, body = body ⧺ words})})
+              (Live (Words key) words True);
+          None                    ↦ decoder))
+
+text_opened : Decoder → Decoder × Text
+  decoder ↦ (decoder {texts = decoder.texts + 1, writing = Some (Writing {key, body = ""})}, key)
+      where key = "text:" ⧺ decimal (decoder.texts + 1)
+
+message : Text × Status × Text × Phase → Event
+  key, status, words, phase ↦ Shown (Item {
+      key,
+      parent = None,
+      status,
+      kind = Message {text = words, phase}})
+
+text_taken : Decoder → Decoder × Maybe Writing
+  decoder ↦ (notices.held decoder.filter ▷ (
+          None       ↦ decoder;
+          Some words ↦ (decoder.writing ▷ (
+                  Some _ ↦ decoder;
+                  None   ↦ text_opened decoder ▷ (decoder, _ ↦ decoder)))
+              ▷ (decoder ↦ decoder {
+                  writing = decoder.writing ▷ (
+                      Some (Writing key body) ↦ Some (Writing {key, body = body ⧺ words});
+                      None                    ↦ None)})))
+      ▷ (decoder ↦ (decoder {writing = None, filter = notices.line_start}, decoder.writing))
+
+text_over : Decoder × Status × Phase → Decoder
+  decoder, status, phase ↦ text_taken decoder ▷ (decoder, written ↦ written ▷ (
+      Some (Writing key body) ↦ with_reply decoder (message key status body phase);
+      None                    ↦ decoder))
+
+closed_text : Decoder → Decoder
+  decoder ↦ text_over decoder Done Commentary
+
+work_shown : Decoder × ℤ → Decoder
+  decoder, now ↦ (closed_text (see decoder Output now)) {is_thinking = False}
+
+thought : Decoder × Text → Decoder
+  decoder, words ↦ closed_text decoder ▷ (decoder ↦
+      say (decoder {is_thinking = True})
+          ((decoder.is_thinking ▷ (True ↦ []; False ↦ [Live Reasoning "" False]))
+              ⧺ [Live Reasoning words True]))
+
+planned : Decoder × List PlanStep → Decoder
+  decoder, steps ↦ (decoder.plan ▷ (
+          Some key ↦ (decoder, key);
+          None     ↦ (decoder {plans = decoder.plans + 1, plan = Some key}, key)
+              where key = "plan:" ⧺ decimal (decoder.plans + 1)))
+      ▷ (decoder, key ↦ say decoder [Shown (Item {
+          key,
+          parent = None,
+          status = Running,
+          kind = Plan {steps = Rows steps, proposal = None, approval = None}})])
+
+spending : Decoder × Maybe ℤ × Maybe ℤ × Maybe F64 → Decoder
+  decoder, used, size, cost ↦ (used, decoder.compacting)
+      ▷ (
+          (Some after, Some (Compacting {before = Some before})) ↦ after < before ▷ (
+              True  ↦ compaction_over decoder Done used;
+              False ↦ decoder);
+          _ ↦ decoder)
+      ▷ (decoder ↦ say (decoder {usage}) [Used usage])
+      where usage = decoder.usage {
+                context_used = newest used decoder.usage.context_used,
+                context_window = newest size decoder.usage.context_window,
+                cost = cost ▷ (Some paid ↦ Some paid; None ↦ decoder.usage.cost)}
+
+newest : Maybe ℤ × Maybe ℤ → Maybe ℤ
+  Some now, _   ↦ Some now
+  None, before  ↦ before
+
+step_ended : Decoder × ℤ → Decoder
+  decoder, now ↦ see
+          (decoder {
+              tools = maps.mapped decoder.tools (_, tool ↦
+                  tool {is_left = tool.is_left ∨ holds tool ≠ Free})})
+          StepEnded now
+      ▷ (decoder ↦ is_after_prompt decoder.wake ∧ hold_of decoder ≠ Free ▷ (
+          True  ↦ closed_text decoder;
+          False ↦ decoder))
+
+called : Decoder × Call × ℤ → Decoder
+  decoder, call, now ↦ is_spawn decoder call ▷ (
+      True  ↦
+          work_shown decoder now ▷ (decoder ↦
+          crew.called decoder.crew call now ▷ (members, event ↦
+          say (decoder {crew = members, reply = work_began decoder.reply None}) [event]));
+      False ↦ (call.name = Some "send_message" ▷ (
+              True  ↦ crew.instructed decoder.crew call ▷ (members, events ↦
+                  say (decoder {crew = members}) events);
+              False ↦ decoder))
+          ▷ (decoder ↦ is_held decoder call.key ▷ (
+              True  ↦ tool_shown (with_call decoder call) call.key ▷ (decoder ↦
+                  is_over decoder call.key ▷ (True ↦ see decoder Output now; False ↦ decoder));
+              False ↦ tool_shown (with_call (work_shown decoder now) call) call.key)))
+
+is_spawn : Decoder × Call → Bool
+  decoder, call ↦ call.name = Some "invoke_subagent"
+      ∨ call.title = Some "Run invoke_subagent"
+      ∨ crew.is_member decoder.crew call.key
+
+is_held : Decoder × Text → Bool
+  decoder, key ↦ maps.find decoder.tools key ▷ (Some tool ↦ holds tool ≠ Free; None ↦ False)
+
+is_over : Decoder × Text → Bool
+  decoder, key ↦ maps.find decoder.tools key ▷ (Some tool ↦ is_settled tool.status; None ↦ False)
+
+with_call : Decoder × Call → Decoder
+  decoder, call ↦ decoder {
+      reply = work_began decoder.reply None,
+      tools = maps.put decoder.tools call.key
+          (tool {
+              kind = updated tool.kind call decoder.servers,
+              life = lifetime_after tool.life call,
+              status = call.status ▷ (
+                  Some status ↦ advanced tool.status status;
+                  None        ↦ tool.status)})}
+      where tool = maps.find decoder.tools call.key ▷ (Some known ↦ known; None ↦ unnamed)
+
+unnamed = Tracked {
+    status = Running,
+    kind = Use {
+        tool = Other {name = "tool", input = None},
+        title = None,
+        output = None,
+        exit_code = None,
+        approval = None},
+    life = Turn,
+    is_left = False}
+
+with_tool : maps.Map Text Tracked × Text × (Tracked → Tracked) → maps.Map Text Tracked
+  tools, key, change ↦ maps.find tools key ▷ (
+      Some tool ↦ maps.put tools key (change tool);
+      None      ↦ tools)
+
+tool_shown : Decoder × Text → Decoder
+  decoder, key ↦ maps.find decoder.tools key ▷ (
+      Some tool ↦
+          say decoder [Shown (Item {key, parent = None, status = tool.status, kind = tool.kind})];
+      None      ↦ decoder)
+
+interrupted : Decoder × ℤ → Decoder
+  decoder, now ↦ work_shown (compaction_over decoder Done None) now
+
+permission : Decoder × Json × Call × List Offer × ℤ → Decoder × Permitted × List Event
+  decoder, rpc, call, offers, now ↦ with_call (interrupted decoder now) call ▷ (decoder ↦
+      preferred offers ▷ (
+          Some offer ↦ taken (tool_shown decoder call.key) ▷ (decoder, events ↦
+              (decoder, Granted (Rpc {id = rpc, result = selected offer.id}), events));
+          None       ↦ taken
+                  (tool_shown
+                      (decoder {
+                          asks = maps.put decoder.asks call.key (Permission {rpc, offers}),
+                          tools = with_tool decoder.tools call.key (tool ↦ gated tool call offers)})
+                      call.key)
+              ▷ (decoder, events ↦ (decoder, Asking, events))))
+
+preferred : List Offer → Maybe Offer
+  offers ↦ first
+      (flat_map [AllowOnce, AllowAlways] (decision ↦
+          keep offers (offer ↦ offer.decision = decision)))
+
+gated : Tracked × Call × List Offer → Tracked
+  tool, call, offers ↦ tool.kind ▷ (
+      Use host title output exit_code _ ↦ tool {
+          status = AwaitingUser,
+          kind = Use {
+              tool = host,
+              title,
+              output,
+              exit_code,
+              approval = Some (Approval {
+                  request = wanted_for call,
+                  reason = None,
+                  options = map offers (offer ↦ offer.decision),
+                  decision = None})}};
+      _                                 ↦ tool)
+
+selected : Text → Json
+  id ↦ Obj [("outcome", Obj [("outcome", Str "selected"), ("optionId", Str id)])]
+
+dismissed : Json = Obj [("outcome", Obj [("outcome", Str "cancelled")])]
+
+form : Decoder × Json × Maybe Text × List (Text × Json) × Maybe Text × ℤ
+    → Decoder × Formed × List Event
+  decoder, rpc, call, properties, message, now ↦
+      (interrupted decoder now) {texts = decoder.texts + 1} ▷ (decoder ↦
+          asked_in properties message ▷ (
+              ✗ why ↦ (
+                  decoder {said = []},
+                  Unshowable (Rpc {id = rpc, result = withdrawn}),
+                  decoder.said
+                      ⧺ [Shown (Item {
+                          key = "form-error:" ⧺ decimal decoder.texts,
+                          parent = None,
+                          status = Done,
+                          kind = Problem {
+                              problem = Execution,
+                              message = why,
+                              is_retryable = False}})]);
+              asked ↦
+                  (call ▷ (Some key ↦ key; None ↦ "form:" ⧺ decimal decoder.texts)) ▷ (key ↦
+                  taken
+                      (tool_shown
+                          (decoder {
+                              asks = maps.put decoder.asks key (Form {rpc, asked}),
+                              tools = maps.put decoder.tools key
+                                  (unnamed {
+                                      status = AwaitingUser,
+                                      kind = Asked {
+                                          is_blocking = True,
+                                          questions = Rows (map asked (each ↦ each.question)),
+                                          answers = None,
+                                          told = None}})})
+                          key)
+                  ▷ (decoder, events ↦ (decoder, Showing, events)))))
+
+answer : Decoder × Text × Given × ℤ → Decoder × Answered × List Event
+  decoder, key, chosen, now ↦ maps.find decoder.asks key ▷ (
+      None         ↦ (decoder, Unexpected, []);
+      Some pending ↦ result_of pending chosen ▷ (
+          ✗ why  ↦ (decoder, Invalid, [invalid_answer key why]);
+          result ↦ taken
+                  (tool_shown
+                      (see (decoder {asks = maps.drop decoder.asks key}) Output now ▷ (decoder ↦
+                          decoder {
+                              tools = with_tool decoder.tools key (tool ↦
+                                  settled_with tool pending chosen)}))
+                      key)
+              ▷ (decoder, events ↦ (decoder, Replied (Rpc {id = pending.rpc, result}), events))))
+
+result_of : Pending × Given → Json ✗ Text
+  Permission _ _, Decided Cancel         ↦ dismissed
+  Permission _ offers, Decided decision  ↦ find_first offers (offer ↦ offer.decision = decision) ▷ (
+      Some offer ↦ selected offer.id;
+      None       ✗ "Antigravity didn't offer that decision")
+  Form _ asked, Told answers             ↦ form_answer asked answers
+  _, _  ✗ "That answer doesn't fit what Antigravity asked"
+
+settled_with : Tracked × Pending × Given → Tracked
+  tool, pending, chosen ↦ (tool.kind, pending, chosen) ▷ (
+      (Use host title output exit_code (Some approval), _, Decided decision) ↦ tool {
+          status = decision = AllowOnce ∨ decision = AllowAlways ▷ (
+              True  ↦ Running;
+              False ↦ Declined),
+          kind = Use {
+              tool = host,
+              title,
+              output,
+              exit_code,
+              approval = Some (approval {decision = Some decision})}};
+      (Asked is_blocking questions _ _, Form _ asked, Told answers)          ↦ tool {
+          status = every answers (answer ↦ answer = None) ▷ (True ↦ Cancelled; False ↦ Done),
+          kind = Asked {
+              is_blocking,
+              questions,
+              answers = Some (Rows answers),
+              told = answers_shown asked answers}};
+      _ ↦ tool)
+
+answers_shown : List Posed × List (Maybe Answer) → Maybe Content
+  asked, answers ↦ flat_map (zip asked answers) (each, answer ↦ answer ▷ (
+          Some answer ↦ [answer_shown
+              (each.question.options ▷ (Rows options ↦ options; StoredRows _ _ ↦ [])) answer];
+          None        ↦ []))
+      ▷ ([] ↦ None; lines ↦ Some (Inline (join lines "\n")))
+
+ended : Decoder × Ended × Bool × ℤ → Decoder × List Event
+  decoder, Ended is_cancelled spent, is_superseded, now ↦
+      (spent ▷ (Some spent ↦ with_spent decoder spent; None ↦ decoder)) ▷ (decoder ↦
+          taken (is_superseded ▷ (True ↦ decoder; False ↦ turn_over decoder is_cancelled now)))
+
+with_spent : Decoder × Spent → Decoder
+  decoder, spent ↦ say (decoder {usage}) [Used usage]
+      where before = decoder.usage,
+            usage  = before {
+                input = before.input + spent.input,
+                output = before.output + spent.output,
+                reasoning = before.reasoning + or_zero spent.thought,
+                cache_read = before.cache_read + or_zero spent.cache_read,
+                cache_write = spent.cache_write ▷ (
+                    Some written ↦ Some (or_zero before.cache_write + written);
+                    None         ↦ before.cache_write)}
+
+or_zero : Maybe ℤ → ℤ
+  Some n  ↦ n
+  None    ↦ 0
+
+turn_over : Decoder × Bool × ℤ → Decoder
+  decoder, is_cancelled, now ↦
+      (is_cancelled ▷ (
+          True  ↦ settled_open decoder;
+          False ↦ compaction_over decoder Done decoder.usage.context_used))
+      ▷ (decoder ↦
+          hold_of decoder ▷ (hold ↦
+          with_text_first decoder (is_cancelled ▷ (True ↦ Cancelled; False ↦ Done))
+              (is_cancelled ∨ hold ≠ Free ▷ (True ↦ Commentary; False ↦ Final))
+          ▷ (decoder ↦
+              say (decoder {reply = turn_ended decoder.reply, is_thinking = False, plan = None})
+                  (decoder.plan ▷ (Some key ↦ [Settled key Done]; None ↦ []))
+              ▷ (decoder ↦
+                  see decoder
+                      (PromptEnded {
+                          lingers = ¬ is_cancelled
+                              ∧ (hold ≠ Free
+                                  ∨ any (maps.values decoder.tools) (tool ↦ tool.is_left))})
+                      now))))
+
+with_text_first : Decoder × Status × Phase → Decoder
+  decoder, status, phase ↦ text_over (decoder {said = []}) status phase ▷ (later ↦
+      later {said = later.said ⧺ decoder.said})
+
+settled_open : Decoder → Decoder
+  decoder ↦
+      compaction_over (decoder {asks = maps.empty}) Cancelled None ▷ (decoder ↦
+      crew.stopped decoder.crew ▷ (members, events ↦
+      say
+          (decoder {
+              crew = members,
+              tools = maps.mapped decoder.tools (_, tool ↦
+                  tool {status = advanced tool.status Cancelled})})
+          (map (keep (maps.entries decoder.tools) (_, tool ↦ ¬ is_settled tool.status)) (key, _ ↦
+                  Settled key Cancelled) ⧺ events)))
+
+cancel : Decoder → Decoder × List Rpc × List Event
+  decoder ↦ taken (quieted (settled_open (text_over decoder Cancelled Commentary)))
+      ▷ (ended, events ↦ (ended, map (maps.values decoder.asks) withdrawn_from, events))
+
+withdrawn_from : Pending → Rpc
+  Permission rpc _  ↦ Rpc {id = rpc, result = dismissed}
+  Form rpc _        ↦ Rpc {id = rpc, result = withdrawn}
+
+finish : Decoder → Decoder × List Event
+  decoder ↦ taken (quieted (settled_open (text_over decoder Done Final)))
+
+law waits_in
+  ∀ story : List (0‥17). waits_in story ▷ (waits ↦
+      waits = map (numbered waits) (at, _ ↦ at mod 2 = 0)
+          ∧ (last waits = Some True)
+              = (after story ▷ (decoder ↦ is_after_prompt decoder.wake ∧ hold_of decoder ≠ Free)))
+
+waits_in : List (0‥17) → List Bool
+  story ↦ flat_map (said_in story) (event ↦ event ▷ (
+      Live StatusLine words _ ↦ [words ≠ ""];
+      _                       ↦ []))
+
+law finish
+  ∀ story : List (0‥17). finish (after story) ▷ (ended, events ↦
+      is_quiet ended
+          ∧ ¬ is_waiting_on_user ended
+          ∧ due ended = None
+          ∧ every (open_tools (after story)) (key ↦
+              count (flat_map events key_of) (told ↦ told = key) = 1)
+          ∧ (finish ended ▷ (_, again ↦ is_empty again)))
+
+law build_statuses
+  ∀ story : List (0‥17). build_statuses story ▷ (statuses ↦
+      every (zip statuses (rest_of statuses)) (before, later ↦
+          ¬ is_settled before ∨ later = before))
+
+build_statuses : List (0‥17) → List Status
+  story ↦ flat_map (said_in story) (event ↦ event ▷ (
+      Shown item             ↦ [item.status] when item.key = "build";
+      Settled "build" status ↦ [status];
+      _                      ↦ []))
+
+law requests_answered
+  ∀ story : List (0‥17). requests_answered story ▷ (asked, answered ↦ answered ≤ asked)
+  ∀ story : List (0‥17). requests_answered (story ⧺ [17, 11, 12, 12, 17])
+      = (requests_answered (story ⧺ [17]) ▷ (asked, answered ↦ (asked + 1, answered + 1)))
+
+requests_answered : List (0‥17) → ℤ × ℤ
+  story ↦ (
+      count story (act ↦ act = 11) + count story (act ↦ act = 13),
+      fold story (fresh, 0) ((decoder, sent), act ↦
+              replied_in decoder act ▷ (replies ↦
+              acted decoder act ▷ (decoder, _ ↦ (decoder, sent + #replies))))
+          ▷ (_, sent ↦ sent))
+
+law spent_in
+  ∀ rows : List (ℤ × ℤ × Maybe ℤ × Maybe ℤ). spent_in rows ▷ (usage ↦
+      usage.input = sum (map rows (input, _, _, _ ↦ input))
+          ∧ usage.output = sum (map rows (_, output, _, _ ↦ output))
+          ∧ usage.reasoning = sum (map rows (_, _, thought, _ ↦ or_zero thought))
+          ∧ usage.cache_write = (every rows (_, _, _, written ↦ written = None) ▷ (
+              True  ↦ None;
+              False ↦ Some (sum (map rows (_, _, _, written ↦ or_zero written))))))
+
+spent_in : List (ℤ × ℤ × Maybe ℤ × Maybe ℤ) → Usage
+  rows ↦ (fold rows fresh (decoder, (input, output, thought, cache_write) ↦
+      with_spent decoder (Spent {input, output, thought, cache_read = None, cache_write}))).usage
+
+open_tools : Decoder → List Text
+  decoder ↦
+      map (keep (maps.entries decoder.tools) (_, tool ↦ ¬ is_settled tool.status)) (key, _ ↦ key)
+
+key_of : Event → List Text
+  Shown item     ↦ [item.key]
+  Settled key _  ↦ [key]
+  _              ↦ []
+
+after : List (0‥17) → Decoder
+  story ↦ played story ▷ (decoder, _ ↦ decoder)
+
+said_in : List (0‥17) → List Event
+  story ↦ played story ▷ (_, said ↦ said)
+
+played : List (0‥17) → Decoder × List Event
+  story ↦ fold story (fresh, []) ((decoder, before), act ↦
+      acted decoder act ▷ (decoder, events ↦ (decoder, before ⧺ events)))
+
+replied_in : Decoder × 0‥17 → List Rpc
+  decoder, 12  ↦ answer decoder "ask" (Decided DenyOnce) 0 ▷ (_, answered, _ ↦ answered ▷ (
+      Replied rpc ↦ [rpc];
+      _           ↦ []))
+  decoder, 17  ↦ cancel decoder ▷ (_, replies, _ ↦ replies)
+  _, _         ↦ []
+
+acted : Decoder × 0‥17 → Decoder × List Event
+  decoder, 0   ↦ prompted decoder False 0
+  decoder, 1   ↦ prompted decoder True 0
+  decoder, 2   ↦ hear decoder (Wrote "Building") 0
+  decoder, 3   ↦ hear decoder (Thought "Hm") 0
+  decoder, 4   ↦ hear decoder (Called (call_of "build" None ToRun Running)) 0
+  decoder, 5   ↦ hear decoder (Called (call_of "build" None ToRun Done)) 0
+  decoder, 6   ↦ hear decoder (Called (call_of "build" None ToRun Failed)) 0
+  decoder, 7   ↦ hear decoder (Called (call_of "crew" (Some "invoke_subagent") ToElse Done)) 0
+  decoder, 8   ↦ surveyed decoder [record_of crew.StillWorking] 0
+  decoder, 9   ↦ surveyed decoder [record_of (crew.ReportedBack "Done")] 0
+  decoder, 10  ↦ hear decoder (Spending {used = Some 1, size = None, cost = None}) 0
+  decoder, 11  ↦ permission decoder (Str "rpc") (call_of "ask" None ToRun Running)
+          [Offer {id = "no", decision = DenyOnce}] 0
+      ▷ (decoder, _, events ↦ (decoder, events))
+  decoder, 12  ↦
+      answer decoder "ask" (Decided DenyOnce) 0 ▷ (decoder, _, events ↦ (decoder, events))
+  decoder, 13  ↦
+      form decoder (Str "form") (Some "form") [] None 0 ▷ (decoder, _, events ↦ (decoder, events))
+  decoder, 14  ↦ ended decoder (Ended {is_cancelled = False, spent = None}) False 0
+  decoder, 15  ↦ probed decoder False 0
+  decoder, 16  ↦ lapse decoder 0
+  decoder, _   ↦ cancel decoder ▷ (decoder, _, events ↦ (decoder, events))
+
+call_of : Text × Maybe Text × Wire × Status → Call
+  key, name, wire, status ↦ Call {
+      key,
+      name,
+      title = None,
+      wire = Some wire,
+      status = Some status,
+      parts = None,
+      paths = None,
+      input = Some (Obj [("Prompt", Str "Audit"), ("Role", Str "Auditor")]),
+      output = None}
+
+record_of : crew.Doing → crew.Record
+  doing ↦ crew.Record {
+      conversation = "auditor",
+      role = "Auditor",
+      type_name = "",
+      doing,
+      activity = 1}

@@ -53,11 +53,7 @@ tidied : Items × List Event × (Text → Bool) → Items
 
 is_over : Tracked → Bool
   known ↦ is_settled known.status
-      ∧ (known.kind ▷ (
-          Agent _ _ _ _ _ _ _ _ ↦ False;
-          Plan _ _ _            ↦ False;
-          Notice (Goal _) _     ↦ False;
-          _                     ↦ True))
+      ∧ (known.kind ▷ (Agent _ ↦ False; Plan _ _ _ ↦ False; Notice (Goal _) _ ↦ False; _ ↦ True))
 
 with_compacted : Items × Event → Items
   items, Shown item          ↦ kept_small items item.key item.status
@@ -72,7 +68,7 @@ kept_small : Items × Text × Status → Items
 
 unfinished : Items → List (Text × Tracked)
   items ↦ keep (maps.entries items.open) (_, known ↦
-      ¬ is_settled known.status ∧ (known.kind ▷ (Asked False _ _ ↦ False; _ ↦ True)))
+      ¬ is_settled known.status ∧ (known.kind ▷ (Asked False _ _ _ ↦ False; _ ↦ True)))
 
 cancelled : Items → Items × List Event
   items ↦ (

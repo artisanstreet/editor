@@ -32,7 +32,7 @@ asked : Asks × Jobs × Text × Ask → Asks × Jobs × List Event ✗ Text
                       output,
                       exit_code,
                       approval = Some (approval_for ask (request_for tool ask))}});
-          Plan steps proposal _             ↦ waiting asks jobs id ask Running
+          Plan steps proposal _ ↦ waiting asks jobs id ask Running
               (known {
                   kind = Plan {
                       steps,
@@ -42,10 +42,10 @@ asked : Asks × Jobs × Text × Ask → Asks × Jobs × List Event ✗ Text
                           reason = None,
                           options = [AllowOnce, DenyOnce],
                           decision = None})}});
-          Asked _ _ _                       ↦ waiting asks jobs id ask Running known;
-          Agent _ _ _ _ _ _ _ _             ↦ waiting asks jobs ("approval:" ⧺ id) ask Done
+          Asked _ _ _ _         ↦ waiting asks jobs id ask Running known;
+          Agent _               ↦ waiting asks jobs ("approval:" ⧺ id) ask Done
               (gate ("approval:" ⧺ id) known.parent ask);
-          _                                 ✗ unanswerable ask);
+          _                     ✗ unanswerable ask);
       None       ✗ unanswerable ask)
 
 unanswerable : Ask → Text
@@ -96,10 +96,10 @@ agent_in : Json → Text
 answered : Asks × Jobs × Text × Given → Asks × Jobs × List Event × List Json
   asks, jobs, id, given_answer ↦ (job jobs id, given_answer) ▷ (
       (Some known, Told answers)     ↦ known.kind ▷ (
-          Asked _ questions _ ↦ chosen_labels questions answers ▷ (
+          Asked _ questions _ _ ↦ chosen_labels questions answers ▷ (
               labels    ↦ replied asks jobs id known (told questions answers labels);
               ✗ message ↦ (asks, jobs, [invalid_answer id message], []));
-          _                   ↦ (asks, jobs, [], []));
+          _                     ↦ (asks, jobs, [], []));
       (Some known, Decided decision) ↦ replied asks jobs id known (decided known.kind decision);
       (None, Told _)                 ↦ (asks, jobs, [], []);
       (None, Decided _)              ↦ (without asks id, jobs, [], []))
@@ -127,11 +127,15 @@ told : Rows Question × List (Maybe Answer) × List (Maybe (List Text)) → (Pen
       Obj []   ↦ Reply {
           response = denied "The user skipped the question." False,
           status = Declined,
-          kind = Asked {is_blocking = True, questions, answers = Some (Rows answers)}};
+          kind = Asked {is_blocking = True, questions, answers = Some (Rows answers), told = None}};
       labelled ↦ Reply {
           response = allowed (with_member pending.ask.input "answers" labelled) [],
           status = Running,
-          kind = Asked {is_blocking = True, questions, answers = Some (Rows answers)}}))
+          kind = Asked {
+              is_blocking = True,
+              questions,
+              answers = Some (Rows answers),
+              told = None}}))
 
 labelled_answers : Rows Question × List (Maybe (List Text)) → Json
   Rows questions, labels  ↦ fold (zip questions labels) (Obj []) (answers, (question, chosen) ↦

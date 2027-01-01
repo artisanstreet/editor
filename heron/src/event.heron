@@ -1,22 +1,24 @@
-gives Event ⊎, Target ⊎, Usage ⊎, Issue ⊎, Trouble ⊎, Outcome ⊎, Retry ⊎, no_usage, through,
-    event_json, outcome_json
+gives Event ⊎, SlashCommand ⊎, Target ⊎, Usage ⊎, Issue ⊎, Trouble ⊎, Outcome ⊎, Retry ⊎, no_usage,
+    through, event_json, outcome_json
 
 use std/format/json (Json)
 use item
 use json (fraction)
 
-Event   = Session Text
-        ⊎ Model Text
-        ⊎ Title Text
-        ⊎ Shown Item
-        ⊎ Settled Text Status
-        ⊎ Drawn {key : Text, parent : Maybe Text, path : Text}
-        ⊎ Live {target : Target, text : Text, is_added : Bool}
-        ⊎ Used Usage
-        ⊎ McpServers (List Issue)
-        ⊎ InputAccepted Text
-Target  = Words Text ⊎ ShellOutput Text ⊎ ToolProgress Text ⊎ Reasoning ⊎ StatusLine
-Usage   = Usage {
+Event        = Session Text
+             ⊎ Model Text
+             ⊎ Title Text
+             ⊎ Shown Item
+             ⊎ Settled Text Status
+             ⊎ Drawn {key : Text, parent : Maybe Text, path : Text}
+             ⊎ Live {target : Target, text : Text, is_added : Bool}
+             ⊎ Used Usage
+             ⊎ McpServers (List Issue)
+             ⊎ InputAccepted Text
+             ⊎ Commands (List SlashCommand)
+Target       = Words Text ⊎ ShellOutput Text ⊎ ToolProgress Text ⊎ Reasoning ⊎ StatusLine
+SlashCommand = SlashCommand {name : Text, description : Text, hint : Maybe Text}
+Usage        = Usage {
     input : ℤ,
     output : ℤ,
     reasoning : ℤ,
@@ -26,10 +28,10 @@ Usage   = Usage {
     context_used : Maybe ℤ,
     context_window : Maybe ℤ,
     cost : Maybe F64}
-Issue   = Issue {name : Text, trouble : Trouble}
-Trouble = NeedsSignIn ⊎ NotStarted ⊎ NoAnswer
-Outcome = Succeeded ⊎ Stopped ⊎ Refused ⊎ Broken {message : Text, retry : Maybe Retry}
-Retry   = Overloaded ⊎ SignIn ⊎ AfterReset (Maybe ℤ)
+Issue        = Issue {name : Text, trouble : Trouble}
+Trouble      = NeedsSignIn ⊎ NotStarted ⊎ NoAnswer
+Outcome      = Succeeded ⊎ Stopped ⊎ Refused ⊎ Broken {message : Text, retry : Maybe Retry}
+Retry        = Overloaded ⊎ SignIn ⊎ AfterReset (Maybe ℤ)
 
 no_usage = Usage {
     input = 0,
@@ -69,6 +71,13 @@ event_json : Event → Json
   Used usage              ↦ Obj [("usage", usage_json usage)]
   McpServers issues       ↦ Obj [("mcp_servers", Arr (map issues issue_json))]
   InputAccepted id        ↦ Obj [("input_accepted", Str id)]
+  Commands commands       ↦ Obj [("commands", Arr (map commands command_json))]
+
+command_json : SlashCommand → Json
+  command ↦ Obj
+      ([("name", Str command.name)]
+          ⧺ (command.description ▷ ("" ↦ []; words ↦ [("description", Str words)]))
+          ⧺ (command.hint ▷ (Some hint ↦ [("hint", Str hint)]; None ↦ [])))
 
 target_json : Target → Json
   Words key         ↦ Obj [("text", Str key)]

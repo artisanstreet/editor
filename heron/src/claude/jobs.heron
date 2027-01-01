@@ -71,7 +71,7 @@ job_answered : Job × ToolResult × Bool → Maybe Job
   known, result, is_stopping ↦ is_settled known.status ▷ (
       True  ↦ None;
       False ↦ known.kind ▷ (
-          Agent _ _ _ _ _ _ _ _               ↦ known.is_background ∧ ¬ result.is_failed ▷ (
+          Agent _ ↦ known.is_background ∧ ¬ result.is_failed ▷ (
               True  ↦ None;
               False ↦ Some (known {kind = with_result known.kind result.text, status = ended}));
           Use tool title _ exit_code approval ↦ Some
@@ -85,23 +85,15 @@ job_answered : Job × ToolResult × Bool → Maybe Job
                   status = known.is_background ∧ ¬ result.is_failed ▷ (
                       True  ↦ known.status;
                       False ↦ ended)});
-          _ ↦ Some (known {status = ended})))
+          _       ↦ Some (known {status = ended})))
       where ended = (result.is_failed, is_stopping) ▷ (
                 (False, _)    ↦ Done;
                 (True, True)  ↦ Cancelled;
                 (True, False) ↦ Failed)
 
 with_result : Kind × Text → Kind
-  Agent name description prompt agent_id context_used model is_background _, words  ↦ Agent {
-      name,
-      description,
-      prompt,
-      agent_id,
-      context_used,
-      model,
-      is_background,
-      result = Some (Inline (without_marker words))}
-  kind, _  ↦ kind
+  Agent agent, words  ↦ Agent (agent {result = Some (Inline (without_marker words))})
+  kind, _             ↦ kind
 
 in_background : Jobs × Text → Jobs × List Event
   jobs, id ↦ changed jobs id (known ↦ known.is_background ▷ (
@@ -109,20 +101,19 @@ in_background : Jobs × Text → Jobs × List Event
       False ↦ Some (known {kind = with_background known.kind True, is_background = True})))
 
 with_background : Kind × Bool → Kind
-  Agent name description prompt agent_id context_used model _ result, is_background  ↦ Agent {
-      name, description, prompt, agent_id, context_used, model, is_background, result}
+  Agent agent, is_background  ↦ Agent (agent {is_background})
   Use (Shell command cwd _ is_watch) title output exit_code approval, is_background  ↦ Use {
       tool = Shell {command, cwd, is_background, is_watch},
       title,
       output,
       exit_code,
       approval}
-  kind, _  ↦ kind
+  kind, _                     ↦ kind
 
 agent_began : Jobs × Text × Text × Kind × Bool → Jobs × List Event
   jobs, id, task, agent, is_background ↦ job jobs id ▷ (
       Some _ ↦ changed jobs id (known ↦ known.kind ▷ (
-          Agent _ _ _ None _ _ _ _              ↦
+          Agent (Subagent {agent_id = None})    ↦
               Some (known {kind = with_agent_id known.kind task});
           Use (AgentMessage _ _ _ Sent) _ _ _ _ ↦ Some
               (known {
@@ -139,35 +130,21 @@ agent_began : Jobs × Text × Text × Kind × Bool → Jobs × List Event
           is_background = True}))
 
 with_agent_id : Kind × Text → Kind
-  Agent name description prompt _ context_used model is_background result, task  ↦ Agent {
-      name,
-      description,
-      prompt,
-      agent_id = Some task,
-      context_used,
-      model,
-      is_background,
-      result}
-  kind, _  ↦ kind
+  Agent agent, task  ↦ Agent (agent {agent_id = Some task})
+  kind, _            ↦ kind
 
 agent_used : Jobs × Text × Maybe ℤ × Maybe Text → Jobs × List Event
   jobs, _, None, _           ↦ (jobs, [])
   jobs, id, Some used, seen  ↦ changed jobs id (known ↦ known.kind ▷ (
-      Agent name description prompt agent_id context_used model is_background result ↦
-          context_used = Some used ∧ (seen = None ∨ seen = model) ▷ (
-              True  ↦ None;
-              False ↦ Some
-                  (known {
-                      kind = Agent {
-                          name,
-                          description,
-                          prompt,
-                          agent_id,
+      Agent agent ↦ agent.context_used = Some used ∧ (seen = None ∨ seen = agent.model) ▷ (
+          True  ↦ None;
+          False ↦ Some
+              (known {
+                  kind = Agent
+                      (agent {
                           context_used = Some used,
-                          model = seen = None ▷ (True ↦ model; False ↦ seen),
-                          is_background,
-                          result}}));
-      _ ↦ None))
+                          model = seen = None ▷ (True ↦ agent.model; False ↦ seen)})}));
+      _           ↦ None))
 
 progressed : Jobs × Text × Progress → Jobs × List Event
   jobs, id, next ↦ changed jobs id (known ↦ known.kind ▷ (
@@ -190,10 +167,11 @@ task_ended : Jobs × Text × Status × Maybe Text → Jobs × List Event
   jobs, id, status, summary ↦ changed jobs id (known ↦ known.is_background ▷ (
       False ↦ None;
       True  ↦ (known.kind, summary) ▷ (
-          (Agent _ _ _ _ _ _ _ _, Some words) ↦
-              Some (known {kind = with_result known.kind words, status})
+          (Agent _, Some words) ↦ Some (known {kind = with_result known.kind words, status})
               when status = Done;
-          _ ↦ is_settled known.status ▷ (True ↦ None; False ↦ Some (known {status})))))
+          _                     ↦ is_settled known.status ▷ (
+              True  ↦ None;
+              False ↦ Some (known {status})))))
 
 holders : Jobs → List Text
   jobs ↦ map
@@ -202,10 +180,7 @@ holders : Jobs → List Text
       (id, _ ↦ id)
 
 holds_the_turn : Job → Bool
-  Job _ None kind Running False  ↦ kind ▷ (
-      Use _ _ _ _ _         ↦ True;
-      Agent _ _ _ _ _ _ _ _ ↦ True;
-      _                     ↦ False)
+  Job _ None kind Running False  ↦ kind ▷ (Use _ _ _ _ _ ↦ True; Agent _ ↦ True; _ ↦ False)
   _                              ↦ False
 
 interrupted : Jobs → Jobs
@@ -236,8 +211,8 @@ tidied : Jobs × List Event × (Text → Bool) → Jobs
       past = fold over jobs.past (past, (id, _) ↦ retired past id)}))
 
 is_over : Job → Bool
-  Job _ _ (Agent _ _ _ _ _ _ _ _) _ _  ↦ False
-  known                                ↦ is_settled known.status ∧ ¬ known.is_background
+  Job _ _ (Agent _) _ _  ↦ False
+  known                  ↦ is_settled known.status ∧ ¬ known.is_background
 
 with_compacted : Jobs × Event → Jobs
   jobs, Shown item          ↦ kept_small jobs item.key item.status

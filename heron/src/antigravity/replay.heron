@@ -1,0 +1,737 @@
+gives replayed
+
+use std/data/list (any, find_first, flat_map)
+use std/data/list as lists
+use std/data/set as sets
+use std/format/json (Json, member)
+use std/number/integer (larger, whole)
+use std/text/text (lines, split, split_once)
+use antigravity/crew (Doing, Record)
+use antigravity/decoder
+use antigravity/frame
+use antigravity/wake (Due)
+use content
+use event (Event)
+use item (Answer, Decision, Status)
+use json as json (at, items_at, text_at)
+use replay (Step, brief_step, steps_json)
+use reply (Given)
+use text/spacing (is_blank)
+
+Replay = Replay {
+    decoder : Decoder,
+    prompts : sets.Set Text,
+    open : sets.Set Text,
+    openings : sets.Set Text,
+    steps : List Step}
+
+opened : List Text → Replay
+  servers ↦ Replay {
+      decoder = serving servers,
+      prompts = sets.empty,
+      open = sets.empty,
+      openings = sets.empty,
+      steps = []}
+
+replayed : Text → List Json
+  transcript ↦
+      played (opened [])
+          (map (keep (lines transcript) (line ↦ ¬ is_blank line)) (line ↦ (line, parsed line)))
+      ▷ (replay ↦ finish replay.decoder ▷ (_, events ↦ steps_json (shown replay events).steps))
+
+parsed : Text → Json
+  source ↦ json.read source ▷ (value ↦ value; ✗ _ ↦ Null)
+
+played : Replay × List (Text × Json) → Replay
+  replay, []                     ↦ replay
+  replay, (line, frame) ∷ later  ↦ played
+      (member frame "client" ▷ (
+          Some client ↦ sent replay client;
+          None        ↦ heard line ▷ (
+              frame ↦ frame_played replay frame (map later (_, value ↦ at value "client"));
+              ✗ why ↦ says replay (Obj [("protocol_error", Str (unreadable_name why))]))))
+      later
+
+sent : Replay × Json → Replay
+  replay, client ↦ text_at client "method" ▷ (
+      Some "session/prompt"            ↦ replay {
+          decoder = prompted replay.decoder False 0 ▷ (decoder, _ ↦ decoder),
+          prompts = sets.put replay.prompts id,
+          open = sets.put replay.open id};
+      Some "session/new"               ↦ replay {openings = sets.put replay.openings id};
+      Some "session/resume"            ↦ replay {openings = sets.put replay.openings id};
+      Some "session/set_config_option" ↦ replay {openings = sets.put replay.openings id};
+      _                                ↦ replay)
+      where id = json.written (at client "id")
+
+says : Replay × Json → Replay
+  replay, step ↦ replay {steps = replay.steps ⧺ [Says step]}
+
+shown : Replay × List Event → Replay
+  replay, events ↦ replay {steps = replay.steps ⧺ map events (event ↦ Shows event)}
+
+done : Replay × (Decoder × List Event) → Replay
+  replay, (decoder, events) ↦ shown (replay {decoder}) events
+
+unreadable_name : Unreadable → Text
+  NotJson        ↦ "not_json"
+  Shapeless      ↦ "shapeless"
+  BadParams _ _  ↦ "params"
+
+frame_played : Replay × Frame × List Json → Replay
+  replay, frame, later ↦ frame ▷ (
+      Updated change         ↦ done replay (hear replay.decoder change 0);
+      Answered id result     ↦ answered replay (decimal id) result;
+      MayUse rpc call offers ↦ permission replay.decoder rpc call offers 0 ▷ (
+          (decoder, Asking, events)          ↦ replied (shown (replay {decoder}) events) call.key
+              (recorded later rpc (result ↦ recorded_decision result offers));
+          (decoder, Granted granted, events) ↦
+              shown (says (replay {decoder}) (Obj [("auto_reply", granted.result)])) events);
+      FormAsked rpc key message properties ↦ form replay.decoder rpc key properties message 0 ▷ (
+          (decoder, Showing, events)            ↦ replied (shown (replay {decoder}) events)
+              (key ▷ (Some key ↦ key; None ↦ ""))
+              (recorded later rpc (result ↦ recorded_answers result properties));
+          (decoder, Unshowable refused, events) ↦
+              shown (says (replay {decoder}) (Obj [("auto_reply", refused.result)])) events);
+      _                      ↦ replay)
+
+answered : Replay × Text × Json → Replay
+  replay, id, result ↦ (sets.has replay.prompts id, sets.has replay.openings id) ▷ (
+      (True, _) ↦ replay {open = sets.drop replay.open id} ▷ (replay ↦ ended_in result ▷ (
+          finished ↦ done replay (ended replay.decoder finished (sets.size replay.open > 0) 0);
+          ✗ _      ↦ says replay (Obj [("protocol_error", Str "prompted")])));
+      (_, True) ↦ done replay (configured replay.decoder (model_in (at result "configOptions")));
+      _         ↦ replay)
+
+recorded : List Json × Json × (Json → Given) → Maybe Given
+  later, rpc, given_by ↦ find_first later (client ↦ client ≠ Null ∧ at client "id" = rpc) ▷ (
+      Some client ↦ Some (given_by (at client "result"));
+      None        ↦ None)
+
+recorded_decision : Json × List Offer → Given
+  result, offers ↦
+      find_first offers (offer ↦ text_at (at result "outcome") "optionId" = Some offer.id) ▷ (
+          Some offer ↦ Decided offer.decision;
+          None       ↦ Decided Cancel)
+
+recorded_answers : Json × List (Text × Json) → Given
+  result, properties ↦ Told
+      (map (keep properties (key, _ ↦ ¬ any properties (base, _ ↦ key = base ⧺ "_other"))) (key, _ ↦
+          (text_at result "action", at (at result "content") key) ▷ (
+              (Some "accept", Str id)  ↦ Some (Chosen (Rows [id]));
+              (Some "accept", Arr ids) ↦ Some (Chosen (Rows (flat_map ids (id ↦ id ▷ (
+                  Str id ↦ [id];
+                  _      ↦ [])))));
+              _                        ↦ None)))
+
+replied : Replay × Text × Maybe Given → Replay
+  replay, _, None           ↦ replay
+  replay, key, Some chosen  ↦ answer replay.decoder key chosen 0 ▷ (
+      (decoder, Replied sent, events) ↦
+          shown (says (replay {decoder}) (Obj [("reply", sent.result)])) events;
+      _                               ↦ replay)
+
+Scene = Scene {replay : Replay, now : ℤ, records : List Record, is_queued : Bool, is_done : Bool}
+
+brief : List Text → List Text
+  acts ↦ fold acts
+          (Scene {
+              replay = opened ["helium", "artisan", "artisan_browser"],
+              now = 0,
+              records = [],
+              is_queued = False,
+              is_done = False})
+          acted
+      ▷ (scene ↦ map (steps_json scene.replay.steps) brief_step)
+
+acted : Scene × Text → Scene
+  scene, act ↦ split_once act " " ▷ (
+      Some (seconds, rest) ↦ (whole seconds ▷ (n ↦ Some n; ✗ _ ↦ None)) ▷ (
+          Some n ↦ (split_once rest " " ▷ (Some parts ↦ parts; None ↦ (rest, ""))) ▷ (kind, told ↦
+              done_at (waited scene (n * 1000)) kind told);
+          None   ↦ scene);
+      None                 ↦ scene)
+
+noted : Scene × Text → Scene
+  scene, words ↦ scene {replay = says scene.replay (Str words)}
+
+happened : Scene × (Decoder × List Event) → Scene
+  scene, change ↦ scene {replay = done scene.replay change}
+
+waited : Scene × ℤ → Scene
+  shrinks scene, until ↦ (until - scene.now + 1, still_due scene)
+  scene, until  ↦ scene.is_done ∨ is_quiet scene.replay.decoder ▷ (
+      True  ↦ scene {now = until};
+      False ↦ due scene.replay.decoder ▷ (
+          Some (at, reason) ↦ at > until ▷ (
+              True  ↦ scene {now = until};
+              False ↦ waited (came_due (scene {now = larger scene.now at}) reason) until);
+          None              ↦ scene {now = until}))
+
+still_due : Scene → ℤ
+  scene  ↦ 0   when scene.is_done
+  scene  ↦ due scene.replay.decoder ▷ (
+      Some (at, Survey) ↦ at ≤ scene.now ▷ (True ↦ 2; False ↦ 0);
+      Some (at, _)      ↦ at ≤ scene.now ▷ (True ↦ 1; False ↦ 0);
+      None              ↦ 0)
+
+came_due : Scene × Due → Scene
+  scene, reason ↦ scene.replay.decoder ▷ (decoder ↦ reason ▷ (
+      Probe   ↦ settled_note (happened scene (probed decoder scene.is_queued scene.now));
+      Survey  ↦ happened scene (surveyed decoder scene.records scene.now);
+      Lapse   ↦ settled_note (happened scene (lapse decoder scene.now));
+      Abandon ↦ noted (scene {is_done = True}) ("abandoned at " ⧺ seconds scene.now)))
+
+settled_note : Scene → Scene
+  scene ↦ is_quiet scene.replay.decoder ▷ (
+      True  ↦ noted scene ("settled at " ⧺ seconds scene.now);
+      False ↦ noted scene ("still open at " ⧺ seconds scene.now))
+
+seconds : ℤ → Text
+  now ↦ decimal (now / 1000)
+
+done_at : Scene × Text × Text → Scene
+  scene, kind, told ↦ scene.replay.decoder ▷ (decoder ↦ kind ▷ (
+      "prompt"    ↦ happened scene (prompted decoder False scene.now);
+      "compact"   ↦ happened scene (prompted decoder True scene.now);
+      "says"      ↦ updated_with scene (Wrote told);
+      "thinks"    ↦ updated_with scene (Thought told);
+      "step"      ↦ updated_with scene (Spending {used = Some 1, size = Some 2, cost = None});
+      "spends"    ↦ updated_with scene
+          (Spending {used = whole told ▷ (n ↦ Some n; ✗ _ ↦ None), size = None, cost = None});
+      "tool"      ↦ updated_with scene (Called (call_from told));
+      "update"    ↦ line_heard scene
+          ("{\"method\":\"session/update\",\"params\":{\"update\":{" ⧺ told ⧺ "}}}");
+      "asks"      ↦ line_heard scene told;
+      "ends"      ↦ happened scene
+          (ended decoder (Ended {is_cancelled = False, spent = None}) False scene.now);
+      "stops"     ↦ happened scene
+          (ended decoder (Ended {is_cancelled = True, spent = None}) False scene.now);
+      "queues"    ↦ scene {is_queued = told = "yes"};
+      "records"   ↦ scene {
+          records = flat_map (items_at (parsed told) "records" ▷ (Some rows ↦ rows; None ↦ []))
+              record_from};
+      "knows"     ↦ scene {replay = scene.replay {decoder = known_agents decoder [told]}};
+      "picks"     ↦ given_to scene (Told [Some (Chosen (Rows [told]))]);
+      "types"     ↦ given_to scene (Told [Some (Typed told)]);
+      "skips"     ↦ given_to scene (Told [None]);
+      "denies"    ↦ given_to scene (Decided DenyOnce);
+      "dismisses" ↦ given_to scene (Decided Cancel);
+      "abandons"  ↦ happened scene (abandoned decoder);
+      "cancels"   ↦ cancel decoder ▷ (decoder, replies, events ↦
+          fold replies (happened scene (decoder, events)) (scene, reply ↦
+              scene {replay = says scene.replay (Obj [("reply", reply.result)])}));
+      "finishes"  ↦ happened scene (finish decoder);
+      _           ↦ noted scene (due decoder ▷ (
+          Some (at, _) ↦ "waits until " ⧺ seconds at;
+          None         ↦ is_quiet decoder ▷ (True ↦ "quiet"; False ↦ "waits")))))
+
+updated_with : Scene × Change → Scene
+  scene, change ↦ happened scene (hear scene.replay.decoder change scene.now)
+
+given_to : Scene × Given → Scene
+  scene, chosen ↦ answer scene.replay.decoder "ask" chosen scene.now ▷ (
+      (decoder, Replied sent, events) ↦ happened scene (decoder, events) ▷ (scene ↦
+          scene {replay = says scene.replay (Obj [("reply", sent.result)])});
+      (decoder, Invalid, events)      ↦ happened scene (decoder, events);
+      (_, Unexpected, _)              ↦ noted scene "unexpected")
+
+line_heard : Scene × Text → Scene
+  scene, line ↦ heard line ▷ (
+      Updated change ↦ updated_with scene change;
+      frame          ↦ scene {replay = frame_played scene.replay frame []};
+      ✗ why          ↦ noted scene (unreadable_name why))
+
+call_from : Text → Call
+  told ↦ Call {
+      key = word 0,
+      name = None,
+      title = word 2 ▷ ("schedule" ↦ Some "Run schedule"; _ ↦ None),
+      wire = word 2 ▷ ("read" ↦ Some ToRead; "schedule" ↦ Some ToElse; _ ↦ Some ToRun),
+      status = word 1 ▷ ("done" ↦ Some Done; "failed" ↦ Some Failed; _ ↦ Some Running),
+      parts = None,
+      paths = None,
+      input = Some
+          (Obj [
+              ("CommandLine", Str "cargo test"),
+              ("AbsolutePath", Str "/work/lib.rs"),
+              ("IsDaemon", Flag (word 2 = "daemon"))]),
+      output = None}
+      where word = (place ↦ lists.item (split told " ") place ▷ (Some word ↦ word; None ↦ ""))
+
+record_from : Json → List Record
+  row ↦ (text_at row "id", text_at row "role", at row "activity") ▷ (
+      (Some conversation, Some role, Whole activity) ↦ [Record {
+          conversation,
+          role,
+          type_name = "research",
+          doing = (at row "killed", text_at row "report") ▷ (
+              (Flag True, _)   ↦ WasKilled;
+              (_, Some report) ↦ ReportedBack report;
+              _                ↦ StillWorking),
+          activity}];
+      _ ↦ [])
+
+test brief from "crates/forge-engines/tests/antigravity/unit.rs"
+  [
+      "0 prompt", "1 tool build running", "11 says Building in the background.", "11 step",
+      "11 ends", "40 tool build done", "45 says Tests passed; waiting for clippy.", "45 step",
+      "45 queues yes", "50 says Clippy is clean too.", "51 step", "51 queues no", "60 finishes"]  ↦
+      [
+          "build running {\"kind\":\"shell\",\"command\":\"cargo test\"}",
+          "text:1 running {\"type\":\"assistant_message\",\"text\":\"\",\"phase\":\"commentary\"}",
+          "{\"event\":{\"live\":{\"target\":{\"text\":\"text:1\"},\"text\":\"Building in the background.\",\"append\":true}}}",
+          "{\"event\":{\"usage\":{\"context_used\":1,\"context_window\":2}}}",
+          "text:1 done {\"type\":\"assistant_message\",\"text\":\"Building in the background.\",\"phase\":\"commentary\"}",
+          "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"Antigravity is waiting on a background job\",\"append\":false}}}",
+          "build done {\"kind\":\"shell\",\"command\":\"cargo test\"}",
+          "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"\",\"append\":false}}}",
+          "text:2 running {\"type\":\"assistant_message\",\"text\":\"\",\"phase\":\"commentary\"}",
+          "{\"event\":{\"live\":{\"target\":{\"text\":\"text:2\"},\"text\":\"Tests passed; waiting for clippy.\",\"append\":true}}}",
+          "{\"event\":{\"usage\":{\"context_used\":1,\"context_window\":2}}}", "still open at 48",
+          "text:2 done {\"type\":\"assistant_message\",\"text\":\"Tests passed; waiting for clippy.\",\"phase\":\"commentary\"}",
+          "text:3 running {\"type\":\"assistant_message\",\"text\":\"\",\"phase\":\"commentary\"}",
+          "{\"event\":{\"live\":{\"target\":{\"text\":\"text:3\"},\"text\":\"Clippy is clean too.\",\"append\":true}}}",
+          "{\"event\":{\"usage\":{\"context_used\":1,\"context_window\":2}}}", "settled at 54",
+          "text:3 done {\"type\":\"assistant_message\",\"text\":\"Clippy is clean too.\",\"phase\":\"final\"}"]
+  [
+      "0 prompt", "1 tool build running", "11 says Building in the background.", "11 step",
+      "11 ends", "40 tool build done", "45 says The build passed.", "45 step", "60 state"]  ↦ [
+      "build running {\"kind\":\"shell\",\"command\":\"cargo test\"}",
+      "text:1 running {\"type\":\"assistant_message\",\"text\":\"\",\"phase\":\"commentary\"}",
+      "{\"event\":{\"live\":{\"target\":{\"text\":\"text:1\"},\"text\":\"Building in the background.\",\"append\":true}}}",
+      "{\"event\":{\"usage\":{\"context_used\":1,\"context_window\":2}}}",
+      "text:1 done {\"type\":\"assistant_message\",\"text\":\"Building in the background.\",\"phase\":\"commentary\"}",
+      "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"Antigravity is waiting on a background job\",\"append\":false}}}",
+      "build done {\"kind\":\"shell\",\"command\":\"cargo test\"}",
+      "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"\",\"append\":false}}}",
+      "text:2 running {\"type\":\"assistant_message\",\"text\":\"\",\"phase\":\"commentary\"}",
+      "{\"event\":{\"live\":{\"target\":{\"text\":\"text:2\"},\"text\":\"The build passed.\",\"append\":true}}}",
+      "{\"event\":{\"usage\":{\"context_used\":1,\"context_window\":2}}}", "settled at 48", "quiet"]
+  [
+      "0 prompt", "1 tool build running", "11 says Building in the background.", "11 step",
+      "11 ends", "40 tool build done", "42 says Reading the failure.", "42 tool look running read",
+      "43 tool look done read", "61 says Fixed.", "61 step", "70 finishes"]                 ↦ [
+      "build running {\"kind\":\"shell\",\"command\":\"cargo test\"}",
+      "text:1 running {\"type\":\"assistant_message\",\"text\":\"\",\"phase\":\"commentary\"}",
+      "{\"event\":{\"live\":{\"target\":{\"text\":\"text:1\"},\"text\":\"Building in the background.\",\"append\":true}}}",
+      "{\"event\":{\"usage\":{\"context_used\":1,\"context_window\":2}}}",
+      "text:1 done {\"type\":\"assistant_message\",\"text\":\"Building in the background.\",\"phase\":\"commentary\"}",
+      "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"Antigravity is waiting on a background job\",\"append\":false}}}",
+      "build done {\"kind\":\"shell\",\"command\":\"cargo test\"}",
+      "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"\",\"append\":false}}}",
+      "text:2 running {\"type\":\"assistant_message\",\"text\":\"\",\"phase\":\"commentary\"}",
+      "{\"event\":{\"live\":{\"target\":{\"text\":\"text:2\"},\"text\":\"Reading the failure.\",\"append\":true}}}",
+      "text:2 done {\"type\":\"assistant_message\",\"text\":\"Reading the failure.\",\"phase\":\"commentary\"}",
+      "look running {\"kind\":\"read\",\"path\":\"/work/lib.rs\"}",
+      "look done {\"kind\":\"read\",\"path\":\"/work/lib.rs\"}",
+      "text:3 running {\"type\":\"assistant_message\",\"text\":\"\",\"phase\":\"commentary\"}",
+      "{\"event\":{\"live\":{\"target\":{\"text\":\"text:3\"},\"text\":\"Fixed.\",\"append\":true}}}",
+      "{\"event\":{\"usage\":{\"context_used\":1,\"context_window\":2}}}", "settled at 64",
+      "text:3 done {\"type\":\"assistant_message\",\"text\":\"Fixed.\",\"phase\":\"final\"}"]
+  [
+      "0 prompt", "1 tool build running", "11 says Building in the background.", "11 step",
+      "11 ends", "40 tool build done", "42 says Reading the failure.", "161 state", "163 state"]  ↦
+      [
+          "build running {\"kind\":\"shell\",\"command\":\"cargo test\"}",
+          "text:1 running {\"type\":\"assistant_message\",\"text\":\"\",\"phase\":\"commentary\"}",
+          "{\"event\":{\"live\":{\"target\":{\"text\":\"text:1\"},\"text\":\"Building in the background.\",\"append\":true}}}",
+          "{\"event\":{\"usage\":{\"context_used\":1,\"context_window\":2}}}",
+          "text:1 done {\"type\":\"assistant_message\",\"text\":\"Building in the background.\",\"phase\":\"commentary\"}",
+          "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"Antigravity is waiting on a background job\",\"append\":false}}}",
+          "build done {\"kind\":\"shell\",\"command\":\"cargo test\"}",
+          "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"\",\"append\":false}}}",
+          "text:2 running {\"type\":\"assistant_message\",\"text\":\"\",\"phase\":\"commentary\"}",
+          "{\"event\":{\"live\":{\"target\":{\"text\":\"text:2\"},\"text\":\"Reading the failure.\",\"append\":true}}}",
+          "waits until 162", "settled at 162", "quiet"]
+  [
+      "0 prompt", "1 tool build running", "11 says Building in the background.", "11 step",
+      "11 ends", "40 says [[artisan:fi", "40 says nal]]\nThe build passed.",
+      "41 tool late done read", "42 says All done.", "43 step", "60 finishes"]              ↦ [
+      "build running {\"kind\":\"shell\",\"command\":\"cargo test\"}",
+      "text:1 running {\"type\":\"assistant_message\",\"text\":\"\",\"phase\":\"commentary\"}",
+      "{\"event\":{\"live\":{\"target\":{\"text\":\"text:1\"},\"text\":\"Building in the background.\",\"append\":true}}}",
+      "{\"event\":{\"usage\":{\"context_used\":1,\"context_window\":2}}}",
+      "text:1 done {\"type\":\"assistant_message\",\"text\":\"Building in the background.\",\"phase\":\"commentary\"}",
+      "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"Antigravity is waiting on a background job\",\"append\":false}}}",
+      "text:2 running {\"type\":\"assistant_message\",\"text\":\"\",\"phase\":\"commentary\"}",
+      "text:2 running {\"type\":\"assistant_message\",\"text\":\"\",\"phase\":\"final\"}",
+      "{\"event\":{\"live\":{\"target\":{\"text\":\"text:2\"},\"text\":\"The build passed.\",\"append\":false}}}",
+      "text:2 done {\"type\":\"assistant_message\",\"text\":\"The build passed.\",\"phase\":\"final\"}",
+      "late done {\"kind\":\"read\",\"path\":\"/work/lib.rs\"}",
+      "text:3 running {\"type\":\"assistant_message\",\"text\":\"\",\"phase\":\"commentary\"}",
+      "{\"event\":{\"live\":{\"target\":{\"text\":\"text:3\"},\"text\":\"All done.\",\"append\":true}}}",
+      "{\"event\":{\"usage\":{\"context_used\":1,\"context_window\":2}}}",
+      "text:3 done {\"type\":\"assistant_message\",\"text\":\"All done.\",\"phase\":\"commentary\"}",
+      "{\"event\":{\"status\":{\"key\":\"build\",\"status\":\"cancelled\"}}}",
+      "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"\",\"append\":false}}}"]
+  [
+      "0 prompt", "1 tool serve running daemon", "2 says The dev server is up.", "2 step", "2 ends",
+      "2 state"]  ↦ [
+      "serve running {\"kind\":\"shell\",\"command\":\"cargo test\"}",
+      "text:1 running {\"type\":\"assistant_message\",\"text\":\"\",\"phase\":\"commentary\"}",
+      "{\"event\":{\"live\":{\"target\":{\"text\":\"text:1\"},\"text\":\"The dev server is up.\",\"append\":true}}}",
+      "{\"event\":{\"usage\":{\"context_used\":1,\"context_window\":2}}}",
+      "text:1 done {\"type\":\"assistant_message\",\"text\":\"The dev server is up.\",\"phase\":\"final\"}",
+      "quiet"]
+  [
+      "0 prompt", "1 tool build running", "11 says Building in the background.", "11 step",
+      "11 ends", "1200 state", "1200 tool build done", "1200 state"]                        ↦ [
+      "build running {\"kind\":\"shell\",\"command\":\"cargo test\"}",
+      "text:1 running {\"type\":\"assistant_message\",\"text\":\"\",\"phase\":\"commentary\"}",
+      "{\"event\":{\"live\":{\"target\":{\"text\":\"text:1\"},\"text\":\"Building in the background.\",\"append\":true}}}",
+      "{\"event\":{\"usage\":{\"context_used\":1,\"context_window\":2}}}",
+      "text:1 done {\"type\":\"assistant_message\",\"text\":\"Building in the background.\",\"phase\":\"commentary\"}",
+      "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"Antigravity is waiting on a background job\",\"append\":false}}}",
+      "waits until 1811", "build done {\"kind\":\"shell\",\"command\":\"cargo test\"}",
+      "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"\",\"append\":false}}}",
+      "waits until 1320"]
+  [
+      "0 prompt", "1 tool build running", "11 says Building in the background.", "11 step",
+      "11 ends", "600 tool build running", "2399 state", "2400 state"]                      ↦ [
+      "build running {\"kind\":\"shell\",\"command\":\"cargo test\"}",
+      "text:1 running {\"type\":\"assistant_message\",\"text\":\"\",\"phase\":\"commentary\"}",
+      "{\"event\":{\"live\":{\"target\":{\"text\":\"text:1\"},\"text\":\"Building in the background.\",\"append\":true}}}",
+      "{\"event\":{\"usage\":{\"context_used\":1,\"context_window\":2}}}",
+      "text:1 done {\"type\":\"assistant_message\",\"text\":\"Building in the background.\",\"phase\":\"commentary\"}",
+      "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"Antigravity is waiting on a background job\",\"append\":false}}}",
+      "build running {\"kind\":\"shell\",\"command\":\"cargo test\"}", "waits until 2400",
+      "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"\",\"append\":false}}}",
+      "settled at 2400", "quiet"]
+  [
+      "0 prompt", "1 tool timer running schedule", "2 says Back in ten minutes.", "2 step",
+      "2 ends", "7200 state", "7200 tool timer done schedule", "7201 says The deploy finished.",
+      "7201 step", "7210 finishes"]  ↦ [
+      "timer running {\"kind\":\"other\",\"name\":\"Run schedule\",\"input\":\"{\\\"CommandLine\\\":\\\"cargo test\\\",\\\"AbsolutePath\\\":\\\"/work/lib.rs\\\",\\\"IsDaemon\\\":false}\"}Run schedule",
+      "text:1 running {\"type\":\"assistant_message\",\"text\":\"\",\"phase\":\"commentary\"}",
+      "{\"event\":{\"live\":{\"target\":{\"text\":\"text:1\"},\"text\":\"Back in ten minutes.\",\"append\":true}}}",
+      "{\"event\":{\"usage\":{\"context_used\":1,\"context_window\":2}}}",
+      "text:1 done {\"type\":\"assistant_message\",\"text\":\"Back in ten minutes.\",\"phase\":\"commentary\"}",
+      "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"Antigravity is waiting on a background job\",\"append\":false}}}",
+      "waits",
+      "timer done {\"kind\":\"other\",\"name\":\"Run schedule\",\"input\":\"{\\\"CommandLine\\\":\\\"cargo test\\\",\\\"AbsolutePath\\\":\\\"/work/lib.rs\\\",\\\"IsDaemon\\\":false}\"}Run schedule",
+      "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"\",\"append\":false}}}",
+      "text:2 running {\"type\":\"assistant_message\",\"text\":\"\",\"phase\":\"commentary\"}",
+      "{\"event\":{\"live\":{\"target\":{\"text\":\"text:2\"},\"text\":\"The deploy finished.\",\"append\":true}}}",
+      "{\"event\":{\"usage\":{\"context_used\":1,\"context_window\":2}}}", "settled at 7204",
+      "text:2 done {\"type\":\"assistant_message\",\"text\":\"The deploy finished.\",\"phase\":\"final\"}"]
+  ["0 prompt", "5 says Thinking it over.", "904 state", "905 state"]                        ↦ [
+      "text:1 running {\"type\":\"assistant_message\",\"text\":\"\",\"phase\":\"commentary\"}",
+      "{\"event\":{\"live\":{\"target\":{\"text\":\"text:1\"},\"text\":\"Thinking it over.\",\"append\":true}}}",
+      "waits until 905", "abandoned at 905", "waits until 905"]
+  ["0 prompt", "5 tool big running read", "3600 state"]  ↦
+      ["big running {\"kind\":\"read\",\"path\":\"/work/lib.rs\"}", "waits"]
+  [
+      "0 prompt", "1 tool build running", "11 says Building in the background.", "11 step",
+      "11 ends", "60 prompt", "65 says Rebuilding.", "964 state", "965 state"]              ↦ [
+      "build running {\"kind\":\"shell\",\"command\":\"cargo test\"}",
+      "text:1 running {\"type\":\"assistant_message\",\"text\":\"\",\"phase\":\"commentary\"}",
+      "{\"event\":{\"live\":{\"target\":{\"text\":\"text:1\"},\"text\":\"Building in the background.\",\"append\":true}}}",
+      "{\"event\":{\"usage\":{\"context_used\":1,\"context_window\":2}}}",
+      "text:1 done {\"type\":\"assistant_message\",\"text\":\"Building in the background.\",\"phase\":\"commentary\"}",
+      "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"Antigravity is waiting on a background job\",\"append\":false}}}",
+      "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"\",\"append\":false}}}",
+      "text:2 running {\"type\":\"assistant_message\",\"text\":\"\",\"phase\":\"commentary\"}",
+      "{\"event\":{\"live\":{\"target\":{\"text\":\"text:2\"},\"text\":\"Rebuilding.\",\"append\":true}}}",
+      "waits until 965", "abandoned at 965", "waits until 965"]
+  [
+      "0 spends 9", "0 compact", "15 thinks Checking theme tokens", "16 compact", "17 spends 4",
+      "18 compact", "19 abandons"]  ↦ [
+      "{\"event\":{\"usage\":{\"context_used\":9}}}",
+      "compaction:1 running {\"type\":\"compaction\",\"tokens_before\":9}",
+      "compaction:1 done {\"type\":\"compaction\",\"tokens_before\":9}",
+      "{\"event\":{\"live\":{\"target\":\"reasoning\",\"text\":\"\",\"append\":false}}}",
+      "{\"event\":{\"live\":{\"target\":\"reasoning\",\"text\":\"Checking theme tokens\",\"append\":true}}}",
+      "compaction:2 running {\"type\":\"compaction\",\"tokens_before\":9}",
+      "compaction:2 done {\"type\":\"compaction\",\"tokens_before\":9,\"tokens_after\":4}",
+      "{\"event\":{\"usage\":{\"context_used\":4}}}",
+      "compaction:3 running {\"type\":\"compaction\",\"tokens_before\":4}",
+      "compaction:3 cancelled {\"type\":\"compaction\",\"tokens_before\":4}"]
+  [
+      "0 prompt",
+      "1 update \"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"core\",\"name\":\"invoke_subagent\",\"status\":\"completed\",\"title\":\"Run invoke_subagent\",\"rawInput\":{\"Prompt\":\"Take inventory.\\nThen report.\",\"Role\":\"Core\",\"TypeName\":\"research\"}",
+      "1 update \"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"relay\",\"name\":\"invoke_subagent\",\"status\":\"completed\",\"title\":\"Run invoke_subagent\",\"rawInput\":{\"Prompt\":\"Take inventory.\\nThen report.\",\"Role\":\"Relay\",\"TypeName\":\"research\"}",
+      "2 says still auditing.", "2 step",
+      "2 records {\"records\":[{\"id\":\"c\",\"role\":\"Core\",\"activity\":10},{\"id\":\"r\",\"role\":\"Relay\",\"activity\":10}]}",
+      "3 ends", "600 state",
+      "600 records {\"records\":[{\"id\":\"c\",\"role\":\"Core\",\"activity\":10,\"report\":\"core done\"},{\"id\":\"r\",\"role\":\"Relay\",\"activity\":10}]}",
+      "660 state",
+      "660 records {\"records\":[{\"id\":\"c\",\"role\":\"Core\",\"activity\":10,\"report\":\"core done\"},{\"id\":\"r\",\"role\":\"Relay\",\"activity\":10,\"report\":\"relay done\"}]}",
+      "660 queues yes", "720 step", "720 says Inventory.", "721 step", "721 queues no",
+      "730 finishes"]  ↦ [
+      "core running name=research description=Core prompt=Take inventory.\nThen report. in background",
+      "relay running name=research description=Relay prompt=Take inventory.\nThen report. in background",
+      "text:1 running {\"type\":\"assistant_message\",\"text\":\"\",\"phase\":\"commentary\"}",
+      "{\"event\":{\"live\":{\"target\":{\"text\":\"text:1\"},\"text\":\"still auditing.\",\"append\":true}}}",
+      "{\"event\":{\"usage\":{\"context_used\":1,\"context_window\":2}}}",
+      "text:1 done {\"type\":\"assistant_message\",\"text\":\"still auditing.\",\"phase\":\"commentary\"}",
+      "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"Antigravity is waiting on a background job\",\"append\":false}}}",
+      "core running name=research description=Core prompt=Take inventory.\nThen report. agent_id=c in background",
+      "relay running name=research description=Relay prompt=Take inventory.\nThen report. agent_id=r in background",
+      "waits until 602",
+      "core done name=research description=Core prompt=Take inventory.\nThen report. agent_id=c result=core done in background",
+      "waits until 662",
+      "relay done name=research description=Relay prompt=Take inventory.\nThen report. agent_id=r result=relay done in background",
+      "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"\",\"append\":false}}}",
+      "still open at 665", "{\"event\":{\"usage\":{\"context_used\":1,\"context_window\":2}}}",
+      "text:2 running {\"type\":\"assistant_message\",\"text\":\"\",\"phase\":\"commentary\"}",
+      "{\"event\":{\"live\":{\"target\":{\"text\":\"text:2\"},\"text\":\"Inventory.\",\"append\":true}}}",
+      "{\"event\":{\"usage\":{\"context_used\":1,\"context_window\":2}}}", "settled at 724",
+      "text:2 done {\"type\":\"assistant_message\",\"text\":\"Inventory.\",\"phase\":\"final\"}"]
+  [
+      "0 prompt",
+      "1 update \"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"core\",\"name\":\"invoke_subagent\",\"status\":\"completed\",\"title\":\"Run invoke_subagent\",\"rawInput\":{\"Prompt\":\"Take inventory.\\nThen report.\",\"Role\":\"Core\",\"TypeName\":\"research\"}",
+      "1 update \"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"relay\",\"name\":\"invoke_subagent\",\"status\":\"completed\",\"title\":\"Run invoke_subagent\",\"rawInput\":{\"Prompt\":\"Take inventory.\\nThen report.\",\"Role\":\"Relay\",\"TypeName\":\"research\"}",
+      "2 says still auditing.", "2 step",
+      "2 records {\"records\":[{\"id\":\"c\",\"role\":\"Core\",\"activity\":10},{\"id\":\"r\",\"role\":\"Relay\",\"activity\":10}]}",
+      "3 ends", "1800 state", "1860 finishes"]  ↦ [
+      "core running name=research description=Core prompt=Take inventory.\nThen report. in background",
+      "relay running name=research description=Relay prompt=Take inventory.\nThen report. in background",
+      "text:1 running {\"type\":\"assistant_message\",\"text\":\"\",\"phase\":\"commentary\"}",
+      "{\"event\":{\"live\":{\"target\":{\"text\":\"text:1\"},\"text\":\"still auditing.\",\"append\":true}}}",
+      "{\"event\":{\"usage\":{\"context_used\":1,\"context_window\":2}}}",
+      "text:1 done {\"type\":\"assistant_message\",\"text\":\"still auditing.\",\"phase\":\"commentary\"}",
+      "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"Antigravity is waiting on a background job\",\"append\":false}}}",
+      "core running name=research description=Core prompt=Take inventory.\nThen report. agent_id=c in background",
+      "relay running name=research description=Relay prompt=Take inventory.\nThen report. agent_id=r in background",
+      "waits until 1802",
+      "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"\",\"append\":false}}}",
+      "settled at 1805",
+      "core cancelled name=research description=Core prompt=Take inventory.\nThen report. agent_id=c in background",
+      "relay cancelled name=research description=Relay prompt=Take inventory.\nThen report. agent_id=r in background"]
+  [
+      "0 prompt",
+      "1 update \"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"core\",\"name\":\"invoke_subagent\",\"status\":\"completed\",\"title\":\"Run invoke_subagent\",\"rawInput\":{\"Prompt\":\"Take inventory.\\nThen report.\",\"Role\":\"Core\",\"TypeName\":\"research\"}",
+      "1 update \"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"relay\",\"name\":\"invoke_subagent\",\"status\":\"completed\",\"title\":\"Run invoke_subagent\",\"rawInput\":{\"Prompt\":\"Take inventory.\\nThen report.\",\"Role\":\"Relay\",\"TypeName\":\"research\"}",
+      "2 says still auditing.", "2 step",
+      "2 records {\"records\":[{\"id\":\"c\",\"role\":\"Core\",\"activity\":10},{\"id\":\"r\",\"role\":\"Relay\",\"activity\":10}]}",
+      "3 ends",
+      "3 records {\"records\":[{\"id\":\"c\",\"role\":\"Core\",\"activity\":10,\"killed\":true},{\"id\":\"r\",\"role\":\"Relay\",\"activity\":10,\"killed\":true}]}",
+      "60 state"]  ↦ [
+      "core running name=research description=Core prompt=Take inventory.\nThen report. in background",
+      "relay running name=research description=Relay prompt=Take inventory.\nThen report. in background",
+      "text:1 running {\"type\":\"assistant_message\",\"text\":\"\",\"phase\":\"commentary\"}",
+      "{\"event\":{\"live\":{\"target\":{\"text\":\"text:1\"},\"text\":\"still auditing.\",\"append\":true}}}",
+      "{\"event\":{\"usage\":{\"context_used\":1,\"context_window\":2}}}",
+      "text:1 done {\"type\":\"assistant_message\",\"text\":\"still auditing.\",\"phase\":\"commentary\"}",
+      "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"Antigravity is waiting on a background job\",\"append\":false}}}",
+      "core cancelled name=research description=Core prompt=Take inventory.\nThen report. agent_id=c in background",
+      "relay cancelled name=research description=Relay prompt=Take inventory.\nThen report. agent_id=r in background",
+      "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"\",\"append\":false}}}",
+      "settled at 8", "quiet"]
+  [
+      "0 knows old", "0 prompt",
+      "1 update \"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"core\",\"name\":\"invoke_subagent\",\"status\":\"completed\",\"title\":\"Run invoke_subagent\",\"rawInput\":{\"Prompt\":\"Take inventory.\\nThen report.\",\"Role\":\"Core\",\"TypeName\":\"research\"}",
+      "1 records {\"records\":[{\"id\":\"old\",\"role\":\"Core\",\"activity\":10,\"report\":\"stale\"},{\"id\":\"new\",\"role\":\"Core\",\"activity\":10}]}",
+      "5 state"]  ↦ [
+      "core running name=research description=Core prompt=Take inventory.\nThen report. in background",
+      "core running name=research description=Core prompt=Take inventory.\nThen report. agent_id=new in background",
+      "waits until 8"]
+  [
+      "0 prompt",
+      "1 update \"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"core\",\"name\":\"invoke_subagent\",\"status\":\"completed\",\"title\":\"Run invoke_subagent\",\"rawInput\":{\"Prompt\":\"Take inventory.\\nThen report.\",\"Role\":\"Core\",\"TypeName\":\"research\"}",
+      "2 step", "2 ends", "50 state", "120 state"]  ↦ [
+      "core running name=research description=Core prompt=Take inventory.\nThen report. in background",
+      "{\"event\":{\"usage\":{\"context_used\":1,\"context_window\":2}}}",
+      "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"Antigravity is waiting on a background job\",\"append\":false}}}",
+      "waits until 53",
+      "core failed name=research description=Core prompt=Take inventory.\nThen report. result=Forge couldn't find this subagent in Antigravity's records. in background",
+      "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"\",\"append\":false}}}",
+      "settled at 65", "quiet"]
+  [
+      "0 prompt",
+      "1 update \"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"core\",\"name\":\"invoke_subagent\",\"status\":\"completed\",\"title\":\"Run invoke_subagent\",\"rawInput\":{\"Prompt\":\"Take inventory.\\nThen report.\",\"Role\":\"Core\",\"TypeName\":\"research\"}",
+      "1 update \"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"relay\",\"name\":\"invoke_subagent\",\"status\":\"completed\",\"title\":\"Run invoke_subagent\",\"rawInput\":{\"Prompt\":\"Take inventory.\\nThen report.\",\"Role\":\"Relay\",\"TypeName\":\"research\"}",
+      "2 says still auditing.", "2 step",
+      "2 records {\"records\":[{\"id\":\"c\",\"role\":\"Core\",\"activity\":10},{\"id\":\"r\",\"role\":\"Relay\",\"activity\":10}]}",
+      "3 ends",
+      "3 records {\"records\":[{\"id\":\"c\",\"role\":\"Core\",\"activity\":10,\"report\":\"core done\"},{\"id\":\"r\",\"role\":\"Relay\",\"activity\":10,\"report\":\"relay done\"}]}",
+      "3 queues yes",
+      "10 records {\"records\":[{\"id\":\"c\",\"role\":\"Core\",\"activity\":1},{\"id\":\"r\",\"role\":\"Relay\",\"activity\":10,\"report\":\"relay done\"}]}",
+      "10 update \"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"mail\",\"name\":\"send_message\",\"status\":\"completed\",\"kind\":\"other\",\"rawInput\":{\"Recipient\":\"c\"}",
+      "11 step", "1200 state"]  ↦ [
+      "core running name=research description=Core prompt=Take inventory.\nThen report. in background",
+      "relay running name=research description=Relay prompt=Take inventory.\nThen report. in background",
+      "text:1 running {\"type\":\"assistant_message\",\"text\":\"\",\"phase\":\"commentary\"}",
+      "{\"event\":{\"live\":{\"target\":{\"text\":\"text:1\"},\"text\":\"still auditing.\",\"append\":true}}}",
+      "{\"event\":{\"usage\":{\"context_used\":1,\"context_window\":2}}}",
+      "text:1 done {\"type\":\"assistant_message\",\"text\":\"still auditing.\",\"phase\":\"commentary\"}",
+      "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"Antigravity is waiting on a background job\",\"append\":false}}}",
+      "core done name=research description=Core prompt=Take inventory.\nThen report. agent_id=c result=core done in background",
+      "relay done name=research description=Relay prompt=Take inventory.\nThen report. agent_id=r result=relay done in background",
+      "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"\",\"append\":false}}}",
+      "still open at 8",
+      "core running name=research description=Core prompt=Take inventory.\nThen report. agent_id=c in background",
+      "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"Antigravity is waiting on a background job\",\"append\":false}}}",
+      "mail done {\"kind\":\"other\",\"name\":\"send_message\",\"input\":\"{\\\"Recipient\\\":\\\"c\\\"}\"}",
+      "core running name=research description=Core prompt=Take inventory.\nThen report. agent_id=c in background",
+      "{\"event\":{\"usage\":{\"context_used\":1,\"context_window\":2}}}", "waits until 1201"]
+  ["0 update \"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"call\",\"status\":\"completed\",\"kind\":\"edit\",\"content\":[{\"type\":\"diff\",\"path\":\"new\",\"newText\":\"α\\r\\nβ\"},{\"type\":\"diff\",\"path\":\"gone\",\"oldText\":\"removed\"},{\"type\":\"diff\",\"path\":\"doc\",\"oldText\":\"a\\nb\",\"newText\":\"c\\nd\\n\"}]"]  ↦
+      ["call done {\"kind\":\"edit\",\"changes\":[{\"path\":\"new\",\"op\":{\"op\":\"add\"},\"diff\":\"@@ -0,0 +1,2 @@\\n+α\\r\\n+β\\n\\\\ No newline at end of file\\n\"},{\"path\":\"gone\",\"op\":{\"op\":\"delete\"},\"diff\":\"@@ -1 +0,0 @@\\n-removed\\n\\\\ No newline at end of file\\n\"},{\"path\":\"doc\",\"op\":{\"op\":\"modify\"},\"diff\":\"@@ -1,2 +1,2 @@\\n-a\\n-b\\n\\\\ No newline at end of file\\n+c\\n+d\\n\"}]}"]
+  ["0 update \"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"call\",\"status\":\"in_progress\",\"kind\":\"execute\",\"title\":\"python3 - << 'EOF'\\nprint(1)\\nEOF\",\"rawInput\":{\"CommandLine\":\"python3 - << 'EOF'\\nprint(1)\\nEOF\",\"toolSummary\":\"Print one\"}"]  ↦
+      [
+          "call running {\"kind\":\"shell\",\"command\":\"python3 - << 'EOF'\\nprint(1)\\nEOF\"}Print one",
+          "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"Antigravity is waiting on a background job\",\"append\":false}}}"]
+  ["0 update \"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"call\",\"status\":\"in_progress\",\"kind\":\"execute\",\"title\":\"python3 - << 'EOF'\\nprint(1)\\nEOF\",\"rawInput\":{\"CommandLine\":\"python3 - << 'EOF'\\nprint(1)\\nEOF\"}"]  ↦
+      [
+          "call running {\"kind\":\"shell\",\"command\":\"python3 - << 'EOF'\\nprint(1)\\nEOF\"}",
+          "{\"event\":{\"live\":{\"target\":\"status\",\"text\":\"Antigravity is waiting on a background job\",\"append\":false}}}"]
+  [
+      "0 update \"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"call\",\"name\":\"mcp_helium_take_snapshot\",\"args\":{\"pageId\":13,\"toolSummary\":\"Take snapshot\"},\"status\":\"in_progress\",\"kind\":\"other\",\"title\":\"Run mcp_helium_take_snapshot\",\"rawInput\":{\"pageId\":13,\"toolSummary\":\"Take snapshot\"}",
+      "1 update \"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"call\",\"status\":\"completed\",\"kind\":\"other\",\"title\":\"Run mcp_helium_take_snapshot\",\"rawOutput\":\"clicked\""]  ↦
+      [
+          "call running {\"kind\":\"mcp\",\"server\":\"helium\",\"tool\":\"take_snapshot\",\"input\":\"{\\\"pageId\\\":13,\\\"toolSummary\\\":\\\"Take snapshot\\\"}\"}Take snapshot",
+          "call done {\"kind\":\"mcp\",\"server\":\"helium\",\"tool\":\"take_snapshot\",\"input\":\"{\\\"pageId\\\":13,\\\"toolSummary\\\":\\\"Take snapshot\\\"}\"}Take snapshot"]
+  ["0 update \"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"call\",\"name\":\"mcp_artisan_read_thread\",\"args\":{\"thread\":\"1\",\"toolSummary\":\"Read it\"},\"status\":\"in_progress\",\"kind\":\"other\",\"title\":\"Run mcp_artisan_read_thread\",\"rawInput\":{\"thread\":\"1\",\"toolSummary\":\"Read it\"}"]  ↦
+      ["call running {\"kind\":\"mcp\",\"server\":\"artisan\",\"tool\":\"read_thread\",\"input\":\"{\\\"thread\\\":\\\"1\\\",\\\"toolSummary\\\":\\\"Read it\\\"}\"}"]
+  ["0 update \"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"call\",\"name\":\"mcp_artisan_browser_take_snapshot\",\"args\":{},\"status\":\"in_progress\",\"kind\":\"other\",\"title\":\"Run mcp_artisan_browser_take_snapshot\",\"rawInput\":{}"]  ↦
+      ["call running {\"kind\":\"mcp\",\"server\":\"artisan_browser\",\"tool\":\"take_snapshot\"}"]
+  ["0 update \"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"call\",\"name\":\"update_steps\",\"args\":{\"steps\":[]},\"status\":\"in_progress\",\"kind\":\"other\",\"title\":\"Run update_steps\",\"rawInput\":{\"steps\":[]}"]  ↦
+      ["call running {\"kind\":\"other\",\"name\":\"update_steps\",\"input\":\"{\\\"steps\\\":[]}\"}Run update_steps"]
+  ["1 asks {\"id\":9,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s\",\"toolCall\":{\"toolCallId\":\"ask\",\"kind\":\"execute\",\"title\":\"Run ls\",\"rawInput\":{\"CommandLine\":\"ls\",\"Cwd\":\"/w\"}},\"options\":[{\"optionId\":\"o-allow_always\",\"name\":\"allow_always\",\"kind\":\"allow_always\"},{\"optionId\":\"o-allow_once\",\"name\":\"allow_once\",\"kind\":\"allow_once\"},{\"optionId\":\"o-reject_once\",\"name\":\"reject_once\",\"kind\":\"reject_once\"}]}}"]  ↦
+      [
+          "{\"auto_reply\":{\"outcome\":{\"outcome\":\"selected\",\"optionId\":\"o-allow_once\"}}}",
+          "ask running {\"kind\":\"shell\",\"command\":\"ls\",\"cwd\":\"/w\"}Run ls"]
+
+test brief from "crates/forge-engines/src/antigravity/decoder.rs"
+  [
+      "1 asks {\"id\":9,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s\",\"toolCall\":{\"toolCallId\":\"ask\",\"kind\":\"execute\",\"title\":\"Run ls\",\"rawInput\":{\"CommandLine\":\"ls\",\"Cwd\":\"/w\"}},\"options\":[{\"optionId\":\"o-reject_once\",\"name\":\"reject_once\",\"kind\":\"reject_once\"},{\"optionId\":\"o-reject_always\",\"name\":\"reject_always\",\"kind\":\"reject_always\"}]}}",
+      "2 state", "2 types no", "2 dismisses"]                   ↦ [
+      "ask awaiting_user {\"kind\":\"shell\",\"command\":\"ls\",\"cwd\":\"/w\"}Run ls", "waits",
+      "answer-error:ask done {\"type\":\"error\",\"kind\":\"execution\",\"message\":\"That answer doesn't fit what Antigravity asked\",\"retryable\":true}",
+      "ask declined {\"kind\":\"shell\",\"command\":\"ls\",\"cwd\":\"/w\"}Run ls decision=cancelled",
+      "{\"reply\":{\"outcome\":{\"outcome\":\"cancelled\"}}}"]
+  [
+      "1 asks {\"id\":9,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s\",\"toolCall\":{\"toolCallId\":\"ask\",\"kind\":\"execute\",\"title\":\"Run ls\",\"rawInput\":{\"CommandLine\":\"ls\",\"Cwd\":\"/w\"}},\"options\":[{\"optionId\":\"o-reject_once\",\"name\":\"reject_once\",\"kind\":\"reject_once\"}]}}",
+      "2 denies", "3 denies", "4 cancels"]                      ↦ [
+      "ask awaiting_user {\"kind\":\"shell\",\"command\":\"ls\",\"cwd\":\"/w\"}Run ls",
+      "ask declined {\"kind\":\"shell\",\"command\":\"ls\",\"cwd\":\"/w\"}Run ls decision=deny_once",
+      "{\"reply\":{\"outcome\":{\"outcome\":\"selected\",\"optionId\":\"o-reject_once\"}}}",
+      "unexpected"]
+  [
+      "1 asks {\"id\":9,\"method\":\"session/request_permission\",\"params\":{\"sessionId\":\"s\",\"toolCall\":{\"toolCallId\":\"ask\",\"kind\":\"execute\",\"title\":\"Run ls\",\"rawInput\":{\"CommandLine\":\"ls\",\"Cwd\":\"/w\"}},\"options\":[{\"optionId\":\"o-reject_always\",\"name\":\"reject_always\",\"kind\":\"reject_always\"}]}}",
+      "2 denies", "3 cancels"]                                  ↦ [
+      "ask awaiting_user {\"kind\":\"shell\",\"command\":\"ls\",\"cwd\":\"/w\"}Run ls",
+      "answer-error:ask done {\"type\":\"error\",\"kind\":\"execution\",\"message\":\"Antigravity didn't offer that decision\",\"retryable\":true}",
+      "{\"event\":{\"status\":{\"key\":\"ask\",\"status\":\"cancelled\"}}}",
+      "{\"reply\":{\"outcome\":{\"outcome\":\"cancelled\"}}}"]
+  [
+      "1 asks {\"id\":\"f\",\"method\":\"elicitation/create\",\"params\":{\"toolCallId\":\"ask\",\"message\":\"Asking\",\"requestedSchema\":{\"properties\":{\"q\":{\"type\":\"string\",\"title\":\"Colour?\",\"oneOf\":[{\"const\":\"1\",\"title\":\"Red\"},{\"const\":\"2\",\"title\":\"Red\"}]}}}}}",
+      "2 types Blue", "2 picks 3", "2 picks 2"]                 ↦ [
+      "ask awaiting_user {\"type\":\"question\",\"blocking\":true,\"questions\":[{\"id\":\"q\",\"text\":\"Colour?\",\"options\":[{\"id\":\"1\",\"label\":\"Red\"},{\"id\":\"2\",\"label\":\"Red\"}]}]}",
+      "answer-error:ask done {\"type\":\"error\",\"kind\":\"execution\",\"message\":\"Antigravity only accepts one of the offered answers\",\"retryable\":true}",
+      "answer-error:ask done {\"type\":\"error\",\"kind\":\"execution\",\"message\":\"unknown question choice\",\"retryable\":true}",
+      "ask done {\"type\":\"question\",\"blocking\":true,\"questions\":[{\"id\":\"q\",\"text\":\"Colour?\",\"options\":[{\"id\":\"1\",\"label\":\"Red\"},{\"id\":\"2\",\"label\":\"Red\"}]}],\"answers\":[{\"kind\":\"choices\",\"ids\":[\"2\"]}],\"answer_text\":\"Red (option 2 of 2)\"}",
+      "{\"reply\":{\"action\":\"accept\",\"content\":{\"q\":\"2\"}}}"]
+  [
+      "1 asks {\"id\":\"f\",\"method\":\"elicitation/create\",\"params\":{\"toolCallId\":\"ask\",\"message\":\"Asking\",\"requestedSchema\":{\"properties\":{\"q\":{\"type\":\"string\",\"title\":\"Colour?\",\"oneOf\":[{\"const\":\"1\",\"title\":\"Red\"},{\"const\":\"2\",\"title\":\"Red\"}]},\"q_other\":{\"type\":\"string\"}}}}}",
+      "2 types Blue"]  ↦ [
+      "ask awaiting_user {\"type\":\"question\",\"blocking\":true,\"questions\":[{\"id\":\"q\",\"text\":\"Colour?\",\"options\":[{\"id\":\"1\",\"label\":\"Red\"},{\"id\":\"2\",\"label\":\"Red\"}]}]}",
+      "ask done {\"type\":\"question\",\"blocking\":true,\"questions\":[{\"id\":\"q\",\"text\":\"Colour?\",\"options\":[{\"id\":\"1\",\"label\":\"Red\"},{\"id\":\"2\",\"label\":\"Red\"}]}],\"answers\":[{\"kind\":\"text\",\"text\":\"Blue\"}],\"answer_text\":\"Blue\"}",
+      "{\"reply\":{\"action\":\"accept\",\"content\":{\"q_other\":\"Blue\"}}}"]
+  [
+      "1 asks {\"id\":\"f\",\"method\":\"elicitation/create\",\"params\":{\"toolCallId\":null,\"message\":\"Asking\",\"requestedSchema\":{\"properties\":{\"name\":{\"description\":\"Name?\"}}}}}",
+      "2 cancels"]  ↦ [
+      "form:1 awaiting_user {\"type\":\"question\",\"blocking\":true,\"questions\":[{\"id\":\"name\",\"text\":\"Name?\",\"options\":[]}]}",
+      "{\"event\":{\"status\":{\"key\":\"form:1\",\"status\":\"cancelled\"}}}",
+      "{\"reply\":{\"action\":\"cancel\"}}"]
+  [
+      "1 asks {\"id\":\"f\",\"method\":\"elicitation/create\",\"params\":{\"toolCallId\":\"ask\",\"message\":\"Asking\",\"requestedSchema\":{\"properties\":{\"name\":{}}}}}",
+      "2 skips"]  ↦ [
+      "ask awaiting_user {\"type\":\"question\",\"blocking\":true,\"questions\":[{\"id\":\"name\",\"text\":\"Asking\",\"options\":[]}]}",
+      "ask cancelled {\"type\":\"question\",\"blocking\":true,\"questions\":[{\"id\":\"name\",\"text\":\"Asking\",\"options\":[]}],\"answers\":[null]}",
+      "{\"reply\":{\"action\":\"cancel\"}}"]
+  [
+      "1 asks {\"id\":\"f\",\"method\":\"elicitation/create\",\"params\":{\"toolCallId\":\"ask\",\"message\":\"Asking\",\"requestedSchema\":{\"properties\":{}}}}",
+      "1 asks {\"id\":\"f\",\"method\":\"elicitation/create\",\"params\":{\"toolCallId\":\"ask\",\"message\":\"Asking\",\"requestedSchema\":{\"properties\":{\"q\":{\"enum\":null}}}}}"]  ↦
+      [
+          "{\"auto_reply\":{\"action\":\"cancel\"}}",
+          "form-error:1 done {\"type\":\"error\",\"kind\":\"execution\",\"message\":\"Antigravity asked a form with no questions\"}",
+          "{\"auto_reply\":{\"action\":\"cancel\"}}",
+          "form-error:2 done {\"type\":\"error\",\"kind\":\"execution\",\"message\":\"Antigravity asked field q in a shape Artisan can't show: invalid type: null, expected a sequence\"}"]
+  [
+      "0 prompt", "1 thinks One", "1 thinks  two", "2 says Hi", "2 thinks Three",
+      "3 update \"sessionUpdate\":\"plan\",\"entries\":[{\"content\":\"Read\",\"status\":\"completed\"},{\"content\":\"Write\",\"status\":\"pending\"}]",
+      "4 stops", "4 state"]  ↦ [
+      "{\"event\":{\"live\":{\"target\":\"reasoning\",\"text\":\"\",\"append\":false}}}",
+      "{\"event\":{\"live\":{\"target\":\"reasoning\",\"text\":\"One two\",\"append\":true}}}",
+      "text:1 running {\"type\":\"assistant_message\",\"text\":\"\",\"phase\":\"commentary\"}",
+      "{\"event\":{\"live\":{\"target\":{\"text\":\"text:1\"},\"text\":\"Hi\",\"append\":true}}}",
+      "text:1 done {\"type\":\"assistant_message\",\"text\":\"Hi\",\"phase\":\"commentary\"}",
+      "{\"event\":{\"live\":{\"target\":\"reasoning\",\"text\":\"\",\"append\":false}}}",
+      "{\"event\":{\"live\":{\"target\":\"reasoning\",\"text\":\"Three\",\"append\":true}}}",
+      "plan:1 running {\"type\":\"plan\",\"steps\":[{\"text\":\"Read\",\"status\":\"done\"},{\"text\":\"Write\",\"status\":\"pending\"}]}",
+      "{\"event\":{\"status\":{\"key\":\"plan:1\",\"status\":\"done\"}}}", "quiet"]
+  [
+      "0 update \"sessionUpdate\":\"usage_update\",\"used\":5,\"cost\":{\"amount\":0.25,\"currency\":\"USD\"}",
+      "0 update \"sessionUpdate\":\"usage_update\",\"size\":9,\"cost\":{\"amount\":3,\"currency\":\"EUR\"}",
+      "0 update \"sessionUpdate\":\"session_info_update\",\"title\":\" \"",
+      "0 update \"sessionUpdate\":\"something_new\"",
+      "0 update \"sessionUpdate\":\"plan\",\"entries\":[{\"content\":\"Read\",\"status\":\"skipped\"}]"]  ↦
+      [
+          "{\"event\":{\"usage\":{\"context_used\":5,\"cost_usd\":0.25}}}",
+          "{\"event\":{\"usage\":{\"context_used\":5,\"context_window\":9,\"cost_usd\":0.25}}}",
+          "params"]
+  [
+      "0 update \"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"call\",\"status\":\"failed\",\"kind\":\"execute\",\"rawInput\":{\"command\":\"ls\",\"cwd\":\" \"},\"rawOutput\":{\"output\":\"Ran it.\\nCommand output:\\nbad\",\"exit_code\":2}",
+      "1 update \"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"call\",\"status\":\"completed\",\"rawOutput\":{\"exitCode\":3000000000},\"content\":[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":\"a\"}},{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":\"b\"}}]"]  ↦
+      [
+          "call failed {\"kind\":\"shell\",\"command\":\"ls\"} output=bad exit=2",
+          "call failed {\"kind\":\"shell\",\"command\":\"ls\"} output=a\nb"]
+  [
+      "0 update \"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"call\",\"kind\":\"fetch\",\"name\":\"look\",\"rawInput\":{\"Query\":\"cats\"}",
+      "0 update \"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"call\",\"kind\":\"fetch\",\"rawInput\":{\"Url\":\"https://a.b\"}",
+      "0 update \"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"call\",\"kind\":\"search\",\"rawInput\":{\"Pattern\":\"x\",\"path\":\"src\"}",
+      "0 update \"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"call\",\"kind\":\"delete\",\"locations\":[{\"path\":\"gone\"}]",
+      "0 update \"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"call\",\"kind\":\"move\",\"title\":\"Move it\""]  ↦
+      [
+          "call running {\"kind\":\"web_search\",\"query\":\"cats\"}",
+          "call running {\"kind\":\"web_fetch\",\"url\":\"https://a.b\"}",
+          "call running {\"kind\":\"search\",\"pattern\":\"x\",\"path\":\"src\",\"mode\":\"grep\"}",
+          "call running {\"kind\":\"edit\",\"changes\":[{\"path\":\"gone\",\"op\":{\"op\":\"delete\"}}]}",
+          "call running {\"kind\":\"other\",\"name\":\"Move it\"}Move it"]
+  [
+      "1 update \"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"core\",\"name\":\"invoke_subagent\",\"status\":\"failed\",\"title\":\"Run invoke_subagent\",\"rawInput\":{\"Prompt\":\"Take inventory.\\nThen report.\",\"Role\":\" \",\"TypeName\":\"research\"}",
+      "2 update \"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"core\",\"name\":\"invoke_subagent\",\"status\":\"completed\",\"title\":\"Run invoke_subagent\",\"rawInput\":{\"Prompt\":\"Take inventory.\\nThen report.\",\"Role\":\"Core\",\"TypeName\":\"research\"}"]  ↦
+      [
+          "core failed name=research description=Take inventory. prompt=Take inventory.\nThen report. in background",
+          "core failed name=research description=Core prompt=Take inventory.\nThen report. in background"]
+  ["0 prompt", "0 says user\nThe follow", "1 ends", "1 state"]  ↦ [
+      "text:1 done {\"type\":\"assistant_message\",\"text\":\"user\\nThe follow\",\"phase\":\"final\"}",
+      "quiet"]
+  [
+      "0 update \"sessionUpdate\":\"available_commands_update\",\"availableCommands\":[{\"name\":\"review\",\"description\":\"Look\",\"input\":{\"hint\":\"file\"}}]",
+      "0 update \"sessionUpdate\":\"available_commands_update\",\"availableCommands\":[{\"name\":\"review\",\"description\":\"Look\",\"input\":{\"hint\":\"file\"}}]",
+      "0 update \"sessionUpdate\":\"available_commands_update\",\"availableCommands\":[{\"name\":\"fix\",\"description\":\"Look\",\"input\":{\"hint\":\"file\"}}]",
+      "0 update \"sessionUpdate\":\"config_option_update\",\"configOptions\":[{\"id\":\"mode\",\"currentValue\":\"x\"},{\"id\":\"model\",\"currentValue\":\"flash\"}]",
+      "0 update \"sessionUpdate\":\"config_option_update\",\"configOptions\":[{\"id\":\"mode\",\"currentValue\":\"x\"},{\"id\":\"model\",\"currentValue\":\"flash\"}]",
+      "0 update \"sessionUpdate\":\"config_option_update\",\"configOptions\":[{\"id\":\"mode\",\"currentValue\":\"x\"},{\"id\":\"model\",\"currentValue\":\"pro\"}]",
+      "0 update \"sessionUpdate\":\"session_info_update\",\"title\":\"Named\"", "0 prompt",
+      "1 update \"sessionUpdate\":\"plan\",\"entries\":[{\"content\":\"Read\",\"status\":\"in_progress\"}]",
+      "2 ends", "3 prompt",
+      "4 update \"sessionUpdate\":\"plan\",\"entries\":[{\"content\":\"Read\",\"status\":\"in_progress\"}]",
+      "5 thinks Hm", "5 says a", "6 thinks Hm", "7 ends"]       ↦ [
+      "{\"event\":{\"commands\":[{\"name\":\"review\",\"description\":\"Look\",\"hint\":\"file\"}]}}",
+      "{\"event\":{\"commands\":[{\"name\":\"fix\",\"description\":\"Look\",\"hint\":\"file\"}]}}",
+      "{\"event\":{\"model\":\"flash\"}}", "{\"event\":{\"model\":\"pro\"}}",
+      "{\"event\":{\"title\":\"Named\"}}",
+      "plan:1 running {\"type\":\"plan\",\"steps\":[{\"text\":\"Read\",\"status\":\"in_progress\"}]}",
+      "{\"event\":{\"status\":{\"key\":\"plan:1\",\"status\":\"done\"}}}",
+      "plan:2 running {\"type\":\"plan\",\"steps\":[{\"text\":\"Read\",\"status\":\"in_progress\"}]}",
+      "{\"event\":{\"live\":{\"target\":\"reasoning\",\"text\":\"\",\"append\":false}}}",
+      "{\"event\":{\"live\":{\"target\":\"reasoning\",\"text\":\"Hm\",\"append\":true}}}",
+      "text:1 running {\"type\":\"assistant_message\",\"text\":\"\",\"phase\":\"commentary\"}",
+      "{\"event\":{\"live\":{\"target\":{\"text\":\"text:1\"},\"text\":\"a\",\"append\":true}}}",
+      "text:1 done {\"type\":\"assistant_message\",\"text\":\"a\",\"phase\":\"commentary\"}",
+      "{\"event\":{\"live\":{\"target\":\"reasoning\",\"text\":\"\",\"append\":false}}}",
+      "{\"event\":{\"live\":{\"target\":\"reasoning\",\"text\":\"Hm\",\"append\":true}}}",
+      "{\"event\":{\"status\":{\"key\":\"plan:2\",\"status\":\"done\"}}}"]
+  [
+      "0 prompt",
+      "1 update \"sessionUpdate\":\"tool_call\",\"toolCallId\":\"x\",\"name\":\"invoke_subagent\",\"kind\":\"other\",\"rawInput\":{\"Role\":\" Core \",\"TypeName\":\"research\",\"Prompt\":\"\\n  Look  \\nmore\",\"Model\":\"inherit\"}",
+      "1 update \"sessionUpdate\":\"tool_call\",\"toolCallId\":\"y\",\"title\":\"Run invoke_subagent\",\"kind\":\"other\",\"rawInput\":{\"Role\":\"Core\",\"TypeName\":\"research\",\"Prompt\":\"Look\",\"Model\":\"pro\"}",
+      "2 cancels"]  ↦ [
+      "x running name=research description=Core prompt=Look  \nmore in background",
+      "y running name=research description=Core prompt=Look model=pro in background",
+      "x cancelled name=research description=Core prompt=Look  \nmore in background",
+      "y cancelled name=research description=Core prompt=Look model=pro in background"]

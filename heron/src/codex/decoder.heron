@@ -330,45 +330,20 @@ turn_began : Decoder × Maybe Text × Text → Decoder
   decoder, None, id     ↦ decoder {turn = Some id, is_unanswered = False}
   decoder, Some key, _  ↦ with_items decoder (items.altered decoder.items key (known ↦
       is_settled known.status ▷ (
-          True  ↦ with_worker known (worker ↦ worker {status = Running, result = None});
+          True  ↦ with_worker known Running (worker ↦ worker {result = None});
           False ↦ None)))
 
-Worker = Worker {
-    status : Status,
-    name : Maybe Text,
-    prompt : Maybe Content,
-    agent_id : Maybe Text,
-    model : Maybe Text,
-    result : Maybe Content}
-
-with_worker : items.Tracked × (Worker → Worker) → Maybe items.Tracked
-  known, change ↦ known.kind ▷ (
-      Agent name description prompt agent_id context_used model is_background result ↦
-          change (Worker {status = known.status, name, prompt, agent_id, model, result}) ▷ (worker ↦
-              Some
-                  (known {
-                      status = worker.status,
-                      kind = Agent {
-                          name = worker.name,
-                          description,
-                          prompt = worker.prompt,
-                          agent_id = worker.agent_id,
-                          context_used,
-                          model = worker.model,
-                          is_background,
-                          result = worker.result}}));
-      _ ↦ None)
+with_worker : items.Tracked × Status × (Subagent → Subagent) → Maybe items.Tracked
+  known, status, change ↦ known.kind ▷ (
+      Agent worker ↦ Some (known {status, kind = Agent (change worker)});
+      _            ↦ None)
 
 new_worker : Maybe Text × Text × Maybe Text × Maybe Text → Kind
-  name, description, prompt, agent_id ↦ Agent {
+  name, description, prompt, agent_id ↦ Agent (new_agent {
       name,
       description = Inline description,
-      prompt = prompt ▷ (Some words ↦ Some (Inline words); None ↦ None),
-      agent_id,
-      context_used = None,
-      model = None,
-      is_background = False,
-      result = None}
+      prompt = some_content prompt,
+      agent_id})
 
 turn_ended : Decoder × Maybe Text × Text × Status × Maybe Failure → Decoder
   decoder, scope, thread, status, failure ↦ scope ▷ (
@@ -376,13 +351,13 @@ turn_ended : Decoder × Maybe Text × Text × Status × Maybe Failure → Decode
           root_ended (compaction_over (decoder {turn = None, writing}) status) status failure;
       Some key ↦ without_report decoder.crew thread ▷ (crew, report ↦
           with_items (decoder {writing, crew})
-              (items.altered decoder.items key (known ↦ with_worker known (worker ↦ worker {
-                  status = advanced worker.status status,
-                  result = report ▷ (
-                      Some words ↦ Some words;
-                      None       ↦ message_of failure ▷ (
-                          Some words ↦ Some (Inline words);
-                          None       ↦ worker.result))})))))
+              (items.altered decoder.items key (known ↦
+                  with_worker known (advanced known.status status) (worker ↦ worker {
+                      result = report ▷ (
+                          Some words ↦ Some words;
+                          None       ↦ message_of failure ▷ (
+                              Some words ↦ Some (Inline words);
+                              None       ↦ worker.result))})))))
       where writing = maps.drop decoder.writing (scope_key scope)
 
 scope_key : Maybe Text → Text
@@ -438,7 +413,7 @@ joined : Decoder × Newcomer × ℤ → Decoder × List Work
 
 named : items.Items × Text × Newcomer → items.Items × List Event
   known_items, key, newcomer ↦ items.altered known_items key (known ↦
-      with_worker known (worker ↦ worker {
+      with_worker known known.status (worker ↦ worker {
               agent_id = Some newcomer.thread,
               name = worker.name = None ▷ (True ↦ newcomer.nickname; False ↦ worker.name)})
           ▷ (
@@ -548,14 +523,14 @@ writing_began : Decoder × Maybe Text × Text → Decoder
 prompted : Decoder × Maybe Text × Maybe Text → Decoder
   decoder, Some key, Some prompt  ↦ with_items decoder (items.altered decoder.items key (known ↦
       known.kind ▷ (
-          Agent _ _ None _ _ _ _ _ ↦
-              with_worker known (worker ↦ worker {prompt = Some (Inline prompt)});
-          _                        ↦ None)))
+          Agent (Subagent {prompt = None}) ↦
+              with_worker known known.status (worker ↦ worker {prompt = Some (Inline prompt)});
+          _                                ↦ None)))
   decoder, _, _                   ↦ decoder
 
 called : Decoder × Maybe Text × Bool × Text × Maybe Status × Maybe Tool × Maybe Text → Decoder
   decoder, scope, is_completed, id, status, tool, output ↦ items.found decoder.items id ▷ (
-      Some (items.Tracked {kind = Asked _ _ _}) ↦ (is_completed, status) ▷ (
+      Some (items.Tracked {kind = Asked _ _ _ _}) ↦ (is_completed, status) ▷ (
           (True, Some status) ↦ question_over decoder id status;
           _                   ↦ decoder);
       _ ↦ (status, tool) ▷ (
@@ -614,9 +589,9 @@ reported : Decoder × (Text × Text) → Decoder
   decoder, (thread, words) ↦ worker_of decoder.crew thread ▷ (
       None     ↦ decoder;
       Some key ↦ with_items decoder (items.altered decoder.items key (known ↦ known.kind ▷ (
-          Agent _ _ _ _ _ _ _ None ↦
-              with_worker known (worker ↦ worker {result = Some (Inline words)});
-          _                        ↦ None))))
+          Agent (Subagent {result = None}) ↦
+              with_worker known known.status (worker ↦ worker {result = Some (Inline words)});
+          _                                ↦ None))))
 
 spawned : Decoder × Maybe Text × Text × Text × Maybe Text × List Text × Maybe Status
     → Decoder × List Work
@@ -667,7 +642,7 @@ is_recovered : Decoder × Maybe Text × Text × Text → Bool
       where parent_path = scope ▷ (
                 None     ↦ Some "/root";
                 Some key ↦ items.found decoder.items key ▷ (
-                    Some (items.Tracked {kind = Agent name _ _ _ _ _ _ _}) ↦ name;
+                    Some (items.Tracked {kind = Agent worker}) ↦ worker.name;
                     _ ↦ None))
 
 met : Decoder × Maybe Text × Text × Text × Activity × Maybe Text → Decoder × List Work
@@ -691,7 +666,7 @@ with_newcomer : Decoder × Text × Maybe Text × Text × Text → items.Items
 
 met_as : items.Tracked × Text × Text × Activity × Maybe Text × Maybe Content → items.Tracked
   known, thread, path, activity, model, report ↦
-      with_worker (known {status}) (worker ↦ worker {
+      with_worker known status (worker ↦ worker {
               agent_id = Some thread,
               name = is_blank path ▷ (True ↦ worker.name; False ↦ Some path),
               model = model = None ▷ (True ↦ worker.model; False ↦ model),

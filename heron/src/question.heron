@@ -1,6 +1,6 @@
-gives chosen_labels, checked_answer, invalid_answer
+gives chosen_labels, checked_answer, known_answer, answer_shown, invalid_answer
 
-use std/data/list (find_first, item, numbered, try_map, unique_by, zip)
+use std/data/list (any, count, every, find_first, flat_map, item, numbered, try_map, unique_by, zip)
 use std/data/set as sets
 use content
 use event (Event)
@@ -27,6 +27,28 @@ checked_answer : Question × Maybe Answer → Maybe Answer ✗ Text
   _, Some (Typed words)               ↦ Some (Typed (typed words))
   _, Some (Chosen (StoredRows _ _))   ✗ "submitted choices must be inline"
   question, Some (Chosen (Rows ids))  ↦ Some (Chosen (Rows (checked question ids)))
+
+known_answer : Question × Maybe Answer → Maybe Answer ✗ Text
+  question, answer ↦ (checked_answer question answer, question.options) ▷ (
+      (Some (Chosen (Rows ids)), Rows options) ↦
+          every ids (id ↦ any options (choice ↦ choice.id = id)) ▷ (
+              True  ↦ Some (Chosen (Rows ids));
+              False ✗ "unknown question choice");
+      (Some (Chosen _), _) ✗ "question choices must be loaded before validation";
+      (other, _)           ↦ other)
+
+answer_shown : List Choice × Answer → Text
+  _, Typed words              ↦ words
+  _, Chosen (StoredRows _ _)  ↦ ""
+  options, Chosen (Rows ids)  ↦ join (flat_map ids (id ↦ choice_shown options id)) ", "
+
+choice_shown : List Choice × Text → List Text
+  options, id ↦ find_first (reverse (numbered options)) (_, choice ↦ choice.id = id) ▷ (
+      Some (place, chosen) ↦ count options (choice ↦ choice.label = chosen.label) > 1 ▷ (
+          True  ↦ [chosen.label ⧺ " (option " ⧺ decimal (place + 1) ⧺ " of " ⧺ decimal (#options)
+              ⧺ ")"];
+          False ↦ [chosen.label]);
+      None                 ↦ [])
 
 typed : Text → Text ✗ Text
   words  ✗ "answer text is empty"         when is_blank words

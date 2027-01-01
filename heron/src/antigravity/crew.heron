@@ -1,0 +1,233 @@
+gives Crew, Record ⊎, Doing ⊎, empty_crew, is_member, called, instructed, surveyed, stopped,
+    is_working, with_known, survey_at
+
+use std/data/list (any, find_first, flat_map, unique_by)
+use std/data/set as sets
+use std/number/integer (smaller)
+use std/text/text (lines)
+use antigravity/calls (output_in)
+use antigravity/frame (Call)
+use content
+use event (Event)
+use final_reply (without_marker)
+use item
+use json (text_at)
+use text/spacing (is_blank, trimmed)
+
+Crew = Crew {members : List Member, claimed : sets.Set Text, next_survey : Maybe ℤ}
+
+Member = Member {
+    key : Text,
+    role : Text,
+    type_name : Text,
+    prompt : Text,
+    model : Maybe Text,
+    track : Track}
+
+Track = Spawning ℤ
+      ⊎ Rejected (Maybe Text)
+      ⊎ Working {conversation : Text, activity : ℤ}
+      ⊎ Reported {conversation : Text, report : Text}
+      ⊎ Killed Text
+      ⊎ Lost
+      ⊎ Stopped (Maybe Text)
+
+Record = Record {conversation : Text, role : Text, type_name : Text, doing : Doing, activity : ℤ}
+
+Doing = StillWorking ⊎ ReportedBack Text ⊎ WasKilled
+
+first_survey = 1000
+
+survey_every = 3000
+
+spawn_grace = 60000
+
+empty_crew = Crew {members = [], claimed = sets.empty, next_survey = None}
+
+is_live : Member → Bool
+  member ↦ member.track ▷ (Spawning _ ↦ True; Working _ _ ↦ True; _ ↦ False)
+
+is_working : Crew → Bool
+  crew ↦ any crew.members is_live
+
+is_member : Crew × Text → Bool
+  crew, key ↦ any crew.members (member ↦ member.key = key)
+
+with_known : Crew × List Text → Crew
+  crew, conversations ↦ crew {claimed = sets.united crew.claimed (sets.set_from conversations)}
+
+survey_at : Crew → Maybe ℤ
+  crew  ↦ crew.next_survey   when is_working crew
+  _     ↦ None
+
+surveys_again : Crew × ℤ → Crew
+  crew, now ↦ crew {next_survey = Some (now + survey_every)}
+
+conversation_of : Track → Maybe Text
+  Working conversation _   ↦ Some conversation
+  Reported conversation _  ↦ Some conversation
+  Killed conversation      ↦ Some conversation
+  Stopped conversation     ↦ conversation
+  _                        ↦ None
+
+shown : Member → Event
+  member ↦ standing member.track ▷ (status, result ↦ Shown (Item {
+      key = member.key,
+      parent = None,
+      status,
+      kind = Agent (new_agent {
+          name = named member.type_name,
+          description = Inline (named member.role ▷ (
+              Some role ↦ role;
+              None      ↦ first_line member.prompt)),
+          prompt = named member.prompt ▷ (Some words ↦ Some (Inline words); None ↦ None),
+          agent_id = conversation_of member.track,
+          model = member.model,
+          is_background = True,
+          result = result ▷ (Some words ↦ Some (Inline words); None ↦ None),
+          label = named member.role})}))
+
+standing : Track → Status × Maybe Text
+  Spawning _         ↦ (Running, None)
+  Working _ _        ↦ (Running, None)
+  Reported _ report  ↦ (Done, Some (without_marker report))
+  Rejected reason    ↦ (Failed, reason)
+  Lost               ↦ (Failed, Some "Forge couldn't find this subagent in Antigravity's records.")
+  Killed _           ↦ (Cancelled, None)
+  Stopped _          ↦ (Cancelled, None)
+
+named : Text → Maybe Text
+  words  ↦ None   when is_blank words
+  words  ↦ Some (trimmed words)
+
+first_line : Text → Text
+  prompt ↦ find_first (lines prompt) (line ↦ ¬ is_blank line) ▷ (
+      Some line ↦ trimmed line;
+      None      ↦ "")
+
+called : Crew × Call × ℤ → Crew × Event
+  crew, call, now ↦ told_by
+          (find_first crew.members (member ↦ member.key = call.key) ▷ (
+              Some member ↦ member;
+              None        ↦ Member {
+                  key = call.key,
+                  role = "",
+                  type_name = "",
+                  prompt = "",
+                  model = None,
+                  track = Spawning now}))
+          call
+      ▷ (member ↦ (
+          is_member crew call.key ▷ (
+              True  ↦ crew {
+                  members = map crew.members (known ↦ known.key = call.key ▷ (
+                      True  ↦ member;
+                      False ↦ known))};
+              False ↦ crew {
+                  members = crew.members ⧺ [member],
+                  next_survey = Some (crew.next_survey ▷ (
+                      Some at ↦ smaller at (now + first_survey);
+                      None    ↦ now + first_survey))}),
+          shown member))
+
+told_by : Member × Call → Member
+  member, call ↦ member {
+      role = kept_or call "Role" member.role,
+      type_name = kept_or call "TypeName" member.type_name,
+      prompt = kept_or call "Prompt" member.prompt,
+      model = asked call "Model" ▷ (
+          Some "inherit" ↦ None;
+          Some model     ↦ Some model;
+          None           ↦ member.model),
+      track = (call.status, member.track) ▷ (
+          (Some Failed, Spawning _) ↦ Rejected (output_in call);
+          (_, track)                ↦ track)}
+
+asked : Call × Text → Maybe Text
+  call, name ↦ call.input ▷ (Some input ↦ text_at input name; None ↦ None)
+
+kept_or : Call × Text × Text → Text
+  call, name, before ↦ asked call name ▷ (Some words ↦ words; None ↦ before)
+
+instructed : Crew × Call → Crew × List Event
+  crew, call ↦ changed crew (member ↦ member.track ▷ (
+      Reported conversation _ ↦ asked call "Recipient" = Some conversation ▷ (
+          True  ↦ Some (Working {conversation, activity = 0});
+          False ↦ None);
+      _                       ↦ None))
+
+changed : Crew × (Member → Maybe Track) → Crew × List Event
+  crew, next ↦ fold crew.members ([], []) ((members, events), member ↦ next member ▷ (
+          Some track ↦ member {track} ▷ (member ↦ (member ∷ members, shown member ∷ events));
+          None       ↦ (member ∷ members, events)))
+      ▷ (members, events ↦ (crew {members = reverse members}, reverse events))
+
+stopped : Crew → Crew × List Event
+  crew ↦ changed crew (member ↦ is_live member ▷ (
+      True  ↦ Some (Stopped (conversation_of member.track));
+      False ↦ None))
+
+surveyed : Crew × List Record × ℤ → Crew × List Event
+  crew, records, now ↦ fold crew.members ([], crew.claimed, [])
+          ((members, claimed, events), member ↦ met member records claimed now ▷ (
+              Some track ↦ member {track} ▷ (member ↦ (
+                  member ∷ members,
+                  conversation_of track ▷ (
+                      Some conversation ↦ sets.put claimed conversation;
+                      None              ↦ claimed),
+                  shown member ∷ events));
+              None       ↦ (member ∷ members, claimed, events)))
+      ▷ (members, claimed, events ↦
+          (surveys_again (crew {members = reverse members, claimed}) now, reverse events))
+
+met : Member × List Record × sets.Set Text × ℤ → Maybe Track
+  member, records, claimed, now ↦ member.track ▷ (
+      Spawning since                ↦ find_first records (record ↦
+              ¬ sets.has claimed record.conversation
+                  ∧ record.role = member.role
+                  ∧ record.type_name = member.type_name)
+          ▷ (
+              Some record ↦ Some (track_of record);
+              None        ↦ now - since ≥ spawn_grace ▷ (True ↦ Some Lost; False ↦ None));
+      Working conversation activity ↦
+          find_first records (record ↦ record.conversation = conversation) ▷ (
+              Some record ↦ record.doing = StillWorking ∧ record.activity = activity ▷ (
+                  True  ↦ None;
+                  False ↦ Some (track_of record));
+              None        ↦ None);
+      _                             ↦ None)
+
+track_of : Record → Track
+  record ↦ record.doing ▷ (
+      StillWorking        ↦
+          Working {conversation = record.conversation, activity = record.activity};
+      ReportedBack report ↦ Reported {conversation = record.conversation, report};
+      WasKilled           ↦ Killed record.conversation)
+
+law conversations_after
+  ∀ surveys : List (List (0‥3)). conversations_after surveys ▷ (conversations ↦
+      #(unique_by conversations (each ↦ each)) = #conversations ∧ #conversations ≤ 2)
+
+conversations_after : List (List (0‥3)) → List Text
+  surveys ↦ fold surveys twins (crew, seen ↦
+          surveyed crew (map seen record_of) 0 ▷ (crew, _ ↦ crew))
+      ▷ (crew ↦ flat_map crew.members (member ↦ conversation_of member.track ▷ (
+          Some conversation ↦ [conversation];
+          None              ↦ [])))
+
+twins : Crew = empty_crew {
+    members = map ["one", "two"] (key ↦ Member {
+        key,
+        role = "Auditor",
+        type_name = "research",
+        prompt = "",
+        model = None,
+        track = Spawning 0})}
+
+record_of : 0‥3 → Record
+  place ↦ Record {
+      conversation = decimal place,
+      role = "Auditor",
+      type_name = "research",
+      doing = place mod 2 = 0 ▷ (True ↦ StillWorking; False ↦ ReportedBack "Done"),
+      activity = place}
