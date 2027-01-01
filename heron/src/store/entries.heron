@@ -1,0 +1,164 @@
+gives Before ⊎, Shown ⊎, number_of, thread_number, entry_saved, entry_shown, entries_removed,
+    projection_version
+
+use std/data/array (folded)
+use std/database/sqlite (Plan, checked_query)
+use std/text/text (holds)
+use sqlite (DbError, SQLite)
+use activity (category_json, chain_member)
+use antigravity/notices (held, line_start, shown)
+use api/failure (not_found)
+use api/thread (StoredItem)
+use content (Content)
+use item (Kind, Tool, kind_json, status_name)
+use json (written)
+use store/keys (Between, Lane, entry_key, whole_thread)
+use store/parts (content_bytes, kind_name)
+use store/rows (NoRow, RunsEngineRow, StateThreadExistsRow)
+use store/transcript (can_reuse_shown, shown_kind)
+use store/tx (Halt, Tx, as_it_is, asked, done, first_of, given_back, halted)
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/entries/add_number.sql" as add_number
+use sqlite "store/sql/entries/delete.sql" as delete_entry
+use sqlite "store/sql/entries/delete_number.sql" as delete_number
+use sqlite "store/sql/entries/delete_thread.sql" as delete_entries
+use sqlite "store/sql/entries/insert.sql" as insert_entry
+use sqlite "store/sql/entries/number.sql" as number_row
+use sqlite "store/sql/entries/touch.sql" as touch_entry
+use sqlite "store/sql/entries/update.sql" as update_entry
+use sqlite "store/sql/runs/engine.sql" as engine_of
+use sqlite "store/sql/state/thread_exists.sql" as thread_exists
+
+Before = Before {item : StoredItem, lane : Lane, has_moved : Bool}
+
+Shown = Shown {
+    activity : Maybe Text,
+    bytes : ℤ,
+    lines : ℤ,
+    leaves : Maybe ℤ,
+    whole : ℤ,
+    entry : Text}
+
+projection_version : ℤ = 1
+
+number_of : Tx × Text → Task (Tx × Maybe ℤ) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread ⇒
+    (tx, found) ← first_of tx (number_row thread)
+    ! (tx, found ▷ (Some (NoRow number) ↦ Some number; None ↦ None))
+
+thread_number : Tx × Text × Maybe ℤ → Task (Tx × ℤ) ✗ DbError ⊎ Halt needs SQLite
+  tx, _, Some number  ⇒ ! (tx, number)
+  tx, thread, None    ⇒
+    (tx, found) ← first_of tx (thread_exists thread)
+    chosen      = found ▷ (
+        None ↦ halted tx (not_found ("thread " ⧺ thread ⧺ " does not exist"));
+        Some (StateThreadExistsRow (Some number)) ↦ given_back tx number;
+        Some (StateThreadExistsRow None)          ↦ assigned tx thread)
+    ⇒ chosen
+
+assigned : Tx × Text → Task (Tx × ℤ) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread ⇒
+    (tx, rows) ← asked tx (add_number thread)
+    chosen     = rows ▷ (
+        NoRow number ∷ _ ↦ given_back tx number;
+        []               ↦ halted tx (not_found ("thread " ⧺ thread ⧺ " has no number")))
+    ⇒ chosen
+
+entry_saved : Tx × ℤ × StoredItem × Lane × Maybe Before → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, number, item, lane, None ⇒
+    (tx, found) ← entry_shown tx item
+    ⇒ done tx (insert_row (entry_key number lane item.position) item found)
+  tx, number, item, lane, Some before   when before.lane ≠ lane ⇒
+    tx ← done tx (delete_entry (entry_key number before.lane item.position))
+    ⇒ entry_saved tx number item lane None
+  tx, number, item, lane, Some before   when ¬ before.has_moved ∧ can_reuse_shown item before.item ⇒
+    ⇒ done tx
+        (touch_entry (entry_key number lane item.position) projection_version (Some item.seq)
+            (Some (status_name item.status)) (Some item.updated_at))
+  tx, number, item, lane, Some _ ⇒
+    (tx, found) ← entry_shown tx item
+    ⇒ done tx (update_row (entry_key number lane item.position) item found)
+
+insert_row : ℤ × StoredItem × Shown → Plan 𝟙
+  key, item, found ↦ insert_entry key (Some item.id) item.run_id item.parent_id item.position
+      (message_target item.kind) (Some item.seq) (Some (status_name item.status))
+      (Some item.created_at) (Some item.updated_at) (Some (kind_name item.kind)) projection_version
+      found.activity (Some found.bytes) (Some found.lines) found.leaves (Some found.whole)
+      (Some found.entry)
+
+update_row : ℤ × StoredItem × Shown → Plan 𝟙
+  key, item, found ↦ update_entry key (Some item.id) item.run_id item.parent_id item.position
+      (message_target item.kind) (Some item.seq) (Some (status_name item.status))
+      (Some item.created_at) (Some item.updated_at) (Some (kind_name item.kind)) projection_version
+      found.activity (Some found.bytes) (Some found.lines) found.leaves (Some found.whole)
+      (Some found.entry)
+
+message_target : Kind → Maybe Text
+  Use {tool = AgentMessage {target = target}}  ↦ target
+  _  ↦ None
+
+entry_shown : Tx × StoredItem → Task (Tx × Shown) ✗ DbError ⊎ Halt needs SQLite
+  tx, item ⇒
+    (tx, kind) ← drawn_kind tx item (shown_kind item)
+    ! (tx, projected item.kind kind)
+
+projected : Kind × Kind → Shown
+  kind, drawn ↦ Shown {
+      activity = chain_member kind ▷ (
+          Some found ↦ Some (written (category_json found));
+          None       ↦ None),
+      bytes = drawn_text drawn ▷ (Some content ↦ content_bytes content; None ↦ 0),
+      lines = drawn_text drawn ▷ (Some content ↦ line_count content; None ↦ 0),
+      leaves = None,
+      whole = kind = drawn ▷ (True ↦ 1; False ↦ 0),
+      entry = written (kind_json drawn)}
+
+drawn_kind : Tx × StoredItem × Kind → Task (Tx × Kind) ✗ DbError ⊎ Halt needs SQLite
+  tx, item, Message (Inline body) phase   when holds body "<SYSTEM_MESSAGE>" ∧ item.run_id ≠ None ⇒
+    (tx, engine) ← run_engine tx item.run_id
+    ! (
+        tx,
+        Message (Inline (engine = Some "antigravity" ▷ (True ↦ cleaned body; False ↦ body))) phase)
+  tx, _, kind ⇒ ! (tx, kind)
+
+run_engine : Tx × Maybe Text → Task (Tx × Maybe Text) ✗ DbError ⊎ Halt needs SQLite
+  tx, None      ⇒ ! (tx, None)
+  tx, Some run  ⇒
+    (tx, found) ← first_of tx (engine_of run)
+    ! (tx, found ▷ (Some (RunsEngineRow engine) ↦ engine; None ↦ None))
+
+cleaned : Text → Text
+  body ↦ shown line_start body ▷ (filter, words ↦
+      words ⧺ (held filter ▷ (Some rest ↦ rest; None ↦ "")))
+
+drawn_text : Kind → Maybe Content
+  UserMessage {text = body}   ↦ Some body
+  Message {text = body}       ↦ Some body
+  Notice {text = body}        ↦ Some body
+  Problem {message = body}    ↦ Some body
+  Plan {proposal = proposal}  ↦ proposal
+  Image {caption = caption}   ↦ caption
+  _                           ↦ None
+
+line_count : Content → ℤ
+  Inline body    ↦ folded (bytes body) 1 (lines, byte ↦ byte = 10 ▷ (
+      True  ↦ lines + 1;
+      False ↦ lines))
+  Stored source  ↦ source.lines
+  Elided _ _     ↦ 0
+
+entries_removed : Tx × Text → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, thread ⇒
+    (tx, number) ← number_of tx thread
+    chosen       = number ▷ (
+        Some known ↦ all_removed tx thread (whole_thread known);
+        None       ↦ as_it_is tx)
+    ⇒ chosen
+
+all_removed : Tx × Text × Between → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, keys ⇒
+    tx ← done tx (delete_entries keys.after keys.before)
+    ⇒ done tx (delete_number thread)

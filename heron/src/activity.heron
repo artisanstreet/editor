@@ -1,0 +1,277 @@
+gives Category ⊎, GoalEvent ⊎, category, chain_member, category_json, drawn_line, drawn_input,
+    drawn_other_input
+
+use std/data/list (drop_while, every, find_first, try_map)
+use std/system/path (extension)
+use std/format/json (Json)
+use std/text/text (characters, from_characters, lines, lower, split_once, without_start)
+use content (Content, Rows, inline_text)
+use item (Direction, FileChange, FileOp, Kind, NoticeKind, SearchMode, Tool)
+use json (at, items_at, read, text_at, written)
+use text/spacing (trimmed)
+use wire (encoded, plain_style)
+
+Category = Command
+         ⊎ FileCreate
+         ⊎ FileDelete
+         ⊎ FileEdit
+         ⊎ FileMove
+         ⊎ FileRead
+         ⊎ ImageView
+         ⊎ FileSearch
+         ⊎ FolderList
+         ⊎ MemoryCheck
+         ⊎ MemoryForget
+         ⊎ MemoryMake
+         ⊎ MemoryRead {memories : ℤ}
+         ⊎ WorkflowRun
+         ⊎ Messaging
+         ⊎ Subagent
+         ⊎ OtherTool
+         ⊎ WebSearching
+         ⊎ WebPage
+         ⊎ GoalChange GoalEvent
+
+GoalEvent = GoalSet ⊎ GoalUpdated ⊎ GoalPaused ⊎ GoalBlocked ⊎ GoalComplete ⊎ GoalCleared
+          ⊎ GoalUsageLimited ⊎ GoalBudgetLimited
+
+Target = Target {server : Text, tool : Text, arguments : Arguments}
+
+Arguments = Unknown ⊎ Broken ⊎ Parsed Json
+
+Wrapped = Wrapped {server : Maybe Text, tool : Maybe Text, arguments : Maybe Json}
+
+Memory = Check ⊎ Recalled (List Text) ⊎ Make ⊎ Forget
+
+most_memories = 65535
+
+image_extensions = [
+    "png", "jpg", "jpeg", "gif", "apng", "avis", "webp", "bmp", "svg", "ico", "tif", "tiff", "avif",
+    "heic", "heif"]
+
+wrappers = ["call_mcp_tool", "CallMcpTool", "CallMCPTool", "callMcpTool"]
+
+category_json : Category → Json
+  found ↦ encoded found shape (name ↦ name ▷ (
+      "Category"  ↦ plain_style {
+          names = [
+              ("WorkflowRun", "workflow"),
+              ("Messaging", "message"),
+              ("OtherTool", "tool"),
+              ("GoalChange", "goal"),
+              ("WebSearching", "web_search")]};
+      "GoalEvent" ↦ plain_style {
+          names = [
+              ("GoalSet", "set"),
+              ("GoalUpdated", "updated"),
+              ("GoalPaused", "paused"),
+              ("GoalBlocked", "blocked"),
+              ("GoalComplete", "complete"),
+              ("GoalCleared", "cleared"),
+              ("GoalUsageLimited", "usage_limited"),
+              ("GoalBudgetLimited", "budget_limited")]};
+      _           ↦ plain_style))
+
+chain_member : Kind → Maybe Category
+  Agent _  ↦ None
+  kind     ↦ category kind
+
+category : Kind → Maybe Category
+  Agent _                            ↦ Some Subagent
+  UserMessage {from_agent = Some _}  ↦ Some Messaging
+  Use {tool, title}                  ↦ Some (tool_category tool title)
+  Notice {notice = Goal {state = state}}  ↦ Some (GoalChange (goal_event state))
+  _                                  ↦ None
+
+goal_event : Text → GoalEvent
+  "active"          ↦ GoalSet
+  "complete"        ↦ GoalComplete
+  "completed"       ↦ GoalComplete
+  "paused"          ↦ GoalPaused
+  "blocked"         ↦ GoalBlocked
+  "usageLimited"    ↦ GoalUsageLimited
+  "usage_limited"   ↦ GoalUsageLimited
+  "budgetLimited"   ↦ GoalBudgetLimited
+  "budget_limited"  ↦ GoalBudgetLimited
+  "cleared"         ↦ GoalCleared
+  _                 ↦ GoalUpdated
+
+tool_category : Tool × Maybe Text → Category
+  Shell _ _ _ _, _           ↦ Command
+  Read path _, _             ↦ is_image path ▷ (True ↦ ImageView; False ↦ FileRead)
+  ViewImage _, _             ↦ ImageView
+  Edit changes, _            ↦ edit_category changes
+  Search _ _ ListFiles, _    ↦ FolderList
+  Search _ _ _, _            ↦ FileSearch
+  WebSearch _, _             ↦ WebSearching
+  WebFetch _, _              ↦ WebPage
+  Workflow _ _ _, _          ↦ WorkflowRun
+  AgentMessage _ _ _ _ _, _  ↦ Messaging
+  Mcp server tool input, _   ↦ target_category (mcp_target server tool input)
+  Other name input, title    ↦ other_target name title input ▷ (
+      Some target ↦ target_category target;
+      None        ↦ OtherTool)
+  Agents _ _ _, _            ↦ OtherTool
+
+edit_category : Rows FileChange → Category
+  Rows (change ∷ rest)  ↦ every rest (other ↦ op_category other.op = op_category change.op) ▷ (
+      True  ↦ op_category change.op;
+      False ↦ FileEdit)
+  _                     ↦ FileEdit
+
+op_category : FileOp → Category
+  Add          ↦ FileCreate
+  Delete       ↦ FileDelete
+  MovedFrom _  ↦ FileMove
+  Modify       ↦ FileEdit
+
+is_image : Text → Bool
+  path ↦ find_first image_extensions (known ↦ known = lower (extension path)) ≠ None
+
+target_category : Target → Category
+  target ↦ memory_call target ▷ (
+      Some Check            ↦ MemoryCheck;
+      Some (Recalled names) ↦ MemoryRead (#names > most_memories ▷ (
+          True  ↦ most_memories;
+          False ↦ #names));
+      Some Make             ↦ MemoryMake;
+      Some Forget           ↦ MemoryForget;
+      None                  ↦ OtherTool)
+
+memory_call : Target → Maybe Memory
+  target ↦ (target.server, target.tool) ▷ (
+      ("artisan", "recall")   ↦ Some (recalled target.arguments);
+      ("artisan", "remember") ↦ Some Make;
+      ("artisan", "forget")   ↦ Some Forget;
+      _                       ↦ None)
+
+recalled : Arguments → Memory
+  Parsed value  ↦ items_at value "names" ▷ (
+      Some items ↦ texts_of items ▷ (Some (name ∷ rest) ↦ Recalled (name ∷ rest); _ ↦ Check);
+      None       ↦ Check)
+  _             ↦ Check
+
+texts_of : List Json → Maybe (List Text)
+  items ↦ try_map items (item ↦ item ▷ (Str words ↦ words; _ ✗ ())) ▷ (
+      names ↦ Some names;
+      ✗ _   ↦ None)
+
+mcp_target : Text × Text × Maybe Content → Target
+  server, tool, input ↦ Target
+      (trimmed (without_start server "claude_ai_" ▷ (Some rest ↦ rest; None ↦ server)))
+      (trimmed tool) (arguments_in input)
+
+arguments_in : Maybe Content → Arguments
+  Some content  ↦ inline_text content ▷ (
+      Some words ↦ read words ▷ (value ↦ Parsed value; ✗ _ ↦ Broken);
+      None       ↦ Unknown)
+  None          ↦ Unknown
+
+other_target : Text × Maybe Text × Maybe Content → Maybe Target
+  name, title, input ↦ qualified (trimmed name) ▷ (
+      Some (server, tool) ↦ Some (mcp_target server tool input);
+      None                ↦ is_wrapper (trimmed name) ▷ (
+          True  ↦ Some (wrapped_target title (wrapped_call input));
+          False ↦ None))
+
+is_wrapper : Text → Bool
+  name ↦ find_first wrappers (known ↦ known = name) ≠ None ∨ lower name = "call mcp tool"
+
+qualified : Text → Maybe (Text × Text)
+  name ↦ without_start name "mcp__" ▷ (
+      Some rest ↦ split_once rest "__";
+      None      ↦ without_start name "mcp_artisan_" ▷ (
+          Some tool ↦ Some ("artisan", tool);
+          None      ↦ without_start name "mcp_computer_" ▷ (
+              Some tool ↦ Some ("computer", tool);
+              None      ↦ None)))
+
+wrapped_target : Maybe Text × Maybe Wrapped → Target
+  title, Some call  ↦ Target (trimmed (call.server ▷ (Some server ↦ server; None ↦ "")))
+      (call.tool ▷ (Some tool ↦ trimmed tool; None ↦ titled title))
+      (call.arguments ▷ (Some value ↦ Parsed value; None ↦ Unknown))
+  title, None       ↦ mcp_target "" (titled title) None
+
+titled : Maybe Text → Text
+  Some title  ↦ without_start (trimmed title) "MCP Tool " ▷ (Some rest ↦ trimmed rest; None ↦ "")
+  None        ↦ ""
+
+wrapped_call : Maybe Content → Maybe Wrapped
+  input ↦ arguments_in input ▷ (Parsed (Obj members) ↦ wrapped_in (Obj members); _ ↦ None)
+
+wrapped_in : Json → Maybe Wrapped
+  value ↦ (
+          word_in (any_at value ["server", "ServerName", "serverName", "server_name"]),
+          word_in (any_at value ["tool", "ToolName", "toolName", "tool_name"]))
+      ▷ (
+          (server, tool) ↦ Some (Wrapped server tool (any_at value ["arguments", "Arguments"] ▷ (
+              Null  ↦ None;
+              found ↦ Some found)));
+          ✗ _            ↦ None)
+
+word_in : Json → Maybe Text ✗ 𝟙
+  Str words  ↦ Some words
+  Null       ↦ None
+  _          ✗ ()
+
+any_at : Json × List Text → Json
+  _, []               ↦ Null
+  value, name ∷ rest  ↦ at value name ▷ (Null ↦ any_at value rest; found ↦ found)
+
+drawn_input : Text × Text × Maybe Content → Text
+  server, tool, input ↦ shown_arguments (drawn_arguments (mcp_target server tool input))
+
+shown_arguments : Maybe Json → Text
+  Some value  ↦ written value
+  None        ↦ ""
+
+drawn_arguments : Target → Maybe Json
+  target ↦ memory_call target ▷ (
+      Some (Recalled names) ↦ Some (Obj [("names", Arr (map names (name ↦ Str name)))]);
+      Some Make             ↦ named target.arguments;
+      Some Forget           ↦ named target.arguments;
+      _                     ↦ None)
+
+named : Arguments → Maybe Json
+  Parsed value  ↦ text_at value "name" ▷ (Some name ↦ Some (Obj [("name", Str name)]); None ↦ None)
+  _             ↦ None
+
+drawn_other_input : Text × Maybe Text × Content → Text
+  "ToolSearch", _, input  ↦ arguments_in (Some input) ▷ (
+      Parsed value ↦ text_at value "query" ▷ (
+          Some query ↦ written (Obj [("query", Str query)]);
+          None       ↦ "");
+      _            ↦ "")
+  name, title, input      ↦ qualified (trimmed name) ▷ (
+      Some (server, tool) ↦ drawn_input server tool (Some input);
+      None                ↦ is_wrapper (trimmed name) ▷ (
+          True  ↦ drawn_wrapper title (wrapped_call (Some input));
+          False ↦ ""))
+
+drawn_wrapper : Maybe Text × Maybe Wrapped → Text
+  title, Some call  ↦ written
+      (Obj [
+          ("server", word_json call.server),
+          ("tool", word_json call.tool),
+          (
+              "arguments",
+              drawn_arguments (wrapped_target title (Some call)) ▷ (
+                  Some value ↦ value;
+                  None       ↦ Null))])
+  _, None           ↦ ""
+
+word_json : Maybe Text → Json
+  Some words  ↦ Str words
+  None        ↦ Null
+
+drawn_line : Text → Text
+  body ↦ find_first (lines body) (line ↦ without_marks (trimmed line) ≠ "") ▷ (
+      Some line ↦ line;
+      None      ↦ "")
+
+without_marks : Text → Text
+  line ↦ trimmed (from_characters (drop_while (characters line) (c ↦ c = '#')))
+
+law category
+  ∀ path : Text. category (Use (Read (path ⧺ "/a.PNG") None) None None None None) = Some ImageView
+  ∀ path : Text. category (Use (Read (path ⧺ "/a.txt") None) None None None None) = Some FileRead

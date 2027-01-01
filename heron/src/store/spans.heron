@@ -1,0 +1,267 @@
+gives Place ⊎, Span ⊎, place_of, lane_of, appended, moved, clipped, span_of
+
+use std/database/sqlite (Plan, checked_query)
+use std/number/integer (larger, smaller)
+use sqlite (DbError, SQLite)
+use api/failure (internal)
+use store/keys (Between, Lane, entry_key, keys_between, position_of)
+use store/rows (MembersRow, NeighbourRow, SpanRow, SplitRow)
+use store/tx (Halt, Tx, as_it_is, done, first_of, given_back, halted, stopped)
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/work_spans/after.sql" as row_after
+use sqlite "store/sql/work_spans/before.sql" as row_before
+use sqlite "store/sql/work_spans/delete.sql" as delete_span
+use sqlite "store/sql/work_spans/ending_at.sql" as span_ending
+use sqlite "store/sql/work_spans/extend.sql" as extend_span
+use sqlite "store/sql/work_spans/insert.sql" as insert_span
+use sqlite "store/sql/work_spans/members.sql" as members_of
+use sqlite "store/sql/work_spans/reaching.sql" as span_reaching
+use sqlite "store/sql/work_spans/split.sql" as split_at
+use sqlite "store/sql/work_spans/starting_at.sql" as span_starting
+
+Place = Outside ⊎ Breaker ⊎ Member {run : Maybe Text, worked : ℤ}
+
+Span = Span {first : ℤ, last : ℤ, run : Maybe Text, items : ℤ, worked : ℤ}
+
+Side = Before ⊎ After
+
+Spot = Spot {thread : Text, number : ℤ, position : ℤ}
+
+most_position = 2^39
+
+place_of : Maybe Text × Bool × Maybe Text × Maybe Text → Place
+  parent, _, _, _     ↦ Outside   when parent ≠ None
+  _, False, _, _      ↦ Breaker
+  _, True, run, kind  ↦ Member run (kind ▷ (
+      Some "tool"  ↦ 1;
+      Some "agent" ↦ 1;
+      Some "plan"  ↦ 1;
+      _            ↦ 0))
+
+lane_of : Place → Lane
+  Outside     ↦ Child
+  Breaker     ↦ Visible
+  Member _ _  ↦ Work
+
+span_of : SpanRow → Span
+  row ↦ Span row.first row.last row.run_id row.items row.worked
+
+single : ℤ × Maybe Text × ℤ → Span
+  position, run, worked ↦ Span position position run 1 worked
+
+appended : Tx × Text × ℤ × ℤ × Place → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, number, position, Member run worked ⇒
+    (tx, last) ← neighbour_of_run tx (Spot thread number position) Before run
+    chosen     = last ▷ (
+        None      ↦ inserted tx thread (single position run worked);
+        Some last ↦ done tx (extend_span thread last position worked))
+    ⇒ chosen
+  tx, _, _, _, _ ⇒ ! tx
+
+inserted : Tx × Text × Span → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, span ⇒
+      ⇒ done tx (insert_span thread span.first span.last span.run span.items span.worked)
+
+deleted : Tx × Text × ℤ → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, first ⇒ ⇒ done tx (delete_span thread first)
+
+replaced : Tx × Text × ℤ × Span → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, first, span ⇒
+    tx ← deleted tx thread first
+    ⇒ inserted tx thread span
+
+moved : Tx × Text × ℤ × ℤ × Place × Place → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, _, _, _, old, new   when old = new ⇒ ! tx
+  tx, thread, number, position, Outside, new  ⇒
+    (tx, span) ← reaching tx thread position
+    ⇒ entered tx (Spot thread number position) new (crossing span position)
+  tx, thread, number, position, Breaker, new          ⇒
+      ⇒ settled tx (Spot thread number position) new
+  tx, thread, number, position, Member _ worked, new  ⇒
+    (tx, found) ← reaching tx thread position
+    spot        = Spot thread number position
+    chosen      = found ▷ (
+        Some span ↦ left_span tx spot span worked new when span.last ≥ position;
+        _         ↦ broken tx thread "a work row lies outside every stored work span")
+    ⇒ chosen
+
+broken : Tx × Text × Text → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, why ⇒ ✗ Halt tx (internal ("thread " ⧺ thread ⧺ ": " ⧺ why))
+
+crossing : Maybe Span × ℤ → Maybe Span
+  Some span, position  ↦ Some span   when span.last > position
+  _, _                 ↦ None
+
+settled : Tx × Spot × Place → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, spot, Outside     ⇒ ⇒ joined_across tx spot
+  tx, _, Breaker        ⇒ ! tx
+  tx, spot, Member r w  ⇒ ⇒ entered tx spot (Member r w) None
+
+left_span : Tx × Spot × Span × ℤ × Place → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, spot, span, worked, new   when span.items > 1 ⇒
+    ⇒ kept_span tx spot (span {items = span.items - 1, worked = span.worked - worked}) new
+  tx, spot, span, _, new ⇒
+    tx ← deleted tx spot.thread span.first
+    ⇒ settled tx spot new
+
+kept_span : Tx × Spot × Span × Place → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, spot, span, new   when spot.position = span.first ⇒
+    (tx, next) ← neighbour tx spot After
+    tx         ← replaced tx spot.thread span.first
+        (span {first = next ▷ (Some (at, _) ↦ at; None ↦ span.first)})
+    ⇒ entered tx spot new None
+  tx, spot, span, new   when spot.position = span.last ⇒
+    (tx, next) ← neighbour tx spot Before
+    tx         ← replaced tx spot.thread span.first
+        (span {last = next ▷ (Some (at, _) ↦ at; None ↦ span.last)})
+    ⇒ entered tx spot new None
+  tx, spot, span, Outside  ⇒ ⇒ replaced tx spot.thread span.first span
+  tx, spot, span, new      ⇒ ⇒ entered tx spot new (Some span)
+
+joined_across : Tx × Spot → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, spot ⇒
+    (tx, before) ← neighbour tx spot Before
+    (tx, after)  ← neighbour tx spot After
+    chosen       = (before, after) ▷ (
+        (Some (left, run), Some (right, theirs)) ↦ joined tx spot left right when run = theirs;
+        _ ↦ as_it_is tx)
+    ⇒ chosen
+
+joined : Tx × Spot × ℤ × ℤ → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, spot, left, right ⇒
+    (tx, a) ← ending_at tx spot.thread left
+    (tx, b) ← starting_at tx spot.thread right
+    tx      ← deleted tx spot.thread b.first
+    ⇒ replaced tx spot.thread a.first
+        (Span a.first b.last a.run (a.items + b.items) (a.worked + b.worked))
+
+entered : Tx × Spot × Place × Maybe Span → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, _, Outside, _             ⇒ ! tx
+  tx, _, Breaker, None          ⇒ ! tx
+  tx, spot, Breaker, Some span  ⇒ ⇒ split_around tx spot span
+  tx, spot, Member run worked, Some span   when span.run = run ⇒
+    ⇒ replaced tx spot.thread span.first
+        (span {items = span.items + 1, worked = span.worked + worked})
+  tx, spot, Member run worked, Some span ⇒
+    tx ← split_around tx spot span
+    ⇒ attached tx spot run worked
+  tx, spot, Member run worked, None ⇒ ⇒ attached tx spot run worked
+
+attached : Tx × Spot × Maybe Text × ℤ → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, spot, run, worked ⇒
+    (tx, left_at)  ← neighbour_of_run tx spot Before run
+    (tx, right_at) ← neighbour_of_run tx spot After run
+    (tx, left)     ← maybe_ending tx spot.thread left_at
+    (tx, right)    ← maybe_starting tx spot.thread right_at
+    ⇒ attached_between tx spot (single spot.position run worked) left right
+
+attached_between : Tx × Spot × Span × Maybe Span × Maybe Span → Task Tx ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, spot, alone, Some left, Some right ⇒
+    tx ← deleted tx spot.thread right.first
+    ⇒ replaced tx spot.thread left.first
+        (left {
+            last = right.last,
+            items = left.items + 1 + right.items,
+            worked = left.worked + alone.worked + right.worked})
+  tx, spot, alone, Some left, None   ⇒ ⇒ replaced tx spot.thread left.first
+      (left {last = spot.position, items = left.items + 1, worked = left.worked + alone.worked})
+  tx, spot, alone, None, Some right  ⇒ ⇒ replaced tx spot.thread right.first
+      (right {first = spot.position, items = right.items + 1, worked = right.worked + alone.worked})
+  tx, spot, alone, None, None        ⇒ ⇒ inserted tx spot.thread alone
+
+split_around : Tx × Spot × Span → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, spot, span ⇒
+    first       = entry_key spot.number Work span.first
+    here        = entry_key spot.number Work spot.position
+    last        = entry_key spot.number Work span.last
+    counts_left = here - first ≤ last - here
+    (low, high) = counts_left ▷ (True ↦ (first, here - 1); False ↦ (here + 1, last))
+    (tx, found) ← first_of tx (split_at first here last low high)
+    chosen      = found ▷ (
+        Some (SplitRow items worked (Some left_end) (Some right_start)) ↦
+            split_apart tx spot span
+                (counts_left ▷ (
+                    True  ↦ Span span.first (position_of left_end) span.run items worked;
+                    False ↦ Span span.first (position_of left_end) span.run (span.items - items)
+                        (span.worked - worked)))
+                (position_of right_start);
+        _ ↦ broken tx spot.thread "splitting its work leaves a side without rows")
+    ⇒ chosen
+
+split_apart : Tx × Spot × Span × Span × ℤ → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, spot, span, left, right_start ⇒
+    tx ← deleted tx spot.thread span.first
+    tx ← inserted tx spot.thread left
+    ⇒ inserted tx spot.thread
+        (Span right_start span.last span.run (span.items - left.items) (span.worked - left.worked))
+
+neighbour_of_run : Tx × Spot × Side × Maybe Text → Task (Tx × Maybe ℤ) ✗ DbError ⊎ Halt needs SQLite
+  tx, spot, side, run ⇒
+    (tx, found) ← neighbour tx spot side
+    ! (tx, found ▷ (Some (at, theirs) ↦ Some at when theirs = run; _ ↦ None))
+
+neighbour : Tx × Spot × Side → Task (Tx × Maybe (ℤ × Maybe Text)) ✗ DbError ⊎ Halt needs SQLite
+  tx, spot, Before ⇒
+    work        = keys_between spot.number Work 0 spot.position
+    visible     = keys_between spot.number Visible 0 spot.position
+    (tx, found) ← first_of tx (row_before work.after work.before visible.after visible.before)
+    ! (tx, beside found (breaker, position ↦ breaker ≥ position))
+  tx, spot, After ⇒
+    work        = keys_between spot.number Work spot.position most_position
+    visible     = keys_between spot.number Visible spot.position most_position
+    (tx, found) ← first_of tx (row_after work.after work.before visible.after visible.before)
+    ! (tx, beside found (breaker, position ↦ breaker ≤ position))
+
+beside : Maybe NeighbourRow × (ℤ × ℤ → Bool) → Maybe (ℤ × Maybe Text)
+  Some (NeighbourRow key run breaker), is_nearer  ↦ breaker ▷ (
+      Some other ↦ None when is_nearer (position_of other) (position_of key);
+      _          ↦ Some (position_of key, run))
+  None, _  ↦ None
+
+reaching : Tx × Text × ℤ → Task (Tx × Maybe Span) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, position ⇒
+    (tx, found) ← first_of tx (span_reaching thread position)
+    ! (tx, found ▷ (Some row ↦ Some (span_of row); None ↦ None))
+
+maybe_ending : Tx × Text × Maybe ℤ → Task (Tx × Maybe Span) ✗ DbError ⊎ Halt needs SQLite
+  tx, _, None            ⇒ ! (tx, None)
+  tx, thread, Some last  ⇒
+    (tx, span) ← ending_at tx thread last
+    ! (tx, Some span)
+
+maybe_starting : Tx × Text × Maybe ℤ → Task (Tx × Maybe Span) ✗ DbError ⊎ Halt needs SQLite
+  tx, _, None             ⇒ ! (tx, None)
+  tx, thread, Some first  ⇒
+    (tx, span) ← starting_at tx thread first
+    ! (tx, Some span)
+
+ending_at : Tx × Text × ℤ → Task (Tx × Span) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, last ⇒
+    (tx, found) ← first_of tx (span_ending thread last)
+    ⇒ known_span tx thread found
+
+starting_at : Tx × Text × ℤ → Task (Tx × Span) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, first ⇒
+    (tx, found) ← first_of tx (span_starting thread first)
+    ⇒ known_span tx thread found
+
+known_span : Tx × Text × Maybe SpanRow → Task (Tx × Span) ✗ DbError ⊎ Halt needs SQLite
+  tx, _, Some row   ⇒ ! (tx, span_of row)
+  tx, thread, None  ⇒
+      ✗ Halt tx (internal ("thread " ⧺ thread ⧺ ": a run of work has no stored span"))
+
+clipped : Tx × ℤ × Span × ℤ × ℤ → Task (Tx × Maybe Span) ✗ DbError ⊎ Halt needs SQLite
+  tx, _, span, low, high   when span.first ≥ low ∧ span.last ≤ high ⇒ ! (tx, Some span)
+  tx, number, span, low, high  ⇒
+    keys        = keys_between number Work (larger span.first low - 1) (smaller span.last high + 1)
+    (tx, found) ← first_of tx (members_of keys.after keys.before)
+    ! (
+        tx,
+        found ▷ (
+            Some (MembersRow items worked (Some first) (Some last)) ↦
+                Some (Span (position_of first) (position_of last) span.run items worked);
+            _ ↦ None))

@@ -1,0 +1,215 @@
+gives recall_indexed, recall_kind, Origin ⊎
+
+use std/database/sqlite (Plan, checked_query)
+use sqlite (DbError, SQLite)
+use api/thread (StoredItem)
+use content (Content, Rows)
+use item (FileChange, FileOp, Kind, Status, Tool, is_settled)
+use store/collection (rows_of)
+use store/content (content_range)
+use store/rows (RecallIndexedRow)
+use store/tx (Halt, Tx, as_it_is, done, first_of, given_back)
+use text/folded (folded_text)
+use text/spacing (cut_to_bytes, trimmed)
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/recall/delete_text.sql" as delete_text
+use sqlite "store/sql/recall/index.sql" as index_terms
+use sqlite "store/sql/recall/indexed.sql" as indexed_row
+use sqlite "store/sql/recall/insert_text.sql" as insert_text
+use sqlite "store/sql/recall/unindex.sql" as unindex_terms
+use sqlite "store/sql/recall/update_output.sql" as update_output
+use sqlite "store/sql/recall/update_text.sql" as update_text
+use sqlite "store/sql/search/index.sql" as index_message
+use sqlite "store/sql/search/unindex.sql" as unindex_message
+
+Origin = Inserted ⊎ Existing
+
+Piece = Said Text ⊎ Body Content ⊎ Printed Content Bool ⊎ Touched Text
+
+Fields = Fields {text : Text, output : Text, paths : Text}
+
+most_field_bytes = 64 * 1024
+
+recall_indexed : Tx × StoredItem × ℤ × Origin → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, item, rowid, origin ⇒
+    (tx, kind)   ← with_rows tx item.kind
+    (tx, found)  ← gathered_fields tx (pieces (item {kind})) (Fields "" "" "")
+    picked       = origin ▷ (
+        Inserted ↦ given_back tx None;
+        Existing ↦ first_of tx (indexed_row rowid))
+    (tx, before) ← picked
+    ⇒ replaced tx item rowid before (row_of (recall_kind kind) found)
+
+row_of : Text × Fields → Maybe RecallIndexedRow
+  _, Fields "" "" ""  ↦ None
+  kind, found         ↦
+      Some (RecallIndexedRow kind found.text found.output found.paths (is_message kind ▷ (
+          True  ↦ folded_text found.text;
+          False ↦ "")))
+
+is_message : Text → Bool
+  kind ↦ kind = "user" ∨ kind = "assistant"
+
+with_rows : Tx × Kind → Task (Tx × Kind) ✗ DbError ⊎ Halt needs SQLite
+  tx, Asked is_blocking questions answers told ⇒
+    (tx, rows) ← rows_of tx questions shape
+    ! (tx, Asked is_blocking (Rows rows) answers told)
+  tx, Plan steps proposal approval ⇒
+    (tx, rows) ← rows_of tx steps shape
+    ! (tx, Plan (Rows rows) proposal approval)
+  tx, Use (Edit changes) title output exit_code approval ⇒
+    (tx, rows) ← rows_of tx changes shape
+    ! (tx, Use (Edit (Rows rows)) title output exit_code approval)
+  tx, kind ⇒ ! (tx, kind)
+
+gathered_fields : Tx × List Piece × Fields → Task (Tx × Fields) ✗ DbError ⊎ Halt needs SQLite
+  tx, [], found                   ⇒ ! (tx, found)
+  tx, Said words ∷ rest, found    ⇒ ⇒ gathered_fields tx rest (with_text found words)
+  tx, Touched path ∷ rest, found  ⇒
+      ⇒ gathered_fields tx rest (found {paths = pushed found.paths path})
+  tx, Body _ ∷ rest, found   when is_full found.text ⇒ ⇒ gathered_fields tx rest found
+  tx, Body content ∷ rest, found  ⇒
+    (tx, words) ← opening_words tx content
+    ⇒ gathered_fields tx rest (with_text found words)
+  tx, Printed content has_failed ∷ rest, found ⇒
+    (tx, words) ← opening_words tx content
+    ⇒ gathered_fields tx rest
+        ((has_failed ▷ (True ↦ with_text found words; False ↦ found)) {
+            output = pushed found.output words})
+
+with_text : Fields × Text → Fields
+  found, words ↦ found {text = pushed found.text words}
+
+is_full : Text → Bool
+  field ↦ #(bytes field) ≥ most_field_bytes
+
+pushed : Text × Text → Text
+  field, _      ↦ field   when is_full field
+  field, words  ↦ trimmed words ▷ (
+      ""   ↦ field;
+      kept ↦ field = "" ▷ (
+          True  ↦ cut_to_bytes kept most_field_bytes;
+          False ↦ field ⧺ "\n" ⧺ cut_to_bytes kept (most_field_bytes - #(bytes field) - 1)))
+
+opening_words : Tx × Content → Task (Tx × Text) ✗ DbError ⊎ Halt needs SQLite
+  tx, Inline body     ⇒ ! (tx, body)
+  tx, Elided shown _  ⇒ ! (tx, shown)
+  tx, Stored source   ⇒
+    (tx, range) ← content_range tx source.id 0 (Some most_field_bytes)
+    ! (tx, range ▷ (Some found ↦ found.text; None ↦ ""))
+
+pieces : StoredItem → List Piece
+  item ↦ item.kind ▷ (
+      UserMessage {text = body}             ↦ [Body body];
+      Message {text = body}                 ↦ [Body body];
+      Use {tool = Mcp {server = "artisan"}} ↦ [];
+      Use tool title output exit_code _     ↦ Said (title ▷ (Some words ↦ words; None ↦ ""))
+          ∷ tool_pieces tool
+          ⧺ (output ▷ (
+              Some printed ↦ [Printed printed.text (item.status = Failed ∨ has_failed exit_code)]
+                  when is_settled item.status;
+              _            ↦ []));
+      Agent agent                           ↦ Said (agent.label ▷ (Some words ↦ words; None ↦ ""))
+          ∷ Body agent.description ∷ (bodies agent.prompt ⧺ bodies agent.result);
+      Asked _ questions _ told              ↦
+          map (inline_rows questions) (question ↦ Body question.text) ⧺ bodies told;
+      Plan steps proposal _                 ↦
+          bodies proposal ⧺ map (inline_rows steps) (step ↦ Body step.text);
+      Image {caption = caption}             ↦ bodies caption;
+      Notice {text = body}                  ↦ [Body body];
+      Problem {message = body}              ↦ [Body body];
+      Compaction {summary = summary}        ↦ bodies summary)
+
+has_failed : Maybe ℤ → Bool
+  Some code  ↦ code ≠ 0
+  None       ↦ False
+
+inline_rows : ∀ A. Rows A → List A
+  Rows rows       ↦ rows
+  StoredRows _ _  ↦ []
+
+bodies : Maybe Content → List Piece
+  Some content  ↦ [Body content]
+  None          ↦ []
+
+tool_pieces : Tool → List Piece
+  AgentMessage {text = body}  ↦ [Body body]
+  Agents _ _ _                ↦ []
+  Shell {command = command}   ↦ [Body command]
+  Read {path = path}          ↦ [Touched ("read\t" ⧺ path)]
+  ViewImage path              ↦ [Touched ("read\t" ⧺ path)]
+  Edit changes                ↦
+      map (inline_rows changes) (change ↦ Touched (op_name change.op ⧺ "\t" ⧺ change.path))
+  Search pattern path _       ↦
+      Said pattern ∷ (path ▷ (Some place ↦ [Touched ("search\t" ⧺ place)]; None ↦ []))
+  WebFetch url                ↦ [Said url]
+  WebSearch query             ↦ [Said query]
+  Mcp server tool input       ↦ Said (server ⧺ " " ⧺ tool) ∷ bodies input
+  Workflow name input _       ↦ Said (name ▷ (Some words ↦ words; None ↦ "Workflow")) ∷ bodies input
+  Other name input            ↦ Said name ∷ bodies input
+
+op_name : FileOp → Text
+  Add     ↦ "create"
+  Delete  ↦ "delete"
+  _       ↦ "edit"
+
+recall_kind : Kind → Text
+  UserMessage _ _ _ _ _  ↦ "user"
+  Message _ _            ↦ "assistant"
+  Use _ _ _ _ _          ↦ "tool"
+  Agent _                ↦ "agent"
+  Asked _ _ _ _          ↦ "question"
+  Plan _ _ _             ↦ "plan"
+  Image _ _ _            ↦ "image"
+  Compaction _ _ _ _     ↦ "compaction"
+  Notice _ _             ↦ "notice"
+  Problem _ _ _          ↦ "error"
+
+replaced : Tx × StoredItem × ℤ × Maybe RecallIndexedRow × Maybe RecallIndexedRow → Task Tx
+    ✗ DbError ⊎ Halt needs SQLite
+  tx, _, _, old, new   when old = new ⇒ ! tx
+  tx, item, rowid, old, new  ⇒
+    tx ← without_terms tx rowid (terms_changed old new ▷ (True ↦ old; False ↦ None))
+    tx ← without_message tx rowid (folding_changed old new ▷ (True ↦ old; False ↦ None))
+    tx ← row_saved tx item rowid old new
+    tx ← with_terms tx rowid (terms_changed old new ▷ (True ↦ new; False ↦ None))
+    ⇒ with_message tx rowid (folding_changed old new ▷ (True ↦ new; False ↦ None))
+
+terms_changed : Maybe RecallIndexedRow × Maybe RecallIndexedRow → Bool
+  Some old, Some new  ↦ old.text ≠ new.text ∨ old.paths ≠ new.paths
+  old, new            ↦ old ≠ new
+
+folding_changed : Maybe RecallIndexedRow × Maybe RecallIndexedRow → Bool
+  Some old, Some new  ↦ old.folded ≠ new.folded
+  old, new            ↦ old ≠ new
+
+without_terms : Tx × ℤ × Maybe RecallIndexedRow → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, rowid, Some row  ⇒ ⇒ done tx (unindex_terms rowid (Some row.text) (Some row.paths))
+  tx, _, None          ⇒ ! tx
+
+without_message : Tx × ℤ × Maybe RecallIndexedRow → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, rowid, Some row  ⇒ ⇒ done tx (unindex_message rowid (Some row.folded))
+  tx, _, None          ⇒ ! tx
+
+with_terms : Tx × ℤ × Maybe RecallIndexedRow → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, rowid, Some row  ⇒ ⇒ done tx (index_terms rowid (Some row.text) (Some row.paths))
+  tx, _, None          ⇒ ! tx
+
+with_message : Tx × ℤ × Maybe RecallIndexedRow → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, rowid, Some row  ⇒ ⇒ done tx (index_message rowid (Some row.folded))
+  tx, _, None          ⇒ ! tx
+
+row_saved : Tx × StoredItem × ℤ × Maybe RecallIndexedRow × Maybe RecallIndexedRow → Task Tx
+    ✗ DbError ⊎ Halt needs SQLite
+  tx, _, rowid, _, None            ⇒ ⇒ done tx (delete_text rowid)
+  tx, item, rowid, None, Some row  ⇒ ⇒ done tx
+      (insert_text rowid item.thread_id item.id row.kind item.created_at row.text row.output
+          row.paths row.folded)
+  tx, _, rowid, Some old, Some row
+      when old.kind = row.kind ∧ old.text = row.text ∧ old.paths = row.paths ⇒
+    ⇒ done tx (update_output rowid row.output)
+  tx, _, rowid, _, Some row ⇒
+      ⇒ done tx (update_text rowid row.kind row.text row.output row.paths row.folded)

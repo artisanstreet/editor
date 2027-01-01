@@ -1,0 +1,42 @@
+gives Lane ⊎, Between ⊎, entry_key, position_of, keys_between, whole_thread, position_mask,
+    thread_shift
+
+use std/number/integer (larger, smaller)
+
+Lane = Visible ⊎ Work ⊎ Child
+
+Between = Between {after : ℤ, before : ℤ}
+
+position_span = 2^39
+
+position_mask = position_span - 1
+
+lanes = 4
+
+thread_shift = 41
+
+lane_number : Lane → ℤ
+  Visible  ↦ 0
+  Work     ↦ 1
+  Child    ↦ 2
+
+lane_start : ℤ × ℤ → ℤ
+  thread, lane ↦ (thread * lanes + lane) * position_span
+
+entry_key : ℤ × Lane × ℤ → ℤ
+  thread, lane, position ↦ lane_start thread (lane_number lane) + position
+
+position_of : ℤ → ℤ
+  key ↦ key mod position_span
+
+keys_between : ℤ × Lane × ℤ × ℤ → Between
+  thread, lane, after, before ↦ Between (start + smaller (larger after 0) position_mask)
+      (start + smaller (larger before 0) position_span)
+      where start = lane_start thread (lane_number lane)
+
+whole_thread : ℤ → Between
+  thread ↦ Between (lane_start thread 0 - 1) (lane_start thread 3)
+
+law position_of
+  ∀ thread : 0‥999, lane : Lane, position : 0‥99999.
+      position_of (entry_key thread lane position) = position

@@ -1,0 +1,300 @@
+gives Prior ⊎, Placement ⊎, unplaced, placed, loaded, item_of_row, item_saved, item_recorded,
+    status_saved, item_found, item_row, item_change, edits_in_thread, with_native_id, placement_of,
+    revisable
+
+use std/data/list (take, unique_by)
+use std/database/sqlite (Plan, checked_query)
+use std/text/text (characters, from_characters, lines)
+use sqlite (DbError, SQLite)
+use api/change (Change, EditTotals, Edits, Envelope)
+use api/failure (Failure, internal, not_found)
+use api/thread (StoredItem, item_body, item_from)
+use content (Content)
+use item (Kind, Status, status_name)
+use json (written)
+use store/collection (edit_count, normalized)
+use store/content (owned_by, stored_text)
+use store/entries (Before, entry_saved, thread_number)
+use store/parts (folds_into_work, kind_name, sources_in, texts_in)
+use store/recall/indexing (Origin, recall_indexed)
+use store/rows (EditsRow, ItemRow, ItemsNativeIdRow, PlacedItemRow, PlacementRow, RecallRowidRow)
+use store/spans (Place, appended, lane_of, moved, place_of)
+use store/tx (
+    Halt, Notice, Tx, as_it_is, done, emitted, first_of, given_back, granted, halted, last_change,
+    next_seq, noticed, time_of)
+use text/spacing (trimmed)
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/blobs/disown_item.sql" as disown_images
+use sqlite "store/sql/blobs/own_by_item.sql" as own_image
+use sqlite "store/sql/inspector/edit_totals.sql" as thread_edits
+use sqlite "store/sql/items/by_id.sql" as item_by_id
+use sqlite "store/sql/items/for_revision.sql" as item_for_revision
+use sqlite "store/sql/items/insert.sql" as insert_item
+use sqlite "store/sql/items/placement.sql" as placement_row
+use sqlite "store/sql/items/set_native_id.sql" as set_native_id
+use sqlite "store/sql/items/set_placement.sql" as set_placement
+use sqlite "store/sql/items/update_status.sql" as update_item
+use sqlite "store/sql/recall/rowid.sql" as rowid_of
+
+Placement = Placement {
+    run_id : Maybe Text,
+    parent_id : Maybe Text,
+    work : Bool,
+    kind_type : Maybe Text,
+    outline : Maybe Text,
+    added : Maybe ℤ,
+    removed : Maybe ℤ}
+
+Prior = Prior {item : StoredItem, row : Maybe (ℤ × Maybe ℤ × Placement)}
+
+outline_scalars = 1024
+
+label_scalars = 160
+
+item_of_row : ItemRow → StoredItem ✗ Failure
+  row ↦ item_from row.body ▷ (
+      item          ↦ item {id = row.id, thread_id = row.thread_id, position = row.position};
+      ✗ Unfit _ why ✗ internal ("decode the stored item " ⧺ row.id ⧺ ": " ⧺ why))
+
+item_row : Text × Text × Text × ℤ → ItemRow
+  body, id, thread_id, position ↦ ItemRow body id thread_id position
+
+unplaced : StoredItem → Prior
+  item ↦ Prior item None
+
+placed : PlacedItemRow → Prior ✗ Failure
+  row ↦ Prior (item_of_row (ItemRow row.body row.id row.thread_id row.position))
+      (Some (
+          row.rowid,
+          row.no,
+          Placement row.run_id row.parent_id (row.work ≠ 0) row.kind_type row.outline row.edit_added
+              row.edit_removed))
+
+placement_of : PlacementRow → ℤ × Maybe ℤ × Placement
+  row ↦ (
+      row.rowid,
+      row.no,
+      Placement row.run_id row.parent_id (row.work ≠ 0) row.kind_type row.outline row.edit_added
+          row.edit_removed)
+
+item_found : Tx × Text → Task (Tx × Maybe StoredItem) ✗ DbError ⊎ Halt needs SQLite
+  tx, id ⇒
+    (tx, found) ← first_of tx (item_by_id id)
+    chosen      = found ▷ (Some row ↦ read_item tx row; None ↦ given_back tx None)
+    ⇒ chosen
+
+read_item : Tx × ItemRow → Task (Tx × Maybe StoredItem) ✗ DbError ⊎ Halt needs SQLite
+  tx, row ⇒
+    (tx, item) ← granted tx (_ ↦ item_of_row row)
+    ! (tx, Some item)
+
+revisable : Tx × Text → Task (Tx × Maybe Prior) ✗ DbError ⊎ Halt needs SQLite
+  tx, id ⇒
+    (tx, found) ← first_of tx (item_for_revision id)
+    chosen      = found ▷ (Some row ↦ read_prior tx row; None ↦ given_back tx None)
+    ⇒ chosen
+
+read_prior : Tx × PlacedItemRow → Task (Tx × Maybe Prior) ✗ DbError ⊎ Halt needs SQLite
+  tx, row ⇒
+    (tx, prior) ← granted tx (_ ↦ placed row)
+    ! (tx, Some prior)
+
+loaded : Tx × Prior → Task (Tx × (ℤ × Maybe ℤ × Placement)) ✗ DbError ⊎ Halt needs SQLite
+  tx, Prior _ (Some row)  ⇒ ! (tx, row)
+  tx, Prior item None     ⇒
+    (tx, found) ← first_of tx (placement_row item.id)
+    chosen      = found ▷ (
+        Some row ↦ given_back tx (placement_of row);
+        None     ↦ halted tx (not_found ("item " ⧺ item.id ⧺ " does not exist")))
+    ⇒ chosen
+
+with_native_id : Tx × Text × Maybe Text → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, id, Some native  ⇒ ⇒ done tx (set_native_id id (Some native))
+  tx, _, None          ⇒ ! tx
+
+status_saved : Tx × Prior × Status → Task (Tx × StoredItem) ✗ DbError ⊎ Halt needs SQLite
+  tx, prior, status ⇒ ⇒ item_recorded tx (prior.item {status}) (Some prior) None
+
+item_saved : Tx × StoredItem × Maybe StoredItem → Task (Tx × StoredItem) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, item, previous ⇒
+      ⇒ item_recorded tx item (previous ▷ (Some old ↦ Some (unplaced old); None ↦ None)) None
+
+item_recorded : Tx × StoredItem × Maybe Prior × Maybe Text → Task (Tx × StoredItem) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, item, None, native ⇒
+    (tx, item)   ← normalized tx item None
+    (tx, number) ← thread_number tx item.thread_id None
+    (tx, seq)    = next_seq tx
+    (tx, at)     = time_of tx
+    fresh        = item {seq, updated_at = at, position = seq}
+    (tx, place)  ← placement_for tx fresh
+    tx           ← done tx (insert_row fresh place native)
+    (tx, rowid)  ← row_number tx fresh.id
+    tx           ← entry_saved tx number fresh (lane_of (place_in place)) None
+    tx           ← appended tx fresh.thread_id number fresh.position (place_in place)
+    tx           ← owned_by tx fresh.id (content_in fresh.kind) True
+    tx           ← images_owned tx fresh.id (images_in fresh.kind) []
+    tx           ← recall_indexed tx fresh rowid Inserted
+    tx           = asked_now tx fresh True
+    ⇒ announced tx fresh (place.added = None)
+  tx, item, Some prior, native ⇒
+    old        = prior.item
+    (tx, item) ← normalized tx item (Some old)
+    same       = item {
+        thread_id = old.thread_id,
+        position = old.position,
+        seq = old.seq,
+        updated_at = old.updated_at}
+    chosen     = same = old ▷ (True ↦ given_back tx old; False ↦ revised tx same prior)
+    ⇒ chosen
+
+revised : Tx × StoredItem × Prior → Task (Tx × StoredItem) ✗ DbError ⊎ Halt needs SQLite
+  tx, item, prior ⇒
+    old                    = prior.item
+    (tx, row)              ← loaded tx prior
+    (rowid, known, before) = row
+    (tx, number)           ← thread_number tx item.thread_id known
+    (tx, seq)              = next_seq tx
+    (tx, at)               = time_of tx
+    fresh                  = item {seq, updated_at = at}
+    (tx, place)            ← placement_for tx fresh
+    tx                     ←
+        done tx (update_item rowid fresh.seq (written (item_body fresh)) (status_name fresh.status))
+    tx                     ← placement_saved tx rowid place before
+    tx                     ← entry_saved tx number fresh (lane_of (place_in place))
+        (Some (Before old (lane_of (place_in before)) (has_moved place before)))
+    tx                     ←
+        moved tx fresh.thread_id number fresh.position (place_in before) (place_in place)
+    tx                     ← owned_by tx fresh.id (content_in fresh.kind) False
+    tx                     ← images_owned tx fresh.id (images_in fresh.kind) (images_in old.kind)
+    tx                     ← recall_indexed tx fresh rowid Existing
+    tx                     = asked_now tx fresh (old.status ≠ AwaitingUser)
+    ⇒ announced tx fresh (place.added = before.added ∧ place.removed = before.removed)
+
+has_moved : Placement × Placement → Bool
+  a, b ↦ a.run_id ≠ b.run_id ∨ a.parent_id ≠ b.parent_id
+
+insert_row : StoredItem × Placement × Maybe Text → Plan 𝟙
+  item, place, native ↦ insert_item item.id item.thread_id item.position item.seq place.run_id
+      native (status_name item.status) (written (item_body item)) place.added place.removed
+      place.kind_type place.parent_id (place.work ▷ (True ↦ 1; False ↦ 0)) place.outline
+
+row_number : Tx × Text → Task (Tx × ℤ) ✗ DbError ⊎ Halt needs SQLite
+  tx, id ⇒
+    (tx, found) ← first_of tx (rowid_of id)
+    chosen      = found ▷ (
+        Some (RecallRowidRow rowid) ↦ given_back tx rowid;
+        None                        ↦ halted tx (internal ("item " ⧺ id ⧺ " was not saved")))
+    ⇒ chosen
+
+placement_saved : Tx × ℤ × Placement × Placement → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, _, place, before   when place = before ⇒ ! tx
+  tx, rowid, place, _  ⇒ ⇒ done tx
+      (set_placement rowid place.run_id place.parent_id (place.work ▷ (True ↦ 1; False ↦ 0))
+          place.kind_type place.outline place.added place.removed)
+
+place_in : Placement → Place
+  place ↦ place_of place.parent_id place.work place.run_id place.kind_type
+
+placement_for : Tx × StoredItem → Task (Tx × Placement) ✗ DbError ⊎ Halt needs SQLite
+  tx, item ⇒
+    picked        = item.status ▷ (Done ↦ edit_count tx item.kind; _ ↦ given_back tx None)
+    (tx, totals)  ← picked
+    (tx, outline) ← outline_of tx item
+    ! (
+        tx,
+        Placement {
+            run_id = item.run_id,
+            parent_id = item.parent_id,
+            work = folds_into_work item,
+            kind_type = Some (kind_name item.kind),
+            outline,
+            added = totals ▷ (Some edits ↦ Some edits.added; None ↦ None),
+            removed = totals ▷ (Some edits ↦ Some edits.removed; None ↦ None)})
+
+outline_of : Tx × StoredItem → Task (Tx × Maybe Text) ✗ DbError ⊎ Halt needs SQLite
+  tx, item ⇒
+    chosen = item.kind ▷ (
+        UserMessage {text = body, is_steer, from_agent = None} ↦ outlined tx body
+            when item.parent_id = None ∧ ¬ (is_steer ∧ item.run_id ≠ None);
+        _ ↦ given_back tx None)
+    ⇒ chosen
+
+outlined : Tx × Content → Task (Tx × Maybe Text) ✗ DbError ⊎ Halt needs SQLite
+  tx, Inline body    ⇒ ! (tx, Some (outline_label body))
+  tx, Elided body _  ⇒ ! (tx, Some (outline_label body))
+  tx, Stored source  ⇒
+    (tx, body) ← stored_text tx source
+    ! (tx, Some (outline_label body))
+
+outline_label : Text → Text
+  body ↦ keep (map (lines (opening body outline_scalars)) trimmed) (line ↦ line ≠ "") ▷ (
+      line ∷ _ ↦ scalars line > label_scalars ▷ (
+          True  ↦ opening line label_scalars ⧺ "…";
+          False ↦ line);
+      []       ↦ "Image")
+
+opening : Text × ℤ → Text
+  words, count ↦ from_characters (take (characters words) count)
+
+content_in : Kind → List Text
+  kind ↦ unique_by (stored_ids (texts_in kind) ⧺ map (sources_in kind) (source, _ ↦ source.id))
+      (id ↦ id)
+
+stored_ids : List Content → List Text
+  []                    ↦ []
+  Stored source ∷ rest  ↦ source.id ∷ stored_ids rest
+  _ ∷ rest              ↦ stored_ids rest
+
+images_in : Kind → List Text
+  UserMessage {images = images}  ↦ images
+  Image {blob = blob}            ↦ [blob]
+  _                              ↦ []
+
+images_owned : Tx × Text × List Text × List Text → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, _, images, before   when images = before ⇒ ! tx
+  tx, id, images, []  ⇒ ⇒ each_image tx id images
+  tx, id, images, _   ⇒
+    tx ← done tx (disown_images id)
+    ⇒ each_image tx id images
+
+each_image : Tx × Text × List Text → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, _, []             ⇒ ! tx
+  tx, id, image ∷ rest  ⇒
+    tx ← done tx (own_image id image)
+    ⇒ each_image tx id rest
+
+asked_now : Tx × StoredItem × Bool → Tx
+  tx, item, is_new ↦ is_new ∧ item.status = AwaitingUser ▷ (
+      True  ↦ noticed tx (Question item.thread_id item.id);
+      False ↦ tx)
+
+announced : Tx × StoredItem × Bool → Task (Tx × StoredItem) ✗ DbError ⊎ Halt needs SQLite
+  tx, item, keeps_edits ⇒
+    (tx, newest) = last_change tx
+    picked       = known_edits newest item.thread_id keeps_edits ▷ (
+        Some edits ↦ given_back tx edits;
+        None       ↦ edits_in_thread tx item.thread_id)
+    (tx, edits)  ← picked
+    ! (emitted tx (item_change item edits), item)
+
+known_edits : Maybe Envelope × Text × Bool → Maybe Edits
+  Some (Envelope {edits = Some edits, change = ItemSaved prior}), thread, True  ↦
+      prior.thread_id = thread ▷ (True ↦ Some edits; False ↦ None)
+  _, _, _  ↦ None
+
+item_change : StoredItem × Edits → Envelope
+  item, edits ↦ Envelope (Some item.seq) (Some edits) (ItemSaved item)
+
+edits_in_thread : Tx × Text → Task (Tx × Edits) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread ⇒
+    (tx, found) ← first_of tx (thread_edits thread)
+    ! (
+        tx,
+        found ▷ (
+            Some (EditsRow added removed) ↦ Edited (EditTotals added removed);
+            None                          ↦ Unedited))
