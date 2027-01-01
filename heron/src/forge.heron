@@ -268,7 +268,7 @@ pipe_closed : Pipe → Task 𝟙 needs close_pipe
 kept_serving : Scene × Forge × Maybe Keeping → Task 𝟙 ✗ Text needs Serving
   scene, forge, kept ⇒
     ← logged scene.log Info
-        ("Forge is serving on " ⧺ (forge.place ▷ (Some place ↦ place_text place; None ↦ "?")))
+        ("Forge is serving address=" ⧺ (forge.place ▷ (Some place ↦ place_text place; None ↦ "?")))
     stop    ← start (stop_asked ())
     leaving ← start (asked_to_leave forge)
     filed   ← start (kept ▷ (Some kept ↦ asked_by_file kept; None ↦ never ()))
