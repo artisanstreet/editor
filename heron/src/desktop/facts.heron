@@ -81,8 +81,20 @@ setup_for : Access × Stage → Setup
 cursor_in : Json → Json ✗ Text
   source ↦ variant source ▷ (
       ("Hidden", Null) ↦ source;
-      ("Shown", body)  ↦ (field_in body "at", whole_in body "shape" 0 largest_long) ▷ (_ ↦ source);
+      ("Shown", body)  ↦
+          (pointed (field_in body "at"), whole_in body "shape" 0 largest_long) ▷ (_ ↦ source);
       _                ✗ "unknown cursor")
+
+pointed : Json → 𝟙 ✗ Text
+  source ↦ (
+          whole_in source "display" 0 largest_long,
+          whole_in source "x" 0 (2^32 - 1),
+          whole_in source "y" 0 (2^32 - 1))
+      ▷ (_ ↦ ())
+
+positioned : Json → 𝟙 ✗ Text
+  source ↦ (whole_in source "x" (-(2^31)) (2^31 - 1), whole_in source "y" (-(2^31)) (2^31 - 1))
+      ▷ (_ ↦ ())
 
 displays_in : Json → Displays ✗ Text
   source ↦
@@ -108,7 +120,7 @@ checked : Json → 𝟙 ✗ Text
   source ↦ (
           text_in source "name",
           whole_in source "scale" 25 1000,
-          field_in source "position",
+          positioned (field_in source "position"),
           called rotations (field_in source "rotation"))
       ▷ (_ ↦ ())
 
