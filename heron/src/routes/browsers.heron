@@ -1,0 +1,54 @@
+gives Browsing, browsers_routed
+
+use std/format/json (Json)
+use api/failure (Failure)
+use browsing/admitting (Admitting, pair_code_made)
+use browsing/broker (browser_removed, table_now)
+use browsing/lending (awaited_for_peer, begun_for_peer, withdrawn_for_peer)
+use browsing/relayed (PeerAnswer, answer_json, call_in)
+use browsing/table (seen_browsers, seen_json)
+use routes/app (App)
+use routes/reply
+use serving/call (Call)
+use serving/line (Answer)
+
+ports Browsing = Admitting
+
+browsers_routed : App × Call × List Text → Task Answer ✗ Failure needs Browsing
+  app, call, rest ⇒ ⇒ (call.method, rest) ▷ (
+      ("GET", [])               ↦ seen_told app;
+      ("POST", ["calls"])       ↦ call_begun app call;
+      ("GET", ["calls", id])    ↦ told (awaited_for_peer app.lending id);
+      ("DELETE", ["calls", id]) ↦ told (withdrawn_for_peer app.lending id);
+      ("POST", ["pair"])        ↦ code_told app;
+      ("DELETE", [id])          ↦ let_go app id;
+      _                         ↦ nowhere ())
+
+nowhere : 𝟙 → Task Answer ✗ Failure
+  () ⇒ ! nothing_there
+
+seen_told : App → Task Answer ✗ Failure
+  app ⇒
+    table ← table_now app.abroad.broker
+    ! ok (Arr (map (seen_browsers table) seen_json))
+
+call_begun : App × Call → Task Answer ✗ Failure
+  app, call ⇒
+    body  = json_in call
+    asked = call_in body ▷ (✗ why ✗ unreadable why)
+    ⇒ told (begun_for_peer app.lending asked)
+
+told : (Task PeerAnswer) → Task Answer ✗ Failure
+  asking ⇒
+    found ← asking
+    ! ok (answer_json found)
+
+code_told : App → Task Answer ✗ Failure needs Browsing
+  app ⇒
+    code ← pair_code_made app.abroad.broker
+    ! ok code
+
+let_go : App × Text → Task Answer ✗ Failure
+  app, id ⇒
+    ← browser_removed app.abroad.broker id
+    ! no_content

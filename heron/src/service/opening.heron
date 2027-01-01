@@ -1,6 +1,6 @@
 gives Setting ⊎, Role ⊎, Forge ⊎, Starting, service_opened, service_closed, asked_to_leave
 
-use std/protocol/ip (Place)
+use std/protocol/ip (Place, place_text)
 use std/system/environment (variable)
 use sqlite (DbError, SQLite)
 use account/core (core_at, core_url)
@@ -9,6 +9,11 @@ use account/services as accounts
 use account/services (account_served, notices_served)
 use api/engine (EngineId, engines)
 use api/failure (Failure)
+use browsing/afar (kept_looking, new_abroad)
+use browsing/broker (Brokering, clerk_kept, new_broker)
+use browsing/connecting (Host)
+use browsing/lending (calls_lent, new_lending)
+use browsing/listening (Listening, browser_place, browsers_retired, browsers_served)
 use fleet/door (Fleet)
 use fleet/owner (Owning, kept_fleet, opened_fleet)
 use fleet/tending (Tending, kept_fresh, refreshed)
@@ -42,7 +47,7 @@ use service/errands (Doing, customisation_settled, errands_done)
 use service/gateway (Bridging, gateway_started)
 use service/generation/joining (
     Belonging, Joining, Serving, membership_ended, membership_made, membership_served)
-use service/generation/leading (led, while_leading)
+use service/generation/leading (laid_off, led, while_leading, while_leading_or_leaving)
 use service/identity (Identifying, own_identity)
 use service/updating as updating
 use service/updating (updates_kept)
@@ -71,13 +76,18 @@ ports Starting = stores.Opening, Owning, Keeping, Tending, Updating, Answering, 
     Bridging, Importing, Foldering, Introducing, Settling, accept, close, finish_sending,
     peer_place, receive_within, send_bytes, send_without_delay, secret_entropy, wall_time,
     steady_time, warned, sleep, listen_at, listening_place, stop_listening, Joining, Serving,
-    accounts.Serving, Locally, Connecting, Watching, updating.Updating
+    accounts.Serving, Listening, Locally, Connecting, Watching, updating.Updating
 
 ports Closing = Registering, stop_listening, warned
 
 Role = Alone ⊎ Joined Registry
 
-Setting = Setting {places : Places, listen : Listen, version : Text, role : Role}
+Setting = Setting {
+    places : Places,
+    listen : Listen,
+    version : Text,
+    role : Role,
+    public : Maybe Place}
 
 Forge = Forge {
     app : App,
@@ -131,7 +141,7 @@ beside_others : Setting × Registry → Task Forge ✗ Text needs Starting
     ⇒ with_hub setting lock store hub listener (Some belonging)
 
 hub_for : Setting × Opened × Maybe Generation → Task Kept ✗ Text needs Starting
-  Setting places _ version _, store, generation ⇒
+  Setting places _ version _ _, store, generation ⇒
     fleet    ← opened_fleet (places.data ⧺ "/engines") version
     _        ← start (kept_fleet fleet)
     machines ← machines_for places.data fleet
@@ -161,7 +171,11 @@ with_hub : Setting × OpenFile × Opened × Kept × Listener × Maybe Belonging 
     needs Starting
   setting, lock, store, kept, listener, belonging ⇒
     identity ← own_identity store.store ▷ (✗ why ✗ why.words)
-    app      ← app_for kept.hub store setting.version
+    own      ← listener @ listening_place
+    public   = setting.public
+        ▷ (Some place ↦ Some place; None ↦ own)
+        ▷ (Some place ↦ place; None ✗ "read the address Forge listens on")
+    app      ← app_for kept.hub store setting.version (browser_place public)
     gateway  ← gateway_started app
     keeper   ← start (kept_hub kept)
     door     ← opened_door listener (Rules {
@@ -171,7 +185,7 @@ with_hub : Setting × OpenFile × Opened × Kept × Listener × Maybe Belonging 
             is_forwarded = setting.role ≠ Alone})
         given handled = (call ↦ received app call) given standing = (leaf ↦ standing_of app leaf)
     place    ← door_place door
-    ← kept_going app
+    ← kept_going app (browser_place public)
     ! Forge {app, door, gateway, place, keeper, lock, belonging}
 
 received : App × Call → Task 𝟙 needs Starting
@@ -225,8 +239,8 @@ scratch_put : Tx × Text → Task (Tx × 𝟙) ✗ DbError ⊎ Halt needs SQLite
     (tx, _) ← project_created tx scratch_id path (Some "No project")
     ! (tx, ())
 
-app_for : Hub × Opened × Text → Task App needs Starting
-  hub, store, version ⇒
+app_for : Hub × Opened × Text × Place → Task App needs Starting
+  hub, store, version, browsers ⇒
     known        = hub.fleet.shop.inherited
     account      ← this_account hub.fleet.shop.is_wsl
     errands      ← mailbox ()
@@ -235,6 +249,9 @@ app_for : Hub × Opened × Text → Task App needs Starting
     avatars      ← new_shelf ()
     icons        ← new_shelf ()
     door         ← new_gate ()
+    broker       ← new_broker hub version (place_text browsers) account.host
+    abroad       ← new_abroad broker
+    lending      ← new_lending ()
     guessing     ← new_guessing ()
     settled      ← new_settled ()
     picker       ← new_picker ()
@@ -251,15 +268,23 @@ app_for : Hub × Opened × Text → Task App needs Starting
         avatars,
         icons,
         door,
+        abroad,
+        lending,
         guessing,
         settled,
         picker}
 
-kept_going : App → Task 𝟙 needs Starting
-  app ⇒
+kept_going : App × Place → Task 𝟙 needs Starting
+  app, browsers ⇒
     hub = app.hub
     own = hub.generation
     _   ← start (errands_done app)
+    _   ← start (clerk_kept app.abroad.broker)
+    _   ← start (calls_lent app.lending app.abroad.broker)
+    _   ← start (kept_looking app.abroad)
+    _   ← start
+        (while_leading_or_leaving own given led = (() ↦ browsers_met app browsers) given laid_off =
+            (() ↦ browsers_retired app.abroad.broker))
     _   ← start (updates_kept hub.fleet.shop app.updates)
     _   ← start (engines_refreshed hub.fleet)
     _   ← start (while_leading own given led = (() ↦ kept_fresh hub.fleet))
@@ -274,6 +299,15 @@ kept_going : App → Task 𝟙 needs Starting
     _   ← start (agents_reconciled hub (_ ↦ False))
     _   ← start (sources_hourly hub)
     ! ()
+
+browsers_met : App × Place → Task 𝟙 needs Starting
+  app, place ⇒ ⇒ browsers_served
+      (Host {
+          broker = app.abroad.broker,
+          platform = app.hub.fleet.shop.platform,
+          variables = app.hub.fleet.shop.inherited,
+          scratch = app.hub.cache})
+      place
 
 machines_reached : Hub → Task 𝟙 needs Starting
   hub ⇒ ⇒ (hub.machines, relay_url hub.fleet.shop.inherited) ▷ (

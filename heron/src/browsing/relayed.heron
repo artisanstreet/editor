@@ -1,0 +1,101 @@
+gives PeerCall ⊎, PeerAnswer ⊎, PeerFailure ⊎, call_json, call_in, answer_json, answer_in,
+    failure_of, failure_words
+
+use std/format/json (Json)
+use browsing/broker (CallWrong)
+use browsing/command (Command, command_from, command_json)
+use browsing/table (Bar)
+use browsing/wire (Mishap, mishap_in, mishap_json, mishap_words)
+use json (at, count_at, text_at)
+
+PeerCall = PeerCall {id : Text, thread : Text, title : Text, browser : Text, command : Command}
+
+PeerAnswer = Working ⊎ Answered Json ⊎ Unmet PeerFailure ⊎ Unknown
+
+PeerFailure = GoneThere
+            ⊎ AwayThere {name : Text}
+            ⊎ UpdatingThere
+            ⊎ DisconnectedThere
+            ⊎ LateThere {seconds : ℤ}
+            ⊎ RefusedThere Mishap
+            ⊎ InternalThere
+
+call_json : PeerCall → Json
+  call ↦ Obj [
+      ("id", Str call.id),
+      ("thread", Str call.thread),
+      ("title", Str call.title),
+      ("browser", Str call.browser),
+      ("command", command_json call.command)]
+
+call_in : Json → PeerCall ✗ Text
+  source ↦ PeerCall {
+      id = words_at source "id",
+      thread = words_at source "thread",
+      title = words_at source "title",
+      browser = words_at source "browser",
+      command = command_from (at source "command")}
+
+words_at : Json × Text → Text ✗ Text
+  source, name ↦ text_at source name ▷ (Some words ↦ words; None ✗ "missing field `" ⧺ name ⧺ "`")
+
+answer_json : PeerAnswer → Json
+  Working         ↦ Obj [("state", Str "working")]
+  Answered value  ↦ Obj [("state", Str "answered"), ("value", value)]
+  Unmet failure   ↦ Obj [("state", Str "failed"), ("failure", failure_json failure)]
+  Unknown         ↦ Obj [("state", Str "unknown")]
+
+failure_json : PeerFailure → Json
+  GoneThere            ↦ Obj [("reason", Str "gone")]
+  AwayThere name       ↦ Obj [("reason", Str "away"), ("name", Str name)]
+  UpdatingThere        ↦ Obj [("reason", Str "updating")]
+  DisconnectedThere    ↦ Obj [("reason", Str "disconnected")]
+  LateThere seconds    ↦ Obj [("reason", Str "timed_out"), ("seconds", Whole seconds)]
+  RefusedThere mishap  ↦ Obj [("reason", Str "refused"), ("failure", mishap_json mishap)]
+  InternalThere        ↦ Obj [("reason", Str "internal")]
+
+answer_in : Json → PeerAnswer ✗ Text
+  source ↦ text_at source "state" ▷ (
+      Some "working"  ↦ Working;
+      Some "answered" ↦ Answered (at source "value");
+      Some "failed"   ↦ Unmet (failure_in (at source "failure"));
+      Some "unknown"  ↦ Unknown;
+      _               ✗ "unknown browser call state")
+
+failure_in : Json → PeerFailure ✗ Text
+  source ↦ text_at source "reason" ▷ (
+      Some "gone"         ↦ GoneThere;
+      Some "away"         ↦ AwayThere (words_at source "name");
+      Some "updating"     ↦ UpdatingThere;
+      Some "disconnected" ↦ DisconnectedThere;
+      Some "timed_out"    ↦ count_at source "seconds" ▷ (
+          Some seconds ↦ LateThere seconds;
+          None         ✗ "missing field `seconds`");
+      Some "refused"      ↦ mishap_in (at source "failure") ▷ (
+          Some mishap ↦ RefusedThere mishap;
+          None        ✗ "missing field `failure`");
+      Some "internal"     ↦ InternalThere;
+      _                   ✗ "unknown browser call failure")
+
+failure_of : CallWrong → PeerFailure
+  Turned (Away name)         ↦ AwayThere name
+  Turned Updating            ↦ UpdatingThere
+  Turned _                   ↦ GoneThere
+  Unloaded _                 ↦ InternalThere
+  Interrupted {browser = _}  ↦ DisconnectedThere
+  Late {seconds}             ↦ LateThere seconds
+  Mishandled {mishap}        ↦ RefusedThere mishap
+
+failure_words : PeerFailure → Text
+  GoneThere            ↦ "That browser isn't paired there anymore."
+  AwayThere name       ↦
+      name ⧺ " isn't connected. Ask the user to open it; the extension connects by itself."
+  UpdatingThere        ↦ "Forge is updating there. Use the browser again in a moment."
+  DisconnectedThere    ↦ "The browser disconnected before it answered."
+  LateThere seconds    ↦ "The browser didn't answer within " ⧺ decimal seconds ⧺ " s."
+  RefusedThere mishap  ↦ mishap_words mishap
+  InternalThere        ↦ "Forge couldn't read its paired browsers there."
+
+law answer_in
+  ∀ name : Text. answer_in (answer_json (Unmet (AwayThere name))) = Unmet (AwayThere name)
+  ∀ n : 0‥1000. answer_in (answer_json (Unmet (LateThere n))) = Unmet (LateThere n)

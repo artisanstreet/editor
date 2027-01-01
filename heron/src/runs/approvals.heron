@@ -1,5 +1,7 @@
-gives Approving, Ask ⊎, usual_patience, allowed_by_user
+gives Approving, Ask ⊎, CardMark ⊎, usual_patience, allowed_by_user, decided_by_user, allows,
+    cards_cancelled
 
+use std/data/list (any, flat_map)
 use api/failure (Failure, conflicting)
 use content (Content)
 use item as items
@@ -9,6 +11,7 @@ use runs/hub (Hub, Naming, fresh_id)
 use runs/store (saved)
 use store/live/store (Writing)
 use store/recording (NewItem, item_upserted, new_item)
+use trouble (warned)
 
 ports Approving = Writing, Naming
 
@@ -16,21 +19,55 @@ usual_patience = 540000
 
 Ask = Ask {server : Text, thread : Text, tool : Text, description : Text}
 
+CardMark = CardShown NewItem ⊎ CardSettled Text
+
 allowed_by_user : Hub × Ask × Mailbox Decision × ℤ → Task 𝟙 ✗ Failure needs Approving
   hub, ask, box, patience ⇒
+    marks    ← mailbox ()
+    decision ← decided_by_user hub ask box patience marks
+    ⇒ verdict decision
+
+decided_by_user : Hub × Ask × Mailbox Decision × ℤ × Mailbox CardMark → Task Decision ✗ Failure
+    needs Approving
+  hub, ask, box, patience, marks ⇒
     item     ← fresh_id ()
     told     ← desks.asked hub.desk (desks.CardOpened {thread = ask.thread, item, box})
     run      = told ▷ (desks.CardBy run ↦ run; _ ↦ None)
+    ← post marks (CardShown (card ask item run items.Cancelled (Some Cancel)))
     shown    ← saved hub.store ("show the approval card for " ⧺ ask.tool)
             (card ask item run AwaitingUser None) item_upserted
         ▷ (_ ↦ None; ✗ why ↦ Some why)
     answers  ← shown ▷ (None ↦ letters_within box patience; Some _ ↦ answer [])
     ← desks.told_only hub.desk (desks.CardWithdrawn item)
+    ← shown ▷ (Some _ ↦ post marks (CardSettled item); None ↦ answer ())
     ← refused_by shown
     decision = answers ▷ (one ∷ _ ↦ one; [] ↦ Cancel)
     _        ← saved hub.store ("settle the approval card for " ⧺ ask.tool)
         (card ask item run (status_for decision) (Some decision)) item_upserted
-    ⇒ verdict decision
+    ← post marks (CardSettled item)
+    ! decision
+
+cards_cancelled : Hub × Mailbox CardMark → Task 𝟙 needs Approving, warned
+  hub, marks ⇒
+    found ← letters_within marks 0
+    ⇒ each_cancelled hub (unsettled found)
+
+unsettled : List CardMark → List NewItem
+  marks ↦ flat_map marks (mark ↦ mark ▷ (
+      CardShown item ↦ any marks (other ↦ other ▷ (CardSettled id ↦ id = item.id; _ ↦ False)) ▷ (
+          True  ↦ [];
+          False ↦ [item]);
+      CardSettled _  ↦ []))
+
+each_cancelled : Hub × List NewItem → Task 𝟙 needs Approving, warned
+  _, []             ⇒ ! ()
+  hub, item ∷ rest  ⇒
+    ← desks.told_only hub.desk (desks.CardWithdrawn item.id)
+    why ← saved hub.store "cancel an approval card" item item_upserted ▷ (
+        _     ↦ None;
+        ✗ why ↦ Some why.words)
+    ← why ▷ (Some why ↦ why @ warned; None ↦ answer ())
+    ⇒ each_cancelled hub rest
 
 refused_by : Maybe Failure → Task 𝟙 ✗ Failure
   None      ⇒ ! ()

@@ -1,0 +1,259 @@
+gives Broker ⊎, Brokering, Answer ⊎, CallWrong ⊎, Job, Mark ⊎, new_broker, clerk_kept, asked,
+    table_now, browsers_freshened, pairings_loaded, browser_joined, browser_removed, browser_named,
+    browser_left, browser_called, call_withdrawn, browsers_elsewhere, is_outdated
+
+use std/data/map as maps
+use std/format/json (Json)
+use api/change (Change)
+use api/failure (Failure, extension_refused, within)
+use api/refusal/extension as extension
+use browsing/command (Command, answer_ms)
+use browsing/keeping (
+    Identified, code_spent, pairing_added, pairing_changed, pairing_removed, pairings_known)
+use browsing/pairings (HeldCode, Pairing)
+use browsing/table (Bar, Found, Guest, Letter, Opening, Query, Reply, Table, browsers_json, tabled)
+use browsing/wire (Mishap, Notice, Outcome, notice_text)
+use machines/peer (Peer)
+use runs/calls (browser_offered)
+use runs/hub (Hub)
+use store/live/feed (Origin)
+use store/live/store (Reading, Writing, spoken)
+use trouble (warned)
+
+ports Brokering = Reading, Writing, now, warned
+
+Answer = Given Outcome ⊎ Cut
+
+Job = Job {work : Work, told : Mailbox Word}
+
+Work = Load
+     ⊎ Freshen
+     ⊎ Join {
+           code : HeldCode,
+           pairing : Pairing,
+           previous : Maybe Text,
+           guest : Guest (Mailbox Letter)}
+     ⊎ Remove Text
+     ⊎ Name {browser : Text, session : ℤ, found : Maybe (Text × Maybe Text), fallback : Text}
+     ⊎ Part {browser : Text, at_ms : ℤ}
+
+Word = Ready ⊎ InSession ℤ ⊎ Spent ⊎ Missing ⊎ Failed Failure
+
+Mark = OpenCall ℤ ⊎ FarCall {machine : Peer, id : Text} ⊎ FarDone Text
+
+CallWrong = Turned Bar
+          ⊎ Unloaded Text
+          ⊎ Interrupted {browser : Text, call : ℤ}
+          ⊎ Late {browser : Text, call : ℤ, seconds : ℤ}
+          ⊎ Mishandled {browser : Text, call : ℤ, mishap : Mishap}
+
+Broker = Broker {
+    hub : Hub,
+    version : Text,
+    address : Text,
+    computer : Text,
+    desk : Service (Text × Query (Mailbox Letter) (Mailbox Answer))
+        (Reply (Mailbox Letter) (Mailbox Answer)),
+    jobs : Mailbox Job}
+
+keeping : Text × Query (Mailbox Letter) (Mailbox Answer) ⇝ Reply (Mailbox Letter) (Mailbox Answer)
+  Keeping None
+  Keeping _     ? ⊣                 ⇒ ⊣
+  Keeping known ? (address, query)  ! reply  ⇒ Keeping (Some table)
+      where (table, reply) = tabled known address query
+
+new_broker : Hub × Text × Text × Text → Task Broker
+  hub, version, address, computer ⇒
+    desk ← start keeping
+    jobs ← mailbox ()
+    ! Broker {hub, version, address, computer, desk, jobs}
+
+asked : Broker × Query (Mailbox Letter) (Mailbox Answer)
+    → Task (Reply (Mailbox Letter) (Mailbox Answer))
+  broker, query ⇒
+    reply ← (broker.address, query) @ broker.desk
+    ← each_letter reply.letters
+    ← each_cut reply.dropped
+    ← reply.is_news ▷ (True ↦ published broker reply.table; False ↦ answer ())
+    ! reply
+
+each_letter : List (Mailbox Letter × Letter) → Task 𝟙
+  []                    ⇒ ! ()
+  (box, letter) ∷ rest  ⇒
+    ← post box letter
+    ⇒ each_letter rest
+
+each_cut : List (Mailbox Answer) → Task 𝟙
+  []          ⇒ ! ()
+  box ∷ rest  ⇒
+    ← post box Cut
+    ⇒ each_cut rest
+
+published : Broker × Table (Mailbox Letter) (Mailbox Answer) → Task 𝟙
+  broker, table ⇒
+    ← offered broker table
+    ⇒ spoken broker.hub.store
+        (BrowsersChanged {browsers = browsers_json table, revision = Some table.revision}) Local
+
+offered : Broker × Table (Mailbox Letter) (Mailbox Answer) → Task 𝟙
+  broker, table ⇒ ⇒ browser_offered broker.hub (table.is_elsewhere ∨ table.pairings ≠ [])
+
+table_now : Broker → Task (Table (Mailbox Letter) (Mailbox Answer))
+  broker ⇒
+    reply ← asked broker Looking
+    ! reply.table
+
+browsers_elsewhere : Broker × Bool → Task 𝟙
+  broker, state ⇒
+    reply ← asked broker (Elsewhere state)
+    ⇒ offered broker reply.table
+
+clerk_kept : Broker → Task 𝟘 needs Brokering
+  broker ⇒
+    jobs ← letters broker.jobs
+    ← each_job broker jobs
+    ⇒ clerk_kept broker
+
+each_job : Broker × List Job → Task 𝟙 needs Brokering
+  _, []               ⇒ ! ()
+  broker, job ∷ rest  ⇒
+    word ← worked broker job.work ▷ (✗ why ↦ Failed why)
+    ← post job.told word
+    ⇒ each_job broker rest
+
+worked : Broker × Work → Task Word ✗ Failure needs Brokering
+  broker, work ⇒ ⇒ work ▷ (
+      Load                             ↦ loaded broker;
+      Freshen                          ↦ freshened broker;
+      Join code pairing previous guest ↦ joined broker code pairing previous guest;
+      Remove browser                   ↦ removed broker browser;
+      Name browser session found fallback ↦ named broker browser session found fallback;
+      Part browser at_ms               ↦ amended broker (LastSeen {browser, at_ms}))
+
+loaded : Broker → Task Word ✗ Failure needs Brokering
+  broker ⇒
+    stored ← pairings_known broker.hub.store
+    _      ← asked broker (Loading stored)
+    ! Ready
+
+freshened : Broker → Task Word ✗ Failure needs Brokering
+  broker ⇒
+    stored ← pairings_known broker.hub.store
+    _      ← asked broker (Refreshing stored)
+    ! Ready
+
+joined : Broker × HeldCode × Pairing × Maybe Text × Guest (Mailbox Letter) → Task Word ✗ Failure
+    needs Brokering
+  broker, code, pairing, previous, guest ⇒
+    was_open ← code_spent broker.hub.store code pairing.paired_at
+    ⇒ was_open ▷ (True ↦ added broker pairing previous guest; False ↦ plainly Spent)
+
+plainly : Word → Task Word ✗ Failure
+  word ⇒ ! word
+
+added : Broker × Pairing × Maybe Text × Guest (Mailbox Letter) → Task Word ✗ Failure needs Brokering
+  broker, pairing, previous, guest ⇒
+    (stored, replaced) ← pairing_added broker.hub.store pairing previous
+    reply              ← asked broker (Joining {stored, replaced, guest})
+    ! reply.found ▷ (Entered session ↦ InSession session; _ ↦ Missing)
+
+removed : Broker × Text → Task Word ✗ Failure needs Brokering
+  broker, browser ⇒
+    (stored, was_known) ← pairing_removed broker.hub.store browser
+    _                   ← asked broker (Refreshing stored)
+    ! was_known ▷ (True ↦ Ready; False ↦ Missing)
+
+named : Broker × Text × ℤ × Maybe (Text × Maybe Text) × Text → Task Word ✗ Failure needs Brokering
+  broker, browser, session, found, fallback ⇒
+    table      ← table_now broker
+    is_current = maps.find table.live browser ▷ (Some live ↦ live.session = session; None ↦ False)
+    ⇒ is_current ▷ (
+        True  ↦ amended broker (Identified {browser, found, fallback});
+        False ↦ plainly Missing)
+
+amended : Broker × Identified → Task Word ✗ Failure needs Brokering
+  broker, change ⇒
+    stored ← pairing_changed broker.hub.store change
+    _      ← asked broker (Refreshing stored)
+    ! Ready
+
+done_by_clerk : Broker × Work → Task Word ✗ Failure
+  broker, work ⇒
+    told  ← mailbox ()
+    ← post broker.jobs (Job {work, told})
+    words ← letters told
+    ! words ▷ (Failed why ∷ _ ✗ why; word ∷ _ ↦ word; [] ↦ Missing)
+
+pairings_loaded : Broker → Task 𝟙 ✗ Failure
+  broker ⇒
+    _ ← done_by_clerk broker Load
+    ! ()
+
+browsers_freshened : Broker → Task 𝟙 ✗ Failure
+  broker ⇒
+    _ ← done_by_clerk broker Freshen
+    ! ()
+
+browser_joined : Broker × HeldCode × Pairing × Maybe Text × Guest (Mailbox Letter) → Task (Maybe ℤ)
+    ✗ Failure
+  broker, code, pairing, previous, guest ⇒
+    word ← done_by_clerk broker (Join {code, pairing, previous, guest})
+    ! word ▷ (InSession session ↦ Some session; _ ↦ None)
+
+browser_removed : Broker × Text → Task 𝟙 ✗ Failure
+  broker, browser ⇒
+    word ← done_by_clerk broker (Remove browser)
+    ! word ▷ (Missing ✗ extension_refused (extension.UnknownBrowser browser); _ ↦ ())
+
+browser_named : Broker × Text × ℤ × Maybe (Text × Maybe Text) × Text → Task 𝟙 needs warned
+  broker, browser, session, found, fallback ⇒
+    ended ← done_by_clerk broker (Name {browser, session, found, fallback}) ▷ (
+        _     ↦ None;
+        ✗ why ↦ Some why.words)
+    ⇒ told_if ended "could not store the browser name and icon: "
+
+told_if : Maybe Text × Text → Task 𝟙 needs warned
+  None, _         ⇒ ! ()
+  Some why, step  ⇒ ⇒ step ⧺ why @ warned
+
+browser_left : Broker × Text × ℤ → Task 𝟙 needs now, warned
+  broker, browser, session ⇒
+    at_ms ← () @ now
+    reply ← asked broker (Leaving {browser, session, at_ms})
+    ⇒ reply.found ▷ (WasLive ↦ parted broker browser at_ms; _ ↦ answer ())
+
+parted : Broker × Text × ℤ → Task 𝟙 needs warned
+  broker, browser, at_ms ⇒
+    ended ← done_by_clerk broker (Part {browser, at_ms}) ▷ (_ ↦ None; ✗ why ↦ Some why.words)
+    ⇒ told_if ended "remember when the browser was last seen: "
+
+browser_called : Broker × Text × Text × Maybe Text × Command × Mailbox Mark → Task Json ✗ CallWrong
+    needs now
+  broker, thread, title, chosen, command, marks ⇒
+    ← browsers_freshened broker
+        ▷ (✗ why ✗ Unloaded (within "read the paired browsers before calling one" why).words)
+    box                     ← mailbox ()
+    at_ms                   ← () @ now
+    reply                   ← asked broker (Calling {thread, chosen, at_ms, answer = box})
+    (call, browser, outbox) = reply.found ▷ (
+        Placed call browser outbox ↦ (call, browser, outbox);
+        Barred bar                 ✗ Turned bar;
+        _                          ✗ Turned Offline)
+    ← post marks (OpenCall call)
+    ← post outbox (Say (notice_text (Calls {call, thread, title, command})))
+    answers                 ← letters_within box (answer_ms command)
+    ← answers ▷ ([] ↦ call_withdrawn broker call; _ ↦ answer ())
+    value                   = answers ▷ (
+        Given (Settled value) ∷ _ ↦ value;
+        Given (Missed mishap) ∷ _ ✗ Mishandled {browser, call, mishap};
+        Cut ∷ _                   ✗ Interrupted {browser, call};
+        []                        ✗ Late {browser, call, seconds = answer_ms command / 1000})
+    ! value
+
+call_withdrawn : Broker × ℤ → Task 𝟙
+  broker, call ⇒
+    _ ← asked broker (Withdrawing call)
+    ! ()
+
+is_outdated : Table (Mailbox Letter) (Mailbox Answer) → Bool
+  table ↦ table.opening = Retired

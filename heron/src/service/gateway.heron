@@ -5,12 +5,16 @@ use std/protocol/ip (Place, loopback_v4, place_text)
 use std/system/clock (steady_time, wall_time)
 use std/system/entropy
 use std/system/tcp
+use api/failure (Failure)
+use browsing/server (
+    Browsing, Marks, browser_instructions, browser_tools, browser_used, marks_withdrawn)
+use customise/launch (browser_server)
 use json as js
 use places/listening (Listen, bound)
 use routes/app (App)
 use routes/reply (nothing_there, ok)
-use runs/calls (Caller, caller_at, caller_left, gateway_opened, servers_offered)
-use runs/gateway (Offered, Refusal, explain_refusal)
+use runs/calls (Caller, caller_at, caller_left, gateway_opened)
+use runs/gateway (Refusal, explain_refusal)
 use serving/call (Call)
 use serving/connection (Rules, Standing, handled, standing)
 use serving/door (Door, door_place, opened_door)
@@ -22,7 +26,7 @@ use tools/serving as serving
 use tools/serving (ToolSet, instructed, tool_used, tools_listed)
 use trouble (warned)
 
-ports Serving = Crafting, warned
+ports Serving = Crafting, Browsing, warned
 
 ports Bridging = Serving, accept, close, finish_sending, peer_place, receive_within, send_bytes,
     send_without_delay, secret_entropy, wall_time, steady_time, sleep, listen_at, listening_place
@@ -34,25 +38,31 @@ most_bytes = 2 * 1024 * 1024
 gateway_started : App → Task Door ✗ Text needs Bridging
   app ⇒
     listener ← bound (At (Place loopback_v4 0))
-    tools    = artisan_tools app.version
+    desk     = Desk {own = artisan_tools app.version, browser = browser_tools app.version}
     door     ← opened_door listener (Rules {
             limits = Limits {body = (_ ↦ most_bytes), streams = most_streams},
             identity = None,
             idle_ms = None,
             is_forwarded = False})
-        given handled = (call ↦ call_met app tools call) given standing = (_ ↦ answer Paired)
+        given handled = (call ↦ call_met app desk call) given standing = (_ ↦ answer Paired)
     place    ← door_place door
-    ← servers_offered app.hub (Offered {has_browser = False, has_computer = False})
     ← place ▷ (
         Some place ↦ gateway_opened app.hub ("http://" ⧺ place_text place ⧺ "/mcp/");
         None       ↦ answer ())
     ! door
 
-call_met : App × ToolSet × Call → Task 𝟙 needs Serving
-  app, tools, call ⇒ ⇒ (call.method, call.path) ▷ (
-      ("POST", ["mcp", "artisan", token]) ↦ knocked app tools call token;
-      (_, ["mcp", "artisan", _])          ↦ answered call.line (nothing_there {status = 405});
+Desk = Desk {own : ToolSet, browser : ToolSet}
+
+call_met : App × Desk × Call → Task 𝟙 needs Serving
+  app, desk, call ⇒ ⇒ (call.method, call.path) ▷ (
+      ("POST", ["mcp", "artisan", token])         ↦ knocked app desk.own call token;
+      ("POST", ["mcp", "artisan_browser", token]) ↦ knocked app desk.browser call token;
+      (_, ["mcp", "artisan", _])                  ↦ no_stream call;
+      (_, ["mcp", "artisan_browser", _])          ↦ no_stream call;
       _ ↦ answered call.line nothing_there)
+
+no_stream : Call → Task 𝟙
+  call ⇒ ⇒ answered call.line (nothing_there {status = 405})
 
 Guest = Admitted Caller ⊎ Turned Refusal
 
@@ -83,10 +93,29 @@ reply_answer : Maybe Json → Answer
 welcomed : App × ToolSet × Call × Caller → Task 𝟙 needs Serving
   app, tools, call, caller ⇒
     heeding ← start (ended_with_line call.line caller)
-    reply   ← body_of call ▷ (Some body ↦ replied app tools caller body; None ↦ answer not_json)
+    calls   ← mailbox ()
+    cards   ← mailbox ()
+    marks   = Marks {calls, cards}
+    reply   ← body_of call ▷ (
+        Some body ↦ tools.name = browser_server ▷ (
+            True  ↦ browsed app tools caller body marks;
+            False ↦ replied app tools caller body);
+        None      ↦ answer not_json)
     ← stop heeding
     ← caller_left app.hub caller
-    ⇒ answered call.line reply
+    ← answered call.line reply
+    ⇒ marks_withdrawn app.abroad marks
+
+browsed : App × ToolSet × Caller × Json × Marks → Task Answer needs Serving
+  app, tools, caller, body, marks ⇒
+    reply ← (serving.handled tools caller body given instructed =
+        (_ ↦ browser_instructions ()) given tools_listed =
+        (thread ↦ all_listed tools thread) given tool_used =
+        (asked ↦ browser_used app.abroad marks asked))
+    ! reply_answer reply
+
+all_listed : ToolSet × Text → Task (List Json) ✗ Failure
+  tools, thread ⇒ ! tools.available thread
 
 ended_with_line : Line × Caller → Task 𝟙
   trust finishes

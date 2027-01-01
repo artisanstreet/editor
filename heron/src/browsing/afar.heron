@@ -1,0 +1,241 @@
+gives Abroad ⊎, AfarWrong ⊎, new_abroad, kept_looking, placed, listed_everywhere, called_there,
+    withdrawn_there
+
+use std/data/list (flat_map)
+use std/format/json (Json)
+use browsing/broker (Broker, Mark, browsers_elsewhere, table_now)
+use browsing/command (Command, answer_ms)
+use browsing/relayed (PeerAnswer, PeerCall, PeerFailure, answer_in, call_json)
+use browsing/routes (Far, Place, Routed, Routing, routing)
+use browsing/table (Standing, seen_in, standing_for)
+use machines/peer (Peer)
+use machines/reach (Linked, Machines, Reaching, Silence, called_alone, called_once, other_machines)
+use runs/hub (Naming, fresh_id)
+
+Abroad = Abroad {broker : Broker, routes : Service Routing Routed}
+
+AfarWrong = NotDialled {machine : Text, why : Text}
+          ⊎ Unreached {machine : Text, why : Text}
+          ⊎ FailedThere {machine : Text, failure : PeerFailure}
+          ⊎ Forgotten {machine : Text}
+          ⊎ TooLate {machine : Text, seconds : ℤ}
+
+look_every_ms = 30000
+
+list_ms = 15000
+
+list_limit = 1024 * 1024
+
+answer_limit = 64 * 1024 * 1024
+
+relay_margin_ms = 45000
+
+retry_ms = 1000
+
+most_lost = 3
+
+background_looks = 3
+
+new_abroad : Broker → Task Abroad
+  broker ⇒
+    routes ← start routing
+    ! Abroad {broker, routes}
+
+kept_looking : Abroad → Task 𝟙 needs Reaching, sleep
+  abroad ⇒ ⇒ abroad.broker.hub.machines ▷ (
+      Unenrolled      ↦ answer ();
+      Enrolled linked ↦ looking abroad linked)
+
+looking : Abroad × Linked → Task 𝟙 needs Reaching, sleep
+  trust finishes
+  abroad, linked  ⇒
+    ← looked abroad linked background_looks
+    ← look_every_ms @ sleep
+    ⇒ looking abroad linked
+
+looked : Abroad × Linked × ℤ → Task 𝟙 needs Reaching
+  abroad, linked, at_once ⇒
+    machines ← other_machines linked ▷ (found ↦ Some found; ✗ _ ↦ None)
+    ⇒ machines ▷ (Some machines ↦ learnt abroad linked machines at_once; None ↦ answer ())
+
+learnt : Abroad × Linked × List Peer × ℤ → Task 𝟙
+  abroad, linked, machines, at_once ⇒
+    known ← each_group linked machines at_once
+    ← browsers_elsewhere abroad.broker (#known > 0)
+    _     ← Learning known @ abroad.routes
+    ! ()
+
+each_group : Linked × List Peer × ℤ → Task (List Far)
+  trust finishes
+  _, [], _                   ⇒ ! []
+  linked, machines, at_once  ⇒
+    (now_asked, later) = cut machines at_once
+    asking             ← each_begun linked now_asked
+    found              ← each_ended asking list_ms
+    others             ← each_group linked later at_once
+    ! found ⧺ others
+
+cut : List Peer × ℤ → List Peer × List Peer
+  [], _             ↦ ([], [])
+  one ∷ rest, room  ↦ room ≤ 0 ▷ (
+      True  ↦ ([], one ∷ rest);
+      False ↦ cut rest (room - 1) ▷ (front, back ↦ (one ∷ front, back)))
+
+each_begun : Linked × List Peer → Task (List (Running (List Far)))
+  _, []                   ⇒ ! []
+  linked, machine ∷ rest  ⇒
+    run  ← start (browsers_at linked machine)
+    runs ← each_begun linked rest
+    ! run ∷ runs
+
+each_ended : List (Running (List Far)) × ℤ → Task (List Far)
+  [], _              ⇒ ! []
+  run ∷ rest, limit  ⇒
+    done  ← ended_within run limit
+    found ← done ▷ (True ↦ found_by run; False ↦ given_up run)
+    later ← each_ended rest limit
+    ! found ⧺ later
+
+found_by : Running (List Far) → Task (List Far)
+  run ⇒ ⇒ wait run ▷ (✗ Fault _ ↦ [])
+
+given_up : Running (List Far) → Task (List Far)
+  run ⇒
+    ← stop run
+    ! []
+
+browsers_at : Linked × Peer → Task (List Far)
+  linked, machine ⇒
+    reply ← called_alone linked machine "GET" "/browsers" None list_limit ▷ (✗ _ ↦ Null)
+    ! reply ▷ (
+        Arr rows ↦ flat_map rows (row ↦ seen_in row ▷ (
+            Some browser ↦ [Far {machine, browser}];
+            None         ↦ []));
+        _        ↦ [])
+
+standing_here : Abroad × Text → Task Standing needs now
+  abroad, thread ⇒
+    table ← table_now abroad.broker
+    at_ms ← () @ now
+    ! standing_for table thread at_ms
+
+placed : Abroad × Text × Maybe Text → Task Place ✗ Text needs Reaching, now
+  abroad, thread, wanted ⇒
+    first ← chosen abroad thread wanted
+    reply ← first ▷ (Denied _ ↦ chosen_again abroad thread wanted first; reply ↦ answer reply)
+    ! reply ▷ (Chosen place ↦ place; Denied why ✗ why; _ ↦ Here None)
+
+chosen : Abroad × Text × Maybe Text → Task Routed needs now
+  abroad, thread, wanted ⇒
+    here  ← standing_here abroad thread
+    at_ms ← () @ now
+    ⇒ Choosing {thread, wanted, here, at_ms} @ abroad.routes
+
+chosen_again : Abroad × Text × Maybe Text × Routed → Task Routed needs Reaching, now
+  abroad, thread, wanted, first ⇒ ⇒ abroad.broker.hub.machines ▷ (
+      Unenrolled      ↦ answer first;
+      Enrolled linked ↦ after_look abroad linked thread wanted)
+
+after_look : Abroad × Linked × Text × Maybe Text → Task Routed needs Reaching, now
+  abroad, linked, thread, wanted ⇒
+    ← looked abroad linked 1000
+    ⇒ chosen abroad thread wanted
+
+listed_everywhere : Abroad × Text → Task (List Json) needs now
+  abroad, thread ⇒
+    here  ← standing_here abroad thread
+    reply ← Listing {thread, here} @ abroad.routes
+    ! reply ▷ (Listed rows ↦ rows; _ ↦ [])
+
+called_there : Abroad × Linked × Text × Text × Far × Command × Mailbox Mark → Task Json ✗ AfarWrong
+    needs Naming, sleep
+  abroad, linked, thread, title, far, command, marks ⇒
+    id      ← fresh_id ()
+    limit   = answer_ms command + relay_margin_ms
+    machine = far.machine
+    ← post marks (FarCall {machine, id})
+    work    ← start (exchanged linked machine (PeerCall {
+        id,
+        thread,
+        title,
+        browser = far.browser.id,
+        command}))
+    done    ← ended_within work limit
+    ended   ← done ▷ (True ↦ outcome_of work machine; False ↦ out_of_time work machine limit)
+    ← is_over ended ▷ (True ↦ post marks (FarDone id); False ↦ answer ())
+    ← ended ▷ (Wrongly (FailedThere _ GoneThere) ↦ forgotten abroad far.browser.id; _ ↦ answer ())
+    ! ended ▷ (Rightly value ↦ value; Wrongly why ✗ why)
+
+Ending = Rightly Json ⊎ Wrongly AfarWrong
+
+is_over : Ending → Bool
+  Wrongly (Unreached _ _)  ↦ False
+  Wrongly (TooLate _ _)    ↦ False
+  _                        ↦ True
+
+forgotten : Abroad × Text → Task 𝟙
+  abroad, browser ⇒
+    _ ← Forgetting browser @ abroad.routes
+    ! ()
+
+outcome_of : Running Ending × Peer → Task Ending
+  work, machine ⇒ ⇒ wait work ▷ (✗ Fault why ↦ Wrongly (Unreached {machine = machine.label, why}))
+
+out_of_time : Running Ending × Peer × ℤ → Task Ending
+  work, machine, limit ⇒
+    ← stop work
+    ! Wrongly (TooLate {machine = machine.label, seconds = limit / 1000})
+
+exchanged : Linked × Peer × PeerCall → Task Ending needs sleep
+  linked, machine, call ⇒
+    first ←
+        called_once linked machine "POST" "/browsers/calls" (Some (call_json call)) answer_limit ▷ (
+            value          ↦ Came value;
+            ✗ NotSent why  ↦ Undialled why;
+            ✗ NoAnswer why ↦ Unanswered why)
+    ⇒ first ▷ (
+        Undialled why ↦ answer (Wrongly (NotDialled {machine = machine.label, why}));
+        reply         ↦ followed linked machine call.id reply 0)
+
+Reply = Came Json ⊎ Undialled Text ⊎ Unanswered Text
+
+read_reply : Reply → PeerAnswer ✗ Text
+  Came value      ↦ answer_in value
+  Undialled why   ✗ why
+  Unanswered why  ✗ why
+
+followed : Linked × Peer × Text × Reply × ℤ → Task Ending needs sleep
+  trust finishes
+  linked, machine, id, reply, lost  ⇒ ⇒ read_reply reply ▷ (
+      Answered value ↦ answer (Rightly value);
+      Unmet failure  ↦ answer (Wrongly (FailedThere {machine = machine.label, failure}));
+      Unknown        ↦ answer (Wrongly (Forgotten machine.label));
+      Working        ↦ asked_again linked machine id 0;
+      ✗ why          ↦ lost ≥ most_lost ▷ (
+          True  ↦ answer (Wrongly (Unreached {machine = machine.label, why}));
+          False ↦ asked_later linked machine id (lost + 1)))
+
+asked_later : Linked × Peer × Text × ℤ → Task Ending needs sleep
+  trust finishes
+  linked, machine, id, lost  ⇒
+    ← retry_ms @ sleep
+    ⇒ asked_again linked machine id lost
+
+asked_again : Linked × Peer × Text × ℤ → Task Ending needs sleep
+  trust finishes
+  linked, machine, id, lost  ⇒
+    reply ← called_alone linked machine "GET" ("/browsers/calls/" ⧺ id) None answer_limit ▷ (
+        value ↦ Came value;
+        ✗ why ↦ Unanswered why)
+    ⇒ followed linked machine id reply lost
+
+withdrawn_there : Abroad × Peer × Text → Task 𝟙
+  abroad, machine, id ⇒ ⇒ abroad.broker.hub.machines ▷ (
+      Unenrolled      ↦ answer ();
+      Enrolled linked ↦ withdrawn linked machine id)
+
+withdrawn : Linked × Peer × Text → Task 𝟙
+  linked, machine, id ⇒
+    _ ← called_alone linked machine "DELETE" ("/browsers/calls/" ⧺ id) None list_limit
+        ▷ (✗ _ ↦ Null)
+    ! ()

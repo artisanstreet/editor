@@ -1,4 +1,4 @@
-use std/protocol/ip (place_text)
+use std/protocol/ip (Place, place_from, place_text)
 use std/system/arguments (
     Arity, Occurrence, Option, declared_arguments, explain_argument, has_flag, option)
 use std/system/environment (environment)
@@ -68,6 +68,7 @@ main : List Text → Task 𝟙 ✗ Text needs Serving, print
             restart_after = option asked "restart-after",
             ready_file = option asked "ready-file",
             handoff = option asked "handoff",
+            public = option asked "public",
             is_backend = has_flag asked "backend"}))
 
 guarded_on : Platform × List (Text × Text) → Task Guarded needs Guarding
@@ -94,6 +95,7 @@ Wanted = Wanted {
     restart_after : Maybe Text,
     ready_file : Maybe Text,
     handoff : Maybe Text,
+    public : Maybe Text,
     is_backend : Bool}
 
 Scene = Scene {
@@ -103,7 +105,8 @@ Scene = Scene {
     variables : List (Text × Text),
     destination : Destination,
     log : Log,
-    engines : Maybe Text}
+    engines : Maybe Text,
+    public : Maybe Place}
 
 served : Wanted → Task 𝟙 ✗ Text needs Serving
   wanted ⇒
@@ -163,7 +166,12 @@ played : Wanted × Platform × Places × List (Text × Text) × Destination × L
     listen ← asked ▷ (Some listen ↦ taken listen; None ↦ listen_for places)
     ← logged log Info
         ("starting Forge " ⧺ forge_version ⧺ " in " ⧺ places.data ⧺ " on " ⧺ listen_text listen)
-    scene  = Scene platform places listen variables destination log engines
+    public = wanted.public ▷ (
+        Some text ↦ place_from text ▷ (
+            place ↦ Some place;
+            ✗ _   ✗ "`" ⧺ text ⧺ "` is not an address such as 127.0.0.1:47900");
+        None      ↦ None)
+    scene  = Scene platform places listen variables destination log engines public
     ⇒ (wanted.is_backend, wanted.ready_file) ▷ (
         (True, Some ready) ↦ behind_gateway scene ready;
         (True, None)       ↦ stopped_by "a backend Forge needs --ready-file";
@@ -221,7 +229,8 @@ left_over : Text → Task 𝟙 ✗ Text needs Serving
 behind_gateway : Scene × Text → Task 𝟙 ✗ Text needs Serving
   scene, ready ⇒
     registry ← registry_opened scene.places scene.variables
-    forge    ← service_opened (Setting scene.places scene.listen forge_version (Joined registry))
+    forge    ← service_opened
+        (Setting scene.places scene.listen forge_version (Joined registry) scene.public)
     member   = forge.belonging ▷ (
         Some belonging ↦ belonging.membership.generation.member;
         None           ✗ "a backend Forge runs as a generation")
@@ -233,7 +242,7 @@ by_itself : Scene × Options → Task 𝟙 ✗ Text needs Serving
   scene, options ⇒
     ← previous_ended scene.places.data
     _       ← start (releases_followed scene)
-    forge   ← service_opened (Setting scene.places scene.listen forge_version Alone)
+    forge   ← service_opened (Setting scene.places scene.listen forge_version Alone None)
     number  ← () @ own_number
     watcher ← crash_watched options number
     ← forge.place ▷ (

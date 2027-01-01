@@ -1,0 +1,265 @@
+gives Browsing, Marks ⊎, browser_tools, browser_instructions, browser_used, marks_withdrawn
+
+use std/data/list (any)
+use std/format/json (Json)
+use std/text/text (without_end)
+use api/error_code (ErrorCode)
+use api/failure (Failure, conflicting, internal)
+use browsing/afar (Abroad, AfarWrong, called_there, listed_everywhere, placed, withdrawn_there)
+use browsing/broker (CallWrong, Mark, browser_called, call_withdrawn)
+use browsing/command (Command, Request, answer_ms, handoff_words, request_in, shape_of)
+use browsing/relayed (PeerFailure, failure_words)
+use browsing/reply (Reply, reply_in)
+use browsing/routes (Far, Place)
+use browsing/table (Bar)
+use browsing/wire (mishap_words)
+use customise/launch (browser_server)
+use item (Decision)
+use json (read, written)
+use machines/reach (Linked, Machines, Reaching)
+use runs/approvals (Approving, Ask, CardMark, allows, cards_cancelled, decided_by_user)
+use runs/hub (Naming)
+use runs/store (thread_known)
+use store/live/store (Reading)
+use text/spacing (trimmed)
+use tools/serving (ToolCall, ToolSet)
+use tools/told (Content, Told)
+use trouble (warned)
+use "tools/definitions/browser.json" as definitions
+
+ports Browsing = Reading, Reaching, Naming, Approving, now, sleep, warned
+
+Marks = Marks {calls : Mailbox Mark, cards : Mailbox CardMark}
+
+Use = Use {abroad : Abroad, marks : Marks, call : ToolCall, title : Text}
+
+card_margin_ms = 15000
+
+instructions = "Use the artisan_browser MCP server to drive the user's browser with their logins through Artisan Editor for Browsers. Tabs are the handle: navigate without tab opens a new background tab in a group named after this thread and returns its id; pass that tab to every other tool. Give a tab a name to reopen it later without reloading. Never touch tabs you didn't open unless the user lent them (tabs lists both). Read pages with snapshot: it returns an outline whose refs (e12) click, fill, select, hover, scroll and wait_for take; take a new snapshot after the page changes, refs go stale. Use screenshot when layout or visuals matter. If a selector fails or a wait times out, check the current page with snapshot before retrying. When only the user can act (a sign-in you have no credentials for, 2FA, captcha, payment), call handoff with a short instruction and wait; never try to solve captchas. The user can have browsers on several computers. tabs lists them when there is more than one; pass browser to tabs or navigate to switch this thread to another, and tab ids belong to the browser they came from. Check tabs for waiting or running calls. Leave a handed-off tab alone until the handoff returns. allowed_origins and read_only on navigate limit a tab for the rest of its life. Idle tabs close after ten minutes unless opened with keep_open."
+
+done_in_editor =
+    "The user said they're done in the Artisan Editor. Take a new snapshot before acting."
+
+declined_in_editor = "The user declined to take over in the Artisan Editor. Don't repeat this step without asking them what to do instead."
+
+unanswered = "The user didn't answer the approval card, or stopped the thread; nothing changed."
+
+tools : List Json = read definitions ▷ (Arr found ↦ found; _ ↦ []; ✗ _ ↦ [])
+
+browser_tools : Text → ToolSet
+  version ↦ ToolSet {
+      name = browser_server,
+      title = "Artisan Browser",
+      version,
+      canonical = (name ↦ name),
+      available = (_ ↦ tools)}
+
+browser_instructions : 𝟙 → Task Text ✗ Failure
+  () ⇒ ! instructions
+
+browser_used : Abroad × Marks × ToolCall → Task Told ✗ Failure needs Browsing
+  abroad, marks, call ⇒
+    request = request_in call.name call.arguments ▷ (✗ why ✗ conflicting why)
+    title   ← title_of abroad call.caller
+    asked   = Use {abroad, marks, call, title}
+    ⇒ request ▷ (
+        Run command browser     ↦ handoff_words command ▷ (
+            Some message ↦ handed_off asked command message;
+            None         ↦ command = Tabs ▷ (
+                True  ↦ tabs_told asked browser;
+                False ↦ plainly_told asked browser command));
+        Evaluate tab expression ↦ evaluated asked tab expression)
+
+title_of : Abroad × Text → Task Text ✗ Failure needs Browsing
+  abroad, thread ⇒
+    found ← thread_known abroad.broker.hub.store thread
+        ▷ (✗ why ✗ internal ("read thread " ⧺ thread ⧺ " to name its tab group: " ⧺ why.words))
+    ! found ▷ (
+        Some known ↦ known.title ▷ (
+            Some title ↦ trimmed title = "" ▷ (True ↦ "Agent"; False ↦ title);
+            None       ↦ "Agent");
+        None       ↦ "Agent")
+
+told_by : Reply → Told
+  reply ↦ Told {content = reply.content, structured = None}
+
+words_back : Text → Told
+  words ↦ Told {content = [Words words], structured = None}
+
+plainly_told : Use × Maybe Text × Command → Task Told ✗ Failure needs Browsing
+  asked, wanted, command ⇒
+    reply ← answered_in asked wanted command
+    ! told_by reply
+
+tabs_told : Use × Maybe Text → Task Told ✗ Failure needs Browsing
+  asked, wanted ⇒
+    outcome ← answered_in asked wanted Tabs ▷ (reply ↦ Came reply; ✗ why ↦ Went why)
+    rows    ← listed_everywhere asked.abroad asked.call.caller
+    choices = #rows > 1 ▷ (True ↦ [written (Obj [("browsers", Arr rows)])]; False ↦ [])
+    ! outcome ▷ (
+        Came reply ↦ (told_by reply) {content = reply.content ⧺ map choices (words ↦ Words words)};
+        Went why   ✗ with_choices why choices)
+
+Outcome = Came Reply ⊎ Went Failure
+
+with_choices : Failure × List Text → Failure
+  why, []           ↦ why
+  why, choices ∷ _  ↦ why.code = Internal ▷ (
+      True  ↦ why;
+      False ↦ why {words = why.words ⧺ "\n" ⧺ choices})
+
+evaluated : Use × Text × Text → Task Told ✗ Failure needs Browsing
+  asked, tab, expression ⇒
+    located  ← answered_in asked None (Locate {tab})
+    document = located.document ▷ (
+        Some document ↦ document;
+        None          ✗ internal "the browser located a tab without its document")
+    reply    ← answered_in asked None (Eval {tab, expression, document})
+    ! told_by reply
+
+answered_in : Use × Maybe Text × Command → Task Reply ✗ Failure needs Browsing
+  asked, wanted, command ⇒
+    place ← placed asked.abroad asked.call.caller wanted ▷ (✗ why ✗ conflicting why)
+    value ← value_at asked place command
+    ! reply_in (shape_of command) value
+        ▷ (✗ why ✗ internal
+            ("read the browser's " ⧺ asked.call.name ⧺ " result for thread " ⧺ asked.call.caller
+                ⧺ ": " ⧺ why))
+
+value_at : Use × Place × Command → Task Json ✗ Failure needs Browsing
+  asked, Here chosen, command  ⇒ ⇒ browser_called asked.abroad.broker asked.call.caller asked.title
+          chosen command asked.marks.calls
+      ▷ (✗ why ✗ conflicting (call_words asked.call why))
+  asked, There far, command    ⇒ ⇒ asked.abroad.broker.hub.machines ▷ (
+      Enrolled linked ↦ value_there asked linked far command;
+      Unenrolled      ↦ not_linked ())
+
+value_there : Use × Linked × Far × Command → Task Json ✗ Failure needs Browsing
+  asked, linked, far, command ⇒
+    ⇒ called_there asked.abroad linked asked.call.caller asked.title far command asked.marks.calls
+        ▷ (✗ why ✗ conflicting (afar_words why))
+
+not_linked : 𝟙 → Task Json ✗ Failure
+  () ⇒ ✗ conflicting "This Forge isn't connected to other computers anymore."
+
+call_words : ToolCall × CallWrong → Text
+  call, why ↦ why ▷ (
+      Turned bar                         ↦ bar_words bar;
+      Unloaded words                     ↦ words;
+      Mishandled {mishap}                ↦ mishap_words mishap;
+      Interrupted {browser, call = id}   ↦
+          step ⧺ "browser " ⧺ browser ⧺ " disconnected before answering call " ⧺ decimal id;
+      Late {browser, call = id, seconds} ↦ late_words
+          (step ⧺ "browser " ⧺ browser ⧺ " didn't answer call " ⧺ decimal id ⧺ " within "
+              ⧺ decimal seconds ⧺ " s"))
+      where step = "run browser " ⧺ call.name ⧺ " for thread " ⧺ call.caller ⧺ ": "
+
+late_words : Text → Text
+  words ↦ (without_end words "." ▷ (Some bare ↦ bare; None ↦ words))
+      ⧺ ". Use tabs to check for a pending call or handoff. If you only need page text, use snapshot."
+
+bar_words : Bar → Text
+  NonePaired    ↦ "No browser is paired. Ask the user to install Artisan Editor for Browsers and pair it in Settings → Browser."
+  Offline       ↦ "The paired browser isn't connected. Ask the user to open it; the extension connects by itself."
+  Away name     ↦ name
+      ⧺ ", the browser that holds this thread's tabs, isn't connected. Ask the user to open it; the extension connects by itself. If they no longer use it, they can remove it in Settings → Browser and this thread moves to another browser."
+  Gone browser  ↦ "browser " ⧺ browser ⧺ " isn't paired with this Forge anymore"
+  Updating      ↦ "Forge is updating and this run belongs to the Forge that is shutting down; the browser now talks to the new Forge. Use the browser again in your next turn."
+
+afar_words : AfarWrong → Text
+  NotDialled machine why       ↦ "the browser request was not sent to " ⧺ machine ⧺ ": " ⧺ why
+  Unreached machine why        ↦ "reach the Forge on " ⧺ machine ⧺ ": " ⧺ why
+  Forgotten machine            ↦ "The Forge on " ⧺ machine
+      ⧺ " has no record of this browser call. Check the browser before retrying."
+  TooLate machine seconds      ↦
+      late_words ("The browser on " ⧺ machine ⧺ " didn't answer within " ⧺ decimal seconds ⧺ " s.")
+  FailedThere machine failure  ↦ is_late failure ▷ (True ↦ late_words words; False ↦ words)
+      where words = "The browser on " ⧺ machine ⧺ " answered: " ⧺ failure_words failure
+
+is_late : PeerFailure → Bool
+  LateThere _  ↦ True
+  _            ↦ False
+
+Part = Judged Decision ⊎ Unjudged Failure ⊎ Handed Reply ⊎ Unhanded Failure
+
+handed_off : Use × Command × Text → Task Told ✗ Failure needs Browsing
+  asked, command, message ⇒
+    box     ← mailbox ()
+    card    ← start (judged asked box command message)
+    handing ← start (handed asked command)
+    first   ← first_ended [card, handing]
+    ⇒ first = Some 0 ▷ (True ↦ by_editor asked card handing; False ↦ by_browser box card handing)
+
+judged : Use × Mailbox Decision × Command × Text → Task Part needs Browsing
+  asked, box, command, message ⇒
+    ask = Ask {
+        server = browser_server,
+        thread = asked.call.caller,
+        tool = asked.call.name,
+        description = "Your turn in the browser: " ⧺ message
+            ⧺ " Continue on the card in the tab, or allow here when you're done."}
+    ⇒ decided_by_user asked.abroad.broker.hub ask box (answer_ms command + card_margin_ms)
+            asked.marks.cards
+        ▷ (decision ↦ Judged decision; ✗ why ↦ Unjudged why)
+
+handed : Use × Command → Task Part needs Browsing
+  asked, command ⇒ ⇒ answered_in asked None command ▷ (reply ↦ Handed reply; ✗ why ↦ Unhanded why)
+
+part_of : Running Part → Task Part
+  run ⇒ ⇒ wait run ▷ (✗ Fault why ↦ Unjudged (internal why))
+
+by_editor : Use × Running Part × Running Part → Task Told ✗ Failure needs Browsing
+  asked, card, handing ⇒
+    ← stop handing
+    ← calls_withdrawn asked.abroad asked.marks.calls
+    decision ← part_of card
+    ! concluded decision None
+
+by_browser : Mailbox Decision × Running Part × Running Part → Task Told ✗ Failure needs Browsing
+  box, card, handing ⇒
+    reply    ← part_of handing
+    ← post box (is_back reply ▷ (True ↦ AllowOnce; False ↦ Cancel))
+    decision ← part_of card
+    ! concluded decision (Some reply)
+
+is_back : Part → Bool
+  Handed reply  ↦ reply.is_handed_back
+  _             ↦ False
+
+concluded : Part × Maybe Part → Told ✗ Failure
+  Unjudged why, _          ✗ why {words = "ask the user to take over in the browser: " ⧺ why.words}
+  Judged decision, answer  ↦ (decision, answer) ▷ (
+      (Cancel, Some (Handed reply)) ↦ reply.is_handed_back ▷ (
+          True  ✗ conflicting unanswered;
+          False ↦ told_by reply);
+      (Cancel, Some (Unhanded why)) ✗ why;
+      (Cancel, _)                   ✗ conflicting unanswered;
+      (_, Some (Handed reply))      ↦ allows decision ∧ reply.is_handed_back ▷ (
+          True  ↦ told_by reply;
+          False ↦ settled decision);
+      _                             ↦ settled decision)
+  _, _                     ✗ internal "the approval card ended without a decision"
+
+settled : Decision → Told
+  decision ↦ words_back (allows decision ▷ (True ↦ done_in_editor; False ↦ declined_in_editor))
+
+marks_withdrawn : Abroad × Marks → Task 𝟙 needs Approving, warned
+  abroad, marks ⇒
+    ← calls_withdrawn abroad marks.calls
+    ⇒ cards_cancelled abroad.broker.hub marks.cards
+
+calls_withdrawn : Abroad × Mailbox Mark → Task 𝟙
+  abroad, calls ⇒
+    marks ← letters_within calls 0
+    ⇒ each_withdrawn abroad marks marks
+
+each_withdrawn : Abroad × List Mark × List Mark → Task 𝟙
+  _, _, []                    ⇒ ! ()
+  abroad, marks, mark ∷ rest  ⇒
+    ← mark ▷ (
+        OpenCall call      ↦ call_withdrawn abroad.broker call;
+        FarCall machine id ↦ any marks (other ↦ other = FarDone id) ▷ (
+            True  ↦ answer ();
+            False ↦ withdrawn_there abroad machine id);
+        FarDone _          ↦ answer ())
+    ⇒ each_withdrawn abroad marks rest

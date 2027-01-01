@@ -1,0 +1,69 @@
+gives Link ⊎, Linking, Turn ⊎, linked, next_turn, words_said, content_said, parted, moment
+
+use std/system/clock (steady_time)
+use std/system/tcp
+use browsing/table (Letter)
+use tunnel/wire (Signal, Wire, close_sent, content_sent, understood, words_sent)
+
+ports Linking = send_bytes, steady_time
+
+Link = Link {
+    line : Connection,
+    wire : Wire,
+    box : Mailbox Letter,
+    letters : List Letter,
+    signals : List Signal}
+
+Turn = Told Signal ⊎ Posted Letter ⊎ Silent
+
+moment : 𝟙 → Task ℤ needs steady_time
+  () ⇒
+    at ← () @ steady_time
+    ! at / 1000000
+
+linked : Connection × Wire × Mailbox Letter → Link
+  line, wire, box ↦ Link {line, wire, box, letters = [Came []], signals = []}
+
+next_turn : Link × ℤ → Task (Link × Turn) needs Linking
+  trust finishes
+  link, due  ⇒ ⇒ (link.signals, link.letters) ▷ (
+      (signal ∷ rest, _)        ↦ answer (link {signals = rest}, Told signal);
+      ([], Came content ∷ rest) ↦ came (link {letters = rest}) content due;
+      ([], HungUp ∷ rest)       ↦ answer (link {letters = rest}, Told (Gone None));
+      ([], letter ∷ rest)       ↦ answer (link {letters = rest}, Posted letter);
+      ([], [])                  ↦ awaited link due)
+
+came : Link × Array Byte × ℤ → Task (Link × Turn) needs Linking
+  trust finishes
+  link, content, due  ⇒
+    (wire, signals, out) = understood link.wire content
+    goes                 ← #out = 0 ▷ (True ↦ answer True; False ↦ put link.line out)
+    link                 = link {wire, signals}
+    ⇒ goes ▷ (True ↦ next_turn link due; False ↦ answer (link, Told (Gone None)))
+
+awaited : Link × ℤ → Task (Link × Turn) needs Linking
+  trust finishes
+  link, due  ⇒
+    at      ← moment ()
+    letters ← due > at ▷ (True ↦ letters_within link.box (due - at); False ↦ answer [])
+    ⇒ letters ▷ ([] ↦ answer (link, Silent); _ ↦ next_turn (link {letters}) due)
+
+put : Connection × Array Byte → Task Bool needs send_bytes
+  line, out ⇒ ⇒ (line, out) @ send_bytes ▷ (_ ↦ True; ✗ _ ↦ False)
+
+words_said : Link × Text → Task (Link × Bool) needs send_bytes
+  link, words ⇒ ⇒ said link (words_sent link.wire words ▷ (sent ↦ Some sent; ✗ _ ↦ None))
+
+content_said : Link × Array Byte → Task (Link × Bool) needs send_bytes
+  link, content ⇒ ⇒ said link (content_sent link.wire content ▷ (sent ↦ Some sent; ✗ _ ↦ None))
+
+said : Link × Maybe (Wire × Array Byte) → Task (Link × Bool) needs send_bytes
+  link, None              ⇒ ! (link, False)
+  link, Some (wire, out)  ⇒
+    goes ← put link.line out
+    ! (link {wire}, goes)
+
+parted : Link → Task 𝟙 needs send_bytes
+  link ⇒
+    _ ← said link (close_sent link.wire ▷ (sent ↦ Some sent; ✗ _ ↦ None))
+    ! ()

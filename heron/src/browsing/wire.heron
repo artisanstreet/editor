@@ -1,0 +1,179 @@
+gives Introduction ⊎, PairRequest ⊎, HelloRequest ⊎, Refusal ⊎, Mishap ⊎, Outcome ⊎, Frame ⊎,
+    Notice ⊎, introduction_in, proof_in, heard_in, notice_text, mishap_words, mishap_json, mishap_in
+
+use std/data/list (any)
+use std/format/json (Json, member)
+use std/number/integer (whole)
+use browsing/command (Command, command_json)
+use json (at, count_at, read, text_at, written)
+
+PairRequest = PairRequest {
+    share : Text,
+    identity : Text,
+    code_proof : Text,
+    product : Text,
+    replaces : Maybe Text}
+
+HelloRequest = HelloRequest {browser : Text, share : Text, product : Text}
+
+Introduction = Pairing PairRequest ⊎ Greeting HelloRequest ⊎ OtherProtocol ⊎ Unreadable
+
+Refusal = BadCode ⊎ ExpiredCode ⊎ Unpaired ⊎ BadKey ⊎ Malformed ⊎ Outdated ⊎ Replaced
+
+Mishap = Mishap {kind : Text, message : Text}
+
+Outcome = Settled Json ⊎ Missed Mishap
+
+Frame = Pinged ⊎ Answered {call : ℤ, outcome : Outcome} ⊎ Garbled
+
+Notice = Paired {browser : Text, forge : Text, share : Text, proof : Text}
+       ⊎ Challenge {share : Text, signature : Text}
+       ⊎ Welcome {forge_version : Text}
+       ⊎ Refused {reason : Refusal, message : Text}
+       ⊎ Pong
+       ⊎ Calls {call : ℤ, thread : Text, title : Text, command : Command}
+       ⊎ Cancels ℤ
+
+protocol = 2
+
+largest_call = 2^64 - 1
+
+kinds = [
+    "no_tab", "not_yours", "taken_back", "read_only", "blocked_origin", "stale_ref", "no_ref",
+    "timeout", "detached", "navigation", "navigated", "obstructed", "page", "invalid", "browser"]
+
+introduction_in : Text → Introduction
+  text ↦ read text ▷ (
+      ✗ _   ↦ Unreadable;
+      frame ↦ count_at frame "protocol" ▷ (
+          None         ↦ Unreadable;
+          Some version ↦ version = protocol ▷ (False ↦ OtherProtocol; True ↦ introduced frame)))
+
+introduced : Json → Introduction
+  frame ↦ text_at frame "type" ▷ (
+      Some "pair"  ↦ (
+              text_at frame "share",
+              text_at frame "identity",
+              text_at frame "code_proof",
+              text_at frame "product")
+          ▷ (
+              (Some share, Some identity, Some code_proof, Some product) ↦ Pairing (PairRequest {
+                  share,
+                  identity,
+                  code_proof,
+                  product,
+                  replaces = text_at frame "replaces"});
+              _ ↦ Unreadable);
+      Some "hello" ↦ (text_at frame "browser", text_at frame "share", text_at frame "product") ▷ (
+          (Some browser, Some share, Some product) ↦
+              Greeting (HelloRequest {browser, share, product});
+          _ ↦ Unreadable);
+      _            ↦ Unreadable)
+
+proof_in : Text → Maybe Text
+  text ↦ read text ▷ (
+      ✗ _   ↦ None;
+      frame ↦ text_at frame "type" = Some "prove" ▷ (
+          True  ↦ text_at frame "signature";
+          False ↦ None))
+
+heard_in : Text → Frame
+  text ↦ read text ▷ (
+      ✗ _   ↦ Garbled;
+      frame ↦ text_at frame "type" ▷ (
+          Some "ping"   ↦ Pinged;
+          Some "result" ↦ call_in frame ▷ (
+              Some call ↦ Answered {call, outcome = outcome_in frame call};
+              None      ↦ Garbled);
+          _             ↦ Garbled))
+
+call_in : Json → Maybe ℤ
+  frame ↦ text_at frame "id" ▷ (
+      Some digits ↦ whole digits ▷ (
+          n   ↦ n ≥ 0 ∧ n ≤ largest_call ▷ (True ↦ Some n; False ↦ None);
+          ✗ _ ↦ None);
+      None        ↦ None)
+
+outcome_in : Json × ℤ → Outcome
+  frame, call ↦ (at frame "ok", at frame "error") ▷ (
+      (Null, Null)  ↦ unread call;
+      (Null, error) ↦ mishap_in error ▷ (Some mishap ↦ Missed mishap; None ↦ unread call);
+      (value, Null) ↦ Settled value;
+      _             ↦ unread call)
+
+unread : ℤ → Outcome
+  call ↦ Missed
+      (Mishap {
+          kind = "browser",
+          message = "the browser's answer to call " ⧺ decimal call ⧺ " couldn't be read"})
+
+mishap_in : Json → Maybe Mishap
+  error ↦ (text_at error "kind", text_at error "message") ▷ (
+      (Some kind, Some message) ↦ Some
+          (Mishap {
+              kind = any kinds (known ↦ known = kind) ▷ (True ↦ kind; False ↦ "unknown"),
+              message});
+      _                         ↦ None)
+
+mishap_json : Mishap → Json
+  mishap ↦ Obj [("kind", Str mishap.kind), ("message", Str mishap.message)]
+
+mishap_words : Mishap → Text
+  mishap ↦ mishap.kind ⧺ ": " ⧺ mishap.message ⧺ next_step mishap.kind
+
+next_step : Text → Text
+  "page"       ↦ " Check the current page with snapshot before reusing a selector."
+  "read_only"  ↦
+      " This restriction lasts for the life of the tab. Read it with snapshot or screenshot."
+  "timeout"    ↦ " Check the result with a fresh snapshot before repeating the action."
+  _            ↦ ""
+
+reason_text : Refusal → Text
+  BadCode      ↦ "bad_code"
+  ExpiredCode  ↦ "expired_code"
+  Unpaired     ↦ "unpaired"
+  BadKey       ↦ "bad_key"
+  Malformed    ↦ "malformed"
+  Outdated     ↦ "outdated"
+  Replaced     ↦ "replaced"
+
+notice_text : Notice → Text
+  notice ↦ written (notice_json notice)
+
+notice_json : Notice → Json
+  Paired browser forge share proof  ↦ typed "paired" [
+      ("browser", Str browser),
+      ("forge", Str forge),
+      ("share", Str share),
+      ("proof", Str proof)]
+  Challenge share signature         ↦
+      typed "challenge" [("share", Str share), ("signature", Str signature)]
+  Welcome forge_version             ↦ typed "welcome" [("forge_version", Str forge_version)]
+  Refused reason message            ↦
+      typed "refused" [("reason", Str (reason_text reason)), ("message", Str message)]
+  Pong                              ↦ typed "pong" []
+  Calls call thread title command   ↦ typed "call" [
+      ("id", Str (decimal call)),
+      ("thread", Obj [("id", Str thread), ("title", Str title)]),
+      ("command", command_json command)]
+  Cancels call                      ↦ typed "cancel" [("id", Str (decimal call))]
+
+typed : Text × List (Text × Json) → Json
+  kind, fields ↦ Obj (("type", Str kind) ∷ fields)
+
+test introduction_in from "crates/forge-browser/src/wire.rs"
+  "{\"protocol\":1,\"type\":\"pair\"}"  ↦ OtherProtocol
+  "{\"protocol\":2,\"type\":\"pair\"}"  ↦ Unreadable
+  "{\"type\":\"hello\"}"                ↦ Unreadable
+  "{\"protocol\":2,\"type\":\"hello\",\"browser\":\"b\",\"share\":\"s\",\"product\":\"Helium\"}"  ↦
+      Greeting (HelloRequest {browser = "b", share = "s", product = "Helium"})
+
+test heard_in from "crates/forge-browser/src/wire.rs"
+  "{\"type\":\"ping\"}"                           ↦ Pinged
+  "{\"type\":\"result\",\"id\":\"7\",\"ok\":{}}"  ↦ Answered 7 (Settled (Obj []))
+  "{\"type\":\"result\",\"id\":7,\"ok\":{}}"      ↦ Garbled
+  "{\"type\":\"result\",\"id\":\"7\"}"            ↦ Answered 7 (unread 7)
+  "{\"type\":\"result\",\"id\":\"7\",\"ok\":1,\"error\":{\"kind\":\"page\",\"message\":\"m\"}}"  ↦
+      Answered 7 (unread 7)
+  "{\"type\":\"result\",\"id\":\"7\",\"error\":{\"kind\":\"new\",\"message\":\"m\"}}"  ↦
+      Answered 7 (Missed (Mishap "unknown" "m"))

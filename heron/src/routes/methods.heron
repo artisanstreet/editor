@@ -58,6 +58,11 @@ methods_at : List Text → List Text
   ["memories"]                          ↦ ["GET"]
   ["memories", "global", _]             ↦ ["GET", "PUT", "DELETE"]
   ["memories", "projects", _, _]        ↦ ["GET", "PUT", "DELETE"]
+  ["browsers"]                          ↦ ["GET"]
+  ["browsers", "calls"]                 ↦ ["POST"]
+  ["browsers", "calls", _]              ↦ ["GET", "DELETE"]
+  ["browsers", "pair"]                  ↦ ["POST"]
+  ["browsers", _]                       ↦ ["DELETE"]
   ["update"]                            ↦ ["POST"]
   _  ↦ []
 

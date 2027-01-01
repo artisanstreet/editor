@@ -1,6 +1,6 @@
 gives Machines ⊎, Linked ⊎, Following ⊎, Seen ⊎, Reaching, new_machines, all_machines,
-    other_machines, machine_found, called, called_alone, observed, questions_asked, answers_given,
-    agent_followed
+    other_machines, machine_found, called, called_alone, called_once, Silence ⊎, observed,
+    questions_asked, answers_given, agent_followed
 
 use std/data/list (find_first)
 use std/format/json (Json)
@@ -83,15 +83,31 @@ called_alone : Linked × Peer × Text × Text × Maybe Json × ℤ → Task Json
       limit,
       told})
 
+Silence = NotSent Text ⊎ NoAnswer Text
+
+called_once : Linked × Peer × Text × Text × Maybe Json × ℤ → Task Json ✗ Silence
+  linked, peer, method, path, body, limit ⇒ ⇒ sent linked (told ↦ Ask {
+      peer,
+      lane = Alone,
+      method,
+      path,
+      body,
+      limit,
+      told})
+
 put : Linked × (Mailbox Heard → Ask) → Task Json ✗ Text
+  linked, ask_for ⇒ ⇒ sent linked ask_for ▷ (✗ NotSent why ✗ why; ✗ NoAnswer why ✗ why)
+
+sent : Linked × (Mailbox Heard → Ask) → Task Json ✗ Silence
   linked, ask_for ⇒
     told  ← mailbox ()
     ← post linked.news (call_news (ask_for told))
     heard ← letters told
     ! heard ▷ (
         Replied value ∷ _ ↦ value;
-        Unheard why ∷ _   ✗ why;
-        []                ✗ "the connection to other machines stopped")
+        Unheard why ∷ _   ✗ NoAnswer why;
+        Unsent why ∷ _    ✗ NotSent why;
+        []                ✗ NoAnswer "the connection to other machines stopped")
 
 misread : Peer × Text × Text → Text
   peer, path, why ↦ "read machine " ⧺ peer.id ⧺ "'s answer to " ⧺ path ⧺ ": " ⧺ why

@@ -1,0 +1,79 @@
+gives Presentation ⊎, Sockets ⊎, display_name, usual_name, icon_from
+
+use std/data/list (any)
+use std/encoding/base64 (to_base64)
+use std/format/picture (raster, with_channels, with_eight_bits)
+use std/format/png as png
+use std/format/scaling (resized)
+use std/text/text (characters, from_characters, replace, split)
+
+Presentation = Presentation {name : Text, icon : Maybe Text}
+
+Sockets = Sockets {client : ℤ, server : ℤ}
+
+longest_part = 64
+
+icon_edge = 48
+
+largest_edge = 1024
+
+tidy : Text → Text
+  words ↦
+      from_characters (first_of (keep (characters (join (pieces words) " ")) is_plain) longest_part)
+
+pieces : Text → List Text
+  words ↦ keep (split (fold ["\t", "\r", "\n"] words (words, mark ↦ replace words mark " ")) " ")
+      (piece ↦ piece ≠ "")
+
+first_of : List Char × ℕ → List Char
+  [], _           ↦ []
+  _, 0            ↦ []
+  c ∷ rest, room  ↦ c ∷ first_of rest (room - 1)
+
+is_plain : Char → Bool
+  c ↦ ¬ (c ∈ '\u{0}'‥'\u{1f}' ∪ '\u{7f}'‥'\u{9f}' ∪ '\u{202a}'‥'\u{202e}' ∪ '\u{2066}'‥'\u{2069}')
+
+display_name : Text × Text → Text
+  product, computer ↦ (known_as (tidy product), tidy computer) ▷ (
+      (name, "")   ↦ name;
+      (name, host) ↦ name ⧺ " on " ⧺ host)
+
+known_as : Text → Text
+  ""        ↦ "Browser"
+  "Helium"  ↦ "Helium Browser"
+  "Brave"   ↦ "Brave Browser"
+  name      ↦ name
+
+usual_name : Text × Text → Text
+  product, computer ↦ display_name (brand_of (brand_word product)) computer
+
+brand_word : Text → Text
+  product ↦ split (replace product "/" " ") " " ▷ (word ∷ _ ↦ word; [] ↦ "")
+
+brand_of : Text → Text
+  "Google"     ↦ "Google Chrome"
+  "Chrome"     ↦ "Google Chrome"
+  "Microsoft"  ↦ "Microsoft Edge"
+  "Edge"       ↦ "Microsoft Edge"
+  word         ↦
+      any ["Helium", "Brave", "Opera", "Vivaldi", "Arc", "Chromium"] (known ↦ known = word) ▷ (
+          True  ↦ word;
+          False ↦ "Browser")
+
+icon_from : Array Byte → Maybe Text
+  content ↦ png.decode content (largest_edge * largest_edge) ▷ (
+      ✗ _     ↦ None;
+      picture ↦ raster picture ▷ (p ↦ p.width > largest_edge ∨ p.height > largest_edge ▷ (
+          True  ↦ None;
+          False ↦ resized picture icon_edge icon_edge ▷ (
+              small ↦ Some (to_base64 (raster (with_channels (with_eight_bits small) 4)).pixels);
+              ✗ _   ↦ None))))
+
+test display_name from "crates/forge-browser/tests/presentation/unit.rs"
+  (" Helium\r\n", "DESKTOP-71328")  ↦ "Helium Browser on DESKTOP-71328"
+  ("Brave Browser", "Studio\tPC")   ↦ "Brave Browser on Studio PC"
+  ("Google Chrome", "   ")          ↦ "Google Chrome"
+
+test usual_name from "crates/forge-browser/tests/presentation/unit.rs"
+  ("Chrome/159.0.0.0", "a")     ↦ "Google Chrome on a"
+  ("My personal desktop", "a")  ↦ "Browser on a"

@@ -1,0 +1,186 @@
+gives Identity ⊎, Share ⊎, Offer ⊎, Session, stored_identity, identity_from, share_from, point_in,
+    signature_in, encoded, transcript, code_key_for, code_proof, is_proven, offer_transcript,
+    agreed, signed_by_forge, signed_by_browser, sealed_text, opened_text
+
+use std/crypto/aes_gcm as gcm
+use std/crypto/hkdf (expand_short, extract)
+use std/crypto/hmac (hmac)
+use std/crypto/p256 as p256
+use std/crypto/pbkdf2 (pbkdf2)
+use std/crypto/secret (same_bytes)
+use std/data/array (array_by)
+use std/data/bytes (big_bytes, joined)
+use std/encoding/base64 (from_base64, to_base64_url)
+use std/hash/blocks (Hidden)
+use std/hash/sha256 as sha256
+use std/text/text (characters, from_characters, upper)
+
+Identity = Identity {secret : Array Hidden, public : Array Byte}
+
+Share = Share {secret : Array Hidden, public : Array Byte}
+
+Offer = Offer {share : Array Byte, identity : Array Byte}
+
+Session = Session {seal : Array Hidden, sealed : ℤ, open : Array Hidden, opened : ℤ}
+
+forge_to_browser = "artisan-browser/2 forge to browser"
+
+browser_to_forge = "artisan-browser/2 browser to forge"
+
+forge_signs = "artisan-browser/2 forge\n"
+
+browser_signs = "artisan-browser/2 browser\n"
+
+code_salt = "artisan-browser/pair"
+
+code_rounds = 200000
+
+point_size = 65
+
+signature_size = 64
+
+key_head : Array Byte = [
+    0x30, 0x81, 0x87, 0x02, 0x01, 0x00, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02,
+    0x01, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x04, 0x6d, 0x30, 0x6b, 0x02,
+    0x01, 0x01, 0x04, 0x20]
+
+key_middle : Array Byte = [0xa1, 0x44, 0x03, 0x42, 0x00]
+
+stored_size = 138
+
+encoded : Array Byte → Text
+  content ↦ to_base64_url content
+
+exactly : Text × ℤ → Array Byte ✗ Text
+  text, wanted ↦ from_base64 text ▷ (
+      content ↦ content when #content = wanted;
+      content ✗ "is " ⧺ decimal (#content) ⧺ " bytes, not " ⧺ decimal wanted;
+      ✗ _     ✗ "isn't base64url")
+
+point_in : Text → Array Byte ✗ Text
+  text ↦ exactly text point_size ▷ (content ↦ p256.is_point content ▷ (
+      True  ↦ content;
+      False ✗ "isn't an uncompressed P-256 point"))
+
+signature_in : Text → Array Byte ✗ Text
+  text ↦ exactly text signature_size
+
+identity_from : Text → Identity ✗ Text
+  text ↦ from_base64 text ▷ (
+      content ↦ identity_in content;
+      ✗ _     ✗ "Forge's stored browser identity isn't base64url")
+
+identity_in : Array Byte → Identity ✗ Text
+  content ↦ key_parts content ▷ (
+      None                  ✗ not_a_key;
+      Some (secret, public) ↦ p256.public_key (secret_bytes secret) ▷ (
+          point ↦ point = public ▷ (
+              True  ↦ Identity {secret = secret_bytes secret, public};
+              False ✗ not_a_key);
+          ✗ _   ✗ not_a_key))
+
+not_a_key = "Forge's stored browser identity isn't a P-256 signing key"
+
+key_parts : Array Byte → Maybe (Array Byte × Array Byte)
+  content ↦ #content = stored_size ▷ (
+      True  ↦ (part content 36 32, part content 73 65) ▷ (secret, public ↦
+          stored_bytes secret public = content ▷ (True ↦ Some (secret, public); False ↦ None));
+      False ↦ None)
+
+stored_bytes : Array Byte × Array Byte → Array Byte
+  secret, public ↦ key_head ⧺ secret ⧺ key_middle ⧺ public
+
+stored_identity : Array Hidden → Maybe Text
+  secret ↦ p256.public_key secret ▷ (
+      public ↦ Some (encoded (stored_bytes (revealed_bytes secret) public));
+      ✗ _    ↦ None)
+
+share_from : Array Hidden → Maybe Share
+  secret ↦ p256.public_key secret ▷ (public ↦ Some (Share {secret, public}); ✗ _ ↦ None)
+
+transcript : Text × List (Array Byte) → Array Byte
+  label, fields ↦ sha256.digest
+      (joined (flat (map (bytes label ∷ fields) (field ↦ [big_bytes (#field) 4, field]))))
+
+flat : List (List (Array Byte)) → List (Array Byte)
+  []          ↦ []
+  one ∷ rest  ↦ one ⧺ flat rest
+
+is_code_letter : Char → Bool
+  c ↦ c ∈ 'A'‥'Z' ∪ '0'‥'9'
+
+code_key_for : Text → Array Byte
+  code ↦ revealed_bytes
+      (pbkdf2 sha256.method (secret_bytes (bytes plain)) (bytes code_salt) code_rounds 32)
+      where plain = from_characters (keep (characters (upper code)) is_code_letter)
+
+code_proof : Array Byte × Array Byte → Text
+  key, spoken ↦ encoded (hmac sha256.method key spoken)
+
+offer_transcript : Offer → Array Byte
+  offer ↦ transcript "artisan-browser/2 pair" [offer.share, offer.identity]
+
+is_proven : Offer × Array Byte × Text → Bool
+  offer, key, proof ↦ same_bytes (bytes proof) (bytes (code_proof key (offer_transcript offer)))
+
+agreed : Share × Array Byte × Array Byte → Session ✗ Text
+  ours, theirs, spoken ↦ p256.shared ours.secret theirs ▷ (
+      secret ↦ one_way (extract sha256.method (secret_bytes spoken) secret) forge_to_browser
+          browser_to_forge;
+      ✗ _    ✗ "the browser's key share isn't a point on P-256")
+
+one_way : Array Hidden × Text × Text → Session
+  root, out, back ↦ Session {
+      seal = expand_short sha256.method root (bytes out) 32,
+      sealed = 0,
+      open = expand_short sha256.method root (bytes back) 32,
+      opened = 0}
+
+signed_by_forge : Identity × Array Byte → Text ✗ Text
+  identity, spoken ↦ p256.sign identity.secret (bytes forge_signs ⧺ spoken) ▷ (
+      signature ↦ encoded signature;
+      ✗ _       ✗ "sign the greeting")
+
+signed_by_browser : Array Byte × Array Byte × Array Byte → Bool
+  identity, spoken, signature ↦ p256.verify identity (bytes browser_signs ⧺ spoken) signature
+
+nonce : ℤ → Array Byte
+  count ↦ big_bytes count 12
+
+sealed_text : Session × Text → Session × Array Byte ✗ Text
+  session, text ↦ gcm.sealed session.seal (nonce session.sealed) [] (secret_bytes (bytes text)) ▷ (
+      out ↦ (session {sealed = session.sealed + 1}, out);
+      ✗ _ ✗ "seal a frame for the browser")
+
+opened_text : Session × Array Byte → Session × Text ✗ Text
+  session, content ↦ gcm.opened session.open (nonce session.opened) [] content ▷ (
+      found ↦ text_of_bytes (revealed_bytes found) ▷ (
+          Some text ↦ (session {opened = session.opened + 1}, text);
+          None      ✗ "frame " ⧺ decimal session.opened ⧺ " from the browser isn't UTF-8 text");
+      ✗ _   ✗
+          "frame " ⧺ decimal session.opened ⧺ " from the browser was forged, replayed or reordered")
+
+filled : ℤ × ℤ → Array Byte
+  size, seed ↦ array_by size (i ↦ (i * 7 + seed) mod 256)
+
+restored : ℤ × ℤ → Maybe (Array Byte × Array Byte)
+  a, b ↦ key_parts (stored_bytes (filled 32 a) (filled 65 b))
+
+law restored
+  ∀ a : 0‥255, b : 0‥255. restored a b = Some (filled 32 a, filled 65 b)
+
+passed_over : Session × Session × List Text → List Text
+  _, _, []               ↦ []
+  here, there, t ∷ rest  ↦ sealed_text here t ▷ (
+      (here, out) ↦ opened_text there out ▷ (
+          (there, text) ↦ text ∷ passed_over here there rest;
+          ✗ _           ↦ []);
+      ✗ _         ↦ [])
+
+both_ways : ℤ × List Text → List Text
+  seed, texts ↦ passed_over (one_way root forge_to_browser browser_to_forge)
+      (one_way root browser_to_forge forge_to_browser) texts
+      where root = secret_bytes (filled 32 seed)
+
+law both_ways
+  ∀ seed : 0‥255, texts : List Text. both_ways seed texts = texts

@@ -1,0 +1,58 @@
+gives owner_on_windows
+
+use std/encoding/base64 (from_base64)
+use std/format/json (Json)
+use std/system/environment (variable)
+use std/system/process (Stream, command)
+use engine/probe (Probing, ran)
+use browsing/presentation/naming (Presentation, Sockets, display_name, icon_from)
+use json (read, text_at)
+use text/spacing (trimmed)
+use "browsing/presentation/windows.ps1" as script
+
+lookup_ms = 6000
+
+most_output = 4 * 1024 * 1024
+
+beside_linux = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
+
+owner_on_windows : Sockets × List (Text × Text) × Bool → Task (Maybe Presentation) needs Probing
+  sockets, variables, is_beside_linux ⇒
+    done ← ran
+            ((command [
+                powershell variables is_beside_linux,
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                asked sockets])
+                {environment = Some variables, input = Nowhere, output = Piped, errors = Nowhere})
+            lookup_ms most_output
+        ▷ (ran ↦ Some ran; ✗ _ ↦ None)
+    ⇒ done ▷ (
+        Some ran ↦ ran.is_ok ▷ (
+            True  ↦ aside (_ ↦ presented (trimmed ran.output));
+            False ↦ answer None);
+        None     ↦ answer None)
+
+powershell : List (Text × Text) × Bool → Text
+  _, True           ↦ beside_linux
+  variables, False  ↦ (variable variables "SystemRoot" ▷ (Some root ↦ root; None ↦ "C:\\Windows"))
+      ⧺ "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
+
+asked : Sockets → Text
+  sockets ↦ "$clientPort = " ⧺ decimal sockets.client ⧺ "; $serverPort = " ⧺ decimal sockets.server
+      ⧺ "; " ⧺ script
+
+presented : Text → Maybe Presentation
+  output ↦ read output ▷ (
+      ✗ _   ↦ None;
+      found ↦ (text_at found "product", text_at found "computer") ▷ (
+          (Some product, Some computer) ↦ Some
+              (Presentation {
+                  name = display_name product computer,
+                  icon = text_at found "png" ▷ (Some png ↦ icon_in png; None ↦ None)});
+          _                             ↦ None))
+
+icon_in : Text → Maybe Text
+  png ↦ from_base64 png ▷ (content ↦ icon_from content; ✗ _ ↦ None)

@@ -142,23 +142,36 @@ wire_over : Stream × web.Socket → Wire
   Plain _, socket               ↦ web_wire socket
   Sealed _ cover _ _ _, socket  ↦ covered (web_wire socket) cover
 
-greeted : Connection × Limits × ℤ → Task (Maybe Wire) needs receive_within, send_bytes, steady_time
-  line, limits, time ⇒
+greeted : Connection × Limits × ℤ × (Request → Maybe Text) → Task (Maybe Wire)
+    needs receive_within, send_bytes, steady_time
+  line, limits, time, barred ⇒
     due ← due_in time
     got ← headed (Plain line) [] due ▷ (_, head, early ↦ Some (head, early); ✗ _ ↦ None)
-    ⇒ got ▷ (Some (head, early) ↦ welcomed line (answer_for head) limits early; None ↦ nobody ())
+    ⇒ got ▷ (
+        Some (head, early) ↦ welcomed line (answer_for head barred) limits early;
+        None               ↦ nobody ())
 
 nobody : 𝟙 → Task (Maybe Wire)
   () ⇒ ! None
 
-answer_for : Array Byte → Array Byte × Bool
-  head ↦ h1.read_more (h1.request_reader h1.usual_limits) head ▷ (_, events ↦
+answer_for : Array Byte × (Request → Maybe Text) → Array Byte × Bool
+  head, barred ↦ h1.read_more (h1.request_reader h1.usual_limits) head ▷ (_, events ↦
       request_among events ▷ (
           None         ↦ (turned_down, False);
-          Some request ↦ web.wanted_by request ▷ (
-              wanted ↦ web.answer_to wanted None NoCompression ▷ (response, _ ↦
-                  h1.response_bytes response ▷ (b ↦ (b, True); ✗ _ ↦ (turned_down, False)));
-              ✗ _    ↦ (turned_down, False))))
+          Some request ↦ barred request ▷ (
+              Some why ↦ (forbidden why, False);
+              None     ↦ upgrade_for request)))
+
+upgrade_for : Request → Array Byte × Bool
+  request ↦ web.wanted_by request ▷ (
+      wanted ↦ web.answer_to wanted None NoCompression ▷ (response, _ ↦
+          h1.response_bytes response ▷ (b ↦ (b, True); ✗ _ ↦ (turned_down, False)));
+      ✗ _    ↦ (turned_down, False))
+
+forbidden : Text → Array Byte
+  why ↦ bytes
+      ("HTTP/1.1 403 Forbidden\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: "
+          ⧺ decimal (#(bytes why)) ⧺ "\r\nconnection: close\r\n\r\n" ⧺ why)
 
 turned_down : Array Byte =
     bytes "HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"

@@ -1,0 +1,141 @@
+gives Reply ⊎, reply_in
+
+use std/data/list (any, flat_map, try_map)
+use std/format/json (Json, member, read_json)
+use browsing/command (Shape)
+use json (count_at, items_at, text_at, written)
+use tools/told (Content)
+
+Reply = Reply {content : List Content, is_handed_back : Bool, document : Maybe Text}
+
+outcomes = ["continued", "closed", "taken_back", "timeout"]
+
+most_width = 2^32 - 1
+
+reply_in : Shape × Json → Reply ✗ Text
+  wanted, value ↦ found_in wanted value
+      ▷ (✗ name ✗ "the extension's " ⧺ name
+          ⧺ " reply doesn't fit its shape: data error at line 0, column 0")
+
+found_in : Shape × Json → Reply ✗ Text
+  wanted, value ↦ wanted ▷ (
+      AsTabs       ↦ said (tabs_told value);
+      AsOpened     ↦ said [json_told
+          (page_in "Opened" value
+              ⧺ (member value "status" ▷ (
+                  None      ↦ [];
+                  Some Null ↦ [];
+                  Some _    ↦ [("status", Whole (count_in "Opened" value "status" 65535))]))
+              ⧺ if_set "loading" (flag_or_off "Opened" value "loading"))];
+      AsPage       ↦ said [json_told
+          (page_in "Page" value ⧺ if_set "navigated" (flag_or_off "Page" value "navigated"))];
+      AsClosed     ↦ said [Words ("Closed " ⧺ words_in "Closed" value "closed" ⧺ ".")];
+      AsSnapshot   ↦ said [Words (outline_told value)];
+      AsScreenshot ↦ said (picture_told value);
+      AsEval       ↦ member value "value" ▷ (
+          Some found ↦ said [json_told (page_in "Eval" value ⧺ [("value", found)])];
+          None       ✗ "Eval");
+      AsLocated    ↦ words_in "Located" value "document" ▷ (document ↦
+          (said [json_told [
+              ("url", Str (words_in "Located" value "url")),
+              ("document", Str document)]])
+              {document = Some document});
+      AsWaited     ↦ said [json_told
+          (page_in "Waited" value ⧺ [("found", Flag (flag_in "Waited" value "found"))])];
+      AsHandoff    ↦ words_in "Handoff" value "outcome" ▷ (outcome ↦
+          any outcomes (known ↦ known = outcome) ▷ (
+              True  ↦ (said [json_told (page_in "Handoff" value ⧺ [("outcome", Str outcome)])]) {
+                  is_handed_back = outcome = "continued"};
+              False ✗ "Handoff")))
+
+said : List Content → Reply
+  content ↦ Reply {content, is_handed_back = False, document = None}
+
+json_told : List (Text × Json) → Content
+  fields ↦ Words (written (Obj fields))
+
+words_in : Text × Json × Text → Text ✗ Text
+  name, value, key ↦ text_at value key ▷ (Some words ↦ words; None ✗ name)
+
+flag_in : Text × Json × Text → Bool ✗ Text
+  name, value, key ↦ member value key ▷ (Some (Flag found) ↦ found; _ ✗ name)
+
+flag_or_off : Text × Json × Text → Bool ✗ Text
+  name, value, key ↦ member value key ▷ (Some (Flag found) ↦ found; None ↦ False; _ ✗ name)
+
+count_in : Text × Json × Text × ℤ → ℤ ✗ Text
+  name, value, key, most ↦ count_at value key ▷ (Some n ↦ n when n ≤ most; _ ✗ name)
+
+if_set : Text × Bool → List (Text × Json)
+  key, True  ↦ [(key, Flag True)]
+  _, False   ↦ []
+
+page_in : Text × Json → List (Text × Json) ✗ Text
+  name, value ↦ [
+      ("tab", Str (words_in name value "tab")),
+      ("url", Str (words_in name value "url")),
+      ("title", Str (words_in name value "title"))]
+
+tabs_told : Json → List Content ✗ Text
+  value ↦ items_at value "tabs" ▷ (
+      None      ✗ "Tabs";
+      Some []   ↦ [Words "No tabs yet. navigate opens one in the background."];
+      Some tabs ↦ [json_told [("tabs", Arr (try_map tabs listing_in))]])
+
+listing_in : Json → Json ✗ Text
+  tab ↦ Obj
+      (page_in "Tabs" tab
+          ⧺ (member tab "name" ▷ (
+              None            ↦ [];
+              Some Null       ↦ [];
+              Some (Str name) ↦ [("name", Str name)];
+              _               ✗ "Tabs"))
+          ⧺ [
+              ("lent", Flag (flag_in "Tabs" tab "lent")),
+              ("running", Flag (flag_in "Tabs" tab "running")),
+              ("waiting", Flag (flag_in "Tabs" tab "waiting"))])
+
+outline_told : Json → Text ✗ Text
+  value ↦ join (map (page_in "Snapshot" value) line_of) "\n" ⧺ "\n\n"
+      ⧺ words_in "Snapshot" value "outline"
+      ⧺ (flag_in "Snapshot" value "truncated" ▷ (
+          True  ↦ "\n\n(truncated: raise max_items for more)";
+          False ↦ ""))
+
+line_of : Text × Json → Text
+  key, Str words  ↦ key ⧺ ": " ⧺ words
+  key, _          ↦ key ⧺ ": "
+
+picture_told : Json → List Content ✗ Text
+  value ↦ [
+      json_told
+          (page_in "Screenshot" value
+              ⧺ [
+                  ("width", Whole (count_in "Screenshot" value "width" most_width)),
+                  ("height", Whole (count_in "Screenshot" value "height" most_width)),
+                  ("cropped", Flag (flag_or_off "Screenshot" value "cropped"))]),
+      Picture {mime = "image/png", data = words_in "Screenshot" value "png"}]
+
+told : Shape × Text → Text
+  wanted, source ↦ read_json source ▷ (
+      value ↦ reply_in wanted value ▷ (
+          reply ↦ join (flat_map reply.content shown) "|";
+          ✗ why ↦ why);
+      ✗ _   ↦ "?")
+
+shown : Content → List Text
+  Words words        ↦ [words]
+  Picture mime data  ↦ [mime ⧺ " " ⧺ data]
+
+test told from "crates/forge-browser/src/reply.rs"
+  (
+      AsOpened,
+      "{\"url\":\"u\",\"tab\":\"t1\",\"title\":\"T\",\"status\":200,\"loading\":false,\"x\":1}")  ↦
+      "{\"tab\":\"t1\",\"url\":\"u\",\"title\":\"T\",\"status\":200}"
+  (
+      AsSnapshot,
+      "{\"tab\":\"t1\",\"url\":\"u\",\"title\":\"T\",\"outline\":\"o\",\"truncated\":true}")      ↦
+      "tab: t1\nurl: u\ntitle: T\n\no\n\n(truncated: raise max_items for more)"
+  (AsTabs, "{\"tabs\":[]}")  ↦ "No tabs yet. navigate opens one in the background."
+  (AsWaited, "{}")  ↦
+      "the extension's Waited reply doesn't fit its shape: data error at line 0, column 0"

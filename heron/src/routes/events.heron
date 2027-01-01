@@ -15,6 +15,8 @@ use api/sign_in (sign_in_json)
 use api/status (EngineStatus, compact_json, status_json)
 use api/thread (is_live)
 use api/usage (usage_json)
+use browsing/broker (table_now)
+use browsing/table (Table, browsers_json)
 use fleet/bay (status_of)
 use fleet/door (counted)
 use fleet/tending (looked_at)
@@ -404,9 +406,10 @@ glimpsed : Stream × Backlog → Task (Cursor × List Envelope) ✗ Failure need
     shown                =
         keep snapshot (change ↦ sends stream.scope change ∧ ¬ is_finished backlog change)
     engine_news          ← engine_statuses stream
+    browser_news         ← browsers_if_changed stream
     ! (
         cursor_after backlog.last revision snapshot,
-        map (shown ⧺ engine_news) (change ↦ envelope_of None change))
+        map (shown ⧺ engine_news ⧺ browser_news) (change ↦ envelope_of None change))
 
 is_finished : Backlog × Change → Bool
   backlog, change ↦ change ▷ (
@@ -427,6 +430,18 @@ engine_statuses : Stream → Task (List Change) ✗ Failure
     ⇒ stream.scope.engines_since = Some revision ▷ (
         True  ↦ none_changed ();
         False ↦ each_engine stream revision engines)
+
+browsers_if_changed : Stream → Task (List Change) ✗ Failure
+  stream ⇒ ⇒ stream.scope.browsers ▷ (True ↦ browser_change stream; False ↦ none_changed ())
+
+browser_change : Stream → Task (List Change) ✗ Failure
+  stream ⇒
+    table ← table_now stream.app.abroad.broker
+    ! stream.scope.browsers_since = Some table.revision ▷ (
+        True  ↦ [];
+        False ↦ [BrowsersChanged {
+            browsers = browsers_json table,
+            revision = stream.scope.deltas ▷ (True ↦ Some table.revision; False ↦ None)}])
 
 none_changed : 𝟙 → Task (List Change) ✗ Failure
   () ⇒ ! []
@@ -535,7 +550,13 @@ recounted_settled : Flow × Maybe ℤ → Task Flow ✗ Failure needs Streaming
 freshened : Stream × Envelope → Task Envelope ✗ Failure
   stream, envelope ⇒ ⇒ engine_in envelope.change ▷ (
       Some engine ↦ refreshed_engine stream envelope engine;
-      None        ↦ unchanged envelope)
+      None        ↦ unchanged (without_revision envelope stream.scope))
+
+without_revision : Envelope × Scope → Envelope
+  envelope, scope ↦ envelope.change ▷ (
+      BrowsersChanged browsers revision ↦ envelope_of envelope.seq
+          (BrowsersChanged {browsers, revision = scope.deltas ▷ (True ↦ revision; False ↦ None)});
+      _                                 ↦ envelope)
 
 engine_in : Change → Maybe EngineId
   EngineChanged status _      ↦ text_at status "engine" ▷ (

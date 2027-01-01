@@ -1,0 +1,216 @@
+gives Connecting, Host ⊎, connection_met
+
+use std/http/message (Request, field)
+use std/protocol/ip (Place)
+use std/protocol/websocket (Limits)
+use std/protocol/websocket as web
+use std/system/clock (steady_time)
+use std/system/tcp
+use std/text/text (starts_with)
+use api/failure (Failure)
+use browsing/admitting (
+    Admission, Admitted, Admitting, Challenged, Issued, challenged, pair_admitted, proven)
+use browsing/broker (Answer, Broker, asked, browser_left, browser_named)
+use browsing/keys (Session, opened_text, sealed_text)
+use browsing/link (Link, Linking, Turn, content_said, linked, moment, next_turn, parted, words_said)
+use browsing/presentation (Identifying, identified, product_name)
+use browsing/table (Found, Letter, Query)
+use browsing/wire (
+    Frame, HelloRequest, Introduction, Notice, PairRequest, Outcome, Refusal, heard_in,
+    introduction_in, notice_text, proof_in)
+use distribution/platform (Platform)
+use trouble (warned)
+use tunnel/dialing (greeted)
+use tunnel/wire (Signal)
+
+ports Connecting = Admitting, Identifying, Linking, receive_within, send_without_delay, peer_place,
+    own_place, close
+
+Host = Host {broker : Broker, platform : Platform, variables : List (Text × Text), scratch : Text}
+
+introduce_ms = 10000
+
+silent_ms = 60000
+
+limits : Limits = web.usual_limits {message = 64 * 1024 * 1024}
+
+introduce_first = "Introduce the browser with pair or hello first."
+
+answer_with_prove = "Answer the challenge with prove."
+
+not_extension : Request → Maybe Text
+  request ↦ field request.fields "origin" ▷ (
+      Some origin ↦ starts_with origin "chrome-extension://" ▷ (True ↦ None; False ↦ stranger);
+      None        ↦ stranger)
+
+stranger = Some "Only the Artisan browser extension connects here."
+
+connection_met : Host × Connection × Mailbox 𝟙 → Task 𝟙 needs Connecting
+  host, line, through ⇒
+    ← line @ send_without_delay
+    wire   ← greeted line limits introduce_ms not_extension
+    box    ← mailbox ()
+    reader ← start (read_on line box)
+    ← wire ▷ (Some wire ↦ introduced host (linked line wire box) through; None ↦ post through ())
+    ← stop reader
+    ⇒ line @ close
+
+read_on : Connection × Mailbox Letter → Task 𝟙 needs receive_within
+  line, box ⇒
+    got ← (line, silent_ms) @ receive_within ▷ (✗ _ ↦ Closed)
+    ⇒ got ▷ (Heard b ↦ read_again line box b; Quiet ↦ read_on line box; Closed ↦ post box HungUp)
+
+read_again : Connection × Mailbox Letter × Array Byte → Task 𝟙 needs receive_within
+  line, box, b ⇒
+    ← post box (Came b)
+    ⇒ read_on line box
+
+introduced : Host × Link × Mailbox 𝟙 → Task 𝟙 needs Connecting
+  host, link, through ⇒
+    (link, first) ← text_by link
+    (link, entry) ← admission_for host link first
+    ← post through ()
+    ⇒ entry ▷ (
+        Settled (Let admitted)        ↦ welcomed host link admitted;
+        Settled (Turned reason words) ↦ refused link reason words;
+        Broken why                    ↦ why @ warned)
+
+Entry = Settled Admission ⊎ Broken Text
+
+text_by : Link → Task (Link × Maybe Text) needs Linking
+  link ⇒
+    at           ← moment ()
+    (link, turn) ← next_turn link (at + introduce_ms)
+    ! (link, turn ▷ (Told (Words words) ↦ Some words; _ ↦ None))
+
+admission_for : Host × Link × Maybe Text → Task (Link × Entry) needs Connecting
+  host, link, first ⇒ ⇒ (first ▷ (Some words ↦ introduction_in words; None ↦ Unreadable)) ▷ (
+      OtherProtocol   ↦ answer (
+          link,
+          Settled
+              (Turned Outdated
+                  "This extension speaks another protocol than this Forge. Update Artisan Editor for Browsers."));
+      Unreadable      ↦ answer (link, Settled (Turned Malformed introduce_first));
+      Pairing request ↦ paired host link request;
+      Greeting hello  ↦ greeted_by_name host link hello)
+
+paired : Host × Link × PairRequest → Task (Link × Entry) needs Connecting
+  host, link, request ⇒
+    entry ← pair_admitted host.broker request link.box ▷ (entry ↦ Settled entry; ✗ why ↦ broken why)
+    ! (link, entry)
+
+broken : Failure → Entry
+  why ↦ Broken ("admit the browser: " ⧺ why.words)
+
+Question = Posed Issued ⊎ Ended Entry
+
+greeted_by_name : Host × Link × HelloRequest → Task (Link × Entry) needs Connecting
+  host, link, hello ⇒
+    question ← challenged host.broker hello ▷ (
+        Asked issued           ↦ Posed issued;
+        Dismissed reason words ↦ Ended (Settled (Turned reason words));
+        ✗ why                  ↦ Ended (broken why))
+    ⇒ question ▷ (
+        Posed issued ↦ asked_to_prove host link issued;
+        Ended entry  ↦ answer (link, entry))
+
+asked_to_prove : Host × Link × Issued → Task (Link × Entry) needs Connecting
+  host, link, issued ⇒
+    (link, _)      ← words_said link issued.frame
+    (link, answer) ← text_by link
+    entry          ← (answer ▷ (Some words ↦ proof_in words; None ↦ None)) ▷ (
+        Some signature ↦ proven host.broker issued signature link.box;
+        None           ↦ itself (Turned Malformed answer_with_prove))
+    ! (link, Settled entry)
+
+itself : Admission → Task Admission
+  admission ⇒ ! admission
+
+refused : Link × Refusal × Text → Task 𝟙 needs send_bytes
+  link, reason, message ⇒
+    (link, _) ← words_said link (notice_text (Refused {reason, message}))
+    ⇒ parted link
+
+welcomed : Host × Link × Admitted → Task 𝟙 needs Connecting
+  host, link, admitted ⇒
+    serving ← start (attended host link admitted)
+    why     ← wait serving ▷ (_ ↦ None; ✗ Fault why ↦ Some why)
+    ← why ▷ (Some why ↦ "a browser connection failed: " ⧺ why @ warned; None ↦ answer ())
+    ⇒ browser_left host.broker admitted.browser admitted.session
+
+attended : Host × Link × Admitted → Task 𝟙 needs Connecting
+  host, link, admitted ⇒
+    (link, _) ← admitted.clear ▷ (Some words ↦ words_said link words; None ↦ answer (link, True))
+    naming    ← start (named host link.line admitted)
+    at        ← moment ()
+    ← sealed_out host link admitted admitted.welcome (at + silent_ms)
+    ⇒ stop naming
+
+named : Host × Connection × Admitted → Task 𝟙 needs Connecting
+  host, line, admitted ⇒
+    here ← line @ own_place
+    peer ← line @ peer_place
+    ⇒ (here, peer) ▷ (
+        (Some here, Some peer) ↦ named_by host admitted (peer.port, here.port);
+        _                      ↦ answer ())
+
+named_by : Host × Admitted × (ℤ × ℤ) → Task 𝟙 needs Connecting
+  host, admitted, sockets ⇒
+    broker = host.broker
+    found  ← identified host.platform host.variables broker.computer
+        (host.scratch ⧺ "/browser-icon-" ⧺ decimal admitted.session ⧺ ".png") sockets
+    ⇒ browser_named broker admitted.browser admitted.session found
+        (product_name admitted.product broker.computer)
+
+sealed_out : Host × Link × Admitted × Text × ℤ → Task 𝟙 needs Connecting
+  trust finishes
+  host, link, admitted, words, due  ⇒ ⇒ sealed_text admitted.keys words ▷ (
+      (keys, out) ↦ put_out host link (admitted {keys}) out due;
+      ✗ why       ↦ why @ warned)
+
+put_out : Host × Link × Admitted × Array Byte × ℤ → Task 𝟙 needs Connecting
+  trust finishes
+  host, link, admitted, out, due  ⇒
+    (link, goes) ← content_said link out
+    ⇒ goes ▷ (True ↦ talked host link admitted due; False ↦ answer ())
+
+talked : Host × Link × Admitted × ℤ → Task 𝟙 needs Connecting
+  trust finishes
+  host, link, admitted, due  ⇒
+    (link, turn) ← next_turn link due
+    ⇒ turn ▷ (
+        Posted (Say words)    ↦ sealed_out host link admitted words due;
+        Posted _              ↦ parted link;
+        Told (Content sealed) ↦ unsealed host link admitted sealed;
+        Told (Words _)        ↦ cut_short link "sent an unsealed frame after the handshake";
+        Told Ponged           ↦ talked host link admitted due;
+        _                     ↦ answer ())
+
+cut_short : Link × Text → Task 𝟙 needs send_bytes, warned
+  link, why ⇒
+    ← "a browser connection ended: the browser " ⧺ why @ warned
+    ⇒ parted link
+
+unsealed : Host × Link × Admitted × Array Byte → Task 𝟙 needs Connecting
+  trust finishes
+  host, link, admitted, sealed  ⇒
+    at ← moment ()
+    ⇒ opened_text admitted.keys sealed ▷ (
+        (keys, words) ↦ heard host link (admitted {keys}) (heard_in words) (at + silent_ms);
+        ✗ why         ↦ cut_short link ("sent a frame Forge couldn't open: " ⧺ why))
+
+heard : Host × Link × Admitted × Frame × ℤ → Task 𝟙 needs Connecting
+  trust finishes
+  host, link, admitted, Pinged, due  ⇒
+    ⇒ sealed_out host link admitted (notice_text Pong) due
+  host, link, admitted, Answered call outcome, due ⇒
+    ← answered host.broker admitted call outcome
+    ⇒ talked host link admitted due
+  host, link, admitted, Garbled, due ⇒
+    ← "unreadable frame from browser " ⧺ admitted.browser @ warned
+    ⇒ talked host link admitted due
+
+answered : Broker × Admitted × ℤ × Outcome → Task 𝟙
+  broker, admitted, call, outcome ⇒
+    reply ← asked broker (Answering {browser = admitted.browser, session = admitted.session, call})
+    ⇒ reply.found ▷ (Waiter box ↦ post box (Given outcome); _ ↦ answer ())

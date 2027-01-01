@@ -31,7 +31,7 @@ ports Connecting =
 
 Lane = Shared ⊎ Alone
 
-Heard = Replied Json ⊎ Unheard Text
+Heard = Replied Json ⊎ Unheard Text ⊎ Unsent Text
 
 Ask = Ask {
     peer : Peer,
@@ -240,7 +240,7 @@ opening : Fleet × Job → Task Fleet needs Connecting
 refused_at_gate : Fleet × Job × Close → Task Fleet needs Connecting
   fleet, job, close ⇒
     ← post job.ask.told
-        (Unheard (reopening_words job.ask ("redial suspended because " ⧺ close_words close)))
+        (Unsent (reopening_words job.ask ("redial suspended because " ⧺ close_words close)))
     ⇒ advanced fleet job.ask.peer
 
 begun : Fleet × Job → Task Fleet needs Connecting
@@ -625,7 +625,7 @@ failed : Fleet × Conn × Fault → Task Fleet needs Connecting
 
 given_up : Fleet × Conn × Job × Text → Task Fleet needs Connecting
   fleet, conn, job, why ⇒
-    ← post job.ask.told (Unheard why)
+    ← post job.ask.told (conn.stage ▷ (Talking _ ↦ Unheard why; _ ↦ Unsent why))
     ⇒ conn.lane ▷ (Shared ↦ advanced fleet conn.peer; Alone ↦ answer fleet)
 
 may_retry : Fleet × Conn × Job × Fault → Bool

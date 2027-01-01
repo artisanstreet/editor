@@ -1,0 +1,521 @@
+[
+  {
+    "name": "tabs",
+    "description": "List this thread's tabs and the tabs the user lent you, with url, title, name and whether a call or handoff is running in them.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "browser": {
+          "type": "string",
+          "description": "Name or id of a browser that tabs lists. Switches this thread to it; leave it out to stay in the same browser."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": true
+    }
+  },
+  {
+    "name": "navigate",
+    "description": "Open a page. Without tab, opens a new background tab and returns its id. With name, reuses this thread's tab of that name (no reload when the url is the same). allowed_origins, read_only and keep_open apply only when the tab is created. Waits for the page to load.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "description": "http(s) address."
+        },
+        "tab": {
+          "type": "string",
+          "description": "Tab id from navigate or tabs (t123), or a name you gave a tab."
+        },
+        "name": {
+          "type": "string",
+          "description": "A word naming a new tab, like mail or docs."
+        },
+        "browser": {
+          "type": "string",
+          "description": "Name or id of a browser that tabs lists. Switches this thread to it; leave it out to stay in the same browser."
+        },
+        "allowed_origins": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Only these origins (https://example.com) may load in the tab, including after clicks and redirects."
+        },
+        "read_only": {
+          "type": "boolean",
+          "default": false,
+          "description": "Refuse clicks, typing and eval in the tab."
+        },
+        "keep_open": {
+          "type": "boolean",
+          "default": false,
+          "description": "Never close the tab as idle."
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": false
+    }
+  },
+  {
+    "name": "history",
+    "description": "Go back, forward or reload.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tab": {
+          "type": "string",
+          "description": "Tab id from navigate or tabs (t123), or a name you gave a tab."
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "back",
+            "forward",
+            "reload"
+          ]
+        }
+      },
+      "required": [
+        "tab",
+        "action"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": false
+    }
+  },
+  {
+    "name": "close",
+    "description": "Close a tab you opened, or return a lent tab to the user.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tab": {
+          "type": "string",
+          "description": "Tab id from navigate or tabs (t123), or a name you gave a tab."
+        }
+      },
+      "required": [
+        "tab"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": false
+    }
+  },
+  {
+    "name": "snapshot",
+    "description": "Read the page as an accessibility outline. Interactive elements carry refs (e12) for the other tools. Older refs go stale.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tab": {
+          "type": "string",
+          "description": "Tab id from navigate or tabs (t123), or a name you gave a tab."
+        },
+        "max_items": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4000,
+          "default": 400
+        }
+      },
+      "required": [
+        "tab"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": true
+    }
+  },
+  {
+    "name": "click",
+    "description": "Click an element like a person would: scroll it into view and press the mouse at its centre.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tab": {
+          "type": "string",
+          "description": "Tab id from navigate or tabs (t123), or a name you gave a tab."
+        },
+        "ref": {
+          "type": "string",
+          "description": "Ref from the latest snapshot, like e12."
+        },
+        "button": {
+          "type": "string",
+          "enum": [
+            "left",
+            "right",
+            "middle"
+          ],
+          "default": "left"
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3,
+          "default": 1
+        }
+      },
+      "required": [
+        "tab",
+        "ref"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": false
+    }
+  },
+  {
+    "name": "hover",
+    "description": "Move the mouse over an element.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tab": {
+          "type": "string",
+          "description": "Tab id from navigate or tabs (t123), or a name you gave a tab."
+        },
+        "ref": {
+          "type": "string",
+          "description": "Ref from the latest snapshot, like e12."
+        }
+      },
+      "required": [
+        "tab",
+        "ref"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": false
+    }
+  },
+  {
+    "name": "fill",
+    "description": "Replace the text of an input, text area or editable element; submit presses Enter afterwards.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tab": {
+          "type": "string",
+          "description": "Tab id from navigate or tabs (t123), or a name you gave a tab."
+        },
+        "ref": {
+          "type": "string",
+          "description": "Ref from the latest snapshot, like e12."
+        },
+        "text": {
+          "type": "string"
+        },
+        "submit": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "tab",
+        "ref",
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": false
+    }
+  },
+  {
+    "name": "type",
+    "description": "Type text into the focused element.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tab": {
+          "type": "string",
+          "description": "Tab id from navigate or tabs (t123), or a name you gave a tab."
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tab",
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": false
+    }
+  },
+  {
+    "name": "press",
+    "description": "Press a key or chord: Enter, Escape, Tab, ArrowDown, ctrl+a, shift+Tab.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tab": {
+          "type": "string",
+          "description": "Tab id from navigate or tabs (t123), or a name you gave a tab."
+        },
+        "key": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tab",
+        "key"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": false
+    }
+  },
+  {
+    "name": "select",
+    "description": "Choose options of a select element by value or label.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tab": {
+          "type": "string",
+          "description": "Tab id from navigate or tabs (t123), or a name you gave a tab."
+        },
+        "ref": {
+          "type": "string",
+          "description": "Ref from the latest snapshot, like e12."
+        },
+        "values": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        }
+      },
+      "required": [
+        "tab",
+        "ref",
+        "values"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": false
+    }
+  },
+  {
+    "name": "scroll",
+    "description": "Scroll an element into view (ref) or the page by dy pixels (positive is down).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tab": {
+          "type": "string",
+          "description": "Tab id from navigate or tabs (t123), or a name you gave a tab."
+        },
+        "ref": {
+          "type": "string",
+          "description": "Ref from the latest snapshot, like e12."
+        },
+        "dy": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "tab"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": false
+    }
+  },
+  {
+    "name": "wait_for",
+    "description": "Wait until text appears in the page, the url contains a string, or an element exists; gone waits for it to disappear instead.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tab": {
+          "type": "string",
+          "description": "Tab id from navigate or tabs (t123), or a name you gave a tab."
+        },
+        "text": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "ref": {
+          "type": "string",
+          "description": "Ref from the latest snapshot, like e12."
+        },
+        "gone": {
+          "type": "boolean",
+          "default": false
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 60000,
+          "default": 10000
+        }
+      },
+      "required": [
+        "tab"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": true
+    }
+  },
+  {
+    "name": "screenshot",
+    "description": "Capture the viewport, the full page, or one element (ref) as PNG.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tab": {
+          "type": "string",
+          "description": "Tab id from navigate or tabs (t123), or a name you gave a tab."
+        },
+        "full_page": {
+          "type": "boolean",
+          "default": false
+        },
+        "ref": {
+          "type": "string",
+          "description": "Ref from the latest snapshot, like e12."
+        }
+      },
+      "required": [
+        "tab"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": true
+    }
+  },
+  {
+    "name": "eval",
+    "description": "Run JavaScript in the page with user approval. Promises are awaited. Prefer snapshot for accessible text and controls. Check for a missing element before reading its properties.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tab": {
+          "type": "string",
+          "description": "Tab id from navigate or tabs (t123), or a name you gave a tab."
+        },
+        "expression": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tab",
+        "expression"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": false
+    }
+  },
+  {
+    "name": "handoff",
+    "description": "Ask the user to do something themselves in the tab (sign in, 2FA, captcha, payment). Shows them a card with your message and waits until they continue, close the tab or time out.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tab": {
+          "type": "string",
+          "description": "Tab id from navigate or tabs (t123), or a name you gave a tab."
+        },
+        "message": {
+          "type": "string",
+          "description": "What the user should do, in one sentence."
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 540000,
+          "default": 300000
+        }
+      },
+      "required": [
+        "tab",
+        "message"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": false
+    }
+  }
+]
