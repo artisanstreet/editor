@@ -1,0 +1,360 @@
+gives ChildActivity ⊎, AgentReply ⊎, ChildState ⊎, LocalAgent ⊎, RemoteAgent ⊎, ParentAgents ⊎,
+    Target ⊎, Watched ⊎, SettlingAgent ⊎, ChildContext ⊎, activity_of, child_result, last_reply,
+    awaits_user, child_context, parent_agents, agent_snapshots, settling_agent, agent_threads,
+    agent_tree, remote_agents, working_local_agents, watched_remote_agents, delegated_agents,
+    reply_text, is_same_reply
+
+use std/data/list (try_map)
+use std/database/sqlite (Plan, checked_query)
+use std/format/json (Json)
+use std/text/text (starts_with)
+use sqlite (DbError, SQLite)
+use api/agent (WatchedAgent, state_of)
+use api/failure (Failure, internal)
+use api/thread (Config, Run, RunStatus, StoredItem, Thread, thread_styles)
+use content (Content, Ref)
+use daemon/profile (conversation, is_delegated_to, scratch)
+use item (Kind, status_named)
+use json (read)
+use store/content (body_of)
+use store/items (item_found, item_of_row)
+use store/queue (continue_reason, has_runnable_input)
+use store/records (found_thread, latest_run, thread_in)
+use store/rows (
+    BodyRow, DaemonDelegatedRow, FoundRow, IdRow, ItemRow, ItemsSettlingAgentRow, MaybeValueRow,
+    StateChildContextRow, StateLocalAgentsRow, StateWatchedAgentRow, StateWatchedRemoteAgentsRow)
+use store/tx (Halt, Tx, asked, first_of, given_back, granted)
+use wire (decoded)
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/continues/pending.sql" as continue_pending
+use sqlite "store/sql/daemon/delegated.sql" as delegated_rows
+use sqlite "store/sql/items/awaits_user.sql" as awaits_row
+use sqlite "store/sql/items/settling_agent.sql" as settling_row
+use sqlite "store/sql/state/agent_threads.sql" as agent_thread_rows
+use sqlite "store/sql/state/agent_tree.sql" as agent_tree_rows
+use sqlite "store/sql/state/child_context.sql" as child_context_row
+use sqlite "store/sql/state/last_reply.sql" as last_reply_row
+use sqlite "store/sql/state/local_agents.sql" as local_rows
+use sqlite "store/sql/state/remote_agents.sql" as remote_rows
+use sqlite "store/sql/state/watched_agent.sql" as watched_row
+use sqlite "store/sql/state/watched_remote_agents.sql" as watched_remote_rows
+use sqlite "store/sql/state/working_local_agents.sql" as working_rows
+
+ChildActivity = WaitingForAnswer
+              ⊎ RunnableInput
+              ⊎ Busy
+              ⊎ Completed {seq : ℤ}
+              ⊎ Stopped
+              ⊎ Broken {seq : ℤ, error : Maybe Text}
+
+AgentReply = Spoken Text ⊎ Filed {source : Ref, text : Text}
+
+ChildState = ChildState {activity : ChildActivity, last_reply : Maybe AgentReply}
+
+LocalAgent = LocalAgent {thread : Thread, item : StoredItem, state : ChildState, task : Maybe Text}
+
+RemoteAgent = RemoteAgent {item : StoredItem, task : Maybe Text, result : Maybe Text}
+
+ParentAgents = ParentAgents {local : List LocalAgent, remote : List RemoteAgent}
+
+Target = Local {item : Text, child : Text} ⊎ Remote {item : Text}
+
+Watched = WatchedLocal {
+              item : Maybe StoredItem,
+              thread : Maybe Thread,
+              state : ChildState,
+              task : Maybe Text}
+        ⊎ WatchedRemote {item : Maybe StoredItem, task : Maybe Text, result : Maybe Text}
+
+SettlingAgent = SettlingAgent {
+    item : StoredItem,
+    config : Config,
+    awaits_user : Bool,
+    has_open_questions : Bool}
+
+ChildContext = ChildContext {config : Maybe Config, awaits_user : Bool}
+
+most_spoken_bytes = 16 * 1024
+
+reply_text : AgentReply → Text
+  Spoken body   ↦ body
+  Filed {text}  ↦ text
+
+is_same_reply : AgentReply × Content → Bool
+  Spoken body, Inline stored   ↦ body = stored
+  Filed source _, Stored kept  ↦ source = kept
+  _, _                         ↦ False
+
+is_continuing : Tx × Text → Task (Tx × Bool) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread ⇒
+    (tx, found) ← first_of tx (continue_pending thread)
+    ! (tx, is_true found)
+
+is_true : Maybe FoundRow → Bool
+  Some (FoundRow found)  ↦ found
+  None                   ↦ False
+
+activity_of : Tx × Text → Task (Tx × ChildActivity) ✗ DbError ⊎ Halt needs SQLite
+  tx, child ⇒
+    (tx, runnable) ← has_runnable_input tx child
+    chosen         = runnable ▷ (True ↦ given_back tx RunnableInput; False ↦ last_activity tx child)
+    ⇒ chosen
+
+last_activity : Tx × Text → Task (Tx × ChildActivity) ✗ DbError ⊎ Halt needs SQLite
+  tx, child ⇒
+    (tx, run) ← latest_run tx child
+    chosen    = run ▷ (
+        Some last ↦ last.status = Failed ∨ last.status = Interrupted ▷ (
+            True  ↦ unless_continuing tx child last;
+            False ↦ given_back tx (ended_activity last));
+        None      ↦ given_back tx Stopped)
+    ⇒ chosen
+
+unless_continuing : Tx × Text × Run → Task (Tx × ChildActivity) ✗ DbError ⊎ Halt needs SQLite
+  tx, child, run ⇒
+    (tx, continues) ← is_continuing tx child
+    ! (tx, continues ▷ (True ↦ Busy; False ↦ ended_activity run))
+
+ended_activity : Run → ChildActivity
+  run ↦ run.status ▷ (
+      Running   ↦ Busy;
+      Finished  ↦ Completed run.seq;
+      Cancelled ↦ Stopped;
+      _         ↦ Broken run.seq run.error)
+
+child_result : Tx × Text → Task (Tx × ChildState) ✗ DbError ⊎ Halt needs SQLite
+  tx, child ⇒
+    (tx, activity) ← activity_of tx child
+    ⇒ with_reply tx child activity
+
+snapshot : Tx × Text × Bool → Task (Tx × ChildState) ✗ DbError ⊎ Halt needs SQLite
+  tx, child, True   ⇒ ⇒ with_reply tx child WaitingForAnswer
+  tx, child, False  ⇒ ⇒ child_result tx child
+
+with_reply : Tx × Text × ChildActivity → Task (Tx × ChildState) ✗ DbError ⊎ Halt needs SQLite
+  tx, child, activity ⇒
+    (tx, reply) ← has_ended activity ▷ (True ↦ last_reply tx child; False ↦ given_back tx None)
+    ! (tx, ChildState activity reply)
+
+has_ended : ChildActivity → Bool
+  activity ↦ activity ≠ WaitingForAnswer ∧ activity ≠ RunnableInput ∧ activity ≠ Busy
+
+last_reply : Tx × Text → Task (Tx × Maybe AgentReply) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread ⇒
+    (tx, found) ← first_of tx (last_reply_row thread)
+    chosen      = found ▷ (Some row ↦ read_reply tx row; None ↦ given_back tx None)
+    ⇒ chosen
+
+read_reply : Tx × BodyRow → Task (Tx × Maybe AgentReply) ✗ DbError ⊎ Halt needs SQLite
+  tx, row ⇒
+    (tx, item) ← granted tx (_ ↦ item_of_row (ItemRow row.body "" "" 0))
+    chosen     = item.kind ▷ (Message body _ ↦ reply_of tx body; _ ↦ given_back tx None)
+    ⇒ chosen
+
+reply_of : Tx × Content → Task (Tx × Maybe AgentReply) ✗ DbError ⊎ Halt needs SQLite
+  tx, body ⇒
+    (tx, words) ← body_of tx body
+    ! (
+        tx,
+        Some (body ▷ (
+            Stored source ↦ Filed source words when #bytes words > most_spoken_bytes;
+            _             ↦ Spoken words)))
+
+awaits_user : Tx × Text → Task (Tx × Bool) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread ⇒
+    (tx, found) ← first_of tx (awaits_row thread)
+    ! (tx, is_true found)
+
+child_context : Tx × Text → Task (Tx × ChildContext) ✗ DbError ⊎ Halt needs SQLite
+  tx, child ⇒
+    (tx, found) ← first_of tx (child_context_row child)
+    ⇒ granted tx (_ ↦ found ▷ (
+        Some (StateChildContextRow (Some body) waiting) ↦
+            ChildContext (Some ((thread_in body).config)) waiting;
+        Some (StateChildContextRow None waiting)        ↦ ChildContext None waiting;
+        None ↦ ChildContext None False))
+
+task_of : Tx × StoredItem → Task (Tx × Maybe Text) ✗ DbError ⊎ Halt needs SQLite
+  tx, item ⇒
+    chosen = item.kind ▷ (
+        Agent agent ↦ agent.label ▷ (
+            Some label ↦ given_back tx (Some label);
+            None       ↦ some_body tx agent.description);
+        _           ↦ given_back tx None)
+    ⇒ chosen
+
+result_of : Tx × StoredItem → Task (Tx × Maybe Text) ✗ DbError ⊎ Halt needs SQLite
+  tx, item ⇒
+    chosen = item.kind ▷ (
+        Agent agent ↦ agent.result ▷ (Some result ↦ some_body tx result; None ↦ given_back tx None);
+        _           ↦ given_back tx None)
+    ⇒ chosen
+
+some_body : Tx × Content → Task (Tx × Maybe Text) ✗ DbError ⊎ Halt needs SQLite
+  tx, body ⇒
+    (tx, words) ← body_of tx body
+    ! (tx, Some words)
+
+delegated_agents : Tx × Text → Task (Tx × List (Thread × StoredItem)) ✗ DbError ⊎ Halt needs SQLite
+  tx, chat   when starts_with chat "daemon-" ∧ chat ≠ conversation scratch ⇒
+    (tx, rows) ← asked tx (delegated_rows (conversation scratch) chat)
+    ⇒ granted tx (_ ↦ keep (try_map rows delegated_pair) (thread, _ ↦ is_delegated_to thread chat))
+  tx, _ ⇒ ! (tx, [])
+
+delegated_pair : DaemonDelegatedRow → Thread × StoredItem ✗ Failure
+  row ↦ (thread_in row.child, item_of_row (ItemRow row.body row.id row.thread_id row.position))
+
+parent_agents : Tx × Text → Task (Tx × ParentAgents) ✗ DbError ⊎ Halt needs SQLite
+  tx, parent ⇒
+    (tx, rows)      ← asked tx (local_rows parent)
+    (tx, local)     ← each_local tx rows []
+    (tx, delegated) ← delegated_agents tx parent
+    (tx, handed)    ← each_delegated tx delegated []
+    (tx, items)     ← remote_agents tx parent
+    (tx, remote)    ← each_remote tx items []
+    ! (tx, ParentAgents (local ⧺ handed) remote)
+
+each_local : Tx × List StateLocalAgentsRow × List LocalAgent → Task (Tx × List LocalAgent)
+    ✗ DbError ⊎ Halt needs SQLite
+  tx, [], found          ⇒ ! (tx, reverse found)
+  tx,
+      StateLocalAgentsRow (Some body) (Some id) (Some thread_id) (Some position) child waiting
+          ∷ rest, found  ⇒
+    (tx, pair)  ←
+        granted tx (_ ↦ (thread_in child, item_of_row (ItemRow body id thread_id position)))
+    (tx, agent) ← local_agent tx pair waiting
+    ⇒ each_local tx rest (agent ∷ found)
+  tx, _ ∷ rest, found ⇒ ⇒ each_local tx rest found
+
+each_delegated : Tx × List (Thread × StoredItem) × List LocalAgent → Task (Tx × List LocalAgent)
+    ✗ DbError ⊎ Halt needs SQLite
+  tx, [], found                     ⇒ ! (tx, reverse found)
+  tx, (thread, item) ∷ rest, found  ⇒
+    (tx, waiting) ← awaits_user tx thread.id
+    (tx, agent)   ← local_agent tx (thread, item) waiting
+    ⇒ each_delegated tx rest (agent ∷ found)
+
+local_agent : Tx × (Thread × StoredItem) × Bool → Task (Tx × LocalAgent) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, (thread, item), waiting ⇒
+    (tx, state) ← snapshot tx thread.id waiting
+    (tx, task)  ← task_of tx item
+    ! (tx, LocalAgent thread item state task)
+
+remote_agents : Tx × Text → Task (Tx × List StoredItem) ✗ DbError ⊎ Halt needs SQLite
+  tx, parent ⇒
+    (tx, rows) ← asked tx (remote_rows parent)
+    ⇒ granted tx (_ ↦ try_map rows item_of_row)
+
+each_remote : Tx × List StoredItem × List RemoteAgent → Task (Tx × List RemoteAgent)
+    ✗ DbError ⊎ Halt needs SQLite
+  tx, [], found           ⇒ ! (tx, reverse found)
+  tx, item ∷ rest, found  ⇒
+    (tx, task)   ← task_of tx item
+    (tx, result) ← result_of tx item
+    ⇒ each_remote tx rest (RemoteAgent item task result ∷ found)
+
+agent_snapshots : Tx × List Target → Task (Tx × List Watched) ✗ DbError ⊎ Halt needs SQLite
+  tx, targets ⇒ ⇒ each_target tx targets []
+
+each_target : Tx × List Target × List Watched → Task (Tx × List Watched) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, [], found             ⇒ ! (tx, reverse found)
+  tx, target ∷ rest, found  ⇒
+    chosen      = target ▷ (
+        Local item child ↦ watched_local tx item child;
+        Remote item      ↦ watched_remote tx item)
+    (tx, agent) ← chosen
+    ⇒ each_target tx rest (agent ∷ found)
+
+watched_local : Tx × Text × Text → Task (Tx × Watched) ✗ DbError ⊎ Halt needs SQLite
+  tx, item, child ⇒
+    (tx, found)         ← first_of tx (watched_row item child)
+    (tx, pair)          ← granted tx (_ ↦ found ▷ (
+        Some row ↦ (watched_item row, watched_thread row);
+        None     ↦ (None, None)))
+    (task_item, thread) = pair
+    (tx, state)         ← snapshot tx child (found ▷ (Some row ↦ row.is_waiting; None ↦ False))
+    (tx, task)          ← maybe_task tx task_item
+    ! (tx, WatchedLocal task_item thread state task)
+
+watched_item : StateWatchedAgentRow → Maybe StoredItem ✗ Failure
+  StateWatchedAgentRow (Some body) (Some id) (Some thread_id) (Some position) _ _  ↦
+      Some (item_of_row (ItemRow body id thread_id position))
+  _  ↦ None
+
+watched_thread : StateWatchedAgentRow → Maybe Thread ✗ Failure
+  row ↦ row.child ▷ (Some body ↦ Some (thread_in body); None ↦ None)
+
+maybe_task : Tx × Maybe StoredItem → Task (Tx × Maybe Text) ✗ DbError ⊎ Halt needs SQLite
+  tx, Some item  ⇒ ⇒ task_of tx item
+  tx, None       ⇒ ! (tx, None)
+
+watched_remote : Tx × Text → Task (Tx × Watched) ✗ DbError ⊎ Halt needs SQLite
+  tx, id ⇒
+    (tx, item)   ← item_found tx id
+    (tx, task)   ← maybe_task tx item
+    (tx, result) ← item ▷ (Some found ↦ result_of tx found; None ↦ given_back tx None)
+    ! (tx, WatchedRemote item task result)
+
+settling_agent : Tx × Text → Task (Tx × Maybe SettlingAgent) ✗ DbError ⊎ Halt needs SQLite
+  tx, id ⇒
+    (tx, child) ← found_thread tx id
+    chosen      = child ▷ (
+        Some thread ↦ thread.spawned_by ▷ (
+            Some task ↦ settling_in tx thread task;
+            None      ↦ given_back tx None);
+        None        ↦ given_back tx None)
+    ⇒ chosen
+
+settling_in : Tx × Thread × Text → Task (Tx × Maybe SettlingAgent) ✗ DbError ⊎ Halt needs SQLite
+  tx, child, task ⇒
+    (tx, found) ← first_of tx (settling_row task child.id)
+    ⇒ granted tx (_ ↦ found ▷ (
+        Some row ↦ Some (SettlingAgent {
+            item = item_of_row (ItemRow row.body row.id row.thread_id row.position),
+            config = child.config,
+            awaits_user = row.is_waiting,
+            has_open_questions = row.is_asking});
+        None     ↦ None))
+
+agent_threads : Tx × Text → Task (Tx × List Thread) ✗ DbError ⊎ Halt needs SQLite
+  tx, parent ⇒
+    (tx, rows) ← asked tx (agent_thread_rows parent)
+    ⇒ granted tx (_ ↦ try_map rows (row ↦ thread_in row.body))
+
+agent_tree : Tx × Text → Task (Tx × List Text) ✗ DbError ⊎ Halt needs SQLite
+  tx, root ⇒
+    (tx, rows) ← asked tx (agent_tree_rows root)
+    ! (tx, map rows (row ↦ row.id))
+
+working_local_agents : Tx → Task (Tx × List Text) ✗ DbError ⊎ Halt needs SQLite
+  tx ⇒
+    (tx, rows) ← asked tx working_rows
+    ⇒ granted tx (_ ↦ try_map rows (row ↦ named_in row.value "thread"))
+
+named_in : Maybe Text × Text → Text ✗ Failure
+  Some body, what  ↦ read body ▷ (Str name ↦ name; _ ✗ unreadable what; ✗ _ ✗ unreadable what)
+  None, what       ✗ unreadable what
+
+unreadable : Text → Failure
+  what ↦ internal ("decode a watched agent: its " ⧺ what ⧺ " is not readable")
+
+watched_remote_agents : Tx → Task (Tx × List WatchedAgent) ✗ DbError ⊎ Halt needs SQLite
+  tx ⇒
+    (tx, rows) ← asked tx watched_remote_rows
+    ⇒ granted tx (_ ↦ try_map rows watched_agent)
+
+watched_agent : StateWatchedRemoteAgentsRow → WatchedAgent ✗ Failure
+  row ↦ WatchedAgent {
+      agent = row.id,
+      machine = read (row.machine ▷ (Some body ↦ body; None ↦ "null")) ▷ (
+          value ↦ decoded value shape thread_styles ▷ (✗ _ ✗ unreadable "machine");
+          ✗ _   ✗ unreadable "machine"),
+      thread = named_in row.thread "thread",
+      state = status_named (named_in row.status "status") ▷ (
+          Some status ↦ state_of status;
+          None        ✗ unreadable "status")}

@@ -1,0 +1,32 @@
+gives AgentState ⊎, state_of, status_of, is_final, WatchedAgent ⊎
+
+use item as items
+
+AgentState = Working ⊎ WaitingForUser ⊎ Done ⊎ Failed ⊎ Cancelled
+
+WatchedAgent = WatchedAgent {
+    agent : Text,
+    machine : items.Machine,
+    thread : Text,
+    state : AgentState}
+
+state_of : items.Status → AgentState
+  items.Running       ↦ Working
+  items.AwaitingUser  ↦ WaitingForUser
+  items.Done          ↦ Done
+  items.Failed        ↦ Failed
+  items.Declined      ↦ Failed
+  items.Cancelled     ↦ Cancelled
+
+status_of : AgentState → items.Status
+  Working         ↦ items.Running
+  WaitingForUser  ↦ items.AwaitingUser
+  Done            ↦ items.Done
+  Failed          ↦ items.Failed
+  Cancelled       ↦ items.Cancelled
+
+is_final : AgentState → Bool
+  state ↦ state = Done ∨ state = Failed ∨ state = Cancelled
+
+law state_of
+  ∀ state : AgentState. state_of (status_of state) = state
