@@ -1,0 +1,129 @@
+gives Moving, moved_once, diagnostics_moved
+
+use std/encoding/hex (to_hex)
+use std/system/entropy
+use std/system/file (
+    Kind, copy_file, file_facts, folder_entries, hard_link, link, link_facts, link_target,
+    make_folder, set_mode)
+use std/system/path (file_name, folder_of, is_absolute)
+use std/data/list (every)
+use std/text/text (characters, ends_with, starts_with, without_start)
+use files/private (made_private)
+use places/layout (Places, uses_folders_apart)
+use trouble (reason)
+
+ports Moving = make_folder, file_facts, set_mode, entropy, copy_file, hard_link, link, link_facts,
+    link_target, folder_entries, remove, write
+
+moved_once : Text × Text → Task 𝟙 ✗ Text needs Moving
+  from, to ⇒
+    marker   = folder_of to ⧺ "/.xdg-migrated-" ⧺ file_name to
+    is_moved ← kind_at marker
+    ⇒ from = to ∨ is_moved ≠ None ▷ (True ↦ answer (); False ↦ moved_marked from to marker)
+
+moved_marked : Text × Text × Text → Task 𝟙 ✗ Text needs Moving
+  from, to, marker ⇒
+    kind ← kind_at from
+    ⇒ kind ▷ (None ↦ answer (); Some kind ↦ moved_and_marked from to marker kind)
+
+moved_and_marked : Text × Text × Text × Kind → Task 𝟙 ✗ Text needs Moving
+  from, to, marker, kind ⇒
+    ← copied from to kind
+    ⇒ (marker, "") @ write ▷ (✗ why ✗ failed from marker why)
+
+failed : Text × Text × FileError → Text
+  from, to, why ↦ "migrate " ⧺ from ⧺ " to " ⧺ to ⧺ ": " ⧺ reason why
+
+kind_at : Text → Task (Maybe Kind) ✗ Text needs link_facts
+  path ⇒ ⇒ path
+      @ link_facts
+      ▷ (
+          facts      ↦ Some facts.kind;
+          ✗ NoFile _ ↦ None;
+          ✗ why      ✗ "read legacy files from " ⧺ path ⧺ ": " ⧺ reason why)
+
+copied : Text × Text × Kind → Task 𝟙 ✗ Text needs Moving
+  from, to, kind ⇒
+    there ← kind_at to
+    ⇒ (kind, there) ▷ (
+        (Plain, None)         ↦ file_copied from to;
+        (Folder, None)        ↦ folder_copied from to;
+        (Folder, Some Folder) ↦ folder_copied from to;
+        (_, Some _)           ↦ answer ();
+        (Link, None)          ↦ link_copied from to;
+        _                     ↦ unsupported from to)
+
+unsupported : Text × Text → Task 𝟙 ✗ Text
+  from, to ⇒ ✗ "migrate " ⧺ from ⧺ " to " ⧺ to ⧺ ": expected a regular file or directory"
+
+draft_beside : Text → Task Text needs entropy
+  to ⇒
+    name ← 8 @ entropy
+    ! folder_of to ⧺ "/.xdg-" ⧺ to_hex name
+
+file_copied : Text × Text → Task 𝟙 ✗ Text needs Moving
+  from, to ⇒
+    ← made_private (folder_of to) ▷ (✗ why ✗ failed from to why)
+    draft ← draft_beside to
+    ← (from, draft) @ copy_file ▷ (✗ why ✗ failed from to why)
+    ended ← (draft, to) @ hard_link ▷ (_ ↦ None; ✗ FileTrouble _ 17 ↦ None; ✗ why ↦ Some why)
+    ← draft @ remove ▷ (✗ _ ↦ ())
+    ⇒ ended ▷ (None ↦ answer (); Some why ↦ not_moved (failed from to why))
+
+not_moved : Text → Task 𝟙 ✗ Text
+  why ⇒ ✗ why
+
+folder_copied : Text × Text → Task 𝟙 ✗ Text needs Moving
+  trust finishes
+  from, to  ⇒
+    ← made_private to ▷ (✗ why ✗ failed from to why)
+    entries ← from @ folder_entries ▷ (✗ why ✗ "read legacy files from " ⧺ from ⧺ ": " ⧺ reason why)
+    ⇒ each_copied from to (keep entries (name, _ ↦ ¬ ends_with name ".lock"))
+
+each_copied : Text × Text × List (Text × Kind) → Task 𝟙 ✗ Text needs Moving
+  _, _, []                       ⇒ ! ()
+  from, to, (name, kind) ∷ rest  ⇒
+    ← copied (from ⧺ "/" ⧺ name) (to ⧺ "/" ⧺ name) kind
+    ⇒ each_copied from to rest
+
+link_copied : Text × Text → Task 𝟙 ✗ Text needs Moving
+  from, to ⇒
+    target ← from @ link_target ▷ (✗ why ✗ "read legacy files from " ⧺ from ⧺ ": " ⧺ reason why)
+    whole  = is_absolute target ▷ (True ↦ target; False ↦ folder_of from ⧺ "/" ⧺ target)
+    ← made_private (folder_of to) ▷ (✗ why ✗ failed from to why)
+    ⇒ (whole, to) @ link ▷ (✗ FileTrouble _ 17 ↦ (); ✗ why ✗ failed from to why)
+
+is_diagnostic : Text → Bool
+  "logs"            ↦ True
+  "traces"          ↦ True
+  "crashes"         ↦ True
+  "forge.log"       ↦ True
+  "dhat-heap.json"  ↦ True
+  name              ↦ is_archive name ∨ starts_with name "dhat-heap-" ∧ ends_with name ".json"
+
+is_archive : Text → Bool
+  name ↦ without_start name "forge.log." ▷ (
+      Some number ↦ number ≠ "" ∧ every (characters number) (c ↦ c ∈ '0'‥'9');
+      None        ↦ False)
+
+diagnostics_moved : Places → Task 𝟙 ✗ Text needs Moving
+  places ⇒ ⇒ uses_folders_apart places ▷ (True ↦ found_moved places; False ↦ answer ())
+
+found_moved : Places → Task 𝟙 ✗ Text needs Moving
+  places ⇒
+    entries ← places.data
+        @ folder_entries
+        ▷ (✗ NoFile _ ↦ []; ✗ why ✗ "read legacy files from " ⧺ places.data ⧺ ": " ⧺ reason why)
+    ⇒ each_moved places (keep (map entries (name, _ ↦ name)) is_diagnostic)
+
+each_moved : Places × List Text → Task 𝟙 ✗ Text needs Moving
+  _, []                 ⇒ ! ()
+  places, name ∷ names  ⇒
+    ← moved_once (places.data ⧺ "/" ⧺ name) (places.state ⧺ "/" ⧺ name)
+    ⇒ each_moved places names
+
+test is_diagnostic from "crates/artisan-paths/src/migration.rs"
+  "forge.log.3"       ↦ True
+  "forge.log.old"     ↦ False
+  "dhat-heap-7.json"  ↦ True
+  "forge.sqlite3"     ↦ False

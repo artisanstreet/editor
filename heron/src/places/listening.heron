@@ -1,0 +1,92 @@
+gives Listen ⊎, listen_for, listen_at_place, listen_text, bound, address_recorded
+
+use std/format/json (Json)
+use std/protocol/ip (Place, loopback_v4, place_from, place_text)
+use std/system/tcp
+use json as js
+use places/layout (Places, uses_folders_apart)
+use places/moving (Moving, moved_once)
+use trouble (reason, net_reason)
+
+Listen = At Place ⊎ FirstFree {first : Place, second : Place}
+
+preferred = Place loopback_v4 47900
+
+fallback = Place loopback_v4 27900
+
+automatic : Maybe Place → Listen
+  last ↦ last = Some fallback ▷ (
+      True  ↦ FirstFree fallback preferred;
+      False ↦ FirstFree preferred fallback)
+
+listen_at_place : Text → Listen ✗ Text
+  text ↦ place_from text ▷ (
+      place ↦ At place;
+      ✗ _   ✗ "`" ⧺ text ⧺ "` is not an address such as 127.0.0.1:47900")
+
+listen_text : Listen → Text
+  At place                ↦ place_text place
+  FirstFree first second  ↦ place_text first ⧺ " or " ⧺ place_text second
+
+listen_for : Places → Task Listen ✗ Text needs Moving, read
+  places ⇒
+    path   ← config_path places
+    text   ← path
+        @ read
+        ▷ (body ↦ Some body; ✗ NoFile _ ↦ None; ✗ why ✗ "read " ⧺ path ⧺ ": " ⧺ reason why)
+    last   ← places.data ⧺ "/listening.json" @ read ▷ (body ↦ recorded_in body; ✗ _ ↦ None)
+    chosen = text ▷ (
+        Some body ↦ configured_in body ▷ (✗ why ✗ "parse " ⧺ path ⧺ ": " ⧺ why);
+        None      ↦ None)
+    ! chosen ▷ (Some place ↦ At place; None ↦ automatic last)
+
+config_path : Places → Task Text ✗ Text needs Moving
+  places ⇒
+    path = places.config ⧺ "/config.json"
+    ← uses_folders_apart places ▷ (
+        True  ↦ moved_once (places.data ⧺ "/config.json") path;
+        False ↦ answer ())
+    ! path
+
+configured_in : Text → Maybe Place ✗ Text
+  body ↦ js.read body ▷ (
+      value ↦ js.at value "listen" ▷ (
+          Null     ↦ None;
+          Str text ↦ Some (place_from text ▷ (✗ _ ✗ text ⧺ " is not an address"));
+          _        ✗ "`listen` is not an address");
+      ✗ _   ✗ "it is not JSON")
+
+recorded_in : Text → Maybe Place
+  body ↦ js.read body ▷ (
+      value ↦ js.text_at value "address" ▷ (
+          Some text ↦ place_from text ▷ (place ↦ Some place; ✗ _ ↦ None);
+          None      ↦ None);
+      ✗ _   ↦ None)
+
+bound : Listen → Task Listener ✗ Text needs listen_at
+  listen ⇒ ⇒ tried listen ▷ (✗ why ✗ "listen on " ⧺ listen_text listen ⧺ ": " ⧺ net_reason why)
+
+tried : Listen → Task Listener ✗ NetError needs listen_at
+  At place                ⇒ ⇒ place @ listen_at
+  FirstFree first second  ⇒
+    taken ← first @ listen_at ▷ (listener ↦ Some listener; ✗ _ ↦ None)
+    ⇒ taken ▷ (Some listener ↦ opened listener; None ↦ second @ listen_at)
+
+opened : Listener → Task Listener ✗ NetError
+  listener ⇒ ! listener
+
+address_recorded : Text × ℤ × Place → Task 𝟙 ✗ Text needs write
+  data, pid, place ⇒
+    path = data ⧺ "/listening.json"
+    ⇒ (path, js.written (Obj [("pid", Whole pid), ("address", Str (place_text place))]))
+        @ write
+        ▷ (✗ why ✗ "record Forge's address in " ⧺ path ⧺ ": " ⧺ reason why)
+
+test configured_in from "crates/artisan-paths/tests/listen/unit.rs"
+  "{\"listen\":\"127.0.0.1:5000\"}"  ↦ Some (Place loopback_v4 5000)
+  "{}"                               ↦ None
+  "{\"listen\":5}"                   ✗ "`listen` is not an address"
+
+test automatic from "crates/artisan-paths/tests/listen/unit.rs"
+  Some fallback                  ↦ FirstFree fallback preferred
+  Some (Place loopback_v4 5000)  ↦ FirstFree preferred fallback
