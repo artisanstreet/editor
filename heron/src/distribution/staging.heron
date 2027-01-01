@@ -1,0 +1,111 @@
+gives Staging, Pruning, Staged ⊎, staged, activated, discarded, program_of, pruned, install_lock
+
+use std/data/list (any)
+use std/encoding/hex (to_hex)
+use std/system/entropy
+use std/system/file (
+    Kind, LockMode, OpenFile, folder_entries, make_folder, make_folders, file_facts, rename)
+use api/engine
+use distribution/download
+use distribution/layout
+use distribution/progress (Event)
+use distribution/release (Resolved)
+use distribution/spec (Artifact)
+use distribution/unpacking
+use files/lock
+use files/tree
+use trouble (reason)
+
+ports Staging = Downloading, Unpacking, entropy
+ports Pruning = Locking, Clearing, read_bytes
+
+Staged = Staged {scratch : Text, engine : EngineId, version : Text, entry : Text}
+
+unpacked_in : Staged → Text
+  staged ↦ staged.scratch ⧺ "/unpacked"
+
+program_of : Staged → Text
+  staged ↦ unpacked_in staged ⧺ "/" ⧺ staged.entry
+
+install_lock : Text × EngineId → Task OpenFile ✗ Text needs Locking
+  root, engine ⇒
+    versions = versions_folder root engine
+    ← make_folders versions ▷ (✗ why ✗ "create " ⧺ versions ⧺ ": " ⧺ reason why)
+    ⇒ locked (engine_folder root engine ⧺ "/install.lock") ExclusiveLock
+
+staged : Text × EngineId × Artifact × Resolved → Task Staged ✗ Text needs Staging
+  root, engine, artifact, release ⇒
+    title   = display_name engine ⧺ " " ⧺ release.version
+    _       = check_version release.version ▷ (✗ why ✗ "install " ⧺ title ⧺ ": " ⧺ why)
+    name    ← 6 @ entropy
+    folder  = engine_folder root engine
+    scratch = folder ⧺ "/.incoming-" ⧺ to_hex name
+    ← make_folders scratch ▷ (✗ why ✗ "stage " ⧺ title ⧺ " in " ⧺ folder ⧺ ": " ⧺ reason why)
+    ready   = Staged {scratch, engine, version = release.version, entry = artifact.entry}
+    trouble ← prepared ready title artifact release ▷ (_ ↦ None; ✗ why ↦ Some why)
+    ⇒ trouble ▷ (None ↦ answer ready; Some why ↦ abandoned ready why)
+
+prepared : Staged × Text × Artifact × Resolved → Task 𝟙 ✗ Text needs Staging
+  ready, title, artifact, release ⇒
+    download = ready.scratch ⧺ "/download"
+    ← Begun release.version @ progressed
+    received ←
+        downloaded release.url download release.digest ▷ (✗ why ✗ "download " ⧺ title ⧺ ": " ⧺ why)
+    _        = verified release.digest received
+        ▷ (✗ why ✗ "verify " ⧺ title ⧺ " from " ⧺ release.url ⧺ ": " ⧺ why)
+    ⇒ unpacked artifact download (unpacked_in ready) usual_limits
+        ▷ (✗ why ✗ "unpack " ⧺ title ⧺ ": " ⧺ why)
+
+abandoned : Staged × Text → Task Staged ✗ Text needs Clearing
+  ready, why ⇒
+    ← discarded ready
+    ✗ why
+
+discarded : Staged → Task 𝟙 needs Clearing
+  ready ⇒ ⇒ cleared ready.scratch ▷ (✗ _ ↦ ())
+
+activated : Text × Staged × Selection → Task 𝟙 ✗ Text needs Clearing, Switching
+  root, ready, selection ⇒
+    title  = display_name ready.engine ⧺ " " ⧺ ready.version
+    target = version_folder root ready.engine ready.version
+    ← cleared target ▷ (✗ why ✗ "remove the old " ⧺ title ⧺ " at " ⧺ target ⧺ ": " ⧺ reason why)
+    ← (unpacked_in ready, target)
+        @ rename
+        ▷ (✗ why ✗ "move " ⧺ title ⧺ " into " ⧺ target ⧺ ": " ⧺ reason why)
+    ⇒ selected root ready.engine ready.version selection
+        ▷ (✗ why ✗ "make " ⧺ title ⧺ " current: " ⧺ why)
+
+pruned : Text × EngineId → Task 𝟙 ✗ Text needs Pruning
+  root, engine ⇒
+    lock ← tried_lock (engine_folder root engine ⧺ "/usage.lock") ExclusiveLock
+        ▷ (✗ why ✗ "try the " ⧺ display_name engine ⧺ " usage lock: " ⧺ why)
+    ⇒ lock ▷ (None ↦ answer (); Some held ↦ pruned_under held root engine)
+
+pruned_under : OpenFile × Text × EngineId → Task 𝟙 ✗ Text needs Pruning
+  lock, root, engine ⇒
+    trouble ← swept root engine ▷ (_ ↦ None; ✗ why ↦ Some why)
+    ← unlocked lock
+    ! trouble ▷ (None ↦ (); Some why ✗ why)
+
+swept : Text × EngineId → Task 𝟙 ✗ Text needs Pruning
+  root, engine ⇒
+    versions = versions_folder root engine
+    newest   ← current root engine ▷ (✗ why ✗ keeping engine ⧺ why)
+    older    ← previous root engine ▷ (✗ why ✗ keeping engine ⧺ why)
+    entries  ← versions
+        @ folder_entries
+        ▷ (
+            ✗ NoFile _ ↦ [];
+            ✗ why      ✗ "list the installed " ⧺ display_name engine ⧺ " versions in " ⧺ versions
+                ⧺ ": " ⧺ reason why)
+    ⇒ each_swept versions
+        (keep (map entries (name, _ ↦ name)) (name ↦ newest ≠ Some name ∧ older ≠ Some name))
+
+keeping : EngineId → Text
+  engine ↦ "find the " ⧺ display_name engine ⧺ " versions to keep: "
+
+each_swept : Text × List Text → Task 𝟙 needs Clearing
+  _, []                ⇒ ! ()
+  folder, name ∷ rest  ⇒
+    ← cleared (folder ⧺ "/" ⧺ name) ▷ (✗ _ ↦ ())
+    ⇒ each_swept folder rest

@@ -1,0 +1,22 @@
+gives InstallState ⊎, install_json
+
+use std/format/json (Json)
+use api/fields
+
+InstallState = Absent
+             ⊎ Downloading {version : Text, received : ℤ, total : Maybe ℤ}
+             ⊎ Verifying Text
+             ⊎ Installed {version : Text, update : Maybe Text}
+             ⊎ Failed Text
+
+install_json : InstallState → Json
+  Absent                              ↦ object [words "state" "absent"]
+  Downloading version received total  ↦ object [
+      words "state" "downloading",
+      words "version" version,
+      count "received" received,
+      known_count "total" total]
+  Verifying version                   ↦ object [words "state" "verifying", words "version" version]
+  Installed version update            ↦
+      object [words "state" "installed", words "version" version, known_words "update" update]
+  Failed message                      ↦ object [words "state" "failed", words "message" message]

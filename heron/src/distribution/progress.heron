@@ -1,0 +1,58 @@
+gives State ⊎, Event ⊎, heard, shown, is_settled
+
+use api/install as api (InstallState)
+
+State = Absent
+      ⊎ Present Text
+      ⊎ Fetching {version : Text, received : ℤ, total : Maybe ℤ, serving : Maybe Text}
+      ⊎ Checking {version : Text, serving : Maybe Text}
+      ⊎ Broken {message : Text, serving : Maybe Text}
+
+Event = Loaded (Maybe Text) ⊎ Begun Text ⊎ Moved ℤ (Maybe ℤ) ⊎ Arrived ⊎ Done Text ⊎ Failed Text
+
+heard : State × Event → State
+  _, Done version                        ↦ Present version
+  state, Begun version                   ↦ begun state version
+  state, Failed message                  ↦ broken state message
+  Present _, Loaded None                 ↦ Absent
+  Fetching version _ _ serving, Moved now all  ↦ Fetching version now all serving
+  Fetching version _ _ serving, Arrived  ↦ Checking version serving
+  state, Loaded (Some version)           ↦ Present version   when is_settled state
+  state, _                               ↦ state
+
+begun : State × Text → State
+  state, version  ↦ Fetching version 0 None (serving_in state)   when is_settled state
+  state, _        ↦ state
+
+broken : State × Text → State
+  Broken message serving, _  ↦ Broken message serving
+  state, message             ↦ Broken message (serving_in state)
+
+serving_in : State → Maybe Text
+  Absent                  ↦ None
+  Present version         ↦ Some version
+  Fetching _ _ _ serving  ↦ serving
+  Checking _ serving      ↦ serving
+  Broken _ serving        ↦ serving
+
+is_settled : State → Bool
+  Fetching _ _ _ _  ↦ False
+  Checking _ _      ↦ False
+  _                 ↦ True
+
+shown : State → InstallState
+  Absent                           ↦ api.Absent
+  Present version                  ↦ api.Installed {version, update = None}
+  Fetching version received all _  ↦ api.Downloading {version, received, total = all}
+  Checking version _               ↦ api.Verifying version
+  Broken message None              ↦ api.Failed message
+  Broken message (Some version)    ↦ api.Failed (message ⧺ " (still using " ⧺ version ⧺ ")")
+
+law heard
+  ∀ old, new, other, why : Text, received : ℕ, total : Maybe ℕ.
+      heard moved Arrived = Checking new (Some old)
+          ∧ heard (heard moved Arrived) (Failed why) = Broken why (Some old)
+          ∧ heard (Broken why (Some old)) (Begun other) = Fetching other 0 None (Some old)
+          ∧ heard moved (Loaded (Some other)) = moved
+          ∧ heard moved (Done new) = Present new
+      where moved = heard (heard (Present old) (Begun new)) (Moved received total)

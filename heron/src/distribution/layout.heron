@@ -1,0 +1,154 @@
+gives Selection ⊎, Pointing, Switching, check_version, engine_folder, accounts_folder, home_of,
+    usage_history, versions_folder, version_folder, current, previous, executable, installed,
+    following, binary, selected
+
+use std/data/bytes (lossy_text)
+use std/system/file (Access, Kind, close_file, file_facts, open_at, rename, write_at)
+use std/text/text (characters)
+use api/engine
+use distribution/platform (Platform)
+use distribution/spec (entry_of)
+use text/spacing (trimmed)
+use trouble (reason)
+
+ports Pointing  = read_bytes, file_facts
+ports Switching = Pointing, open_at, write_at, close_file, rename, remove
+
+Selection = Latest ⊎ Pinned
+
+longest_version = 64
+
+check_version : Text → Text ✗ Text
+  version  ↦ version   when is_usable version
+  version  ✗ "unusable version \"" ⧺ version ⧺ "\""
+
+is_usable : Text → Bool
+  version ↦ characters version ▷ (
+      []        ↦ False;
+      first ∷ _ ↦
+          first ≠ '.' ∧ #(bytes version) ≤ longest_version ∧ every_usable (characters version))
+
+every_usable : List Char → Bool
+  []        ↦ True
+  c ∷ rest  ↦ c ∈ 'a'‥'z' ∪ 'A'‥'Z' ∪ '0'‥'9' ∪ ".-_+" ∧ every_usable rest
+
+engine_folder : Text × EngineId → Text
+  root, engine ↦ root ⧺ "/" ⧺ engine_name engine
+
+accounts_folder : Text × EngineId → Text
+  root, engine ↦ engine_folder root engine ⧺ "/accounts"
+
+home_of : Text × EngineId → Text
+  root, engine ↦ engine_folder root engine ⧺ "/home"
+
+usage_history : Text → Text
+  root ↦ root ⧺ "/usage-history.sqlite3"
+
+versions_folder : Text × EngineId → Text
+  root, engine ↦ engine_folder root engine ⧺ "/versions"
+
+version_folder : Text × EngineId × Text → Text
+  root, engine, version ↦ versions_folder root engine ⧺ "/" ⧺ version
+
+current : Text × EngineId → Task (Maybe Text) ✗ Text needs read_bytes
+  root, engine ⇒ ⇒ pointed (engine_folder root engine ⧺ "/current")
+
+previous : Text × EngineId → Task (Maybe Text) ✗ Text needs read_bytes
+  root, engine ⇒ ⇒ pointed (engine_folder root engine ⧺ "/previous")
+
+Look = Held Text ⊎ Nothing ⊎ Unread Text
+
+pointed : Text → Task (Maybe Text) ✗ Text needs read_bytes
+  path ⇒
+    look ← path
+        @ read_bytes
+        ▷ (
+            content    ↦ Held (trimmed (lossy_text content));
+            ✗ NoFile _ ↦ Nothing;
+            ✗ why      ↦ Unread (reason why))
+    ! version_in path look
+
+version_in : Text × Look → Maybe Text ✗ Text
+  _, Nothing        ↦ None
+  path, Unread why  ✗ "read the engine version pointer " ⧺ path ⧺ ": " ⧺ why
+  path, Held words  ↦ check_version words ▷ (
+      version ↦ Some version;
+      ✗ why   ✗ "the engine version pointer " ⧺ path ⧺ " names an unusable version: " ⧺ why)
+
+executable : Text × EngineId × Platform × Text → Task (Maybe Text) needs file_facts
+  root, engine, platform, version ⇒
+    path     = version_folder root engine version ⧺ "/" ⧺ entry_of engine platform
+    is_there ← path @ file_facts ▷ (facts ↦ facts.kind = Plain; ✗ _ ↦ False)
+    ! is_there ▷ (True ↦ Some path; False ↦ None)
+
+binary : Text × EngineId × Platform → Task (Maybe Text) ✗ Text needs Pointing
+  root, engine, platform ⇒
+    version ← current root engine
+    ⇒ version ▷ (Some known ↦ executable root engine platform known; None ↦ answer None)
+
+installed : Text × EngineId × Platform → Task (Maybe Text) ✗ Text needs Pointing
+  root, engine, platform ⇒
+    version ← current root engine
+    path    ← binary root engine platform
+    ! path ▷ (Some _ ↦ version; None ↦ None)
+
+following : Text × EngineId × Platform → Task (Maybe Text) ✗ Text needs Pointing
+  root, engine, platform ⇒
+    version ← installed root engine platform
+    ⇒ version ▷ (Some known ↦ unpinned (pin_of root engine known) known; None ↦ answer None)
+
+pin_of : Text × EngineId × Text → Text
+  root, engine, version ↦ version_folder root engine version ⧺ "/.pinned"
+
+unpinned : Text × Text → Task (Maybe Text) ✗ Text needs file_facts
+  pin, version ⇒
+    is_pinned ← pin
+        @ file_facts
+        ▷ (
+            _          ↦ True;
+            ✗ NoFile _ ↦ False;
+            ✗ why      ✗ "read the engine version pointer " ⧺ pin ⧺ ": " ⧺ reason why)
+    ! is_pinned ▷ (True ↦ None; False ↦ Some version)
+
+selected : Text × EngineId × Text × Selection → Task 𝟙 ✗ Text needs Switching
+  root, engine, version, selection ⇒
+    pin = pin_of root engine version
+    ← selection ▷ (Pinned ↦ pointing pin version; Latest ↦ unpinning pin)
+    ⇒ switched root engine version
+
+unpinning : Text → Task 𝟙 ✗ Text needs remove
+  pin ⇒ ⇒ pin
+      @ remove
+      ▷ (✗ NoFile _ ↦ (); ✗ why ✗ "remove the version pin " ⧺ pin ⧺ ": " ⧺ reason why)
+
+switched : Text × EngineId × Text → Task 𝟙 ✗ Text needs Switching
+  root, engine, version ⇒
+    old ← current root engine
+    ⇒ old = Some version ▷ (
+        True  ↦ answer ();
+        False ↦ replaced (engine_folder root engine) old version)
+
+replaced : Text × Maybe Text × Text → Task 𝟙 ✗ Text needs Switching
+  folder, old, version ⇒
+    ← old ▷ (Some held ↦ pointing (folder ⧺ "/previous") held; None ↦ answer ())
+    ⇒ pointing (folder ⧺ "/current") version
+
+pointing : Text × Text → Task 𝟙 ✗ Text needs open_at, write_at, close_file, rename
+  path, version ⇒
+    waiting = path ⧺ ".tmp"
+    ← line_written waiting version ▷ (✗ why ✗ "write " ⧺ waiting ⧺ ": " ⧺ reason why)
+    ⇒ (waiting, path) @ rename ▷ (✗ why ✗ "replace " ⧺ path ⧺ ": " ⧺ reason why)
+
+line_written : Text × Text → Task 𝟙 ✗ FileError needs open_at, write_at, close_file
+  path, version ⇒
+    file ← (path, Fresh) @ open_at
+    ← (file, 0, bytes (version ⧺ "\n")) @ write_at
+    ⇒ file @ close_file
+
+test is_usable from "crates/forge-engines/src/install.rs"
+  "0.0.0-beta-19271"  ↦ True
+  "2.1.220+build_1"   ↦ True
+  ""                  ↦ False
+  ".."                ↦ False
+  "../0.152.0"        ↦ False
+  "1.0 0"             ↦ False

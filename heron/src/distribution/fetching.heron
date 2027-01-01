@@ -1,0 +1,97 @@
+gives Fetching, Streamed ⊎, opened, each_part, fetched, fetched_json
+
+use std/data/bytes (joined, lossy_text)
+use std/format/json (Json)
+use std/number/integer (whole)
+use std/protocol/http (
+    AnswerStream, Client, HttpWrong, answer_head, ask_stream, close_answer, defaults, header,
+    next_piece)
+use std/protocol/url (resolved, url_from, url_text)
+use json as json
+
+ports Fetching = Client
+
+Streamed = Streamed {answer : AnswerStream, size : Maybe ℤ}
+
+patience = 60000
+
+most_redirects = 10
+
+largest_document = 256 * 1024 * 1024
+
+opened : Text × List (Text × Text) × ℕ → Task Streamed ✗ Text needs Fetching
+  url, headers, most ⇒
+    ⇒ followed url (("user-agent", "artisan-forge") ∷ headers) most most_redirects
+        ▷ (✗ why ✗ "fetch " ⧺ url ⧺ ": " ⧺ why)
+
+followed : Text × List (Text × Text) × ℕ × ℕ → Task Streamed ✗ Text needs Fetching
+  url, headers, most, left ⇒
+    answering        ← ask_stream (defaults {timeout = patience, most}) "GET" url headers (bytes "")
+        ▷ (✗ HttpWrong _ why ✗ why)
+    (status, fields) = answer_head answering
+    ⇒ status ▷ (
+        status ↦ answer (Streamed {answer = answering, size = size_in fields})
+            when status ∈ 200‥299;
+        status ↦ redirected answering url (header fields "location") headers most left
+            when status ∈ 301‥303 ∨ status ∈ 307‥308;
+        status ↦ turned_down answering (refusal status url))
+
+size_in : List (Text × Text) → Maybe ℤ
+  fields ↦ header fields "content-length" ▷ (
+      Some words ↦ whole words ▷ (size ↦ Some size; ✗ _ ↦ None);
+      None       ↦ None)
+
+refusal : ℤ × Text → Text
+  status, url  ↦ "HTTP status client error (" ⧺ decimal status ⧺ ") for url (" ⧺ url ⧺ ")"
+      when status ∈ 400‥499
+  status, url  ↦ "HTTP status server error (" ⧺ decimal status ⧺ ") for url (" ⧺ url ⧺ ")"
+
+turned_down : ∀ A. AnswerStream × Text → Task A ✗ Text needs Fetching
+  answering, why ⇒
+    ← close_answer answering
+    ✗ why
+
+redirected : AnswerStream × Text × Maybe Text × List (Text × Text) × ℕ × ℕ → Task Streamed ✗ Text
+    needs Fetching
+  answering, url, Some place, headers, most, left   when left > 0 ⇒
+    ← close_answer answering
+    next = beside url place
+    ⇒ followed next headers most (left - 1)
+  answering, url, _, _, _, _ ⇒ ⇒ turned_down answering ("too many redirects for url (" ⧺ url ⧺ ")")
+
+beside : Text × Text → Text ✗ Text
+  url, place ↦ (url_from url, url_from place) ▷ (
+      (base, to) ↦ url_text (resolved base to);
+      ✗ _        ✗ "the redirect of " ⧺ url ⧺ " is not a web address")
+
+each_part : ∀ S. Streamed × S × (S × Array Byte → Task S ✗ Text) → Task S ✗ Text needs Fetching
+  streamed, held, taken ⇒
+    (answering, part) ← next_piece streamed.answer patience ▷ (✗ HttpWrong _ why ✗ why)
+    ⇒ part ▷ (
+        Some content ↦ went_on (streamed {answer = answering}) held content taken;
+        None         ↦ closed answering held)
+
+went_on : ∀ S. Streamed × S × Array Byte × (S × Array Byte → Task S ✗ Text) → Task S ✗ Text
+    needs Fetching
+  streamed, held, content, taken ⇒
+    held ← taken held content
+    ⇒ each_part streamed held taken
+
+closed : ∀ S. AnswerStream × S → Task S needs Fetching
+  answering, held ⇒
+    ← close_answer answering
+    ! held
+
+kept_part : List (Array Byte) × Array Byte → Task (List (Array Byte)) ✗ Text
+  parts, content ⇒ ! content ∷ parts
+
+fetched : Text × List (Text × Text) → Task Text ✗ Text needs Fetching
+  url, headers ⇒
+    streamed ← opened url headers largest_document
+    parts    ← each_part streamed [] kept_part ▷ (✗ why ✗ "read " ⧺ url ⧺ ": " ⧺ why)
+    ! lossy_text (joined (reverse parts))
+
+fetched_json : Text × List (Text × Text) → Task Json ✗ Text needs Fetching
+  url, headers ⇒
+    words ← fetched url headers
+    ! json.read words ▷ (✗ _ ✗ "parse " ⧺ url ⧺ ": it is not JSON")

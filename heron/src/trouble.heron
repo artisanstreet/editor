@@ -1,4 +1,6 @@
-gives reason, net_reason
+gives reason, net_reason, pack_reason
+
+use std/compress/output
 
 use std/text/text (split_once, trim)
 
@@ -7,6 +9,9 @@ reason : FileError → Text
 
 net_reason : NetError → Text
   why ↦ without_code (net_explained why)
+
+pack_reason : BadPack → Text
+  why ↦ without_code (explain_pack why)
 
 without_code : Text → Text
   words ↦ split_once words "]: " ▷ (Some (_, rest) ↦ trim rest; None ↦ trim words)
