@@ -1,6 +1,6 @@
 gives Servers, Launch ⊎, Wish ⊎, Happening ⊎, Act ⊎, no_servers, happened, due_time
 
-use std/data/list (any, find_first, flat_map, smallest)
+use std/data/list (any, every, find_first, flat_map, range, smallest, sum)
 use std/data/map as maps
 use std/format/json (Json)
 use codex/router as r
@@ -369,3 +369,79 @@ swept_one : Servers × ℤ × Server × ℤ → Servers
           True  ↦
               closed all number (Unresponsive (r.silent_words ⧺ "; " ⧺ errors_words server.errors));
           False ↦ routed all number server (router, acts)))
+
+Scene = Scene {all : Servers, acts : List Act, now : ℤ, runs : ℤ}
+
+acted : Scene × Happening → Scene
+  scene, happening ↦
+      happened scene.all happening scene.now ▷ (all, acts ↦ scene {all, acts = scene.acts ⧺ acts})
+
+scene : List (0‥9) → Scene
+  moves ↦ fold moves (Scene {all = no_servers, acts = [], now = 0, runs = 0}) moved
+
+moved : Scene × 0‥9 → Scene
+  before, move ↦ move ▷ (
+      0 ↦ asked_for before "a" None;
+      1 ↦ asked_for before "b" None;
+      2 ↦ asked_for before "a" (Some "t");
+      3 ↦ fold (starting before) before (one, number ↦ acted one (Began number));
+      4 ↦ fold (begun_in before) before (one, number ↦ acted one (Heard number greeted_line));
+      5 ↦ fold (begun_in before) before (one, number ↦ acted one (Silenced number "gone"));
+      6 ↦ fold (starting before) before (one, number ↦ acted one (NotBegun number "no"));
+      7 ↦ acted before (Parted before.runs);
+      8 ↦ acted (before {now = before.now + patience}) Passed;
+      _ ↦ acted before (Parted 1))
+
+greeted_line = json.written (Obj [("id", Whole greeting_id), ("result", Obj [])])
+
+numbers : Scene → List ℤ
+  one ↦ maps.keys one.all.servers
+
+starting : Scene → List ℤ
+  one ↦ keep (numbers one) (number ↦ is_starting one number)
+
+begun_in : Scene → List ℤ
+  one ↦ keep (numbers one) (number ↦ ¬ is_starting one number)
+
+is_starting : Scene × ℤ → Bool
+  one, number ↦ maps.find one.all.servers number ▷ (
+      Some server ↦ server.stage ▷ (Starting _ ↦ True; _ ↦ False);
+      None        ↦ False)
+
+asked_for : Scene × Text × Maybe Text → Scene
+  before, key, session ↦ acted (before {runs}) (Wanted runs (Wish {
+      launch = Launch {
+          binary = "b",
+          args = [],
+          home = "/h",
+          config_home = "/h/.codex",
+          environment = [],
+          members = None},
+      key,
+      session,
+      window = None}))
+      where runs = before.runs + 1
+
+answers_to : Scene × ℤ → ℤ
+  one, run ↦ sum (map one.acts (act ↦ act ▷ (
+      Seat of     ↦ of = run ▷ (True ↦ 1; False ↦ 0);
+      Refuse of _ ↦ of = run ▷ (True ↦ 1; False ↦ 0);
+      _           ↦ 0)))
+
+ended_all : Scene → Scene
+  before ↦ fold (range 1 before.runs) before (one, run ↦ acted one (Parted run)) ▷ waited
+
+waited : Scene → Scene
+  before ↦ fold [1, 2, 3] before (one, _ ↦ acted (one {now = one.now + patience}) Passed)
+
+law waited
+  ∀ moves : List (0‥6).
+      waited (scene moves) ▷ (one ↦ every (range 1 one.runs) (run ↦ answers_to one run = 1))
+
+law scene
+  ∀ moves : List (0‥9). scene moves ▷ (one ↦
+      every (maps.values one.all.seats) (number ↦ maps.has one.all.servers number)
+          ∧ one.runs = #(keep moves (move ↦ move < 3)))
+
+law ended_all
+  ∀ moves : List (0‥9). ended_all (scene moves) ▷ (one ↦ numbers one = [] ∧ #one.all.joins = 0)

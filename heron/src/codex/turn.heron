@@ -11,6 +11,7 @@ use codex/frame (Unreadable)
 use codex/settings
 use engine/input (Prompt)
 use event
+use json as json
 use reply (Given)
 use rpc (Refusal, Response, refusal_told)
 
@@ -439,3 +440,101 @@ ended : Turn × End → Turn
 after_colon : Text → Text
   ""   ↦ ""
   why  ↦ ": " ⧺ why
+
+Played = Played {turn : Turn, acts : List Act, ends : ℤ, late : ℤ}
+
+playing : Played × (ℤ × List Act × Turn) → Played
+  played, (_, acts, turn) ↦ Played {
+      turn,
+      acts = played.acts ⧺ acts,
+      ends = played.ends + count acts (one ↦ one ▷ (End _ ↦ True; _ ↦ False)),
+      late = played.late + (played.ends > 0 ▷ (True ↦ #acts; False ↦ 0))}
+
+stepped : Played × Happening × ℤ → Played
+  played, happening, now ↦
+      happened played.turn happening now ▷ (turn, acts ↦
+      playing played (now, acts, turn) ▷ (after ↦
+          any acts (one ↦ one ▷ (Gather ↦ True; _ ↦ False)) ▷ (
+              True  ↦
+                  happened after.turn Gathered now ▷ (turn, acts ↦ playing after (now, acts, turn));
+              False ↦ after)))
+
+story : Bool × List (0‥11) → Played
+  is_resumed, moves ↦ opened (order_with is_resumed) ▷ (turn, acts ↦
+      fold moves (playing (Played {turn, acts = [], ends = 0, late = 0}) (0, acts, turn))
+          (played, move ↦ fold (move_in played move) played (played, one ↦ stepped played one 0)))
+
+order_with : Bool → Order
+  is_resumed ↦ Order {
+      settings = Settings {
+          folder = "/work",
+          model = Some "m",
+          effort = None,
+          speed = None,
+          context_window = None,
+          agent_limit = None,
+          servers = []},
+      session = is_resumed ▷ (True ↦ Some "t"; False ↦ None),
+      first = prompt_named "first"}
+
+prompt_named : Text → Prompt
+  id ↦ Prompt {id, words = "go", images = []}
+
+move_in : Played × 0‥11 → List Happening
+  played, move ↦ move ▷ (
+      0  ↦ [told_back played (Obj [("thread", Obj [("id", Str "t")])])];
+      1  ↦ [Weighed {prompt = prompt_named "first", size = 0, is_first = True}, Gathered];
+      2  ↦ [told_back played (Obj [("turn", Obj [("id", Str "u")])])];
+      3  ↦ [Weighed {prompt = prompt_named "more", size = 0, is_first = False}, Gathered];
+      4  ↦ [turn_line "turn/started" []];
+      5  ↦ [turn_line "turn/completed" [("status", Str "completed")]];
+      6  ↦ [CancelAsked];
+      7  ↦ [Ended (Left "gone")];
+      8  ↦ [Unreached "no image"];
+      9  ↦ [refused_back played];
+      10 ↦ [Rejoined];
+      _  ↦ [Weighed {prompt = prompt_named "big", size = most_images, is_first = False}, Gathered])
+
+asked_last : Played → ℤ
+  played ↦ fold played.acts 1 (id, one ↦ one ▷ (
+      Send frame            ↦ id_of frame id;
+      SendPrompts frame _ _ ↦ id_of frame id;
+      _                     ↦ id))
+
+id_of : Json × ℤ → ℤ
+  frame, before ↦ json.at frame "id" ▷ (Whole id ↦ id; _ ↦ before)
+
+told_back : Played × Json → Happening
+  played, result ↦ line_of [("id", Whole (asked_last played)), ("result", result)]
+
+refused_back : Played → Happening
+  played ↦ line_of [
+      ("id", Whole (asked_last played)),
+      ("error", Obj [("code", Whole 1), ("message", Str "no")])]
+
+turn_line : Text × List (Text × Json) → Happening
+  method, more ↦ line_of [
+      ("method", Str method),
+      (
+          "params",
+          Obj [("threadId", Str "t"), ("turn", Obj ([("id", Str "u"), ("items", Arr [])] ⧺ more))])]
+
+line_of : List (Text × Json) → Happening
+  fields ↦ Heard (json.written (Obj fields))
+
+accepted : Played × Text → ℤ
+  played, id ↦ count played.acts (one ↦ one ▷ (Say (InputAccepted key) ↦ key = id; _ ↦ False))
+
+law story
+  ∀ is_resumed : Bool, moves : List (0‥11).
+      story is_resumed moves ▷ (played ↦ played.ends ≤ 1 ∧ played.late = 0)
+  ∀ is_resumed : Bool.
+      story is_resumed [0, 1, 2, 5] ▷ (played ↦ played.ends = 1 ∧ accepted played "first" = 1)
+  ∀ is_resumed : Bool. story is_resumed [0, 1, 2, 4, 3, 2, 5] ▷ (played ↦
+      played.ends = 1 ∧ accepted played "more" = 1)
+
+law happened
+  ∀ is_resumed : Bool, moves : List (0‥11).
+      stepped (stepped (story is_resumed moves) CancelAsked 0) Passed interrupt_grace ▷ (played ↦
+          played.ends = 1
+              ∧ (happened played.turn CancelAsked 0 ▷ (_, acts ↦ acts ▷ ([] ↦ True; _ ↦ False))))
