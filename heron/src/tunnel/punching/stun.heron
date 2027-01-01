@@ -1,0 +1,83 @@
+gives asking, mapped_in
+
+use std/data/bytes (big_bytes, big_number)
+use std/encoding/hex (from_hex)
+use std/protocol/ip (Place, address_of_bytes, place_text)
+
+cookie = 0x2112A442
+
+cookie_bytes : Array Byte = [0x21, 0x12, 0xa4, 0x42]
+
+header_size = 20
+
+plain_kind = 0x0001
+
+mixed_kind = 0x0020
+
+success = 0x0101
+
+asking : Array Byte → Array Byte
+  once ↦ [0, 1, 0, 0] ⧺ cookie_bytes ⧺ once
+
+mapped_in : Array Byte × Array Byte → Maybe Place
+  content, _     ↦ None   when #content < header_size
+  content, once  ↦ None
+      when big_number (part content 0 2) ≠ success
+          ∨ part content 4 4 ≠ cookie_bytes
+          ∨ part content 8 12 ≠ once
+          ∨ header_size + big_number (part content 2 2) > #content
+  content, once  ↦
+      sought content once header_size (header_size + big_number (part content 2 2)) (None, None) ▷ (
+          (Some mixed, _) ↦ Some mixed;
+          (None, plain)   ↦ plain)
+
+sought : Array Byte × Array Byte × ℤ × ℤ × (Maybe Place × Maybe Place) → Maybe Place × Maybe Place
+  trust finishes
+  content, once, at, end, found  ↦ at + 4 > end ▷ (
+      True  ↦ found;
+      False ↦ big_number (part content (at + 2) 2) ▷ (size ↦ at + 4 + size > end ▷ (
+          True  ↦ found;
+          False ↦ sought content once (at + 4 + (size + 3) / 4 * 4) end
+              (noted found (big_number (part content at 2)) (part content (at + 4) size) once))))
+
+noted : (Maybe Place × Maybe Place) × ℤ × Array Byte × Array Byte → Maybe Place × Maybe Place
+  (mixed, plain), kind, value, once ↦ kind = mixed_kind ▷ (
+      True  ↦ (place_in value (cookie_bytes ⧺ once), plain);
+      False ↦ kind = plain_kind ▷ (True ↦ (mixed, place_in value []); False ↦ (mixed, plain)))
+
+place_in : Array Byte × Array Byte → Maybe Place
+  value, mask ↦ is_sized value ▷ (
+      True  ↦ address_of_bytes (unmixed (part value 4 (#value - 4)) mask) ▷ (
+          address ↦ Some (Place address (big_number (unmixed (part value 2 2) mask) mod 65536));
+          ✗ _     ↦ None);
+      False ↦ None)
+
+is_sized : Array Byte → Bool
+  value ↦ #value = 8 ∧ item_at value 1 = 1 ∨ #value = 20 ∧ item_at value 1 = 2
+
+unmixed : Array Byte × Array Byte → Array Byte
+  content, mask  ↦ content   when #mask < #content
+  content, mask  ↦ big_bytes (big_number content ⊕ big_number (part mask 0 (#content))) (#content)
+
+answered : Text × Text → Maybe Text
+  content, once ↦ (from_hex content, from_hex once) ▷ (
+      (content, once) ↦ mapped_in content once ▷ (
+          Some place ↦ Some (place_text place);
+          None       ↦ None);
+      ✗ _             ↦ None)
+
+test answered from "RFC 5769, 2.2 and 2.3"
+  (
+      "0101003c2112a442b7e7a701bc34d686fa87dfae8022000b7465737420766563746f7220002000080001a147e112a643000800142b91f599fd9e90c38c7489f92af9ba53f06be7d780280004c07d4c96",
+      "b7e7a701bc34d686fa87dfae")                   ↦ Some "192.0.2.1:32853"
+  (
+      "010100482112a442b7e7a701bc34d686fa87dfae8022000b7465737420766563746f7220002000140002a1470113a9faa5d3f179bc25f4b5bed2b9d900080014a382954e4be67bf11784c97c8292c275bfe3ed4180280004c8fb0b4c",
+      "b7e7a701bc34d686fa87dfae")                   ↦
+      Some "[2001:db8:1234:5678:11:2233:4455:6677]:32853"
+  (
+      "0101003c2112a442b7e7a701bc34d686fa87dfae8022000b7465737420766563746f7220002000080001a147e112a643000800142b91f599fd9e90c38c7489f92af9ba53f06be7d780280004c07d4c96",
+      "b6e7a701bc34d686fa87dfae")                   ↦ None
+  (
+      "0101003c2112a442b7e7a701bc34d686fa87dfae8022000b7465737420766563746f7220",
+      "b7e7a701bc34d686fa87dfae")                   ↦ None
+  ("0101003c2112a442", "b7e7a701bc34d686fa87dfae")  ↦ None

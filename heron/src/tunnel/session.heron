@@ -27,6 +27,7 @@ use tunnel/frames (
 use tunnel/messages (Ask, ask_in, error_bytes, fine_bytes, wants_packing)
 use tunnel/noise as noises
 use tunnel/noise (Noise, Route)
+use tunnel/punching/asking (punch_reply)
 use tunnel/wire (Signal, Wire, content_sent, ping_sent, understood, words_sent)
 
 ports Attending = Delivering, Calling, Admitting, steady_time, secret_entropy, warned
@@ -522,7 +523,9 @@ requested : Session × ℤ × Channel × Ask → Task Session needs Serving
 
 reply_sent : Peer × Ask × Line × Mailbox Word × Mark → Task 𝟙 needs Delivering
   peer, ask, line, words, mark ⇒
-    content ← reply_bytes peer ask line
+    content ← ask.method = "PUNCH" ▷ (
+        True  ↦ punch_reply peer.app.punches ask;
+        False ↦ reply_bytes peer ask line)
     ⇒ post words (Replied mark content)
 
 delivered : Session × ℤ × Channel × Array Byte → Task Session needs carried

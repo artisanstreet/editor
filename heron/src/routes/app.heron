@@ -17,6 +17,7 @@ use runs/hub (Hub)
 use store/live/blobs (Blob)
 use store/live/building (RecallIndex)
 use store/live/devices (Known)
+use tunnel/punching/offer (Asked)
 
 Errand = ChangeVersion {engine : EngineId, target : Target}
        ⊎ ReadUsage EngineId
@@ -43,7 +44,8 @@ App = App {
     lending : Lending,
     guessing : Guessing,
     settled : Settled,
-    picker : Picker}
+    picker : Picker,
+    punches : Mailbox Asked}
 
 errand_given : App × Errand → Task 𝟙
   app, errand ⇒ ⇒ post app.errands errand

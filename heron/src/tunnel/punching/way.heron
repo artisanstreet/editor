@@ -1,0 +1,256 @@
+gives Pathing, way_served
+
+use std/data/map as maps
+use std/data/map (Map)
+use std/number/integer (larger, smaller)
+use std/protocol/options (StreamEnd)
+use std/quic/connection as quics
+use std/quic/connection (Event, Outgoing, Quic)
+use std/quic/header as header
+use std/quic/settings (Control)
+use std/system/clock (steady_time)
+use std/system/udp (Parcel, Socket, receive_from, send_to)
+use std/tls/config (Config)
+use trouble (warned)
+use tunnel/answering (Peer)
+use tunnel/session as session
+use tunnel/session (Attending, carried, parted, session_served)
+use tunnel/wire (piped_wire)
+use std/data/list (count)
+
+ports Pathing = Attending, send_to, receive_from
+
+Word = Arrived Parcel ⊎ Saying ℤ (Array Byte) (Mailbox 𝟙) ⊎ Finished ℤ
+
+Talk = Open (Mailbox session.Word) ⊎ HeardOut (Mailbox session.Word) ⊎ Shut
+
+Way = Way {
+    socket : Socket,
+    peer : Peer,
+    box : Mailbox Word,
+    quic : Quic,
+    talks : Map ℤ Talk,
+    waits : List (ℤ × Mailbox 𝟙),
+    ping_at : ℤ,
+    due : Maybe ℤ}
+
+accept_window = 15000000
+
+ping_every = 10000000
+
+most_talks = 64
+
+most_unsent = 1048576
+
+id_size = 8
+
+moment : 𝟙 → Task ℤ needs steady_time
+  () ⇒
+    at ← () @ steady_time
+    ! at / 1000
+
+settings : Config → quics.Settings
+  tls ↦ quics.Settings {
+      tls,
+      limits = quics.usual_limits {data = 8388608, stream_near = 1310720, stream_far = 1310720},
+      control = Cubic,
+      datagram = 1200,
+      first_guess = 333000,
+      reset_key = None,
+      early = False}
+
+way_served : Socket × Config × Peer → Task 𝟙 needs Pathing
+  socket, tls, peer ⇒
+    box    ← mailbox ()
+    reader ← start (read_on socket box)
+    at     ← moment ()
+    first  ← awaited (settings tls) box (at + accept_window)
+    ← first ▷ (
+        Some quic ↦ lived (Way {
+            socket,
+            peer,
+            box,
+            quic,
+            talks = maps.empty,
+            waits = [],
+            ping_at = at + ping_every,
+            due = Some 0});
+        None      ↦ answer ())
+    ⇒ stop reader
+
+read_on : Socket × Mailbox Word → Task 𝟙 needs receive_from
+  trust finishes
+  socket, box  ⇒
+    got ← socket @ receive_from ▷ (parcel ↦ Some parcel; ✗ _ ↦ None)
+    ← got ▷ (Some parcel ↦ post box (Arrived parcel); None ↦ answer ())
+    ⇒ read_on socket box
+
+awaited : quics.Settings × Mailbox Word × ℤ → Task (Maybe Quic) needs steady_time
+  trust finishes
+  settings, box, until  ⇒
+    at    ← moment ()
+    words ← letters_within box (larger 0 ((until - at) / 1000))
+    at    ← moment ()
+    ⇒ met settings words at ▷ (
+        Some quic ↦ answer (Some quic);
+        None      ↦ at ≥ until ▷ (True ↦ answer None; False ↦ awaited settings box until))
+
+met : quics.Settings × List Word × ℤ → Maybe Quic
+  _, [], _                             ↦ None
+  settings, Arrived parcel ∷ rest, at  ↦ accepted settings parcel at ▷ (
+      Some quic ↦ Some (fold rest quic (quic, word ↦ hearing quic word at));
+      None      ↦ met settings rest at)
+  settings, _ ∷ rest, at               ↦ met settings rest at
+
+accepted : quics.Settings × Parcel × ℤ → Maybe Quic
+  settings, parcel, at ↦ header.packet_at parcel.content 0 id_size ▷ (
+      ✗ header.NotQuic ↦ None;
+      packet           ↦ packet.kind = header.Initial ▷ (
+          False ↦ None;
+          True  ↦ quics.accept settings packet None parcel.from at ▷ (
+              quic             ↦ Some (quics.hear quic parcel.from parcel.content at);
+              ✗ quics.NotNow _ ↦ None)))
+
+hearing : Quic × Word × ℤ → Quic
+  quic, Arrived parcel, at  ↦ quics.hear quic parcel.from parcel.content at
+  quic, _, _                ↦ quic
+
+lived : Way → Task 𝟙 needs Pathing
+  trust finishes
+  way   when quics.is_done way.quic ⇒ ! ()
+  way  ⇒
+    at    ← moment ()
+    words ← letters_within way.box (rest_ms way at)
+    at    ← moment ()
+    way   = timed (fold words way (way, word ↦ worded way word at)) at
+    way   ← flushed way at
+    ⇒ lived way
+
+rest_ms : Way × ℤ → ℤ
+  way, at ↦ larger 0
+      ((smaller way.ping_at (way.due ▷ (Some due ↦ due; None ↦ way.ping_at)) - at + 999) / 1000)
+
+worded : Way × Word × ℤ → Way
+  way, word, at ↦ word ▷ (
+      Arrived _              ↦ way {quic = hearing way.quic word at};
+      Saying id content told ↦
+          way {quic = sent way.quic id content MoreComing, waits = way.waits ⧺ [(id, told)]};
+      Finished id            ↦
+          way {quic = unheard (sent way.quic id [] FinalPiece) id, talks = finished way.talks id})
+
+finished : Map ℤ Talk × ℤ → Map ℤ Talk
+  talks, id ↦ maps.find talks id ▷ (
+      Some (HeardOut _) ↦ maps.drop talks id;
+      _                 ↦ maps.put talks id Shut)
+
+heard_out : Map ℤ Talk × ℤ → Map ℤ Talk
+  talks, id ↦ maps.find talks id ▷ (
+      Some (Open words) ↦ maps.put talks id (HeardOut words);
+      Some Shut         ↦ maps.drop talks id;
+      _                 ↦ talks)
+
+sent : Quic × ℤ × Array Byte × StreamEnd → Quic
+  quic, id, content, ends ↦ quics.send quic id content ends ▷ (quic ↦ quic; ✗ quics.NotNow _ ↦ quic)
+
+unheard : Quic × ℤ → Quic
+  quic, id ↦ quics.stop quic id 0 ▷ (quic ↦ quic; ✗ quics.NotNow _ ↦ quic)
+
+timed : Way × ℤ → Way
+  way, at ↦ at ≥ way.ping_at ▷ (
+      True  ↦ way {quic = quics.pass_time (quics.ping way.quic) at, ping_at = at + ping_every};
+      False ↦ way {quic = quics.pass_time way.quic at})
+
+flushed : Way × ℤ → Task Way needs Pathing
+  trust finishes
+  way, at  ⇒
+    (quic, events, out, due) = quics.outcome way.quic at
+    ← each_out way.socket out
+    way                      ← each_event (way {quic, due}) events
+    ⇒ events ▷ ([] ↦ relieved way; _ ↦ flushed way at)
+
+each_out : Socket × List Outgoing → Task 𝟙 needs send_to
+  _, []               ⇒ ! ()
+  socket, one ∷ rest  ⇒
+    ← (socket, one.to, one.content) @ send_to ▷ (✗ _ ↦ ())
+    ⇒ each_out socket rest
+
+relieved : Way → Task Way
+  way ⇒
+    (full, free) = parted_by way.waits (id, _ ↦ quics.unsent way.quic id ≥ most_unsent)
+    ← each_told free
+    ! way {waits = full}
+
+parted_by : List (ℤ × Mailbox 𝟙) × (ℤ × Mailbox 𝟙 → Bool)
+    → List (ℤ × Mailbox 𝟙) × List (ℤ × Mailbox 𝟙)
+  waits, is_full ↦ (keep waits is_full, keep waits (id, told ↦ ¬ is_full id told))
+
+each_told : List (ℤ × Mailbox 𝟙) → Task 𝟙
+  []                ⇒ ! ()
+  (_, told) ∷ rest  ⇒
+    ← post told ()
+    ⇒ each_told rest
+
+each_event : Way × List Event → Task Way needs Pathing
+  way, []            ⇒ ! way
+  way, event ∷ rest  ⇒
+    way ← evented way event
+    ⇒ each_event way rest
+
+evented : Way × Event → Task Way needs Pathing
+  way, quics.Got id content ends ⇒
+    way ← met_talk (way {quic = quics.consumed way.quic id (#content)}) id
+    ← told_talk way id (session.Came content)
+    ⇒ ends ▷ (True ↦ ended way id; False ↦ answer way)
+  way, quics.WasReset id _   ⇒ ⇒ ended way id
+  way, quics.WantsStop id _  ⇒ ⇒ hung_up way id
+  way, _                     ⇒ ! way
+
+ended : Way × ℤ → Task Way
+  way, id ⇒
+    way ← hung_up way id
+    ! way {talks = heard_out way.talks id}
+
+hung_up : Way × ℤ → Task Way
+  way, id ⇒
+    ← told_talk way id session.HungUp
+    ! way
+
+told_talk : Way × ℤ × session.Word → Task 𝟙
+  way, id, word ⇒ ⇒ maps.find way.talks id ▷ (
+      Some (Open words)     ↦ post words word;
+      Some (HeardOut words) ↦ post words word;
+      _                     ↦ answer ())
+
+met_talk : Way × ℤ → Task Way needs Pathing
+  way, id   when maps.find way.talks id ≠ None ∨ id mod 4 ≠ 0 ⇒ ! way
+  way, id   when open_talks way ≥ most_talks ⇒
+    ← "refused a punched channel over the limit" @ warned
+    ! way {quic = unheard (sent way.quic id [] FinalPiece) id, talks = maps.put way.talks id Shut}
+  way, id ⇒
+    words ← mailbox ()
+    _     ← start (talked way.peer way.box id words)
+    ! way {talks = maps.put way.talks id (Open words)}
+
+open_talks : Way → ℤ
+  way ↦ count (maps.values way.talks) (talk ↦ talk ▷ (Shut ↦ False; _ ↦ True))
+
+talked : Peer × Mailbox Word × ℤ × Mailbox session.Word → Task 𝟙 needs Pathing
+  peer, box, id, words ⇒
+    endings ← mailbox ()
+    inner   ← start (kept_talking peer box id words endings)
+    why     ← wait inner ▷ (_ ↦ None; ✗ Fault why ↦ Some why)
+    ← why ▷ (Some why ↦ "a punched channel failed: " ⧺ why @ warned; None ↦ answer ())
+    ⇒ post box (Finished id)
+
+kept_talking : Peer × Mailbox Word × ℤ × Mailbox session.Word × Mailbox session.Ending → Task 𝟙
+    needs Pathing
+  peer, box, id, words, endings ⇒
+    ⇒ (session_served peer session.FromPunched piped_wire words endings given carried =
+        (out ↦ said_on box id out) given parted = (() ↦ answer ()))
+
+said_on : Mailbox Word × ℤ × Array Byte → Task Bool
+  box, id, content ⇒
+    told ← mailbox ()
+    ← post box (Saying id content told)
+    _    ← letters told
+    ! True

@@ -1,0 +1,93 @@
+gives Keeping, punches_kept
+
+use std/protocol/ip (Place, any_v4)
+use std/system/clock (wall_time)
+use std/system/entropy
+use std/system/udp (Socket, close_socket, open_udp)
+use std/tls/config (Config)
+use serving/identity (Minting, fingerprint, identity_minted, open_settings)
+use trouble (warned)
+use tunnel/answering (Peer)
+use tunnel/punching/offer (Asked, Told)
+use tunnel/punching/reflecting (Reflecting, punched, reflected)
+use tunnel/punching/way (Pathing, way_served)
+
+ports Keeping = Reflecting, Pathing, Minting, open_udp, close_socket, wall_time
+
+protocol = "artisan-frames/1"
+
+server_name = "forge"
+
+most_punches = 4
+
+punches_kept : Peer → Task 𝟘 needs Keeping
+  peer ⇒
+    left ← mailbox ()
+    ⇒ keeping peer left 0
+
+keeping : Peer × Mailbox 𝟙 × ℤ → Task 𝟘 needs Keeping
+  peer, left, count ⇒
+    asks  ← letters peer.app.punches
+    gone  ← letters_within left 0
+    count ← each_asked peer left (count - #gone) asks
+    ⇒ keeping peer left count
+
+each_asked : Peer × Mailbox 𝟙 × ℤ × List Asked → Task ℤ needs Keeping
+  _, _, count, []                ⇒ ! count
+  peer, left, count, one ∷ rest  ⇒
+    added ← begun peer left count one
+    ⇒ each_asked peer left (count + added) rest
+
+begun : Peer × Mailbox 𝟙 × ℤ × Asked → Task ℤ needs Keeping
+  _, _, count, asked   when count ≥ most_punches ⇒
+    ← post asked.told (Failed (decimal most_punches ⧺ " punches are already in progress"))
+    ! 0
+  peer, left, _, asked ⇒
+    _ ← start (attended peer left asked)
+    ! 1
+
+attended : Peer × Mailbox 𝟙 × Asked → Task 𝟙 needs Keeping
+  peer, left, asked ⇒
+    inner ← start (tried peer asked)
+    why   ← wait inner ▷ (_ ↦ None; ✗ Fault why ↦ Some why)
+    ← why ▷ (Some why ↦ failed asked ("punch a path: " ⧺ why); None ↦ answer ())
+    ⇒ post left ()
+
+failed : Asked × Text → Task 𝟙 needs warned
+  asked, why ⇒
+    ← "couldn't punch a path: " ⧺ why @ warned
+    ⇒ post asked.told (Failed why)
+
+tried : Peer × Asked → Task 𝟙 needs Keeping
+  peer, asked ⇒
+    socket ← Place any_v4 0 @ open_udp ▷ (socket ↦ Some socket; ✗ _ ↦ None)
+    ⇒ socket ▷ (
+        None        ↦ failed asked "learn Forge's public UDP address: bind a UDP socket";
+        Some socket ↦ opened peer asked socket)
+
+Way = Ready Place Text Config ⊎ Blocked Text
+
+opened : Peer × Asked × Socket → Task 𝟙 needs Keeping
+  peer, asked, socket ⇒
+    way ← readied socket asked.targets ▷ (
+        (place, mark, tls) ↦ Ready place mark tls;
+        ✗ why              ↦ Blocked why)
+    ← way ▷ (
+        Blocked why          ↦ failed asked why;
+        Ready place mark tls ↦ used peer asked socket tls (Opened place mark))
+    ⇒ socket @ close_socket
+
+used : Peer × Asked × Socket × Config × Told → Task 𝟙 needs Keeping
+  peer, asked, socket, tls, told ⇒
+    ← post asked.told told
+    ⇒ way_served socket tls peer
+
+readied : Socket × List Place → Task (Place × Text × Config) ✗ Text needs Keeping
+  socket, targets ⇒
+    place    ← reflected socket ▷ (✗ why ✗ "learn Forge's public UDP address: " ⧺ why)
+    identity ← identity_minted server_name ▷ (✗ _ ✗ "make a certificate for the punched path")
+    now      ← () @ wall_time
+    seed     ← 64 @ secret_entropy
+    tls      = open_settings identity [protocol] (now / 1000000000) seed ▷ (✗ why ✗ why)
+    ← punched socket targets
+    ! (place, fingerprint identity.certificate, tls)
