@@ -1,0 +1,213 @@
+gives Launch ⊎, new_launch, Behaviour ⊎, behaviours, with_behaviour, with_gateway, is_gateway,
+    gateway_args, gateway_variables, claude_config, codex_config, artisan_server, browser_server,
+    computer_server
+
+use std/data/list (any)
+use std/format/json (Json, json_pretty)
+use std/format/toml as toml
+use std/text/text (characters, from_characters, upper)
+use api/engine
+use api/mcp_server
+use json as json
+
+Launch = Launch {
+    session_title : Maybe Text,
+    subagent_limit : Maybe ℤ,
+    args : List Text,
+    variables : List (Text × Text),
+    gateways : List (Text × Text),
+    servers : List McpServer,
+    readable : List Text}
+
+Behaviour = ClaudeCodeMode ⊎ CodexCodeMode ⊎ CodexBackgroundCompaction ⊎ OpenCodeCodeMode
+
+artisan_server = "artisan"
+
+browser_server = "artisan_browser"
+
+computer_server = "computer"
+
+tool_timeout = "MCP_TOOL_TIMEOUT"
+
+longest_call = 11 * 60 * 1000
+
+new_launch = Launch {
+    session_title = None,
+    subagent_limit = None,
+    args = [],
+    variables = [],
+    gateways = [],
+    servers = [],
+    readable = []}
+
+is_gateway : Text → Bool
+  name ↦ any [artisan_server, browser_server, computer_server] (known ↦ known = name)
+
+behaviours : EngineId → List Behaviour
+  Claude       ↦ [ClaudeCodeMode]
+  Codex        ↦ [CodexCodeMode, CodexBackgroundCompaction]
+  OpenCode     ↦ [OpenCodeCodeMode]
+  Antigravity  ↦ []
+
+truth : Bool → Text
+  True   ↦ "true"
+  False  ↦ "false"
+
+with_behaviour : Launch × Behaviour × Bool × List (Text × Text) → Launch
+  launch, behaviour, is_on, folders ↦ behaviour ▷ (
+      ClaudeCodeMode            ↦
+          with_variable launch "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE" (is_on ▷ (
+              True  ↦ "1";
+              False ↦ "0"));
+      CodexCodeMode             ↦ with_option launch ("features.code_mode=" ⧺ truth is_on);
+      CodexBackgroundCompaction ↦ with_option launch ("features.async_compaction=" ⧺ truth is_on);
+      OpenCodeCodeMode          ↦ launch.servers ▷ (
+          []      ↦ launch;
+          servers ↦ with_variable launch "OPENCODE_CONFIG_CONTENT"
+              (json.written (opencode_config servers is_on folders))))
+
+with_variable : Launch × Text × Text → Launch
+  launch, name, value ↦ launch {variables = launch.variables ⧺ [(name, value)]}
+
+with_option : Launch × Text → Launch
+  launch, option ↦ launch {args = launch.args ⧺ ["-c", option]}
+
+with_gateway : EngineId × Launch × Text × Text × List (Text × Text) → Launch
+  engine, launch, name, url, inherited ↦ patient {
+      servers = launch.servers ⧺ [(new_server name) {url = Some url}],
+      gateways = engine = Claude ∨ engine = Codex ▷ (
+          True  ↦ launch.gateways ⧺ [(name, url)];
+          False ↦ launch.gateways)}
+      where is_told = any (launch.variables ⧺ inherited) (known, _ ↦ known = tool_timeout),
+            patient = engine = Claude ∧ ¬ is_told ▷ (
+                True  ↦ with_variable launch tool_timeout (decimal longest_call);
+                False ↦ launch)
+
+gateway_variable : Text → Text
+  name ↦ "ARTISAN_GATEWAY_"
+      ⧺ upper (from_characters (map (characters name) (c ↦ c ∈ 'a'‥'z' ∪ 'A'‥'Z' ∪ '0'‥'9' ▷ (
+          True  ↦ c;
+          False ↦ '_'))))
+
+gateway_variables : List (Text × Text) → List (Text × Text)
+  gateways ↦ map gateways (name, url ↦ (gateway_variable name, url))
+
+gateway_args : List (Text × Text) × List Text → List Text
+  gateways, args ↦ with_config args
+      (json.written
+          (claude_config_of
+              (map gateways (name, _ ↦
+                  (new_server name) {url = Some ("${" ⧺ gateway_variable name ⧺ "}")}))))
+
+with_config : List Text × Text → List Text
+  [], config                            ↦ ["--mcp-config", config]
+  ["--mcp-config"], config              ↦ ["--mcp-config", config]
+  "--mcp-config" ∷ path ∷ rest, config  ↦ "--mcp-config" ∷ path ∷ config ∷ rest
+  arg ∷ rest, config                    ↦ arg ∷ with_config rest config
+
+claude_config : List McpServer → Text
+  servers ↦ json_pretty (claude_config_of servers)
+
+claude_config_of : List McpServer → Json
+  servers ↦ Obj [("mcpServers", Obj (map servers (server ↦ (server.name, claude_server server))))]
+
+texts : List (Text × Text) → Json
+  rows ↦ Obj (map rows (name, value ↦ (name, Str value)))
+
+headers_of : McpServer → List (Text × Json)
+  server ↦ server.headers ▷ ([] ↦ []; rows ↦ [("headers", texts rows)])
+
+claude_server : McpServer → Json
+  server ↦ server.url ▷ (
+      None     ↦ Obj [
+          ("type", Str "stdio"),
+          ("command", Str server.command),
+          ("args", Arr (map server.args (arg ↦ Str arg))),
+          ("env", texts server.variables)];
+      Some url ↦ Obj
+          ([("type", Str (server.is_sse ▷ (True ↦ "sse"; False ↦ "http"))), ("url", Str url)]
+              ⧺ headers_of server))
+
+opencode_config : List McpServer × Bool × List (Text × Text) → Json
+  servers, is_on, folders ↦ Obj [(
+      "mcp",
+      Obj [(
+          "servers",
+          Obj (map servers (server ↦ (server.name, opencode_server server is_on folders))))])]
+
+opencode_server : McpServer × Bool × List (Text × Text) → Json
+  server, is_on, folders ↦ server.url ▷ (
+      None     ↦ Obj [
+          ("type", Str "local"),
+          ("command", Arr (map (server.command ∷ server.args) (arg ↦ Str arg))),
+          ("environment", texts (overlaid folders server.variables)),
+          ("codemode", Flag is_on)];
+      Some url ↦ Obj
+          ([("type", Str "remote"), ("url", Str url), ("codemode", Flag is_on)]
+              ⧺ headers_of server))
+
+overlaid : List (Text × Text) × List (Text × Text) → List (Text × Text)
+  rows, own ↦ keep rows (name, _ ↦ ¬ any own (known, _ ↦ known = name)) ⧺ own
+
+codex_config : Maybe Text × List McpServer → Text ✗ Text
+  known, servers ↦ encoded (codex_settings (codex_rows known) servers)
+
+encoded : toml.Toml → Text ✗ Text
+  settings ↦ toml.toml_text settings ▷ (✗ _ ✗ "encode the Codex configuration")
+
+codex_rows : Maybe Text → List (Text × toml.Toml) ✗ Text
+  None        ↦ []
+  Some words  ↦ toml.read_toml words ▷ (
+      toml.Obj rows ↦ rows;
+      _             ↦ [];
+      ✗ _           ✗ "read the Codex configuration: it isn't valid TOML")
+
+codex_settings : List (Text × toml.Toml) × List McpServer → toml.Toml ✗ Text
+  rows, servers ↦ toml.Obj
+      (with_toml
+          (with_toml (with_default rows "suppress_unstable_features_warning" (toml.Flag True))
+              "features" (features_in rows))
+          "mcp_servers" (toml.Obj (codex_servers servers [])))
+
+with_toml : List (Text × toml.Toml) × Text × toml.Toml → List (Text × toml.Toml)
+  rows, name, value ↦ any rows (known, _ ↦ known = name) ▷ (
+      True  ↦ map rows (known, held ↦ (known, known = name ▷ (True ↦ value; False ↦ held)));
+      False ↦ rows ⧺ [(name, value)])
+
+with_default : List (Text × toml.Toml) × Text × toml.Toml → List (Text × toml.Toml)
+  rows, name, value ↦ any rows (known, _ ↦ known = name) ▷ (
+      True  ↦ rows;
+      False ↦ rows ⧺ [(name, value)])
+
+features_in : List (Text × toml.Toml) → toml.Toml
+  rows ↦ toml.Obj (with_toml held "memories" (toml.Flag False))
+      where held = toml.member (toml.Obj rows) "features" ▷ (Some (toml.Obj known) ↦ known; _ ↦ [])
+
+codex_servers : List McpServer × List Text → List (Text × toml.Toml) ✗ Text
+  [], _                 ↦ []
+  server ∷ rest, names  ↦ server.name = "" ∨ any names (known ↦ known = server.name) ▷ (
+      True  ✗ "MCP server names must be nonempty and unique: \"" ⧺ server.name ⧺ "\"";
+      False ↦ (server.name, codex_server server) ∷ codex_servers rest (server.name ∷ names))
+
+toml_texts : List (Text × Text) → toml.Toml
+  rows ↦ toml.Obj (map rows (name, value ↦ (name, toml.Str value)))
+
+codex_server : McpServer → toml.Toml
+  server ↦ server.url ▷ (
+      Some url ↦ toml.Obj
+          ([("url", toml.Str url)]
+              ⧺ (server.headers ▷ ([] ↦ []; rows ↦ [("http_headers", toml_texts rows)])));
+      None     ↦ toml.Obj [
+          ("command", toml.Str server.command),
+          ("args", toml.Arr (map server.args (arg ↦ toml.Str arg))),
+          ("env", toml_texts server.variables)])
+
+test codex_config from "crates/forge-engines/tests/customise/launch.rs"
+  (None, [])                                ↦
+      "suppress_unstable_features_warning = true\n\n[features]\nmemories = false\n\n[mcp_servers]\n"
+  (
+      Some
+          "suppress_unstable_features_warning = false\n[features]\nimage_generation = true\nmemories = true\n",
+      [(new_server "docs.web") {command = "tool", variables = [("TOKEN", "private")]}])  ↦
+      "suppress_unstable_features_warning = false\n\n[features]\nimage_generation = true\nmemories = false\n\n[mcp_servers.\"docs.web\"]\ncommand = \"tool\"\nargs = []\n\n[mcp_servers.\"docs.web\".env]\nTOKEN = \"private\"\n"
+  (None, [new_server "a", new_server "a"])  ✗ "MCP server names must be nonempty and unique: \"a\""
