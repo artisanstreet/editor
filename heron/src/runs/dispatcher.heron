@@ -11,6 +11,7 @@ use runs/agents/watch as watch
 use runs/desk as desks
 use runs/door (Door, Word)
 use runs/gate (entered, left)
+use runs/generation/peers (foreign_threads, is_accepting)
 use runs/hub (Chore, Hub, admission, chore_given, fresh_id, rung)
 use runs/maintenance (work_started)
 use runs/parking (Wake, wake)
@@ -123,13 +124,15 @@ claimed_next : Hub → Task Next needs Dispatching
     held     ← desks.asked hub.desk desks.Holding
     at       ← () @ now
     deferred ← desks.asked hub.desk (desks.Deferring at)
-    excluded = (held ▷ (desks.Held ids ↦ ids; _ ↦ []))
+    foreign  ← foreign_threads hub.generation
+    accepts  ← is_accepting hub.generation
+    excluded = foreign ⧺ (held ▷ (desks.Held ids ↦ ids; _ ↦ []))
         ⧺ (deferred ▷ (desks.Deferred waiting _ ↦ waiting; _ ↦ []))
     waiting  ←
         looked_up hub.store "read the threads waiting for a run" (excluded, at) candidates ▷ (
             found ↦ Known found;
             ✗ why ↦ Unknown why)
-    ⇒ (closing, waiting) ▷ (
+    ⇒ (closing ∨ ¬ accepts, waiting) ▷ (
         (True, _)                    ↦ answer NothingWaits;
         (_, Unknown why)             ↦ answer (Trouble why.words);
         (_, Known [])                ↦ answer NothingWaits;

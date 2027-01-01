@@ -26,6 +26,7 @@ State = State {
     side : Side Halts,
     cleanups : Cleanups,
     cards : Map Text Card,
+    followers : List (Mailbox 𝟙),
     is_closing : Bool}
 
 Card = Card {thread : Text, has_run : Bool, box : Mailbox Decision}
@@ -45,6 +46,7 @@ Ask = Claiming {thread : Text, run : Text, door : Door}
     ⊎ Deferring ℤ
     ⊎ Holding
     ⊎ Holds Text
+    ⊎ FollowingHolds (Mailbox 𝟙)
     ⊎ Viewing Text
     ⊎ Counting
     ⊎ Showing {thread : Text, target : LiveTarget, text : Text, is_appended : Bool}
@@ -130,6 +132,7 @@ kept_desk : Desk → Task 𝟘
       side = sides.no_side (),
       cleanups = no_cleanups,
       cards = maps.empty,
+      followers = [],
       is_closing = False})
 
 keeping : Desk × State → Task 𝟘
@@ -141,11 +144,23 @@ keeping : Desk × State → Task 𝟘
 each_heard : Desk × State × List Letter → Task State
   _, state, []                ⇒ ! state
   desk, state, letter ∷ rest  ⇒
+    before              = state
     (state, told, acts) = heard state letter.ask
     ← each_act desk acts
+    ← have_moved before state ▷ (True ↦ each_rung state.followers; False ↦ answer ())
     told                ← told ▷ (Shown _ changes ↦ at_revision desk changes; told ↦ answer told)
     ← letter.reply ▷ (Some box ↦ post box told; None ↦ answer ())
     ⇒ each_heard desk state rest
+
+have_moved : State × State → Bool
+  before, after ↦
+      after.followers ≠ [] ∧ turns.held_threads before.turns ≠ turns.held_threads after.turns
+
+each_rung : List (Mailbox 𝟙) → Task 𝟙
+  []            ⇒ ! ()
+  bell ∷ later  ⇒
+    ← post bell ()
+    ⇒ each_rung later
 
 at_revision : Desk × List Change → Task Told
   desk, changes ⇒
@@ -221,6 +236,7 @@ heard : State × Ask → State × Told × List Act
               due = turns.next_due state.turns now});
       Holding                           ↦ says state (Held (turns.held_threads state.turns));
       Holds thread                      ↦ says state (Yes (turns.holds state.turns thread));
+      FollowingHolds bell               ↦ plain (state {followers = bell ∷ state.followers});
       Viewing thread                    ↦ says state (Seen (turns.live_run state.turns thread ▷ (
           Some run ↦ Some (view_of run);
           None     ↦ None)));

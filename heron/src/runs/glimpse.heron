@@ -1,0 +1,65 @@
+gives live_here, live_everywhere
+
+use std/data/list (sorted_by)
+use api/change (Change)
+use api/failure (Failure)
+use runs/calls (open_calls)
+use runs/desk as desks
+use runs/generation/member (Member)
+use runs/generation/peers (Generation, Requesting, other_members, overlap_of, requested)
+use runs/generation/overlap (is_overlapping)
+use runs/generation/registry (Registering)
+use runs/generation/wire (Control, changes_in)
+use runs/hub (Hub)
+use runs/previews (Scope, shows, target_key)
+
+live_here : Hub × Scope → Task (ℤ × List Change)
+  hub, scope ⇒
+    told              ← desks.asked hub.desk (desks.Snapshot scope)
+    calls             ← open_calls hub
+    (revision, shown) = told ▷ (desks.Shown revision changes ↦ (revision, changes); _ ↦ (0, []))
+    ! (revision, in_order (shown ⧺ calls))
+
+key_of : Change → Text
+  change ↦ change ▷ (
+      EditorCall id _          ↦ "0" ⧺ id;
+      Live thread target _ _ _ ↦ "1" ⧺ thread ⧺ target_key target;
+      Suggestion thread _      ↦ "1" ⧺ thread;
+      _                        ↦ "2")
+
+in_order : List Change → List Change
+  changes ↦ sorted_by changes (a, b ↦ order (key_of a) (key_of b) ≤ 0)
+
+live_everywhere : Hub × Scope → Task (ℤ × List Change) ✗ Failure needs Registering, Requesting
+  hub, scope ⇒
+    (revision, changes) ← live_here hub scope
+    overlap             ← overlap_of hub.generation
+    others              ← (hub.generation, overlap) ▷ (
+        (Some own, Some overlap) ↦ overlapping own (is_overlapping overlap);
+        _                        ↦ nobody ())
+    theirs              ← each_asked others scope
+    ! (revision, in_order (changes ⧺ theirs))
+
+nobody : 𝟙 → Task (List Member) ✗ Failure
+  () ⇒ ! []
+
+overlapping : Generation × Bool → Task (List Member) ✗ Failure needs Registering
+  _, False   ⇒ ! []
+  own, True  ⇒ ⇒ other_members own
+
+each_asked : List Member × Scope → Task (List Change) needs Requesting
+  [], _                 ⇒ ! []
+  member ∷ rest, scope  ⇒
+    theirs ← asked member ▷ (✗ _ ↦ [])
+    later  ← each_asked rest scope
+    ! keep theirs (change ↦ is_wanted change scope) ⧺ later
+
+asked : Member → Task (List Change) ✗ Failure needs Requesting
+  member ⇒
+    value   ← requested member Snapshot
+    changes = changes_in value
+    ! changes
+
+is_wanted : Change × Scope → Bool
+  Live thread target _ _ _, scope  ↦ shows scope thread target
+  _, _                             ↦ True

@@ -1,5 +1,5 @@
-gives Previews, Preview ⊎, no_previews, Scope ⊎, shows, shown, previewed, forgotten, has_room,
-    is_showing, entries_in, Spoken ⊎
+gives target_key, Previews, Preview ⊎, no_previews, Scope ⊎, shows, shown, previewed, forgotten,
+    has_room, is_showing, entries_in, Spoken ⊎
 
 use std/data/list (count)
 use std/data/map as maps
@@ -36,7 +36,7 @@ shows : Scope × Text × LiveTarget → Bool
   Conversation id, thread, goal  ↦ id = thread ∧ ¬ is_terminal goal
   NoThreads, _, _                ↦ False
 
-key_of : LiveTarget → Text
+target_key : LiveTarget → Text
   LiveText id   ↦ "0" ⧺ id
   Reasoning id  ↦ "1" ⧺ id
   Shell id      ↦ "2" ⧺ id
@@ -44,7 +44,7 @@ key_of : LiveTarget → Text
   RunStatus id  ↦ "4" ⧺ id
 
 shown : Previews × LiveTarget → Maybe Preview
-  previews, goal ↦ maps.find previews.shown (key_of goal) ▷ (
+  previews, goal ↦ maps.find previews.shown (target_key goal) ▷ (
       Some (_, preview) ↦ Some preview;
       None              ↦ None)
 
@@ -63,7 +63,7 @@ size_of : Text → ℤ
 forgotten : Previews × LiveTarget → Previews
   previews, goal ↦ shown previews goal ▷ (
       Some preview ↦ Previews {
-          shown = maps.drop previews.shown (key_of goal),
+          shown = maps.drop previews.shown (target_key goal),
           foreground = released previews goal (size_of preview.text)};
       None         ↦ previews)
 
@@ -92,7 +92,7 @@ held : Previews × LiveTarget × Preview × Text × Bool × Bool → Previews ×
 stored : Previews × LiveTarget × ℤ × (Preview × Spoken) → Previews × Spoken
   previews, goal, before, (preview, spoken) ↦ (
       Previews {
-          shown = maps.put previews.shown (key_of goal) (goal, preview),
+          shown = maps.put previews.shown (target_key goal) (goal, preview),
           foreground = released previews goal before
               + (is_terminal goal ▷ (True ↦ 0; False ↦ size_of preview.text))},
       spoken)

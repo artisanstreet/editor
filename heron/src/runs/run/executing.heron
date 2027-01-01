@@ -21,6 +21,7 @@ use runs/disk as disks
 use runs/disk (Finding, Measuring, Shortage)
 use runs/door (Door, Word)
 use runs/harness (Boarding, Crew, Job, Sat, ridden, sat)
+use runs/generation/peers (foreign_threads)
 use runs/hub (Hub, fresh_id)
 use runs/images (Arrival, delivered)
 use runs/preparing (pass_released)
@@ -374,6 +375,11 @@ disk_short : Ride × Shortage → Task Ride needs Executing
       False ↦ cleanup_asked ride shortage)
 
 cleanup_asked : Ride × Shortage → Task Ride needs Executing
+  ride, shortage ⇒
+    foreign ← foreign_threads ride.hub.generation
+    ⇒ foreign ▷ ([] ↦ cleanup_wanted ride shortage; _ ↦ answer ride)
+
+cleanup_wanted : Ride × Shortage → Task Ride needs Executing
   ride, shortage ⇒
     desk    = ride.hub.desk
     message ← fresh_id ()

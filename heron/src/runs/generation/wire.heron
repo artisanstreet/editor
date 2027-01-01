@@ -1,7 +1,9 @@
-gives Control ⊎, protocol, control_name, control_json, reply_json, reply_in
+gives changes_in, changes_json, Control ⊎, Reply ⊎, control_from, protocol, control_name,
+    control_json, reply_json, reply_in
 
 use std/data/list (find_first)
 use std/format/json (Json)
+use api/change (Change, change_styles)
 use api/failure (ErrorCode, Failure, bad_request, error_code_name, internal)
 use api/message (SendMessage, Steer, ThreadChange, message_styles)
 
@@ -88,3 +90,10 @@ test same_control from "crates/forge-runs/src/runtime/mod.rs"
       (Acceptance (Some "Hi") True None None)                ↦ True
   Update "t" (ThreadChange (Some "New") None None (Some 4))  ↦ True
   EditorReply "c" (Obj [("ok", Null)])                       ↦ True
+
+changes_json : List Change → Json
+  changes ↦ Arr (map changes (change ↦ encoded change shape change_styles))
+
+changes_in : Json → List Change ✗ Failure
+  value ↦ decoded value shape change_styles
+      ▷ (✗ Unfit _ why ✗ internal ("read a generation's live text: " ⧺ why))
