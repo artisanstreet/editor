@@ -5,20 +5,49 @@ use std/format/json (Json)
 use std/system/environment (environment, variable)
 use std/system/process (Stream, command)
 use engine/probe (Probing, ran)
+use std/text/text (lower, split)
 use text/spacing (trimmed)
+use trouble (warned)
 
-ports Introducing = Probing, environment, read
+ports Introducing = Probing, environment, read, warned
 
 Account = Account {user : Text, host : Text, distribution : Maybe Text}
 
-this_account : Maybe Text → Task Account needs Introducing
-  distribution ⇒
-    known ← () @ environment
-    host  ← host_name known
+this_account : Bool → Task Account needs Introducing
+  is_wsl ⇒
+    known        ← () @ environment
+    host         ← host_name known
+    distribution ← is_wsl ▷ (True ↦ distribution_of known; False ↦ answer None)
     ! Account {
         user = first_named known ["USER", "LOGNAME", "USERNAME"] "Artisan",
         host = host ▷ ("" ↦ "This host"; name ↦ name),
         distribution}
+
+distribution_of : List (Text × Text) → Task (Maybe Text) needs Introducing
+  known ⇒ ⇒ named known "WSL_DISTRO_NAME" ▷ (
+      name ∷ _ ↦ answer (Some name);
+      []       ↦ asked_distribution known)
+
+asked_distribution : List (Text × Text) → Task (Maybe Text) needs Introducing
+  known ⇒
+    root  ← output_from known ["/usr/bin/wslpath", "-w", "/"]
+    found = distribution_in root
+    ← found ▷ (
+        Some _ ↦ answer ();
+        None   ↦ "the Editor can't show this Forge's files in Explorer without its WSL distribution"
+            @ warned)
+    ! found
+
+distribution_in : Text → Maybe Text
+  root ↦ split root "\\" ▷ (
+      ["", "", server, name]     ↦ shared_name server name;
+      ["", "", server, name, ""] ↦ shared_name server name;
+      _                          ↦ None)
+
+shared_name : Text × Text → Maybe Text
+  server, name ↦ (lower server = "wsl.localhost" ∨ lower server = "wsl$") ∧ name ≠ "" ▷ (
+      True  ↦ Some name;
+      False ↦ None)
 
 first_named : List (Text × Text) × List Text × Text → Text
   known, names, fallback ↦ flat_map names (name ↦ named known name) ▷ (
@@ -39,9 +68,12 @@ host_name : List (Text × Text) → Task Text needs Introducing
         (name, _)  ↦ answer name)
 
 asked_host : List (Text × Text) → Task Text needs Introducing
-  known ⇒
+  known ⇒ ⇒ output_from known ["/bin/hostname"]
+
+output_from : List (Text × Text) × List Text → Task Text needs Introducing
+  known, words ⇒
     done ← ran
-            ((command ["/bin/hostname"]) {
+            ((command words) {
                 environment = Some known,
                 input = Nowhere,
                 output = Piped,
@@ -55,3 +87,8 @@ account_json : Account → Json
       ("user", Str account.user),
       ("host", Str account.host),
       ("wsl_distro", account.distribution ▷ (Some name ↦ Str name; None ↦ Null))]
+
+test distribution_in from "crates/forge-runs/tests/wsl/unit.rs"
+  "\\\\wsl.localhost\\Ubuntu\\"  ↦ Some "Ubuntu"
+  "\\\\WSL$\\Debian"             ↦ Some "Debian"
+  "C:\\"                         ↦ None

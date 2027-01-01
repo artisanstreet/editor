@@ -1,0 +1,95 @@
+gives Destination ⊎, Level ⊎, Log, Logging, log_opened, logged, log_closed
+
+use std/system/file (LockMode, OpenFile, append_to, file_facts, rename, set_mode)
+use std/system/path (folder_of)
+use std/time/date (iso, moment_from)
+use files/lock (Locking, tried_lock, unlocked)
+use files/private (made_private)
+use trouble (reason)
+
+ports Logging = Locking, file_facts, append_to, rename, remove, report, now, set_mode
+
+Destination = Terminal ⊎ File Text
+
+Level = Info ⊎ Warning ⊎ Trouble
+
+Line = Line Text ⊎ LastLine
+
+Log = Log {lines : Mailbox Line, run : Running 𝟙}
+
+most_bytes = 16 * 1024 * 1024
+
+archives = 4
+
+log_opened : Destination → Task Log ✗ Text needs Logging
+  destination ⇒
+    ← destination ▷ (File path ↦ folder_made (folder_of path); Terminal ↦ answer ())
+    lines ← mailbox ()
+    size  ← destination ▷ (File path ↦ size_at path; Terminal ↦ answer 0)
+    run   ← start (writing lines destination size)
+    ! Log lines run
+
+folder_made : Text → Task 𝟙 ✗ Text needs Logging
+  folder ⇒ ⇒ made_private folder ▷ (✗ why ✗ "create the log folder " ⧺ folder ⧺ ": " ⧺ reason why)
+
+size_at : Text → Task ℤ needs file_facts
+  path ⇒ ⇒ path @ file_facts ▷ (facts ↦ facts.size; ✗ _ ↦ 0)
+
+level_name : Level → Text
+  Info     ↦ " INFO"
+  Warning  ↦ " WARN"
+  Trouble  ↦ "ERROR"
+
+logged : Log × Level × Text → Task 𝟙 needs now
+  log, level, words ⇒
+    at ← () @ now
+    ⇒ post log.lines
+        (Line (iso (moment_from at) ⧺ " " ⧺ level_name level ⧺ " forge: " ⧺ words ⧺ "\n"))
+
+log_closed : Log → Task 𝟙
+  log ⇒
+    ← post log.lines LastLine
+    ⇒ wait log.run ▷ (✗ Fault _ ↦ ())
+
+writing : Mailbox Line × Destination × ℤ → Task 𝟙 needs Logging
+  trust finishes
+  lines, destination, size  ⇒
+    found ← letters lines
+    size  ← each_written destination found size
+    ⇒ ends found ▷ (True ↦ answer (); False ↦ writing lines destination size)
+
+ends : List Line → Bool
+  []            ↦ False
+  LastLine ∷ _  ↦ True
+  _ ∷ rest      ↦ ends rest
+
+each_written : Destination × List Line × ℤ → Task ℤ needs Logging
+  _, [], size                        ⇒ ! size
+  _, LastLine ∷ _, size              ⇒ ! size
+  Terminal, Line words ∷ rest, size  ⇒
+    ← words @ report
+    ⇒ each_written Terminal rest size
+  File path, Line words ∷ rest, size ⇒
+    size ← size ≥ most_bytes ▷ (True ↦ turned_over path; False ↦ answer size)
+    ← (path, bytes words) @ append_to ▷ (✗ _ ⇒ words @ report)
+    ⇒ each_written (File path) rest (size + #(bytes words))
+
+turned_over : Text → Task ℤ needs Logging
+  path ⇒
+    lock ← tried_lock (path ⧺ ".lock") ExclusiveLock ▷ (✗ _ ↦ None)
+    ⇒ lock ▷ (Some held ↦ turned_under path held; None ↦ size_at path)
+
+turned_under : Text × OpenFile → Task ℤ needs Logging
+  path, held ⇒
+    size ← size_at path
+    ← size ≥ most_bytes ▷ (True ↦ shifted path archives; False ↦ answer ())
+    ← unlocked held
+    ⇒ size_at path
+
+shifted : Text × ℤ → Task 𝟙 needs Logging
+  shrinks _, number ↦ number
+  path, 1       ⇒ ⇒ (path, path ⧺ ".1") @ rename ▷ (✗ _ ↦ ())
+  path, number  ⇒
+    newer = path ⧺ "." ⧺ decimal (number - 1)
+    ← (newer, path ⧺ "." ⧺ decimal number) @ rename ▷ (✗ _ ↦ ())
+    ⇒ shifted path (number - 1)

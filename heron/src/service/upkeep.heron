@@ -1,0 +1,138 @@
+gives Tidying, tidied_at_start, threads_retired, tidied_hourly, sources_hourly
+
+use std/data/set as sets
+use std/system/file (folder_entries)
+use sqlite (DbError, SQLite)
+use api/failure (Failure, internal)
+use api/thread (Thread)
+use files/tree (Clearing)
+use opencode/errands (swept_servers)
+use runs/desk as desks
+use runs/gateway (Query)
+use runs/generation/peers (is_accepting)
+use runs/hub (Hub)
+use runs/images (images_swept)
+use runs/retention (Retaining, folders_dropped, threads_expired)
+use runs/store (looked_up, saved)
+use store/content (collected)
+use store/live/blobs (Collecting, blobs_collected)
+use store/live/copies (copies_collected)
+use store/live/kept_images (Listing, images_listed)
+use store/live/snapshots (snapshots_collected)
+use store/live/store (Reading, Store, Writing)
+use store/lookups (thread_ids)
+use store/tx (Halt, Tx)
+use trees (Removing)
+use trouble (warned)
+
+ports Tidying = Retaining, Collecting, Listing, Removing, Clearing, Reading, Writing, sleep
+
+hour = 60 * 60 * 1000
+
+noted : Maybe Text → Task 𝟙 needs warned
+  None      ⇒ ! ()
+  Some why  ⇒ ⇒ why @ warned
+
+tidied_at_start : Hub → Task 𝟙 needs Tidying
+  hub ⇒
+    _     ← sources_dropped hub.store
+    ← blobs_dropped hub.store
+    ← images_dropped hub
+    ended ← swept_servers hub.fleet.root [] ▷ (_ ↦ None; ✗ why ↦ Some why)
+    ⇒ noted ended
+
+one_batch : Tx × 𝟙 → Task (Tx × ℤ) ✗ DbError ⊎ Halt needs SQLite
+  tx, _ ⇒ ⇒ collected tx
+
+sources_dropped : Store → Task ℤ needs Tidying
+  store ⇒
+    found ← saved store "collect unreferenced text sources" () one_batch ▷ (
+        count ↦ Counted count;
+        ✗ why ↦ Uncounted why.words)
+    ← found ▷ (Uncounted why ↦ why @ warned; Counted _ ↦ answer ())
+    ! found ▷ (Counted count ↦ count; Uncounted _ ↦ 0)
+
+Count = Counted ℤ ⊎ Uncounted Text
+
+blobs_dropped : Store → Task 𝟙 needs Tidying
+  store ⇒
+    ended ← blobs_collected store ▷ (
+        _     ↦ None;
+        ✗ why ↦ Some ("collect unreferenced blobs: " ⧺ why.words))
+    ⇒ noted ended
+
+every_thread : Tx × 𝟙 → Task (Tx × List Text) ✗ DbError ⊎ Halt needs SQLite
+  tx, _ ⇒ ⇒ thread_ids tx
+
+images_dropped : Hub → Task 𝟙 needs Tidying
+  hub ⇒
+    ended ← unused_images hub ▷ (_ ↦ None; ✗ why ↦ Some why.words)
+    ⇒ noted ended
+
+unused_images : Hub → Task ℤ ✗ Failure needs Tidying
+  hub ⇒
+    threads ← looked_up hub.store "read which threads have image copies" () every_thread
+    ⇒ images_swept hub.cache threads
+
+sources_hourly : Hub → Task 𝟘 needs Tidying
+  hub ⇒
+    ← hour @ sleep
+    is_ours ← is_accepting hub.generation
+    ← is_ours ▷ (True ↦ every_source_dropped hub.store; False ↦ answer ())
+    ⇒ sources_hourly hub
+
+every_source_dropped : Store → Task 𝟙 needs Tidying
+  trust finishes
+  store  ⇒
+    count ← sources_dropped store
+    ⇒ count = 0 ▷ (True ↦ answer (); False ↦ every_source_dropped store)
+
+Retired = Gone (List Thread) ⊎ Kept Text
+
+threads_retired : Hub → Task Bool needs Tidying
+  hub ⇒
+    held    ← desks.asked hub.desk desks.Holding
+    live    = held ▷ (desks.Held threads ↦ sets.set_from threads; _ ↦ sets.empty)
+    retired ← threads_expired hub.store live ▷ (
+        threads ↦ Gone threads;
+        ✗ why   ↦ Kept ("remove inactive threads: " ⧺ why.words))
+    ⇒ retired ▷ (Gone threads ↦ each_forgotten hub threads; Kept why ↦ not_retired why)
+
+not_retired : Text → Task Bool needs warned
+  why ⇒
+    ← why @ warned
+    ! False
+
+each_forgotten : Hub × List Thread → Task Bool needs Tidying
+  hub, threads ⇒
+    ← each_dropped hub threads
+    ! threads ≠ []
+
+each_dropped : Hub × List Thread → Task 𝟙 needs Tidying
+  _, []                 ⇒ ! ()
+  hub, thread ∷ others  ⇒
+    _ ← Revoking thread.id @ hub.gateway
+    _ ← desks.asked hub.desk (desks.DroppingSide thread.id)
+    ← folders_dropped hub.cache hub.data thread
+    ⇒ each_dropped hub others
+
+tidied_hourly : Hub → Task 𝟘 needs Tidying
+  hub ⇒
+    is_collected ← threads_retired hub
+    _            ← sources_dropped hub.store
+    at           ← () @ now
+    listed       ← images_listed hub.store.database at ▷ (
+        _     ↦ None;
+        ✗ why ↦ Some ("list the images the kept databases use: " ⧺ why))
+    ← noted listed
+    ← is_collected ▷ (True ↦ answer (); False ↦ blobs_dropped hub.store)
+    views        ← snapshots_collected hub.store ▷ (
+        _     ↦ None;
+        ✗ why ↦ Some ("collect resource snapshots of removed threads: " ⧺ why.words))
+    ← noted views
+    copies       ← copies_collected hub.store at ▷ (
+        _     ↦ None;
+        ✗ why ↦ Some ("collect old image copies: " ⧺ why.words))
+    ← noted copies
+    ← hour @ sleep
+    ⇒ tidied_hourly hub

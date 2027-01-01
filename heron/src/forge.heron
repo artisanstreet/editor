@@ -1,0 +1,128 @@
+use std/protocol/ip (place_text)
+use std/system/arguments (
+    Arity, Occurrence, Option, declared_arguments, explain_argument, has_flag, option)
+use std/system/environment (environment)
+use std/system/process (own_number)
+use std/system/signal (Signal, Signals, next_signal, signals)
+use distribution/platform (Placing, this_platform)
+use json (written)
+use std/format/json (Json)
+use places/layout (Places, places_for, usual_places)
+use places/listening (Listen, address_recorded, listen_at_place, listen_for, listen_text)
+use places/moving (Moving, diagnostics_moved)
+use service/logging (Destination, Level, Log, Logging, log_closed, log_opened, logged)
+use service/opening (Forge, Setting, Starting, service_closed, service_opened)
+use store/recall/building (index_version)
+use store/schema/migrating (newest_version)
+use trouble (warned)
+use version (forge_version)
+
+valued : Text → Option
+  name ↦ Option name None Valued Once
+
+switch : Text → Option
+  name ↦ Option name None Switch Once
+
+known_options = [
+    valued "data",
+    valued "listen",
+    valued "log",
+    switch "schema-version",
+    switch "version",
+    switch "help"]
+
+usage = "Artisan Forge\n\n" ⧺ "Usage: forge [OPTIONS]\n\n" ⧺ "Options:\n"
+    ⧺ "      --data <DIR>        The data folder (default: Forge's folder under Artisan Street)\n"
+    ⧺ "      --listen <ADDRESS>  Where to listen (default: `listen` in Forge's config.json, else 127.0.0.1:47900, or 127.0.0.1:27900 when that is taken)\n"
+    ⧺ "      --log <FILE>        Append the log to this file instead of the terminal\n"
+    ⧺ "      --help              Print help\n" ⧺ "      --version           Print version\n"
+
+ports Serving =
+    Starting, Logging, Placing, Moving, environment, own_number, signals, next_signal, write
+
+main : List Text → Task 𝟙 ✗ Text needs Serving, print
+  words ⇒
+    asked = declared_arguments words known_options ▷ (✗ why ✗ explain_argument why)
+    _     = asked.rest ▷ ([] ↦ (); word ∷ _ ✗ "unexpected argument `" ⧺ word ⧺ "`")
+    ⇒ (has_flag asked "help", has_flag asked "version", has_flag asked "schema-version") ▷ (
+        (True, _, _) ↦ told usage;
+        (_, True, _) ↦ told ("forge " ⧺ forge_version ⧺ "\n");
+        (_, _, True) ↦ told (storage_version ⧺ "\n");
+        _            ↦ served (option asked "data") (option asked "listen") (option asked "log"))
+
+told : Text → Task 𝟙 ✗ Text needs print
+  words ⇒ ⇒ words @ print
+
+storage_version =
+    written (Obj [("schema", Whole newest_version), ("recall_index", Whole index_version)])
+
+served : Maybe Text × Maybe Text × Maybe Text → Task 𝟙 ✗ Text needs Serving
+  data, listen, log ⇒
+    variables ← () @ environment
+    platform  ← this_platform ()
+    places    ← data ▷ (
+        Some folder ↦ places_for platform variables folder;
+        None        ↦ usual_places platform variables)
+    log       ← log_opened (log ▷ (Some path ↦ File path; None ↦ Terminal))
+    ended     ← (serving places listen log given warned = (why ↦ logged log Warning why)) ▷ (
+        _     ↦ None;
+        ✗ why ↦ Some why)
+    ← ended ▷ (Some why ↦ logged log Trouble ("Forge stopped: " ⧺ why); None ↦ answer ())
+    ← log_closed log
+    ⇒ ended ▷ (Some why ↦ stopped_by why; None ↦ stopped ())
+
+stopped : 𝟙 → Task 𝟙 ✗ Text
+  () ⇒ ! ()
+
+stopped_by : Text → Task 𝟙 ✗ Text
+  why ⇒ ✗ why
+
+serving : Places × Maybe Text × Log → Task 𝟙 ✗ Text needs Serving
+  places, wanted, log ⇒
+    moved  ← diagnostics_moved places ▷ (_ ↦ None; ✗ why ↦ Some why)
+    ← moved ▷ (Some why ↦ why @ warned; None ↦ answer ())
+    asked  = wanted ▷ (Some text ↦ Some (listen_at_place text); None ↦ None)
+    listen ← asked ▷ (Some listen ↦ taken listen; None ↦ listen_for places)
+    ← logged log Info
+        ("starting Forge " ⧺ forge_version ⧺ " in " ⧺ places.data ⧺ " on " ⧺ listen_text listen)
+    stop   ← start (stop_asked ())
+    forge  ← service_opened (Setting places listen forge_version)
+    number ← () @ own_number
+    ← forge.place ▷ (Some place ↦ address_recorded places.data number place; None ↦ stopped ())
+    ← logged log Info
+        ("Forge is serving on " ⧺ (forge.place ▷ (Some place ↦ place_text place; None ↦ "?")))
+    place  ← first_ended [stop, forge.keeper]
+    ⇒ place ▷ (Some 1 ↦ fallen forge; _ ↦ asked_to_stop forge log)
+
+taken : Listen → Task Listen ✗ Text
+  listen ⇒ ! listen
+
+stop_asked : 𝟙 → Task (Maybe Text) needs signals, next_signal, warned
+  () ⇒
+    ears ← [Terminate, Interrupt] @ signals ▷ (ears ↦ Some ears; ✗ _ ↦ None)
+    ⇒ ears ▷ (Some ears ↦ heard_signal ears; None ↦ never_asked ())
+
+heard_signal : Signals → Task (Maybe Text) needs next_signal
+  ears ⇒
+    _ ← ears @ next_signal ▷ (_ ↦ (); ✗ _ ↦ ())
+    ! None
+
+never_asked : 𝟙 → Task (Maybe Text) needs warned
+  () ⇒
+    ← "Forge can't listen for a request to stop" @ warned
+    box ← mailbox ()
+    _   ← letters (silent box)
+    ! None
+
+silent : Mailbox 𝟙 → Mailbox 𝟙
+  box ↦ box
+
+fallen : Forge → Task 𝟙 ✗ Text
+  forge ⇒
+    ended ← wait forge.keeper ▷ (✗ Fault why ↦ Some why)
+    ✗ ended ▷ (Some why ↦ why; None ↦ "the keeper of runs ended")
+
+asked_to_stop : Forge × Log → Task 𝟙 ✗ Text needs Serving
+  forge, log ⇒
+    ← logged log Info "asked to stop"
+    ⇒ service_closed forge

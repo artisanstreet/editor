@@ -1,0 +1,38 @@
+gives servers_watched
+
+use std/data/list (any)
+use api/change (Change, Envelope)
+use api/mcp_server (McpServer)
+use runs/servers/reach (Reachability, servers_read)
+use runs/servers/signing (servers_configured)
+use store/extensions (servers_key)
+use store/live/feed (Arrived, Interest, News, Origin)
+use store/live/following (Follower, followed, next_news, news_within)
+use store/live/store (Reading, Store)
+use trouble (warned)
+
+again_after = 60 * 1000
+
+servers_watched : Store × Reachability → Task 𝟘 needs Reading, warned
+  store, reach ⇒
+    follower ← followed store.feed (Changes names_servers)
+    ⇒ reading store reach follower False
+
+names_servers : Envelope × Origin → Bool
+  envelope, _ ↦ envelope.change ▷ (SettingSaved key _ ↦ key = servers_key; _ ↦ False)
+
+reading : Store × Reachability × Follower × Bool → Task 𝟘 needs Reading, warned
+  store, reach, follower, is_edited ⇒
+    found ← servers_configured store ▷ (servers ↦ Some servers; ✗ why ⇒ unread why.words)
+    ← found ▷ (Some servers ↦ servers_read reach servers is_edited; None ↦ answer ())
+    came  ← found ▷ (Some _ ↦ next_news follower; None ↦ news_within follower again_after)
+    ⇒ reading store reach follower (found = None ∧ is_edited ∨ tells_edit came)
+
+unread : Text → Task (Maybe (List McpServer)) needs warned
+  why ⇒
+    ← "read the MCP servers to check they answer: " ⧺ why @ warned
+    ! None
+
+tells_edit : Arrived → Bool
+  Lagged        ↦ False
+  Arrived news  ↦ any news (one ↦ one ▷ (Told _ ↦ True; _ ↦ False))
