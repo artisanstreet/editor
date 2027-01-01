@@ -1,0 +1,217 @@
+gives Digest ⊎, Known ⊎, digested, digest_in, digest_json, lab_title, family_lab
+
+use std/data/list (find_first, flat_map, take_while)
+use std/data/map as maps
+use std/format/json (Json)
+use std/text/text (characters, from_characters, lower, split, split_once)
+use catalog/listing (told_at)
+use json as json (at, count_at, text_at)
+
+Known = Known {description : Maybe Text, lab : Maybe Text, family : Maybe Text, context : Maybe ℤ}
+
+Digest = Digest {
+    labs : maps.Map Text Text,
+    models : maps.Map Text Known,
+    names : maps.Map Text Text,
+    families : maps.Map Text Text,
+    contexts : maps.Map Text ℤ}
+
+Entry = Entry {provider : Text, path : Text, name : Maybe Text, key : Text, known : Known}
+
+largest_context = 100000000
+
+digested : Json → Digest
+  catalog ↦ Digest {
+      labs = maps.map_from (flat_map (fields_of catalog) (provider, entry ↦
+          text_at entry "name" ▷ (Some name ↦ [(provider, name)]; None ↦ []))),
+      models = maps.map_from (flat_map entries (one ↦ one.known = nothing_known ▷ (
+          True  ↦ [];
+          False ↦ [(one.path, one.known)]))),
+      names = maps.map_from (flat_map entries (one ↦ one.name ▷ (
+          Some name ↦ [(one.path, name)];
+          None      ↦ []))),
+      families = credited entries,
+      contexts = measured entries}
+      where entries = flat_map (fields_of catalog) (provider, entry ↦
+                map (fields_of (at entry "models")) (id, model ↦ entry_from provider id model))
+
+nothing_known = Known {description = None, lab = None, family = None, context = None}
+
+fields_of : Json → List (Text × Json)
+  Obj fields  ↦ fields
+  _           ↦ []
+
+entry_from : Text × Text × Json → Entry
+  provider, id, model ↦ Entry {
+      provider,
+      path,
+      name = told_at model "name",
+      key = lower (canonical ▷ (Some words ↦ words; None ↦ path)),
+      known = Known {
+          description = text_at model "description",
+          lab = canonical ▷ (Some words ↦ owner_in (lower words); None ↦ None),
+          family = text_at model "family",
+          context = count_at (at model "limit") "context" ▷ (
+              Some size ↦ Some size when 1 ≤ size ∧ size ≤ largest_context;
+              _         ↦ None)}}
+      where path      = provider ⧺ "/" ⧺ id,
+            canonical = text_at model "canonical_model_id" ▷ (Some "" ↦ None; words ↦ words)
+
+owner_in : Text → Maybe Text
+  key ↦ split_once key "/" ▷ (Some ("", _) ↦ None; Some (owner, _) ↦ Some owner; None ↦ None)
+
+credited : List Entry → maps.Map Text Text
+  entries ↦ maps.mapped (fold entries maps.empty with_credit) (_, counts ↦ most_credited counts)
+
+with_credit : maps.Map Text (maps.Map Text ℤ) × Entry → maps.Map Text (maps.Map Text ℤ)
+  credits, one ↦ (one.known.family, one.known.lab) ▷ (
+      (Some family, Some lab) ↦ maps.changed credits (lower family) maps.empty (counts ↦
+          maps.changed counts lab 0 (n ↦ n + 1));
+      _                       ↦ credits)
+
+most_credited : maps.Map Text ℤ → Text
+  counts ↦ fold (maps.entries counts) ("", 0) ((best, most), (lab, n) ↦ n > most ▷ (
+          True  ↦ (lab, n);
+          False ↦ (best, most)))
+      ▷ (best, _ ↦ best)
+
+measured : List Entry → maps.Map Text ℤ
+  entries ↦ maps.mapped (fold entries maps.empty with_measure) (_, (_, size) ↦ size)
+
+with_measure : maps.Map Text (Bool × ℤ) × Entry → maps.Map Text (Bool × ℤ)
+  found, one ↦ one.known.context ▷ (
+      None      ↦ found;
+      Some size ↦ maps.changed found one.key candidate (held ↦ better held candidate)
+          where candidate = (owner_in one.key = Some one.provider, size))
+
+better : (Bool × ℤ) × (Bool × ℤ) → Bool × ℤ
+  (own, size), (other, more) ↦ own = other ▷ (
+      True  ↦ size ≥ more ▷ (True ↦ (own, size); False ↦ (other, more));
+      False ↦ own ▷ (True ↦ (own, size); False ↦ (other, more)))
+
+digest_in : Json → Maybe Digest
+  value ↦ (at value "contexts", at value "names") ▷ (
+      (Null, _) ↦ None;
+      (_, Null) ↦ None;
+      _         ↦ Some (Digest {
+          labs = texts_in (at value "labs"),
+          models = maps.map_from
+              (map (fields_of (at value "models")) (id, model ↦ (id, known_in model))),
+          names = texts_in (at value "names"),
+          families = texts_in (at value "families"),
+          contexts = maps.map_from (flat_map (fields_of (at value "contexts")) (id, size ↦ size ▷ (
+              Whole n ↦ [(id, n)] when n ≥ 0;
+              _       ↦ [])))}))
+
+texts_in : Json → maps.Map Text Text
+  value ↦ maps.map_from (flat_map (fields_of value) (name, one ↦ one ▷ (
+      Str text ↦ [(name, text)];
+      _        ↦ [])))
+
+known_in : Json → Known
+  model ↦ Known {
+      description = text_at model "description",
+      lab = text_at model "lab",
+      family = text_at model "family",
+      context = count_at model "context"}
+
+digest_json : Digest → Json
+  digest ↦ Obj [
+      ("labs", texts_json digest.labs),
+      ("models", Obj (map (maps.entries digest.models) (id, known ↦ (id, known_json known)))),
+      ("names", texts_json digest.names),
+      ("families", texts_json digest.families),
+      ("contexts", Obj (map (maps.entries digest.contexts) (id, size ↦ (id, Whole size))))]
+
+texts_json : maps.Map Text Text → Json
+  texts ↦ Obj (map (maps.entries texts) (name, text ↦ (name, Str text)))
+
+known_json : Known → Json
+  known ↦ Obj
+      (told "description" known.description ⧺ told "lab" known.lab ⧺ told "family" known.family
+          ⧺ (known.context ▷ (Some size ↦ [("context", Whole size)]; None ↦ [])))
+
+told : Text × Maybe Text → List (Text × Json)
+  name, Some text  ↦ [(name, Str text)]
+  _, None          ↦ []
+
+family_lab : Digest × Text → Maybe Text
+  digest, family ↦ shorter_family digest (split lowered "-") ▷ (
+      Some lab ↦ Some lab;
+      None     ↦ maps.find digest.families stem when stem ≠ first_part ∧ stem ≠ "";
+      _        ↦ None)
+      where lowered    = lower family,
+            first_part = split lowered "-" ▷ (part ∷ _ ↦ part; [] ↦ ""),
+            stem       = from_characters (take_while (characters first_part) (c ↦ c ∈ 'a'‥'z'))
+
+shorter_family : Digest × List Text → Maybe Text
+  shrinks _, parts ↦ #parts
+  _, []          ↦ None
+  digest, parts  ↦ maps.find digest.families (join parts "-") ▷ (
+      Some lab ↦ Some lab;
+      None     ↦ shorter_family digest (without_last parts))
+
+without_last : List Text → List Text
+  []           ↦ []
+  [_]          ↦ []
+  part ∷ rest  ↦ part ∷ without_last rest
+
+lab_title : Text × Maybe Digest → Text
+  lab, digest ↦ known_title lab ▷ (
+      Some title ↦ title;
+      None       ↦ (digest ▷ (Some known ↦ maps.find known.labs lab; None ↦ None)) ▷ (
+          Some title ↦ split_once title " (" ▷ (Some (start, _) ↦ start; None ↦ title);
+          None       ↦ lab))
+
+known_title : Text → Maybe Text
+  "alibaba"     ↦ Some "Alibaba"
+  "anthropic"   ↦ Some "Anthropic"
+  "deepseek"    ↦ Some "DeepSeek"
+  "google"      ↦ Some "Google"
+  "meituan"     ↦ Some "Meituan"
+  "meta"        ↦ Some "Meta"
+  "minimax"     ↦ Some "MiniMax"
+  "mistral"     ↦ Some "Mistral"
+  "moonshotai"  ↦ Some "Moonshot AI"
+  "nvidia"      ↦ Some "NVIDIA"
+  "openai"      ↦ Some "OpenAI"
+  "reflection"  ↦ Some "Reflection AI"
+  "stepfun"     ↦ Some "StepFun"
+  "tencent"     ↦ Some "Tencent"
+  "xai"         ↦ Some "xAI"
+  "xiaomi"      ↦ Some "Xiaomi"
+  "zhipuai"     ↦ Some "Z.ai"
+  "zai"         ↦ Some "Z.ai"
+  _             ↦ None
+
+law digest_in
+  ∀ labs : List (Text × Text), sizes : List (Text × (1‥100000)).
+      digest_in (digest_json (sketched labs sizes)) = Some (sketched labs sizes)
+
+sketched : List (Text × Text) × List (Text × (1‥100000)) → Digest
+  labs, sizes ↦ Digest {
+      labs = maps.map_from labs,
+      models =
+          maps.map_from (map sizes (id, n ↦ (id, nothing_known {context = Some n, lab = Some id}))),
+      names = maps.map_from labs,
+      families = maps.empty,
+      contexts = maps.map_from (map sizes (id, n ↦ (id, n)))}
+
+law family_lab
+  ∀ name, more : Text. family_lab (blank {families = maps.map_from [(lower name, "x")]})
+          (name ⧺ "-" ⧺ more)
+      = Some "x"
+
+blank = Digest {
+    labs = maps.empty,
+    models = maps.empty,
+    names = maps.empty,
+    families = maps.empty,
+    contexts = maps.empty}
+
+contexts_read : Text → List (Text × ℤ)
+  source ↦ json.read source ▷ (catalog ↦ maps.entries (digested catalog).contexts; ✗ _ ↦ [])
+
+test contexts_read from "crates/forge-engines/tests/catalog/unit.rs"
+  "{\"google\":{\"models\":{\"gemini-4-neon\":{\"limit\":{\"context\":1048576}}}},\"deepinfra\":{\"models\":{\"openai/gpt-oss-120b\":{\"canonical_model_id\":\"openai/gpt-oss-120b\",\"limit\":{\"context\":131072}}}},\"venice\":{\"models\":{\"openai-gpt-oss-120b\":{\"canonical_model_id\":\"openai/gpt-oss-120b\",\"limit\":{\"context\":128000}}}}}" ↦
+      [("google/gemini-4-neon", 1048576), ("openai/gpt-oss-120b", 131072)]

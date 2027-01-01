@@ -1,0 +1,137 @@
+gives lineup, enriched, Lineup ⊎
+
+use std/data/list (any, find_first, flat_map, split_when)
+use std/data/map as maps
+use std/format/json (Json)
+use std/text/text (ends_with, lower, split, split_once, starts_with, without_end)
+use antigravity/opening
+use api/engine
+use api/model
+use catalog/digest
+use catalog/listing
+use json as json (text_at)
+use text/spacing (trimmed, trimmed_end)
+
+Lineup = Lineup {listing : Listing, hidden : ℤ}
+
+Choice = Choice {value : Text, name : Maybe Text, description : Maybe Text}
+
+source = "antigravity.session/new"
+
+gemini = "Gemini"
+
+lineup : Opening × ℤ → Lineup
+  opening, now ↦ find_first opening.options (option ↦ is_of option "model") ▷ (
+      None       ↦ Lineup {listing = new_listing [], hidden = 0};
+      Some model ↦ Lineup {
+          listing = (new_listing (own ⧺ others)) {default_model = text_at model "currentValue"},
+          hidden = #offered - #shown}
+          where offered       = choices_in (rows_in model "options"),
+                shown         = flat_map offered (choice ↦
+                    shown_as choice opening (text_at model "currentValue") now),
+                (own, others) = split_when shown (one ↦ one.section = Some gemini))
+
+choices_in : List Json → List Choice
+  options ↦ flat_map options (option ↦ text_at option "value" ▷ (
+      Some value ↦ [Choice {
+          value,
+          name = text_at option "name",
+          description = text_at option "description"}];
+      None       ↦ choices_in (rows_in option "options")))
+
+shown_as : Choice × Opening × Maybe Text × ℤ → List Model
+  choice, opening, current, now ↦ is_orchestrator_name title ∨ is_orchestrator choice.value ▷ (
+      True  ↦ [];
+      False ↦ fixed_level choice.value levels ▷ (
+          Some level ↦ [model_from choice (without_level title) [level] (Some level) now];
+          None       ↦ [model_from choice title efforts chosen now]))
+      where title   = choice.name ▷ (Some name ↦ name; None ↦ choice.value),
+            levels  = levels_in opening.options,
+            efforts =
+                keep levels (level ↦ any opening.model_ids (id ↦ id = choice.value ⧺ "-" ⧺ level)),
+            chosen  = current = Some choice.value ▷ (
+                False ↦ None;
+                True  ↦ (find_first opening.options (option ↦ is_of option "thought_level") ▷ (
+                        Some option ↦ text_at option "currentValue";
+                        None        ↦ None))
+                    ▷ (Some level ↦ Some level when any efforts (known ↦ known = level); _ ↦ None))
+
+model_from : Choice × Text × List Text × Maybe Text × ℤ → Model
+  choice, name, efforts, default_effort, now ↦ (new_model choice.value name) {
+      evidence = map (["id", "name", "images"] ⧺ (efforts ▷ ([] ↦ []; _ ↦ ["efforts"]))) (field ↦
+          seen field source now),
+      description = choice.description,
+      efforts,
+      default_effort,
+      supports_images = True,
+      lab = lab_of choice.value,
+      section = Some (starts_with choice.value "gemini-" ▷ (True ↦ gemini; False ↦ "Other"))}
+
+is_orchestrator_name : Text → Bool
+  name ↦ lower (without_dashes (split_once name "(" ▷ (Some (base, _) ↦ base; None ↦ name)))
+      = "orchestrator"
+
+without_dashes : Text → Text
+  shrinks name ↦ #(bytes name)
+  name  ↦ without_dashes shorter   when #(bytes shorter) < #(bytes name)
+      where shorter = without_dash_end (trimmed name)
+  name  ↦ name
+
+without_dash_end : Text → Text
+  name ↦ without_end name "-" ▷ (
+      Some rest ↦ rest;
+      None      ↦ split_once name "-" ▷ (Some ("", rest) ↦ rest; _ ↦ name))
+
+without_level : Text → Text
+  name ↦ without_end name ")" ▷ (
+      None      ↦ name;
+      Some open ↦ reverse (split open " (") ▷ (
+          _ ∷ first ∷ rest ↦ trimmed_end (join (reverse (first ∷ rest)) " (");
+          _                ↦ name))
+
+lab_of : Text → Maybe Text
+  model  ↦ Some "Google"      when starts_with model "gemini-"
+  model  ↦ Some "Anthropic"   when starts_with model "claude-"
+  model  ↦ Some "OpenAI"      when starts_with model "gpt-"
+  _      ↦ None
+
+enriched : Listing × Maybe Digest × ℤ → Listing
+  listing, None, _           ↦ listing
+  listing, Some digest, now  ↦
+      listing {models = map listing.models (model ↦ with_window model digest now)}
+
+with_window : Model × Digest × ℤ → Model
+  model, digest, now ↦ (model.context_window, window_in digest model) ▷ (
+      (None, Some size) ↦ model {
+          context_window = Some size,
+          context_windows = context_choices Antigravity size size,
+          evidence = model.evidence ⧺ [seen "context_capacity" "models.dev.digest" now]};
+      _                 ↦ model)
+
+window_in : Digest × Model → Maybe ℤ
+  digest, model ↦ lab_key model.lab ▷ (
+      None     ↦ None;
+      Some lab ↦ maps.find digest.contexts (lab ⧺ "/" ⧺ base_id model) ▷ (
+          Some size ↦ Some size;
+          None      ↦ maps.find digest.models (lab ⧺ "/" ⧺ base_id model) ▷ (
+              Some known ↦ known.context;
+              None       ↦ None)))
+
+lab_key : Maybe Text → Maybe Text
+  Some "Google"     ↦ Some "google"
+  Some "Anthropic"  ↦ Some "anthropic"
+  Some "OpenAI"     ↦ Some "openai"
+  _                 ↦ None
+
+base_id : Model → Text
+  model ↦ model.efforts ▷ (
+      [effort] ↦ without_end model.id ("-" ⧺ effort) ▷ (Some id ↦ id; None ↦ model.id);
+      _        ↦ model.id)
+
+test is_orchestrator_name from "crates/forge-engines/tests/antigravity/unit.rs"
+  "Orchestrator (Carbon)"  ↦ True
+  "orchestrator(Neon)"     ↦ True
+  "Gemini 4 Carbon"        ↦ False
+
+law without_level
+  ∀ name : Text, level : 1‥9. without_level (name ⧺ " (" ⧺ decimal level ⧺ ")") = trimmed_end name

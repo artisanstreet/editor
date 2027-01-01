@@ -1,0 +1,131 @@
+gives listed, windows_in, Window ⊎
+
+use std/data/list (any, find_first, flat_map, last, take, unique_by)
+use std/data/map as maps
+use std/format/json (Json)
+use api/engine
+use api/model
+use catalog/listing
+use json as json (at, count_at, is_true, items_at, text_at)
+use text/spacing (trimmed)
+
+Window = Window {base : ℤ, most : ℤ}
+
+windows_in : Json → List (Text × Window)
+  cache ↦ items_at cache "models" ▷ (
+      None      ↦ [];
+      Some rows ↦ flat_map (take rows most_models) window_in)
+
+window_in : Json → List (Text × Window)
+  row ↦ (text_at row "slug", count_at row "context_window") ▷ (
+      (Some id, Some base) ↦ [(
+          id,
+          Window {
+              base,
+              most = count_at row "max_context_window" ▷ (Some most ↦ most; None ↦ base)})];
+      _                    ↦ [])
+
+listed : List Json × List (Text × Window) × ℤ → Listing
+  rows, windows, now ↦ (new_listing (map shown (row ↦ model_from row known now))) {
+      default_model = last (flat_map shown (row ↦ is_true row "isDefault" ▷ (
+          True  ↦ [id_of row];
+          False ↦ [])))}
+      where known = maps.map_from windows,
+            named = keep (take rows most_models) (row ↦ id_of row ≠ ""),
+            shown = keep (unique_by named id_of) (row ↦ ¬ is_true row "hidden")
+
+id_of : Json → Text
+  row ↦ text_at row "id" ▷ (Some id ↦ id; None ↦ "")
+
+model_from : Json × maps.Map Text Window × ℤ → Model
+  row, windows, now ↦ (new_model id (text_at row "displayName" ▷ (Some name ↦ name; None ↦ id))) {
+      evidence = evidence_of row
+              [
+                  "id", "displayName", "supportedReasoningEfforts", "defaultReasoningEffort",
+                  "serviceTiers", "additionalSpeedTiers"]
+              (at row "inputModalities") (_ ↦ "codex.model/list") now
+          ⧺ (window ▷ (Some _ ↦ [seen "context_capacity" "codex.models_cache" now]; None ↦ [])),
+      description = told_at row "description",
+      default_effort = text_at row "defaultReasoningEffort" ▷ (
+          Some effort ↦ Some effort when any efforts (known ↦ known = effort);
+          _           ↦ None),
+      efforts,
+      effort_notes = flat_map options note_in,
+      context_window = window ▷ (Some (Window base _) ↦ Some base; None ↦ None),
+      context_windows = window ▷ (
+          Some (Window base most) ↦ context_choices Codex base most;
+          None                    ↦ []),
+      supports_images = (items_at row "inputModalities" ▷ (
+          Some inputs ↦ any inputs (input ↦ input = Str "image");
+          None        ↦ False)),
+      speeds = speeds_in row}
+      where id      = id_of row,
+            window  = maps.find windows id,
+            options = items_at row "supportedReasoningEfforts" ▷ (Some rows ↦ rows; None ↦ []),
+            efforts = flat_map options (option ↦ text_at option "reasoningEffort" ▷ (
+                Some effort ↦ [effort];
+                None        ↦ []))
+
+note_in : Json → List EffortNote
+  option ↦ (text_at option "reasoningEffort", told_at option "description") ▷ (
+      (Some effort, description) ↦ [EffortNote {
+          is_special = is_special_effort Codex effort,
+          effort,
+          description,
+          advisory = None}]
+          when is_special_effort Codex effort ∨ description ≠ None;
+      _                          ↦ [])
+
+speeds_in : Json → List Speed
+  row ↦ tiers ▷ (
+      [] ↦ [];
+      _  ↦ told_at row "defaultServiceTier" ▷ (
+          Some id ↦ enough (map tiers (tier ↦ tier {is_default = tier.id = id}))
+              when any tiers (tier ↦ tier.id = id);
+          _       ↦ standard ∷ tiers))
+      where tiers = tiers_in row
+
+enough : List Speed → List Speed
+  [_]    ↦ []
+  tiers  ↦ tiers
+
+tiers_in : Json → List Speed
+  row ↦ named ▷ (
+      [] ↦ items_at row "additionalSpeedTiers" ▷ (
+          None      ↦ [];
+          Some rows ↦ flat_map rows (one ↦ one ▷ (
+              Str id ↦ trimmed id ▷ ("" ↦ []; _ ↦ [tier id id None]);
+              _      ↦ [])));
+      _  ↦ named)
+      where named = items_at row "serviceTiers" ▷ (
+                None      ↦ [];
+                Some rows ↦ flat_map rows (one ↦ told_at one "id" ▷ (
+                    None    ↦ [];
+                    Some id ↦ [tier id (told_at one "name" ▷ (Some label ↦ label; None ↦ id))
+                        (told_at one "description")])))
+
+tier : Text × Text × Maybe Text → Speed
+  id, label, description ↦ Speed {id, label, description, is_default = False}
+
+law listed
+  ∀ ids : List Text. map (listed (map ids (id ↦ Obj [("id", Str id)])) [] 0).models (model ↦
+          model.id)
+      = unique_by (keep ids (id ↦ id ≠ "")) (id ↦ id)
+
+law speeds_in
+  ∀ ids : List Text. speeds_in (Obj [("additionalSpeedTiers", Arr (map ids (id ↦ Str id)))]) ▷ (
+      []             ↦ keep ids (id ↦ trimmed id ≠ "") = [];
+      first ∷ others ↦
+          first = standard ∧ map others (speed ↦ speed.id) = keep ids (id ↦ trimmed id ≠ ""))
+
+test windows_in from "crates/forge-engines/tests/catalog/unit.rs"
+  Obj [(
+      "models",
+      Arr [
+          Obj [
+              ("slug", Str "extended"),
+              ("context_window", Whole 272000),
+              ("max_context_window", Whole 1000000)],
+          Obj [("slug", Str "standard"), ("context_window", Whole 400000)]])] ↦ [
+      ("extended", Window {base = 272000, most = 1000000}),
+      ("standard", Window {base = 400000, most = 400000})]

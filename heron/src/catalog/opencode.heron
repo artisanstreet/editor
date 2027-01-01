@@ -1,0 +1,232 @@
+gives listed, listed_by_id, is_unlisted
+
+use std/data/list (any, every, find_first, flat_map, sorted_by, take, unique_by)
+use std/data/map as maps
+use std/format/json (Json)
+use std/number/integer (larger)
+use std/text/text (characters, drop, from_characters, is_before, split, split_once, upper)
+use api/engine
+use api/model
+use catalog/digest
+use catalog/listing
+use json as json (at, count_at, items_at, text_at)
+use text/spacing (trimmed)
+
+most_variants = 128
+
+Released = Released {model : Model, at : ℤ}
+
+is_unlisted : Json → Bool
+  answer ↦ at answer "data" = Arr []
+
+listed : Json × Maybe Json × Maybe Digest × ℤ → Listing
+  answer, gateways, digest, now ↦ new_listing
+      (map (in_order (take (unique_by found (one ↦ one.model.id)) most_models)) (one ↦ one.model))
+      where titles = maps.map_from (reverse (gateway_titles gateways)),
+            rows   = items_at answer "data" ▷ (Some rows ↦ rows; None ↦ []),
+            found  = flat_map rows (row ↦ released_from row titles digest now)
+
+gateway_titles : Maybe Json → List (Text × Text)
+  None         ↦ []
+  Some answer  ↦ items_at answer "data" ▷ (
+      None      ↦ [];
+      Some rows ↦ flat_map rows (row ↦ (text_at row "id", text_at row "name") ▷ (
+          (Some id, Some name) ↦ [(id, name)];
+          _                    ↦ [])))
+
+released_from : Json × maps.Map Text Text × Maybe Digest × ℤ → List Released
+  row, titles, digest, now ↦ (text_at row "providerID", text_at row "id") ▷ (
+      (Some provider, Some name) ↦ [Released {
+          model = model_from row provider name titles digest now,
+          at = count_at (at row "time") "released" ▷ (Some at ↦ at; None ↦ 0)}]
+          when provider ≠ "" ∧ name ≠ "" ∧ is_offered row ∧ ¬ has_space (provider ⧺ "/" ⧺ name);
+      _                          ↦ [])
+
+is_offered : Json → Bool
+  row ↦ at row "enabled" ≠ Flag False ∧ text_at row "status" ≠ Some "deprecated"
+
+model_from : Json × Text × Text × maps.Map Text Text × Maybe Digest × ℤ → Model
+  row, provider, name, titles, digest, now ↦
+      (new_model id (text_at row "name" ▷ (Some title ↦ title; None ↦ name))) {
+          evidence = evidence_of row ["id", "name", "variants", "limit", "capabilities"]
+                  (inner row ["capabilities", "input"]) (_ ↦ "opencode.model.list") now
+              ⧺ digest_evidence known now,
+          description = description_in known,
+          context_window = context,
+          context_windows = context ▷ (Some base ↦ context_choices OpenCode base base; None ↦ []),
+          supports_images = (items_at (at row "capabilities") "input" ▷ (
+              Some inputs ↦ any inputs (input ↦ input = Str "image");
+              None        ↦ False)),
+          variants,
+          default_variant = text_at row "defaultVariant" ▷ (
+              Some chosen ↦ Some chosen when any variants (variant ↦ variant.id = chosen);
+              _           ↦ None),
+          lab = lab_from (text_at row "canonical") (text_at row "family") known digest,
+          group = Some (maps.find titles provider ▷ (
+              Some title ↦ title;
+              None       ↦ title_in digest provider))}
+      where id       = provider ⧺ "/" ⧺ name,
+            known    = known_of digest id,
+            context  = count_at (at row "limit") "context",
+            variants = variants_in row
+
+known_of : Maybe Digest × Text → Maybe Known
+  Some digest, id  ↦ maps.find digest.models id
+  None, _          ↦ None
+
+title_in : Maybe Digest × Text → Text
+  digest, provider ↦ (digest ▷ (Some known ↦ maps.find known.labs provider; None ↦ None)) ▷ (
+      Some title ↦ title;
+      None       ↦ provider)
+
+digest_evidence : Maybe Known × ℤ → List Evidence
+  Some _, now  ↦ [seen "description_and_lab" "models.dev.digest" now]
+  None, _      ↦ []
+
+description_in : Maybe Known → Maybe Text
+  known ↦ (known ▷ (Some model ↦ model.description; None ↦ None)) ▷ (
+      Some words ↦ trimmed words ▷ ("" ↦ None; kept ↦ Some kept);
+      None       ↦ None)
+
+lab_from : Maybe Text × Maybe Text × Maybe Known × Maybe Digest → Maybe Text
+  canonical, family, known, digest ↦
+      either canonical (known ▷ (Some model ↦ model.lab; None ↦ None)) ▷ (
+          Some lab ↦ Some (lab_title lab digest);
+          None     ↦ (digest, either family (known ▷ (Some model ↦ model.family; None ↦ None))) ▷ (
+              (Some held, Some family) ↦ family_lab held family ▷ (
+                  Some lab ↦ Some (lab_title lab digest);
+                  None     ↦ None);
+              _                        ↦ None))
+
+either : Maybe Text × Maybe Text → Maybe Text
+  Some text, _  ↦ Some text
+  None, other   ↦ other
+
+variants_in : Json → List Variant
+  row ↦ items_at row "variants" ▷ (
+      None      ↦ [];
+      Some rows ↦ take (unique_by (flat_map rows variant_in) (variant ↦ variant.id)) most_variants)
+
+variant_in : Json → List Variant
+  row ↦ text_at row "id" ▷ (
+      None           ↦ [];
+      Some ""        ↦ [];
+      Some "default" ↦ [];
+      Some id        ↦ [Variant {id, label = variant_label id}])
+
+variant_label : Text → Text
+  "xhigh"  ↦ "Extra High"
+  "none"   ↦ "Off"
+  "low"    ↦ "Light"
+  id       ↦ characters id ▷ ([] ↦ ""; first ∷ _ ↦ upper (text first) ⧺ drop id 1)
+
+in_order : List Released → List Released
+  found ↦ sorted_by found (a, b ↦ is_ahead (place_of a) (place_of b))
+      where groups   = fold found maps.empty (known, one ↦ maps.has known (group_of one) ▷ (
+                True  ↦ known;
+                False ↦ maps.put known (group_of one) (maps.size known))),
+            latest   = fold found maps.empty (known, one ↦
+                maps.changed known (group_of one, one.model.lab) 0 (at ↦ larger at one.at)),
+            place_of = (one ↦ Place {
+                group = maps.find groups (group_of one) ▷ (Some n ↦ n; None ↦ 0),
+                latest = maps.find latest (group_of one, one.model.lab) ▷ (Some at ↦ at; None ↦ 0),
+                lab = one.model.lab,
+                at = one.at})
+
+group_of : Released → Text
+  one ↦ one.model.group ▷ (Some group ↦ group; None ↦ "")
+
+Place = Place {group : ℤ, latest : ℤ, lab : Maybe Text, at : ℤ}
+
+is_ahead : Place × Place → Bool
+  a, b  ↦ a.group < b.group          when a.group ≠ b.group
+  a, b  ↦ a.latest > b.latest        when a.latest ≠ b.latest
+  a, b  ↦ lab_is_ahead a.lab b.lab   when a.lab ≠ b.lab
+  a, b  ↦ a.at > b.at
+
+lab_is_ahead : Maybe Text × Maybe Text → Bool
+  None, Some _    ↦ True
+  Some a, Some b  ↦ is_before a b
+  _, _            ↦ False
+
+listed_by_id : Text × Maybe Digest × ℤ → Listing
+  output, digest, now ↦ new_listing
+      (map
+          (take (unique_by (flat_map (split output "\n") (line ↦ id_parts (trimmed line))) path_of)
+              most_models)
+          (provider, name ↦ model_by_id provider name digest now))
+
+path_of : Text × Text → Text
+  provider, name ↦ provider ⧺ "/" ⧺ name
+
+id_parts : Text → List (Text × Text)
+  id ↦ split_once id "/" ▷ (
+      Some (provider, name) ↦ [(provider, name)] when is_provider provider ∧ is_name name;
+      _                     ↦ [])
+
+is_provider : Text → Bool
+  ""        ↦ False
+  provider  ↦ every (characters provider) (c ↦ c ∈ 'a'‥'z' ∪ 'A'‥'Z' ∪ '0'‥'9' ∪ "-_.")
+
+is_name : Text → Bool
+  name ↦ every (split name "/") (part ↦ part ≠ "")
+      ∧ ¬ has_space name
+      ∧ ¬ any (characters name) (c ↦ c ∈ '\u{0}'‥'\u{1f}' ∪ '\u{7f}'‥'\u{9f}')
+
+model_by_id : Text × Text × Maybe Digest × ℤ → Model
+  provider, name, digest, now ↦ (new_model id title) {
+      evidence = [seen "id" "opencode.models" now] ⧺ digest_evidence known now,
+      group = Some (title_in digest provider),
+      lab = (known ▷ (Some model ↦ lab_from None None known digest; None ↦ None)),
+      description = description_in known,
+      context_window = context,
+      context_windows = context ▷ (Some base ↦ context_choices OpenCode base base; None ↦ [])}
+      where id      = path_of provider name,
+            known   = known_of digest id,
+            context = known ▷ (Some model ↦ model.context; None ↦ None),
+            title   = (digest ▷ (Some held ↦ maps.find held.names id; None ↦ None)) ▷ (
+                Some words ↦ words;
+                None       ↦ name)
+
+law in_order
+  ∀ ats : List (0‥50). map (in_order (map ats (n ↦ sketched "a" n))) (one ↦ one.at)
+      = reverse (map (sorted_by ats (a, b ↦ a < b)) (n ↦ n + 0))
+
+sketched : Text × ℤ → Released
+  group, at ↦ Released {model = (new_model "m" "m") {group = Some group}, at}
+
+test variant_label from "crates/forge-engines/src/catalog.rs"
+  "xhigh"     ↦ "Extra High"
+  "thinking"  ↦ "Thinking"
+  "high"      ↦ "High"
+
+lines_shown : Text × Text × Text → List Text
+  answer, gateways, catalog ↦ map
+      (listed (value_in answer) (Some (value_in gateways)) (Some (digested (value_in catalog))) 0).models
+      (model ↦
+          join
+              [
+                  model.id,
+                  shown model.group,
+                  shown model.lab,
+                  shown model.description,
+                  join (map model.variants (variant ↦ variant.label)) ","]
+              "|")
+
+value_in : Text → Json
+  source ↦ json.read source ▷ (✗ _ ↦ Null)
+
+shown : Maybe Text → Text
+  words ↦ words ▷ (Some text ↦ text; None ↦ "-")
+
+test lines_shown from "crates/forge-engines/tests/catalog/unit.rs"
+  (
+      "{\"data\":[{\"id\":\"glm-5.3\",\"providerID\":\"opencode-go\",\"family\":\"glm\",\"time\":{\"released\":2},\"variants\":[{\"id\":\"low\"},{\"id\":\"max\"}]},{\"id\":\"claude-opus-5-5\",\"providerID\":\"opencode\",\"family\":\"claude-opus\",\"time\":{\"released\":1},\"variants\":[{\"id\":\"none\"},{\"id\":\"high\"}]},{\"id\":\"gpt-5.3-codex-spark\",\"providerID\":\"opencode\",\"family\":\"gpt-codex-spark\",\"time\":{\"released\":3}},{\"id\":\"claude-sonnet-5-5\",\"providerID\":\"opencode\",\"family\":\"claude-sonnet\",\"time\":{\"released\":4}},{\"id\":\"big-pickle\",\"providerID\":\"opencode\",\"time\":{\"released\":0}},{\"id\":\"gpt-4\",\"providerID\":\"opencode\",\"status\":\"deprecated\"}]}",
+      "{\"data\":[{\"id\":\"opencode\",\"name\":\"OpenCode Console\"},{\"id\":\"opencode-go\",\"name\":\"OpenCode Go\"}]}",
+      "{\"opencode\":{\"name\":\"OpenCode\",\"models\":{\"claude-opus-5-5\":{\"description\":\"Claude for long-running work.\",\"family\":\"claude-opus\",\"canonical_model_id\":\"anthropic/claude-opus-5-5\"},\"claude-sonnet-5-5\":{\"family\":\"claude-sonnet\",\"canonical_model_id\":\"anthropic/claude-sonnet-5-5\"},\"gpt-5.5\":{\"family\":\"gpt\",\"canonical_model_id\":\"openai/gpt-5.5\"}}},\"opencode-go\":{\"name\":\"OpenCode Go\",\"models\":{\"glm-5.3\":{\"description\":\"Flagship GLM.\",\"family\":\"glm\",\"canonical_model_id\":\"zhipuai/glm-5.3\"}}}}") ↦
+      [
+          "opencode-go/glm-5.3|OpenCode Go|Z.ai|Flagship GLM.|Light,Max",
+          "opencode/claude-sonnet-5-5|OpenCode Console|Anthropic|-|",
+          "opencode/claude-opus-5-5|OpenCode Console|Anthropic|Claude for long-running work.|Off,High",
+          "opencode/gpt-5.3-codex-spark|OpenCode Console|OpenAI|-|",
+          "opencode/big-pickle|OpenCode Console|-|-|"]

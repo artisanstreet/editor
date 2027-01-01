@@ -1,0 +1,43 @@
+gives Platform ⊎, Placing, this_platform, is_windows
+
+use std/system/environment (environment, variable)
+use std/system/file (file_facts)
+use std/text/text (starts_with, trim)
+
+Platform = LinuxX64 ⊎ LinuxX64Musl ⊎ LinuxArm64 ⊎ LinuxArm64Musl ⊎ WindowsX64 ⊎ WindowsArm64
+         ⊎ MacArm64
+
+ports Placing = read, file_facts, environment
+
+is_windows : Platform → Bool
+  platform ↦ platform = WindowsX64 ∨ platform = WindowsArm64
+
+this_platform : 𝟙 → Task Platform needs Placing
+  () ⇒
+    system ← "/proc/sys/kernel/ostype" @ read ▷ (✗ _ ↦ "Linux")
+    ⇒ starts_with system "Darwin" ▷ (
+        True  ↦ answer MacArm64;
+        False ↦ starts_with system "Windows" ▷ (True ↦ this_windows (); False ↦ this_linux ()))
+
+this_windows : 𝟙 → Task Platform needs environment
+  () ⇒
+    rows ← () @ environment
+    ! variable rows "PROCESSOR_ARCHITECTURE" ▷ (Some "ARM64" ↦ WindowsArm64; _ ↦ WindowsX64)
+
+this_linux : 𝟙 → Task Platform needs read, file_facts
+  () ⇒
+    is_arm_musl ← has_file "/lib/ld-musl-aarch64.so.1"
+    is_x64_musl ← has_file "/lib/ld-musl-x86_64.so.1"
+    has_arm     ← has_file "/lib/ld-linux-aarch64.so.1"
+    named       ← "/proc/sys/kernel/arch" @ read ▷ (✗ _ ↦ "")
+    ! linux_on (trim named ▷ ("" ↦ is_arm_musl ∨ has_arm; name ↦ name = "aarch64"))
+        (is_arm_musl ∨ is_x64_musl)
+
+linux_on : Bool × Bool → Platform
+  True, False   ↦ LinuxArm64
+  True, True    ↦ LinuxArm64Musl
+  False, False  ↦ LinuxX64
+  False, True   ↦ LinuxX64Musl
+
+has_file : Text → Task Bool needs file_facts
+  path ⇒ ⇒ path @ file_facts ▷ (_ ↦ True; ✗ _ ↦ False)
