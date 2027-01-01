@@ -1,0 +1,45 @@
+gives McpRefusal ⊎, words_for, code_for
+
+use api/error_code (ErrorCode)
+
+McpRefusal = Changed {server : Text}
+           ⊎ Unnamed
+           ⊎ TargetMissing {server : Text}
+           ⊎ NameTaken {server : Text}
+           ⊎ UnknownServer {server : Text}
+           ⊎ NotHttp {server : Text}
+           ⊎ Open {server : Text}
+           ⊎ NeedsToken {server : Text}
+           ⊎ Probe {server : Text, detail : Text}
+           ⊎ Registration {server : Text, detail : Text}
+           ⊎ Exchange {server : Text, detail : Text}
+           ⊎ ChangedDuringSignIn {server : Text}
+           ⊎ SignedOutDuringSignIn {server : Text}
+           ⊎ SignInExpired
+
+words_for : McpRefusal → Text
+  Changed server                ↦
+      "MCP server " ⧺ server ⧺ " changed on another client; reload before saving."
+  Unnamed                       ↦ "An MCP server needs a name."
+  TargetMissing server          ↦ "MCP server " ⧺ server ⧺ " needs a command or URL."
+  NameTaken server              ↦ "An MCP server named " ⧺ server ⧺ " already exists."
+  UnknownServer server          ↦ "There is no MCP server " ⧺ server ⧺ "."
+  NotHttp server                ↦ server ⧺ " runs as a program; only HTTP servers sign in."
+  Open server                   ↦ server ⧺ " answers without signing in."
+  NeedsToken server             ↦
+      server ⧺ " doesn't offer OAuth sign-in; it needs a token in an Authorization header."
+  Probe server detail           ↦ "Couldn't check how " ⧺ server ⧺ " signs in: " ⧺ detail
+  Registration server detail    ↦
+      "Couldn't register Artisan to sign in to " ⧺ server ⧺ ": " ⧺ detail
+  Exchange server detail        ↦ "Couldn't sign in to " ⧺ server ⧺ ": " ⧺ detail
+  ChangedDuringSignIn server    ↦
+      server ⧺ " was removed or changed while signing in; nothing was saved."
+  SignedOutDuringSignIn server  ↦ server ⧺ " was signed out while signing in; nothing was saved."
+  SignInExpired                 ↦ "That sign-in expired or was cancelled; start it again."
+
+code_for : McpRefusal → ErrorCode
+  Unnamed          ↦ BadRequest
+  TargetMissing _  ↦ BadRequest
+  NameTaken _      ↦ BadRequest
+  UnknownServer _  ↦ NotFound
+  _                ↦ Conflict

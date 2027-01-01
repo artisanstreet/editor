@@ -1,7 +1,8 @@
 gives Relaying, Place ⊎, Brief ⊎, Reply ⊎, Declined ⊎, declined_words, open_projects, task_received
 
 use std/text/text (characters)
-use api/failure (ErrorCode, Failure)
+use api/error_code (ErrorCode)
+use api/failure (Failure)
 use api/thread (Config, Project)
 use daemon/profile as profiles
 use daemon/profile (conversation, is_scratch)

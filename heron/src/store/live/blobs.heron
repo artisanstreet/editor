@@ -12,7 +12,8 @@ use std/system/file (
     write_at)
 use std/system/path (folder_of)
 use sqlite (DbError, SQLite)
-use api/failure (Failure, bad_request, internal)
+use api/failure (Failure, internal, run_refused)
+use api/refusal/run as run
 use files/lock (Locking, locked, unlocked)
 use files/private (Staging, only_owner, stored)
 use store/blobs (blob_path, name_of_blob)
@@ -126,10 +127,11 @@ path_if_there : Text → Task (Maybe Text) needs file_facts
     is_there ← is_file path
     ! is_there ▷ (True ↦ Some path; False ↦ None)
 
+most_blob = 32 * 1024 * 1024
+
 input_images : Store × List Text → Task (List Text) ✗ Failure needs file_facts
   store, hashes   when #hashes ≤ most_images ⇒ ⇒ each_input store hashes 0 []
-  _, hashes  ⇒
-      ✗ bad_request ("the message has " ⧺ decimal (#hashes) ⧺ " image references; the limit is 128")
+  _, hashes  ⇒ ✗ run_refused (run.TooManyImages (#hashes) most_images)
 
 each_input : Store × List Text × ℤ × List Text → Task (List Text) ✗ Failure needs file_facts
   _, [], _, paths                 ⇒ ! reverse paths
@@ -141,12 +143,9 @@ each_input : Store × List Text × ℤ × List Text → Task (List Text) ✗ Fai
             facts      ↦ size_of_blob hash facts;
             ✗ NoFile _ ✗ no_blob hash;
             ✗ why      ✗ internal ("read the metadata of image " ⧺ path ⧺ ": " ⧺ reason why))
-    ← size > 32 * 1024 * 1024 ▷ (
-        True  ↦ over ("image blob " ⧺ hash ⧺ " is " ⧺ decimal size ⧺ " bytes; the limit is 32 MiB");
-        False ↦ answer ())
+    ← size > most_blob ▷ (True ↦ over (run.ImageTooLarge hash size most_blob); False ↦ answer ())
     ← sum + size > most_image_bytes ▷ (
-        True  ↦ over
-            ("the message's images total " ⧺ decimal (sum + size) ⧺ " bytes; the limit is 128 MiB");
+        True  ↦ over (run.ImagesTooLarge (sum + size) most_image_bytes);
         False ↦ answer ())
     ⇒ each_input store rest (sum + size) (path ∷ paths)
 
@@ -161,11 +160,11 @@ each_size : List Text × ℤ → Task ℤ needs file_facts
     size ← path @ file_facts ▷ (facts ↦ facts.size; ✗ _ ↦ most_image_bytes + 1)
     ⇒ each_size rest (sum + size)
 
-over : Text → Task 𝟙 ✗ Failure
-  why ⇒ ✗ bad_request why
+over : run.RunRefusal → Task 𝟙 ✗ Failure
+  why ⇒ ✗ run_refused why
 
 no_blob : Text → Failure
-  hash ↦ bad_request ("image blob " ⧺ hash ⧺ " is missing or invalid")
+  hash ↦ run_refused (run.ImageMissing hash)
 
 size_of_blob : Text × FileFacts → ℤ ✗ Failure
   _, facts  ↦ facts.size   when facts.kind = Plain

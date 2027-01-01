@@ -1,7 +1,8 @@
 gives Resourcing, Desk ⊎, opened_desk, resource_read, resource_range, resources_kept
 
 use std/system/file (Kind, file_facts, folder_entries)
-use api/failure (Failure, internal, not_found)
+use api/failure (Failure, internal, resource_refused)
+use api/refusal/resource as resource
 use api/resource (ResourceRange)
 use api/thread (Thread)
 use runs/machine (Naming, this_machine)
@@ -29,17 +30,18 @@ opened_desk : Store × Text × Bool → Task Desk needs Naming
 resource_read : Desk × Thread × Maybe Text × Written → Task (Array Byte) ✗ Failure needs Resourcing
   desk, thread, item, written ⇒
     shown ← resource_found desk thread item written
-    ⇒ whole_of shown ▷ (✗ why ✗ refusal why)
+    ⇒ whole_of shown ▷ (✗ why ✗ refusal written.path why)
 
 resource_range : Desk × Thread × Maybe Text × Written × ℤ → Task ResourceRange ✗ Failure
     needs Resourcing
   desk, thread, item, written, start ⇒
     shown ← resource_found desk thread item written
-    ⇒ range_of shown start ▷ (✗ why ✗ refusal why)
+    ⇒ range_of shown start ▷ (✗ why ✗ refusal written.path why)
 
-refusal : Missed → Failure
-  Missing  ↦ not_found "resource not found"
-  why      ↦ internal (missed_words why)
+refusal : Text × Missed → Failure
+  path, Missing   ↦ resource_refused (resource.FileNotFound path)
+  _, Barred why   ↦ resource_refused why
+  _, Blocked why  ↦ internal why
 
 folder_for : Desk × Thread → Task Text ✗ Failure needs Resourcing
   desk, thread ⇒
@@ -55,7 +57,8 @@ resource_found : Desk × Thread × Maybe Text × Written → Task Shown ✗ Fail
     target = item ▷ (
         Some id ↦ snapshot_path desk.store thread.id id written.path written.is_from_home;
         None    ↦ None)
-    ⇒ shown_from target view.is_kept_at_view written folder desk.host ▷ (✗ why ✗ refusal why)
+    ⇒ shown_from target view.is_kept_at_view written folder desk.host
+        ▷ (✗ why ✗ refusal written.path why)
 
 no_view : 𝟙 → Task ResourceView ✗ Failure
   () ⇒ ! ResourceView False None
@@ -66,7 +69,7 @@ folder_known : Text → Task Text ✗ Failure
 Found = Here Shown ⊎ Nothing
 
 perhaps : Text → Task Found ✗ Missed needs Showing
-  path ⇒ ⇒ opened path ▷ (shown ↦ Here shown; ✗ Missing ↦ Nothing; ✗ Blocked why ✗ Blocked why)
+  path ⇒ ⇒ opened path ▷ (shown ↦ Here shown; ✗ Missing ↦ Nothing; ✗ why ✗ why)
 
 kept_copy : Maybe Text → Task Found ✗ Missed needs Showing
   target ⇒ ⇒ target ▷ (Some path ↦ perhaps path; None ↦ nothing ())
@@ -105,7 +108,7 @@ opened_nested : Written × Text × Host → Task Shown ✗ Missed needs Resourci
 each_spelling : List Written × Text × Host → Task Found ✗ Missed needs Showing
   [], _, _                      ⇒ ! Nothing
   written ∷ rest, folder, host  ⇒
-    path  = host_path written folder host ▷ (✗ why ✗ Blocked why)
+    path  = host_path written folder host ▷ (✗ why ✗ Barred why)
     found ← perhaps path
     ⇒ found ▷ (Here shown ↦ already shown; Nothing ↦ each_spelling rest folder host)
 
@@ -115,7 +118,7 @@ already : Shown → Task Found ✗ Missed
 each_nested : List Written × Text × Host → Task Found ✗ Missed needs Resourcing
   [], _, _                      ⇒ ! Nothing
   written ∷ rest, folder, host  ⇒
-    path  = host_path written folder host ▷ (✗ why ✗ Blocked why)
+    path  = host_path written folder host ▷ (✗ why ✗ Barred why)
     found ← written.is_from_home
             ∨ is_rooted written.path host.is_windows
             ∨ path ≠ folder ⧺ "/" ⧺ written.path
@@ -147,7 +150,7 @@ known_folder : Desk × Text → Task Text ✗ Failure needs Resourcing
     ⇒ thread ▷ (Some known ↦ folder_for desk known; None ↦ no_thread ())
 
 no_thread : 𝟙 → Task Text ✗ Failure
-  () ⇒ ✗ not_found "the thread is gone"
+  () ⇒ ✗ internal "the thread is gone"
 
 each_kept : Desk × Text × Text × List Written × Text → Task 𝟙 needs Resourcing
   _, _, _, [], _                              ⇒ ! ()

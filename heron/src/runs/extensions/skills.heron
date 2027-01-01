@@ -8,7 +8,8 @@ use std/encoding/hex (to_hex)
 use std/system/entropy
 use std/system/file (OpenFile, make_folders)
 use sqlite (DbError, SQLite)
-use api/failure (Failure, conflicting, internal, within)
+use api/failure (Failure, Refusal, conflicting, extension_refused, internal)
+use api/refusal/extension as extension
 use api/skill (CatalogSkill, Skill, SkillOrigin)
 use customise/choices (Customisation, EngineHome)
 use customise/materialise (Materialising, skills_reconciled)
@@ -47,8 +48,8 @@ left_with : ∀ A. Homes × OpenFile × Ended A → Task A ✗ Failure needs Ent
 told : ∀ A. Text × Text → Ended A
   step, why ↦ Ill (internal (step ⧺ ": " ⧺ why))
 
-refused : ∀ A. Text × Text → Ended A
-  step, why ↦ Ill (conflicting (step ⧺ ": " ⧺ why))
+refused : ∀ A. extension.ExtensionRefusal → Ended A
+  why ↦ Ill (extension_refused why)
 
 skills_known : Homes → Task (List CatalogSkill) ✗ Failure needs Skilled
   homes ⇒
@@ -100,7 +101,7 @@ skill_switched : Homes × Text × Bool → Task (List CatalogSkill) ✗ Failure 
     known ← skills_known homes
     _     = any known (skill ↦ skill.id = id ∧ skill.origin ≠ Discovered) ▷ (
         True  ↦ ();
-        False ✗ conflicting "Artisan doesn't manage that skill.")
+        False ✗ extension_refused (extension.Unmanaged id))
     ← turned homes [id] is_on
     ← skills_settled homes
     ⇒ skills_known homes
@@ -112,7 +113,7 @@ skill_taken : Homes × Text → Task (List CatalogSkill) ✗ Failure needs Skill
     file    ← homes_entered homes
     ended   ← skill_adopted places choices id ▷ (
         _     ↦ Well ();
-        ✗ why ↦ refused ("Couldn't adopt skill " ⧺ id) why)
+        ✗ why ↦ refused (extension.Skill id why))
     ← left_with homes file ended
     ← skills_settled homes
     ← raised homes
@@ -125,14 +126,14 @@ skill_dropped : Homes × Text → Task (List CatalogSkill) ✗ Failure needs Ski
     file    ← homes_entered homes
     ended   ← skill_discarded places choices id ▷ (
         _     ↦ Well ();
-        ✗ why ↦ refused ("Couldn't discard skill " ⧺ id) why)
+        ✗ why ↦ refused (extension.Skill id why))
     ← left_with homes file ended
     ← raised homes
     ⇒ skills_known homes
 
 skills_found : Text → Task (List Listing) ✗ Failure needs Fetching
   query ⇒ ⇒ searched usual_marketplace.search query
-      ▷ (✗ why ✗ conflicting ("Couldn't search skills.sh for \"" ⧺ query ⧺ "\": " ⧺ why))
+      ▷ (✗ why ✗ extension_refused (extension.Search query why))
 
 listing_installed : Homes × Text → Task (List CatalogSkill) ✗ Failure
     needs Skilled, Obtaining, Clearing, entropy
@@ -153,9 +154,14 @@ listing_installed : Homes × Text → Task (List CatalogSkill) ✗ Failure
 fetched_in : Homes × Text × Text → Task 𝟙 ✗ Failure needs Skilled, Obtaining
   homes, id, scratch ⇒
     folder ← skill_fetched usual_marketplace.archives id scratch
-        ▷ (✗ why ✗ conflicting ("Couldn't fetch listing " ⧺ id ⧺ ": " ⧺ why))
-    _      ← skill_installed homes folder False ▷ (✗ why ✗ within ("install listing " ⧺ id) why)
+        ▷ (✗ why ✗ extension_refused (extension.Install id why))
+    _      ← skill_installed homes folder False ▷ (✗ why ✗ installing id why)
     ! ()
+
+installing : Text × Failure → Failure
+  id, why ↦ why.refusal ▷ (
+      Extension (extension.Install _ detail) ↦ extension_refused (extension.Install id detail);
+      _ ↦ why)
 
 skill_installed : Homes × Text × Bool → Task Text ✗ Failure needs Skilled
   homes, from, is_replacing ⇒
@@ -172,7 +178,7 @@ placed_alone : Homes × Text × Bool → Task Placed ✗ Failure needs Skilled
     file    ← homes_entered homes
     ended   ← skill_placed places choices from is_replacing ▷ (
         placed ↦ Well placed;
-        ✗ why  ↦ refused ("Couldn't install the skill in " ⧺ from) why)
+        ✗ why  ↦ refused (extension.Install from why))
     ⇒ left_with homes file ended
 
 skills_placed : Homes × List Text → Task (List Placed) ✗ Failure needs Skilled
@@ -188,7 +194,9 @@ each_placed : List EngineHome × Customisation × List Text × List Placed → T
     ✗ Failure needs Skilled
   _, _, [], placed                       ⇒ ! reverse placed
   places, choices, from ∷ later, placed  ⇒
-    one ← skill_placed places choices from True ▷ (skill ↦ Well skill; ✗ why ↦ refused "" why)
+    one ← skill_placed places choices from True ▷ (
+        skill ↦ Well skill;
+        ✗ why ↦ Ill (conflicting why))
     ⇒ one ▷ (
         Well skill ↦ each_placed places choices later (skill ∷ placed);
         Ill why    ↦ taken_back from placed why.words)

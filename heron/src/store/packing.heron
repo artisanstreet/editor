@@ -4,7 +4,8 @@ use std/data/list (any, flat_map, try_fold, try_map)
 use std/data/map as maps
 use std/data/map (Map)
 use std/format/json (Json)
-use api/failure (Failure, bad_request)
+use api/failure (Failure, resource_refused)
+use api/refusal/resource as resource
 use content (Content, Ref, Rows, gathered, reference)
 use item (Answer, Choice, Kind, PlanStep, Question, StepStatus, Tool, item_styles)
 use json (written)
@@ -119,15 +120,14 @@ checked_record : Json → Text ✗ Failure
   value ↦ check_metadata value "" ▷ (_ ↦ sized_record (written value))
 
 sized_record : Text → Text ✗ Failure
-  record  ✗ bad_request
-      ("a collection record is " ⧺ decimal (#(bytes record))
-          ⧺ " bytes; the limit is 64 KiB, so authored text needs a source reference")
+  record  ✗ resource_refused
+      (resource.TooLarge resource.Record (Some (#(bytes record))) most_record_bytes)
       when #(bytes record) > most_record_bytes
   record  ↦ record
 
 kept_or_stored : ∀ A. List A × List Text × Load → Packed A ✗ Failure
   rows, records, load ↦ gathered (Rows records) (record ↦ Str record) ▷ (
-      _ ✗ bad_request ("the collection's data is " ⧺ decimal total ⧺ " bytes; the limit is 64 MiB")
+      _ ✗ resource_refused (resource.TooLarge resource.Collection (Some total) most_bytes)
           when total > most_bytes;
       _ ↦ Packed (Rows rows) load [] when #rows ≤ 64 ∧ size + 1 ≤ most_record_bytes;
       _ ↦ Packed (StoredRows source (#rows)) (Load weight [source.id]) [Made source records
@@ -144,11 +144,11 @@ source_texts : List Made → List (Ref × Text)
   made ↦ map made (one ↦ (one.source, join (map one.records (record ↦ record ⧺ "\n")) ""))
 
 check_metadata : Json × Text → 𝟙 ✗ Failure
-  Str body, key   ✗ bad_request
-      ("metadata field " ⧺ key ⧺ " is " ⧺ decimal (#(bytes body)) ⧺ " bytes; the limit is 4 KiB")
+  Str body, key   ✗
+      resource_refused (resource.TooLarge resource.Field (Some (#(bytes body))) most_field_bytes)
       when #(bytes body) > most_field_bytes ∧ ¬ any authored_fields (name ↦ name = key)
-  Arr items, key  ✗
-      bad_request ("field " ⧺ key ⧺ " has " ⧺ decimal (#items) ⧺ " entries; the limit is 256")
+  Arr items, _    ✗
+      resource_refused (resource.TooLarge resource.FieldEntries (Some (#items)) most_field_entries)
       when #items > most_field_entries
   Arr items, key  ↦ try_fold items () (_, item ↦ check_metadata item key)
   Obj members, _  ↦ try_fold members () (_, (key, value) ↦ check_metadata value key)

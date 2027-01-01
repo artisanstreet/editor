@@ -1,7 +1,8 @@
 gives Readying, Grounding, Ready ⊎, Starter ⊎, ready, raised
 
 use api/engine (EngineId, display_name, enabled_setting)
-use api/failure (Failure, bad_request, within)
+use api/failure (Failure, engine_refused, within)
+use api/refusal/engine as engine_why
 use api/thread (Run, StoredItem, Thread)
 use catalog/desk (default_in, models_in)
 use std/data/list (find_first)
@@ -62,7 +63,7 @@ just : 𝟙 → Task 𝟙 ✗ Failure
   () ⇒ ! ()
 
 turned_off : EngineId → Task 𝟙 ✗ Failure
-  engine ⇒ ✗ bad_request (display_name engine ⧺ " is turned off. Turn it on in Settings to use it.")
+  engine ⇒ ✗ engine_refused (engine_why.Disabled engine)
 
 context_of : Hub × Starter → Task (Maybe Text) ✗ Failure needs Readying
   hub, starter ⇒ ⇒ (starter.started.route, starter.started.session) ▷ (

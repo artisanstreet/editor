@@ -11,6 +11,7 @@ use std/protocol/url (without_dots)
 use std/system/environment (environment, variable)
 use std/text/text (drop, lines, lower, replace, split, split_once, starts_with, take, without_start)
 use api/media (Medium, media_source)
+use api/refusal/resource as resource
 use json as json
 use markdown/events (Event, Said, Tag)
 use markdown/reading (events_of)
@@ -206,10 +207,9 @@ is_own : Maybe Text × Text → Bool
 is_rooted : Text × Bool → Bool
   path, is_windows ↦ starts_with path "/" ∨ is_windows ∧ (starts_with path "\\\\" ∨ is_drive path)
 
-host_path : Written × Text × Host → Text ✗ Text
+host_path : Written × Text × Host → Text ✗ resource.ResourceRefusal
   written, folder, host ↦ inside_wsl_of host (without_scheme written.path) ▷ (
-      Elsewhere name ✗
-          "the file is in the WSL distribution " ⧺ name ⧺ ", which Forge does not run in";
+      Elsewhere name ✗ resource.OtherDistribution written.path name;
       Local path     ↦
           under (written.is_from_home ▷ (True ↦ home_in host; False ↦ folder)) path host.is_windows)
 
@@ -218,8 +218,8 @@ inside_wsl_of : Host × Text → Drives
       Some drives ↦ inside_wsl path drives host.distribution;
       None        ↦ Local path)
 
-home_in : Host → Text ✗ Text
-  host ↦ host.home ▷ (Some home ↦ home; None ✗ "Forge has no home directory")
+home_in : Host → Text ✗ resource.ResourceRefusal
+  host ↦ host.home ▷ (Some home ↦ home; None ✗ resource.NoHome)
 
 under : Text × Text × Bool → Text
   _, path, is_windows  ↦ path   when is_rooted path is_windows
@@ -259,7 +259,7 @@ from_folder : Text × Maybe Text → Text
           is_windows = False,
           drives = Some "/mnt",
           distribution})
-      ▷ (path ↦ path; ✗ why ↦ why)
+      ▷ (path ↦ path; ✗ why ↦ resource.words_for why)
 
 test from_folder from "crates/forge-runs/tests/resources/paths.rs"
   ("D:/game/Saved/final/front.png", Some "Ubuntu")                ↦
@@ -272,9 +272,9 @@ test from_folder from "crates/forge-runs/tests/resources/paths.rs"
   ("file://wsl.localhost/Ubuntu/tmp/shot.png", Some "Ubuntu")     ↦ "/tmp/shot.png"
   ("//WSL.localhost/ubuntu/tmp/shot.png", Some "Ubuntu")          ↦ "/tmp/shot.png"
   ("//wsl$/Debian/tmp/shot.png", Some "Ubuntu")                   ↦
-      "the file is in the WSL distribution Debian, which Forge does not run in"
+      "//wsl$/Debian/tmp/shot.png is in the WSL distribution Debian, which Forge doesn't run in."
   ("//wsl$/Ubuntu/tmp/shot.png", None)                            ↦
-      "the file is in the WSL distribution Ubuntu, which Forge does not run in"
+      "//wsl$/Ubuntu/tmp/shot.png is in the WSL distribution Ubuntu, which Forge doesn't run in."
   ("docs/assets/after.png", Some "Ubuntu")                        ↦
       "/work/project/docs/assets/after.png"
   ("file:///tmp/with%20space.png", Some "Ubuntu")                 ↦ "/tmp/with space.png"

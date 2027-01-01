@@ -8,7 +8,7 @@ use std/database/sqlite (checked_query)
 use std/format/json (Json)
 use std/number/integer (larger, smaller)
 use sqlite (DbError, SQLite)
-use api/failure (Failure, bad_request, conflicting, internal)
+use api/failure (Failure, conflicting, internal)
 use api/thread (Continuation, Run, StoredItem, Thread, run_status_name, item_from)
 use content (Content)
 use item (Kind, Status, is_settled, status_named)
@@ -261,7 +261,7 @@ input_accepted : Tx × Prior × Text × Text × Bool → Task Tx ✗ DbError ⊎
                     status = Done});
         UserMessage _ _ _ _ _, False ↦ as_it_is tx;
         _, _                         ↦
-            stopped tx (bad_request ("item " ⧺ item.id ⧺ " is not a user message")))
+            stopped tx (internal ("item " ⧺ item.id ⧺ " is not a user message")))
     ⇒ chosen
 
 input_taken : Tx × Prior × StoredItem → Task Tx ✗ DbError ⊎ Halt needs SQLite

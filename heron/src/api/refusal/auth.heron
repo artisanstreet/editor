@@ -1,0 +1,14 @@
+gives AuthRefusal ⊎, words_for, code_for
+
+use api/error_code (ErrorCode)
+
+AuthRefusal = NoCertificate ⊎ NotPaired ⊎ PairCode ⊎ Tunnel
+
+words_for : AuthRefusal → Text
+  NoCertificate  ↦ "The connection carries no client certificate."
+  NotPaired      ↦ "This device isn't paired with Forge."
+  PairCode       ↦ "That pairing code is wrong or expired."
+  Tunnel         ↦ "This tunneled call isn't authorized."
+
+code_for : AuthRefusal → ErrorCode
+  _ ↦ Unauthorized

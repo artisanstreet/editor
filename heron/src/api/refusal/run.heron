@@ -1,0 +1,77 @@
+gives RunRefusal ⊎, AnswerRefusal ⊎, words_for, code_for
+
+use api/error_code (ErrorCode)
+use api/engine (EngineId, engine_name)
+
+RunRefusal = AlreadyWorking {thread : Text}
+           ⊎ NothingToContinue {thread : Text}
+           ⊎ NotQueued {item : Text}
+           ⊎ NoGoal {thread : Text}
+           ⊎ Ending {thread : Text}
+           ⊎ NoSession {thread : Text, engine : EngineId}
+           ⊎ CommandUnsupported {thread : Text, engine : EngineId}
+           ⊎ MessageIdTaken {item : Text}
+           ⊎ TextTooLarge {bytes : ℤ, limit : ℤ}
+           ⊎ TooManyImages {count : ℤ, limit : ℤ}
+           ⊎ ImageTooLarge {blob : Text, bytes : ℤ, limit : ℤ}
+           ⊎ ImagesTooLarge {bytes : ℤ, limit : ℤ}
+           ⊎ ImageMissing {blob : Text}
+           ⊎ InvalidConfig
+           ⊎ ConfigTooLarge {bytes : ℤ, limit : ℤ}
+           ⊎ AnswerRefused {item : Maybe Text, reason : AnswerRefusal}
+
+AnswerRefusal = NotAnApproval
+              ⊎ DecisionNotOffered
+              ⊎ NotWaiting
+              ⊎ RunEnded
+              ⊎ EngineStopped
+              ⊎ AnsweredDifferently
+              ⊎ NotAQuestion
+              ⊎ Invalid {detail : Text}
+
+words_for : RunRefusal → Text
+  AlreadyWorking thread             ↦ "Thread " ⧺ thread ⧺ " is already working."
+  NothingToContinue thread          ↦ "Thread " ⧺ thread ⧺ " has no stopped turn to continue."
+  NotQueued item                    ↦ "Message " ⧺ item ⧺ " is no longer queued."
+  NoGoal thread                     ↦ "Thread " ⧺ thread ⧺ " has no goal."
+  Ending thread                     ↦
+      "The run of thread " ⧺ thread ⧺ " is ending; try again in a moment."
+  NoSession thread engine           ↦
+      engine_name engine ⧺ " never started the session of thread " ⧺ thread ⧺ "."
+  CommandUnsupported thread engine  ↦
+      engine_name engine ⧺ " can't read the command sent to thread " ⧺ thread ⧺ "."
+  MessageIdTaken item               ↦
+      "Message id " ⧺ item ⧺ " was already used with different content or thread."
+  TextTooLarge bytes limit          ↦
+      "The message is " ⧺ decimal bytes ⧺ " bytes; it can be at most " ⧺ decimal limit ⧺ "."
+  TooManyImages count limit         ↦
+      "The message has " ⧺ decimal count ⧺ " images; it can have at most " ⧺ decimal limit ⧺ "."
+  ImageTooLarge blob bytes limit    ↦ "Image " ⧺ blob ⧺ " is " ⧺ decimal bytes
+      ⧺ " bytes; an image can be at most " ⧺ decimal limit ⧺ "."
+  ImagesTooLarge bytes limit        ↦ "The message's images total " ⧺ decimal bytes
+      ⧺ " bytes; they can total at most " ⧺ decimal limit ⧺ "."
+  ImageMissing blob                 ↦ "Image " ⧺ blob ⧺ " is missing or invalid."
+  InvalidConfig                     ↦ "The message sets a context window its engine doesn't offer."
+  ConfigTooLarge bytes limit        ↦ "The message's settings are " ⧺ decimal bytes
+      ⧺ " bytes; they can be at most " ⧺ decimal limit ⧺ "."
+  AnswerRefused _ reason            ↦ answer_words reason
+
+answer_words : AnswerRefusal → Text
+  NotAnApproval        ↦ "That item isn't an approval request."
+  DecisionNotOffered   ↦ "This request doesn't offer that decision."
+  NotWaiting           ↦ "This question isn't waiting for an answer."
+  RunEnded             ↦ "The run that asked has ended."
+  EngineStopped        ↦ "This question needs its engine, which has stopped."
+  AnsweredDifferently  ↦ "This question was already answered differently."
+  NotAQuestion         ↦ "That item isn't a question."
+  Invalid detail       ↦ "The answers don't match the questions: " ⧺ detail
+
+code_for : RunRefusal → ErrorCode
+  AlreadyWorking _     ↦ Conflict
+  NothingToContinue _  ↦ Conflict
+  NotQueued _          ↦ Conflict
+  NoGoal _             ↦ Conflict
+  Ending _             ↦ Conflict
+  NoSession _ _        ↦ Conflict
+  AnswerRefused _ _    ↦ Conflict
+  _                    ↦ BadRequest

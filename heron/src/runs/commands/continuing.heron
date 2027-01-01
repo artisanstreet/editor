@@ -1,7 +1,8 @@
 gives Continuing, turn_continued
 
 use sqlite (DbError, SQLite)
-use api/failure (Failure, conflicting)
+use api/failure (Failure, run_refused)
+use api/refusal/run as run
 use api/thread (Continuation, is_stopped)
 use runs/desk as desks
 use runs/gate (entered, left)
@@ -28,8 +29,8 @@ just : 𝟙 → Task 𝟙 ✗ Failure
 failed : Failure → Task 𝟙 ✗ Failure
   why ⇒ ✗ why
 
-refused : Text × Text → Task 𝟙 ✗ Failure
-  thread, why ⇒ ✗ conflicting ("continue thread " ⧺ thread ⧺ ": " ⧺ why)
+refused : run.RunRefusal → Task 𝟙 ✗ Failure
+  why ⇒ ✗ run_refused why
 
 continued_inside : Hub × Text → Task 𝟙 ✗ Failure needs Continuing
   hub, thread ⇒
@@ -38,8 +39,8 @@ continued_inside : Hub × Text → Task 𝟙 ✗ Failure needs Continuing
     ⇒ state ▷ (
         turns.Recorded       ↦ just ();
         turns.Record         ↦ recorded hub thread;
-        turns.Busy           ↦ refused thread "The thread is already working.";
-        turns.NothingStopped ↦ refused thread "The thread has no stopped turn to continue.";
+        turns.Busy           ↦ refused (run.AlreadyWorking thread);
+        turns.NothingStopped ↦ refused (run.NothingToContinue thread);
         turns.NotHeld        ↦ from_rest hub thread)
 
 requested_now : Hub × Text → Task 𝟙 ✗ Failure needs Continuing
@@ -59,9 +60,7 @@ from_rest : Hub × Text → Task 𝟙 ✗ Failure needs Continuing
   hub, thread ⇒
     latest    ← looked_up hub.store ("read the latest run of thread " ⧺ thread) thread latest_run
     has_ended = latest ▷ (Some run ↦ is_stopped run.status; None ↦ False)
-    ⇒ has_ended ▷ (
-        True  ↦ started_again hub thread;
-        False ↦ refused thread "The thread has no stopped turn to continue.")
+    ⇒ has_ended ▷ (True ↦ started_again hub thread; False ↦ refused (run.NothingToContinue thread))
 
 started_again : Hub × Text → Task 𝟙 ✗ Failure needs Continuing
   hub, thread ⇒

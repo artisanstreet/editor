@@ -4,7 +4,8 @@ use std/data/list (any, flat_map, zip)
 use std/number/integer (larger, smaller)
 use api/agent as agents
 use api/agent (AgentState)
-use api/failure (Failure, bad_request, internal, not_found)
+use api/failure (Failure, bad_request, internal, thread_refused)
+use api/refusal/thread as threads
 use api/thread (Config, StoredItem)
 use runs/agents/finding (agent_allowed, agent_named)
 use runs/agents/info (AgentInfo, Child, has_stopped)
@@ -221,9 +222,7 @@ thread_watched : Hub × Text × Maybe AgentState × ℤ → Task PeerAgent ✗ F
     number  ← watch.asked hub.watch (watch.Following {keys = [watch.OfThread thread], bell})
     now     ← () @ now
     context ← looked_up hub.store ("read thread " ⧺ thread) thread child_context
-    _       = context.config ▷ (
-        Some _ ↦ ();
-        None   ✗ not_found ("thread " ⧺ thread ⧺ " does not exist"))
+    _       = context.config ▷ (Some _ ↦ (); None ✗ thread_refused (threads.NotFound thread))
     ended   ← peer_round hub thread after bell (now + smaller time longest_peer_wait) ▷ (
         peer  ↦ Seen peer;
         ✗ why ↦ Unseen why)

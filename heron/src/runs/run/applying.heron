@@ -7,6 +7,7 @@ use std/system/file (file_facts)
 use sqlite (DbError, SQLite)
 use api/change as changes
 use api/engine (EngineId)
+use api/error_code as errors
 use api/failure as failures
 use api/failure (Failure)
 use api/message (blank_change)
@@ -438,7 +439,7 @@ Loaded = Read (Array Byte) ⊎ NotRead Text
 picture_put : Hub × Text × Array Byte → Task Pictured needs Applying
   hub, path, content ⇒ ⇒ image_made hub.store content pictures.Generated ▷ (
       blob  ↦ Kept blob.hash;
-      ✗ why ↦ why.code = failures.Internal ▷ (
+      ✗ why ↦ why.code = errors.Internal ▷ (
           True  ↦ NotStored why;
           False ↦ Unkeepable ("Forge couldn't keep the image at " ⧺ path ⧺ ": " ⧺ why.words)))
 

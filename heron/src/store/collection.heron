@@ -9,7 +9,8 @@ use std/format/json (Json)
 use std/text/text (split)
 use sqlite (DbError, SQLite)
 use api/change (EditTotals)
-use api/failure (Failure, bad_request)
+use api/failure (Failure, internal, resource_refused)
+use api/refusal/resource as resource
 use api/thread (StoredItem, item_body)
 use content (Content, Ref, Rows, shortened)
 use item (Answer, FileChange, Kind, Question, Tool, item_styles)
@@ -95,7 +96,7 @@ weight_in : Tx × Ref × ℤ → Task (Tx × Weight) ✗ DbError ⊎ Halt needs 
   tx, source, count ⇒
     (tx, found) ← first_of tx (metrics_of source.id)
     chosen      = found ▷ (
-        None     ↦ halted tx (bad_request ("content " ⧺ source.id ⧺ " is no longer stored"));
+        None     ↦ halted tx (resource_refused (resource.ContentNotFound source.id));
         Some row ↦ matching tx source count row)
     ⇒ chosen
 
@@ -103,8 +104,7 @@ matching : Tx × Ref × ℤ × CollectionMetricsRow → Task (Tx × Weight) ✗ 
   tx, source, count, row
       when count = row.count ∧ source.bytes = row.bytes ∧ source.lines = row.lines ⇒
     ! (tx, Weight row.authored_bytes row.structural_bytes)
-  tx, source, _, _ ⇒ ✗ Halt tx
-      (bad_request ("content " ⧺ source.id ⧺ " is unknown or does not match its reference"))
+  tx, source, _, _ ⇒ ✗ Halt tx (resource_refused (resource.ContentNotFound source.id))
 
 each_made : Tx × List Made → Task Tx ✗ DbError ⊎ Halt needs SQLite
   tx, []          ⇒ ! tx
@@ -149,10 +149,10 @@ records_from : List Text × ℤ × ℤ → List Record ✗ Failure
 record_in : Text × ℤ × ℤ × ℤ → Record ✗ Failure
   body, ordinal, start, end ↦ read body ▷ (
       value ↦ identified (Record ordinal start end (key_in value) (words_at value "label"));
-      ✗ _   ✗ bad_request "a collection record is not JSON")
+      ✗ _   ✗ internal "a collection record is not JSON")
 
 identified : Record → Record ✗ Failure
-  record  ✗ bad_request "a collection record's identity is empty or longer than 4096 bytes"
+  record  ✗ resource_refused resource.RecordIdentity
       when record.key ▷ (Some key ↦ key = "" ∨ #(bytes key) > 4096; None ↦ False)
   record  ↦ record
 
@@ -192,12 +192,9 @@ kind_value : Json → Json
   body ↦ at body "kind"
 
 checked_bytes : ℤ × ℤ → 𝟙 ✗ Failure
-  size, _   ✗
-      bad_request ("the item's metadata is " ⧺ decimal size ⧺ " bytes; the limit is 512 KiB")
+  size, _   ✗ resource_refused (resource.TooLarge resource.Metadata (Some size) most_item_bytes)
       when size > most_item_bytes
-  _, total  ✗ bad_request
-      ("the item's authored and structural data is " ⧺ decimal total
-          ⧺ " bytes; the limit is 64 MiB")
+  _, total  ✗ resource_refused (resource.TooLarge resource.ItemData (Some total) most_data_bytes)
       when total > most_data_bytes
   _, _      ↦ ()
 
@@ -295,10 +292,10 @@ patch_of : FileChange → List Content
 
 record_page : Tx × Text × ℤ × Maybe ℤ × ℤ → Task (Tx × Maybe Page) ✗ DbError ⊎ Halt needs SQLite
   tx, id, _, _, _
-      when ¬ is_content_id id ⇒ ✗ Halt tx (bad_request (id ⧺ " is not a content identity"))
+      when ¬ is_content_id id ⇒ ✗ Halt tx (resource_refused (resource.InvalidContent id))
   tx, _, _, Some limit, most
-      when limit < 1 ∨ limit > most ⇒ ✗ Halt tx
-          (bad_request ("a page of " ⧺ decimal limit ⧺ " records is outside 1.." ⧺ decimal most))
+      when
+          limit < 1 ∨ limit > most ⇒ ✗ Halt tx (resource_refused (resource.RangeLimit limit 1 most))
   tx, id, offset, limit, most  ⇒
     (tx, found) ← first_of tx (header_of id)
     chosen      = found ▷ (
@@ -310,10 +307,8 @@ record_page : Tx × Text × ℤ × Maybe ℤ × ℤ → Task (Tx × Maybe Page) 
 
 some_page : Tx × Ref × ℤ × ℤ × ℤ → Task (Tx × Maybe Page) ✗ DbError ⊎ Halt needs SQLite
   tx, source, total, offset, _
-      when offset > total ⇒ ✗ Halt tx
-          (bad_request
-              ("offset " ⧺ decimal offset ⧺ " is past the " ⧺ decimal total
-                  ⧺ " records of collection " ⧺ source.id))
+      when offset > total ⇒ ✗
+          Halt tx (resource_refused (resource.OffsetPastEnd source.id offset total))
   tx, source, total, offset, _
       when offset = total ⇒ ! (tx, Some (Page source offset offset total []))
   tx, source, total, offset, limit  ⇒

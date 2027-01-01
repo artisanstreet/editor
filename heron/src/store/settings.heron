@@ -7,7 +7,8 @@ use std/database/sqlite (checked_query)
 use std/format/json (Json, member)
 use sqlite (DbError, SQLite)
 use api/change (Change, committed)
-use api/failure (Failure, bad_request, internal)
+use api/failure (Failure, internal, setting_refused)
+use api/refusal/setting as setting
 use api/setting (is_on, switch_in)
 use json (read, same, with_member, written)
 use models/rules (customizations_key, model_rules)
@@ -91,10 +92,7 @@ counted : Tx × Text × ℤ → Task Tx ✗ DbError ⊎ Halt needs SQLite
 
 grown : Tx × Text × ℤ → Task Tx ✗ DbError ⊎ Halt needs SQLite
   tx, key, total
-      when total > most_bytes ⇒ ✗ Halt tx
-          (bad_request
-              ("saving setting " ⧺ key ⧺ " would make the settings " ⧺ decimal total
-                  ⧺ " bytes; the limit is 8 MiB"))
+      when total > most_bytes ⇒ ✗ Halt tx (setting_refused (setting.Full key total most_bytes))
   tx, _, total  ⇒ ! with_settings_total tx (Some total)
 
 pauses_ended : Tx × Text × Json → Task Tx ✗ DbError ⊎ Halt needs SQLite
@@ -122,7 +120,7 @@ setting_changed : Tx × Text × Json → Task (Tx × ℤ) ✗ DbError ⊎ Halt n
 storable : Text × Json → 𝟙 ✗ Failure
   key, value  ↦ model_rules value ▷ (
       _     ↦ ();
-      ✗ why ✗ bad_request ("the model customizations are invalid: " ⧺ why.words))
+      ✗ why ✗ setting_refused (setting.InvalidCustomizations why.words))
       when key = customizations_key
   _, _        ↦ ()
 

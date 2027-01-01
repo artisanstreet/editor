@@ -5,7 +5,7 @@ gives SavedRun ⊎, run_saved, run_settled, thread_settled, threads_recovered, P
 use std/data/list (try_map)
 use std/database/sqlite (checked_query)
 use sqlite (DbError, SQLite)
-use api/failure (conflicting)
+use api/failure (internal)
 use api/thread (Continuation, Run, RunStatus, Thread, is_daemon, is_drone, is_stopped, run_json)
 use item as items
 use store/endings (inputs_cancelled, inputs_retried, items_carried, items_ended)
@@ -122,7 +122,7 @@ saved_over : Tx × Run × Maybe Run × Maybe Thread → Task (Tx × SavedRun) �
   tx, run, None, thread      ⇒ ⇒ stored_run tx run thread False
   tx, run, Some old, thread  ⇒
     chosen = old.thread_id ≠ run.thread_id ▷ (
-        True  ↦ halted tx (conflicting (moved_message old run));
+        True  ↦ halted tx (internal (moved_message old run));
         False ↦ replaced_run tx run old thread)
     ⇒ chosen
 

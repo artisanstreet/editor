@@ -1,0 +1,31 @@
+gives SettingRefusal ⊎, words_for, code_for
+
+use api/error_code (ErrorCode)
+use api/engine (EngineId, engine_name)
+
+SettingRefusal = Unknown {key : Text}
+               ⊎ OwnRoute {key : Text, route : Text}
+               ⊎ InvalidValue {key : Text, detail : Text}
+               ⊎ Full {key : Text, bytes : ℤ, limit : ℤ}
+               ⊎ ModelUnavailable {engine : EngineId, model : Text}
+               ⊎ ConfigEngine {engine : EngineId, sent : EngineId}
+               ⊎ ConfigWithoutModel {engine : EngineId}
+               ⊎ InvalidCustomizations {detail : Text}
+
+words_for : SettingRefusal → Text
+  Unknown key                    ↦ "Setting " ⧺ key ⧺ " isn't one clients can change."
+  OwnRoute key route             ↦ "Setting " ⧺ key ⧺ " is saved through " ⧺ route ⧺ "."
+  InvalidValue key detail        ↦ "Setting " ⧺ key ⧺ " doesn't take that value: " ⧺ detail ⧺ "."
+  Full key bytes limit           ↦ "Saving setting " ⧺ key ⧺ " would make the settings "
+      ⧺ decimal bytes ⧺ " bytes; they can be at most " ⧺ decimal limit ⧺ "."
+  ModelUnavailable engine model  ↦
+      "The " ⧺ engine_name engine ⧺ " model " ⧺ model ⧺ " is unavailable."
+  ConfigEngine engine sent       ↦
+      "The settings for " ⧺ engine_name sent ⧺ " were sent to " ⧺ engine_name engine ⧺ "."
+  ConfigWithoutModel engine      ↦ "The " ⧺ engine_name engine ⧺ " settings name no model."
+  InvalidCustomizations detail   ↦ "The model customizations are invalid: " ⧺ detail
+
+code_for : SettingRefusal → ErrorCode
+  Full _ _ _               ↦ Conflict
+  InvalidCustomizations _  ↦ Conflict
+  _                        ↦ BadRequest

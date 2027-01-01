@@ -1,6 +1,6 @@
 gives project_created, project_addressed, project_removed, thread_begun, editor_thread_begun,
     thread_changed, title_replaced, marked_unread, thread_rested, checked_config, title_problem,
-    last_project_key
+    ConfigProblem ⊎, largest_config, last_project_key
 
 use std/database/sqlite (checked_query)
 use std/format/json (Json, member)
@@ -8,7 +8,10 @@ use std/number/integer (larger, smaller)
 use std/text/text (drop, replace, starts_with)
 use std/system/path (file_name)
 use sqlite (DbError, SQLite)
-use api/failure (Failure, bad_request, not_found)
+use api/failure (Failure, agent_refused, project_refused, thread_refused)
+use api/refusal/thread as threads
+use api/refusal/project as project
+use api/refusal/agent as agents
 use api/message (NewThread, ThreadChange)
 use api/thread (Config, Project, StoredItem, Thread, config_json, is_live)
 use api/engine (EngineId)
@@ -49,11 +52,9 @@ project_created : Tx × Text × Text × Maybe Text → Task (Tx × Project) ✗ 
     ⇒ chosen
 
 checked_project : Text × Maybe Text → 𝟙 ✗ Failure
-  path, _       ✗
-      bad_request ("the project path is " ⧺ decimal (#(bytes path)) ⧺ " bytes; the limit is 4096")
+  path, _       ✗ project_refused (project.PathTooLong (#(bytes path)) longest_path)
       when #(bytes path) > longest_path
-  _, Some name  ✗
-      bad_request ("the project name is " ⧺ decimal (#(bytes name)) ⧺ " bytes; the limit is 256")
+  _, Some name  ✗ project_refused (project.NameTooLong (#(bytes name)) longest_name)
       when #(bytes name) > longest_name
   _, _          ↦ ()
 
@@ -72,7 +73,7 @@ project_begun : Tx × Text × Text × Maybe Text → Task (Tx × Project) ✗ Db
         web_url = None})
 
 room_for_projects : Maybe CountRow → 𝟙 ✗ Failure
-  Some row  ✗ bad_request "Forge already has 1000 projects"   when row.count ≥ most_projects
+  Some row  ✗ project_refused (project.TooMany most_projects)   when row.count ≥ most_projects
   _         ↦ ()
 
 folder_name : Text → Text
@@ -113,12 +114,17 @@ project_dropped : Tx × Project → Task (Tx × Maybe Project) ✗ DbError ⊎ H
     (tx, saved) ← project_written tx (project {is_removed = True})
     ! (tx, Some saved)
 
-checked_config : Config → 𝟙 ✗ Failure
-  config ↦ size > largest_config ▷ (
-      True  ✗ bad_request ("the config is " ⧺ decimal size ⧺ " bytes; the limit is 16384");
-      False ↦ sets_unknown_window config ▷ (
-          True  ✗ bad_request "the config sets a context window its engine does not offer";
-          False ↦ ()))
+ConfigProblem = UnknownWindow ⊎ Oversized ℤ
+
+thread_config : Text → (ConfigProblem → Failure)
+  id ↦ (
+      UnknownWindow  ↦ thread_refused (threads.InvalidConfig id);
+      Oversized size ↦ thread_refused (threads.ConfigTooLarge id size largest_config))
+
+checked_config : Config × (ConfigProblem → Failure) → 𝟙 ✗ Failure
+  config, failure ↦ size > largest_config ▷ (
+      True  ✗ failure (Oversized size);
+      False ↦ sets_unknown_window config ▷ (True ✗ failure UnknownWindow; False ↦ ()))
       where size = #(bytes (written (config_json config)))
 
 sets_unknown_window : Config → Bool
@@ -128,11 +134,10 @@ sets_unknown_window : Config → Bool
 has_window : Config → Bool
   config ↦ member config.options "context_window" ≠ None
 
-title_problem : Maybe Text → 𝟙 ✗ Failure
-  Some title  ✗
-      bad_request ("the title is " ⧺ decimal (#(bytes title)) ⧺ " bytes; the limit is 1024")
+title_problem : Text × Maybe Text → 𝟙 ✗ Failure
+  id, Some title  ✗ thread_refused (threads.TitleTooLong id (#(bytes title)) longest_title)
       when #(bytes title) > longest_title
-  _           ↦ ()
+  _, _            ↦ ()
 
 thread_begun : Tx × NewThread × Maybe StoredItem → Task (Tx × Thread) ✗ DbError ⊎ Halt needs SQLite
   tx, new, saved ⇒
@@ -155,8 +160,8 @@ project_remembered : Tx × Thread → Task (Tx × Thread) ✗ DbError ⊎ Halt n
 
 fresh_thread : Tx × NewThread × Maybe StoredItem → Task (Tx × Thread) ✗ DbError ⊎ Halt needs SQLite
   tx, new, saved ⇒
-    tx            ← allowed tx (_ ↦ checked_config new.config)
-    tx            ← allowed tx (_ ↦ title_problem new.title)
+    tx            ← allowed tx (_ ↦ checked_config new.config (thread_config new.id))
+    tx            ← allowed tx (_ ↦ title_problem new.id new.title)
     (tx, project) ← found_project tx new.project_id
     tx            ← allowed tx (_ ↦ open_project project new.project_id)
     tx            ← with_lineage tx new saved
@@ -183,15 +188,15 @@ fresh_thread : Tx × NewThread × Maybe StoredItem → Task (Tx × Thread) ✗ D
         queued = []})
 
 open_project : Maybe Project × Text → 𝟙 ✗ Failure
-  None, id          ✗ not_found ("project " ⧺ id ⧺ " not found")
-  Some project, id  ✗ not_found ("project " ⧺ id ⧺ " was removed")   when project.is_removed
+  None, id          ✗ project_refused (project.NotFound id)
+  Some project, id  ✗ project_refused (project.Removed id)   when project.is_removed
   _, _              ↦ ()
 
 with_lineage : Tx × NewThread × Maybe StoredItem → Task Tx ✗ DbError ⊎ Halt needs SQLite
   tx, new, saved ⇒
     chosen = (new.parent_thread_id, new.spawned_by) ▷ (
         None, None         ↦ as_it_is tx;
-        None, Some agent   ↦ stopped tx (bad_request ("agent " ⧺ agent ⧺ " needs a parent thread"));
+        None, Some agent   ↦ stopped tx (agent_refused (agents.WithoutParent new.id agent));
         Some parent, agent ↦ with_parent tx new parent agent saved)
     ⇒ chosen
 
@@ -205,7 +210,7 @@ with_parent : Tx × NewThread × Text × Maybe Text × Maybe StoredItem → Task
 
 known_parent : Maybe Thread × NewThread × Text → 𝟙 ✗ Failure
   Some _, new, parent  ↦ ()   when parent ≠ new.id
-  _, _, parent         ✗ not_found ("parent thread " ⧺ parent ⧺ " not found")
+  _, new, parent       ✗ thread_refused (threads.ParentNotFound new.id parent)
 
 with_agent : Tx × NewThread × Text × Text × Maybe StoredItem → Task Tx ✗ DbError ⊎ Halt needs SQLite
   tx, new, parent, agent, saved ⇒
@@ -219,8 +224,7 @@ with_agent : Tx × NewThread × Text × Text × Maybe StoredItem → Task Tx ✗
 
 owned_child : Maybe StoredItem × Text × Text × Text → 𝟙 ✗ Failure
   Some item, thread, parent, _  ↦ ()   when item.thread_id = parent ∧ runs_thread item.kind thread
-  _, _, parent, agent           ✗
-      not_found ("agent " ⧺ agent ⧺ " is not part of parent thread " ⧺ parent)
+  _, thread, parent, agent      ✗ agent_refused (agents.NotInParent thread parent agent)
 
 runs_thread : Kind × Text → Bool
   Agent agent, thread  ↦ agent.thread = None ∨ agent.thread = Some thread
@@ -228,8 +232,10 @@ runs_thread : Kind × Text → Bool
 
 thread_changed : Tx × Text × ThreadChange → Task (Tx × Maybe Thread) ✗ DbError ⊎ Halt needs SQLite
   tx, id, change ⇒
-    tx          ← allowed tx (_ ↦ change.config ▷ (Some config ↦ checked_config config; None ↦ ()))
-    tx          ← allowed tx (_ ↦ title_problem change.title)
+    tx          ← allowed tx (_ ↦ change.config ▷ (
+        Some config ↦ checked_config config (thread_config id);
+        None        ↦ ()))
+    tx          ← allowed tx (_ ↦ title_problem id change.title)
     (tx, found) ← found_thread tx id
     chosen      = found ▷ (Some thread ↦ change_applied tx thread change; None ↦ given_back tx None)
     ⇒ chosen
@@ -256,7 +262,7 @@ with_read : Thread × Maybe ℤ → Thread
 title_replaced : Tx × Text × Maybe Text × Text → Task (Tx × Maybe Thread) ✗ DbError ⊎ Halt
     needs SQLite
   tx, id, expected, title ⇒
-    tx          ← allowed tx (_ ↦ title_problem (Some title))
+    tx          ← allowed tx (_ ↦ title_problem id (Some title))
     (tx, found) ← found_thread tx id
     chosen      = found ▷ (
         Some thread ↦ (thread.title = expected, thread.title = Some title) ▷ (

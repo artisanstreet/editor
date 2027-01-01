@@ -9,7 +9,8 @@ use std/system/clock (steady_time)
 use std/system/entropy
 use std/text/text (lower)
 use sqlite (DbError, SQLite)
-use api/failure (Failure, bad_request, conflicting, internal, not_found, within)
+use api/failure (Failure, internal, mcp_refused, within)
+use api/refusal/mcp as mcps
 use api/mcp_server (McpServer, Mutation, servers_from)
 use item (ServerIssue)
 use json as json
@@ -188,10 +189,8 @@ sign_in_started : Mcp × Text × Text → Task Started ✗ Failure needs Signing
     servers ← servers_configured mcp.store
     server  = find_first servers (server ↦ server.name = name) ▷ (
         Some server ↦ server;
-        None        ✗ not_found ("There is no MCP server " ⧺ name ⧺ "."))
-    url     = http_url server ▷ (
-        Some url ↦ url;
-        None     ✗ bad_request (name ⧺ " runs as a program; only HTTP servers sign in."))
+        None        ✗ mcp_refused (mcps.UnknownServer name))
+    url     = http_url server ▷ (Some url ↦ url; None ✗ mcp_refused (mcps.NotHttp name))
     ← entered mcp.gate (door_of name)
     ended   ← started_under mcp server url redirect ▷ (found ↦ Well found; ✗ why ↦ Ill why)
     ← left mcp.gate (door_of name)
@@ -217,19 +216,17 @@ begun : Started → Task Started ✗ Failure
 started_anew : Mcp × McpServer × Text × Text × ℤ → Task Started ✗ Failure needs Signing
   mcp, server, url, redirect, era ⇒
     found ← probed server.name url server.headers mcp.version
-        ▷ (✗ why ✗ conflicting ("Couldn't check how " ⧺ server.name ⧺ " signs in: " ⧺ why))
+        ▷ (✗ why ✗ mcp_refused (mcps.Probe server.name why))
     ⇒ found ▷ (
         SignIn discovery ↦ started_with mcp server.name url redirect era discovery;
-        Open             ↦
-            not_started mcp server.name None (server.name ⧺ " answers without signing in.");
-        NeedsToken       ↦ not_started mcp server.name (Some WantsToken)
-            (server.name
-                ⧺ " doesn't offer OAuth sign-in; it needs a token in an Authorization header."))
+        Open             ↦ not_started mcp server.name None (mcps.Open server.name);
+        NeedsToken       ↦
+            not_started mcp server.name (Some WantsToken) (mcps.NeedsToken server.name))
 
-not_started : Mcp × Text × Maybe AuthStatus × Text → Task Started ✗ Failure needs Signing
+not_started : Mcp × Text × Maybe AuthStatus × mcps.McpRefusal → Task Started ✗ Failure needs Signing
   mcp, name, status, why ⇒
     ← recorded mcp name status
-    ✗ conflicting why
+    ✗ mcp_refused why
 
 started_with : Mcp × Text × Text × Text × ℤ × Discovery → Task Started ✗ Failure needs Signing
   mcp, name, url, redirect, era, discovery ⇒
@@ -289,21 +286,19 @@ settled_client : Registered → Task Registered ✗ Failure
 
 client_made : Mcp × Text × Text × Discovery × Text → Task Registered ✗ Failure needs Signing
   mcp, name, url, discovery, redirect ⇒
-    client  ← registered name discovery redirect
-        ▷ (✗ why ✗ conflicting ("Couldn't register Artisan to sign in to " ⧺ name ⧺ ": " ⧺ why))
+    client  ←
+        registered name discovery redirect ▷ (✗ why ✗ mcp_refused (mcps.Registration name why))
     is_kept ← secret_kept mcp name url secrets.Client (json.written (client_json client))
     ⇒ is_kept ▷ (True ↦ settled_client client; False ↦ declined (moved_away name))
 
 moved_away : Text → Failure
-  name ↦ conflicting (name ⧺ " was removed or changed while signing in; nothing was saved.")
+  name ↦ mcp_refused (mcps.ChangedDuringSignIn name)
 
 sign_in_finished : Mcp × Text × Text × CallbackIssuer → Task Text ✗ Failure needs Signing
   mcp, state, grant, issuer ⇒
     at            ← moment ()
     Found _ found ← Taking state at @ mcp.flows
-    flow          = found ▷ (
-        Some (_, flow) ↦ flow;
-        None           ✗ bad_request "That sign-in expired or was cancelled; start it again.")
+    flow          = found ▷ (Some (_, flow) ↦ flow; None ✗ mcp_refused mcps.SignInExpired)
     ← entered mcp.gate (door_of flow.server)
     ended         ← finished_under mcp flow grant issuer ▷ (_ ↦ Well flow.server; ✗ why ↦ Ill why)
     ← left mcp.gate (door_of flow.server)
@@ -315,12 +310,11 @@ finished_under : Mcp × Flow × Text × CallbackIssuer → Task 𝟙 ✗ Failure
     Found era _ ← Finding flow.server flow.url "" at @ mcp.flows
     _           = era = flow.era ▷ (
         True  ↦ ();
-        False ✗ conflicting (flow.server ⧺ " was signed out while signing in; nothing was saved."))
+        False ✗ mcp_refused (mcps.SignedOutDuringSignIn flow.server))
     _           = checked_callback flow.discovery flow.server issuer
-        ▷ (✗ why ✗
-            conflicting ("Couldn't trust the answer for signing in to " ⧺ flow.server ⧺ ": " ⧺ why))
+        ▷ (✗ why ✗ mcp_refused (mcps.Exchange flow.server why))
     tokens      ← exchanged flow.server flow.discovery flow.client grant flow.verifier
-        ▷ (✗ why ✗ conflicting ("Couldn't sign in to " ⧺ flow.server ⧺ ": " ⧺ explain_token why))
+        ▷ (✗ why ✗ mcp_refused (mcps.Exchange flow.server (explain_token why)))
     is_kept     ← tokens_kept mcp flow.server (Kept flow.url flow.discovery flow.client tokens)
     ⇒ is_kept ▷ (
         True  ↦ recorded mcp flow.server (Some SignedIn);

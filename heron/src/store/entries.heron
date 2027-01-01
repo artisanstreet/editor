@@ -7,7 +7,8 @@ use std/text/text (holds)
 use sqlite (DbError, SQLite)
 use activity (category_json, chain_member)
 use antigravity/notices (held, line_start, shown)
-use api/failure (not_found)
+use api/failure (internal, thread_refused)
+use api/refusal/thread as threads
 use api/thread (StoredItem)
 use content (Content)
 use markdown/leaves (leaf_count)
@@ -56,7 +57,7 @@ thread_number : Tx × Text × Maybe ℤ → Task (Tx × ℤ) ✗ DbError ⊎ Hal
   tx, thread, None    ⇒
     (tx, found) ← first_of tx (thread_exists thread)
     chosen      = found ▷ (
-        None ↦ halted tx (not_found ("thread " ⧺ thread ⧺ " does not exist"));
+        None ↦ halted tx (thread_refused (threads.NotFound thread));
         Some (StateThreadExistsRow (Some number)) ↦ given_back tx number;
         Some (StateThreadExistsRow None)          ↦ assigned tx thread)
     ⇒ chosen
@@ -66,7 +67,7 @@ assigned : Tx × Text → Task (Tx × ℤ) ✗ DbError ⊎ Halt needs SQLite
     (tx, rows) ← asked tx (add_number thread)
     chosen     = rows ▷ (
         NoRow number ∷ _ ↦ given_back tx number;
-        []               ↦ halted tx (not_found ("thread " ⧺ thread ⧺ " has no number")))
+        []               ↦ halted tx (internal ("thread " ⧺ thread ⧺ " has no number")))
     ⇒ chosen
 
 entry_saved : Tx × ℤ × StoredItem × Lane × Maybe Before → Task Tx ✗ DbError ⊎ Halt needs SQLite

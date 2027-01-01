@@ -6,6 +6,7 @@ use std/system/entropy
 use std/system/file (
     Access, FileFacts, Kind, close_file, file_facts, hard_link, link_target, make_folder, open_at,
     read_at, real_path, working_folder, write_at)
+use api/refusal/resource as resource
 use api/resource (ResourceRange, ResourceVersion, most_bytes, range_bytes)
 use store/live/snapshots (snapshot_kept)
 use trouble (reason, warned)
@@ -15,10 +16,11 @@ ports Showing = file_facts, link_target, working_folder, open_at, read_at, close
 
 Shown = Shown {path : Text, facts : FileFacts}
 
-Missed = Missing ⊎ Blocked Text
+Missed = Missing ⊎ Barred resource.ResourceRefusal ⊎ Blocked Text
 
 missed_words : Missed → Text
   Missing      ↦ "resource not found"
+  Barred why   ↦ resource.words_for why
   Blocked why  ↦ why
 
 missed_at : Text × FileError → Missed
@@ -30,15 +32,13 @@ opened : Text → Task Shown ✗ Missed needs Showing
   live ⇒
     path  ← real_path live ▷ (✗ why ✗ missed_at live why)
     facts ← path @ file_facts ▷ (✗ why ✗ missed_at path why)
-    ⇒ facts.kind = Plain ▷ (
-        True  ↦ found_at path facts;
-        False ↦ blocked (path ⧺ " is not a regular file"))
+    ⇒ facts.kind = Plain ▷ (True ↦ found_at path facts; False ↦ barred (resource.NotAFile path))
 
 found_at : Text × FileFacts → Task Shown ✗ Missed
   path, facts ⇒ ! Shown path facts
 
-blocked : ∀ A. Text → Task A ✗ Missed
-  why ⇒ ✗ Blocked why
+barred : ∀ A. resource.ResourceRefusal → Task A ✗ Missed
+  why ⇒ ✗ Barred why
 
 version_of : FileFacts → ResourceVersion
   facts ↦ ResourceVersion {size = facts.size, revision = eight_bytes (digest (bytes marks)) 0 0}
@@ -51,25 +51,20 @@ eight_bytes : Array Byte × ℤ × ℤ → ℤ
   hash, at, total  ↦ eight_bytes hash (at + 1) (total * 256 + item_at hash at)
 
 whole_of : Shown → Task (Array Byte) ✗ Missed needs Showing
-  shown   when shown.facts.size > most_bytes ⇒ ⇒ blocked (too_large shown.path shown.facts.size)
+  shown   when shown.facts.size > most_bytes ⇒ ⇒ barred (too_large shown.facts.size)
   shown  ⇒
     content ← shown.path @ read_bytes ▷ (✗ why ✗ missed_at shown.path why)
-    ⇒ #content > most_bytes ▷ (
-        True  ↦ blocked (too_large shown.path (#content));
-        False ↦ read_whole content)
+    ⇒ #content > most_bytes ▷ (True ↦ barred (too_large (#content)); False ↦ read_whole content)
 
 read_whole : Array Byte → Task (Array Byte) ✗ Missed
   content ⇒ ! content
 
-too_large : Text × ℤ → Text
-  path, size ↦ path ⧺ " is " ⧺ decimal size ⧺ " bytes, more than one response can carry ("
-      ⧺ decimal most_bytes ⧺ ")"
-
-changed : Text × ℤ → Text
-  path, start ↦ path ⧺ " changed while reading from byte " ⧺ decimal start
+too_large : ℤ → resource.ResourceRefusal
+  size ↦ resource.TooLarge resource.File (Some size) most_bytes
 
 range_of : Shown × ℤ → Task ResourceRange ✗ Missed needs Showing
-  shown, start   when start ≥ shown.facts.size ∨ start < 0 ⇒ ⇒ blocked (changed shown.path start)
+  shown, start
+      when start ≥ shown.facts.size ∨ start < 0 ⇒ ⇒ barred (resource.FileChanged shown.path)
   shown, start  ⇒
     version = version_of shown.facts
     size    = smaller (version.size - start) range_bytes
@@ -77,7 +72,7 @@ range_of : Shown × ℤ → Task ResourceRange ✗ Missed needs Showing
     later   ← shown.path @ file_facts ▷ (✗ why ✗ missed_at shown.path why)
     ⇒ #content = size ∧ version_of later = version ▷ (
         True  ↦ ranged (ResourceRange {version, start, content});
-        False ↦ blocked (changed shown.path start))
+        False ↦ barred (resource.FileChanged shown.path))
 
 ranged : ResourceRange → Task ResourceRange ✗ Missed
   range ⇒ ! range
@@ -100,7 +95,7 @@ captured : Shown × Text → Task Capture ✗ Missed needs Showing
     later   ← shown.path @ file_facts ▷ (✗ why ✗ missed_at shown.path why)
     ⇒ #content = version.size ∧ version_of later = version ▷ (
         True  ↦ saved_as target content;
-        False ↦ blocked (changed shown.path 0))
+        False ↦ barred (resource.FileChanged shown.path))
 
 saved_as : Text × Array Byte → Task Capture ✗ Missed needs Showing
   target, content ⇒ ⇒ snapshot_kept target content ▷ (_ ↦ Captured; ✗ why ↦ Unsaved why.words)

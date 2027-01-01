@@ -1,7 +1,9 @@
 gives Clearing, goal_cleared
 
 use api/engine (EngineId, display_name)
-use api/failure (Failure, conflicting, internal, not_found, within)
+use api/failure (Failure, internal, run_refused, thread_refused, within)
+use api/refusal/thread as threads
+use api/refusal/run as run
 use api/message (SendMessage, Steer)
 use api/thread (Thread)
 use content (Content)
@@ -32,16 +34,13 @@ ports Clearing = Sending, Grounding, append_to, link_facts
 
 goal_command = "/goal clear"
 
-refused : Text × Text → Failure
-  thread, why ↦ conflicting ("clear the goal of thread " ⧺ thread ⧺ ": " ⧺ why)
-
 goal_cleared : Hub × Text → Task 𝟙 ✗ Failure needs Clearing
   hub, id ⇒
     found          ← looked_up hub.store ("read the goal of thread " ⧺ id) id thread_with_goal
     (thread, goal) = found ▷ (
         Some (thread, Some goal) ↦ (thread, goal);
-        Some (_, None)           ✗ refused id "the thread has no goal";
-        None                     ✗ not_found ("thread " ⧺ id ⧺ " does not exist"))
+        Some (_, None)           ✗ run_refused (run.NoGoal id);
+        None                     ✗ thread_refused (threads.NotFound id))
     view           ← live_view hub id
     engine         = view ▷ (
         Some (desks.LiveView {engine = Some engine}) ↦ engine;
@@ -89,8 +88,7 @@ offline : Hub × Thread × EngineId → Task 𝟙 ✗ Failure needs Clearing
         looked_up hub.store ("read the latest run of thread " ⧺ thread.id) thread.id latest_run
     session = resumable engine latest ▷ (
         Some session ↦ session;
-        None         ✗
-            refused thread.id (display_name engine ⧺ " never started the thread's session"))
+        None         ✗ run_refused (run.NoSession thread.id engine))
     bay     ← looked_at hub.fleet engine
     lease   ← leased hub.fleet engine
     ready   ← prepared hub thread ForErrand (Some session) (Prompt "" "" [])

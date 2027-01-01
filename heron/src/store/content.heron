@@ -8,7 +8,8 @@ use std/number/integer (smaller)
 use std/database/sqlite (checked_query)
 use sqlite (DbError, SQLite)
 use api/change (EditTotals)
-use api/failure (Failure, bad_request, internal, not_found)
+use api/failure (Failure, internal, resource_refused)
+use api/refusal/resource as resource
 use content (Content, Ref, reference)
 use store/diff (edit_totals, with_totals)
 use store/rows (
@@ -57,13 +58,13 @@ damaged : Text × Text → Failure
   id, damage ↦ internal ("stored content " ⧺ id ⧺ " is damaged: " ⧺ damage)
 
 missing : Text → Failure
-  id ↦ not_found ("content " ⧺ id ⧺ " is no longer stored")
+  id ↦ resource_refused (resource.ContentNotFound id)
 
 invalid_id : Text → Failure
-  id ↦ bad_request (id ⧺ " is not a content identity")
+  id ↦ resource_refused (resource.InvalidContent id)
 
 check_size : ℤ → 𝟙 ✗ Failure
-  size  ✗ bad_request ("the text is " ⧺ decimal size ⧺ " bytes; the limit is 64 MiB")
+  size  ✗ resource_refused (resource.TooLarge resource.WholeText (Some size) most_source_bytes)
       when size > most_source_bytes
   _     ↦ ()
 
@@ -82,8 +83,7 @@ check_source : Tx × Ref → Task Tx ✗ DbError ⊎ Halt needs SQLite
 
 confirmed : Tx × Maybe FoundRow × Text → Task Tx ✗ DbError ⊎ Halt needs SQLite
   tx, Some (FoundRow True), _  ⇒ ! tx
-  tx, _, id                    ⇒
-      ⇒ stopped tx (bad_request ("content " ⧺ id ⧺ " is unknown or does not match its reference"))
+  tx, _, id                    ⇒ ⇒ stopped tx (missing id)
 
 stored_text : Tx × Ref → Task (Tx × Text) ✗ DbError ⊎ Halt needs SQLite
   tx, source   when ¬ is_content_id source.id ⇒ ✗ Halt tx (invalid_id source.id)
@@ -131,10 +131,7 @@ content_range : Tx × Text × ℤ × Maybe ℤ → Task (Tx × Maybe Range) ✗ 
   tx, id, _, _   when ¬ is_content_id id ⇒ ✗ Halt tx (invalid_id id)
   tx, _, _, Some limit
       when limit < 4 ∨ limit > most_range_bytes ⇒ ⇒
-          halted tx
-              (bad_request
-                  ("a range of " ⧺ decimal limit ⧺ " bytes is outside 4..="
-                      ⧺ decimal most_range_bytes))
+          halted tx (resource_refused (resource.RangeLimit limit 4 most_range_bytes))
   tx, id, offset, limit  ⇒
     (tx, found) ← first_of tx (size_of id)
     chosen      = found ▷ (
@@ -151,10 +148,7 @@ some_range : Tx × Text × ℤ × ℤ × ℤ → Task (Tx × Maybe Range) ✗ Db
 
 read_range : Tx × Text × ℤ × ℤ × ℤ → Task (Tx × Range) ✗ DbError ⊎ Halt needs SQLite
   tx, id, total, offset, _
-      when offset > total ⇒ ✗ Halt tx
-          (bad_request
-              ("offset " ⧺ decimal offset ⧺ " is past the end of content " ⧺ id ⧺ ", which has "
-                  ⧺ decimal total))
+      when offset > total ⇒ ✗ Halt tx (resource_refused (resource.OffsetPastEnd id offset total))
   tx, id, total, offset, _   when offset = total ⇒ ! (tx, Range id total total total "")
   tx, id, total, offset, limit  ⇒
     (tx, found) ← first_of tx (chunk_start id offset)

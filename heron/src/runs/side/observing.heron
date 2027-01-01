@@ -1,7 +1,8 @@
 gives turn_observed
 
 use api/engine (EngineId)
-use api/failure (Failure, not_found)
+use api/failure (Failure, thread_refused)
+use api/refusal/thread as threads
 use api/thread (Run, Thread)
 use content (Content)
 use item as items
@@ -74,9 +75,7 @@ wanted_parts : Hub × Text → Task Parts needs Titling
 observed : Hub × Text × Text × Halts × Parts → Task 𝟙 ✗ Failure needs Titling
   hub, id, run, halts, parts ⇒
     found            ← looked_up hub.store ("read thread " ⧺ id) id thread_with_run
-    (thread, latest) = found ▷ (
-        Some known ↦ known;
-        None       ✗ not_found ("thread " ⧺ id ⧺ " does not exist"))
+    (thread, latest) = found ▷ (Some known ↦ known; None ✗ thread_refused (threads.NotFound id))
     session          = resumable thread.config.engine latest
     ⇒ thread.config.engine = Antigravity ∨ session = None ▷ (
         True  ↦ nothing ();
