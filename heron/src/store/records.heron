@@ -65,7 +65,7 @@ needed_thread : Tx × Text → Task (Tx × Thread) ✗ DbError ⊎ Halt needs SQ
     (tx, found) ← found_thread tx id
     chosen      = found ▷ (
         Some thread ↦ given_back tx thread;
-        None        ↦ halted tx (not_found ("thread " ⧺ id ⧺ " does not exist")))
+        None        ↦ halted tx (not_found ("thread " ⧺ id ⧺ " not found")))
     ⇒ chosen
 
 found_run : Tx × Text → Task (Tx × Maybe Run) ✗ DbError ⊎ Halt needs SQLite

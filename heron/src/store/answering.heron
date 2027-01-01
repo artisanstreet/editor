@@ -33,7 +33,7 @@ needed_question : Tx × Text → Task (Tx × StoredItem) ✗ DbError ⊎ Halt ne
     (tx, found) ← item_found tx id
     chosen      = found ▷ (
         Some item ↦ given_back tx item;
-        None      ↦ halted tx (not_found ("question " ⧺ id ⧺ " not found")))
+        None      ↦ halted tx (not_found "the item does not exist"))
     ⇒ chosen
 
 answers_checked : Tx × Text × List (Maybe Answer) → Task Tx ✗ DbError ⊎ Halt needs SQLite
@@ -59,7 +59,7 @@ question_answered : Tx × Text × List (Maybe Answer) → Task (Tx × StoredItem
             False ↦ answered_before tx old questions saved answers);
         _                                ↦ halted tx
             (conflicting
-                "the engine that asked this question has stopped, so it can't be answered"))
+                "This question needs its engine, which has stopped."))
     ⇒ chosen
 
 answer_id : Text → Text
@@ -80,10 +80,10 @@ answered_before : Tx × StoredItem × Rows Question × Maybe (Rows (Maybe Answer
     ⇒ chosen
 
 same_as_before : Status × Maybe (Rows (Maybe Answer)) × List (Maybe Answer) → 𝟙 ✗ Failure
-  status, _, _                    ✗ conflicting "the question is not waiting for an answer"
+  status, _, _                    ✗ conflicting "This question is not waiting for an answer."
       when ¬ is_settled status
   _, Some (Rows before), answers  ↦ ()   when same_answers before answers
-  _, _, _                         ✗ conflicting "the question was already answered differently"
+  _, _, _                         ✗ conflicting "This question was already answered differently."
 
 answered_now : Tx × StoredItem × Rows Question × List (Maybe Answer) × Maybe Content
     → Task (Tx × StoredItem) ✗ DbError ⊎ Halt needs SQLite
