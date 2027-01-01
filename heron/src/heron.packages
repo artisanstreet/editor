@@ -1,1 +1,1 @@
-use sqlite github.com/sandersonstabo/heron sqlite v0.3.0 35d9ec03b8c7b12d3dfb9d4e4d551131a1bc9fae 4c7c5c7630d76dd1504eb38ca59675c936f36ef7ad008a05db3ab231bf60f0f7
+use sqlite github.com/sandersonstabo/heron sqlite 985bfc64750a 985bfc64750a56a9d13a85b2e0af33c935565d1d 7e02c7817368d8adf843233e38587ad3a6d2deb4df53ff3082035efaacde011f
