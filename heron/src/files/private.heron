@@ -1,4 +1,5 @@
-gives Storing, Staging, stored, stored_private, stored_in_home, made_private, only_owner, folder_only_owner
+gives Storing, Staging, stored, stored_private, stored_in_home, made_private, only_owner,
+    folder_only_owner
 
 use std/encoding/hex (to_hex)
 use std/system/entropy

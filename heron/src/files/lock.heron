@@ -1,7 +1,8 @@
 gives Locking, locked, tried_lock, unlocked
 
 use std/system/file (
-    Access, LockMode, OpenFile, close_file, file_facts, lock_file, make_folder, make_folders, open_at)
+    Access, LockMode, OpenFile, close_file, file_facts, lock_file, make_folder, make_folders,
+    open_at)
 use std/system/path (folder_of)
 use trouble (reason)
 
@@ -17,8 +18,7 @@ locked : Text × LockMode → Task OpenFile ✗ Text needs Locking
 
 opened : Text → Task OpenFile ✗ Text needs make_folder, file_facts, open_at
   path ⇒
-    ← make_folders (folder_of path)
-        ▷ (✗ why ✗ "create " ⧺ folder_of path ⧺ ": " ⧺ reason why)
+    ← make_folders (folder_of path) ▷ (✗ why ✗ "create " ⧺ folder_of path ⧺ ": " ⧺ reason why)
     ⇒ (path, Creating) @ open_at ▷ (✗ why ✗ "open the lock " ⧺ path ⧺ ": " ⧺ reason why)
 
 awaited : OpenFile × Text × LockMode → Task 𝟙 ✗ Text needs lock_file, sleep

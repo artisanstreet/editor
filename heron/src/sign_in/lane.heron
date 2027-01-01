@@ -1,0 +1,140 @@
+gives Lane, Event ⊎, Act ⊎, new_lane, heard, lane_state, lane_epoch
+
+use api/plan
+use api/sign_in
+use sign_in/prompt
+
+Stage = Idle SignInState ⊎ Prompting Prompt ⊎ SavingKey
+
+Lane = Lane {stage : Stage, epoch : ℤ, login : Maybe ℤ}
+
+Event = Checked {epoch : ℤ, state : SignInState}
+      ⊎ LoginWanted
+      ⊎ KeyGiven Text
+      ⊎ Prompted {login : ℤ, prompt : Prompt}
+      ⊎ LoginEnded {login : ℤ, trouble : Maybe Text}
+      ⊎ CheckWanted
+      ⊎ CancelWanted
+      ⊎ LogoutWanted
+
+Act = Check {epoch : ℤ}
+    ⊎ StartLogin {login : ℤ}
+    ⊎ StartKey {login : ℤ, key : Text}
+    ⊎ StopLogin
+    ⊎ StartLogout {epoch : ℤ}
+
+new_lane = Lane {stage = Idle Unknown, epoch = 0, login = None}
+
+lane_epoch : Lane → ℤ
+  lane ↦ lane.epoch
+
+lane_state : Lane × Bool → SignInState
+  lane, accepts_code ↦ lane.stage ▷ (
+      Idle state ↦ state;
+      Prompting (Prompt url code) ↦ LoggingIn {url, code, accepts_code};
+      SavingKey  ↦ LoggingIn {url = None, code = None, accepts_code = False})
+
+heard : Lane × Event → Lane × List Act
+  lane, event ↦ event ▷ (
+      CheckWanted          ↦ advanced lane ▷ (next ↦ (next, [Check next.epoch]));
+      Checked epoch state  ↦ epoch = lane.epoch ▷ (True ↦ checked lane state; False ↦ (lane, []));
+      LoginWanted          ↦ starting lane (Prompting no_prompt) (login ↦ StartLogin login);
+      KeyGiven key         ↦ starting lane SavingKey (login ↦ StartKey login key);
+      Prompted login found ↦ (Some login = lane.login, lane.stage) ▷ (
+          (True, Prompting _) ↦ (lane {stage = Prompting found}, []);
+          _                   ↦ (lane, []));
+      LoginEnded login why ↦ Some login = lane.login ▷ (True ↦ ended lane why; False ↦ (lane, []));
+      CancelWanted         ↦ is_busy lane ▷ (
+          True  ↦ advanced lane ▷ (next ↦ (resting next Unknown, [StopLogin, Check next.epoch]));
+          False ↦ (advanced lane, []));
+      LogoutWanted         ↦ lane.stage ▷ (
+          Idle (SignedIn _ _) ↦
+              advanced lane ▷ (next ↦ (resting next Unknown, [StartLogout next.epoch]));
+          _                   ↦ (advanced lane, [])))
+
+no_prompt = Prompt {url = None, code = None}
+
+advanced : Lane → Lane
+  lane ↦ lane {epoch = lane.epoch + 1}
+
+resting : Lane × SignInState → Lane
+  lane, state ↦ lane {stage = Idle state, login = None}
+
+is_busy : Lane → Bool
+  lane ↦ lane.login ≠ None
+
+starting : Lane × Stage × (ℤ → Act) → Lane × List Act
+  lane, stage, started ↦ is_busy lane ▷ (
+      True  ↦ (advanced lane, []);
+      False ↦
+          advanced lane ▷ (next ↦ (next {stage, login = Some next.epoch}, [started next.epoch])))
+
+checked : Lane × SignInState → Lane × List Act
+  lane, state ↦ (lane.stage, state) ▷ (
+      (Prompting _, SignedIn _ _) ↦ (resting lane state, [StopLogin]);
+      (Prompting _, _)            ↦ (lane, []);
+      (SavingKey, _)              ↦ (lane, []);
+      (_, LoggingIn _ _ _)        ↦ (resting lane Unknown, []);
+      _                           ↦ (resting lane state, []))
+
+ended : Lane × Maybe Text → Lane × List Act
+  lane, Some why  ↦ (resting (advanced lane) (Failed why), [])
+  lane, None      ↦ advanced lane ▷ (next ↦ (resting next Unknown, [Check next.epoch]))
+
+Step = AtCheck Bool ⊎ AtLogin ⊎ AtKey ⊎ AtEnd Bool ⊎ AtCancel ⊎ AtLogout ⊎ AtRefresh
+
+step_event : Lane × Step → Event
+  lane, AtCheck is_in  ↦
+      Checked {epoch = lane.epoch, state = is_in ▷ (True ↦ ada; False ↦ SignedOut)}
+  _, AtLogin           ↦ LoginWanted
+  _, AtKey             ↦ KeyGiven "k"
+  lane, AtEnd is_well  ↦ LoginEnded {
+      login = lane.login ▷ (Some login ↦ login; None ↦ 0),
+      trouble = is_well ▷ (True ↦ None; False ↦ Some "denied")}
+  _, AtCancel          ↦ CancelWanted
+  _, AtLogout          ↦ LogoutWanted
+  _, AtRefresh         ↦ CheckWanted
+
+ada = SignedIn {account = Some "ada", plan = None}
+
+walked : List Step → Lane × List Act
+  steps ↦ fold steps (new_lane, []) ((lane, acts), step ↦
+      heard lane (step_event lane step) ▷ (lane, more ↦ (lane, acts ⧺ more)))
+
+runs_in : List Act → ℤ
+  acts ↦ fold acts 0 (n, act ↦ act ▷ (StartLogin _ ↦ n + 1; StartKey _ _ ↦ n + 1; _ ↦ n))
+
+law heard
+  ∀ steps : List Step. walked steps ▷ (lane, _ ↦
+      heard lane (Checked {epoch = lane.epoch - 1, state = ada}) = (lane, []))
+  ∀ steps : List Step.
+      walked steps ▷ (lane, _ ↦
+      heard lane LoginWanted ▷ (_, acts ↦ runs_in acts = (is_busy lane ▷ (True ↦ 0; False ↦ 1))))
+  ∀ steps : List Step.
+      walked steps ▷ (lane, _ ↦
+      heard lane CancelWanted ▷ (after, acts ↦ acts = (is_busy lane ▷ (
+      True  ↦ [StopLogin, Check after.epoch];
+      False ↦ []))))
+
+shown_after : List Step → List SignInState
+  steps ↦ (fold steps (new_lane, []) ((lane, states), step ↦
+          heard lane (step_event lane step) ▷ (lane, _ ↦ (lane, states ⧺ [lane_state lane False]))))
+      ▷ (_, states ↦ states)
+
+test shown_after from "crates/forge-engines/tests/account/snapshots"
+  [
+      AtCheck False, AtLogin, AtCheck False, AtEnd True, AtCheck True, AtLogout, AtCheck False,
+      AtLogin, AtEnd False] ↦ [
+      SignedOut,
+      LoggingIn None None False,
+      LoggingIn None None False,
+      Unknown,
+      ada,
+      Unknown,
+      SignedOut,
+      LoggingIn None None False,
+      Failed "denied"]
+
+law lane_state
+  ∀ steps : List Step.
+      walked steps ▷ (lane, _ ↦ is_busy lane = is_logging_in (lane_state lane False))

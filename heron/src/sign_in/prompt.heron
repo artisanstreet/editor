@@ -1,0 +1,84 @@
+gives Prompt ⊎, Reading, no_reading, read_on, prompt_in, failure_in
+
+use std/data/list (every, find_first, flat_map, last)
+use std/text/text (characters, split, split_once, starts_with, without_end)
+use sign_in/status (last_line)
+use text/spacing (cut_to_last_bytes, words)
+use text/terminal
+
+Prompt = Prompt {url : Maybe Text, code : Maybe Text}
+
+Reading = Reading {terminal : Terminal, output : Text, line : Text, shown : Prompt}
+
+most_output = 64 * 1024
+
+no_prompt = Prompt {url = None, code = None}
+
+no_reading = Reading {terminal = blank_terminal, output = "", line = "", shown = no_prompt}
+
+read_on : Reading × Text → Reading × Maybe Prompt
+  reading, chunk ↦
+      shown_on reading.terminal chunk ▷ (terminal, plain ↦
+      merged (prompt_in (reading.line ⧺ plain)) reading.shown ▷ (shown ↦ (
+      Reading {
+          terminal,
+          output = cut_to_last_bytes (reading.output ⧺ plain) most_output,
+          line = unfinished (reading.line ⧺ plain),
+          shown},
+      shown = reading.shown ▷ (True ↦ None; False ↦ Some shown))))
+
+unfinished : Text → Text
+  plain ↦ last (split plain "\n") ▷ (Some line ↦ line; None ↦ "")
+
+merged : Prompt × Prompt → Prompt
+  found, shown ↦ Prompt {
+      url = found.url ▷ (Some url ↦ Some url; None ↦ shown.url),
+      code = found.code ▷ (Some code ↦ Some code; None ↦ shown.code)}
+
+prompt_in : Text → Prompt
+  plain ↦ Prompt {
+      url = find_first (words plain) (word ↦ starts_with word "https://") ▷ (
+          Some url ↦ Some (without_marks url);
+          None     ↦ None),
+      code = find_first
+          (flat_map (split plain "\n") (line ↦ last (words line) ▷ (Some word ↦ [word]; None ↦ [])))
+          is_device_code}
+
+without_marks : Text → Text
+  shrinks url ↦ #(bytes url)
+  url  ↦
+      flat_map [".", ",", ")"] (mark ↦ without_end url mark ▷ (Some rest ↦ [rest]; None ↦ [])) ▷ (
+          rest ∷ _ ↦ without_marks rest when #(bytes rest) < #(bytes url);
+          _        ↦ url)
+
+is_device_code : Text → Bool
+  word ↦ split_once word "-" ▷ (
+      Some (left, right) ↦ is_code_part left ∧ is_code_part right;
+      None               ↦ False)
+
+is_code_part : Text → Bool
+  word ↦ scalars word ∈ 4‥8 ∧ every (characters word) (c ↦ c ∈ 'A'‥'Z' ∪ '0'‥'9')
+
+failure_in : Reading → Text
+  reading ↦ last_line reading.output
+
+prompted : List Text → Prompt
+  chunks ↦ fold chunks no_reading (reading, chunk ↦ read_on reading chunk ▷ (reading, _ ↦ reading))
+      ▷ (reading ↦ reading.shown)
+
+test prompted from "crates/forge-engines/tests/account/unit.rs"
+  [
+      "Opening browser to sign in…\nIf the browser didn't open, visit: https://claude.com/cai/oauth/",
+      "authorize?code=true&state=y\nPaste code here if prompted > "]  ↦
+      Prompt {url = Some "https://claude.com/cai/oauth/authorize?code=true&state=y", code = None}
+  [
+      "1. Open this link\n   \u{1b}[94mhttps://auth.openai.com/codex/device\u{1b}[0m\n\n2. Enter this one-time code \u{1b}[90m(expires in 15 minutes)\u{1b}[0m\n   \u{1b}[94mQES3-C7",
+      "POE\u{1b}[0m\n"]  ↦
+      Prompt {url = Some "https://auth.openai.com/codex/device", code = Some "QES3-C7POE"}
+  ["●  Enter code: HNCP-VWCS\n│\n●  https://opencode.ai/console/device?user_code=HNCP-VWCS\n◇  Waiting for authorization...\n"]  ↦
+      Prompt {
+          url = Some "https://opencode.ai/console/device?user_code=HNCP-VWCS",
+          code = Some "HNCP-VWCS"}
+
+law without_marks
+  ∀ n : 0‥999. without_marks ("https://a/" ⧺ decimal n ⧺ ".),") = "https://a/" ⧺ decimal n
