@@ -5,6 +5,7 @@ use sqlite (DbError, SQLite)
 use api/failure (Failure, internal, within)
 use engine/lodging (let_go)
 use runs/agents/settling (Settling, attention)
+use runs/calls (tool_calls_ended)
 use runs/desk as desks
 use runs/door (Door, Waiter, Word)
 use runs/gate (entered, left)
@@ -90,6 +91,7 @@ owned_halted : Hub × Text × Halting → Task Halting needs Stopping
         (desks.Stopping {thread, through = measure.through, waiter = Some (Waiter box)})
     halting ← inputs_gone hub thread measure.through halting
     ← session_let_go hub thread
+    ← tool_calls_ended hub thread
     halting ← told ▷ (
         desks.WasStopped (turns.StoppedLive door settled)    ↦
             live_halted thread box door settled halting;

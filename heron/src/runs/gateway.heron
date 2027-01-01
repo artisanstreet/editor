@@ -26,6 +26,7 @@ Query W A = Based Text
           ⊎ Admitting {thread : Text, token : Text}
           ⊎ Releasing {thread : Text, pass : ℤ}
           ⊎ Revoking Text
+          ⊎ Interrupting Text
           ⊎ Calling {token : Text, watcher : W}
           ⊎ HungUp {thread : Text, watch : ℤ}
           ⊎ OpeningCall {id : Text, call : Json, answer : A}
@@ -73,6 +74,11 @@ replied : ∀ W A. Gateway W A × Query W A → Gateway W A × Reply W A
               gateway {
                   credentials = maps.drop gateway.credentials thread,
                   holders = maps.drop gateway.holders known.token},
+              Ended (map known.watchers (_, watcher ↦ watcher)));
+          None       ↦ (gateway, Ended []));
+      Interrupting thread        ↦ maps.find gateway.credentials thread ▷ (
+          Some known ↦ (
+              with_credential gateway thread (known ↦ known {watchers = []}),
               Ended (map known.watchers (_, watcher ↦ watcher)));
           None       ↦ (gateway, Ended []));
       Calling token watcher      ↦ maps.find gateway.holders token ▷ (
