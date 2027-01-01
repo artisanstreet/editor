@@ -1,0 +1,284 @@
+gives Hosts, Hosting, SeatNews ⊎, Notice ⊎, opened_house, notify, hosted
+
+use std/data/list (flat_map)
+use std/data/map as maps
+use std/format/json (Json)
+use std/system/clock (steady_time)
+use std/system/file (file_facts, make_folder, make_folders)
+use std/system/pipe (Pipe, read_pipe, write_pipe)
+use std/system/process (Command, Stream, command)
+use codex/servers as s
+use codex/turn (End)
+use engine/input
+use engine/lines as lines
+use engine/tree
+use json as json
+use trouble (reason)
+
+ports Hosting = Starting, read_pipe, write_pipe, steady_time, sleep, make_folder, file_facts
+
+Hosts = Hosts (Mailbox Notice)
+
+Notice = Enrol {wish : s.Wish, box : Mailbox SeatNews}
+       ⊎ Told s.Happening
+       ⊎ Arrived ℤ (Maybe (Array Byte))
+       ⊎ Broke ℤ Text
+       ⊎ Released {run : ℤ, held : List ℤ}
+
+SeatNews = Seated ℤ
+         ⊎ TurnedAway Text
+         ⊎ Line Text
+         ⊎ Gone End
+         ⊎ Freed (List ℤ)
+         ⊎ Put Input
+         ⊎ StopAsked
+
+Outgoing = Outgoing {run : ℤ, line : Text, held : List ℤ}
+
+Host = Host {
+    tree : Tree,
+    outgoing : Mailbox Outgoing,
+    gate : Mailbox 𝟙,
+    workers : List (Running 𝟙),
+    lines : lines.Lines}
+
+House = House {
+    box : Mailbox Notice,
+    servers : s.Servers,
+    hosts : maps.Map ℤ Host,
+    seats : maps.Map ℤ (Mailbox SeatNews),
+    count : ℤ}
+
+write_limit = 30000
+
+longest_line = 128 * 1024 * 1024 / 3 * 4 + 32 * 1024 * 1024
+
+opened_house : 𝟙 → Task Hosts
+  () ⇒
+    box ← mailbox ()
+    ! Hosts box
+
+notify : Hosts × Notice → Task 𝟙
+  Hosts box, notice ⇒ ⇒ post box notice
+
+hosted : Hosts → Task 𝟘 needs Hosting
+  Hosts box ⇒ ⇒ housing (House {
+      box,
+      servers = s.no_servers,
+      hosts = maps.empty,
+      seats = maps.empty,
+      count = 0})
+
+housing : House → Task 𝟘 needs Hosting
+  house ⇒
+    now   ← clock ()
+    found ← s.due_time house.servers ▷ (
+        None    ↦ letters house.box;
+        Some at ↦ letters_within house.box (at - now))
+    house ← heeded house found
+    house ← passed house
+    ⇒ housing house
+
+clock : 𝟙 → Task ℤ needs steady_time
+  () ⇒
+    now ← () @ steady_time
+    ! now / 1000000
+
+passed : House → Task House needs Hosting
+  house ⇒
+    now ← clock ()
+    ⇒ s.due_time house.servers ▷ (
+        Some at ↦ at ≤ now ▷ (True ↦ happening house s.Passed; False ↦ answer house);
+        None    ↦ answer house)
+
+heeded : House × List Notice → Task House needs Hosting
+  house, []                ⇒ ! house
+  house, notice ∷ notices  ⇒
+    house ← noticed house notice
+    ⇒ heeded house notices
+
+noticed : House × Notice → Task House needs Hosting
+  house, Enrol wish box ⇒
+    run = house.count + 1
+    ⇒ happening (house {count = run, seats = maps.put house.seats run box}) (s.Wanted run wish)
+  house, Told (s.Parted run) ⇒
+    house ← happening house (s.Parted run)
+    ! house {seats = maps.drop house.seats run}
+  house, Told one           ⇒ ⇒ happening house one
+  house, Released run held  ⇒
+    ← told_seat house run (Freed held)
+    ! house
+  house, Broke server why     ⇒ ⇒ happening house (s.Unwritten server why)
+  house, Arrived server part  ⇒ ⇒ maps.find house.hosts server ▷ (
+      None      ↦ answer house;
+      Some host ↦ arrived house server host part)
+
+arrived : House × ℤ × Host × Maybe (Array Byte) → Task House needs Hosting
+  house, server, host, Some part ⇒
+    (kept, found) = lines.heard host.lines part longest_line
+    house         ←
+        each_line (house {hosts = maps.put house.hosts server (host {lines = kept})}) server found
+    ⇒ happening house (s.Emptied server)
+  house, server, host, None ⇒
+    house ← each_line house server (lines.over host.lines longest_line)
+    ⇒ happening house (s.Silenced server "ChatGPT app-server exited")
+
+each_line : House × ℤ × List lines.Line → Task House needs Hosting
+  house, _, []                            ⇒ ! house
+  house, server, lines.Line words ∷ rest  ⇒
+    house ← happening house (s.Heard server words)
+    ⇒ each_line house server rest
+  house, server, lines.TooLong ∷ _ ⇒
+    ⇒ happening house
+        (s.Silenced server "reading the ChatGPT app-server: it wrote a line that is too long")
+
+happening : House × s.Happening → Task House needs Hosting
+  house, one ⇒
+    now             ← clock ()
+    (servers, acts) = s.happened house.servers one now
+    ⇒ performing (house {servers}) acts
+
+performing : House × List s.Act → Task House needs Hosting
+  house, []          ⇒ ! house
+  house, act ∷ acts  ⇒
+    house ← performed house act
+    ⇒ performing house acts
+
+performed : House × s.Act → Task House needs Hosting
+  house, s.Begin server launch          ⇒ ⇒ beginning house server launch
+  house, s.Write server run frame held  ⇒
+    ← maps.find house.hosts server ▷ (
+        Some host ↦ post host.outgoing (Outgoing {run, line = json.written frame, held});
+        None      ↦ answer ())
+    ! house
+  house, s.Allow server ⇒
+    ← maps.find house.hosts server ▷ (Some host ↦ post host.gate (); None ↦ answer ())
+    ! house
+  house, s.Seat run ⇒
+    ← told_seat house run (Seated run)
+    ! house
+  house, s.Refuse run why ⇒
+    ← told_seat house run (TurnedAway why)
+    ! house {seats = maps.drop house.seats run}
+  house, s.Tell run line ⇒
+    ← told_seat house run (Line line)
+    ! house
+  house, s.Close run end ⇒
+    ← told_seat house run (Gone end)
+    ! house
+  house, s.Kill server ⇒
+    ← maps.find house.hosts server ▷ (Some host ↦ ending host; None ↦ answer ())
+    ! house {hosts = maps.drop house.hosts server}
+
+told_seat : House × ℤ × SeatNews → Task 𝟙
+  house, run, news ⇒ ⇒ maps.find house.seats run ▷ (Some box ↦ post box news; None ↦ answer ())
+
+ending : Host → Task 𝟙 needs Ending
+  host ⇒
+    ← each_stopped host.workers
+    _ ← start (put_down host.tree)
+    ! ()
+
+put_down : Tree → Task 𝟙 needs Ending
+  tree ⇒ ⇒ killed tree ▷ (_ ↦ (); ✗ _ ↦ ())
+
+each_stopped : List (Running 𝟙) → Task 𝟙
+  []             ⇒ ! ()
+  worker ∷ rest  ⇒
+    ← stop worker
+    ⇒ each_stopped rest
+
+Beginning = Begun Tree ⊎ Unbegun Text
+
+beginning : House × ℤ × s.Launch → Task House needs Hosting
+  house, server, launch ⇒
+    begun ← spawned launch ▷ (tree ↦ Begun tree; ✗ why ↦ Unbegun (reason why))
+    ⇒ begun ▷ (
+        Unbegun why ↦ happening house (s.NotBegun server why);
+        Begun tree  ↦ settled house server tree)
+
+spawned : s.Launch → Task Tree ✗ FileError needs Starting, make_folder, file_facts
+  launch ⇒
+    ← make_folders launch.config_home
+    ⇒ started (program_for launch) launch.members
+
+program_for : s.Launch → Command
+  launch ↦
+      (command ([launch.binary, "app-server", "-c", "thread_unload_delay_secs=0"] ⧺ launch.args)) {
+          folder = Some launch.home,
+          environment = Some launch.environment,
+          input = Piped,
+          output = Piped,
+          errors = Piped}
+
+settled : House × ℤ × Tree → Task House needs Hosting
+  house, server, tree ⇒
+    outgoing ← mailbox ()
+    gate     ← mailbox ()
+    reader   ← start (reading house.box server gate tree.engine.output)
+    writer   ← start (writing house.box server outgoing tree.engine.input)
+    errors   ← start (counting house.box server tree.engine.errors)
+    ⇒ happening
+        (house {
+            hosts = maps.put house.hosts server (Host {
+                tree,
+                outgoing,
+                gate,
+                workers = [reader, writer, errors],
+                lines = lines.no_lines})})
+        (s.Began server)
+
+reading : Mailbox Notice × ℤ × Mailbox 𝟙 × Maybe Pipe → Task 𝟙 needs read_pipe
+  box, server, _, None          ⇒ ⇒ post box (Arrived server None)
+  box, server, gate, Some pipe  ⇒
+    _    ← letters gate
+    more ← pipe @ read_pipe ▷ (✗ _ ↦ None)
+    ← post box (Arrived server more)
+    ⇒ more ▷ (Some _ ↦ reading box server gate (Some pipe); None ↦ answer ())
+
+counting : Mailbox Notice × ℤ × Maybe Pipe → Task 𝟙 needs read_pipe
+  _, _, None              ⇒ ! ()
+  box, server, Some pipe  ⇒
+    more ← pipe @ read_pipe ▷ (✗ _ ↦ None)
+    ⇒ more ▷ (Some part ↦ counted box server pipe (#part); None ↦ answer ())
+
+counted : Mailbox Notice × ℤ × Pipe × ℤ → Task 𝟙 needs read_pipe
+  box, server, pipe, size ⇒
+    ← post box (Told (s.Counted server size))
+    ⇒ counting box server (Some pipe)
+
+writing : Mailbox Notice × ℤ × Mailbox Outgoing × Maybe Pipe → Task 𝟙 needs write_pipe
+  box, server, _, None              ⇒
+      ⇒ post box (Broke server "the ChatGPT app-server has no stdin")
+  box, server, outgoing, Some pipe  ⇒
+    found   ← letters outgoing
+    written ← each_written box pipe found
+    ⇒ written ▷ (
+        Kept pipe ↦ writing box server outgoing (Some pipe);
+        Lost why  ↦ post box (Broke server why))
+
+Delivery = Kept Pipe ⊎ Lost Text
+
+each_written : Mailbox Notice × Pipe × List Outgoing → Task Delivery needs write_pipe
+  _, pipe, []            ⇒ ! Kept pipe
+  box, pipe, one ∷ rest  ⇒
+    sending   ← start (sent pipe one.line)
+    is_sent   ← ended_within sending write_limit
+    delivered ← is_sent ▷ (True ↦ delivery_of sending; False ↦ stalled sending)
+    ← one.held ▷ ([] ↦ answer (); held ↦ post box (Released {run = one.run, held}))
+    ⇒ delivered ▷ (Kept pipe ↦ each_written box pipe rest; Lost why ↦ answer (Lost why))
+
+sent : Pipe × Text → Task Delivery needs write_pipe
+  pipe, line ⇒
+    problem ← (pipe, bytes (line ⧺ "\n"))
+        @ write_pipe
+        ▷ (_ ↦ None; ✗ why ↦ Some ("write to the ChatGPT app-server: " ⧺ reason why))
+    ! problem ▷ (None ↦ Kept pipe; Some why ↦ Lost why)
+
+delivery_of : Running Delivery → Task Delivery
+  sending ⇒ ⇒ wait sending ▷ (✗ _ ↦ Lost "write to the ChatGPT app-server")
+
+stalled : Running Delivery → Task Delivery
+  sending ⇒
+    ← stop sending
+    ! Lost "the ChatGPT app-server took no input for 30s"

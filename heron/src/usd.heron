@@ -1,0 +1,30 @@
+gives reported, usd_text
+
+use std/number/float (is_finite)
+use std/number/integer (larger)
+use std/text/text (characters, pad_start, take)
+
+reported : F64 → Maybe ℤ
+  dollars  ↦ None   when ¬ is_finite dollars ∨ dollars < 0.0
+  dollars  ↦ whole_part micros ▷ (
+      Some n ↦ Some (float n < micros ▷ (True ↦ n + 1; False ↦ n));
+      None   ↦ None)
+      where micros = dollars * 1000000.0
+
+usd_text : ℤ → Text
+  micros ↦ decimal (micros / 1000000) ⧺ "."
+      ⧺ take fraction (larger 2 (6 - trailing (reverse (characters fraction))))
+      where fraction = pad_start (decimal (micros mod 1000000)) 6 '0'
+
+trailing : Char ⇝¹ ℤ
+  Seen 0
+  Seen n ? ⊣    ! n
+  Seen n ? '0'  ⇒ Seen (n + 1)
+  Seen n ? _    ! n
+
+law usd_text
+  ∀ cents : 0‥999999. usd_text (cents * 10000)
+      = decimal (cents / 100) ⧺ "." ⧺ pad_start (decimal (cents mod 100)) 2 '0'
+
+law reported
+  ∀ micros : 0‥999999999. reported (float micros) = Some (micros * 1000000)

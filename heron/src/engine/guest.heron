@@ -1,0 +1,37 @@
+gives Guest ⊎, Errand ⊎, Told ⊎, Call ⊎, Visiting, next_input, cancelled, say_event, tell, all_told
+
+use claude/run as claude
+use claude/seat as claude_seat
+use engine/input
+use event (Event, Outcome)
+use opencode/seat as opencode
+
+port next_input : 𝟙 → List Input
+
+port cancelled : 𝟙 → 𝟙
+
+port say_event : Event → 𝟙
+
+ports Visiting = next_input, cancelled, say_event
+
+Errand = ForClaude claude_seat.Seat claude.Order ⊎ ForOpenCode opencode.Seat opencode.Order
+
+Guest = Guest {
+    errand : Errand,
+    is_woken : Bool,
+    inputs : Mailbox Input,
+    stops : Mailbox 𝟙,
+    out : Mailbox Told}
+
+Told = Said Event ⊎ Parked {lodging : ℤ, live : List Text} ⊎ Over Outcome
+
+Call = Claimed Guest ⊎ Vacated ⊎ Lodging ℤ ⊎ LeaveNow
+
+tell : Guest × Told → Task 𝟙
+  guest, one ⇒ ⇒ post guest.out one
+
+all_told : Guest × List Event → Task 𝟙
+  _, []                  ⇒ ! ()
+  guest, event ∷ events  ⇒
+    ← tell guest (Said event)
+    ⇒ all_told guest events

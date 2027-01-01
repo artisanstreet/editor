@@ -1,0 +1,22 @@
+gives Removing, remove_tree
+
+use std/system/file (Kind, folder_entries, link_facts, remove_folder)
+
+ports Removing = link_facts, folder_entries, remove_folder, remove
+
+remove_tree : Text → Task 𝟙 ✗ FileError needs Removing
+  path ⇒
+    facts ← path @ link_facts
+    ⇒ facts.kind ▷ (Folder ↦ emptied path; _ ↦ path @ remove)
+
+emptied : Text → Task 𝟙 ✗ FileError needs Removing
+  path ⇒
+    entries ← path @ folder_entries
+    ← each_removed path entries
+    ⇒ path @ remove_folder
+
+each_removed : Text × List (Text × Kind) → Task 𝟙 ✗ FileError needs Removing
+  _, []                      ⇒ ! ()
+  path, (name, kind) ∷ rest  ⇒
+    ← kind ▷ (Folder ↦ remove_tree (path ⧺ "/" ⧺ name); _ ↦ path ⧺ "/" ⧺ name @ remove)
+    ⇒ each_removed path rest

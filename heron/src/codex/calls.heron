@@ -1,0 +1,110 @@
+gives Conn, Calling, Next ⊎, Reply ⊎, connected, next_line, call, tell_frame, conn_count,
+    disconnected, until_in
+
+use std/format/json (Json)
+use std/system/clock (steady_time)
+use codex/attachment
+use codex/frame as f
+use codex/hosting
+use codex/turn (End)
+use engine/link (clock)
+use rpc (method_not_found, refusal_from, refusal_told, refused)
+
+ports Calling = Joining, steady_time
+
+Conn = Conn {place : Place, box : Mailbox SeatNews, later : List SeatNews, count : ℤ}
+
+Next = Read Text ⊎ Over Text ⊎ OutOfTime ⊎ Halted
+
+Reply = Result Json ⊎ Unmet Text ⊎ Late ⊎ Dropped
+
+connected : Seat × Maybe Text × Mailbox SeatNews → Task Conn ✗ Text needs Calling
+  seat, session, box ⇒
+    joined ← joined seat session box
+    ⇒ joined ▷ (
+        Joined place later ↦ answer (Conn {place, box, later, count = 0});
+        Unjoined why       ✗ "attach to the ChatGPT app-server: " ⧺ why)
+
+conn_count : Conn → ℤ
+  conn ↦ conn.count
+
+disconnected : Conn → Task 𝟙
+  conn ⇒ ⇒ parted conn.place
+
+until_in : ℤ → Task ℤ needs steady_time
+  time ⇒
+    now ← clock ()
+    ! now + time
+
+tell_frame : Conn × Json → Task 𝟙
+  conn, frame ⇒ ⇒ tell conn.place frame []
+
+next_line : Conn × ℤ → Task (Conn × Next) needs steady_time
+  conn, until ⇒ ⇒ told_first conn.later ▷ (
+      Some (next, later) ↦ given_out (conn {later}) next;
+      None               ↦ awaited conn until)
+
+awaited : Conn × ℤ → Task (Conn × Next) needs steady_time
+  conn, until ⇒
+    now   ← clock ()
+    found ← until > now ▷ (True ↦ letters_within conn.box (until - now); False ↦ answer [])
+    ⇒ found ▷ (
+        [] ↦ answer (conn {later = []}, OutOfTime);
+        _  ↦ next_line (conn {later = found}) until)
+
+told_first : List SeatNews → Maybe (Next × List SeatNews)
+  []            ↦ None
+  news ∷ later  ↦ news ▷ (
+      Line words ↦ Some (Read words, later);
+      Gone end   ↦ Some (Over (end_words end), later);
+      StopAsked  ↦ Some (Halted, later);
+      _          ↦ told_first later)
+
+given_out : Conn × Next → Task (Conn × Next)
+  conn, next ⇒
+    ← next ▷ (Read words ↦ took conn.place words; _ ↦ answer ())
+    ! (conn, next)
+
+end_words : End → Text
+  Left why          ↦ why
+  Unresponsive why  ↦ why
+
+call : Conn × Text × Json × ℤ → Task (Conn × Reply) needs steady_time
+  conn, method, params, until ⇒
+    id = conn.count + 1
+    ← tell_frame conn (Obj [("id", Whole id), ("method", Str method), ("params", params)])
+    ⇒ replied (conn {count = id}) method id until
+
+replied : Conn × Text × ℤ × ℤ → Task (Conn × Reply) needs steady_time
+  conn, method, id, until ⇒
+    (conn, next) ← next_line conn until
+    ⇒ next ▷ (
+        Read words ↦ weighed conn method id until (read_in words);
+        Over why   ↦
+            answer (conn, Unmet ("ChatGPT exited while waiting for " ⧺ method ⧺ ": " ⧺ why));
+        OutOfTime  ↦ answer (conn, Late);
+        Halted     ↦ answer (conn, Dropped))
+
+Heard = Framed f.Frame ⊎ Unframed ⊎ Other
+
+read_in : Text → Heard
+  words ↦ f.heard words ▷ (frame ↦ Framed frame; ✗ f.NoFrame ↦ Unframed; ✗ _ ↦ Other)
+
+weighed : Conn × Text × ℤ × ℤ × Heard → Task (Conn × Reply) needs steady_time
+  conn, method, id, until, line ⇒ ⇒ line ▷ (
+      Unframed                             ↦
+          answer (conn, Unmet ("decode ChatGPT output while waiting for " ⧺ method));
+      Framed (f.Requested request _ _)     ↦ turned_down conn method id until request;
+      Framed (f.Answered own result error) ↦ own = Whole id ▷ (
+          True  ↦ answer (conn, reply_in method result error);
+          False ↦ replied conn method id until);
+      _ ↦ replied conn method id until)
+
+turned_down : Conn × Text × ℤ × ℤ × Json → Task (Conn × Reply) needs steady_time
+  conn, method, id, until, request ⇒
+    ← tell_frame conn (refused request method_not_found "this operation takes no server requests")
+    ⇒ replied conn method id until
+
+reply_in : Text × Json × Json → Reply
+  _, result, Null   ↦ Result result
+  method, _, error  ↦ Unmet ("ChatGPT refused " ⧺ method ⧺ ": " ⧺ refusal_told (refusal_from error))

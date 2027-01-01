@@ -1,0 +1,245 @@
+gives Siding, side_question, compacted
+
+use std/format/json (Json)
+use engine/guest (cancelled)
+use engine/input
+use engine/link (clock)
+use engine/side
+use event
+use item
+use json as json (at, count_at, number_at, text_at)
+use opencode/decoder as d
+use opencode/frame (Fault, fault_in)
+use opencode/host
+use opencode/live (each_file)
+use opencode/requests
+use opencode/seat
+use usd (reported)
+
+ports Siding = Serving, read_bytes, cancelled
+
+patience = 180000
+
+cleaning = 5000
+
+Side = Side {
+    seat : Seat,
+    host : Host,
+    fork : Maybe Text,
+    decoder : d.Decoder,
+    words : Text,
+    usage : SideUsage}
+
+side_question : Seat × Maybe Text × Prompt → Task SideAnswer needs Siding
+  seat, session, question ⇒ ⇒ asked seat session question False
+
+compacted : Seat × Maybe Text × Prompt → Task SideAnswer needs Siding
+  seat, session, question ⇒ ⇒ asked seat session question True
+
+failing : Text → SideAnswer
+  why ↦ NoReply (Unanswered {why, retry = None})
+
+too_late = failing "OpenCode gave no answer in 180s"
+
+asked : Seat × Maybe Text × Prompt × Bool → Task SideAnswer needs Siding
+  seat, session, question, is_compacting ⇒
+    box     ← mailbox ()
+    stopper ← start (passing_stop box)
+    now     ← clock ()
+    opened  ← opened seat box [] (Some (now + patience))
+    found   ← opened ▷ (
+        Open host    ↦ served
+            (Side {seat, host, fork = None, decoder = d.fresh, words = "", usage = no_side_usage})
+            session question is_compacting;
+        HaltedFirst  ↦ answer (NoReply Abandoned);
+        LateFirst    ↦ answer too_late;
+        Unopened why ↦ answer (failing ("start the OpenCode server: " ⧺ why)))
+    ← stop stopper
+    ! found
+
+passing_stop : Mailbox Letter → Task 𝟙 needs cancelled
+  box ⇒
+    ← () @ cancelled
+    ⇒ post box StopAsked
+
+served : Side × Maybe Text × Prompt × Bool → Task SideAnswer needs Siding
+  side, session, question, is_compacting ⇒
+    (side, found) ← queried side session question is_compacting
+    ← cleaned side
+    _             ← shut side.host
+    ! found
+
+cleaned : Side → Task 𝟙 needs Siding
+  side ⇒ ⇒ side.fork ▷ (None ↦ answer (); Some fork ↦ cleaned_fork side.host fork)
+
+cleaned_fork : Host × Text → Task 𝟙 needs Siding
+  host, fork ⇒
+    now       ← clock ()
+    (host, _) ← insisted (host {deadline = Some (now + cleaning)}) (interrupt fork)
+    _         ← insisted host (delete fork)
+    ! ()
+
+Step = Went Json ⊎ Stuck SideAnswer
+
+wished : Side × Wish × Text → Task (Side × Step) needs Siding
+  side, wish, doing ⇒
+    (host, told) ← ask side.host wish
+    ! (
+        side {host},
+        told ▷ (
+            Replied value ↦ Went value;
+            Unreplied why ↦ Stuck (failing (doing ⧺ ": " ⧺ why));
+            Halted        ↦ Stuck (NoReply Abandoned);
+            Late          ↦ Stuck too_late))
+
+queried : Side × Maybe Text × Prompt × Bool → Task (Side × SideAnswer) needs Siding
+  side, session, question, is_compacting ⇒
+    (host, trouble) ← subscribed side.host
+    side            = side {host}
+    ⇒ trouble ▷ (
+        Some why ↦ answer (
+            side,
+            host.is_halted ▷ (
+                True  ↦ NoReply Abandoned;
+                False ↦ failing ("open OpenCode's event stream: " ⧺ why)));
+        None     ↦ forking side session question (is_compacting ∧ session ≠ None))
+
+forking : Side × Maybe Text × Prompt × Bool → Task (Side × SideAnswer) needs Siding
+  side, session, question, is_native ⇒
+    (side, step) ← session ▷ (
+        Some id ↦ wished side (fork id) "fork the session";
+        None    ↦ wished side (create_summary side.seat.folder) "create a session")
+    ⇒ step ▷ (
+        Stuck found ↦ answer (side, found);
+        Went value  ↦ id_in value ▷ (
+            None      ↦ answer (side, failing "OpenCode's fork has no id");
+            Some fork ↦ preparing (side {fork = Some fork, decoder = d.follow_root d.fresh fork})
+                fork question is_native (session ≠ None ∧ ¬ is_native)))
+
+preparing : Side × Text × Prompt × Bool × Bool → Task (Side × SideAnswer) needs Siding
+  side, fork, question, is_native, is_borrowed ⇒
+    (side, agent) ← is_borrowed ▷ (
+        True  ↦ wished side (choose_agent fork summary_agent) "switch the fork's agent";
+        False ↦ answer (side, Went Null))
+    (side, model) ← (agent, choose_model fork side.seat.model side.seat.variant) ▷ (
+        (Went _, Some wish) ↦ wished side wish "switch the fork's model";
+        _                   ↦ answer (side, agent))
+    ⇒ model ▷ (
+        Stuck found ↦ answer (side, found);
+        Went _      ↦ is_native ▷ (
+            True  ↦ compacting side fork;
+            False ↦ prompting side fork question))
+
+compacting : Side × Text → Task (Side × SideAnswer) needs Siding
+  side, fork ⇒
+    (side, step) ← wished side (compact fork) "compact the fork"
+    ⇒ step ▷ (Stuck found ↦ answer (side, found); Went _ ↦ listening side fork True)
+
+prompting : Side × Text × Prompt → Task (Side × SideAnswer) needs Siding
+  side, fork, question ⇒
+    doing = "send the question to fork " ⧺ fork ⧺ ": "
+    files ← each_file question.images [] ▷ (files ↦ Filed files; ✗ why ↦ Unfiled why)
+    ⇒ files ▷ (
+        Unfiled why ↦ answer (side, failing (doing ⧺ why));
+        Filed files ↦ prompted side fork doing (prompt fork question.words files))
+
+Filing = Filed (List Json) ⊎ Unfiled Text
+
+prompted : Side × Text × Text × Wish → Task (Side × SideAnswer) needs Siding
+  side, fork, doing, wish ⇒
+    (side, step) ← wished side wish (doing ⧺ "send the prompt")
+    ⇒ step ▷ (
+        Stuck found ↦ answer (side, found);
+        Went value  ↦ id_in value ▷ (
+            None    ↦ answer (
+                side,
+                failing (doing ⧺ "OpenCode admitted the prompt without a message id"));
+            Some id ↦ listening (side {decoder = sent_prompt side.decoder id}) fork False))
+
+sent_prompt : d.Decoder × Text → d.Decoder
+  decoder, id ↦ d.prompt_sent decoder id None ▷ (decoder, _ ↦ decoder)
+
+listening : Side × Text × Bool → Task (Side × SideAnswer) needs Siding
+  side, fork, is_native ⇒
+    (host, letter) ← next_letter side.host side.host.deadline
+    side           = side {host}
+    ⇒ letter ▷ (
+        None                 ↦ answer (side, too_late);
+        Some StopAsked       ↦ answer (side, NoReply Abandoned);
+        Some StreamOver      ↦
+            answer (side, failing "OpenCode's event stream closed during the side query");
+        Some OutputOver      ↦
+            answer (side, failing "OpenCode's event stream closed during the side query");
+        Some (Happened data) ↦
+            (is_native ▷ (True ↦ (side, compaction_in data fork); False ↦ spoken side data)) ▷ (
+                (side, Some found) ↦ answer (side, found);
+                (side, None)       ↦ listening side fork is_native);
+        _                    ↦ listening side fork is_native)
+
+spoken : Side × Text → Side × Maybe SideAnswer
+  side, data ↦ d.hear side.decoder data ▷ (
+      ✗ _             ↦ (side, Some (failing "decode an OpenCode event"));
+      decoder, events ↦ fold events (side {decoder}) gathered ▷ (side ↦ d.is_idle decoder ▷ (
+          True  ↦ (side, Some (concluded side));
+          False ↦ (side, None))))
+
+gathered : Side × Event → Side
+  side, Shown (Item {status = Done, kind = Message words Final})  ↦ side {words}
+  side, Used usage  ↦ side {
+      usage = SideUsage {
+          cost = usage.cost ▷ (Some dollars ↦ reported dollars; None ↦ None),
+          input = usage.input + usage.cache_read
+              + (usage.cache_write ▷ (Some written ↦ written; None ↦ 0)),
+          cached_input = usage.cache_read,
+          output = usage.output + usage.reasoning}}
+  side, _           ↦ side
+
+concluded : Side → SideAnswer
+  side ↦ d.failure side.decoder ▷ (
+      None                       ↦ SideReplied (SideReply {words = side.words, usage = side.usage});
+      Some (d.OverLimit why)     ↦ over_limit side.fork why;
+      Some (d.Failing why retry) ↦ compaction_failed why retry)
+
+over_limit : Maybe Text × Text → SideAnswer
+  fork, why ↦ NoReply
+      (OverContext
+          ("OpenCode fork " ⧺ (fork ▷ (Some id ↦ id; None ↦ ""))
+              ⧺ " is over the model's context limit: " ⧺ why))
+
+compaction_failed : Text × Maybe Retry → SideAnswer
+  why, retry ↦ NoReply (Unanswered {why = "OpenCode compaction failed: " ⧺ why, retry})
+
+compaction_in : Text × Text → Maybe SideAnswer
+  data, fork ↦ json.read data ▷ (
+      ✗ _   ↦ Some (failing "decode an OpenCode compaction event");
+      event ↦ text_at (at event "data") "sessionID" = Some fork ▷ (
+          True  ↦ compaction_over (text_at event "type") (at event "data") fork;
+          False ↦ None))
+
+compaction_over : Maybe Text × Json × Text → Maybe SideAnswer
+  Some "session.compaction.ended", body, _      ↦ Some (compaction_reply body)
+  Some "session.compaction.failed", body, fork  ↦ Some (fallen (at body "error") fork)
+  Some "session.execution.failed", body, fork   ↦ Some (fallen (at body "error") fork)
+  Some "session.execution.interrupted", _, _    ↦
+      Some (failing "OpenCode compaction was interrupted")
+  _, _, _  ↦ None
+
+fallen : Json × Text → SideAnswer
+  error, fork ↦ fault.is_over_limit ▷ (
+      True  ↦ over_limit (Some fork) (json.written error);
+      False ↦ compaction_failed (json.written error) fault.retry)
+      where fault = fault_in error
+
+compaction_reply : Json → SideAnswer
+  body ↦ SideReplied
+      (SideReply {
+          words = text_at body "text" ▷ (Some words ↦ words; None ↦ ""),
+          usage = SideUsage {
+              cost = number_at body "cost" ▷ (Some dollars ↦ reported dollars; None ↦ None),
+              input = counted tokens "input" + cached + counted cache "write",
+              cached_input = cached,
+              output = counted tokens "output" + counted tokens "reasoning"}})
+      where counted = (value, name ↦ count_at value name ▷ (Some n ↦ n; None ↦ 0)),
+            tokens  = at body "tokens",
+            cache   = at tokens "cache",
+            cached  = counted cache "read"

@@ -1,5 +1,5 @@
 gives Rpc, Response ⊎, Refusal ⊎, no_requests, request, replied, refused, responded, refusal_from,
-    refusal_words, invalid_params, method_not_found
+    refusal_words, refusal_told, invalid_params, method_not_found
 
 use std/data/map as maps
 use std/format/json (Json)
@@ -65,6 +65,15 @@ refusal_words : Refusal → Text
   Refusal (Some code) None  ↦ "the engine refused with code " ⧺ decimal code
   Refusal None None         ↦ "the engine refused"
   WithoutResult             ↦ "the engine answered without a result"
+
+refusal_told : Refusal → Text
+  refusal ↦ refused_as refusal
+      ⧺ (refusal ▷ (Refusal _ (Some said) ↦ ". The engine said: " ⧺ said; _ ↦ ""))
+
+refused_as : Refusal → Text
+  Refusal (Some code) _  ↦ "the engine refused with code " ⧺ decimal code
+  Refusal None _         ↦ "the engine refused"
+  WithoutResult          ↦ "the engine answered without a result"
 
 law responded
   ∀ methods : List Text, at : 0‥9. responded (after methods) (Whole (at + 1)) (Flag True) Null

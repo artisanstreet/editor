@@ -1,0 +1,207 @@
+gives Wish ⊎, agent_name, summary_agent, server_args, server_config, config_variable,
+    server_environment, shell_plugin, plugin_name, choose_agent, choose_model, create_session,
+    create_summary, prompt, compact, interrupt, goal_read, goal_command, fork, rename, delete,
+    goal_argument, commands_in, address_in, id_in, image_kind, delegation_words
+
+use std/data/list (any, flat_map)
+use std/format/json (Json)
+use std/system/path (extension)
+use std/text/text (characters, split_once, take)
+use engine/command (named_argument)
+use event (SlashCommand)
+use json as json (at, text_at)
+use text/spacing (trimmed)
+use text/verbatim
+use verbatim "opencode/shell_environment.ts" as shell_plugin
+
+Wish = Wish {method : Text, path : Text, body : Maybe Json}
+
+agent_name = "artisan-full"
+
+summary_agent = "artisan-summary"
+
+plugin_name = "shell-environment"
+
+server_args = ["serve", "--hostname", "127.0.0.1", "--port", "0"]
+
+delegation_words : ℤ → Text
+  limit ↦ "Use Artisan's spawn_agent tool for all delegation. Run at most " ⧺ decimal limit
+      ⧺ " concurrent subagents in this thread. Wait for a slot before starting another. Do not use native subagent tools."
+
+server_config : Maybe ℤ × List (Text × Maybe Text) → Json
+  agent_limit, directories ↦ Obj [
+      ("$schema", Str "https://opencode.ai/config.json"),
+      ("agent", Obj [(agent_name, full_agent agent_limit), (summary_agent, quiet_agent)]),
+      (
+          "plugins",
+          Arr [Obj [
+              ("package", Str ("./" ⧺ plugin_name)),
+              (
+                  "options",
+                  Obj (map directories (name, value ↦ (
+                      name,
+                      value ▷ (Some path ↦ Str path; None ↦ Null)))))]])]
+
+full_agent : Maybe ℤ → Json
+  agent_limit ↦ Obj
+      ([
+              ("mode", Str "primary"),
+              ("hidden", Flag True),
+              ("description", Str "Artisan's execution policy."),
+              (
+                  "permission",
+                  Obj
+                      ([
+                              ("*", Str "allow"),
+                              ("external_directory", Str "allow"),
+                              ("doom_loop", Str "allow")]
+                          ⧺ (agent_limit ▷ (
+                              Some _ ↦ [("task", Str "deny"), ("subagent", Str "deny")];
+                              None   ↦ []))))]
+          ⧺ (agent_limit ▷ (Some limit ↦ [("prompt", Str (delegation_words limit))]; None ↦ [])))
+
+quiet_agent = Obj [
+    ("mode", Str "primary"),
+    ("hidden", Flag True),
+    ("description", Str "Summarize historical conversation without taking actions."),
+    ("permission", Obj [("*", Str "deny")])]
+
+config_variable : List (Text × Text) × Bool × Text → Text × Text
+  environment, is_inherited, folder ↦
+      is_inherited ∨ any environment (name, _ ↦ name = "OPENCODE_CONFIG") ▷ (
+          True  ↦ ("OPENCODE_CONFIG_DIR", folder);
+          False ↦ ("OPENCODE_CONFIG", folder ⧺ "/opencode.json"))
+
+server_environment : List (Text × Text) × Bool × Text × Text → List (Text × Text)
+  environment, is_inherited, folder, password ↦
+      environment
+          ⧺ [
+              config_variable environment is_inherited folder,
+              ("OPENCODE_SERVER_PASSWORD", password),
+              ("OPENCODE_ENABLE_QUESTION_TOOL", "1"),
+              ("OPENCODE_DISABLE_AUTOUPDATE", "1"),
+              ("OPENCODE_CLIENT", "artisan-editor")]
+
+post : Text × Maybe Json → Wish
+  path, body ↦ Wish {method = "POST", path, body}
+
+in_session : Text × Text × Maybe Json → Wish
+  session, action, body ↦ post ("/api/session/" ⧺ session ⧺ "/" ⧺ action) body
+
+choose_agent : Text × Text → Wish
+  session, agent ↦ in_session session "agent" (Some (Obj [("agent", Str agent)]))
+
+model_ref : Maybe Text × Maybe Text → Maybe Json
+  None, _              ↦ None
+  Some model, variant  ↦ split_once model "/" ▷ (
+      None                ↦ None;
+      Some (provider, id) ↦ Some
+          (Obj
+              ([("providerID", Str provider), ("id", Str id)]
+                  ⧺ (variant ▷ (Some name ↦ [("variant", Str name)] when name ≠ ""; _ ↦ [])))))
+
+choose_model : Text × Maybe Text × Maybe Text → Maybe Wish
+  session, model, variant ↦ model_ref model variant ▷ (
+      Some chosen ↦ Some (in_session session "model" (Some (Obj [("model", chosen)])));
+      None        ↦ None)
+
+located : Text → Text × Json
+  folder ↦ ("location", Obj [("directory", Str folder)])
+
+create_session : Text × Maybe Text × Maybe Text × Maybe Text → Wish
+  folder, model, variant, title ↦ post "/api/session"
+      (Some
+          (Obj
+              ([("agent", Str agent_name), located folder]
+                  ⧺ (model_ref model variant ▷ (Some chosen ↦ [("model", chosen)]; None ↦ []))
+                  ⧺ (title ▷ (Some words ↦ [("title", Str words)]; None ↦ [])))))
+
+create_summary : Text → Wish
+  folder ↦ post "/api/session"
+      (Some (Obj [("agent", Str summary_agent), ("title", Str "Artisan summary"), located folder]))
+
+prompt : Text × Text × List Json → Wish
+  session, words, files ↦ in_session session "prompt"
+      (Some (Obj [("text", Str words), ("files", Arr files), ("delivery", Str "steer")]))
+
+compact : Text → Wish
+  session ↦ in_session session "compact" (Some (Obj []))
+
+interrupt : Text → Wish
+  session ↦ in_session session "interrupt" None
+
+fork : Text → Wish
+  session ↦ in_session session "fork" (Some (Obj []))
+
+goal_read : Text → Wish
+  session ↦
+      post "/api/rpc/opencode.goal/get" (Some (Obj [("input", Obj [("sessionID", Str session)])]))
+
+goal_command : Text × Text × List Json → Wish
+  session, words, files ↦ in_session session "command"
+      (Some
+          (Obj [
+              ("name", Str "goal"),
+              ("text", Str words),
+              ("files", Arr files),
+              ("delivery", Str "steer")]))
+
+rename : Text × Text → Wish
+  session, title ↦ Wish {
+      method = "PATCH",
+      path = "/api/session/" ⧺ session,
+      body = Some (Obj [("title", Str title)])}
+
+delete : Text → Wish
+  session ↦ Wish {method = "DELETE", path = "/api/session/" ⧺ session, body = None}
+
+goal_argument : Text → Maybe Text
+  words ↦ named_argument words "/goal"
+
+id_in : Json → Maybe Text
+  reply ↦ text_at (at reply "data") "id"
+
+commands_in : Json → Maybe (List SlashCommand)
+  Arr rows  ↦ Some (flat_map rows command_in)
+  listed    ↦ at listed "data" ▷ (Arr rows ↦ Some (flat_map rows command_in); _ ↦ None)
+
+command_in : Json → List SlashCommand
+  row ↦ text_at row "name" ▷ (
+      Some name ↦ [SlashCommand {
+          name,
+          description = text_at row "description" ▷ (Some words ↦ words; None ↦ ""),
+          hint = None}];
+      None      ↦ [])
+
+address_in : Text → Maybe Text
+  line ↦ split_once line "listening on " ▷ (
+      Some (_, address) ↦ Some (without_slashes (trimmed address));
+      None              ↦ None)
+
+without_slashes : Text → Text
+  words ↦ take words (#chars - trailing (reverse chars))   where chars = characters words
+
+trailing : Char ⇝¹ ℤ
+  Seen 0
+  Seen n ? ⊣    ! n
+  Seen n ? '/'  ⇒ Seen (n + 1)
+  Seen n ? _    ! n
+
+image_kind : Text → Text
+  path ↦ extension path ▷ (
+      "png"  ↦ "image/png";
+      "jpg"  ↦ "image/jpeg";
+      "jpeg" ↦ "image/jpeg";
+      _      ↦ "image/webp")
+
+test address_in from "crates/forge-engines/src/opencode.rs"
+  "opencode server listening on http://127.0.0.1:41/ "  ↦ Some "http://127.0.0.1:41"
+  "starting"  ↦ None
+
+test choose_model from "crates/forge-engines/src/opencode.rs"
+  ("s", Some "plain", None)     ↦ None
+  ("s", Some "a/b/c", Some "")  ↦ Some
+      (Wish {
+          method = "POST",
+          path = "/api/session/s/model",
+          body = Some (Obj [("model", Obj [("providerID", Str "a"), ("id", Str "b/c")])])})

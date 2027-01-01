@@ -2,6 +2,6 @@ gives Input ⊎, Prompt ⊎
 
 use reply (Given)
 
-Input = Steer {prompt : Prompt, is_urgent : Bool} ⊎ Reply Text Given
+Input = Steer {prompt : Prompt, is_urgent : Bool} ⊎ Reply Text Given ⊎ DropGoal
 
 Prompt = Prompt {id : Text, words : Text, images : List Text}

@@ -1,0 +1,26 @@
+gives Seat ⊎, Order ⊎, changes
+
+use engine/input (Prompt)
+use engine/resident (Change)
+
+Seat = Seat {
+    binary : Text,
+    args : List Text,
+    home : Text,
+    folder : Text,
+    environment : List (Text × Text),
+    model : Maybe Text,
+    variant : Maybe Text,
+    agent_limit : Maybe ℤ,
+    members : Maybe Text}
+
+Order = Order {session : Maybe Text, title : Maybe Text, first : Prompt}
+
+changes : Seat × Seat × Bool → List Change
+  before, now, is_other_session ↦ (is_other_session
+              ∨ before.home ≠ now.home
+              ∨ before.folder ≠ now.folder
+          ▷ (True ↦ [Stranding]; False ↦ []))
+      ⧺ (before {home = now.home, folder = now.folder, members = now.members} ≠ now ▷ (
+          True  ↦ [Adjusting];
+          False ↦ []))

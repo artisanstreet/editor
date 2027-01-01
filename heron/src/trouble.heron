@@ -1,0 +1,15 @@
+gives reason, net_reason
+
+use std/text/text (split_once, trim)
+
+reason : FileError → Text
+  why ↦ without_code (explained why)
+
+net_reason : NetError → Text
+  why ↦ without_code (net_explained why)
+
+without_code : Text → Text
+  words ↦ split_once words "]: " ▷ (Some (_, rest) ↦ trim rest; None ↦ trim words)
+
+law reason
+  ∀ path : Text. reason (NoFile path) = trim ("there is no `" ⧺ path ⧺ "`")

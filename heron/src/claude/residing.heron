@@ -1,0 +1,302 @@
+gives Residing, resided
+
+use std/system/clock (steady_time)
+use std/system/file (close_file, file_size, link_target, open_at, read_at, working_folder)
+use std/system/pipe (read_pipe, write_pipe)
+use claude/decoder as d
+use claude/live
+use claude/run
+use claude/seat
+use claude/settings
+use engine/guest
+use engine/input
+use engine/link
+use engine/lodging (Home, left, lodged, vacating, woke)
+use engine/resident as resident
+use engine/tree
+use event (Event, Outcome)
+
+ports Residing = Starting, read_pipe, write_pipe, steady_time, sleep, read_bytes, read, open_at,
+    read_at, file_size, close_file, link_target, working_folder
+
+Kept = Kept {
+    home : Home,
+    seat : Seat,
+    applied : Settings,
+    link : Link,
+    decoder : d.Decoder,
+    lodging : ℤ,
+    carried : List Text,
+    stay : resident.Stay,
+    heard : List Event,
+    until : Maybe ℤ,
+    later : List News}
+
+settle_grace = 30000
+
+exit_grace = 5000
+
+resided : Home × Guest → Task 𝟙 needs Residing
+  home, guest ⇒ ⇒ serving home guest (guest.is_woken ▷ (True ↦ Unfound; False ↦ Fresh))
+      given next_input = nobody given cancelled = forever given say_event = unheard
+
+nobody : 𝟙 → Task (List Input)
+  () ⇒ ! []
+
+forever : 𝟙 → Task 𝟙
+  () ⇒ ! ()
+
+unheard : Event → Task 𝟙
+  _ ⇒ ! ()
+
+Served = Served Finish ⊎ Crashed Text
+
+serving : Home × Guest × Opening → Task 𝟙 needs Living
+  home, guest, opening ⇒ ⇒ guest.errand ▷ (
+      ForClaude seat order ↦ serving_claude home guest opening seat order;
+      _                    ↦ tell guest (Over Succeeded))
+
+serving_claude : Home × Guest × Opening × Seat × Order → Task 𝟙 needs Living
+  home, guest, opening, seat, order ⇒ ⇒ serving_as home guest opening seat order seat.settings
+
+serving_as : Home × Guest × Opening × Seat × Order × Settings → Task 𝟙 needs Living
+  home, guest, opening, seat, order, applied ⇒
+    served ← ran guest opening seat order ▷ (finish ↦ Served finish; ✗ Fault why ↦ Crashed why)
+    ⇒ served ▷ (
+        Crashed why   ↦ tell guest
+            (Over (Broken {message = "Claude protocol exchange failed: " ⧺ why, retry = None}));
+        Served finish ↦ finish.stay ▷ (
+            None      ↦ tell guest (Over finish.outcome);
+            Some stay ↦ parking home guest seat applied stay finish.outcome))
+
+ran : Guest × Opening × Seat × Order → Task Finish ✗ Fault needs Living
+  guest, opening, seat, order ⇒ ⇒ run seat order opening given next_input =
+      (_ ↦ letters guest.inputs) given cancelled = (_ ↦ stopped guest) given say_event =
+      (event ↦ tell guest (Said event))
+
+stopped : Guest → Task 𝟙
+  guest ⇒
+    _ ← letters guest.stops
+    ! ()
+
+parking : Home × Guest × Seat × Settings × Stay × Outcome → Task 𝟙 needs Living
+  home, guest, seat, applied, stay, outcome ⇒
+    link                   ← with_calls stay.link home.calls
+    ← lodged home
+    (link, lodging, later) ← lodging_given link stay.pending
+    ← tell guest (Parked {lodging, live = stay.live})
+    ← tell guest (Over outcome)
+    now                    ← clock ()
+    begun                  = resident.stayed resident.Busy (working stay.decoder)
+    ⇒ staying (Kept {
+        home,
+        seat,
+        applied,
+        link,
+        decoder = stay.decoder,
+        lodging,
+        carried = stay.live,
+        stay = begun,
+        heard = [],
+        until = until_for begun now,
+        later})
+
+lodging_given : Link × List News → Task (Link × ℤ × List News) needs Living
+  link, seen ⇒
+    (link, news) ← news_of link None
+    ⇒ lodging_in news [] ▷ (
+        Some (lodging, others) ↦ answer (link, lodging, seen ⧺ others);
+        None                   ↦ lodging_given link (seen ⧺ news))
+
+lodging_in : List News × List News → Maybe (ℤ × List News)
+  [], _                            ↦ None
+  Called (Lodging n) ∷ rest, seen  ↦ Some (n, reverse seen ⧺ rest)
+  news ∷ rest, seen                ↦ lodging_in rest (news ∷ seen)
+
+news_of : Link × Maybe ℤ → Task (Link × List News) needs Living
+  link, until ⇒ ⇒ next_news link until False ▷ (✗ _ ↦ (link, [Closed ""]))
+
+until_for : resident.Stay × ℤ → Maybe ℤ
+  resident.Settling, now  ↦ Some (now + settle_grace)
+  _, _                    ↦ None
+
+working : d.Decoder → resident.Working
+  decoder ↦ resident.Working {
+      is_in_turn = (d.standing decoder).is_in_turn ∨ (d.standing decoder).has_result,
+      has_background = (d.standing decoder).has_background}
+
+staying : Kept → Task 𝟙 needs Living
+  kept ⇒ ⇒ notable_in kept.later ▷ (
+      Some (news, later) ↦ noticing (kept {later}) news;
+      None               ↦ awaiting (kept {later = []}))
+
+Notable = Claims Guest ⊎ Writes Text ⊎ Leaves resident.Leaving
+
+notable_in : List News → Maybe (Notable × List News)
+  []            ↦ None
+  news ∷ later  ↦ news ▷ (
+      Called (Claimed guest) ↦ Some (Claims guest, later);
+      Called LeaveNow        ↦ Some (Leaves resident.Released, later);
+      Wrote line             ↦ Some (Writes line, later);
+      Unreadable _           ↦ Some (Leaves resident.Spoiled, later);
+      Closed _               ↦ Some (Leaves resident.Exited, later);
+      Due                    ↦ Some (Leaves resident.Rested, later);
+      _                      ↦ notable_in later)
+
+awaiting : Kept → Task 𝟙 needs Living
+  kept ⇒
+    (link, later) ← news_of kept.link kept.until
+    ⇒ staying (kept {link, later})
+
+noticing : Kept × Notable → Task 𝟙 needs Living
+  kept, Claims guest  ⇒ ⇒ claimed kept guest
+  kept, Writes line   ⇒ ⇒ overheard kept line
+  kept, Leaves why    ⇒ ⇒ leaving kept why
+
+overheard : Kept × Text → Task 𝟙 needs Living
+  kept, line ⇒
+    (decoder, said) = d.hear kept.decoder line
+    ⇒ said.unreadable ▷ (
+        Some _ ↦ leaving kept resident.Spoiled;
+        None   ↦ answered (kept {decoder, heard = kept.heard ⧺ said.events}) said)
+
+answered : Kept × d.Said → Task 𝟙 needs Living
+  kept, said ⇒
+    _   ← frames_written kept.link kept.seat.binary said.replies
+    now ← clock ()
+    ⇒ moved kept (resident.stayed kept.stay (working kept.decoder)) now
+
+moved : Kept × resident.Stay × ℤ → Task 𝟙 needs Living
+  kept, stay, _   when stay = kept.stay ⇒ ⇒ staying kept
+  kept, stay, now  ⇒
+    ← stay ▷ (resident.Woke ↦ woke kept.home kept.lodging; _ ↦ answer ())
+    ⇒ staying (kept {stay, until = until_for stay now})
+
+leaving : Kept × resident.Leaving → Task 𝟙 needs Living
+  kept, why ⇒ ⇒ why ▷ (
+      resident.Rested   ↦ asked_last kept why False;
+      resident.Released ↦ asked_last kept why False;
+      _                 ↦ gone kept why)
+
+gone : Kept × resident.Leaving → Task 𝟙 needs Living
+  kept, why ⇒
+    kept ← put_down kept why
+    ⇒ asked_last kept why (resident.owes_run why kept.stay)
+
+put_down : Kept × resident.Leaving → Task Kept needs Living
+  kept, why ⇒
+    link                   ← why ▷ (resident.Rested ↦ input_closed kept.link; _ ↦ answer kept.link)
+    now                    ← clock ()
+    (link, is_over, later) ← why ▷ (
+        resident.Spoiled  ↦ answer (link, False, kept.later);
+        resident.Released ↦ answer (link, False, kept.later);
+        _                 ↦ until_exit link (now + exit_grace) kept.later)
+    link                   ← is_over ▷ (True ↦ answer link; False ↦ engine_killed link)
+    (_, said)              = d.finish kept.decoder
+    ! kept {link, later, heard = kept.heard ⧺ said.events}
+
+until_exit : Link × ℤ × List News → Task (Link × Bool × List News) needs Living
+  link, limit, later ⇒
+    link ← exit_awaited link
+    ⇒ until_left link limit later
+
+until_left : Link × ℤ × List News → Task (Link × Bool × List News) needs Living
+  link, limit, seen ⇒
+    (link, news) ← news_of link (Some limit)
+    calls        = keep news (one ↦ one ▷ (Called _ ↦ True; _ ↦ False))
+    ⇒ ending_in news ▷ (
+        Some is_over ↦ answer (link, is_over, seen ⧺ calls);
+        None         ↦ until_left link limit (seen ⧺ calls))
+
+ending_in : List News → Maybe Bool
+  []            ↦ None
+  Left _ _ ∷ _  ↦ Some True
+  Due ∷ _       ↦ Some False
+  _ ∷ rest      ↦ ending_in rest
+
+asked_last : Kept × resident.Leaving × Bool → Task 𝟙 needs Living
+  kept, why, is_owed ⇒
+    kept          ← (is_owed ▷ (True ↦ owed_waited kept; False ↦ answer kept))
+    ← vacating kept.home kept.lodging
+    (kept, guest) ← last_claim kept None
+    ⇒ parted kept why guest
+
+owed_waited : Kept → Task Kept needs Living
+  kept ⇒
+    (kept, call) ← next_call kept
+    ⇒ call ▷ (
+        Claimed guest ↦ answer (kept {later = Called (Claimed guest) ∷ kept.later});
+        LeaveNow      ↦ answer kept;
+        _             ↦ owed_waited kept)
+
+next_call : Kept → Task (Kept × Call) needs Living
+  kept ⇒ ⇒ call_in kept.later ▷ (
+      Some (call, later) ↦ answer (kept {later}, call);
+      None               ↦ call_awaited kept)
+
+call_in : List News → Maybe (Call × List News)
+  []                  ↦ None
+  Called call ∷ rest  ↦ Some (call, rest)
+  _ ∷ rest            ↦ call_in rest
+
+call_awaited : Kept → Task (Kept × Call) needs Living
+  kept ⇒
+    (link, later) ← news_of kept.link None
+    ⇒ next_call (kept {link, later})
+
+last_claim : Kept × Maybe Guest → Task (Kept × Maybe Guest) needs Living
+  kept, guest ⇒
+    (kept, call) ← next_call kept
+    ⇒ call ▷ (
+        Vacated       ↦ answer (kept, guest);
+        Claimed other ↦ last_claim kept (Some other);
+        _             ↦ last_claim kept guest)
+
+parted : Kept × resident.Leaving × Maybe Guest → Task 𝟙 needs Living
+  kept, resident.Rested, Some guest    ⇒ ⇒ claimed kept guest
+  kept, resident.Released, Some guest  ⇒
+    kept ← put_down kept resident.Released
+    ← reported kept
+    ⇒ over_to kept guest (guest.is_woken ▷ (True ↦ Unfound; False ↦ Fresh))
+  kept, _, Some guest ⇒
+    ← all_told guest kept.heard
+    ⇒ over_to kept guest (Lost kept.decoder)
+  kept, resident.Exited, None   ⇒ ⇒ reported kept
+  kept, resident.Spoiled, None  ⇒ ⇒ reported kept
+  kept, why, None               ⇒
+    kept ← put_down kept why
+    ⇒ reported kept
+
+reported : Kept → Task 𝟙 needs Living
+  kept ⇒
+    ← left kept.home kept.lodging kept.carried (resident.settled_statuses kept.heard)
+    ⇒ unlinked kept.link
+
+over_to : Kept × Guest × Opening → Task 𝟙 needs Living
+  kept, guest, opening ⇒
+    ← unlinked kept.link
+    ⇒ serving kept.home guest opening
+
+claimed : Kept × Guest → Task 𝟙 needs Living
+  kept, guest ⇒ ⇒ guest.errand ▷ (
+      ForClaude seat order ↦
+          resident.outlasts (changes kept.seat seat) guest.is_woken (working kept.decoder) ▷ (
+              True  ↦ taken_over kept guest seat order;
+              False ↦ replaced kept guest);
+      _                    ↦ replaced kept guest)
+
+replaced : Kept × Guest → Task 𝟙 needs Living
+  kept, guest ⇒
+    kept ← put_down kept resident.Released
+    ← all_told guest kept.heard
+    ⇒ over_to kept guest Fresh
+
+taken_over : Kept × Guest × Seat × Order → Task 𝟙 needs Living
+  kept, guest, seat, order ⇒
+    ← all_told guest kept.heard
+    problem ←
+        frames_written kept.link kept.seat.binary (setting_requests kept.applied seat.settings)
+    link    ← without_calls kept.link
+    ⇒ serving_as kept.home guest (Taking link kept.decoder kept.later) kept.seat order (problem ▷ (
+        None   ↦ seat.settings;
+        Some _ ↦ kept.applied))

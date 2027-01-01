@@ -1,0 +1,540 @@
+gives Turn, Order ⊎, End ⊎, Happening ⊎, Act ⊎, opened, happened, due_time, most_images
+
+use std/data/list (any, count, find_first, is_empty, split_when, sum, unique_by)
+use std/data/map as maps
+use std/format/json (Json)
+use std/number/integer (smaller)
+use std/text/text (holds)
+use engine/command (compact_argument)
+use codex/decoder as d
+use codex/frame (Unreadable)
+use codex/settings
+use engine/input (Prompt)
+use event
+use json as json
+use reply (Given)
+use rpc (Refusal, Response, refusal_told)
+
+Order = Order {settings : Settings, session : Maybe Text, first : Prompt}
+
+End = Left Text ⊎ Unresponsive Text
+
+Happening = Heard Text
+          ⊎ Ended End
+          ⊎ Weighed {prompt : Prompt, size : ℤ, is_first : Bool}
+          ⊎ Unreached Text
+          ⊎ Rejoined
+          ⊎ Chosen Text Given
+          ⊎ GoalDropped
+          ⊎ Gathered
+          ⊎ Written (List ℤ)
+          ⊎ CancelAsked
+          ⊎ Passed
+
+Act = Send Json
+    ⊎ SendPrompts {frame : Json, prompts : List Prompt, held : List ℤ}
+    ⊎ Say Event
+    ⊎ Weigh Prompt
+    ⊎ Gather
+    ⊎ Rejoin
+    ⊎ Retire
+    ⊎ End Outcome
+
+Queued = Queued {place : ℤ, prompt : Prompt, size : ℤ, is_told : Bool}
+
+Start = Requested ℤ (List Text) ⊎ AwaitingTurn
+
+Phase = Opening {request : ℤ, is_rejoined : Bool}
+      ⊎ Idle
+      ⊎ Starting Start
+      ⊎ Active Text
+      ⊎ Finished Outcome Bool
+      ⊎ Stopping {deadline : ℤ, is_interrupted : Bool, start : Maybe Start}
+      ⊎ Over
+
+Turn = Turn {
+    order : Order,
+    phase : Phase,
+    decoder : d.Decoder,
+    queue : List Queued,
+    steering : maps.Map ℤ Queued,
+    writing : List (ℤ × ℤ),
+    is_holding : Bool,
+    count : ℤ,
+    acts : List Act}
+
+interrupt_grace = 5000
+
+most_images = 128 * 1024 * 1024
+
+most_queued = 32
+
+opened : Order → Turn × List Act
+  order ↦ taken
+      (opening
+          (Turn {
+              order,
+              phase = Idle,
+              decoder = d.fresh,
+              queue = [],
+              steering = maps.empty,
+              writing = [],
+              is_holding = False,
+              count = 0,
+              acts = []})
+          False)
+
+opening : Turn × Bool → Turn
+  turn, is_rejoined ↦
+      opening_request turn.order.settings turn.order.session ▷ (method, params ↦
+      asked turn method params ▷ (turn, request ↦ turn {phase = Opening {request, is_rejoined}}))
+
+taken : Turn → Turn × List Act
+  turn ↦ (turn {acts = []}, reverse turn.acts)
+
+act : Turn × Act → Turn
+  turn, one ↦ turn {acts = one ∷ turn.acts}
+
+asked : Turn × Text × Json → Turn × ℤ
+  turn, method, params ↦ d.ask turn.decoder method params ▷ (decoder, request, frame ↦
+      (act (turn {decoder}) (Send frame), request))
+
+due_time : Turn → Maybe ℤ
+  turn ↦ turn.phase ▷ (Stopping deadline _ _ ↦ Some deadline; _ ↦ None)
+
+over : Turn × Outcome → Turn
+  turn, outcome ↦ act (said (turn {phase = Over}) (d.finish turn.decoder)) (End outcome)
+
+broken : Turn × Text → Turn
+  turn, message ↦ over turn (Broken {message, retry = None})
+
+happened : Turn × Happening × ℤ → Turn × List Act
+  turn, happening, now ↦ taken (told turn happening now)
+
+told : Turn × Happening × ℤ → Turn
+  turn, _, _            ↦ turn   when turn.phase = Over
+  turn, happening, now  ↦ happening ▷ (
+      Heard line                ↦ heard turn line;
+      Ended end                 ↦ ended turn end;
+      Weighed prompt size first ↦ weighed turn prompt size first;
+      Unreached why             ↦ turn.phase ▷ (Stopping _ _ _ ↦ turn; _ ↦ broken turn why);
+      Rejoined                  ↦ opening (turn {decoder = d.fresh}) True;
+      Chosen key reply          ↦ is_open turn ▷ (
+          True  ↦ said turn (d.answer turn.decoder key reply);
+          False ↦ turn);
+      GoalDropped               ↦ goal_dropped turn;
+      Gathered                  ↦ settled (pumped turn) now;
+      Written held              ↦
+          turn {writing = keep turn.writing (place, _ ↦ ¬ any held (other ↦ other = place))};
+      CancelAsked               ↦ cancelled turn now;
+      Passed                    ↦ passed turn now)
+
+is_open : Turn → Bool
+  turn ↦ turn.phase ▷ (Opening _ _ ↦ False; Stopping _ _ _ ↦ False; _ ↦ True)
+
+said : Turn × (d.Decoder × d.Said) → Turn
+  turn, (decoder, news) ↦
+      fold news.replies (shown (turn {decoder}) news.events) (turn, frame ↦ act turn (Send frame))
+
+shown : Turn × List Event → Turn
+  turn, events ↦ fold events turn (turn, event ↦ act turn (Say event))
+
+acknowledged : Turn × List Text → Turn
+  turn, keys ↦ shown turn (map keys (key ↦ InputAccepted key))
+
+goal_dropped : Turn → Turn
+  turn ↦ (is_open turn, d.main_thread turn.decoder) ▷ (
+      (True, Some thread) ↦
+          asked turn "thread/goal/clear" (Obj [("threadId", Str thread)]) ▷ (turn, _ ↦ turn);
+      _                   ↦ turn)
+
+heard : Turn × Text → Turn
+  turn, line ↦ d.hear turn.decoder line ▷ (decoder, news ↦ turn.phase ▷ (
+      Opening request is_rejoined ↦ news.unreadable ▷ (
+          Some why ↦ unopened (turn {decoder}) ("decode ChatGPT output: " ⧺ unreadable_words why);
+          None     ↦ opening_heard (said turn (decoder, news)) news request is_rejoined);
+      _                           ↦ news.unreadable ▷ (
+          Some why ↦ broken (turn {decoder}) ("decode ChatGPT output: " ⧺ unreadable_words why);
+          None     ↦ driven (said turn (decoder, news)) news)))
+
+unreadable_words : Unreadable → Text
+  NoFrame           ↦ "decode a ChatGPT protocol frame"
+  NoAddress         ↦ "ChatGPT protocol frame has neither a method nor an id"
+  BadTurnEnd _ why  ↦ "read ChatGPT turn/completed: " ⧺ why
+
+method_of : Turn → Text
+  turn ↦ opening_request turn.order.settings turn.order.session ▷ (method, _ ↦ method)
+
+unopened : Turn × Text → Turn
+  turn, why ↦ broken turn
+      ((turn.order.session ▷ (Some session ↦ "resume session " ⧺ session; None ↦ "start a session"))
+          ⧺ " with " ⧺ method_of turn ⧺ ": " ⧺ why)
+
+active_writer = "already has an active writer"
+
+opening_heard : Turn × d.Said × ℤ × Bool → Turn
+  turn, news, request, _ ↦ find_first news.responses (answer ↦ answer.id = request) ▷ (
+      None        ↦ turn;
+      Some answer ↦ (answer.refusal, turn.order.session) ▷ (
+          (None, _)                ↦ begun turn;
+          (Some why, Some session) ↦ is_held_elsewhere why ▷ (
+              True  ↦ broken turn
+                  ("ChatGPT session " ⧺ session
+                      ⧺ " is open in another ChatGPT process, which holds its history. Close it there, then send the message again.: "
+                      ⧺ refusal_told why);
+              False ↦ unopened turn ("ChatGPT refused the request: " ⧺ refusal_told why));
+          (Some why, None)         ↦
+              unopened turn ("ChatGPT refused the request: " ⧺ refusal_told why)))
+
+is_held_elsewhere : Refusal → Bool
+  Refusal _ (Some words)  ↦ holds words active_writer
+  _                       ↦ False
+
+begun : Turn → Turn
+  turn ↦ act
+      (turn.order.settings.model ▷ (
+          Some model ↦ act (turn {phase = Idle}) (Say (Model model)) when model ≠ "";
+          _          ↦ turn {phase = Idle}))
+      (Weigh turn.order.first)
+
+weighed : Turn × Prompt × ℤ × Bool → Turn
+  turn, prompt, size, is_first ↦ is_first ∨ takes_more turn size ▷ (
+      True  ↦ queued turn prompt size True;
+      False ↦ turn {is_holding = True})
+
+takes_more : Turn × ℤ → Bool
+  turn, size ↦ is_open turn
+      ∧ ¬ turn.is_holding
+      ∧ #turn.queue + maps.size turn.steering < most_queued
+      ∧ room_used turn + smaller size most_images ≤ most_images
+
+room_used : Turn → ℤ
+  turn ↦ sum
+      (map
+          (unique_by
+              (map (turn.queue ⧺ maps.values turn.steering) (one ↦ (one.place, one.size))
+                  ⧺ turn.writing)
+              (place, _ ↦ decimal place))
+          (_, size ↦ smaller size most_images))
+
+queued : Turn × Prompt × ℤ × Bool → Turn
+  turn, prompt, size, is_told ↦ turn {
+      count = turn.count + 1,
+      queue = turn.queue ⧺ [Queued {place = turn.count + 1, prompt, size, is_told}]}
+
+requeued : Turn × Queued → Turn
+  turn, one ↦ split_when turn.queue (other ↦ other.place < one.place) ▷ (before, after ↦
+      turn {queue = before ⧺ [one] ⧺ after})
+
+driven : Turn × d.Said → Turn
+  turn, news ↦ ended_turn (fold news.responses (following turn) responded) news.turned ▷ (turn ↦
+      turn.phase = Over ▷ (
+          True  ↦ turn;
+          False ↦ act
+              (fold news.messages turn (turn, words ↦
+                  queued turn (Prompt {id = "", words, images = []}) 0 False))
+              Gather))
+
+following : Turn → Turn
+  turn ↦ (d.active_turn turn.decoder, turn.phase) ▷ (
+      (None, _)                     ↦ turn;
+      (_, Starting (Requested _ _)) ↦ turn;
+      (_, Stopping _ _ _)           ↦ turn;
+      (_, Opening _ _)              ↦ turn;
+      (_, Over)                     ↦ turn;
+      (Some running, _)             ↦ turn {phase = Active running})
+
+ended_turn : Turn × Maybe d.Turned → Turn
+  turn, None        ↦ turn
+  turn, Some ended  ↦ turn.phase ▷ (
+      Over                        ↦ turn;
+      Stopping _ _ _              ↦ over turn Stopped;
+      Starting (Requested _ keys) ↦
+          (acknowledged turn keys) {phase = Finished ended.outcome ended.is_stranded};
+      _                           ↦ turn {phase = Finished ended.outcome ended.is_stranded})
+
+start_answered : Turn × ℤ → Maybe (Turn × List Text)
+  turn, request ↦ turn.phase ▷ (
+      Starting (Requested own keys) ↦ Some (turn {phase = Starting AwaitingTurn}, keys)
+          when own = request;
+      Stopping deadline is_interrupted (Some (Requested own keys)) ↦
+          Some (turn {phase = Stopping {deadline, is_interrupted, start = None}}, keys)
+          when own = request;
+      _                             ↦ None)
+
+responded : Turn × Response → Turn
+  turn, _       ↦ turn   when turn.phase = Over
+  turn, answer  ↦ answer.method ▷ (
+      "turn/start"           ↦ start_answered turn answer.id ▷ (
+          None              ↦ turn;
+          Some (turn, keys) ↦ turn_started turn keys answer.refusal);
+      "thread/compact/start" ↦ start_answered turn answer.id ▷ (
+          None              ↦ turn;
+          Some (turn, keys) ↦ compact_started turn keys answer.refusal);
+      "turn/steer"           ↦ maps.find turn.steering answer.id ▷ (
+          None     ↦ turn;
+          Some one ↦ steer_answered (turn {steering = maps.drop turn.steering answer.id}) one
+              answer.refusal);
+      _                      ↦ turn)
+
+turn_started : Turn × List Text × Maybe Refusal → Turn
+  turn, _, Some why  ↦ broken turn ("ChatGPT refused turn/start: " ⧺ refusal_told why)
+  turn, keys, None   ↦ (turn.phase, d.active_turn turn.decoder) ▷ (
+      (Starting _, Some running) ↦ acknowledged (turn {phase = Active running}) keys;
+      (Starting _, None)         ↦ broken turn "ChatGPT answered turn/start without a turn id";
+      _                          ↦ acknowledged turn keys)
+
+compact_started : Turn × List Text × Maybe Refusal → Turn
+  turn, _, Some why  ↦ broken (said turn (d.fail_compaction turn.decoder))
+      ("ChatGPT refused thread/compact/start: " ⧺ refusal_told why)
+  turn, keys, None   ↦ acknowledged
+      ((turn.phase, d.active_turn turn.decoder) ▷ (
+          (Starting _, Some running) ↦ turn {phase = Active running};
+          _                          ↦ turn))
+      keys
+
+steer_answered : Turn × Queued × Maybe Refusal → Turn
+  turn, one, None    ↦ one.is_told ▷ (True ↦ acknowledged turn [one.prompt.id]; False ↦ turn)
+  turn, one, Some _  ↦ requeued turn one
+
+pumped : Turn → Turn
+  turn ↦ turn.phase ▷ (
+      Active running      ↦ steered_all turn running;
+      Idle                ↦ turn.queue = [] ▷ (True ↦ turn; False ↦ next_started turn);
+      Finished _ is_nudge ↦ turn.queue = [] ∧ ¬ is_nudge ▷ (True ↦ turn; False ↦ next_started turn);
+      _                   ↦ turn)
+
+in_thread : Turn × (Turn × Text → Turn) → Turn
+  turn, with_thread ↦ d.main_thread turn.decoder ▷ (
+      Some thread ↦ with_thread turn thread;
+      None        ↦ broken turn "ChatGPT has no thread for this run")
+
+steered_all : Turn × Text → Turn
+  turn, _        ↦ turn   when turn.queue = []
+  turn, running  ↦ in_thread turn (turn, thread ↦
+      fold turn.queue (turn {queue = []}) (turn, one ↦ steered turn thread running one))
+
+steered : Turn × Text × Text × Queued → Turn
+  turn, thread, running, one ↦ d.ask turn.decoder "turn/steer"
+          (Obj [("threadId", Str thread), ("expectedTurnId", Str running)])
+      ▷ (decoder, request, frame ↦
+          act (written (turn {decoder, steering = maps.put turn.steering request one}) [one])
+              (SendPrompts {frame, prompts = [one.prompt], held = held_by [one]}))
+
+held_by : List Queued → List ℤ
+  sent ↦ map (keep sent (one ↦ one.size > 0)) (one ↦ one.place)
+
+written : Turn × List Queued → Turn
+  turn, sent ↦ turn {
+      writing = turn.writing ⧺ map (keep sent (one ↦ one.size > 0)) (one ↦ (one.place, one.size))}
+
+next_started : Turn → Turn
+  turn  ↦ turn   when maps.size turn.steering > 0
+  turn  ↦ in_thread turn (turn, thread ↦ compaction_in turn.queue ▷ (
+      Compact keys rest ↦ compaction_begun (turn {queue = rest}) thread keys;
+      Ordinary          ↦ prompts_begun turn thread))
+
+Next = Compact (List Text) (List Queued) ⊎ Ordinary
+
+compaction_in : List Queued → Next
+  []          ↦ Ordinary
+  one ∷ rest  ↦ compact_argument one.prompt.words ▷ (
+      None       ↦ Ordinary;
+      Some words ↦ words = "" ∧ one.prompt.images = [] ▷ (
+          True  ↦ Compact (one.is_told ▷ (True ↦ [one.prompt.id]; False ↦ [])) rest;
+          False ↦ Compact [] (one {prompt = one.prompt {words}} ∷ rest)))
+
+compaction_begun : Turn × Text × List Text → Turn
+  turn, thread, keys ↦ asked (said turn (d.start_compaction turn.decoder)) "thread/compact/start"
+          (Obj [("threadId", Str thread)])
+      ▷ (turn, request ↦ turn {phase = Starting (Requested request keys)})
+
+prompts_begun : Turn × Text → Turn
+  turn, thread ↦
+      fitting turn.queue ▷ (now, later ↦
+      d.ask turn.decoder "turn/start" (turn_request turn.order.settings thread)
+      ▷ (decoder, request, frame ↦
+          act
+              (written
+                  (turn {
+                      decoder,
+                      queue = later,
+                      phase = Starting
+                          (Requested request
+                              (map (keep now (one ↦ one.is_told)) (one ↦ one.prompt.id)))})
+                  now)
+              (SendPrompts {frame, prompts = map now (one ↦ one.prompt), held = held_by now})))
+
+fitting : List Queued → List Queued × List Queued
+  []          ↦ ([], [])
+  one ∷ rest  ↦ fitting_from rest [one] one.size
+
+fitting_from : List Queued × List Queued × ℤ → List Queued × List Queued
+  one ∷ rest, now, size  ↦ fitting_from rest (one ∷ now) (size + one.size)
+      when size + one.size ≤ most_images
+  rest, now, _           ↦ (reverse now, rest)
+
+settled : Turn × ℤ → Turn
+  turn, now ↦ turn.phase ▷ (
+      Stopping _ False start ↦ interrupted turn ▷ (
+          Some turn ↦ turn {
+              phase = Stopping {deadline = now + interrupt_grace, is_interrupted = True, start}};
+          None      ↦ start = None ∧ maps.size turn.steering = 0 ▷ (
+              True  ↦ over turn Stopped;
+              False ↦ turn));
+      Finished outcome False ↦ turn.queue = [] ∧ maps.size turn.steering = 0 ▷ (
+          True  ↦ over turn outcome;
+          False ↦ turn);
+      _                      ↦ turn)
+
+interrupted : Turn → Maybe Turn
+  turn ↦ (d.main_thread turn.decoder, d.active_turn turn.decoder) ▷ (
+      (Some thread, Some running) ↦ asked turn "turn/interrupt"
+              (Obj [("threadId", Str thread), ("turnId", Str running)])
+          ▷ (turn, _ ↦ Some turn);
+      _                           ↦ None)
+
+cancelled : Turn × ℤ → Turn
+  turn, now ↦ turn.phase ▷ (
+      Opening _ _    ↦ over turn Stopped;
+      Stopping _ _ _ ↦ turn;
+      Starting start ↦ stopping turn (Some start) now;
+      _              ↦ stopping turn None now)
+
+stopping : Turn × Maybe Start × ℤ → Turn
+  turn, start, now ↦ interrupted turn ▷ (
+      Some turn ↦
+          turn {phase = Stopping {deadline = now + interrupt_grace, is_interrupted = True, start}};
+      None      ↦ start = None ∧ maps.size turn.steering = 0 ▷ (
+          True  ↦ over turn Stopped;
+          False ↦ turn {
+              phase = Stopping {deadline = now + interrupt_grace, is_interrupted = False, start}}))
+
+passed : Turn × ℤ → Turn
+  turn, now ↦ turn.phase ▷ (
+      Stopping deadline is_interrupted _ ↦ now < deadline ▷ (
+          True  ↦ turn;
+          False ↦ broken (act (unsubscribed turn) Retire) (stop_words is_interrupted));
+      _ ↦ turn)
+
+unsubscribed : Turn → Turn
+  turn ↦ d.main_thread turn.decoder ▷ (
+      Some thread ↦
+          asked turn "thread/unsubscribe" (Obj [("threadId", Str thread)]) ▷ (turn, _ ↦ turn);
+      None        ↦ turn)
+
+stop_words : Bool → Text
+  is_interrupted ↦ (is_interrupted ▷ (
+          True  ↦ "ChatGPT did not confirm the turn stopped after an interrupt";
+          False ↦ "ChatGPT did not return the started turn ID before cancellation timed out"))
+      ⧺ "; requested thread unload and retired the server. Underlying work may still be running."
+
+ended : Turn × End → Turn
+  turn, end ↦ (turn.phase, end) ▷ (
+      (Opening _ False, Left _) ↦ act turn Rejoin;
+      (Opening _ _, Left why)   ↦ unopened turn ("ChatGPT exited" ⧺ after_colon why);
+      (Stopping _ _ _, _)       ↦ over turn Stopped;
+      (_, Unresponsive why)     ↦ over turn (Broken {message = why, retry = Some Overloaded});
+      (_, Left why)             ↦ broken turn ("ChatGPT exited during the turn" ⧺ after_colon why))
+
+after_colon : Text → Text
+  ""   ↦ ""
+  why  ↦ ": " ⧺ why
+
+Played = Played {turn : Turn, acts : List Act, ends : ℤ, late : ℤ}
+
+playing : Played × (ℤ × List Act × Turn) → Played
+  played, (_, acts, turn) ↦ Played {
+      turn,
+      acts = played.acts ⧺ acts,
+      ends = played.ends + count acts (one ↦ one ▷ (End _ ↦ True; _ ↦ False)),
+      late = played.late + (played.ends > 0 ▷ (True ↦ #acts; False ↦ 0))}
+
+stepped : Played × Happening × ℤ → Played
+  played, happening, now ↦
+      happened played.turn happening now ▷ (turn, acts ↦
+      playing played (now, acts, turn) ▷ (after ↦
+          any acts (one ↦ one ▷ (Gather ↦ True; _ ↦ False)) ▷ (
+              True  ↦
+                  happened after.turn Gathered now ▷ (turn, acts ↦ playing after (now, acts, turn));
+              False ↦ after)))
+
+story : Bool × List (0‥11) → Played
+  is_resumed, moves ↦ opened (order_with is_resumed) ▷ (turn, acts ↦
+      fold moves (playing (Played {turn, acts = [], ends = 0, late = 0}) (0, acts, turn))
+          (played, move ↦ fold (move_in played move) played (played, one ↦ stepped played one 0)))
+
+order_with : Bool → Order
+  is_resumed ↦ Order {
+      settings = Settings {
+          folder = "/work",
+          model = Some "m",
+          effort = None,
+          speed = None,
+          context_window = None,
+          agent_limit = None,
+          servers = []},
+      session = is_resumed ▷ (True ↦ Some "t"; False ↦ None),
+      first = prompt_named "first"}
+
+prompt_named : Text → Prompt
+  id ↦ Prompt {id, words = "go", images = []}
+
+move_in : Played × 0‥11 → List Happening
+  played, move ↦ move ▷ (
+      0  ↦ [told_back played (Obj [("thread", Obj [("id", Str "t")])])];
+      1  ↦ [Weighed {prompt = prompt_named "first", size = 0, is_first = True}, Gathered];
+      2  ↦ [told_back played (Obj [("turn", Obj [("id", Str "u")])])];
+      3  ↦ [Weighed {prompt = prompt_named "more", size = 0, is_first = False}, Gathered];
+      4  ↦ [turn_line "turn/started" []];
+      5  ↦ [turn_line "turn/completed" [("status", Str "completed")]];
+      6  ↦ [CancelAsked];
+      7  ↦ [Ended (Left "gone")];
+      8  ↦ [Unreached "no image"];
+      9  ↦ [refused_back played];
+      10 ↦ [Rejoined];
+      _  ↦ [Weighed {prompt = prompt_named "big", size = most_images, is_first = False}, Gathered])
+
+asked_last : Played → ℤ
+  played ↦ fold played.acts 1 (id, one ↦ one ▷ (
+      Send frame            ↦ id_of frame id;
+      SendPrompts frame _ _ ↦ id_of frame id;
+      _                     ↦ id))
+
+id_of : Json × ℤ → ℤ
+  frame, before ↦ json.at frame "id" ▷ (Whole id ↦ id; _ ↦ before)
+
+told_back : Played × Json → Happening
+  played, result ↦ line_of [("id", Whole (asked_last played)), ("result", result)]
+
+refused_back : Played → Happening
+  played ↦ line_of [
+      ("id", Whole (asked_last played)),
+      ("error", Obj [("code", Whole 1), ("message", Str "no")])]
+
+turn_line : Text × List (Text × Json) → Happening
+  method, more ↦ line_of [
+      ("method", Str method),
+      (
+          "params",
+          Obj [("threadId", Str "t"), ("turn", Obj ([("id", Str "u"), ("items", Arr [])] ⧺ more))])]
+
+line_of : List (Text × Json) → Happening
+  fields ↦ Heard (json.written (Obj fields))
+
+accepted : Played × Text → ℤ
+  played, id ↦ count played.acts (one ↦ one ▷ (Say (InputAccepted key) ↦ key = id; _ ↦ False))
+
+law story
+  ∀ is_resumed : Bool, moves : List (0‥11).
+      story is_resumed moves ▷ (played ↦ played.ends ≤ 1 ∧ played.late = 0)
+  ∀ is_resumed : Bool.
+      story is_resumed [0, 1, 2, 5] ▷ (played ↦ played.ends = 1 ∧ accepted played "first" = 1)
+  ∀ is_resumed : Bool. story is_resumed [0, 1, 2, 4, 3, 2, 5] ▷ (played ↦
+      played.ends = 1 ∧ accepted played "more" = 1)
+
+law happened
+  ∀ is_resumed : Bool, moves : List (0‥11).
+      stepped (stepped (story is_resumed moves) CancelAsked 0) Passed interrupt_grace ▷ (played ↦
+          played.ends = 1
+              ∧ (happened played.turn CancelAsked 0 ▷ (_, acts ↦ acts ▷ ([] ↦ True; _ ↦ False))))

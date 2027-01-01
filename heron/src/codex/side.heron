@@ -1,0 +1,175 @@
+gives Siding, side_question, compacted
+
+use std/format/json (Json)
+use std/text/text (trim)
+use codex/attachment
+use codex/calls
+use codex/frame as f
+use codex/hosting
+use codex/seen
+use codex/settings
+use engine/guest (cancelled)
+use engine/side
+use item (Status)
+use json as json (at, text_at)
+use rpc (method_not_found, refused)
+
+ports Siding = Calling, cancelled
+
+usual_patience = 120000
+
+compact_patience = 300000
+
+Fork = Fork {conn : Conn, thread : Maybe Text, turn : Maybe Text, words : Text, usage : SideUsage}
+
+side_question : Seat × Maybe Text × Text → Task SideAnswer needs Siding
+  seat, session, words ⇒ ⇒ asked_within seat session words usual_patience
+
+compacted : Seat × Maybe Text × Text → Task SideAnswer needs Siding
+  seat, session, words ⇒ ⇒ asked_within seat session words compact_patience
+
+failing : Text → SideAnswer
+  why ↦ NoReply (Unanswered {why, retry = None})
+
+Meeting = Met Conn ⊎ Unmeet Text
+
+asked_within : Seat × Maybe Text × Text × ℤ → Task SideAnswer needs Siding
+  seat, session, words, patience ⇒
+    box     ← mailbox ()
+    meeting ← connected seat session box ▷ (conn ↦ Met conn; ✗ why ↦ Unmeet why)
+    ⇒ meeting ▷ (
+        Unmeet why ↦ answer (failing why);
+        Met conn   ↦ forked seat session words patience box conn)
+
+forked : Seat × Maybe Text × Text × ℤ × Mailbox SeatNews × Conn → Task SideAnswer needs Siding
+  seat, session, words, patience, box, conn ⇒
+    stopper        ← start (passing_cancel box)
+    until          ← until_in patience
+    (fork, answer) ← asking seat session words patience until (Fork {
+        conn,
+        thread = None,
+        turn = None,
+        words = "",
+        usage = no_side_usage})
+    ← stop stopper
+    ← put_away fork
+    ! answer
+
+unmet : Text × ℤ × Reply → SideAnswer
+  method, patience, reply ↦ reply ▷ (
+      Unmet why ↦ failing ("ask ChatGPT " ⧺ method ⧺ ": " ⧺ why);
+      Late      ↦ too_late patience;
+      _         ↦ NoReply Abandoned)
+
+too_late : ℤ → SideAnswer
+  patience ↦ failing ("the ChatGPT fork gave no answer in " ⧺ decimal (patience / 1000) ⧺ "s")
+
+asking : Seat × Maybe Text × Text × ℤ × ℤ × Fork → Task (Fork × SideAnswer) needs Siding
+  seat, session, words, patience, until, fork ⇒
+    (method, params) = side_start seat.settings session
+    (conn, reply)    ← call fork.conn method params until
+    fork             = fork {conn}
+    ⇒ reply ▷ (
+        Result result ↦ text_at (at result "thread") "id" ▷ (
+            Some thread ↦ turning seat words patience until (fork {thread = Some thread}) thread;
+            None        ↦
+                answer (fork, failing ("ChatGPT " ⧺ method ⧺ " answered without a thread")));
+        _             ↦ answer (fork, unmet method patience reply))
+
+turning : Seat × Text × ℤ × ℤ × Fork × Text → Task (Fork × SideAnswer) needs Siding
+  seat, words, patience, until, fork, thread ⇒
+    (conn, reply) ← call fork.conn "turn/start" (side_turn seat.settings thread words) until
+    fork          = fork {conn}
+    ⇒ reply ▷ (
+        Result result ↦
+            listening patience until (fork {turn = text_at (at result "turn") "id"}) thread;
+        _             ↦ answer (fork, unmet "turn/start" patience reply))
+
+listening : ℤ × ℤ × Fork × Text → Task (Fork × SideAnswer) needs Siding
+  patience, until, fork, thread ⇒
+    (conn, next) ← next_line fork.conn until
+    fork         = fork {conn}
+    ⇒ next ▷ (
+        Over why   ↦ answer (fork, failing ("ChatGPT exited during the side query: " ⧺ why));
+        OutOfTime  ↦ answer (fork, too_late patience);
+        Halted     ↦ answer (fork, NoReply Abandoned);
+        Read words ↦ stepping patience until fork thread (step_in thread words))
+
+Step = Spoke Text ⊎ Spent f.Tokens ⊎ Finished SideEnd ⊎ Inquired Json ⊎ Garbled Text ⊎ Nothing
+
+SideEnd = Completed ⊎ Interrupted ⊎ Failing (Maybe f.Failure)
+
+step_in : Text × Text → Step
+  thread, words ↦ f.heard words ▷ (
+      ✗ f.NoFrame                  ↦ Garbled "decode ChatGPT output during the side query";
+      ✗ f.BadTurnEnd (Some of) why ↦ of = thread ▷ (
+          True  ↦ Garbled ("read the end of fork " ⧺ thread ⧺ "'s turn: " ⧺ why);
+          False ↦ Nothing);
+      ✗ _                          ↦ Nothing;
+      f.Requested id _ _           ↦ Inquired id;
+      f.Notified of notice         ↦ of = thread ▷ (True ↦ noted notice; False ↦ Nothing);
+      _                            ↦ Nothing)
+
+noted : f.Notice → Step
+  f.ItemSeen (MessageSeen {text = Some words}) True  ↦ Spoke words
+  f.Counted tokens            ↦ Spent tokens
+  f.TurnEnded status failure  ↦ Finished (status ▷ (
+      Done      ↦ Completed;
+      Cancelled ↦ Interrupted;
+      _         ↦ Failing failure))
+  _                           ↦ Nothing
+
+stepping : ℤ × ℤ × Fork × Text × Step → Task (Fork × SideAnswer) needs Siding
+  patience, until, fork, thread, step ⇒ ⇒ step ▷ (
+      Spoke words  ↦ listening patience until (fork {words}) thread;
+      Spent tokens ↦ listening patience until (fork {usage = spent fork.usage tokens}) thread;
+      Inquired id  ↦ turned_down patience until fork thread id;
+      Garbled why  ↦ answer (fork, failing why);
+      Nothing      ↦ listening patience until fork thread;
+      Finished end ↦ answer (fork {turn = None}, ended_as fork thread end))
+
+spent : SideUsage × f.Tokens → SideUsage
+  usage, tokens ↦ usage {
+      input = usage.input + tokens.input,
+      cached_input = usage.cached_input + tokens.cached,
+      output = usage.output + tokens.output}
+
+turned_down : ℤ × ℤ × Fork × Text × Json → Task (Fork × SideAnswer) needs Siding
+  patience, until, fork, thread, id ⇒
+    ← tell_frame fork.conn (refused id method_not_found "a side query takes no requests")
+    ⇒ listening patience until fork thread
+
+ended_as : Fork × Text × SideEnd → SideAnswer
+  fork, _, Completed             ↦
+      SideReplied (SideReply {words = trim fork.words, usage = fork.usage})
+  _, thread, Interrupted         ↦ failing ("ChatGPT fork " ⧺ thread ⧺ " was interrupted")
+  _, thread, Failing None        ↦ failing ("ChatGPT fork " ⧺ thread ⧺ " failed: no reason given")
+  _, thread, Failing (Some why)  ↦ why.is_over_context ▷ (
+      True  ↦ NoReply
+          (OverContext
+              ("ChatGPT fork " ⧺ thread ⧺ " ran out of the model's context window: " ⧺ reason));
+      False ↦ NoReply
+          (Unanswered {why = "ChatGPT fork " ⧺ thread ⧺ " failed: " ⧺ reason, retry = why.retry}))
+      where reason = why.message ▷ (Some words ↦ words; None ↦ "no reason given")
+
+put_away : Fork → Task 𝟙 needs Siding
+  fork ⇒
+    conn ← (fork.thread, fork.turn) ▷ (
+        (Some thread, Some turn) ↦ interrupted fork.conn thread turn;
+        _                        ↦ answer fork.conn)
+    ← fork.thread ▷ (Some thread ↦ let_go conn thread; None ↦ answer ())
+    ⇒ disconnected conn
+
+interrupted : Conn × Text × Text → Task Conn needs Siding
+  conn, thread, turn ⇒
+    until     ← until_in 5000
+    (conn, _) ←
+        call conn "turn/interrupt" (Obj [("threadId", Str thread), ("turnId", Str turn)]) until
+    ! conn
+
+let_go : Conn × Text → Task 𝟙
+  conn, thread ⇒ ⇒ tell_frame conn
+      (Obj [
+          ("id", Whole (conn_count conn + 1)),
+          ("method", Str "thread/unsubscribe"),
+          ("params", Obj [("threadId", Str thread)])])

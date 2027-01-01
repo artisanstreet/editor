@@ -1,0 +1,208 @@
+gives Living, run
+
+use std/data/list (flat_map, split_when, sum)
+use std/encoding/base64 (to_base64)
+use std/format/json (Json)
+use std/system/clock (steady_time)
+use std/system/file (file_facts)
+use codex/attachment
+use codex/hosting
+use codex/turn
+use engine/input
+use engine/guest (cancelled, next_input, say_event)
+use engine/link (clock)
+use event (Outcome)
+use json as json
+use trouble (reason)
+
+ports Living = Joining, next_input, cancelled, say_event, steady_time
+
+Live = Live {
+    seat : Seat,
+    order : Order,
+    box : Mailbox SeatNews,
+    place : Place,
+    turn : Turn,
+    later : List SeatNews}
+
+run : Seat × Order → Task Outcome needs Living
+  seat, order ⇒
+    box     ← mailbox ()
+    inputs  ← start (passing_inputs box)
+    stopper ← start (passing_cancel box)
+    joined  ← joined seat order.session box
+    outcome ← joined ▷ (
+        Unjoined why       ↦
+            answer (Broken {message = "ChatGPT could not start: " ⧺ why, retry = None});
+        Joined place later ↦ began seat order box place later)
+    ← stop inputs
+    ← stop stopper
+    ! outcome
+
+began : Seat × Order × Mailbox SeatNews × Place × List SeatNews → Task Outcome needs Living
+  seat, order, box, place, later ⇒
+    (turn, acts) = opened order
+    ⇒ performing (Live {seat, order, box, place, turn, later}) acts []
+
+passing_inputs : Mailbox SeatNews → Task 𝟙 needs next_input
+  box ⇒
+    found ← () @ next_input
+    ⇒ found ▷ ([] ↦ answer (); _ ↦ passing_on box found)
+
+passing_on : Mailbox SeatNews × List Input → Task 𝟙 needs next_input
+  box, []            ⇒ ⇒ passing_inputs box
+  box, input ∷ rest  ⇒
+    ← post box (Put input)
+    ⇒ passing_on box rest
+
+living : Live × List Happening → Task Outcome needs Living
+  live, []                ⇒ ⇒ awaiting live
+  live, happening ∷ rest  ⇒
+    now          ← clock ()
+    (turn, acts) = happened live.turn happening now
+    ⇒ performing (live {turn}) acts rest
+
+awaiting : Live → Task Outcome needs Living
+  live ⇒ ⇒ live.later ▷ (news ∷ later ↦ hearing (live {later}) news; [] ↦ listening live)
+
+listening : Live → Task Outcome needs Living
+  live ⇒
+    now   ← clock ()
+    found ← due_time live.turn ▷ (
+        None    ↦ letters live.box;
+        Some at ↦ at ≤ now ▷ (True ↦ answer []; False ↦ letters_within live.box (at - now)))
+    ⇒ found ▷ ([] ↦ living live [Passed]; _ ↦ awaiting (live {later = found}))
+
+hearing : Live × SeatNews → Task Outcome needs Living
+  live, news ⇒
+    found ← happenings_from live news
+    ⇒ living live found
+
+happenings_from : Live × SeatNews → Task (List Happening) needs Living
+  live, Line words ⇒
+    ← took live.place words
+    ! [Heard words]
+  _, Gone end    ⇒ ! [Ended end]
+  _, Freed held  ⇒ ! [Written held]
+  _, StopAsked   ⇒ ! [CancelAsked]
+  _, Put input   ⇒
+    found ← put_in input
+    ! found ⧺ [Gathered]
+  _, Seated _      ⇒ ! []
+  _, TurnedAway _  ⇒ ! []
+
+put_in : Input → Task (List Happening) needs file_facts
+  Steer prompt _   ⇒ ⇒ weighing prompt False
+  Reply key reply  ⇒ ! [Chosen key reply]
+  DropGoal         ⇒ ! [GoalDropped]
+
+weighing : Prompt × Bool → Task (List Happening) needs file_facts
+  prompt, is_first ⇒
+    found ← each_size prompt.images 0 ▷ (
+        size          ↦ Weighed {prompt, size, is_first};
+        ✗ (path, why) ↦ Unreached (image_trouble prompt path why))
+    ! [found]
+
+image_trouble : Prompt × Text × FileError → Text
+  prompt, path, why ↦ "read the image " ⧺ path ⧺ " of message " ⧺ prompt.id ⧺ ": " ⧺ reason why
+
+each_size : List Text × ℤ → Task ℤ ✗ (Text × FileError) needs file_facts
+  [], size            ⇒ ! size
+  path ∷ paths, size  ⇒
+    facts ← path @ file_facts ▷ (✗ why ✗ (path, why))
+    ⇒ each_size paths (size + facts.size)
+
+performing : Live × List Act × List Happening → Task Outcome needs Living
+  live, [], later           ⇒ ⇒ living live later
+  live, End outcome ∷ _, _  ⇒
+    ← parted live.place
+    ! outcome
+  live, act ∷ acts, later ⇒
+    (after, answers) ← performed live act
+    ⇒ performing after acts (answers ⧺ later)
+
+performed : Live × Act → Task (Live × List Happening) needs Living
+  live, Send frame ⇒
+    ← tell live.place frame []
+    ! (live, [])
+  live, SendPrompts frame prompts held  ⇒ ⇒ sending live frame prompts held
+  live, Say event                       ⇒
+    ← event @ say_event
+    ! (live, [])
+  live, Weigh prompt ⇒
+    found ← weighing prompt True
+    ! (live, found ⧺ [Gathered])
+  live, Gather  ⇒ ⇒ gathering live
+  live, Rejoin  ⇒ ⇒ rejoining live
+  live, Retire  ⇒
+    ← dismissed live.place
+    ! (live, [])
+  live, End _ ⇒ ! (live, [])
+
+sending : Live × Json × List Prompt × List ℤ → Task (Live × List Happening) needs Living
+  live, frame, prompts, held ⇒
+    found ← each_prompt prompts [] ▷ (items ↦ Items items; ✗ why ↦ NoItems why)
+    ⇒ found ▷ (
+        NoItems why ↦ answer (live, [Unreached why]);
+        Items items ↦ sent live (with_input frame items) held)
+
+Filled = Items (List Json) ⊎ NoItems Text
+
+sent : Live × Json × List ℤ → Task (Live × List Happening)
+  live, frame, held ⇒
+    ← tell live.place frame held
+    ! (live, [])
+
+with_input : Json × List Json → Json
+  frame, items ↦ json.with_member frame "params"
+      (json.with_member (json.at frame "params") "input" (Arr items))
+
+each_prompt : List Prompt × List Json → Task (List Json) ✗ Text needs read_bytes
+  [], items             ⇒ ! items
+  prompt ∷ rest, items  ⇒
+    images ← each_image prompt prompt.images []
+    ⇒ each_prompt rest (items ⧺ words_item prompt ⧺ images)
+
+words_item : Prompt → List Json
+  prompt ↦ prompt.words = "" ∧ prompt.images ≠ [] ▷ (
+      True  ↦ [];
+      False ↦ [Obj [("type", Str "text"), ("text", Str prompt.words), ("text_elements", Arr [])]])
+
+each_image : Prompt × List Text × List Json → Task (List Json) ✗ Text needs read_bytes
+  _, [], found                 ⇒ ! reverse found
+  prompt, path ∷ paths, found  ⇒
+    content ← path @ read_bytes ▷ (✗ why ✗ image_trouble prompt path why)
+    ⇒ each_image prompt paths (image_item content ∷ found)
+
+image_item : Array Byte → Json
+  content ↦
+      Obj [("type", Str "image"), ("url", Str ("data:image/webp;base64," ⧺ to_base64 content))]
+
+gathering : Live → Task (Live × List Happening) needs Living
+  live ⇒
+    arrived         ← letters_within live.box 0
+    (inputs, later) = sorted_news (live.later ⧺ arrived)
+    found           ← each_put inputs []
+    ! (live {later}, found ⧺ [Gathered])
+
+sorted_news : List SeatNews → List Input × List SeatNews
+  news ↦ (
+      flat_map news (one ↦ one ▷ (Put input ↦ [input]; _ ↦ [])),
+      keep news (one ↦ one ▷ (Put _ ↦ False; _ ↦ True)))
+
+each_put : List Input × List Happening → Task (List Happening) needs file_facts
+  [], found            ⇒ ! found
+  input ∷ rest, found  ⇒
+    more ← put_in input
+    ⇒ each_put rest (found ⧺ more)
+
+rejoining : Live → Task (Live × List Happening) needs Living
+  live ⇒
+    ← parted live.place
+    found ← joined live.seat live.order.session live.box
+    ! found ▷ (
+        Joined place later ↦ (live {place, later = live.later ⧺ later}, [Rejoined]);
+        Unjoined why       ↦ (
+            live,
+            [Unreached
+                ("attach to a fresh ChatGPT app-server after the cached one ended: " ⧺ why)]))

@@ -1,4 +1,4 @@
-gives native_text, compact_argument
+gives native_text, compact_argument, named_argument
 
 use std/text/text (without_start)
 use text/spacing (is_space, trimmed, trimmed_start)
@@ -16,7 +16,12 @@ keyword : Text × Text → Text ✗ Text
   name, prompt  ↦ name ⧺ "\n" ⧺ prompt
 
 compact_argument : Text → Maybe Text
-  words ↦ command_in words ▷ (Command "/compact" rest ↦ Some rest; _ ↦ None)
+  words ↦ named_argument words "/compact"
+
+named_argument : Text × Text → Maybe Text
+  words, wanted ↦ command_in words ▷ (command ↦ command.name = wanted ▷ (
+      True  ↦ Some command.rest;
+      False ↦ None))
 
 command_in : Text → Command
   words ↦ name_in begun ▷ (name ↦
