@@ -8,7 +8,7 @@ use store/kept/files (
     notice_held, pruned, unfinished_removed)
 use store/kept/naming (aside_path, backup_path, newest_at_most)
 use store/rollbacks (Rollback)
-use trouble (reason, warned)
+use trouble (informed, reason, warned)
 
 Upgrading = Unneeded ⊎ Allowed {from : ℤ}
 
@@ -35,7 +35,21 @@ kept_before : Text × ℤ → Task Upgrading ✗ Text needs Copying
         Some 0    ↦ answer True;
         Some from ↦ is_file (backup_path database from) when from < version;
         _         ↦ answer False)
-    ⇒ is_resumed ▷ (True ↦ answer (Allowed version); False ↦ kept_now database version)
+    ⇒ is_resumed ▷ (True ↦ resumed earlier version; False ↦ kept_now database version)
+
+resumed : Maybe ℤ × ℤ → Task Upgrading needs informed
+  earlier, version ⇒
+    ← resumed_words earlier @ informed
+    ! Allowed version
+
+resumed_words : Maybe ℤ → Text
+  None       ↦ resumed_creation
+  Some from  ↦ from = 0 ▷ (
+      True  ↦ resumed_creation;
+      False ↦ "resuming the interrupted upgrade; the schema " ⧺ decimal from
+          ⧺ " backup stays the one to go back to")
+
+resumed_creation = "resuming the interrupted creation of the database"
 
 kept_now : Text × ℤ → Task Upgrading ✗ Text needs Copying
   database, version ⇒

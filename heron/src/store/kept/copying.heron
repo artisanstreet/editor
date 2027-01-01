@@ -2,15 +2,15 @@ gives Copying, backed_up, set_aside, log_folded, beating, version_at
 
 use std/database/sqlite (Plan, checked_query)
 use std/system/file (
-    Access, OpenFile, clone_file, close_file, file_size, free_space, map_at, open_at, set_mode,
-    sync, write_at)
+    Access, OpenFile, clone_file, close_file, file_facts, file_size, free_space, map_at, open_at,
+    set_mode, sync, write_at)
 use std/text/text (lower)
 use sqlite (Db, DbError, QueryError, SQLite, batch, db_close, db_open_existing, execute, explain)
 use store/kept/ahead (ahead_mark, ahead_discarded, ahead_taken, mark_of)
 use store/kept/files (Keeping, family_removed, in_folder, published)
 use store/kept/naming (backup_path, partial_path)
 use store/rows (JournalRow, ShapeOfFileRow)
-use trouble (reason, warned)
+use trouble (informed, reason, warned)
 use "store/sql/pragma/tables.sql" as tables
 
 reader sqlite = checked_query tables
@@ -18,10 +18,15 @@ reader sqlite = checked_query tables
 use sqlite "store/sql/pragma/journal_mode.sql" as journal_mode
 use sqlite "store/sql/pragma/shape.sql" as shape_of_file
 
-ports Copying = Keeping, SQLite, clone_file, map_at, file_size, free_space, sleep, warned, beaten
+ports Copying =
+    Keeping, SQLite, clone_file, map_at, file_size, free_space, sleep, warned, informed, beaten
 
 port beaten : 𝟙 → 𝟙
   _ ⇒ ! ()
+
+Method = Ahead ⊎ Cloned ⊎ Streamed
+
+Outcome = Done Method ⊎ Broken Text
 
 Still = Still {path : Text, main : OpenFile, log : Maybe (OpenFile × ℤ), shape : ShapeOfFileRow}
 
@@ -65,23 +70,38 @@ read_with : ∀ A. Db × Plan A → Task (Db × List A) ✗ Text needs SQLite
 backed_up : Text × ℤ → Task Text ✗ Text needs Copying
   database, version ⇒
     backup = backup_path database version
+    is_cut ← is_there (partial_path backup)
+    ← is_cut ▷ (
+        True  ↦ "an earlier backup of schema " ⧺ decimal version
+                ⧺ " was cut short and can't be trusted; backing up again from the start"
+            @ informed;
+        False ↦ answer ())
     beat   ← start (beating ("backing up schema " ⧺ decimal version ⧺ " before Forge serves") 0)
-    done   ← published_copy database backup True
+    method ← published_copy database backup True
         ▷ (✗ why ⇒ copy_failed beat (partial_path backup)
             ("copy schema " ⧺ decimal version ⧺ " to the backup " ⧺ backup ⧺ ": " ⧺ why))
     ← stop beat
-    ! done
+    ← method_words method @ informed
+    ! backup
+
+method_words : Method → Text
+  Ahead     ↦ "backed the database up from the copy made while the previous Forge ran"
+  Cloned    ↦ "backed the database up as a clone"
+  Streamed  ↦ "backed the database up in full"
+
+is_there : Text → Task Bool needs file_facts
+  path ⇒ ⇒ path @ file_facts ▷ (_ ↦ True; ✗ _ ↦ False)
 
 set_aside : Text × ℤ × Text → Task Text ✗ Text needs Copying
   database, found, aside ⇒
     beat ← start (beating ("setting schema " ⧺ decimal found ⧺ " aside") 0)
-    done ← published_copy database aside False
+    _    ← published_copy database aside False
         ▷ (✗ why ⇒ copy_failed beat (partial_path aside)
             ("set aside schema " ⧺ decimal found ⧺ " of " ⧺ database ⧺ " as " ⧺ aside ⧺ ": " ⧺ why))
     ← stop beat
-    ! done
+    ! aside
 
-copy_failed : Running 𝟘 × Text × Text → Task Text ✗ Text needs Copying
+copy_failed : Running 𝟘 × Text × Text → Task Method ✗ Text needs Copying
   beat, partial, why ⇒
     ← stop beat
     ← family_removed partial ▷ (✗ other ⇒ other @ warned)
@@ -94,7 +114,7 @@ beating : Text × ℤ → Task 𝟘 needs sleep, warned, beaten
     ← "still " ⧺ step ⧺ " after " ⧺ decimal (elapsed + beat_every / 1000) ⧺ " s" @ warned
     ⇒ beating step (elapsed + beat_every / 1000)
 
-published_copy : Text × Text × Bool → Task Text ✗ Text needs Copying
+published_copy : Text × Text × Bool → Task Method ✗ Text needs Copying
   database, target, may_use_ahead ⇒
     partial    = partial_path target
     main       ← (database, Reading) @ open_at ▷ (✗ why ✗ "read " ⧺ database ⧺ ": " ⧺ reason why)
@@ -103,13 +123,18 @@ published_copy : Text × Text × Bool → Task Text ✗ Text needs Copying
     shape      = rows ▷ (row ∷ _ ↦ row; [] ↦ ShapeOfFileRow 0 0 0)
     log        ← log_of database
     still      = Still database main log shape
-    wrong      ← placed still partial may_use_ahead ▷ (_ ↦ None; ✗ why ↦ Some (told why))
+    outcome    ← placed still partial may_use_ahead ▷ (
+        method ↦ Done method;
+        ✗ why  ↦ Broken (told why))
     ← closed db
     ← main @ close_file ▷ (✗ _ ↦ ())
     ← log_closed log
-    ← wrong ▷ (Some why ↦ halted why; None ↦ answer ())
+    method     ← outcome ▷ (Done method ↦ answer method; Broken why ↦ no_method why)
     ← published partial target
-    ! target
+    ! method
+
+no_method : Text → Task Method ✗ Text
+  why ⇒ ✗ why
 
 halted : Text → Task 𝟙 ✗ Text
   why ⇒ ✗ why
@@ -141,10 +166,10 @@ log_closed : Maybe (OpenFile × ℤ) → Task 𝟙 needs close_file
   Some (log, _)  ⇒ ⇒ log @ close_file ▷ (✗ _ ↦ ())
   None           ⇒ ! ()
 
-placed : Still × Text × Bool → Task 𝟙 ✗ CopyTrouble needs Copying
+placed : Still × Text × Bool → Task Method ✗ CopyTrouble needs Copying
   still, partial, True ⇒
     is_settled ← from_ahead still partial
-    ⇒ is_settled ▷ (True ↦ answer (); False ↦ copied_whole still partial)
+    ⇒ is_settled ▷ (True ↦ answer Ahead; False ↦ copied_whole still partial)
   still, partial, False ⇒ ⇒ copied_whole still partial
 
 from_ahead : Still × Text → Task Bool ✗ CopyTrouble needs Copying
@@ -182,12 +207,13 @@ not_settled : Text → Task Bool needs warned
         @ warned
     ! False
 
-copied_whole : Still × Text → Task 𝟙 ✗ CopyTrouble needs Copying
+copied_whole : Still × Text → Task Method ✗ CopyTrouble needs Copying
   still, partial ⇒
     ← family_removed partial ▷ (✗ why ✗ Blocked why)
-    size ← still.main @ file_size ▷ (✗ why ✗ Blocked (reason why))
-    ← placed_file still.path (still.main, size) partial (size + 2 * log_bytes still)
-    ⇒ settled still partial
+    size   ← still.main @ file_size ▷ (✗ why ✗ Blocked (reason why))
+    method ← placed_file still.path (still.main, size) partial (size + 2 * log_bytes still)
+    ← settled still partial
+    ! method
 
 log_bytes : Still → ℤ
   still ↦ still.log ▷ (Some (_, size) ↦ size; None ↦ 0)
@@ -204,7 +230,8 @@ settled : Still × Text → Task 𝟙 ✗ CopyTrouble needs Copying
 log_placed : Text × OpenFile × ℤ × Text → Task 𝟙 ✗ CopyTrouble needs Copying
   database, log, size, copy ⇒
     ← room_for database (2 * size)
-    ⇒ placed_file database (log, size) (copy ⧺ "-wal") (2 * size)
+    _ ← placed_file database (log, size) (copy ⧺ "-wal") (2 * size)
+    ! ()
 
 checked_copy : Still × Text × Text × ShapeOfFileRow → Task 𝟙 ✗ CopyTrouble
   _, copy, mode, _
@@ -250,18 +277,19 @@ no_room : Text × ℤ × ℤ → Task 𝟙 ✗ CopyTrouble
           ⧺ decimal needed ⧺ " bytes and " ⧺ decimal free
           ⧺ " are free; free some space and start Forge again")
 
-placed_file : Text × (OpenFile × ℤ) × Text × ℤ → Task 𝟙 ✗ CopyTrouble needs Copying
+placed_file : Text × (OpenFile × ℤ) × Text × ℤ → Task Method ✗ CopyTrouble needs Copying
   database, (source, size), target, needed ⇒
     is_shared ← (source, target)
         @ clone_file
         ▷ (✗ why ✗ Blocked ("clone " ⧺ database ⧺ " to " ⧺ target ⧺ ": " ⧺ reason why))
-    ⇒ is_shared ▷ (True ↦ answer (); False ↦ streamed database source size target needed)
+    ⇒ is_shared ▷ (True ↦ answer Cloned; False ↦ streamed database source size target needed)
 
-streamed : Text × OpenFile × ℤ × Text × ℤ → Task 𝟙 ✗ CopyTrouble needs Copying
+streamed : Text × OpenFile × ℤ × Text × ℤ → Task Method ✗ CopyTrouble needs Copying
   database, source, size, target, needed ⇒
     ← room_for database needed
-    ⇒ written_out source size target
+    ← written_out source size target
         ▷ (✗ why ✗ Blocked ("write the copy of " ⧺ database ⧺ " to " ⧺ target ⧺ ": " ⧺ reason why))
+    ! Streamed
 
 written_out : OpenFile × ℤ × Text → Task 𝟙 ✗ FileError
     needs open_at, set_mode, map_at, write_at, close_file
