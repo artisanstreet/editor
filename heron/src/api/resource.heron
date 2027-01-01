@@ -1,0 +1,22 @@
+gives ResourceVersion ⊎, ResourceRange ⊎, range_bytes, most_bytes, range_json
+
+use std/encoding/base64 (to_base64_url)
+use std/format/json (Json)
+use api/fields
+
+ResourceVersion = ResourceVersion {size : ℤ, revision : ℤ}
+
+ResourceRange = ResourceRange {version : ResourceVersion, start : ℤ, content : Array Byte}
+
+range_bytes = 4 * 1024 * 1024
+
+most_bytes = 32 * 1024 * 1024
+
+range_json : ResourceRange → Json
+  range ↦ object [
+      [("version", version_json range.version)],
+      count "start" range.start,
+      words "bytes" (to_base64_url range.content)]
+
+version_json : ResourceVersion → Json
+  version ↦ object [count "size" version.size, count "revision" version.revision]

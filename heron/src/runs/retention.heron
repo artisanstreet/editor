@@ -1,0 +1,97 @@
+gives Retaining, threads_expired, folders_dropped
+
+use std/data/set (Set)
+use std/format/json (Json)
+use sqlite (DbError, SQLite)
+use api/failure (Failure, internal)
+use api/setting (setting_named)
+use api/thread (Thread)
+use json (written)
+use files/tree (Clearing)
+use runs/images (thread_images_removed)
+use runs/scratch (Foldering, scratch_id, scratch_removed)
+use runs/store (looked_up, saved, setting)
+use store/live/blobs (Collecting, blobs_collected)
+use store/live/store (Reading, Store, Writing)
+use store/retention (Removal, family_removed, retention_plan)
+use store/tx (Halt, Tx)
+use trouble (warned)
+
+ports Retaining = Reading, Writing, Collecting, Clearing, Foldering, warned, now
+
+day = 24 * 60 * 60 * 1000
+
+retention_key = "thread_retention_days"
+
+most_days = 4294967295
+
+days_in : Maybe Json → Maybe ℤ ✗ Failure
+  None        ↦ setting_named retention_key ▷ (Some known ↦ days_of known.fallback; None ↦ None)
+  Some value  ↦ days_of value
+
+days_of : Json → Maybe ℤ ✗ Failure
+  Null        ↦ None
+  Whole 0     ↦ None
+  Whole days  ↦ Some days   when days > 0 ∧ days ≤ most_days
+  value       ✗ internal
+      ("Forge's " ⧺ retention_key ⧺ " setting is " ⧺ written value
+          ⧺ ", not a whole number of days up to " ⧺ decimal most_days)
+
+threads_expired : Store × Set Text → Task (List Thread) ✗ Failure needs Retaining
+  store, live ⇒
+    value ← setting store retention_key
+    ⇒ days_in value ▷ (Some days ↦ expired store live days; None ↦ nothing_expired ())
+
+nothing_expired : 𝟙 → Task (List Thread) ✗ Failure
+  () ⇒ ! []
+
+expired : Store × Set Text × ℤ → Task (List Thread) ✗ Failure needs Retaining
+  store, live, days ⇒
+    at      ← () @ now
+    removal ← looked_up store "find the inactive threads" (at - days * day) retention_plan
+    removed ← each_family store live removal removal.families []
+    ← removed ▷ ([] ↦ answer (); _ ↦ images_freed store)
+    ! removed
+
+images_freed : Store → Task 𝟙 needs Retaining
+  store ⇒
+    why ← blobs_collected store ▷ (_ ↦ None; ✗ why ↦ Some why.words)
+    ⇒ why ▷ (
+        Some words ↦ "collect the images of the removed threads: " ⧺ words @ warned;
+        None       ↦ answer ())
+
+each_family : Store × Set Text × Removal × List (List Text) × List Thread → Task (List Thread)
+    needs Writing
+  _, _, _, [], removed                           ⇒ ! removed
+  store, live, removal, family ∷ later, removed  ⇒
+    gone ← saved store "remove an inactive thread" (removal, family, live) one_family ▷ (
+        gone  ↦ Gone gone;
+        ✗ why ↦ Left why.words)
+    ← gone ▷ (
+        Left why ↦ "the threads " ⧺ join family ", " ⧺ " stay: " ⧺ why @ warned;
+        Gone _   ↦ answer ())
+    ⇒ each_family store live removal later
+        (removed ⧺ (gone ▷ (Gone threads ↦ threads; Left _ ↦ [])))
+
+Outcome = Gone (List Thread) ⊎ Left Text
+
+one_family : Tx × (Removal × List Text × Set Text) → Task (Tx × List Thread) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, (removal, family, live) ⇒ ⇒ family_removed tx removal family live
+
+folders_dropped : Text × Text × Thread → Task 𝟙 needs Retaining
+  cache, data, thread ⇒
+    ← warned_of (_ ↦ thread_images_removed cache thread.id)
+    ⇒ thread.project_id = scratch_id ▷ (
+        True  ↦ warned_of (_ ↦ scratch_removed data thread);
+        False ↦ answer ())
+
+warned_of : (𝟙 → Task 𝟙 ✗ Failure) → Task 𝟙 needs warned
+  work ⇒
+    why ← work () ▷ (_ ↦ None; ✗ why ↦ Some why.words)
+    ⇒ why ▷ (Some words ↦ words @ warned; None ↦ answer ())
+
+test days_of from "the setting's choices in Artisan Editor"
+  Null      ↦ None
+  Whole 0   ↦ None
+  Whole 30  ↦ Some 30

@@ -1,0 +1,39 @@
+gives SystemPrompt ⊎, system_prompt, composed, stripped
+
+use std/text/text (without_start)
+use api/engine (EngineId)
+use final_reply (final_reply_instructions)
+use customise/prompt (prompt_normalized)
+use text/spacing (is_blank, trimmed_start)
+use "runs/extensions/memory.md" as memory_instructions
+
+SystemPrompt = NoPrompt ⊎ WithoutMemories ⊎ WithMemories
+
+system_prompt : Bool × Bool → SystemPrompt
+  False, _     ↦ NoPrompt
+  True, False  ↦ WithoutMemories
+  True, True   ↦ WithMemories
+
+sections : SystemPrompt × EngineId → List Text
+  NoPrompt, _             ↦ []
+  WithoutMemories, Codex  ↦ []
+  WithMemories, Codex     ↦ [memory_instructions]
+  WithoutMemories, _      ↦ [final_reply_instructions]
+  WithMemories, _         ↦ [memory_instructions, final_reply_instructions]
+
+composed : SystemPrompt × EngineId × Text → Text
+  system, engine, prompt ↦ (sections system engine, is_blank prompt) ▷ (
+      ([], _)       ↦ prompt;
+      (found, True) ↦ join found "\n";
+      (found, _)    ↦ join found "\n" ⧺ "\n\n" ⧺ prompt)
+
+stripped : SystemPrompt × EngineId × Text → Text
+  system, engine, text ↦ fold (sections system engine) (prompt_normalized text) (rest, section ↦
+      without_start rest (prompt_normalized section) ▷ (
+          Some after ↦ trimmed_start after;
+          None       ↦ rest))
+
+law stripped
+  ∀ system : SystemPrompt, engine : EngineId, prompt : Text.
+      stripped system engine (composed system engine ("x" ⧺ prompt))
+          = prompt_normalized ("x" ⧺ prompt)

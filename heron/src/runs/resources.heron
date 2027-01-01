@@ -1,0 +1,162 @@
+gives Resourcing, Desk ⊎, resource_read, resource_range, resources_kept
+
+use std/system/file (Kind, file_facts, folder_entries)
+use api/failure (Failure, internal, not_found)
+use api/resource (ResourceRange)
+use api/thread (Project, Thread)
+use runs/resources/nested (Nested, file_beneath)
+use runs/resources/shown (
+    Missed, Showing, Shown, captured, kept_at_view, missed_words, opened, range_of, whole_of)
+use runs/resources/written (Host, Written, host_path, is_rooted, unescaped)
+use runs/scratch (Foldering, thread_folder)
+use runs/store (project_known, thread_known)
+use store/live/snapshots (snapshot_path, view_of_resource)
+use store/live/store (Reading, Store)
+use store/resources (ResourceView)
+use trouble (warned)
+
+ports Resourcing = Reading, Showing, Foldering, folder_entries, warned
+
+Desk = Desk {store : Store, data : Text, host : Host}
+
+resource_read : Desk × Thread × Maybe Text × Written → Task (Array Byte) ✗ Failure needs Resourcing
+  desk, thread, item, written ⇒
+    shown ← resource_found desk thread item written
+    ⇒ whole_of shown ▷ (✗ why ✗ refusal why)
+
+resource_range : Desk × Thread × Maybe Text × Written × ℤ → Task ResourceRange ✗ Failure
+    needs Resourcing
+  desk, thread, item, written, start ⇒
+    shown ← resource_found desk thread item written
+    ⇒ range_of shown start ▷ (✗ why ✗ refusal why)
+
+refusal : Missed → Failure
+  Missing  ↦ not_found "resource not found"
+  why      ↦ internal (missed_words why)
+
+folder_for : Desk × Thread → Task Text ✗ Failure needs Resourcing
+  desk, thread ⇒
+    project ← project_known desk.store thread.project_id
+    ⇒ thread_folder desk.data thread project
+
+resource_found : Desk × Thread × Maybe Text × Written → Task Shown ✗ Failure needs Resourcing
+  desk, thread, item, written ⇒
+    view   ← item ▷ (
+        Some id ↦ view_of_resource desk.store thread.id id thread.project_id;
+        None    ↦ no_view ())
+    folder ← view.folder ▷ (Some path ↦ folder_known path; None ↦ folder_for desk thread)
+    target = item ▷ (
+        Some id ↦ snapshot_path desk.store thread.id id written.path written.is_from_home;
+        None    ↦ None)
+    ⇒ shown_from target view.is_kept_at_view written folder desk.host ▷ (✗ why ✗ refusal why)
+
+no_view : 𝟙 → Task ResourceView ✗ Failure
+  () ⇒ ! ResourceView False None
+
+folder_known : Text → Task Text ✗ Failure
+  path ⇒ ! path
+
+Found = Here Shown ⊎ Nothing
+
+perhaps : Text → Task Found ✗ Missed needs Showing
+  path ⇒ ⇒ opened path ▷ (shown ↦ Here shown; ✗ Missing ↦ Nothing; ✗ Blocked why ✗ Blocked why)
+
+kept_copy : Maybe Text → Task Found ✗ Missed needs Showing
+  target ⇒ ⇒ target ▷ (Some path ↦ perhaps path; None ↦ nothing ())
+
+nothing : 𝟙 → Task Found ✗ Missed
+  () ⇒ ! Nothing
+
+shown_from : Maybe Text × Bool × Written × Text × Host → Task Shown ✗ Missed needs Resourcing
+  target, is_kept_at_view, written, folder, host ⇒
+    kept ← kept_copy target
+    ⇒ kept ▷ (
+        Here shown ↦ just shown;
+        Nothing    ↦ shown_live target is_kept_at_view written folder host)
+
+just : Shown → Task Shown ✗ Missed
+  shown ⇒ ! shown
+
+shown_live : Maybe Text × Bool × Written × Text × Host → Task Shown ✗ Missed needs Resourcing
+  target, is_kept_at_view, written, folder, host ⇒
+    shown ← opened_as_written written folder host
+    ⇒ (target, is_kept_at_view) ▷ ((Some path, True) ↦ kept_at_view shown path; _ ↦ just shown)
+
+spellings_of : Written → List Written
+  written ↦ unescaped written ▷ (Some other ↦ [written, other]; None ↦ [written])
+
+opened_as_written : Written × Text × Host → Task Shown ✗ Missed needs Resourcing
+  written, folder, host ⇒
+    plain ← each_spelling (spellings_of written) folder host
+    ⇒ plain ▷ (Here shown ↦ just shown; Nothing ↦ opened_nested written folder host)
+
+opened_nested : Written × Text × Host → Task Shown ✗ Missed needs Resourcing
+  written, folder, host ⇒
+    nested ← each_nested (spellings_of written) folder host
+    ! nested ▷ (Here shown ↦ shown; Nothing ✗ Missing)
+
+each_spelling : List Written × Text × Host → Task Found ✗ Missed needs Showing
+  [], _, _                      ⇒ ! Nothing
+  written ∷ rest, folder, host  ⇒
+    path  = host_path written folder host ▷ (✗ why ✗ Blocked why)
+    found ← perhaps path
+    ⇒ found ▷ (Here shown ↦ already shown; Nothing ↦ each_spelling rest folder host)
+
+already : Shown → Task Found ✗ Missed
+  shown ⇒ ! Here shown
+
+each_nested : List Written × Text × Host → Task Found ✗ Missed needs Resourcing
+  [], _, _                      ⇒ ! Nothing
+  written ∷ rest, folder, host  ⇒
+    path  = host_path written folder host ▷ (✗ why ✗ Blocked why)
+    found ← written.is_from_home
+            ∨ is_rooted written.path host.is_windows
+            ∨ path ≠ folder ⧺ "/" ⧺ written.path
+        ▷ (True ↦ nothing (); False ↦ found_beneath folder written.path)
+    ⇒ found ▷ (Here shown ↦ already shown; Nothing ↦ each_nested rest folder host)
+
+found_beneath : Text × Text → Task Found ✗ Missed needs Resourcing
+  folder, path ⇒
+    nested ← file_beneath folder path
+    ⇒ nested ▷ (Only found ↦ perhaps found; _ ↦ nothing ())
+
+resources_kept : Desk × Text × Text × List Written → Task 𝟙 needs Resourcing
+  _, _, _, []                ⇒ ! ()
+  desk, thread, item, shown  ⇒
+    folder ← known_folder desk thread ▷ (folder ↦ Folder folder; ✗ why ↦ Without why.words)
+    ⇒ folder ▷ (
+        Folder path ↦ each_kept desk thread item shown path;
+        Without why ↦
+            "the files of thread " ⧺ thread ⧺ "'s item " ⧺ item ⧺ " are not kept: " ⧺ why @ warned)
+
+Place = Folder Text ⊎ Without Text
+
+known_folder : Desk × Text → Task Text ✗ Failure needs Resourcing
+  desk, id ⇒
+    thread ← thread_known desk.store id
+    ⇒ thread ▷ (Some known ↦ folder_for desk known; None ↦ no_thread ())
+
+no_thread : 𝟙 → Task Text ✗ Failure
+  () ⇒ ✗ not_found "the thread is gone"
+
+each_kept : Desk × Text × Text × List Written × Text → Task 𝟙 needs Resourcing
+  _, _, _, [], _                              ⇒ ! ()
+  desk, thread, item, written ∷ rest, folder  ⇒
+    ← snapshot_path desk.store thread item written.path written.is_from_home ▷ (
+        Some target ↦ one_kept written folder desk.host target;
+        None        ↦ answer ())
+    ⇒ each_kept desk thread item rest folder
+
+one_kept : Written × Text × Host × Text → Task 𝟙 needs Resourcing
+  written, folder, host, target ⇒
+    is_there ← target @ file_facts ▷ (facts ↦ facts.kind = Plain; ✗ _ ↦ False)
+    ⇒ is_there ▷ (True ↦ answer (); False ↦ captured_to written folder host target)
+
+captured_to : Written × Text × Host × Text → Task 𝟙 needs Resourcing
+  written, folder, host, target ⇒ ⇒ capture_of written folder host target ▷ (✗ _ ↦ ())
+
+capture_of : Written × Text × Host × Text → Task 𝟙 ✗ Missed needs Resourcing
+  written, folder, host, target ⇒
+    shown ← opened_as_written written folder host
+    _     ← captured shown target
+    ! ()

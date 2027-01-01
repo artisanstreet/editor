@@ -1,0 +1,178 @@
+gives Parking, park_planned, Wake ⊎, wake
+
+use std/number/integer (larger)
+use sqlite (DbError, SQLite)
+use api/engine (EngineId)
+use api/seat (Seat)
+use api/setting (is_on)
+use api/thread (Continuation, Run)
+use api/usage (UsageLimits)
+use credentials/files (Stored)
+use credentials/denied (denied_words)
+use credentials/slot (seated)
+use event as events
+use fleet/bay as bays
+use fleet/credentials (Syncing, stored_at)
+use fleet/door (Fleet, noted)
+use fleet/seating (candidates)
+use fleet/tending (limits_read, looked_at)
+use pool/schedule as pools
+use pool/schedule (Binding, decide)
+use runs/store (is_switched_on, looked_up)
+use store/live/store (Reading, Store)
+use store/pauses (continued_times)
+use store/runs (Park)
+use store/tx (Halt, Tx)
+use trouble (warned)
+
+ports Parking = Reading, Syncing, warned, now
+
+first_retry = 15 * 1000
+
+longest_retry = 20 * first_retry
+
+unknown_reset = 60 * first_retry
+
+reset_slack = 2 * first_retry
+
+most_tries = 16
+
+Wake = After ℤ ⊎ Never
+
+wake : Maybe ℤ × ℤ × Maybe ℤ → Wake
+  None, _, _                ↦ Never
+  Some due, _, Some looked  ↦ Never   when due ≤ looked
+  Some due, now, _          ↦ After (larger 0 (due - now))
+
+sign_in_delay : ℤ → Maybe ℤ
+  0  ↦ Some 5000
+  1  ↦ Some 15000
+  2  ↦ Some 45000
+  3  ↦ Some 120000
+  _  ↦ None
+
+retry_delay : ℤ → ℤ
+  tries  ↦ longest_retry   when tries ≥ 5
+  0      ↦ first_retry
+  1      ↦ 2 * first_retry
+  2      ↦ 4 * first_retry
+  3      ↦ 8 * first_retry
+  _      ↦ 16 * first_retry
+
+usage_due : Maybe ℤ × ℤ → ℤ
+  Some resets, now  ↦ resets + reset_slack   when resets > now
+  _, now            ↦ now + unknown_reset
+
+exhausted_reset : Maybe UsageLimits × ℤ → Maybe ℤ
+  None, _           ↦ None
+  Some limits, now  ↦ fold limits.windows None (latest, window ↦ (latest, window.resets_at) ▷ (
+      (_, None)             ↦ latest;
+      (None, Some at)       ↦ is_exhausted window.used_percent at now ▷ (
+          True  ↦ Some at;
+          False ↦ None);
+      (Some known, Some at) ↦ is_exhausted window.used_percent at now ∧ at > known ▷ (
+          True  ↦ Some at;
+          False ↦ latest)))
+
+is_exhausted : F64 × ℤ × ℤ → Bool
+  used, at, now ↦ used ≥ 100.0 ∧ at > now
+
+park_planned : Store × Fleet × Run × Maybe events.Retry → Task (Maybe Park) needs Parking
+  store, fleet, run, retry ⇒ ⇒ retry ▷ (
+      None                           ↦ answer None;
+      Some events.Overloaded         ↦ overloaded store run;
+      Some events.SignIn             ↦ signed_out store fleet run;
+      Some (events.AfterReset reset) ↦ limited store fleet run reset)
+
+switch : Store × Text → Task Bool needs Reading, warned
+  store, key ⇒
+    found ← is_switched_on store key ▷ (found ↦ Known found; ✗ why ↦ Unknown why.words)
+    ⇒ found ▷ (Known state ↦ answer state; Unknown why ↦ off_for why)
+
+Look A = Known A ⊎ Unknown Text
+
+off_for : Text → Task Bool needs warned
+  why ⇒
+    ← why @ warned
+    ! False
+
+tries_of : Store × Run → Task (Look ℤ) needs Reading
+  store, run ⇒
+    ⇒ looked_up store ("count the retries of thread " ⧺ run.thread_id) run.thread_id overload_tries
+        ▷ (tries ↦ Known tries; ✗ why ↦ Unknown why.words)
+
+overload_tries : Tx × Text → Task (Tx × ℤ) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread ⇒ ⇒ continued_times tx thread Overloaded most_tries
+
+overloaded : Store × Run → Task (Maybe Park) needs Parking
+  store, run ⇒
+    is_on ← switch store "retry_when_overloaded"
+    ⇒ is_on ▷ (True ↦ overload_park store run; False ↦ answer None)
+
+overload_park : Store × Run → Task (Maybe Park) needs Parking
+  store, run ⇒
+    tries ← tries_of store run
+    ← noted_trouble tries
+    now   ← () @ now
+    delay = tries ▷ (Known tries ↦ retry_delay tries; Unknown _ ↦ longest_retry)
+    ! Some (Park Overloaded (now + delay))
+
+noted_trouble : ∀ A. Look A → Task 𝟙 needs warned
+  found ⇒ ⇒ found ▷ (Unknown why ↦ why @ warned; Known _ ↦ answer ())
+
+signed_out : Store × Fleet × Run → Task (Maybe Park) needs Parking
+  store, fleet, run ⇒
+    had_login ← signed_in_before fleet run
+    ⇒ had_login ▷ (True ↦ sign_in_park store run; False ↦ answer None)
+
+sign_in_park : Store × Run → Task (Maybe Park) needs Parking
+  store, run ⇒
+    tries ← tries_of store run
+    ← noted_trouble tries
+    now   ← () @ now
+    ! tries ▷ (
+        Known tries ↦ sign_in_delay tries ▷ (
+            Some delay ↦ Some (Park Overloaded (now + delay));
+            None       ↦ None);
+        Unknown _   ↦ None)
+
+signed_in_before : Fleet × Run → Task Bool needs Syncing, warned
+  fleet, run ⇒
+    found ← stored_at fleet (seated run.engine run.seat) ▷ (
+        found ↦ Known found;
+        ✗ why ↦ Unknown (denied_words why))
+    ← noted_trouble found
+    ! found ▷ (Known Absent ↦ False; Known _ ↦ True; Unknown _ ↦ False)
+
+limited : Store × Fleet × Run × Maybe ℤ → Task (Maybe Park) needs Parking
+  store, fleet, run, reset ⇒
+    now    ← () @ now
+    reset  ← reset ▷ (Some at ↦ answer (Some at); None ↦ reset_read fleet run now)
+    resets = usage_due reset now
+    ← noted fleet run.engine (bays.Resting run.seat resets)
+    is_on  ← switch store "continue_after_usage_limit"
+    bay    ← looked_at fleet run.engine
+    moves  = decide (Some (Binding run.seat pools.Busy)) (candidates bay) now ▷ (
+        pools.Move _ _ ↦ True;
+        _              ↦ False)
+    ! is_on ▷ (
+        True  ↦ Some (Park LimitReached (moves ▷ (True ↦ now; False ↦ resets)));
+        False ↦ None)
+
+reset_read : Fleet × Run × ℤ → Task (Maybe ℤ)
+  fleet, run, now ⇒
+    limits ← limits_read fleet run.engine run.seat True
+    ! exhausted_reset limits now
+
+test retry_delay from "crates/forge-runs/tests/park/unit.rs"
+  0  ↦ 15000
+  4  ↦ 240000
+  5  ↦ 300000
+  9  ↦ 300000
+
+test wake from "crates/forge-runs/tests/park/unit.rs"
+  (None, 10, None)       ↦ Never
+  (Some 50, 10, None)    ↦ After 40
+  (Some 5, 10, None)     ↦ After 0
+  (Some 5, 10, Some 7)   ↦ Never
+  (Some 19, 10, Some 7)  ↦ After 9

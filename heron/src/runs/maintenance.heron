@@ -1,0 +1,13 @@
+gives work_started, paused_if_idle
+
+use std/system/file (LockMode, OpenFile)
+use files/lock (Locking, tried_lock)
+
+lock_path : Text → Text
+  data ↦ data ⧺ "/maintenance.lock"
+
+work_started : Text → Task (Maybe OpenFile) ✗ Text needs Locking
+  data ⇒ ⇒ tried_lock (lock_path data) SharedLock
+
+paused_if_idle : Text → Task (Maybe OpenFile) ✗ Text needs Locking
+  data ⇒ ⇒ tried_lock (lock_path data) ExclusiveLock

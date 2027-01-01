@@ -1,4 +1,5 @@
-gives FinalReply, no_reply, normalized, turn_ended, kept_shown, work_began, without_marker
+gives FinalReply, no_reply, normalized, turn_ended, kept_shown, work_began, without_marker,
+    final_reply_instructions
 
 use std/data/list (any, every)
 use std/data/map as maps
@@ -9,6 +10,9 @@ use content (Content)
 use item
 use event
 use text/spacing (is_blank, trimmed_end)
+use "final_reply/instructions.md" as instructions
+
+final_reply_instructions = instructions
 
 FinalReply = FinalReply {open : maps.Map Text Open, thread : Scope, agents : maps.Map Text Scope}
 

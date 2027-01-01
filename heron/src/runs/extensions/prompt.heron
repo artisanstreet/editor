@@ -1,0 +1,210 @@
+gives Prompting, prompt_shown, prompt_settled, prompt_replaced, prompt_resolved
+
+use std/data/list (any, find_first, flat_map)
+use std/format/json (Json)
+use sqlite (DbError, SQLite)
+use api/engine (EngineId, display_name)
+use api/failure (Failure, conflicting, not_found)
+use api/prompt (Candidate, EngineState, GlobalPrompt, PromptStatus, Resolution)
+use customise/choices (EngineHome)
+use customise/prompt as files
+use distribution/layout (Pointing)
+use runs/extensions/homes (Entering, Homes, engine_homes, homes_entered, homes_left)
+use runs/extensions/system_prompt (SystemPrompt, composed, stripped, system_prompt)
+use runs/store (looked_up, saved)
+use store/drafts (Prompt, PromptEdit, PromptSaved, prompt_known, prompt_saved)
+use store/live/store (Reading, Writing)
+use store/settings (revision_raised, setting_filled, switch_state)
+use store/tx (Halt, Tx)
+use trouble (warned)
+
+ports Prompting = Reading, Writing, Entering, Pointing, files.Prompting
+
+most_bytes = 64 * 1024
+
+prompt_key = "global_prompt"
+
+Stored = Stored {prompt : Prompt, system : SystemPrompt}
+
+stored : Homes → Task Stored ✗ Failure needs Reading
+  homes ⇒ ⇒ looked_up homes.store "read the global prompt and its switches" () reading
+
+reading : Tx × 𝟙 → Task (Tx × Stored) ✗ DbError ⊎ Halt needs SQLite
+  tx, _ ⇒
+    (tx, prompt)       ← prompt_known tx
+    (tx, has_system)   ← switch_state tx "artisan_system_prompt"
+    (tx, has_memories) ← switch_state tx "memories"
+    ! (tx, Stored prompt (system_prompt (has_system, has_memories)))
+
+prompt_shown : Homes → Task GlobalPrompt ✗ Failure needs Prompting
+  homes ⇒ ⇒ projected homes False None
+
+prompt_settled : Homes → Task GlobalPrompt ✗ Failure needs Prompting
+  homes ⇒ ⇒ projected homes True None
+
+projected : Homes × Bool × Maybe EngineId → Task GlobalPrompt ✗ Failure needs Prompting
+  homes, is_settling, forced ⇒
+    known  ← stored homes
+    places ← engine_homes homes
+    ⇒ known.prompt.text ▷ (
+        Some text ↦ written homes places known.system text known.prompt.version is_settling forced;
+        None      ↦ taken_over homes places known.system is_settling forced)
+
+taken_over : Homes × List EngineHome × SystemPrompt × Bool × Maybe EngineId → Task GlobalPrompt
+    ✗ Failure needs Prompting
+  homes, places, system, is_settling, forced ⇒
+    file  ← homes_entered homes
+    found ← each_read places system []
+    ← homes_left homes file
+    ⇒ ¬ is_settling ∨ #found > 1 ▷ (
+        True  ↦ still_open found places;
+        False ↦ first_kept homes places system (found ▷ (one ∷ _ ↦ one.text; [] ↦ "")) is_settling
+            forced)
+
+still_open : List Candidate × List EngineHome → Task GlobalPrompt ✗ Failure needs Prompting
+  candidates, places ⇒
+    engines ← each_awaiting places
+    ! GlobalPrompt {version = 0, text = "", candidates, engines}
+
+first_kept : Homes × List EngineHome × SystemPrompt × Text × Bool × Maybe EngineId
+    → Task GlobalPrompt ✗ Failure needs Prompting
+  homes, places, system, text, is_settling, forced ⇒
+    _     ← saved homes.store "take over the engines' global prompt" text filling
+    known ← stored homes
+    ⇒ written homes places system (known.prompt.text ▷ (Some text ↦ text; None ↦ ""))
+        known.prompt.version is_settling forced
+
+filling : Tx × Text → Task (Tx × Bool) ✗ DbError ⊎ Halt needs SQLite
+  tx, text ⇒ ⇒ setting_filled tx prompt_key (Str text)
+
+written : Homes × List EngineHome × SystemPrompt × Text × ℤ × Bool × Maybe EngineId
+    → Task GlobalPrompt ✗ Failure needs Prompting
+  homes, places, system, text, version, is_settling, forced ⇒
+    file    ← homes_entered homes
+    engines ← each_state places system text is_settling forced
+    ← homes_left homes file
+    ! GlobalPrompt {version, text, candidates = [], engines}
+
+each_read : List EngineHome × SystemPrompt × List Candidate → Task (List Candidate) needs Prompting
+  [], _, found  ⇒ ! found
+  EngineHome _ None ∷ later, system, found              ⇒ ⇒ each_read later system found
+  EngineHome engine (Some home) ∷ later, system, found  ⇒
+    file ← files.prompt_file engine home
+    ⇒ each_read later system (file.text ▷ (
+        files.Got (Some text) ↦ with_candidate found engine (stripped system engine text);
+        _                     ↦ found))
+
+with_candidate : List Candidate × EngineId × Text → List Candidate
+  found, _, ""         ↦ found
+  found, engine, text  ↦ any found (one ↦ one.id = id) ▷ (
+      True  ↦ map found (one ↦ one.id = id ▷ (
+          True  ↦ one {engines = one.engines ⧺ [engine]};
+          False ↦ one));
+      False ↦ found ⧺ [Candidate id [engine] text])
+      where id = files.prompt_digest text
+
+blank_state : EngineId × PromptStatus × Text → EngineState
+  engine, status, file ↦ EngineState engine status (Some file) None None
+
+unavailable : EngineId → EngineState
+  engine ↦ EngineState engine Unavailable None None
+      (Some (display_name engine ⧺ " reads no global prompt file Artisan can manage."))
+
+home_or_none : Maybe Text → Text
+  Some home  ↦ home
+  None       ↦ ""
+
+each_awaiting : List EngineHome → Task (List EngineState) needs Prompting
+  []                              ⇒ ! []
+  EngineHome engine home ∷ later  ⇒
+    file   ← files.prompt_display engine (home_or_none home)
+    others ← each_awaiting later
+    ! blank_state engine (home ▷ (Some _ ↦ AwaitingChoice; None ↦ EngineAbsent)) file ∷ others
+
+each_state : List EngineHome × SystemPrompt × Text × Bool × Maybe EngineId → Task (List EngineState)
+    needs Prompting
+  [], _, _, _, _  ⇒ ! []
+  EngineHome engine home ∷ later, system, text, is_settling, forced  ⇒
+    file   ← files.prompt_display engine (home_or_none home)
+    state  ← home ▷ (
+        None      ↦ answer (blank_state engine EngineAbsent file);
+        Some home ↦ state_in engine home file system text is_settling (forced = Some engine))
+    others ← each_state later system text is_settling forced
+    ! state ∷ others
+
+state_in : EngineId × Text × Text × SystemPrompt × Text × Bool × Bool → Task EngineState
+    needs Prompting
+  engine, home, file, system, text, is_settling, is_forced ⇒
+    wanted  = composed system engine text
+    applied ← is_settling ▷ (
+        True  ↦ files.prompt_applied engine home wanted is_forced;
+        False ↦ files.prompt_inspected engine home wanted)
+    ! applied ▷ (
+        files.Synced        ↦ blank_state engine Synced file;
+        files.Drifted text  ↦
+            (blank_state engine Drifted file) {external = Some (stripped system engine text)};
+        files.Unapplied why ↦ (blank_state engine Failed file) {reason = Some why})
+
+Saving = Landed ⊎ Passed
+
+version_kept : Homes × ℤ × Text → Task Saving ✗ Failure needs Writing
+  homes, base, text ⇒
+    found ← saved homes.store ("save the global prompt over version " ⧺ decimal base)
+        (PromptEdit base text) prompt_saved
+    ! found ▷ (Kept _ ↦ Landed; Overtaken _ ↦ Passed)
+
+prompt_replaced : Homes × ℤ × Text → Task GlobalPrompt ✗ Failure needs Prompting
+  _, _, text
+      when #(bytes text) > most_bytes ⇒ ✗ conflicting "The global prompt is longer than 64 KB."
+  homes, base, text  ⇒
+    ← kept_or homes base text
+        "The global prompt changed since you started editing. Review the current version and save again."
+    ⇒ projected homes True None
+
+kept_or : Homes × ℤ × Text × Text → Task 𝟙 ✗ Failure needs Writing
+  homes, base, text, why ⇒
+    found ← version_kept homes base text
+    _     = found ▷ (Landed ↦ (); Passed ✗ conflicting why)
+    ! ()
+
+prompt_resolved : Homes × Resolution → Task GlobalPrompt ✗ Failure needs Prompting
+  homes, resolution ⇒
+    current ← prompt_shown homes
+    forced  ← resolution ▷ (
+        Choose id            ↦ chosen homes current id;
+        UseEngine engine     ↦ engine_used homes current engine;
+        RestoreEngine engine ↦ engine_restored current engine)
+    prompt  ← projected homes True forced
+    _       ←
+        saved homes.store "announce the resolved global prompt" "prompt_revision" revision_raised
+    ! prompt
+
+chosen : Homes × GlobalPrompt × Text → Task (Maybe EngineId) ✗ Failure needs Writing
+  homes, current, id ⇒
+    candidate = find_first current.candidates (one ↦ one.id = id) ▷ (
+        Some found ↦ found;
+        None       ✗ conflicting (current.candidates ▷ (
+            [] ↦ "The global prompt is already set up.";
+            _  ↦ "That prompt is no longer in your engines.")))
+    ← kept_or homes current.version candidate.text "The global prompt was set up meanwhile."
+    ! None
+
+drifted_text : GlobalPrompt × EngineId → Text ✗ Failure
+  current, engine ↦ find_first current.engines (one ↦ one.engine = engine ∧ one.status = Drifted)
+      ▷ (Some state ↦ state.external; None ↦ None)
+      ▷ (
+          Some text ↦ text;
+          None      ✗ conflicting
+              (display_name engine ⧺ "'s global prompt is no longer edited outside Artisan."))
+
+engine_used : Homes × GlobalPrompt × EngineId → Task (Maybe EngineId) ✗ Failure needs Writing
+  homes, current, engine ⇒
+    text = drifted_text current engine
+    ← kept_or homes current.version text
+        "The global prompt changed meanwhile. Review it and try again."
+    ! Some engine
+
+engine_restored : GlobalPrompt × EngineId → Task (Maybe EngineId) ✗ Failure
+  current, engine ⇒
+    _ = drifted_text current engine
+    ! Some engine

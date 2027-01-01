@@ -1,0 +1,244 @@
+gives Skilled, skills_known, skills_on, skill_switched, skill_taken, skill_dropped, skills_found,
+    listing_installed, skill_installed, skills_placed, skills_undone, skills_kept, skills_exported,
+    skill_retired_from, skills_settled
+
+use std/data/list (any)
+use std/data/map (Map)
+use std/encoding/hex (to_hex)
+use std/system/entropy
+use std/system/file (OpenFile, make_folders)
+use sqlite (DbError, SQLite)
+use api/failure (Failure, conflicting, internal, within)
+use api/skill (CatalogSkill, Skill, SkillOrigin)
+use customise/choices (Customisation, EngineHome)
+use customise/materialise (Materialising, skills_reconciled)
+use customise/skills/catalog (Cataloguing, catalog)
+use customise/skills/managed (skills_enabled)
+use customise/skills/placing (Placed, Placing, skill_placed, skill_retired, skill_undone)
+use customise/skills/portable (Packed, Packing, skills_packed)
+use customise/skills/settling (Settling, skill_adopted, skill_discarded)
+use distribution/fetching (Fetching)
+use files/tree (Clearing, cleared)
+use distribution/layout (Pointing)
+use market/repository (Obtaining, skill_fetched)
+use market/search (Listing, searched, usual_marketplace)
+use runs/extensions/homes (
+    Entering, Homes, engine_homes, homes_entered, homes_left, skill_choices, skills_folder)
+use runs/store (saved)
+use store/extensions (skills_turned)
+use store/live/store (Reading, Writing)
+use store/settings (revision_raised)
+use store/tx (Halt, Tx)
+use trouble (reason, warned)
+
+ports Skilled = Reading, Writing, Entering, Pointing, Materialising, Cataloguing, Settling, Placing
+
+Ended A = Well A ⊎ Ill Failure
+
+came_of : ∀ A. Ended A → Task A ✗ Failure
+  Well found  ⇒ ! found
+  Ill why     ⇒ ✗ why
+
+left_with : ∀ A. Homes × OpenFile × Ended A → Task A ✗ Failure needs Entering
+  homes, file, ended ⇒
+    ← homes_left homes file
+    ⇒ came_of ended
+
+told : ∀ A. Text × Text → Ended A
+  step, why ↦ Ill (internal (step ⧺ ": " ⧺ why))
+
+refused : ∀ A. Text × Text → Ended A
+  step, why ↦ Ill (conflicting (step ⧺ ": " ⧺ why))
+
+skills_known : Homes → Task (List CatalogSkill) ✗ Failure needs Skilled
+  homes ⇒
+    choices ← skill_choices homes
+    places  ← engine_homes homes
+    file    ← homes_entered homes
+    ended   ← catalog places choices ▷ (
+        found ↦ Well found;
+        ✗ why ↦ told "read the skill catalog" why)
+    ⇒ left_with homes file ended
+
+skills_on : Homes → Task (List Skill) ✗ Failure needs Skilled
+  homes ⇒
+    choices ← skill_choices homes
+    file    ← homes_entered homes
+    ended   ← skills_enabled choices ▷ (
+        found ↦ Well found;
+        ✗ why ↦ told "read the enabled skills" why)
+    ⇒ left_with homes file ended
+
+skills_settled : Homes → Task 𝟙 ✗ Failure needs Skilled
+  homes ⇒
+    places ← engine_homes homes
+    file   ← homes_entered homes
+    ended  ← settled_now homes places ▷ (_ ↦ Well (); ✗ why ↦ Ill why)
+    ⇒ left_with homes file ended
+
+settled_now : Homes × List EngineHome → Task 𝟙 ✗ Failure needs Skilled
+  homes, places ⇒
+    choices ← skill_choices homes
+    ⇒ skills_reconciled places choices
+        ▷ (✗ why ✗ internal ("put the skills into the engines: " ⧺ why))
+
+raised : Homes → Task 𝟙 ✗ Failure needs Writing
+  homes ⇒
+    _ ← saved homes.store "announce the changed skills" "skills_revision" revision_raised
+    ! ()
+
+turned : Homes × List Text × Bool → Task 𝟙 ✗ Failure needs Writing
+  homes, ids, is_on ⇒ ⇒ saved homes.store "save which skills are on" (ids, is_on) turning
+
+turning : Tx × (List Text × Bool) → Task (Tx × 𝟙) ✗ DbError ⊎ Halt needs SQLite
+  tx, (ids, is_on) ⇒
+    tx ← skills_turned tx ids is_on
+    ! (tx, ())
+
+skill_switched : Homes × Text × Bool → Task (List CatalogSkill) ✗ Failure needs Skilled
+  homes, id, is_on ⇒
+    known ← skills_known homes
+    _     = any known (skill ↦ skill.id = id ∧ skill.origin ≠ Discovered) ▷ (
+        True  ↦ ();
+        False ✗ conflicting "Artisan doesn't manage that skill.")
+    ← turned homes [id] is_on
+    ← skills_settled homes
+    ⇒ skills_known homes
+
+skill_taken : Homes × Text → Task (List CatalogSkill) ✗ Failure needs Skilled
+  homes, id ⇒
+    choices ← skill_choices homes
+    places  ← engine_homes homes
+    file    ← homes_entered homes
+    ended   ← skill_adopted places choices id ▷ (
+        _     ↦ Well ();
+        ✗ why ↦ refused ("Couldn't adopt skill " ⧺ id) why)
+    ← left_with homes file ended
+    ← skills_settled homes
+    ← raised homes
+    ⇒ skills_known homes
+
+skill_dropped : Homes × Text → Task (List CatalogSkill) ✗ Failure needs Skilled
+  homes, id ⇒
+    choices ← skill_choices homes
+    places  ← engine_homes homes
+    file    ← homes_entered homes
+    ended   ← skill_discarded places choices id ▷ (
+        _     ↦ Well ();
+        ✗ why ↦ refused ("Couldn't discard skill " ⧺ id) why)
+    ← left_with homes file ended
+    ← raised homes
+    ⇒ skills_known homes
+
+skills_found : Text → Task (List Listing) ✗ Failure needs Fetching
+  query ⇒ ⇒ searched usual_marketplace.search query
+      ▷ (✗ why ✗ conflicting ("Couldn't search skills.sh for \"" ⧺ query ⧺ "\": " ⧺ why))
+
+listing_installed : Homes × Text → Task (List CatalogSkill) ✗ Failure
+    needs Skilled, Obtaining, Clearing, entropy
+  homes, id ⇒
+    name    ← 8 @ entropy
+    scratch = homes.data ⧺ "/marketplace/install-" ⧺ to_hex name
+    ← make_folders scratch
+        ▷ (✗ why ✗ internal
+            ("make a staging folder in " ⧺ scratch ⧺ " for listing " ⧺ id ⧺ ": " ⧺ reason why))
+    ended   ← fetched_in homes id scratch ▷ (_ ↦ Well (); ✗ why ↦ Ill why)
+    trouble ← cleared scratch ▷ (_ ↦ None; ✗ why ↦ Some (reason why))
+    ← trouble ▷ (
+        Some why ↦ "remove the marketplace staging folder " ⧺ scratch ⧺ ": " ⧺ why @ warned;
+        None     ↦ answer ())
+    ← came_of ended
+    ⇒ skills_known homes
+
+fetched_in : Homes × Text × Text → Task 𝟙 ✗ Failure needs Skilled, Obtaining
+  homes, id, scratch ⇒
+    folder ← skill_fetched usual_marketplace.archives id scratch
+        ▷ (✗ why ✗ conflicting ("Couldn't fetch listing " ⧺ id ⧺ ": " ⧺ why))
+    _      ← skill_installed homes folder False ▷ (✗ why ✗ within ("install listing " ⧺ id) why)
+    ! ()
+
+skill_installed : Homes × Text × Bool → Task Text ✗ Failure needs Skilled
+  homes, from, is_replacing ⇒
+    placed ← placed_alone homes from is_replacing
+    ← turned homes ["local." ⧺ placed.name] True
+    ← skills_settled homes
+    ← raised homes
+    ! placed.name
+
+placed_alone : Homes × Text × Bool → Task Placed ✗ Failure needs Skilled
+  homes, from, is_replacing ⇒
+    choices ← skill_choices homes
+    places  ← engine_homes homes
+    file    ← homes_entered homes
+    ended   ← skill_placed places choices from is_replacing ▷ (
+        placed ↦ Well placed;
+        ✗ why  ↦ refused ("Couldn't install the skill in " ⧺ from) why)
+    ⇒ left_with homes file ended
+
+skills_placed : Homes × List Text → Task (List Placed) ✗ Failure needs Skilled
+  _, []           ⇒ ! []
+  homes, folders  ⇒
+    choices ← skill_choices homes
+    places  ← engine_homes homes
+    file    ← homes_entered homes
+    ended   ← each_placed places choices folders [] ▷ (placed ↦ Well placed; ✗ why ↦ Ill why)
+    ⇒ left_with homes file ended
+
+each_placed : List EngineHome × Customisation × List Text × List Placed → Task (List Placed)
+    ✗ Failure needs Skilled
+  _, _, [], placed                       ⇒ ! reverse placed
+  places, choices, from ∷ later, placed  ⇒
+    one ← skill_placed places choices from True ▷ (skill ↦ Well skill; ✗ why ↦ refused "" why)
+    ⇒ one ▷ (
+        Well skill ↦ each_placed places choices later (skill ∷ placed);
+        Ill why    ↦ taken_back from placed why.words)
+
+taken_back : Text × List Placed × Text → Task (List Placed) ✗ Failure needs Skilled
+  from, placed, why ⇒
+    trouble ← each_undone placed ▷ (_ ↦ None; ✗ other ↦ Some other)
+    ✗ conflicting
+        ("Couldn't place the skill in " ⧺ from
+            ⧺ (trouble ▷ (
+                None       ↦ why;
+                Some other ↦ why ⧺ ", nor take back the skills placed before it: " ⧺ other)))
+
+each_undone : List Placed → Task 𝟙 ✗ Text needs Placing
+  []             ⇒ ! ()
+  one ∷ earlier  ⇒
+    ← skill_undone one
+    ⇒ each_undone earlier
+
+skills_undone : Homes × List Placed → Task 𝟙 ✗ Failure needs Skilled
+  _, []          ⇒ ! ()
+  homes, placed  ⇒
+    file  ← homes_entered homes
+    ended ← each_undone (reverse placed) ▷ (
+        _     ↦ Well ();
+        ✗ why ↦ told "take a placed skill back" why)
+    ⇒ left_with homes file ended
+
+skills_kept : Homes × List Placed → Task 𝟙 ✗ Failure needs Skilled
+  homes, placed ⇒
+    ← skills_settled homes
+    ⇒ placed ▷ ([] ↦ nothing_placed (); _ ↦ raised homes)
+
+nothing_placed : 𝟙 → Task 𝟙 ✗ Failure
+  () ⇒ ! ()
+
+skills_exported : Homes → Task (Map Text Packed) ✗ Failure needs Entering, Packing
+  homes ⇒
+    file  ← homes_entered homes
+    ended ← skills_packed (skills_folder homes) homes.fleet.shop.platform ▷ (
+        found ↦ Well found;
+        ✗ why ↦ told "pack the skills" why)
+    ⇒ left_with homes file ended
+
+skill_retired_from : Homes × Text → Task 𝟙 ✗ Failure needs Skilled
+  homes, name ⇒
+    file  ← homes_entered homes
+    ended ← skill_retired (skills_folder homes) name ▷ (
+        _     ↦ Well ();
+        ✗ why ↦ told ("retire skill " ⧺ name) why)
+    ← left_with homes file ended
+    ← skills_settled homes
+    ⇒ raised homes

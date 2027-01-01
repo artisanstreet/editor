@@ -1,0 +1,76 @@
+gives PromptStatus ⊎, EngineState ⊎, Candidate ⊎, GlobalPrompt ⊎, Resolution ⊎, global_prompt_json,
+    resolution_from
+
+use std/format/json (Json)
+use api/engine (EngineId, engine_name, engine_named)
+use api/failure (Failure, bad_request)
+use api/fields
+use json (text_at)
+
+PromptStatus = Synced ⊎ Drifted ⊎ AwaitingChoice ⊎ EngineAbsent ⊎ Unavailable ⊎ Failed
+
+EngineState = EngineState {
+    engine : EngineId,
+    status : PromptStatus,
+    file : Maybe Text,
+    external : Maybe Text,
+    reason : Maybe Text}
+
+Candidate = Candidate {id : Text, engines : List EngineId, text : Text}
+
+GlobalPrompt = GlobalPrompt {
+    version : ℤ,
+    text : Text,
+    candidates : List Candidate,
+    engines : List EngineState}
+
+Resolution = Choose Text ⊎ UseEngine EngineId ⊎ RestoreEngine EngineId
+
+status_name : PromptStatus → Text
+  Synced          ↦ "synced"
+  Drifted         ↦ "drifted"
+  AwaitingChoice  ↦ "awaiting_choice"
+  EngineAbsent    ↦ "engine_absent"
+  Unavailable     ↦ "unavailable"
+  Failed          ↦ "failed"
+
+or_null : Maybe Text → Json
+  Some text  ↦ Str text
+  None       ↦ Null
+
+state_json : EngineState → Json
+  state ↦ Obj [
+      ("engine", Str (engine_name state.engine)),
+      ("status", Str (status_name state.status)),
+      ("file", or_null state.file),
+      ("external_text", or_null state.external),
+      ("reason", or_null state.reason)]
+
+candidate_json : Candidate → Json
+  candidate ↦ object [
+      words "id" candidate.id,
+      listed "engines" candidate.engines (engine ↦ Str (engine_name engine)),
+      words "text" candidate.text]
+
+global_prompt_json : GlobalPrompt → Json
+  prompt ↦ object [
+      count "version" prompt.version,
+      words "text" prompt.text,
+      listed "candidates" prompt.candidates candidate_json,
+      listed "engines" prompt.engines state_json]
+
+resolution_from : Json → Resolution ✗ Failure
+  value ↦ text_at value "type" ▷ (
+      Some "choose"         ↦ text_at value "candidate_id" ▷ (
+          Some id ↦ Choose id;
+          None    ✗ bad_request "missing field `candidate_id`");
+      Some "use_engine"     ↦ UseEngine (engine_in value);
+      Some "restore_engine" ↦ RestoreEngine (engine_in value);
+      _                     ✗ bad_request "unknown prompt resolution")
+
+engine_in : Json → EngineId ✗ Failure
+  value ↦ text_at value "engine" ▷ (
+      Some name ↦ engine_named name ▷ (
+          Some engine ↦ engine;
+          None        ✗ bad_request ("unknown engine " ⧺ name));
+      None      ✗ bad_request "missing field `engine`")

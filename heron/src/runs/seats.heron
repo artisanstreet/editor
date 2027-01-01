@@ -1,0 +1,25 @@
+gives Occupancy ⊎, seat_for, seat_kept
+
+use api/engine (EngineId)
+use api/seat (Seat)
+use api/thread (Run)
+use fleet/bay (Bay)
+use fleet/seating (candidates, has_seat)
+use pool/schedule (Activity, Binding, decide, seat_after)
+
+Occupancy = Parked ⊎ Vacant
+
+binding_of : EngineId × Maybe Run × Occupancy → Maybe Binding
+  engine, Some run, occupancy  ↦ Some (Binding run.seat (occupancy ▷ (
+      Parked ↦ Busy;
+      Vacant ↦ run.ended_at ▷ (Some ended ↦ IdleSince ended; None ↦ Busy))))
+      when run.engine = engine
+  _, _, _                      ↦ None
+
+seat_for : Bay × Maybe Run × Occupancy × ℤ → Seat
+  bay, bound, occupancy, now ↦ seat_after (decide binding (candidates bay) now) binding
+      where binding = binding_of bay.engine bound occupancy
+
+seat_kept : Bay × Maybe Run → Seat
+  bay, Some run  ↦ run.seat   when run.engine = bay.engine ∧ has_seat bay run.seat
+  _, _           ↦ Primary
