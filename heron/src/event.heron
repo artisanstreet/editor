@@ -6,6 +6,7 @@ use item
 use json (fraction)
 
 Event        = Session Text
+             ⊎ SessionGone
              ⊎ Model Text
              ⊎ Title Text
              ⊎ Shown Item
@@ -53,6 +54,7 @@ reversed_onto : List Event × List Event → List Event
   events, before ↦ fold events before (all, event ↦ event ∷ all)
 
 event_json : Event → Json
+  SessionGone             ↦ Str "session_gone"
   Session id              ↦ Obj [("session", Str id)]
   Model id                ↦ Obj [("model", Str id)]
   Title title             ↦ Obj [("title", Str title)]

@@ -1,0 +1,332 @@
+gives BrainFiles, is_wake_queued, agents_before, agents_since
+
+use std/data/list (any, flat_map, sorted_by)
+use std/format/json (Json)
+use std/system/file (
+    FileFacts, Kind, close_file, file_facts, folder_entries, link_facts, open_at, read_at)
+use std/system/file as file
+use std/text/text (characters, ends_with, holds, replace, without_end)
+use std/time/instant (Instant)
+use std/time/iso8601 (instant_of, read_stamp)
+use antigravity/crew as crew
+use json as json (at, count_at, is_true, text_at)
+use shape
+
+ports BrainFiles = folder_entries, file_facts, link_facts, open_at, read_at, close_file
+
+Letter = Letter {sender : Text, sent : ℤ, words : Text}
+
+Known = Known {conversation : Text, role : Text, type_name : Text, is_killed : Bool, place : ℤ}
+
+receipts = "read.json"
+
+most_messages = 256
+
+most_surveyed = 4096
+
+largest_record = 1024 * 1024
+
+transcript_tail = 256 * 1024
+
+survey_slack = 5 * 1000000000
+
+high = "MESSAGE_PRIORITY_HIGH"
+
+killed = "SUBAGENT_STATE_KILLED"
+
+agent_shape = Record "SubagentRecord" [
+    must "conversationId" Words,
+    must "subagentDescriptor"
+        (Record "Descriptor" [or_default "typeName" Words, or_default "role" Words]),
+    must "state" (Named [killed] True),
+    or_default "spawnStepIndex" Count]
+
+letter_shape =
+    Record "Letter" [must "sender" Words, must "timestamp" Words, or_default "content" Words]
+
+message_shape = Record "Message" [must "priority" (Named [high] True)]
+
+step_shape = Record "Step" [must "type" (Named ["SYSTEM_MESSAGE"] True), may "content" Words]
+
+is_plain : Text → Bool
+  id ↦ id ≠ "" ∧ ¬ any (characters id) (c ↦ c ∉ 'a'‥'z' ∪ 'A'‥'Z' ∪ '0'‥'9' ∪ "-")
+
+records_of : Text × Text → Text ✗ Text
+  home, session  ↦ home ⧺ "/antigravity-cli/brain/" ⧺ session ⧺ "/.system_generated"
+      when is_plain session
+  _, session     ✗ "Antigravity session id " ⧺ session ⧺ " is not a plain id"
+
+is_wake_queued : Text × Text → Task Bool ✗ Text needs BrainFiles
+  home, session ⇒
+    records = records_of home session
+    unread  ← has_urgent_mail (records ⧺ "/messages")
+    ⇒ unread ▷ (True ↦ answer True; False ↦ ends_with_message (records ⧺ "/logs/transcript.jsonl"))
+
+has_urgent_mail : Text → Task Bool ✗ Text needs BrainFiles
+  inbox ⇒
+    entries ← entries_of inbox
+    ids     = flat_map entries (name, kind ↦ (without_end name ".json", kind) ▷ (
+        (Some id, file.Plain) ↦ [id] when name ≠ receipts;
+        _                     ↦ []))
+    ⇒ #ids > most_messages ▷ (
+        True  ↦ refused ("Antigravity's queued messages in " ⧺ inbox ⧺ " are too many");
+        False ↦ urgent_among inbox ids)
+
+urgent_among : Text × List Text → Task Bool ✗ Text needs BrainFiles
+  _, []       ⇒ ! False
+  inbox, ids  ⇒
+    seen ← receipts_in (inbox ⧺ "/" ⧺ receipts)
+    ⇒ any_urgent inbox (keep ids (id ↦ ¬ is_true seen id))
+
+receipts_in : Text → Task Json ✗ Text needs BrainFiles
+  path ⇒
+    content ← content_of path 0 largest_record ▷ (✗ NoFile _ ↦ bytes "{}"; ✗ why ✗ explained why)
+    ! decoded path (Mapped Truth) content
+
+any_urgent : Text × List Text → Task Bool ✗ Text needs BrainFiles
+  _, []             ⇒ ! False
+  inbox, id ∷ rest  ⇒
+    message ← record_at (inbox ⧺ "/" ⧺ id ⧺ ".json") message_shape
+    ⇒ text_at message "priority" = Some high ▷ (True ↦ answer True; False ↦ any_urgent inbox rest)
+
+ends_with_message : Text → Task Bool ✗ Text needs BrainFiles
+  path ⇒
+    size    ← size_of path
+    start   = size > transcript_tail ▷ (True ↦ size - transcript_tail; False ↦ 0)
+    content ← tail_of path start size
+    ! last_line content (start > 0) ▷ (
+        Some line ↦ is_wake (decoded path step_shape line);
+        None      ↦ start > 0 ▷ (
+            True  ✗ "the last line of Antigravity's transcript " ⧺ path ⧺ " is too long";
+            False ↦ False))
+
+tail_of : Text × ℤ × ℤ → Task (Array Byte) ✗ Text needs BrainFiles
+  _, _, 0         ⇒ ! []
+  path, start, _  ⇒ ⇒ content_of path start transcript_tail ▷ (✗ why ✗ explained why)
+
+last_line : Array Byte × Bool → Maybe (Array Byte)
+  tail, is_cut ↦
+      line_end tail (#tail) ▷ (end ↦
+      line_start tail end ▷ (start ↦ end = 0 ∨ start = 0 ∧ is_cut ▷ (
+          True  ↦ None;
+          False ↦ Some (part tail start (end - start)))))
+
+line_end : Array Byte × ℤ → ℤ
+  shrinks _, end ↦ end
+  tail, end  ↦ line_end tail (end - 1)
+      when 0 < end ∧ end ≤ #tail ∧ is_ascii_space (item_at tail (end - 1))
+  _, end     ↦ end
+
+is_ascii_space : Byte → Bool
+  byte ↦ byte = 32 ∨ byte = 9 ∨ byte = 10 ∨ byte = 12 ∨ byte = 13
+
+line_start : Array Byte × ℤ → ℤ
+  shrinks _, start ↦ start
+  tail, start  ↦ line_start tail (start - 1)
+      when 0 < start ∧ start ≤ #tail ∧ item_at tail (start - 1) ≠ 10
+  _, start     ↦ start
+
+is_wake : Json → Bool
+  step ↦ text_at step "type" = Some "SYSTEM_MESSAGE"
+      ∧ (text_at step "content" ▷ (
+          Some words ↦
+              holds words ("priority=" ⧺ high) ∨ ¬ holds words "priority=MESSAGE_PRIORITY_LOW";
+          None       ↦ True))
+
+agents_before : Text × Text → Task (List Text) ✗ Text needs BrainFiles
+  home, session ⇒
+    paths ← json_files (records_of home session ⧺ "/subagents") None
+    known ← agents_at paths []
+    ! map known (agent ↦ agent.conversation)
+
+agents_since : Text × Text × ℤ → Task (List crew.Record) ✗ Text needs BrainFiles
+  home, session, began ⇒
+    records = records_of home session
+    paths   ← json_files (records ⧺ "/subagents") None
+    known   ← agents_at paths []
+    letters ← known ▷ (
+        [] ↦ answer [];
+        _  ↦ letters_in (records ⧺ "/messages") (began - survey_slack))
+    ⇒ surveyed_each home session (began - survey_slack) letters (sorted_by known is_before) []
+
+is_before : Known × Known → Bool
+  a, b ↦ (a.place, a.conversation) ≤ (b.place, b.conversation)
+
+agents_at : List Text × List Known → Task (List Known) ✗ Text needs BrainFiles
+  [], found            ⇒ ! reverse found
+  path ∷ paths, found  ⇒
+    record ← record_at path agent_shape
+    ⇒ agents_at paths (known_from record ∷ found)
+
+known_from : Json → Known
+  record ↦ Known {
+      conversation = words_at record "conversationId",
+      role = words_at agent "role",
+      type_name = words_at agent "typeName",
+      is_killed = text_at record "state" = Some killed,
+      place = count_at record "spawnStepIndex" ▷ (Some n ↦ n; None ↦ 0)}
+      where agent = at record "subagentDescriptor"
+
+words_at : Json × Text → Text
+  value, name ↦ text_at value name ▷ (Some words ↦ words; None ↦ "")
+
+surveyed_each : Text × Text × ℤ × List Letter × List Known × List crew.Record
+    → Task (List crew.Record) ✗ Text needs BrainFiles
+  _, _, _, _, [], found                               ⇒ ! reverse found
+  home, session, since, letters, agent ∷ rest, found  ⇒
+    records = records_of home agent.conversation
+    orders  ← letters_in (records ⧺ "/messages") since
+    size    ← size_of (records ⧺ "/logs/transcript.jsonl")
+    ⇒ surveyed_each home session since letters rest
+        (crew.Record {
+                conversation = agent.conversation,
+                role = agent.role,
+                type_name = agent.type_name,
+                doing = doing_of agent.is_killed (newest_from letters agent.conversation)
+                    (newest_from orders session),
+                activity = size} ∷ found)
+
+newest_from : List Letter × Text → Maybe Letter
+  letters, sender ↦ fold (keep letters (letter ↦ letter.sender = sender)) None newer
+
+newer : Maybe Letter × Letter → Maybe Letter
+  Some known, letter  ↦ Some known   when known.sent > letter.sent
+  _, letter           ↦ Some letter
+
+doing_of : Bool × Maybe Letter × Maybe Letter → crew.Doing
+  True, _, _                  ↦ crew.WasKilled
+  _, Some report, Some order  ↦ crew.StillWorking   when report.sent < order.sent
+  _, Some report, _           ↦ crew.ReportedBack report.words
+  _, None, _                  ↦ crew.StillWorking
+
+letters_in : Text × ℤ → Task (List Letter) ✗ Text needs BrainFiles
+  inbox, since ⇒
+    paths ← json_files inbox (Some since)
+    ⇒ letters_at paths []
+
+letters_at : List Text × List Letter → Task (List Letter) ✗ Text needs BrainFiles
+  [], found            ⇒ ! reverse found
+  path ∷ paths, found  ⇒
+    record ← record_at path letter_shape
+    ⇒ letters_at paths (letter_from path record ∷ found)
+
+letter_from : Text × Json → Letter ✗ Text
+  path, record ↦ moment_of (words_at record "timestamp") ▷ (
+      Some sent ↦
+          Letter {sender = words_at record "sender", sent, words = words_at record "content"};
+      None      ✗ "Antigravity's message " ⧺ path ⧺ " has the timestamp "
+          ⧺ json.written (at record "timestamp"))
+
+moment_of : Text → Maybe ℤ
+  stamp ↦ read_stamp stamp ▷ (
+      read ↦ instant_of read ▷ (Some (Instant n) ↦ Some n; None ↦ None);
+      ✗ _  ↦ None)
+
+json_files : Text × Maybe ℤ → Task (List Text) ✗ Text needs BrainFiles
+  inbox, since ⇒
+    entries ← entries_of inbox
+    named   = keep entries (name, _ ↦ name ≠ receipts ∧ name ≠ ".json" ∧ ends_with name ".json")
+    ⇒ fresh_files (map named (name, _ ↦ inbox ⧺ "/" ⧺ name)) since inbox []
+
+fresh_files : List Text × Maybe ℤ × Text × List Text → Task (List Text) ✗ Text needs BrainFiles
+  _, _, inbox, found
+      when #found > most_surveyed ⇒ ✗ "Antigravity's records in " ⧺ inbox ⧺ " are too many"
+  [], _, _, found                    ⇒ ! reverse found
+  path ∷ paths, since, inbox, found  ⇒
+    facts ← path @ link_facts ▷ (✗ why ✗ explained why)
+    ⇒ fresh_files paths since inbox (is_fresh facts since ▷ (True ↦ path ∷ found; False ↦ found))
+
+is_fresh : FileFacts × Maybe ℤ → Bool
+  facts, since ↦ facts.kind = file.Plain ∧ (since ▷ (Some n ↦ facts.modified ≥ n; None ↦ True))
+
+entries_of : Text → Task (List (Text × Kind)) ✗ Text needs BrainFiles
+  path ⇒ ⇒ path @ folder_entries ▷ (✗ NoFile _ ↦ []; ✗ why ✗ explained why)
+
+size_of : Text → Task ℤ ✗ Text needs BrainFiles
+  path ⇒ ⇒ path @ file_facts ▷ (facts ↦ facts.size; ✗ NoFile _ ↦ 0; ✗ why ✗ explained why)
+
+record_at : Text × Shape → Task Json ✗ Text needs BrainFiles
+  path, shape ⇒
+    content ← content_of path 0 largest_record ▷ (✗ why ✗ explained why)
+    ! decoded path shape content
+
+content_of : Text × ℤ × ℤ → Task (Array Byte) ✗ FileError needs BrainFiles
+  path, start, count ⇒
+    opened  ← (path, file.Reading) @ open_at
+    content ← (opened, start, count) @ read_at
+    ← opened @ close_file
+    ! content
+
+decoded : Text × Shape × Array Byte → Json ✗ Text
+  path, shape, content ↦ (text_of_bytes content ▷ (
+          Some words ↦ words;
+          None       ✗ unread path "bad UTF-8"))
+      ▷ (words ↦ json.read words ▷ (✗ _ ✗ unread path "bad JSON"); ✗ why ✗ why)
+      ▷ (value ↦ fitted value shape ▷ (✗ why ✗ unread path why); ✗ why ✗ why)
+
+unread : Text × Text → Text
+  path, why ↦ "Antigravity's record " ⧺ path ⧺ " can't be read: " ⧺ why
+
+refused : ∀ A. Text → Task A ✗ Text
+  why ⇒ ✗ why
+
+last_said : Text × Bool → Maybe Text
+  tail, is_cut ↦ last_line (bytes tail) is_cut ▷ (Some line ↦ text_of_bytes line; None ↦ None)
+
+test last_said from "crates/forge-engines/src/antigravity/brain.rs"
+  ("", False)              ↦ None
+  (" \r\n\n", False)       ↦ None
+  ("one", False)           ↦ Some "one"
+  ("one", True)            ↦ None
+  ("one\ntwo \n\n", True)  ↦ Some "two"
+  ("one\n two", False)     ↦ Some " two"
+
+law last_said
+  ∀ before : List Text, line : Text. last_said
+          (join (before ⧺ ["{" ⧺ no_break line ⧺ "}"]) "\n" ⧺ "\n") False
+      = Some ("{" ⧺ no_break line ⧺ "}")
+
+no_break : Text → Text
+  words ↦ replace words "\n" " "
+
+wakes : Text × Maybe Text → Bool
+  kind, words ↦
+      is_wake (Obj [("type", Str kind), ("content", words ▷ (Some said ↦ Str said; None ↦ Null))])
+
+test wakes from "crates/forge-engines/tests/antigravity/unit.rs"
+  ("SYSTEM_MESSAGE", Some "priority=MESSAGE_PRIORITY_HIGH content=Task finished")  ↦ True
+  ("SYSTEM_MESSAGE", Some "priority=MESSAGE_PRIORITY_LOW content=[Notice]")        ↦ False
+  ("SYSTEM_MESSAGE", Some "no mark")  ↦ True
+  ("SYSTEM_MESSAGE", None)  ↦ True
+  ("PLANNER_RESPONSE", Some "priority=MESSAGE_PRIORITY_HIGH")                      ↦ False
+
+standing : Bool × List (Text × Text × Text) × List (Text × Text) → crew.Doing
+  is_killed, reports, orders ↦ doing_of is_killed (newest_from (map reports letter) "agent")
+      (newest_from (map orders (sender, sent ↦ letter sender sent "")) "session")
+
+letter : Text × Text × Text → Letter
+  sender, sent, words ↦ Letter {sender, sent = moment_of sent ▷ (Some n ↦ n; None ↦ 0), words}
+
+test standing from "crates/forge-engines/tests/antigravity/unit.rs"
+  (False, [], [("session", "2026-11-23T08:00:00Z")])        ↦ crew.StillWorking
+  (False, [("agent", "2026-11-23T08:01:00Z", "done")], [("session", "2026-11-23T08:00:00Z")])  ↦
+      crew.ReportedBack "done"
+  (False, [("agent", "2026-11-23T08:01:00Z", "done")], [("session", "2026-11-23T08:02:00Z")])  ↦
+      crew.StillWorking
+  (False, [("agent", "2026-11-23T08:01:00Z", "done")], [("other", "2026-11-23T08:02:00Z")])  ↦
+      crew.ReportedBack "done"
+  (False, [("other", "2026-11-23T08:01:00Z", "done")], [])  ↦ crew.StillWorking
+  (
+      False,
+      [
+          ("agent", "2026-11-23T08:03:00.000000002Z", "last"),
+          ("agent", "2026-11-23T10:03:00.000000001+02:00", "first")],
+      [])  ↦ crew.ReportedBack "last"
+  (True, [("agent", "2026-11-23T08:01:00Z", "done")], [])   ↦ crew.WasKilled
+
+test is_plain from "crates/forge-engines/src/antigravity/brain.rs"
+  "9b843313-9bdf-4693-b379-66db2d082483"  ↦ True
+  ""      ↦ False
+  "../a"  ↦ False
+  "a_b"   ↦ False
+  "é"     ↦ False

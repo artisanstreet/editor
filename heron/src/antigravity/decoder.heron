@@ -1,6 +1,6 @@
 gives Decoder, Permitted ⊎, Formed ⊎, Answered ⊎, Rpc ⊎, serving, hear, configured, permission,
-    form, answer, ended, prompted, abandoned, due, known_agents, surveyed, lapse, probed, cancel,
-    finish, is_quiet
+    form, answer, ended, prompted, abandoned, due, known_agents, survey_failed, surveyed, lapse,
+    probed, cancel, finish, is_waiting_on_user, is_quiet, dismissed
 
 use std/data/list (
     any, count, every, find_first, first, flat_map, is_empty, last, numbered, rest_of, sum, zip)
@@ -145,6 +145,9 @@ probed : Decoder × Bool × ℤ → Decoder × List Event
 
 known_agents : Decoder × List Text → Decoder
   decoder, conversations ↦ decoder {crew = crew.with_known decoder.crew conversations}
+
+survey_failed : Decoder × ℤ → Decoder
+  decoder, now ↦ decoder {crew = crew.surveys_again decoder.crew now}
 
 surveyed : Decoder × List crew.Record × ℤ → Decoder × List Event
   decoder, records, now ↦
