@@ -1,4 +1,4 @@
-gives Recovery ⊎, recovery_begun, seen
+gives Recovery ⊎, brings_images, recovery_begun, seen
 
 use api/thread (StoredItem, Thread)
 use daemon/profile (Role)

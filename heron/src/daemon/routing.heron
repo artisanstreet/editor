@@ -1,0 +1,366 @@
+gives Availability ⊎, Selection ⊎, Catalog ⊎, availability_words, catalog_for, primary, routed,
+    selected, suggestions
+
+use std/data/list (any, find_first, first, sorted_by)
+use std/text/text (ends_with, holds, lower, starts_with)
+use api/discovery (DiscoveryState)
+use api/engine (EngineId, display_name, engine_name)
+use api/install as install
+use api/model (Model, new_model)
+use api/plan as plans
+use api/seat (Pooling, Seat)
+use api/sign_in as sign_in
+use api/status (AccountStatus, EngineStatus)
+use api/thread (Config, new_config)
+use api/usage (UsageCadence, UsageLimits, UsageWindow)
+use daemon/board (Allowance, Board, Cooldown, provider_of, rests)
+use daemon/profile (Assignment, Profile, Selected, same_model)
+
+Availability = Missing ⊎ SignedOut EngineId ⊎ NoImages ⊎ Reserved ⊎ Exhausted ⊎ CoolingDown ⊎ Paused
+
+Selection = Selection {
+    config : Config,
+    seat : Seat,
+    is_metered : Bool,
+    fallback : Maybe Availability,
+    limit : Maybe UsageWindow}
+
+Catalog = Catalog {
+    engines : List EngineStatus,
+    resting : List Allowance,
+    cooling : List Cooldown,
+    now : ℤ,
+    reserve : ℤ,
+    needs_images : Bool}
+
+Chair = Chair {seat : Seat, sign_in : sign_in.SignInState, usage : Maybe UsageLimits}
+
+Verdict = Usable Selection ⊎ Blocked Availability
+
+Search = Search {problem : Availability, candidate : Maybe Selection}
+
+families = ["opus", "sonnet", "haiku", "spark", "gemini", "flash"]
+
+availability_words : Availability → Text
+  Missing           ↦ "Choose an installed model in Settings → Models."
+  SignedOut engine  ↦ "Sign in under Settings → " ⧺ display_name engine ⧺ "."
+  NoImages          ↦ "This message needs a model with image support."
+  Reserved          ↦ "The remaining allowance is reserved for conversation."
+  Exhausted         ↦ "This model has reached its usage limit."
+  CoolingDown       ↦ "This model is cooling down after a provider failure."
+  Paused            ↦ "Background work is paused."
+
+catalog_for : List EngineStatus × Board × Profile × ℤ × Bool × Bool → Catalog
+  engines, board, profile, now, is_background, needs_images ↦ Catalog {
+      engines,
+      resting = board.resting,
+      cooling = board.cooling,
+      now,
+      reserve = is_background ▷ (True ↦ profile.reserve; False ↦ 0),
+      needs_images}
+
+choice_of : EngineId × Model → Selected
+  engine, model ↦ Selected engine model.id None
+
+choice_in : Config → Maybe Selected
+  config ↦ config.model ▷ (
+      Some model ↦ Some (Selected config.engine model (config.effort ▷ (
+          Some effort ↦ Some effort;
+          None        ↦ config.variant)));
+      None       ↦ None)
+
+config_for : Selected × Model → Config
+  Selected OpenCode id reasoning, model  ↦ (new_config OpenCode) {
+      model = Some id,
+      variant = known_or reasoning (map model.variants (one ↦ one.id)) model.default_variant}
+  Selected engine id reasoning, model    ↦ (new_config engine) {
+      model = Some id,
+      effort = known_or reasoning model.efforts model.default_effort}
+
+known_or : Maybe Text × List Text × Maybe Text → Maybe Text
+  Some wanted, known, other  ↦ any known (one ↦ one = wanted) ▷ (True ↦ Some wanted; False ↦ other)
+  None, _, other             ↦ other
+
+shares_allowance : Selected × Selected → Bool
+  a, b ↦ a.engine = b.engine
+      ∧ ((provider_of a.engine a.model, provider_of b.engine b.model) ▷ (
+          (Some one, Some other) ↦ one = other;
+          _                      ↦ True))
+
+offered : Catalog → List (EngineStatus × Model)
+  catalog ↦ flat (map catalog.engines (status ↦ map status.models (model ↦ (status, model))))
+
+flat : ∀ A. List (List A) → List A
+  []          ↦ []
+  one ∷ rest  ↦ one ⧺ flat rest
+
+default_first : EngineStatus → EngineStatus
+  status ↦ status {
+      models = keep status.models (model ↦ Some model.id = status.default_model)
+          ⧺ keep status.models (model ↦ Some model.id ≠ status.default_model)}
+
+primary : Catalog × Assignment × Maybe Config → Maybe Selected
+  catalog, assignment, default ↦ (assignment.preferred, default) ▷ (
+      (Some choice, _)    ↦ Some choice;
+      (None, Some config) ↦ choice_in config ▷ (
+          Some choice ↦ Some choice;
+          None        ↦ easiest catalog (Some config.engine));
+      (None, None)        ↦ easiest catalog None)
+
+easiest : Catalog × Maybe EngineId → Maybe Selected
+  catalog, preferred ↦ first (sorted_by options ((a, _), (b, _) ↦ a ≤ b)) ▷ (
+      Some (_, choice) ↦ Some choice;
+      None             ↦ None)
+      where options = map (offered (catalog {engines = map catalog.engines default_first}))
+                (status, model ↦
+                    (burden catalog preferred status model, choice_of status.engine model))
+
+burden : Catalog × Maybe EngineId × EngineStatus × Model → ℤ
+  catalog, preferred, status, model ↦ trouble + strangeness
+      where trouble     = selected_model catalog (choice_of status.engine model) status model ▷ (
+                Usable selection ↦ weight selection.is_metered 2;
+                Blocked _        ↦ 4),
+            strangeness = preferred ▷ (Some engine ↦ weight (engine ≠ status.engine) 1; None ↦ 0)
+
+weight : Bool × ℤ → ℤ
+  True, n   ↦ n
+  False, _  ↦ 0
+
+routed : Catalog × Assignment × Maybe Config → Selection ✗ Availability
+  catalog, assignment, default ↦ first_usable catalog choices None
+      where choices = (primary catalog assignment default ▷ (Some choice ↦ [choice]; None ↦ []))
+                ⧺ assignment.fallbacks
+
+first_usable : Catalog × List Selected × Maybe Availability → Selection ✗ Availability
+  _, [], Some problem           ✗ problem
+  _, [], None                   ✗ Missing
+  catalog, one ∷ rest, problem  ↦ verdict_on catalog one ▷ (
+      Usable selection ↦ selection {fallback = problem};
+      Blocked why      ↦ first_usable catalog rest (Some (weightier problem why)))
+
+weightier : Maybe Availability × Availability → Availability
+  None, why                          ↦ why
+  Some Missing, why                  ↦ why
+  Some (SignedOut one), Missing      ↦ SignedOut one
+  Some (SignedOut one), SignedOut _  ↦ SignedOut one
+  Some (SignedOut _), why            ↦ why
+  Some known, _                      ↦ known
+
+selected : Catalog × Selected → Selection ✗ Availability
+  catalog, choice ↦ verdict_on catalog choice ▷ (Usable selection ↦ selection; Blocked why ✗ why)
+
+verdict_on : Catalog × Selected → Verdict
+  catalog, choice ↦ find_first catalog.engines (status ↦ status.engine = choice.engine) ▷ (
+      None        ↦ Blocked Missing;
+      Some status ↦ needs_sign_in status ▷ (
+          True  ↦ Blocked (SignedOut choice.engine);
+          False ↦ find_first status.models (model ↦ model.id = choice.model) ▷ (
+              Some model ↦ selected_model catalog choice status model;
+              None       ↦ Blocked Missing)))
+
+needs_sign_in : EngineStatus → Bool
+  status ↦ status.models = []
+      ∧ status.engine ≠ OpenCode
+      ∧ is_installed status
+      ∧ status.sign_in = sign_in.SignedOut
+      ∧ ¬ any status.accounts (account ↦ account.pooling = Included ∧ is_signed_in account.sign_in)
+
+is_installed : EngineStatus → Bool
+  status ↦ status.install ▷ (install.Installed _ _ ↦ True; _ ↦ False)
+
+is_signed_in : sign_in.SignInState → Bool
+  sign_in.SignedIn _ _  ↦ True
+  _                     ↦ False
+
+selected_model : Catalog × Selected × EngineStatus × Model → Verdict
+  _, _, status, _                 ↦ Blocked Missing   when ¬ is_installed status
+  catalog, choice, _, _           ↦ Blocked CoolingDown
+      when any catalog.cooling (held ↦ same_model held.choice choice ∧ held.until > catalog.now)
+  catalog, _, _, model            ↦ Blocked NoImages
+      when catalog.needs_images ∧ ¬ model.supports_images
+  catalog, choice, status, model  ↦
+      best_chair catalog choice model (chairs status) (Search (SignedOut status.engine) None)
+
+chairs : EngineStatus → List Chair
+  status ↦ (status.primary_pooling ▷ (
+          Included ↦ [Chair Primary status.sign_in status.usage];
+          Excluded ↦ []))
+      ⧺ map (keep status.accounts (account ↦ account.pooling = Included)) (account ↦
+          Chair (Pooled account.id) account.sign_in account.usage)
+
+best_chair : Catalog × Selected × Model × List Chair × Search → Verdict
+  _, _, _, [], Search _ (Some selection)        ↦ Usable selection
+  _, _, _, [], Search problem None              ↦ Blocked problem
+  catalog, choice, model, chair ∷ rest, search  ↦ best_chair catalog choice model rest search
+      when ¬ may_sit chair choice.engine
+  catalog, choice, model, chair ∷ rest, search  ↦
+      best_chair catalog choice model rest (search {problem = CoolingDown})
+      when any catalog.resting (held ↦ rests held choice chair.seat ∧ held.until > catalog.now)
+  catalog, choice, model, chair ∷ rest, search  ↦ shortage catalog limit ▷ (
+      Some problem ↦ best_chair catalog choice model rest (search {problem});
+      None         ↦ is_metered ▷ (
+          False ↦ Usable found;
+          True  ↦ best_chair catalog choice model rest
+              (search {
+                  candidate = search.candidate ▷ (Some known ↦ Some known; None ↦ Some found)})))
+      where limit      = tightest catalog chair.usage model,
+            is_metered = costs_money chair.sign_in choice,
+            found      = Selection {
+                config = config_for choice model,
+                seat = chair.seat,
+                is_metered,
+                fallback = None,
+                limit}
+
+may_sit : Chair × EngineId → Bool
+  chair, engine ↦ chair.sign_in ▷ (
+      sign_in.SignedIn _ _ ↦ True;
+      sign_in.Unknown      ↦ engine = OpenCode;
+      sign_in.SignedOut    ↦ engine = OpenCode;
+      _                    ↦ False)
+
+tightest : Catalog × Maybe UsageLimits × Model → Maybe UsageWindow
+  _, None, _                    ↦ None
+  catalog, Some reading, model  ↦ fold windows None tighter
+      where windows = keep reading.windows (window ↦
+                (window.resets_at ▷ (Some at ↦ at > catalog.now; None ↦ True))
+                    ∧ (window.scope ▷ (Some scope ↦ covers scope model; None ↦ True)))
+
+tighter : Maybe UsageWindow × UsageWindow → Maybe UsageWindow
+  Some known, window  ↦ Some known   when window.used_percent < known.used_percent
+  _, window           ↦ Some window
+
+shortage : Catalog × Maybe UsageWindow → Maybe Availability
+  _, None               ↦ None
+  catalog, Some window  ↦ window.used_percent ≥ 100.0 ▷ (
+      True  ↦ Some Exhausted;
+      False ↦ window.used_percent ≥ float (100 - catalog.reserve) ▷ (
+          True  ↦ Some Reserved;
+          False ↦ None))
+
+costs_money : sign_in.SignInState × Selected → Bool
+  _, Selected OpenCode model _                                  ↦ False
+      when starts_with model "ollama/"
+          ∨ starts_with model "lmstudio/"
+          ∨ (starts_with model "opencode/" ∧ ends_with model "-free")
+  sign_in.SignedIn _ (Some (plans.Known plans.ApiKey)), _       ↦ True
+  sign_in.SignedIn _ (Some (plans.Known plans.OpenCodeZen)), _  ↦ True
+  _, choice  ↦ choice.engine = OpenCode ∧ ¬ starts_with choice.model "opencode-go/"
+
+covers : Text × Model → Bool
+  scope, model ↦ lower scope ▷ (
+      "opencode go"           ↦ starts_with model.id "opencode-go/";
+      "claude and gpt models" ↦ holds label "claude" ∨ holds label "gpt";
+      words                   ↦ find_first families (family ↦ holds words family) ▷ (
+          Some family ↦ holds label family;
+          None        ↦ True))
+      where label = lower (model.id ⧺ " " ⧺ model.name)
+
+suggestions : Catalog × Assignment → List Selected
+  catalog, assignment ↦ map
+      (sorted_by (flat (map (offered catalog) option)) ((a, _), (b, _) ↦ a ≤ b))
+      (_, choice ↦ choice)
+      where taken  =
+                (assignment.preferred ▷ (Some choice ↦ [choice]; None ↦ [])) ⧺ assignment.fallbacks,
+            option = (status, model ↦ suggested catalog taken status model)
+
+suggested : Catalog × List Selected × EngineStatus × Model → List (ℤ × Selected)
+  catalog, taken, status, model ↦ any taken (one ↦ same_model one choice) ▷ (
+      True  ↦ [];
+      False ↦ selected_model catalog choice status model ▷ (
+          Blocked _        ↦ [];
+          Usable selection ↦ [(
+              weight selection.is_metered 2
+                  + weight (any taken (one ↦ shares_allowance one choice)) 1,
+              choice)]))
+      where choice = choice_of status.engine model
+
+window_of : F64 → UsageLimits
+  used ↦ UsageLimits [UsageWindow "Week" Week None used (Some 100) None] None 1
+
+paying = sign_in.key_state
+
+subscribed = sign_in.SignedIn None None
+
+working : EngineId × F64 → EngineStatus
+  engine, used ↦ EngineStatus {
+      discovery = Fresh 1,
+      engine,
+      install = install.Installed "1" None,
+      sign_in = subscribed,
+      models = [new_model "first" "First", (new_model "second" "Second") {supports_images = True}],
+      default_model = None,
+      commands = [],
+      usage = Some (window_of used),
+      integrity = None,
+      versions = [],
+      accounts = [],
+      primary_pooling = Included}
+
+open_to : List EngineStatus → Catalog
+  engines ↦ Catalog {
+      engines,
+      resting = [],
+      cooling = [],
+      now = 1,
+      reserve = 15,
+      needs_images = False}
+
+wanting : List (EngineId × Text) → Assignment
+  []                      ↦ Assignment None [] ""
+  (engine, model) ∷ rest  ↦ Assignment (Some (Selected engine model None))
+      (map rest (engine, model ↦ Selected engine model None)) ""
+
+outcome : Catalog × Assignment → Text
+  catalog, assignment ↦ selection_words (routed catalog assignment None)
+      ▷ (✗ why ↦ "blocked: " ⧺ availability_words why)
+
+selection_words : Selection → Text
+  selection ↦ join
+      [
+          engine_name selection.config.engine,
+          selection.config.model ▷ (Some model ↦ model; None ↦ "-"),
+          selection.seat ▷ (Primary ↦ "primary"; Pooled account ↦ account),
+          selection.is_metered ▷ (True ↦ "metered"; False ↦ "included"),
+          selection.fallback ▷ (Some why ↦ availability_words why; None ↦ "first choice")]
+      " "
+
+signed_out : EngineStatus → EngineStatus
+  status ↦ status {sign_in = sign_in.SignedOut, models = []}
+
+with_account : EngineStatus × sign_in.SignInState → EngineStatus
+  status, state ↦ status {accounts = [AccountStatus "paid" state None Included]}
+
+resting_claude : ℤ → Catalog
+  now ↦ (open_to [working Claude 0.0, working Codex 0.0]) {
+      resting = [Allowance Claude Primary None 60],
+      now,
+      needs_images = True}
+
+test outcome from "crates/artisan-api/tests/daemon.rs"
+  (open_to [working Codex 86.0], wanting [(Codex, "first")])                      ↦
+      "blocked: The remaining allowance is reserved for conversation."
+  (open_to [with_account (working Codex 86.0) paying], wanting [(Codex, "first")])  ↦
+      "codex first paid metered first choice"
+  (open_to [with_account (working Codex 86.0) subscribed], wanting [(Codex, "first")])  ↦
+      "codex first paid included first choice"
+  (
+      open_to [signed_out (working Antigravity 0.0), working Claude 0.0],
+      wanting [(Antigravity, "first")])  ↦ "blocked: Sign in under Settings → Antigravity."
+  (
+      open_to [signed_out (working Antigravity 0.0), (working Claude 0.0) {sign_in = paying}],
+      wanting [(Antigravity, "first"), (Claude, "second")])                       ↦
+      "claude second primary metered Sign in under Settings → Antigravity."
+  (open_to [working Codex 100.0], wanting [])  ↦ "blocked: This model has reached its usage limit."
+  (open_to [(working Codex 100.0) {usage = None, sign_in = paying}], wanting [])  ↦
+      "codex first primary metered first choice"
+  (resting_claude 30, wanting [])  ↦ "codex second primary included first choice"
+  (resting_claude 30, wanting [(Claude, "second")])                               ↦
+      "blocked: This model is cooling down after a provider failure."
+  (resting_claude 30, wanting [(Claude, "second"), (Codex, "second")])            ↦
+      "codex second primary included This model is cooling down after a provider failure."
+  (resting_claude 60, wanting [(Claude, "second"), (Codex, "second")])            ↦
+      "claude second primary included first choice"
+
+test suggestions from "crates/artisan-api/tests/daemon.rs"
+  (resting_claude 30, wanting []) ↦ [Selected Codex "second" None]
