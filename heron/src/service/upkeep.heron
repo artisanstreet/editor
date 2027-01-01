@@ -7,8 +7,8 @@ use api/failure (Failure, internal)
 use api/thread (Thread)
 use files/tree (Clearing)
 use opencode/errands (swept_servers)
+use runs/calls (credential_revoked)
 use runs/desk as desks
-use runs/gateway (Query)
 use runs/generation/peers (is_accepting)
 use runs/hub (Hub)
 use runs/images (images_swept)
@@ -111,7 +111,7 @@ each_forgotten : Hub × List Thread → Task Bool needs Tidying
 each_dropped : Hub × List Thread → Task 𝟙 needs Tidying
   _, []                 ⇒ ! ()
   hub, thread ∷ others  ⇒
-    _ ← Revoking thread.id @ hub.gateway
+    ← credential_revoked hub thread.id
     _ ← desks.asked hub.desk (desks.DroppingSide thread.id)
     ← folders_dropped hub.cache hub.data thread
     ⇒ each_dropped hub others
