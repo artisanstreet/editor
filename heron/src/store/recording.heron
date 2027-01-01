@@ -1,0 +1,253 @@
+gives NewItem ⊎, new_item, fresh_item, item_upserted, item_applied, item_begun, daemon_posted,
+    agent_updated, agent_reopened, is_daemon_id
+
+use std/data/list (drop_while, flat_map)
+use std/database/sqlite (Plan, checked_query)
+use std/text/text (characters, from_characters, starts_with)
+use std/text/unicode (lower)
+use sqlite (DbError, SQLite)
+use api/failure (Failure, conflicting)
+use api/thread (StoredItem)
+use content (Content)
+use item (Kind, Phase, Status, Subagent, is_settled)
+use names (agent_name)
+use store/items (Prior, item_found, item_recorded, item_saved, placed, unplaced, with_native_id)
+use store/parts (next_status)
+use store/rows (MaybeValueRow, PlacedItemRow, RenewedItemRow)
+use store/runs (activity_marked)
+use store/tx (Halt, Tx, allowed, asked, first_of, given_back, granted, halted, time_of)
+use text/spacing (trimmed)
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/items/by_id_for_update.sql" as item_for_update
+use sqlite "store/sql/items/held_agent_labels.sql" as held_labels
+
+NewItem = NewItem {
+    id : Text,
+    thread_id : Text,
+    run_id : Maybe Text,
+    parent_id : Maybe Text,
+    native_id : Maybe Text,
+    status : Status,
+    kind : Kind}
+
+new_item : Text × Text × Status × Kind → NewItem
+  id, thread_id, status, kind ↦ NewItem {
+      id,
+      thread_id,
+      run_id = None,
+      parent_id = None,
+      native_id = None,
+      status,
+      kind}
+
+fresh_item : NewItem × ℤ → StoredItem
+  new, at ↦ StoredItem {
+      id = new.id,
+      thread_id = new.thread_id,
+      position = 0,
+      seq = 0,
+      run_id = new.run_id,
+      parent_id = new.parent_id,
+      status = new.status,
+      created_at = at,
+      updated_at = at,
+      kind = new.kind}
+
+is_daemon_id : Text → Bool
+  thread ↦ starts_with thread "daemon-"
+
+item_upserted : Tx × NewItem → Task (Tx × StoredItem) ✗ DbError ⊎ Halt needs SQLite
+  tx, new ⇒
+    (tx, found)     ← first_of tx (item_for_update new.id new.native_id)
+    chosen          = found ▷ (
+        Some row ↦ known_item tx row new.native_id;
+        None     ↦ given_back tx (None, new.native_id))
+    (tx, known)     ← chosen
+    (prior, native) = known
+    ⇒ item_applied tx new prior native
+
+known_item : Tx × RenewedItemRow × Maybe Text → Task (Tx × (Maybe Prior × Maybe Text))
+    ✗ DbError ⊎ Halt needs SQLite
+  tx, row, native ⇒
+    (tx, prior) ← granted tx (_ ↦
+        placed
+            (PlacedItemRow row.body row.id row.thread_id row.position row.status row.run_id
+                row.parent_id row.work row.kind_type row.outline row.edit_added row.edit_removed
+                row.no row.rowid))
+    ! (tx, (Some prior, row.value ▷ (True ↦ native; False ↦ None)))
+
+agent_updated : Tx × NewItem × Maybe StoredItem → Task (Tx × StoredItem) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, update, checked ⇒
+    chosen = checked ▷ (
+        Some prior ↦ prior.id = update.id ∧ update.native_id = None ▷ (
+            True  ↦ item_applied tx update (Some (unplaced prior)) None;
+            False ↦ item_upserted tx update);
+        None       ↦ item_upserted tx update)
+    ⇒ chosen
+
+item_applied : Tx × NewItem × Maybe Prior × Maybe Text → Task (Tx × StoredItem) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, new, prior, native ⇒
+    old        = prior ▷ (Some known ↦ Some known.item; None ↦ None)
+    picked     = is_daemon_id new.thread_id ▷ (
+        True  ↦ acknowledged tx new (old = None);
+        False ↦ given_back tx new)
+    (tx, new)  ← picked
+    (tx, kind) ← labelled tx new old
+    chosen     = prior ▷ (
+        Some known ↦ item_renewed tx (new {kind}) known native;
+        None       ↦ item_begun tx (new {kind}) native)
+    ⇒ chosen
+
+item_begun : Tx × NewItem × Maybe Text → Task (Tx × StoredItem) ✗ DbError ⊎ Halt needs SQLite
+  tx, new, native ⇒
+    (tx, at) = time_of tx
+    ⇒ item_recorded tx (fresh_item new at) None native
+
+item_renewed : Tx × NewItem × Prior × Maybe Text → Task (Tx × StoredItem) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, new, prior, native ⇒
+    old         = prior.item
+    tx          ← allowed tx (_ ↦ same_thread old new.thread_id)
+    (tx, saved) ← item_recorded tx
+        (old {
+            run_id = first_known old.run_id new.run_id,
+            parent_id = first_known new.parent_id old.parent_id,
+            status = next_status old new.status,
+            kind = with_agent_details new.kind old.kind})
+        (Some prior) None
+    tx          ← with_native_id tx new.id native
+    ! (tx, saved)
+
+same_thread : StoredItem × Text → 𝟙 ✗ Failure
+  item, thread ↦ item.thread_id = thread ▷ (
+      True  ↦ ();
+      False ✗ conflicting
+          ("item " ⧺ item.id ⧺ " belongs to thread " ⧺ item.thread_id ⧺ ", not " ⧺ thread))
+
+first_known : ∀ A. Maybe A × Maybe A → Maybe A
+  Some value, _  ↦ Some value
+  None, other    ↦ other
+
+with_agent_details : Kind × Kind → Kind
+  Agent agent, Agent old  ↦ Agent (agent {
+      prompt = first_known agent.prompt old.prompt,
+      agent_id = first_known agent.agent_id old.agent_id,
+      context_used = first_known agent.context_used old.context_used,
+      model = first_known agent.model old.model})
+  kind, _                 ↦ kind
+
+usable_label : Maybe Text → Maybe Text
+  Some label  ↦ trimmed label = "" ▷ (True ↦ None; False ↦ Some label)
+  None        ↦ None
+
+label_in : Maybe StoredItem → Maybe Text
+  Some (StoredItem {kind = Agent agent})  ↦ usable_label agent.label
+  _  ↦ None
+
+labelled : Tx × NewItem × Maybe StoredItem → Task (Tx × Kind) ✗ DbError ⊎ Halt needs SQLite
+  tx, new, old ⇒
+    chosen = new.kind ▷ (Agent agent ↦ with_label tx new agent old; kind ↦ given_back tx kind)
+    ⇒ chosen
+
+with_label : Tx × NewItem × Subagent × Maybe StoredItem → Task (Tx × Kind) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, new, agent, old ⇒
+    kept   = first_known (usable_label agent.label) (label_in old)
+    wakes  = ¬ is_settled new.status ∧ (old ▷ (Some item ↦ is_settled item.status; None ↦ True))
+    chosen = kept ≠ None ∧ ¬ wakes ▷ (
+        True  ↦ given_back tx (Agent (agent {label = kept}));
+        False ↦ named_agent tx new agent kept)
+    ⇒ chosen
+
+named_agent : Tx × NewItem × Subagent × Maybe Text → Task (Tx × Kind) ✗ DbError ⊎ Halt needs SQLite
+  tx, new, agent, kept ⇒
+    (tx, rows) ← asked tx (held_labels new.thread_id new.id)
+    held       = flat_map rows (row ↦ row.value ▷ (Some label ↦ [label]; None ↦ []))
+    ! (tx, Agent (agent {label = Some (agent_name held kept new.id)}))
+
+acknowledgement : Text → Text
+  run ↦ "ack-" ⧺ run
+
+acknowledged : Tx × NewItem × Bool → Task (Tx × NewItem) ✗ DbError ⊎ Halt needs SQLite
+  tx, new, is_initial ⇒
+    chosen = (new.run_id, new.kind) ▷ (
+        Some run, Agent (Subagent {thread = Some _}) ↦ greeted tx new run is_initial;
+        Some run, Message (Inline body) Final        ↦ quietened tx new run body;
+        _, _ ↦ given_back tx new)
+    ⇒ chosen
+
+greeted : Tx × NewItem × Text × Bool → Task (Tx × NewItem) ✗ DbError ⊎ Halt needs SQLite
+  tx, new, _, False   ⇒ ! (tx, new)
+  tx, new, run, True  ⇒
+    (tx, _) ← daemon_posted tx new.thread_id (acknowledgement run) (Some run) "On it."
+    ! (tx, new)
+
+quietened : Tx × NewItem × Text × Text → Task (Tx × NewItem) ✗ DbError ⊎ Halt needs SQLite
+  tx, new, run, body ⇒
+    id     = acknowledgement run
+    chosen = new.status = Done ∧ is_greeting body ∧ new.id ≠ id ▷ (
+        True  ↦ repeated_greeting tx new run id body;
+        False ↦ given_back tx new)
+    ⇒ chosen
+
+is_greeting : Text → Bool
+  body ↦ lower (without_ending (trimmed body)) = "on it"
+
+without_ending : Text → Text
+  body ↦ from_characters
+      (reverse (drop_while (reverse (characters body)) (c ↦ c = '.' ∨ c = '!' ∨ c = '…')))
+
+repeated_greeting : Tx × NewItem × Text × Text × Text → Task (Tx × NewItem) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, new, run, id, body ⇒
+    (tx, prior) ← item_found tx id
+    is_repeated = prior ▷ (
+        Some item ↦ item.thread_id = new.thread_id ∧ item.run_id = Some run;
+        None      ↦ False)
+    ! (tx, is_repeated ▷ (True ↦ new {kind = Message (Inline body) Commentary}; False ↦ new))
+
+daemon_posted : Tx × Text × Text × Maybe Text × Text → Task (Tx × StoredItem) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, thread, id, run_id, body ⇒
+    (tx, prior) ← item_found tx id
+    chosen      = prior ▷ (
+        Some item ↦ prior_post tx item thread;
+        None      ↦ fresh_post tx thread id run_id body)
+    ⇒ chosen
+
+prior_post : Tx × StoredItem × Text → Task (Tx × StoredItem) ✗ DbError ⊎ Halt needs SQLite
+  tx, item, thread ⇒
+    tx ← allowed tx (_ ↦ same_thread item thread)
+    ! (tx, item)
+
+fresh_post : Tx × Text × Text × Maybe Text × Text → Task (Tx × StoredItem) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, thread, id, run_id, body ⇒
+    (tx, item) ←
+        item_begun tx ((new_item id thread Done (Message (Inline body) Final)) {run_id}) None
+    tx         ← activity_marked tx item.thread_id item.seq
+    ! (tx, item)
+
+agent_reopened : Tx × Text × Text → Task (Tx × Maybe StoredItem) ✗ DbError ⊎ Halt needs SQLite
+  tx, id, run ⇒
+    (tx, found) ← item_found tx id
+    chosen      = found ▷ (
+        Some old ↦ is_ended_agent old ▷ (
+            True  ↦ reopened tx old run;
+            False ↦ given_back tx (Some old));
+        None     ↦ given_back tx None)
+    ⇒ chosen
+
+is_ended_agent : StoredItem → Bool
+  item ↦ is_settled item.status ∧ (item.kind ▷ (Agent _ ↦ True; _ ↦ False))
+
+reopened : Tx × StoredItem × Text → Task (Tx × Maybe StoredItem) ✗ DbError ⊎ Halt needs SQLite
+  tx, old, run ⇒
+    (tx, saved) ← item_saved tx (old {run_id = first_known old.run_id (Some run), status = Running})
+        (Some old)
+    ! (tx, Some saved)
