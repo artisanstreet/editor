@@ -1,0 +1,36 @@
+gives NewProject ⊎, Settle ⊎, PeerMessage ⊎, PeerWatch ⊎, PeerItemRequest ⊎, ModelGroup ⊎,
+    Pairing ⊎, DraftWrite ⊎, request_styles, asked_as
+
+use std/format/json (Json)
+use api/agent (AgentState)
+use api/failure (Failure, bad_request)
+use api/message (message_styles)
+use item (Sender)
+use wire
+
+NewProject = NewProject {id : Text, path : Text, name : Maybe Text}
+
+Settle = Settle {observed_seq : ℤ}
+
+PeerMessage = PeerMessage {id : Text, text : Text, sender : Sender}
+
+PeerWatch = PeerWatch {after : Maybe AgentState, wait_seconds : ℤ}
+
+PeerItemRequest = PeerItemRequest {item : Text, offset : ℤ, limit : Maybe ℤ, include_output : Bool}
+
+ModelGroup = ModelGroup {name : Text, open : Bool}
+
+Pairing = Pairing {code : Text, device_name : Text}
+
+DraftWrite = DraftWrite {expected_revision : ℤ, body : Json}
+
+request_styles : Text → Style
+  "PeerMessage"      ↦ plain_style {is_strict = True}
+  "PeerWatch"        ↦ plain_style {is_strict = True}
+  "PeerItemRequest"  ↦
+      plain_style {is_strict = True, filled = [("offset", Whole 0), ("include_output", Flag False)]}
+  name               ↦ message_styles name
+
+asked_as : ∀ A. Json × Shape A → A ✗ Failure
+  value, wanted ↦ decoded value wanted request_styles
+      ▷ (✗ Unfit path why ✗ bad_request (why ⧺ (path ▷ ([] ↦ ""; _ ↦ " at " ⧺ join path "."))))

@@ -3,7 +3,8 @@ gives Setting ⊎, SettingOwner ⊎, SettingScope ⊎, SettingKind ⊎, Switched
 
 use std/data/list (any, find_first)
 use std/format/json (Json)
-use api/failure (Failure, bad_request)
+use api/failure (Failure, setting_refused)
+use api/refusal/setting as refusals
 use daemon/profile (profile_from)
 use json (written)
 use models/rules (model_rules)
@@ -180,32 +181,35 @@ checked_setting : Setting × Json → 𝟙 ✗ Failure
       _       ✗ bad_limit key)
   Setting {key, kind = Switch}, value          ↦ value ▷ (
       Flag _ ↦ ();
-      _      ✗ bad_request (key ⧺ " takes true or false"))
+      _      ✗ unfit key (key ⧺ " takes true or false"))
   Setting {key, kind = SystemSwitch}, value    ↦ value ▷ (
       Flag _ ↦ ();
       Null   ↦ ();
-      _      ✗ bad_request (key ⧺ " takes true, false or null to follow the system"))
+      _      ✗ unfit key (key ⧺ " takes true, false or null to follow the system"))
   Setting {key, kind = ModelRules}, value      ↦ model_rules value ▷ (
       _     ↦ ();
-      ✗ why ✗ bad_request (key ⧺ " takes a model customization set: " ⧺ why.words))
+      ✗ why ✗ unfit key (key ⧺ " takes a model customization set: " ⧺ why.words))
   Setting {key, kind = Desktops}, value        ↦ preferences_in value ▷ (
       _             ↦ ();
-      ✗ Unfit _ why ✗ bad_request (key ⧺ " takes remote desktop preferences: " ⧺ why))
+      ✗ Unfit _ why ✗ unfit key (key ⧺ " takes remote desktop preferences: " ⧺ why))
   Setting {key, kind = Assistant}, value       ↦ profile_from (Some value) ▷ (
       _     ↦ ();
-      ✗ why ✗ bad_request (key ⧺ " takes an assistant profile: " ⧺ why.words))
+      ✗ why ✗ unfit key (key ⧺ " takes an assistant profile: " ⧺ why.words))
   Setting {key, kind = Chosen values}, value   ↦ any values (known ↦ choice_json known = value) ▷ (
       True  ↦ ();
-      False ✗ bad_request (key ⧺ " takes one of " ⧺ join (map values choice_text) ", "))
+      False ✗ unfit key (key ⧺ " takes one of " ⧺ join (map values choice_text) ", "))
   Setting {key, kind = Options values}, value  ↦ any values (known ↦ Str known = value) ▷ (
       True  ↦ ();
-      False ✗ bad_request (key ⧺ " takes one of " ⧺ join values ", "))
+      False ✗ unfit key (key ⧺ " takes one of " ⧺ join values ", "))
   Setting {key, kind = Words hint}, value      ↦ value ▷ (
       Str _ ↦ ();
-      _     ✗ bad_request (key ⧺ " takes " ⧺ hint))
+      _     ✗ unfit key (key ⧺ " takes " ⧺ hint))
 
 bad_limit : Text → Failure
-  key ↦ bad_request (key ⧺ " takes a positive whole number up to 4294967295 or null for unlimited")
+  key ↦ unfit key (key ⧺ " takes a positive whole number up to 4294967295 or null for unlimited")
+
+unfit : Text × Text → Failure
+  key, detail ↦ setting_refused (refusals.InvalidValue key detail)
 
 choice_json : Maybe ℤ → Json
   Some n  ↦ Whole n
