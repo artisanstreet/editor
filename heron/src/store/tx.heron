@@ -1,0 +1,188 @@
+gives Tx ⊎, Notes ⊎, Halt ⊎, Notice ⊎, Commit ⊎, StoreProblem ⊎, Attempt ⊎, transacted, observed,
+    asked, first_of, done, attempted, allowed, granted, halted, stopped, as_it_is, given_back,
+    next_seq, current_seq, time_of, emitted, noticed, last_change, settings_total,
+    with_settings_total, problem_failure
+
+use std/data/list (sorted_by)
+use std/database/sqlite (Plan, checked_query)
+use sqlite (Db, DbError, QueryError, SharedDb, SQLite, batch, execute, explain, with_shared)
+use api/change (Envelope)
+use api/failure (Failure, internal)
+use store/rows (StateMaxSeqRow)
+use "store/tables.sql" as tables
+use "store/sql/writer/attempt.sql" as attempt_sql
+use "store/sql/writer/keep_attempt.sql" as keep_sql
+use "store/sql/writer/undo_attempt.sql" as undo_sql
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/state/max_seq.sql" as newest_seq
+
+Notice = Question {thread : Text, item : Text} ⊎ Stopped {thread : Text, run : Text}
+
+Notes = Notes {seq : ℤ, at : ℤ, changes : List Envelope, notices : List Notice, settings : Maybe ℤ}
+
+Tx = Tx Db Notes
+
+Halt = Halt Tx Failure
+
+Commit = Commit {before : ℤ, seq : ℤ, changes : List Envelope, notices : List Notice}
+
+StoreProblem = Lost DbError ⊎ Declined Failure
+
+Ended B = Kept B Commit ⊎ Undone Failure
+
+Attempt B = Succeeded B ⊎ Gave Failure
+
+transacted : ∀ A B. SharedDb × ℤ × A × (Tx × A → Task (Tx × B) ✗ DbError ⊎ Halt) → Task (B × Commit)
+    ✗ StoreProblem needs SQLite
+  store, at, input, job ⇒
+    ended ← with_shared store (at, input, job) written ▷ (✗ e ✗ Lost e)
+    ⇒ concluded ended
+
+observed : ∀ A B. SharedDb × A × (Tx × A → Task (Tx × B) ✗ DbError ⊎ Halt) → Task B ✗ StoreProblem
+    needs SQLite
+  store, input, job ⇒
+    ended      ← with_shared store (input, job) viewed ▷ (✗ e ✗ Lost e)
+    (found, _) ← concluded ended
+    ! found
+
+concluded : ∀ B. Ended B → Task (B × Commit) ✗ StoreProblem
+  Kept found commit  ⇒ ! (found, commit)
+  Undone failure     ⇒ ✗ Declined failure
+
+written : ∀ A B. Db × (ℤ × A × (Tx × A → Task (Tx × B) ✗ DbError ⊎ Halt)) → Task (Db × Ended B)
+    ✗ DbError ⊎ QueryError needs SQLite
+  db, (at, input, job) ⇒
+    db          ← batch db "begin immediate"
+    (db, found) ← execute db newest_seq
+    seq         = highest found
+    ⇒ job (Tx db (Notes seq at [] [] None)) input ▷ (
+        tx, kept          ⇒ sealed tx kept seq;
+        ✗ Halt tx failure ⇒ dropped tx failure;
+        ✗ e               ✗ e)
+
+viewed : ∀ A B. Db × (A × (Tx × A → Task (Tx × B) ✗ DbError ⊎ Halt)) → Task (Db × Ended B)
+    ✗ DbError ⊎ QueryError needs SQLite
+  db, (input, job) ⇒
+    db ← batch db "begin"
+    ⇒ job (Tx db (Notes 0 0 [] [] None)) input ▷ (
+        tx, kept          ⇒ sealed tx kept 0;
+        ✗ Halt tx failure ⇒ dropped tx failure;
+        ✗ e               ✗ e)
+
+sealed : ∀ B. Tx × B × ℤ → Task (Db × Ended B) ✗ DbError ⊎ QueryError needs SQLite
+  Tx db notes, kept, before ⇒
+    db ← batch db "commit"
+    ! (db, Kept kept (commit_of notes before))
+
+commit_of : Notes × ℤ → Commit
+  notes, before ↦ Commit {
+      before,
+      seq = notes.seq,
+      changes = sorted_by (reverse notes.changes) (a, b ↦ change_seq a ≤ change_seq b),
+      notices = reverse notes.notices}
+
+dropped : ∀ B. Tx × Failure → Task (Db × Ended B) ✗ DbError ⊎ QueryError needs SQLite
+  Tx db _, failure ⇒
+    db ← batch db "rollback"
+    ! (db, Undone failure)
+
+change_seq : Envelope → ℤ
+  envelope ↦ envelope.seq ▷ (Some seq ↦ seq; None ↦ 0)
+
+highest : List StateMaxSeqRow → ℤ
+  row ∷ _  ↦ row.seq
+  []       ↦ 0
+
+asked : ∀ A. Tx × Plan A → Task (Tx × List A) ✗ DbError ⊎ Halt needs SQLite
+  Tx db notes, plan ⇒
+    (db, rows) ← execute db plan ▷ (✗ QueryError live e ✗ Halt (Tx live notes) (sql_failure e))
+    ! (Tx db notes, rows)
+
+first_of : ∀ A. Tx × Plan A → Task (Tx × Maybe A) ✗ DbError ⊎ Halt needs SQLite
+  tx, plan ⇒
+    (tx, rows) ← asked tx plan
+    ! (tx, rows ▷ (row ∷ _ ↦ Some row; [] ↦ None))
+
+done : Tx × Plan 𝟙 → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, plan ⇒
+    (tx, _) ← asked tx plan
+    ! tx
+
+ran : Tx × Text → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  Tx db notes, sql ⇒
+    db ← batch db sql ▷ (✗ QueryError live e ✗ Halt (Tx live notes) (sql_failure e))
+    ! Tx db notes
+
+attempted : ∀ A B. Tx × A × (Tx × A → Task (Tx × B) ✗ DbError ⊎ Halt) → Task (Tx × Attempt B)
+    ✗ DbError ⊎ Halt needs SQLite
+  tx, input, job ⇒
+    Tx db notes ← ran tx attempt_sql
+    ⇒ job (Tx db notes) input ▷ (
+        tx, found                ⇒ kept_attempt tx found;
+        ✗ Halt (Tx db _) failure ⇒ undone_attempt (Tx db notes) failure;
+        ✗ e                      ✗ e)
+
+kept_attempt : ∀ B. Tx × B → Task (Tx × Attempt B) ✗ DbError ⊎ Halt needs SQLite
+  tx, found ⇒
+    tx ← ran tx keep_sql
+    ! (tx, Succeeded found)
+
+undone_attempt : ∀ B. Tx × Failure → Task (Tx × Attempt B) ✗ DbError ⊎ Halt needs SQLite
+  tx, failure ⇒
+    tx ← ran tx undo_sql
+    ! (tx, Gave failure)
+
+halted : ∀ B. Tx × Failure → Task (Tx × B) ✗ DbError ⊎ Halt needs SQLite
+  tx, failure ⇒ ✗ Halt tx failure
+
+stopped : Tx × Failure → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, failure ⇒ ✗ Halt tx failure
+
+allowed : Tx × (𝟙 → 𝟙 ✗ Failure) → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, check ⇒
+    chosen = check () ▷ (_ ↦ as_it_is tx; ✗ why ↦ stopped tx why)
+    ⇒ chosen
+
+granted : ∀ A. Tx × (𝟙 → A ✗ Failure) → Task (Tx × A) ✗ DbError ⊎ Halt needs SQLite
+  tx, find ⇒
+    chosen = find () ▷ (value ↦ given_back tx value; ✗ why ↦ halted tx why)
+    ⇒ chosen
+
+as_it_is : Tx → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx ⇒ ! tx
+
+given_back : ∀ A. Tx × A → Task (Tx × A) ✗ DbError ⊎ Halt needs SQLite
+  tx, value ⇒ ! (tx, value)
+
+next_seq : Tx → Tx × ℤ
+  Tx db notes ↦ (Tx db (notes {seq}), seq)   where seq = notes.seq + 1
+
+current_seq : Tx → Tx × ℤ
+  Tx db notes ↦ (Tx db notes, notes.seq)
+
+time_of : Tx → Tx × ℤ
+  Tx db notes ↦ (Tx db notes, notes.at)
+
+emitted : Tx × Envelope → Tx
+  Tx db notes, envelope ↦ Tx db (notes {changes = envelope ∷ notes.changes})
+
+noticed : Tx × Notice → Tx
+  Tx db notes, notice ↦ Tx db (notes {notices = notice ∷ notes.notices})
+
+last_change : Tx → Tx × Maybe Envelope
+  Tx db notes ↦ (Tx db notes, notes.changes ▷ (newest ∷ _ ↦ Some newest; [] ↦ None))
+
+settings_total : Tx → Tx × Maybe ℤ
+  Tx db notes ↦ (Tx db notes, notes.settings)
+
+with_settings_total : Tx × Maybe ℤ → Tx
+  Tx db notes, total ↦ Tx db (notes {settings = total})
+
+sql_failure : DbError → Failure
+  e ↦ internal ("SQLite failed: " ⧺ explain e)
+
+problem_failure : StoreProblem → Failure
+  Lost e            ↦ sql_failure e
+  Declined failure  ↦ failure
