@@ -11,7 +11,6 @@ use claude/seat
 use claude/settings
 use claude/transcript (title_record)
 use engine/guest (next_input)
-use engine/input
 use engine/link
 use engine/side
 use engine/tree

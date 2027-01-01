@@ -141,7 +141,7 @@ item_recorded : Tx × StoredItem × Maybe Prior × Maybe Text → Task (Tx × St
     tx           ← recall_indexed tx fresh rowid Inserted
     tx           = asked_now tx fresh True
     ⇒ announced tx fresh (place.added = None)
-  tx, item, Some prior, native ⇒
+  tx, item, Some prior, _ ⇒
     old        = prior.item
     (tx, item) ← normalized tx item (Some old)
     same       = item {

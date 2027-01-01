@@ -2,6 +2,7 @@ gives Category ⊎, GoalEvent ⊎, category, chain_member, category_json, catego
     category_styles, drawn_line, drawn_input, drawn_other_input
 
 use std/data/list (drop_while, every, find_first, try_map)
+use std/number/integer (smaller)
 use std/system/path (extension)
 use std/format/json (Json)
 use std/text/text (characters, from_characters, lines, lower, split_once, without_start)
@@ -136,9 +137,7 @@ is_image : Text → Bool
 target_category : Target → Category
   target ↦ memory_call target ▷ (
       Some Check            ↦ MemoryCheck;
-      Some (Recalled names) ↦ MemoryRead (#names > most_memories ▷ (
-          True  ↦ most_memories;
-          False ↦ #names));
+      Some (Recalled names) ↦ MemoryRead (smaller (#names) most_memories);
       Some Make             ↦ MemoryMake;
       Some Forget           ↦ MemoryForget;
       None                  ↦ OtherTool)

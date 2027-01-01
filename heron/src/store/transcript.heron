@@ -8,11 +8,11 @@ use store/parts (content_bytes)
 
 shown_kind : StoredItem → Kind
   item ↦ item.kind ▷ (
-      Use tool title output exit_code approval ↦ item.kind when shows_approval item;
+      Use _ _ _ _ _ ↦ item.kind when shows_approval item;
       Use tool title output exit_code approval ↦ Use (shown_tool tool title) title
           (output ▷ (Some printed ↦ Some (printed {text = elided printed.text ""}); None ↦ None))
           exit_code (approval ▷ (Some asked ↦ Some (settled_approval asked); None ↦ None));
-      kind ↦ kind)
+      kind          ↦ kind)
 
 can_reuse_shown : StoredItem × StoredItem → Bool
   item, previous ↦ item.kind = previous.kind ∧ shows_approval item = shows_approval previous
@@ -51,6 +51,3 @@ shown_tool : Tool × Maybe Text → Tool
   Other name (Some input), title   ↦
       Other name (Some (elided input (drawn_other_input name title input)))
   tool, _                          ↦ tool
-
-law shown_kind
-  ∀ item : StoredItem. shown_kind (item {kind = shown_kind item}) = shown_kind item

@@ -3,7 +3,6 @@ gives name_session, clear_goal
 use std/format/json (Json)
 use codex/attachment
 use codex/calls
-use codex/hosting
 use codex/settings
 
 patience = 30000

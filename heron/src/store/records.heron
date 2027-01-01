@@ -13,7 +13,6 @@ use api/thread (
 use json (written)
 use store/rows (BodyRow)
 use store/tx (Halt, Tx, done, emitted, first_of, given_back, granted, halted, next_seq, time_of)
-use wire
 use "store/tables.sql" as tables
 
 reader sqlite = checked_query tables

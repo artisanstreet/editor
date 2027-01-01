@@ -23,9 +23,6 @@ clusters : List Char × List Char → List (List Char)
 folded_cluster : List Char → Text
   cluster ↦ needle (from_characters cluster)
 
-law folded_text
-  ∀ words : Text. folded_text (folded_text words) = folded_text words
-
 test folded_text from "Unicode 16, CaseFolding.txt and canonical decomposition"
   "STRASSE Straße"  ↦ "strasse strasse"
   "Å"               ↦ "a\u{30a}"

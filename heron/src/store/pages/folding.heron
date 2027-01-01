@@ -2,6 +2,7 @@ gives RowsOf ⊎, AgentPage ⊎, rows_page, agent_page
 
 use std/data/map (Map)
 use std/database/sqlite (Plan, checked_query)
+use std/number/integer (larger, smaller)
 use sqlite (DbError, SQLite)
 use api/page (
     ItemsPage, ItemsQuery, PageRow, RowsPage, RowsView, WorkChain, lone_chain, with_member)
@@ -45,9 +46,7 @@ is_reached : Spot × Page → Bool
   spot, page ↦ spot.limit ▷ (Some limit ↦ page.count ≥ limit; None ↦ False)
 
 batch_size : Spot × Page → ℤ
-  spot, page ↦ spot.limit ▷ (
-      Some limit ↦ limit - page.count + 1 < chunk ▷ (True ↦ limit - page.count + 1; False ↦ chunk);
-      None       ↦ chunk)
+  spot, page ↦ spot.limit ▷ (Some limit ↦ smaller (limit - page.count + 1) chunk; None ↦ chunk)
 
 with_row : Page × PageRow → Page
   page, row ↦ page {rows = row ∷ page.rows, count = page.count + 1}
@@ -73,7 +72,7 @@ numbered_rows : Tx × Text × Maybe ℤ × RowsOf × ItemsQuery × RowsView × M
   tx, thread, Some number, of, query, view, runs  ⇒
     reach      = reach_of query
     spot       = Spot thread number reach view (query.limit ▷ (
-        Some n ↦ Some (n < 1 ▷ (True ↦ 1; False ↦ n));
+        Some n ↦ Some (larger n 1);
         None   ↦ None))
     (tx, page) ← of ▷ (
         WholeTranscript ↦ each_cut tx spot (blank_page runs) (Some reach);

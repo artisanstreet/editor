@@ -136,8 +136,8 @@ claude_build : Json × Text × Text × Text × Text → Resolved ✗ Text
                   size = needed (count_at entry "size") version platform "size"}}))
 
 named : Json × Text × Text → 𝟙 ✗ Text
-  manifest, url, version  ↦ ()   when text_at manifest "version" = Some version
-  _, url, version         ✗ "the manifest " ⧺ url ⧺ " names another version than " ⧺ version
+  manifest, _, version  ↦ ()   when text_at manifest "version" = Some version
+  _, url, version       ✗ "the manifest " ⧺ url ⧺ " names another version than " ⧺ version
 
 needed : ∀ A. Maybe A × Text × Text × Text → A ✗ Text
   Some value, _, _, _             ↦ value

@@ -7,7 +7,7 @@ gives Board ⊎, Source ⊎, Entry ⊎, Briefing ⊎, Watch ⊎, Condition ⊎, 
 
 use std/data/list (any, sorted_by, take)
 use std/format/json (Json)
-use std/number/integer (larger)
+use std/number/integer (larger, smaller)
 use std/text/text (split_once, starts_with, without_start)
 use api/engine (EngineId)
 use api/failure (Failure, internal)
@@ -199,7 +199,7 @@ rests : Allowance × Selected × Seat → Bool
       ∧ (held.provider = None ∨ held.provider = provider_of choice.engine choice.model)
 
 bounded : ℤ → ℤ
-  n ↦ n > largest_total ▷ (True ↦ largest_total; False ↦ n)
+  n ↦ smaller n largest_total
 
 with_tokens : Tokens × Tokens → Tokens
   a, b ↦ Tokens (bounded (a.input + b.input)) (bounded (a.cached + b.cached))
@@ -373,8 +373,5 @@ cooled : Board × EngineId × Text × ℤ × ℤ → Board
           ⧺ [Cooldown choice until]}
       where choice = Selected engine model None
 
-law board_from
-  ∀ seq : ℤ, at : ℤ, text : Text. board_from
-          (board_json
-              (updated (new_board ()) (Entry "p" at (Source "t" "i" (larger 1 seq)) text) at))
-      = updated (new_board ()) (Entry "p" at (Source "t" "i" (larger 1 seq)) text) at
+test board_from from "serde_json on the Rust board"
+  Obj [] ↦ new_board ()

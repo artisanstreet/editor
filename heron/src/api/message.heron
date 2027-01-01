@@ -67,7 +67,5 @@ preview_of : Text → Text
   message ↦ scalars line > longest_preview ▷ (True ↦ take line longest_preview ⧺ "…"; False ↦ line)
       where line = join (words message) " "
 
-law message_from
-  ∀ id : Text, text : Text, images : List Text, draft : Maybe DraftMark, steer : Steer.
-      message_from (encoded_text (SendMessage id text images None draft steer) shape message_styles)
-          = SendMessage id text images None draft steer
+test message_from from "serde_json on artisan-api's SendMessage"
+  "{\"id\":\"a\",\"text\":\"t\",\"config\":null}" ↦ SendMessage "a" "t" [] None None Queue

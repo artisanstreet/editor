@@ -1,6 +1,5 @@
 gives Lane, Event ⊎, Act ⊎, new_lane, heard, lane_state, lane_epoch
 
-use api/plan
 use api/sign_in
 use sign_in/prompt
 

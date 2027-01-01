@@ -57,9 +57,8 @@ question_answered : Tx × Text × List (Maybe Answer) → Task (Tx × StoredItem
         Asked False questions saved told ↦ old.status = AwaitingUser ▷ (
             True  ↦ answered_now tx old questions answers told;
             False ↦ answered_before tx old questions saved answers);
-        _                                ↦ halted tx
-            (conflicting
-                "This question needs its engine, which has stopped."))
+        _                                ↦
+            halted tx (conflicting "This question needs its engine, which has stopped."))
     ⇒ chosen
 
 answer_id : Text → Text

@@ -27,7 +27,6 @@ use store/runs (Park, activity_advanced, activity_marked, run_saved, run_settled
 use store/tx (
     Halt, Tx, allowed, as_it_is, asked, done, first_of, given_back, granted, halted, stopped,
     time_of)
-use wire
 use "store/tables.sql" as tables
 
 reader sqlite = checked_query tables
