@@ -1,5 +1,5 @@
 gives Before ⊎, Shown ⊎, number_of, thread_number, entry_saved, entry_shown, entries_removed,
-    projection_version
+    projection_version, project_row
 
 use std/data/array (folded)
 use std/database/sqlite (Plan, checked_query)
@@ -27,6 +27,7 @@ use sqlite "store/sql/entries/delete_number.sql" as delete_number
 use sqlite "store/sql/entries/delete_thread.sql" as delete_entries
 use sqlite "store/sql/entries/insert.sql" as insert_entry
 use sqlite "store/sql/entries/number.sql" as number_row
+use sqlite "store/sql/entries/project.sql" as project_entry
 use sqlite "store/sql/entries/touch.sql" as touch_entry
 use sqlite "store/sql/entries/update.sql" as update_entry
 use sqlite "store/sql/runs/engine.sql" as engine_of
@@ -88,6 +89,12 @@ insert_row : ℤ × StoredItem × Shown → Plan 𝟙
       (Some item.created_at) (Some item.updated_at) (Some (kind_name item.kind)) projection_version
       found.activity (Some found.bytes) (Some found.lines) found.leaves (Some found.whole)
       (Some found.entry)
+
+project_row : ℤ × Maybe Text × StoredItem × Shown → Plan 𝟙
+  key, run, item, found ↦ project_entry key (Some item.id) (message_target item.kind)
+      (Some item.seq) (Some (status_name item.status)) (Some item.created_at) (Some item.updated_at)
+      (Some (kind_name item.kind)) projection_version found.activity (Some found.bytes)
+      (Some found.lines) found.leaves (Some found.whole) (Some found.entry) run
 
 update_row : ℤ × StoredItem × Shown → Plan 𝟙
   key, item, found ↦ update_entry key (Some item.id) item.run_id item.parent_id item.position
