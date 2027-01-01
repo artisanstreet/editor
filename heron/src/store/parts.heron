@@ -1,7 +1,7 @@
-gives texts_in, with_texts, sources_in, typed_bytes, content_bytes, rows_in, folds_into_work,
-    holds_the_turn, next_status, kind_name, preview
+gives texts_in, with_texts, sources_in, content_in, typed_bytes, content_bytes, rows_in,
+    folds_into_work, holds_the_turn, next_status, kind_name, preview
 
-use std/data/list (flat_map)
+use std/data/list (flat_map, unique_by)
 use api/thread (StoredItem)
 use content (Content, Ref, Rows)
 use item (
@@ -125,6 +125,15 @@ sources_in : Kind → List (Ref × ℤ)
       ⧺ flat_map (rows_in questions) (question ↦ source_in question.options)
       ⧺ flat_map (some answers) answer_sources
   _                            ↦ []
+
+content_in : Kind → List Text
+  kind ↦ unique_by (stored_ids (texts_in kind) ⧺ map (sources_in kind) (source, _ ↦ source.id))
+      (id ↦ id)
+
+stored_ids : List Content → List Text
+  []                    ↦ []
+  Stored source ∷ rest  ↦ source.id ∷ stored_ids rest
+  _ ∷ rest              ↦ stored_ids rest
 
 answer_sources : Rows (Maybe Answer) → List (Ref × ℤ)
   answers ↦ source_in answers

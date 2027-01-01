@@ -1,0 +1,265 @@
+gives Keeping, Collecting, Collected ⊎, Blob ⊎, blob_put, image_put, image_file_put, blob_found,
+    input_images, blobs_collected
+
+use std/data/list (flat_map)
+use std/data/set as sets
+use std/data/set (Set)
+use std/database/sqlite (Plan, checked_query)
+use std/encoding/hex (to_hex)
+use std/hash/sha256 (digest)
+use std/system/file (
+    Access, FileFacts, Kind, LockMode, OpenFile, close_file, file_facts, folder_entries, open_at,
+    read_at, write_at)
+use std/system/path (folder_of)
+use sqlite (DbError, SQLite)
+use api/failure (Failure, bad_request, internal)
+use files/lock (Locking, locked, unlocked)
+use files/private (Staging, only_owner, stored)
+use store/blobs (blob_path, name_of_blob)
+use store/kept/files (folder_synced)
+use store/live/kept_images (KeptImages, images_kept)
+use store/live/pictures (Target, checked_webp, converted, webp_of)
+use store/live/store (Reading, Store, Writing, read_from, scanned, written)
+use store/pages/changes (highest_seq)
+use store/rows (MaybeValueRow)
+use store/tx (Halt, StoreProblem, Tx, asked, problem_failure)
+use trouble (reason, warned)
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/blobs/owned.sql" as owned_hashes
+use sqlite "store/sql/blobs/referenced.sql" as referenced_since
+
+ports Keeping = Staging, Locking, now
+
+ports Collecting = Keeping, Reading, Writing, folder_entries, read
+
+Blob = Blob {hash : Text, bytes : ℤ}
+
+Collected = Removed ℤ ⊎ Awaits (List Text)
+
+Candidate = Candidate {hash : Text, path : Text}
+
+most_images = 128
+
+most_image_bytes = 128 * 1024 * 1024
+
+youngest_ms = 60 * 60 * 1000
+
+blobs_in : Store → Text
+  store ↦ store.folder ⧺ "/blobs"
+
+held : Store → Task OpenFile ✗ Failure needs Locking
+  store ⇒ ⇒ locked (blobs_in store ⧺ ".lock") ExclusiveLock ▷ (✗ why ✗ internal why)
+
+blob_put : Store × Array Byte → Task Blob ✗ Failure needs Keeping
+  store, content ⇒
+    checked ← aside (_ ↦ checked_webp content)
+    ⇒ blob_kept store checked
+
+image_put : Store × Array Byte → Task Blob ✗ Failure needs Keeping
+  store, content ⇒
+    made ← aside (_ ↦ webp_of content)
+    ⇒ blob_put store made
+
+image_file_put : Store × Text × Target → Task Blob ✗ Failure needs Keeping, read_bytes
+  store, path, target ⇒
+    content ←
+        path @ read_bytes ▷ (✗ why ✗ internal ("store image from " ⧺ path ⧺ ": " ⧺ reason why))
+    made    ← aside (_ ↦ converted content target)
+    ⇒ blob_put store made
+
+blob_kept : Store × Array Byte → Task Blob ✗ Failure needs Keeping
+  store, content ⇒
+    hash ← aside (_ ↦ to_hex (digest content))
+    path = blob_path (blobs_in store) hash ▷ (
+        Some path ↦ path;
+        None      ✗ internal "a digest is not a blob name")
+    lock ← held store
+    done ← placed path content ▷ (_ ↦ None; ✗ why ↦ Some why)
+    ← unlocked lock
+    ⇒ done ▷ (None ↦ answer (Blob hash (#content)); Some why ↦ not_kept why)
+
+not_kept : ∀ A. Text → Task A ✗ Failure
+  why ⇒ ✗ internal why
+
+placed : Text × Array Byte → Task 𝟙 ✗ Text needs Keeping
+  path, content ⇒
+    is_there ← is_file path
+    ⇒ is_there ▷ (True ↦ refreshed path content; False ↦ first_placed path content)
+
+refreshed : Text × Array Byte → Task 𝟙 ✗ Text needs open_at, write_at, close_file
+  path, content ⇒ ⇒ rewritten path content ▷ (✗ why ✗ "refresh blob " ⧺ path ⧺ ": " ⧺ reason why)
+
+rewritten : Text × Array Byte → Task 𝟙 ✗ FileError needs open_at, write_at, close_file
+  path, content ⇒
+    file ← (path, Writing) @ open_at
+    ← (file, 0, part content 0 (#content ▷ (0 ↦ 0; _ ↦ 1))) @ write_at
+    ⇒ file @ close_file
+
+first_placed : Text × Array Byte → Task 𝟙 ✗ Text needs Keeping
+  path, content ⇒
+    shard = folder_of path
+    was   ← is_folder shard
+    ← stored path content only_owner
+    ← folder_synced path
+    ⇒ was ▷ (True ↦ answer (); False ↦ folder_synced shard)
+
+is_file : Text → Task Bool needs file_facts
+  path ⇒ ⇒ path @ file_facts ▷ (facts ↦ facts.kind = Plain; ✗ _ ↦ False)
+
+is_folder : Text → Task Bool needs file_facts
+  path ⇒ ⇒ path @ file_facts ▷ (facts ↦ facts.kind = Folder; ✗ _ ↦ False)
+
+blob_found : Store × Text → Task (Maybe Text) needs file_facts
+  store, hash ⇒ ⇒ blob_path (blobs_in store) hash ▷ (
+      Some path ↦ path_if_there path;
+      None      ↦ answer None)
+
+path_if_there : Text → Task (Maybe Text) needs file_facts
+  path ⇒
+    is_there ← is_file path
+    ! is_there ▷ (True ↦ Some path; False ↦ None)
+
+input_images : Store × List Text → Task (List Text) ✗ Failure needs file_facts
+  store, hashes   when #hashes ≤ most_images ⇒ ⇒ each_input store hashes 0 []
+  _, hashes  ⇒
+      ✗ bad_request ("the message has " ⧺ decimal (#hashes) ⧺ " image references; the limit is 128")
+
+each_input : Store × List Text × ℤ × List Text → Task (List Text) ✗ Failure needs file_facts
+  _, [], _, paths                 ⇒ ! reverse paths
+  store, hash ∷ rest, sum, paths  ⇒
+    path = blob_path (blobs_in store) hash ▷ (Some path ↦ path; None ✗ no_blob hash)
+    size ← path
+        @ file_facts
+        ▷ (
+            facts      ↦ size_of_blob hash facts;
+            ✗ NoFile _ ✗ no_blob hash;
+            ✗ why      ✗ internal ("read the metadata of image " ⧺ path ⧺ ": " ⧺ reason why))
+    ← size > 32 * 1024 * 1024 ▷ (
+        True  ↦ over ("image blob " ⧺ hash ⧺ " is " ⧺ decimal size ⧺ " bytes; the limit is 32 MiB");
+        False ↦ answer ())
+    ← sum + size > most_image_bytes ▷ (
+        True  ↦ over
+            ("the message's images total " ⧺ decimal (sum + size) ⧺ " bytes; the limit is 128 MiB");
+        False ↦ answer ())
+    ⇒ each_input store rest (sum + size) (path ∷ paths)
+
+over : Text → Task 𝟙 ✗ Failure
+  why ⇒ ✗ bad_request why
+
+no_blob : Text → Failure
+  hash ↦ bad_request ("image blob " ⧺ hash ⧺ " is missing or invalid")
+
+size_of_blob : Text × FileFacts → ℤ ✗ Failure
+  _, facts  ↦ facts.size   when facts.kind = Plain
+  hash, _   ✗ no_blob hash
+
+blobs_collected : Store → Task Collected ✗ Failure needs Collecting
+  store ⇒
+    kept ← images_kept store.database ▷ (✗ why ✗ internal why)
+    ⇒ kept ▷ (Listed hashes ↦ unused_collected store hashes; Unlisted files ↦ still_awaiting files)
+
+still_awaiting : List Text → Task Collected ✗ Failure
+  files ⇒ ! Awaits files
+
+unused_collected : Store × Set Text → Task Collected ✗ Failure needs Collecting
+  store, kept ⇒
+    owned        ← read_from store () every_owned ▷ (✗ why ✗ problem_failure why)
+    at           ← () @ now
+    found        ← unclaimed (blobs_in store) (sets.united kept owned) (at - youngest_ms)
+    (seen, used) ← scanned store () referenced ▷ (✗ why ✗ problem_failure why)
+    candidates   = keep found (one ↦ ¬ sets.has used one.hash)
+    ⇒ candidates ▷ ([] ↦ none_removed (); _ ↦ each_dropped store candidates seen at)
+
+none_removed : 𝟙 → Task Collected ✗ Failure
+  () ⇒ ! Removed 0
+
+every_owned : Tx × 𝟙 → Task (Tx × Set Text) ✗ DbError ⊎ Halt needs SQLite
+  tx, _ ⇒
+    (tx, rows) ← asked tx owned_hashes
+    ! (tx, hashes_in rows)
+
+hashes_in : List MaybeValueRow → Set Text
+  rows ↦ sets.set_from (flat_map rows (MaybeValueRow value ↦ value ▷ (
+      Some hash ↦ [hash];
+      None      ↦ [])))
+
+referenced : Tx × 𝟙 → Task (Tx × (ℤ × Set Text)) ✗ DbError ⊎ Halt needs SQLite
+  tx, _ ⇒
+    (tx, seq)  ← highest_seq tx
+    (tx, rows) ← asked tx (referenced_since 0)
+    ! (tx, (seq, hashes_in rows))
+
+unused_dropped : Tx × (List Candidate × ℤ × ℤ) → Task (Tx × ℤ) ✗ DbError ⊎ Halt
+    needs SQLite, file_facts, remove, warned
+  tx, (candidates, seen, at) ⇒
+    (tx, rows) ← asked tx (referenced_since seen)
+    count      ← each_removed candidates (hashes_in rows) (at - youngest_ms) 0
+    ! (tx, count)
+
+each_dropped : Store × List Candidate × ℤ × ℤ → Task Collected ✗ Failure needs Collecting
+  store, candidates, seen, at ⇒
+    lock  ← held store
+    count ← written store (candidates, seen, at) unused_dropped
+        ▷ (✗ why ⇒ let_go lock (problem_failure why))
+    ← unlocked lock
+    ! Removed count
+
+let_go : ∀ A. OpenFile × Failure → Task A ✗ Failure needs close_file
+  lock, why ⇒
+    ← unlocked lock
+    ✗ why
+
+each_removed : List Candidate × Set Text × ℤ × ℤ → Task ℤ needs file_facts, remove, warned
+  [], _, _, count                 ⇒ ! count
+  one ∷ rest, used, until, count  ⇒
+    is_old  ← one.path @ file_facts ▷ (facts ↦ facts.modified / 1000000 ≤ until; ✗ _ ↦ False)
+    is_gone ← is_old ∧ ¬ sets.has used one.hash ▷ (True ↦ dropped one.path; False ↦ answer False)
+    ⇒ each_removed rest used until (is_gone ▷ (True ↦ count + 1; False ↦ count))
+
+dropped : Text → Task Bool needs remove, warned
+  path ⇒
+    problem ← path @ remove ▷ (_ ↦ None; ✗ why ↦ Some (reason why))
+    ← problem ▷ (Some why ↦ not_dropped path why; None ↦ answer ())
+    ! problem = None
+
+not_dropped : Text × Text → Task 𝟙 needs warned
+  path, why ⇒ ⇒ "remove the unreferenced blob " ⧺ path ⧺ ": " ⧺ why @ warned
+
+unclaimed : Text × Set Text × ℤ → Task (List Candidate) ✗ Failure needs folder_entries, file_facts
+  folder, claimed, until ⇒
+    shards ← listed folder
+    ⇒ each_shard folder (flat_map shards (name, kind ↦ kind ▷ (Folder ↦ [name]; _ ↦ []))) claimed
+        until []
+
+listed : Text → Task (List (Text × Kind)) ✗ Failure needs folder_entries
+  folder ⇒ ⇒ folder @ folder_entries ▷ (✗ why ✗ internal ("list " ⧺ folder ⧺ ": " ⧺ reason why))
+
+each_shard : Text × List Text × Set Text × ℤ × List Candidate → Task (List Candidate) ✗ Failure
+    needs folder_entries, file_facts
+  _, [], _, _, found                          ⇒ ! found
+  folder, name ∷ rest, claimed, until, found  ⇒
+    shard = folder ⧺ "/" ⧺ name
+    files ← listed shard
+    found ← each_file shard files claimed until found
+    ⇒ each_shard folder rest claimed until found
+
+each_file : Text × List (Text × Kind) × Set Text × ℤ × List Candidate → Task (List Candidate)
+    ✗ Failure needs file_facts
+  _, [], _, _, found                              ⇒ ! found
+  shard, (name, _) ∷ rest, claimed, until, found  ⇒
+    hash   = name_of_blob name
+    path   = shard ⧺ "/" ⧺ name
+    is_old ← sets.has claimed hash ▷ (True ↦ answer False; False ↦ older_than path until)
+    ⇒ each_file shard rest claimed until (is_old ▷ (
+        True  ↦ Candidate hash path ∷ found;
+        False ↦ found))
+
+older_than : Text × ℤ → Task Bool ✗ Failure needs file_facts
+  path, until ⇒ ⇒ path
+      @ file_facts
+      ▷ (
+          facts ↦ facts.modified / 1000000 ≤ until;
+          ✗ why ✗ internal ("read the age of " ⧺ path ⧺ ": " ⧺ reason why))

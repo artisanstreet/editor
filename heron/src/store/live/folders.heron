@@ -1,0 +1,68 @@
+gives Preparing, prepared_folders, blobs_named
+
+use store/blobs (is_blob)
+use std/system/file (
+    Access, Kind, close_file, file_facts, folder_entries, make_folder, make_folders, open_at,
+    rename, set_mode)
+use std/text/text (starts_with)
+use files/private (folder_only_owner, made_private, only_owner)
+use trouble (reason)
+
+ports Preparing = make_folder, file_facts, set_mode, open_at, close_file, folder_entries, rename
+
+prepared_folders : Text → Task 𝟙 ✗ Text needs Preparing
+  folder ⇒
+    ← made_private folder ▷ (✗ why ✗ "creating the private folder " ⧺ folder ⧺ ": " ⧺ reason why)
+    ← restricted folder folder_only_owner
+    ← there_is (folder ⧺ "/forge.sqlite3")
+    names ← listed folder
+    ← each_restricted folder names
+    blobs = folder ⧺ "/blobs"
+    ← make_folders blobs ▷ (✗ why ✗ "create the blob folder " ⧺ blobs ⧺ ": " ⧺ reason why)
+    ⇒ blobs_named blobs
+
+restricted : Text × (0‥0xfff) → Task 𝟙 ✗ Text needs set_mode
+  path, mode ⇒
+      ⇒ (path, mode) @ set_mode ▷ (✗ why ✗ "restricting " ⧺ path ⧺ " to this user: " ⧺ reason why)
+
+there_is : Text → Task 𝟙 ✗ Text needs open_at, close_file
+  database ⇒
+    file ← (database, Creating)
+        @ open_at
+        ▷ (✗ why ✗ "creating the private database " ⧺ database ⧺ ": " ⧺ reason why)
+    ⇒ file @ close_file ▷ (✗ _ ↦ ())
+
+listed : Text → Task (List (Text × Kind)) ✗ Text needs folder_entries
+  folder ⇒ ⇒ folder @ folder_entries ▷ (✗ why ✗ "list " ⧺ folder ⧺ ": " ⧺ reason why)
+
+each_restricted : Text × List (Text × Kind) → Task 𝟙 ✗ Text needs set_mode
+  _, []                         ⇒ ! ()
+  folder, (name, Plain) ∷ rest  ⇒
+    ← starts_with name "forge.sqlite3" ▷ (
+        True  ↦ restricted (folder ⧺ "/" ⧺ name) only_owner;
+        False ↦ answer ())
+    ⇒ each_restricted folder rest
+  folder, _ ∷ rest ⇒ ⇒ each_restricted folder rest
+
+blobs_named : Text → Task 𝟙 ✗ Text needs folder_entries, rename
+  folder ⇒
+    shards ← listed folder
+    ⇒ each_shard_named folder shards
+
+each_shard_named : Text × List (Text × Kind) → Task 𝟙 ✗ Text needs folder_entries, rename
+  _, []                          ⇒ ! ()
+  folder, (name, Folder) ∷ rest  ⇒
+    files ← listed (folder ⧺ "/" ⧺ name)
+    ← each_named (folder ⧺ "/" ⧺ name) files
+    ⇒ each_shard_named folder rest
+  folder, _ ∷ rest ⇒ ⇒ each_shard_named folder rest
+
+each_named : Text × List (Text × Kind) → Task 𝟙 ✗ Text needs rename
+  _, []                    ⇒ ! ()
+  shard, (name, _) ∷ rest  ⇒
+    path = shard ⧺ "/" ⧺ name
+    ← is_blob name ▷ (True ↦ named path; False ↦ answer ())
+    ⇒ each_named shard rest
+
+named : Text → Task 𝟙 ✗ Text needs rename
+  path ⇒ ⇒ (path, path ⧺ ".webp") @ rename ▷ (✗ why ✗ "name blob " ⧺ path ⧺ ": " ⧺ reason why)

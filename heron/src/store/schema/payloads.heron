@@ -1,0 +1,166 @@
+gives canonical_thread, canonical_default, canonical_configs, canonical_question,
+    with_model_permissions, legacy_approval, legacy_output, moved_approval
+
+use std/data/list (any, find_first, numbered, try_map, zip)
+use std/format/json (Json)
+use api/failure (Failure, internal)
+use json (at, count_at, is_object, items_at, text_at, with_member)
+
+Options = Options {asked : Json, known : List Json}
+
+canonical_thread : Json → Json
+  thread ↦ changed thread "config" canonical_default
+
+canonical_configs : Json → Json
+  Obj configs  ↦ Obj (map configs (model, config ↦ (model, canonical_default config)))
+  other        ↦ other
+
+canonical_default : Json → Json
+  config ↦ text_at config "engine" ▷ (
+      Some "codex"    ↦ with_speed (without_option config "service_tier")
+          (at (at config "options") "service_tier");
+      Some "cursor"   ↦
+          with_speed (without_option config "fast") (at (at config "options") "fast" ▷ (
+              Flag True ↦ Str "fast";
+              _         ↦ Null));
+      Some "opencode" ↦ with_choice (without config "effort") "variant" (at config "effort");
+      _               ↦ config)
+
+with_speed : Json × Json → Json
+  config, speed ↦ with_choice config "speed" speed
+
+with_choice : Json × Text × Json → Json
+  config, _, Str ""       ↦ config
+  config, name, Str body  ↦ has_words config name ▷ (
+      True  ↦ config;
+      False ↦ with_member config name (Str body))
+  config, _, _            ↦ config
+
+has_words : Json × Text → Bool
+  value, name ↦ text_at value name ▷ (Some "" ↦ False; Some _ ↦ True; None ↦ False)
+
+without_option : Json × Text → Json
+  config, name ↦ changed config "options" (options ↦ without options name)
+
+without : Json × Text → Json
+  Obj fields, name  ↦ Obj (keep fields (known, _ ↦ known ≠ name))
+  other, _          ↦ other
+
+has : Json × Text → Bool
+  Obj fields, name  ↦ any fields (known, _ ↦ known = name)
+  _, _              ↦ False
+
+changed : Json × Text × (Json → Json) → Json
+  value, name, change ↦ has value name ▷ (
+      True  ↦ with_member value name (change (at value name));
+      False ↦ value)
+
+lacking : ∀ A. Text × Text → A ✗ Failure
+  item, what ✗ internal ("question item " ⧺ item ⧺ " has no " ⧺ what)
+
+canonical_question : Text × Json → Json ✗ Failure
+  item, body ↦ has body "kind" ▷ (
+      True  ↦ with_member body "kind" (canonical_asked item (at body "kind"));
+      False ↦ lacking item "kind")
+
+canonical_asked : Text × Json → Json ✗ Failure
+  item, kind ↦ items_at kind "questions" ▷ (
+      None           ↦ lacking item "questions";
+      Some questions ↦ with_answers item (with_member kind "questions" (Arr asked)) asked
+          where asked = try_map questions (question ↦ with_option_ids item question))
+
+with_option_ids : Text × Json → Json ✗ Failure
+  item, question ↦ items_at question "options" ▷ (
+      None         ↦ lacking item "option list";
+      Some options ↦ with_member question "options" (Arr (map (numbered options) with_option_id)))
+
+with_option_id : ℤ × Json → Json
+  place, option ↦ has option "id" ▷ (
+      True  ↦ option;
+      False ↦ with_member option "id" (Str ("option-" ⧺ decimal place)))
+
+with_answers : Text × Json × List Json → Json ✗ Failure
+  item, kind, questions ↦ items_at kind "answers" ▷ (
+      None         ↦ kind;
+      Some answers ↦ with_member kind "answers" (Arr (canonical_answers item questions answers)))
+
+canonical_answers : Text × List Json × List Json → List Json ✗ Failure
+  _, [], answers  ↦ answers
+  _, _, []        ↦ []
+  item, question ∷ more, answer ∷ answers  ↦
+      canonical_answer item question answer ∷ canonical_answers item more answers
+
+canonical_answer : Text × Json × Json → Json ✗ Failure
+  _, _, Arr []             ↦ Null
+  item, question, Arr old  ↦
+      ids_of (items_at question "options" ▷ (Some o ↦ o; None ↦ [])) labels [] ▷ (
+          Some ids ↦ Obj [("kind", Str "choices"), ("ids", Arr ids)];
+          None     ↦ Obj [("kind", Str "text"), ("text", Str (join labels ", "))])
+      where labels = try_map old (value ↦ label_in item value)
+  _, _, answer             ↦ answer
+
+label_in : Text × Json → Text ✗ Failure
+  _, Str label  ↦ label
+  item, _       ↦ lacking item "text answer"
+
+ids_of : List Json × List Text × List Json → Maybe (List Json)
+  _, [], found                  ↦ Some (reverse found)
+  options, label ∷ rest, found  ↦
+      find_first options (option ↦ text_at option "label" = Some label) ▷ (
+          Some option ↦ ids_of options rest (at option "id" ∷ found);
+          None        ↦ None)
+
+with_model_permissions : Json → Json
+  Obj configs  ↦ Obj (map configs (model, config ↦ (model, with_permissions config)))
+  other        ↦ other
+
+with_permissions : Json → Json
+  config ↦ is_object config ∧ ¬ has config "permissions" ▷ (
+      False ↦ config;
+      True  ↦ changed bare "options" (options ↦ without (without options "permission_mode") "mode")
+          where bare = without
+                    (without
+                        (with_member config "permissions" (Str (never_asks config ▷ (
+                            True  ↦ "full";
+                            False ↦ "auto"))))
+                        "access")
+                    "approvals")
+
+never_asks : Json → Bool
+  config ↦ text_at config "approvals" = Some "never"
+      ∨ text_at (at config "options") "permission_mode" = Some "bypassPermissions"
+
+legacy_approval : Json → Json
+  item ↦ text_at (at item "kind") "type" = Some "approval" ▷ (
+      True  ↦ with_member item "kind" (approval_tool (at (at item "kind") "approval"));
+      False ↦ item)
+
+approval_tool : Json → Json
+  approval ↦ Obj [
+      ("type", Str "tool"),
+      ("tool", Obj [("kind", Str "other"), ("name", Str "approval"), ("input", Null)]),
+      ("title", Null),
+      ("output", Null),
+      ("exit_code", Null),
+      ("approval", approval)]
+
+moved_approval : Json × Json → Json
+  gated, approval ↦ with_member gated "kind"
+      (with_member (at gated "kind") "approval" (at (at approval "kind") "approval"))
+
+legacy_output : Json → Json
+  item ↦ is_object output ∧ ¬ has output "text" ▷ (
+      True  ↦ with_member item "kind" (with_member (at item "kind") "output" (whole_output output));
+      False ↦ item)
+      where output = at (at item "kind") "output"
+
+whole_output : Json → Json
+  output ↦ with_member (with_member bare "text" (Str body)) "omitted_bytes" (Whole omitted)
+      where bare    = without (without (without output "head") "tail") "truncated_bytes",
+            head    = text_at output "head" ▷ (Some words ↦ words; None ↦ ""),
+            tail    = text_at output "tail" ▷ (Some words ↦ words; None ↦ ""),
+            omitted = count_at output "truncated_bytes" ▷ (Some n ↦ n; None ↦ 0),
+            body    = omitted = 0 ▷ (
+                True  ↦ head ⧺ tail;
+                False ↦ head ⧺ "\n… " ⧺ decimal omitted
+                    ⧺ " bytes were not retained by the earlier Forge …\n" ⧺ tail)

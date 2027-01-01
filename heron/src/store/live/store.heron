@@ -1,0 +1,214 @@
+gives Store ⊎, Writing, Reading, written, written_if_free, synchronized, read_from, scanned, spoken,
+    measured, Attempted ⊎
+
+use std/database/sqlite (Plan, checked_query)
+use std/system/clock (steady_time)
+use sqlite (Db, DbError, QueryError, SQLite, SharedDb, batch, explain, with_shared)
+use api/change (Change)
+use api/failure (internal)
+use store/live/feed (Answer, Measure, Origin, Question)
+use store/live/following (told)
+use store/live/slots (Slot, Turn)
+use store/pages/changes (ChangesPage, changes_page, highest_seq)
+use store/tx (Commit, Ended, Halt, StoreProblem, Tx, begun, concluded, observed, viewed)
+use trouble (warned)
+
+ports Writing = SQLite, now, warned
+
+ports Reading = SQLite, steady_time
+
+Store = Store {
+    database : Text,
+    folder : Text,
+    cache : Text,
+    writer : SharedDb,
+    feed : Service Question Answer,
+    committed : Mailbox 𝟙,
+    readers : List SharedDb,
+    scanners : List SharedDb,
+    reading : Service Turn Slot,
+    scanning : Service Turn Slot}
+
+Attempted B = Wrote B ⊎ LockHeld Text
+
+Patience = Endless ⊎ Brief ℤ
+
+written : ∀ A B. Store × A × (Tx × A → Task (Tx × B) ✗ DbError ⊎ Halt) → Task B ✗ StoreProblem
+    needs Writing
+  store, input, job ⇒
+    attempt ← with_shared store.writer (store, Endless, input, job) written_out ▷ (✗ e ✗ Lost e)
+    ⇒ attempt ▷ (Wrote ended ↦ result_of ended; LockHeld why ↦ lock_lost why)
+
+written_if_free : ∀ A B. Store × ℤ × A × (Tx × A → Task (Tx × B) ✗ DbError ⊎ Halt)
+    → Task (Attempted B) ✗ StoreProblem needs Writing
+  store, wait_ms, input, job ⇒
+    attempt ←
+        with_shared store.writer (store, Brief wait_ms, input, job) written_out ▷ (✗ e ✗ Lost e)
+    ⇒ attempt ▷ (Wrote ended ↦ wrote ended; LockHeld why ↦ held why)
+
+wrote : ∀ B. Ended B → Task (Attempted B) ✗ StoreProblem
+  ended ⇒
+    found ← result_of ended
+    ! Wrote found
+
+held : ∀ B. Text → Task (Attempted B) ✗ StoreProblem
+  why ⇒ ! LockHeld why
+
+lock_lost : ∀ B. Text → Task B ✗ StoreProblem
+  why ⇒ ✗ Lost (Busy 5 why)
+
+result_of : ∀ B. Ended B → Task B ✗ StoreProblem
+  ended ⇒
+    (found, _) ← concluded ended
+    ! found
+
+written_out : ∀ A B. Db × (Store × Patience × A × (Tx × A → Task (Tx × B) ✗ DbError ⊎ Halt))
+    → Task (Db × Attempted (Ended B)) ✗ DbError ⊎ QueryError needs Writing
+  db, (store, patience, input, job) ⇒
+    (db, lock) ← locked db patience
+    ⇒ lock ▷ (Some why ↦ not_written db why; None ↦ written_now db store input job)
+
+not_written : ∀ B. Db × Text → Task (Db × Attempted (Ended B)) ✗ DbError ⊎ QueryError
+  db, why ⇒ ! (db, LockHeld why)
+
+written_now : ∀ A B. Db × Store × A × (Tx × A → Task (Tx × B) ✗ DbError ⊎ Halt)
+    → Task (Db × Attempted (Ended B)) ✗ DbError ⊎ QueryError needs Writing
+  db, store, input, job ⇒
+    at          ← () @ now
+    (db, ended) ← begun db (at, input, job)
+    db          ← ended ▷ (Kept _ commit ↦ published db store commit; Undone _ ↦ same db)
+    ! (db, Wrote ended)
+
+same : Db → Task Db ✗ DbError ⊎ QueryError
+  db ⇒ ! db
+
+locked : Db × Patience → Task (Db × Maybe Text) ✗ DbError ⊎ QueryError needs Writing
+  trust finishes
+  db, Endless  ⇒
+    (db, lock) ← lock_asked db
+    ⇒ lock ▷ (None ↦ lock_found db None; Some why ↦ asked_again db why)
+  db, Brief wait_ms ⇒
+    db         ← batch db ("pragma busy_timeout = " ⧺ decimal wait_ms)
+    (db, lock) ← lock_asked db
+    db         ← batch db "pragma busy_timeout = 5000"
+    ! (db, lock)
+
+lock_found : Db × Maybe Text → Task (Db × Maybe Text) ✗ DbError ⊎ QueryError
+  db, lock ⇒ ! (db, lock)
+
+asked_again : Db × Text → Task (Db × Maybe Text) ✗ DbError ⊎ QueryError needs Writing
+  trust finishes
+  db, why  ⇒
+    ← "another connection still holds the store's write lock; the write keeps waiting for it: "
+            ⧺ why
+        @ warned
+    ⇒ locked db Endless
+
+lock_asked : Db → Task (Db × Maybe Text) ✗ DbError ⊎ QueryError needs SQLite
+  db ⇒ ⇒ batch db "begin immediate" ▷ (
+      db                         ⇒ lock_found db None;
+      ✗ QueryError db (Busy n e) ⇒ lock_found db (Some (explain (Busy n e)));
+      ✗ QueryError db e          ✗ QueryError db e;
+      ✗ e                        ✗ e)
+
+published : Db × Store × Commit → Task Db ✗ DbError ⊎ QueryError needs Writing
+  db, store, commit ⇒
+    (db, reached) ← caught_up db store commit.before
+    ← reached ≥ commit.before ▷ (
+        True  ↦ told store.feed (Committed commit.seq commit.changes commit.notices Local);
+        False ↦ told store.feed (Committed 0 [] commit.notices Local))
+    ← post store.committed ()
+    ! db
+
+caught_up : Db × Store × ℤ → Task (Db × ℤ) ✗ DbError ⊎ QueryError needs Writing
+  db, store, through ⇒
+    known ← measured store
+    ⇒ known.through ≥ through ▷ (
+        True  ↦ reached db known.through;
+        False ↦ relayed db store known.through through)
+
+reached : Db × ℤ → Task (Db × ℤ) ✗ DbError ⊎ QueryError
+  db, seq ⇒ ! (db, seq)
+
+relayed : Db × Store × ℤ × ℤ → Task (Db × ℤ) ✗ DbError ⊎ QueryError needs Writing
+  trust finishes
+  db, _, after, through   when after ≥ through ⇒ ! (db, after)
+  db, store, after, through  ⇒
+    (db, ended) ← viewed db (0, (after, through, False, None), changes_page)
+    ⇒ ended ▷ (
+        Kept page _ ↦ relayed_on db store page through;
+        Undone why  ↦ not_relayed db after why.words)
+
+relayed_on : Db × Store × ChangesPage × ℤ → Task (Db × ℤ) ✗ DbError ⊎ QueryError needs Writing
+  trust finishes
+  db, store, page, through  ⇒
+    ← told store.feed (Committed page.reached page.changes [] Relayed)
+    ⇒ relayed db store page.reached through
+
+not_relayed : Db × ℤ × Text → Task (Db × ℤ) ✗ DbError ⊎ QueryError needs warned
+  db, after, why ⇒
+    ← "read the changes another Forge committed after " ⧺ decimal after
+            ⧺ "; writes are published with them once they can be read: " ⧺ why
+        @ warned
+    ! (db, after)
+
+synchronized : Store → Task ℤ ✗ StoreProblem needs Writing
+  store ⇒
+    (reached, newest) ← with_shared store.writer store all_caught_up ▷ (✗ e ✗ Lost e)
+    ⇒ reached ≥ newest ▷ (True ↦ reached_seq reached; False ↦ still_behind reached newest)
+
+reached_seq : ℤ → Task ℤ ✗ StoreProblem
+  seq ⇒ ! seq
+
+still_behind : ℤ × ℤ → Task ℤ ✗ StoreProblem
+  reached, newest ⇒
+      ✗ Declined (internal ("catch up from seq " ⧺ decimal reached ⧺ " to " ⧺ decimal newest))
+
+all_caught_up : Db × Store → Task (Db × (ℤ × ℤ)) ✗ DbError ⊎ QueryError needs Writing
+  db, store ⇒
+    (db, ended)   ← viewed db (0, (), newest_stored)
+    newest        = ended ▷ (Kept seq _ ↦ seq; Undone _ ↦ 0)
+    (db, reached) ← caught_up db store newest
+    ! (db, (reached, newest))
+
+newest_stored : Tx × 𝟙 → Task (Tx × ℤ) ✗ DbError ⊎ Halt needs SQLite
+  tx, _ ⇒ ⇒ highest_seq tx
+
+spoken : Store × Change × Origin → Task 𝟙
+  store, change, origin ⇒ ⇒ told store.feed (Spoken change origin)
+
+measured : Store → Task Measure
+  store ⇒
+    answer ← Measuring @ store.feed
+    ! answer ▷ (Measured measure ↦ measure; _ ↦ Measure 0 0 0 0 0)
+
+read_from : ∀ A B. Store × A × (Tx × A → Task (Tx × B) ✗ DbError ⊎ Halt) → Task B ✗ StoreProblem
+    needs Reading
+  store, input, job ⇒ ⇒ on_one store.readers store.reading input job
+
+scanned : ∀ A B. Store × A × (Tx × A → Task (Tx × B) ✗ DbError ⊎ Halt) → Task B ✗ StoreProblem
+    needs Reading
+  store, input, job ⇒ ⇒ on_one store.scanners store.scanning input job
+
+on_one : ∀ A B. List SharedDb × Service Turn Slot × A × (Tx × A → Task (Tx × B) ✗ DbError ⊎ Halt)
+    → Task B ✗ StoreProblem needs Reading
+  connections, slots, input, job ⇒
+    at    ← () @ steady_time
+    slot  ← Entering (#connections) (at / 1000000) @ slots
+    found ← looked_up connections slot.place input job
+    _     ← Left slot.ticket @ slots
+    ⇒ found ▷ (Seen value ↦ seen value; NotSeen why ↦ unseen why)
+
+Look B = Seen B ⊎ NotSeen StoreProblem
+
+seen : ∀ B. B → Task B ✗ StoreProblem
+  value ⇒ ! value
+
+unseen : ∀ B. StoreProblem → Task B ✗ StoreProblem
+  why ⇒ ✗ why
+
+looked_up : ∀ A B. List SharedDb × ℤ × A × (Tx × A → Task (Tx × B) ✗ DbError ⊎ Halt) → Task (Look B)
+    needs SQLite
+  [], _, _, _              ⇒ ! NotSeen (Lost (Invalid "the store has no reading connection"))
+  db ∷ _, 0, input, job    ⇒ ⇒ observed db input job ▷ (value ↦ Seen value; ✗ why ↦ NotSeen why)
+  _ ∷ rest, n, input, job  ⇒ ⇒ looked_up rest (n - 1) input job

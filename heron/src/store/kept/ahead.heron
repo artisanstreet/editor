@@ -1,0 +1,56 @@
+gives Mark ⊎, mark_of, ahead_mark, ahead_discarded, ahead_taken
+
+use std/format/json (Json)
+use std/system/file (Kind, file_facts, rename)
+use json (at, count_at)
+use json as texts
+use store/kept/files (family_removed, file_removed, text_if_present)
+use store/kept/naming (partial_path, sibling)
+use trouble (reason)
+
+Mark = Mark {bytes : ℤ, modified : ℤ}
+
+nanoseconds = 1000000000
+
+ahead_path : Text → Text
+  database ↦ sibling database "copied-ahead"
+
+mark_path : Text → Text
+  database ↦ sibling database "copied-ahead.json"
+
+mark_of : Text → Task Mark ✗ Text needs file_facts
+  path ⇒
+    facts ← path @ file_facts ▷ (✗ why ✗ "read " ⧺ path ⧺ ": " ⧺ reason why)
+    ! Mark facts.size facts.modified
+
+ahead_mark : Text → Task (Maybe Mark) ✗ Text needs file_facts, read
+  database ⇒
+    is_there ← ahead_path database @ file_facts ▷ (facts ↦ facts.kind = Plain; ✗ _ ↦ False)
+    ⇒ is_there ▷ (True ↦ stated_mark (mark_path database); False ↦ answer None)
+
+stated_mark : Text → Task (Maybe Mark) ✗ Text needs read
+  path ⇒
+    found ← text_if_present path
+    ! found ▷ (None ↦ None; Some body ↦ Some (mark_in path body))
+
+mark_in : Text × Text → Mark ✗ Text
+  path, body ↦ parts (texts.read body ▷ (value ↦ value; ✗ _ ↦ Null)) ▷ (
+      (Some size, Some seconds, Some rest) ↦ Mark size (seconds * nanoseconds + rest);
+      _ ✗ path ⧺ " does not say which database was copied ahead")
+
+parts : Json → Maybe ℤ × Maybe ℤ × Maybe ℤ
+  value ↦ (
+      count_at value "bytes",
+      count_at (at value "modified") "secs_since_epoch",
+      count_at (at value "modified") "nanos_since_epoch")
+
+ahead_discarded : Text → Task 𝟙 ✗ Text needs remove
+  database ⇒
+    ← file_removed (mark_path database)
+    ← family_removed (ahead_path database)
+    ⇒ family_removed (partial_path (ahead_path database))
+
+ahead_taken : Text × Text → Task 𝟙 ✗ Text needs remove, rename
+  database, target ⇒
+    ← file_removed (mark_path database)
+    ⇒ (ahead_path database, target) @ rename ▷ (✗ why ✗ "write " ⧺ target ⧺ ": " ⧺ reason why)

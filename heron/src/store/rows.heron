@@ -1,30 +1,30 @@
-gives RecallTotalsRow ⊎, MaybeBodyRow ⊎, BodyRow ⊎, RecallIndexStateRow ⊎, BytesRow ⊎,
-    ContentOwnedRow ⊎, CountRow ⊎, ContinuesNextDueRow ⊎, RunsEngineRow ⊎, IdRow ⊎,
+gives MaybeNumberRow ⊎, RecallTotalsRow ⊎, MaybeBodyRow ⊎, BodyRow ⊎, RecallIndexStateRow ⊎,
+    BytesRow ⊎, ContentOwnedRow ⊎, CountRow ⊎, ContinuesNextDueRow ⊎, RunsEngineRow ⊎, IdRow ⊎,
     TranscriptAnsweredContinuationRow ⊎, FoundRow ⊎, MemoriesUpdateRow ⊎, ItemsNativeIdRow ⊎,
     StateThreadExistsRow ⊎, NoRow ⊎, ReasonRow ⊎, PairingRevisionRow ⊎, RecallRowidRow ⊎,
     StateMaxSeqRow ⊎, ContentChunkStartRow ⊎, ThreadRow ⊎, MaybeValueRow ⊎, ValueRow ⊎, ValueRow2 ⊎,
-    VersionRow ⊎, SettingsPairRow ⊎, CursorRow ⊎, EditsRow ⊎, StateChildContextRow ⊎,
-    StateThreadTranscriptRow ⊎, StateThreadPairRow ⊎, StateThreadWithLatestRunRow ⊎,
-    ItemsAgentTargetsRow ⊎, IdBodyRow ⊎, ContentUnreferencedRow ⊎, PendingRow ⊎, TitleRow ⊎,
-    ResourcesViewProjectRow ⊎, RunsChildLaunchRow ⊎, SettingsSyncRow ⊎, RunsPageRow ⊎,
-    ItemsRequestedChildrenRow ⊎, SettingRow ⊎, StateActiveAgentsRow ⊎,
-    RetainedTablesWithBodiesRow ⊎, PendingResultRow ⊎, PairingKeysRow ⊎, SettingsDraftRow ⊎,
-    DaemonStartRow ⊎, ChunkRow ⊎, InspectorGoalRow ⊎, InspectorCurrentPlanRow ⊎,
-    SettingsPromptRow ⊎, EntriesStandingRow ⊎, SettingsTripleRow ⊎, ItemsRunningRow ⊎,
+    VersionRow ⊎, CursorRow ⊎, EditsRow ⊎, StateChildContextRow ⊎, StateThreadTranscriptRow ⊎,
+    StateThreadPairRow ⊎, StateThreadWithLatestRunRow ⊎, ItemsAgentTargetsRow ⊎, IdBodyRow ⊎,
+    ContentUnreferencedRow ⊎, PendingRow ⊎, TitleRow ⊎, ResourcesViewProjectRow ⊎,
+    RunsChildLaunchRow ⊎, SettingsSyncRow ⊎, RunsPageRow ⊎, ItemsRequestedChildrenRow ⊎,
+    SettingRow ⊎, StateActiveAgentsRow ⊎, RetainedTablesWithBodiesRow ⊎, PendingResultRow ⊎,
+    PairingKeysRow ⊎, SettingsDraftRow ⊎, DaemonStartRow ⊎, ChunkRow ⊎, InspectorGoalRow ⊎,
+    InspectorCurrentPlanRow ⊎, SettingsPromptRow ⊎, EntriesStandingRow ⊎, ItemsRunningRow ⊎,
     CollectionHeaderRow ⊎, InactiveRow ⊎, InspectorOutlineRow ⊎, ItemsPendingRequestsRow ⊎,
     HeldRow ⊎, DaemonPreferencesRow ⊎, NeighbourRow ⊎, CollectionRecordsByKeyRow ⊎,
-    CollectionRecordByKeyRow ⊎, CollectionRecordsRow ⊎, RecallItemsRow ⊎, SettingsFourRow ⊎,
-    ItemRow ⊎, DaemonConversationsRow ⊎, StateWatchedRemoteAgentsRow ⊎, MembersRow ⊎, SplitRow ⊎,
-    MemoriesIndexRow ⊎, SettingsPromptWithSwitchesRow ⊎, ItemsChildTaskRow ⊎, DaemonDelegatedRow ⊎,
-    ItemsRequestedRow ⊎, ItemsAgentPageRow ⊎, SpokenRow ⊎, ItemsInProjectRow ⊎,
-    CollectionMetricsRow ⊎, SpanRow ⊎, DeviceRow ⊎, ItemsCarriedRow ⊎, ShapeRow ⊎,
-    RecallIndexedRow ⊎, SourcesLeavesRow ⊎, MemoryNameRow ⊎, MemoriesSummariesRow ⊎,
-    InspectorMetadataRow ⊎, RollbacksCurrentRow ⊎, StateWatchedAgentRow ⊎, StateLocalAgentsRow ⊎,
-    StateChangesPageRow ⊎, ItemsContextRow ⊎, ItemsMessageTargetRow ⊎, ItemsSettlingAgentRow ⊎,
-    SourcesIndexHeaderRow ⊎, StateActivityRow ⊎, EntriesStaleRow ⊎, MemoryRow ⊎,
-    PairingCodeStateRow ⊎, TouchedRow ⊎, StateChangesSinceRow ⊎, HitRow ⊎, MemoriesBatchRow ⊎,
-    RevisionRow ⊎, MessageHitRow ⊎, PlacementRow ⊎, EntryRow ⊎, PlacedItemRow ⊎, ParkedItemRow ⊎,
-    RenewedItemRow ⊎
+    CollectionRecordByKeyRow ⊎, CollectionRecordsRow ⊎, RecallItemsRow ⊎, ItemRow ⊎,
+    DaemonConversationsRow ⊎, StateWatchedRemoteAgentsRow ⊎, MembersRow ⊎, SplitRow ⊎,
+    MemoriesIndexRow ⊎, ItemsChildTaskRow ⊎, DaemonDelegatedRow ⊎, ItemsRequestedRow ⊎,
+    ItemsAgentPageRow ⊎, SpokenRow ⊎, ItemsInProjectRow ⊎, CollectionMetricsRow ⊎, SpanRow ⊎,
+    DeviceRow ⊎, ItemsCarriedRow ⊎, ShapeRow ⊎, RecallIndexedRow ⊎, SourcesLeavesRow ⊎,
+    MemoryNameRow ⊎, MemoriesSummariesRow ⊎, InspectorMetadataRow ⊎, RollbacksCurrentRow ⊎,
+    StateWatchedAgentRow ⊎, StateLocalAgentsRow ⊎, StateChangesPageRow ⊎, ItemsContextRow ⊎,
+    ItemsMessageTargetRow ⊎, ItemsSettlingAgentRow ⊎, SourcesIndexHeaderRow ⊎, StateActivityRow ⊎,
+    EntriesStaleRow ⊎, MemoryRow ⊎, PairingCodeStateRow ⊎, TouchedRow ⊎, StateChangesSinceRow ⊎,
+    HitRow ⊎, MemoriesBatchRow ⊎, RevisionRow ⊎, MessageHitRow ⊎, PlacementRow ⊎, EntryRow ⊎,
+    PlacedItemRow ⊎, ParkedItemRow ⊎, RenewedItemRow ⊎, GrepRow ⊎, RankedRow ⊎, PlacedHitRow ⊎,
+    WorkerRow ⊎, ApprovalRow ⊎, RootRow ⊎, PositionRow ⊎, SizeRow ⊎, PlacedCountRow ⊎,
+    UnplacedRow ⊎, NumberRow ⊎, BlockRow ⊎, ShapeOfFileRow ⊎, JournalRow ⊎
 
 RecallTotalsRow = RecallTotalsRow {block : Array Byte}
 
@@ -77,8 +77,6 @@ ValueRow = ValueRow {value : Text}
 ValueRow2 = ValueRow2 {value : ℤ}
 
 VersionRow = VersionRow {version : ℤ}
-
-SettingsPairRow = SettingsPairRow {a : Maybe Text, b : Maybe Text}
 
 CursorRow = CursorRow {account_id : Text, revision : Maybe ℤ}
 
@@ -136,8 +134,6 @@ SettingsPromptRow = SettingsPromptRow {text : Maybe Text, version : ℤ}
 
 EntriesStandingRow = EntriesStandingRow {version : ℤ, complete : ℤ}
 
-SettingsTripleRow = SettingsTripleRow {a : Maybe Text, b : Maybe Text, c : Maybe Text}
-
 ItemsRunningRow = ItemsRunningRow {body : Text, id : Text, thread_id : Text}
 
 CollectionHeaderRow = CollectionHeaderRow {bytes : ℤ, lines : ℤ, count : ℤ}
@@ -165,8 +161,6 @@ CollectionRecordsRow = CollectionRecordsRow {ordinal : ℤ, start : ℤ, stop : 
 
 RecallItemsRow = RecallItemsRow {rowid : ℤ, body : Text, id : Text}
 
-SettingsFourRow = SettingsFourRow {a : Maybe Text, b : Maybe Text, c : Maybe Text, d : Maybe Text}
-
 ItemRow = ItemRow {body : Text, id : Text, thread_id : Text, position : ℤ}
 
 DaemonConversationsRow = DaemonConversationsRow {
@@ -190,12 +184,6 @@ MemoriesIndexRow = MemoriesIndexRow {
     name : Text,
     kind : Text,
     description : Text}
-
-SettingsPromptWithSwitchesRow = SettingsPromptWithSwitchesRow {
-    text : Maybe Text,
-    version : ℤ,
-    a : Maybe Text,
-    b : Maybe Text}
 
 ItemsChildTaskRow = ItemsChildTaskRow {
     body : Maybe Text,
@@ -437,6 +425,7 @@ RevisionRow = RevisionRow {
     origin : Text}
 
 MessageHitRow = MessageHitRow {
+    rowid : ℤ,
     thread_id : Text,
     item_id : Text,
     created_at : ℤ,
@@ -521,3 +510,48 @@ RenewedItemRow = RenewedItemRow {
     no : Maybe ℤ,
     rowid : ℤ,
     value : Bool}
+
+GrepRow = GrepRow {
+    rowid : ℤ,
+    thread_id : Text,
+    title : Maybe Text,
+    item_id : Text,
+    kind : Text,
+    text : Text,
+    output : Text,
+    created_at : ℤ}
+
+RankedRow = RankedRow {rowid : ℤ, kind : Text, text : Text, paths : Text, sz : Array Byte}
+
+PlacedHitRow = PlacedHitRow {
+    thread_id : Text,
+    title : Maybe Text,
+    item_id : Text,
+    kind : Text,
+    created_at : ℤ,
+    snippet : Text,
+    rowid : ℤ}
+
+WorkerRow = WorkerRow {thread : Text, project : Text, latest_run : Maybe Text, is_waiting : Bool}
+
+ApprovalRow = ApprovalRow {id : Text, thread_id : Text, body : Text}
+
+BlockRow = BlockRow {data : Array Byte}
+
+NumberRow = NumberRow {no : ℤ, thread_id : Text}
+
+PlacedCountRow = PlacedCountRow {items : ℤ, placed : ℤ}
+
+PositionRow = PositionRow {rowid : ℤ, id : Text, position : ℤ}
+
+RootRow = RootRow {position : ℤ, rowid : ℤ, work : ℤ, run_id : Maybe Text, kind_type : Maybe Text}
+
+SizeRow = SizeRow {items : ℤ, parents : ℤ, members : ℤ, runs : ℤ, images : ℤ}
+
+UnplacedRow = UnplacedRow {thread_id : Text, id : Text}
+
+JournalRow = JournalRow {mode : Text}
+
+ShapeOfFileRow = ShapeOfFileRow {version : ℤ, pages : ℤ, free : ℤ}
+
+MaybeNumberRow = MaybeNumberRow {number : Maybe ℤ}

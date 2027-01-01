@@ -1,0 +1,180 @@
+gives searched
+
+use std/data/largest (Largest, largest_by, offer, winners)
+use std/data/list (any, last, sum, take)
+use std/database/sqlite (Plan, checked_query)
+use std/number/integer (smaller)
+use std/text/text (holds)
+use sqlite (DbError, SQLite)
+use api/engine (engine_name)
+use api/failure (Failure, bad_request)
+use api/recall (RecallKind, RecallScope, SearchHit, SearchPage)
+use store/recall/ranking (
+    Candidate, Cursor, Position, Ranking, Statistics, cursor_text, describes, indexed_words,
+    is_better, numbers_in, phrase, phrases, position, ranking, statistics)
+use store/recall/scope (clamped, kinds_text, newest_row)
+use store/rows (CountRow, HitRow, PlacedHitRow, RankedRow, RecallTotalsRow)
+use store/tx (Halt, Tx, asked, first_of, given_back, halted)
+use text/spacing (trimmed)
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/recall/output/indexed.sql" as output_beside_index
+use sqlite "store/sql/recall/output/plain.sql" as output_beside_text
+use sqlite "store/sql/recall/ranked.sql" as ranked_rows
+use sqlite "store/sql/recall/ranked_hit.sql" as ranked_hit
+use sqlite "store/sql/recall/rows_with_word.sql" as word_row
+use sqlite "store/sql/recall/text_scan.sql" as text_rows
+use sqlite "store/sql/recall/totals.sql" as totals_row
+
+Search = Search {scope : RecallScope, query : Text, output : Bool, limit : ℤ}
+
+Found = Found {hits : List SearchHit, last : Maybe Cursor, has_more : Bool}
+
+rows_at_once = 200
+
+nothing_found = Found [] None False
+
+searched : Tx × RecallScope × Text × Bool × ℤ × Maybe Cursor → Task (Tx × SearchPage)
+    ✗ DbError ⊎ Halt needs SQLite
+  tx, scope, query, output, limit, cursor ⇒
+    search      = Search scope (trimmed query) output (clamped limit 1 100)
+    chosen      = cursor ▷ (
+        Some (OutputBefore row) ↦ output_found tx search nothing_found (row - 1);
+        _                       ↦ text_then_output tx search cursor)
+    (tx, found) ← chosen
+    ! (
+        tx,
+        SearchPage found.hits (found ▷ (
+            Found _ (Some next) True ↦ Some (cursor_text next);
+            _                        ↦ None)))
+
+text_then_output : Tx × Search × Maybe Cursor → Task (Tx × Found) ✗ DbError ⊎ Halt needs SQLite
+  tx, search, cursor ⇒
+    (tx, found) ← text_found tx search cursor
+    chosen      = search.output ∧ ¬ found.has_more ▷ (
+        True  ↦ output_found tx search found newest_row;
+        False ↦ given_back tx found)
+    ⇒ chosen
+
+text_found : Tx × Search × Maybe Cursor → Task (Tx × Found) ✗ DbError ⊎ Halt needs SQLite
+  tx, search, cursor ⇒
+    sought = indexed_words search.query
+    chosen = (sought, cursor) ▷ (
+        [], None                  ↦ newest_found tx search newest_row;
+        [], Some (TextBefore row) ↦ newest_found tx search (row - 1);
+        _ ∷ _, None               ↦ first_ranked tx search sought;
+        _ ∷ _, Some (Ranked after known) ↦ ranked_found tx search sought known (Some after)
+            when describes known sought;
+        _, Some foreign           ↦ halted tx (of_another_query foreign))
+    ⇒ chosen
+
+of_another_query : Cursor → Failure
+  cursor ↦ bad_request
+      ("The cursor " ⧺ cursor_text cursor
+          ⧺ " belongs to another query; search again without a cursor")
+
+first_ranked : Tx × Search × List Text → Task (Tx × Found) ✗ DbError ⊎ Halt needs SQLite
+  tx, search, sought ⇒
+    (tx, totals) ← first_of tx totals_row
+    (tx, counts) ← counts_of tx sought []
+    known        = totals ▷ (
+        Some (RecallTotalsRow block) ↦ statistics_in (numbers_in block) counts;
+        None                         ↦ None)
+    chosen       = known ▷ (
+        Some all ↦ ranked_found tx search sought all None;
+        None     ↦ given_back tx nothing_found)
+    ⇒ chosen
+
+statistics_in : List ℤ × List ℤ → Maybe Statistics
+  rows ∷ tokens, counts  ↦ statistics rows (sum tokens) counts   when ¬ any counts (n ↦ n = 0)
+  _, _                   ↦ None
+
+counts_of : Tx × List Text × List ℤ → Task (Tx × List ℤ) ✗ DbError ⊎ Halt needs SQLite
+  tx, [], counts           ⇒ ! (tx, reverse counts)
+  tx, word ∷ rest, counts  ⇒
+    (tx, found) ← first_of tx (word_row (phrase word))
+    ⇒ counts_of tx rest ((found ▷ (Some row ↦ row.count; None ↦ 0)) ∷ counts)
+
+ranked_found : Tx × Search × List Text × Statistics × Maybe Position → Task (Tx × Found)
+    ✗ DbError ⊎ Halt needs SQLite
+  tx, search, sought, known, after ⇒
+    (tx, best) ← best_positions tx search (phrases sought) (ranking search.query sought known) after
+        (-newest_row) (largest_by (at_least_none (search.limit + 1)) is_better)
+    shown      = take best search.limit
+    (tx, hits) ← hits_at tx (phrases sought) shown []
+    ! (
+        tx,
+        Found hits (last shown ▷ (Some end ↦ Some (Ranked end known); None ↦ None))
+            (#best > search.limit))
+
+at_least_none : ℤ → ℕ
+  n  ↦ n   when n ≥ 0
+  _  ↦ 0
+
+best_positions : Tx × Search × Text × Ranking × Maybe Position × ℤ × Largest Position
+    → Task (Tx × List Position) ✗ DbError ⊎ Halt needs SQLite
+  tx, search, sought, known, after, from, best ⇒
+    scope      = search.scope
+    (tx, rows) ← asked tx
+        (ranked_rows sought from rows_at_once scope.thread scope.project (engine_in scope)
+            scope.since scope.until (kinds_text scope) scope.skip_archived)
+    offered    = fold rows best (kept, row ↦ with_row kept known after row)
+    chosen     = (#rows = rows_at_once, last rows) ▷ (
+        True, Some row ↦ best_positions tx search sought known after row.rowid offered;
+        _, _           ↦ given_back tx (winners offered))
+    ⇒ chosen
+
+with_row : Largest Position × Ranking × Maybe Position × RankedRow → Largest Position
+  best, known, after, row ↦ after ▷ (
+      Some before ↦ best when ¬ is_better before found;
+      _           ↦ offer best found)
+      where found = position known
+                (Candidate row.rowid row.kind row.text row.paths (sum (numbers_in row.sz)))
+
+engine_in : RecallScope → Maybe Text
+  scope ↦ scope.engine ▷ (Some engine ↦ Some (engine_name engine); None ↦ None)
+
+hits_at : Tx × Text × List Position × List SearchHit → Task (Tx × List SearchHit) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, _, [], hits               ⇒ ! (tx, reverse hits)
+  tx, sought, one ∷ rest, hits  ⇒
+    (tx, found) ← first_of tx (ranked_hit sought one.row)
+    ⇒ hits_at tx sought rest (found ▷ (Some row ↦ hit_of row ∷ hits; None ↦ hits))
+
+hit_of : HitRow → SearchHit
+  row ↦ SearchHit row.thread_id row.title row.item_id row.kind row.created_at row.snippet
+
+newest_found : Tx × Search × ℤ → Task (Tx × Found) ✗ DbError ⊎ Halt needs SQLite
+  tx, search, from ⇒
+    scope      = search.scope
+    (tx, rows) ← asked tx
+        (text_rows search.query (search.limit + 1) from scope.thread scope.project (engine_in scope)
+            scope.since scope.until (kinds_text scope) scope.skip_archived)
+    ! (tx, with_placed nothing_found rows search.limit (row ↦ TextBefore row))
+
+output_found : Tx × Search × Found × ℤ → Task (Tx × Found) ✗ DbError ⊎ Halt needs SQLite
+  tx, search, before, from ⇒
+    (tx, rows) ← asked tx (output_plan search (search.limit + 1 - #before.hits) from)
+    ! (tx, with_placed before rows search.limit (row ↦ OutputBefore row))
+
+output_plan : Search × ℤ × ℤ → Plan PlacedHitRow
+  search, wanted, from ↦ indexed_words search.query ▷ (
+      []     ↦ output_beside_text search.query wanted from search.query scope.thread scope.project
+          (engine_in scope) scope.since scope.until (kinds_text scope) scope.skip_archived;
+      sought ↦ output_beside_index (phrases sought) wanted from search.query scope.thread
+          scope.project (engine_in scope) scope.since scope.until (kinds_text scope)
+          scope.skip_archived)
+      where scope = search.scope
+
+with_placed : Found × List PlacedHitRow × ℤ × (ℤ → Cursor) → Found
+  before, rows, limit, cursor ↦ Found {
+      hits = before.hits ⧺ map shown placed_hit,
+      last = last shown ▷ (Some row ↦ Some (cursor row.rowid); None ↦ before.last),
+      has_more = #rows > room}
+      where room  = limit - #before.hits,
+            shown = take rows room
+
+placed_hit : PlacedHitRow → SearchHit
+  row ↦ SearchHit row.thread_id row.title row.item_id row.kind row.created_at row.snippet

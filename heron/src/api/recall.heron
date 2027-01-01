@@ -1,0 +1,124 @@
+gives RecallKind ⊎, RecallScope ⊎, every_thread, SearchHit ⊎, SearchPage ⊎, GrepField ⊎,
+    GrepQuery ⊎, GrepMatch ⊎, GrepPage ⊎, Touch ⊎, FileTouch ⊎, FilePage ⊎, WorkerQuery ⊎, Worker ⊎,
+    WorkerPage ⊎, TextHit ⊎, recall_styles
+
+use std/format/json (Json)
+use api/thread (Project, Run, Thread, thread_styles)
+use api/engine (EngineId)
+use api/listing (ThreadCursor)
+use wire
+
+RecallKind = User ⊎ Assistant ⊎ Tool ⊎ Agent ⊎ Question ⊎ Plan ⊎ Image ⊎ Compaction ⊎ Notice ⊎ Error
+
+RecallScope = RecallScope {
+    thread : Maybe Text,
+    project : Maybe Text,
+    engine : Maybe EngineId,
+    kinds : List RecallKind,
+    since : Maybe ℤ,
+    until : Maybe ℤ,
+    skip_archived : Bool}
+
+SearchHit = SearchHit {
+    thread_id : Text,
+    thread_title : Maybe Text,
+    item_id : Text,
+    kind : Text,
+    created_at : ℤ,
+    snippet : Text}
+
+SearchPage = SearchPage {hits : List SearchHit, next : Maybe Text}
+
+GrepField = InText ⊎ InOutput
+
+GrepQuery = GrepQuery {
+    pattern : Text,
+    ignore_case : Bool,
+    output : Bool,
+    context : ℤ,
+    max_matches : Maybe ℤ,
+    cursor : Maybe Text}
+
+GrepMatch = GrepMatch {
+    thread_id : Text,
+    thread_title : Maybe Text,
+    item_id : Text,
+    kind : Text,
+    created_at : ℤ,
+    field : GrepField,
+    line : ℤ,
+    before : List Text,
+    text : Text,
+    after : List Text}
+
+GrepPage = GrepPage {matches : List GrepMatch, next : Maybe Text}
+
+Touch = Touch {
+    thread_id : Text,
+    thread_title : Maybe Text,
+    item_id : Text,
+    op : Text,
+    path : Text,
+    created_at : ℤ}
+
+FileTouch = FileTouch {
+    thread : Text,
+    title : Maybe Text,
+    item : Text,
+    operation : Text,
+    path : Text,
+    created_at : ℤ}
+
+FilePage = FilePage {activity : List FileTouch, next_cursor : Maybe Text}
+
+WorkerQuery = WorkerQuery {
+    project : Maybe Text,
+    parent : Maybe Text,
+    include_agents : Bool,
+    active : Bool,
+    live_threads : List Text,
+    archived : Maybe Bool,
+    unread : Maybe Bool,
+    title : Text,
+    target : Maybe Text,
+    cursor : Maybe ThreadCursor,
+    worktree : Maybe Text,
+    limit : ℤ}
+
+Worker = Worker {thread : Thread, project : Project, latest_run : Maybe Run, awaiting_user : Bool}
+
+WorkerPage = WorkerPage {workers : List Worker, next_cursor : Maybe Text}
+
+TextHit = TextHit {
+    thread_id : Text,
+    thread_title : Maybe Text,
+    project_id : Text,
+    item_id : Text,
+    position : ℤ,
+    created_at : ℤ,
+    snippet : Text,
+    matched : ℤ × ℤ,
+    offset : ℤ × ℤ,
+    length : ℤ}
+
+every_thread = RecallScope None None None [] None None False
+
+recall_styles : Text → Style
+  "RecallScope"  ↦ plain_style {
+      filled = [("kinds", Arr []), ("skip_archived", Flag False)],
+      kept = ["thread", "project", "engine", "since", "until"]}
+  "SearchHit"    ↦ plain_style {kept = ["thread_title"]}
+  "SearchPage"   ↦ plain_style {kept = ["next"]}
+  "GrepField"    ↦ plain_style {names = [("InText", "text"), ("InOutput", "output")]}
+  "GrepQuery"    ↦ plain_style {
+      filled = [("ignore_case", Flag False), ("output", Flag False), ("context", Whole 0)],
+      kept = ["max_matches", "cursor"]}
+  "GrepMatch"    ↦ plain_style {kept = ["thread_title"]}
+  "GrepPage"     ↦ plain_style {kept = ["next"]}
+  "Touch"        ↦ plain_style {kept = ["thread_title"]}
+  "FileTouch"    ↦ plain_style {kept = ["title"]}
+  "FilePage"     ↦ plain_style {kept = ["next_cursor"]}
+  "Worker"       ↦ plain_style {kept = ["latest_run"]}
+  "WorkerPage"   ↦ plain_style {kept = ["next_cursor"]}
+  "TextHit"      ↦ plain_style {kept = ["thread_title"]}
+  name           ↦ thread_styles name

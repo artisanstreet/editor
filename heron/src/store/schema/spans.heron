@@ -1,0 +1,70 @@
+gives spans_filled, thread_spans_filled
+
+use std/data/list (last)
+use std/database/sqlite (Plan, checked_query)
+use sqlite (DbError, SQLite)
+use store/rows (RootRow, ThreadRow)
+use store/spans (Place, Span, inserted, place_of)
+use store/tx (Halt, Tx, as_it_is, asked)
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/schema/roots_of_thread.sql" as roots_of_thread
+use sqlite "store/sql/schema/threads_with_items.sql" as threads_with_items
+
+Gathering = Gathering {open : Maybe Span, closed : List Span, position : ℤ, rowid : ℤ}
+
+spans_filled : Tx → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx ⇒
+    (tx, rows) ← asked tx threads_with_items
+    ⇒ each_thread tx rows
+
+each_thread : Tx × List ThreadRow → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, []                       ⇒ ! tx
+  tx, ThreadRow thread ∷ rest  ⇒
+    tx ← thread_spans_filled tx thread
+    ⇒ each_thread tx rest
+
+thread_spans_filled : Tx × Text → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, thread ⇒ ⇒ filled_from tx thread (Gathering None [] first_position 0)
+
+first_position = -(2^62)
+
+filled_from : Tx × Text × Gathering → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, so_far ⇒
+    (tx, rows) ← asked tx (roots_of_thread thread so_far.position so_far.rowid)
+    chosen     = rows ▷ (
+        [] ↦ each_span tx thread (closed_spans so_far);
+        _  ↦ filled_on tx thread (fold rows so_far with_root))
+    ⇒ chosen
+
+filled_on : Tx × Text × Gathering → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, found ⇒
+    tx ← each_span tx thread (reverse found.closed)
+    ⇒ filled_from tx thread (found {closed = []})
+
+closed_spans : Gathering → List Span
+  found ↦ found.open ▷ (Some span ↦ [span]; None ↦ [])
+
+with_root : Gathering × RootRow → Gathering
+  found, row ↦ place_of None (row.work ≠ 0) row.run_id row.kind_type ▷ (
+      Member run worked ↦ with_member reached run worked;
+      _                 ↦ reached {open = None, closed = closed_spans found ⧺ found.closed})
+      where reached = found {position = row.position, rowid = row.rowid}
+
+with_member : Gathering × Maybe Text × ℤ → Gathering
+  found, run, worked ↦ found.open ▷ (
+      Some span ↦ found {
+          open = Some
+              (span {last = found.position, items = span.items + 1, worked = span.worked + worked})}
+          when span.run = run;
+      _         ↦ found {
+          open = Some (Span found.position found.position run 1 worked),
+          closed = closed_spans found ⧺ found.closed})
+
+each_span : Tx × Text × List Span → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, _, []                ⇒ ! tx
+  tx, thread, span ∷ rest  ⇒
+    tx ← inserted tx thread span
+    ⇒ each_span tx thread rest

@@ -1,0 +1,67 @@
+gives Kept ⊎, Beside ⊎, beside_of, backup_path, aside_path, partial_path, sibling, is_earlier,
+    newest_at_most
+
+use std/data/list (any, every, last, sorted_by)
+use std/number/integer (whole)
+use std/text/text (characters, holds, is_digit, split_once, without_start)
+
+Kept = Backup {version : ℤ} ⊎ Aside {found : ℤ, attempt : ℤ}
+
+Beside = Whole Kept ⊎ Unfinished ⊎ Unrelated
+
+sibling : Text × Text → Text
+  database, suffix ↦ database ⧺ "." ⧺ suffix
+
+backup_path : Text × ℤ → Text
+  database, version ↦ sibling database ("schema-" ⧺ decimal version)
+
+aside_path : Text × ℤ × ℤ → Text
+  database, found, attempt ↦
+      sibling database ("rolled-back-from-" ⧺ decimal found ⧺ "-" ⧺ decimal attempt)
+
+partial_path : Text → Text
+  path ↦ path ⧺ ".partial"
+
+beside_of : Text → Beside
+  suffix ↦ kept_of suffix ▷ (
+      Some kept ↦ Whole kept;
+      None      ↦ split_once suffix ".partial" ▷ (
+          Some (name, _) ↦ Unfinished when kept_of name ≠ None;
+          _              ↦ Unrelated))
+
+kept_of : Text → Maybe Kept
+  suffix ↦ without_start suffix "schema-" ▷ (
+      Some version ↦ counted version ▷ (Some n ↦ Some (Backup n); None ↦ None);
+      None         ↦ without_start suffix "rolled-back-from-" ▷ (
+          Some rest ↦ aside_of (split_once rest "-");
+          None      ↦ None))
+
+aside_of : Maybe (Text × Text) → Maybe Kept
+  Some (found, attempt)  ↦ (counted found, counted attempt) ▷ (
+      (Some a, Some b) ↦ Some (Aside a b);
+      _                ↦ None)
+  None                   ↦ None
+
+counted : Text → Maybe ℤ
+  digits ↦ digits ≠ "" ∧ every (characters digits) is_digit ▷ (
+      True  ↦ whole digits ▷ (n ↦ Some n; ✗ _ ↦ None);
+      False ↦ None)
+
+is_earlier : Kept × Kept → Bool
+  Backup a, Backup b    ↦ a ≤ b
+  Backup _, Aside _ _   ↦ True
+  Aside _ _, Backup _   ↦ False
+  Aside a n, Aside b m  ↦ a < b ∨ a = b ∧ n ≤ m
+
+newest_at_most : List Kept × ℤ → Maybe ℤ
+  kept, supported ↦ fold kept None (found, one ↦ one ▷ (
+      Backup version ↦ Some version
+          when version ≤ supported ∧ (found ▷ (Some best ↦ version > best; None ↦ True));
+      _              ↦ found))
+
+law beside_of
+  ∀ version : 0‥99999. beside_of ("schema-" ⧺ decimal version) = Whole (Backup version)
+  ∀ version : 0‥99999. beside_of ("schema-" ⧺ decimal version ⧺ ".partial-wal") = Unfinished
+  ∀ found : 0‥999, attempt : 0‥999. beside_of
+          ("rolled-back-from-" ⧺ decimal found ⧺ "-" ⧺ decimal attempt)
+      = Whole (Aside found attempt)

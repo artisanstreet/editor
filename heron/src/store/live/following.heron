@@ -1,0 +1,58 @@
+gives Follower, followed, next_news, news_at_hand, unfollowed, while_blocked, told
+
+use store/live/feed (Answer, Arrived, Interest, News, Question)
+
+Follower = Follower {id : ℤ, interest : Interest, bell : Mailbox 𝟙, feed : Service Question Answer}
+
+recheck_after = 5000
+
+told : Service Question Answer × Question → Task 𝟙
+  feed, question ⇒
+    answer ← question @ feed
+    ⇒ answer ▷ (Bells bells ↦ each_rung bells; _ ↦ nothing ())
+
+each_rung : List (Mailbox 𝟙) → Task 𝟙
+  []            ⇒ ! ()
+  bell ∷ bells  ⇒
+    ← post bell ()
+    ⇒ each_rung bells
+
+nothing : 𝟙 → Task 𝟙
+  () ⇒ ! ()
+
+followed : Service Question Answer × Interest → Task Follower
+  feed, interest ⇒
+    bell   ← mailbox ()
+    answer ← Joining interest bell @ feed
+    ! Follower (answer ▷ (Joined id ↦ id; _ ↦ -1)) interest bell feed
+
+unfollowed : Follower → Task 𝟙
+  follower ⇒ ⇒ told follower.feed (Leaving follower.id)
+
+news_at_hand : Follower → Task Arrived
+  Follower id interest bell feed ⇒
+    answer ← Taking id interest bell @ feed
+    ! answer ▷ (Taken arrived ↦ arrived; _ ↦ Lagged)
+
+next_news : Follower → Task Arrived
+  trust finishes
+  follower  ⇒
+    arrived ← news_at_hand follower
+    ⇒ arrived ▷ (Arrived [] ↦ news_after_bell follower; _ ↦ as_it_came arrived)
+
+as_it_came : Arrived → Task Arrived
+  arrived ⇒ ! arrived
+
+news_after_bell : Follower → Task Arrived
+  trust finishes
+  follower  ⇒
+    _ ← letters_within follower.bell recheck_after
+    ⇒ next_news follower
+
+while_blocked : ∀ A. Follower × Running A → Task A ✗ Fault
+  follower, blocked ⇒
+    is_done ← ended_within blocked 0
+    ← is_done ▷ (True ↦ nothing (); False ↦ told follower.feed (SteppingAway follower.id))
+    done    ← wait blocked
+    ← is_done ▷ (True ↦ nothing (); False ↦ told follower.feed (ComingBack follower.id))
+    ! done

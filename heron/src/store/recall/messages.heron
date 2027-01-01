@@ -1,0 +1,117 @@
+gives messages_found
+
+use std/data/list (count, find_first, last, take)
+use std/data/map as maps
+use std/data/map (Map)
+use std/database/sqlite (Plan, checked_query)
+use std/number/integer (smaller)
+use std/text/text as t (holds, replace, split_once)
+use sqlite (DbError, SQLite)
+use api/recall (TextHit)
+use store/recall/scope (clamped, newest_row)
+use store/rows (MessageHitRow)
+use store/tx (Halt, Tx, asked, given_back)
+use text/folded (folded_place, needle)
+use text/spacing (trimmed)
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/search/messages_indexed.sql" as indexed_rows
+use sqlite "store/sql/search/messages_scan.sql" as every_row
+
+Gathered = Gathered {hits : List TextHit, per_thread : Map Text ℤ}
+
+most_per_thread = 3
+
+usual_hits = 30
+
+most_hits = 100
+
+rows_at_once = 200
+
+shortest_indexed = 3
+
+snippet_before = 24
+
+snippet_length = 120
+
+messages_found : Tx × Text × Maybe ℤ → Task (Tx × List TextHit) ✗ DbError ⊎ Halt needs SQLite
+  tx, query, limit ⇒
+    sought = needle (trimmed query)
+    chosen = sought ▷ (
+        "" ↦ given_back tx [];
+        _  ↦ messages_from tx sought newest_row
+            (clamped (limit ▷ (Some n ↦ n; None ↦ usual_hits)) 1 most_hits)
+            (Gathered [] maps.empty))
+    ⇒ chosen
+
+messages_from : Tx × Text × ℤ × ℤ × Gathered → Task (Tx × List TextHit) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, sought, from, limit, found ⇒
+    (tx, rows) ← asked tx (messages_plan sought from)
+    all        = fold rows found (gathered, row ↦ with_message gathered row sought limit)
+    chosen     = last rows ▷ (
+        Some row ↦ messages_from tx sought (row.rowid - 1) limit all
+            when #rows = rows_at_once ∧ #all.hits < limit;
+        _        ↦ given_back tx (reverse all.hits))
+    ⇒ chosen
+
+messages_plan : Text × ℤ → Plan MessageHitRow
+  sought, from  ↦ indexed_rows ("folded : \"" ⧺ replace sought "\"" "\"\"" ⧺ "\"") from rows_at_once
+      when scalars sought ≥ shortest_indexed ∧ ¬ holds sought "\u{0}"
+  _, from       ↦ every_row from rows_at_once
+
+with_message : Gathered × MessageHitRow × Text × ℤ → Gathered
+  found, _, _, limit     ↦ found   when #found.hits ≥ limit
+  found, row, sought, _  ↦ held ≥ most_per_thread ∨ ¬ holds row.folded sought ▷ (
+      True  ↦ found;
+      False ↦ folded_place row.text sought ▷ (
+          Some (start, end) ↦ Gathered (hit_of row start end ∷ found.hits)
+              (maps.put found.per_thread row.thread_id (held + 1));
+          None              ↦ found))
+      where held = maps.find found.per_thread row.thread_id ▷ (Some n ↦ n; None ↦ 0)
+
+hit_of : MessageHitRow × ℤ × ℤ → TextHit
+  row, start, end ↦ TextHit {
+      thread_id = row.thread_id,
+      thread_title = row.title,
+      project_id = project_in row,
+      item_id = row.item_id,
+      position = row.position,
+      created_at = row.created_at,
+      snippet = shown,
+      matched,
+      offset = (start, end),
+      length = #(bytes row.text)}
+      where (shown, matched) = snippet (slice row.text 0 start) (slice row.text start end)
+                (slice row.text end (#(bytes row.text)))
+
+project_in : MessageHitRow → Text
+  row ↦ row.project_id ▷ (Some id ↦ id; None ↦ "")
+
+slice : Text × ℤ × ℤ → Text
+  text, start, end ↦ text_of_bytes (part (bytes text) start (end - start)) ▷ (
+      Some piece ↦ piece;
+      None       ↦ "")
+
+snippet : Text × Text × Text → Text × (ℤ × ℤ)
+  before, matched, after ↦ (
+      lead ⧺ body ⧺ tail,
+      (
+          #(bytes lead) + #(bytes near),
+          #(bytes lead) + smaller (#(bytes near) + #(bytes matched)) (#(bytes body))))
+      where room  = snippet_length - smaller (scalars matched) snippet_length,
+            line  = last_line before,
+            near  =
+                t.drop line (scalars line - smaller (smaller room snippet_before) (scalars line)),
+            lead  = near = line ▷ (True ↦ ""; False ↦ "…"),
+            shown = near ⧺ matched ⧺ first_line after,
+            body  = t.take shown snippet_length,
+            tail  = scalars shown > snippet_length ▷ (True ↦ "…"; False ↦ "")
+
+first_line : Text → Text
+  text ↦ split_once text "\n" ▷ (Some (line, _) ↦ line; None ↦ text)
+
+last_line : Text → Text
+  text ↦ last (t.split text "\n") ▷ (Some line ↦ line; None ↦ "")

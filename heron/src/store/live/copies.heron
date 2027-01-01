@@ -1,0 +1,121 @@
+gives Served ⊎, Copying, blob_copy, image_copy, copies_collected
+
+use std/encoding/hex (to_hex)
+use std/hash/sha256 (digest)
+use std/system/file (Kind, file_facts, folder_entries)
+use std/text/text (take)
+use api/failure (Failure, internal)
+use files/private (Staging, only_owner, stored)
+use store/live/blobs (blob_found)
+use store/live/pictures (Copy, is_resizable, smaller_copy)
+use store/live/store (Store)
+use trouble (reason, warned)
+
+ports Copying = Staging, read_bytes, warned
+
+Served = AsSent (Array Byte) ⊎ AsWebp (Array Byte)
+
+oldest_ms = 14 * 24 * 60 * 60 * 1000
+
+copies_in : Store → Text
+  store ↦ store.cache ⧺ "/variants"
+
+copy_path : Store × Text × ℤ → Text
+  store, key, edge ↦ copies_in store ⧺ "/" ⧺ take key 2 ⧺ "/" ⧺ key ⧺ "-" ⧺ decimal edge ⧺ ".webp"
+
+blob_copy : Store × Text × ℤ → Task (Maybe Served) ✗ Failure needs Copying
+  store, hash, edge ⇒
+    found ← blob_found store hash
+    ⇒ found ▷ (
+        Some path ↦ copy_of_blob path (copy_path store hash edge) edge;
+        None      ↦ nothing_served ())
+
+nothing_served : 𝟙 → Task (Maybe Served) ✗ Failure
+  () ⇒ ! None
+
+copy_of_blob : Text × Text × ℤ → Task (Maybe Served) ✗ Failure needs Copying
+  path, copy, edge ⇒
+    cached ← bytes_if_present copy
+    ⇒ cached ▷ (Some content ↦ served (AsWebp content); None ↦ blob_shrunk path copy edge)
+
+served : Served → Task (Maybe Served) ✗ Failure
+  found ⇒ ! Some found
+
+blob_shrunk : Text × Text × ℤ → Task (Maybe Served) ✗ Failure needs Copying
+  path, copy, edge ⇒
+    content ← bytes_if_present path
+    ⇒ content ▷ (Some content ↦ shrunk_blob content copy edge; None ↦ nothing_served ())
+
+shrunk_blob : Array Byte × Text × ℤ → Task (Maybe Served) ✗ Failure needs Copying
+  content, copy, edge ⇒
+    found ← produced content copy edge
+    ! Some found
+
+bytes_if_present : Text → Task (Maybe (Array Byte)) ✗ Failure needs read_bytes
+  path ⇒ ⇒ path
+      @ read_bytes
+      ▷ (
+          content    ↦ Some content;
+          ✗ NoFile _ ↦ None;
+          ✗ why      ✗ internal ("read image copy " ⧺ path ⧺ ": " ⧺ reason why))
+
+image_copy : Store × Array Byte × ℤ → Task Served ✗ Failure needs Copying
+  store, content, edge   when is_resizable content ⇒
+    key    ← aside (_ ↦ to_hex (digest content))
+    copy   = copy_path store key edge
+    cached ← bytes_if_present copy
+    ⇒ cached ▷ (Some webp ↦ as_webp webp; None ↦ produced content copy edge)
+  _, content, _ ⇒ ! AsSent content
+
+as_webp : Array Byte → Task Served ✗ Failure
+  webp ⇒ ! AsWebp webp
+
+produced : Array Byte × Text × ℤ → Task Served needs Staging, warned
+  content, copy, edge ⇒
+    made ← aside (_ ↦ smaller_copy content edge)
+    ⇒ made ▷ (Original ↦ as_sent content; Made webp ↦ copy_kept copy webp)
+
+as_sent : Array Byte → Task Served
+  content ⇒ ! AsSent content
+
+copy_kept : Text × Array Byte → Task Served needs Staging, warned
+  copy, webp ⇒
+    problem ← stored copy webp only_owner ▷ (_ ↦ None; ✗ why ↦ Some why)
+    ← problem ▷ (Some why ↦ not_kept why; None ↦ answer ())
+    ! AsWebp webp
+
+not_kept : Text → Task 𝟙 needs warned
+  why ⇒ ⇒ "keep the image copy: " ⧺ why @ warned
+
+copies_collected : Store × ℤ → Task ℤ ✗ Failure needs folder_entries, file_facts, remove
+  store, now ⇒
+    folder = copies_in store
+    shards ← folder
+        @ folder_entries
+        ▷ (✗ NoFile _ ↦ []; ✗ why ✗ internal ("list " ⧺ folder ⧺ ": " ⧺ reason why))
+    ⇒ each_shard folder shards (now - oldest_ms) 0
+
+each_shard : Text × List (Text × Kind) × ℤ × ℤ → Task ℤ ✗ Failure
+    needs folder_entries, file_facts, remove
+  _, [], _, count                              ⇒ ! count
+  folder, (name, Folder) ∷ rest, until, count  ⇒
+    shard = folder ⧺ "/" ⧺ name
+    files ← shard @ folder_entries ▷ (✗ why ✗ internal ("list " ⧺ shard ⧺ ": " ⧺ reason why))
+    count ← each_copy shard files until count
+    ⇒ each_shard folder rest until count
+  folder, _ ∷ rest, until, count ⇒ ⇒ each_shard folder rest until count
+
+each_copy : Text × List (Text × Kind) × ℤ × ℤ → Task ℤ ✗ Failure needs file_facts, remove
+  _, [], _, count                        ⇒ ! count
+  shard, (name, _) ∷ rest, until, count  ⇒
+    path   = shard ⧺ "/" ⧺ name
+    facts  ← path @ file_facts ▷ (✗ why ✗ internal ("read the age of " ⧺ path ⧺ ": " ⧺ reason why))
+    is_old = facts.modified / 1000000 ≤ until
+    ← is_old ▷ (True ↦ copy_removed path; False ↦ left_alone ())
+    ⇒ each_copy shard rest until (is_old ▷ (True ↦ count + 1; False ↦ count))
+
+left_alone : 𝟙 → Task 𝟙 ✗ Failure
+  () ⇒ ! ()
+
+copy_removed : Text → Task 𝟙 ✗ Failure needs remove
+  path ⇒ ⇒ path @ remove ▷ (✗ why ✗ internal ("remove old image copy " ⧺ path ⧺ ": " ⧺ reason why))

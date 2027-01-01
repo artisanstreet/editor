@@ -1,0 +1,83 @@
+gives Standing ⊎, Stage ⊎, standing, rebuilt
+
+use std/database/sqlite (Plan, checked_query)
+use sqlite (DbError, SQLite)
+use api/thread (StoredItem, item_from)
+use store/entries (entry_shown, project_row, projection_version)
+use store/items (images_kept)
+use store/keys (position_mask, thread_shift)
+use store/rows (EntriesStaleRow, EntriesStandingRow)
+use store/tx (Halt, Tx, asked, done, first_of, given_back)
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/entries/delete.sql" as delete_entry
+use sqlite "store/sql/entries/set_standing.sql" as set_standing
+use sqlite "store/sql/entries/set_unread.sql" as set_unread
+use sqlite "store/sql/entries/stale.sql" as stale_rows
+use sqlite "store/sql/entries/standing.sql" as standing_row
+
+Standing = Current ⊎ Outdated
+
+Stage = Begin ⊎ After ℤ ⊎ Finished
+
+lowest_key = -(2^63)
+
+standing : Tx → Task (Tx × Standing) ✗ DbError ⊎ Halt needs SQLite
+  tx ⇒
+    (tx, found) ← first_of tx standing_row
+    ! (
+        tx,
+        found ▷ (
+            Some (EntriesStandingRow version complete) ↦ Current
+                when complete ≠ 0 ∧ version = projection_version;
+            _ ↦ Outdated))
+
+rebuilt : Tx × (Stage × ℤ) → Task (Tx × Stage) ✗ DbError ⊎ Halt needs SQLite
+  tx, (Begin, _) ⇒
+    tx ← done tx (set_standing projection_version 0)
+    ! (tx, After lowest_key)
+  tx, (Finished, _)       ⇒ ! (tx, Finished)
+  tx, (After key, limit)  ⇒
+    (tx, rows) ← asked tx (outdated_after key limit)
+    chosen     = rows ▷ ([] ↦ ended tx; _ ↦ each_projected tx rows key)
+    ⇒ chosen
+
+outdated_after : ℤ × ℤ → Plan EntriesStaleRow
+  key, limit ↦ stale_rows key projection_version limit thread_shift position_mask
+
+ended : Tx → Task (Tx × Stage) ✗ DbError ⊎ Halt needs SQLite
+  tx ⇒
+    (tx, left) ← first_of tx (outdated_after lowest_key 1)
+    chosen     = left ▷ (Some _ ↦ given_back tx (After lowest_key); None ↦ completed tx)
+    ⇒ chosen
+
+completed : Tx → Task (Tx × Stage) ✗ DbError ⊎ Halt needs SQLite
+  tx ⇒
+    tx ← done tx (set_standing projection_version 1)
+    ! (tx, Finished)
+
+each_projected : Tx × List EntriesStaleRow × ℤ → Task (Tx × Stage) ✗ DbError ⊎ Halt needs SQLite
+  tx, [], reached    ⇒ ! (tx, After reached)
+  tx, row ∷ rest, _  ⇒
+    tx ← projected_row tx row
+    ⇒ each_projected tx rest row.key
+
+projected_row : Tx × EntriesStaleRow → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, EntriesStaleRow key (Some _) (Some id) run body _ ⇒
+    chosen = readable id body ▷ (
+        Some item ↦ projected_item tx key run item;
+        None      ↦ done tx (set_unread key projection_version))
+    ⇒ chosen
+  tx, row ⇒ ⇒ done tx (delete_entry row.key)
+
+readable : Text × Maybe Text → Maybe StoredItem
+  id, Some body  ↦ item_from body ▷ (item ↦ Some (item {id}); ✗ _ ↦ None)
+  _, None        ↦ None
+
+projected_item : Tx × ℤ × Maybe Text × StoredItem → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, key, run, item ⇒
+    (tx, found) ← entry_shown tx item
+    tx          ← done tx (project_row key run item found)
+    ⇒ images_kept tx item

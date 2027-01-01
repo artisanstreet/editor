@@ -1,0 +1,14 @@
+gives kinds_text, newest_row, clamped
+
+use std/format/json (Json)
+use std/number/integer (larger, smaller)
+use api/recall (RecallKind, RecallScope, recall_styles)
+use wire
+
+newest_row = 2^63 - 1
+
+kinds_text : RecallScope → Text
+  scope ↦ encoded_text scope.kinds shape recall_styles
+
+clamped : ℤ × ℤ × ℤ → ℤ
+  n, least, most ↦ larger least (smaller most n)

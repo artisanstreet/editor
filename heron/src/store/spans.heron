@@ -1,4 +1,4 @@
-gives Place ⊎, Span ⊎, place_of, lane_of, appended, moved, clipped, span_of
+gives Place ⊎, Span ⊎, place_of, inserted, lane_of, appended, moved, clipped, span_of
 
 use std/database/sqlite (Plan, checked_query)
 use std/number/integer (larger, smaller)

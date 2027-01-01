@@ -1,0 +1,294 @@
+gives Step ⊎, migration, newest_version, stepped
+
+use std/data/list (find_first)
+use std/database/sqlite (Plan, checked_query)
+use std/format/json (Json)
+use sqlite (DbError, SQLite)
+use api/failure (Failure, internal)
+use api/thread (StoredItem, item_body, item_in)
+use json (at, read, text_at, written)
+use store/collection (normalized, with_kept_texts)
+use store/content (owned_by)
+use store/parts (content_in)
+use store/rows (ApprovalRow, BlockRow, IdBodyRow, RecallItemsRow, RootRow, ThreadRow, ValueRow)
+use store/schema/frozen (edit_totals_of, folds_into_work, label_of, needs_label)
+use store/schema/payloads (
+    canonical_configs, canonical_default, canonical_question, canonical_thread, legacy_approval,
+    legacy_output, moved_approval, with_model_permissions)
+use store/schema/placing (Room, enough_room, items_placed, positions_separated)
+use store/schema/spans (spans_filled)
+use store/tx (Halt, Tx, as_it_is, asked, done, first_of, given_back, granted, halted, ran, stopped)
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/schema/approval_as_tool.sql" as set_approval
+use sqlite "store/sql/schema/approval_target.sql" as gated_item
+use sqlite "store/sql/schema/approvals.sql" as old_approvals
+use sqlite "store/sql/schema/bodies/all.sql" as all_bodies
+use sqlite "store/sql/schema/bodies/edits.sql" as edit_bodies
+use sqlite "store/sql/schema/bodies/questions.sql" as question_bodies
+use sqlite "store/sql/schema/bodies/roots.sql" as root_bodies
+use sqlite "store/sql/schema/bodies/said.sql" as said_bodies
+use sqlite "store/sql/schema/bodies/threads.sql" as thread_bodies
+use sqlite "store/sql/schema/delete_item.sql" as delete_item
+use sqlite "store/sql/schema/first_chunk.sql" as first_chunk
+use sqlite "store/sql/schema/kv_value.sql" as saved_value
+use sqlite "store/sql/schema/mark_work.sql" as mark_work
+use sqlite "store/sql/schema/set_edit_totals.sql" as set_edit_totals
+use sqlite "store/sql/schema/set_item_body.sql" as set_item_body
+use sqlite "store/sql/schema/set_kv_value.sql" as set_saved_value
+use sqlite "store/sql/schema/set_outline.sql" as set_outline
+use sqlite "store/sql/schema/set_thread_body.sql" as set_thread_body
+use "store/sql/schema/versions/v01.sql" as v01
+use "store/sql/schema/versions/v02.sql" as v02
+use "store/sql/schema/versions/v03.sql" as v03
+use "store/sql/schema/versions/v04.sql" as v04
+use "store/sql/schema/versions/v05.sql" as v05
+use "store/sql/schema/versions/v06.sql" as v06
+use "store/sql/schema/versions/v07.sql" as v07
+use "store/sql/schema/versions/v08.sql" as v08
+use "store/sql/schema/versions/v09.sql" as v09
+use "store/sql/schema/versions/v11.sql" as v11
+use "store/sql/schema/versions/v12.sql" as v12
+use "store/sql/schema/versions/v13.sql" as v13
+use "store/sql/schema/versions/v14.sql" as v14
+use "store/sql/schema/versions/v15.sql" as v15
+use "store/sql/schema/versions/v16.sql" as v16
+use "store/sql/schema/versions/v17.sql" as v17
+use "store/sql/schema/versions/v18.sql" as v18
+use "store/sql/schema/versions/v19.sql" as v19
+use "store/sql/schema/versions/v21.sql" as v21
+use "store/sql/schema/versions/v22_a.sql" as v22_a
+use "store/sql/schema/versions/v22_b.sql" as v22_b
+use "store/sql/schema/versions/v23.sql" as v23
+use "store/sql/schema/versions/v25.sql" as v25
+use "store/sql/schema/versions/v26.sql" as v26
+use "store/sql/schema/versions/v27.sql" as v27
+use "store/sql/schema/versions/v28_a.sql" as v28_a
+use "store/sql/schema/versions/v28_b.sql" as v28_b
+use "store/sql/schema/versions/v29.sql" as v29
+use "store/sql/schema/versions/v31.sql" as v31
+use "store/sql/schema/versions/v32.sql" as v32
+use "store/sql/schema/versions/v33.sql" as v33
+use "store/sql/schema/versions/v34.sql" as v34
+use "store/sql/schema/versions/v35.sql" as v35
+use "store/sql/schema/versions/v36.sql" as v36
+use "store/sql/schema/versions/v37.sql" as v37
+use "store/sql/schema/versions/v38.sql" as v38
+use "store/sql/schema/versions/v39.sql" as v39
+use "store/sql/schema/versions/v40.sql" as v40
+use "store/sql/schema/versions/v41.sql" as v41
+use "store/sql/schema/versions/v42.sql" as v42
+use "store/sql/schema/versions/v43.sql" as v43
+use "store/sql/schema/versions/v44.sql" as v44
+use "store/sql/schema/versions/v45_a.sql" as v45_a
+use "store/sql/schema/versions/v45_b.sql" as v45_b
+use "store/sql/schema/versions/v46.sql" as v46
+use "store/sql/schema/versions/v47.sql" as v47
+
+Step = Batch Text
+     ⊎ CountEdits
+     ⊎ RewritePayloads
+     ⊎ KeepSources
+     ⊎ KeepCollections
+     ⊎ MoveApprovals
+     ⊎ MarkWork
+     ⊎ GiveModelPermissions
+     ⊎ LabelOutline
+     ⊎ FillSpans
+     ⊎ NeedRoom
+     ⊎ SeparatePositions
+     ⊎ PlaceItems
+
+Rewrite = CountsEdits ⊎ RewritesThread ⊎ RewritesQuestion ⊎ MarksWork ⊎ LabelsOutline ⊎ KeepsSources
+        ⊎ KeepsCollections
+
+newest_version = 47
+
+model_configs = "model_engine_configs"
+
+migration : ℤ → List Step
+  1   ↦ [Batch v01]
+  2   ↦ [Batch v02]
+  3   ↦ [Batch v03]
+  4   ↦ [Batch v04]
+  5   ↦ [Batch v05]
+  6   ↦ [Batch v06]
+  7   ↦ [Batch v07]
+  8   ↦ [Batch v08]
+  9   ↦ [Batch v09, CountEdits]
+  10  ↦ [RewritePayloads]
+  11  ↦ [Batch v11]
+  12  ↦ [Batch v12]
+  13  ↦ [Batch v13, KeepSources]
+  14  ↦ [Batch v14, KeepCollections]
+  15  ↦ [Batch v15]
+  16  ↦ [Batch v16]
+  17  ↦ [MoveApprovals, Batch v17]
+  18  ↦ [Batch v18]
+  19  ↦ [Batch v19]
+  20  ↦ []
+  21  ↦ [Batch v21]
+  22  ↦ [Batch v22_a, MarkWork, Batch v22_b]
+  23  ↦ [Batch v23]
+  24  ↦ [GiveModelPermissions]
+  25  ↦ [Batch v25]
+  26  ↦ [Batch v26]
+  27  ↦ [Batch v27]
+  28  ↦ [Batch v28_a, LabelOutline, Batch v28_b]
+  29  ↦ [Batch v29]
+  30  ↦ []
+  31  ↦ [Batch v31]
+  32  ↦ [Batch v32]
+  33  ↦ [Batch v33, FillSpans]
+  34  ↦ [Batch v34]
+  35  ↦ [Batch v35]
+  36  ↦ [Batch v36]
+  37  ↦ [Batch v37]
+  38  ↦ [Batch v38]
+  39  ↦ [Batch v39]
+  40  ↦ [Batch v40]
+  41  ↦ [Batch v41]
+  42  ↦ [Batch v42]
+  43  ↦ [Batch v43]
+  44  ↦ [Batch v44]
+  45  ↦ [NeedRoom, SeparatePositions, Batch v45_a, PlaceItems, Batch v45_b]
+  46  ↦ [Batch v46]
+  47  ↦ [Batch v47]
+  _   ↦ []
+
+stepped : Tx × Room × Step → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, _, Batch sql        ⇒ ⇒ ran tx sql
+  tx, _, CountEdits       ⇒ ⇒ each_body tx CountsEdits 0
+  tx, _, KeepSources      ⇒ ⇒ each_body tx KeepsSources 0
+  tx, _, KeepCollections  ⇒ ⇒ each_body tx KeepsCollections 0
+  tx, _, MarkWork         ⇒ ⇒ each_body tx MarksWork 0
+  tx, _, LabelOutline     ⇒ ⇒ each_body tx LabelsOutline 0
+  tx, _, MoveApprovals    ⇒
+    (tx, rows) ← asked tx old_approvals
+    ⇒ each_approval tx rows
+  tx, _, GiveModelPermissions  ⇒ ⇒ value_rewritten tx model_configs with_model_permissions
+  tx, _, FillSpans             ⇒ ⇒ spans_filled tx
+  tx, room, NeedRoom           ⇒ ⇒ enough_room tx room
+  tx, _, SeparatePositions     ⇒ ⇒ positions_separated tx
+  tx, _, PlaceItems            ⇒ ⇒ items_placed tx
+  tx, _, RewritePayloads       ⇒
+    tx ← each_body tx RewritesThread 0
+    tx ← value_rewritten tx "default_engine_config" canonical_default
+    tx ← value_rewritten tx model_configs canonical_configs
+    ⇒ each_body tx RewritesQuestion 0
+
+bodies_after : Rewrite × ℤ → Plan RecallItemsRow
+  CountsEdits, after       ↦ edit_bodies after
+  RewritesThread, after    ↦ thread_bodies after
+  RewritesQuestion, after  ↦ question_bodies after
+  MarksWork, after         ↦ root_bodies after
+  LabelsOutline, after     ↦ said_bodies after
+  _, after                 ↦ all_bodies after
+
+each_body : Tx × Rewrite × ℤ → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, rewrite, after ⇒
+    (tx, rows) ← asked tx (bodies_after rewrite after)
+    chosen     = rows ▷ ([] ↦ as_it_is tx; _ ↦ rewritten_rows tx rewrite rows after)
+    ⇒ chosen
+
+rewritten_rows : Tx × Rewrite × List RecallItemsRow × ℤ → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, rewrite, [], after      ⇒ ⇒ each_body tx rewrite after
+  tx, rewrite, row ∷ rest, _  ⇒
+    (tx, body) ← granted tx (_ ↦ stored_json row.id row.body)
+    tx         ← rewritten tx rewrite row body
+    ⇒ rewritten_rows tx rewrite rest row.rowid
+
+stored_json : Text × Text → Json ✗ Failure
+  id, body ↦ read body ▷ (✗ _ ✗ internal (id ⧺ " is not JSON"))
+
+rewritten : Tx × Rewrite × RecallItemsRow × Json → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, CountsEdits, row, body ⇒
+    chosen = edit_totals_of (at (at body "kind") "tool") ▷ (
+        Some totals ↦ done tx (set_edit_totals row.id (Some totals.added) (Some totals.removed));
+        None        ↦ as_it_is tx)
+    ⇒ chosen
+  tx, RewritesThread, row, body    ⇒
+      ⇒ done tx (set_thread_body row.id (written (canonical_thread body)))
+  tx, RewritesQuestion, row, body  ⇒
+    (tx, question) ← granted tx (_ ↦ canonical_question row.id body)
+    ⇒ done tx (set_item_body row.id (written question))
+  tx, MarksWork, row, body ⇒
+    chosen = folds_into_work body ▷ (True ↦ done tx (mark_work row.id); False ↦ as_it_is tx)
+    ⇒ chosen
+  tx, LabelsOutline, row, body ⇒
+    chosen = needs_label body ▷ (
+        True  ↦ labelled tx row.id (at (at body "kind") "text");
+        False ↦ as_it_is tx)
+    ⇒ chosen
+  tx, KeepsSources, row, body ⇒
+    (tx, item) ← granted tx (_ ↦ current_item row.id body)
+    (tx, item) ← with_kept_texts tx item
+    ⇒ item_kept tx row item
+  tx, KeepsCollections, row, body ⇒
+    (tx, item) ← granted tx (_ ↦ current_item row.id body)
+    (tx, item) ← normalized tx item None
+    ⇒ item_kept tx row item
+
+current_item : Text × Json → StoredItem ✗ Failure
+  id, body ↦ item_in (legacy_approval (legacy_output body))
+      ▷ (✗ Unfit _ why ✗ internal ("decode the stored item " ⧺ id ⧺ ": " ⧺ why))
+
+item_kept : Tx × RecallItemsRow × StoredItem → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, row, item ⇒
+    body   = written (item_body item)
+    saving = body = row.body ▷ (True ↦ as_it_is tx; False ↦ done tx (set_item_body row.id body))
+    tx     ← saving
+    ⇒ owned_by tx item.id (content_in item.kind) False
+
+labelled : Tx × Text × Json → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, id, Str body  ⇒ ⇒ done tx (set_outline id (Some (label_of body)))
+  tx, id, stored    ⇒
+    chosen = text_at stored "id" ▷ (Some content ↦ labelled_from tx id content; None ↦ as_it_is tx)
+    ⇒ chosen
+
+labelled_from : Tx × Text × Text → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, id, content ⇒
+    (tx, found) ← first_of tx (first_chunk content)
+    (tx, body)  ← granted tx (_ ↦ chunk_text content found)
+    ⇒ done tx (set_outline id (Some (label_of body)))
+
+chunk_text : Text × Maybe BlockRow → Text ✗ Failure
+  content, None                  ✗ internal ("stored text " ⧺ content ⧺ " is not stored")
+  content, Some (BlockRow data)  ↦ text_of_bytes data ▷ (
+      Some body ↦ body;
+      None      ✗ internal ("the start of stored text " ⧺ content ⧺ " is not UTF-8"))
+
+value_rewritten : Tx × Text × (Json → Json) → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, key, change ⇒
+    (tx, found) ← first_of tx (saved_value key)
+    chosen      = found ▷ (
+        Some (ValueRow value) ↦ value_changed tx key value change;
+        None                  ↦ as_it_is tx)
+    ⇒ chosen
+
+value_changed : Tx × Text × Text × (Json → Json) → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, key, value, change ⇒
+    (tx, old) ← granted tx (_ ↦ stored_json key value)
+    ⇒ done tx (set_saved_value key (written (change old)))
+
+each_approval : Tx × List ApprovalRow → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, []          ⇒ ! tx
+  tx, row ∷ rest  ⇒
+    (tx, body)  ← granted tx (_ ↦ stored_json row.id row.body)
+    looked      = text_at (at body "kind") "target" ▷ (
+        Some target ↦ first_of tx (gated_item target row.thread_id);
+        None        ↦ given_back tx None)
+    (tx, gated) ← looked
+    chosen      = gated ▷ (
+        Some found ↦ approval_moved tx row.id body found;
+        None       ↦ done tx (set_approval row.id (written (legacy_approval body))))
+    tx          ← chosen
+    ⇒ each_approval tx rest
+
+approval_moved : Tx × Text × Json × IdBodyRow → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, id, approval, found ⇒
+    (tx, gated) ← granted tx (_ ↦ stored_json found.id found.body)
+    tx          ← done tx (set_item_body found.id (written (moved_approval gated approval)))
+    ⇒ done tx (delete_item id)

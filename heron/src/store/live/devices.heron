@@ -1,0 +1,110 @@
+gives Known, Authorizing, Signalling, keys_known, device_for, changes_watched, signal_prepared,
+    device_ended
+
+use std/system/file (Access, append_to, close_file, file_facts, open_at)
+use api/failure (internal)
+use store/live/feed (News, Question)
+use store/live/following (told)
+use store/live/store (Reading, Store, Writing, read_from, written)
+use store/pairing (device_keys, device_revoked, devices_revision, gone_devices)
+use store/tx (Halt, StoreProblem, Tx, given_back)
+use sqlite (DbError, SQLite)
+use trouble (reason)
+
+ports Authorizing = Reading
+
+ports Signalling = Writing, write
+
+Known = Known {revision : ℤ, keys : List (Text × Text)}
+
+watch_every = 500
+
+keys_known : Maybe Known ⇝ Known
+  Known (-1) []
+  Known _ _           ? ⊣     ⇒ ⊣
+  Known revision keys ? None  ! Known revision keys                        ⇒ Known revision keys
+  Known _ _           ? Some (Known revision keys)  ! Known revision keys  ⇒ Known revision keys
+
+device_for : Store × Service (Maybe Known) Known × Text → Task (Maybe Text) ✗ StoreProblem
+    needs Authorizing
+  store, board, certificate ⇒
+    known ← None @ board
+    fresh ← read_from store known.revision keys_since
+    now   ← fresh ▷ (Some known ↦ renewed store board known; None ↦ as_known known)
+    ! device_of now.keys certificate
+
+as_known : Known → Task Known
+  known ⇒ ! known
+
+renewed : Store × Service (Maybe Known) Known × Known → Task Known
+  store, board, fresh ⇒
+    before ← None @ board
+    _      ← Some fresh @ board
+    ← each_ended store (gone_devices before.keys fresh.keys)
+    ! fresh
+
+each_ended : Store × List Text → Task 𝟙
+  _, []                 ⇒ ! ()
+  store, device ∷ rest  ⇒
+    ← told store.feed (Announced (Revoked device))
+    ⇒ each_ended store rest
+
+keys_since : Tx × ℤ → Task (Tx × Maybe Known) ✗ DbError ⊎ Halt needs SQLite
+  tx, revision ⇒
+    (tx, stored) ← devices_revision tx
+    chosen       = stored = revision ▷ (True ↦ given_back tx None; False ↦ keys_at tx stored)
+    ⇒ chosen
+
+keys_at : Tx × ℤ → Task (Tx × Maybe Known) ✗ DbError ⊎ Halt needs SQLite
+  tx, revision ⇒
+    (tx, keys) ← device_keys tx
+    ! (tx, Some (Known revision keys))
+
+device_of : List (Text × Text) × Text → Maybe Text
+  [], _                          ↦ None
+  (key, id) ∷ rest, certificate  ↦ key = certificate ▷ (
+      True  ↦ Some id;
+      False ↦ device_of rest certificate)
+
+signal_path : Store → Text
+  store ↦ store.folder ⧺ "/devices.changed"
+
+signal_prepared : Store → Task 𝟙 ✗ Text needs append_to
+  store ⇒ ⇒ (signal_path store, [])
+      @ append_to
+      ▷ (✗ why ✗ "create " ⧺ signal_path store ⧺ ": " ⧺ reason why)
+
+changes_watched : Store → Task 𝟙 needs file_facts, sleep
+  store ⇒
+    at ← signal_at store
+    ⇒ each_look store at
+
+each_look : Store × Maybe ℤ → Task 𝟙 needs file_facts, sleep
+  trust finishes
+  store, before  ⇒
+    ← watch_every @ sleep
+    at ← signal_at store
+    ← at = before ▷ (True ↦ answer (); False ↦ told store.feed (Announced DevicesChanged))
+    ⇒ each_look store at
+
+signal_at : Store → Task (Maybe ℤ) needs file_facts
+  store ⇒ ⇒ signal_path store @ file_facts ▷ (facts ↦ Some facts.modified; ✗ _ ↦ None)
+
+device_ended : Store × Text → Task Bool ✗ StoreProblem needs Signalling
+  store, device ⇒
+    is_revoked ← written store device device_revoked
+    ⇒ is_revoked ▷ (True ↦ end_announced store device; False ↦ not_known ())
+
+not_known : 𝟙 → Task Bool ✗ StoreProblem
+  () ⇒ ! False
+
+end_announced : Store × Text → Task Bool ✗ StoreProblem needs now, write
+  store, device ⇒
+    ← told store.feed (Announced (Revoked device))
+    at ← () @ now
+    ← (signal_path store, decimal at)
+        @ write
+        ▷ (✗ why ✗ Declined
+            (internal
+                ("tell other processes that device " ⧺ device ⧺ " was revoked: " ⧺ reason why)))
+    ! True

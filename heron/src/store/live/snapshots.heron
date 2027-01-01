@@ -1,0 +1,93 @@
+gives snapshot_path, snapshot_kept, view_of_resource, snapshots_collected
+
+use std/data/list (flat_map)
+use std/data/set as sets
+use std/data/set (Set)
+use std/database/sqlite (Plan, checked_query)
+use std/encoding/hex (to_hex)
+use std/system/entropy
+use std/system/file (
+    Access, Kind, close_file, folder_entries, hard_link, make_folder, file_facts, make_folders,
+    open_at, write_at)
+use std/system/path (folder_of)
+use sqlite (DbError, SQLite)
+use api/failure (Failure, internal)
+use files/tree (Clearing, cleared)
+use store/live/store (Reading, Store, read_from, scanned)
+use store/resources (ResourceView, resource_view, snapshot_place)
+use store/rows (IdRow)
+use store/tx (Halt, Tx, asked, problem_failure)
+use trouble (reason)
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/state/thread_ids.sql" as thread_ids
+
+resources_in : Store → Text
+  store ↦ store.folder ⧺ "/resources"
+
+snapshot_path : Store × Text × Text × Text × Bool → Maybe Text
+  store, thread, item, written, from_home ↦ snapshot_place thread item written from_home ▷ (
+      Some parts ↦ Some (join (resources_in store ∷ parts) "/");
+      None       ↦ None)
+
+snapshot_kept : Text × Array Byte → Task Bool ✗ Failure
+    needs make_folder, file_facts, entropy, open_at, write_at, close_file, hard_link, remove
+  target, content ⇒
+    folder   = folder_of target
+    ← make_folders folder ▷ (✗ why ✗ internal ("create " ⧺ folder ⧺ ": " ⧺ reason why))
+    name     ← 8 @ entropy
+    waiting  = folder ⧺ "/.artisan-" ⧺ to_hex name ⧺ ".tmp"
+    ← filled waiting content
+        ▷ (✗ why ✗ internal ("copy resource into " ⧺ target ⧺ ": " ⧺ reason why))
+    linked   ← (waiting, target) @ hard_link ▷ (_ ↦ None; ✗ why ↦ Some (reason why))
+    ← waiting @ remove ▷ (✗ _ ↦ ())
+    is_there ← target @ file_facts ▷ (_ ↦ True; ✗ _ ↦ False)
+    ⇒ linked ▷ (
+        None     ↦ told True;
+        Some why ↦ is_there ▷ (True ↦ told False; False ↦ not_published target why))
+
+told : Bool → Task Bool ✗ Failure
+  is_new ⇒ ! is_new
+
+not_published : Text × Text → Task Bool ✗ Failure
+  target, why ⇒ ✗ internal ("publish resource snapshot " ⧺ target ⧺ ": " ⧺ why)
+
+filled : Text × Array Byte → Task 𝟙 ✗ FileError needs open_at, write_at, close_file
+  path, content ⇒
+    file ← (path, Only) @ open_at
+    ← (file, 0, content) @ write_at
+    ⇒ file @ close_file
+
+view_of_resource : Store × Text × Text × Text → Task ResourceView ✗ Failure needs Reading
+  store, thread, item, project ⇒
+      ⇒ read_from store (thread, item, project) view_read ▷ (✗ why ✗ problem_failure why)
+
+view_read : Tx × (Text × Text × Text) → Task (Tx × ResourceView) ✗ DbError ⊎ Halt needs SQLite
+  tx, (thread, item, project) ⇒ ⇒ resource_view tx thread item project
+
+snapshots_collected : Store → Task ℤ ✗ Failure needs Reading, Clearing
+  store ⇒
+    folder  = resources_in store
+    entries ← folder
+        @ folder_entries
+        ▷ (✗ NoFile _ ↦ []; ✗ why ✗ internal ("list " ⧺ folder ⧺ ": " ⧺ reason why))
+    threads ← scanned store () threads_known ▷ (✗ why ✗ problem_failure why)
+    ⇒ each_cleared folder
+        (flat_map entries (name, kind ↦ kind = Folder ∧ ¬ sets.has threads name ▷ (
+            True  ↦ [name];
+            False ↦ [])))
+        0
+
+threads_known : Tx × 𝟙 → Task (Tx × Set Text) ✗ DbError ⊎ Halt needs SQLite
+  tx, _ ⇒
+    (tx, rows) ← asked tx thread_ids
+    ! (tx, sets.set_from (map rows (row ↦ row.id)))
+
+each_cleared : Text × List Text × ℤ → Task ℤ ✗ Failure needs Clearing
+  _, [], count                ⇒ ! count
+  folder, name ∷ rest, count  ⇒
+    path = folder ⧺ "/" ⧺ name
+    ← cleared path ▷ (✗ why ✗ internal ("remove " ⧺ path ⧺ ": " ⧺ reason why))
+    ⇒ each_cleared folder rest (count + 1)

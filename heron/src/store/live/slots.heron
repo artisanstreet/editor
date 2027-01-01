@@ -1,0 +1,45 @@
+gives Slots, Turn ⊎, Slot ⊎, sharing
+
+use std/data/list (count, largest, range, smallest)
+
+Slots = Slots {next : ℤ, held : List Held}
+
+Held = Held {ticket : ℤ, place : ℤ, since : ℤ}
+
+Turn = Entering {places : ℤ, at : ℤ} ⊎ Left {ticket : ℤ}
+
+Slot = Slot {ticket : ℤ, place : ℤ}
+
+forgotten_after = 60000
+
+sharing : Turn ⇝ Slot
+  Sharing (Slots 0 [])
+  Sharing _     ? ⊣     ⇒ ⊣
+  Sharing slots ? turn  ! slot  ⇒ Sharing next   where (next, slot) = taken slots turn
+
+taken : Slots × Turn → Slots × Slot
+  slots, Left ticket         ↦
+      (slots {held = keep slots.held (held ↦ held.ticket ≠ ticket)}, Slot ticket 0)
+  slots, Entering places at  ↦
+      (Slots (slots.next + 1) (Held slots.next place at ∷ held), Slot slots.next place)
+      where held  = keep slots.held (held ↦ at - held.since < forgotten_after),
+            place = least_busy held places
+
+least_busy : List Held × ℤ → ℤ
+  held, places ↦ smallest (map (range 0 (places - 1)) (place ↦ (busy held place, place))) ▷ (
+      Some (_, place) ↦ place;
+      None            ↦ 0)
+
+busy : List Held × ℤ → ℤ
+  held, place ↦ count held (one ↦ one.place = place)
+
+entered : ℤ × ℤ → List Held
+  places, turns ↦ (fold (range 1 turns) (Slots 0 []) (slots, _ ↦
+      taken slots (Entering places 0) ▷ ((next, _) ↦ next))).held
+
+spread : List Held × ℤ → ℤ
+  held, places ↦ (smallest sizes, largest sizes) ▷ ((Some least, Some most) ↦ most - least; _ ↦ 0)
+      where sizes = map (range 0 (places - 1)) (place ↦ busy held place)
+
+law entered
+  ∀ places : 1‥8, turns : 1‥40. spread (entered places turns) places ≤ 1

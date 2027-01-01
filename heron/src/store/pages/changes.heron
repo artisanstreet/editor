@@ -1,4 +1,5 @@
-gives StreamSeed ⊎, stream_seed, changes_since, stream_replay, highest_seq
+gives StreamSeed ⊎, ChangesPage ⊎, stream_seed, changes_since, changes_page, stream_replay,
+    highest_seq
 
 use std/data/map as maps
 use std/data/map (Map)
@@ -17,13 +18,15 @@ use store/items (edits_in_thread, item_change, item_of_row)
 use store/pages/threads (items_awaiting_user, turn_holders)
 use store/parts (holds_the_turn)
 use store/records (project_in, run_in, thread_in)
-use store/rows (FoundRow, ItemRow, MaybeBodyRow, StateChangesSinceRow, StateMaxSeqRow)
+use store/rows (
+    FoundRow, ItemRow, MaybeBodyRow, StateChangesPageRow, StateChangesSinceRow, StateMaxSeqRow)
 use store/settings (readable)
 use store/tx (Halt, Tx, asked, first_of, given_back, granted)
 use "store/tables.sql" as tables
 
 reader sqlite = checked_query tables
 
+use sqlite "store/sql/state/changes_page.sql" as page_rows
 use sqlite "store/sql/state/changes_since.sql" as change_rows
 use sqlite "store/sql/state/exceeds_change_limit.sql" as exceeds_limit
 use sqlite "store/sql/state/max_seq.sql" as newest_seq
@@ -32,7 +35,11 @@ use sqlite "store/sql/state/seed_runs.sql" as seed_runs
 StreamSeed =
     StreamSeed {active_runs : List Run, waiting : List PendingItem, turn_holders : List PendingItem}
 
+ChangesPage = ChangesPage {changes : List Envelope, reached : ℤ}
+
 most_live_runs = 400
+
+most_page_rows = 256
 
 most_replay_bytes = 16 * 1024 * 1024
 
@@ -156,3 +163,25 @@ stream_replay : Tx × ℤ × ℤ × Bool × Maybe Text → Task (Tx × (StreamSe
     (tx, seed)    ← stream_seed tx since seen
     (tx, backlog) ← changes_since tx since limit summary seen
     ! (tx, (seed, backlog))
+
+changes_page : Tx × (ℤ × ℤ × Bool × Maybe Text) → Task (Tx × ChangesPage) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, (after, through, summary, observed) ⇒
+    (tx, rows)    ← asked tx (page_rows after through most_page_rows summary (observed ▷ (
+        Some id ↦ id;
+        None    ↦ "")))
+    (tx, changes) ← each_change tx (map rows as_since) maps.empty []
+    ! (
+        tx,
+        ChangesPage changes (#rows = most_page_rows ▷ (
+            True  ↦ fold rows after (_, row ↦ row.seq);
+            False ↦ through)))
+
+as_since : StateChangesPageRow → StateChangesSinceRow
+  row ↦ StateChangesSinceRow {
+      seq = row.seq,
+      kind = row.kind,
+      body = row.kind ▷ ("thread_removed" ↦ Some "null"; _ ↦ row.body),
+      id = row.id ▷ (Some id ↦ id; None ↦ ""),
+      thread_id = row.thread_id,
+      position = row.position}

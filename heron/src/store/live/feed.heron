@@ -1,0 +1,187 @@
+gives Feed, Interest ⊎, Origin ⊎, Published ⊎, News ⊎, Arrived ⊎, Question ⊎, Answer ⊎, Measure ⊎,
+    Limit ⊎, feeding, usual_limit, everything, local_live, peer_commits, own_commits, only
+
+use std/data/map as maps
+use std/data/map (Map)
+use std/data/list (sum)
+use std/number/integer (larger)
+use api/change (Change, Edits, Envelope)
+use store/tx (Notice)
+
+Origin = Local ⊎ Relayed
+
+Interest = Changes (Envelope × Origin → Bool) ⊎ Notices ⊎ Devices
+
+Published = Published {revision : ℤ, envelope : Envelope}
+
+News = Told Published
+     ⊎ Missed {through : ℤ}
+     ⊎ Noticed Notice
+     ⊎ Revoked {device : Text}
+     ⊎ DevicesChanged
+
+Arrived = Arrived (List News) ⊎ Lagged
+
+Limit = Limit {live_bytes : ℤ, live_events : ℤ, changes : ℤ}
+
+Inbox = Inbox {
+    interest : Interest,
+    bell : Mailbox 𝟙,
+    is_away : Bool,
+    unread : List News,
+    live_bytes : ℤ,
+    live_events : ℤ,
+    changes : ℤ}
+
+Feed = Feed {limit : Limit, through : ℤ, commits : ℤ, revision : ℤ, next : ℤ, inboxes : Map ℤ Inbox}
+
+Measure = Measure {through : ℤ, commits : ℤ, revision : ℤ, unread : ℤ, live_bytes : ℤ}
+
+Question = Opening Limit
+         ⊎ Committed {seq : ℤ, changes : List Envelope, notices : List Notice, origin : Origin}
+         ⊎ Spoken {change : Change, origin : Origin}
+         ⊎ Announced News
+         ⊎ Joining {interest : Interest, bell : Mailbox 𝟙}
+         ⊎ Taking {id : ℤ, interest : Interest, bell : Mailbox 𝟙}
+         ⊎ Leaving ℤ
+         ⊎ SteppingAway ℤ
+         ⊎ ComingBack ℤ
+         ⊎ Measuring
+
+Answer = Bells (List (Mailbox 𝟙)) ⊎ Joined ℤ ⊎ Taken Arrived ⊎ Measured Measure
+
+usual_limit = Limit {live_bytes = 32 * 1024 * 1024, live_events = 8192, changes = 16384}
+
+feeding : Question ⇝ Answer
+  Going (Feed usual_limit 0 0 0 0 maps.empty)
+  Going _    ? ⊣         ⇒ ⊣
+  Going feed ? question  ! answer  ⇒ Going next   where (next, answer) = answered feed question
+
+answered : Feed × Question → Feed × Answer
+  feed, Opening limit            ↦ (feed {limit}, Bells [])
+  feed, Committed seq changes notices origin  ↦
+      delivered
+          (feed {
+              through = larger feed.through seq,
+              commits = feed.commits + (origin ▷ (Local ↦ 1; Relayed ↦ 0))})
+          (map changes (envelope ↦ (Told (Published 0 envelope), origin))
+              ⧺ map notices (notice ↦ (Noticed notice, origin)))
+  feed, Spoken change origin     ↦
+      delivered (feed {revision}) [(Told (Published revision (Envelope None None change)), origin)]
+      where revision = feed.revision + 1
+  feed, Announced news           ↦ delivered feed [(news, Local)]
+  feed, Joining interest bell    ↦ (
+      feed {next = feed.next + 1, inboxes = maps.put feed.inboxes feed.next (fresh interest bell)},
+      Joined feed.next)
+  feed, Taking id interest bell  ↦ maps.find feed.inboxes id ▷ (
+      Some inbox ↦ (
+          feed {inboxes = maps.put feed.inboxes id (emptied inbox)},
+          Taken (Arrived (reverse inbox.unread)));
+      None       ↦ (feed {inboxes = maps.put feed.inboxes id (fresh interest bell)}, Taken Lagged))
+  feed, Leaving id               ↦ (feed {inboxes = maps.drop feed.inboxes id}, Bells [])
+  feed, SteppingAway id          ↦ (with_inbox feed id stepped_away, Bells [])
+  feed, ComingBack id            ↦ (with_inbox feed id (inbox ↦ inbox {is_away = False}), Bells [])
+  feed, Measuring                ↦ (feed, Measured (measure feed))
+
+fresh : Interest × Mailbox 𝟙 → Inbox
+  interest, bell ↦ Inbox {
+      interest,
+      bell,
+      is_away = False,
+      unread = [],
+      live_bytes = 0,
+      live_events = 0,
+      changes = 0}
+
+emptied : Inbox → Inbox
+  inbox ↦ inbox {unread = [], live_bytes = 0, live_events = 0, changes = 0}
+
+with_inbox : Feed × ℤ × (Inbox → Inbox) → Feed
+  feed, id, change ↦ maps.find feed.inboxes id ▷ (
+      Some inbox ↦ feed {inboxes = maps.put feed.inboxes id (change inbox)};
+      None       ↦ feed)
+
+delivered : Feed × List (News × Origin) → Feed × Answer
+  feed, news ↦ fold (maps.entries feed.inboxes) (feed, []) (sums, entry ↦ reached sums entry news)
+      ▷ ((next, bells) ↦ (next, Bells (reverse bells)))
+
+reached : (Feed × List (Mailbox 𝟙)) × (ℤ × Inbox) × List (News × Origin) → Feed × List (Mailbox 𝟙)
+  (feed, bells), (id, inbox), news ↦ fold news inbox added ▷ (filled ↦ (
+      feed {inboxes = kept_within feed.limit feed.inboxes id filled},
+      inbox.unread ▷ (
+          [] ↦ filled.unread ▷ ([] ↦ bells; _ ↦ inbox.bell ∷ bells);
+          _  ↦ bells)))
+
+kept_within : Limit × Map ℤ Inbox × ℤ × Inbox → Map ℤ Inbox
+  limit, inboxes, id, inbox ↦ is_over limit inbox ▷ (
+      True  ↦ maps.drop inboxes id;
+      False ↦ maps.put inboxes id inbox)
+
+is_over : Limit × Inbox → Bool
+  limit, inbox ↦ inbox.live_events > limit.live_events
+      ∨ inbox.live_bytes > limit.live_bytes
+      ∨ inbox.changes > limit.changes
+
+added : Inbox × (News × Origin) → Inbox
+  inbox, (news, origin) ↦ is_wanted inbox.interest news origin ▷ (
+      True  ↦ put_in inbox news;
+      False ↦ inbox)
+
+is_wanted : Interest × News × Origin → Bool
+  Changes wanted, Told published, origin  ↦ wanted published.envelope origin
+  Notices, Noticed _, _                   ↦ True
+  Devices, Revoked _, _                   ↦ True
+  Devices, DevicesChanged, _              ↦ True
+  _, _, _                                 ↦ False
+
+put_in : Inbox × News → Inbox
+  inbox, Told published  ↦ published.envelope.seq ▷ (
+      Some seq ↦ inbox.is_away ▷ (
+          True  ↦ missed inbox seq;
+          False ↦ inbox {unread = Told published ∷ inbox.unread, changes = inbox.changes + 1});
+      None     ↦ inbox {
+          unread = Told published ∷ inbox.unread,
+          live_events = inbox.live_events + 1,
+          live_bytes = inbox.live_bytes + live_size published.envelope.change})
+  inbox, Missed through  ↦ missed inbox through
+  inbox, news            ↦ inbox {unread = news ∷ inbox.unread, changes = inbox.changes + 1}
+
+live_size : Change → ℤ
+  Live {text}  ↦ #bytes text
+  _            ↦ 0
+
+missed : Inbox × ℤ → Inbox
+  inbox, through ↦ inbox {
+      unread = inbox.unread ▷ (
+          Missed _ ∷ rest ↦ Missed through ∷ rest;
+          unread          ↦ Missed through ∷ unread)}
+
+stepped_away : Inbox → Inbox
+  inbox ↦ fold (reverse inbox.unread) (emptied (inbox {is_away = True})) put_in
+
+measure : Feed → Measure
+  feed ↦ Measure {
+      through = feed.through,
+      commits = feed.commits,
+      revision = feed.revision,
+      unread = sum (map inboxes (inbox ↦ inbox.live_events + inbox.changes)),
+      live_bytes = sum (map inboxes (inbox ↦ inbox.live_bytes))}
+      where inboxes = map (maps.entries feed.inboxes) ((_, inbox) ↦ inbox)
+
+everything : Envelope × Origin → Bool
+  _, _ ↦ True
+
+local_live : Envelope × Origin → Bool
+  envelope, Local  ↦ envelope.seq = None
+  _, Relayed       ↦ False
+
+peer_commits : Envelope × Origin → Bool
+  envelope, Relayed  ↦ envelope.seq ≠ None
+  _, Local           ↦ False
+
+own_commits : Envelope × Origin → Bool
+  envelope, Local  ↦ envelope.seq ≠ None
+  _, Relayed       ↦ False
+
+only : (Change → Bool) → Interest
+  wanted ↦ Changes (envelope, _ ↦ wanted envelope.change)

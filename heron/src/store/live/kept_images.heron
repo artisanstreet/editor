@@ -1,0 +1,230 @@
+gives Listing, KeptImages ⊎, Fault ⊎, Unreadable ⊎, images_listed, images_kept, unreadable_kept
+
+use std/data/list (flat_map)
+use std/data/set as sets
+use std/data/set (Set)
+use std/database/sqlite (Plan, checked_query)
+use std/format/json (Json)
+use std/system/file (folder_entries)
+use std/text/text (lines, replace)
+use sqlite (Db, DbError, QueryError, SQLite, batch, execute, explain, with_existing_database)
+use json as texts
+use store/blobs (is_blob)
+use store/kept/files (KeptFile, Keeping, file_removed, kept_files, stored_durably, text_if_present)
+use store/rows (MaybeNumberRow, MaybeValueRow, RetainedTablesWithBodiesRow)
+use trouble (warned)
+use "store/sql/retained/scan/tables.sql" as tables
+use "store/sql/retained/scan/views.sql" as views
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/retained/scan/hashes.sql" as all_hashes
+use sqlite "store/sql/retained/scan/hashes_in_range.sql" as hashes_in_range
+use sqlite "store/sql/retained/scan/range_end.sql" as range_end
+use sqlite "store/sql/retained/scan/tables_with_bodies.sql" as tables_with_bodies
+
+ports Listing = Keeping, SQLite, warned
+
+Fault = Damaged ⊎ Failing {since : ℤ, tried : ℤ}
+
+Manifest = Pending ⊎ Recorded (Set Text) ⊎ Unread {fault : Fault, reason : Text}
+
+KeptImages = Listed (Set Text) ⊎ Unlisted (List Text)
+
+Unreadable = Unreadable {path : Text, fault : Fault, reason : Text}
+
+rows_per_step = 1024
+
+lasting_ms = 24 * 60 * 60 * 1000
+
+listed_path : Text → Text
+  kept ↦ kept ⧺ ".blobs"
+
+unreadable_path : Text → Text
+  kept ↦ kept ⧺ ".blobs-unreadable"
+
+lasts : Fault → Bool
+  Damaged              ↦ True
+  Failing since tried  ↦ tried - since ≥ lasting_ms
+
+is_due : Fault × ℤ → Bool
+  Damaged, _                ↦ False
+  Failing since tried, now  ↦ ¬ lasts (Failing since tried) ∨ now < tried ∨ now - tried ≥ lasting_ms
+
+fault_after : DbError × Maybe Fault × ℤ → Fault
+  Sqlite 11 _ _, _, _             ↦ Damaged
+  Sqlite 26 _ _, _, _             ↦ Damaged
+  _, Some (Failing since _), now  ↦ Failing (since < now ▷ (True ↦ since; False ↦ now)) now
+  _, _, now                       ↦ Failing now now
+
+law is_due
+  ∀ since, now : 0‥200000000. is_due (fault_after (Busy 5 "") None since) now ∨ now ≥ since
+
+fault_json : Fault → Json
+  Damaged              ↦ Str "damaged"
+  Failing since tried  ↦ Obj [("failing", Obj [("since", Whole since), ("tried", Whole tried)])]
+
+fault_from : Json → Maybe Fault
+  Str "damaged"  ↦ Some Damaged
+  value          ↦ texts.at value "failing" ▷ (failing ↦
+      (texts.at failing "since", texts.at failing "tried") ▷ (
+          (Whole since, Whole tried) ↦ Some (Failing since tried);
+          _                          ↦ None))
+
+law fault_json
+  ∀ since, tried : ℤ. fault_from (fault_json (Failing since tried)) = Some (Failing since tried)
+
+manifest_of : Text → Task Manifest ✗ Text needs read, warned
+  kept ⇒
+    listed ← text_if_present (listed_path kept)
+    other  ← listed ▷ (Some _ ↦ nothing (); None ↦ text_if_present (unreadable_path kept))
+    found  = stated listed other
+    ← found ▷ (None ↦ damaged_told kept; Some _ ↦ answer ())
+    ! found ▷ (Some manifest ↦ manifest; None ↦ Pending)
+
+nothing : 𝟙 → Task (Maybe Text) ✗ Text
+  () ⇒ ! None
+
+damaged_told : Text → Task 𝟙 needs warned
+  kept ⇒ ⇒ "what is known about the images of " ⧺ kept ⧺ " is damaged; listing them again" @ warned
+
+stated : Maybe Text × Maybe Text → Maybe Manifest
+  Some body, _     ↦ recorded (lines body)
+  None, Some body  ↦ texts.read body ▷ (value ↦ unread_from value; ✗ _ ↦ None)
+  None, None       ↦ Some Pending
+
+recorded : List Text → Maybe Manifest
+  found ↦ keep found (line ↦ line ≠ "") ▷ (hashes ↦ keep hashes (hash ↦ ¬ is_blob hash) ▷ (
+      [] ↦ Some (Recorded (sets.set_from hashes));
+      _  ↦ None))
+
+unread_from : Json → Maybe Manifest
+  value ↦ (fault_from (texts.at value "fault"), texts.at value "reason") ▷ (
+      (Some fault, Str reason) ↦ Some (Unread fault reason);
+      _                        ↦ None)
+
+images_kept : Text → Task KeptImages ✗ Text needs folder_entries, read, warned
+  database ⇒
+    kept ← kept_files database
+    ⇒ each_kept kept sets.empty []
+
+each_kept : List KeptFile × Set Text × List Text → Task KeptImages ✗ Text needs read, warned
+  [], hashes, []                ⇒ ! Listed hashes
+  [], _, missing                ⇒ ! Unlisted (reverse missing)
+  file ∷ rest, hashes, missing  ⇒
+    manifest ← manifest_of file.path
+    ⇒ manifest ▷ (
+        Recorded images ↦ each_kept rest (sets.united hashes images) missing;
+        Unread fault _  ↦ each_kept rest hashes missing when lasts fault;
+        _               ↦ each_kept rest hashes (file.path ∷ missing))
+
+unreadable_kept : Text → Task (List Unreadable) ✗ Text needs folder_entries, read, warned
+  database ⇒
+    kept ← kept_files database
+    ⇒ each_unreadable kept []
+
+each_unreadable : List KeptFile × List Unreadable → Task (List Unreadable) ✗ Text needs read, warned
+  [], found           ⇒ ! reverse found
+  file ∷ rest, found  ⇒
+    manifest ← manifest_of file.path
+    ⇒ each_unreadable rest (manifest ▷ (
+        Unread fault reason ↦ Unreadable file.path fault reason ∷ found;
+        _                   ↦ found))
+
+images_listed : Text × ℤ → Task 𝟙 ✗ Text needs Listing
+  database, now ⇒
+    kept   ← kept_files database
+    failed ← each_listed kept now None
+    ⇒ failed ▷ (None ↦ answer (); Some why ↦ refused why)
+
+refused : Text → Task 𝟙 ✗ Text
+  why ⇒ ✗ why
+
+each_listed : List KeptFile × ℤ × Maybe Text → Task (Maybe Text) needs Listing
+  [], _, failed             ⇒ ! failed
+  file ∷ rest, now, failed  ⇒
+    problem ← listed_if_due file.path now ▷ (_ ↦ None; ✗ why ↦ Some why)
+    ← (problem, failed) ▷ ((Some why, Some _) ↦ trouble_told why; _ ↦ answer ())
+    ⇒ each_listed rest now (failed ▷ (None ↦ problem; _ ↦ failed))
+
+trouble_told : Text → Task 𝟙 needs warned
+  why ⇒ ⇒ why @ warned
+
+listed_if_due : Text × ℤ → Task 𝟙 ✗ Text needs Listing
+  kept, now ⇒
+    manifest ← manifest_of kept
+    ⇒ manifest ▷ (
+        Pending        ↦ listed kept None now;
+        Unread fault _ ↦ listed kept (Some fault) now when is_due fault now;
+        _              ↦ answer ())
+
+Found = Hashes (Set Text) ⊎ Trouble DbError
+
+listed : Text × Maybe Fault × ℤ → Task 𝟙 ✗ Text needs Listing
+  kept, earlier, now ⇒
+    found ← with_existing_database kept () scanned ▷ (hashes ↦ Hashes hashes; ✗ e ↦ Trouble e)
+    ⇒ found ▷ (
+        Hashes hashes ↦ hashes_recorded kept hashes;
+        Trouble e     ↦ fault_recorded kept (fault_after e earlier now) (explain e))
+
+hashes_recorded : Text × Set Text → Task 𝟙 ✗ Text needs Keeping
+  kept, hashes ⇒
+    ← stored_durably (listed_path kept) (join (map (sets.items hashes) (hash ↦ hash ⧺ "\n")) "")
+    ⇒ file_removed (unreadable_path kept)
+
+fault_recorded : Text × Fault × Text → Task 𝟙 ✗ Text needs Keeping, warned
+  kept, fault, reason ⇒
+    ← "the kept database " ⧺ kept ⧺ " can't be read, so Forge may be unable to go back to it: "
+            ⧺ reason
+        @ warned
+    ← stored_durably (unreadable_path kept)
+        (texts.written (Obj [("fault", fault_json fault), ("reason", Str reason)]))
+    ⇒ file_removed (listed_path kept)
+
+scanned : Db × 𝟙 → Task (Db × Set Text) ✗ DbError ⊎ QueryError needs SQLite
+  db, _ ⇒
+    db         ← batch db views
+    (db, rows) ← execute db tables_with_bodies
+    ⇒ each_table db rows sets.empty
+
+each_table : Db × List RetainedTablesWithBodiesRow × Set Text → Task (Db × Set Text)
+    ✗ DbError ⊎ QueryError needs SQLite
+  db, [], found          ⇒ ! (db, found)
+  db, row ∷ rest, found  ⇒
+    db          ← batch db (view_over row)
+    (db, found) ← row.wr ▷ (
+        True  ↦ hashes_added db all_hashes found;
+        False ↦ each_range db (-(2^63)) found)
+    db          ← batch db "drop view temp.scanned_bodies"
+    ⇒ each_table db rest found
+
+view_over : RetainedTablesWithBodiesRow → Text
+  row ↦ "create temp view scanned_bodies as select " ⧺ (row.wr ▷ (True ↦ "0"; False ↦ "rowid"))
+      ⧺ " as id, body from main.\"" ⧺ replace row.name "\"" "\"\"" ⧺ "\""
+
+hashes_added : Db × Plan MaybeValueRow × Set Text → Task (Db × Set Text) ✗ DbError ⊎ QueryError
+    needs SQLite
+  db, plan, found ⇒
+    (db, rows) ← execute db plan
+    ! (
+        db,
+        fold rows found (found, MaybeValueRow value ↦ value ▷ (
+            Some hash ↦ sets.put found hash when is_blob hash;
+            _         ↦ found)))
+
+each_range : Db × ℤ × Set Text → Task (Db × Set Text) ✗ DbError ⊎ QueryError needs SQLite
+  trust finishes
+  db, after, found  ⇒
+    (db, rows) ← execute db (range_end after rows_per_step)
+    ⇒ rows ▷ (
+        [MaybeNumberRow (Some through)] ↦ range_added db after through found;
+        _                               ↦ as_found db found)
+
+as_found : Db × Set Text → Task (Db × Set Text) ✗ DbError ⊎ QueryError
+  db, found ⇒ ! (db, found)
+
+range_added : Db × ℤ × ℤ × Set Text → Task (Db × Set Text) ✗ DbError ⊎ QueryError needs SQLite
+  trust finishes
+  db, after, through, found  ⇒
+    (db, found) ← hashes_added db (hashes_in_range after through) found
+    ⇒ each_range db through found

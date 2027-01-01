@@ -1,0 +1,130 @@
+gives IndexState ⊎, Batch ⊎, index_version, index_state, index_prepared, batch_indexed, next_size
+
+use std/database/sqlite (Plan, checked_query)
+use std/number/integer (larger, smaller)
+use sqlite (DbError, SQLite)
+use api/thread (StoredItem, item_from)
+use store/recall/indexing (Origin, recall_indexed)
+use store/rows (FoundRow, RecallIndexStateRow, RecallItemsRow, RecallRowidRow, VersionRow)
+use store/tx (
+    Attempt, Halt, Tx, as_it_is, asked, attempted, done, first_of, given_back, halted, ran)
+use api/failure (internal)
+use "store/tables.sql" as tables
+use "store/sql/recall/rebuild.sql" as rebuild
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/recall/advance_index.sql" as advance_index
+use sqlite "store/sql/recall/finish_index.sql" as finish_index
+use sqlite "store/sql/recall/has_index_version.sql" as has_index_version
+use sqlite "store/sql/recall/index_state.sql" as building_after
+use sqlite "store/sql/recall/index_version.sql" as built_version
+use sqlite "store/sql/recall/items.sql" as items_after
+use sqlite "store/sql/recall/rowid.sql" as rowid_of
+use sqlite "store/sql/recall/set_index_version.sql" as set_index_version
+
+IndexState = Stale {built : Maybe ℤ} ⊎ Building {after : ℤ} ⊎ Built
+
+Batch = Indexed {items : ℤ, skipped : ℤ}
+      ⊎ Finished {items : ℤ, skipped : ℤ}
+      ⊎ AlreadyBuilt
+      ⊎ StaleIndex
+
+index_version = 2
+
+most_batch_items = 256
+
+step_milliseconds = 100
+
+next_size : ℤ × ℤ → ℤ
+  size, took  ↦ larger 1 (size / 2)                   when took > step_milliseconds
+  size, took  ↦ smaller most_batch_items (size * 2)   when took * 2 < step_milliseconds
+  size, _     ↦ size
+
+index_state : Tx → Task (Tx × IndexState) ✗ DbError ⊎ Halt needs SQLite
+  tx ⇒
+    (tx, found) ← first_of tx has_index_version
+    chosen      = found ▷ (
+        Some (FoundRow True) ↦ versioned_state tx;
+        _                    ↦ given_back tx (Stale None))
+    ⇒ chosen
+
+versioned_state : Tx → Task (Tx × IndexState) ✗ DbError ⊎ Halt needs SQLite
+  tx ⇒
+    (tx, found) ← first_of tx built_version
+    chosen      = found ▷ (
+        Some (VersionRow version) ↦ progress tx when version = index_version;
+        Some (VersionRow version) ↦ given_back tx (Stale (Some version));
+        None                      ↦ given_back tx (Stale None))
+    ⇒ chosen
+
+progress : Tx → Task (Tx × IndexState) ✗ DbError ⊎ Halt needs SQLite
+  tx ⇒
+    (tx, found) ← first_of tx building_after
+    ! (tx, found ▷ (Some (RecallIndexStateRow (Some after)) ↦ Building after; _ ↦ Built))
+
+index_prepared : Tx × 𝟙 → Task (Tx × IndexState) ✗ DbError ⊎ Halt needs SQLite
+  tx, _ ⇒
+    (tx, state) ← index_state tx
+    chosen      = state ▷ (Stale _ ↦ index_reset tx; _ ↦ given_back tx state)
+    ⇒ chosen
+
+index_reset : Tx → Task (Tx × IndexState) ✗ DbError ⊎ Halt needs SQLite
+  tx ⇒
+    tx ← ran tx rebuild
+    tx ← done tx (set_index_version index_version)
+    ! (tx, Building 0)
+
+batch_indexed : Tx × ℤ → Task (Tx × Batch) ✗ DbError ⊎ Halt needs SQLite
+  tx, limit ⇒
+    (tx, state) ← index_state tx
+    chosen      = state ▷ (
+        Building after ↦ indexed_after tx after limit;
+        Built          ↦ given_back tx AlreadyBuilt;
+        Stale _        ↦ given_back tx StaleIndex)
+    ⇒ chosen
+
+indexed_after : Tx × ℤ × ℤ → Task (Tx × Batch) ✗ DbError ⊎ Halt needs SQLite
+  tx, after, limit ⇒
+    (tx, rows) ← asked tx (items_after after limit)
+    (tx, last) ← each_indexed tx rows (after, 0, 0)
+    ⇒ batch_ended tx last (#rows < limit)
+
+batch_ended : Tx × (ℤ × ℤ × ℤ) × Bool → Task (Tx × Batch) ✗ DbError ⊎ Halt needs SQLite
+  tx, (_, items, skipped), True ⇒
+    tx ← done tx finish_index
+    ! (tx, Finished items skipped)
+  tx, (through, items, skipped), False ⇒
+    tx ← done tx (advance_index (Some through))
+    ! (tx, Indexed items skipped)
+
+each_indexed : Tx × List RecallItemsRow × (ℤ × ℤ × ℤ) → Task (Tx × (ℤ × ℤ × ℤ)) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, [], sums                         ⇒ ! (tx, sums)
+  tx, row ∷ rest, (_, items, skipped)  ⇒
+    (tx, found) ← attempted tx row item_indexed
+    ⇒ each_indexed tx rest (found ▷ (
+        Succeeded True ↦ (row.rowid, items + 1, skipped);
+        _              ↦ (row.rowid, items, skipped + 1)))
+
+item_indexed : Tx × RecallItemsRow → Task (Tx × Bool) ✗ DbError ⊎ Halt needs SQLite
+  tx, row ⇒
+    chosen = item_from row.body ▷ (item ↦ indexed_as tx row item; ✗ _ ↦ given_back tx False)
+    ⇒ chosen
+
+indexed_as : Tx × RecallItemsRow × StoredItem → Task (Tx × Bool) ✗ DbError ⊎ Halt needs SQLite
+  tx, row, item ⇒
+    finding     = item.id = row.id ▷ (
+        True  ↦ given_back tx row.rowid;
+        False ↦ row_of_item tx item.id)
+    (tx, rowid) ← finding
+    tx          ← recall_indexed tx item rowid Existing
+    ! (tx, True)
+
+row_of_item : Tx × Text → Task (Tx × ℤ) ✗ DbError ⊎ Halt needs SQLite
+  tx, id ⇒
+    (tx, found) ← first_of tx (rowid_of id)
+    chosen      = found ▷ (
+        Some (RecallRowidRow rowid) ↦ given_back tx rowid;
+        None                        ↦ halted tx (internal ("item " ⧺ id ⧺ " is not stored")))
+    ⇒ chosen

@@ -1,0 +1,15 @@
+gives is_blob, blob_path, name_of_blob
+
+use std/data/list (every)
+use std/text/text (characters, take, without_end)
+
+is_blob : Text → Bool
+  hash ↦ #(bytes hash) = 64 ∧ every (characters hash) (c ↦ '0' ≤ c ∧ c ≤ '9' ∨ 'a' ≤ c ∧ c ≤ 'f')
+
+blob_path : Text × Text → Maybe Text
+  folder, hash ↦ is_blob hash ▷ (
+      True  ↦ Some (folder ⧺ "/" ⧺ take hash 2 ⧺ "/" ⧺ hash ⧺ ".webp");
+      False ↦ None)
+
+name_of_blob : Text → Text
+  name ↦ without_end name ".webp" ▷ (Some hash ↦ hash; None ↦ name)

@@ -1,0 +1,99 @@
+gives upload_put, stored_name
+
+use std/data/bytes (lossy_text)
+use std/data/list (any, last)
+use std/encoding/hex (to_hex)
+use std/hash/sha256 (digest)
+use std/number/integer (larger, smaller)
+use std/system/file (Kind, file_facts)
+use std/text/text (
+    characters, ends_with, from_characters, split, trim, trim_end, upper, without_start)
+use api/failure (Failure, bad_request, internal)
+use files/private (Staging, only_owner, stored)
+use store/live/pictures (most_bytes)
+use store/live/store (Store)
+
+longest_name = 200
+
+stored_name : Text → Text
+  sent ↦ last_part sent ▷ (name ↦
+      without_ends (trim (from_characters (map (characters name) safe))) ▷ (
+          ""   ↦ "file";
+          name ↦ shortened (is_reserved name ▷ (True ↦ "_" ⧺ name; False ↦ name))))
+
+last_part : Text → Text
+  sent ↦ last (split sent "/") ▷ (
+      Some name ↦ last (split name "\\") ▷ (Some name ↦ name; None ↦ name);
+      None      ↦ sent)
+
+safe : Char → Char
+  c ↦ is_control c ∨ any ['<', '>', ':', '"', '|', '?', '*'] (bad ↦ bad = c) ▷ (
+      True  ↦ '_';
+      False ↦ c)
+
+is_control : Char → Bool
+  c ↦ c < ' ' ∨ '\u{7f}' ≤ c ∧ c ≤ '\u{9f}'
+
+without_ends : Text → Text
+  shrinks name ↦ #(bytes name)
+  name  ↦ ends_with name "." ∨ ends_with name " " ▷ (
+      True  ↦ without_ends (cut_to name (#(bytes name) - 1));
+      False ↦ name)
+
+cut_to : Text × ℤ → Text
+  name, size ↦
+      lossy_text (part (bytes name) 0 (boundary (bytes name) (smaller size (#(bytes name)))))
+
+boundary : Array Byte × ℤ → ℤ
+  shrinks _, at ↦ at
+  b, at  ↦ at > 0 ∧ at < #b ∧ item_at b at ∈ 0x80‥0xbf ▷ (
+      True  ↦ boundary b (at - 1);
+      False ↦ larger 0 at)
+
+is_reserved : Text → Bool
+  name ↦ upper (trim_end (split name "." ▷ (stem ∷ _ ↦ stem; [] ↦ name))) ▷ (stem ↦
+      any ["CON", "PRN", "AUX", "NUL"] (bad ↦ bad = stem)
+          ∨ any ["COM", "LPT"] (port ↦ without_start stem port ▷ (
+              Some number ↦ any ["1", "2", "3", "4", "5", "6", "7", "8", "9"] (n ↦ n = number);
+              None        ↦ False)))
+
+shortened : Text → Text
+  name  ↦ name   when #(bytes name) ≤ longest_name
+  name  ↦ ending_of name ▷ (ending ↦ cut_to name (longest_name - #(bytes ending)) ⧺ ending)
+
+ending_of : Text → Text
+  name ↦ last (split name ".") ▷ (
+      Some ending ↦ ending ≠ name ∧ #(bytes ending) + 1 ≤ longest_name / 4 ▷ (
+          True  ↦ "." ⧺ ending;
+          False ↦ "");
+      None        ↦ "")
+
+law stored_name
+  ∀ sent : Text. stored_name sent ▷ (name ↦
+      name ≠ ""
+          ∧ #(bytes name) ≤ longest_name + 1
+          ∧ ¬ any (characters name) (c ↦ c = '/' ∨ c = '\\'))
+
+test stored_name from "the upload tests of the Rust store"
+  "/tmp/notes.txt"  ↦ "notes.txt"
+  "C:\\a\\con.txt"  ↦ "_con.txt"
+  "a<b>:c?.png"     ↦ "a_b__c_.png"
+  " .. "            ↦ "file"
+  "com7"            ↦ "_com7"
+  "com0"            ↦ "com0"
+
+upload_put : Store × Text × Array Byte → Task Text ✗ Failure needs Staging
+  store, name, content   when #content ≤ most_bytes ⇒
+    digested ← aside (_ ↦ to_hex (digest content))
+    path     = store.folder ⧺ "/uploads/" ⧺ digested ⧺ "/" ⧺ stored_name name
+    is_there ← path @ file_facts ▷ (facts ↦ facts.kind = Plain; ✗ _ ↦ False)
+    ← is_there ▷ (True ↦ already_there (); False ↦ upload_written path content)
+    ! path
+  _, _, content ⇒ ✗ bad_request
+      ("the file is " ⧺ decimal (#content) ⧺ " bytes; the limit is " ⧺ decimal most_bytes)
+
+already_there : 𝟙 → Task 𝟙 ✗ Failure
+  () ⇒ ! ()
+
+upload_written : Text × Array Byte → Task 𝟙 ✗ Failure needs Staging
+  path, content ⇒ ⇒ stored path content only_owner ▷ (✗ why ✗ internal ("write the upload: " ⧺ why))

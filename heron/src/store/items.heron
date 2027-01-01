@@ -1,6 +1,6 @@
 gives Prior ⊎, Placement ⊎, unplaced, placed, loaded, item_of_row, item_saved, item_recorded,
     status_saved, item_found, item_row, item_change, edits_in_thread, with_native_id, placement_of,
-    revisable
+    revisable, images_kept
 
 use std/data/list (take, unique_by)
 use std/database/sqlite (Plan, checked_query)
@@ -15,7 +15,7 @@ use json (written)
 use store/collection (edit_count, normalized)
 use store/content (owned_by, stored_text)
 use store/entries (Before, entry_saved, thread_number)
-use store/parts (folds_into_work, kind_name, sources_in, texts_in)
+use store/parts (content_in, folds_into_work, kind_name, sources_in, texts_in)
 use store/recall/indexing (Origin, recall_indexed)
 use store/rows (EditsRow, ItemRow, ItemsNativeIdRow, PlacedItemRow, PlacementRow, RecallRowidRow)
 use store/spans (Place, appended, lane_of, moved, place_of)
@@ -241,19 +241,13 @@ outline_label : Text → Text
 opening : Text × ℤ → Text
   words, count ↦ from_characters (take (characters words) count)
 
-content_in : Kind → List Text
-  kind ↦ unique_by (stored_ids (texts_in kind) ⧺ map (sources_in kind) (source, _ ↦ source.id))
-      (id ↦ id)
-
-stored_ids : List Content → List Text
-  []                    ↦ []
-  Stored source ∷ rest  ↦ source.id ∷ stored_ids rest
-  _ ∷ rest              ↦ stored_ids rest
-
 images_in : Kind → List Text
   UserMessage {images = images}  ↦ images
   Image {blob = blob}            ↦ [blob]
   _                              ↦ []
+
+images_kept : Tx × StoredItem → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, item ⇒ ⇒ each_image tx item.id (images_in item.kind)
 
 images_owned : Tx × Text × List Text × List Text → Task Tx ✗ DbError ⊎ Halt needs SQLite
   tx, _, images, before   when images = before ⇒ ! tx
