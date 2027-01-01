@@ -1,10 +1,14 @@
-gives Relaying, Place ⊎, Brief ⊎, Reply ⊎, Declined ⊎, declined_words, open_projects, task_received
+gives Relaying, Place ⊎, Brief ⊎, Reply ⊎, Declined ⊎, declined_words, open_projects, task_received,
+    places_json, brief_from, relay_json
 
+use std/format/json (Json)
 use std/text/text (characters)
 use api/error_code (ErrorCode)
 use api/failure as failures
-use api/failure (Failure)
-use api/thread (Config, Project)
+use api/engine (engine_name)
+use api/failure (Failure, bad_request)
+use api/thread (Config, Project, config_json, thread_styles)
+use wire
 use daemon/profile as profiles
 use daemon/profile (conversation, is_scratch)
 use daemon/routing (Availability, availability_words)
@@ -104,3 +108,36 @@ started : Hub × Text → Task Reply ✗ Failure needs Relaying
     ! thread ▷ (
         Some found ↦ Started {thread = found.id, config = found.config};
         None       ↦ Refused Gone)
+
+places_json : List Place → Json
+  places ↦ Arr (map places (place ↦ encoded place shape relay_styles))
+
+relay_styles : Text → Style
+  "Place"  ↦ plain_style {is_strict = True}
+  "Brief"  ↦ plain_style {is_strict = True}
+  name     ↦ thread_styles name
+
+brief_from : Json → Brief ✗ Failure
+  value ↦ decoded value shape relay_styles
+      ▷ (✗ Unfit _ why ✗ bad_request ("decode a Daemon task: " ⧺ why))
+
+relay_json : Reply → Json
+  Started thread config  ↦
+      Obj [("status", Str "started"), ("thread", Str thread), ("config", config_json config)]
+  Refused why            ↦ Obj [("status", Str "refused"), ("reason", declined_json why)]
+
+declined_json : Declined → Json
+  Disabled     ↦ Obj [("kind", Str "disabled")]
+  Gone         ↦ Obj [("kind", Str "gone")]
+  Incomplete   ↦ Obj [("kind", Str "incomplete")]
+  AtCapacity   ↦ Obj [("kind", Str "at_capacity")]
+  NoRoute why  ↦ Obj [("kind", Str "route"), ("source", availability_json why)]
+
+availability_json : Availability → Json
+  SignedOut engine  ↦ Obj [("kind", Str "signed_out"), ("engine", Str (engine_name engine))]
+  Missing           ↦ Obj [("kind", Str "missing")]
+  NoImages          ↦ Obj [("kind", Str "images")]
+  Reserved          ↦ Obj [("kind", Str "reserved")]
+  Exhausted         ↦ Obj [("kind", Str "exhausted")]
+  CoolingDown       ↦ Obj [("kind", Str "cooling_down")]
+  Paused            ↦ Obj [("kind", Str "paused")]

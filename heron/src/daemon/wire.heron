@@ -1,0 +1,91 @@
+gives manage_from, report_json
+
+use std/format/json (Json)
+use api/failure (Failure, bad_request)
+use daemon/board (Watch, board_styles)
+use daemon/control (Manage, Reason, Report)
+use daemon/notes as notes
+use daemon/notes (is_note_name)
+use json as js
+use wire
+
+manage_styles : Text → Style
+  "Manage"        ↦ (tagged_by "action") {is_strict = True, names = [("WatchOver", "watch")]}
+  "WatchRequest"  ↦ (tagged_by "action") {is_strict = True, names = [("ListAll", "list")]}
+  "Request"       ↦ (tagged_by "action") {
+      is_strict = True,
+      names = [
+          ("ListNotes", "list"),
+          ("ReadNote", "read"),
+          ("WriteNote", "write"),
+          ("DeleteNote", "delete"),
+          ("ClearNotes", "clear")]}
+  name            ↦ board_styles name
+
+manage_from : Json → Manage ✗ Failure
+  value ↦ well_named
+      (decoded value shape manage_styles
+          ▷ (✗ Unfit path why ✗ bad_request
+              ("decode a Daemon command: " ⧺ why ⧺ (path ▷ ([] ↦ ""; _ ↦ " at " ⧺ join path ".")))))
+
+well_named : Manage → Manage ✗ Failure
+  command ↦ command ▷ (
+      Workspace _ (notes.ReadNote name)    ↦ with_name command name;
+      Workspace _ (notes.WriteNote name _) ↦ with_name command name;
+      Workspace _ (notes.DeleteNote name)  ↦ with_name command name;
+      _ ↦ command)
+
+with_name : Manage × Text → Manage ✗ Failure
+  command, name ↦ is_note_name name ▷ (
+      True  ↦ command;
+      False ✗ bad_request "Use 1 to 64 lowercase letters, digits or dashes for a note name.")
+
+kind : Text × List (Text × Json) → Json
+  name, fields ↦ Obj (("kind", Str name) ∷ fields)
+
+watch_json : Watch → Json
+  watch ↦ encoded watch shape board_styles
+
+report_json : Report → Json
+  Saved           ↦ kind "saved" []
+  Watches rows    ↦
+      kind "watches" [("watches", Obj (map rows (id, watch ↦ (id, watch_json watch))))]
+  Notes response  ↦ kind "workspace" [("response", response_json response)]
+  Refused why     ↦ kind "refused" [("reason", kind (reason_name why) [])]
+
+response_json : notes.Response → Json
+  notes.Contents folder names  ↦
+      kind "contents" [("folder", Str folder), ("notes", Arr (map names (name ↦ Str name)))]
+  notes.Note path name text_   ↦
+      kind "note" [("path", Str path), ("name", Str name), ("text", Str text_)]
+
+reason_name : Reason → Text
+  Disabled        ↦ "disabled"
+  ProjectRemoved  ↦ "removed"
+  ProjectNeeded   ↦ "project_needed"
+  InvalidTime     ↦ "invalid_time"
+  BadPurpose      ↦ "purpose"
+  TooMany         ↦ "limit"
+  NoSuchWatch     ↦ "gone"
+  NotReminder     ↦ "not_reminder"
+  Unavailable     ↦ "unavailable"
+
+understood : Text → Bool
+  body ↦ (manage_from (json_of body) ▷ (_ ↦ True; ✗ _ ↦ False))
+
+json_of : Text → Json
+  body ↦ js.read body ▷ (✗ _ ↦ Null)
+
+test understood from "crates/artisan-api/src/daemon/control.rs"
+  "{\"action\":\"refresh\"}"  ↦ True
+  "{\"action\":\"clear_checkpoint\",\"project\":\"p\",\"x\":1}"  ↦ False
+  "{\"action\":\"clear_checkpoint\",\"project\":\"p\"}"  ↦ True
+  "{\"action\":\"watch\",\"project\":\"p\",\"request\":{\"action\":\"list\"}}"  ↦ True
+  "{\"action\":\"watch\",\"project\":\"p\",\"request\":{\"action\":\"add\",\"purpose\":\"x\",\"condition\":{\"kind\":\"reminder\",\"at\":5}}}"  ↦
+      True
+  "{\"action\":\"watch\",\"project\":\"p\",\"request\":{\"action\":\"add\",\"purpose\":\"x\",\"condition\":{\"kind\":\"tests\"}}}"  ↦
+      True
+  "{\"action\":\"workspace\",\"project\":\"p\",\"request\":{\"action\":\"write\",\"name\":\"plan\",\"text\":\"t\"}}"  ↦
+      True
+  "{\"action\":\"workspace\",\"project\":\"p\",\"request\":{\"action\":\"read\",\"name\":\"Plan\"}}"                  ↦
+      False
