@@ -1,5 +1,5 @@
 gives Keeping, Collecting, Collected ⊎, Blob ⊎, blob_put, image_put, image_file_put, image_made,
-    blob_found, input_images, blobs_collected
+    blob_found, input_images, images_size, most_image_bytes, blobs_collected
 
 use std/data/list (flat_map)
 use std/data/set as sets
@@ -149,6 +149,17 @@ each_input : Store × List Text × ℤ × List Text → Task (List Text) ✗ Fai
             ("the message's images total " ⧺ decimal (sum + size) ⧺ " bytes; the limit is 128 MiB");
         False ↦ answer ())
     ⇒ each_input store rest (sum + size) (path ∷ paths)
+
+images_size : Store × List Text → Task ℤ needs file_facts
+  store, hashes ⇒
+    found ← input_images store hashes ▷ (paths ↦ Some paths; ✗ _ ↦ None)
+    ⇒ found ▷ (Some paths ↦ each_size paths 0; None ↦ answer (most_image_bytes + 1))
+
+each_size : List Text × ℤ → Task ℤ needs file_facts
+  [], sum           ⇒ ! sum
+  path ∷ rest, sum  ⇒
+    size ← path @ file_facts ▷ (facts ↦ facts.size; ✗ _ ↦ most_image_bytes + 1)
+    ⇒ each_size rest (sum + size)
 
 over : Text → Task 𝟙 ✗ Failure
   why ⇒ ✗ bad_request why

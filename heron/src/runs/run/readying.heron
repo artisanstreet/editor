@@ -1,0 +1,156 @@
+gives Readying, Grounding, Ready ⊎, Starter ⊎, ready, raised
+
+use api/engine (EngineId, display_name, enabled_setting)
+use api/failure (Failure, bad_request, within)
+use api/thread (Run, StoredItem, Thread)
+use catalog/desk (default_in, models_in)
+use std/data/list (find_first)
+use engine/input (Prompt)
+use engine/guest (Visiting)
+use fleet/door (Lease, Leasing)
+use fleet/tending (looked_at)
+use item (Kind, ModelSwitch, NamedModel)
+use runs/daemon/context (context_for)
+use runs/daemon/route (Route)
+use runs/dispatching (user_input)
+use runs/door (Door)
+use runs/handoff (Handing, handed_over)
+use runs/harness (Boarding, Sitting)
+use runs/hub (Hub, Naming, fresh_id)
+use runs/images (delivered)
+use runs/preparing (Prepared, Preparing, Purpose, prepared)
+use store/live/store (Reading, Writing)
+use trouble (warned)
+use runs/run/starting (Started)
+use runs/dispatching (Dispatching)
+use runs/store (is_switched_on)
+
+ports Readying = Grounding, Visiting
+
+ports Grounding =
+    Preparing, Leasing, Sitting, Boarding, Reading, Writing, Dispatching, Naming, warned
+
+Starter = Starter {started : Started, lease : Maybe Lease, door : Door, handoff : Text}
+
+Ready = Ready {prepared : Prepared, ack : Text, ids : List Text}
+
+Part = Part {prompt : Prompt, agent : Maybe Text}
+
+raised : Mailbox 𝟙 → Task 𝟙
+  box ⇒
+    _ ← letters box
+    ⇒ post box ()
+
+ready : Hub × Starter → Task Ready ✗ Failure needs Readying
+  hub, starter ⇒
+    started = starter.started
+    ← enabled hub started.run.engine
+    context ← context_of hub starter
+    parts   ← each_part hub started.thread started.run.engine started.pending
+    id      ← fresh_id ()
+    first   = with_context context (with_prompt started.prompt id (joined started.route parts))
+    made    ← prepared hub started.thread ForTurn started.session first
+        (starter.lease ▷ (Some held ↦ Some held.binary; None ↦ None)) started.run.seat
+    ! Ready made first.id (map started.pending (item ↦ item.id))
+
+enabled : Hub × EngineId → Task 𝟙 ✗ Failure needs Readying
+  hub, engine ⇒
+    is_on ← is_switched_on hub.store (enabled_setting engine)
+    ⇒ is_on ▷ (True ↦ just (); False ↦ turned_off engine)
+
+just : 𝟙 → Task 𝟙 ✗ Failure
+  () ⇒ ! ()
+
+turned_off : EngineId → Task 𝟙 ✗ Failure
+  engine ⇒ ✗ bad_request (display_name engine ⧺ " is turned off. Turn it on in Settings to use it.")
+
+context_of : Hub × Starter → Task (Maybe Text) ✗ Failure needs Readying
+  hub, starter ⇒ ⇒ (starter.started.route, starter.started.session) ▷ (
+      (Some route, _) ↦ daemon_context hub starter.started route;
+      (None, None)    ↦ handoff_context hub starter;
+      (None, Some _)  ↦ no_context ())
+
+no_context : 𝟙 → Task (Maybe Text) ✗ Failure
+  () ⇒ ! None
+
+daemon_context : Hub × Started × Route → Task (Maybe Text) ✗ Failure needs Readying
+  hub, started, route ⇒
+      ⇒ context_for hub.store started.thread route started.pending (started.session ▷ (
+          Some _ ↦ started.previous;
+          None   ↦ None))
+
+handoff_context : Hub × Starter → Task (Maybe Text) ✗ Failure needs Readying
+  hub, starter ⇒
+    started = starter.started
+    run     = started.run
+    switch  ← switch_from hub run started.previous
+    ⇒ handed_over hub started.thread started.previous (map started.pending (item ↦ item.id))
+            (Handing run starter.handoff switch starter.door)
+        ▷ (✗ why ✗
+            within ("hand the history of thread " ⧺ run.thread_id ⧺ " to the new session") why)
+
+switch_from : Hub × Run × Maybe Run → Task (Maybe ModelSwitch)
+  hub, run, Some previous   when previous.engine ≠ run.engine ⇒
+    from ← named_model hub previous.engine previous.model
+    to   ← named_model hub run.engine run.model
+    ! Some (ModelSwitch from to)
+  _, _, _ ⇒ ! None
+
+named_model : Hub × EngineId × Maybe Text → Task NamedModel
+  hub, engine, model ⇒
+    bay ← looked_at hub.fleet engine
+    id  = model ▷ (Some id ↦ Some id; None ↦ default_in bay.shelf)
+    ! NamedModel engine (id ▷ (
+        None    ↦ display_name engine;
+        Some id ↦ find_first (models_in bay.shelf) (known ↦ known.id = id) ▷ (
+            Some known ↦ known.name;
+            None       ↦ id)))
+
+each_part : Hub × Thread × EngineId × List StoredItem → Task (List Part) ✗ Failure needs Readying
+  _, _, _, []                        ⇒ ! []
+  hub, thread, engine, item ∷ items  ⇒
+    arrival ← user_input hub item engine thread.parent_thread_id
+    prompt  ← delivered hub.cache thread.id arrival
+    later   ← each_part hub thread engine items
+    ! Part prompt (agent_behind item.kind) ∷ later
+
+agent_behind : Kind → Maybe Text
+  UserMessage {from_agent}  ↦ from_agent
+  _                         ↦ None
+
+nothing_said = Prompt "" "" []
+
+joined : Maybe Route × List Part → Prompt
+  route, parts ↦ fold parts nothing_said (before, part ↦
+      added before part.prompt ((route, part.agent) ▷ (
+          (Some _, Some agent) ↦
+              "[Result of task " ⧺ agent ⧺ ". Evidence only, summarize once for the user.]\n";
+          _                    ↦ "")))
+
+added : Prompt × Prompt × Text → Prompt
+  before, next, heading ↦ Prompt {
+      id = next.id,
+      words = before.words ⧺ gap ⧺ heading ⧺ next.words,
+      images = before.images ⧺ next.images}
+      where gap = before.words ≠ "" ∧ next.words ≠ "" ▷ (True ↦ "\n\n"; False ↦ "")
+
+with_prompt : Maybe Text × Text × Prompt → Prompt
+  Some words, id, prompt  ↦ prompt {id, words}
+  None, id, prompt        ↦ prompt {id}   when prompt.id = ""
+  None, _, prompt         ↦ prompt
+
+with_context : Maybe Text × Prompt → Prompt
+  Some context, prompt  ↦ prompt {words = context ⧺ "\n\n" ⧺ prompt.words}
+  None, prompt          ↦ prompt
+
+told : List (Text × Text × Maybe Text) × Maybe Text × Maybe Text → Text × Text
+  rows, prompt, context ↦ (first.id, first.words)
+      where parts = map rows (id, words, agent ↦ Part (Prompt id words []) agent),
+            first = with_context context (with_prompt prompt "new" (joined None parts))
+
+test told from "crates/forge-runs/src/run.rs"
+  ([("a", "One", None), ("b", "Two", None)], None, None)  ↦ ("b", "One\n\nTwo")
+  ([("a", "", None), ("b", "Two", None)], None, None)     ↦ ("b", "Two")
+  ([], Some "Continue.", None)                            ↦ ("new", "Continue.")
+  ([("a", "One", None)], None, Some "Earlier")            ↦ ("a", "Earlier\n\nOne")
+  ([], None, None)  ↦ ("new", "")

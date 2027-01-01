@@ -1,5 +1,6 @@
 gives Side, Slot ⊎, no_side, opened, slot_for, offered, suggestions, dropped, weighed,
-    is_noteworthy, noted, untitled, titled, is_untitled, titling_begun, titling_over, is_titling
+    is_noteworthy, noted, untitled, titled, is_untitled, titling_begun, titling_over, is_titling,
+    all_dropped
 
 use std/data/list (flat_map)
 use std/data/map as maps
@@ -83,3 +84,6 @@ dropped : ∀ W. Side W × Text → Side W × List W
       side {slots = maps.drop side.slots thread, attention = maps.drop side.attention thread},
       (maps.find side.slots thread ▷ (Some slot ↦ [slot.halts]; None ↦ []))
           ⧺ (naming ▷ (Some halts ↦ [halts]; None ↦ []))))
+
+all_dropped : ∀ W. Side W → Side W × List W
+  side ↦ (no_side (), map (maps.values side.slots) (slot ↦ slot.halts) ⧺ maps.values side.titling)

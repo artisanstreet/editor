@@ -1,4 +1,4 @@
-gives refusal, rerouted
+gives is_downgrade, refusal, rerouted
 
 use std/data/list (any, find_first, first, numbered)
 use std/number/integer (whole)

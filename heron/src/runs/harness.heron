@@ -1,10 +1,13 @@
-gives Job ⊎, Crew ⊎, Driving, Sitting, Siding, Sat, sat, ridden, side_asked, compacted, kept_busy,
-    session_named, goal_dropped, has_goal_command, titles_early, house_of
+gives Job ⊎, Crew ⊎, Boarding, Driving, Sitting, Siding, Sat, sat, ridden, side_asked, compacted,
+    kept_busy, session_named, goal_dropped, has_goal_command, titles_early, house_of
 
 use std/data/list (flat_map, last)
 use std/system/environment (variable)
-use std/system/file (append_to, file_facts, link_facts)
+use std/system/clock (steady_time, wall_time)
+use std/system/file (append_to, file_facts, file_size, link_facts, link_target, working_folder)
+use std/system/pipe (read_pipe, write_pipe)
 use std/text/text (split)
+use antigravity/brain (BrainFiles)
 use antigravity/live as antigravity
 use antigravity/opening as opening
 use antigravity/summary as summaries
@@ -17,6 +20,7 @@ use claude/seat as claude_seat
 use claude/settings as claude_settings
 use claude/side as claude_side
 use codex/attachment as codex_seat
+use codex/attachment (Joining)
 use codex/errands as codex_errands
 use codex/hosting (Hosts)
 use codex/live as codex
@@ -30,18 +34,28 @@ use engine/input (Prompt)
 use engine/launching (Homing, engine_environment, home_made, launch_environment, wanted_args)
 use engine/lodging (House, Stayed, visited)
 use engine/side (SideAnswer, SideTrouble)
+use engine/tree (Starting)
 use engine/workshop (Shop)
 use event (Outcome)
 use files/guarded (Guarding)
 use models/resolving (chosen_compaction, chosen_window)
 use opencode/errands as opencode_errands
+use opencode/host (Serving)
 use opencode/seat as opencode_seat
 use opencode/side as opencode_side
+use trace/keeper (begun_trace)
 use trace/label (Label)
+use trees (Removing)
 
 ports Sitting = Homing, Guarding, file_facts
-ports Driving = Visiting, codex.Living, antigravity.Living
-ports Siding  = claude_side.Siding, codex_side.Siding, opencode_side.Siding, summaries.Summing
+
+ports Boarding = begun_trace, Starting, Serving, BrainFiles, Joining, Removing, read_pipe,
+    write_pipe, steady_time, sleep, read_bytes, read, file_size, link_target, working_folder,
+    wall_time
+
+ports Driving = Boarding, Visiting
+
+ports Siding = Boarding, Visiting
 
 Crew = Crew {claude : House, opencode : House, hosts : Hosts}
 

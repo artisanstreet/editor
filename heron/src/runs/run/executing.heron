@@ -1,0 +1,399 @@
+gives Executing, Execution ⊎, executed
+
+use std/data/list (any, find_first)
+use std/data/set as sets
+use std/data/set (Set)
+use std/number/integer (larger)
+use std/system/clock (steady_time)
+use api/failure (Failure)
+use api/thread as threads
+use content (Content)
+use engine/guest (cancelled, next_input, say_event)
+use engine/input (Input, Prompt)
+use engine/lodging (Stayed)
+use event as events
+use event (Event)
+use item as items
+use item (Approval, Decision, Kind, NoticeKind)
+use reply (Given)
+use runs/desk as desks
+use runs/disk as disks
+use runs/disk (Finding, Measuring, Shortage)
+use runs/door (Door, Word)
+use runs/harness (Boarding, Crew, Job, Sat, ridden, sat)
+use runs/hub (Hub, fresh_id)
+use runs/images (Arrival, delivered)
+use runs/preparing (pass_released)
+use runs/run/applying (Applying, Riding, applied)
+use runs/run/closing (stop_announced)
+use runs/run/ending as endings
+use runs/run/ending (Cleanup, Ending)
+use runs/run/readying (Grounding, Ready, Starter, raised, ready)
+use runs/run/work as works
+use runs/store (saved)
+use safety (is_downgrade)
+use store/recording (item_upserted, new_item)
+use trouble (warned)
+
+ports Executing = Applying, Grounding, Measuring
+
+handoff_key = "forge:handoff"
+
+disk_rest = 15000
+
+idle_rest = 600000
+
+Execution = Execution {hub : Hub, starter : Starter, riding : Riding, box : Mailbox Word}
+
+Attempt A = Made A ⊎ Failed Failure
+
+Stage = Readying (Running 𝟙) ⊎ Engaged (Running 𝟙) ⊎ Gone
+
+Close = Close {ending : Ending, deadline : ℤ}
+
+Ride = Ride {
+    hub : Hub,
+    starter : Starter,
+    riding : Riding,
+    box : Mailbox Word,
+    stage : Stage,
+    close : Maybe Close,
+    has_announced : Bool,
+    readied : Mailbox (Attempt Ready),
+    inputs : Mailbox Input,
+    stops : Mailbox 𝟙,
+    delivered : Set Text,
+    watch : disks.Watch,
+    folders : List Text,
+    pass : Maybe ℤ}
+
+executed : Execution → Task (Riding × Ending) needs Executing
+  execution ⇒
+    readied     ← mailbox ()
+    inputs      ← mailbox ()
+    stops       ← mailbox ()
+    hub         = execution.hub
+    starter     = execution.starter
+    preparation ← start (readied_into hub starter readied stops execution.box)
+    timer       ← start (disk_timer execution.box)
+    ride        ← driving (Ride {
+        hub,
+        starter,
+        riding = execution.riding,
+        box = execution.box,
+        stage = Readying preparation,
+        close = None,
+        has_announced = False,
+        readied,
+        inputs,
+        stops,
+        delivered = sets.set_from (map starter.started.pending (item ↦ item.id)),
+        watch = disks.new_watch,
+        folders = [hub.data],
+        pass = None})
+    ← stop timer
+    ← stage_over ride.stage
+    ← gateway_kept ride
+    ! (ride.riding, ride.close ▷ (Some close ↦ close.ending; None ↦ Finished events.Stopped))
+
+readied_into : Hub × Starter × Mailbox (Attempt Ready) × Mailbox 𝟙 × Mailbox Word → Task 𝟙
+    needs Grounding
+  hub, starter, readied, stops, box ⇒
+    found ← (ready hub starter given cancelled = (_ ↦ raised stops) given next_input =
+            (_ ↦ no_input ()) given say_event = (event ↦ unheard event))
+        ▷ (found ↦ Made found; ✗ why ↦ Failed why)
+    ← post readied found
+    ⇒ post box BeginReady
+
+no_input : 𝟙 → Task (List Input)
+  () ⇒ ! []
+
+unheard : Event → Task 𝟙
+  _ ⇒ ! ()
+
+disk_timer : Mailbox Word → Task 𝟘 needs sleep
+  box ⇒
+    ← disk_rest @ sleep
+    ← post box DiskDue
+    ⇒ disk_timer box
+
+stage_over : Stage → Task 𝟙
+  Readying work  ⇒ ⇒ stop work
+  Engaged work   ⇒ ⇒ stop work
+  Gone           ⇒ ! ()
+
+gateway_kept : Ride → Task 𝟙
+  ride ⇒
+    thread = ride.riding.run.thread_id
+    ⇒ ride.riding.work.lodging ▷ (
+        Some lodging ↦ gateway_parked ride.hub thread lodging ride.pass;
+        None         ↦ released ride.hub thread ride.pass)
+
+released : Hub × Text × Maybe ℤ → Task 𝟙
+  hub, thread, Some pass  ⇒ ⇒ pass_released hub thread pass
+  _, _, None              ⇒ ! ()
+
+gateway_parked : Hub × Text × ℤ × Maybe ℤ → Task 𝟙
+  hub, thread, lodging, pass ⇒
+    before ← desks.asked hub.desk (desks.Parking {thread, lodging, pass})
+    ⇒ before_released hub thread before
+
+before_released : Hub × Text × desks.Told → Task 𝟙
+  hub, thread, desks.WasParked pass  ⇒ ⇒ released hub thread pass
+  _, _, _                            ⇒ ! ()
+
+clock : 𝟙 → Task ℤ needs steady_time
+  () ⇒
+    at ← () @ steady_time
+    ! at / 1000000
+
+driving : Ride → Task Ride needs Executing
+  ride ⇒ ⇒ is_over ride ▷ (True ↦ answer ride; False ↦ on_the_road ride)
+
+is_over : Ride → Bool
+  ride ↦ (ride.stage, ride.close) ▷ ((Gone, Some _) ↦ True; _ ↦ False)
+
+on_the_road : Ride → Task Ride needs Executing
+  ride ⇒
+    now   ← clock ()
+    rest  = ride.close ▷ (Some close ↦ larger 0 (close.deadline - now); None ↦ idle_rest)
+    words ← letters_within ride.box rest
+    ride  ← each_stop ride (keep words is_stop)
+    ride  ← each_word ride (keep words (word ↦ ¬ is_stop word))
+    now   ← clock ()
+    ⇒ driving (overdue ride now)
+
+overdue : Ride × ℤ → Ride
+  ride, now ↦ (ride.stage, ride.close) ▷ (
+      (Gone, _)       ↦ ride;
+      (_, Some close) ↦ now ≥ close.deadline ▷ (
+          True  ↦
+              ride {close = Some (close {ending = endings.unconfirmed close.ending}), stage = Gone};
+          False ↦ ride);
+      _               ↦ ride)
+
+is_stop : Word → Bool
+  StopWanted    ↦ True
+  ForgeClosing  ↦ True
+  _             ↦ False
+
+is_wanted : Word → Bool
+  StopWanted  ↦ True
+  _           ↦ False
+
+each_stop : Ride × List Word → Task Ride needs Executing
+  ride, []            ⇒ ! ride
+  ride, word ∷ words  ⇒
+    ride ← closing_with ride (Halted Confirmed)
+    ride ← is_wanted word ∧ ¬ ride.has_announced ▷ (True ↦ announced ride; False ↦ answer ride)
+    ⇒ each_stop ride words
+
+closing_with : Ride × Ending → Task Ride needs Executing
+  ride, ending ⇒ ⇒ ride.close ▷ (Some _ ↦ answer ride; None ↦ closed_now ride ending)
+
+closed_now : Ride × Ending → Task Ride needs Executing
+  ride, ending ⇒
+    now ← clock ()
+    ← post ride.stops ()
+    ! ride {close = Some (Close ending (now + endings.stop_patience))}
+
+announced : Ride → Task Ride needs Executing
+  ride ⇒
+    run ← stop_announced ride.hub ride.riding (map ride.starter.started.pending (item ↦ item.id))
+    ! ride {riding = ride.riding {run}, has_announced = True}
+
+each_word : Ride × List Word → Task Ride needs Executing
+  ride, []            ⇒ ! ride
+  ride, word ∷ words  ⇒
+    ride ← heard ride word
+    ⇒ each_word ride words
+
+heard : Ride × Word → Task Ride needs Executing
+  ride, word ⇒ ⇒ word ▷ (
+      Steered arrival is_urgent ↦ steered ride arrival is_urgent;
+      Answered key reply        ↦ passed ride (Reply key reply);
+      GoalDropped               ↦ passed ride DropGoal;
+      EngineSaid event          ↦ said ride event;
+      EngineOver stayed         ↦ stayed_told ride stayed;
+      Compacting status         ↦ answer
+          (ride {
+              riding = ride.riding {
+                  work =
+                      works.stored ride.riding.work handoff_key ride.starter.handoff None status}});
+      BeginReady                ↦ begun ride;
+      DiskDue                   ↦ disk_checked ride;
+      _                         ↦ answer ride)
+
+passed : Ride × Input → Task Ride
+  ride, input ⇒
+    ← ride.close ▷ (None ↦ post ride.inputs input; Some _ ↦ answer ())
+    ! ride
+
+steered : Ride × Arrival × Bool → Task Ride needs Executing
+  ride, arrival, is_urgent ⇒ ⇒ sets.has ride.delivered arrival.id ∨ ride.close ≠ None ▷ (
+      True  ↦ answer ride;
+      False ↦ arrived ride arrival is_urgent)
+
+arrived : Ride × Arrival × Bool → Task Ride needs Executing
+  ride, arrival, is_urgent ⇒
+    prompt ← delivered ride.hub.cache ride.riding.run.thread_id arrival
+    ⇒ passed (ride {delivered = sets.put ride.delivered arrival.id}) (Steer {prompt, is_urgent})
+
+Applied = Went Riding ⊎ Stuck Failure
+
+said : Ride × Event → Task Ride needs Executing
+  ride, event ⇒
+    found ← applied ride.hub ride.riding event ▷ (riding ↦ Went riding; ✗ why ↦ Stuck why)
+    ⇒ found ▷ (Went riding ↦ went (ride {riding}) event; Stuck why ↦ stuck ride why)
+
+stuck : Ride × Failure → Task Ride needs Executing
+  ride, why ⇒ ⇒ ride.close ▷ (
+      None       ↦ closed_now ride (endings.failed ("persist engine event: " ⧺ why.words));
+      Some close ↦ answer
+          (ride {
+              close = Some
+                  (close {
+                      ending = endings.failed_cleanup close.ending
+                          ("persist engine event during cancellation: " ⧺ why.words)})}))
+
+went : Ride × Event → Task Ride needs Executing
+  ride, event ⇒ ⇒ (ride.close, hands_over event) ▷ (
+      (Some _, _)   ↦ answer ride;
+      (None, True)  ↦ halted ride;
+      (None, False) ↦ allowed ride event)
+
+halted : Ride → Task Ride needs Executing
+  ride ⇒ ⇒ closed_now (ride {riding = ride.riding {work = ride.riding.work {is_halted = True}}})
+      (Finished events.Refused)
+
+allowed : Ride × Event → Task Ride
+  ride, event ⇒ ⇒ allowance event ▷ (Some input ↦ passed ride input; None ↦ answer ride)
+
+hands_over : Event → Bool
+  events.Shown item  ↦ (item.parent, item.kind) ▷ (
+      (None, Notice (Reroute model (Some from) _) _) ↦ is_downgrade from model;
+      _ ↦ False)
+  _                  ↦ False
+
+allowance : Event → Maybe Input
+  events.Shown item  ↦ (item.status, item.kind) ▷ (
+      (items.AwaitingUser, Use _ _ _ _ (Some approval)) ↦ approval.decision ▷ (
+          None   ↦ permission approval item.key;
+          Some _ ↦ None);
+      _ ↦ None)
+  _                  ↦ None
+
+permission : Approval × Text → Maybe Input
+  approval, key ↦ find_first [AllowOnce, AllowAlways] (decision ↦
+          any approval.options (one ↦ one = decision))
+      ▷ (Some decision ↦ Some (Reply key (Decided decision)); None ↦ None)
+
+stayed_told : Ride × Stayed → Task Ride needs Executing
+  ride, stayed ⇒
+    now     ← clock ()
+    work    = ride.riding.work
+    settled = stayed.parked ▷ (
+        Some (lodging, keys) ↦ work {lodging = Some lodging, kept = sets.set_from keys};
+        None                 ↦ work)
+    ! ride {
+        riding = ride.riding {work = settled},
+        stage = Gone,
+        close = Some (ride.close ▷ (
+            Some close ↦ close {ending = endings.joined_by close.ending stayed.outcome};
+            None       ↦ Close (Finished stayed.outcome) now))}
+
+begun : Ride → Task Ride needs Executing
+  ride ⇒
+    found ← letters ride.readied
+    ⇒ (found, ride.close) ▷ (
+        (Made ready ∷ _, None)   ↦ engaged ride ready;
+        (Made ready ∷ _, Some _) ↦ answer (ride {stage = Gone, pass = ready.prepared.pass});
+        (Failed why ∷ _, None)   ↦ unready ride why;
+        _                        ↦ answer (ride {stage = Gone}))
+
+unready : Ride × Failure → Task Ride needs Executing
+  ride, why ⇒
+    ride ← closed_now ride (endings.failed why.words)
+    ! ride {stage = Gone}
+
+engaged : Ride × Ready → Task Ride needs Executing
+  ride, ready ⇒
+    hub    = ride.hub
+    job    = ready.prepared.job
+    thread = ride.riding.run.thread_id
+    before ← desks.asked hub.desk (desks.Unparking thread)
+    ← before_released hub thread before
+    seat   ← sat hub.crew job
+    work   ← start
+        (rode hub.crew job seat ready.prepared.first
+            (ride.riding.run.continuation = Some threads.Background) ride.inputs ride.stops
+            ride.box)
+    ! ride {
+        riding = ride.riding {
+            run = ride.riding.run {config = Some job.config},
+            work = ride.riding.work {initial = Some (ready.ack, ready.ids)},
+            issues = ready.prepared.issues},
+        stage = Engaged work,
+        folders = [job.folder, hub.data],
+        pass = ready.prepared.pass}
+
+rode : Crew × Job × Sat × Prompt × Bool × Mailbox Input × Mailbox 𝟙 × Mailbox Word → Task 𝟙
+    needs Boarding
+  crew, job, seat, first, is_woken, inputs, stops, box ⇒
+    stayed ← (ridden crew job seat first is_woken given next_input =
+        (_ ↦ letters inputs) given cancelled = (_ ↦ raised stops) given say_event =
+        (event ↦ post box (EngineSaid event)))
+    ⇒ post box (EngineOver stayed)
+
+disk_checked : Ride → Task Ride needs Executing
+  ride ⇒ ⇒ (ride.stage, ride.close) ▷ ((Engaged _, None) ↦ measured_now ride; _ ↦ answer ride)
+
+measured_now : Ride → Task Ride needs Executing
+  ride ⇒
+    (found, reading)  ← disks.measured ride.folders
+    (watch, findings) = disks.checked ride.watch found reading
+    ⇒ each_finding (ride {watch}) findings
+
+each_finding : Ride × List Finding → Task Ride needs Executing
+  ride, []              ⇒ ! ride
+  ride, finding ∷ rest  ⇒
+    ride ← finding ▷ (
+        Full path free         ↦ closing_with ride (DiskWasFull (disks.stopped_words path free));
+        Recovered disk reading ↦ disk_freed ride disk reading;
+        Short shortage         ↦ disk_short ride shortage)
+    ⇒ each_finding ride rest
+
+disk_freed : Ride × ℤ × disks.Reading → Task Ride
+  ride, disk, reading ⇒
+    ← desks.told_only ride.hub.desk (desks.DiskRecovered disk reading)
+    ! ride
+
+disk_short : Ride × Shortage → Task Ride needs Executing
+  ride, shortage ⇒ ⇒ works.is_awaiting_user ride.riding.work ▷ (
+      True  ↦ answer ride;
+      False ↦ cleanup_asked ride shortage)
+
+cleanup_asked : Ride × Shortage → Task Ride needs Executing
+  ride, shortage ⇒
+    desk    = ride.hub.desk
+    message ← fresh_id ()
+    told    ← desks.asked desk (desks.DiskShort ride.riding.run.thread_id shortage message)
+    count   ← desks.asked desk desks.Counting
+    running = count ▷ (desks.Count many ↦ many; _ ↦ 1)
+    ⇒ told ▷ (
+        desks.AskedToClean (Some (Door box)) ↦
+            cleaning ride shortage box (Arrival message (disks.steer shortage running) []);
+        _ ↦ answer ride)
+
+cleaning : Ride × Shortage × Mailbox Word × Arrival → Task Ride needs Executing
+  ride, shortage, box, arrival ⇒
+    ← post box (Steered {arrival, is_urgent = False})
+    run   = ride.riding.run
+    id    ← fresh_id ()
+    shown ← saved ride.hub.store ("show that the disk of thread " ⧺ run.thread_id ⧺ " is low")
+            ((new_item id run.thread_id items.Done (Notice (DiskLow shortage.free) (Inline ""))) {
+                run_id = Some run.id})
+            item_upserted
+        ▷ (_ ↦ None; ✗ why ↦ Some why)
+    ← shown ▷ (Some why ↦ why.words @ warned; None ↦ answer ())
+    ! ride

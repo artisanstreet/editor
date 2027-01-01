@@ -1,7 +1,7 @@
 gives Settlement ⊎, PendingTurn ⊎, PendingInputs ⊎, run_begun, run_claimed, run_closed,
     restart_cancelled, inputs_restored, inputs_dropped, pending_turn, wake_requested,
-    inputs_accepted, pending_threads, next_parked, carried_items, Carried ⊎, launch_inputs,
-    LaunchInputs ⊎, LaunchRun ⊎, cancelled_kinds
+    inputs_accepted, pending_threads, next_parked, carried_items, Carried ⊎, launch_history,
+    LaunchRun ⊎, cancelled_kinds, batch_of
 
 use std/data/list (flat_map, try_map)
 use std/database/sqlite (Plan, checked_query)
@@ -59,8 +59,6 @@ PendingTurn = Idle
 Carried = Carried {id : Text, native : Text, run : Text, parent : Maybe Text, status : Status}
 
 LaunchRun = Previous Run ⊎ Parent Run
-
-LaunchInputs = LaunchInputs {carried : List Carried, history : Maybe LaunchRun}
 
 most_batch_bytes = 4194304
 
@@ -337,12 +335,10 @@ carried_from : ItemsCarriedRow → Carried ✗ Failure
       Some run, Some status ↦ Carried row.id row.native_id run row.parent_id status;
       _, _                  ✗ internal ("carried item " ⧺ row.id ⧺ " has no run or known status"))
 
-launch_inputs : Tx × Text × Maybe Text → Task (Tx × LaunchInputs) ✗ DbError ⊎ Halt needs SQLite
-  tx, thread, parent ⇒
-    (tx, carried) ← carried_items tx thread
-    chosen        = parent ▷ (Some id ↦ child_run tx thread id; None ↦ previous_run tx thread)
-    (tx, history) ← chosen
-    ! (tx, LaunchInputs carried history)
+launch_history : Tx × (Text × Maybe Text) → Task (Tx × Maybe LaunchRun) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, (thread, Some parent)  ⇒ ⇒ child_run tx thread parent
+  tx, (thread, None)         ⇒ ⇒ previous_run tx thread
 
 previous_run : Tx × Text → Task (Tx × Maybe LaunchRun) ✗ DbError ⊎ Halt needs SQLite
   tx, thread ⇒

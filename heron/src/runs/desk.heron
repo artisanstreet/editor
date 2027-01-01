@@ -9,7 +9,7 @@ use runs/desk/parked (Parked, lodging_of, parked_gateway, taken_if, taken_out)
 use runs/desk/side as sides
 use runs/desk/side (Side)
 use runs/disk (Cleanups, Reading, Shortage, asked_of, needs_agent, no_cleanups, read_by, recovered)
-use runs/door (Door, Halts, Waiter)
+use runs/door (Door, Halts, Waiter, Word)
 use runs/previews as previews
 use runs/previews (Scope)
 use runs/side/weighing (Weighed)
@@ -23,7 +23,8 @@ State = State {
     turns : Turns Door Waiter,
     parked : Map Text Parked,
     side : Side Halts,
-    cleanups : Cleanups}
+    cleanups : Cleanups,
+    is_closing : Bool}
 
 LiveView = LiveView {run : Text, door : Door, engine : Maybe EngineId, phase : Phase}
 
@@ -46,7 +47,7 @@ Ask = Claiming {thread : Text, run : Text, door : Door}
     ⊎ Forgetting {thread : Text, targets : List LiveTarget}
     ⊎ Roominess Text
     ⊎ Snapshot Scope
-    ⊎ Parking {thread : Text, parked : Parked}
+    ⊎ Parking {thread : Text, lodging : ℤ, pass : Maybe ℤ}
     ⊎ Unparking Text
     ⊎ UnparkingLodging {thread : Text, lodging : ℤ}
     ⊎ Lodging Text
@@ -66,6 +67,8 @@ Ask = Claiming {thread : Text, run : Text, door : Door}
     ⊎ BeginTitling {thread : Text, halts : Halts}
     ⊎ TitlingOver Text
     ⊎ BeingTitled Text
+    ⊎ Closing
+    ⊎ IsClosing
 
 Told = Noted
      ⊎ WasStopped (Stopped Door)
@@ -77,12 +80,12 @@ Told = Noted
      ⊎ Count ℤ
      ⊎ Yes Bool
      ⊎ Shown {revision : ℤ, changes : List Change}
-     ⊎ WasParked (Maybe Parked)
+     ⊎ WasParked (Maybe ℤ)
      ⊎ LodgesAt (Maybe ℤ)
      ⊎ AskedToClean (Maybe Door)
      ⊎ Halting (Maybe Halts)
 
-Act = Speak Change ⊎ Ring Waiter (Maybe Text) ⊎ Halt Halts
+Act = Speak Change ⊎ Ring Waiter (Maybe Text) ⊎ Halt Halts ⊎ Close Door
 
 Letter = Letter {ask : Ask, reply : Maybe (Mailbox Told)}
 
@@ -112,7 +115,8 @@ kept_desk : Desk → Task 𝟘
       turns = turns.no_turns (),
       parked = maps.empty,
       side = sides.no_side (),
-      cleanups = no_cleanups})
+      cleanups = no_cleanups,
+      is_closing = False})
 
 keeping : Desk × State → Task 𝟘
   desk, state ⇒
@@ -140,7 +144,8 @@ each_act : Desk × List Act → Task 𝟙
     ← act ▷ (
         Speak change          ↦ spoken desk.store change Local;
         Ring (Waiter box) why ↦ post box why;
-        Halt (Halts box)      ↦ post box ())
+        Halt (Halts box)      ↦ post box ();
+        Close (Door box)      ↦ post box ForgeClosing)
     ⇒ each_act desk later
 
 plain : State → State × Told × List Act
@@ -153,13 +158,21 @@ rung : State × (Turns Door Waiter × Resolved Waiter) → State × Told × List
   state, (next, resolved) ↦
       (state {turns = next}, Noted, map resolved.waiters (waiter ↦ Ring waiter resolved.why))
 
+pass_of : Maybe Parked → Maybe ℤ
+  Some parked  ↦ parked.pass
+  None         ↦ None
+
 view_of : LiveRun Door Waiter → LiveView
   run ↦ LiveView {run = run.id, door = run.door, engine = run.engine, phase = run.phase}
 
 heard : State × Ask → State × Told × List Act
   state, ask ↦ ask ▷ (
-      Claiming thread run door          ↦
-          plain (state {turns = turns.claimed state.turns thread run door});
+      Claiming thread run door          ↦ (
+          state {turns = turns.claimed state.turns thread run door},
+          Noted,
+          state.is_closing ▷ (True ↦ [Close door]; False ↦ []));
+      Closing                           ↦ closing state;
+      IsClosing                         ↦ says state (Yes state.is_closing);
       Driving thread engine             ↦ plain
           (state {turns = turns.with_live state.turns thread (run ↦ run {engine = Some engine})});
       Stopping thread through waiter    ↦ turns.stopped state.turns thread through waiter
@@ -194,12 +207,12 @@ heard : State × Ask → State × Told × List Act
           Some run ↦ previews.has_room run.previews;
           None     ↦ False)));
       Snapshot scope                    ↦ says state (Shown 0 (shown_in state scope));
-      Parking thread parked             ↦ parked_gateway state.parked thread parked
-          ▷ (next, before ↦ says (state {parked = next}) (WasParked before));
+      Parking thread lodging pass       ↦ parked_gateway state.parked thread (Parked lodging pass)
+          ▷ (next, before ↦ says (state {parked = next}) (WasParked (pass_of before)));
       Unparking thread                  ↦ taken_out state.parked thread ▷ (next, parked ↦
-          says (state {parked = next}) (WasParked parked));
+          says (state {parked = next}) (WasParked (pass_of parked)));
       UnparkingLodging thread lodging   ↦ taken_if state.parked thread lodging ▷ (next, parked ↦
-          says (state {parked = next}) (WasParked parked));
+          says (state {parked = next}) (WasParked (pass_of parked)));
       Lodging thread                    ↦ says state (LodgesAt (lodging_of state.parked thread));
       DiskShort thread shortage message ↦ cleaning state thread shortage message;
       MessageRead message               ↦ plain (state {cleanups = read_by state.cleanups message});
@@ -229,6 +242,12 @@ heard : State × Ask → State × Told × List Act
       TitlingOver thread                ↦
           plain (state {side = sides.titling_over state.side thread});
       BeingTitled thread                ↦ says state (Yes (sides.is_titling state.side thread)))
+
+closing : State → State × Told × List Act
+  state ↦ sides.all_dropped state.side ▷ (side, halts ↦ (
+      state {side, is_closing = True},
+      Noted,
+      map (turns.live_runs state.turns) (_, run ↦ Close run.door) ⧺ map halts (one ↦ Halt one)))
 
 is_shown : State × Text × LiveTarget → Bool
   state, thread, target ↦ turns.live_run state.turns thread ▷ (

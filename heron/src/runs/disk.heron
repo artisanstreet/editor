@@ -1,5 +1,6 @@
-gives Disk ⊎, Pressure ⊎, Measured ⊎, Reading ⊎, Shortage ⊎, Finding ⊎, Cleanups, Watch, new_watch,
-    checked, no_cleanups, needs_agent, asked_of, read_by, recovered, steer, stopped_words, measured
+gives Measuring, Disk ⊎, Pressure ⊎, Measured ⊎, Reading ⊎, Shortage ⊎, Finding ⊎, Cleanups, Watch,
+    new_watch, checked, no_cleanups, needs_agent, asked_of, read_by, recovered, steer,
+    stopped_words, measured
 
 use std/data/map as maps
 use std/data/map (Map)

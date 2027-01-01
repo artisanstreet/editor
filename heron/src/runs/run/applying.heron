@@ -9,9 +9,9 @@ use sqlite (DbError, SQLite)
 use api/change as changes
 use api/engine (EngineId)
 use api/failure as failures
-use api/failure (Failure, internal)
+use api/failure (Failure)
 use api/message (blank_change)
-use api/thread (Run, StoredItem, Thread, is_daemon)
+use api/thread (Run, StoredItem, Thread)
 use content (Content)
 use customise/launch (artisan_server)
 use event as events
@@ -39,7 +39,7 @@ use runs/store (is_switched_on, looked_up, saved)
 use store/items (status_told)
 use store/live/blobs (Keeping, image_made)
 use store/live/pictures as pictures
-use store/live/store (Reading, Writing)
+use store/live/store (Reading)
 use store/lookups (agent_by_address, agent_labels, agent_targets, item_by_native, needs_root_notice)
 use store/items (item_found)
 use store/records (found_thread)
