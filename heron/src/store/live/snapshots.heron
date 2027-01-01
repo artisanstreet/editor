@@ -3,7 +3,7 @@ gives snapshot_path, snapshot_kept, view_of_resource, snapshots_collected
 use std/data/list (flat_map)
 use std/data/set as sets
 use std/data/set (Set)
-use std/database/sqlite (Plan, checked_query)
+use std/database/sqlite (checked_query)
 use std/encoding/hex (to_hex)
 use std/system/entropy
 use std/system/file (

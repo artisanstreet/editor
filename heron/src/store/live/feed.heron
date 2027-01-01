@@ -5,7 +5,7 @@ use std/data/map as maps
 use std/data/map (Map)
 use std/data/list (sum)
 use std/number/integer (larger)
-use api/change (Change, Edits, Envelope)
+use api/change (Change, Envelope)
 use store/tx (Notice)
 
 Origin = Local ⊎ Relayed

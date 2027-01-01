@@ -3,8 +3,8 @@ gives fitted_title, fitted
 use std/data/list (take)
 use content (Rows)
 use item (
-    Answer, Approval, Choice, FileChange, FileOp, Kind, Machine, ModelSwitch, NamedModel,
-    NoticeKind, Phased, Progress, Question, Request, Sender, ServerIssue, Subagent, Tool, Worker)
+    Answer, Approval, FileChange, FileOp, Kind, Machine, ModelSwitch, NamedModel, NoticeKind,
+    Phased, Progress, Question, Request, Sender, Tool, Worker)
 use text/cutting (shortened_to)
 
 most_title_bytes = 1024

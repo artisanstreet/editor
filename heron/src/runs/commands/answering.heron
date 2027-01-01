@@ -13,7 +13,7 @@ use runs/hub (Hub, live_told, live_view, rung)
 use runs/store (looked_up, saved)
 use store/answering (answers_checked, question_answered)
 use store/items (item_found)
-use store/live/store (Reading, Writing)
+use store/live/store (Reading)
 use store/lookups (native_id)
 use store/tx (Halt, Tx)
 

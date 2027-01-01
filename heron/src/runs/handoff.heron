@@ -2,10 +2,8 @@ gives HandingOff, Handing ⊎, handed_over
 
 use std/data/list (find_first)
 use std/number/integer (larger, smaller)
-use sqlite (DbError, SQLite)
 use api/engine (EngineId, display_name, engine_name)
 use api/failure (Failure, internal, within)
-use api/model
 use api/thread (Config, Run, Thread, new_config)
 use catalog/desk (models_in)
 use content (Content)
@@ -26,8 +24,7 @@ use runs/session (resumable)
 use runs/store (looked_up, saved)
 use store/live/store (Reading, Writing)
 use store/lookups (thread_with_run)
-use store/recording (NewItem, item_upserted, new_item)
-use store/tx (Halt, Tx)
+use store/recording (item_upserted, new_item)
 use text/spacing (is_blank, trimmed)
 use trouble (warned)
 
@@ -183,12 +180,12 @@ natively : Job × Sat × Transcript × ℤ → Task (Attempt Text) needs Handing
         OverFull why ↦ each_share fresh seat transcript budget shares why)
 
 each_share : Job × Sat × Transcript × ℤ × List ℤ × Text → Task (Attempt Text) needs HandingOff
-  job, _, _, _, [], last                                ⇒
+  job, _, _, _, [], last                             ⇒
       ! Failed
           (internal
               (display_name job.config.engine ⧺ " could not summarize the conversation of thread "
                   ⧺ job.thread ⧺ ": the summary request failed: " ⧺ last))
-  job, seat, transcript, budget, share ∷ smaller, last  ⇒
+  job, seat, transcript, budget, share ∷ smaller, _  ⇒
     words = rendered "" (serialized transcript (budget * share / 100)) ⧺ "\n\n" ⧺ compaction_prompt
     found ← tried job seat words False
     ⇒ found ▷ (

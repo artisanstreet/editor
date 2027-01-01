@@ -1,7 +1,6 @@
 gives Applying, Riding ⊎, applied, new_riding, title_switch
 
-use std/data/list (any, flat_map, try_map)
-use std/data/set as sets
+use std/data/list (flat_map)
 use std/format/json (Json)
 use std/system/file as files
 use std/system/file (file_facts)

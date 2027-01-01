@@ -1,6 +1,5 @@
 gives Listing, KeptImages ⊎, Fault ⊎, Unreadable ⊎, images_listed, images_kept, unreadable_kept
 
-use std/data/list (flat_map)
 use std/data/set as sets
 use std/data/set (Set)
 use std/database/sqlite (Plan, checked_query)

@@ -7,8 +7,7 @@ use std/protocol/http (Client, HttpWrong, ask_with, defaults)
 use api/failure (Failure, internal, within)
 use json (read, written)
 use runs/generation/member (Member)
-use runs/generation/overlap (
-    Ask, Keeper, Overlap, Phase, foreign_in, new_overlap, overlap_now, owner_in, told)
+use runs/generation/overlap (Ask, Keeper, Overlap, Phase, foreign_in, overlap_now, owner_in, told)
 use runs/generation/registry (Registering, Registry, active_member, members)
 use runs/generation/wire (Control, control_json, control_name, reply_in)
 

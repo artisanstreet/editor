@@ -2,7 +2,6 @@ gives RecallIndex ⊎, Progressing, recall_showing, recall_shown, recall_built, 
 
 use std/number/integer (smaller)
 use std/system/file (free_space)
-use api/failure (Failure)
 use store/live/store (Attempted, Store, Writing, written_if_free)
 use store/rebuilding (Stage, rebuilt)
 use store/recall/building as batches

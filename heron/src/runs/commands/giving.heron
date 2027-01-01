@@ -4,7 +4,7 @@ gives Giving, Routing, carried_out, message_given, message_accepted, message_que
 use std/format/json (Json)
 use api/failure (Failure, internal, within)
 use api/message (SendMessage, ThreadChange, message_styles)
-use api/thread (Queued, StoredItem, Thread, item_body, item_in, thread_from, thread_json)
+use api/thread (StoredItem, Thread, item_body, item_in, thread_from, thread_json)
 use json (at, text_at, written)
 use reply (Given, UnknownAnswer, given_from, given_json)
 use api/failure (bad_request)

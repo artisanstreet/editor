@@ -1,11 +1,8 @@
 gives Registering, Registry ⊎, Registration ⊎, registry_made, active_member, promoted, members,
     registered, resigned, upgrade_locked, unused_retired
 
-use std/data/bytes (lossy_text)
 use std/text/text (without_end)
-use std/system/file (
-    Access, Kind, LockMode, OpenFile, close_file, file_facts, folder_entries, link_facts, lock_file,
-    make_folders, open_at, remove_folder, set_mode)
+use std/system/file (LockMode, OpenFile, file_facts, folder_entries, make_folders, set_mode)
 use api/failure (Failure, conflicting, internal)
 use files/lock (Locking, tried_lock, unlocked)
 use files/private (Staging, folder_only_owner, only_owner, stored)

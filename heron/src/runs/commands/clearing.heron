@@ -3,7 +3,7 @@ gives Clearing, goal_cleared
 use api/engine (EngineId, display_name)
 use api/failure (Failure, conflicting, internal, not_found, within)
 use api/message (SendMessage, Steer)
-use api/thread (Run, Thread)
+use api/thread (Thread)
 use content (Content)
 use engine/guest (cancelled, next_input, say_event)
 use engine/input (Input, Prompt)

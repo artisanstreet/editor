@@ -1,10 +1,10 @@
-gives Control ⊎, protocol, control_name, control_json, control_from, reply_json, reply_in
+gives Control ⊎, protocol, control_name, control_json, reply_json, reply_in
 
 use std/data/list (find_first)
-use std/format/json (Json, member)
+use std/format/json (Json)
 use api/failure (ErrorCode, Failure, bad_request, error_code_name, internal)
 use api/message (SendMessage, Steer, ThreadChange, message_styles)
-use item (item_styles)
+
 use json (at, text_at, written)
 use store/sending (Acceptance)
 use wire

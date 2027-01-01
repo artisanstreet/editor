@@ -1,7 +1,7 @@
 gives Known, Authorizing, Signalling, keys_known, device_for, changes_watched, signal_prepared,
     device_ended
 
-use std/system/file (Access, append_to, close_file, file_facts, open_at)
+use std/system/file (Access, append_to, file_facts)
 use api/failure (internal)
 use store/live/feed (News, Question)
 use store/live/following (told)

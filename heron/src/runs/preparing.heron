@@ -28,7 +28,7 @@ use item (ServerIssue)
 use models/resolving (resolved_config)
 use models/rules (Rule, customizations_key, model_rules)
 use runs/extensions/customising (customised)
-use runs/extensions/homes (Entering, disabled_skills, homes_entered, homes_left)
+use runs/extensions/homes (disabled_skills, homes_entered, homes_left)
 use runs/extensions/prompt (Prompting)
 use runs/gateway as gateways
 use runs/harness (Job)
@@ -208,7 +208,7 @@ each_told : List (Mailbox 𝟙) → Task 𝟙
     ⇒ each_told rest
 
 config_for : Hub × Config × Maybe Model × List Rule → Task Config ✗ Failure needs warned
-  hub, config, model, rules ⇒
+  _, config, model, rules ⇒
     config = config {
         options = config.options ▷ (
             Obj members ↦ Obj (keep members (name, _ ↦ name ≠ "transport"));
