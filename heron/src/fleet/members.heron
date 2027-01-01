@@ -1,0 +1,120 @@
+gives Joining, logged_in, key_given, code_given, login_cancelled, logged_out, account_added,
+    account_removed, pooling_marked, home_shared
+
+use api/engine
+use api/seat
+use credentials/denied
+use credentials/files (Keeping, remove_key)
+use distribution/layout
+use fleet/bay
+use fleet/door
+use fleet/tending (looked_at)
+use pool/accounts as pool
+use pool/overlay
+use sign_in/lane as lane
+use trouble (warned)
+
+ports Joining = Leasing, Keeping, pool.Joining, pool.Marking
+
+code_patience = 10000
+
+present : Fleet × EngineId → Task 𝟙 ✗ Text needs Leasing
+  fleet, engine ⇒
+    binary ← binary_of fleet engine
+    ! binary ▷ (Some _ ↦ (); None ✗ missing engine)
+
+has_account : Bay × Seat → 𝟙 ✗ Text
+  bay, seat ↦ (home_at bay seat, seat) ▷ (
+      (Some _, _)     ↦ ();
+      (_, Pooled id)  ✗ display_name bay.engine ⧺ " has no account " ⧺ id;
+      (None, Primary) ✗ missing bay.engine)
+
+stepped : Fleet × EngineId × lane.Event → Task 𝟙 ✗ Text needs Leasing
+  fleet, engine, step ⇒
+    ← present fleet engine
+    _ ← told fleet engine (SigningIn Primary step)
+    ! ()
+
+logged_in : Fleet × EngineId → Task 𝟙 ✗ Text needs Leasing
+  fleet, engine ⇒ ⇒ stepped fleet engine lane.LoginWanted
+
+key_given : Fleet × EngineId × Text → Task 𝟙 ✗ Text needs Leasing
+  fleet, engine, key ⇒ ⇒ stepped fleet engine (lane.KeyGiven key)
+
+logged_out : Fleet × EngineId → Task 𝟙 ✗ Text needs Leasing
+  fleet, engine ⇒ ⇒ stepped fleet engine lane.LogoutWanted
+
+login_cancelled : Fleet × EngineId × Seat → Task 𝟙 ✗ Text
+  fleet, engine, seat ⇒
+    bay ← looked_at fleet engine
+    _   = has_account bay seat
+    _   ← told fleet engine (SigningIn seat lane.CancelWanted)
+    ! ()
+
+code_given : Fleet × EngineId × Seat × Text → Task 𝟙 ✗ Text
+  fleet, engine, seat, code ⇒
+    bay   ← looked_at fleet engine
+    _     = has_account bay seat
+    reply ← mailbox ()
+    ← post fleet.box (Coding {engine, seat, code, reply})
+    found ← letters_within reply code_patience
+    ! found ▷ (
+        [None]     ↦ ();
+        [Some why] ✗ submitting engine seat ⧺ why;
+        _          ✗ "the " ⧺ display_name engine ⧺ " sign-in no longer accepts input")
+
+submitting : EngineId × Seat → Text
+  _, Primary         ↦ ""
+  engine, Pooled id  ↦
+      "submit the sign-in code for " ⧺ display_name engine ⧺ " account " ⧺ id ⧺ ": "
+
+account_added : Fleet × EngineId → Task Text ✗ Text needs Joining
+  fleet, engine ⇒
+    _          = can_pool engine
+    ← present fleet engine
+    (id, home) ← pool.created engine fleet.shop.platform (accounts_folder fleet.root engine)
+        (home_of fleet.root engine)
+    _          ← told fleet engine (Joined id home Included)
+    _          ← told fleet engine (SigningIn (Pooled id) lane.LoginWanted)
+    ! id
+
+can_pool : EngineId → 𝟙 ✗ Text
+  engine  ↦ ()   when pools_accounts engine
+  engine  ✗ display_name engine ⧺ " doesn't pool accounts"
+
+account_removed : Fleet × EngineId × Text → Task 𝟙 ✗ Text needs Joining
+  fleet, engine, id ⇒
+    bay  ← looked_at fleet engine
+    home = home_at bay (Pooled id) ▷ (
+        Some home ↦ home;
+        None      ✗ display_name engine ⧺ " has no account " ⧺ id)
+    _    ← told fleet engine (SigningIn (Pooled id) lane.CancelWanted)
+    ← engine = Claude ▷ (True ↦ key_removed home; False ↦ answer ())
+    ← pool.retired engine fleet.shop.platform id home
+    _    ← told fleet engine (Left id)
+    ! ()
+
+key_removed : Text → Task 𝟙 ✗ Text needs Keeping
+  home ⇒ ⇒ remove_key home Claude ▷ (✗ why ✗ denied_words why)
+
+pooling_marked : Fleet × EngineId × Seat × Pooling → Task 𝟙 ✗ Text needs pool.Marking
+  fleet, engine, seat, pooling ⇒
+    bay ← looked_at fleet engine
+    _   = has_account bay seat
+    ← pool.marked (marker_of fleet bay seat) pooling
+    _   ← told fleet engine (PoolingSet seat pooling)
+    ! ()
+
+marker_of : Fleet × Bay × Seat → Text
+  fleet, bay, seat ↦ (seat, home_at bay seat) ▷ (
+      (Pooled _, Some home) ↦ pool.pooled_marker home;
+      _                     ↦ pool.primary_marker (accounts_folder fleet.root bay.engine))
+
+home_shared : Fleet × EngineId × Seat → Task Text ✗ Text needs Sharing, warned
+  fleet, engine, seat ⇒
+    bay  ← looked_at fleet engine
+    home = home_at bay seat ▷ (
+        Some home ↦ home;
+        None      ✗ display_name engine ⧺ " has no such account")
+    ← seat ▷ (Pooled _ ↦ joined_overlay fleet engine home; Primary ↦ answer ())
+    ! home
