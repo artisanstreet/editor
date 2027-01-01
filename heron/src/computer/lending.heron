@@ -1,0 +1,244 @@
+gives Lending ⊎, LentWord, Borrowing, new_lending, calls_lent, begun_for_peer, awaited_for_peer,
+    withdrawn_for_peer
+
+use std/data/list (any, flat_map)
+use std/data/map as maps
+use std/data/map (Map)
+use std/number/integer (larger, smaller)
+use std/system/clock (steady_time)
+use std/text/text (characters, from_characters, take)
+use computer/afar (Computers, Home, answered_here)
+use computer/desk (Errand, errand_dropped)
+use computer/reply (PeerAnswer, PeerCall)
+use desktop/place as places
+use store/live/devices (Authorizing, Known, device_for)
+use store/live/store (Store)
+use text/spacing (is_control, words)
+
+ports Borrowing = Authorizing, places.Naming, steady_time
+
+Lending = Lending (Mailbox LentWord)
+
+LentWord = Begin {
+               call : PeerCall,
+               client : Text,
+               certificate : Maybe Text,
+               told : Mailbox PeerAnswer}
+         ⊎ Await Text (Mailbox PeerAnswer)
+         ⊎ Withdraw Text
+         ⊎ Finished Text PeerAnswer
+
+Lent = Lent {
+    certificate : Maybe Text,
+    answer : Maybe PeerAnswer,
+    waiting : List (Mailbox PeerAnswer),
+    due : ℤ}
+
+State = State {
+    box : Mailbox LentWord,
+    computers : Computers,
+    store : Store,
+    devices : Service (Maybe Known) Known,
+    lent : Map Text Lent,
+    look_at : ℤ}
+
+wait_ms = 20000
+
+lease_ms = 10000
+
+recheck_ms = 2000
+
+most_reported = 60
+
+new_lending : 𝟙 → Task Lending
+  () ⇒
+    box ← mailbox ()
+    ! Lending box
+
+asked : Lending × (Mailbox PeerAnswer → LentWord) → Task PeerAnswer
+  Lending box, word ⇒
+    told    ← mailbox ()
+    ← post box (word told)
+    answers ← letters_within told wait_ms
+    ! answers ▷ (found ∷ _ ↦ found; [] ↦ Working)
+
+begun_for_peer : Lending × PeerCall × Text × Maybe Text → Task PeerAnswer
+  lending, call, client, certificate ⇒
+    ⇒ asked lending (told ↦ Begin {call, client, certificate, told})
+
+awaited_for_peer : Lending × Text → Task PeerAnswer
+  lending, secret ⇒ ⇒ asked lending (told ↦ Await secret told)
+
+withdrawn_for_peer : Lending × Text → Task PeerAnswer
+  Lending box, secret ⇒
+    ← post box (Withdraw secret)
+    ! Unknown
+
+moment : 𝟙 → Task ℤ needs steady_time
+  () ⇒
+    at ← () @ steady_time
+    ! at / 1000000
+
+calls_lent : Lending × Computers × Store × Service (Maybe Known) Known → Task 𝟘 needs Borrowing
+  Lending box, computers, store, devices ⇒
+    ⇒ lending_on (State {box, computers, store, devices, lent = maps.empty, look_at = 0})
+
+lending_on : State → Task 𝟘 needs Borrowing
+  state ⇒
+    words ← next_words state
+    at    ← moment ()
+    state ← each_word state words at
+    state ← each_expired state (maps.entries state.lent) at
+    state ← rechecked state at
+    ⇒ lending_on state
+
+next_words : State → Task (List LentWord) needs Borrowing
+  state ⇒ ⇒ maps.size state.lent = 0 ▷ (True ↦ letters state.box; False ↦ words_soon state)
+
+words_soon : State → Task (List LentWord) needs Borrowing
+  state ⇒
+    at ← moment ()
+    ⇒ letters_within state.box
+        (larger 1
+            (fold (maps.values state.lent) recheck_ms (rest, one ↦ smaller rest (one.due - at))))
+
+each_word : State × List LentWord × ℤ → Task State needs Borrowing
+  state, [], _            ⇒ ! state
+  state, word ∷ rest, at  ⇒
+    state ← worded state word at
+    ⇒ each_word state rest at
+
+worded : State × LentWord × ℤ → Task State needs Borrowing
+  state, word, at ⇒ ⇒ word ▷ (
+      Begin call client certificate told ↦ maps.find state.lent call.secret ▷ (
+          Some _ ↦ turned_away state told InUse;
+          None   ↦ begun state call client certificate told at);
+      Await secret told                  ↦ maps.find state.lent secret ▷ (
+          Some known ↦ joined state secret known told at;
+          None       ↦ turned_away state told Unknown);
+      Withdraw secret                    ↦ dropped state secret;
+      Finished secret answer             ↦ maps.find state.lent secret ▷ (
+          Some known ↦ finished state secret known answer at;
+          None       ↦ unchanged state))
+
+unchanged : State → Task State
+  state ⇒ ! state
+
+turned_away : State × Mailbox PeerAnswer × PeerAnswer → Task State
+  state, told, answer ⇒
+    ← post told answer
+    ! state
+
+reported : Text → Text
+  written ↦ take
+          (from_characters
+              (keep (characters (join (keep (words written) (word ↦ word ≠ "")) " ")) (letter ↦
+                  ¬ is_control letter)))
+          most_reported
+      ▷ ("" ↦ "unnamed"; plain ↦ plain)
+
+begun : State × PeerCall × Text × Maybe Text × Mailbox PeerAnswer × ℤ → Task State needs Borrowing
+  state, call, client, certificate, told, at ⇒
+    answered ← mailbox ()
+    _        ← start (passed_on state.box call.secret answered)
+    ← answered_here state.computers (Errand {
+        key = call.secret,
+        is_far = True,
+        thread = client ⧺ "/" ⧺ call.thread,
+        name = reported call.name ⧺ " (an agent, says it is on " ⧺ reported call.computer ⧺ ")",
+        command = call.command,
+        told = answered})
+    ! state {
+        lent = maps.put state.lent call.secret (Lent {
+            certificate,
+            answer = None,
+            waiting = [told],
+            due = at + wait_ms + lease_ms}),
+        look_at = maps.size state.lent = 0 ▷ (True ↦ at + recheck_ms; False ↦ state.look_at)}
+
+passed_on : Mailbox LentWord × Text × Mailbox PeerAnswer → Task 𝟙
+  box, secret, answered ⇒
+    heard ← letters_within answered longest_ms
+    ⇒ heard ▷ (answer ∷ _ ↦ post box (Finished secret answer); [] ↦ done ())
+
+longest_ms = 86400000
+
+done : 𝟙 → Task 𝟙
+  () ⇒ ! ()
+
+joined : State × Text × Lent × Mailbox PeerAnswer × ℤ → Task State
+  state, secret, known, told, at ⇒ ⇒ known.answer ▷ (
+      Some answer ↦ told_again state secret known told answer at;
+      None        ↦ unchanged
+          (state {
+              lent = maps.put state.lent secret
+                  (known {waiting = told ∷ known.waiting, due = at + wait_ms + lease_ms})}))
+
+told_again : State × Text × Lent × Mailbox PeerAnswer × PeerAnswer × ℤ → Task State
+  state, secret, known, told, answer, at ⇒
+    ← post told answer
+    ! state {lent = maps.put state.lent secret (known {due = at + lease_ms})}
+
+finished : State × Text × Lent × PeerAnswer × ℤ → Task State
+  state, secret, known, answer, at ⇒
+    ← each_told known.waiting answer
+    ! state {
+        lent = maps.put state.lent secret
+            (known {answer = Some answer, waiting = [], due = smaller known.due (at + lease_ms)})}
+
+each_told : List (Mailbox PeerAnswer) × PeerAnswer → Task 𝟙
+  [], _               ⇒ ! ()
+  box ∷ rest, answer  ⇒
+    ← post box answer
+    ⇒ each_told rest answer
+
+dropped : State × Text → Task State
+  state, secret ⇒ ⇒ maps.find state.lent secret ▷ (
+      Some known ↦ let_go state secret known;
+      None       ↦ unchanged state)
+
+let_go : State × Text × Lent → Task State
+  state, secret, known ⇒
+    ← state.computers.home ▷ (AtDesk desk ↦ errand_dropped desk secret; InsideWsl _ _ ↦ done ())
+    ← each_told known.waiting Unknown
+    ! state {lent = maps.drop state.lent secret}
+
+each_expired : State × List (Text × Lent) × ℤ → Task State
+  state, [], _                       ⇒ ! state
+  state, (secret, known) ∷ rest, at  ⇒
+    state ← known.due ≤ at ▷ (True ↦ let_go state secret known; False ↦ unchanged state)
+    ⇒ each_expired state rest at
+
+rechecked : State × ℤ → Task State needs Borrowing
+  state, at ⇒ ⇒ maps.size state.lent > 0 ∧ at ≥ state.look_at ▷ (
+      True  ↦ each_checked (state {look_at = at + recheck_ms}) (certificates_of state);
+      False ↦ unchanged state)
+
+certificates_of : State → List Text
+  state ↦ fold (maps.values state.lent) [] (known, one ↦ one.certificate ▷ (
+      Some certificate ↦ any known (other ↦ other = certificate) ▷ (
+          True  ↦ known;
+          False ↦ certificate ∷ known);
+      None             ↦ known))
+
+each_checked : State × List Text → Task State needs Borrowing
+  state, []                  ⇒ ! state
+  state, certificate ∷ rest  ⇒
+    is_known ← device_for state.store state.devices certificate ▷ (
+        Some _ ↦ True;
+        None   ↦ False;
+        ✗ _    ↦ False)
+    state    ← is_known ▷ (
+        True  ↦ unchanged state;
+        False ↦ each_dropped state (secrets_under state certificate))
+    ⇒ each_checked state rest
+
+secrets_under : State × Text → List Text
+  state, certificate ↦ flat_map (maps.entries state.lent) (secret, known ↦
+      known.certificate = Some certificate ▷ (True ↦ [secret]; False ↦ []))
+
+each_dropped : State × List Text → Task State
+  state, []             ⇒ ! state
+  state, secret ∷ rest  ⇒
+    state ← dropped state secret
+    ⇒ each_dropped state rest

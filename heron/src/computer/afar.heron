@@ -1,0 +1,276 @@
+gives Computers ⊎, Home ⊎, Place ⊎, Mark ⊎, Roaming, place_words, placed, elsewhere, is_anyone_else,
+    command_done, marks_undone, answered_here
+
+use std/data/list (any, find_first)
+use std/encoding/hex (to_hex)
+use std/format/json (Json)
+use std/system/entropy
+use std/text/text (lower)
+use computer/command (Command)
+use computer/desk (Desk, Errand, errand_dropped, errand_run)
+use computer/reply (DeskFailure, PeerAnswer, PeerCall, Reply, answer_in, call_json, failure_words)
+use desktop/place as places
+use desktop/place (windows_name)
+use machines/peer (Peer)
+use machines/reach (Linked, Machines, Reaching, all_machines, called_alone, other_machines)
+use projects/shelf (Shelf)
+use runs/hub (Hub)
+use text/quoted (quoted)
+use text/spacing (trimmed)
+
+ports Roaming = Reaching, places.Naming, entropy, sleep
+
+Home = AtDesk Desk ⊎ InsideWsl {names : Shelf Text, host : Text}
+
+Computers = Computers {hub : Hub, home : Home, host : Text}
+
+Place = Here ⊎ There {linked : Linked, machine : Peer}
+
+Mark = AtHome Text ⊎ Abroad {linked : Linked, machine : Peer, secret : Text} ⊎ AbroadDone Text
+
+answer_within_ms = 600000
+
+list_within_ms = 5000
+
+retry_ms = 1000
+
+most_lost = 3
+
+receipt_limit = 1024 * 1024
+
+answer_limit = 32 * 1024 * 1024
+
+calls_path = "/computer/calls"
+
+wait_path = "/computer/calls/wait"
+
+withdraw_path = "/computer/calls/withdraw"
+
+place_words : Place → Text
+  Here             ↦ "this computer"
+  There _ machine  ↦ machine.label
+
+others : Computers → Task (List Peer) ✗ Text needs Reaching
+  computers ⇒ ⇒ computers.hub.machines ▷ (Unenrolled ↦ nobody (); Enrolled linked ↦ listed linked)
+
+nobody : 𝟙 → Task (List Peer) ✗ Text
+  () ⇒ ! []
+
+listed : Linked → Task (List Peer) ✗ Text needs Reaching
+  linked ⇒ ⇒ other_machines linked ▷ (✗ why ✗ unlisted why)
+
+unlisted : Text → Text
+  why ↦ "list the user's computers: " ⧺ why
+
+is_anyone_else : Computers → Task Bool needs Reaching
+  computers ⇒ ⇒ others computers ▷ (machines ↦ machines ≠ []; ✗ _ ↦ False)
+
+labels : List Peer → Text
+  machines ↦ join (map machines (machine ↦ machine.label)) ", "
+
+elsewhere : Computers → Task (Maybe Text) needs Reaching
+  computers ⇒
+    looking ← start (is_listing computers)
+    done    ← ended_within looking list_within_ms
+    ⇒ done ▷ (True ↦ told_by looking; False ↦ given_up looking)
+
+is_listing : Computers → Task (Maybe Text) needs Reaching
+  computers ⇒ ⇒ others computers ▷ (
+      []       ↦ None;
+      machines ↦ Some ("Other computers: " ⧺ labels machines ⧺ ".");
+      ✗ _      ↦ None)
+
+told_by : Running (Maybe Text) → Task (Maybe Text)
+  looking ⇒ ⇒ wait looking ▷ (✗ Fault _ ↦ None)
+
+given_up : Running (Maybe Text) → Task (Maybe Text)
+  looking ⇒
+    ← stop looking
+    ! None
+
+is_called : Peer × Text → Bool
+  machine, wanted ↦ machine.id = wanted ∨ lower machine.label = lower wanted
+
+placed : Computers × Maybe Text → Task Place ✗ Text needs Roaming
+  computers, None         ⇒ ⇒ computers.home ▷ (
+      AtDesk _             ↦ right_here ();
+      InsideWsl names host ↦ on_windows computers names host)
+  computers, Some wanted  ⇒ ⇒ computers.hub.machines ▷ (
+      Unenrolled      ↦ nowhere wanted [];
+      Enrolled linked ↦ on_account computers linked wanted)
+
+right_here : 𝟙 → Task Place ✗ Text
+  () ⇒ ! Here
+
+nowhere : Text × List Peer → Task Place ✗ Text
+  wanted, []        ⇒
+      ✗ "No computer is called " ⧺ quoted wanted ⧺ ". This is the only one on the user's account."
+  wanted, machines  ⇒
+      ✗ "No computer is called " ⧺ quoted wanted ⧺ ". Computers: " ⧺ labels machines ⧺ "."
+
+on_account : Computers × Linked × Text → Task Place ✗ Text needs Roaming
+  computers, linked, wanted ⇒
+    known ← all_machines linked ▷ (✗ why ✗ unlisted why)
+    ⇒ find_first known (machine, _ ↦ is_called machine (trimmed wanted)) ▷ (
+        Some (_, True)        ↦ itself_or_windows computers;
+        Some (machine, False) ↦ over_there linked machine;
+        None                  ↦
+            nowhere wanted (map (keep known (_, is_here ↦ ¬ is_here)) (machine, _ ↦ machine)))
+
+over_there : Linked × Peer → Task Place ✗ Text
+  linked, machine ⇒ ! There {linked, machine}
+
+itself_or_windows : Computers → Task Place ✗ Text needs Roaming
+  computers ⇒ ⇒ computers.home ▷ (
+      AtDesk _             ↦ right_here ();
+      InsideWsl names host ↦ on_windows computers names host)
+
+on_windows : Computers × Shelf Text × Text → Task Place ✗ Text needs Roaming
+  computers, names, host ⇒
+    name     ← windows_name names host
+    machines ← others computers
+    ⇒ (find_first machines (machine ↦ is_called machine name), computers.hub.machines) ▷ (
+        (Some machine, Enrolled linked) ↦ over_there linked machine;
+        _                               ↦ without_windows name machines)
+
+without_windows : Text × List Peer → Task Place ✗ Text
+  name, machines ⇒ ✗ "This Forge runs inside WSL, which has no desktop of its own. To use apps on "
+      ⧺ name
+      ⧺ ", Artisan must be installed on Windows itself, running and signed in to the same account."
+      ⧺ (machines ▷ ([] ↦ ""; _ ↦ " Computers you can pass as host: " ⧺ labels machines ⧺ "."))
+
+answered_here : Computers × Errand → Task 𝟙 needs places.Naming
+  computers, errand ⇒ ⇒ computers.home ▷ (
+      AtDesk desk          ↦ errand_run desk errand;
+      InsideWsl names host ↦ sent_to_windows names host errand)
+
+sent_to_windows : Shelf Text × Text × Errand → Task 𝟙 needs places.Naming
+  names, host, errand ⇒
+    name ← windows_name names host
+    ⇒ post errand.told
+        (Unmet
+            (Turned
+                ("This Forge runs inside WSL, which has no desktop of its own. Use " ⧺ name
+                    ⧺ " instead.")))
+
+fresh_secret : 𝟙 → Task Text needs entropy
+  () ⇒
+    random ← 16 @ entropy
+    ! to_hex random
+
+command_done : Computers × Place × Text × Text × Command × Mailbox Mark → Task Reply ✗ Text
+    needs Roaming
+  computers, Here, thread, name, command, marks ⇒
+    key   ← fresh_secret ()
+    told  ← mailbox ()
+    ← post marks (AtHome key)
+    ← answered_here computers (Errand {key, is_far = False, thread, name, command, told})
+    heard ← letters told
+    ! heard ▷ (
+        Answered reply ∷ _ ↦ reply;
+        Unmet why ∷ _      ✗ failure_words why;
+        _                  ✗ failure_words HelperGone)
+  computers, There linked machine, thread, name, command, marks ⇒
+    secret ← fresh_secret ()
+    ← post marks (Abroad {linked, machine, secret})
+    work   ← start (exchanged linked machine (PeerCall {
+        secret,
+        computer = computers.host,
+        thread,
+        name,
+        command}))
+    done   ← ended_within work answer_within_ms
+    ended  ← done ▷ (True ↦ outcome_of work machine; False ↦ out_of_time work machine)
+    ← ended ▷ (Unreached _ ↦ answer (); _ ↦ post marks (AbroadDone secret))
+    ! ended ▷ (Settled reply ↦ reply; Wrong why ✗ why; Unreached why ✗ why)
+
+Ending = Settled Reply ⊎ Wrong Text ⊎ Unreached Text
+
+unreachable : Peer × Text → Ending
+  machine, why ↦ Unreached
+      (machine.label
+          ⧺ " can't be reached right now, or its Artisan is too old to share its apps with agents: "
+          ⧺ why)
+
+outcome_of : Running Ending × Peer → Task Ending
+  work, machine ⇒ ⇒ wait work ▷ (✗ Fault why ↦ unreachable machine why)
+
+out_of_time : Running Ending × Peer → Task Ending
+  work, machine ⇒
+    ← stop work
+    ! Unreached
+        (machine.label ⧺ " didn't answer within " ⧺ decimal (answer_within_ms / 60000)
+            ⧺ " minutes.: deadline has elapsed")
+
+held_json : Text → Json
+  secret ↦ Obj [("secret", Str secret)]
+
+Heard = Came PeerAnswer ⊎ Unheard Text
+
+sent : Linked × Peer × Text × Json → Task Heard
+  linked, machine, path, body ⇒
+      ⇒ called_alone linked machine "POST" path (Some body) answer_limit ▷ (
+          value ↦ read_answer value;
+          ✗ why ↦ Unheard why)
+
+read_answer : Json → Heard
+  value ↦ answer_in value ▷ (answer ↦ Came answer; ✗ why ↦ Unheard why)
+
+exchanged : Linked × Peer × PeerCall → Task Ending needs sleep
+  linked, machine, call ⇒
+    first ← sent linked machine calls_path (call_json call)
+    ⇒ followed linked machine call.secret first 0
+
+followed : Linked × Peer × Text × Heard × ℤ → Task Ending needs sleep
+  trust finishes
+  linked, machine, secret, heard, lost  ⇒ ⇒ heard ▷ (
+      Came (Answered reply) ↦ answer (Settled reply);
+      Came (Unmet failure)  ↦ answer (Wrong (machine.label ⧺ ": " ⧺ failure_words failure));
+      Came Working          ↦ asked_again linked machine secret 0;
+      Came _                ↦ answer
+          (Wrong
+              ("The Forge on " ⧺ machine.label
+                  ⧺ " restarted before the action finished. Look before you repeat it."));
+      Unheard why           ↦ lost ≥ most_lost ▷ (
+          True  ↦ answer (unreachable machine why);
+          False ↦ asked_later linked machine secret (lost + 1)))
+
+asked_later : Linked × Peer × Text × ℤ → Task Ending needs sleep
+  trust finishes
+  linked, machine, secret, lost  ⇒
+    ← retry_ms @ sleep
+    ⇒ asked_again linked machine secret lost
+
+asked_again : Linked × Peer × Text × ℤ → Task Ending needs sleep
+  trust finishes
+  linked, machine, secret, lost  ⇒
+    heard ← sent linked machine wait_path (held_json secret)
+    ⇒ followed linked machine secret heard lost
+
+marks_undone : Computers × Mailbox Mark → Task 𝟙
+  computers, box ⇒
+    marks ← letters_within box 0
+    ⇒ each_undone computers marks marks
+
+each_undone : Computers × List Mark × List Mark → Task 𝟙
+  _, _, []                       ⇒ ! ()
+  computers, marks, mark ∷ rest  ⇒
+    ← mark ▷ (
+        AtHome key                   ↦ dropped_here computers key;
+        Abroad linked machine secret ↦
+            any marks (other ↦ other ▷ (AbroadDone done ↦ done = secret; _ ↦ False)) ▷ (
+                True  ↦ answer ();
+                False ↦ withdrawn linked machine secret);
+        AbroadDone _                 ↦ answer ())
+    ⇒ each_undone computers marks rest
+
+dropped_here : Computers × Text → Task 𝟙
+  computers, key ⇒ ⇒ computers.home ▷ (
+      AtDesk desk   ↦ errand_dropped desk key;
+      InsideWsl _ _ ↦ answer ())
+
+withdrawn : Linked × Peer × Text → Task 𝟙
+  linked, machine, secret ⇒
+    _ ← called_alone linked machine "POST" withdraw_path (Some (held_json secret)) receipt_limit
+        ▷ (✗ _ ↦ Null)
+    ! ()
