@@ -15,9 +15,11 @@ use engine/link
 use engine/tree
 use event (Outcome)
 use json as json
+use trace/keeper (begun_trace, trace_for)
+use trace/label (Label)
 use trouble (reason)
 
-ports Living = Starting, BrainFiles, Linking, read_bytes, wall_time
+ports Living = begun_trace, Starting, BrainFiles, Linking, read_bytes, wall_time
 
 Seat = Seat {
     binary : Text,
@@ -25,7 +27,8 @@ Seat = Seat {
     home : Text,
     folder : Text,
     environment : List (Text × Text),
-    members : Maybe Text}
+    members : Maybe Text,
+    label : Label}
 
 Live = Live {seat : Seat, link : Link, turn : Turn, began : ℤ}
 
@@ -51,7 +54,8 @@ gemini_folder : Seat → Text
 seated : Seat × Order × Tree → Task Outcome ✗ Fault needs Living
   seat, order, tree ⇒
     alone           ← linked ()
-    link            ← attached alone tree seat.binary
+    trace           ← trace_for seat.label seat.environment
+    link            ← attached alone tree seat.binary trace
     now             ← clock ()
     (turn, acts)    = opened order now
     (live, outcome) ← performing (Live {seat, link, turn, began = 0}) acts []

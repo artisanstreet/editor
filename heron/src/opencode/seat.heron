@@ -2,6 +2,7 @@ gives Seat ⊎, Order ⊎, changes
 
 use engine/input (Prompt)
 use engine/resident (Change)
+use trace/label (Label)
 
 Seat = Seat {
     binary : Text,
@@ -12,7 +13,8 @@ Seat = Seat {
     model : Maybe Text,
     variant : Maybe Text,
     agent_limit : Maybe ℤ,
-    members : Maybe Text}
+    members : Maybe Text,
+    label : Label}
 
 Order = Order {session : Maybe Text, title : Maybe Text, first : Prompt}
 
@@ -21,6 +23,6 @@ changes : Seat × Seat × Bool → List Change
               ∨ before.home ≠ now.home
               ∨ before.folder ≠ now.folder
           ▷ (True ↦ [Stranding]; False ↦ []))
-      ⧺ (before {home = now.home, folder = now.folder, members = now.members} ≠ now ▷ (
-          True  ↦ [Adjusting];
-          False ↦ []))
+      ⧺ (before {home = now.home, folder = now.folder, members = now.members, label = now.label}
+              ≠ now
+          ▷ (True ↦ [Adjusting]; False ↦ []))

@@ -6,6 +6,8 @@ use std/format/json (Json)
 use codex/router as r
 use codex/turn (End)
 use json as json (at)
+use trace/keeper (name_in_words)
+use trace/label
 use rpc (refusal_from, refusal_told)
 
 Launch = Launch {
@@ -14,12 +16,13 @@ Launch = Launch {
     home : Text,
     config_home : Text,
     environment : List (Text × Text),
-    members : Maybe Text}
+    members : Maybe Text,
+    label : Label}
 
 Wish = Wish {launch : Launch, key : Text, session : Maybe Text, window : Maybe ℤ}
 
 Happening = Wanted ℤ Wish
-          ⊎ Began ℤ
+          ⊎ Began ℤ (Maybe Text)
           ⊎ NotBegun ℤ Text
           ⊎ Heard ℤ Text
           ⊎ Emptied ℤ
@@ -50,7 +53,8 @@ Server = Server {
     router : r.Router,
     is_retired : Bool,
     is_held : Bool,
-    errors : ℤ}
+    errors : ℤ,
+    trace : Maybe Text}
 
 Join = Join {run : ℤ, wish : Wish, holders : List ℤ, until : ℤ}
 
@@ -124,7 +128,7 @@ due_time : Servers → Maybe ℤ
 told : Servers × Happening × ℤ → Servers
   all, happening, now ↦ happening ▷ (
       Wanted run wish      ↦ wanted all run wish now;
-      Began number         ↦ began all number now;
+      Began number trace   ↦ began all number trace now;
       NotBegun number why  ↦ not_begun all number ("spawn the app-server: " ⧺ why);
       Heard number line    ↦
           with_server all number (all, server ↦ heard all number server line now);
@@ -208,14 +212,15 @@ begun : Servers × Wish × ℤ → Servers
           router = r.no_router,
           is_retired = False,
           is_held = False,
-          errors = 0}))
+          errors = 0,
+          trace = None}))
       (Begin number wish.launch)
       where number = all.count + 1
 
-began : Servers × ℤ × ℤ → Servers
-  all, number, now ↦ with_server all number (all, server ↦
+began : Servers × ℤ × Maybe Text × ℤ → Servers
+  all, number, trace, now ↦ with_server all number (all, server ↦
       act
-          (act (put all number (server {stage = Greeting (now + patience)}))
+          (act (put all number (server {stage = Greeting (now + patience), trace}))
               (written number greeting))
           (Allow number))
 
@@ -247,13 +252,14 @@ greeted : Servers × ℤ × Server × Json → Servers
               (written number (Obj [("method", Str "initialized")]));
           error ↦ act
               (not_begun all number
-                  ("initialize the app-server; " ⧺ errors_words server.errors
+                  ("initialize the app-server; " ⧺ errors_words server
                       ⧺ ": ChatGPT refused initialize: " ⧺ refusal_told (refusal_from error)))
               (Kill number)))
 
-errors_words : ℤ → Text
-  0     ↦ "nothing on stderr"
-  size  ↦ decimal size ⧺ " bytes on stderr"
+errors_words : Server → Text
+  server ↦ server.errors ▷ (
+      0    ↦ "nothing on stderr";
+      size ↦ decimal size ⧺ " bytes on stderr" ⧺ name_in_words server.trace)
 
 routed : Servers × ℤ × Server × (r.Router × List r.Act) → Servers
   all, number, server, (router, acts) ↦ rested
@@ -310,10 +316,10 @@ rested : Servers × ℤ → Servers
 
 gone : Servers × ℤ × Server × Text → Servers
   all, number, server, why ↦ server.stage ▷ (
-      Ready ↦ closed all number (Left (why ⧺ "; " ⧺ errors_words server.errors));
+      Ready ↦ closed all number (Left (why ⧺ "; " ⧺ errors_words server));
       _     ↦ act
           (not_begun all number
-              ("initialize the app-server; " ⧺ errors_words server.errors ⧺ ": "
+              ("initialize the app-server; " ⧺ errors_words server ⧺ ": "
                   ⧺ "ChatGPT exited before answering initialize"))
           (Kill number))
 
@@ -349,7 +355,7 @@ unanswered : Servers × ℤ × Server × ℤ × ℤ → Servers
   all, number, server, at, now ↦ at ≤ now ▷ (
       True  ↦ act
           (not_begun all number
-              ("the app-server didn't answer initialize in 60s; " ⧺ errors_words server.errors))
+              ("the app-server didn't answer initialize in 60s; " ⧺ errors_words server))
           (Kill number);
       False ↦ all)
 
@@ -366,8 +372,7 @@ swept_one : Servers × ℤ × Server × ℤ → Servers
   all, number, server, now  ↦ all   when server.stage ≠ Ready
   all, number, server, now  ↦ r.sweep server.router now ▷ (router, acts ↦
       r.is_unresponsive router ▷ (
-          True  ↦
-              closed all number (Unresponsive (r.silent_words ⧺ "; " ⧺ errors_words server.errors));
+          True  ↦ closed all number (Unresponsive (r.silent_words ⧺ "; " ⧺ errors_words server));
           False ↦ routed all number server (router, acts)))
 
 Scene = Scene {all : Servers, acts : List Act, now : ℤ, runs : ℤ}
@@ -384,7 +389,7 @@ moved : Scene × 0‥9 → Scene
       0 ↦ asked_for before "a" None;
       1 ↦ asked_for before "b" None;
       2 ↦ asked_for before "a" (Some "t");
-      3 ↦ fold (starting before) before (one, number ↦ acted one (Began number));
+      3 ↦ fold (starting before) before (one, number ↦ acted one (Began number None));
       4 ↦ fold (begun_in before) before (one, number ↦ acted one (Heard number greeted_line));
       5 ↦ fold (begun_in before) before (one, number ↦ acted one (Silenced number "gone"));
       6 ↦ fold (starting before) before (one, number ↦ acted one (NotBegun number "no"));
@@ -416,7 +421,8 @@ asked_for : Scene × Text × Maybe Text → Scene
           home = "/h",
           config_home = "/h/.codex",
           environment = [],
-          members = None},
+          members = None,
+          label = no_label},
       key,
       session,
       window = None}))

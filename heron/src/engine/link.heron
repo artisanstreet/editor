@@ -6,10 +6,11 @@ use std/data/list (item, split_when)
 use std/system/clock (steady_time)
 use std/system/process (Ended)
 use std/system/pipe (Pipe, close_pipe, read_pipe, write_pipe)
-use engine/guest (Call, Visiting, cancelled, next_input, say_event)
+use engine/guest (Call, cancelled, next_input, say_event)
 use engine/input
 use engine/lines as lines
 use engine/tree
+use trace/keeper
 use event (Event)
 use trouble (reason)
 
@@ -44,7 +45,8 @@ Engine = Engine {
     lines : lines.Lines,
     errors : Service ℤ ℤ,
     drain : Running 𝟙,
-    is_killed : Bool}
+    is_killed : Bool,
+    trace : Maybe Trace}
 
 Unwritten = NoInput ⊎ WriteFailed Text
 
@@ -58,10 +60,11 @@ linked : 𝟙 → Task Link needs next_input, cancelled
     inputs ← start (one_input ())
     ! Link {engine = None, watched = [(Cancelling, cancel), (Inputs, inputs)]}
 
-attached : Link × Tree × Text → Task Link needs read_pipe
-  link, tree, binary ⇒
+attached : Link × Tree × Text × Maybe Trace → Task Link needs read_pipe
+  link, tree, binary, trace ⇒
+    ← noted trace Note "started"
     errors ← start counting
-    drain  ← start (drained tree.engine.errors errors)
+    drain  ← start (drained tree.engine.errors errors trace)
     output ← start (one_part tree.engine.output)
     ! with_watch
         (link {
@@ -72,7 +75,8 @@ attached : Link × Tree × Text → Task Link needs read_pipe
                 lines = lines.no_lines,
                 errors,
                 drain,
-                is_killed = False})})
+                is_killed = False,
+                trace})})
         Output output
 
 counting : ℤ ⇝ ℤ
@@ -80,16 +84,17 @@ counting : ℤ ⇝ ℤ
   Sum _     ? ⊣     ⇒ ⊣
   Sum total ? more  ! total + more  ⇒ Sum (total + more)
 
-drained : Maybe Pipe × Service ℤ ℤ → Task 𝟙 needs read_pipe
-  pipe, errors ⇒ ⇒ counted pipe errors ▷ (✗ _ ↦ ())
+drained : Maybe Pipe × Service ℤ ℤ × Maybe Trace → Task 𝟙 needs read_pipe
+  pipe, errors, trace ⇒ ⇒ counted pipe errors trace ▷ (✗ _ ↦ ())
 
-counted : Maybe Pipe × Service ℤ ℤ → Task 𝟙 ✗ Fault needs read_pipe
-  None, _            ⇒ ! ()
-  Some pipe, errors  ⇒
+counted : Maybe Pipe × Service ℤ ℤ × Maybe Trace → Task 𝟙 ✗ Fault needs read_pipe
+  None, _, _                ⇒ ! ()
+  Some pipe, errors, trace  ⇒
     more ← pipe @ read_pipe ▷ (✗ _ ↦ None)
     size = more ▷ (Some part ↦ #part; None ↦ 0)
     _    ← size @ errors
-    ⇒ counted (more ▷ (Some _ ↦ Some pipe; None ↦ None)) errors
+    ← more ▷ (Some part ↦ complained trace part; None ↦ answer ())
+    ⇒ counted (more ▷ (Some _ ↦ Some pipe; None ↦ None)) errors trace
 
 clock : 𝟙 → Task ℤ needs steady_time
   () ⇒
@@ -213,14 +218,31 @@ renewed : Link × Source → Task (Link × List News) ✗ Fault needs read_pipe,
     next ← start (one_input ())
     ! (with_watch link Inputs next, map inputs (input ↦ Asked input))
   link, Written pipe part ⇒
-    next ← start (one_part (Some pipe))
-    ! lines_read (with_watch link Output next) part
+    next         ← start (one_part (Some pipe))
+    (link, news) = lines_read (with_watch link Output next) part
+    ← each_told (trace_of link) news
+    ! (link, news)
   link, NoMore ⇒
-    errors ← errors_of link
-    ! output_over (link {watched = without link.watched Output}) errors
+    errors       ← errors_of link
+    (link, news) = output_over (link {watched = without link.watched Output}) errors
+    ← each_told (trace_of link) news
+    ! (link, news)
   link, Gone how ⇒
     errors ← errors_of link
+    ← noted (trace_of link) Note how
+    ← trace_over (trace_of link)
     ! (link {engine = None, watched = without link.watched Exit}, [Left {how, errors}])
+
+trace_of : Link → Maybe Trace
+  link ↦ link.engine ▷ (Some engine ↦ engine.trace; None ↦ None)
+
+each_told : Maybe Trace × List News → Task 𝟙
+  None, _                    ⇒ ! ()
+  _, []                      ⇒ ! ()
+  trace, Wrote words ∷ rest  ⇒
+    ← noted trace Out words
+    ⇒ each_told trace rest
+  trace, _ ∷ rest ⇒ ⇒ each_told trace rest
 
 lines_read : Link × Array Byte → Link × List News
   link, part ↦ link.engine ▷ (
@@ -243,12 +265,14 @@ news_in : Text × lines.Line → News
       Unreadable (binary ⧺ " wrote a line over " ⧺ decimal longest_line ⧺ " bytes")
 
 errors_of : Link → Task Text ✗ Fault
-  link ⇒ ⇒ link.engine ▷ (Some engine ↦ errors_words engine.errors; None ↦ answer (size_words 0))
+  link ⇒ ⇒ link.engine ▷ (
+      Some engine ↦ errors_words engine.errors engine.trace;
+      None        ↦ answer (size_words 0))
 
-errors_words : Service ℤ ℤ → Task Text ✗ Fault
-  errors ⇒
+errors_words : Service ℤ ℤ × Maybe Trace → Task Text ✗ Fault
+  errors, trace ⇒
     size ← 0 @ errors
-    ! size_words size
+    ! size_words size ⧺ (size > 0 ▷ (True ↦ kept_in trace; False ↦ ""))
 
 size_words : ℤ → Text
   0     ↦ "nothing on stderr"
@@ -262,9 +286,11 @@ any_ready : List (Watch × Running Source) → Task Bool
   (_, running) ∷ _  ⇒ ⇒ ended_within running 0
 
 written_to : Link × Text → Task 𝟙 ✗ Unwritten needs write_pipe
-  link, words ⇒ ⇒ (link.engine ▷ (Some engine ↦ engine.input; None ↦ None)) ▷ (
-      Some pipe ↦ written pipe words;
-      None      ↦ refused NoInput)
+  link, words ⇒
+    ← noted (trace_of link) In words
+    ⇒ (link.engine ▷ (Some engine ↦ engine.input; None ↦ None)) ▷ (
+        Some pipe ↦ written pipe words;
+        None      ↦ refused NoInput)
 
 written : Pipe × Text → Task 𝟙 ✗ Unwritten needs write_pipe
   pipe, words ⇒ ⇒ (pipe, bytes (words ⧺ "\n")) @ write_pipe ▷ (✗ why ✗ WriteFailed (reason why))
@@ -274,6 +300,7 @@ refused : Unwritten → Task 𝟙 ✗ Unwritten
 
 input_closed : Link → Task Link needs close_pipe
   link ⇒
+    ← noted (trace_of link) Note "closing stdin"
     ← (link.engine ▷ (Some engine ↦ engine.input; None ↦ None)) ▷ (
         Some pipe ↦ closed pipe;
         None      ↦ answer ())
@@ -298,6 +325,7 @@ engine_killed : Link → Task Link needs Ending
 killing : Link × Engine → Task Link needs Ending
   link, engine ⇒
     exits = keep link.watched (watch, _ ↦ watch = Exit)
+    ← noted engine.trace Note "killing the process"
     ← all_stopped exits
     ← killed engine.tree ▷ (_ ↦ (); ✗ _ ↦ ())
     gone  = link {engine = Some (engine {is_killed = True})}
@@ -318,7 +346,8 @@ unlinked : Link → Task 𝟙 needs Ending
 let_go : Engine → Task 𝟙 needs Ending
   engine ⇒
     ← engine.is_killed ▷ (True ↦ answer (); False ↦ put_down engine.tree)
-    ⇒ stop engine.drain
+    ← stop engine.drain
+    ⇒ trace_over engine.trace
 
 put_down : Tree → Task 𝟙 needs Ending
   tree ⇒ ⇒ killed tree ▷ (_ ↦ (); ✗ _ ↦ ())

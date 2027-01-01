@@ -14,10 +14,11 @@ use engine/link
 use engine/lodging (Home, left, lodged, vacating, woke)
 use engine/resident as resident
 use engine/tree
+use trace/keeper (begun_trace)
 use event (Event, Outcome)
 
-ports Residing = Starting, read_pipe, write_pipe, steady_time, sleep, read_bytes, read, open_at,
-    read_at, file_size, close_file, link_target, working_folder
+ports Residing = begun_trace, Starting, read_pipe, write_pipe, steady_time, sleep, read_bytes, read,
+    open_at, read_at, file_size, close_file, link_target, working_folder
 
 Kept = Kept {
     home : Home,

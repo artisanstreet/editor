@@ -26,10 +26,11 @@ use engine/tree
 use json as json
 use opencode/requests
 use opencode/seat
+use trace/keeper
 use trouble (reason)
 
-ports Serving = Client, Starting, read_pipe, steady_time, sleep, entropy, environment, make_folder,
-    set_mode, remove_folder, folder_entries, write, remove, file_facts
+ports Serving = begun_trace, Client, Starting, read_pipe, steady_time, sleep, entropy, environment,
+    make_folder, set_mode, remove_folder, folder_entries, write, remove, file_facts
 
 Letter = Called Call
        ⊎ Steering Input
@@ -57,7 +58,8 @@ Host = Host {
     count : ℤ,
     deadline : Maybe ℤ,
     is_halted : Bool,
-    workers : List (Running 𝟙)}
+    workers : List (Running 𝟙),
+    trace : Maybe Trace}
 
 Opened = Open Host ⊎ HaltedFirst ⊎ LateFirst ⊎ Unopened Text
 
@@ -94,8 +96,10 @@ made_host : Seat × Mailbox Letter × Maybe ℤ → Task Host ✗ Text needs Ser
     environment ← () @ environment
     tree        ← started (program_for seat environment folder password) seat.members
         ▷ (✗ why ⇒ cleared_then_failed folder ("start OpenCode: " ⧺ reason why))
-    output      ← start (printing box tree.engine.output lines.no_lines)
-    errors      ← start (complaining box tree.engine.errors)
+    trace       ← trace_for seat.label (("OPENCODE_SERVER_PASSWORD", password) ∷ seat.environment)
+    ← noted trace Note "started"
+    output      ← start (printing box tree.engine.output lines.no_lines trace)
+    errors      ← start (complaining box tree.engine.errors trace)
     ! Host {
         box,
         later = [],
@@ -107,7 +111,8 @@ made_host : Seat × Mailbox Letter × Maybe ℤ → Task Host ✗ Text needs Ser
         count = 0,
         deadline,
         is_halted = False,
-        workers = [output, errors]}
+        workers = [output, errors],
+        trace}
 
 cleared_then_failed : ∀ A. Text × Text → Task A ✗ Text needs remove, remove_folder, folder_entries
   folder, why ⇒
@@ -159,38 +164,41 @@ program_for : Seat × List (Text × Text) × Text × Text → Command
       output = Piped,
       errors = Piped}
 
-printing : Mailbox Letter × Maybe Pipe × lines.Lines → Task 𝟙 needs read_pipe
-  box, None, _           ⇒ ⇒ post box OutputOver
-  box, Some pipe, known  ⇒
+printing : Mailbox Letter × Maybe Pipe × lines.Lines × Maybe Trace → Task 𝟙 needs read_pipe
+  box, None, _, _               ⇒ ⇒ post box OutputOver
+  box, Some pipe, known, trace  ⇒
     more ← pipe @ read_pipe ▷ (✗ _ ↦ None)
     ⇒ more ▷ (
-        Some part ↦ printed box pipe (lines.heard known part longest_line);
+        Some part ↦ printed box pipe (lines.heard known part longest_line) trace;
         None      ↦ post box OutputOver)
 
-printed : Mailbox Letter × Pipe × (lines.Lines × List lines.Line) → Task 𝟙 needs read_pipe
-  box, pipe, (known, found) ⇒
-    ← each_printed box found
-    ⇒ printing box (Some pipe) known
+printed : Mailbox Letter × Pipe × (lines.Lines × List lines.Line) × Maybe Trace → Task 𝟙
+    needs read_pipe
+  box, pipe, (known, found), trace ⇒
+    ← each_printed box found trace
+    ⇒ printing box (Some pipe) known trace
 
-each_printed : Mailbox Letter × List lines.Line → Task 𝟙
-  _, []                         ⇒ ! ()
-  box, lines.Line words ∷ rest  ⇒
+each_printed : Mailbox Letter × List lines.Line × Maybe Trace → Task 𝟙
+  _, [], _                             ⇒ ! ()
+  box, lines.Line words ∷ rest, trace  ⇒
+    ← noted trace Out words
     ← address_in words ▷ (Some address ↦ post box (Printed address); None ↦ answer ())
-    ⇒ each_printed box rest
-  box, lines.TooLong ∷ _ ⇒ ⇒ post box
+    ⇒ each_printed box rest trace
+  box, lines.TooLong ∷ _, _ ⇒ ⇒ post box
       (Unprinted
           ("read OpenCode's output: it wrote a line over " ⧺ decimal longest_line ⧺ " bytes"))
 
-complaining : Mailbox Letter × Maybe Pipe → Task 𝟙 needs read_pipe
-  _, None         ⇒ ! ()
-  box, Some pipe  ⇒
+complaining : Mailbox Letter × Maybe Pipe × Maybe Trace → Task 𝟙 needs read_pipe
+  _, None, _             ⇒ ! ()
+  box, Some pipe, trace  ⇒
     more ← pipe @ read_pipe ▷ (✗ _ ↦ None)
-    ⇒ more ▷ (Some part ↦ complained box pipe (#part); None ↦ answer ())
+    ⇒ more ▷ (Some part ↦ blamed box pipe part trace; None ↦ answer ())
 
-complained : Mailbox Letter × Pipe × ℤ → Task 𝟙 needs read_pipe
-  box, pipe, size ⇒
-    ← post box (Complained size)
-    ⇒ complaining box (Some pipe)
+blamed : Mailbox Letter × Pipe × Array Byte × Maybe Trace → Task 𝟙 needs read_pipe
+  box, pipe, content, trace ⇒
+    ← post box (Complained (#content))
+    ← complained trace content
+    ⇒ complaining box (Some pipe) trace
 
 waiting_ready : Host → Task Opened needs Serving
   host ⇒
@@ -217,14 +225,18 @@ unready : Host × Opened → Task Opened needs Serving
     ! opened ▷ (Unopened why ↦ Unopened (why ⧺ "; " ⧺ errors); _ ↦ opened)
 
 errors_told : Host → Text
-  host ↦ host.errors ▷ (0 ↦ "nothing on stderr"; size ↦ decimal size ⧺ " bytes on stderr")
+  host ↦ host.errors ▷ (
+      0    ↦ "nothing on stderr";
+      size ↦ decimal size ⧺ " bytes on stderr" ⧺ kept_in host.trace)
 
 shut : Host → Task Text needs Ending, sleep, steady_time, remove, remove_folder, folder_entries
   host ⇒
+    ← noted host.trace Note "killing the process"
     ← killed host.tree ▷ (_ ↦ (); ✗ _ ↦ ())
     ← each_stopped host.workers
     rest ← letters_within host.box 0
     ← cleared host.folder
+    ← trace_over host.trace
     ! errors_told (fold rest host (host, letter ↦ letter ▷ (
         Complained size ↦ host {errors = host.errors + size};
         _               ↦ host)))

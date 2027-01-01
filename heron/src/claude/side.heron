@@ -19,6 +19,7 @@ use event (Retry)
 use final_reply (without_marker)
 use json as json (at, count_at, is_true, number_at, text_at)
 use trees
+use trace/keeper (trace_for)
 use trouble (reason)
 use usd (reported)
 
@@ -66,7 +67,8 @@ asked : Seat × Maybe Text × Text × ℤ → Task SideAnswer needs Siding
 forked : Seat × Maybe Text × Text × ℤ × Tree → Task SideAnswer needs Siding
   seat, session, words, patience, tree ⇒
     link   ← linked ()
-    link   ← attached link tree seat.binary
+    trace  ← trace_for seat.label seat.environment
+    link   ← attached link tree seat.binary trace
     now    ← clock ()
     fork   = Fork {seat, session, link, name = None, patience, until = now + patience}
     hooked ← frames_written link seat.binary [greeting]
