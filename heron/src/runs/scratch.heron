@@ -6,7 +6,7 @@ use std/encoding/hex (to_hex)
 use std/hash/sha256 (digest)
 use std/id/uuid (read_uuid, show_uuid)
 use std/system/file (Kind, file_facts, folder_entries, make_folder, make_folders)
-use std/system/path (folder_of)
+use places/path (folder_of, native)
 use std/text/text (
     characters, drop, ends_with, from_characters, is_digit, is_letter, lower, pad_start, replace,
     split, starts_with)
@@ -115,14 +115,14 @@ thread_folder : Text × Thread × Maybe Project → Task Text ✗ Failure needs 
     root  = scratch_root data
     ← made root
     found ← found_folder root thread
-    ⇒ found ▷ (Some name ↦ kept_folder (root ⧺ "/" ⧺ name); None ↦ new_folder root thread)
+    ⇒ found ▷ (Some name ↦ kept_folder (native (root ⧺ "/" ⧺ name)); None ↦ new_folder root thread)
 
 kept_folder : Text → Task Text ✗ Failure
   path ⇒ ! path
 
 new_folder : Text × Thread → Task Text ✗ Failure needs Foldering
   root, thread ⇒
-    path = root ⧺ "/" ⧺ folder_name thread
+    path = native (root ⧺ "/" ⧺ folder_name thread)
     ← made path
     ! path
 

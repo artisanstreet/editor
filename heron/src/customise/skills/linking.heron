@@ -3,7 +3,7 @@ gives Linking, Entry ⊎, inspected, skills_synced, copy_published
 use std/data/list (any)
 use std/data/map (Map, entries, has)
 use std/system/file (Kind, file_facts, folder_entries, link, link_facts, link_target, make_folders)
-use std/system/path (file_name, folder_of)
+use places/path (file_name, folder_of, native)
 use std/system/process (own_number)
 use customise/skills/places
 use customise/skills/tree
@@ -28,7 +28,8 @@ inspected : Text × List Text → Task Entry ✗ Text needs link_facts, file_fac
 
 link_inspected : Text × List Text → Task Entry ✗ Text needs link_target
   path, owned ⇒
-    target ← path @ link_target ▷ (✗ why ✗ reason why)
+    found  ← path @ link_target ▷ (✗ why ✗ reason why)
+    target = native found
     ! is_inside target owned ▷ (True ↦ Ours (Some target); False ↦ Theirs)
 
 folder_inspected : Text → Task Entry needs file_facts
@@ -99,13 +100,13 @@ settled : Text × List Text × Text × Text → Task 𝟙 ✗ Text needs Linking
     entry   ← inspected path owned
     is_done ← entry ▷ (
         Theirs            ↦ answer True;
-        Ours (Some known) ↦ answer (known = target);
+        Ours (Some known) ↦ answer (known = native target);
         Ours None         ↦ copy_matches path target;
         Missing           ↦ answer False)
     ⇒ is_done ▷ (True ↦ answer (); False ↦ placed target path (staging_for skills))
 
 marker_of : Text × Text → Text
-  target, digest ↦ target ⧺ "\n" ⧺ digest
+  target, digest ↦ native target ⧺ "\n" ⧺ digest
 
 copy_matches : Text × Text → Task Bool ✗ Text needs Walking, file_facts, read_bytes
   path, target ⇒
@@ -129,7 +130,9 @@ placed : Text × Text × Text → Task 𝟙 ✗ Text needs Linking
     ← make_folders staging ▷ (✗ why ✗ reason why)
     name     ← staged_name "prepared" (file_name path)
     prepared = staging ⧺ "/" ⧺ name
-    linked   ← (target, prepared) @ link ▷ (_ ↦ Made; ✗ NoAccess _ ↦ NotAllowed; ✗ why ✗ reason why)
+    linked   ← (native target, prepared)
+        @ link
+        ▷ (_ ↦ Made; ✗ NoAccess _ ↦ NotAllowed; ✗ why ✗ reason why)
     ⇒ linked ▷ (
         Made       ↦ published prepared path staging;
         NotAllowed ↦ copy_published target path staging)

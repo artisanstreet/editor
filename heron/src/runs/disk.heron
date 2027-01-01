@@ -6,8 +6,9 @@ use std/data/map as maps
 use std/data/map (Map)
 use std/number/integer (larger, smaller)
 use std/system/clock (steady_time)
-use std/system/file (file_facts, free_space, link_target, real_path, working_folder)
-use std/system/path (folder_of)
+use std/system/file (file_facts, free_space, link_target, working_folder)
+use places/real (real_path)
+use places/path (folder_of)
 
 gib = 1073741824
 

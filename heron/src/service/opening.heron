@@ -17,7 +17,7 @@ use folders/picking (new_picker)
 use machines/fleet (Connecting, fleet_kept)
 use machines/following (Watching, agents_followed)
 use machines/reach (Linked, Machines, new_machines)
-use places/layout (Places)
+use places/layout (Places, home_of)
 use places/listening (Listen, bound)
 use routes/account (Introducing, this_account)
 use routes/app (App)
@@ -200,7 +200,7 @@ settled_at_start : Hub → Task 𝟙 ✗ Text needs Starting
   hub ⇒
     ← customisation_settled hub
     ← scratch_kept hub ▷ (✗ why ✗ "prepare the folder for threads without a project: " ⧺ why.words)
-    home     = variable hub.fleet.shop.inherited "HOME"
+    home     = home_of hub.fleet.shop.platform hub.fleet.shop.inherited
     imported ← home ▷ (Some home ↦ memories_taken hub home; None ↦ answer None)
     ⇒ imported ▷ (
         Some why ↦
@@ -242,7 +242,7 @@ app_for : Hub × Opened × Text → Task App needs Starting
         hub,
         version,
         account,
-        home = variable known "HOME",
+        home = home_of hub.fleet.shop.platform known,
         recall = store.recall,
         devices = store.devices,
         errands,

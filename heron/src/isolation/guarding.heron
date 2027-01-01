@@ -3,7 +3,7 @@ gives Guarding, Outcome ⊎, Guarded ⊎, forge_guarded, kept_resident, leftover
 use std/data/list (flat_map)
 use std/system/environment (variable)
 use std/system/file (Kind, file_facts, folder_entries, make_folder, remove_folder)
-use std/system/path (folder_of)
+use places/path (folder_of)
 use std/system/process (
     Child, Staying, Stream, command, own_number, process_ended, start_process, stay_in_memory)
 use isolation/cgroups

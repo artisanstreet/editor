@@ -2,7 +2,7 @@ gives Shop ⊎, Post ⊎, Opening, Working, opened_shop, environment_at, command
 
 use std/system/environment (environment, variable)
 use std/system/file (LockMode)
-use std/system/path (folder_of)
+use places/path (folder_of)
 use std/system/process (Command)
 use api/engine
 use credentials/files (engine_key)

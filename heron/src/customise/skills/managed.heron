@@ -1,6 +1,7 @@
 gives Reading, Managed ⊎, Header ⊎, header_at, managed, skills_wanted, skills_enabled, is_own_skill,
     size_of
 
+use places/path (native)
 use std/data/list (any, sorted_by)
 use std/data/map (Map, map_from)
 use std/system/file (
@@ -105,7 +106,7 @@ with_skill : Gathered × Managed → Gathered ✗ Text
 each_own : Customisation × List OwnSkill × Gathered → Task Gathered ✗ Text needs Reading
   _, [], gathered                  ⇒ ! gathered
   choices, skill ∷ rest, gathered  ⇒
-    folder = own_root choices.skills ⧺ "/" ⧺ skill.folder
+    folder = native (own_root choices.skills ⧺ "/" ⧺ skill.folder)
     header ← header_at (folder ⧺ "/SKILL.md")
     found  = own_managed choices skill folder (own_header skill header)
     next   = with_skill gathered found
@@ -144,7 +145,7 @@ each_user : Customisation × List Text × Gathered → Task Gathered ✗ Text ne
 
 user_managed : Customisation × Text → Task (Maybe Managed) needs Reading
   choices, name ⇒
-    folder    = choices.skills ⧺ "/" ⧺ name
+    folder    = native (choices.skills ⧺ "/" ⧺ name)
     is_folder ← folder @ file_facts ▷ (facts ↦ facts.kind = Folder; ✗ _ ↦ False)
     header    ← is_folder ▷ (True ↦ header_at (folder ⧺ "/SKILL.md"); False ↦ answer NoHeader)
     ← header ▷ (

@@ -1,8 +1,9 @@
 gives Placing, Placed ⊎, skill_placed, skill_undone, skill_retired
 
 use std/system/file (
-    Kind, OpenFile, close_file, file_facts, link_facts, link_target, open_at, read_at, real_path,
+    Kind, OpenFile, close_file, file_facts, link_facts, link_target, open_at, read_at,
     working_folder)
+use places/real (real_path)
 use customise/choices
 use customise/folders
 use customise/skills/header

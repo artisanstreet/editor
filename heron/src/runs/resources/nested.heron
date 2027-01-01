@@ -2,7 +2,7 @@ gives Nested ⊎, file_beneath
 
 use std/data/list (any, flat_map)
 use std/system/file (Kind, file_facts, folder_entries)
-use std/system/path (is_absolute, segments)
+use places/path (is_absolute, segments)
 
 Nested = Only Text ⊎ Nowhere ⊎ Several ⊎ TooManyFolders
 

@@ -4,7 +4,7 @@ gives Homing, home_made, engine_environment, launch_environment, checking, probe
 use std/data/list (any)
 use std/system/process (Command, Stream, command)
 use std/text/text (holds, lower, split)
-use std/system/path (folder_of)
+use places/path (folder_of, native)
 use std/system/file (file_facts, make_folder, make_folders)
 use api/engine
 use distribution/platform (Platform, is_windows)
@@ -27,13 +27,14 @@ own_marks = ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"]
 
 engine_environment : EngineId × Platform × Maybe Text × Text × Maybe Text → List (Text × Text)
   engine, platform, binary, home, path ↦ (known.config ▷ (
-          Some (folder, variable) ↦ [(variable, home ⧺ "/" ⧺ folder)];
+          Some (folder, variable) ↦ [(variable, native (home ⧺ "/" ⧺ folder))];
           None                    ↦ []))
       ⧺ (engine ▷ (
           Claude      ↦ [("DISABLE_UPDATES", "1")];
           Codex       ↦ [];
           Antigravity ↦ [("AGY_CLI_DISABLE_AUTO_UPDATE", "1")];
-          OpenCode    ↦ map user_folders (variable, folder ↦ (variable, home ⧺ "/" ⧺ folder))))
+          OpenCode    ↦
+              map user_folders (variable, folder ↦ (variable, native (home ⧺ "/" ⧺ folder)))))
       ⧺ (binary ▷ (
           Some program ↦
               [("PATH", path_with (root_above program known.artifact.entry) known platform path)];
@@ -42,7 +43,7 @@ engine_environment : EngineId × Platform × Maybe Text × Text × Maybe Text �
 
 path_with : Text × Spec × Platform × Maybe Text → Text
   root, known, platform, path ↦ join
-      (map known.artifact.tool_folders (folder ↦ root ⧺ "/" ⧺ folder)
+      (map known.artifact.tool_folders (folder ↦ native (root ⧺ "/" ⧺ folder))
           ⧺ [path ▷ (Some folders ↦ folders; None ↦ "")])
       (is_windows platform ▷ (True ↦ ";"; False ↦ ":"))
 
@@ -82,7 +83,7 @@ probe_command : Text × List Text × Text × List (Text × Text) → Command
       errors = Piped}
 
 wanted_args : EngineId × Text → List Text
-  Antigravity, home  ↦ ["--gemini-dir", home ⧺ "/.gemini"]
+  Antigravity, home  ↦ ["--gemini-dir", native (home ⧺ "/.gemini")]
   _, _               ↦ []
 
 names_in : EngineId → List Text

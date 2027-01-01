@@ -1,5 +1,6 @@
 gives Surveying, surveyed
 
+use places/path (native)
 use std/system/file (folder_entries)
 use api/engine
 use api/seat
@@ -61,6 +62,6 @@ each_pooled : Text × List Text × List (Text × Text × Pooling)
     → Task (Maybe (List (Text × Text × Pooling))) needs Surveying
   _, [], found              ⇒ ! Some (reverse found)
   folder, id ∷ rest, found  ⇒
-    home    = folder ⧺ "/" ⧺ id
+    home    = native (folder ⧺ "/" ⧺ id)
     pooling ← pooling_at (pooled_marker home)
     ⇒ each_pooled folder rest ((id, home, pooling) ∷ found)

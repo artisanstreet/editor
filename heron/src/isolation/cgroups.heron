@@ -3,7 +3,7 @@ gives Standing ⊎, standing_of, unified_membership, is_delegated, total_memory,
 
 use std/data/list (any, drop, first, last)
 use std/number/integer (larger, smaller, whole)
-use std/system/path (file_name)
+use places/path (file_name)
 use std/text/text (lines, split, without_end, without_start)
 use text/spacing (trimmed, words)
 

@@ -3,7 +3,7 @@ gives Probed ⊎, Meeting, met, called, probed
 use std/format/json (Json)
 use std/system/clock (steady_time)
 use std/system/file (file_facts, make_folder, make_folders)
-use std/system/path (file_name, folder_of)
+use places/path (file_name, folder_of)
 use std/system/pipe (write_pipe)
 use std/system/process (Command)
 use antigravity/frame as f

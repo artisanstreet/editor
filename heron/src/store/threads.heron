@@ -6,7 +6,7 @@ use std/database/sqlite (checked_query)
 use std/format/json (Json, member)
 use std/number/integer (larger, smaller)
 use std/text/text (drop, replace, starts_with)
-use std/system/path (file_name)
+use places/path (file_name)
 use sqlite (DbError, SQLite)
 use api/failure (Failure, agent_refused, project_refused, thread_refused)
 use api/refusal/thread as threads

@@ -1,5 +1,6 @@
 gives upload_put, stored_name
 
+use places/path (native)
 use std/data/bytes (lossy_text)
 use std/data/list (any, last)
 use std/encoding/hex (to_hex)
@@ -85,7 +86,7 @@ test stored_name from "the upload tests of the Rust store"
 upload_put : Store × Text × Array Byte → Task Text ✗ Failure needs Staging
   store, name, content   when #content ≤ most_bytes ⇒
     digested ← aside (_ ↦ to_hex (digest content))
-    path     = store.folder ⧺ "/uploads/" ⧺ digested ⧺ "/" ⧺ stored_name name
+    path     = native (store.folder ⧺ "/uploads/" ⧺ digested ⧺ "/" ⧺ stored_name name)
     is_there ← path @ file_facts ▷ (facts ↦ facts.kind = Plain; ✗ _ ↦ False)
     ← is_there ▷ (True ↦ already_there (); False ↦ upload_written path content)
     ! path

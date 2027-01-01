@@ -5,7 +5,7 @@ use std/data/list (sorted)
 use std/encoding/hex (to_hex)
 use std/system/entropy
 use std/system/file (Kind, file_facts, folder_entries, make_folder, make_folders)
-use std/system/path (folder_of)
+use places/path (folder_of, native)
 use api/engine
 use api/seat
 use distribution/platform (Platform)
@@ -62,7 +62,7 @@ created : EngineId × Platform × Text × Text → Task (Text × Text) ✗ Text 
   engine, platform, folder, primary ⇒
     drawn ← 6 @ entropy
     id    = to_hex drawn
-    home  = folder ⧺ "/" ⧺ id
+    home  = native (folder ⧺ "/" ⧺ id)
     ← make_folders home
         ▷ (✗ why ✗
             "create the " ⧺ display_name engine ⧺ " account folder " ⧺ home ⧺ ": " ⧺ reason why)

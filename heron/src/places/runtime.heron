@@ -1,12 +1,12 @@
 gives Settling, Chosen ⊎, runtime_folder
 
 use std/system/environment (variable)
-use std/system/file (Kind, FileFacts, link_facts, make_folder, set_mode)
-use std/system/path (is_absolute)
+use std/system/file (Kind, FileFacts, file_facts, link_facts, make_folder, set_mode)
+use places/path (is_absolute)
 use places/layout (Places, Runtime)
 use trouble (reason)
 
-ports Settling = link_facts, make_folder, set_mode
+ports Settling = file_facts, link_facts, make_folder, set_mode
 
 Chosen = Chosen {path : Text, is_fallback : Bool}
 
@@ -20,7 +20,7 @@ runtime_folder : Places × List (Text × Text) → Task Chosen ✗ Text needs Se
 shared_folder : Text × List (Text × Text) → Task Chosen ✗ Text needs Settling
   space, variables ⇒
     me   ← "/proc/self"
-        @ link_facts
+        @ file_facts
         ▷ (facts ↦ facts.owner; ✗ why ✗ "read which user runs Forge: " ⧺ reason why)
     base ← absolute (variable variables "XDG_RUNTIME_DIR") ▷ (
         Some base ↦ given_base base me;

@@ -1,5 +1,6 @@
 gives Materialising, materialised, skills_reconciled
 
+use places/path (native)
 use std/data/map (Map)
 use api/engine
 use api/mcp_server
@@ -78,7 +79,9 @@ claude_launch : Text × List McpServer → Task Launch ✗ Text needs Configurin
   home, servers ⇒
     plain = new_launch {servers = servers, variables = [("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")]}
     ← claude_written home servers ▷ (✗ why ✗ unconfigurable "claude" why)
-    ! servers ▷ ([] ↦ plain; _ ↦ plain {args = ["--mcp-config", home ⧺ "/" ⧺ claude_servers]})
+    ! servers ▷ (
+        [] ↦ plain;
+        _  ↦ plain {args = ["--mcp-config", native (home ⧺ "/" ⧺ claude_servers)]})
 
 claude_written : Text × List McpServer → Task 𝟙 ✗ Text needs Configuring
   home, []       ⇒ ⇒ unconfigured Claude home claude_servers

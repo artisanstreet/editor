@@ -1,7 +1,7 @@
 gives Guarding, guarded, read_capped, removed
 
 use std/system/file (FileFacts, Kind, link_facts)
-use std/system/path (file_name, folder_of)
+use places/path (file_name, folder_of)
 use trouble (reason)
 
 ports Guarding = link_facts, read_bytes

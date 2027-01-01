@@ -14,7 +14,7 @@ use std/system/clock (steady_time)
 use std/system/entropy
 use std/system/environment
 use std/system/file (file_facts, folder_entries, make_folder, make_folders, remove_folder, set_mode)
-use std/system/path (file_name, folder_of)
+use places/path (file_name, folder_of)
 use std/system/pipe (Pipe, read_pipe)
 use std/system/process (Command, Stream, command)
 use std/text/text (take)

@@ -3,7 +3,7 @@ gives Locking, locked, tried_lock, unlocked
 use std/system/file (
     Access, LockMode, OpenFile, close_file, file_facts, lock_file, make_folder, make_folders,
     open_at)
-use std/system/path (folder_of)
+use places/path (folder_of)
 use trouble (reason)
 
 ports Locking = make_folder, file_facts, open_at, lock_file, close_file, sleep

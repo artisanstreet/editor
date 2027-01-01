@@ -1,6 +1,6 @@
 gives Folders ⊎, folders_in, forge_records
 
-use std/system/path (file_name, folder_of)
+use places/path (file_name, folder_of)
 use api/engine
 
 Folders = Folders {prompt : Text, shadows : List Text, skills : Text}

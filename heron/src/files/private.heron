@@ -5,8 +5,9 @@ use std/encoding/hex (to_hex)
 use std/system/entropy
 use std/system/file (
     Access, Kind, OpenFile, close_file, file_facts, link_facts, link_target, make_folder, open_at,
-    real_path, rename, set_mode, sync, working_folder, write_at)
-use std/system/path (folder_of)
+    rename, set_mode, sync, working_folder, write_at)
+use places/real (real_path)
+use places/path (folder_of)
 use trouble (reason)
 
 ports Storing = Staging, link_facts, link_target, working_folder

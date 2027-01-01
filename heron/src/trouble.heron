@@ -3,12 +3,20 @@ gives warned, reason, net_reason, pack_reason
 use std/compress/output
 
 use std/text/text (split_once, trim)
+use places/path (native)
 
 port warned : Text → 𝟙 needs report
   why ⇒ ⇒ why ⧺ "\n" @ report
 
 reason : FileError → Text
-  why ↦ without_code (explained why)
+  why ↦ without_code (explained (at_home why))
+
+at_home : FileError → FileError
+  NoFile path            ↦ NoFile (native path)
+  NoFolder path          ↦ NoFolder (native path)
+  NoAccess path          ↦ NoAccess (native path)
+  NotUnicode path        ↦ NotUnicode (native path)
+  FileTrouble path code  ↦ FileTrouble (native path) code
 
 net_reason : NetError → Text
   why ↦ without_code (net_explained why)
@@ -20,4 +28,4 @@ without_code : Text → Text
   words ↦ split_once words "]: " ▷ (Some (_, rest) ↦ trim rest; None ↦ trim words)
 
 law reason
-  ∀ path : Text. reason (NoFile path) = trim ("there is no `" ⧺ path ⧺ "`")
+  ∀ path : Text. reason (NoFile path) = trim ("there is no `" ⧺ native path ⧺ "`")

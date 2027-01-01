@@ -1,7 +1,7 @@
 gives Destination ⊎, Level ⊎, Log, Logging, log_opened, logged, log_closed
 
 use std/system/file (LockMode, OpenFile, append_to, file_facts, rename, set_mode)
-use std/system/path (folder_of)
+use places/path (folder_of)
 use std/time/date (iso, moment_from)
 use files/lock (Locking, tried_lock, unlocked)
 use files/private (made_private)

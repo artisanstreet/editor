@@ -1,0 +1,190 @@
+gives Recovering, Options ⊎, Keeping ⊎, previous_ended, crash_watched, number_recorded,
+    asked_by_file, records_removed, recovered
+
+use std/number/integer (whole)
+use std/system/clock (steady_time)
+use std/system/file (
+    OpenFile, close_file, file_facts, link_target, lock_file, make_folder, open_at, working_folder)
+use places/real (own_program)
+use std/system/process (Child, Command, Stream, command, start_process)
+use std/text/text (trim)
+use files/lock (Locking, unlocked)
+use store/live/opening (data_locked)
+use trouble (reason, warned)
+
+ports Recovering = Locking, start_process, link_target, working_folder, read, write, remove,
+    steady_time, line, warned
+
+Options = Options {data : Maybe Text, listen : Maybe Text, log : Maybe Text}
+
+Verdict = Restart ⊎ Leave
+
+Keeping = Keeping {data : Text, number : ℤ}
+
+grace_ms = 60000
+
+look_every_ms = 250
+
+delay_ms = 5000
+
+stop_look_ms = 500
+
+number_file : Text → Text
+  data ↦ data ⧺ "/forge.pid"
+
+stop_file : Text → Text
+  data ↦ data ⧺ "/forge.stop"
+
+verdict : ℤ × Maybe ℤ × Maybe ℤ → Verdict
+  watched, serving, asked  ↦ Restart   when serving = Some watched ∧ asked ≠ Some watched
+  _, _, _                  ↦ Leave
+
+test verdict from "crates/forge/src/restart.rs"
+  (7, Some 7, None)    ↦ Restart
+  (7, Some 7, Some 3)  ↦ Restart
+  (7, Some 7, Some 7)  ↦ Leave
+  (7, Some 8, None)    ↦ Leave
+  (7, None, None)      ↦ Leave
+
+words_for : Options → List Text
+  options ↦ given_as "--data" options.data ⧺ given_as "--listen" options.listen
+      ⧺ given_as "--log" options.log
+
+given_as : Text × Maybe Text → List Text
+  name, Some value  ↦ [name, value]
+  _, None           ↦ []
+
+previous_ended : Text → Task 𝟙 ✗ Text needs Recovering
+  data ⇒
+    at   ← () @ steady_time
+    lock ← first_lock data (at / 1000000 + grace_ms) False
+    ⇒ unlocked lock
+
+first_lock : Text × ℤ × Bool → Task OpenFile ✗ Text needs Recovering
+  trust finishes
+  data, due, is_told  ⇒
+    tried ← data_locked data ▷ (lock ↦ Held lock; ✗ why ↦ Busy why)
+    at    ← () @ steady_time
+    ⇒ tried ▷ (
+        Held lock ↦ itself lock;
+        Busy why  ↦ at / 1000000 ≥ due ▷ (
+            True  ↦ gone_wrong ("wait for the previous Forge to stop: " ⧺ why);
+            False ↦ lock_later data due is_told))
+
+Tried = Held OpenFile ⊎ Busy Text
+
+itself : OpenFile → Task OpenFile ✗ Text
+  lock ⇒ ! lock
+
+gone_wrong : ∀ A. Text → Task A ✗ Text
+  why ⇒ ✗ why
+
+lock_later : Text × ℤ × Bool → Task OpenFile ✗ Text needs Recovering
+  trust finishes
+  data, due, is_told  ⇒
+    ← is_told ▷ (
+        True  ↦ answer ();
+        False ↦ "the previous Forge is still stopping; waiting for it" @ warned)
+    ← look_every_ms @ sleep
+    ⇒ first_lock data due True
+
+own_binary : 𝟙 → Task Text ✗ Text needs Recovering
+  () ⇒ ⇒ own_program () ▷ (✗ why ✗ "find this Forge executable: " ⧺ reason why)
+
+crash_watched : Options × ℤ → Task (Maybe Child) needs Recovering
+  options, number ⇒ ⇒ watcher_begun options number ▷ (child ↦ Some child; ✗ why ⇒ unwatched why)
+
+unwatched : Text → Task (Maybe Child) needs warned
+  why ⇒
+    ← "Forge won't start again by itself if it crashes: " ⧺ why @ warned
+    ! None
+
+watcher_begun : Options × ℤ → Task Child ✗ Text needs Recovering
+  options, number ⇒
+    binary ← own_binary ()
+    ⇒ ((command ([binary, "--restart-after", decimal number] ⧺ words_for options)) {
+            input = Piped,
+            output = Nowhere,
+            errors = Nowhere,
+            outlives = True})
+        @ start_process
+        ▷ (✗ why ✗ "start the process that restarts Forge (pid " ⧺ decimal number
+            ⧺ ") after a crash: " ⧺ reason why)
+
+number_recorded : Keeping → Task 𝟙 ✗ Text needs write
+  kept ⇒ ⇒ (number_file kept.data, decimal kept.number)
+      @ write
+      ▷ (✗ why ✗ "write " ⧺ number_file kept.data ⧺ ": " ⧺ reason why)
+
+asked_by_file : Keeping → Task (Maybe Text) needs Recovering
+  trust finishes
+  kept  ⇒
+    asked ← number_in (stop_file kept.data) ▷ (✗ _ ↦ None)
+    ⇒ asked = Some kept.number ▷ (True ↦ answer None; False ↦ asked_later kept)
+
+asked_later : Keeping → Task (Maybe Text) needs Recovering
+  trust finishes
+  kept  ⇒
+    ← stop_look_ms @ sleep
+    ⇒ asked_by_file kept
+
+number_in : Text → Task (Maybe ℤ) ✗ Text needs read
+  path ⇒
+    text ← path
+        @ read
+        ▷ (body ↦ Some body; ✗ NoFile _ ↦ None; ✗ why ✗ "read " ⧺ path ⧺ ": " ⧺ reason why)
+    ! text ▷ (
+        None      ↦ None;
+        Some body ↦ whole (trim body) ▷ (
+            number ↦ Some number;
+            ✗ _    ✗ "read the Forge process ID in " ⧺ path ⧺ ": it is not a number"))
+
+records_removed : Keeping → Task 𝟙 ✗ Text needs remove
+  kept ⇒
+    ← record_removed (number_file kept.data)
+    ⇒ record_removed (stop_file kept.data)
+
+record_removed : Text → Task 𝟙 ✗ Text needs remove
+  path ⇒ ⇒ path @ remove ▷ (✗ NoFile _ ↦ (); ✗ why ✗ "remove " ⧺ path ⧺ ": " ⧺ reason why)
+
+recovered : Options × Keeping → Task 𝟙 ✗ Text needs Recovering
+  options, kept ⇒
+    ← input_ended ()
+    first ← judged kept
+    ⇒ first ▷ (Leave ↦ nothing (); Restart ↦ started_again options kept)
+
+nothing : 𝟙 → Task 𝟙 ✗ Text
+  () ⇒ ! ()
+
+input_ended : 𝟙 → Task 𝟙 needs line
+  trust finishes
+  ()  ⇒
+    more ← () @ line ▷ (✗ _ ↦ None)
+    ⇒ more ▷ (Some _ ↦ input_ended (); None ↦ answer ())
+
+judged : Keeping → Task Verdict ✗ Text needs read
+  kept ⇒
+    serving ← number_in (number_file kept.data)
+    asked   ← number_in (stop_file kept.data)
+    ! verdict kept.number serving asked
+
+started_again : Options × Keeping → Task 𝟙 ✗ Text needs Recovering
+  options, kept ⇒
+    ← "Forge stopped unexpectedly; starting it again in " ⧺ decimal (delay_ms / 1000) ⧺ " seconds"
+        @ warned
+    ← delay_ms @ sleep
+    still ← judged kept
+    ⇒ still ▷ (Leave ↦ nothing (); Restart ↦ begun_again options kept)
+
+begun_again : Options × Keeping → Task 𝟙 ✗ Text needs Recovering
+  options, kept ⇒
+    binary ← own_binary ()
+    _      ← ((command (binary ∷ words_for options)) {
+            input = Nowhere,
+            output = Nowhere,
+            errors = Nowhere,
+            outlives = True})
+        @ start_process
+        ▷ (✗ why ✗ "start Forge again after Forge (pid " ⧺ decimal kept.number
+            ⧺ ") stopped unexpectedly: " ⧺ reason why)
+    ! ()

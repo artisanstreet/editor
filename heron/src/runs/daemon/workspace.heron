@@ -1,12 +1,14 @@
 gives Noting, Unnoted ⊎, notes_changed
 
+use places/path (native)
 use std/data/bytes (text_at)
 use std/data/list (any, flat_map, sorted_by)
 use std/encoding/hex (to_hex)
 use std/hash/sha256 (digest)
 use std/system/file (
     Access, Kind, LockMode, OpenFile, disk_entry, file_size, folder_entries, link_facts,
-    link_target, make_folder, open_below, read_at, real_path, set_mode, working_folder)
+    link_target, make_folder, open_below, read_at, set_mode, working_folder)
+use places/real (real_path)
 use api/failure (Failure, internal)
 use daemon/notes (Request, Response, is_note_name, most_note_bytes, most_notes, note_file, note_in)
 use files/lock (Locking, locked, unlocked)
@@ -127,7 +129,7 @@ note_read : Text × List Text × Text → Task Response ✗ Unnoted needs Noting
     text        = text_at content 0 (#content) ▷ (
         Some text ↦ text;
         None      ✗ unread path name "it is not text")
-    ! Note {path = path ⧺ "/" ⧺ note_file name, name, text}
+    ! Note {path = native (path ⧺ "/" ⧺ note_file name), name, text}
 
 unread : Text × Text × Text → Unnoted
   path, name, why ↦ broke ("read note " ⧺ path ⧺ "/" ⧺ note_file name ⧺ ": " ⧺ why)

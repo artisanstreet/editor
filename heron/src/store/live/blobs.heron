@@ -10,7 +10,7 @@ use std/hash/sha256 (digest)
 use std/system/file (
     Access, FileFacts, Kind, LockMode, OpenFile, close_file, file_facts, folder_entries, open_at,
     write_at)
-use std/system/path (folder_of)
+use places/path (folder_of)
 use sqlite (DbError, SQLite)
 use api/failure (Failure, internal, run_refused)
 use api/refusal/run as run

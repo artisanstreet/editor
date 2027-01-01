@@ -10,7 +10,7 @@ use std/system/entropy
 use std/system/file (
     Kind, copy_file, file_facts, folder_entries, link_facts, make_folder, make_folders,
     remove_folder, rename, set_mode)
-use std/system/path (folder_of)
+use places/path (folder_of)
 use std/system/process (own_number)
 use std/text/text (characters, replace, split_once, without_start)
 use files/tree

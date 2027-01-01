@@ -3,7 +3,7 @@ gives Category ⊎, GoalEvent ⊎, category, chain_member, category_json, catego
 
 use std/data/list (drop_while, every, find_first, try_map)
 use std/number/integer (smaller)
-use std/system/path (extension)
+use places/path (extension)
 use std/format/json (Json)
 use std/text/text (characters, from_characters, lines, lower, split_once, without_start)
 use content (Content, Rows, inline_text)

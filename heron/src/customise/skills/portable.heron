@@ -7,7 +7,7 @@ use std/data/map (Map, entries, find, map_from)
 use std/encoding/base64 (from_base64, to_base64)
 use std/format/json (Json, member)
 use std/system/file (Kind, OpenFile, close_file, file_facts, make_folder, make_folders, set_mode)
-use std/system/path (folder_of)
+use places/path (folder_of)
 use std/text/text (characters, holds, split, starts_with)
 use api/fields
 use customise/skills/header

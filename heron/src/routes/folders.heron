@@ -3,7 +3,7 @@ gives Listing, folder_listed
 use std/data/list (sorted_by)
 use std/format/json (Json)
 use std/system/file (Kind, folder_entries)
-use std/system/path (folder_of)
+use places/path (folder_of)
 use std/text/text (drop, ends_with, lower, split, starts_with)
 use api/failure (Failure, resource_refused)
 use api/refusal/resource as resource

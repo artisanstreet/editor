@@ -5,8 +5,8 @@ use std/data/list (any, find_first, flat_map)
 use std/encoding/base64 (to_base64)
 use std/format/json (Json)
 use std/number/integer (larger, smaller)
-use std/system/file (
-    Access, close_file, file_size, link_target, open_at, read_at, real_path, working_folder)
+use std/system/file (Access, close_file, file_size, link_target, open_at, read_at, working_folder)
+use places/real (real_path)
 use std/system/process (Command, Stream, command)
 use claude/decoder as d
 use claude/run
