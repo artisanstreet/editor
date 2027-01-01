@@ -1,0 +1,16 @@
+gives update_begun
+
+use api/failure (Failure, internal)
+use routes/app (App, Begun)
+use routes/reply (no_content)
+use serving/line (Answer)
+
+update_begun : App → Task Answer ✗ Failure
+  app ⇒
+    told  ← mailbox ()
+    ← post app.updates told
+    begun ← letters told
+    ! begun ▷ (
+        Accepted ∷ _      ↦ no_content {status = 202};
+        Unstarted why ∷ _ ✗ why;
+        []                ✗ internal "start `ae update`: the updater stopped")

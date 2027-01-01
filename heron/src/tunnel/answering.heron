@@ -1,4 +1,4 @@
-gives Peer ⊎, Delivering, reply_bytes, pass_packed, subscription
+gives Peer ⊎, Delivering, line_for, answered_here, reply_bytes, pass_packed, subscription
 
 use std/compress/zstd as zstd
 use std/data/bytes (big_bytes)
@@ -6,13 +6,13 @@ use std/protocol/ip (loopback_v4)
 use std/http/message (Request)
 use std/text/text (starts_with)
 use account/core (Core)
-use api/failure (internal)
+use api/failure (bad_request, internal)
 use routes/app (App)
 use routes/events (events_tunnelled)
 use routes/reply (refused)
 use routes/table (Answering, reply_to)
 use serving/call (Call, Caller, call_of)
-use serving/line (Line)
+use serving/line (Answer, Line)
 use tunnel/messages (Ask, answer_bytes, content_in, error_bytes, without_packing)
 
 ports Delivering = Answering
@@ -72,6 +72,23 @@ any_of : List Text × Text → Bool
   [], _             ↦ False
   one ∷ rest, name  ↦ one = name ∨ any_of rest name
 
+line_for : 𝟙 → Task Line
+  () ⇒
+    words  ← mailbox ()
+    room   ← mailbox ()
+    inflow ← mailbox ()
+    ! Line {id = 0, words, room, inflow}
+
+answered_here : Peer × Ask → Task Answer needs Delivering
+  peer, ask ⇒
+    line ← line_for ()
+    ⇒ checked ask ask.path line ▷ (
+        Unfit why ↦ answer (refused (bad_request why));
+        Fit call  ↦ reply_to peer.app call (device_of peer))
+
+device_of : Peer → Maybe Text
+  peer ↦ Some ("tunnel-" ⧺ peer.core.identity.account)
+
 replied : Peer × Ask × Text × Line → Task (Array Byte) needs Delivering
   peer, ask, path, line ⇒ ⇒ checked ask path line ▷ (
       Unfit why ↦ itself (error_bytes ask.id 400 why);
@@ -79,7 +96,7 @@ replied : Peer × Ask × Text × Line → Task (Array Byte) needs Delivering
 
 met : Peer × Ask × Call → Task (Array Byte) needs Delivering
   peer, ask, call ⇒
-    answer ← reply_to peer.app call (Some ("tunnel-" ⧺ peer.core.identity.account))
+    answer ← reply_to peer.app call (device_of peer)
     ⇒ aside (_ ↦ #answer.content > largest_reply ▷ (
         True  ↦ error_bytes ask.id 502 "read the Forge response: length limit exceeded";
         False ↦ answer_bytes ask.id answer))

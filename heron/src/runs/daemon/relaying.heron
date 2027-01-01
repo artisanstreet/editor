@@ -1,13 +1,14 @@
 gives Relaying, Place ⊎, Brief ⊎, Reply ⊎, Declined ⊎, declined_words, brief_problem, open_projects,
-    task_received, places_json, brief_from, relay_json
+    task_received, places_json, brief_from, relay_json, relay_from
 
 use std/format/json (Json)
 use std/text/text (characters)
 use api/error_code (ErrorCode)
 use api/failure as failures
-use api/engine (engine_name)
-use api/failure (Failure, bad_request)
-use api/thread (Config, Project, config_json, thread_styles)
+use api/engine (engine_name, engine_named)
+use api/failure (Failure, bad_request, conflicting)
+use json (at, text_at)
+use api/thread (Config, Project, config_from, config_json, thread_styles)
 use wire
 use daemon/profile as profiles
 use daemon/profile (conversation, is_scratch)
@@ -125,6 +126,46 @@ relay_json : Reply → Json
   Started thread config  ↦
       Obj [("status", Str "started"), ("thread", Str thread), ("config", config_json config)]
   Refused why            ↦ Obj [("status", Str "refused"), ("reason", declined_json why)]
+
+relay_from : Json → Reply ✗ Failure
+  reply ↦ text_at reply "status" ▷ (
+      Some "started" ↦ Started {
+          thread = text_at reply "thread" ▷ (
+              Some id ↦ id;
+              None    ✗ unread_reply "missing field `thread`"),
+          config = config_from (at reply "config") ▷ (✗ Unfit _ why ✗ unread_reply why)};
+      Some "refused" ↦ Refused (declined_from (at reply "reason"));
+      _              ✗ unread_reply "missing field `status`")
+
+unread_reply : Text → Failure
+  why ↦ conflicting ("read the other computer's answer: " ⧺ why)
+
+declined_from : Json → Declined ✗ Failure
+  reason ↦ text_at reason "kind" ▷ (
+      Some "disabled"    ↦ Disabled;
+      Some "gone"        ↦ Gone;
+      Some "incomplete"  ↦ Incomplete;
+      Some "at_capacity" ↦ AtCapacity;
+      Some "route"       ↦ NoRoute (availability_from (at reason "source"));
+      _                  ✗ unread_reply "unknown reason")
+
+availability_from : Json → Availability ✗ Failure
+  source ↦ text_at source "kind" ▷ (
+      Some "signed_out"   ↦ SignedOut (text_at source "engine" ▷ (
+          Some name ↦ engine_named name ▷ (
+              Some engine ↦ engine;
+              None        ✗ unread_reply ("unknown engine " ⧺ name));
+          None      ✗ unread_reply "missing field `engine`"));
+      Some "missing"      ↦ Missing;
+      Some "images"       ↦ NoImages;
+      Some "reserved"     ↦ Reserved;
+      Some "exhausted"    ↦ Exhausted;
+      Some "cooling_down" ↦ CoolingDown;
+      Some "paused"       ↦ Paused;
+      _                   ✗ unread_reply "unknown reason")
+
+law relay_from
+  ∀ why : Declined. relay_from (relay_json (Refused why)) = Refused why
 
 declined_json : Declined → Json
   Disabled     ↦ Obj [("kind", Str "disabled")]

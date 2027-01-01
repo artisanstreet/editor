@@ -9,13 +9,13 @@ use api/refusal/thread as threads
 use api/request
 use api/resource (range_bytes)
 use api/source_index (IndexQuery, format_named, index_page_json)
-use api/thread (StoredItem, item_body)
+use api/thread (item_body)
 use reply (Given, UnknownAnswer, given_from)
 use routes/app (App)
 use routes/reply
 use runs/commands/giving (Routing, answer_given)
 use runs/store (looked_up, saved)
-use serving/call (Call, asked_for)
+use serving/call (Call)
 use serving/line (Answer)
 use store/collection as collection
 use store/collection (record_page)

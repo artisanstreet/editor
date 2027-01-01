@@ -1,0 +1,56 @@
+gives Peer ⊎, peers_from, network_words, ticket_close
+
+use std/data/list (flat_map)
+use std/format/json (Json)
+use account/core (CoreWrong)
+use json (at, items_at, text_at)
+use tunnel/closing (Close)
+
+Peer = Peer {id : Text, label : Text, key : Text}
+
+peers_from : Json → List Peer ✗ Text
+  reply ↦ items_at reply "machines" ▷ (
+      Some rows ↦ flat_map rows peer_in;
+      None      ✗ "missing field `machines`")
+
+peer_in : Json → List Peer
+  row ↦ (
+          text_at row "id",
+          text_at row "label",
+          text_at (at row "public_key") "x",
+          at row "revoked_at")
+      ▷ ((Some id, Some label, Some key, Null) ↦ [Peer {id, label, key}]; _ ↦ [])
+
+network_words : Text × CoreWrong → Text
+  action, why ↦ action ⧺ ": "
+      ⧺ (why ▷ (
+          Unreached why      ↦ "could not reach Core: " ⧺ why;
+          Refused _ (Some code) (Some request) ↦
+              "Core refused the call: " ⧺ code ⧺ " (request " ⧺ request ⧺ ")";
+          Refused status _ _ ↦ "Core answered " ⧺ decimal status ⧺ " without its error body";
+          Unreadable why     ↦ "read Core's answer: " ⧺ why;
+          Unproven why       ↦ "sign the request as this machine: " ⧺ why))
+
+ticket_close : CoreWrong → Maybe Close
+  Refused _ (Some "quota_exceeded") _  ↦ Some OverQuota
+  Refused _ (Some "forbidden") _       ↦ Some Forbidden
+  _  ↦ None
+
+labels : Json → Text ✗ Text
+  reply ↦ join (map (peers_from reply) (peer ↦ peer.id ⧺ " " ⧺ peer.label ⧺ " " ⧺ peer.key)) ", "
+
+test labels from "crates/artisan-account/src/network.rs"
+  Obj [(
+      "machines",
+      Arr [
+          Obj [
+              ("id", Str "m1"),
+              ("label", Str "Desk"),
+              ("public_key", Obj [("x", Str "k1")]),
+              ("revoked_at", Null)],
+          Obj [
+              ("id", Str "m2"),
+              ("label", Str "Gone"),
+              ("public_key", Obj [("x", Str "k2")]),
+              ("revoked_at", Str "2026-01-01T00:00:00Z")]])]  ↦ "m1 Desk k1"
+  Obj []  ✗ "missing field `machines`"

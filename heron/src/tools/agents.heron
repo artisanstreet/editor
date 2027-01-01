@@ -1,5 +1,5 @@
 gives Delegating, agent_spawned, agents_waited, agent_messaged, agent_replied, own_agent_read,
-    agent_halted
+    agent_halted, given_in
 
 use std/data/list (try_map)
 use std/format/json (Json)

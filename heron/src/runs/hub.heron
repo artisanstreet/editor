@@ -13,6 +13,7 @@ use api/thread as threads
 use api/thread (Queued, StoredItem, Thread)
 use content (Content)
 use fleet/door (Fleet, reply_in)
+use machines/reach (Machines)
 use reply (Given)
 use runs/agents/info (AgentInfo, Child, Destination, View, Wish)
 use runs/agents/watch (Watch)
@@ -96,7 +97,8 @@ Hub = Hub {
     dispatch : Mailbox 𝟙,
     daemon : Mailbox 𝟙,
     closing : Mailbox 𝟙,
-    direct_port : Board}
+    direct_port : Board,
+    machines : Machines}
 
 fresh_id : 𝟙 → Task Text needs Naming
   () ⇒

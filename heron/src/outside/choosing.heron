@@ -1,0 +1,169 @@
+gives Offered ⊎, Offer ⊎, Wanted ⊎, Saved ⊎, offers_in, saved_in, choice
+
+use std/data/list (find_first, first, flat_map)
+use std/format/json (Json)
+use std/text/text (lower)
+use api/engine (EngineId, engine_name, engine_named)
+use api/thread (Config, new_config, thread_styles)
+use json (at, items_at, text_at)
+use wire
+
+Offered = Offered {id : Text, name : Text, efforts : List Text}
+
+Offer = Offer {engine : EngineId, is_ready : Bool, models : List Offered, default : Maybe Text}
+
+Wanted = Wanted {engine : Maybe EngineId, model : Maybe Text, effort : Maybe Text}
+
+Saved = Saved {default : Maybe Config, by_engine : List (EngineId × Config)}
+
+offers_in : Json → List Offer
+  Arr rows  ↦ flat_map rows offer_in
+  _         ↦ []
+
+offer_in : Json → List Offer
+  row ↦ (text_at row "engine" ▷ (Some name ↦ engine_named name; None ↦ None)) ▷ (
+      Some engine ↦ [Offer {
+          engine,
+          is_ready = text_at (at row "install") "state" = Some "installed",
+          models = flat_map (rows_at row "models") model_in,
+          default = text_at row "default_model"}];
+      None        ↦ [])
+
+rows_at : Json × Text → List Json
+  value, name ↦ items_at value name ▷ (Some rows ↦ rows; None ↦ [])
+
+model_in : Json → List Offered
+  row ↦ (text_at row "id", text_at row "name") ▷ (
+      (Some id, Some name) ↦ [Offered {
+          id,
+          name,
+          efforts = flat_map (rows_at row "efforts") (one ↦ one ▷ (Str name ↦ [name]; _ ↦ []))}];
+      _                    ↦ [])
+
+saved_in : Json → Saved
+  settings ↦ Saved {
+      default = config_in (at settings "default_engine_config"),
+      by_engine = at settings "harness_engine_configs" ▷ (
+          Obj entries ↦ flat_map entries entry_in;
+          _           ↦ [])}
+
+entry_in : Text × Json → List (EngineId × Config)
+  name, value ↦ (engine_named name, config_in value) ▷ (
+      (Some engine, Some config) ↦ [(engine, config)];
+      _                          ↦ [])
+
+config_in : Json → Maybe Config
+  Null   ↦ None
+  value  ↦ read_config value ▷ (config ↦ Some config; ✗ _ ↦ None)
+
+read_config : Json → Config ✗ Unfit
+  value ↦ decoded value shape thread_styles
+
+named : Offer × Text → Maybe Offered
+  offer, wanted ↦ find_first offer.models (model ↦ model.id = wanted) ▷ (
+      Some model ↦ Some model;
+      None       ↦ find_first offer.models (model ↦ lower model.name = lower wanted))
+
+installed : List Offer × EngineId → Offer ✗ Text
+  offers, engine ↦ find_first offers (offer ↦ offer.engine = engine ∧ offer.is_ready) ▷ (
+      Some offer ↦ offer;
+      None       ✗ engine_name engine ⧺ " isn't installed on that computer.")
+
+usual_for : Offer × Saved → Config
+  offer, saved ↦ saved.default ▷ (
+      Some config ↦ config when config.engine = offer.engine;
+      _           ↦ find_first saved.by_engine (engine, _ ↦ engine = offer.engine) ▷ (
+          Some (_, config) ↦ config;
+          None             ↦ (new_config offer.engine) {model = offer.default}))
+
+with_model : Offer × Offered × Saved → Config
+  offer, model, saved ↦ usual.model = Some model.id ▷ (
+      True  ↦ usual;
+      False ↦ (new_config offer.engine) {model = Some model.id})
+      where usual = usual_for offer saved
+
+choice : Wanted × Saved × List Offer → Config ✗ Text
+  wanted, saved, offers ↦ with_effort (base_choice wanted saved offers) wanted.effort offers
+
+base_choice : Wanted × Saved × List Offer → Config ✗ Text
+  wanted, saved, offers ↦ (wanted.engine, wanted.model) ▷ (
+      (None, None)               ↦ saved.default ▷ (
+          Some config ↦ config;
+          None        ↦ usual_for (any_ready offers) saved);
+      (Some engine, None)        ↦ usual_for (installed offers engine) saved;
+      (Some engine, Some wanted) ↦ offered_by (installed offers engine) wanted saved;
+      (None, Some wanted)        ↦ offered_anywhere offers wanted saved)
+
+any_ready : List Offer → Offer ✗ Text
+  offers ↦ find_first offers (offer ↦ offer.is_ready) ▷ (
+      Some offer ↦ offer;
+      None       ✗ "No harness is installed on that computer.")
+
+offered_by : Offer × Text × Saved → Config ✗ Text
+  offer, wanted, saved ↦ named offer wanted ▷ (
+      Some model ↦ with_model offer model saved;
+      None       ✗ engine_name offer.engine ⧺ " has no model " ⧺ wanted
+          ⧺ " on that computer; list_models shows them.")
+
+offered_anywhere : List Offer × Text × Saved → Config ✗ Text
+  offers, wanted, saved ↦ either usual (first offering) ▷ (
+      Some (offer, model) ↦ with_model offer model saved;
+      None                ✗
+          "No harness on that computer has a model " ⧺ wanted ⧺ "; list_models shows them.")
+      where offering = flat_map (keep offers (offer ↦ offer.is_ready)) (offer ↦
+                named offer wanted ▷ (Some model ↦ [(offer, model)]; None ↦ [])),
+            usual    = saved.default ▷ (
+                Some config ↦ find_first offering (offer, _ ↦ offer.engine = config.engine);
+                None        ↦ None)
+
+either : ∀ A. Maybe A × Maybe A → Maybe A
+  None, other  ↦ other
+  one, _       ↦ one
+
+with_effort : Config × Maybe Text × List Offer → Config ✗ Text
+  config, None, _              ↦ config
+  config, Some effort, offers  ↦ efforts_for config offers ▷ (
+      []      ✗ "That model has no effort setting; leave effort out.";
+      efforts ↦ find_first efforts (one ↦ one = effort) ▷ (
+          Some _ ↦ config {effort = Some effort};
+          None   ✗ "effort is one of " ⧺ join efforts ", " ⧺ " for that model."))
+
+efforts_for : Config × List Offer → List Text
+  config, offers ↦ (find_first offers (offer ↦ offer.engine = config.engine), config.model) ▷ (
+      (Some offer, Some model) ↦ named offer model ▷ (Some model ↦ model.efforts; None ↦ []);
+      _                        ↦ [])
+
+computer : List Offer = [
+    Offer Claude True
+        [Offered "opus" "Claude Opus" ["low", "high"], Offered "haiku" "Claude Haiku" []]
+        (Some "opus"),
+    Offer OpenCode True [Offered "zen/opus" "Claude Opus" [], Offered "zen/kimi" "Kimi" []]
+        (Some "zen/opus"),
+    Offer Codex False [Offered "gpt" "GPT" []] (Some "gpt")]
+
+user : Saved = Saved {
+    default = Some ((new_config OpenCode) {model = Some "zen/kimi"}),
+    by_engine = [(Claude, (new_config Claude) {model = Some "opus", effort = Some "high"})]}
+
+chosen_by : Bool × Maybe EngineId × Maybe Text × Maybe Text → EngineId × Maybe Text × Maybe Text
+    ✗ Text
+  has_saved, engine, model, effort ↦ (config.engine, config.model, config.effort)
+      where config = choice (Wanted engine model effort)
+                (has_saved ▷ (True ↦ user; False ↦ Saved None [])) computer
+
+test chosen_by from "crates/forge-http/tests/outside/config.rs"
+  (True, None, None, None)                       ↦ (OpenCode, Some "zen/kimi", None)
+  (False, None, None, None)                      ↦ (Claude, Some "opus", None)
+  (True, Some Claude, None, None)                ↦ (Claude, Some "opus", Some "high")
+  (True, Some Claude, Some "opus", None)         ↦ (Claude, Some "opus", Some "high")
+  (True, Some Claude, Some "haiku", None)        ↦ (Claude, Some "haiku", None)
+  (True, None, Some "claude opus", None)         ↦ (OpenCode, Some "zen/opus", None)
+  (True, None, Some "Claude Haiku", None)        ↦ (Claude, Some "haiku", None)
+  (True, Some Codex, None, None)                 ✗ "codex isn't installed on that computer."
+  (True, None, Some "gpt", None)                 ✗
+      "No harness on that computer has a model gpt; list_models shows them."
+  (True, Some Claude, Some "kimi", None)         ✗
+      "claude has no model kimi on that computer; list_models shows them."
+  (True, Some Claude, Some "opus", Some "max")   ✗ "effort is one of low, high for that model."
+  (True, Some Claude, Some "haiku", Some "low")  ✗
+      "That model has no effort setting; leave effort out."

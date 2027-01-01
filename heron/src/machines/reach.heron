@@ -1,0 +1,145 @@
+gives Machines ⊎, Linked ⊎, Following ⊎, Seen ⊎, Reaching, new_machines, all_machines,
+    other_machines, machine_found, called, called_alone, observed, questions_asked, answers_given,
+    agent_followed
+
+use std/data/list (find_first)
+use std/format/json (Json)
+use api/agent (AgentState, WatchedAgent)
+use api/request (PeerWatch, request_styles)
+use api/thread (item_in)
+use account/core (Calling, Core, fetched)
+use json (items_at, text_at)
+use item (Answer, Kind)
+use machines/fleet (Ask, Heard, Lane, News, call_news)
+use machines/peer (Peer, network_words, peers_from)
+use content
+use reply as replies
+use reply (given_json)
+use store/answering (AgentQuestion)
+use wire
+
+ports Reaching = Calling
+
+Following = Follow WatchedAgent ⊎ Followed Text
+
+Linked = Linked {core : Core, news : Mailbox News, following : Mailbox Following}
+
+Machines = Unenrolled ⊎ Enrolled Linked
+
+PeerState = PeerState {state : AgentState, result : Maybe Text, error : Maybe Text}
+
+Seen = Seen {
+    state : AgentState,
+    result : Maybe Text,
+    error : Maybe Text,
+    questions : List AgentQuestion}
+
+usual_limit = 8 * 1024 * 1024
+
+listing = "list the account's machines"
+
+new_machines : Core → Task Machines
+  core ⇒
+    news      ← mailbox ()
+    following ← mailbox ()
+    ! Enrolled (Linked {core, news, following})
+
+all_machines : Linked → Task (List (Peer × Bool)) ✗ Text needs Reaching
+  linked ⇒
+    reply ← fetched linked.core "/v1/machines" ▷ (✗ why ✗ unlisted (network_words listing why))
+    peers = peers_from reply ▷ (✗ why ✗ unlisted (listing ⧺ ": read Core's answer: " ⧺ why))
+    ! map peers (peer ↦ (peer, peer.id = linked.core.identity.machine))
+
+unlisted : Text → Text
+  why ↦ "list the machines on this Forge's account: " ⧺ why
+
+other_machines : Linked → Task (List Peer) ✗ Text needs Reaching
+  linked ⇒
+    found ← all_machines linked
+    ! map (keep found (_, is_here ↦ ¬ is_here)) (peer, _ ↦ peer)
+
+machine_found : Linked × Text → Task (Maybe Peer) ✗ Text needs Reaching
+  linked, id ⇒
+    others ← other_machines linked
+    ! find_first others (peer ↦ peer.id = id)
+
+called : Linked × Peer × Text × Text × Maybe Json → Task Json ✗ Text
+  linked, peer, method, path, body ⇒ ⇒ put linked (told ↦ Ask {
+      peer,
+      lane = Shared,
+      method,
+      path,
+      body,
+      limit = usual_limit,
+      told})
+
+called_alone : Linked × Peer × Text × Text × Maybe Json × ℤ → Task Json ✗ Text
+  linked, peer, method, path, body, limit ⇒ ⇒ put linked (told ↦ Ask {
+      peer,
+      lane = Alone,
+      method,
+      path,
+      body,
+      limit,
+      told})
+
+put : Linked × (Mailbox Heard → Ask) → Task Json ✗ Text
+  linked, ask_for ⇒
+    told  ← mailbox ()
+    ← post linked.news (call_news (ask_for told))
+    heard ← letters told
+    ! heard ▷ (
+        Replied value ∷ _ ↦ value;
+        Unheard why ∷ _   ✗ why;
+        []                ✗ "the connection to other machines stopped")
+
+misread : Peer × Text × Text → Text
+  peer, path, why ↦ "read machine " ⧺ peer.id ⧺ "'s answer to " ⧺ path ⧺ ": " ⧺ why
+
+observed : Linked × Peer × Text × Maybe AgentState × ℤ → Task Seen ✗ Text
+  linked, peer, thread, after, wait_seconds ⇒
+    path      = "/threads/" ⧺ thread ⧺ "/agent-watch"
+    reply     ← called_alone linked peer "POST" path
+        (Some (encoded (PeerWatch {after, wait_seconds}) shape request_styles)) usual_limit
+    agent     = peer_state_in reply ▷ (✗ why ✗ misread peer ("POST " ⧺ path) why)
+    questions ← agent.state = WaitingForUser ▷ (
+        True  ↦ questions_asked linked peer thread;
+        False ↦ nothing_asked ())
+    ! Seen {state = agent.state, result = agent.result, error = agent.error, questions}
+
+nothing_asked : 𝟙 → Task (List AgentQuestion) ✗ Text
+  () ⇒ ! []
+
+peer_state_in : Json → PeerState ✗ Text
+  reply ↦ decoded reply shape request_styles ▷ (✗ Unfit _ why ✗ why)
+
+questions_asked : Linked × Peer × Text → Task (List AgentQuestion) ✗ Text
+  linked, peer, thread ⇒
+    path    = "/threads/" ⧺ thread ⧺ "/inspector"
+    summary ← called linked peer "GET" path None
+    asked   = items_at summary "questions" ▷ (Some rows ↦ rows; None ↦ [])
+    ⇒ each_asked linked peer asked []
+
+each_asked : Linked × Peer × List Json × List AgentQuestion → Task (List AgentQuestion) ✗ Text
+  _, _, [], found                   ⇒ ! reverse found
+  linked, peer, row ∷ later, found  ⇒
+    id    = text_at row "id" ▷ (
+        Some id ↦ id;
+        None    ✗ misread peer "GET the inspector" "missing field `id`")
+    path  = "/items/" ⧺ id
+    reply ← called linked peer "GET" path None
+    item  = item_in reply ▷ (✗ Unfit _ why ✗ misread peer ("GET " ⧺ path) why)
+    asked = item.kind ▷ (
+        Asked is_blocking (Rows questions) _ _ ↦
+            [AgentQuestion {id = item.id, is_blocking, questions}];
+        _ ↦ [])
+    ⇒ each_asked linked peer later (asked ⧺ found)
+
+answers_given : Linked × Peer × Text × List (Maybe Answer) → Task 𝟙 ✗ Text
+  linked, peer, question, answers ⇒
+    _ ← called linked peer "POST" ("/items/" ⧺ question ⧺ "/answer")
+        (Some (given_json (replies.Told answers)))
+    ! ()
+
+agent_followed : Linked × WatchedAgent → Task 𝟙
+  linked, agent ⇒ ⇒ post linked.following (Follow agent)

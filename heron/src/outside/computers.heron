@@ -1,0 +1,132 @@
+gives Station ⊎, Computer ⊎, Spot ⊎, Reaching, every_computer, computer_named, only_computer,
+    this_computer, spot_in, spot_link, called, watched
+
+use std/data/list (any, every, find_first)
+use std/format/json (Json)
+use std/text/text (is_digit, is_letter, characters, lower, split_once, without_end, without_start)
+use account/core (Calling)
+use api/failure (Failure, internal)
+use json (at, read, text_at, written)
+use machines/peer (Peer)
+use machines/reach as reach
+use machines/reach (Linked, all_machines, called_alone)
+use text/spacing (trimmed)
+use tools/arguments (refused)
+use tunnel/answering as answering
+use tunnel/answering (Delivering, answered_here)
+use tunnel/messages (Ask)
+use serving/line (Answer)
+
+ports Reaching = Delivering, Calling
+
+Station = Station {home : answering.Peer, linked : Linked}
+
+Computer = Computer {peer : Peer, is_here : Bool}
+
+Spot = Spot {machine : Text, thread : Text}
+
+scheme = "artisan://thread/"
+
+watch_limit = 8 * 1024 * 1024
+
+every_computer : Station → Task (List Computer) ✗ Failure needs Reaching
+  station ⇒
+    known ← all_machines station.linked ▷ (✗ why ✗ refused why)
+    ! map known (peer, is_here ↦ Computer {peer, is_here})
+
+computer_named : Station × Text → Task Computer ✗ Failure needs Reaching
+  station, name ⇒
+    known  ← every_computer station
+    wanted = trimmed name
+    ! find_first known (one ↦ one.peer.id = wanted ∨ lower one.peer.label = lower wanted) ▷ (
+        Some found ↦ found;
+        None       ✗
+            refused ("No computer on this account is called " ⧺ name ⧺ "; list_hosts shows them."))
+
+only_computer : Station × Maybe Text → Task Computer ✗ Failure needs Reaching
+  station, Some name  ⇒ ⇒ computer_named station name
+  station, None       ⇒
+    known ← every_computer station
+    ! known ▷ (
+        [one] ↦ one;
+        _     ✗ refused
+            "This account has several computers; name one with `host`. list_hosts shows them.")
+
+this_computer : Station → Task Computer ✗ Failure needs Reaching
+  station ⇒
+    known ← every_computer station
+    ! find_first known (one ↦ one.is_here) ▷ (
+        Some found ↦ found;
+        None       ✗ refused "This computer is no longer on its Artisan account.")
+
+spot_link : Computer × Text → Text
+  computer, thread ↦ scheme ⧺ computer.peer.id ⧺ "/" ⧺ thread
+
+spot_in : Text → Spot ✗ Failure
+  link ↦ without_start (trimmed link) scheme ▷ (
+      Some rest ↦ split_once (without_slashes rest) "/" ▷ (
+          Some (machine, thread) ↦ machine ≠ "" ∧ is_plain thread ▷ (
+              True  ↦ Spot machine thread;
+              False ✗ no_link link);
+          None                   ✗ no_link link);
+      None      ✗ no_link link)
+
+no_link : Text → Failure
+  link ↦ refused
+      (link ⧺ " isn't a thread link; use the artisan://thread/... value another tool returned.")
+
+without_slashes : Text → Text
+  shrinks written ↦ #(bytes written)
+  written  ↦ without_end written "/" ▷ (Some shorter ↦ without_slashes shorter; None ↦ written)
+
+is_plain : Text → Bool
+  id ↦ id ≠ "" ∧ every (characters id) is_plain_mark
+
+is_plain_mark : Char → Bool
+  c ↦ is_letter c ∨ is_digit c ∨ any ['-', '_', ':'] (one ↦ one = c)
+
+test spot_in from "crates/forge-http/tests/outside/links.rs"
+  " artisan://thread/mch_1/thr-2/ " ↦ Spot "mch_1" "thr-2"
+
+called : Station × Computer × Text × Text × Maybe Json → Task Json ✗ Failure needs Reaching
+  station, computer, method, path, body ⇒ ⇒ computer.is_here ▷ (
+      True  ↦ called_here station method path body;
+      False ↦ afar (reach.called station.linked computer.peer method path body))
+
+watched : Station × Computer × Text × Json → Task Json ✗ Failure needs Reaching
+  station, computer, path, body ⇒ ⇒ computer.is_here ▷ (
+      True  ↦ called_here station "POST" path (Some body);
+      False ↦ afar (called_alone station.linked computer.peer "POST" path (Some body) watch_limit))
+
+afar : (Task Json ✗ Text) → Task Json ✗ Failure
+  asked ⇒ ⇒ asked ▷ (✗ why ✗ refused why)
+
+called_here : Station × Text × Text × Maybe Json → Task Json ✗ Failure needs Reaching
+  station, method, path, body ⇒
+    answer ← answered_here station.home (Ask {id = "outside", method, path, body})
+    ! content_of answer method path
+
+content_of : Answer × Text × Text → Json ✗ Failure
+  answer, method, path ↦ (answer.status ∈ 200‥299, json_of answer.content) ▷ (
+      (True, Some value) ↦ value;
+      (True, None)       ↦ #answer.content = 0 ▷ (
+          True  ↦ Null;
+          False ✗ internal ("read this computer's answer to " ⧺ method ⧺ " " ⧺ path));
+      (False, value)     ✗ trouble_at answer.status
+          ("this computer refused " ⧺ method ⧺ " " ⧺ path ⧺ " with " ⧺ decimal answer.status ⧺ ": "
+              ⧺ reason_in value))
+
+trouble_at : ℤ × Text → Failure
+  status, why ↦ status ≥ 500 ▷ (True ↦ internal why; False ↦ refused why)
+
+reason_in : Maybe Json → Text
+  Some value  ↦ (text_at (at value "error") "message", text_at value "message") ▷ (
+      (Some why, _) ↦ why;
+      (_, Some why) ↦ why;
+      _             ↦ "no reason given")
+  None        ↦ "no reason given"
+
+json_of : Array Byte → Maybe Json
+  content ↦ text_of_bytes content ▷ (
+      Some words ↦ read words ▷ (value ↦ Some value; ✗ _ ↦ None);
+      None       ↦ None)

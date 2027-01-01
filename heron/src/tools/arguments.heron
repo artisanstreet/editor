@@ -1,5 +1,5 @@
 gives words_in, listed_in, texts_listed, flag_in, harness_in, harness_if_any, thread_in, misfit,
-    forge_step, refused, harness_names, without, Link ⊎, link_in, thread_link
+    forge_step, refused, without, Link ⊎, link_in, thread_link
 
 use std/data/list (find_first, flat_map, last)
 use std/format/json (Json)

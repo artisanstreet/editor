@@ -3,6 +3,8 @@ gives Setting ⊎, Role ⊎, Forge ⊎, Starting, service_opened, service_closed
 use std/protocol/ip (Place)
 use std/system/environment (variable)
 use sqlite (DbError, SQLite)
+use account/core (core_at, core_url)
+use account/machine (Identity, identity_at)
 use account/services as accounts
 use account/services (account_served, notices_served)
 use api/engine (EngineId, engines)
@@ -12,6 +14,9 @@ use fleet/owner (Owning, kept_fleet, opened_fleet)
 use fleet/tending (Tending, kept_fresh, refreshed)
 use fleet/updating (Updating, kept_updated)
 use folders/picking (new_picker)
+use machines/fleet (Connecting, fleet_kept)
+use machines/following (Watching, agents_followed)
+use machines/reach (Linked, Machines, new_machines)
 use places/layout (Places)
 use places/listening (Listen, bound)
 use routes/account (Introducing, this_account)
@@ -39,6 +44,8 @@ use service/generation/joining (
     Belonging, Joining, Serving, membership_ended, membership_made, membership_served)
 use service/generation/leading (led, while_leading)
 use service/identity (Identifying, own_identity)
+use service/updating as updating
+use service/updating (updates_kept)
 use service/upkeep (sources_hourly, tidied_at_start, tidied_hourly)
 use serving/call (Call)
 use serving/connection (Rules, handled, standing)
@@ -57,13 +64,14 @@ use store/live/opening as stores
 use store/threads (project_created)
 use store/tx (Halt, Tx)
 use trouble (warned)
+use tunnel/relaying (relay_url)
 use tunnel/local (Locally, local_route, local_served)
 
 ports Starting = stores.Opening, Owning, Keeping, Tending, Updating, Answering, Doing, Identifying,
     Bridging, Importing, Foldering, Introducing, Settling, accept, close, finish_sending,
     peer_place, receive_within, send_bytes, send_without_delay, secret_entropy, wall_time,
     steady_time, warned, sleep, listen_at, listening_place, stop_listening, Joining, Serving,
-    accounts.Serving, Locally
+    accounts.Serving, Locally, Connecting, Watching, updating.Updating
 
 ports Closing = Registering, stop_listening, warned
 
@@ -124,15 +132,30 @@ beside_others : Setting × Registry → Task Forge ✗ Text needs Starting
 
 hub_for : Setting × Opened × Maybe Generation → Task Kept ✗ Text needs Starting
   Setting places _ version _, store, generation ⇒
-    fleet ← opened_fleet (places.data ⧺ "/engines") version
-    _     ← start (kept_fleet fleet)
+    fleet    ← opened_fleet (places.data ⧺ "/engines") version
+    _        ← start (kept_fleet fleet)
+    machines ← machines_for places.data fleet
     ⇒ opened_hub (keepers.Setting {
         store = store.store,
         fleet,
         generation,
         data = places.data,
         cache = places.cache,
-        state = places.state})
+        state = places.state,
+        machines})
+
+machines_for : Text × Fleet → Task Machines needs Starting
+  data, fleet ⇒
+    known    = fleet.shop.inherited
+    identity ← identity_at data ▷ (✗ _ ↦ None)
+    ⇒ (identity, relay_url known) ▷ (
+        (Some identity, Some _) ↦ linked_for (core_url known) identity;
+        _                       ↦ answer Unenrolled)
+
+linked_for : Text × Identity → Task Machines
+  url, identity ⇒
+    core ← core_at url identity
+    ⇒ new_machines core
 
 with_hub : Setting × OpenFile × Opened × Kept × Listener × Maybe Belonging → Task Forge ✗ Text
     needs Starting
@@ -207,6 +230,7 @@ app_for : Hub × Opened × Text → Task App needs Starting
     known        = hub.fleet.shop.inherited
     account      ← this_account hub.fleet.shop.is_wsl
     errands      ← mailbox ()
+    updates      ← mailbox ()
     repositories ← new_shelf ()
     avatars      ← new_shelf ()
     icons        ← new_shelf ()
@@ -222,6 +246,7 @@ app_for : Hub × Opened × Text → Task App needs Starting
         recall = store.recall,
         devices = store.devices,
         errands,
+        updates,
         repositories,
         avatars,
         icons,
@@ -235,17 +260,30 @@ kept_going : App → Task 𝟙 needs Starting
     hub = app.hub
     own = hub.generation
     _   ← start (errands_done app)
+    _   ← start (updates_kept hub.fleet.shop app.updates)
     _   ← start (engines_refreshed hub.fleet)
     _   ← start (while_leading own given led = (() ↦ kept_fresh hub.fleet))
     _   ← start (while_leading own given led = (() ↦ kept_updated hub.fleet))
     _   ← start (while_leading own given led = (() ↦ ever (tidied_hourly hub)))
     _   ← start (while_leading own given led = (() ↦ account_served app))
     _   ← start (notices_served hub)
+    _   ← start (machines_reached hub)
     _   ← start (repositories_learned app)
     _   ← start (servers_watched hub.store hub.reach)
     _   ← start (sign_ins_checked hub.mcp)
     _   ← start (agents_reconciled hub (_ ↦ False))
     _   ← start (sources_hourly hub)
+    ! ()
+
+machines_reached : Hub → Task 𝟙 needs Starting
+  hub ⇒ ⇒ (hub.machines, relay_url hub.fleet.shop.inherited) ▷ (
+      (Enrolled linked, Some url) ↦ both_kept hub linked url;
+      _                           ↦ answer ())
+
+both_kept : Hub × Linked × Text → Task 𝟙 needs Starting
+  hub, linked, url ⇒
+    _ ← start (agents_followed hub linked)
+    _ ← fleet_kept linked.core url linked.news
     ! ()
 
 ever : (Task 𝟘) → Task 𝟙

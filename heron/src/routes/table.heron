@@ -1,9 +1,8 @@
 gives Answering, call_met, standing_of, reply_to
 
 use std/compress/zstd as zstd
-use std/data/list (any)
-use std/format/json (Json)
-use std/text/text (holds, split, starts_with, trim)
+use std/data/list (any, flat_map)
+use std/text/text (split, starts_with, trim)
 use api/error_code (ErrorCode)
 use api/failure (Failure, auth_refused)
 use api/refusal/auth as auth
@@ -15,6 +14,7 @@ use routes/events as events
 use routes/extensions as extensions
 use routes/folders as folders
 use routes/memories as memories
+use routes/methods (methods_at)
 use routes/pairing as pairing
 use routes/picker as picker
 use routes/projects as projects
@@ -22,6 +22,7 @@ use routes/reply
 use routes/settings as settings
 use routes/state as states
 use routes/threads as threads
+use routes/updating (update_begun)
 use runs/generation/ruling (editor_answered_anywhere)
 use serving/call (Call, header)
 use serving/connection (Standing)
@@ -126,10 +127,26 @@ reply_to : App × Call × Maybe Text → Task Answer needs Answering
 Outcome = Came Answer ⊎ Turned Failure
 
 for_device : App × Call × Maybe Text → Task Answer ✗ Failure needs Answering
-  app, call, device ⇒ ⇒ (call.method, call.path, device) ▷ (
+  _, call, _   when is_misused call ⇒ ! misused call
+  app, call, device  ⇒ ⇒ (call.method, call.path, device) ▷ (
       ("POST", ["fs", "folders", verb], Some device)    ↦ picker.picker_routed app call device verb;
       ("POST", ["projects", id, "folder"], Some device) ↦ picker.folder_added app call device id;
       _ ↦ routed app call)
+
+is_misused : Call → Bool
+  call ↦ methods ≠ [] ∧ ¬ any methods (one ↦ one = call.method)
+      where methods = methods_at call.path
+
+misused : Call → Answer
+  call ↦ Answer 405
+      [(
+          "allow",
+          join
+              (flat_map (methods_at call.path) (one ↦ one = "GET" ▷ (
+                  True  ↦ ["GET", "HEAD"];
+                  False ↦ [one])))
+              ",")]
+      []
 
 routed : App × Call → Task Answer ✗ Failure needs Answering
   app, call ⇒ ⇒ (call.method, call.path) ▷ (
@@ -162,6 +179,7 @@ routed : App × Call → Task Answer ✗ Failure needs Answering
       (_, "daemon" ∷ rest)              ↦ daemon.daemon_routed app call rest;
       (_, "memories" ∷ rest)            ↦ memories.memories_routed app call rest;
       ("GET", ["fs", "list"])           ↦ folders.folder_listed app call;
+      ("POST", ["update"])              ↦ update_begun app;
       ("POST", ["editor", "calls", id]) ↦ editor_replied app call id;
       _                                 ↦ nowhere ())
 

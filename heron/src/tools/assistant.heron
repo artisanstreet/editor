@@ -6,23 +6,35 @@ use api/thread (Thread, is_daemon)
 use daemon/board as board
 use daemon/board (Condition)
 use daemon/control as control
-use daemon/control (Manage, Report, WatchRequest, reason_words)
+use daemon/control (Manage, WatchRequest, reason_words)
 use daemon/profile (is_scratch)
 use daemon/wire (manage_from, report_json)
 use json (text_at)
 use runs/agents/choosing (nothing_wanted)
 use runs/agents/info (AgentInfo, Destination, Wish)
-use runs/agents/spawning (agent_wanted)
+use machines/peer (Peer)
+use machines/reach (
+    Linked, Machines, Reaching, agent_followed, called, machine_found, other_machines)
+use runs/agents/remote as remotes
+use runs/agents/remote (remote_tracked)
+use runs/agents/settling (Settling)
+use item as items
+use api/agent as agents
+use api/agent (WatchedAgent)
+use std/data/list (flat_map, sorted_by)
+use trouble (warned)
+use runs/agents/spawning (agent_wanted, remote_reserved)
 use runs/daemon/managing (Managing, daemon_managed)
+use runs/daemon/relaying as relaying
 use runs/daemon/relaying (
-    Brief, Relaying, brief_problem, declined_words, open_projects, places_json)
+    relay_from, Brief, Relaying, brief_problem, declined_words, open_projects, places_json)
 use runs/hub (Hub)
 use runs/store (is_switched_on)
 use store/ledger (enabled_key)
 use tools/arguments
 use wire
 
-ports Assisting = Managing, Relaying
+ports Assisting = Managing, Relaying, Reaching, Settling, warned
 
 is_assistant_tool : Text → Bool
   name ↦ name = "daemon_workspace"
@@ -48,7 +60,7 @@ unread : Text → Failure
 managed : Hub × Manage → Task Json ✗ Failure needs Assisting
   hub, command ⇒
     report ← daemon_managed hub command ▷ (✗ why ✗ forge_step "manage Daemon" why)
-    _      = report ▷ (Refused why ✗ refused (reason_words why); _ ↦ ())
+    _      = report ▷ (control.Refused why ✗ refused (reason_words why); _ ↦ ())
     ! report_json report
 
 workspace_used : Hub × Text × Json → Task Json ✗ Failure needs Assisting
@@ -100,9 +112,78 @@ projects_found : Hub × Text → Task Json ✗ Failure needs Assisting
         True  ↦ ();
         False ✗ refused "This conversation is scoped to a single project.")
     places ← open_projects hub ▷ (✗ why ✗ forge_step "find available projects" why)
-    ! Obj [
-        ("destinations", Arr [Obj [("host", Str "here"), ("projects", places_json places)]]),
-        ("unavailable", Arr [])]
+    here   = Obj [("host", Str "here"), ("projects", places_json places)]
+    ⇒ hub.machines ▷ (
+        Unenrolled      ↦ found_everywhere [here] [];
+        Enrolled linked ↦ projects_afar linked here)
+
+found_everywhere : List Json × List Text → Task Json ✗ Failure
+  destinations, unavailable ⇒ ! Obj [
+      ("destinations", Arr destinations),
+      ("unavailable", Arr (map unavailable (id ↦ Str id)))]
+
+Peers = Known (List Peer) ⊎ Unknown Text
+
+projects_afar : Linked × Json → Task Json ✗ Failure needs Assisting
+  linked, here ⇒
+    peers ← other_machines linked ▷ (peers ↦ Known peers; ✗ why ↦ Unknown why)
+    ⇒ peers ▷ (
+        Known peers ↦ asked_everywhere linked here (sorted_by peers (a, b ↦ order a.id b.id ≤ 0));
+        Unknown why ↦ only_here here why)
+
+only_here : Json × Text → Task Json ✗ Failure needs Assisting
+  here, why ⇒
+    ← "finding connected computers: " ⧺ why @ warned
+    ! Obj [("destinations", Arr [here]), ("discovery", Str "local_only")]
+
+asked_everywhere : Linked × Json × List Peer → Task Json ✗ Failure needs Assisting
+  linked, here, peers ⇒
+    runs  ← each_peer_asked linked peers
+    found ← each_peer_heard runs
+    ⇒ found_everywhere
+        (here
+            ∷ flat_map found (id, projects ↦ projects ▷ (
+                Some (Arr []) ↦ [];
+                Some projects ↦ [Obj [("host", Str id), ("projects", projects)]];
+                None          ↦ [])))
+        (flat_map found (id, projects ↦ projects ▷ (Some _ ↦ []; None ↦ [id])))
+
+each_peer_asked : Linked × List Peer → Task (List (Text × Running (Maybe Json))) needs Assisting
+  _, []                ⇒ ! []
+  linked, peer ∷ rest  ⇒
+    run  ← start (peer_projects linked peer)
+    runs ← each_peer_asked linked rest
+    ! (peer.id, run) ∷ runs
+
+peer_projects : Linked × Peer → Task (Maybe Json) needs Assisting
+  linked, peer ⇒
+    told ← called linked peer "GET" "/daemon/projects" None ▷ (
+        projects ↦ Some projects;
+        ✗ why    ⇒ unfound why)
+    ! told
+
+unfound : Text → Task (Maybe Json) needs warned
+  why ⇒
+    ← "finding projects: " ⧺ why @ warned
+    ! None
+
+each_peer_heard : List (Text × Running (Maybe Json)) → Task (List (Text × Maybe Json))
+  []                ⇒ ! []
+  (id, run) ∷ rest  ⇒
+    is_over ← ended_within run discovery_patience
+    found   ← is_over ▷ (True ↦ come_of run; False ↦ given_up run)
+    others  ← each_peer_heard rest
+    ! (id, found) ∷ others
+
+come_of : Running (Maybe Json) → Task (Maybe Json)
+  run ⇒ ⇒ wait run ▷ (✗ Fault _ ↦ None)
+
+given_up : Running (Maybe Json) → Task (Maybe Json)
+  run ⇒
+    ← stop run
+    ! None
+
+discovery_patience = 6000
 
 delegated_in : Json → Delegated ✗ Failure
   arguments ↦ decoded arguments shape asked_styles ▷ (✗ Unfit _ why ✗ unread why)
@@ -117,20 +198,63 @@ task_given : Hub × Thread × Json → Task Json ✗ Failure needs Assisting
     _       = brief_problem (Brief asked.project asked.task asked.prompt) ▷ (
         Some why ✗ refused (declined_words why);
         None     ↦ ())
-    _       = is_here ▷ (
-        True  ↦ ();
-        False ✗ refused
-            "That computer is unavailable. Check daemon_projects before choosing a destination.")
-    worker  ← agent_wanted hub thread.id
-            (Wish {
-                task = asked.task,
-                prompt = asked.prompt,
-                wanted = nothing_wanted,
-                is_background = True,
-                images = []})
-            (InProject asked.project)
-        ▷ (✗ why ✗ forge_step "delegate to the project" why)
+    worker  ← is_here ▷ (
+        True  ↦ given_here hub thread asked;
+        False ↦ given_afar hub thread (asked.host ▷ (Some host ↦ host; None ↦ "")) asked)
     ! worker_json worker
+
+given_here : Hub × Thread × Delegated → Task AgentInfo ✗ Failure needs Assisting
+  hub, thread, asked ⇒ ⇒ agent_wanted hub thread.id
+          (Wish {
+              task = asked.task,
+              prompt = asked.prompt,
+              wanted = nothing_wanted,
+              is_background = True,
+              images = []})
+          (InProject asked.project)
+      ▷ (✗ why ✗ forge_step "delegate to the project" why)
+
+no_computer : 𝟙 → Failure
+  () ↦ refused "That computer is unavailable. Check daemon_projects before choosing a destination."
+
+given_afar : Hub × Thread × Text × Delegated → Task AgentInfo ✗ Failure needs Assisting
+  hub, thread, host, asked ⇒
+    linked = hub.machines ▷ (Enrolled linked ↦ linked; Unenrolled ✗ no_computer ())
+    found  ← machine_found linked host ▷ (✗ why ✗ refused why)
+    peer   = found ▷ (Some peer ↦ peer; None ✗ no_computer ())
+    over   ← remote_reserved hub thread.id ▷ (✗ why ✗ forge_step "reserve a worker" why)
+    done   ← delegated hub thread linked peer asked ▷ (info ↦ Made info; ✗ why ↦ Unmade why)
+    ← post over ()
+    info   = done ▷ (Made info ↦ info; Unmade why ✗ why)
+    ← agent_followed linked (WatchedAgent {
+        agent = info.agent,
+        machine = items.Machine peer.id peer.label,
+        thread = info.thread,
+        state = agents.Working})
+    ! info
+
+Delegating = Made AgentInfo ⊎ Unmade Failure
+
+delegated : Hub × Thread × Linked × Peer × Delegated → Task AgentInfo ✗ Failure needs Assisting
+  hub, thread, linked, peer, asked ⇒
+    reply           ← called linked peer "POST" "/daemon/tasks"
+            (Some
+                (Obj [
+                    ("project", Str asked.project),
+                    ("task", Str asked.task),
+                    ("prompt", Str asked.prompt)]))
+        ▷ (✗ why ✗ refused why)
+    (child, config) = relay_from reply ▷ (
+        relaying.Started child config ↦ (child, config);
+        relaying.Refused why          ✗ refused (declined_words why))
+    ⇒ remote_tracked hub thread.id (remotes.Remote {
+            machine = items.Machine peer.id peer.label,
+            thread = child,
+            task = asked.task,
+            prompt = asked.prompt,
+            config,
+            is_background = True})
+        ▷ (✗ why ✗ forge_step "track the delegated task" why)
 
 worker_json : AgentInfo → Json
   worker ↦ Obj [

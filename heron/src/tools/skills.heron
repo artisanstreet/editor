@@ -1,5 +1,5 @@
 gives Collecting, skills_told, skill_set, skill_added, marketplace_told, marketplace_added,
-    skill_adopted, skill_discarded, listings_told
+    skill_adopted, skill_discarded
 
 use std/data/list (any, find_first)
 use std/format/json (Json)

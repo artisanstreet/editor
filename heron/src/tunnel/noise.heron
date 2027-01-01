@@ -1,5 +1,5 @@
-gives Noise, Route ⊎, Phase ⊎, Proof ⊎, forge_side, phase_of, next_shake, heard_shake, proof_heard,
-    proof_accepted, forge_proof, sealed, opened
+gives Noise, Route ⊎, Phase ⊎, Proof ⊎, caller_side, forge_side, phase_of, next_shake, heard_shake,
+    caller_proof, forge_proof_heard, proof_heard, proof_accepted, forge_proof, sealed, opened
 
 use std/crypto/chacha20_poly1305 as poly
 use std/crypto/ed25519 as ed25519

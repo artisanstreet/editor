@@ -6,7 +6,7 @@ use api/engine (EngineId, engine_named, engines)
 use api/failure (Failure)
 use api/fields
 use api/listing (PendingItem, listing_styles)
-use api/status (EngineStatus, compact_json, status_json, trimmed_json)
+use api/status (EngineStatus, status_json, trimmed_json)
 use api/thread (Project, project_json, run_json, thread_json)
 use distribution/platform as platform
 use distribution/platform (Platform)

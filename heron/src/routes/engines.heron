@@ -1,13 +1,12 @@
 gives Engineering, engines_shown, engine_routed, usage_shown
 
-use std/data/list (any, every, first, flat_map)
+use std/data/list (every)
 use std/format/json (Json)
 use std/text/text (characters)
 use sqlite (DbError, SQLite)
 use account/logins/records (Filing, removal_requested)
 use api/engine
 use api/failure (Failure, bad_request, engine_refused)
-use api/model (Model)
 use api/refusal/engine as refusals
 use api/request
 use api/seat
@@ -20,7 +19,6 @@ use fleet/door (Fleet, Target)
 use fleet/members
 use fleet/switching (validated)
 use fleet/tending (Tending, looked_at, refreshed, versions_listed)
-use distribution/fetching (Fetching)
 use engine/workshop
 use json as js
 use routes/app (App, Errand, errand_given)

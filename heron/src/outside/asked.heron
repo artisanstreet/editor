@@ -1,0 +1,455 @@
+gives Asking, outside_tools, outside_listing, outside_used
+
+use std/data/list (any, flat_map, take, try_map)
+use std/format/json (Json)
+use std/protocol/http (url_encoded)
+use std/system/clock (steady_time)
+use api/engine (engine_name)
+use api/failure (Failure, internal)
+use api/listing (ThreadCursor, ThreadsPage, listing_styles)
+use api/message (NewThread, SendMessage, Steer, message_json, message_styles)
+use api/thread (RunStatus, Thread)
+use daemon/profile (scratch)
+use json (at, count_at, items_at, read, text_at, written)
+use outside/choosing (Offer, Offered, Wanted, choice, offers_in)
+use outside/computers as computers
+use outside/computers (
+    Computer, Reaching, Station, called, computer_named, every_computer, only_computer, spot_in,
+    spot_link, this_computer, watched)
+use outside/workspace (Workspace, name_for, project_called, workspace_in)
+use runs/hub (Naming, fresh_id)
+use runs/store (is_switched_on)
+use store/live/store (Reading)
+use store/recording (is_daemon_id)
+use text/spacing (is_blank)
+use tools/arguments
+use tools/catalog (is_memory_tool, name_of)
+use tools/memories (memories_recalled)
+use tools/serving (ToolCall, ToolSet)
+use tools/told (Told, words_told)
+use trouble (warned)
+use wire
+use std/number/integer (smaller)
+use "tools/definitions/outside.json" as definitions
+
+ports Asking = Reaching, Naming, Reading, steady_time, warned
+
+listing_patience = 10000
+
+longest_wait = 45
+
+watch_seconds = 20
+
+threads_per_page = 100
+
+usual_threads = 20
+
+usual_hits = 15
+
+all_tools : List Json = read definitions ▷ (Arr tools ↦ tools; _ ↦ []; ✗ _ ↦ [])
+
+outside_tools : Text → ToolSet
+  version ↦ ToolSet {
+      name = "artisan-editor",
+      title = "Artisan Editor",
+      version,
+      canonical = (name ↦ name),
+      available = (_ ↦ all_tools)}
+
+outside_listing : Station → Task (List Json) ✗ Failure needs Reading
+  station ⇒
+    remembers ← is_switched_on station.home.app.hub.store "memories"
+        ▷ (✗ why ✗ forge_step "check whether agents may use memories" why)
+    ! keep all_tools (tool ↦ remembers ∨ ¬ is_memory_tool (name_of tool))
+
+outside_used : Station × ToolCall → Task Told ✗ Failure needs Asking
+  station, asked ⇒
+    words ← used station asked.name asked.arguments
+    ! words_told words
+
+used : Station × Text × Json → Task Text ✗ Failure needs Asking
+  station, name, arguments ⇒ ⇒ name ▷ (
+      "list_hosts"      ↦ hosts_told station;
+      "list_projects"   ↦ everywhere station arguments "projects" Projects;
+      "list_models"     ↦ models_told station arguments;
+      "list_threads"    ↦ everywhere station arguments "threads" (Threads (threads_in arguments));
+      "search_threads"  ↦ everywhere station arguments "hits" (Texts (search_path arguments));
+      "read_thread"     ↦ thread_read station arguments;
+      "wait_for_thread" ↦ thread_awaited station arguments;
+      "create_thread"   ↦ thread_created station arguments;
+      "message_thread"  ↦ thread_messaged station arguments;
+      "cancel_thread"   ↦ thread_stopped station arguments;
+      _                 ↦ recalled station arguments)
+
+ThreadsAsked = ThreadsAsked {
+    project : Maybe Text,
+    search : Maybe Text,
+    limit : ℤ,
+    is_one_computer : Bool}
+
+Sought = Projects ⊎ Threads ThreadsAsked ⊎ Texts Text
+
+threads_in : Json → ThreadsAsked
+  arguments ↦ ThreadsAsked {
+      project = text_at arguments "project",
+      search = text_at arguments "query",
+      limit = count_at arguments "limit" ▷ (Some limit ↦ limit; None ↦ usual_threads),
+      is_one_computer = text_at arguments "host" ≠ None}
+
+search_path : Json → Text ✗ Failure
+  arguments ↦ with_query "/search/text" [
+      ("query", words_in arguments "query"),
+      ("limit", decimal (count_at arguments "limit" ▷ (Some limit ↦ limit; None ↦ usual_hits)))]
+
+with_query : Text × List (Text × Text) → Text
+  path, pairs ↦ path ⧺ "?" ⧺ join (map pairs (name, value ↦ name ⧺ "=" ⧺ url_encoded value)) "&"
+
+told_json : List (Text × Json) → Text
+  fields ↦ written (Obj fields)
+
+hosts_told : Station → Task Text ✗ Failure needs Asking
+  station ⇒
+    known ← every_computer station
+    ! told_json [(
+        "hosts",
+        Arr (map known (one ↦ Obj [("id", Str one.peer.id), ("name", Str one.peer.label)])))]
+
+Found = Rows (List Json) ⊎ Unreached Text ⊎ Refusing Failure
+
+everywhere : Station × Json × Text × Sought → Task Text ✗ Failure needs Asking
+  station, arguments, name, sought ⇒
+    found ← text_at arguments "host" ▷ (
+        Some host ↦ on_one station host sought;
+        None      ↦ on_all station sought)
+    rows  = flat_map (try_map found rows_or_why) (rows ↦ rows)
+    ! told_json [
+        (name, Arr rows),
+        (
+            "unreachable_hosts",
+            Arr (flat_map found (one ↦ one ▷ (Unreached label ↦ [Str label]; _ ↦ []))))]
+
+rows_or_why : Found → List Json ✗ Failure
+  Rows rows     ↦ rows
+  Unreached _   ↦ []
+  Refusing why  ✗ why
+
+on_one : Station × Text × Sought → Task (List Found) ✗ Failure needs Asking
+  station, host, sought ⇒
+    computer ← computer_named station host
+    rows     ← rows_on station computer sought
+    ! [Rows rows]
+
+on_all : Station × Sought → Task (List Found) ✗ Failure needs Asking
+  station, sought ⇒
+    known ← every_computer station
+    runs  ← each_asked station known sought
+    found ← each_heard runs
+    ! found
+
+each_asked : Station × List Computer × Sought → Task (List (Running Found)) needs Asking
+  _, [], _                          ⇒ ! []
+  station, computer ∷ rest, sought  ⇒
+    run  ← start (computer.is_here ▷ (
+        True  ↦ found_on station computer sought;
+        False ↦ found_in_time station computer sought))
+    runs ← each_asked station rest sought
+    ! run ∷ runs
+
+each_heard : List (Running Found) → Task (List Found)
+  []          ⇒ ! []
+  run ∷ rest  ⇒
+    found  ← wait run ▷ (✗ Fault why ↦ Refusing (internal why))
+    others ← each_heard rest
+    ! found ∷ others
+
+found_on : Station × Computer × Sought → Task Found needs Asking
+  station, computer, sought ⇒ ⇒ rows_on station computer sought ▷ (
+      rows  ↦ Rows rows;
+      ✗ why ↦ Refusing why)
+
+found_in_time : Station × Computer × Sought → Task Found needs Asking
+  station, computer, sought ⇒
+    run     ← start (found_on station computer sought)
+    is_over ← ended_within run listing_patience
+    ⇒ is_over ▷ (True ↦ come_of run computer.peer.label; False ↦ given_up run computer.peer.label)
+
+come_of : Running Found × Text → Task Found needs warned
+  run, label ⇒
+    found ← wait run ▷ (✗ Fault why ↦ Refusing (internal why))
+    ⇒ found ▷ (Refusing why ↦ unreached label why.words; _ ↦ answer found)
+
+unreached : Text × Text → Task Found needs warned
+  label, why ⇒
+    ← label ⧺ " didn't answer a connected app: " ⧺ why @ warned
+    ! Unreached label
+
+given_up : Running Found × Text → Task Found
+  run, label ⇒
+    ← stop run
+    ! Unreached label
+
+rows_on : Station × Computer × Sought → Task (List Json) ✗ Failure needs Asking
+  station, computer, sought ⇒ ⇒ sought ▷ (
+      Projects     ↦ projects_on station computer;
+      Threads wish ↦ threads_on station computer wish;
+      Texts path   ↦ hits_on station computer path)
+
+workspace_of : Station × Computer → Task Workspace ✗ Failure needs Asking
+  station, computer ⇒
+    state ← called station computer "GET" "/state?compact=true" None
+    ! workspace_in state
+
+projects_on : Station × Computer → Task (List Json) ✗ Failure needs Asking
+  station, computer ⇒
+    workspace ← workspace_of station computer
+    ! map (keep workspace.projects (place ↦ ¬ place.is_removed)) (place ↦ Obj [
+        ("id", Str place.id),
+        ("name", Str place.name),
+        ("path", Str place.path),
+        ("host", Str computer.peer.label)])
+
+hits_on : Station × Computer × Text → Task (List Json) ✗ Failure needs Asking
+  station, computer, path ⇒
+    page ← called station computer "GET" path None
+    ! flat_map (items_at page "hits" ▷ (Some rows ↦ rows; None ↦ [])) (hit ↦
+        text_at hit "thread_id" ▷ (
+            Some thread ↦ [Obj [
+                ("thread", Str (spot_link computer thread)),
+                ("title", at hit "thread_title"),
+                ("host", Str computer.peer.label),
+                ("snippet", at hit "snippet")]];
+            None        ↦ []))
+
+Within = Anywhere ⊎ Inside Text ⊎ Nowhere
+
+threads_on : Station × Computer × ThreadsAsked → Task (List Json) ✗ Failure needs Asking
+  station, computer, wish ⇒
+    workspace ← workspace_of station computer
+    within    = within_in workspace wish
+    ⇒ within ▷ (
+        Nowhere ↦ no_rows ();
+        _       ↦ threads_from station computer wish workspace within None [])
+
+no_rows : 𝟙 → Task (List Json) ✗ Failure
+  () ⇒ ! []
+
+within_in : Workspace × ThreadsAsked → Within ✗ Failure
+  workspace, wish ↦ wish.project ▷ (
+      None        ↦ Anywhere;
+      Some wanted ↦ project_called workspace wanted ▷ (
+          place ↦ Inside place.id;
+          ✗ why ↦ wish.is_one_computer ▷ (True ✗ refused why; False ↦ Nowhere)))
+
+threads_path : ThreadsAsked × Maybe ThreadCursor → Text
+  wish, before ↦ with_query "/threads"
+      ([("archived", "false")]
+          ⧺ (before ▷ (
+              Some (ThreadCursor activity id) ↦
+                  [("before_activity", decimal activity), ("before_id", id)];
+              None                            ↦ [])) ⧺ [("limit", decimal threads_per_page)]
+          ⧺ (wish.search ▷ (Some search ↦ [("query", search)]; None ↦ [])))
+
+threads_from : Station × Computer × ThreadsAsked × Workspace × Within × Maybe ThreadCursor
+        × List Json
+    → Task (List Json) ✗ Failure needs Asking
+  trust finishes
+  station, computer, wish, workspace, within, before, found  ⇒
+    path  = threads_path wish before
+    reply ← called station computer "GET" path None
+    page  = page_in reply
+        ▷ (✗ Unfit _ why ✗
+            refused ("read " ⧺ computer.peer.label ⧺ "'s answer to GET /threads: " ⧺ why))
+    found = found
+        ⧺ map (keep page.threads (thread ↦ is_listed thread within)) (thread ↦
+            thread_row computer workspace page thread)
+    ⇒ (#found ≥ wish.limit, page.next) ▷ (
+        (False, Some next) ↦ threads_from station computer wish workspace within (Some next) found;
+        _                  ↦ rows_up_to found wish.limit)
+
+rows_up_to : List Json × ℤ → Task (List Json) ✗ Failure
+  rows, most ⇒ ! take rows most
+
+page_in : Json → ThreadsPage ✗ Unfit
+  reply ↦ decoded reply shape listing_styles
+
+is_listed : Thread × Within → Bool
+  thread, within ↦ thread.parent_thread_id = None
+      ∧ ¬ is_daemon_id thread.id
+      ∧ (within ▷ (Inside project ↦ thread.project_id = project; _ ↦ True))
+
+thread_row : Computer × Workspace × ThreadsPage × Thread → Json
+  computer, workspace, page, thread ↦ Obj [
+      ("thread", Str (spot_link computer thread.id)),
+      ("title", known thread.title),
+      ("host", Str computer.peer.label),
+      ("project", Str (name_for workspace thread.project_id)),
+      ("harness", Str (engine_name thread.config.engine)),
+      ("model", known thread.config.model),
+      ("working", Flag (any page.runs (run ↦ run.thread_id = thread.id ∧ run.status = Running)))]
+
+known : Maybe Text → Json
+  Some words  ↦ Str words
+  None        ↦ Null
+
+offers_of : Station × Computer → Task (List Offer) ✗ Failure needs Asking
+  station, computer ⇒
+    reply ← called station computer "GET" "/engines?compact=true" None
+    ! offers_in reply
+
+models_told : Station × Json → Task Text ✗ Failure needs Asking
+  station, arguments ⇒
+    computer ← only_computer station (text_at arguments "host")
+    offers   ← offers_of station computer
+    ! told_json [
+        ("host", Str computer.peer.label),
+        ("harnesses", Arr (map (keep offers (offer ↦ offer.is_ready)) offer_json))]
+
+offer_json : Offer → Json
+  offer ↦ Obj [
+      ("harness", Str (engine_name offer.engine)),
+      ("models", Arr (map offer.models model_json))]
+
+model_json : Offered → Json
+  model ↦ Obj [
+      ("id", Str model.id),
+      ("name", Str model.name),
+      ("efforts", Arr (map model.efforts (one ↦ Str one)))]
+
+Located = Located {computer : Computer, thread : Text, link : Text}
+
+located : Station × Json → Task Located ✗ Failure needs Asking
+  station, arguments ⇒
+    link     = words_in arguments "thread"
+    spot     = spot_in link
+    computer ← computer_named station spot.machine
+    ! Located {computer, thread = spot.thread, link}
+
+thread_read : Station × Json → Task Text ✗ Failure needs Asking
+  station, arguments ⇒
+    place ← located station arguments
+    path  = "/threads/" ⧺ place.thread ⧺ "/read"
+    page  ← called station place.computer "POST" path (Some (without arguments "thread"))
+    ! text_at page "text" ▷ (
+        Some words ↦ words;
+        None       ✗ refused ("read the answer to POST " ⧺ path ⧺ ": missing field `text`"))
+
+moment : 𝟙 → Task ℤ needs steady_time
+  () ⇒
+    at ← () @ steady_time
+    ! at / 1000000
+
+thread_awaited : Station × Json → Task Text ✗ Failure needs Asking
+  station, arguments ⇒
+    place   ← located station arguments
+    at      ← moment ()
+    seconds = count_at arguments "seconds" ▷ (Some seconds ↦ seconds; None ↦ longest_wait)
+    ⇒ awaited station place (at + 1000 * smaller seconds longest_wait)
+
+awaited : Station × Located × ℤ → Task Text ✗ Failure needs Asking
+  trust finishes
+  station, place, until  ⇒
+    now  ← moment ()
+    left = until > now ▷ (True ↦ (until - now) / 1000; False ↦ 0)
+    seen ← watched station place.computer ("/threads/" ⧺ place.thread ⧺ "/agent-watch")
+        (Obj [("after", Str "working"), ("wait_seconds", Whole (smaller left watch_seconds))])
+    ⇒ text_at seen "state" = Some "working" ∧ left > 0 ▷ (
+        True  ↦ awaited station place until;
+        False ↦ itself
+            (told_json [
+                ("thread", Str place.link),
+                ("state", at seen "state"),
+                ("reply", at seen "result"),
+                ("error", at seen "error")]))
+
+itself : Text → Task Text ✗ Failure
+  words ⇒ ! words
+
+delivered : Station × Computer × Text × Text → Task 𝟙 ✗ Failure needs Asking
+  station, computer, thread, text ⇒
+    id ← fresh_id ()
+    _  ← called station computer "POST" ("/threads/" ⧺ thread ⧺ "/messages")
+        (Some (message_json (SendMessage {
+            id,
+            text,
+            images = [],
+            config = None,
+            draft = None,
+            steer = Queue})))
+    ! ()
+
+thread_created : Station × Json → Task Text ✗ Failure needs Asking
+  station, arguments ⇒
+    prompt    = words_in arguments "prompt"
+    engine    = harness_if_any arguments
+    wanted    = words_in arguments "project"
+    _         = is_blank prompt ▷ (True ✗ refused "Give the agent a task in `prompt`."; False ↦ ())
+    computer  ← only_computer station (text_at arguments "host")
+    workspace ← workspace_of station computer
+    offers    ← offers_of station computer
+    place     = project_called workspace wanted ▷ (✗ why ✗ refused why)
+    config    = choice
+            (Wanted {
+                engine,
+                model = text_at arguments "model",
+                effort = text_at arguments "effort"})
+            workspace.saved offers
+        ▷ (✗ why ✗ refused why)
+    id        ← fresh_id ()
+    reply     ← called station computer "POST" "/threads"
+        (Some
+            (encoded
+                (NewThread {
+                    id,
+                    project_id = place.id,
+                    config,
+                    title = text_at arguments "title" ▷ (
+                        Some title ↦ is_blank title ▷ (True ↦ None; False ↦ Some title);
+                        None       ↦ None),
+                    parent_thread_id = None,
+                    spawned_by = None})
+                shape message_styles))
+    made      = text_at reply "id" ▷ (
+        Some made ↦ made;
+        None      ✗ refused "read the answer to POST /threads: missing field `id`")
+    link      = spot_link computer made
+    ← delivered station computer made prompt
+        ▷ (✗ why ✗ refused
+            (link
+                ⧺ " was created but its first message wasn't delivered; send it with message_thread: "
+                ⧺ why.words))
+    ! told_json [
+        ("thread", Str link),
+        ("host", Str computer.peer.label),
+        ("project", Str place.name),
+        ("harness", at (at reply "config") "engine"),
+        ("model", at (at reply "config") "model"),
+        ("state", Str "working")]
+
+state_told : Text × Text → Text
+  link, state ↦ told_json [("thread", Str link), ("state", Str state)]
+
+thread_messaged : Station × Json → Task Text ✗ Failure needs Asking
+  station, arguments ⇒
+    place ← located station arguments
+    ← delivered station place.computer place.thread (words_in arguments "text")
+    ! state_told place.link "working"
+
+thread_stopped : Station × Json → Task Text ✗ Failure needs Asking
+  station, arguments ⇒
+    place ← located station arguments
+    _     ← called station place.computer "POST" ("/threads/" ⧺ place.thread ⧺ "/cancel") None
+    ! state_told place.link "cancelled"
+
+recalled : Station × Json → Task Text ✗ Failure needs Asking
+  station, arguments ⇒
+    project ← text_at arguments "project" ▷ (
+        Some wanted ↦ project_here station wanted;
+        None        ↦ itself scratch)
+    ⇒ memories_recalled station.home.app.hub project arguments
+
+project_here : Station × Text → Task Text ✗ Failure needs Asking
+  station, wanted ⇒
+    computer  ← this_computer station
+    workspace ← workspace_of station computer
+    place     = project_called workspace wanted ▷ (✗ why ✗ refused why)
+    ! place.id

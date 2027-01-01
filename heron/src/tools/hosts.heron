@@ -1,10 +1,12 @@
-gives Target ⊎, host_resolved, host_named, hosts_told, host_removed, host_switched
+gives Target ⊎, Resolving, host_resolved, host_named, hosts_told, host_removed, host_switched
 
 use std/data/list (find_first, try_map)
 use std/format/json (Json)
 use std/text/text (lower)
 use api/failure (Failure, internal)
 use json (is_true, text_at)
+use machines/peer (Peer)
+use machines/reach (Linked, Machines, Reaching, all_machines)
 use runs/hub (Hub, Naming)
 use text/spacing (is_blank, trimmed)
 use tools/arguments
@@ -12,7 +14,9 @@ use tools/editor (editor_asked)
 
 Host = Host {id : Text, name : Text, address : Text, is_connected : Bool, is_caller : Bool}
 
-Target = ThisMachine
+Target = ThisMachine ⊎ OtherMachine Linked Peer
+
+ports Resolving = Naming, Reaching
 
 hosts_in : Json → List Host ✗ Failure
   Arr hosts  ↦ try_map hosts host_in
@@ -40,10 +44,22 @@ host_named : Json → Text ✗ Failure
 
 nameless = refused "Name the machine with `host`; list_hosts shows them."
 
-host_resolved : Hub × Text → Task Target ✗ Failure needs Naming
-  hub, host ⇒ ⇒ lower (trimmed host) = "here" ▷ (
-      True  ↦ this_machine ();
-      False ↦ paired_host hub (trimmed host))
+host_resolved : Hub × Text → Task Target ✗ Failure needs Resolving
+  hub, host ⇒ ⇒ (lower (trimmed host) = "here", hub.machines) ▷ (
+      (True, _)                ↦ this_machine ();
+      (False, Unenrolled)      ↦ paired_host hub (trimmed host);
+      (False, Enrolled linked) ↦ account_host linked host)
+
+account_host : Linked × Text → Task Target ✗ Failure needs Reaching
+  linked, host ⇒
+    known ← all_machines linked ▷ (✗ why ✗ refused why)
+    found = find_first known (peer, _ ↦
+        peer.id = trimmed host ∨ lower peer.label = lower (trimmed host))
+    ! found ▷ (
+        Some (_, True)     ↦ ThisMachine;
+        Some (peer, False) ↦ OtherMachine linked peer;
+        None               ✗
+            refused ("No machine on this account is called " ⧺ host ⧺ "; list_hosts shows them."))
 
 this_machine : 𝟙 → Task Target ✗ Failure
   () ⇒ ! ThisMachine
@@ -64,7 +80,19 @@ unreachable : Text → Failure
           ⧺ " is paired with the Editor, but this machine isn't on an Artisan account, so its agents can't reach other machines. Run `ae account login` here and on "
           ⧺ name ⧺ " to put both on the account.")
 
-hosts_told : Hub → Task Text ✗ Failure needs Naming
+hosts_told : Hub → Task Text ✗ Failure needs Resolving
+  hub ⇒ ⇒ hub.machines ▷ (Unenrolled ↦ paired_told hub; Enrolled linked ↦ machines_told linked)
+
+machines_told : Linked → Task Text ✗ Failure needs Reaching
+  linked ⇒
+    known ← all_machines linked ▷ (✗ why ✗ refused why)
+    ! known ▷ ([] ↦ "No machines."; _ ↦ join (map known machine_told) "\n")
+
+machine_told : Peer × Bool → Text
+  peer, is_here ↦ "- **" ⧺ peer.label ⧺ "**"
+      ⧺ (is_here ▷ (True ↦ " · this thread's machine"; False ↦ "")) ⧺ " `" ⧺ peer.id ⧺ "`"
+
+paired_told : Hub → Task Text ✗ Failure needs Naming
   hub ⇒
     hosts ← paired_hosts hub
     ! hosts ▷ ([] ↦ "No hosts."; _ ↦ join (map hosts host_told) "\n")

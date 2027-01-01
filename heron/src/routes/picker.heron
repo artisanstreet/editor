@@ -24,7 +24,7 @@ ports Choosing = Browsing, Writing, steady_time, entropy
 Selection = Selection {session : Text, folder : ℤ}
 
 picker_routed : App × Call × Text × Text → Task Answer ✗ Failure needs Choosing
-  app, call, device, "open"   ⇒ ⇒ opened app device
+  app, _, device, "open"      ⇒ ⇒ opened app device
   app, call, device, "list"   ⇒ ⇒ listed app call device
   app, call, device, "close"  ⇒ ⇒ closed app call device
   _, _, _, _                  ⇒ ! nothing_there
@@ -83,7 +83,7 @@ opened_at : App × Text → Task Outcome ✗ Declined needs Choosing
         ("home", Arr (map home folder_json))])
 
 bytes_listed : Array Byte → List ℤ
-  content ↦ map (list_of content) (byte ↦ byte)
+  content ↦ list_of content
 
 session_name : List Json → Text
   numbers ↦ join (map numbers (n ↦ n ▷ (Whole n ↦ decimal n; _ ↦ "?"))) "."

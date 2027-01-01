@@ -2,7 +2,6 @@ gives Threading, threads_routed, threads_listed, thread_made, text_sought
 
 use std/format/json (Json)
 use sqlite (DbError, SQLite)
-use api/agent (AgentState)
 use api/failure (Failure, internal, run_refused, thread_refused)
 use api/inspector (inspector_json, InspectorSummary)
 use api/listing
@@ -13,8 +12,7 @@ use api/refusal/run as run
 use api/refusal/thread as threads
 use api/request
 use api/resource (range_json)
-use api/thread (StoredItem, Thread, item_body, thread_json)
-use reply (UnknownAnswer, given_from)
+use api/thread (Thread, item_body, thread_json)
 use routes/app (App)
 use routes/pages (Paging, agent_shown, items_shown, transcript_shown, without_secrets, work_shown)
 use routes/reply
@@ -28,7 +26,7 @@ use serving/call (Call, asked_for)
 use serving/line (Answer)
 use store/live/building (RecallIndex, recall_shown)
 use store/live/copies (Copying, Served, image_copy)
-use store/live/store (Reading, Writing, scanned)
+use store/live/store (Writing, scanned)
 use store/pages/inspecting (inspector)
 use store/pages/threads (RunsWanted, threads_page)
 use store/queue (queued_changed, queued_message, queued_removed)

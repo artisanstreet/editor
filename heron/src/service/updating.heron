@@ -1,0 +1,144 @@
+gives Updating, updates_kept
+
+use std/data/bytes (lossy_text)
+use std/data/list (flat_map)
+use std/system/clock (wall_time)
+use std/system/environment (variable)
+use std/system/file (link_facts)
+use std/system/process (
+    Child, Command, Ended, Group, Output, Processes, Stream, command, output_of, process_ended,
+    start_process)
+use std/text/text (trim)
+use api/failure (conflicting, internal)
+use distribution/platform (Platform, is_windows)
+use engine/workshop (Shop)
+use places/layout (updater_place)
+use routes/app (Begun)
+use trouble (reason, warned)
+
+ports Updating = Processes, link_facts, read, wall_time, warned
+
+update_words = ["update", "--yes"]
+
+forwarded = [
+    "PATH", "HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME",
+    "XDG_RUNTIME_DIR"]
+
+Flight = Idle ⊎ InUnit Text ⊎ InProcess ℤ (Running 𝟙)
+
+updates_kept : Shop × Mailbox (Mailbox Begun) → Task 𝟘 needs Updating
+  shop, asks ⇒ ⇒ keeping shop asks Idle
+
+keeping : Shop × Mailbox (Mailbox Begun) × Flight → Task 𝟘 needs Updating
+  shop, asks, flight ⇒
+    callers ← letters asks
+    flight  ← each_asked shop callers flight
+    ⇒ keeping shop asks flight
+
+each_asked : Shop × List (Mailbox Begun) × Flight → Task Flight needs Updating
+  _, [], flight                   ⇒ ! flight
+  shop, caller ∷ callers, flight  ⇒
+    (begun, flight) ← asked shop flight ▷ (✗ why ↦ (Unstarted (internal why), flight))
+    ← post caller begun
+    ⇒ each_asked shop callers flight
+
+asked : Shop × Flight → Task (Begun × Flight) ✗ Text needs Updating
+  shop, flight ⇒
+    is_over ← landed flight
+        ▷ (✗ why ✗ "check whether update " ⧺ flight_name flight ⧺ " still runs: " ⧺ why)
+    ⇒ is_over ▷ (True ↦ launched shop; False ↦ busy flight)
+
+busy : Flight → Task (Begun × Flight) ✗ Text
+  flight ⇒
+      ! (Unstarted (conflicting ("an update is already running as " ⧺ flight_name flight)), flight)
+
+flight_name : Flight → Text
+  Idle                ↦ "nothing"
+  InUnit unit         ↦ "unit " ⧺ unit
+  InProcess number _  ↦ "process " ⧺ decimal number
+
+landed : Flight → Task Bool ✗ Text needs Updating
+  Idle             ⇒ ! True
+  InUnit unit      ⇒ ⇒ unit_landed unit
+  InProcess _ run  ⇒ ⇒ over run
+
+over : Running 𝟙 → Task Bool ✗ Text
+  run ⇒
+    is_over ← ended_within run 0
+    ! is_over
+
+unit_landed : Text → Task Bool ✗ Text needs Updating
+  unit ⇒
+    shown ← ran (command ["systemctl", "--user", "show", "--property=ActiveState", "--value", unit])
+        ("ask systemd about unit " ⧺ unit)
+    _     = shown.ended ▷ (
+        Exited 0 ↦ ();
+        _        ✗ "systemctl couldn't report unit " ⧺ unit ⧺ ": " ⧺ complaint shown)
+    state = trim (lossy_text shown.output)
+    ! state = "inactive" ∨ state = "failed"
+
+ran : Command × Text → Task Output ✗ Text needs Updating
+  wanted, step ⇒ ⇒ output_of (wanted {input = Nowhere}) [] ▷ (
+      ✗ Fault why ✗ step ⧺ ": " ⧺ why;
+      ✗ why       ✗ step ⧺ ": " ⧺ reason why)
+
+complaint : Output → Text
+  output ↦ trim (lossy_text output.errors)
+
+launched : Shop → Task (Begun × Flight) ✗ Text needs Updating
+  shop ⇒
+    flight ← flown shop ▷ (✗ why ✗ "start `ae update`: " ⧺ why)
+    ! (Accepted, flight)
+
+flown : Shop → Task Flight ✗ Text needs Updating
+  shop ⇒
+    updater ←
+        updater_place shop.platform shop.inherited ▷ (✗ why ✗ "find where ae is installed: " ⧺ why)
+    _       ← updater
+        @ link_facts
+        ▷ (
+            ✗ NoFile _ ✗ "ae isn't installed at " ⧺ updater;
+            ✗ why      ✗ "inspect " ⧺ updater ⧺ ": " ⧺ reason why)
+    ⇒ is_service shop ▷ (True ↦ unit_begun shop updater; False ↦ process_begun updater)
+
+is_service : Shop → Bool
+  shop ↦ shop.platform ≠ MacArm64
+      ∧ ¬ is_windows shop.platform
+      ∧ variable shop.inherited "INVOCATION_ID" ≠ None
+
+unit_begun : Shop × Text → Task Flight ✗ Text needs Updating
+  shop, updater ⇒
+    at    ← () @ wall_time
+    unit  = "artisan-forge-update-" ⧺ decimal (at / 1000000)
+    asked ← ran (command (unit_words shop unit updater)) "run systemd-run"
+    ! asked.ended ▷ (
+        Exited 0 ↦ InUnit unit;
+        _        ✗ "systemd-run refused to start unit " ⧺ unit ⧺ ": " ⧺ complaint asked)
+
+unit_words : Shop × Text × Text → List Text
+  shop, unit, updater ↦ [
+          "systemd-run",
+          "--user",
+          "--collect",
+          "--quiet",
+          "--property=KillMode=process",
+          "--unit=" ⧺ unit]
+      ⧺ flat_map forwarded (name ↦ variable shop.inherited name ▷ (
+          Some value ↦ ["--setenv=" ⧺ name ⧺ "=" ⧺ value];
+          None       ↦ [])) ⧺ ["--", updater] ⧺ update_words
+
+process_begun : Text → Task Flight ✗ Text needs Updating
+  updater ⇒
+    child ← ((command (updater ∷ update_words)) {
+            input = Nowhere,
+            output = Nowhere,
+            errors = Nowhere,
+            group = OwnGroup,
+            outlives = True})
+        @ start_process
+        ▷ (✗ why ✗ "run " ⧺ updater ⧺ ": " ⧺ reason why)
+    run   ← start (until_ended child)
+    ! InProcess child.number run
+
+until_ended : Child → Task 𝟙 needs process_ended
+  child ⇒ ⇒ child @ process_ended ▷ (_ ↦ (); ✗ _ ↦ ())

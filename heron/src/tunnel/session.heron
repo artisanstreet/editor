@@ -12,11 +12,12 @@ use std/text/text (split_once)
 use account/core (Calling, Core, CoreWrong, posted, wrong_words)
 use account/proof (signature)
 use json (at, is_true, read, text_at)
+use outside/door (Admitting, app_answered)
 use serving/line (Line, Saying, gone_from)
 use serving/line as lines
 use serving/slots (Slot, slot_freed)
 use trouble (warned)
-use tunnel/answering (Delivering, Peer, pass_packed, reply_bytes, subscription)
+use tunnel/answering (Delivering, Peer, line_for, pass_packed, reply_bytes, subscription)
 use tunnel/chunks (
     Gathering, chunk_in, chunks_of, gathered, no_chunks, plain_budget, without_channel)
 use tunnel/closing (Close, close_from)
@@ -28,7 +29,7 @@ use tunnel/noise as noises
 use tunnel/noise (Noise, Route)
 use tunnel/wire (Signal, Wire, content_sent, ping_sent, understood, words_sent)
 
-ports Attending = Delivering, Calling, steady_time, secret_entropy, warned
+ports Attending = Delivering, Calling, Admitting, steady_time, secret_entropy, warned
 
 ports Serving = Attending, carried, parted
 
@@ -48,6 +49,7 @@ Word = Came (Array Byte)
      ⊎ HungUp
      ⊎ Replied Mark (Array Byte)
      ⊎ Judged Mark Verdict
+     ⊎ AppReplied ℤ Text
      ⊎ Streamed ℤ ℤ Told
 
 Verdict = Welcome Text Bool ⊎ Unwelcome Text
@@ -231,6 +233,7 @@ worded : Session × Word → Task Session needs Serving
   session, Judged mark verdict      ⇒ ⇒ marked session mark ▷ (
       Some channel ↦ admitted (settled session mark) mark.channel channel verdict;
       None         ↦ answer (settled session mark))
+  session, AppReplied number reply  ⇒ ⇒ said (session {runs = maps.drop session.runs number}) reply
   session, Streamed id number told  ⇒ ⇒ maps.find session.channels id ▷ (
       Some channel ↦ channel.flow ▷ (
           Some flow ↦ flow.number = number ▷ (
@@ -300,7 +303,15 @@ controlled : Session × Control → Task Session needs Serving
       ⇒ said session (pledge_words (admission session.peer.core nonce))
   session, Known (TurnedDown code words)  ⇒
       ! broken session ("Relay refused the tunnel: " ⧺ code ⧺ " " ⧺ words)
-  session, Known _                        ⇒ ! session
+  session, Known (AppAsked id app words)  ⇒
+    run ← start (app_told session.peer id app words session.words session.next)
+    ! session {next = session.next + 1, runs = maps.put session.runs session.next run}
+  session, Known _ ⇒ ! session
+
+app_told : Peer × Text × Text × Json × Mailbox Word × ℤ → Task 𝟙 needs Admitting
+  peer, id, app, message, words, number ⇒
+    reply ← app_answered peer id app message
+    ⇒ post words (AppReplied number reply)
 
 admission : Core × Text → Text
   core, nonce ↦ signature core.identity.secret
@@ -508,13 +519,6 @@ requested : Session × ℤ × Channel × Ask → Task Session needs Serving
     mark = mark_for session id channel
     run  ← start (reply_sent session.peer ask line session.words mark)
     ! working (kept session id (channel {requests = channel.requests + 1})) mark run
-
-line_for : 𝟙 → Task Line
-  () ⇒
-    words  ← mailbox ()
-    room   ← mailbox ()
-    inflow ← mailbox ()
-    ! Line {id = 0, words, room, inflow}
 
 reply_sent : Peer × Ask × Line × Mailbox Word × Mark → Task 𝟙 needs Delivering
   peer, ask, line, words, mark ⇒
