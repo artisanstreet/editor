@@ -1,0 +1,203 @@
+gives Briefing, briefing_rewritten, project_remembered
+
+use std/data/list (any, every, find_first, numbered, sorted_by, take, try_map)
+use std/format/json (Json)
+use std/text/text (lines, without_end, without_start)
+use sqlite (DbError, SQLite)
+use api/failure (Failure, internal)
+use api/thread (Project)
+use daemon/board as boards
+use daemon/board (Board, Entry, reset_after)
+use daemon/profile (day_ms, hour_ms, is_scratch)
+use json as json
+use json (written)
+use runs/daemon/boards (board_noted)
+use runs/daemon/context (history_words)
+use runs/daemon/inferring (Inference, Inferring, Query, inferred)
+use runs/hub (Hub)
+use runs/store (looked_up, projects_known, saved, thread_known)
+use store/daemon (Checkpoint, checkpoint_of, checkpoint_saved)
+use store/tx (Halt, Tx)
+use table (entries_in, entry_at, with_entry, without_entry)
+use text/spacing (is_blank, trimmed)
+use text/summary (compact)
+
+ports Briefing = Inferring
+
+most_evidence = 20
+
+most_lines = 5
+
+longest_line = 420
+
+last_position = 2^63 - 1
+
+least_bytes = 1800
+
+least_lines = 12
+
+longest_checkpoint = 8192
+
+Line = Line {source : ℤ, text : Text}
+
+unfenced : Text → Text
+  raw ↦ (without_start raw "```json" ▷ (Some body ↦ Some body; None ↦ without_start raw "```")) ▷ (
+      Some body ↦ without_end body "```" ▷ (Some inner ↦ inner; None ↦ raw);
+      None      ↦ raw)
+
+line_in : Json → Line ✗ Text
+  Obj [("source", Whole source), ("text", Str text)]  ↦ Line source text
+  Obj [("text", Str text), ("source", Whole source)]  ↦ Line source text
+  _  ✗ "decode the briefing"
+
+lines_in : Text → List Line ✗ Text
+  raw ↦ json.read (unfenced (trimmed raw)) ▷ (
+      Arr rows ↦ try_map rows line_in;
+      _        ✗ "decode the briefing";
+      ✗ _      ✗ "decode the briefing")
+
+no_source = "the briefing has a missing, duplicate or invalid source"
+
+entries_from : List Line × List Entry → List Entry ✗ Text
+  told, evidence ↦ each_entry (take told most_lines) evidence []
+
+each_entry : List Line × List Entry × List Entry → List Entry ✗ Text
+  [], _, entries                  ↦ reverse entries
+  line ∷ rest, evidence, entries  ↦
+      each_entry rest evidence (entry_for line evidence entries ∷ entries)
+
+entry_for : Line × List Entry × List Entry → Entry ✗ Text
+  line, evidence, before ↦ nth evidence line.source ▷ (
+      Some entry ↦ is_blank line.text ∨ any before (old ↦ old.project = entry.project) ▷ (
+          True  ✗ no_source;
+          False ↦ entry {text = compact line.text longest_line});
+      None       ✗ no_source)
+
+nth : List Entry × ℤ → Maybe Entry
+  entry ∷ rest, place  ↦ place = 0 ▷ (True ↦ Some entry; False ↦ nth rest (place - 1))
+      when place ≥ 0
+  _, _                 ↦ None
+
+published : Board × List Entry × List Entry × ℤ × ℤ → Board
+  board, evidence, entries, now, through ↦ is_older ∧ is_same ∧ nothing_new ▷ (
+      True  ↦ board {
+          briefing = Some (boards.Briefing {through, written = now, entries}),
+          summary_due = None,
+          requested = False};
+      False ↦ board)
+      where is_older    = board.briefing ▷ (Some latest ↦ latest.written ≤ now; None ↦ True),
+            is_same     = every evidence (entry ↦ entry_at board.recent entry.project ▷ (
+                Some live ↦ live.source = entry.source;
+                None      ↦ False)),
+            nothing_new = every (entries_in board.recent) (_, entry ↦
+                is_scratch entry.project ∨ entry.source.seq ≤ through)
+
+evidence_in : Board × List Project × ℤ → List Entry
+  board, projects, now ↦ keep newest (entry ↦
+      any projects (project ↦ ¬ project.is_removed ∧ project.id = entry.project))
+      where recent = keep (map (entries_in board.recent) (_, entry ↦ entry)) (entry ↦
+                ¬ is_scratch entry.project ∧ entry.at > now - 7 * day_ms),
+            newest = take (sorted_by recent (a, b ↦ a.at ≥ b.at)) most_evidence
+
+fact_of : Board × List Project × ℤ × Entry → Json
+  board, projects, place, entry ↦ Obj [
+      ("evidence", Str ((prior_of board entry).text)),
+      (
+          "project",
+          Str (find_first projects (project ↦ project.id = entry.project) ▷ (
+              Some project ↦ project.name;
+              None         ↦ entry.project))),
+      ("source", Whole place)]
+
+prior_of : Board × Entry → Entry
+  board, entry ↦ board.briefing ▷ (
+      Some brief ↦ find_first brief.entries (old ↦ old.source = entry.source) ▷ (
+          Some old ↦ old;
+          None     ↦ entry);
+      None       ↦ entry)
+
+briefing_words = "Write a concise Home briefing as a JSON array of objects with only source (integer from the input) and text (one short sentence). Start with blockers and decisions, then outcomes and useful next steps. Keep up to five. Skip small talk, empty updates and invented links. Never infer completion from silence. Return [] if nothing needs attention.\nEvidence:\n"
+
+failing : Failure → Inference
+  why ↦ NotInferred why
+
+briefing_rewritten : Hub × Board → Task 𝟙 ✗ Inference needs Briefing
+  hub, board ⇒
+    now      ← () @ now
+    projects ← projects_known hub.store ▷ (✗ why ✗ failing why)
+    evidence = evidence_in board projects now
+    entries  ← evidence ▷ ([] ↦ no_entries (); _ ↦ told_entries hub board projects evidence)
+    ⇒ board_noted hub.store (fresh ↦ published fresh evidence entries now board.cursor)
+        ▷ (✗ why ✗ failing why)
+
+no_entries : 𝟙 → Task (List Entry) ✗ Inference
+  () ⇒ ! []
+
+told_entries : Hub × Board × List Project × List Entry → Task (List Entry) ✗ Inference
+    needs Briefing
+  hub, board, projects, evidence ⇒
+    facts   = map (numbered evidence) (place, entry ↦ fact_of board projects place entry)
+    words   ← inferred hub (Home evidence) (briefing_words ⧺ written (Arr facts))
+    told    = lines_in words ▷ (✗ why ✗ failing (internal why))
+    entries = entries_from told evidence ▷ (✗ why ✗ failing (internal why))
+    ! entries
+
+due_cleared : Hub × Text × ℤ × Maybe ℤ → Task 𝟙 ✗ Inference needs Briefing
+  hub, project, seq, later ⇒
+      ⇒ board_noted hub.store (board ↦ without_due board project seq later) ▷ (✗ why ✗ failing why)
+
+without_due : Board × Text × ℤ × Maybe ℤ → Board
+  board, project, seq, later ↦
+      (entry_at board.recent project ▷ (Some entry ↦ entry.source.seq = seq; None ↦ True)) ▷ (
+          True  ↦ board {
+              memory_due = later ▷ (
+                  Some at ↦ with_entry board.memory_due project at;
+                  None    ↦ without_entry board.memory_due project)};
+          False ↦ board)
+
+project_remembered : Hub × Text × Board → Task 𝟙 ✗ Inference needs Briefing
+  hub, project, board ⇒ ⇒ entry_at board.recent project ▷ (
+      Some entry ↦ remembered hub project board entry;
+      None       ↦ due_cleared hub project 0 None)
+
+remembered : Hub × Text × Board × Entry → Task 𝟙 ✗ Inference needs Briefing
+  hub, project, board, entry ⇒
+    now    ← () @ now
+    seq    = entry.source.seq
+    thread ← thread_known hub.store entry.source.thread ▷ (✗ why ✗ failing why)
+    prior  ← looked_up hub.store ("read the checkpoint of project " ⧺ project) project checkpoint_of
+        ▷ (✗ why ✗ failing why)
+    ⇒ (thread, prior) ▷ (
+        (None, _)           ↦ due_cleared hub project seq None;
+        (Some _, Some last) ↦ last.source.seq ≥ seq ▷ (
+            True  ↦ due_cleared hub project seq None;
+            False ↦ last.written + hour_ms > now ▷ (
+                True  ↦ due_cleared hub project seq (Some (last.written + hour_ms));
+                False ↦ summed_up hub project entry last.text last.source.seq now));
+        (Some _, None)      ↦ summed_up hub project entry "" (reset_after board project) now)
+
+summed_up : Hub × Text × Entry × Text × ℤ × ℤ → Task 𝟙 ✗ Inference needs Briefing
+  hub, project, entry, old, after, now ⇒
+    messages ←
+        history_words hub.store entry.source.thread last_position after 32 ▷ (✗ why ✗ failing why)
+    ⇒ #(bytes messages) < least_bytes ∧ #(lines messages) < least_lines ▷ (
+        True  ↦ due_cleared hub project entry.source.seq None;
+        False ↦ checkpointed hub project entry old messages now)
+
+checkpoint_words : Text × Text → Text
+  old, messages ↦ "Maintain a compact project checkpoint under 400 words. Keep decisions, open work, unresolved references and corrections. Merge duplicates. Tie claims to item IDs and separate stated facts from uncertain inferences. Do not promote anything to global memory. Return only the checkpoint.\nEarlier checkpoint:\n"
+      ⧺ old ⧺ "\nNew messages:\n" ⧺ messages
+
+checkpointed : Hub × Text × Entry × Text × Text × ℤ → Task 𝟙 ✗ Inference needs Briefing
+  hub, project, entry, old, messages, now ⇒
+    text ← inferred hub (Remembering project) (checkpoint_words old messages)
+    _    = is_blank text ∨ #(bytes text) > longest_checkpoint ▷ (
+        True  ✗ failing (internal ("the checkpoint for " ⧺ project ⧺ " is empty or too long"));
+        False ↦ ())
+    _    ← saved hub.store ("save the checkpoint of project " ⧺ project)
+            (project, Checkpoint {source = entry.source, text, written = now}) checkpoint_put
+        ▷ (✗ why ✗ failing why)
+    ⇒ due_cleared hub project entry.source.seq None
+
+checkpoint_put : Tx × (Text × Checkpoint) → Task (Tx × Bool) ✗ DbError ⊎ Halt needs SQLite
+  tx, (project, fresh) ⇒ ⇒ checkpoint_saved tx project fresh

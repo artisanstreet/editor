@@ -1,0 +1,111 @@
+gives Pull ⊎, pulls_in, triggers_in
+
+use std/data/list (any, every, find_first, flat_map, take, try_map)
+use std/format/json (Json)
+use std/text/text (characters, starts_with)
+use daemon/board (Trigger)
+use daemon/signals (safe_label)
+use json (at, count_at, items_at, read, text_at)
+
+Pull = Pull {
+    number : ℤ,
+    head : Text,
+    url : Text,
+    failed : List Text,
+    decision : Text,
+    reviews : List Verdict}
+
+Verdict = Verdict {id : Text, state : Text}
+
+url_char = 'a'‥'z' ∪ 'A'‥'Z' ∪ '0'‥'9' ∪ ":/._-"
+
+pulls_in : Text → List Pull ✗ Text
+  output ↦ read output ▷ (
+      Arr rows ↦ try_map rows pull_in;
+      _        ✗ "it is not a list";
+      ✗ _      ✗ "it is not JSON")
+
+needed : ∀ A. Maybe A × Text → A ✗ Text
+  Some value, _  ↦ value
+  None, name     ✗ name ⧺ " is missing"
+
+pull_in : Json → Pull ✗ Text
+  row ↦ Pull {
+      number = needed (count_at row "number") "number",
+      head = needed (text_at row "headRefOid") "headRefOid",
+      url = needed (text_at row "url") "url",
+      failed = flat_map
+          (try_map (needed (items_at row "statusCheckRollup") "statusCheckRollup") check_in)
+          (found ↦ found),
+      decision = needed (text_at row "reviewDecision") "reviewDecision",
+      reviews = try_map (needed (items_at row "reviews") "reviews") review_in}
+
+review_in : Json → Verdict ✗ Text
+  row ↦ Verdict {
+      id = needed (text_at row "id") "the id of a review",
+      state = needed (text_at row "state") "the state of a review"}
+
+check_in : Json → List Text ✗ Text
+  row ↦ (text_at row "name", text_at row "context", text_at row "state") ▷ (
+      (Some name, _, _)             ↦ at row "conclusion" ▷ (
+          Str result ↦ failing name result;
+          _          ↦ []);
+      (None, Some name, Some state) ↦ failing name state;
+      _                             ✗ "a check has an unknown form")
+
+failing : Text × Text → List Text
+  name, result ↦ any ["FAILURE", "ERROR", "TIMED_OUT", "ACTION_REQUIRED"] (bad ↦ bad = result) ▷ (
+      True  ↦ [name];
+      False ↦ [])
+
+is_trusted : Pull × Text → Bool
+  pull, head ↦ pull.head = head
+      ∧ starts_with pull.url "https://github.com/"
+      ∧ every (characters pull.url) (one ↦ one ∈ url_char)
+
+triggers_in : List Pull × Text × Bool × Bool → List Trigger
+  pulls, head, wants_checks, wants_reviews ↦
+      flat_map (keep pulls (pull ↦ is_trusted pull head)) (pull ↦
+          (wants_checks ▷ (True ↦ checks_of pull head; False ↦ []))
+              ⧺ (wants_reviews ▷ (True ↦ review_of pull head; False ↦ [])))
+
+checks_of : Pull × Text → List Trigger
+  pull, head ↦ map (take pull.failed 4) (name ↦ safe_label name 70) ▷ (
+      []    ↦ [];
+      names ↦ [Check {
+          revision = head,
+          name = "#" ⧺ decimal pull.number ⧺ " · " ⧺ join names ", ",
+          url = pull.url}])
+
+review_of : Pull × Text → List Trigger
+  pull, head ↦ find_first (reverse pull.reviews) (review ↦ review.state = changes) ▷ (
+      Some review ↦ pull.decision = changes ▷ (
+          True  ↦ [Review {
+              review = review.id,
+              revision = head,
+              title = "Changes requested on #" ⧺ decimal pull.number,
+              url = pull.url}];
+          False ↦ []);
+      None        ↦ [])
+      where changes = "CHANGES_REQUESTED"
+
+told : Text × Text × Bool × Bool → List Text
+  output, head, wants_checks, wants_reviews ↦ pulls_in output ▷ (
+      pulls ↦ map (triggers_in pulls head wants_checks wants_reviews) (trigger ↦ trigger ▷ (
+          Check {name}           ↦ name;
+          Review {review, title} ↦ title ⧺ " " ⧺ review;
+          _                      ↦ "test"));
+      ✗ why ↦ [why])
+
+sample = "[{\"number\":4,\"headRefOid\":\"current\",\"url\":\"https://github.com/org/project/pull/4\","
+    ⧺ "\"statusCheckRollup\":[{\"name\":\"Mac\",\"conclusion\":\"FAILURE\"},"
+    ⧺ "{\"context\":\"Windows\",\"state\":\"SUCCESS\"},{\"name\":\"Tests\",\"conclusion\":\"TIMED_OUT\"}],"
+    ⧺ "\"reviewDecision\":\"CHANGES_REQUESTED\","
+    ⧺ "\"reviews\":[{\"id\":\"review-3\",\"state\":\"CHANGES_REQUESTED\"}]}]"
+
+test told from "crates/forge-runs/tests/daemon/stimuli/github.rs"
+  (sample, "older", True, True)      ↦ []
+  (sample, "current", False, False)  ↦ []
+  (sample, "current", True, False)   ↦ ["#4 · Mac, Tests"]
+  (sample, "current", False, True)   ↦ ["Changes requested on #4 review-3"]
+  ("{}", "current", True, True)      ↦ ["it is not a list"]

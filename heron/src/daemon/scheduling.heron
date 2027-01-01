@@ -1,0 +1,64 @@
+gives Action ⊎, Next ⊎, next_action, later_than_quiet
+
+use std/data/list (find_first, flat_map, range)
+use std/number/integer (larger)
+use daemon/board (Board, Condition, Incident, Watch)
+use daemon/profile (Profile, QuietHours, default_profile, hour_ms, is_quiet, scratch)
+use table (entries_in)
+
+Action = Remind {id : Text, watch : Watch}
+       ⊎ Respond Incident
+       ⊎ Poll Text
+       ⊎ Summarize
+       ⊎ Remember Text
+
+Next = Next {at : ℤ, action : Action}
+
+Wanted = Wanted {project : Text, at : ℤ, action : Action}
+
+later_than_quiet : Profile × Text × ℤ → ℤ
+  profile, project, at  ↦ at   when ¬ is_quiet profile project at
+  profile, project, at  ↦ find_first (map (range 0 23) (hour ↦ start + hour * hour_ms)) (time ↦
+          ¬ is_quiet profile project time)
+      ▷ (Some time ↦ time; None ↦ start + 24 * hour_ms)
+      where start = (at / hour_ms + 1) * hour_ms
+
+reminders : Board → List Wanted
+  board ↦ flat_map (entries_in board.watches) (id, watch ↦ watch.condition ▷ (
+      Reminder at ↦ [Wanted watch.project at (Remind id watch)];
+      _           ↦ []))
+
+summary_at : Board × ℤ → ℤ
+  board, due ↦ (board.briefing, board.requested) ▷ (
+      (Some last, False) ↦ larger due (last.written + hour_ms);
+      _                  ↦ due)
+
+jobs : Board → List Wanted
+  board ↦ map board.pending (incident ↦ Wanted incident.project incident.due (Respond incident))
+      ⧺ map (entries_in board.poll_due) (project, at ↦ Wanted project at (Poll project))
+      ⧺ (board.summary_due ▷ (
+          Some due ↦ [Wanted scratch (summary_at board due) Summarize];
+          None     ↦ []))
+      ⧺ map (entries_in board.memory_due) (project, at ↦ Wanted project at (Remember project))
+
+next_action : Board × Profile × ℤ × Bool → Maybe Next
+  board, profile, now, is_busy ↦ fold wanted None sooner
+      where wanted = map
+                (reminders board ⧺ (profile.paused ∨ is_busy ▷ (True ↦ []; False ↦ jobs board)))
+                (one ↦ Next (later_than_quiet profile one.project (larger one.at now)) one.action)
+
+sooner : Maybe Next × Next → Maybe Next
+  None, one         ↦ Some one
+  Some chosen, one  ↦ chosen.at > one.at ▷ (True ↦ Some one; False ↦ Some chosen)
+
+quiet_profile : ℤ × ℤ → Profile
+  start, end ↦ (default_profile ()) {quiet = Some (QuietHours start end)}
+
+moved_past : ℤ × ℤ × ℤ → ℤ
+  start, end, hour ↦ later_than_quiet (quiet_profile start end) "p" (hour * hour_ms + 5) / hour_ms
+
+test moved_past from "crates/forge-runs/src/daemon/schedule.rs"
+  (22, 7, 23)  ↦ 31
+  (22, 7, 3)   ↦ 7
+  (22, 7, 12)  ↦ 12
+  (1, 4, 2)    ↦ 4

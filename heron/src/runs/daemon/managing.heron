@@ -1,0 +1,67 @@
+gives Managing, daemon_managed
+
+use sqlite (DbError, SQLite)
+use api/failure (Failure)
+use daemon/control (Manage, Reason, Report, WatchRequest, watches_changed)
+use daemon/notes as notes
+use runs/daemon/boards (board_edited, board_noted)
+use runs/daemon/workspace (Noting, Unnoted, notes_changed)
+use runs/hub (Hub, Naming, fresh_id)
+use runs/store (is_switched_on, project_known, saved)
+use store/ledger (context_invalidated, enabled_key)
+use store/live/store (Writing)
+use store/tx (Halt, Tx)
+
+ports Managing = Noting, Writing, Naming
+
+daemon_managed : Hub × Manage → Task Report ✗ Failure needs Managing
+  hub, command ⇒
+    is_on ← is_switched_on hub.store enabled_key
+    ⇒ is_on ▷ (True ↦ managed hub command; False ↦ just (Refused Disabled))
+
+just : Report → Task Report ✗ Failure
+  report ⇒ ! report
+
+managed : Hub × Manage → Task Report ✗ Failure needs Managing
+  hub, command ⇒ ⇒ command ▷ (
+      Refresh                   ↦ refreshed hub;
+      WatchOver project request ↦ watching hub project request;
+      Workspace project request ↦ noting hub project request;
+      ClearCheckpoint project   ↦ forgotten hub project)
+
+refreshed : Hub → Task Report ✗ Failure needs Managing
+  hub ⇒
+    now ← () @ now
+    ← board_noted hub.store (board ↦ board {requested = True, summary_due = Some now})
+    ! Saved
+
+watching : Hub × Text × WatchRequest → Task Report ✗ Failure needs Managing
+  hub, project, request ⇒
+    known ← project_known hub.store project
+    ⇒ known ▷ (
+        Some found ↦ found.is_removed ▷ (
+            True  ↦ just (Refused ProjectRemoved);
+            False ↦ changed hub project request);
+        None       ↦ just (Refused ProjectRemoved))
+
+changed : Hub × Text × WatchRequest → Task Report ✗ Failure needs Managing
+  hub, project, request ⇒
+    id  ← fresh_id ()
+    now ← () @ now
+    ⇒ board_edited hub.store (board ↦ watches_changed board project now id request)
+
+noting : Hub × Text × notes.Request → Task Report ✗ Failure needs Managing
+  hub, project, request ⇒ ⇒ notes_changed hub project request ▷ (
+      response       ↦ Notes response;
+      ✗ NotAllowed _ ↦ Refused Unavailable;
+      ✗ Broke why    ✗ why)
+
+forgotten : Hub × Text → Task Report ✗ Failure needs Managing
+  hub, project ⇒
+    ← saved hub.store ("clear the checkpoint of project " ⧺ project) project cleared
+    ! Saved
+
+cleared : Tx × Text → Task (Tx × 𝟙) ✗ DbError ⊎ Halt needs SQLite
+  tx, project ⇒
+    tx ← context_invalidated tx (Some project)
+    ! (tx, ())

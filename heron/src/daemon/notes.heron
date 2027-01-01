@@ -1,0 +1,39 @@
+gives Request ⊎, Response ⊎, is_note_name, note_file, note_in, most_note_bytes, most_notes
+
+use std/data/list (every)
+use std/text/text (characters, without_end, without_start)
+
+Request = ListNotes
+        ⊎ ReadNote {name : Text}
+        ⊎ WriteNote {name : Text, text : Text}
+        ⊎ DeleteNote {name : Text}
+        ⊎ ClearNotes
+
+Response = Contents {folder : Text, notes : List Text}
+         ⊎ Note {path : Text, name : Text, text : Text}
+
+most_note_bytes = 32 * 1024
+
+most_notes = 128
+
+name_char = 'a'‥'z' ∪ '0'‥'9' ∪ "-"
+
+is_note_name : Text → Bool
+  name ↦ 1 ≤ size ∧ size ≤ 64 ∧ every (characters name) (one ↦ one ∈ name_char)
+      where size = #(bytes name)
+
+note_file : Text → Text
+  name ↦ "note-" ⧺ name ⧺ ".md"
+
+note_in : Text → Maybe Text
+  file ↦ without_start file "note-" ▷ (
+      Some rest ↦ without_end rest ".md" ▷ (
+          Some name ↦ is_note_name name ▷ (True ↦ Some name; False ↦ None);
+          None      ↦ None);
+      None      ↦ None)
+
+test note_in from "crates/forge-runs/src/daemon/workspace.rs"
+  "note-plan-2.md"  ↦ Some "plan-2"
+  "note-.md"        ↦ None
+  "note-Plan.md"    ↦ None
+  "plan.md"         ↦ None

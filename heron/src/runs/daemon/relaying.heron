@@ -1,0 +1,102 @@
+gives Relaying, Place ⊎, Brief ⊎, Reply ⊎, Declined ⊎, declined_words, open_projects, task_received
+
+use std/text/text (characters)
+use api/failure (ErrorCode, Failure)
+use api/thread (Config, Project)
+use daemon/profile as profiles
+use daemon/profile (conversation, is_scratch)
+use daemon/routing (Availability, availability_words)
+use runs/agents/choosing (nothing_wanted)
+use runs/agents/info (Destination, Wish)
+use runs/agents/spawning (agent_wanted)
+use runs/daemon/route (Refusal, route_foreseen)
+use runs/hub (Hub)
+use runs/store (is_switched_on, projects_known, thread_known)
+use store/ledger (enabled_key)
+use store/live/store (Reading)
+use text/spacing (is_blank)
+
+ports Relaying = Reading, now
+
+Place = Place {project : Text, name : Text}
+
+Brief = Brief {project : Text, task : Text, prompt : Text}
+
+Reply = Started {thread : Text, config : Config} ⊎ Refused Declined
+
+Declined = Disabled ⊎ Gone ⊎ Incomplete ⊎ AtCapacity ⊎ NoRoute Availability
+
+declined_words : Declined → Text
+  Disabled     ↦ "Daemon is off on that computer."
+  Gone         ↦ "That project is no longer available."
+  Incomplete   ↦ "Give a task of at most 120 characters and a brief of at most 16,384 characters."
+  AtCapacity   ↦ "Wait for an active task in that project to finish."
+  NoRoute why  ↦ availability_words why
+
+open_projects : Hub → Task (List Place) ✗ Failure needs Relaying
+  hub ⇒
+    is_on ← is_switched_on hub.store enabled_key
+    found ← is_on ▷ (True ↦ projects_known hub.store; False ↦ nowhere ())
+    ! map (keep found (project ↦ ¬ is_scratch project.id)) (project ↦ Place project.id project.name)
+
+nowhere : 𝟙 → Task (List Project) ✗ Failure
+  () ⇒ ! []
+
+checked : Brief → Maybe Declined
+  brief  ↦ Some Gone   when is_scratch brief.project
+  brief  ↦ Some Incomplete
+      when is_blank brief.task
+          ∨ is_blank brief.prompt
+          ∨ #(characters brief.task) > 120
+          ∨ #(characters brief.prompt) > 16384
+  _      ↦ None
+
+task_received : Hub × Brief → Task Reply ✗ Failure needs Relaying
+  hub, brief ⇒
+    is_on ← is_switched_on hub.store enabled_key
+    ⇒ (is_on, checked brief) ▷ (
+        (False, _)       ↦ refused Disabled;
+        (True, Some why) ↦ refused why;
+        (True, None)     ↦ unless_barred hub brief)
+
+refused : Declined → Task Reply ✗ Failure
+  why ⇒ ! Refused why
+
+unless_barred : Hub × Brief → Task Reply ✗ Failure needs Relaying
+  hub, brief ⇒
+    barred ← route_foreseen hub brief.project profiles.Drone False ▷ (
+        _                 ↦ None;
+        ✗ Blocked _ _ why ↦ Some why;
+        ✗ Broke why       ✗ why)
+    ⇒ barred ▷ (Some why ↦ refused (NoRoute why); None ↦ begun hub brief)
+
+Attempt = Began Text ⊎ NotBegun Declined
+
+begun : Hub × Brief → Task Reply ✗ Failure needs Relaying
+  hub, brief ⇒
+    made ← agent_wanted hub (conversation brief.project)
+            (Wish {
+                task = brief.task,
+                prompt = brief.prompt,
+                wanted = nothing_wanted,
+                is_background = False,
+                images = []})
+            ForPeer
+        ▷ (
+            worker ↦ Began worker.thread;
+            ✗ why  ↦ NotBegun (declined why) when is_usual why;
+            ✗ why  ✗ why)
+    ⇒ made ▷ (Began thread ↦ started hub thread; NotBegun why ↦ refused why)
+
+is_usual : Failure → Bool
+  why ↦ why.code = NotFound ∨ why.code = Conflict
+
+declined : Failure → Declined
+  why ↦ why.code = NotFound ▷ (True ↦ Gone; False ↦ AtCapacity)
+
+started : Hub × Text → Task Reply ✗ Failure needs Relaying
+  hub, id ⇒
+    thread ← thread_known hub.store id
+    ! thread ▷ (
+        Some found ↦ Started {thread = found.id, config = found.config};
+        None       ↦ Refused Gone)

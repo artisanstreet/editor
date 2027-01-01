@@ -8,7 +8,7 @@ use content (Content)
 use daemon/board (failed_test)
 use item (Kind, Status, Tool)
 use runs/agents/info (AgentInfo)
-use runs/daemon/testing (most_command_bytes, suite_key, test_command)
+use runs/daemon/testing (is_short, suite_key, test_command)
 use runs/store (looked_up)
 use store/content (body_of)
 use store/daemon (repair_checks)
@@ -80,11 +80,6 @@ signature : Tx × StoredItem → Task (Tx × Maybe (Text × Text)) ✗ DbError �
   tx, item ⇒ ⇒ item.kind ▷ (
       Use {tool = Shell {command, cwd}} ↦ signed tx command cwd;
       _                                 ↦ given_back tx None)
-
-is_short : Content → Bool
-  Inline body    ↦ #(bytes body) ≤ most_command_bytes
-  Stored source  ↦ source.bytes ≤ most_command_bytes
-  Elided _ _     ↦ False
 
 signed : Tx × Content × Maybe Text → Task (Tx × Maybe (Text × Text)) ✗ DbError ⊎ Halt needs SQLite
   tx, command, _   when ¬ is_short command ⇒ ! (tx, None)

@@ -1,9 +1,9 @@
 gives Profile ⊎, Role ⊎, Initiative ⊎, Avatar ⊎, Appearance ⊎, Body ⊎, Finish ⊎, Eyes ⊎, Extra ⊎,
     Selected ⊎, Assignment ⊎, QuietHours ⊎, ProjectHours ⊎, ProjectOptions ⊎, default_profile,
     profile_from, profile_json, checked_profile, role_name, role_named, role_label, options_in,
-    roles, is_background, is_maintenance, assignment, initiative_in, notifies_in, quiet_hours,
-    is_quiet, concurrency_in, conversation, scratch, is_scratch, project_role, thread_role,
-    is_delegated_to, profile_styles, same_model, hour_ms, day_ms
+    roles, is_background, is_maintenance, assignment, initiative_in, notifies_in, is_quiet,
+    concurrency_in, conversation, scratch, is_scratch, project_role, thread_role, is_delegated_to,
+    profile_styles, same_model, hour_ms, day_ms
 
 use std/data/list (any, find_first)
 use std/format/json (Json)

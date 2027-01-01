@@ -1,6 +1,8 @@
-gives TestCommand ⊎, test_command, suite_key, most_command_bytes
+gives TestCommand ⊎, test_command, suite_key, suite_digest, is_short, most_command_bytes
 
+use std/data/array (list_of)
 use std/data/list (any, every)
+use content (Content)
 use std/hash/sha256 (digest)
 use std/encoding/hex (to_hex)
 use std/number/integer (whole)
@@ -10,6 +12,11 @@ use text/spacing (words)
 most_command_bytes = 512
 
 TestCommand = TestCommand {label : Text, rerun : Maybe Text}
+
+is_short : Content → Bool
+  Inline body    ↦ #(bytes body) ≤ most_command_bytes
+  Stored source  ↦ source.bytes ≤ most_command_bytes
+  Elided _ _     ↦ False
 
 command_char = 'a'‥'z' ∪ 'A'‥'Z' ∪ '0'‥'9' ∪ " ._:-/="
 
@@ -77,11 +84,16 @@ test_command : Text → Maybe TestCommand
             is_allowed = (one ↦ is_cargo_option one ∧ (parts ▷ ("cargo" ∷ _ ↦ True; _ ↦ False)))
 
 suite_key : Text × Maybe Text → Text
-  command, folder ↦ to_hex
-      (digest
-          (bytes
-              ((folder ▷ (Some path ↦ path; None ↦ ""))
-                  ⧺ join (map (words command) (word ↦ "\0" ⧺ word)) "")))
+  command, folder ↦ to_hex (suite_hash command folder)
+
+suite_digest : Text × Maybe Text → List (0‥255)
+  command, folder ↦ list_of (suite_hash command folder)
+
+suite_hash : Text × Maybe Text → Array Byte
+  command, folder ↦ digest
+      (bytes
+          ((folder ▷ (Some path ↦ path; None ↦ ""))
+              ⧺ join (map (words command) (word ↦ "\0" ⧺ word)) ""))
 
 test shown_command from "crates/forge-runs/src/daemon/stimuli.rs"
   "cargo test -p forge"                          ↦ "cargo test | cargo test -p forge"

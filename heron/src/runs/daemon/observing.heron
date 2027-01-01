@@ -1,0 +1,175 @@
+gives Observing, page_observed, project_for_tests
+
+use std/data/list (any, every, find_first)
+use api/failure (Failure)
+use api/thread (Project, StoredItem, Thread, is_daemon)
+use content (Content)
+use daemon/board (
+    Board, Condition, Entry, Source, Trigger, is_automatic_repair, reset_after, test_incident_id,
+    updated)
+use daemon/profile (Initiative, Profile, day_ms, initiative_in, is_scratch)
+use daemon/signals (Signal, heard_signal)
+use item (Kind, Status, Tool)
+use runs/daemon/boards (board_noted, board_seen)
+use runs/daemon/repository (Consulting, revision)
+use runs/daemon/testing (is_short, suite_digest, test_command)
+use runs/hub (Hub)
+use runs/store (looked_up, project_known)
+use store/content (body_of)
+use store/daemon (Observation, observation_threads, spoken_summary)
+use store/live/store (Reading, Writing)
+use table (entries_in)
+use trouble (warned)
+
+ports Observing = Reading, Writing, Consulting, now, warned
+
+Finding = Spoken {cutoff : ℤ, entry : Entry} ⊎ Signalled Signal
+
+Context = Context {
+    hub : Hub,
+    profile : Profile,
+    threads : List (Text × Thread),
+    watched : List Text,
+    revisions : List (Text × Maybe Text)}
+
+page_observed : Hub × Profile × ℤ × List Observation × ℤ → Task 𝟙 ✗ Failure needs Observing
+  hub, profile, since, items, cursor ⇒
+    items    = every items (one ↦ is_unrelated one.item) ▷ (True ↦ []; False ↦ items)
+    threads  ← looked_up hub.store "read the threads of what changed" items observation_threads
+    board    ← board_seen hub.store
+    findings ← each_found
+        (Context {hub, profile, threads, watched = tests_watched board, revisions = []}) items
+    now      ← () @ now
+    ⇒ board_noted hub.store (fresh ↦ fresh.activation = since ∧ fresh.cursor < cursor ▷ (
+        True  ↦ (fold findings fresh (board, finding ↦ with_finding board finding now)) {cursor};
+        False ↦ fresh))
+
+is_unrelated : StoredItem → Bool
+  item ↦ item.kind ▷ (
+      Use {tool = Shell {command}} ↦ ¬ is_short command
+          ∨ (command ▷ (
+              Inline words ↦ test_command words ▷ (Some _ ↦ False; None ↦ True);
+              _            ↦ False));
+      _                            ↦ False)
+
+tests_watched : Board → List Text
+  board ↦ map (keep (entries_in board.watches) (_, watch ↦ watch.condition = Tests)) (_, watch ↦
+      watch.project)
+
+with_finding : Board × Finding × ℤ → Board
+  board, Spoken cutoff entry, now  ↦ cutoff > reset_after board entry.project ▷ (
+      True  ↦ updated board entry now;
+      False ↦ board)
+  board, Signalled signal, now     ↦ heard_signal board signal now
+
+each_found : Context × List Observation → Task (List Finding) ✗ Failure needs Observing
+  _, []                 ⇒ ! []
+  context, one ∷ later  ⇒
+    (context, found) ← found_in context one
+    others           ← each_found context later
+    ! found ⧺ others
+
+nothing : Context → Task (Context × List Finding) ✗ Failure
+  context ⇒ ! (context, [])
+
+found_in : Context × Observation → Task (Context × List Finding) ✗ Failure needs Observing
+  context, one ⇒
+    thread = find_first context.threads (id, _ ↦ id = one.item.thread_id)
+    ⇒ thread ▷ (
+        Some (_, thread) ↦ thread.is_archived ▷ (
+            True  ↦ nothing context;
+            False ↦ seen_in context thread one);
+        None             ↦ nothing context)
+
+seen_in : Context × Thread × Observation → Task (Context × List Finding) ✗ Failure needs Observing
+  context, thread, one ⇒ ⇒ one.item.kind ▷ (
+      Message {text} ↦ is_daemon thread ▷ (
+          True  ↦ said_in context thread one text;
+          False ↦ nothing context);
+      Use {tool = Shell {command, cwd}, exit_code} ↦
+          tested context thread one.item command cwd exit_code;
+      _              ↦ nothing context)
+
+said_in : Context × Thread × Observation × Content → Task (Context × List Finding) ✗ Failure
+    needs Observing
+  context, thread, one, text ⇒
+    item  = one.item
+    words ← looked_up context.hub.store ("read the reply " ⧺ item.id) text spoken_summary
+    ! (
+        context,
+        words = "" ∨ words = "On it." ▷ (
+            True  ↦ [];
+            False ↦ [Spoken {
+                cutoff = one.input_cutoff,
+                entry = Entry {
+                    project = thread.project_id,
+                    at = item.updated_at,
+                    source = Source {thread = item.thread_id, item = item.id, seq = item.seq},
+                    text = words}}]))
+
+tested : Context × Thread × StoredItem × Content × Maybe Text × Maybe ℤ
+    → Task (Context × List Finding) ✗ Failure needs Observing
+  context, thread, item, command, cwd, exit_code ⇒
+    project = thread.project_id
+    skips   = is_scratch project
+        ∨ is_automatic_repair thread
+        ∨ initiative_in context.profile project = Passive
+            ∧ ¬ any context.watched (id ↦ id = project)
+        ∨ ¬ is_short command
+    ⇒ skips ▷ (True ↦ nothing context; False ↦ run_of context project item command cwd exit_code)
+
+run_of : Context × Text × StoredItem × Content × Maybe Text × Maybe ℤ
+    → Task (Context × List Finding) ✗ Failure needs Observing
+  context, project, item, command, cwd, exit_code ⇒
+    raw   ← looked_up context.hub.store ("read the command of item " ⧺ item.id) command body_of
+    now   ← () @ now
+    suite = suite_digest raw cwd
+    ⇒ (test_command raw, exit_code = Some 0 ∧ item.status = Done) ▷ (
+        (None, _)           ↦ nothing context;
+        (Some _, True)      ↦ passed context project suite;
+        (Some known, False) ↦ context.profile.paused
+                ∨ exit_code = None ∧ item.status ≠ Failed
+                ∨ now - item.updated_at > day_ms
+            ▷ (True ↦ nothing context; False ↦ failed context project item known.label suite))
+
+passed : Context × Text × List (0‥255) → Task (Context × List Finding) ✗ Failure
+  context, project, suite ⇒ ! (context, [Signalled (Passed {project, suite})])
+
+project_for_tests : Hub × Text → Task (Maybe Project) ✗ Failure needs Reading
+  hub, project ⇒
+    found ← project_known hub.store project
+    ! found ▷ (
+        Some known ↦ known.is_removed ▷ (True ↦ None; False ↦ Some known);
+        None       ↦ None)
+
+failed : Context × Text × StoredItem × Text × List (0‥255) → Task (Context × List Finding) ✗ Failure
+    needs Observing
+  context, project, item, command, suite ⇒
+    known ← project_for_tests context.hub project
+    ⇒ known ▷ (None ↦ nothing context; Some home ↦ failed_at context home item command suite)
+
+failed_at : Context × Project × StoredItem × Text × List (0‥255) → Task (Context × List Finding)
+    ✗ Failure needs Observing
+  context, project, item, command, suite ⇒
+    (context, revision) ← head_for context project
+    ! (
+        context,
+        [Signalled
+            (Raised {
+                project = project.id,
+                id = test_incident_id item.id,
+                trigger = Test {
+                    source = Source {thread = item.thread_id, item = item.id, seq = item.seq},
+                    command,
+                    suite,
+                    revision}})])
+
+head_for : Context × Project → Task (Context × Maybe Text) needs Observing
+  context, project ⇒ ⇒ find_first context.revisions (id, _ ↦ id = project.id) ▷ (
+      Some (_, head) ↦ answer (context, head);
+      None           ↦ fresh_head context project)
+
+fresh_head : Context × Project → Task (Context × Maybe Text) needs Observing
+  context, project ⇒
+    head ← revision context.hub project ▷ (head ↦ Some head; ✗ _ ↦ None)
+    ! (context {revisions = (project.id, head) ∷ context.revisions}, head)
