@@ -1,0 +1,116 @@
+gives Access ⊎, Prompt ⊎, Scene ⊎, Permission ⊎, Obstacle ⊎, Control ⊎, Stage ⊎, access_json,
+    access_in, permission_json, permission_in, obstacle_json, obstacle_in, stage_json, stage_in,
+    is_controllable, is_open_to_agents
+
+use std/format/json (Json)
+use desktop/reading (called, field_in, named, variant)
+
+Access = Unattended ⊎ AskSomeone
+
+Prompt = Administrator ⊎ Privacy ⊎ Credentials
+
+Scene = Desktop ⊎ Locked ⊎ SignIn ⊎ Protected Prompt
+
+Permission = ScreenRecording ⊎ InputControl ⊎ RemoteDesktop ⊎ DesktopPortal
+
+Obstacle = Lacking Permission ⊎ SystemForbids ⊎ AnotherAccount ⊎ DisplayAsleep
+
+Control = Possible ⊎ Blocked Obstacle
+
+Stage = Starting
+      ⊎ NoDisplay
+      ⊎ Hidden {scene : Scene, obstacle : Obstacle}
+      ⊎ Showing {scene : Scene, control : Control}
+
+accesses = [("Unattended", Unattended), ("AskSomeone", AskSomeone)]
+
+prompts = [("Administrator", Administrator), ("Privacy", Privacy), ("Credentials", Credentials)]
+
+scenes = [("Desktop", Desktop), ("Locked", Locked), ("SignIn", SignIn)]
+
+permissions = [
+    ("ScreenRecording", ScreenRecording),
+    ("InputControl", InputControl),
+    ("RemoteDesktop", RemoteDesktop),
+    ("DesktopPortal", DesktopPortal)]
+
+obstacles = [
+    ("SystemForbids", SystemForbids),
+    ("AnotherAccount", AnotherAccount),
+    ("DisplayAsleep", DisplayAsleep)]
+
+access_json : Access → Json
+  access ↦ named accesses (one ↦ one = access)
+
+access_in : Json → Access ✗ Text
+  source ↦ called accesses source
+
+scene_json : Scene → Json
+  Protected prompt  ↦ Obj [("Protected", named prompts (one ↦ one = prompt))]
+  scene             ↦ named scenes (one ↦ one = scene)
+
+scene_in : Json → Scene ✗ Text
+  source ↦ variant source ▷ (
+      ("Protected", prompt) ↦ Protected (called prompts prompt);
+      _                     ↦ called scenes source)
+
+permission_json : Permission → Json
+  permission ↦ named permissions (one ↦ one = permission)
+
+permission_in : Json → Permission ✗ Text
+  source ↦ called permissions source
+
+obstacle_json : Obstacle → Json
+  Lacking permission  ↦ Obj [("Permission", permission_json permission)]
+  obstacle            ↦ named obstacles (one ↦ one = obstacle)
+
+obstacle_in : Json → Obstacle ✗ Text
+  source ↦ variant source ▷ (
+      ("Permission", permission) ↦ Lacking (permission_in permission);
+      _                          ↦ called obstacles source)
+
+control_json : Control → Json
+  Possible          ↦ Str "Possible"
+  Blocked obstacle  ↦ Obj [("Blocked", obstacle_json obstacle)]
+
+control_in : Json → Control ✗ Text
+  source ↦ variant source ▷ (
+      ("Possible", Null)    ↦ Possible;
+      ("Blocked", obstacle) ↦ Blocked (obstacle_in obstacle);
+      _                     ✗ "unknown control")
+
+stage_json : Stage → Json
+  Starting               ↦ Str "Starting"
+  NoDisplay              ↦ Str "NoDisplay"
+  Hidden scene obstacle  ↦
+      Obj [("Hidden", Obj [("scene", scene_json scene), ("obstacle", obstacle_json obstacle)])]
+  Showing scene control  ↦
+      Obj [("Showing", Obj [("scene", scene_json scene), ("control", control_json control)])]
+
+stage_in : Json → Stage ✗ Text
+  source ↦ variant source ▷ (
+      ("Starting", Null)  ↦ Starting;
+      ("NoDisplay", Null) ↦ NoDisplay;
+      ("Hidden", body)    ↦
+          Hidden (scene_in (field_in body "scene")) (obstacle_in (field_in body "obstacle"));
+      ("Showing", body)   ↦
+          Showing (scene_in (field_in body "scene")) (control_in (field_in body "control"));
+      _                   ✗ "unknown stage")
+
+is_controllable : Stage → Bool
+  Showing _ Possible  ↦ True
+  _                   ↦ False
+
+is_open_to_agents : Stage → Bool
+  Showing Desktop Possible  ↦ True
+  _                         ↦ False
+
+law stage_in
+  ∀ stage. stage_in (stage_json stage) = stage
+
+test stage_json from "crates/artisan-api/src/desktop/shared/screen.rs"
+  Showing (Protected Administrator) (Blocked (Lacking InputControl)) ↦ Obj [(
+      "Showing",
+      Obj [
+          ("scene", Obj [("Protected", Str "Administrator")]),
+          ("control", Obj [("Blocked", Obj [("Permission", Str "InputControl")])])])]

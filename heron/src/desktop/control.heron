@@ -1,0 +1,57 @@
+gives ControlCommand ⊎, ControlFailure ⊎, InputFailure ⊎, control_in, control_failure_json,
+    input_failure_json, input_failure_in, control_words
+
+use std/format/json (Json)
+use desktop/reading (called, named, variant, whole_in)
+use desktop/stage (Obstacle, obstacle_in, obstacle_json)
+
+ControlCommand = Request ⊎ Take ⊎ Release ⊎ Give {to : ℤ} ⊎ Decline {asking : ℤ}
+
+ControlFailure = AgentCannotTake ⊎ PersonActive ⊎ PeopleOnly ⊎ NotControllable ⊎ ViewerGone
+               ⊎ NoControl
+
+InputFailure = NotHolding ⊎ InputBlocked Obstacle ⊎ Untypable ⊎ Unsupported ⊎ InputFailed
+
+largest_participant = 2^64 - 1
+
+commands = [("Request", Request), ("Take", Take), ("Release", Release)]
+
+control_failures = [
+    ("AgentCannotTake", AgentCannotTake),
+    ("PersonActive", PersonActive),
+    ("PeopleOnly", PeopleOnly),
+    ("NotControllable", NotControllable),
+    ("Gone", ViewerGone),
+    ("NotHolding", NoControl)]
+
+input_failures = [
+    ("NotHolding", NotHolding),
+    ("Untypable", Untypable),
+    ("Unsupported", Unsupported),
+    ("Failed", InputFailed)]
+
+control_in : Json → ControlCommand ✗ Text
+  source ↦ variant source ▷ (
+      ("Give", body)    ↦ Give (whole_in body "to" 0 largest_participant);
+      ("Decline", body) ↦ Decline (whole_in body "asking" 0 largest_participant);
+      _                 ↦ called commands source)
+
+control_failure_json : ControlFailure → Json
+  failure ↦ named control_failures (one ↦ one = failure)
+
+control_words : ControlFailure → Text
+  AgentCannotTake  ↦ "An agent cannot take control from a person."
+  PersonActive     ↦ "Someone is using the computer."
+  PeopleOnly       ↦ "This screen can only be controlled by a person."
+  NotControllable  ↦ "The computer does not accept input right now."
+  ViewerGone       ↦ "That viewer has left."
+  NoControl        ↦ "Only the viewer in control can do this."
+
+input_failure_json : InputFailure → Json
+  InputBlocked obstacle  ↦ Obj [("Blocked", obstacle_json obstacle)]
+  failure                ↦ named input_failures (one ↦ one = failure)
+
+input_failure_in : Json → InputFailure ✗ Text
+  source ↦ variant source ▷ (
+      ("Blocked", obstacle) ↦ InputBlocked (obstacle_in obstacle);
+      _                     ↦ called input_failures source)
