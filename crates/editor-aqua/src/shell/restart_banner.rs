@@ -4,7 +4,7 @@ use crate::composer::controller::ComposerTarget;
 use crate::ui::carved::button::{CarvedButton, Content, Tone};
 use crate::ui::chrome::glide::{CubicBezier, Glide, Transition};
 use crate::ui::hint_card::{Phrase, phrase_text};
-use crate::ui::kit::{HitArea, Space, Spaced, Surface, TextRole};
+use crate::ui::kit::{HitArea, Inset, Space, Spaced, Surface, TextRole};
 use crate::ui::theme::ArtisanTheme;
 use aqua_core::{LiveRegion, Role};
 use aqua_ui::element::{Container, Element};
@@ -21,7 +21,7 @@ const SLIDE: Transition = Transition {
     easing: CubicBezier::new(0.22, 1.0, 0.36, 1.0),
 };
 
-const STACK_GAP: Space = Space::S14;
+const REAR_PEEK: Space = Space::S14;
 const REAR_SCALE: f32 = 0.95;
 const REAR_SIZE: Length = Length::Pct(REAR_SCALE * 100.0);
 
@@ -114,7 +114,7 @@ impl Stack {
         } else if glide.target() > 0.0 {
             Container::column()
                 .child(front)
-                .spaced(STACK_GAP)
+                .spaced(Space::from(Inset::Frame))
                 .child(cache)
         } else {
             self.collapsed(theme, &target, front)
@@ -138,6 +138,7 @@ impl Stack {
         let height = size.map_or(0.0, |rect| rect.h);
         let scale = (1.0 - REAR_SCALE).mul_add(progress, REAR_SCALE);
         let shift = size.map_or(0.0, |rect| rect.w * (1.0 - scale) * 0.5);
+        let gap = (Inset::Frame.px() - REAR_PEEK.px()).mul_add(progress, REAR_PEEK.px());
         let transform = aqua_core::Transform2D::scale(scale, scale).then(
             aqua_core::Transform2D::translate(shift, height * (1.0 - scale)),
         );
@@ -162,7 +163,7 @@ impl Stack {
             .child(front)
             .child(
                 Container::column()
-                    .height(Length::Px(height.mul_add(progress, STACK_GAP.px())))
+                    .height(Length::Px(height.mul_add(progress, gap)))
                     .build(),
             )
     }
@@ -173,7 +174,7 @@ impl Stack {
         let rear = Container::column()
             .style(
                 Style::new()
-                    .absolute_at(Some(0.0), Some(STACK_GAP.px()), Some(0.0), Some(0.0))
+                    .absolute_at(Some(0.0), Some(REAR_PEEK.px()), Some(0.0), Some(0.0))
                     .align(aqua_ui::AlignItems::CENTER)
                     .justify(aqua_ui::JustifyContent::CENTER),
             )
@@ -191,7 +192,7 @@ impl Stack {
         )
         .on_activate(move || actions.borrow_mut().push(Action::Hover(show.clone(), true)))
         .build()
-        .style(Style::new().height(Length::Px(STACK_GAP.px())));
+        .style(Style::new().height(Length::Px(REAR_PEEK.px())));
         Container::column().child(rear).child(front).child(preview)
     }
 

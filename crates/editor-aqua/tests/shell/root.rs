@@ -1893,6 +1893,37 @@ fn cache_warning_appears_on_expiry_and_stays_away_once_dismissed_or_turned_off()
     assert!(warning.bottom() <= overview.y);
     assert!(warning.x >= overview.x && warning.right() <= overview.right());
 
+    let park = |shell: &mut editor_aqua::shell::host::Shell, until| {
+        let threads = &mut shell.core.host_mut(&host_id).unwrap().threads;
+        let mut thread = threads.get(&thread_id).unwrap().clone();
+        thread.parked_until = until;
+        threads.insert(thread_id.clone(), thread);
+    };
+    park(&mut shell, Some(started_at + 3_600_000));
+    rebuild(&mut root, &mut shell, &mut resources.ui, &wide_window);
+    test_support::editor::ui::click(&mut resources.ui, "show-cache-warning");
+    let mut driver = Driver {
+        root: &mut root,
+        shell: &mut shell,
+        ui: &mut resources.ui,
+        mode: Drive::Wake,
+        changed: Invalidation::default(),
+    };
+    runtime.dispatch_wake(&mut driver, window_id());
+    rebuild(&mut root, &mut shell, &mut resources.ui, &wide_window);
+    let restart = keyed(&resources.ui, "restart-banner").unwrap();
+    let warning = keyed(&resources.ui, "uncached-thread-banner").unwrap();
+    let overview = keyed(&resources.ui, "artisan-thread-overview").unwrap();
+    let overview_inset = overview.right() - warning.right();
+    let above_warning = warning.y - restart.bottom();
+    let below_warning = overview.y + overview_inset - warning.bottom();
+    assert!(
+        (above_warning - below_warning).abs() < 0.01,
+        "the cards must be evenly spaced: {above_warning} above the warning, {below_warning} below"
+    );
+    park(&mut shell, None);
+    rebuild(&mut root, &mut shell, &mut resources.ui, &wide_window);
+
     test_support::editor::ui::click(&mut resources.ui, "uncached-thread-banner-dismiss");
     let mut driver = Driver {
         root: &mut root,
