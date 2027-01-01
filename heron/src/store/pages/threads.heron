@@ -1,0 +1,252 @@
+gives RunsWanted ⊎, threads_page, Snapshot ⊎, WorkspaceQuery ⊎, snapshot, Workspace ⊎, workspace,
+    items_awaiting_user, turn_holders, Rollback ⊎, all_settings
+
+use std/data/list (any, find_first, last, sorted, take, try_map)
+use std/database/sqlite (Plan, checked_query)
+use std/format/json (Json)
+use std/number/integer (larger, smaller)
+use std/text/text (characters, replace)
+use sqlite (DbError, SQLite)
+use api/failure (Failure, bad_request)
+use api/listing (PendingItem, ThreadCursor, ThreadWindow, ThreadsPage, ThreadsQuery, latest_threads)
+use api/thread (Project, Run, Thread, project_json, run_json, thread_json)
+use json (written)
+use store/items (item_of_row)
+use store/parts (holds_the_turn)
+use store/records (project_in, run_in, runs_in, thread_in)
+use store/rows (BodyRow, ItemRow, ItemsRunningRow, PendingRow, RollbacksCurrentRow, SettingRow)
+use store/settings (readable)
+use store/tx (Halt, Tx, allowed, asked, first_of, given_back, granted)
+use text/spacing (trimmed)
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/items/running.sql" as running_rows
+use sqlite "store/sql/pending/awaiting_user.sql" as awaiting_rows
+use sqlite "store/sql/rollbacks/current.sql" as checkpoint_row
+use sqlite "store/sql/state/latest_runs.sql" as latest_runs
+use sqlite "store/sql/state/live_runs.sql" as live_runs
+use sqlite "store/sql/state/pinned_threads.sql" as pinned_threads
+use sqlite "store/sql/state/projects.sql" as project_rows
+use sqlite "store/sql/state/settings.sql" as setting_rows
+use sqlite "store/sql/state/threads/newer_indexed.sql" as newer_indexed
+use sqlite "store/sql/state/threads/newer_like.sql" as newer_like
+use sqlite "store/sql/state/threads/older_indexed.sql" as older_indexed
+use sqlite "store/sql/state/threads/older_like.sql" as older_like
+
+RunsWanted = AllRuns ⊎ ActiveRuns
+
+WorkspaceQuery = Full ⊎ Compact ⊎ Sidebar ⊎ Resume {since : ℤ}
+
+Rollback = Rollback {found : ℤ, restored : ℤ, set_aside : Text, at : ℤ}
+
+Snapshot = Snapshot {
+    head : ℤ,
+    projects : List Project,
+    threads : List Thread,
+    threads_next : Maybe ThreadCursor,
+    runs : List Run,
+    settings : List (Text × Json),
+    rollback : Maybe Rollback}
+
+Workspace = Workspace {
+    snapshot : Snapshot,
+    resumed_from : Maybe ℤ,
+    waiting : List PendingItem,
+    turn_holders : List PendingItem}
+
+Fitted = Fitted {threads : List Thread, runs : List Run, next : Maybe ThreadCursor}
+
+most_search_bytes = 256
+
+waiting_items = 1000
+
+state_bytes = 24 * 1024 * 1024
+
+first_thread_reserve = 256 * 1024
+
+state_threads = 100
+
+most_pinned = 200
+
+most_live_runs = 400
+
+latest_seq = 2^63 - 1
+
+checked_search : Text → 𝟙 ✗ Failure
+  search ↦ #bytes search > most_search_bytes ▷ (
+      True  ✗ bad_request
+          ("the search is " ⧺ decimal (#bytes search) ⧺ " bytes; the limit is "
+              ⧺ decimal most_search_bytes);
+      False ↦ ())
+
+quoted : Text → Text
+  search ↦ "\"" ⧺ replace search "\"" "\"\"" ⧺ "\""
+
+escaped : Text → Text
+  search ↦ replace (replace (replace search "\\" "\\\\") "%" "\\%") "_" "\\_"
+
+threads_page : Tx × ThreadsQuery × RunsWanted → Task (Tx × ThreadsPage) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, query, wanted ⇒
+    search        = query.search ▷ (Some words ↦ trimmed words; None ↦ "")
+    tx            ← allowed tx (_ ↦ checked_search search)
+    limit         = query.limit ▷ (Some n ↦ larger 1 (smaller n 200); None ↦ 100)
+    (tx, rows)    ← asked tx (page_plan query search (limit + 1))
+    (tx, threads) ← granted tx (_ ↦ try_map (take rows limit) (row ↦ thread_in row.body))
+    ⇒ with_runs tx (page_of threads (#rows > limit) (is_later query.window)) wanted
+
+is_later : ThreadWindow → Bool
+  After _  ↦ True
+  _        ↦ False
+
+cursor_of : ThreadWindow → ThreadCursor
+  Latest         ↦ ThreadCursor latest_seq ""
+  Before cursor  ↦ cursor {activity_seq = smaller cursor.activity_seq latest_seq}
+  After cursor   ↦ cursor {activity_seq = smaller cursor.activity_seq latest_seq}
+
+page_plan : ThreadsQuery × Text × ℤ → Plan BodyRow
+  query, search, count ↦ (is_later query.window, #(characters search) ≥ 3) ▷ (
+      True, True   ↦ newer_indexed archived cursor.activity_seq cursor.id (quoted search) count;
+      True, False  ↦ newer_like archived cursor.activity_seq cursor.id (escaped search) count;
+      False, True  ↦ older_indexed archived cursor.activity_seq cursor.id (quoted search) count;
+      False, False ↦ older_like archived cursor.activity_seq cursor.id (escaped search) count)
+      where cursor   = cursor_of query.window,
+            archived = query.is_archived ▷ (True ↦ 1; False ↦ 0)
+
+page_of : List Thread × Bool × Bool → ThreadsPage
+  threads, more, later ↦ ThreadsPage {
+      threads = later ▷ (True ↦ reverse threads; False ↦ threads),
+      runs = [],
+      next = more ∧ ¬ later ▷ (True ↦ last_cursor threads; False ↦ None),
+      is_newer = later ∧ more}
+
+last_cursor : List Thread → Maybe ThreadCursor
+  threads ↦ last threads ▷ (
+      Some thread ↦ Some (ThreadCursor thread.activity_seq thread.id);
+      None        ↦ None)
+
+with_runs : Tx × ThreadsPage × RunsWanted → Task (Tx × ThreadsPage) ✗ DbError ⊎ Halt needs SQLite
+  tx, page, _   when page.threads = [] ⇒ ! (tx, page)
+  tx, page, wanted  ⇒
+    ids        = sorted (map page.threads (thread ↦ thread.id))
+    (tx, rows) ← asked tx (latest_runs (written (id_list ids)) (wanted = AllRuns))
+    (tx, runs) ← granted tx (_ ↦ runs_in rows)
+    ! (tx, page {runs})
+
+id_list : List Text → Json
+  ids ↦ Arr (map ids (id ↦ Str id))
+
+items_awaiting_user : Tx → Task (Tx × List PendingItem) ✗ DbError ⊎ Halt needs SQLite
+  tx ⇒
+    (tx, rows) ← asked tx (awaiting_rows waiting_items)
+    ! (tx, map rows (row ↦ PendingItem row.id row.thread_id))
+
+turn_holders : Tx × Maybe Text → Task (Tx × List PendingItem) ✗ DbError ⊎ Halt needs SQLite
+  tx, observed ⇒
+    (tx, rows)  ← asked tx (running_rows (observed ▷ (Some id ↦ id; None ↦ "")))
+    (tx, items) ←
+        granted tx (_ ↦ try_map rows (row ↦ item_of_row (ItemRow row.body row.id row.thread_id 0)))
+    ! (tx, map (keep items holds_the_turn) (item ↦ PendingItem item.id item.thread_id))
+
+all_settings : Tx → Task (Tx × List (Text × Json)) ✗ DbError ⊎ Halt needs SQLite
+  tx ⇒
+    (tx, rows) ← asked tx setting_rows
+    ⇒ granted tx (_ ↦ try_map rows setting_in)
+
+setting_in : SettingRow → Text × Json ✗ Failure
+  row ↦ (row.key, readable row.value)
+
+checkpoint : Tx → Task (Tx × (ℤ × Maybe Rollback)) ✗ DbError ⊎ Halt needs SQLite
+  tx ⇒
+    (tx, found) ← first_of tx checkpoint_row
+    ! (
+        tx,
+        found ▷ (
+            Some (RollbacksCurrentRow seq (Some found) (Some restored) (Some set_aside) (Some at)) ↦
+                (seq, Some (Rollback found restored set_aside at));
+            Some row ↦ (row.seq, None);
+            None     ↦ (0, None)))
+
+workspace : Tx × WorkspaceQuery → Task (Tx × Workspace) ✗ DbError ⊎ Halt needs SQLite
+  tx, query ⇒
+    (tx, (held, resumed_from)) ← snapshot tx query
+    (tx, waiting)              ← items_awaiting_user tx
+    (tx, holders)              ← turn_holders tx None
+    ! (tx, Workspace held resumed_from waiting holders)
+
+snapshot : Tx × WorkspaceQuery → Task (Tx × (Snapshot × Maybe ℤ)) ✗ DbError ⊎ Halt needs SQLite
+  tx, query ⇒
+    (tx, (head, rollback)) ← checkpoint tx
+    chosen                 = query ▷ (
+        Resume since ↦ resumed tx head since when since ≤ head ∧ rollback = None;
+        _            ↦ started tx head rollback query)
+    ⇒ chosen
+
+resumed : Tx × ℤ × ℤ → Task (Tx × (Snapshot × Maybe ℤ)) ✗ DbError ⊎ Halt needs SQLite
+  tx, head, since ⇒
+    (tx, settings) ← all_settings tx
+    ! (tx, (Snapshot head [] [] None [] settings None, Some since))
+
+started : Tx × ℤ × Maybe Rollback × WorkspaceQuery → Task (Tx × (Snapshot × Maybe ℤ))
+    ✗ DbError ⊎ Halt needs SQLite
+  tx, head, rollback, query ⇒
+    (tx, rows)     ← asked tx project_rows
+    (tx, projects) ← granted tx (_ ↦ try_map rows (row ↦ project_in row.body))
+    (tx, settings) ← query = Sidebar ▷ (True ↦ given_back tx []; False ↦ all_settings tx)
+    (tx, page)     ← threads_page tx (latest_threads state_threads) (query = Full ▷ (
+        True  ↦ AllRuns;
+        False ↦ ActiveRuns))
+    (tx, pins)     ← asked tx
+        (pinned_threads (written (id_list (map page.threads (thread ↦ thread.id)))) most_pinned)
+    (tx, pinned)   ← granted tx (_ ↦ try_map pins (row ↦ thread_in row.body))
+    (tx, lives)    ← asked tx (live_runs most_live_runs)
+    (tx, live)     ← granted tx (_ ↦ runs_in lives)
+    ! (
+        tx,
+        (
+            fitted_snapshot
+                (Snapshot head projects page.threads page.next page.runs settings rollback) pinned
+                live,
+            None))
+
+size_of : Json → ℤ
+  value ↦ #bytes (written value)
+
+fitted_snapshot : Snapshot × List Thread × List Run → Snapshot
+  held, pinned, live ↦ held {
+      threads = page.threads ⧺ kept_pins,
+      threads_next = page.next,
+      runs = page.runs ⧺ keep kept_live (run ↦ ¬ any page.runs (known ↦ known.id = run.id))}
+      where used                =
+                size_of (Arr (map held.projects project_json)) + size_of (Obj held.settings),
+            (kept_live, after)  = within_bytes live run_json used,
+            (kept_pins, filled) = within_bytes pinned thread_json after,
+            page                = fitted held.threads held.runs held.threads_next filled []
+
+within_bytes : ∀ A. List A × (A → Json) × ℤ → List A × ℤ
+  values, json_of, used ↦ fold values ([], used) ((kept, total), value ↦
+          total + size_of (json_of value) > state_bytes - first_thread_reserve ▷ (
+              True  ↦ (kept, total);
+              False ↦ (value ∷ kept, total + size_of (json_of value))))
+      ▷ (kept, total ↦ (reverse kept, total))
+
+fitted : List Thread × List Run × Maybe ThreadCursor × ℤ × List (Thread × Maybe Run) → Fitted
+  [], _, next, _, done                   ↦ fitted_of (reverse done) next
+  thread ∷ rest, runs, next, used, done  ↦ used + size > state_bytes ▷ (
+      True  ↦ fitted_of (reverse done) (done ▷ (
+          (kept, _) ∷ _ ↦ Some (ThreadCursor kept.activity_seq kept.id);
+          []            ↦ None));
+      False ↦ fitted rest runs next (used + size) ((thread, run) ∷ done))
+      where run  = find_first runs (one ↦ one.thread_id = thread.id),
+            size =
+                size_of (thread_json thread) + (run ▷ (Some one ↦ size_of (run_json one); None ↦ 0))
+
+fitted_of : List (Thread × Maybe Run) × Maybe ThreadCursor → Fitted
+  kept, next ↦ Fitted (map kept (thread, _ ↦ thread)) (present_runs kept) next
+
+present_runs : List (Thread × Maybe Run) → List Run
+  []                    ↦ []
+  (_, Some run) ∷ rest  ↦ run ∷ present_runs rest
+  (_, None) ∷ rest      ↦ present_runs rest

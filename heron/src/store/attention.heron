@@ -1,0 +1,102 @@
+gives Attention ⊎, Reason ⊎, current_attention, notifies
+
+use std/database/sqlite (Plan, checked_query)
+use sqlite (DbError, SQLite)
+use api/failure (Failure)
+use api/thread (Run, RunStatus, Thread, is_daemon, is_unread)
+use daemon/profile (Profile, is_quiet, notifies_in)
+use store/ledger (enabled_key, profile_known)
+use store/records (found_body, found_thread, project_in, run_in)
+use store/rows (BodyRow, PendingResultRow)
+use store/settings (switch_state)
+use store/tx (Halt, Tx, first_of, given_back, granted)
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/pending/question_project.sql" as question_project
+use sqlite "store/sql/pending/result.sql" as pending_result
+
+Attention = AskedUser {thread : Text, item : Text} ⊎ RunEnded {thread : Text, run : Text}
+
+Reason = Questioned ⊎ Ended RunStatus
+
+continues_key = "continue_after_restart"
+
+notifies : Thread × Reason × Maybe Profile × Bool → Bool
+  thread, _, _, _      ↦ False   when thread.is_archived ∨ thread.parent_thread_id ≠ None
+  thread, _, None, _   ↦ False   when is_daemon thread
+  _, Questioned, _, _  ↦ True
+  thread, Ended outcome, assistant, continues  ↦
+      ¬ thread.has_background_work
+          ∧ thread.parked_until = None
+          ∧ announces outcome continues
+          ∧ ¬ is_muted thread assistant
+
+announces : RunStatus × Bool → Bool
+  Interrupted, continues  ↦ ¬ continues
+  status, _               ↦ status = Finished ∨ status = Failed ∨ status = Refused
+
+is_muted : Thread × Maybe Profile → Bool
+  thread, Some profile  ↦ is_daemon thread
+      ∧ (¬ notifies_in profile thread.project_id
+          ∨ is_quiet profile thread.project_id thread.activity_at)
+  _, None               ↦ False
+
+current_attention : Tx × Attention → Task (Tx × Maybe Reason) ✗ DbError ⊎ Halt needs SQLite
+  tx, wanted ⇒
+    (tx, found) ← found_thread tx wanted.thread
+    chosen      = found ▷ (Some thread ↦ attention_in tx thread wanted; None ↦ given_back tx None)
+    ⇒ chosen
+
+attention_in : Tx × Thread × Attention → Task (Tx × Maybe Reason) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, wanted ⇒
+    chosen       = wanted ▷ (
+        AskedUser _ item ↦ question_reason tx thread item;
+        RunEnded _ run   ↦ stop_reason tx thread run)
+    (tx, reason) ← chosen
+    judged       = reason ▷ (Some known ↦ unless_muted tx thread known; None ↦ given_back tx None)
+    ⇒ judged
+
+question_reason : Tx × Thread × Text → Task (Tx × Maybe Reason) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, item ⇒
+    (tx, project) ← found_body tx (question_project thread.project_id item thread.id) project_in
+    ! (
+        tx,
+        project ▷ (
+            Some known ↦ known.is_removed ▷ (True ↦ None; False ↦ Some Questioned);
+            None       ↦ None))
+
+stop_reason : Tx × Thread × Text → Task (Tx × Maybe Reason) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, _   when ¬ is_unread thread ⇒ ! (tx, None)
+  tx, thread, wanted  ⇒
+    (tx, found) ← first_of tx (pending_result thread.id thread.project_id)
+    (tx, run)   ← granted tx (_ ↦ unattended_run found)
+    ! (
+        tx,
+        run ▷ (
+            Some last ↦ Some (Ended last.status) when last.id = wanted ∧ last.status ≠ Running;
+            _         ↦ None))
+
+unattended_run : Maybe PendingResultRow → Maybe Run ✗ Failure
+  Some (PendingResultRow project (Some run))  ↦ (project_in project).is_removed ▷ (
+      True  ↦ None;
+      False ↦ Some (run_in run))
+  _  ↦ None
+
+unless_muted : Tx × Thread × Reason → Task (Tx × Maybe Reason) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, reason ⇒
+    (tx, assistant) ← is_daemon thread ▷ (True ↦ assistant_known tx; False ↦ given_back tx None)
+    (tx, continues) ← switch_state tx continues_key
+    ! (tx, notifies thread reason assistant continues ▷ (True ↦ Some reason; False ↦ None))
+
+assistant_known : Tx → Task (Tx × Maybe Profile) ✗ DbError ⊎ Halt needs SQLite
+  tx ⇒
+    (tx, on) ← switch_state tx enabled_key
+    chosen   = on ▷ (True ↦ some_profile tx; False ↦ given_back tx None)
+    ⇒ chosen
+
+some_profile : Tx → Task (Tx × Maybe Profile) ✗ DbError ⊎ Halt needs SQLite
+  tx ⇒
+    (tx, profile) ← profile_known tx
+    ! (tx, Some profile)

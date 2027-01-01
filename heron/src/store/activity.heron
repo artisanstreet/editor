@@ -1,0 +1,68 @@
+gives Tally ⊎, recounted
+
+use std/data/map as maps
+use std/data/map (Map)
+use std/database/sqlite (Plan, checked_query)
+use sqlite (DbError, SQLite)
+use api/change (Activity)
+use store/pages/changes (highest_seq)
+use store/rows (FoundRow, StateActivityRow)
+use store/tx (Halt, Tx, asked, first_of, given_back)
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/state/activity.sql" as activity_rows
+use sqlite "store/sql/state/projects_changed.sql" as projects_changed
+
+Tally = Tally {through : ℤ, counted : Map Text Activity, total : Activity}
+
+nothing = Activity 0 0 0 0
+
+fresh : ℤ → Tally
+  through ↦ Tally through maps.empty nothing
+
+plus : Activity × Activity × ℤ → Activity
+  total, one, sign ↦ Activity (total.unread + sign * one.unread)
+      (total.running + sign * one.running) (total.questions + sign * one.questions)
+      (total.stopped + sign * one.stopped)
+
+replaced : Tally × Text × Activity → Tally
+  tally, id, next ↦ next = nothing ▷ (
+      True  ↦ tally {counted = maps.drop tally.counted id, total = left};
+      False ↦ tally {counted = maps.put tally.counted id next, total = plus left next 1})
+      where left = maps.find tally.counted id ▷ (
+                Some old ↦ plus tally.total old (-1);
+                None     ↦ tally.total)
+
+recounted : Tx × Maybe Tally → Task (Tx × Tally) ✗ DbError ⊎ Halt needs SQLite
+  tx, cached ⇒
+    (tx, through) ← highest_seq tx
+    chosen        = cached ▷ (
+        Some tally ↦ given_back tx tally when tally.through = through;
+        Some tally ↦ unless_projects_changed tx tally through when tally.through < through;
+        _          ↦ counted_from tx (fresh through) None through)
+    ⇒ chosen
+
+unless_projects_changed : Tx × Tally × ℤ → Task (Tx × Tally) ✗ DbError ⊎ Halt needs SQLite
+  tx, tally, through ⇒
+    (tx, found) ← first_of tx (projects_changed tally.through)
+    chosen      = found ▷ (
+        Some (FoundRow True) ↦ counted_from tx (fresh through) None through;
+        _                    ↦ counted_from tx tally (Some tally.through) through)
+    ⇒ chosen
+
+counted_from : Tx × Tally × Maybe ℤ × ℤ → Task (Tx × Tally) ✗ DbError ⊎ Halt needs SQLite
+  tx, tally, after, through ⇒
+    (tx, rows) ← asked tx (activity_rows after)
+    ! (tx, (fold rows tally (sum, row ↦ replaced sum row.id (activity_in row))) {through})
+
+activity_in : StateActivityRow → Activity
+  row ↦ row.is_visible ▷ (
+      True  ↦ Activity (count_of row.is_unread) (count_of row.is_working) row.questions
+          (count_of row.is_stopped);
+      False ↦ nothing)
+
+count_of : Bool → ℤ
+  True   ↦ 1
+  False  ↦ 0
