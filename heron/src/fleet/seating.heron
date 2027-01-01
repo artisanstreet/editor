@@ -1,0 +1,52 @@
+gives candidates, account_in, has_seat
+
+use std/data/list (find_first, flat_map)
+use api/plan (credits)
+use api/plan as plans
+use api/seat
+use api/sign_in as sign_in
+use api/usage
+use fleet/bay
+use pool/schedule
+
+candidates : Bay → List Candidate
+  bay ↦ flat_map (berths bay) (berth ↦ can_take_runs bay berth ▷ (
+      True  ↦ [Candidate {
+          seat = berth.seat,
+          week = week_in (usage_of berth),
+          session_used = session_used (usage_of berth),
+          resting_until = find_first bay.resting (seat, _ ↦ seat = berth.seat) ▷ (
+              Some (_, until) ↦ Some until;
+              None            ↦ None)}];
+      False ↦ []))
+
+can_take_runs : Bay × Berth → Bool
+  _, berth    ↦ False   when berth.pooling = Excluded
+  bay, berth  ↦ (sign_in_of bay berth, berth.seat) ▷ (
+      (sign_in.SignedIn _ _, Primary) ↦ True;
+      (sign_in.SignedIn _ (Some (plans.Known plan)), _) ↦ credits plan ≠ None;
+      _                               ↦ False)
+
+shared_windows : Maybe UsageLimits × UsageCadence → List UsageWindow
+  None, _               ↦ []
+  Some limits, cadence  ↦
+      keep limits.windows (window ↦ window.scope = None ∧ window.cadence = cadence)
+
+week_in : Maybe UsageLimits → Week
+  usage ↦ flat_map (shared_windows usage Week) (window ↦ window.resets_at ▷ (
+          Some resets_at ↦ [Started {used = window.used_percent, resets_at}];
+          None           ↦ []))
+      ▷ (week ∷ _ ↦ week; [] ↦ Unstarted)
+
+session_used : Maybe UsageLimits → F64
+  usage ↦ fold (shared_windows usage Session) 0.0 (most, window ↦ most < window.used_percent ▷ (
+      True  ↦ window.used_percent;
+      False ↦ most))
+
+account_in : Bay × Seat → Maybe Text
+  bay, seat ↦ berth_at bay seat ▷ (
+      None       ↦ None;
+      Some berth ↦ sign_in_of bay berth ▷ (sign_in.SignedIn account _ ↦ account; _ ↦ None))
+
+has_seat : Bay × Seat → Bool
+  bay, seat ↦ home_at bay seat ≠ None

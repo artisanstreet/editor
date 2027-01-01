@@ -1,0 +1,74 @@
+gives Integrity ⊎, PublishedVersion ⊎, AccountStatus ⊎, EngineStatus ⊎, status_json
+
+use std/format/json (Json)
+use api/discovery (DiscoveryState, discovery_json, known)
+use api/engine
+use api/fields
+use api/install as install
+use api/model (Model, model_json)
+use api/seat
+use api/sign_in as sign_in
+use api/usage
+use event (SlashCommand, command_json)
+
+Integrity = VendorSha256 ⊎ VendorSha512 ⊎ NpmSha512
+
+PublishedVersion = PublishedVersion {
+    version : Text,
+    is_installed : Bool,
+    is_current : Bool,
+    is_unsupported : Bool}
+
+AccountStatus = AccountStatus {
+    id : Text,
+    sign_in : sign_in.SignInState,
+    usage : Maybe UsageLimits,
+    pooling : Pooling}
+
+EngineStatus = EngineStatus {
+    discovery : DiscoveryState,
+    engine : EngineId,
+    install : install.InstallState,
+    sign_in : sign_in.SignInState,
+    models : List Model,
+    default_model : Maybe Text,
+    commands : List SlashCommand,
+    usage : Maybe UsageLimits,
+    integrity : Maybe Integrity,
+    versions : List PublishedVersion,
+    accounts : List AccountStatus,
+    primary_pooling : Pooling}
+
+integrity_name : Integrity → Text
+  VendorSha256  ↦ "vendor_sha256"
+  VendorSha512  ↦ "vendor_sha512"
+  NpmSha512     ↦ "npm_sha512"
+
+version_json : PublishedVersion → Json
+  one ↦ object [
+      words "version" one.version,
+      flagged "installed" one.is_installed,
+      flagged "current" one.is_current,
+      flagged "unsupported" one.is_unsupported]
+
+account_json : AccountStatus → Json
+  account ↦ object [
+      words "id" account.id,
+      [("sign_in", sign_in.sign_in_json account.sign_in)],
+      member_if "usage" account.usage usage_json,
+      pooling_json "pooling" account.pooling]
+
+status_json : EngineStatus → Json
+  status ↦ object [
+      member_if "discovery" (known status.discovery) discovery_json,
+      words "engine" (engine_name status.engine),
+      [("install", install.install_json status.install)],
+      [("sign_in", sign_in.sign_in_json status.sign_in)],
+      listed "models" status.models model_json,
+      known_words "default_model" status.default_model,
+      filled "commands" status.commands command_json,
+      member_if "usage" status.usage usage_json,
+      member_if "integrity" status.integrity (kind ↦ Str (integrity_name kind)),
+      filled "versions" status.versions version_json,
+      filled "accounts" status.accounts account_json,
+      pooling_json "primary_pooling" status.primary_pooling]

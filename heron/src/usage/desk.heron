@@ -1,0 +1,97 @@
+gives Desk, Moment ⊎, Answer ⊎, new_desk, wanted, told_of, settled, foretold, unreadable,
+    invalidated, is_reading, last_of, epoch_of
+
+use api/plan (Plan, PlanReading)
+use api/usage
+use usage/cache
+
+Moment = Moment {steady : ℤ, wall : ℤ}
+
+Desk = Desk {last : Last, epoch : ℤ, reading : Maybe ℤ, is_owed : Bool}
+
+Answer = Read Reading ⊎ Unread
+
+new_desk = Desk {last = nothing_read, epoch = 0, reading = None, is_owed = False}
+
+epoch_of : Desk → ℤ
+  desk ↦ desk.epoch
+
+last_of : Desk → Last
+  desk ↦ desk.last
+
+is_reading : Desk → Bool
+  desk ↦ desk.reading ≠ None
+
+wanted : Desk × Bool × ℤ → Desk × Maybe ℤ
+  desk, is_forced, now ↦ desk.reading ▷ (
+      Some epoch ↦ (desk {is_owed = desk.is_owed ∨ epoch ≠ desk.epoch}, None);
+      None       ↦ is_forced ∨ is_due desk now ▷ (True ↦ started desk; False ↦ (desk, None)))
+
+started : Desk → Desk × Maybe ℤ
+  desk ↦ (desk {reading = Some desk.epoch, is_owed = False}, Some desk.epoch)
+
+is_due : Desk × ℤ → Bool
+  desk, now ↦ due_at desk.last ▷ (Some at ↦ at ≤ now; None ↦ True)
+
+told_of : Desk × ℤ × Answer × Moment → Desk
+  desk, epoch, answer, now ↦ epoch = desk.epoch ▷ (
+      False ↦ desk;
+      True  ↦ answer ▷ (
+          Read reading ↦ desk {last = with_reading desk.last reading now.steady now.wall};
+          Unread       ↦ unreadable desk now))
+
+unreadable : Desk × Moment → Desk
+  desk, now ↦ desk {last = with_attempt desk.last now.steady now.wall True}
+
+foretold : Desk × ℤ × ℤ × List (Maybe UsageForecast) → Desk
+  desk, epoch, read_at, forecasts ↦ epoch = desk.epoch ▷ (
+      True  ↦ desk {last = with_forecasts desk.last read_at forecasts};
+      False ↦ desk)
+
+settled : Desk → Desk × Maybe ℤ
+  desk ↦ desk.is_owed ▷ (True ↦ started desk; False ↦ (desk {reading = None}, None))
+
+invalidated : Desk → Desk
+  desk ↦ desk {last = nothing_read, epoch = desk.epoch + 1}
+
+Step = AtWant Bool ⊎ AtAnswer Bool ⊎ AtSettle ⊎ AtInvalid
+
+stepped : (Desk × List ℤ) × Step → Desk × List ℤ
+  (desk, runs), step ↦ step ▷ (
+      AtWant is_forced ↦ more runs (wanted desk is_forced 0);
+      AtAnswer is_good ↦ desk.reading ▷ (
+          Some epoch ↦
+              (told_of desk epoch (is_good ▷ (True ↦ some_reading; False ↦ Unread)) start, runs);
+          None       ↦ (desk, runs));
+      AtSettle         ↦ desk.reading ▷ (Some _ ↦ more runs (settled desk); None ↦ (desk, runs));
+      AtInvalid        ↦ (invalidated desk, runs))
+
+start = Moment {steady = 0, wall = 0}
+
+some_reading = Read
+    (Reading {
+        limits = UsageLimits {windows = [], spend = None, read_at = 0},
+        plan = Some (Known ApiKey)})
+
+more : List ℤ × (Desk × Maybe ℤ) → Desk × List ℤ
+  runs, (desk, run) ↦ (desk, run ▷ (Some epoch ↦ epoch ∷ runs; None ↦ runs))
+
+walked : List Step → Desk × List ℤ
+  steps ↦ fold steps (new_desk, []) stepped
+
+has_usage : Desk → Bool
+  desk ↦ plan_in desk.last ≠ None
+
+law wanted
+  ∀ steps : List Step.
+      walked steps ▷ (desk, _ ↦ wanted desk True 0 ▷ (_, run ↦ (run = None) = is_reading desk))
+
+law invalidated
+  ∀ steps : List Step. walked steps ▷ (desk, _ ↦
+      ¬ has_usage (told_of (invalidated desk) desk.epoch some_reading start))
+
+law settled
+  ∀ steps : List Step.
+      walked steps ▷ (desk, _ ↦
+      wanted (invalidated (wanted desk True 0 ▷ (busy, _ ↦ busy))) True 0 ▷ (owed, _ ↦
+      settled owed ▷ (again, run ↦ run = Some again.epoch)))

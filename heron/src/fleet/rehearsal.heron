@@ -1,0 +1,100 @@
+gives settles, reads_once
+
+use std/data/list (count, is_empty, item)
+use api/engine
+use api/plan as plan
+use api/seat
+use api/sign_in as sign_in
+use api/usage
+use catalog/desk as shelves
+use fleet/bay
+use sign_in/lane as lane
+use usage/cache as cache
+use usage/desk as desks
+
+some_reading = desks.Read
+    (cache.Reading {
+        limits = UsageLimits {windows = [], spend = None, read_at = 0},
+        plan = Some (plan.Known plan.ApiKey)})
+
+Move = Ask (0‥7) ⊎ Finish (0‥3) Bool
+
+World = World {bay : Bay, open : List Act}
+
+asked : 0‥7 → Event
+  0  ↦ SigningIn Primary lane.LoginWanted
+  1  ↦ SigningIn Primary lane.CancelWanted
+  2  ↦ SigningIn Primary lane.LogoutWanted
+  3  ↦ SigningIn Primary lane.CheckWanted
+  4  ↦ UsageWanted Primary True
+  5  ↦ UsageWanted Primary False
+  6  ↦ ModelsWanted False
+  _  ↦ ModelsSetAside
+
+endings : Act × Bool → List Event
+  ReadUsage seat _ epoch, is_well               ↦ [
+      UsageTold seat epoch (is_well ▷ (True ↦ some_reading; False ↦ desks.Unread)),
+      UsageSettled seat]
+  ListModels mark _, is_well                    ↦ [ModelsEnded mark
+      (is_well ▷ (True ↦ shelves.Listed [] None; False ↦ shelves.Unlisted "offline")) None]
+  Lane seat _ (lane.Check epoch), is_well       ↦ checked_as seat epoch is_well
+  Lane seat _ (lane.StartLogout epoch), _       ↦ checked_as seat epoch False
+  Lane seat _ (lane.StartLogin login), is_well  ↦
+      [SigningIn seat (lane.LoginEnded login (is_well ▷ (True ↦ None; False ↦ Some "denied")))]
+  _, _  ↦ []
+
+checked_as : Seat × ℤ × Bool → List Event
+  seat, epoch, is_in ↦ [
+      SigningIn seat (lane.Checked epoch (is_in ▷ (
+          True  ↦ sign_in.SignedIn {account = Some "ada", plan = None};
+          False ↦ sign_in.SignedOut))),
+      CheckEnded seat epoch]
+
+told_to : World × List Event → World
+  world, events ↦ fold events world (world, event ↦
+      heard world.bay event (desks.Moment {steady = 0, wall = 0}) ▷ (said ↦
+      World {bay = said.bay, open = world.open ⧺ said.acts}))
+
+moved : World × Move → World
+  world, Ask n             ↦ told_to world [asked n]
+  world, Finish n is_well  ↦ finished world n is_well
+
+finished : World × ℤ × Bool → World
+  world, n, is_well ↦ item world.open n ▷ (
+      Some act ↦ told_to (world {open = without_item world.open n}) (endings act is_well);
+      None     ↦ world)
+
+without_item : List Act × ℤ → List Act
+  [], _          ↦ []
+  _ ∷ rest, 0    ↦ rest
+  act ∷ rest, n  ↦ act ∷ without_item rest (n - 1)
+
+walked : List Move → World
+  moves ↦ fold moves (World {bay = new_bay OpenCode False False None "home", open = []}) moved
+
+drained : World × ℕ → World
+  world, 0  ↦ world
+  world, n  ↦ world.open ▷ ([] ↦ world; _ ↦ drained (finished world 0 True) (n - 1))
+
+reads_in : List Act → ℕ × ℕ
+  acts ↦ (
+      count acts (act ↦ act ▷ (ReadUsage _ _ _ ↦ True; _ ↦ False)),
+      count acts (act ↦ act ▷ (ListModels _ _ ↦ True; _ ↦ False)))
+
+is_calm : Bay → Bool
+  bay ↦ ¬ desks.is_reading bay.primary.desk
+      ∧ ¬ shelves.is_reading bay.shelf
+      ∧ ¬ shelves.refreshable bay.shelf
+      ∧ bay.primary.checking = None
+
+settles : List Move → Bool
+  moves ↦ is_empty world.open ∧ is_calm world.bay   where world = drained (walked moves) 200
+
+reads_once : List Move → Bool
+  moves ↦ reads_in (walked moves).open ▷ (usage, models ↦ usage ≤ 1 ∧ models ≤ 1)
+
+law settles
+  ∀ moves : List Move. settles moves
+
+law reads_once
+  ∀ moves : List Move. reads_once moves

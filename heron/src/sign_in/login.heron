@@ -1,4 +1,4 @@
-gives Letter ⊎, LoggingIn, prompt_seen, logged_in, key_saved
+gives Letter ⊎, Entering, LoggingIn, prompt_seen, logged_in, key_saved
 
 use std/data/bytes (lossy_text)
 use std/system/clock (steady_time)
@@ -22,9 +22,15 @@ use trouble (reason)
 
 port prompt_seen : Prompt → 𝟙
 
-ports LoggingIn = opencode.Holding, Keeping, read_pipe, prompt_seen
+ports Entering  = opencode.Holding, Keeping, read_pipe
+ports LoggingIn = Entering, prompt_seen
 
-Letter = Coded {code : Text, told : Mailbox (Maybe Text)} ⊎ Said Text ⊎ Silent ⊎ Left Ended ⊎ Lost
+Letter = Coded {code : Text, told : Mailbox (Maybe Text)}
+       ⊎ Cancelled
+       ⊎ Said Text
+       ⊎ Silent
+       ⊎ Left Ended
+       ⊎ Lost
 
 patience = 15 * 60 * 1000
 
@@ -108,11 +114,17 @@ too_late : Login → Task (Maybe Text) needs Ending
     ← killed login.tree ▷ (_ ↦ (); ✗ _ ↦ ())
     ! Some (display_name login.post.engine ⧺ " sign-in timed out")
 
+cancelled : Login → Task (Maybe Text) needs Ending
+  login ⇒
+    ← killed login.tree ▷ (_ ↦ (); ✗ _ ↦ ())
+    ! None
+
 each_followed : Login × List Letter → Task (Maybe Text)
     needs write_pipe, steady_time, prompt_seen, Ending
   login, []              ⇒ ⇒ following login
   login, letter ∷ later  ⇒ ⇒ letter ▷ (
       Said words      ↦ read_further login words later;
+      Cancelled       ↦ cancelled login;
       Silent          ↦ each_followed (login {open = login.open - 1}) later;
       Coded code told ↦ code_sent login code told later;
       Left (Exited 0) ↦ answer None;

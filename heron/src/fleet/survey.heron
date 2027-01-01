@@ -1,0 +1,66 @@
+gives Surveying, surveyed
+
+use std/system/file (folder_entries)
+use api/engine
+use api/seat
+use distribution/layout
+use distribution/progress as progress
+use fleet/bay
+use fleet/door
+use pool/accounts
+use trouble (warned)
+
+ports Surveying = Pointing, Listing, warned
+
+surveyed : Fleet × EngineId → Task Ground needs Surveying
+  fleet, engine ⇒
+    found           ← installed fleet.root engine fleet.shop.platform ▷ (
+        version ↦ Known version;
+        ✗ why   ↦ Hidden why)
+    built           ← built_versions fleet engine
+    accounts        ← pools_accounts engine ▷ (
+        True  ↦ pool_of fleet engine;
+        False ↦ answer (Some []))
+    primary_pooling ← pooling_at (primary_marker (accounts_folder fleet.root engine))
+    ! Ground {
+        install = found ▷ (
+            Known version ↦ progress.Loaded version;
+            Hidden why    ↦ progress.Failed why),
+        current = found ▷ (Known version ↦ version; Hidden _ ↦ None),
+        built,
+        accounts,
+        primary_pooling}
+
+Install = Known (Maybe Text) ⊎ Hidden Text
+
+built_versions : Fleet × EngineId → Task (List Text) needs Surveying
+  fleet, engine ⇒
+    entries ← versions_folder fleet.root engine @ folder_entries ▷ (✗ _ ↦ [])
+    ⇒ each_built fleet engine (map entries (name, _ ↦ name)) []
+
+each_built : Fleet × EngineId × List Text × List Text → Task (List Text) needs Surveying
+  _, _, [], built                    ⇒ ! built
+  fleet, engine, name ∷ rest, built  ⇒
+    path ← executable fleet.root engine fleet.shop.platform name
+    ⇒ each_built fleet engine rest (path ▷ (Some _ ↦ name ∷ built; None ↦ built))
+
+pool_of : Fleet × EngineId → Task (Maybe (List (Text × Text × Pooling))) needs Surveying
+  fleet, engine ⇒
+    folder = accounts_folder fleet.root engine
+    found  ← listed_accounts folder ▷ (ids ↦ Listed ids; ✗ why ↦ Unlisted why)
+    ⇒ found ▷ (Listed ids ↦ each_pooled folder ids []; Unlisted why ↦ unlisted why)
+
+Pool = Listed (List Text) ⊎ Unlisted Text
+
+unlisted : Text → Task (Maybe (List (Text × Text × Pooling))) needs warned
+  why ⇒
+    ← why @ warned
+    ! None
+
+each_pooled : Text × List Text × List (Text × Text × Pooling)
+    → Task (Maybe (List (Text × Text × Pooling))) needs Surveying
+  _, [], found              ⇒ ! Some (reverse found)
+  folder, id ∷ rest, found  ⇒
+    home    = folder ⧺ "/" ⧺ id
+    pooling ← pooling_at (pooled_marker home)
+    ⇒ each_pooled folder rest ((id, home, pooling) ∷ found)

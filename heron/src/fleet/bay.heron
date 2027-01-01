@@ -1,0 +1,438 @@
+gives Berth ⊎, Bay ⊎, Ground ⊎, Scan ⊎, Said ⊎, Event ⊎, Act ⊎, Change ⊎, new_bay, heard, status_of,
+    berths, berth_at, sign_in_of, usage_of, awake, retry_models_at, next_read_at, due_seats, home_at
+
+use std/data/list (any, find_first, flat_map)
+use api/engine
+use api/seat
+use api/sign_in as sign_in
+use api/status
+use api/usage
+use catalog/desk as shelves
+use distribution/progress as progress
+use distribution/spec (meets_minimum)
+use engine/slash
+use event (SlashCommand)
+use json as json
+use sign_in/lane as lane
+use usage/cache (due_at, limits_in, plan_in)
+use usage/desk as desks
+
+Berth = Berth {
+    seat : Seat,
+    home : Text,
+    lane : lane.Lane,
+    desk : desks.Desk,
+    shown : Text,
+    pooling : Pooling,
+    is_followed : Bool,
+    checking : Maybe ℤ}
+
+Bay = Bay {
+    engine : EngineId,
+    is_wsl : Bool,
+    accepts_code : Bool,
+    integrity : Maybe Integrity,
+    install : progress.State,
+    primary : Berth,
+    pooled : List Berth,
+    shelf : shelves.Shelf,
+    versions : List PublishedVersion,
+    commands : List SlashCommand,
+    resting : List (Seat × ℤ),
+    scan : Scan,
+    releases : ℤ}
+
+Scan = Scan {since : Maybe ℤ, is_running : Bool}
+
+Ground = Ground {
+    install : progress.Event,
+    current : Maybe Text,
+    built : List Text,
+    accounts : Maybe (List (Text × Text × Pooling)),
+    primary_pooling : Pooling}
+
+Event = Looked
+      ⊎ Announced
+      ⊎ Installing progress.Event
+      ⊎ Reconciled Ground
+      ⊎ SigningIn {seat : Seat, event : lane.Event}
+      ⊎ CheckEnded {seat : Seat, epoch : ℤ}
+      ⊎ UsageWanted {seat : Seat, is_forced : Bool}
+      ⊎ UsageTold {seat : Seat, epoch : ℤ, answer : desks.Answer}
+      ⊎ UsageForeseen {epoch : ℤ, read_at : ℤ, forecasts : List (Maybe UsageForecast)}
+      ⊎ UsageSettled {seat : Seat}
+      ⊎ ScanWanted
+      ⊎ ScanEnded (Maybe ℤ)
+      ⊎ LoginReplaced {seat : Seat}
+      ⊎ ModelsWanted {is_retry : Bool}
+      ⊎ ModelsEnded {
+            mark : shelves.Mark,
+            answer : shelves.Answer,
+            commands : Maybe (List SlashCommand)}
+      ⊎ ModelsSetAside
+      ⊎ ModelsOutdated
+      ⊎ CommandsTold (List SlashCommand)
+      ⊎ VersionsTold {versions : List Text, ground : Ground}
+      ⊎ Resting {seat : Seat, until : ℤ}
+      ⊎ Joined {account : Text, home : Text, pooling : Pooling}
+      ⊎ Left {account : Text}
+      ⊎ PoolingSet {seat : Seat, pooling : Pooling}
+      ⊎ Released
+
+Act = ReadUsage {seat : Seat, home : Text, epoch : ℤ}
+    ⊎ ListModels {mark : shelves.Mark, is_gentle : Bool}
+    ⊎ Lane {seat : Seat, home : Text, act : lane.Act}
+
+Change = Full ⊎ InstallMoved ⊎ UsageChanged {is_new : Bool} ⊎ DiscoveryChanged ⊎ SignInChanged
+
+Said = Said {bay : Bay, changes : List Change, acts : List Act}
+
+new_bay : EngineId × Bool × Bool × Maybe Integrity × Text → Bay
+  engine, is_wsl, accepts_code, integrity, home ↦ Bay {
+      engine,
+      is_wsl,
+      accepts_code,
+      integrity,
+      install = progress.Absent,
+      primary = new_berth Primary home Included,
+      pooled = [],
+      shelf = shelves.new_shelf,
+      versions = [],
+      commands = [],
+      resting = [],
+      scan = Scan {since = None, is_running = False},
+      releases = 0}
+
+new_berth : Seat × Text × Pooling → Berth
+  seat, home, pooling ↦ Berth {
+      seat,
+      home,
+      lane = lane.new_lane,
+      desk = desks.new_desk,
+      shown = "",
+      pooling,
+      is_followed = False,
+      checking = None}
+
+berths : Bay → List Berth
+  bay ↦ bay.primary ∷ bay.pooled
+
+berth_at : Bay × Seat → Maybe Berth
+  bay, seat ↦ find_first (berths bay) (berth ↦ berth.seat = seat)
+
+home_at : Bay × Seat → Maybe Text
+  bay, seat ↦ berth_at bay seat ▷ (Some berth ↦ Some berth.home; None ↦ None)
+
+with_berth : Bay × Berth → Bay
+  bay, berth ↦ berth.seat ▷ (
+      Primary ↦ bay {primary = berth};
+      _       ↦
+          bay {pooled = map bay.pooled (one ↦ one.seat = berth.seat ▷ (True ↦ berth; False ↦ one))})
+
+sign_in_of : Bay × Berth → sign_in.SignInState
+  bay, berth ↦ (lane.lane_state berth.lane bay.accepts_code, plan_in (desks.last_of berth.desk)) ▷ (
+      (sign_in.SignedIn account _, Some plan) ↦ sign_in.SignedIn {account, plan = Some plan};
+      (state, _)                              ↦ state)
+
+usage_of : Berth → Maybe UsageLimits
+  berth ↦ limits_in (desks.last_of berth.desk)
+
+retry_models_at : Bay → Maybe ℤ
+  bay ↦ shelves.retry_at bay.shelf
+
+sleeps : Bay × Berth → Bool
+  bay, berth ↦ bay.engine = Claude
+      ∧ bay.is_wsl
+      ∧ lane.lane_state berth.lane bay.accepts_code = sign_in.SignedOut
+
+awake : Bay → List Berth
+  bay ↦ keep (berths bay) (berth ↦ ¬ sleeps bay berth)
+
+readers : Bay → List Berth
+  bay ↦ keep (awake bay) (berth ↦ ¬ desks.is_reading berth.desk)
+
+read_at : Berth → ℤ
+  berth ↦ due_at (desks.last_of berth.desk) ▷ (Some at ↦ at; None ↦ 0)
+
+next_read_at : Bay → Maybe ℤ
+  bay ↦ fold (readers bay) None (soonest, berth ↦ soonest ▷ (
+      Some at ↦ Some at when at ≤ read_at berth;
+      _       ↦ Some (read_at berth)))
+
+due_seats : Bay × ℤ → List Seat
+  bay, now ↦ flat_map (readers bay) (berth ↦ read_at berth ≤ now ▷ (
+      True  ↦ [berth.seat];
+      False ↦ []))
+
+status_of : Bay → EngineStatus
+  bay ↦ EngineStatus {
+      discovery = shelves.discovery_in bay.shelf,
+      engine = bay.engine,
+      install = progress.shown bay.install,
+      sign_in = sign_in_of bay bay.primary,
+      models = shelves.models_in bay.shelf,
+      default_model = shelves.default_in bay.shelf,
+      commands = offered bay.engine bay.commands,
+      usage = usage_of bay.primary,
+      integrity = bay.integrity,
+      versions = bay.versions,
+      accounts = flat_map bay.pooled (berth ↦ account_of bay berth),
+      primary_pooling = bay.primary.pooling}
+
+account_of : Bay × Berth → List AccountStatus
+  bay, berth ↦ berth.seat ▷ (
+      Primary   ↦ [];
+      Pooled id ↦ [AccountStatus {
+          id,
+          sign_in = sign_in_of bay berth,
+          usage = usage_of berth,
+          pooling = berth.pooling}])
+
+quiet : Bay → Said
+  bay ↦ Said {bay, changes = [], acts = []}
+
+announced : Bay → Said
+  bay ↦ Said {bay, changes = [Full], acts = []}
+
+followed_by : Said × (Bay → Said) → Said
+  said, next ↦ next said.bay ▷ (Said bay changes acts ↦
+      Said {bay, changes = said.changes ⧺ changes, acts = said.acts ⧺ acts})
+
+heard : Bay × Event × desks.Moment → Said
+  bay, event, now ↦ event ▷ (
+      Looked                       ↦ quiet bay;
+      Announced                    ↦ announced bay;
+      Installing step              ↦ Said {
+          bay = bay {install = progress.heard bay.install step},
+          changes = step ▷ (progress.Moved _ _ ↦ [InstallMoved]; _ ↦ [Full]),
+          acts = []};
+      Reconciled ground            ↦ reconciled bay ground;
+      SigningIn seat step          ↦ at_berth bay seat (berth ↦ signed bay berth step now);
+      CheckEnded seat epoch        ↦ at_berth bay seat (berth ↦
+          quiet
+              (with_berth bay
+                  (berth {
+                      checking = berth.checking = Some epoch ▷ (
+                          True  ↦ None;
+                          False ↦ berth.checking)})));
+      ScanWanted                   ↦ quiet (bay {scan = bay.scan {is_running = True}});
+      ScanEnded since              ↦ quiet
+          (bay {
+              scan = Scan {
+                  since = since ▷ (Some _ ↦ since; None ↦ bay.scan.since),
+                  is_running = False}});
+      UsageWanted seat is_forced   ↦
+          at_berth bay seat (berth ↦ usage_wanted bay berth is_forced now);
+      UsageTold seat epoch answer  ↦
+          at_berth bay seat (berth ↦ usage_told bay berth epoch answer now);
+      UsageForeseen epoch at found ↦ foreseen bay epoch at found;
+      UsageSettled seat            ↦ at_berth bay seat (berth ↦ usage_settled bay berth);
+      LoginReplaced seat           ↦ at_berth bay seat (berth ↦ replaced bay berth);
+      ModelsWanted is_retry        ↦ models_wanted bay is_retry;
+      ModelsEnded mark answer told ↦ models_ended bay mark answer told now;
+      ModelsSetAside               ↦ quiet (bay {shelf = shelves.set_aside bay.shelf});
+      ModelsOutdated               ↦ quiet (bay {shelf = shelves.invalidated bay.shelf});
+      CommandsTold commands        ↦ commands_told bay commands ▷ (next, is_new ↦ is_new ▷ (
+          True  ↦ announced next;
+          False ↦ quiet next));
+      VersionsTold versions ground ↦
+          announced (bay {versions = map versions (version ↦ published bay.engine ground version)});
+      Resting seat until           ↦
+          quiet (bay {resting = (seat, until) ∷ keep bay.resting (one, _ ↦ one ≠ seat)});
+      Joined account home pooling  ↦ announced (joined bay account home pooling);
+      Left account                 ↦ left bay account;
+      PoolingSet seat pooling      ↦
+          at_berth bay seat (berth ↦ announced (with_berth bay (berth {pooling})));
+      Released                     ↦ quiet (bay {releases = bay.releases + 1}))
+
+replaced : Bay × Berth → Said
+  bay, berth ↦ quiet (next {shelf = shelves.invalidated bay.shelf})
+      where next = with_berth bay (berth {desk = desks.invalidated berth.desk})
+
+at_berth : Bay × Seat × (Berth → Said) → Said
+  bay, seat, change ↦ berth_at bay seat ▷ (Some berth ↦ change berth; None ↦ quiet bay)
+
+published : EngineId × Ground × Text → PublishedVersion
+  engine, ground, version ↦ PublishedVersion {
+      version,
+      is_installed = any ground.built (built ↦ built = version),
+      is_current = ground.current = Some version,
+      is_unsupported = ¬ meets_minimum engine version}
+
+reconciled : Bay × Ground → Said
+  bay, ground ↦ is_changed bay next ▷ (True ↦ announced next; False ↦ quiet next)
+      where accounts = ground.accounts ▷ (Some found ↦ found; None ↦ pool_in bay),
+            settled  = progress.is_settled bay.install ▷ (
+                True  ↦ progress.heard bay.install ground.install;
+                False ↦ bay.install),
+            kept     = keep bay.pooled (berth ↦ any accounts (id, _, _ ↦ berth.seat = Pooled id)),
+            next     = fold accounts
+                (bay {
+                    install = settled,
+                    versions = map bay.versions (one ↦ published bay.engine ground one.version),
+                    primary = bay.primary {pooling = ground.primary_pooling},
+                    pooled = kept})
+                (bay, (id, home, pooling) ↦ joined bay id home pooling)
+
+pool_in : Bay → List (Text × Text × Pooling)
+  bay ↦ flat_map bay.pooled (berth ↦ berth.seat ▷ (
+      Pooled id ↦ [(id, berth.home, berth.pooling)];
+      Primary   ↦ []))
+
+is_changed : Bay × Bay → Bool
+  old, new ↦ old.install ≠ new.install ∨ old.versions ≠ new.versions ∨ pools_in old ≠ pools_in new
+
+pools_in : Bay → List (Seat × Pooling)
+  bay ↦ map (berths bay) (berth ↦ (berth.seat, berth.pooling))
+
+joined : Bay × Text × Text × Pooling → Bay
+  bay, account, home, pooling ↦ berth_at bay (Pooled account) ▷ (
+      Some berth ↦ with_berth bay (berth {pooling});
+      None       ↦ bay {pooled = bay.pooled ⧺ [new_berth (Pooled account) home pooling]})
+
+left : Bay × Text → Said
+  bay, account ↦ at_berth bay (Pooled account) (berth ↦ Said {
+      bay = bay {pooled = keep bay.pooled (one ↦ one.seat ≠ berth.seat)},
+      changes = [Full],
+      acts = [Lane berth.seat berth.home lane.StopLogin]})
+
+signed : Bay × Berth × lane.Event × desks.Moment → Said
+  bay, berth, step, now ↦ lane.heard berth.lane step
+      ▷ (next, acts ↦ followed_by
+          (Said {
+              bay = with_berth (shelved bay berth step) moved,
+              changes = sign_in_of bay berth = sign_in_of bay moved ▷ (
+                  True  ↦ [];
+                  False ↦ [sign_in_change berth]),
+              acts = map acts (act ↦ Lane berth.seat berth.home act)})
+          (bay ↦ has_moved ∧ moved.is_followed ▷ (
+              True  ↦ after_sign_in bay moved now;
+              False ↦ quiet bay))
+          where state     = lane.lane_state next bay.accepts_code,
+                has_moved = lane.lane_state berth.lane bay.accepts_code ≠ state,
+                is_over   = is_logout step ∨ has_moved ∧ berth.is_followed ∧ is_settled state,
+                moved     = berth {
+                    lane = next,
+                    desk = is_over ▷ (True ↦ desks.invalidated berth.desk; False ↦ berth.desk),
+                    checking = check_in acts berth.checking,
+                    is_followed = berth.is_followed ∨ starts_following step})
+
+check_in : List lane.Act × Maybe ℤ → Maybe ℤ
+  acts, before ↦ fold acts before (known, act ↦ act ▷ (
+      lane.Check epoch       ↦ Some epoch;
+      lane.StartLogout epoch ↦ Some epoch;
+      _                      ↦ known))
+
+is_logout : lane.Event → Bool
+  lane.LogoutWanted  ↦ True
+  _                  ↦ False
+
+is_cancel : lane.Event → Bool
+  lane.CancelWanted  ↦ True
+  _                  ↦ False
+
+sign_in_change : Berth → Change
+  berth ↦ berth.seat ▷ (Primary ↦ SignInChanged; _ ↦ Full)
+
+shelved : Bay × Berth × lane.Event → Bay
+  bay, berth, step ↦ berth.seat = Primary ∧ changes_account step ▷ (
+      True  ↦ bay {shelf = shelves.invalidated bay.shelf};
+      False ↦ bay)
+
+changes_account : lane.Event → Bool
+  lane.LoginWanted   ↦ True
+  lane.KeyGiven _    ↦ True
+  lane.LogoutWanted  ↦ True
+  _                  ↦ False
+
+starts_following : lane.Event → Bool
+  step ↦ is_cancel step ∨ changes_account step
+
+is_settled : sign_in.SignInState → Bool
+  sign_in.SignedIn _ _  ↦ True
+  sign_in.SignedOut     ↦ True
+  sign_in.Failed _      ↦ True
+  _                     ↦ False
+
+after_sign_in : Bay × Berth × desks.Moment → Said
+  bay, berth, now ↦ (lane.lane_state berth.lane bay.accepts_code, berth.seat) ▷ (
+      (sign_in.SignedIn _ _, Primary) ↦ read_again bay now;
+      (sign_in.SignedIn _ _, _)       ↦ usage_wanted bay berth True now;
+      (sign_in.SignedOut, Primary)    ↦ bay.engine = OpenCode ▷ (
+          True  ↦ read_again bay now;
+          False ↦ announced (bay {shelf = shelves.invalidated bay.shelf}));
+      (sign_in.Failed _, Primary)     ↦ announced (bay {shelf = shelves.invalidated bay.shelf});
+      _                               ↦ quiet bay)
+
+read_again : Bay × desks.Moment → Said
+  bay, now ↦ followed_by (models_wanted bay False) (bay ↦ usage_wanted bay bay.primary True now)
+
+usage_wanted : Bay × Berth × Bool × desks.Moment → Said
+  bay, berth, is_forced, now ↦
+      desks.wanted berth.desk is_forced now.steady ▷ (desk, run ↦ reading bay (berth {desk}) run)
+
+reading : Bay × Berth × Maybe ℤ → Said
+  bay, berth, None        ↦ quiet (with_berth bay berth)
+  bay, berth, Some epoch  ↦ Said {
+      bay = with_berth bay (berth {shown = told_by berth}),
+      changes = [],
+      acts = [ReadUsage berth.seat berth.home epoch]}
+
+told_by : Berth → Text
+  berth ↦ usage_of berth ▷ (Some limits ↦ json.written (usage_json limits); None ↦ "")
+
+usage_told : Bay × Berth × ℤ × desks.Answer × desks.Moment → Said
+  bay, berth, epoch, answer, now ↦ Said {
+      bay = with_berth bay read,
+      changes = sign_in_of bay berth = sign_in_of bay read ▷ (
+          True  ↦ [];
+          False ↦ [sign_in_change berth]),
+      acts = []}
+      where read = berth {desk = desks.told_of berth.desk epoch answer now}
+
+foreseen : Bay × ℤ × ℤ × List (Maybe UsageForecast) → Said
+  bay, epoch, read_at, forecasts ↦ Said {
+      bay = bay {primary = next},
+      changes = desks.is_reading next.desk ∨ told_by next = told_by bay.primary ▷ (
+          True  ↦ [];
+          False ↦ [UsageChanged True]),
+      acts = []}
+      where next = bay.primary {desk = desks.foretold bay.primary.desk epoch read_at forecasts}
+
+usage_settled : Bay × Berth → Said
+  bay, berth ↦ desks.settled berth.desk ▷ (desk, run ↦
+      followed_by
+          (Said {
+              bay,
+              changes = (berth.seat, told_by berth ≠ berth.shown) ▷ (
+                  (Primary, is_new) ↦ [UsageChanged is_new];
+                  (_, True)         ↦ [Full];
+                  _                 ↦ []),
+              acts = []})
+          (bay ↦ reading bay (berth {desk}) run))
+
+models_wanted : Bay × Bool → Said
+  bay, is_retry ↦ shelves.wanted bay.shelf (lane.lane_epoch bay.primary.lane) ▷ (shelf, run ↦
+      run ▷ (
+          None      ↦ quiet (bay {shelf});
+          Some mark ↦ Said {
+              bay = bay {shelf},
+              changes = [DiscoveryChanged],
+              acts = [ListModels mark (is_retry ∧ sleeps bay bay.primary)]}))
+
+models_ended : Bay × shelves.Mark × shelves.Answer × Maybe (List SlashCommand) × desks.Moment → Said
+  bay, mark, answer, told, now ↦
+      shelves.ended bay.shelf mark (lane.lane_epoch bay.primary.lane) answer now ▷ (shelf, verdict ↦
+          followed_by (committed (bay {shelf}) verdict told) (bay ↦
+              shelves.refreshable bay.shelf ▷ (True ↦ models_wanted bay False; False ↦ quiet bay)))
+
+committed : Bay × shelves.Verdict × Maybe (List SlashCommand) → Said
+  bay, shelves.Dropped, _  ↦ quiet bay
+  bay, verdict, told       ↦
+      (told ▷ (Some commands ↦ commands_told bay commands; None ↦ (bay, False))) ▷ (next, is_new ↦
+          is_new ∨ verdict = shelves.Renewed ▷ (
+              True  ↦ announced next;
+              False ↦ Said {bay = next, changes = [DiscoveryChanged], acts = []}))
+
+commands_told : Bay × List SlashCommand → Bay × Bool
+  bay, commands ↦ (bay {commands = tidy}, tidy ≠ bay.commands)   where tidy = reported commands

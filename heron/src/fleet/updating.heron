@@ -1,0 +1,235 @@
+gives Updating, kept_updated, updated_when_idle
+
+use std/data/list (any)
+use std/number/integer (smaller)
+use std/system/file (LockMode, OpenFile)
+use std/text/text (without_start)
+use api/engine
+use distribution/download (progressed)
+use distribution/layout
+use distribution/release (latest_version, resolved)
+use distribution/spec
+use distribution/staging
+use distribution/version
+use engine/probe
+use engine/workshop
+use files/lock
+use fleet/bay as bays
+use fleet/door
+use fleet/switching
+use text/spacing (words)
+use trouble (warned)
+
+ports Updating = Installing, Leasing, Working, now
+
+Candidate = Candidate {current : Text, version : Text, staged : Staged}
+
+Cycle = Checked ⊎ Recheck
+
+Activation = Busy ⊎ Superseded ⊎ Moved
+
+Try A = Got A ⊎ Missed Text
+
+interval = 60 * 60 * 1000
+
+first_retry = 60 * 1000
+
+check_idle = 15 * 1000
+
+longest_preparation = 30 * 60 * 1000
+
+trial_patience = 20000
+
+most_output = 4096
+
+kept_updated : Fleet → Task 𝟙 needs Updating
+  fleet ⇒
+    runs ← each_followed fleet engines []
+    ⇒ each_awaited runs
+
+each_followed : Fleet × List EngineId × List (Running 𝟙) → Task (List (Running 𝟙)) needs Updating
+  _, [], runs                 ⇒ ! runs
+  fleet, engine ∷ rest, runs  ⇒
+    run ← start (followed fleet engine first_retry)
+    ⇒ each_followed fleet rest (run ∷ runs)
+
+each_awaited : List (Running 𝟙) → Task 𝟙
+  []          ⇒ ! ()
+  run ∷ rest  ⇒
+    ← wait run ▷ (✗ _ ↦ ())
+    ⇒ each_awaited rest
+
+followed : Fleet × EngineId × ℤ → Task 𝟙 needs Updating
+  fleet, engine, retry ⇒
+    cycle ← updated_when_idle fleet engine ▷ (cycle ↦ Got cycle; ✗ why ↦ Missed why)
+    ⇒ cycle ▷ (
+        Got Recheck ↦ followed fleet engine retry;
+        Got Checked ↦ followed_after fleet engine interval first_retry;
+        Missed why  ↦ kept_back fleet engine retry why)
+
+kept_back : Fleet × EngineId × ℤ × Text → Task 𝟙 needs Updating
+  fleet, engine, retry, why ⇒
+    ← "keeping the installed " ⧺ display_name engine ⧺ ": " ⧺ why @ warned
+    ⇒ followed_after fleet engine retry (smaller (retry * 2) interval)
+
+followed_after : Fleet × EngineId × ℤ × ℤ → Task 𝟙 needs Updating
+  fleet, engine, delay, retry ⇒
+    ← delay @ sleep
+    ⇒ followed fleet engine retry
+
+updated_when_idle : Fleet × EngineId → Task Cycle ✗ Text needs Updating
+  fleet, engine ⇒
+    work    ← start (tried_preparation fleet engine)
+    is_done ← ended_within work longest_preparation
+    found   ← is_done ▷ (True ↦ prepared_by work; False ↦ overdue fleet engine work)
+    ⇒ found ▷ (
+        Missed why           ↦ failed why;
+        Got None             ↦ answer Checked;
+        Got (Some candidate) ↦ activated_when_idle fleet engine candidate)
+
+failed : ∀ A. Text → Task A ✗ Text
+  why ⇒ ✗ why
+
+prepared_by : Running (Try (Maybe Candidate)) → Task (Try (Maybe Candidate))
+  work ⇒ ⇒ wait work ▷ (✗ _ ↦ Missed "the update stopped")
+
+overdue : Fleet × EngineId × Running (Try (Maybe Candidate)) → Task (Try (Maybe Candidate))
+    needs Updating
+  fleet, engine, work ⇒
+    ← stop work
+    lock ← install_lock fleet.root engine ▷ (file ↦ Got file; ✗ why ↦ Missed why)
+    ← lock ▷ (Got file ↦ swept_under fleet engine file; Missed _ ↦ answer ())
+    ! Missed ("prepare the " ⧺ display_name engine ⧺ " update: it took too long")
+
+swept_under : Fleet × EngineId × OpenFile → Task 𝟙 needs Updating
+  fleet, engine, lock ⇒
+    ← swept_leftovers fleet.root engine
+    ⇒ unlocked lock
+
+tried_preparation : Fleet × EngineId → Task (Try (Maybe Candidate)) needs Updating
+  fleet, engine ⇒ ⇒ prepared fleet engine ▷ (found ↦ Got found; ✗ why ↦ Missed why)
+
+selection_of : Fleet × EngineId → Task (Maybe Text) ✗ Text needs Pointing
+  fleet, engine ⇒ ⇒ following fleet.root engine fleet.shop.platform
+      ▷ (✗ why ✗ "read the " ⧺ display_name engine ⧺ " auto-update selection: " ⧺ why)
+
+prepared : Fleet × EngineId → Task (Maybe Candidate) ✗ Text needs Updating
+  fleet, engine ⇒
+    current ← selection_of fleet engine
+    ⇒ current ▷ (
+        None       ↦ answer None;
+        Some known ↦ is_versioned known ▷ (
+            True  ↦ prepared_after fleet engine known;
+            False ↦ answer None))
+
+is_versioned : Text → Bool
+  version ↦ step_to version version ≠ Unversioned
+
+newest : Fleet × EngineId → Task Text ✗ Text needs Updating
+  fleet, engine ⇒ ⇒ latest_version (spec engine fleet.shop.platform).artifact.feed
+      ▷ (✗ why ✗ "find the latest " ⧺ display_name engine ⧺ " version: " ⧺ why)
+
+prepared_after : Fleet × EngineId × Text → Task (Maybe Candidate) ✗ Text needs Updating
+  fleet, engine, current ⇒
+    version ← newest fleet engine
+    ⇒ step_to current version ▷ (
+        Upgrade  ↦ prepared_at fleet engine current version;
+        Unusable ↦
+            failed ("the " ⧺ display_name engine ⧺ " feed reports an invalid release " ⧺ version);
+        _        ↦ answer None)
+
+prepared_at : Fleet × EngineId × Text × Text → Task (Maybe Candidate) ✗ Text needs Updating
+  fleet, engine, current, version ⇒
+    artifact = (spec engine fleet.shop.platform).artifact
+    _        = validated engine version
+    release  ← resolved artifact.feed version
+        ▷ (✗ why ✗ "resolve " ⧺ display_name engine ⧺ " " ⧺ version ⧺ ": " ⧺ why)
+    staged   ← staged fleet.root engine artifact release given progressed = (_ ↦ answer ())
+    trouble  ← trial fleet engine version staged
+    ⇒ trouble ▷ (
+        None     ↦ answer (Some (Candidate {current, version, staged}));
+        Some why ↦ put_away staged why)
+
+put_away : ∀ A. Staged × Text → Task A ✗ Text needs Updating
+  staged, why ⇒
+    ← discarded staged
+    ✗ why
+
+trial : Fleet × EngineId × Text × Staged → Task (Maybe Text) needs Working
+  fleet, engine, version, staged ⇒
+    command ←
+        command_at (post_at fleet engine (program_of staged) (trial_home staged)) ["--version"]
+    done    ← ran command trial_patience most_output ▷ (ran ↦ Got ran; ✗ why ↦ Missed why)
+    ! done ▷ (
+        Missed why ↦
+            Some ("check the staged " ⧺ display_name engine ⧺ " " ⧺ version ⧺ " program: " ⧺ why);
+        Got ran    ↦ ran.is_ok ∧ reports ran.output version ▷ (
+            True  ↦ None;
+            False ↦ Some
+                ("the staged " ⧺ display_name engine ⧺ " program did not report " ⧺ version ⧺ " ("
+                    ⧺ ran.how ⧺ ")")))
+
+reports : Text × Text → Bool
+  output, version ↦ any (words output) (word ↦ without_marks word = version)
+
+without_marks : Text → Text
+  shrinks word ↦ #(bytes word)
+  word  ↦ without_start word "v" ▷ (Some rest ↦ without_marks rest; None ↦ word)
+
+activated_when_idle : Fleet × EngineId × Candidate → Task Cycle ✗ Text needs Updating
+  fleet, engine, candidate ⇒
+    now   ← moment ()
+    cycle ← waited_idle fleet engine candidate now.steady ▷ (cycle ↦ Got cycle; ✗ why ↦ Missed why)
+    ← discarded candidate.staged
+    ! cycle ▷ (Got cycle ↦ cycle; Missed why ✗ why)
+
+waited_idle : Fleet × EngineId × Candidate × ℤ → Task Cycle ✗ Text needs Updating
+  fleet, engine, candidate, checked ⇒
+    (_, bay)   ← told fleet engine bays.Looked
+    activation ← tried_activation fleet engine candidate
+    ⇒ activation ▷ (
+        Busy ↦ waited_on fleet engine candidate checked bay.releases;
+        _    ↦ answer Checked)
+
+waited_on : Fleet × EngineId × Candidate × ℤ × ℤ → Task Cycle ✗ Text needs Updating
+  fleet, engine, candidate, checked, releases ⇒
+    ← bay_within fleet engine (bay ↦ bay.releases ≠ releases) check_idle
+    now     ← moment ()
+    is_late = now.steady - checked ≥ interval
+    version ← is_late ▷ (True ↦ newest fleet engine; False ↦ answer candidate.version)
+    ⇒ version = candidate.version ▷ (
+        True  ↦ waited_idle fleet engine candidate (is_late ▷ (True ↦ now.steady; False ↦ checked));
+        False ↦ answer Recheck)
+
+tried_activation : Fleet × EngineId × Candidate → Task Activation ✗ Text needs Updating
+  fleet, engine, candidate ⇒
+    lock  ← install_lock fleet.root engine
+        ▷ (✗ why ✗ "take the " ⧺ display_name engine ⧺ " install lock: " ⧺ why)
+    found ← activated_under fleet engine candidate ▷ (found ↦ Got found; ✗ why ↦ Missed why)
+    ← found ▷ (Got Moved ↦ settled fleet engine candidate.version; _ ↦ answer ())
+    ← unlocked lock
+    ! found ▷ (Got activation ↦ activation; Missed why ✗ why)
+
+settled : Fleet × EngineId × Text → Task 𝟙 needs Updating
+  fleet, engine, version ⇒
+    _ ← finished fleet engine version
+    ! ()
+
+activated_under : Fleet × EngineId × Candidate → Task Activation ✗ Text needs Updating
+  fleet, engine, candidate ⇒
+    current ← selection_of fleet engine
+    ⇒ current = Some candidate.current ▷ (
+        True  ↦ activated_if_idle fleet engine candidate;
+        False ↦ answer Superseded)
+
+activated_if_idle : Fleet × EngineId × Candidate → Task Activation ✗ Text needs Updating
+  fleet, engine, candidate ⇒
+    lock ← tried_lock (usage_lock (home_of fleet.root engine)) ExclusiveLock
+        ▷ (✗ why ✗ "check whether " ⧺ display_name engine ⧺ " is idle: " ⧺ why)
+    ⇒ lock ▷ (None ↦ answer Busy; Some held ↦ activated_holding fleet candidate held)
+
+activated_holding : Fleet × Candidate × OpenFile → Task Activation ✗ Text needs Updating
+  fleet, candidate, lock ⇒
+    done ← activated fleet.root candidate.staged Latest ▷ (_ ↦ Got (); ✗ why ↦ Missed why)
+    ← unlocked lock
+    ! done ▷ (Got _ ↦ Moved; Missed why ✗ why)

@@ -1,5 +1,5 @@
 gives Event ⊎, SlashCommand ⊎, Target ⊎, Usage ⊎, Issue ⊎, Trouble ⊎, Outcome ⊎, Retry ⊎, no_usage,
-    through, event_json, outcome_json
+    through, command_json, event_json, outcome_json
 
 use std/format/json (Json)
 use item

@@ -1,4 +1,4 @@
-gives Downloading, Received, progressed, downloaded, verified
+gives Downloading, Writing, Received, progressed, downloaded, verified
 
 use std/encoding/hex (to_hex)
 use std/hash/sha256 as sha256 (Sha256)

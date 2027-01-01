@@ -1,0 +1,94 @@
+gives own_commands, offered, reported, compact_argument, normalize_command
+
+use std/data/list (any, first, take, unique_by)
+use std/text/text (without_start)
+use api/engine
+use event (SlashCommand)
+use text/spacing (trimmed, trimmed_start, words)
+
+most_commands = 1024
+
+own_commands : EngineId → List SlashCommand
+  Claude       ↦ [
+      prompted "ultracode" "Ultracode for this message",
+      prompted "ultrathink" "Think hardest about this message"]
+  Antigravity  ↦ []
+  _            ↦ [SlashCommand {
+      name = "compact",
+      description = "Compact the conversation to free up context",
+      hint = None}]
+
+prompted : Text × Text → SlashCommand
+  name, description ↦ SlashCommand {name, description, hint = Some "<prompt>"}
+
+offered : EngineId × List SlashCommand → List SlashCommand
+  engine, told ↦
+      told ⧺ keep (own_commands engine) (own ↦ ¬ any told (command ↦ command.name = own.name))
+
+reported : List SlashCommand → List SlashCommand
+  commands ↦ take
+      (unique_by (keep (map commands tidied) (command ↦ is_word command.name)) (command ↦
+          command.name))
+      most_commands
+
+tidied : SlashCommand → SlashCommand
+  command ↦ command {
+      name = without_slashes (trimmed command.name),
+      description = trimmed command.description}
+
+without_slashes : Text → Text
+  shrinks name ↦ #(bytes name)
+  name  ↦ without_start name "/" ▷ (Some rest ↦ without_slashes rest; None ↦ name)
+
+is_word : Text → Bool
+  name ↦ words name ▷ ([only] ↦ only = name; _ ↦ False)
+
+command_parts : Text → Text × Text
+  text ↦ first (words text) ▷ (
+      None      ↦ ("", "");
+      Some name ↦ (
+          name,
+          without_start (trimmed_start text) name ▷ (Some rest ↦ trimmed rest; None ↦ "")))
+
+compact_argument : Text → Maybe Text
+  text ↦ command_parts text ▷ (("/compact", rest) ↦ Some rest; _ ↦ None)
+
+normalize_command : EngineId × Text → Maybe Text ✗ Text
+  Claude, text  ↦ command_parts text ▷ (
+      ("/ultrathink", rest) ↦ keyword_turn "ultrathink" rest;
+      ("/ultracode", rest)  ↦ keyword_turn "ultracode" rest;
+      _                     ↦ None)
+  _, _          ↦ None
+
+keyword_turn : Text × Text → Maybe Text ✗ Text
+  keyword, ""    ✗ "Usage: /" ⧺ keyword ⧺ " <prompt>"
+  keyword, rest  ↦ Some (keyword ⧺ "\n" ⧺ rest)
+
+test normalize_command from "crates/forge-engines/tests/commands/unit.rs"
+  (Claude, "/ultracode ship the parser")  ↦ Some "ultracode\nship the parser"
+  (Claude, "  /ultrathink why?")          ↦ Some "ultrathink\nwhy?"
+  (Claude, "/ultracode")                  ✗ "Usage: /ultracode <prompt>"
+  (Claude, "/ultrathink  ")               ✗ "Usage: /ultrathink <prompt>"
+  (Codex, "/ultracode ship it")           ↦ None
+  (Claude, "/goal ship it")               ↦ None
+  (Claude, "plain text")                  ↦ None
+
+test compact_argument from "crates/forge-engines/tests/commands/unit.rs"
+  "/compact"         ↦ Some ""
+  "  /compact  "     ↦ Some ""
+  "/compact\n\nAnd use the real color token values"  ↦ Some "And use the real color token values"
+  "/compacting"      ↦ None
+  "please /compact"  ↦ None
+
+named : Text → SlashCommand
+  name ↦ SlashCommand {name, description = " From the engine ", hint = None}
+
+names_of : EngineId × List Text → List Text
+  engine, told ↦ map (offered engine (reported (map told named))) (command ↦ command.name)
+
+test names_of from "crates/forge-engines/tests/manager/snapshot.rs"
+  (Codex, ["/review", "/compact"])            ↦ ["review", "compact"]
+  (Codex, ["/explain"])                       ↦ ["explain", "compact"]
+  (Codex, [])                                 ↦ ["compact"]
+  (Codex, ["review", " /review", "", "a b"])  ↦ ["review", "compact"]
+  (Claude, ["ultrathink"])                    ↦ ["ultrathink", "ultracode"]

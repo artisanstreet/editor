@@ -1,0 +1,140 @@
+gives Fleet ⊎, Letter ⊎, Target ⊎, Switched ⊎, Lease ⊎, Leasing, told, noted, bay_when, bay_within,
+    listening, unlistened, post_at, binary_of, leased, returned, joined_overlay, moment, missing,
+    reply_in
+
+use sqlite
+use std/system/clock (steady_time)
+use std/system/file (LockMode, OpenFile)
+use api/engine
+use api/seat
+use distribution/layout
+use engine/workshop
+use files/lock
+use fleet/bay
+use fleet/news (News)
+use pool/overlay
+use trouble (warned)
+use usage/desk (Moment)
+
+ports Leasing = Locking, Pointing, warned
+
+Fleet = Fleet {box : Mailbox Letter, root : Text, shop : Shop, history : Maybe SharedDb}
+
+Target = AnyVersion ⊎ Newest ⊎ Exact Text ⊎ Former
+
+Switched = Now Text ⊎ Unmoved Text
+
+Letter = Told {engine : EngineId, event : Event, reply : Maybe (Mailbox (Bay × Bay))}
+       ⊎ Awaiting {engine : EngineId, is_ready : Bay → Bool, until : Maybe ℤ, reply : Mailbox Bay}
+       ⊎ Listening {reply : Mailbox ℤ, news : Mailbox News}
+       ⊎ Unlistened ℤ
+       ⊎ Coding {engine : EngineId, seat : Seat, code : Text, reply : Mailbox (Maybe Text)}
+       ⊎ Changing {engine : EngineId, target : Target, reply : Mailbox Switched}
+       ⊎ Errand {post : Post, words : List Text, time : ℤ, reply : Mailbox (Maybe Text)}
+       ⊎ Counting (Mailbox ℤ)
+
+Lease = Lease {lock : OpenFile, binary : Text}
+
+moment : 𝟙 → Task Moment needs steady_time, now
+  () ⇒
+    steady ← () @ steady_time
+    wall   ← () @ now
+    ! Moment {steady = steady / 1000000, wall}
+
+reply_in : ∀ A. Mailbox A → Task A
+  box ⇒
+    found ← letters box
+    ⇒ found ▷ (one ∷ _ ↦ answer one; [] ↦ reply_in box)
+
+told : Fleet × EngineId × Event → Task (Bay × Bay)
+  fleet, engine, event ⇒
+    reply ← mailbox ()
+    ← post fleet.box (Told engine event (Some reply))
+    ⇒ reply_in reply
+
+noted : Fleet × EngineId × Event → Task 𝟙
+  fleet, engine, event ⇒ ⇒ post fleet.box (Told engine event None)
+
+bay_when : Fleet × EngineId × (Bay → Bool) → Task Bay
+  fleet, engine, is_ready ⇒
+    reply ← mailbox ()
+    ← post fleet.box (Awaiting engine is_ready None reply)
+    ⇒ reply_in reply
+
+bay_within : Fleet × EngineId × (Bay → Bool) × ℤ → Task 𝟙 needs steady_time, now
+  fleet, engine, is_ready, time ⇒
+    reply ← mailbox ()
+    now   ← moment ()
+    ← post fleet.box (Awaiting engine is_ready (Some (now.steady + time)) reply)
+    _     ← letters_within reply time
+    ! ()
+
+listening : Fleet → Task (ℤ × Mailbox News)
+  fleet ⇒
+    reply ← mailbox ()
+    news  ← mailbox ()
+    ← post fleet.box (Listening reply news)
+    id    ← reply_in reply
+    ! (id, news)
+
+unlistened : Fleet × ℤ → Task 𝟙
+  fleet, id ⇒ ⇒ post fleet.box (Unlistened id)
+
+post_at : Fleet × EngineId × Text × Text → Post
+  fleet, engine, binary, home ↦ Post {shop = fleet.shop, engine, binary, home}
+
+missing : EngineId → Text
+  engine ↦ display_name engine ⧺ " is not installed"
+
+binary_of : Fleet × EngineId → Task (Maybe Text) needs Pointing, warned
+  fleet, engine ⇒
+    found ← binary fleet.root engine fleet.shop.platform ▷ (path ↦ Found path; ✗ why ↦ Lost why)
+    ⇒ found ▷ (
+        Found path ↦ answer path;
+        Lost why   ↦
+            without ("the installed version of " ⧺ display_name engine ⧺ " can't be read: " ⧺ why))
+
+Look = Found (Maybe Text) ⊎ Lost Text
+
+without : ∀ A. Text → Task (Maybe A) needs warned
+  why ⇒
+    ← why @ warned
+    ! None
+
+leased : Fleet × EngineId → Task (Maybe Lease) needs Leasing
+  fleet, engine ⇒
+    lock ← locked (usage_lock (home_of fleet.root engine)) SharedLock ▷ (
+        file  ↦ Held file;
+        ✗ why ↦ Unheld why)
+    ⇒ lock ▷ (
+        Held file  ↦ leased_under fleet engine file;
+        Unheld why ↦
+            without (display_name engine ⧺ "'s program could not be locked for use: " ⧺ why))
+
+Grip = Held OpenFile ⊎ Unheld Text
+
+leased_under : Fleet × EngineId × OpenFile → Task (Maybe Lease) needs Leasing
+  fleet, engine, lock ⇒
+    path ← binary_of fleet engine
+    ⇒ path ▷ (Some binary ↦ answer (Some (Lease {lock, binary})); None ↦ let_go lock)
+
+let_go : OpenFile → Task (Maybe Lease) needs Locking
+  lock ⇒
+    ← unlocked lock
+    ! None
+
+returned : Fleet × EngineId × Lease → Task 𝟙 needs Locking
+  fleet, engine, lease ⇒
+    ← unlocked lease.lock
+    ⇒ noted fleet engine Released
+
+joined_overlay : Fleet × EngineId × Text → Task 𝟙 needs Sharing, warned
+  fleet, engine, home ⇒
+    trouble ← shared engine fleet.shop.platform (home_of fleet.root engine) home ▷ (
+        _     ↦ None;
+        ✗ why ↦ Some why)
+    ⇒ trouble ▷ (
+        Some why ↦ "couldn't link the " ⧺ display_name engine ⧺ " account in " ⧺ home
+                ⧺ " to the shared configuration: " ⧺ why
+            @ warned;
+        None     ↦ answer ())

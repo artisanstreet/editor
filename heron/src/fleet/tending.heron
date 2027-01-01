@@ -1,0 +1,179 @@
+gives Tending, looked_at, refreshed, all_usage_read, sign_in_checked, models_read, limits_read,
+    accounts_checked, kept_fresh, versions_listed
+
+use std/data/list (any)
+use std/number/integer (smaller)
+use std/system/clock (steady_time)
+use api/discovery as discovery
+use api/engine
+use api/model (Model)
+use api/seat
+use api/sign_in as sign_in
+use api/status
+use api/usage
+use catalog/desk as shelves
+use distribution/fetching (Fetching)
+use distribution/layout (Pointing)
+use distribution/release (published_versions)
+use distribution/spec
+use fleet/bay
+use fleet/door
+use fleet/duties (history_caught_up)
+use fleet/news (News)
+use fleet/survey
+use pool/overlay
+use sign_in/lane as lane
+use trouble (warned)
+use usage/backfill (Scanning)
+use usage/desk (is_reading)
+
+ports Tending = Surveying, Sharing, steady_time, now
+
+looked_at : Fleet × EngineId → Task Bay
+  fleet, engine ⇒
+    (_, bay) ← told fleet engine Looked
+    ! bay
+
+refreshed : Fleet × EngineId → Task 𝟙 needs Tending
+  fleet, engine ⇒
+    ground ← surveyed fleet engine
+    ← noted fleet engine (Reconciled ground)
+    binary ← binary_of fleet engine
+    ⇒ binary ▷ (Some _ ↦ refreshed_seats fleet engine; None ↦ answer ())
+
+refreshed_seats : Fleet × EngineId → Task 𝟙 needs Sharing, warned
+  fleet, engine ⇒
+    _   ← sign_in_checked fleet engine Primary
+    ← noted fleet engine (ModelsWanted False)
+    _   ← models_settled fleet engine
+    _   ← limits_read fleet engine Primary True
+    bay ← looked_at fleet engine
+    ⇒ each_pooled fleet engine bay.pooled True
+
+accounts_checked : Fleet × EngineId → Task 𝟙 needs Sharing, warned
+  fleet, engine ⇒
+    _   ← sign_in_checked fleet engine Primary
+    bay ← looked_at fleet engine
+    ⇒ each_pooled fleet engine bay.pooled False
+
+each_pooled : Fleet × EngineId × List Berth × Bool → Task 𝟙 needs Sharing, warned
+  _, _, [], _                             ⇒ ! ()
+  fleet, engine, berth ∷ rest, has_usage  ⇒
+    ← joined_overlay fleet engine berth.home
+    _ ← sign_in_checked fleet engine berth.seat
+    _ ← has_usage ▷ (True ↦ limits_read fleet engine berth.seat True; False ↦ answer None)
+    ⇒ each_pooled fleet engine rest has_usage
+
+sign_in_checked : Fleet × EngineId × Seat → Task sign_in.SignInState
+  fleet, engine, seat ⇒
+    ← noted fleet engine (SigningIn seat lane.CheckWanted)
+    bay ← bay_when fleet engine (bay ↦ berth_at bay seat ▷ (
+        Some berth ↦ berth.checking = None;
+        None       ↦ True))
+    ! berth_at bay seat ▷ (Some berth ↦ sign_in_of bay berth; None ↦ sign_in.SignedOut)
+
+models_settled : Fleet × EngineId → Task Bay
+  fleet, engine ⇒ ⇒ bay_when fleet engine (bay ↦ ¬ shelves.is_reading bay.shelf)
+
+models_read : Fleet × EngineId → Task (List Model) ✗ Text
+  fleet, engine ⇒
+    ← noted fleet engine (ModelsWanted False)
+    bay ← models_settled fleet engine
+    ! shelves.discovery_in bay.shelf ▷ (
+        discovery.Unavailable why ✗ listing engine ⧺ why;
+        discovery.Stale _ why     ✗ listing engine ⧺ why;
+        _                         ↦ shelves.models_in bay.shelf)
+
+listing : EngineId → Text
+  engine ↦ "list " ⧺ display_name engine ⧺ " models: "
+
+limits_read : Fleet × EngineId × Seat × Bool → Task (Maybe UsageLimits)
+  fleet, engine, seat, is_forced ⇒
+    ← noted fleet engine (UsageWanted seat is_forced)
+    bay ← bay_when fleet engine (bay ↦ ¬ reads_at bay seat)
+    ! berth_at bay seat ▷ (Some berth ↦ usage_of berth; None ↦ None)
+
+reads_at : Bay × Seat → Bool
+  bay, seat ↦ berth_at bay seat ▷ (Some berth ↦ is_reading berth.desk; None ↦ False)
+
+all_usage_read : Fleet × EngineId → Task 𝟙 needs Pointing, warned
+  fleet, engine ⇒
+    binary ← binary_of fleet engine
+    bay    ← looked_at fleet engine
+    seats  = binary ▷ (Some _ ↦ map (awake bay) (berth ↦ berth.seat); None ↦ [])
+    ← each_wanted fleet engine seats True
+    _      ← bay_when fleet engine (bay ↦ ¬ any seats (seat ↦ reads_at bay seat))
+    ! ()
+
+each_wanted : Fleet × EngineId × List Seat × Bool → Task 𝟙
+  _, _, [], _                            ⇒ ! ()
+  fleet, engine, seat ∷ rest, is_forced  ⇒
+    ← noted fleet engine (UsageWanted seat is_forced)
+    ⇒ each_wanted fleet engine rest is_forced
+
+versions_listed : Fleet × EngineId → Task (List PublishedVersion) ✗ Text needs Fetching, Surveying
+  fleet, engine ⇒
+    versions ← published_versions (spec engine fleet.shop.platform).artifact.feed
+        ▷ (✗ why ✗ "list " ⧺ display_name engine ⧺ " versions: " ⧺ why)
+    ground   ← surveyed fleet engine
+    (_, bay) ← told fleet engine (VersionsTold versions ground)
+    ! bay.versions
+
+kept_fresh : Fleet → Task 𝟙 needs Tending, Scanning
+  fleet ⇒
+    first     ← start (history_caught_up fleet Claude)
+    second    ← start (history_caught_up fleet Codex)
+    (_, news) ← listening fleet
+    ⇒ watched fleet news [first, second]
+
+watched : Fleet × Mailbox News × List (Running 𝟙) → Task 𝟙 needs Tending
+  fleet, news, scans ⇒
+    next ← soonest fleet engines None
+    now  ← moment ()
+    ← next ▷ (
+        Some at ↦ at > now.steady ▷ (True ↦ heard_within news (at - now.steady); False ↦ answer ());
+        None    ↦ heard_any news)
+    ← each_due fleet engines
+    ⇒ watched fleet news scans
+
+heard_any : Mailbox News → Task 𝟙
+  news ⇒
+    _ ← letters news
+    ! ()
+
+heard_within : Mailbox News × ℤ → Task 𝟙
+  news, time ⇒
+    _ ← letters_within news time
+    ! ()
+
+soonest : Fleet × List EngineId × Maybe ℤ → Task (Maybe ℤ) needs Pointing, warned
+  _, [], best                 ⇒ ! best
+  fleet, engine ∷ rest, best  ⇒
+    binary ← binary_of fleet engine
+    bay    ← looked_at fleet engine
+    ⇒ soonest fleet rest (binary ▷ (
+        Some _ ↦ sooner best (sooner (next_read_at bay) (retry_models_at bay));
+        None   ↦ best))
+
+sooner : Maybe ℤ × Maybe ℤ → Maybe ℤ
+  Some a, Some b  ↦ Some (smaller a b)
+  None, other     ↦ other
+  other, None     ↦ other
+
+each_due : Fleet × List EngineId → Task 𝟙 needs Pointing, steady_time, now, warned
+  _, []                 ⇒ ! ()
+  fleet, engine ∷ rest  ⇒
+    binary ← binary_of fleet engine
+    ← binary ▷ (Some _ ↦ due_read fleet engine; None ↦ answer ())
+    ⇒ each_due fleet rest
+
+due_read : Fleet × EngineId → Task 𝟙 needs steady_time, now
+  fleet, engine ⇒
+    bay ← looked_at fleet engine
+    now ← moment ()
+    ← retry_models_at bay ▷ (
+        Some at ↦ at ≤ now.steady ▷ (
+            True  ↦ noted fleet engine (ModelsWanted True);
+            False ↦ answer ());
+        None    ↦ answer ())
+    ⇒ each_wanted fleet engine (due_seats bay now.steady) False
