@@ -1,0 +1,163 @@
+gives Statistics ⊎, Position ⊎, Cursor ⊎, Candidate ⊎, Ranking, statistics, describes, ranking,
+    position, is_better, cursor_text, cursor_from, numbers_in, phrase, phrases, indexed_words
+
+use std/data/bytes (lower_bytes, place_of_all)
+use std/data/list (any, every, try_map, zip_with)
+use std/number/elementary (log)
+use std/number/float (is_finite, read_float, show_float)
+use std/number/integer (whole)
+use std/text/text (holds, replace, split, take)
+use std/text/unicode (folded)
+use api/failure (Failure, bad_request)
+use text/spacing (words)
+
+Statistics = Statistics {rows : ℤ, tokens : ℤ, rows_with_word : List ℤ}
+
+Position = Position {has_query : Bool, score : F64, row : ℤ}
+
+Cursor = Ranked Position Statistics ⊎ TextBefore ℤ ⊎ OutputBefore ℤ
+
+Candidate = Candidate {row : ℤ, kind : Text, text : Text, paths : Text, tokens : ℤ}
+
+Word = Word {sought : Array Byte, step : ℤ, rarity : F64}
+
+Ranking = Ranking {query : Text, words : List Word, average : F64}
+
+saturation = 1.2
+
+length_weight = 0.75
+
+path_weight = 0.5
+
+conversation_weight = 3.0
+
+least_rarity = 0.000001
+
+shortest_word = 3
+
+indexed_words : Text → List Text
+  query ↦ keep (words query) (word ↦ scalars word ≥ shortest_word)
+
+phrase : Text → Text
+  word ↦ "\"" ⧺ replace word "\"" "\"\"" ⧺ "\""
+
+phrases : List Text → Text
+  sought ↦ join (map sought phrase) " AND "
+
+numbers_in : Array Byte → List ℤ
+  sizes ↦ numbers_from sizes 0 0 1
+
+numbers_from : Array Byte × ℤ × ℤ × ℤ → List ℤ
+  shrinks sizes, at, _, _ ↦ #sizes - at
+  sizes, at, _, _          ↦ []   when at ≥ #sizes
+  sizes, at, value, 9      ↦ value * 256 + item_at sizes at ∷ numbers_from sizes (at + 1) 0 1
+  sizes, at, value, place  ↦ byte < 128 ▷ (
+      True  ↦ value * 128 + byte ∷ numbers_from sizes (at + 1) 0 1;
+      False ↦ numbers_from sizes (at + 1) (value * 128 + byte - 128) (place + 1))
+      where byte = item_at sizes at
+
+statistics : ℤ × ℤ × List ℤ → Maybe Statistics
+  rows, tokens, rows_with_word  ↦ Some (Statistics rows tokens rows_with_word)
+      when rows > 0 ∧ every rows_with_word (holding ↦ 0 ≤ holding ∧ holding ≤ rows)
+  _, _, _                       ↦ None
+
+describes : Statistics × List Text → Bool
+  known, sought ↦ #known.rows_with_word = #sought
+
+rarity : Statistics × ℤ → F64
+  known, holding ↦ raw > least_rarity ▷ (True ↦ raw; False ↦ least_rarity)
+      where raw = log ((float (known.rows - holding) + 0.5) / (float holding + 0.5))
+
+case_folded : Text → Text
+  words ↦ is_ascii words ▷ (True ↦ ascii_lower words; False ↦ folded words)
+
+is_ascii : Text → Bool
+  words ↦ #(bytes words) = scalars words
+
+ascii_lower : Text → Text
+  words ↦ text_of_bytes (lower_bytes (bytes words)) ▷ (Some lower ↦ lower; None ↦ words)
+
+ranking : Text × List Text × Statistics → Ranking
+  query, sought, known ↦ Ranking {
+      query = ascii_lower query,
+      words = zip_with sought known.rows_with_word (word, holding ↦
+          new_word (case_folded word) (rarity known holding)),
+      average = float known.tokens / float known.rows}
+
+new_word : Text × F64 → Word
+  word, rare ↦ Word {sought = bytes word, step = #(bytes (take word 1)), rarity = rare}
+
+times_in : Word × Array Byte × ℤ → ℤ
+  shrinks _, hay, from ↦ #hay - from
+  word, hay, from  ↦ place_of_all hay word.sought from ▷ (
+      Some at ↦ 1 + times_in word hay (at + word.step) when word.step > 0;
+      _       ↦ 0)
+
+position : Ranking × Candidate → Position
+  known, found ↦ Position {
+      has_query =
+          holds (is_ascii found.text ▷ (True ↦ text; False ↦ ascii_lower found.text)) known.query,
+      score = 0.0
+          - relevance * (is_conversation found.kind ▷ (True ↦ conversation_weight; False ↦ 1.0)),
+      row = found.row}
+      where text      = case_folded found.text,
+            hay       = bytes text,
+            paths     = bytes (case_folded found.paths),
+            damping   = saturation
+                * (length_weight * (float found.tokens / known.average) + 1.0 - length_weight),
+            relevance = fold known.words 0.0 (total, word ↦
+                total
+                    + worth word
+                        (float (times_in word paths 0) * path_weight + float (times_in word hay 0))
+                        damping)
+
+worth : Word × F64 × F64 → F64
+  word, frequency, damping ↦ word.rarity * (frequency * (saturation + 1.0) / (frequency + damping))
+
+is_conversation : Text → Bool
+  kind ↦ any ["user", "assistant", "agent", "plan", "question"] (name ↦ name = kind)
+
+is_better : Position × Position → Bool
+  one, other  ↦ one.has_query             when one.has_query ≠ other.has_query
+  one, other  ↦ one.score < other.score   when one.score < other.score ∨ other.score < one.score
+  one, other  ↦ one.row < other.row
+
+cursor_text : Cursor → Text
+  Ranked after known  ↦ join
+      (["ranked", after.has_query ▷ (True ↦ "query"; False ↦ "words"), show_float after.score]
+          ⧺ map ([after.row, known.rows, known.tokens] ⧺ known.rows_with_word) decimal)
+      ":"
+  TextBefore row      ↦ "text-before:" ⧺ decimal row
+  OutputBefore row    ↦ "output-before:" ⧺ decimal row
+
+cursor_from : Text → Cursor ✗ Failure
+  cursor ↦ split cursor ":" ▷ (
+      "ranked" ∷ matched ∷ score ∷ counts ↦
+          ranked_from cursor matched score (try_map counts (count ↦ whole_in cursor count))
+          when matched = "query" ∨ matched = "words";
+      ["text-before", row]                ↦ TextBefore (whole_in cursor row);
+      ["output-before", row]              ↦ OutputBefore (whole_in cursor row);
+      _ ✗ foreign cursor)
+
+ranked_from : Text × Text × Text × List ℤ → Cursor ✗ Failure
+  cursor, matched, score, row ∷ rows ∷ tokens ∷ counts  ↦
+      (read_float score ▷ (✗ _ ✗ foreign cursor), statistics rows tokens counts) ▷ (
+          size, Some known ↦ Ranked (Position (matched = "query") size row) known
+              when is_finite size ∧ counts ≠ [];
+          _, _             ✗ foreign cursor)
+  cursor, _, _, _  ✗ foreign cursor
+
+whole_in : Text × Text → ℤ ✗ Failure
+  cursor, count ↦ whole count ▷ (✗ _ ✗ foreign cursor)
+
+foreign : Text → Failure
+  cursor ↦ bad_request ("\"" ⧺ cursor ⧺ "\" is not a search cursor from a previous page")
+
+law cursor_from
+  ∀ has_query : Bool, row : ℤ, rows : 1‥99. cursor_text
+          (cursor_from
+              (cursor_text (Ranked (Position has_query (-1.5) row) (Statistics rows 7 [rows]))))
+      = cursor_text (Ranked (Position has_query (-1.5) row) (Statistics rows 7 [rows]))
+
+test numbers_in from "SQLite's varint"
+  bytes "a\u{80}b" ↦ [97, 1081442]

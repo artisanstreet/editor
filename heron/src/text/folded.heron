@@ -1,5 +1,7 @@
-gives needle, folded_text
+gives needle, folded_text, folded_place
 
+use std/data/bytes (place_of_all)
+use std/data/list (find_first)
 use std/text/normalize (combining_class, nfd)
 use std/text/text (characters, from_characters, lower)
 use std/text/unicode (folded)
@@ -23,6 +25,50 @@ clusters : List Char × List Char → List (List Char)
 folded_cluster : List Char → Text
   cluster ↦ needle (from_characters cluster)
 
+Mapped = Mapped {start : ℤ, end : ℤ, original_end : ℤ}
+
+Folding = Folding {pieces : List Text, size : ℤ, original : ℤ, mapped : List Mapped}
+
+folding : Text → Folding
+  words ↦ fold (clusters (characters words) []) (Folding [] 0 0 []) (folded, cluster ↦
+      with_piece folded (from_characters cluster) (folded_cluster cluster))
+
+with_piece : Folding × Text × Text → Folding
+  folded, before, after ↦ Folding {
+      pieces = after ∷ folded.pieces,
+      size,
+      original,
+      mapped = #(bytes before) = #(bytes after) ∧ scalars after = 1 ▷ (
+          True  ↦ folded.mapped;
+          False ↦ Mapped folded.size size original ∷ folded.mapped)}
+      where size     = folded.size + #(bytes after),
+            original = folded.original + #(bytes before)
+
+original_place : List Mapped × ℤ → Maybe ℤ
+  mapped, place ↦ find_first mapped (one ↦ one.start < place) ▷ (
+      Some one ↦ Some (one.original_end + place - one.end) when place ≥ one.end;
+      Some _   ↦ None;
+      None     ↦ Some place)
+
+folded_place : Text × Text → Maybe (ℤ × ℤ)
+  _, ""          ↦ None
+  words, sought  ↦
+      place_from (bytes (join (reverse folded.pieces) "")) (bytes sought) folded.mapped 0
+      where folded = folding words
+
+place_from : Array Byte × Array Byte × List Mapped × ℤ → Maybe (ℤ × ℤ)
+  shrinks hay, _, _, from ↦ #hay - from + 1
+  hay, sought, mapped, from  ↦ place_of_all hay sought from ▷ (
+      None    ↦ None;
+      Some at ↦ (original_place mapped at, original_place mapped (at + #sought)) ▷ (
+          Some start, Some end ↦ Some (start, end);
+          _, _                 ↦ place_from hay sought mapped (at + 1)))
+
 test folded_text from "Unicode 16, CaseFolding.txt and canonical decomposition"
   "STRASSE Straße"  ↦ "strasse strasse"
   "Å"               ↦ "a\u{30a}"
+
+test folded_place from "artisan-api folded.rs"
+  ("Straße hier", "hier")  ↦ Some (8, 12)
+  ("aﬁb", "i")             ↦ None
+  ("Café", "cafe\u{301}")  ↦ Some (0, 5)

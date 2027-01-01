@@ -1,0 +1,139 @@
+gives Needles ⊎, touching, file_activity
+
+use std/data/bytes (lower_bytes)
+use std/data/list (any, find_first, flat_map, last, sorted, take, try_map, unique_by)
+use std/database/sqlite (Plan, checked_query)
+use std/format/json (Json)
+use std/text/text (characters, holds, lines, replace, split, split_once, starts_with)
+use sqlite (DbError, SQLite)
+use api/engine (engine_name)
+use api/failure (Failure, bad_request)
+use api/recall (FilePage, FileTouch, RecallScope, Touch)
+use store/recall/ranking (indexed_words, phrase)
+use store/recall/scope (clamped, kinds_text, newest_row)
+use store/rows (TouchedRow)
+use store/tx (Halt, Tx, asked, given_back, granted)
+use text/spacing (trimmed)
+use wire
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/files/every.sql" as every_file
+use sqlite "store/sql/files/indexed.sql" as indexed_files
+use sqlite "store/sql/recall/touching/newest.sql" as indexed_paths
+use sqlite "store/sql/recall/touching/plain.sql" as plain_paths
+
+Needles = Needles {paths : List Text, is_part : Bool}
+
+FileCursor = FileCursor {row_id : ℤ, line : Text}
+
+rows_at_once = 200
+
+shortest_part = 3
+
+touching : Tx × RecallScope × Text × ℤ → Task (Tx × List Touch) ✗ DbError ⊎ Halt needs SQLite
+  tx, scope, path, limit ⇒
+      ⇒ touches_from tx scope (trimmed path) newest_row (clamped limit 1 200) []
+
+touches_from : Tx × RecallScope × Text × ℤ × ℤ × List Touch → Task (Tx × List Touch)
+    ✗ DbError ⊎ Halt needs SQLite
+  tx, scope, path, from, room, found ⇒
+    (tx, rows) ← asked tx (touched_plan scope path from)
+    touches    = take (flat_map rows (row ↦ touches_in row path)) room
+    chosen     = last rows ▷ (
+        Some row ↦ touches_from tx scope path (row.rowid - 1) (room - #touches) (found ⧺ touches)
+            when #rows = rows_at_once ∧ #touches < room;
+        _        ↦ given_back tx (found ⧺ touches))
+    ⇒ chosen
+
+touched_plan : RecallScope × Text × ℤ → Plan TouchedRow
+  scope, path, from ↦ indexed_words path ▷ (
+      [] ↦ plain_paths path from rows_at_once scope.thread scope.project engine scope.since
+          scope.until (kinds_text scope) scope.skip_archived;
+      _  ↦ indexed_paths ("paths : " ⧺ phrase path) from rows_at_once scope.thread scope.project
+          engine scope.since scope.until (kinds_text scope) scope.skip_archived)
+      where engine = scope.engine ▷ (Some one ↦ Some (engine_name one); None ↦ None)
+
+touches_in : TouchedRow × Text → List Touch
+  row, path ↦ flat_map (lines row.paths) (line ↦ split_once line "\t" ▷ (
+      Some (op, file) ↦ [Touch row.thread_id row.title row.item_id op file row.created_at]
+          when holds file path;
+      _               ↦ []))
+
+file_activity : Tx × Maybe Text × Needles × Maybe Text × ℤ → Task (Tx × FilePage) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, project, needles, cursor, limit ⇒
+    (tx, after) ← granted tx (_ ↦ cursor ▷ (Some written ↦ Some (cursor_from written); None ↦ None))
+    ⇒ files_from tx project needles after (after ▷ (Some known ↦ known.row_id; None ↦ newest_row))
+        (clamped limit 1 200) []
+
+cursor_from : Text → FileCursor ✗ Failure
+  written ↦ decoded_text written shape (_ ↦ plain_style)
+      ▷ (✗ _ ✗ bad_request "this is not a cursor from a previous page")
+
+files_from : Tx × Maybe Text × Needles × Maybe FileCursor × ℤ × ℤ × List (FileCursor × FileTouch)
+    → Task (Tx × FilePage) ✗ DbError ⊎ Halt needs SQLite
+  tx, project, needles, after, from, limit, found ⇒
+    (tx, rows) ← asked tx (files_plan project needles from)
+    all        = found ⧺ flat_map rows (row ↦ files_in row needles after)
+    chosen     = last rows ▷ (
+        Some row ↦ files_from tx project needles after (row.rowid - 1) limit all
+            when #rows = rows_at_once ∧ #all ≤ limit;
+        _        ↦ given_back tx (page_of all limit))
+    ⇒ chosen
+
+page_of : List (FileCursor × FileTouch) × ℤ → FilePage
+  found, limit ↦ FilePage (map shown (_, file ↦ file)) (#found > limit ▷ (
+      True  ↦ last shown ▷ (
+          Some (cursor, _) ↦ Some (encoded_text cursor shape (_ ↦ plain_style));
+          None             ↦ None);
+      False ↦ None))
+      where shown = take found limit
+
+files_plan : Maybe Text × Needles × ℤ → Plan TouchedRow
+  project, needles, from ↦ indexed_query needles.paths ▷ (
+      Some query ↦ indexed_files from project query rows_at_once;
+      None       ↦ every_file from project rows_at_once)
+
+indexed_query : List Text → Maybe Text
+  []     ↦ None
+  paths  ↦ any parts (one ↦ one = []) ▷ (
+      True  ↦ None;
+      False ↦
+          Some ("paths : (" ⧺ join (map parts (one ↦ "(" ⧺ join one " AND " ⧺ ")")) " OR " ⧺ ")"))
+      where parts = map paths (path ↦
+                map
+                    (keep (split path "/") (part ↦
+                        scalars part ≥ shortest_part ∧ ¬ holds part "\u{0}"))
+                    phrase)
+
+files_in : TouchedRow × Needles × Maybe FileCursor → List (FileCursor × FileTouch)
+  row, needles, after ↦
+      flat_map (reverse (sorted (unique_by (split row.paths "\n") (line ↦ line)))) (line ↦
+          split_once line "\t" ▷ (
+              Some (operation, path) ↦ [(
+                  FileCursor row.rowid line,
+                  FileTouch row.thread_id row.title row.item_id operation (slashed path)
+                      row.created_at)]
+                  when is_unread line row.rowid after ∧ is_sought needles (slashed path);
+              _                      ↦ []))
+
+slashed : Text → Text
+  path ↦ replace path "\\" "/"
+
+is_unread : Text × ℤ × Maybe FileCursor → Bool
+  line, row, Some after  ↦ line < after.line   when after.row_id = row
+  _, _, _                ↦ True
+
+is_sought : Needles × Text → Bool
+  needles, path ↦ any needles.paths (sought ↦ needles.is_part ▷ (
+      True  ↦ holds shown sought;
+      False ↦ shown = sought))
+      where shown = ignores_case path ▷ (True ↦ ascii_lower path; False ↦ path)
+
+ignores_case : Text → Bool
+  path ↦ starts_with path "//" ∨ (characters path ▷ (_ ∷ ':' ∷ _ ↦ True; _ ↦ False))
+
+ascii_lower : Text → Text
+  words ↦ text_of_bytes (lower_bytes (bytes words)) ▷ (Some lower ↦ lower; None ↦ words)

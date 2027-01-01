@@ -1,0 +1,182 @@
+gives grepped, matching_lines, Pattern
+
+use std/data/list (drop, last, take)
+use std/database/sqlite (Plan, checked_query)
+use std/number/integer (larger, smaller, whole)
+use std/text/regex as regex
+use std/text/text as t (holds, lines, split, without_start)
+use sqlite (DbError, SQLite)
+use api/engine (engine_name)
+use api/failure (Failure, bad_request)
+use api/recall (GrepField, GrepMatch, GrepPage, GrepQuery, RecallScope)
+use store/recall/scope (clamped, kinds_text, newest_row)
+use store/rows (GrepRow)
+use store/tx (Halt, Tx, asked, given_back, granted)
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/recall/grep/every.sql" as every_row
+use sqlite "store/sql/recall/grep/thread.sql" as thread_rows
+
+Resume = BeforeRow ℤ ⊎ AtLine {row : ℤ, field : GrepField, line : ℤ}
+
+Pattern = Pattern {regex : regex.Regex, is_anchored : Bool}
+
+Line = Line {number : ℤ, before : List Text, text : Text, after : List Text}
+
+Grep = Grep {
+    scope : RecallScope,
+    pattern : Pattern,
+    output : Bool,
+    context : ℤ,
+    most : ℤ,
+    resume : Resume}
+
+most_rows = 20000
+
+rows_at_once = 100
+
+most_preview = 400
+
+preview_lead = 100
+
+grepped : Tx × RecallScope × GrepQuery → Task (Tx × GrepPage) ✗ DbError ⊎ Halt needs SQLite
+  tx, scope, query ⇒
+    (tx, grep) ← granted tx (_ ↦ grep_from scope query)
+    ⇒ pages_grepped tx grep (first_row grep.resume) 0 []
+
+grep_from : RecallScope × GrepQuery → Grep ✗ Failure
+  scope, query ↦ Grep {
+      scope,
+      pattern = pattern_from query.pattern query.ignore_case,
+      output = query.output,
+      context = clamped query.context 0 10,
+      most = clamped (query.max_matches ▷ (Some n ↦ n; None ↦ 50)) 1 500,
+      resume = query.cursor ▷ (Some cursor ↦ resume_from cursor; None ↦ BeforeRow newest_row)}
+
+pattern_from : Text × Bool → Pattern ✗ Failure
+  written, ignores_case ↦ Pattern
+      (ignores_case ∨ inline ≠ None ▷ (True ↦ regex.ignoring_case read; False ↦ read))
+      (holds plain "^" ∨ holds plain "$")
+      where inline = without_start written "(?i)",
+            plain  = inline ▷ (Some rest ↦ rest; None ↦ written),
+            read   = regex.regex_from plain
+                ▷ (✗ regex.RegexWrong at why ✗ bad_request
+                    ("That pattern doesn't compile: " ⧺ why ⧺ " (at character " ⧺ decimal (at + 1)
+                        ⧺ ")"))
+
+resume_from : Text → Resume ✗ Failure
+  cursor ↦ split cursor ":" ▷ (
+      [row]                 ↦ BeforeRow (whole_in cursor row);
+      [row, "text", line]   ↦ AtLine (whole_in cursor row) InText (whole_in cursor line);
+      [row, "output", line] ↦ AtLine (whole_in cursor row) InOutput (whole_in cursor line);
+      _                     ✗ foreign cursor)
+
+whole_in : Text × Text → ℤ ✗ Failure
+  cursor, count ↦ whole count ▷ (✗ _ ✗ foreign cursor)
+
+foreign : Text → Failure
+  cursor ↦ bad_request ("\"" ⧺ cursor ⧺ "\" is not a grep cursor from a previous page")
+
+resume_text : Resume → Text
+  BeforeRow row             ↦ decimal row
+  AtLine row InText line    ↦ decimal row ⧺ ":text:" ⧺ decimal line
+  AtLine row InOutput line  ↦ decimal row ⧺ ":output:" ⧺ decimal line
+
+law resume_from
+  ∀ resume : Resume. resume_from (resume_text resume) = resume
+
+first_row : Resume → ℤ
+  BeforeRow row          ↦ row - 1
+  AtLine {row = at_row}  ↦ at_row
+
+pages_grepped : Tx × Grep × ℤ × ℤ × List GrepMatch → Task (Tx × GrepPage) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, grep, from, scanned, found ⇒
+    (tx, rows)  ← asked tx (rows_plan grep from)
+    (all, next) = rows_matched grep (take rows (most_rows - scanned)) found
+    seen        = scanned + #rows
+    chosen      = (next, last rows) ▷ (
+        Some resume, _ ↦ given_back tx (GrepPage (reverse all) (Some (resume_text resume)));
+        None, Some row ↦ pages_grepped tx grep (row.rowid - 1) seen all
+            when #rows = rows_at_once ∧ seen ≤ most_rows;
+        None, Some _   ↦ given_back tx
+            (GrepPage (reverse all)
+                (Some (decimal (last_scanned (take rows (most_rows - scanned)) from))))
+            when seen > most_rows;
+        _, _           ↦ given_back tx (GrepPage (reverse all) None))
+    ⇒ chosen
+
+last_scanned : List GrepRow × ℤ → ℤ
+  rows, from ↦ last rows ▷ (Some row ↦ row.rowid; None ↦ from + 1)
+
+rows_plan : Grep × ℤ → Plan GrepRow
+  grep, from ↦ scope.thread ▷ (
+      Some thread ↦ thread_rows from grep.output rows_at_once thread scope.project engine
+          scope.since scope.until (kinds_text scope) scope.skip_archived;
+      None        ↦ every_row from grep.output rows_at_once None scope.project engine scope.since
+          scope.until (kinds_text scope) scope.skip_archived)
+      where scope  = grep.scope,
+            engine = scope.engine ▷ (Some one ↦ Some (engine_name one); None ↦ None)
+
+rows_matched : Grep × List GrepRow × List GrepMatch → List GrepMatch × Maybe Resume
+  _, [], found             ↦ (found, None)
+  grep, row ∷ rest, found  ↦ field_matched grep row InText row.text found ▷ (
+      all, None ↦ field_matched grep row InOutput row.output all ▷ (
+          both, None ↦ rows_matched grep rest both;
+          both, next ↦ (both, next));
+      all, next ↦ (all, next))
+
+field_matched : Grep × GrepRow × GrepField × Text × List GrepMatch → List GrepMatch × Maybe Resume
+  grep, row, field, body, found ↦ (
+      fold matched found (all, line ↦ match_of row field line ∷ all),
+      #matched = room ▷ (
+          True  ↦ last matched ▷ (
+              Some line ↦ Some (AtLine row.rowid field (line.number + 1));
+              None      ↦ None);
+          False ↦ None))
+      where room    = grep.most - #found,
+            matched = matching_lines grep.pattern body grep.context
+                (first_line grep.resume row.rowid field) room
+
+first_line : Resume × ℤ × GrepField → ℤ
+  AtLine at_row InText line, row, InText      ↦ line         when row = at_row
+  AtLine at_row InOutput line, row, InOutput  ↦ line         when row = at_row
+  AtLine at_row InOutput _, row, InText       ↦ newest_row   when row = at_row
+  _, _, _  ↦ 1
+
+match_of : GrepRow × GrepField × Line → GrepMatch
+  row, field, line ↦ GrepMatch {
+      thread_id = row.thread_id,
+      thread_title = row.title,
+      item_id = row.item_id,
+      kind = row.kind,
+      created_at = row.created_at,
+      field,
+      line = line.number,
+      before = line.before,
+      text = line.text,
+      after = line.after}
+
+matching_lines : Pattern × Text × ℤ × ℤ × ℤ → List Line
+  pattern, body, context, from, room  ↦ lines_from pattern (lines body) 1 [] context from room
+      when pattern.is_anchored ∨ regex.matches pattern.regex body
+  _, _, _, _, _                       ↦ []
+
+lines_from : Pattern × List Text × ℤ × List Text × ℤ × ℤ × ℤ → List Line
+  _, [], _, _, _, _, _  ↦ []
+  _, _, _, _, _, _, 0   ↦ []
+  pattern, line ∷ rest, number, before, context, from, room  ↦ hit ▷ (
+      Some found ↦ Line number (map (reverse before) (one ↦ preview one None))
+              (preview line (Some found.start)) (map (take rest context) (one ↦ preview one None))
+          ∷ lines_from pattern rest (number + 1) kept context from (room - 1);
+      None       ↦ lines_from pattern rest (number + 1) kept context from room)
+      where hit  = number ≥ from ▷ (True ↦ regex.first_match pattern.regex line; False ↦ None),
+            kept = take (line ∷ before) context
+
+preview : Text × Maybe ℤ → Text
+  line, found ↦ (from > 0 ▷ (True ↦ "…"; False ↦ "")) ⧺ t.take shown most_preview
+      ⧺ (scalars shown > most_preview ▷ (True ↦ "…"; False ↦ ""))
+      where from  = found ▷ (Some start ↦ larger 0 (start - preview_lead); None ↦ 0),
+            shown = t.drop line from

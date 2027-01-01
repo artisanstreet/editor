@@ -1,0 +1,57 @@
+gives workers_found
+
+use std/data/list (last, take, try_map)
+use std/database/sqlite (Plan, checked_query)
+use std/format/json (Json)
+use std/number/integer (smaller)
+use sqlite (DbError, SQLite)
+use api/failure (Failure)
+use api/listing (ThreadCursor)
+use api/recall (Worker, WorkerPage, WorkerQuery)
+use json (written)
+use store/recall/scope (clamped)
+use store/records (project_in, run_in, thread_in)
+use store/rows (WorkerRow)
+use store/tx (Halt, Tx, asked, granted)
+use wire
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/state/workers.sql" as worker_rows
+
+usual_page = 30
+
+newest_activity = 2^63 - 1
+
+workers_found : Tx × WorkerQuery → Task (Tx × WorkerPage) ✗ DbError ⊎ Halt needs SQLite
+  tx, query ⇒
+    limit         = clamped query.limit 1 200
+    (tx, rows)    ← asked tx (worker_plan query limit)
+    (tx, workers) ← granted tx (_ ↦ try_map (take rows limit) worker_of)
+    ! (
+        tx,
+        WorkerPage workers (#rows > limit ▷ (
+            True  ↦ last workers ▷ (Some worker ↦ Some (cursor_after worker); None ↦ None);
+            False ↦ None)))
+
+worker_plan : WorkerQuery × ℤ → Plan WorkerRow
+  query, limit ↦ worker_rows query.project query.parent query.include_agents query.active
+      (written (Arr (map query.live_threads (id ↦ Str id)))) (number_of query.archived) query.title
+      (query.target ▷ (Some id ↦ id; None ↦ ""))
+      (query.cursor ▷ (Some cursor ↦ cursor.activity_seq; None ↦ newest_activity))
+      (query.cursor ▷ (Some cursor ↦ Some cursor.id; None ↦ None)) query.worktree
+      (number_of query.unread) ((smaller limit usual_page + 1) * (usual_page + 1)) (limit + 1)
+
+number_of : Maybe Bool → Maybe ℤ
+  Some True   ↦ Some 1
+  Some False  ↦ Some 0
+  None        ↦ None
+
+worker_of : WorkerRow → Worker ✗ Failure
+  row ↦ Worker (thread_in row.thread) (project_in row.project)
+      (row.latest_run ▷ (Some body ↦ Some (run_in body); None ↦ None)) row.is_waiting
+
+cursor_after : Worker → Text
+  worker ↦ encoded_text (ThreadCursor worker.thread.activity_seq worker.thread.id) shape (_ ↦
+      plain_style)
