@@ -1,0 +1,127 @@
+gives Device ⊎, CodeState ⊎, code_hash, certificate_from, certificate_text, device_paired,
+    device_added, device_revoked, device_touched, code_added, code_state, devices_known,
+    device_keys, devices_revision, gone_devices
+
+use std/data/list (any)
+use std/database/sqlite (Plan, checked_query)
+use std/encoding/base64 (from_base64, to_base64)
+use std/encoding/hex (to_hex)
+use std/hash/sha256 (digest)
+use std/text/text (characters, from_characters, upper)
+use sqlite (DbError, SQLite)
+use api/failure (Failure, bad_request, internal)
+use store/rows (DeviceRow, FoundRow, IdRow, PairingCodeStateRow, PairingKeysRow, PairingRevisionRow)
+use store/tx (Halt, Tx, asked, done, first_of, given_back, halted, time_of)
+use text/spacing (trimmed)
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/pairing/add_code.sql" as add_code
+use sqlite "store/sql/pairing/authorize.sql" as authorize
+use sqlite "store/sql/pairing/code_state.sql" as state_row
+use sqlite "store/sql/pairing/devices.sql" as device_rows
+use sqlite "store/sql/pairing/expire_codes.sql" as expire_codes
+use sqlite "store/sql/pairing/keys.sql" as key_rows
+use sqlite "store/sql/pairing/redeem_code.sql" as redeem_code
+use sqlite "store/sql/pairing/redeemable.sql" as redeemable_row
+use sqlite "store/sql/pairing/revision.sql" as revision_row
+use sqlite "store/sql/pairing/revoke.sql" as revoke_row
+use sqlite "store/sql/pairing/touch.sql" as touch_device
+
+Device = Device {id : Text, name : Text, public_key : Text, created_at : ℤ, last_seen : Maybe ℤ}
+
+CodeState = Waiting ⊎ Paired {device : Device} ⊎ PairedThenRemoved ⊎ Gone
+
+code_hash : Text → Text
+  code ↦
+      to_hex (digest (bytes (upper (from_characters (keep (characters code) is_code_character)))))
+
+is_code_character : Char → Bool
+  c ↦ 'a' ≤ c ∧ c ≤ 'z' ∨ 'A' ≤ c ∧ c ≤ 'Z' ∨ '0' ≤ c ∧ c ≤ '9'
+
+law code_hash
+  ∀ code : Text. code_hash (code ⧺ " -") = code_hash code
+
+test code_hash from "the SHA-256 of \"ABC123\""
+  "abc-123" ↦ "e0bebd22819993425814866b62701e2919ea26f1370499c1037b53b9d49c2c8a"
+
+certificate_from : Array Byte → Text
+  der ↦ to_base64 der
+
+certificate_text : Text → Text ✗ Failure
+  written ↦ from_base64 (trimmed written) ▷ (
+      der ↦ certificate_from der when #der > 0;
+      _   ✗ bad_request "the certificate is empty";
+      ✗ _ ✗ bad_request "the certificate is not base64")
+
+device_paired : Tx × Text × Text × Text × Text → Task (Tx × Maybe Text) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, code, id, name, certificate ⇒
+    (tx, at)    = time_of tx
+    (tx, found) ← first_of tx (redeemable_row code at)
+    chosen      = found = Some (FoundRow True) ▷ (
+        True  ↦ code_redeemed tx code id name certificate;
+        False ↦ given_back tx None)
+    ⇒ chosen
+
+code_redeemed : Tx × Text × Text × Text × Text → Task (Tx × Maybe Text) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, code, id, name, certificate ⇒
+    (tx, device) ← device_added tx id name certificate
+    tx           ← done tx (redeem_code code (Some device))
+    ! (tx, Some device)
+
+device_added : Tx × Text × Text × Text → Task (Tx × Text) ✗ DbError ⊎ Halt needs SQLite
+  tx, id, name, certificate ⇒
+    (tx, at)    = time_of tx
+    (tx, found) ← first_of tx (authorize id name certificate at)
+    chosen      = found ▷ (
+        Some row ↦ given_back tx row.id;
+        None     ↦ halted tx (internal "the device was not saved"))
+    ⇒ chosen
+
+device_revoked : Tx × Text → Task (Tx × Bool) ✗ DbError ⊎ Halt needs SQLite
+  tx, id ⇒
+    (tx, found) ← first_of tx (revoke_row id)
+    ! (tx, found ≠ None)
+
+device_touched : Tx × Text → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, id ⇒
+    (tx, at) = time_of tx
+    ⇒ done tx (touch_device id at)
+
+code_added : Tx × Text × ℤ → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, code, expires_at ⇒
+    (tx, at) = time_of tx
+    tx       ← done tx (expire_codes at)
+    ⇒ done tx (add_code code expires_at)
+
+code_state : Tx × Text → Task (Tx × CodeState) ✗ DbError ⊎ Halt needs SQLite
+  tx, code ⇒
+    (tx, found) ← first_of tx (state_row code)
+    ! (tx, found ▷ (Some row ↦ state_of row; None ↦ Gone))
+
+state_of : PairingCodeStateRow → CodeState
+  PairingCodeStateRow None _ _ _ _ _  ↦ Waiting
+  PairingCodeStateRow _ (Some id) (Some name) (Some key) (Some created_at) last_seen  ↦
+      Paired (Device id name key created_at last_seen)
+  _  ↦ PairedThenRemoved
+
+devices_known : Tx → Task (Tx × List Device) ✗ DbError ⊎ Halt needs SQLite
+  tx ⇒
+    (tx, rows) ← asked tx device_rows
+    ! (tx, map rows (row ↦ Device row.id row.name row.public_key row.created_at row.last_seen))
+
+device_keys : Tx → Task (Tx × List (Text × Text)) ✗ DbError ⊎ Halt needs SQLite
+  tx ⇒
+    (tx, rows) ← asked tx key_rows
+    ! (tx, map rows (row ↦ (row.public_key, row.id)))
+
+devices_revision : Tx → Task (Tx × ℤ) ✗ DbError ⊎ Halt needs SQLite
+  tx ⇒
+    (tx, found) ← first_of tx revision_row
+    ! (tx, found ▷ (Some row ↦ row.revision; None ↦ 0))
+
+gone_devices : List (Text × Text) × List (Text × Text) → List Text
+  before, now ↦ keep (map before (_, id ↦ id)) (id ↦ ¬ any now (_, kept ↦ kept = id))

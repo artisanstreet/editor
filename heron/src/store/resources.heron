@@ -1,0 +1,49 @@
+gives ResourceView ⊎, resource_view, snapshot_place
+
+use std/data/list (every)
+use std/database/sqlite (Plan, checked_query)
+use std/encoding/hex (to_hex)
+use std/hash/sha256 (digest)
+use std/text/text (characters, take)
+use sqlite (DbError, SQLite)
+use api/thread (Project)
+use store/records (project_in)
+use store/rows (ResourcesViewProjectRow)
+use store/tx (Halt, Tx, first_of, given_back, granted)
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/resources/view_project.sql" as view_row
+
+ResourceView = ResourceView {is_kept_at_view : Bool, folder : Maybe Text}
+
+resource_view : Tx × Text × Text × Text → Task (Tx × ResourceView) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, item, project ⇒
+    (tx, found) ← first_of tx (view_row item thread project)
+    chosen      = found ▷ (
+        Some row ↦ view_of tx row;
+        None     ↦ given_back tx (ResourceView False None))
+    ⇒ chosen
+
+view_of : Tx × ResourcesViewProjectRow → Task (Tx × ResourceView) ✗ DbError ⊎ Halt needs SQLite
+  tx, row ⇒
+    (tx, folder) ← granted tx (_ ↦ row.project ▷ (
+        Some body ↦ Some (project_in body).path;
+        None      ↦ None))
+    ! (tx, ResourceView row.is_found folder)
+
+snapshot_place : Text × Text × Text × Bool → Maybe (List Text)
+  thread, item, written, from_home ↦ is_file_safe thread ∧ is_file_safe item ▷ (
+      True  ↦ Some [thread, item, take (to_hex (digest (bytes (marked written from_home)))) 32];
+      False ↦ None)
+
+marked : Text × Bool → Text
+  written, True   ↦ "\u{1}" ⧺ written
+  written, False  ↦ "\u{0}" ⧺ written
+
+is_file_safe : Text → Bool
+  id ↦ id ≠ "" ∧ #(bytes id) ≤ 128 ∧ every (characters id) is_safe
+
+is_safe : Char → Bool
+  c ↦ 'a' ≤ c ∧ c ≤ 'z' ∨ 'A' ≤ c ∧ c ≤ 'Z' ∨ '0' ≤ c ∧ c ≤ '9' ∨ c = '-' ∨ c = '_'
