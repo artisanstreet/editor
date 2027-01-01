@@ -1,0 +1,57 @@
+gives Account ⊎, Introducing, this_account, account_json
+
+use std/data/list (flat_map)
+use std/format/json (Json)
+use std/system/environment (environment, variable)
+use std/system/process (Stream, command)
+use engine/probe (Probing, ran)
+use text/spacing (trimmed)
+
+ports Introducing = Probing, environment, read
+
+Account = Account {user : Text, host : Text, distribution : Maybe Text}
+
+this_account : Maybe Text → Task Account needs Introducing
+  distribution ⇒
+    known ← () @ environment
+    host  ← host_name known
+    ! Account {
+        user = first_named known ["USER", "LOGNAME", "USERNAME"] "Artisan",
+        host = host ▷ ("" ↦ "This host"; name ↦ name),
+        distribution}
+
+first_named : List (Text × Text) × List Text × Text → Text
+  known, names, fallback ↦ flat_map names (name ↦ named known name) ▷ (
+      found ∷ _ ↦ found;
+      []        ↦ fallback)
+
+named : List (Text × Text) × Text → List Text
+  known, name ↦ variable known name ▷ (
+      Some value ↦ trimmed value ▷ ("" ↦ []; words ↦ [words]);
+      None       ↦ [])
+
+host_name : List (Text × Text) → Task Text needs Introducing
+  known ⇒
+    kept ← "/proc/sys/kernel/hostname" @ read ▷ (✗ _ ↦ "")
+    ⇒ (trimmed kept, first_named known ["COMPUTERNAME"] "") ▷ (
+        ("", "")   ↦ asked_host known;
+        ("", name) ↦ answer name;
+        (name, _)  ↦ answer name)
+
+asked_host : List (Text × Text) → Task Text needs Introducing
+  known ⇒
+    done ← ran
+            ((command ["/bin/hostname"]) {
+                environment = Some known,
+                input = Nowhere,
+                output = Piped,
+                errors = Nowhere})
+            3000 4096
+        ▷ (ran ↦ Some ran; ✗ _ ↦ None)
+    ! done ▷ (Some ran ↦ trimmed ran.output; None ↦ "")
+
+account_json : Account → Json
+  account ↦ Obj [
+      ("user", Str account.user),
+      ("host", Str account.host),
+      ("wsl_distro", account.distribution ▷ (Some name ↦ Str name; None ↦ Null))]

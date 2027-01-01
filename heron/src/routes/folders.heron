@@ -1,0 +1,105 @@
+gives Listing, folder_listed
+
+use std/data/list (sorted_by)
+use std/format/json (Json)
+use std/system/file (Kind, folder_entries)
+use std/system/path (folder_of)
+use std/text/text (drop, ends_with, lower, split, starts_with)
+use api/failure (Failure, resource_refused)
+use api/refusal/resource as resource
+use routes/app (App)
+use routes/reply
+use serving/call (Call, asked_for)
+use serving/line (Answer)
+
+ports Listing = folder_entries
+
+Entry = Entry {name : Text, path : Text, is_folder : Bool}
+
+most_entries = 32768
+
+most_bytes = 4 * 1024 * 1024
+
+folder_listed : App × Call → Task Answer ✗ Failure needs Listing
+  app, call ⇒
+    path  = asked_path app call
+    names ← path @ folder_entries ▷ (✗ _ ✗ resource_refused (resource.Unlistable path))
+    _     = checked_size path names
+    ! ok (listing_json path (in_order (map names (name, kind ↦ entry_of path name kind))))
+
+asked_path : App × Call → Text ✗ Failure
+  app, call ↦ asked_for call "path" ▷ (Some "" ↦ home_of app; None ↦ home_of app; Some path ↦ path)
+
+home_of : App → Text ✗ Failure
+  app ↦ app.home ▷ (Some home ↦ home; None ✗ resource_refused resource.NoHome)
+
+entry_of : Text × Text × Kind → Entry
+  folder, name, kind ↦ Entry {name, path = beneath folder name, is_folder = kind = Folder}
+
+is_windows_path : Text → Bool
+  path ↦ starts_with (drop path 1) ":\\" ∨ starts_with path "\\\\"
+
+beneath : Text × Text → Text
+  folder, name  ↦ folder ⧺ name          when ends_with folder "/" ∨ ends_with folder "\\"
+  folder, name  ↦ folder ⧺ "\\" ⧺ name   when is_windows_path folder
+  folder, name  ↦ folder ⧺ "/" ⧺ name
+
+checked_size : Text × List (Text × Kind) → 𝟙 ✗ Failure
+  _, names     ✗ resource_refused (resource.TooLarge resource.Listing None most_entries)
+      when #names > most_entries
+  path, names  ✗ resource_refused (resource.TooLarge resource.ListingBytes None most_bytes)
+      when
+          (fold names 0 (sum, (name, _) ↦ sum + 2 * #(bytes name) + #(bytes path) + 1)) > most_bytes
+  _, _         ↦ ()
+
+in_order : List Entry → List Entry
+  entries ↦ map
+      (sorted_by (map entries (entry ↦ (entry, lower entry.name))) ((a, low_a), (b, low_b) ↦
+          (¬ a.is_folder, low_a, a.name) ≤ (¬ b.is_folder, low_b, b.name)))
+      (entry, _ ↦ entry)
+
+listing_json : Text × List Entry → Json
+  path, entries ↦ Obj [
+      ("path", Str path),
+      ("parent", parent_json path),
+      (
+          "entries",
+          Arr
+              (map entries (entry ↦ Obj [
+                  ("name", Str entry.name),
+                  ("path", Str entry.path),
+                  ("is_dir", Flag entry.is_folder)])))]
+
+parent_json : Text → Json
+  path ↦ parent_of path ▷ (Some parent ↦ Str parent; None ↦ Null)
+
+parent_of : Text → Maybe Text
+  path  ↦ windows_parent path   when is_windows_path path
+  path  ↦ folder_of path ▷ (parent ↦ path = "/" ∨ parent = path ▷ (
+      True  ↦ None;
+      False ↦ Some parent))
+
+windows_parent : Text → Maybe Text
+  path ↦ reverse (keep (split path "\\") (part_ ↦ part_ ≠ "")) ▷ (
+      _ ∷ []     ↦ None;
+      []         ↦ None;
+      _ ∷ [root] ↦ Some (root ⧺ "\\");
+      _ ∷ rest   ↦ Some (join (reverse rest) "\\"))
+
+test parent_of from "std::path::Path::parent"
+  "/"               ↦ None
+  "/home"           ↦ Some "/"
+  "/home/ada"       ↦ Some "/home"
+  "C:\\"            ↦ None
+  "C:\\Users"       ↦ Some "C:\\"
+  "C:\\Users\\ada"  ↦ Some "C:\\Users"
+
+names_in_order : List (Text × Bool) → List Text
+  names ↦ map
+      (in_order (map names (name, is_folder ↦ entry_of "/d" name (is_folder ▷ (
+          True  ↦ Folder;
+          False ↦ Plain)))))
+      (entry ↦ entry.name)
+
+test names_in_order from "crates/forge-http/tests/routes/listing.rs"
+  [("b", False), ("a", False), ("C", True), ("B", False), ("z", True)] ↦ ["C", "z", "a", "B", "b"]

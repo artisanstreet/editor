@@ -1,0 +1,44 @@
+gives Cursor, cursor_after, accepted, last_seen
+
+use std/data/map as maps
+use std/data/map (Map)
+use api/change (Change, Envelope)
+use runs/previews (target_key)
+
+Cursor = Cursor {last : ℤ, revision : ℤ, covered : Map Text ℤ}
+
+key_of : Text × Text → Text
+  thread, target ↦ thread ⧺ " " ⧺ target
+
+cursor_after : ℤ × ℤ × List Change → Cursor
+  last, revision, snapshot ↦ Cursor {
+      last,
+      revision,
+      covered = fold snapshot maps.empty (covered, change ↦ change ▷ (
+          Live thread target _ _ coverage ↦
+              maps.put covered (key_of thread (target_key target)) coverage.total;
+          _                               ↦ covered))}
+
+last_seen : Cursor → ℤ
+  cursor ↦ cursor.last
+
+accepted : Cursor × Envelope × ℤ → Cursor × Bool
+  cursor, envelope, revision ↦ envelope.seq ▷ (
+      Some seq ↦ seq ≤ cursor.last ▷ (True ↦ (cursor, False); False ↦ (cursor {last = seq}, True));
+      None     ↦ live_accepted cursor envelope.change (revision > cursor.revision))
+
+live_accepted : Cursor × Change × Bool → Cursor × Bool
+  cursor, change, is_newer ↦ change ▷ (
+      Live thread target _ is_appended coverage ↦ is_newer ▷ (
+          False ↦ (cursor, False);
+          True  ↦ preview_accepted cursor (key_of thread (target_key target)) is_appended
+              coverage.total);
+      Suggestion _ _ ↦ (cursor, is_newer);
+      _              ↦ (cursor, True))
+
+preview_accepted : Cursor × Text × Bool × ℤ → Cursor × Bool
+  cursor, key, is_appended, total ↦ maps.find cursor.covered key ▷ (
+      Some known ↦ is_appended ∧ total ≤ known ▷ (
+          True  ↦ (cursor, False);
+          False ↦ (cursor {covered = maps.drop cursor.covered key}, True));
+      None       ↦ (cursor, True))

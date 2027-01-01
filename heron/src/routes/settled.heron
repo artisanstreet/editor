@@ -1,0 +1,50 @@
+gives Settled, new_settled, settled_count
+
+use std/number/integer (larger)
+use sqlite (DbError, SQLite)
+use api/failure (Failure)
+use runs/gate (Gate, entered, left, new_gate)
+use runs/store (looked_up)
+use store/live/store (Reading, Store, measured)
+use store/lookups (settled_threads)
+use store/tx (Halt, Tx)
+
+Settled = Settled {gate : Gate, kept : Service (Maybe Count) (Maybe Count)}
+
+Count = Count {seq : ℤ, count : ℤ}
+
+Came = Came ℤ ⊎ Broke Failure
+
+keeping : Maybe Count ⇝ Maybe Count
+  Keeping None
+  Keeping _     ? ⊣           ⇒ ⊣
+  Keeping known ? None        ! known       ⇒ Keeping known
+  Keeping _     ? Some count  ! Some count  ⇒ Keeping (Some count)
+
+door = "settled"
+
+new_settled : 𝟙 → Task Settled
+  () ⇒
+    gate    ← new_gate ()
+    service ← start keeping
+    ! Settled gate service
+
+settled_count : Store × Settled × Maybe ℤ → Task ℤ ✗ Failure needs Reading
+  store, settled, least ⇒
+    ← entered settled.gate door
+    known ← None @ settled.kept
+    came  ← counted_since store settled least known ▷ (count ↦ Came count; ✗ why ↦ Broke why)
+    ← left settled.gate door
+    ! came ▷ (Came count ↦ count; Broke why ✗ why)
+
+counted_since : Store × Settled × Maybe ℤ × Maybe Count → Task ℤ ✗ Failure needs Reading
+  _, _, Some least, Some known   when known.seq ≥ least ⇒ ! known.count
+  store, settled, least, _  ⇒
+    head  ← measured store
+    count ← looked_up store "count the settled threads" () counted
+    _     ←
+        Some (Count (larger head.through (least ▷ (Some seq ↦ seq; None ↦ 0))) count) @ settled.kept
+    ! count
+
+counted : Tx × 𝟙 → Task (Tx × ℤ) ✗ DbError ⊎ Halt needs SQLite
+  tx, _ ⇒ ⇒ settled_threads tx

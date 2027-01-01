@@ -1,0 +1,158 @@
+gives Extending, skills_routed, marketplace_routed, prompt_routed, sign_in_routed
+
+use std/format/json (Json)
+use api/failure (Failure, bad_request)
+use api/prompt (global_prompt_json, resolution_from)
+use api/skill (CatalogSkill, catalog_skill_json, skill_json)
+use files/tree (Clearing)
+use json (at, count_at, text_at)
+use market/repository (Obtaining)
+use market/search (listing_json)
+use mcp/discovery (CallbackIssuer)
+use distribution/fetching (Fetching)
+use routes/app (App)
+use routes/reply
+use runs/extensions/prompt (Prompting, prompt_replaced, prompt_resolved, prompt_shown)
+use runs/extensions/skills (
+    Skilled, listing_installed, skill_dropped, skill_switched, skill_taken, skills_found,
+    skills_known, skills_on)
+use runs/servers/signing (Signing, sign_in_cancelled, sign_in_finished, sign_in_started, signed_out)
+use serving/call (Call)
+use serving/line (Answer)
+
+ports Extending = Skilled, Prompting, Signing, Fetching, Obtaining, Clearing
+
+nowhere : 𝟙 → Task Answer ✗ Failure
+  () ⇒ ! nothing_there
+
+catalog_answer : List CatalogSkill → Answer
+  skills ↦ ok (Arr (map skills catalog_skill_json))
+
+skills_routed : App × Call × List Text → Task Answer ✗ Failure needs Extending
+  app, call, rest ⇒ ⇒ (call.method, rest) ▷ (
+      ("GET", [])               ↦ skills_listed app;
+      ("GET", ["catalog"])      ↦ catalog_listed app;
+      ("POST", [id, "enable"])  ↦ switched app id True;
+      ("POST", [id, "disable"]) ↦ switched app id False;
+      ("POST", [id, "adopt"])   ↦ adopted app id;
+      ("POST", [id, "discard"]) ↦ discarded app id;
+      _                         ↦ nowhere ())
+
+skills_listed : App → Task Answer ✗ Failure needs Extending
+  app ⇒
+    found ← skills_on app.hub.homes
+    ! ok (Arr (map found skill_json))
+
+catalog_listed : App → Task Answer ✗ Failure needs Extending
+  app ⇒
+    found ← skills_known app.hub.homes
+    ! catalog_answer found
+
+switched : App × Text × Bool → Task Answer ✗ Failure needs Extending
+  app, id, is_on ⇒
+    found ← skill_switched app.hub.homes id is_on
+    ! catalog_answer found
+
+adopted : App × Text → Task Answer ✗ Failure needs Extending
+  app, id ⇒
+    found ← skill_taken app.hub.homes id
+    ! catalog_answer found
+
+discarded : App × Text → Task Answer ✗ Failure needs Extending
+  app, id ⇒
+    found ← skill_dropped app.hub.homes id
+    ! catalog_answer found
+
+marketplace_routed : App × Call × List Text → Task Answer ✗ Failure needs Extending
+  app, call, rest ⇒ ⇒ (call.method, rest) ▷ (
+      ("GET", ["search"])   ↦ marketplace_searched call;
+      ("POST", ["install"]) ↦ marketplace_installed app call;
+      _                     ↦ nowhere ())
+
+marketplace_searched : Call → Task Answer ✗ Failure needs Extending
+  call ⇒
+    query = words_asked call "q"
+    found ← skills_found query
+    ! ok (Arr (map found listing_json))
+
+marketplace_installed : App × Call → Task Answer ✗ Failure needs Extending
+  app, call ⇒
+    id    = needed (json_in call) "id"
+    found ← listing_installed app.hub.homes id
+    ! catalog_answer found
+
+needed : Json × Text → Text ✗ Failure
+  value, name ↦ text_at value name ▷ (
+      Some words ↦ words;
+      None       ✗ bad_request ("missing field `" ⧺ name ⧺ "`"))
+
+prompt_routed : App × Call × List Text → Task Answer ✗ Failure needs Extending
+  app, call, rest ⇒ ⇒ (call.method, rest) ▷ (
+      ("GET", [])           ↦ prompt_told app;
+      ("PUT", [])           ↦ prompt_kept app call;
+      ("POST", ["resolve"]) ↦ prompt_settled app call;
+      _                     ↦ nowhere ())
+
+prompt_told : App → Task Answer ✗ Failure needs Extending
+  app ⇒
+    prompt ← prompt_shown app.hub.homes
+    ! ok (global_prompt_json prompt)
+
+prompt_kept : App × Call → Task Answer ✗ Failure needs Extending
+  app, call ⇒
+    wanted = json_in call
+    base   = count_at wanted "base_version" ▷ (
+        Some base ↦ base;
+        None      ✗ bad_request "missing field `base_version`")
+    words  = needed wanted "text"
+    prompt ← prompt_replaced app.hub.homes base words
+    ! ok (global_prompt_json prompt)
+
+prompt_settled : App × Call → Task Answer ✗ Failure needs Extending
+  app, call ⇒
+    wanted = resolution_from (json_in call)
+    prompt ← prompt_resolved app.hub.homes wanted
+    ! ok (global_prompt_json prompt)
+
+sign_in_routed : App × Call × List Text → Task Answer ✗ Failure needs Extending
+  app, call, rest ⇒ ⇒ (call.method, rest) ▷ (
+      ("POST", ["sign-in", "start"])  ↦ sign_in_begun app call;
+      ("POST", ["sign-in", "finish"]) ↦ sign_in_ended app call;
+      ("POST", ["sign-in", "cancel"]) ↦ sign_in_dropped app call;
+      ("POST", ["sign-out"])          ↦ left app call;
+      _                               ↦ nowhere ())
+
+sign_in_begun : App × Call → Task Answer ✗ Failure needs Extending
+  app, call ⇒
+    wanted   = json_in call
+    server   = needed wanted "server"
+    redirect = needed wanted "redirect_uri"
+    begun    ← sign_in_started app.hub.mcp server redirect
+    ! ok (Obj [("authorize_url", Str begun.authorize), ("state", Str begun.state)])
+
+issuer_in : Json → CallbackIssuer ✗ Failure
+  Null          ↦ Unreported
+  Str "absent"  ↦ Absent
+  Str _         ↦ Unreported
+  value         ↦ Named (needed value "named")
+
+sign_in_ended : App × Call → Task Answer ✗ Failure needs Extending
+  app, call ⇒
+    wanted = json_in call
+    state  = needed wanted "state"
+    code   = needed wanted "code"
+    issuer = issuer_in (at wanted "issuer")
+    server ← sign_in_finished app.hub.mcp state code issuer
+    ! ok (Str server)
+
+sign_in_dropped : App × Call → Task Answer ✗ Failure needs Extending
+  app, call ⇒
+    state = needed (json_in call) "state"
+    ← sign_in_cancelled app.hub.mcp state
+    ! no_content
+
+left : App × Call → Task Answer ✗ Failure needs Extending
+  app, call ⇒
+    server = needed (json_in call) "server"
+    ← signed_out app.hub.mcp server
+    ! no_content

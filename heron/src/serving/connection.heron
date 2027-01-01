@@ -34,6 +34,8 @@ unpaired_ms = 30000
 
 leaving_ms = 10000
 
+parting_ms = 5000
+
 Cover = Bare ⊎ Covered tls.Connection
 
 Open = Open {line : Line, run : Running 𝟙, is_answered : Bool, is_flowing : Bool}
@@ -327,7 +329,16 @@ done : Live × talks.Deed → Task Live needs Serving
 let_go : Open → Task 𝟙
   open ⇒
     ← gone_from open.line
-    ⇒ open.is_flowing ▷ (True ↦ stop open.run; False ↦ answer ())
+    _ ← start (cut_if_flowing open)
+    ! ()
+
+cut_if_flowing : Open → Task 𝟙
+  open ⇒ ⇒ open.is_flowing ▷ (True ↦ cut_after open.run; False ↦ answer ())
+
+cut_after : Running 𝟙 → Task 𝟙
+  run ⇒
+    _ ← ended_within run parting_ms
+    ⇒ stop run
 
 attended : Call → Task 𝟙 needs handled, warned
   call ⇒

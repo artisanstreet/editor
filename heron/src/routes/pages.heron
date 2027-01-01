@@ -1,0 +1,151 @@
+gives Paging, transcript_shown, items_shown, work_shown, agent_shown, page_query, without_secrets
+
+use std/data/list (any)
+use std/format/json (Json)
+use std/text/text (holds)
+use sqlite (DbError, SQLite)
+use antigravity/notices as notices
+use api/engine (EngineId)
+use api/failure (Failure, agent_refused)
+use api/page
+use api/refusal/agent as agent
+use api/thread (Run, StoredItem)
+use content (Content)
+use item (Kind)
+use routes/app (App)
+use routes/reply (count_asked, flag_asked, ok, unreadable)
+use runs/store (looked_up)
+use serving/call (Call, asked_for)
+use serving/line (Answer)
+use store/live/store (Reading)
+use store/lookups (is_transcript_unchanged)
+use store/pages/folding (AgentPage, RowsOf, agent_page, rows_page)
+use store/pages/reading (transcript_page, work_page)
+use store/tx (Halt, Tx, given_back)
+
+ports Paging = Reading
+
+Page = ItemsOf ItemsPage ⊎ RowsIn RowsPage
+
+page_query : Call → ItemsQuery ✗ Failure
+  call ↦ ItemsQuery {
+      before = count_asked call "before",
+      after = count_asked call "after",
+      limit = count_asked call "limit"}
+
+view_asked : Call → Maybe RowsView ✗ Failure
+  call ↦ asked_for call "rows" ▷ (
+      None          ↦ None;
+      Some "chains" ↦ Some Chains;
+      Some "items"  ↦ Some Items;
+      Some other    ✗ unreadable ("rows: unknown variant `" ⧺ other ⧺ "`"))
+
+without_secrets : List Run → List Run
+  runs ↦ map runs (run ↦ run {session_id = None, config = None})
+
+page_json : Page × Bool → Json
+  ItemsOf page, compact  ↦ items_page_json
+      (cleaned page {runs = compact ▷ (True ↦ without_secrets page.runs; False ↦ page.runs)})
+  RowsIn page, compact   ↦
+      rows_page_json (page {runs = compact ▷ (True ↦ without_secrets page.runs; False ↦ page.runs)})
+
+cleaned : ItemsPage → ItemsPage
+  page ↦ page {items = map page.items (item ↦ cleaned_item page.runs item)}
+
+cleaned_item : List Run × StoredItem → StoredItem
+  runs, item ↦ item.kind ▷ (
+      Message (Inline words) phase ↦
+          holds words "<SYSTEM_MESSAGE>" ∧ is_by_antigravity runs item.run_id ▷ (
+              True  ↦ item {kind = Message (Inline (visible words)) phase};
+              False ↦ item);
+      _                            ↦ item)
+
+is_by_antigravity : List Run × Maybe Text → Bool
+  runs, Some id  ↦ any runs (run ↦ run.id = id ∧ run.engine = Antigravity)
+  _, None        ↦ False
+
+visible : Text → Text
+  words ↦ notices.shown notices.line_start words ▷ (filter, seen ↦
+      seen ⧺ (notices.held filter ▷ (Some tail ↦ tail; None ↦ "")))
+
+items_shown : App × Call × Text → Task Answer ✗ Failure needs Paging
+  app, call, thread ⇒
+    query   = page_query call
+    compact = flag_asked call "compact"
+    page    ←
+        looked_up app.hub.store ("read the items of thread " ⧺ thread) (thread, query) item_page
+    ! ok (page_json page compact)
+
+item_page : Tx × (Text × ItemsQuery) → Task (Tx × Page) ✗ DbError ⊎ Halt needs SQLite
+  tx, (thread, query) ⇒
+    (tx, page) ← transcript_page tx thread query
+    ! (tx, ItemsOf page)
+
+Wanted = Wanted {thread : Text, query : ItemsQuery, view : Maybe RowsView, since : Maybe ℤ}
+
+transcript_shown : App × Call × Text → Task Answer ✗ Failure needs Paging
+  app, call, thread ⇒
+    query   = page_query call
+    view    = view_asked call
+    compact = flag_asked call "compact"
+    resumed = count_asked call "resume"
+    since   = query.before = None ∧ query.after = None ▷ (True ↦ resumed; False ↦ None)
+    page    ← looked_up app.hub.store ("read the transcript of thread " ⧺ thread)
+        (Wanted {thread, query, view, since}) fresh_transcript
+    ! ok (page ▷ (Some page ↦ page_json page compact; None ↦ Null))
+
+fresh_transcript : Tx × Wanted → Task (Tx × Maybe Page) ✗ DbError ⊎ Halt needs SQLite
+  tx, wanted ⇒
+    (tx, same) ← wanted.since ▷ (
+        Some since ↦ is_transcript_unchanged tx wanted.thread since;
+        None       ↦ given_back tx False)
+    ⇒ same ▷ (True ↦ given_back tx None; False ↦ some_page tx wanted)
+
+some_page : Tx × Wanted → Task (Tx × Maybe Page) ✗ DbError ⊎ Halt needs SQLite
+  tx, wanted ⇒
+    (tx, page) ← wanted.view ▷ (
+        None      ↦ item_page tx (wanted.thread, wanted.query);
+        Some view ↦ row_page tx wanted.thread WholeTranscript wanted.query view)
+    ! (tx, Some page)
+
+row_page : Tx × Text × RowsOf × ItemsQuery × RowsView → Task (Tx × Page) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, thread, rows, query, view ⇒
+    (tx, page) ← rows_page tx thread rows query view
+    ! (tx, RowsIn page)
+
+work_shown : App × Call × Text → Task Answer ✗ Failure needs Paging
+  app, call, thread ⇒
+    query   = page_query call
+    view    = view_asked call
+    compact = flag_asked call "compact"
+    page    ← looked_up app.hub.store ("read the work of thread " ⧺ thread)
+        (Wanted {thread, query, view, since = None}) some_work
+    ! ok (page_json page compact)
+
+some_work : Tx × Wanted → Task (Tx × Page) ✗ DbError ⊎ Halt needs SQLite
+  tx, wanted ⇒ ⇒ wanted.view ▷ (
+      None      ↦ plain_work tx wanted.thread wanted.query;
+      Some view ↦ row_page tx wanted.thread AllWork wanted.query view)
+
+plain_work : Tx × Text × ItemsQuery → Task (Tx × Page) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, query ⇒
+    (tx, page) ← work_page tx thread query
+    ! (tx, ItemsOf page)
+
+agent_shown : App × Call × Text × Text → Task Answer ✗ Failure needs Paging
+  app, call, thread, agent ⇒
+    query   = page_query call
+    view    = view_asked call
+    compact = flag_asked call "compact"
+    found   ← looked_up app.hub.store ("read the work of agent " ⧺ agent)
+        (agent, Wanted {thread, query, view, since = None}) agent_work
+    page    = found ▷ (
+        NoAgent         ✗ agent_refused (agent.NotFound agent);
+        NotInThread     ✗ agent_refused (agent.NotInThread thread agent);
+        AgentItems page ↦ ItemsOf page;
+        AgentRows page  ↦ RowsIn page)
+    ! ok (page_json page compact)
+
+agent_work : Tx × (Text × Wanted) → Task (Tx × AgentPage) ✗ DbError ⊎ Halt needs SQLite
+  tx, (agent, wanted) ⇒ ⇒ agent_page tx wanted.thread agent wanted.query wanted.view

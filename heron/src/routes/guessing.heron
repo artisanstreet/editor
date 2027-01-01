@@ -1,0 +1,53 @@
+gives Guessing, new_guessing, may_guess
+
+use std/data/list (count, range)
+use std/protocol/ip (Address)
+use std/system/clock (steady_time)
+use serving/slots (network_of)
+
+Guessing = Guessing (Service Guess Bool)
+
+Guess = Guess {network : Text, at : ℤ}
+
+window_ms = 60000
+
+most_each = 5
+
+most_all = 20
+
+guarding : Guess ⇝ Bool
+  Guarding []
+  Guarding _     ? ⊣  ⇒ ⊣
+  Guarding tries ? guess  ! has_room (recent tries guess.at) guess
+      ⇒ Guarding (kept_tries (recent tries guess.at) guess)
+
+recent : List Guess × ℤ → List Guess
+  tries, at ↦ keep tries (one ↦ at - one.at < window_ms)
+
+has_room : List Guess × Guess → Bool
+  tries, guess ↦ #tries < most_all ∧ count tries (one ↦ one.network = guess.network) < most_each
+
+kept_tries : List Guess × Guess → List Guess
+  tries, guess ↦ has_room tries guess ▷ (True ↦ guess ∷ tries; False ↦ tries)
+
+answers : List (Text × ℤ) → List Bool
+  tries ↦ guarding (map tries (network, at ↦ Guess network at))
+
+law answers
+  ∀ n : 0‥10. answers (map (range 1 n) (_ ↦ ("a", 0))) = map (range 1 n) (one ↦ one ≤ most_each)
+  ∀ n : 0‥30.
+      answers (map (range 1 n) (one ↦ (decimal one, 0))) = map (range 1 n) (one ↦ one ≤ most_all)
+
+test answers from "crates/forge-http/src/routes.rs"
+  [("a", 0), ("a", 0), ("a", 0), ("a", 0), ("a", 0), ("a", 59999), ("a", 60000)] ↦
+      [True, True, True, True, True, False, True]
+
+new_guessing : 𝟙 → Task Guessing
+  () ⇒
+    service ← start guarding
+    ! Guessing service
+
+may_guess : Guessing × Address → Task Bool needs steady_time
+  Guessing service, address ⇒
+    at ← () @ steady_time
+    ⇒ Guess {network = network_of address, at = at / 1000000} @ service

@@ -1,0 +1,168 @@
+gives Answering, call_met, standing_of
+
+use std/compress/zstd as zstd
+use std/data/list (any)
+use std/format/json (Json)
+use std/text/text (holds, split, starts_with, trim)
+use api/error_code (ErrorCode)
+use api/failure (Failure, auth_refused)
+use api/refusal/auth as auth
+use routes/app (App)
+use routes/content as content
+use routes/daemon as daemon
+use routes/engines as engines
+use routes/events as events
+use routes/extensions as extensions
+use routes/folders as folders
+use routes/memories as memories
+use routes/pairing as pairing
+use routes/projects as projects
+use routes/reply
+use routes/settings as settings
+use routes/state as states
+use routes/threads as threads
+use runs/generation/ruling (editor_answered_anywhere)
+use serving/call (Call, header)
+use serving/connection (Standing)
+use serving/line (Answer, answered)
+use store/live/devices (Authorizing, device_for)
+use store/pairing (certificate_from)
+use store/tx (problem_failure)
+use trouble (warned)
+
+ports Answering = content.Serving, daemon.Managing, engines.Engineering, events.Streaming,
+    extensions.Extending, folders.Listing, memories.Remembering, pairing.Pairing,
+    projects.Projecting, settings.Settling, states.Stating, threads.Threading, warned
+
+standing_of : App × Array Byte → Task Standing needs Authorizing
+  app, leaf ⇒
+    ⇒ device_for app.hub.store app.devices (certificate_from leaf) ▷ (
+        Some _ ↦ Paired;
+        None   ↦ Unpaired;
+        ✗ _    ↦ Unsure)
+
+call_met : App × Call → Task 𝟙 needs Answering
+  app, call ⇒ ⇒ (call.method, call.path) ▷ (
+      ("POST", ["pair"]) ↦ replied app call;
+      _                  ↦ authorised app call)
+
+authorised : App × Call → Task 𝟙 needs Answering
+  app, call ⇒ ⇒ call.caller.certificate ▷ (
+      Some leaf ↦ known_device app call leaf;
+      None      ↦ put call (refused (auth_refused auth.NoCertificate)))
+
+Known = Device Text ⊎ Stranger ⊎ Broken Failure
+
+known_device : App × Call × Array Byte → Task 𝟙 needs Answering
+  app, call, leaf ⇒
+    known ← device_for app.hub.store app.devices (certificate_from leaf) ▷ (
+        Some device ↦ Device device;
+        None        ↦ Stranger;
+        ✗ why       ↦ Broken (problem_failure why))
+    ⇒ known ▷ (
+        Device device ↦ admitted app call device;
+        Stranger      ↦ put call (refused (auth_refused auth.NotPaired));
+        Broken why    ↦ put call (refused why))
+
+admitted : App × Call × Text → Task 𝟙 needs Answering
+  app, call, device ⇒ ⇒ (call.method, call.path) ▷ (
+      ("GET", ["events"]) ↦ events.events_streamed app call device;
+      ("HEAD", _)         ↦ headed app call;
+      _                   ↦ replied app call)
+
+headed : App × Call → Task 𝟙 needs Answering
+  app, call ⇒
+    reply ← reply_to app (call {method = "GET"})
+    ⇒ put call
+        (reply {
+            headers = reply.headers ⧺ [("content-length", decimal (#reply.content))],
+            content = []})
+
+replied : App × Call → Task 𝟙 needs Answering
+  app, call ⇒
+    reply ← reply_to app call
+    ⇒ put call reply
+
+put : Call × Answer → Task 𝟙
+  call, reply ⇒
+    packed ← aside (_ ↦ compressed call reply)
+    ⇒ answered call.line packed
+
+least_packed = 256
+
+compressed : Call × Answer → Answer
+  call, reply ↦ #reply.content > least_packed ∧ is_packable reply ∧ takes_zstd call ▷ (
+      True  ↦ reply {
+          headers = reply.headers ⧺ [("content-encoding", "zstd"), ("vary", "accept-encoding")],
+          content = zstd.pack_with reply.content 1};
+      False ↦ reply)
+
+is_packable : Answer → Bool
+  reply ↦ ¬ any reply.headers (name, value ↦ name = "content-type" ∧ starts_with value "image/")
+
+takes_zstd : Call → Bool
+  call ↦ header call "accept-encoding" ▷ (
+      Some wanted ↦ any (split wanted ",") (entry ↦ accepts (split entry ";"));
+      None        ↦ False)
+
+accepts : List Text → Bool
+  []            ↦ False
+  name ∷ marks  ↦ trim name = "zstd" ∧ ¬ any marks (mark ↦ is_zero (trim mark))
+
+is_zero : Text → Bool
+  mark ↦ any ["q=0", "q=0.0", "q=0.00", "q=0.000"] (none ↦ none = mark)
+
+reply_to : App × Call → Task Answer needs Answering
+  app, call ⇒
+    outcome ← routed app call ▷ (reply ↦ Came reply; ✗ why ↦ Turned why)
+    ← outcome ▷ (
+        Turned why ↦ why.code = Internal ▷ (
+            True  ↦ call.method ⧺ " /" ⧺ join call.path "/" ⧺ " failed: " ⧺ why.words @ warned;
+            False ↦ answer ());
+        Came _     ↦ answer ())
+    ! outcome ▷ (Came reply ↦ reply; Turned why ↦ refused why)
+
+Outcome = Came Answer ⊎ Turned Failure
+
+routed : App × Call → Task Answer ✗ Failure needs Answering
+  app, call ⇒ ⇒ (call.method, call.path) ▷ (
+      ("POST", ["pair"])                ↦ pairing.device_joined app call;
+      ("GET", ["state"])                ↦ states.state_shown app call;
+      ("DELETE", ["database-rollback"]) ↦ states.rollback_dismissed app;
+      ("POST", ["projects"])            ↦ projects.project_made app call;
+      (_, "projects" ∷ id ∷ rest)       ↦ projects.project_routed app call id rest;
+      ("GET", ["threads"])              ↦ threads.threads_listed app call;
+      ("POST", ["threads"])             ↦ threads.thread_made app call;
+      (_, "threads" ∷ id ∷ rest)        ↦ threads.threads_routed app call id rest;
+      ("GET", ["search", "text"])       ↦ threads.text_sought app call;
+      ("GET", ["items", id])            ↦ content.item_shown app id;
+      ("POST", ["items", id, "answer"]) ↦ content.item_answered app call id;
+      (_, "content" ∷ id ∷ rest)        ↦ content.content_routed app call id rest;
+      ("PUT", ["blobs"])                ↦ content.blob_kept app call;
+      ("GET", ["blobs", hash])          ↦ content.blob_shown app call hash;
+      ("PUT", ["uploads"])              ↦ content.upload_kept app call;
+      ("GET", ["drafts", scope])        ↦ content.draft_shown app scope;
+      ("PUT", ["drafts", scope])        ↦ content.draft_written app call scope;
+      ("PUT", ["settings", key])        ↦ settings.setting_changed app call key;
+      ("PATCH", ["mcp"])                ↦ settings.servers_mutated app call;
+      (_, "mcp" ∷ rest)                 ↦ extensions.sign_in_routed app call rest;
+      ("GET", ["engines"])              ↦ engines.engines_shown app call;
+      (_, "engines" ∷ engine ∷ rest)    ↦ engines.engine_routed app call engine rest;
+      ("GET", ["usage", "tokens"])      ↦ engines.usage_shown app;
+      (_, "skills" ∷ rest)              ↦ extensions.skills_routed app call rest;
+      (_, "marketplace" ∷ rest)         ↦ extensions.marketplace_routed app call rest;
+      (_, "prompt" ∷ rest)              ↦ extensions.prompt_routed app call rest;
+      (_, "daemon" ∷ rest)              ↦ daemon.daemon_routed app call rest;
+      (_, "memories" ∷ rest)            ↦ memories.memories_routed app call rest;
+      ("GET", ["fs", "list"])           ↦ folders.folder_listed app call;
+      ("POST", ["editor", "calls", id]) ↦ editor_replied app call id;
+      _                                 ↦ nowhere ())
+
+nowhere : 𝟙 → Task Answer ✗ Failure
+  () ⇒ ! nothing_there
+
+editor_replied : App × Call × Text → Task Answer ✗ Failure needs Answering
+  app, call, id ⇒
+    reply    = json_in call
+    is_taken ← editor_answered_anywhere app.hub id reply
+    ! is_taken ▷ (True ↦ no_content; False ↦ nothing_there {status = 410})

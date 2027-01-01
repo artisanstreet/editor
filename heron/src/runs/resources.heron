@@ -1,4 +1,4 @@
-gives Resourcing, Desk ⊎, opened_desk, resource_read, resource_range, resources_kept
+gives Resourcing, Desk ⊎, opened_desk, resource_read, resource_range, resources_kept, written_at
 
 use std/system/file (Kind, file_facts, folder_entries)
 use api/failure (Failure, internal, resource_refused)
@@ -173,3 +173,6 @@ capture_of : Written × Text × Host × Text → Task 𝟙 ✗ Missed needs Reso
     shown ← opened_as_written written folder host
     _     ← captured shown target
     ! ()
+
+written_at : Text × Bool → Written
+  path, is_from_home ↦ Written {path, is_from_home}

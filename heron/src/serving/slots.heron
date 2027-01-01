@@ -1,4 +1,4 @@
-gives Slots, Slot, new_slots, slot_taken, slot_freed
+gives Slots, Slot, new_slots, slot_taken, slot_freed, network_of
 
 use std/data/map as maps
 use std/data/map (Map)

@@ -1,0 +1,152 @@
+gives Settling, setting_changed, servers_mutated, engine_chosen, model_chosen, model_configured,
+    group_opened
+
+use std/data/list (find_first)
+use std/format/json (Json)
+use sqlite (DbError, SQLite)
+use api/engine (EngineId)
+use api/failure (Failure, bad_request, setting_refused)
+use api/mcp_server (McpServer, Mutation, server_json, servers_from)
+use api/model (Model)
+use api/refusal/setting as refusals
+use api/request
+use api/setting
+use api/thread (Config, config_json)
+use json (at, text_at)
+use fleet/bay (status_of)
+use fleet/tending (looked_at)
+use routes/app (App, Errand, errand_given)
+use routes/reply
+use runs/servers/signing as signing
+use runs/servers/signing (Signing)
+use runs/store (saved, setting_kept)
+use serving/call (Call)
+use serving/line (Answer)
+use store/choices as choices
+use store/live/store (Writing)
+use store/tx (Halt, Tx)
+
+ports Settling = Writing, Signing
+
+retention_key = "thread_retention_days"
+
+setting_changed : App × Call × Text → Task Answer ✗ Failure needs Settling
+  app, call, key ⇒
+    value    = json_in call
+    declared = changeable key
+    _        = checked_setting declared value
+    revision ← setting_kept app.hub.store key value
+    ← key = retention_key ▷ (True ↦ errand_given app RemoveExpired; False ↦ answer ())
+    ! ok (Obj [("revision", Whole revision)])
+
+changeable : Text → Setting ✗ Failure
+  key ↦ setting_named key ▷ (
+      Some known ↦ known.owner = Forge ∧ is_saved_directly known ▷ (
+          True  ↦ known;
+          False ✗ elsewhere key);
+      None       ✗ elsewhere key)
+
+is_saved_directly : Setting → Bool
+  setting ↦ setting.key = retention_key
+      ∨ (setting.kind ▷ (
+          Switch     ↦ True;
+          AgentLimit ↦ True;
+          ModelRules ↦ True;
+          Assistant  ↦ True;
+          _          ↦ False))
+
+elsewhere : Text → Failure
+  key ↦ own_route key ▷ (
+      Some route ↦ setting_refused (refusals.OwnRoute key route);
+      None       ↦ setting_refused (refusals.Unknown key))
+
+own_route : Text → Maybe Text
+  "global_prompt"          ↦ Some "PUT /prompt"
+  "mcp_servers"            ↦ Some "PATCH /mcp"
+  "default_engine_config"  ↦ Some "PUT /engines/{engine}/default-model"
+  "model_configs"          ↦ Some "PUT /engines/{engine}/model-config"
+  "model_groups"           ↦ Some "PUT /engines/{engine}/model-groups"
+  "last_project"           ↦ Some "POST /threads"
+  "disabled_skills"        ↦ Some "POST /skills/{id}/{action}"
+  _                        ↦ None
+
+mutation_in : Json → Mutation ✗ Failure
+  value ↦ text_at value "type" ▷ (
+      Some "upsert" ↦ Upsert {
+          previous = at value "previous" ▷ (Null ↦ None; server ↦ Some (server_in server)),
+          server = server_in (at value "server")};
+      Some "remove" ↦ Remove {previous = server_in (at value "previous")};
+      _             ✗ bad_request "an MCP change is an upsert or a remove")
+
+server_in : Json → McpServer ✗ Failure
+  value ↦ servers_from (Arr [value]) ▷ (
+      server ∷ _ ↦ server;
+      []         ✗ bad_request "an MCP server is needed here";
+      ✗ why      ✗ bad_request why.words)
+
+servers_mutated : App × Call → Task Answer ✗ Failure needs Settling
+  app, call ⇒
+    change  = mutation_in (json_in call)
+    servers ← signing.servers_mutated app.hub.mcp [change]
+    ← errand_given app CheckSignIns
+    ! ok (Arr (map servers server_json))
+
+engine_chosen : App × EngineId → Task Answer ✗ Failure needs Settling
+  app, engine ⇒
+    config ← saved app.hub.store "save the default engine" engine choices.engine_chosen
+    ! ok (config_json config)
+
+words_in : Call → Text ✗ Failure
+  call ↦ json_in call ▷ (Str words ↦ words; _ ✗ bad_request "a model's name is needed here")
+
+available : App × EngineId × Text → Task Model ✗ Failure
+  app, engine, id ⇒
+    bay ← looked_at app.hub.fleet engine
+    ! find_first (status_of bay).models (model ↦ model.id = id) ▷ (
+        Some model ↦ model;
+        None       ✗ setting_refused (refusals.ModelUnavailable engine id))
+
+model_chosen : App × Call × EngineId → Task Answer ✗ Failure needs Settling
+  app, call, engine ⇒
+    id     = words_in call
+    model  ← available app engine id
+    config ← saved app.hub.store "save the default model" (engine, model) chosen
+    ! ok (config_json config)
+
+chosen : Tx × (EngineId × Model) → Task (Tx × Config) ✗ DbError ⊎ Halt needs SQLite
+  tx, (engine, model) ⇒ ⇒ choices.model_chosen tx engine model
+
+config_in : Call → Config ✗ Failure
+  call ↦ asked_as (json_in call) shape
+
+model_in : EngineId × Config → Text ✗ Failure
+  engine, config  ✗ setting_refused (refusals.ConfigEngine engine config.engine)
+      when config.engine ≠ engine
+  engine, config  ↦ config.model ▷ (
+      Some model ↦ model;
+      None       ✗ setting_refused (refusals.ConfigWithoutModel engine))
+
+model_configured : App × Call × EngineId → Task Answer ✗ Failure needs Settling
+  app, call, engine ⇒
+    config = config_in call
+    id     = model_in engine config
+    model  ← available app engine id
+    kept   ← saved app.hub.store "save the model settings" (config, model) configured
+    ! ok (config_json kept)
+
+configured : Tx × (Config × Model) → Task (Tx × Config) ✗ DbError ⊎ Halt needs SQLite
+  tx, (config, model) ⇒ ⇒ choices.model_configured tx config model
+
+group_in : Call → ModelGroup ✗ Failure
+  call ↦ asked_as (json_in call) shape
+
+group_opened : App × Call × EngineId → Task Answer ✗ Failure needs Settling
+  app, call, engine ⇒
+    group = group_in call
+    ← saved app.hub.store "save the model group" (engine, group) opened
+    ! no_content
+
+opened : Tx × (EngineId × ModelGroup) → Task (Tx × 𝟙) ✗ DbError ⊎ Halt needs SQLite
+  tx, (engine, group) ⇒
+    tx ← choices.model_group_opened tx engine group.name group.open
+    ! (tx, ())

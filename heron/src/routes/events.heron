@@ -1,0 +1,575 @@
+gives Streaming, events_streamed
+
+use std/data/bytes (joined)
+use std/data/set as sets
+use std/data/set (Set)
+use std/format/json (Json)
+use std/number/integer (larger)
+use sqlite (DbError, SQLite)
+use api/change (Change, Envelope, LiveTarget, envelope_json)
+use api/discovery (discovery_json)
+use api/engine (EngineId, engine_named, engines)
+use api/failure (Failure)
+use api/install (install_json)
+use api/sign_in (sign_in_json)
+use api/status (EngineStatus, compact_json, status_json)
+use api/thread (is_live)
+use api/usage (usage_json)
+use fleet/bay (status_of)
+use fleet/door (counted)
+use fleet/tending (looked_at)
+use item (is_settled)
+use json (text_at, written)
+use routes/app (App)
+use routes/events/cursor (Cursor, accepted, cursor_after, last_seen)
+use routes/events/filter (Filter, filter_from, filtered, no_filter)
+use routes/events/scope
+use routes/reply (refused)
+use routes/settled (settled_count)
+use runs/gate (Gate, entered, left, new_gate)
+use runs/generation/peers (Requesting)
+use runs/generation/registry (Registering)
+use runs/glimpse (live_everywhere)
+use runs/store (looked_up, saved)
+use serving/call (Call, Caller)
+use serving/line (Line, answered, ended, heard_on, opened, said)
+use store/activity (Tally, recounted)
+use store/live/devices (Authorizing, device_for)
+use store/live/feed (Arrived, Interest, News, only)
+use store/live/following (Follower, followed, news_within, next_news, unfollowed, while_blocked)
+use store/live/store (Reading, Writing, measured)
+use store/pages/changes (ChangesPage, StreamSeed, changes_page, changes_since, stream_replay)
+use store/pairing (certificate_from, device_touched)
+use store/tx (Halt, Tx, first_of)
+use store/pages/changes as changes
+use trouble (warned)
+
+ports Streaming = Reading, Writing, Authorizing, Registering, Requesting, warned, sleep
+
+backlog_limit = 20000
+
+largest_event = 8 * 1024 * 1024
+
+piece_bytes = 256 * 1024
+
+heartbeat_patience = 8000
+
+recount_after = 250
+
+protocol = 7
+
+Stream = Stream {app : App, scope : Scope, line : Line, gate : Gate, follower : Follower}
+
+Flow = Flow {
+    stream : Stream,
+    filter : Filter,
+    cursor : Cursor,
+    settled : Maybe ℤ,
+    out : List Envelope,
+    is_over : Bool}
+
+Asked = Wanted Scope ⊎ Unfit Failure
+
+events_streamed : App × Call × Text → Task 𝟙 needs Streaming
+  app, call, device ⇒
+    asked = scope_in call ▷ (scope ↦ Wanted scope; ✗ why ↦ Unfit why)
+    ⇒ asked ▷ (
+        Wanted scope ↦ streamed app call (narrowed scope) device;
+        Unfit why    ↦ answered call.line (refused why))
+
+streamed : App × Call × Scope × Text → Task 𝟙 needs Streaming
+  app, call, scope, device ⇒
+    follower ← followed app.hub.store.feed (only (change ↦ sends scope change))
+    guard    ← followed app.hub.store.feed Devices
+    gate     ← new_gate ()
+    ← opened call.line 200 [
+        ("content-type", "text/event-stream"),
+        ("cache-control", "no-cache"),
+        ("vary", "accept-encoding"),
+        ("x-artisan-event-views", "1"),
+        ("x-artisan-push", "1")]
+    stream   = Stream {app, scope, line = call.line, gate, follower}
+    runs     ← each_started stream guard call.caller device
+    _        ← first_ended runs
+    ← each_stopped runs
+    ← unfollowed follower
+    ← unfollowed guard
+    ⇒ ended call.line
+
+each_started : Stream × Follower × Caller × Text → Task (List (Running 𝟙)) needs Streaming
+  stream, guard, caller, device ⇒
+    flowing  ← start (flowed stream device)
+    watching ← start (watched stream.app guard caller device)
+    beating  ← start (beaten stream)
+    leaving  ← start (left_by stream.line)
+    ! [flowing, watching, beating, leaving]
+
+each_stopped : List (Running 𝟙) → Task 𝟙
+  []          ⇒ ! ()
+  run ∷ rest  ⇒
+    ← stop run
+    ⇒ each_stopped rest
+
+left_by : Line → Task 𝟙
+  trust finishes
+  line  ⇒
+    heard ← heard_on line
+    ⇒ has_ended heard ▷ (True ↦ answer (); False ↦ left_by line)
+
+has_ended : List (Maybe (Array Byte)) → Bool
+  []             ↦ False
+  None ∷ _       ↦ True
+  Some _ ∷ rest  ↦ has_ended rest
+
+watched : App × Follower × Caller × Text → Task 𝟙 needs Streaming
+  trust finishes
+  app, guard, caller, device  ⇒
+    arrived ← next_news guard
+    checks  = arrived ▷ (Arrived news ↦ verdict news device; Lagged ↦ Recheck)
+    stays   ← checks ▷ (
+        Recheck ↦ is_still_paired app caller;
+        Revoke  ↦ answer False;
+        Carry   ↦ answer True)
+    ⇒ stays ▷ (True ↦ watched app guard caller device; False ↦ answer ())
+
+Verdict = Recheck ⊎ Revoke ⊎ Carry
+
+verdict : List News × Text → Verdict
+  [], _                     ↦ Carry
+  Revoked gone ∷ _, device  ↦ Revoke   when gone = device
+  DevicesChanged ∷ _, _     ↦ Recheck
+  _ ∷ rest, device          ↦ verdict rest device
+
+is_still_paired : App × Caller → Task Bool needs Streaming
+  app, caller ⇒ ⇒ caller.certificate ▷ (Some leaf ↦ is_known app leaf; None ↦ answer True)
+
+is_known : App × Array Byte → Task Bool needs Streaming
+  app, leaf ⇒
+    found ← device_for app.hub.store app.devices (certificate_from leaf) ▷ (✗ _ ↦ None)
+    ! found ≠ None
+
+beaten : Stream → Task 𝟙 needs Streaming
+  trust finishes
+  stream  ⇒
+    ← heartbeat_ms stream.scope @ sleep
+    asking  ← start (is_reading stream.app)
+    in_time ← ended_within asking heartbeat_patience
+    reads   ← in_time ▷ (True ↦ told_by asking; False ↦ cut_short asking)
+    stays   ← reads ▷ (True ↦ put_out stream (bytes ":\n\n"); False ↦ held_back ())
+    ⇒ stays ▷ (True ↦ beaten stream; False ↦ answer ())
+
+told_by : Running Bool → Task Bool
+  asking ⇒ ⇒ wait asking ▷ (✗ Fault _ ↦ False)
+
+cut_short : Running Bool → Task Bool
+  asking ⇒
+    ← stop asking
+    ! False
+
+held_back : 𝟙 → Task Bool needs warned
+  () ⇒
+    ← "holding the event stream's heartbeat: the store didn't answer a read in time" @ warned
+    ! True
+
+is_reading : App → Task Bool needs Streaming
+  app ⇒ ⇒ looked_up app.hub.store "check that reads get through" () checked ▷ (
+      _   ↦ True;
+      ✗ _ ↦ False)
+
+checked : Tx × 𝟙 → Task (Tx × ℤ) ✗ DbError ⊎ Halt needs SQLite
+  tx, _ ⇒ ⇒ changes.highest_seq tx
+
+put_out : Stream × Array Byte → Task Bool
+  stream, content ⇒
+    ← entered stream.gate "line"
+    stays ← said stream.line content
+    ← left stream.gate "line"
+    ! stays
+
+put : Stream × Array Byte → Task Bool
+  stream, content ⇒
+    writing ← start (put_out stream content)
+    ⇒ while_blocked stream.follower writing ▷ (✗ Fault _ ↦ False)
+
+frame : Envelope → Maybe (Array Byte)
+  envelope ↦ bytes (written (envelope_json envelope)) ▷ (body ↦ #body > largest_event ▷ (
+      True  ↦ None;
+      False ↦ Some (numbered envelope.seq ⧺ bytes "data: " ⧺ body ⧺ bytes "\n\n")))
+
+numbered : Maybe ℤ → Array Byte
+  Some seq  ↦ bytes ("id: " ⧺ decimal seq ⧺ "\n")
+  None      ↦ bytes ""
+
+each_put : Stream × List Envelope × List (Array Byte) × ℤ → Task Bool
+  stream, [], held, _             ⇒ ⇒ held ▷ (
+      [] ↦ answer True;
+      _  ↦ put stream (joined (reverse held)))
+  stream, one ∷ rest, held, size  ⇒ ⇒ frame one ▷ (
+      None      ↦ cut_by stream held;
+      Some made ↦ size + #made > piece_bytes ▷ (
+          True  ↦ put_then stream rest (made ∷ held);
+          False ↦ each_put stream rest (made ∷ held) (size + #made)))
+
+put_then : Stream × List Envelope × List (Array Byte) → Task Bool
+  stream, rest, held ⇒
+    stays ← put stream (joined (reverse held))
+    ⇒ stays ▷ (True ↦ each_put stream rest [] 0; False ↦ answer False)
+
+cut_by : Stream × List (Array Byte) → Task Bool
+  stream, held ⇒
+    _ ← put stream (joined (reverse (bytes (reset_frame ()) ∷ held)))
+    ! False
+
+reset_frame : 𝟙 → Text
+  _ ↦ "data: " ⧺ written (envelope_json (envelope_of None Reset)) ⧺ "\n\n"
+
+all_put : Stream × List Envelope → Task Bool
+  stream, envelopes ⇒ ⇒ each_put stream envelopes [] 0
+
+alone : Stream × Change → Task Bool
+  stream, change ⇒ ⇒ all_put stream [envelope_of None change]
+
+flowed : Stream × Text → Task 𝟙 needs Streaming
+  stream, device ⇒
+    ← saved stream.app.hub.store "record when the device was last seen" device touched ▷ (✗ _ ↦ ())
+    why ← forwarded stream ▷ (_ ↦ None; ✗ why ↦ Some why.words)
+    ⇒ why ▷ (Some words ↦ "the event stream ended: " ⧺ words @ warned; None ↦ answer ())
+
+touched : Tx × Text → Task (Tx × 𝟙) ✗ DbError ⊎ Halt needs SQLite
+  tx, device ⇒
+    tx ← device_touched tx device
+    ! (tx, ())
+
+forwarded : Stream → Task 𝟙 ✗ Failure needs Streaming
+  stream ⇒
+    head  ← measured stream.app.hub.store
+    stays ← alone stream (Hello {
+        head = head.through,
+        protocol,
+        forge_version = stream.app.version,
+        heartbeat_ms = Some (heartbeat_ms stream.scope)})
+    ⇒ stays ▷ (
+        False ↦ over ();
+        True  ↦ stream.scope.view = JustActivity ▷ (True ↦ tallied stream; False ↦ replayed stream))
+
+over : 𝟙 → Task 𝟙 ✗ Failure
+  () ⇒ ! ()
+
+Replay = Replay {seed : Maybe StreamSeed, changes : Maybe (List Envelope)}
+
+replayed : Stream → Task 𝟙 ✗ Failure needs Streaming
+  stream ⇒
+    replay ←
+        looked_up stream.app.hub.store "read the changes the stream missed" stream.scope replay_of
+    ⇒ replay.changes ▷ (Some found ↦ caught_up stream replay.seed found; None ↦ restarted stream)
+
+replay_of : Tx × Scope → Task (Tx × Replay) ✗ DbError ⊎ Halt needs SQLite
+  tx, scope ⇒ ⇒ scope.deltas ▷ (True ↦ seeded tx scope; False ↦ unseeded tx scope)
+
+seeded : Tx × Scope → Task (Tx × Replay) ✗ DbError ⊎ Halt needs SQLite
+  tx, scope ⇒
+    (tx, (seed, found)) ← stream_replay tx scope.since backlog_limit scope.is_summary scope.thread
+    ! (tx, Replay (Some seed) found)
+
+unseeded : Tx × Scope → Task (Tx × Replay) ✗ DbError ⊎ Halt needs SQLite
+  tx, scope ⇒
+    (tx, found) ← changes_since tx scope.since backlog_limit scope.is_summary scope.thread
+    ! (tx, Replay None found)
+
+restarted : Stream → Task 𝟙 ✗ Failure
+  stream ⇒
+    _ ← alone stream Reset
+    ! ()
+
+Backlog = Backlog {
+    filter : Filter,
+    last : ℤ,
+    items : Set Text,
+    runs : Set Text,
+    out : List Envelope}
+
+passed_on : Scope × Backlog × Envelope → Backlog
+  scope, backlog, envelope ↦ filtered backlog.filter envelope scope False ▷ (filter, told ↦
+      finished_in envelope.change
+          (backlog {
+              filter,
+              last = envelope.seq ▷ (Some seq ↦ larger backlog.last seq; None ↦ backlog.last),
+              out = told ▷ (Some known ↦ known ∷ backlog.out; None ↦ backlog.out)}))
+
+finished_in : Change × Backlog → Backlog
+  change, backlog ↦ change ▷ (
+      ItemSaved item ↦ is_settled item.status ▷ (
+          True  ↦ backlog {items = sets.put backlog.items item.id};
+          False ↦ backlog);
+      RunSaved run   ↦ is_live run ▷ (
+          True  ↦ backlog;
+          False ↦ backlog {runs = sets.put backlog.runs run.id});
+      _              ↦ backlog)
+
+caught_up : Stream × Maybe StreamSeed × List Envelope → Task 𝟙 ✗ Failure needs Streaming
+  stream, seed, found ⇒
+    since   = stream.scope.since
+    filter  = seed ▷ (Some known ↦ filter_from known since; None ↦ no_filter ())
+    backlog = fold found (Backlog filter since sets.empty sets.empty []) (backlog, envelope ↦
+        passed_on stream.scope backlog envelope)
+    stays   ← all_put stream (reverse backlog.out)
+    ⇒ stays ▷ (True ↦ began stream backlog; False ↦ over ())
+
+began : Stream × Backlog → Task 𝟙 ✗ Failure needs Streaming
+  stream, backlog ⇒
+    (cursor, shown) ← stream.scope.view = Sidebar ▷ (
+        True  ↦ plainly backlog.last;
+        False ↦ glimpsed stream backlog)
+    settled         ← stream.scope.settled ▷ (True ↦ counted_now stream; False ↦ uncounted ())
+    told            = settled ▷ (Some count ↦ [envelope_of None (SettledThreads count)]; None ↦ [])
+    stays           ← all_put stream (shown ⧺ told)
+    ⇒ stays ▷ (
+        True  ↦ kept_going (Flow {
+            stream,
+            filter = backlog.filter,
+            cursor,
+            settled,
+            out = [],
+            is_over = False});
+        False ↦ over ())
+
+uncounted : 𝟙 → Task (Maybe ℤ) ✗ Failure
+  () ⇒ ! None
+
+counted_now : Stream → Task (Maybe ℤ) ✗ Failure needs Streaming
+  stream ⇒
+    head  ← measured stream.app.hub.store
+    count ← settled_count stream.app.hub.store stream.app.settled (Some head.through)
+    ! Some count
+
+plainly : ℤ → Task (Cursor × List Envelope) ✗ Failure
+  last ⇒ ! (cursor_after last 0 [], [])
+
+glimpsed : Stream × Backlog → Task (Cursor × List Envelope) ✗ Failure needs Streaming
+  stream, backlog ⇒
+    (revision, snapshot) ← live_everywhere stream.app.hub (previews_of stream.scope)
+    shown                =
+        keep snapshot (change ↦ sends stream.scope change ∧ ¬ is_finished backlog change)
+    engine_news          ← engine_statuses stream
+    ! (
+        cursor_after backlog.last revision snapshot,
+        map (shown ⧺ engine_news) (change ↦ envelope_of None change))
+
+is_finished : Backlog × Change → Bool
+  backlog, change ↦ change ▷ (
+      Live _ target _ _ _ ↦ target ▷ (
+          LiveText id  ↦ sets.has backlog.items id;
+          Shell id     ↦ sets.has backlog.items id;
+          Progress id  ↦ sets.has backlog.items id;
+          Reasoning id ↦ sets.has backlog.runs id;
+          RunStatus id ↦ sets.has backlog.runs id);
+      _                   ↦ False)
+
+shown_status : Scope × EngineStatus → Json
+  scope, status ↦ scope.deltas ▷ (True ↦ compact_json status; False ↦ status_json status)
+
+engine_statuses : Stream → Task (List Change) ✗ Failure
+  stream ⇒
+    revision ← counted stream.app.hub.fleet
+    ⇒ stream.scope.engines_since = Some revision ▷ (
+        True  ↦ none_changed ();
+        False ↦ each_engine stream revision engines)
+
+none_changed : 𝟙 → Task (List Change) ✗ Failure
+  () ⇒ ! []
+
+each_engine : Stream × ℤ × List EngineId → Task (List Change) ✗ Failure
+  _, _, []                         ⇒ ! []
+  stream, revision, engine ∷ rest  ⇒
+    bay   ← looked_at stream.app.hub.fleet engine
+    later ← each_engine stream revision rest
+    ! EngineChanged {
+            status = shown_status stream.scope (status_of bay),
+            revision = stream.scope.deltas ∧ rest = [] ▷ (True ↦ Some revision; False ↦ None)}
+        ∷ later
+
+kept_going : Flow → Task 𝟙 ✗ Failure needs Streaming
+  trust finishes
+  flow  ⇒
+    arrived ← next_news flow.stream.follower
+    ⇒ arrived ▷ (Lagged ↦ restarted flow.stream; Arrived news ↦ went_on flow news)
+
+went_on : Flow × List News → Task 𝟙 ✗ Failure needs Streaming
+  trust finishes
+  flow, news  ⇒
+    flow  ← each_news flow news
+    stays ← all_put flow.stream (reverse flow.out)
+    ⇒ stays ∧ ¬ flow.is_over ▷ (True ↦ kept_going (flow {out = []}); False ↦ over ())
+
+each_news : Flow × List News → Task Flow ✗ Failure needs Streaming
+  flow, []                     ⇒ ! flow
+  flow, _   when flow.is_over ⇒ ! flow
+  flow, Told published ∷ rest  ⇒
+    flow ← delivered flow published.envelope published.revision
+    ⇒ each_news flow rest
+  flow, Missed through ∷ rest ⇒
+    flow ← made_up flow (last_seen flow.cursor) through
+    ⇒ each_news flow rest
+  flow, _ ∷ rest ⇒ ⇒ each_news flow rest
+
+made_up : Flow × ℤ × ℤ → Task Flow ✗ Failure needs Streaming
+  trust finishes
+  flow, after, through  ⇒ ⇒ after < through ▷ (
+      True  ↦ one_page flow after through;
+      False ↦ as_it_was flow)
+
+as_it_was : Flow → Task Flow ✗ Failure
+  flow ⇒ ! flow
+
+one_page : Flow × ℤ × ℤ → Task Flow ✗ Failure needs Streaming
+  trust finishes
+  flow, after, through  ⇒
+    scope = flow.stream.scope
+    page  ← looked_up flow.stream.app.hub.store "read the changes the stream fell behind on"
+        (after, through, scope.is_summary, scope.thread) changes_page
+    flow  ← each_delivered flow page.changes
+    ⇒ made_up flow page.reached through
+
+each_delivered : Flow × List Envelope → Task Flow ✗ Failure needs Streaming
+  flow, []               ⇒ ! flow
+  flow, envelope ∷ rest  ⇒
+    flow ← delivered flow envelope 0
+    ⇒ each_delivered flow rest
+
+delivered : Flow × Envelope × ℤ → Task Flow ✗ Failure needs Streaming
+  flow, envelope, revision ⇒
+    (cursor, is_new) = accepted flow.cursor envelope revision
+    ⇒ is_new ▷ (True ↦ passed (flow {cursor}) envelope; False ↦ as_it_was (flow {cursor}))
+
+passed : Flow × Envelope → Task Flow ✗ Failure needs Streaming
+  flow, envelope ⇒
+    envelope       ← flow.stream.scope.view = Workspace ▷ (
+        True  ↦ freshened flow.stream envelope;
+        False ↦ unchanged envelope)
+    (filter, told) = filtered flow.filter envelope flow.stream.scope True
+    flow           = flow {
+        filter,
+        out = told ▷ (Some known ↦ known ∷ flow.out; None ↦ flow.out),
+        is_over = envelope.change ▷ (Reset ↦ True; _ ↦ False)}
+    ⇒ needs_count flow envelope ▷ (
+        True  ↦ recounted_settled flow envelope.seq;
+        False ↦ as_it_was flow)
+
+unchanged : Envelope → Task Envelope ✗ Failure
+  envelope ⇒ ! envelope
+
+needs_count : Flow × Envelope → Bool
+  flow, envelope ↦ (flow.settled, envelope.seq, envelope.change) ▷ (
+      (None, _, _)                             ↦ False;
+      (Some count, Some _, ThreadSaved thread) ↦ thread.parent_thread_id = None
+          ∧ (count > 0
+              ∨ (¬ thread.is_archived
+                  ∧ thread.settled_seq > 0
+                  ∧ thread.settled_seq ≥ thread.activity_seq));
+      (Some count, Some _, ThreadRemoved _)    ↦ count > 0;
+      (Some _, None, ThreadSaved _)            ↦ True;
+      (Some _, None, ThreadRemoved _)          ↦ True;
+      _ ↦ False)
+
+recounted_settled : Flow × Maybe ℤ → Task Flow ✗ Failure needs Streaming
+  flow, seq ⇒
+    count ← settled_count flow.stream.app.hub.store flow.stream.app.settled seq
+    ! flow.settled = Some count ▷ (
+        True  ↦ flow;
+        False ↦
+            flow {settled = Some count, out = envelope_of None (SettledThreads count) ∷ flow.out})
+
+freshened : Stream × Envelope → Task Envelope ✗ Failure
+  stream, envelope ⇒ ⇒ engine_in envelope.change ▷ (
+      Some engine ↦ refreshed_engine stream envelope engine;
+      None        ↦ unchanged envelope)
+
+engine_in : Change → Maybe EngineId
+  EngineChanged status _      ↦ text_at status "engine" ▷ (
+      Some name ↦ engine_named name;
+      None      ↦ None)
+  EngineInstall engine _ _    ↦ Some engine
+  EngineUsage engine _ _      ↦ Some engine
+  EngineDiscovery engine _ _  ↦ Some engine
+  EngineSignIn engine _ _     ↦ Some engine
+  _                           ↦ None
+
+refreshed_engine : Stream × Envelope × EngineId → Task Envelope ✗ Failure
+  stream, envelope, engine ⇒
+    bay ← looked_at stream.app.hub.fleet engine
+    ! envelope_of envelope.seq (current envelope.change engine (status_of bay) stream.scope)
+
+current : Change × EngineId × EngineStatus × Scope → Change
+  change, engine, status, scope ↦ change ▷ (
+      EngineInstall _ _ _ ↦
+          EngineInstall {engine, install = install_json status.install, revision = None};
+      _                   ↦ scope.deltas ▷ (
+          True  ↦ small_change change engine status;
+          False ↦ EngineChanged {status = status_json status, revision = None}))
+
+small_change : Change × EngineId × EngineStatus → Change
+  change, engine, status ↦ change ▷ (
+      EngineUsage _ _ _     ↦ EngineUsage {
+          engine,
+          usage = status.usage ▷ (Some limits ↦ Some (usage_json limits); None ↦ None),
+          revision = None};
+      EngineDiscovery _ _ _ ↦
+          EngineDiscovery {engine, discovery = discovery_json status.discovery, revision = None};
+      EngineSignIn _ _ _    ↦
+          EngineSignIn {engine, sign_in = sign_in_json status.sign_in, revision = None};
+      _                     ↦ EngineChanged {status = compact_json status, revision = None})
+
+tallied : Stream → Task 𝟙 ✗ Failure needs Streaming
+  stream ⇒
+    tally ← tally_now stream None
+    stays ← alone stream (ActivityChanged tally.total)
+    ⇒ stays ▷ (True ↦ tallying stream tally False; False ↦ over ())
+
+tally_now : Stream × Maybe Tally → Task Tally ✗ Failure needs Streaming
+  stream, known ⇒
+    ⇒ looked_up stream.app.hub.store "count the activity" known recounted
+
+tallying : Stream × Tally × Bool → Task 𝟙 ✗ Failure needs Streaming
+  trust finishes
+  stream, tally, is_due  ⇒
+    arrived ← is_due ▷ (True ↦ rested_then stream; False ↦ next_news stream.follower)
+    found   = arrived ▷ (Arrived news ↦ news; Lagged ↦ [Missed 0])
+    passing = forwards found
+    stays   ← all_put stream passing
+    ⇒ stays ∧ ¬ holds_reset passing ▷ (
+        False ↦ over ();
+        True  ↦ is_due ∨ (arrived ▷ (Lagged ↦ True; _ ↦ False)) ▷ (
+            True  ↦ told_anew stream tally;
+            False ↦ tallying stream tally (wants_count found)))
+
+rested_then : Stream → Task Arrived needs sleep
+  stream ⇒
+    ← recount_after @ sleep
+    ⇒ news_within stream.follower 0
+
+told_anew : Stream × Tally → Task 𝟙 ✗ Failure needs Streaming
+  trust finishes
+  stream, tally  ⇒
+    next  ← tally_now stream (Some tally)
+    stays ← next.total = tally.total ▷ (
+        True  ↦ answer True;
+        False ↦ alone stream (ActivityChanged next.total))
+    ⇒ stays ▷ (True ↦ tallying stream next False; False ↦ over ())
+
+forwards : List News → List Envelope
+  []                     ↦ []
+  Told published ∷ rest  ↦ effect_of published.envelope.change ▷ (
+      Forwards ↦ published.envelope ∷ forwards rest;
+      Closes   ↦ [published.envelope];
+      _        ↦ forwards rest)
+  _ ∷ rest               ↦ forwards rest
+
+holds_reset : List Envelope → Bool
+  []          ↦ False
+  one ∷ rest  ↦ (one.change ▷ (Reset ↦ True; _ ↦ False)) ∨ holds_reset rest
+
+wants_count : List News → Bool
+  []                     ↦ False
+  Told published ∷ rest  ↦ effect_of published.envelope.change = Recounts ∨ wants_count rest
+  Missed _ ∷ _           ↦ True
+  _ ∷ rest               ↦ wants_count rest

@@ -1,0 +1,40 @@
+gives Pairing, device_joined
+
+use std/format/json (Json)
+use std/system/clock (steady_time)
+use sqlite (DbError, SQLite)
+use api/failure (Failure, auth_refused)
+use api/refusal/auth as auth
+use api/request as requests
+use api/request (asked_as)
+use routes/app (App)
+use routes/guessing (may_guess)
+use routes/reply
+use runs/hub (Naming, fresh_id)
+use runs/store (saved)
+use serving/call (Call)
+use serving/line (Answer)
+use store/live/store (Writing)
+use store/pairing (certificate_from, code_hash, device_paired)
+use store/tx (Halt, Tx)
+
+ports Pairing = Writing, Naming, steady_time
+
+wanted_in : Call → requests.Pairing ✗ Failure
+  call ↦ asked_as (json_in call) shape
+
+device_joined : App × Call → Task Answer ✗ Failure needs Pairing
+  app, call ⇒
+    wanted  = wanted_in call
+    leaf    = call.caller.certificate ▷ (Some leaf ↦ leaf; None ✗ auth_refused auth.NoCertificate)
+    is_fair ← may_guess app.guessing call.caller.address
+    _       = is_fair ▷ (True ↦ (); False ✗ auth_refused auth.PairCode)
+    id      ← fresh_id ()
+    found   ← saved app.hub.store "pair a device"
+        (code_hash wanted.code, id, wanted.device_name, certificate_from leaf) paired
+    ! found ▷ (
+        Some device ↦ ok (Obj [("device_id", Str device)]);
+        None        ✗ auth_refused auth.PairCode)
+
+paired : Tx × (Text × Text × Text × Text) → Task (Tx × Maybe Text) ✗ DbError ⊎ Halt needs SQLite
+  tx, (code, id, name, certificate) ⇒ ⇒ device_paired tx code id name certificate
