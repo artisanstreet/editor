@@ -1,0 +1,217 @@
+gives Keeping, KeptFile ⊎, kept_files, file_removed, companions_removed, family_removed, discarded,
+    folder_synced, stored_durably, text_if_present, attempted_from, attempt_begun, attempt_ended,
+    notice_held, notice_pending, notice_released, published, unfinished_removed, pruned, in_folder,
+    modified_at
+
+use std/data/list (drop, flat_map, sorted_by)
+use std/number/integer (whole)
+use std/system/file (
+    Access, Kind, OpenFile, close_file, file_facts, folder_entries, open_at, rename, set_mode, sync,
+    write_at)
+use std/system/path (file_name, folder_of)
+use std/text/text (trim, without_start)
+use json (written)
+use store/kept/naming (Beside, Kept, beside_of, is_earlier, partial_path, sibling)
+use store/rollbacks (Rollback)
+use trouble (reason)
+use wire (Style, decoded_text, encoded, plain_style)
+
+ports Keeping = folder_entries, file_facts, open_at, set_mode, write_at, sync, close_file, rename,
+    remove, read, now
+
+KeptFile = KeptFile {kept : Kept, path : Text}
+
+backups_kept = 2
+
+asides_kept = 2
+
+longest_kept = 30 * 24 * 60 * 60 * 1000 * 1000000
+
+companions = ["-wal", "-shm", "-journal"]
+
+image_lists = [".blobs", ".blobs-unreadable"]
+
+in_folder : Text → Text
+  path ↦ folder_of path ▷ ("" ↦ "."; folder ↦ folder)
+
+besides : Text → Task (List (Beside × Text)) ✗ Text needs folder_entries
+  database ⇒
+    folder  = in_folder database
+    entries ← folder
+        @ folder_entries
+        ▷ (✗ why ✗ "list the databases kept beside " ⧺ database ⧺ ": " ⧺ reason why)
+    ! flat_map entries (name, kind ↦ kind ▷ (
+        Plain ↦ without_start name (file_name database ⧺ ".") ▷ (
+            Some suffix ↦ [(beside_of suffix, folder ⧺ "/" ⧺ name)];
+            None        ↦ []);
+        _     ↦ []))
+
+kept_files : Text → Task (List KeptFile) ✗ Text needs folder_entries
+  database ⇒
+    found ← besides database
+    ! sorted_by (flat_map found (one, path ↦ one ▷ (Whole kept ↦ [KeptFile kept path]; _ ↦ [])))
+        (a, b ↦ is_earlier a.kept b.kept)
+
+file_removed : Text → Task 𝟙 ✗ Text needs remove
+  path ⇒ ⇒ path @ remove ▷ (✗ NoFile _ ↦ (); ✗ why ✗ "remove " ⧺ path ⧺ ": " ⧺ reason why)
+
+each_removed : Text × List Text → Task 𝟙 ✗ Text needs remove
+  _, []                ⇒ ! ()
+  path, suffix ∷ rest  ⇒
+    ← file_removed (path ⧺ suffix)
+    ⇒ each_removed path rest
+
+companions_removed : Text → Task 𝟙 ✗ Text needs remove
+  path ⇒ ⇒ each_removed path companions
+
+family_removed : Text → Task 𝟙 ✗ Text needs remove
+  path ⇒ ⇒ each_removed path ("" ∷ companions)
+
+discarded : Text → Task 𝟙 ✗ Text needs remove
+  path ⇒ ⇒ each_removed path ("" ∷ companions ⧺ image_lists)
+
+folder_synced : Text → Task 𝟙 ✗ Text needs open_at, sync, close_file
+  database ⇒
+    folder = in_folder database
+    ⇒ flushed folder ▷ (
+        ✗ FileTrouble _ 13 ↦ ();
+        ✗ FileTrouble _ 22 ↦ ();
+        ✗ why              ✗ "write " ⧺ folder ⧺ ": " ⧺ reason why)
+
+flushed : Text → Task 𝟙 ✗ FileError needs open_at, sync, close_file
+  folder ⇒
+    file ← (folder, Reading) @ open_at
+    ← file @ sync
+    ⇒ file @ close_file
+
+stored_durably : Text × Text → Task 𝟙 ✗ Text
+    needs open_at, set_mode, write_at, sync, close_file, rename
+  path, body ⇒ ⇒ stored_by_rename path body ▷ (✗ why ✗ "write " ⧺ path ⧺ ": " ⧺ reason why)
+
+stored_by_rename : Text × Text → Task 𝟙 ✗ FileError
+    needs open_at, set_mode, write_at, sync, close_file, rename
+  path, body ⇒
+    staged = partial_path path
+    file   ← (staged, Fresh) @ open_at
+    ← (staged, 384) @ set_mode
+    ← (file, 0, bytes body) @ write_at
+    ← file @ sync
+    ← file @ close_file
+    ⇒ (staged, path) @ rename
+
+text_if_present : Text → Task (Maybe Text) ✗ Text needs read
+  path ⇒ ⇒ path
+      @ read
+      ▷ (body ↦ Some body; ✗ NoFile _ ↦ None; ✗ why ✗ "read " ⧺ path ⧺ ": " ⧺ reason why)
+
+attempt_path : Text → Text
+  database ↦ sibling database "upgrading"
+
+attempted_from : Text → Task (Maybe ℤ) ✗ Text needs read
+  database ⇒
+    path  = attempt_path database
+    found ← text_if_present path
+    ! found ▷ (None ↦ None; Some body ↦ Some (version_in path (trim body)))
+
+version_in : Text × Text → ℤ ✗ Text
+  path, body ↦ whole body ▷ (✗ _ ✗ path ⧺ " does not hold a schema version")
+
+attempt_begun : Text × ℤ → Task 𝟙 ✗ Text needs Keeping
+  database, from ⇒
+    ← stored_durably (attempt_path database) (decimal from ⧺ "\n")
+    ⇒ folder_synced database
+
+attempt_ended : Text → Task 𝟙 ✗ Text needs Keeping
+  database ⇒
+    ← file_removed (attempt_path database)
+    ⇒ folder_synced database
+
+notice_path : Text → Text
+  database ↦ sibling database "rollback"
+
+notice_styles : Text → Style
+  _ ↦ plain_style
+
+notice_held : Text × Rollback → Task 𝟙 ✗ Text needs Keeping
+  database, notice ⇒
+    ← stored_durably (notice_path database) (written (encoded notice shape notice_styles))
+    ⇒ folder_synced database
+
+notice_pending : Text → Task (Maybe Rollback) ✗ Text needs read
+  database ⇒
+    path  = notice_path database
+    found ← text_if_present path
+    ! found ▷ (
+        None      ↦ None;
+        Some body ↦ Some
+            (decoded_text body shape notice_styles
+                ▷ (✗ Unfit _ why ✗ path ⧺ " does not hold a rollback notice: " ⧺ why)))
+
+notice_released : Text → Task 𝟙 ✗ Text needs Keeping
+  database ⇒
+    ← file_removed (notice_path database)
+    ⇒ folder_synced database
+
+published : Text × Text → Task 𝟙 ✗ Text needs Keeping
+  partial, kept ⇒
+    ← each_removed kept (image_lists ⧺ companions)
+    ← folder_synced kept
+    ← (partial, kept) @ rename ▷ (✗ why ✗ "write " ⧺ kept ⧺ ": " ⧺ reason why)
+    ⇒ folder_synced kept
+
+unfinished_removed : Text → Task 𝟙 ✗ Text needs folder_entries, remove
+  database ⇒
+    found ← besides database
+    ⇒ each_file_removed (flat_map found (one, path ↦ one ▷ (Unfinished ↦ [path]; _ ↦ [])))
+
+each_file_removed : List Text → Task 𝟙 ✗ Text needs remove
+  []           ⇒ ! ()
+  path ∷ rest  ⇒
+    ← file_removed path
+    ⇒ each_file_removed rest
+
+modified_at : Text → Task ℤ ✗ Text needs file_facts
+  path ⇒
+    facts ← path @ file_facts ▷ (✗ why ✗ "read the age of " ⧺ path ⧺ ": " ⧺ reason why)
+    ! facts.modified
+
+pruned : Text → Task 𝟙 ✗ Text needs Keeping
+  database ⇒
+    ← unfinished_removed database
+    kept  ← kept_files database
+    dated ← each_dated kept []
+    at    ← () @ now
+    ← each_discarded (outlived dated (at * 1000000))
+    ⇒ folder_synced database
+
+each_dated : List KeptFile × List (ℤ × KeptFile) → Task (List (ℤ × KeptFile)) ✗ Text
+    needs file_facts
+  [], dated           ⇒ ! dated
+  file ∷ rest, dated  ⇒
+    modified ← modified_at file.path
+    ⇒ each_dated rest ((modified, file) ∷ dated)
+
+outlived : List (ℤ × KeptFile) × ℤ → List Text
+  dated, at ↦
+      map (too_many ⧺ too_old ⧺ drop (newest_first asides) asides_kept) (_, file ↦ file.path)
+      where backups  = keep dated (_, file ↦ is_backup file.kept),
+            asides   = keep dated (_, file ↦ ¬ is_backup file.kept),
+            too_many = drop backups backups_kept,
+            too_old  = keep (take_kept backups) (modified, _ ↦ at - modified > longest_kept)
+
+take_kept : List (ℤ × KeptFile) → List (ℤ × KeptFile)
+  a ∷ b ∷ _  ↦ [a, b]
+  few        ↦ few
+
+newest_first : List (ℤ × KeptFile) → List (ℤ × KeptFile)
+  dated ↦ sorted_by dated ((a, one), (b, other) ↦ a > b ∨ a = b ∧ is_earlier other.kept one.kept)
+
+is_backup : Kept → Bool
+  Backup _  ↦ True
+  _         ↦ False
+
+each_discarded : List Text → Task 𝟙 ✗ Text needs remove
+  []           ⇒ ! ()
+  path ∷ rest  ⇒
+    ← discarded path
+    ⇒ each_discarded rest

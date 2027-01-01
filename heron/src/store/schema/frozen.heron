@@ -1,0 +1,63 @@
+gives edit_totals_of, folds_into_work, needs_label, label_of
+
+use std/data/list (take, try_fold)
+use std/format/json (Json)
+use std/text/text (characters, from_characters, lines)
+use api/change (EditTotals)
+use json (at, is_true, items_at, text_at)
+use store/diff (edit_totals, with_totals)
+use text/spacing (trimmed)
+
+label_scalars = 160
+
+start_scalars = 1024
+
+edit_totals_of : Json → Maybe EditTotals
+  tool ↦ text_at tool "kind" = Some "edit" ▷ (
+      False ↦ None;
+      True  ↦ items_at tool "changes" ▷ (
+          Some changes ↦ fold changes (Some (EditTotals 0 0)) with_change;
+          None         ↦ None))
+
+with_change : Maybe EditTotals × Json → Maybe EditTotals
+  None, _              ↦ None
+  Some totals, change  ↦ at change "diff" ▷ (
+      Null     ↦ Some totals;
+      Str diff ↦ Some (with_totals totals (edit_totals diff));
+      _        ↦ None)
+
+folds_into_work : Json → Bool
+  item ↦ text_at kind "type" ▷ (
+      Some "user_message"      ↦ is_steering item ∨ is_present (at kind "from_agent");
+      Some "assistant_message" ↦ text_at kind "phase" ≠ Some "final";
+      Some "tool"              ↦ text_at item "status" ≠ Some "awaiting_user";
+      Some "plan"              ↦ text_at item "status" ≠ Some "awaiting_user";
+      Some "notice"            ↦ text_at (at kind "kind") "type" ▷ (
+          Some "goal"            ↦ False;
+          Some "you_should_know" ↦ False;
+          _                      ↦ True);
+      Some "agent"             ↦ True;
+      _                        ↦ False)
+      where kind = at item "kind"
+
+is_steering : Json → Bool
+  item ↦ is_true (at item "kind") "steer" ∧ is_present (at item "run_id")
+
+is_present : Json → Bool
+  value ↦ value ≠ Null
+
+needs_label : Json → Bool
+  item ↦ text_at kind "type" = Some "user_message"
+      ∧ ¬ is_present (at item "parent_id")
+      ∧ ¬ is_present (at kind "from_agent")
+      ∧ ¬ is_steering item
+      where kind = at item "kind"
+
+label_of : Text → Text
+  body ↦ scalars line > label_scalars ▷ (True ↦ start_of line label_scalars ⧺ "…"; False ↦ line)
+      where line = keep (map (lines (start_of body start_scalars)) trimmed) (words ↦ words ≠ "") ▷ (
+                first ∷ _ ↦ first;
+                []        ↦ "Image")
+
+start_of : Text × ℕ → Text
+  body, count ↦ from_characters (take (characters body) count)

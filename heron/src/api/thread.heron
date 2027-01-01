@@ -1,7 +1,7 @@
 gives Project ⊎, Config ⊎, new_config, Thread ⊎, is_unread, started_by, Queued ⊎, Run ⊎,
     RunStatus ⊎, Continuation ⊎, is_live, is_stopped, StoredItem ⊎, is_daemon, is_drone,
     thread_styles, project_json, thread_json, run_json, item_body, config_json, project_from,
-    thread_from, run_from, item_from, config_from, run_status_name, continuation_name,
+    thread_from, run_from, item_from, item_in, config_from, run_status_name, continuation_name,
     continuation_named
 
 use std/data/list (find_first)
@@ -199,6 +199,9 @@ settled_run : Run → Run ✗ Unfit
 
 item_from : Text → StoredItem ✗ Unfit
   body ↦ decoded_text body shape thread_styles
+
+item_in : Json → StoredItem ✗ Unfit
+  value ↦ decoded value shape thread_styles
 
 config_from : Json → Config ✗ Unfit
   value ↦ decoded value shape thread_styles

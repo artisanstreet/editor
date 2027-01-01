@@ -1,0 +1,2 @@
+CREATE TABLE IF NOT EXISTS account_settings_cursor(id INTEGER PRIMARY KEY CHECK(id=1), account_id TEXT NOT NULL, revision INTEGER);
+CREATE TABLE IF NOT EXISTS account_settings(key TEXT PRIMARY KEY, revision INTEGER NOT NULL, standing TEXT NOT NULL) WITHOUT ROWID;

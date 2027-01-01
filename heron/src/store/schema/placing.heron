@@ -1,0 +1,149 @@
+gives Room ⊎, Disk ⊎, enough_room, positions_separated, items_placed
+
+use std/database/sqlite (Plan, checked_query)
+use std/number/integer (larger, smaller)
+use sqlite (DbError, SQLite)
+use api/failure (Failure, internal)
+use store/entries (projection_version)
+use store/keys (Lane, entry_key, position_mask, thread_shift)
+use store/rows (
+    NumberRow, PlacedCountRow, PositionRow, RecallRowidRow, SizeRow, StateMaxSeqRow, ThreadRow,
+    UnplacedRow)
+use store/schema/spans (thread_spans_filled)
+use store/tx (Halt, Tx, as_it_is, asked, done, first_of, given_back, stopped, unless)
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/schema/place/children.sql" as place_children
+use sqlite "store/sql/schema/place/counts.sql" as placed_counts
+use sqlite "store/sql/schema/place/crowded_threads.sql" as crowded_threads
+use sqlite "store/sql/schema/place/forget_spans.sql" as forget_spans
+use sqlite "store/sql/schema/place/images.sql" as own_images
+use sqlite "store/sql/schema/place/messages.sql" as place_messages
+use sqlite "store/sql/schema/place/move_item.sql" as move_item
+use sqlite "store/sql/schema/place/newest.sql" as newest_seq
+use sqlite "store/sql/schema/place/notices.sql" as place_notices
+use sqlite "store/sql/schema/place/numbers.sql" as thread_numbers
+use sqlite "store/sql/schema/place/positions.sql" as positions_of
+use sqlite "store/sql/schema/place/renew_item.sql" as renew_item
+use sqlite "store/sql/schema/place/renew_run.sql" as renew_run
+use sqlite "store/sql/schema/place/set_projection.sql" as set_projection
+use sqlite "store/sql/schema/place/size.sql" as stored_size
+use sqlite "store/sql/schema/place/unplaced.sql" as unplaced_item
+use sqlite "store/sql/schema/place/visible.sql" as place_visible
+use sqlite "store/sql/schema/place/work.sql" as place_work
+
+Disk = Disk {folder : Text, free : ℤ}
+
+Room = Unlimited ⊎ OneDisk Disk ⊎ TwoDisks {database : Disk, sorting : Disk}
+
+entry_bytes = 128
+
+image_bytes = 256
+
+copies_of_an_id = 3
+
+written_to_log_and_database = 2
+
+enough_room : Tx × Room → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, room ⇒
+    (tx, found) ← first_of tx stored_size
+    ⇒ unless tx (found ▷ (Some size ↦ shortage room (added_bytes size); None ↦ None))
+
+added_bytes : SizeRow → ℤ
+  size ↦ size.items * entry_bytes + size.images * image_bytes
+      + (size.parents + size.members) * copies_of_an_id + size.runs
+
+shortage : Room × ℤ → Maybe Failure
+  Unlimited, _                 ↦ None
+  OneDisk disk, added          ↦ short_disk disk (added * written_to_log_and_database + added)
+  TwoDisks own sorting, added  ↦ short_disk own (added * written_to_log_and_database) ▷ (
+      Some why ↦ Some why;
+      None     ↦ short_disk sorting added)
+
+short_disk : Disk × ℤ → Maybe Failure
+  disk, needed  ↦ None   when needed ≤ disk.free
+  disk, needed  ↦ Some
+      (internal
+          ("the disk holding " ⧺ disk.folder ⧺ " is full: this upgrade needs about "
+              ⧺ decimal needed ⧺ " bytes and " ⧺ decimal disk.free
+              ⧺ " are free; free some space and start Forge again"))
+
+positions_separated : Tx → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx ⇒
+    (tx, found)   ← first_of tx newest_seq
+    newest        = found ▷ (Some (StateMaxSeqRow seq) ↦ seq; None ↦ 0)
+    highest       = smaller newest position_mask
+    (tx, threads) ← asked tx (crowded_threads highest)
+    (tx, taken)   ← each_separated tx threads highest newest
+    ⇒ each_renewed tx threads (taken + 1)
+
+each_separated : Tx × List ThreadRow × ℤ × ℤ → Task (Tx × ℤ) ✗ DbError ⊎ Halt needs SQLite
+  tx, [], _, taken                             ⇒ ! (tx, taken)
+  tx, ThreadRow thread ∷ rest, highest, taken  ⇒
+    (tx, rows) ← asked tx (positions_of thread)
+    (tx, last) ← each_moved tx rows highest 0
+    tx         ← done tx (forget_spans thread)
+    tx         ← thread_spans_filled tx thread
+    ⇒ each_separated tx rest highest (larger taken last)
+
+each_moved : Tx × List PositionRow × ℤ × ℤ → Task (Tx × ℤ) ✗ DbError ⊎ Halt needs SQLite
+  tx, [], _, last                ⇒ ! (tx, last)
+  tx, row ∷ rest, highest, last  ⇒
+    place  = next_place row.position last highest
+    moving = place = row.position ▷ (
+        True  ↦ as_it_is tx;
+        False ↦ done tx (move_item row.rowid place))
+    tx     ← moving
+    ⇒ each_moved tx rest highest place
+
+next_place : ℤ × ℤ × ℤ → ℤ
+  stored, last, highest  ↦ stored   when last < stored ∧ stored ≤ highest
+  _, last, _             ↦ last + 1
+
+each_renewed : Tx × List ThreadRow × ℤ → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, [], _                         ⇒ ! tx
+  tx, ThreadRow thread ∷ rest, seq  ⇒
+    (tx, runs) ← asked tx (renew_run thread seq)
+    renewing   = runs ▷ ([] ↦ item_renewed tx thread seq; _ ↦ as_it_is tx)
+    tx         ← renewing
+    ⇒ each_renewed tx rest (seq + 1)
+
+item_renewed : Tx × Text × ℤ → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, seq ⇒
+    (tx, _) ← asked tx (renew_item thread seq)
+    ! tx
+
+items_placed : Tx → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx ⇒
+    (tx, rows)   ← asked tx thread_numbers
+    tx           ← each_placed tx rows
+    (tx, counts) ← first_of tx placed_counts
+    checking     = counts ▷ (
+        Some (PlacedCountRow items placed) ↦ unplaced_named tx when items ≠ placed;
+        _ ↦ as_it_is tx)
+    tx           ← checking
+    ⇒ done tx (set_projection projection_version)
+
+each_placed : Tx × List NumberRow → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, []                              ⇒ ! tx
+  tx, NumberRow number thread ∷ rest  ⇒
+    visible = entry_key number Visible 0
+    work    = entry_key number Work 0
+    tx      ← done tx (place_visible thread visible)
+    tx      ← done tx (place_work thread work)
+    tx      ← done tx (place_children thread (entry_key number Child 0))
+    tx      ← done tx (place_messages thread visible work)
+    tx      ← done tx (place_notices thread visible work)
+    tx      ← done tx (own_images thread)
+    ⇒ each_placed tx rest
+
+unplaced_named : Tx → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx ⇒
+    (tx, found) ←
+        first_of tx (unplaced_item thread_shift (entry_key 0 Work 0) (entry_key 0 Child 0))
+    ✗ Halt tx (internal (found ▷ (
+        Some row ↦
+            "item " ⧺ row.id ⧺ " of thread " ⧺ row.thread_id ⧺ " has no place in its transcript";
+        None     ↦ "an item has no place in its transcript")))

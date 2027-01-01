@@ -1,0 +1,102 @@
+gives Upgrades, upgraded, upgraded_to, stored_version
+
+use std/data/list (flat_map)
+use std/database/sqlite (Plan, checked_query)
+use std/system/environment (environment, variable)
+use std/system/file (Kind, file_facts, free_space)
+use sqlite (DbError, SharedDb, SQLite, ask, explain)
+use store/kept/copying (Copying, beating)
+use store/kept/files (in_folder)
+use store/kept/safeguarding (Upgrading, finished)
+use store/rows (VersionRow)
+use store/schema/migrating (Step, migration, newest_version, stepped)
+use store/schema/placing (Disk, Room)
+use store/tx (Halt, StoreProblem, Tx, carried_out, given_back, problem_failure, ran)
+use trouble (reason, warned)
+use "store/sql/pragma/tables.sql" as tables
+
+ports Upgrades = Copying, environment
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/pragma/user_version.sql" as version_row
+
+stored_version : SharedDb → Task ℤ ✗ DbError needs SQLite
+  store ⇒
+    rows ← ask store version_row
+    ! rows ▷ (VersionRow version ∷ _ ↦ version; [] ↦ 0)
+
+upgraded_to : SharedDb × ℤ × ℤ × Room → Task 𝟙 ✗ StoreProblem needs SQLite
+  store, at, next, room ⇒ ⇒ carried_out store at (next, room) migrated
+
+migrated : Tx × (ℤ × Room) → Task (Tx × 𝟙) ✗ DbError ⊎ Halt needs SQLite
+  tx, (next, room) ⇒
+    tx ← each_step tx room (migration next)
+    tx ← ran tx ("pragma user_version = " ⧺ decimal next)
+    ! (tx, ())
+
+each_step : Tx × Room × List Step → Task Tx ✗ DbError ⊎ Halt needs SQLite
+  tx, _, []              ⇒ ! tx
+  tx, room, step ∷ rest  ⇒
+    tx ← stepped tx room step
+    ⇒ each_step tx room rest
+
+each_upgraded : SharedDb × Text × ℤ × ℤ → Task 𝟙 ✗ Text needs Upgrades
+  _, _, _, next   when next > newest_version ⇒ ! ()
+  store, database, at, next  ⇒
+    ← "upgrading the database to schema " ⧺ decimal next ⧺ " of " ⧺ decimal newest_version @ warned
+    room ← room_around database
+    ← upgraded_to store at next room
+        ▷ (✗ why ✗ "apply schema migration " ⧺ decimal next ⧺ ": " ⧺ (problem_failure why).words)
+    ⇒ each_upgraded store database at (next + 1)
+
+upgraded : SharedDb × Text × Upgrading → Task 𝟙 ✗ Text needs Upgrades
+  store, database, upgrading ⇒
+    version ← stored_version store ▷ (✗ e ✗ "read the database's schema version: " ⧺ explain e)
+    ← checked_start version upgrading
+    at      ← () @ now
+    beat    ← start (beating "upgrading the database before Forge serves" 0)
+    ← each_upgraded store database at (version + 1)
+    ← stop beat
+    ⇒ finished database
+
+checked_start : ℤ × Upgrading → Task 𝟙 ✗ Text
+  version, _
+      when version > newest_version ⇒ ✗ "the database's schema " ⧺ decimal version
+          ⧺ " is newer than this Forge's " ⧺ decimal newest_version
+  version, Allowed from   when from = version ⇒ ! ()
+  version, _              when version = newest_version ⇒ ! ()
+  version, upgrading  ⇒ ✗ "the database is at schema " ⧺ decimal version
+      ⧺ ", but it was made ready at schema "
+      ⧺ decimal (upgrading ▷ (Allowed from ↦ from; Unneeded ↦ newest_version))
+      ⧺ ", so there may be no backup to go back to"
+
+room_around : Text → Task Room ✗ Text needs free_space, file_facts, environment
+  database ⇒
+    rows    ← () @ environment
+    sorting ← first_folder
+        (flat_map ["SQLITE_TMPDIR", "TMPDIR"] (name ↦ variable rows name ▷ (
+                Some folder ↦ [folder];
+                None        ↦ [])) ⧺ ["/var/tmp", "/usr/tmp", "/tmp"])
+    folder  = in_folder database
+    own     ← disk_at folder
+    other   ← disk_at sorting
+    is_one  ← on_same_disk folder sorting
+    ! is_one ▷ (True ↦ OneDisk own; False ↦ TwoDisks own other)
+
+first_folder : List Text → Task Text needs file_facts
+  []             ⇒ ! "."
+  folder ∷ rest  ⇒
+    is_folder ← folder @ file_facts ▷ (facts ↦ facts.kind = Folder; ✗ _ ↦ False)
+    ⇒ is_folder ▷ (True ↦ answer folder; False ↦ first_folder rest)
+
+disk_at : Text → Task Disk ✗ Text needs free_space
+  folder ⇒
+    free ← folder @ free_space ▷ (✗ why ✗ "measure the free space in " ⧺ folder ⧺ ": " ⧺ reason why)
+    ! Disk folder free
+
+on_same_disk : Text × Text → Task Bool ✗ Text needs file_facts
+  one, other ⇒
+    a ← one @ file_facts ▷ (✗ why ✗ "measure the free space in " ⧺ one ⧺ ": " ⧺ reason why)
+    b ← other @ file_facts ▷ (✗ why ✗ "measure the free space in " ⧺ other ⧺ ": " ⧺ reason why)
+    ! a.device = b.device

@@ -1,0 +1,94 @@
+gives Upgrading ⊎, Reverted ⊎, safeguarded, finished, rolled_back
+
+use std/system/file (Kind, file_facts, rename)
+use store/kept/ahead (ahead_discarded)
+use store/kept/copying (Copying, backed_up, log_folded, set_aside, version_at)
+use store/kept/files (
+    KeptFile, attempt_begun, attempt_ended, attempted_from, companions_removed, discarded,
+    kept_files, notice_held, pruned, unfinished_removed)
+use store/kept/naming (Kept, aside_path, backup_path, newest_at_most)
+use store/rollbacks (Rollback)
+use trouble (reason, warned)
+
+Upgrading = Unneeded ⊎ Allowed {from : ℤ}
+
+Reverted = AsItWas ⊎ Restored {found : ℤ, restored : ℤ, aside : Text}
+
+safeguarded : Text × ℤ → Task Upgrading ✗ Text needs Copying
+  database, target ⇒
+    version ← version_at database
+    ⇒ version ▷ (
+        0 ↦ allowed_after_noting database 0;
+        _ ↦ kept_before database version when version < target;
+        _ ↦ answer Unneeded)
+
+allowed_after_noting : Text × ℤ → Task Upgrading ✗ Text needs Copying
+  database, version ⇒
+    ← attempt_begun database version
+        ▷ (✗ why ✗ "record that the upgrade from schema " ⧺ decimal version ⧺ " started: " ⧺ why)
+    ! Allowed version
+
+kept_before : Text × ℤ → Task Upgrading ✗ Text needs Copying
+  database, version ⇒
+    earlier    ← attempted_from database
+    is_resumed ← earlier ▷ (
+        Some 0    ↦ answer True;
+        Some from ↦ is_file (backup_path database from) when from < version;
+        _         ↦ answer False)
+    ⇒ is_resumed ▷ (True ↦ answer (Allowed version); False ↦ kept_now database version)
+
+kept_now : Text × ℤ → Task Upgrading ✗ Text needs Copying
+  database, version ⇒
+    _ ← backed_up database version
+    ⇒ allowed_after_noting database version
+
+is_file : Text → Task Bool needs file_facts
+  path ⇒ ⇒ path @ file_facts ▷ (facts ↦ facts.kind = Plain; ✗ _ ↦ False)
+
+finished : Text → Task 𝟙 ✗ Text needs Copying
+  database ⇒
+    ← attempt_ended database
+    ← ahead_discarded database
+    ⇒ pruned database
+
+rolled_back : Text × ℤ × ℤ → Task Reverted ✗ Text needs Copying
+  database, supported, at ⇒
+    ← unfinished_removed database ▷ (✗ why ⇒ why @ warned)
+    is_there ← is_file database
+    ⇒ is_there ▷ (True ↦ looked_at database supported at; False ↦ answer AsItWas)
+
+looked_at : Text × ℤ × ℤ → Task Reverted ✗ Text needs Copying
+  database, supported, at ⇒
+    found ← version_at database
+    ⇒ found > supported ▷ (True ↦ put_back database supported found at; False ↦ answer AsItWas)
+
+put_back : Text × ℤ × ℤ × ℤ → Task Reverted ✗ Text needs Copying
+  database, supported, found, at ⇒
+    kept     ← kept_files database
+    restored = newest_at_most (map kept (file ↦ file.kept)) supported ▷ (
+        Some version ↦ version;
+        None         ✗ no_backup database found supported)
+    aside    ← free_aside database found 0
+    _        ← set_aside database found aside
+    ← notice_held database (Rollback found restored aside at)
+    ← log_folded database
+    ← companions_removed database
+    backup   = backup_path database restored
+    ← (backup, database)
+        @ rename
+        ▷ (✗ why ✗ "restore " ⧺ backup ⧺ " over " ⧺ database ⧺ ": " ⧺ reason why)
+    ← discarded backup
+    ← attempt_ended database
+    ! Restored found restored aside
+
+no_backup : Text × ℤ × ℤ → Text
+  database, found, supported ↦ database ⧺ " uses schema " ⧺ decimal found ⧺ ", newer than "
+      ⧺ decimal supported ⧺ ", and there is no backup at schema " ⧺ decimal supported
+      ⧺ " or older beside it to go back to"
+
+free_aside : Text × ℤ × ℤ → Task Text needs file_facts
+  trust finishes
+  database, found, attempt  ⇒
+    path     = aside_path database found attempt
+    is_taken ← path @ file_facts ▷ (_ ↦ True; ✗ _ ↦ False)
+    ⇒ is_taken ▷ (True ↦ free_aside database found (attempt + 1); False ↦ answer path)

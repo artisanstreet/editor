@@ -23,7 +23,8 @@ gives RecallTotalsRow ⊎, MaybeBodyRow ⊎, BodyRow ⊎, RecallIndexStateRow �
     EntriesStaleRow ⊎, MemoryRow ⊎, PairingCodeStateRow ⊎, TouchedRow ⊎, StateChangesSinceRow ⊎,
     HitRow ⊎, MemoriesBatchRow ⊎, RevisionRow ⊎, MessageHitRow ⊎, PlacementRow ⊎, EntryRow ⊎,
     PlacedItemRow ⊎, ParkedItemRow ⊎, RenewedItemRow ⊎, GrepRow ⊎, RankedRow ⊎, PlacedHitRow ⊎,
-    WorkerRow ⊎
+    WorkerRow ⊎, ApprovalRow ⊎, RootRow ⊎, PositionRow ⊎, SizeRow ⊎, PlacedCountRow ⊎,
+    UnplacedRow ⊎, NumberRow ⊎, BlockRow ⊎, ShapeOfFileRow ⊎, JournalRow ⊎
 
 RecallTotalsRow = RecallTotalsRow {block : Array Byte}
 
@@ -532,3 +533,23 @@ PlacedHitRow = PlacedHitRow {
     rowid : ℤ}
 
 WorkerRow = WorkerRow {thread : Text, project : Text, latest_run : Maybe Text, is_waiting : Bool}
+
+ApprovalRow = ApprovalRow {id : Text, thread_id : Text, body : Text}
+
+BlockRow = BlockRow {data : Array Byte}
+
+NumberRow = NumberRow {no : ℤ, thread_id : Text}
+
+PlacedCountRow = PlacedCountRow {items : ℤ, placed : ℤ}
+
+PositionRow = PositionRow {rowid : ℤ, id : Text, position : ℤ}
+
+RootRow = RootRow {position : ℤ, rowid : ℤ, work : ℤ, run_id : Maybe Text, kind_type : Maybe Text}
+
+SizeRow = SizeRow {items : ℤ, parents : ℤ, members : ℤ, runs : ℤ, images : ℤ}
+
+UnplacedRow = UnplacedRow {thread_id : Text, id : Text}
+
+JournalRow = JournalRow {mode : Text}
+
+ShapeOfFileRow = ShapeOfFileRow {version : ℤ, pages : ℤ, free : ℤ}

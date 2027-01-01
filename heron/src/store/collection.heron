@@ -1,4 +1,5 @@
-gives Page ⊎, normalized, rows_of, hydrated, questions_of, replies_of, record_page, edit_count
+gives Page ⊎, normalized, with_kept_texts, rows_of, hydrated, questions_of, replies_of, record_page,
+    edit_count
 
 use std/data/list (flat_map, take, try_fold, try_map, zip)
 use std/data/map as maps
@@ -62,6 +63,13 @@ normalized : Tx × StoredItem × Maybe StoredItem → Task (Tx × StoredItem) �
     settled      = item {kind}
     tx           ← allowed tx (_ ↦ check_item settled (weight_sum kind known made))
     ! (tx, settled)
+
+with_kept_texts : Tx × StoredItem → Task (Tx × StoredItem) ✗ DbError ⊎ Halt needs SQLite
+  tx, item ⇒
+    bodies = texts_in item.kind
+    tx     ← check_stored tx bodies
+    tx     ← each_body_kept tx bodies
+    ! (tx, item {kind = with_texts item.kind shortened})
 
 total_bytes : List Content → ℤ
   bodies ↦ fold bodies 0 (sum, body ↦ sum + content_bytes body)

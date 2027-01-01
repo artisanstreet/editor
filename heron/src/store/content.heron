@@ -10,7 +10,7 @@ use sqlite (DbError, SQLite)
 use api/change (EditTotals)
 use api/failure (Failure, bad_request, internal, not_found)
 use content (Content, Ref, reference)
-use store/content/diff (edit_totals, with_totals)
+use store/diff (edit_totals, with_totals)
 use store/rows (
     BytesRow, ChunkRow, ContentChunkStartRow, ContentOwnedRow, ContentUnreferencedRow, EditsRow,
     FoundRow)

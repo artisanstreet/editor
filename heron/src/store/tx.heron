@@ -1,7 +1,7 @@
 gives Tx ⊎, Notes ⊎, Halt ⊎, Notice ⊎, Commit ⊎, StoreProblem ⊎, Attempt ⊎, transacted, observed,
-    asked, first_of, done, attempted, allowed, granted, halted, stopped, unless, as_it_is,
-    given_back, next_seq, current_seq, time_of, emitted, noticed, last_change, settings_total,
-    with_settings_total, problem_failure
+    carried_out, asked, first_of, done, ran, attempted, allowed, granted, halted, stopped, unless,
+    as_it_is, given_back, next_seq, current_seq, time_of, emitted, noticed, last_change,
+    settings_total, with_settings_total, problem_failure
 
 use std/data/list (sorted_by)
 use std/database/sqlite (Plan, checked_query)
@@ -43,7 +43,12 @@ transacted : ∀ A B. SharedDb × ℤ × A × (Tx × A → Task (Tx × B) ✗ Db
 observed : ∀ A B. SharedDb × A × (Tx × A → Task (Tx × B) ✗ DbError ⊎ Halt) → Task B ✗ StoreProblem
     needs SQLite
   store, input, job ⇒
-    ended      ← with_shared store (input, job) viewed ▷ (✗ e ✗ Lost e)
+    ⇒ carried_out store 0 input job
+
+carried_out : ∀ A B. SharedDb × ℤ × A × (Tx × A → Task (Tx × B) ✗ DbError ⊎ Halt) → Task B
+    ✗ StoreProblem needs SQLite
+  store, at, input, job ⇒
+    ended      ← with_shared store (at, input, job) viewed ▷ (✗ e ✗ Lost e)
     (found, _) ← concluded ended
     ! found
 
@@ -62,11 +67,11 @@ written : ∀ A B. Db × (ℤ × A × (Tx × A → Task (Tx × B) ✗ DbError �
         ✗ Halt tx failure ⇒ dropped tx failure;
         ✗ e               ✗ e)
 
-viewed : ∀ A B. Db × (A × (Tx × A → Task (Tx × B) ✗ DbError ⊎ Halt)) → Task (Db × Ended B)
+viewed : ∀ A B. Db × (ℤ × A × (Tx × A → Task (Tx × B) ✗ DbError ⊎ Halt)) → Task (Db × Ended B)
     ✗ DbError ⊎ QueryError needs SQLite
-  db, (input, job) ⇒
+  db, (at, input, job) ⇒
     db ← batch db "begin"
-    ⇒ job (Tx db (Notes 0 0 [] [] None)) input ▷ (
+    ⇒ job (Tx db (Notes 0 at [] [] None)) input ▷ (
         tx, kept          ⇒ sealed tx kept 0;
         ✗ Halt tx failure ⇒ dropped tx failure;
         ✗ e               ✗ e)
