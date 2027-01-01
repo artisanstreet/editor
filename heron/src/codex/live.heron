@@ -52,11 +52,6 @@ passing_input : Mailbox SeatNews × Input → Task 𝟙 needs next_input
     ← post box (Put input)
     ⇒ passing_inputs box
 
-passing_cancel : Mailbox SeatNews → Task 𝟙 needs cancelled
-  box ⇒
-    ← () @ cancelled
-    ⇒ post box StopAsked
-
 living : Live × List Happening → Task Outcome needs Living
   live, []                ⇒ ⇒ awaiting live
   live, happening ∷ rest  ⇒

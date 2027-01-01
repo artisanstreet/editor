@@ -44,6 +44,7 @@ Failure = Failure {
     message : Maybe Text,
     is_explained : Bool,
     is_refusal : Bool,
+    is_over_context : Bool,
     retry : Maybe Retry}
 
 Tokens = Tokens {
@@ -226,6 +227,7 @@ failure_in : Json → Failure
       is_refusal = info ▷ (
           Str code ↦ ends_with code "Policy" ∨ ends_with code "PolicyViolation";
           _        ↦ False),
+      is_over_context = info = Str "contextWindowExceeded",
       retry = retry_in info}
       where info = at error "codexErrorInfo"
 

@@ -1,0 +1,13 @@
+gives SideReply ⊎, SideUsage ⊎, SideTrouble ⊎, SideAnswer ⊎, no_side_usage
+
+use event (Retry)
+
+SideUsage = SideUsage {cost : Maybe F64, input : ℤ, cached_input : ℤ, output : ℤ}
+
+SideReply = SideReply {words : Text, usage : SideUsage}
+
+SideTrouble = Abandoned ⊎ OverContext Text ⊎ Unanswered {why : Text, retry : Maybe Retry}
+
+SideAnswer = Replied SideReply ⊎ NoReply SideTrouble
+
+no_side_usage = SideUsage {cost = None, input = 0, cached_input = 0, output = 0}

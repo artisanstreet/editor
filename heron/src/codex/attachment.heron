@@ -1,4 +1,5 @@
-gives Seat ⊎, Place, Joined ⊎, Joining, joined, tell, took, dismissed, parted, codex_home
+gives Seat ⊎, Place, Joined ⊎, Joining, joined, tell, took, dismissed, parted, codex_home,
+    passing_cancel
 
 use std/data/bytes (lossy_text)
 use std/data/list (find_first)
@@ -7,6 +8,7 @@ use std/system/file (file_facts)
 use codex/hosting
 use codex/servers as s
 use codex/settings
+use engine/link (cancelled)
 use json as json
 
 ports Joining = file_facts, read_bytes
@@ -97,3 +99,8 @@ parted : Place → Task 𝟙
 
 dismissed : Place → Task 𝟙
   place ⇒ ⇒ told place (s.Dismissed place.run)
+
+passing_cancel : Mailbox SeatNews → Task 𝟙 needs cancelled
+  box ⇒
+    ← () @ cancelled
+    ⇒ post box StopAsked

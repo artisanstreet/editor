@@ -1,0 +1,54 @@
+gives name_session, clear_goal
+
+use std/format/json (Json)
+use codex/attachment
+use codex/calls
+use codex/hosting
+use codex/settings
+
+patience = 30000
+
+name_session : Seat × Text × Text → Task 𝟙 ✗ Text needs Calling
+  seat, session, title ⇒
+    done ← errand seat session [(
+        "thread/name/set",
+        Obj [("threadId", Str session), ("name", Str title)])]
+    ⇒ done ▷ (
+        Done       ↦ answer ();
+        TooSlow    ✗ "ChatGPT didn't name session " ⧺ session ⧺ " in 30s";
+        Undone why ✗ "name session " ⧺ session ⧺ ": " ⧺ why)
+
+clear_goal : Seat × Text → Task 𝟙 ✗ Text needs Calling
+  seat, session ⇒
+    done ← errand seat session [
+        opening_request seat.settings (Some session),
+        ("thread/goal/clear", Obj [("threadId", Str session)])]
+    ⇒ done ▷ (
+        Done       ↦ answer ();
+        TooSlow    ✗ "ChatGPT didn't clear the goal of session " ⧺ session ⧺ " in 30s";
+        Undone why ✗ "clear the goal of session " ⧺ session ⧺ ": " ⧺ why)
+
+Errand = Done ⊎ TooSlow ⊎ Undone Text
+
+errand : Seat × Text × List (Text × Json) → Task Errand ✗ Text needs Calling
+  seat, session, calls ⇒
+    box   ← mailbox ()
+    conn  ← connected seat (Some session) box
+    until ← until_in patience
+    ⇒ each_call conn calls until
+
+each_call : Conn × List (Text × Json) × ℤ → Task Errand needs Calling
+  conn, [], _ ⇒
+    ← disconnected conn
+    ! Done
+  conn, (method, params) ∷ rest, until ⇒
+    (conn, reply) ← call conn method params until
+    ⇒ reply ▷ (
+        Result _  ↦ each_call conn rest until;
+        Unmet why ↦ left conn (Undone why);
+        _         ↦ left conn TooSlow)
+
+left : Conn × Errand → Task Errand
+  conn, errand ⇒
+    ← disconnected conn
+    ! errand
