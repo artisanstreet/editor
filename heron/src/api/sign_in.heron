@@ -1,0 +1,31 @@
+gives SignInState ⊎, key_state, is_logging_in, sign_in_json
+
+use std/format/json (Json)
+use api/fields
+use api/plan
+
+SignInState = Unknown
+            ⊎ SignedOut
+            ⊎ LoggingIn {url : Maybe Text, code : Maybe Text, accepts_code : Bool}
+            ⊎ SignedIn {account : Maybe Text, plan : Maybe PlanReading}
+            ⊎ Failed Text
+
+key_state = SignedIn {account = Some "API Key", plan = Some (Known ApiKey)}
+
+is_logging_in : SignInState → Bool
+  LoggingIn _ _ _  ↦ True
+  _                ↦ False
+
+sign_in_json : SignInState → Json
+  Unknown                          ↦ object [words "state" "unknown"]
+  SignedOut                        ↦ object [words "state" "signed_out"]
+  LoggingIn url code accepts_code  ↦ object [
+      words "state" "logging_in",
+      known_words "url" url,
+      known_words "code" code,
+      flagged "accepts_code" accepts_code]
+  SignedIn account plan            ↦ object [
+      words "state" "signed_in",
+      known_words "account" account,
+      member_if "plan" plan plan_json]
+  Failed message                   ↦ object [words "state" "failed", words "message" message]

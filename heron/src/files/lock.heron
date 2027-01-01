@@ -1,0 +1,46 @@
+gives Locking, locked, tried_lock, unlocked
+
+use std/system/file (
+    Access, LockMode, OpenFile, close_file, file_facts, lock_file, make_folder, make_folders, open_at)
+use std/system/path (folder_of)
+use trouble (reason)
+
+ports Locking = make_folder, file_facts, open_at, lock_file, close_file, sleep
+
+look_every = 25
+
+locked : Text × LockMode → Task OpenFile ✗ Text needs Locking
+  path, mode ⇒
+    file ← opened path
+    ← awaited file path mode
+    ! file
+
+opened : Text → Task OpenFile ✗ Text needs make_folder, file_facts, open_at
+  path ⇒
+    ← make_folders (folder_of path)
+        ▷ (✗ why ✗ "create " ⧺ folder_of path ⧺ ": " ⧺ reason why)
+    ⇒ (path, Creating) @ open_at ▷ (✗ why ✗ "open the lock " ⧺ path ⧺ ": " ⧺ reason why)
+
+awaited : OpenFile × Text × LockMode → Task 𝟙 ✗ Text needs lock_file, sleep
+  file, path, mode ⇒
+    is_ours ← (file, mode) @ lock_file ▷ (✗ why ✗ "lock " ⧺ path ⧺ ": " ⧺ reason why)
+    ⇒ is_ours ▷ (True ↦ answer (); False ↦ looked_again file path mode)
+
+looked_again : OpenFile × Text × LockMode → Task 𝟙 ✗ Text needs lock_file, sleep
+  file, path, mode ⇒
+    ← look_every @ sleep
+    ⇒ awaited file path mode
+
+tried_lock : Text × LockMode → Task (Maybe OpenFile) ✗ Text needs Locking
+  path, mode ⇒
+    file    ← opened path
+    is_ours ← (file, mode) @ lock_file ▷ (✗ why ✗ "lock " ⧺ path ⧺ ": " ⧺ reason why)
+    ⇒ is_ours ▷ (True ↦ answer (Some file); False ↦ passed_up file)
+
+passed_up : OpenFile → Task (Maybe OpenFile) needs close_file
+  file ⇒
+    ← unlocked file
+    ! None
+
+unlocked : OpenFile → Task 𝟙 needs close_file
+  file ⇒ ⇒ file @ close_file ▷ (✗ _ ↦ ())

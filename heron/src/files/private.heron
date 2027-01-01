@@ -1,4 +1,4 @@
-gives Storing, stored, stored_in_home, made_private, only_owner, folder_only_owner
+gives Storing, Staging, stored, stored_private, stored_in_home, made_private, only_owner, folder_only_owner
 
 use std/encoding/hex (to_hex)
 use std/system/entropy
@@ -38,6 +38,16 @@ refused : ∀ A. Text → Task A ✗ Text
 
 stored : Text × Array Byte × (0‥0xfff) → Task 𝟙 ✗ Text needs Staging
   path, content, mode ⇒ ⇒ staged path content mode ▷ (✗ why ✗ "store " ⧺ path ⧺ ": " ⧺ reason why)
+
+stored_private : Text × Array Byte → Task 𝟙 ✗ Text needs Staging
+  path, content ⇒
+    folder = folder_of path
+    ← made_private folder ▷ (✗ why ✗ "creating the private folder " ⧺ folder ⧺ ": " ⧺ reason why)
+    ← (folder, folder_only_owner)
+        @ set_mode
+        ▷ (✗ why ✗ "restricting " ⧺ folder ⧺ " to this user: " ⧺ reason why)
+    ⇒ staged path content only_owner
+        ▷ (✗ why ✗ "writing the private file " ⧺ path ⧺ ": " ⧺ reason why)
 
 staged : Text × Array Byte × (0‥0xfff) → Task 𝟙 ✗ FileError needs Staging
   path, content, mode ⇒
