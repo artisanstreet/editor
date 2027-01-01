@@ -1,4 +1,5 @@
-gives Fetching, Streamed ⊎, opened, each_part, fetched, fetched_json
+gives Fetching, Streamed ⊎, Unfetched ⊎, opened, reached, explain_unfetched, each_part, fetched,
+    fetched_json
 
 use std/data/bytes (joined, lossy_text)
 use std/format/json (Json)
@@ -13,6 +14,8 @@ ports Fetching = Client
 
 Streamed = Streamed {answer : AnswerStream, size : Maybe ℤ}
 
+Unfetched = Refused {status : ℤ, url : Text} ⊎ Unreached Text
+
 patience = 60000
 
 most_redirects = 10
@@ -21,43 +24,48 @@ largest_document = 256 * 1024 * 1024
 
 opened : Text × List (Text × Text) × ℕ → Task Streamed ✗ Text needs Fetching
   url, headers, most ⇒
-    ⇒ followed url (("user-agent", "artisan-forge") ∷ headers) most most_redirects
-        ▷ (✗ why ✗ "fetch " ⧺ url ⧺ ": " ⧺ why)
+    ⇒ reached url headers most ▷ (✗ why ✗ "fetch " ⧺ url ⧺ ": " ⧺ explain_unfetched why)
 
-followed : Text × List (Text × Text) × ℕ × ℕ → Task Streamed ✗ Text needs Fetching
+reached : Text × List (Text × Text) × ℕ → Task Streamed ✗ Unfetched needs Fetching
+  url, headers, most ⇒
+    ⇒ followed url (("user-agent", "artisan-forge") ∷ headers) most most_redirects
+
+followed : Text × List (Text × Text) × ℕ × ℕ → Task Streamed ✗ Unfetched needs Fetching
   url, headers, most, left ⇒
     answering        ← ask_stream (defaults {timeout = patience, most}) "GET" url headers (bytes "")
-        ▷ (✗ HttpWrong _ why ✗ why)
+        ▷ (✗ HttpWrong _ why ✗ Unreached why)
     (status, fields) = answer_head answering
     ⇒ status ▷ (
         status ↦ answer (Streamed {answer = answering, size = size_in fields})
             when status ∈ 200‥299;
         status ↦ redirected answering url (header fields "location") headers most left
             when status ∈ 301‥303 ∨ status ∈ 307‥308;
-        status ↦ turned_down answering (refusal status url))
+        status ↦ turned_down answering (Refused {status, url}))
 
 size_in : List (Text × Text) → Maybe ℤ
   fields ↦ header fields "content-length" ▷ (
       Some words ↦ whole words ▷ (size ↦ Some size; ✗ _ ↦ None);
       None       ↦ None)
 
-refusal : ℤ × Text → Text
-  status, url  ↦ "HTTP status client error (" ⧺ decimal status ⧺ ") for url (" ⧺ url ⧺ ")"
+explain_unfetched : Unfetched → Text
+  Refused status url  ↦ "HTTP status client error (" ⧺ decimal status ⧺ ") for url (" ⧺ url ⧺ ")"
       when status ∈ 400‥499
-  status, url  ↦ "HTTP status server error (" ⧺ decimal status ⧺ ") for url (" ⧺ url ⧺ ")"
+  Refused status url  ↦ "HTTP status server error (" ⧺ decimal status ⧺ ") for url (" ⧺ url ⧺ ")"
+  Unreached why       ↦ why
 
-turned_down : ∀ A. AnswerStream × Text → Task A ✗ Text needs Fetching
+turned_down : ∀ A. AnswerStream × Unfetched → Task A ✗ Unfetched needs Fetching
   answering, why ⇒
     ← close_answer answering
     ✗ why
 
-redirected : AnswerStream × Text × Maybe Text × List (Text × Text) × ℕ × ℕ → Task Streamed ✗ Text
-    needs Fetching
+redirected : AnswerStream × Text × Maybe Text × List (Text × Text) × ℕ × ℕ → Task Streamed
+    ✗ Unfetched needs Fetching
   answering, url, Some place, headers, most, left   when left > 0 ⇒
     ← close_answer answering
-    next = beside url place
+    next = beside url place ▷ (✗ why ✗ Unreached why)
     ⇒ followed next headers most (left - 1)
-  answering, url, _, _, _, _ ⇒ ⇒ turned_down answering ("too many redirects for url (" ⧺ url ⧺ ")")
+  answering, url, _, _, _, _ ⇒
+    ⇒ turned_down answering (Unreached ("too many redirects for url (" ⧺ url ⧺ ")"))
 
 beside : Text × Text → Text ✗ Text
   url, place ↦ (url_from url, url_from place) ▷ (

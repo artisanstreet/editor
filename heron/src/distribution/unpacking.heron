@@ -1,4 +1,4 @@
-gives Unpacking, unpacked, usual_limits
+gives Unpacking, Choice ⊎, unpacked, archive_unpacked, usual_limits
 
 use std/compress/gzip as gzip
 use std/format/tar as tar (Entry)
@@ -22,9 +22,13 @@ usual_limits = Limits {
 
 Target = Between ⊎ Passing ⊎ Filling {file : OpenFile, name : Text, at : ℤ}
 
+Choice = PassOver ⊎ AsFolder (List Text) ⊎ AsFile (List Text) ℤ
+
+Chooser = Chooser (Entry × ℤ → Choice ✗ Text)
+
 Held = Held {
     root : Text,
-    strip : Text,
+    chooser : Chooser,
     archive : tar.Unpacking,
     expansion : Expansion,
     target : Target}
@@ -53,13 +57,28 @@ copied : Text × Text → Task 𝟙 ✗ Text needs copy_file
 opened_archive : Text × Text × Text × Limits → Task 𝟙 ✗ Text needs Unpacking
   download, folder, strip, limits ⇒
     packed ← download @ map_file ▷ (✗ why ✗ "open " ⧺ download ⧺ ": " ⧺ reason why)
-    piece  = first_piece packed ▷ (✗ why ✗ "read the archive " ⧺ download ⧺ ": " ⧺ why)
-    ⇒ each_piece download piece (Held {
+    ⇒ archive_unpacked packed download folder limits (entry, _ ↦ choice_below strip entry)
+
+archive_unpacked : Array Byte × Text × Text × Limits × (Entry × ℤ → Choice ✗ Text) → Task 𝟙 ✗ Text
+    needs Unpacking
+  packed, name, folder, limits, chosen ⇒
+    piece = first_piece packed ▷ (✗ why ✗ "read the archive " ⧺ name ⧺ ": " ⧺ why)
+    ⇒ each_piece name piece (Held {
         root = folder,
-        strip,
+        chooser = Chooser chosen,
         archive = tar.unpacking,
         expansion = new_expansion limits,
         target = Between})
+
+choice_below : Text × Entry → Choice ✗ Text
+  strip, entry ↦ (inside entry.name strip, entry.kind) ▷ (
+      (None, _)                        ↦ PassOver;
+      (Some steps, tar.Folder)         ↦ AsFolder steps;
+      (Some steps, tar.File)           ↦ AsFile steps entry.mode;
+      (Some steps, tar.OtherKind 0x37) ↦ AsFile steps entry.mode;
+      (_, tar.HardLink)                ✗ "the archive links " ⧺ entry.name ⧺ " elsewhere";
+      (_, tar.SymbolicLink)            ✗ "the archive links " ⧺ entry.name ⧺ " elsewhere";
+      _                                ↦ PassOver)
 
 largest_piece = 4 * 1024 * 1024 * 1024
 
@@ -98,18 +117,14 @@ each_event : List tar.Event × Held → Task Held ✗ Text needs Unpacking
 
 begun : Held × Entry × ℤ → Task Held ✗ Text needs Unpacking
   held, entry, size ⇒
-    steps = inside entry.name held.strip
-    ⇒ (steps, entry.kind) ▷ (
-        (None, _)                        ↦ answer (held {target = Passing});
-        (Some steps, tar.Folder)         ↦ folder_begun held steps;
-        (Some steps, tar.File)           ↦ file_begun held steps entry.mode size;
-        (Some steps, tar.OtherKind 0x37) ↦ file_begun held steps entry.mode size;
-        (_, tar.HardLink)                ↦ linked entry.name;
-        (_, tar.SymbolicLink)            ↦ linked entry.name;
-        _                                ↦ answer (held {target = Passing}))
+    choice = chosen_by held.chooser entry size
+    ⇒ choice ▷ (
+        PassOver          ↦ answer (held {target = Passing});
+        AsFolder steps    ↦ folder_begun held steps;
+        AsFile steps mode ↦ file_begun held steps mode size)
 
-linked : Text → Task Held ✗ Text
-  name ⇒ ✗ "the archive links " ⧺ name ⧺ " elsewhere"
+chosen_by : Chooser × Entry × ℤ → Choice ✗ Text
+  Chooser chosen, entry, size ↦ chosen entry size
 
 folder_begun : Held × List Text → Task Held ✗ Text needs Unpacking
   held, steps ⇒
