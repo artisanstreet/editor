@@ -1,0 +1,70 @@
+gives ok, no_content, picture, octets, nothing_there, refused, json_in, words_asked, flag_asked,
+    count_asked, count_in, unreadable
+
+use std/format/json (Json)
+use std/number/integer (whole)
+use api/error_code (ErrorCode)
+use api/failure (Failure, bad_request, failure_json, resource_refused)
+use api/refusal/resource as resource
+use json as js
+use serving/call (Call, asked_for)
+use serving/line (Answer)
+
+ok : Json → Answer
+  value ↦ Answer 200 [("content-type", "application/json")] (bytes (js.written value))
+
+no_content = Answer 204 [] []
+
+nothing_there = Answer 404 [] []
+
+picture : Array Byte → Answer
+  content ↦ Answer 200 [("content-type", "image/webp")] content
+
+octets : Array Byte → Answer
+  content ↦ Answer 200 [("content-type", "application/octet-stream")] content
+
+refused : Failure → Answer
+  why ↦ (ok (failure_json why)) {status = status_of why.code}
+
+status_of : ErrorCode → ℤ
+  NotFound           ↦ 404
+  BadRequest         ↦ 400
+  Conflict           ↦ 409
+  VersionMismatch    ↦ 409
+  Unauthorized       ↦ 401
+  EngineUnavailable  ↦ 503
+  Internal           ↦ 500
+
+json_in : Call → Json ✗ Failure
+  call ↦ text_of_bytes call.content ▷ (
+      None      ✗ bad_request "the request isn't UTF-8 text";
+      Some body ↦ js.read body ▷ (
+          ✗ js.NotJson  ✗ bad_request "the request isn't JSON";
+          ✗ js.TooDeep  ✗ bad_request "the request nests too deep";
+          ✗ js.TooLarge ✗ bad_request "the request holds a number that is too large"))
+
+words_asked : Call × Text → Text ✗ Failure
+  call, name ↦ asked_for call name ▷ (
+      Some found ↦ found;
+      None       ✗ unreadable ("missing field `" ⧺ name ⧺ "`"))
+
+flag_asked : Call × Text → Bool ✗ Failure
+  call, name ↦ asked_for call name ▷ (
+      None         ↦ False;
+      Some "false" ↦ False;
+      Some "true"  ↦ True;
+      Some _       ✗ unreadable (name ⧺ ": provided string was not `true` or `false`"))
+
+count_asked : Call × Text → Maybe ℤ ✗ Failure
+  call, name ↦ asked_for call name ▷ (None ↦ None; Some found ↦ Some (count_in name found))
+
+count_in : Text × Text → ℤ ✗ Failure
+  name, found ↦ whole found ▷ (
+      n   ↦ n ≥ 0 ▷ (True ↦ n; False ✗ not_a_count name);
+      ✗ _ ✗ not_a_count name)
+
+not_a_count : Text → Failure
+  name ↦ unreadable (name ⧺ ": invalid digit found in string")
+
+unreadable : Text → Failure
+  detail ↦ resource_refused (resource.InvalidQuery detail)

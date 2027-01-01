@@ -268,12 +268,11 @@ login_stopped : Owner × EngineId × Seat → Task Owner
         runs = map (keep owner.logins (login ↦ is_login_of login engine seat)) (login ↦ login.run)
             ⧺ owner.runs}
 
-coded : Owner × EngineId × Seat × Text × Mailbox (Maybe Text) → Task Owner
+coded : Owner × EngineId × Seat × Text × Mailbox logins.CodeTaken → Task Owner
   owner, engine, seat, code, reply ⇒
     login   = login_of owner engine seat
     is_over ← login ▷ (Some found ↦ ended_within found.run 0; None ↦ answer True)
     ← (login, is_over) ▷ (
         (Some found, False) ↦ post found.box (logins.Coded code reply);
-        _                   ↦
-            post reply (Some ("no " ⧺ display_name engine ⧺ " sign-in in progress")))
+        _                   ↦ post reply logins.NobodyAsks)
     ! owner

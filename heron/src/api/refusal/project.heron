@@ -1,0 +1,25 @@
+gives ProjectRefusal ⊎, words_for, code_for
+
+use api/error_code as error
+
+ProjectRefusal = NotFound {project : Text}
+               ⊎ Removed {project : Text}
+               ⊎ NotADirectory {path : Text}
+               ⊎ TooMany {limit : ℤ}
+               ⊎ PathTooLong {bytes : ℤ, limit : ℤ}
+               ⊎ NameTooLong {bytes : ℤ, limit : ℤ}
+
+words_for : ProjectRefusal → Text
+  NotFound project         ↦ "Project " ⧺ project ⧺ " doesn't exist on this Forge."
+  Removed project          ↦ "Project " ⧺ project ⧺ " was removed."
+  NotADirectory path       ↦ path ⧺ " isn't a folder on this host."
+  TooMany limit            ↦ "Forge already has " ⧺ decimal limit ⧺ " projects."
+  PathTooLong bytes limit  ↦
+      "The project path is " ⧺ decimal bytes ⧺ " bytes; it can be at most " ⧺ decimal limit ⧺ "."
+  NameTooLong bytes limit  ↦
+      "The project name is " ⧺ decimal bytes ⧺ " bytes; it can be at most " ⧺ decimal limit ⧺ "."
+
+code_for : ProjectRefusal → error.ErrorCode
+  NotFound _       ↦ error.NotFound
+  NotADirectory _  ↦ error.BadRequest
+  _                ↦ error.Conflict

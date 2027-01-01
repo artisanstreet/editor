@@ -1,0 +1,45 @@
+gives EngineRefusal ⊎, words_for, code_for
+
+use api/error_code (ErrorCode)
+use api/engine (EngineId, engine_name)
+
+EngineRefusal = Disabled {engine : EngineId}
+              ⊎ NotInstalled {engine : EngineId}
+              ⊎ NoBuild {engine : EngineId}
+              ⊎ UnusableVersion {engine : EngineId, version : Text}
+              ⊎ VersionTooOld {engine : EngineId, version : Text, minimum : Text}
+              ⊎ Versions {engine : EngineId, detail : Text}
+              ⊎ NoSignIn {engine : EngineId}
+              ⊎ SignInClosed {engine : EngineId}
+              ⊎ ApiKeyUnsupported {engine : EngineId}
+              ⊎ ApiKeyInvalid {engine : EngineId}
+              ⊎ AccountsUnpooled {engine : EngineId}
+              ⊎ UnknownAccount {engine : EngineId, account : Text}
+              ⊎ AccountSetup {engine : EngineId, detail : Text}
+
+words_for : EngineRefusal → Text
+  Disabled engine                       ↦
+      engine_name engine ⧺ " is turned off. Turn it on in Settings to use it."
+  NotInstalled engine                   ↦ engine_name engine ⧺ " isn't installed."
+  NoBuild engine                        ↦ engine_name engine ⧺ " has no build for this host."
+  UnusableVersion _ version             ↦ version ⧺ " isn't a version Forge can use."
+  VersionTooOld engine version minimum  ↦ engine_name engine ⧺ " " ⧺ version
+      ⧺ " is older than the oldest supported version " ⧺ minimum ⧺ "."
+  Versions engine detail                ↦
+      "Couldn't list the " ⧺ engine_name engine ⧺ " versions: " ⧺ detail
+  NoSignIn engine                       ↦ "No " ⧺ engine_name engine ⧺ " sign-in is in progress."
+  SignInClosed engine                   ↦
+      "The " ⧺ engine_name engine ⧺ " sign-in no longer accepts input."
+  ApiKeyUnsupported engine              ↦
+      engine_name engine ⧺ " does not support API key sign-in here."
+  ApiKeyInvalid engine                  ↦ "Enter an API key for " ⧺ engine_name engine ⧺ "."
+  AccountsUnpooled engine               ↦ engine_name engine ⧺ " can't pool several accounts."
+  UnknownAccount engine _               ↦
+      "That " ⧺ engine_name engine ⧺ " account no longer exists."
+  AccountSetup engine detail            ↦
+      "Couldn't set up the new " ⧺ engine_name engine ⧺ " account: " ⧺ detail
+
+code_for : EngineRefusal → ErrorCode
+  UnknownAccount _ _  ↦ NotFound
+  AccountSetup _ _    ↦ Internal
+  _                   ↦ BadRequest

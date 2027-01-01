@@ -1,0 +1,185 @@
+gives Places ⊎, Runtime ⊎, usual_places, places_for, uses_folders_apart
+
+use std/encoding/hex (to_hex)
+use std/hash/sha256 (digest)
+use std/system/environment (variable)
+use std/system/path (is_absolute)
+use std/text/text (ends_with, without_end)
+use distribution/platform (Platform, is_windows)
+use trouble (reason)
+
+Runtime = BesideData ⊎ Shared Text
+
+Places = Places {
+    data : Text,
+    config : Text,
+    state : Text,
+    cache : Text,
+    binaries : Text,
+    runtime : Runtime}
+
+Known = Known {platform : Platform, variables : List (Text × Text)}
+
+is_linux : Platform → Bool
+  platform ↦ platform ≠ MacArm64 ∧ ¬ is_windows platform
+
+set_to : Known × Text → Maybe Text
+  known, name ↦ variable known.variables name ▷ (Some "" ↦ None; found ↦ found)
+
+absolute_set : Known × Text → Text ✗ Text
+  known, name ↦ set_to known name ▷ (
+      None       ✗ name ⧺ " is not set";
+      Some value ↦ is_absolute value ▷ (
+          True  ↦ value;
+          False ✗ name ⧺ " is " ⧺ value ⧺ ", which is not an absolute path"))
+
+home_name : Platform → Text
+  platform ↦ is_windows platform ▷ (True ↦ "USERPROFILE"; False ↦ "HOME")
+
+home_in : Known → Text ✗ Text
+  known ↦ absolute_set known (home_name known.platform)
+
+base_folder : Known × Text × Text → Text ✗ Text
+  known, name, fallback ↦ given_folder known name ▷ (
+      Some folder ↦ folder;
+      None        ↦ home_in known ⧺ "/" ⧺ fallback)
+
+given_folder : Known × Text → Maybe Text
+  known, name ↦ set_to known name ▷ (
+      Some folder ↦ is_absolute folder ▷ (True ↦ Some folder; False ↦ None);
+      None        ↦ None)
+
+default_root : Known → Text ✗ Text
+  known ↦ is_windows known.platform ▷ (
+      True  ↦ absolute_set known "LOCALAPPDATA" ⧺ "/Artisan Street";
+      False ↦ is_linux known.platform ▷ (
+          True  ↦ base_folder known "XDG_DATA_HOME" ".local/share" ⧺ "/artisan-street";
+          False ↦ home_in known ⧺ "/Library/Application Support/Artisan Street"))
+
+pointer_folders : Known → List Text ✗ Text
+  known ↦ is_linux known.platform ▷ (
+      True  ↦
+          [base_folder known "XDG_CONFIG_HOME" ".config" ⧺ "/artisan-street", default_root known];
+      False ↦ [default_root known])
+
+own_folder : Platform → Text
+  platform ↦ is_linux platform ▷ (True ↦ "forge"; False ↦ "Forge")
+
+named_in : Text × Text → Text ✗ Text
+  pointer, text ↦ is_absolute folder ▷ (
+      True  ↦ folder;
+      False ✗ "the location pointer " ⧺ pointer ⧺ " names " ⧺ folder
+          ⧺ ", which is not an absolute folder")
+      where folder = without_line_end text
+
+without_line_end : Text → Text
+  shrinks text ↦ #(bytes text)
+  text  ↦ without_end text "\n" ▷ (
+      Some line ↦ without_line_end line;
+      None      ↦ without_end text "\r" ▷ (Some line ↦ without_line_end line; None ↦ text))
+
+Found = Pointed Text ⊎ Unpointed
+
+chosen_root : List Text → Task (Maybe Text) ✗ Text needs read
+  []              ⇒ ! None
+  folder ∷ later  ⇒
+    pointer = folder ⧺ "/location"
+    found   ← pointer
+        @ read
+        ▷ (
+            text       ↦ Pointed text;
+            ✗ NoFile _ ↦ Unpointed;
+            ✗ why      ✗ "read the location pointer " ⧺ pointer ⧺ ": " ⧺ reason why)
+    ⇒ found ▷ (Pointed text ↦ named pointer text; Unpointed ↦ chosen_root later)
+
+named : Text × Text → Task (Maybe Text) ✗ Text
+  pointer, text ⇒
+    folder = named_in pointer text
+    ! Some folder
+
+usual_data : Known → Task Text ✗ Text needs read
+  known ⇒
+    folders = pointer_folders known ▷ (✗ why ✗ unfound why)
+    chosen  ← chosen_root folders
+    root    = chosen ▷ (Some root ↦ root; None ↦ default_root known ▷ (✗ why ✗ unfound why))
+    ! root ⧺ "/" ⧺ own_folder known.platform ⧺ "/data"
+
+unfound : Text → Text
+  why ↦ "find the default Artisan Street folder: " ⧺ why
+
+usual_places : Platform × List (Text × Text) → Task Places ✗ Text needs read
+  platform, variables ⇒
+    known = Known platform variables
+    data  ← usual_data known
+    ⇒ managed known data
+
+managed : Known × Text → Task Places ✗ Text
+  known, data ⇒ ⇒ is_linux known.platform ▷ (
+      True  ↦ apart known data;
+      False ↦ answer (isolated data))
+
+apart : Known × Text → Task Places ✗ Text
+  known, data ⇒
+    places = folders_apart known data ▷ (✗ why ✗ unfound why)
+    ! places
+
+folders_apart : Known × Text → Places ✗ Text
+  known, data ↦ Places {
+      data,
+      config = base_folder known "XDG_CONFIG_HOME" ".config" ⧺ "/artisan-street/forge",
+      state = base_folder known "XDG_STATE_HOME" ".local/state" ⧺ "/artisan-street/forge",
+      cache = base_folder known "XDG_CACHE_HOME" ".cache" ⧺ "/artisan-street/forge",
+      binaries = home ⧺ "/.local/lib/artisan-street/forge-upgrades/" ⧺ suffix,
+      runtime = Shared (data = home ⧺ "/.local/share/artisan-street/forge/data" ▷ (
+          True  ↦ "forge";
+          False ↦ "forge-" ⧺ suffix))}
+      where home   = home_in known,
+            suffix = to_hex (digest (bytes data))
+
+isolated : Text → Places
+  data ↦ Places {
+      data,
+      config = data,
+      state = data,
+      cache = data,
+      binaries = data ⧺ "/runtime/binaries",
+      runtime = BesideData}
+
+uses_folders_apart : Places → Bool
+  places ↦ places.config ≠ places.data
+
+places_for : Platform × List (Text × Text) × Text → Task Places ✗ Text needs read
+  platform, variables, data ⇒
+    known     = Known platform variables
+    may_be_us = is_linux platform ∧ ends_with data "/forge/data" ∧ set_to known "HOME" ≠ None
+    ⇒ may_be_us ▷ (True ↦ ours_or_apart known data; False ↦ answer (isolated data))
+
+ours_or_apart : Known × Text → Task Places ✗ Text needs read
+  known, data ⇒
+    usual ← usual_data known
+    ⇒ usual = data ▷ (True ↦ managed known data; False ↦ answer (isolated data))
+
+test folders_apart from "crates/artisan-paths/tests/paths/location.rs"
+  (Known LinuxX64 [("HOME", "/home/ada")], "/home/ada/.local/share/artisan-street/forge/data") ↦
+      Places {
+          data = "/home/ada/.local/share/artisan-street/forge/data",
+          config = "/home/ada/.config/artisan-street/forge",
+          state = "/home/ada/.local/state/artisan-street/forge",
+          cache = "/home/ada/.cache/artisan-street/forge",
+          binaries = "/home/ada/.local/lib/artisan-street/forge-upgrades/"
+              ⧺ to_hex (digest (bytes "/home/ada/.local/share/artisan-street/forge/data")),
+          runtime = Shared "forge"}
+
+test default_root from "crates/artisan-paths/tests/paths/location.rs"
+  Known LinuxX64 [("HOME", "/home/ada"), ("XDG_DATA_HOME", "share")]    ↦
+      "/home/ada/.local/share/artisan-street"
+  Known LinuxX64 [("HOME", "/home/ada"), ("XDG_DATA_HOME", "/share")]   ↦ "/share/artisan-street"
+  Known MacArm64 [("HOME", "/Users/ada"), ("XDG_DATA_HOME", "/share")]  ↦
+      "/Users/ada/Library/Application Support/Artisan Street"
+  Known LinuxX64 [("HOME", "ada")]  ✗ "HOME is ada, which is not an absolute path"
+  Known LinuxX64 []  ✗ "HOME is not set"
+
+test named_in from "crates/artisan-paths/tests/paths/location.rs"
+  ("/p", "/some where \n")  ↦ "/some where "
+  ("/p", "relative\n")      ✗
+      "the location pointer /p names relative, which is not an absolute folder"

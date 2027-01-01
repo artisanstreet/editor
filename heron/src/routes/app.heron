@@ -1,0 +1,39 @@
+gives App ⊎, Errand ⊎, errand_given
+
+use api/engine (EngineId)
+use fleet/door (Target)
+use projects/icon (Icon)
+use projects/repository (Repository)
+use projects/shelf (Shelf)
+use routes/account (Account)
+use routes/guessing (Guessing)
+use routes/settled (Settled)
+use runs/gate (Gate)
+use runs/hub (Hub)
+use store/live/blobs (Blob)
+use store/live/building (RecallIndex)
+use store/live/devices (Known)
+
+Errand = ChangeVersion {engine : EngineId, target : Target}
+       ⊎ ReadUsage EngineId
+       ⊎ CheckSignIns
+       ⊎ RemoveExpired
+       ⊎ LearnRepository {project : Text}
+
+App = App {
+    hub : Hub,
+    version : Text,
+    account : Account,
+    home : Maybe Text,
+    recall : Service (Maybe RecallIndex) RecallIndex,
+    devices : Service (Maybe Known) Known,
+    errands : Mailbox Errand,
+    repositories : Shelf (Maybe Repository),
+    avatars : Shelf (Maybe Blob),
+    icons : Shelf Icon,
+    door : Gate,
+    guessing : Guessing,
+    settled : Settled}
+
+errand_given : App × Errand → Task 𝟙
+  app, errand ⇒ ⇒ post app.errands errand

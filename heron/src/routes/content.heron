@@ -1,0 +1,191 @@
+gives Serving, content_routed, item_shown, item_answered, blob_kept, blob_shown, upload_kept,
+    draft_shown, draft_written
+
+use std/format/json (Json)
+use sqlite (DbError, SQLite)
+use api/failure (Failure, bad_request, internal, resource_refused, thread_refused)
+use api/refusal/resource as resource
+use api/refusal/thread as threads
+use api/request
+use api/resource (range_bytes)
+use api/source_index (IndexQuery, format_named, index_page_json)
+use api/thread (StoredItem, item_body)
+use reply (Given, UnknownAnswer, given_from)
+use routes/app (App)
+use routes/reply
+use runs/commands/giving (Routing, answer_given)
+use runs/store (looked_up, saved)
+use serving/call (Call, asked_for)
+use serving/line (Answer)
+use store/collection as collection
+use store/collection (record_page)
+use store/content as contents
+use store/content (content_range, is_content_id)
+use store/drafts (Draft, draft_known, draft_saved)
+use store/items (item_found)
+use store/live/blobs (Keeping, blob_found, blob_put)
+use store/live/copies (Copying, Served, blob_copy)
+use store/live/sources (source_index)
+use store/live/store (Reading, Writing)
+use store/live/uploads (upload_put)
+use files/private (Staging)
+use store/tx (Halt, Tx, problem_failure)
+use trouble (reason)
+
+ports Serving = Reading, Writing, Keeping, Copying, Routing, Staging, read_bytes
+
+most_records = 64
+
+missing : Text → Failure
+  id ↦ resource_refused (resource.ContentNotFound id)
+
+content_routed : App × Call × Text × List Text → Task Answer ✗ Failure needs Serving
+  app, call, id, rest ⇒ ⇒ (call.method, rest) ▷ (
+      ("GET", [])          ↦ range_shown app call id;
+      ("GET", ["index"])   ↦ index_shown app call id;
+      ("GET", ["records"]) ↦ records_shown app call id;
+      _                    ↦ nowhere ())
+
+nowhere : 𝟙 → Task Answer ✗ Failure
+  () ⇒ ! nothing_there
+
+window_asked : Call × Text × ℤ × ℤ → ℤ × Maybe ℤ ✗ Failure
+  call, id, least, most ↦ (offset_asked call, count_asked call "limit") ▷ (
+      (offset, None)       ↦ (known_content id offset, None);
+      (offset, Some limit) ↦ least ≤ limit ∧ limit ≤ most ▷ (
+          True  ↦ (known_content id offset, Some limit);
+          False ✗ resource_refused (resource.InvalidContent id)))
+
+known_content : Text × ℤ → ℤ ✗ Failure
+  id, offset ↦ is_content_id id ▷ (
+      True  ↦ offset;
+      False ✗ resource_refused (resource.InvalidContent id))
+
+offset_asked : Call → ℤ ✗ Failure
+  call ↦ count_asked call "offset" ▷ (Some offset ↦ offset; None ↦ 0)
+
+range_shown : App × Call × Text → Task Answer ✗ Failure needs Serving
+  app, call, id ⇒
+    (offset, limit) = window_asked call id 4 range_bytes
+    found           ← looked_up app.hub.store ("read content " ⧺ id) (id, offset, limit) range_of
+    ! found ▷ (Some range ↦ ok (content_json range); None ✗ missing id)
+
+range_of : Tx × (Text × ℤ × Maybe ℤ) → Task (Tx × Maybe contents.Range) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, (id, offset, limit) ⇒ ⇒ content_range tx id offset limit
+
+content_json : contents.Range → Json
+  range ↦ Obj [
+      ("id", Str range.id),
+      ("start", Whole range.start),
+      ("end", Whole range.end),
+      ("total", Whole range.total),
+      ("text", Str range.text)]
+
+index_query : Call → IndexQuery ✗ Failure
+  call ↦ IndexQuery {
+      format = format_named (words_asked call "format") ▷ (
+          Some format ↦ format;
+          None        ✗ unreadable "format: unknown variant"),
+      offset = count_asked call "offset",
+      limit = count_asked call "limit"}
+
+index_shown : App × Call × Text → Task Answer ✗ Failure needs Serving
+  app, call, id ⇒
+    query = index_query call
+    found ← source_index app.hub.store id query ▷ (✗ why ✗ problem_failure why)
+    ! found ▷ (Some page ↦ ok (index_page_json page); None ✗ missing id)
+
+records_shown : App × Call × Text → Task Answer ✗ Failure needs Serving
+  app, call, id ⇒
+    (offset, limit) = window_asked call id 1 most_records
+    found           ←
+        looked_up app.hub.store ("read collection " ⧺ id) (id, offset, limit) records_of
+    ! found ▷ (Some page ↦ ok (records_json page); None ✗ missing id)
+
+records_of : Tx × (Text × ℤ × Maybe ℤ) → Task (Tx × Maybe collection.Page) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, (id, offset, limit) ⇒ ⇒ record_page tx id offset limit most_records
+
+records_json : collection.Page → Json
+  page ↦ Obj [
+      (
+          "source",
+          Obj [
+              ("id", Str page.source.id),
+              ("bytes", Whole page.source.bytes),
+              ("lines", Whole page.source.lines)]),
+      ("start", Whole page.start),
+      ("end", Whole page.end),
+      ("total", Whole page.total),
+      ("records", Arr page.records)]
+
+item_shown : App × Text → Task Answer ✗ Failure needs Serving
+  app, id ⇒
+    found ← looked_up app.hub.store ("read item " ⧺ id) id item_found
+    ! found ▷ (Some item ↦ ok (item_body item); None ✗ thread_refused (threads.ItemNotFound id))
+
+given_in : Call → Given ✗ Failure
+  call ↦
+      given_from (json_in call) ▷ (✗ UnknownAnswer _ ✗ bad_request "the answer has an unknown form")
+
+item_answered : App × Call × Text → Task Answer ✗ Failure needs Serving
+  app, call, id ⇒
+    given_reply = given_in call
+    ← answer_given app.hub id given_reply
+    ! no_content
+
+blob_kept : App × Call → Task Answer ✗ Failure needs Serving
+  app, call ⇒
+    blob ← blob_put app.hub.store call.content
+    ! ok (Obj [("hash", Str blob.hash), ("bytes", Whole blob.bytes)])
+
+no_blob : Text → Failure
+  hash ↦ resource_refused (resource.BlobNotFound hash)
+
+blob_shown : App × Call × Text → Task Answer ✗ Failure needs Serving
+  app, call, hash ⇒
+    edge    = count_asked call "edge"
+    content ← edge ▷ (None ↦ whole_blob app hash; Some most ↦ smaller_blob app hash most)
+    ! Answer 200 [("content-type", "image/webp"), ("cache-control", "private, no-store")] content
+
+whole_blob : App × Text → Task (Array Byte) ✗ Failure needs Serving
+  app, hash ⇒
+    found ← blob_found app.hub.store hash
+    path  = found ▷ (Some path ↦ path; None ✗ no_blob hash)
+    ⇒ path @ read_bytes ▷ (✗ why ✗ unread hash why)
+
+unread : Text × FileError → Failure
+  hash, why ↦ internal ("read blob " ⧺ hash ⧺ ": " ⧺ reason why)
+
+smaller_blob : App × Text × ℤ → Task (Array Byte) ✗ Failure needs Serving
+  app, hash, most ⇒
+    made ← blob_copy app.hub.store hash most
+    ! made ▷ (Some (AsSent content) ↦ content; Some (AsWebp content) ↦ content; None ✗ no_blob hash)
+
+upload_kept : App × Call → Task Answer ✗ Failure needs Serving
+  app, call ⇒
+    name = words_asked call "name"
+    path ← upload_put app.hub.store name call.content
+    ! ok (Obj [("path", Str path)])
+
+draft_json : Draft → Json
+  draft ↦ Obj [("revision", Whole draft.revision), ("body", draft.body)]
+
+draft_shown : App × Text → Task Answer ✗ Failure needs Serving
+  app, scope ⇒
+    draft ← looked_up app.hub.store ("read draft " ⧺ scope) scope draft_known
+    ! ok (draft_json draft)
+
+draft_in : Call → DraftWrite ✗ Failure
+  call ↦ asked_as (json_in call) shape
+
+draft_written : App × Call × Text → Task Answer ✗ Failure needs Serving
+  app, call, scope ⇒
+    wanted            = draft_in call
+    (saved_, current) ← saved app.hub.store ("save draft " ⧺ scope)
+        (scope, Draft wanted.expected_revision wanted.body) draft_put
+    ! ok (Obj [("saved", Flag saved_), ("current", draft_json current)])
+
+draft_put : Tx × (Text × Draft) → Task (Tx × (Bool × Draft)) ✗ DbError ⊎ Halt needs SQLite
+  tx, (scope, draft) ⇒ ⇒ draft_saved tx scope draft

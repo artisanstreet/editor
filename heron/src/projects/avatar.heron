@@ -1,0 +1,106 @@
+gives Downloading, avatar_for
+
+use std/format/json (Json)
+use std/protocol/http (Answer, Client, HttpWrong, Policy, ask_with, defaults, header)
+use std/protocol/url (Url, resolved, url_from, url_text)
+use std/text/text (ends_with, lower, starts_with)
+use json as js
+use mcp/address (is_public, leads_outside)
+use projects/remote (Source, avatar_source)
+
+ports Downloading = Client
+
+largest = 512 * 1024
+
+most_redirects = 3
+
+policy : Policy =
+    defaults {timeout = 3000, most = largest, allowed = (_, place ↦ is_public place.address)}
+
+patience = 8000
+
+avatar_for : Text → Task (Maybe (Array Byte)) needs Downloading
+  web_url ⇒ ⇒ avatar_source web_url ▷ (Some source ↦ in_time source; None ↦ answer None)
+
+in_time : Source → Task (Maybe (Array Byte)) needs Downloading
+  source ⇒
+    work ← start (sought source)
+    done ← ended_within work patience
+    ⇒ done ▷ (True ↦ found_by work; False ↦ given_up work)
+
+found_by : Running (Maybe (Array Byte)) → Task (Maybe (Array Byte))
+  work ⇒ ⇒ wait work ▷ (✗ Fault _ ↦ None)
+
+given_up : Running (Maybe (Array Byte)) → Task (Maybe (Array Byte))
+  work ⇒
+    ← stop work
+    ! None
+
+sought : Source → Task (Maybe (Array Byte)) needs Downloading
+  source ⇒
+    page ← downloaded source.page most_redirects
+    ⇒ each_tried (addresses_in page source.fields)
+
+addresses_in : Maybe (Array Byte) × List (List Text) → List Text
+  None, _            ↦ []
+  Some page, fields  ↦ text_of_bytes page ▷ (
+      Some words ↦ js.read words ▷ (
+          value ↦
+              keep (map fields (path ↦ text_under value path)) (url ↦ starts_with url "https://");
+          ✗ _   ↦ []);
+      None       ↦ [])
+
+text_under : Json × List Text → Text
+  Str words, []       ↦ words
+  _, []               ↦ ""
+  value, name ∷ rest  ↦ text_under (js.at value name) rest
+
+each_tried : List Text → Task (Maybe (Array Byte)) needs Downloading
+  []           ⇒ ! None
+  url ∷ later  ⇒
+    found ← downloaded url most_redirects
+    ⇒ found ▷ (Some content ↦ answer (Some content); None ↦ each_tried later)
+
+downloaded : Text × ℕ → Task (Maybe (Array Byte)) needs Downloading
+  url, left ⇒ ⇒ is_open_https url ▷ (True ↦ asked url left; False ↦ answer None)
+
+asked : Text × ℕ → Task (Maybe (Array Byte)) needs Downloading
+  url, left ⇒
+    answered ← ask_with policy "GET" url [("user-agent", "artisan-forge")] (bytes "") ▷ (
+        answering ↦ Some answering;
+        ✗ _       ↦ None)
+    ⇒ answered ▷ (Some answering ↦ understood url answering left; None ↦ answer None)
+
+understood : Text × Answer × ℕ → Task (Maybe (Array Byte)) needs Downloading
+  url, answering, left ⇒ ⇒ answering.status ▷ (
+      status ↦ answer (Some answering.content) when status ∈ 200‥299;
+      status ↦ moved url (header answering.headers "location") left
+          when status ∈ 301‥303 ∨ status ∈ 307‥308;
+      _      ↦ answer None)
+
+moved : Text × Maybe Text × ℕ → Task (Maybe (Array Byte)) needs Downloading
+  url, Some place, left
+      when left > 0 ⇒ ⇒ beside url place ▷ (
+          Some next ↦ downloaded next (left - 1);
+          None      ↦ answer None)
+  _, _, _  ⇒ ! None
+
+beside : Text × Text → Maybe Text
+  url, place ↦ (url_from url, url_from place) ▷ (
+      (base, to) ↦ Some (url_text (resolved base to));
+      ✗ _        ↦ None)
+
+is_open_https : Text → Bool
+  words ↦ url_from words ▷ (url ↦ leads_outside url; ✗ _ ↦ False)
+
+test is_open_https from "crates/forge-http/tests/repository/unit.rs"
+  "https://github.com/artisanstreet/editor"       ↦ True
+  "https://1.1.1.1/avatar.png"                    ↦ True
+  "http://github.com/artisanstreet/editor"        ↦ False
+  "https://localhost/api/v4/projects/1"           ↦ False
+  "https://gitlab.localhost/api/v4/projects/1"    ↦ False
+  "https://127.0.0.1/api/v4/projects/1"           ↦ False
+  "https://169.254.169.254/latest/meta-data/"     ↦ False
+  "https://10.0.0.1/api/v1/repos/a/b"             ↦ False
+  "https://[::1]/api/v4/projects/1"               ↦ False
+  "https://[::ffff:127.0.0.1]/api/v4/projects/1"  ↦ False

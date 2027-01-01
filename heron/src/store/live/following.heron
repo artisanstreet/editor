@@ -1,4 +1,4 @@
-gives Follower ⊎, followed, next_news, news_at_hand, unfollowed, while_blocked, told
+gives Follower ⊎, followed, next_news, news_within, news_at_hand, unfollowed, while_blocked, told
 
 use store/live/feed (Answer, Arrived, Interest, Question)
 
@@ -48,6 +48,16 @@ news_after_bell : Follower → Task Arrived
   follower  ⇒
     _ ← letters_within follower.bell recheck_after
     ⇒ next_news follower
+
+news_within : Follower × ℤ → Task Arrived
+  follower, patience ⇒
+    arrived ← news_at_hand follower
+    ⇒ arrived ▷ (Arrived [] ↦ news_by follower patience; _ ↦ as_it_came arrived)
+
+news_by : Follower × ℤ → Task Arrived
+  follower, patience ⇒
+    _ ← letters_within follower.bell patience
+    ⇒ news_at_hand follower
 
 while_blocked : ∀ A. Follower × Running A → Task A ✗ Fault
   follower, blocked ⇒

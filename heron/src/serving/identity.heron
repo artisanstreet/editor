@@ -1,0 +1,120 @@
+gives Identity ⊎, Minting, identity_minted, identity_text, identity_in, server_settings, fingerprint
+
+use std/crypto/p256 as p256
+use std/crypto/refused (Refused)
+use std/crypto/rsa (RsaHash)
+use std/crypto/signing (PrivateKey, Scheme, sign)
+use std/crypto/x509 (certificate, private_key_from)
+use std/encoding/base64 (from_base64, to_base64)
+use std/encoding/hex (to_hex)
+use std/format/asn1 (Asn1, BadAsn1, Class, StringKind, der_bytes)
+use std/format/json as js
+use std/hash/blocks (Hidden)
+use std/hash/sha256 (digest)
+use std/system/entropy
+use std/tls/certified (identity_from, key_for, usual_config, usual_schemes)
+use std/tls/config as tls
+use json (read, text_at, written)
+
+ports Minting = entropy, secret_entropy
+
+Identity = Identity {certificate : Array Byte, key : Array Byte}
+
+curve_key = "1.2.840.10045.2.1"
+
+curve_name = "1.2.840.10045.3.1.7"
+
+signed_with = Sequence [Object "1.2.840.10045.4.3.2"]
+
+common_name : Asn1 = Sequence [Set [Sequence [Object "2.5.4.3", Str Utf8 "rcgen self signed cert"]]]
+
+valid : Asn1 = Sequence [Str UtcTime "750101000000Z", Str WideTime "40960101000000Z"]
+
+curve : Asn1 = Sequence [Object curve_key, Object curve_name]
+
+public_point : Array Hidden → Array Byte ✗ Refused
+  secret ↦ part (p256.public_key secret) 0 65
+
+unsigned : Text × Array Byte × Array Byte → Asn1 ✗ BadAsn1
+  name, serial, point ↦ Sequence [
+      Tagged Context 0 [Whole 2],
+      Whole (number_of serial),
+      signed_with,
+      common_name,
+      valid,
+      common_name,
+      Sequence [curve, Bits point 0],
+      Tagged Context 3 [Sequence [Sequence [
+          Object "2.5.29.17",
+          Octets (der_bytes (Sequence [Other Context 2 (bytes name)]))]]]]
+
+number_of : Array Byte → ℤ
+  b ↦ sum_of b 0 0
+
+sum_of : Array Byte × ℕ × ℤ → ℤ
+  shrinks b, at, _ ↦ #b - at
+  b, at, sum  ↦ sum_of b (at + 1) (sum * 256 + item_at b at)   when at < #b
+  _, _, sum   ↦ sum
+
+key_bytes : Array Byte × Array Byte → Array Byte ✗ BadAsn1
+  secret, point ↦ der_bytes
+      (Sequence [
+          Whole 0,
+          curve,
+          Octets (der_bytes (Sequence [Whole 1, Octets secret, Tagged Context 1 [Bits point 0]]))])
+
+identity_of : Text × Array Byte × Array Hidden × Array Hidden → Identity ✗ Refused ⊎ BadAsn1
+  name, serial, secret, random ↦
+      public_point secret ▷ (point ↦
+      unsigned name serial point ▷ (body ↦
+      p256.der_of (sign (P256Secret secret) (Ecdsa WithSha256) (der_bytes body) random) ▷ (mark ↦
+      Identity {
+          certificate = der_bytes (Sequence [body, signed_with, Bits mark 0]),
+          key = key_bytes (revealed_bytes secret) point})))
+
+identity_minted : Text → Task Identity ✗ Refused ⊎ BadAsn1 needs Minting
+  name ⇒
+    serial ← 15 @ entropy
+    secret ← 32 @ secret_entropy
+    random ← 32 @ secret_entropy
+    ! identity_of name serial secret random
+
+identity_text : Identity → Text
+  identity ↦ written
+      (js.Obj [
+          ("certificate", js.Str (to_base64 identity.certificate)),
+          ("key", js.Str (to_base64 identity.key))])
+
+identity_in : Text → Identity ✗ Text
+  kept ↦ read kept ▷ (
+      value ↦ (text_at value "certificate", text_at value "key") ▷ (
+          (Some certificate, Some key) ↦ Identity
+              (from_base64 certificate ▷ (✗ _ ✗ "decode the certificate's base64"))
+              (from_base64 key ▷ (✗ _ ✗ "decode the private key's base64"));
+          _                            ✗ "decode Forge's identity");
+      ✗ _   ✗ "decode Forge's identity")
+
+fingerprint : Array Byte → Text
+  der ↦ to_hex (digest der)
+
+server_settings : Identity × List Text × ℤ × Array Hidden → tls.Config ✗ Text
+  identity, protocols, now, seed ↦ identity_from [identity.certificate]
+          (private_key_from identity.key ▷ (✗ _ ✗ "load this device's certificate and key"))
+      ▷ (
+          known ↦ (usual_config [] now seed) {
+              identities = [known],
+              protocols,
+              asking = tls.Demands,
+              judge = (chain, _ ↦ any_key chain),
+              schemes = usual_schemes,
+              older = False};
+          ✗ _   ✗ "load this device's certificate and key")
+
+any_key : List (Array Byte) → tls.Key ✗ tls.NotTrusted
+  chain ↦ chain ▷ (
+      leaf ∷ _ ↦ certificate leaf ▷ (
+          known ↦ known.key ▷ (
+              Some key ↦ key_for key;
+              None     ✗ tls.NotTrusted 43 "the certificate has a key of an unknown kind");
+          ✗ _   ✗ tls.NotTrusted 42 "a certificate cannot be read");
+      []       ✗ tls.NotTrusted 42 "there is no certificate")

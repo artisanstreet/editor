@@ -1,0 +1,41 @@
+gives Managing, daemon_routed
+
+use api/failure (Failure)
+use daemon/wire (manage_from, report_json)
+use routes/app (App)
+use routes/reply
+use runs/daemon/managing as managing
+use runs/daemon/managing (daemon_managed)
+use runs/daemon/relaying (
+    Relaying, brief_from, open_projects, places_json, relay_json, task_received)
+use serving/call (Call)
+use serving/line (Answer)
+
+ports Managing = managing.Managing, Relaying
+
+daemon_routed : App × Call × List Text → Task Answer ✗ Failure needs Managing
+  app, call, rest ⇒ ⇒ (call.method, rest) ▷ (
+      ("POST", [])          ↦ managed app call;
+      ("GET", ["projects"]) ↦ projects_open app;
+      ("POST", ["tasks"])   ↦ task_taken app call;
+      _                     ↦ nowhere ())
+
+nowhere : 𝟙 → Task Answer ✗ Failure
+  () ⇒ ! nothing_there
+
+managed : App × Call → Task Answer ✗ Failure needs Managing
+  app, call ⇒
+    command = manage_from (json_in call)
+    report  ← daemon_managed app.hub command
+    ! ok (report_json report)
+
+projects_open : App → Task Answer ✗ Failure needs Managing
+  app ⇒
+    places ← open_projects app.hub
+    ! ok (places_json places)
+
+task_taken : App × Call → Task Answer ✗ Failure needs Managing
+  app, call ⇒
+    brief = brief_from (json_in call)
+    reply ← task_received app.hub brief
+    ! ok (relay_json reply)

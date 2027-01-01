@@ -1,0 +1,20 @@
+gives AgentRefusal ⊎, words_for, code_for
+
+use api/error_code as error
+
+AgentRefusal = NotFound {agent : Text}
+             ⊎ NotInThread {thread : Text, agent : Text}
+             ⊎ WithoutParent {thread : Text, agent : Text}
+             ⊎ NotInParent {thread : Text, parent : Text, agent : Text}
+
+words_for : AgentRefusal → Text
+  NotFound agent              ↦ "Agent " ⧺ agent ⧺ " doesn't exist on this Forge."
+  NotInThread thread agent    ↦ "Thread " ⧺ thread ⧺ " has no agent " ⧺ agent ⧺ "."
+  WithoutParent thread agent  ↦
+      "Agent thread " ⧺ thread ⧺ " of agent " ⧺ agent ⧺ " needs a parent thread."
+  NotInParent _ parent agent  ↦ agent ⧺ " isn't an agent of thread " ⧺ parent ⧺ "."
+
+code_for : AgentRefusal → error.ErrorCode
+  WithoutParent _ _  ↦ error.BadRequest
+  NotInParent _ _ _  ↦ error.BadRequest
+  _                  ↦ error.NotFound

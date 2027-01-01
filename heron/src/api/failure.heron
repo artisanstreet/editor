@@ -1,30 +1,164 @@
-gives Failure ⊎, ErrorCode ⊎, error_code_name, internal, not_found, bad_request, conflicting, within
+gives Failure ⊎, Refusal ⊎, internal, not_found, bad_request, conflicting, within, thread_refused,
+    run_refused, setting_refused, project_refused, mcp_refused, agent_refused, auth_refused,
+    resource_refused, extension_refused, engine_refused, draft_refused, untyped, failure_json,
+    failure_from, refusal_json, refusal_from
 
-ErrorCode = NotFound ⊎ BadRequest ⊎ Conflict ⊎ Unauthorized ⊎ VersionMismatch ⊎ EngineUnavailable
-          ⊎ Internal
+use std/format/json (Json)
+use api/engine (EngineId)
+use api/error_code (ErrorCode, error_code_name, error_code_named)
+use api/refusal/agent as agent
+use api/refusal/auth as auth
+use api/refusal/draft as draft
+use api/refusal/engine as engine
+use api/refusal/extension as extension
+use api/refusal/mcp as mcp
+use api/refusal/project as project
+use api/refusal/resource as resource
+use api/refusal/run as run
+use api/refusal/setting as setting
+use api/refusal/thread as thread
+use json (at, text_at)
+use wire
 
-Failure = Failure {code : ErrorCode, words : Text}
+Refusal = Thread thread.ThreadRefusal
+        ⊎ Run run.RunRefusal
+        ⊎ Draft draft.DraftRefusal
+        ⊎ Setting setting.SettingRefusal
+        ⊎ Project project.ProjectRefusal
+        ⊎ Mcp mcp.McpRefusal
+        ⊎ Agent agent.AgentRefusal
+        ⊎ Auth auth.AuthRefusal
+        ⊎ Resource resource.ResourceRefusal
+        ⊎ Extension extension.ExtensionRefusal
+        ⊎ Engine engine.EngineRefusal
+        ⊎ Unexplained
+        ⊎ Untyped
 
-error_code_name : ErrorCode → Text
-  NotFound           ↦ "not_found"
-  BadRequest         ↦ "bad_request"
-  Conflict           ↦ "conflict"
-  Unauthorized       ↦ "unauthorized"
-  VersionMismatch    ↦ "version_mismatch"
-  EngineUnavailable  ↦ "engine_unavailable"
-  Internal           ↦ "internal"
+Failure = Failure {code : ErrorCode, words : Text, refusal : Refusal}
 
 internal : Text → Failure
-  words ↦ Failure Internal words
+  words ↦ Failure Internal words Unexplained
+
+untyped : ErrorCode × Text → Failure
+  code, words ↦ Failure code words Untyped
 
 not_found : Text → Failure
-  words ↦ Failure NotFound words
+  words ↦ untyped NotFound words
 
 bad_request : Text → Failure
-  words ↦ Failure BadRequest words
+  words ↦ untyped BadRequest words
 
 conflicting : Text → Failure
-  words ↦ Failure Conflict words
+  words ↦ untyped Conflict words
 
 within : Text × Failure → Failure
-  step, failure ↦ failure {words = step ⧺ ": " ⧺ failure.words}
+  step, failure ↦ failure.refusal = Unexplained ∨ failure.refusal = Untyped ▷ (
+      True  ↦ failure {words = step ⧺ ": " ⧺ failure.words};
+      False ↦ failure)
+
+thread_refused : thread.ThreadRefusal → Failure
+  why ↦ Failure (thread.code_for why) (thread.words_for why) (Thread why)
+
+run_refused : run.RunRefusal → Failure
+  why ↦ Failure (run.code_for why) (run.words_for why) (Run why)
+
+draft_refused : draft.DraftRefusal → Failure
+  why ↦ Failure (draft.code_for why) (draft.words_for why) (Draft why)
+
+setting_refused : setting.SettingRefusal → Failure
+  why ↦ Failure (setting.code_for why) (setting.words_for why) (Setting why)
+
+project_refused : project.ProjectRefusal → Failure
+  why ↦ Failure (project.code_for why) (project.words_for why) (Project why)
+
+mcp_refused : mcp.McpRefusal → Failure
+  why ↦ Failure (mcp.code_for why) (mcp.words_for why) (Mcp why)
+
+agent_refused : agent.AgentRefusal → Failure
+  why ↦ Failure (agent.code_for why) (agent.words_for why) (Agent why)
+
+auth_refused : auth.AuthRefusal → Failure
+  why ↦ Failure (auth.code_for why) (auth.words_for why) (Auth why)
+
+resource_refused : resource.ResourceRefusal → Failure
+  why ↦ Failure (resource.code_for why) (resource.words_for why) (Resource why)
+
+extension_refused : extension.ExtensionRefusal → Failure
+  why ↦ Failure (extension.code_for why) (extension.words_for why) (Extension why)
+
+engine_refused : engine.EngineRefusal → Failure
+  why ↦ Failure (engine.code_for why) (engine.words_for why) (Engine why)
+
+styles : Text → Style
+  "Refusal"        ↦ (tagged_by "family") {names = [("Unexplained", "internal")]}
+  "AnswerRefusal"  ↦ tagged_by "reason"
+  "EngineId"       ↦ plain_style {names = [("OpenCode", "opencode")]}
+  "Limited"        ↦ plain_style {names = [("WholeText", "text")]}
+  _                ↦ (tagged_by "kind") {kept = ["item", "actual"]}
+
+refusal_json : Refusal → Maybe Json
+  Untyped  ↦ None
+  refusal  ↦ Some (encoded refusal shape styles)
+
+refusal_from : Json → Refusal
+  value ↦ decoded value shape styles ▷ (✗ _ ↦ Untyped)
+
+failure_json : Failure → Json
+  failure ↦ Obj
+      ([("code", Str (error_code_name failure.code)), ("message", Str failure.words)]
+          ⧺ (refusal_json failure.refusal ▷ (Some why ↦ [("failure", why)]; None ↦ [])))
+
+failure_from : Json → Maybe Failure
+  value ↦ (text_at value "code", text_at value "message") ▷ (
+      Some name, Some words ↦ error_code_named name ▷ (
+          Some code ↦ Some (Failure code words (refusal_from (at value "failure")));
+          None      ↦ None);
+      _, _                  ↦ None)
+
+law failure_from
+  ∀ refusal : Refusal. failure_from (failure_json (Failure Conflict "no" refusal))
+      = Some (Failure Conflict "no" refusal)
+
+test failure_json from "crates/artisan-api/src/failure.rs, ApiError as serde_json writes it"
+  run_refused (run.AlreadyWorking "t")       ↦ Obj [
+      ("code", Str "conflict"),
+      ("message", Str "Thread t is already working."),
+      (
+          "failure",
+          Obj [("family", Str "run"), ("kind", Str "already_working"), ("thread", Str "t")])]
+  run_refused (run.AnswerRefused None (run.Invalid "count"))  ↦ Obj [
+      ("code", Str "conflict"),
+      ("message", Str "The answers don't match the questions: count"),
+      (
+          "failure",
+          Obj [
+              ("family", Str "run"),
+              ("kind", Str "answer_refused"),
+              ("item", Null),
+              ("reason", Obj [("reason", Str "invalid"), ("detail", Str "count")])])]
+  draft_refused (draft.Full "s" 2 1)         ↦ Obj [
+      ("code", Str "conflict"),
+      (
+          "message",
+          Str
+              "Saving draft s would make the saved drafts and settings 2 bytes; they can be at most 1."),
+      (
+          "failure",
+          Obj [
+              ("family", Str "draft"),
+              ("kind", Str "full"),
+              ("scope", Str "s"),
+              ("bytes", Whole 2),
+              ("limit", Whole 1)])]
+  engine_refused (engine.Disabled OpenCode)  ↦ Obj [
+      ("code", Str "bad_request"),
+      ("message", Str "opencode is turned off. Turn it on in Settings to use it."),
+      (
+          "failure",
+          Obj [("family", Str "engine"), ("kind", Str "disabled"), ("engine", Str "opencode")])]
+  internal "broken"                          ↦ Obj [
+      ("code", Str "internal"),
+      ("message", Str "broken"),
+      ("failure", Obj [("family", Str "internal")])]
+  not_found "gone"                           ↦
+      Obj [("code", Str "not_found"), ("message", Str "gone")]

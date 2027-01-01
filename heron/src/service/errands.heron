@@ -1,0 +1,75 @@
+gives Doing, errands_done, customisation_settled
+
+use api/engine (EngineId)
+use fleet/door (Leasing, Switched, Target)
+use fleet/switching (Installing, switched_to)
+use fleet/tending (Tending, all_usage_read, refreshed)
+use routes/app (App, Errand)
+use routes/projects (Projecting, repository_learned)
+use runs/extensions/prompt (Prompting, prompt_settled)
+use runs/extensions/skills (Skilled, skills_settled)
+use runs/hub (Hub)
+use runs/servers/signing (Signing, sign_ins_checked)
+use service/upkeep (Tidying, threads_retired)
+use trouble (warned)
+
+ports Doing = Installing, Leasing, Tending, Projecting, Prompting, Skilled, Signing, Tidying, warned
+
+errands_done : App → Task 𝟘 needs Doing
+  app ⇒ ⇒ doing app []
+
+doing : App × List (Running 𝟙) → Task 𝟘 needs Doing
+  app, runs ⇒
+    errands ← letters app.errands
+    started ← each_started app errands
+    runs    ← still_running runs
+    ⇒ doing app (started ⧺ runs)
+
+each_started : App × List Errand → Task (List (Running 𝟙)) needs Doing
+  _, []                 ⇒ ! []
+  app, errand ∷ others  ⇒
+    run  ← start (watched app errand)
+    rest ← each_started app others
+    ! run ∷ rest
+
+still_running : List (Running 𝟙) → Task (List (Running 𝟙))
+  []          ⇒ ! []
+  run ∷ runs  ⇒
+    is_over ← ended_within run 0
+    others  ← still_running runs
+    ! is_over ▷ (True ↦ others; False ↦ run ∷ others)
+
+watched : App × Errand → Task 𝟙 needs Doing
+  app, errand ⇒
+    run   ← start (done_for app errand)
+    ended ← wait run ▷ (_ ↦ None; ✗ Fault why ↦ Some why)
+    ⇒ ended ▷ (Some why ↦ "an errand failed: " ⧺ why @ warned; None ↦ answer ())
+
+done_for : App × Errand → Task 𝟙 needs Doing
+  app, errand ⇒ ⇒ errand ▷ (
+      ChangeVersion engine target ↦ version_changed app.hub engine target;
+      ReadUsage engine            ↦ all_usage_read app.hub.fleet engine;
+      CheckSignIns                ↦ sign_ins_checked app.hub.mcp;
+      RemoveExpired               ↦ expired_removed app.hub;
+      LearnRepository project     ↦ repository_learned app project)
+
+expired_removed : Hub → Task 𝟙 needs Tidying
+  hub ⇒
+    _ ← threads_retired hub
+    ! ()
+
+version_changed : Hub × EngineId × Target → Task 𝟙 needs Doing
+  hub, engine, target ⇒
+    switched ← switched_to hub.fleet engine target
+    ⇒ switched ▷ (Now _ ↦ version_taken_up hub engine; Unmoved _ ↦ answer ())
+
+version_taken_up : Hub × EngineId → Task 𝟙 needs Doing
+  hub, engine ⇒
+    settled ← customisation_settled hub ▷ (_ ↦ None; ✗ why ↦ Some why)
+    ← settled ▷ (Some why ↦ why @ warned; None ↦ answer ())
+    ⇒ refreshed hub.fleet engine
+
+customisation_settled : Hub → Task 𝟙 ✗ Text needs Prompting, Skilled
+  hub ⇒
+    _ ← prompt_settled hub.homes ▷ (✗ why ✗ "reconcile the global prompt: " ⧺ why.words)
+    ⇒ skills_settled hub.homes ▷ (✗ why ✗ "reconcile the skills: " ⧺ why.words)

@@ -1,0 +1,172 @@
+gives Projecting, project_made, project_routed, repository_learned, repositories_learned
+
+use std/format/json (Json)
+use std/system/clock (steady_time)
+use std/system/file (Kind, file_facts)
+use sqlite (DbError, SQLite)
+use api/failure (Failure, project_refused)
+use api/refusal/project as refusals
+use api/request
+use api/thread (Project, project_json)
+use projects/avatar (Downloading, avatar_for)
+use projects/icon (Drawing, file_icon, picture_icon)
+use projects/repository (Consulting, Repository, repository_at, repository_json)
+use projects/shelf (on_shelf, shelved)
+use routes/app (App, Errand, errand_given)
+use routes/reply
+use runs/gate (entered, left)
+use runs/scratch (scratch_id)
+use runs/store (project_known, projects_known, saved)
+use serving/call (Call)
+use serving/line (Answer)
+use store/live/blobs (Blob)
+use store/live/store (Reading, Writing)
+use store/threads (project_addressed, project_created, project_removed)
+use store/tx (Halt, Tx)
+use trouble (warned)
+
+ports Projecting = Reading, Writing, Consulting, Downloading, Drawing, steady_time, warned
+
+observation_lasts = 2000
+
+avatar_lasts = 300000
+
+no_avatar_lasts = 5000
+
+project_in : Call → NewProject ✗ Failure
+  call ↦ asked_as (json_in call) shape
+
+project_made : App × Call → Task Answer ✗ Failure needs Projecting
+  app, call ⇒
+    wanted    = project_in call
+    is_folder ← wanted.path @ file_facts ▷ (facts ↦ facts.kind = Folder; ✗ _ ↦ False)
+    _         = is_folder ▷ (
+        True  ↦ ();
+        False ✗ project_refused (refusals.NotADirectory wanted.path))
+    project   ← saved app.hub.store ("add project " ⧺ wanted.path) wanted created
+    ← errand_given app (LearnRepository project.id)
+    ! ok (project_json project)
+
+created : Tx × NewProject → Task (Tx × Project) ✗ DbError ⊎ Halt needs SQLite
+  tx, wanted ⇒ ⇒ project_created tx wanted.id wanted.path wanted.name
+
+project_routed : App × Call × Text × List Text → Task Answer ✗ Failure needs Projecting
+  app, call, id, rest ⇒ ⇒ (call.method, rest) ▷ (
+      ("DELETE", [])          ↦ project_dropped app id;
+      ("GET", ["icon"])       ↦ icon_shown app id;
+      ("GET", ["repository"]) ↦ repository_shown app id;
+      _                       ↦ nowhere ())
+
+nowhere : 𝟙 → Task Answer ✗ Failure
+  () ⇒ ! nothing_there
+
+missing : Text → Failure
+  id ↦ project_refused (refusals.NotFound id)
+
+project_dropped : App × Text → Task Answer ✗ Failure needs Projecting
+  app, id ⇒
+    found ← saved app.hub.store ("remove project " ⧺ id) id project_removed
+    ! found ▷ (Some _ ↦ no_content; None ✗ missing id)
+
+needed : App × Text → Task Project ✗ Failure needs Projecting
+  app, id ⇒
+    found ← project_known app.hub.store id
+    ! found ▷ (Some project ↦ project; None ✗ missing id)
+
+observed : App × Text → Task (Maybe Repository) needs Projecting
+  app, path ⇒
+    ← entered app.door path
+    known ← on_shelf app.repositories path
+    found ← known ▷ (Some repository ↦ answer repository; None ↦ looked_up_anew app path)
+    ← left app.door path
+    ! found
+
+looked_up_anew : App × Text → Task (Maybe Repository) needs Projecting
+  app, path ⇒
+    found ← repository_at app.hub.fleet path
+    ← shelved app.repositories path found observation_lasts
+    ! found
+
+address_kept : App × Text × Maybe Repository → Task 𝟙 needs Projecting
+  app, id, found ⇒
+    url = found ▷ (Some repository ↦ repository.web_url; None ↦ None)
+    why ← saved app.hub.store "keep a project's repository address" (id, url) addressed ▷ (
+        _     ↦ None;
+        ✗ why ↦ Some why.words)
+    ⇒ why ▷ (Some words ↦ words @ warned; None ↦ answer ())
+
+addressed : Tx × (Text × Maybe Text) → Task (Tx × 𝟙) ✗ DbError ⊎ Halt needs SQLite
+  tx, (id, url) ⇒
+    tx ← project_addressed tx id url
+    ! (tx, ())
+
+repository_shown : App × Text → Task Answer ✗ Failure needs Projecting
+  app, id ⇒
+    project ← needed app id
+    found   ← observed app project.path
+    ← address_kept app id found
+    ! ok (found ▷ (Some repository ↦ repository_json repository; None ↦ Null))
+
+icon_shown : App × Text → Task Answer ✗ Failure needs Projecting
+  app, id ⇒
+    project ← needed app id
+    drawn   ← file_icon app.hub.store app.icons project.path
+    blob    ← drawn ▷ (Some blob ↦ answer (Some blob); None ↦ avatar_icon app project.path)
+    ! ok (blob ▷ (Some known ↦ blob_json known; None ↦ Null))
+
+blob_json : Blob → Json
+  blob ↦ Obj [("hash", Str blob.hash), ("bytes", Whole blob.bytes)]
+
+avatar_icon : App × Text → Task (Maybe Blob) needs Projecting
+  app, path ⇒
+    found ← observed app path
+    ⇒ found ▷ (
+        Some repository ↦ repository.web_url ▷ (
+            Some url ↦ avatar_drawn app url;
+            None     ↦ answer None);
+        None            ↦ answer None)
+
+avatar_drawn : App × Text → Task (Maybe Blob) needs Projecting
+  app, url ⇒
+    ← entered app.door url
+    known ← on_shelf app.avatars url
+    blob  ← known ▷ (Some found ↦ answer found; None ↦ avatar_fetched app url)
+    ← left app.door url
+    ! blob
+
+avatar_fetched : App × Text → Task (Maybe Blob) needs Projecting
+  app, url ⇒
+    content ← avatar_for url
+    blob    ← content ▷ (
+        Some picture ↦ picture_icon app.hub.store app.icons picture;
+        None         ↦ answer None)
+    ← shelved app.avatars url blob (content ▷ (Some _ ↦ avatar_lasts; None ↦ no_avatar_lasts))
+    ! blob
+
+repository_learned : App × Text → Task 𝟙 needs Projecting
+  app, id ⇒
+    found ← project_known app.hub.store id ▷ (project ↦ Well project; ✗ why ↦ Ill why.words)
+    ⇒ found ▷ (
+        Well (Some project) ↦ project.is_removed ▷ (
+            True  ↦ answer ();
+            False ↦ address_learned app project);
+        Well None           ↦ answer ();
+        Ill why             ↦ why @ warned)
+
+Found = Well (Maybe Project) ⊎ Ill Text
+
+address_learned : App × Project → Task 𝟙 needs Projecting
+  app, project ⇒
+    found ← observed app project.path
+    ⇒ address_kept app project.id found
+
+repositories_learned : App → Task 𝟙 needs Projecting
+  app ⇒
+    projects ← projects_known app.hub.store ▷ (✗ _ ↦ [])
+    ⇒ each_learned app (keep projects (one ↦ ¬ one.is_removed ∧ one.id ≠ scratch_id))
+
+each_learned : App × List Project → Task 𝟙 needs Projecting
+  _, []                ⇒ ! ()
+  app, project ∷ rest  ⇒
+    ← address_learned app project
+    ⇒ each_learned app rest

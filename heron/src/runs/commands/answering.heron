@@ -2,7 +2,9 @@ gives Answering, item_to_answer, item_answered
 
 use std/data/list (any)
 use sqlite (DbError, SQLite)
-use api/failure (Failure, conflicting, internal, not_found)
+use api/failure (Failure, internal, run_refused, thread_refused)
+use api/refusal/thread as threads
+use api/refusal/run as run
 use api/thread (StoredItem)
 use item (Answer, Approval, Decision, Kind, Status)
 use reply (Given)
@@ -22,16 +24,16 @@ ports Answering = Settling
 item_to_answer : Hub × Text → Task StoredItem ✗ Failure needs Reading
   hub, id ⇒
     found ← looked_up hub.store ("read item " ⧺ id) id item_found
-    item  = found ▷ (Some item ↦ item; None ✗ not_found ("item " ⧺ id ⧺ " does not exist"))
+    item  = found ▷ (Some item ↦ item; None ✗ thread_refused (threads.ItemNotFound id))
     ! item
 
-refused : ∀ A. Text × Text → Task A ✗ Failure
-  id, why ⇒ ✗ conflicting ("answer item " ⧺ id ⧺ ": " ⧺ why)
+refused : ∀ A. Text × run.AnswerRefusal → Task A ✗ Failure
+  id, why ⇒ ✗ run_refused (run.AnswerRefused (Some id) why)
 
 item_answered : Hub × StoredItem × Given → Task 𝟙 ✗ Failure needs Answering
   hub, item, Decided decision  ⇒ ⇒ approval_in item.kind ▷ (
       Some approval ↦ decided hub item approval decision;
-      None          ↦ refused item.id "the item is not an approval request")
+      None          ↦ refused item.id run.NotAnApproval)
   hub, item, Told answers      ⇒
     ← looked_up hub.store ("check the answers to item " ⧺ item.id) (item.id, answers) fitting
     door ← door_of hub item
@@ -52,7 +54,7 @@ approval_in : Kind → Maybe Approval
 decided : Hub × StoredItem × Approval × Decision → Task 𝟙 ✗ Failure needs Answering
   hub, item, approval, decision ⇒ ⇒ any approval.options (one ↦ one = decision) ▷ (
       True  ↦ decided_here hub item decision;
-      False ↦ refused item.id "the request does not offer that decision")
+      False ↦ refused item.id run.DecisionNotOffered)
 
 decided_here : Hub × StoredItem × Decision → Task 𝟙 ✗ Failure needs Answering
   hub, item, decision ⇒
@@ -86,8 +88,8 @@ answer_kept : Tx × (Text × List (Maybe Answer)) → Task (Tx × StoredItem) �
 passed_on : Hub × StoredItem × Given × Maybe desks.LiveView → Task 𝟙 ✗ Failure needs Answering
   hub, item, reply, view ⇒ ⇒ (item.status, view) ▷ (
       (AwaitingUser, Some live) ↦ told_engine hub item reply live;
-      (AwaitingUser, None)      ↦ refused item.id "the run that asked has ended";
-      _                         ↦ refused item.id "the item is not waiting for an answer")
+      (AwaitingUser, None)      ↦ refused item.id run.RunEnded;
+      _                         ↦ refused item.id run.NotWaiting)
 
 told_engine : Hub × StoredItem × Given × desks.LiveView → Task 𝟙 ✗ Failure needs Answering
   hub, item, reply, live ⇒

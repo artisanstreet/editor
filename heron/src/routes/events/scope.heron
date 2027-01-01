@@ -1,0 +1,116 @@
+gives Scope ⊎, View ⊎, Effect ⊎, scope_in, narrowed, sends, scoped, effect_of, heartbeat_ms,
+    previews_of, envelope_of
+
+use api/change (Change, Envelope)
+use api/failure (Failure)
+use api/thread (StoredItem)
+use routes/reply (count_asked, flag_asked, unreadable)
+use runs/previews as previews
+use runs/previews (shows)
+use serving/call (Call, asked_for)
+use store/parts (holds_the_turn)
+
+View = JustActivity ⊎ Sidebar ⊎ Workspace
+
+Effect = Forwards ⊎ Recounts ⊎ Closes ⊎ Ignores
+
+Scope = Scope {
+    view : View,
+    since : ℤ,
+    is_summary : Bool,
+    thread : Maybe Text,
+    browsers : Bool,
+    settled : Bool,
+    deltas : Bool,
+    engines_since : Maybe ℤ,
+    browsers_since : Maybe ℤ}
+
+view_in : Maybe Text → View ✗ Failure
+  None              ↦ Workspace
+  Some "workspace"  ↦ Workspace
+  Some "activity"   ↦ JustActivity
+  Some "sidebar"    ↦ Sidebar
+  Some other        ✗ unreadable ("view: unknown variant `" ⧺ other ⧺ "`")
+
+scope_in : Call → Scope ✗ Failure
+  call ↦ Scope {
+      view = view_in (asked_for call "view"),
+      since = count_asked call "since" ▷ (Some since ↦ since; None ↦ 0),
+      is_summary = flag_asked call "summary",
+      thread = asked_for call "thread",
+      browsers = flag_asked call "browsers",
+      settled = flag_asked call "settled",
+      deltas = flag_asked call "deltas",
+      engines_since = count_asked call "engines_since",
+      browsers_since = count_asked call "browsers_since"}
+
+narrowed : Scope → Scope
+  scope ↦ scope.view = Sidebar ▷ (
+      True  ↦ scope {
+          is_summary = True,
+          thread = None,
+          browsers = False,
+          settled = False,
+          deltas = True};
+      False ↦ scope)
+
+heartbeat_ms : Scope → ℤ
+  scope ↦ scope.view ▷ (JustActivity ↦ 90000; Sidebar ↦ 30000; Workspace ↦ 5000)
+
+previews_of : Scope → previews.Scope
+  scope ↦ scope.is_summary ▷ (
+      True  ↦ scope.thread ▷ (Some id ↦ previews.Conversation id; None ↦ previews.NoThreads);
+      False ↦ previews.AllThreads)
+
+effect_of : Change → Effect
+  EditorCall _ _      ↦ Forwards
+  Reset               ↦ Closes
+  ThreadSaved thread  ↦ thread.parent_thread_id ▷ (Some _ ↦ Ignores; None ↦ Recounts)
+  ThreadRemoved _     ↦ Recounts
+  RunSaved _          ↦ Recounts
+  ProjectSaved _      ↦ Recounts
+  ItemState _ _ _ _   ↦ Recounts
+  ItemSaved _         ↦ Recounts
+  _                   ↦ Ignores
+
+is_in_sidebar : Change → Bool
+  ProjectSaved _     ↦ True
+  ThreadSaved _      ↦ True
+  ThreadRemoved _    ↦ True
+  ItemSaved _        ↦ True
+  ItemState _ _ _ _  ↦ True
+  RunSaved _         ↦ True
+  EditorCall _ _     ↦ True
+  Reset              ↦ True
+  _                  ↦ False
+
+sends : Scope × Change → Bool
+  scope, change ↦ is_in_view scope.view change
+      ∧ (change ▷ (
+          BrowsersChanged _ _      ↦ scope.browsers;
+          Live thread target _ _ _ ↦ shows (previews_of scope) thread target;
+          _                        ↦ True))
+
+is_in_view : View × Change → Bool
+  JustActivity, change  ↦ effect_of change ≠ Ignores
+  Sidebar, change       ↦ is_in_sidebar change
+  Workspace, _          ↦ True
+
+envelope_of : Maybe ℤ × Change → Envelope
+  seq, change ↦ Envelope {seq, edits = None, change}
+
+scoped : Envelope × Scope → Maybe Envelope
+  envelope, scope ↦ sends scope envelope.change ▷ (
+      False ↦ None;
+      True  ↦ envelope.change ▷ (
+          ItemSaved item ↦ scope.is_summary ∧ scope.thread ≠ Some item.thread_id ▷ (
+              True  ↦ Some (envelope_of envelope.seq (state_of item));
+              False ↦ Some envelope);
+          _              ↦ Some envelope))
+
+state_of : StoredItem → Change
+  item ↦ ItemState {
+      id = item.id,
+      thread_id = item.thread_id,
+      status = item.status,
+      holds_the_turn = Some (holds_the_turn item)}

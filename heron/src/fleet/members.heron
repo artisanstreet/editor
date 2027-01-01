@@ -2,6 +2,8 @@ gives Joining, logged_in, key_given, code_given, login_cancelled, logged_out, ac
     account_removed, pooling_marked, home_shared
 
 use api/engine
+use api/failure (Failure, engine_refused, internal)
+use api/refusal/engine as refusals
 use api/seat
 use credentials/denied
 use credentials/files (Keeping, remove_key)
@@ -12,46 +14,47 @@ use fleet/tending (looked_at)
 use pool/accounts as pool
 use pool/overlay
 use sign_in/lane as lane
+use sign_in/login (CodeTaken)
 use trouble (warned)
 
 ports Joining = Leasing, Keeping, pool.Joining, pool.Marking
 
 code_patience = 10000
 
-present : Fleet × EngineId → Task 𝟙 ✗ Text needs Leasing
+present : Fleet × EngineId → Task 𝟙 ✗ Failure needs Leasing
   fleet, engine ⇒
     binary ← binary_of fleet engine
-    ! binary ▷ (Some _ ↦ (); None ✗ missing engine)
+    ! binary ▷ (Some _ ↦ (); None ✗ engine_refused (refusals.NotInstalled engine))
 
-has_account : Bay × Seat → 𝟙 ✗ Text
+has_account : Bay × Seat → 𝟙 ✗ Failure
   bay, seat ↦ (home_at bay seat, seat) ▷ (
       (Some _, _)     ↦ ();
-      (_, Pooled id)  ✗ display_name bay.engine ⧺ " has no account " ⧺ id;
-      (None, Primary) ✗ missing bay.engine)
+      (_, Pooled id)  ✗ engine_refused (refusals.UnknownAccount bay.engine id);
+      (None, Primary) ✗ engine_refused (refusals.NotInstalled bay.engine))
 
-stepped : Fleet × EngineId × lane.Event → Task 𝟙 ✗ Text needs Leasing
+stepped : Fleet × EngineId × lane.Event → Task 𝟙 ✗ Failure needs Leasing
   fleet, engine, step ⇒
     ← present fleet engine
     _ ← told fleet engine (SigningIn Primary step)
     ! ()
 
-logged_in : Fleet × EngineId → Task 𝟙 ✗ Text needs Leasing
+logged_in : Fleet × EngineId → Task 𝟙 ✗ Failure needs Leasing
   fleet, engine ⇒ ⇒ stepped fleet engine lane.LoginWanted
 
-key_given : Fleet × EngineId × Text → Task 𝟙 ✗ Text needs Leasing
+key_given : Fleet × EngineId × Text → Task 𝟙 ✗ Failure needs Leasing
   fleet, engine, key ⇒ ⇒ stepped fleet engine (lane.KeyGiven key)
 
-logged_out : Fleet × EngineId → Task 𝟙 ✗ Text needs Leasing
+logged_out : Fleet × EngineId → Task 𝟙 ✗ Failure needs Leasing
   fleet, engine ⇒ ⇒ stepped fleet engine lane.LogoutWanted
 
-login_cancelled : Fleet × EngineId × Seat → Task 𝟙 ✗ Text
+login_cancelled : Fleet × EngineId × Seat → Task 𝟙 ✗ Failure
   fleet, engine, seat ⇒
     bay ← looked_at fleet engine
     _   = has_account bay seat
     _   ← told fleet engine (SigningIn seat lane.CancelWanted)
     ! ()
 
-code_given : Fleet × EngineId × Seat × Text → Task 𝟙 ✗ Text
+code_given : Fleet × EngineId × Seat × Text → Task 𝟙 ✗ Failure
   fleet, engine, seat, code ⇒
     bay   ← looked_at fleet engine
     _     = has_account bay seat
@@ -59,49 +62,46 @@ code_given : Fleet × EngineId × Seat × Text → Task 𝟙 ✗ Text
     ← post fleet.box (Coding {engine, seat, code, reply})
     found ← letters_within reply code_patience
     ! found ▷ (
-        [None]     ↦ ();
-        [Some why] ✗ submitting engine seat ⧺ why;
-        _          ✗ "the " ⧺ display_name engine ⧺ " sign-in no longer accepts input")
+        [Taken]      ↦ ();
+        [NobodyAsks] ✗ engine_refused (refusals.NoSignIn engine);
+        [Unsent why] ✗ internal why;
+        _            ✗ engine_refused (refusals.SignInClosed engine))
 
-submitting : EngineId × Seat → Text
-  _, Primary         ↦ ""
-  engine, Pooled id  ↦
-      "submit the sign-in code for " ⧺ display_name engine ⧺ " account " ⧺ id ⧺ ": "
-
-account_added : Fleet × EngineId → Task Text ✗ Text needs Joining
+account_added : Fleet × EngineId → Task Text ✗ Failure needs Joining
   fleet, engine ⇒
     _          = can_pool engine
     ← present fleet engine
     (id, home) ← pool.created engine fleet.shop.platform (accounts_folder fleet.root engine)
-        (home_of fleet.root engine)
+            (home_of fleet.root engine)
+        ▷ (✗ why ✗ engine_refused (refusals.AccountSetup engine why))
     _          ← told fleet engine (Joined id home Included)
     _          ← told fleet engine (SigningIn (Pooled id) lane.LoginWanted)
     ! id
 
-can_pool : EngineId → 𝟙 ✗ Text
+can_pool : EngineId → 𝟙 ✗ Failure
   engine  ↦ ()   when pools_accounts engine
-  engine  ✗ display_name engine ⧺ " doesn't pool accounts"
+  engine  ✗ engine_refused (refusals.AccountsUnpooled engine)
 
-account_removed : Fleet × EngineId × Text → Task 𝟙 ✗ Text needs Joining
+account_removed : Fleet × EngineId × Text → Task 𝟙 ✗ Failure needs Joining
   fleet, engine, id ⇒
     bay  ← looked_at fleet engine
     home = home_at bay (Pooled id) ▷ (
         Some home ↦ home;
-        None      ✗ display_name engine ⧺ " has no account " ⧺ id)
+        None      ✗ engine_refused (refusals.UnknownAccount engine id))
     _    ← told fleet engine (SigningIn (Pooled id) lane.CancelWanted)
     ← engine = Claude ▷ (True ↦ key_removed home; False ↦ answer ())
-    ← pool.retired engine fleet.shop.platform id home
+    ← pool.retired engine fleet.shop.platform id home ▷ (✗ why ✗ internal why)
     _    ← told fleet engine (Left id)
     ! ()
 
-key_removed : Text → Task 𝟙 ✗ Text needs Keeping
-  home ⇒ ⇒ remove_key home Claude ▷ (✗ why ✗ denied_words why)
+key_removed : Text → Task 𝟙 ✗ Failure needs Keeping
+  home ⇒ ⇒ remove_key home Claude ▷ (✗ why ✗ internal (denied_words why))
 
-pooling_marked : Fleet × EngineId × Seat × Pooling → Task 𝟙 ✗ Text needs pool.Marking
+pooling_marked : Fleet × EngineId × Seat × Pooling → Task 𝟙 ✗ Failure needs pool.Marking
   fleet, engine, seat, pooling ⇒
     bay ← looked_at fleet engine
     _   = has_account bay seat
-    ← pool.marked (marker_of fleet bay seat) pooling
+    ← pool.marked (marker_of fleet bay seat) pooling ▷ (✗ why ✗ internal why)
     _   ← told fleet engine (PoolingSet seat pooling)
     ! ()
 
@@ -110,11 +110,11 @@ marker_of : Fleet × Bay × Seat → Text
       (Pooled _, Some home) ↦ pool.pooled_marker home;
       _                     ↦ pool.primary_marker (accounts_folder fleet.root bay.engine))
 
-home_shared : Fleet × EngineId × Seat → Task Text ✗ Text needs Sharing, warned
+home_shared : Fleet × EngineId × Seat → Task Text ✗ Failure needs Sharing, warned
   fleet, engine, seat ⇒
     bay  ← looked_at fleet engine
     home = home_at bay seat ▷ (
         Some home ↦ home;
-        None      ✗ display_name engine ⧺ " has no such account")
+        None      ✗ internal (display_name engine ⧺ " has no such account"))
     ← seat ▷ (Pooled _ ↦ joined_overlay fleet engine home; Primary ↦ answer ())
     ! home

@@ -1,0 +1,34 @@
+gives ThreadRefusal ⊎, words_for, code_for
+
+use api/error_code as error
+
+ThreadRefusal = NotFound {thread : Text}
+              ⊎ ItemNotFound {item : Text}
+              ⊎ InvalidItemOffset {item : Text, offset : ℤ}
+              ⊎ ParentNotFound {thread : Text, parent : Text}
+              ⊎ InvalidConfig {thread : Text}
+              ⊎ ConfigTooLarge {thread : Text, bytes : ℤ, limit : ℤ}
+              ⊎ TitleTooLong {thread : Text, bytes : ℤ, limit : ℤ}
+              ⊎ SearchTooLong {bytes : ℤ, limit : ℤ}
+
+words_for : ThreadRefusal → Text
+  NotFound thread                    ↦ "Thread " ⧺ thread ⧺ " doesn't exist on this Forge."
+  ItemNotFound item                  ↦ "Item " ⧺ item ⧺ " doesn't exist on this Forge."
+  InvalidItemOffset item offset      ↦ "Offset " ⧺ decimal offset
+      ⧺ " is not a UTF-8 boundary in item " ⧺ item ⧺ ". Use the returned next_offset."
+  ParentNotFound thread parent       ↦
+      "Thread " ⧺ thread ⧺ " names parent thread " ⧺ parent ⧺ ", which doesn't exist."
+  InvalidConfig thread               ↦
+      "The settings of thread " ⧺ thread ⧺ " set a context window its engine doesn't offer."
+  ConfigTooLarge thread bytes limit  ↦ "The settings of thread " ⧺ thread ⧺ " are " ⧺ decimal bytes
+      ⧺ " bytes; they can be at most " ⧺ decimal limit ⧺ "."
+  TitleTooLong thread bytes limit    ↦ "The title of thread " ⧺ thread ⧺ " is " ⧺ decimal bytes
+      ⧺ " bytes; it can be at most " ⧺ decimal limit ⧺ "."
+  SearchTooLong bytes limit          ↦
+      "The search is " ⧺ decimal bytes ⧺ " bytes; it can be at most " ⧺ decimal limit ⧺ "."
+
+code_for : ThreadRefusal → error.ErrorCode
+  NotFound _          ↦ error.NotFound
+  ItemNotFound _      ↦ error.NotFound
+  ParentNotFound _ _  ↦ error.NotFound
+  _                   ↦ error.BadRequest

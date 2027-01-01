@@ -1,5 +1,7 @@
-gives Integrity ⊎, PublishedVersion ⊎, AccountStatus ⊎, EngineStatus ⊎, status_json
+gives Integrity ⊎, PublishedVersion ⊎, AccountStatus ⊎, EngineStatus ⊎, status_json, compact_json,
+    trimmed_json
 
+use std/data/list (take)
 use std/format/json (Json)
 use api/discovery (DiscoveryState, discovery_json, known)
 use api/engine
@@ -58,8 +60,13 @@ account_json : AccountStatus → Json
       member_if "usage" account.usage usage_json,
       pooling_json "pooling" account.pooling]
 
+Partial = Partial {models : Bool, commands : Bool}
+
 status_json : EngineStatus → Json
-  status ↦ object [
+  status ↦ told status (Partial False False)
+
+told : EngineStatus × Partial → Json
+  status, partial ↦ object [
       member_if "discovery" (known status.discovery) discovery_json,
       words "engine" (engine_name status.engine),
       [("install", install.install_json status.install)],
@@ -70,5 +77,25 @@ status_json : EngineStatus → Json
       member_if "usage" status.usage usage_json,
       member_if "integrity" status.integrity (kind ↦ Str (integrity_name kind)),
       filled "versions" status.versions version_json,
+      flagged "partial_models" partial.models,
+      flagged "partial_commands" partial.commands,
       filled "accounts" status.accounts account_json,
       pooling_json "primary_pooling" status.primary_pooling]
+
+compact_json : EngineStatus → Json
+  status ↦ told (status {commands = [], models = map status.models without_evidence})
+      (Partial {models = False, commands = status.commands ≠ []})
+
+trimmed_json : EngineStatus × Maybe Text → Json
+  status, kept ↦ told (status {commands = [], models = map models without_evidence})
+      (Partial {models = #models < #status.models, commands = status.commands ≠ []})
+      where models = fitting status kept
+
+fitting : EngineStatus × Maybe Text → List Model
+  status, kept ↦
+      keep status.models (model ↦ status.default_model = Some model.id ∨ kept = Some model.id) ▷ (
+          []    ↦ take status.models 1;
+          found ↦ found)
+
+without_evidence : Model → Model
+  model ↦ model {evidence = []}

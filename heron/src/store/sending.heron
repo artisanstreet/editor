@@ -1,10 +1,12 @@
-gives Acceptance ⊎, Accepted ⊎, plain_acceptance, message_sent, message_inserted, command_accepted,
-    draft_kept
+gives sent_config, Acceptance ⊎, Accepted ⊎, plain_acceptance, message_sent, message_inserted,
+    command_accepted, draft_kept
 
 use sqlite (DbError, SQLite)
 use std/database/sqlite (checked_query)
 use api/engine (EngineId)
-use api/failure (Failure, bad_request, conflicting, not_found)
+use api/failure (Failure, run_refused, thread_refused)
+use api/refusal/thread as threads
+use api/refusal/run as run
 use api/message (DraftMark, SendMessage)
 use api/thread (StoredItem, Thread)
 use content (Content, shortened)
@@ -17,7 +19,7 @@ use store/records (needed_thread, thread_in, thread_written)
 use store/recording (NewItem, fresh_item, new_item)
 use store/rows (ItemsMessageTargetRow)
 use store/runs (activity_advanced)
-use store/threads (checked_config)
+use store/threads (ConfigProblem, checked_config, largest_config)
 use store/tx (Halt, Tx, allowed, as_it_is, first_of, given_back, granted, halted, time_of, unless)
 use "store/tables.sql" as tables
 
@@ -38,9 +40,12 @@ plain_acceptance = Acceptance None False None None
 largest_message = 33554432
 
 checked_text : ℤ → 𝟙 ✗ Failure
-  size  ✗ bad_request ("the message text is " ⧺ decimal size ⧺ " bytes; the limit is 32 MiB")
-      when size > largest_message
+  size  ✗ run_refused (run.TextTooLarge size largest_message)   when size > largest_message
   _     ↦ ()
+
+sent_config : ConfigProblem → Failure
+  UnknownWindow   ↦ run_refused run.InvalidConfig
+  Oversized size  ↦ run_refused (run.ConfigTooLarge size largest_config)
 
 input_size : Kind → ℤ
   UserMessage {text = Inline body}    ↦ #(bytes body)
@@ -61,9 +66,7 @@ input_admitted : Tx × NewItem × Maybe StoredItem × Maybe Failure → Task (Tx
   tx, new, known, images ⇒
     chosen = (known, is_resent known new) ▷ (
         Some old, True ↦ given_back tx (old, False);
-        Some _, False  ↦ halted tx
-            (conflicting
-                ("message id " ⧺ new.id ⧺ " was already used with different content or thread"));
+        Some _, False  ↦ halted tx (run_refused (run.MessageIdTaken new.id));
         None, _        ↦ input_begun tx new images)
     ⇒ chosen
 
@@ -97,7 +100,7 @@ message_sent : Tx × Text × SendMessage × Acceptance × Maybe Failure → Task
     (tx, found) ← first_of tx (message_target thread_id message.id)
     chosen      = found ▷ (
         Some row ↦ sent_to tx row message acceptance images;
-        None     ↦ halted tx (not_found ("thread " ⧺ thread_id ⧺ " not found")))
+        None     ↦ halted tx (thread_refused (threads.NotFound thread_id)))
     ⇒ chosen
 
 known_message : ItemsMessageTargetRow → Maybe StoredItem ✗ Failure
@@ -127,7 +130,9 @@ message_taken : Tx × Thread × StoredItem × SendMessage × Acceptance → Task
     needs SQLite
   tx, thread, item, message, acceptance ⇒
     tx ← input_answered tx thread item
-    tx ← allowed tx (_ ↦ message.config ▷ (Some config ↦ checked_config config; None ↦ ()))
+    tx ← allowed tx (_ ↦ message.config ▷ (
+        Some config ↦ checked_config config sent_config;
+        None        ↦ ()))
     ⇒ command_accepted tx
         (thread {
             config = message.config ▷ (Some config ↦ config; None ↦ thread.config),

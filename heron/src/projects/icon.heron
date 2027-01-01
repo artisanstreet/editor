@@ -1,0 +1,114 @@
+gives Icon ⊎, Drawing, file_icon, picture_icon
+
+use std/encoding/hex (to_hex)
+use std/hash/sha256 (digest)
+use std/number/integer (smaller)
+use std/system/clock (steady_time)
+use std/system/file (
+    Kind, OpenFile, close_file, file_facts, file_size, link_facts, open_below, read_at, disk_entry)
+use std/text/text (split)
+use api/error_code (ErrorCode)
+use api/failure (Failure)
+use api/refusal/resource
+use files/lock (unlocked)
+use projects/shelf (Shelf, on_shelf, shelved)
+use store/live/blobs (Blob, Keeping, blob_found, blob_put)
+use store/live/pictures (Target, converted, most_bytes, webp_of)
+use store/live/store (Store)
+use trouble (reason, warned)
+
+ports Drawing =
+    Keeping, link_facts, disk_entry, open_below, read_at, file_size, close_file, steady_time, warned
+
+Icon = Drawn Blob ⊎ Unusable
+
+Origin = OnDisk {root : Text, relative : Text} ⊎ InHand (Array Byte)
+
+Loaded = Loaded (Array Byte) ⊎ Absent
+
+Drew = Drew Blob ⊎ Undrawable ⊎ Missed
+
+candidates =
+    [".artisan/icon.png", ".artisan/icon.webp", "icon.png", "favicon.png", "public/favicon.png"]
+
+long_time = 365 * 24 * 60 * 60 * 1000
+
+file_icon : Store × Shelf Icon × Text → Task (Maybe Blob) needs Drawing
+  store, shelf, root ⇒ ⇒ each_tried store shelf root candidates
+
+each_tried : Store × Shelf Icon × Text × List Text → Task (Maybe Blob) needs Drawing
+  _, _, _, []                     ⇒ ! None
+  store, shelf, root, one ∷ rest  ⇒
+    found ← candidate_icon store shelf root one
+    ⇒ found ▷ (Some blob ↦ answer (Some blob); None ↦ each_tried store shelf root rest)
+
+candidate_icon : Store × Shelf Icon × Text × Text → Task (Maybe Blob) needs Drawing
+  store, shelf, root, relative ⇒
+    path  = root ⧺ "/" ⧺ relative
+    facts ← path @ link_facts ▷ (facts ↦ Some facts; ✗ _ ↦ None)
+    ⇒ facts ▷ (
+        Some known ↦ known.kind = Plain ∧ known.size ≤ most_bytes ▷ (
+            True  ↦ icon_for store shelf
+                (path ⧺ " " ⧺ decimal known.modified ⧺ " " ⧺ decimal known.size)
+                (OnDisk {root, relative});
+            False ↦ answer None);
+        None       ↦ answer None)
+
+picture_icon : Store × Shelf Icon × Array Byte → Task (Maybe Blob) needs Drawing
+  store, shelf, content ⇒
+    ⇒ icon_for store shelf ("avatar " ⧺ to_hex (digest content)) (InHand content)
+
+icon_for : Store × Shelf Icon × Text × Origin → Task (Maybe Blob) needs Drawing
+  store, shelf, name, origin ⇒
+    known ← on_shelf shelf name
+    ⇒ known ▷ (
+        Some (Drawn blob) ↦ still_kept store shelf name origin blob;
+        Some Unusable     ↦ answer None;
+        None              ↦ drawn_anew store shelf name origin)
+
+still_kept : Store × Shelf Icon × Text × Origin × Blob → Task (Maybe Blob) needs Drawing
+  store, shelf, name, origin, blob ⇒
+    path ← blob_found store blob.hash
+    ⇒ path ▷ (Some _ ↦ answer (Some blob); None ↦ drawn_anew store shelf name origin)
+
+drawn_anew : Store × Shelf Icon × Text × Origin → Task (Maybe Blob) needs Drawing
+  store, shelf, name, origin ⇒
+    loaded ← loaded_from origin
+    drew   ← loaded ▷ (Loaded content ↦ drew_from store content origin; Absent ↦ answer Missed)
+    ← drew ▷ (
+        Drew blob  ↦ shelved shelf name (Drawn blob) long_time;
+        Undrawable ↦ shelved shelf name Unusable long_time;
+        Missed     ↦ answer ())
+    ! drew ▷ (Drew blob ↦ Some blob; _ ↦ None)
+
+drawing_of : Array Byte × Origin → Array Byte ✗ Failure
+  content, OnDisk _ _  ↦ converted content ProjectIcon
+  content, InHand _    ↦ webp_of content
+
+drew_from : Store × Array Byte × Origin → Task Drew needs Drawing
+  store, content, origin ⇒
+    made ← aside (_ ↦ drawing_of content origin) ▷ (made ↦ Some made; ✗ _ ↦ None)
+    ⇒ made ▷ (Some picture ↦ kept_from store picture; None ↦ answer Undrawable)
+
+kept_from : Store × Array Byte → Task Drew needs Drawing
+  store, picture ⇒ ⇒ blob_put store picture ▷ (blob ↦ Drew blob; ✗ _ ↦ Missed)
+
+loaded_from : Origin → Task Loaded needs Drawing
+  InHand content        ⇒ ! Loaded content
+  OnDisk root relative  ⇒
+    folder ← bytes root @ disk_entry ▷ (folder, _ ↦ Some folder; ✗ _ ↦ None)
+    ⇒ folder ▷ (Some held ↦ read_beneath held relative; None ↦ answer Absent)
+
+read_beneath : OpenFile × Text → Task Loaded needs Drawing
+  folder, relative ⇒
+    file   ← (folder, bytes relative) @ open_below ▷ (file ↦ Some file; ✗ _ ↦ None)
+    loaded ← file ▷ (Some held ↦ read_whole held; None ↦ answer Absent)
+    ← unlocked folder
+    ! loaded
+
+read_whole : OpenFile → Task Loaded needs Drawing
+  file ⇒
+    size    ← file @ file_size ▷ (✗ _ ↦ 0)
+    content ← (file, 0, smaller size most_bytes) @ read_at ▷ (content ↦ Some content; ✗ _ ↦ None)
+    ← unlocked file
+    ! content ▷ (Some found ↦ Loaded found; None ↦ Absent)

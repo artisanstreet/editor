@@ -1,0 +1,50 @@
+gives Call ⊎, Caller ⊎, call_of, header, asked_for, asked_all, header_answer
+
+use std/http/message (Request, field)
+use std/protocol/http (query_from, url_decoded)
+use std/protocol/ip (Address)
+use std/text/text (split, split_once)
+use serving/line (Answer, Line)
+
+Caller = Caller {address : Address, certificate : Maybe (Array Byte)}
+
+Call = Call {
+    method : Text,
+    path : List Text,
+    query : List (Text × Text),
+    fields : List (Text × Text),
+    content : Array Byte,
+    caller : Caller,
+    line : Line}
+
+call_of : Request × Array Byte × Caller × Line → Call
+  request, content, caller, line ↦ Call {
+      method = request.method,
+      path = segments path,
+      query = query_from query,
+      fields = request.fields,
+      content,
+      caller,
+      line}
+      where (path, query) = split_once request.target "?" ▷ (
+                Some (path, query) ↦ (path, query);
+                None               ↦ (request.target, ""))
+
+segments : Text → List Text
+  path ↦ split path "/" ▷ ("" ∷ rest ↦ map rest url_decoded; rest ↦ map rest url_decoded)
+
+test segments from "axum 0.8 path parameters"
+  "/v1/threads/a%2Fb/items"  ↦ ["v1", "threads", "a/b", "items"]
+  "/"                        ↦ [""]
+
+header : Call × Text → Maybe Text
+  call, name ↦ field call.fields name
+
+asked_for : Call × Text → Maybe Text
+  call, name ↦ asked_all call name ▷ (value ∷ _ ↦ Some value; [] ↦ None)
+
+asked_all : Call × Text → List Text
+  call, name ↦ map (keep call.query (key, _ ↦ key = name)) (_, value ↦ value)
+
+header_answer : Answer × Text × Text → Answer
+  answer, name, value ↦ answer {headers = answer.headers ⧺ [(name, value)]}

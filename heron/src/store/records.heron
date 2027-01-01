@@ -6,7 +6,8 @@ use std/data/list (try_map)
 use std/database/sqlite (Plan, checked_query)
 use sqlite (DbError, SQLite)
 use api/change (Change, committed)
-use api/failure (Failure, internal, not_found)
+use api/failure (Failure, internal, thread_refused)
+use api/refusal/thread as threads
 use api/thread (
     Project, Run, Thread, project_from, project_json, run_from, run_json, run_status_name,
     thread_from, thread_json)
@@ -64,7 +65,7 @@ needed_thread : Tx × Text → Task (Tx × Thread) ✗ DbError ⊎ Halt needs SQ
     (tx, found) ← found_thread tx id
     chosen      = found ▷ (
         Some thread ↦ given_back tx thread;
-        None        ↦ halted tx (not_found ("thread " ⧺ id ⧺ " not found")))
+        None        ↦ halted tx (thread_refused (threads.NotFound id)))
     ⇒ chosen
 
 found_run : Tx × Text → Task (Tx × Maybe Run) ✗ DbError ⊎ Halt needs SQLite

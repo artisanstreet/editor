@@ -1,0 +1,12 @@
+gives DraftRefusal ⊎, words_for, code_for
+
+use api/error_code (ErrorCode)
+
+DraftRefusal = Full {scope : Text, bytes : ℤ, limit : ℤ}
+
+words_for : DraftRefusal → Text
+  Full scope bytes limit ↦ "Saving draft " ⧺ scope ⧺ " would make the saved drafts and settings "
+      ⧺ decimal bytes ⧺ " bytes; they can be at most " ⧺ decimal limit ⧺ "."
+
+code_for : DraftRefusal → ErrorCode
+  _ ↦ Conflict

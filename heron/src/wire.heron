@@ -147,10 +147,13 @@ raw : Value → Json
 chosen_told : Text × List (Text × Value) × Definition × Named × Styles → Json
   tag, fields, one, named, styles ↦ choice_tagged (listed one.choices 0) tag ▷ (
       None        ↦ Null;
-      Some choice ↦ (#one.choices = 1 ∧ choice.labels ≠ [] ▷ (
+      Some choice ↦ (#one.choices = 1 ∧ is_record choice.labels style ▷ (
           True  ↦ Obj (labels_told fields choice.fields style named styles);
           False ↦ tagged_told (tag_name style tag) choice fields style named styles)))
       where style = style_for styles one.name
+
+is_record : List Text × Style → Bool
+  labels, style ↦ labels ≠ [] ∧ (style.tagging ▷ (Inside _ ↦ False; _ ↦ True))
 
 choice_tagged : List Choice × Text → Maybe Choice
   choices, tag ↦ find_first choices (choice ↦ choice.tag = tag)
@@ -252,7 +255,7 @@ pair_heard : List Json × List Described × ℤ × Named × Styles → List Valu
 
 chosen_heard : Json × Definition × Named × Styles → Value ✗ Unfit
   value, one, named, styles ↦ (choices, style.tagging, value) ▷ (
-      [Choice tag number labels fields], _, _ ↦ labels ≠ [] ▷ (
+      [Choice tag number labels fields], _, _ ↦ is_record labels style ▷ (
           True  ↦ TagValue tag
               (body_heard (Choice {tag, number, labels, fields}) value [] style named styles);
           False ↦ tag_heard value one.name choices style named styles);

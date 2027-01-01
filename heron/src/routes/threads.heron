@@ -1,0 +1,318 @@
+gives Threading, threads_routed, threads_listed, thread_made, text_sought
+
+use std/format/json (Json)
+use sqlite (DbError, SQLite)
+use api/agent (AgentState)
+use api/failure (Failure, internal, run_refused, thread_refused)
+use api/inspector (inspector_json, InspectorSummary)
+use api/listing
+use api/message as messages
+use api/message (NewThread, QueuedChange, SendMessage, ThreadChange, message_json)
+use api/recall (TextHit, recall_styles)
+use api/refusal/run as run
+use api/refusal/thread as threads
+use api/request
+use api/resource (range_json)
+use api/thread (StoredItem, Thread, item_body, thread_json)
+use reply (UnknownAnswer, given_from)
+use routes/app (App)
+use routes/pages (Paging, agent_shown, items_shown, transcript_shown, without_secrets, work_shown)
+use routes/reply
+use runs/agents/waiting (PeerAgent, Waiting, thread_watched)
+use runs/commands/giving (
+    Routing, goal_dropped, message_accepted, message_given, message_queued, outcome_json,
+    thread_cancelled, thread_given, turn_resumed)
+use runs/resources (Resourcing, resource_range, resource_read, written_at)
+use runs/store (looked_up, saved, thread_known)
+use serving/call (Call, asked_for)
+use serving/line (Answer)
+use store/live/building (RecallIndex, recall_shown)
+use store/live/copies (Copying, Served, image_copy)
+use store/live/store (Reading, Writing, scanned)
+use store/pages/inspecting (inspector)
+use store/pages/threads (RunsWanted, threads_page)
+use store/queue (queued_changed, queued_message, queued_removed)
+use store/recall/messages (messages_found)
+use store/sending (plain_acceptance)
+use store/threads (editor_thread_begun, marked_unread, thread_rested)
+use store/turns (restart_cancelled)
+use store/tx (Halt, Tx, problem_failure)
+use wire
+
+ports Threading = Paging, Routing, Writing, Waiting, Resourcing, Copying
+
+missing : Text → Failure
+  id ↦ thread_refused (threads.NotFound id)
+
+threads_routed : App × Call × Text × List Text → Task Answer ✗ Failure needs Threading
+  app, call, id, rest ⇒ ⇒ (call.method, rest) ▷ (
+      ("GET", [])                           ↦ thread_shown app id;
+      ("PATCH", [])                         ↦ thread_changed app call id;
+      ("POST", ["settle"])                  ↦ thread_settled app call id;
+      ("POST", ["unread"])                  ↦ thread_unread app id;
+      ("GET", ["items"])                    ↦ items_shown app call id;
+      ("GET", ["transcript"])               ↦ transcript_shown app call id;
+      ("GET", ["work"])                     ↦ work_shown app call id;
+      ("GET", ["agents", agent, "items"])   ↦ agent_shown app call id agent;
+      ("GET", ["inspector"])                ↦ inspected app call id;
+      ("GET", ["resource"])                 ↦ resource_shown app call id;
+      ("POST", ["messages"])                ↦ message_sent app call id;
+      ("POST", ["queue"])                   ↦ message_lined_up app call id;
+      ("GET", ["queue", item])              ↦ queued_shown app id item;
+      ("PATCH", ["queue", item])            ↦ queued_reworded app call id item;
+      ("DELETE", ["queue", item])           ↦ queued_dropped app id item;
+      ("POST", ["peer-messages"])           ↦ peer_message_sent app call id;
+      ("POST", ["agent-watch"])             ↦ agent_watched app call id;
+      ("POST", ["cancel"])                  ↦ cancelled app id;
+      ("POST", ["continue"])                ↦ continued app id;
+      ("POST", ["goal", "clear"])           ↦ goal_cleared app id;
+      ("DELETE", ["restarts", run_id, due]) ↦ restart_dropped app id run_id due;
+      _ ↦ nowhere ())
+
+nowhere : 𝟙 → Task Answer ✗ Failure
+  () ⇒ ! nothing_there
+
+shown_thread : Text × Maybe Thread → Answer ✗ Failure
+  _, Some thread  ↦ ok (thread_json thread)
+  id, None        ✗ missing id
+
+thread_shown : App × Text → Task Answer ✗ Failure needs Threading
+  app, id ⇒
+    found ← thread_known app.hub.store id
+    ! shown_thread id found
+
+thread_made : App × Call → Task Answer ✗ Failure needs Threading
+  app, call ⇒
+    request = new_thread_in call
+    thread  ← saved app.hub.store ("create thread " ⧺ request.id) request editor_thread_begun
+    ! ok (thread_json thread)
+
+new_thread_in : Call → NewThread ✗ Failure
+  call ↦ asked_as (json_in call) shape
+
+change_in : Call → ThreadChange ✗ Failure
+  call ↦ asked_as (json_in call) shape
+
+thread_changed : App × Call × Text → Task Answer ✗ Failure needs Threading
+  app, call, id ⇒
+    change = change_in call
+    found  ← thread_given app.hub id change
+    ! shown_thread id found
+
+settle_in : Call → Settle ✗ Failure
+  call ↦ asked_as (json_in call) shape
+
+thread_settled : App × Call × Text → Task Answer ✗ Failure needs Threading
+  app, call, id ⇒
+    wanted = settle_in call
+    found  ← saved app.hub.store ("settle thread " ⧺ id) (id, wanted.observed_seq) rested
+    ! shown_thread id found
+
+rested : Tx × (Text × ℤ) → Task (Tx × Maybe Thread) ✗ DbError ⊎ Halt needs SQLite
+  tx, (id, observed) ⇒ ⇒ thread_rested tx id observed
+
+thread_unread : App × Text → Task Answer ✗ Failure needs Threading
+  app, id ⇒
+    found ← saved app.hub.store ("mark thread " ⧺ id ⧺ " unread") id marked_unread
+    ! shown_thread id found
+
+threads_query : Call → ThreadsQuery ✗ Failure
+  call ↦ ThreadsQuery {
+      is_archived = flag_asked call "archived",
+      window = window_of (cursor_in call "before") (cursor_in call "after"),
+      limit = count_asked call "limit",
+      search = asked_for call "query"}
+
+cursor_in : Call × Text → Maybe ThreadCursor ✗ Failure
+  call, name ↦ (count_asked call (name ⧺ "_activity"), asked_for call (name ⧺ "_id")) ▷ (
+      (None, None)             ↦ None;
+      (Some activity, Some id) ↦ Some (ThreadCursor activity id);
+      _                        ✗ unreadable "a thread cursor needs both its activity and its id")
+
+window_of : Maybe ThreadCursor × Maybe ThreadCursor → ThreadWindow ✗ Failure
+  None, None         ↦ Latest
+  Some cursor, None  ↦ Before cursor
+  None, Some cursor  ↦ After cursor
+  Some _, Some _     ✗ unreadable "a thread page is either before or after its cursor, not both"
+
+threads_listed : App × Call → Task Answer ✗ Failure needs Threading
+  app, call ⇒
+    query   = threads_query call
+    compact = flag_asked call "compact"
+    page    ← looked_up app.hub.store "read a page of threads"
+        (query, compact ▷ (True ↦ ActiveRuns; False ↦ AllRuns)) listed_page
+    ! ok
+        (threads_page_json
+            (page {runs = compact ▷ (True ↦ without_secrets page.runs; False ↦ page.runs)}))
+
+listed_page : Tx × (ThreadsQuery × RunsWanted) → Task (Tx × ThreadsPage) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, (query, runs) ⇒ ⇒ threads_page tx query runs
+
+text_sought : App × Call → Task Answer ✗ Failure needs Threading
+  app, call ⇒
+    query = words_asked call "query"
+    limit = count_asked call "limit"
+    index ← recall_shown app.recall
+    hits  ← scanned app.hub.store (query, limit) sought ▷ (✗ why ✗ problem_failure why)
+    ! ok
+        (Obj [
+            ("hits", Arr (map hits (hit ↦ encoded hit shape recall_styles))),
+            ("coverage", Str (coverage_name index))])
+
+sought : Tx × (Text × Maybe ℤ) → Task (Tx × List TextHit) ✗ DbError ⊎ Halt needs SQLite
+  tx, (query, limit) ⇒ ⇒ messages_found tx query limit
+
+coverage_name : RecallIndex → Text
+  Built       ↦ "complete"
+  Building    ↦ "indexing"
+  Incomplete  ↦ "incomplete"
+
+inspected : App × Call × Text → Task Answer ✗ Failure needs Threading
+  app, call, id ⇒
+    outline = count_asked call "outline"
+    summary ←
+        looked_up app.hub.store ("read the inspector of thread " ⧺ id) (id, outline) summarised
+    ! ok (inspector_json summary)
+
+summarised : Tx × (Text × Maybe ℤ) → Task (Tx × InspectorSummary) ✗ DbError ⊎ Halt needs SQLite
+  tx, (id, outline) ⇒ ⇒ inspector tx id outline
+
+resource_shown : App × Call × Text → Task Answer ✗ Failure needs Threading
+  app, call, id ⇒
+    path      = words_asked call "path"
+    from_home = flag_asked call "from_home"
+    offset    = count_asked call "offset"
+    edge      = count_asked call "edge"
+    item      = asked_for call "item"
+    found     ← thread_known app.hub.store id
+    thread    = found ▷ (Some thread ↦ thread; None ✗ missing id)
+    ⇒ offset ▷ (
+        Some start ↦ range_shown app thread item (path, from_home) start;
+        None       ↦ whole_shown app thread item (path, from_home) edge)
+
+range_shown : App × Thread × Maybe Text × (Text × Bool) × ℤ → Task Answer ✗ Failure needs Threading
+  app, thread, item, (path, from_home), start ⇒
+    range ← resource_range app.hub.resources thread item (written_at path from_home) start
+    ! ok (range_json range)
+
+whole_shown : App × Thread × Maybe Text × (Text × Bool) × Maybe ℤ → Task Answer ✗ Failure
+    needs Threading
+  app, thread, item, (path, from_home), edge ⇒
+    content ← resource_read app.hub.resources thread item (written_at path from_home)
+    ⇒ edge ▷ (None ↦ original content; Some most ↦ smaller_shown app content most)
+
+original : Array Byte → Task Answer ✗ Failure
+  content ⇒ ! octets content
+
+smaller_shown : App × Array Byte × ℤ → Task Answer ✗ Failure needs Threading
+  app, content, edge ⇒
+    made ← image_copy app.hub.store content edge
+    ! made ▷ (AsSent content ↦ octets content; AsWebp content ↦ picture content)
+
+message_in : Call → SendMessage ✗ Failure
+  call ↦ asked_as (json_in call) shape
+
+message_sent : App × Call × Text → Task Answer ✗ Failure needs Threading
+  app, call, id ⇒
+    message = message_in call
+    item    ← message_given app.hub id message
+    ! ok (item_body item)
+
+message_lined_up : App × Call × Text → Task Answer ✗ Failure needs Threading
+  app, call, id ⇒
+    message = message_in call
+    outcome ← message_queued app.hub id message
+    ! ok (outcome_json outcome True)
+
+queued_shown : App × Text × Text → Task Answer ✗ Failure needs Threading
+  app, id, item ⇒
+    found ← looked_up app.hub.store ("read queued message " ⧺ item) (id, item) queued_in
+    ! found ▷ (Some message ↦ ok (message_json message); None ✗ run_refused (run.NotQueued item))
+
+queued_in : Tx × (Text × Text) → Task (Tx × Maybe SendMessage) ✗ DbError ⊎ Halt needs SQLite
+  tx, (id, item) ⇒ ⇒ queued_message tx id item
+
+queued_change_in : Call → QueuedChange ✗ Failure
+  call ↦ asked_as (json_in call) shape
+
+queued_reworded : App × Call × Text × Text → Task Answer ✗ Failure needs Threading
+  app, call, id, item ⇒
+    change = queued_change_in call
+    ← saved app.hub.store ("change queued message " ⧺ item) (id, item, change) reworded
+    ! no_content
+
+reworded : Tx × (Text × Text × QueuedChange) → Task (Tx × 𝟙) ✗ DbError ⊎ Halt needs SQLite
+  tx, (id, item, change) ⇒
+    tx ← queued_changed tx id item change
+    ! (tx, ())
+
+queued_dropped : App × Text × Text → Task Answer ✗ Failure needs Threading
+  app, id, item ⇒
+    ← saved app.hub.store ("remove queued message " ⧺ item) (id, item) dropped
+    ! no_content
+
+dropped : Tx × (Text × Text) → Task (Tx × 𝟙) ✗ DbError ⊎ Halt needs SQLite
+  tx, (id, item) ⇒
+    tx ← queued_removed tx id item
+    ! (tx, ())
+
+peer_message_in : Call → PeerMessage ✗ Failure
+  call ↦ asked_as (json_in call) shape
+
+peer_message_sent : App × Call × Text → Task Answer ✗ Failure needs Threading
+  app, call, id ⇒
+    sent  = peer_message_in call
+    _     = sent.sender.machine ▷ (
+        Some _ ↦ ();
+        None   ✗ internal
+            ("a message for thread " ⧺ id ⧺ " from thread " ⧺ sent.sender.thread
+                ⧺ " names no sending machine"))
+    found ← thread_known app.hub.store id
+    _     = found ▷ (Some _ ↦ (); None ✗ missing id)
+    item  ← message_accepted app.hub id (SendMessage sent.id sent.text [] None None messages.Queue)
+        (plain_acceptance {sender = Some sent.sender})
+    ! ok (item_body item)
+
+watch_in : Call → PeerWatch ✗ Failure
+  call ↦ asked_as (json_in call) shape
+
+agent_watched : App × Call × Text → Task Answer ✗ Failure needs Threading
+  app, call, id ⇒
+    watch = watch_in call
+    agent ← thread_watched app.hub id watch.after watch.wait_seconds
+    ! ok (peer_agent_json agent)
+
+peer_agent_json : PeerAgent → Json
+  agent ↦ encoded agent shape peer_agent_styles
+
+peer_agent_styles : Text → Style
+  "PeerAgent"  ↦ plain_style {kept = ["result", "error"]}
+  name         ↦ request_styles name
+
+cancelled : App × Text → Task Answer ✗ Failure needs Threading
+  app, id ⇒
+    ← thread_cancelled app.hub id
+    ! no_content
+
+continued : App × Text → Task Answer ✗ Failure needs Threading
+  app, id ⇒
+    ← turn_resumed app.hub id
+    ! no_content
+
+goal_cleared : App × Text → Task Answer ✗ Failure needs Threading
+  app, id ⇒
+    ← goal_dropped app.hub id
+    ! no_content
+
+restart_dropped : App × Text × Text × Text → Task Answer ✗ Failure needs Threading
+  app, id, run_id, due ⇒
+    at ← timed due
+    _  ← saved app.hub.store ("cancel the restart of thread " ⧺ id) (id, run_id, at) unscheduled
+    ! no_content
+
+timed : Text → Task ℤ ✗ Failure
+  due ⇒ ! count_in "due" due
+
+unscheduled : Tx × (Text × Text × ℤ) → Task (Tx × Bool) ✗ DbError ⊎ Halt needs SQLite
+  tx, (id, run_id, due) ⇒ ⇒ restart_cancelled tx id run_id due

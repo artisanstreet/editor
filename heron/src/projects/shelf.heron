@@ -1,0 +1,47 @@
+gives Shelf, new_shelf, on_shelf, shelved
+
+use std/data/map as maps
+use std/data/map (Map)
+use std/system/clock (steady_time)
+
+Shelf V = Shelf (Service (Move V) (Maybe V))
+
+Move V = Take {name : Text, now : ℤ} ⊎ Put {name : Text, value : V, until : ℤ}
+
+most_kept = 256
+
+shelving : ∀ V. Move V ⇝ Maybe V
+  Shelving maps.empty
+  Shelving _    ? ⊣              ⇒ ⊣
+  Shelving kept ? Take name now  ! fresh_at kept name now  ⇒ Shelving kept
+  Shelving kept ? Put name value until  ! Some value
+      ⇒ Shelving (maps.put (with_room kept) name (value, until))
+
+with_room : ∀ V. Map Text (V × ℤ) → Map Text (V × ℤ)
+  kept ↦ maps.size kept ≥ most_kept ▷ (True ↦ maps.empty; False ↦ kept)
+
+fresh_at : ∀ V. Map Text (V × ℤ) × Text × ℤ → Maybe V
+  kept, name, now ↦ maps.find kept name ▷ (
+      Some (value, until) ↦ now < until ▷ (True ↦ Some value; False ↦ None);
+      None                ↦ None)
+
+new_shelf : ∀ V. 𝟙 → Task (Shelf V)
+  () ⇒
+    service ← start shelving
+    ! Shelf service
+
+moment : 𝟙 → Task ℤ needs steady_time
+  () ⇒
+    at ← () @ steady_time
+    ! at / 1000000
+
+on_shelf : ∀ V. Shelf V × Text → Task (Maybe V) needs steady_time
+  Shelf service, name ⇒
+    now ← moment ()
+    ⇒ Take name now @ service
+
+shelved : ∀ V. Shelf V × Text × V × ℤ → Task 𝟙 needs steady_time
+  Shelf service, name, value, lasts ⇒
+    now ← moment ()
+    _   ← Put name value (now + lasts) @ service
+    ! ()

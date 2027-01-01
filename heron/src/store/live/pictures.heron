@@ -11,7 +11,8 @@ use std/format/png as png
 use std/format/scaling (averaged, fitted, resized, turned)
 use std/format/webp as webp
 use std/number/integer (larger, smaller, square_root)
-use api/failure (Failure, bad_request)
+use api/failure (Failure, internal, resource_refused)
+use api/refusal/resource as resource
 use trouble (pack_reason)
 
 Kind = Png ⊎ Jpeg ⊎ Gif ⊎ Webp ⊎ Other
@@ -44,7 +45,7 @@ is_webp : Array Byte → Bool
   b ↦ #b ≥ 12 ∧ part b 0 4 = bytes "RIFF" ∧ part b 8 4 = bytes "WEBP"
 
 sides_of : Array Byte → ℤ × ℤ ✗ Failure
-  b ↦ sides_in b (kind_of b) ▷ (✗ why ✗ bad_request ("read the image: " ⧺ pack_reason why))
+  b ↦ sides_in b (kind_of b) ▷ (✗ why ✗ internal ("read the image: " ⧺ pack_reason why))
 
 sides_in : Array Byte × Kind → ℤ × ℤ ✗ BadPack
   b, Png    ↦ (high_number b 16 4, high_number b 20 4)
@@ -55,7 +56,7 @@ sides_in : Array Byte × Kind → ℤ × ℤ ✗ BadPack
 
 decoded : Array Byte × ℤ → Picture ✗ Failure
   b, limit ↦
-      decoded_as b (kind_of b) limit ▷ (✗ why ✗ bad_request ("read the image: " ⧺ pack_reason why))
+      decoded_as b (kind_of b) limit ▷ (✗ why ✗ internal ("read the image: " ⧺ pack_reason why))
 
 decoded_as : Array Byte × Kind × ℤ → Picture ✗ BadPack
   b, Png, limit   ↦ png.decode b limit
@@ -66,22 +67,22 @@ decoded_as : Array Byte × Kind × ℤ → Picture ✗ BadPack
 
 not_over : Array Byte → 𝟙 ✗ Failure
   b  ↦ ()   when #b ≤ most_bytes
-  b  ✗ bad_request ("blob is " ⧺ decimal (#b) ⧺ " bytes; the limit is " ⧺ decimal most_bytes)
+  b  ✗ resource_refused (resource.TooLarge resource.Upload (Some (#b)) most_bytes)
 
 within_pixels : ℤ × ℤ → 𝟙 ✗ Failure
   width, height  ↦ ()
       when width ≤ longest_side ∧ height ≤ longest_side ∧ width * height ≤ most_pixels
-  width, height  ✗ bad_request
-      ("the image is " ⧺ decimal width ⧺ "x" ⧺ decimal height
-          ⧺ "; the limit is 8192 pixels a side and 16 megapixels")
+  width, height  ✗ resource_refused (resource.TooManyPixels width height most_pixels)
 
 checked_webp : Array Byte → Array Byte ✗ Failure
   b ↦ not_over b ▷ (_ ↦ is_webp b ▷ (
-      True  ↦ sides_of b ▷ (width, height ↦ within_pixels width height ▷ (_ ↦ b));
-      False ✗ bad_request "blob is not a WebP image"))
+      True  ↦ sides_in b Webp ▷ (
+          (width, height) ↦ within_pixels width height ▷ (_ ↦ b);
+          ✗ _             ✗ resource_refused resource.NotWebp);
+      False ✗ resource_refused resource.NotWebp))
 
 written : Picture → Array Byte ✗ Failure
-  p ↦ webp.encode_with p quality ▷ (✗ why ✗ bad_request ("encode a WebP: " ⧺ pack_reason why))
+  p ↦ webp.encode_with p quality ▷ (✗ why ✗ internal ("encode a WebP: " ⧺ pack_reason why))
 
 webp_of : Array Byte → Array Byte ✗ Failure
   b ↦
@@ -113,22 +114,22 @@ law extent
 
 converted : Array Byte × Target → Array Byte ✗ Failure
   b, target ↦ sides_of b ▷ (width, height ↦ width < 1 ∨ height < 1 ▷ (
-      True  ✗ bad_request "read the image: it has no pixels";
+      True  ✗ internal "read the image: it has no pixels";
       False ↦ is_webp b ∧ #b ≤ most_bytes ∧ extent target width height = (width, height) ▷ (
           True  ↦ b;
           False ↦ upright b (128 * 1024 * 1024) ▷ (p ↦ written (shrunk p target)))))
 
 upright : Array Byte × ℤ → Picture ✗ Failure
   b, limit ↦ decoded b limit ▷ (p ↦
-      turned p (orientation_of b) ▷ (✗ why ✗ bad_request ("read the image: " ⧺ pack_reason why)))
+      turned p (orientation_of b) ▷ (✗ why ✗ internal ("read the image: " ⧺ pack_reason why)))
 
 shrunk : Picture × Target → Picture ✗ Failure
   p, target ↦
       raster p ▷ (r ↦
       extent target r.width r.height ▷ (wide, high ↦ (wide, high) = (r.width, r.height) ▷ (
           True  ↦ p;
-          False ↦ averaged p wide high
-              ▷ (✗ why ✗ bad_request ("resize the image: " ⧺ pack_reason why)))))
+          False ↦
+              averaged p wide high ▷ (✗ why ✗ internal ("resize the image: " ⧺ pack_reason why)))))
 
 is_resizable : Array Byte → Bool
   b ↦ ¬ is_animated b ∧ (kind_of b ▷ (Png ↦ True; Jpeg ↦ True; Webp ↦ True; _ ↦ False))
@@ -163,4 +164,4 @@ copy_made : Array Byte × ℤ → Copy ✗ Failure
               Made
                   (written
                       (resized p wide high
-                          ▷ (✗ why ✗ bad_request ("resize the image: " ⧺ pack_reason why)))))))))
+                          ▷ (✗ why ✗ internal ("resize the image: " ⧺ pack_reason why)))))))))

@@ -1,0 +1,90 @@
+gives ResourceRefusal ⊎, Limited ⊎, words_for, code_for
+
+use api/error_code (ErrorCode)
+
+ResourceRefusal = ContentNotFound {content : Text}
+                ⊎ InvalidContent {content : Text}
+                ⊎ RangeLimit {limit : ℤ, min : ℤ, max : ℤ}
+                ⊎ InvalidQuery {detail : Text}
+                ⊎ OffsetPastEnd {content : Text, offset : ℤ, total : ℤ}
+                ⊎ TooLarge {subject : Limited, actual : Maybe ℤ, limit : ℤ}
+                ⊎ RecordIdentity
+                ⊎ SelfDependency {content : Text}
+                ⊎ MissingDependency {content : Text}
+                ⊎ Markdown {content : Text, detail : Text}
+                ⊎ BlobNotFound {blob : Text}
+                ⊎ NotWebp
+                ⊎ TooManyPixels {width : ℤ, height : ℤ, limit : ℤ}
+                ⊎ UploadInterrupted
+                ⊎ FileNotFound {path : Text}
+                ⊎ InvalidUrl {path : Text}
+                ⊎ OtherDistribution {path : Text, distribution : Text}
+                ⊎ NoHome
+                ⊎ FileChanged {path : Text}
+                ⊎ NotAFile {path : Text}
+                ⊎ Outside {path : Text}
+                ⊎ Linked {path : Text}
+                ⊎ Refused {path : Text}
+                ⊎ Unlistable {path : Text}
+
+Limited = WholeText ⊎ Field ⊎ FieldEntries ⊎ Metadata ⊎ ItemData ⊎ Record ⊎ Collection
+        ⊎ AnswerDisplay ⊎ SourceIndex ⊎ Upload ⊎ Listing ⊎ ListingBytes ⊎ File
+
+words_for : ResourceRefusal → Text
+  ContentNotFound content              ↦ "Content " ⧺ content ⧺ " isn't stored on this Forge."
+  InvalidContent content               ↦ content ⧺ " isn't a content identity."
+  RangeLimit limit min max             ↦
+      "A range of " ⧺ decimal limit ⧺ " is outside " ⧺ decimal min ⧺ ".." ⧺ decimal max ⧺ "."
+  InvalidQuery detail                  ↦
+      "The parameters of this address don't read: " ⧺ detail ⧺ "."
+  OffsetPastEnd content offset total   ↦ "Offset " ⧺ decimal offset ⧺ " is past the end of "
+      ⧺ content ⧺ ", which has " ⧺ decimal total ⧺ "."
+  TooLarge subject _ limit             ↦
+      "The " ⧺ limited_words subject ⧺ " is over its limit of " ⧺ decimal limit ⧺ "."
+  RecordIdentity                       ↦
+      "A collection record's identity is empty or longer than 4096 bytes."
+  SelfDependency content               ↦ "Collection " ⧺ content ⧺ " depends on itself."
+  MissingDependency content            ↦ "Collection dependency " ⧺ content ⧺ " isn't stored."
+  Markdown content detail              ↦
+      "The Markdown of " ⧺ content ⧺ " couldn't be indexed: " ⧺ detail
+  BlobNotFound blob                    ↦ "Blob " ⧺ blob ⧺ " isn't stored on this Forge."
+  NotWebp                              ↦ "The upload isn't a WebP image."
+  TooManyPixels width height limit     ↦ "The image is " ⧺ decimal width ⧺ "x" ⧺ decimal height
+      ⧺ "; it can have at most " ⧺ decimal limit ⧺ " pixels."
+  UploadInterrupted                    ↦ "The upload was interrupted."
+  FileNotFound path                    ↦ path ⧺ " doesn't exist."
+  InvalidUrl path                      ↦ path ⧺ " isn't a file URL Forge can read."
+  OtherDistribution path distribution  ↦
+      path ⧺ " is in the WSL distribution " ⧺ distribution ⧺ ", which Forge doesn't run in."
+  NoHome                               ↦ "Forge's host has no home folder; give a full path."
+  FileChanged path                     ↦ path ⧺ " changed while Forge was reading it."
+  NotAFile path                        ↦ path ⧺ " isn't a regular file."
+  Outside path                         ↦
+      "This version of Forge won't open " ⧺ path ⧺ ". Update Forge to open it."
+  Linked path                          ↦
+      "This version of Forge won't open " ⧺ path ⧺ ". Update Forge to open it."
+  Refused path                         ↦
+      "This version of Forge won't open " ⧺ path ⧺ ". Update Forge to open it."
+  Unlistable path                      ↦ path ⧺ " can't be listed."
+
+limited_words : Limited → Text
+  WholeText      ↦ "text"
+  Field          ↦ "metadata field"
+  FieldEntries   ↦ "number of field entries"
+  Metadata       ↦ "item metadata"
+  ItemData       ↦ "item data"
+  Record         ↦ "collection record"
+  Collection     ↦ "collection"
+  AnswerDisplay  ↦ "answer's display text"
+  SourceIndex    ↦ "source index"
+  Upload         ↦ "upload"
+  Listing        ↦ "number of folder entries"
+  ListingBytes   ↦ "size of the folder listing in bytes"
+  File           ↦ "file"
+
+code_for : ResourceRefusal → ErrorCode
+  ContentNotFound _  ↦ NotFound
+  BlobNotFound _     ↦ NotFound
+  FileNotFound _     ↦ NotFound
+  FileChanged _      ↦ Conflict
+  _                  ↦ BadRequest

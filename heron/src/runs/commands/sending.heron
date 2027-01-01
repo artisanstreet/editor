@@ -5,7 +5,10 @@ use std/system/file (file_facts)
 use std/text/text (lines, starts_with, take, trim, trim_start)
 use sqlite (DbError, SQLite)
 use api/engine (EngineId, display_name, enabled_setting)
-use api/failure (Failure, bad_request, not_found)
+use api/failure (Failure, engine_refused, run_refused, thread_refused)
+use api/refusal/engine as engine_why
+use api/refusal/thread as threads
+use api/refusal/run as run
 use api/message (SendMessage, Steer)
 use api/thread (StoredItem, Thread, is_daemon)
 use engine/command (native_text)
@@ -41,16 +44,14 @@ engine_for : Hub × Thread × SendMessage → Task EngineId
 needed_thread : Hub × Text → Task Thread ✗ Failure needs Reading
   hub, id ⇒
     found  ← thread_known hub.store id
-    thread = found ▷ (Some thread ↦ thread; None ✗ not_found ("thread " ⧺ id ⧺ " does not exist"))
+    thread = found ▷ (Some thread ↦ thread; None ✗ thread_refused (threads.NotFound id))
     ! thread
 
 command_checked : Hub × Text × SendMessage → Task 𝟙 ✗ Failure needs Reading
   hub, id, message   when starts_with (trim_start message.text) "/" ⇒
     thread ← needed_thread hub id
     engine ← engine_for hub thread message
-    _      = native_text message.text
-        ▷ (✗ why ✗ bad_request
-            (display_name engine ⧺ " cannot read the command sent to thread " ⧺ id ⧺ ": " ⧺ why))
+    _      = native_text message.text ▷ (✗ _ ✗ run_refused (run.CommandUnsupported id engine))
     ! ()
   _, _, _ ⇒ ! ()
 
@@ -66,10 +67,10 @@ just : 𝟙 → Task 𝟙 ✗ Failure
 known_already : Hub × Thread × SendMessage × EngineId → Task 𝟙 ✗ Failure needs Reading
   hub, thread, message, engine ⇒
     found ← looked_up hub.store ("look up message " ⧺ message.id) message.id item_found
-    ⇒ found ▷ (Some _ ↦ just (); None ↦ turned_off thread engine)
+    ⇒ found ▷ (Some _ ↦ just (); None ↦ turned_off engine)
 
-turned_off : Thread × EngineId → Task 𝟙 ✗ Failure
-  thread, engine ⇒ ✗ bad_request (display_name engine ⧺ " is turned off for thread " ⧺ thread.id)
+turned_off : EngineId → Task 𝟙 ✗ Failure
+  engine ⇒ ✗ engine_refused (engine_why.Disabled engine)
 
 title_kept : Hub × Thread × Acceptance → Task Acceptance needs Reading, warned
   hub, thread, acceptance ⇒

@@ -1,5 +1,5 @@
 gives SafeUrl, safe_url, safe_text, shown, shown_text, parsed, is_loopback_url, is_secure,
-    is_allowed, is_public, same_origin, origin_text, path_of, url_in
+    is_allowed, is_public, leads_outside, same_origin, origin_text, path_of, url_in
 
 use std/data/list (any)
 use std/encoding/hex (to_hex)

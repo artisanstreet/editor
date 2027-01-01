@@ -4,7 +4,8 @@ gives Indexed ⊎, Prepared ⊎, Staged ⊎, index_page, unindexed_text, prepare
 use std/data/list (drop, take)
 use std/database/sqlite (checked_query)
 use sqlite (DbError, SQLite)
-use api/failure (Failure, bad_request, internal)
+use api/failure (Failure, bad_request, internal, resource_refused)
+use api/refusal/resource as resource
 use api/source_index (
     Format, IndexHeader, IndexPage, IndexQuery, LeafPlace, format_name, most_leaves)
 use content (Ref, reference)
@@ -42,9 +43,9 @@ cache_version : Format → ℤ
   Literal   ↦ 1
 
 check_query : Text × IndexQuery → 𝟙 ✗ Failure
-  id, _     ✗ bad_request (id ⧺ " is not a source identity")   when ¬ is_content_id id
+  id, _     ✗ resource_refused (resource.InvalidContent id)   when ¬ is_content_id id
   _, query  ↦ query.limit ▷ (
-      Some limit ✗ bad_request ("a page of " ⧺ decimal limit ⧺ " leaves is outside 1..64")
+      Some limit ✗ resource_refused (resource.RangeLimit limit 1 most_leaves)
           when ¬ (limit ∈ 1‥most_leaves);
       _          ↦ ())
 

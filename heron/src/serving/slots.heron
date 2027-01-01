@@ -1,0 +1,70 @@
+gives Slots, Slot, new_slots, slot_taken, slot_freed, network_of
+
+use std/data/map as maps
+use std/data/map (Map)
+use std/protocol/ip (Address, address_text, unmapped)
+
+Slots = Slots (Service Move Bool)
+
+Slot = Slot {slots : Slots, id : ℤ}
+
+Move = Take {id : ℤ, network : Text, most : ℤ, most_each : ℤ} ⊎ Free {id : ℤ}
+
+seating : Move ⇝ Bool
+  Seated maps.empty
+  Seated _     ? ⊣        ⇒ ⊣
+  Seated taken ? Take id network most each  ! has_room taken network most each
+      ⇒ Seated (has_room taken network most each ▷ (
+          True  ↦ maps.put taken id network;
+          False ↦ taken))
+  Seated taken ? Free id  ! True  ⇒ Seated (maps.drop taken id)
+
+has_room : Map ℤ Text × Text × ℤ × ℤ → Bool
+  taken, network, most, each ↦
+      maps.size taken < most ∧ #(keep (maps.values taken) (other ↦ other = network)) < each
+
+law seating
+  ∀ most, each : 1‥4. seating (crowd most each) = allowed most each
+
+crowd : ℤ × ℤ → List Move
+  most, each ↦ [
+      Take 1 "a" most each,
+      Take 2 "a" most each,
+      Take 3 "b" most each,
+      Free 1,
+      Take 4 "a" most each]
+
+allowed : ℤ × ℤ → List Bool
+  most, each ↦
+      [True, second, third, True, 1 + others ≤ most ∧ (second ▷ (True ↦ 2; False ↦ 1)) ≤ each]
+      where second = most ≥ 2 ∧ each ≥ 2,
+            third  = 1 + (second ▷ (True ↦ 1; False ↦ 0)) < most,
+            others = (second ▷ (True ↦ 1; False ↦ 0)) + (third ▷ (True ↦ 1; False ↦ 0))
+
+new_slots : 𝟙 → Task Slots
+  () ⇒
+    service ← start seating
+    ! Slots service
+
+network_of : Address → Text
+  address ↦ unmapped address ▷ (V6 n ↦ "v6 " ⧺ decimal (n / 2^64); other ↦ address_text other)
+
+test network_of from "crates/forge-http/tests/handshakes.rs"
+  V4 0x7f000001      ↦ "127.0.0.1"
+  V6 0xffff7f000001  ↦ "127.0.0.1"
+  V6 (2^64 * 9 + 3)  ↦ "v6 9"
+
+most_slots = 64
+
+most_each = 16
+
+slot_taken : Slots × ℤ × Address → Task (Maybe Slot)
+  Slots service, id, address ⇒
+    got ← Take id (network_of address) most_slots most_each @ service
+    ! got ▷ (True ↦ Some (Slot {slots = Slots service, id}); False ↦ None)
+
+slot_freed : Maybe Slot → Task 𝟙
+  Some (Slot (Slots service) id) ⇒
+    _ ← Free id @ service
+    ! ()
+  None ⇒ ! ()

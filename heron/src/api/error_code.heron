@@ -1,0 +1,24 @@
+gives ErrorCode ⊎, error_code_name, error_code_named
+
+use std/data/list (find_first)
+
+ErrorCode = NotFound ⊎ BadRequest ⊎ Conflict ⊎ Unauthorized ⊎ VersionMismatch ⊎ EngineUnavailable
+          ⊎ Internal
+
+error_codes =
+    [NotFound, BadRequest, Conflict, Unauthorized, VersionMismatch, EngineUnavailable, Internal]
+
+error_code_name : ErrorCode → Text
+  NotFound           ↦ "not_found"
+  BadRequest         ↦ "bad_request"
+  Conflict           ↦ "conflict"
+  Unauthorized       ↦ "unauthorized"
+  VersionMismatch    ↦ "version_mismatch"
+  EngineUnavailable  ↦ "engine_unavailable"
+  Internal           ↦ "internal"
+
+error_code_named : Text → Maybe ErrorCode
+  name ↦ find_first error_codes (code ↦ error_code_name code = name)
+
+law error_code_named
+  ∀ code : ErrorCode. error_code_named (error_code_name code) = Some code

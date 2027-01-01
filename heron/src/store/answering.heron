@@ -4,7 +4,9 @@ gives AgentQuestion ⊎, question_answered, answers_checked, open_questions, que
 use std/data/list (zip, try_map)
 use std/database/sqlite (checked_query)
 use sqlite (DbError, SQLite)
-use api/failure (Failure, bad_request, conflicting, not_found)
+use api/failure (Failure, run_refused, thread_refused)
+use api/refusal/thread as threads
+use api/refusal/run as run
 use api/thread (StoredItem)
 use content (Content, Rows)
 use item (Answer, Kind, Question, Status, is_settled)
@@ -33,20 +35,21 @@ needed_question : Tx × Text → Task (Tx × StoredItem) ✗ DbError ⊎ Halt ne
     (tx, found) ← item_found tx id
     chosen      = found ▷ (
         Some item ↦ given_back tx item;
-        None      ↦ halted tx (not_found "the item does not exist"))
+        None      ↦ halted tx (thread_refused (threads.ItemNotFound id)))
     ⇒ chosen
 
 answers_checked : Tx × Text × List (Maybe Answer) → Task Tx ✗ DbError ⊎ Halt needs SQLite
   tx, id, answers ⇒
     (tx, item)      ← needed_question tx id
     (tx, questions) ← asked_in tx item
-    ⇒ allowed tx (_ ↦ check_answers questions answers)
+    ⇒ allowed tx (_ ↦ check_answers id questions answers)
 
 asked_in : Tx × StoredItem → Task (Tx × List Question) ✗ DbError ⊎ Halt needs SQLite
   tx, item ⇒
     chosen = item.kind ▷ (
         Asked _ questions _ _ ↦ questions_of tx questions;
-        _                     ↦ halted tx (bad_request ("item " ⧺ item.id ⧺ " is not a question")))
+        _                     ↦
+            halted tx (run_refused (run.AnswerRefused (Some item.id) run.NotAQuestion)))
     ⇒ chosen
 
 question_answered : Tx × Text × List (Maybe Answer) → Task (Tx × StoredItem) ✗ DbError ⊎ Halt
@@ -58,7 +61,7 @@ question_answered : Tx × Text × List (Maybe Answer) → Task (Tx × StoredItem
             True  ↦ answered_now tx old questions answers told;
             False ↦ answered_before tx old questions saved answers);
         _                                ↦
-            halted tx (conflicting "This question needs its engine, which has stopped."))
+            halted tx (run_refused (run.AnswerRefused (Some old.id) run.EngineStopped)))
     ⇒ chosen
 
 answer_id : Text → Text
@@ -69,26 +72,27 @@ answered_before : Tx × StoredItem × Rows Question × Maybe (Rows (Maybe Answer
     → Task (Tx × StoredItem) ✗ DbError ⊎ Halt needs SQLite
   tx, old, questions, saved, answers ⇒
     (tx, asked_then) ← questions_of tx questions
-    tx               ← allowed tx (_ ↦ check_answers asked_then answers)
+    tx               ← allowed tx (_ ↦ check_answers old.id asked_then answers)
     (tx, before)     ← replies_of tx saved
-    tx               ← allowed tx (_ ↦ same_as_before old.status before answers)
+    tx               ← allowed tx (_ ↦ same_as_before old.id old.status before answers)
     (tx, input)      ← item_found tx (answer_id old.id)
     chosen           = input ▷ (
         Some item ↦ given_back tx item;
-        None      ↦ halted tx (not_found ("question " ⧺ old.id ⧺ " not found")))
+        None      ↦ halted tx (thread_refused (threads.ItemNotFound old.id)))
     ⇒ chosen
 
-same_as_before : Status × Maybe (Rows (Maybe Answer)) × List (Maybe Answer) → 𝟙 ✗ Failure
-  status, _, _                    ✗ conflicting "This question is not waiting for an answer."
+same_as_before : Text × Status × Maybe (Rows (Maybe Answer)) × List (Maybe Answer) → 𝟙 ✗ Failure
+  id, status, _, _                   ✗ run_refused (run.AnswerRefused (Some id) run.NotWaiting)
       when ¬ is_settled status
-  _, Some (Rows before), answers  ↦ ()   when same_answers before answers
-  _, _, _                         ✗ conflicting "This question was already answered differently."
+  _, _, Some (Rows before), answers  ↦ ()   when same_answers before answers
+  id, _, _, _                        ✗
+      run_refused (run.AnswerRefused (Some id) run.AnsweredDifferently)
 
 answered_now : Tx × StoredItem × Rows Question × List (Maybe Answer) × Maybe Content
     → Task (Tx × StoredItem) ✗ DbError ⊎ Halt needs SQLite
   tx, old, questions, answers, told ⇒
     (tx, asked_then) ← questions_of tx questions
-    tx               ← allowed tx (_ ↦ check_answers asked_then answers)
+    tx               ← allowed tx (_ ↦ check_answers old.id asked_then answers)
     (tx, body)       ← answer_body tx (zip asked_then answers) "Answers to the agent's questions:\n"
     (tx, item)       ← item_saved tx
         (old {kind = Asked False questions (Some (Rows answers)) told, status = Done}) (Some old)

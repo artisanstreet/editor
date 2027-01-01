@@ -7,7 +7,7 @@ use std/database/sqlite (Plan, checked_query)
 use std/text/text (characters, from_characters, lines)
 use sqlite (DbError, SQLite)
 use api/change (Change, EditTotals, Edits, Envelope)
-use api/failure (Failure, internal, not_found)
+use api/failure (Failure, internal)
 use api/thread (StoredItem, item_body, item_from)
 use content (Content)
 use item (Kind, Status, advanced, status_name)
@@ -108,7 +108,7 @@ loaded : Tx × Prior → Task (Tx × (ℤ × Maybe ℤ × Placement)) ✗ DbErro
     (tx, found) ← first_of tx (placement_row item.id)
     chosen      = found ▷ (
         Some row ↦ given_back tx (placement_of row);
-        None     ↦ halted tx (not_found ("item " ⧺ item.id ⧺ " does not exist")))
+        None     ↦ halted tx (internal ("item " ⧺ item.id ⧺ " does not exist")))
     ⇒ chosen
 
 with_native_id : Tx × Text × Maybe Text → Task Tx ✗ DbError ⊎ Halt needs SQLite

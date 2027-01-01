@@ -1,6 +1,8 @@
 gives Installing, switched_to, finished, validated
 
 use std/system/file (OpenFile)
+use api/failure (Failure, engine_refused)
+use api/refusal/engine as refusals
 use api/engine
 use distribution/download (progressed)
 use distribution/layout
@@ -20,12 +22,11 @@ Outcome = Ready Text ⊎ Refused Text
 
 Grip = Held OpenFile ⊎ Unheld Text
 
-validated : EngineId × Text → Text ✗ Text
+validated : EngineId × Text → Text ✗ Failure
   engine, version ↦ check_version version ▷ (
       usable ↦ usable when meets_minimum engine usable;
-      _      ✗ display_name engine ⧺ " " ⧺ version ⧺ " is older than the oldest supported version "
-          ⧺ oldest_supported engine;
-      ✗ why  ✗ why)
+      _      ✗ engine_refused (refusals.VersionTooOld engine version (oldest_supported engine));
+      ✗ _    ✗ engine_refused (refusals.UnusableVersion engine version))
 
 switched_to : Fleet × EngineId × Target → Task Switched needs Installing, Leasing
   fleet, engine, target ⇒
@@ -65,7 +66,7 @@ placed_anew : Fleet × EngineId × Target → Task Text ✗ Text needs Installin
   fleet, engine, target ⇒
     ← noted fleet engine bays.ModelsSetAside
     wish    ← version_for fleet engine target
-    version = validated engine wish
+    version = validated engine wish ▷ (✗ why ✗ why.words)
     path    ← executable fleet.root engine fleet.shop.platform version
     ← path ▷ (
         Some _ ↦ switched_over fleet engine version (selection_for target);

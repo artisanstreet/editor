@@ -1,0 +1,39 @@
+gives ExtensionRefusal ⊎, words_for, code_for
+
+use api/error_code (ErrorCode)
+use api/engine (EngineId, engine_name)
+use text/quoted (quoted)
+
+ExtensionRefusal = Unmanaged {skill : Text}
+                 ⊎ Skill {skill : Text, detail : Text}
+                 ⊎ Install {listing : Text, detail : Text}
+                 ⊎ Search {query : Text, detail : Text}
+                 ⊎ PromptTooLong {bytes : ℤ, limit : ℤ}
+                 ⊎ PromptChanged {base : ℤ, current : ℤ}
+                 ⊎ PromptNotDrifted {engine : EngineId}
+                 ⊎ PromptCandidateMissing {candidate : Text}
+                 ⊎ UnknownBrowser {browser : Text}
+                 ⊎ UnknownMemory {name : Text}
+                 ⊎ InvalidMemory {name : Text, detail : Text}
+
+words_for : ExtensionRefusal → Text
+  Unmanaged skill                   ↦ "Artisan doesn't manage skill " ⧺ skill ⧺ "."
+  Skill skill detail                ↦ "Couldn't change skill " ⧺ skill ⧺ ": " ⧺ detail
+  Install listing detail            ↦ "Couldn't install " ⧺ listing ⧺ ": " ⧺ detail
+  Search query detail               ↦
+      "Couldn't search skills.sh for " ⧺ quoted query ⧺ ": " ⧺ detail
+  PromptTooLong bytes limit         ↦
+      "The global prompt is " ⧺ decimal bytes ⧺ " bytes; it can be at most " ⧺ decimal limit ⧺ "."
+  PromptChanged base current        ↦ "The global prompt changed to version " ⧺ decimal current
+      ⧺ " since version " ⧺ decimal base ⧺ "; reload it."
+  PromptNotDrifted engine           ↦ engine_name engine ⧺ "'s global prompt already matches."
+  PromptCandidateMissing candidate  ↦ "There is no prompt " ⧺ candidate ⧺ " to choose."
+  UnknownBrowser browser            ↦ "No browser " ⧺ browser ⧺ " is paired with this Forge."
+  UnknownMemory name                ↦ "There is no memory " ⧺ name ⧺ "."
+  InvalidMemory name detail         ↦ "Couldn't save memory " ⧺ name ⧺ ": " ⧺ detail
+
+code_for : ExtensionRefusal → ErrorCode
+  UnknownBrowser _   ↦ NotFound
+  UnknownMemory _    ↦ NotFound
+  InvalidMemory _ _  ↦ BadRequest
+  _                  ↦ Conflict

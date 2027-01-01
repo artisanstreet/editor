@@ -4,7 +4,8 @@ gives changes_in, changes_json, Control ⊎, Reply ⊎, control_from, protocol, 
 use std/data/list (find_first)
 use std/format/json (Json)
 use api/change (Change, change_styles)
-use api/failure (ErrorCode, Failure, bad_request, error_code_name, internal)
+use api/error_code (ErrorCode, error_code_name)
+use api/failure (Failure, bad_request, internal, refusal_from, refusal_json)
 use api/message (SendMessage, Steer, ThreadChange, message_styles)
 
 use json (at, text_at, written)
@@ -54,9 +55,11 @@ reply_json : Reply → Json
       ("status", Str "error"),
       (
           "value",
-          Obj [
-              ("class", Str (error_code_name (remote_code why.code))),
-              ("message", Str why.words)])]
+          Obj
+              ([("class", Str (error_code_name (remote_code why.code))), ("message", Str why.words)]
+                  ⧺ (refusal_json why.refusal ▷ (
+                      Some refusal ↦ [("failure", refusal)];
+                      None         ↦ []))))]
 
 remote_code : ErrorCode → ErrorCode
   NotFound    ↦ NotFound
@@ -74,6 +77,7 @@ remote_failure : Json → Failure
   Str words  ↦ internal words
   value      ↦ Failure (text_at value "class" ▷ (Some name ↦ code_named name; None ↦ Internal))
       (text_at value "message" ▷ (Some words ↦ words; None ↦ "the generation gave no reason"))
+      (refusal_from (at value "failure"))
 
 code_named : Text → ErrorCode
   name ↦ find_first [NotFound, BadRequest, Conflict] (code ↦ error_code_name code = name) ▷ (

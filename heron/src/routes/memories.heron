@@ -1,0 +1,98 @@
+gives Remembering, memories_routed
+
+use std/format/json (Json)
+use sqlite (DbError, SQLite)
+use api/failure (Failure, bad_request, extension_refused)
+use api/memory
+use api/refusal/extension as extension
+use json (text_at)
+use routes/app (App)
+use routes/reply
+use runs/store (looked_up, saved)
+use serving/call (Call)
+use serving/line (Answer)
+use store/live/store (Reading, Writing)
+use store/memories as memories
+use store/tx (Halt, Tx)
+
+ports Remembering = Reading, Writing
+
+memories_routed : App × Call × List Text → Task Answer ✗ Failure needs Remembering
+  app, call, []                           ⇒ ⇒ call.method = "GET" ▷ (
+      True  ↦ all_listed app;
+      False ↦ nowhere ())
+  app, call, ["global", name]             ⇒ ⇒ one_routed app call Global name
+  app, call, ["projects", project, name]  ⇒ ⇒ one_routed app call (Project project) name
+  _, _, _                                 ⇒ ⇒ nowhere ()
+
+nowhere : 𝟙 → Task Answer ✗ Failure
+  () ⇒ ! nothing_there
+
+one_routed : App × Call × Scope × Text → Task Answer ✗ Failure needs Remembering
+  app, call, scope, name ⇒ ⇒ call.method ▷ (
+      "GET"    ↦ one_shown app scope name;
+      "PUT"    ↦ one_revised app call scope name;
+      "DELETE" ↦ one_forgotten app scope name;
+      _        ↦ nowhere ())
+
+summary_json : Memory → Json
+  memory ↦ memory_json memory ▷ (
+      Obj fields ↦ Obj (keep fields (name, _ ↦ name ≠ "body"));
+      other      ↦ other)
+
+all_listed : App → Task Answer ✗ Failure needs Remembering
+  app ⇒
+    found ← looked_up app.hub.store "list the memories" () summaries
+    ! ok (Arr (map found summary_json))
+
+summaries : Tx × 𝟙 → Task (Tx × List Memory) ✗ DbError ⊎ Halt needs SQLite
+  tx, _ ⇒ ⇒ memories.memory_summaries tx
+
+unknown : Text → Failure
+  name ↦ extension_refused (extension.UnknownMemory name)
+
+known_name : Text → Text ✗ Failure
+  asked ↦ checked_name asked ▷ (✗ _ ✗ unknown asked)
+
+shown : Text × Maybe Memory → Answer ✗ Failure
+  _, Some memory  ↦ ok (memory_json memory)
+  asked, None     ✗ unknown asked
+
+one_shown : App × Scope × Text → Task Answer ✗ Failure needs Remembering
+  app, scope, asked ⇒
+    name  = known_name asked
+    found ← looked_up app.hub.store ("read memory " ⧺ name) (scope, name) memory_in
+    ! shown asked found
+
+memory_in : Tx × (Scope × Text) → Task (Tx × Maybe Memory) ✗ DbError ⊎ Halt needs SQLite
+  tx, (scope, name) ⇒ ⇒ memories.memory_found tx scope name
+
+revision_in : Call × Scope × Text × Text → Memory ✗ Failure
+  call, scope, asked, name ↦ checked_memory (Memory {
+          scope,
+          name,
+          kind = Reference,
+          description = needed (json_in call) "description",
+          updated_at = 0,
+          body = needed (json_in call) "body"})
+      ▷ (✗ why ✗ extension_refused (extension.InvalidMemory asked why.words))
+
+needed : Json × Text → Text ✗ Failure
+  value, name ↦ text_at value name ▷ (
+      Some words ↦ words;
+      None       ✗ bad_request ("missing field `" ⧺ name ⧺ "`"))
+
+one_revised : App × Call × Scope × Text → Task Answer ✗ Failure needs Remembering
+  app, call, scope, asked ⇒
+    wanted = revision_in call scope asked (known_name asked)
+    found  ← saved app.hub.store ("revise memory " ⧺ wanted.name) wanted memories.revised
+    ! shown asked found
+
+one_forgotten : App × Scope × Text → Task Answer ✗ Failure needs Remembering
+  app, scope, asked ⇒
+    name = known_name asked
+    was  ← saved app.hub.store ("forget memory " ⧺ name) (scope, name) forgotten
+    ! was ▷ (True ↦ no_content; False ✗ unknown asked)
+
+forgotten : Tx × (Scope × Text) → Task (Tx × Bool) ✗ DbError ⊎ Halt needs SQLite
+  tx, (scope, name) ⇒ ⇒ memories.forgotten tx scope name

@@ -1,5 +1,5 @@
 gives Giving, Routing, carried_out, message_given, message_accepted, message_queued, answer_given,
-    turn_resumed, thread_given, goal_dropped, thread_cancelled, control_answered
+    turn_resumed, thread_given, goal_dropped, thread_cancelled, control_answered, outcome_json
 
 use std/format/json (Json)
 use api/failure (Failure, internal, within)

@@ -4,7 +4,8 @@ use std/data/list (any, find_first)
 use std/format/json (Json)
 use sqlite (DbError, SQLite)
 use api/engine (EngineId, display_name)
-use api/failure (Failure, conflicting)
+use api/failure (Failure, extension_refused)
+use api/refusal/extension as extension
 use api/prompt (Candidate, EngineState, GlobalPrompt, PromptStatus, Resolution)
 use customise/choices (EngineHome)
 use customise/prompt as files
@@ -144,26 +145,28 @@ state_in : EngineId × Text × Text × SystemPrompt × Text × Bool × Bool → 
             (blank_state engine Drifted file) {external = Some (stripped system engine text)};
         files.Unapplied why ↦ (blank_state engine Failed file) {reason = Some why})
 
-Saving = Landed ⊎ Passed
+Saving = Landed ⊎ Passed ℤ
 
 version_kept : Homes × ℤ × Text → Task Saving ✗ Failure needs Writing
   homes, base, text ⇒
     found ← saved homes.store ("save the global prompt over version " ⧺ decimal base)
         (PromptEdit base text) prompt_saved
-    ! found ▷ (Kept _ ↦ Landed; Overtaken _ ↦ Passed)
+    ! found ▷ (Kept _ ↦ Landed; Overtaken latest ↦ Passed latest)
 
 prompt_replaced : Homes × ℤ × Text → Task GlobalPrompt ✗ Failure needs Prompting
   _, _, text
-      when #(bytes text) > most_bytes ⇒ ✗ conflicting "The global prompt is longer than 64 KB."
+      when #(bytes text) > most_bytes ⇒ ✗
+          extension_refused (extension.PromptTooLong (#(bytes text)) most_bytes)
   homes, base, text  ⇒
     ← kept_or homes base text
-        "The global prompt changed since you started editing. Review the current version and save again."
     ⇒ projected homes True None
 
-kept_or : Homes × ℤ × Text × Text → Task 𝟙 ✗ Failure needs Writing
-  homes, base, text, why ⇒
+kept_or : Homes × ℤ × Text → Task 𝟙 ✗ Failure needs Writing
+  homes, base, text ⇒
     found ← version_kept homes base text
-    _     = found ▷ (Landed ↦ (); Passed ✗ conflicting why)
+    _     = found ▷ (
+        Landed         ↦ ();
+        Passed current ✗ extension_refused (extension.PromptChanged base current))
     ! ()
 
 prompt_resolved : Homes × Resolution → Task GlobalPrompt ✗ Failure needs Prompting
@@ -182,25 +185,19 @@ chosen : Homes × GlobalPrompt × Text → Task (Maybe EngineId) ✗ Failure nee
   homes, current, id ⇒
     candidate = find_first current.candidates (one ↦ one.id = id) ▷ (
         Some found ↦ found;
-        None       ✗ conflicting (current.candidates ▷ (
-            [] ↦ "The global prompt is already set up.";
-            _  ↦ "That prompt is no longer in your engines.")))
-    ← kept_or homes current.version candidate.text "The global prompt was set up meanwhile."
+        None       ✗ extension_refused (extension.PromptCandidateMissing id))
+    ← kept_or homes current.version candidate.text
     ! None
 
 drifted_text : GlobalPrompt × EngineId → Text ✗ Failure
   current, engine ↦ find_first current.engines (one ↦ one.engine = engine ∧ one.status = Drifted)
       ▷ (Some state ↦ state.external; None ↦ None)
-      ▷ (
-          Some text ↦ text;
-          None      ✗ conflicting
-              (display_name engine ⧺ "'s global prompt is no longer edited outside Artisan."))
+      ▷ (Some text ↦ text; None ✗ extension_refused (extension.PromptNotDrifted engine))
 
 engine_used : Homes × GlobalPrompt × EngineId → Task (Maybe EngineId) ✗ Failure needs Writing
   homes, current, engine ⇒
     text = drifted_text current engine
     ← kept_or homes current.version text
-        "The global prompt changed meanwhile. Review it and try again."
     ! Some engine
 
 engine_restored : GlobalPrompt × EngineId → Task (Maybe EngineId) ✗ Failure

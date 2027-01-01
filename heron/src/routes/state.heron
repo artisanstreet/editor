@@ -1,0 +1,147 @@
+gives Stating, state_shown, rollback_dismissed
+
+use std/format/json (Json, member)
+use sqlite (DbError, SQLite)
+use api/engine (EngineId, engine_named, engines)
+use api/failure (Failure)
+use api/fields
+use api/listing (PendingItem, listing_styles)
+use api/status (EngineStatus, compact_json, status_json, trimmed_json)
+use api/thread (Project, project_json, run_json, thread_json)
+use distribution/platform as platform
+use distribution/platform (Platform)
+use fleet/bay (status_of)
+use fleet/door (counted)
+use fleet/tending (looked_at)
+use json (text_at)
+use routes/account (account_json)
+use routes/app (App)
+use routes/pages (without_secrets)
+use routes/reply
+use runs/store (looked_up, projects_known, saved)
+use serving/call (Call, asked_for)
+use serving/line (Answer)
+use store/live/store (Reading, Writing)
+use store/pages/threads (Rollback, Workspace, WorkspaceQuery, workspace)
+use store/rollbacks as rollbacks
+use store/tx (Halt, Tx)
+use wire (encoded)
+
+ports Stating = Reading, Writing
+
+protocol = 7
+
+state_shown : App × Call → Task Answer ✗ Failure needs Stating
+  app, call ⇒
+    only_projects = flag_asked call "projects_only"
+    ⇒ only_projects ▷ (True ↦ projects_told app; False ↦ workspace_told app call)
+
+projects_told : App → Task Answer ✗ Failure needs Stating
+  app ⇒
+    found ← projects_known app.hub.store
+    ! ok (Obj (listed "projects" found peer_json))
+
+peer_json : Project → Json
+  project ↦ object [
+      words "id" project.id,
+      words "name" project.name,
+      flagged "removed" project.is_removed]
+
+Mode = Mode {query : WorkspaceQuery, is_compact : Bool}
+
+mode_in : Call → Mode ✗ Failure
+  call ↦ (asked_for call "view", flag_asked call "compact", count_asked call "resume") ▷ (
+      (Some "sidebar", compact, _) ↦ Mode Sidebar compact;
+      (_, True, None)              ↦ Mode Compact True;
+      (_, True, Some since)        ↦ Mode (Resume since) True;
+      (_, False, _)                ↦ Mode Full False)
+
+workspace_told : App × Call → Task Answer ✗ Failure needs Stating
+  app, call ⇒
+    mode  = mode_in call
+    found ← looked_up app.hub.store "read the state" mode.query workspace
+    ⇒ mode.query = Sidebar ▷ (
+        True  ↦ sidebar_told app found;
+        False ↦ whole_told app found mode.is_compact)
+
+pending_json : PendingItem → Json
+  item ↦ encoded item shape listing_styles
+
+rows_told : App × Workspace × Bool → List (List (Text × Json))
+  app, found, is_compact ↦ [
+      count "head" found.snapshot.head,
+      words "forge_version" app.version,
+      count "protocol" protocol,
+      flag "queues_messages" True,
+      words "platform" (platform_name app.hub.fleet.shop.platform),
+      listed "projects" found.snapshot.projects project_json,
+      listed "threads" found.snapshot.threads thread_json,
+      member_if "threads_next" found.snapshot.threads_next (cursor ↦
+          encoded cursor shape listing_styles),
+      listed "runs"
+          (is_compact ▷ (True ↦ without_secrets found.snapshot.runs; False ↦ found.snapshot.runs))
+          run_json,
+      filled "waiting" found.waiting pending_json,
+      filled "turn_holders" found.turn_holders pending_json]
+
+platform_name : Platform → Text
+  platform.MacArm64  ↦ "Mac"
+  host               ↦ platform.is_windows host ▷ (True ↦ "Windows"; False ↦ "Linux")
+
+sidebar_told : App × Workspace → Task Answer ✗ Failure
+  app, found ⇒ ! ok
+      (object
+          (rows_told app found True
+              ⧺ [words "desktop" "Unreported", [("settings", Obj [])], [("engines", Arr [])]]))
+
+whole_told : App × Workspace × Bool → Task Answer ✗ Failure
+  app, found, is_compact ⇒
+    revision ← counted app.hub.fleet
+    statuses ← each_status app engines
+    ! ok
+        (object
+            (rows_told app found is_compact
+                ⧺ [
+                    known_count "resumed_from" found.resumed_from,
+                    words "desktop" "Unsupported",
+                    [("settings", Obj found.snapshot.settings)],
+                    listed "engines" statuses (status ↦ is_compact ▷ (
+                        True  ↦
+                            trimmed_json status (preferred found.snapshot.settings status.engine);
+                        False ↦ status_json status)),
+                    count "engines_revision" revision,
+                    [("account", account_json app.account)],
+                    member_if "database_rollback" found.snapshot.rollback rollback_json]))
+
+each_status : App × List EngineId → Task (List EngineStatus) ✗ Failure
+  _, []               ⇒ ! []
+  app, engine ∷ rest  ⇒
+    bay   ← looked_at app.hub.fleet engine
+    later ← each_status app rest
+    ! status_of bay ∷ later
+
+preferred : List (Text × Json) × EngineId → Maybe Text
+  settings, engine ↦ member (Obj settings) "default_engine_config" ▷ (
+      Some config ↦ text_at config "engine" ▷ (
+          Some name ↦ engine_named name = Some engine ▷ (
+              True  ↦ text_at config "model";
+              False ↦ None);
+          None      ↦ None);
+      None        ↦ None)
+
+rollback_json : Rollback → Json
+  rollback ↦ object [
+      count "found" rollback.found,
+      count "restored" rollback.restored,
+      words "set_aside" rollback.set_aside,
+      count "at" rollback.at]
+
+rollback_dismissed : App → Task Answer ✗ Failure needs Stating
+  app ⇒
+    ← saved app.hub.store "dismiss the database rollback" () dismissed
+    ! no_content
+
+dismissed : Tx × 𝟙 → Task (Tx × 𝟙) ✗ DbError ⊎ Halt needs SQLite
+  tx, _ ⇒
+    tx ← rollbacks.rollback_dismissed tx
+    ! (tx, ())

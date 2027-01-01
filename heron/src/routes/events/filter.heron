@@ -1,0 +1,136 @@
+gives Filter, no_filter, filter_from, filtered
+
+use std/data/map as maps
+use std/data/map (Map)
+use std/data/set as sets
+use std/data/set (Set)
+use api/change (Change, Envelope)
+use api/engine (EngineId)
+use api/listing (PendingItem)
+use api/thread (Continuation, Run, RunStatus, is_live, thread_styles)
+use wire
+use item as items
+use routes/events/scope (Scope, envelope_of, scoped)
+use store/pages/changes (StreamSeed)
+
+Filter = Filter {
+    runs : Map Text (Meta × Text),
+    waiting : Map Text (Set Text),
+    holders : Map Text (Set Text)}
+
+Meta = Meta {
+    thread : Text,
+    engine : EngineId,
+    model : Maybe Text,
+    cutoff : ℤ,
+    status : RunStatus,
+    error : Maybe Text,
+    ended_at : Maybe ℤ,
+    continuation : Maybe Continuation}
+
+no_filter : 𝟙 → Filter
+  _ ↦ Filter maps.empty maps.empty maps.empty
+
+meta_of : Run → Meta
+  run ↦ Meta {
+      thread = run.thread_id,
+      engine = run.engine,
+      model = run.model,
+      cutoff = run.input_cutoff,
+      status = run.status,
+      error = run.error,
+      ended_at = run.ended_at,
+      continuation = run.continuation}
+
+usage_text : Run → Text
+  run ↦ encoded_text run.usage shape thread_styles
+
+filter_from : StreamSeed × ℤ → Filter
+  seed, since ↦ Filter {
+      runs = since > 0 ▷ (
+          True  ↦ fold (keep seed.active_runs (run ↦ run.seq ≤ since ∧ is_live run)) maps.empty
+              (runs, run ↦ maps.put runs run.id (meta_of run, usage_text run));
+          False ↦ maps.empty),
+      waiting = grouped seed.waiting,
+      holders = grouped seed.turn_holders}
+
+grouped : List PendingItem → Map Text (Set Text)
+  items ↦ fold items maps.empty (found, item ↦ with_member found item.thread_id item.id)
+
+members_of : Map Text (Set Text) × Text → Set Text
+  found, thread ↦ maps.find found thread ▷ (Some set ↦ set; None ↦ sets.empty)
+
+with_member : Map Text (Set Text) × Text × Text → Map Text (Set Text)
+  found, thread, id ↦ maps.put found thread (sets.put (members_of found thread) id)
+
+without_member : Map Text (Set Text) × Text × Text → Map Text (Set Text)
+  found, thread, id ↦ left = sets.empty ▷ (
+      True  ↦ maps.drop found thread;
+      False ↦ maps.put found thread left)
+      where left = sets.drop (members_of found thread) id
+
+has_member : Map Text (Set Text) × Text × Text → Bool
+  found, thread, id ↦ sets.has (members_of found thread) id
+
+filtered : Filter × Envelope × Scope × Bool → Filter × Maybe Envelope
+  filter, envelope, scope, is_current ↦ (scoped envelope scope, scope.deltas) ▷ (
+      (None, _)           ↦ (filter, None);
+      (Some known, False) ↦ (filter, Some known);
+      (Some known, True)  ↦ trimmed filter known scope is_current)
+
+trimmed : Filter × Envelope × Scope × Bool → Filter × Maybe Envelope
+  filter, envelope, scope, is_current ↦ envelope.change ▷ (
+      RunSaved run                     ↦ run_told filter envelope.seq run scope;
+      ItemState id thread status holds ↦ scope.is_summary ∧ scope.thread ≠ Some thread ▷ (
+          True  ↦ state_told filter envelope thread id status holds is_current;
+          False ↦ (filter, Some envelope));
+      ThreadRemoved thread             ↦ (
+          filter {
+              waiting = maps.drop filter.waiting thread,
+              holders = maps.drop filter.holders thread},
+          Some envelope);
+      _                                ↦ (filter, Some envelope))
+
+run_told : Filter × Maybe ℤ × Run × Scope → Filter × Maybe Envelope
+  filter, seq, run, scope ↦ is_live run ▷ (
+      True  ↦ maps.find filter.runs run.id ▷ (
+          Some (meta, usage) ↦ meta = meta_of run ▷ (
+              True  ↦ usage = usage_text run ▷ (
+                  True  ↦ (filter, None);
+                  False ↦ (noted filter run, usage_told seq run scope));
+              False ↦ (noted filter run, whole_told seq run));
+          None               ↦ (noted filter run, whole_told seq run));
+      False ↦ (
+          filter {
+              runs = maps.drop filter.runs run.id,
+              holders = maps.drop filter.holders run.thread_id},
+          whole_told seq run))
+
+noted : Filter × Run → Filter
+  filter, run ↦ filter {runs = maps.put filter.runs run.id (meta_of run, usage_text run)}
+
+whole_told : Maybe ℤ × Run → Maybe Envelope
+  seq, run ↦ Some (envelope_of seq (RunSaved (run {session_id = None, config = None})))
+
+usage_told : Maybe ℤ × Run × Scope → Maybe Envelope
+  seq, run, scope ↦ ¬ scope.is_summary ∨ scope.thread = Some run.thread_id ▷ (
+      True  ↦ Some
+          (envelope_of seq (RunUsage {id = run.id, thread_id = run.thread_id, usage = run.usage}));
+      False ↦ None)
+
+state_told : Filter × Envelope × Text × Text × items.Status × Maybe Bool × Bool
+    → Filter × Maybe Envelope
+  filter, envelope, thread, id, status, holds, is_current ↦ (
+      filter {waiting, holders},
+      is_current ∧ ¬ has_changed ▷ (True ↦ None; False ↦ Some envelope))
+      where was_waiting = has_member filter.waiting thread id,
+            was_holding = has_member filter.holders thread id,
+            waits       = status = items.AwaitingUser,
+            holding     = holds ▷ (Some known ↦ known; None ↦ was_holding ∧ status = items.Running),
+            waiting     = waits ▷ (
+                True  ↦ with_member filter.waiting thread id;
+                False ↦ without_member filter.waiting thread id),
+            holders     = holding ▷ (
+                True  ↦ with_member filter.holders thread id;
+                False ↦ without_member filter.holders thread id),
+            has_changed = was_waiting ≠ waits ∨ was_holding ≠ holding

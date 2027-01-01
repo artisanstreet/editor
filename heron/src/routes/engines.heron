@@ -1,0 +1,176 @@
+gives Engineering, engines_shown, engine_routed, usage_shown
+
+use std/data/list (any, every, first, flat_map)
+use std/format/json (Json)
+use std/text/text (characters)
+use sqlite (DbError, SQLite)
+use api/engine
+use api/failure (Failure, bad_request, engine_refused)
+use api/model (Model)
+use api/refusal/engine as refusals
+use api/request
+use api/seat
+use api/status (EngineStatus, compact_json, status_json)
+use event (command_json)
+use fleet/bay (status_of)
+use fleet/door (Fleet, Target)
+use fleet/members
+use fleet/switching (validated)
+use fleet/tending (Tending, looked_at, refreshed, versions_listed)
+use distribution/fetching (Fetching)
+use engine/workshop
+use json as js
+use routes/app (App, Errand, errand_given)
+use routes/reply
+use routes/settings (Settling, engine_chosen, group_opened, model_chosen, model_configured)
+use runs/store (looked_up)
+use serving/call (Call)
+use serving/line (Answer)
+use store/live/store (Reading)
+use store/lookups (token_history)
+use store/tx (Halt, Tx)
+use wire
+
+ports Engineering = Settling, Reading, Joining, Tending, now
+
+Command = Install
+        ⊎ Update
+        ⊎ Rollback
+        ⊎ Use {version : Text}
+        ⊎ Login
+        ⊎ LoginApiKey {key : Text}
+        ⊎ LoginCode {code : Text}
+        ⊎ CancelLogin
+        ⊎ Logout
+        ⊎ Refresh
+        ⊎ RefreshUsage
+        ⊎ Versions
+        ⊎ AddAccount
+        ⊎ AccountLoginCode {account : Text, code : Text}
+        ⊎ CancelAccountLogin {account : Text}
+        ⊎ RemoveAccount {account : Text}
+        ⊎ SetPooling {seat : Seat, pooling : Pooling}
+
+command_styles : Text → Style
+  "Command"  ↦ (tagged_by "command") {
+      is_strict = True,
+      names = [
+          ("LoginApiKey", "login-api-key"),
+          ("LoginCode", "login-code"),
+          ("CancelLogin", "cancel-login"),
+          ("RefreshUsage", "refresh-usage"),
+          ("AddAccount", "add-account"),
+          ("AccountLoginCode", "account-login-code"),
+          ("CancelAccountLogin", "cancel-account-login"),
+          ("RemoveAccount", "remove-account"),
+          ("SetPooling", "set-pooling")]}
+  name       ↦ request_styles name
+
+command_in : Json → Command ✗ Failure
+  value ↦ decoded value shape command_styles
+      ▷ (✗ Unfit _ why ✗ bad_request ("decode an engine command: " ⧺ why))
+
+engines_shown : App × Call → Task Answer ✗ Failure needs Engineering
+  app, call ⇒
+    compact = flag_asked call "compact"
+    found   ← each_status app.hub.fleet engines
+    ! ok (Arr (map found (status ↦ compact ▷ (
+        True  ↦ compact_json status;
+        False ↦ status_json status))))
+
+each_status : Fleet × List EngineId → Task (List EngineStatus) ✗ Failure
+  _, []                 ⇒ ! []
+  fleet, engine ∷ rest  ⇒
+    bay   ← looked_at fleet engine
+    later ← each_status fleet rest
+    ! status_of bay ∷ later
+
+engine_in : Text → EngineId ✗ Failure
+  name ↦ engine_named name ▷ (
+      Some engine ↦ engine;
+      None        ✗ bad_request ("there is no engine `" ⧺ name ⧺ "`"))
+
+engine_routed : App × Call × Text × List Text → Task Answer ✗ Failure needs Engineering
+  app, call, name, rest ⇒
+    engine = engine_in name
+    ⇒ (call.method, rest) ▷ (
+        ("PUT", ["default-model"])  ↦ model_chosen app call engine;
+        ("PUT", ["default-access"]) ↦ engine_chosen app engine;
+        ("PUT", ["model-config"])   ↦ model_configured app call engine;
+        ("PUT", ["model-groups"])   ↦ group_opened app call engine;
+        ("GET", ["commands"])       ↦ commands_shown app engine;
+        ("POST", ["commands"])      ↦ commanded app call engine;
+        _                           ↦ nowhere ())
+
+nowhere : 𝟙 → Task Answer ✗ Failure
+  () ⇒ ! nothing_there
+
+commands_shown : App × EngineId → Task Answer ✗ Failure
+  app, engine ⇒
+    bay ← looked_at app.hub.fleet engine
+    ! ok (Arr (map (status_of bay).commands command_json))
+
+commanded : App × Call × EngineId → Task Answer ✗ Failure needs Engineering
+  app, call, engine ⇒
+    command = command_in (json_in call)
+    ← obeyed app engine command
+    bay     ← looked_at app.hub.fleet engine
+    ! ok (status_json (status_of bay))
+
+obeyed : App × EngineId × Command → Task 𝟙 ✗ Failure needs Engineering
+  app, engine, command ⇒ ⇒ command ▷ (
+      Install                    ↦ moving app engine AnyVersion;
+      Update                     ↦ moving app engine Newest;
+      Rollback                   ↦ moving app engine Former;
+      Use version                ↦ moving app engine (Exact (validated engine version));
+      Login                      ↦ logged_in app.hub.fleet engine;
+      LoginApiKey key            ↦ key_given app.hub.fleet engine (checked_key engine key);
+      LoginCode code             ↦ code_given app.hub.fleet engine Primary code;
+      CancelLogin                ↦ login_cancelled app.hub.fleet engine Primary;
+      Logout                     ↦ logged_out app.hub.fleet engine;
+      Refresh                    ↦ looked_anew app engine;
+      RefreshUsage               ↦ given_later app (ReadUsage engine);
+      Versions                   ↦ versions_read app engine;
+      AddAccount                 ↦ account_joined app engine;
+      AccountLoginCode account code ↦ code_given app.hub.fleet engine (Pooled account) code;
+      CancelAccountLogin account ↦ login_cancelled app.hub.fleet engine (Pooled account);
+      RemoveAccount account      ↦ account_removed app.hub.fleet engine account;
+      SetPooling seat pooling    ↦ pooling_marked app.hub.fleet engine seat pooling)
+
+moving : App × EngineId × Target → Task 𝟙 ✗ Failure
+  app, engine, target ⇒ ⇒ given_later app (ChangeVersion {engine, target})
+
+given_later : App × Errand → Task 𝟙 ✗ Failure
+  app, errand ⇒
+    ← errand_given app errand
+    ! ()
+
+checked_key : EngineId × Text → Text ✗ Failure
+  engine, key ↦ 1 ≤ size ∧ size ≤ 4096 ∧ every (characters key) (c ↦ c ∈ '!'‥'~') ▷ (
+      True  ↦ key;
+      False ✗ engine_refused (refusals.ApiKeyInvalid engine))
+      where size = #(bytes key)
+
+looked_anew : App × EngineId → Task 𝟙 ✗ Failure needs Engineering
+  app, engine ⇒
+    ← refreshed app.hub.fleet engine
+    ! ()
+
+versions_read : App × EngineId → Task 𝟙 ✗ Failure needs Engineering
+  app, engine ⇒
+    _ ← versions_listed app.hub.fleet engine
+    ! ()
+
+account_joined : App × EngineId → Task 𝟙 ✗ Failure needs Engineering
+  app, engine ⇒
+    _ ← account_added app.hub.fleet engine
+    ! ()
+
+usage_shown : App → Task Answer ✗ Failure needs Engineering
+  app ⇒
+    now   ← () @ now
+    found ← looked_up app.hub.store "read the token history" now counted_usage
+    ! ok (Arr found)
+
+counted_usage : Tx × ℤ → Task (Tx × List Json) ✗ DbError ⊎ Halt needs SQLite
+  tx, now ⇒ ⇒ token_history tx now

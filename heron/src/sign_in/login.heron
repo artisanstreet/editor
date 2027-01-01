@@ -1,4 +1,4 @@
-gives Letter ⊎, Entering, LoggingIn, prompt_seen, logged_in, key_saved
+gives Letter ⊎, Entering, LoggingIn, prompt_seen, logged_in, key_saved, CodeTaken ⊎
 
 use std/data/bytes (lossy_text)
 use std/system/clock (steady_time)
@@ -25,7 +25,9 @@ port prompt_seen : Prompt → 𝟙
 ports Entering  = opencode.Holding, Keeping, read_pipe
 ports LoggingIn = Entering, prompt_seen
 
-Letter = Coded {code : Text, told : Mailbox (Maybe Text)}
+CodeTaken = Taken ⊎ NobodyAsks ⊎ InputClosed ⊎ Unsent Text
+
+Letter = Coded {code : Text, told : Mailbox CodeTaken}
        ⊎ Cancelled
        ⊎ Said Text
        ⊎ Silent
@@ -139,22 +141,22 @@ read_further : Login × Text × List Letter → Task (Maybe Text)
     ← news ▷ (Some prompt ↦ prompt @ prompt_seen; None ↦ answer ())
     ⇒ each_followed (login {reading}) later
 
-code_sent : Login × Text × Mailbox (Maybe Text) × List Letter → Task (Maybe Text)
+code_sent : Login × Text × Mailbox CodeTaken × List Letter → Task (Maybe Text)
     needs write_pipe, steady_time, prompt_seen, Ending
   login, code, told, later ⇒
     trouble ← login.tree.engine.input ▷ (
         Some pipe ↦ typed pipe (trimmed code ⧺ "\n") login.post.engine;
-        None      ↦ answer
-            (Some ("the " ⧺ display_name login.post.engine ⧺ " sign-in no longer accepts input")))
+        None      ↦ answer InputClosed)
     ← post told trouble
     ⇒ each_followed login later
 
-typed : Pipe × Text × EngineId → Task (Maybe Text) needs write_pipe
+typed : Pipe × Text × EngineId → Task CodeTaken needs write_pipe
   pipe, words, engine ⇒ ⇒ (pipe, bytes words)
       @ write_pipe
       ▷ (
-          _     ↦ None;
-          ✗ why ↦ Some ("send the code to the " ⧺ display_name engine ⧺ " sign-in: " ⧺ reason why))
+          _     ↦ Taken;
+          ✗ why ↦
+              Unsent ("send the code to the " ⧺ display_name engine ⧺ " sign-in: " ⧺ reason why))
 
 last_heard : Login × List Letter → Task (Maybe Text) needs steady_time
   login, later ⇒

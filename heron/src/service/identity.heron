@@ -1,0 +1,31 @@
+gives Identifying, own_identity
+
+use sqlite (DbError, SQLite)
+use api/failure (Failure, internal)
+use runs/store (looked_up, saved)
+use serving/identity (Identity, Minting, identity_in, identity_minted, identity_text)
+use store/extensions (secret_found, secret_or_kept)
+use store/live/store (Reading, Store, Writing)
+use store/tx (Halt, Tx)
+
+ports Identifying = Reading, Writing, Minting
+
+identity_key = "forge_identity"
+
+own_identity : Store → Task Identity ✗ Failure needs Identifying
+  store ⇒
+    stored   ← looked_up store "read Forge's stored identity" identity_key secret_found
+    text     ← stored ▷ (Some text ↦ known text; None ↦ made_identity store)
+    identity = identity_in text ▷ (✗ why ✗ internal ("decode Forge's identity: " ⧺ why))
+    ! identity
+
+known : Text → Task Text ✗ Failure
+  text ⇒ ! text
+
+made_identity : Store → Task Text ✗ Failure needs Identifying
+  store ⇒
+    identity ← identity_minted "artisan-forge" ▷ (✗ _ ✗ internal "generate Forge's identity")
+    ⇒ saved store "save Forge's new identity" (identity_text identity) first_kept
+
+first_kept : Tx × Text → Task (Tx × Text) ✗ DbError ⊎ Halt needs SQLite
+  tx, text ⇒ ⇒ secret_or_kept tx identity_key text

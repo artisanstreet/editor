@@ -6,7 +6,8 @@ use std/data/list (any, find_first, flat_map, sorted, sorted_by, unique_by)
 use std/database/sqlite (checked_query)
 use std/format/json (Json)
 use sqlite (DbError, SQLite)
-use api/failure (Failure, bad_request, conflicting)
+use api/failure (Failure, mcp_refused)
+use api/refusal/mcp as mcp
 use api/mcp_server (McpServer, Mutation, servers_from, servers_json)
 use store/drafts (PromptEdit, prompt_known, prompt_saved)
 use store/rows (ValueRow)
@@ -97,13 +98,13 @@ unchanged : ServersChanged × McpServer → McpServer ✗ Failure
   changed, previous ↦
       find_first changed.servers (server ↦ server.name = previous.name) = Some previous ▷ (
           True  ↦ previous;
-          False ✗ conflicting ("MCP entry " ⧺ previous.name ⧺ " changed; reload before saving"))
+          False ✗ mcp_refused (mcp.Changed previous.name))
 
 accepted : ServersChanged × McpServer × Maybe Text → McpServer ✗ Failure
-  _, server, _             ✗ bad_request "MCP server needs a name"   when trimmed server.name = ""
-  _, server, _             ✗ bad_request ("MCP server " ⧺ server.name ⧺ " needs a command or URL")
+  _, server, _             ✗ mcp_refused mcp.Unnamed   when trimmed server.name = ""
+  _, server, _             ✗ mcp_refused (mcp.TargetMissing server.name)
       when trimmed server.command = "" ∧ (server.url ▷ (Some url ↦ trimmed url = ""; None ↦ True))
-  changed, server, before  ✗ conflicting ("MCP name " ⧺ server.name ⧺ " already exists")
+  changed, server, before  ✗ mcp_refused (mcp.NameTaken server.name)
       when before ≠ Some server.name ∧ any changed.servers (other ↦ other.name = server.name)
   _, server, _             ↦ server
 
