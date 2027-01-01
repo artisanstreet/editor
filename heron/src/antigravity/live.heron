@@ -10,10 +10,12 @@ use std/text/text (lower, split)
 use antigravity/brain
 use antigravity/turn
 use engine/input
+use engine/guest (say_event)
 use engine/link
 use engine/tree
 use event (Outcome)
 use json as json
+use trouble (reason)
 
 ports Living = Starting, BrainFiles, Linking, read_bytes, wall_time
 
@@ -109,7 +111,7 @@ sent : Live × Json → Task Done needs write_pipe
 images_at : List Text × List Json → Task (List Json) ✗ Text needs read_bytes
   [], found            ⇒ ! reverse found
   path ∷ paths, found  ⇒
-    content ← path @ read_bytes ▷ (✗ why ✗ "read image " ⧺ path ⧺ ": " ⧺ explained why)
+    content ← path @ read_bytes ▷ (✗ why ✗ "read image " ⧺ path ⧺ ": " ⧺ reason why)
     ⇒ images_at paths (image_block path content ∷ found)
 
 image_block : Text × Array Byte → Json

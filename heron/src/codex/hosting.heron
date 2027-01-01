@@ -13,6 +13,7 @@ use engine/input
 use engine/lines as lines
 use engine/tree
 use json as json
+use trouble (reason)
 
 ports Hosting = Starting, read_pipe, write_pipe, steady_time, sleep, make_folder, file_facts
 
@@ -191,7 +192,7 @@ Beginning = Begun Tree ⊎ Unbegun Text
 
 beginning : House × ℤ × s.Launch → Task House needs Hosting
   house, server, launch ⇒
-    begun ← spawned launch ▷ (tree ↦ Begun tree; ✗ why ↦ Unbegun (explained why))
+    begun ← spawned launch ▷ (tree ↦ Begun tree; ✗ why ↦ Unbegun (reason why))
     ⇒ begun ▷ (
         Unbegun why ↦ happening house (s.NotBegun server why);
         Begun tree  ↦ settled house server tree)
@@ -271,7 +272,7 @@ sent : Pipe × Text → Task Delivery needs write_pipe
   pipe, line ⇒
     problem ← (pipe, bytes (line ⧺ "\n"))
         @ write_pipe
-        ▷ (_ ↦ None; ✗ why ↦ Some ("write to the ChatGPT app-server: " ⧺ explained why))
+        ▷ (_ ↦ None; ✗ why ↦ Some ("write to the ChatGPT app-server: " ⧺ reason why))
     ! problem ▷ (None ↦ Kept pipe; Some why ↦ Lost why)
 
 delivery_of : Running Delivery → Task Delivery

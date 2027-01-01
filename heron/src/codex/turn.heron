@@ -5,7 +5,7 @@ use std/data/map as maps
 use std/format/json (Json)
 use std/number/integer (smaller)
 use std/text/text (holds)
-use claude/command (compact_argument)
+use engine/command (compact_argument)
 use codex/decoder as d
 use codex/frame (Unreadable)
 use codex/settings

@@ -1,0 +1,639 @@
+gives Residing, resided
+
+use std/data/list (flat_map)
+use std/encoding/base64 (to_base64)
+use std/format/json (Json)
+use std/system/path (file_name)
+use engine/command (compact_argument)
+use engine/guest
+use engine/input
+use engine/link (clock)
+use engine/lodging (Home, left, lodged, vacating, woke)
+use engine/resident as resident
+use event
+use json as json (at)
+use opencode/decoder as d
+use opencode/goal (NativeGoal, goal_in)
+use opencode/host
+use opencode/requests
+use opencode/seat
+use trouble (reason)
+
+ports Residing = Serving, read_bytes
+
+End = Closed Outcome ⊎ Broke Text ⊎ Lost Text
+
+Live = Live {
+    home : Home,
+    guest : Guest,
+    is_woken : Bool,
+    seat : Seat,
+    order : Order,
+    applied : Seat,
+    host : Host,
+    session : Text,
+    decoder : d.Decoder,
+    pumps : List (Running 𝟙),
+    end : Maybe End}
+
+settle_grace = 5000
+
+resided : Home × Guest → Task 𝟙 needs Residing
+  home, guest ⇒
+    box   ← mailbox ()
+    calls ← start (passing_calls home.calls box)
+    ← welcomed home box guest
+    ⇒ stop calls
+
+welcomed : Home × Mailbox Letter × Guest → Task 𝟙 needs Residing
+  home, box, guest ⇒ ⇒ guest ▷ (
+      Guest (ForOpenCode seat order) False _ _ _ ↦ beginning home box guest seat order [];
+      _ ↦ tell guest (Over Succeeded))
+
+beginning : Home × Mailbox Letter × Guest × Seat × Order × List Letter → Task 𝟙 needs Residing
+  home, box, guest, seat, order, later ⇒
+    pumps  ← pumps_for guest box
+    opened ← opened seat box later None
+    ⇒ opened ▷ (
+        Open host    ↦ greeted home guest seat order host pumps;
+        Unopened why ↦ unlaunched guest pumps
+            (Broken {message = "start the OpenCode server: " ⧺ why, retry = None});
+        _            ↦ unlaunched guest pumps Stopped)
+
+unlaunched : Guest × List (Running 𝟙) × Outcome → Task 𝟙
+  guest, pumps, outcome ⇒
+    ← all_stopped pumps
+    ⇒ tell guest (Over outcome)
+
+pumps_for : Guest × Mailbox Letter → Task (List (Running 𝟙))
+  guest, box ⇒
+    inputs ← start (passing_steers guest.inputs box)
+    stops  ← start (passing_stops guest.stops box)
+    ! [inputs, stops]
+
+passing_calls : Mailbox Call × Mailbox Letter → Task 𝟘
+  calls, box ⇒
+    found ← letters calls
+    ← all_posted box (map found (call ↦ Called call))
+    ⇒ passing_calls calls box
+
+passing_steers : Mailbox Input × Mailbox Letter → Task 𝟙
+  inputs, box ⇒
+    found ← letters inputs
+    ← all_posted box (map found (input ↦ Steering input))
+    ⇒ passing_steers inputs box
+
+passing_stops : Mailbox 𝟙 × Mailbox Letter → Task 𝟙
+  stops, box ⇒
+    _ ← letters stops
+    ⇒ post box StopAsked
+
+all_posted : Mailbox Letter × List Letter → Task 𝟙
+  _, []               ⇒ ! ()
+  box, letter ∷ rest  ⇒
+    ← post box letter
+    ⇒ all_posted box rest
+
+all_stopped : List (Running 𝟙) → Task 𝟙
+  []             ⇒ ! ()
+  worker ∷ rest  ⇒
+    ← stop worker
+    ⇒ all_stopped rest
+
+greeted : Home × Guest × Seat × Order × Host × List (Running 𝟙) → Task 𝟙 needs Residing
+  home, guest, seat, order, host, pumps ⇒
+    (host, trouble) ← subscribed host
+    live            = Live {
+        home,
+        guest,
+        is_woken = False,
+        seat,
+        order,
+        applied = seat,
+        host,
+        session = "",
+        decoder = d.fresh,
+        pumps,
+        end = None}
+    ⇒ (host.is_halted, trouble) ▷ (
+        (True, _)     ↦ closing live Stopped;
+        (_, Some why) ↦ failing live ("open OpenCode's event stream: " ⧺ why);
+        _             ↦ opening live order)
+
+opening : Live × Order → Task 𝟙 needs Residing
+  live, order ⇒
+    live ← (order.session ▷ (Some session ↦ resumed live session; None ↦ created live order))
+    ⇒ live.end ▷ (None ↦ begun live order; _ ↦ ended live)
+
+resumed : Live × Text → Task Live needs Residing
+  live, session ⇒
+    live ← demanded live (choose_agent session agent_name)
+        ("switch OpenCode session " ⧺ session ⧺ " to agent " ⧺ agent_name)
+    live ← with_model live session live.seat
+    ! live {session}
+
+with_model : Live × Text × Seat → Task Live needs Residing
+  live, session, seat ⇒ ⇒ choose_model session seat.model seat.variant ▷ (
+      None      ↦ answer live;
+      Some wish ↦ demanded live wish
+          ("switch OpenCode session " ⧺ session ⧺ " to model "
+              ⧺ (wish.body ▷ (Some body ↦ json.written (at body "model"); None ↦ ""))))
+
+created : Live × Order → Task Live needs Residing
+  live, order ⇒
+    (live, reply) ← wished live
+        (create_session live.seat.folder live.seat.model live.seat.variant order.title)
+        "create an OpenCode session"
+    ! reply ▷ (
+        None       ↦ live;
+        Some value ↦ id_in value ▷ (
+            Some session ↦ live {session};
+            None         ↦ live {end = Some (Broke "OpenCode created a session without an id")}))
+
+demanded : Live × Wish × Text → Task Live needs Residing
+  live, wish, doing ⇒
+    (live, _) ← wished live wish doing
+    ! live
+
+wished : Live × Wish × Text → Task (Live × Maybe Json) needs Residing
+  live, wish, doing   when live.end = None ⇒
+    (host, told) ← ask live.host wish
+    live         = live {host}
+    ! told ▷ (
+        Replied value ↦ (live, Some value);
+        Unreplied why ↦ (live {end = Some (Broke (doing ⧺ ": " ⧺ why))}, None);
+        _             ↦ (live {end = Some (Closed Stopped)}, None))
+  live, _, _ ⇒ ! (live, None)
+
+begun : Live × Order → Task 𝟙 needs Residing
+  live, order ⇒
+    ← tell live.guest (Said (Session live.session))
+    live ← with_commands (live {decoder = d.follow_root d.fresh live.session})
+    live ← goal_refreshed live False ""
+    live ← quieted live
+    live ← sending live order.first
+    ⇒ conversing live
+
+quieted : Live → Task Live
+  live ⇒ ! live.end ▷ (Some (Broke _) ↦ live {end = None}; _ ↦ live)
+
+with_commands : Live → Task Live needs Residing
+  live ⇒
+    (host, first)  ← ask live.host (Wish {method = "GET", path = "/api/command", body = None})
+    (host, second) ← first ▷ (
+        Replied _ ↦ answer (host, first);
+        _         ↦ ask host (Wish {method = "GET", path = "/command", body = None}))
+    ← second ▷ (
+        Replied value ↦ commands_in value ▷ (
+            Some commands ↦ tell live.guest (Said (Commands commands));
+            None          ↦ answer ());
+        _             ↦ answer ())
+    ! live {host, end = second = Halted ▷ (True ↦ Some (Closed Stopped); False ↦ live.end)}
+
+said : Live × (d.Decoder × List Event) → Task Live
+  live, (decoder, events) ⇒
+    ← all_told live.guest events
+    ! live {decoder}
+
+goal_refreshed : Live × Bool × Text → Task Live needs Residing
+  live, is_awaited, doing ⇒
+    (live, reply) ← wished live (goal_read live.session) (doing ⧺ "read the goal")
+    ⇒ reply ▷ (None ↦ answer live; Some value ↦ goal_told live is_awaited doing value)
+
+goal_told : Live × Bool × Text × Json → Task Live
+  live, is_awaited, doing, value ⇒
+      ⇒ (goal_in (at value "output") ▷ (goal ↦ Goal goal; ✗ _ ↦ Undecoded)) ▷ (
+          Undecoded ↦ answer (live {end = Some (Broke (doing ⧺ "decode the goal"))});
+          Goal goal ↦ said live
+              (d.goal_changed
+                  (is_awaited ▷ (True ↦ d.await_goal live.decoder goal; False ↦ live.decoder))
+                  live.session goal))
+
+Goal = Goal (Maybe NativeGoal) ⊎ Undecoded
+
+sending : Live × Prompt → Task Live needs Residing
+  live, prompt ⇒ ⇒ live.end ▷ (
+      Some _ ↦ answer live;
+      None   ↦ (compact_argument prompt.words, goal_argument prompt.words) ▷ (
+          (Some rest, _) ↦ compacting live prompt rest;
+          (_, Some rest) ↦ pursuing live prompt rest;
+          _              ↦ prompting live prompt (Some prompt.id)))
+
+sending_words : Live × Text → Text
+  live, id ↦ "send message " ⧺ id ⧺ " to OpenCode session " ⧺ live.session ⧺ ": "
+
+compacting : Live × Prompt × Text → Task Live needs Residing
+  live, prompt, rest ⇒
+    live ← said live (d.start_compaction live.decoder live.session)
+    live ← demanded live (compact live.session) (sending_words live prompt.id ⧺ "run /compact")
+    ⇒ live.end ▷ (
+        Some _ ↦ said live (d.fail_compaction live.decoder live.session);
+        None   ↦ compacted live prompt rest)
+
+compacted : Live × Prompt × Text → Task Live
+  live, prompt, rest ⇒
+    ← tell live.guest (Said (InputAccepted prompt.id))
+    ! rest = "" ∧ prompt.images = [] ▷ (
+        True  ↦ live;
+        False ↦ live {
+            decoder = d.queue_after_compaction live.decoder
+                (d.Follow {id = prompt.id, text = rest, images = prompt.images})})
+
+pursuing : Live × Prompt × Text → Task Live needs Residing
+  live, prompt, rest ⇒
+    (live, files) ← files_of live prompt
+    live          ← demanded live (goal_command live.session rest files)
+        (sending_words live prompt.id ⧺ "run /goal: send the goal command")
+    live          ← goal_refreshed live True (sending_words live prompt.id ⧺ "run /goal: ")
+    ← live.end ▷ (None ↦ tell live.guest (Said (InputAccepted prompt.id)); _ ↦ answer ())
+    ! live
+
+prompting : Live × Prompt × Maybe Text → Task Live needs Residing
+  live, message, steer ⇒
+    (live, files) ← files_of live message
+    (live, reply) ← wished live (prompt live.session message.words files)
+        (sending_words live message.id ⧺ "send the prompt")
+    ⇒ reply ▷ (
+        None       ↦ answer live;
+        Some value ↦ id_in value ▷ (
+            Some id ↦ said live (d.prompt_sent live.decoder id steer);
+            None    ↦ answer
+                (live {
+                    end = Some
+                        (Broke
+                            (sending_words live message.id
+                                ⧺ "OpenCode admitted the prompt without a message id"))})))
+
+Files = Files (List Json) ⊎ Unfiled Text
+
+files_of : Live × Prompt → Task (Live × List Json) needs read_bytes
+  live, message ⇒
+    found ← each_file message.images [] ▷ (files ↦ Files files; ✗ why ↦ Unfiled why)
+    ! found ▷ (
+        Files files ↦ (live, files);
+        Unfiled why ↦ (
+            live {
+                end = live.end ▷ (
+                    None ↦ Some (Broke (sending_words live message.id ⧺ why));
+                    end  ↦ end)},
+            []))
+
+each_file : List Text × List Json → Task (List Json) ✗ Text needs read_bytes
+  [], found            ⇒ ! reverse found
+  path ∷ paths, found  ⇒
+    content ← path @ read_bytes ▷ (✗ why ✗ "read image " ⧺ path ⧺ ": " ⧺ reason why)
+    ⇒ each_file paths
+        (Obj [
+                ("uri", Str ("data:" ⧺ image_kind path ⧺ ";base64," ⧺ to_base64 content)),
+                ("name", Str (file_name path))] ∷ found)
+
+conversing : Live → Task 𝟙 needs Residing
+  live ⇒
+    (decoder, follow) = live.end ▷ (
+        None ↦ d.take_after_compaction live.decoder;
+        _    ↦ (live.decoder, None))
+    live              = live {decoder}
+    ⇒ (live.end, follow) ▷ (
+        (Some _, _)      ↦ ended live;
+        (_, Some follow) ↦ followed live follow;
+        _                ↦ listening live)
+
+followed : Live × d.Follow → Task 𝟙 needs Residing
+  live, follow ⇒
+    live ←
+        prompting live (Prompt {id = follow.id, words = follow.text, images = follow.images}) None
+    ⇒ conversing live
+
+listening : Live → Task 𝟙 needs Residing
+  live ⇒ ⇒ d.is_idle live.decoder ∨ d.should_park live.decoder ▷ (
+      True  ↦ resting live;
+      False ↦ heeding live)
+
+resting : Live → Task 𝟙 needs Residing
+  live ⇒
+    now              ← clock ()
+    (live, steering) ← waiting_input live now []
+    ⇒ steering ▷ (
+        Some input ↦ steered live input;
+        None       ↦ d.is_idle live.decoder ▷ (
+            True  ↦ closing live (outcome_of live.decoder);
+            False ↦ parking live))
+
+waiting_input : Live × ℤ × List Letter → Task (Live × Maybe Input) needs Residing
+  live, now, seen ⇒
+    (host, letter) ← next_letter live.host (Some now)
+    back           = live {host = host {later = reverse seen ⧺ host.later}}
+    ⇒ letter ▷ (
+        Some (Steering input) ↦ answer (back, Some input);
+        Some other            ↦ waiting_input (live {host}) now (other ∷ seen);
+        None                  ↦ answer (back, None))
+
+outcome_of : d.Decoder → Outcome
+  decoder ↦ d.failure decoder ▷ (
+      None                         ↦ Succeeded;
+      Some (d.OverLimit message)   ↦ Broken {message, retry = None};
+      Some (d.Failing message why) ↦ Broken {message, retry = why})
+
+steered : Live × Input → Task 𝟙 needs Residing
+  live, input ⇒
+    live ← handled live input
+    ⇒ conversing live
+
+handled : Live × Input → Task Live needs Residing
+  live, Steer message True   when d.is_open live.decoder ⇒
+    (host, _) ← ask live.host (interrupt live.session)
+    ⇒ sending (live {host}) message
+  live, Steer message _  ⇒ ⇒ sending live message
+  live, DropGoal         ⇒
+    live ← demanded live (goal_command live.session "clear" [])
+        ("clear the goal of OpenCode session " ⧺ live.session ⧺ ": send the goal command")
+    ⇒ live.end ▷ (None ↦ said live (d.goal_changed live.decoder live.session None); _ ↦ answer live)
+  live, Reply key reply ⇒
+    (decoder, answered) = d.answer live.decoder key reply
+    ⇒ replying (live {decoder}) key answered
+
+replying : Live × Text × d.Answered → Task Live needs Residing
+  live, key, answered ⇒ ⇒ answered ▷ (
+      d.Unexpected           ↦ answer live;
+      d.Invalid event        ↦ said live (live.decoder, [event]);
+      d.Replied reply events ↦ replied live key reply events)
+
+replied : Live × Text × d.Reply × List Event → Task Live needs Residing
+  live, key, reply, events ⇒
+    live ← demanded live
+        (Wish {
+            method = reply.method ▷ (d.Post ↦ "POST"; d.Delete ↦ "DELETE"),
+            path = reply.path,
+            body = reply.body})
+        ("answer OpenCode request " ⧺ reply.path ⧺ " for item " ⧺ key)
+    ⇒ live.end ▷ (None ↦ said live (live.decoder, events); _ ↦ answer live)
+
+heeding : Live → Task 𝟙 needs Residing
+  live ⇒
+    (host, letter) ← next_letter live.host None
+    live           = live {host}
+    ⇒ letter ▷ (
+        Some (Steering input) ↦ steered live input;
+        Some StopAsked        ↦ ended (live {end = Some (Closed Stopped)});
+        Some (Happened data)  ↦ happened live data;
+        Some StreamOver       ↦
+            ended (live {end = Some (Lost "OpenCode's event stream closed mid-run")});
+        Some OutputOver       ↦ ended (live {end = Some (Lost "OpenCode exited mid-run")});
+        Some (Unprinted why)  ↦ ended (live {end = Some (Broke why)});
+        _                     ↦ heeding live)
+
+Hearing = Hearing (d.Decoder × List Event) ⊎ Unheard
+
+happened : Live × Text → Task 𝟙 needs Residing
+  live, data ⇒
+    heard = d.hear live.decoder data ▷ (decoder, events ↦ Hearing (decoder, events); ✗ _ ↦ Unheard)
+    ⇒ heard ▷ (
+        Unheard      ↦ ended (live {end = Some (Broke "decode an OpenCode event")});
+        Hearing news ↦ spoken live news)
+
+spoken : Live × (d.Decoder × List Event) → Task 𝟙 needs Residing
+  live, news ⇒
+    live ← said live news
+    ⇒ conversing live
+
+ended : Live → Task 𝟙 needs Residing
+  live ⇒ ⇒ live.end ▷ (
+      Some (Closed Stopped) ↦ interrupting live;
+      Some (Closed outcome) ↦ closing live outcome;
+      Some (Broke why)      ↦ failing live why;
+      Some (Lost why)       ↦ lost live why;
+      None                  ↦ closing live Succeeded)
+
+interrupting : Live → Task 𝟙 needs Residing
+  live   when live.session = "" ⇒ ⇒ closing live Stopped
+  live  ⇒
+    (host, told) ← insisted live.host (interrupt live.session)
+    live         = live {host}
+    ⇒ told ▷ (
+        Unreplied why ↦ failing live ("interrupt OpenCode session " ⧺ live.session ⧺ ": " ⧺ why);
+        _             ↦ interrupted live)
+
+interrupted : Live → Task 𝟙 needs Residing
+  live ⇒
+    live ← said live (d.cancel live.decoder)
+    ⇒ closing live Stopped
+
+lost : Live × Text → Task 𝟙 needs Residing
+  live, why   when ¬ live.is_woken ⇒ ⇒ failing live why
+  live, _  ⇒
+    (live, later) ← shut_down live
+    ← all_stopped live.pumps
+    ⇒ beginning live.home live.host.box live.guest live.seat (recovering live.order live.session)
+        later
+
+closing : Live × Outcome → Task 𝟙 needs Residing
+  live, outcome ⇒
+    _ ← shut live.host
+    ← all_stopped live.pumps
+    ⇒ tell live.guest (Over outcome)
+
+failing : Live × Text → Task 𝟙 needs Residing
+  live, why ⇒
+    errors ← shut live.host
+    ← all_stopped live.pumps
+    ⇒ tell live.guest (Over (Broken {message = why ⧺ "; " ⧺ errors, retry = None}))
+
+parking : Live → Task 𝟙 needs Residing
+  live ⇒
+    live            ← said live (d.clear_background_wait live.decoder)
+    live            = live {decoder = d.start_next_run live.decoder}
+    carried         = d.live_keys live.decoder
+    ← lodged live.home
+    (live, lodging) ← lodging_given live []
+    ← tell live.guest (Parked {lodging, live = carried})
+    ← all_stopped live.pumps
+    arrived         ← letters_within live.host.box 0
+    ← tell live.guest (Over Succeeded)
+    now             ← clock ()
+    stay            = resident.stayed resident.Busy (working live.decoder)
+    ⇒ staying (Kept {
+        live = live {
+            host = live.host {later = keep (live.host.later ⧺ arrived) outlives_guest},
+            pumps = []},
+        lodging,
+        carried,
+        stay,
+        heard = [],
+        until = stay ▷ (resident.Settling ↦ Some (now + settle_grace); _ ↦ None)})
+
+outlives_guest : Letter → Bool
+  Steering _  ↦ False
+  StopAsked   ↦ False
+  _           ↦ True
+
+outlives_server : Letter → Bool
+  Called _    ↦ True
+  Steering _  ↦ True
+  StopAsked   ↦ True
+  _           ↦ False
+
+lodging_given : Live × List Letter → Task (Live × ℤ) needs Residing
+  live, seen ⇒
+    (host, letter) ← next_letter live.host None
+    ⇒ letter ▷ (
+        Some (Called (Lodging lodging)) ↦
+            answer (live {host = host {later = reverse seen ⧺ host.later}}, lodging);
+        Some other ↦ lodging_given (live {host}) (other ∷ seen);
+        None       ↦ lodging_given (live {host}) seen)
+
+working : d.Decoder → resident.Working
+  decoder ↦
+      resident.Working {is_in_turn = d.is_open decoder, has_background = d.has_background decoder}
+
+Kept = Kept {
+    live : Live,
+    lodging : ℤ,
+    carried : List Text,
+    stay : resident.Stay,
+    heard : List Event,
+    until : Maybe ℤ}
+
+staying : Kept → Task 𝟙 needs Residing
+  kept ⇒
+    (host, letter) ← next_letter kept.live.host kept.until
+    kept           = kept {live = kept.live {host}}
+    ⇒ letter ▷ (
+        None                          ↦ leaving kept resident.Rested;
+        Some (Called (Claimed guest)) ↦ claimed kept guest;
+        Some (Called LeaveNow)        ↦ leaving kept resident.Released;
+        Some (Happened data)          ↦ overheard kept data;
+        Some StreamOver               ↦ leaving kept resident.Exited;
+        Some OutputOver               ↦ leaving kept resident.Exited;
+        Some (Unprinted _)            ↦ leaving kept resident.Exited;
+        _                             ↦ staying kept)
+
+overheard : Kept × Text → Task 𝟙 needs Residing
+  kept, data ⇒
+    now   ← clock ()
+    heard = d.hear kept.live.decoder data ▷ (
+        decoder, events ↦ Hearing (decoder, events);
+        ✗ _             ↦ Unheard)
+    ⇒ heard ▷ (
+        Unheard                   ↦ leaving kept resident.Spoiled;
+        Hearing (decoder, events) ↦ moved
+            (kept {live = kept.live {decoder}, heard = kept.heard ⧺ events})
+            (resident.stayed kept.stay (working decoder)) now)
+
+moved : Kept × resident.Stay × ℤ → Task 𝟙 needs Residing
+  kept, stay, _   when stay = kept.stay ⇒ ⇒ staying kept
+  kept, stay, now  ⇒
+    ← stay ▷ (resident.Woke ↦ woke kept.live.home kept.lodging; _ ↦ answer ())
+    ⇒ staying
+        (kept {stay, until = stay ▷ (resident.Settling ↦ Some (now + settle_grace); _ ↦ None)})
+
+leaving : Kept × resident.Leaving → Task 𝟙 needs Residing
+  kept, why ⇒ ⇒ why ▷ (
+      resident.Rested   ↦ asked_last kept why False;
+      resident.Released ↦ asked_last kept why False;
+      _                 ↦ gone kept why)
+
+gone : Kept × resident.Leaving → Task 𝟙 needs Residing
+  kept, why ⇒
+    kept ← put_down kept
+    ⇒ asked_last kept why (resident.owes_run why kept.stay)
+
+put_down : Kept → Task Kept needs Residing
+  kept ⇒
+    (live, later) ← shut_down kept.live
+    (_, events)   = d.finish live.decoder
+    ! kept {live = live {host = live.host {later}}, heard = kept.heard ⧺ events}
+
+shut_down : Live → Task (Live × List Letter) needs Residing
+  live ⇒
+    _       ← shut live.host
+    arrived ← letters_within live.host.box 0
+    ! (live, keep (live.host.later ⧺ arrived) outlives_server)
+
+asked_last : Kept × resident.Leaving × Bool → Task 𝟙 needs Residing
+  kept, why, is_owed ⇒
+    kept          ← (is_owed ▷ (True ↦ owed_waited kept; False ↦ answer kept))
+    ← vacating kept.live.home kept.lodging
+    (kept, guest) ← last_claim kept None
+    ⇒ parted kept why guest
+
+owed_waited : Kept → Task Kept needs Residing
+  kept ⇒
+    (host, letter) ← next_letter kept.live.host None
+    ⇒ letter ▷ (
+        Some (Called (Claimed guest)) ↦ answer
+            (kept {live = kept.live {host = host {later = Called (Claimed guest) ∷ host.later}}});
+        Some (Called LeaveNow)        ↦ answer (kept {live = kept.live {host}});
+        _                             ↦ owed_waited (kept {live = kept.live {host}}))
+
+last_claim : Kept × Maybe Guest → Task (Kept × Maybe Guest) needs Residing
+  kept, guest ⇒
+    (host, letter) ← next_letter kept.live.host None
+    kept           = kept {live = kept.live {host}}
+    ⇒ letter ▷ (
+        Some (Called Vacated)         ↦ answer (kept, guest);
+        Some (Called (Claimed other)) ↦ last_claim kept (Some other);
+        _                             ↦ last_claim kept guest)
+
+parted : Kept × resident.Leaving × Maybe Guest → Task 𝟙 needs Residing
+  kept, resident.Rested, Some guest    ⇒ ⇒ claimed kept guest
+  kept, resident.Released, Some guest  ⇒
+    kept ← put_down kept
+    ← reported kept
+    ⇒ welcomed kept.live.home kept.live.host.box guest
+  kept, _, Some guest ⇒
+    ← all_told guest kept.heard
+    ⇒ again kept.live.home kept.live.host.box guest kept.live.session
+  kept, resident.Exited, None   ⇒ ⇒ reported kept
+  kept, resident.Spoiled, None  ⇒ ⇒ reported kept
+  kept, _, None                 ⇒
+    kept ← put_down kept
+    ⇒ reported kept
+
+reported : Kept → Task 𝟙
+  kept ⇒ ⇒ left kept.live.home kept.lodging kept.carried (resident.settled_statuses kept.heard)
+
+again : Home × Mailbox Letter × Guest × Text → Task 𝟙 needs Residing
+  home, box, guest, session ⇒ ⇒ guest ▷ (
+      Guest (ForOpenCode seat order) True _ _ _ ↦
+          beginning home box guest seat (recovering order session) [];
+      _ ↦ welcomed home box guest)
+
+recovering : Order × Text → Order
+  order, session ↦ order {
+      session = Some session,
+      first = order.first {words = resident.recovery_words, images = []}}
+
+claimed : Kept × Guest → Task 𝟙 needs Residing
+  kept, guest ⇒ ⇒ guest.errand ▷ (
+      ForOpenCode seat order ↦ resident.outlasts
+              (changes kept.live.seat seat (order.session ▷ (
+                  Some session ↦ session ≠ kept.live.session;
+                  None         ↦ False)))
+              guest.is_woken (working kept.live.decoder)
+          ▷ (True ↦ taken_over kept guest seat order; False ↦ replaced kept guest);
+      _                      ↦ replaced kept guest)
+
+replaced : Kept × Guest → Task 𝟙 needs Residing
+  kept, guest ⇒
+    kept ← put_down kept
+    ← all_told guest kept.heard
+    ⇒ welcomed kept.live.home kept.live.host.box guest
+
+taken_over : Kept × Guest × Seat × Order → Task 𝟙 needs Residing
+  kept, guest, seat, order ⇒
+    ← all_told guest kept.heard
+    pumps ← pumps_for guest kept.live.host.box
+    live  ← adjusted (kept.live {guest, pumps, is_woken = guest.is_woken, order}) seat
+    ← tell guest (Said (Session live.session))
+    live  ← guest.is_woken ▷ (True ↦ answer live; False ↦ sending live order.first)
+    ⇒ conversing live
+
+adjusted : Live × Seat → Task Live needs Residing
+  live, seat ⇒ ⇒ (live.applied.model, live.applied.variant) = (seat.model, seat.variant) ▷ (
+      True  ↦ answer live;
+      False ↦ adjusting live seat)
+
+adjusting : Live × Seat → Task Live needs Residing
+  live, seat ⇒
+    live ← with_model live live.session seat
+    ! live.end ▷ (None ↦ live {applied = seat}; Some (Broke _) ↦ live {end = None}; _ ↦ live)

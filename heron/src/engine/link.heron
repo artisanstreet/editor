@@ -1,21 +1,16 @@
-gives Link, News ⊎, Unwritten ⊎, Linking, next_input, cancelled, say_event, clock, linked, attached,
-    next_news, has_input, written_to, input_closed, exit_awaited, engine_killed, alone, unlinked,
-    all_said
+gives Link, News ⊎, Unwritten ⊎, Linking, clock, linked, attached, next_news, has_input, written_to,
+    input_closed, exit_awaited, engine_killed, alone, unlinked, all_said
 
 use std/data/list (item, split_when)
 use std/system/clock (steady_time)
 use std/system/process (Ended)
 use std/system/pipe (Pipe, close_pipe, read_pipe, write_pipe)
+use engine/guest (Visiting, cancelled, next_input, say_event)
 use engine/input
 use engine/lines as lines
 use engine/tree
 use event (Event)
-
-port next_input : 𝟙 → Maybe Input
-
-port cancelled : 𝟙 → 𝟙
-
-port say_event : Event → 𝟙
+use trouble (reason)
 
 ports Linking = Ending, next_input, cancelled, say_event, read_pipe, write_pipe, steady_time, sleep
 
@@ -111,7 +106,7 @@ one_input : 𝟙 → Task Source needs next_input
 one_part : Maybe Pipe → Task Source needs read_pipe
   None       ⇒ ! NoMore
   Some pipe  ⇒
-    more ← pipe @ read_pipe ▷ (part ↦ Read part; ✗ why ↦ Trouble (explained why))
+    more ← pipe @ read_pipe ▷ (part ↦ Read part; ✗ why ↦ Trouble (reason why))
     ! more ▷ (Read (Some part) ↦ Written pipe part; Read None ↦ NoMore; Trouble why ↦ Unread why)
 
 Part = Read (Maybe (Array Byte)) ⊎ Trouble Text
@@ -244,7 +239,7 @@ written_to : Link × Text → Task 𝟙 ✗ Unwritten needs write_pipe
       None      ↦ refused NoInput)
 
 written : Pipe × Text → Task 𝟙 ✗ Unwritten needs write_pipe
-  pipe, words ⇒ ⇒ (pipe, bytes (words ⧺ "\n")) @ write_pipe ▷ (✗ why ✗ WriteFailed (explained why))
+  pipe, words ⇒ ⇒ (pipe, bytes (words ⧺ "\n")) @ write_pipe ▷ (✗ why ✗ WriteFailed (reason why))
 
 refused : Unwritten → Task 𝟙 ✗ Unwritten
   why ⇒ ✗ why

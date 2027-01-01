@@ -1,0 +1,65 @@
+gives Stay ⊎, Working ⊎, Leaving ⊎, Change ⊎, stayed, owes_run, outlasts, settled_statuses,
+    recovery_words
+
+use std/data/list (any, every)
+use event
+use item (Status)
+
+Stay    = Busy ⊎ Settling ⊎ Woke
+Working = Working {is_in_turn : Bool, has_background : Bool}
+Leaving = Rested ⊎ Exited ⊎ Spoiled ⊎ Released
+Change  = Stranding ⊎ Adjusting
+
+recovery_words = "Your session ended unexpectedly while it worked in the background, so Artisan resumed it. Background work it was still running has stopped and its results will not arrive. Continue from where you left off; check the current state before repeating anything that may already have finished."
+
+stayed : Stay × Working → Stay
+  Woke, _            ↦ Woke
+  _, Working True _  ↦ Woke
+  _, Working _ True  ↦ Busy
+  _, _               ↦ Settling
+
+owes_run : Leaving × Stay → Bool
+  Exited, Woke   ↦ True
+  Spoiled, Woke  ↦ True
+  _, _           ↦ False
+
+outlasts : List Change × Bool × Working → Bool
+  _, True, _           ↦ True
+  changes, _, working  ↦ working.is_in_turn ∨ working.has_background ▷ (
+      True  ↦ ¬ any changes (change ↦ change = Stranding);
+      False ↦ changes = [])
+
+settled_statuses : List Event → List (Text × Status)
+  events ↦ keep (fold events [] latest) (_, status ↦ is_final status)
+
+latest : List (Text × Status) × Event → List (Text × Status)
+  known, Settled key status  ↦ with_status known key status
+  known, Shown item          ↦ with_status known item.key item.status
+  known, _                   ↦ known
+
+with_status : List (Text × Status) × Text × Status → List (Text × Status)
+  known, key, status ↦ any known (seen, _ ↦ seen = key) ▷ (
+      True  ↦ map known (seen, before ↦ (seen, seen = key ▷ (True ↦ status; False ↦ before)));
+      False ↦ known ⧺ [(key, status)])
+
+is_final : Status → Bool
+  Running       ↦ False
+  AwaitingUser  ↦ False
+  _             ↦ True
+
+law stayed
+  ∀ stay : Stay, working : Working.
+      (stayed stay working = Woke) = (stay = Woke ∨ working.is_in_turn)
+  ∀ stay : Stay, working : Working. stayed (stayed stay working) working = stayed stay working
+
+law outlasts
+  ∀ changes : List Change, working : Working. outlasts changes True working
+  ∀ working : Working. outlasts [] False working
+  ∀ changes : List Change. outlasts changes False (Working False False) = (changes = [])
+  ∀ changes : List Change, working : Working. outlasts (Stranding ∷ changes) False working = False
+
+law settled_statuses
+  ∀ rows : List (Bool × Status). every
+      (settled_statuses
+          (map rows (is_first, status ↦ Settled (is_first ▷ (True ↦ "a"; False ↦ "b")) status)))
+      (_, status ↦ is_final status)

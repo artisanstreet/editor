@@ -1,7 +1,8 @@
 gives Decoder, Answered ⊎, Reply ⊎, Method ⊎, Failing ⊎, Follow ⊎, fresh, follow_root,
     start_next_run, prompt_sent, hear, answer, start_compaction, fail_compaction,
     queue_after_compaction, take_after_compaction, await_goal, goal_changed, clear_background_wait,
-    cancel, finish, failure, is_idle, should_park, is_open, live_keys, background_summary
+    cancel, finish, failure, is_idle, should_park, is_open, live_keys, has_background,
+    background_summary
 
 use std/data/list (
     any, count, every, find_first, first, flat_map, is_empty, last, numbered, rest_of, sum)

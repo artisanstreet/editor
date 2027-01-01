@@ -1,0 +1,208 @@
+gives House, Home ⊎, News ⊎, Hosting, Stayed ⊎, reside, open_house, housed, visited, let_go,
+    is_lodging, closed, lodged, vacating, left, woke
+
+use std/data/list (any, first)
+use std/data/map as maps
+use engine/guest
+use engine/input
+use event (Event, Outcome)
+use item (Status)
+
+port reside : Home × Guest → 𝟙
+
+ports Hosting = reside
+
+House = House (Mailbox Notice)
+
+Home = Home {house : House, thread : Text, calls : Mailbox Call}
+
+News = Woke {thread : Text, lodging : ℤ}
+     ⊎ Closed {thread : Text, lodging : ℤ, carried : List Text, settled : List (Text × Status)}
+
+Stayed = Stayed {outcome : Outcome, parked : Maybe (ℤ × List Text)}
+
+Notice = Arrived Text Guest
+       ⊎ Lodged Text (Mailbox Call)
+       ⊎ Vacating Text ℤ (Mailbox Call)
+       ⊎ Reported News
+       ⊎ LetGo Text ℤ
+       ⊎ Asked Text ℤ (Mailbox Bool)
+       ⊎ Closing (Mailbox 𝟙)
+
+Room = Room {lodging : ℤ, calls : Mailbox Call}
+
+Rooms = Rooms {rooms : maps.Map Text Room, staying : List ℤ, count : ℤ, closers : List (Mailbox 𝟙)}
+
+Act = Settle Text Guest
+    ⊎ Call (Mailbox Call) Call
+    ⊎ Publish News
+    ⊎ Answer (Mailbox Bool) Bool
+    ⊎ Finish (Mailbox 𝟙)
+
+no_rooms = Rooms {rooms = maps.empty, staying = [], count = 0, closers = []}
+
+noticed : Rooms × Notice → Rooms × List Act
+  rooms, notice ↦ notice ▷ (
+      Arrived thread guest          ↦ maps.find rooms.rooms thread ▷ (
+          None      ↦ (rooms, [Settle thread guest]);
+          Some room ↦ emptied
+              (rooms {
+                  rooms = maps.drop rooms.rooms thread,
+                  staying = keep rooms.staying (other ↦ other ≠ room.lodging)})
+              [Call room.calls (Claimed guest)]);
+      Lodged thread calls           ↦ (
+          rooms {
+              rooms = maps.put rooms.rooms thread (Room {lodging, calls}),
+              staying = lodging ∷ rooms.staying,
+              count = lodging},
+          Call calls (Lodging lodging) ∷ (rooms.closers ▷ ([] ↦ []; _ ↦ [Call calls LeaveNow])))
+          where lodging = rooms.count + 1;
+      Vacating thread lodging calls ↦ (without rooms thread lodging, [Call calls Vacated]);
+      Reported (Closed thread lodging carried settled) ↦
+          emptied (rooms {staying = keep rooms.staying (other ↦ other ≠ lodging)}) [Publish
+              (Closed {thread, lodging, carried, settled})];
+      Reported news                 ↦ (rooms, [Publish news]);
+      LetGo thread lodging          ↦ room_at rooms thread lodging ▷ (
+          Some room ↦ (without rooms thread lodging, [Call room.calls LeaveNow]);
+          None      ↦ (rooms, []));
+      Asked thread lodging box      ↦
+          (rooms, [Answer box (room_at rooms thread lodging ▷ (Some _ ↦ True; None ↦ False))]);
+      Closing box                   ↦ emptied (rooms {closers = box ∷ rooms.closers})
+          (map (maps.values rooms.rooms) (room ↦ Call room.calls LeaveNow)))
+
+emptied : Rooms × List Act → Rooms × List Act
+  rooms, acts  ↦ (rooms {closers = rooms.closers}, acts ⧺ map rooms.closers (box ↦ Finish box))
+      when rooms.staying = []
+  rooms, acts  ↦ (rooms, acts)
+
+room_at : Rooms × Text × ℤ → Maybe Room
+  rooms, thread, lodging ↦ maps.find rooms.rooms thread ▷ (
+      Some room ↦ Some room when room.lodging = lodging;
+      _         ↦ None)
+
+without : Rooms × Text × ℤ → Rooms
+  rooms, thread, lodging ↦ room_at rooms thread lodging ▷ (
+      Some _ ↦ rooms {rooms = maps.drop rooms.rooms thread};
+      None   ↦ rooms)
+
+open_house : 𝟙 → Task House
+  () ⇒
+    box ← mailbox ()
+    ! House box
+
+notify : House × Notice → Task 𝟙
+  House box, notice ⇒ ⇒ post box notice
+
+housed : House × Mailbox News → Task 𝟘 needs Hosting
+  house, news ⇒ ⇒ housing house news no_rooms
+
+housing : House × Mailbox News × Rooms → Task 𝟘 needs Hosting
+  house, news, rooms ⇒
+    found ← house_letters house
+    rooms ← heeded house news rooms found
+    ⇒ housing house news rooms
+
+house_letters : House → Task (List Notice)
+  House box ⇒ ⇒ letters box
+
+heeded : House × Mailbox News × Rooms × List Notice → Task Rooms needs Hosting
+  _, _, rooms, []                    ⇒ ! rooms
+  house, news, rooms, notice ∷ rest  ⇒
+    (rooms, acts) = noticed rooms notice
+    ← performed house news acts
+    ⇒ heeded house news rooms rest
+
+performed : House × Mailbox News × List Act → Task 𝟙 needs Hosting
+  _, _, []                 ⇒ ! ()
+  house, news, act ∷ acts  ⇒
+    ← act ▷ (
+        Settle thread guest ↦ settled house thread guest;
+        Call calls call     ↦ post calls call;
+        Publish one         ↦ post news one;
+        Answer box reply    ↦ post box reply;
+        Finish box          ↦ post box ())
+    ⇒ performed house news acts
+
+settled : House × Text × Guest → Task 𝟙 needs Hosting
+  house, thread, guest ⇒
+    calls ← mailbox ()
+    _     ← start (residing (Home {house, thread, calls}) guest)
+    ! ()
+
+residing : Home × Guest → Task 𝟙 needs Hosting
+  home, guest ⇒ ⇒ (home, guest) @ reside
+
+visited : House × Text × Errand × Bool → Task Stayed needs Visiting
+  house, thread, errand, is_woken ⇒
+    inputs  ← mailbox ()
+    stops   ← mailbox ()
+    out     ← mailbox ()
+    ← notify house (Arrived thread (Guest {errand, is_woken, inputs, stops, out}))
+    sending ← start (passing_inputs inputs)
+    stopper ← start (passing_stop stops)
+    stayed  ← hearing out [] None
+    ← stop sending
+    ← stop stopper
+    ! stayed
+
+passing_inputs : Mailbox Input → Task 𝟙 needs next_input
+  box ⇒
+    input ← () @ next_input
+    ⇒ input ▷ (Some input ↦ passing_input box input; None ↦ answer ())
+
+passing_input : Mailbox Input × Input → Task 𝟙 needs next_input
+  box, input ⇒
+    ← post box input
+    ⇒ passing_inputs box
+
+passing_stop : Mailbox 𝟙 → Task 𝟙 needs cancelled
+  box ⇒
+    ← () @ cancelled
+    ⇒ post box ()
+
+hearing : Mailbox Told × List Told × Maybe (ℤ × List Text) → Task Stayed needs say_event
+  out, [], parked ⇒
+    found ← letters out
+    ⇒ hearing out found parked
+  out, told ∷ rest, parked ⇒ ⇒ told ▷ (
+      Said event          ↦ saying out event rest parked;
+      Parked lodging live ↦ hearing out rest (Some (lodging, live));
+      Over outcome        ↦ answer (Stayed {outcome, parked}))
+
+saying : Mailbox Told × Event × List Told × Maybe (ℤ × List Text) → Task Stayed needs say_event
+  out, event, rest, parked ⇒
+    ← event @ say_event
+    ⇒ hearing out rest parked
+
+let_go : House × Text × ℤ → Task 𝟙
+  house, thread, lodging ⇒ ⇒ notify house (LetGo thread lodging)
+
+is_lodging : House × Text × ℤ → Task Bool
+  house, thread, lodging ⇒
+    box   ← mailbox ()
+    ← notify house (Asked thread lodging box)
+    found ← letters box
+    ! first found = Some True
+
+closed : House → Task 𝟙
+  house ⇒
+    box ← mailbox ()
+    ← notify house (Closing box)
+    _   ← letters box
+    ! ()
+
+lodged : Home → Task 𝟙
+  home ⇒ ⇒ notify home.house (Lodged home.thread home.calls)
+
+vacating : Home × ℤ → Task 𝟙
+  home, lodging ⇒ ⇒ notify home.house (Vacating home.thread lodging home.calls)
+
+left : Home × ℤ × List Text × List (Text × Status) → Task 𝟙
+  home, lodging, carried, settled ⇒ ⇒ notify home.house (Reported (Closed {
+      thread = home.thread,
+      lodging,
+      carried,
+      settled}))
+
+woke : Home × ℤ → Task 𝟙
+  home, lodging ⇒ ⇒ notify home.house (Reported (Woke {thread = home.thread, lodging}))

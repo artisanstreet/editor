@@ -11,6 +11,7 @@ use std/time/iso8601 (instant_of, read_stamp)
 use antigravity/crew as crew
 use json as json (at, count_at, is_true, text_at)
 use shape
+use trouble (reason)
 
 ports BrainFiles = folder_entries, file_facts, link_facts, open_at, read_at, close_file
 
@@ -80,7 +81,7 @@ urgent_among : Text × List Text → Task Bool ✗ Text needs BrainFiles
 
 receipts_in : Text → Task Json ✗ Text needs BrainFiles
   path ⇒
-    content ← content_of path 0 largest_record ▷ (✗ NoFile _ ↦ bytes "{}"; ✗ why ✗ explained why)
+    content ← content_of path 0 largest_record ▷ (✗ NoFile _ ↦ bytes "{}"; ✗ why ✗ reason why)
     ! decoded path (Mapped Truth) content
 
 any_urgent : Text × List Text → Task Bool ✗ Text needs BrainFiles
@@ -102,7 +103,7 @@ ends_with_message : Text → Task Bool ✗ Text needs BrainFiles
 
 tail_of : Text × ℤ × ℤ → Task (Array Byte) ✗ Text needs BrainFiles
   _, _, 0         ⇒ ! []
-  path, start, _  ⇒ ⇒ content_of path start transcript_tail ▷ (✗ why ✗ explained why)
+  path, start, _  ⇒ ⇒ content_of path start transcript_tail ▷ (✗ why ✗ reason why)
 
 last_line : Array Byte × Bool → Maybe (Array Byte)
   tail, is_cut ↦
@@ -233,21 +234,21 @@ fresh_files : List Text × Maybe ℤ × Text × List Text → Task (List Text) �
       when #found > most_surveyed ⇒ ✗ "Antigravity's records in " ⧺ inbox ⧺ " are too many"
   [], _, _, found                    ⇒ ! reverse found
   path ∷ paths, since, inbox, found  ⇒
-    facts ← path @ link_facts ▷ (✗ why ✗ explained why)
+    facts ← path @ link_facts ▷ (✗ why ✗ reason why)
     ⇒ fresh_files paths since inbox (is_fresh facts since ▷ (True ↦ path ∷ found; False ↦ found))
 
 is_fresh : FileFacts × Maybe ℤ → Bool
   facts, since ↦ facts.kind = file.Plain ∧ (since ▷ (Some n ↦ facts.modified ≥ n; None ↦ True))
 
 entries_of : Text → Task (List (Text × Kind)) ✗ Text needs BrainFiles
-  path ⇒ ⇒ path @ folder_entries ▷ (✗ NoFile _ ↦ []; ✗ why ✗ explained why)
+  path ⇒ ⇒ path @ folder_entries ▷ (✗ NoFile _ ↦ []; ✗ why ✗ reason why)
 
 size_of : Text → Task ℤ ✗ Text needs BrainFiles
-  path ⇒ ⇒ path @ file_facts ▷ (facts ↦ facts.size; ✗ NoFile _ ↦ 0; ✗ why ✗ explained why)
+  path ⇒ ⇒ path @ file_facts ▷ (facts ↦ facts.size; ✗ NoFile _ ↦ 0; ✗ why ✗ reason why)
 
 record_at : Text × Shape → Task Json ✗ Text needs BrainFiles
   path, shape ⇒
-    content ← content_of path 0 largest_record ▷ (✗ why ✗ explained why)
+    content ← content_of path 0 largest_record ▷ (✗ why ✗ reason why)
     ! decoded path shape content
 
 content_of : Text × ℤ × ℤ → Task (Array Byte) ✗ FileError needs BrainFiles

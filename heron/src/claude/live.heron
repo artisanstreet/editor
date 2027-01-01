@@ -1,4 +1,4 @@
-gives Seat ⊎, Living, Finish ⊎, Stay ⊎, run
+gives Living, Finish ⊎, Stay ⊎, run
 
 use std/data/bytes (lossy_text)
 use std/data/list (any, find_first, flat_map)
@@ -10,28 +10,19 @@ use std/system/file (
 use std/system/process (Command, Stream, command)
 use claude/decoder as d
 use claude/run
+use claude/seat
 use claude/settings
 use claude/transcript
 use engine/input
+use engine/guest (say_event)
 use engine/link
 use engine/tree
 use event (Outcome)
 use json as json
+use trouble (reason)
 
 ports Living = Starting, Linking, read_bytes, read, open_at, read_at, file_size, close_file,
     link_target, working_folder
-
-Seat = Seat {
-    binary : Text,
-    args : List Text,
-    home : Text,
-    folder : Text,
-    environment : List (Text × Text),
-    settings : Settings,
-    readable : List Text,
-    agent_limit : Maybe ℤ,
-    is_root : Bool,
-    members : Maybe Text}
 
 Stay = Stay {link : Link, decoder : d.Decoder, live : List Text}
 
@@ -128,7 +119,7 @@ launching : Live × Maybe Text → Task (Live × List Happening) needs Living
   live, session ⇒
     tree ← started (program_for live.seat session) live.seat.members ▷ (
         tree  ↦ Begun tree;
-        ✗ why ↦ Unbegun ("start " ⧺ live.seat.binary ⧺ ": " ⧺ explained why))
+        ✗ why ↦ Unbegun ("start " ⧺ live.seat.binary ⧺ ": " ⧺ reason why))
     ⇒ tree ▷ (Begun tree ↦ launched live tree; Unbegun why ↦ answer (live, [Unlaunched why]))
 
 Beginning = Begun Tree ⊎ Unbegun Text
@@ -167,7 +158,7 @@ loading : Live × Parcel → Task (Live × List Happening) needs Living
 images_at : List Text × List Json → Task (List Json) ✗ Text needs read_bytes
   [], found            ⇒ ! reverse found
   path ∷ paths, found  ⇒
-    content ← path @ read_bytes ▷ (✗ why ✗ "read image " ⧺ path ⧺ ": " ⧺ explained why)
+    content ← path @ read_bytes ▷ (✗ why ✗ "read image " ⧺ path ⧺ ": " ⧺ reason why)
     ⇒ images_at paths (image_block content ∷ found)
 
 image_block : Array Byte → Json

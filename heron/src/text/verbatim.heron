@@ -1,0 +1,6 @@
+gives verbatim
+
+use std/data/list (flat_map)
+
+verbatim : List Part → Text ✗ Flaw
+  parts ↦ join (map parts (part ↦ part ▷ (Raw words ↦ words; Hole _ _ ↦ ""))) ""

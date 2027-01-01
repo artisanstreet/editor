@@ -1,0 +1,405 @@
+gives Letter ⊎, Host ⊎, Serving, Opened ⊎, Result ⊎, opened, next_letter, ask, insisted, shut,
+    subscribed, errors_told, records_folder, servers_folder
+
+use std/data/bytes (lossy_text)
+use std/data/list (any, find_first)
+use std/encoding/base64 (to_base64, to_base64_url)
+use std/encoding/hex (to_hex)
+use std/format/json (Json)
+use std/http/message (reason_of)
+use std/number/integer (smaller)
+use std/protocol/http
+use std/protocol/sse as sse
+use std/system/clock (steady_time)
+use std/system/entropy
+use std/system/environment
+use std/system/file (file_facts, folder_entries, make_folder, make_folders, remove_folder, set_mode)
+use std/system/path (file_name, folder_of)
+use std/system/pipe (Pipe, read_pipe)
+use std/system/process (Command, Stream, command)
+use std/text/text (take)
+use engine/guest (Call)
+use engine/input
+use engine/lines as lines
+use engine/link (clock)
+use engine/tree
+use json as json
+use opencode/requests
+use opencode/seat
+use trouble (reason)
+
+ports Serving = Client, Starting, read_pipe, steady_time, sleep, entropy, environment, make_folder,
+    set_mode, remove_folder, folder_entries, write, remove, file_facts
+
+Letter = Called Call
+       ⊎ Steering Input
+       ⊎ StopAsked
+       ⊎ Happened Text
+       ⊎ Subscribed
+       ⊎ Unsubscribed Text
+       ⊎ StreamOver
+       ⊎ Printed Text
+       ⊎ Unprinted Text
+       ⊎ OutputOver
+       ⊎ Complained ℤ
+       ⊎ Answered ℤ Result
+
+Result = Replied Json ⊎ Unreplied Text ⊎ Halted ⊎ Late
+
+Host = Host {
+    box : Mailbox Letter,
+    later : List Letter,
+    tree : Tree,
+    address : Text,
+    password : Text,
+    folder : Text,
+    errors : ℤ,
+    count : ℤ,
+    deadline : Maybe ℤ,
+    is_halted : Bool,
+    workers : List (Running 𝟙)}
+
+Opened = Open Host ⊎ HaltedFirst ⊎ LateFirst ⊎ Unopened Text
+
+Made = Made Host ⊎ Unmade Text
+
+ready_limit = 60000
+
+request_limit = 30000
+
+longest_line = 32 * 1024 * 1024
+
+longest_answer = 256 * 1024 * 1024
+
+records_folder : Text → Text
+  home ↦ folder_of home ⧺ "/" ⧺ file_name home ⧺ ".artisan"
+
+servers_folder : Text → Text
+  home ↦ records_folder home ⧺ "/opencode"
+
+opened : Seat × Mailbox Letter × List Letter × Maybe ℤ → Task Opened needs Serving
+  seat, box, later, deadline ⇒
+    made ← made_host seat box deadline ▷ (host ↦ Made host; ✗ why ↦ Unmade why)
+    ⇒ made ▷ (
+        Made host  ↦ waiting_ready (host {later});
+        Unmade why ↦ answer (Unopened (why ⧺ "; nothing on stderr")))
+
+made_host : Seat × Mailbox Letter × Maybe ℤ → Task Host ✗ Text needs Serving
+  seat, box, deadline ⇒
+    secret      ← 32 @ entropy
+    name        ← 8 @ entropy
+    password    = to_base64_url secret
+    folder      = servers_folder seat.home ⧺ "/server-" ⧺ to_hex name
+    ← prepared seat folder ▷ (✗ why ⇒ cleared_then_failed folder why)
+    environment ← () @ environment
+    tree        ← started (program_for seat environment folder password) seat.members
+        ▷ (✗ why ⇒ cleared_then_failed folder ("start OpenCode: " ⧺ reason why))
+    output      ← start (printing box tree.engine.output lines.no_lines)
+    errors      ← start (complaining box tree.engine.errors)
+    ! Host {
+        box,
+        later = [],
+        tree,
+        address = "",
+        password,
+        folder,
+        errors = 0,
+        count = 0,
+        deadline,
+        is_halted = False,
+        workers = [output, errors]}
+
+cleared_then_failed : ∀ A. Text × Text → Task A ✗ Text needs remove, remove_folder, folder_entries
+  folder, why ⇒
+    ← cleared folder
+    ✗ why
+
+prepared : Seat × Text → Task 𝟙 ✗ Text needs make_folder, set_mode, write, environment, file_facts
+  seat, folder ⇒
+    ← made_private folder
+        ▷ (✗ why ✗ "create the folder for this OpenCode server's agents in " ⧺ folder_of folder
+            ⧺ ": " ⧺ reason why)
+    plugin      = folder ⧺ "/" ⧺ plugin_name
+    ← written_plugin plugin
+        ▷ (✗ why ✗ "write Forge's OpenCode shell plugin to " ⧺ plugin ⧺ ": " ⧺ reason why)
+    environment ← () @ environment
+    path        = folder ⧺ "/opencode.json"
+    config      = server_config seat.agent_limit (directories_in environment)
+    ← (path, json.written config)
+        @ write
+        ▷ (✗ why ✗ "write Forge's OpenCode agents to " ⧺ path ⧺ ": " ⧺ reason why)
+
+made_private : Text → Task 𝟙 ✗ FileError needs make_folder, set_mode, file_facts
+  folder ⇒
+    ← make_folders (folder_of folder)
+    ← folder @ make_folder
+    ⇒ (folder, 448) @ set_mode
+
+written_plugin : Text → Task 𝟙 ✗ FileError needs make_folder, write
+  folder ⇒
+    ← folder @ make_folder
+    ⇒ (folder ⧺ "/index.ts", shell_plugin) @ write
+
+directories_in : List (Text × Text) → List (Text × Maybe Text)
+  environment ↦ map ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"] (name ↦
+      (name, value_of environment name))
+
+value_of : List (Text × Text) × Text → Maybe Text
+  environment, name ↦ find_first environment (other, _ ↦ other = name) ▷ (
+      Some (_, value) ↦ Some value;
+      None            ↦ None)
+
+program_for : Seat × List (Text × Text) × Text × Text → Command
+  seat, environment, folder, password ↦ (command ([seat.binary] ⧺ server_args ⧺ seat.args)) {
+      folder = Some seat.folder,
+      environment = Some
+          (server_environment seat.environment (value_of environment "OPENCODE_CONFIG" ≠ None)
+              folder password),
+      input = Piped,
+      output = Piped,
+      errors = Piped}
+
+printing : Mailbox Letter × Maybe Pipe × lines.Lines → Task 𝟙 needs read_pipe
+  box, None, _           ⇒ ⇒ post box OutputOver
+  box, Some pipe, known  ⇒
+    more ← pipe @ read_pipe ▷ (✗ _ ↦ None)
+    ⇒ more ▷ (
+        Some part ↦ printed box pipe (lines.heard known part longest_line);
+        None      ↦ post box OutputOver)
+
+printed : Mailbox Letter × Pipe × (lines.Lines × List lines.Line) → Task 𝟙 needs read_pipe
+  box, pipe, (known, found) ⇒
+    ← each_printed box found
+    ⇒ printing box (Some pipe) known
+
+each_printed : Mailbox Letter × List lines.Line → Task 𝟙
+  _, []                         ⇒ ! ()
+  box, lines.Line words ∷ rest  ⇒
+    ← address_in words ▷ (Some address ↦ post box (Printed address); None ↦ answer ())
+    ⇒ each_printed box rest
+  box, lines.TooLong ∷ _ ⇒ ⇒ post box
+      (Unprinted
+          ("read OpenCode's output: it wrote a line over " ⧺ decimal longest_line ⧺ " bytes"))
+
+complaining : Mailbox Letter × Maybe Pipe → Task 𝟙 needs read_pipe
+  _, None         ⇒ ! ()
+  box, Some pipe  ⇒
+    more ← pipe @ read_pipe ▷ (✗ _ ↦ None)
+    ⇒ more ▷ (Some part ↦ complained box pipe (#part); None ↦ answer ())
+
+complained : Mailbox Letter × Pipe × ℤ → Task 𝟙 needs read_pipe
+  box, pipe, size ⇒
+    ← post box (Complained size)
+    ⇒ complaining box (Some pipe)
+
+waiting_ready : Host → Task Opened needs Serving
+  host ⇒
+    now   ← clock ()
+    limit = now + ready_limit
+    ⇒ until_ready host (host.deadline ▷ (Some at ↦ smaller at limit; None ↦ limit))
+
+until_ready : Host × ℤ → Task Opened needs Serving
+  host, limit ⇒
+    (host, letter) ← next_letter host (Some limit)
+    ⇒ letter ▷ (
+        Some (Printed address) ↦ answer (Open (host {address}));
+        Some (Unprinted why)   ↦ unready host (Unopened ("read OpenCode's startup output: " ⧺ why));
+        Some OutputOver        ↦ unready host (Unopened "OpenCode exited before it was ready");
+        Some StopAsked         ↦ unready host HaltedFirst;
+        Some _                 ↦ until_ready host limit;
+        None                   ↦ unready host (host.deadline ▷ (
+            Some at ↦ LateFirst when at ≤ limit;
+            _       ↦ Unopened "OpenCode did not start within 60 s")))
+
+unready : Host × Opened → Task Opened needs Serving
+  host, opened ⇒
+    errors ← shut host
+    ! opened ▷ (Unopened why ↦ Unopened (why ⧺ "; " ⧺ errors); _ ↦ opened)
+
+errors_told : Host → Text
+  host ↦ host.errors ▷ (0 ↦ "nothing on stderr"; size ↦ decimal size ⧺ " bytes on stderr")
+
+shut : Host → Task Text needs Ending, sleep, steady_time, remove, remove_folder, folder_entries
+  host ⇒
+    ← killed host.tree ▷ (_ ↦ (); ✗ _ ↦ ())
+    ← each_stopped host.workers
+    rest ← letters_within host.box 0
+    ← cleared host.folder
+    ! errors_told (fold rest host (host, letter ↦ letter ▷ (
+        Complained size ↦ host {errors = host.errors + size};
+        _               ↦ host)))
+
+each_stopped : List (Running 𝟙) → Task 𝟙
+  []             ⇒ ! ()
+  worker ∷ rest  ⇒
+    ← stop worker
+    ⇒ each_stopped rest
+
+cleared : Text → Task 𝟙 needs remove, remove_folder, folder_entries
+  folder ⇒
+    ← removed (folder ⧺ "/" ⧺ plugin_name ⧺ "/index.ts")
+    ← removed (folder ⧺ "/opencode.json")
+    ← folder ⧺ "/" ⧺ plugin_name @ remove_folder ▷ (✗ _ ↦ ())
+    ⇒ folder @ remove_folder ▷ (✗ _ ↦ ())
+
+removed : Text → Task 𝟙 needs remove
+  path ⇒ ⇒ path @ remove ▷ (✗ _ ↦ ())
+
+next_letter : Host × Maybe ℤ → Task (Host × Maybe Letter) needs steady_time, sleep
+  host, until ⇒ ⇒ first_letter host.errors host.later ▷ (
+      (errors, Some (letter, later)) ↦ answer (host {errors, later}, Some letter);
+      (errors, None)                 ↦ awaited (host {errors, later = []}) until)
+
+first_letter : ℤ × List Letter → ℤ × Maybe (Letter × List Letter)
+  errors, []                       ↦ (errors, None)
+  errors, Complained size ∷ later  ↦ first_letter (errors + size) later
+  errors, letter ∷ later           ↦ (errors, Some (letter, later))
+
+awaited : Host × Maybe ℤ → Task (Host × Maybe Letter) needs steady_time, sleep
+  host, None ⇒
+    later ← letters host.box
+    ⇒ next_letter (host {later}) None
+  host, Some at ⇒
+    now   ← clock ()
+    later ← letters_within host.box (at > now ▷ (True ↦ at - now; False ↦ 0))
+    ⇒ later ▷ ([] ↦ answer (host, None); _ ↦ next_letter (host {later}) (Some at))
+
+ask : Host × Wish → Task (Host × Result) needs Client, steady_time, sleep
+  host, request ⇒
+      ⇒ host.is_halted ∨ any host.later (letter ↦ letter ▷ (StopAsked ↦ True; _ ↦ False)) ▷ (
+          True  ↦ answer (host {is_halted = True}, Halted);
+          False ↦ asked host request True)
+
+insisted : Host × Wish → Task (Host × Result) needs Client, steady_time, sleep
+  host, request ⇒ ⇒ asked host request False
+
+asked : Host × Wish × Bool → Task (Host × Result) needs Client, steady_time, sleep
+  host, request, is_stoppable ⇒
+    count         = host.count + 1
+    asking        ← start (sending host.box count host.address host.password request)
+    (later, told) ← until_told (host {count}) count is_stoppable host.later
+    ← stop asking
+    ! (host {count, later, is_halted = host.is_halted ∨ is_stoppable ∧ told = Halted}, told)
+
+until_told : Host × ℤ × Bool × List Letter → Task (List Letter × Result) needs steady_time, sleep
+  host, count, is_stoppable, before ⇒
+    found ← host.deadline ▷ (None ↦ letters host.box; Some at ↦ letters_until host.box at)
+    ⇒ found ▷ (
+        [] ↦ answer (before, Late);
+        _  ↦ told_in count is_stoppable found [] ▷ (
+            (others, Some told) ↦ answer (before ⧺ others, told);
+            (others, None)      ↦ until_told host count is_stoppable (before ⧺ others)))
+
+letters_until : Mailbox Letter × ℤ → Task (List Letter) needs steady_time, sleep
+  box, at ⇒
+    now ← clock ()
+    ⇒ at > now ▷ (True ↦ letters_within box (at - now); False ↦ answer [])
+
+told_in : ℤ × Bool × List Letter × List Letter → List Letter × Maybe Result
+  _, _, [], seen                            ↦ (reverse seen, None)
+  count, is_stoppable, letter ∷ rest, seen  ↦ letter ▷ (
+      Answered of told ↦ of = count ▷ (
+          True  ↦ (reverse seen ⧺ rest, Some told);
+          False ↦ told_in count is_stoppable rest seen);
+      StopAsked        ↦ is_stoppable ▷ (
+          True  ↦ (reverse seen ⧺ rest, Some Halted);
+          False ↦ told_in count is_stoppable rest seen);
+      _                ↦ told_in count is_stoppable rest (letter ∷ seen))
+
+sending : Mailbox Letter × ℤ × Text × Text × Wish → Task 𝟙 needs Client
+  box, count, address, password, request ⇒
+    told ← sent address password request
+    ⇒ post box (Answered count told)
+
+policy = defaults {timeout = request_limit, most = longest_answer}
+
+headers_for : Text → List (Text × Text)
+  password ↦ [("authorization", "Basic " ⧺ to_base64 (bytes ("opencode:" ⧺ password)))]
+
+sent : Text × Text × Wish → Task Result needs Client
+  address, password, request ⇒ ⇒ ask_with policy request.method (address ⧺ request.path)
+          (headers_for password
+              ⧺ (request.body ▷ (Some _ ↦ [("content-type", "application/json")]; None ↦ [])))
+          (request.body ▷ (Some body ↦ bytes (json.written body); None ↦ []))
+      ▷ (
+          Answer status _ content ↦ told_by request.path status content;
+          ✗ HttpWrong _ why       ↦ Unreplied ("call OpenCode " ⧺ request.path ⧺ ": " ⧺ why))
+
+told_by : Text × ℤ × Array Byte → Result
+  path, status, content ↦ status ≥ 200 ∧ status < 300 ▷ (
+      False ↦ Unreplied
+          ("OpenCode " ⧺ path ⧺ " answered " ⧺ decimal status ⧺ " " ⧺ reason_of status ⧺ ": "
+              ⧺ take (lossy_text content) 500);
+      True  ↦ #content = 0 ▷ (
+          True  ↦ Replied Null;
+          False ↦ json.read (lossy_text content) ▷ (
+              value ↦ Replied value;
+              ✗ _   ↦ Unreplied ("OpenCode " ⧺ path ⧺ " answered with invalid JSON"))))
+
+subscribed : Host → Task (Host × Maybe Text) needs Client, steady_time, sleep
+  host ⇒
+    reader ← start (listening host.box host.address host.password)
+    now    ← clock ()
+    ⇒ until_subscribed (host {workers = reader ∷ host.workers}) (now + request_limit) []
+
+until_subscribed : Host × ℤ × List Letter → Task (Host × Maybe Text) needs steady_time, sleep
+  host, limit, seen ⇒
+    (host, letter) ← next_letter host (Some limit)
+    back           = (rest ↦ host {later = reverse rest ⧺ host.later})
+    ⇒ letter ▷ (
+        Some (Happened _)       ↦ answer (back seen, None);
+        Some (Unsubscribed why) ↦ answer (back seen, Some why);
+        Some StreamOver         ↦ answer (back seen, Some "OpenCode's event stream closed at once");
+        Some StopAsked          ↦
+            answer ((back seen) {is_halted = True}, Some "the run was stopped");
+        Some Subscribed         ↦ until_subscribed host limit seen;
+        Some other              ↦ until_subscribed host limit (other ∷ seen);
+        None                    ↦
+            answer (back seen, Some "OpenCode's event stream sent nothing in 30s"))
+
+listening : Mailbox Letter × Text × Text → Task 𝟙 needs Client
+  box, address, password ⇒
+    opened ← ask_stream policy {most = endless} "GET" (address ⧺ "/api/event")
+            (("accept", "text/event-stream") ∷ headers_for password) []
+        ▷ (
+            stream            ↦ Streaming stream;
+            ✗ HttpWrong _ why ↦ Unstreamed ("subscribe to OpenCode events: " ⧺ why))
+    ⇒ opened ▷ (
+        Unstreamed why   ↦ post box (Unsubscribed why);
+        Streaming stream ↦ welcomed box stream)
+
+endless = 2^62
+
+Streamed = Streaming AnswerStream ⊎ Unstreamed Text
+
+welcomed : Mailbox Letter × AnswerStream → Task 𝟙 needs Client
+  box, stream ⇒
+    (status, _) = answer_head stream
+    ⇒ status ≥ 200 ∧ status < 300 ▷ (
+        True  ↦ following box stream sse.reader;
+        False ↦ post box
+            (Unsubscribed
+                ("OpenCode refused the event stream: " ⧺ decimal status ⧺ " " ⧺ reason_of status)))
+
+Piece = Piece AnswerStream (Array Byte) ⊎ NoPiece
+
+following : Mailbox Letter × AnswerStream × sse.Reader → Task 𝟙 needs Client
+  box, stream, reader ⇒
+    piece ← next_piece stream 2147483647 ▷ (
+        (stream, Some part) ↦ Piece stream part;
+        (_, None)           ↦ NoPiece;
+        ✗ _                 ↦ NoPiece)
+    ⇒ piece ▷ (
+        NoPiece           ↦ post box StreamOver;
+        Piece stream part ↦ followed box stream (sse.read_more reader part))
+
+followed : Mailbox Letter × AnswerStream × (sse.Reader × List sse.Event) → Task 𝟙 needs Client
+  box, stream, (reader, events) ⇒
+    ← each_event box events
+    ⇒ following box stream reader
+
+each_event : Mailbox Letter × List sse.Event → Task 𝟙
+  _, []                ⇒ ! ()
+  box, event ∷ events  ⇒
+    ← post box (Happened event.data)
+    ⇒ each_event box events

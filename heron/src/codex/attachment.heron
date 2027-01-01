@@ -8,8 +8,9 @@ use std/system/file (file_facts)
 use codex/hosting
 use codex/servers as s
 use codex/settings
-use engine/link (cancelled)
+use engine/guest (cancelled)
 use json as json
+use trouble (reason)
 
 ports Joining = file_facts, read_bytes
 
@@ -72,10 +73,10 @@ launch_key : s.Launch → Task Text needs Joining
   launch ⇒
     login  ← launch.config_home ⧺ "/auth.json"
         @ file_facts
-        ▷ (facts ↦ Arr [Whole facts.modified, Whole facts.size]; ✗ why ↦ Str (explained why))
+        ▷ (facts ↦ Arr [Whole facts.modified, Whole facts.size]; ✗ why ↦ Str (reason why))
     config ← launch.config_home ⧺ "/config.toml"
         @ read_bytes
-        ▷ (content ↦ Arr [Str (lossy_text content)]; ✗ why ↦ Str (explained why))
+        ▷ (content ↦ Arr [Str (lossy_text content)]; ✗ why ↦ Str (reason why))
     ! json.written
         (Arr [
             Str launch.binary,

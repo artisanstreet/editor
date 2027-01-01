@@ -9,9 +9,11 @@ use codex/attachment
 use codex/hosting
 use codex/turn
 use engine/input
-use engine/link (cancelled, clock, next_input, say_event)
+use engine/guest (cancelled, next_input, say_event)
+use engine/link (clock)
 use event (Outcome)
 use json as json
+use trouble (reason)
 
 ports Living = Joining, next_input, cancelled, say_event, steady_time
 
@@ -101,7 +103,7 @@ weighing : Prompt × Bool → Task (List Happening) needs file_facts
     ! [found]
 
 image_trouble : Prompt × Text × FileError → Text
-  prompt, path, why ↦ "read the image " ⧺ path ⧺ " of message " ⧺ prompt.id ⧺ ": " ⧺ explained why
+  prompt, path, why ↦ "read the image " ⧺ path ⧺ " of message " ⧺ prompt.id ⧺ ": " ⧺ reason why
 
 each_size : List Text × ℤ → Task ℤ ✗ (Text × FileError) needs file_facts
   [], size            ⇒ ! size
