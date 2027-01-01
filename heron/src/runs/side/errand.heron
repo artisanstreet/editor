@@ -1,0 +1,129 @@
+gives Errands, Attempt ⊎, came_of, logged, on_errand, inquired, session_titled
+
+use std/system/file (append_to, link_facts)
+use api/engine (display_name)
+use api/failure (Failure, internal, within)
+use api/seat (Seat)
+use api/thread (Thread)
+use engine/guest (cancelled, next_input, say_event)
+use engine/input (Input, Prompt)
+use engine/side (SideAnswer, SideReply, SideTrouble)
+use event (Event)
+use fleet/bay (Bay)
+use fleet/door (leased, returned)
+use fleet/tending (looked_at)
+use runs/door (Halts)
+use runs/harness (Job, Sat, sat, session_named, side_asked)
+use runs/hub (Hub)
+use runs/preparing (Prepared, Purpose, pass_released, prepared)
+use runs/run/readying (Grounding, raised)
+use runs/seats (seat_kept)
+use runs/session (resumable)
+use runs/store (looked_up)
+use store/records (latest_run)
+use trouble (warned)
+
+ports Errands = Grounding, append_to, link_facts
+
+Attempt A = Made A ⊎ Failed Failure
+
+came_of : ∀ A. Attempt A → Task A ✗ Failure
+  Made found  ⇒ ! found
+  Failed why  ⇒ ✗ why
+
+logged : Text × Attempt 𝟙 → Task 𝟙 needs warned
+  _, Made ()        ⇒ ! ()
+  step, Failed why  ⇒ ⇒ step ⧺ ": " ⧺ why.words @ warned
+
+on_errand : ∀ A. Hub × Thread × Maybe Text × Prompt × (Bay → Seat) × (Job × Sat → Task (Attempt A))
+    → Task A ✗ Failure needs Errands
+  hub, thread, session, prompt, seat, work ⇒
+    engine = thread.config.engine
+    bay    ← looked_at hub.fleet engine
+    lease  ← leased hub.fleet engine
+    ready  ← prepared hub thread ForErrand session prompt
+            (lease ▷ (Some held ↦ Some held.binary; None ↦ None)) (seat bay)
+        ▷ (ready ↦ Made ready; ✗ why ↦ Failed (within ("prepare " ⧺ display_name engine) why))
+    done   ← ready ▷ (Made ready ↦ worked hub ready work; Failed why ↦ answer (Failed why))
+    ← lease ▷ (Some held ↦ returned hub.fleet engine held; None ↦ answer ())
+    ⇒ came_of done
+
+worked : ∀ A. Hub × Prepared × (Job × Sat → Task (Attempt A)) → Task (Attempt A) needs Errands
+  hub, ready, work ⇒
+    seat    ← sat hub.crew ready.job
+    running ← start (work ready.job seat)
+    done    ← wait running ▷ (✗ Fault why ↦ Failed (internal why))
+    ← ready.pass ▷ (Some pass ↦ pass_released hub ready.job.thread pass; None ↦ answer ())
+    ! done
+
+inquired : Hub × Thread × Maybe Text × Text × (Bay → Seat) × Halts → Task (Maybe SideReply)
+    ✗ Failure needs Errands
+  hub, thread, session, words, seat, halts ⇒
+    prompt = Prompt "" words []
+    ⇒ on_errand hub thread session prompt seat (job, sitting ↦
+        asked_unless job sitting prompt halts)
+
+asked_unless : Job × Sat × Prompt × Halts → Task (Attempt (Maybe SideReply)) needs Errands
+  job, seat, prompt, Halts box ⇒
+    asking  ← start
+        (side_asked job seat prompt given cancelled = (_ ↦ raised box) given next_input =
+            (_ ↦ no_input ()) given say_event = (event ↦ unheard event))
+    halting ← start (halted seat box)
+    first   ← first_ended [asking, halting]
+    told    ← first = Some 1 ▷ (True ↦ abandoned asking; False ↦ outcome_of asking)
+    ← stop halting
+    ! told ▷ (
+        SideReplied reply          ↦ Made (Some reply);
+        NoReply Abandoned          ↦ Made None;
+        NoReply (OverContext why)  ↦ Failed (internal why);
+        NoReply (Unanswered why _) ↦ Failed (internal why))
+
+halted : Sat × Mailbox 𝟙 → Task SideAnswer needs sleep
+  seat, box ⇒
+    ← raised box
+    ← stops_itself seat ▷ (True ↦ 10000 @ sleep; False ↦ answer ())
+    ! NoReply Abandoned
+
+stops_itself : Sat → Bool
+  AtCodex _     ↦ True
+  AtOpenCode _  ↦ True
+  _             ↦ False
+
+abandoned : Running SideAnswer → Task SideAnswer
+  asking ⇒
+    ← stop asking
+    ! NoReply Abandoned
+
+outcome_of : Running SideAnswer → Task SideAnswer
+  asking ⇒ ⇒ wait asking ▷ (✗ Fault why ↦ NoReply (Unanswered {why, retry = None}))
+
+no_input : 𝟙 → Task (List Input)
+  () ⇒ ! []
+
+unheard : Event → Task 𝟙
+  _ ⇒ ! ()
+
+session_titled : Hub × Thread × Text → Task 𝟙 ✗ Failure needs Errands
+  hub, thread, title ⇒
+    latest  ←
+        looked_up hub.store ("read the latest run of thread " ⧺ thread.id) thread.id latest_run
+    session = resumable thread.config.engine latest
+    ⇒ session ▷ (
+        None   ↦ done ();
+        Some _ ↦ on_errand hub thread session (Prompt "" "" []) (bay ↦ seat_kept bay latest)
+            (job, seat ↦ named job seat title))
+
+done : 𝟙 → Task 𝟙 ✗ Failure
+  () ⇒ ! ()
+
+named : Job × Sat × Text → Task (Attempt 𝟙) needs Errands
+  job, seat, title ⇒ ⇒ (session_named job seat title given cancelled =
+          (_ ↦ never ()) given next_input = (_ ↦ no_input ()) given say_event =
+          (event ↦ unheard event))
+      ▷ (_ ↦ Made (); ✗ why ↦ Failed (internal why))
+
+never : 𝟙 → Task 𝟙
+  () ⇒
+    box ← mailbox ()
+    _   ← letters box
+    ! ()

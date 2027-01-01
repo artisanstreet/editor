@@ -1,5 +1,6 @@
-gives AgentInfo ⊎, Child ⊎, Progress ⊎, View ⊎, Source ⊎, source_of, child_of, local_child, heading,
-    report_words, progress_of, view_of, described, remote_described, has_stopped, changed_item
+gives Wish ⊎, Destination ⊎, AgentInfo ⊎, Child ⊎, Progress ⊎, View ⊎, Source ⊎, source_of,
+    child_of, local_child, heading, report_words, progress_of, view_of, described, remote_described,
+    has_stopped, changed_item, new_info
 
 use std/data/list (any)
 use api/agent as agents
@@ -9,6 +10,7 @@ use api/thread (Config, StoredItem, new_config)
 use content (Content)
 use item as items
 use item (Kind, Machine, Subagent)
+use runs/agents/choosing (Wanted)
 use runs/agents/asked (unanswered_words)
 use store/answering (AgentQuestion, ChildRequests)
 use store/children (AgentReply, ChildActivity, is_same_reply, reply_text)
@@ -34,6 +36,10 @@ Child = Here Text ⊎ There {machine : Machine, thread : Text}
 Progress = Progress {state : AgentState, error : Maybe Text}
 
 View = View {state : AgentState, error : Maybe Text, questions : List AgentQuestion}
+
+Wish = Wish {task : Text, prompt : Text, wanted : Wanted, is_background : Bool, images : List Text}
+
+Destination = Nearby ⊎ ForPeer ⊎ InProject Text ⊎ ForIncident Text
 
 Source = FromHere ℤ ⊎ FromAfar ⊎ NoSource
 
