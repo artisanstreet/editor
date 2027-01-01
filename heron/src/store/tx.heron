@@ -95,7 +95,7 @@ commit_of : Notes × ℤ → Commit
 
 dropped : ∀ B. Tx × Failure → Task (Db × Ended B) ✗ DbError ⊎ QueryError needs SQLite
   Tx db _, failure ⇒
-    db ← batch db "rollback"
+    db ← batch db "rollback" ▷ (✗ QueryError live _ ↦ live)
     ! (db, Undone failure)
 
 change_seq : Envelope → ℤ
