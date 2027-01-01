@@ -19,7 +19,10 @@ use editor_core::{
     Core, HostData, HostId, HostInstance, LocalSend, NewThread, delivery::Delivery,
     runtime::runtime,
 };
-use editor_ui::text::editor::{Editor, ListKey, Mode};
+use editor_ui::text::{
+    editor::{Editor, ListKey, Mode},
+    placeholder::{COMMAND_KEY, Piece, Placeholder},
+};
 use std::{cell::RefCell, collections::VecDeque, num::NonZeroUsize, path::PathBuf, rc::Rc};
 
 const MAX_MESSAGE_TEXT_BYTES: usize = 32 * 1024 * 1024;
@@ -1862,11 +1865,14 @@ impl Composer {
         host: &HostData,
         question: Option<&artisan_api::Question>,
         by_touch: bool,
-    ) -> &'static str {
-        match (&self.target, self.questionnaire.writing_answer(), question) {
+    ) -> Placeholder<'static> {
+        let text = match (&self.target, self.questionnaire.writing_answer(), question) {
             (_, true, None) => "Loading question…",
             (_, true, Some(question)) if question.options.is_empty() => {
-                "Type your answer, then press Enter"
+                return Placeholder::WithKeys(&[
+                    Piece::Words("Type your answer, then press"),
+                    Piece::Chord(&["Enter"]),
+                ]);
             }
             (_, true, Some(_)) => "Pick an answer above, or type your own",
             (_, false, _) if host.switch(editor_core::HostSwitch::Daemon) => "Send a message",
@@ -1877,13 +1883,18 @@ impl Composer {
             (ComposerTarget::Thread { thread, .. }, false, _)
                 if host.can_queue(thread) && !by_touch =>
             {
-                "Steer the run, or Shift+Enter to queue"
+                return Placeholder::WithKeys(&[
+                    Piece::Words("Steer the run, or"),
+                    Piece::Chord(&[COMMAND_KEY, "Enter"]),
+                    Piece::Words("to queue"),
+                ]);
             }
             (ComposerTarget::Thread { thread, .. }, false, _) if host.has_live_run(thread) => {
                 "Steer the run"
             }
             (ComposerTarget::Thread { .. }, false, _) => "Reply",
-        }
+        };
+        Placeholder::Text(text)
     }
 
     pub(crate) fn has_files(&self) -> bool {

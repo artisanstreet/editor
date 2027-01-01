@@ -2,7 +2,7 @@ use std::rc::Rc;
 use test_support::editor::ui::{editable_leaf, scroll_node};
 
 use editor_aqua::ui::text::{
-    CommandOutcome, EditOutcome, Editor, Enter, ListKey, Mode, PasteOutcome, ShiftEnter, TokenRange,
+    CommandOutcome, EditOutcome, Editor, Enter, ListKey, Mode, PasteOutcome, TokenRange,
 };
 
 #[test]
@@ -1348,14 +1348,89 @@ fn source_pairs_braces_and_indents_between_them() {
 }
 
 #[test]
-fn shift_enter_submits_only_when_the_field_offers_it_and_alt_enter_always_breaks_the_line() {
-    let mut editor = Editor::new("one", Mode::Prompt);
-    editor.enter(Enter::Shift);
-    assert_eq!(editor.text(), "one\n");
-    editor.set_shift_enter(ShiftEnter::Submit);
-    assert_eq!(editor.enter(Enter::Shift), CommandOutcome::ShiftSubmitted);
-    assert_eq!(editor.text(), "one\n");
-    editor.enter(Enter::Alt);
-    assert_eq!(editor.text(), "one\n\n");
-    assert_eq!(editor.enter(Enter::Plain), CommandOutcome::Submitted);
+fn shift_enter_breaks_the_line_while_ctrl_and_cmd_enter_submit_apart_from_plain_enter() {
+    use aqua_core::{Modifiers, NamedKey};
+    use editor_aqua::ui::text::mount::EditorEvent;
+
+    let (controller, mut runtime, _, events) = mounted("one", Mode::Prompt, 400.0);
+    let mut press = |modifiers| {
+        events.borrow_mut().clear();
+        runtime.handle_input(&key(NamedKey::Enter, modifiers));
+        let submitted = events
+            .borrow()
+            .iter()
+            .find(|event| {
+                matches!(
+                    event,
+                    EditorEvent::Submitted | EditorEvent::CommandSubmitted
+                )
+            })
+            .cloned();
+        (submitted, controller.state().borrow().text().to_owned())
+    };
+    let broken = "one\n".to_owned();
+    assert_eq!(press(Modifiers::SHIFT), (None, broken.clone()));
+    for command in [Modifiers::CONTROL, Modifiers::LOGO] {
+        assert_eq!(
+            press(command),
+            (Some(EditorEvent::CommandSubmitted), broken.clone())
+        );
+    }
+    assert_eq!(
+        press(Modifiers::NONE),
+        (Some(EditorEvent::Submitted), broken)
+    );
+    assert_eq!(press(Modifiers::ALT), (None, "one\n\n".to_owned()));
+}
+
+#[test]
+fn a_placeholder_with_keys_is_read_in_full_and_leaves_once_there_is_text() {
+    use aqua_text::{SharedFonts, SharedRuns};
+    use aqua_ui::tree::NodeKind;
+    use editor_aqua::ui::text::mount::EditorController;
+    use editor_aqua::ui::text::placeholder::{Piece, Placeholder};
+    use editor_aqua::ui::theme::ArtisanTheme;
+
+    let controller = EditorController::new(Editor::new("", Mode::Prompt), |_| {});
+    let theme = ArtisanTheme::resolved();
+    let build = || {
+        controller.prompt_with_scroll_key(
+            "prompt",
+            &theme,
+            "Message",
+            Placeholder::WithKeys(&[
+                Piece::Words("Steer the run, or"),
+                Piece::Chord(&["Ctrl", "Enter"]),
+                Piece::Words("to queue"),
+            ]),
+            "prompt-scroll",
+        )
+    };
+    let mut runtime = aqua::UiApp::new(SharedFonts::new(), SharedRuns::new());
+    runtime.mount(|_| build()).unwrap();
+    runtime.set_viewport(400.0, 160.0, 1.0);
+    runtime.build_frame().unwrap();
+    let shows = |runtime: &aqua::UiApp, words: &str| {
+        runtime.tree().traverse().into_iter().any(|node| {
+            matches!(&runtime.tree().get(node).unwrap().kind, NodeKind::Text(text) if text.text() == words)
+        })
+    };
+    let described = runtime
+        .tree()
+        .emit_semantics()
+        .into_iter()
+        .find(|node| node.role == aqua_core::Role::TextArea)
+        .and_then(|node| node.description);
+    assert_eq!(
+        described.as_deref(),
+        Some("Steer the run, or Ctrl+Enter to queue")
+    );
+    assert!(shows(&runtime, "Ctrl") && shows(&runtime, "Enter"));
+    let leaf = editable_leaf(&runtime);
+    runtime.tree_mut().set_focused(Some(leaf));
+    runtime.handle_input(&aqua_core::InputEvent::TextInput { text: "a".into() });
+    runtime.refresh(vec![build()]).unwrap();
+    runtime.build_frame().unwrap();
+    assert!(!shows(&runtime, "Ctrl") && !shows(&runtime, "to queue"));
+    assert_eq!(runtime.tree().focused(), Some(leaf));
 }

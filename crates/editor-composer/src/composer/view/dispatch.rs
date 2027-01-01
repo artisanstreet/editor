@@ -192,7 +192,7 @@ impl ComposerOwner {
                 }
                 composer.add_paths(paths);
             }
-            ComposerAction::Editor(EditorEvent::ShiftSubmitted) | ComposerAction::Queue
+            ComposerAction::Editor(EditorEvent::CommandSubmitted) | ComposerAction::Queue
                 if composer.can_queue(host) =>
             {
                 #[cfg(not(target_arch = "wasm32"))]
@@ -219,7 +219,7 @@ impl ComposerOwner {
             ComposerAction::NudgeQueued(item, direction) => {
                 composer.nudge_queued(host, &item, direction);
             }
-            ComposerAction::Editor(EditorEvent::Submitted | EditorEvent::ShiftSubmitted)
+            ComposerAction::Editor(EditorEvent::Submitted | EditorEvent::CommandSubmitted)
             | ComposerAction::Queue
             | ComposerAction::Send => {
                 #[cfg(not(target_arch = "wasm32"))]

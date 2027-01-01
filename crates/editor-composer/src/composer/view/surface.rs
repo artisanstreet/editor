@@ -19,7 +19,7 @@ use editor_ui::{
     form::Form,
     kit::{Radius, Space, Spaced, TextRole, TriggerSize, surface::Depth},
     tab_card::{GeometryCache, TAB_CARD_PADDING_PX, TAB_CARD_TAB_HEIGHT_PX, TabCard, TabCardStrip},
-    text::editor::ShiftEnter,
+    text::placeholder::Placeholder,
     theme::{ArtisanTheme, Oklch},
 };
 use std::{cell::RefCell, rc::Rc};
@@ -287,7 +287,7 @@ impl ComposerOwner {
         theme: &ArtisanTheme,
         host: &editor_core::HostData,
         hosts: &[crate::composer::hosts::HostChoice],
-        placeholder: &str,
+        placeholder: Placeholder<'_>,
         questionnaires: Option<Element>,
         attachments: Option<Element>,
         mention_overlay: Option<Element>,
@@ -308,13 +308,6 @@ impl ComposerOwner {
             }
         };
         self.editor.set_suggestion(suggestion);
-        self.editor.state().borrow_mut().set_shift_enter(
-            if self.controller.borrow().can_queue(host) {
-                ShiftEnter::Submit
-            } else {
-                ShiftEnter::Newline
-            },
-        );
         let card = self.card(
             theme,
             host,
@@ -439,7 +432,7 @@ impl ComposerOwner {
         theme: &ArtisanTheme,
         host: &editor_core::HostData,
         nested: bool,
-        placeholder: &str,
+        placeholder: Placeholder<'_>,
         questionnaires: Option<Element>,
         attachments: Option<Element>,
         mention_overlay: Option<Element>,

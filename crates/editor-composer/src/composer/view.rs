@@ -230,7 +230,7 @@ pub(crate) fn primary(
             .disabled(disabled)
             .on_activate(move |event| {
                 dispatch(
-                    if action == ComposerAction::Send && queue::shifted(&event) {
+                    if action == ComposerAction::Send && queue::with_command(&event) {
                         ComposerAction::Queue
                     } else {
                         action.clone()
