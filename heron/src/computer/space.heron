@@ -1,0 +1,100 @@
+gives Point ⊎, Area ⊎, Frame, centre, is_seen, holds_point, whole_frame, native_point, enlarged,
+    frame_size, frame_area, pixels, point_words
+
+use std/number/float (maximum, minimum, show_float)
+use std/text/text (without_end)
+
+Point = Point {x : F64, y : F64}
+
+Area = Area {x : F64, y : F64, width : F64, height : F64}
+
+Frame = Frame {shown : Area, scale : F64}
+
+long_edge = 1456.0
+
+enlarging = 2.0
+
+centre : Area → Point
+  area ↦ Point (area.x + area.width * 0.5) (area.y + area.height * 0.5)
+
+is_seen : Area → Bool
+  area ↦ area.width ≥ 1.0 ∧ area.height ≥ 1.0
+
+is_between : F64 × F64 × F64 → Bool
+  low, x, high ↦ low ≤ x ∧ x < high
+
+holds_point : Area × Point → Bool
+  area, spot ↦ is_between area.x spot.x (area.x + area.width)
+      ∧ is_between area.y spot.y (area.y + area.height)
+
+clamped : F64 × F64 → F64
+  x, most ↦ minimum (maximum x 0.0) most
+
+within : Area × F64 × F64 → Maybe Area
+  area, width, height ↦ Area {
+          x = clamped area.x width,
+          y = clamped area.y height,
+          width = clamped (area.x + area.width) width - clamped area.x width,
+          height = clamped (area.y + area.height) height - clamped area.y height}
+      ▷ (cut ↦ is_seen cut ▷ (True ↦ Some cut; False ↦ None))
+
+fitting : Area → Frame
+  shown ↦ maximum shown.width shown.height ▷ (longest ↦ Frame {
+      shown,
+      scale = minimum (long_edge / longest) (longest * enlarging ≤ long_edge ▷ (
+          True  ↦ enlarging;
+          False ↦ 1.0))})
+
+whole_frame : ℤ × ℤ → Frame
+  width, height ↦ fitting (Area 0.0 0.0 (float width) (float height))
+
+frame_size : Frame → F64 × F64
+  frame ↦ (frame.shown.width * frame.scale, frame.shown.height * frame.scale)
+
+frame_area : Frame → Area
+  frame ↦ frame.shown
+
+native : Frame × Point → Point
+  frame, at ↦ Point (at.x / frame.scale + frame.shown.x) (at.y / frame.scale + frame.shown.y)
+
+native_point : Frame × Point → Maybe Point
+  frame, at ↦ frame_size frame ▷ (width, height ↦
+      is_between 0.0 at.x width ∧ is_between 0.0 at.y height ▷ (
+          True  ↦ Some (native frame at);
+          False ↦ None))
+
+enlarged : Frame × Area → Maybe Frame
+  frame, area ↦ frame_size frame ▷ (width, height ↦ within area width height ▷ (
+      Some cut ↦ native frame (Point cut.x cut.y) ▷ (corner ↦
+          Some
+              (fitting
+                  (Area corner.x corner.y (cut.width / frame.scale) (cut.height / frame.scale))));
+      None     ↦ None))
+
+pixels : F64 → ℤ
+  length ↦ whole_part (floor (maximum length 0.0 + 0.5)) ▷ (Some n ↦ n; None ↦ 0)
+
+length_words : F64 → Text
+  length ↦ show_float length ▷ (written ↦ without_end written ".0" ▷ (
+      Some whole ↦ whole;
+      None       ↦ written))
+
+point_words : Point → Text
+  at ↦ length_words at.x ⧺ ", " ⧺ length_words at.y
+
+rounded : Maybe Point → Maybe (ℤ × ℤ)
+  Some at  ↦ Some (pixels at.x, pixels at.y)
+  None     ↦ None
+
+landed : List Area × Point → Maybe (ℤ × ℤ)
+  areas, at ↦ fold areas (Some (whole_frame 2912 1456)) (frame, area ↦ frame ▷ (
+          Some frame ↦ enlarged frame area;
+          None       ↦ None))
+      ▷ (Some frame ↦ rounded (native_point frame at); None ↦ None)
+
+test landed from "crates/forge-computer/tests/screen.rs"
+  ([], Point 728.0 100.0)                              ↦ Some (1456, 200)
+  ([], Point 1456.0 5.0)                               ↦ None
+  ([Area 100.0 100.0 400.0 200.0], Point 400.0 200.0)  ↦ Some (600, 400)
+  ([Area 100.0 100.0 400.0 200.0, Area 0.0 0.0 364.0 182.0], Point 0.0 0.0)  ↦ Some (200, 200)
+  ([Area 5000.0 0.0 10.0 10.0], Point 0.0 0.0)         ↦ None

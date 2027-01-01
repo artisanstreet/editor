@@ -1,0 +1,94 @@
+gives Refs, no_refs, assigned, ref_in, ref_text, spelled
+
+use std/data/array (list_of)
+use std/data/list (drop_while, flat_map, numbered)
+use std/data/map as maps
+use std/data/map (Map)
+use std/number/integer (whole)
+use std/text/text (characters, from_characters, starts_with, without_start)
+use computer/read/node (Node)
+use text/quoted (quoted)
+use text/spacing (trimmed)
+
+Kin = Kin {role : Text, key : Text, within : Text}
+
+Identity = Identity {kin : Kin, ordinal : ℤ, alike : ℤ}
+
+Refs = Refs {known : Map Identity ℤ, last : ℤ}
+
+no_refs : Refs = Refs maps.empty 0
+
+largest_ref = 2^32 - 1
+
+spelled : ℤ → Text
+  number ↦ "e" ⧺ decimal number
+
+ref_text : ℤ → Text
+  number ↦ "[" ⧺ spelled number ⧺ "]"
+
+ref_in : Text → ℤ ✗ Text
+  written ↦ bare_digits (trimmed written) ▷ (
+      None        ✗ not_a_ref written;
+      Some digits ↦ whole digits ▷ (
+          number ↦ 0 ≤ number ∧ number ≤ largest_ref ▷ (True ↦ number; False ✗ not_a_ref written);
+          ✗ _    ✗ not_a_ref written))
+
+not_a_ref : Text → Text
+  written ↦ quoted written ⧺ " isn't a ref. Refs look like e12 and come from look."
+
+bare_digits : Text → Maybe Text
+  written ↦ without_start (without_ends written) "e" ▷ (
+      Some digits ↦ starts_with digits "-" ▷ (True ↦ None; False ↦ Some digits);
+      None        ↦ None)
+
+without_ends : Text → Text
+  written ↦ from_characters
+      (reverse (drop_while (reverse (drop_while (characters written) (c ↦ c = '['))) (c ↦ c = ']')))
+
+within : Array Node × Maybe ℤ → Text
+  trust finishes
+  nodes, Some at  ↦ item_at nodes at ▷ (
+      Thing parent _ _ _ element ↦ (element.name, parent) ▷ (
+          (Some name, Some _) ↦ element.role ⧺ " " ⧺ name;
+          (_, Some above)     ↦ above < at ▷ (True ↦ within nodes (Some above); False ↦ "");
+          _                   ↦ "");
+      _                          ↦ "")
+      when 0 ≤ at ∧ at < #nodes
+  _, _            ↦ ""
+
+kins_of : Array Node × List (ℤ × Node) → List (ℤ × Kin)
+  nodes, numbers ↦ flat_map numbers (at, node ↦ node ▷ (
+      Thing parent _ key _ element ↦
+          [(at, Kin {role = element.role, key, within = within nodes parent})];
+      _                            ↦ []))
+
+counted : List (ℤ × Kin) × Map Kin ℤ → Map Kin ℤ
+  [], many               ↦ many
+  (_, kin) ∷ rest, many  ↦ counted rest (maps.put many kin (seen_of many kin + 1))
+
+seen_of : Map Kin ℤ × Kin → ℤ
+  many, kin ↦ maps.find many kin ▷ (Some count ↦ count; None ↦ 0)
+
+assigned : Refs × Array Node → Refs × Map ℤ ℤ
+  refs, nodes ↦ kins_of nodes (numbered (list_of nodes)) ▷ (kins ↦
+      each_assigned refs kins (counted kins maps.empty) maps.empty maps.empty)
+
+each_assigned : Refs × List (ℤ × Kin) × Map Kin ℤ × Map Kin ℤ × Map ℤ ℤ → Refs × Map ℤ ℤ
+  refs, [], _, _, numbers                      ↦ (refs, numbers)
+  refs, (at, kin) ∷ rest, many, seen, numbers  ↦
+      seen_of seen kin ▷ (ordinal ↦
+      numbered_as refs (Identity {kin, ordinal, alike = seen_of many kin}) ▷ (refs, number ↦
+      each_assigned refs rest many (maps.put seen kin (ordinal + 1)) (maps.put numbers at number)))
+
+numbered_as : Refs × Identity → Refs × ℤ
+  refs, identity ↦ maps.find refs.known identity ▷ (
+      Some number ↦ (refs, number);
+      None        ↦ (
+          Refs {known = maps.put refs.known identity (refs.last + 1), last = refs.last + 1},
+          refs.last + 1))
+
+test ref_in from "crates/forge-computer/src/outline.rs, Ref"
+  "e12"     ↦ 12
+  " [e3] "  ↦ 3
+  "12"      ✗ "\"12\" isn't a ref. Refs look like e12 and come from look."
+  "e-1"     ✗ "\"e-1\" isn't a ref. Refs look like e12 and come from look."

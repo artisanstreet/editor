@@ -1,0 +1,157 @@
+gives DeskFailure ⊎, Shown ⊎, Reply ⊎, PeerCall ⊎, PeerAnswer ⊎, failure_words, unpictured,
+    answer_json, answer_in, call_json, call_in, secret_in
+
+use std/encoding/hex (from_hex, to_hex)
+use std/format/json (Json)
+use computer/command (Command, command_in, command_json)
+use computer/picture (Shot, Unpictured, unpictured_words)
+use desktop/reading (field_in, maybe_in, text_in, whole_in)
+
+DeskFailure = NotSetUp
+            ⊎ OutOfDate
+            ⊎ NeedsPermission {missing : Text}
+            ⊎ SaidNo
+            ⊎ NobodyAnswered
+            ⊎ NoDesktop
+            ⊎ Busy
+            ⊎ Interrupted
+            ⊎ HelperGone
+            ⊎ Unavailable {cause : Text}
+            ⊎ Turned {words : Text}
+
+Shown = Shown {caption : Text, shot : Shot}
+
+Reply = Named {app : Text} ⊎ Seen {words : Text, picture : Maybe Shown}
+
+PeerCall = PeerCall {secret : Text, computer : Text, thread : Text, name : Text, command : Command}
+
+PeerAnswer = Working ⊎ Answered Reply ⊎ Unmet DeskFailure ⊎ InUse ⊎ Unknown
+
+secret_bytes = 16
+
+largest_side = 2^32 - 1
+
+failure_words : DeskFailure → Text
+  NotSetUp                 ↦ "Desktop sharing isn't set up on this computer yet. Ask the user to turn on remote desktop for it in Artisan."
+  OutOfDate                ↦ "Artisan's desktop service on this computer is out of date. Ask the user to update Artisan there."
+  NeedsPermission missing  ↦ "The computer hasn't given Artisan the permission it needs: " ⧺ missing
+      ⧺ ". Ask the user to allow it."
+  SaidNo                   ↦ "Someone at that computer said no, so nothing was done. Don't ask again in this thread; ask the user what to do."
+  NobodyAnswered           ↦ "That computer asks someone there before others can use it, and nobody answered within two minutes. Nothing was done. Ask the user to allow it there, then try again."
+  NoDesktop                ↦ "Agents can only use a desktop someone is signed in to and that isn't locked. Ask the user to unlock the computer."
+  Busy                     ↦ "The user is using the mouse or keyboard and this needs the foreground, so nothing was done. Try again in a little while."
+  Interrupted              ↦
+      "The user took over the mouse or keyboard. Stop and ask before you continue."
+  HelperGone               ↦ "The computer use helper stopped. Try again."
+  Unavailable cause        ↦ "The computer use helper couldn't start on that computer: " ⧺ cause
+  Turned words             ↦ words
+
+unpictured : Unpictured → DeskFailure
+  why ↦ Turned (unpictured_words why)
+
+failure_json : DeskFailure → Json
+  NotSetUp                 ↦ Obj [("reason", Str "not_set_up")]
+  OutOfDate                ↦ Obj [("reason", Str "outdated")]
+  NeedsPermission missing  ↦ Obj [("reason", Str "needs_permission"), ("missing", Str missing)]
+  SaidNo                   ↦ Obj [("reason", Str "declined")]
+  NobodyAnswered           ↦ Obj [("reason", Str "nobody_answered")]
+  NoDesktop                ↦ Obj [("reason", Str "no_desktop")]
+  Busy                     ↦ Obj [("reason", Str "busy")]
+  Interrupted              ↦ Obj [("reason", Str "interrupted")]
+  HelperGone               ↦ Obj [("reason", Str "helper_gone")]
+  Unavailable cause        ↦ Obj [("reason", Str "unavailable"), ("cause", Str cause)]
+  Turned words             ↦ Obj [("reason", Str "refused"), ("text", Str words)]
+
+failure_in : Json → DeskFailure ✗ Text
+  source ↦ text_in source "reason" ▷ (
+      "not_set_up"       ↦ NotSetUp;
+      "outdated"         ↦ OutOfDate;
+      "needs_permission" ↦ NeedsPermission (text_in source "missing");
+      "declined"         ↦ SaidNo;
+      "nobody_answered"  ↦ NobodyAnswered;
+      "no_desktop"       ↦ NoDesktop;
+      "busy"             ↦ Busy;
+      "interrupted"      ↦ Interrupted;
+      "helper_gone"      ↦ HelperGone;
+      "unavailable"      ↦ Unavailable (text_in source "cause");
+      "refused"          ↦ Turned (text_in source "text");
+      name               ✗ "unknown variant `" ⧺ name ⧺ "`")
+
+reply_json : Reply → Json
+  Named app           ↦ Obj [("reply", Str "named"), ("app", Str app)]
+  Seen words picture  ↦ Obj [
+      ("reply", Str "seen"),
+      ("text", Str words),
+      ("picture", picture ▷ (Some shown ↦ shown_json shown; None ↦ Null))]
+
+shown_json : Shown → Json
+  shown ↦ Obj [
+      ("caption", Str shown.caption),
+      (
+          "picture",
+          Obj [
+              ("data", Str shown.shot.data),
+              ("width", Whole shown.shot.width),
+              ("height", Whole shown.shot.height)])]
+
+reply_in : Json → Reply ✗ Text
+  source ↦ text_in source "reply" ▷ (
+      "named" ↦ Named (text_in source "app");
+      "seen"  ↦ Seen {
+          words = text_in source "text",
+          picture = maybe_in source "picture" ▷ (Some found ↦ Some (shown_in found); None ↦ None)};
+      name    ✗ "unknown variant `" ⧺ name ⧺ "`")
+
+shown_in : Json → Shown ✗ Text
+  source ↦ field_in source "picture" ▷ (shot ↦ Shown {
+      caption = text_in source "caption",
+      shot = Shot {
+          data = text_in shot "data",
+          width = whole_in shot "width" 0 largest_side,
+          height = whole_in shot "height" 0 largest_side}})
+
+answer_json : PeerAnswer → Json
+  Working         ↦ Obj [("state", Str "working")]
+  Answered reply  ↦ Obj [("state", Str "answered"), ("reply", reply_json reply)]
+  Unmet failure   ↦ Obj [("state", Str "failed"), ("failure", failure_json failure)]
+  InUse           ↦ Obj [("state", Str "in_use")]
+  Unknown         ↦ Obj [("state", Str "unknown")]
+
+answer_in : Json → PeerAnswer ✗ Text
+  source ↦ text_in source "state" ▷ (
+      "working"  ↦ Working;
+      "answered" ↦ Answered (reply_in (field_in source "reply"));
+      "failed"   ↦ Unmet (failure_in (field_in source "failure"));
+      "in_use"   ↦ InUse;
+      "unknown"  ↦ Unknown;
+      name       ✗ "unknown variant `" ⧺ name ⧺ "`")
+
+secret_in : Json → Text ✗ Text
+  source ↦ from_hex (text_in source "secret") ▷ (
+      secret ↦ #secret = secret_bytes ▷ (True ↦ to_hex secret; False ✗ not_a_secret);
+      ✗ _    ✗ not_a_secret)
+
+not_a_secret = "a computer call needs a secret of 16 random bytes, written as hex"
+
+call_json : PeerCall → Json
+  call ↦ Obj [
+      ("secret", Str call.secret),
+      ("computer", Str call.computer),
+      ("thread", Str call.thread),
+      ("name", Str call.name),
+      ("command", command_json call.command)]
+
+call_in : Json → PeerCall ✗ Text
+  source ↦ PeerCall {
+      secret = secret_in source,
+      computer = text_in source "computer",
+      thread = text_in source "thread",
+      name = text_in source "name",
+      command = command_in (field_in source "command")}
+
+law answer_in
+  ∀ failure : DeskFailure. answer_in (answer_json (Unmet failure)) = Unmet failure
+  ∀ words, caption, data : Text, width, height : 0‥5000.
+      answer_in
+              (answer_json (Answered (Seen words (Some (Shown caption (Shot data width height))))))
+          = Answered (Seen words (Some (Shown caption (Shot data width height))))

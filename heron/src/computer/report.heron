@@ -1,0 +1,98 @@
+gives StepReport ⊎, Ground ⊎, Effect ⊎, stops, ground_of, or_incomplete, steps_told, changes_told
+
+use std/data/list (numbered, take, zip)
+use computer/command (Button, Spot, Step)
+use computer/read/refs (spelled)
+use computer/space (point_words)
+use text/quoted (quoted)
+
+Ground = Background ⊎ Foreground
+
+Effect = Confirmed ⊎ Unconfirmed
+
+StepReport = Ran {ground : Ground, effect : Effect}
+           ⊎ Differs {ground : Ground, now : Text}
+           ⊎ Incomplete {now : Text}
+           ⊎ Waited
+           ⊎ Failed Text
+
+most_changes = 120
+
+stops : StepReport → Bool
+  Ran _ _  ↦ False
+  Waited   ↦ False
+  _        ↦ True
+
+ground_of : StepReport → Maybe Ground
+  Ran ground _      ↦ Some ground
+  Differs ground _  ↦ Some ground
+  _                 ↦ None
+
+or_incomplete : StepReport → StepReport
+  Differs _ now      ↦ Incomplete now
+  Ran _ Unconfirmed  ↦ Incomplete ""
+  report             ↦ report
+
+place_words : Ground → Text
+  Background  ↦ "in the background"
+  Foreground  ↦ "in the foreground"
+
+report_words : StepReport → Text
+  Ran ground Confirmed    ↦ "done " ⧺ place_words ground ⧺ ", confirmed"
+  Ran ground Unconfirmed  ↦
+      "sent " ⧺ place_words ground ⧺ ", the app didn't confirm it; check the result below"
+  Differs ground now      ↦ "sent " ⧺ place_words ground ⧺ ", but the field reads " ⧺ quoted now
+      ⧺ ". Check it before you type again"
+  Incomplete ""           ↦ "only part of the text may have arrived, and the field can't be read. Look before you type again"
+  Incomplete now          ↦ "only part of the text arrived; the field reads " ⧺ quoted now
+      ⧺ ". Don't send the whole text again"
+  Waited                  ↦ "done"
+  Failed why              ↦ "FAILED: " ⧺ why
+
+spot_words : Spot → Text
+  OnRef number  ↦ spelled number
+  OnPoint at    ↦ point_words at
+
+click_words : Button × ℤ → Text
+  Left, 1    ↦ "click"
+  Left, 2    ↦ "double click"
+  Left, _    ↦ "triple click"
+  Right, _   ↦ "right click"
+  Middle, _  ↦ "middle click"
+
+step_words : Step → Text
+  Click on button count  ↦ click_words button count ⧺ " " ⧺ spot_words on
+  Type words on          ↦ "type " ⧺ decimal (scalars words) ⧺ " characters"
+      ⧺ (on ▷ (Some number ↦ " in " ⧺ spelled number; None ↦ ""))
+  Set on _               ↦ "set " ⧺ spelled on
+  Keys keys              ↦ "press " ⧺ keys
+  Scroll on _ _          ↦ "scroll at " ⧺ spot_words on
+  Drag from to           ↦ "drag " ⧺ spot_words from ⧺ " to " ⧺ spot_words to
+  Menu path              ↦ "menu " ⧺ join path ", "
+  Wait _ _ _             ↦ "wait"
+
+steps_told : List Step × List StepReport → Text
+  asked, ran ↦ join
+      (map (numbered (zip asked ran)) (place, (step, report) ↦
+              decimal (place + 1) ⧺ ". " ⧺ step_words step ⧺ ": " ⧺ report_words report ⧺ ".")
+          ⧺ left_over (#asked - #ran))
+      "\n"
+
+left_over : ℤ → List Text
+  left  ↦ []   when left ≤ 0
+  1     ↦ ["Stopped there. 1 later step was not run."]
+  left  ↦ ["Stopped there. " ⧺ decimal left ⧺ " later steps were not run."]
+
+changes_told : List Text → Text
+  []       ↦ "Nothing readable changed."
+  changes  ↦ join (take changes most_changes) "\n"
+      ⧺ (#changes > most_changes ▷ (
+          True  ↦ "\n(" ⧺ decimal (#changes - most_changes)
+              ⧺ " more changes. Use look for everything.)";
+          False ↦ ""))
+
+test steps_told from "crates/forge-computer/src/desk/report.rs"
+  (
+      [Keys "a", Type "hi" (Some 2), Wait None False (Some 1)],
+      [Ran Background Confirmed, Differs Foreground "h"]) ↦
+      "1. press a: done in the background, confirmed.\n2. type 2 characters in e2: sent in the foreground, but the field reads \"h\". Check it before you type again.\nStopped there. 1 later step was not run."

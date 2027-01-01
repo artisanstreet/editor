@@ -1,0 +1,234 @@
+gives Beat ⊎, Display ⊎, Ground ⊎, OutOfReach ⊎, beats_for, pasted, reach_words, displays_from
+
+use std/data/list (any, flat_map, range, try_map)
+use std/format/json (Json)
+use std/number/integer (hex)
+use std/text/text (characters, from_characters)
+use computer/act (Act, Aim, Whereabouts, no_place)
+use computer/chord (Chord, Press, end_of_text, keys_held, pasting, press_of)
+use computer/command (Direction)
+use computer/command as command
+use computer/space (Area, Point, holds_point)
+use desktop/event as event
+use desktop/event (At, ButtonChange, Wheel, is_typable)
+use desktop/reading (field_in, items_in, text_in, whole_in)
+
+Beat = Beat {events : List event.Event, rest : ℤ}
+
+Display = Display {id : ℤ, name : Text, x : ℤ, y : ℤ, width : ℤ, height : ℤ, percent : ℤ}
+
+Ground = Ground {
+    window : Area,
+    width : F64,
+    height : F64,
+    above : List Area,
+    displays : List Display}
+
+OutOfReach = NoPlace ⊎ Covered ⊎ OffScreen ⊎ Untypable ⊎ NotByHand
+
+arrive_ms = 60
+
+hold_ms = 30
+
+notch_ms = 20
+
+drag_steps = 20
+
+drag_step_ms = 20
+
+text_part = 32
+
+text_rest_ms = 15
+
+notch_units = 120
+
+scale_steps = 120.0
+
+enter_key = 0x28
+
+tab_key = 0x2b
+
+reach_words : OutOfReach → Text
+  NoPlace    ↦ no_place
+  Covered    ↦ "Another window stays on top of this place, so nothing was done. Move or close that window, or work somewhere else in this one."
+  OffScreen  ↦ "This place is outside the screen, so nothing was done."
+  Untypable  ↦ "The text holds a character that can't be typed, so nothing was done."
+  NotByHand  ↦ "This only works through the app itself, not with the mouse and keyboard."
+
+displays_from : Json → List Display ✗ Text
+  source ↦ try_map (items_in source "all") (one ↦
+      (field_in one "position", field_in one "pixels") ▷ (position, sides ↦ Display {
+      id = whole_in one "id" 0 (2^64 - 1),
+      name = text_in one "name",
+      x = whole_in position "x" (-(2^31)) (2^31 - 1),
+      y = whole_in position "y" (-(2^31)) (2^31 - 1),
+      width = whole_in sides "width" 0 (2^32 - 1),
+      height = whole_in sides "height" 0 (2^32 - 1),
+      percent = whole_in one "scale" 25 1000}))
+
+scale_of : Display → F64
+  display ↦ floor (float display.percent / 100.0 * scale_steps + 0.5) / scale_steps
+
+pixel : Display × Point → Maybe At
+  display, spot ↦
+      scale_of display ▷ (scale ↦
+      ((spot.x - float display.x) * scale, (spot.y - float display.y) * scale) ▷ (x, y ↦
+          0.0 ≤ x ∧ x < float display.width ∧ 0.0 ≤ y ∧ y < float display.height ▷ (
+              True  ↦ Some (At {display = display.id, x = whole_below x, y = whole_below y});
+              False ↦ None)))
+
+whole_below : F64 → ℤ
+  x ↦ whole_part x ▷ (Some n ↦ n; None ↦ 0)
+
+on_screen : List Display × Point → Maybe At
+  [], _                 ↦ None
+  display ∷ rest, spot  ↦ pixel display spot ▷ (Some at ↦ Some at; None ↦ on_screen rest spot)
+
+at_point : Ground × Point → At ✗ OutOfReach
+  ground, point ↦ Point (point.x / ground.width * ground.window.width + ground.window.x)
+          (point.y / ground.height * ground.window.height + ground.window.y)
+      ▷ (spot ↦ any ground.above (area ↦ holds_point area spot) ▷ (
+          True  ✗ Covered;
+          False ↦ on_screen ground.displays spot ▷ (Some at ↦ at; None ✗ OffScreen)))
+
+at_aim : Ground × Aim → At ✗ OutOfReach
+  ground, Pixel point                 ↦ at_point ground point
+  ground, Element _ (Centre point) _  ↦ at_point ground point
+  _, _                                ✗ NoPlace
+
+moving_to : At → event.Event
+  at ↦ event.Move at
+
+mouse : command.Button → event.Button
+  command.Left    ↦ event.Left
+  command.Right   ↦ event.Right
+  command.Middle  ↦ event.Middle
+
+turned : At × event.Button × ButtonChange → event.Event
+  at, button, turn ↦ event.Click {at, button, turn, modifiers = 0}
+
+arriving : At → List Beat
+  at ↦ [
+      Beat [moving_to (at {x = at.x > 0 ▷ (True ↦ at.x - 1; False ↦ at.x + 1)})] hold_ms,
+      Beat [moving_to at] arrive_ms]
+
+clicking : At × command.Button × ℤ → List Beat
+  at, button, count ↦ arriving at
+      ⧺ flat_map (range 1 count) (clicks ↦ [
+          Beat [turned at (mouse button) (Pressed clicks)] hold_ms,
+          Beat [turned at (mouse button) Released] hold_ms])
+
+stroke : ℤ × event.KeyChange → Beat
+  key, change ↦ Beat [event.Key {key, change, modifiers = 0}] hold_ms
+
+tapped : ℤ → List Beat
+  key ↦ [stroke key event.Down, stroke key event.Up]
+
+typed : Text × ℤ → Beat ✗ OutOfReach
+  words, rest ↦ is_typable words ▷ (True ↦ Beat [event.Typed words] rest; False ✗ Untypable)
+
+chorded : Chord → List Beat ✗ OutOfReach
+  chord ↦
+      keys_held chord ▷ (held ↦
+      (press_of chord ▷ (Usage key ↦ tapped key; Letter letter ↦ [typed (text letter) hold_ms]))
+      ▷ (middle ↦
+          map held (key ↦ stroke key event.Down) ⧺ middle
+              ⧺ map (reverse held) (key ↦ stroke key event.Up)))
+
+pasted : Bool → List Beat ✗ OutOfReach
+  terminal ↦ chorded (pasting terminal)
+
+written : Text → List Beat ✗ OutOfReach
+  words ↦ flat (each_letter (characters words) [] 0 [])
+
+flat : List Beat → List Beat
+  beats ↦ reverse beats
+
+each_letter : List Char × List Char × ℤ × List Beat → List Beat ✗ OutOfReach
+  [], held, _, beats                      ↦ flushed held beats
+  '\r' ∷ '\n' ∷ rest, held, count, beats  ↦ each_letter ('\n' ∷ rest) held count beats
+  '\n' ∷ rest, held, _, beats             ↦
+      each_letter rest [] 0 (reverse (tapped enter_key) ⧺ flushed held beats)
+  '\t' ∷ rest, held, _, beats             ↦
+      each_letter rest [] 0 (reverse (tapped tab_key) ⧺ flushed held beats)
+  letter ∷ rest, held, count, beats       ↦ count + 1 ≥ text_part ▷ (
+      True  ↦ each_letter rest [] 0 (flushed (letter ∷ held) beats);
+      False ↦ each_letter rest (letter ∷ held) (count + 1) beats)
+
+flushed : List Char × List Beat → List Beat ✗ OutOfReach
+  [], beats    ↦ beats
+  held, beats  ↦ typed (from_characters (reverse held)) text_rest_ms ∷ beats
+
+rolled : At × Direction × ℤ → List Beat
+  at, direction, amount ↦ (direction ▷ (
+          Up      ↦ Notches 0 (-notch_units);
+          Down    ↦ Notches 0 notch_units;
+          ToLeft  ↦ Notches (-notch_units) 0;
+          ToRight ↦ Notches notch_units 0))
+      ▷ (by ↦
+          arriving at
+              ⧺ map (range 1 amount) (_ ↦ Beat [event.Scroll {at, by, modifiers = 0}] notch_ms))
+
+dragged : Ground × Point × Point → List Beat ✗ OutOfReach
+  ground, from, to ↦
+      (at_point ground from, at_point ground to) ▷ (start, end ↦
+      try_map (range 1 drag_steps) (step ↦
+          Beat [moving_to (at_point ground (along from to (float step / float drag_steps)))]
+              drag_step_ms)
+      ▷ (steps ↦
+          [Beat [moving_to start] arrive_ms, Beat [turned start event.Left (Pressed 1)] arrive_ms]
+              ⧺ steps
+              ⧺ [Beat [moving_to end] arrive_ms, Beat [turned end event.Left Released] hold_ms]))
+
+along : Point × Point × F64 → Point
+  from, to, part ↦ Point ((to.x - from.x) * part + from.x) ((to.y - from.y) * part + from.y)
+
+beats_for : Act × Ground → List Beat ✗ OutOfReach
+  act, ground ↦ act ▷ (
+      Click aim button count        ↦ clicking (at_aim ground aim) button count;
+      Type words None               ↦ written words;
+      Type words (Some aim)         ↦
+          clicking (at_aim ground aim) command.Left 1 ⧺ chorded end_of_text ⧺ written words;
+      Keys chord                    ↦ chorded chord;
+      Scroll aim _ direction amount ↦ rolled (at_aim ground aim) direction amount;
+      Drag from to                  ↦ dragged ground from to;
+      _                             ✗ NotByHand)
+
+desk : List Display = [Display 1 "left" 0 0 1280 800 100, Display 2 "right" 1280 0 2560 1440 133]
+
+told : Act × F64 → List Text ✗ OutOfReach
+  act, left ↦ map
+      (beats_for act (Ground {
+          window = Area left 100.0 400.0 300.0,
+          width = 400.0,
+          height = 300.0,
+          above = [Area 100.0 100.0 50.0 50.0],
+          displays = desk}))
+      (beat ↦ join (map beat.events event_told) " ")
+
+place_told : At → Text
+  at ↦ join (map [at.display, at.x, at.y] (n ↦ decimal n)) ","
+
+event_told : event.Event → Text
+  event.Key key event.Down _           ↦ "+" ⧺ hex key
+  event.Key key _ _                    ↦ "-" ⧺ hex key
+  event.Typed words                    ↦ words
+  event.Move at                        ↦ place_told at
+  event.Click at _ (Pressed clicks) _  ↦ "down " ⧺ decimal clicks ⧺ " " ⧺ place_told at
+  event.Click at _ Released _          ↦ "up " ⧺ place_told at
+  event.Scroll _ (Notches x y) _       ↦ "roll " ⧺ decimal x ⧺ "," ⧺ decimal y
+  _  ↦ "?"
+
+test told from "crates/forge-computer/tests/hands.rs"
+  (Click (Pixel (Point 200.0 150.0)) command.Left 2, 1400.0)  ↦ [
+      "2,425,333", "2,426,333", "down 1 2,426,333", "up 2,426,333", "down 2 2,426,333",
+      "up 2,426,333"]
+  (Click (Pixel (Point 10.0 10.0)) command.Left 1, -900.0)    ✗ OffScreen
+  (Click (Pixel (Point 20.0 20.0)) command.Left 1, 100.0)     ✗ Covered
+  (Click (Element "t" Unplaced True) command.Left 1, 0.0)     ✗ NoPlace
+  (Keys (Chord ["ctrl", "shift"] "a"), 0.0)                   ↦ ["+e0", "+e1", "a", "-e1", "-e0"]
+  (Type "one\r\ntwo\tthree" None, 0.0)                        ↦
+      ["one", "+28", "-28", "two", "+2b", "-2b", "three"]
+  (Scroll (Pixel (Point 5.0 5.0)) None Down 2, 0.0)           ↦
+      ["1,4,105", "1,5,105", "roll 0,120", "roll 0,120"]
+  (Menu ["File"], 0.0)  ✗ NotByHand

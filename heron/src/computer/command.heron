@@ -1,0 +1,389 @@
+gives Spot ⊎, Button ⊎, Direction ⊎, Step ⊎, Detail ⊎, Clipboard ⊎, Command ⊎, Request ⊎, Call ⊎,
+    call_in, command_json, command_in, uses_picture, is_by_sight, patience_of, window_id
+
+use std/data/list (any, numbered, try_map)
+use std/format/json (Json)
+use std/number/integer (larger, smaller, whole)
+use std/text/text (starts_with, without_start)
+use computer/chord (known_chord)
+use computer/read/refs (ref_in, spelled)
+use computer/space (Area, Point)
+use desktop/reading (called, field_in, flag_in, items_in, maybe_in, named, text_in, whole_in)
+use json (fraction, number_at, written)
+use text/quoted (quoted)
+use text/spacing (trimmed)
+use tools/arguments (without)
+
+Spot = OnRef ℤ ⊎ OnPoint Point
+
+Button = Left ⊎ Right ⊎ Middle
+
+Direction = Up ⊎ Down ⊎ ToLeft ⊎ ToRight
+
+Step = Click {on : Spot, button : Button, count : ℤ}
+     ⊎ Type {text : Text, on : Maybe ℤ}
+     ⊎ Set {on : ℤ, value : Text}
+     ⊎ Keys {keys : Text}
+     ⊎ Scroll {on : Spot, direction : Direction, amount : ℤ}
+     ⊎ Drag {from : Spot, to : Spot}
+     ⊎ Menu {path : List Text}
+     ⊎ Wait {text : Maybe Text, gone : Bool, ms : Maybe ℤ}
+
+Detail = All ⊎ Changes
+
+Clipboard = Read ⊎ Write {text : Text}
+
+Command = Windows {app : Maybe Text}
+        ⊎ Find {app : Text}
+        ⊎ Open {app : Text, with : List Text}
+        ⊎ Name {window : ℤ}
+        ⊎ Look {
+              window : ℤ,
+              detail : Detail,
+              query : Maybe Text,
+              items : ℤ,
+              has_picture : Bool,
+              area : Maybe Area}
+        ⊎ Act {window : ℤ, steps : List Step, has_picture : Bool}
+        ⊎ Screen {display : Maybe Text, area : Maybe Area}
+        ⊎ Clip Clipboard
+
+Request = Run Command ⊎ Handoff {message : Text}
+
+Call = Call {host : Maybe Text, request : Request}
+
+usual_items = 300
+
+most_items = 3000
+
+most_steps = 30
+
+most_text = 20000
+
+most_scroll = 50
+
+usual_wait_ms = 5000
+
+most_wait_ms = 20000
+
+largest_count = 255
+
+largest_amount = 65535
+
+largest_window = 2^32 - 1
+
+largest_long = 2^64 - 1
+
+buttons = [("left", Left), ("right", Right), ("middle", Middle)]
+
+directions = [("up", Up), ("down", Down), ("left", ToLeft), ("right", ToRight)]
+
+details = [("all", All), ("changes", Changes)]
+
+window_id : ℤ → Text
+  number ↦ "w" ⧺ decimal number
+
+window_in : Json × Text → ℤ ✗ Text
+  source, name ↦ text_in source name ▷ (written ↦ without_start (trimmed written) "w" ▷ (
+      Some digits ↦ whole digits ▷ (
+          number ↦ 0 ≤ number ∧ number ≤ largest_window ∧ ¬ starts_with digits "-" ▷ (
+              True  ↦ number;
+              False ✗ not_a_window written);
+          ✗ _    ✗ not_a_window written);
+      None        ✗ not_a_window written))
+
+not_a_window : Text → Text
+  written ↦ quoted written ⧺ " isn't a window. Windows look like w3 and come from windows or open."
+
+number_in : Json × Text → F64 ✗ Text
+  source, name ↦ field_in source name ▷ (_ ↦ number_at source name ▷ (
+      Some number ↦ number;
+      None        ✗ "`" ⧺ name ⧺ "` is not a number"))
+
+maybe_text : Json × Text → Maybe Text ✗ Text
+  source, name ↦ maybe_in source name ▷ (
+      None             ↦ None;
+      Some (Str words) ↦ Some words;
+      Some _           ✗ "`" ⧺ name ⧺ "` is not text")
+
+maybe_flag : Json × Text × Bool → Bool ✗ Text
+  source, name, usual ↦ maybe_in source name ▷ (
+      None              ↦ usual;
+      Some (Flag state) ↦ state;
+      Some _            ✗ "`" ⧺ name ⧺ "` is not true or false")
+
+maybe_whole : Json × Text × ℤ → Maybe ℤ ✗ Text
+  source, name, most ↦ maybe_in source name ▷ (
+      None   ↦ None;
+      Some _ ↦ Some (whole_in source name 0 most))
+
+texts_in : Json × Text → List Text ✗ Text
+  source, name ↦ try_map (items_in source name) (one ↦ one ▷ (
+      Str words ↦ words;
+      _         ✗ "`" ⧺ name ⧺ "` holds something other than text"))
+
+area_in : Json × Text → Maybe Area ✗ Text
+  source, name ↦ maybe_in source name ▷ (
+      None       ↦ None;
+      Some found ↦ Some
+          (Area (number_in found "x") (number_in found "y") (number_in found "width")
+              (number_in found "height")))
+
+spot_in : Json × Text → Spot ✗ Text
+  source, name ↦ field_in source name ▷ (
+      Str written ↦ OnRef (ref_in written);
+      found       ↦ OnPoint (Point (number_in found "x") (number_in found "y")))
+
+ref_at : Json × Text → ℤ ✗ Text
+  source, name ↦ ref_in (text_in source name)
+
+fields_of : Json → List Text
+  Obj members  ↦ map members (name, _ ↦ name)
+  _            ↦ []
+
+only : Json × List Text → Json ✗ Text
+  source, known ↦ keep (fields_of source) (name ↦ ¬ any ("do" ∷ known) (one ↦ one = name)) ▷ (
+      []       ↦ source;
+      name ∷ _ ✗ "unknown field `" ⧺ name ⧺ "`")
+
+step_in : Json → Step ✗ Text
+  source ↦ text_in source "do" ▷ (
+      "click"  ↦ only source ["on", "button", "count"] ▷ (_ ↦ Click {
+          on = spot_in source "on",
+          button = maybe_in source "button" ▷ (Some name ↦ called buttons name; None ↦ Left),
+          count = maybe_whole source "count" largest_count ▷ (Some count ↦ count; None ↦ 1)});
+      "type"   ↦ only source ["text", "on"] ▷ (_ ↦ Type {
+          text = text_in source "text",
+          on = maybe_in source "on" ▷ (Some _ ↦ Some (ref_at source "on"); None ↦ None)});
+      "set"    ↦ only source ["on", "value"] ▷ (_ ↦
+          Set {on = ref_at source "on", value = text_in source "value"});
+      "keys"   ↦ only source ["keys"] ▷ (_ ↦ Keys (text_in source "keys"));
+      "scroll" ↦ only source ["on", "direction", "amount"] ▷ (_ ↦ Scroll {
+          on = spot_in source "on",
+          direction = called directions (field_in source "direction"),
+          amount = maybe_whole source "amount" largest_amount ▷ (Some amount ↦ amount; None ↦ 5)});
+      "drag"   ↦ only source ["from", "to"] ▷ (_ ↦
+          Drag {from = spot_in source "from", to = spot_in source "to"});
+      "menu"   ↦ only source ["path"] ▷ (_ ↦ Menu (texts_in source "path"));
+      "wait"   ↦ only source ["text", "gone", "ms"] ▷ (_ ↦ Wait {
+          text = maybe_text source "text",
+          gone = maybe_flag source "gone" False,
+          ms = maybe_whole source "ms" largest_long});
+      name     ✗ "unknown variant `" ⧺ name
+          ⧺ "`, expected one of `click`, `type`, `set`, `keys`, `scroll`, `drag`, `menu`, `wait`")
+
+area_json : Area → Json
+  area ↦ Obj [
+      ("x", fraction area.x),
+      ("y", fraction area.y),
+      ("width", fraction area.width),
+      ("height", fraction area.height)]
+
+spot_json : Spot → Json
+  OnRef number         ↦ Str (spelled number)
+  OnPoint (Point x y)  ↦ Obj [("x", fraction x), ("y", fraction y)]
+
+maybe_json : Text × Maybe Json → List (Text × Json)
+  name, Some value  ↦ [(name, value)]
+  _, None           ↦ []
+
+step_json : Step → Json
+  step ↦ Obj (step ▷ (
+      Click on button count      ↦ [
+          ("do", Str "click"),
+          ("on", spot_json on),
+          ("button", named buttons (one ↦ one = button)),
+          ("count", Whole count)];
+      Type words on              ↦ [("do", Str "type"), ("text", Str words)]
+          ⧺ maybe_json "on" (on ▷ (Some number ↦ Some (Str (spelled number)); None ↦ None));
+      Set on value               ↦
+          [("do", Str "set"), ("on", Str (spelled on)), ("value", Str value)];
+      Keys keys                  ↦ [("do", Str "keys"), ("keys", Str keys)];
+      Scroll on direction amount ↦ [
+          ("do", Str "scroll"),
+          ("on", spot_json on),
+          ("direction", named directions (one ↦ one = direction)),
+          ("amount", Whole amount)];
+      Drag from to               ↦
+          [("do", Str "drag"), ("from", spot_json from), ("to", spot_json to)];
+      Menu path                  ↦ [("do", Str "menu"), ("path", Arr (map path (one ↦ Str one)))];
+      Wait words gone ms         ↦ [("do", Str "wait")]
+          ⧺ maybe_json "text" (words ▷ (Some found ↦ Some (Str found); None ↦ None))
+          ⧺ [("gone", Flag gone)]
+          ⧺ maybe_json "ms" (ms ▷ (Some number ↦ Some (Whole number); None ↦ None))))
+
+or_null : Maybe Text → Json
+  Some words  ↦ Str words
+  None        ↦ Null
+
+area_or_null : Maybe Area → Json
+  Some area  ↦ area_json area
+  None       ↦ Null
+
+command_json : Command → Json
+  Windows app                   ↦ Obj [("command", Str "windows"), ("app", or_null app)]
+  Find app                      ↦ Obj [("command", Str "find"), ("app", Str app)]
+  Open app with                 ↦
+      Obj [("command", Str "open"), ("app", Str app), ("with", Arr (map with (one ↦ Str one)))]
+  Name window                   ↦ Obj [("command", Str "name"), ("window", Str (window_id window))]
+  Look window detail query items has_picture area  ↦ Obj [
+      ("command", Str "look"),
+      ("window", Str (window_id window)),
+      ("detail", named details (one ↦ one = detail)),
+      ("query", or_null query),
+      ("items", Whole items),
+      ("picture", Flag has_picture),
+      ("area", area_or_null area)]
+  Act window steps has_picture  ↦ Obj [
+      ("command", Str "act"),
+      ("window", Str (window_id window)),
+      ("steps", Arr (map steps step_json)),
+      ("picture", Flag has_picture)]
+  Screen display area           ↦
+      Obj [("command", Str "screen"), ("display", or_null display), ("area", area_or_null area)]
+  Clip Read                     ↦ Obj [("command", Str "clipboard"), ("clipboard", Str "read")]
+  Clip (Write words)            ↦
+      Obj [("command", Str "clipboard"), ("clipboard", Str "write"), ("text", Str words)]
+
+command_in : Json → Command ✗ Text
+  source ↦ text_in source "command" ▷ (
+      "windows"   ↦ Windows (maybe_text source "app");
+      "find"      ↦ Find (text_in source "app");
+      "open"      ↦ Open {app = text_in source "app", with = texts_in source "with"};
+      "name"      ↦ Name (window_in source "window");
+      "look"      ↦ Look {
+          window = window_in source "window",
+          detail = called details (field_in source "detail"),
+          query = maybe_text source "query",
+          items = whole_in source "items" 0 largest_long,
+          has_picture = flag_in source "picture",
+          area = area_in source "area"};
+      "act"       ↦ Act {
+          window = window_in source "window",
+          steps = try_map (items_in source "steps") step_in,
+          has_picture = flag_in source "picture"};
+      "screen"    ↦ Screen {display = maybe_text source "display", area = area_in source "area"};
+      "clipboard" ↦ text_in source "clipboard" ▷ (
+          "read"  ↦ Clip Read;
+          "write" ↦ Clip (Write (text_in source "text"));
+          name    ✗ "unknown variant `" ⧺ name ⧺ "`");
+      name        ✗ "unknown variant `" ⧺ name ⧺ "`")
+
+is_point : Spot → Bool
+  OnPoint _  ↦ True
+  _          ↦ False
+
+is_by_sight : Step → Bool
+  Click on _ _   ↦ is_point on
+  Scroll on _ _  ↦ is_point on
+  Drag from to   ↦ is_point from ∨ is_point to
+  _              ↦ False
+
+uses_picture : Step → Bool
+  Drag _ _  ↦ True
+  step      ↦ is_by_sight step
+
+patience_of : Maybe Text × Maybe ℤ → ℤ
+  _, Some ms    ↦ smaller ms most_wait_ms
+  Some _, None  ↦ usual_wait_ms
+  None, None    ↦ 0
+
+long_text = "text is longer than 20000 bytes; split it, or use the clipboard"
+
+misstep : Step → Maybe Text
+  Click _ _ count    ↦ Some "count is 1, 2 or 3"           when count < 1 ∨ count > 3
+  Type words _       ↦ Some long_text                      when #(bytes words) > most_text
+  Set _ words        ↦ Some long_text                      when #(bytes words) > most_text
+  Type "" _          ↦ Some "text is empty"
+  Keys keys          ↦ known_chord keys ▷ (_ ↦ None; ✗ why ↦ Some why)
+  Scroll _ _ amount  ↦ Some "amount is between 1 and 50"   when amount < 1 ∨ amount > most_scroll
+  Menu []            ↦ Some "path is empty"
+  Wait None _ None   ↦ Some "wait needs text or ms"
+  Wait None True _   ↦ Some "gone needs text"
+  _                  ↦ None
+
+checked_steps : List Step → List Step ✗ Text
+  []     ✗ "steps is empty"
+  steps  ↦ #steps > most_steps ▷ (
+      True  ✗ decimal (#steps) ⧺ " steps is too many; send at most " ⧺ decimal most_steps
+          ⧺ " at a time";
+      False ↦ try_map (numbered steps) (place, step ↦ misstep step ▷ (
+          None     ↦ step;
+          Some why ✗ "step " ⧺ decimal (place + 1) ⧺ ": " ⧺ why ⧺ ". Nothing ran.")))
+
+filled : Maybe Text → Maybe Text
+  Some words  ↦ trimmed words ▷ ("" ↦ None; kept ↦ Some kept)
+  None        ↦ None
+
+needed : Text × Text → Text ✗ Text
+  words, what ↦ filled (Some words) ▷ (Some kept ↦ kept; None ✗ what ⧺ " is empty")
+
+call_in : Text × Json → Call ✗ Text
+  tool, arguments ↦ maybe_in arguments "host"
+      ▷ (
+          None            ↦ None;
+          Some (Str name) ↦ filled (Some name);
+          Some _          ✗ "host is the name of a computer")
+      ▷ (host ↦ Call {host, request = request_in tool (without arguments "host")})
+
+tools = ["windows", "open", "look", "act", "screen", "clipboard", "handoff"]
+
+request_in : Text × Json → Request ✗ Text
+  tool, source ↦ any tools (one ↦ one = tool) ▷ (
+      True  ↦ checked (read_request tool source ▷ (✗ why ✗ tool ⧺ ": " ⧺ why));
+      False ✗ "There is no tool called " ⧺ tool ⧺ ".")
+
+read_request : Text × Json → Request ✗ Text
+  "windows", source    ↦ Run (Windows (filled (maybe_text source "app")))
+  "open", source       ↦ Run
+      (Open {
+          app = text_in source "app",
+          with = maybe_in source "with" ▷ (Some _ ↦ texts_in source "with"; None ↦ [])})
+  "look", source       ↦ area_in source "area" ▷ (area ↦ Run (Look {
+      window = window_in source "window",
+      detail = maybe_flag source "changes" False ▷ (True ↦ Changes; False ↦ All),
+      query = filled (maybe_text source "query"),
+      items = maybe_whole source "max_items" largest_long ▷ (
+          Some items ↦ larger 1 (smaller items most_items);
+          None       ↦ usual_items),
+      has_picture = maybe_flag source "screenshot" True ▷ (
+          True  ↦ True;
+          False ↦ area ▷ (Some _ ↦ True; None ↦ False)),
+      area}))
+  "act", source        ↦ try_map (items_in source "steps") step_in ▷ (steps ↦
+      Run
+          (Act {
+              window = window_in source "window",
+              steps,
+              has_picture = maybe_flag source "screenshot" (any steps uses_picture)}))
+  "screen", source     ↦
+      Run (Screen {display = filled (maybe_text source "display"), area = area_in source "area"})
+  "clipboard", source  ↦ Run (Clip (maybe_text source "text" ▷ (
+      Some words ↦ Write words;
+      None       ↦ Read)))
+  _, source            ↦ Handoff (text_in source "message")
+
+checked : Request → Request ✗ Text
+  Handoff message                     ↦ Handoff (needed message "message")
+  Run (Open app with)                 ↦ Run (Open (needed app "app") with)
+  Run (Act window steps has_picture)  ↦ Run (Act window (checked_steps steps) has_picture)
+  request                             ↦ request
+
+again : Command → Json
+  command ↦ command_in (command_json command) ▷ (
+      found ↦ command_json found;
+      ✗ _   ↦ command_json command)
+
+law again
+  ∀ command : Command. written (again command) = written (command_json command)
+
+test call_in from "crates/forge-computer/src/command.rs"
+  ("act", Obj [("window", Str "w3"), ("steps", Arr [Obj [("do", Str "wait")]])])                ✗
+      "step 1: wait needs text or ms. Nothing ran."
+  (
+      "act",
+      Obj [("window", Str "3"), ("steps", Arr [Obj [("do", Str "keys"), ("keys", Str "a")]])])  ✗
+      "act: \"3\" isn't a window. Windows look like w3 and come from windows or open."
+  ("open", Obj [("app", Str " "), ("host", Null)])  ✗ "app is empty"
+  ("windows", Obj [("app", Str " "), ("host", Str " mini ")])  ↦
+      Call (Some "mini") (Run (Windows None))

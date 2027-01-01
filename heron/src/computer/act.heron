@@ -1,0 +1,286 @@
+gives Way ⊎, Target ⊎, Whereabouts ⊎, Aim ⊎, Next ⊎, Act ⊎, Outcome ⊎, Answer ⊎, Attempt ⊎, Snag ⊎,
+    way_for, order_for, settled, aimed_at, with_aim, goes_by_hand, is_raised_first, nothing_given,
+    no_place, sleeps_while_covered, aims_wrong
+
+use std/data/list (any)
+use std/format/json (Json)
+use computer/chord (Chord, all_keys, is_plain)
+use computer/command (Button, Direction)
+use computer/report (Effect, Ground)
+use computer/space (Point)
+use desktop/control (ControlFailure)
+use desktop/facts (Platform)
+use json (fraction, text_at, written)
+
+Target = Target {process : ℤ, window : ℤ, is_web : Bool}
+
+Whereabouts = Centre Point ⊎ Unplaced ⊎ Misreported
+
+Aim = Element {token : Text, at : Whereabouts, is_pressable : Bool} ⊎ Pixel Point
+
+Next = Anything ⊎ GoesToFocus ⊎ ChoosesFromIt
+
+Act = Click {aim : Aim, button : Button, count : ℤ}
+    ⊎ Type {words : Text, into : Maybe Aim}
+    ⊎ Set {token : Text, value : Text}
+    ⊎ Keys Chord
+    ⊎ Scroll {aim : Aim, within : Maybe Text, direction : Direction, amount : ℤ}
+    ⊎ Drag {from : Point, to : Point}
+    ⊎ Menu (List Text)
+
+Outcome = Given {data : Json, picture : Maybe Text}
+        ⊎ Stale
+        ⊎ InPart
+        ⊎ Protected
+        ⊎ NoSuchMenu Text
+        ⊎ NoDirectWay Text
+        ⊎ ByHand
+        ⊎ Denied Text
+
+Answer = Served {data : Json, picture : Maybe Text}
+       ⊎ Undone {code : Maybe Text, words : Text, data : Json}
+
+Snag = NeedsForeground
+     ⊎ ForegroundTaken ControlFailure
+     ⊎ NoOpenDesktop
+     ⊎ TakenOver
+     ⊎ Unmanaged
+     ⊎ Broken
+     ⊎ Gone
+
+Attempt = Came {effect : Effect, outcome : Outcome} ⊎ Snagged Snag
+
+drag_ms = 400
+
+notches_in_a_page = 3
+
+nothing_given = Given Null None
+
+no_focus = "The keyboard focus didn't reach this, so nothing was sent. Aim at the field itself, or click it by its coordinates first."
+
+no_place = "The app doesn't say where this element is, so nothing was done. Look with a picture and use its coordinates."
+
+foreground_codes = [
+    "background_unavailable", "background_occluded", "target_focus_unconfirmed", "target_occluded",
+    "window_minimized", "window_not_key", "would_require_activation", "input_delivery_unavailable",
+    "foreground_required"]
+
+stale_codes = [
+    "stale_element_token", "invalid_element_token", "stale_revision", "stale_geometry",
+    "screenshot_context_missing"]
+
+aimed_at : Act → Maybe Aim
+  Click aim _ _     ↦ Some aim
+  Scroll aim _ _ _  ↦ Some aim
+  Type _ into       ↦ into
+  _                 ↦ None
+
+with_aim : Act × Aim → Act
+  Click _ button count, aim              ↦ Click aim button count
+  Scroll _ within direction amount, aim  ↦ Scroll aim within direction amount
+  Type words (Some _), aim               ↦ Type words (Some aim)
+  act, _                                 ↦ act
+
+is_pixel : Aim → Bool
+  Pixel _  ↦ True
+  _        ↦ False
+
+presses_itself : Aim → Bool
+  Element _ _ pressable  ↦ pressable
+  _                      ↦ False
+
+needs_foreground : Platform × Bool × Act → Bool
+  Windows, _, Drag _ _                 ↦ True
+  Windows, _, Menu _                   ↦ True
+  Windows, _, Keys _                   ↦ True
+  Linux, _, Menu _                     ↦ True
+  Windows, is_web, Click aim button _  ↦ button ≠ Left ∨ (is_web ∧ is_pixel aim)
+  Windows, _, Type _ into              ↦ into ▷ (None ↦ True; Some _ ↦ False)
+  Windows, _, Scroll _ within _ _      ↦ within = None
+  Linux, _, Set token _                ↦ token = ""
+  Linux, _, Click aim button count     ↦ ¬ presses_itself aim ∨ button ≠ Left ∨ count ≠ 1
+  Mac, is_web, Keys chord              ↦ is_web ∧ ¬ is_plain chord
+  _, _, _                              ↦ False
+
+sleeps_while_covered : Platform × Bool × Act → Bool
+  Mac, True, Set _ _  ↦ True
+  _, _, _             ↦ False
+
+is_raised_first : Platform × Bool × Next → Bool
+  Windows, _, _      ↦ True
+  Mac, is_web, next  ↦ is_web ∨ next = ChoosesFromIt
+  Linux, _, _        ↦ False
+
+must_keep_the_focus : Platform × Next × Act → Bool
+  _, Anything, _               ↦ False
+  _, ChoosesFromIt, _          ↦ True
+  Mac, GoesToFocus, _          ↦ False
+  _, GoesToFocus, Click _ _ _  ↦ True
+  _, GoesToFocus, Type _ _     ↦ True
+  _, _, _                      ↦ False
+
+goes_where_the_focus_is : Ground × Act → Bool
+  Foreground, Type _ None  ↦ True
+  Foreground, Keys _       ↦ True
+  _, _                     ↦ False
+
+goes_by_hand : Platform × Act → Bool
+  Linux, Click (Element _ (Centre _) _) _ _  ↦ True
+  Linux, Click (Element _ _ True) Left 1  ↦ False
+  Linux, Set token _                      ↦ token = ""
+  Linux, _                                ↦ True
+  _, _  ↦ False
+
+needs_a_place : Act → Bool
+  Click (Element _ Misreported pressable) button count  ↦ ¬ pressable ∨ button ≠ Left ∨ count ≠ 1
+  Scroll (Element _ Misreported _) _ _ _                ↦ True
+  _  ↦ False
+
+aims_wrong : Act → Bool
+  Click (Element _ Misreported _) _ _      ↦ True
+  Type _ (Some (Element _ Misreported _))  ↦ True
+  _  ↦ False
+
+Way = InBackground ⊎ InForeground ⊎ Brought ⊎ Nowhere
+
+way_for : Platform × Target × Act × Ground × Next × Ground → Way
+  platform, target, act, after, next, ground ↦ needs_a_place act ▷ (
+      True  ↦ Nowhere;
+      False ↦ ground ▷ (
+          Background ↦ needs_foreground platform target.is_web act
+                  ∨ goes_where_the_focus_is after act
+                  ∨ must_keep_the_focus platform next act
+              ▷ (
+                  True  ↦ aims_wrong act ▷ (True ↦ Nowhere; False ↦ Brought);
+                  False ↦ InBackground);
+          Foreground ↦ InForeground))
+
+pages : ℤ → ℤ
+  notches ↦ (notches + notches_in_a_page - 1) / notches_in_a_page
+
+place_members : Point → List (Text × Json)
+  at ↦ [("x", fraction at.x), ("y", fraction at.y)]
+
+aim_members : Aim → List (Text × Json)
+  Element token _ _  ↦ [("element_token", Str token)]
+  Pixel at           ↦ place_members at
+
+button_name : Button → Text
+  Left    ↦ "left"
+  Right   ↦ "right"
+  Middle  ↦ "middle"
+
+direction_name : Direction → Text
+  Up       ↦ "up"
+  Down     ↦ "down"
+  ToLeft   ↦ "left"
+  ToRight  ↦ "right"
+
+delivery : Ground → List (Text × Json)
+  Background  ↦ [("delivery_mode", Str "background")]
+  Foreground  ↦ [("delivery_mode", Str "foreground")]
+
+click_order : Aim × Button × ℤ → Text × List (Text × Json)
+  aim, Right, 1       ↦ ("right_click", aim_members aim)
+  aim, Left, 2        ↦ ("double_click", aim_members aim)
+  aim, button, count  ↦
+      ("click", aim_members aim ⧺ [("button", Str (button_name button)), ("count", Whole count)])
+
+scroll_members : Platform × Ground × Aim × Maybe Text × ℤ → List (Text × Json)
+  Windows, Background, _, Some list, amount  ↦
+      [("element_token", Str list), ("amount", Whole (pages amount))]
+  _, _, Element _ (Centre at) _, _, amount   ↦ place_members at ⧺ [("amount", Whole amount)]
+  _, _, aim, _, amount                       ↦ aim_members aim ⧺ [("amount", Whole amount)]
+
+plain_order : Platform × Ground × Act → Text × List (Text × Json)
+  platform, ground, act ↦ act ▷ (
+      Click aim button count ↦ click_order aim button count;
+      Type words into        ↦
+          ("type_text", (into ▷ (Some aim ↦ aim_members aim; None ↦ [])) ⧺ [("text", Str words)]);
+      Set token value        ↦ ("set_value", [("element_token", Str token), ("value", Str value)]);
+      Keys chord             ↦ is_plain chord ▷ (
+          True  ↦ ("press_key", [("key", Str chord.key)]);
+          False ↦ ("hotkey", [("keys", Arr (map (all_keys chord) (key ↦ Str key)))]));
+      Scroll aim within direction amount ↦ (
+          "scroll",
+          scroll_members platform ground aim within amount
+              ⧺ [("direction", Str (direction_name direction))]);
+      Drag from to           ↦ (
+          "drag",
+          [
+              ("from_x", fraction from.x),
+              ("from_y", fraction from.y),
+              ("to_x", fraction to.x),
+              ("to_y", fraction to.y),
+              ("duration_ms", Whole drag_ms)]);
+      Menu path              ↦ ("invoke_menu", [("path", Arr (map path (name ↦ Str name)))]))
+
+names_its_way : Platform × Act → Bool
+  Mac, Set _ _  ↦ False
+  _, _          ↦ True
+
+order_for : Platform × Target × Ground × Act → Text × Json
+  platform, target, ground, act ↦ plain_order platform ground act ▷ (tool, members ↦ (
+      tool,
+      Obj
+          ([("pid", Whole target.process), ("window_id", Whole target.window)]
+              ⧺ (names_its_way platform act ▷ (True ↦ delivery ground; False ↦ [])) ⧺ members)))
+
+settled : Answer × Ground → Attempt
+  Served data picture, _                           ↦ Came {
+      effect = text_at data "effect" = Some "confirmed" ▷ (True ↦ Confirmed; False ↦ Unconfirmed),
+      outcome = Given data picture}
+  Undone (Some "sent_without_handback") _ data, _  ↦ Came Unconfirmed (Given data None)
+  Undone code words _, ground                      ↦
+      (code ▷ (Some code ↦ code; None ↦ "")) ▷ (code ↦
+          ground = Background ∧ any foreground_codes (one ↦ one = code) ▷ (
+              True  ↦ Snagged NeedsForeground;
+              False ↦ Came Unconfirmed (undone code words)))
+
+undone : Text × Text → Outcome
+  "type_text_incomplete", _       ↦ InPart
+  "security_prompt_protected", _  ↦ Protected
+  "menu_path_unavailable", words  ↦ NoSuchMenu words
+  "set_value_unavailable", words  ↦ NoDirectWay words
+  "foreground_unavailable", _     ↦ Denied no_focus
+  code, _                         ↦ Stale   when any stale_codes (one ↦ one = code)
+  _, words                        ↦ Denied words
+
+named_box : Bool → Aim
+  pressable ↦ Element "t" (Centre (Point 3.0 4.0)) pressable
+
+unplaced_box : Bool → Aim
+  pressable ↦ Element "t" Misreported pressable
+
+spot : Aim = Pixel (Point 3.0 4.0)
+
+way_of : Platform × Bool × Act × Next → Way
+  platform, is_web, act, next ↦ way_for platform (Target 7 1 is_web) act Background next Background
+
+test way_of from "crates/forge-computer/tests/task.rs"
+  (Windows, False, Click (named_box True) Right 1, Anything)      ↦ Brought
+  (Windows, True, Click spot Left 1, Anything)                    ↦ Brought
+  (Windows, False, Click spot Left 1, Anything)                   ↦ InBackground
+  (Windows, True, Click (named_box True) Left 1, Anything)        ↦ InBackground
+  (Windows, False, Click spot Left 1, GoesToFocus)                ↦ Brought
+  (Mac, False, Click spot Left 1, GoesToFocus)                    ↦ InBackground
+  (Linux, False, Click (named_box True) Left 1, Anything)         ↦ InBackground
+  (Linux, False, Click (named_box False) Left 1, Anything)        ↦ Brought
+  (Linux, False, Click spot Left 1, Anything)                     ↦ Brought
+  (Mac, False, Click (unplaced_box True) Left 1, Anything)        ↦ InBackground
+  (Mac, False, Click (unplaced_box False) Left 1, Anything)       ↦ Nowhere
+  (Mac, False, Scroll (unplaced_box True) None Down 3, Anything)  ↦ Nowhere
+
+ordered : Platform × Ground × Act → Text
+  platform, ground, act ↦ order_for platform (Target 7 1 False) ground act ▷ (tool, arguments ↦
+      tool ⧺ " " ⧺ written arguments)
+
+test ordered from "crates/forge-computer/tests/task.rs"
+  (Windows, Foreground, Scroll (named_box True) (Some "list") Down 5)  ↦
+      "scroll {\"pid\":7,\"window_id\":1,\"delivery_mode\":\"foreground\",\"x\":3.0,\"y\":4.0,\"amount\":5,\"direction\":\"down\"}"
+  (Windows, Background, Scroll (named_box True) (Some "list") Down 5)  ↦
+      "scroll {\"pid\":7,\"window_id\":1,\"delivery_mode\":\"background\",\"element_token\":\"list\",\"amount\":2,\"direction\":\"down\"}"
+  (Mac, Background, Set "field" "New")                                 ↦
+      "set_value {\"pid\":7,\"window_id\":1,\"element_token\":\"field\",\"value\":\"New\"}"
+  (Linux, Foreground, Click spot Right 2)                              ↦
+      "click {\"pid\":7,\"window_id\":1,\"delivery_mode\":\"foreground\",\"x\":3.0,\"y\":4.0,\"button\":\"right\",\"count\":2}"
