@@ -1,0 +1,122 @@
+gives Parts ⊎, SideNote ⊎, Findings ⊎, asked_with, findings_in
+
+use std/format/json (Json)
+use std/text/text (characters, from_characters, lines, lower, split, take, without_end)
+use std/data/list (drop_while, find_first)
+use json as json (at)
+use text/spacing (trimmed)
+use "runs/side/preamble.md" as preamble
+use "runs/side/title.md" as title_part
+use "runs/side/suggestion.md" as suggestion_part
+use "runs/side/note.md" as note_part
+
+Parts = Parts {has_suggestion : Bool, has_note : Bool, has_title : Bool}
+
+SideNote = SideNote {is_heads_up : Bool, text : Text}
+
+Findings = Findings {suggestion : Maybe Text, note : Maybe SideNote, title : Maybe Text}
+
+no_findings = Findings None None None
+
+longest_title = 80
+
+longest_suggestion = 200
+
+when_on : ∀ A. Bool × A → List A
+  True, one  ↦ [one]
+  False, _   ↦ []
+
+asked_with : Parts → Text
+  parts ↦ preamble
+      ⧺ join
+          (when_on parts.has_title title_part ⧺ when_on parts.has_suggestion suggestion_part
+              ⧺ when_on parts.has_note note_part)
+          "" ⧺ "\n## Reply\n\nReply with only this JSON object, nothing before or after it:\n\n{"
+      ⧺ join
+          (when_on parts.has_title "\"title\": string"
+              ⧺ when_on parts.has_suggestion "\"suggestion\": string or null"
+              ⧺ when_on parts.has_note
+                  "\"note\": null or {\"tag\": \"You should know\" or \"Heads up\", \"text\": string}")
+          ", " ⧺ "}\n"
+
+findings_in : Text → Findings
+  reply ↦ object_in reply ▷ (
+      Some body ↦ json.read body ▷ (
+          value ↦ read_from value ▷ (found ↦ found; ✗ _ ↦ no_findings);
+          ✗ _   ↦ no_findings);
+      None      ↦ no_findings)
+
+object_in : Text → Maybe Text
+  reply ↦ split reply "{" ▷ (
+      _ ∷ second ∷ rest ↦ reverse (split (join (second ∷ rest) "{") "}") ▷ (
+          _ ∷ last ∷ front ↦ Some ("{" ⧺ join (reverse (last ∷ front)) "}" ⧺ "}");
+          _                ↦ None);
+      _                 ↦ None)
+
+words_at : Json × Text → Maybe Text ✗ 𝟙
+  value, name ↦ at value name ▷ (Str words ↦ Some words; Null ↦ None; _ ✗ ())
+
+read_from : Json → Findings ✗ 𝟙
+  Obj fields  ↦ Findings {
+      suggestion = words_at (Obj fields) "suggestion" ▷ (
+          Some words ↦ offered (trimmed words);
+          None       ↦ None),
+      note = at (Obj fields) "note" ▷ (Null ↦ None; note ↦ noted note),
+      title = words_at (Obj fields) "title" ▷ (Some words ↦ clean_title words; None ↦ None)}
+  _           ✗ ()
+
+offered : Text → Maybe Text
+  ""     ↦ None
+  words  ↦ #(characters words) ≤ longest_suggestion ▷ (True ↦ Some words; False ↦ None)
+
+noted : Json → Maybe SideNote ✗ 𝟙
+  value ↦ (words_at value "text", words_at value "tag") ▷ (
+      (Some words, tag) ↦ trimmed words ▷ (
+          ""   ↦ None;
+          text ↦ Some
+              (SideNote {
+                  is_heads_up = tag ▷ (Some tag ↦ lower (trimmed tag) = "heads up"; None ↦ False),
+                  text}));
+      (None, _)         ✗ ())
+
+title_marks = "\"'“”`*#"
+
+clean_title : Text → Maybe Text
+  title ↦ find_first (map (lines title) trimmed) (line ↦ line ≠ "") ▷ (
+      Some line ↦
+          trimmed (take (trimmed (without_dots (trimmed (without_marks line)))) longest_title) ▷ (
+              ""   ↦ None;
+              name ↦ Some name);
+      None      ↦ None)
+
+without_marks : Text → Text
+  line ↦ from_characters
+      (reverse (drop_while (reverse (drop_while (characters line) is_mark)) is_mark))
+
+is_mark : Char → Bool
+  c ↦ c ∈ title_marks
+
+without_dots : Text → Text
+  shrinks line ↦ #(bytes line)
+  line  ↦ without_end line "." ▷ (Some rest ↦ without_dots rest; None ↦ line)
+
+test clean_title from "crates/forge-runs/tests/side/unit.rs"
+  "  \n**Title**\nmore"                  ↦ Some "Title"
+  " \"\" "                               ↦ None
+  " \"Fix brittle generated titles.\" "  ↦ Some "Fix brittle generated titles"
+
+told_in : Text → List Text
+  reply ↦ [
+      findings.suggestion ▷ (Some words ↦ words; None ↦ "-"),
+      findings.note ▷ (
+          Some note ↦ (note.is_heads_up ▷ (True ↦ "!"; False ↦ "")) ⧺ note.text;
+          None      ↦ "-"),
+      findings.title ▷ (Some title ↦ title; None ↦ "-")]
+      where findings = findings_in reply
+
+test told_in from "crates/forge-runs/tests/side/unit.rs"
+  "```json\n{\"suggestion\": \" Run the migration \", \"note\": {\"tag\": \"Heads up\", \"text\": \" Deleting a customer deletes their orders. \"}}\n```"  ↦
+      ["Run the migration", "!Deleting a customer deletes their orders.", "-"]
+  "I can't do that."                          ↦ ["-", "-", "-"]
+  "{\"suggestion\": null, \"note\": null}"    ↦ ["-", "-", "-"]
+  "{\"suggestion\": 3, \"title\": \"Here\"}"  ↦ ["-", "-", "-"]
