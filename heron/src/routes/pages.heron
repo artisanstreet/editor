@@ -20,7 +20,7 @@ use serving/line (Answer)
 use store/live/store (Reading)
 use store/lookups (is_transcript_unchanged)
 use store/pages/folding (AgentPage, RowsOf, agent_page, rows_page)
-use store/pages/reading (transcript_page, work_page)
+use store/pages/reading (top_level_page, transcript_page, work_page)
 use store/tx (Halt, Tx, given_back)
 
 ports Paging = Reading
@@ -78,7 +78,7 @@ items_shown : App × Call × Text → Task Answer ✗ Failure needs Paging
 
 item_page : Tx × (Text × ItemsQuery) → Task (Tx × Page) ✗ DbError ⊎ Halt needs SQLite
   tx, (thread, query) ⇒
-    (tx, page) ← transcript_page tx thread query
+    (tx, page) ← top_level_page tx thread query
     ! (tx, ItemsOf page)
 
 Wanted = Wanted {thread : Text, query : ItemsQuery, view : Maybe RowsView, since : Maybe ℤ}
@@ -101,10 +101,15 @@ fresh_transcript : Tx × Wanted → Task (Tx × Maybe Page) ✗ DbError ⊎ Halt
         None       ↦ given_back tx False)
     ⇒ same ▷ (True ↦ given_back tx None; False ↦ some_page tx wanted)
 
+grouped_page : Tx × Text × ItemsQuery → Task (Tx × Page) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, query ⇒
+    (tx, page) ← transcript_page tx thread query
+    ! (tx, ItemsOf page)
+
 some_page : Tx × Wanted → Task (Tx × Maybe Page) ✗ DbError ⊎ Halt needs SQLite
   tx, wanted ⇒
     (tx, page) ← wanted.view ▷ (
-        None      ↦ item_page tx (wanted.thread, wanted.query);
+        None      ↦ grouped_page tx wanted.thread wanted.query;
         Some view ↦ row_page tx wanted.thread WholeTranscript wanted.query view)
     ! (tx, Some page)
 

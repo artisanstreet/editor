@@ -1,5 +1,5 @@
-gives transcript_page, items_page, work_page, scoped_items, thread_transcript, with_page_runs,
-    work_of
+gives transcript_page, items_page, top_level_page, work_page, scoped_items, thread_transcript,
+    with_page_runs, work_of
 
 use std/data/map (Map)
 use std/data/set as sets
@@ -175,6 +175,12 @@ worked_page : Tx × Text × ℤ × Reach × ℤ → Task (Tx × ItemsPage) ✗ D
   tx, thread, number, reach, limit ⇒
     (tx, found) ← bodies tx thread number reach (budget_of limit)
     ⇒ with_page_runs tx (page_of found reach)
+
+top_level_page : Tx × Text × ItemsQuery → Task (Tx × ItemsPage) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, query ⇒
+    (tx, number) ← number_of tx thread
+    (tx, page)   ← scoped_items tx thread number query None
+    ⇒ with_page_runs tx page
 
 scoped_items : Tx × Text × Maybe ℤ × ItemsQuery × Maybe Text → Task (Tx × ItemsPage)
     ✗ DbError ⊎ Halt needs SQLite

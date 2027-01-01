@@ -36,7 +36,12 @@ skills_routed : App × Call × List Text → Task Answer ✗ Failure needs Exten
       ("POST", [id, "disable"]) ↦ switched app id False;
       ("POST", [id, "adopt"])   ↦ adopted app id;
       ("POST", [id, "discard"]) ↦ discarded app id;
+      ("POST", [_, other])      ↦ unknown_step other;
       _                         ↦ nowhere ())
+
+unknown_step : Text → Task Answer ✗ Failure
+  name ⇒
+      ✗ bad_request ("a skill can be enabled, disabled, adopted or discarded, not `" ⧺ name ⧺ "`")
 
 skills_listed : App → Task Answer ✗ Failure needs Extending
   app ⇒
