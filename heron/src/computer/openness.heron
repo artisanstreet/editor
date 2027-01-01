@@ -1,0 +1,43 @@
+gives Entry ⊎, is_installed, open_for_agents, entry_for, refusal_for
+
+use computer/protected (Protection, kept_for_user)
+use computer/reply (DeskFailure)
+use desktop/asking as asking
+use desktop/facts (Facts, Session, Setup)
+use desktop/failure (EntryFailure, entry_words)
+use desktop/stage (Access, Obstacle, Permission, Scene, Stage, is_open_to_agents)
+
+Entry = Free ⊎ NoOneThere ⊎ AskedOf Text
+
+permission_name : Permission → Text
+  ScreenRecording  ↦ "Screen Recording"
+  InputControl     ↦ "Accessibility"
+  RemoteDesktop    ↦ "Remote Desktop"
+  DesktopPortal    ↦ "the desktop's screen sharing prompt"
+
+is_installed : Facts → Bool
+  facts ↦ facts.host.setup ≠ ServiceMissing
+
+open_for_agents : Facts → Maybe DeskFailure
+  facts ↦ (facts.host.setup, facts.stage) ▷ (
+      (ServiceMissing, _)             ↦ Some NotSetUp;
+      (ServiceOutdated, _)            ↦ Some OutOfDate;
+      (PermissionsMissing missing, _) ↦ Some (NeedsPermission (permission_name missing));
+      (_, Hidden _ (Lacking missing)) ↦ Some (NeedsPermission (permission_name missing));
+      (_, Showing (Protected _) _)    ↦ Some (Turned (kept_for_user Prompt));
+      (_, Hidden (Protected _) _)     ↦ Some (Turned (kept_for_user Prompt));
+      (_, stage)                      ↦ is_open_to_agents stage ▷ (
+          True  ↦ None;
+          False ↦ Some NoDesktop))
+
+entry_for : Facts → Entry
+  facts ↦ (facts.host.setup, facts.session) ▷ (
+      (Ready AskSomeone, Account account) ↦ AskedOf account;
+      (Ready AskSomeone, _)               ↦ NoOneThere;
+      _ ↦ Free)
+
+refusal_for : asking.Outcome → Maybe DeskFailure
+  asking.Approved                ↦ None
+  asking.Turned ApprovalExpired  ↦ Some NobodyAnswered
+  asking.Turned TurnedDown       ↦ Some SaidNo
+  asking.Turned failure          ↦ Some (Turned (entry_words failure))

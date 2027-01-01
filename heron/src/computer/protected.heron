@@ -1,0 +1,64 @@
+gives Protection ⊎, protection, kept_for_user
+
+use std/data/list (any, find_first, last)
+use std/text/text (split, starts_with, without_end)
+use std/text/unicode (lower)
+use text/spacing (trimmed)
+
+Protection = Vault ⊎ Prompt ⊎ Artisan
+
+vaults = [
+    "1password", "bitwarden", "dashlane", "enpass", "gnome secrets", "gopass", "keepass",
+    "keepassdx", "keepassxc", "keeper", "keeper password manager", "keychain access",
+    "kwalletmanager", "kwalletmanager5", "lastpass", "nordpass", "padloc", "passwords",
+    "passwords and keys", "proton pass", "protonpass", "roboform", "seahorse", "strongbox"]
+
+prompts = [
+    "authentication agent", "consent", "coreautha", "coreservicesuiagent", "credentialuibroker",
+    "credwiz", "gcr-prompter", "hyprpolkitagent", "ksecretd", "kwalletd5", "kwalletd6", "lockapp",
+    "logonui", "loginwindow", "lxpolkit", "org.kde.polkit-kde-authentication-agent-1",
+    "polkit-gnome-authentication-agent-1", "polkit-kde-authentication-agent-1",
+    "polkit-mate-authentication-agent-1", "screensaverengine", "securityagent",
+    "universalaccessauthwarn", "usernotificationcenter", "windows security",
+    "xdg-desktop-portal-gnome", "xdg-desktop-portal-kde"]
+
+own = ["artisan", "artisan editor", "artisan-desktop-helper", "artisan-editor", "editor-aqua"]
+
+kept_for_user : Protection → Text
+  Vault    ↦ "Password managers are always left to the user."
+  Prompt   ↦ "System security prompts and lock screens are always left to the user."
+  Artisan  ↦ "Artisan's own window is for the user to control, so agents can't use it."
+
+last_part : Text × Text → Text
+  path, mark ↦ last (split path mark) ▷ (Some part ↦ part; None ↦ path)
+
+file_name : Text → Text
+  app ↦ last_part (last_part (lower (trimmed app)) "/") "\\"
+
+bare_name : Text → Text
+  file ↦ find_first [".exe", ".app", ".desktop"] (ending ↦ without_end file ending ≠ None) ▷ (
+      Some ending ↦ without_end file ending ▷ (Some name ↦ name; None ↦ file);
+      None        ↦ file)
+
+protection : Text → Maybe Protection
+  app ↦ protected (bare_name (file_name app))
+
+protected : Text → Maybe Protection
+  name  ↦ Some Artisan   when any own (known ↦ known = name)
+  name  ↦ Some Prompt    when any prompts (known ↦ known = name) ∨ starts_with name "pinentry"
+  name  ↦ Some Vault
+      when any vaults (known ↦ known = name)
+          ∨ starts_with name "1password"
+          ∨ starts_with name "keepass"
+  _     ↦ None
+
+test protection from "crates/forge-computer/tests/protected.rs"
+  "1Password 8"                         ↦ Some Vault
+  "C:\\Program Files\\KeePassXC\\KeePassXC.exe"  ↦ Some Vault
+  "/System/Applications/Passwords.app"  ↦ Some Vault
+  "/usr/bin/pinentry-qt"                ↦ Some Prompt
+  "consent.exe"                         ↦ Some Prompt
+  "Artisan Editor"                      ↦ Some Artisan
+  "Password Generator Docs"             ↦ None
+  "Artisan Bakery"                      ↦ None
+  "Consent Forms"                       ↦ None

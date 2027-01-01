@@ -1,0 +1,173 @@
+gives Chord ⊎, Press ⊎, chord_in, known_chord, end_of_text, pasting, keys_held, press_of, is_plain,
+    all_keys, all_selected, backspace, escape, enter
+
+use std/data/list (any, find_first, try_map)
+use std/number/integer (whole)
+use std/text/text (characters, ends_with, is_digit, split, without_end, without_start)
+use std/text/unicode (lower)
+use desktop/facts (Platform)
+use text/spacing (trimmed)
+
+Chord = Chord {held : List Text, key : Text}
+
+Press = Usage ℤ ⊎ Letter Char
+
+modifiers = [
+    ("ctrl", "ctrl"),
+    ("control", "ctrl"),
+    ("shift", "shift"),
+    ("alt", "alt"),
+    ("option", "alt"),
+    ("opt", "alt")]
+
+main_names = ["cmd", "command", "super", "win", "windows", "meta"]
+
+names = [
+    ("enter", "return"),
+    ("return", "return"),
+    ("esc", "escape"),
+    ("escape", "escape"),
+    ("tab", "tab"),
+    ("space", "space"),
+    ("spacebar", "space"),
+    ("backspace", "backspace"),
+    ("up", "up"),
+    ("arrowup", "up"),
+    ("down", "down"),
+    ("arrowdown", "down"),
+    ("left", "left"),
+    ("arrowleft", "left"),
+    ("right", "right"),
+    ("arrowright", "right"),
+    ("home", "home"),
+    ("end", "end"),
+    ("pageup", "pageup"),
+    ("page_up", "pageup"),
+    ("pgup", "pageup"),
+    ("pagedown", "pagedown"),
+    ("page_down", "pagedown"),
+    ("pgdn", "pagedown"),
+    ("insert", "insert"),
+    ("ins", "insert")]
+
+usages = [
+    ("return", 0x28), ("escape", 0x29), ("backspace", 0x2a), ("tab", 0x2b), ("space", 0x2c),
+    ("insert", 0x49), ("home", 0x4a), ("pageup", 0x4b), ("delete", 0x4c), ("forward_delete", 0x4c),
+    ("end", 0x4d), ("pagedown", 0x4e), ("right", 0x4f), ("left", 0x50), ("down", 0x51),
+    ("up", 0x52)]
+
+end_of_text = Chord ["ctrl"] "end"
+
+all_selected : Platform → Chord
+  platform ↦ Chord [usual platform] "a"
+
+backspace = Chord [] "backspace"
+
+escape = Chord [] "escape"
+
+enter = Chord [] "return"
+
+pasting : Bool → Chord
+  True   ↦ Chord ["ctrl", "shift"] "v"
+  False  ↦ Chord ["ctrl"] "v"
+
+looked_up : ∀ A. List (Text × A) × Text → Maybe A
+  known, name ↦ find_first known (one, _ ↦ one = name) ▷ (Some (_, found) ↦ Some found; None ↦ None)
+
+main_key : Platform → Text
+  Windows  ↦ "win"
+  Mac      ↦ "cmd"
+  Linux    ↦ "super"
+
+usual : Platform → Text
+  Mac  ↦ "cmd"
+  _    ↦ "ctrl"
+
+modifier : Platform × Text → Maybe Text
+  platform, name  ↦ Some (main_key platform)   when any main_names (known ↦ known = name)
+  platform, name  ↦ Some (usual platform)      when name = "mod" ∨ name = "cmdorctrl"
+  _, name         ↦ looked_up modifiers name
+
+named_key : Platform × Text → Maybe Text
+  platform, name  ↦ Some (platform = Mac ▷ (True ↦ "forward_delete"; False ↦ "delete"))
+      when name = "delete" ∨ name = "del"
+  _, name         ↦ looked_up names name
+
+function_number : Text → Maybe ℤ
+  key ↦ without_start key "f" ▷ (
+      Some digits ↦ whole digits ▷ (
+          number ↦ 1 ≤ number ∧ number ≤ 20 ∧ every_digit digits ▷ (
+              True  ↦ Some number;
+              False ↦ None);
+          ✗ _    ↦ None);
+      None        ↦ None)
+
+every_digit : Text → Bool
+  digits ↦ ¬ any (characters digits) (one ↦ ¬ is_digit one)
+
+divided : Text → Text × Text ✗ Text
+  written ↦ without_end written "+" ▷ (
+      Some ""     ↦ ("", "+");
+      Some before ↦ ends_with before "+" ▷ (
+          True  ↦ (before, "+");
+          False ✗ "the chord ends without a key");
+      None        ↦ last_divided written)
+
+last_divided : Text → Text × Text
+  written ↦ reverse (split written "+") ▷ (
+      [_]         ↦ ("", written);
+      key ∷ front ↦ (join (reverse front) "+", key);
+      []          ↦ ("", written))
+
+known_chord : Text → 𝟙 ✗ Text
+  written ↦ chord_in Linux written ▷ (_ ↦ ())
+
+chord_in : Platform × Text → Chord ✗ Text
+  platform, written ↦ divided (lower (trimmed written)) ▷ (before, key ↦
+      Chord {held = held_in platform before, key = key_in platform (trimmed key)})
+
+held_in : Platform × Text → List Text ✗ Text
+  platform, before ↦ try_map (keep (map (split before "+") trimmed) (name ↦ name ≠ "")) (name ↦
+      modifier platform name ▷ (
+          Some known ↦ known;
+          None       ✗ "only ctrl, shift, alt, cmd, super and mod can be held in a chord"))
+
+key_in : Platform × Text → Text ✗ Text
+  platform, key ↦ named_key platform key ▷ (
+      Some name ↦ name;
+      None      ↦ function_number key ≠ None ∨ scalars key = 1 ▷ (
+          True  ↦ key;
+          False ✗ modifier platform key ≠ None ▷ (
+              True  ↦ "a chord needs a key besides its modifiers";
+              False ↦ "unknown key; use names like Enter, Escape, Tab, Down, F5 or ctrl+s")))
+
+is_plain : Chord → Bool
+  chord ↦ chord.held = []
+
+all_keys : Chord → List Text
+  chord ↦ chord.held ⧺ [chord.key]
+
+keys_held : Chord → List ℤ
+  chord ↦ map chord.held (name ↦ name ▷ ("ctrl" ↦ 0xe0; "shift" ↦ 0xe1; "alt" ↦ 0xe2; _ ↦ 0xe3))
+
+press_of : Chord → Press
+  chord ↦ (characters chord.key, looked_up usages chord.key, function_number chord.key) ▷ (
+      ([letter], _, _)    ↦ Letter letter;
+      (_, Some usage, _)  ↦ Usage usage;
+      (_, _, Some number) ↦ Usage (number ≤ 12 ▷ (True ↦ 0x39 + number; False ↦ 0x5b + number));
+      _                   ↦ Usage 0)
+
+test chord_in from "crates/forge-computer/tests/keys.rs"
+  (Linux, "Ctrl+Shift+S")         ↦ Chord ["ctrl", "shift"] "s"
+  (Linux, "control + arrowdown")  ↦ Chord ["ctrl"] "down"
+  (Linux, "alt+F4")               ↦ Chord ["alt"] "f4"
+  (Mac, "mod+Delete")             ↦ Chord ["cmd"] "forward_delete"
+  (Windows, "super+x")            ↦ Chord ["win"] "x"
+  (Linux, "ctrl++")               ↦ Chord ["ctrl"] "+"
+  (Linux, "+")                    ↦ Chord [] "+"
+  (Linux, "ctrl+")                ✗ "the chord ends without a key"
+  (Linux, "shift")                ✗ "a chord needs a key besides its modifiers"
+  (Linux, "hyper+x")              ✗
+      "only ctrl, shift, alt, cmd, super and mod can be held in a chord"
+  (Linux, "f99")                  ✗
+      "unknown key; use names like Enter, Escape, Tab, Down, F5 or ctrl+s"

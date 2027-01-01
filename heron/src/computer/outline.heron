@@ -1,0 +1,374 @@
+gives Outline, Coverage ⊎, outline_of, holder, element_at, entry_called, open_list, entries_since,
+    coverage, hides_places, is_sparse, is_terminal, is_web, mentions, rendered, everything,
+    changes_since, described
+
+use std/data/array (list_of)
+use std/data/list (any, drop_while, find_first, flat_map, numbered, take, try_fold)
+use std/data/map as maps
+use std/data/map (Map)
+use std/data/set as sets
+use std/data/set (Set)
+use std/format/json (Json)
+use std/text/text (characters, from_characters, holds, repeat, split)
+use std/text/unicode (lower)
+use computer/read/node (
+    Content, Element, Node, RawWindow, area_of, is_placed_by_sight, is_withheld, nodes_of, one_line,
+    parent_of, window_in)
+use computer/read/refs (Refs, assigned, no_refs, ref_text)
+use computer/space (Area, centre)
+use text/quoted (quoted)
+use text/spacing (trimmed, trimmed_end)
+
+Line = Line {of : Maybe ℤ, depth : ℤ, words : Text}
+
+Coverage = Complete ⊎ OutOfTime ⊎ Partial
+
+Outline = Outline {
+    elements : Map ℤ Element,
+    lines : List Line,
+    coverage : Coverage,
+    hides_places : Bool}
+
+everything = 2^40
+
+structural = [
+    "group", "pane", "panel", "custom", "unknown", "filler", "section", "split group",
+    "layout area", "layout item", "scroll area", "scroll pane", "viewport", "generic", "static"]
+
+choosing = ["list item", "option", "tree item", "data item"]
+
+lists = ["list", "list box", "menu", "popup menu"]
+
+coverage : Outline → Coverage
+  outline ↦ outline.coverage
+
+hides_places : Outline → Bool
+  outline ↦ outline.hides_places
+
+coverage_of : RawWindow → Coverage
+  raw ↦ raw.truncation_reason = Some "timeout" ▷ (
+      True  ↦ OutOfTime;
+      False ↦ raw.elements_complete = Some False
+              ∨ raw.truncated = Some True
+              ∨ raw.degraded = Some True
+          ▷ (True ↦ Partial; False ↦ Complete))
+
+outline_of : RawWindow × Refs → Outline × Refs
+  raw, refs ↦
+      nodes_of raw ▷ (nodes ↦
+      list_of nodes ▷ (listed ↦
+      assigned refs nodes ▷ (refs, numbers ↦
+      is_withheld listed ▷ (hides_places ↦ (
+      Outline {
+          elements = elements_of (numbered listed) numbers hides_places,
+          lines = lines_of nodes (children_of nodes (numbered listed) maps.empty) numbers,
+          coverage = coverage_of raw,
+          hides_places},
+      refs)))))
+
+elements_of : List (ℤ × Node) × Map ℤ ℤ × Bool → Map ℤ Element
+  nodes, numbers, hides_places ↦ maps.map_from (flat_map nodes (at, node ↦
+      (node, maps.find numbers at) ▷ (
+          (Thing _ _ _ _ element, Some number) ↦
+              [(number, hides_places ▷ (True ↦ element {area = None}; False ↦ element))];
+          _ ↦ [])))
+
+is_read_before : Area × Area → Bool
+  first, second ↦ distance (centre first).y (centre second).y
+          ≤ (first.height < second.height ▷ (True ↦ first.height; False ↦ second.height)) * 0.5
+      ▷ (True ↦ first.x < second.x; False ↦ first.y < second.y)
+
+distance : F64 × F64 → F64
+  a, b ↦ a < b ▷ (True ↦ b - a; False ↦ a - b)
+
+children_of : Array Node × List (ℤ × Node) × Map ℤ (List ℤ) → Map ℤ (List ℤ)
+  _, [], under                     ↦ under
+  nodes, (at, node) ∷ rest, under  ↦
+      (parent_of node ▷ (Some parent ↦ parent; None ↦ top)) ▷ (parent ↦
+      (maps.find under parent ▷ (Some known ↦ known; None ↦ [])) ▷ (siblings ↦
+      children_of nodes rest (maps.put under parent (joined_by nodes siblings at node))))
+
+top = -1
+
+joined_by : Array Node × List ℤ × ℤ × Node → List ℤ
+  nodes, siblings, at, node ↦ (is_placed_by_sight node, area_of node) ▷ (
+      (True, Some area) ↦ reverse (before_later nodes (reverse siblings) at area);
+      _                 ↦ at ∷ siblings)
+
+before_later : Array Node × List ℤ × ℤ × Area → List ℤ
+  _, [], at, _                     ↦ [at]
+  nodes, sibling ∷ rest, at, area  ↦
+      area_of (item_at nodes sibling)
+          ▷ (Some other ↦ is_read_before area other; None ↦ False)
+          ▷ (True ↦ at ∷ sibling ∷ rest; False ↦ sibling ∷ before_later nodes rest at area)
+
+lines_of : Array Node × Map ℤ (List ℤ) × Map ℤ ℤ → List Line
+  nodes, under, numbers ↦ reverse (each_line nodes under numbers (under_of under top) 0 [])
+
+under_of : Map ℤ (List ℤ) × ℤ → List ℤ
+  under, at ↦ maps.find under at ▷ (Some children ↦ reverse children; None ↦ [])
+
+each_line : Array Node × Map ℤ (List ℤ) × Map ℤ ℤ × List ℤ × ℤ × List Line → List Line
+  trust finishes
+  _, _, _, [], _, lines                           ↦ lines
+  nodes, under, numbers, at ∷ rest, depth, lines  ↦
+      line_for (item_at nodes at) (maps.find numbers at) depth
+          ▷ (
+              Some line ↦ (line ∷ lines, line.of = None ▷ (True ↦ depth; False ↦ depth + 1));
+              None      ↦ (lines, depth))
+          ▷ (lines, next ↦
+              each_line nodes under numbers rest depth
+                  (each_line nodes under numbers (under_of under at) next lines))
+
+line_for : Node × Maybe ℤ × ℤ → Maybe Line
+  Written _ _ _ line, _, depth  ↦ Some (Line None depth line)
+  Thing _ _ _ is_selected element, Some number, depth  ↦
+      element.name = None ∧ element.content = None ∧ any structural (one ↦ one = element.role) ▷ (
+          True  ↦ None;
+          False ↦ Some (Line (Some number) depth (element_line element is_selected number)))
+  _, None, _                    ↦ None
+
+described : Element → Text
+  element ↦ element.name ▷ (Some name ↦ element.role ⧺ " " ⧺ one_line name; None ↦ element.role)
+
+element_line : Element × Bool × ℤ → Text
+  element, is_selected, number ↦ described element ⧺ " " ⧺ ref_text number
+      ⧺ (element.content ▷ (
+          Some Hidden        ↦ " = (hidden)";
+          Some (Shown words) ↦ " = " ⧺ one_line words;
+          None               ↦ "")) ⧺ (is_selected ▷ (True ↦ " (selected)"; False ↦ ""))
+      ⧺ (element.is_enabled ▷ (True ↦ ""; False ↦ " (disabled)"))
+
+holder : Outline × Text → Maybe ℤ
+  outline, token ↦
+      find_first (maps.entries outline.elements) (_, element ↦ element.token = token) ▷ (
+          Some (number, _) ↦ Some number;
+          None             ↦ None)
+
+element_at : Outline × ℤ → Maybe Element
+  outline, number ↦ maps.find outline.elements number
+
+entry_name : Text → Text
+  name ↦ split name "\t" ▷ (shown ∷ _ ↦ lower (trimmed_end (without_dots (trimmed shown))); [] ↦ "")
+
+without_dots : Text → Text
+  name ↦ from_characters
+      (reverse (without_threes (drop_while (reverse (characters name)) (c ↦ c = '…'))))
+
+without_threes : List Char → List Char
+  '.' ∷ '.' ∷ '.' ∷ rest  ↦ without_threes rest
+  letters                 ↦ letters
+
+opens_or_chooses : Text → Bool
+  role ↦ holds role "menu" ∨ holds role "button" ∨ any choosing (one ↦ one = role)
+
+is_new : Outline × ℤ → Bool
+  before, number ↦ ¬ maps.has before.elements number
+
+entry_called : Outline × Text × Outline → Maybe ℤ
+  outline, name, before ↦ keep (maps.entries outline.elements) (number, element ↦
+          is_entry element (entry_name name)
+              ∧ (is_new before number ∨ opens_or_chooses element.role))
+      ▷ (entries ↦ find_first entries (number, _ ↦ is_new before number) ▷ (
+          Some (number, _) ↦ Some number;
+          None             ↦ entries ▷ ((number, _) ∷ _ ↦ Some number; [] ↦ None)))
+
+is_entry : Element × Text → Bool
+  element, wanted ↦ element.is_enabled
+      ∧ (element.token ≠ "" ∨ has_area element)
+      ∧ (element.name ▷ (Some name ↦ entry_name name = wanted; None ↦ False))
+
+has_area : Element → Bool
+  element ↦ element.area ▷ (Some _ ↦ True; None ↦ False)
+
+open_list : Outline × Outline → Maybe Area
+  outline, before ↦ first_area
+      (keep (maps.entries outline.elements) (number, element ↦
+          is_new before number ∧ any lists (one ↦ one = element.role)))
+
+first_area : List (ℤ × Element) → Maybe Area
+  []                   ↦ None
+  (_, element) ∷ rest  ↦ element.area ▷ (Some area ↦ Some area; None ↦ first_area rest)
+
+entries_since : Outline × Outline → List Text
+  outline, before ↦ flat_map (maps.entries outline.elements) (number, element ↦
+      (is_new before number ∧ opens_or_chooses element.role, element.name) ▷ (
+          (True, Some name) ↦ [name];
+          _                 ↦ []))
+
+is_sparse : Outline → Bool
+  outline ↦ #outline.lines < 3
+
+is_terminal : Outline → Bool
+  outline ↦ any (maps.values outline.elements) (element ↦ element.role = "terminal")
+
+is_web : Outline → Bool
+  outline ↦ any (maps.values outline.elements) (element ↦ element.is_web)
+
+mentions : Outline × Text → Bool
+  outline, words ↦
+      lower words ▷ (wanted ↦ any outline.lines (line ↦ holds (lower line.words) wanted))
+
+nothing_readable =
+    "This window exposes no readable elements. Work from its picture with coordinates."
+
+rendered : Outline × Maybe Text × ℤ → Text
+  outline, query, limit ↦ (query ▷ (
+          Some wanted ↦ matching outline.lines (wanted_parts wanted);
+          None        ↦ outline.lines))
+      ▷ (
+          []     ↦ query ▷ (
+              Some wanted ↦ "Nothing in this window matches " ⧺ quoted wanted ⧺ ".";
+              None        ↦ nothing_readable);
+          chosen ↦ join (map (take chosen limit) indented) "\n"
+              ⧺ (#chosen > limit ▷ (
+                  True  ↦ "\n(" ⧺ decimal (#chosen - limit)
+                      ⧺ " more lines. Narrow with query or raise max_items.)";
+                  False ↦ "")))
+
+indented : Line → Text
+  line ↦ repeat "  " line.depth ⧺ line.words
+
+wanted_parts : Text → List Text
+  query ↦ keep (map (split query "|") (one ↦ lower (trimmed one))) (one ↦ one ≠ "")
+
+Held = Held {depth : ℤ, line : Line, is_kept : Bool}
+
+matching : List Line × List Text → List Line
+  lines, wanted ↦ reverse (each_matched lines wanted [] [])
+
+each_matched : List Line × List Text × List Held × List Line → List Line
+  [], _, _, kept                    ↦ kept
+  line ∷ rest, wanted, above, kept  ↦
+      keep above (one ↦ one.depth < line.depth) ▷ (above ↦
+      lower line.words ▷ (words ↦ any wanted (one ↦ holds words one) ▷ (
+          True  ↦ each_matched rest wanted
+              (Held line.depth line True ∷ map above (one ↦ one {is_kept = True}))
+              (line ∷ unkept above ⧺ kept);
+          False ↦ each_matched rest wanted (Held line.depth line False ∷ above) kept)))
+
+unkept : List Held → List Line
+  above ↦ flat_map above (one ↦ one.is_kept ▷ (True ↦ []; False ↦ [one.line]))
+
+changes_since : Outline × Outline → List Text
+  outline, before ↦ each_new outline.lines (old_words before.lines)
+          (loose_words before.lines maps.empty) []
+      ▷ (words, changes ↦
+          reverse (each_gone before.lines (sets.set_from (numbers_in outline.lines)) words changes))
+
+numbers_in : List Line → List ℤ
+  lines ↦ flat_map lines (line ↦ line.of ▷ (Some number ↦ [number]; None ↦ []))
+
+old_words : List Line → Map ℤ Text
+  lines ↦ maps.map_from (flat_map lines (line ↦ line.of ▷ (
+      Some number ↦ [(number, line.words)];
+      None        ↦ [])))
+
+loose_words : List Line × Map Text ℤ → Map Text ℤ
+  [], many           ↦ many
+  line ∷ rest, many  ↦ loose_words rest (line.of ▷ (
+      Some _ ↦ many;
+      None   ↦ maps.put many line.words (left_of many line.words + 1)))
+
+left_of : Map Text ℤ × Text → ℤ
+  many, words ↦ maps.find many words ▷ (Some left ↦ left; None ↦ 0)
+
+each_new : List Line × Map ℤ Text × Map Text ℤ × List Text → Map Text ℤ × List Text
+  [], _, many, changes             ↦ (many, changes)
+  line ∷ rest, old, many, changes  ↦ line.of ▷ (
+      Some number ↦ each_new rest old many (maps.find old number ▷ (
+          None       ↦ ("+ " ⧺ line.words) ∷ changes;
+          Some words ↦ words = line.words ▷ (
+              True  ↦ changes;
+              False ↦ ("~ " ⧺ line.words) ∷ changes)));
+      None        ↦ left_of many line.words ▷ (left ↦ left > 0 ▷ (
+          True  ↦ each_new rest old (maps.put many line.words (left - 1)) changes;
+          False ↦ each_new rest old many (("+ " ⧺ line.words) ∷ changes))))
+
+each_gone : List Line × Set ℤ × Map Text ℤ × List Text → List Text
+  [], _, _, changes                ↦ changes
+  line ∷ rest, now, many, changes  ↦ line.of ▷ (
+      Some number ↦ each_gone rest now many (sets.has now number ▷ (
+          True  ↦ changes;
+          False ↦ ("- " ⧺ line.words) ∷ changes));
+      None        ↦ left_of many line.words ▷ (left ↦ left > 0 ▷ (
+          True  ↦ each_gone rest now (maps.put many line.words (left - 1))
+              (("- " ⧺ line.words) ∷ changes);
+          False ↦ each_gone rest now many changes)))
+
+Row = Row {role : Text, label : Text, parent : Maybe ℤ}
+
+raw_row : ℤ × Row → Json
+  at, row ↦ Obj
+      ([
+              ("element_index", Whole at),
+              ("role", Str row.role),
+              ("label", Str row.label),
+              ("element_token", Str ("t" ⧺ decimal at))]
+          ⧺ (row.parent ▷ (Some parent ↦ [("parent_index", Whole parent)]; None ↦ [])))
+
+read_row : List Row × List (Text × ℤ) × Refs → Outline × Refs ✗ Unfit
+  rows, words, refs ↦ outline_of
+      (window_in
+          (Obj [
+              ("elements", Arr (map (numbered rows) raw_row)),
+              (
+                  "observations",
+                  Arr
+                      (map words (label, parent ↦ Obj [
+                          ("role", Str "label"),
+                          ("label", Str label),
+                          ("parent_index", Whole parent)])))]))
+      refs
+
+reread : List (List Row × List (Text × ℤ)) → List (Text × List Text) ✗ Unfit
+  windows ↦ try_fold windows (no_refs, None, []) ((refs, before, seen), (rows, words) ↦
+          read_row rows words refs ▷ (outline, refs ↦ (
+          refs,
+          Some outline,
+          (
+                  rendered outline None everything,
+                  before ▷ (Some before ↦ changes_since outline before; None ↦ [])) ∷ seen)))
+      ▷ (_, _, seen ↦ reverse seen)
+
+mail = Row "window" "Mail" None
+
+row : Text → Row
+  label ↦ Row "AXButton" label (Some 0)
+
+blank_row = Row "list item" "" (Some 0)
+
+test reread from "crates/forge-computer/tests/outline.rs"
+  [([mail, row "Save"], []), ([mail, row "New", row "Save"], [("Delivered", 0)])]  ↦ [
+      ("window \"Mail\" [e1]\n  button \"Save\" [e2]", []),
+      (
+          "window \"Mail\" [e1]\n  button \"New\" [e3]\n  button \"Save\" [e2]\n  text \"Delivered\"",
+          ["+ button \"New\" [e3]", "+ text \"Delivered\""])]
+  [([mail, row "Delete", row "Delete"], []), ([mail, row "Delete"], [])]           ↦ [
+      ("window \"Mail\" [e1]\n  button \"Delete\" [e2]\n  button \"Delete\" [e3]", []),
+      (
+          "window \"Mail\" [e1]\n  button \"Delete\" [e4]",
+          ["+ button \"Delete\" [e4]", "- button \"Delete\" [e2]", "- button \"Delete\" [e3]"])]
+  [
+      ([mail, blank_row, blank_row], [("Ada", 1), ("Grace", 2), ("Unread", 2)]),
+      ([mail, blank_row, blank_row], [("Grace", 1), ("Ada", 2)])]                  ↦ [
+      (
+          "window \"Mail\" [e1]\n  list item \"Ada\" [e2]\n  list item \"Grace\" [e3]\n    text \"Unread\"",
+          []),
+      (
+          "window \"Mail\" [e1]\n  list item \"Grace\" [e3]\n  list item \"Ada\" [e2]",
+          ["- text \"Unread\""])]
+
+searched : Text → Text ✗ Unfit
+  query ↦ read_row
+          [
+              Row "window" "Files" None,
+              Row "list" "Recent" (Some 0),
+              Row "list item" "Report" (Some 1),
+              Row "list item" "Photo" (Some 1)]
+          [] no_refs
+      ▷ (outline, _ ↦ rendered outline (Some query) 100)
+
+test searched from "crates/forge-computer/tests/outline.rs"
+  "report|missing"  ↦ "window \"Files\" [e1]\n  list \"Recent\" [e2]\n    list item \"Report\" [e3]"
+  "none"            ↦ "Nothing in this window matches \"none\"."

@@ -1,0 +1,299 @@
+gives Node ⊎, Element ⊎, Content ⊎, RawWindow ⊎, window_in, nodes_of, parent_of, area_of,
+    is_placed_by_sight, one_line, is_withheld
+
+use std/data/array (array_of)
+use std/data/list (any, every, flat_map, numbered)
+use std/data/map as maps
+use std/data/map (Map)
+use std/format/json (Json)
+use std/number/float (same)
+use std/text/text (characters, from_characters, holds, replace, take, without_start)
+use std/text/unicode (is_lowercase, is_uppercase, lower)
+use computer/space (Area, is_seen)
+use text/spacing (trimmed, words)
+use wire
+
+Content = Hidden ⊎ Shown Text
+
+Element = Element {
+    token : Text,
+    role : Text,
+    name : Maybe Text,
+    content : Maybe Content,
+    is_enabled : Bool,
+    is_web : Bool,
+    is_pressable : Bool,
+    scroller : Maybe Text,
+    area : Maybe Area}
+
+Node = Thing {
+           parent : Maybe ℤ,
+           area : Maybe Area,
+           key : Text,
+           is_selected : Bool,
+           element : Element}
+     ⊎ Written {parent : Maybe ℤ, area : Maybe Area, words : Text, line : Text}
+
+RawArea = RawArea {x : F64, y : F64, w : F64, h : F64}
+
+RawElement = RawElement {
+    element_index : ℤ,
+    role : Text,
+    element_token : Maybe Text,
+    automation_id : Maybe Text,
+    label : Maybe Text,
+    placeholder : Maybe Text,
+    value : Maybe Text,
+    enabled : Maybe Bool,
+    selected : Maybe Bool,
+    is_password : Maybe Bool,
+    actions : List Text,
+    in_web_content : Maybe Bool,
+    parent_index : Maybe ℤ,
+    screenshot_frame : Maybe RawArea,
+    frame : Maybe RawArea}
+
+RawText = RawText {
+    role : Text,
+    label : Maybe Text,
+    value : Maybe Text,
+    parent_index : Maybe ℤ,
+    frame : Maybe RawArea,
+    screenshot_frame : Maybe RawArea,
+    enabled : Maybe Bool}
+
+RawWindow = RawWindow {
+    elements : List RawElement,
+    observations : List RawText,
+    elements_complete : Maybe Bool,
+    truncated : Maybe Bool,
+    truncation_reason : Maybe Text,
+    degraded : Maybe Bool}
+
+longest_text = 400
+
+raw_styles : Text → Style
+  "RawWindow"   ↦ plain_style {filled = [("elements", Arr []), ("observations", Arr [])]}
+  "RawElement"  ↦ plain_style {filled = [("actions", Arr [])]}
+  _             ↦ plain_style
+
+window_in : Json → RawWindow ✗ Unfit
+  source ↦ decoded source shape raw_styles
+
+area_from : Maybe RawArea → Maybe Area
+  Some raw  ↦ Some (Area raw.x raw.y raw.w raw.h)
+  None      ↦ None
+
+one_line : Text → Text
+  words ↦
+      flattened words ▷ (flat ↦
+      take flat longest_text ▷ (cut ↦
+      "\"" ⧺ replace (#(bytes cut) < #(bytes flat) ▷ (True ↦ cut ⧺ "…"; False ↦ cut)) "\"" "'"
+          ⧺ "\""))
+
+flattened : Text → Text
+  text ↦ join (keep (words text) (word ↦ word ≠ "")) " "
+
+plain_role : Text → Text
+  role ↦ replace
+      (spaced (characters (without_start role "AX" ▷ (Some bare ↦ bare; None ↦ role))) False []) "_"
+      " "
+
+spaced : List Char × Bool × List Text → Text
+  [], _, done                       ↦ join (reverse done) ""
+  letter ∷ rest, after_small, done  ↦ spaced rest (is_lowercase letter)
+      (lower (text letter)
+          ∷ (is_uppercase letter ∧ after_small ▷ (True ↦ " " ∷ done; False ↦ done)))
+
+is_invisible : Char → Bool
+  letter ↦ '\u{200b}' ≤ letter ∧ letter ≤ '\u{200f}'
+      ∨ '\u{202a}' ≤ letter ∧ letter ≤ '\u{202e}'
+      ∨ letter = '\u{fffc}'
+
+filled : Maybe Text → Maybe Text
+  None        ↦ None
+  Some words  ↦ trimmed (visible words) ▷ ("" ↦ None; kept ↦ Some kept)
+
+visible : Text → Text
+  words ↦ #(bytes words) = scalars words ▷ (
+      True  ↦ words;
+      False ↦ from_characters (keep (characters words) (letter ↦ ¬ is_invisible letter)))
+
+or_else : Maybe Text × Maybe Text → Maybe Text
+  None, other  ↦ other
+  found, _     ↦ found
+
+usable_by_hand = [
+    "checkbox", "check box", "radio button", "combo box", "menu item", "toggle button", "switch",
+    "slider", "link", "page tab", "button", "push button", "list item", "option"]
+
+labelled_by_text = [
+    "button", "push button", "toggle button", "check box", "radio button", "link", "list item",
+    "menu item", "tree item", "data item", "page tab", "tab item", "table cell", "cell"]
+
+is_among : List Text × Text → Bool
+  known, role ↦ any known (one ↦ one = role)
+
+positions_of : List RawElement → Map ℤ ℤ
+  elements ↦ maps.map_from (map (numbered elements) (at, raw ↦ (raw.element_index, at)))
+
+parent_at : Map ℤ ℤ × Maybe ℤ × ℤ → Maybe ℤ
+  _, None, _                  ↦ None
+  positions, Some index, own  ↦ maps.find positions index ▷ (
+      Some parent ↦ parent < own ▷ (True ↦ Some parent; False ↦ None);
+      None        ↦ None)
+
+scrollers_of : List (ℤ × RawElement) × Map ℤ ℤ × Map ℤ Text → Map ℤ Text
+  [], _, known                         ↦ known
+  (own, raw) ∷ rest, positions, known  ↦ scrollers_of rest positions
+      (scroller_at raw (parent_at positions raw.parent_index own) known ▷ (
+          Some token ↦ maps.put known own token;
+          None       ↦ known))
+
+scroller_at : RawElement × Maybe ℤ × Map ℤ Text → Maybe Text
+  raw, parent, known ↦ (raw.element_token, does_any raw.actions ["scroll"]) ▷ (
+      (Some "", _)       ↦ inherited parent known;
+      (Some token, True) ↦ Some token;
+      _                  ↦ inherited parent known)
+
+inherited : Maybe ℤ × Map ℤ Text → Maybe Text
+  Some parent, known  ↦ maps.find known parent
+  None, _             ↦ None
+
+does_any : List Text × List Text → Bool
+  actions, wanted ↦ any actions (action ↦ is_among wanted (lower action))
+
+element_node : Maybe ℤ × RawElement × Maybe Text → Node
+  parent, raw, scroller ↦
+      (
+          filled raw.value,
+          or_else (filled raw.label) (filled raw.placeholder),
+          filled raw.automation_id)
+      ▷ (value, label, id ↦
+          name_for value label id ▷ (name ↦ Thing {
+          parent,
+          area = area_from raw.frame,
+          key = or_else id name ▷ (Some key ↦ key; None ↦ ""),
+          is_selected = raw.selected = Some True,
+          element = Element {
+              token = raw.element_token ▷ (Some token ↦ token; None ↦ ""),
+              role = plain_role raw.role,
+              name,
+              content = raw.is_password = Some True ▷ (
+                  True  ↦ Some Hidden;
+                  False ↦ value ▷ (Some words ↦ Some (Shown words); None ↦ None)),
+              is_enabled = raw.enabled ≠ Some False,
+              is_web = raw.in_web_content = Some True,
+              is_pressable = does_any raw.actions ["click", "press", "toggle"],
+              scroller,
+              area = area_from raw.screenshot_frame}}))
+
+name_for : Maybe Text × Maybe Text × Maybe Text → Maybe Text
+  value, label, id ↦ label = value ∨ (label = id ∧ value ≠ None) ▷ (True ↦ None; False ↦ label)
+
+text_node : Maybe ℤ × RawText → List Node
+  parent, raw ↦ or_else (filled raw.label) (filled raw.value) ▷ (
+      None       ↦ [];
+      Some words ↦ [worded parent raw (plain_role raw.role) words (area_from raw.screenshot_frame)])
+
+worded : Maybe ℤ × RawText × Text × Text × Maybe Area → Node
+  parent, raw, role, words, Some area  ↦ Thing {
+      parent,
+      area = area_from raw.frame,
+      key = words,
+      is_selected = False,
+      element = Element {
+          token = "",
+          role,
+          name = Some words,
+          content = None,
+          is_enabled = raw.enabled ≠ Some False,
+          is_web = False,
+          is_pressable = False,
+          scroller = None,
+          area = Some area}}
+      when is_seen area ∧ is_among usable_by_hand role
+  parent, raw, role, words, _          ↦ Written {
+      parent,
+      area = area_from raw.frame,
+      words,
+      line = (holds role "text" ∨ role = "label" ▷ (True ↦ "text"; False ↦ role)) ⧺ " "
+          ⧺ one_line words}
+
+nodes_of : RawWindow → Array Node
+  raw ↦
+      positions_of raw.elements ▷ (positions ↦
+      numbered raw.elements ▷ (elements ↦
+      scrollers_of elements positions maps.empty ▷ (scrollers ↦
+      named_by_text
+          (map elements (own, one ↦
+                  element_node (parent_at positions one.parent_index own) one
+                      (maps.find scrollers own))
+              ⧺ flat_map raw.observations (one ↦
+                  text_node (parent_at positions one.parent_index (#raw.elements)) one)))))
+
+named_by_text : List Node → Array Node
+  nodes ↦
+      first_words nodes maps.empty ▷ (words ↦
+      map (numbered nodes) (at, node ↦ with_words node (maps.find words at)) ▷ (named ↦
+      names_of (numbered named) ▷ (names ↦ renumbered named names)))
+
+first_words : List Node × Map ℤ Text → Map ℤ Text
+  [], known        ↦ known
+  Written (Some parent) _ found _ ∷ rest, known  ↦ first_words rest (maps.has known parent ▷ (
+      True  ↦ known;
+      False ↦ maps.put known parent found))
+  _ ∷ rest, known  ↦ first_words rest known
+
+with_words : Node × Maybe Text → Node
+  Thing parent area key is_selected element, Some words  ↦ Thing {
+      parent,
+      area,
+      key = key = "" ▷ (True ↦ words; False ↦ key),
+      is_selected,
+      element = element {name = Some words}}
+      when element.name = None ∧ element.content = None ∧ is_among labelled_by_text element.role
+  node, _  ↦ node
+
+names_of : List (ℤ × Node) → Map ℤ Text
+  nodes ↦ maps.map_from (flat_map nodes (at, node ↦ node ▷ (
+      Thing _ _ _ _ element ↦ element.name ▷ (Some name ↦ [(at, name)]; None ↦ []);
+      _                     ↦ [])))
+
+renumbered : List Node × Map ℤ Text → Array Node
+  nodes, names ↦ array_of (keep nodes (node ↦ node ▷ (
+      Written (Some parent) _ words _ ↦ maps.find names parent ≠ Some words;
+      _                               ↦ True)))
+
+parent_of : Node → Maybe ℤ
+  Thing parent _ _ _ _  ↦ parent
+  Written parent _ _ _  ↦ parent
+
+area_of : Node → Maybe Area
+  Thing _ area _ _ _  ↦ area
+  Written _ area _ _  ↦ area
+
+is_placed_by_sight : Node → Bool
+  Thing _ _ _ _ element  ↦ element.token = ""
+  _                      ↦ True
+
+Placed = Placed {parent : ℤ, x : F64, y : F64}
+
+is_withheld : List Node → Bool
+  nodes ↦ flat_map nodes (node ↦ node ▷ (
+          Thing (Some parent) (Some area) _ _ _ ↦ [Placed parent area.x area.y];
+          _ ↦ []))
+      ▷ (
+          []           ↦ False;
+          first ∷ rest ↦ every rest (one ↦ same one.x first.x ∧ same one.y first.y)
+              ∧ any (maps.values (siblings_of (first ∷ rest) maps.empty)) (many ↦ many ≥ 3))
+
+siblings_of : List Placed × Map ℤ ℤ → Map ℤ ℤ
+  [], known          ↦ known
+  one ∷ rest, known  ↦ siblings_of rest
+      (maps.put known one.parent ((maps.find known one.parent ▷ (Some many ↦ many; None ↦ 0)) + 1))
+
+test plain_role from "crates/forge-computer/src/outline.rs, plain"
+  "AXStaticText"  ↦ "static text"
+  "push_button"   ↦ "push button"
+  "AXURLField"    ↦ "urlfield"

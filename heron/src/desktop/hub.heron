@@ -1,4 +1,4 @@
-gives Hubbing, Job ⊎, Viewer ⊎, hub_kept
+gives Hubbing, Job ⊎, Viewer ⊎, AgentWord ⊎, Grant ⊎, hub_kept
 
 use std/data/map as maps
 use std/encoding/hex (to_hex)
@@ -8,17 +8,18 @@ use std/system/entropy
 use desktop/asking (
     Outcome, acted, admission_asked, ask_ended, attention_called, clipped, forgotten, viewed)
 use desktop/clip (ClipCommand, Item, item_from)
-use desktop/control (ControlCommand, InputFailure)
+use desktop/control (ControlCommand, ControlFailure, InputFailure)
 use desktop/envelope (Envelope)
 use desktop/event (Action, Event)
 use desktop/facts (Facts, Session, Setup)
 use desktop/failure (ClipboardFailure, EntryFailure, Notice, Refusal, notice_json)
-use desktop/floor (Floor, controlled, given_input, reached, shown)
+use desktop/floor (
+    Entrant, Floor, Holder, controlled, given_input, joined, left, reached, roster_for, shown)
 use desktop/helper (Viewed, nothing_viewed)
 use desktop/link (Letter)
 use desktop/reply (Reply, Update)
 use desktop/request (Command, Request, Watch, protocol, without_last)
-use desktop/stage (Access, Obstacle)
+use desktop/stage (Access, Obstacle, is_open_to_agents)
 use desktop/viewers (
     Left, Room, Standing, closed, decided, is_in, kept_waiting, let_in, new_room, refreshed,
     seen_again, standing)
@@ -41,9 +42,30 @@ Sight = Sight {
     blobs : List (Array Byte),
     told : Mailbox Reply}
 
-Job = FactsAre Facts ⊎ Serve Viewer ⊎ Decided {session : Text, outcome : Outcome} ⊎ Saw Sight
+Grant = Granted ⊎ NotYet ⊎ Withheld ControlFailure
 
-State = State {jobs : Mailbox Job, link : Mailbox Letter, facts : Facts, room : Room}
+AgentWord = Joins {name : Text, thread : Text, told : Mailbox ℤ}
+          ⊎ Leaves {agent : ℤ}
+          ⊎ Asks {agent : ℤ, told : Mailbox Grant}
+          ⊎ LetsGo {agent : ℤ}
+          ⊎ Sends {agent : ℤ, events : List Event, told : Mailbox (Maybe InputFailure)}
+          ⊎ Watches {agent : ℤ, needs_hold : Bool, cut : 𝟙 → Task 𝟙}
+          ⊎ LooksAway
+
+Job = FactsAre Facts
+    ⊎ Serve Viewer
+    ⊎ Decided {session : Text, outcome : Outcome}
+    ⊎ Saw Sight
+    ⊎ Acts AgentWord
+
+Watched = Watched {agent : ℤ, needs_hold : Bool, cut : 𝟙 → Task 𝟙}
+
+State = State {
+    jobs : Mailbox Job,
+    link : Mailbox Letter,
+    facts : Facts,
+    room : Room,
+    watched : Maybe Watched}
 
 Told = Told {floor : Floor, clipboard : Maybe Item, notices : List Json}
 
@@ -59,7 +81,7 @@ moment : 𝟙 → Task ℤ needs steady_time
     ! at / 1000000
 
 hub_kept : Mailbox Job × Mailbox Letter × Facts → Task 𝟘 needs Hubbing
-  jobs, link, facts ⇒ ⇒ hubbing (State {jobs, link, facts, room = new_room})
+  jobs, link, facts ⇒ ⇒ hubbing (State {jobs, link, facts, room = new_room, watched = None})
 
 hubbing : State → Task 𝟘 needs Hubbing
   state ⇒
@@ -74,6 +96,7 @@ each_job : State × List Job → Task State needs Hubbing
   state, []          ⇒ ! state
   state, job ∷ rest  ⇒
     state ← done state job
+    state ← looked_after state
     ⇒ each_job state rest
 
 done : State × Job → Task State needs Hubbing
@@ -81,7 +104,8 @@ done : State × Job → Task State needs Hubbing
       FactsAre facts          ↦ freshened (state {facts});
       Serve viewer            ↦ served state viewer;
       Decided session outcome ↦ answer (state {room = decided state.room session outcome});
-      Saw sight               ↦ sight_told state sight)
+      Saw sight               ↦ sight_told state sight;
+      Acts word               ↦ agent_heard state word)
 
 freshened : State → Task State needs Hubbing
   state ⇒
@@ -267,23 +291,29 @@ noticed_input : Told × Maybe InputFailure → Told
 
 input_given : State × ℤ × ℤ × Told × List Event → Task Told
   state, participant, at, done, events ⇒
-    found = state.facts.displays ▷ (
-        None          ↦ Bad (InputBlocked DisplayAsleep);
-        Some displays ↦ given_input done.floor participant events displays.all at ▷ (
-            (floor, outcome) ↦ Good floor outcome.actions outcome.wants_attention;
-            ✗ failure        ↦ Bad failure))
-    ⇒ found ▷ (
+    ⇒ input_for state done.floor participant events at ▷ (
         Bad failure                        ↦ answer (noticed done (OfInput failure));
         Good floor actions wants_attention ↦
             input_sent state.link (done {floor}) actions wants_attention)
+
+input_for : State × Floor × ℤ × List Event × ℤ → Input
+  state, floor, participant, events, at ↦ state.facts.displays ▷ (
+      None          ↦ Bad (InputBlocked DisplayAsleep);
+      Some displays ↦ given_input floor participant events displays.all at ▷ (
+          (floor, outcome) ↦ Good floor outcome.actions outcome.wants_attention;
+          ✗ failure        ↦ Bad failure))
 
 Input = Good {floor : Floor, actions : List Action, wants_attention : Bool} ⊎ Bad InputFailure
 
 input_sent : Mailbox Letter × Told × List Action × Bool → Task Told
   link, done, actions, wants_attention ⇒
-    failed ← acted link actions
-    failed ← failed = None ∧ wants_attention ▷ (True ↦ attention_called link; False ↦ answer failed)
+    failed ← input_done link actions wants_attention
     ! noticed_input done failed
+
+input_done : Mailbox Letter × List Action × Bool → Task (Maybe InputFailure)
+  link, actions, wants_attention ⇒
+    failed ← acted link actions
+    ⇒ failed = None ∧ wants_attention ▷ (True ↦ attention_called link; False ↦ answer failed)
 
 control_given : State × ℤ × ℤ × Told × ControlCommand → Task Told
   state, participant, at, done, command ⇒
@@ -318,3 +348,93 @@ clip_asked : Mailbox Letter × Told × Maybe Item → Task Told
       Some found ↦ done {clipboard = Some found};
       None       ↦ done;
       ✗ failure  ↦ noticed done (OfClipboard failure))
+
+looked_after : State → Task State
+  state ⇒ ⇒ state.watched ▷ (
+      None     ↦ answer state;
+      Some one ↦ is_undisturbed state one ▷ (True ↦ answer state; False ↦ cut_off state one))
+
+is_undisturbed : State × Watched → Bool
+  state, one ↦ is_open_to_agents state.facts.stage
+      ∧ (¬ one.needs_hold
+          ∨ (roster_for state.room.floor one.agent 0).holder = Participant one.agent)
+
+cut_off : State × Watched → Task State
+  state, one ⇒
+    cut = one.cut
+    ← cut ()
+    ! state {watched = None}
+
+agent_heard : State × AgentWord → Task State needs Hubbing
+  state, word ⇒ ⇒ word ▷ (
+      Joins name thread told       ↦ agent_joined state name thread told;
+      Leaves agent                 ↦ agent_left state agent;
+      Asks agent told              ↦ agent_asked state agent told;
+      LetsGo agent                 ↦ agent_let_go state agent;
+      Sends agent events told      ↦ agent_sent state agent events told;
+      Watches agent needs_hold cut ↦
+          answer (state {watched = Some (Watched {agent, needs_hold, cut})});
+      LooksAway                    ↦ answer (state {watched = None}))
+
+on_floor : State × Floor → State
+  state, floor ↦ state {room = state.room {floor}}
+
+agent_joined : State × Text × Text × Mailbox ℤ → Task State
+  state, name, thread, told ⇒
+    (floor, id) = joined state.room.floor (Agent {name, thread})
+    ← post told id
+    ! on_floor state floor
+
+agent_left : State × ℤ → Task State needs Hubbing
+  state, agent ⇒
+    (floor, actions) = left state.room.floor agent
+    ← released state.link actions
+    ← forgotten state.link agent
+    ! on_floor state floor
+
+agent_let_go : State × ℤ → Task State needs Hubbing
+  state, agent ⇒
+    at               ← moment ()
+    (floor, actions) = controlled state.room.floor agent Release at ▷ (
+        (floor, actions) ↦ (floor, actions);
+        ✗ _              ↦ (state.room.floor, []))
+    ← released state.link actions
+    ! on_floor state floor
+
+agent_asked : State × ℤ × Mailbox Grant → Task State needs Hubbing
+  state, agent, told ⇒
+    at                      ← moment ()
+    (floor, first)          = shown state.room.floor state.facts.stage
+    (floor, actions, grant) = granted floor agent at
+    ← released state.link (first ⧺ actions)
+    ← post told grant
+    ! on_floor state floor
+
+granted : Floor × ℤ × ℤ → Floor × List Action × Grant
+  floor, agent, at ↦ controlled floor agent Request at ▷ (
+      (floor, actions) ↦ (
+          floor,
+          actions,
+          (roster_for floor agent at).holder = Participant agent ▷ (
+              True  ↦ Granted;
+              False ↦ NotYet));
+      ✗ why            ↦ (floor, [], Withheld why))
+
+agent_sent : State × ℤ × List Event × Mailbox (Maybe InputFailure) → Task State needs Hubbing
+  state, agent, events, told ⇒
+    at              ← moment ()
+    (floor, first)  = shown state.room.floor state.facts.stage
+    ← released state.link first
+    (floor, failed) ← agent_input state floor agent events at
+    ← post told failed
+    ! on_floor state floor
+
+agent_input : State × Floor × ℤ × List Event × ℤ → Task (Floor × Maybe InputFailure)
+  state, floor, agent, events, at ⇒ ⇒ input_for state floor agent events at ▷ (
+      Bad failure                        ↦ answer (floor, Some failure);
+      Good floor actions wants_attention ↦ agent_acted state.link floor actions wants_attention)
+
+agent_acted : Mailbox Letter × Floor × List Action × Bool → Task (Floor × Maybe InputFailure)
+  link, floor, actions, wants_attention ⇒
+    failed ← input_done link actions wants_attention
+    ! (floor, failed)

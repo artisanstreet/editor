@@ -1,0 +1,56 @@
+gives offers_kept
+
+use computer/afar (Computers, Home, Roaming, is_anyone_else)
+use computer/desk (Desk)
+use computer/openness (is_installed)
+use desktop/board (facts_now)
+use machines/reach (Machines)
+use runs/calls (computer_offered)
+
+look_every_ms = 30000
+
+offers_kept : Computers → Task 𝟙 needs Roaming
+  trust finishes
+  computers  ⇒
+    ← computers.home ▷ (
+        AtDesk desk   ↦ offered_at_desk computers desk;
+        InsideWsl _ _ ↦ offered_from_others computers)
+    ⇒ computers.home ▷ (AtDesk _ ↦ offers_kept computers; InsideWsl _ _ ↦ looked_again computers)
+
+offered_at_desk : Computers × Desk → Task 𝟙 needs Roaming
+  computers, desk ⇒
+    facts ← facts_now desk.board
+    ⇒ is_installed facts ▷ (
+        True  ↦ offered_until_gone computers desk;
+        False ↦ offered_until_there computers desk)
+
+offered_until_gone : Computers × Desk → Task 𝟙
+  computers, desk ⇒
+    ← computer_offered computers.hub True
+    _ ← letters desk.flips
+    ! ()
+
+offered_until_there : Computers × Desk → Task 𝟙 needs Roaming
+  computers, desk ⇒
+    ← offered_from_others computers
+    _ ← computers.hub.machines ▷ (
+        Unenrolled ↦ letters desk.flips;
+        Enrolled _ ↦ letters_within desk.flips look_every_ms)
+    ! ()
+
+offered_from_others : Computers → Task 𝟙 needs Roaming
+  computers ⇒
+    is_offered ← is_anyone_else computers
+    ⇒ computer_offered computers.hub is_offered
+
+looked_again : Computers → Task 𝟙 needs Roaming
+  trust finishes
+  computers  ⇒ ⇒ computers.hub.machines ▷ (
+      Unenrolled ↦ answer ();
+      Enrolled _ ↦ looked_later computers)
+
+looked_later : Computers → Task 𝟙 needs Roaming
+  trust finishes
+  computers  ⇒
+    ← look_every_ms @ sleep
+    ⇒ offers_kept computers

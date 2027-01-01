@@ -1,0 +1,37 @@
+gives computers_routed
+
+use std/format/json (Json)
+use api/failure (Failure)
+use computer/lending (awaited_for_peer, begun_for_peer, withdrawn_for_peer)
+use computer/reply (PeerAnswer, answer_json, call_in, secret_in)
+use routes/app (App)
+use routes/reply
+use serving/call (Call)
+use serving/line (Answer)
+use store/pairing (certificate_from)
+
+computers_routed : App × Call × Maybe Text × List Text → Task Answer ✗ Failure
+  app, call, device, rest ⇒ ⇒ (call.method, rest) ▷ (
+      ("POST", ["calls"])             ↦ call_begun app call device;
+      ("POST", ["calls", "wait"])     ↦ told (secret ↦ awaited_for_peer app.borrowing secret) call;
+      ("POST", ["calls", "withdraw"]) ↦
+          told (secret ↦ withdrawn_for_peer app.borrowing secret) call;
+      _                               ↦ nowhere ())
+
+nowhere : 𝟙 → Task Answer ✗ Failure
+  () ⇒ ! nothing_there
+
+call_begun : App × Call × Maybe Text → Task Answer ✗ Failure
+  app, call, device ⇒
+    body  = json_in call
+    asked = call_in body ▷ (✗ why ✗ unreadable why)
+    found ← begun_for_peer app.borrowing asked (device ▷ (Some device ↦ device; None ↦ ""))
+        (call.caller.certificate ▷ (Some leaf ↦ Some (certificate_from leaf); None ↦ None))
+    ! ok (answer_json found)
+
+told : (Text → Task PeerAnswer) × Call → Task Answer ✗ Failure
+  asking, call ⇒
+    body   = json_in call
+    secret = secret_in body ▷ (✗ why ✗ unreadable why)
+    found  ← asking secret
+    ! ok (answer_json found)

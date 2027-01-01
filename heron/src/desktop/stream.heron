@@ -1,5 +1,5 @@
-gives Stream, Streaming, stream_on, framed, next_frame, next_message, said_in, sent_whole, greeted,
-    linked, picture_limit, Met ⊎
+gives Stream ⊎, Streaming, stream_on, framed, next_frame, next_message, said_in, sent_whole,
+    greeted, linked, picture_limit, Met ⊎
 
 use std/data/bytes (joined, little_bytes, little_number)
 use std/format/json (Json)

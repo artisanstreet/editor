@@ -1,0 +1,168 @@
+gives Window ⊎, Windows, no_windows, learnt, windows_told, window_at, windows_in, Record, App ⊎,
+    apps_in, app_found, prompts_user, place_of_window
+
+use std/data/list (any, find_first, flat_map, sorted_by, take, unique_by)
+use std/data/map as maps
+use std/data/map (Map)
+use std/format/json (Json)
+use std/text/text (holds)
+use std/text/unicode (lower)
+use computer/command (window_id)
+use computer/protected (Protection, protection)
+use computer/space (Area, is_seen)
+use text/quoted (quoted)
+use wire
+
+Window = Window {process : ℤ, handle : ℤ, app : Text, title : Text, is_minimized : Bool}
+
+Record = Record {
+    window_id : ℤ,
+    pid : Maybe ℤ,
+    bounds : Maybe Area,
+    program : Maybe Text,
+    app_name : Text,
+    title : Text,
+    minimized : Bool,
+    z_index : Maybe ℤ}
+
+Listing = Listing {windows : List Record}
+
+App = App {name : Text, launch_path : Maybe Text, bundle_id : Maybe Text}
+
+Shelf = Shelf {apps : List App}
+
+Windows = Windows {known : Map ℤ Window, last : ℤ}
+
+most_named = 12
+
+no_windows : Windows = Windows maps.empty 0
+
+raw_styles : Text → Style
+  "Record"  ↦
+      plain_style {filled = [("app_name", Str ""), ("title", Str ""), ("minimized", Flag False)]}
+  _         ↦ plain_style
+
+windows_in : Json → List Record ✗ Unfit
+  source ↦ (decoded source shape raw_styles ▷ (Listing windows ↦ windows))
+
+apps_in : Json → List App ✗ Unfit
+  source ↦ (decoded source shape raw_styles ▷ (Shelf apps ↦ apps))
+
+depth_of : Record → ℤ
+  record ↦ record.z_index ▷ (Some depth ↦ depth; None ↦ -(2^63) - 1)
+
+window_from : Record × ℤ → Window
+  record, process ↦ Window {
+      process,
+      handle = record.window_id,
+      app = (record.program, record.app_name = record.title) ▷ (
+          (Some program, True) ↦ program;
+          _                    ↦ record.app_name),
+      title = record.title,
+      is_minimized = record.minimized}
+
+learnt : Windows × List Record → Windows × List ℤ
+  windows, records ↦ fold (sorted_by records (a, b ↦ depth_of a ≥ depth_of b)) (windows, [])
+          ((windows, ids), record ↦ record.pid ▷ (
+              None         ↦ (windows, ids);
+              Some process ↦ placed windows (window_from record process) ▷ (windows, id ↦
+                  (windows, id ∷ ids))))
+      ▷ (windows, ids ↦ (
+          windows {known = maps.kept windows.known (id, _ ↦ any ids (one ↦ one = id))},
+          reverse ids))
+
+placed : Windows × Window → Windows × ℤ
+  windows, window ↦ find_first (maps.entries windows.known) (_, one ↦
+          one.process = window.process ∧ one.handle = window.handle)
+      ▷ (Some (id, _) ↦ (windows, id); None ↦ (windows {last = windows.last + 1}, windows.last + 1))
+      ▷ (windows, id ↦ (windows {known = maps.put windows.known id window}, id))
+
+window_at : Windows × ℤ → Maybe Window
+  windows, id ↦ maps.find windows.known id
+
+is_wanted : Window × Maybe Text → Bool
+  _, None              ↦ True
+  window, Some wanted  ↦
+      holds (lower window.app) (lower wanted) ∨ holds (lower window.title) (lower wanted)
+
+windows_told : Windows × List ℤ × Maybe Text → Text
+  windows, ids, app ↦ flat_map ids (id ↦ window_at windows id ▷ (
+          Some window ↦ is_wanted window app ▷ (True ↦ [window_told id window]; False ↦ []);
+          None        ↦ []))
+      ▷ (
+          []    ↦ app ▷ (
+              None      ↦ "No windows are open.";
+              Some name ↦ "No open window matches " ⧺ quoted name ⧺ ". Use open to start an app.");
+          lines ↦ join lines "\n")
+
+window_told : ℤ × Window → Text
+  id, window ↦ window_id id ⧺ " " ⧺ window.app ⧺ ": " ⧺ quoted window.title
+      ⧺ (window.is_minimized ▷ (True ↦ " (minimized)"; False ↦ ""))
+      ⧺ (protection window.app ▷ (Some _ ↦ " (only the user can use this app)"; None ↦ ""))
+
+prompts_user : List Record → Bool
+  records ↦ any records (record ↦
+      (record.bounds ▷ (Some bounds ↦ is_seen bounds; None ↦ True))
+          ∧ (is_prompt record.app_name
+              ∨ (record.program ▷ (Some program ↦ is_prompt program; None ↦ False))))
+
+is_prompt : Text → Bool
+  name ↦ protection name = Some Prompt
+
+place_of_window : List Record × Window → Maybe Area
+  records, window ↦ find_first records (record ↦
+          record.window_id = window.handle ∧ record.pid = Some window.process)
+      ▷ (
+          Some record ↦ record.bounds ▷ (
+              Some bounds ↦ is_seen bounds ▷ (True ↦ Some bounds; False ↦ None);
+              None        ↦ None);
+          None        ↦ None)
+
+app_found : List App × Text → App ✗ Text
+  apps, wanted ↦ find_first apps (app ↦ lower app.name = lower wanted) ▷ (
+      Some app ↦ app;
+      None     ↦ near_apps apps (lower wanted) ▷ (
+          []    ✗
+              "No installed app is called " ⧺ quoted wanted ⧺ ". Ask the user what it's called.";
+          [app] ↦ app;
+          many  ✗ "Several apps match " ⧺ quoted wanted ⧺ ": "
+              ⧺ join (map (take many most_named) (app ↦ app.name)) ", " ⧺ ". Say which."))
+
+near_apps : List App × Text → List App
+  apps, wanted ↦ unique_by
+      (sorted_by (keep apps (app ↦ holds (lower app.name) wanted)) (a, b ↦
+          #(bytes a.name) < #(bytes b.name)
+              ∨ (#(bytes a.name) = #(bytes b.name) ∧ a.name ≤ b.name)))
+      (app ↦ app.name)
+
+record : ℤ × Text × ℤ → Record
+  handle, title, depth ↦ Record {
+      window_id = handle,
+      pid = Some 9,
+      bounds = None,
+      program = None,
+      app_name = "Notes",
+      title,
+      minimized = depth < 0,
+      z_index = Some depth}
+
+listed : List (List (ℤ × Text × ℤ)) → List Text
+  rounds ↦ fold rounds (no_windows, []) ((windows, seen), rows ↦
+          learnt windows (map rows (handle, title, depth ↦ record handle title depth))
+          ▷ (windows, ids ↦ (windows, windows_told windows ids None ∷ seen)))
+      ▷ (_, seen ↦ reverse seen)
+
+test listed from "crates/forge-computer/src/desk.rs, Windows"
+  [[(5, "a", 1), (6, "b", 2)], [(7, "c", 3), (5, "a\"", -1)], []] ↦ [
+      "w1 Notes: \"b\"\nw2 Notes: \"a\"", "w3 Notes: \"c\"\nw2 Notes: \"a\\\"\" (minimized)",
+      "No windows are open."]
+
+searched : Text → Text ✗ Text
+  wanted ↦ (app_found
+      (map ["Text Editor", "Editor", "Code", "Codec", "Code"] (name ↦ App name None None)) wanted).name
+
+test searched from "crates/forge-computer/src/desk.rs, find_app"
+  "editor"  ↦ "Editor"
+  "text"    ↦ "Text Editor"
+  "cod"     ✗ "Several apps match \"cod\": Code, Codec. Say which."
+  "mail"    ✗ "No installed app is called \"mail\". Ask the user what it's called."

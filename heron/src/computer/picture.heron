@@ -1,0 +1,118 @@
+gives Shot ⊎, Unpictured ⊎, unpictured_words, shot_in, shown_part, canvas_of, Tile ⊎, sides
+
+use std/data/bytes (joined)
+use std/encoding/base64 (from_base64, to_base64)
+use std/format/jpeg as jpeg
+use std/format/jpeg (Chroma)
+use std/format/picture (Picture, Raster, picture, raster, with_channels, with_eight_bits)
+use std/format/png as png
+use std/format/scaling (resized)
+use std/number/integer (larger, smaller)
+use computer/space (Area, Frame, enlarged, frame_area, frame_size, pixels, whole_frame)
+use trouble (pack_reason)
+
+Shot = Shot {data : Text, width : ℤ, height : ℤ}
+
+Unpictured = NotBase64 ⊎ Undecoded Text ⊎ Unwritten Text ⊎ OutsideThere
+
+Tile = Tile {x : ℤ, y : ℤ, is_png : Bool, content : Array Byte}
+
+most_pixels = 256 * 1024 * 1024
+
+quality = 85
+
+unpictured_words : Unpictured → Text
+  NotBase64      ↦ "decode a picture of the desktop"
+  Undecoded why  ↦ "read a picture of the desktop: " ⧺ why
+  Unwritten why  ↦ "write a picture of the desktop: " ⧺ why
+  OutsideThere   ↦ "That area is outside the last picture."
+
+sides : Picture → ℤ × ℤ
+  shown ↦ raster shown ▷ (one ↦ (one.width, one.height))
+
+shot_in : Text → Picture ✗ Unpictured
+  data ↦ from_base64 data ▷ (content ↦ decoded content True; ✗ _ ✗ NotBase64)
+
+decoded : Array Byte × Bool → Picture ✗ Unpictured
+  content, is_png ↦ (is_png ▷ (
+          True  ↦ png.decode content most_pixels;
+          False ↦ jpeg.decode content most_pixels))
+      ▷ (shown ↦ in_colour shown; ✗ why ✗ Undecoded (pack_reason why))
+
+in_colour : Picture → Picture
+  shown ↦ with_eight_bits (with_channels shown 3)
+
+cut_out : Picture × Area → Picture ✗ Unpictured
+  shown, area ↦
+      raster shown ▷ (whole ↦
+      (smaller (pixels area.x) whole.width, smaller (pixels area.y) whole.height) ▷ (left, top ↦
+      (
+              smaller (pixels area.width) (whole.width - left),
+              smaller (pixels area.height) (whole.height - top))
+          ▷ (width, height ↦ (width, height) = (whole.width, whole.height) ▷ (
+              True  ↦ shown;
+              False ↦ width = 0 ∨ height = 0 ▷ (
+                  True  ✗ OutsideThere;
+                  False ↦ pictured width height
+                      (joined (rows_of whole left top width (height - 1) [])))))))
+
+rows_of : Raster × ℤ × ℤ × ℤ × ℤ × List (Array Byte) → List (Array Byte)
+  _, _, _, _, at, rows               ↦ rows   when at < 0
+  whole, left, top, width, at, rows  ↦ rows_of whole left top width (at - 1)
+      (part whole.pixels (((top + at) * whole.width + left) * 3) (width * 3) ∷ rows)
+
+shown_part : Picture × Maybe (Frame × Area) → Frame × Shot ✗ Unpictured
+  shown, asked ↦
+      frame_for shown asked ▷ (frame ↦
+      cut_out shown (frame_area frame) ▷ (cut ↦
+      frame_size frame ▷ (width, height ↦
+      (larger 1 (pixels width), larger 1 (pixels height)) ▷ (width, height ↦
+      (frame, Shot {data = to_base64 (written (sized cut width height)), width, height})))))
+
+frame_for : Picture × Maybe (Frame × Area) → Frame ✗ Unpictured
+  shown, None            ↦ sides shown ▷ (width, height ↦ whole_frame width height)
+  _, Some (frame, area)  ↦ enlarged frame area ▷ (Some nearer ↦ nearer; None ✗ OutsideThere)
+
+sized : Picture × ℤ × ℤ → Picture ✗ Unpictured
+  shown, width, height ↦ sides shown = (width, height) ▷ (
+      True  ↦ shown;
+      False ↦ resized shown width height ▷ (✗ why ✗ Unwritten (pack_reason why)))
+
+written : Picture → Array Byte ✗ Unpictured
+  shown ↦ jpeg.encode_with shown quality FullChroma ▷ (✗ why ✗ Unwritten (pack_reason why))
+
+pictured : ℤ × ℤ × Array Byte → Picture ✗ Unpictured
+  width, height, colours ↦ picture width height 3 colours ▷ (✗ why ✗ Undecoded (pack_reason why))
+
+black : ℤ × ℤ → Picture ✗ Unpictured
+  width, height ↦ canvas_of width height []
+
+canvas_of : ℤ × ℤ × List Tile → Picture ✗ Unpictured
+  width, height, _      ✗ Undecoded "the picture has no usable size"
+      when width < 1 ∨ height < 1 ∨ width * height > most_pixels
+  width, height, tiles  ↦
+      pictured width height (freeze (each_tile width height tiles (array (width * height * 3) 0)))
+
+each_tile : ℤ × ℤ × List Tile × (Array Byte)¹ → (Array Byte)¹ ✗ Unpictured
+  _, _, [], made                    ↦ made
+  width, height, tile ∷ rest, made  ↦ raster (decoded tile.content tile.is_png) ▷ (piece ↦
+      each_tile width height rest (each_row width height piece tile.x tile.y 0 made))
+
+each_row : ℤ × ℤ × Raster × ℤ × ℤ × ℤ × (Array Byte)¹ → (Array Byte)¹
+  _, height, piece, _, top, at, made         ↦ made   when at ≥ piece.height ∨ top + at ≥ height
+  width, height, piece, left, top, at, made  ↦ each_row width height piece left top (at + 1)
+      (each_byte piece.pixels (at * piece.width * 3) made (((top + at) * width + left) * 3) 0
+          (larger 0 (smaller piece.width (width - left)) * 3))
+
+each_byte : Array Byte × ℤ × (Array Byte)¹ × ℤ × ℤ × ℤ → (Array Byte)¹
+  _, _, made, _, at, size           ↦ made   when at ≥ size
+  source, from, made, to, at, size  ↦
+      each_byte source from (put_at made (to + at) (item_at source (from + at))) to (at + 1) size
+
+shown_sides : ℤ × ℤ × Area → ℤ × ℤ ✗ Unpictured
+  width, height, area ↦ shown_part (black width height) (Some (whole_frame width height, area))
+      ▷ (_, shot ↦ (shot.width, shot.height))
+
+test shown_sides from "crates/forge-computer/tests/screen.rs"
+  (600, 400, Area 1100.0 0.0 400.0 200.0)  ↦ (100, 200)
+  (600, 400, Area 5000.0 0.0 10.0 10.0)    ✗ OutsideThere

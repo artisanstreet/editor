@@ -8,7 +8,9 @@ use std/system/tcp
 use api/failure (Failure)
 use browsing/server (
     Browsing, Marks, browser_instructions, browser_tools, browser_used, marks_withdrawn)
-use customise/launch (browser_server)
+use computer/server as computing
+use computer/server (Computing, computer_instructions, computer_tools, computer_used)
+use customise/launch (browser_server, computer_server)
 use json as js
 use places/listening (Listen, bound)
 use routes/app (App)
@@ -26,7 +28,7 @@ use tools/serving as serving
 use tools/serving (ToolSet, instructed, tool_used, tools_listed)
 use trouble (warned)
 
-ports Serving = Crafting, Browsing, warned
+ports Serving = Crafting, Browsing, Computing, warned
 
 ports Bridging = Serving, accept, close, finish_sending, peer_place, receive_within, send_bytes,
     send_without_delay, secret_entropy, wall_time, steady_time, sleep, listen_at, listening_place
@@ -38,7 +40,10 @@ most_bytes = 2 * 1024 * 1024
 gateway_started : App → Task Door ✗ Text needs Bridging
   app ⇒
     listener ← bound (At (Place loopback_v4 0))
-    desk     = Desk {own = artisan_tools app.version, browser = browser_tools app.version}
+    desk     = Desk {
+        own = artisan_tools app.version,
+        browser = browser_tools app.version,
+        computer = computer_tools app.version}
     door     ← opened_door listener (Rules {
             limits = Limits {body = (_ ↦ most_bytes), streams = most_streams},
             identity = None,
@@ -51,12 +56,14 @@ gateway_started : App → Task Door ✗ Text needs Bridging
         None       ↦ answer ())
     ! door
 
-Desk = Desk {own : ToolSet, browser : ToolSet}
+Desk = Desk {own : ToolSet, browser : ToolSet, computer : ToolSet}
 
 call_met : App × Desk × Call → Task 𝟙 needs Serving
   app, desk, call ⇒ ⇒ (call.method, call.path) ▷ (
       ("POST", ["mcp", "artisan", token])         ↦ knocked app desk.own call token;
       ("POST", ["mcp", "artisan_browser", token]) ↦ knocked app desk.browser call token;
+      ("POST", ["mcp", "computer", token])        ↦ knocked app desk.computer call token;
+      (_, ["mcp", "computer", _])                 ↦ no_stream call;
       (_, ["mcp", "artisan", _])                  ↦ no_stream call;
       (_, ["mcp", "artisan_browser", _])          ↦ no_stream call;
       _ ↦ answered call.line nothing_there)
@@ -95,15 +102,19 @@ welcomed : App × ToolSet × Call × Caller → Task 𝟙 needs Serving
     heeding ← start (ended_with_line call.line caller)
     calls   ← mailbox ()
     cards   ← mailbox ()
+    errands ← mailbox ()
     marks   = Marks {calls, cards}
+    acts    = computing.Marks {calls = errands, cards}
     reply   ← body_of call ▷ (
-        Some body ↦ tools.name = browser_server ▷ (
-            True  ↦ browsed app tools caller body marks;
-            False ↦ replied app tools caller body);
+        Some body ↦ tools.name ▷ (
+            name ↦ browsed app tools caller body marks when name = browser_server;
+            name ↦ computed app tools caller body acts when name = computer_server;
+            _    ↦ replied app tools caller body);
         None      ↦ answer not_json)
     ← stop heeding
     ← caller_left app.hub caller
     ← answered call.line reply
+    ← computing.marks_withdrawn app.computers acts
     ⇒ marks_withdrawn app.abroad marks
 
 browsed : App × ToolSet × Caller × Json × Marks → Task Answer needs Serving
@@ -112,6 +123,14 @@ browsed : App × ToolSet × Caller × Json × Marks → Task Answer needs Servin
         (_ ↦ browser_instructions ()) given tools_listed =
         (thread ↦ all_listed tools thread) given tool_used =
         (asked ↦ browser_used app.abroad marks asked))
+    ! reply_answer reply
+
+computed : App × ToolSet × Caller × Json × computing.Marks → Task Answer needs Serving
+  app, tools, caller, body, marks ⇒
+    reply ← (serving.handled tools caller body given instructed =
+        (_ ↦ computer_instructions ()) given tools_listed =
+        (thread ↦ all_listed tools thread) given tool_used =
+        (asked ↦ computer_used app.computers marks asked))
     ! reply_answer reply
 
 all_listed : ToolSet × Text → Task (List Json) ✗ Failure

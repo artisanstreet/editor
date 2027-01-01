@@ -1,0 +1,309 @@
+gives Book, new_book, command_run, seat_cleared
+
+use std/data/list (any, drop, find_first, numbered, try_map)
+use std/data/map as maps
+use std/data/map (Map)
+use std/format/json (Json)
+use std/system/clock (steady_time)
+use std/text/text (holds, lower)
+use computer/apps (App, Window, Windows, app_found, apps_in, no_windows, window_at, windows_told)
+use computer/command as command
+use computer/command (Clipboard, Detail, Step)
+use computer/manual (copied, copy_made)
+use computer/picture (Shot, Tile, canvas_of, shown_part)
+use computer/pilot (Hand, Piloting)
+use computer/reply (DeskFailure, Reply, Shown, unpictured)
+use computer/sight (Sitting, asked, guarded, known_window, looked, refreshed, unreadable)
+use computer/space (Area, Frame, whole_frame)
+use computer/hands (Display, displays_from)
+use computer/view (View, new_view)
+use computer/working/steps (acted_on)
+use desktop/asking (viewed)
+use desktop/board (facts_now)
+use desktop/clip as clip
+use desktop/facts (Displays, Platform)
+use desktop/failure (ClipboardFailure, capture_words, clipboard_words)
+use desktop/helper (Viewed)
+use desktop/reading (field_in, items_in, text_in, variant, whole_in)
+use desktop/request (Watch)
+use json (count_at, text_at)
+use text/quoted (quoted)
+
+Place = Place {thread : Text, process : ℤ, handle : ℤ}
+
+Screen = Screen {display : ℤ, frame : Frame}
+
+Book = Book {windows : Windows, views : Map Place View, screens : Map Text Screen}
+
+launch_ms = 12000
+
+poll_ms = 300
+
+no_picture = Turned "The computer sent no picture of its screen. Try again."
+
+new_book : Book = Book {windows = no_windows, views = maps.empty, screens = maps.empty}
+
+seat_cleared : Book × Text → Book
+  book, thread ↦ book {
+      views = maps.kept book.views (place, _ ↦ place.thread ≠ thread),
+      screens = maps.drop book.screens thread}
+
+command_run : Hand × Book × command.Command → Task (Book × Reply) ✗ DeskFailure needs Piloting
+  hand, book, command ⇒ ⇒ command ▷ (
+      command.Windows app              ↦ listed hand book app;
+      command.Find app                 ↦ found_named hand book app;
+      command.Open app with            ↦ opened hand book app with;
+      command.Name id                  ↦ window_named hand book id;
+      command.Look id detail query items has_picture area ↦
+          looked_at hand book id detail query items has_picture area;
+      command.Act id steps has_picture ↦ acted_in hand book id steps has_picture;
+      command.Screen wanted area       ↦ screen_seen hand book wanted area;
+      command.Clip clipboard           ↦ clipboard_used hand book clipboard)
+
+seen : Book × Text → Book × Reply
+  book, words ↦ (book, Seen {words, picture = None})
+
+listed : Hand × Book × Maybe Text → Task (Book × Reply) ✗ DeskFailure needs Piloting
+  hand, book, app ⇒
+    (windows, ids) ← refreshed hand book.windows
+    ! seen (book {windows}) (windows_told windows ids app)
+
+window_named : Hand × Book × ℤ → Task (Book × Reply) ✗ DeskFailure needs Piloting
+  hand, book, id ⇒
+    (windows, _) ← refreshed hand book.windows
+    window       = usable_window windows id
+    ! (book {windows}, Named window.app)
+
+usable_window : Windows × ℤ → Window ✗ DeskFailure
+  windows, id ↦ known_window windows id ▷ (window ↦ guarded window.app ▷ (_ ↦ window))
+
+view_at : Book × Place → View
+  book, place ↦ maps.find book.views place ▷ (Some view ↦ view; None ↦ new_view)
+
+place_of : Hand × Window → Place
+  hand, window ↦ Place {thread = hand.thread, process = window.process, handle = window.handle}
+
+looked_at : Hand × Book × ℤ × Detail × Maybe Text × ℤ × Bool × Maybe Area → Task (Book × Reply)
+    ✗ DeskFailure needs Piloting
+  hand, book, id, detail, query, items, has_picture, area ⇒
+    window        = usable_window book.windows id
+    place         = place_of hand window
+    (view, reply) ← looked hand (view_at book place) id window detail query items has_picture area
+    ! (book {views = maps.put book.views place view}, reply)
+
+acted_in : Hand × Book × ℤ × List Step × Bool → Task (Book × Reply) ✗ DeskFailure needs Piloting
+  hand, book, id, steps, has_picture ⇒
+    window           = usable_window book.windows id
+    place            = place_of hand window
+    (sitting, reply) ← acted_on hand
+        (Sitting {windows = book.windows, view = view_at book place, front = None}) id window steps
+        has_picture
+    ! (book {windows = sitting.windows, views = maps.put book.views place sitting.view}, reply)
+
+app_sought : Hand × Text → Task App ✗ DeskFailure needs Piloting
+  hand, wanted ⇒
+    _         = guarded wanted
+    (data, _) ← asked hand "list_apps" (Obj [])
+    app       = app_in data wanted
+    ! app
+
+app_in : Json × Text → App ✗ DeskFailure
+  data, wanted ↦
+      app_listed (apps_in data ▷ (✗ why ✗ unreadable "its apps" why)) wanted ▷ (app ↦
+      (guarded app.name, path_guarded app.launch_path) ▷ (_ ↦ app))
+
+app_listed : List App × Text → App ✗ DeskFailure
+  apps, wanted ↦ app_found apps wanted ▷ (✗ why ✗ Turned why)
+
+path_guarded : Maybe Text → 𝟙 ✗ DeskFailure
+  Some path  ↦ guarded path
+  None       ↦ ()
+
+found_named : Hand × Book × Text → Task (Book × Reply) ✗ DeskFailure needs Piloting
+  hand, book, wanted ⇒
+    app ← app_sought hand wanted
+    ! (book, Named app.name)
+
+launch_order : Platform × App × List Text → Json
+  platform, app, with ↦ Obj (launch_way platform app ⧺ launch_extras platform with)
+
+launch_way : Platform × App → List (Text × Json)
+  platform, app ↦ (platform, app.launch_path, app.bundle_id) ▷ (
+      (Mac, _, Some bundle)         ↦ [("bundle_id", Str bundle)];
+      (Mac, _, None)                ↦ [("name", Str app.name)];
+      (Windows, path, Some package) ↦ holds package "!" ▷ (
+          True  ↦ [("aumid", Str package)];
+          False ↦ by_path path app.name);
+      (_, path, _)                  ↦ by_path path app.name)
+
+launch_extras : Platform × List Text → List (Text × Json)
+  _, []            ↦ []
+  platform, names  ↦ [(
+      platform = Mac ▷ (True ↦ "urls"; False ↦ "additional_arguments"),
+      Arr (map names (name ↦ Str name)))]
+
+by_path : Maybe Text × Text → List (Text × Json)
+  Some path, _  ↦ [("launch_path", Str path)]
+  None, name    ↦ [("name", Str name)]
+
+opened : Hand × Book × Text × List Text → Task (Book × Reply) ✗ DeskFailure needs Piloting
+  hand, book, wanted, with ⇒
+    app               ← app_sought hand wanted
+    (windows, before) ← refreshed hand book.windows
+    (data, _)         ← asked hand "launch_app" (launch_order hand.platform app with)
+    at                ← () @ steady_time
+    ⇒ awaited hand (book {windows}) app.name before (count_at data "pid") (at / 1000000 + launch_ms)
+
+awaited : Hand × Book × Text × List ℤ × Maybe ℤ × ℤ → Task (Book × Reply) ✗ DeskFailure
+    needs Piloting
+  trust finishes
+  hand, book, name, before, process, until  ⇒
+    (windows, ids) ← refreshed hand book.windows
+    at             ← () @ steady_time
+    is_late        = at / 1000000 ≥ until
+    found          = keep ids (id ↦ ¬ any before (one ↦ one = id)) ▷ (
+        []    ↦ is_late ▷ (True ↦ keep ids (id ↦ is_of windows id process); False ↦ []);
+        fresh ↦ fresh)
+    book           = book {windows}
+    ⇒ (found, is_late) ▷ (
+        ([], False) ↦ awaited_later hand book name before process until;
+        ([], True)  ↦ told book
+            ("Started " ⧺ name ⧺ ", but it has shown no window yet. Call windows in a moment.");
+        _           ↦ told book ("Opened " ⧺ name ⧺ ".\n" ⧺ windows_told windows found None))
+
+told : Book × Text → Task (Book × Reply) ✗ DeskFailure
+  book, words ⇒ ! seen book words
+
+awaited_later : Hand × Book × Text × List ℤ × Maybe ℤ × ℤ → Task (Book × Reply) ✗ DeskFailure
+    needs Piloting
+  trust finishes
+  hand, book, name, before, process, until  ⇒
+    ← poll_ms @ sleep
+    ⇒ awaited hand book name before process until
+
+is_of : Windows × ℤ × Maybe ℤ → Bool
+  windows, id, process ↦ window_at windows id ▷ (
+      Some window ↦ Some window.process = process;
+      None        ↦ False)
+
+clipboard_used : Hand × Book × Clipboard → Task (Book × Reply) ✗ DeskFailure needs Piloting
+  hand, book, clipboard ⇒
+    words ← (clipboard, hand.platform) ▷ (
+        (Read, Linux)        ↦ read_through hand;
+        (Write words, Linux) ↦ written_through hand words;
+        (Read, _)            ↦ read_by_app hand;
+        (Write words, _)     ↦ written_by_app hand words)
+    ! seen book words
+
+no_text = "The clipboard holds no text."
+
+copied_words = "Copied to the clipboard."
+
+held_words : Text → Text
+  words ↦ "The clipboard holds this text:\n" ⧺ words
+
+unclipped : ClipboardFailure → DeskFailure
+  why ↦ Turned (clipboard_words why)
+
+read_through : Hand → Task Text ✗ DeskFailure
+  hand ⇒
+    item ← copied hand ▷ (✗ why ✗ unclipped why)
+    ! item ▷ (Some (clip.Words words) ↦ held_words words; _ ↦ no_text)
+
+written_through : Hand × Text → Task Text ✗ DeskFailure
+  hand, words ⇒
+    ← copy_made hand words ▷ (✗ why ✗ unclipped why)
+    ! copied_words
+
+read_by_app : Hand → Task Text ✗ DeskFailure needs Piloting
+  hand ⇒
+    (data, _) ← asked hand "clipboard_read" (Obj [("include_text", Flag True)])
+    ! text_at data "text" ▷ (Some words ↦ held_words words; None ↦ no_text)
+
+written_by_app : Hand × Text → Task Text ✗ DeskFailure needs Piloting
+  hand, words ⇒
+    _ ← asked hand "clipboard_write" (Obj [("text", Str words)])
+    ! copied_words
+
+names_of : List Display → Text
+  displays ↦
+      join (map (numbered displays) (at, display ↦ decimal (at + 1) ⧺ " " ⧺ display.name)) ", "
+
+display_for : Displays × List Display × Maybe Text × Bool × Maybe Screen → Display ✗ DeskFailure
+  known, all, wanted, has_area, last ↦ (wanted, has_area, last) ▷ (
+      (Some name, _, _)         ↦ display_called all name;
+      (None, True, Some screen) ↦ display_with all screen.display ▷ (
+          Some display ↦ display;
+          None         ↦ primary_of all known);
+      _                         ↦ primary_of all known)
+
+primary_of : List Display × Displays → Display ✗ DeskFailure
+  all, known ↦ display_with all known.primary ▷ (Some display ↦ display; None ✗ NoDesktop)
+
+display_with : List Display × ℤ → Maybe Display
+  all, id ↦ find_first all (display ↦ display.id = id)
+
+display_called : List Display × Text → Display ✗ DeskFailure
+  all, name ↦ find_first (numbered all) (at, display ↦
+          lower display.name = lower name ∨ decimal (at + 1) = name)
+      ▷ (
+          Some (_, display) ↦ display;
+          None              ✗
+              Turned ("No display is called " ⧺ quoted name ⧺ ". Displays: " ⧺ names_of all ⧺ "."))
+
+whole_display : ℤ → Watch
+  display ↦ Watching {display, quality = "Native", mbps = None, codecs = [], last = None}
+
+screen_seen : Hand × Book × Maybe Text × Maybe Area → Task (Book × Reply) ✗ DeskFailure
+    needs Piloting
+  hand, book, wanted, area ⇒
+    facts           ← facts_now hand.board
+    known           = facts.displays ▷ (Some known ↦ known; None ✗ NoDesktop)
+    all             = displays_from known.source ▷ (✗ _ ✗ NoDesktop)
+    last            = maps.find book.screens hand.thread
+    has_area        = area ▷ (Some _ ↦ True; None ↦ False)
+    display         = display_for known all wanted has_area last
+    (viewed, blobs) ← viewed hand.link hand.agent (whole_display display.id) None
+        ▷ (✗ why ✗ Turned (capture_words why))
+    (frame, shot)   ← aside (_ ↦ painted viewed blobs display.id last area)
+    ! (
+        book {screens = maps.put book.screens hand.thread (Screen {display = display.id, frame})},
+        Seen {
+            words = "Display " ⧺ quoted display.name ⧺ ", " ⧺ decimal shot.width ⧺ "x"
+                ⧺ decimal shot.height ⧺ " in this picture. Displays: " ⧺ names_of all
+                ⧺ ". To act, use look on a window.",
+            picture = Some (Shown {caption = display.name, shot})})
+
+painted : Viewed × List (Array Byte) × ℤ × Maybe Screen × Maybe Area → Frame × Shot ✗ DeskFailure
+  viewed, blobs, display, last, area ↦
+      tiles_in viewed.picture blobs
+      ▷ (✗ _ ✗ no_picture)
+      ▷ (width, height, tiles ↦
+          (canvas_of width height tiles ▷ (✗ why ✗ unpictured why)) ▷ (shown ↦
+          (last ▷ (
+              Some screen ↦ screen.display = display ▷ (
+                  True  ↦ screen.frame;
+                  False ↦ whole_frame width height);
+              None        ↦ whole_frame width height))
+          ▷ (base ↦
+              shown_part shown (area ▷ (Some area ↦ Some (base, area); None ↦ None))
+                  ▷ (✗ why ✗ unpictured why))))
+
+largest_side = 2^32 - 1
+
+tiles_in : Json × List (Array Byte) → ℤ × ℤ × List Tile ✗ Text
+  picture, blobs ↦ (field_in picture "extent", variant (field_in picture "content")) ▷ (
+      (extent, ("Tiles", body)) ↦ (
+          whole_in extent "width" 1 largest_side,
+          whole_in extent "height" 1 largest_side,
+          try_map (items_in body "tiles") (tile ↦ tile_in tile blobs));
+      _                         ✗ "expected tiles")
+
+tile_in : Json × List (Array Byte) → Tile ✗ Text
+  tile, blobs ↦ Tile {
+      x = whole_in tile "x" 0 largest_side,
+      y = whole_in tile "y" 0 largest_side,
+      is_png = text_in tile "codec" = "Png",
+      content = drop blobs (whole_in tile "bytes" 0 largest_side) ▷ (
+          content ∷ _ ↦ content;
+          []          ✗ "a tile has no such attachment")}

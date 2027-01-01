@@ -1,0 +1,220 @@
+gives Driver, Driving, new_driver, driver_kept, helper_ready, helper_asked, asks_withdrawn,
+    agent_gone, helper_released
+
+use std/data/map as maps
+use std/data/map (Map)
+use std/format/json (Json)
+use std/number/integer (larger)
+use std/system/clock (steady_time)
+use computer/act (Answer)
+use computer/talking (Said, Saying, Talking, helper_talked, to_driver)
+use desktop/facts (Platform)
+
+ports Driving = Talking, steady_time
+
+Started = Opened ⊎ Unopened {why : Text}
+
+Letter = Wanted (Mailbox Started)
+       ⊎ Asking {agent : Text, tool : Text, arguments : Json, told : Mailbox (Maybe Answer)}
+       ⊎ Forgone
+       ⊎ Left {agent : Text}
+       ⊎ Released
+       ⊎ Heard {line : ℤ, said : Said}
+
+Driver = Driver (Mailbox Letter)
+
+Line = Line {number : ℤ, sayings : Mailbox Saying, work : Running 𝟙}
+
+Reach = Absent ⊎ Opening {line : Line, until : ℤ, waiting : List (Mailbox Started)} ⊎ Open Line
+
+State = State {
+    box : Mailbox Letter,
+    platform : Platform,
+    reach : Reach,
+    waiting : Map ℤ (Mailbox (Maybe Answer)),
+    next : ℤ}
+
+start_ms = 20000
+
+late = "the computer use helper did not start in time: deadline has elapsed"
+
+new_driver : 𝟙 → Task Driver
+  () ⇒
+    box ← mailbox ()
+    ! Driver box
+
+helper_ready : Driver → Task 𝟙 ✗ Text
+  Driver box ⇒
+    told  ← mailbox ()
+    ← post box (Wanted told)
+    heard ← letters told
+    ! heard ▷ (Unopened why ∷ _ ✗ why; _ ↦ ())
+
+helper_asked : Driver × Text × Text × Json → Task (Maybe Answer)
+  Driver box, agent, tool, arguments ⇒
+    told  ← mailbox ()
+    ← post box (Asking {agent, tool, arguments, told})
+    heard ← letters told
+    ! heard ▷ (answer ∷ _ ↦ answer; [] ↦ None)
+
+asks_withdrawn : Driver → Task 𝟙
+  Driver box ⇒ ⇒ post box Forgone
+
+agent_gone : Driver × Text → Task 𝟙
+  Driver box, agent ⇒ ⇒ post box (Left agent)
+
+helper_released : Driver → Task 𝟙
+  Driver box ⇒ ⇒ post box Released
+
+moment : 𝟙 → Task ℤ needs steady_time
+  () ⇒
+    at ← () @ steady_time
+    ! at / 1000000
+
+driver_kept : Driver × Platform → Task 𝟘 needs Driving
+  Driver box, platform ⇒
+    ⇒ driving (State {box, platform, reach = Absent, waiting = maps.empty, next = 1})
+
+driving : State → Task 𝟘 needs Driving
+  state ⇒
+    arrived ← next_letters state
+    state   ← each_letter state arrived
+    at      ← moment ()
+    state   ← timed state at
+    ⇒ driving state
+
+next_letters : State → Task (List Letter) needs Driving
+  state ⇒ ⇒ state.reach ▷ (Opening _ until _ ↦ letters_until state.box until; _ ↦ letters state.box)
+
+letters_until : Mailbox Letter × ℤ → Task (List Letter) needs Driving
+  box, until ⇒
+    at ← moment ()
+    ⇒ letters_within box (larger 1 (until - at))
+
+timed : State × ℤ → Task State
+  state, at ⇒ ⇒ state.reach ▷ (
+      Opening _ until _ ↦ at ≥ until ▷ (True ↦ line_lost state late; False ↦ answer state);
+      _                 ↦ answer state)
+
+each_letter : State × List Letter → Task State needs Driving
+  state, []             ⇒ ! state
+  state, letter ∷ rest  ⇒
+    state ← lettered state letter
+    ⇒ each_letter state rest
+
+lettered : State × Letter → Task State needs Driving
+  state, letter ⇒ ⇒ letter ▷ (
+      Wanted told     ↦ wanted state told;
+      Asking agent tool arguments told ↦ asked state agent tool arguments told;
+      Forgone         ↦ forgone state;
+      Left agent      ↦ said state (Leave agent);
+      Released        ↦ line_lost state "";
+      Heard line word ↦ is_from state line ▷ (True ↦ heard state word; False ↦ answer state))
+
+is_from : State × ℤ → Bool
+  state, number ↦ state.reach ▷ (
+      Absent           ↦ False;
+      Opening line _ _ ↦ line.number = number;
+      Open line        ↦ line.number = number)
+
+wanted : State × Mailbox Started → Task State needs Driving
+  state, told ⇒ ⇒ state.reach ▷ (
+      Absent ↦ opened state told;
+      Opening line until waiting ↦
+          answer (state {reach = Opening {line, until, waiting = waiting ⧺ [told]}});
+      Open _ ↦ already_open state told)
+
+already_open : State × Mailbox Started → Task State
+  state, told ⇒
+    ← post told Opened
+    ! state
+
+opened : State × Mailbox Started → Task State needs Driving
+  state, told ⇒
+    at      ← moment ()
+    sayings ← mailbox ()
+    number  = state.next
+    work    ← start
+        (helper_talked state.platform sayings given to_driver =
+            (said ↦ post state.box (Heard number said)))
+    ! state {
+        next = number + 1,
+        reach =
+            Opening {line = Line {number, sayings, work}, until = at + start_ms, waiting = [told]}}
+
+said : State × Saying → Task State
+  state, saying ⇒
+    ← state.reach ▷ (Open line ↦ post line.sayings saying; _ ↦ answer ())
+    ! state
+
+asked : State × Text × Text × Json × Mailbox (Maybe Answer) → Task State
+  state, agent, tool, arguments, told ⇒ ⇒ state.reach ▷ (
+      Open line ↦ put_to line state agent tool arguments told;
+      _         ↦ unanswered state told)
+
+unanswered : State × Mailbox (Maybe Answer) → Task State
+  state, told ⇒
+    ← post told None
+    ! state
+
+put_to : Line × State × Text × Text × Json × Mailbox (Maybe Answer) → Task State
+  line, state, agent, tool, arguments, told ⇒
+    id = state.next
+    ← post line.sayings (Call {id, agent, tool, arguments})
+    ! state {next = id + 1, waiting = maps.put state.waiting id told}
+
+forgone : State → Task State
+  state ⇒
+    state ← each_withdrawn state (maps.keys state.waiting)
+    ! state {waiting = maps.empty}
+
+each_withdrawn : State × List ℤ → Task State
+  state, []         ⇒ ! state
+  state, id ∷ rest  ⇒
+    state ← said state (Withdraw id)
+    ⇒ each_withdrawn state rest
+
+heard : State × Said → Task State
+  state, word ⇒ ⇒ word ▷ (
+      Ready              ↦ readied state;
+      Answered id answer ↦ answered state id answer;
+      Ended why          ↦ line_lost state why)
+
+readied : State → Task State
+  state ⇒ ⇒ state.reach ▷ (Opening line _ waiting ↦ now_open state line waiting; _ ↦ answer state)
+
+now_open : State × Line × List (Mailbox Started) → Task State
+  state, line, waiting ⇒
+    ← each_started waiting Opened
+    ! state {reach = Open line}
+
+each_started : List (Mailbox Started) × Started → Task 𝟙
+  [], _              ⇒ ! ()
+  told ∷ rest, word  ⇒
+    ← post told word
+    ⇒ each_started rest word
+
+answered : State × ℤ × Answer → Task State
+  state, id, reply ⇒
+    ← maps.find state.waiting id ▷ (Some told ↦ post told (Some reply); None ↦ answer ())
+    ! state {waiting = maps.drop state.waiting id}
+
+line_lost : State × Text → Task State
+  state, why ⇒
+    ← state.reach ▷ (
+        Absent                 ↦ answer ();
+        Open line              ↦ stop line.work;
+        Opening line _ waiting ↦ given_up line waiting why)
+    ← each_gone (maps.values state.waiting)
+    ! state {reach = Absent, waiting = maps.empty}
+
+given_up : Line × List (Mailbox Started) × Text → Task 𝟙
+  line, waiting, why ⇒
+    ← stop line.work
+    ⇒ each_started waiting (Unopened why)
+
+each_gone : List (Mailbox (Maybe Answer)) → Task 𝟙
+  []           ⇒ ! ()
+  told ∷ rest  ⇒
+    ← post told None
+    ⇒ each_gone rest
