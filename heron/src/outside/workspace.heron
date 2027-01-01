@@ -1,0 +1,56 @@
+gives Workspace ⊎, Place ⊎, workspace_in, project_called, name_for
+
+use std/data/list (find_first, flat_map)
+use std/format/json (Json)
+use std/text/text (lower)
+use json (at, is_true, items_at, text_at)
+use outside/choosing (Saved, saved_in)
+
+Place = Place {id : Text, name : Text, path : Text, is_removed : Bool}
+
+Workspace = Workspace {projects : List Place, saved : Saved}
+
+workspace_in : Json → Workspace
+  state ↦ Workspace {
+      projects = items_at state "projects" ▷ (Some rows ↦ flat_map rows place_in; None ↦ []),
+      saved = saved_in (at state "settings")}
+
+place_in : Json → List Place
+  row ↦ (text_at row "id", text_at row "name", text_at row "path") ▷ (
+      (Some id, Some name, Some path) ↦
+          [Place {id, name, path, is_removed = is_true row "removed"}];
+      _                               ↦ [])
+
+project_called : Workspace × Text → Place ✗ Text
+  workspace, wanted ↦ keep workspace.projects (place ↦
+          ¬ place.is_removed ∧ (place.id = wanted ∨ lower place.name = lower wanted))
+      ▷ (
+          [place] ↦ place;
+          []      ✗
+              "There is no project " ⧺ wanted ⧺ " on that computer; list_projects shows them.";
+          _       ✗ "Several projects are called " ⧺ wanted ⧺ "; use an id from list_projects.")
+
+name_for : Workspace × Text → Text
+  workspace, id ↦ find_first workspace.projects (place ↦ place.id = id) ▷ (
+      Some place ↦ place.name;
+      None       ↦ id)
+
+two_editors = workspace_in
+    (Obj [(
+        "projects",
+        Arr [
+            Obj [("id", Str "p1"), ("name", Str "Editor"), ("path", Str "/a")],
+            Obj [("id", Str "p2"), ("name", Str "editor"), ("path", Str "/b")],
+            Obj [
+                ("id", Str "p3"),
+                ("name", Str "Old"),
+                ("path", Str "/c"),
+                ("removed", Flag True)]])])
+
+id_called : Text → Text ✗ Text
+  wanted ↦ (project_called two_editors wanted).id
+
+test id_called from "crates/forge-http/src/outside.rs, Workspace::project"
+  "p2"      ↦ "p2"
+  "EDITOR"  ✗ "Several projects are called EDITOR; use an id from list_projects."
+  "Old"     ✗ "There is no project Old on that computer; list_projects shows them."
