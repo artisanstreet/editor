@@ -1,0 +1,279 @@
+gives Owning, opened_fleet, kept_fleet
+
+use sqlite
+use std/data/list (count, find_first)
+use std/system/clock (steady_time)
+use std/system/file (make_folder, make_folders)
+use api/engine
+use api/seat
+use api/status
+use catalog/desk as shelves
+use distribution/layout
+use distribution/spec
+use engine/workshop
+use fleet/bay as states (Act, Bay, Event)
+use fleet/door
+use fleet/duties
+use fleet/news
+use fleet/survey
+use fleet/switching
+use pool/overlay
+use sign_in/lane as lane
+use sign_in/login as logins
+use trouble (reason, warned)
+use usage/history (opened_history)
+
+ports Owning = Serving, Installing, Sharing
+
+Wait = Wait {engine : EngineId, is_ready : Bay → Bool, until : Maybe ℤ, reply : Mailbox Bay}
+
+Login = Login {engine : EngineId, seat : Seat, box : Mailbox logins.Letter, run : Running 𝟙}
+
+Owner = Owner {
+    fleet : Fleet,
+    bays : List Bay,
+    revision : ℤ,
+    last_listener : ℤ,
+    listeners : List (ℤ × Mailbox News),
+    waits : List Wait,
+    runs : List (Running 𝟙),
+    logins : List Login}
+
+opened_fleet : Text × Text → Task Fleet needs Opening, SQLite, make_folder, warned
+  root, version ⇒
+    shop   ← opened_shop version
+    made   ← make_folders root ▷ (_ ↦ None; ✗ why ↦ Some (reason why))
+    opened ← made ▷ (
+        Some why ↦ answer (Closed ("create " ⧺ root ⧺ ": " ⧺ why));
+        None     ↦ history_at (usage_history root))
+    ← opened ▷ (Closed why ↦ "usage forecasts are off: " ⧺ why @ warned; Opened _ ↦ answer ())
+    box    ← mailbox ()
+    ! Fleet {box, root, shop, history = opened ▷ (Opened db ↦ Some db; Closed _ ↦ None)}
+
+History = Opened SharedDb ⊎ Closed Text
+
+history_at : Text → Task History needs SQLite
+  path ⇒ ⇒ opened_history path ▷ (db ↦ Opened db; ✗ why ↦ Closed why)
+
+integrity_of : Feed → Integrity
+  ClaudeFeed _ _       ↦ VendorSha256
+  AntigravityFeed _ _  ↦ VendorSha512
+  _                    ↦ NpmSha512
+
+kept_fleet : Fleet → Task 𝟙 needs Owning
+  fleet ⇒
+    bays ← each_opened fleet engines []
+    ⇒ kept (Owner {
+        fleet,
+        bays,
+        revision = 1,
+        last_listener = 0,
+        listeners = [],
+        waits = [],
+        runs = [],
+        logins = []})
+
+each_opened : Fleet × List EngineId × List Bay → Task (List Bay) needs Owning
+  _, [], bays                 ⇒ ! reverse bays
+  fleet, engine ∷ rest, bays  ⇒
+    known  = spec engine fleet.shop.platform
+    ground ← surveyed fleet engine
+    now    ← moment ()
+    bay    = states.heard
+        (states.new_bay engine fleet.shop.is_wsl known.accepts_login_code
+            (Some (integrity_of known.artifact.feed)) (home_of fleet.root engine))
+        (states.Reconciled ground) now
+    ← each_shared fleet engine (ground.accounts ▷ (Some found ↦ found; None ↦ []))
+    ⇒ each_opened fleet rest (bay.bay ∷ bays)
+
+each_shared : Fleet × EngineId × List (Text × Text × Pooling) → Task 𝟙 needs Sharing, warned
+  _, _, []                            ⇒ ! ()
+  fleet, engine, (_, home, _) ∷ rest  ⇒
+    ← joined_overlay fleet engine home
+    ⇒ each_shared fleet engine rest
+
+kept : Owner → Task 𝟙 needs Owning
+  owner ⇒
+    found ← letters owner.fleet.box
+    owner ← each_answered owner found
+    runs  ← still_running owner.runs []
+    ⇒ kept (owner {runs})
+
+still_running : List (Running 𝟙) × List (Running 𝟙) → Task (List (Running 𝟙))
+  [], found          ⇒ ! found
+  run ∷ rest, found  ⇒
+    is_over ← ended_within run 0
+    ⇒ still_running rest (is_over ▷ (True ↦ found; False ↦ run ∷ found))
+
+each_answered : Owner × List Letter → Task Owner needs Owning
+  owner, []              ⇒ ! owner
+  owner, letter ∷ later  ⇒
+    owner ← answered owner letter
+    ⇒ each_answered owner later
+
+answered : Owner × Letter → Task Owner needs Owning
+  owner, letter ⇒ ⇒ letter ▷ (
+      Told engine event reply              ↦ told_of owner engine event reply;
+      Awaiting engine is_ready until reply ↦ awaited owner (Wait {engine, is_ready, until, reply});
+      Listening reply news                 ↦ listened owner reply news;
+      Unlistened id                        ↦
+          answer (owner {listeners = keep owner.listeners (known, _ ↦ known ≠ id)});
+      Coding engine seat code reply        ↦ coded owner engine seat code reply;
+      Changing engine target reply         ↦ changing owner engine target reply;
+      Errand post words time reply         ↦ sent_out owner post words time reply;
+      Counting reply                       ↦ counted owner reply)
+
+counted : Owner × Mailbox ℤ → Task Owner
+  owner, reply ⇒
+    ← post reply owner.revision
+    ! owner
+
+listened : Owner × Mailbox ℤ × Mailbox News → Task Owner
+  owner, reply, news ⇒
+    id = owner.last_listener + 1
+    ← post reply id
+    ! owner {last_listener = id, listeners = (id, news) ∷ owner.listeners}
+
+bay_of : Owner × EngineId → Maybe Bay
+  owner, engine ↦ find_first owner.bays (bay ↦ bay.engine = engine)
+
+told_of : Owner × EngineId × Event × Maybe (Mailbox (Bay × Bay)) → Task Owner needs Owning
+  owner, engine, event, reply ⇒ ⇒ bay_of owner engine ▷ (
+      Some bay ↦ changed owner bay event reply;
+      None     ↦ answer owner)
+
+changed : Owner × Bay × Event × Maybe (Mailbox (Bay × Bay)) → Task Owner needs Owning
+  owner, bay, event, reply ⇒
+    now   ← moment ()
+    said  = states.heard bay event now
+    next  = said.bay
+    ← reply ▷ (Some box ↦ post box (bay, next); None ↦ answer ())
+    ← each_news owner.listeners (map said.changes (change ↦ news_of next change))
+    owner ← each_act
+        (owner {
+            bays = map owner.bays (one ↦ one.engine = bay.engine ▷ (True ↦ next; False ↦ one)),
+            revision = owner.revision + count said.changes is_new})
+        next said.acts
+    ⇒ each_woken (owner {waits = []}) now.steady owner.waits
+
+each_news : List (ℤ × Mailbox News) × List News → Task 𝟙
+  _, []                    ⇒ ! ()
+  listeners, news ∷ later  ⇒
+    ← each_told listeners news
+    ⇒ each_news listeners later
+
+each_told : List (ℤ × Mailbox News) × News → Task 𝟙
+  [], _                  ⇒ ! ()
+  (_, box) ∷ rest, news  ⇒
+    ← post box news
+    ⇒ each_told rest news
+
+awaited : Owner × Wait → Task Owner needs steady_time, now
+  owner, wait ⇒
+    now ← moment ()
+    ⇒ each_woken (owner {waits = []}) now.steady (wait ∷ owner.waits)
+
+each_woken : Owner × ℤ × List Wait → Task Owner
+  owner, _, []              ⇒ ! owner
+  owner, now, wait ∷ waits  ⇒
+    waiting ← woken owner now wait
+    ⇒ each_woken (waiting ▷ (True ↦ owner {waits = wait ∷ owner.waits}; False ↦ owner)) now waits
+
+woken : Owner × ℤ × Wait → Task Bool
+  owner, now, wait ⇒ ⇒ bay_of owner wait.engine ▷ (
+      Some bay ↦ wait.is_ready bay ▷ (
+          True  ↦ rung wait bay;
+          False ↦ answer (wait.until ▷ (Some until ↦ now < until; None ↦ True)));
+      None     ↦ answer False)
+
+rung : Wait × Bay → Task Bool
+  wait, bay ⇒
+    ← post wait.reply bay
+    ! False
+
+each_act : Owner × Bay × List Act → Task Owner needs Owning
+  owner, _, []             ⇒ ! owner
+  owner, bay, act ∷ later  ⇒
+    owner ← begun owner bay act
+    ⇒ each_act owner bay later
+
+begun : Owner × Bay × Act → Task Owner needs Owning
+  owner, bay, act ⇒ ⇒ act ▷ (
+      ReadUsage seat home epoch  ↦ reading owner bay.engine seat home epoch;
+      ListModels mark is_gentle  ↦ listing owner bay.engine mark is_gentle;
+      Lane seat _ lane.StopLogin ↦ login_stopped owner bay.engine seat;
+      Lane seat home act         ↦ signing owner bay.engine seat home act)
+
+with_run : Owner × Running 𝟙 → Owner
+  owner, run ↦ owner {runs = run ∷ owner.runs}
+
+reading : Owner × EngineId × Seat × Text × ℤ → Task Owner needs Owning
+  owner, engine, seat, home, epoch ⇒
+    run ← start (usage_read owner.fleet engine seat home epoch)
+    ! with_run owner run
+
+listing : Owner × EngineId × shelves.Mark × Bool → Task Owner needs Owning
+  owner, engine, mark, is_gentle ⇒
+    run ← start (models_listed owner.fleet engine mark is_gentle)
+    ! with_run owner run
+
+changing : Owner × EngineId × Target × Mailbox Switched → Task Owner needs Owning
+  owner, engine, target, reply ⇒
+    run ← start (change_told owner.fleet engine target reply)
+    ! with_run owner run
+
+sent_out : Owner × Post × List Text × ℤ × Mailbox (Maybe Text) → Task Owner needs Owning
+  owner, errand, words, time, reply ⇒
+    run ← start (errand_run errand words time reply)
+    ! with_run owner run
+
+errand_run : Post × List Text × ℤ × Mailbox (Maybe Text) → Task 𝟙 needs Working
+  errand, words, time, reply ⇒
+    trouble ← run_at errand words time ▷ (_ ↦ None; ✗ why ↦ Some why)
+    ⇒ post reply trouble
+
+change_told : Fleet × EngineId × Target × Mailbox Switched → Task 𝟙 needs Installing, Leasing
+  fleet, engine, target, reply ⇒
+    switched ← switched_to fleet engine target
+    ⇒ post reply switched
+
+signing : Owner × EngineId × Seat × Text × lane.Act → Task Owner needs Owning
+  owner, engine, seat, home, act ⇒
+    box ← mailbox ()
+    run ← start (signed owner.fleet engine seat home box act)
+    ! is_login act ▷ (
+        True  ↦ owner {
+            logins = Login {engine, seat, box, run} ∷ without_login owner.logins engine seat};
+        False ↦ with_run owner run)
+
+is_login : lane.Act → Bool
+  lane.StartLogin _  ↦ True
+  lane.StartKey _ _  ↦ True
+  _                  ↦ False
+
+is_login_of : Login × EngineId × Seat → Bool
+  login, engine, seat ↦ login.engine = engine ∧ login.seat = seat
+
+without_login : List Login × EngineId × Seat → List Login
+  logins, engine, seat ↦ keep logins (login ↦ ¬ is_login_of login engine seat)
+
+login_of : Owner × EngineId × Seat → Maybe Login
+  owner, engine, seat ↦ find_first owner.logins (login ↦ is_login_of login engine seat)
+
+login_stopped : Owner × EngineId × Seat → Task Owner
+  owner, engine, seat ⇒
+    ← login_of owner engine seat ▷ (Some login ↦ post login.box logins.Cancelled; None ↦ answer ())
+    ! owner {
+        logins = without_login owner.logins engine seat,
+        runs = map (keep owner.logins (login ↦ is_login_of login engine seat)) (login ↦ login.run)
+            ⧺ owner.runs}
+
+coded : Owner × EngineId × Seat × Text × Mailbox (Maybe Text) → Task Owner
+  owner, engine, seat, code, reply ⇒
+    login   = login_of owner engine seat
+    is_over ← login ▷ (Some found ↦ ended_within found.run 0; None ↦ answer True)
+    ← (login, is_over) ▷ (
+        (Some found, False) ↦ post found.box (logins.Coded code reply);
+        _                   ↦
+            post reply (Some ("no " ⧺ display_name engine ⧺ " sign-in in progress")))
+    ! owner

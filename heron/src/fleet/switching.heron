@@ -1,0 +1,119 @@
+gives Installing, switched_to, finished, validated
+
+use std/system/file (OpenFile)
+use api/engine
+use distribution/download (progressed)
+use distribution/layout
+use distribution/progress as progress
+use distribution/release (latest_version, resolved)
+use distribution/spec
+use distribution/staging
+use files/lock (unlocked)
+use fleet/bay as bays
+use fleet/door
+use fleet/survey
+use trouble (warned)
+
+ports Installing = Bringing, Pruning, Switching, Surveying
+
+Outcome = Ready Text ⊎ Refused Text
+
+Grip = Held OpenFile ⊎ Unheld Text
+
+validated : EngineId × Text → Text ✗ Text
+  engine, version ↦ check_version version ▷ (
+      usable ↦ usable when meets_minimum engine usable;
+      _      ✗ display_name engine ⧺ " " ⧺ version ⧺ " is older than the oldest supported version "
+          ⧺ oldest_supported engine;
+      ✗ why  ✗ why)
+
+switched_to : Fleet × EngineId × Target → Task Switched needs Installing, Leasing
+  fleet, engine, target ⇒
+    grip ← install_lock fleet.root engine ▷ (
+        lock  ↦ Held lock;
+        ✗ why ↦ Unheld ("take the " ⧺ display_name engine ⧺ " install lock: " ⧺ why))
+    ⇒ grip ▷ (
+        Held lock  ↦ switched_under fleet engine target lock;
+        Unheld why ↦ unmoved fleet engine why)
+
+unmoved : Fleet × EngineId × Text → Task Switched needs warned
+  fleet, engine, why ⇒
+    ← "installing " ⧺ display_name engine ⧺ " failed: " ⧺ why @ warned
+    ← noted fleet engine (bays.Installing (progress.Failed why))
+    ! Unmoved why
+
+switched_under : Fleet × EngineId × Target × OpenFile → Task Switched needs Installing, Leasing
+  fleet, engine, target, lock ⇒
+    outcome  ← placed fleet engine target ▷ (version ↦ Ready version; ✗ why ↦ Refused why)
+    switched ← outcome ▷ (
+        Ready version ↦ finished fleet engine version;
+        Refused why   ↦ unmoved fleet engine why)
+    ← unlocked lock
+    ! switched
+
+pointer_of : EngineId → Text
+  engine ↦ "find the current " ⧺ display_name engine ⧺ " version: "
+
+placed : Fleet × EngineId × Target → Task Text ✗ Text needs Installing
+  fleet, engine, target ⇒
+    known ← installed fleet.root engine fleet.shop.platform ▷ (✗ why ✗ pointer_of engine ⧺ why)
+    ⇒ (target, known) ▷ (
+        (AnyVersion, Some version) ↦ answer version;
+        _                          ↦ placed_anew fleet engine target)
+
+placed_anew : Fleet × EngineId × Target → Task Text ✗ Text needs Installing
+  fleet, engine, target ⇒
+    ← noted fleet engine bays.ModelsSetAside
+    wish    ← version_for fleet engine target
+    version = validated engine wish
+    path    ← executable fleet.root engine fleet.shop.platform version
+    ← path ▷ (
+        Some _ ↦ switched_over fleet engine version (selection_for target);
+        None   ↦ fetched_in fleet engine version (selection_for target))
+    ! version
+
+switched_over : Fleet × EngineId × Text × Selection → Task 𝟙 ✗ Text needs Switching
+  fleet, engine, version, selection ⇒ ⇒ selected fleet.root engine version selection
+      ▷ (✗ why ✗ "switch " ⧺ display_name engine ⧺ " to " ⧺ version ⧺ ": " ⧺ why)
+
+selection_for : Target → Selection
+  Exact _  ↦ Pinned
+  Former   ↦ Pinned
+  _        ↦ Latest
+
+version_for : Fleet × EngineId × Target → Task Text ✗ Text needs Installing
+  _, _, Exact version    ⇒ ! version
+  fleet, engine, Former  ⇒
+    older ← previous fleet.root engine ▷ (✗ why ✗ pointer_of engine ⧺ why)
+    path  ← older ▷ (
+        Some version ↦ executable fleet.root engine fleet.shop.platform version;
+        None         ↦ answer None)
+    ! (older, path) ▷ (
+        (Some version, Some _) ↦ version;
+        _                      ✗ display_name engine ⧺ " has no previous version to roll back to")
+  fleet, engine, _ ⇒ ⇒ latest_version (spec engine fleet.shop.platform).artifact.feed
+      ▷ (✗ why ✗ "find the latest " ⧺ display_name engine ⧺ " version: " ⧺ why)
+
+fetched_in : Fleet × EngineId × Text × Selection → Task 𝟙 ✗ Text needs Installing
+  fleet, engine, version, selection ⇒
+    artifact = (spec engine fleet.shop.platform).artifact
+    release  ← resolved artifact.feed version
+        ▷ (✗ why ✗ "resolve " ⧺ display_name engine ⧺ " " ⧺ version ⧺ ": " ⧺ why)
+    ready    ← staged fleet.root engine artifact release given progressed =
+        (step ↦ noted fleet engine (bays.Installing step))
+    outcome  ← activated fleet.root ready selection ▷ (_ ↦ Ready version; ✗ why ↦ Refused why)
+    ← discarded ready
+    ! outcome ▷ (Ready _ ↦ (); Refused why ✗ why)
+
+finished : Fleet × EngineId × Text → Task Switched needs Pruning, Surveying
+  fleet, engine, version ⇒
+    trouble ← pruned fleet.root engine ▷ (_ ↦ None; ✗ why ↦ Some why)
+    ← trouble ▷ (
+        Some why ↦ "old " ⧺ display_name engine ⧺ " versions were kept: " ⧺ why @ warned;
+        None     ↦ answer ())
+    ground  ← surveyed fleet engine
+    ← noted fleet engine (bays.Installing (progress.Done version))
+    ← noted fleet engine (bays.Reconciled ground)
+    ← noted fleet engine bays.ModelsOutdated
+    ← noted fleet engine (bays.ModelsWanted False)
+    ! Now version

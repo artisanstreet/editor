@@ -1,0 +1,191 @@
+gives Serving, usage_read, models_listed, signed, history_caught_up
+
+use sqlite
+use api/engine
+use api/seat
+use api/usage
+use catalog/desk as shelves
+use catalog/discovery as discovery
+use catalog/listing (Listing)
+use distribution/layout
+use engine/workshop
+use fleet/bay
+use fleet/door
+use sign_in/checking
+use sign_in/lane as lane
+use sign_in/login as logins (prompt_seen)
+use trouble (warned)
+use usage/backfill
+use usage/desk as desks
+use usage/forecast (history_weeks, hour)
+use usage/forecaster
+use usage/live
+
+ports Serving = Leasing, discovery.Finding, Asking, Checking, logins.Entering, Scanning
+
+usage_read : Fleet × EngineId × Seat × Text × ℤ → Task 𝟙 needs Leasing, Asking, Scanning
+  fleet, engine, seat, home, epoch ⇒
+    lease    ← leased fleet engine
+    answered ← lease ▷ (Some held ↦ read_under fleet engine held home; None ↦ answer desks.Unread)
+    ← noted fleet engine (UsageTold seat epoch answered)
+    ← (seat, answered) ▷ (
+        (Primary, desks.Read reading) ↦ foretold fleet engine epoch reading.limits;
+        _                             ↦ answer ())
+    ⇒ noted fleet engine (UsageSettled seat)
+
+read_under : Fleet × EngineId × Lease × Text → Task desks.Answer needs Leasing, Asking
+  fleet, engine, lease, home ⇒
+    found ← read_usage (post_at fleet engine lease.binary home) ▷ (
+        reading ↦ Got reading;
+        ✗ why   ↦ Missed why)
+    ← returned fleet engine lease
+    ⇒ found ▷ (Got reading ↦ answer (desks.Read reading); Missed why ↦ unread engine why)
+
+Try A = Got A ⊎ Missed Text
+
+unread : EngineId × Text → Task desks.Answer needs warned
+  engine, why ⇒
+    ← display_name engine ⧺ " usage is unknown: " ⧺ why @ warned
+    ! desks.Unread
+
+history_caught_up : Fleet × EngineId → Task 𝟙 needs Scanning, warned, now
+  fleet, engine ⇒
+    ← scanned fleet engine
+    (_, bay) ← told fleet engine Looked
+    ⇒ (fleet.history, usage_of bay.primary) ▷ (
+        (Some db, Some limits) ↦
+            foretold_by fleet db engine (desks.epoch_of bay.primary.desk) limits;
+        _                      ↦ answer ())
+
+foretold : Fleet × EngineId × ℤ × UsageLimits → Task 𝟙 needs Scanning, warned, now
+  fleet, engine, epoch, limits ⇒ ⇒ fleet.history ▷ (
+      None    ↦ answer ();
+      Some db ↦ foretold_from fleet db engine epoch limits)
+
+foretold_from : Fleet × SharedDb × EngineId × ℤ × UsageLimits → Task 𝟙 needs Scanning, warned, now
+  fleet, db, engine, epoch, limits ⇒
+    ← scanned fleet engine
+    ⇒ foretold_by fleet db engine epoch limits
+
+foretold_by : Fleet × SharedDb × EngineId × ℤ × UsageLimits → Task 𝟙 needs Scanning, warned, now
+  fleet, db, engine, epoch, limits ⇒
+    at    ← () @ now
+    found ← forecasts db engine limits at ▷ (found ↦ Got found; ✗ why ↦ Missed why)
+    ⇒ found ▷ (
+        Got found  ↦
+            noted fleet engine (UsageForeseen {epoch, read_at = limits.read_at, forecasts = found});
+        Missed why ↦ "forecasting " ⧺ display_name engine ⧺ " usage: " ⧺ why @ warned)
+
+scanned : Fleet × EngineId → Task 𝟙 needs Scanning, warned, now
+  fleet, engine ⇒ ⇒ (fleet.history, has_logs engine) ▷ (
+      (Some db, True) ↦ scanned_into fleet db engine;
+      _               ↦ answer ())
+
+scanned_into : Fleet × SharedDb × EngineId → Task 𝟙 needs Scanning, warned, now
+  fleet, db, engine ⇒
+    (before, _) ← told fleet engine ScanWanted
+    ⇒ before.scan.is_running ▷ (
+        True  ↦ answer ();
+        False ↦ scanned_since fleet db engine before.scan.since)
+
+scanned_since : Fleet × SharedDb × EngineId × Maybe ℤ → Task 𝟙 needs Scanning, warned, now
+  fleet, db, engine, since ⇒
+    began ← () @ now
+    done  ← backfilled db engine (home_of fleet.root engine) (since ▷ (
+            Some at ↦ at;
+            None    ↦ began - history_weeks * 168 * hour))
+        ▷ (_ ↦ Got (); ✗ why ↦ Missed why)
+    ← done ▷ (
+        Got _      ↦ answer ();
+        Missed why ↦ "reading " ⧺ display_name engine ⧺ " usage logs: " ⧺ why @ warned)
+    ⇒ noted fleet engine (ScanEnded (done ▷ (Got _ ↦ Some began; Missed _ ↦ None)))
+
+models_listed : Fleet × EngineId × shelves.Mark × Bool → Task 𝟙 needs Leasing, discovery.Finding
+  fleet, engine, mark, is_gentle ⇒
+    lease ← leased fleet engine
+    found ← lease ▷ (
+        Some held ↦ listed_under fleet engine held is_gentle;
+        None      ↦ answer (Missed (missing engine)))
+    ⇒ noted fleet engine (found ▷ (
+        Got (listing, True) ↦ ModelsEnded {
+            mark,
+            answer = shelves.Listed listing.models listing.default_model,
+            commands = listing.commands};
+        Got (_, False)      ↦ ModelsEnded {mark, answer = shelves.Outdated, commands = None};
+        Missed why          ↦ ModelsEnded {mark, answer = shelves.Unlisted why, commands = None}))
+
+listed_under : Fleet × EngineId × Lease × Bool → Task (Try (Listing × Bool))
+    needs Leasing, discovery.Finding
+  fleet, engine, lease, is_gentle ⇒
+    home        = home_of fleet.root engine
+    environment ← environment_at (post_at fleet engine lease.binary home)
+    found       ← discovery.discovered engine (discovery.Seat {
+            binary = lease.binary,
+            home,
+            environment,
+            version = fleet.shop.version,
+            is_gentle})
+        ▷ (listing ↦ Got listing; ✗ why ↦ Missed why)
+    ← returned fleet engine lease
+    binary      ← binary_of fleet engine
+    ! found ▷ (Got listing ↦ Got (listing, binary = Some lease.binary); Missed why ↦ Missed why)
+
+signed : Fleet × EngineId × Seat × Text × Mailbox logins.Letter × lane.Act → Task 𝟙 needs Serving
+  fleet, engine, seat, home, box, act ⇒
+    lease ← leased fleet engine
+    ← lease ▷ (
+        Some held ↦ signed_under fleet (post_at fleet engine held.binary home) seat box act;
+        None      ↦ unsigned fleet engine seat act)
+    ← lease ▷ (Some held ↦ returned fleet engine held; None ↦ answer ())
+    ⇒ act ▷ (
+        lane.Check epoch       ↦ noted fleet engine (CheckEnded seat epoch);
+        lane.StartLogout epoch ↦ noted fleet engine (CheckEnded seat epoch);
+        _                      ↦ answer ())
+
+unsigned : Fleet × EngineId × Seat × lane.Act → Task 𝟙
+  fleet, engine, seat, act ⇒ ⇒ act ▷ (
+      lane.StartLogin login ↦ ended fleet engine seat login (Some (missing engine));
+      lane.StartKey login _ ↦ ended fleet engine seat login (Some (missing engine));
+      _                     ↦ answer ())
+
+ended : Fleet × EngineId × Seat × ℤ × Maybe Text → Task 𝟙
+  fleet, engine, seat, login, trouble ⇒
+      ⇒ noted fleet engine (SigningIn seat (lane.LoginEnded login trouble))
+
+signed_under : Fleet × Post × Seat × Mailbox logins.Letter × lane.Act → Task 𝟙 needs Serving
+  fleet, post, seat, box, act ⇒ ⇒ act ▷ (
+      lane.Check epoch        ↦ checked fleet post seat epoch;
+      lane.StartLogout epoch  ↦ logged_out fleet post seat epoch;
+      lane.StartLogin login   ↦ login_run fleet post seat box login;
+      lane.StartKey login key ↦ key_run fleet post seat key login;
+      lane.StopLogin          ↦ answer ())
+
+checked : Fleet × Post × Seat × ℤ → Task 𝟙 needs Checking
+  fleet, post, seat, epoch ⇒
+    state ← state_of post
+    ⇒ noted fleet post.engine (SigningIn seat (lane.Checked epoch state))
+
+logged_out : Fleet × Post × Seat × ℤ → Task 𝟙 needs Checking
+  fleet, post, seat, epoch ⇒
+    ← signed_out post
+    ⇒ checked fleet post seat epoch
+
+login_run : Fleet × Post × Seat × Mailbox logins.Letter × ℤ → Task 𝟙 needs logins.Entering
+  fleet, post, seat, box, login ⇒
+    trouble ← (logins.logged_in post box given prompt_seen =
+            (prompt ↦ noted fleet post.engine (SigningIn seat (lane.Prompted login prompt))))
+        ▷ (_ ↦ None; ✗ why ↦ Some why)
+    ⇒ ended fleet post.engine seat login trouble
+
+key_run : Fleet × Post × Seat × Text × ℤ → Task 𝟙 needs logins.Entering
+  fleet, post, seat, key, login ⇒
+    trouble         ← (logins.key_saved post key given prompt_seen = (_ ↦ answer ())) ▷ (
+        _     ↦ None;
+        ✗ why ↦ Some why)
+    (before, after) ← told fleet post.engine (SigningIn seat (lane.LoginEnded login trouble))
+    ⇒ epoch_at before seat = epoch_at after seat ▷ (
+        True  ↦ noted fleet post.engine (SigningIn seat lane.CheckWanted);
+        False ↦ answer ())
+
+epoch_at : Bay × Seat → Maybe ℤ
+  bay, seat ↦ berth_at bay seat ▷ (Some berth ↦ Some (lane.lane_epoch berth.lane); None ↦ None)
