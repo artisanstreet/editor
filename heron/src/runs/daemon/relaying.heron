@@ -2,6 +2,7 @@ gives Relaying, Place ⊎, Brief ⊎, Reply ⊎, Declined ⊎, declined_words, o
 
 use std/text/text (characters)
 use api/error_code (ErrorCode)
+use api/failure as failures
 use api/failure (Failure)
 use api/thread (Config, Project)
 use daemon/profile as profiles
@@ -93,7 +94,9 @@ is_usual : Failure → Bool
   why ↦ why.code = NotFound ∨ why.code = Conflict
 
 declined : Failure → Declined
-  why ↦ why.code = NotFound ▷ (True ↦ Gone; False ↦ AtCapacity)
+  why ↦ why.refusal ▷ (
+      failures.Project _ ↦ Gone;
+      _                  ↦ why.code = NotFound ▷ (True ↦ Gone; False ↦ AtCapacity))
 
 started : Hub × Text → Task Reply ✗ Failure needs Relaying
   hub, id ⇒

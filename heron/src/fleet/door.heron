@@ -13,6 +13,7 @@ use files/lock
 use fleet/bay
 use fleet/news (News)
 use pool/overlay
+use sign_in/login (CodeTaken)
 use trouble (warned)
 use usage/desk (Moment)
 
@@ -28,7 +29,7 @@ Letter = Told {engine : EngineId, event : Event, reply : Maybe (Mailbox (Bay × 
        ⊎ Awaiting {engine : EngineId, is_ready : Bay → Bool, until : Maybe ℤ, reply : Mailbox Bay}
        ⊎ Listening {reply : Mailbox ℤ, news : Mailbox News}
        ⊎ Unlistened ℤ
-       ⊎ Coding {engine : EngineId, seat : Seat, code : Text, reply : Mailbox (Maybe Text)}
+       ⊎ Coding {engine : EngineId, seat : Seat, code : Text, reply : Mailbox CodeTaken}
        ⊎ Changing {engine : EngineId, target : Target, reply : Mailbox Switched}
        ⊎ Errand {post : Post, words : List Text, time : ℤ, reply : Mailbox (Maybe Text)}
        ⊎ Counting (Mailbox ℤ)

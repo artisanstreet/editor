@@ -141,7 +141,7 @@ prepared_after : Fleet × EngineId × Text → Task (Maybe Candidate) ✗ Text n
 prepared_at : Fleet × EngineId × Text × Text → Task (Maybe Candidate) ✗ Text needs Updating
   fleet, engine, current, version ⇒
     artifact = (spec engine fleet.shop.platform).artifact
-    _        = validated engine version
+    _        = validated engine version ▷ (✗ why ✗ why.words)
     release  ← resolved artifact.feed version
         ▷ (✗ why ✗ "resolve " ⧺ display_name engine ⧺ " " ⧺ version ⧺ ": " ⧺ why)
     staged   ← staged fleet.root engine artifact release given progressed = (_ ↦ answer ())

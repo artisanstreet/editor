@@ -5,6 +5,8 @@ use std/data/list (any)
 use std/number/integer (smaller)
 use std/system/clock (steady_time)
 use api/discovery as discovery
+use api/failure (Failure, engine_refused)
+use api/refusal/engine as refusals
 use api/engine
 use api/model (Model)
 use api/seat
@@ -111,10 +113,11 @@ each_wanted : Fleet × EngineId × List Seat × Bool → Task 𝟙
     ← noted fleet engine (UsageWanted seat is_forced)
     ⇒ each_wanted fleet engine rest is_forced
 
-versions_listed : Fleet × EngineId → Task (List PublishedVersion) ✗ Text needs Fetching, Surveying
+versions_listed : Fleet × EngineId → Task (List PublishedVersion) ✗ Failure
+    needs Fetching, Surveying
   fleet, engine ⇒
     versions ← published_versions (spec engine fleet.shop.platform).artifact.feed
-        ▷ (✗ why ✗ "list " ⧺ display_name engine ⧺ " versions: " ⧺ why)
+        ▷ (✗ why ✗ engine_refused (refusals.Versions engine why))
     ground   ← surveyed fleet engine
     (_, bay) ← told fleet engine (VersionsTold versions ground)
     ! bay.versions
