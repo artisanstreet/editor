@@ -1,0 +1,380 @@
+gives Board ⊎, Source ⊎, Entry ⊎, Briefing ⊎, Watch ⊎, Condition ⊎, Incident ⊎, Trigger ⊎,
+    Allowance ⊎, Cooldown ⊎, Ledger ⊎, RoleUsage ⊎, Tokens ⊎, Activity ⊎, Detail ⊎, Receipt ⊎,
+    Announcement ⊎, new_board, board_json, board_from, board_styles, reminder_id, test_incident_id,
+    failed_test, announcement, is_automatic_repair, settled_charge, totals, with_usage, reset_after,
+    invalidated, observed_message, answered, recorded, updated, home, with_projects, without_watch,
+    reserved, rested, cooled, provider_of, rests, no_tokens
+
+use std/data/list (any, sorted_by, take)
+use std/format/json (Json)
+use std/number/integer (larger)
+use std/text/text (split_once, starts_with, without_start)
+use api/engine (EngineId)
+use api/failure (Failure, internal)
+use api/seat (Seat)
+use api/thread (RunStatus, Thread, is_drone, thread_styles)
+use daemon/profile (Role, Selected, day_ms, is_background, is_scratch, role_name, same_model)
+use table
+use wire
+
+Announcement = Reminding ⊎ Broken
+
+Source = Source {thread : Text, item : Text, seq : ℤ}
+
+Entry = Entry {project : Text, at : ℤ, source : Source, text : Text}
+
+Briefing = Briefing {through : ℤ, written : ℤ, entries : List Entry}
+
+Condition = Reminder {at : ℤ} ⊎ Tests ⊎ Checks ⊎ Reviews
+
+Watch = Watch {project : Text, purpose : Text, condition : Condition}
+
+Trigger = Test {source : Source, command : Text, suite : List (0‥255), revision : Maybe Text}
+        ⊎ Check {revision : Text, name : Text, url : Text}
+        ⊎ Review {review : Text, revision : Text, title : Text, url : Text}
+
+Incident = Incident {id : Text, project : Text, due : ℤ, trigger : Trigger}
+
+Allowance = Allowance {engine : EngineId, seat : Seat, provider : Maybe Text, until : ℤ}
+
+Cooldown = Cooldown {choice : Selected, until : ℤ}
+
+Tokens = Tokens {input : ℤ, cached : ℤ, output : ℤ}
+
+RoleUsage = RoleUsage {requests : ℤ, tokens : Tokens}
+
+Receipt = Ready ⊎ Pending {run : Text} ⊎ Unreported
+
+Ledger = Ledger {
+    day : ℤ,
+    background : ℤ,
+    metered : ℤ,
+    spent : ℤ,
+    receipt : Receipt,
+    roles : Table ℤ,
+    usage : Table Tokens,
+    projects : Table ℤ,
+    per_project : Table (Table RoleUsage)}
+
+Detail = Note Text
+       ⊎ Ran {engine : EngineId, model : Maybe Text, outcome : RunStatus, usage : Tokens}
+
+Activity = Activity {at : ℤ, project : Text, role : Role, detail : Detail, thread : Maybe Text}
+
+Board = Board {
+    activation : ℤ,
+    cursor : ℤ,
+    reset : ℤ,
+    project_reset : Table ℤ,
+    answered_through : Table ℤ,
+    last_message : Table ℤ,
+    recent : Table Entry,
+    briefing : Maybe Briefing,
+    summary_due : Maybe ℤ,
+    memory_due : Table ℤ,
+    poll_due : Table ℤ,
+    requested : Bool,
+    watches : Table Watch,
+    pending : List Incident,
+    seen : Table ℤ,
+    cooling : List Cooldown,
+    resting : List Allowance,
+    ledger : Ledger,
+    activity : List Activity}
+
+kept_activity = 64
+
+largest_total = 2^64 - 1
+
+settling_ms = 300000
+
+no_tokens = Tokens 0 0 0
+
+new_ledger : ℤ → Ledger
+  day ↦ Ledger {
+      day,
+      background = 0,
+      metered = 0,
+      spent = 0,
+      receipt = Ready,
+      roles = no_entries (),
+      usage = no_entries (),
+      projects = no_entries (),
+      per_project = no_entries ()}
+
+new_board : 𝟙 → Board
+  _ ↦ Board {
+      activation = 0,
+      cursor = 0,
+      reset = 0,
+      project_reset = no_entries (),
+      answered_through = no_entries (),
+      last_message = no_entries (),
+      recent = no_entries (),
+      briefing = None,
+      summary_due = None,
+      memory_due = no_entries (),
+      poll_due = no_entries (),
+      requested = False,
+      watches = no_entries (),
+      pending = [],
+      seen = no_entries (),
+      cooling = [],
+      resting = [],
+      ledger = new_ledger 0,
+      activity = []}
+
+board_styles : Text → Style
+  "Board"  ↦ plain_style {
+      filled = [
+          ("activation", Whole 0),
+          ("cursor", Whole 0),
+          ("reset", Whole 0),
+          ("project_reset", Obj []),
+          ("answered_through", Obj []),
+          ("last_message", Obj []),
+          ("recent", Obj []),
+          ("memory_due", Obj []),
+          ("poll_due", Obj []),
+          ("requested", Flag False),
+          ("watches", Obj []),
+          ("pending", Arr []),
+          ("seen", Obj []),
+          ("cooling", Arr []),
+          ("resting", Arr []),
+          ("ledger", board_json_of (new_ledger 0)),
+          ("activity", Arr [])],
+      kept = ["briefing", "summary_due"]}
+  name     ↦ part_styles name
+
+part_styles : Text → Style
+  "Condition"  ↦ tagged_by "kind"
+  "Trigger"    ↦ (tagged_by "kind") {kept = ["revision"]}
+  "Allowance"  ↦ plain_style {kept = ["provider"]}
+  "Selected"   ↦ plain_style {kept = ["reasoning"], is_strict = True}
+  "Receipt"    ↦ tagged_by "state"
+  "Ledger"     ↦ plain_style {
+      filled =
+          [("spent", Whole 0), ("receipt", Obj [("state", Str "ready")]), ("per_project", Obj [])]}
+  "Detail"     ↦ bare {kept = ["model"]}
+  "Activity"   ↦ plain_style {kept = ["thread"]}
+  "Table"      ↦ keyed
+  name         ↦ thread_styles name
+
+board_json_of : Ledger → Json
+  ledger ↦ encoded ledger shape part_styles
+
+board_json : Board → Json
+  board ↦ encoded board shape board_styles
+
+board_from : Json → Board ✗ Failure
+  value ↦ decoded value shape board_styles
+      ▷ (✗ Unfit _ why ✗ internal ("decode the Daemon activity: " ⧺ why))
+
+reminder_id : Text → Text
+  item ↦ "reminder-" ⧺ item
+
+test_incident_id : Text → Text
+  item ↦ "incident-test-" ⧺ item
+
+failed_test : Text → Maybe Text
+  id ↦ without_start id "incident-test-"
+
+announcement : Text → Maybe Announcement
+  id  ↦ Some Reminding   when starts_with id "reminder-"
+  id  ↦ Some Broken      when starts_with id "incident-"
+  _   ↦ None
+
+is_automatic_repair : Thread → Bool
+  thread ↦ is_drone thread
+      ∧ (thread.spawned_by ▷ (Some id ↦ announcement id = Some Broken; None ↦ False))
+
+provider_of : EngineId × Text → Maybe Text
+  OpenCode, model  ↦ split_once model "/" ▷ (Some (provider, _) ↦ Some provider; None ↦ None)
+  _, _             ↦ None
+
+rests : Allowance × Selected × Seat → Bool
+  held, choice, seat ↦ held.engine = choice.engine
+      ∧ held.seat = seat
+      ∧ (held.provider = None ∨ held.provider = provider_of choice.engine choice.model)
+
+bounded : ℤ → ℤ
+  n ↦ n > largest_total ▷ (True ↦ largest_total; False ↦ n)
+
+with_tokens : Tokens × Tokens → Tokens
+  a, b ↦ Tokens (bounded (a.input + b.input)) (bounded (a.cached + b.cached))
+      (bounded (a.output + b.output))
+
+settled_charge : Ledger × Text × Maybe ℤ → Ledger
+  ledger, run, charge ↦ ledger.receipt = Pending run ▷ (
+      True  ↦ charge ▷ (
+          Some cost ↦ ledger {spent = bounded (ledger.spent + cost), receipt = Ready};
+          None      ↦ ledger {receipt = Unreported});
+      False ↦ ledger)
+
+no_usage = RoleUsage 0 no_tokens
+
+totals : Ledger × Maybe Text × Role → RoleUsage
+  ledger, Some project, role  ↦ entry_at ledger.per_project project ▷ (
+      Some held ↦ entry_at held (role_name role) ▷ (Some usage ↦ usage; None ↦ no_usage);
+      None      ↦ no_usage)
+  ledger, None, role          ↦ RoleUsage
+      (entry_at ledger.roles (role_name role) ▷ (Some count ↦ count; None ↦ 0))
+      (entry_at ledger.usage (role_name role) ▷ (Some tokens ↦ tokens; None ↦ no_tokens))
+
+for_role : Ledger × Text × Role × (RoleUsage → RoleUsage) → Ledger
+  ledger, project, role, change ↦ ledger {
+      per_project = changed_at ledger.per_project project (no_entries ()) (held ↦
+          changed_at held (role_name role) no_usage change)}
+
+with_usage : Ledger × Text × Role × ℤ × Tokens → Ledger
+  ledger, project, role, started, usage ↦ ledger.day = started / day_ms ∧ usage ≠ no_tokens ▷ (
+      True  ↦ for_role
+          (ledger {
+              usage =
+                  changed_at ledger.usage (role_name role) no_tokens (old ↦ with_tokens old usage)})
+          project role (old ↦ old {tokens = with_tokens old.tokens usage});
+      False ↦ ledger)
+
+reset_after : Board × Text → ℤ
+  board, project ↦ larger board.reset (entry_at board.project_reset project ▷ (
+      Some seq ↦ seq;
+      None     ↦ 0))
+
+invalidated : Board × Maybe Text × ℤ → Board
+  board, scope, through ↦ marked {
+      memory_due = entries_kept board.memory_due (id, _ ↦ is_kept id),
+      recent,
+      briefing = with_entries board.briefing (entry ↦ is_kept entry.project),
+      summary_due = entries_in recent = [] ▷ (True ↦ None; False ↦ board.summary_due)}
+      where is_kept = (id ↦ scope ▷ (Some project ↦ project ≠ id; None ↦ False)),
+            recent  = entries_kept board.recent (id, _ ↦ is_kept id),
+            marked  = scope ▷ (
+                Some project ↦
+                    board {project_reset = with_entry board.project_reset project through};
+                None         ↦ board {reset = through, project_reset = no_entries ()})
+
+with_entries : Maybe Briefing × (Entry → Bool) → Maybe Briefing
+  Some briefing, wanted  ↦ Some (briefing {entries = keep briefing.entries wanted})
+  None, _                ↦ None
+
+observed_message : Board × Text × ℤ → Board
+  board, project, at ↦
+      board {last_message = changed_at board.last_message project at (old ↦ larger old at)}
+
+answered : Board × Text × ℤ → Board
+  board, project, seq ↦ is_scratch project ▷ (
+      True  ↦ board;
+      False ↦ cleared {answered_through = with_entry board.answered_through project seq})
+      where cleared = entry_at board.recent project ▷ (
+                Some entry ↦ entry.source.seq < seq ▷ (
+                    True  ↦ without_recent board project;
+                    False ↦ board);
+                None       ↦ board)
+
+without_recent : Board × Text → Board
+  board, project ↦ any (entries_in recent) (id, _ ↦ ¬ is_scratch id) ▷ (
+      True  ↦ fresh;
+      False ↦ fresh {summary_due = None, requested = False})
+      where recent = without_entry board.recent project,
+            fresh  = board {
+                recent,
+                briefing = with_entries board.briefing (entry ↦ entry.project ≠ project)}
+
+recorded : Board × Activity → Board
+  board, event ↦ board {activity = take (event ∷ board.activity) kept_activity}
+
+updated : Board × Entry × ℤ → Board
+  board, entry, at ↦ is_old board entry ▷ (
+      True  ↦ board;
+      False ↦ seen {
+          answered_through = without_entry board.answered_through entry.project,
+          recent = with_entry board.recent entry.project entry,
+          summary_due = is_scratch entry.project ▷ (
+              True  ↦ board.summary_due;
+              False ↦ board.summary_due ▷ (Some known ↦ Some known; None ↦ Some due)),
+          memory_due = changed_at board.memory_due entry.project due (known ↦ known)})
+      where seen = observed_message board entry.project entry.at,
+            due  = at + settling_ms
+
+is_old : Board × Entry → Bool
+  board, entry ↦ seq ≤ reset_after board entry.project
+      ∨ (entry_at board.answered_through entry.project ▷ (Some known ↦ seq ≤ known; None ↦ False))
+      ∨ (entry_at board.recent entry.project ▷ (Some known ↦ known.source.seq ≥ seq; None ↦ False))
+      where seq = entry.source.seq
+
+home : Board → List Entry
+  board ↦ sorted_by fresh (a, b ↦ a.at ≥ b.at)
+      ⧺ (board.briefing ▷ (
+          Some briefing ↦ keep briefing.entries (entry ↦ is_current board entry);
+          None          ↦ []))
+      where through = board.briefing ▷ (Some briefing ↦ briefing.through; None ↦ 0),
+            fresh   = keep (map (entries_in board.recent) (_, entry ↦ entry)) (entry ↦
+                ¬ is_scratch entry.project ∧ entry.source.seq > through)
+
+is_current : Board × Entry → Bool
+  board, entry ↦ entry_at board.recent entry.project ▷ (
+      Some known ↦ known.source = entry.source;
+      None       ↦ False)
+
+with_projects : Board × (Text → Bool) → Board
+  board, wanted ↦ board {
+      recent = entries_kept board.recent (id, _ ↦ wanted id),
+      answered_through = entries_kept board.answered_through (id, _ ↦ wanted id),
+      last_message = entries_kept board.last_message (id, _ ↦ wanted id),
+      poll_due = entries_kept board.poll_due (id, _ ↦ wanted id),
+      memory_due = entries_kept board.memory_due (id, _ ↦ wanted id),
+      pending = keep board.pending (incident ↦ wanted incident.project),
+      watches = entries_kept board.watches (_, watch ↦ wanted watch.project),
+      activity = keep board.activity (event ↦ wanted event.project),
+      briefing = with_entries board.briefing (entry ↦ wanted entry.project)}
+
+without_watch : Board × Text → Board × Maybe Watch
+  board, id ↦ entry_at board.watches id ▷ (
+      None         ↦ (board, None);
+      Some removed ↦ (
+          board {
+              watches = left,
+              poll_due = any (entries_in left) (_, watch ↦ polls watch removed.project) ▷ (
+                  True  ↦ board.poll_due;
+                  False ↦ without_entry board.poll_due removed.project)},
+          Some removed))
+      where left = without_entry board.watches id
+
+polls : Watch × Text → Bool
+  watch, project ↦ watch.project = project ∧ (watch.condition = Checks ∨ watch.condition = Reviews)
+
+reserved : Board × Text × Role × ℤ × Text × Bool → Board
+  board, project, role, at, run, is_metered ↦ board {
+      ledger = is_background role ▷ (
+          True  ↦ paid {
+              background = paid.background + 1,
+              projects = changed_at paid.projects project 0 (n ↦ n + 1)};
+          False ↦ paid)}
+      where day     = at / day_ms,
+            today   = board.ledger.day = day ▷ (True ↦ board.ledger; False ↦ new_ledger day),
+            counted = for_role
+                (today {roles = changed_at today.roles (role_name role) 0 (n ↦ n + 1)}) project role
+                (old ↦ old {requests = old.requests + 1}),
+            paid    = is_metered ▷ (
+                True  ↦ counted {metered = counted.metered + 1, receipt = Pending run};
+                False ↦ counted)
+
+rested : Board × EngineId × Text × Seat × ℤ × ℤ → Board
+  board, engine, model, seat, at, until ↦ board {
+      resting = keep board.resting (held ↦
+              (held.engine ≠ engine ∨ held.seat ≠ seat ∨ held.provider ≠ provider)
+                  ∧ held.until > at) ⧺ [Allowance engine seat provider until]}
+      where provider = provider_of engine model
+
+cooled : Board × EngineId × Text × ℤ × ℤ → Board
+  board, engine, model, at, until ↦ board {
+      cooling = keep board.cooling (held ↦ ¬ same_model held.choice choice ∧ held.until > at)
+          ⧺ [Cooldown choice until]}
+      where choice = Selected engine model None
+
+law board_from
+  ∀ seq : ℤ, at : ℤ, text : Text. board_from
+          (board_json
+              (updated (new_board ()) (Entry "p" at (Source "t" "i" (larger 1 seq)) text) at))
+      = updated (new_board ()) (Entry "p" at (Source "t" "i" (larger 1 seq)) text) at

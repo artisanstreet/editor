@@ -1,0 +1,70 @@
+gives agent_name, fallback_name, agent_label
+
+use std/data/array (folded)
+use std/data/list (any, item)
+use std/text/unicode (lower)
+use api/thread (StoredItem)
+use item (Kind)
+use text/spacing (trimmed)
+
+names = [
+    "Apricot", "Beaker", "Bev", "Biff", "Bimp", "Blip", "Bramble", "Brisket", "Bunt", "Caper",
+    "Clank", "Cobble", "Crumpet", "Dink", "Doink", "Dorf", "Drib", "Ebb", "Fennel", "Fidget", "Fip",
+    "Fizz", "Flump", "Frizz", "Gherkin", "Gimbal", "Gizmo", "Gnarl", "Gorp", "Gumbo", "Hiccup",
+    "Hoot", "Jib", "Jumble", "Kerf", "Kip", "Kipper", "Klob", "Knack", "Limpet", "Lint", "Marmot",
+    "Merv", "Midge", "Mlem", "Mump", "Newt", "Nib", "Nook", "Nub", "Ocelot", "Ogg", "Okra", "Orv",
+    "Parsnip", "Peb", "Peep", "Pickle", "Pigeon", "Pip", "Plink", "Plinth", "Plop", "Pogo", "Pud",
+    "Quark", "Quib", "Quince", "Quip", "Quokka", "Radish", "Ratchet", "Rhubarb", "Rivet", "Scone",
+    "Skiff", "Smudge", "Snib", "Snorkel", "Spigot", "Sprocket", "Spud", "Squib", "Squid", "Stoat",
+    "Tibb", "Tink", "Tock", "Turnip", "Twig", "Urchin", "Vole", "Widget", "Wob", "Wombat", "Wonk",
+    "Yip", "Yodel", "Zither", "Zonk", "Zot"]
+
+first_hash = 0xcbf29ce484222325
+
+hash_factor = 0x100000001b3
+
+seed_hash : Text → ℤ
+  seed ↦ folded (bytes seed) first_hash (hash, byte ↦ ((hash ⊕ byte) * hash_factor) mod 2^64)
+
+picked : List Text × ℤ → Maybe Text
+  [], _       ↦ None
+  free, pick  ↦ item free (pick mod #free)
+
+fallback_name : Text → Text
+  seed ↦ picked names (seed_hash seed) ▷ (Some name ↦ name; None ↦ "Agent")
+
+agent_name : List Text × Maybe Text × Text → Text
+  held, kept, seed ↦ kept ▷ (
+      Some name ↦ is_held lowered name ▷ (
+          True  ↦ chosen lowered (seed_hash seed) 1 (#held + 1);
+          False ↦ name);
+      None      ↦ chosen lowered (seed_hash seed) 1 (#held + 1))
+      where lowered = map held lower
+
+is_held : List Text × Text → Bool
+  held, name ↦ any held (other ↦ other = lower name)
+
+chosen : List Text × ℤ × ℤ × ℤ → Text
+  shrinks _, _, _, rest ↦ rest
+  held, pick, generation, rest  ↦ picked
+          (keep (map names (name ↦ in_generation name generation)) (name ↦ ¬ is_held held name))
+          pick
+      ▷ (
+          Some name ↦ name;
+          None      ↦ rest ≤ 0 ▷ (
+              True  ↦ "Agent";
+              False ↦ chosen held pick (generation + 1) (rest - 1)))
+
+in_generation : Text × ℤ → Text
+  name, 1           ↦ name
+  name, generation  ↦ name ⧺ " " ⧺ decimal generation
+
+agent_label : StoredItem → Maybe Text
+  item ↦ item.kind ▷ (
+      Agent agent ↦ Some (agent.label ▷ (Some label ↦ label; None ↦ fallback_name item.id));
+      _           ↦ None)
+
+law agent_name
+  ∀ seed : Text. agent_name [] None seed = fallback_name seed
+  ∀ seed : Text.
+      agent_name [fallback_name seed] (Some (fallback_name seed)) seed ≠ fallback_name seed
