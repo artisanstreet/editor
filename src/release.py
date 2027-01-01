@@ -10,6 +10,7 @@ import plistlib
 import re
 import secrets
 import shutil
+import struct
 import subprocess
 import tarfile
 import tempfile
@@ -23,6 +24,16 @@ SYSTEMS = {"linux": "Linux", "macos": "macOS", "windows": "Windows"}
 CHIPS = {("macos", "aarch64"): "Apple Silicon"}
 SBOMS = {"ae": "ae CLI", "forge": "Forge", "editor-aqua": "Artisan Editor"}
 SUPPORT = {"install.sh": "Install script for Linux and macOS", "release.json.sig": "Release manifest signature", "release.json.sshsig": "Release manifest signature for ssh-keygen", "release.json": "Signed release manifest"}
+HERON = "https://github.com/sandersonstabo/heron"
+HERON_COMMIT = "d8d69b4fae7297ddc375fc104d056e49e20f96aa"
+SQLITE = "3.50.4"
+FORGES = {
+    "linux": ("x86_64-unknown-linux-gnu", ("--target=linux-x86-64", "--features=avx2,bmi2")),
+    "windows": ("x86_64-pc-windows-msvc", ("--target=windows-x86-64", "--features=avx2,bmi2")),
+    "macos": ("aarch64-apple-darwin", ("--target=mac-arm64",)),
+}
+FORGE_VERSION = Path("heron/src/version.heron")
+WINDOWS_GUI = 2
 STABLE = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 LATEST = "releases/latest/download/release.json"
 NOTES_LIMIT = 125000
@@ -209,6 +220,14 @@ def release_notes(repository, tag, sha):
     return changelog([tuple(line.split("\x1f", 1)) for line in log.splitlines()])
 
 
+def renamed(source, names):
+    for name, value in names.items():
+        source, count = re.subn(rf'(?m)^({name} *= ")[^"]*("$)', lambda match: match[1] + value + match[2], source)
+        if count != 1:
+            raise ValueError(f"{name} not found in the Heron Forge")
+    return source
+
+
 def stamp(root, version):
     workspace_path = root / "Cargo.toml"
     workspace = workspace_path.read_text(encoding="utf-8")
@@ -223,8 +242,48 @@ def stamp(root, version):
         record = tomllib.loads(block)
         if record["name"] in members and "source" not in record:
             blocks[index] = re.sub(r'(?m)^(version = ")[^"]+("$)', lambda match: match[1] + version + match[2], block, count=1)
+    forge_path = root / FORGE_VERSION
+    forge = renamed(forge_path.read_text(encoding="utf-8"), {"forge_version": version})
     workspace_path.write_text(workspace, encoding="utf-8")
     lock_path.write_text("[[package]]".join(blocks), encoding="utf-8")
+    forge_path.write_text(forge, encoding="utf-8")
+
+
+def build_heron(folder):
+    subprocess.run(["git", "init", "--quiet", str(folder)], check=True)
+    subprocess.run(["git", "fetch", "--quiet", "--depth", "1", HERON, HERON_COMMIT], cwd=folder, check=True)
+    subprocess.run(["git", "checkout", "--quiet", HERON_COMMIT], cwd=folder, check=True)
+    for made in ("src/build", "build"):
+        (folder / made).mkdir(parents=True, exist_ok=True)
+    options = ("--features=x86-64", "--profile=release")
+    subprocess.run(["bootstrap/heron", "run", *options, "src/library/make.heron", "src/build/sources", "src/build/checked"], cwd=folder, check=True)
+    subprocess.run(["bootstrap/heron", "build", *options, "src/main.heron", "build/heron"], cwd=folder, check=True)
+    return folder / "build/heron"
+
+
+def windowless(program):
+    content = bytearray(program)
+    header = struct.unpack_from("<I", content, 0x3C)[0]
+    if content[header:header + 4] != b"PE\0\0":
+        raise ValueError("Forge for Windows is not a Windows program")
+    struct.pack_into("<H", content, header + 92, WINDOWS_GUI)
+    return bytes(content)
+
+
+def build_forges(root, output, version, commit):
+    output = output.resolve()
+    with tempfile.TemporaryDirectory() as temporary:
+        heron = build_heron(Path(temporary) / "heron")
+        sources = Path(temporary) / "forge"
+        shutil.copytree(root / "heron/src", sources / "src")
+        stamped = sources / FORGE_VERSION.relative_to("heron")
+        for system, (target, options) in FORGES.items():
+            stamped.write_text(renamed(stamped.read_text(encoding="utf-8"), {"forge_version": version, "forge_commit": commit, "forge_target": target}), encoding="utf-8")
+            forge = output / system / executable("forge", system)
+            forge.parent.mkdir(parents=True, exist_ok=True)
+            subprocess.run([str(heron), "build", "--profile=release", *options, "src/forge.heron", str(forge)], cwd=sources, check=True)
+            if system == "windows":
+                forge.write_bytes(windowless(forge.read_bytes()))
 
 
 def digest(path):
@@ -496,6 +555,24 @@ def package(binaries, output, app, system, arch):
     return entry
 
 
+def describe_forge(root, version):
+    used = [
+        {"type": "library", "name": "heron", "version": HERON_COMMIT, "purl": f"pkg:github/sandersonstabo/heron@{HERON_COMMIT}", "licenses": [{"license": {"id": "Apache-2.0"}}]},
+        {"type": "library", "name": "sqlite", "version": SQLITE, "purl": f"pkg:generic/sqlite@{SQLITE}", "licenses": [{"license": {"id": "blessing"}}]},
+        {"type": "library", "name": "musl", "purl": "pkg:generic/musl", "licenses": [{"license": {"id": "MIT"}}]},
+    ]
+    document = {
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.5",
+        "version": 1,
+        "metadata": {"component": {"type": "application", "bom-ref": "forge", "name": "forge", "version": version}},
+        "components": [{"bom-ref": entry["purl"], **entry} for entry in used],
+        "dependencies": [{"ref": "forge", "dependsOn": [entry["purl"] for entry in used]}],
+    }
+    path = root / "crates/forge/forge.cdx.json"
+    path.write_text(json.dumps(document, indent=2), encoding="utf-8")
+
+
 def bill(root, output, crate, version):
     path = root / "crates" / crate / f"{crate}.cdx.json"
     if not path.is_file():
@@ -684,6 +761,12 @@ def main():
     for name in ("program", "identifier"):
         sealing.add_argument(f"--{name}", required=True)
     sealing.add_argument("--identity", default="-")
+    sealing.add_argument("--entitlements", type=Path)
+    forging = commands.add_parser("forge")
+    for name in ("output", "version", "commit"):
+        forging.add_argument(f"--{name}", required=True)
+    describing = commands.add_parser("describe-forge")
+    describing.add_argument("--version", required=True)
     attaching = commands.add_parser("attach")
     attaching.add_argument("--editor", required=True)
     attaching.add_argument("--ae", required=True)
@@ -733,7 +816,11 @@ def main():
     elif args.command == "open-certificate":
         print("ARTISAN_MAC_IDENTITY=" + open_certificate(args.keychain, os.environ["CERTIFICATE"], os.environ["CERTIFICATE_PASSWORD"]))
     elif args.command == "seal":
-        seal(Path(args.program), args.identifier, args.identity, os.environ.get("ARTISAN_DESKTOP_REQUIREMENT"))
+        seal(Path(args.program), args.identifier, args.identity, os.environ.get("ARTISAN_DESKTOP_REQUIREMENT"), args.entitlements)
+    elif args.command == "forge":
+        build_forges(root, Path(args.output), args.version, args.commit)
+    elif args.command == "describe-forge":
+        describe_forge(root, args.version)
     elif args.command == "attach":
         attach(Path(args.editor), Path(args.ae), Path(args.linux_ae) if args.linux_ae else None)
     elif args.command == "package":
