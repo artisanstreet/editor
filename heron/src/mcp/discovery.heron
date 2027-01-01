@@ -3,12 +3,10 @@ gives Discovery ⊎, Enrollment ⊎, Probe ⊎, CallbackIssuer ⊎, probed, disc
 
 use std/data/list (any, try_map)
 use std/format/json (Json, json_text, member)
-use std/protocol/http (Client, HttpWrong, answer_head, ask_stream, close_answer, header)
+use std/protocol/http (HttpWrong, answer_head, ask_stream, close_answer)
 use std/protocol/url (Url, url_text)
-use std/text/text (
-    characters, from_characters, lower, split, split_once, starts_with, without_end, without_start)
+use std/text/text (characters, lower, split_once, starts_with, without_end, without_start)
 use api/fields
-use json as json (text_at)
 use mcp/address
 use mcp/calling
 use text/spacing (is_space, trimmed, trimmed_start)

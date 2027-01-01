@@ -4,7 +4,6 @@ gives Calling, Trouble ⊎, Reply ⊎, fetched, posted, succeeded, told, refusal
 use std/data/list (every)
 use std/format/json (Json)
 use std/protocol/http (Answer, Client, HttpWrong, Policy, ask_with, defaults, header)
-use std/protocol/ip (Place)
 use std/protocol/url (Url, resolved, url_from, url_text)
 use std/text/text (characters)
 use json as json
