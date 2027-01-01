@@ -1,0 +1,82 @@
+gives answers_text, check_answers, same_answers
+
+use std/data/list (any, every, find_first, numbered, try_fold, try_map, zip)
+use text/spacing (is_blank)
+use std/data/map as maps
+use api/failure (Failure, bad_request)
+use content (Content, Rows)
+use item (Answer, Choice, Question)
+use store/parts (rows_in)
+
+most_typed_bytes = 16 * 1024
+
+check_answers : List Question × List (Maybe Answer) → 𝟙 ✗ Failure
+  questions, answers  ✗ bad_request "answer count does not match questions"
+      when #questions ≠ #answers
+  questions, answers  ↦
+      try_fold (zip questions answers) () (_, (question, answer) ↦ check_answer question answer)
+
+check_answer : Question × Maybe Answer → 𝟙 ✗ Failure
+  _, None                             ↦ ()
+  _, Some (Typed body)                ✗ bad_request "answer text is empty"   when is_blank body
+  _, Some (Typed body)                ✗ bad_request "answer text exceeds 16 KiB"
+      when #(bytes body) > most_typed_bytes
+  _, Some (Typed _)                   ↦ ()
+  _, Some (Chosen (StoredRows _ _))   ✗ bad_request "submitted choices must be inline"
+  _, Some (Chosen (Rows []))          ✗ bad_request "no choice was selected"
+  question, Some (Chosen (Rows ids))  ✗ bad_request "question does not allow multiple choices"
+      when #ids > 1 ∧ ¬ question.takes_many
+  _, Some (Chosen (Rows ids))         ✗ bad_request "choice was selected twice"
+      when maps.size (maps.map_from (map ids (id ↦ (id, ())))) < #ids
+  question, Some (Chosen (Rows ids))  ✗ bad_request "unknown question choice"
+      when ¬ every ids (id ↦ any (rows_in question.options) (choice ↦ choice.id = id))
+  _, _                                ↦ ()
+
+answers_text : List Question × List (Maybe Answer) → Text ✗ Failure
+  questions, answers  ✗ bad_request
+      (decimal (#questions) ⧺ " questions have " ⧺ decimal (#answers) ⧺ " saved answers")
+      when #questions ≠ #answers
+  questions, answers  ↦ join
+      (try_map (numbered (zip questions answers)) (place, (question, answer) ↦
+          titled (#questions) place (answer_words question answer)))
+      "\n\n"
+
+titled : ℤ × ℤ × Text → Text
+  count, place, words ↦ count > 1 ▷ (
+      True  ↦ "Question " ⧺ decimal (place + 1) ⧺ ": " ⧺ words;
+      False ↦ words)
+
+answer_words : Question × Maybe Answer → Text ✗ Failure
+  _, None                      ↦ "You skipped this question."
+  _, Some (Typed body)         ↦ body
+  question, Some (Chosen ids)  ↦
+      join (try_map (rows_in ids) (id ↦ choice_words (numbered (rows_in question.options)) id)) ", "
+
+choice_words : List (ℤ × Choice) × Text → Text ✗ Failure
+  choices, id ↦ find_first (reverse choices) (_, choice ↦ choice.id = id) ▷ (
+      None                 ✗ bad_request "unknown question choice";
+      Some (place, choice) ↦ is_shared choices place choice.label ▷ (
+          True  ↦
+              choice.label ⧺ " (option " ⧺ decimal (place + 1) ⧺ " of " ⧺ decimal (#choices) ⧺ ")";
+          False ↦ choice.label))
+
+is_shared : List (ℤ × Choice) × ℤ × Text → Bool
+  choices, place, label ↦ any choices (other, choice ↦ other ≠ place ∧ choice.label = label)
+
+same_answers : List (Maybe Answer) × List (Maybe Answer) → Bool
+  saved, sent ↦ #saved = #sent ∧ every (zip saved sent) (a, b ↦ a = b)
+
+law answers_text
+  ∀ label : Text. answers_text [pick label] [Some (Chosen (Rows ["b"]))] ▷ (
+      words ↦ words = label ⧺ " (option 2 of 2)";
+      ✗ _   ↦ False)
+
+law check_answers
+  ∀ many : Bool.
+      check_answers [(pick "x") {takes_many = many}] [Some (Chosen (Rows ["a", "b"]))] ▷ (
+          _   ↦ many;
+          ✗ _ ↦ ¬ many)
+
+pick : Text → Question
+  label ↦ Question "q" None (Inline "Which?") False
+      (Rows [Choice "a" label None, Choice "b" label None])
