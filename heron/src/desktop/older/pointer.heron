@@ -1,0 +1,82 @@
+gives Pointer, resting, command_for
+
+use std/number/integer (smaller)
+use desktop/clip (ClipCommand, ClipContent, most_text)
+use desktop/event (At, Button, ButtonChange, Event, KeyChange, Wheel, is_typable)
+use desktop/older/keys (key_from_mac)
+use desktop/older/message as older
+use desktop/request (Command)
+
+Pressing = Pressing {button : Button, x : ℤ, y : ℤ, moment : ℤ, clicks : ℤ}
+
+Pointer = Pointer {x : ℤ, y : ℤ, pressing : Maybe Pressing}
+
+double_click_ms = 500
+
+click_reach = 4
+
+most_clicks = 255
+
+resting : Pointer = Pointer {x = 0, y = 0, pressing = None}
+
+command_for : Pointer × older.Input × ℤ × ℤ → Pointer × Command ✗ older.Failure
+  pointer, input, display, now ↦ input ▷ (
+      older.ReadClipboard            ↦ (pointer, Clipboard ReadClip);
+      older.WriteClipboard words     ↦ #(bytes words) > most_text ▷ (
+          True  ✗ older.BadInput;
+          False ↦ (pointer, Clipboard (WriteClip (ClipText words))));
+      older.Text words               ↦ is_typable words ▷ (
+          True  ↦ (pointer, Input [Typed words]);
+          False ✗ older.BadInput);
+      older.Key code flags is_down   ↦ flags > 15 ▷ (
+          True  ✗ older.BadInput;
+          False ↦ key_from_mac code ▷ (
+              Some key ↦ (pointer, Input [Key key (is_down ▷ (True ↦ Down; False ↦ Up)) flags]);
+              None     ✗ older.BadInput));
+      older.Move x y                 ↦
+          pointer {x, y} ▷ (pointer ↦ (pointer, Input [Move (spot pointer display)]));
+      older.Click x y button is_down ↦ clicked (pointer {x, y}) button is_down display now;
+      older.Wheel x y                ↦
+          (pointer, Input [Scroll (spot pointer display) (Pixels x y) 0]);
+      older.Reset                    ↦ (pointer, Input [ReleaseAll]))
+
+spot : Pointer × ℤ → At
+  pointer, display ↦ At {display, x = pointer.x, y = pointer.y}
+
+clicked : Pointer × Button × Bool × ℤ × ℤ → Pointer × Command
+  pointer, button, is_down, display, now ↦ is_down ▷ (
+      True  ↦ clicks_at pointer button now ▷ (clicks ↦ (
+          pointer {
+              pressing = Some (Pressing {
+                  button,
+                  x = pointer.x,
+                  y = pointer.y,
+                  moment = now,
+                  clicks})},
+          Input [Click (spot pointer display) button (Pressed clicks) 0]));
+      False ↦ (pointer, Input [Click (spot pointer display) button Released 0]))
+
+clicks_at : Pointer × Button × ℤ → ℤ
+  pointer, button, now ↦ pointer.pressing ▷ (
+      Some last ↦ last.button = button
+              ∧ now - last.moment < double_click_ms
+              ∧ is_near last.x pointer.x
+              ∧ is_near last.y pointer.y
+          ▷ (True ↦ smaller most_clicks (last.clicks + 1); False ↦ 1);
+      None      ↦ 1)
+
+is_near : ℤ × ℤ → Bool
+  a, b ↦ -click_reach ≤ a - b ∧ a - b ≤ click_reach
+
+pressed : List (ℤ × ℤ × ℤ) → List ℤ
+  presses ↦ fold presses (resting, []) ((pointer, seen), (x, y, now) ↦
+          clicked (pointer {x, y}) Left True 1 now ▷ (pointer, command ↦
+          (pointer, seen ⧺ clicks_in command)))
+      ▷ (_, seen ↦ seen)
+
+clicks_in : Command → List ℤ
+  Input [Click _ _ (Pressed clicks) _]  ↦ [clicks]
+  _  ↦ []
+
+test pressed from "crates/forge-desktop/src/shared/legacy.rs"
+  [(5, 5, 0), (9, 1, 400), (9, 1, 899), (9, 1, 1399), (20, 1, 1400)] ↦ [1, 2, 3, 1, 1]

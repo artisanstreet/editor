@@ -1,0 +1,98 @@
+gives failure_for, answer_for
+
+use std/data/list (find_first, flat_map, try_map)
+use std/encoding/base64 (to_base64)
+use std/format/json (Json)
+use desktop/clip (Item)
+use desktop/envelope (Envelope, blob_in)
+use desktop/failure (EntryFailure, Refusal)
+use desktop/older/message as older
+use desktop/older/message (Frame)
+use desktop/reading (field_in, items_in, whole_in)
+use desktop/reply (Update)
+
+most_clip = 65536
+
+largest_long = 2^64 - 1
+
+failure_for : Refusal → older.Failure
+  WrongVersion     ↦ older.NoSupport
+  Malformed        ↦ older.NoSupport
+  Expired          ↦ older.Expired
+  ApproverLeft     ↦ older.Declined
+  Stopped          ↦ older.Declined
+  NoEntry failure  ↦ failure ▷ (
+      PlanRequired    ↦ older.PlusRequired;
+      NoService       ↦ older.Disabled;
+      OldService      ↦ older.Disabled;
+      NoPermission _  ↦ older.NoPermissions;
+      TurnedDown      ↦ older.Declined;
+      ApprovalExpired ↦ older.ApprovalExpired;
+      OtherAccount    ↦ older.NoDesktop;
+      HelperFailed    ↦ older.NoDesktop;
+      OnWindows _     ↦ older.NoSupport)
+
+clip_errors = [
+    ("NotHolding", older.ClipDenied),
+    ("Denied", older.ClipDenied),
+    ("Unavailable", older.ClipUnsupported),
+    ("Empty", older.ClipEmpty),
+    ("TooLarge", older.ClipTooLarge),
+    ("Failed", older.ClipUnavailable)]
+
+noticed : Json × Bool → List older.Reply
+  notice, is_showing ↦ notice ▷ (
+      Obj [("Clipboard", Str name)]   ↦ find_first clip_errors (known, _ ↦ known = name) ▷ (
+          Some (_, error) ↦ [older.ClipboardFailed error];
+          None            ↦ []);
+      Obj [("Capture", Str "Failed")] ↦ [older.Failed older.BadCapture];
+      Obj [("Input", Str "Failed")]   ↦ [older.Failed older.BadInput];
+      Obj [("Capture", Obj [("Blocked", obstacle)])] ↦ blocked obstacle is_showing;
+      _                               ↦ [])
+
+blocked : Json × Bool → List older.Reply
+  Obj [("Permission", Str "DesktopPortal")], _  ↦ [older.Failed older.Declined]
+  Obj [("Permission", _)], _                    ↦ [older.Failed older.NoPermissions]
+  Str "SystemForbids", False                    ↦ [older.Failed older.NoDesktop]
+  Str "AnotherAccount", False                   ↦ [older.Failed older.NoDesktop]
+  _, _  ↦ []
+
+answer_for : Update × Bool × ℤ × ℤ → older.Reply
+  update, has_shown, width, height ↦ flat_map update.notices (notice ↦
+          noticed notice (has_shown ∨ update.viewed.picture ≠ Null))
+      ▷ (reply ∷ _ ↦ reply; [] ↦ framed update width height)
+
+framed : Update × ℤ × ℤ → older.Reply
+  update, width, height ↦ update.clipboard ▷ (
+      Some (Picture _)   ↦ older.ClipboardFailed older.ClipEmpty;
+      Some (Words words) ↦ #(bytes words) > most_clip ▷ (
+          True  ↦ older.ClipboardFailed older.ClipTooLarge;
+          False ↦ pictured update (Some words) width height);
+      None               ↦ pictured update None width height)
+
+pictured : Update × Maybe Text × ℤ × ℤ → older.Reply
+  update, clipboard, width, height ↦ update.viewed.picture ▷ (
+      Null    ↦ older.Framed (Frame {clipboard, copies = [], width, height, tiles = []});
+      picture ↦ frame_in update clipboard picture ▷ (
+          frame ↦ older.Framed frame;
+          ✗ _   ↦ older.Failed older.BadCapture))
+
+frame_in : Update × Maybe Text × Json → Frame ✗ Text
+  update, clipboard, picture ↦
+      field_in picture "extent" ▷ (extent ↦
+      field_in (field_in picture "content") "Tiles" ▷ (content ↦ Frame {
+      clipboard,
+      copies = items_in content "copies",
+      width = whole_in extent "width" 0 largest_long,
+      height = whole_in extent "height" 0 largest_long,
+      tiles = try_map (items_in content "tiles") (tile ↦ tile_in update tile)}))
+
+tile_in : Update × Json → Json ✗ Text
+  update, tile ↦ blob_in (Envelope {message = Null, blobs = update.blobs})
+          (whole_in tile "bytes" 0 largest_long)
+      ▷ (
+          Some content ↦ Obj [
+              ("x", field_in tile "x"),
+              ("y", field_in tile "y"),
+              ("pixels", Str (to_base64 content))];
+          None         ✗ "a tile has no bytes")

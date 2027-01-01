@@ -1,0 +1,154 @@
+gives Aged, older_served
+
+use std/encoding/hex (to_hex)
+use std/system/clock (steady_time)
+use std/system/entropy
+use desktop/board (Board, facts_now)
+use desktop/control (ControlCommand)
+use desktop/facts (Displays)
+use desktop/hub (Job, Viewer)
+use desktop/older/answer (answer_for, failure_for)
+use desktop/older/message as older
+use desktop/older/message (Poll)
+use desktop/older/pointer (Pointer, command_for, resting)
+use desktop/older/sessions (Seen, Sessions, seat_kept, seat_taken)
+use desktop/reading (whole_in)
+use desktop/reply (Reply, Update)
+use desktop/request (Command, Request, Watch, protocol)
+use std/format/json (Json)
+use std/data/list (find_first)
+
+ports Aged = entropy, steady_time, sleep
+
+viewer_name = "Artisan Editor"
+
+sight_tries = 50
+
+sight_gap = 100
+
+largest_long = 2^64 - 1
+
+Desk = Desk {jobs : Mailbox Job, board : Board, sessions : Sessions}
+
+older_served : Mailbox Job × Board × Sessions × Text × older.Request → Task older.Reply needs Aged
+  jobs, board, sessions, device, request ⇒
+    desk = Desk {jobs, board, sessions}
+    ⇒ met desk device request ▷ (✗ failure ↦ older.Failed failure)
+
+met : Desk × Text × older.Request → Task older.Reply ✗ older.Failure needs Aged
+  desk, device, request ⇒ ⇒ request ▷ (
+      older.Open                         ↦ opened desk device;
+      older.Close session                ↦ closed desk device session;
+      older.Update session sequence poll ↦ updated desk device session sequence poll)
+
+moment : 𝟙 → Task ℤ needs steady_time
+  () ⇒
+    at ← () @ steady_time
+    ! at / 1000000
+
+asked : Desk × Text × Request → Task Reply ✗ older.Failure
+  desk, device, request ⇒
+    told  ← mailbox ()
+    ← post desk.jobs (Serve (Viewer {device, request, blobs = [], told}))
+    heard ← letters told
+    ! heard ▷ (Refused refusal ∷ _ ✗ failure_for refusal; reply ∷ _ ↦ reply; [] ✗ older.NoDesktop)
+
+taken : Desk × Text × Text → Task Seen ✗ older.Failure
+  desk, device, session ⇒
+    found ← seat_taken desk.sessions session device
+    ! found ▷ (Some seen ↦ seen; None ✗ older.Expired)
+
+closed : Desk × Text × Text → Task older.Reply ✗ older.Failure
+  desk, device, session ⇒
+    seen ← taken desk device session
+    _    ← asked desk device (Close seen.token)
+    ! older.Closed
+
+opened : Desk × Text → Task older.Reply ✗ older.Failure needs Aged
+  desk, device ⇒
+    reply   ← asked desk device (Open protocol viewer_name)
+    token   = reply ▷ (Opened token ↦ token; _ ✗ older.NoDesktop)
+    random  ← 32 @ entropy
+    session = to_hex random
+    active  ← moment ()
+    ← seat_kept desk.sessions session (Seen {
+        device,
+        token,
+        picture = None,
+        width = 0,
+        height = 0,
+        pointer = resting,
+        active})
+    ! older.Opened session
+
+displays_seen : Board × ℤ → Task Displays ✗ older.Failure needs sleep
+  _, left   when left ≤ 0 ⇒ ✗ older.NoDesktop
+  board, left  ⇒
+    facts ← facts_now board
+    ⇒ facts.displays ▷ (Some displays ↦ answer displays; None ↦ displays_later board left)
+
+displays_later : Board × ℤ → Task Displays ✗ older.Failure needs sleep
+  board, left ⇒
+    ← sight_gap @ sleep
+    ⇒ displays_seen board (left - 1)
+
+sized : Seen × Displays → Seen
+  seen, displays ↦ seen.width = 0 ∧ seen.height = 0 ▷ (
+      True  ↦ find_first displays.all (display ↦ display.id = displays.primary) ▷ (
+          Some display ↦ seen {width = display.width, height = display.height};
+          None         ↦ seen);
+      False ↦ seen)
+
+updated : Desk × Text × Text × ℤ × Poll → Task older.Reply ✗ older.Failure needs Aged
+  desk, device, session, sequence, poll ⇒
+    seen                ← taken desk device session
+    displays            ← displays_seen desk.board sight_tries
+    at                  ← moment ()
+    seen                = sized seen displays
+    is_first            = seen.picture = None
+    (pointer, commands) = is_first ▷ (
+        True  ↦ (seen.pointer, [Control Take]);
+        False ↦ commands_for poll.events seen.pointer displays.primary at)
+    reply               ← asked desk device (Exchange {
+        session = seen.token,
+        sequence,
+        commands,
+        watch = poll.wants_picture ∨ is_first ▷ (
+            True  ↦ Watching {
+                display = displays.primary,
+                quality = poll.quality,
+                mbps = poll.mbps ▷ (Some 0 ↦ None; mbps ↦ mbps),
+                codecs = [],
+                last = seen.picture};
+            False ↦ Paused)})
+    ⇒ reply ▷ (
+        Awaiting _ _   ↦ passed_on desk session (seen {pointer}) older.AwaitingApproval;
+        Updated update ↦ passed_on desk session (after (seen {pointer}) update)
+            (answer_for update (seen.picture ≠ None) seen.width seen.height);
+        _              ↦ lost ())
+
+lost : 𝟙 → Task older.Reply ✗ older.Failure
+  () ⇒ ✗ older.NoDesktop
+
+commands_for : List older.Input × Pointer × ℤ × ℤ → Pointer × List Command ✗ older.Failure
+  [], pointer, _, _                   ↦ (pointer, [])
+  input ∷ rest, pointer, display, at  ↦
+      command_for pointer input display at ▷ (pointer, command ↦
+      commands_for rest pointer display at ▷ (pointer, commands ↦ (pointer, command ∷ commands)))
+
+after : Seen × Update → Seen
+  seen, update ↦ (answer_for update (seen.picture ≠ None) seen.width seen.height) ▷ (
+      older.Framed frame ↦ picture_id update.viewed.picture ▷ (
+          Some id ↦ seen {picture = Some id, width = frame.width, height = frame.height};
+          None    ↦ seen);
+      _                  ↦ seen)
+
+picture_id : Json → Maybe ℤ
+  picture ↦ whole_in picture "id" 0 largest_long ▷ (id ↦ Some id; ✗ _ ↦ None)
+
+passed_on : Desk × Text × Seen × older.Reply → Task older.Reply needs steady_time
+  _, _, _, older.Failed failure  ⇒ ! older.Failed failure
+  desk, session, seen, reply     ⇒
+    active ← moment ()
+    ← seat_kept desk.sessions session (seen {active})
+    ! reply

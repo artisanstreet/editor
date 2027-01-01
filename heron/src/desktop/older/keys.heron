@@ -1,0 +1,37 @@
+gives key_from_mac
+
+none = 65535
+
+plain_codes = [
+    0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46, 45, 31, 35, 12, 15, 1, 17, 32, 9, 13, 7, 16, 6,
+    18, 19, 20, 21, 23, 22, 26, 28, 25, 29, 36, 53, 51, 48, 49, 27, 24, 33, 30, 42, 42, 41, 39, 50,
+    43, 47, 44, 57, 122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111, 105, 107, 113, 114, 115,
+    116, 117, 119, 121, 124, 123, 125, 126, 71, 75, 67, 78, 69, 76, 83, 84, 85, 86, 87, 88, 89, 91,
+    92, 82, 65, 10, 110, none, 81, 105, 107, 113, 106, 64, 79, 80, 90, none, none, none, none, none,
+    none, none, none, none, none, none, none, none, none, none, 74, 72, 73, none, none, none, 95,
+    none, 94, none, 93, none, none, none, none, none, none, 104, 102, none, none, none]
+
+modifier_codes = [59, 56, 58, 55, 62, 60, 61, 54]
+
+first_plain = 0x04
+
+first_modifier = 0xe0
+
+key_from_mac : ℤ → Maybe ℤ
+  code ↦ code = none ▷ (
+      True  ↦ None;
+      False ↦ place_in plain_codes first_plain code ▷ (
+          Some key ↦ Some key;
+          None     ↦ place_in modifier_codes first_modifier code))
+
+place_in : List ℤ × ℤ × ℤ → Maybe ℤ
+  [], _, _              ↦ None
+  one ∷ rest, at, code  ↦ one = code ▷ (True ↦ Some at; False ↦ place_in rest (at + 1) code)
+
+test key_from_mac from "crates/forge-desktop/tests/shared/keys.rs"
+  0      ↦ Some 4
+  49     ↦ Some 0x2c
+  42     ↦ Some 0x31
+  55     ↦ Some 0xe3
+  54     ↦ Some 0xe7
+  65535  ↦ None

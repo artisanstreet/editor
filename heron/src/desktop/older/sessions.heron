@@ -1,0 +1,54 @@
+gives Sessions, Seen ⊎, new_sessions, seat_taken, seat_kept
+
+use std/data/map as maps
+use std/data/map (Map)
+use desktop/older/pointer (Pointer)
+
+Seen = Seen {
+    device : Text,
+    token : Text,
+    picture : Maybe ℤ,
+    width : ℤ,
+    height : ℤ,
+    pointer : Pointer,
+    active : ℤ}
+
+Move = Take {session : Text, device : Text} ⊎ Keep {session : Text, seen : Seen}
+
+Sessions = Sessions (Service Move (Maybe Seen))
+
+idle_ms = 15000
+
+sitting : Move ⇝ Maybe Seen
+  Sitting maps.empty
+  Sitting _    ? ⊣  ⇒ ⊣
+  Sitting kept ? Take session device  ! own_seat kept session device
+      ⇒ Sitting (without_seat kept session device)
+  Sitting kept ? Keep session seen  ! None
+      ⇒ Sitting (maps.put (fresh kept seen.active) session seen)
+
+own_seat : Map Text Seen × Text × Text → Maybe Seen
+  kept, session, device ↦ maps.find kept session ▷ (
+      Some seen ↦ seen.device = device ▷ (True ↦ Some seen; False ↦ None);
+      None      ↦ None)
+
+without_seat : Map Text Seen × Text × Text → Map Text Seen
+  kept, session, device ↦ own_seat kept session device ▷ (
+      Some _ ↦ maps.drop kept session;
+      None   ↦ kept)
+
+fresh : Map Text Seen × ℤ → Map Text Seen
+  kept, now ↦ maps.kept kept (_, seen ↦ now - seen.active < idle_ms)
+
+new_sessions : 𝟙 → Task Sessions
+  () ⇒
+    service ← start sitting
+    ! Sessions service
+
+seat_taken : Sessions × Text × Text → Task (Maybe Seen)
+  Sessions service, session, device ⇒ ⇒ Take session device @ service
+
+seat_kept : Sessions × Text × Seen → Task 𝟙
+  Sessions service, session, seen ⇒
+    _ ← Keep session seen @ service
+    ! ()

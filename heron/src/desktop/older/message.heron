@@ -1,0 +1,138 @@
+gives Request ⊎, Poll ⊎, Input ⊎, Reply ⊎, Frame ⊎, Failure ⊎, ClipboardError ⊎, request_in,
+    reply_json
+
+use std/data/list (any, try_map)
+use std/format/json (Json)
+use desktop/reading (
+    called, field_in, flag_in, items_in, maybe_in, named, text_in, variant, whole_in)
+use desktop/event (Button)
+
+Input = ReadClipboard
+      ⊎ WriteClipboard Text
+      ⊎ Text {text : Text}
+      ⊎ Key {code : ℤ, flags : ℤ, is_down : Bool}
+      ⊎ Move {x : ℤ, y : ℤ}
+      ⊎ Click {x : ℤ, y : ℤ, button : Button, is_down : Bool}
+      ⊎ Wheel {x : ℤ, y : ℤ}
+      ⊎ Reset
+
+Poll = Poll {wants_picture : Bool, mbps : Maybe ℤ, quality : Text, events : List Input}
+
+Request = Open ⊎ Update {session : Text, sequence : ℤ, poll : Poll} ⊎ Close {session : Text}
+
+Failure = PlusRequired ⊎ Disabled ⊎ NoPermissions ⊎ NoSupport ⊎ Expired ⊎ Declined ⊎ ApprovalExpired
+        ⊎ NoDesktop ⊎ BadInput ⊎ BadCapture
+
+ClipboardError = ClipDenied ⊎ ClipUnsupported ⊎ ClipEmpty ⊎ ClipTooLarge ⊎ ClipUnavailable
+
+Frame = Frame {clipboard : Maybe Text, copies : List Json, width : ℤ, height : ℤ, tiles : List Json}
+
+Reply = AwaitingApproval
+      ⊎ ClipboardFailed ClipboardError
+      ⊎ Opened {session : Text}
+      ⊎ Framed Frame
+      ⊎ Closed
+      ⊎ Failed Failure
+
+failures = [
+    ("PlusRequired", PlusRequired),
+    ("Disabled", Disabled),
+    ("Permissions", NoPermissions),
+    ("Unsupported", NoSupport),
+    ("Expired", Expired),
+    ("Declined", Declined),
+    ("ApprovalExpired", ApprovalExpired),
+    ("DesktopUnavailable", NoDesktop),
+    ("Input", BadInput),
+    ("Capture", BadCapture)]
+
+clipboard_errors = [
+    ("Denied", ClipDenied),
+    ("Unsupported", ClipUnsupported),
+    ("Empty", ClipEmpty),
+    ("TooLarge", ClipTooLarge),
+    ("Unavailable", ClipUnavailable)]
+
+buttons = [("Left", Left), ("Right", Right), ("Middle", Middle)]
+
+qualities = ["Clarity", "Balanced", "Competitive", "Native"]
+
+keyboards = ["Familiar", "Native", "Physical"]
+
+largest_long = 2^64 - 1
+
+largest_length = 2^32 - 1
+
+request_in : Json → Request ✗ Text
+  source ↦ variant source ▷ (
+      ("Open", Null)   ↦ Open;
+      ("Close", body)  ↦ Close (text_in body "session");
+      ("Update", body) ↦ Update (text_in body "session") (whole_in body "sequence" 0 largest_long)
+          (poll_in (field_in body "poll"));
+      _                ✗ "unknown desktop request")
+
+poll_in : Json → Poll ✗ Text
+  body ↦ one_of keyboards (text_in body "keyboard") ▷ (_ ↦ Poll {
+      wants_picture = flag_in body "capture",
+      mbps = maybe_in body "mbps" ▷ (
+          Some _ ↦ Some (whole_in body "mbps" 0 largest_length);
+          None   ↦ None),
+      quality = one_of qualities (text_in body "quality"),
+      events = try_map (items_in body "events") input_in})
+
+one_of : List Text × Text → Text ✗ Text
+  known, name ↦ any known (one ↦ one = name) ▷ (
+      True  ↦ name;
+      False ✗ "unknown variant `" ⧺ name ⧺ "`")
+
+input_in : Json → Input ✗ Text
+  body ↦ text_in body "kind" ▷ (
+      "ReadClipboard"  ↦ ReadClipboard;
+      "WriteClipboard" ↦ WriteClipboard (text_in body "text");
+      "Text"           ↦ Text (text_in body "text");
+      "Key"            ↦
+          Key (whole_in body "code" 0 0xffff) (whole_in body "flags" 0 255) (flag_in body "down");
+      "Move"           ↦ Move (length_in body "x") (length_in body "y");
+      "Click"          ↦ Click (length_in body "x") (length_in body "y")
+          (called buttons (field_in body "button")) (flag_in body "down");
+      "Wheel"          ↦ Wheel (signed_in body "x") (signed_in body "y");
+      "Reset"          ↦ Reset;
+      kind             ✗ "unknown variant `" ⧺ kind ⧺ "`")
+
+length_in : Json × Text → ℤ ✗ Text
+  body, name ↦ whole_in body name 0 largest_length
+
+signed_in : Json × Text → ℤ ✗ Text
+  body, name ↦ whole_in body name (-(2^31)) (2^31 - 1)
+
+reply_json : Reply → Json
+  AwaitingApproval       ↦ Str "AwaitingApproval"
+  Closed                 ↦ Str "Closed"
+  Opened session         ↦ Obj [("Opened", Str session)]
+  Failed failure         ↦ Obj [("Failed", named failures (one ↦ one = failure))]
+  ClipboardFailed error  ↦ Obj [("ClipboardFailed", named clipboard_errors (one ↦ one = error))]
+  Framed frame           ↦ Obj [(
+      "Frame",
+      Obj [
+          ("clipboard", frame.clipboard ▷ (Some words ↦ Str words; None ↦ Null)),
+          ("copies", Arr frame.copies),
+          ("width", Whole frame.width),
+          ("height", Whole frame.height),
+          ("tiles", Arr frame.tiles)])]
+
+test request_in from "crates/artisan-api/src/desktop.rs"
+  Str "Open"  ↦ Open
+  Obj [(
+      "Update",
+      Obj [
+          ("session", Str "s"),
+          ("sequence", Whole 2),
+          (
+              "poll",
+              Obj [
+                  ("capture", Flag True),
+                  ("mbps", Null),
+                  ("quality", Str "Clarity"),
+                  ("keyboard", Str "Native"),
+                  ("events", Arr [Obj [("kind", Str "Reset")]])])])]  ↦
+      Update "s" 2 (Poll True None "Clarity" [Reset])
