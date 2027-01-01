@@ -1,0 +1,93 @@
+gives Sharing, shared, config_folder, private_entries
+
+use std/data/list (any)
+use std/system/file (
+    Kind, file_facts, folder_entries, hard_link, link, link_facts, make_folder, make_folders)
+use std/system/process (Command, Stream, command)
+use std/text/text (starts_with)
+use api/engine
+use distribution/platform (Platform, is_windows)
+use distribution/spec
+use engine/probe
+use trouble (reason)
+
+ports Sharing = Probing, folder_entries, link_facts, make_folder, file_facts, link, hard_link
+
+junction_patience = 10000
+
+most_output = 64 * 1024
+
+private_entries : EngineId → List Text
+  Claude  ↦ [".credentials.json", ".claude.json"]
+  Codex   ↦ ["auth.json"]
+  _       ↦ []
+
+config_folder : EngineId × Platform × Text → Text
+  engine, platform, home ↦ (spec engine platform).config ▷ (
+      Some (folder, _) ↦ home ⧺ "/" ⧺ folder;
+      None             ↦ home)
+
+is_private : EngineId × Text → Bool
+  engine, name ↦ any (private_entries engine) (own ↦ name = own ∨ starts_with name (own ⧺ ".tmp"))
+
+shared : EngineId × Platform × Text × Text → Task 𝟙 ✗ Text needs Sharing
+  engine, _, _, _   when ¬ pools_accounts engine ⇒
+    ✗ display_name engine ⧺ " keeps no configuration folder, so it can't pool accounts"
+  engine, platform, primary, account ⇒
+    from    = config_folder engine platform primary
+    to      = config_folder engine platform account
+    ← folder_made from
+    ← folder_made to
+    entries ← from
+        @ folder_entries
+        ▷ (✗ why ✗
+            "list the shared " ⧺ display_name engine ⧺ " configuration " ⧺ from ⧺ ": " ⧺ reason why)
+    ⇒ each_linked platform from to (keep entries (name, _ ↦ ¬ is_private engine name))
+
+folder_made : Text → Task 𝟙 ✗ Text needs make_folder, file_facts
+  path ⇒ ⇒ make_folders path
+      ▷ (✗ why ✗ "create the account configuration folder " ⧺ path ⧺ ": " ⧺ reason why)
+
+each_linked : Platform × Text × Text × List (Text × Kind) → Task 𝟙 ✗ Text needs Sharing
+  _, _, _, []                              ⇒ ! ()
+  platform, from, to, (name, kind) ∷ rest  ⇒
+    own      = to ⧺ "/" ⧺ name
+    is_there ← own @ link_facts ▷ (_ ↦ True; ✗ _ ↦ False)
+    ← is_there ▷ (True ↦ answer (); False ↦ linked platform (from ⧺ "/" ⧺ name) own kind)
+    ⇒ each_linked platform from to rest
+
+Linking = Linked ⊎ NotPermitted Text ⊎ Refused Text
+
+linking_from : FileError → Linking
+  NoAccess path       ↦ NotPermitted (reason (NoAccess path))
+  FileTrouble path 1  ↦ NotPermitted (reason (FileTrouble path 1))
+  why                 ↦ Refused (reason why)
+
+linked : Platform × Text × Text × Kind → Task 𝟙 ✗ Text needs Sharing
+  platform, target, own, kind ⇒
+    made ← (target, own) @ link ▷ (_ ↦ Linked; ✗ why ↦ linking_from why)
+    ⇒ made ▷ (
+        Linked           ↦ answer ();
+        Refused why      ↦ unlinked target own why;
+        NotPermitted why ↦ substituted platform target own kind why)
+
+unlinked : Text × Text × Text → Task 𝟙 ✗ Text
+  target, own, why ⇒ ✗ "link " ⧺ own ⧺ " to the shared " ⧺ target ⧺ ": " ⧺ why
+
+substituted : Platform × Text × Text × Kind × Text → Task 𝟙 ✗ Text needs Sharing
+  platform, target, own, Folder, _   when is_windows platform ⇒ ⇒ joined_folder target own
+  _, target, own, Folder, why  ⇒ ⇒ unlinked target own why
+  _, target, own, _, _         ⇒ ⇒ (target, own)
+      @ hard_link
+      ▷ (✗ why ✗ "link " ⧺ own ⧺ " to the shared " ⧺ target ⧺ ": " ⧺ reason why)
+
+joined_folder : Text × Text → Task 𝟙 ✗ Text needs Sharing
+  target, own ⇒
+    done ← ran (joining target own) junction_patience most_output
+    ⇒ done.is_ok ▷ (True ↦ answer (); False ↦ unlinked target own done.errors)
+
+joining : Text × Text → Command
+  target, own ↦ (command ["cmd", "/d", "/c", "mklink", "/J", own, target]) {
+      input = Nowhere,
+      output = Piped,
+      errors = Piped}

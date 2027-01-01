@@ -1,11 +1,10 @@
-gives claude_windows, claude_reset, printed_result
+gives claude_windows, printed_result
 
 use std/data/list (any, find_first, flat_map, range, zip)
-use std/format/json (Json)
 use std/number/float (read_float, show_float)
 use std/number/integer (whole)
 use std/text/text (lower, split, split_once, starts_with, without_end, without_start)
-use std/time/calendar (Civil, Day, civil_number, is_day, midnight)
+use std/time/calendar (Day, civil_number, is_day, midnight)
 use std/time/instant (Instant, civil_in_utc, instant_from_milliseconds)
 use api/usage
 use json as json (text_at)
