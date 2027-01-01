@@ -1,0 +1,65 @@
+gives ItemContext ⊎, item_context
+
+use std/database/sqlite (Plan, checked_query)
+use std/number/integer (larger)
+use sqlite (DbError, SQLite)
+use api/page (ItemsPage, ItemsQuery)
+use api/thread (StoredItem, Thread)
+use store/items (item_of_row)
+use store/pages/reading (scoped_items)
+use store/records (thread_in)
+use store/rows (ItemRow, ItemsContextRow)
+use store/tx (Halt, Tx, first_of, given_back, granted)
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/items/context.sql" as context_row
+
+ItemContext = MissingThread {thread : Text}
+            ⊎ MissingItem
+            ⊎ Around {thread : Thread, items : List StoredItem, older : Maybe ℤ}
+
+item_context : Tx × Text × Maybe Text × ℤ × ℤ → Task (Tx × ItemContext) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, id, scope, before, after ⇒
+    (tx, found) ← first_of tx (context_row id scope)
+    chosen      = found ▷ (
+        Some (ItemsContextRow body item thread_id position (Some header) no) ↦
+            (body, item, thread_id, position) ▷ (
+                (Some body, Some item, Some thread_id, Some position) ↦
+                    around_item tx (ItemRow body item thread_id position) header no before after;
+                _ ↦ given_back tx MissingItem);
+        Some row ↦ given_back tx (missing_from scope row.thread_id);
+        None     ↦ given_back tx MissingItem)
+    ⇒ chosen
+
+missing_from : Maybe Text × Maybe Text → ItemContext
+  Some thread, _     ↦ MissingThread thread
+  None, Some thread  ↦ MissingThread thread
+  None, None         ↦ MissingItem
+
+around_item : Tx × ItemRow × Text × Maybe ℤ × ℤ × ℤ → Task (Tx × ItemContext) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, row, header, number, before, after ⇒
+    (tx, thread)  ← granted tx (_ ↦ thread_in header)
+    (tx, item)    ← granted tx (_ ↦ item_of_row row)
+    (tx, earlier) ← scoped_items tx item.thread_id number
+        (ItemsQuery (Some item.position) None (Some (larger before 1))) item.parent_id
+    (tx, later)   ← after > 0 ▷ (
+        True  ↦ scoped_items tx item.thread_id number
+            (ItemsQuery None (Some item.position) (Some after)) item.parent_id;
+        False ↦ given_back tx (ItemsPage [] [] False []))
+    ! (
+        tx,
+        Around {
+            thread,
+            items = (before = 0 ▷ (True ↦ []; False ↦ earlier.items)) ⧺ [item] ⧺ later.items,
+            older = older_from earlier before item.position})
+
+older_from : ItemsPage × ℤ × ℤ → Maybe ℤ
+  page, before, position ↦ page.items ▷ (
+      []        ↦ None;
+      first ∷ _ ↦ before = 0 ▷ (
+          True  ↦ Some position;
+          False ↦ page.more ▷ (True ↦ Some first.position; False ↦ None)))

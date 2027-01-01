@@ -1,0 +1,80 @@
+gives ItemsQuery ⊎, newest_items, ItemsPage ⊎, no_items, WorkSpan ⊎, WorkChain ⊎, lone_chain,
+    with_member, PageRow ⊎, RowsPage ⊎, RowsView ⊎, items_page_json, rows_page_json
+
+use std/data/list (any)
+use std/format/json (Json)
+use activity (Category, category_styles)
+use api/thread (Run, StoredItem, thread_styles)
+use wire
+
+ItemsQuery = ItemsQuery {before : Maybe ℤ, after : Maybe ℤ, limit : Maybe ℤ}
+
+WorkSpan = WorkSpan {run_id : Maybe Text, first : ℤ, last : ℤ, count : ℤ, worked : Bool}
+
+ItemsPage = ItemsPage {items : List StoredItem, runs : List Run, more : Bool, work : List WorkSpan}
+
+WorkChain = WorkChain {
+    run_id : Maybe Text,
+    first : ℤ,
+    last : ℤ,
+    first_item : Text,
+    last_item : Text,
+    members : ℤ,
+    activities : List (Category × ℤ)}
+
+PageRow = OneItem StoredItem ⊎ OneSpan WorkSpan ⊎ OneChain WorkChain
+
+RowsPage = RowsPage {rows : List PageRow, runs : List Run, more : Bool}
+
+RowsView = Chains ⊎ Items
+
+newest_items : ItemsQuery = ItemsQuery None None None
+
+no_items : List Run → ItemsPage
+  runs ↦ ItemsPage [] runs False []
+
+page_styles : Text → Style
+  "ItemsPage"  ↦ plain_style {dropped = [("runs", Arr []), ("work", Arr [])]}
+  "RowsPage"   ↦ plain_style {dropped = [("runs", Arr [])]}
+  "PageRow"    ↦
+      plain_style {names = [("OneItem", "item"), ("OneSpan", "work"), ("OneChain", "chain")]}
+  "Category"   ↦ category_styles "Category"
+  "GoalEvent"  ↦ category_styles "GoalEvent"
+  name         ↦ thread_styles name
+
+items_page_json : ItemsPage → Json
+  page ↦ encoded page shape page_styles
+
+rows_page_json : RowsPage → Json
+  page ↦ encoded page shape page_styles
+
+lone_chain : Maybe Text × ℤ × Text × Category → WorkChain
+  run_id, position, item, kind ↦ WorkChain run_id position position item item 1 [(kind, 1)]
+
+with_member : WorkChain × ℤ × Text × Category → WorkChain
+  chain, position, item, kind ↦ position > chain.last ▷ (
+      True  ↦ chain {
+          last = position,
+          last_item = item,
+          members = chain.members + 1,
+          activities = counted_last chain.activities kind};
+      False ↦ chain {
+          first = position,
+          first_item = item,
+          members = chain.members + 1,
+          activities = counted_first chain.activities kind})
+
+counted_last : List (Category × ℤ) × Category → List (Category × ℤ)
+  known, kind ↦ any known (other, _ ↦ other = kind) ▷ (
+      True  ↦ map known (other, count ↦ (other, other = kind ▷ (True ↦ count + 1; False ↦ count)));
+      False ↦ known ⧺ [(kind, 1)])
+
+counted_first : List (Category × ℤ) × Category → List (Category × ℤ)
+  known, kind ↦ (
+          kind,
+          fold (keep known (other, _ ↦ other = kind)) 1 (sum, (_, count) ↦ sum + count))
+      ∷ keep known (other, _ ↦ other ≠ kind)
+
+test counted_first from "artisan-api, WorkChain::include"
+  ([(Command, 2), (FileRead, 1)], FileRead)  ↦ [(FileRead, 2), (Command, 2)]
+  ([(Command, 2)], Subagent)                 ↦ [(Subagent, 1), (Command, 2)]

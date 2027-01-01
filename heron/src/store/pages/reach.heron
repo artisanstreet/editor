@@ -1,0 +1,60 @@
+gives Towards ⊎, Reach ⊎, reach_of, within, past, around, towards_of, page_limit, page_bytes,
+    Budget ⊎, budget_of, admitted, ordered
+
+use std/number/integer (larger, smaller)
+use api/page (ItemsQuery)
+
+Towards = Earlier ⊎ Later
+
+Reach = Reach {towards : Towards, after : ℤ, before : ℤ}
+
+Budget = Budget {items : ℤ, bytes : ℤ, is_untouched : Bool}
+
+usual_page = 100
+
+most_page = 500
+
+page_bytes = 8 * 1024 * 1024
+
+latest = 2^63 - 1
+
+towards_of : ItemsQuery → Towards
+  query ↦ query.after = None ▷ (True ↦ Earlier; False ↦ Later)
+
+reach_of : ItemsQuery → Reach
+  query ↦ Reach (towards_of query) (query.after ▷ (Some at ↦ smaller at latest; None ↦ 0))
+      (query.before ▷ (Some at ↦ smaller at latest; None ↦ latest))
+
+within : Reach × ℤ × ℤ → Reach
+  reach, first, last ↦
+      reach {after = larger reach.after (first - 1), before = smaller reach.before (last + 1)}
+
+around : Towards × ℤ × ℤ → Reach
+  towards, first, last ↦ Reach towards (first - 1) (last + 1)
+
+past : Reach × ℤ × ℤ → Reach
+  reach, first, last ↦ reach.towards ▷ (
+      Earlier ↦ reach {before = first};
+      Later   ↦ reach {after = last})
+
+page_limit : ItemsQuery → ℤ
+  query ↦ query.limit ▷ (Some n ↦ larger 1 (smaller n most_page); None ↦ usual_page)
+
+budget_of : ℤ → Budget
+  items ↦ Budget {items, bytes = page_bytes, is_untouched = True}
+
+admitted : Budget × ℤ → Maybe Budget
+  budget, size ↦ (budget.items > 0 ∧ size ≤ budget.bytes) ∨ budget.is_untouched ▷ (
+      True  ↦ Some (Budget (larger 0 (budget.items - 1)) (larger 0 (budget.bytes - size)) False);
+      False ↦ None)
+
+ordered : ∀ A. Towards × List A → List A
+  Earlier, newest_first  ↦ newest_first
+  Later, oldest_last     ↦ reverse oldest_last
+
+law budget_of
+  ∀ items : 0‥500, size : 0‥10000000. admitted (budget_of items) size ≠ None
+
+test past from "forge-store, entries/cursor.rs"
+  (Reach Earlier 0 90, 40, 60)  ↦ Reach Earlier 0 40
+  (Reach Later 10 90, 40, 60)   ↦ Reach Later 60 90

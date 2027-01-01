@@ -1,5 +1,5 @@
-gives Category ⊎, GoalEvent ⊎, category, chain_member, category_json, drawn_line, drawn_input,
-    drawn_other_input
+gives Category ⊎, GoalEvent ⊎, category, chain_member, category_json, category_from,
+    category_styles, drawn_line, drawn_input, drawn_other_input
 
 use std/data/list (drop_while, every, find_first, try_map)
 use std/system/path (extension)
@@ -9,7 +9,7 @@ use content (Content, Rows, inline_text)
 use item (Direction, FileChange, FileOp, Kind, NoticeKind, SearchMode, Tool)
 use json (at, items_at, read, text_at, written)
 use text/spacing (trimmed)
-use wire (encoded, plain_style)
+use wire
 
 Category = Command
          ⊎ FileCreate
@@ -51,26 +51,31 @@ image_extensions = [
 
 wrappers = ["call_mcp_tool", "CallMcpTool", "CallMCPTool", "callMcpTool"]
 
+category_styles : Text → Style
+  "Category"   ↦ plain_style {
+      names = [
+          ("WorkflowRun", "workflow"),
+          ("Messaging", "message"),
+          ("OtherTool", "tool"),
+          ("GoalChange", "goal"),
+          ("WebSearching", "web_search")]}
+  "GoalEvent"  ↦ plain_style {
+      names = [
+          ("GoalSet", "set"),
+          ("GoalUpdated", "updated"),
+          ("GoalPaused", "paused"),
+          ("GoalBlocked", "blocked"),
+          ("GoalComplete", "complete"),
+          ("GoalCleared", "cleared"),
+          ("GoalUsageLimited", "usage_limited"),
+          ("GoalBudgetLimited", "budget_limited")]}
+  _            ↦ plain_style
+
 category_json : Category → Json
-  found ↦ encoded found shape (name ↦ name ▷ (
-      "Category"  ↦ plain_style {
-          names = [
-              ("WorkflowRun", "workflow"),
-              ("Messaging", "message"),
-              ("OtherTool", "tool"),
-              ("GoalChange", "goal"),
-              ("WebSearching", "web_search")]};
-      "GoalEvent" ↦ plain_style {
-          names = [
-              ("GoalSet", "set"),
-              ("GoalUpdated", "updated"),
-              ("GoalPaused", "paused"),
-              ("GoalBlocked", "blocked"),
-              ("GoalComplete", "complete"),
-              ("GoalCleared", "cleared"),
-              ("GoalUsageLimited", "usage_limited"),
-              ("GoalBudgetLimited", "budget_limited")]};
-      _           ↦ plain_style))
+  found ↦ encoded found shape category_styles
+
+category_from : Text → Category ✗ Unfit
+  source ↦ decoded_text source shape category_styles
 
 chain_member : Kind → Maybe Category
   Agent _  ↦ None

@@ -1,0 +1,97 @@
+gives no_runs, latest_known, run_noted, runs_for, known_runs
+
+use std/data/list (sorted_by)
+use std/data/map as maps
+use std/data/map (Map)
+use std/data/set as sets
+use std/data/set (Set)
+use std/database/sqlite (Plan, checked_query)
+use std/format/json (Json)
+use sqlite (DbError, SQLite)
+use api/thread (Continuation, Run, RunStatus, is_live)
+use json (written)
+use store/records (found_body, found_run, latest_run, run_in)
+use store/rows (BodyRow, RunsPageRow, TranscriptAnsweredContinuationRow)
+use store/tx (Halt, Tx, asked, first_of, given_back, granted)
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/runs/in_thread.sql" as run_in_thread
+use sqlite "store/sql/runs/page.sql" as runs_page
+use sqlite "store/sql/transcript/answered_continuation.sql" as answered_later
+
+no_runs : Map Text (Maybe Run) = maps.empty
+
+latest_known : Tx × Text → Task (Tx × Map Text (Maybe Run)) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread ⇒
+    (tx, found) ← latest_run tx thread
+    ! (tx, found ▷ (Some run ↦ maps.put no_runs run.id (Some run); None ↦ no_runs))
+
+run_noted : Tx × Text × Map Text (Maybe Run) × Maybe Text
+    → Task (Tx × (Map Text (Maybe Run) × Bool)) ✗ DbError ⊎ Halt needs SQLite
+  tx, _, known, None          ⇒ ! (tx, (known, False))
+  tx, thread, known, Some id  ⇒
+    chosen = maps.find known id ▷ (
+        Some run ↦ with_expansion tx known run;
+        None     ↦ newly_noted tx thread known id)
+    ⇒ chosen
+
+newly_noted : Tx × Text × Map Text (Maybe Run) × Text → Task (Tx × (Map Text (Maybe Run) × Bool))
+    ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, known, id ⇒
+    (tx, near) ← found_body tx (run_in_thread thread id) run_in
+    missing    = near ▷ (Some run ↦ given_back tx (Some run); None ↦ found_run tx id)
+    (tx, run)  ← missing
+    ⇒ with_expansion tx (maps.put known id run) run
+
+with_expansion : Tx × Map Text (Maybe Run) × Maybe Run → Task (Tx × (Map Text (Maybe Run) × Bool))
+    ✗ DbError ⊎ Halt needs SQLite
+  tx, known, Some run   when may_expand run ⇒
+    (tx, found) ← first_of tx (answered_later run.thread_id run.id)
+    ! (
+        tx,
+        (
+            known,
+            found ▷ (
+                Some (TranscriptAnsweredContinuationRow answered) ↦ answered = 0;
+                None ↦ True)))
+  tx, known, Some run  ⇒ ! (tx, (known, is_live run))
+  tx, known, None      ⇒ ! (tx, (known, False))
+
+may_expand : Run → Bool
+  run ↦ ¬ is_live run ∧ run.status ≠ Finished ∧ run.continuation ≠ Some Background
+
+known_runs : Map Text (Maybe Run) → List Run
+  known ↦ present (maps.values known)
+
+present : List (Maybe Run) → List Run
+  []               ↦ []
+  Some run ∷ rest  ↦ run ∷ present rest
+  None ∷ rest      ↦ present rest
+
+runs_for : Tx × Text × Map Text (Maybe Run) × List (Maybe Text) → Task (Tx × List Run)
+    ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, known, ids ⇒
+    needed = sets.items (unknown ids known)
+    chosen = needed ▷ ([] ↦ given_back tx (known_runs known); _ ↦ fetched tx thread known needed)
+    ⇒ chosen
+
+unknown : List (Maybe Text) × Map Text (Maybe Run) → Set Text
+  ids, known ↦ fold ids sets.empty (wanted, id ↦ id ▷ (
+      Some id ↦ maps.has known id ▷ (True ↦ wanted; False ↦ sets.put wanted id);
+      None    ↦ wanted))
+
+fetched : Tx × Text × Map Text (Maybe Run) × List Text → Task (Tx × List Run) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, thread, known, needed ⇒
+    (tx, rows) ← asked tx (runs_page thread (written (Arr (map needed (id ↦ Str id)))))
+    (tx, runs) ← each_read tx needed rows (known_runs known)
+    ! (tx, sorted_by runs (a, b ↦ a.id ≤ b.id))
+
+each_read : Tx × List Text × List RunsPageRow × List Run → Task (Tx × List Run) ✗ DbError ⊎ Halt
+    needs SQLite
+  tx, id ∷ ids, row ∷ rows, found ⇒
+    (tx, run) ← row.body ▷ (Some body ↦ granted tx (_ ↦ Some (run_in body)); None ↦ found_run tx id)
+    ⇒ each_read tx ids rows (run ▷ (Some one ↦ one ∷ found; None ↦ found))
+  tx, _, _, found ⇒ ! (tx, found)

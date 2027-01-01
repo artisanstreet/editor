@@ -1,0 +1,229 @@
+gives Lane ⊎, Slot ⊎, Entry ⊎, Link ⊎, Cut ⊎, slots_in, spans_in, entries_in, full_item, drawn_item,
+    link_of, item_bodies, entry_position
+
+use std/data/list (sorted_by, take)
+use std/database/sqlite (Plan, checked_query)
+use sqlite (DbError, SQLite)
+use activity (Category, category_from, chain_member)
+use api/failure (Failure, internal)
+use api/thread (StoredItem)
+use item (Kind, kind_from, status_named)
+use json (read)
+use store/entries (entry_shown, projection_version)
+use store/items (item_of_row)
+use store/keys as keys
+use store/pages/reach (Reach, Towards, past)
+use store/rows (EntryRow, ItemRow, ShapeRow, SpanRow)
+use store/spans (Span, span_of)
+use store/tx (Halt, Tx, asked, first_of, given_back, granted, halted)
+use "store/tables.sql" as tables
+
+reader sqlite = checked_query tables
+
+use sqlite "store/sql/entries/bodies_backward.sql" as bodies_before
+use sqlite "store/sql/entries/bodies_forward.sql" as bodies_after
+use sqlite "store/sql/entries/body.sql" as body_at
+use sqlite "store/sql/entries/children_backward.sql" as children_before
+use sqlite "store/sql/entries/children_forward.sql" as children_after
+use sqlite "store/sql/entries/lane_backward.sql" as lane_before
+use sqlite "store/sql/entries/lane_forward.sql" as lane_after
+use sqlite "store/sql/entries/messages_backward.sql" as messages_before
+use sqlite "store/sql/entries/messages_forward.sql" as messages_after
+use sqlite "store/sql/entries/shape_backward.sql" as shape_before
+use sqlite "store/sql/entries/shape_forward.sql" as shape_after
+use sqlite "store/sql/transcript/spans_backward.sql" as spans_before
+use sqlite "store/sql/transcript/spans_forward.sql" as spans_after
+
+Lane = TopLevel ⊎ Members ⊎ OfAgent Text
+
+Entry = Drawn {position : ℤ, row : EntryRow} ⊎ OnlyInItems {position : ℤ}
+
+Slot = EntrySlot Entry ⊎ SpanSlot Span
+
+Link = Member {position : ℤ, item : Text, run_id : Maybe Text, category : Category}
+     ⊎ Apart {item : StoredItem}
+
+Cut A = Cut {found : List A, rest : Maybe Reach}
+
+entry_position : Entry → ℤ
+  Drawn {position}        ↦ position
+  OnlyInItems {position}  ↦ position
+
+entry_of : EntryRow → Entry
+  row ↦ row.version = projection_version ▷ (
+      True  ↦ Drawn (keys.position_of row.key) row;
+      False ↦ OnlyInItems (keys.position_of row.key))
+
+bare_entry : ShapeRow → Entry
+  row ↦ OnlyInItems (keys.position_of row.key)
+
+slot_reach : Slot → ℤ × ℤ
+  EntrySlot entry  ↦ (entry_position entry, entry_position entry)
+  SpanSlot span    ↦ (span.first, span.last)
+
+comes_first : Towards × ℤ × ℤ → Bool
+  Earlier, a, b  ↦ a ≥ b
+  Later, a, b    ↦ a ≤ b
+
+cut_at : ∀ A. List A × Reach × ℤ × Bool × (A → ℤ × ℤ) → Cut A
+  found, reach, count, is_cut, place ↦ kept ▷ (
+      last ∷ _ ↦ Cut first_ones (is_cut ∨ count ≥ 0 ∧ #found > count ▷ (
+          True  ↦ place last ▷ (first, end ↦ Some (past reach first end));
+          False ↦ None));
+      []       ↦ Cut [] None)
+      where first_ones = count < 0 ▷ (True ↦ found; False ↦ take found count),
+            kept       = reverse first_ones
+
+slots_in : Tx × Text × ℤ × Reach × ℤ → Task (Tx × Cut Slot) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, number, reach, count ⇒
+    (tx, rows)  ← lane_rows tx number keys.Visible reach count
+    (tx, spans) ← span_rows tx thread reach count
+    entries     = map rows (row ↦ EntrySlot (entry_of row))
+    works       = map spans (row ↦ SpanSlot (span_of row))
+    merged      =
+        sorted_by (entries ⧺ works) (a, b ↦ comes_first reach.towards (slot_start a) (slot_start b))
+    ! (tx, cut_at merged reach count (#rows = count ∨ #spans = count) slot_reach)
+
+spans_in : Tx × Text × Reach × ℤ → Task (Tx × Cut Span) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, reach, count ⇒
+    (tx, spans) ← span_rows tx thread reach count
+    ! (tx, cut_at (map spans span_of) reach count (#spans = count) (span ↦ (span.first, span.last)))
+
+span_rows : Tx × Text × Reach × ℤ → Task (Tx × List SpanRow) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, reach, count ⇒
+    ⇒ asked tx (reach.towards ▷ (
+        Earlier ↦ spans_before thread reach.after reach.before count;
+        Later   ↦ spans_after thread reach.after reach.before count))
+
+slot_start : Slot → ℤ
+  slot ↦ slot_reach slot ▷ (first, _ ↦ first)
+
+lane_rows : Tx × ℤ × keys.Lane × Reach × ℤ → Task (Tx × List EntryRow) ✗ DbError ⊎ Halt needs SQLite
+  tx, number, lane, reach, count ⇒
+    span = keys.keys_between number lane reach.after reach.before
+    ⇒ asked tx (reach.towards ▷ (
+        Earlier ↦ lane_before span.after span.before count;
+        Later   ↦ lane_after span.after span.before count))
+
+entries_in : Tx × ℤ × Lane × Reach × ℤ → Task (Tx × Cut Entry) ✗ DbError ⊎ Halt needs SQLite
+  tx, number, Members, reach, count ⇒
+    (tx, rows) ← lane_rows tx number keys.Work reach count
+    ! (tx, merged_entries (map rows entry_of) [] reach count (#rows = count))
+  tx, number, TopLevel, reach, count ⇒
+    (tx, rows)  ← lane_rows tx number keys.Visible reach count
+    span        = keys.keys_between number keys.Work reach.after reach.before
+    (tx, works) ← asked tx (reach.towards ▷ (
+        Earlier ↦ shape_before span.after span.before count;
+        Later   ↦ shape_after span.after span.before count))
+    ! (
+        tx,
+        merged_entries (map rows entry_of) (map works bare_entry) reach count
+            (#rows = count ∨ #works = count))
+  tx, number, OfAgent agent, reach, count ⇒
+    span           = keys.keys_between number keys.Child reach.after reach.before
+    whole          = keys.whole_thread number
+    (tx, rows)     ← asked tx (reach.towards ▷ (
+        Earlier ↦ children_before span.after span.before agent count;
+        Later   ↦ children_after span.after span.before agent count))
+    (tx, messages) ← asked tx (reach.towards ▷ (
+        Earlier ↦ messages_before reach.after reach.before agent whole.after whole.before count;
+        Later   ↦ messages_after reach.after reach.before agent whole.after whole.before count))
+    ! (
+        tx,
+        merged_entries (map rows entry_of) (map messages entry_of) reach count
+            (#rows = count ∨ #messages = count))
+
+merged_entries : List Entry × List Entry × Reach × ℤ × Bool → Cut Entry
+  rows, others, reach, count, is_cut ↦ cut_at
+      (others ▷ (
+          [] ↦ rows;
+          _  ↦ sorted_by (rows ⧺ others) (a, b ↦
+              comes_first reach.towards (entry_position a) (entry_position b))))
+      reach count is_cut (entry ↦ (entry_position entry, entry_position entry))
+
+item_of_entry : Text × ℤ × EntryRow → StoredItem ✗ Failure
+  thread, position, row ↦ (row.item_id, row.seq, row.created_at, row.updated_at, row.entry) ▷ (
+      (Some id, Some seq, Some created_at, Some updated_at, Some entry) ↦ StoredItem {
+          id,
+          thread_id = thread,
+          position,
+          seq,
+          run_id = row.run_id,
+          parent_id = row.parent_id,
+          status = row.status ▷ (
+              Some name ↦ status_named name ▷ (
+                  Some status ↦ status;
+                  None        ✗ internal ("the entry of item " ⧺ id ⧺ " has no known status"));
+              None      ✗ internal ("the entry of item " ⧺ id ⧺ " has no status")),
+          created_at,
+          updated_at,
+          kind = kind_in id entry};
+      _ ✗ internal ("thread " ⧺ thread ⧺ " has an unfinished entry at " ⧺ decimal position))
+
+kind_in : Text × Text → Kind ✗ Failure
+  id, entry ↦ read entry ▷ (
+      value ↦ kind_from value ▷ (✗ Unfit _ why ✗ unreadable id why);
+      ✗ _   ✗ unreadable id "this is not JSON")
+
+unreadable : Text × Text → Failure
+  id, why ↦ internal ("decode the entry of item " ⧺ id ⧺ ": " ⧺ why)
+
+full_item : Tx × Text × Entry → Task (Tx × (StoredItem × ℤ)) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, Drawn position row   when row.whole = Some 1 ⇒
+    (tx, item) ← granted tx (_ ↦ item_of_entry thread position row)
+    ! (tx, (item, row.entry ▷ (Some body ↦ #bytes body; None ↦ 0)))
+  tx, thread, entry ⇒ ⇒ item_at_position tx thread (entry_position entry)
+
+item_at_position : Tx × Text × ℤ → Task (Tx × (StoredItem × ℤ)) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, position ⇒
+    (tx, found) ← first_of tx (body_at thread position)
+    chosen      = found ▷ (
+        Some row ↦ sized_item tx row;
+        None     ↦
+            halted tx (internal ("thread " ⧺ thread ⧺ " has no item at " ⧺ decimal position)))
+    ⇒ chosen
+
+sized_item : Tx × ItemRow → Task (Tx × (StoredItem × ℤ)) ✗ DbError ⊎ Halt needs SQLite
+  tx, row ⇒
+    (tx, item) ← granted tx (_ ↦ item_of_row row)
+    ! (tx, (item, #bytes row.body))
+
+drawn_item : Tx × Text × Entry → Task (Tx × StoredItem) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, Drawn position row    ⇒ ⇒ granted tx (_ ↦ item_of_entry thread position row)
+  tx, thread, OnlyInItems position  ⇒
+    (tx, (item, _)) ← item_at_position tx thread position
+    ⇒ drawn_again tx item
+
+drawn_again : Tx × StoredItem → Task (Tx × StoredItem) ✗ DbError ⊎ Halt needs SQLite
+  tx, item ⇒
+    (tx, found) ← entry_shown tx item
+    (tx, kind)  ← granted tx (_ ↦ kind_in item.id found.entry)
+    ! (tx, item {kind})
+
+link_of : Tx × Text × Entry → Task (Tx × Link) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, Drawn position row ⇒
+    ⇒ granted tx (_ ↦ (row.activity, row.item_id) ▷ (
+        (Some kind, Some item) ↦ Member {
+            position,
+            item,
+            run_id = row.run_id,
+            category = category_from kind ▷ (✗ Unfit _ why ✗ unreadable item why)};
+        _                      ↦ Apart (item_of_entry thread position row)))
+  tx, thread, OnlyInItems position ⇒
+    (tx, (item, _)) ← item_at_position tx thread position
+    chosen          = chain_member item.kind ▷ (
+        Some category ↦ given_back tx (Member position item.id item.run_id category);
+        None          ↦ apart tx item)
+    ⇒ chosen
+
+apart : Tx × StoredItem → Task (Tx × Link) ✗ DbError ⊎ Halt needs SQLite
+  tx, item ⇒
+    (tx, drawn) ← drawn_again tx item
+    ! (tx, Apart drawn)
+
+item_bodies : Tx × Text × ℤ × Reach × ℤ → Task (Tx × List ItemRow) ✗ DbError ⊎ Halt needs SQLite
+  tx, thread, number, reach, count ⇒
+    span = keys.keys_between number keys.Work reach.after reach.before
+    ⇒ asked tx (reach.towards ▷ (
+        Earlier ↦ bodies_before span.after span.before thread keys.position_mask count;
+        Later   ↦ bodies_after span.after span.before thread keys.position_mask count))
