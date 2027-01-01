@@ -1,0 +1,145 @@
+gives Shelf, Mark, Answer ⊎, Verdict ⊎, new_shelf, wanted, ended, set_aside, invalidated,
+    refreshable, retry_at, is_reading, models_in, default_in, discovery_in
+
+use std/number/integer (power)
+use api/discovery
+use api/model (Model, new_model)
+use usage/desk (Moment)
+
+Mark = Mark {epoch : ℤ, sign_in : ℤ}
+
+Held = Held {models : List Model, default_model : Maybe Text}
+
+Failure = Failure {attempts : ℤ, retry_at : ℤ}
+
+Shelf = Shelf {
+    discovery : DiscoveryState,
+    epoch : ℤ,
+    held : Maybe Held,
+    failure : Maybe Failure,
+    reading : Maybe Mark,
+    is_owed : Bool}
+
+Answer = Listed {models : List Model, default_model : Maybe Text} ⊎ Unlisted Text ⊎ Outdated
+
+Verdict = Dropped ⊎ Alike ⊎ Renewed
+
+first_retry = 15 * 1000
+
+longest_retry = 5 * 60 * 1000
+
+new_shelf = Shelf {
+    discovery = Unknown,
+    epoch = 0,
+    held = None,
+    failure = None,
+    reading = None,
+    is_owed = False}
+
+retry_delay : ℤ → ℤ
+  attempts  ↦ first_retry * power 2 (attempts - 1)   when attempts ∈ 1‥5
+  attempts  ↦ first_retry                            when attempts < 1
+  _         ↦ longest_retry
+
+discovery_in : Shelf → DiscoveryState
+  shelf ↦ shelf.discovery
+
+models_in : Shelf → List Model
+  shelf ↦ shelf.held ▷ (Some held ↦ held.models; None ↦ [])
+
+default_in : Shelf → Maybe Text
+  shelf ↦ shelf.held ▷ (Some held ↦ held.default_model; None ↦ None)
+
+is_reading : Shelf → Bool
+  shelf ↦ shelf.reading ≠ None
+
+retry_at : Shelf → Maybe ℤ
+  shelf ↦ (shelf.reading, shelf.failure) ▷ ((None, Some failure) ↦ Some failure.retry_at; _ ↦ None)
+
+wanted : Shelf × ℤ → Shelf × Maybe Mark
+  shelf, sign_in ↦ shelf.reading ▷ (
+      Some running ↦ (shelf {is_owed = shelf.is_owed ∨ running ≠ mark_of shelf sign_in}, None);
+      None         ↦ started shelf sign_in)
+
+mark_of : Shelf × ℤ → Mark
+  shelf, sign_in ↦ Mark {epoch = shelf.epoch, sign_in}
+
+started : Shelf × ℤ → Shelf × Maybe Mark
+  shelf, sign_in ↦ (
+      shelf {
+          discovery = Refreshing (last_success shelf.discovery),
+          reading = Some mark,
+          is_owed = False},
+      Some mark)
+      where mark = mark_of shelf sign_in
+
+ended : Shelf × Mark × ℤ × Answer × Moment → Shelf × Verdict
+  shelf, mark, sign_in, answer, now ↦ mark = mark_of shelf sign_in ▷ (
+      False ↦ (rested, Dropped);
+      True  ↦ answer ▷ (
+          Outdated                    ↦ (rested, Dropped);
+          Unlisted why                ↦ (failed rested why now, Alike);
+          Listed models default_model ↦ held_now rested (Held {models, default_model}) now))
+      where rested = shelf {reading = None}
+
+held_now : Shelf × Held × Moment → Shelf × Verdict
+  shelf, held, now ↦ (
+      shelf {discovery = Fresh now.wall, held = Some held, failure = None},
+      shelf.held = Some held ▷ (True ↦ Alike; False ↦ Renewed))
+
+failed : Shelf × Text × Moment → Shelf
+  shelf, why, now ↦ shelf {
+      discovery = failing shelf.discovery why,
+      failure = Some (Failure {attempts, retry_at = now.steady + retry_delay attempts})}
+      where attempts = shelf.failure ▷ (Some failure ↦ failure.attempts + 1; None ↦ 1)
+
+refreshable : Shelf → Bool
+  shelf ↦ shelf.reading = None ∧ (shelf.is_owed ∨ is_refreshing shelf.discovery)
+
+is_refreshing : DiscoveryState → Bool
+  Refreshing _  ↦ True
+  _             ↦ False
+
+set_aside : Shelf → Shelf
+  shelf ↦ shelf {epoch = shelf.epoch + 1, failure = None}
+
+invalidated : Shelf → Shelf
+  shelf ↦ shelf {discovery = Unknown, epoch = shelf.epoch + 1, held = None, failure = None}
+
+test retry_delay from "crates/forge-engines/src/manager.rs"
+  1   ↦ 15000
+  2   ↦ 30000
+  5   ↦ 240000
+  6   ↦ 300000
+  60  ↦ 300000
+
+Step = AtWant ⊎ AtList (0‥2) ⊎ AtFail ⊎ AtInvalid ⊎ AtSignIn
+
+Walk = Walk {shelf : Shelf, sign_in : ℤ}
+
+stepped : Walk × Step → Walk
+  walk, step ↦ step ▷ (
+      AtWant    ↦ walk {shelf = wanted walk.shelf walk.sign_in ▷ (shelf, _ ↦ shelf)};
+      AtList n  ↦ answered walk (Listed [new_model (decimal n) "One"] None);
+      AtFail    ↦ answered walk (Unlisted "offline");
+      AtInvalid ↦ walk {shelf = invalidated walk.shelf};
+      AtSignIn  ↦ walk {sign_in = walk.sign_in + 1})
+
+answered : Walk × Answer → Walk
+  walk, answer ↦ walk.shelf.reading ▷ (
+      None      ↦ walk;
+      Some mark ↦ walk {shelf = ended walk.shelf mark walk.sign_in answer now ▷ (shelf, _ ↦ shelf)}
+          where now = Moment {steady = 0, wall = 7})
+
+walked : List Step → Walk
+  steps ↦ fold steps (Walk {shelf = new_shelf, sign_in = 0}) stepped
+
+law ended
+  ∀ steps : List Step, is_sign_in : Bool. ended outdated.shelf (mark_of before.shelf before.sign_in)
+          outdated.sign_in (Listed [] None) now
+      ▷ (shelf, verdict ↦
+          verdict = Dropped ∧ shelf.held = outdated.shelf.held ∧ refreshable shelf)
+      where before   = stepped (walked steps) AtWant,
+            change   = is_sign_in ▷ (True ↦ AtSignIn; False ↦ AtInvalid),
+            outdated = stepped (stepped before change) AtWant,
+            now      = Moment {steady = 0, wall = 0}
