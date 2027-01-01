@@ -1,0 +1,35 @@
+gives editor_asked, page_opened_if, thread_opened, settings_opened
+
+use std/format/json (Json)
+use api/failure (Failure)
+use runs/calls (editor_called)
+use runs/hub (Hub, Naming)
+use runs/store (thread_known)
+use store/live/store (Reading)
+use tools/arguments
+
+editor_asked : Hub × Text × Text × List (Text × Json) → Task Json ✗ Failure needs Naming
+  hub, step, call, fields ⇒
+      ⇒ editor_called hub (Obj (("call", Str call) ∷ fields)) ▷ (✗ why ✗ forge_step step why)
+
+page_opened_if : Hub × Bool × Text → Task Text ✗ Failure needs Naming
+  _, False, _      ⇒ ! ""
+  hub, True, page  ⇒
+    words ← editor_asked hub "open the settings" "open_settings" [("page", Str page)] ▷ (
+        _     ↦ " Opened settings: " ⧺ page ⧺ ".";
+        ✗ why ↦ " Couldn't open settings: " ⧺ why.words)
+    ! words
+
+thread_opened : Hub × Json → Task Text ✗ Failure needs Naming, Reading
+  hub, arguments ⇒
+    id    = thread_in (words_in arguments "thread")
+    _     ← editor_asked hub "open the thread in the Editor" "open_thread" [("thread", Str id)]
+    found ← thread_known hub.store id ▷ (✗ why ✗ forge_step "load the thread" why)
+    title = found ▷ (Some thread ↦ thread.title; None ↦ None)
+    ! "Opened **" ⧺ (title ▷ (Some title ↦ title; None ↦ "the thread")) ⧺ "**."
+
+settings_opened : Hub × Json → Task Text ✗ Failure needs Naming
+  hub, arguments ⇒
+    page = words_in arguments "page"
+    _    ← editor_asked hub "open the settings in the Editor" "open_settings" [("page", Str page)]
+    ! "Opened settings: " ⧺ page ⧺ "."

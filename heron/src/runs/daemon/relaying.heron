@@ -1,5 +1,5 @@
-gives Relaying, Place ⊎, Brief ⊎, Reply ⊎, Declined ⊎, declined_words, open_projects, task_received,
-    places_json, brief_from, relay_json
+gives Relaying, Place ⊎, Brief ⊎, Reply ⊎, Declined ⊎, declined_words, brief_problem, open_projects,
+    task_received, places_json, brief_from, relay_json
 
 use std/format/json (Json)
 use std/text/text (characters)
@@ -48,7 +48,7 @@ open_projects : Hub → Task (List Place) ✗ Failure needs Relaying
 nowhere : 𝟙 → Task (List Project) ✗ Failure
   () ⇒ ! []
 
-checked : Brief → Maybe Declined
+brief_problem : Brief → Maybe Declined
   brief  ↦ Some Gone   when is_scratch brief.project
   brief  ↦ Some Incomplete
       when is_blank brief.task
@@ -60,7 +60,7 @@ checked : Brief → Maybe Declined
 task_received : Hub × Brief → Task Reply ✗ Failure needs Relaying
   hub, brief ⇒
     is_on ← is_switched_on hub.store enabled_key
-    ⇒ (is_on, checked brief) ▷ (
+    ⇒ (is_on, brief_problem brief) ▷ (
         (False, _)       ↦ refused Disabled;
         (True, Some why) ↦ refused why;
         (True, None)     ↦ unless_barred hub brief)

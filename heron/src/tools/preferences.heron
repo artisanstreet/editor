@@ -1,0 +1,144 @@
+gives settings_told, setting_told, setting_set
+
+use std/format/json (Json, member)
+use api/failure as failures
+use api/failure (Failure)
+use api/refusal/setting (SettingRefusal)
+use api/setting
+use json (at, written)
+use runs/hub (Hub, Naming)
+use runs/store (setting, setting_kept, settings_in)
+use store/live/store (Reading, Writing)
+use tools/arguments
+use tools/editor (editor_asked, page_opened_if)
+use tools/format (cell)
+
+current : List Setting = keep settings (setting ↦ superseded setting.key = None)
+
+keys_of : SettingOwner → List Text
+  owner ↦ map (keep current (setting ↦ setting.owner = owner)) (setting ↦ setting.key)
+
+settings_told : Hub → Task Text ✗ Failure needs Reading, Naming
+  hub ⇒
+    saved  ← settings_in hub.store (keys_of Forge) ▷ (✗ why ✗ forge_step "list Forge settings" why)
+    editor ← editor_values hub (keys_of Editor)
+    ! "| Setting | Key | Value |\n|---|---|---|\n"
+        ⧺ join (map current (setting ↦ row setting (value_of setting saved editor))) ""
+
+value_of : Setting × List (Text × Json) × List (Text × Json) → Maybe Json
+  setting, saved, editor ↦ setting.owner ▷ (
+      Forge  ↦ member (Obj saved) setting.key ▷ (None ↦ Some setting.fallback; found ↦ found);
+      Editor ↦ member (Obj editor) setting.key)
+
+row : Setting × Maybe Json → Text
+  setting, value ↦ "| **" ⧺ setting.label ⧺ "**: " ⧺ cell setting.description ⧺ " | `" ⧺ setting.key
+      ⧺ "` | "
+      ⧺ (value ▷ (
+          Some found ↦ "`" ⧺ written found ⧺ "` (" ⧺ allowed setting.kind ⧺ ")";
+          None       ↦ "the Editor isn't open")) ⧺ " |\n"
+
+allowed : SettingKind → Text
+  AgentLimit      ↦ "positive integer or null for unlimited"
+  Switch          ↦ "true or false"
+  SystemSwitch    ↦ "true, false or null to follow the system"
+  Desktops        ↦ "remote desktop preferences with quality, limit, actual, keyboard and bindings"
+  Assistant       ↦ "a Daemon assistant profile"
+  ModelRules      ↦ "versioned model customization object: {version: 1, rules: [...]}"
+  Words hint      ↦ hint
+  Options values  ↦ join (map values (value ↦ "\"" ⧺ value ⧺ "\"")) ", "
+  Chosen values   ↦ join (map values (value ↦ value ▷ (Some n ↦ decimal n; None ↦ "null"))) ", "
+
+Asked = Batch (List Json) ⊎ Single Json ⊎ Silent
+
+editor_values : Hub × List Text → Task (List (Text × Json)) ✗ Failure needs Naming
+  _, []              ⇒ ! []
+  hub, key ∷ others  ⇒
+    asked ← editor_asked hub "read the Editor's settings" "setting_get" [
+            ("key", Str key),
+            ("also", Arr (map others (other ↦ Str other)))]
+        ▷ (Arr replies ↦ Batch replies; value ↦ Single value; ✗ _ ↦ Silent)
+    ⇒ asked ▷ (
+        Silent        ↦ found [];
+        Batch replies ↦ found (until_refused (key ∷ others) replies);
+        Single value  ↦ after_first hub (key, value) others)
+
+found : List (Text × Json) → Task (List (Text × Json)) ✗ Failure
+  values ⇒ ! values
+
+after_first : Hub × (Text × Json) × List Text → Task (List (Text × Json)) ✗ Failure needs Naming
+  hub, known, others ⇒
+    rest ← each_value hub others
+    ! known ∷ rest
+
+each_value : Hub × List Text → Task (List (Text × Json)) ✗ Failure needs Naming
+  _, []            ⇒ ! []
+  hub, key ∷ rest  ⇒
+    value ← one_value hub key ▷ (value ↦ Some value; ✗ _ ↦ None)
+    ⇒ value ▷ (Some value ↦ after_first hub (key, value) rest; None ↦ found [])
+
+one_value : Hub × Text → Task Json ✗ Failure needs Naming
+  hub, key ⇒ ⇒ editor_asked hub "read the setting from the Editor" "setting_get" [("key", Str key)]
+
+until_refused : List Text × List Json → List (Text × Json)
+  key ∷ keys, Obj [("ok", value)] ∷ replies  ↦ (key, value) ∷ until_refused keys replies
+  _, _  ↦ []
+
+test until_refused from "crates/forge-mcp/src/tools.rs, listed_editor_settings"
+  (["a", "b", "c"], [Obj [("ok", Whole 1)], Obj [("error", Str "no")], Obj [("ok", Whole 3)]])  ↦
+      [("a", Whole 1)]
+  (["a", "b"], [Obj [("ok", Null)], Obj [("ok", Flag True)]])  ↦ [("a", Null), ("b", Flag True)]
+
+setting_in : Text → Setting ✗ Failure
+  key ↦ superseded key ▷ (
+      Some newer ✗
+          refused ("The setting " ⧺ key ⧺ " was replaced by " ⧺ newer ⧺ "; see list_settings.");
+      None       ↦ setting_named key ▷ (
+          Some setting ↦ setting;
+          None         ✗ refused ("There is no setting " ⧺ key ⧺ "; see list_settings.")))
+
+setting_told : Hub × Json → Task Text ✗ Failure needs Reading, Naming
+  hub, arguments ⇒
+    declared = setting_in (words_in arguments "key")
+    value    ← declared.owner ▷ (
+        Forge  ↦ kept_value hub declared;
+        Editor ↦ one_value hub declared.key)
+    ! declared.label ⧺ " (`" ⧺ declared.key ⧺ "`) is `" ⧺ written value ⧺ "`."
+
+kept_value : Hub × Setting → Task Json ✗ Failure needs Reading
+  hub, declared ⇒
+    stored ← setting hub.store declared.key ▷ (✗ why ✗ forge_step "read the setting" why)
+    ! stored ▷ (Some value ↦ value; None ↦ declared.fallback)
+
+page_for : Text → Text
+  key ↦ key ▷ (
+      "suggestions"           ↦ "threads";
+      "you_should_know"       ↦ "threads";
+      "summary_titles"        ↦ "threads";
+      "thread_retention_days" ↦ "threads";
+      _                       ↦ "general")
+
+setting_set : Hub × Json → Task Text ✗ Failure needs Writing, Naming
+  hub, arguments ⇒
+    declared = setting_in (words_in arguments "key")
+    value    = at arguments "value"
+    _        = checked_setting declared value ▷ (✗ why ✗ refused (detail_of why))
+    ← declared.owner ▷ (
+        Forge  ↦ kept_here hub declared.key value;
+        Editor ↦ kept_there hub declared.key value)
+    note     ← page_opened_if hub (flag_in arguments "navigate_user") (page_for declared.key)
+    ! declared.label ⧺ " (`" ⧺ declared.key ⧺ "`) is now `" ⧺ written value ⧺ "`." ⧺ note
+
+detail_of : Failure → Text
+  why ↦ why.refusal ▷ (failures.Setting (InvalidValue _ detail) ↦ detail; _ ↦ why.words)
+
+kept_here : Hub × Text × Json → Task 𝟙 ✗ Failure needs Writing
+  hub, key, value ⇒
+    _ ← setting_kept hub.store key value ▷ (✗ why ✗ forge_step "save the setting" why)
+    ! ()
+
+kept_there : Hub × Text × Json → Task 𝟙 ✗ Failure needs Naming
+  hub, key, value ⇒
+    _ ← editor_asked hub "save the setting in the Editor" "setting_set" [
+        ("key", Str key),
+        ("value", value)]
+    ! ()

@@ -1,4 +1,4 @@
-gives Signing, Mcp ⊎, Started ⊎, new_mcp, servers_configured, issues_for, sign_in_started,
+gives Signing, Mcp ⊎, Started ⊎, new_mcp, servers_configured, statuses, issues_for, sign_in_started,
     sign_in_finished, sign_in_cancelled, signed_out, servers_mutated, sign_ins_checked, with_tokens
 
 use std/data/list (any, find_first, sorted_by)

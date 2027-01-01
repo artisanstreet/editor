@@ -1,0 +1,95 @@
+gives threads_searched, threads_grepped
+
+use std/data/list (flat_map)
+use std/format/json (Json)
+use sqlite (DbError, SQLite)
+use api/failure (Failure)
+use api/recall (GrepPage, GrepQuery, RecallKind, RecallScope, SearchPage)
+use api/thread (Thread)
+use json (count_at, number_at, text_at)
+use routes/app (App)
+use store/live/building (recall_shown)
+use store/live/store (Reading, scanned)
+use store/recall/grepping (grepped)
+use store/recall/ranking (Cursor, cursor_from)
+use store/recall/searching (searched)
+use store/tx (Halt, Tx, problem_failure)
+use tools/arguments
+use tools/format (grep_told, search_told, with_coverage)
+
+day = 86400000.0
+
+scope_in : Json × ℤ × Text → RecallScope ✗ Failure
+  arguments, now, current ↦ RecallScope {
+      thread = text_at arguments "thread" ▷ (Some written ↦ Some (thread_in written); None ↦ None),
+      project = (text_at arguments "project", text_at arguments "scope") ▷ (
+          (Some id, _)           ↦ Some id;
+          (None, Some "project") ↦ Some current;
+          _                      ↦ None),
+      engine = harness_if_any arguments,
+      kinds = flat_map (texts_listed arguments "kinds") kinds_named,
+      since = number_at arguments "since_days" ▷ (
+          Some days ↦ Some (now - whole_days (days * day));
+          None      ↦ None),
+      until = None,
+      skip_archived = flag_in arguments "skip_archived"}
+
+whole_days : F64 → ℤ
+  amount ↦ whole_part amount ▷ (Some n ↦ n; None ↦ 0)
+
+kinds_named : Text → List RecallKind
+  "user"        ↦ [User]
+  "assistant"   ↦ [Assistant]
+  "tool"        ↦ [Tool]
+  "agent"       ↦ [Agent]
+  "plan"        ↦ [Plan]
+  "question"    ↦ [Question]
+  "notice"      ↦ [Notice]
+  "error"       ↦ [Error]
+  "image"       ↦ [Image]
+  "compaction"  ↦ [Compaction]
+  _             ↦ []
+
+Search = Search {scope : RecallScope, query : Text, output : Bool, limit : ℤ, cursor : Maybe Cursor}
+
+search_in : Json × ℤ × Text → Search ✗ Failure
+  arguments, now, project ↦ Search {
+      scope = scope_in arguments now project,
+      query = words_in arguments "query",
+      output = flag_in arguments "include_output",
+      limit = count_at arguments "limit" ▷ (Some n ↦ n; None ↦ 15),
+      cursor = text_at arguments "cursor" ▷ (Some cursor ↦ Some (cursor_from cursor); None ↦ None)}
+
+threads_searched : App × Thread × Json → Task Text ✗ Failure needs Reading, now
+  app, thread, arguments ⇒
+    now    ← () @ now
+    search = search_in arguments now thread.project_id
+    page   ← scanned app.hub.store search search_run
+        ▷ (✗ why ✗ forge_step "search the threads" (problem_failure why))
+    index  ← recall_shown app.recall
+    ! with_coverage index (search_told page (text_at arguments "cursor" ≠ None))
+
+search_run : Tx × Search → Task (Tx × SearchPage) ✗ DbError ⊎ Halt needs SQLite
+  tx, search ⇒ ⇒ searched tx search.scope search.query search.output search.limit search.cursor
+
+grep_in : Json → GrepQuery ✗ Failure
+  arguments ↦ GrepQuery {
+      pattern = words_in arguments "pattern",
+      ignore_case = flag_in arguments "ignore_case",
+      output = flag_in arguments "include_output",
+      context = count_at arguments "context" ▷ (Some n ↦ n; None ↦ 0),
+      max_matches = count_at arguments "max_matches",
+      cursor = text_at arguments "cursor"}
+
+threads_grepped : App × Thread × Json → Task Text ✗ Failure needs Reading, now
+  app, thread, arguments ⇒
+    now   ← () @ now
+    scope = scope_in arguments now thread.project_id
+    query = grep_in arguments
+    page  ← scanned app.hub.store (scope, query) grep_run
+        ▷ (✗ why ✗ forge_step "grep the threads" (problem_failure why))
+    index ← recall_shown app.recall
+    ! with_coverage index (grep_told page)
+
+grep_run : Tx × (RecallScope × GrepQuery) → Task (Tx × GrepPage) ✗ DbError ⊎ Halt needs SQLite
+  tx, (scope, query) ⇒ ⇒ grepped tx scope query

@@ -1,0 +1,33 @@
+[
+  {
+    "name": "get_usage",
+    "description": "Usage on this machine: each signed-in account's limits (percent left and when they reset) and spend, then the tokens used per harness, account, model and day.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "days": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 365,
+          "description": "How many days of token history, counted in UTC (default 30)."
+        },
+        "harness": {
+          "type": "string",
+          "description": "Only this harness: claude, codex, opencode or antigravity."
+        },
+        "refresh": {
+          "type": "boolean",
+          "description": "Read the limits again from each harness first (slower; default false)."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": true
+    }
+  }
+]

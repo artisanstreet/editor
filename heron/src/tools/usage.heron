@@ -1,0 +1,62 @@
+gives Measuring, usage_told
+
+use std/data/list (flat_map)
+use std/format/json (Json)
+use std/number/integer (larger, smaller)
+use sqlite (DbError, SQLite)
+use api/engine (EngineId, engines)
+use api/failure (Failure)
+use api/sign_in as sign_in
+use api/status (EngineStatus)
+use fleet/bay (status_of)
+use fleet/tending (Tending, looked_at, refreshed)
+use json (count_at)
+use runs/hub (Hub)
+use runs/store (looked_up)
+use store/live/store (Reading)
+use store/lookups (token_history)
+use store/tx (Halt, Tx)
+use tools/arguments
+use usage/report (bucket_from, usage_report)
+
+ports Measuring = Tending, Reading
+
+default_days = 30
+
+most_days = 365
+
+usage_told : Hub × Json → Task Text ✗ Failure needs Measuring
+  hub, arguments ⇒
+    only     = harness_if_any arguments
+    wanted   = keep engines (engine ↦ only = None ∨ only = Some engine)
+    days     = smaller most_days (larger 1 (count_at arguments "days" ▷ (
+        Some n ↦ n;
+        None   ↦ default_days)))
+    ← flag_in arguments "refresh" ▷ (True ↦ each_refreshed hub wanted; False ↦ answer ())
+    statuses ← each_status hub wanted
+    now      ← () @ now
+    history  ← looked_up hub.store "read the token history" now counted
+        ▷ (✗ why ✗ forge_step "read the token history" why)
+    ! usage_report now statuses (flat_map history bucket_from) days
+
+counted : Tx × ℤ → Task (Tx × List Json) ✗ DbError ⊎ Halt needs SQLite
+  tx, now ⇒ ⇒ token_history tx now
+
+each_status : Hub × List EngineId → Task (List EngineStatus)
+  _, []               ⇒ ! []
+  hub, engine ∷ rest  ⇒
+    bay      ← looked_at hub.fleet engine
+    statuses ← each_status hub rest
+    ! status_of bay ∷ statuses
+
+each_refreshed : Hub × List EngineId → Task 𝟙 needs Measuring
+  _, []               ⇒ ! ()
+  hub, engine ∷ rest  ⇒
+    bay ← looked_at hub.fleet engine
+    ← reports_limits (status_of bay) ▷ (True ↦ refreshed hub.fleet engine; False ↦ answer ())
+    ⇒ each_refreshed hub rest
+
+reports_limits : EngineStatus → Bool
+  status ↦ (status.sign_in ▷ (sign_in.SignedIn _ _ ↦ True; _ ↦ False))
+      ∨ (status.usage ▷ (Some _ ↦ True; None ↦ False))
+      ∨ (status.accounts ▷ ([] ↦ False; _ ↦ True))

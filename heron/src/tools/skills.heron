@@ -1,0 +1,135 @@
+gives Collecting, skills_told, skill_set, skill_added, marketplace_told, marketplace_added,
+    skill_adopted, skill_discarded, listings_told
+
+use std/data/list (any, find_first)
+use std/format/json (Json)
+use std/system/entropy
+use api/failure (Failure)
+use api/skill (CatalogSkill, SkillOrigin)
+use distribution/fetching (Fetching)
+use files/tree (Clearing)
+use market/repository (Obtaining)
+use market/search (Listing)
+use runs/extensions/skills (
+    Skilled, listing_installed, skill_dropped, skill_installed, skill_switched, skill_taken,
+    skills_found, skills_known)
+use runs/hub (Hub)
+use text/spacing (trimmed)
+use tools/arguments
+use tools/format (cell)
+
+ports Collecting = Skilled, Fetching, Obtaining, Clearing, entropy
+
+catalog : Hub → Task (List CatalogSkill) ✗ Failure needs Skilled
+  hub ⇒ ⇒ skills_known hub.homes ▷ (✗ why ✗ forge_step "list the skills" why)
+
+skills_told : Hub → Task Text ✗ Failure needs Skilled
+  hub ⇒
+    skills ← catalog hub
+    ! skills ▷ ([] ↦ "No skills."; _ ↦ join (map skills skill_told) "\n")
+
+skill_told : CatalogSkill → Text
+  skill ↦ "- **" ⧺ skill.name ⧺ "** · "
+      ⧺ (skill.origin = Discovered ▷ (
+          True  ↦ "found in a harness, not managed (adopt_skill or discard_skill)";
+          False ↦ skill.is_enabled ▷ (True ↦ "on"; False ↦ "off"))) ⧺ " `" ⧺ skill.id ⧺ "`"
+      ⧺ (skill.description ▷ ("" ↦ ""; words ↦ "\n  " ⧺ cell words))
+
+skill_set : Hub × Json → Task Text ✗ Failure needs Skilled
+  hub, arguments ⇒
+    id    = words_in arguments "id"
+    is_on = flag_in arguments "enabled"
+    _     ← skill_switched hub.homes id is_on ▷ (✗ why ✗ forge_step "switch the skill" why)
+    ! id ⧺ " is " ⧺ (is_on ▷ (True ↦ "on"; False ↦ "off")) ⧺ "."
+
+skill_added : Hub × Json → Task Text ✗ Failure needs Skilled
+  hub, arguments ⇒
+    path ← wanted_path arguments
+    name ← skill_installed hub.homes path (flag_in arguments "replace")
+        ▷ (✗ why ✗ forge_step "install the skill" why)
+    ! "Installed " ⧺ name ⧺ " for every harness. New threads get it."
+
+wanted_path : Json → Task Text ✗ Failure
+  arguments ⇒ ! words_in arguments "path"
+
+marketplace_told : Json → Task Text ✗ Failure needs Fetching
+  arguments ⇒
+    query = trimmed (words_in arguments "query")
+    _     = query = "" ▷ (True ✗ refused "Give the words to search for."; False ↦ ())
+    found ← skills_found query ▷ (✗ why ✗ forge_step "search the marketplace" why)
+    ! listings_told found
+
+Named = Named {listing : Listing, others : ℤ}
+
+listings_told : List Listing → Text
+  found ↦ fold found [] with_listing ▷ (
+      []    ↦ "No skills match.";
+      named ↦ join (map named listing_told) "\n")
+
+with_listing : List Named × Listing → List Named
+  [], listing            ↦ [Named listing 0]
+  known ∷ rest, listing  ↦ known.listing.name = listing.name ▷ (
+      True  ↦ Named
+              (listing.installs > known.listing.installs ▷ (True ↦ listing; False ↦ known.listing))
+              (known.others + 1) ∷ rest;
+      False ↦ known ∷ with_listing rest listing)
+
+listing_told : Named → Text
+  Named listing others ↦ "- **" ⧺ cell listing.name ⧺ "** by " ⧺ cell listing.publisher ⧺ ", "
+      ⧺ (listing.installs ▷ (1 ↦ "1 install"; n ↦ decimal n ⧺ " installs"))
+      ⧺ (others ▷ (0 ↦ ""; 1 ↦ ", 1 other publisher"; n ↦ ", " ⧺ decimal n ⧺ " other publishers"))
+      ⧺ " `" ⧺ listing.id ⧺ "`"
+
+marketplace_added : Hub × Json → Task Text ✗ Failure needs Collecting
+  hub, arguments ⇒
+    id     = words_in arguments "id"
+    before ← catalog hub
+    after  ←
+        listing_installed hub.homes id ▷ (✗ why ✗ forge_step "install the marketplace skill" why)
+    added  = keep after (skill ↦ ¬ any before (known ↦ known.id = skill.id))
+    names  = added ▷ (
+        [] ↦ id;
+        _  ↦ join (map added (skill ↦ "**" ⧺ skill.name ⧺ "** `" ⧺ skill.id ⧺ "`")) ", ")
+    ! "Installed " ⧺ names ⧺ " for every harness. New threads get it."
+
+found_skill : Hub × Text → Task CatalogSkill ✗ Failure needs Skilled
+  hub, id ⇒
+    known ← catalog hub
+    skill = find_first known (skill ↦ skill.id = id ∧ skill.origin = Discovered) ▷ (
+        Some skill ↦ skill;
+        None       ✗
+            refused ("No harness has a found skill " ⧺ id ⧺ "; list_skills marks the found ones."))
+    ! skill
+
+skill_adopted : Hub × Json → Task Text ✗ Failure needs Skilled
+  hub, arguments ⇒
+    id      = words_in arguments "id"
+    skill   ← found_skill hub id
+    after   ← skill_taken hub.homes id ▷ (✗ why ✗ forge_step "adopt the skill" why)
+    adopted = find_first after (known ↦ known.origin ≠ Discovered ∧ known.name = skill.name) ▷ (
+        Some known ↦ " as `" ⧺ known.id ⧺ "`";
+        None       ↦ "")
+    ! "Artisan now manages " ⧺ skill.name ⧺ adopted ⧺ ". New threads get it in every harness."
+
+skill_discarded : Hub × Json → Task Text ✗ Failure needs Skilled
+  hub, arguments ⇒
+    id    = words_in arguments "id"
+    skill ← found_skill hub id
+    _     ← skill_dropped hub.homes id ▷ (✗ why ✗ forge_step "discard the skill" why)
+    ! "Deleted " ⧺ skill.name ⧺ "."
+
+listing_by : Text × Text × ℤ → Listing
+  publisher, name, installs ↦ Listing {
+      id = "skills.sh:" ⧺ publisher ⧺ "/" ⧺ name,
+      name,
+      publisher,
+      source = "skills.sh",
+      installs}
+
+test listings_told from "crates/forge-mcp/tests/skills/unit.rs"
+  [
+      listing_by "small/tools" "pdf" 40,
+      listing_by "acme/skills" "pdf" 12500,
+      listing_by "tiny/kit" "pdf" 1,
+      listing_by "acme/skills" "review" 1]  ↦ "- **pdf** by acme/skills, 12500 installs, 2 other publishers `skills.sh:acme/skills/pdf`\n- **review** by acme/skills, 1 install `skills.sh:acme/skills/review`"
+  []  ↦ "No skills match."

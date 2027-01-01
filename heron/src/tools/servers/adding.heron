@@ -1,0 +1,75 @@
+gives server_wanted
+
+use std/data/list (every, flat_map, find_first)
+use std/format/json (Json, member)
+use std/text/text (characters)
+use api/failure (Failure)
+use api/mcp_server (McpServer)
+use json (text_at)
+use text/spacing (is_blank, is_control)
+use tools/arguments
+
+pairs_at : Json × Text → Maybe (List (Text × Text))
+  arguments, name ↦ member arguments name ▷ (
+      Some (Obj fields) ↦ Some (flat_map fields (key, value ↦ value ▷ (
+          Str words ↦ [(key, words)];
+          _         ↦ [])));
+      _                 ↦ None)
+
+server_wanted : Json × Maybe McpServer → McpServer ✗ Failure
+  arguments, previous ↦ (command = "", url) ▷ (
+      (True, None)     ✗ one_of_both ();
+      (False, Some _)  ✗ one_of_both ();
+      (False, None)    ↦ unless_remote arguments server;
+      (True, Some url) ↦ at_url server arguments url previous)
+      where command = text_at arguments "command" ▷ (Some command ↦ command; None ↦ ""),
+            url     = text_at arguments "url",
+            server  = McpServer {
+                name = words_in arguments "name",
+                command,
+                args = texts_listed arguments "args",
+                variables = pairs_at arguments "env" ▷ (Some pairs ↦ pairs; None ↦ []),
+                url = None,
+                headers = [],
+                is_sse = False,
+                is_disabled = member arguments "enabled" ▷ (
+                    Some (Flag state) ↦ ¬ state;
+                    _                 ↦ previous ▷ (Some known ↦ known.is_disabled; None ↦ False))}
+
+one_of_both : 𝟙 → Failure
+  () ↦ refused "An MCP server has either a command or a url."
+
+unless_remote : Json × McpServer → McpServer ✗ Failure
+  arguments, server ↦ member arguments "headers" ≠ None ∨ member arguments "sse" ≠ None ▷ (
+      True  ✗ refused "headers and sse belong to a url server, not to a command.";
+      False ↦ server)
+
+at_url : McpServer × Json × Text × Maybe McpServer → McpServer ✗ Failure
+  server, arguments, url, previous ↦ server {
+      url = Some url,
+      headers = pairs_at arguments "headers" ▷ (
+          Some headers ↦ checked_headers headers;
+          None         ↦ same_place ▷ (Some known ↦ known.headers; None ↦ [])),
+      is_sse = member arguments "sse" ▷ (
+          Some (Flag state) ↦ state;
+          _                 ↦ same_place ▷ (Some known ↦ known.is_sse; None ↦ False))}
+      where same_place = previous ▷ (Some known ↦ Some known when known.url = Some url; _ ↦ None)
+
+checked_headers : List (Text × Text) → List (Text × Text) ✗ Failure
+  headers ↦ (
+          find_first headers (name, _ ↦ ¬ is_header_name name),
+          find_first headers (_, value ↦ ¬ is_header_value value))
+      ▷ (
+          (Some _, _)            ✗
+              refused "A header name is letters, digits and dashes, such as Authorization.";
+          (None, Some (name, _)) ✗
+              refused ("The value of the header " ⧺ name ⧺ " is empty or has a line break in it.");
+          (None, None)           ↦ headers)
+
+name_signs = 'a'‥'z' ∪ 'A'‥'Z' ∪ '0'‥'9' ∪ "!#$%&'*+-.^_`|~"
+
+is_header_name : Text → Bool
+  name ↦ name ≠ "" ∧ every (characters name) (c ↦ c ∈ name_signs)
+
+is_header_value : Text → Bool
+  value ↦ ¬ is_blank value ∧ every (characters value) (c ↦ ¬ is_control c)

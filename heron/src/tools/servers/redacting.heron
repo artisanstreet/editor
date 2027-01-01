@@ -1,0 +1,85 @@
+gives destination_shown
+
+use std/data/list (any, every)
+use std/text/text (characters, holds, lower, split, split_once, starts_with, without_start)
+use api/mcp_server (McpServer)
+use mcp/address (parsed)
+
+hidden = "<redacted>"
+
+secret_words = [
+    "key", "token", "secret", "password", "passwd", "auth", "credential", "cookie", "session",
+    "bearer", "header", "private"]
+
+secret_starts = ["sk-", "ghp_", "gho_", "github_pat_", "xoxb-", "xoxp-", "akia", "bearer "]
+
+shortest_token = 20
+
+destination_shown : McpServer → Text
+  server ↦ server.url ▷ (
+      Some url ↦ url_shown url;
+      None     ↦
+          join (keep (server.command ∷ arguments_shown server.args False) (part ↦ part ≠ "")) " ")
+
+url_shown : Text → Text
+  written ↦ parsed written ▷ (
+      url ↦ url.scheme ⧺ "://" ⧺ (url.host ▷ (Some host ↦ host; None ↦ ""))
+          ⧺ (url.port ▷ (Some port ↦ ":" ⧺ decimal port; None ↦ ""))
+          ⧺ join
+              (map (split (url.path = "" ▷ (True ↦ "/"; False ↦ url.path)) "/") (part ↦
+                  looks_like_token part ▷ (True ↦ hidden; False ↦ part)))
+              "/";
+      ✗ _ ↦ hidden)
+
+token_signs = 'a'‥'z' ∪ 'A'‥'Z' ∪ '0'‥'9' ∪ "-_.~+=%"
+
+looks_like_token : Text → Bool
+  words ↦ #signs ≥ shortest_token
+      ∧ any signs (c ↦ c ∈ '0'‥'9')
+      ∧ any signs (c ↦ c ∈ 'a'‥'z' ∪ 'A'‥'Z')
+      ∧ every signs (c ↦ c ∈ token_signs)
+      where signs = characters words
+
+without_dashes : Text → Text
+  shrinks words ↦ #(bytes words)
+  words  ↦ without_start words "-" ▷ (Some rest ↦ without_dashes rest; None ↦ words)
+
+names_secret : Text → Bool
+  key ↦ any secret_words (word ↦ holds (lower (without_dashes key)) word)
+
+looks_secret : Text → Bool
+  value ↦ any secret_starts (start ↦ starts_with (lower value) start)
+
+argument_shown : Text → Text
+  argument ↦ holds argument "://" ▷ (
+      True  ↦ url_shown argument;
+      False ↦ looks_secret argument ∨ looks_like_token argument ▷ (
+          True  ↦ hidden;
+          False ↦ hidden_after argument "=" ▷ (
+              Some shown ↦ shown;
+              None       ↦ hidden_after argument ":" ▷ (Some shown ↦ shown; None ↦ argument))))
+
+hidden_after : Text × Text → Maybe Text
+  argument, sign ↦ split_once argument sign ▷ (
+      Some (key, _) ↦ Some (key ⧺ sign ⧺ hidden) when names_secret key;
+      _             ↦ None)
+
+arguments_shown : List Text × Bool → List Text
+  [], _                   ↦ []
+  _ ∷ rest, True          ↦ hidden ∷ arguments_shown rest False
+  argument ∷ rest, False  ↦ argument_shown argument
+      ∷ arguments_shown rest
+          (starts_with argument "-" ∧ ¬ holds argument "=" ∧ names_secret argument)
+
+shown_arguments : List Text → Text
+  written ↦ join (arguments_shown written False) " "
+
+test shown_arguments from "crates/forge-mcp/tests/tools.rs"
+  [
+      "-y", "@example/server", "--api-key=flag-secret", "--token", "spaced-secret",
+      "GITHUB_TOKEN=pair-secret"]                            ↦
+      "-y @example/server --api-key=<redacted> --token <redacted> GITHUB_TOKEN=<redacted>"
+  ["https://alice:hunter2@hooks.example.com/in?signature=arg-secret", "--port", "8080"]  ↦
+      "https://hooks.example.com/in --port 8080"
+  ["mcp-server-search", "AbCd1234EfGh5678IjKl9012MnOp"]      ↦ "mcp-server-search <redacted>"
+  ["sk-bare-secret", "Authorization: Bearer header-secret"]  ↦ "<redacted> Authorization:<redacted>"

@@ -1,0 +1,28 @@
+gives spread_json
+
+use std/format/json (Json)
+use std/text/text (repeat)
+use json (written)
+
+spread_json : Json → Text
+  value ↦ spread value 0
+
+indent : ℤ → Text
+  depth ↦ repeat "  " depth
+
+spread : Json × ℤ → Text
+  trust finishes
+  Arr (one ∷ more), depth  ↦ "[\n"
+      ⧺ join (map (one ∷ more) (item ↦ indent (depth + 1) ⧺ spread item (depth + 1))) ",\n" ⧺ "\n"
+      ⧺ indent depth ⧺ "]"
+  Obj (one ∷ more), depth  ↦ "{\n"
+      ⧺ join
+          (map (one ∷ more) (name, item ↦
+              indent (depth + 1) ⧺ written (Str name) ⧺ ": " ⧺ spread item (depth + 1)))
+          ",\n" ⧺ "\n" ⧺ indent depth ⧺ "}"
+  value, _                 ↦ written value
+
+test spread_json from "serde_json 1.0.157, to_string_pretty"
+  Arr []  ↦ "[]"
+  Arr [Obj [("a", Whole 1), ("b", Obj [])], Null]  ↦
+      "[\n  {\n    \"a\": 1,\n    \"b\": {}\n  },\n  null\n]"

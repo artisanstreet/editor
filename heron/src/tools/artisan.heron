@@ -1,0 +1,298 @@
+gives Crafting, artisan_tools, artisan_instructions, artisan_listing, artisan_used
+
+use std/format/json (Json)
+use api/failure (Failure, internal)
+use api/thread (StoredItem, Thread)
+use daemon/profile (Role, thread_role)
+use json (text_at, with_member)
+use routes/app (App)
+use runs/hub (Hub)
+use runs/store (is_switched_on, thread_known)
+use runs/extensions/prompt (Prompting)
+use runs/servers/signing (Signing)
+use store/live/store (Reading, Writing)
+use tools/afar (agent_near, thread_near)
+use tools/agents as agents
+use tools/arguments
+use tools/assistant (Assisting, assistant_asked, is_assistant_tool)
+use tools/catalog (
+    canonical_name, is_memory_tool, is_visible, name_of, role_of_conversation, tools_for)
+use tools/editor (settings_opened, thread_opened)
+use tools/harnesses as harnesses
+use tools/hosts as hosts
+use tools/memories as memories
+use tools/preferences as preferences
+use tools/projects as projects
+use tools/reading (Whose, item_asked, item_read, page_json, page_read, thread_read, ItemFound)
+use tools/scope (Access, restricted)
+use tools/searching (threads_grepped, threads_searched)
+use tools/servers/settings as servers
+use tools/serving (ToolCall, ToolSet)
+use tools/skills as skills
+use tools/threads as threads
+use tools/told (Told, shown, words_told)
+use tools/usage (Measuring, usage_told)
+use tools/workers (
+    files_found, harnesses_listed, models_listed, worker_shown, worker_thread, workers_listed)
+
+ports Crafting = Assisting, Measuring, Prompting, Writing, Signing, agents.Delegating,
+    projects.Registering, skills.Collecting, harnesses.Harnessing, servers.Serving
+
+instructions = "Artisan provides access to this workspace. Use search_threads and read_thread for past decisions. Search and grep cover all accessible projects on this Forge by default. Use scope=project for this project. Lists and file activity default to this project. Only the personal assistant and regular threads can broaden discovery with scope=host. Top-level and child workers are both discoverable; parent restricts the scope. Administrative tools change only what the user asked for. navigate_user is false unless navigation was requested. User questions and approvals can only be answered by the user; questions from agents you started are yours to answer with answer_agent. Use the tools listed for this session."
+
+memory_instructions = " All harnesses share memory. Call recall once at the start of a new task. Reuse the index for the rest of that task. Use remember for durable facts and forget for errors."
+
+artisan_tools : Text → ToolSet
+  version ↦ ToolSet {
+      name = "artisan",
+      title = "Artisan",
+      version,
+      canonical = canonical_name,
+      available}
+
+available : Text → List Json
+  thread ↦ tools_for (role_of_conversation thread)
+
+has_memories : Hub → Task Bool ✗ Failure needs Reading
+  hub ⇒ ⇒ is_switched_on hub.store "memories"
+      ▷ (✗ why ✗ forge_step "check whether agents may use memories" why)
+
+artisan_instructions : Hub → Task Text ✗ Failure needs Reading
+  hub ⇒
+    remembers ← has_memories hub
+    ! remembers ▷ (True ↦ instructions ⧺ memory_instructions; False ↦ instructions)
+
+artisan_listing : Hub × Text → Task (List Json) ✗ Failure needs Reading
+  hub, id ⇒
+    role      = role_of_conversation id
+    is_drone  ← role ▷ (Some _ ↦ not_a_drone (); None ↦ drone_at hub id)
+    remembers ← has_memories hub
+    ! keep (tools_for role) (tool ↦
+        (¬ is_drone ∨ is_visible Drone (canonical_name (name_of tool)))
+            ∧ (remembers ∨ ¬ is_memory_tool (name_of tool)))
+
+not_a_drone : 𝟙 → Task Bool ✗ Failure
+  () ⇒ ! False
+
+drone_at : Hub × Text → Task Bool ✗ Failure needs Reading
+  hub, id ⇒
+    thread ← calling_thread hub id
+    ! thread_role thread = Some Drone
+
+calling_thread : Hub × Text → Task Thread ✗ Failure needs Reading
+  hub, id ⇒
+    found ← thread_known hub.store id
+        ▷ (✗ why ✗ forge_step ("check that thread " ⧺ id ⧺ " still exists") why)
+    ! found ▷ (
+        Some thread ↦ thread;
+        None        ✗ refused "The thread this MCP address was issued to no longer exists.")
+
+artisan_used : App × ToolCall → Task Told ✗ Failure needs Crafting
+  app, call ⇒
+    thread ← calling_thread app.hub call.caller
+    name   = canonical_name call.name
+    access ← restricted app.hub thread name call.arguments
+    ⇒ access ▷ (
+        OneItem item             ↦ owned_page app.hub item call.arguments;
+        Within project arguments ↦ used app (Use {
+            thread,
+            raw = call.name,
+            name,
+            arguments,
+            project = Some project});
+        Unrestricted arguments   ↦ used app (Use {
+            thread,
+            raw = call.name,
+            name,
+            arguments,
+            project = None}))
+
+Use = Use {thread : Thread, raw : Text, name : Text, arguments : Json, project : Maybe Text}
+
+missing_item : Text → Failure
+  item ↦ refused
+      ("Item " ⧺ item
+          ⧺ " was not found in the requested conversation. For another machine, pass the full artisan://thread/<machine>/<thread> link.")
+
+bad_offset : Text × ℤ → Failure
+  item, offset ↦ refused
+      ("Offset " ⧺ decimal offset ⧺ " is not a UTF-8 boundary in item " ⧺ item
+          ⧺ ". Use the returned next_offset.")
+
+page_told : ItemFound → Told ✗ Failure
+  found ↦ shown (page_json found missing_item bad_offset)
+
+owned_page : Hub × StoredItem × Json → Task Told ✗ Failure needs Reading
+  hub, item, arguments ⇒
+    found ← page_read hub item (item_asked arguments)
+    ! page_told found
+
+item_page : Hub × Json → Task Told ✗ Failure needs Crafting
+  hub, arguments ⇒
+    arguments ← thread_near hub arguments
+    asked     = item_asked arguments
+    owner     = text_at arguments "thread" ▷ (Some id ↦ Some (thread_in id); None ↦ None)
+    found     ← item_read hub owner asked ▷ (✗ why ✗ forge_step ("read item " ⧺ asked.item) why)
+    ! page_told found
+
+used : App × Use → Task Told ✗ Failure needs Crafting
+  app, asked ⇒ ⇒ asked.name ▷ (
+      "read_thread_item"            ↦ item_page app.hub asked.arguments;
+      "list_active_agents"          ↦ workers_shown app.hub asked;
+      "list_active_threads"         ↦ workers_shown app.hub asked;
+      "list_agents"                 ↦ workers_shown app.hub asked;
+      "list_threads"                ↦ workers_shown app.hub asked;
+      "get_agent"                   ↦ one_shown app.hub asked;
+      "get_thread"                  ↦ one_shown app.hub asked;
+      "list_models"                 ↦ models_shown app.hub asked;
+      "find_threads_touching_files" ↦ files_shown app.hub asked;
+      name                          ↦ is_assistant_tool name ▷ (
+          True  ↦ assistant_shown app.hub asked;
+          False ↦ asked.name = "list_harnesses" ∧ asked.raw ≠ "harnesses" ▷ (
+              True  ↦ harnesses_shown app.hub;
+              False ↦ worded app asked)))
+
+workers_shown : Hub × Use → Task Told ✗ Failure needs Crafting
+  hub, asked ⇒
+    page ← workers_listed hub asked.thread asked.name asked.raw asked.arguments
+    ! shown page
+
+one_shown : Hub × Use → Task Told ✗ Failure needs Crafting
+  hub, asked ⇒
+    worker ← worker_shown hub asked.project asked.name asked.arguments
+    ! shown worker
+
+models_shown : Hub × Use → Task Told ✗ Failure needs Crafting
+  hub, asked ⇒
+    models ← models_listed hub asked.arguments
+    ! shown models
+
+files_shown : Hub × Use → Task Told ✗ Failure needs Crafting
+  hub, asked ⇒
+    touched ← files_found hub asked.thread asked.raw asked.arguments
+    ! shown touched
+
+harnesses_shown : Hub → Task Told ✗ Failure needs Crafting
+  hub ⇒
+    found ← harnesses_listed hub
+    ! shown found
+
+assistant_shown : Hub × Use → Task Told ✗ Failure needs Crafting
+  hub, asked ⇒
+    answer ← assistant_asked hub asked.thread asked.name asked.arguments
+    ! shown answer
+
+worded : App × Use → Task Told ✗ Failure needs Crafting
+  app, asked ⇒
+    words ← words_for app asked
+    ! words_told words
+
+words_for : App × Use → Task Text ✗ Failure needs Crafting
+  app, asked ⇒ ⇒ asked.name ▷ (
+      "create_thread"             ↦ thread_begun app.hub asked;
+      "spawn_agent"               ↦ agent_begun app.hub asked;
+      "message_thread"            ↦ message_passed app.hub asked;
+      "read_thread"               ↦ transcript_read app.hub asked;
+      "read_agent"                ↦ agent_read app.hub asked;
+      "message_agent"             ↦ with_child app.hub asked;
+      "answer_agent"              ↦ with_child app.hub asked;
+      "cancel_agent"              ↦ with_child app.hub asked;
+      "wait_for_agents"           ↦ agents.agents_waited app.hub asked.thread.id asked.arguments;
+      "search_threads"            ↦ threads_searched app asked.thread asked.arguments;
+      "grep_threads"              ↦ threads_grepped app asked.thread asked.arguments;
+      "cancel_thread"             ↦ threads.thread_stopped app.hub asked.thread.id asked.arguments;
+      "update_thread"             ↦ threads.thread_updated app.hub asked.thread.id asked.arguments;
+      "list_requests"             ↦ threads.requests_listed app.hub;
+      "list_harnesses"            ↦ harnesses.harnesses_told app.hub;
+      "open_thread"               ↦ thread_opened app.hub asked.arguments;
+      "open_settings"             ↦ settings_opened app.hub asked.arguments;
+      "list_settings"             ↦ preferences.settings_told app.hub;
+      "get_setting"               ↦ preferences.setting_told app.hub asked.arguments;
+      "set_setting"               ↦ preferences.setting_set app.hub asked.arguments;
+      "list_hosts"                ↦ hosts.hosts_told app.hub;
+      "remove_host"               ↦ hosts.host_removed app.hub asked.arguments;
+      "switch_host"               ↦ hosts.host_switched app.hub asked.arguments;
+      "list_projects"             ↦ projects.projects_told app.hub;
+      "add_project"               ↦ projects.project_registered app asked.arguments;
+      "remove_project"            ↦ projects.project_forgotten app.hub asked.arguments;
+      "list_mcp_servers"          ↦ servers.servers_listed app.hub;
+      "add_mcp_server"            ↦ servers.server_added app.hub asked.arguments;
+      "set_mcp_server_enabled"    ↦ servers.server_switched app.hub asked.arguments;
+      "remove_mcp_server"         ↦ servers.server_removed app.hub asked.arguments;
+      "sign_in_mcp_server"        ↦ servers.server_signed_in app.hub asked.arguments;
+      "sign_out_mcp_server"       ↦ servers.server_signed_out app.hub asked.arguments;
+      "list_skills"               ↦ skills.skills_told app.hub;
+      "set_skill_enabled"         ↦ skills.skill_set app.hub asked.arguments;
+      "install_skill"             ↦ skills.skill_added app.hub asked.arguments;
+      "search_marketplace"        ↦ skills.marketplace_told asked.arguments;
+      "install_marketplace_skill" ↦ skills.marketplace_added app.hub asked.arguments;
+      "adopt_skill"               ↦ skills.skill_adopted app.hub asked.arguments;
+      "discard_skill"             ↦ skills.skill_discarded app.hub asked.arguments;
+      "get_global_prompt"         ↦ harnesses.prompt_told app.hub;
+      "set_global_prompt"         ↦ harnesses.prompt_set app.hub asked.arguments;
+      "set_harness_default_model" ↦ harnesses.default_model_set app.hub asked.arguments;
+      "install_harness"           ↦ harnesses.harness_installed app asked.arguments;
+      "get_usage"                 ↦ usage_told app.hub asked.arguments;
+      name                        ↦ is_memory_tool name ▷ (
+          True  ↦ with_memory app.hub asked;
+          False ↦ unknown name))
+
+unknown : Text → Task Text ✗ Failure
+  name ⇒ ✗ internal ("no tool is called " ⧺ name)
+
+thread_begun : Hub × Use → Task Text ✗ Failure needs Crafting
+  hub, asked ⇒
+    hosts.ThisMachine ← hosts.host_resolved hub (hosts.host_named asked.arguments)
+    ⇒ threads.thread_created hub asked.thread.id asked.arguments
+
+agent_begun : Hub × Use → Task Text ✗ Failure needs Crafting
+  hub, asked ⇒
+    hosts.ThisMachine ← hosts.host_resolved hub (hosts.host_named asked.arguments)
+    ⇒ agents.agent_spawned hub asked.thread.id asked.arguments
+
+message_passed : Hub × Use → Task Text ✗ Failure needs Crafting
+  hub, asked ⇒
+    arguments ← thread_near hub asked.arguments
+    ⇒ threads.thread_messaged hub asked.thread.id arguments
+
+transcript_read : Hub × Use → Task Text ✗ Failure needs Crafting
+  hub, asked ⇒
+    arguments ← thread_near hub asked.arguments
+    ⇒ thread_read hub (AnyOf asked.thread.id) arguments
+
+agent_read : Hub × Use → Task Text ✗ Failure needs Crafting
+  hub, asked ⇒ ⇒ asked.raw = "agent_read" ▷ (
+      True  ↦ own_read hub asked;
+      False ↦ worker_read hub asked)
+
+own_read : Hub × Use → Task Text ✗ Failure needs Crafting
+  hub, asked ⇒
+    ← agent_near hub asked.thread.id asked.arguments
+    ⇒ agents.own_agent_read hub asked.thread.id asked.arguments
+
+worker_read : Hub × Use → Task Text ✗ Failure needs Crafting
+  hub, asked ⇒
+    agent  = text_at asked.arguments "agent" ▷ (
+        Some agent ↦ agent;
+        None       ✗ internal "agent is required")
+    thread ← worker_thread hub agent asked.project
+    ⇒ thread_read hub (AnyOf asked.thread.id)
+        (with_member (without asked.arguments "agent") "thread" (Str thread))
+
+with_child : Hub × Use → Task Text ✗ Failure needs Crafting
+  hub, asked ⇒
+    ← agent_near hub asked.thread.id asked.arguments
+    ⇒ asked.name ▷ (
+        "message_agent" ↦ agents.agent_messaged hub asked.thread.id asked.arguments;
+        "answer_agent"  ↦ agents.agent_replied hub asked.thread.id asked.arguments;
+        _               ↦ agents.agent_halted hub asked.thread.id asked.arguments)
+
+with_memory : Hub × Use → Task Text ✗ Failure needs Crafting
+  hub, asked ⇒
+    ← memories.memories_allowed hub
+    ⇒ asked.name ▷ (
+        "remember"        ↦ memories.memory_saved hub asked.thread asked.arguments;
+        "forget"          ↦ memories.memory_forgotten hub asked.thread asked.arguments;
+        "search_memories" ↦ memories.memories_sought hub asked.thread asked.arguments;
+        "memory_history"  ↦ memories.memory_past hub asked.thread asked.arguments;
+        _                 ↦ memories.memories_recalled hub asked.thread.project_id asked.arguments)

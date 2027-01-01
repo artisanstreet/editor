@@ -1,0 +1,32 @@
+gives Told ⊎, Content ⊎, words_told, shown, told_json
+
+use std/format/json (Json)
+use api/failure (Failure, internal)
+use json (written)
+
+Content = Words Text ⊎ Picture {mime : Text, data : Text}
+
+Told = Told {content : List Content, structured : Maybe Json}
+
+most_shown_bytes = 256 * 1024
+
+words_told : Text → Told
+  words ↦ Told [Words words] None
+
+shown : Json → Told ✗ Failure
+  value ↦ size > most_shown_bytes ▷ (
+      True  ✗ internal
+          ("response is " ⧺ decimal size
+              ⧺ " bytes, over 256 KiB; use a smaller limit or narrower filters");
+      False ↦ Told [Words text] (Some value))
+      where text = written value,
+            size = #(bytes text)
+
+told_json : Told × Bool → Json
+  told, is_error ↦ Obj
+      ([("content", Arr (map told.content content_json)), ("isError", Flag is_error)]
+          ⧺ (told.structured ▷ (Some value ↦ [("structuredContent", value)]; None ↦ [])))
+
+content_json : Content → Json
+  Words words        ↦ Obj [("type", Str "text"), ("text", Str words)]
+  Picture mime data  ↦ Obj [("type", Str "image"), ("mimeType", Str mime), ("data", Str data)]

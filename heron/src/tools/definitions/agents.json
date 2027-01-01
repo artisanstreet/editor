@@ -1,0 +1,262 @@
+[
+  {
+    "name": "spawn_agent",
+    "description": "Starts a child agent on any harness and model, working on `prompt` alone: nothing of this conversation goes along, so the prompt is the whole brief. Left-out settings come from this thread; when the harness differs or a value doesn't fit, a default is used and named in `warnings`. Returns at once with the agent's id. Then wait_for_agents for its result, or set background=true and the result arrives as a message when it finishes. The user sees the agent with its harness in the Agents panel. `host` names the machine it runs on (list_hosts); on another machine the agent takes this thread's settings as they are, works in the project with this project's name there, and message_agent, answer_agent, read_agent, cancel_agent and wait_for_agents reach it the same way.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": "string",
+          "description": "The machine to run it on: `here` for this thread's machine, or a name or id from list_hosts."
+        },
+        "task": {
+          "type": "string",
+          "description": "A few words naming the work; the agent's label."
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "harness": {
+          "type": "string",
+          "description": "claude, codex, opencode or antigravity"
+        },
+        "model": {
+          "type": "string"
+        },
+        "effort": {
+          "type": "string",
+          "description": "An effort id from list_models. For OpenCode reasoning choices use variant."
+        },
+        "speed": {
+          "type": "string",
+          "description": "A speed id from list_models."
+        },
+        "variant": {
+          "type": "string",
+          "description": "A variant id from list_models (including OpenCode reasoning choices)."
+        },
+        "context_window": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000000,
+          "description": "A context_windows override_tokens value from list_models. Use options.context_window=null to restore the standard window."
+        },
+        "options": {
+          "type": "object",
+          "additionalProperties": true,
+          "description": "Engine-specific options, merged over inherited options for the same harness and model. context_window takes precedence over options.context_window."
+        },
+        "background": {
+          "type": "boolean"
+        },
+        "images": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Absolute paths of image files on this machine to attach. Threads on another machine take none."
+        },
+        "project": {
+          "type": "string",
+          "description": "On another machine, the project there; default this project's name."
+        }
+      },
+      "required": [
+        "host",
+        "task",
+        "prompt"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": false
+    }
+  },
+  {
+    "name": "wait_for_agents",
+    "description": "Waits until the agents settle or ask something (with any=true: until one does), up to timeout_seconds (default 300, at most 540), and returns each one's state, its open questions and, once done, its last reply. Answer a question with answer_agent, then call again to keep waiting.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "agents": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "any": {
+          "type": "boolean"
+        },
+        "timeout_seconds": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "agents"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": true
+    }
+  },
+  {
+    "name": "message_agent",
+    "description": "Send a follow-up to a child agent you spawned, using its agent ID.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "images": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Absolute paths of image files on this machine to attach. Threads on another machine take none."
+        }
+      },
+      "required": [
+        "agent",
+        "text"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": false
+    }
+  },
+  {
+    "name": "answer_agent",
+    "description": "Answers a question one of your agents asked. The question and its id come in a message or from wait_for_agents. Answer from what you know; when only the user can decide, ask the user in this thread first and pass the answer on.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "type": "string"
+        },
+        "question": {
+          "type": "string",
+          "description": "The question's id."
+        },
+        "answers": {
+          "type": "array",
+          "description": "One answer per part, in order: an option's label or your own words, a list of labels where several can be chosen, or null to skip.",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "required": [
+        "agent",
+        "question",
+        "answers"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": false
+    }
+  },
+  {
+    "name": "read_agent",
+    "description": "Read a discovered peer or child worker's conversation, using its thread or agent ID. read_thread_item continues long items.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "include_output": {
+          "type": "boolean",
+          "description": "Show tool output (failed commands always show theirs)."
+        },
+        "item": {
+          "type": "string",
+          "description": "Read around this item (from a search or grep hit)."
+        },
+        "before": {
+          "type": "integer",
+          "description": "With item: how many items before it (default 5)."
+        },
+        "after": {
+          "type": "integer",
+          "description": "With item: how many items after it (default 5)."
+        },
+        "cursor": {
+          "type": "integer",
+          "description": "Without item: read items older than this (`older` from a previous page)."
+        },
+        "limit": {
+          "type": "integer",
+          "description": "Without item: how many of the newest items (default 20, at most 100)."
+        },
+        "whole": {
+          "type": "boolean",
+          "description": "Don't cut long texts (use with item and before=0, after=0 for one whole item)."
+        },
+        "agent": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": true
+    }
+  },
+  {
+    "name": "cancel_agent",
+    "description": "Stops one of this thread's spawned agents and every agent it started.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": false
+    }
+  }
+]

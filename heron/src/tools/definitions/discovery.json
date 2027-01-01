@@ -1,0 +1,1680 @@
+[
+  {
+    "name": "read_thread_item",
+    "description": "Read one long transcript item in bounded UTF-8 byte ranges. A local item ID is enough. For another machine keep the full thread link alongside the item ID. Use next_offset until null. Set include_output to include tool output.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "item": {
+          "type": "string"
+        },
+        "thread": {
+          "type": "string",
+          "description": "Local thread ID or the full artisan://thread/<machine>/<thread> link from read_thread. Required for another machine."
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64000,
+          "default": 16000
+        },
+        "include_output": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "item"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": true
+    },
+    "outputSchema": {
+      "type": "object",
+      "required": [
+        "thread",
+        "item",
+        "offset",
+        "text",
+        "next_offset",
+        "total_bytes"
+      ],
+      "properties": {
+        "thread": {
+          "type": "string"
+        },
+        "item": {
+          "type": "string"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "text": {
+          "type": "string"
+        },
+        "next_offset": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "total_bytes": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    }
+  },
+  {
+    "name": "list_active_agents",
+    "description": "List running workers and workers waiting for user input in the current project.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "scope": {
+          "type": "string",
+          "enum": [
+            "project",
+            "host"
+          ],
+          "description": "Default current project on this Forge. host includes all accessible projects; resolved scope is returned."
+        },
+        "project": {
+          "type": "string",
+          "description": "Explicit project ID; otherwise caller's project."
+        },
+        "worktree": {
+          "type": "string",
+          "description": "Exact absolute project path."
+        },
+        "parent": {
+          "type": "string",
+          "description": "Only children of this thread. Omit to discover peer workers too."
+        },
+        "include_agents": {
+          "type": "boolean",
+          "description": "Include spawned threads; default true for agents, false for threads."
+        },
+        "archived": {
+          "type": "boolean",
+          "description": "Default false. Independent of execution status and unread state."
+        },
+        "unread": {
+          "type": "boolean"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "cursor": {
+          "type": "string",
+          "description": "Opaque next_cursor from a previous page."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200,
+          "default": 30
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": true
+    },
+    "outputSchema": {
+      "type": "object",
+      "required": [
+        "observed_at",
+        "scope",
+        "workers",
+        "next_cursor"
+      ],
+      "properties": {
+        "observed_at": {
+          "type": "integer"
+        },
+        "scope": {
+          "type": "object",
+          "required": [
+            "host",
+            "project",
+            "worktree",
+            "default",
+            "worktree_source"
+          ],
+          "properties": {
+            "host": {
+              "const": "current_forge"
+            },
+            "project": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "worktree": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "default": {
+              "type": "string"
+            },
+            "worktree_source": {
+              "type": "string"
+            }
+          }
+        },
+        "workers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "agent",
+              "thread",
+              "title",
+              "parent_thread",
+              "harness",
+              "model",
+              "execution_state",
+              "latest_run",
+              "last_activity_at",
+              "archived",
+              "unread",
+              "project",
+              "follow_up"
+            ],
+            "properties": {
+              "agent": {
+                "type": "string"
+              },
+              "thread": {
+                "type": "string"
+              },
+              "title": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "parent_thread": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "harness": {
+                "type": "string"
+              },
+              "model": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "execution_state": {
+                "enum": [
+                  "waiting_for_user",
+                  "running",
+                  "idle"
+                ]
+              },
+              "latest_run": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "required": [
+                      "id",
+                      "thread_id",
+                      "engine"
+                    ],
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "thread_id": {
+                        "type": "string"
+                      },
+                      "engine": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "last_activity_at": {
+                "type": "integer"
+              },
+              "archived": {
+                "type": "boolean"
+              },
+              "unread": {
+                "type": "boolean"
+              },
+              "project": {
+                "type": "object",
+                "required": [
+                  "id",
+                  "path",
+                  "name"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                }
+              },
+              "follow_up": {
+                "type": "object",
+                "required": [
+                  "inspect",
+                  "read"
+                ],
+                "properties": {
+                  "inspect": {
+                    "type": "string"
+                  },
+                  "read": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "next_cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "name": "list_active_threads",
+    "description": "Find conversations with ongoing work in the current project. Set include_agents=true to include child conversations.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "scope": {
+          "type": "string",
+          "enum": [
+            "project",
+            "host"
+          ],
+          "description": "Default current project on this Forge. host includes all accessible projects; resolved scope is returned."
+        },
+        "project": {
+          "type": "string",
+          "description": "Explicit project ID; otherwise caller's project."
+        },
+        "worktree": {
+          "type": "string",
+          "description": "Exact absolute project path."
+        },
+        "parent": {
+          "type": "string",
+          "description": "Only children of this thread. Omit to discover peer workers too."
+        },
+        "include_agents": {
+          "type": "boolean",
+          "description": "Include spawned threads; default true for agents, false for threads."
+        },
+        "archived": {
+          "type": "boolean",
+          "description": "Default false. Independent of execution status and unread state."
+        },
+        "unread": {
+          "type": "boolean"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "cursor": {
+          "type": "string",
+          "description": "Opaque next_cursor from a previous page."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200,
+          "default": 30
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": true
+    },
+    "outputSchema": {
+      "type": "object",
+      "required": [
+        "observed_at",
+        "scope",
+        "workers",
+        "next_cursor"
+      ],
+      "properties": {
+        "observed_at": {
+          "type": "integer"
+        },
+        "scope": {
+          "type": "object",
+          "required": [
+            "host",
+            "project",
+            "worktree",
+            "default",
+            "worktree_source"
+          ],
+          "properties": {
+            "host": {
+              "const": "current_forge"
+            },
+            "project": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "worktree": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "default": {
+              "type": "string"
+            },
+            "worktree_source": {
+              "type": "string"
+            }
+          }
+        },
+        "workers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "agent",
+              "thread",
+              "title",
+              "parent_thread",
+              "harness",
+              "model",
+              "execution_state",
+              "latest_run",
+              "last_activity_at",
+              "archived",
+              "unread",
+              "project",
+              "follow_up"
+            ],
+            "properties": {
+              "agent": {
+                "type": "string"
+              },
+              "thread": {
+                "type": "string"
+              },
+              "title": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "parent_thread": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "harness": {
+                "type": "string"
+              },
+              "model": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "execution_state": {
+                "enum": [
+                  "waiting_for_user",
+                  "running",
+                  "idle"
+                ]
+              },
+              "latest_run": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "required": [
+                      "id",
+                      "thread_id",
+                      "engine"
+                    ],
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "thread_id": {
+                        "type": "string"
+                      },
+                      "engine": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "last_activity_at": {
+                "type": "integer"
+              },
+              "archived": {
+                "type": "boolean"
+              },
+              "unread": {
+                "type": "boolean"
+              },
+              "project": {
+                "type": "object",
+                "required": [
+                  "id",
+                  "path",
+                  "name"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                }
+              },
+              "follow_up": {
+                "type": "object",
+                "required": [
+                  "inspect",
+                  "read"
+                ],
+                "properties": {
+                  "inspect": {
+                    "type": "string"
+                  },
+                  "read": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "next_cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "name": "list_agents",
+    "description": "List current and historical workers across the current project, including top-level and child agents. Use list_active_agents for ongoing work; parent explicitly restricts discovery to one parent's children.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "scope": {
+          "type": "string",
+          "enum": [
+            "project",
+            "host"
+          ],
+          "description": "Default current project on this Forge. host includes all accessible projects; resolved scope is returned."
+        },
+        "project": {
+          "type": "string",
+          "description": "Explicit project ID; otherwise caller's project."
+        },
+        "worktree": {
+          "type": "string",
+          "description": "Exact absolute project path."
+        },
+        "parent": {
+          "type": "string",
+          "description": "Only children of this thread. Omit to discover peer workers too."
+        },
+        "include_agents": {
+          "type": "boolean",
+          "description": "Include spawned threads; default true for agents, false for threads."
+        },
+        "archived": {
+          "type": "boolean",
+          "description": "Default false. Independent of execution status and unread state."
+        },
+        "unread": {
+          "type": "boolean"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "cursor": {
+          "type": "string",
+          "description": "Opaque next_cursor from a previous page."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200,
+          "default": 30
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": true
+    },
+    "outputSchema": {
+      "type": "object",
+      "required": [
+        "observed_at",
+        "scope",
+        "workers",
+        "next_cursor"
+      ],
+      "properties": {
+        "observed_at": {
+          "type": "integer"
+        },
+        "scope": {
+          "type": "object",
+          "required": [
+            "host",
+            "project",
+            "worktree",
+            "default",
+            "worktree_source"
+          ],
+          "properties": {
+            "host": {
+              "const": "current_forge"
+            },
+            "project": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "worktree": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "default": {
+              "type": "string"
+            },
+            "worktree_source": {
+              "type": "string"
+            }
+          }
+        },
+        "workers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "agent",
+              "thread",
+              "title",
+              "parent_thread",
+              "harness",
+              "model",
+              "execution_state",
+              "latest_run",
+              "last_activity_at",
+              "archived",
+              "unread",
+              "project",
+              "follow_up"
+            ],
+            "properties": {
+              "agent": {
+                "type": "string"
+              },
+              "thread": {
+                "type": "string"
+              },
+              "title": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "parent_thread": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "harness": {
+                "type": "string"
+              },
+              "model": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "execution_state": {
+                "enum": [
+                  "waiting_for_user",
+                  "running",
+                  "idle"
+                ]
+              },
+              "latest_run": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "required": [
+                      "id",
+                      "thread_id",
+                      "engine"
+                    ],
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "thread_id": {
+                        "type": "string"
+                      },
+                      "engine": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "last_activity_at": {
+                "type": "integer"
+              },
+              "archived": {
+                "type": "boolean"
+              },
+              "unread": {
+                "type": "boolean"
+              },
+              "project": {
+                "type": "object",
+                "required": [
+                  "id",
+                  "path",
+                  "name"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                }
+              },
+              "follow_up": {
+                "type": "object",
+                "required": [
+                  "inspect",
+                  "read"
+                ],
+                "properties": {
+                  "inspect": {
+                    "type": "string"
+                  },
+                  "read": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "next_cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "name": "list_threads",
+    "description": "List conversations in the current project, newest activity first, with current worker state. Pagination applies after filters. Use scope=host for other projects and include_agents=true for child conversations.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "scope": {
+          "type": "string",
+          "enum": [
+            "project",
+            "host"
+          ],
+          "description": "Default current project on this Forge. host includes all accessible projects; resolved scope is returned."
+        },
+        "project": {
+          "type": "string",
+          "description": "Explicit project ID; otherwise caller's project."
+        },
+        "worktree": {
+          "type": "string",
+          "description": "Exact absolute project path."
+        },
+        "parent": {
+          "type": "string",
+          "description": "Only children of this thread. Omit to discover peer workers too."
+        },
+        "include_agents": {
+          "type": "boolean",
+          "description": "Include spawned threads; default true for agents, false for threads."
+        },
+        "archived": {
+          "type": "boolean",
+          "description": "Default false. Independent of execution status and unread state."
+        },
+        "unread": {
+          "type": "boolean"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "cursor": {
+          "type": "string",
+          "description": "Opaque next_cursor from a previous page."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200,
+          "default": 30
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": true
+    },
+    "outputSchema": {
+      "type": "object",
+      "required": [
+        "observed_at",
+        "scope",
+        "workers",
+        "next_cursor"
+      ],
+      "properties": {
+        "observed_at": {
+          "type": "integer"
+        },
+        "scope": {
+          "type": "object",
+          "required": [
+            "host",
+            "project",
+            "worktree",
+            "default",
+            "worktree_source"
+          ],
+          "properties": {
+            "host": {
+              "const": "current_forge"
+            },
+            "project": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "worktree": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "default": {
+              "type": "string"
+            },
+            "worktree_source": {
+              "type": "string"
+            }
+          }
+        },
+        "workers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "agent",
+              "thread",
+              "title",
+              "parent_thread",
+              "harness",
+              "model",
+              "execution_state",
+              "latest_run",
+              "last_activity_at",
+              "archived",
+              "unread",
+              "project",
+              "follow_up"
+            ],
+            "properties": {
+              "agent": {
+                "type": "string"
+              },
+              "thread": {
+                "type": "string"
+              },
+              "title": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "parent_thread": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "harness": {
+                "type": "string"
+              },
+              "model": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "execution_state": {
+                "enum": [
+                  "waiting_for_user",
+                  "running",
+                  "idle"
+                ]
+              },
+              "latest_run": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "required": [
+                      "id",
+                      "thread_id",
+                      "engine"
+                    ],
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "thread_id": {
+                        "type": "string"
+                      },
+                      "engine": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "last_activity_at": {
+                "type": "integer"
+              },
+              "archived": {
+                "type": "boolean"
+              },
+              "unread": {
+                "type": "boolean"
+              },
+              "project": {
+                "type": "object",
+                "required": [
+                  "id",
+                  "path",
+                  "name"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "path": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                }
+              },
+              "follow_up": {
+                "type": "object",
+                "required": [
+                  "inspect",
+                  "read"
+                ],
+                "properties": {
+                  "inspect": {
+                    "type": "string"
+                  },
+                  "read": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "next_cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "name": "get_agent",
+    "description": "Inspect one worker's execution state, project, and conversation history. Accepts the thread ID or spawned agent ID from discovery.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "agent": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": true
+    },
+    "outputSchema": {
+      "type": "object",
+      "required": [
+        "observed_at",
+        "worker"
+      ],
+      "properties": {
+        "observed_at": {
+          "type": "integer"
+        },
+        "worker": {
+          "type": "object",
+          "required": [
+            "agent",
+            "thread",
+            "title",
+            "parent_thread",
+            "harness",
+            "model",
+            "execution_state",
+            "latest_run",
+            "last_activity_at",
+            "archived",
+            "unread",
+            "project",
+            "follow_up"
+          ],
+          "properties": {
+            "agent": {
+              "type": "string"
+            },
+            "thread": {
+              "type": "string"
+            },
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "parent_thread": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "harness": {
+              "type": "string"
+            },
+            "model": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "execution_state": {
+              "enum": [
+                "waiting_for_user",
+                "running",
+                "idle"
+              ]
+            },
+            "latest_run": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "thread_id",
+                    "engine"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "thread_id": {
+                      "type": "string"
+                    },
+                    "engine": {
+                      "type": "string"
+                    }
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "last_activity_at": {
+              "type": "integer"
+            },
+            "archived": {
+              "type": "boolean"
+            },
+            "unread": {
+              "type": "boolean"
+            },
+            "project": {
+              "type": "object",
+              "required": [
+                "id",
+                "path",
+                "name"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              }
+            },
+            "follow_up": {
+              "type": "object",
+              "required": [
+                "inspect",
+                "read"
+              ],
+              "properties": {
+                "inspect": {
+                  "type": "string"
+                },
+                "read": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "get_thread",
+    "description": "Inspect a conversation and its current worker. Use read_thread to retrieve messages and historical decisions.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "thread": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "thread"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": true
+    },
+    "outputSchema": {
+      "type": "object",
+      "required": [
+        "observed_at",
+        "worker"
+      ],
+      "properties": {
+        "observed_at": {
+          "type": "integer"
+        },
+        "worker": {
+          "type": "object",
+          "required": [
+            "agent",
+            "thread",
+            "title",
+            "parent_thread",
+            "harness",
+            "model",
+            "execution_state",
+            "latest_run",
+            "last_activity_at",
+            "archived",
+            "unread",
+            "project",
+            "follow_up"
+          ],
+          "properties": {
+            "agent": {
+              "type": "string"
+            },
+            "thread": {
+              "type": "string"
+            },
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "parent_thread": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "harness": {
+              "type": "string"
+            },
+            "model": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "execution_state": {
+              "enum": [
+                "waiting_for_user",
+                "running",
+                "idle"
+              ]
+            },
+            "latest_run": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "thread_id",
+                    "engine"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "thread_id": {
+                      "type": "string"
+                    },
+                    "engine": {
+                      "type": "string"
+                    }
+                  }
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "last_activity_at": {
+              "type": "integer"
+            },
+            "archived": {
+              "type": "boolean"
+            },
+            "unread": {
+              "type": "boolean"
+            },
+            "project": {
+              "type": "object",
+              "required": [
+                "id",
+                "path",
+                "name"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              }
+            },
+            "follow_up": {
+              "type": "object",
+              "required": [
+                "inspect",
+                "read"
+              ],
+              "properties": {
+                "inspect": {
+                  "type": "string"
+                },
+                "read": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "find_threads_touching_files",
+    "description": "Find reported file activity for exact absolute or project-relative paths. Use the project root even after changing working directory. For scope=host, supply absolute paths or set match_mode=contains to search for substrings. Past touches do not establish ownership.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "paths": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "maxItems": 32
+        },
+        "project": {
+          "type": "string"
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "project",
+            "host"
+          ]
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200
+        },
+        "cursor": {
+          "type": "string",
+          "description": "Opaque next_cursor from a previous page."
+        },
+        "match_mode": {
+          "type": "string",
+          "enum": [
+            "exact",
+            "contains"
+          ],
+          "default": "exact"
+        }
+      },
+      "required": [
+        "paths"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": true
+    },
+    "outputSchema": {
+      "type": "object",
+      "required": [
+        "scope",
+        "activity",
+        "next_cursor",
+        "coverage"
+      ],
+      "properties": {
+        "scope": {
+          "type": "object",
+          "required": [
+            "project",
+            "host"
+          ],
+          "properties": {
+            "project": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "host": {
+              "const": "current_forge"
+            }
+          }
+        },
+        "activity": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "thread",
+              "title",
+              "item",
+              "operation",
+              "path",
+              "created_at",
+              "currently_running"
+            ],
+            "properties": {
+              "thread": {
+                "type": "string"
+              },
+              "title": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "item": {
+                "type": "string"
+              },
+              "operation": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "created_at": {
+                "type": "integer"
+              },
+              "currently_running": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        "next_cursor": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "coverage": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  {
+    "name": "list_harnesses",
+    "description": "List harness installation, sign-in, default model, and discovery status without loading every model. Use list_models to find spawn_agent configuration choices.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": true
+    },
+    "outputSchema": {
+      "type": "object",
+      "required": [
+        "harnesses"
+      ],
+      "properties": {
+        "harnesses": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "harness",
+              "installation",
+              "sign_in",
+              "default_model",
+              "discovery",
+              "model_count"
+            ],
+            "properties": {
+              "harness": {
+                "enum": [
+                  "claude",
+                  "codex",
+                  "opencode",
+                  "antigravity"
+                ]
+              },
+              "installation": {
+                "type": "object",
+                "required": [
+                  "state"
+                ],
+                "properties": {
+                  "state": {
+                    "type": "string"
+                  }
+                }
+              },
+              "sign_in": {
+                "type": "object",
+                "required": [
+                  "state"
+                ],
+                "properties": {
+                  "state": {
+                    "type": "string"
+                  }
+                }
+              },
+              "default_model": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "discovery": {
+                "type": "object",
+                "required": [
+                  "state"
+                ],
+                "properties": {
+                  "state": {
+                    "type": "string"
+                  }
+                }
+              },
+              "model_count": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  {
+    "name": "list_models",
+    "description": "Find models and their supported configuration on one harness. Returns exact effort, variant, speed and context choices for spawn_agent. Defaults to a compact page; filter by query or model ID. Without a filter, lists the models the user's picker shows; set all=true to include the rest.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "harness": {
+          "type": "string",
+          "enum": [
+            "claude",
+            "codex",
+            "opencode",
+            "antigravity"
+          ]
+        },
+        "query": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "all": {
+          "type": "boolean",
+          "description": "Include models the user's picker hides. Default false."
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        }
+      },
+      "required": [
+        "harness"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": true
+    },
+    "outputSchema": {
+      "type": "object",
+      "required": [
+        "harness",
+        "discovery",
+        "models",
+        "next_offset"
+      ],
+      "properties": {
+        "harness": {
+          "enum": [
+            "claude",
+            "codex",
+            "opencode",
+            "antigravity"
+          ]
+        },
+        "discovery": {
+          "type": "object",
+          "required": [
+            "state"
+          ],
+          "properties": {
+            "state": {
+              "type": "string"
+            }
+          }
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "name"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "next_offset": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      }
+    }
+  }
+]

@@ -1,0 +1,100 @@
+gives Harnessing, prompt_told, prompt_set, default_model_set, harness_installed, harnesses_told
+
+use std/data/list (find_first)
+use std/format/json (Json)
+use std/text/text (trim_end)
+use sqlite (DbError, SQLite)
+use api/discovery (discovery_words)
+use api/engine (EngineId, display_name, engine_name, engines)
+use api/failure (Failure)
+use api/install as install
+use api/model (Model, model_json)
+use api/sign_in as sign_in
+use api/status (EngineStatus)
+use fleet/bay (status_of)
+use fleet/door (Target)
+use fleet/tending (looked_at)
+use routes/app (App, Errand, errand_given)
+use runs/extensions/prompt (Prompting, prompt_replaced, prompt_shown)
+use runs/hub (Hub, Naming)
+use runs/store (saved)
+use store/choices as choices
+use store/live/store (Writing)
+use store/tx (Halt, Tx)
+use text/spacing (is_blank)
+use tools/arguments
+use tools/editor (page_opened_if)
+use tools/layout (spread_json)
+
+ports Harnessing = Prompting, Writing, Naming
+
+prompt_told : Hub → Task Text ✗ Failure needs Prompting
+  hub ⇒
+    prompt ← prompt_shown hub.homes ▷ (✗ why ✗ forge_step "load the global prompt" why)
+    ! is_blank prompt.text ▷ (True ↦ "The global prompt is empty."; False ↦ prompt.text)
+
+prompt_set : Hub × Json → Task Text ✗ Failure needs Harnessing
+  hub, arguments ⇒
+    words  = words_in arguments "text"
+    before ← prompt_shown hub.homes ▷ (✗ why ✗ forge_step "load the global prompt" why)
+    after  ← prompt_replaced hub.homes before.version words
+        ▷ (✗ why ✗ forge_step "save the global prompt" why)
+    note   ← page_opened_if hub (flag_in arguments "navigate_user") "global-prompt"
+    ! "Saved version " ⧺ decimal after.version ⧺ "." ⧺ note
+
+default_model_set : Hub × Json → Task Text ✗ Failure needs Harnessing
+  hub, arguments ⇒
+    engine = harness_in (words_in arguments "harness")
+    id     = words_in arguments "model"
+    bay    ← looked_at hub.fleet engine
+    model  = find_first (status_of bay).models (model ↦ model.id = id) ▷ (
+        Some model ↦ model;
+        None       ✗ refused (display_name engine ⧺ " has no model " ⧺ id ⧺ "; see list_models."))
+    ← saved hub.store "save the default model" (engine, model) chosen
+    note   ←
+        page_opened_if hub (flag_in arguments "navigate_user") ("engines/" ⧺ engine_name engine)
+    ! "New " ⧺ display_name engine ⧺ " threads start on " ⧺ id ⧺ "." ⧺ note
+
+chosen : Tx × (EngineId × Model) → Task (Tx × 𝟙) ✗ DbError ⊎ Halt needs SQLite
+  tx, (engine, model) ⇒
+    (tx, _) ← choices.model_chosen tx engine model
+    ! (tx, ())
+
+harness_installed : App × Json → Task Text ✗ Failure needs Naming
+  app, arguments ⇒
+    engine = harness_in (words_in arguments "harness")
+    ← errand_given app (ChangeVersion {engine, target = AnyVersion})
+    note   ←
+        page_opened_if app.hub (flag_in arguments "navigate_user") ("engines/" ⧺ engine_name engine)
+    ! "Installing " ⧺ display_name engine ⧺ "; list_harnesses shows when it's ready." ⧺ note
+
+harnesses_told : Hub → Task Text ✗ Failure needs now
+  hub ⇒
+    now  ← () @ now
+    rows ← each_harness hub now engines
+    ! trim_end (join rows "")
+
+each_harness : Hub × ℤ × List EngineId → Task (List Text) ✗ Failure
+  _, _, []                 ⇒ ! []
+  hub, now, engine ∷ rest  ⇒
+    bay  ← looked_at hub.fleet engine
+    rows ← each_harness hub now rest
+    ! harness_told (status_of bay) now ∷ rows
+
+harness_told : EngineStatus × ℤ → Text
+  status, now ↦ "### " ⧺ display_name status.engine ⧺ " (`" ⧺ engine_name status.engine ⧺ "`)\n\n"
+      ⧺ (is_installed ▷ (True ↦ sign_in_words status.sign_in; False ↦ "not installed"))
+      ⧺ (status.default_model ▷ (Some model ↦ " · new threads start on `" ⧺ model ⧺ "`"; None ↦ ""))
+      ⧺ "\n\n" ⧺ discovery_words status.discovery now ⧺ "\n\n"
+      ⧺ (is_installed ∧ status.models ≠ [] ▷ (True ↦ models_told status.models; False ↦ ""))
+      where is_installed = status.install ▷ (install.Installed _ _ ↦ True; _ ↦ False)
+
+sign_in_words : sign_in.SignInState → Text
+  sign_in.SignedIn _ _     ↦ "signed in"
+  sign_in.SignedOut        ↦ "signed out"
+  sign_in.LoggingIn _ _ _  ↦ "signing in"
+  _                        ↦ "sign-in unknown"
+
+models_told : List Model → Text
+  models ↦ "Use effort, speed and variant ids exactly as listed. OpenCode reasoning choices use variant. Defaults are default_effort, default_variant and speeds[].default. context_window is the standard token count; context_windows[].override_tokens is the value to request an alternate window. Omitted optional fields mean none are advertised.\n\n```json\n"
+      ⧺ spread_json (Arr (map models model_json)) ⧺ "\n```\n\n"

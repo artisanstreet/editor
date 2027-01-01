@@ -1,0 +1,139 @@
+gives thread_told, agent_told, agents_told, with_warnings, cell, search_told, grep_told,
+    with_coverage
+
+use std/data/list (flat_map)
+use std/text/text (replace)
+use api/agent (AgentState)
+use api/engine (EngineId, display_name)
+use api/recall (GrepMatch, GrepPage, SearchHit, SearchPage)
+use api/thread (Thread, is_unread)
+use runs/agents/asked (question_described)
+use runs/agents/info (AgentInfo)
+use store/answering (AgentQuestion)
+use store/live/building (RecallIndex)
+use text/spacing (is_blank, trimmed, trimmed_end, words)
+use transcript/pieces (moment_words)
+
+one_line : Text → Text
+  written ↦ join (words written) " "
+
+cell : Text → Text
+  written ↦ replace (one_line written) "|" "\\|"
+
+title_words : Maybe Text → Text
+  Some title  ↦ is_blank title ▷ (True ↦ "Untitled thread"; False ↦ title)
+  None        ↦ "Untitled thread"
+
+thread_told : Thread × Bool → Text
+  thread, is_live ↦ "**" ⧺ title_words thread.title ⧺ "** · " ⧺ display_name thread.config.engine
+      ⧺ (thread.config.model ▷ (Some model ↦ " (" ⧺ model ⧺ ")"; None ↦ ""))
+      ⧺ (states_of thread is_live ▷ ([] ↦ ""; states ↦ " · " ⧺ join states ", ")) ⧺ " `" ⧺ thread.id
+      ⧺ "`"
+
+states_of : Thread × Bool → List Text
+  thread, is_live ↦ flat_map
+      [
+          (is_live, "working"),
+          (is_unread thread, "unread"),
+          (thread.is_archived, "archived"),
+          (thread.spawned_by ≠ None, "agent")]
+      (is_so, state ↦ is_so ▷ (True ↦ [state]; False ↦ []))
+
+with_warnings : Text × List Text → Text
+  told, warnings ↦ told ⧺ join (map warnings (warning ↦ "\nNote: " ⧺ warning ⧺ "\n")) ""
+
+agent_told : AgentInfo → Text
+  info ↦ agents_told [info]
+
+agents_told : List AgentInfo → Text
+  infos ↦ join (map infos one_agent) "\n---\n\n"
+
+one_agent : AgentInfo → Text
+  info ↦ with_warnings
+      ("**" ⧺ info.task ⧺ "** · " ⧺ display_name info.harness
+          ⧺ ((info.model, reasoning) ▷ (
+              (Some model, Some level) ↦ " (" ⧺ model ⧺ ", " ⧺ level ⧺ ")";
+              (Some model, None)       ↦ " (" ⧺ model ⧺ ")";
+              (None, Some level)       ↦ " (" ⧺ level ⧺ ")";
+              (None, None)             ↦ ""))
+          ⧺ (info.machine ▷ (Some machine ↦ " on " ⧺ machine.label; None ↦ "")) ⧺ " · "
+          ⧺ state_words info.state ⧺ " `" ⧺ info.agent ⧺ "`\n"
+          ⧺ (info.error ▷ (Some error ↦ "\nError: " ⧺ error ⧺ "\n"; None ↦ ""))
+          ⧺ join (map info.questions asked_told) ""
+          ⧺ (info.result ▷ (Some reply ↦ "\n" ⧺ trimmed reply ⧺ "\n"; None ↦ "")))
+      info.warnings
+      where reasoning = info.harness = OpenCode ▷ (True ↦ info.variant; False ↦ info.effort)
+
+state_words : AgentState → Text
+  Working         ↦ "working"
+  WaitingForUser  ↦ "waiting for the user"
+  Done            ↦ "done"
+  Failed          ↦ "failed"
+  Cancelled       ↦ "stopped"
+
+asked_told : AgentQuestion → Text
+  asked ↦ "\nAsks you ("
+      ⧺ (asked.is_blocking ▷ (
+          True  ↦ "it waits for the answer";
+          False ↦ "it keeps working meanwhile")) ⧺ "). " ⧺ question_described asked ⧺ "\n"
+
+with_coverage : RecallIndex × Text → Text
+  Built, told       ↦ told
+  Building, told    ↦
+      told ⧺ "\n\nForge is still indexing older items for search, so some may be missing."
+  Incomplete, told  ↦ told
+      ⧺ "\n\nForge couldn't finish indexing older items for search, so some may be missing until it restarts."
+
+who : Text → Text
+  "user"        ↦ "You"
+  "assistant"   ↦ "Reply"
+  "tool"        ↦ "Tool"
+  "agent"       ↦ "Agent"
+  "plan"        ↦ "Plan"
+  "question"    ↦ "Question"
+  "notice"      ↦ "Note"
+  "error"       ↦ "Error"
+  "image"       ↦ "Image"
+  "compaction"  ↦ "Checkpoint"
+  other         ↦ other
+
+Row = Row {thread : Text, title : Maybe Text, told : Text}
+
+grouped : List Row × Maybe Text → Text
+  [], _               ↦ ""
+  row ∷ rest, before  ↦ (before = Some row.thread ▷ (
+          True  ↦ "";
+          False ↦ (before = None ▷ (True ↦ ""; False ↦ "\n")) ⧺ "### " ⧺ title_words row.title
+              ⧺ " (thread " ⧺ row.thread ⧺ ")\n\n")) ⧺ row.told ⧺ grouped rest (Some row.thread)
+
+search_told : SearchPage × Bool → Text
+  SearchPage [] _, _  ↦ "No matches."
+  page, is_continued  ↦ grouped (map page.hits hit_row) None ⧺ "\n"
+      ⧺ (page.next ▷ (
+          Some next ↦ "More hits: call again with cursor " ⧺ next ⧺ ".\n\n";
+          None      ↦ is_continued ▷ (True ↦ "No more hits.\n\n"; False ↦ "")))
+      ⧺ "Use read_thread with the item ID to read around a hit.\n"
+
+hit_row : SearchHit → Row
+  hit ↦ Row {
+      thread = hit.thread_id,
+      title = hit.thread_title,
+      told = "- **" ⧺ who hit.kind ⧺ "**, " ⧺ moment_words hit.created_at ⧺ ": "
+          ⧺ one_line hit.snippet ⧺ " `" ⧺ hit.item_id ⧺ "`\n"}
+
+grep_told : GrepPage → Text
+  GrepPage [] None  ↦ "No matches."
+  page              ↦ trimmed_end
+      (grouped (map page.matches match_row) None
+          ⧺ (page.next ▷ (
+              Some next ↦ "More matches: call again with cursor " ⧺ next ⧺ ".\n";
+              None      ↦ "")))
+
+match_row : GrepMatch → Row
+  found ↦ Row {
+      thread = found.thread_id,
+      title = found.thread_title,
+      told = "**" ⧺ who found.kind ⧺ "**, " ⧺ moment_words found.created_at ⧺ ", line "
+          ⧺ decimal found.line ⧺ " `" ⧺ found.item_id ⧺ "`\n\n"
+          ⧺ join (map (found.before ⧺ [found.text] ⧺ found.after) (line ↦ "> " ⧺ line ⧺ "\n")) ""
+          ⧺ "\n"}

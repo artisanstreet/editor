@@ -1,0 +1,172 @@
+[
+  {
+    "name": "remember",
+    "description": "Save one fact to Artisan memory, shared by every harness. Saving a name that already exists in that scope replaces it. Kinds: user (who the user is), feedback (how they want you to work, with why), project (goals and constraints the code doesn't show), reference (pointers to external resources).",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$",
+          "description": "Use lowercase letters, digits and internal hyphens. Replace dots in versions with hyphens and keep the exact version in the body."
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "user",
+            "feedback",
+            "project",
+            "reference"
+          ]
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Write a short index line. Put the details in body."
+        },
+        "inferred": {
+          "type": "boolean",
+          "description": "True for an inference. Leave false for a fact the user stated."
+        },
+        "body": {
+          "type": "string",
+          "description": "The fact. For feedback and project, follow it with Why: and How to apply: lines"
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "project",
+            "global"
+          ],
+          "default": "project",
+          "description": "project: only threads in this project see it. global: every thread in every project sees it; use for facts about the user and how they want agents to work."
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "description",
+        "body"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": false
+    }
+  },
+  {
+    "name": "forget",
+    "description": "Delete a memory that turned out to be wrong or no longer applies.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "project",
+            "global"
+          ],
+          "default": "project",
+          "description": "project: only threads in this project see it. global: every thread in every project sees it; use for facts about the user and how they want agents to work."
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "openWorldHint": false,
+      "idempotentHint": false
+    }
+  },
+  {
+    "name": "search_memories",
+    "description": "Find relevant current memories by topic in this project and global preferences. Returns the most relevant matches with sources. Use memory_history for superseded facts.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": true
+    }
+  },
+  {
+    "name": "memory_history",
+    "description": "Inspect the current and previous versions of a memory, newest first, with their sources. Correct a fact using remember with the same name and scope. Forget deletes its entire history.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "scope": {
+          "type": "string",
+          "enum": [
+            "project",
+            "global"
+          ],
+          "default": "project",
+          "description": "project: only threads in this project see it. global: every thread in every project sees it; use for facts about the user and how they want agents to work."
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": true
+    }
+  },
+  {
+    "name": "recall",
+    "description": "Call once without names when a new task starts to get the index, global memories first and then this project's. Reuse that index until it changes. Pass names to read the full entries.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "names": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "openWorldHint": false,
+      "idempotentHint": true
+    }
+  }
+]

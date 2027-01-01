@@ -1,0 +1,338 @@
+gives workers_listed, worker_shown, worker_thread, harnesses_listed, models_listed, files_found
+
+use std/data/list (any, drop, find_first, flat_map, take, try_map, zip)
+use std/format/json (Json, member)
+use std/number/integer (larger, smaller)
+use std/text/text (ends_with, holds, lower, starts_with, without_end)
+use sqlite (DbError, SQLite)
+use api/discovery (discovery_json)
+use api/engine (EngineId, engine_name, engine_named, engines)
+use api/failure (Failure, internal)
+use api/install (install_json)
+use api/listing (ThreadCursor)
+use api/model (Model, model_json)
+use api/recall (FilePage, FileTouch, Worker, WorkerPage, WorkerQuery)
+use api/setting (is_on, switch_in)
+use api/sign_in (sign_in_json)
+use api/status (EngineStatus)
+use api/thread (Thread, is_unread, project_json, run_json)
+use fleet/bay (status_of)
+use fleet/tending (looked_at)
+use json (at, count_at, text_at)
+use models/lineup (visible_models)
+use runs/hub (Hub)
+use runs/store (looked_up, project_known, setting)
+use store/live/store (Reading, scanned)
+use store/recall/touching (Needles, file_activity)
+use store/tx (Halt, Tx, problem_failure)
+use store/workers (workers_found)
+use tools/arguments (forge_step, refused, texts_listed)
+use tools/live (threads_working)
+use tools/paths (Path, absolute_path, normalized)
+use wire
+
+listing_fields = [
+    "scope", "project", "worktree", "parent", "include_agents", "archived", "unread", "title",
+    "cursor", "limit", "state"]
+
+flag_at : Json × Text → Maybe Bool
+  arguments, name ↦ at arguments name ▷ (Flag state ↦ Some state; _ ↦ None)
+
+or_null : Maybe Text → Json
+  Some words  ↦ Str words
+  None        ↦ Null
+
+project_scope : Text × Maybe Text × Maybe Text → Maybe Text ✗ Failure
+  current, scope, project ↦ (scope ▷ (Some scope ↦ scope; None ↦ "project"), project) ▷ (
+      ("host", None)       ↦ None;
+      ("host", Some id)    ↦ Some id;
+      ("project", Some id) ↦ Some id;
+      ("project", None)    ↦ Some current;
+      (other, _)           ✗ internal ("scope must be project or host, not " ⧺ other))
+
+Listing = Listing {query : WorkerQuery, is_active : Bool}
+
+listing_in : Json × Thread × Text × Text → Listing ✗ Failure
+  arguments, caller, name, raw ↦ Listing {
+      query = WorkerQuery {
+          project = project_scope caller.project_id scope (text_at arguments "project"),
+          parent = raw = "agent_list" ▷ (True ↦ Some caller.id; False ↦ text_at arguments "parent"),
+          include_agents = flag_at arguments "include_agents" ▷ (
+              Some state ↦ state;
+              None       ↦ ends_with name "agents"),
+          active = is_active,
+          live_threads = [],
+          archived = Some (flag_at arguments "archived" ▷ (
+              Some known ↦ known;
+              None       ↦ state = Some "archived")),
+          unread = flag_at arguments "unread" ▷ (
+              Some known ↦ Some known;
+              None       ↦ state = Some "unread" ▷ (True ↦ Some True; False ↦ None)),
+          title = text_at arguments "title" ▷ (Some title ↦ title; None ↦ ""),
+          target = None,
+          cursor = text_at arguments "cursor" ▷ (
+              Some cursor ↦ Some (cursor_in cursor);
+              None        ↦ None),
+          worktree = text_at arguments "worktree" ▷ (
+              Some path ↦ Some (whole_path path);
+              None      ↦ None),
+          limit = count_at arguments "limit" ▷ (Some n ↦ n; None ↦ 30)},
+      is_active}
+      where state     = known_state (text_at arguments "state"),
+            is_active = starts_with name "list_active_" ∨ state = Some "working",
+            scope     = (raw, text_at arguments "scope") ▷ (
+                ("agent_list", _)     ↦ Some "host";
+                ("thread_list", None) ↦ Some "host";
+                (_, scope)            ↦ scope)
+
+known_state : Maybe Text → Maybe Text ✗ Failure
+  None        ↦ None
+  Some state  ↦ any ["working", "any", "archived", "unread"] (known ↦ known = state) ▷ (
+      True  ↦ Some state;
+      False ✗ internal ("unknown legacy state filter " ⧺ state))
+
+cursor_in : Text → ThreadCursor ✗ Failure
+  written ↦ decoded_text written shape (_ ↦ plain_style)
+      ▷ (✗ Unfit _ why ✗ internal ("read the cursor: " ⧺ why))
+
+whole_path : Text → Text ✗ Failure
+  written ↦ absolute_path written ▷ (Some path ↦ path; None ✗ unresolved written)
+
+unresolved : Text → Failure
+  path ↦ refused
+      ("Use an absolute path or a path inside the selected project. Cannot resolve "
+          ⧺ json_quoted path ⧺ ".")
+
+json_quoted : Text → Text
+  words ↦ encoded_text words shape (_ ↦ plain_style)
+
+workers_listed : Hub × Thread × Text × Text × Json → Task Json ✗ Failure needs Reading, now
+  hub, caller, name, raw, arguments ⇒
+    _       = unknown_field arguments listing_fields
+    listing = listing_in arguments caller name raw
+    working ← threads_working hub
+    page    ← looked_up hub.store "list the workers"
+        (listing.query {live_threads = listing.is_active ▷ (True ↦ working; False ↦ [])}) found_page
+    now     ← () @ now
+    ! Obj [
+        ("observed_at", Whole now),
+        (
+            "scope",
+            Obj [
+                ("host", Str "current_forge"),
+                ("project", or_null listing.query.project),
+                ("worktree", or_null listing.query.worktree),
+                ("default", Str "caller_project"),
+                ("worktree_source", Str "project_path")]),
+        ("workers", Arr (map page.workers (worker ↦ worker_json worker working))),
+        ("next_cursor", or_null page.next_cursor)]
+
+unknown_field : Json × List Text → 𝟙 ✗ Failure
+  Obj fields, known  ↦ find_first fields (name, _ ↦ ¬ any known (one ↦ one = name)) ▷ (
+      Some (name, _) ✗ internal ("read the arguments: unknown field `" ⧺ name ⧺ "`");
+      None           ↦ ())
+  _, _               ↦ ()
+
+found_page : Tx × WorkerQuery → Task (Tx × WorkerPage) ✗ DbError ⊎ Halt needs SQLite
+  tx, query ⇒ ⇒ workers_found tx query
+
+worker_json : Worker × List Text → Json
+  Worker thread project run awaits, working ↦ Obj [
+      ("agent", Str (thread.spawned_by ▷ (Some agent ↦ agent; None ↦ thread.id))),
+      ("thread", Str thread.id),
+      ("title", or_null thread.title),
+      ("parent_thread", or_null thread.parent_thread_id),
+      ("harness", Str (engine_name thread.config.engine)),
+      ("model", or_null thread.config.model),
+      (
+          "execution_state",
+          Str (awaits ▷ (
+              True  ↦ "waiting_for_user";
+              False ↦ any working (id ↦ id = thread.id) ▷ (True ↦ "running"; False ↦ "idle")))),
+      ("latest_run", run ▷ (Some run ↦ run_json run; None ↦ Null)),
+      ("last_activity_at", Whole thread.activity_at),
+      ("archived", Flag thread.is_archived),
+      ("unread", Flag (is_unread thread)),
+      ("project", project_json project),
+      ("follow_up", Obj [("inspect", Str "get_agent"), ("read", Str "read_thread")])]
+
+worker_found : Hub × Text × Maybe Text → Task Worker ✗ Failure needs Reading
+  hub, target, project ⇒
+    page   ← looked_up hub.store "find the worker"
+        (WorkerQuery {
+            project,
+            parent = None,
+            include_agents = True,
+            active = False,
+            live_threads = [],
+            archived = None,
+            unread = None,
+            title = "",
+            target = Some target,
+            cursor = None,
+            worktree = None,
+            limit = 2})
+        found_page
+    worker = page.workers ▷ (
+        [worker] ↦ worker;
+        found    ✗ internal
+            ("worker " ⧺ target ⧺ " not found or ambiguous (" ⧺ decimal (#found)
+                ⧺ " matches); use the exact thread ID from list_agents"))
+    ! worker
+
+worker_thread : Hub × Text × Maybe Text → Task Text ✗ Failure needs Reading
+  hub, target, project ⇒
+    worker ← worker_found hub target project
+    ! worker.thread.id
+
+worker_shown : Hub × Maybe Text × Text × Json → Task Json ✗ Failure needs Reading, now
+  hub, project, name, arguments ⇒
+    key     = name = "get_agent" ▷ (True ↦ "agent"; False ↦ "thread")
+    target  = text_at arguments key ▷ (Some target ↦ target; None ✗ internal (key ⧺ " is required"))
+    worker  ← worker_found hub target project
+    working ← threads_working hub
+    now     ← () @ now
+    ! Obj [("observed_at", Whole now), ("worker", worker_json worker working)]
+
+harnesses_listed : Hub → Task Json ✗ Failure
+  hub ⇒
+    rows ← each_harness hub engines
+    ! Obj [("harnesses", Arr rows)]
+
+each_harness : Hub × List EngineId → Task (List Json) ✗ Failure
+  _, []               ⇒ ! []
+  hub, engine ∷ rest  ⇒
+    bay  ← looked_at hub.fleet engine
+    rows ← each_harness hub rest
+    ! harness_json (status_of bay) ∷ rows
+
+harness_json : EngineStatus → Json
+  status ↦ Obj [
+      ("harness", Str (engine_name status.engine)),
+      ("installation", install_json status.install),
+      ("sign_in", sign_in_json status.sign_in),
+      ("default_model", or_null status.default_model),
+      ("discovery", discovery_json status.discovery),
+      ("model_count", Whole (#status.models))]
+
+curated_key = "curated_models"
+
+models_listed : Hub × Json → Task Json ✗ Failure needs Reading
+  hub, arguments ⇒
+    _      = unknown_field arguments ["harness", "query", "model", "all", "offset", "limit"]
+    engine = text_at arguments "harness"
+        ▷ (Some name ↦ engine_named name; None ↦ None)
+        ▷ (Some engine ↦ engine; None ✗ internal "read the arguments: missing field `harness`")
+    bay    ← looked_at hub.fleet engine
+    stored ← setting hub.store curated_key
+    status = status_of bay
+    query  = lower (text_at arguments "query" ▷ (Some query ↦ query; None ↦ ""))
+    model  = text_at arguments "model"
+    is_all = flag_at arguments "all" = Some True
+        ∨ model ≠ None
+        ∨ query ≠ ""
+        ∨ ¬ is_on (switch_in curated_key stored)
+    offset = count_at arguments "offset" ▷ (Some n ↦ n; None ↦ 0)
+    limit  = larger 1 (smaller 100 (count_at arguments "limit" ▷ (Some n ↦ n; None ↦ 20)))
+    left   = drop
+        (keep (visible_models engine status.models is_all) (one ↦ is_sought one query model)) offset
+    ! Obj [
+        ("harness", Str (engine_name engine)),
+        ("discovery", discovery_json status.discovery),
+        ("models", Arr (map (take left limit) model_json)),
+        ("next_offset", #left > limit ▷ (True ↦ Whole (offset + limit); False ↦ Null))]
+
+is_sought : Model × Text × Maybe Text → Bool
+  one, query, model ↦ (model = None ∨ model = Some one.id)
+      ∧ (query = "" ∨ holds (lower one.id) query ∨ holds (lower one.name) query)
+
+most_paths = 32
+
+paths_in : Json → List Text ✗ Failure
+  arguments ↦ text_at arguments "path" ▷ (
+      Some path ↦ [path];
+      None      ↦ member arguments "paths" ▷ (
+          Some (Arr _) ↦ texts_listed arguments "paths";
+          Some _       ✗ internal "read the arguments: a list of paths is needed here";
+          None         ✗ internal "paths is required"))
+
+counted_paths : List Text → List Text ✗ Failure
+  paths ↦ paths = [] ∨ #paths > most_paths ▷ (
+      True  ✗ internal ("provide 1..32 file paths, not " ⧺ decimal (#paths));
+      False ↦ paths)
+
+Sought = Sought {project : Maybe Text, needles : Needles, cursor : Maybe Text, limit : ℤ}
+
+files_found : Hub × Thread × Text × Json → Task Json ✗ Failure needs Reading
+  hub, caller, raw, arguments ⇒
+    paths   = counted_paths (paths_in arguments)
+    project =
+        project_scope caller.project_id (text_at arguments "scope") (text_at arguments "project")
+    is_part = (text_at arguments "match_mode" ▷ (
+            Some mode ↦ mode;
+            None      ↦ raw = "threads_touching" ▷ (True ↦ "contains"; False ↦ "exact")))
+        = "contains"
+    needles ← is_part ▷ (True ↦ just paths; False ↦ exact_paths hub project paths)
+    page    ← scanned hub.store
+            (Sought {
+                project,
+                needles = Needles {paths = needles, is_part},
+                cursor = text_at arguments "cursor",
+                limit = larger 1 (smaller 200 (count_at arguments "limit" ▷ (
+                    Some n ↦ n;
+                    None   ↦ 30)))})
+            touched
+        ▷ (✗ why ✗ forge_step "list the file activity" (problem_failure why))
+    working ← threads_working hub
+    ! Obj [
+        ("scope", Obj [("project", or_null project), ("host", Str "current_forge")]),
+        ("activity", Arr (map page.activity (touch ↦ touch_json touch working))),
+        ("next_cursor", or_null page.next_cursor),
+        ("coverage", Str "indexed tool-reported paths; historical activity is not ownership")]
+
+just : List Text → Task (List Text) ✗ Failure
+  paths ⇒ ! paths
+
+touched : Tx × Sought → Task (Tx × FilePage) ✗ DbError ⊎ Halt needs SQLite
+  tx, sought ⇒ ⇒ file_activity tx sought.project sought.needles sought.cursor sought.limit
+
+touch_json : FileTouch × List Text → Json
+  touch, working ↦ Obj [
+      ("thread", Str touch.thread),
+      ("title", or_null touch.title),
+      ("item", Str touch.item),
+      ("operation", Str touch.operation),
+      ("path", Str touch.path),
+      ("created_at", Whole touch.created_at),
+      ("currently_running", Flag (any working (id ↦ id = touch.thread)))]
+
+exact_paths : Hub × Maybe Text × List Text → Task (List Text) ✗ Failure needs Reading
+  hub, project, paths ⇒
+    known    = try_map paths path_known
+    absolute = flat_map known (path ↦ path ▷ (Absolute path ↦ [path]; Relative _ ↦ []))
+    relative = flat_map known (path ↦ path ▷ (Relative path ↦ [path]; Absolute _ ↦ []))
+    ⇒ relative ▷ (
+        []        ↦ just absolute;
+        first ∷ _ ↦ beneath_project hub project first relative absolute)
+
+path_known : Text → Path ✗ Failure
+  written ↦ normalized written ▷ (Some path ↦ path; None ✗ unresolved written)
+
+beneath_project : Hub × Maybe Text × Text × List Text × List Text → Task (List Text) ✗ Failure
+    needs Reading
+  hub, project, first, relative, absolute ⇒
+    id     = project ▷ (
+        Some id ↦ id;
+        None    ✗ refused
+            ("The relative path " ⧺ json_quoted first
+                ⧺ " needs a project. Supply a project ID, use an absolute path, or set match_mode to contains for a substring search."))
+    found  ← project_known hub.store id
+    root   = found ▷ (
+        Some known ↦ whole_path known.path;
+        None       ✗
+            refused ("Project " ⧺ id ⧺ " is unavailable. Use list_projects to find a project ID."))
+    joined = try_map relative (path ↦ whole_path (without_slash root ⧺ "/" ⧺ path))
+    ! absolute ⧺ flat_map (zip joined relative) (whole, path ↦ [whole, "./" ⧺ path, path])
+
+without_slash : Text → Text
+  root ↦ without_end root "/" ▷ (Some shorter ↦ shorter; None ↦ root)
