@@ -1,0 +1,98 @@
+gives Replacing, install_staging, record_path, record_forgotten, replacements_recovered,
+    one_at_a_time
+
+use std/system/file (Kind, LockMode, OpenFile, close_file, link_facts)
+use std/text/text (holds, starts_with, without_start)
+use customise/configuration
+use customise/skills/places
+use customise/skills/tree
+use files/lock
+use text/spacing (trimmed)
+use trouble (reason, warned)
+
+ports Replacing = Handling, Locking, read_bytes
+
+replacing = ".replacing-"
+
+install_staging = ".install-"
+
+record_path : Text × Text → Text
+  skills, name ↦ skills ⧺ "/" ⧺ replacing ⧺ name
+
+record_forgotten : Text → Task 𝟙 needs Handling
+  record ⇒ ⇒ entry_removed record
+      ▷ (✗ why ⇒
+          "couldn't remove the finished skill replacement record " ⧺ record ⧺ ": " ⧺ why @ warned)
+
+one_at_a_time : Text → Task OpenFile ✗ Text needs Locking
+  skills ⇒ ⇒ locked (lock_path skills) ExclusiveLock
+
+replacements_recovered : Text → Task 𝟙 ✗ Text needs Replacing
+  skills ⇒
+    is_there ← is_present skills
+    ⇒ is_there ▷ (True ↦ recovered_alone skills; False ↦ answer ())
+
+recovered_alone : Text → Task 𝟙 ✗ Text needs Replacing
+  skills ⇒
+    lock ← one_at_a_time skills
+    ← recovered skills ▷ (✗ why ⇒ let_go lock why)
+    ⇒ unlocked lock
+
+let_go : OpenFile × Text → Task 𝟙 ✗ Text needs close_file
+  lock, why ⇒
+    ← unlocked lock
+    ✗ why
+
+recovered : Text → Task 𝟙 ✗ Text needs Replacing
+  skills ⇒
+    found ← entries_or_none skills ▷ (✗ why ✗ "reading " ⧺ skills ⧺ ": " ⧺ reason why)
+    ⇒ each_recovered skills found
+
+each_recovered : Text × List (Text × Kind) → Task 𝟙 ✗ Text needs Replacing
+  _, []                     ⇒ ! ()
+  skills, (name, _) ∷ rest  ⇒
+    path = skills ⧺ "/" ⧺ name
+    ← starts_with name install_staging ▷ (
+        True  ↦ removed path;
+        False ↦ without_start name replacing ▷ (
+            Some skill ↦ restored skills skill path;
+            None       ↦ answer ()))
+    ⇒ each_recovered skills rest
+
+removed : Text → Task 𝟙 ✗ Text needs Handling
+  path ⇒ ⇒ entry_removed path ▷ (✗ why ✗ "removing " ⧺ path ⧺ ": " ⧺ why)
+
+is_folder_name : Text → Bool
+  name ↦ name ≠ "" ∧ name ≠ "." ∧ name ≠ ".." ∧ ¬ holds name "/" ∧ ¬ holds name "\\"
+
+restored : Text × Text × Text → Task 𝟙 ✗ Text needs Replacing
+  skills, name, record ⇒
+    content ← read_whole record ▷ (✗ why ✗ "reading " ⧺ record ⧺ ": " ⧺ why)
+    backup  = content ▷ (
+        Some held ↦ text_of_bytes held ▷ (Some words ↦ trimmed words; None ↦ "");
+        None      ↦ "")
+    ← is_folder_name backup ▷ (
+        True  ↦ brought_back (backups_root skills ⧺ "/" ⧺ backup) (skills ⧺ "/" ⧺ name);
+        False ↦ corrupt record)
+    ⇒ removed record
+
+corrupt : Text → Task 𝟙 ✗ Text
+  record ⇒ ✗ record ⧺ " names no backup folder"
+
+is_missing : Text → Task Bool ✗ Text needs link_facts
+  path ⇒ ⇒ path
+      @ link_facts
+      ▷ (_ ↦ False; ✗ NoFile _ ↦ True; ✗ why ✗ "reading " ⧺ path ⧺ ": " ⧺ reason why)
+
+brought_back : Text × Text → Task 𝟙 ✗ Text needs Handling
+  backup, skill ⇒
+    is_gone   ← is_missing skill
+    is_unheld ← is_missing backup
+    ⇒ is_gone ∧ ¬ is_unheld ▷ (True ↦ moved_back backup skill; False ↦ answer ())
+
+moved_back : Text × Text → Task 𝟙 ✗ Text needs Handling
+  backup, skill ⇒
+    ← tree_moved backup skill ▷ (✗ why ✗ "restoring " ⧺ skill ⧺ " from " ⧺ backup ⧺ ": " ⧺ why)
+    ⇒ "restored the skill " ⧺ skill ⧺ " from " ⧺ backup
+            ⧺ ", where an interrupted replacement had put it"
+        @ warned

@@ -1,0 +1,273 @@
+gives Cataloguing, Found ⊎, catalog, copies_of, digest_shown
+
+use std/data/list (any, every, flat_map)
+use std/data/map (Map, entries, find, map_from, put)
+use std/system/file (file_facts, link_facts, link_target)
+use std/text/text (characters, from_characters, split, starts_with, without_start)
+use api/engine
+use api/skill
+use customise/choices
+use customise/folders
+use customise/skills/budget
+use customise/skills/header
+use customise/skills/linking
+use customise/skills/managed
+use customise/skills/own
+use customise/skills/places
+use customise/skills/tree
+use trouble (reason, warned)
+
+ports Cataloguing = Reading, link_target, read_bytes
+
+Found = Found {
+    engine : EngineId,
+    folder : Text,
+    link_name : Text,
+    name : Text,
+    description : Text,
+    measure : Measure}
+
+Search = Search {budget : Budget, found : List Found}
+
+digest_shown = 12
+
+catalog : List EngineHome × Customisation → Task (List CatalogSkill) ✗ Text needs Cataloguing
+  homes, choices ⇒
+    owned  = owned_roots choices.skills
+    skills ← managed choices
+    ours   ← each_described homes owned skills []
+    spent  = spent_on fresh ours
+    found  ← discovered homes choices None
+    theirs = discovered_skills homes found
+    _      = spent_on spent theirs
+    ! ours ⧺ theirs
+
+spent_on : Budget × List CatalogSkill → Budget ✗ Text
+  budget, []            ↦ budget
+  budget, skill ∷ rest  ↦ spent_on (admitted budget (catalog_size skill)) rest
+
+catalog_size : CatalogSkill → ℤ
+  skill ↦ fold skill.engines (size_of skill.id + size_of skill.name + size_of skill.description)
+      (sum, state ↦ sum + (state.reason ▷ (Some words ↦ size_of words; None ↦ 0)))
+
+each_described : List EngineHome × List Text × List Managed × List CatalogSkill
+    → Task (List CatalogSkill) ✗ Text needs Cataloguing
+  _, _, [], done                    ⇒ ! reverse done
+  homes, owned, skill ∷ rest, done  ⇒
+    (files, size) ← size_on_disk skill
+    engines       ← each_state homes owned skill []
+    next          = CatalogSkill {
+        id = skill.id,
+        name = skill.name,
+        description = skill.description,
+        origin = skill.origin,
+        is_enabled = skill.is_enabled,
+        file_count = files,
+        byte_count = size,
+        engines}
+    ⇒ each_described homes owned rest (next ∷ done)
+
+size_on_disk : Managed → Task (ℤ × ℤ) ✗ Text needs Walking
+  skill ⇒
+    is_there ← skill.folder @ link_facts ▷ (_ ↦ True; ✗ NoFile _ ↦ False; ✗ _ ↦ True)
+    ⇒ is_there ∨ skill.origin ≠ FirstParty ▷ (
+        True  ↦ counted_on_disk skill.folder;
+        False ↦ answer (size_built_in skill.link_name))
+
+counted_on_disk : Text → Task (ℤ × ℤ) ✗ Text needs Walking
+  folder ⇒ ⇒ counted folder ▷ (✗ why ✗ "inspect managed skill " ⧺ folder ⧺ ": " ⧺ why)
+
+size_built_in : Text → ℤ × ℤ
+  name ↦ (#files, fold files 0 (sum, (_, content) ↦ sum + size_of content))
+      where files = flat_map own_skills (skill ↦ skill.folder = name ▷ (
+                True  ↦ skill.files;
+                False ↦ []))
+
+each_state : List EngineHome × List Text × Managed × List SkillEngineState
+    → Task (List SkillEngineState) needs link_facts, file_facts, link_target
+  [], _, _, done  ⇒ ! reverse done
+  EngineHome engine home ∷ rest, owned, skill, done  ⇒
+    state ← managed_state engine home owned skill
+    ⇒ each_state rest owned skill (state ∷ done)
+
+state_of : EngineId × SkillEngineStatus × Maybe Text → SkillEngineState
+  engine, status, why ↦ SkillEngineState {engine, status, reason = why}
+
+managed_state : EngineId × Maybe Text × List Text × Managed → Task SkillEngineState
+    needs link_facts, file_facts, link_target
+  engine, home, owned, skill ⇒ ⇒ (skill.is_enabled, home, skill.is_shadowed) ▷ (
+      (False, _, _)           ↦ answer (state_of engine Off None);
+      (_, None, _)            ↦ answer (state_of engine EngineAbsent None);
+      (_, _, True)            ↦ answer
+          (state_of engine Failed
+              (Some
+                  ("Artisan's own skill " ⧺ skill.link_name
+                      ⧺ " has this folder name; rename yours.")));
+      (_, Some folder, False) ↦ linked_state engine folder owned skill)
+
+linked_state : EngineId × Text × List Text × Managed → Task SkillEngineState
+    needs link_facts, file_facts, link_target
+  engine, home, owned, skill ⇒
+    path = (folders_in engine home).skills ⧺ "/" ⧺ skill.link_name
+    who  = display_name engine
+    ⇒ inspected path owned ▷ (
+        entry ↦ entry_state engine skill entry;
+        ✗ why ↦ state_of engine Failed
+            (Some ("Artisan could not read " ⧺ path ⧺ " in " ⧺ who ⧺ "'s skills folder: " ⧺ why)))
+
+entry_state : EngineId × Managed × Entry → SkillEngineState
+  engine, skill, Ours (Some target)  ↦ state_of engine Synced None   when target = skill.folder
+  engine, _, Ours None               ↦ state_of engine Synced None
+  engine, skill, Theirs              ↦ state_of engine Conflict
+      (Some
+          (display_name engine ⧺ " has its own skill named " ⧺ skill.link_name
+              ⧺ ". Remove it to let Artisan manage it."))
+  engine, _, _                       ↦ state_of engine Failed
+      (Some ("Artisan could not link the skill in " ⧺ display_name engine ⧺ "'s skills folder."))
+
+searched : List EngineHome × Text → List (EngineId × Text)
+  homes, quarantine ↦ flat_map homes (EngineHome engine home ↦
+      (home ▷ (Some folder ↦ [(engine, (folders_in engine folder).skills)]; None ↦ []))
+          ⧺ [(engine, quarantine ⧺ "/" ⧺ engine_name engine)])
+
+discovered : List EngineHome × Customisation × Maybe Text → Task (List Found) ✗ Text
+    needs Cataloguing
+  homes, choices, only ⇒
+    search ← each_searched (searched homes (quarantine_root choices.skills))
+        (owned_roots choices.skills) only (Search {budget = fresh, found = []})
+    ! reverse search.found
+
+each_searched : List (EngineId × Text) × List Text × Maybe Text × Search → Task Search ✗ Text
+    needs Cataloguing
+  [], _, _, search                              ⇒ ! search
+  (engine, folder) ∷ rest, owned, only, search  ⇒
+    next ← folder_searched engine folder owned only search ▷ (✗ why ✗ why)
+    ⇒ each_searched rest owned only next
+
+unread : EngineId × Text × Text → Text
+  engine, folder, why ↦ "read " ⧺ engine_name engine ⧺ " native skills " ⧺ folder ⧺ ": " ⧺ why
+
+folder_searched : EngineId × Text × List Text × Maybe Text × Search → Task Search ✗ Text
+    needs Cataloguing
+  engine, folder, owned, only, search ⇒
+    found ← entries_or_none folder ▷ (✗ why ✗ unread engine folder (reason why))
+    names = keep (map found (name, _ ↦ name)) (name ↦
+        ¬ starts_with name "." ∧ (only ▷ (Some wanted ↦ wanted = name; None ↦ True)))
+    ⇒ each_found engine folder owned names search
+
+each_found : EngineId × Text × List Text × List Text × Search → Task Search ✗ Text needs Cataloguing
+  _, _, _, [], search                         ⇒ ! search
+  engine, folder, owned, name ∷ rest, search  ⇒
+    path  = folder ⧺ "/" ⧺ name
+    entry ← inspected path owned ▷ (✗ why ✗ unread engine folder why)
+    next  ← entry ▷ (Theirs ↦ native_read engine path name search; _ ↦ answer search)
+    ⇒ each_found engine folder owned rest next
+
+native_read : EngineId × Text × Text × Search → Task Search ✗ Text needs Cataloguing
+  engine, path, name, search ⇒
+    is_skill ← is_file (path ⧺ "/SKILL.md")
+    header   ← is_skill ▷ (True ↦ header_at (path ⧺ "/SKILL.md"); False ↦ answer NoHeader)
+    ⇒ header ▷ (
+        NoHeader      ↦ answer search;
+        BadHeader why ↦ skipped search
+            ("skipped the native skill " ⧺ path ⧺ ", whose SKILL.md can't be read: " ⧺ why);
+        Head text     ↦ skill_metadata_in text (Some name) ▷ (
+            Some (shown, words) ↦ native_measured engine path name shown words search;
+            None                ↦ skipped search ("invalid native skill metadata in " ⧺ path)))
+
+skipped : Search × Text → Task Search ✗ Text needs warned
+  search, words ⇒
+    ← words @ warned
+    ! search
+
+native_measured : EngineId × Text × Text × Text × Text × Search → Task Search ✗ Text
+    needs Cataloguing
+  engine, folder, link_name, name, description, search ⇒
+    budget  = admitted search.budget
+        (size_of name + size_of description + size_of link_name + size_of folder + 64)
+    measure ← measured folder ▷ (found ↦ Some found; ✗ why ⇒ unmeasured folder why)
+    ! Search {
+        budget,
+        found = measure ▷ (
+            Some known ↦ Found {engine, folder, link_name, name, description, measure = known}
+                ∷ search.found;
+            None       ↦ search.found)}
+
+unmeasured : Text × Text → Task (Maybe Measure) needs warned
+  folder, why ⇒
+    ← "skipped the native skill " ⧺ folder ⧺ ", which can't be measured: " ⧺ why @ warned
+    ! None
+
+discovered_id : Found → Text
+  found ↦ "discovered." ⧺ found.link_name ⧺ "."
+      ⧺ from_characters (take_first (characters found.measure.digest) digest_shown)
+
+take_first : ∀ A. List A × ℤ → List A
+  [], _            ↦ []
+  _, 0             ↦ []
+  first ∷ rest, n  ↦ first ∷ take_first rest (n - 1)
+
+discovered_skills : List EngineHome × List Found → List CatalogSkill
+  homes, found ↦ flat_map (entries (grouped found)) (_, copies ↦ copies ▷ (
+      first ∷ _ ↦ [discovered_skill homes first copies];
+      []        ↦ []))
+
+grouped : List Found → Map (Text × Text) (List Found)
+  found ↦ fold found (map_from []) (groups, one ↦
+      put groups (key_of one) (known groups (key_of one) ⧺ [one]))
+
+key_of : Found → Text × Text
+  one ↦ (one.link_name, one.measure.digest)
+
+known : Map (Text × Text) (List Found) × (Text × Text) → List Found
+  groups, key ↦ find groups key ▷ (Some copies ↦ copies; None ↦ [])
+
+discovered_skill : List EngineHome × Found × List Found → CatalogSkill
+  homes, first, copies ↦ CatalogSkill {
+      id = discovered_id first,
+      name = first.name,
+      description = first.description,
+      origin = Discovered,
+      is_enabled = False,
+      file_count = first.measure.files,
+      byte_count = first.measure.size,
+      engines = map homes (EngineHome engine home ↦
+          state_of engine (native_status engine home copies) None)}
+
+native_status : EngineId × Maybe Text × List Found → SkillEngineStatus
+  engine, home, copies ↦ any copies (copy ↦ copy.engine = engine) ▷ (
+      True  ↦ Native;
+      False ↦ home ▷ (None ↦ EngineAbsent; Some _ ↦ NotPresent))
+
+folder_named : Text → Maybe Text
+  id ↦ without_start id "discovered." ▷ (
+      Some rest ↦ reverse (split rest ".") ▷ (
+          digest ∷ first ∷ more ↦ Some (join (reverse (first ∷ more)) ".")
+              when is_short_digest digest ∧ (first ≠ "" ∨ more ≠ []);
+          _                     ↦ None);
+      None      ↦ None)
+
+is_short_digest : Text → Bool
+  digest ↦ #(bytes digest) = digest_shown
+      ∧ every (characters digest) (c ↦ c ≥ '0' ∧ c ≤ '9' ∨ c ≥ 'a' ∧ c ≤ 'f' ∨ c ≥ 'A' ∧ c ≤ 'F')
+
+copies_of : List EngineHome × Customisation × Text → Task (List Found) ✗ Text needs Cataloguing
+  homes, choices, id ⇒ ⇒ folder_named id ▷ (
+      Some name ↦ found_named homes choices id name;
+      None      ↦ unknown_id id)
+
+unknown_id : Text → Task (List Found) ✗ Text
+  id ⇒ ✗ "invalid discovered skill identity \"" ⧺ id ⧺ "\""
+
+found_named : List EngineHome × Customisation × Text × Text → Task (List Found) ✗ Text
+    needs Cataloguing
+  homes, choices, id, name ⇒
+    found ← discovered homes choices (Some name) ▷ (✗ why ✗ "look for the skill " ⧺ id ⧺ ": " ⧺ why)
+    ! keep found (one ↦ discovered_id one = id)
+
+test folder_named from "crates/forge-engines/src/customise/skills.rs"
+  "discovered.release.notes.0123456789ab"  ↦ Some "release.notes"
+  "discovered.review.0123456789AB"         ↦ Some "review"
+  "discovered..0123456789ab"               ↦ None
+  "discovered.review.0123"                 ↦ None
+  "local.review"                           ↦ None
