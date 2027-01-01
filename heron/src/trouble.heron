@@ -1,8 +1,11 @@
-gives reason, net_reason, pack_reason
+gives warned, reason, net_reason, pack_reason
 
 use std/compress/output
 
 use std/text/text (split_once, trim)
+
+port warned : Text → 𝟙 needs report
+  why ⇒ ⇒ why ⧺ "\n" @ report
 
 reason : FileError → Text
   why ↦ without_code (explained why)

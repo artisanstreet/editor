@@ -1,4 +1,4 @@
-gives Version, version_from, is_older, in_order
+gives Version, version_from, is_older, in_order, Step ⊎, step_to
 
 use std/data/list (every, try_map)
 use std/number/integer (whole)
@@ -102,6 +102,19 @@ is_older : Text × Text → Bool
 in_order : Text × Text → Bool
   a, b ↦ order_of a b ≠ More
 
+Step = Upgrade ⊎ NoUpgrade ⊎ Unversioned ⊎ Unusable
+
+step_to : Text × Text → Step
+  installed, available ↦ (exact installed, exact available) ▷ (
+      (None, _)            ↦ Unversioned;
+      (_, None)            ↦ Unusable;
+      (Some old, Some new) ↦ new.before_release = [] ∧ compared old new = Less ▷ (
+          True  ↦ Upgrade;
+          False ↦ NoUpgrade))
+
+exact : Text → Maybe Version
+  words ↦ version_from words ▷ (version ↦ Some version; ✗ _ ↦ None)
+
 law is_older
   ∀ a, b, c, x, y, z : 0‥30.
       is_older (dotted a b c) (dotted x y z) = (a < x ∨ (a = x ∧ (b < y ∨ (b = y ∧ c < z))))
@@ -130,3 +143,11 @@ test order_of from "crates/forge-engines/tests/engines/reform.rs"
   ("1.0.0+one", "1.0.0+two")                 ↦ Same
   ("0.0.0-beta-19271", "0.0.0-beta-19270")   ↦ More
   ("2026.10.01-e373342", "2026.09.30-acde")  ↦ More
+
+test step_to from "crates/forge-engines/tests/manager/updates.rs"
+  ("1.0.0", "1.1.0")            ↦ Upgrade
+  ("1.0.0", "0.99.9")           ↦ NoUpgrade
+  ("1.0.0", "1.0.0+different")  ↦ NoUpgrade
+  ("1.0.0", "1.1.0-beta.2")     ↦ NoUpgrade
+  ("nightly", "1.1.0")          ↦ Unversioned
+  ("1.0.0", "newest")           ↦ Unusable

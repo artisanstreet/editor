@@ -1,5 +1,5 @@
-gives Spec ⊎, Artifact ⊎, Feed ⊎, Archive ⊎, spec, meets_minimum, entry_of, claude_releases,
-    npm_registry
+gives Spec ⊎, Artifact ⊎, Feed ⊎, Archive ⊎, spec, meets_minimum, oldest_supported, entry_of,
+    claude_releases, npm_registry
 
 use api/engine
 use distribution/platform (Platform)
@@ -127,5 +127,8 @@ antigravity_target : Platform → Text × Text × Archive
 entry_of : EngineId × Platform → Text
   engine, platform ↦ (spec engine platform).artifact.entry
 
+oldest_supported : EngineId → Text
+  engine ↦ (spec engine LinuxX64).minimum
+
 meets_minimum : EngineId × Text → Bool
-  engine, version ↦ ¬ is_older version (spec engine LinuxX64).minimum
+  engine, version ↦ ¬ is_older version (oldest_supported engine)
