@@ -71,6 +71,7 @@ happening_from : News → List Happening
   Left how errors           ↦ [Exited how errors]
   Asked (Steer prompt now)  ↦ [Steered prompt now]
   Asked (Reply key reply)   ↦ [Chosen key reply]
+  Asked DropGoal            ↦ []
   StopAsked                 ↦ [CancelAsked]
   Due                       ↦ [Passed]
 

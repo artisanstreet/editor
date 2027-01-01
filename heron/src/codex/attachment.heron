@@ -1,0 +1,99 @@
+gives Seat ⊎, Place, Joined ⊎, Joining, joined, tell, took, dismissed, parted, codex_home
+
+use std/data/bytes (lossy_text)
+use std/data/list (find_first)
+use std/format/json (Json)
+use std/system/file (file_facts)
+use codex/hosting
+use codex/servers as s
+use codex/settings
+use json as json
+
+ports Joining = file_facts, read_bytes
+
+Seat = Seat {
+    hosts : Hosts,
+    binary : Text,
+    args : List Text,
+    home : Text,
+    environment : List (Text × Text),
+    settings : Settings,
+    members : Maybe Text}
+
+Place = Place {hosts : Hosts, run : ℤ}
+
+Joined = Joined {place : Place, later : List SeatNews} ⊎ Unjoined Text
+
+joined : Seat × Maybe Text × Mailbox SeatNews → Task Joined needs Joining
+  seat, session, box ⇒
+    wish = wish_of seat session
+    key  ← launch_key wish.launch
+    ← notify seat.hosts (Enrol {wish = wish {key}, box})
+    ⇒ seated seat.hosts box []
+
+seated : Hosts × Mailbox SeatNews × List SeatNews → Task Joined
+  hosts, box, before ⇒
+    found ← letters box
+    ⇒ seat_in found [] ▷ (
+        None                      ↦ seated hosts box (before ⧺ found);
+        Some (Seated run, others) ↦
+            answer (Joined {place = Place {hosts, run}, later = before ⧺ others});
+        Some (TurnedAway why, _)  ↦ answer (Unjoined why);
+        Some _                    ↦ seated hosts box (before ⧺ found))
+
+seat_in : List SeatNews × List SeatNews → Maybe (SeatNews × List SeatNews)
+  [], _             ↦ None
+  one ∷ rest, seen  ↦ one ▷ (
+      Seated _     ↦ Some (one, reverse seen ⧺ rest);
+      TurnedAway _ ↦ Some (one, reverse seen ⧺ rest);
+      _            ↦ seat_in rest (one ∷ seen))
+
+wish_of : Seat × Maybe Text → s.Wish
+  seat, session ↦ s.Wish {
+      launch = s.Launch {
+          binary = seat.binary,
+          args = seat.args,
+          home = seat.home,
+          config_home = codex_home seat,
+          environment = seat.environment,
+          members = seat.members},
+      key = "",
+      session,
+      window = seat.settings.context_window}
+
+codex_home : Seat → Text
+  seat ↦ find_first seat.environment (name, _ ↦ name = "CODEX_HOME") ▷ (
+      Some (_, folder) ↦ folder;
+      None             ↦ seat.home ⧺ "/.codex")
+
+launch_key : s.Launch → Task Text needs Joining
+  launch ⇒
+    login  ← launch.config_home ⧺ "/auth.json"
+        @ file_facts
+        ▷ (facts ↦ Arr [Whole facts.modified, Whole facts.size]; ✗ why ↦ Str (explained why))
+    config ← launch.config_home ⧺ "/config.toml"
+        @ read_bytes
+        ▷ (content ↦ Arr [Str (lossy_text content)]; ✗ why ↦ Str (explained why))
+    ! json.written
+        (Arr [
+            Str launch.binary,
+            Str launch.home,
+            Arr (map launch.args (arg ↦ Str arg)),
+            Arr (map launch.environment (name, value ↦ Arr [Str name, Str value])),
+            login,
+            config])
+
+told : Place × s.Happening → Task 𝟙
+  place, one ⇒ ⇒ notify place.hosts (Told one)
+
+tell : Place × Json × List ℤ → Task 𝟙
+  place, frame, held ⇒ ⇒ told place (s.Sent place.run frame held)
+
+took : Place × Text → Task 𝟙
+  place, line ⇒ ⇒ told place (s.Took place.run (#(bytes line)))
+
+parted : Place → Task 𝟙
+  place ⇒ ⇒ told place (s.Parted place.run)
+
+dismissed : Place → Task 𝟙
+  place ⇒ ⇒ told place (s.Dismissed place.run)

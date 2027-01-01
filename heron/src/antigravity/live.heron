@@ -142,5 +142,6 @@ happening_from : News → List Happening
   Closed errors            ↦ [Exited errors]
   Asked (Steer prompt _)   ↦ [Steered prompt]
   Asked (Reply key reply)  ↦ [Chosen key reply]
+  Asked DropGoal           ↦ []
   Due                      ↦ [Passed]
   _                        ↦ []

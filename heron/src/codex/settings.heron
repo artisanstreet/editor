@@ -1,0 +1,120 @@
+gives Settings ⊎, opening_request, turn_request, side_start, side_turn
+
+use std/data/list (any, flat_map)
+use std/format/json (Json)
+use json as json
+
+Settings = Settings {
+    folder : Text,
+    model : Maybe Text,
+    effort : Maybe Text,
+    speed : Maybe Text,
+    context_window : Maybe ℤ,
+    agent_limit : Maybe ℤ,
+    servers : List (Text × Text)}
+
+unlimited = 2^32 - 1
+
+usual_speed = "standard"
+
+patient_servers : List Text = ["artisan_browser", "computer"]
+
+opening_request : Settings × Maybe Text → Text × Json
+  settings, Some session  ↦ (
+      "thread/resume",
+      with_all (opening settings) [("threadId", Str session), ("excludeTurns", Flag True)])
+  settings, None          ↦ ("thread/start", opening settings)
+
+with_all : Json × List (Text × Json) → Json
+  value, members ↦ fold members value (value, (name, member) ↦ json.with_member value name member)
+
+opening : Settings → Json
+  settings ↦ Obj
+      ([
+              ("cwd", Str settings.folder),
+              ("config", config settings),
+              ("approvalPolicy", Str "never"),
+              ("sandbox", Str "danger-full-access")] ⧺ named "model" settings.model
+          ⧺ named "serviceTier" (tier settings))
+
+config : Settings → Json
+  settings ↦ Obj
+      ([
+              (
+                  "agents.max_threads",
+                  Whole (settings.agent_limit ▷ (Some limit ↦ limit; None ↦ unlimited))),
+              ("model_reasoning_summary", Str "auto")]
+          ⧺ named "model_reasoning_effort" settings.effort
+          ⧺ (settings.context_window ▷ (
+              Some size ↦ [("model_context_window", Whole size)];
+              None      ↦ []))
+          ⧺ flat_map settings.servers (name, address ↦ [
+              ("mcp_servers." ⧺ name ⧺ ".url", Str address),
+              ("mcp_servers." ⧺ name ⧺ ".tool_timeout_sec", Whole (patience name))]))
+
+patience : Text → ℤ
+  name ↦ any patient_servers (known ↦ known = name) ▷ (True ↦ 660; False ↦ 600)
+
+named : Text × Maybe Text → List (Text × Json)
+  _, None        ↦ []
+  _, Some ""     ↦ []
+  name, Some of  ↦ [(name, Str of)]
+
+tier : Settings → Maybe Text
+  settings ↦ settings.speed ▷ (
+      Some speed ↦ Some speed when speed ≠ "" ∧ speed ≠ usual_speed;
+      _          ↦ None)
+
+turn_request : Settings × Text → Json
+  settings, thread ↦ Obj
+      ([("threadId", Str thread), ("cwd", Str settings.folder)] ⧺ named "model" settings.model
+          ⧺ named "effort" settings.effort
+          ⧺ [
+              ("serviceTierForTurn", Str (tier settings ▷ (Some speed ↦ speed; None ↦ "default"))),
+              ("approvalPolicy", Str "never"),
+              ("sandboxPolicy", Obj [("type", Str "dangerFullAccess")])])
+
+side_start : Settings × Maybe Text → Text × Json
+  _, Some session  ↦ (
+      "thread/fork",
+      Obj [("threadId", Str session), ("ephemeral", Flag True), ("excludeTurns", Flag True)])
+  settings, None   ↦ (
+      "thread/start",
+      with_all (opening settings) [("ephemeral", Flag True), ("sandbox", Str "read-only")])
+
+side_turn : Settings × Text × Text → Json
+  settings, thread, words ↦ with_all (turn_request settings thread) [
+      ("sandboxPolicy", Obj [("type", Str "readOnly")]),
+      ("input", Arr [Obj [("type", Str "text"), ("text", Str words), ("text_elements", Arr [])]])]
+
+law turn_request
+  ∀ speed : Maybe Text.
+      json.text_at (turn_request (plain {speed}) "t") "serviceTierForTurn" = Some (speed ▷ (
+          None            ↦ "default";
+          Some ""         ↦ "default";
+          Some "standard" ↦ "default";
+          Some other      ↦ other))
+  ∀ model : Maybe Text. json.at (turn_request (plain {model}) "t") "model" = (model ▷ (
+      Some name ↦ Str name when name ≠ "";
+      _         ↦ Null))
+
+law opening_request
+  ∀ session : Maybe Text, name : Text.
+      opening_request (plain {servers = [(name, "http://here")]}) session ▷ (method, params ↦
+          (method = "thread/resume") = (session ≠ None)
+              ∧ json.text_at params "threadId" = session
+              ∧ json.text_at (json.at params "config") ("mcp_servers." ⧺ name ⧺ ".url")
+                  = Some "http://here"
+              ∧ json.at (json.at params "config") ("mcp_servers." ⧺ name ⧺ ".tool_timeout_sec")
+                  = Whole (name = "artisan_browser" ∨ name = "computer" ▷ (
+                      True  ↦ 660;
+                      False ↦ 600)))
+
+plain = Settings {
+    folder = "/work",
+    model = None,
+    effort = None,
+    speed = None,
+    context_window = None,
+    agent_limit = None,
+    servers = []}

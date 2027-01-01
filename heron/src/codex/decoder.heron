@@ -1,4 +1,5 @@
-gives Decoder, Said ⊎, Turned ⊎, fresh, ask, hear, answer, start_compaction, fail_compaction, finish
+gives Decoder, Said ⊎, Turned ⊎, fresh, main_thread, active_turn, ask, hear, answer,
+    start_compaction, fail_compaction, finish
 
 use std/data/list (any, count, every, find_first, flat_map, last, sum, take)
 use std/data/map as maps
@@ -83,6 +84,12 @@ fresh : Decoder = Decoder {
     thought = no_thought,
     citations = no_citations,
     said = nothing_said}
+
+main_thread : Decoder → Maybe Text
+  decoder ↦ decoder.root
+
+active_turn : Decoder → Maybe Text
+  decoder ↦ decoder.turn
 
 ask : Decoder × Text × Json → Decoder × ℤ × Json
   decoder, method, params ↦

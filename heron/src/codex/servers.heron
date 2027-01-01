@@ -1,0 +1,371 @@
+gives Servers, Launch ⊎, Wish ⊎, Happening ⊎, Act ⊎, no_servers, happened, due_time
+
+use std/data/list (any, find_first, flat_map, smallest)
+use std/data/map as maps
+use std/format/json (Json)
+use codex/router as r
+use codex/turn (End)
+use json as json (at)
+use rpc (refusal_from, refusal_told)
+
+Launch = Launch {
+    binary : Text,
+    args : List Text,
+    home : Text,
+    config_home : Text,
+    environment : List (Text × Text),
+    members : Maybe Text}
+
+Wish = Wish {launch : Launch, key : Text, session : Maybe Text, window : Maybe ℤ}
+
+Happening = Wanted ℤ Wish
+          ⊎ Began ℤ
+          ⊎ NotBegun ℤ Text
+          ⊎ Heard ℤ Text
+          ⊎ Emptied ℤ
+          ⊎ Silenced ℤ Text
+          ⊎ Unwritten ℤ Text
+          ⊎ Counted ℤ ℤ
+          ⊎ Sent ℤ Json (List ℤ)
+          ⊎ Took ℤ ℤ
+          ⊎ Dismissed ℤ
+          ⊎ Parted ℤ
+          ⊎ Passed
+
+Act = Begin ℤ Launch
+    ⊎ Write {server : ℤ, run : ℤ, frame : Json, held : List ℤ}
+    ⊎ Allow ℤ
+    ⊎ Seat ℤ
+    ⊎ Refuse ℤ Text
+    ⊎ Tell ℤ Text
+    ⊎ Close ℤ End
+    ⊎ Kill ℤ
+
+Stage = Starting ℤ ⊎ Greeting ℤ ⊎ Ready
+
+Server = Server {
+    key : Text,
+    home : Text,
+    stage : Stage,
+    router : r.Router,
+    is_retired : Bool,
+    is_held : Bool,
+    errors : ℤ}
+
+Join = Join {run : ℤ, wish : Wish, holders : List ℤ, until : ℤ}
+
+Servers = Servers {
+    servers : maps.Map ℤ Server,
+    joins : List Join,
+    seats : maps.Map ℤ ℤ,
+    count : ℤ,
+    sweep_at : Maybe ℤ,
+    acts : List Act}
+
+patience = 60000
+
+sweep_time = 60000
+
+greeting_id = 0
+
+greeting = Obj [
+    ("id", Whole greeting_id),
+    ("method", Str "initialize"),
+    (
+        "params",
+        Obj [
+            (
+                "clientInfo",
+                Obj [("name", Str "artisan"), ("title", Str "Artisan"), ("version", Str "0.0.7")]),
+            (
+                "capabilities",
+                Obj [
+                    ("experimentalApi", Flag True),
+                    (
+                        "optOutNotificationMethods",
+                        Arr [
+                            Str "account/rateLimits/updated",
+                            Str "mcpServer/startupStatus/updated",
+                            Str "remoteControl/status/changed"])])])]
+
+no_servers : Servers = Servers {
+    servers = maps.empty,
+    joins = [],
+    seats = maps.empty,
+    count = 0,
+    sweep_at = None,
+    acts = []}
+
+act : Servers × Act → Servers
+  all, one ↦ all {acts = one ∷ all.acts}
+
+happened : Servers × Happening × ℤ → Servers × List Act
+  all, happening, now ↦ with_sweep (admitted (told all happening now) now) now ▷ (all ↦
+      (all {acts = []}, reverse all.acts))
+
+admitted : Servers × ℤ → Servers
+  all, now ↦ fold (keep all.joins (join ↦ join.holders = [])) all (all, join ↦ placed all join now)
+
+with_sweep : Servers × ℤ → Servers
+  all, now ↦ (maps.size all.servers = 0, all.sweep_at) ▷ (
+      (True, _) ↦ all {sweep_at = None};
+      (_, None) ↦ all {sweep_at = Some (now + sweep_time)};
+      _         ↦ all)
+
+due_time : Servers → Maybe ℤ
+  all ↦ smallest
+      ((all.sweep_at ▷ (Some at ↦ [at]; None ↦ []))
+          ⧺ map (keep all.joins (join ↦ join.holders ≠ [])) (join ↦ join.until)
+          ⧺ flat_map (maps.values all.servers) (server ↦ server.stage ▷ (
+              Ready       ↦ [];
+              Starting at ↦ [at];
+              Greeting at ↦ [at])))
+
+told : Servers × Happening × ℤ → Servers
+  all, happening, now ↦ happening ▷ (
+      Wanted run wish      ↦ wanted all run wish now;
+      Began number         ↦ began all number now;
+      NotBegun number why  ↦ not_begun all number ("spawn the app-server: " ⧺ why);
+      Heard number line    ↦
+          with_server all number (all, server ↦ heard all number server line now);
+      Emptied number       ↦ with_server all number (all, server ↦ allowed all number server);
+      Silenced number why  ↦ with_server all number (all, server ↦ gone all number server why);
+      Unwritten number why ↦ with_server all number (all, server ↦ gone all number server why);
+      Counted number size  ↦ with_server all number (all, server ↦
+          put all number (server {errors = server.errors + size}));
+      Sent run frame held  ↦ with_seat all run (all, number, server ↦
+          routed all number server (r.send server.router run frame held));
+      Took run size        ↦ with_seat all run (all, number, server ↦
+          freed all number (server {router = r.took server.router run size}));
+      Dismissed run        ↦ with_seat all run (all, number, server ↦
+          rested (put all number (server {is_retired = True})) number);
+      Parted run           ↦ left all run now;
+      Passed               ↦ passed all now)
+
+put : Servers × ℤ × Server → Servers
+  all, number, server ↦ all {servers = maps.put all.servers number server}
+
+with_server : Servers × ℤ × (Servers × Server → Servers) → Servers
+  all, number, change ↦ maps.find all.servers number ▷ (Some server ↦ change all server; None ↦ all)
+
+with_seat : Servers × ℤ × (Servers × ℤ × Server → Servers) → Servers
+  all, run, change ↦ maps.find all.seats run ▷ (
+      Some number ↦ with_server all number (all, server ↦ change all number server);
+      None        ↦ all)
+
+wanted : Servers × ℤ × Wish × ℤ → Servers
+  all, run, wish, now ↦
+      retired_for all wish ▷ (all ↦
+      (wish.session ▷ (None ↦ []; Some _ ↦ holders_for all wish)) ▷ (holders ↦
+      fold holders (all {joins = all.joins ⧺ [Join {run, wish, holders, until = now + patience}]})
+          (all, number ↦ with_server all number (all, server ↦
+              routed all number server (r.release server.router (session_in wish) run)))))
+
+session_in : Wish → Text
+  wish ↦ wish.session ▷ (Some session ↦ session; None ↦ "")
+
+retired_for : Servers × Wish → Servers
+  all, wish ↦ fold (maps.entries all.servers) all (all, (number, server) ↦
+      server.home = wish.launch.home ∧ (server.key ≠ wish.key ∨ reloads server wish) ▷ (
+          True  ↦ rested (put all number (server {is_retired = True})) number;
+          False ↦ all))
+
+reloads : Server × Wish → Bool
+  server, wish ↦ wish.session ▷ (
+      Some session ↦ r.loaded_window server.router session ▷ (
+          Some window ↦ window ≠ wish.window;
+          None        ↦ False);
+      None         ↦ False)
+
+holders_for : Servers × Wish → List ℤ
+  all, wish ↦ flat_map (maps.entries all.servers) (number, server ↦
+      server.home = wish.launch.home ∧ server.is_retired ▷ (True ↦ [number]; False ↦ []))
+
+placed : Servers × Join × ℤ → Servers
+  all, join, now ↦ find_first (maps.entries all.servers) (_, server ↦
+          server.key = join.wish.key ∧ ¬ server.is_retired)
+      ▷ (
+          Some (number, server) ↦ server.stage = Ready ▷ (
+              True  ↦ seated all join number server;
+              False ↦ all);
+          None                  ↦ begun all join.wish now)
+
+seated : Servers × Join × ℤ × Server → Servers
+  all, join, number, server ↦ act
+      (put
+          (all {
+              joins = keep all.joins (other ↦ other.run ≠ join.run),
+              seats = maps.put all.seats join.run number})
+          number (server {router = r.attach server.router join.run join.wish.window}))
+      (Seat join.run)
+
+begun : Servers × Wish × ℤ → Servers
+  all, wish, now ↦ act
+      (put (all {count = number}) number (Server {
+          key = wish.key,
+          home = wish.launch.home,
+          stage = Starting (now + patience),
+          router = r.no_router,
+          is_retired = False,
+          is_held = False,
+          errors = 0}))
+      (Begin number wish.launch)
+      where number = all.count + 1
+
+began : Servers × ℤ × ℤ → Servers
+  all, number, now ↦ with_server all number (all, server ↦
+      act
+          (act (put all number (server {stage = Greeting (now + patience)}))
+              (written number greeting))
+          (Allow number))
+
+written : ℤ × Json → Act
+  number, frame ↦ Write {server = number, run = 0, frame, held = []}
+
+waiting_for : Servers × Text → List Join
+  all, key ↦ keep all.joins (join ↦ join.wish.key = key ∧ join.holders = [])
+
+not_begun : Servers × ℤ × Text → Servers
+  all, number, why ↦ with_server all number (all, server ↦
+      waiting_for all server.key ▷ (waiting ↦
+      fold waiting
+          (all {
+              servers = maps.drop all.servers number,
+              joins = keep all.joins (join ↦ ¬ any waiting (other ↦ other.run = join.run))})
+          (all, join ↦ act all (Refuse join.run ("start the ChatGPT app-server: " ⧺ why)))))
+
+heard : Servers × ℤ × Server × Text × ℤ → Servers
+  all, number, server, line, now ↦ server.stage ▷ (
+      Ready ↦ routed all number server (r.told server.router line now);
+      _     ↦ greeted all number server (json.read line ▷ (✗ _ ↦ Null)))
+
+greeted : Servers × ℤ × Server × Json → Servers
+  all, number, server, frame ↦ at frame "method" = Null ∧ at frame "id" = Whole greeting_id ▷ (
+      False ↦ all;
+      True  ↦ at frame "error" ▷ (
+          Null  ↦ act (put all number (server {stage = Ready}))
+              (written number (Obj [("method", Str "initialized")]));
+          error ↦ act
+              (not_begun all number
+                  ("initialize the app-server; " ⧺ errors_words server.errors
+                      ⧺ ": ChatGPT refused initialize: " ⧺ refusal_told (refusal_from error)))
+              (Kill number)))
+
+errors_words : ℤ → Text
+  0     ↦ "nothing on stderr"
+  size  ↦ decimal size ⧺ " bytes on stderr"
+
+routed : Servers × ℤ × Server × (r.Router × List r.Act) → Servers
+  all, number, server, (router, acts) ↦ rested
+      (fold acts (put all number (server {router})) (all, one ↦ carried all number one)) number
+
+carried : Servers × ℤ × r.Act → Servers
+  all, number, one ↦ one ▷ (
+      r.Deliver run line     ↦ act all (Tell run line);
+      r.Write run frame held ↦ act all (Write {server = number, run, frame, held});
+      r.Settle run how       ↦ let_go all number run how)
+
+let_go : Servers × ℤ × ℤ × r.Settled → Servers
+  all, number, run, r.LetGo        ↦ all {
+      joins = map all.joins (join ↦ join.run = run ▷ (
+          True  ↦ join {holders = keep join.holders (holder ↦ holder ≠ number)};
+          False ↦ join))}
+  all, _, run, r.StillAttached     ↦ unreleased all run ": a run is still attached to the thread"
+  all, _, run, r.Declined refusal  ↦
+      unreleased all run (": ChatGPT refused thread/unsubscribe: " ⧺ refusal_told refusal)
+
+unreleased : Servers × ℤ × Text → Servers
+  all, run, why ↦ find_first all.joins (join ↦ join.run = run) ▷ (
+      Some join ↦ act (all {joins = keep all.joins (other ↦ other.run ≠ run)})
+          (Refuse run
+              ("the old ChatGPT server couldn't release thread " ⧺ session_in join.wish ⧺ why));
+      None      ↦ all)
+
+allowed : Servers × ℤ × Server → Servers
+  all, number, server ↦ r.paused_by server.router = None ▷ (
+      True  ↦ act all (Allow number);
+      False ↦ put all number (server {is_held = True}))
+
+freed : Servers × ℤ × Server → Servers
+  all, number, server ↦ server.is_held ∧ r.paused_by server.router = None ▷ (
+      True  ↦ act (put all number (server {is_held = False})) (Allow number);
+      False ↦ put all number server)
+
+left : Servers × ℤ × ℤ → Servers
+  all, run, now ↦ with_seat (all {joins = keep all.joins (join ↦ join.run ≠ run)}) run
+          (all, number, server ↦
+              rested (freed all number (server {router = r.detach server.router run now})) number)
+      ▷ (all ↦ all {seats = maps.drop all.seats run})
+
+rested : Servers × ℤ → Servers
+  all, number ↦ with_server all number (all, server ↦
+      server.stage = Ready
+              ∧ r.is_idle server.router
+              ∧ (server.is_retired ∨ ¬ r.has_idle_threads server.router)
+          ▷ (
+              True  ↦ gone all number server (server.is_retired ▷ (
+                  True  ↦ "retired with no runs left";
+                  False ↦ "no runs and no loaded threads"));
+              False ↦ all))
+
+gone : Servers × ℤ × Server × Text → Servers
+  all, number, server, why ↦ server.stage ▷ (
+      Ready ↦ closed all number (Left (why ⧺ "; " ⧺ errors_words server.errors));
+      _     ↦ act
+          (not_begun all number
+              ("initialize the app-server; " ⧺ errors_words server.errors ⧺ ": "
+                  ⧺ "ChatGPT exited before answering initialize"))
+          (Kill number))
+
+closed : Servers × ℤ × End → Servers
+  all, number, end ↦ keep (maps.entries all.seats) (_, seat ↦ seat = number) ▷ (runs ↦
+      fold runs
+          (act
+              (all {
+                  servers = maps.drop all.servers number,
+                  seats = maps.kept all.seats (_, seat ↦ seat ≠ number),
+                  joins = map all.joins (join ↦
+                      join {holders = keep join.holders (holder ↦ holder ≠ number)})})
+              (Kill number))
+          (all, (run, _) ↦ act all (Close run end)))
+
+passed : Servers × ℤ → Servers
+  all, now ↦ timed_out (swept all now) now
+
+timed_out : Servers × ℤ → Servers
+  all, now ↦ fold all.joins
+      (fold (maps.entries all.servers) all (all, (number, server) ↦ server.stage ▷ (
+          Ready       ↦ all;
+          Starting at ↦ unanswered all number server at now;
+          Greeting at ↦ unanswered all number server at now)))
+      (all, join ↦ join.holders ≠ [] ∧ join.until ≤ now ▷ (
+          True  ↦ act (all {joins = keep all.joins (other ↦ other.run ≠ join.run)})
+              (Refuse join.run
+                  ("the old ChatGPT server didn't release thread " ⧺ session_in join.wish
+                      ⧺ " in 60s"));
+          False ↦ all))
+
+unanswered : Servers × ℤ × Server × ℤ × ℤ → Servers
+  all, number, server, at, now ↦ at ≤ now ▷ (
+      True  ↦ act
+          (not_begun all number
+              ("the app-server didn't answer initialize in 60s; " ⧺ errors_words server.errors))
+          (Kill number);
+      False ↦ all)
+
+swept : Servers × ℤ → Servers
+  all, now ↦ all.sweep_at ▷ (
+      Some at ↦ at ≤ now ▷ (
+          True  ↦ fold (maps.entries all.servers) (all {sweep_at = Some (now + sweep_time)})
+              (all, (number, _) ↦
+                  with_server all number (all, server ↦ swept_one all number server now));
+          False ↦ all);
+      None    ↦ all)
+
+swept_one : Servers × ℤ × Server × ℤ → Servers
+  all, number, server, now  ↦ all   when server.stage ≠ Ready
+  all, number, server, now  ↦ r.sweep server.router now ▷ (router, acts ↦
+      r.is_unresponsive router ▷ (
+          True  ↦
+              closed all number (Unresponsive (r.silent_words ⧺ "; " ⧺ errors_words server.errors));
+          False ↦ routed all number server (router, acts)))

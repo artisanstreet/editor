@@ -1,0 +1,406 @@
+gives Router, Act ⊎, Settled ⊎, no_router, attach, detach, send, release, told, took, paused_by,
+    sweep, is_idle, has_idle_threads, loaded_window, is_loaded, is_unresponsive, silent_words
+
+use std/data/list (any, find_first, flat_map, sum)
+use std/data/map as maps
+use std/format/json (Json)
+use std/number/integer (larger)
+use std/text/text (starts_with, without_start)
+use json as json (at, text_at)
+use rpc (Refusal, method_not_found, refusal_from, refused)
+use text/spacing (is_blank)
+
+Act = Deliver ℤ Text ⊎ Write {run : ℤ, frame : Json, held : List ℤ} ⊎ Settle ℤ Settled
+
+Settled = LetGo ⊎ StillAttached ⊎ Declined Refusal
+
+Seat = Seat {run : ℤ, window : Maybe ℤ, unread : ℤ}
+
+Agent = Agent {root : Text, path : Text}
+
+Asked = Asked {run : ℤ, id : Json}
+
+Leaving = Leaving {thread : Text, asker : ℤ}
+
+Unclaimed = Unclaimed {thread : Text, lines : List Text}
+
+Silence = Audible ⊎ Quiet ⊎ Sounded ℤ ⊎ Lost
+
+Router = Router {
+    seats : List Seat,
+    owners : maps.Map Text ℤ,
+    loaded : maps.Map Text (Maybe ℤ),
+    agents : maps.Map Text Agent,
+    asked : maps.Map ℤ Asked,
+    leaving : maps.Map ℤ Leaving,
+    count : ℤ,
+    idle : maps.Map Text ℤ,
+    unclaimed : List Unclaimed,
+    silence : Silence,
+    acts : List Act}
+
+own_run = 0
+
+most_unread = 32 * 1024 * 1024
+
+most_unclaimed = 16 * 1024 * 1024
+
+idle_limit = 30 * 60 * 1000
+
+unanswered_sweeps = 5
+
+silent_words = "ChatGPT stopped answering: nothing came back for 6 minutes"
+
+no_router : Router = Router {
+    seats = [],
+    owners = maps.empty,
+    loaded = maps.empty,
+    agents = maps.empty,
+    asked = maps.empty,
+    leaving = maps.empty,
+    count = 0,
+    idle = maps.empty,
+    unclaimed = [],
+    silence = Audible,
+    acts = []}
+
+taken : Router → Router × List Act
+  router ↦ (router {acts = []}, reverse router.acts)
+
+act : Router × Act → Router
+  router, one ↦ router {acts = one ∷ router.acts}
+
+is_seated : Router × ℤ → Bool
+  router, run ↦ any router.seats (seat ↦ seat.run = run)
+
+is_loaded : Router × Text → Bool
+  router, thread ↦ maps.has router.loaded thread
+
+loaded_window : Router × Text → Maybe (Maybe ℤ)
+  router, thread ↦ maps.find router.loaded thread
+
+attach : Router × ℤ × Maybe ℤ → Router
+  router, run, window ↦ router {seats = router.seats ⧺ [Seat {run, window, unread = 0}]}
+
+detach : Router × ℤ × ℤ → Router
+  router, run, now ↦ router {
+      seats = keep router.seats (seat ↦ seat.run ≠ run),
+      owners = maps.kept router.owners (_, owner ↦ owner ≠ run),
+      idle = fold (maps.entries router.owners) router.idle (idle, (thread, owner) ↦
+          owner = run ∧ is_loaded router thread ▷ (True ↦ maps.put idle thread now; False ↦ idle))}
+
+took : Router × ℤ × ℤ → Router
+  router, run, size ↦ router {
+      seats = map router.seats (seat ↦ seat.run = run ▷ (
+          True  ↦ seat {unread = larger 0 (seat.unread - size)};
+          False ↦ seat))}
+
+paused_by : Router → Maybe ℤ
+  router ↦ find_first router.seats (seat ↦ seat.unread > most_unread) ▷ (
+      Some seat ↦ Some seat.run;
+      None      ↦ None)
+
+is_idle : Router → Bool
+  router ↦ router.seats = []
+
+has_idle_threads : Router → Bool
+  router ↦ maps.size router.idle > 0
+
+is_unresponsive : Router → Bool
+  router ↦ router.silence = Lost
+
+send : Router × ℤ × Json × List ℤ → Router × List Act
+  router, run, frame, held ↦ taken ((text_at frame "method", at frame "id") ▷ (
+      (None, _)    ↦ act router (Write {run, frame, held});
+      (_, Null)    ↦ act router (Write {run, frame, held});
+      (Some _, id) ↦ numbered_as router (Asked {run, id}) ▷ (router, own ↦
+          act router (Write {run, frame = json.with_member frame "id" (Whole own), held}))))
+
+numbered_as : Router × Asked → Router × ℤ
+  router, asked ↦ (
+      router {count = router.count + 1, asked = maps.put router.asked (router.count + 1) asked},
+      router.count + 1)
+
+own_request : Router × Text × Json → Router × ℤ
+  router, method, params ↦ numbered_as router (Asked {run = own_run, id = Null}) ▷ (router, own ↦ (
+      act router
+          (Write {
+              run = own_run,
+              frame = Obj [("id", Whole own), ("method", Str method), ("params", params)],
+              held = []}),
+      own))
+
+unsubscribe : Router × Text → Router × ℤ
+  router, thread ↦ own_request router "thread/unsubscribe" (Obj [("threadId", Str thread)])
+
+release : Router × Text × ℤ → Router × List Act
+  router, thread, asker ↦ taken (release_for router thread asker)
+
+release_for : Router × Text × ℤ → Router
+  router, thread, asker  ↦ act router (Settle asker StillAttached)
+      when maps.has router.owners thread
+  router, thread, asker  ↦ act router (Settle asker LetGo)   when ¬ is_loaded router thread
+  router, thread, asker  ↦ unsubscribe router thread ▷ (router, own ↦
+      router {leaving = maps.put router.leaving own (Leaving {thread, asker})})
+
+closed : Router × Text → Router
+  router, thread ↦ fold (keep (maps.values router.leaving) (leaving ↦ leaving.thread = thread))
+      (router {
+          loaded = maps.drop router.loaded thread,
+          idle = maps.drop router.idle thread,
+          agents = maps.kept router.agents (child, agent ↦ child ≠ thread ∧ agent.root ≠ thread),
+          leaving = maps.kept router.leaving (_, leaving ↦ leaving.thread ≠ thread)})
+      (router, leaving ↦ act router (Settle leaving.asker LetGo))
+
+sweep : Router × ℤ → Router × List Act
+  router, now ↦ taken (listened (unloaded router now))
+
+unloaded : Router × ℤ → Router
+  router, now ↦ fold (keep (maps.entries router.idle) (_, since ↦ now - since ≥ idle_limit)) router
+      (router, (thread, _) ↦
+          unsubscribe (router {idle = maps.drop router.idle thread}) thread ▷ (router, _ ↦ router))
+
+listened : Router → Router
+  router  ↦ router {silence = Audible}   when is_idle router ∨ paused_by router ≠ None
+  router  ↦ after_sweep router.silence ▷ (
+      Sounded 0 ↦ own_request (router {silence = Sounded 0}) "thread/loaded/list" (Obj [])
+          ▷ (router, _ ↦ router);
+      silence   ↦ router {silence})
+
+after_sweep : Silence → Silence
+  Audible         ↦ Quiet
+  Quiet           ↦ Sounded 0
+  Sounded sweeps  ↦ sweeps + 1 < unanswered_sweeps ▷ (True ↦ Sounded (sweeps + 1); False ↦ Lost)
+  Lost            ↦ Lost
+
+told : Router × Text × ℤ → Router × List Act
+  router, line, now ↦ taken (heard (router {silence = Audible}) line now)
+
+heard : Router × Text × ℤ → Router
+  router, line, now ↦ json.read line ▷ (
+      ✗ _         ↦ deliver_all router line;
+      Obj members ↦ text_at (Obj members) "method" ▷ (
+          Some method ↦ framed router method (Obj members) line now;
+          None        ↦ answered router (Obj members) now);
+      _           ↦ deliver_all router line)
+
+deliver : Router × ℤ × Text → Router
+  router, run, line ↦ is_seated router run ▷ (
+      True  ↦ act
+          (router {
+              seats = map router.seats (seat ↦ seat.run = run ▷ (
+                  True  ↦ seat {unread = seat.unread + #(bytes line)};
+                  False ↦ seat))})
+          (Deliver run line);
+      False ↦ router)
+
+deliver_all : Router × Text → Router
+  router, line ↦ fold router.seats router (router, seat ↦ deliver router seat.run line)
+
+answered : Router × Json × ℤ → Router
+  router, frame, now ↦ at frame "id" ▷ (
+      Whole id ↦ maps.find router.asked id ▷ (
+          None       ↦ router;
+          Some asked ↦ router {asked = maps.drop router.asked id} ▷ (router ↦
+              asked.run = own_run ▷ (
+                  True  ↦ own_answered router id frame;
+                  False ↦ run_answered router asked frame now)));
+      _        ↦ router)
+
+own_answered : Router × ℤ × Json → Router
+  router, id, frame ↦ maps.find router.leaving id ▷ (
+      None         ↦ router;
+      Some leaving ↦ text_at (at frame "result") "status" = Some "notLoaded" ▷ (
+          True  ↦ closed router leaving.thread;
+          False ↦ at frame "error" ▷ (
+              Null  ↦ router;
+              error ↦ act (router {leaving = maps.drop router.leaving id})
+                  (Settle leaving.asker (Declined (refusal_from error))))))
+
+run_answered : Router × Asked × Json × ℤ → Router
+  router, asked, frame, now ↦ deliver
+      (text_at (at (at frame "result") "thread") "id" ▷ (
+          None        ↦ router;
+          Some thread ↦ opened router asked.run thread now))
+      asked.run (json.written (json.with_member frame "id" asked.id))
+
+opened : Router × ℤ × Text × ℤ → Router
+  router, run, thread, now ↦ find_first router.seats (seat ↦ seat.run = run) ▷ (
+      Some seat ↦ claim
+          (router {
+              loaded = maps.put router.loaded thread seat.window,
+              idle = maps.drop router.idle thread})
+          thread run;
+      None      ↦ router {
+          loaded = maps.put router.loaded thread None,
+          idle = maps.put router.idle thread now})
+
+framed : Router × Text × Json × Text × ℤ → Router
+  router, method, frame, line, _ ↦ thread_in params ▷ (
+      None        ↦ unthreaded router method frame line;
+      Some thread ↦ adopted
+              (method = "thread/closed" ▷ (True ↦ closed router thread; False ↦ router)) thread
+              params
+          ▷ (router ↦ maps.find router.owners thread ▷ (
+              Some run ↦ with_children (deliver router run line) run thread (at params "item");
+              None     ↦ is_loaded router thread ▷ (
+                  True  ↦ router;
+                  False ↦ hold router thread line))))
+      where params = at frame "params"
+
+thread_in : Json → Maybe Text
+  params ↦ text_at params "threadId" ▷ (
+      Some thread ↦ Some thread;
+      None        ↦ text_at (at params "thread") "id")
+
+adopted : Router × Text × Json → Router
+  router, thread, params ↦ text_at (at params "thread") "parentThreadId" ▷ (
+      Some parent ↦ maps.find router.owners parent ▷ (
+          Some run ↦ claim_new router thread run;
+          None     ↦ router);
+      None        ↦ router)
+
+claim_new : Router × Text × ℤ → Router
+  router, thread, run ↦ maps.has router.owners thread ▷ (
+      True  ↦ router;
+      False ↦ claim router thread run)
+
+with_children : Router × ℤ × Text × Json → Router
+  router, run, sender, item ↦ native_child router sender item ▷ (router, child ↦
+      fold (child ⧺ keep (receivers item) (each ↦ ¬ is_blank each)) router (router, each ↦
+          claim_new router each run))
+
+receivers : Json → List Text
+  item ↦ json.items_at item "receiverThreadIds" ▷ (
+      Some threads ↦ flat_map threads (thread ↦ thread ▷ (Str id ↦ [id]; _ ↦ []));
+      None         ↦ [])
+
+native_child : Router × Text × Json → Router × List Text
+  router, sender, item ↦ (text_at item "agentThreadId", text_at item "agentPath") ▷ (
+      (Some child, Some path) ↦
+          ¬ is_blank child ∧ child ≠ sender ∧ owns router sender path (text_at item "kind") ▷ (
+              True  ↦ (adopt router sender child path, [child]);
+              False ↦ (router, []));
+      _                       ↦ (router, []))
+
+owns : Router × Text × Text × Maybe Text → Bool
+  _, _, _, Some "started"                  ↦ True
+  router, sender, path, Some "interacted"  ↦ parent_path router sender ▷ (
+      Some parent ↦ without_start path parent ▷ (Some rest ↦ starts_with rest "/"; None ↦ False);
+      None        ↦ False)
+  _, _, _, _                               ↦ False
+
+parent_path : Router × Text → Maybe Text
+  router, sender ↦ maps.find router.agents sender ▷ (
+      Some agent ↦ Some agent.path;
+      None       ↦ is_loaded router sender ▷ (True ↦ Some "/root"; False ↦ None))
+
+adopt : Router × Text × Text × Text → Router
+  router, sender, child, path ↦ router {
+      agents = maps.put router.agents child
+          (Agent {
+              root = maps.find router.agents sender ▷ (Some agent ↦ agent.root; None ↦ sender),
+              path})}
+
+unthreaded : Router × Text × Json × Text → Router
+  router, method, frame, line ↦ (at frame "id", router.seats) ▷ (
+      (Null, _)     ↦ deliver_all router line;
+      (_, seat ∷ _) ↦ deliver router seat.run line;
+      (id, [])      ↦ act router
+          (Write {
+              run = own_run,
+              frame =
+                  refused id method_not_found ("no Artisan run is attached to answer " ⧺ method),
+              held = []}))
+
+claim : Router × Text × ℤ → Router
+  router, thread, run ↦ fold
+      (flat_map router.unclaimed (held ↦ held.thread = thread ▷ (
+          True  ↦ reverse held.lines;
+          False ↦ [])))
+      (router {
+          owners = maps.put router.owners thread run,
+          unclaimed = keep router.unclaimed (held ↦ held.thread ≠ thread)})
+      (router, line ↦ deliver router run line)
+
+hold : Router × Text × Text → Router
+  router, thread, line ↦ router {
+      unclaimed = within_room (any router.unclaimed (held ↦ held.thread = thread) ▷ (
+          True  ↦ map router.unclaimed (held ↦ held.thread = thread ▷ (
+              True  ↦ held {lines = line ∷ held.lines};
+              False ↦ held));
+          False ↦ router.unclaimed ⧺ [Unclaimed {thread, lines = [line]}]))}
+
+within_room : List Unclaimed → List Unclaimed
+  []             ↦ []
+  oldest ∷ rest  ↦ size_of (oldest ∷ rest) > most_unclaimed ▷ (
+      True  ↦ within_room rest;
+      False ↦ oldest ∷ rest)
+
+size_of : List Unclaimed → ℤ
+  held ↦ sum (flat_map held (each ↦ map each.lines (line ↦ #(bytes line))))
+
+law quiet_for
+  ∀ sweeps : 0‥9. quiet_for sweeps = (sweeps ▷ (
+      0 ↦ Audible;
+      1 ↦ Quiet;
+      n ↦ n ≥ 7 ▷ (True ↦ Lost; False ↦ Sounded (n - 2))))
+
+quiet_for : ℤ → Silence
+  shrinks sweeps ↦ sweeps
+  0       ↦ Audible
+  sweeps  ↦ sweeps < 0 ▷ (True ↦ Audible; False ↦ after_sweep (quiet_for (sweeps - 1)))
+
+law heard
+  ∀ early : List Text. delivered_to 1
+          (fold early (seated ()) (router, text ↦ heard router (message "child" text) 0))
+      = []
+  ∀ early : List Text. delivered_to 1
+          (heard (fold early (seated ()) (router, text ↦ heard router (message "child" text) 0))
+              (json.written started_child) 0)
+      = [json.written started_child] ⧺ map early (text ↦ message "child" text)
+  ∀ text : Text. delivered_to 2 (heard (seated ()) (message "root" text) 0) = []
+
+seated : 𝟙 → Router
+  () ↦ claim (attach (attach no_router 1 None) 2 None) "root" 1
+
+message : Text × Text → Text
+  thread, text ↦ json.written
+      (Obj [
+          ("method", Str "item/agentMessage/delta"),
+          ("params", Obj [("threadId", Str thread), ("delta", Str text)])])
+
+started_child = Obj [
+    ("method", Str "item/completed"),
+    (
+        "params",
+        Obj [
+            ("threadId", Str "root"),
+            (
+                "item",
+                Obj [
+                    ("type", Str "subAgentActivity"),
+                    ("kind", Str "started"),
+                    ("agentThreadId", Str "child"),
+                    ("agentPath", Str "/root/worker")])])]
+
+delivered_to : ℤ × Router → List Text
+  run, router ↦ flat_map (reverse router.acts) (one ↦ one ▷ (
+      Deliver other line ↦ other = run ▷ (True ↦ [line]; False ↦ []);
+      _                  ↦ []))
+
+law took
+  ∀ sizes : List (0‥9). fold sizes
+          (fold sizes (seated ()) (router, size ↦ deliver router 1 (padded size)))
+          (router, size ↦ took router 1 size)
+      ▷ (router ↦ every_read router)
+
+every_read : Router → Bool
+  router ↦ ¬ any router.seats (seat ↦ seat.unread ≠ 0)
+
+padded : ℤ → Text
+  size ↦ fold (map (until size []) decimal) "" (text, _ ↦ text ⧺ "x")
+
+until : ℤ × List ℤ → List ℤ
+  shrinks size, _ ↦ size
+  size, found  ↦ size ≤ 0 ▷ (True ↦ found; False ↦ until (size - 1) (size ∷ found))
