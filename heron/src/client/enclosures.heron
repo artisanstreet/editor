@@ -1,9 +1,10 @@
-gives Enclosure ⊎, Origin ⊎, Load ⊎, Standing ⊎, Packed ⊎, packed, landed, without, repacked,
-    standing
+gives Enclosure ⊎, Placing ⊎, Origin ⊎, Load ⊎, Standing ⊎, Packed ⊎, packed, landed, without,
+    repacked, standing, kept_in_text
 
+use client/mentions/marks (mark_of)
 use std/data/list (any, find_first)
 use std/system/path (file_name, extension)
-use std/text/text (characters, from_characters, lower)
+use std/text/text (characters, from_characters, holds, lower)
 
 Origin    = AtPath Text ⊎ InHand (Array Byte)
 Load      = Packing
@@ -11,7 +12,14 @@ Load      = Packing
           ⊎ Linked {path : Text, is_folder : Bool}
           ⊎ Elsewhere {host : Text, path : Text, is_folder : Bool}
           ⊎ Spoilt Text
-Enclosure = Enclosure {id : ℤ, name : Text, is_image : Bool, origin : Origin, load : Load}
+Placing   = Loose ⊎ InText ⊎ Erased
+Enclosure = Enclosure {
+    id : ℤ,
+    name : Text,
+    is_image : Bool,
+    origin : Origin,
+    load : Load,
+    placing : Placing}
 Standing  = Vacant ⊎ Waiting ⊎ Blocked Text ⊎ Sendable {text : Text, images : List Text}
 Packed    = Packed {all : List Enclosure, added : List Enclosure, why : Maybe Text}
 
@@ -28,9 +36,9 @@ packed : List Enclosure × List Origin × ℤ → Packed
 
 fresh : Origin × ℤ → Enclosure
   AtPath path, id   ↦
-      Enclosure id name (any image_kinds (kind ↦ kind = ending name)) (AtPath path) Packing
+      Enclosure id name (any image_kinds (kind ↦ kind = ending name)) (AtPath path) Packing Loose
       where name = file_name path
-  InHand bytes, id  ↦ Enclosure id "Pasted image" True (InHand bytes) Packing
+  InHand bytes, id  ↦ Enclosure id "Pasted image" True (InHand bytes) Packing Loose
 
 ending : Text → Text
   name ↦ lower (without_dot (extension name))
@@ -58,6 +66,14 @@ count_of : List Enclosure × Bool → ℤ
 too_many : Bool → Text
   True   ↦ "A message can contain at most " ⧺ decimal most_images ⧺ " images."
   False  ↦ "A message can link at most " ⧺ decimal most_files ⧺ " files."
+
+kept_in_text : List Enclosure × Text → List Enclosure
+  all, text ↦ map all (one ↦ one.is_image ▷ (
+      False ↦ one;
+      True  ↦ one {
+          placing = holds text (mark_of one.id) ▷ (
+              True  ↦ InText;
+              False ↦ one.placing = Loose ▷ (True ↦ Loose; False ↦ Erased))}))
 
 landed : List Enclosure × ℤ × Load → List Enclosure
   all, id, load ↦ map all (one ↦ one.id = id ▷ (True ↦ one {load}; False ↦ one))

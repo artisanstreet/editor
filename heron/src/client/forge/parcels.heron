@@ -57,7 +57,7 @@ contents : Origin → Task (Array Byte) ✗ Text needs read_bytes
   AtPath path     ⇒ ⇒ path @ read_bytes ▷ (✗ why ✗ reason why)
 
 sent_file : Link × Enclosure → Task Load ✗ Text needs Enclosing
-  link, Enclosure _ name _ (AtPath path) _ ⇒
+  link, Enclosure _ name _ (AtPath path) _ _ ⇒
     facts ← path @ disk.file_facts ▷ (✗ why ✗ reason why)
     ⇒ (is_here link.address, facts.kind = disk.Folder) ▷ (
         (True, is_folder) ↦ answer (Linked path is_folder);

@@ -26,6 +26,7 @@ use client/forge/book as books
 use client/forge/book (
     Book, News, no_book, stepped_inside, heard, turned_to, is_running, page_rows, first_position,
     sent_from_here, taken_back, queued_in, can_queue, can_continue, is_interrupting)
+use editing (between)
 use element (Drag)
 use client/finding (Hit)
 use client/overview/concerns (concerns)
@@ -40,8 +41,10 @@ use client/pages/settings/account/state as account
 use client/pages/settings/state (awaits_folder, holds_escape, SettingsMessage)
 use client/pages/usage/state as usage
 use client/enclosures (
-    Enclosure, Origin, Load, packed, Standing, landed, without, repacked, standing)
+    Enclosure, Origin, Load, packed, Standing, landed, without, repacked, standing, Placing,
+    kept_in_text)
 use client/forge/courier (Errand, Amendment, page_size)
+use client/mentions/marks (drawn, lists_only, mark_of, without_strangers, written)
 use client/mentions/catalog (
     Row, Tools, Trigger, no_tools, connectors_in, threads_offered, titles_known, trigger, stance_of,
     matching, first_of, replaced, put_in)
@@ -69,6 +72,7 @@ use std/data/map (Map, empty, find, has, put, values)
 use std/data/map as maps
 use std/number/integer (smaller)
 use std/time/zone (Zone, utc)
+use std/text/text (replace)
 use text/mention (is_thread_title)
 use text/spacing (trimmed)
 
@@ -273,7 +277,44 @@ enclosed_here : State → List Enclosure
   state ↦ enclosed_at state (place_key state)
 
 enclosed_at : State × Text → List Enclosure
+  state, key ↦ keep (all_enclosed state key) (one ↦ one.placing ≠ Erased)
+
+all_enclosed : State × Text → List Enclosure
   state, key ↦ find state.enclosures key ▷ (Some all ↦ all; None ↦ [])
+
+picture_ids : State × Text → List ℤ
+  state, key ↦ flat_map (enclosed_at state key) (one ↦ one.is_image ▷ (True ↦ [one.id]; False ↦ []))
+
+in_step : State × Text → State
+  state, key ↦ find state.drafts key ▷ (
+      None      ↦ state;
+      Some text ↦ state {
+          enclosures = all ▷ (
+              [] ↦ state.enclosures;
+              _  ↦ put state.enclosures key (kept_in_text all text)),
+          drafts = put state.drafts key (without_strangers text (map all (one ↦ one.id)))})
+      where all = all_enclosed state key
+
+without_picture : State × Text × ℤ → State
+  state, key, id ↦ in_step
+      ((with_enclosed state key (without (enclosed_at state key) id)) {
+          drafts = find state.drafts key ▷ (
+              Some text ↦ put state.drafts key (replace text (mark_of id) "");
+              None      ↦ state.drafts)})
+      key
+
+with_marks : State × Text × List Enclosure → State
+  state, key, added ↦ keep added (one ↦ one.is_image) ▷ (
+      []       ↦ state;
+      pictures ↦ (state {
+              drafts = put state.drafts key
+                  (between draft 0 at ⧺ marks ⧺ between draft at (#(bytes draft)))})
+          ▷ (next ↦ aligned (in_step next key) (Some caret))
+          ▷ (next ↦ next {mention = next.mention {put = Some (draft_here next, caret)}})
+          where marks = join (map pictures (one ↦ mark_of one.id)) "",
+                draft = draft_here state,
+                at    = caret_of state draft,
+                caret = at + #(bytes marks))
 
 asks_here : State → List Ask
   state ↦ (state.place, state.book.page) ▷ (
@@ -644,9 +685,11 @@ taken : State × Message → State × List Errand
               False ↦ (next, [])))
   state, Wrote text                     ↦ (
       aligned
-          (state {
-              drafts = put state.drafts (writing_key state) text,
-              awaited = no_longer state.awaited (place_key state)})
+          (in_step
+              (state {
+                  drafts = put state.drafts (writing_key state) text,
+                  awaited = no_longer state.awaited (place_key state)})
+              (place_key state))
           state.mention.caret,
       [])
   state, Stood caret                    ↦ (aligned state caret, [])
@@ -674,8 +717,7 @@ taken : State × Message → State × List Errand
   state, Rechecked                      ↦ skimmed_again state
   state, Attaching                      ↦ (state, [PickAttachments])
   state, Enclosing origins              ↦ enclosing state origins
-  state, Removed id                     ↦
-      (with_enclosed state (place_key state) (without (enclosed_here state) id), [])
+  state, Removed id                     ↦ (without_picture state (place_key state) id, [])
   state, SentAgain id                   ↦ repacked (enclosed_here state) id ▷ (
       Some one ↦ (
           with_enclosed state (place_key state) (landed (enclosed_here state) id Packing),
@@ -832,11 +874,12 @@ given_back : State → State
 with_returned : State × Returned → State
   state, Gone                  ↦
       state {trouble = Some "Couldn't return the cancelled message to the composer."}
-  state, Regained text images  ↦
-      (with_enclosed next key (enclosed_at next key ⧺ added)) {tickets = next.tickets + #added}
-      where next  = with_lost_words state text,
-            key   = place_key state,
-            added = unpacked (no_contents {images}) state.kept.host state.tickets
+  state, Regained text images  ↦ in_step
+      ((with_enclosed next key (enclosed_at next key ⧺ added)) {tickets = next.tickets + #added})
+      key
+      where key   = place_key state,
+            added = unpacked (no_contents {images}) state.kept.host state.tickets,
+            next  = with_lost_words state (drawn text (map added (one ↦ one.id)))
 
 received : State → State
   state ↦ state.hauled ▷ (
@@ -1039,25 +1082,36 @@ sending : State × Text × Verdict → State × List Errand
           (state {deliveries = put state.deliveries item Sending}, [Settle item verdict]))
 
 with_enclosed : State × Text × List Enclosure → State
-  state, key, all ↦ state {
-      enclosures = all ▷ ([] ↦ maps.drop state.enclosures key; _ ↦ put state.enclosures key all)}
+  state, key, shown ↦ state {
+      enclosures = shown ⧺ erased ▷ (
+          []  ↦ maps.drop state.enclosures key;
+          all ↦ put state.enclosures key all)}
+      where erased = keep (all_enclosed state key) (one ↦
+                one.placing = Erased ∧ ¬ any shown (other ↦ other.id = one.id))
 
 enclosing : State × List Origin → State × List Errand
   state, origins ↦ (state.place, asked_here state) ▷ (
       (Visiting _, _) ↦ (state, []);
       (_, Some _)     ↦ (state, []);
       _               ↦ packed (enclosed_here state) origins state.tickets ▷ (done ↦ (
-          (with_enclosed state key done.all) {
-              tickets = state.tickets + #origins,
-              trouble = done.why},
+          with_marks
+              ((with_enclosed state key done.all) {
+                  tickets = state.tickets + #origins,
+                  trouble = done.why})
+              key done.added,
           map done.added (one ↦ Enclose key one))))
       where key = place_key state
 
 no_longer : List Pending × Text → List Pending
   all, key ↦ keep all (one ↦ key_of one.place ≠ key)
 
+told_text : State → Text
+  state ↦ lists_only text (#ids) ▷ (True ↦ ""; False ↦ text)
+      where ids  = picture_ids state (place_key state),
+            text = written (trimmed (draft_here state)) ids
+
 launched : State × Timing → State × List Errand
-  state, timing ↦ standing (enclosed_here state) (trimmed (draft_here state)) ▷ (
+  state, timing ↦ standing (enclosed_here state) (told_text state) ▷ (
       Vacant               ↦ (at_rest, []);
       Waiting              ↦ (at_rest {awaited = Pending state.place timing ∷ at_rest.awaited}, []);
       Blocked why          ↦ (at_rest {trouble = Some why}, []);
@@ -1115,13 +1169,16 @@ id_at : Kept × Text → Maybe Text
   kept, key ↦ at_hand kept key ▷ (Some draft ↦ Some draft.id; None ↦ None)
 
 laid_out : State × Text × Contents → State
-  state, key, contents ↦ (with_enclosed state key all) {
-      tickets = state.tickets + #all,
-      drafts = put state.drafts key contents.text,
-      configs = contents.config ▷ (
-          Some config ↦ put state.configs key config;
-          None        ↦ state.configs),
-      project = contents.project ▷ (Some project ↦ Some project; None ↦ state.project)}
+  state, key, contents ↦ in_step
+      ((with_enclosed state key all) {
+          tickets = state.tickets + #all,
+          drafts = put state.drafts key
+              (drawn contents.text (map (keep all (one ↦ one.is_image)) (one ↦ one.id))),
+          configs = contents.config ▷ (
+              Some config ↦ put state.configs key config;
+              None        ↦ state.configs),
+          project = contents.project ▷ (Some project ↦ Some project; None ↦ state.project)})
+      key
       where all = unpacked contents state.kept.host state.tickets
 
 laid_open : State → State
@@ -1139,7 +1196,7 @@ shown_home : State → Maybe Text
 
 contents_of : State × Home → Contents
   state, home ↦ Contents {
-      text = find state.drafts key ▷ (Some text ↦ text; None ↦ ""),
+      text = find state.drafts key ▷ (Some text ↦ written text (picture_ids state key); None ↦ ""),
       images = saved_images (enclosed_at state key),
       files = saved_files (enclosed_at state key) state.kept.host,
       config = find state.configs key ▷ (

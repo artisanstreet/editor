@@ -1,7 +1,7 @@
 gives saved_images, saved_files, unpacked
 
 use client/drafts/draft (Contents, SavedFile, no_contents)
-use client/enclosures (Enclosure, Load, Origin)
+use client/enclosures (Enclosure, Load, Origin, Placing)
 use std/data/list (flat_map)
 use std/system/path (file_name)
 
@@ -19,15 +19,16 @@ unpacked : Contents × Text × ℤ → List Enclosure
       numbered (map contents.images image_from ⧺ map contents.files (file ↦ file_from file here)) id
 
 image_from : Text → Enclosure
-  hash ↦ Enclosure 0 "Pasted image" True (InHand []) (Uploaded hash)
+  hash ↦ Enclosure 0 "Pasted image" True (InHand []) (Uploaded hash) Loose
 
 file_from : SavedFile × Text → Enclosure
   SavedFile host path is_folder, here ↦ host ▷ (
       None    ↦ near;
       Some id ↦ id = here ▷ (
           True  ↦ near;
-          False ↦ Enclosure 0 (file_name path) False (InHand []) (Elsewhere id path is_folder)))
-      where near = Enclosure 0 (file_name path) False (AtPath path) (Linked path is_folder)
+          False ↦
+              Enclosure 0 (file_name path) False (InHand []) (Elsewhere id path is_folder) Loose))
+      where near = Enclosure 0 (file_name path) False (AtPath path) (Linked path is_folder) Loose
 
 numbered : List Enclosure × ℤ → List Enclosure
   [], _           ↦ []
