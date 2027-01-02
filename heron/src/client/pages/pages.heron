@@ -1,0 +1,81 @@
+gives Page ⊎, Pages ⊎, PageMessage ⊎, PageErrand ⊎, first, opened, left, step, stirred, renewed,
+    struck, ticked, rolled_up
+
+use client/desktop/state as desktop
+use client/desktop/state (type Desktop)
+use client/desktop/viewing (DeskErrand)
+use client/forge/book (Book)
+use client/pages/usage/state as usage
+use client/pages/computers/state as computers
+use client/pages/marketplace/state as marketplace
+use client/pages/settings/state as settings
+
+Page        = Usage ⊎ Computers ⊎ Marketplace ⊎ Settings ⊎ RemoteDesktop
+Pages       = Pages {
+    usage : usage.UsageState,
+    computers : computers.ComputersState,
+    marketplace : marketplace.MarketplaceState,
+    settings : settings.SettingsState,
+    desktop : Desktop}
+PageMessage = ToUsage usage.UsageMessage
+            ⊎ ToComputers computers.ComputersMessage
+            ⊎ ToMarketplace marketplace.MarketplaceMessage
+            ⊎ ToSettings settings.SettingsMessage
+            ⊎ ToDesktop desktop.DeskMessage
+PageErrand  = ForUsage usage.UsageErrand
+            ⊎ ForComputers computers.ComputersErrand
+            ⊎ ForMarketplace marketplace.MarketplaceErrand
+            ⊎ ForSettings settings.SettingsErrand
+            ⊎ ForDesktop DeskErrand
+
+first : Pages = Pages usage.first computers.first marketplace.first settings.first desktop.first
+
+opened : Pages × Book × Page → Pages × List PageErrand
+  pages, book, Usage        ↦ usage.opened pages.usage book ▷ ((usage, errands) ↦
+      (pages {usage}, map errands (errand ↦ ForUsage errand)))
+  pages, book, Computers    ↦ computers.opened pages.computers book ▷ ((computers, errands) ↦
+      (pages {computers}, map errands (errand ↦ ForComputers errand)))
+  pages, book, Marketplace  ↦ marketplace.opened pages.marketplace book ▷ ((marketplace, errands) ↦
+      (pages {marketplace}, map errands (errand ↦ ForMarketplace errand)))
+  pages, book, Settings     ↦ settings.opened pages.settings book ▷ ((settings, errands) ↦
+      (pages {settings}, map errands (errand ↦ ForSettings errand)))
+  pages, _, RemoteDesktop   ↦ (pages {desktop = desktop.opened pages.desktop}, [])
+
+left : Pages × Book × ℤ × Page → Pages × List PageErrand
+  pages, book, now, Usage        ↦ step pages book now (ToUsage usage.Left)
+  pages, book, now, Computers    ↦ step pages book now (ToComputers computers.Left)
+  pages, book, now, Marketplace  ↦ step pages book now (ToMarketplace marketplace.Left)
+  pages, book, now, Settings     ↦ step pages book now (ToSettings settings.Left)
+  pages, _, _, RemoteDesktop     ↦ desktop.left pages.desktop ▷ ((desktop, errands) ↦
+      (pages {desktop}, map errands (errand ↦ ForDesktop errand)))
+
+ticked : Pages × Book × ℤ × Page → Pages × List PageErrand
+  pages, book, now, Usage  ↦ step pages book now (ToUsage usage.Ticked)
+  pages, _, _, _           ↦ (pages, [])
+
+step : Pages × Book × ℤ × PageMessage → Pages × List PageErrand
+  pages, book, now, ToUsage message        ↦ usage.step pages.usage book now message
+      ▷ ((usage, errands) ↦ (pages {usage}, map errands (errand ↦ ForUsage errand)))
+  pages, book, now, ToComputers message    ↦ computers.step pages.computers book now message
+      ▷ ((computers, errands) ↦ (pages {computers}, map errands (errand ↦ ForComputers errand)))
+  pages, book, now, ToMarketplace message  ↦ marketplace.step pages.marketplace book now message
+      ▷ ((marketplace, errands) ↦
+          (pages {marketplace}, map errands (errand ↦ ForMarketplace errand)))
+  pages, book, now, ToSettings message     ↦ settings.step pages.settings book now message
+      ▷ ((settings, errands) ↦ (pages {settings}, map errands (errand ↦ ForSettings errand)))
+  pages, _, _, ToDesktop _                 ↦ (pages, [])
+
+rolled_up : Pages → Pages
+  pages ↦ pages {settings = settings.rolled_up pages.settings}
+
+stirred : Pages × Book × ℤ × Text → Pages × List PageErrand
+  pages, book, now, key ↦ step pages book now (ToMarketplace (marketplace.Stirred key))
+
+renewed : Pages × Book × ℤ → Pages × List PageErrand
+  pages, book, now ↦ step pages book now (ToMarketplace marketplace.Reloaded)
+
+struck : Pages × Page × Text → Maybe PageMessage
+  pages, Marketplace, key  ↦ marketplace.struck pages.marketplace key ▷ (
+      Some message ↦ Some (ToMarketplace message);
+      None         ↦ None)
+  _, _, _                  ↦ None

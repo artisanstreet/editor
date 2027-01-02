@@ -1,0 +1,19 @@
+gives strokes_in
+
+use client/talk/code/bits (cut)
+use client/talk/code/hues (Stroke, strokes)
+use client/talk/code/marked (diff_strokes, yaml_strokes, css_strokes, html_strokes)
+use client/talk/code/tongues (tongue_of)
+use std/text/text (lower)
+
+strokes_in : Text × Text → List Stroke
+  trust finishes
+  language, text  ↦ lower language ▷ (
+      "diff"  ↦ diff_strokes text;
+      "patch" ↦ diff_strokes text;
+      "yaml"  ↦ yaml_strokes text;
+      "yml"   ↦ yaml_strokes text;
+      "css"   ↦ css_strokes text;
+      "html"  ↦ html_strokes text strokes_in;
+      "htm"   ↦ html_strokes text strokes_in;
+      _       ↦ tongue_of language ▷ (Some t ↦ strokes t (cut t text); None ↦ []))

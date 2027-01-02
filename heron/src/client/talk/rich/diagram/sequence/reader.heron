@@ -1,0 +1,210 @@
+gives script_in
+
+use client/talk/rich/diagram/dyes (ink_in)
+use client/talk/rich/diagram/sequence/script (Actor, Band, Beside, Script, Step)
+use client/talk/rich/diagram/source (
+    after_word, Unread, calm, headed, keyword, parted, pieces, sheeted, unquoted)
+use std/data/list (any, every, first, flat_map, try_fold)
+use std/number/integer (whole)
+use std/text/text (characters, split_once, starts_with, trim, without_start, words)
+
+Holder  = Frame ⊎ Grouping
+Reading = Reading {
+    actors : List Actor,
+    declared : List Text,
+    bands : List Band,
+    steps : List Step,
+    open : List Holder}
+
+script_in : Text → Script ✗ Unread
+  text ↦ try_fold (sheeted text) (Reading [] [] [] [] []) read_line ▷ (reading ↦
+      reading.open = []
+              ∧ (reading.declared = []
+                  ∨ every reading.actors (actor ↦ any reading.declared (id ↦ id = actor.id)))
+          ▷ (True ↦ Script reading.actors reading.bands (reverse reading.steps); False ✗ Unread))
+
+frames : List Text = ["alt", "opt", "loop", "par", "rect", "critical", "break"]
+
+read_line : Reading × Text → Reading ✗ Unread
+  reading, raw ↦ trim raw ▷ (line ↦ headed line "sequencediagram" ▷ (
+      True  ↦ reading;
+      False ↦ calm line = "end" ▷ (
+          True  ↦ reading.open ▷ (
+              Frame ∷ outer    ↦ (stepped reading Closing) {open = outer};
+              Grouping ∷ outer ↦ reading {open = outer};
+              []               ✗ Unread);
+          False ↦ plain_line reading line)))
+
+plain_line : Reading × Text → Reading
+  reading, line ↦
+      first (flat_map readers (reader ↦ reader reading line ▷ (Some next ↦ [next]; None ↦ []))) ▷ (
+          Some next ↦ next;
+          None      ↦ reading)
+
+readers : List (Reading × Text → Maybe Reading) =
+    [declaring, opening, grouping, dividing, remarking, waking, counting, messaging]
+
+stepped : Reading × Step → Reading
+  reading, step ↦ reading {steps = step ∷ reading.steps}
+
+declaring : Reading × Text → Maybe Reading
+  reading, line ↦ after_word line [
+          "participant", "actor", "boundary", "control", "entity", "database", "create participant",
+          "create actor"]
+      ▷ (
+          None           ↦ None;
+          Some (_, "")   ↦ None;
+          Some (_, rest) ↦ split_once rest " as "
+              ▷ (
+                  Some (id, label) ↦ (unquoted id, unquoted label);
+                  None             ↦ (unquoted rest, unquoted rest))
+              ▷ ((id, label) ↦
+                  Some
+                      (reading {
+                          actors = named reading.actors id label,
+                          declared = id ∷ reading.declared,
+                          bands = reading.open ▷ (
+                              Grouping ∷ _ ↦ joined reading.bands id;
+                              _            ↦ reading.bands)})))
+
+named : List Actor × Text × Text → List Actor
+  actors, id, label ↦ any actors (actor ↦ actor.id = id) ▷ (
+      True  ↦ map actors (actor ↦ actor.id = id ▷ (True ↦ actor {label = label}; False ↦ actor));
+      False ↦ actors ⧺ [Actor id label])
+
+met : Reading × Text → Reading
+  reading, id ↦ any reading.actors (actor ↦ actor.id = id) ▷ (
+      True  ↦ reading;
+      False ↦ reading {actors = reading.actors ⧺ [Actor id id]})
+
+joined : List Band × Text → List Band
+  bands, id ↦ reverse bands ▷ (
+      last ∷ earlier ↦ reverse (last {members = last.members ⧺ [id]} ∷ earlier);
+      []             ↦ [])
+
+opening : Reading × Text → Maybe Reading
+  reading, line ↦ after_word line frames ▷ (
+      Some (word, title) ↦
+          Some ((stepped reading (Opening word (unquoted title))) {open = Frame ∷ reading.open});
+      None               ↦ None)
+
+grouping : Reading × Text → Maybe Reading
+  reading, line ↦ keyword line "box" ▷ (
+      None      ↦ None;
+      Some rest ↦ parted rest ' '
+          ▷ (parts ↦ parts ▷ (
+              []           ↦ (None, "");
+              word ∷ label ↦ ink_in word ▷ (
+                  Some _ ↦ (Some word, join label " ");
+                  None   ↦ (
+                      None,
+                      calm word = "transparent" ▷ (True ↦ join label " "; False ↦ rest)))))
+          ▷ ((colour, label) ↦
+              Some
+                  (reading {
+                      open = Grouping ∷ reading.open,
+                      bands = reading.bands ⧺ [Band (unquoted label) colour []]})))
+
+dividing : Reading × Text → Maybe Reading
+  reading, line ↦ (reading.open, after_word line ["else", "and", "option"]) ▷ (
+      (Frame ∷ _, Some (_, title)) ↦ Some (stepped reading (Dividing (unquoted title)));
+      _                            ↦ None)
+
+remarking : Reading × Text → Maybe Reading
+  reading, line ↦ keyword line "note" ▷ (
+      None      ↦ None;
+      Some rest ↦ after_word rest ["left of", "right of", "over"] ▷ (
+          Some (place, said) ↦ pieces said ":" ▷ (
+              (about, Some text) ↦ map (parted about ',') unquoted ▷ (ids ↦
+                  Some
+                      (stepped (fold ids reading met)
+                          (Remark (place ▷ ("left of" ↦ LeftOf; "right of" ↦ RightOf; _ ↦ Over)) ids
+                              text)));
+              _                  ↦ None);
+          None               ↦ None))
+
+waking : Reading × Text → Maybe Reading
+  reading, line ↦ after_word line ["activate", "deactivate"] ▷ (
+      Some (word, id) ↦ Some (stepped (met reading (unquoted id)) (word = "activate" ▷ (
+          True  ↦ Waking (unquoted id);
+          False ↦ Resting (unquoted id))));
+      None            ↦ None)
+
+counting : Reading × Text → Maybe Reading
+  reading, line ↦ keyword line "autonumber" ▷ (
+      None      ↦ None;
+      Some rest ↦ Some (stepped reading (Counting (words rest ▷ (
+          "off" ∷ _ ↦ None;
+          word ∷ _  ↦ Some (whole word ▷ (number ↦ number; ✗ _ ↦ 1));
+          []        ↦ Some 1)))))
+
+Mark = Mark {sign : Text, is_dotted : Bool, is_mutual : Bool, is_turned : Bool}
+
+heads : List Mark = [
+    Mark "<<-->>" True True False,
+    Mark "<<->>" False True False,
+    Mark "-->>" True False False,
+    Mark "->>" False False False,
+    Mark "-->" True False False,
+    Mark "->" False False False]
+
+loose_heads : List Mark = [
+    Mark "<--" True False True,
+    Mark "<-" False False True,
+    Mark "--x" True False False,
+    Mark "-x" False False False,
+    Mark "--)" True False False,
+    Mark "-)" False False False]
+
+messaging : Reading × Text → Maybe Reading
+  reading, line ↦ split_once (line ⧺ ":") ":" ▷ (
+      None              ↦ None;
+      Some (ends, said) ↦ (earliest ends heads, earliest ends loose_heads) ▷ (
+          (Some found, _) ↦ Some (told reading found (unended said));
+          (_, Some found) ↦ Some (told reading found (unended said));
+          _               ↦ None))
+
+unended : Text → Text
+  text ↦ split_once (text ⧺ "\n") ":\n" ▷ (Some (kept, _) ↦ trim kept; None ↦ trim text)
+
+earliest : Text × List Mark → Maybe (Text × Mark × Text)
+  ends, marks ↦ fold marks None (best, mark ↦ split_once ends mark.sign ▷ (
+      None               ↦ best;
+      Some (left, right) ↦ trim left = "" ∨ trim right = "" ▷ (
+          True  ↦ best;
+          False ↦ best ▷ (
+              Some (before, _, _) ↦ #(characters left) < #(characters before) ▷ (
+                  True  ↦ Some (left, mark, right);
+                  False ↦ best);
+              None                ↦ Some (left, mark, right)))))
+
+told : Reading × (Text × Mark × Text) × Text → Reading
+  reading, (left, mark, right), label ↦
+      lively (trim right) ▷ ((wakes, rests, name) ↦
+      (mark.is_turned ▷ (
+          True  ↦ (unquoted name, unquoted left);
+          False ↦ (unquoted left, unquoted name)))
+      ▷ ((from, until) ↦
+          fold
+              ([Message from until label mark.is_dotted mark.is_mutual]
+                  ⧺ (wakes ▷ (True ↦ [Waking until]; False ↦ []))
+                  ⧺ (rests ▷ (True ↦ [Resting from]; False ↦ [])))
+              (met (met reading from) until) stepped))
+
+lively : Text → Bool × Bool × Text
+  name ↦ (without_start name "+", without_start name "-") ▷ (
+      (Some rest, _) ↦ (True, False, trim rest);
+      (_, Some rest) ↦ (False, True, trim rest);
+      _              ↦ (False, False, name))
+
+told_lines : Text → List Text ✗ Unread
+  text ↦ flat_map (script_in text).steps (step ↦ step ▷ (
+      Message from until label _ _ ↦ [from ⧺ " to " ⧺ until ⧺ ": " ⧺ label];
+      Waking id  ↦ [id ⧺ " wakes"];
+      Resting id ↦ [id ⧺ " rests"];
+      _          ↦ []))
+
+test told_lines from "the message arrows of Mermaid, by hand"
+  "sequenceDiagram\nA->>+B: go: now\nB-->>-A: ok"  ↦
+      ["A to B: go: now", "B wakes", "B to A: ok", "B rests"]
+  "sequenceDiagram\nA-xB: lost"                    ↦ ["A to B: lost"]

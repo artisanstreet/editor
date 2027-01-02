@@ -1,0 +1,180 @@
+gives Ceremony ⊎, Bond ⊎, Verdict ⊎, Turn ⊎, signing_in, creating_in, start_page, limit, taken
+
+use json (at, items_at, read, text_at, written)
+use std/data/bytes (lossy_text)
+use std/data/list (every, try_map)
+use std/encoding/base64 (from_base64, to_base64_url)
+use std/format/json (Json)
+use std/protocol/http (Request, Response, header)
+use text/verbatim
+
+use verbatim "client/pages/settings/account/passkey/return.html" as return_page
+use verbatim "client/pages/settings/account/passkey/return.ts" as return_script
+
+Ceremony = Signing {challenge : Text, party : Text}
+         ⊎ Creating {challenge : Text, party : Text, user : Json, excluded : List Text}
+Bond     = Bond {secret : Text, port : ℤ, ceremony : Ceremony}
+Verdict  = Signed Json ⊎ Created Json ⊎ Dismissed
+Turn     = Turn {response : Response, reply : Maybe Verdict}
+
+limit = 128 * 1024
+
+signing_in : Json → Maybe (Text × Ceremony)
+  value ↦ (text_at value "request_id", encoded_at value "challenge", text_at value "rp_id") ▷ (
+      (Some id, Some challenge, Some party) ↦ Some (id, Signing challenge party);
+      _ ↦ None)
+
+creating_in : Json → Maybe (Text × Ceremony)
+  value ↦ (
+          text_at value "request_id",
+          encoded_at value "challenge",
+          text_at value "rp_id",
+          user_in (at value "user"),
+          excluded_in value)
+      ▷ (
+          (Some id, Some challenge, Some party, Some user, Some excluded) ↦
+              Some (id, Creating challenge party user excluded);
+          _ ↦ None)
+
+user_in : Json → Maybe Json
+  value ↦ (encoded_at value "id", text_at value "name", text_at value "display_name") ▷ (
+      (Some id, Some name, Some shown) ↦
+          Some (Obj [("id", Str id), ("name", Str name), ("display_name", Str shown)]);
+      _                                ↦ None)
+
+excluded_in : Json → Maybe (List Text)
+  value ↦ items_at value "exclude" ▷ (
+      None     ↦ None;
+      Some all ↦ try_map all (one ↦ one ▷ (
+              Str text ↦ encoded text ▷ (Some known ↦ known; None ✗ "");
+              _        ✗ ""))
+          ▷ (known ↦ Some known; ✗ _ ↦ None))
+
+encoded_at : Json × Text → Maybe Text
+  value, key ↦ text_at value key ▷ (Some text ↦ encoded text; None ↦ None)
+
+encoded : Text → Maybe Text
+  text ↦ from_base64 text ▷ (content ↦ Some (to_base64_url content); ✗ _ ↦ None)
+
+start_page : Bond → Text
+  bond ↦ "http://" ⧺ authority bond ⧺ start_path bond
+
+start_path : Bond → Text
+  bond ↦ "/passkey/start/" ⧺ bond.secret
+
+authority : Bond → Text
+  bond ↦ "127.0.0.1:" ⧺ decimal bond.port
+
+destination : Bond → Text
+  bond ↦ "https://artisan.st/auth/desktop/passkey#"
+      ⧺ to_base64_url
+          (bytes
+              (written
+                  (Obj
+                      ([("state", Str bond.secret), ("port", Num (decimal bond.port))]
+                          ⧺ offer bond.ceremony))))
+
+offer : Ceremony → List (Text × Json)
+  Signing challenge party                 ↦
+      [("_tag", Str "Sign"), ("challenge", Str challenge), ("rp_id", Str party)]
+  Creating challenge party user excluded  ↦ [
+      ("_tag", Str "Create"),
+      ("challenge", Str challenge),
+      ("rp_id", Str party),
+      ("user", user),
+      ("exclude", Arr (map excluded (one ↦ Str one)))]
+
+taken : Bond × Request → Turn
+  bond, request  ↦ just 403   when header request.headers "host" ≠ Some (authority bond)
+  bond, request  ↦ (request.method, request.path) ▷ (
+      ("GET", path)               ↦ shown bond path;
+      ("POST", "/passkey/finish") ↦ finished bond request;
+      _                           ↦ just 404)
+
+shown : Bond × Text → Turn
+  _, "/passkey/return"     ↦ page 200 [("content-type", "text/html; charset=utf-8")] return_page
+  _, "/passkey/return.ts"  ↦ page 200 [("content-type", "text/javascript")] return_script
+  bond, path               ↦ path = start_path bond ▷ (
+      True  ↦ page 303 [("location", destination bond)] "";
+      False ↦ just 404)
+
+guards = [
+    ("cache-control", "no-store"),
+    ("referrer-policy", "no-referrer"),
+    ("x-content-type-options", "nosniff"),
+    (
+        "content-security-policy",
+        "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; connect-src 'self'; script-src 'self'; form-action 'none'"),
+    ("connection", "close")]
+
+page : ℤ × List (Text × Text) × Text → Turn
+  status, headers, body ↦ Turn (Response {status, headers = headers ⧺ guards, body}) None
+
+just : ℤ → Turn
+  status ↦ Turn (Response {status, headers = [("connection", "close")], body = ""}) None
+
+finished : Bond × Request → Turn
+  bond, request  ↦ just 403
+      when header request.headers "origin" ≠ Some ("http://" ⧺ authority bond)
+  bond, request  ↦ just 413   when #request.content > limit
+  bond, request  ↦ reply_in bond request.content ▷ (
+      reply    ↦ (just 204) {reply = Some reply};
+      ✗ status ↦ just status)
+
+reply_in : Bond × Array Byte → Verdict ✗ ℤ
+  bond, content ↦ decoded content ▷ (value ↦ text_at value "state" ≠ Some bond.secret ▷ (
+      True  ✗ 403;
+      False ↦ (text_at value "_tag", bond.ceremony) ▷ (
+          (Some "Dismissed", _)              ↦ Dismissed;
+          (Some "Signed", Signing _ _)       ↦ Signed (credential value signed_parts);
+          (Some "Created", Creating _ _ _ _) ↦ Created (credential value created_parts);
+          (Some "Signed", _)                 ✗ 403;
+          (Some "Created", _)                ✗ 403;
+          _ ✗ 400)))
+
+signed_parts = ["id", "client_data_json", "authenticator_data", "signature", "user_handle"]
+
+created_parts = ["id", "client_data_json", "attestation_object"]
+
+credential : Json × List Text → Json ✗ ℤ
+  value, parts ↦ Obj (try_map parts (key ↦ encoded_at (at value "credential") key ▷ (
+      Some text ↦ (key, Str text);
+      None      ✗ 400)))
+
+decoded : Array Byte → Json ✗ ℤ
+  content ↦ from_base64 (lossy_text content)
+      ▷ (✗ _ ✗ 400)
+      ▷ (inside ↦ read (lossy_text inside) ▷ (✗ _ ✗ 400))
+
+signing = Bond "s1" 4100 (Signing "Y2g" "artisan.st")
+
+creating = Bond "s1" 4100 (Creating "Y2g" "artisan.st" (Obj []) [])
+
+posted : Bond × Text × Text → Text
+  bond, origin, body ↦ taken bond (Request {
+          method = "POST",
+          path = "/passkey/finish",
+          query = [],
+          headers = [("Host", "127.0.0.1:4100"), ("Origin", origin)],
+          content = bytes (to_base64_url (bytes body))})
+      ▷ (turn ↦
+          decimal turn.response.status
+              ⧺ (turn.reply ▷ (
+                  Some (Signed value)  ↦ " signed " ⧺ written value;
+                  Some (Created value) ↦ " created " ⧺ written value;
+                  Some Dismissed       ↦ " dismissed";
+                  None                 ↦ "")))
+
+here = "http://127.0.0.1:4100"
+
+test posted from "editor-core src/core/account/passkeys/bridge.rs and desktop.rs"
+  (signing, here, "{\"_tag\":\"Dismissed\",\"state\":\"s1\"}")                  ↦ "204 dismissed"
+  (signing, here, "{\"_tag\":\"Dismissed\",\"state\":\"s2\"}")                  ↦ "403"
+  (signing, "https://artisan.st", "{\"_tag\":\"Dismissed\",\"state\":\"s1\"}")  ↦ "403"
+  (signing, here, "{\"_tag\":\"Created\",\"state\":\"s1\"}")                    ↦ "403"
+  (signing, here, "{\"_tag\":\"Signed\",\"state\":\"s1\"}")                     ↦ "400"
+  (signing, here, "[")  ↦ "400"
+  (
+      creating, here,
+      "{\"_tag\":\"Created\",\"state\":\"s1\",\"credential\":{\"id\":\"YQ\",\"client_data_json\":\"Yg\",\"attestation_object\":\"Yw\"}}")  ↦
+      "204 created {\"id\":\"YQ\",\"client_data_json\":\"Yg\",\"attestation_object\":\"Yw\"}"

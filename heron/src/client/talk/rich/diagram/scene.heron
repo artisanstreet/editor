@@ -1,0 +1,157 @@
+gives Ink ⊎, Toning ⊎, Stroke ⊎, Anchor ⊎, Shape ⊎, Scene ⊎, moved, scaled, framed, framed_around,
+    lettered, folded, line, thin, plated, disc, said, ranging, extent, swung
+
+use client/talk/rich/diagram/lettering (Words, is_divider, span_of_text)
+use geometry (Point, Rect)
+use std/data/list (flat_map, numbered)
+use std/number/elementary (cos, pi, sin)
+use std/number/float (maximum, minimum)
+use vector/path (Command)
+
+Ink    = Node
+       ⊎ Soft
+       ⊎ Ground
+       ⊎ Edge
+       ⊎ Wire
+       ⊎ Plain
+       ⊎ Ring
+       ⊎ Quiet
+       ⊎ Canvas
+       ⊎ Hue ℤ
+       ⊎ Own {red : F64, green : F64, blue : F64, alpha : F64}
+       ⊎ Faded Ink F64
+       ⊎ Blend Ink Ink
+       ⊎ Toned Ink (List Toning)
+       ⊎ Against Ink
+Toning = Spun F64
+       ⊎ Pulled {full : F64, light : F64, by : F64}
+       ⊎ Forced {hue : F64, least : F64, low : F64, high : F64}
+Stroke = Stroke {ink : Ink, width : F64, dashes : List F64}
+Anchor = Starting ⊎ Middle ⊎ Ending
+Shape  = Slab {place : Rect, radius : F64, fill : Maybe Ink, edge : Maybe Stroke}
+       ⊎ Trail {path : List Command, fill : Maybe Ink, edge : Maybe Stroke}
+       ⊎ Word {text : Text, at : Point, anchor : Anchor, size : F64, ink : Ink, weight : ℤ}
+       ⊎ Swung {degrees : F64, about : Point, shapes : List Shape}
+Scene  = Scene {width : F64, height : F64, shapes : List Shape}
+
+line : Ink × F64 → Maybe Stroke
+  ink, width ↦ Some (Stroke ink width [])
+
+thin : Point × Point × Ink × F64 → Shape
+  from, until, ink, width ↦ Trail [Move from, Line until] None (line ink width)
+
+plated : Rect × F64 × Ink × Ink → Shape
+  place, radius, fill, edge ↦ Slab place radius (Some fill) (line edge 1.0)
+
+disc : Point × F64 × Maybe Ink × Maybe Stroke → Shape
+  (x, y), radius, fill, edge ↦
+      Slab (Rect (x - radius) (y - radius) (2.0 * radius) (2.0 * radius)) radius fill edge
+
+said : Text × Point × Ink → Shape
+  text, at, ink ↦ Word text at Middle 14.0 ink 400
+
+moved : List Shape × F64 × F64 → List Shape
+  shapes, x, y ↦ map shapes (shape ↦ placed shape 1.0 x y)
+
+scaled : List Shape × F64 × F64 × F64 → List Shape
+  shapes, size, x, y ↦ map shapes (shape ↦ placed shape size x y)
+
+placed : Shape × F64 × F64 × F64 → Shape
+  trust finishes
+  shape, size, x, y  ↦ shape ▷ (
+      Slab (Rect a b wide tall) radius fill edge ↦ Slab
+          (Rect (a * size + x) (b * size + y) (wide * size) (tall * size)) (radius * size) fill
+          (sized edge);
+      Trail path fill edge                       ↦ Trail (map path (led at size)) fill (sized edge);
+      Word text from anchor points ink weight    ↦
+          Word text (at from) anchor (points * size) ink weight;
+      Swung degrees about shapes                 ↦
+          Swung degrees (at about) (map shapes (inner ↦ placed inner size x y)))
+      where at    = ((a, b) ↦ (a * size + x, b * size + y)),
+            sized = (edge ↦ edge ▷ (
+                Some (Stroke ink width dashes) ↦
+                    Some (Stroke ink (width * size) (map dashes (dash ↦ dash * size)));
+                None                           ↦ None))
+
+led : (Point → Point) × F64 → (Command → Command)
+  at, size ↦ (command ↦ command ▷ (
+      Move to             ↦ Move (at to);
+      Line to             ↦ Line (at to);
+      Quad bend to        ↦ Quad (at bend) (at to);
+      Cubic bend other to ↦ Cubic (at bend) (at other) (at to);
+      Arc (rx, ry) turn large sweep to ↦ Arc (rx * size, ry * size) turn large sweep (at to);
+      Close               ↦ Close))
+
+lettered : Words × Point × F64 × F64 × Anchor × Ink → List Shape
+  words, (x, y), size, tall, anchor, ink ↦ flat_map (numbered words.lines) (n, text ↦
+      text = "" ∨ is_divider text ▷ (
+          True  ↦ [];
+          False ↦ [Word text
+              (x, y - float (#words.lines) * size * tall / 2.0 + size + float n * size * tall)
+              anchor size ink 400]))
+
+folded : Rect → List Shape
+  Rect x y wide tall ↦ [
+      Trail
+          [
+              Move (x, y),
+              Line (right - fold_by, y),
+              Line (right, y + fold_by),
+              Line (right, y + tall),
+              Line (x, y + tall),
+              Close]
+          (Some Soft) (line Edge 1.1),
+      Trail
+          [
+              Move (right - fold_by, y),
+              Line (right - fold_by, y + fold_by),
+              Line (right, y + fold_by)]
+          None (line Edge 1.0)]
+      where right   = x + wide,
+            fold_by = minimum 11.2 (minimum wide tall * 0.3)
+
+framed : List Shape × Point × Point → Scene
+  shapes, from, until ↦ framed_around shapes shapes from until
+
+framed_around : List Shape × List Shape × Point × Point → Scene
+  shapes, seen, (left, top), (right, low) ↦ extent seen ▷ (bounds ↦
+      Scene (left + bounds.width + right) (top + bounds.height + low)
+          (moved shapes (left - bounds.x) (top - bounds.y)))
+
+ranging : F64 × F64 × F64 → F64
+  x, low, high ↦ maximum low (minimum high x)
+
+extent : List Shape → Rect
+  trust finishes
+  shapes  ↦ fold shapes None (found, shape ↦ shape ▷ (
+          Slab (Rect x y wide tall) _ _ _  ↦
+              stretched (stretched found (x, y)) (x + wide, y + tall);
+          Trail path _ _                   ↦ fold path found (most, command ↦ command ▷ (
+              Move to        ↦ stretched most to;
+              Line to        ↦ stretched most to;
+              Quad _ to      ↦ stretched most to;
+              Cubic _ _ to   ↦ stretched most to;
+              Arc _ _ _ _ to ↦ stretched most to;
+              Close          ↦ most));
+          Word text (x, y) anchor size _ _ ↦
+              span_of_text text size ▷ (wide ↦
+              (x - (anchor ▷ (Starting ↦ 0.0; Middle ↦ wide / 2.0; Ending ↦ wide))) ▷ (left ↦
+              stretched (stretched found (left, y - size)) (left + wide, y + size * 0.25)));
+          Swung degrees about inner        ↦ fold (corners (extent inner)) found (most, corner ↦
+              stretched most (swung degrees about corner))))
+      ▷ (
+          Some (left, top, right, low) ↦ Rect left top (right - left) (low - top);
+          None                         ↦ Rect 0.0 0.0 0.0 0.0)
+
+stretched : Maybe (F64 × F64 × F64 × F64) × Point → Maybe (F64 × F64 × F64 × F64)
+  Some (left, top, right, low), (x, y)  ↦
+      Some (minimum left x, minimum top y, maximum right x, maximum low y)
+  None, (x, y)                          ↦ Some (x, y, x, y)
+
+corners : Rect → List Point
+  Rect x y wide tall ↦ [(x, y), (x + wide, y), (x, y + tall), (x + wide, y + tall)]
+
+swung : F64 × Point × Point → Point
+  degrees, (ax, ay), (x, y) ↦ degrees * pi / 180.0 ▷ (turn ↦ (
+      ax + (x - ax) * cos turn - (y - ay) * sin turn,
+      ay + (x - ax) * sin turn + (y - ay) * cos turn))

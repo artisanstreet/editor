@@ -1,0 +1,77 @@
+gives Wordmark ⊎, Face ⊎, artisan, entered, leaving, advanced, letters, is_scrambling
+
+use client/sidebar/scramble (Rows, Cell, rows, squeezed, cells_between, lasting, frame_at)
+use std/data/list (flat_map)
+use std/text/text (from_characters)
+
+Face     = Resting ⊎ Toggling
+Motion   = Settled Rows
+         ⊎ Scrambling {cells : List (List Cell), until : Rows, since : Maybe F64, gone : F64}
+Parting  = Staying ⊎ Left ⊎ LeftAt F64
+Wordmark = Wordmark {face : Face, motion : Motion, parting : Parting}
+
+name = ["AR", "TIS", "AN"]
+
+narrow_name = ["AR", "TS", "AN"]
+
+toggle = ["TO", "GG", "LE"]
+
+grace = 0.12
+
+artisan = Wordmark Resting (Settled (rows name)) Staying
+
+entered : Wordmark → Wordmark
+  mark ↦ mark.face ▷ (
+      Toggling ↦ mark {parting = Staying};
+      Resting  ↦ Wordmark Toggling (scrambled mark toggle toggle) Staying)
+
+leaving : Wordmark → Wordmark
+  mark ↦ mark {parting = Left}
+
+scrambled : Wordmark × List Text × List Text → Motion
+  mark, target, final ↦
+      Scrambling (cells_between (squeezed (letters mark)) target) (rows final) None 0.0
+
+advanced : Wordmark × F64 → Wordmark
+  mark, now ↦ moved_on (parted mark now) now
+
+parted : Wordmark × F64 → Wordmark
+  mark, now ↦ mark.parting ▷ (
+      Staying   ↦ mark;
+      Left      ↦ mark {parting = LeftAt now};
+      LeftAt at ↦ now - at < grace ▷ (
+          True  ↦ mark;
+          False ↦ mark.face ▷ (
+              Toggling ↦ Wordmark Resting (scrambled mark narrow_name name) Staying;
+              Resting  ↦ mark {parting = Staying})))
+
+moved_on : Wordmark × F64 → Wordmark
+  mark, now ↦ mark.motion ▷ (
+      Settled _                             ↦ mark;
+      Scrambling cells until None _         ↦ mark {motion = Scrambling cells until (Some now) 0.0};
+      Scrambling cells until (Some since) _ ↦ now - since ≥ lasting cells ▷ (
+          True  ↦ mark {motion = Settled until};
+          False ↦ mark {motion = Scrambling cells until (Some since) (now - since)}))
+
+letters : Wordmark → Rows
+  mark ↦ mark.motion ▷ (Settled shown ↦ shown; Scrambling cells _ _ gone ↦ frame_at cells gone)
+
+is_scrambling : Wordmark → Bool
+  mark ↦ (mark.motion, mark.parting) ▷ ((Settled _, Staying) ↦ False; _ ↦ True)
+
+Touch = In ⊎ Out ⊎ At F64
+
+read_after : List Touch → List Text
+  touches ↦ map
+      (letters (fold touches artisan (mark, touch ↦ touch ▷ (
+          In     ↦ entered mark;
+          Out    ↦ leaving mark;
+          At now ↦ advanced mark now))))
+      (row ↦ from_characters (flat_map row (cell ↦ cell ▷ (Some c ↦ [c]; None ↦ []))))
+
+test read_after from "editor-aqua tests/frame/wordmark.rs"
+  []  ↦ ["AR", "TIS", "AN"]
+  [In, At 0.0, At 0.3]  ↦ ["TO", "GG", "LE"]
+  [In, At 0.0, At 0.3, Out, At 0.3, At 0.419]             ↦ ["TO", "GG", "LE"]
+  [In, At 0.0, At 0.3, Out, At 0.3, At 0.421, At 0.8]     ↦ ["AR", "TIS", "AN"]
+  [In, At 0.0, At 0.3, Out, At 0.3, In, At 0.35, At 0.6]  ↦ ["TO", "GG", "LE"]

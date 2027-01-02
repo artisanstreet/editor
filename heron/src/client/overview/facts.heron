@@ -1,0 +1,50 @@
+gives Facts ⊎, facts_of
+
+use api/thread (Thread)
+use client/album (badge_of)
+use client/forge/book (Inside)
+use client/overview/reading (Subject, filled)
+use client/state (State)
+use item (Kind, Subagent)
+use std/data/list (find_first, last)
+use std/data/map (find)
+
+Facts = Facts {
+    project : Maybe Text,
+    machine : Text,
+    branch : Maybe Text,
+    worktree : Maybe Text,
+    filled : Maybe F64}
+
+facts_of : State × Thread → Facts
+  state, thread ↦ Facts {
+      project = find_first state.book.projects (project ↦ project.id = thread.project_id) ▷ (
+          Some project ↦ Some project.name;
+          None         ↦ None),
+      machine = state.book.computer,
+      branch = badge ▷ (Some found ↦ found.branch; None ↦ None),
+      worktree = badge ▷ (Some found ↦ found.worktree; None ↦ None),
+      filled = reading_of state thread}
+      where badge = badge_of state.album thread.project_id
+
+reading_of : State × Thread → Maybe F64
+  state, thread ↦ find state.book.runs thread.id ▷ (
+      None     ↦ None;
+      Some run ↦ subject (inside_of state) run.usage.context_used run.model ▷ (
+          Some found ↦ filled run (Some thread.config) state.book.offers found;
+          None       ↦ None))
+
+inside_of : State → Maybe Inside
+  state ↦ state.book.page ▷ (Some page ↦ page.inside; None ↦ None)
+
+subject : Maybe Inside × Maybe ℤ × Maybe Text → Maybe Subject
+  None, Some used, Some model  ↦ Some (Subject used model)
+  None, _, _                   ↦ None
+  Some inside, _, run_model    ↦ last inside.lineage ▷ (
+      Some item ↦ item.kind ▷ (
+          Agent found ↦ (found.context_used, found.model, run_model) ▷ (
+              (Some used, Some model, _)    ↦ Some (Subject used model);
+              (Some used, None, Some model) ↦ Some (Subject used model);
+              _                             ↦ None);
+          _           ↦ None);
+      None      ↦ None)

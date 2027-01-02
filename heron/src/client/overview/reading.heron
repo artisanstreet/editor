@@ -1,0 +1,58 @@
+gives Subject ⊎, filled
+
+use api/thread (Config, Run)
+use api/engine (EngineId)
+use client/models/offers (Offer)
+use models/resolving (chosen_window, chosen_compaction)
+use std/data/list (find_first)
+use std/number/float (minimum, maximum)
+use std/number/integer (smaller)
+
+Subject = Subject {used : ℤ, model : Text}
+
+filled : Run × Maybe Config × List Offer × Subject → Maybe F64
+  run, config, offers, Subject used model ↦ window run config offers model ▷ (
+      Some size ↦ size > 0 ▷ (
+          True  ↦ Some (maximum 0.0 (minimum 100.0 (100.0 * float used / float size)));
+          False ↦ None);
+      None      ↦ None)
+
+window : Run × Maybe Config × List Offer × Text → Maybe ℤ
+  run, config, offers, model ↦ own ▷ (Some size ↦ Some size; None ↦ advertised offers run model)
+      where settings = run.config ▷ (
+                Some found ↦ Some found;
+                None       ↦ config ▷ (
+                    Some found ↦ found.engine = run.engine
+                            ∧ (found.model = None ∨ found.model = Some model)
+                        ▷ (True ↦ Some found; False ↦ None);
+                    None       ↦ None)),
+            chosen   = settings ▷ (Some found ↦ chosen_in found; None ↦ None),
+            own      = run.model = Some model ▷ (
+                True  ↦ lesser (positive run.usage.context_window) chosen;
+                False ↦ None)
+
+chosen_in : Config → Maybe ℤ
+  config ↦ config.engine = Claude ∧ chosen_compaction config ≠ None ▷ (
+      True  ↦ chosen_compaction config;
+      False ↦ chosen_window config)
+
+positive : Maybe ℤ → Maybe ℤ
+  Some size  ↦ size > 0 ▷ (True ↦ Some size; False ↦ None)
+  None       ↦ None
+
+lesser : Maybe ℤ × Maybe ℤ → Maybe ℤ
+  Some a, Some b  ↦ Some (smaller a b)
+  Some a, None    ↦ Some a
+  None, other     ↦ other
+
+advertised : List Offer × Run × Text → Maybe ℤ
+  offers, run, model ↦ find_first offers (offer ↦ offer.engine = run.engine) ▷ (
+      Some offer ↦ find_first offer.models (known ↦ known.id = model) ▷ (
+          Some known ↦ known.context_window;
+          None       ↦ None);
+      None       ↦ None)
+
+test lesser from "editor-aqua src/shell/context_meter.rs, reading"
+  (Some 300000, Some 500000)  ↦ Some 300000
+  (None, Some 500000)         ↦ Some 500000
+  (None, None)                ↦ None

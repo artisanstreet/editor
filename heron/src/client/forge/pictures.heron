@@ -1,0 +1,100 @@
+gives Developing, shot_of, shot_in, opened, unpacked, badge_from, picture_key, hash_in, thumb_edge,
+    wide_edge
+
+use client/album (Shot, Badge, Frame, Portrait)
+use client/badges/wash (painted)
+use client/forge/link (Link, Linking, asked, fetched)
+use client/forge/sources (content_at)
+use client/theme (Mode)
+use json (text_at)
+use std/format/json (Json)
+use photo (Photo, photo, Pixels)
+use pictures (Pictures, Reel, decode)
+use std/data/list (numbered)
+use std/compress/output (BadPack)
+use std/format/gif as gif
+use std/format/jpeg as jpeg
+use std/format/picture (Picture)
+use std/format/png as png
+use std/format/webp as webp
+use std/text/text (split_once, without_start)
+
+thumb_edge = 256
+
+wide_edge = 1536
+
+most_pixels = 64 * 1024 * 1024
+
+picture_key : Text × ℤ → Text
+  hash, edge ↦ "/blobs/" ⧺ hash ⧺ "?edge=" ⧺ decimal edge
+
+hash_in : Text → Maybe Text
+  key ↦ without_start key "/blobs/" ▷ (
+      Some rest ↦ split_once rest "?" ▷ (Some (hash, _) ↦ Some hash; None ↦ Some rest);
+      None      ↦ None)
+
+ports Developing = Linking, Pictures
+
+most_side = 4096
+
+most_bytes = 64 * 1024 * 1024
+
+shot_of : Link × Text → Task Shot needs Developing
+  link, key ⇒ ⇒ content_at link key ▷ (content ⇒ shot_in key content; ✗ why ⇒ answer (Missed why))
+
+shot_in : Text × Array Byte → Task Shot needs Pictures
+  key, content ⇒ ⇒ decode content most_side most_bytes ▷ (
+      reel  ↦ portrait_of key reel;
+      ✗ why ↦ Missed why)
+
+portrait_of : Text × Reel → Shot
+  key, reel ↦ frames ▷ (
+      []        ↦ Missed "Couldn't decode image";
+      first ∷ _ ↦ Got (Portrait first.photo frames reel.loops reel.natural reel.is_solid))
+      where (frames, _) = fold (numbered reel.frames) ([], 0.0) ((done, since), (n, one) ↦
+                since + float one.lasts / 1000.0 ▷ (until ↦ (
+                done
+                    ⧺ [Frame
+                        (Photo (n = 0 ▷ (True ↦ key; False ↦ key ⧺ " " ⧺ decimal n)) reel.width
+                            reel.height (Held one.pixels))
+                        until],
+                until)))
+
+unpacked : Array Byte → Maybe Picture
+  content ↦ opened content ▷ (found ↦ Some found; ✗ _ ↦ None)
+
+opened : Array Byte → Picture ✗ BadPack
+  content  ↦ png.decode content most_pixels    when starts content [0x89, 0x50]
+  content  ↦ jpeg.decode content most_pixels   when starts content [0xff, 0xd8]
+  content  ↦ gif.decode content most_pixels    when starts content [0x47, 0x49]
+  content  ↦ webp.decode content most_pixels
+
+starts : Array Byte × Array Byte → Bool
+  content, head ↦
+      #content > 2 ∧ item_at content 0 = item_at head 0 ∧ item_at content 1 = item_at head 1
+
+badge_from : Link × Text → Task (Badge × Bool) needs Linking
+  link, project ⇒
+    place           ← asked link ("/projects/" ⧺ project ⧺ "/repository") ▷ (
+        found ↦ found;
+        ✗ _   ↦ Null)
+    (icon, is_read) ← asked link ("/projects/" ⧺ project ⧺ "/icon") ▷ (
+        found ↦ (found, True);
+        ✗ _   ↦ (Null, False))
+    found           ← (text_at icon "hash" ▷ (
+        Some hash ↦ mark_of link (picture_key hash 128);
+        None      ↦ answer None))
+    ! (
+        Badge (place ≠ Null) (text_at place "host") (text_at place "branch")
+            (text_at place "worktree") (worn found project Light) (worn found project Dark),
+        is_read ∧ (text_at icon "hash" = None ∨ found ≠ None))
+
+mark_of : Link × Text → Task (Maybe Picture) needs Linking
+  link, key ⇒ ⇒ fetched link key ▷ (content ↦ unpacked content; ✗ _ ↦ None)
+
+worn : Maybe Picture × Text × Mode → Maybe Photo
+  found, project, mode ↦ found ▷ (
+      Some mark ↦ painted mark mode ▷ (
+          Some shown ↦ Some (photo (project ⧺ (mode ▷ (Light ↦ " light"; Dark ↦ " dark"))) shown);
+          None       ↦ None);
+      None      ↦ None)

@@ -1,5 +1,5 @@
 gives ClipCommand ⊎, ClipContent ⊎, Item ⊎, clip_command_in, clip_command_json, content_in,
-    content_json, item_from, as_content, most_text
+    content_json, item_from, as_content, most_text, most_image
 
 use std/format/json (Json)
 use desktop/envelope (Envelope, blob_in)

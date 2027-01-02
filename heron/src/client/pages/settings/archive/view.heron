@@ -1,0 +1,83 @@
+gives archived
+
+use api/thread (Thread)
+use client/pages/settings/archive/state (ArchiveMessage, left_words, shown)
+use client/pages/settings/carve (carve)
+use client/pages/settings/controls (say, forge_value, told_problem)
+use client/pages/settings/glyphs as glyphs
+use client/pages/settings/kit (
+    Weight, Face, button, card, icon_button, label, meta, muted, note, ruled, stacked, tile,
+    tiled_row)
+use client/icons (icon)
+use client/pages/settings/searching (Section, whole)
+use client/pages/settings/state (SettingsMessage)
+use client/parts (column, full, same, voiced)
+use client/state (State, Message)
+use client/theme (Tones)
+use element (Element, Slide, Look, Lettering, box, look, phrase)
+use layout (Align, Length, Sides, Frame)
+use std/data/list (any, numbered)
+use std/format/json (Json)
+use std/number/integer (smaller)
+use text/paragraph (Flowing)
+
+row_height = 69.0
+
+most_rows = 8
+
+archived : Tones × State → Section (Element Message)
+  t, state ↦ whole "Archive" "restore unarchive"
+      (stacked 8.0
+          ([card t [listing t state]] ⧺ trouble_here
+              ⧺ (archive.trouble ▷ (
+                  Some _ ↦ [turning t "archive latest" "Latest archived threads" archive.is_loading
+                      Newest];
+                  None   ↦ []))
+              ⧺ (archive.next ▷ (
+                  Some _ ↦ [turning t "archive older"
+                      (archive.is_loading ▷ (True ↦ "Loading…"; False ↦ "Older archived threads"))
+                      archive.is_loading Older];
+                  None   ↦ []))
+              ⧺ (archive.refused ▷ (Some why ↦ [told_problem t state why []]; None ↦ []))))
+      where archive      = state.pages.settings.archive,
+            trouble_here = archive.trouble ▷ (Some why ↦ [told_problem t state why []]; None ↦ [])
+
+turning : Tones × Text × Text × Bool × ArchiveMessage → Element Message
+  t, key, name, is_busy, message ↦ box (column {align = Leading}) [button t key Quiet (Words name)
+      (¬ is_busy) (say (InArchive message))]
+
+listing : Tones × State → Element Message
+  t, state ↦ threads ▷ (
+      [] ↦ note t (state.pages.settings.archive.is_loading ▷ (
+          True  ↦ "Loading archived threads…";
+          False ↦ "No archived threads."));
+      _  ↦ (box
+          (column {
+              width = full,
+              height = Pixels (float (smaller (#threads) most_rows) * row_height),
+              shrink = 0.0,
+              clips = True})
+          (map (numbered threads) ((n, thread) ↦ n = 0 ▷ (
+              True  ↦ thread_row t state thread;
+              False ↦ ruled t (thread_row t state thread)))))
+          {key = Some "archived threads", slides = Some (Slide False (_ ↦ []))})
+      where threads = shown state.pages.settings.archive state.book.threads
+
+thread_row : Tones × State × Thread → Element Message
+  t, state, thread ↦ tiled_row (Some (tile (icon glyphs.folder_code 20.0 (carve t).dim)))
+      (stacked 3.0 [
+          phrase (thread.title ▷ (Some name ↦ name; None ↦ "New thread"))
+              (label {flowing = Some Trimmed}),
+          phrase
+              (left_words
+                  (forge_value state "thread_retention_days" ▷ (Whole days ↦ Some days; _ ↦ None))
+                  (state.now - thread.updated_at))
+              (muted t meta)])
+      (Some
+          (voiced
+              (icon_button t ("unarchive " ⧺ thread.id) Secondary
+                  (is_restoring ▷ (True ↦ glyphs.spinner; False ↦ glyphs.unarchive)) 36.0 36.0
+                  (¬ is_restoring) (say (InArchive (Restore thread.id))))
+              "Unarchive"))
+      True
+      where is_restoring = any state.pages.settings.archive.restoring (one ↦ one = thread.id)

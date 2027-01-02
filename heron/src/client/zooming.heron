@@ -1,0 +1,34 @@
+gives offered, zoom_key, zoom_in, zoom_stepped
+
+use json (count_at)
+use std/data/list (find_first, last)
+use std/format/json (Json)
+
+zoom_key = "zoom"
+
+actual = 100
+
+offered = [67, 75, 80, 90, 100, 110, 125, 150, 175, 200]
+
+zoom_in : Json → ℤ
+  preferences ↦ count_at preferences zoom_key ▷ (
+      Some percent ↦ any_offered percent ▷ (True ↦ percent; False ↦ actual);
+      None         ↦ actual)
+
+any_offered : ℤ → Bool
+  percent ↦ find_first offered (one ↦ one = percent) ≠ None
+
+zoom_stepped : ℤ × Text → Maybe ℤ
+  percent, key ↦ key ▷ (
+      "=" ↦ Some (larger percent);
+      "+" ↦ Some (larger percent);
+      "-" ↦ Some (smaller percent);
+      "_" ↦ Some (smaller percent);
+      "0" ↦ Some actual;
+      _   ↦ None)
+
+larger : ℤ → ℤ
+  percent ↦ find_first offered (one ↦ one > percent) ▷ (Some next ↦ next; None ↦ percent)
+
+smaller : ℤ → ℤ
+  percent ↦ last (keep offered (one ↦ one < percent)) ▷ (Some next ↦ next; None ↦ percent)

@@ -1,0 +1,177 @@
+gives c4_in
+
+use client/talk/rich/diagram/c4/places (Floor, Seat, Yard, floor_of, type_of)
+use client/talk/rich/diagram/c4/plan (Build, Fence, Figure, Heading, Plan, Role, Tie, plan_in)
+use client/talk/rich/diagram/c4/ties (Strand, strands_of)
+use client/talk/rich/diagram/c4/words (Said)
+use client/talk/rich/diagram/dyes (ink_in)
+use client/talk/rich/diagram/paths (straight)
+use client/talk/rich/diagram/scene (Anchor, Ink, Scene, Shape, Stroke, disc, line, moved)
+use client/talk/rich/diagram/source (Unread)
+use geometry (Point, Rect)
+use std/data/list (flat_map, numbered)
+use std/number/elementary (arctan2, cos, sin)
+use vector/path (Command)
+
+white : Ink = Own 1.0 1.0 1.0 1.0
+
+black : Ink = Own 0.0 0.0 0.0 1.0
+
+grey : Ink = Own 0.266667 0.266667 0.266667 1.0
+
+c4_in : Text → Scene ✗ Unread
+  text ↦
+      plan_in text ▷ (plan ↦
+      floor_of plan ▷ (floor ↦
+      Scene floor.width floor.height
+          (moved
+              (flat_map floor.seats seated ⧺ flat_map floor.yards yarded
+                  ⧺ flat_map (numbered (strands_of plan.ties floor.seats)) (n, strand ↦
+                      threaded strand (n = 0)))
+              0.0 8.0)))
+
+or_ink : Maybe Ink × Ink → Ink
+  Some ink, _  ↦ ink
+  None, usual  ↦ usual
+
+inked : Text → Ink
+  hex ↦ or_ink (ink_in hex) grey
+
+colours : Figure → Ink × Ink
+  figure ↦ (figure.role, figure.is_outside)
+      ▷ (
+          (Person, False)    ↦ ("#08427B", "#073B6F");
+          (Person, True)     ↦ ("#686868", "#8A8A8A");
+          (System, False)    ↦ ("#1168BD", "#3C7FC0");
+          (System, True)     ↦ ("#999999", "#8A8A8A");
+          (Container, False) ↦ ("#438DD5", "#3C7FC0");
+          (Container, True)  ↦ ("#B3B3B3", "#A6A6A6");
+          (Component, False) ↦ ("#85BBF0", "#78A8D8");
+          (Component, True)  ↦ ("#CCCCCC", "#BFBFBF"))
+      ▷ ((fill, edge) ↦ (inked fill, inked edge))
+
+lettered : Said × Point × Ink × ℤ → List Shape
+  said, (x, y), ink, weight ↦ map (numbered said.lines) (n, text ↦
+      Word text (x, y + said.y + (float n - float (#said.lines - 1) / 2.0 + 0.48175) * said.size)
+          Middle said.size ink weight)
+
+seated : Seat → List Shape
+  Seat figure place picture label about more ↦
+      place ▷ ((Rect x y wide _) ↦
+      (x + wide / 2.0, colours figure) ▷ ((cx, (fill, edge)) ↦
+      or_ink figure.dress.ink white ▷ (ink ↦
+      walled figure.build place (or_ink figure.dress.fill fill)
+              (line (or_ink figure.dress.edge edge) 0.5)
+          ⧺ [Word (type_of figure) (cx, y + 16.0) Middle 12.0 ink 400]
+          ⧺ (figure.role = Person ▷ (
+              True  ↦ picture ▷ (Some down ↦ person (cx - 24.0, y + down) fill; None ↦ []);
+              False ↦ [])) ⧺ lettered label (cx, y) ink 700 ⧺ perhaps about (cx, y) ink
+          ⧺ perhaps more (cx, y) ink)))
+
+perhaps : Maybe Said × Point × Ink → List Shape
+  Some said, at, ink  ↦ lettered said at ink 400
+  None, _, _          ↦ []
+
+walled : Build × Rect × Ink × Maybe Stroke → List Shape
+  build, Rect x y wide tall, fill, edge ↦ (x + wide / 2.0, y + tall / 2.0) ▷ ((cx, cy) ↦ build ▷ (
+      Simple ↦ [Slab (Rect x y wide tall) 2.5 (Some fill) edge];
+      Store  ↦ [
+          Trail
+              [
+                  Move (x, y),
+                  Cubic (x, y - 10.0) (cx, y - 10.0) (cx, y - 10.0),
+                  Cubic (cx, y - 10.0) (x + wide, y - 10.0) (x + wide, y),
+                  Line (x + wide, y + tall),
+                  Cubic (x + wide, y + tall + 10.0) (cx, y + tall + 10.0) (cx, y + tall + 10.0),
+                  Cubic (cx, y + tall + 10.0) (x, y + tall + 10.0) (x, y + tall),
+                  Line (x, y)]
+              (Some fill) edge,
+          Trail
+              [
+                  Move (x, y),
+                  Cubic (x, y + 10.0) (cx, y + 10.0) (cx, y + 10.0),
+                  Cubic (cx, y + 10.0) (x + wide, y + 10.0) (x + wide, y)]
+              None edge];
+      Queue  ↦ [
+          Trail
+              [
+                  Move (x, y),
+                  Line (x + wide, y),
+                  Cubic (x + wide + 5.0, y) (x + wide + 5.0, cy) (x + wide + 5.0, cy),
+                  Cubic (x + wide + 5.0, cy) (x + wide + 5.0, y + tall) (x + wide, y + tall),
+                  Line (x, y + tall),
+                  Cubic (x - 5.0, y + tall) (x - 5.0, cy) (x - 5.0, cy),
+                  Cubic (x - 5.0, cy) (x - 5.0, y) (x, y)]
+              (Some fill) edge,
+          Trail
+              [
+                  Move (x + wide, y),
+                  Cubic (x + wide - 5.0, y) (x + wide - 5.0, cy) (x + wide - 5.0, cy),
+                  Cubic (x + wide - 5.0, cy) (x + wide - 5.0, y + tall) (x + wide, y + tall)]
+              None edge]))
+
+person : Point × Ink → List Shape
+  (x, y), fill ↦ moved
+      [
+          Slab (Rect 0.0 0.0 48.0 48.0) 0.0 (Some fill) None,
+          disc (23.9, 13.0) 10.7 (Some white) None,
+          Trail
+              [
+                  Move (4.9, 38.0),
+                  Cubic (5.3, 31.0) (9.0, 26.5) (15.5, 26.5),
+                  Cubic (18.5, 26.6) (20.5, 28.3) (24.0, 28.3),
+                  Cubic (27.5, 28.3) (29.5, 26.6) (32.5, 26.5),
+                  Cubic (39.0, 26.5) (43.0, 31.0) (43.3, 38.0),
+                  Cubic (43.4, 42.0) (41.0, 44.4) (37.5, 44.4),
+                  Line (10.6, 44.4),
+                  Cubic (7.0, 44.4) (4.8, 42.0) (4.9, 38.0),
+                  Close]
+              (Some white) None]
+      x y
+
+yarded : Yard → List Shape
+  Yard fence place label kind more ↦
+      (place.x + place.width / 2.0, place.y) ▷ (at ↦
+      or_ink fence.dress.ink grey ▷ (ink ↦
+      [Slab place 2.5 fence.dress.fill
+              (Some (Stroke (or_ink fence.dress.edge grey) 1.0 [7.0, 7.0]))]
+          ⧺ lettered label at ink 700 ⧺ lettered kind at ink 400 ⧺ perhaps more at ink))
+
+threaded : Strand × Bool → List Shape
+  Strand tie path label about (x, y), is_first ↦
+      bent path is_first ▷ ((commands, leaving, arriving) ↦
+          [Trail commands None (line (or_ink tie.line grey) 1.0)]
+              ⧺ (tie.heading = Backward ▷ (
+                  True  ↦ [];
+                  False ↦ pointed arriving [(0.0, 0.0), (10.0, 5.0), (0.0, 10.0)] 9.0))
+              ⧺ (tie.heading = Onward ▷ (
+                  True  ↦ [];
+                  False ↦ pointed leaving [(10.0, 0.0), (0.0, 5.0), (10.0, 10.0)] 1.0))
+              ⧺ lettered label (x, y) (or_ink tie.ink grey) 400
+              ⧺ perhaps about (x, y + 17.0) (or_ink tie.ink grey))
+
+bent : List Point × Bool → List Command × (Point × F64) × (Point × F64)
+  [(ax, ay), (bx, by)], False  ↦ (ax + (bx - ax) / 4.0, ay + (by - ay) / 2.0) ▷ (by_way ↦ (
+      [Move (ax, ay), Quad by_way (bx, by)],
+      ((ax, ay), angle (ax, ay) by_way),
+      ((bx, by), angle by_way (bx, by))))
+  path, _                      ↦ (
+      straight path,
+      ends path,
+      ends (reverse path) ▷ ((at, turn) ↦ (at, turn + 3.141592653589793)))
+
+ends : List Point → Point × F64
+  a ∷ b ∷ _  ↦ (a, angle a b)
+  _          ↦ ((0.0, 0.0), 0.0)
+
+angle : Point × Point → F64
+  (ax, ay), (bx, by) ↦ arctan2 (by - ay) (bx - ax)
+
+pointed : (Point × F64) × List Point × F64 → List Shape
+  ((x, y), turn), corners, back ↦ [Trail
+      (straight
+              (map corners (a, b ↦
+                  (a - back, b - 5.0) ▷ ((on, out) ↦
+                  (x + on * cos turn - out * sin turn, y + on * sin turn + out * cos turn))))
+          ⧺ [Close])
+      (Some black) None]

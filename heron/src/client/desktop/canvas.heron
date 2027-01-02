@@ -1,0 +1,148 @@
+gives Canvas ⊎, Patch ⊎, blank, filmed, painted
+
+use desktop/answer (Copy, Tile)
+use photo (Photo, Pixels)
+use std/compress/output (BadPack, explain_pack)
+use std/data/list (flat_map, try_fold)
+use std/data/map as maps
+use std/data/map (Map)
+use std/data/words (OutsideBytes, copied_in)
+use std/format/jpeg as jpeg
+use std/format/picture (Raster, raster, with_channels, with_eight_bits)
+use std/format/png as png
+use std/number/integer (smaller)
+
+Canvas = Canvas {width : ℤ, height : ℤ, pixels : Array Byte, is_film : Bool}
+
+Patch = Patch {x : ℤ, y : ℤ, photo : Photo}
+
+Area = Area {x : ℤ, y : ℤ, width : ℤ, height : ℤ}
+
+largest_edge = 8192
+
+most_pixels = 33554432
+
+most_strokes = 8192
+
+largest_tile = 2048
+
+smallest_patch = 512
+
+most_patches = 32
+
+blank : Canvas = Canvas 0 0 [] False
+
+filmed : ℤ × ℤ × Array Byte → Canvas
+  width, height, pixels ↦ Canvas {width, height, pixels, is_film = True}
+
+painted : Canvas × ℤ × ℤ × List Copy × List (Tile × Array Byte) × ℤ → Canvas × List Patch ✗ Text
+  canvas, width, height, copies, tiles, turn ↦
+      fitting width height (#copies + #tiles) (is_resized ∧ #copies > 0) ▷ (_ ↦
+      copied_rows
+          (is_resized ▷ (
+              True  ↦ Canvas width height (freeze (array (width * height * 4) 0)) False;
+              False ↦ canvas {is_film = False}))
+          canvas.pixels copies
+      ▷ (scrolled ↦
+          try_fold tiles (scrolled, []) ((so_far, areas), (tile, content) ↦
+              stamped so_far tile (decoded content) ▷ ((next, area) ↦ (next, area ∷ areas)))
+          ▷ ((done, areas) ↦ (
+              done,
+              patches done
+                  (is_resized ∨ canvas.is_film ▷ (
+                      True  ↦ [Area 0 0 width height];
+                      False ↦
+                          map copies (copy ↦ Area copy.x copy.y copy.width copy.height) ⧺ areas))
+                  turn))))
+      where is_resized = canvas.width ≠ width ∨ canvas.height ≠ height
+
+fitting : ℤ × ℤ × ℤ × Bool → 𝟙 ✗ Text
+  width, height, strokes, copies_nothing ↦ is_size width height ▷ (
+      False ✗ "a screen of " ⧺ decimal width ⧺ " by " ⧺ decimal height ⧺ " pixels cannot be shown";
+      True  ↦ strokes > most_strokes ▷ (
+          True  ✗ "a picture has " ⧺ decimal strokes ⧺ " parts";
+          False ↦ copies_nothing ▷ (
+              True  ✗ "a picture scrolls a screen that was never shown";
+              False ↦ ())))
+
+is_size : ℤ × ℤ → Bool
+  width, height ↦ width ∈ 1‥largest_edge ∧ height ∈ 1‥largest_edge ∧ width * height ≤ most_pixels
+
+inside : Canvas × Area → Area ✗ Text
+  canvas, area ↦ area.width > 0
+          ∧ area.height > 0
+          ∧ area.x + area.width ≤ canvas.width
+          ∧ area.y + area.height ≤ canvas.height
+      ▷ (
+          True  ↦ area;
+          False ✗ "a tile at " ⧺ decimal area.x ⧺ ", " ⧺ decimal area.y ⧺ " leaves the screen")
+
+copied_rows : Canvas × Array Byte × List Copy → Canvas ✗ Text
+  canvas, _, []        ↦ canvas
+  canvas, old, copies  ↦ canvas {
+      pixels = try_fold copies canvas.pixels (pixels, copy ↦
+          inside canvas (Area copy.x copy.source copy.width copy.height) ▷ (from ↦
+          inside canvas (Area copy.x copy.y copy.width copy.height) ▷ (to ↦
+          rows_put pixels canvas.width to old ((from.y * canvas.width + from.x) * 4)
+              (canvas.width * 4))))}
+
+decoded : Array Byte → Raster ✗ Text
+  content ↦ (starts content 0x89 0x50 ▷ (
+          True  ↦ png.decode content (largest_tile * largest_tile);
+          False ↦ jpeg.decode content (largest_tile * largest_tile)))
+      ▷ (found ↦ raster (with_channels (with_eight_bits found) 4); ✗ why ✗ explain_pack why)
+
+starts : Array Byte × Byte × Byte → Bool
+  content, first, second ↦ #content ≥ 2 ∧ item_at content 0 = first ∧ item_at content 1 = second
+
+stamped : Canvas × Tile × Raster → Canvas × Area ✗ Text
+  canvas, tile, found ↦ inside canvas (Area tile.x tile.y found.width found.height) ▷ (area ↦ (
+      canvas {pixels = rows_put canvas.pixels canvas.width area found.pixels 0 (found.width * 4)},
+      area))
+
+rows_put : Array Byte × ℤ × Area × Array Byte × ℤ × ℤ → Array Byte ✗ Text
+  pixels, width, area, source, from, stride ↦ freeze
+          (each_row (thaw pixels) ((area.y * width + area.x) * 4) (width * 4) source from stride
+              (area.width * 4) area.height)
+      ▷ (✗ OutsideBytes ✗ "a tile does not fit the screen")
+
+each_row : (Array Byte)¹ × ℤ × ℤ × Array Byte × ℤ × ℤ × ℤ × ℤ → (Array Byte)¹ ✗ OutsideBytes
+  shrinks _, _, _, _, _, _, _, left ↦ left
+  made, _, _, _, _, _, _, left                      ↦ made   when left ≤ 0
+  made, to, line, source, from, stride, size, left  ↦
+      each_row (copied_in made to source from size) (to + line) line source (from + stride) stride
+          size (left - 1)
+
+patch_edge : ℤ × ℤ × ℤ → ℤ
+  trust finishes
+  width, height, edge  ↦
+      ((width + edge - 1) / edge) * ((height + edge - 1) / edge) > most_patches ▷ (
+          True  ↦ patch_edge width height (edge * 2);
+          False ↦ edge)
+
+cells : Area × ℤ → List (ℤ × ℤ)
+  area, edge ↦ flat_map (list_from (area.y / edge) ((area.y + area.height - 1) / edge)) (row ↦
+      map (list_from (area.x / edge) ((area.x + area.width - 1) / edge)) (column ↦ (row, column)))
+
+list_from : ℤ × ℤ → List ℤ
+  shrinks from, until ↦ until + 1 - from
+  from, until  ↦ from > until ▷ (True ↦ []; False ↦ from ∷ list_from (from + 1) until)
+
+patches : Canvas × List Area × ℤ → List Patch ✗ Text
+  canvas, areas, turn ↦ patch_edge canvas.width canvas.height smallest_patch ▷ (edge ↦
+      map (maps.entries (touched areas edge)) (((row, column), _) ↦
+          cut canvas (column * edge) (row * edge) edge turn))
+
+touched : List Area × ℤ → Map (ℤ × ℤ) Bool
+  areas, edge ↦ fold (flat_map areas (area ↦ cells area edge)) maps.empty (so_far, cell ↦
+      maps.put so_far cell True)
+
+cut : Canvas × ℤ × ℤ × ℤ × ℤ → Patch
+  canvas, x, y, edge, turn ↦ Patch x y
+      (Photo ("desktop " ⧺ decimal x ⧺ " " ⧺ decimal y ⧺ " " ⧺ decimal turn) width height
+          (Held
+              (rows_put (freeze (array (width * height * 4) 0)) width (Area 0 0 width height)
+                      canvas.pixels ((y * canvas.width + x) * 4) (canvas.width * 4)
+                  ▷ (✗ _ ↦ []))))
+      where width  = smaller edge (canvas.width - x),
+            height = smaller edge (canvas.height - y)

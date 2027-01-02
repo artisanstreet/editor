@@ -1,4 +1,4 @@
-gives Project ⊎, Config ⊎, new_config, Thread ⊎, is_unread, started_by, Queued ⊎, Run ⊎,
+gives Project ⊎, Config ⊎, new_config, Thread ⊎, is_unread, started_by, newest, Queued ⊎, Run ⊎,
     RunStatus ⊎, Continuation ⊎, is_live, is_stopped, StoredItem ⊎, is_daemon, is_drone,
     thread_styles, project_json, thread_json, run_json, item_body, config_json, project_from,
     thread_from, run_from, item_from, item_in, config_from, run_status_name, continuation_name,
@@ -134,6 +134,9 @@ is_unread : Thread → Bool
 
 started_by : Thread → ℤ
   thread ↦ thread.prompted_at ▷ (Some at ↦ at; None ↦ thread.created_at)
+
+newest : List Thread → ℤ
+  threads ↦ threads ▷ (thread ∷ _ ↦ started_by thread; [] ↦ 0)
 
 is_daemon : Thread → Bool
   thread ↦ thread.parent_thread_id = None ∧ thread.id = "daemon-" ⧺ thread.project_id

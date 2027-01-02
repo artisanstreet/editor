@@ -1,0 +1,161 @@
+gives Enclosing, load_of
+
+use client/drafts/hoard (Hoarding, hoard)
+use client/enclosures (Enclosure, Origin, Load)
+use client/forge/files (is_here)
+use client/forge/link (Link, Linking, delivered)
+use client/forge/pictures (opened)
+use json (text_at)
+use pictures (Pictures, Reel, Shown, decode)
+use std/compress/output (BadPack)
+use std/encoding/percent (to_percent)
+use std/format/gif as gif
+use std/format/orientation (orientation_of)
+use std/format/picture (Picture, picture, raster)
+use std/format/scaling (resized, turned)
+use std/format/webp as webp
+use std/number/integer (larger, smaller)
+use std/system/file as disk
+use trouble (reason, pack_reason)
+
+ports Enclosing = Linking, Hoarding, Pictures, disk.file_facts, read_bytes
+
+largest_body = 32 * 1024 * 1024
+
+longest_edge = 2576
+
+largest_reel = 64 * 1024 * 1024
+
+most_pixels = 64 * 1024 * 1024
+
+quality = 85
+
+plainly_small = 2 * 1024 * 1024
+
+load_of : Link × Text × Enclosure → Task Load needs Enclosing
+  link, folder, one ⇒
+      ⇒ (one.is_image ▷ (True ↦ sent_image link folder one.origin; False ↦ sent_file link one)) ▷ (
+          load  ↦ load;
+          ✗ why ↦ Spoilt why)
+
+sent_image : Link × Text × Origin → Task Load ✗ Text needs Enclosing
+  link, folder, origin ⇒
+    content ← contents origin
+    small   ← converted content
+    ⇒ #small > largest_body ▷ (
+        True  ✗ "This image is too large to send.";
+        False ↦ uploaded link folder small)
+
+uploaded : Link × Text × Array Byte → Task Load ✗ Text needs Linking, Hoarding
+  link, folder, content ⇒
+    told ← delivered link "/blobs" content
+    hash ← (text_at told "hash" ▷ (
+        Some hash ↦ answer hash;
+        None      ✗ "the Forge didn't take the image"))
+    ← hoard folder hash content
+    ! Uploaded hash
+
+contents : Origin → Task (Array Byte) ✗ Text needs read_bytes
+  InHand content  ⇒ ! content
+  AtPath path     ⇒ ⇒ path @ read_bytes ▷ (✗ why ✗ reason why)
+
+sent_file : Link × Enclosure → Task Load ✗ Text needs Enclosing
+  link, Enclosure _ name _ (AtPath path) _ _ _ ⇒
+    facts ← path @ disk.file_facts ▷ (✗ why ✗ reason why)
+    ⇒ (is_here link.address, facts.kind = disk.Folder) ▷ (
+        (True, is_folder) ↦ answer (Linked path is_folder);
+        (False, True)     ✗ "Only files can be sent to another computer, not folders.";
+        (False, False)    ↦ copied link name path facts.size)
+  _, _ ⇒ ✗ "This file has no path."
+
+copied : Link × Text × Text × ℤ → Task Load ✗ Text needs Enclosing
+  link, name, path, size ⇒
+    _       ← (size > largest_body ▷ (True ✗ "This file is larger than 32 MB."; False ↦ answer ()))
+    content ← contents (AtPath path)
+    told    ← delivered link ("/uploads?name=" ⧺ to_percent name) content
+    ! text_at told "path" ▷ (
+        Some there ↦ Linked there False;
+        None       ✗ "the Forge didn't take the file")
+
+converted : Array Byte → Task (Array Byte) ✗ Text needs Pictures
+  content ⇒
+    small ← (is_own content ▷ (True ↦ own content; False ↦ foreign content))
+    ! small
+
+own : Array Byte → Task (Array Byte) ✗ Text needs Pictures
+  content ⇒
+    small = packed_up content ▷ (✗ why ✗ pack_reason why)
+    ! small
+
+is_own : Array Byte → Bool
+  content ↦ starts_as content 0x89
+      ∨ starts_as content 0xff
+      ∨ starts_as content 0x47
+      ∨ starts_as content 0x52
+
+foreign : Array Byte → Task (Array Byte) ✗ Text needs Pictures
+  content ⇒
+    reel  ← decode content longest_edge largest_reel
+    shown ← (reel.frames ▷ (one ∷ _ ↦ answer one; [] ✗ "Couldn't decode image"))
+    small = compact (raw reel shown.pixels) False ▷ (✗ why ✗ pack_reason why)
+    ! small
+
+raw : Reel × Array Byte → Picture ✗ BadPack
+  reel, pixels ↦ picture reel.width reel.height 4 (reel.is_solid ▷ (
+      True  ↦ pixels;
+      False ↦ plain pixels))
+
+unveiled : Array Byte × (Array Byte)¹ × ℤ → (Array Byte)¹
+  trust finishes
+  src, made, at  ↦ made   when at ≥ #src
+  src, made, at  ↦ unveiled src (put_at made at (own_share src at)) (at + 1)
+
+own_share : Array Byte × ℤ → Byte
+  src, at ↦ (item_at src at, item_at src (at - at mod 4 + 3)) ▷ ((mixed, alpha) ↦
+      at mod 4 = 3 ∨ alpha = 0 ▷ (
+          True  ↦ mixed;
+          False ↦ smaller 255 ((mixed * 255 + alpha / 2) / alpha) mod 256))
+
+plain : Array Byte → Array Byte
+  bytes ↦ freeze (unveiled bytes (array (#bytes) 0) 0)
+
+test plain from "premultiplied colour, CSS Compositing 1, 5.1"
+  [128, 64, 0, 128, 255, 10, 0, 255, 0, 0, 0, 0] ↦ [255, 128, 0, 128, 255, 10, 0, 255, 0, 0, 0, 0]
+
+packed_up : Array Byte → Array Byte ✗ BadPack
+  content  ↦ content   when is_sendable content
+  content  ↦ starts_as content 0x47 ▷ (
+      True  ↦ gif.decode_all content most_pixels ▷ (all ↦ all.frames ▷ (
+          _ ∷ _ ∷ _ ↦ webp.encode_all all;
+          _         ↦ still content));
+      False ↦ still content)
+
+starts_as : Array Byte × Byte → Bool
+  content, head ↦ #content > 0 ∧ item_at content 0 = head
+
+is_sendable : Array Byte → Bool
+  content ↦ starts_as content 0x52
+      ∧ #content ≤ largest_body
+      ∧ orientation_of content = 1
+      ∧ (webp.size_of content ▷ ((width, height) ↦ larger width height ≤ longest_edge; ✗ _ ↦ False))
+
+still : Array Byte → Array Byte ✗ BadPack
+  content ↦ compact (turned (opened content) (orientation_of content)) (starts_as content 0xff)
+
+compact : Picture × Bool → Array Byte ✗ BadPack
+  whole, is_photo ↦ fitted whole ▷ (picture ↦ is_photo ▷ (
+      True  ↦ webp.encode_with picture quality;
+      False ↦ webp.encode picture ▷ (exact ↦ #exact ≤ plainly_small ▷ (
+          True  ↦ exact;
+          False ↦ shorter exact (webp.encode_with picture quality)))))
+
+shorter : Array Byte × Array Byte → Array Byte
+  a, b ↦ #a < #b ▷ (True ↦ a; False ↦ b)
+
+fitted : Picture → Picture ✗ BadPack
+  picture ↦
+      raster picture ▷ (r ↦
+      larger r.width r.height ▷ (long ↦ long ≤ longest_edge ▷ (
+          True  ↦ picture;
+          False ↦ resized picture (larger 1 (r.width * longest_edge / long))
+              (larger 1 (r.height * longest_edge / long)))))

@@ -10,7 +10,7 @@ use browsing/routes (Far, Place, Routed, Routing, routing)
 use browsing/table (Standing, seen_in, standing_for)
 use machines/peer (Peer)
 use machines/reach (Linked, Machines, Reaching, Silence, called_alone, called_once, other_machines)
-use runs/hub (Naming, fresh_id)
+use naming (Naming, fresh_id)
 
 Abroad = Abroad {broker : Broker, routes : Service Routing Routed}
 

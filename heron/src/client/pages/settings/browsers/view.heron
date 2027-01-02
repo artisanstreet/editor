@@ -1,0 +1,116 @@
+gives sections, pairing_form
+
+use client/models/browsers (Browsers, Blocked, Presence, PairedBrowser, paired_in)
+use client/pages/settings/browsers/state (
+    BrowsingMessage, Pairing, Removal, pairing_now, removal_of, shown_code)
+use client/pages/settings/carve (carve, middle)
+use client/pages/settings/controls (say, gear_of, told_problem)
+use client/pages/settings/glyphs as glyphs
+use client/pages/settings/kit (
+    Face, Line, Weight, about, actions, block, button, dialog, label, mono, note, otp, row, stacked,
+    tile, tiled_row)
+use client/pages/settings/requests (Problem)
+use client/pages/settings/searching (Body, Row, Section, section)
+use client/pages/settings/state (SettingsMessage)
+use client/icons (icon)
+use client/state (State, Message)
+use client/theme (Tones)
+use element (Element, phrase)
+
+sections : Tones × State → List (Section (Element Message))
+  t, state ↦ [(section (Some "Paired browsers") (Rows (listed ⧺ readiness t state))) {
+      action =
+          Some (button t "pair browser" Primary (Words "Add new") (can_pair state) (act Pairing))}]
+      where listed = paired_in state.book.browsers ▷ (
+                []  ↦ [Beside
+                    (row t "No browsers paired yet"
+                        "Open Artisan Editor for Browsers, then choose Add new here." None)];
+                all ↦ map all (one ↦ browser_row t state one))
+
+act : BrowsingMessage → Message
+  message ↦ say (InBrowsers message)
+
+can_pair : State → Bool
+  state ↦ state.book.browsers ▷ (Listening _ ↦ True; _ ↦ False)
+
+readiness : Tones × State → List (Row (Element Message))
+  t, state ↦ state.book.browsers ▷ (
+      Listening _          ↦ [];
+      Starting             ↦ [Beside (note t "Forge is getting ready for browsers…")];
+      Unheard              ↦ [Beside
+          (block
+              (told_problem t state
+                  (Problem "This Forge doesn't know about browsers yet."
+                      (Some "Update Artisan on that computer to pair a browser."))
+                  []))];
+      Barred address why _ ↦ [Beside (block (told_problem t state (blocked address why) []))])
+
+blocked : Text × Blocked → Problem
+  address, PortInUse           ↦ Problem "Browsers can't connect yet."
+      (Some
+          ("Something else is using " ⧺ address
+              ⧺ ". While Forge updates, the previous Forge holds it until its runs finish."))
+  address, NotPermitted        ↦ refused ("Forge isn't allowed to listen on " ⧺ address ⧺ ".")
+  address, AddressUnavailable  ↦ refused (address ⧺ " isn't available on that computer.")
+  address, Failing             ↦
+      refused ("Forge can't listen on " ⧺ address ⧺ ". Its log has the reason.")
+
+refused : Text → Problem
+  why ↦ Problem "Browsers can't connect to this Forge." (Some why)
+
+browser_row : Tones × State × PairedBrowser → Row (Element Message)
+  t, state, browser ↦ Custom browser.name ""
+      (tiled_row (Some (tile (icon glyphs.world 20.0 (carve t).dim)))
+              (stacked 3.0 [
+                  phrase browser.name label,
+                  about t (presence_text browser.presence state.now)])
+              (Some
+                  (actions [removal ▷ (
+                      Some Removing ↦ button t ("removing " ⧺ browser.id) Secondary
+                          (Words "Removing…") False Stayed;
+                      _             ↦ gear_of t state ("browser options " ⧺ browser.id) [Choice
+                          "Remove browser" glyphs.trash True (act (Forgetting browser.id))])]))
+              True ∷ (removal ▷ (Some (Kept why) ↦ [block (told_problem t state why [])]; _ ↦ [])))
+      where removal = removal_of state.pages.settings.browsing browser.id
+
+presence_text : Presence × ℤ → Text
+  Connected, _      ↦ "Connected"
+  LastSeen at, now  ↦ seen_ago ((now - at) / 60000)
+
+seen_ago : ℤ → Text
+  minutes  ↦ "Last seen just now"                                when minutes < 1
+  minutes  ↦ "Last seen " ⧺ decimal minutes ⧺ " min ago"         when minutes < 60
+  minutes  ↦ "Last seen " ⧺ decimal (minutes / 60) ⧺ " hr ago"   when minutes < 1440
+  minutes  ↦ "Last seen " ⧺ decimal (minutes / 1440) ⧺ " d ago"
+
+test seen_ago from "editor-settings src/settings/browser_view.rs"
+  -5    ↦ "Last seen just now"
+  59    ↦ "Last seen 59 min ago"
+  60    ↦ "Last seen 1 hr ago"
+  2880  ↦ "Last seen 2 d ago"
+
+pairing_form : Tones × State → List (Element Message)
+  t, state ↦ pairing_now state.pages.settings.browsing state.now ▷ (
+      Shut           ↦ [];
+      Requesting     ↦ [framed t [about t "Getting a pairing code…"]];
+      Showing code _ ↦ shown_code code.code code.address ▷ (shown ↦ [framed t [
+          stacked 14.0 [
+              about t
+                  ("Enter this code in Artisan Editor for Browsers. It expires at " ⧺ code.until
+                      ⧺ "."),
+              otp t shown],
+          actions [
+              renewing t state Secondary,
+              button t "copy pairing code" Primary (Words "Copy code") True
+                  (say (Duplicating shown))]]]);
+      Lapsed         ↦ [framed t [
+          about t "This code has expired. Get a new code to continue.",
+          actions [renewing t state Primary]]];
+      Unpaired why   ↦ [framed t [told_problem t state why [], actions [renewing t state Primary]]])
+
+framed : Tones × List (Element Message) → Element Message
+  t, parts ↦ dialog t "Add a browser" 424.0 16.0 (act LeavingPairing) (act LeavingPairing) parts
+
+renewing : Tones × State × Weight → Element Message
+  t, state, weight ↦
+      button t "new pairing code" weight (Words "New code") (can_pair state) (act Pairing)

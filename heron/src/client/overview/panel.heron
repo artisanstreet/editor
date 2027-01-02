@@ -1,0 +1,172 @@
+gives panel, panel_width, has_room
+
+use api/inspector (InspectorAgent, InspectorTerminal)
+use api/thread (Thread)
+use client/icons as icons
+use client/icons (icon)
+use client/meters (progress)
+use client/overview/agents (Card, card_of, target_of, task_of)
+use client/explaining (explained, hint_card)
+use client/overview/cards (agent_card)
+use client/overview/details (Details)
+use client/overview/facts (Facts, facts_of)
+use client/overview/inspector (inspector)
+use client/overview/progress (Stage, Section, Step, sections)
+use client/overview/rows (
+    command_label, dot, emblem, glyph, heading, item_row, key_row, label, opening, rule, status_ink,
+    struck_label, trailing)
+use client/pages/settings/kit (edge_bands)
+use client/parts (behind, column, filling, full, growing, none, same)
+use client/shapes (ridge)
+use client/state (Panel, State, Message)
+use client/theme (Tones, raised, rest_shade)
+use client/words as words
+use element (Element, Look, Mark, Slide, look, box, phrase)
+use geometry (Rect)
+use item (Status)
+use layout (Align, Frame, Length, Sides, even, frame)
+use std/data/list (flat_map, numbered)
+use std/number/float (nearest_whole)
+use vector/drawing (Drawing)
+
+panel_width = 336.0
+
+widest_chat = 816.0
+
+has_room : State → Bool
+  state ↦ state.spread ▷ ((width, _) ↦ width - widest_chat ≥ panel_width)
+
+panel : Tones × State × Thread × Details → Element Message
+  t, state, thread, details ↦ facts_of state thread ▷ (facts ↦ state.panel ▷ (
+      Outlined  ↦ seated 2.0 Leading
+          (surface t (column {most_height = full, padding = even 6.0}) [
+              fixed t facts,
+              listing t state details]);
+      Inspected ↦ seated 8.0 Stretched
+          (surface t (column {height = full, clips = True, padding = even 12.0}) [inspector t state
+              facts details])))
+
+seated : F64 × Align × Element Message → Element Message
+  low, align, content ↦ box
+      (frame {
+          width = Pixels panel_width,
+          height = full,
+          shrink = 0.0,
+          align,
+          padding = Sides (Pixels 8.0) (Pixels 8.0) (Pixels 8.0) (Pixels low)})
+      [content]
+
+surface : Tones × Frame × List (Element Message) → Element Message
+  t, place, children ↦ (box (place {width = full})
+      (behind (width, height ↦ [Drafted (ridge t width height 10.4) (Rect 0.0 0.0 width height)])
+          ∷ children))
+      {
+          look = (_ ↦
+              look {fill = Some (raised t t.card 1.0), radii = same 10.4, halos = rest_shade t})}
+
+fixed : Tones × Facts → Element Message
+  t, facts ↦ box (column {shrink = 0.0})
+      (flat_map
+              [
+                  (icons.folder, "Project", facts.project),
+                  (icons.device_laptop, "Machine", Some facts.machine),
+                  (icons.git_branch, "Branch", facts.branch)]
+              ((drawing, title, value) ↦ value ▷ (
+                  Some text ↦ [fact t drawing title text];
+                  None      ↦ [])) ⧺ [context t facts.filled])
+
+fact : Tones × Drawing × Text × Text → Element Message
+  t, drawing, title, value ↦ key_row [
+      glyph t drawing,
+      box (frame {shrink = 0.0}) [label title t.muted],
+      trailing value t.text]
+
+context : Tones × Maybe F64 → Element Message
+  t, filled ↦ explained
+      (key_row [
+          glyph t icons.arrows_horizontal,
+          progress t (filled ▷ (Some used ↦ used; None ↦ 0.0))])
+      (hint_card t "Context Window" (filled ▷ (
+          Some used ↦
+              [("The context window is ", False), (show_whole used ⧺ "%", True), (" full.", False)];
+          None      ↦ [("Waiting for context usage.", False)])))
+
+show_whole : F64 → Text
+  value ↦ whole_part (nearest_whole value) ▷ (Some n ↦ decimal n; None ↦ "0")
+
+listing : Tones × State × Details → Element Message
+  t, state, details ↦ rows ▷ (
+      [] ↦ box (frame {shrink = 0.0}) [];
+      _  ↦ (box (column {least_height = none, clips = True}) rows) {
+          key = Some "overview list",
+          slides = Some (Slide False (edge_bands t.card 0.0))})
+      where summary   = details.summary,
+            steps     = sections summary,
+            shells    = keep summary.terminals (terminal ↦ terminal.is_background),
+            is_listed = summary.agents ≠ [] ∨ shells ≠ [],
+            rows      = flat_map steps (section ↦ [rule t 6.0, steps_of t section])
+                ⧺ (is_listed ▷ (True ↦ [rule t 6.0]; False ↦ []))
+                ⧺ map summary.agents (agent_row t state)
+                ⧺ (shells ▷ ([] ↦ []; _ ↦ [background_heading t])) ⧺ map shells (shell_row t)
+
+background_heading : Tones → Element Message
+  t ↦ box
+      (frame {
+          width = full,
+          height = Pixels 28.0,
+          shrink = 0.0,
+          align = Centred,
+          padding = Sides (Pixels 8.0) none (Pixels 8.0) none})
+      [phrase "In the background" (words.within words.caption t.muted)]
+
+steps_of : Tones × Section → Element Message
+  t, section ↦
+      box (column {shrink = 0.0}) (heading t section.title ∷ map section.steps (step_row t))
+
+step_row : Tones → (Step → Element Message)
+  t ↦ (step ↦ step.hint ▷ (
+      None               ↦ indented step.is_nested (key_row (step_parts t step));
+      Some (title, text) ↦
+          explained (key_row (step_parts t step)) (hint_card t title [(text, False)])))
+
+indented : Bool × Element Message → Element Message
+  is_nested, row ↦ is_nested ▷ (
+      True  ↦ box (frame {width = full, shrink = 0.0, padding = Sides (Pixels 24.0) none none none})
+          [row];
+      False ↦ row)
+
+step_parts : Tones × Step → List (Element Message)
+  t, step ↦ mark_glyph t step.mark ⧺ [struck_label t step.text lettering is_over]
+      where is_over   = step.mark = Finished ∨ step.mark = Dropped,
+            ink       = is_over ∨ step.mark = Plain ∨ step.mark = Pending ▷ (
+                True  ↦ t.muted;
+                False ↦ t.text),
+            lettering = (words.within words.label ink) {
+                weight = step.mark = Ongoing ▷ (True ↦ Some 500; False ↦ None)}
+
+mark_glyph : Tones × Stage → List (Element Message)
+  _, Plain     ↦ []
+  t, Pending   ↦ [icon icons.circle_dashed 16.0 t.muted]
+  t, Ongoing   ↦ [icon icons.circle_dot 16.0 t.text]
+  t, Finished  ↦ [icon icons.circle_check 16.0 t.muted]
+  t, Broken    ↦ [icon icons.circle_x 16.0 t.failing]
+  t, Dropped   ↦ [icon icons.circle_minus 16.0 t.muted]
+
+agent_row : Tones × State → (InspectorAgent → Element Message)
+  t, state ↦ (agent ↦
+      explained
+          (item_row t 12.0
+              [
+                  emblem t agent,
+                  box (growing {gap = Pixels 8.0, align = Centred}) [
+                      box (frame {shrink = 0.0, most_width = Share 0.7, clips = True}) [label
+                          agent.label t.text],
+                      box growing [label (task_of agent) t.muted]],
+                  dot (status_ink t agent.status) (agent.status = Running)]
+              (opening (target_of agent)))
+          (agent_card t (card_of agent state.book.offers)))
+
+shell_row : Tones → (InspectorTerminal → Element Message)
+  t ↦ (shell ↦ key_row [
+      glyph t (shell.is_watch ▷ (True ↦ icons.eye; False ↦ icons.terminal)),
+      box growing [command_label t shell]])

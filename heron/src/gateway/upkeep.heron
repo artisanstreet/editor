@@ -13,7 +13,7 @@ use runs/generation/member (Member, member_from)
 use runs/generation/peers (Requesting, requested)
 use runs/generation/registry (Registering, active_member, members, promoted, upgrade_locked)
 use runs/generation/wire (Control)
-use runs/hub (Naming, fresh_id)
+use naming (Naming, fresh_id)
 use trouble (warned)
 
 ports Keeping = Awaiting, Launching, Naming, Pruning, Registering, Requesting, sleep, warned

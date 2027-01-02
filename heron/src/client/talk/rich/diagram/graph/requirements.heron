@@ -1,0 +1,69 @@
+gives requirements_in
+
+use client/talk/rich/diagram/graph/blocks (Entry, entries_in)
+use client/talk/rich/diagram/graph/model (
+    Form, Graph, Kind, Link, Tip, Way, Weight, blank, linked, noted, way_in)
+use client/talk/rich/diagram/source (Unread, calm, headed, pieces, unquoted)
+use std/text/text (drop, split_once, take, trim, upper, words)
+
+requirements_in : Text → Graph ✗ Unread
+  text ↦ fold (entries_in text) (blank Requirement Down) read_entry
+
+read_entry : Graph × Entry → Graph
+  graph, entry ↦ entry ▷ (
+      Block head body ↦ split_once head " " ▷ (
+          Some (kind, name) ↦ graph {
+              boxes = noted graph.boxes (unquoted name)
+                  (Some
+                      (join (["<<" ⧺ kind_name kind ⧺ ">>", unquoted name] ⧺ map body trait_of)
+                          "\n"))
+                  None Square};
+          None              ↦ graph);
+      Single line     ↦ headed line "requirementdiagram" ▷ (
+          True  ↦ graph;
+          False ↦ words line ▷ (
+              ["direction", way] ↦ way_in way ▷ (Some turned ↦ graph {way = turned}; None ↦ graph);
+              _                  ↦ relation line ▷ (
+                  Some link ↦ graph {
+                      boxes = noted (noted graph.boxes link.from None None Square) link.until None
+                          None Square,
+                      links = graph.links ⧺ [link]};
+                  None      ↦ graph))))
+
+relation : Text → Maybe Link
+  line ↦ (split_once line "->", split_once line "<-") ▷ (
+      (Some (left, until), _)  ↦ split_once left " - " ▷ (
+          Some (from, said) ↦ Some (tied from said until);
+          None              ↦ None);
+      (_, Some (until, right)) ↦ split_once right " - " ▷ (
+          Some (said, from) ↦ Some (tied from said until);
+          None              ↦ None);
+      _                        ↦ None)
+
+tied : Text × Text × Text → Link
+  from, said, until ↦ (linked (unquoted from) (unquoted until) (Some ("<<" ⧺ calm said ⧺ ">>"))) {
+      start = calm said = "contains" ▷ (True ↦ Ringed; False ↦ Blunt),
+      end = calm said = "contains" ▷ (True ↦ Blunt; False ↦ Arrow),
+      weight = calm said = "contains" ▷ (True ↦ Usual; False ↦ Dotted)}
+
+kind_name : Text → Text
+  kind ↦ calm kind ▷ (
+      "functionalrequirement"  ↦ "Functional Requirement";
+      "interfacerequirement"   ↦ "Interface Requirement";
+      "performancerequirement" ↦ "Performance Requirement";
+      "physicalrequirement"    ↦ "Physical Requirement";
+      "designconstraint"       ↦ "Design Constraint";
+      _                        ↦ capital kind)
+
+capital : Text → Text
+  text ↦ calm text ▷ (low ↦ upper (take low 1) ⧺ drop low 1)
+
+trait_of : Text → Text
+  line ↦ pieces line ":" ▷ (
+      (key, Some said) ↦ calm key ▷ (
+          "id"           ↦ "ID: " ⧺ unquoted said;
+          "risk"         ↦ "Risk: " ⧺ capital (unquoted said);
+          "verifymethod" ↦ "Verification: " ⧺ capital (unquoted said);
+          "docref"       ↦ "Doc Ref: " ⧺ unquoted said;
+          _              ↦ capital key ⧺ ": " ⧺ unquoted said);
+      (key, None)      ↦ trim key)

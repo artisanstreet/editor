@@ -16,7 +16,8 @@ use runs/agents/watch as watch
 use runs/daemon/repairing (repair_report)
 use runs/dispatching (Dispatching, dispatched)
 use runs/gate (entered, left)
-use runs/hub (Hub, Naming, admission, fresh_id, is_stopping, rung)
+use naming (Naming, fresh_id)
+use runs/hub (Hub, admission, is_stopping, rung)
 use runs/store (looked_up, saved)
 use store/agents as store_agents
 use store/agents (AgentReport)

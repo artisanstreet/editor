@@ -1,0 +1,111 @@
+gives icon, whole, git_branch, arrows_horizontal, circle_dashed, circle_dot, circle_x, circle_minus,
+    eye, bolt_filled, sitemap, folder_code, file_diff, clock, tab_key, player_play_filled,
+    player_pause_filled, record, speaker, archive, arrow_up, chevron_down, chevron_up,
+    chevron_right, chevron_left, arrow_back_up, paperclip, user, claude, openai, device_laptop,
+    edit, folder, search, shopping_bag, usage, copy, list_details, file_text, file_pencil,
+    file_spark, file_x, file_search, world, world_search, brain, bot_id, messages, tool,
+    target_arrow, info_circle, alert_circle, shield_lock, player_stop_filled, terminal, check,
+    opencode, antigravity, message_circle, folder_plus, arrow_left, x, circle_check, pencil, bell,
+    trash, moon, sun, settings, step_right, refresh, alert_triangle, download, plug_connected,
+    sparkles, run_sprint, starburst, wordmark_stacked, opencode_light, file_off, minus, zoom_out,
+    microphone, zoom_in, menu, key, photo, loader
+
+use colour (Colour, in_bytes)
+use element (Element, Content, box)
+use layout (Length, Frame, frame)
+use vector/drawing (Drawing, tinted)
+use vector/svg (svg)
+
+use svg "client/svg/archive.svg" as archive
+use svg "client/svg/loader-2.svg" as loader
+use svg "client/svg/run-sprint.svg" as run_sprint
+use svg "client/svg/arrow-up.svg" as arrow_up
+use svg "client/svg/chevron-down.svg" as chevron_down
+use svg "client/svg/chevron-up.svg" as chevron_up
+use svg "client/svg/arrow-back-up.svg" as arrow_back_up
+use svg "client/svg/chevron-right.svg" as chevron_right
+use svg "client/svg/chevron-left.svg" as chevron_left
+use svg "client/svg/paperclip.svg" as paperclip
+use svg "client/svg/user.svg" as user
+use svg "client/svg/claude.svg" as claude
+use svg "client/svg/openai.svg" as openai
+use svg "client/svg/device-laptop.svg" as device_laptop
+use svg "client/svg/edit.svg" as edit
+use svg "client/svg/folder.svg" as folder
+use svg "client/svg/search.svg" as search
+use svg "client/svg/shopping-bag.svg" as shopping_bag
+use svg "client/svg/usage.svg" as usage
+use svg "client/svg/copy.svg" as copy
+use svg "client/svg/list-details.svg" as list_details
+use svg "client/svg/file-text.svg" as file_text
+use svg "client/svg/file-pencil.svg" as file_pencil
+use svg "client/svg/file-spark.svg" as file_spark
+use svg "client/svg/file-x.svg" as file_x
+use svg "client/svg/file-search.svg" as file_search
+use svg "client/svg/world.svg" as world
+use svg "client/svg/world-search.svg" as world_search
+use svg "client/svg/brain.svg" as brain
+use svg "client/svg/bot-id.svg" as bot_id
+use svg "client/svg/messages.svg" as messages
+use svg "client/svg/tool.svg" as tool
+use svg "client/svg/target-arrow.svg" as target_arrow
+use svg "client/svg/info-circle.svg" as info_circle
+use svg "client/svg/alert-circle.svg" as alert_circle
+use svg "client/svg/alert-triangle.svg" as alert_triangle
+use svg "client/svg/shield-lock.svg" as shield_lock
+use svg "client/svg/player-stop-filled.svg" as player_stop_filled
+use svg "client/svg/terminal-2.svg" as terminal
+use svg "client/svg/check.svg" as check
+use svg "client/svg/arrow-left.svg" as arrow_left
+use svg "client/svg/x.svg" as x
+use svg "client/svg/microphone.svg" as microphone
+use svg "client/svg/minus.svg" as minus
+use svg "client/svg/zoom-out.svg" as zoom_out
+use svg "client/svg/zoom-in.svg" as zoom_in
+use svg "client/svg/menu-2.svg" as menu
+use svg "client/svg/key.svg" as key
+use svg "client/svg/photo.svg" as photo
+use svg "client/svg/circle-check.svg" as circle_check
+use svg "client/svg/pencil.svg" as pencil
+use svg "client/svg/bell.svg" as bell
+use svg "client/svg/trash.svg" as trash
+use svg "client/svg/moon.svg" as moon
+use svg "client/svg/sun.svg" as sun
+use svg "client/svg/settings.svg" as settings
+use svg "client/svg/step-right.svg" as step_right
+use svg "client/svg/opencode.svg" as opencode
+use svg "client/svg/refresh.svg" as refresh
+use svg "client/svg/download.svg" as download
+use svg "client/svg/plug-connected.svg" as plug_connected
+use svg "client/svg/sparkles.svg" as sparkles
+use svg "client/svg/starburst.svg" as starburst
+use svg "client/svg/wordmark-stacked.svg" as wordmark_stacked
+use svg "client/svg/opencode-light.svg" as opencode_light
+use svg "client/svg/antigravity.svg" as antigravity
+use svg "client/svg/message-circle.svg" as message_circle
+use svg "client/svg/file-off.svg" as file_off
+use svg "client/svg/folder-plus.svg" as folder_plus
+use svg "client/svg/clock.svg" as clock
+use svg "client/svg/tab-key.svg" as tab_key
+use svg "client/svg/player-play-filled.svg" as player_play_filled
+use svg "client/svg/player-pause-filled.svg" as player_pause_filled
+use svg "client/svg/record.svg" as record
+use svg "client/svg/speaker.svg" as speaker
+use svg "client/svg/git-branch.svg" as git_branch
+use svg "client/svg/arrows-horizontal.svg" as arrows_horizontal
+use svg "client/svg/circle-dashed.svg" as circle_dashed
+use svg "client/svg/circle-dot.svg" as circle_dot
+use svg "client/svg/circle-x.svg" as circle_x
+use svg "client/svg/circle-minus.svg" as circle_minus
+use svg "client/svg/eye.svg" as eye
+use svg "client/svg/bolt-filled.svg" as bolt_filled
+use svg "client/svg/sitemap.svg" as sitemap
+use svg "client/svg/folder-code.svg" as folder_code
+use svg "client/svg/file-diff.svg" as file_diff
+
+icon : ∀ M. Drawing × F64 × Colour → Element M
+  drawing, size, colour ↦ whole (tinted drawing (in_bytes colour)) size
+
+whole : ∀ M. Drawing × F64 → Element M
+  drawing, size ↦ (box (frame {width = Pixels size, height = Pixels size, shrink = 0.0}) []) {
+      content = Sketch drawing}

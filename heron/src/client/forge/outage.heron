@@ -1,0 +1,28 @@
+gives outage_of
+
+use client/forge/fault (Fault)
+use client/notices/reach (Outage)
+use std/text/text (starts_with)
+
+outage_of : Text × Text × Fault → Outage
+  name, address, fault ↦ (fault, is_near address) ▷ (
+      (Removed, _)            ↦ Expelled name;
+      (OverBudget, _)         ↦ Exhausted name;
+      (Unauthorized, is_near) ↦ Unrecognised name is_near;
+      (Unresponsive, _)       ↦ Stalled;
+      (_, True)               ↦ Stopped;
+      (_, False)              ↦ Offline name)
+
+is_near : Text → Bool
+  address ↦
+      starts_with address "127." ∨ starts_with address "localhost:" ∨ starts_with address "[::1]"
+
+mini : Text × Fault → Outage
+  address, fault ↦ outage_of "Mini" address fault
+
+test mini from "editor-core src/core/host/wsl.rs, HostData::outage without WSL"
+  ("127.0.0.1:7070", Unreachable)   ↦ Stopped
+  ("192.0.2.7:7070", Unreachable)   ↦ Offline "Mini"
+  ("192.0.2.7:7070", Unresponsive)  ↦ Stalled
+  ("[::1]:7070", Unauthorized)      ↦ Unrecognised "Mini" True
+  ("192.0.2.7:7070", Unauthorized)  ↦ Unrecognised "Mini" False

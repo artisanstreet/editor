@@ -1,0 +1,258 @@
+gives Desktop ⊎, Phase ⊎, DeskMessage ⊎, first, opened, left, attuned, step, viewing_in, captures
+
+use api/setting (LayoutKeys, Limit, Preferences, Quality, Touch)
+use client/desktop/news (DesktopNews, Finish, Status)
+use client/desktop/orders as orders
+use client/desktop/orders (Wish)
+use client/desktop/viewing (Act, DeskErrand, Stance, Viewing, begun, preferring)
+use client/desktop/viewing as viewings
+use client/desktop/words (finish_words, recovers)
+use client/forge/fault (Breakdown, Fault)
+use client/pages/settings/requests (Problem)
+use desktop/answer as answers
+use desktop/event as events
+use desktop/facts as facts
+use desktop/floor as floor
+use desktop/machine (Machine, Readiness)
+use desktop/stage as stages
+use grasp as grasp
+use grasp (Grasp)
+use session (Bearing, Clipping, SystemAsk)
+
+Phase = Ready
+      ⊎ Failed {problem : Problem, is_again : Bool}
+      ⊎ Greeting (Maybe Machine)
+      ⊎ Waiting {machine : Machine, seconds : ℤ}
+      ⊎ Watching Viewing
+
+Desktop = Desktop {
+    phase : Phase,
+    stance : Stance,
+    size : F64 × F64,
+    settings : Maybe Preferences,
+    wish : Maybe Wish,
+    session : ℤ,
+    is_told : Bool}
+
+DeskMessage = Connect
+            ⊎ Cancel
+            ⊎ Severed
+            ⊎ Detailed
+            ⊎ Filled Bool
+            ⊎ Screened {session : ℤ, news : DesktopNews}
+            ⊎ Grasped Grasp
+            ⊎ Measured (F64 × F64)
+            ⊎ Boarded Clipping
+            ⊎ Borne Bearing
+            ⊎ Quieted ℤ
+            ⊎ Acted Act
+
+Turn = (Desktop × List DeskErrand)
+
+first : Desktop = Desktop Ready (Stance False True 1.0) (1.0, 1.0) None None 0 False
+
+opened : Desktop → Desktop
+  desktop ↦ desktop {phase = Ready, wish = None, is_told = False}
+
+ended : Desktop → List DeskErrand
+  desktop ↦ desktop.phase ▷ (Ready ↦ []; Failed _ _ ↦ []; _ ↦ [End])
+
+left : Desktop → Turn
+  desktop ↦ (
+      opened desktop,
+      ended desktop
+          ⧺ (desktop.phase ▷ (
+              Watching _ ↦ desktop.stance.is_full ▷ (True ↦ [Ask (FillScreen False)]; False ↦ []);
+              _          ↦ [])))
+
+viewing_in : Desktop → Maybe Viewing
+  desktop ↦ desktop.phase ▷ (Watching viewing ↦ Some viewing; _ ↦ None)
+
+captures : Viewing → Bool
+  viewing ↦ viewing.menu = None ∧ viewing.sends_shortcuts
+
+quality_name : Quality → Text
+  Clarity      ↦ "Clarity"
+  Balanced     ↦ "Balanced"
+  Competitive  ↦ "Competitive"
+  Native       ↦ "Native"
+
+mbps_in : Limit → Maybe ℤ
+  Unlimited  ↦ None
+  Ten        ↦ Some 10
+  Fifty      ↦ Some 50
+  Hundred    ↦ Some 100
+
+desired : Desktop × Preferences × Bool → Wish
+  desktop, preferences, is_watching ↦ Wish {
+      display = desktop.phase ▷ (Watching viewing ↦ viewing.chosen; _ ↦ None),
+      quality = quality_name preferences.quality,
+      mbps = mbps_in preferences.limit,
+      is_watching}
+
+attuned : Desktop × Preferences × Bool × Bool → Turn
+  desktop, preferences, is_open, is_live ↦ preferred desktop preferences ▷ ((next, errands) ↦
+      next.phase ▷ (
+          Ready          ↦ (next, errands);
+          Failed _ True  ↦ is_open ∧ is_live ▷ (
+              True  ↦ connected next preferences;
+              False ↦ (next, errands));
+          Failed _ False ↦ (next, errands);
+          _              ↦ desired next preferences (is_open ∧ next.stance.is_seen) ▷ (wish ↦
+              next.wish = Some wish ▷ (
+                  True  ↦ (next, errands);
+                  False ↦ (next {wish = Some wish}, errands ⧺ [Rewish wish])))))
+
+preferred : Desktop × Preferences → Turn
+  desktop, preferences ↦ desktop.settings = Some preferences ▷ (
+      True  ↦ (desktop, []);
+      False ↦ desktop {settings = Some preferences} ▷ (next ↦ next.phase ▷ (
+          Watching viewing ↦ watching next (preferring viewing preferences (desktop.settings ▷ (
+              Some before ↦ before.actual ≠ preferences.actual;
+              None        ↦ False)));
+          _                ↦ (next, []))))
+
+watching : Desktop × (Viewing × List DeskErrand) → Turn
+  desktop, (viewing, errands) ↦ (desktop {phase = Watching viewing}, errands)
+
+connected : Desktop × Preferences → Turn
+  desktop, preferences ↦ desired desktop preferences True ▷ (wish ↦ (
+      desktop {
+          phase = Greeting None,
+          wish = Some wish,
+          session = desktop.session + 1,
+          settings = Some preferences,
+          is_told = False},
+      [Begin (desktop.session + 1) wish]))
+
+step : Desktop × Preferences × Bool × Text × DeskMessage → Turn
+  desktop, preferences, is_live, name, message ↦ message ▷ (
+      Connect               ↦ is_live ∧ ended desktop = [] ▷ (
+          True  ↦ connected desktop preferences;
+          False ↦ (desktop, []));
+      Cancel                ↦ (opened desktop, ended desktop);
+      Severed               ↦ (desktop.phase, ended desktop) ▷ (
+          (_, [])         ↦ (desktop, []);
+          (Watching _, _) ↦ finished desktop name (Unreached (Breakdown Unreachable "")) True;
+          _               ↦ finished desktop name (Unreached (Breakdown Unreachable "")) False);
+      Detailed              ↦ (desktop {is_told = ¬ desktop.is_told}, []);
+      Filled is_full        ↦ (shut desktop, [Ask (FillScreen is_full)]);
+      Measured size         ↦ (resized (desktop {size}), []);
+      Borne bearing         ↦ borne desktop bearing;
+      Screened session news ↦ session = desktop.session ▷ (
+          True  ↦ told desktop preferences name news;
+          False ↦ (desktop, news ▷ (Filmed _ _ _ _ _ ↦ []; _ ↦ [])));
+      Grasped grasp         ↦ on desktop (viewing ↦ viewings.grasped viewing grasp desktop.stance);
+      Boarded clipping      ↦ on desktop (viewing ↦ viewings.boarded viewing clipping);
+      Quieted turn          ↦ on desktop (viewing ↦ (viewings.quieted viewing turn, []));
+      Acted act             ↦ on desktop (viewing ↦ viewings.acted viewing act))
+
+on : Desktop × (Viewing → (Viewing × List DeskErrand)) → Turn
+  desktop, act ↦ desktop.phase ▷ (
+      Watching viewing ↦ watching desktop (act viewing);
+      _                ↦ (desktop, []))
+
+shut : Desktop → Desktop
+  desktop ↦ desktop.phase ▷ (
+      Watching viewing ↦ desktop {phase = Watching (viewing {menu = None})};
+      _                ↦ desktop)
+
+resized : Desktop → Desktop
+  desktop ↦ desktop.phase ▷ (
+      Watching viewing ↦ desktop {
+          phase = Watching
+              (viewing {
+                  viewport =
+                      viewing.viewport {size = desktop.size, density = desktop.stance.density}})};
+      _                ↦ desktop)
+
+borne : Desktop × Bearing → Turn
+  desktop, Filling is_full  ↦ (desktop {stance = desktop.stance {is_full}}, [])
+  desktop, Seen is_seen     ↦ (desktop {stance = desktop.stance {is_seen}}, [])
+  desktop, Scaled density   ↦ (resized (desktop {stance = desktop.stance {density}}), [])
+  desktop, Leading _        ↦ (desktop, [])
+
+told : Desktop × Preferences × Text × DesktopNews → Turn
+  desktop, preferences, name, news ↦ (news, desktop.phase) ▷ (
+      (Finished finish, Watching _)            ↦ finished desktop name finish (recovers finish);
+      (Finished finish, _)                     ↦ finished desktop name finish False;
+      (_, Watching viewing)                    ↦ watching desktop (viewings.told viewing news);
+      (Linked machine, _)                      ↦ (desktop {phase = Greeting (Some machine)}, []);
+      (AwaitingYes seconds, Greeting (Some machine)) ↦
+          (desktop {phase = Waiting machine seconds}, []);
+      (AwaitingYes seconds, Waiting machine _) ↦ (desktop {phase = Waiting machine seconds}, []);
+      (Told status, Greeting (Some machine))   ↦
+          watching desktop (begun machine status preferences desktop.stance desktop.size);
+      (Told status, Waiting machine _)         ↦
+          watching desktop (begun machine status preferences desktop.stance desktop.size);
+      _ ↦ (desktop, []))
+
+finished : Desktop × Text × Finish × Bool → Turn
+  desktop, name, finish, is_again ↦ (
+      desktop {phase = Failed (finish_words finish name) is_again, wish = None, is_told = False},
+      [End])
+
+prefers = Preferences Balanced Physical [] Ten False Direct
+
+machine = Machine facts.Mac (Open stages.Unattended) facts.Current ["ClipboardText"]
+
+standing : ℤ → Status
+  holder ↦ Status (stages.Showing stages.Desktop stages.Possible)
+      (floor.Roster 1 [(1, floor.Person "Ada"), (2, floor.Person "Bo")] (floor.Participant holder)
+          [])
+      answers.Unseen None
+
+open_session = [Connect, Screened 1 (Linked machine), Screened 1 (Told (standing 1))]
+
+command_v = Grasped
+    (Grasp (0.0, 0.0) (grasp.Hold False False False True) (grasp.KeyTurned 9 True False "v"))
+
+course : List DeskMessage → List Text
+  messages ↦ fold messages (first, []) ((desktop, _), message ↦
+          step desktop prefers True "Attic" message)
+      ▷ ((desktop, errands) ↦ phase_name desktop.phase ∷ map errands errand_name)
+
+phase_name : Phase → Text
+  Ready                ↦ "ready"
+  Failed why is_again  ↦ why.headline ⧺ (is_again ▷ (True ↦ " again"; False ↦ ""))
+  Greeting _           ↦ "greeting"
+  Waiting _ seconds    ↦ "waiting " ⧺ decimal seconds
+  Watching viewing     ↦ viewing.note ▷ (Some (words, _) ↦ words; None ↦ "watching")
+
+errand_name : DeskErrand → Text
+  Begin session _         ↦ "begin " ⧺ decimal session
+  Rewish _                ↦ "wish"
+  Say (orders.Do event)   ↦ event ▷ (
+      events.Key usage events.Down _ ↦ "down " ⧺ decimal usage;
+      events.Key usage _ _           ↦ "up " ⧺ decimal usage;
+      events.ReleaseAll              ↦ "release";
+      _                              ↦ "event")
+  Say (orders.PutClip _)  ↦ "put clip"
+  Say orders.AskClip      ↦ "ask clip"
+  Say (orders.Command _)  ↦ "command"
+  Watched turn            ↦ "watched " ⧺ decimal turn
+  End                     ↦ "end"
+  Ask ReadClip            ↦ "read clip"
+  Ask _                   ↦ "ask"
+  Quiet _ _               ↦ "quiet"
+
+test course from
+    "editor-core src/core/desktop/session.rs and editor-aqua src/shell/root/desktop/viewing.rs"
+  [Connect]  ↦ ["greeting", "begin 1"]
+  [Connect, Connect]  ↦ ["greeting"]
+  [Connect, Screened 1 (Linked machine), Screened 1 (AwaitingYes 30)]  ↦ ["waiting 30"]
+  open_session  ↦ ["watching"]
+  [Connect, Cancel, Connect, Screened 1 (Linked machine)]              ↦ ["greeting"]
+  open_session ⧺ [command_v]  ↦ ["watching", "read clip"]
+  open_session ⧺ [command_v, Boarded (TextClip "a")]                   ↦
+      ["watching", "put clip", "down 25"]
+  open_session ⧺ [command_v, Boarded BareClip]                         ↦ ["watching", "down 25"]
+  open_session ⧺ [command_v, Boarded (TextClip "a"), command_v, Boarded (TextClip "a")]  ↦
+      ["watching", "down 25"]
+  open_session ⧺ [Screened 1 Interrupted, command_v]                   ↦ ["watching"]
+  open_session ⧺ [Screened 1 (Told (standing 2)), command_v]           ↦
+      ["Bo has control. Open the control menu to ask for it or take it.", "quiet"]
+  open_session ⧺ [Severed]  ↦
+      ["Couldn’t open the remote desktop. Forge on Attic couldn't be reached. again", "end"]
+  open_session ⧺ [Acted viewings.Handed, Boarded BareClip]             ↦
+      ["Copy text or an image on this device before sending it.", "quiet"]

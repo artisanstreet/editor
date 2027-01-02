@@ -1,4 +1,5 @@
 use crate::paths::{self, LocateError};
+use crate::release;
 use crate::service::escaped;
 use crate::sys::{self, RemoveError, RunError, WriteError};
 use artisan_paths::{App, EnvPathError, RootError, launcher};
@@ -36,6 +37,12 @@ pub(crate) enum InstallBundleError {
         path: PathBuf,
         #[source]
         source: std::io::Error,
+    },
+    #[error("unpack {} into the Editor's app bundle", archive.display())]
+    Unpack {
+        archive: PathBuf,
+        #[source]
+        source: RunError,
     },
     #[error("seal the Editor's app bundle {}", bundle.display())]
     Seal {
@@ -139,6 +146,22 @@ fn assemble(bundle: &Path, editor: &Path, version: &str) -> Result<(), InstallBu
         program: program.clone(),
         source,
     })?;
+    let extra = editor.with_file_name(release::EDITOR_CONTENTS);
+    if extra.is_file() {
+        sys::run(
+            "/usr/bin/tar",
+            &[
+                "-xf",
+                &extra.to_string_lossy(),
+                "-C",
+                &contents.to_string_lossy(),
+            ],
+        )
+        .map_err(|source| InstallBundleError::Unpack {
+            archive: extra,
+            source,
+        })?;
+    }
     for (path, bytes) in [
         (resources.join(format!("{ICON_NAME}.icns")), ICON),
         (resources.join("Assets.car"), ASSET_CATALOG),

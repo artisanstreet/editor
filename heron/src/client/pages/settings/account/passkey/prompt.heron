@@ -1,0 +1,44 @@
+gives Prompting, prompted
+
+use client/pages/settings/account/passkey/bridge (
+    Bond, Ceremony, Verdict, Turn, limit, start_page, taken)
+use client/pages/settings/servers/returning (Returning, open_door)
+use std/encoding/base64 (to_base64_url)
+use std/protocol/http (
+    BodyPolicy, Request, Response, Server, body_policy, respond, start_server, stop_listening,
+    stop_server)
+use std/system/clock (steady_time)
+use std/system/entropy
+use std/system/tcp (listening_place)
+
+ports Prompting = Returning, Server, entropy, stop_listening, steady_time, sleep
+
+patience = 180000
+
+parting = 2000
+
+guests = 32
+
+silence = 10000
+
+prompted : Ceremony × (Text → Task 𝟙) → Task Verdict ✗ Text needs Prompting
+  ceremony, visit ⇒
+    random  ← 32 @ entropy
+    door    ← open_door [0]
+    place   ← door @ listening_place
+    port    = place ▷ (Some found ↦ found.port; None ✗ "the local address is unknown")
+    bond    = Bond (to_base64_url random) port ceremony
+    replies ← mailbox ()
+    server  ← ((start_server door guests silence given respond =
+            (request ↦ answered bond replies request))
+        given body_policy = (_ ↦ answer (Buffered (limit + 1))))
+    ← visit (start_page bond)
+    came    ← letters_within replies patience
+    _       ← stop_server server parting
+    ! came ▷ (reply ∷ _ ↦ reply; [] ✗ "no reply to the passkey prompt within 180 seconds")
+
+answered : Bond × Mailbox Verdict × Request → Task Response
+  bond, replies, request ⇒
+    turn = taken bond request
+    ← turn.reply ▷ (Some reply ↦ post replies reply; None ↦ answer ())
+    ! turn.response

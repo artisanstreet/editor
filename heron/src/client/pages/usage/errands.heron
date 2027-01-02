@@ -1,0 +1,33 @@
+gives zone_here, fetched
+
+use api/engine (engine_name)
+use client/forge/link (Link, Linking, asked, sent)
+use client/pages/usage/history (buckets_from)
+use client/pages/usage/state (UsageErrand, UsageMessage)
+use std/format/json (Json)
+use std/time/zone (Zone, utc, zone_from_bytes)
+
+fetched : Link × UsageErrand → Task (List UsageMessage) needs Linking, read_bytes
+  link, Count ⇒
+    zone  ← zone_here ()
+    found ← asked link "/usage/tokens" ▷ (
+        value ↦ buckets_from value ▷ (rows ↦ Counted zone rows; ✗ why ↦ Uncounted why);
+        ✗ why ↦ Uncounted why)
+    ! [found]
+  link, Refresh engine ⇒
+    told ← commanded link (engine_name engine) "refresh"
+    ! [Refreshed engine told]
+  link, RefreshLimits engine ⇒
+    told ← commanded link (engine_name engine) "refresh-usage"
+    ! [Refreshed engine told]
+
+commanded : Link × Text × Text → Task (Maybe Text) needs Linking
+  link, engine, command ⇒
+      ⇒ sent link "POST" ("/engines/" ⧺ engine ⧺ "/commands") (Obj [("command", Str command)]) ▷ (
+          _     ↦ None;
+          ✗ why ↦ Some why)
+
+zone_here : 𝟙 → Task Zone needs read_bytes
+  _ ⇒
+    content ← "/etc/localtime" @ read_bytes ▷ (✗ _ ↦ bytes "")
+    ! zone_from_bytes content ▷ (✗ _ ↦ utc)

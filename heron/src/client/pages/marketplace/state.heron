@@ -1,0 +1,488 @@
+gives MarketplaceState ⊎, MarketplaceMessage ⊎, MarketplaceErrand ⊎, Access ⊎, Deed ⊎, Act ⊎,
+    Remote ⊎, Problem ⊎, Line ⊎, Topic ⊎, first, opened, step, entries, pending_on, problems,
+    installed_of, is_reading, struck
+
+use api/skill (CatalogSkill, SkillOrigin)
+use client/forge/book (Book, no_book)
+use client/pages/marketplace/catalog (
+    Item, Key, Kind, Listing, admits, attention_in, item_name, items_of, key_of, is_managed,
+    offers_of, quarantine_words, searched, servers_in)
+use std/data/list (any, drop, find_first, flat_map, numbered)
+use std/format/json (Json)
+use std/text/text (characters)
+use text/spacing (trimmed)
+
+Access             = Unknown ⊎ Allowed ⊎ Refused
+Deed               = Enable ⊎ Disable ⊎ Adopt ⊎ Discard
+Act                = Install Text ⊎ Change Text Deed
+Topic              = Opening ⊎ Searching ⊎ Catalog ⊎ Prompt ⊎ ServerList ⊎ On Key
+Problem            = Problem {topic : Topic, headline : Text, detail : Text}
+Remote             = Quiet ⊎ Sought ⊎ Found (List Listing) ⊎ Missed Text
+Stage              = Queued ⊎ Sending ℤ ⊎ Settling ℤ
+Pending            = Pending {act : Act, name : Text, stage : Stage}
+MarketplaceState   = MarketplaceState {
+    is_shown : Bool,
+    access : Access,
+    opening_trouble : Maybe Text,
+    query : Text,
+    search : ℤ,
+    kind : Kind,
+    selected : Maybe Key,
+    is_reviewing : Bool,
+    listings : Remote,
+    skills : List CatalogSkill,
+    ticket : ℤ,
+    applied : ℤ,
+    catalog_read : Maybe ℤ,
+    catalog_trouble : Maybe Text,
+    prompt_read : Maybe ℤ,
+    prompt_trouble : Maybe Text,
+    attention : Maybe Text,
+    pending : List Pending,
+    has_overlapped : Bool,
+    notices : List Problem,
+    unfolded : Maybe Topic}
+MarketplaceMessage = Left
+                   ⊎ Admitted Bool
+                   ⊎ Unadmitted Text
+                   ⊎ Agreed
+                   ⊎ Typed Text
+                   ⊎ Moved Bool
+                   ⊎ Accepted
+                   ⊎ Sorted Kind
+                   ⊎ Reviewed
+                   ⊎ Retried
+                   ⊎ SearchedAgain
+                   ⊎ Operated Act
+                   ⊎ Detailed Topic
+                   ⊎ Stirred Text
+                   ⊎ Reloaded
+                   ⊎ Listed ℤ (List CatalogSkill)
+                   ⊎ Unlisted ℤ Text
+                   ⊎ Prompted ℤ Json
+                   ⊎ Unprompted ℤ Text
+                   ⊎ Matched ℤ (List Listing)
+                   ⊎ Unmatched ℤ Text
+                   ⊎ Performed ℤ (List CatalogSkill)
+                   ⊎ Unperformed ℤ Text
+MarketplaceErrand  = ReadAccess ⊎ Allow ⊎ ReadCatalog ℤ ⊎ ReadPrompt ℤ ⊎ Seek ℤ Text ⊎ Perform ℤ Act
+Line               = Quarantine Text
+                   ⊎ Heading Text
+                   ⊎ SearchFailed Problem
+                   ⊎ Nothing Text
+                   ⊎ Row {item : Item, is_first : Bool, is_last : Bool, is_selected : Bool}
+
+shortest_query = 2
+
+first : MarketplaceState = MarketplaceState {
+    is_shown = False,
+    access = Unknown,
+    opening_trouble = None,
+    query = "",
+    search = 0,
+    kind = All,
+    selected = None,
+    is_reviewing = False,
+    listings = Quiet,
+    skills = [],
+    ticket = 0,
+    applied = 0,
+    catalog_read = None,
+    catalog_trouble = None,
+    prompt_read = None,
+    prompt_trouble = None,
+    attention = None,
+    pending = [],
+    has_overlapped = False,
+    notices = [],
+    unfolded = None}
+
+opened : MarketplaceState × Book → MarketplaceState × List MarketplaceErrand
+  state, _ ↦ (state {is_shown = True}, [ReadAccess])
+
+step : MarketplaceState × Book × ℤ × MarketplaceMessage → MarketplaceState × List MarketplaceErrand
+  state, _, _, Left                     ↦ (state {is_shown = False}, [])
+  state, _, _, Admitted True            ↦ reading (state {access = Allowed, opening_trouble = None})
+  state, _, _, Admitted False           ↦
+      (quiet (state {access = Refused, opening_trouble = None}), [])
+  state, _, _, Unadmitted why           ↦ (state {opening_trouble = Some why, access = Refused}, [])
+  state, _, _, Agreed                   ↦ (state, [Allow])
+  state, _, _, Typed query              ↦ typed state query
+  state, book, _, Moved is_down         ↦ (moved state (results state book) is_down, [])
+  state, book, _, Accepted              ↦ chosen state book ▷ (
+      Some item ↦ act_on item ▷ (Some act ↦ operated state book act; None ↦ (state, []));
+      None      ↦ (state, []))
+  state, _, _, Sorted kind              ↦ (state {kind, selected = None}, [])
+  state, _, _, Reviewed                 ↦ (state {is_reviewing = ¬ state.is_reviewing}, [])
+  state, _, _, Retried                  ↦ reading state
+  state, _, _, SearchedAgain            ↦ sought state
+  state, book, _, Operated act          ↦ operated state book act
+  state, _, _, Detailed topic           ↦
+      (state {unfolded = state.unfolded = Some topic ▷ (True ↦ None; False ↦ Some topic)}, [])
+  state, _, _, Stirred key              ↦ stirred state key
+  state, _, _, Reloaded                 ↦ awake state ▷ (True ↦ reading state; False ↦ (state, []))
+  state, _, _, Listed ticket skills     ↦ (
+      applied
+          (state.catalog_read = Some ticket ▷ (
+              True  ↦ state {catalog_read = None, catalog_trouble = None};
+              False ↦ state))
+          ticket skills,
+      [])
+  state, _, _, Unlisted ticket why      ↦ (
+      state.catalog_read = Some ticket ▷ (
+          True  ↦ state {catalog_read = None, catalog_trouble = Some why};
+          False ↦ state),
+      [])
+  state, _, _, Prompted ticket prompt   ↦ (
+      state.prompt_read = Some ticket ▷ (
+          True  ↦
+              state {prompt_read = None, prompt_trouble = None, attention = attention_in prompt};
+          False ↦ state),
+      [])
+  state, _, _, Unprompted ticket why    ↦ (
+      state.prompt_read = Some ticket ▷ (
+          True  ↦ state {prompt_read = None, prompt_trouble = Some why};
+          False ↦ state),
+      [])
+  state, _, _, Matched search listings  ↦
+      (state.search = search ▷ (True ↦ state {listings = Found listings}; False ↦ state), [])
+  state, _, _, Unmatched search why     ↦
+      (state.search = search ▷ (True ↦ state {listings = Missed why}; False ↦ state), [])
+  state, _, _, Performed ticket skills  ↦ sending_at state ticket ▷ (
+      Some pending ↦ settled (performed state pending ticket skills) pending.act;
+      None         ↦ (state, []))
+  state, _, _, Unperformed ticket why   ↦ sending_at state ticket ▷ (
+      Some pending ↦ settled (unperformed state pending ticket why) pending.act;
+      None         ↦ (state, []))
+
+awake : MarketplaceState → Bool
+  state ↦ state.is_shown ∧ state.access = Allowed
+
+quiet : MarketplaceState → MarketplaceState
+  state ↦ state {listings = Quiet, search = state.search + 1}
+
+reading : MarketplaceState → MarketplaceState × List MarketplaceErrand
+  state ↦
+      catalog_reading state ▷ ((next, errands) ↦
+      prompt_reading next ▷ ((last, more) ↦ (last, errands ⧺ more)))
+
+catalog_reading : MarketplaceState → MarketplaceState × List MarketplaceErrand
+  state ↦ (state {ticket, catalog_read = Some ticket, catalog_trouble = None}, [ReadCatalog ticket])
+      where ticket = state.ticket + 1
+
+prompt_reading : MarketplaceState → MarketplaceState × List MarketplaceErrand
+  state ↦ (state {ticket, prompt_read = Some ticket, prompt_trouble = None}, [ReadPrompt ticket])
+      where ticket = state.ticket + 1
+
+stirred : MarketplaceState × Text → MarketplaceState × List MarketplaceErrand
+  state, _    ↦ (state, [])   when ¬ awake state
+  state, key  ↦ key ▷ (
+      "disabled_skills"       ↦ catalog_reading state;
+      "skills_revision"       ↦ catalog_reading state;
+      "global_prompt"         ↦ prompt_reading state;
+      "global_prompt_version" ↦ prompt_reading state;
+      "prompt_revision"       ↦ prompt_reading state;
+      _                       ↦ (state, []))
+
+typed : MarketplaceState × Text → MarketplaceState × List MarketplaceErrand
+  state, query  ↦ (state, [])   when query = state.query
+  state, query  ↦ sought (state {query, selected = None})
+
+sought : MarketplaceState → MarketplaceState × List MarketplaceErrand
+  state ↦ #(characters words_on) ≥ shortest_query ▷ (
+      True  ↦ (state {search, listings = Sought}, [Seek search words_on]);
+      False ↦ (state {search, listings = Quiet}, []))
+      where words_on = trimmed state.query,
+            search   = state.search + 1
+
+is_seeking : MarketplaceState → Bool
+  state ↦ state.access = Allowed ∧ trimmed state.query ≠ ""
+
+struck : MarketplaceState × Text → Maybe MarketplaceMessage
+  state, _     ↦ None   when ¬ is_seeking state
+  _, "up"      ↦ Some (Moved False)
+  _, "down"    ↦ Some (Moved True)
+  _, "escape"  ↦ Some (Typed "")
+  _, _         ↦ None
+
+act_on : Item → Maybe Act
+  Known skill        ↦ skill.origin = Discovered ▷ (
+      True  ↦ Some (Change skill.id Adopt);
+      False ↦ None)
+  Server _ _         ↦ None
+  Offered listing _  ↦ Some (Install listing.id)
+
+key_for : Act → Key
+  Install id   ↦ ListingKey id
+  Change id _  ↦ SkillKey id
+
+is_toggle : Act → Bool
+  Change _ Enable   ↦ True
+  Change _ Disable  ↦ True
+  _                 ↦ False
+
+is_active : Pending → Bool
+  pending ↦ pending.stage ▷ (Settling _ ↦ False; _ ↦ True)
+
+is_sending : Pending → Bool
+  pending ↦ pending.stage ▷ (Sending _ ↦ True; _ ↦ False)
+
+pending_on : MarketplaceState × Item → Maybe Act
+  state, item ↦
+      find_first state.pending (pending ↦ is_active pending ∧ key_for pending.act = key_of item) ▷ (
+          Some pending ↦ Some pending.act;
+          None         ↦ None)
+
+sending_at : MarketplaceState × ℤ → Maybe Pending
+  state, ticket ↦ find_first state.pending (pending ↦ pending.stage = Sending ticket)
+
+operated : MarketplaceState × Book × Act → MarketplaceState × List MarketplaceErrand
+  state, book, act ↦ (is_busy, waits) ▷ (
+      (True, _)  ↦ (state, []);
+      (_, True)  ↦ (cleared {pending = cleared.pending ⧺ [Pending act name Queued]}, []);
+      (_, False) ↦ sent_off cleared act name)
+      where key     = key_for act,
+            is_busy = any state.pending (pending ↦ is_active pending ∧ key_for pending.act = key),
+            waits   = is_toggle act
+                ∧ any state.pending (pending ↦ is_sending pending ∧ is_toggle pending.act),
+            cleared = state {notices = keep state.notices (notice ↦ notice.topic ≠ On key)},
+            name    = find_first (results state book) (item ↦ key_of item = key) ▷ (
+                Some item ↦ item_name item;
+                None      ↦ key ▷ (SkillKey id ↦ id; ServerKey id ↦ id; ListingKey id ↦ id))
+
+sent_off : MarketplaceState × Act × Text → MarketplaceState × List MarketplaceErrand
+  state, act, name ↦ (
+      state {
+          ticket,
+          has_overlapped = state.has_overlapped ∨ any state.pending is_sending,
+          pending = keep state.pending (pending ↦ pending ≠ Pending act name Queued)
+              ⧺ [Pending act name (Sending ticket)]},
+      [Perform ticket act])
+      where ticket = state.ticket + 1
+
+without : MarketplaceState × Pending → MarketplaceState
+  state, done ↦ state {pending = keep state.pending (pending ↦ pending ≠ done)}
+
+performed : MarketplaceState × Pending × ℤ × List CatalogSkill → MarketplaceState
+  state, done, ticket, skills ↦ is_toggle done.act ∧ (is_late ∨ any others is_sending) ▷ (
+      True  ↦ after {pending = others ⧺ [done {stage = Settling after.ticket}]};
+      False ↦ after)
+      where is_late = ticket < state.applied,
+            others  = keep (without state done).pending (pending ↦
+                is_active pending ∨ key_for pending.act ≠ key_for done.act),
+            after   = applied
+                (state {pending = others, has_overlapped = state.has_overlapped ∨ is_late}) ticket
+                skills
+
+applied : MarketplaceState × ℤ × List CatalogSkill → MarketplaceState
+  state, ticket, skills ↦ ticket < state.applied ▷ (
+      True  ↦ state;
+      False ↦ state {
+          skills,
+          applied = ticket,
+          pending = keep state.pending (pending ↦ pending.stage ▷ (
+              Settling after ↦ ticket ≤ after;
+              _              ↦ True))})
+
+unperformed : MarketplaceState × Pending × ℤ × Text → MarketplaceState
+  state, done, _, why ↦ (without state done) {
+      notices = state.notices
+          ⧺ [Problem (On (key_for done.act)) ("Couldn't " ⧺ verb done.act ⧺ " " ⧺ done.name ⧺ ".")
+              why]}
+
+verb : Act → Text
+  Install _         ↦ "install"
+  Change _ Adopt    ↦ "install"
+  Change _ Enable   ↦ "enable"
+  Change _ Disable  ↦ "disable"
+  Change _ Discard  ↦ "discard"
+
+settled : MarketplaceState × Act → MarketplaceState × List MarketplaceErrand
+  state, act ↦ next ▷ ((after, errands) ↦ after.has_overlapped ∧ ¬ any after.pending is_sending ▷ (
+      True  ↦ catalog_reading (after {has_overlapped = False}) ▷ ((last, more) ↦
+          (last, errands ⧺ more));
+      False ↦ (after, errands)))
+      where waiting = is_toggle act ▷ (
+                True  ↦ find_first state.pending (pending ↦ pending.stage = Queued);
+                False ↦ None),
+            next    = waiting ▷ (
+                Some pending ↦ sent_off state pending.act pending.name;
+                None         ↦ (state, []))
+
+items_in : MarketplaceState × Book → List Item
+  state, book ↦ items_of (map state.skills (skill ↦ overlaid skill state.pending))
+      (servers_in book.settings ▷ (Some servers ↦ servers; None ↦ []))
+
+overlaid : CatalogSkill × List Pending → CatalogSkill
+  skill, pending ↦ fold pending skill (shown, next ↦ next.act ▷ (
+      Change id Enable  ↦ id = skill.id ▷ (True ↦ shown {is_enabled = True}; False ↦ shown);
+      Change id Disable ↦ id = skill.id ▷ (True ↦ shown {is_enabled = False}; False ↦ shown);
+      _                 ↦ shown))
+
+results : MarketplaceState × Book → List Item
+  state, book ↦ keep
+      ((trimmed state.query ▷ ("" ↦ items; query ↦ searched items query))
+          ⧺ (state.listings ▷ (Found listings ↦ offers_of listings items; _ ↦ [])))
+      (item ↦ admits state.kind item)
+      where items = items_in state book
+
+place_of : MarketplaceState × List Item → ℤ
+  state, items ↦ find_first (numbered items) ((_, item) ↦ Some (key_of item) = state.selected) ▷ (
+      Some (at, _) ↦ at;
+      None         ↦ 0)
+
+chosen : MarketplaceState × Book → Maybe Item
+  state, book ↦ is_seeking state ▷ (
+      True  ↦ item_in (results state book) (place_of state (results state book));
+      False ↦ None)
+
+item_in : List Item × ℤ → Maybe Item
+  items, at ↦ drop items at ▷ (item ∷ _ ↦ Some item; [] ↦ None)
+
+moved : MarketplaceState × List Item × Bool → MarketplaceState
+  state, items, is_down ↦ item_in items next ▷ (
+      Some item ↦ state {selected = Some (key_of item)};
+      None      ↦ state)
+      where at   = place_of state items,
+            next = is_down ▷ (
+                True  ↦ at + 1 < #items ▷ (True ↦ at + 1; False ↦ at);
+                False ↦ at > 0 ▷ (True ↦ at - 1; False ↦ 0))
+
+installed_of : MarketplaceState × Book × Kind → ℤ
+  state, book, kind ↦ #(keep (items_in state book) (item ↦ is_managed item ∧ admits kind item))
+
+is_reading : MarketplaceState × Book → Bool
+  state, book ↦ state.catalog_read ≠ None ∧ items_in state book = []
+
+problems : MarketplaceState × Book → List (Problem × Bool)
+  state, book ↦ retryable state.catalog_trouble Catalog "Couldn't read the skills."
+      ⧺ retryable state.prompt_trouble Prompt "Couldn't read the global prompt."
+      ⧺ (servers_in book.settings ▷ (
+          Some _ ↦ [];
+          None   ↦ [(
+              Problem ServerList "Couldn't read the MCP servers."
+                  "The setting mcp_servers is not a list of servers with a name.",
+              False)])) ⧺ map state.notices (notice ↦ (notice, False))
+
+retryable : Maybe Text × Topic × Text → List (Problem × Bool)
+  Some why, topic, headline  ↦ [(Problem topic headline why, True)]
+  None, _, _                 ↦ []
+
+entries : MarketplaceState × Book → List Line
+  state, book ↦ is_seeking state ▷ (
+      True  ↦ found_entries state (results state book);
+      False ↦ own_entries state (items_in state book) (results state book))
+
+found_entries : MarketplaceState × List Item → List Line
+  state, items ↦ (here ▷ ([] ↦ []; _ ↦ Heading "On this Forge" ∷ rows here (Some at)))
+      ⧺ (state.listings ▷ (
+          Sought     ↦ [Heading "Searching skills.sh…"];
+          Missed why ↦ [SearchFailed (Problem Searching "Couldn't search skills.sh." why)];
+          _          ↦ away ▷ ([] ↦ []; _ ↦ Heading "skills.sh" ∷ rows away (Some (at - #here)))))
+      ⧺ (items = [] ∧ state.listings ≠ Sought ▷ (
+          True  ↦ [Nothing ("Nothing called “" ⧺ trimmed state.query ⧺ "”.")];
+          False ↦ []))
+      where here = keep items (item ↦ ¬ is_offer item),
+            away = keep items is_offer,
+            at   = place_of state items
+
+is_offer : Item → Bool
+  Offered _ _  ↦ True
+  _            ↦ False
+
+own_entries : MarketplaceState × List Item × List Item → List Line
+  state, all, shown ↦ quarantine ⧺ [Heading ("Installed · " ⧺ decimal (#installed))]
+      ⧺ (installed ▷ (
+          [] ↦ [Nothing (state.kind ▷ (
+              Servers ↦ "No MCP servers yet.";
+              _       ↦ "Nothing installed yet."))];
+          _  ↦ rows installed None))
+      where installed  = keep shown is_managed,
+            quarantine = (state.kind, quarantine_words all) ▷ (
+                (Servers, _)       ↦ [];
+                (_, None)          ↦ [];
+                (_, Some words_on) ↦ Quarantine words_on
+                    ∷ (state.is_reviewing ▷ (
+                        True  ↦ rows (keep shown (item ↦ ¬ is_managed item)) None;
+                        False ↦ [])))
+
+rows : List Item × Maybe ℤ → List Line
+  items, selected ↦
+      map (numbered items) (at, item ↦ Row item (at = 0) (at + 1 = #items) (selected = Some at))
+
+mine : Text → CatalogSkill
+  id ↦ CatalogSkill id id "" User True 1 1 []
+
+played : List MarketplaceMessage → MarketplaceState × List MarketplaceErrand
+  messages ↦ fold messages (opened first no_book) ((state, errands), message ↦
+      step state no_book 0 message ▷ ((next, more) ↦ (next, errands ⧺ more)))
+
+ready = [Admitted True, Listed 1 (map ["a", "b"] mine)]
+
+turning_off : Text → MarketplaceMessage
+  id ↦ Operated (Change id Disable)
+
+seen_after : List MarketplaceMessage → List (Text × Bool) × List MarketplaceErrand
+  messages ↦ played (ready ⧺ messages) ▷ ((state, errands) ↦ (
+      flat_map (items_in state no_book) (item ↦ item ▷ (
+          Known skill ↦ [(skill.id, skill.is_enabled)];
+          _           ↦ [])),
+      drop errands 3))
+
+off : Text → CatalogSkill
+  id ↦ (mine id) {is_enabled = False}
+
+test seen_after from "editor-marketplace src/marketplace/mod.rs"
+  [turning_off "a"]                      ↦
+      ([("a", False), ("b", True)], [Perform 3 (Change "a" Disable)])
+  [turning_off "a", turning_off "a"]     ↦
+      ([("a", False), ("b", True)], [Perform 3 (Change "a" Disable)])
+  [turning_off "a", Unperformed 3 "no"]  ↦
+      ([("a", True), ("b", True)], [Perform 3 (Change "a" Disable)])
+  [turning_off "a", turning_off "b"]     ↦
+      ([("a", False), ("b", False)], [Perform 3 (Change "a" Disable)])
+  [turning_off "a", turning_off "b", Performed 3 [off "a", mine "b"]]  ↦ (
+      [("a", False), ("b", False)],
+      [Perform 3 (Change "a" Disable), Perform 4 (Change "b" Disable)])
+  [
+      Operated (Install "x"),
+      turning_off "a",
+      Performed 4 [off "a", mine "b"],
+      Performed 3 [mine "a", mine "b"]]  ↦ (
+      [("a", False), ("b", True)],
+      [Perform 3 (Install "x"), Perform 4 (Change "a" Disable), ReadCatalog 5])
+
+listing : Text → Listing
+  name ↦ Listing name name "someone" 5
+
+pdf = [Typed "pdf", Matched 1 (map ["pdf", "pdf-tools"] listing)]
+
+choosing_after : List MarketplaceMessage → List (Text × Bool)
+  messages ↦ played (ready ⧺ messages) ▷ ((state, _) ↦ flat_map (entries state no_book) (entry ↦
+      entry ▷ (
+          Row item _ _ is_selected ↦ [(item_name item, is_selected)];
+          Heading title            ↦ [(title, False)];
+          Nothing title            ↦ [(title, False)];
+          _                        ↦ [])))
+
+test choosing_after from "editor-marketplace src/marketplace/mod.rs"
+  []                              ↦ [("Installed · 2", False), ("a", False), ("b", False)]
+  [Sorted Servers]                ↦ [("Installed · 0", False), ("No MCP servers yet.", False)]
+  [Typed "b"]                     ↦ [("On this Forge", False), ("b", True)]
+  [Typed "zz"]                    ↦ [("Searching skills.sh…", False)]
+  [Typed "zz", Matched 1 []]      ↦ [("Nothing called “zz”.", False)]
+  pdf                             ↦ [("skills.sh", False), ("pdf", True), ("pdf-tools", False)]
+  pdf ⧺ [Moved True, Moved True]  ↦ [("skills.sh", False), ("pdf", False), ("pdf-tools", True)]
+  [Typed "zz", Typed "pdf", Matched 1 [listing "old"]]  ↦ [("Searching skills.sh…", False)]
+
+errands_after : List MarketplaceMessage → List MarketplaceErrand
+  messages ↦ played messages ▷ ((_, errands) ↦ errands)
+
+test errands_after from "editor-marketplace src/marketplace/controller.rs"
+  [Admitted False, Stirred "skills_revision"]                         ↦ [ReadAccess]
+  [Admitted True, Stirred "skills_revision"]                          ↦
+      [ReadAccess, ReadCatalog 1, ReadPrompt 2, ReadCatalog 3]
+  [Admitted True, Left, Stirred "skills_revision"]                    ↦
+      [ReadAccess, ReadCatalog 1, ReadPrompt 2]
+  [Admitted True, Typed " pd ", Matched 1 [listing "pdf"], Accepted]  ↦
+      [ReadAccess, ReadCatalog 1, ReadPrompt 2, Seek 1 "pd", Perform 3 (Install "pdf")]

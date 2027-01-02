@@ -1,0 +1,100 @@
+gives quadrant_in
+
+use client/talk/rich/diagram/charts/reading (called, listed, midline, number)
+use client/talk/rich/diagram/lettering (measured)
+use client/talk/rich/diagram/scene (Anchor, Ink, Scene, Shape, disc, lettered, line, ranging, thin)
+use client/talk/rich/diagram/source (Unread, keyword, pieces, sheeted)
+use geometry (Point, Rect)
+use std/data/list (flat_map, item, numbered)
+use std/number/float (maximum)
+use std/text/text (split_once, trim)
+
+Spot     = Spot {label : Text, across : F64, up : F64}
+Quadrant = Quadrant {
+    title : Text,
+    across : Text × Text,
+    up : Text × Text,
+    corners : List (Point × Text),
+    spots : List Spot}
+
+side = 360.0
+half = 180.0
+pad  = 22.4
+
+rim : Ink = Own 0.780392 0.780392 0.945098 1.0
+
+dark : Ink = Own 0.07451 0.07451 0.0 1.0
+
+spot_inks : List Ink = [
+    Own 0.388235 0.4 0.945098 1.0,
+    Own 0.960784 0.619608 0.043137 1.0,
+    Own 0.062745 0.72549 0.505882 1.0,
+    Own 0.937255 0.266667 0.266667 1.0,
+    Own 0.545098 0.360784 0.964706 1.0,
+    Own 0.023529 0.713725 0.831373 1.0]
+
+spot_ink : ℤ → Ink
+  n ↦ item spot_inks (n mod 6) ▷ (Some ink ↦ ink; None ↦ dark)
+
+quadrant_in : Text → Scene ✗ Unread
+  text ↦ drawn (fold (sheeted text) (Quadrant "" ("", "") ("", "") [] []) read_line)
+
+read_line : Quadrant × Text → Quadrant
+  plan, line ↦ (called line "title", keyword line "x-axis", keyword line "y-axis", corner line) ▷ (
+      (Some title, _, _, _)  ↦ plan {title = title};
+      (_, Some ends, _, _)   ↦ plan {across = both ends};
+      (_, _, Some ends, _)   ↦ plan {up = both ends};
+      (_, _, _, Some corner) ↦ plan {corners = plan.corners ⧺ [corner]};
+      _                      ↦ pieces line ":" ▷ (
+          (label, Some place) ↦ map (listed place) number ▷ (
+              Some x ∷ Some y ∷ _ ↦
+                  plan {spots = plan.spots ⧺ [Spot label (ranging x 0.0 1.0) (ranging y 0.0 1.0)]};
+              _                   ↦ plan);
+          _                   ↦ plan))
+
+both : Text → Text × Text
+  text ↦ split_once text "-->" ▷ (Some (low, high) ↦ (trim low, trim high); None ↦ (trim text, ""))
+
+corner : Text → Maybe (Point × Text)
+  line ↦ fold
+      [
+          ("quadrant-1", (half, 0.0)),
+          ("quadrant-2", (0.0, 0.0)),
+          ("quadrant-3", (0.0, half)),
+          ("quadrant-4", (half, half))]
+      None (found, (word, at) ↦ keyword line word ▷ (Some said ↦ Some (at, said); None ↦ found))
+
+drawn : Quadrant → Scene
+  plan ↦ Scene (left + side + 2.0 * pad) (top + side + pad * 2.0 + 24.0)
+      ([
+              Slab (Rect (left + half) top half half) 0.0 (Some (Own 0.92549 0.92549 1.0 1.0)) None,
+              Slab (Rect left top half half) 0.0 (Some (Own 0.945098 0.945098 1.0 1.0)) None,
+              Slab (Rect left (top + half) half half) 0.0 (Some (Own 0.964706 0.964706 1.0 1.0))
+                  None,
+              Slab (Rect (left + half) (top + half) half half) 0.0
+                  (Some (Own 0.984314 0.984314 1.0 1.0)) None,
+              Slab (Rect left top side side) 0.0 None (line rim 2.0),
+              thin (left + half, top) (left + half, top + side) rim 1.0,
+              thin (left, top + half) (left + side, top + half) rim 1.0]
+          ⧺ lettered (measured plan.title 16.0) (left + half, head / 2.0) 14.0 1.5 Middle Plain
+          ⧺ flat_map plan.corners ((x, y), said ↦ told said (left + x + half / 2.0, top + y + 15.0))
+          ⧺ told low_x (left + half / 2.0, top + side + 20.0)
+          ⧺ told high_x (left + half * 1.5, top + side + 20.0)
+          ⧺ [
+              midline low_y (left - 30.8, top + half * 1.5) Ending 14.0 dark,
+              midline high_y (left - 30.8, top + half / 2.0) Ending 14.0 dark]
+          ⧺ flat_map (numbered plan.spots) (n, (Spot label across up) ↦
+              (left + across * side, top + (1.0 - up) * side) ▷ ((x, y) ↦
+              (spot_ink n ▷ (ink ↦ disc (x, y) 5.0 (Some ink) (line ink 1.0)))
+                  ∷ told label (x, y + 15.0))))
+      where (low_x, high_x) = plan.across,
+            (low_y, high_y) = plan.up,
+            head            = plan.title = "" ▷ (
+                True  ↦ 0.0;
+                False ↦ (measured plan.title 16.0).height + pad),
+            names           = maximum (measured low_y 16.0).width (measured high_y 16.0).width,
+            left            = names > 0.0 ▷ (True ↦ names + 2.0 * pad; False ↦ 2.0 * pad),
+            top             = head + pad
+
+told : Text × Point → List Shape
+  text, at ↦ lettered (measured text 16.0) at 14.0 1.5 Middle dark

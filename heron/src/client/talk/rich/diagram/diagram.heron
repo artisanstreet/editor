@@ -1,0 +1,67 @@
+gives drawing_of
+
+use client/talk/rich/diagram/architecture/drawn (architecture_in)
+use client/talk/rich/diagram/c4/drawn (c4_in)
+use client/talk/rich/diagram/charts/board (board_in)
+use client/talk/rich/diagram/charts/columns (columns_in)
+use client/talk/rich/diagram/charts/gantt (gantt_in)
+use client/talk/rich/diagram/charts/journey (journey_in)
+use client/talk/rich/diagram/charts/mindmap (mindmap_in)
+use client/talk/rich/diagram/charts/packet (packet_in)
+use client/talk/rich/diagram/charts/pie (pie_in)
+use client/talk/rich/diagram/charts/quadrant (quadrant_in)
+use client/talk/rich/diagram/charts/radar (radar_in)
+use client/talk/rich/diagram/charts/sankey (sankey_in)
+use client/talk/rich/diagram/charts/timeline (timeline_in)
+use client/talk/rich/diagram/charts/treemap (treemap_in)
+use client/talk/rich/diagram/git/drawn (history_in)
+use client/talk/rich/diagram/graph/classes (classes_in)
+use client/talk/rich/diagram/graph/drawn (scene_of)
+use client/talk/rich/diagram/graph/entities (entities_in)
+use client/talk/rich/diagram/graph/flow (flow_in)
+use client/talk/rich/diagram/graph/grid (grid_in)
+use client/talk/rich/diagram/graph/requirements (requirements_in)
+use client/talk/rich/diagram/graph/states (states_in)
+use client/talk/rich/diagram/scene (Scene)
+use client/talk/rich/diagram/sequence/calls (calls_in)
+use client/talk/rich/diagram/sequence/reader (script_in)
+use client/talk/rich/diagram/sequence/stage (staged)
+use client/talk/rich/diagram/source (Unread, headed, sheeted)
+use std/data/list (any, find_first)
+
+readers : List (Text × (Text → Scene ✗ Unread)) = [
+    ("flowchart", (text ↦ scene_of (flow_in text))),
+    ("graph", (text ↦ scene_of (flow_in text))),
+    ("statediagram", (text ↦ scene_of (states_in text))),
+    ("classdiagram", (text ↦ scene_of (classes_in text))),
+    ("erdiagram", (text ↦ scene_of (entities_in text))),
+    ("sequencediagram", (text ↦ staged (script_in text))),
+    ("pie", pie_in),
+    ("quadrantchart", quadrant_in),
+    ("xychart", columns_in),
+    ("gantt", gantt_in),
+    ("timeline", timeline_in),
+    ("journey", journey_in),
+    ("gitgraph", history_in),
+    ("mindmap", mindmap_in),
+    ("treemap", treemap_in),
+    ("packet", packet_in),
+    ("kanban", board_in),
+    ("radar", radar_in),
+    ("sankey", sankey_in),
+    ("block", grid_in),
+    ("architecture", architecture_in),
+    ("c4context", c4_in),
+    ("c4container", c4_in),
+    ("c4component", c4_in),
+    ("c4dynamic", c4_in),
+    ("c4deployment", c4_in),
+    ("zenuml", (text ↦ staged (calls_in text))),
+    ("requirementdiagram", (text ↦ scene_of (requirements_in text)))]
+
+drawing_of : Text → Scene ✗ Unread
+  text ↦ sheeted text ▷ (
+      first ∷ _ ↦ find_first readers (name, _ ↦ headed first name) ▷ (
+          Some (_, reader) ↦ reader text;
+          None             ✗ Unread);
+      []        ✗ Unread)

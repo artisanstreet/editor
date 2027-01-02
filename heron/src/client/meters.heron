@@ -1,0 +1,151 @@
+gives quota, tinted, progress, quota_shades, ink_shades, engine_ink, antigravity_blue, highlight
+
+use api/engine (EngineId)
+use client/pages/settings/carve (carve)
+use client/parts (behind, same)
+use client/theme (Tones, Mode, toward, veiled, black, white)
+use colour (Colour, in_bytes)
+use element (Element, Halo, Mark, Paint, look, box)
+use geometry (Rect, Placing, Linear, still)
+use layout (Frame, Length, Sides, frame)
+use std/number/float (maximum, minimum, show_float, nearest_whole)
+use vector/brush (Brush, Step)
+use vector/drawing (Drawing, Shape, Inking)
+use vector/path (Command)
+
+quota : ∀ M. Tones × EngineId × F64 → Element M
+  t, engine, used ↦ meter t t.frame (quota_shades t engine) used
+
+tinted : ∀ M. Tones × Colour × F64 → Element M
+  t, ink, used ↦ meter t t.frame (ink_shades ink) used
+
+progress : ∀ M. Tones × F64 → Element M
+  t, used ↦ meter t (carve t).well
+      (ink_shades (used > 80.0 ▷ (
+          True  ↦ t.danger;
+          False ↦ used > 50.0 ▷ (True ↦ t.warning; False ↦ highlight))))
+      used
+
+highlight = Oklch 0.623 0.2038 259.815 1.0
+
+clay = Oklch 0.6724 0.1308 38.76 1.0
+
+antigravity_blue = Oklch 0.6346 0.1975 258.17 1.0
+
+engine_ink : Tones × EngineId → Colour
+  _, Claude       ↦ clay
+  t, Codex        ↦ t.text
+  t, OpenCode     ↦ t.mode ▷ (
+      Dark  ↦ Oklch 0.5634 0.0 0.0 1.0;
+      Light ↦ Oklch 0.551 0.027 264.364 1.0)
+  _, Antigravity  ↦ antigravity_blue
+
+ink_shades : Colour → List Step
+  ink ↦ [
+      Step 0.0 (in_bytes (toward ink white 0.44)),
+      Step 0.3 (in_bytes (toward ink white 0.16)),
+      Step 0.66 (in_bytes ink),
+      Step 1.0 (in_bytes (toward ink black 0.34))]
+
+quota_shades : Tones × EngineId → List Step
+  _, Claude       ↦ [
+      Step 0.0 (in_bytes (Oklch 0.86 0.11 44.0 1.0)),
+      Step 0.3 (in_bytes (Oklch 0.72 0.14 39.0 1.0)),
+      Step 0.66 (in_bytes (Oklch 0.58 0.13 36.0 1.0)),
+      Step 1.0 (in_bytes (Oklch 0.45 0.11 34.0 1.0))]
+  t, Codex        ↦ t.mode ▷ (
+      Dark  ↦ greys 0.36 0.72 255 234 204 168;
+      Light ↦ greys 0.36 0.72 74 38 20 0)
+  _, Antigravity  ↦ [
+      Step 0.0 (bytes_of 184 212 255),
+      Step 0.3 (bytes_of 107 163 255),
+      Step 0.66 (bytes_of 66 133 244),
+      Step 1.0 (bytes_of 38 96 196)]
+  t, OpenCode     ↦ t.mode ▷ (
+      Dark  ↦ [
+          Step 0.0 (bytes_of 181 178 178),
+          Step 0.34 (bytes_of 142 139 139),
+          Step 0.7 (bytes_of 106 103 103),
+          Step 1.0 (bytes_of 77 74 74)];
+      Light ↦ [
+          Step 0.0 (bytes_of 154 152 152),
+          Step 0.34 (bytes_of 117 114 114),
+          Step 0.7 (bytes_of 87 84 84),
+          Step 1.0 (bytes_of 62 59 59)])
+
+greys : F64 × F64 × ℤ × ℤ × ℤ × ℤ → List Step
+  near, far, a, b, c, d ↦ [
+      Step 0.0 (bytes_of a a a),
+      Step near (bytes_of b b b),
+      Step far (bytes_of c c c),
+      Step 1.0 (bytes_of d d d)]
+
+bytes_of : ℤ × ℤ × ℤ → Colour
+  r, g, b ↦ Srgba (float r / 255.0) (float g / 255.0) (float b / 255.0) 1.0
+
+meter : ∀ M. Tones × Colour × List Step × F64 → Element M
+  t, track, steps, used ↦ (box (frame {height = Pixels 16.0, grow = 1.0, least_width = Pixels 0.0})
+      [behind (width, height ↦
+          filled steps (width - 5.0) (height - 4.0) (minimum 100.0 (maximum 0.0 used)))])
+      {look = (_ ↦ look {fill = Some (Solid track), radii = same 6.4, halos = sunken t})}
+
+filled : List Step × F64 × F64 × F64 → List Mark
+  _, _, _, used              ↦ []   when used ≤ 0.0
+  steps, room, height, used  ↦ width < 1.0 ▷ (
+      True  ↦ [];
+      False ↦ [Drafted (bar steps width height) (Rect 2.0 2.0 width height)])
+      where width = nearest_whole (2.499 + room * used / 100.0) - 2.0
+
+sunken : Tones → List Halo
+  t ↦ map [(1.0, 1.0, -0.5, 0.08, 0.18), (3.0, 3.0, -1.5, 0.06, 0.12), (6.0, 6.0, -3.0, 0.04, 0.08)]
+      ((down, blur, spread, light, dark) ↦
+          Halo (0.0, down) blur spread
+              (t.mode ▷ (Dark ↦ Oklch 0.1 0.03 265.0 dark; Light ↦ Oklch 0.21 0.034 264.665 light))
+              True)
+
+bar : List Step × F64 × F64 → Drawing
+  steps, width, height ↦ Drawing {
+      name = "bar " ⧺ show_float width ⧺ " " ⧺ show_float height,
+      view = Rect 0.0 0.0 width height,
+      contained = True,
+      precision = 16.0,
+      opacity = 1.0,
+      shapes = [
+          Shape (pill width height) (Filled False)
+              (Radiant middle middle (1.3 * height) steps
+                  (Placing (Linear (1.0 / stretch) 0.0 0.0 1.0) 0.0 0.0))
+              still,
+          Shape (lip width height 0.0 1.0) (Filled False) (Flat (in_bytes (veiled white 0.34)))
+              still,
+          Shape (lip width height height (-1.0)) (Filled False)
+              (Flat (in_bytes (veiled black 0.25))) still]}
+      where stretch = 1.5 * width / (1.3 * height),
+            middle  = (0.5 * width / stretch, 1.15 * height)
+
+corner : F64 → F64
+  width ↦ minimum 3.9 (width * 0.5)
+
+pill : F64 × F64 → List Command
+  width, height ↦ [
+      Move (r, 0.0),
+      Line (width - r, 0.0),
+      Arc (r, 3.9) 0.0 False True (width, 3.9),
+      Line (width, height - 3.9),
+      Arc (r, 3.9) 0.0 False True (width - r, height),
+      Line (r, height),
+      Arc (r, 3.9) 0.0 False True (0.0, height - 3.9),
+      Line (0.0, 3.9),
+      Arc (r, 3.9) 0.0 False True (r, 0.0),
+      Close]
+      where r = corner width
+
+lip : F64 × F64 × F64 × F64 → List Command
+  width, _, edge, down ↦ [
+      Move (side, edge + down),
+      Arc (r, 3.9) 0.0 False (down > 0.0) (r, edge),
+      Line (width - r, edge),
+      Arc (r, 3.9) 0.0 False (down > 0.0) (width - side, edge + down),
+      Close]
+      where r    = corner width,
+            rest = 1.0 - 1.0 / 3.9,
+            side = r * (1.0 - root (1.0 - rest * rest))

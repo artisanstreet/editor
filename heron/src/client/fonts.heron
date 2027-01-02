@@ -1,0 +1,50 @@
+gives typefaces
+
+use pen (CoreText)
+use text/typesetter (Source, system_font)
+
+files : List (Text × Text) = [
+    ("Sigurd", "sigurd-400"),
+    ("Spline Sans", "spline-sans-400"),
+    ("Spline Sans", "spline-sans-500"),
+    ("Spline Sans", "spline-sans-600"),
+    ("Spline Sans", "spline-sans-630"),
+    ("Spline Sans", "spline-sans-700"),
+    ("Spline Sans Mono", "spline-sans-mono-400"),
+    ("Spline Sans Mono", "spline-sans-mono-500"),
+    ("Spline Sans Mono", "spline-sans-mono-600")]
+
+chosen_files : List (Text × Text) =
+    [("Artisan Neo", "artisan-neo-variable"), ("Artisan Neo Mono", "artisan-neo-mono-variable")]
+
+system_families = [("System UI", "system-ui"), ("Menlo", "Menlo")]
+
+typefaces : Text → Task (List Source) ✗ Text needs CoreText, read_bytes
+  folder ⇒
+    own    ← loaded folder files []
+    chosen ← found_in folder chosen_files []
+    system ← installed system_families []
+    ! own ⧺ chosen ⧺ system
+
+loaded : Text × List (Text × Text) × List Source → Task (List Source) ✗ Text needs read_bytes
+  _, [], sources                          ⇒ ! (reverse sources)
+  folder, (family, name) ∷ rest, sources  ⇒
+    source ← source_in folder family name ▷ (✗ _ ✗ ("no font " ⧺ name))
+    ⇒ loaded folder rest (source ∷ sources)
+
+found_in : Text × List (Text × Text) × List Source → Task (List Source) needs read_bytes
+  _, [], sources                          ⇒ ! (reverse sources)
+  folder, (family, name) ∷ rest, sources  ⇒
+    found ← source_in folder family name ▷ (source ↦ [source]; ✗ _ ↦ [])
+    ⇒ found_in folder rest (found ⧺ sources)
+
+source_in : Text × Text × Text → Task Source ✗ Text needs read_bytes
+  folder, family, name ⇒
+    file ← (folder ⧺ "/" ⧺ name ⧺ ".ttf") @ read_bytes ▷ (✗ e ✗ explained e)
+    ! Source [family] file None
+
+installed : List (Text × Text) × List Source → Task (List Source) needs CoreText, read_bytes
+  [], sources                     ⇒ ! sources
+  (family, name) ∷ rest, sources  ⇒
+    found ← system_font name [family] ▷ (all ↦ all; ✗ _ ↦ [])
+    ⇒ installed rest (sources ⧺ found)

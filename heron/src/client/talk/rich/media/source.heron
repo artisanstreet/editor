@@ -1,0 +1,73 @@
+gives Source ⊎, source_of, source_key, picture_source, file_name
+
+use client/forge/pictures (wide_edge)
+use std/data/list (last)
+use std/encoding/percent (to_percent)
+use std/text/text (ends_with, lower, split, split_once, starts_with, trim, without_start)
+
+Source = Web Text ⊎ Embedded Text ⊎ Filed {path : Text, from_home : Bool} ⊎ Unreadable
+
+source_of : Text → Source
+  written ↦ kind_of (trim written)
+
+kind_of : Text → Source
+  ""      ↦ Unreadable
+  "~"     ↦ Filed "" True
+  source  ↦ host_of source ▷ ("" ↦ Unreadable; _ ↦ Web source)   when is_web (lower source)
+  source  ↦ Embedded source   when starts_with (lower source) "data:"
+  source  ↦ without_start source "~/" ▷ (
+      Some path ↦ Filed path True;
+      None      ↦ without_start source "~\\" ▷ (
+          Some path ↦ Filed path True;
+          None      ↦ Filed source False))
+
+is_web : Text → Bool
+  source ↦ starts_with source "https://" ∨ starts_with source "http://"
+
+host_of : Text → Text
+  source ↦ split_once source "://" ▷ (
+      Some (_, rest) ↦ before (before (before rest "/") "?") "#";
+      None           ↦ "")
+
+before : Text × Text → Text
+  text, sign ↦ split_once text sign ▷ (Some (start, _) ↦ start; None ↦ text)
+
+source_key : Text × Text × Source → Text
+  thread, item, source ↦ source ▷ (
+      Web url              ↦ url;
+      Embedded data        ↦ data;
+      Filed path from_home ↦ "/threads/" ⧺ thread ⧺ "/resource?path=" ⧺ to_percent path
+          ⧺ "&from_home=" ⧺ (from_home ▷ (True ↦ "true"; False ↦ "false")) ⧺ "&item="
+          ⧺ to_percent item;
+      Unreadable           ↦ "")
+
+picture_source : Text × Text × Source → Text
+  thread, item, source ↦ source ▷ (
+      Filed path _ ↦ source_key thread item source
+          ⧺ (ends_with (lower path) ".gif" ▷ (True ↦ ""; False ↦ "&edge=" ⧺ decimal wide_edge));
+      _            ↦ source_key thread item source)
+
+file_name : Source → Text
+  Filed path _  ↦ last (keep (split (last_part path "\\") "/") (part ↦ part ≠ "")) ▷ (
+      Some name ↦ name;
+      None      ↦ "")
+  Web url       ↦ last_part (before (before url "?") "#") "/"
+  _             ↦ ""
+
+last_part : Text × Text → Text
+  text, sign ↦ last (split text sign) ▷ (Some part ↦ part; None ↦ text)
+
+test source_of from "editor-ui src/ui/media/source.rs"
+  "  "                       ↦ Unreadable
+  " https://a.b/c.png "      ↦ Web "https://a.b/c.png"
+  "HTTPS:///c.png"           ↦ Unreadable
+  "data:image/png;base64,A"  ↦ Embedded "data:image/png;base64,A"
+  "~/a.png"                  ↦ Filed "a.png" True
+  "file:///tmp/a.png"        ↦ Filed "file:///tmp/a.png" False
+  "shots/a b.png"            ↦ Filed "shots/a b.png" False
+
+test file_name from "editor-ui src/ui/rich/media/audio.rs"
+  Filed "out/one.wav" False              ↦ "one.wav"
+  Filed "C:\\music\\two.mp3" False       ↦ "two.mp3"
+  Web "https://a.b/c/three.ogg?x=1#t"    ↦ "three.ogg"
+  Embedded "data:audio/wav;base64,AAAA"  ↦ ""

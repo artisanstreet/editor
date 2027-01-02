@@ -1,0 +1,49 @@
+gives Mapping ⊎, DesktopsMessage ⊎, step, is_recording, desktops_in, desktops_key
+
+use api/setting (
+    Preferences, Quality, LayoutKeys, Limit, Touch, Chord, preferences_in, desktop_styles)
+use client/pages/settings/desktops/chords (chord_from)
+use client/preferred (preferred)
+use element (Stroke)
+use std/format/json (Json)
+use wire (encoded)
+
+Mapping = Resting ⊎ Source ⊎ Target Chord
+
+DesktopsMessage = Recording ⊎ Abandoning ⊎ Struck Stroke ⊎ Removing Chord ⊎ Choosing Preferences
+
+desktops_key = "remote_desktops"
+
+untouched : Preferences = Preferences Clarity Familiar [] Unlimited False Direct
+
+desktops_in : Json → Preferences
+  preferences ↦ preferences_in (preferred preferences desktops_key) ▷ (
+      found ↦ found;
+      ✗ _   ↦ untouched)
+
+is_recording : Mapping → Bool
+  mapping ↦ mapping ≠ Resting
+
+step : Mapping × Preferences × DesktopsMessage → Mapping × Maybe Json
+  _, _, Recording              ↦ (Source, None)
+  _, _, Abandoning             ↦ (Resting, None)
+  _, _, Struck (Stroke "escape" False False False False)  ↦ (Resting, None)
+  mapping, now, Struck stroke  ↦ chord_from stroke ▷ (
+      Some chord ↦ struck mapping now chord;
+      None       ↦ (mapping, None))
+  _, now, Removing from        ↦ saved (now {bindings = without now.bindings from})
+  _, _, Choosing now           ↦ saved now
+
+struck : Mapping × Preferences × Chord → Mapping × Maybe Json
+  Resting, _, _            ↦ (Resting, None)
+  Source, _, chord         ↦ (Target chord, None)
+  Target from, now, chord  ↦ saved
+      (now {
+          bindings =
+              without now.bindings from ⧺ (from = chord ▷ (True ↦ []; False ↦ [(from, chord)]))})
+
+without : List (Chord × Chord) × Chord → List (Chord × Chord)
+  bindings, from ↦ keep bindings ((source, _) ↦ source ≠ from)
+
+saved : Preferences → Mapping × Maybe Json
+  now ↦ (Resting, Some (encoded now shape desktop_styles))

@@ -1,0 +1,111 @@
+gives ComputersState ⊎, ComputersMessage ⊎, ComputersErrand ⊎, Standing ⊎, Here ⊎, first, opened,
+    step, here_in, standing_of
+
+use client/forge/book (Ability, Book, no_book)
+use client/forge/path (Path)
+use client/pages/computers/roster (Computer, Place, Reach, Roster)
+use std/data/map (Map, empty, find, put)
+
+Standing         = Online Path Ability ⊎ Connecting ⊎ Offline ⊎ RelayDisabled
+Contact          = Contact {is_live : Maybe Bool, is_ringing : Bool, is_urged : Bool, beat : ℤ}
+Here             = Here {host : Text, path : Path, desktop : Ability, is_reached : Bool}
+ComputersState   = ComputersState {
+    round : ℤ,
+    beat : ℤ,
+    roster : Maybe Roster,
+    contacts : Map Text Contact,
+    trouble : Maybe Text}
+ComputersMessage = Left ⊎ Listed ℤ Roster ⊎ Unlisted ℤ Text ⊎ Answered Text Bool ⊎ Connected Text
+ComputersErrand  = ReadRoster {round : ℤ, pause : ℤ}
+                 ⊎ Ring {id : Text, reach : Reach, is_urged : Bool}
+
+watch_pause = 3000
+
+distant_beats = 10
+
+stranger = Contact None False False 0
+
+first : ComputersState = ComputersState 0 0 None empty None
+
+here_in : Book → Here
+  book ↦ Here book.host book.path book.desktop book.is_reached
+
+opened : ComputersState × Book → ComputersState × List ComputersErrand
+  state, _ ↦ (state {round = state.round + 1}, [ReadRoster (state.round + 1) 0])
+
+step : ComputersState × Book × ℤ × ComputersMessage → ComputersState × List ComputersErrand
+  state, _, _, Left                    ↦ (state {round = state.round + 1}, [])
+  state, book, _, Listed round roster  ↦ round = state.round ▷ (
+      True  ↦ asking (state {beat = state.beat + 1, roster = Some roster, trouble = None})
+          (keep roster.computers (computer ↦
+              computer.id ≠ book.host
+                  ∧ is_due computer.reach (contact_in state computer.id) state.beat))
+          [ReadRoster round watch_pause];
+      False ↦ (state, []))
+  state, _, _, Unlisted round why      ↦ round = state.round ▷ (
+      True  ↦ (state {trouble = Some why}, [ReadRoster round watch_pause]);
+      False ↦ (state, []))
+  state, _, _, Answered id is_live     ↦
+      (state {contacts = put state.contacts id (Contact (Some is_live) False False state.beat)}, [])
+  state, _, _, Connected id            ↦ computers_in state ▷ (computers ↦
+      asking (state {contacts = put state.contacts id ((contact_in state id) {is_urged = True})})
+          (keep computers (computer ↦ computer.id = id)) [])
+
+is_due : Reach × Contact × ℤ → Bool
+  Direct _, _, _               ↦ True
+  ThroughRelay _, known, beat  ↦ known.is_live = None ∨ beat - known.beat ≥ distant_beats
+  RelayOff, _, _               ↦ False
+
+computers_in : ComputersState → List Computer
+  state ↦ state.roster ▷ (Some roster ↦ roster.computers; None ↦ [])
+
+contact_in : ComputersState × Text → Contact
+  state, id ↦ find state.contacts id ▷ (Some contact ↦ contact; None ↦ stranger)
+
+asking : ComputersState × List Computer × List ComputersErrand
+    → ComputersState × List ComputersErrand
+  state, [], errands               ↦ (state, reverse errands)
+  state, computer ∷ rest, errands  ↦ contact_in state computer.id ▷ (contact ↦
+      contact.is_ringing ∨ computer.reach = RelayOff ▷ (
+          True  ↦ asking state rest errands;
+          False ↦ asking
+              (state {contacts = put state.contacts computer.id (contact {is_ringing = True})}) rest
+              (Ring computer.id computer.reach contact.is_urged ∷ errands)))
+
+standing_of : ComputersState × Here × Computer → Standing
+  _, here, computer   ↦ here.is_reached ▷ (True ↦ Online here.path here.desktop; False ↦ Connecting)
+      when computer.id = here.host
+  state, _, computer  ↦ (computer.reach, contact_in state computer.id) ▷ (
+      (RelayOff, _)                      ↦ RelayDisabled;
+      (_, Contact _ _ True _)            ↦ Connecting;
+      (reach, Contact (Some True) _ _ _) ↦ Online (path_to reach) Unreported;
+      (_, Contact (Some False) _ _ _)    ↦ Offline;
+      _ ↦ Connecting)
+
+path_to : Reach → Path
+  ThroughRelay _  ↦ ThroughAdr
+  _               ↦ SameMachine
+
+attic = Computer "attic" "Attic" (Direct (Place "127.0.0.1:1" "f")) False
+
+after : List ComputersMessage → Standing × ℤ
+  messages ↦ fold messages (opened first no_book) ((state, errands), message ↦
+          step state no_book 0 message ▷ ((next, more) ↦ (next, errands ⧺ more)))
+      ▷ ((state, errands) ↦ (standing_of state (here_in no_book) attic, #(keep errands is_ring)))
+
+is_ring : ComputersErrand → Bool
+  Ring _ _ _  ↦ True
+  _           ↦ False
+
+online = Online SameMachine Unreported
+
+here = Listed 1 (Roster [attic] None)
+
+test after from "editor-aqua src/shell/root/computers.rs"
+  [here]  ↦ (Connecting, 1)
+  [here, here]  ↦ (Connecting, 1)
+  [here, Answered "attic" True]                      ↦ (online, 1)
+  [here, Answered "attic" True, here]                ↦ (online, 2)
+  [here, Answered "attic" False, here]               ↦ (Offline, 2)
+  [here, Answered "attic" False, Connected "attic"]  ↦ (Connecting, 2)
+  [Left, here]  ↦ (Connecting, 0)

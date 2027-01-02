@@ -1,0 +1,60 @@
+gives Visiting, fetched
+
+use client/forge/link (Link, Linking, asked, linked, lone)
+use client/forge/places (file_read)
+use client/pages/computers/roster (Place, Reach, Roster, roster_from)
+use client/pages/computers/state (ComputersErrand, ComputersMessage)
+use json (count_at)
+use machines/fleet (Ask, Heard, Lane, News, Road, call_news, pardon_news)
+use machines/peer (Peer)
+use serving/identity (Identity, identity_in)
+use std/data/bytes (lossy_text)
+
+ports Visiting = Linking, read_bytes, sleep
+
+fetched : Text × Link × ComputersErrand → Task (List ComputersMessage) needs Visiting
+  folder, _, ReadRoster round pause ⇒
+    ← pause @ sleep
+    ⇒ listed folder ▷ (roster ⇒ answer [Listed round roster]; ✗ why ⇒ answer [Unlisted round why])
+  folder, link, Ring id reach is_urged ⇒
+    is_live ← answers folder link reach is_urged
+    ! [Answered id is_live]
+
+answers : Text × Link × Reach × Bool → Task Bool needs Visiting
+  folder, _, Direct place, _            ⇒ ⇒ reached folder place ▷ (_ ↦ True; ✗ _ ↦ False)
+  _, link, ThroughRelay peer, is_urged  ⇒ ⇒ called link.others peer is_urged
+  _, _, RelayOff, _                     ⇒ ! False
+
+called : Maybe (Mailbox News) × Peer × Bool → Task Bool
+  None, _, _                   ⇒ ! False
+  Some others, peer, is_urged  ⇒
+    ← is_urged ▷ (True ↦ post others (pardon_news peer.id); False ↦ answer ())
+    told ← mailbox ()
+    ← post others (call_news (Ask {
+        peer,
+        road = Hosted,
+        lane = Shared,
+        method = "GET",
+        path = "/threads?limit=1",
+        body = None,
+        told}))
+    came ← letters told
+    ! came ▷ (Replied value ∷ _ ↦ count_at value "status" = Some 200; _ ↦ False)
+
+listed : Text → Task Roster ✗ Text needs read_bytes
+  folder ⇒
+    hosts   ← file_read (folder ⧺ "/hosts.json")
+    account ← file_read (folder ⧺ "/account.json")
+    ! roster_from hosts account
+
+reached : Text × Place → Task 𝟙 ✗ Text needs Visiting
+  folder, place ⇒
+    identity ← own_identity folder
+    link     ← linked place.address place.address place.pin identity
+    _        ← asked (lone link) "/threads?limit=1"
+    ! ()
+
+own_identity : Text → Task Identity ✗ Text needs read_bytes
+  folder ⇒
+    content ← (folder ⧺ "/identity.json") @ read_bytes ▷ (✗ why ✗ explained why)
+    ! identity_in (lossy_text content)

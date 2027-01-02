@@ -1,0 +1,131 @@
+gives inspector
+
+use api/change (EditTotals)
+use api/inspector (InspectorAgent, InspectorWorkflow, InspectorTerminal)
+use client/buttons (Weight, button)
+use client/icons as icons
+use client/overview/agents (card_of, target_of, task_of)
+use client/explaining (explained)
+use client/overview/cards (agent_card)
+use client/overview/details (Details)
+use client/overview/facts (Facts)
+use client/overview/rows (
+    command_label, dot, emblem, glyph, item_row, label, opening, rule, status_ink, struck_label)
+use client/parts (column, full, growing, none)
+use client/state (State, Message)
+use client/theme (Mode, Tones)
+use client/words as words
+use colour (Colour)
+use content (Content, Rows)
+use element (Element, box, phrase, sliding)
+use flex (Pack)
+use item (PlanStep, Status, StepStatus)
+use layout (Align, Length, Sides, even, frame)
+use std/data/list (flat_map)
+use text/paragraph (Flowing)
+use vector/drawing (Drawing)
+
+inspector : Tones × State × Facts × Details → Element Message
+  t, state, facts, details ↦ (box (column {grow = 1.0, least_height = none})
+      (troubled t details.trouble ⧺ grouped t None (facts_in t facts details.summary.edits)
+          ⧺ grouped t (Some "Agents") (map details.summary.agents (agent_row t state))
+          ⧺ grouped t (Some "Checklist") (steps_in t details.summary.plan)
+          ⧺ grouped t (Some "Terminals")
+              (map (keep details.summary.terminals (one ↦ ¬ one.is_background)) (shell_row t))
+          ⧺ grouped t (Some "In the background")
+              (map details.summary.workflows (workflow_row t)
+                  ⧺ map (keep details.summary.terminals (one ↦ one.is_background)) (shell_row t))))
+      {key = Some "inspector list", slides = Some sliding}
+
+grouped : Tones × Maybe Text × List (Element Message) → List (Element Message)
+  _, _, []          ↦ []
+  t, heading, rows  ↦ (heading ▷ (Some text ↦ [titled t text]; None ↦ [])) ⧺ rows ⧺ [rule t 0.0]
+
+titled : Tones × Text → Element Message
+  t, text ↦ box
+      (frame {
+          width = full,
+          height = Pixels 28.0,
+          shrink = 0.0,
+          align = Centred,
+          padding = Sides (Pixels 8.0) none (Pixels 8.0) none})
+      [phrase text (words.within words.caption t.muted)]
+
+troubled : Tones × Maybe Text → List (Element Message)
+  _, None      ↦ []
+  t, Some why  ↦ [box
+      (column {shrink = 0.0, align = Leading, line_gap = Pixels 8.0, padding = even 12.0})
+      [
+          phrase why ((words.within words.label t.danger) {flowing = Some Folded}),
+          button t Neutral "Try again" True Rechecked]]
+
+plain_row : List (Element Message) → Element Message
+  children ↦ box
+      (frame {
+          width = full,
+          height = Pixels 36.0,
+          shrink = 0.0,
+          align = Centred,
+          gap = Pixels 8.0,
+          padding = Sides (Pixels 8.0) none (Pixels 8.0) none})
+      children
+
+facts_in : Tones × Facts × Maybe EditTotals → List (Element Message)
+  t, facts, edits ↦ [
+          fact t icons.folder "Project" facts.project,
+          fact t icons.device_laptop "Machine" (Some facts.machine),
+          fact t icons.git_branch "Branch" facts.branch,
+          fact t icons.folder_code "Worktree" facts.worktree]
+      ⧺ (edits ▷ (
+          Some totals ↦ [plain_row [
+              glyph t icons.file_diff,
+              box growing [label "Changes" t.text],
+              phrase ("+" ⧺ decimal totals.added) (words.within words.label (added_ink t)),
+              phrase ("−" ⧺ decimal totals.removed) (words.within words.label t.danger)]];
+          None        ↦ []))
+
+added_ink : Tones → Colour
+  t ↦ t.mode ▷ (Dark ↦ Oklch 0.765 0.177 163.223 1.0; Light ↦ Oklch 0.508 0.118 165.612 1.0)
+
+fact : Tones × Drawing × Text × Maybe Text → Element Message
+  t, drawing, title, value ↦ plain_row [
+      glyph t drawing,
+      box growing [label title t.text],
+      box (frame {least_width = none, most_width = Pixels 150.0, clips = True}) [label
+          (value ▷ (Some text ↦ text; None ↦ "—")) t.text]]
+
+agent_row : Tones × State → (InspectorAgent → Element Message)
+  t, state ↦ (agent ↦
+      explained
+          (item_row t 8.0
+              [
+                  emblem t agent,
+                  box (growing {gap = Pixels 8.0, align = Centred}) [
+                      box (frame {least_width = none}) [label agent.label t.text],
+                      box growing [label (task_of agent) t.muted]],
+                  dot (status_ink t agent.status) (agent.status = Running)]
+              (opening (target_of agent)))
+          (agent_card t (card_of agent state.book.offers)))
+
+steps_in : Tones × Rows PlanStep → List (Element Message)
+  t, Rows steps          ↦ map steps (step ↦ plain_row [step_label t step])
+  t, StoredRows _ count  ↦ [plain_row [label (decimal count ⧺ " steps") t.muted]]
+
+step_label : Tones × PlanStep → Element Message
+  t, PlanStep text status ↦ struck_label t
+      (text ▷ (Inline words_on ↦ words_on; Elided shown _ ↦ shown; Stored _ ↦ "A long step"))
+      (words.within words.label (is_over ▷ (True ↦ t.muted; False ↦ t.text))) is_over
+      where is_over = status = StepDone ∨ status = StepCancelled
+
+shell_row : Tones → (InspectorTerminal → Element Message)
+  t ↦ (shell ↦ plain_row [
+      yielding (glyph t (shell.is_watch ▷ (True ↦ icons.eye; False ↦ icons.terminal))),
+      command_label t shell])
+
+yielding : Element Message → Element Message
+  element ↦ element {frame = element.frame {shrink = 1.0}}
+
+workflow_row : Tones → (InspectorWorkflow → Element Message)
+  t ↦ (workflow ↦ plain_row [
+      glyph t icons.sitemap,
+      label (workflow.name ▷ (Some name ↦ name; None ↦ "Workflow")) t.text])

@@ -1,0 +1,373 @@
+gives SettingsState ⊎, SettingsMessage ⊎, SettingsErrand ⊎, Form ⊎, first, opened, step, rolled_up,
+    place_in, runs_daemon, open_form, holds_escape
+
+use client/forge/book (Book)
+use api/change (Change)
+use client/pages/settings/archive/state as archives
+use client/pages/settings/engines/commands (EngineCommand)
+use client/pages/settings/engines/state as engine
+use client/pages/settings/desktops/state as desktop
+use client/pages/settings/memories/state as memory
+use client/pages/settings/places (Place, is_available, tools)
+use client/pages/settings/prompt/state as prompts
+use client/pages/settings/options/state as option
+use client/pages/computers/state as computers
+use client/pages/settings/computers/state as machine
+use client/pages/settings/browsers/state as browser
+use client/models/browsers (Browsers, browsers_from)
+use client/pages/settings/about/state as about
+use client/pages/settings/account/state as owner
+use client/pages/settings/servers/state as server
+use client/pages/settings/skills/state as skill
+use client/pages/settings/speech/state as voice
+use session (SystemAsk)
+use api/engine (EngineId)
+use client/pages/settings/requests (Request, Answer)
+use client/pages/settings/writes (Writes, no_writes, write, shown, settled, dismissed)
+use models/rules (Rule, customizations_key)
+use std/data/list (any, find_first)
+use std/format/json (Json)
+use text/spacing (trimmed)
+
+SettingsState   = SettingsState {
+    place : Place,
+    query : Text,
+    widened : List (Place × Maybe Text),
+    menu : Maybe Text,
+    told : Maybe Text,
+    writes : Writes,
+    mapping : desktop.Mapping,
+    archive : archives.Archive,
+    prompt : prompts.Prompt,
+    memories : memory.Memories,
+    skills : skill.Skills,
+    servers : server.Servers,
+    engines : engine.Engines,
+    rule : Maybe option.Edit,
+    browsing : browser.Browsing,
+    about : about.About,
+    account : owner.Account,
+    computers : machine.Machines,
+    speech : voice.Speech}
+SettingsMessage = Left
+                ⊎ Backed
+                ⊎ Went Place
+                ⊎ Hunted Text
+                ⊎ Widened Place (Maybe Text)
+                ⊎ Unrolled (Maybe Text)
+                ⊎ Telling Text
+                ⊎ Setting Text Json
+                ⊎ Waved Text
+                ⊎ InDesktops desktop.DesktopsMessage
+                ⊎ InSpeech voice.SpeechMessage
+                ⊎ InArchive archives.ArchiveMessage
+                ⊎ InPrompt prompts.PromptMessage
+                ⊎ InMemories memory.MemoriesMessage
+                ⊎ InSkills skill.SkillsMessage
+                ⊎ InServers server.ServersMessage
+                ⊎ InEngines engine.EnginesMessage
+                ⊎ InOptions option.OptionsMessage
+                ⊎ InBrowsers browser.BrowsingMessage
+                ⊎ InAbout about.AboutMessage
+                ⊎ InAccount owner.AccountMessage
+                ⊎ InComputers machine.MachinesMessage
+                ⊎ InRoster computers.ComputersMessage
+                ⊎ PairingCoded ℤ browser.Coded
+                ⊎ PairingLapsed ℤ
+                ⊎ ChoosingVersion EngineId Text
+                ⊎ SignInMoved Text ℤ server.Moved
+                ⊎ SignInExpired Text ℤ
+                ⊎ Following Text
+                ⊎ Duplicating Text
+                ⊎ Noticed Change
+                ⊎ Answered Request Answer
+SettingsErrand  = Call Request
+                ⊎ Ask SystemAsk
+                ⊎ ForServers server.ServersErrand
+                ⊎ PairBrowser ℤ
+                ⊎ ReadBuild
+                ⊎ SaveReport Text Text
+                ⊎ ForAccount owner.AccountErrand
+                ⊎ ForRoster computers.ComputersErrand
+                ⊎ ForSpeech voice.SpeechErrand
+                ⊎ SavePreference Text Json
+
+first : SettingsState = SettingsState General "" [] None None no_writes desktop.Resting
+    archives.first prompts.first memory.first skill.first server.first engine.first None
+    browser.first about.first owner.first machine.first voice.first
+
+opened : SettingsState × Book → SettingsState × List SettingsErrand
+  state, book ↦ entered (state {query = "", widened = [], menu = None}) state.place ▷ (done ↦
+      watched done (state.place = Computers) book)
+
+entered : SettingsState × Place → SettingsState × List SettingsErrand
+  state, Threads       ↦ with_archive state (archives.latest state.archive)
+  state, GlobalPrompt  ↦ with_prompt state (prompts.entered state.prompt)
+  state, Memory        ↦ with_memories state (memory.entered state.memories)
+  state, Skills        ↦ with_skills state (skill.entered state.skills)
+  state, About         ↦ (state, [ReadBuild])
+  state, Account       ↦ with_account state (owner.step state.account owner.Entering)
+  state, Computers     ↦ with_account state (owner.step state.account owner.Entering)
+  state, Speech        ↦ with_speech state (voice.entered state.speech)
+  state, _             ↦ (state, [])
+
+everywhere : SettingsState → SettingsState × List SettingsErrand
+  state ↦ fold tools (state, []) ((kept, errands), (place, _) ↦
+      (place = Account ∨ place = Computers ▷ (
+          True  ↦ with_account kept (owner.step kept.account owner.Glimpsing);
+          False ↦ entered kept place))
+      ▷ ((next, more) ↦ (next, errands ⧺ more)))
+
+runs_daemon : SettingsState × Book → Bool
+  state, book ↦
+      book.is_reached ∧ shown state.writes book.settings "daemon_enabled" = Some (Flag True)
+
+place_in : SettingsState × Book → Place
+  state, book ↦ is_available state.place (runs_daemon state book) ▷ (
+      True  ↦ state.place;
+      False ↦ Experiments)
+
+with_archive : SettingsState × (archives.Archive × List Request)
+    → SettingsState × List SettingsErrand
+  state, (archive, requests) ↦ (state {archive}, called requests)
+
+with_prompt : SettingsState × (prompts.Prompt × List Request) → SettingsState × List SettingsErrand
+  state, (prompt, requests) ↦ (state {prompt}, called requests)
+
+with_memories : SettingsState × (memory.Memories × List Request)
+    → SettingsState × List SettingsErrand
+  state, (memories, requests) ↦ (state {memories}, called requests)
+
+with_skills : SettingsState × (skill.Skills × List Request) → SettingsState × List SettingsErrand
+  state, (skills, requests) ↦ (state {skills}, called requests)
+
+with_account : SettingsState × (owner.Account × List owner.AccountErrand)
+    → SettingsState × List SettingsErrand
+  state, (account, errands) ↦ (state {account}, map errands (errand ↦ ForAccount errand))
+
+with_speech : SettingsState × (voice.Speech × List voice.SpeechErrand)
+    → SettingsState × List SettingsErrand
+  state, (speech, errands) ↦ (
+      state {speech},
+      map errands (errand ↦ errand ▷ (
+          voice.Prefer key value ↦ SavePreference key value;
+          other                  ↦ ForSpeech other)))
+
+with_machines : SettingsState × (machine.Machines × Maybe (Text × Text))
+    → SettingsState × List SettingsErrand
+  state, (machines, None)             ↦ (state {computers = machines}, [])
+  state, (machines, Some (id, name))  ↦ with_account (state {computers = machines})
+      (owner.step state.account (owner.NamingComputer id name))
+
+with_roster : SettingsState × (computers.ComputersState × List computers.ComputersErrand)
+    → SettingsState × List SettingsErrand
+  state, (roster, errands) ↦
+      (state {computers = state.computers {roster}}, map errands (errand ↦ ForRoster errand))
+
+watched : (SettingsState × List SettingsErrand) × Bool × Book → SettingsState × List SettingsErrand
+  (state, errands), wanted, book ↦ wanted = state.computers.is_watched ▷ (
+      True  ↦ (state, errands);
+      False ↦ with_roster (state {computers = state.computers {is_watched = wanted}}) (wanted ▷ (
+              True  ↦ computers.opened state.computers.roster book;
+              False ↦ computers.step state.computers.roster book 0 computers.Left))
+          ▷ ((next, more) ↦ (next, errands ⧺ more)))
+
+called : List Request → List SettingsErrand
+  requests ↦ map requests (request ↦ Call request)
+
+holds_escape : SettingsState × Book → Bool
+  state, book ↦ state.menu ≠ None ∨ open_form state book ≠ NoForm
+
+Form = NoForm ⊎ NameForm ⊎ RuleForm ⊎ PairingForm ⊎ ServerForm ⊎ ProfileForm ⊎ AccountForm EngineId
+
+shows : SettingsState × Place → Bool
+  state, place ↦ state.place = place ∨ trimmed state.query ≠ ""
+
+open_form : SettingsState × Book → Form
+  state, _     ↦ RuleForm      when shows state ModelOptions ∧ state.rule ≠ None
+  state, _     ↦ NameForm      when shows state Computers ∧ state.computers.naming ≠ None
+  state, _     ↦ PairingForm   when shows state Browser ∧ state.browsing.pairing ≠ browser.Shut
+  state, _     ↦ ProfileForm   when shows state Account ∧ state.account.form ≠ None
+  state, _     ↦ ServerForm    when shows state Servers ∧ state.servers.editing ≠ None
+  state, book  ↦ find_first book.engines (card ↦
+          shows state (OfEngine card.engine) ∧ engine.shows_form state.engines card)
+      ▷ (Some card ↦ AccountForm card.engine; None ↦ NoForm)
+
+backed : SettingsState × Book → SettingsState × List SettingsErrand
+  state, _     ↦ (state {menu = None}, [])   when state.menu ≠ None
+  state, book  ↦ open_form state book ▷ (
+      NoForm         ↦ (state, []);
+      RuleForm       ↦ (state {rule = None}, []);
+      PairingForm    ↦ with_browsing state (browser.step state.browsing browser.LeavingPairing);
+      NameForm       ↦ with_machines state (machine.step state.computers machine.Unnaming);
+      ProfileForm    ↦ with_account state (owner.step state.account owner.Dismissing);
+      ServerForm     ↦ with_servers state (server.step state.servers server.Abandoning);
+      AccountForm id ↦
+          with_engines state (engine.step state.engines book.engines (engine.LeavingForm id)))
+
+with_servers : SettingsState × (server.Servers × List server.ServersErrand)
+    → SettingsState × List SettingsErrand
+  state, (servers, errands) ↦ (
+      state {servers},
+      map errands (errand ↦ errand ▷ (
+          server.Requesting request ↦ Call request;
+          server.Visiting url       ↦ Ask (OpenLink url);
+          other                     ↦ ForServers other)))
+
+with_browsing : SettingsState × (browser.Browsing × List browser.BrowsingErrand)
+    → SettingsState × List SettingsErrand
+  state, (browsing, errands) ↦ (
+      state {browsing},
+      map errands (errand ↦ errand ▷ (
+          browser.AskCode turn ↦ PairBrowser turn;
+          browser.Forget id    ↦ Call (ForgetBrowser id))))
+
+with_about : SettingsState × Book × (about.About × List about.AboutErrand)
+    → SettingsState × List SettingsErrand
+  state, book, (known, errands) ↦ (
+      state {about = known},
+      map errands (errand ↦ errand ▷ (
+          about.ReadBuild         ↦ ReadBuild;
+          about.ChoosePlace      ↦ Ask (PickPlace about.file_name);
+          about.SaveReport place ↦
+              SaveReport place (about.report known.build book.forge book.engines))))
+
+with_engines : SettingsState × (engine.Engines × List Request) → SettingsState × List SettingsErrand
+  state, (engines, requests) ↦ (state {engines}, called requests)
+
+step : SettingsState × Book × ℤ × SettingsMessage → SettingsState × List SettingsErrand
+  state, book, now, message ↦ taken state book now message ▷ ((next, errands) ↦ message ▷ (
+      Left     ↦ watched (next, errands) False book;
+      Went _   ↦ watched (next, errands) (shows next Computers) book;
+      Hunted _ ↦ watched (next, errands) (shows next Computers) book;
+      _        ↦ (next, errands)))
+
+taken : SettingsState × Book × ℤ × SettingsMessage → SettingsState × List SettingsErrand
+  state, _, _, Left                       ↦
+      (state {menu = None, told = None, mapping = desktop.Resting}, [])
+  state, _, _, InDesktops _               ↦ (state, [])
+  state, book, _, Backed                  ↦ backed state book
+  state, _, _, Went place                 ↦ entered
+      (state {
+          place,
+          query = "",
+          widened = [],
+          menu = None,
+          told = None,
+          mapping = desktop.Resting,
+          rule = None,
+          engines = engine.left state.engines})
+      place
+  state, _, _, Hunted query               ↦ state.query = "" ▷ (
+      True  ↦ everywhere (state {query, widened = [], menu = None});
+      False ↦ (state {query, widened = [], menu = None}, []))
+  state, _, _, Widened place title        ↦ (state {widened = (place, title) ∷ state.widened}, [])
+  state, _, _, Unrolled menu              ↦ menu = Some voice.microphone_key ▷ (
+      True  ↦ with_speech (state {menu}) (state.speech, [voice.Scan]);
+      False ↦ (state {menu}, []))
+  state, _, _, Telling name               ↦
+      (state {told = state.told = Some name ▷ (True ↦ None; False ↦ Some name)}, [])
+  state, book, _, Setting key value       ↦
+      saving (state {menu = None}) key (write state.writes book.settings key value)
+  state, _, _, Waved key                  ↦ (state {writes = dismissed state.writes key}, [])
+  state, _, _, InArchive message          ↦ with_archive state (archives.step state.archive message)
+  state, _, _, InPrompt message           ↦ with_prompt state (prompts.step state.prompt message)
+  state, _, _, InMemories message         ↦
+      with_memories (state {menu = None}) (memory.step state.memories message)
+  state, _, _, InSkills message           ↦ with_skills state (skill.step state.skills message)
+  state, _, _, InServers message          ↦
+      with_servers (state {menu = None}) (server.step state.servers message)
+  state, book, _, InEngines message       ↦
+      with_engines (state {menu = None}) (engine.step state.engines book.engines message)
+  state, book, _, InOptions message       ↦
+      option.step state.rule (rules_here state book) message ▷ (
+          (rule, None)       ↦ (state {menu = None, rule}, []);
+          (rule, Some value) ↦ saving (state {menu = None, rule}) customizations_key
+              (write state.writes book.settings customizations_key value))
+  state, _, _, InBrowsers message         ↦
+      with_browsing (state {menu = None}) (browser.step state.browsing message)
+  state, book, _, InAbout message         ↦ with_about state book (about.step state.about message)
+  state, _, _, InComputers message        ↦
+      with_machines (state {menu = None}) (machine.step state.computers message)
+  state, book, now, InRoster message      ↦
+      with_roster state (computers.step state.computers.roster book now message)
+  state, _, _, InSpeech message           ↦ with_speech state (voice.step state.speech message)
+  state, _, _, InAccount message          ↦ with_account state (owner.step state.account message)
+  state, book, _, PairingCoded turn code  ↦
+      (state {browsing = browser.coded state.browsing book.browsers turn code}, [])
+  state, _, _, PairingLapsed turn         ↦
+      (state {browsing = browser.expired state.browsing turn}, [])
+  state, book, _, ChoosingVersion id key  ↦ with_engines (state {menu = Some key})
+      (engine.step state.engines book.engines (engine.Commanding id Versions))
+  state, _, _, SignInMoved name id moved  ↦
+      with_servers state (server.moved state.servers name id moved)
+  state, _, _, SignInExpired name id      ↦
+      with_servers state (server.expired state.servers name id)
+  state, _, _, Following url              ↦ (state, [Ask (OpenLink url)])
+  state, _, _, Duplicating text           ↦ (state, [Ask (CopyText text)])
+  state, _, _, Noticed change             ↦ noticed state change
+  state, _, _, Answered request answer    ↦ answered state request answer
+
+rolled_up : SettingsState → SettingsState
+  state ↦ state {menu = None}
+
+rules_here : SettingsState × Book → List Rule
+  state, book ↦ shown state.writes book.settings customizations_key ▷ (
+      Some value ↦ option.rules_in value;
+      None       ↦ [])
+
+noticed : SettingsState × Change → SettingsState × List SettingsErrand
+  state, SettingSaved key _     ↦ key ▷ (
+      "global_prompt_version" ↦ entered state GlobalPrompt;
+      "prompt_revision"       ↦ entered state GlobalPrompt;
+      "disabled_skills"       ↦ entered state Skills;
+      "skills_revision"       ↦ entered state Skills;
+      _                       ↦ (state, []))
+  state, RunSaved run           ↦ run.ended_at = None ∨ state.place ≠ Memory ▷ (
+      True  ↦ (state, []);
+      False ↦ entered state Memory)
+  state, BrowsersChanged now _  ↦
+      (state {browsing = browser.learnt state.browsing (browsers_from now)}, [])
+  state, change                 ↦ (state {archive = archives.learnt state.archive change}, [])
+
+saving : SettingsState × Text × (Writes × Maybe Json) → SettingsState × List SettingsErrand
+  state, key, (writes, sent) ↦ (
+      state {writes},
+      sent ▷ (Some value ↦ [Call (SaveSetting key value)]; None ↦ []))
+
+answered : SettingsState × Request × Answer → SettingsState × List SettingsErrand
+  state, SaveSetting key value, answer        ↦
+      saving state key (settled state.writes value key (answer ▷ (
+          Given _    ↦ None;
+          Denied why ↦ Some why)))
+  state, ListArchive before, answer           ↦
+      (state {archive = archives.listed state.archive before answer}, [])
+  state, Unarchive thread, answer             ↦
+      (state {archive = archives.restored state.archive thread answer}, [])
+  state, ReadPrompt, answer                   ↦
+      (state {prompt = prompts.read_back state.prompt answer}, [])
+  state, WritePrompt _ _ edit, answer         ↦
+      with_prompt state (prompts.saved state.prompt edit answer)
+  state, SettlePrompt _ edit, answer          ↦
+      with_prompt state (prompts.saved state.prompt edit answer)
+  state, ListMemories, answer                 ↦
+      (state {memories = memory.listed state.memories answer}, [])
+  state, ReadMemory scope name, answer        ↦
+      (state {memories = memory.opened_as state.memories (memory.MemoryKey scope name) answer}, [])
+  state, ReviseMemory scope name _ _, answer  ↦
+      (state {memories = memory.revised state.memories (memory.MemoryKey scope name) answer}, [])
+  state, ForgetMemory scope name, answer      ↦
+      (state {memories = memory.forgotten state.memories (memory.MemoryKey scope name) answer}, [])
+  state, ListSkills, answer                   ↦
+      (state {skills = skill.listed state.skills answer}, [])
+  state, TurnSkill id turning, answer         ↦
+      (state {skills = skill.turned state.skills id turning answer}, [])
+  state, ChangeServers _ closes, answer       ↦
+      (state {servers = server.changed state.servers closes answer}, [])
+  state, SignOutServer name, answer           ↦
+      (state {servers = server.signed_out state.servers name answer}, [])
+  state, CancelSignIn _, _                    ↦ (state, [])
+  state, ForgetBrowser id, answer             ↦
+      (state {browsing = browser.removed state.browsing id answer}, [])
+  state, Order id command lane, answer        ↦
+      (state {engines = engine.done state.engines id command lane answer}, [])

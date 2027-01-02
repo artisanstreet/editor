@@ -1,0 +1,34 @@
+gives quotas
+
+use api/engine (EngineId)
+use client/explaining (explained, hint_card)
+use client/limits (Gauge, gauges, hint_of)
+use client/forge/book (Book)
+use client/meters (quota)
+use client/models/menu (mark)
+use client/parts (below, column)
+use client/state (State, Message)
+use client/theme (Tones)
+use element (Element, box)
+use flex (Pack)
+use layout (Align, Length, Sides, frame)
+use std/data/list (numbered)
+
+quotas : Tones × State → List (Element Message)
+  t, state ↦ gauges state.book.metered ▷ (
+      []  ↦ [];
+      all ↦ [box
+          (column {
+              shrink = 0.0,
+              padding = Sides (Pixels 12.0) (Pixels 10.0) (Pixels 12.0) (Pixels 10.0)})
+          (map (numbered all) (n, gauge ↦
+              below (n > 0 ▷ (True ↦ 8.0; False ↦ 0.0)) (row t gauge state.now)))])
+
+row : Tones × Gauge × ℤ → Element Message
+  t, gauge, now ↦ hint_of gauge now ▷ (hint ↦
+      explained
+          (box (frame {shrink = 0.0, align = Centred, gap = Pixels 12.0}) [
+              box (frame {width = Pixels 16.0, shrink = 0.0, align = Centred, pack = AtMiddle}) [mark
+                  t gauge.engine (gauge.engine = OpenCode ▷ (True ↦ 12.8; False ↦ 16.0))],
+              quota t gauge.engine gauge.used])
+          (hint_card t hint.title hint.body))

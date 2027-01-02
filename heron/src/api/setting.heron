@@ -1,5 +1,6 @@
 gives Setting ⊎, SettingOwner ⊎, SettingScope ⊎, SettingKind ⊎, Switched ⊎, settings, setting_named,
-    switch_in, is_on, checked_setting, superseded, setting_json, desktop_styles, Preferences ⊎
+    switch_in, is_on, checked_setting, superseded, setting_json, desktop_styles, preferences_in, Preferences ⊎, Quality ⊎, LayoutKeys ⊎,
+    Limit ⊎, Touch ⊎, Chord ⊎
 
 use std/data/list (any, find_first)
 use std/format/json (Json)

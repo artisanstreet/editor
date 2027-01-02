@@ -1,0 +1,276 @@
+gives report
+
+use api/engine (EngineId, display_name)
+use api/model (Model)
+use client/counting (counted, plain_dollars, share, short_tokens, tokens_told)
+use client/limits (Metered)
+use client/menus (seams)
+use client/meters (engine_ink, highlight, quota, tinted)
+use client/models/menu (mark)
+use client/pages/pages (PageMessage)
+use client/pages/usage/chart (plotted)
+use client/pages/usage/dials (category, hands, ring)
+use client/pages/usage/lineup (cache_told, lineup_told, model_name, rhythm_told, streak_told)
+use client/pages/usage/state (UsageMessage)
+use client/pages/usage/story (
+    Story, Series, Stretch, cached_tenths, date_told, day_told, hour_told, month_told, stretch_told)
+use client/parts (at, behind, below, column, cover, full, growing, none, pressing, same, catching)
+use client/shapes (pane)
+use client/state (Message)
+use client/theme (Tones, veiled)
+use client/words as words
+use colour (Colour, in_bytes)
+use element (Edge, Element, Lettering, Mark, Paint, Tall, look, box, phrase)
+use edges (Widths)
+use flex (Pack)
+use geometry (Rect)
+use layout (Align, Frame, Length, Sides, even, frame)
+use std/data/list (any, flat_map, item, largest, numbered, zip)
+use text/paragraph (Flowing)
+use vector/drawing (Inking)
+
+report : Tones × Story × List Metered × Maybe ℤ → List (Element Message)
+  t, story, metered, stretch ↦ overview t story shown
+      ⧺ map
+          (ruled t
+              ((any story.hours (n ↦ n > 0) ▷ (True ↦ [rhythm t story]; False ↦ []))
+                  ⧺ [records t story, breakdown t story, models t story metered]))
+          (element ↦ leaving shown element)
+      where shown = stretch ▷ (
+                Some n ↦ n < #story.stretches ▷ (True ↦ stretch; False ↦ None);
+                None   ↦ None)
+
+inspecting : Maybe ℤ → Message
+  stretch ↦ Paged (ToUsage (Inspected stretch))
+
+leaving : Maybe ℤ × Element Message → Element Message
+  Some _, element  ↦ element {entered = Some (inspecting None)}
+  None, element    ↦ element
+
+ruled : Tones × List (Element Message) → List (Element Message)
+  t, blocks ↦ flat_map blocks (block ↦ [
+      box (column {shrink = 0.0, margin = Sides none (Pixels 36.0) none (Pixels 4.0)}) [seams t],
+      below 32.0 block])
+
+stacked : F64 × List (Element Message) → Element Message
+  _, []              ↦ box (column {shrink = 0.0}) []
+  gap, first ∷ rest  ↦
+      box (column {width = full, shrink = 0.0}) (first ∷ map rest (one ↦ below gap one))
+
+small : Tones × Text → Element Message
+  t, text ↦ phrase text (words.within words.caption t.muted)
+
+headline : Text × F64 → Element Message
+  text, scale ↦ phrase text
+      (words.heading {
+          size = Some (20.0 * scale),
+          tall = Some (Points (20.0 * scale * 1.24)),
+          weight = Some 600})
+
+display : Text → Element Message
+  text ↦ headline text 2.6
+
+told : Tones × Text → Element Message
+  t, text ↦ phrase text (words.within words.prose t.muted)
+
+overview : Tones × Story × Maybe ℤ → List (Element Message)
+  t, story, shown ↦ [below 32.0
+      (stacked 12.0 [
+          leaving shown
+              (headline
+                  (shown
+                      ▷ (Some n ↦ item story.stretches n; None ↦ None)
+                      ▷ (
+                          Some stretch ↦ stretch_told stretch;
+                          None         ↦ tokens_told
+                                  (fold story.stretches 0 (sum, one ↦ sum + one.tokens))
+                              ⧺ " later…"))
+                  1.6),
+          chart t story shown,
+          leaving shown (legend t story)])]
+
+ceiling_of : List Series → ℤ
+  lines ↦ rounded_up (largest (flat_map lines (line ↦ line.tokens)) ▷ (Some n ↦ n; None ↦ 0))
+
+rounded_up : ℤ → ℤ
+  peak ↦ up step (unit_of step 1) * 4   where step = peak > 4 ▷ (True ↦ up_by peak 4; False ↦ 1)
+
+up_by : ℤ × ℤ → ℤ
+  n, unit ↦ (n + unit - 1) / unit
+
+up : ℤ × ℤ → ℤ
+  n, unit ↦ up_by n unit * unit
+
+unit_of : ℤ × ℤ → ℤ
+  shrinks n, _ ↦ n
+  n, unit  ↦ unit_of (n / 10) (unit * 10)   when n ≥ 10
+  _, unit  ↦ unit
+
+chart : Tones × Story × Maybe ℤ → Element Message
+  t, story, shown ↦ stacked 8.0 [
+      box (frame {height = Pixels 240.0, shrink = 0.0}) [
+          leaving shown
+              (box (column {width = Pixels 54.0, shrink = 0.0, pack = Between})
+                  (map [4, 3, 2, 1, 0] (n ↦ small t (short_tokens (most * n / 4))))),
+          box growing
+              (behind (plotted t story.lines most shown)
+                  ∷ map (numbered story.stretches) (n, _ ↦ slot n (#story.stretches)))],
+      leaving shown
+          (box (frame {shrink = 0.0}) [
+              box (frame {width = Pixels 54.0, shrink = 0.0}) [],
+              box (growing {pack = Between}) (map (ticks story) (text ↦ small t text))])]
+      where most = ceiling_of story.lines
+
+slot : ℤ × ℤ → Element Message
+  n, all ↦ (catching
+      (box
+          (frame {
+              width = none,
+              least_width = none,
+              grow = n = 0 ∨ n = all - 1 ▷ (True ↦ 0.5; False ↦ 1.0)})
+          [])
+      (inspecting (Some n)))
+      {key = Some ("usage stretch " ⧺ decimal n), entered = Some (inspecting (Some n))}
+
+ticks : Story → List Text
+  story ↦ flat_map (at_thirds (#story.stretches - 1)) (n ↦ item story.stretches n ▷ (
+      Some one ↦ [dated (n = #story.stretches - 1 ▷ (True ↦ one.until; False ↦ one.from))];
+      None     ↦ []))
+      where dated = story.days > 365 ▷ (True ↦ month_told; False ↦ day_told)
+
+at_thirds : ℤ → List ℤ
+  0     ↦ [0]
+  1     ↦ [0, 1]
+  2     ↦ [0, 1, 2]
+  last  ↦ [0, last / 3, last * 2 / 3, last]
+
+legend : Tones × Story → Element Message
+  t, story ↦ box (frame {shrink = 0.0, pack = AtMiddle, gap = Pixels 12.0})
+      (map story.engines (engine ↦ entry t engine (story.picked = Some engine)))
+
+entry : Tones × EngineId × Bool → Element Message
+  t, engine, is_picked ↦ (pressing
+      (box (frame {shrink = 0.0, padding = even 4.0}) [
+          swatch t (engine_ink t engine),
+          phrase ("\u{2003} " ⧺ display_name engine) words.label])
+      (Paged (ToUsage (Narrowed (is_picked ▷ (True ↦ None; False ↦ Some engine))))))
+      {
+          look = (touch ↦
+              look {face = is_picked ∨ touch.hovered ▷ (True ↦ Some (pane t 6.4); False ↦ None)})}
+
+swatch : Tones × Colour → Element Message
+  t, ink ↦ (box (frame {pinned = Some (at 5.0 9.0), width = Pixels 11.0, height = Pixels 10.0}) [])
+      {
+          look = (_ ↦ look {
+              fill = Some (Solid (in_bytes ink)),
+              radii = same 2.3063,
+              edge = Some (Edge (Widths 1.0 1.0 1.0 1.0) (veiled t.text 0.22) False)})}
+
+rhythm : Tones × Story → Element Message
+  t, story ↦ rhythm_told story.hours ▷ ((title, detail, hour, peak) ↦
+      box
+          (frame {
+              wraps = True,
+              width = full,
+              shrink = 0.0,
+              align = Centred,
+              pack = AtMiddle,
+              gap = Pixels 24.0,
+              line_gap = Pixels 24.0})
+          [
+              box (growing {flow = column.flow, basis = Pixels 376.0}) [
+                  display title,
+                  below 12.0 (told t detail)],
+              box
+                  (column {
+                      width = Pixels 280.0,
+                      height = Pixels 280.0,
+                      shrink = 0.0,
+                      align = Centred,
+                      pack = AtMiddle})
+                  [
+                      behind (_ ↦ hands t story.hours peak),
+                      phrase (hour_told hour) words.heading,
+                      small t (counted peak "thread")]])
+
+records : Tones × Story → Element Message
+  t, story ↦ story.best ▷ ((day, tokens) ↦
+      stacked 12.0
+          ([
+                  small t "Longest streak",
+                  display (streak_told story.streak),
+                  phrase
+                      ("You showed up on " ⧺ decimal story.active ⧺ " of " ⧺ decimal story.days
+                          ⧺ " days. Your biggest day was " ⧺ date_told day ⧺ " with "
+                          ⧺ tokens_told tokens ⧺ ".")
+                      words.prose]
+              ⧺ map (zip ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] story.weekdays)
+                  (name, runs ↦ weekday t name runs most)))
+      where most = largest story.weekdays ▷ (Some n ↦ n; None ↦ 0)
+
+weekday : Tones × Text × ℤ × ℤ → Element Message
+  t, name, runs, most ↦ box (frame {shrink = 0.0, align = Centred, gap = Pixels 12.0}) [
+      box (frame {width = Pixels 40.0, shrink = 0.0}) [small t name],
+      tinted t (runs = most ▷ (True ↦ highlight; False ↦ t.text)) (share runs most * 100.0),
+      box (frame {width = Pixels 90.0, shrink = 0.0, pack = AtEnd}) [small t (counted runs "run")]]
+
+breakdown : Tones × Story → Element Message
+  t, story ↦ cache_told (cached_tenths sum) ▷ ((title, detail) ↦
+      stacked 12.0
+          ([
+                  display title,
+                  told t detail,
+                  box (frame {shrink = 0.0, align = Centred, gap = Pixels 24.0}) [
+                      box (frame {width = Pixels 144.0, height = Pixels 144.0, shrink = 0.0}) [behind
+                          (_ ↦ ring t (map shares ((_, tokens) ↦ tokens)))],
+                      (stacked 12.0
+                          (map (numbered shares) (n, (name, tokens) ↦ part t n name tokens)))
+                          {frame = growing {flow = column.flow}}]]
+              ⧺ (sum.priced > 0 ▷ (
+                  True  ↦ [phrase
+                      ("Engines reported " ⧺ plain_dollars sum.cost ⧺ " across "
+                          ⧺ decimal sum.priced ⧺ " of " ⧺ decimal sum.runs ⧺ " runs.")
+                      ((words.within words.caption t.muted) {flowing = Some Folded})];
+                  False ↦ []))))
+      where sum    = story.totals,
+            shares = [
+                ("New input", sum.input),
+                ("Cache reads", sum.cached),
+                ("Cache writes", sum.written),
+                ("Output", sum.output)]
+
+part : Tones × ℤ × Text × ℤ → Element Message
+  t, n, name, tokens ↦ box (frame {shrink = 0.0, align = Centred, pack = Between}) [
+      box (frame {align = Centred, gap = Pixels 8.0}) [
+          (box (frame {width = Pixels 10.0, height = Pixels 10.0, shrink = 0.0}) []) {
+              look = (_ ↦ look {fill = Some (Solid (category t n)), radii = same 2.0})},
+          phrase name words.label],
+      small t (tokens_told tokens)]
+
+models : Tones × Story × List Metered → Element Message
+  t, story, metered ↦ stacked 12.0
+      ([display "On repeat.", told t (lineup_told (map named ((_, name, tokens) ↦ (name, tokens))))]
+          ⧺ flat_map named ((engine, name, tokens) ↦ [
+              box (frame {shrink = 0.0, align = Centred, pack = Between}) [
+                  box (growing {align = Centred, gap = Pixels 8.0}) [
+                      mark t engine 12.0,
+                      (phrase (name ▷ (Some known ↦ known; None ↦ "Unspecified model"))
+                          (words.label {flowing = Some Trimmed}))
+                          {frame = frame {least_width = none}}],
+                  small t (tokens_told tokens)],
+              box (frame {shrink = 0.0}) [quota t engine (share tokens all * 100.0)]]))
+      where all   = fold story.models 0 (sum, (_, _, tokens) ↦ sum + tokens),
+            named = map story.models ((engine, id, tokens) ↦ (
+                engine,
+                id ▷ (Some known ↦ Some (model_name known (models_of engine metered)); None ↦ None),
+                tokens))
+
+models_of : EngineId × List Metered → List Model
+  engine, metered ↦ flat_map metered (one ↦ one.engine = engine ▷ (True ↦ one.models; False ↦ []))
+
+test rounded_up from "editor-sidebar sidebar/usage/view/story.rs, chart"
+  0        ↦ 4
+  4        ↦ 4
+  41       ↦ 80
+  1265000  ↦ 1600000
+  400      ↦ 400

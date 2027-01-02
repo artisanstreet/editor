@@ -1,0 +1,324 @@
+gives overlays
+
+use api/thread (Project, Thread, is_unread)
+use client/buttons (Weight, bare, button)
+use client/forge/book (Book, is_settled, is_running)
+use client/forge/courier (Amendment)
+use client/icons as icons
+use client/icons (icon)
+use client/menus (seams)
+use client/models/switching (Switch, Resolution, amount_of)
+use client/pages/pages (Page, PageMessage)
+use client/pages/usage/quotas (quotas)
+use client/pages/settings/account/state (face_here, is_local)
+use client/pages/settings/glyphs as glyphs
+use client/pages/settings/places as places
+use client/pages/settings/view as settings
+use client/moving (growing_from)
+use client/parts (
+    full, none, column, growing, cover, at, behind, same, pressing, floating, keyed, voiced, acting,
+    catching)
+use client/shapes (ridge, pane)
+use client/sidebar/fold (is_open, shut_width)
+use client/owner (Owner)
+use client/palette/view (palette_dialog)
+use client/portrait (portrait)
+use client/state (State, Menu, Naming, Message)
+use client/theme (Tones, Mode, raised, rest_shade, field_shade, sheet_shade, black, veiled, picking)
+use client/talk/paints (label_of, notations, tint_in, written_as)
+use client/viewing/view (viewer)
+use client/words as words
+use colour (Colour, in_bytes)
+use role as roles
+use role (unsaid)
+use element (
+    Element, Content, Mark, Paint, Halo, Look, Touch, Entry, Run, inherited, look, box, phrase)
+use flex (Pack)
+use geometry (Rect)
+use perch (under)
+use layout (Length, Sides, Align, Frame, frame, even)
+use std/data/list (find_first)
+use std/data/map (find)
+use std/text/text (split_once)
+use text/paragraph (Flowing)
+use vector/drawing (Drawing)
+
+overlays : Tones × State → List (Element Message)
+  t, state ↦ (state.settings ▷ (
+          True  ↦ [keyed "settings" (floating (settings.view t state))];
+          False ↦ [])) ⧺ menu_over t state
+      ⧺ (state.naming ▷ (Some naming ↦ [keyed "naming" (renaming t naming)]; None ↦ []))
+      ⧺ (state.enlarged ▷ (Some exhibit ↦ [keyed "viewer" (viewer t state exhibit)]; None ↦ []))
+      ⧺ (state.palette ▷ (
+          Some palette ↦ [keyed "palette" (palette_dialog t state palette)];
+          None         ↦ []))
+      ⧺ (state.switching ▷ (Some due ↦ [keyed "warning" (warning t due)]; None ↦ []))
+      ⧺ (state.lost ▷ (Some (path, why) ↦ [keyed "missing" (missing t path why)]; None ↦ []))
+
+menu_over : Tones × State → List (Element Message)
+  t, state ↦ state.menu ▷ (
+      AboutOwner                    ↦ [owner_menu t state];
+      AboutThread id place          ↦ find state.book.threads id ▷ (
+          Some thread ↦ [sheet_at t ("menu of " ⧺ id) place (thread_lines t state.book thread)];
+          None        ↦ []);
+      AboutTint value place         ↦ [sheet_at t ("menu of " ⧺ value) place (tint_lines t value)];
+      AboutCopies entries place     ↦ [sheet_at t "menu of copies" place
+          (map entries (label, text ↦ option t label icons.copy (Copied "" text)))];
+      AboutProject id place is_sure ↦ find_first state.book.projects (p ↦ p.id = id) ▷ (
+          Some project ↦
+              [sheet_at t ("menu of " ⧺ id) place (project_lines t project place is_sure)];
+          None         ↦ []);
+      _                             ↦ [])
+
+tint_lines : Tones × Text → List (Element Message)
+  t, value ↦ option t "Copy Value" icons.copy (Copied "" value)
+      ∷ (tint_in value ▷ (
+          Some tint ↦ map notations (notation ↦
+              option t ("Copy as " ⧺ label_of notation) icons.copy
+                  (Copied "" (written_as tint notation)));
+          None      ↦ []))
+
+thread_lines : Tones × Book × Thread → List (Element Message)
+  t, book, thread ↦ (can_settle ▷ (
+          True  ↦ [option t "Settle Thread" icons.circle_check
+              (Amended thread.id (Filing thread.activity_seq))];
+          False ↦ []))
+      ⧺ [option t "Rename Thread" icons.pencil (Renaming (Naming thread.id (thread.title ▷ (
+          Some title ↦ title;
+          None       ↦ ""))))]
+      ⧺ (can_unread ▷ (
+          True  ↦ [option t "Mark as Unread" icons.bell (Amended thread.id Unreading)];
+          False ↦ []))
+      ⧺ [divider t, grave t "Archive Thread" icons.archive (Amended thread.id Archiving)]
+      where can_settle =
+                ¬ is_running book thread.id ∧ (¬ is_settled thread ∨ thread.parked_until ≠ None),
+            can_unread = ¬ is_unread thread ∧ thread.activity_seq ≠ 0
+
+project_lines : Tones × Project × (F64 × F64) × Bool → List (Element Message)
+  t, project, place, False  ↦
+      [grave t "Remove Project" icons.trash (Turned (AboutProject project.id place True))]
+  t, project, _, True       ↦ [
+      box (column {padding = even 12.0, width = full, shrink = 0.0}) [
+          phrase ("Remove " ⧺ project.name ⧺ "?") (words.label {flowing = Some Folded}),
+          box (column {padding = Sides none (Pixels 4.0) none none}) [phrase
+              "Its threads disappear from the list. The folder and its files stay."
+              ((words.within words.caption t.muted) {flowing = Some Folded})]],
+      divider t,
+      grave t "Remove" icons.trash (Forgot project.id)]
+
+sheet_at : Tones × Text × (F64 × F64) × List (Element Message) → Element Message
+  t, name, place, children ↦ (growing_from (0.0, 0.0)
+      (floating
+          (menu_card t 10.4 (sheet_shade t) t.sheet
+              (column {
+                  pinned = Some (at 0.0 0.0),
+                  width = Pixels 210.0,
+                  padding = even 6.0,
+                  shrink = 0.0})
+              children)))
+      {key = Some name, perches = Some (under {align = Leading, gap = 0.0, spot = Some place})}
+
+owner_menu : Tones × State → Element Message
+  t, state ↦ (growing_from (0.0, 1.0)
+      (floating
+          (menu_card t 10.4 (sheet_shade t) t.sheet
+              (column {
+                  pinned = Some (Sides (Pixels left) Auto Auto (Pixels 60.0)),
+                  width = Pixels 316.0,
+                  padding = even 6.0,
+                  shrink = 0.0})
+              ([
+                      owner_line t state,
+                      wide_divider t,
+                      option t "Theme" (t.mode ▷ (Dark ↦ icons.moon; Light ↦ icons.sun)) Flipped,
+                      option t "Settings" icons.settings (Visited Settings),
+                      wide_divider t] ⧺ (quotas t state ▷ ([] ↦ []; rows ↦ rows ⧺ [wide_divider t]))
+                  ⧺ (is_local state.pages.settings.account ▷ (
+                      True  ↦ [];
+                      False ↦ [option t "Sign out" glyphs.logout Departed]))))))
+      {key = Some "owner menu"}
+      where left = is_open state.sidebar ▷ (True ↦ 8.0; False ↦ (shut_width - 40.0) * 0.5)
+
+owner_line : Tones × State → Element Message
+  t, state ↦ (acting
+      (voiced (pressing (owner_face t state state.owner) (Configuring places.Account))
+          state.owner.name)
+      roles.MenuItem)
+      {look = (touch ↦ hover_pane t touch)}
+
+hover_pane : Tones × Touch → Look
+  t, touch ↦ look {face = touch.hovered ▷ (True ↦ Some (pane t 6.4); False ↦ None)}
+
+owner_face : Tones × State × Owner → Element Message
+  t, state, owner ↦ box
+      (frame {
+          width = full,
+          height = Pixels 56.0,
+          shrink = 0.0,
+          align = Centred,
+          gap = Pixels 12.0,
+          padding = Sides (Pixels 8.0) none (Pixels 8.0) none})
+      [
+          portrait t (face_here state.pages.settings.account) 40.0 18.0,
+          box
+              (growing {
+                  flow = column.flow,
+                  clips = True,
+                  padding = Sides none none (Pixels 8.0) none})
+              (phrase owner.name (words.label {flowing = Some Trimmed})
+                  ∷ (owner.detail ▷ (
+                      Some detail ↦ [phrase detail
+                          ((words.within words.label t.muted) {flowing = Some Trimmed})];
+                      None        ↦ []))),
+          icon icons.step_right 12.0 t.muted]
+
+wide_divider : Tones → Element Message
+  t ↦ box (column {shrink = 0.0, padding = Sides none (Pixels 4.0) none (Pixels 4.0)}) [seams t]
+
+carded : Tones × F64 × List Halo × Colour × Frame × List (Element Message) → Element Message
+  t, radius, halos, colour, place, children ↦ (catching
+      (box place
+          (children
+              ⧺ [behind (wide, tall ↦
+                  [Drafted (ridge t wide tall radius) (Rect 0.0 0.0 wide tall)])]))
+      Stayed)
+      {look = (_ ↦ look {fill = Some (raised t colour 1.0), radii = same radius, halos})}
+
+menu_card : Tones × F64 × List Halo × Colour × Frame × List (Element Message) → Element Message
+  t, radius, halos, colour, place, children ↦
+      acting (carded t radius halos colour place children) roles.Menu
+
+option : Tones × Text × Drawing × Message → Element Message
+  t, name, drawing, message ↦ worded t name drawing t.text t.muted message
+
+grave : Tones × Text × Drawing × Message → Element Message
+  t, name, drawing, message ↦ worded t name drawing t.danger t.danger message
+
+worded : Tones × Text × Drawing × Colour × Colour × Message → Element Message
+  t, name, drawing, ink, tint, message ↦ (pressing
+      (box
+          (frame {
+              width = full,
+              height = Pixels 36.0,
+              shrink = 0.0,
+              align = Centred,
+              padding = Sides (Pixels 12.0) none (Pixels 12.0) none})
+          [box growing [phrase name (words.within words.label ink)], icon drawing 16.0 tint])
+      message)
+      {role = roles.MenuItem, look = (touch ↦ hover_pane t touch)}
+
+divider : Tones → Element Message
+  t ↦ box (column {width = full, shrink = 0.0, padding = Sides none (Pixels 4.0) none (Pixels 4.0)})
+      [seams t]
+
+renaming : Tones × Naming → Element Message
+  t, naming ↦ dialog t "Rename Thread" (name_card t naming)
+
+warning : Tones × Switch → Element Message
+  t, due ↦ covering ("Switch to " ⧺ due.to ⧺ "?")
+      (carded t 18.4 (rest_shade t) t.card
+          (column {width = Pixels 480.0, padding = even 8.0, shrink = 0.0})
+          [
+              titled t ("Switch to " ⧺ due.to ⧺ "?"),
+              box (column {width = full, line_gap = Pixels 12.0, shrink = 0.0}) [
+                  told
+                      ("This thread holds " ⧺ amount_of due.held ⧺ " of context. " ⧺ due.to
+                          ⧺ " can't reuse " ⧺ due.from
+                          ⧺ "'s cache, so your next message sends all of it again uncached. That's slow, and can use up a usage limit in one go."),
+                  told (due.can_compact ▷ (
+                      True  ↦ "Compact first summarizes the thread on " ⧺ due.from
+                          ⧺ " while its cache is still warm, then switches.";
+                      False ↦ "Compacting becomes available once the current run finishes.")),
+                  box (frame {width = full, pack = AtEnd, gap = Pixels 8.0, shrink = 0.0})
+                      ([
+                              button t Quiet "Cancel" True (Resolved StayOn),
+                              button t Neutral "Switch anyway" True (Resolved SwitchAnyway)]
+                          ⧺ (due.can_compact ▷ (
+                              True  ↦
+                                  [button t Primary "Compact first" True (Resolved CompactFirst)];
+                              False ↦ [])))]])
+
+titled : Tones × Text → Element Message
+  t, title ↦ box
+      (frame {
+          width = full,
+          height = Pixels 40.0,
+          shrink = 0.0,
+          align = Centred,
+          margin = Sides none none none (Pixels 16.0),
+          padding = Sides (Pixels 4.0) none (Pixels 4.0) none})
+      [box growing [headline title], voiced (bare t icons.x Dismissed) "Close"]
+
+headline : Text → Element Message
+  title ↦ acting (phrase title words.heading) (roles.Heading 1)
+
+covering : Text × Element Message → Element Message
+  name, card ↦ (talking name
+      (floating (box (frame {pinned = Some cover, align = Centred, pack = AtMiddle}) [card])))
+      {look = (_ ↦ look {fill = Some (Solid (veiled black 0.24)), frost = 4.0})}
+
+talking : Text × Element Message → Element Message
+  name, element ↦ (acting (voiced element name) roles.Dialog) {pressed = Some Dismissed}
+
+told : Text → Element Message
+  text ↦ phrase text words.prose
+
+missing : Tones × Text × Text → Element Message
+  t, path, why ↦ dialog t "Couldn't open the file"
+      (carded t 10.4 (rest_shade t) t.card
+          (column {width = full, padding = even 12.0, shrink = 0.0})
+          [(box (frame {width = full}) []) {
+              lettering = words.label {flowing = Some Folded},
+              content = Phrase (split_once why path ▷ (
+                  Some (before, after) ↦ [
+                      Run before inherited,
+                      Run path (words.code {size = None, tall = None, ink = Some (Solid t.muted)}),
+                      Run after inherited];
+                  None                 ↦ [Run why inherited]))}])
+
+dialog : Tones × Text × Element Message → Element Message
+  t, title, inside ↦ covering title
+      (carded t 18.4 (rest_shade t) t.background
+          (column {width = Pixels 480.0, padding = even 8.0, shrink = 0.0})
+          [
+              box
+                  (frame {
+                      width = full,
+                      height = Pixels 56.0,
+                      margin = Sides none none none (Pixels 8.0),
+                      shrink = 0.0,
+                      align = Centred,
+                      padding = Sides (Pixels 12.0) none (Pixels 12.0) none})
+                  [box growing [headline title], voiced (bare t icons.x Dismissed) "Close"],
+              inside])
+
+name_card : Tones × Naming → Element Message
+  t, naming ↦ carded t 10.4 (rest_shade t) t.card
+      (column {width = full, padding = even 12.0, shrink = 0.0})
+      [(box
+          (frame {
+              width = full,
+              height = Pixels 40.0,
+              shrink = 0.0,
+              clips = True,
+              padding = Sides (Pixels 14.0) (Pixels 10.0) (Pixels 14.0) (Pixels 10.0)})
+          [behind (wide, tall ↦ [Drafted (ridge t wide tall 6.4) (Rect 0.0 0.0 wide tall)])])
+          {
+              key = Some ("name of " ⧺ naming.thread),
+              role = roles.TextField,
+              said = unsaid {name = "Thread name"},
+              wakes = Some 0,
+              lettering = words.label,
+              look = (_ ↦ look {
+                  fill = Some (raised t t.background 1.0),
+                  radii = same 6.4,
+                  halos = field_shade t}),
+              content = Field (Entry {
+                  value = naming.title,
+                  hint = "",
+                  hint_ink = None,
+                  folds = False,
+                  edited = (text ↦ Renaming (naming {title = text})),
+                  sent = Some Renamed,
+                  picks = Some (picking t),
+                  caret = Some (Solid t.muted)})}]

@@ -6,7 +6,8 @@ use api/thread (Run)
 use item as items
 use item (ErrorKind, Kind)
 use runs/desk as desks
-use runs/hub (Hub, Naming, fresh_id)
+use naming (Naming, fresh_id)
+use runs/hub (Hub)
 use runs/run/applying (Riding)
 use runs/run/ending as endings
 use runs/run/ending (Ending)

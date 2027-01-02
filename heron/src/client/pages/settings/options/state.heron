@@ -1,0 +1,236 @@
+gives Id ⊎, Slot ⊎, Mood ⊎, Edit ⊎, Pick ⊎, Blank ⊎, OptionsMessage ⊎, step, rules_in, drafted,
+    picked, is_stale, changed_words
+
+use api/engine (EngineId)
+use models/rules (Rule, RuleScope, Axis, Semantic, model_rules, rules_json)
+use std/data/list (drop, take)
+use std/format/json (Json)
+use std/number/integer (whole)
+use text/spacing (trimmed)
+
+Id             = Known Text ⊎ Other
+Slot           = New ⊎ Existing {index : ℤ, destination : ℤ}
+Mood           = Calm ⊎ Doubting ⊎ Wrong Text
+Edit           = Edit {
+    slot : Slot,
+    engine : Maybe EngineId,
+    model : Maybe Id,
+    axis : Axis,
+    option : Id,
+    meaning : Maybe Semantic,
+    hidden : Maybe Bool,
+    name : Text,
+    model_id : Text,
+    option_id : Text,
+    label : Text,
+    original : List Rule,
+    mood : Mood}
+Pick           = Agent (Maybe EngineId)
+               ⊎ OfModel (Maybe Id)
+               ⊎ OnAxis Axis
+               ⊎ Chosen Id
+               ⊎ TreatedAs (Maybe Semantic)
+               ⊎ Hiding (Maybe Bool)
+Blank          = RuleName ⊎ ModelId ⊎ OptionId ⊎ PickerLabel
+OptionsMessage = Drafting
+               ⊎ Revising ℤ
+               ⊎ Picking Pick
+               ⊎ Filling Blank Text
+               ⊎ Moving ℤ
+               ⊎ Leaving
+               ⊎ Asking
+               ⊎ Keeping
+               ⊎ Deleting
+               ⊎ Saving
+
+changed_words =
+    "The rules changed on this computer. Cancel and reopen the rule to use the latest version."
+
+most_rules = 1024
+
+longest = 256
+
+rules_in : Json → List Rule
+  value ↦ model_rules value ▷ (✗ _ ↦ [])
+
+is_stale : Edit × List Rule → Bool
+  edit, rules ↦ edit.original ≠ rules
+
+drafted : List Rule → Edit
+  original ↦ Edit New None None Thinking Other None None "" "" "" "" original Calm
+
+reopened : List Rule × ℤ → Maybe Edit
+  original, index ↦ drop original index ▷ (
+      rule ∷ _ ↦ Some (Edit {
+          slot = Existing index index,
+          engine = rule.scope.harness,
+          model = rule.scope.model ▷ (Some id ↦ Some (Known id); None ↦ None),
+          axis = rule.axis,
+          option = Known rule.native_id,
+          meaning = rule.semantic,
+          hidden = rule.hidden,
+          name = rule.name,
+          model_id = text_or rule.scope.model,
+          option_id = rule.native_id,
+          label = text_or rule.label,
+          original,
+          mood = Calm});
+      []       ↦ None)
+
+text_or : Maybe Text → Text
+  Some text  ↦ text
+  None       ↦ ""
+
+step : Maybe Edit × List Rule × OptionsMessage → Maybe Edit × Maybe Json
+  _, rules, Drafting             ↦ (Some (drafted rules), None)
+  _, rules, Revising index       ↦ (reopened rules index, None)
+  None, _, _                     ↦ (None, None)
+  Some _, _, Leaving             ↦ (None, None)
+  Some edit, _, Picking pick     ↦ (Some ((picked edit pick) {mood = Calm}), None)
+  Some edit, _, Filling at text  ↦ (Some (filled edit at text), None)
+  Some edit, _, Moving by        ↦ (Some (moved edit by), None)
+  Some edit, _, Asking           ↦ (Some (edit {mood = Doubting}), None)
+  Some edit, _, Keeping          ↦ (Some (edit {mood = Calm}), None)
+  Some edit, rules, Deleting     ↦ edit.mood = Doubting ▷ (
+      True  ↦ without_rule edit rules ▷ (kept ↦ stored kept; ✗ why ↦ refused edit why);
+      False ↦ (Some edit, None))
+  Some edit, rules, Saving       ↦ with_rule edit rules ▷ (
+      kept  ↦ stored kept;
+      ✗ why ↦ refused edit why)
+
+stored : List Rule → Maybe Edit × Maybe Json
+  rules ↦ (None, Some (rules_json rules))
+
+refused : Edit × Text → Maybe Edit × Maybe Json
+  edit, why ↦ (Some (edit {mood = Wrong why}), None)
+
+picked : Edit × Pick → Edit
+  edit, Agent engine       ↦ engine = edit.engine ▷ (
+      True  ↦ edit;
+      False ↦ edit {engine, model = None, option = Other, model_id = "", option_id = ""})
+  edit, OfModel model      ↦ model = edit.model ▷ (
+      True  ↦ edit;
+      False ↦ edit {
+          model,
+          option = Other,
+          option_id = "",
+          model_id = model ▷ (Some (Known id) ↦ id; _ ↦ edit.model_id)})
+  edit, OnAxis axis        ↦ axis = edit.axis ▷ (
+      True  ↦ edit;
+      False ↦ edit {axis, option = Other, option_id = "", meaning = None})
+  edit, Chosen option      ↦
+      edit {option, option_id = option ▷ (Known id ↦ id; Other ↦ edit.option_id)}
+  edit, TreatedAs meaning  ↦ edit {meaning}
+  edit, Hiding hidden      ↦ edit {hidden}
+
+filled : Edit × Blank × Text → Edit
+  edit, RuleName, name       ↦ edit {name}
+  edit, ModelId, model_id    ↦ edit {model_id}
+  edit, OptionId, option_id  ↦ edit {option_id}
+  edit, PickerLabel, label   ↦ edit {label}
+
+moved : Edit × ℤ → Edit
+  edit, by ↦ edit.slot ▷ (
+      New                        ↦ edit;
+      Existing index destination ↦ destination + by < 0 ∨ destination + by ≥ #edit.original ▷ (
+          True  ↦ edit {mood = Wrong "This rule cannot move any further."};
+          False ↦ edit {slot = Existing index (destination + by), mood = Calm}))
+
+removed_at : List Rule × ℤ → List Rule
+  rules, index ↦ take rules index ⧺ drop rules (index + 1)
+
+without_rule : Edit × List Rule → List Rule ✗ Text
+  edit, rules ↦ (is_stale edit rules, edit.slot) ▷ (
+      (True, _)             ✗ changed_words;
+      (_, New)              ✗ "Save the rule before moving or deleting it.";
+      (_, Existing index _) ↦ removed_at rules index)
+
+with_rule : Edit × List Rule → List Rule ✗ Text
+  edit, rules ↦ is_stale edit rules ▷ (
+      True  ✗ changed_words;
+      False ↦ placed edit.slot rules (rule_from edit))
+
+placed : Slot × List Rule × Rule → List Rule ✗ Text
+  New, rules, rule                         ↦ bounded (rules ⧺ [rule])
+  Existing index destination, rules, rule  ↦ removed_at rules index ▷ (rest ↦
+      bounded (take rest destination ⧺ rule ∷ drop rest destination))
+
+bounded : List Rule → List Rule ✗ Text
+  rules ↦ #rules > most_rules ▷ (
+      True  ✗ "Remove a rule before adding another. The limit is 1,024.";
+      False ↦
+          model_rules (rules_json rules) ▷ (✗ _ ✗ "Choose a meaning that matches this setting."))
+
+rule_from : Edit → Rule ✗ Text
+  edit  ✗ "Enter a name for the rule."               when trimmed edit.name = ""
+  edit  ✗ "Enter a model ID or choose All models."   when model_of edit = Some ""
+  edit  ✗ "Choose an option or enter its ID."        when option_of edit = ""
+  edit  ✗ "Enter the number of tokens in the compaction window."
+      when edit.axis = Compaction ∧ ¬ is_window (option_of edit)
+  edit  ✗ "Set a label, visibility or meaning for this option."
+      when edit.axis ≠ Compaction ∧ label_of edit = None ∧ edit.meaning = None ∧ edit.hidden = None
+  edit  ✗ "Use at most 256 bytes for each name, ID and label."
+      when is_long (trimmed edit.name)
+          ∨ is_long (text_or (model_of edit))
+          ∨ is_long (option_of edit)
+          ∨ is_long (text_or (label_of edit))
+  edit  ↦ Rule {
+      name = trimmed edit.name,
+      scope = RuleScope edit.engine (model_of edit),
+      axis = edit.axis,
+      native_id = option_of edit,
+      label = label_of edit,
+      semantic = edit.meaning,
+      hidden = edit.hidden}
+
+is_long : Text → Bool
+  text ↦ #(bytes text) > longest
+
+is_window : Text → Bool
+  "default"  ↦ True
+  text       ↦ whole text ▷ (n ↦ n > 0; ✗ _ ↦ False)
+
+resolved : Id × Text → Text
+  Known id, _  ↦ id
+  Other, text  ↦ trimmed text
+
+model_of : Edit → Maybe Text
+  edit ↦ edit.model ▷ (Some id ↦ Some (resolved id edit.model_id); None ↦ None)
+
+option_of : Edit → Text
+  edit ↦ resolved edit.option edit.option_id
+
+label_of : Edit → Maybe Text
+  edit ↦ trimmed edit.label ▷ ("" ↦ None; label ↦ Some label)
+
+sample : List Rule = [
+    Rule "One" (RuleScope (Some Claude) None) Thinking "low" (Some "Quick") None None,
+    Rule "Two" (RuleScope None (Some "m")) Speed "fast" None (Some Native) (Some True)]
+
+outcome : List OptionsMessage → Text
+  messages ↦ fold messages (None, None) ((edit, _), message ↦ step edit sample message) ▷ (
+      (_, Some value)   ↦ join (map (rules_in value) (rule ↦ rule.name ⧺ ":" ⧺ rule.native_id)) " ";
+      (Some edit, None) ↦ edit.mood ▷ (Wrong why ↦ why; _ ↦ "open");
+      _                 ↦ "shut")
+
+test outcome from "editor-settings src/settings/model_options/mod.rs"
+  [Drafting, Saving]                               ↦ "Enter a name for the rule."
+  [Drafting, Filling RuleName "x", Picking (OfModel (Some Other)), Saving]  ↦
+      "Enter a model ID or choose All models."
+  [Drafting, Filling RuleName "x", Saving]         ↦ "Choose an option or enter its ID."
+  [Drafting, Filling RuleName "x", Filling OptionId "high", Saving]  ↦
+      "Set a label, visibility or meaning for this option."
+  [Drafting, Filling RuleName "x", Picking (OnAxis Compaction), Filling OptionId "0", Saving]  ↦
+      "Enter the number of tokens in the compaction window."
+  [
+      Drafting,
+      Filling RuleName " x ",
+      Filling OptionId "high",
+      Picking (Hiding (Some True)),
+      Saving]  ↦ "One:low Two:fast x:high"
+  [Revising 0, Moving 1, Saving]                   ↦ "Two:fast One:low"
+  [Revising 0, Moving (-1), Saving]                ↦ "One:low Two:fast"
+  [Revising 0, Moving (-1)]                        ↦ "This rule cannot move any further."
+  [Revising 1, Deleting]                           ↦ "open"
+  [Revising 1, Asking, Deleting]                   ↦ "One:low"
+  [Revising 1, Picking (OnAxis Thinking), Saving]  ↦ "Choose an option or enter its ID."

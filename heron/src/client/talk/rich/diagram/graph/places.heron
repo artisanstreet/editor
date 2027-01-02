@@ -1,0 +1,486 @@
+gives Seat ⊎, Room ⊎, Floor ⊎, Spacing ⊎, floor_of, note_place, seat_of
+
+use client/talk/rich/diagram/graph/model (
+    Box, Form, Graph, Group, Kind, Link, Note, Tip, Way, Weight, is_across)
+use client/talk/rich/diagram/graph/ranks (Arc, Ranks, islands, ordered, ranked)
+use client/talk/rich/diagram/graph/table (table_of)
+use client/talk/rich/diagram/lettering (Words, is_divider, measured, measured_at)
+use client/talk/rich/diagram/scene (ranging)
+use geometry (Rect)
+use std/data/list (any, count, find_first, flat_map, item, numbered, range, sorted_by, zip)
+use std/data/map (Map, empty, find, map_from, put)
+use std/data/map as maps
+use std/number/float (maximum, minimum)
+use std/number/integer (larger)
+use std/text/text (characters, trim)
+
+Seat    = Seat {box : Box, words : Words, place : Rect}
+Room    = Room {group : Group, title : Words, place : Rect}
+Floor   = Floor {seats : List Seat, rooms : List Room}
+Spacing = Spacing {beside : F64, rows : F64, passes : ℤ}
+Pads    = Pads {left : F64, top : F64, right : F64, low : F64}
+Cell    = Cell {width : F64, height : F64, pads : Pads, is_room : Bool}
+Tie     = Tie {from : ℤ, until : ℤ, link : Link}
+Part    = Part {cell : Cell, ids : List Text, floor : Floor}
+Spot    = Spot {x : F64, y : F64}
+
+font = 14.0
+
+no_pads = Pads 0.0 0.0 0.0 0.0
+
+floor_of : Graph → Floor × Spacing
+  graph ↦ (turned_round graph.way (level graph spacing seats None graph.way), spacing)
+      where seats   = map graph.boxes (box ↦ seat_of graph.kind box),
+            spacing = spacing_of graph seats
+
+seat_of : Kind × Box → Seat
+  kind, box ↦ Seat box said (Rect 0.0 0.0 width height)
+      where said            = kind ▷ (
+                Class ↦ measured_at box.label font (22.0 * font * 0.56) 1.275;
+                Grid  ↦ measured box.label 16.0;
+                Board ↦ measured box.label 16.0;
+                _     ↦ measured box.label font),
+            (width, height) = sized kind box.form said
+
+sized : Kind × Form × Words → F64 × F64
+  kind, form, said ↦ (form, kind)
+      ▷ (
+          (Begin, _)     ↦ (13.3, 13.3);
+          (Finish, _)    ↦ (13.3, 13.3);
+          (Fork, _)      ↦ (maximum 50.0 (said.width + 2.0 * pad_x), 8.0);
+          (Rhombus, _)   ↦ squared (0.95 * maximum wide tall);
+          (Round, _)     ↦ squared (maximum wide tall);
+          (Doubled, _)   ↦ squared (maximum wide tall);
+          (Curved, _)    ↦ (wide * 1.1, tall * 1.05);
+          (Cylinder, _)  ↦ (wide * 1.1, tall * 1.1);
+          (Hexagon, _)   ↦ (wide * 1.2, tall * 1.1);
+          (Narrowing, _) ↦ (wide * 1.2, tall);
+          (Widening, _)  ↦ (wide * 1.2, tall);
+          (Flag, _)      ↦ (wide * 1.2, tall);
+          _              ↦ (wide, tall))
+      ▷ ((width, height) ↦ kind ▷ (
+          Class       ↦ (width, maximum height (font * 6.5));
+          Entity      ↦ (maximum width (table_of said font).width, height);
+          Requirement ↦ (maximum width (font * 9.5), height);
+          Board       ↦ (maximum width (font * 11.0), maximum height (font * 2.6));
+          _           ↦ (width, height)))
+      where (along, down)  = form ▷ (
+                Stadium   ↦ (0.43, 0.5);
+                Routine   ↦ (0.54, 0.5);
+                Leaning   ↦ (0.894, 0.5);
+                Reclining ↦ (0.904, 0.5);
+                _         ↦ (1.0, 1.0)),
+            (pad_x, pad_y) = kind ▷ (
+                Flow        ↦ (30.0 * along, 15.0 * down);
+                Class       ↦
+                    (30.0 * (any said.lines is_divider ▷ (True ↦ 0.85; False ↦ 0.4)), 12.0);
+                Entity      ↦ (31.5, 17.25);
+                Requirement ↦ (3.0, 15.0);
+                Grid        ↦ (15.0 * along, 5.25 * down);
+                Board       ↦ (69.0, 10.05);
+                State       ↦ (
+                    maximum (font * 0.9) (said.width * 0.12),
+                    maximum (font * 0.65) (said.height * 0.22))),
+            wide           = said.width + 2.0 * pad_x,
+            tall           = said.height + 2.0 * pad_y,
+            squared        = (side ↦ (side, side))
+
+spacing_of : Graph × List Seat → Spacing
+  graph, seats ↦ Spacing gap gap passes
+      where boxes    = #graph.boxes,
+            links    = float (#graph.links),
+            total    = float (larger boxes 1),
+            density  = links / total,
+            busiest  = float
+                (fold graph.boxes 0 (most, box ↦
+                    larger most
+                        (count graph.links (link ↦ link.from = box.id)
+                            + count graph.links (link ↦ link.until = box.id)))),
+            hub      = busiest / total,
+            crowd    = (boxes ≥ 160, boxes ≥ 120, boxes ≥ 80, boxes ≥ 50) ▷ (
+                (True, _, _, _) ↦ 0.3;
+                (_, True, _, _) ↦ 0.45;
+                (_, _, True, _) ↦ 0.6;
+                (_, _, _, True) ↦ 0.75;
+                _               ↦ 1.0),
+            roomy    = graph.kind ▷ (
+                Entity ↦ 40.0;
+                Flow   ↦ maximum 24.0
+                    (50.0 * (density > 1.5 ▷ (True ↦ maximum crowd 0.7; False ↦ crowd)));
+                _      ↦ 50.0),
+            usual    = fold seats 0.0 (sum, seat ↦
+                    sum + (seat.place.width + seat.place.height) * 0.5) / total,
+            adapted  = minimum roomy (maximum 24.0 (usual * 0.5)),
+            hubbed   = graph.kind = Flow ∧ boxes ≥ 10 ∧ hub ≥ 0.3 ∧ density ≤ 3.0 ▷ (
+                True  ↦ maximum 14.0 (adapted * ranging (0.92 - (hub - 0.3) * 0.55) 0.62 0.92);
+                False ↦ adapted),
+            said     = flat_map graph.links (link ↦ link.label ▷ (
+                Some text ↦ [float (#(characters text))];
+                None      ↦ [])),
+            pressure = said ▷ (
+                [] ↦ 0.0;
+                _  ↦ 0.7
+                    * ranging ((fold said 0.0 (a, b ↦ a + b) / float (#said) - 10.0) / 26.0) 0.0
+                        1.0),
+            gap      = graph.kind = Flow ∧ pressure > 0.0 ▷ (
+                True  ↦ maximum hubbed (24.0 + pressure * 15.4);
+                False ↦ hubbed),
+            passes   = graph.kind ▷ (
+                Flow   ↦ boxes ≤ 4 ∧ #graph.links ≤ 4 ∧ #graph.groups = 0 ▷ (True ↦ 1; False ↦ 4);
+                Entity ↦ 10;
+                _      ↦ 4)
+
+level : Graph × Spacing × List Seat × Maybe Text × Way → Floor
+  trust finishes
+  graph, spacing, seats, parent, way  ↦ fold (zip parts spots) (Floor [] [])
+      (floor, (part, Spot x y) ↦
+          shifted part.floor x y ▷ (Floor more rooms ↦
+          Floor (floor.seats ⧺ more) (floor.rooms ⧺ rooms)))
+      where groups = keep graph.groups (group ↦ group.parent = parent),
+            loose  = keep seats (seat ↦ home_of graph seat.box.id = parent),
+            parts  = in_order graph
+                (map loose seat_part
+                    ⧺ flat_map groups (group ↦ room_part graph spacing seats group way)),
+            homes  = map_from (flat_map (numbered parts) (n, part ↦ map part.ids (id ↦ (id, n)))),
+            ties   = flat_map graph.links (link ↦ (find homes link.from, find homes link.until) ▷ (
+                (Some a, Some b) ↦ a = b ▷ (True ↦ []; False ↦ [Tie a b link]);
+                _                ↦ [])),
+            cells  = map parts (part ↦ part.cell),
+            plan   = arranged graph.kind way spacing cells ties,
+            spots  = graph.kind = Flow ∧ #graph.groups = 0 ▷ (
+                True  ↦ strung way spacing cells ties plan;
+                False ↦ plan)
+
+home_of : Graph × Text → Maybe Text
+  graph, id ↦ keep graph.groups (group ↦ any group.members (one ↦ one = id)) ▷ (
+      group ∷ _ ↦ Some group.id;
+      []        ↦ None)
+
+in_order : Graph × List Part → List Part
+  graph, parts ↦ map
+      (sorted_by (map parts (part ↦ (first_place part, part))) ((a, _), (b, _) ↦ a ≤ b))
+      ((_, part) ↦ part)
+      where places      = map_from (map (numbered graph.boxes) (n, box ↦ (box.id, n))),
+            first_place = ((Part _ ids _) ↦ fold ids (#graph.boxes) (least, id ↦ find places id ▷ (
+                Some n ↦ n < least ▷ (True ↦ n; False ↦ least);
+                None   ↦ least)))
+
+seat_part : Seat → Part
+  seat ↦
+      Part (Cell seat.place.width seat.place.height no_pads False) [seat.box.id] (Floor [seat] [])
+
+room_part : Graph × Spacing × List Seat × Group × Way → List Part
+  trust finishes
+  graph, spacing, seats, group, way  ↦ inner.seats ▷ (
+      [] ↦ [];
+      _  ↦ [Part
+          (Cell inside.width inside.height
+              (Pads (inside.x - outer.x) (inside.y - outer.y)
+                  (outer.x + outer.width - inside.x - inside.width)
+                  (outer.y + outer.height - inside.y - inside.height))
+              True)
+          (group.id ∷ map inner.seats (seat ↦ seat.box.id) ⧺ map inner.rooms (room ↦ room.group.id))
+          (shifted (Floor inner.seats (Room group title outer ∷ inner.rooms)) (0.0 - inside.x)
+              (0.0 - inside.y))])
+      where own    = group.way ▷ (Some found ↦ found; None ↦ way),
+            inner  = turned_round own (level graph spacing seats (Some group.id) own),
+            inside = around (map inner.seats (seat ↦ seat.place)),
+            title  = measured group.label 16.0,
+            pads   = padding graph group (#inner.seats) title,
+            plain  = grown inside pads,
+            short  = maximum 0.0 (title.width + pads.left + pads.right - plain.width),
+            wide   = Rect (plain.x - short / 2.0) plain.y (plain.width + short) plain.height,
+            outer  = around
+                (wide
+                    ∷ map inner.rooms (room ↦
+                        grown room.place (Pads 12.0 (title.height + 6.0) 12.0 12.0)))
+
+note_place : Floor × Note → Maybe (Words × Rect)
+  floor, note ↦ find_first floor.seats (seat ↦ seat.box.id = note.target) ▷ (
+      None      ↦ None;
+      Some seat ↦ Some (
+          words,
+          Rect
+              (note.is_left ▷ (
+                  True  ↦ seat.place.x - 12.6 - wide;
+                  False ↦ seat.place.x + seat.place.width + 12.6))
+              (seat.place.y + (seat.place.height - tall) / 2.0) wide tall)
+          where words = measured note.label 16.0,
+                wide  = words.width + 21.0,
+                tall  = words.height + 14.0)
+
+grown : Rect × Pads → Rect
+  Rect x y wide tall, Pads left top right low ↦
+      Rect (x - left) (y - top) (wide + left + right) (tall + top + low)
+
+around : List Rect → Rect
+  []            ↦ Rect 0.0 0.0 0.0 0.0
+  first ∷ rest  ↦ fold rest first (all, one ↦
+      Rect (minimum all.x one.x) (minimum all.y one.y)
+          (maximum (all.x + all.width) (one.x + one.width) - minimum all.x one.x)
+          (maximum (all.y + all.height) (one.y + one.height) - minimum all.y one.y))
+
+padding : Graph × Group × ℤ × Words → Pads
+  graph, group, members, title ↦ graph.kind ▷ (
+      State ↦ Pads 16.0 (is_untitled ▷ (True ↦ 16.0; False ↦ title.height + font * 0.75)) 16.0 16.0;
+      _     ↦ Pads (x * share)
+          (is_untitled ▷ (True ↦ low; False ↦ maximum low (title.height + 16.5))) (x * share) low)
+      where is_untitled = trim group.label = "",
+            inside      = count graph.links (link ↦
+                any group.members (one ↦ one = link.from)
+                    ∧ any group.members (one ↦ one = link.until)),
+            is_looped   = inside ≥ larger members 1,
+            (x, y)      = is_across graph.way ▷ (True ↦ (40.0, 30.0); False ↦ (30.0, 40.0)),
+            is_small    =
+                members ≤ 3 ∧ #graph.links ≤ (is_across graph.way ▷ (True ↦ 20; False ↦ 13)),
+            share       = is_small ∧ ¬ is_looped ▷ (
+                True  ↦ is_untitled ▷ (True ↦ 0.7; False ↦ 0.9);
+                False ↦ 1.0),
+            low         = y * share + (is_looped ▷ (True ↦ 10.5; False ↦ 0.0))
+
+shifted : Floor × F64 × F64 → Floor
+  Floor seats rooms, x, y ↦ Floor (map seats (seat ↦ seat {place = slid seat.place x y}))
+      (map rooms (room ↦ room {place = slid room.place x y}))
+
+slid : Rect × F64 × F64 → Rect
+  Rect a b wide tall, x, y ↦ Rect (a + x) (b + y) wide tall
+
+turned_round : Way × Floor → Floor
+  Up, floor    ↦ flipped floor (place ↦ place {y = 0.0 - place.y - place.height})
+  Back, floor  ↦ flipped floor (place ↦ place {x = 0.0 - place.x - place.width})
+  _, floor     ↦ floor
+
+flipped : Floor × (Rect → Rect) → Floor
+  Floor seats rooms, over ↦ Floor (map seats (seat ↦ seat {place = over seat.place}))
+      (map rooms (room ↦ room {place = over room.place}))
+
+arranged : Kind × Way × Spacing × List Cell × List Tie → List Spot
+  kind, way, spacing, cells, ties ↦ map (numbered cells) (n, cell ↦
+      crosswise way
+          (value
+              (fold (zip ranks.rows starts) empty (found, (row, start) ↦
+                  fold row found (found, one ↦ put found one start)))
+              n)
+          (value centres n - span way cell / 2.0))
+      where arcs    = map ties (tie ↦ Arc tie.from tie.until),
+            rank    = raised kind (#cells) ties (ranked (#cells) (leading kind (#cells) ties)),
+            ranks   = ordered (#cells) rank arcs spacing.passes,
+            starts  = row_starts (map ranks.rows (row ↦ flat_map row (n ↦ cell_at cells n)))
+                (map (numbered ranks.rows) (row, _ ↦ gap_after kind way spacing ties rank row)) way
+                spacing 0.0,
+            centres = centred ranks (map_from (numbered cells)) way spacing kind ties
+
+strung : Way × Spacing × List Cell × List Tie × List Spot → List Spot
+  way, spacing, cells, ties, spots ↦ #groups < 2 ▷ (
+      True  ↦ spots;
+      False ↦ map (numbered spots) (n, spot ↦ find moves n ▷ (
+          Some (along, across) ↦ laid way spot ▷ ((a, b) ↦ crosswise way (a + along) (b + across));
+          None                 ↦ spot)))
+      where groups = islands (#cells) (map ties (tie ↦ Arc tie.from tie.until)),
+            spread = map groups (group ↦ (
+                group,
+                island_reach way (flat_map (numbered (zip spots cells)) (n, one ↦
+                    any group (other ↦ other = n) ▷ (True ↦ [one]; False ↦ []))))),
+            order  = sorted_by spread ((_, (a, _, _)), (_, (b, _, _)) ↦ a ≤ b),
+            side   = fold order 0.0 (least, (_, (_, _, across)) ↦ minimum least across),
+            edge   = fold order 0.0 (least, (_, (from, _, _)) ↦ minimum least from),
+            moves  = fold order (empty, edge) ((found, at), (group, (from, until, across)) ↦ (
+                    fold group found (found, n ↦ put found n (at - from, side - across)),
+                    at + maximum 1.0 (until - from) + spacing.beside))
+                ▷ ((found, _) ↦ found)
+
+laid : Way × Spot → F64 × F64
+  way, Spot x y ↦ is_across way ▷ (True ↦ (x, y); False ↦ (y, x))
+
+island_reach : Way × List (Spot × Cell) → F64 × F64 × F64
+  way, all ↦ fold all (1.0e9, -1.0e9, 1.0e9) ((from, until, side), (spot, cell) ↦
+      laid way spot ▷ ((a, b) ↦
+      (minimum from a, maximum until (a + length way cell), minimum side b)))
+
+value : Map ℤ F64 × ℤ → F64
+  found, n ↦ find found n ▷ (Some number ↦ number; None ↦ 0.0)
+
+cell_at : List Cell × ℤ → List Cell
+  cells, n ↦ item cells n ▷ (Some cell ↦ [cell]; None ↦ [])
+
+crosswise : Way × F64 × F64 → Spot
+  way, along, across ↦ is_across way ▷ (True ↦ Spot along across; False ↦ Spot across along)
+
+span : Way × Cell → F64
+  way, cell ↦ is_across way ▷ (True ↦ cell.height; False ↦ cell.width)
+
+length : Way × Cell → F64
+  way, cell ↦ is_across way ▷ (True ↦ cell.width; False ↦ cell.height)
+
+leading : Kind × ℤ × List Tie → List Arc
+  kind, cells, ties ↦ map
+      (kind = Flow ∧ #ties ≥ 3 ∧ covered ≥ (cells + 1) / 2 ▷ (True ↦ main; False ↦ ties))
+      (tie ↦ Arc tie.from tie.until)
+      where main    = keep ties (tie ↦ tie.link.weight ≠ Dotted),
+            covered =
+                count (range 0 (cells - 1)) (n ↦ any main (tie ↦ tie.from = n ∨ tie.until = n))
+
+raised : Kind × ℤ × List Tie × Map ℤ ℤ → Map ℤ ℤ
+  Class, cells, ties, ranks  ↦ family ▷ (
+      [] ↦ ranks;
+      _  ↦ fold (range 0 (cells - 1)) ranks (found, n ↦ any family (one ↦ one = n) ▷ (
+          True  ↦ found;
+          False ↦ flat_map ties (tie ↦ tie.from = n ▷ (
+                  True  ↦ [place tie.until];
+                  False ↦ tie.until = n ▷ (True ↦ [place tie.from]; False ↦ [])))
+              ▷ (
+                  []   ↦ found;
+                  near ↦ put found n (larger (place n) (larger (least + 1) (rounded_mean near)))))))
+      where kin    = keep ties (tie ↦ tie.link.start = Triangle ∨ tie.link.end = Triangle),
+            family = flat_map kin (tie ↦ [tie.from, tie.until]),
+            place  = (n ↦ find ranks n ▷ (Some rank ↦ rank; None ↦ 0)),
+            least  = fold family 1000000 (least, n ↦ place n < least ▷ (
+                True  ↦ place n;
+                False ↦ least))
+  _, _, _, ranks             ↦ ranks
+
+rounded_mean : List ℤ → ℤ
+  all ↦ (2 * fold all 0 (a, b ↦ a + b) + #all) / (2 * larger 1 (#all))
+
+row_starts : List (List Cell) × List F64 × Way × Spacing × F64 → List F64
+  shrinks rows, _, _, _, _ ↦ #rows
+  row ∷ rest, gap ∷ gaps, way, spacing, at  ↦ at
+      ∷ row_starts rest gaps way spacing (row ▷ (
+          [] ↦ at;
+          _  ↦ at + fold row 0.0 (most, cell ↦ maximum most (length way cell))
+              + maximum gap (walls way spacing row (rest ▷ (next ∷ _ ↦ next; [] ↦ [])))))
+  _, _, _, _, _                             ↦ []
+
+walls : Way × Spacing × List Cell × List Cell → F64
+  way, spacing, row, next ↦ (any row (cell ↦ cell.is_room), any next (cell ↦ cell.is_room)) ▷ (
+      (True, True)   ↦ out + into + maximum (spacing.beside * 1.6) (2.0 * maximum out into);
+      (False, False) ↦ 0.0;
+      _              ↦ out + into + 24.0)
+      where out  = fold row 0.0 (most, cell ↦ maximum most (is_across way ▷ (
+                True  ↦ cell.pads.right;
+                False ↦ cell.pads.low))),
+            into = fold next 0.0 (most, cell ↦ maximum most (is_across way ▷ (
+                True  ↦ cell.pads.left;
+                False ↦ cell.pads.top)))
+
+gap_after : Kind × Way × Spacing × List Tie × Map ℤ ℤ × ℤ → F64
+  kind, way, spacing, ties, ranks, row ↦ fold ties (spacing.rows, 0) ((most, stacked), tie ↦
+          (place tie.from, place tie.until) ▷ ((a, b) ↦
+          (a < b ▷ (True ↦ (a, b); False ↦ (b, a))) ▷ ((low, high) ↦
+              high > low ∧ low + (high - low - 1) / 2 = row ▷ (
+                  True  ↦ needed kind way spacing tie.link stacked ▷ (
+                      Some gap ↦ (maximum most gap, stacked + 1);
+                      None     ↦ (most, stacked));
+                  False ↦ (most, stacked)))))
+      ▷ ((most, _) ↦ most)
+      where place = (n ↦ find ranks n ▷ (Some rank ↦ rank; None ↦ 0))
+
+needed : Kind × Way × Spacing × Link × ℤ → Maybe F64
+  Flow, way, spacing, link, stacked  ↦ link.label ▷ (
+      None      ↦ None;
+      Some text ↦
+          measured text 16.0 ▷ (said ↦
+          is_across way
+          ▷ (
+              True  ↦ (said.width + 9.0, said.height + 4.4);
+              False ↦ (said.height + 4.4, said.width + 9.0))
+          ▷ ((along, across) ↦
+              Some
+                  (maximum
+                      (minimum (spacing.rows * 3.0)
+                          (along + spacing.beside * 0.35 + float stacked * across * 0.35))
+                      (spacing.beside * 0.55
+                          + (along - (is_across way ▷ (True ↦ 9.0; False ↦ 4.4))) * 0.9 + 4.9)))))
+  _, way, spacing, link, _           ↦ flat_map
+          [(link.label, 0.9, 4.9), (link.near, 0.75, 2.8), (link.far, 0.75, 2.8)]
+          ((text, share, pad) ↦ text ▷ (
+              None      ↦ [];
+              Some said ↦ [extent way (measured said 16.0) * share + pad]))
+      ▷ (
+          []    ↦ None;
+          parts ↦ Some
+              (fold parts (maximum 8.0 (spacing.beside * 0.55)) (a, b ↦ a + b)
+                  + (link.near ≠ None ∧ link.far ≠ None ▷ (True ↦ 6.3; False ↦ 0.0))))
+
+extent : Way × Words → F64
+  way, said ↦ is_across way ▷ (True ↦ said.width; False ↦ said.height)
+
+centred : Ranks × Map ℤ Cell × Way × Spacing × Kind × List Tie → Map ℤ F64
+  Ranks rows arcs, cells, way, spacing, kind, ties ↦ fold (range 1 spacing.passes) first (found, _ ↦
+      fold (reverse rows) (fold rows found (found, row ↦ spread row befores found)) (found, row ↦
+          spread row nexts found))
+      where nexts   = near arcs (arc ↦ (arc.from, arc.until)),
+            befores = near arcs (arc ↦ (arc.until, arc.from)),
+            first   = map_from (flat_map rows (row ↦ flat_map (numbered row) (index, n ↦
+                find cells n ▷ (
+                    Some cell ↦ [(n, span way cell / 2.0 + float index * 0.01)];
+                    None      ↦ [])))),
+            extra   = (n ↦ kind = Flow ▷ (
+                False ↦ 0.0;
+                True  ↦ count ties (tie ↦ tie.from = n) + count ties (tie ↦ tie.until = n)
+                    ▷ (degree ↦
+                        minimum (spacing.beside * 0.24)
+                            (float (larger 0 (degree - 3)) * spacing.beside * 0.06)))),
+            spread  = (row, sides, found ↦
+                spaced way spacing cells extra
+                    (flat_map row (n ↦ (find cells n, find found n) ▷ (
+                        (Some cell, Some now) ↦ [(
+                            n,
+                            cell,
+                            wanted now (flat_map (sides_of sides n) (one ↦ find found one ▷ (
+                                Some at ↦ [at];
+                                None    ↦ []))))];
+                        _                     ↦ [])))
+                    found)
+
+sides_of : Map ℤ (List ℤ) × ℤ → List ℤ
+  sides, n ↦ find sides n ▷ (Some all ↦ all; None ↦ [])
+
+near : List Arc × (Arc → ℤ × ℤ) → Map ℤ (List ℤ)
+  arcs, ends ↦
+      fold arcs empty (found, arc ↦ ends arc ▷ ((a, b) ↦ maps.changed found a [] (rest ↦ b ∷ rest)))
+
+wanted : F64 × List F64 → F64
+  now, []    ↦ now
+  now, near  ↦ median near * 0.85 + now * 0.15
+
+median : List F64 → F64
+  all ↦
+      sorted_by all (a, b ↦ a ≤ b) ▷ (line ↦
+      #line / 2 ▷ (half ↦ #line mod 2 = 1 ▷ (
+          True  ↦ nth line half;
+          False ↦ (nth line (half - 1) + nth line half) / 2.0)))
+
+nth : List F64 × ℤ → F64
+  line, n ↦ item line n ▷ (Some found ↦ found; None ↦ 0.0)
+
+spaced : Way × Spacing × Map ℤ Cell × (ℤ → F64) × List (ℤ × Cell × F64) × Map ℤ F64 → Map ℤ F64
+  _, _, _, _, [], found                  ↦ found
+  way, spacing, _, extra, wishes, found  ↦ fold placed found (found, (n, at) ↦
+      put found n (at + (mean (map line ((_, _, wish) ↦ wish)) - mean (map placed ((_, at) ↦ at)))))
+      where line   = map
+                (sorted_by (numbered wishes) ((a, (_, _, one)), (b, (_, _, other)) ↦
+                    round one < round other ∨ equal_round one other ∧ a ≤ b))
+                ((_, wish) ↦ wish),
+            placed = reverse
+                (fold line ([], None) ((done, edge), (n, cell, wish) ↦
+                        halves way cell ▷ ((before, after) ↦
+                        (edge ▷ (
+                            None       ↦ wish;
+                            Some until ↦ maximum wish (until + spacing.beside + before + extra n)))
+                        ▷ (at ↦ ((n, at) ∷ done, Some (at + after + extra n)))))
+                    ▷ ((done, _) ↦ done))
+
+round : F64 → F64
+  x ↦ floor (x + 0.5)
+
+equal_round : F64 × F64 → Bool
+  a, b ↦ ¬ round a < round b ∧ ¬ round b < round a
+
+mean : List F64 → F64
+  all ↦ fold all 0.0 (a, b ↦ a + b) / float (larger 1 (#all))
+
+halves : Way × Cell → F64 × F64
+  way, cell ↦ is_across way ▷ (
+      True  ↦ (cell.height / 2.0 + cell.pads.top, cell.height / 2.0 + cell.pads.low);
+      False ↦ (cell.width / 2.0 + cell.pads.left, cell.width / 2.0 + cell.pads.right))

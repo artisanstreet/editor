@@ -1,0 +1,108 @@
+gives stack
+
+use client/drafts/draft (Draft, Home, summary)
+use client/drafts/kept (Kept, is_doomed, unfinished)
+use client/icons as icons
+use client/icons (icon)
+use client/parts (none, behind, growing, same, pressing)
+use client/shapes (ridge, pane)
+use client/state (State, Message, shown_home)
+use client/theme (Tones, raised, stack_shade)
+use client/words as words
+use element (Element, Mark, Look, look, box, phrase, sliding)
+use flex (Pack)
+use geometry (Rect)
+use layout (Length, Sides, Align, Frame, frame)
+use std/data/list (numbered, take)
+use std/number/integer (smaller)
+use text/paragraph (Flowing)
+use vector/drawing (Drawing)
+
+card_height = 32.0
+
+deepest = 2
+
+stack : Tones × State × F64 → List (Element Message)
+  t, state, wide ↦ unfinished kept (shown_home state) ▷ (
+      []     ↦ [];
+      drafts ↦ [(box
+          (frame {
+              width = Pixels wide,
+              height = Pixels (height_of (#drafts) is_open),
+              most_height = Share 0.5,
+              shrink = 0.0,
+              margin = Sides (Pixels 10.0) none none (Pixels 8.0),
+              clips = True})
+          (map (reverse (numbered (shown drafts is_open))) (n, draft ↦
+              card t kept (n = 0 ∨ is_open) (place n is_open) draft)))
+          {key = Some "unfinished drafts", slides = Some sliding, entered = Some (Fanned True)}]
+          where is_open = kept.is_fanned ∧ #drafts > 1)
+      where kept = state.kept
+
+shown : List Draft × Bool → List Draft
+  drafts, True   ↦ drafts
+  drafts, False  ↦ take drafts (deepest + 1)
+
+height_of : ℤ × Bool → F64
+  count, is_open ↦ place (count - 1) is_open ▷ ((down, _) ↦ down + card_height)
+
+place : ℤ × Bool → F64 × F64
+  n, True   ↦ (float n * (card_height + 4.0), 0.0)
+  n, False  ↦ (depth, depth)   where depth = float (smaller n deepest) * 6.0
+
+card : Tones × Kept × Bool × (F64 × F64) × Draft → Element Message
+  t, kept, is_free, (down, inset), draft ↦ (box
+      (frame {
+          pinned = Some (Sides (Pixels inset) (Pixels down) (Pixels inset) Auto),
+          height = Pixels card_height,
+          align = Centred,
+          gap = Pixels 4.0,
+          padding = Sides (Pixels 14.0) none (Pixels 10.0) none})
+      (facing t kept is_free draft
+          ⧺ [behind (wide, tall ↦ [Drafted (ridge t wide tall 10.4) (Rect 0.0 0.0 wide tall)])]))
+      {
+          look = (_ ↦
+              look {fill = Some (raised t t.card 1.0), radii = same 10.4, halos = stack_shade t})}
+
+facing : Tones × Kept × Bool × Draft → List (Element Message)
+  t, kept, is_free, draft ↦ is_doomed kept draft.id ▷ (
+      True  ↦ [
+          said t icons.trash "Draft discarded",
+          act t is_free icons.arrow_back_up (Spared draft.id)];
+      False ↦ [
+          is_free ∧ is_reachable kept draft.home ▷ (
+              True  ↦ pressing (said t icons.pencil (summary draft)) (Restored draft.id);
+              False ↦ said t icons.pencil (summary draft)),
+          act t is_free icons.x (Discarded draft.id)])
+
+is_reachable : Kept × Home → Bool
+  _, NewThread           ↦ True
+  kept, InThread host _  ↦ host = kept.host
+
+said : Tones × Drawing × Text → Element Message
+  t, drawing, text ↦ box (growing {height = Pixels 20.0, align = Centred, gap = Pixels 8.0}) [
+      icon drawing 12.0 t.muted,
+      box growing [phrase text (words.label {flowing = Some Trimmed})]]
+
+act : Tones × Bool × Drawing × Message → Element Message
+  t, is_free, drawing, message ↦ is_free ▷ (
+      True  ↦ (pressing face message) {
+          look = (touch ↦ look {face = touch.hovered ▷ (True ↦ Some (pane t 4.4); False ↦ None)})};
+      False ↦ face)
+      where face = box
+                (frame {
+                    width = Pixels 24.0,
+                    height = Pixels 24.0,
+                    shrink = 0.0,
+                    align = Centred,
+                    pack = AtMiddle})
+                [icon drawing 12.0 t.muted]
+
+heights : ℤ × Bool → F64
+  count, is_open ↦ height_of count is_open
+
+test heights from "editor-aqua src/frame/notice_stack.rs, height"
+  (1, False)  ↦ 32.0
+  (2, False)  ↦ 38.0
+  (9, False)  ↦ 44.0
+  (4, True)   ↦ 140.0

@@ -1,0 +1,237 @@
+gives lines
+
+use activity (Category)
+use api/engine (EngineId, display_name)
+use client/asking (Delivery)
+use client/album (Album)
+use client/buttons (Weight, button)
+use client/icons as icons
+use client/icons (icon)
+use client/calm (is_calm)
+use client/moving (arriving_bubble, coming_in, gleaming)
+use client/mentions/marks (in_order)
+use client/parts (full, none, column, growing, behind, same, pressing, voiced, unfolding_to)
+use client/shapes (bubble, edged, rounded)
+use client/state (State, Message)
+use client/talk/pictures (attached, pictured)
+use client/talk/thought (thought_runs)
+use client/talk/tidying (tidying)
+use client/talk/prose (prose, sent_prose)
+use client/talk/requests (Permit, Exchange)
+use client/talk/turns (Row, Block, Fold, Origin)
+use client/local (Local)
+use client/talk/bulletins (Ailment, Recovery, diagnosed)
+use client/talk/cards (bulletin_card, lost_picture, retrial, slab)
+use client/models/menu (mark)
+use client/theme (Tones, spoken)
+use client/words as words
+use colour (Colour)
+use element (Content, Element, Mark, Paint, Lettering, look, box, phrase)
+use flex (Pack)
+use geometry (Rect)
+use item (Decision, Sender)
+use layout (Length, Sides, Align, Frame, frame, even, spaced)
+use std/data/list (flat_map)
+use std/data/map (Map, find, has)
+use std/text/text (characters, from_characters)
+use text/paragraph (Flowing)
+use vector/drawing (Drawing, Inking)
+
+lines : Tones × State × List Row → List (Element Message)
+  t, state, rows ↦ map rows (row ↦
+      (box (frame {width = full, shrink = 0.0, padding = Sides none (Pixels row.gap) none none}) [block
+              t state row])
+              {key = Some row.key, sleeps = True}
+          ▷ (shown ↦ is_fresh state row.key ∧ enters row.block ▷ (
+              True  ↦ coming_in shown;
+              False ↦ shown)))
+
+is_fresh : State × Text → Bool
+  state, key ↦ state.book.page ▷ (
+      Some page ↦ has page.fresh key ∧ ¬ is_calm state.preferences;
+      None      ↦ False)
+
+enters : Block → Bool
+  Prompted _ _ _  ↦ False
+  Headed _ _ _    ↦ False
+  Tidied _ _      ↦ False
+  Waiting _ _     ↦ False
+  _               ↦ True
+
+block : Tones × State × Row → Element Message
+  t, state, Row key _ shown ↦ shown ▷ (
+      Pictured hash                 ↦ pictured t state.album hash;
+      Prompted text pictures origin ↦ prompt t state key text pictures origin;
+      Replied text                  ↦ prose t state key text;
+      Headed turn title fold        ↦ heading t turn title fold;
+      Acted kind words              ↦ box (frame {width = full, align = Centred, gap = Pixels 4.0})
+          [icon (picture kind) 16.0 t.muted, counted t words];
+      Ailing ailment                ↦ ailing t key (is_open state key) ailment state.local;
+      Noticed bulletin              ↦ bulletin_card t key (is_open state key) bulletin;
+      PictureLost                   ↦ lost_picture t;
+      Remarked text                 ↦
+          marked t icons.info_circle text (words.within words.label t.muted);
+      Tidied standing switch        ↦ tidying t state (is_fresh state key) standing switch;
+      Waiting words is_thought      ↦ gleaming t (is_thought ▷ (
+          True  ↦ (box growing []) {
+              lettering = (muted t) {flowing = Some Trimmed},
+              content = Phrase (thought_runs t words)};
+          False ↦ (phrase words ((muted t) {flowing = Some Trimmed})) {frame = growing}));
+      Approving permit              ↦ permission t (find state.deliveries permit.item) permit;
+      Discussed exchanges           ↦ discussion t exchanges)
+
+muted : Tones → Lettering
+  t ↦ words.within words.prose t.muted
+
+is_open : State × Text → Bool
+  state, key ↦ find state.unfolded key = Some True
+
+ailing : Tones × Text × Bool × Ailment × Local → Element Message
+  t, key, is_open, ailment, local ↦ diagnosed ailment local ▷ (bulletin ↦ ailment.recovery ▷ (
+      Failing  ↦ bulletin_card t key is_open bulletin;
+      recovery ↦ retrial t key is_open recovery bulletin))
+
+badge : Tones × Origin → List (Element Message)
+  t, origin ↦ (origin.sender, origin.is_steer) ▷ (
+      (Some sender, _) ↦ [box (frame {align = Centred, gap = Pixels 6.0, shrink = 0.0}) [
+          mark t sender.engine 12.0,
+          phrase ("Sent by " ⧺ display_name sender.engine) words.caption]];
+      (None, True)     ↦ [icon icons.arrow_back_up 12.0 t.muted];
+      _                ↦ [])
+
+sent_from : Tones × Origin → List (Element Message)
+  t, origin ↦ origin.sender ▷ (
+      Some (Sender {title, machine = Some machine}) ↦ [phrase
+          (title ▷ (
+              Some name ↦ "From “" ⧺ name ⧺ "” on " ⧺ machine.label;
+              None      ↦ "From an agent on " ⧺ machine.label))
+          ((words.within words.caption t.muted) {flowing = Some Folded})];
+      _ ↦ [])
+
+headed : Tones × State × Text × List Text × Origin → List (Element Message)
+  t, state, text, pictures, origin ↦ (
+          badge t origin,
+          pictures ▷ ([] ↦ []; _ ↦ [attached t state.album text (in_order text pictures)]))
+      ▷ (
+          ([], [])       ↦ [];
+          ([], pictured) ↦ pictured;
+          (badges, more) ↦ [box
+              (frame {
+                  most_width = Pixels 576.0,
+                  wraps = True,
+                  align = Centred,
+                  pack = AtEnd,
+                  gap = Pixels 8.0})
+              (badges ⧺ more)])
+
+prompt : Tones × State × Text × Text × List Text × Origin → Element Message
+  t, state, key, text, pictures, origin ↦ box
+      (spaced (column {width = full, align = Trailing}) (is_marked ▷ (True ↦ 8.0; False ↦ 0.0)))
+      (sent_from t origin ⧺ headed t state text pictures origin
+          ⧺ (text = "" ∧ pictures ≠ [] ▷ (
+              True  ↦ [];
+              False ↦ [speech t (is_fresh state key) (column {most_width = Pixels 576.0}) [sent_prose
+                  t state key text pictures]])))
+      where is_marked = origin.sender ≠ None ∨ origin.is_steer
+
+speech : Tones × Bool × Frame × List (Element Message) → Element Message
+  t, is_landing, place, children ↦ box (frame {width = full, pack = AtEnd}) [is_landing ▷ (
+      True  ↦ arriving_bubble (bubble_marks t) (box spacious children);
+      False ↦ box spacious (behind (bubble_marks t) ∷ children))]
+      where spacious =
+                place {padding = Sides (Pixels 16.0) (Pixels 12.0) (Pixels 16.0) (Pixels 19.0)}
+
+bubble_marks : Tones → (F64 × F64 → List Mark)
+  t ↦ (width, height ↦
+      Traced (bubble width height 0.0) (Filled False) (spoken t)
+          ∷ edged t (inset ↦ bubble width height inset))
+
+heading : Tones × Text × Text × Fold → Element Message
+  t, turn, title, fold ↦ box (frame {padding = Sides none none none (Pixels 8.0)}) [fold ▷ (
+      Steady ↦ line [];
+      Shut   ↦ unfolding_to
+          (voiced (pressing (line [icon icons.chevron_right 16.0 t.muted]) (Unfolded turn True))
+              "Show work")
+          False;
+      Ajar   ↦ unfolding_to
+          (voiced (pressing (line [icon icons.chevron_down 16.0 t.muted]) (Unfolded turn False))
+              "Hide work")
+          True)]
+      where line = (more ↦ box (frame {align = Centred, gap = Pixels 4.0}) (counted t title ∷ more))
+
+counted : Tones × Text → Element Message
+  t, title ↦ box (frame {shrink = 0.0})
+      (map (pieces (characters title) []) (piece ↦
+          phrase (from_characters piece)
+              ((muted t) {features = Some ["tnum"], flowing = Some Lines})))
+
+pieces : List Char × List Char → List (List Char)
+  [], []             ↦ []
+  [], open           ↦ [reverse open]
+  next ∷ rest, open  ↦ is_alone next ▷ (
+      True  ↦ (open ▷ ([] ↦ [[next]]; _ ↦ [reverse open, [next]])) ⧺ pieces rest [];
+      False ↦ pieces rest (next ∷ open))
+
+is_alone : Char → Bool
+  letter ↦ letter = ' ' ∨ code letter ∈ 48‥57
+
+marked : Tones × Drawing × Text × Lettering → Element Message
+  t, drawing, text, lettering ↦ box (frame {width = full, align = Centred, gap = Pixels 4.0}) [
+      icon drawing 16.0 t.muted,
+      box growing [phrase text (lettering {flowing = Some Folded})]]
+
+picture : Maybe Category → Drawing
+  None       ↦ icons.list_details
+  Some kind  ↦ kind ▷ (
+      Command      ↦ icons.terminal;
+      FileRead     ↦ icons.file_text;
+      ImageView    ↦ icons.file_text;
+      FileEdit     ↦ icons.file_pencil;
+      FileMove     ↦ icons.file_pencil;
+      FileCreate   ↦ icons.file_spark;
+      FileDelete   ↦ icons.file_x;
+      FileSearch   ↦ icons.file_search;
+      FolderList   ↦ icons.folder;
+      WebSearching ↦ icons.world_search;
+      WebPage      ↦ icons.world;
+      MemoryCheck  ↦ icons.brain;
+      MemoryForget ↦ icons.brain;
+      MemoryMake   ↦ icons.brain;
+      MemoryRead _ ↦ icons.brain;
+      Subagent     ↦ icons.bot_id;
+      Messaging    ↦ icons.messages;
+      WorkflowRun  ↦ icons.tool;
+      OtherTool    ↦ icons.tool;
+      GoalChange _ ↦ icons.target_arrow)
+
+permission : Tones × Maybe Delivery × Permit → Element Message
+  t, delivery, permit ↦ box
+      (spaced (column {width = full, padding = even 24.0, align = Centred}) 12.0)
+      (behind (slab t) ∷ phrase permit.title (words.within words.heading t.text)
+          ∷ said permit.reason (words.label {flowing = Some Folded})
+          ⧺ said permit.command (words.command {flowing = Some Folded})
+          ⧺ said permit.about (words.label {flowing = Some Folded})
+          ⧺ said (permit.place ▷ (Some place ↦ Some ("in " ⧺ place); None ↦ None))
+              ((words.within words.label t.muted) {flowing = Some Folded})
+          ⧺ map permit.files (file ↦ phrase file (words.command {flowing = Some Folded}))
+          ⧺ [box (frame {gap = Pixels 8.0})
+              (map permit.offers ((decision, label) ↦
+                  button t (decision = AllowOnce ▷ (True ↦ Primary; False ↦ Neutral)) label
+                      (delivery ≠ Some Sending ∧ delivery ≠ Some Delivered)
+                      (Ruled permit.item decision)))]
+          ⧺ said (delivery ▷ (Some (Returned why) ↦ Some why; _ ↦ None))
+              ((words.within words.label t.danger) {flowing = Some Folded}))
+
+said : Maybe Text × Lettering → List (Element Message)
+  Some text, lettering  ↦ [phrase text lettering]
+  None, _               ↦ []
+
+discussion : Tones × List Exchange → Element Message
+  t, exchanges ↦ speech t False (spaced (column {width = full, most_width = Pixels 576.0}) 12.0)
+      (map exchanges (exchange ↦
+          box (spaced (column {width = full}) 4.0)
+              (map exchange.asked (question ↦
+                      phrase question ((words.within words.label t.muted) {flowing = Some Folded}))
+                  ⧺ [phrase exchange.reply (words.within words.prose (exchange.is_skipped ▷ (
+                      True  ↦ t.muted;
+                      False ↦ t.text)))])))

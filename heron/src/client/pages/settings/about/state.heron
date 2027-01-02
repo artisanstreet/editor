@@ -1,0 +1,65 @@
+gives Build ⊎, Export ⊎, About ⊎, AboutMessage ⊎, AboutErrand ⊎, first, step, build_in, identifier,
+    report, file_name
+
+use api/engine (display_name)
+use api/install (InstallState)
+use client/models/engines (EngineCard)
+use client/pages/settings/requests (Problem)
+use std/data/list (flat_map)
+use std/text/text (holds, split_once)
+
+Build        = Bundled Text ⊎ Loose
+Export       = Untried ⊎ Saving ⊎ Saved ⊎ Unsaved Problem
+About        = About {build : Build, export : Export, licence : Maybe Text}
+AboutMessage = Learnt Build ⊎ Exporting ⊎ PlaceChosen Text ⊎ Exported (Maybe Text) ⊎ Reading Text
+AboutErrand  = ReadBuild ⊎ ChoosePlace ⊎ SaveReport Text
+
+file_name = "artisan-diagnostics.txt"
+
+first : About = About Loose Untried None
+
+step : About × AboutMessage → About × List AboutErrand
+  about, Learnt build       ↦ (about {build}, [])
+  about, Exporting          ↦ (about {export = Untried}, [ChoosePlace])
+  about, PlaceChosen place  ↦ (about {export = Saving}, [SaveReport place])
+  about, Exported trouble   ↦ (
+      about {
+          export = trouble ▷ (
+              None     ↦ Saved;
+              Some why ↦ Unsaved (Problem "Couldn't save the diagnostics file." (Some why)))},
+      [])
+  about, Reading name       ↦
+      (about {licence = about.licence = Some name ▷ (True ↦ None; False ↦ Some name)}, [])
+
+build_in : Text → Build
+  plist ↦ split_once plist "<key>CFBundleShortVersionString</key>" ▷ (
+      None            ↦ Loose;
+      Some (_, after) ↦ split_once after "<string>" ▷ (
+          None            ↦ Loose;
+          Some (_, value) ↦ split_once value "</string>" ▷ (
+              None              ↦ Loose;
+              Some ("", _)      ↦ Loose;
+              Some (version, _) ↦ Bundled version)))
+
+identifier : Build → Text
+  Bundled version  ↦ "S-" ⧺ version   when ¬ holds version "nightly" ∧ version ≠ "0.0.0"
+  Bundled version  ↦ "N-" ⧺ version
+  Loose            ↦ "N-unknown"
+
+report : Build × Maybe Text × List EngineCard → Text
+  build, forge, cards ↦ join
+      (["Artisan Editor " ⧺ identifier build, "Target: arm64-apple-macos", "Program: Heron"]
+          ⧺ (forge ▷ (Some version ↦ ["Forge: " ⧺ version]; None ↦ []))
+          ⧺ flat_map cards (card ↦ card.install ▷ (
+              Installed version _ ↦ [display_name card.engine ⧺ ": " ⧺ version];
+              _                   ↦ [])) ⧺ [""])
+      "\n"
+
+named_build : Text → Text
+  plist ↦ identifier (build_in plist)
+
+test named_build from "editor-settings src/settings/about.rs"
+  "<key>CFBundleShortVersionString</key><string>1.2.0</string>"          ↦ "S-1.2.0"
+  "<key>CFBundleShortVersionString</key>\n\t<string>1.2.0</string>"      ↦ "S-1.2.0"
+  "<key>CFBundleShortVersionString</key><string>1.2-nightly.3</string>"  ↦ "N-1.2-nightly.3"
+  "<key>CFBundleVersion</key><string>7</string>"                         ↦ "N-unknown"

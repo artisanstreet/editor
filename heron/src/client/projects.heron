@@ -1,0 +1,83 @@
+gives projects_menu, project_trigger
+
+use api/thread (Project, Thread)
+use client/album (badge_of)
+use client/badges/mark (project_mark)
+use client/icons as icons
+use client/icons (icon)
+use client/menus (card, line, trigger, seams, edges, fading_name)
+use client/moving (growing_from)
+use client/parts (full, none, column, same, floating)
+use client/shapes (ridge)
+use client/state (State, Menu, Message, project_here)
+use client/theme (Tones)
+use client/words as words
+use element (Element, Look, Slide, look, box, phrase)
+use layout (Length, Sides, Frame, frame)
+use std/data/list (find_first, sorted_by)
+use std/data/map (values)
+use std/number/integer (larger, smaller)
+use vector/drawing (Drawing)
+
+no_project = "scratch"
+
+corner = 10.4
+
+most_rows = 8
+
+named : State × Maybe Text → Maybe Project
+  state, id ↦ find_first state.book.projects (project ↦ Some project.id = id)
+
+project_trigger : Tones × State → Element Message
+  t, state ↦ trigger t [project_mark t mark 16.0, phrase name words.label] (Turned (is_open ▷ (
+      True  ↦ Shut;
+      False ↦ Projects)))
+      where is_open = state.menu ▷ (Projects ↦ True; _ ↦ False),
+            mark    = project_here state ▷ (Some id ↦ badge_of state.album id; None ↦ None),
+            name    = named state (project_here state) ▷ (
+                Some project ↦ project.name;
+                None         ↦ "Choose a project")
+
+projects_menu : Tones × State → Element Message
+  t, state ↦ growing_from (0.0, 1.0)
+      (floating
+          (card t t.sheet 320.0 corner
+              (frame {pinned = Some (Sides Auto Auto (Pixels (-157.0)) (Pixels 40.0))})
+              [
+                  group t [
+                      row t state (icon icons.message_circle 16.0 t.muted) "No project" no_project,
+                      seams t,
+                      line t 36.0 6.4 False
+                          [icon icons.folder_plus 16.0 t.muted, fading_name "New project" t.text]
+                          Sought],
+                  (box
+                      (column {
+                          width = full,
+                          clips = True,
+                          margin = Sides none (Pixels 6.0) none none,
+                          height = Pixels (36.0 * float (smaller most_rows (#projects)))})
+                      (map projects (project ↦
+                          row t state (project_mark t (badge_of state.album project.id) 16.0)
+                              project.name project.id)))
+                      {slides = Some (Slide False (edges 6.4))}]))
+      where projects = recent state
+
+group : Tones × List (Element Message) → Element Message
+  t, rows ↦ card t t.card 312.0 6.4 frame rows ▷ (made ↦
+      made {frame = made.frame {padding = Sides none none none none}})
+
+row : Tones × State × Element Message × Text × Text → Element Message
+  t, state, mark, name, id ↦ line t 36.0 6.4 False
+      ([mark, fading_name name t.text]
+          ⧺ (project_here state = Some id ▷ (True ↦ [icon icons.check 16.0 t.muted]; False ↦ [])))
+      (Housed id)
+
+recent : State → List Project
+  state ↦ sorted_by (keep state.book.projects (project ↦ project.id ≠ no_project)) (a, b ↦
+      latest threads a > latest threads b ∨ latest threads a = latest threads b ∧ a.name ≤ b.name)
+      where threads = values state.book.threads
+
+latest : List Thread × Project → ℤ
+  threads, project ↦ fold (keep threads (thread ↦ thread.project_id = project.id))
+      project.created_at
+      (newest, thread ↦ larger newest (larger thread.activity_at thread.created_at))

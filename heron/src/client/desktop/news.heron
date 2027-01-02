@@ -1,0 +1,27 @@
+gives DesktopNews ⊎, Status ⊎, Finish ⊎
+
+use client/desktop/canvas (Patch)
+use client/forge/fault (Breakdown)
+use desktop/answer (Cursor)
+use desktop/clip (Item)
+use desktop/facts (Displays)
+use desktop/failure (Notice, Refusal)
+use desktop/floor (Roster)
+use desktop/machine (Machine)
+use desktop/stage (Stage)
+use photo (Photo)
+
+Finish = Refused Refusal ⊎ Unreached Breakdown ⊎ Silent ⊎ Outdated ⊎ Confused Text
+
+Status = Status {stage : Stage, roster : Roster, cursor : Cursor, displays : Maybe Displays}
+
+DesktopNews = Linked Machine
+            ⊎ AwaitingYes ℤ
+            ⊎ Told Status
+            ⊎ Interrupted
+            ⊎ Painted {display : ℤ, width : ℤ, height : ℤ, patches : List Patch}
+            ⊎ Filmed {display : ℤ, width : ℤ, height : ℤ, photo : Photo, turn : ℤ}
+            ⊎ Pointed {id : ℤ, hotspot : ℤ × ℤ, photo : Photo}
+            ⊎ Clipped Item
+            ⊎ Noticed (List Notice)
+            ⊎ Finished Finish

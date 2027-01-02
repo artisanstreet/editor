@@ -1,0 +1,162 @@
+gives Distant ⊎, Way, Flow, new_way, road_now, turned_to, relayed, begun, next_events, left
+
+use client/forge/fault (Breakdown, Fault)
+use json (at, text_at)
+use machines/channel (answer_in)
+use machines/fleet as fleets
+use machines/fleet (Ask, Heard, Lane, News, Road, call_news, parting_news)
+use machines/peer (Peer)
+use std/data/list (flat_map)
+use std/format/json (Json)
+use tunnel/closing (Close)
+
+Distant = Distant {peer : Peer, news : Mailbox News, way : Way}
+
+Way = Way (Service Turning Road)
+
+Turning = Look ⊎ Turn Road
+
+keeping : Turning ⇝ Road
+  Keeping Hosted
+  Keeping _    ? ⊣          ⇒ ⊣
+  Keeping road ? Look       ! road  ⇒ Keeping road
+  Keeping _    ? Turn road  ! road  ⇒ Keeping road
+
+new_way : 𝟙 → Task Way
+  () ⇒
+    service ← start keeping
+    ! Way service
+
+road_now : Distant → Task Road
+  distant ⇒ ⇒ looked distant.way Look
+
+turned_to : Distant × Road → Task 𝟙
+  distant, road ⇒
+    _ ← looked distant.way (Turn road)
+    ! ()
+
+looked : Way × Turning → Task Road
+  Way service, turning ⇒ ⇒ turning @ service
+
+Trip = Trip {lane : Lane, method : Text, path : Text, body : Maybe Json}
+
+ask_for : Distant × Road × Trip × Mailbox Heard → Ask
+  distant, road, trip, told ↦ Ask {
+      peer = distant.peer,
+      road,
+      lane = trip.lane,
+      method = trip.method,
+      path = trip.path,
+      body = trip.body,
+      told}
+
+relayed : Distant × Text × Text × Maybe Json → Task Json ✗ Breakdown
+  distant, method, path, body ⇒
+    trip = Trip Shared method path body
+    road ← road_now distant
+    told ← mailbox ()
+    came ← started distant road trip told
+    ⇒ came ▷ (
+        Replied value ↦ answer value;
+        Unheard fault ↦ lost distant road fault;
+        Unsent fault  ↦ road ▷ (Hosted ↦ lost distant road fault; Straight _ ↦ again distant trip);
+        _             ↦ silent ())
+
+again : Distant × Trip → Task Json ✗ Breakdown
+  distant, trip ⇒
+    ← turned_to distant Hosted
+    told ← mailbox ()
+    came ← started distant Hosted trip told
+    ⇒ came ▷ (
+        Replied value ↦ answer value;
+        Unheard fault ↦ lost distant Hosted fault;
+        Unsent fault  ↦ lost distant Hosted fault;
+        _             ↦ silent ())
+
+started : Distant × Road × Trip × Mailbox Heard → Task Heard
+  distant, road, trip, told ⇒
+    ← post distant.news (call_news (ask_for distant road trip told))
+    came ← letters told
+    ! came ▷ (one ∷ _ ↦ one; [] ↦ Unheard stopped)
+
+stopped = fleets.Fault "the connection to other computers stopped" None False
+
+silent : ∀ A. 𝟙 → Task A ✗ Breakdown
+  () ⇒ ✗ Breakdown Unreachable stopped.words
+
+lost : ∀ A. Distant × Road × fleets.Fault → Task A ✗ Breakdown
+  distant, road, fault ⇒
+    ← road ▷ (Straight _ ↦ turned_to distant Hosted; Hosted ↦ answer ())
+    ✗ breakdown_of fault
+
+breakdown_of : fleets.Fault → Breakdown
+  fault ↦ Breakdown
+      (fault.close ▷ (
+          Some Revoked   ↦ Removed;
+          Some Forbidden ↦ Removed;
+          Some OverQuota ↦ OverBudget;
+          _              ↦ Unreachable))
+      fault.words
+
+Flow = Flow {distant : Distant, road : Road, told : Mailbox Heard, held : List Heard}
+
+begun : Distant × Text → Task Flow ✗ Breakdown
+  distant, path ⇒
+    told ← mailbox ()
+    road ← road_now distant
+    ← post distant.news
+        (call_news (ask_for distant road (Trip (Streaming "events") "SUBSCRIBE" path None) told))
+    came ← letters told
+    ⇒ came ▷ (
+        Flowing ∷ held    ↦ running (Flow distant road told held);
+        Replied value ∷ _ ↦ refused value;
+        Unheard fault ∷ _ ↦ lost distant road fault;
+        Unsent fault ∷ _  ↦ lost distant road fault;
+        _                 ↦ silent ())
+
+running : Flow → Task Flow ✗ Breakdown
+  flow ⇒ ! flow
+
+refused : Json → Task Flow ✗ Breakdown
+  value ⇒ ✗ Breakdown Faulty (answer_in value 65536 ▷ (_ ↦ "the Forge sent no events"; ✗ why ↦ why))
+
+next_events : Flow × ℤ → Task (Flow × List Json) ✗ Breakdown
+  flow, silence ⇒
+    came ← flow.held ▷ ([] ↦ letters_within flow.told silence; held ↦ answer held)
+    ⇒ came = [] ▷ (True ↦ quiet (); False ↦ sorted_out (flow {held = []}) came)
+
+quiet : ∀ A. 𝟙 → Task A ✗ Breakdown
+  () ⇒ ✗ Breakdown Unresponsive "the computer sent nothing for a while"
+
+sorted_out : Flow × List Heard → Task (Flow × List Json) ✗ Breakdown
+  flow, came ⇒ ⇒ (events_in came, ending_in came) ▷ (
+      ([], Some fault) ↦ lost flow.distant flow.road fault;
+      (events, None)   ↦ passed flow events;
+      (events, _)      ↦ passed (flow {held = keep came (one ↦ ¬ is_event one)}) events)
+
+passed : Flow × List Json → Task (Flow × List Json) ✗ Breakdown
+  flow, events ⇒ ! (flow, events)
+
+is_event : Heard → Bool
+  Flowed event  ↦ at event "end" = Null ∧ at event "error" = Null
+  _             ↦ False
+
+events_in : List Heard → List Json
+  came ↦ flat_map came (one ↦ one ▷ (
+      Flowed event ↦ at event "envelope" ▷ (Null ↦ []; envelope ↦ [envelope]);
+      _            ↦ []))
+
+ending_in : List Heard → Maybe fleets.Fault
+  came ↦ flat_map came ending_of ▷ (fault ∷ _ ↦ Some fault; [] ↦ None)
+
+ending_of : Heard → List fleets.Fault
+  Unheard fault  ↦ [fault]
+  Unsent fault   ↦ [fault]
+  Flowed event   ↦ (at event "end", text_at event "error") ▷ (
+      (_, Some why) ↦ [fleets.Fault why None False];
+      (Null, None)  ↦ [];
+      _             ↦ [fleets.Fault "the Forge ended the connection" None False])
+  _              ↦ []
+
+left : Distant → Task 𝟙
+  distant ⇒ ⇒ post distant.news (parting_news distant.peer.id)

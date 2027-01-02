@@ -1,0 +1,236 @@
+gives Painting, Work ⊎, Health ⊎, healthy, painting
+
+use client/desktop/canvas as canvases
+use client/desktop/canvas (Canvas, Patch, blank, filmed)
+use client/desktop/news (DesktopNews)
+use desktop/answer (Content, Copy, Picture, Tile)
+use desktop/envelope (Envelope, blob_in)
+use photo (Photo, Pixels)
+use std/data/list (any, try_map, unique_by)
+use std/format/json (Json)
+use video as videos
+use video (Decoder, Outcome, Unit, Video, unit)
+
+ports Painting = Video
+
+Work = Paint Picture (List (Array Byte)) ⊎ Seen ℤ
+
+Health = Health {has_video : Bool, is_broken : Bool}
+
+Film = Film {surface : 0‥4294967295, display : ℤ, width : ℤ, height : ℤ, turn : ℤ}
+
+Reel = Unstarted ⊎ Requested ⊎ Rolling
+
+Studio = Studio {
+    canvas : Canvas,
+    running : Reel,
+    shown : Maybe Film,
+    lent : Maybe Film,
+    ready : Maybe Film,
+    on_film : Bool,
+    failures : ℤ,
+    turn : ℤ}
+
+Easel = Easel {tell : DesktopNews → Task 𝟙, done : Health → Task 𝟙}
+
+Eyes = Blind ⊎ Seeing Decoder
+
+Result = Fine ⊎ NoKeyFrame ⊎ Waiting ⊎ Spoiled Text
+
+codec = "H264"
+
+failures_before_tiles = 3
+
+healthy : Health = Health True False
+
+fresh : Studio = Studio blank Unstarted None None None False 0 0
+
+painting : Mailbox Work × (DesktopNews → Task 𝟙) × (Health → Task 𝟙) → Task 𝟙 needs Painting
+  work, tell, done ⇒
+    eyes ← videos.open () ▷ (decoder ↦ Seeing decoder; ✗ _ ↦ Blind)
+    ⇒ tended work (Easel tell done) eyes fresh
+
+tended : Mailbox Work × Easel × Eyes × Studio → Task 𝟙 needs Painting
+  trust finishes
+  work, easel, eyes, studio  ⇒
+    all            ← letters work
+    (eyes, studio) ← each_work easel eyes studio all
+    ⇒ tended work easel eyes studio
+
+each_work : Easel × Eyes × Studio × List Work → Task (Eyes × Studio) needs Painting
+  _, eyes, studio, []              ⇒ ! (eyes, studio)
+  easel, eyes, studio, one ∷ rest  ⇒
+    (eyes, studio) ← worked easel eyes studio one
+    ⇒ each_work easel eyes studio rest
+
+worked : Easel × Eyes × Studio × Work → Task (Eyes × Studio) needs Painting
+  easel, eyes, studio, Seen turn            ⇒ ⇒ acknowledged easel eyes studio turn
+  easel, eyes, studio, Paint picture blobs  ⇒
+    (eyes, studio, result) ← drawn easel eyes (studio {turn = studio.turn + 1}) picture
+        (Envelope {message = Null, blobs})
+    (studio, health)       = judged studio result
+    ← easel.done health
+    ! (eyes, studio)
+
+judged : Studio × Result → Studio × Health
+  studio, Fine        ↦ (studio {failures = 0}, health_of studio 0 False)
+  studio, NoKeyFrame  ↦ (studio, health_of studio studio.failures True)
+  studio, Waiting     ↦ (studio, health_of studio studio.failures False)
+  studio, Spoiled _   ↦ (
+      studio {running = Requested, failures = studio.failures + 1},
+      health_of studio (studio.failures + 1) True)
+
+health_of : Studio × ℤ × Bool → Health
+  _, failures, is_broken ↦ Health (failures < failures_before_tiles) is_broken
+
+drawn : Easel × Eyes × Studio × Picture × Envelope → Task (Eyes × Studio × Result) needs Painting
+  easel, eyes, studio, picture, envelope ⇒ ⇒ picture.content ▷ (
+      Tiles copies tiles     ↦ tiled easel eyes studio picture copies tiles envelope;
+      KeyFrame name blob     ↦ (studio.running, name, blob_in envelope blob) ▷ (
+          (_, "H264", Some content) ↦
+              rolled easel eyes (studio {running = Rolling}) picture (unit content) True;
+          (_, _, None)              ↦ spoiled eyes studio "a frame is missing";
+          _                         ↦ spoiled eyes studio ("the computer sent " ⧺ name));
+      DeltaFrame name _ blob ↦ (studio.running, blob_in envelope blob) ▷ (
+          (Requested, _)          ↦ left eyes studio Waiting;
+          (Unstarted, _)          ↦ left eyes (studio {running = Requested}) NoKeyFrame;
+          (Rolling, Some content) ↦ name = codec ▷ (
+              True  ↦ rolled easel eyes studio picture (unit content) False;
+              False ↦ spoiled eyes studio ("the computer sent " ⧺ name));
+          _                       ↦ spoiled eyes studio "a frame is missing"))
+
+left : Eyes × Studio × Result → Task (Eyes × Studio × Result)
+  eyes, studio, result ⇒ ! (eyes, studio, result)
+
+spoiled : Eyes × Studio × Text → Task (Eyes × Studio × Result)
+  eyes, studio, why ⇒ ! (eyes, studio, Spoiled why)
+
+rolled : Easel × Eyes × Studio × Picture × Unit × Bool → Task (Eyes × Studio × Result)
+    needs Painting
+  easel, eyes, studio, picture, Unit sets sample, is_key ⇒
+    (eyes, met) ← described eyes (is_key ▷ (True ↦ sets; False ↦ None))
+    ⇒ met ▷ (
+        Failed why ↦ spoiled eyes studio why;
+        Done _     ↦ #sample = 0 ▷ (
+            True  ↦ left eyes studio Fine;
+            False ↦ shot easel eyes studio picture sample))
+
+described : Eyes × Maybe (Array Byte × Array Byte) → Task (Eyes × Outcome 𝟙) needs Painting
+  eyes, None                 ⇒ ! (eyes, Done ())
+  Blind, _                   ⇒ ! (Blind, Failed no_video)
+  Seeing decoder, Some sets  ⇒ ⇒ videos.describe decoder sets ▷ (
+      decoder, met ↦ (Seeing decoder, met);
+      ✗ why        ↦ (Blind, Failed why))
+
+no_video = "this Editor cannot decode video"
+
+decoded : Eyes × Picture × Array Byte → Task (Eyes × Outcome (0‥4294967295)) needs Painting
+  Blind, _, _                      ⇒ ! (Blind, Failed no_video)
+  Seeing decoder, picture, sample  ⇒
+      ⇒ videos.decode decoder (picture.width mod 2^32) (picture.height mod 2^32) sample ▷ (
+          decoder, met ↦ (Seeing decoder, met);
+          ✗ why        ↦ (Blind, Failed why))
+
+shot : Easel × Eyes × Studio × Picture × Array Byte → Task (Eyes × Studio × Result) needs Painting
+  easel, eyes, studio, picture, sample ⇒
+    (eyes, met) ← decoded eyes picture sample
+    ⇒ met ▷ (
+        Failed why   ↦ spoiled eyes studio why;
+        Done surface ↦ framed easel eyes studio
+            (Film surface picture.display picture.width picture.height studio.turn))
+
+framed : Easel × Eyes × Studio × Film → Task (Eyes × Studio × Result) needs Painting
+  easel, eyes, studio, film ⇒
+    eyes   ← forgotten eyes studio.ready
+    studio ← offered easel (studio {ready = Some film, on_film = True})
+    ! (eyes, studio, Fine)
+
+offered : Easel × Studio → Task Studio
+  easel, studio ⇒ ⇒ (studio.lent, studio.ready) ▷ (
+      (None, Some film) ↦ lent_out easel studio film;
+      _                 ↦ answer studio)
+
+lent_out : Easel × Studio × Film → Task Studio
+  easel, studio, film ⇒
+    ← easel.tell (Filmed {
+        display = film.display,
+        width = film.width,
+        height = film.height,
+        photo =
+            Photo ("desktop film " ⧺ decimal film.turn) film.width film.height (Lent film.surface),
+        turn = film.turn})
+    ! studio {lent = Some film, ready = None}
+
+forgotten : Eyes × Maybe Film → Task Eyes needs Painting
+  Seeing decoder, Some film  ⇒ ⇒ videos.forget decoder film.surface ▷ (
+      decoder ↦ Seeing decoder;
+      ✗ _     ↦ Blind)
+  eyes, _                    ⇒ ! eyes
+
+acknowledged : Easel × Eyes × Studio × ℤ → Task (Eyes × Studio) needs Painting
+  easel, eyes, studio, turn ⇒ ⇒ is_lent studio turn ▷ (
+      False ↦ unchanged eyes studio;
+      True  ↦ moved_on easel eyes studio)
+
+is_lent : Studio × ℤ → Bool
+  studio, turn ↦ studio.lent ▷ (Some film ↦ film.turn = turn; None ↦ False)
+
+unchanged : Eyes × Studio → Task (Eyes × Studio)
+  eyes, studio ⇒ ! (eyes, studio)
+
+moved_on : Easel × Eyes × Studio → Task (Eyes × Studio) needs Painting
+  easel, eyes, studio ⇒
+    eyes   ← forgotten eyes studio.shown
+    studio ← offered easel (studio {shown = studio.lent, lent = None})
+    ! (eyes, studio)
+
+latest : Studio → Maybe Film
+  studio ↦ (studio.ready, studio.lent) ▷ (
+      (Some film, _) ↦ Some film;
+      (_, Some film) ↦ Some film;
+      _              ↦ studio.shown)
+
+tiled : Easel × Eyes × Studio × Picture × List Copy × List Tile × Envelope
+    → Task (Eyes × Studio × Result) needs Painting
+  easel, eyes, studio, picture, copies, tiles, envelope ⇒
+    (eyes, canvas) ← based eyes studio
+    eyes           ← forgotten eyes studio.ready
+    running        = studio.running ▷ (Requested ↦ Unstarted; other ↦ other)
+    studio         = studio {ready = None, on_film = False, running}
+    made           = filled tiles envelope
+        ▷ (✗ why ✗ why)
+        ▷ (found ↦ canvases.painted canvas picture.width picture.height copies found studio.turn)
+        ▷ (done ↦ Done done; ✗ why ↦ Failed why)
+    ⇒ made ▷ (
+        Failed why             ↦ spoiled eyes (studio {canvas}) why;
+        Done (canvas, patches) ↦ hung easel eyes (studio {canvas}) picture patches)
+
+filled : List Tile × Envelope → List (Tile × Array Byte) ✗ Text
+  tiles, envelope ↦ try_map tiles (tile ↦ blob_in envelope tile.blob ▷ (
+      Some content ↦ (tile, content);
+      None         ✗ "a tile is missing"))
+
+hung : Easel × Eyes × Studio × Picture × List Patch → Task (Eyes × Studio × Result)
+  _, eyes, studio, _, []                 ⇒ ! (eyes, studio, Fine)
+  easel, eyes, studio, picture, patches  ⇒
+    ← easel.tell (Painted {
+        display = picture.display,
+        width = picture.width,
+        height = picture.height,
+        patches})
+    ! (eyes, studio, Fine)
+
+based : Eyes × Studio → Task (Eyes × Canvas) needs Painting
+  eyes, studio ⇒ ⇒ (eyes, studio.on_film, latest studio) ▷ (
+      (Seeing decoder, True, Some film) ↦ developed decoder film;
+      (eyes, _, _)                      ↦ with_canvas eyes studio.canvas)
+
+with_canvas : Eyes × Canvas → Task (Eyes × Canvas)
+  eyes, canvas ⇒ ! (eyes, canvas)
+
+developed : Decoder × Film → Task (Eyes × Canvas) needs Painting
+  decoder, film ⇒
+      ⇒ videos.pixels decoder film.surface (film.width mod 2^32) (film.height mod 2^32) ▷ (
+          decoder, Done pixels ↦ (Seeing decoder, filmed film.width film.height pixels);
+          decoder, Failed _    ↦ (Seeing decoder, blank);
+          ✗ _                  ↦ (Blind, blank))

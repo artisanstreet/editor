@@ -1,0 +1,113 @@
+gives Sketch ⊎, View ⊎, Sketches ⊎, SketchMessage ⊎, Deed ⊎, none_drawn, sketched, drawing,
+    sketch_at, view_at, is_held_at, is_moved_at, steered
+
+use client/talk/rich/diagram/diagram (drawing_of)
+use client/talk/rich/diagram/scene (type Scene)
+use std/data/map (Map, drop, empty, find, has, put)
+use std/number/float (maximum, minimum, nearest_whole)
+
+Sketch        = Undrawn ⊎ Drawn Scene ⊎ Undrawable
+View          = View {zoom : F64, pan : F64 × F64, hold : Maybe (F64 × F64)}
+Sketches      = Sketches {sketches : Map Text Sketch, views : Map Text View}
+Deed          = Grasped {at : F64 × F64, clicks : ℤ}
+              ⊎ Moved (F64 × F64)
+              ⊎ LetGo
+              ⊎ Scaled F64
+              ⊎ Keyed Text
+              ⊎ Recentred
+SketchMessage = Finished {source : Text, sketch : Sketch} ⊎ Viewed {key : Text, deed : Deed}
+
+none_drawn : Sketches = Sketches empty empty
+
+fitted : View = View 1.0 (0.0, 0.0) None
+
+farthest = 0.25
+
+nearest = 8.0
+
+step = 1.25
+
+per_key = 32.0
+
+sketched : Text → Sketch
+  source ↦ drawing_of source ▷ (scene ↦ Drawn scene; ✗ _ ↦ Undrawable)
+
+drawing : Sketches × List Text → Sketches × List Text
+  state, sources ↦ fold sources (state, []) ((so_far, due), source ↦ has so_far.sketches source ▷ (
+      True  ↦ (so_far, due);
+      False ↦ (so_far {sketches = put so_far.sketches source Undrawn}, due ⧺ [source])))
+
+sketch_at : Sketches × Text → Sketch
+  state, source ↦ find state.sketches source ▷ (Some found ↦ found; None ↦ Undrawn)
+
+view_at : Sketches × Text → View
+  state, key ↦ find state.views key ▷ (Some view ↦ view; None ↦ fitted)
+
+is_held_at : Sketches × Text → Bool
+  state, key ↦ is_held (view_at state key)
+
+is_held : View → Bool
+  view ↦ view.hold ▷ (Some _ ↦ True; None ↦ False)
+
+is_moved_at : Sketches × Text → Bool
+  state, key ↦ ¬ is_fitted (view_at state key)
+
+is_fitted : View → Bool
+  View zoom (x, y) _ ↦ is_still (zoom - 1.0) ∧ is_still x ∧ is_still y
+
+is_still : F64 → Bool
+  by ↦ by ≤ 1.0e-9 ∧ by ≥ -1.0e-9
+
+steered : Sketches × SketchMessage → Sketches
+  state, Finished source sketch  ↦ state {sketches = put state.sketches source sketch}
+  state, Viewed key deed         ↦ done (view_at state key) deed ▷ (view ↦
+      is_fitted view ∧ ¬ is_held view ▷ (
+          True  ↦ state {views = drop state.views key};
+          False ↦ state {views = put state.views key view}))
+
+done : View × Deed → View
+  _, Grasped _ 2      ↦ fitted
+  view, Grasped at _  ↦ view {hold = Some at}
+  view, LetGo         ↦ view {hold = None}
+  _, Recentred        ↦ fitted
+  view, Scaled by     ↦ scaled view by
+  view, Moved (x, y)  ↦ view.hold ▷ (
+      None               ↦ view;
+      Some (from, above) ↦ panned view (x - from) (y - above) ▷ (kept ↦ kept {hold = Some (x, y)}))
+  view, Keyed name    ↦ name ▷ (
+      "="     ↦ scaled view step;
+      "+"     ↦ scaled view step;
+      "-"     ↦ scaled view (1.0 / step);
+      "0"     ↦ fitted;
+      "left"  ↦ panned view per_key 0.0;
+      "right" ↦ panned view (0.0 - per_key) 0.0;
+      "up"    ↦ panned view 0.0 per_key;
+      "down"  ↦ panned view 0.0 (0.0 - per_key);
+      _       ↦ view)
+
+panned : View × F64 × F64 → View
+  View zoom (x, y) hold, by_x, by_y ↦ View zoom (x + by_x, y + by_y) hold
+
+scaled : View × F64 → View
+  View zoom (x, y) _, by ↦ maximum farthest (minimum nearest (zoom * by)) ▷ (next ↦
+      View next (x * next / zoom, y * next / zoom) None)
+
+after : List Deed → ℤ × (ℤ × ℤ) × Bool
+  deeds ↦
+      fold deeds none_drawn (state, deed ↦ steered state (Viewed "a" deed)) ▷ (state ↦
+      view_at state "a" ▷ ((View zoom (x, y) _) ↦
+      (rough (zoom * 100.0), (rough x, rough y), is_moved_at state "a")))
+
+rough : F64 → ℤ
+  x ↦ whole_part (nearest_whole x) ▷ (Some n ↦ n; None ↦ 0)
+
+test after from "editor-ui src/ui/markdown/diagram/view.rs"
+  []  ↦ (100, (0, 0), False)
+  [Keyed "+", Keyed "+"]                    ↦ (156, (0, 0), True)
+  [Keyed "left", Keyed "down", Scaled 2.0]  ↦ (200, (64, -64), True)
+  [Scaled 100.0]                            ↦ (800, (0, 0), True)
+  [Scaled 0.001]                            ↦ (25, (0, 0), True)
+  [Grasped (10.0, 10.0) 1, Moved (30.0, 5.0), LetGo, Moved (90.0, 90.0)]  ↦ (100, (20, -5), True)
+  [Grasped (10.0, 10.0) 1, Scaled 2.0, Moved (30.0, 5.0)]  ↦ (200, (0, 0), True)
+  [Keyed "up", Grasped (0.0, 0.0) 2]        ↦ (100, (0, 0), False)
+  [Keyed "up", Keyed "0"]                   ↦ (100, (0, 0), False)

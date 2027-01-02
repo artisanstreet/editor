@@ -1,0 +1,202 @@
+gives Kind ⊎, Row ⊎, Tools ⊎, Trigger ⊎, no_tools, skills_from, commands_from, connectors_in,
+    threads_offered, titles_known, trigger, stance_of, matching, first_of, replaced, shown_name,
+    put_in
+
+use api/engine (EngineId)
+use api/thread (Project, Thread)
+use client/pages/marketplace/catalog as market
+use client/pages/marketplace/catalog (servers_in)
+use editing (between)
+use json (is_true, text_at)
+use std/data/list (
+    any, find_first, flat_map, last, numbered, sorted_by, take_while, drop_while, unique_by)
+use std/format/json (Json)
+use std/text/text (characters, from_characters, holds, lower, split, starts_with, upper)
+use text/mention (is_mention_name, is_thread_title)
+use text/spacing (is_space, trimmed)
+
+Kind    = Command ⊎ Skill ⊎ Connector ⊎ Talk
+Row     = Row {kind : Kind, name : Text, title : Text, detail : Text}
+Tools   = Tools {engine : Maybe EngineId, skills : List Row, commands : List Row}
+Trigger = Trigger {sigil : Char, from : ℤ, until : ℤ, query : Text, is_first : Bool}
+
+no_tools : Tools = Tools None [] []
+
+longest_query = 255
+
+trigger : Text × ℤ → Maybe Trigger
+  text, caret ↦ characters word ▷ (
+      sigil ∷ query ↦ sigil ∈ "$@/" ∧ #(bytes (from_characters query)) ≤ longest_query ▷ (
+          True  ↦ Some
+              (Trigger sigil from (caret + #(bytes tail)) (from_characters query)
+                  (trimmed (between text 0 from) = ""));
+          False ↦ None);
+      []            ↦ None)
+      where word = from_characters
+                (reverse (take_while (reverse (characters (between text 0 caret))) is_solid)),
+            tail = from_characters
+                (take_while (characters (between text caret (#(bytes text)))) is_solid),
+            from = caret - #(bytes word)
+
+is_solid : Char → Bool
+  c ↦ ¬ is_space c
+
+stance_of : Trigger → ℤ × Text
+  found ↦ (found.from, found.query)
+
+sigil_of : Kind → Char
+  Command    ↦ '/'
+  Skill      ↦ '$'
+  Connector  ↦ '@'
+  Talk       ↦ '@'
+
+shown_name : Text → Text
+  name ↦ last (split name ":") ▷ (
+      Some own ↦ join
+          (map (keep (flat_map (split own "-") (part ↦ split part "_")) (part ↦ part ≠ "")) raised)
+          " ";
+      None     ↦ name)
+
+raised : Text → Text
+  word ↦ characters word ▷ (first ∷ rest ↦ upper (text first) ⧺ from_characters rest; [] ↦ "")
+
+ordered : List Row → List Row
+  rows ↦ unique_by
+      (sorted_by (keep rows (row ↦ is_mention_name row.name)) (a, b ↦
+          (lower a.name, a.name) ≤ (lower b.name, b.name)))
+      (row ↦ row.name)
+
+skills_from : List Json → List Row
+  all ↦ ordered (flat_map (keep all (one ↦ is_true one "enabled")) (one ↦ text_at one "name" ▷ (
+      Some name ↦ [Row Skill name (shown_name name) ""];
+      None      ↦ [])))
+
+commands_from : List Json → List Row
+  all ↦ ordered (flat_map all (one ↦ text_at one "name" ▷ (
+      Some name ↦ [Row Command name name
+          (command_detail (text_at one "hint") (text_at one "description" ▷ (
+              Some words ↦ words;
+              None       ↦ "")))];
+      None      ↦ [])))
+
+command_detail : Maybe Text × Text → Text
+  None, words       ↦ words
+  Some hint, ""     ↦ hint
+  Some hint, words  ↦ hint ⧺ " · " ⧺ words
+
+connectors_in : Json → List Row
+  settings ↦ servers_in settings ▷ (
+      None     ↦ [];
+      Some all ↦ ordered (flat_map all (one ↦ one ▷ (
+          market.Server name place ↦ [Row Connector name name place];
+          _                        ↦ []))))
+
+titled : List Thread → List (Thread × Text)
+  threads ↦ flat_map (sorted_by threads is_newer) (thread ↦ thread.title ▷ (
+      Some title ↦ is_thread_title title ▷ (True ↦ [(thread, title)]; False ↦ []);
+      None       ↦ []))
+
+is_newer : Thread × Thread → Bool
+  a, b ↦ (a.activity_seq, a.seq, a.id) ≥ (b.activity_seq, b.seq, b.id)
+
+threads_offered : List Thread × List Project × Maybe Text → List Row
+  threads, projects, own ↦ map
+      (unique_by (titled (keep threads (thread ↦ ¬ thread.is_archived ∧ Some thread.id ≠ own)))
+          ((_, title) ↦ title))
+      ((thread, title) ↦
+          Row Talk title title (find_first projects (project ↦ project.id = thread.project_id) ▷ (
+              Some project ↦ project.name;
+              None         ↦ "")))
+
+titles_known : List Thread × Maybe Text → List Text
+  threads, own ↦ map (titled (keep threads (thread ↦ Some thread.id ≠ own))) ((_, title) ↦ title)
+
+Ranked = Ranked {rank : ℤ, at : ℤ, row : Row}
+
+matching : List Row × Trigger → List Row
+  rows, found ↦ found.sigil = '/' ∧ ¬ found.is_first ▷ (
+      True  ↦ [];
+      False ↦ map (sorted_by ranked is_before) (one ↦ one.row))
+      where query  = lower (trimmed found.query),
+            ranked = flat_map (numbered rows) (at, row ↦ row.kind = Command ∧ ¬ found.is_first ▷ (
+                True  ↦ [];
+                False ↦ rank row query ▷ (Some rank ↦ [Ranked rank at row]; None ↦ [])))
+
+is_before : Ranked × Ranked → Bool
+  a, b ↦ (place a.row.kind, a.rank, a.at) ≤ (place b.row.kind, b.rank, b.at)
+
+place : Kind → ℤ
+  Command    ↦ 0
+  Skill      ↦ 1
+  Connector  ↦ 2
+  Talk       ↦ 3
+
+rank : Row × Text → Maybe ℤ
+  row, query ↦ (
+          query = "" ∨ starts_with name query,
+          any (words title) (word ↦ starts_with word query),
+          holds name query ∨ holds title query)
+      ▷ ((True, _, _) ↦ Some 0; (_, True, _) ↦ Some 1; (_, _, True) ↦ Some 2; _ ↦ None)
+      where name  = lower row.name,
+            title = lower row.title
+
+words : Text → List Text
+  text ↦ split text " "
+
+first_of : List Row × Trigger → ℤ
+  rows, found ↦ find_first (numbered rows) ((_, row) ↦ sigil_of row.kind = found.sigil) ▷ (
+      Some (n, _) ↦ n;
+      None        ↦ 0)
+
+replaced : Text × Trigger × Row → Text × ℤ
+  text, found, row ↦ (between text 0 found.from ⧺ put ⧺ rest, found.from + #(bytes put))
+      where tail        = between text found.until (#(bytes text)),
+            (gap, rest) = characters tail ▷ (
+                c ∷ more ↦ is_space c ▷ (True ↦ (c, from_characters more); False ↦ (' ', tail));
+                []       ↦ (' ', "")),
+            put         = from_characters [sigil_of row.kind] ⧺ row.name ⧺ from_characters [gap]
+
+put_in : Text × ℤ × Text → Text × ℤ
+  text, at, title ↦ (before ⧺ put ⧺ between text at (#(bytes text)), at + #(bytes put))
+      where before = between text 0 at,
+            lead   = last (characters before) ▷ (
+                Some c ↦ is_space c ▷ (True ↦ ""; False ↦ " ");
+                None   ↦ ""),
+            put    = lead ⧺ "@" ⧺ title ⧺ " "
+
+test put_in from "editor-composer src/composer/view/dispatch.rs, DroppedThread"
+  ("", 0, "Fix it")      ↦ ("@Fix it ", 8)
+  ("see", 3, "Fix it")   ↦ ("see @Fix it ", 12)
+  ("a  b", 2, "Fix it")  ↦ ("a @Fix it  b", 10)
+
+rows_for : Text → List Text
+  text ↦ trigger text (#(bytes text)) ▷ (
+      Some found ↦ map (matching sample found) (row ↦ row.title);
+      None       ↦ [])
+
+sample : List Row = [
+    Row Command "review" "review" "",
+    Row Skill "code-review" "Code Review" "",
+    Row Skill "plugin:revise" "Revise" "",
+    Row Connector "preview" "preview" "",
+    Row Talk "Fix the review page" "Fix the review page" ""]
+
+test rows_for from "crates/editor-composer/src/composer/mentions.rs"
+  "/rev"      ↦ ["review", "Code Review", "Revise", "preview", "Fix the review page"]
+  "ask /rev"  ↦ []
+  "ask @rev"  ↦ ["Code Review", "Revise", "preview", "Fix the review page"]
+  "ask@rev"   ↦ []
+  "$zebra"    ↦ []
+
+put_at : Text × ℤ → Text × ℤ
+  text, caret ↦ trigger text caret ▷ (
+      Some found ↦ replaced text found (Row Skill "pdf" "Pdf" "");
+      None       ↦ (text, -1))
+
+test put_at from "crates/editor-composer/src/composer/mentions.rs, replacement"
+  ("read @pd now", 7)  ↦ ("read $pdf now", 10)
+  ("é @", 4)           ↦ ("é $pdf ", 8)
+  ("read", 4)          ↦ ("read", -1)
+
+test shown_name from "crates/editor-composer/src/composer/mentions.rs, display_name"
+  "plugin:release-notes_for" ↦ "Release Notes For"

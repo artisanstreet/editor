@@ -1,0 +1,226 @@
+gives Modules ⊎, modules_of, is_dark
+
+use std/data/array (array_of, list_of)
+use std/data/list (drop, flat_map, range, take)
+use std/data/map (Map, empty, find, put)
+
+Modules = Modules {size : ℤ, dark : Map ℤ Bool}
+
+check_words : Array ℤ =
+    array_of [10, 16, 26, 18, 24, 16, 18, 22, 22, 26, 30, 22, 22, 24, 24, 28, 28, 26, 26, 26]
+
+block_counts : Array ℤ = array_of [1, 1, 1, 2, 2, 4, 4, 4, 5, 5, 5, 8, 9, 9, 10, 10, 11, 13, 14, 16]
+
+largest_version = 20
+
+is_dark : Modules × ℤ × ℤ → Bool
+  modules, x, y ↦ find modules.dark (y * modules.size + x) = Some True
+
+size_of : ℤ → ℤ
+  version ↦ version * 4 + 17
+
+raw_bits : ℤ → ℤ
+  version ↦ (16 * version + 128) * version + 64
+      - (version ≥ 2 ▷ (
+          False ↦ 0;
+          True  ↦ (25 * aligned - 10) * aligned - 55 + (version ≥ 7 ▷ (True ↦ 36; False ↦ 0))))
+      where aligned = version / 7 + 2
+
+data_words : ℤ → ℤ
+  version ↦
+      raw_bits version / 8 - item_at check_words (version - 1) * item_at block_counts (version - 1)
+
+count_bits : ℤ → ℤ
+  version ↦ version < 10 ▷ (True ↦ 8; False ↦ 16)
+
+fitting : ℤ × ℤ → Maybe ℤ
+  length, version ↦ find_fitting length (range version largest_version)
+
+find_fitting : ℤ × List ℤ → Maybe ℤ
+  _, []                     ↦ None
+  length, version ∷ larger  ↦ 4 + count_bits version + 8 * length ≤ 8 * data_words version ▷ (
+      True  ↦ Some version;
+      False ↦ find_fitting length larger)
+
+modules_of : Text → Maybe Modules
+  text ↦ fitting (#(bytes text)) 1 ▷ (
+      None         ↦ None;
+      Some version ↦ Some (drawn version (all_words version (list_of (bytes text)))))
+
+up_to : ℤ → List ℤ
+  count ↦ range 0 (count - 1)
+
+bits_of : ℤ × ℤ → List Bool
+  value, count ↦ map (up_to count) (at ↦ word_bit value (count - 1 - at))
+
+words_of : List Bool → List ℤ
+  bits ↦ map (up_to (#bits / 8)) (at ↦ fold (take (drop bits (at * 8)) 8) 0 (sum, bit ↦
+      sum * 2 + (bit ▷ (True ↦ 1; False ↦ 0))))
+
+content_words : ℤ × List ℤ → List ℤ
+  version, content ↦
+      take (words_of (closed ⧺ padding) ⧺ filling (data_words version)) (data_words version)
+      where bits    = bits_of 4 4 ⧺ bits_of (#content) (count_bits version)
+                ⧺ flat_map content (word ↦ bits_of word 8),
+            closed  = bits ⧺ take (bits_of 0 4) (data_words version * 8 - #bits),
+            padding = bits_of 0 ((8 - #closed mod 8) mod 8)
+
+filling : ℤ → List ℤ
+  count ↦ map (up_to count) (at ↦ at mod 2 = 0 ▷ (True ↦ 236; False ↦ 17))
+
+times : ℤ × ℤ → ℤ
+  a, b ↦ fold (up_to 8) 0 (sum, at ↦
+      (sum * 2 ⊕ (sum ≥ 128 ▷ (True ↦ 285; False ↦ 0)))
+          ⊕ (word_bit b (7 - at) ▷ (True ↦ a; False ↦ 0)))
+
+divisor : ℤ → List ℤ
+  degree ↦ grown (map (up_to degree) (at ↦ at = degree - 1 ▷ (True ↦ 1; False ↦ 0))) 1 degree
+
+grown : List ℤ × ℤ × ℤ → List ℤ
+  kept, root, left  ↦ grown (next_divisor kept root) (times root 2) (left - 1)   when left > 0
+  kept, _, _        ↦ kept
+
+next_divisor : List ℤ × ℤ → List ℤ
+  a ∷ b ∷ rest, root  ↦ (times a root ⊕ b) ∷ next_divisor (b ∷ rest) root
+  [a], root           ↦ [times a root]
+  [], _               ↦ []
+
+checks : List ℤ × List ℤ → List ℤ
+  content, by ↦ fold content (map by (_ ↦ 0)) (left, word ↦ left ▷ (
+      first ∷ rest ↦ added (rest ⧺ [0]) (map by (one ↦ times one (word ⊕ first)));
+      []           ↦ []))
+
+added : List ℤ × List ℤ → List ℤ
+  a ∷ more, b ∷ others  ↦ (a ⊕ b) ∷ added more others
+  _, _                  ↦ []
+
+all_words : ℤ × List ℤ → List ℤ
+  version, content ↦ woven blocks ⧺ woven (map blocks (block ↦ checks block by))
+      where count  = item_at block_counts (version - 1),
+            total  = data_words version,
+            short  = total / count,
+            longer = total mod count,
+            blocks = split_up (content_words version content) (map (up_to count) (at ↦
+                at < count - longer ▷ (True ↦ short; False ↦ short + 1))),
+            by     = divisor (item_at check_words (version - 1))
+
+split_up : List ℤ × List ℤ → List (List ℤ)
+  _, []                ↦ []
+  words, size ∷ sizes  ↦ take words size ∷ split_up (drop words size) sizes
+
+woven : List (List ℤ) → List ℤ
+  blocks ↦ flat_map
+      (up_to (fold blocks 0 (most, block ↦ #block > most ▷ (True ↦ #block; False ↦ most))))
+      (at ↦ flat_map blocks (block ↦ take (drop block at) 1))
+
+centres : ℤ → List ℤ
+  1        ↦ []
+  version  ↦ 6 ∷ map (reverse (up_to (count - 1))) (at ↦ size_of version - 7 - at * step)
+      where count = version / 7 + 2,
+            step  = (version * 8 + count * 3 + 5) / (count * 4 - 4) * 2
+
+Spot = Spot Bool ⊎ Open
+
+far : ℤ × ℤ → ℤ
+  a, b ↦ size_from a > size_from b ▷ (True ↦ size_from a; False ↦ size_from b)
+
+size_from : ℤ → ℤ
+  n ↦ n < 0 ▷ (True ↦ -n; False ↦ n)
+
+spot : ℤ × List ℤ × ℤ × ℤ → Spot
+  size, _, x, y        ↦ finder (far (x - 3) (y - 3)) size x y          when x < 9 ∧ y < 9
+  size, _, x, y        ↦ finder (far (x - size + 4) (y - 3)) size x y   when x ≥ size - 8 ∧ y < 9
+  size, _, x, y        ↦ finder (far (x - 3) (y - size + 4)) size x y   when x < 9 ∧ y ≥ size - 8
+  size, _, x, y        ↦ version_spot size (x - size + 11) y
+      when size ≥ 45 ∧ x ≥ size - 11 ∧ y < 6
+  size, _, x, y        ↦ version_spot size (y - size + 11) x
+      when size ≥ 45 ∧ y ≥ size - 11 ∧ x < 6
+  _, [], x, y          ↦ timing x y
+  size, middles, x, y  ↦ (near middles x, near middles y) ▷ (
+      (Some across, Some down) ↦ is_corner size (x - across) (y - down) ▷ (
+          True  ↦ timing x y;
+          False ↦ Spot (far across down ≠ 1));
+      _                        ↦ timing x y)
+
+is_corner : ℤ × ℤ × ℤ → Bool
+  size, x, y ↦ x = 6 ∧ y = 6 ∨ x = 6 ∧ y = size - 7 ∨ x = size - 7 ∧ y = 6
+
+near : List ℤ × ℤ → Maybe ℤ
+  [], _              ↦ None
+  middle ∷ rest, at  ↦ size_from (at - middle) ≤ 2 ▷ (
+      True  ↦ Some (at - middle);
+      False ↦ near rest at)
+
+timing : ℤ × ℤ → Spot
+  x, y ↦ x = 6 ∨ y = 6 ▷ (True ↦ Spot ((x + y) mod 2 = 0); False ↦ Open)
+
+finder : ℤ × ℤ × ℤ × ℤ → Spot
+  away, size, x, y ↦ x = 6 ∨ y = 6 ▷ (
+      True  ↦ away ≤ 4 ▷ (True ↦ Spot (away ≠ 2 ∧ away ≠ 4); False ↦ timing x y);
+      False ↦ x = 8 ∨ y = 8 ▷ (
+          True  ↦ Spot (format_bit size x y);
+          False ↦ Spot (away ≠ 2 ∧ away ≠ 4)))
+
+format_word = 21522
+
+format_bit : ℤ × ℤ × ℤ → Bool
+  size, 8, y  ↦ True                                   when y = size - 8
+  size, 8, y  ↦ word_bit format_word (y - size + 15)   when y > size - 8
+  size, x, 8  ↦ word_bit format_word (size - 1 - x)    when x ≥ size - 8
+  _, 8, 7     ↦ word_bit format_word 6
+  _, 8, 8     ↦ word_bit format_word 7
+  _, 7, 8     ↦ word_bit format_word 8
+  _, 8, y     ↦ word_bit format_word y
+  _, x, _     ↦ word_bit format_word (14 - x)
+
+word_bit : ℤ × ℤ → Bool
+  word, at ↦ word / 2^(at mod 32) mod 2 = 1
+
+version_spot : ℤ × ℤ × ℤ → Spot
+  size, a, b ↦ Spot (word_bit (version_word ((size - 17) / 4)) (b * 3 + a))
+
+version_word : ℤ → ℤ
+  version ↦ version * 4096 + fold (up_to 12) version (left, _ ↦ left * 2 ⊕ (left / 2048 * 7973))
+
+snaking : ℤ → List (ℤ × ℤ)
+  size ↦ flat_map (up_to ((size - 1) / 2)) (pair ↦ column_at size (size - 1 - pair * 2))
+
+column_at : ℤ × ℤ → List (ℤ × ℤ)
+  size, right ↦ flat_map (up_to size) (down ↦
+      (is_rising ▷ (True ↦ size - 1 - down; False ↦ down)) ▷ (y ↦ [(edge, y), (edge - 1, y)]))
+      where edge      = right ≤ 6 ▷ (True ↦ right - 1; False ↦ right),
+            is_rising = (edge + 1) / 2 mod 2 = 0
+
+drawn : ℤ × List ℤ → Modules
+  version, words ↦ Modules size
+      (coloured (fixed size middles) (keep (snaking size) ((x, y) ↦ spot size middles x y = Open))
+          (flat_map words (word ↦ bits_of word 8)) size)
+      where size    = size_of version,
+            middles = centres version
+
+fixed : ℤ × List ℤ → Map ℤ Bool
+  size, middles ↦ fold (up_to (size * size)) empty (kept, at ↦
+      spot size middles (at mod size) (at / size) ▷ (Spot dark ↦ put kept at dark; Open ↦ kept))
+
+coloured : Map ℤ Bool × List (ℤ × ℤ) × List Bool × ℤ → Map ℤ Bool
+  kept, [], _, _                           ↦ kept
+  kept, (x, y) ∷ places, [], size          ↦
+      coloured (put kept (y * size + x) ((x + y) mod 2 = 0)) places [] size
+  kept, (x, y) ∷ places, bit ∷ bits, size  ↦
+      coloured (put kept (y * size + x) (bit ≠ ((x + y) mod 2 = 0))) places bits size
+
+test data_words from "ISO/IEC 18004, table 7, level M"
+  1   ↦ 16
+  7   ↦ 124
+  10  ↦ 216
+  20  ↦ 669
+
+test version_word from "ISO/IEC 18004, table D.1"
+  7   ↦ 31892
+  20  ↦ 84390
+
+test centres from "ISO/IEC 18004, table E.1"
+  1   ↦ []
+  2   ↦ [6, 18]
+  7   ↦ [6, 22, 38]
+  20  ↦ [6, 34, 62, 90]

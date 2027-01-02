@@ -1,0 +1,132 @@
+gives arriving, lost
+
+use client/buttons (Weight, button)
+use client/icons as icons
+use client/icons (icon)
+use client/notices/advice (Advice, advice_on)
+use client/notices/reach (Reach, Phase)
+use client/notices/sheen (ink_away, ink_back)
+use client/pages/pages (Page)
+use client/parts (full, none, column, cover, pressing, below)
+use client/rail (lettered_mark)
+use client/shapes (pane)
+use client/state (Message)
+use client/theme (Tones, raised, toward)
+use client/words as words
+use element (Element, Lettering, Look, Paint, Stance, forever, look, box, phrase)
+use flex (Pack)
+use layout (Length, Sides, Align, Frame, frame)
+use motion (Curve, eased)
+use role as roles
+use std/data/list (range)
+use text/paragraph (Flowing)
+
+entering = Curve (0.0, 0.0) (0.2, 1.0)
+
+leaving = Curve (0.4, 0.0) (1.0, 1.0)
+
+gentle = Curve (0.45, 0.0) (0.55, 1.0)
+
+shrunk = 0.975
+
+arriving : Reach × Element Message → Element Message
+  reach, element ↦ element {
+      key = Some "workspace",
+      lives = 0.32,
+      look = (touch ↦ reach.phase ▷ (
+          Returning ↦ shown_by (eased entering (touch.age / 0.32));
+          _         ↦ look))}
+
+shown_by : F64 → Look
+  progress ↦ look {
+      opacity = progress,
+      stance = Some (Stance (shrunk + (1.0 - shrunk) * progress) (0.5, 0.45) (0.0, 0.0))}
+
+lost : Tones × Reach → List (Element Message)
+  t, reach ↦ reach.phase ▷ (
+      Leaving   ↦ [covering [veil t, sheening t "away" ink_away]];
+      Away      ↦ [covering [veil t, sheening t "away" ink_away]];
+      Explained ↦
+          [covering [veil t, sheening t "away" ink_away, message t (advice_on reach), gear t]];
+      Returning ↦ [sheening t "back" ink_back];
+      _         ↦ [])
+
+covering : List (Element Message) → Element Message
+  children ↦ (box (frame {pinned = Some cover, align = Centred, pack = AtMiddle}) children) {
+      key = Some "lost"}
+
+veil : Tones → Element Message
+  t ↦ (box (frame {pinned = Some cover}) []) {
+      lives = 0.26,
+      look = (touch ↦
+          look {fill = Some (raised t t.frame 0.55), opacity = eased leaving (touch.age / 0.26)})}
+
+mark_left = 18.3
+
+mark_top = 52.21
+
+mark_width = 48.0
+
+overhang = 4.0
+
+first_column = floor mark_left
+
+sheening : Tones × Text × (F64 × F64 → F64) → Element Message
+  t, key, ink ↦ (box
+      (frame {
+          pinned = Some (Sides (Pixels first_column) (Pixels (mark_top - overhang)) Auto Auto),
+          width = Pixels (mark_width + 1.0),
+          height = Pixels 80.0})
+      (map (range 0 48) (n ↦ sliver t ink n)))
+      {
+          key = Some ("wordmark " ⧺ key),
+          role = roles.Picture,
+          said = roles.unsaid {name = "Artisan"}}
+
+sliver : Tones × (F64 × F64 → F64) × ℤ → Element Message
+  t, ink, n ↦ box
+      (frame {
+          pinned = Some (Sides (Pixels (float n)) none Auto none),
+          width = Pixels 1.0,
+          clips = True})
+      [lettered_mark (mark_left - (first_column + float n)) overhang (letter ↦ letter {
+          lives = forever,
+          look =
+              (touch ↦ look {ink = Some (Solid (toward t.muted t.text (ink across touch.age)))})})]
+      where across = ((first_column + float n) + 0.5 - mark_left) / mark_width
+
+rising : F64 × F64 × F64 × Curve × Element Message → Element Message
+  wait, time, climb, curve, element ↦ element {
+      lives = wait + time,
+      look = (touch ↦
+          eased curve ((touch.age - wait) / time) ▷ (progress ↦ (element.look touch) {
+          opacity = progress,
+          stance = Some (Stance 1.0 (0.5, 0.5) (0.0, climb * (1.0 - progress)))}))}
+
+message : Tones × Advice → Element Message
+  t, advice ↦ box (column {align = Centred, shrink = 0.0})
+      (rising 0.0 0.5 3.0 gentle
+              (box (column {align = Centred, most_width = Pixels 360.0, shrink = 0.0}) [
+                  line advice.say (words.label {weight = Some 500}),
+                  line advice.why (words.within words.label t.muted)])
+          ∷ (advice.remedy ▷ (
+              Some name ↦ [below 16.0 (button t Primary name True PairingAgain)];
+              None      ↦ [])))
+
+line : Text × Lettering → Element Message
+  words_on, lettering ↦ phrase words_on (lettering {flowing = Some Folded})
+
+gear : Tones → Element Message
+  t ↦ rising 0.3 0.4 6.0 entering
+      (box
+          (frame {
+              pinned = Some (Sides (Pixels 12.0) Auto Auto (Pixels 12.0)),
+              width = Pixels 40.0,
+              height = Pixels 40.0})
+          [(pressing
+              (box (frame {width = full, height = full, align = Centred, pack = AtMiddle}) [icon
+                  icons.settings 16.0 t.muted])
+              (Visited Settings))
+              {
+                  look = (touch ↦
+                      look {face = touch.hovered ▷ (True ↦ Some (pane t 10.0); False ↦ None)})}])

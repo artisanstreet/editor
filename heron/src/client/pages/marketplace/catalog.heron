@@ -1,0 +1,267 @@
+gives Listing ⊎, Item ⊎, Key ⊎, Kind ⊎, catalog_from, listings_from, servers_in, attention_in,
+    items_of, item_name, key_of, is_managed, admits, searched, offers_of, meta_of, detail_of,
+    attention_of, quarantine_words
+
+use api/engine (EngineId, display_name, engine_name, engines)
+use api/skill (CatalogSkill, SkillEngineState, SkillEngineStatus, SkillOrigin)
+use json (at, items_at, read, text_at)
+use std/data/list (any, find_first, flat_map, sorted_by)
+use std/format/json (Json)
+use std/text/text (holds, lower, starts_with)
+use text/spacing (trimmed)
+use wire
+
+Listing = Listing {id : Text, name : Text, publisher : Text, installs : ℤ}
+Item    = Known CatalogSkill ⊎ Server {name : Text, target : Text} ⊎ Offered Listing ℤ
+Key     = SkillKey Text ⊎ ServerKey Text ⊎ ListingKey Text
+Kind    = All ⊎ Skills ⊎ Servers
+
+skill_styles : Text → Style
+  "CatalogSkill"      ↦
+      plain_style {names = [("is_enabled", "enabled")], dropped = [("description", Str "")]}
+  "SkillEngineState"  ↦ plain_style {dropped = [("reason", Null)]}
+  "EngineId"          ↦ plain_style {names = [("OpenCode", "opencode")]}
+  _                   ↦ plain_style
+
+catalog_from : Json → List CatalogSkill ✗ Unfit
+  value ↦ decoded value shape skill_styles
+
+listings_from : Json → List Listing ✗ Unfit
+  value ↦ decoded value shape skill_styles
+
+servers_in : Json → Maybe (List Item)
+  settings ↦ at settings "mcp_servers" ▷ (
+      Null    ↦ Some [];
+      Arr all ↦ any all (server ↦ text_at server "name" = None) ▷ (
+          True  ↦ None;
+          False ↦ Some (flat_map all server_from));
+      _       ↦ None)
+
+server_from : Json → List Item
+  server ↦ text_at server "name" ▷ (
+      Some name ↦ [Server name (text_at server "url" ▷ (
+          Some url ↦ url;
+          None     ↦ join (command_of server) " "))];
+      None      ↦ [])
+
+command_of : Json → List Text
+  server ↦ (text_at server "command" ▷ (Some command ↦ [command]; None ↦ [""]))
+      ⧺ flat_map (items_at server "args" ▷ (Some all ↦ all; None ↦ [])) (arg ↦ arg ▷ (
+          Str text ↦ [text];
+          _        ↦ []))
+
+attention_in : Json → Maybe Text
+  prompt ↦ (items_at prompt "candidates", drifted prompt) ▷ (
+      (Some (_ ∷ _), _) ↦
+          Some "Your engines have different global prompts. Choose the one Artisan keeps.";
+      (_, [])           ↦ None;
+      (_, names)        ↦
+          Some ("The global prompt was edited outside Artisan in " ⧺ named_together names ⧺ "."))
+
+drifted : Json → List Text
+  prompt ↦ map
+      (keep engines (engine ↦
+          any (items_at prompt "engines" ▷ (Some all ↦ all; None ↦ [])) (state ↦
+              text_at state "engine" = Some (engine_name engine)
+                  ∧ text_at state "status" = Some "drifted")))
+      display_name
+
+named_together : List Text → Text
+  []            ↦ "no engine"
+  [one]         ↦ one
+  [one, other]  ↦ one ⧺ " and " ⧺ other
+  one ∷ rest    ↦ one ⧺ ", " ⧺ named_together rest
+
+items_of : List CatalogSkill × List Item → List Item
+  skills, servers ↦
+      of_origin skills FirstParty ⧺ of_origin skills User ⧺ servers ⧺ of_origin skills Discovered
+
+of_origin : List CatalogSkill × SkillOrigin → List Item
+  skills, origin ↦ map (keep skills (skill ↦ skill.origin = origin)) (skill ↦ Known skill)
+
+item_name : Item → Text
+  Known skill        ↦ skill.name
+  Server name _      ↦ name
+  Offered listing _  ↦ listing.name
+
+detail_of : Item → Text
+  Known skill      ↦ skill.description
+  Server _ target  ↦ target
+  Offered _ _      ↦ ""
+
+key_of : Item → Key
+  Known skill        ↦ SkillKey skill.id
+  Server name _      ↦ ServerKey name
+  Offered listing _  ↦ ListingKey listing.id
+
+is_managed : Item → Bool
+  Known skill  ↦ skill.origin ≠ Discovered
+  _            ↦ True
+
+admits : Kind × Item → Bool
+  All, _               ↦ True
+  Servers, Server _ _  ↦ True
+  Servers, _           ↦ False
+  Skills, Server _ _   ↦ False
+  Skills, _            ↦ True
+
+searched : List Item × Text → List Item
+  items, query ↦ map
+      (sorted_by
+          (flat_map items (item ↦ rank_of item sought ▷ (Some rank ↦ [(rank, item)]; None ↦ [])))
+          ((a, _), (b, _) ↦ a ≤ b))
+      ((_, item) ↦ item)
+      where sought = lower (trimmed query)
+
+rank_of : Item × Text → Maybe ℤ
+  item, sought  ↦ Some 0   when starts_with (lower (item_name item)) sought
+  item, sought  ↦ Some 1   when holds (lower (item_name item)) sought
+  item, sought  ↦ Some 2   when holds (lower (detail_of item)) sought
+  _, _          ↦ None
+
+offers_of : List Listing × List Item → List Item
+  listings, items ↦ keep (gathered listings []) (offer ↦
+      ¬ any items (item ↦ item ▷ (Known skill ↦ skill.name = item_name offer; _ ↦ False)))
+
+gathered : List Listing × List Item → List Item
+  [], offers              ↦ offers
+  listing ∷ rest, offers  ↦ any offers (offer ↦ item_name offer = listing.name) ▷ (
+      True  ↦ gathered rest (map offers (offer ↦ joined_by offer listing));
+      False ↦ gathered rest (offers ⧺ [Offered listing 0]))
+
+joined_by : Item × Listing → Item
+  Offered kept others, listing  ↦
+      Offered (listing.installs > kept.installs ▷ (True ↦ listing; False ↦ kept)) (others + 1)
+      when kept.name = listing.name
+  offer, _                      ↦ offer
+
+counted : ℤ × Text × Text → Text
+  n, one, many ↦ decimal n ⧺ " " ⧺ (n = 1 ▷ (True ↦ one; False ↦ many))
+
+meta_of : Item → Text
+  Known skill             ↦ source_of skill ⧺ " · " ⧺ counted skill.file_count "file" "files"
+      ⧺ " · " ⧺ size_words skill.byte_count
+  Server _ _              ↦ "MCP server"
+  Offered listing others  ↦ listing.publisher ⧺ " · " ⧺ installs_words listing.installs
+      ⧺ (others = 0 ▷ (
+          True  ↦ "";
+          False ↦ " · " ⧺ counted others "other publisher" "other publishers"))
+
+source_of : CatalogSkill → Text
+  skill ↦ skill.origin ▷ (
+      FirstParty ↦ "Artisan";
+      User       ↦ "Your skill";
+      Discovered ↦ "Quarantined from "
+          ⧺ named_together
+              (map (keep skill.engines (state ↦ state.status = Native)) (state ↦
+                  display_name state.engine)))
+
+size_words : ℤ → Text
+  size  ↦ decimal size ⧺ " B"                      when size < 1024
+  size  ↦ decimal (rounded_up size 1024) ⧺ " KB"   when size < 1024 * 1024
+  size  ↦ decimal (rounded_up size (1024 * 1024)) ⧺ " MB"
+
+rounded_up : ℤ × ℤ → ℤ
+  size, unit ↦ (size + unit - 1) / unit
+
+installs_words : ℤ → Text
+  n  ↦ counted n "install" "installs"      when n < 1000
+  n  ↦ decimal (n / 1000) ⧺ "K installs"   when n < 1000000
+  n  ↦ decimal (tenths / 10) ⧺ "." ⧺ decimal (tenths mod 10) ⧺ "M installs"
+      where tenths = (n + 50000) / 100000
+
+attention_of : Item → Maybe Text
+  Known skill  ↦ find_first skill.engines (state ↦
+          (state.status = Conflict ∨ state.status = Failed) ∧ state.reason ≠ None)
+      ▷ (Some state ↦ state.reason; None ↦ None)
+  _            ↦ None
+
+quarantine_words : List Item → Maybe Text
+  items ↦ flat_map items (item ↦ item ▷ (
+          Known skill ↦ skill.origin = Discovered ▷ (True ↦ [skill]; False ↦ []);
+          _           ↦ []))
+      ▷ (
+          []     ↦ None;
+          skills ↦ Some
+              ("Quarantined " ⧺ counted (#skills) "skill" "skills" ⧺ " from "
+                  ⧺ named_together
+                      (map
+                          (keep in_name_order (engine ↦ any skills (skill ↦
+                              any skill.engines (state ↦
+                                  state.engine = engine
+                                      ∧ (state.status = Native ∨ state.status = Synced)))))
+                          display_name) ⧺ " that Artisan didn't install."))
+
+in_name_order = [Antigravity, Claude, Codex, OpenCode]
+
+listed : Text × ℤ → Listing
+  name, installs ↦ Listing (name ⧺ decimal installs) name "someone" installs
+
+from_store : List (Text × ℤ) → List (Text × Text)
+  listings ↦ map (offers_of (map listings listed) [Known (skill "mine" User Synced)]) (offer ↦
+      (item_name offer, meta_of offer))
+
+skill : Text × SkillOrigin × SkillEngineStatus → CatalogSkill
+  name, origin, status ↦ CatalogSkill name name "Writes things" origin True 2 7000 [SkillEngineState
+      Claude status (Some "why")]
+
+test from_store from "editor-marketplace src/marketplace/presentation.rs"
+  [("pdf", 12), ("mine", 9), ("pdf", 261000)]  ↦
+      [("pdf", "someone · 261K installs · 1 other publisher")]
+  [("a", 1), ("b", 1250000)]                   ↦
+      [("a", "someone · 1 install"), ("b", "someone · 1.3M installs")]
+
+found_named : Text → List Text
+  query ↦ map
+      (searched
+          [
+              Server "files" "npx server-pdf",
+              Known (skill "my-pdf" User Synced),
+              Known (skill "pdf" User Synced)]
+          query)
+      item_name
+
+test found_named from "editor-marketplace src/marketplace/presentation.rs"
+  " PDF "   ↦ ["pdf", "my-pdf", "files"]
+  "writes"  ↦ ["my-pdf", "pdf"]
+  "none"    ↦ []
+
+quarantined : List SkillOrigin → Maybe Text
+  origins ↦ quarantine_words (map origins (origin ↦ Known (skill "a" origin Native)))
+
+test quarantined from "editor-marketplace src/marketplace/presentation.rs"
+  [User]                    ↦ None
+  [Discovered]              ↦
+      Some "Quarantined 1 skill from Claude Code that Artisan didn't install."
+  [Discovered, Discovered]  ↦
+      Some "Quarantined 2 skills from Claude Code that Artisan didn't install."
+
+servers_read : Text → Maybe (List Item)
+  text ↦ servers_in (read text ▷ (✗ _ ↦ Null))
+
+test servers_read from "artisan-api src/extensions.rs McpServer"
+  "{}"  ↦ Some []
+  "{\"mcp_servers\": {}}"                      ↦ None
+  "{\"mcp_servers\": [{\"command\": \"a\"}]}"  ↦ None
+  "{\"mcp_servers\": [{\"name\": \"a\", \"command\": \"npx\", \"args\": [\"-y\", \"b\"]}]}"  ↦
+      Some [Server "a" "npx -y b"]
+  "{\"mcp_servers\": [{\"name\": \"a\", \"url\": \"https://x\"}]}"  ↦ Some [Server "a" "https://x"]
+
+attention_read : Text → Maybe Text
+  text ↦ attention_in (read text ▷ (✗ _ ↦ Null))
+
+test attention_read from "editor-marketplace src/marketplace/presentation.rs"
+  "{\"candidates\": [], \"engines\": [{\"engine\": \"claude\", \"status\": \"synced\"}]}"  ↦ None
+  "{\"engines\": [{\"engine\": \"claude\", \"status\": \"drifted\"}]}"                     ↦
+      Some "The global prompt was edited outside Artisan in Claude Code."
+  "{\"candidates\": [{\"id\": \"a\"}], \"engines\": []}"  ↦
+      Some "Your engines have different global prompts. Choose the one Artisan keeps."
+
+skills_read : Text → Maybe (List CatalogSkill)
+  text ↦ catalog_from (read text ▷ (✗ _ ↦ Null)) ▷ (skills ↦ Some skills; ✗ _ ↦ None)
+
+test skills_read from "artisan-api src/extensions.rs CatalogSkill"
+  "[{\"id\": \"a\", \"name\": \"b\", \"origin\": \"first_party\", \"enabled\": true, \"file_count\": 1, \"byte_count\": 2, \"engines\": [{\"engine\": \"opencode\", \"status\": \"engine_absent\"}]}]"  ↦
+      Some [CatalogSkill "a" "b" "" FirstParty True 1 2 [SkillEngineState OpenCode EngineAbsent
+          None]]
+  "{}"  ↦ None

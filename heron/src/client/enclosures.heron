@@ -1,0 +1,189 @@
+gives Enclosure ⊎, Placing ⊎, Origin ⊎, Load ⊎, Standing ⊎, Packed ⊎, packed, landed, without,
+    repacked, standing, kept_in_text, is_spoilt, twin_of, reminded
+
+use client/mentions/marks (mark_of)
+use std/data/list (any, find_first)
+use std/system/path (file_name, extension)
+use std/text/text (characters, from_characters, holds, lower)
+
+Origin    = AtPath Text ⊎ InHand (Array Byte)
+Load      = Packing
+          ⊎ Uploaded {hash : Text}
+          ⊎ Linked {path : Text, is_folder : Bool}
+          ⊎ Elsewhere {host : Text, path : Text, is_folder : Bool}
+          ⊎ Spoilt Text
+Placing   = Loose ⊎ InText ⊎ Erased
+Enclosure = Enclosure {
+    id : ℤ,
+    name : Text,
+    is_image : Bool,
+    origin : Origin,
+    load : Load,
+    placing : Placing,
+    nudges : ℤ}
+Standing  = Vacant ⊎ Waiting ⊎ Blocked Text ⊎ Sendable {text : Text, images : List Text}
+Packed    = Packed {all : List Enclosure, added : List Enclosure, why : Maybe Text}
+
+most_images = 128
+
+most_files = 32
+
+image_kinds = [
+    "png", "apng", "jpg", "jpeg", "gif", "webp", "avis", "avif", "heic", "heif", "bmp", "tif",
+    "tiff", "ico"]
+
+packed : List Enclosure × List Origin × ℤ → Packed
+  all, origins, id ↦ fold origins (Packed all [] None, id) ((so_far, id), origin ↦
+          (with_one so_far (fresh origin id), id + 1))
+      ▷ ((done, _) ↦ done)
+
+fresh : Origin × ℤ → Enclosure
+  AtPath path, id   ↦
+      Enclosure id name (any image_kinds (kind ↦ kind = ending name)) (AtPath path) Packing Loose 0
+      where name = file_name path
+  InHand bytes, id  ↦ Enclosure id "Pasted image" True (InHand bytes) Packing Loose 0
+
+ending : Text → Text
+  name ↦ lower (without_dot (extension name))
+
+without_dot : Text → Text
+  kind ↦ letters kind ▷ ("." ∷ rest ↦ join rest ""; _ ↦ kind)
+
+letters : Text → List Text
+  text ↦ map (characters text) (one ↦ from_characters [one])
+
+with_one : Packed × Enclosure → Packed
+  so_far, one  ↦ so_far {
+      all = map so_far.all (other ↦ is_same_file other one ▷ (
+          True  ↦ reminded other;
+          False ↦ other))}
+      when any so_far.all (other ↦ is_same_file other one)
+  so_far, one  ↦ so_far {why = Some (too_many one.is_image)}
+      when count_of so_far.all one.is_image ≥ (one.is_image ▷ (
+          True  ↦ most_images;
+          False ↦ most_files))
+  so_far, one  ↦ so_far {all = so_far.all ⧺ [one], added = so_far.added ⧺ [one]}
+
+reminded : Enclosure → Enclosure
+  one ↦ one {nudges = one.nudges + 1}
+
+twin_of : List Enclosure × ℤ × Load → Maybe Enclosure
+  all, id, Uploaded hash  ↦ find_first all (one ↦ one.id ≠ id ∧ one.load = Uploaded hash)
+  _, _, _                 ↦ None
+
+is_same_file : Enclosure × Enclosure → Bool
+  a, b ↦ (a.origin, b.origin) ▷ ((AtPath x, AtPath y) ↦ ¬ a.is_image ∧ x = y; _ ↦ False)
+
+count_of : List Enclosure × Bool → ℤ
+  all, is_image ↦ fold all 0 (n, one ↦ one.is_image = is_image ▷ (True ↦ n + 1; False ↦ n))
+
+too_many : Bool → Text
+  True   ↦ "A message can contain at most " ⧺ decimal most_images ⧺ " images."
+  False  ↦ "A message can link at most " ⧺ decimal most_files ⧺ " files."
+
+kept_in_text : List Enclosure × Text → List Enclosure
+  all, text ↦ map all (one ↦ one.is_image ▷ (
+      False ↦ one;
+      True  ↦ one {
+          placing = holds text (mark_of one.id) ▷ (
+              True  ↦ InText;
+              False ↦ one.placing = Loose ▷ (True ↦ Loose; False ↦ Erased))}))
+
+landed : List Enclosure × ℤ × Load → List Enclosure
+  all, id, load ↦ map all (one ↦ one.id = id ▷ (True ↦ one {load}; False ↦ one))
+
+repacked : List Enclosure × ℤ → Maybe Enclosure
+  all, id ↦ find_first all (one ↦ one.id = id)
+
+without : List Enclosure × ℤ → List Enclosure
+  [], _           ↦ []
+  one ∷ rest, id  ↦ one.id = id ▷ (True ↦ rest; False ↦ one ∷ without rest id)
+
+standing : List Enclosure × Text → Standing
+  [], ""     ↦ Vacant
+  all, text  ↦ find_first all is_spoilt ▷ (
+      Some one ↦ Blocked (one.is_image ▷ (
+          True  ↦ "An image couldn't be uploaded. Remove it or try it again.";
+          False ↦ "A file couldn't be attached. Remove it, then send the message again."));
+      None     ↦ any all is_elsewhere ▷ (
+          True  ↦ Blocked
+              "This draft links a file on another computer. Remove it, or switch back to that computer.";
+          False ↦ ready_or_not all text))
+
+ready_or_not : List Enclosure × Text → Standing
+  all, text ↦ any all (one ↦ one.load = Packing) ▷ (
+      True  ↦ Waiting;
+      False ↦ Sendable (linked text (links_of all)) (images_of all))
+
+is_elsewhere : Enclosure → Bool
+  one ↦ one.load ▷ (Elsewhere _ _ _ ↦ True; _ ↦ False)
+
+is_spoilt : Enclosure → Bool
+  one ↦ one.load ▷ (Spoilt _ ↦ True; _ ↦ False)
+
+images_of : List Enclosure → List Text
+  []          ↦ []
+  one ∷ rest  ↦ one.load ▷ (Uploaded hash ↦ hash ∷ images_of rest; _ ↦ images_of rest)
+
+links_of : List Enclosure → List Text
+  []          ↦ []
+  one ∷ rest  ↦ one.load ▷ (
+      Linked path is_folder ↦
+          markdown_link (one.name ⧺ (is_folder ▷ (True ↦ "/"; False ↦ ""))) path ∷ links_of rest;
+      _                     ↦ links_of rest)
+
+linked : Text × List Text → Text
+  text, []     ↦ text
+  "", links    ↦ join links "\n"
+  text, links  ↦ text ⧺ "\n\n" ⧺ join links "\n"
+
+markdown_link : Text × Text → Text
+  label, path ↦
+      "[" ⧺ join (map (letters label) escaped) "" ⧺ "](<" ⧺ join (aimed (letters path)) "" ⧺ ">)"
+
+special = letters "\\`*_[]<>~|&!"
+
+punctuation = letters "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
+
+escaped : Text → Text
+  "\n"  ↦ " "
+  "\r"  ↦ " "
+  one   ↦ any special (s ↦ s = one) ▷ (True ↦ "\\" ⧺ one; False ↦ one)
+
+aimed : List Text → List Text
+  []                  ↦ []
+  "\n" ∷ rest         ↦ "%0A" ∷ aimed rest
+  "\r" ∷ rest         ↦ "%0D" ∷ aimed rest
+  "<" ∷ rest          ↦ "\\<" ∷ aimed rest
+  ">" ∷ rest          ↦ "\\>" ∷ aimed rest
+  "\\" ∷ next ∷ rest  ↦ "\\\\" ∷ aimed (next ∷ rest)   when any punctuation (p ↦ p = next)
+  one ∷ rest          ↦ one ∷ aimed rest
+
+law linked
+  ∀ has_text : Bool. linked (has_text ▷ (True ↦ "look"; False ↦ "")) [
+          markdown_link "a_b[1].rs" "/p/a_b[1].rs",
+          markdown_link "src/" "/p/<s>"]
+      = (has_text ▷ (True ↦ "look\n\n"; False ↦ ""))
+          ⧺ "[a\\_b\\[1\\].rs](</p/a_b[1].rs>)\n[src/](</p/\\<s\\>>)"
+
+nudges_after : List Text → List ℤ
+  paths ↦ map (packed [] (map paths (path ↦ AtPath path)) 0).all (one ↦ one.nudges)
+
+test nudges_after from "editor-composer src/composer/controller.rs, link_path"
+  ["/a.txt", "/b.txt"]            ↦ [0, 0]
+  ["/a.txt", "/b.txt", "/a.txt"]  ↦ [1, 0]
+  ["/a.png", "/a.png"]            ↦ [0, 0]
+
+law packed
+  ∀ n : 1‥40. #(packed [] (array_list n) 0).all = (n > 32 ▷ (True ↦ 32; False ↦ n))
+      ∧ ((packed [] (array_list n) 0).why = None) = (n ≤ 32)
+
+array_list : ℤ → List Origin
+  shrinks n ↦ n
+  n  ↦ []   when n ≤ 0
+  n  ↦ AtPath ("/p/" ⧺ decimal n ⧺ ".txt") ∷ array_list (n - 1)
+
+test ending from "the file name endings of pictures"
+  "Photo.JPG"  ↦ "jpg"
+  "a.b.webp"   ↦ "webp"
+  "Makefile"   ↦ ""

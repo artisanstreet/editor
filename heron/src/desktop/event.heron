@@ -1,5 +1,5 @@
 gives At ⊎, Button ⊎, ButtonChange ⊎, KeyChange ⊎, Wheel ⊎, Phase ⊎, Pen ⊎, Event ⊎, Action ⊎,
-    event_in, action_json, button_rank, with_place, place_of, is_typable
+    event_in, event_json, action_json, button_rank, with_place, place_of, is_typable
 
 use std/data/list (any)
 use std/format/json (Json)
@@ -150,6 +150,22 @@ event_in : Json → Event ✗ Text
           Draw (place_in body) (phase_in body) (pen_in (field_in body "pen"));
       (name, _)                 ✗ "unknown event `" ⧺ name ⧺ "`")
 
+event_json : Event → Json
+  SecureAttention                 ↦ Str "SecureAttention"
+  ReleaseAll                      ↦ Str "ReleaseAll"
+  Key key change modifiers        ↦ held_json (action_json (TurnKey key change)) modifiers
+  Typed words                     ↦ action_json (Type words)
+  Move at                         ↦ action_json (Point at)
+  MoveBy x y                      ↦ action_json (Nudge x y)
+  Click at button turn modifiers  ↦ held_json (action_json (TurnButton at button turn)) modifiers
+  Scroll at by modifiers          ↦ held_json (action_json (Roll at by)) modifiers
+  Touch contact at phase          ↦ action_json (Finger contact at phase)
+  Draw at phase pen               ↦ action_json (Stylus at phase pen)
+
+held_json : Json × ℤ → Json
+  Obj [(name, Obj body)], modifiers  ↦ Obj [(name, Obj (body ⧺ [("modifiers", Whole modifiers)]))]
+  other, _                           ↦ other
+
 action_json : Action → Json
   TurnKey key change         ↦
       Obj [("Key", Obj [("key", Whole key), ("change", named key_changes (one ↦ one = change))])]
@@ -188,6 +204,14 @@ with_place : Event × At → Event
   Touch contact _ phase, at          ↦ Touch contact at phase
   Draw _ phase pen, at               ↦ Draw at phase pen
   event, _                           ↦ event
+
+law event_in
+  ∀ key : 4‥164, modifiers : 0‥15.
+      event_in (event_json (Key key Repeat modifiers)) = Key key Repeat modifiers
+  ∀ x : 0‥9, modifiers : 0‥15. event_in (event_json (Click (At 7 x 2) Middle (Pressed 2) modifiers))
+      = Click (At 7 x 2) Middle (Pressed 2) modifiers
+  ∀ x : -9‥9.
+      event_in (event_json (Scroll (At 1 2 3) (Pixels x 4) 1)) = Scroll (At 1 2 3) (Pixels x 4) 1
 
 test event_in from "crates/artisan-api/src/desktop/shared/input.rs"
   Obj [("Key", Obj [("key", Whole 4), ("change", Str "Down"), ("modifiers", Whole 2)])]  ↦

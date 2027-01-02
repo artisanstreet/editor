@@ -1,0 +1,161 @@
+gives Transcript ⊎, Passage ⊎, unheard, interrupted, advanced, edits_of
+
+use client/voice/reading (Reading, nothing_heard)
+use editing (Editing, Edit, Move, between, edited, holding, is_cut, heeded, tentative)
+use std/data/list (any, drop, drop_while, flat_map, item)
+use std/number/integer (larger)
+use std/text/text (characters, from_characters)
+use std/text/unicode (is_alphabetic, lower, numeric_value)
+use std/text/words (word_pieces)
+use text/spacing (is_space)
+
+Transcript = Transcript {phrase : ℤ, passes : ℤ, shown : Text, kept_words : ℤ}
+Passage    = Passage {words : Text, sure : ℤ, is_finished : Bool}
+
+unheard = Transcript 0 0 "" 0
+
+size : Text → ℤ
+  text ↦ #(bytes text)
+
+interrupted : Transcript → Transcript
+  transcript ↦ transcript {kept_words = #(word_ends transcript.shown)}
+
+advanced : Transcript × Reading → Transcript × List Passage
+  transcript, reading ↦ reading.passes = transcript.passes ▷ (
+      True  ↦ (transcript, []);
+      False ↦
+          settled (transcript {passes = reading.passes}) (drop reading.finished transcript.phrase)
+          ▷ ((next, passages) ↦
+              current next reading.current ▷ ((last, more) ↦ (last, passages ⧺ more))))
+
+settled : Transcript × List Text → Transcript × List Passage
+  transcript, []            ↦ (transcript, [])
+  transcript, first ∷ rest  ↦ (
+      transcript {phrase = transcript.phrase + 1 + #rest, shown = "", kept_words = 0},
+      whole (unkept first transcript.kept_words) ∷ map rest whole)
+
+whole : Text → Passage
+  words ↦ Passage words (size words) True
+
+current : Transcript × Text → Transcript × List Passage
+  transcript, ""      ↦ (transcript, [])
+  transcript, latest  ↦ unkept latest transcript.kept_words ▷ (words ↦ (
+      transcript {shown = latest},
+      [Passage words (larger 0 (agreed transcript.shown latest - (size latest - size words)))
+          False]))
+
+edits_of : Passage → List Edit
+  passage ↦
+      Said passage.words passage.sure ∷ (passage.is_finished ▷ (True ↦ [PhraseEnded]; False ↦ []))
+
+Heard = Heard {spoken : Text, until : ℤ}
+
+word_ends : Text → List Heard
+  text ↦ fold (word_pieces text) ([], 0) ((ends, at), piece ↦
+          at + size piece ▷ (until ↦ any (characters piece) is_wordy ▷ (
+              True  ↦ (Heard (plainly piece) until ∷ ends, until);
+              False ↦ (ends, until))))
+      ▷ ((ends, _) ↦ reverse ends)
+
+is_wordy : Char → Bool
+  c ↦ is_alphabetic c ∨ numeric_value c ≠ None
+
+plainly : Text → Text
+  piece ↦ lower (from_characters (keep (characters piece) is_wordy))
+
+agreed : Text × Text → ℤ
+  before, latest ↦ agreeing (word_ends before) (word_ends latest) 0
+
+agreeing : List Heard × List Heard × ℤ → ℤ
+  a ∷ more, b ∷ rest, _  ↦ agreeing more rest b.until   when a.spoken = b.spoken
+  _, _, until            ↦ until
+
+unkept : Text × ℤ → Text
+  text, 0     ↦ text
+  text, kept  ↦ without_lead (between text from (size text))
+      where from = item (word_ends text) (kept - 1) ▷ (Some last ↦ last.until; None ↦ size text)
+
+without_lead : Text → Text
+  text ↦
+      from_characters (drop_while (characters text) (c ↦ is_space c ∨ any stops (stop ↦ stop = c)))
+
+stops : List Char = [',', '.', ';', ':', '!', '?', '…', '、', '。']
+
+Turn = Hears Text ⊎ Pauses Text ⊎ Edits (List Edit)
+
+told : Text × List Edit × List Turn → List Text
+  text, before, turns ↦ fold turns
+          (fold (before ⧺ [SpeechBegun]) (holding text) edited, unheard, nothing_heard) turned
+      ▷ ((e, _, _) ↦ [
+          e.text,
+          tentative e ▷ (Some (from, until) ↦ between e.text from until; None ↦ ""),
+          between e.text 0 e.caret])
+
+turned : (Editing × Transcript × Reading) × Turn → Editing × Transcript × Reading
+  (e, transcript, reading), Hears words   ↦
+      written e transcript (reading {passes = reading.passes + 1, current = words})
+  (e, transcript, reading), Pauses words  ↦ written e transcript
+      (reading {passes = reading.passes + 1, current = "", finished = reading.finished ⧺ [words]})
+  (e, transcript, reading), Edits edits   ↦ fold edits e edited ▷ (next ↦ is_cut next ▷ (
+      True  ↦ (heeded next, interrupted transcript, reading);
+      False ↦ (next, transcript, reading)))
+
+written : Editing × Transcript × Reading → Editing × Transcript × Reading
+  e, transcript, reading ↦ advanced transcript reading ▷ ((next, passages) ↦
+      (fold (flat_map passages edits_of) e edited, next, reading))
+
+at : ℤ × ℤ → List Edit
+  from, until ↦ [Moved (ToByte from), Extended (ToByte until)]
+
+test told from "crates/editor-composer/tests/composer/view.rs, mod dictation"
+  ("", [], [Hears "Help me build a new"])  ↦
+      ["Help me build a new", "Help me build a new", "Help me build a new"]
+  ("", [], [Hears "Help me build a new", Hears "Help me build a beautiful web"])      ↦
+      ["Help me build a beautiful web", " beautiful web", "Help me build a beautiful web"]
+  (
+      "",
+      [],
+      [
+          Hears "Help me build a beautiful web",
+          Pauses "Help me build a beautiful website.",
+          Hears "Thanks"])  ↦ [
+      "Help me build a beautiful website. Thanks", "Thanks",
+      "Help me build a beautiful website. Thanks"]
+  ("", [], [Hears "Thanks", Pauses "Thanks."])  ↦ ["Thanks.", "", "Thanks."]
+  ("Gjør (dette) nå.", at 7 12, [Hears ""])  ↦ ["Gjør (dette) nå.", "", "Gjør (dette"]
+  ("Gjør (dette) nå.", at 7 12, [Hears "det", Pauses "det sånn"])                     ↦
+      ["Gjør (det sånn) nå.", "", "Gjør (det sånn"]
+  (
+      "Gjør (dette) nå.",
+      at 7 12,
+      [Hears "det", Pauses "det sånn", Edits [Moved (ToByte 10)], Pauses "akkurat"])  ↦
+      ["Gjør (det akkurat sånn) nå.", "", "Gjør (det akkurat"]
+  (
+      "",
+      [],
+      [
+          Hears "Ship it on Monday",
+          Edits (at 11 17 ⧺ [Typed "Friday"]),
+          Hears "Ship it on Monday, after lunch",
+          Pauses "Ship it on Monday, after lunch today."])                            ↦
+      ["Ship it on Friday after lunch today.", "", "Ship it on Friday after lunch today."]
+  ("Note: ", [], [Hears "call the", Edits [Moved ToStart, Typed "My "], Pauses "Call the bank."])  ↦
+      ["My Note: Call the bank.", "", "My "]
+  (
+      "Hi.",
+      [],
+      [Hears "One", Hears "One two", Pauses "One two three.", Pauses "Four.", Edits [Undone]])  ↦
+      ["Hi. One two three.", "", "Hi. One two three."]
+  (
+      "Hi.",
+      [],
+      [
+          Hears "One",
+          Hears "One two",
+          Pauses "One two three.",
+          Pauses "Four.",
+          Edits [Undone, Undone]])  ↦ ["Hi.", "", "Hi."]
+  ("", [], [Hears "delete that", Edits [Undone], Pauses "delete that please"])        ↦
+      ["please", "", "please"]
+  ("", [], [Hears "東京に行きます", Edits [Typed "！"], Pauses "東京に行きます明日"])                  ↦
+      ["東京に行きます！ 明日", "", "東京に行きます！ 明日"]

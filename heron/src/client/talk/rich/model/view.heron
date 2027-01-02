@@ -1,0 +1,98 @@
+gives model_view
+
+use client/parts (column, full, same)
+use client/solids/state (Deed, SolidMessage, Solid, is_held_at, is_moved_at, pose_at, solid_at)
+use client/state (Menu, Message, State, thread_id)
+use client/talk/rich/handling (width_in)
+use client/talk/rich/notes (restoring, sized)
+use client/talk/rich/model/model (Model, first_pose, sculpt_of)
+use client/talk/rich/problem (problem_card)
+use client/theme (Tones, rest_shade)
+use client/words as words
+use element (
+    Act, Content, Element, Mark, Paint, Pointer, Shape, Stroke, Turn, Wheel, box, look, phrase)
+use flex (Pack)
+use form (Form, Pose)
+use geometry (Rect)
+use layout (Align, Frame, Length, Sides, even, frame)
+use std/number/elementary (exp)
+use std/number/float (minimum)
+use text/paragraph (Flowing)
+
+tallest = 480.0
+
+widest = 672.0
+
+per_line = 0.0025
+
+model_view : Tones × State × Text × Text × Model → Element Message
+  t, state, item, key, model ↦ (box (column {width = full}) [(box
+      (frame {
+          width = Pixels width,
+          height = Pixels (width / model.shape),
+          shrink = 0.0,
+          clips = True})
+      (shown t state key model (solid_at state.solids (sculpt_of (thread_id state) item model))))
+      {look = (_ ↦ look {radii = same 10.4, halos = rest_shade t})}])
+      {measured = sized state.handling key}
+      where width = minimum (width_in state.handling key widest)
+                (minimum widest (tallest * model.shape))
+
+shown : Tones × State × Text × Model × Solid → List (Element Message)
+  t, state, key, model, Built form  ↦ posed form (pose_at state.solids key first)
+          (is_held_at state.solids key) model.written said
+      ∷ (is_moved_at state.solids key first ▷ (True ↦ [restoring t (said Recentred)]; False ↦ []))
+      where first = first_pose model,
+            said  = (deed ↦ Sculpted (Moulded key first deed))
+  t, state, key, _, Unbuilt why     ↦
+      [waiting t [problem_card t state.handling key "Couldn't show this 3D model." (Some why) []]]
+  t, _, _, _, Unmade                ↦ [waiting t [phrase "Loading model…"
+      ((words.within words.label t.muted) {flowing = Some Trimmed})]]
+
+waiting : Tones × List (Element Message) → Element Message
+  t, children ↦ (box
+      (column {
+          width = full,
+          height = full,
+          align = Centred,
+          pack = AtMiddle,
+          gap = Pixels 4.0,
+          padding = even 12.0})
+      children)
+      {look = (_ ↦ look {fill = Some (Solid t.surface), radii = same 9.4})}
+
+posed : Form × Pose × Bool × Text × (Deed → Message) → Element Message
+  form, pose, is_held, written, said ↦ (box (frame {width = full, height = full}) []) {
+      content = Canvas (width, height ↦ [Posed form pose (Rect 0.0 0.0 width height)]),
+      pressed = Some Stayed,
+      shape = Some (is_held ▷ (True ↦ Grabbing; False ↦ Grabbable)),
+      tracks = Some (pointer ↦ followed pointer ▷ (Some deed ↦ said deed; None ↦ Stayed)),
+      wheels = (wheel ↦ wheel.turn ▷ (
+          Rolled (_, down) True ↦ Some (said (Scaled (exp (down * per_line))));
+          Rolled _ False        ↦ None;
+          Pinched by            ↦ by > 0.0 ▷ (
+              True  ↦ Some (said (Scaled (1.0 / by)));
+              False ↦ None))),
+      turned = Some (at ↦ Turned (AboutCopies [("Copy Model Path", written)] at)),
+      struck = (stroke ↦ is_steering stroke.key ▷ (
+          True  ↦ Some (said (Keyed stroke.key stroke.shift));
+          False ↦ None))}
+
+is_steering : Text → Bool
+  key ↦ key ▷ (
+      "left"  ↦ True;
+      "right" ↦ True;
+      "up"    ↦ True;
+      "down"  ↦ True;
+      "="     ↦ True;
+      "+"     ↦ True;
+      "-"     ↦ True;
+      "0"     ↦ True;
+      _       ↦ False)
+
+followed : Pointer → Maybe Deed
+  Pointer at size act aside ↦ act ▷ (
+      Pressing clicks ↦ Some (Grasped at clicks aside);
+      Pulling         ↦ Some (Moved at size);
+      Releasing       ↦ Some LetGo;
+      _               ↦ None)

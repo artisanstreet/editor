@@ -1,0 +1,474 @@
+gives Route ⊎, Tag ⊎, routed, End ⊎
+
+use client/talk/rich/diagram/graph/model (Form, Graph, Group, Kind, Link, Way, Weight, is_across)
+use client/talk/rich/diagram/graph/outline (Port, Side, anchor, outward)
+use client/talk/rich/diagram/graph/places (Floor, Room, Seat, Spacing, note_place)
+
+use client/talk/rich/diagram/lettering (Words, measured)
+use client/talk/rich/diagram/scene (ranging)
+use geometry (Point, Rect)
+use std/data/list (
+    any, count, find_first, flat_map, grouped_by, numbered, range, rest_of, sorted_by, zip)
+use std/data/map (Map, empty, find, map_from, put)
+use std/number/float (magnitude, maximum, minimum)
+
+Tag    = Tag {words : Words, at : Point, is_over : Bool}
+Route  = Route {link : Link, points : List Point, tags : List Tag}
+End    = End {id : Text, form : Form, place : Rect, homes : List Text}
+Thread = Thread {n : ℤ, link : Link, from : End, until : End, is_back : Bool, is_twin : Bool}
+Choice = Choice {thread : Thread, first : Side, second : Side}
+Stance = Stance {n : ℤ, end : End, side : Side, at : F64}
+Yard   = Yard {
+    ends : List End,
+    rooms : List End,
+    bounds : Rect,
+    across : Bool,
+    stub : F64,
+    pad : F64}
+
+routed : Graph × Floor × Spacing → List Route
+  graph, floor, spacing ↦
+      fold choices [] (done, choice ↦ done ⧺ [route graph.kind yard offsets choice done])
+      where ends    = map floor.seats (seat ↦
+                End seat.box.id seat.box.form seat.place (homes_of graph seat.box.id)),
+            rooms   = map floor.rooms (room ↦
+                End room.group.id Square room.place (homes_of graph room.group.id)),
+            places  = map_from (map (rooms ⧺ ends) (end ↦ (end.id, end))),
+            threads = flat_map (numbered graph.links) (n, link ↦ link.weight = Unseen ▷ (
+                True  ↦ [];
+                False ↦ (find places link.from, find places link.until) ▷ (
+                    (Some a, Some b) ↦
+                        [Thread n link a b (is_behind graph a b) (has_twin graph.links n link)];
+                    _                ↦ []))),
+            notes   = flat_map graph.notes (note ↦ note_place floor note ▷ (
+                Some (_, place) ↦ [End "" Square place []];
+                None            ↦ [])),
+            yard    = Yard (ends ⧺ notes) rooms (surround (rooms ⧺ ends)) (is_across graph.way)
+                (stub_of graph.kind spacing) (maximum 20.0 (spacing.beside * 0.6)),
+            choices = map threads (thread ↦ chosen yard thread),
+            offsets = stood (flat_map choices (choice ↦ stances yard choice))
+
+homes_of : Graph × Text → List Text
+  trust finishes
+  graph, id  ↦ find_first graph.groups (group ↦ any group.members (one ↦ one = id)) ▷ (
+      Some group ↦ group.id ∷ above graph group.parent;
+      None       ↦ find_first graph.groups (group ↦ group.id = id) ▷ (
+          Some group ↦ above graph group.parent;
+          None       ↦ []))
+
+above : Graph × Maybe Text → List Text
+  trust finishes
+  _, None         ↦ []
+  graph, Some id  ↦ id
+      ∷ (find_first graph.groups (group ↦ group.id = id) ▷ (
+          Some group ↦ above graph group.parent;
+          None       ↦ []))
+
+is_behind : Graph × End × End → Bool
+  graph, a, b ↦ graph.way ▷ (
+      Down   ↦ b.place.y + b.place.height ≤ a.place.y;
+      Up     ↦ b.place.y ≥ a.place.y + a.place.height;
+      Across ↦ b.place.x + b.place.width ≤ a.place.x;
+      Back   ↦ b.place.x ≥ a.place.x + a.place.width)
+
+stub_of : Kind × Spacing → F64
+  kind, spacing ↦ kind ▷ (
+      Flow  ↦ ranging (spacing.beside * 0.35) 6.0 18.0;
+      State ↦ ranging (spacing.beside * 0.35) 6.0 18.0;
+      _     ↦ 0.0)
+
+surround : List End → Rect
+  ends ↦ fold ends (1.0e9, 1.0e9, -1.0e9, -1.0e9) ((left, top, right, low), end ↦ (
+          minimum left end.place.x,
+          minimum top end.place.y,
+          maximum right (end.place.x + end.place.width),
+          maximum low (end.place.y + end.place.height)))
+      ▷ ((left, top, right, low) ↦ Rect left top (right - left) (low - top))
+
+middle : Rect → Point
+  place ↦ (place.x + place.width / 2.0, place.y + place.height / 2.0)
+
+facing : Bool × Rect × Rect → Side × Side
+  across, a, b ↦ is_level ▷ (
+      True  ↦ bx ≥ ax ▷ (True ↦ (RightSide, LeftSide); False ↦ (LeftSide, RightSide));
+      False ↦ by ≥ ay ▷ (True ↦ (LowSide, TopSide); False ↦ (TopSide, LowSide)))
+      where (ax, ay)   = middle a,
+            (bx, by)   = middle b,
+            is_beside  = a.x + a.width ≤ b.x ∨ b.x + b.width ≤ a.x,
+            is_stacked = a.y + a.height ≤ b.y ∨ b.y + b.height ≤ a.y,
+            is_level   = (is_beside, is_stacked) ▷ (
+                (True, False) ↦ True;
+                (False, True) ↦ False;
+                _             ↦ across)
+
+chosen : Yard × Thread → Choice
+  yard, thread ↦ thread.from.id = thread.until.id ▷ (
+      True  ↦ Choice thread RightSide TopSide;
+      False ↦ ¬ thread.is_back ∧ cost yard thread [] (direct thread usual) < clear ▷ (
+          True  ↦ Choice thread first second;
+          False ↦ fold
+                  (thread.is_back ∧ thread.is_twin ▷ (
+                      True  ↦ around yard.across;
+                      False ↦ usual ∷ around yard.across))
+                  (usual, 1.0e12)
+                  ((best, least), pair ↦
+                      best_path yard thread [] (port_at thread.from ((a, _) ↦ a) pair)
+                              (port_at thread.until ((_, b) ↦ b) pair)
+                          ▷ ((_, price) ↦ price < least ▷ (
+                              True  ↦ (pair, price);
+                              False ↦ (best, least))))
+              ▷ (((a, b), _) ↦ Choice thread a b)))
+      where usual           = facing yard.across thread.from.place thread.until.place,
+            (first, second) = usual
+
+clear = 10000.0
+
+around : Bool → List (Side × Side)
+  True   ↦ [(RightSide, LowSide), (RightSide, TopSide), (LowSide, LowSide), (TopSide, TopSide)]
+  False  ↦ [(LowSide, RightSide), (LowSide, LeftSide), (RightSide, RightSide), (LeftSide, LeftSide)]
+
+port_at : End × (Side × Side → Side) × (Side × Side) → Port
+  end, pick, pair ↦ Port (anchor end.form end.place (pick pair) 0.0) (pick pair)
+
+direct : Thread × (Side × Side) → List Point
+  thread, (a, b) ↦ [
+      anchor thread.from.form thread.from.place a 0.0,
+      anchor thread.until.form thread.until.place b 0.0]
+
+best_path : Yard × Thread × List Route × Port × Port → List Point × F64
+  yard, thread, done, a, b ↦ fold (paths yard thread a b) ([], 1.0e12) ((best, least), path ↦
+      cost yard thread done path ▷ (price ↦ price < least ▷ (
+          True  ↦ (path, price);
+          False ↦ (best, least))))
+
+paths : Yard × Thread × Port × Port → List (List Point)
+  yard, thread, a, b ↦ map bodies (body ↦ tidied (a.at ∷ body ⧺ [b.at]))
+      where from     = outward a yard.stub,
+            until    = outward b yard.stub,
+            (ax, ay) = from,
+            (bx, by) = until,
+            blocks   = keep (yard.ends) (end ↦
+                end.id ≠ thread.from.id
+                    ∧ end.id ≠ thread.until.id
+                    ∧ touches (bounds_of [from, until] yard.stub) end.place),
+            hull     = surround (thread.from ∷ thread.until ∷ blocks),
+            xs       = [(ax + bx) / 2.0, hull.x - yard.pad, hull.x + hull.width + yard.pad],
+            ys       = [(ay + by) / 2.0, hull.y - yard.pad, hull.y + hull.height + yard.pad],
+            bodies   = (a.side = b.side ▷ (True ↦ []; False ↦ [[from, until]]))
+                ⧺ [[from, (bx, ay), until], [from, (ax, by), until]]
+                ⧺ map xs (x ↦ [from, (x, ay), (x, by), until])
+                ⧺ map ys (y ↦ [from, (ax, y), (bx, y), until])
+
+bounds_of : List Point × F64 → Rect
+  points, pad ↦ fold points (1.0e9, 1.0e9, -1.0e9, -1.0e9) ((left, top, right, low), (x, y) ↦
+          (minimum left x, minimum top y, maximum right x, maximum low y))
+      ▷ ((left, top, right, low) ↦
+          Rect (left - pad) (top - pad) (right - left + 2.0 * pad) (low - top + 2.0 * pad))
+
+touches : Rect × Rect → Bool
+  a, b ↦ a.x < b.x + b.width ∧ b.x < a.x + a.width ∧ a.y < b.y + b.height ∧ b.y < a.y + a.height
+
+tidied : List Point → List Point
+  points ↦ reverse (fold points [] (done, (x, y) ↦ done ▷ (
+      (bx, by) ∷ (ax, ay) ∷ rest ↦ magnitude (bx - x) + magnitude (by - y) < 0.01 ▷ (
+          True  ↦ done;
+          False ↦ is_along (ax, ay) (bx, by) (x, y) ▷ (
+              True  ↦ (x, y) ∷ (ax, ay) ∷ rest;
+              False ↦ (x, y) ∷ done));
+      [(ax, ay)]                 ↦ magnitude (ax - x) + magnitude (ay - y) < 0.01 ▷ (
+          True  ↦ done;
+          False ↦ [(x, y), (ax, ay)]);
+      []                         ↦ [(x, y)])))
+
+is_along : Point × Point × Point → Bool
+  (ax, ay), (bx, by), (cx, cy) ↦ magnitude ((bx - ax) * (cy - by) - (by - ay) * (cx - bx)) < 0.01
+      ∧ (bx - ax) * (cx - bx) + (by - ay) * (cy - by) ≥ 0.0
+
+cost : Yard × Thread × List Route × List Point → F64
+  yard, thread, done, path ↦ float (hits + own) * clear + float passes * 400.0
+      + float close_by * 90.0 + float crossed * 150.0 + shared * 6.0 + float (#path) * 14.0
+      + length_of path
+      where legs     = segments path,
+            hits     = count yard.ends (end ↦
+                end.id ≠ thread.from.id
+                    ∧ end.id ≠ thread.until.id
+                    ∧ any legs (leg ↦ cuts leg (swollen end.place 3.0))),
+            inner    = #legs ▷ (n ↦ n < 3 ▷ (
+                True  ↦ [];
+                False ↦ flat_map (numbered legs) (at, leg ↦ at > 0 ∧ at < n - 1 ▷ (
+                    True  ↦ [leg];
+                    False ↦ [])))),
+            own      = count [thread.from, thread.until] (end ↦
+                any inner (leg ↦ cuts leg (swollen end.place (-1.0)))),
+            close_by = count yard.ends (end ↦
+                end.id ≠ thread.from.id
+                    ∧ end.id ≠ thread.until.id
+                    ∧ any inner (leg ↦ cuts leg (swollen end.place 18.0))),
+            passes   = count yard.rooms (room ↦
+                room.id ≠ thread.from.id
+                    ∧ room.id ≠ thread.until.id
+                    ∧ ¬ any (thread.from.homes ⧺ thread.until.homes) (one ↦ one = room.id)
+                    ∧ any legs (leg ↦ cuts leg room.place)),
+            others   = flat_map done (route ↦ segments route.points),
+            crossed  = fold legs 0 (sum, leg ↦ sum + count others (other ↦ crosses leg other)),
+            shared   =
+                fold legs 0.0 (sum, leg ↦ fold others sum (sum, other ↦ sum + overlap leg other))
+
+segments : List Point → List (Point × Point)
+  path ↦ zip path (rest_of path)
+
+length_of : List Point → F64
+  path ↦ fold (segments path) 0.0 (sum, (a, b) ↦ sum + distance a b)
+
+distance : Point × Point → F64
+  (ax, ay), (bx, by) ↦ root ((bx - ax) * (bx - ax) + (by - ay) * (by - ay))
+
+swollen : Rect × F64 → Rect
+  Rect x y wide tall, by ↦ Rect (x - by) (y - by) (wide + 2.0 * by) (tall + 2.0 * by)
+
+cuts : (Point × Point) × Rect → Bool
+  ((ax, ay), (bx, by)), Rect x y wide tall ↦
+      maximum 0.0 (maximum in_x in_y) < minimum 1.0 (minimum out_x out_y)
+      where (in_x, out_x) = passing ax bx x (x + wide),
+            (in_y, out_y) = passing ay by y (y + tall)
+
+passing : F64 × F64 × F64 × F64 → F64 × F64
+  from, until, low, high ↦ magnitude (until - from) < 1.0e-6 ▷ (
+      True  ↦ from > low ∧ from < high ▷ (True ↦ (0.0, 1.0); False ↦ (1.0, 0.0));
+      False ↦ ((low - from) / (until - from), (high - from) / (until - from)) ▷ ((a, b) ↦
+          (minimum a b, maximum a b)))
+
+crosses : (Point × Point) × (Point × Point) → Bool
+  (a, b), (c, d) ↦ turn a b c * turn a b d < 0.0 ∧ turn c d a * turn c d b < 0.0
+
+turn : Point × Point × Point → F64
+  (ax, ay), (bx, by), (cx, cy) ↦ (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+
+overlap : (Point × Point) × (Point × Point) → F64
+  ((ax, ay), (bx, by)), ((cx, cy), (dx, dy)) ↦ is_same ax bx cx dx ▷ (
+      True  ↦ common ay by cy dy;
+      False ↦ is_same ay by cy dy ▷ (True ↦ common ax bx cx dx; False ↦ 0.0))
+      where is_same = (a, b, c, d ↦
+                magnitude (a - b) < 0.5 ∧ magnitude (c - d) < 0.5 ∧ magnitude (a - c) < 4.0),
+            common  = (a, b, c, d ↦
+                maximum 0.0
+                    (minimum (maximum a b) (maximum c d) - maximum (minimum a b) (minimum c d)))
+
+stances : Yard × Choice → List Stance
+  yard, Choice thread first second ↦ stood_for yard thread first second ▷ ((start, end) ↦ [
+      Stance (thread.n * 2) thread.from first start,
+      Stance (thread.n * 2 + 1) thread.until second end])
+
+stood_for : Yard × Thread × Side × Side → F64 × F64
+  yard, thread, first, second ↦ is_facing ▷ (
+      False ↦ (ca, cb);
+      True  ↦ reaches ∧ keeps thread.from.form ca lined ∧ keeps thread.until.form cb lined ▷ (
+          True  ↦ (lined, lined);
+          False ↦ (settled thread.from.form ca near, settled thread.until.form cb far)))
+      where (low_a, high_a) = face first thread.from.place,
+            (low_b, high_b) = face second thread.until.place,
+            ca              = (low_a + high_a) / 2.0,
+            cb              = (low_b + high_b) / 2.0,
+            pad_a           = minimum 30.0 ((high_a - low_a) * 0.2),
+            pad_b           = minimum 30.0 ((high_b - low_b) * 0.2),
+            near            = ranging cb (low_a + pad_a) (high_a - pad_a),
+            far             = ranging ca (low_b + pad_b) (high_b - pad_b),
+            lined           = (near + far) / 2.0,
+            reaches         =
+                maximum (low_a + pad_a) (low_b + pad_b) < minimum (high_a - pad_a) (high_b - pad_b),
+            is_facing       =
+                facing yard.across thread.from.place thread.until.place = (first, second)
+
+keeps : Form × F64 × F64 → Bool
+  form, centre, at ↦ ¬ is_pointed form ∨ magnitude (at - centre) ≤ 12.0
+
+settled : Form × F64 × F64 → F64
+  form, centre, at ↦ is_pointed form ▷ (True ↦ centre; False ↦ at)
+
+is_pointed : Form → Bool
+  Rhombus  ↦ True
+  Hexagon  ↦ True
+  Begin    ↦ True
+  Finish   ↦ True
+  _        ↦ False
+
+face : Side × Rect → F64 × F64
+  side, place ↦ side = TopSide ∨ side = LowSide ▷ (
+      True  ↦ (place.x, place.x + place.width);
+      False ↦ (place.y, place.y + place.height))
+
+stood : List Stance → Map ℤ F64
+  stances ↦ fold (grouped_by stances stance_key) empty (found, (_, all) ↦
+      fold (apart all) found (found, (n, offset) ↦ put found n offset))
+
+stance_key : Stance → Text
+  stance ↦ (stance.side ▷ (
+          LeftSide  ↦ "left ";
+          RightSide ↦ "right ";
+          TopSide   ↦ "top ";
+          LowSide   ↦ "low ")) ⧺ stance.end.id
+
+apart : List Stance → List (ℤ × F64)
+  []            ↦ []
+  first ∷ rest  ↦ #rest > 0 ∧ is_tight ∧ ¬ is_pointed first.end.form ▷ (
+      True  ↦ map (numbered line) (index, stance ↦ (
+          stance.n,
+          ranging (mean + (float index - float (#line - 1) / 2.0) * step) (low + 4.0) (high - 4.0)
+              - centre));
+      False ↦ map line (stance ↦ (stance.n, stance.at - centre)))
+      where (low, high) = face first.side first.end.place,
+            centre      = (low + high) / 2.0,
+            line        = sorted_by (first ∷ rest) (a, b ↦ a.at ≤ b.at),
+            step        = minimum 20.0 ((high - low) * 0.6 / float (#line)),
+            mean        = fold line 0.0 (sum, stance ↦ sum + stance.at) / float (#line),
+            is_tight    = any (zip line (rest_of line)) (a, b ↦ b.at - a.at < minimum 10.0 step)
+
+route : Kind × Yard × Map ℤ F64 × Choice × List Route → Route
+  kind, yard, offsets, Choice thread first second, done ↦ thread.from.id = thread.until.id ▷ (
+      True  ↦ looped thread.link thread.from.place yard.pad kind;
+      False ↦
+          drawn ▷ ((points, _) ↦ Route thread.link points (labelled kind yard thread points done)))
+      where a     = offset_at offsets (thread.n * 2),
+            b     = offset_at offsets (thread.n * 2 + 1),
+            start = anchor thread.from.form thread.from.place first a,
+            end   = anchor thread.until.form thread.until.place second b,
+            drawn = best_path yard thread done (Port start first) (Port (levelled start end) second)
+
+levelled : Point × Point → Point
+  (ax, ay), (bx, by) ↦ (
+      magnitude (bx - ax) < 1.5 ▷ (True ↦ ax; False ↦ bx),
+      magnitude (by - ay) < 1.5 ▷ (True ↦ ay; False ↦ by))
+
+offset_at : Map ℤ F64 × ℤ → F64
+  offsets, n ↦ find offsets n ▷ (Some at ↦ at; None ↦ 0.0)
+
+has_twin : List Link × ℤ × Link → Bool
+  links, n, link ↦ any (numbered links) (at, other ↦
+      at ≠ n
+          ∧ (other.from = link.until ∧ other.until = link.from
+              ∨ other.from = link.from ∧ other.until = link.until))
+
+looped : Link × Rect × F64 × Kind → Route
+  link, place, pad, kind ↦ Route link
+      [
+          (right, place.y + place.height / 2.0),
+          (right + pad, place.y + place.height / 2.0),
+          (right + pad, place.y - pad),
+          (place.x + place.width / 2.0, place.y - pad),
+          (place.x + place.width / 2.0, place.y)]
+      (flat_map [link.label] (text ↦ text ▷ (
+          Some said ↦ measured said 16.0 ▷ (words ↦
+              [Tag words (right + pad + 2.0 + side_pad kind + words.width / 2.0, place.y) False]);
+          None      ↦ [])))
+      where right = place.x + place.width
+
+side_pad : Kind → F64
+  Flow   ↦ 4.5
+  State  ↦ 3.0
+  _      ↦ 4.0
+
+labelled : Kind × Yard × Thread × List Point × List Route → List Tag
+  kind, yard, thread, points, done ↦ flat_map [thread.link.label] (text ↦ text ▷ (
+          Some said ↦ [central kind yard thread points done (measured said 16.0)];
+          None      ↦ []))
+      ⧺ flat_map [thread.link.near] (text ↦ text ▷ (
+          Some said ↦ [ending points (measured said 16.0)];
+          None      ↦ []))
+      ⧺ flat_map [thread.link.far] (text ↦ text ▷ (
+          Some said ↦ [ending (reverse points) (measured said 16.0)];
+          None      ↦ []))
+
+ending : List Point × Words → Tag
+  points, words ↦ points ▷ (
+      (ax, ay) ∷ (bx, by) ∷ _ ↦
+          maximum 0.001 (distance (ax, ay) (bx, by)) ▷ (long ↦
+          ((bx - ax) / long, (by - ay) / long) ▷ ((dx, dy) ↦
+          Tag words
+              (
+                  ax + dx * 18.0 - dy * (words.width / 2.0 + 5.0),
+                  ay + dy * 18.0 + dx * (words.height / 2.0 + 3.0))
+              False));
+      _                       ↦ Tag words (0.0, 0.0) False)
+
+central : Kind × Yard × Thread × List Point × List Route × Words → Tag
+  kind, yard, thread, points, done, words ↦ kind ≠ Flow ▷ (
+      True  ↦ Tag words (along points 0.5) True;
+      False ↦ first_free
+              (flat_map [0.5, 0.35, 0.65, 0.25, 0.75] (share ↦ [
+                  beside points share (wide, tall) (toward_side thread points),
+                  beside points share (wide, tall) (0.0 - toward_side thread points)]))
+          ▷ (at ↦ Tag words at False))
+      where wide       = words.width + 2.0 * side_pad kind,
+            tall       = words.height + (kind = Flow ▷ (True ↦ 4.4; False ↦ 3.2)),
+            taken      = map yard.ends (end ↦ end.place)
+                ⧺ flat_map done (route ↦ map route.tags (tag ↦
+                    Rect (tag.at ▷ ((x, _) ↦ x - tag.words.width / 2.0))
+                        (tag.at ▷ ((_, y) ↦ y - tag.words.height / 2.0)) tag.words.width
+                        tag.words.height)),
+            others     = flat_map done (route ↦ segments route.points),
+            first_free = (spots ↦
+                fold spots ((0.0, 0.0), 1.0e9) ((best, least), (x, y) ↦
+                    Rect (x - wide / 2.0) (y - tall / 2.0) wide tall ▷ (box ↦
+                    float (count taken (one ↦ touches box one)) * 10.0
+                            + float (count others (leg ↦ cuts leg box)) * 4.0
+                            + float (count (segments points) (leg ↦ cuts leg box)) * 3.0
+                        ▷ (price ↦ price < least - 0.001 ▷ (
+                            True  ↦ ((x, y), price);
+                            False ↦ (best, least)))))
+                ▷ ((best, _) ↦ best))
+
+toward_side : Thread × List Point → F64
+  thread, points ↦
+      (thread.from.place, thread.until.place) ▷ ((a, b) ↦
+      (middle a, middle b) ▷ (((ax, ay), (bx, by)) ↦ magnitude (by - ay) ≥ magnitude (bx - ax) ▷ (
+          True  ↦ along points 0.5 ▷ ((x, _) ↦ x < (ax + bx) / 2.0 - 40.0 ∨ bx < ax - 2.0 ▷ (
+              True  ↦ -1.0;
+              False ↦ 1.0));
+          False ↦ along points 0.5 ▷ ((_, y) ↦ y > maximum ay by + 20.0 ▷ (
+              True  ↦ 1.0;
+              False ↦ -1.0)))))
+
+along : List Point × F64 → Point
+  points, share ↦ walked (segments points) (length_of points * share)
+
+walked : List (Point × Point) × F64 → Point
+  shrinks legs, _ ↦ #legs
+  [], _                              ↦ (0.0, 0.0)
+  ((ax, ay), (bx, by)) ∷ rest, left  ↦ distance (ax, ay) (bx, by) ▷ (long ↦
+      left ≤ long ∨ #rest = 0 ▷ (
+          True  ↦ minimum 1.0 (left / maximum 0.001 long) ▷ (t ↦
+              (ax + (bx - ax) * t, ay + (by - ay) * t));
+          False ↦ walked rest (left - long)))
+
+beside : List Point × F64 × (F64 × F64) × F64 → Point
+  points, share, (wide, tall), side ↦ along points share ▷ ((x, y) ↦ heading points share ▷ (
+      True  ↦ (
+          x,
+          edge_of points (x - wide / 2.0) (x + wide / 2.0) False side y
+              + side * (tall / 2.0 + 1.9));
+      False ↦ (
+          edge_of points (y - tall / 2.0) (y + tall / 2.0) True side x + side * (wide / 2.0 + 1.9),
+          y)))
+
+heading : List Point × F64 → Bool
+  points, share ↦ (
+          along points (maximum 0.0 (share - 0.05)),
+          along points (minimum 1.0 (share + 0.05)))
+      ▷ (((ax, ay), (bx, by)) ↦ #points > 2 ∧ is_sloped points ▷ (
+          True  ↦ whole_level points;
+          False ↦ magnitude (bx - ax) > magnitude (by - ay)))
+
+is_sloped : List Point → Bool
+  points ↦ any (segments points) (((ax, ay), (bx, by)) ↦
+      magnitude (bx - ax) > 0.5 ∧ magnitude (by - ay) > 0.5)
+
+whole_level : List Point → Bool
+  (ax, ay) ∷ (bx, by) ∷ _  ↦ magnitude (bx - ax) > magnitude (by - ay)
+  _                        ↦ True
+
+edge_of : List Point × F64 × F64 × Bool × F64 × F64 → F64
+  points, low, high, is_down, side, usual ↦ fold (range 0 24) usual (most, step ↦
+      along points (float step / 24.0) ▷ ((x, y) ↦
+      (is_down ▷ (True ↦ (y, x); False ↦ (x, y))) ▷ ((at, edge) ↦ at ≥ low ∧ at ≤ high ▷ (
+          True  ↦ side > 0.0 ▷ (True ↦ maximum most edge; False ↦ minimum most edge);
+          False ↦ most))))

@@ -1,0 +1,219 @@
+gives palette_dialog
+
+use client/album (Badge, badge_of)
+use client/badges/mark (project_mark)
+use client/buttons (Weight, button)
+use client/icons as icons
+use client/icons (icon)
+use client/keycap (shortcut)
+use client/menus (line)
+use client/moving (growing_from)
+use client/palette/entries (
+    Detail, Entry, Destination, Palette, Search, Section, Steer, bold_span, section_of)
+use client/parts (behind, column, full, growing, none, pressing, same)
+use client/pages/pages (Page)
+use client/pages/settings/carve (edging)
+use client/pages/settings/kit (framed)
+use client/pages/settings/places as places
+use client/state (Message, State, palette_entries)
+use client/theme (Tones, field_shade, picking, raised, veiled)
+use client/waiting (rule)
+use client/words as words
+use colour (Colour, in_bytes)
+use editing (between)
+use element as element
+use role as roles
+use element (
+    Content, Element, Hidden, Look, Mark, Paint, Run, Slide, Stroke, box, inherited, look, phrase)
+use geometry (Rect)
+use layout (Align, Frame, Length, Sides, even, frame)
+use plan (Stop)
+use std/data/list (any, flat_map, numbered)
+use std/data/map (find)
+use text/paragraph (Flowing)
+use text/spacing (trimmed)
+use vector/drawing (Drawing)
+
+palette_dialog : Tones × State × Palette → Element Message
+  t, state, palette ↦ growing_from (0.5, 0.5)
+      (framed t "Command Palette" 560.0 Dismissed Dismissed [
+          box
+              (column {
+                  width = full,
+                  shrink = 0.0,
+                  padding = Sides (Pixels 12.0) (Pixels 12.0) (Pixels 12.0) (Pixels 8.0)})
+              [searching t palette],
+          rule t,
+          (box
+              (column {
+                  width = full,
+                  clips = True,
+                  least_height = none,
+                  padding = Sides (Pixels 12.0) (Pixels 8.0) (Pixels 12.0) (Pixels 12.0)})
+              (told t palette all ⧺ listed t state palette all))
+              {key = Some "palette results", slides = Some (Slide False (shaded t))}])
+      where all = palette_entries state palette
+
+shaded : Tones → (Hidden × (F64 × F64) → List Mark)
+  t ↦ (hidden, (width, height) ↦
+      (hidden.above > 0.5 ▷ (True ↦ [band t 0.0 width 1.0 0.0]; False ↦ []))
+          ⧺ (hidden.below > 0.5 ▷ (True ↦ [band t (height - depth) width 0.0 1.0]; False ↦ [])))
+
+depth = 12.0
+
+band : Tones × F64 × F64 × F64 × F64 → Mark
+  t, top, width, from, until ↦ Plate (Rect 0.0 top width depth) (same 0.0)
+      (Slope (0.5, 0.0) (0.5, 1.0) (Stop 0.0 (in_bytes (veiled t.card from)))
+          (Stop 1.0 (in_bytes (veiled t.card until))))
+
+searching : Tones × Palette → Element Message
+  t, palette ↦ (box
+      (frame {
+          width = full,
+          height = Pixels 40.0,
+          shrink = 0.0,
+          align = Centred,
+          gap = Pixels 8.0,
+          padding = Sides (Pixels 8.0) none (Pixels 8.0) none})
+      [
+          icon icons.search 16.0 t.muted,
+          (box
+              (growing {
+                  clips = True,
+                  height = Pixels 24.0,
+                  padding = Sides (Pixels 6.0) (Pixels 2.0) none (Pixels 2.0)})
+              [])
+              {
+                  key = Some "palette query",
+                  role = roles.TextField,
+                  wakes = Some 0,
+                  lettering = words.label,
+                  struck = (stroke ↦ stroke ▷ (
+                      Stroke "up" False False False False   ↦ Some (Steered Upward);
+                      Stroke "down" False False False False ↦ Some (Steered Downward);
+                      _ ↦ None)),
+                  content = Field (element.Entry {
+                      value = palette.query,
+                      hint = "Search threads and commands",
+                      hint_ink = Some (in_bytes t.faint),
+                      folds = False,
+                      edited = (text ↦ Steered (Hunting text)),
+                      sent = Some (Steered Entering),
+                      picks = Some (picking t),
+                      caret = Some (Solid t.muted)})},
+          behind (edging t 6.4)])
+      {
+          look = (_ ↦
+              look {fill = Some (raised t t.sheet 1.0), radii = same 6.4, halos = field_shade t})}
+
+told : Tones × Palette × List Entry → List (Element Message)
+  t, palette, all ↦ (palette.search ▷ (
+          Missed ↦ [box
+              (frame {
+                  width = full,
+                  align = Centred,
+                  shrink = 0.0,
+                  gap = Pixels 8.0,
+                  padding = even 12.0})
+              [
+                  icon icons.alert_triangle 16.0 (veiled t.danger 0.8),
+                  box growing [phrase "Search couldn't reach 1 Forge."
+                      (words.within words.label t.danger)],
+                  button t Neutral "Try again" True (Steered Retrying)]];
+          _      ↦ []))
+      ⧺ ((palette.search, all) ▷ (
+          (Seeking, _) ↦ [phrase "Searching threads…" (words.within words.caption t.muted)];
+          (_, [])      ↦ [box
+              (column {width = full, align = Centred, shrink = 0.0, padding = even 16.0})
+              [
+                  phrase ("Nothing matches “" ⧺ trimmed palette.query ⧺ "”.")
+                      (words.label {weight = Some 500}),
+                  box (frame {margin = Sides none (Pixels 6.0) none none}) [phrase
+                      "Try a different thread title or command."
+                      (words.within words.caption t.muted)]]];
+          _            ↦ []))
+
+listed : Tones × State × Palette × List Entry → List (Element Message)
+  t, state, palette, all ↦ flat_map (numbered all) (n, entry ↦
+      (is_mixed ∧ opens n ▷ (
+              True  ↦ (n > 0 ▷ (
+                      True  ↦ [box (frame {height = Pixels 16.0, shrink = 0.0}) []];
+                      False ↦ [])) ⧺ [heading t (section_of entry.goal)];
+              False ↦ [])) ⧺ [choice t state palette n entry])
+      where opens    = (n ↦ section_at all n ≠ section_at all (n - 1)),
+            is_mixed = any (numbered all) ((n, _) ↦ n > 0 ∧ opens n)
+
+section_at : List Entry × ℤ → Maybe Section
+  [], _         ↦ None
+  entry ∷ _, 0  ↦ Some (section_of entry.goal)
+  _ ∷ rest, n   ↦ n < 0 ▷ (True ↦ None; False ↦ section_at rest (n - 1))
+
+heading : Tones × Section → Element Message
+  t, section ↦ box
+      (frame {
+          height = Pixels 28.0,
+          shrink = 0.0,
+          align = Centred,
+          padding = Sides (Pixels 8.0) none (Pixels 8.0) none})
+      [phrase
+          (section ▷ (Commands ↦ "Commands"; Preferences ↦ "Settings"; Recent ↦ "Recent threads"))
+          ((words.within words.caption t.muted) {weight = Some 600})]
+
+choice : Tones × State × Palette × ℤ × Entry → Element Message
+  t, state, palette, n, entry ↦ line t 36.0 6.4 is_lit
+          ([icon (drawing_of entry) 16.0 t.muted, named t palette entry.label]
+              ⧺ beside t state entry
+              ⧺ (is_lit ▷ (
+                  True  ↦ [(box
+                      (frame {pinned = Some (Sides none (Pixels (-12.0)) none (Pixels (-12.0)))})
+                      [])
+                      {nudges = Some palette.call}];
+                  False ↦ [])))
+          (Steered (Taking entry.goal))
+      ▷ (made ↦ made {
+          yields = True,
+          frame = made.frame {padding = Sides (Pixels 8.0) none (Pixels 8.0) none}})
+      where is_lit = n = palette.lit
+
+named : Tones × Palette × Text → Element Message
+  t, palette, label ↦ (box growing []) {
+      lettering = words.label {flowing = Some Trimmed, ink = Some (Solid t.text)},
+      content = Phrase (bold_span label palette.query ▷ (
+          None               ↦ [Run label inherited];
+          Some (from, until) ↦ keep
+              [
+                  Run (between label 0 from) inherited,
+                  Run (between label from until) (inherited {weight = Some 600}),
+                  Run (between label until (#(bytes label))) inherited]
+              (run ↦ run.text ≠ "")))}
+
+beside : Tones × State × Entry → List (Element Message)
+  t, state, entry ↦ (entry.detail, entry.goal) ▷ (
+      (Shortcut keys, _)            ↦ [shortcut t keys];
+      (Belonging name, Read thread) ↦ [box
+          (frame {align = Centred, gap = Pixels 6.0, shrink = 0.0, most_width = Share 0.5})
+          [
+              project_mark t (mark_within state thread) 20.0,
+              phrase name (words.caption {flowing = Some Trimmed})]];
+      _                             ↦ [])
+
+mark_within : State × Text → Maybe Badge
+  state, id ↦ find state.book.threads id ▷ (
+      Some thread ↦ badge_of state.album thread.project_id;
+      None        ↦ None)
+
+drawing_of : Entry → Drawing
+  entry ↦ entry.goal ▷ (
+      Fresh             ↦ icons.edit;
+      Reach Marketplace ↦ icons.shopping_bag;
+      Reach Computers   ↦ icons.device_laptop;
+      Reach _           ↦ icons.usage;
+      Read _            ↦ icons.message_circle;
+      Configure place   ↦ place ▷ (
+          places.Appearance    ↦ icons.sun;
+          places.Streaming     ↦ icons.file_text;
+          places.ModelOptions  ↦ icons.bot_id;
+          places.Notifications ↦ icons.bell;
+          places.Performance   ↦ icons.run_sprint;
+          places.Account       ↦ icons.user;
+          _                    ↦ icons.settings))

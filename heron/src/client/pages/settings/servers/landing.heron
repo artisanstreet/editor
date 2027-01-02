@@ -1,0 +1,79 @@
+gives Returned ⊎, Granted ⊎, Issuer ⊎, landed, issuer_json, page, said
+
+use std/data/list (any, every, find_first)
+use std/format/json (Json)
+use std/protocol/http (query_from)
+use std/text/text (characters, is_digit, replace, split_once)
+
+Issuer   = Absent ⊎ Named Text
+Granted  = Granted {code : Text, issuer : Issuer}
+Returned = Allowed Granted ⊎ Refused Text ⊎ Elsewhere
+
+landed : Text × Text → Returned
+  target, state ↦ split_once target "?" ▷ (
+      Some ("/callback", query) ↦ found_in (query_from query) state;
+      _                         ↦ Elsewhere)
+
+found_in : List (Text × Text) × Text → Returned
+  pairs, state  ↦ Elsewhere   when value_of pairs "state" ≠ Some state
+  pairs, _      ↦ (value_of pairs "error", value_of pairs "code") ▷ (
+      (Some code, _)    ↦ Refused (is_shown code ▷ (
+          True  ↦ code;
+          False ↦ "an OAuth error code Artisan can't show"));
+      (None, Some "")   ↦ Elsewhere;
+      (None, Some code) ↦ Allowed (Granted code (value_of pairs "iss" ▷ (
+          Some issuer ↦ Named issuer;
+          None        ↦ Absent)));
+      _                 ↦ Elsewhere)
+
+value_of : List (Text × Text) × Text → Maybe Text
+  pairs, name ↦ find_first (reverse pairs) ((key, _) ↦ key = name) ▷ (
+      Some (_, value) ↦ Some value;
+      None            ↦ None)
+
+longest_code = 64
+
+is_shown : Text → Bool
+  code ↦ code ≠ ""
+      ∧ #(characters code) ≤ longest_code
+      ∧ every (characters code) (c ↦
+          'a' ≤ c ∧ c ≤ 'z' ∨ 'A' ≤ c ∧ c ≤ 'Z' ∨ is_digit c ∨ any ['_', '-', '.'] (d ↦ c = d))
+
+issuer_json : Issuer → Json
+  Absent      ↦ Str "absent"
+  Named name  ↦ Obj [("named", Str name)]
+
+said : ℤ × Text × Text → Text
+  status, title, body ↦ join
+      [
+          "HTTP/1.1 " ⧺ (status = 200 ▷ (True ↦ "200 OK"; False ↦ "404 Not Found")),
+          "content-type: text/html; charset=utf-8",
+          "content-length: " ⧺ decimal (#(bytes html)),
+          "cache-control: no-store",
+          "connection: close",
+          "",
+          html]
+      "\r\n"
+      where html = page title body
+
+page : Text × Text → Text
+  title, body ↦ "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>"
+      ⧺ escaped title
+      ⧺ "</title><style>body{font:16px system-ui,sans-serif;max-width:32rem;margin:15vh auto;padding:0 1.5rem;overflow-wrap:anywhere;color:#1b1b1b;background:#fafafa}@media(prefers-color-scheme:dark){body{color:#ececec;background:#141414}}h1{font-size:1.4rem;font-weight:600}p{opacity:.75;line-height:1.5}</style></head><body><h1>"
+      ⧺ escaped title ⧺ "</h1><p>" ⧺ escaped body ⧺ "</p></body></html>"
+
+escaped : Text → Text
+  text ↦ replace (replace (replace (replace text "&" "&amp;") "<" "&lt;") ">" "&gt;") "\"" "&quot;"
+
+returned : Text → Returned
+  target ↦ landed target "s 1"
+
+test returned from "editor-core src/core/mcp_sign_in.rs"
+  "/callback?code=abc&state=s%201"                    ↦ Allowed (Granted "abc" Absent)
+  "/callback?code=abc&state=s+1&iss=https%3A%2F%2Fa"  ↦ Allowed (Granted "abc" (Named "https://a"))
+  "/callback?code=abc&state=other"                    ↦ Elsewhere
+  "/callback?code=&state=s+1"                         ↦ Elsewhere
+  "/callback?error=access_denied&state=s+1"           ↦ Refused "access_denied"
+  "/callback?error=%3Cb%3E&state=s+1"                 ↦
+      Refused "an OAuth error code Artisan can't show"
+  "/favicon.ico"  ↦ Elsewhere

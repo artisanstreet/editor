@@ -1,0 +1,137 @@
+gives accounts
+
+use api/engine (EngineId, display_name)
+use api/model (Model)
+use api/usage (SpendLine, UsageLimits, UsageWindow)
+use client/buttons (Weight, button)
+use client/counting (dollars, tokens_told)
+use client/icons as icons
+use client/icons (icon)
+use client/limits (Metered, Seat, is_seen)
+use client/meters (quota)
+use client/models/menu (mark)
+use client/pages/frame (section)
+use client/pages/pages (PageMessage)
+use client/pages/usage/allowances (Group, groups_in, reset_told, checked_told, percent_left)
+use client/pages/usage/bands (bands)
+use client/pages/usage/lineup (model_name)
+use client/pages/usage/state (UsageMessage, History)
+use client/parts (below, column, full, growing, none, same, headed_as)
+use client/state (State, Message)
+use client/theme (Tones, veiled)
+use client/words as words
+use colour (Colour)
+use element (Element, Lettering, Paint, look, box, phrase)
+use flex (Pack)
+use layout (Align, Frame, Length, Sides, even, frame)
+use std/data/list (flat_map, last)
+use std/text/text (lower)
+use text/paragraph (Flowing)
+
+accounts : Tones × State → List (Element Message)
+  t, state ↦ (blocks, trouble) ▷ (
+      ([], None) ↦ [];
+      _          ↦ [
+              box (column {shrink = 0.0, padding = even 16.0}) [headed_as 2
+                  (phrase "Account limits and spend" words.heading)],
+              section t state.book.computer
+                  (state.book.is_reached ▷ (True ↦ None; False ↦ Some "Connecting…"))
+                  (state.book.is_reached ▷ (
+                      True  ↦ [button t Neutral
+                          (is_busy ▷ (True ↦ "Refreshing…"; False ↦ "Refresh")) (¬ is_busy) again];
+                      False ↦ []))
+                  (bands t (blocks ▷ (
+                      [] ↦
+                          [phrase "No account limits reported." (words.within words.label t.muted)];
+                      _  ↦ blocks)))] ⧺ (trouble ▷ (Some why ↦ [notice t why is_busy]; None ↦ [])))
+      where usage   = state.pages.usage,
+            is_busy = usage.is_counting ∨ usage.refreshing ≠ [],
+            blocks  = flat_map state.book.metered (one ↦
+                map (keep one.seats is_seen) (seat ↦ account t one seat state.now)),
+            trouble = usage.history ▷ (Missing why ↦ Some why; _ ↦ usage.problem)
+
+again : Message = Paged (ToUsage Refreshing)
+
+account : Tones × Metered × Seat × ℤ → Element Message
+  t, one, seat, now ↦ box (column {width = full, shrink = 0.0})
+      (title t one.engine seat now
+          ∷ (seat.limits ▷ (
+              Some limits ↦ map (details t one limits now) (group ↦ below 12.0 group);
+              None        ↦ [])))
+
+title : Tones × EngineId × Seat × ℤ → Element Message
+  t, engine, seat, now ↦ box
+      (frame {shrink = 0.0, align = Centred, pack = Between, gap = Pixels 16.0})
+      [
+          box (frame {align = Centred, gap = Pixels 8.0, least_width = none})
+              ([
+                      mark t engine 16.0,
+                      box (frame {shrink = 0.0}) [phrase (display_name engine)
+                          (words.label {weight = Some 500})]]
+                  ⧺ (seat.account ▷ (
+                      Some name ↦ [trimmed name (words.within words.label t.muted)];
+                      None      ↦ []))),
+          small t.muted (seat.limits ▷ (
+              Some limits ↦ checked_told (now - limits.read_at);
+              None        ↦ "No limits reported"))]
+
+trimmed : Text × Lettering → Element Message
+  text, lettering ↦
+      (phrase text (lettering {flowing = Some Trimmed})) {frame = frame {least_width = none}}
+
+small : Colour × Text → Element Message
+  ink, text ↦ (phrase text (words.within words.caption ink)) {frame = frame {shrink = 0.0}}
+
+details : Tones × Metered × UsageLimits × ℤ → List (Element Message)
+  t, one, limits, now ↦ map (groups_in limits) (group ↦ allowance t one.engine group now)
+      ⧺ (limits.spend ▷ (
+          Some spend ↦ (spend.periods ▷ (
+                  []      ↦ [];
+                  periods ↦ [grouped t "Spend"
+                      (map periods (line ↦ priced t line.label line)
+                          ⧺ [small t.muted "Priced by the engine for runs on this Forge."])]))
+              ⧺ (spend.models ▷ (
+                  []     ↦ [];
+                  models ↦ [grouped t
+                      (last spend.periods ▷ (
+                          Some period ↦ "By model, " ⧺ lower period.label;
+                          None        ↦ "By model"))
+                      (map models (line ↦ priced t (model_name line.label one.models) line))]));
+          None       ↦ []))
+
+allowance : Tones × EngineId × Group × ℤ → Element Message
+  t, engine, group, now ↦ grouped t group.title
+      (map group.windows (window ↦ measured t engine window)
+          ⧺ (reset_told group now ▷ (Some told ↦ [small t.muted told]; None ↦ [])))
+
+grouped : Tones × Text × List (Element Message) → Element Message
+  t, name, lines ↦
+      box (column {shrink = 0.0}) (small t.text name ∷ map lines (line ↦ below 6.0 line))
+
+measured : Tones × EngineId × UsageWindow → Element Message
+  t, engine, window ↦ lined t (window.scope ▷ (Some scope ↦ scope; None ↦ "All models")) [
+      box (frame {width = Pixels 144.0, shrink = 0.0}) [quota t engine window.used_percent],
+      trailing (small t.muted (decimal (percent_left window.used_percent) ⧺ "% left"))]
+
+priced : Tones × Text × SpendLine → Element Message
+  t, name, line ↦ lined t name [
+      small t.muted (tokens_told line.tokens),
+      trailing (small t.text (dollars line.cost_usd))]
+
+lined : Tones × Text × List (Element Message) → Element Message
+  t, name, rest ↦ box (frame {shrink = 0.0, align = Centred, gap = Pixels 16.0})
+      (box growing [trimmed name (words.within words.caption t.muted)] ∷ rest)
+
+trailing : Element Message → Element Message
+  element ↦ box (frame {width = Pixels 56.0, shrink = 0.0, pack = AtEnd}) [element]
+
+notice : Tones × Text × Bool → Element Message
+  t, why, is_busy ↦ (box
+      (frame {width = full, shrink = 0.0, align = Leading, gap = Pixels 8.0, padding = even 12.0})
+      [
+          box (frame {height = Pixels 20.0, shrink = 0.0, align = Centred}) [icon
+              icons.alert_triangle 16.0 (veiled t.danger 0.8)],
+          box (growing {flow = column.flow, align = Leading}) [
+              phrase why ((words.within words.label t.danger) {flowing = Some Folded}),
+              below 8.0 (button t Neutral "Try again" (¬ is_busy) again)]])
+      {look = (_ ↦ look {fill = Some (Solid (veiled t.danger 0.1)), radii = same 10.4})}

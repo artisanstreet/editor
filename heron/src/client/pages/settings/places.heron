@@ -1,0 +1,110 @@
+gives Place ⊎, label, hints, tools, catalogue, needs_forge, is_available, is_part_of_general
+
+use api/engine (EngineId, display_name)
+use client/pages/settings/glyphs as glyphs
+use vector/drawing (Drawing)
+
+Place = General
+      ⊎ Account
+      ⊎ About
+      ⊎ Computers
+      ⊎ RemoteDesktops
+      ⊎ Experiments
+      ⊎ Threads
+      ⊎ GlobalPrompt
+      ⊎ Memory
+      ⊎ Speech
+      ⊎ Servers
+      ⊎ Skills
+      ⊎ Browser
+      ⊎ Appearance
+      ⊎ Streaming
+      ⊎ Notifications
+      ⊎ Performance
+      ⊎ ModelOptions
+      ⊎ OfEngine EngineId
+
+tools : List (Place × Drawing) = [
+    (General, glyphs.gear),
+    (Account, glyphs.user),
+    (About, glyphs.info),
+    (Computers, glyphs.laptop),
+    (RemoteDesktops, glyphs.terminal),
+    (Experiments, glyphs.terminal),
+    (Threads, glyphs.messages),
+    (GlobalPrompt, glyphs.file_text),
+    (Memory, glyphs.brain),
+    (Speech, glyphs.microphone),
+    (Servers, glyphs.plug),
+    (Skills, glyphs.tool),
+    (Browser, glyphs.world)]
+
+catalogue : List Place = [
+    General, Account, About, Computers, RemoteDesktops, Speech, Experiments, Threads, GlobalPrompt,
+    Memory, Servers, Skills, Browser]
+
+is_available : Place × Bool → Bool
+  Threads, is_daemon       ↦ ¬ is_daemon
+  GlobalPrompt, is_daemon  ↦ ¬ is_daemon
+  Streaming, is_daemon     ↦ ¬ is_daemon
+  _, _                     ↦ True
+
+is_part_of_general : Place → Bool
+  Appearance     ↦ True
+  Streaming      ↦ True
+  Notifications  ↦ True
+  Performance    ↦ True
+  ModelOptions   ↦ True
+  _              ↦ False
+
+label : Place → Text
+  General          ↦ "General"
+  Account          ↦ "Account"
+  About            ↦ "About"
+  Computers        ↦ "Computers"
+  RemoteDesktops   ↦ "Remote Desktops"
+  Experiments      ↦ "Experiments"
+  Speech           ↦ "Speech"
+  Appearance       ↦ "Appearance"
+  Streaming        ↦ "Text Streaming"
+  Notifications    ↦ "Notifications"
+  Performance      ↦ "Performance"
+  Threads          ↦ "Threads"
+  GlobalPrompt     ↦ "Global Prompt"
+  Memory           ↦ "Memory"
+  Servers          ↦ "MCPs"
+  Skills           ↦ "Skills"
+  Browser          ↦ "Browser"
+  ModelOptions     ↦ "Model options"
+  OfEngine engine  ↦ display_name engine
+
+hints : Place → Text
+  General         ↦ "preferences"
+  Account         ↦ "profile identity avatar"
+  About           ↦ "version"
+  Computers       ↦ "machines forges"
+  RemoteDesktops  ↦ "screen sharing"
+  Experiments     ↦ "daemon mode"
+  Speech          ↦ "voice dictation"
+  Threads         ↦ "conversations agents"
+  GlobalPrompt    ↦ "system instructions"
+  Memory          ↦ "memories remember recall forget"
+  Servers         ↦ "tools extensions"
+  Skills          ↦ "extensions marketplace"
+  Browser         ↦ "extensions helium chrome edge brave chromium tabs"
+  OfEngine Codex  ↦ "engine harness codex openai"
+  OfEngine _      ↦ "engine harness"
+  _               ↦ ""
+
+needs_forge : Place → Bool
+  General         ↦ False
+  Account         ↦ False
+  About           ↦ False
+  Computers       ↦ False
+  RemoteDesktops  ↦ False
+  Speech          ↦ False
+  Appearance      ↦ False
+  Streaming       ↦ False
+  Notifications   ↦ False
+  Performance     ↦ False
+  _               ↦ True

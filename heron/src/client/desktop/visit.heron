@@ -1,0 +1,177 @@
+gives Visit ⊎, Flight ⊎, Act ⊎, opening, next_act, subject, watch_of, departed, arrived, learned,
+    watched, hurried, newest, late, answer_limit, pace
+
+use client/desktop/orders (Wish)
+use desktop/facts (Displays)
+use desktop/request (Watch)
+use std/data/list (any, find_first)
+use std/number/integer (larger, smaller)
+
+Flight = Flight {ticket : ℤ, sequence : ℤ, sent : ℤ, is_watch : Bool, content : Array Byte}
+
+Visit = Visit {
+    session : Text,
+    sequence : ℤ,
+    latest : Maybe ℤ,
+    round_trip : ℤ,
+    picture : Maybe ℤ,
+    displays : Maybe Displays,
+    due : ℤ,
+    is_resting : Bool,
+    is_inside : Bool,
+    is_resuming : Bool,
+    flights : List Flight}
+
+Act = Look ⊎ Talk ⊎ Rest ℤ
+
+answer_limit = 10000
+
+resting = 1000
+
+least_settle = 20
+
+talk_instead = 10
+
+longest_pace = 5000
+
+opening : Text × ℤ × ℤ × Bool → Visit
+  session, round_trip, now, is_resuming ↦ Visit {
+      session,
+      sequence = 0,
+      latest = None,
+      round_trip,
+      picture = None,
+      displays = None,
+      due = now,
+      is_resting = True,
+      is_inside = False,
+      is_resuming,
+      flights = []}
+
+next_act : Visit × Bool × Bool × ℤ → Act
+  visit, has_orders, is_drawing, now ↦ idle ∧ now ≥ visit.due ∧ ¬ is_drawing ▷ (
+      True  ↦ Look;
+      False ↦ waits
+              ∧ now ≥ settled
+              ∧ ¬ talks
+              ∧ (looks ∨ is_drawing ∨ visit.due - now > talk_instead)
+          ▷ (True ↦ Talk; False ↦ Rest (larger 1 (wake - now))))
+      where looks   = any visit.flights (flight ↦ flight.is_watch),
+            talks   = any visit.flights (flight ↦ ¬ flight.is_watch),
+            idle    = #visit.flights = 0,
+            waits   = visit.is_inside ∧ has_orders,
+            settled = fold visit.flights now (latest, flight ↦
+                larger latest (flight.sent + larger visit.round_trip least_settle)),
+            wake    = idle ▷ (
+                True  ↦ is_drawing ▷ (True ↦ now + answer_limit; False ↦ visit.due);
+                False ↦ waits ∧ settled > now ▷ (
+                    True  ↦ settled;
+                    False ↦ fold visit.flights (now + answer_limit) (soonest, flight ↦
+                        smaller soonest (flight.sent + answer_limit))))
+
+late : Visit × ℤ → Maybe Flight
+  visit, now ↦ find_first visit.flights (flight ↦ now - flight.sent ≥ answer_limit)
+
+subject : Visit × Wish → Maybe ℤ
+  visit, wish ↦ (wish.is_watching, visit.displays) ▷ (
+      (True, Some displays) ↦ Some (wish.display ▷ (
+          Some display ↦ any displays.all (one ↦ one.id = display) ▷ (
+              True  ↦ display;
+              False ↦ displays.primary);
+          None         ↦ displays.primary));
+      _                     ↦ None)
+
+watch_of : Visit × Wish × List Text → Watch
+  visit, wish, codecs ↦ subject visit wish ▷ (
+      Some display ↦ Watching {
+          display,
+          quality = wish.quality,
+          mbps = wish.mbps,
+          codecs,
+          last = visit.picture};
+      None         ↦ Paused)
+
+departed : Visit × ℤ × Bool × Array Byte × ℤ → Visit
+  visit, ticket, is_watch, content, now ↦ visit {
+      sequence = visit.sequence + 1,
+      flights =
+          Flight {ticket, sequence = visit.sequence, sent = now, is_watch, content} ∷ visit.flights}
+
+arrived : Visit × Flight × ℤ → Visit
+  visit, flight, now ↦ visit {
+      round_trip = flight.is_watch ▷ (
+          True  ↦ visit.round_trip;
+          False ↦ (visit.round_trip * 3 + now - flight.sent) / 4),
+      flights = keep visit.flights (one ↦ one.ticket ≠ flight.ticket)}
+
+learned : Visit × Flight × Maybe Displays → Visit × Bool
+  visit, flight, displays ↦ visit.latest
+      ▷ (Some latest ↦ flight.sequence > latest; None ↦ True)
+      ▷ (
+          True  ↦ (
+              visit {
+                  is_inside = True,
+                  latest = Some flight.sequence,
+                  displays = displays ▷ (None ↦ visit.displays; found ↦ found)},
+              True);
+          False ↦ (visit {is_inside = True}, False))
+
+watched : Visit × Flight × Wish × ℤ × Maybe ℤ → Visit
+  visit, flight, wish, size, picture  ↦ visit {
+      is_resting,
+      due = flight.sent + (is_resting ▷ (True ↦ resting; False ↦ pace wish size)),
+      picture = picture ▷ (None ↦ visit.picture; found ↦ found)}
+      when flight.is_watch
+      where is_resting = subject visit wish = None
+  visit, _, _, _, _                   ↦ visit
+
+hurried : Visit × Wish × ℤ → Visit
+  visit, wish, now ↦ visit.is_resting ∧ subject visit wish ≠ None ▷ (
+      True  ↦ visit {due = now};
+      False ↦ visit)
+
+newest : Flight × List Flight → Flight
+  lost, others ↦ fold others lost (best, one ↦ one.sequence > best.sequence ▷ (
+      True  ↦ one;
+      False ↦ best))
+
+frames_per_second : Text → ℤ
+  "Clarity"      ↦ 60
+  "Balanced"     ↦ 90
+  "Competitive"  ↦ 240
+  _              ↦ 120
+
+pace : Wish × ℤ → ℤ
+  wish, size ↦ smaller longest_pace (larger (1000 / frames_per_second wish.quality) (wish.mbps ▷ (
+      Some mbps ↦ size * 8 / (larger 1 mbps * 1000);
+      None      ↦ 0)))
+
+paced : Text × Maybe ℤ × ℤ → ℤ
+  quality, mbps, size ↦ pace (Wish None quality mbps True) size
+
+test paced from "crates/editor-core/src/core/desktop/session.rs, pace"
+  ("Clarity", None, 1000000)     ↦ 16
+  ("Competitive", None, 0)       ↦ 4
+  ("Balanced", Some 10, 125000)  ↦ 100
+  ("Native", Some 1, 64000000)   ↦ 5000
+
+flying : List (ℤ × Bool) × ℤ → Visit
+  flights, due ↦ (opening "s" 30 0 False) {
+      due,
+      is_inside = True,
+      flights = map flights ((sent, is_watch) ↦ Flight sent sent sent is_watch [])}
+
+acts : List (ℤ × Bool) × ℤ × Bool × Bool × ℤ → Act
+  flights, due, has_orders, is_drawing, now ↦
+      next_act (flying flights due) has_orders is_drawing now
+
+test acts from "crates/editor-core/src/core/desktop/session.rs, attend"
+  ([], 100, False, False, 100)             ↦ Look
+  ([], 100, True, False, 95)               ↦ Rest 5
+  ([], 120, True, False, 100)              ↦ Talk
+  ([], 100, False, False, 60)              ↦ Rest 40
+  ([(100, True)], 100, True, False, 110)   ↦ Rest 20
+  ([(100, True)], 100, True, False, 130)   ↦ Talk
+  ([(100, True)], 100, False, False, 130)  ↦ Rest 9970
+  ([(100, False)], 100, True, False, 200)  ↦ Rest 9900
+  ([], 100, False, True, 100)              ↦ Rest 10000

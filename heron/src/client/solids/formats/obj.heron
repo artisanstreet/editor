@@ -1,0 +1,90 @@
+gives is_obj, obj_faces
+
+use client/solids/mesh (Corner, Face, polygon)
+use client/solids/space (V, straight)
+use std/data/array (array_of)
+use std/data/bytes (lossy_text)
+use std/data/list (any, flat_map, numbered, take, try_map)
+use std/number/float (read_float)
+use std/number/integer (smaller, whole)
+use std/text/text (lines, split, starts_with, trim_start, words)
+
+Places = Places {points : Array Corner, normals : Array V}
+Line   = (ℤ × List Text)
+
+is_obj : Array Byte → Bool
+  content ↦ head_of content ▷ (head ↦
+      any (lines (lossy_text head)) (line ↦ starts_with (trim_start line) "v "))
+
+head_of : Array Byte → Array Byte
+  content ↦ part content 0 (smaller (#content) 65536)
+
+obj_faces : Array Byte → List Face ✗ Text
+  content ↦ spoken (lossy_text content) ▷ (told ↦
+      flat_map (try_map (keep told (_, named ↦ starts "f" named)) (face_in (places_in told)))
+              polygon
+          ▷ ([] ✗ "OBJ contains no mesh faces"; faces ↦ faces))
+
+spoken : Text → List Line
+  text ↦ map (numbered (lines text)) (n, line ↦ (n + 1, words line))
+
+starts : Text × List Text → Bool
+  name, first ∷ _  ↦ first = name
+  _, []            ↦ False
+
+places_in : List Line → Places
+  told ↦ Places
+      (array_of (flat_map told (_, said ↦ said ▷ (
+          "v" ∷ rest ↦ [point_in (map rest amount)];
+          _          ↦ []))))
+      (array_of (flat_map told (_, said ↦ said ▷ (
+          "vn" ∷ x ∷ y ∷ z ∷ _ ↦ [V (amount x) (amount y) (amount z)];
+          _                    ↦ []))))
+
+point_in : List F64 → Corner
+  x ∷ y ∷ z ∷ r ∷ g ∷ b ∷ _  ↦
+      Corner (V x y z) None (Some (V (straight r) (straight g) (straight b)))
+  x ∷ y ∷ z ∷ _              ↦ Corner (V x y z) None None
+  _                          ↦ Corner (V 0.0 0.0 0.0) None None
+
+amount : Text → F64
+  digits ↦ read_float digits ▷ (✗ _ ↦ 0.0)
+
+face_in : Places → (Line → List Corner ✗ Text)
+  places ↦ ((line, said) ↦ try_map (said ▷ (_ ∷ rest ↦ rest; [] ↦ [])) (corner_in places line))
+
+corner_in : Places × ℤ → (Text → Corner ✗ Text)
+  places, line ↦ (word ↦ split word "/" ▷ (
+      place ∷ rest ↦ pointed (place_of place (#places.points)) line ▷ (at ↦
+          (item_at places.points at) {normal = normal_in places rest});
+      []           ✗ stray line))
+
+pointed : Maybe ℤ × ℤ → ℤ ✗ Text
+  Some at, _  ↦ at
+  None, line  ✗ stray line
+
+stray : ℤ → Text
+  line ↦ "line " ⧺ decimal line ⧺ ": a face names a vertex that does not exist"
+
+normal_in : Places × List Text → Maybe V
+  places, [_, normal]  ↦ place_of normal (#places.normals) ▷ (
+      Some at ↦ Some (item_at places.normals at);
+      None    ↦ None)
+  _, _                 ↦ None
+
+place_of : Text × ℤ → Maybe ℤ
+  digits, count ↦ whole digits ▷ (
+      ✗ _ ↦ None;
+      n   ↦ (n < 0 ▷ (True ↦ count + n; False ↦ n - 1)) ▷ (at ↦ 0 ≤ at ∧ at < count ▷ (
+          True  ↦ Some at;
+          False ↦ None)))
+
+counts : Text → ℤ ✗ Text
+  text ↦ #(obj_faces (bytes text))
+
+test counts from "Wavefront OBJ, faces by position, by negative index and with normals"
+  "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 1 0\nf 1 2 4 3\n"           ↦ 2
+  "v 0 0 0\nv 1 0 0\nv 0 1 0\nvn 0 0 1\nf -3//1 -2//1 -1//1"  ↦ 1
+  "v 0 0 0\nv 1 0 0\nf 1 2 9\n"                               ✗
+      "line 3: a face names a vertex that does not exist"
+  "v 0 0 0\n"  ✗ "OBJ contains no mesh faces"

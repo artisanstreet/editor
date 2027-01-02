@@ -1,0 +1,40 @@
+gives Keeping, members_in, members_kept
+
+use std/data/bytes (lossy_text)
+use std/format/json (Json)
+use std/system/file (LockMode)
+use files/lock (Locking, locked, unlocked)
+use files/private (Staging, stored_private)
+use json (read, with_member, written)
+use trouble (reason)
+
+ports Keeping = Locking, Staging, read_bytes
+
+Saved = Done Json ⊎ Undone Text
+
+members_in : Text × Text → Task Json ✗ Text needs read_bytes
+  path, what ⇒ ⇒ path
+      @ read_bytes
+      ▷ (
+          content    ⇒ answer (object_in (lossy_text content) what);
+          ✗ NoFile _ ⇒ answer (Obj []);
+          ✗ why      ✗ what ⧺ " can't be read: " ⧺ reason why)
+
+object_in : Text × Text → Json ✗ Text
+  content, what ↦ read content
+      ▷ (✗ _ ↦ Null)
+      ▷ (Obj members ↦ Obj members; _ ✗ what ⧺ " isn't valid, so it is left as it is")
+
+members_kept : Text × Text × List (Text × Json) → Task Json ✗ Text needs Keeping
+  path, what, members ⇒
+    lock  ← locked (path ⧺ ".lock") ExclusiveLock
+    saved ← changed path what members ▷ (now ↦ Done now; ✗ why ↦ Undone why)
+    ← unlocked lock
+    ! saved ▷ (Done now ↦ now; Undone why ✗ why)
+
+changed : Text × Text × List (Text × Json) → Task Json ✗ Text needs Keeping
+  path, what, members ⇒
+    before ← members_in path what
+    after  = fold members before (kept, (key, value) ↦ with_member kept key value)
+    ← stored_private path (bytes (written after))
+    ! after

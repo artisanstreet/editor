@@ -3,7 +3,8 @@ gives editor_asked, page_opened_if, thread_opened, settings_opened
 use std/format/json (Json)
 use api/failure (Failure)
 use runs/calls (editor_called)
-use runs/hub (Hub, Naming)
+use naming (Naming)
+use runs/hub (Hub)
 use runs/store (thread_known)
 use store/live/store (Reading)
 use tools/arguments

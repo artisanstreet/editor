@@ -1,0 +1,41 @@
+gives Slide ⊎, resting, bound_for, slid, shown, is_moving
+
+use motion (smooth_out, eased, along)
+use std/number/float (equal, show_float)
+
+Slide = Slide {from : F64, until : F64, lasts : F64, since : Maybe F64, gone : F64}
+
+resting : F64 → Slide
+  place ↦ Slide place place 0.0 None 0.0
+
+bound_for : Slide × F64 × F64 → Slide
+  slide, until, lasts ↦ equal slide.until until ▷ (
+      True  ↦ slide;
+      False ↦ Slide (shown slide) until lasts None 0.0)
+
+slid : Slide × F64 → Slide
+  slide, now ↦ slide.since ▷ (
+      None       ↦ slide {since = Some now};
+      Some since ↦ now - since ≥ slide.lasts ▷ (
+          True  ↦ resting slide.until;
+          False ↦ slide {gone = now - since}))
+
+shown : Slide → F64
+  slide ↦ is_moving slide ▷ (
+      True  ↦ along slide.from slide.until (eased smooth_out (slide.gone / slide.lasts));
+      False ↦ slide.until)
+
+is_moving : Slide → Bool
+  slide ↦ ¬ equal slide.from slide.until
+
+stops : List F64 → List Text
+  times ↦ travelled (bound_for (resting 0.0) 100.0 0.5) times
+
+travelled : Slide × List F64 → List Text
+  _, []               ↦ []
+  slide, now ∷ later  ↦
+      slid slide now ▷ (next ↦ show_float (floor (shown next)) ∷ travelled next later)
+
+test stops from "CSS Easing Functions, cubic-bezier(0.22, 1, 0.36, 1) at a half"
+  [7.0, 7.25, 7.5]  ↦ ["0.0", "96.0", "100.0"]
+  [7.0, 9.0]        ↦ ["0.0", "100.0"]

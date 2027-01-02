@@ -1,0 +1,105 @@
+gives Fields ⊎, no_fields, fields_of, server_from, mutation_json
+
+use api/mcp_server (McpServer, Mutation, new_server, server_json)
+use json (is_object, read, written)
+use std/data/list (every, flat_map)
+use std/format/json (Json)
+use text/spacing (trimmed)
+
+Fields = Fields {
+    name : Text,
+    program : Text,
+    arguments : Text,
+    url : Text,
+    variables : Text,
+    headers : Text}
+
+no_fields : Fields = Fields "" "" "" "" "" ""
+
+fields_of : McpServer → Fields
+  server ↦ Fields {
+      name = server.name,
+      program = server.command,
+      arguments = written (Arr (map server.args (one ↦ Str one))),
+      url = server.url ▷ (Some url ↦ url; None ↦ ""),
+      variables = written (pairs_json server.variables),
+      headers = server.headers ▷ ([] ↦ ""; rows ↦ written (pairs_json rows))}
+
+pairs_json : List (Text × Text) → Json
+  rows ↦ Obj (map rows ((name, value) ↦ (name, Str value)))
+
+server_from : Fields × Maybe McpServer → McpServer ✗ Text
+  fields, before ↦ (name, program, url) ▷ (
+      ("", _, _)  ✗ "Give the server a name.";
+      (_, "", "") ✗ "Specify either a program or an HTTP URL.";
+      (_, "", _)  ↦ (arguments, variables) ▷ (
+          ([], []) ↦ base {url = Some url, headers = pairs_in fields.headers "Headers"};
+          _        ✗ "HTTP servers do not take process arguments or environment variables.");
+      (_, _, "")  ↦ pairs_in fields.headers "Headers" ▷ (
+          [] ↦ base {command = program, args = arguments, variables};
+          _  ✗ "Only HTTP servers take headers.");
+      _           ✗ "Specify either a program or an HTTP URL.")
+      where name      = trimmed fields.name,
+            program   = trimmed fields.program,
+            url       = trimmed fields.url,
+            arguments = words_in fields.arguments,
+            variables = pairs_in fields.variables "Environment",
+            base      = (new_server name) {
+                is_sse = before ▷ (Some old ↦ old.is_sse; None ↦ False),
+                is_disabled = before ▷ (Some old ↦ old.is_disabled; None ↦ False)}
+
+words_in : Text → List Text ✗ Text
+  text ↦ trimmed text ▷ (
+      "" ↦ [];
+      _  ↦ (read text ▷ (value ↦ value; ✗ _ ↦ Null)) ▷ (
+          Arr all ↦ every all is_text ▷ (
+              True  ↦ flat_map all (one ↦ one ▷ (Str word ↦ [word]; _ ↦ []));
+              False ✗ "Arguments must be a JSON array of strings.");
+          _       ✗ "Arguments must be a JSON array of strings."))
+
+pairs_in : Text × Text → List (Text × Text) ✗ Text
+  text, name ↦ trimmed text ▷ (
+      "" ↦ [];
+      _  ↦ (read text ▷ (value ↦ value; ✗ _ ↦ Null)) ▷ (
+          Obj all ↦ every all ((_, value) ↦ is_text value) ▷ (
+              True  ↦ flat_map all ((key, value) ↦ value ▷ (Str word ↦ [(key, word)]; _ ↦ []));
+              False ✗ name ⧺ " must be a JSON object of strings.");
+          _       ✗ name ⧺ " must be a JSON object of strings."))
+
+is_text : Json → Bool
+  Str _  ↦ True
+  _      ↦ False
+
+mutation_json : Mutation → Json
+  Upsert previous server  ↦ Obj [
+      ("type", Str "upsert"),
+      ("previous", previous ▷ (Some before ↦ server_json before; None ↦ Null)),
+      ("server", server_json server)]
+  Remove previous         ↦ Obj [("type", Str "remove"), ("previous", server_json previous)]
+
+filled : List Text → McpServer ✗ Text
+  name ∷ program ∷ arguments ∷ url ∷ variables ∷ headers ∷ _  ↦
+      server_from (Fields name program arguments url variables headers)
+          (Some ((new_server "old") {is_disabled = True}))
+  _  ✗ "six fields"
+
+test filled from "editor-settings src/settings/extensions.rs"
+  [" ", "npx", "", "", "", ""]                         ✗ "Give the server a name."
+  ["a", "", "", "", "", ""]                            ✗ "Specify either a program or an HTTP URL."
+  ["a", "npx", "", "https://x", "", ""]                ✗ "Specify either a program or an HTTP URL."
+  ["a", "npx", "-y", "", "", ""]                       ✗
+      "Arguments must be a JSON array of strings."
+  ["a", "npx", "[1]", "", "", ""]                      ✗
+      "Arguments must be a JSON array of strings."
+  ["a", "npx", "", "", "[]", ""]                       ✗
+      "Environment must be a JSON object of strings."
+  ["a", "", "[\"x\"]", "https://x", "", ""]            ✗
+      "HTTP servers do not take process arguments or environment variables."
+  ["a", "npx", "", "", "", "{\"b\":\"c\"}"]            ✗ "Only HTTP servers take headers."
+  [" a ", "npx", "[\"-y\"]", "", "{\"K\":\"v\"}", ""]  ↦ (new_server "a") {
+      command = "npx",
+      args = ["-y"],
+      variables = [("K", "v")],
+      is_disabled = True}
+  ["a", "", "[]", "https://x", "{}", "{\"b\":\"c\"}"]  ↦
+      (new_server "a") {url = Some "https://x", headers = [("b", "c")], is_disabled = True}

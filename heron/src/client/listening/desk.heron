@@ -1,0 +1,113 @@
+gives Playing, played_out
+
+use client/drafts/hoard (json_in, shelf_of)
+use client/listening/state (ListeningMessage, SoundErrand)
+use client/listening/volume (Volume, volume_in, volume_json)
+use files/private (Staging, stored_private)
+use json (written)
+use sound as sound
+use sound (Deck, Glance, Sound, Stage)
+
+ports Playing = Sound, Staging, now, read_bytes, sleep
+
+Bench  = Bench {track : Maybe Text, turn : ℤ}
+Chosen = Ready Deck ⊎ Silent Text
+Sight  = Seen Deck Glance ⊎ Unseen Text
+Desk   = Desk {path : Text, errands : Mailbox SoundErrand, tell : ListeningMessage → Task 𝟙}
+
+pause_between = 200
+
+played_out : Text × Mailbox SoundErrand × (ListeningMessage → Task 𝟙) → Task 𝟙 needs Playing
+  folder, errands, tell ⇒
+    shelf ← shelf_of folder
+    path  = shelf ⧺ "/audio-volume.json"
+    kept  ← json_in path
+    ← tell (Noted (volume_in kept))
+    ⇒ tended (Desk path errands tell) None (Bench None 0)
+
+tended : Desk × Maybe Deck × Bench → Task 𝟙 needs Playing
+  trust finishes
+  desk, deck, bench  ⇒
+    all           ← letters desk.errands
+    (deck, bench) ← each_done desk all deck bench
+    ⇒ tended desk deck bench
+
+each_done : Desk × List SoundErrand × Maybe Deck × Bench → Task (Maybe Deck × Bench) needs Playing
+  _, [], deck, bench                ⇒ ! (deck, bench)
+  desk, errand ∷ rest, deck, bench  ⇒
+    (deck, bench) ← done desk errand deck bench
+    ⇒ each_done desk rest deck bench
+
+done : Desk × SoundErrand × Maybe Deck × Bench → Task (Maybe Deck × Bench) needs Playing
+  desk, Keep volume, deck, bench ⇒
+    ← stored_private desk.path (bytes (written (volume_json volume))) ▷ (✗ _ ↦ ())
+    ! (deck, bench)
+  desk, Tick turn, Some live, bench ⇒
+    chosen = turn = bench.turn ▷ (True ↦ looked desk live bench; False ↦ answer (Some live, bench))
+    ⇒ chosen
+  desk, Play track content from volume, deck, bench ⇒
+    chosen ← begun deck content from volume ▷ (live ↦ Ready live; ✗ why ↦ Silent why)
+    ⇒ settled desk chosen (bench {track = Some track})
+  desk, errand, Some live, bench ⇒
+    chosen ← steered live errand ▷ (live ↦ Ready live; ✗ why ↦ Silent why)
+    ⇒ settled desk chosen bench
+  _, _, None, bench ⇒ ! (None, bench)
+
+begun : Maybe Deck × Array Byte × F64 × ℤ → Task Deck ✗ Text needs Playing
+  None, content, from, volume ⇒
+    live ← sound.open ()
+    ⇒ begun_on live content from volume
+  Some live, content, from, volume ⇒ ⇒ begun_on live content from volume
+
+begun_on : Deck × Array Byte × F64 × ℤ → Task Deck ✗ Text needs Playing
+  live, content, from, volume ⇒
+    live ← sound.volume live (share volume)
+    ⇒ sound.load live content from
+
+steered : Deck × SoundErrand → Task Deck ✗ Text needs Playing
+  live, Pause        ⇒ ⇒ sound.pause live
+  live, Resume       ⇒ ⇒ sound.resume live
+  live, SeekTo at    ⇒ ⇒ sound.seek live at
+  live, Loud volume  ⇒ ⇒ sound.volume live (share volume)
+  live, _            ⇒ ! live
+
+share : ℤ → F64
+  volume ↦ float volume / 100.0
+
+settled : Desk × Chosen × Bench → Task (Maybe Deck × Bench) needs Playing
+  desk, Silent why, bench ⇒
+    ← reported desk bench (Glance (Failed why) 0.0 None)
+    ! (None, bench)
+  desk, Ready live, bench ⇒ ⇒ looked desk live bench
+
+looked : Desk × Deck × Bench → Task (Maybe Deck × Bench) needs Playing
+  desk, live, bench ⇒
+    seen ← sound.look live ▷ ((live, glance) ↦ Seen live glance; ✗ why ↦ Unseen why)
+    ⇒ watched desk seen bench
+
+watched : Desk × Sight × Bench → Task (Maybe Deck × Bench) needs Playing
+  desk, Unseen why, bench ⇒
+    ← reported desk bench (Glance (Failed why) 0.0 None)
+    ! (None, bench)
+  desk, Seen live glance, bench ⇒
+    ← reported desk bench glance
+    turn = bench.turn + 1
+    ← (glance.stage = Playing ∨ glance.stage = Loading ▷ (
+        True  ↦ ticking desk turn;
+        False ↦ answer ()))
+    ! (Some live, bench {turn})
+
+ticking : Desk × ℤ → Task 𝟙 needs sleep
+  desk, turn ⇒
+    _ ← start (ticked desk turn)
+    ! ()
+
+ticked : Desk × ℤ → Task 𝟙 needs sleep
+  desk, turn ⇒
+    ← pause_between @ sleep
+    ⇒ post desk.errands (Tick turn)
+
+reported : Desk × Bench × Glance → Task 𝟙 needs now
+  desk, bench, glance ⇒
+    at ← () @ now
+    ⇒ desk.tell (Glanced bench.track glance at)

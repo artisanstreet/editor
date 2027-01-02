@@ -40,6 +40,8 @@ build     Build without installing.
           the editor-aqua.exe it came from, and run
           tracy-update -r -p '.*\.exe;<that copy>' <capture> <resolved>
           with addr2line on PATH.
+--heron   Build the Editor written in Heron in place of the Rust one (macOS).
+          Uses the `heron` on PATH, or the one ARTISAN_HERON names.
 --linux   Forge-only builds on Linux; the Aqua Editor requires Windows or
           macOS.
 
@@ -55,11 +57,13 @@ linux=false
 dhat=false
 tracy=false
 client_only=false
+heron=false
 while (($#)); do
     case "$1" in
         build | run | forge | editor) command="$1" ;;
         --client-only) client_only=true ;;
         --linux) linux=true ;;
+        --heron) heron=true ;;
         --dhat) dhat=true ;;
         --tracy) tracy=true ;;
         -h | --help | help) usage ;;
@@ -127,6 +131,30 @@ if [[ "$want_forge" == true ]]; then
     if [[ "$dhat" == true ]]; then forge_args+=(--features forge/dhat-heap); fi
     native_args+=("${forge_args[@]}")
 fi
+heron_compiler="${ARTISAN_HERON:-heron}"
+heron_out="$output_root/heron"
+if [[ "$heron" == true ]]; then
+    [[ "$macos" == true ]] || die "--heron requires macOS"
+    [[ "$want_editor" == true ]] || die "--heron builds the Editor and cannot be combined with forge"
+    [[ "$tracy" == false && "$client_only" == false ]] || die "--heron cannot be combined with --tracy or --client-only"
+    command -v "$heron_compiler" >/dev/null 2>&1 || die "install Heron or set ARTISAN_HERON to its compiler"
+fi
+
+build_heron_editor() {
+    say "building the Editor in Heron with $("$heron_compiler" version)"
+    rm -rf "$heron_out"
+    mkdir -p "$heron_out/contents/Resources/fonts"
+    (cd "$root/heron/src" && "$heron_compiler" build --target=mac-arm64 --profile=release editor.heron "$heron_out/artisan-editor")
+    for font in sigurd-400 spline-sans-{400,500,600,630,700} spline-sans-mono-{400,500,600}; do
+        cp "$root/crates/editor-assets/fonts/$font.ttf" "$heron_out/contents/Resources/fonts/"
+    done
+    mkdir -p "$heron_out/contents/Frameworks" "$heron_out/contents/Resources/licenses"
+    nix build "$root#transcribe" --out-link "$heron_out/transcribe"
+    install -m 755 "$heron_out/transcribe/lib/libtranscribe.dylib" "$heron_out/contents/Frameworks/"
+    install -m 644 "$heron_out/transcribe/share/licenses/"* "$heron_out/contents/Resources/licenses/"
+    /usr/bin/codesign --force --sign - --timestamp=none "$heron_out/contents/Frameworks/libtranscribe.dylib"
+    tar -cf "$heron_out/editor-contents.tar" -C "$heron_out/contents" .
+}
 editor_args=(-p editor-aqua --bin editor-aqua)
 if [[ "$client_only" == false ]]; then editor_args+=(--features capture); fi
 if [[ "$want_editor" == true && "$windows" == false && "$macos" == false ]]; then die "the native Aqua Editor requires Windows or macOS; use 'forge' for a Forge-only build"; fi
@@ -191,8 +219,9 @@ if [[ -n "$ARTISAN_DEV_BLAZE" ]]; then
         cargo_build cargo-linux linux "${forge_args[@]}"
     fi
 elif [[ "$macos" == true ]]; then
-    if [[ "$want_editor" == true ]]; then native_args+=("${editor_args[@]}"); fi
+    if [[ "$want_editor" == true && "$heron" == false ]]; then native_args+=("${editor_args[@]}"); fi
     cargo_build cargo-macos macos "${native_args[@]}"
+    if [[ "$heron" == true ]]; then build_heron_editor; fi
 else
     cargo_build cargo-linux linux "${native_args[@]}"
 fi
@@ -216,7 +245,9 @@ echo "$version-dev+$commit" > "$stage/$native/VERSION"
 for binary in ae forge; do
     if [[ -f "$native_out/$binary" ]]; then cp "$native_out/$binary" "$stage/$native/"; fi
 done
-if [[ "$macos" == true && "$want_editor" == true ]]; then
+if [[ "$heron" == true ]]; then
+    cp "$heron_out/artisan-editor" "$heron_out/editor-contents.tar" "$stage/macos/"
+elif [[ "$macos" == true && "$want_editor" == true ]]; then
     [[ -f "$native_out/editor-aqua" ]] || die "native Aqua Editor build output is missing"
     cp "$native_out/editor-aqua" "$stage/macos/artisan-editor"
 fi

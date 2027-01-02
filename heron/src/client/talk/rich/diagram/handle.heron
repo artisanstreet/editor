@@ -1,0 +1,34 @@
+gives handle
+
+use client/parts (at, full)
+use client/sketches/state (Deed)
+use client/state (Message)
+use element (Act, Element, Pointer, Shape, Stroke, Turn, Wheel, box)
+use layout (Frame, frame)
+use std/data/list (any)
+use std/number/elementary (exp)
+
+per_line = 0.0125
+
+handle : Bool × (Deed → Message) → Element Message
+  is_held, said ↦ (box (frame {width = full, height = full, pinned = Some (at 0.0 0.0)}) []) {
+      pressed = Some Stayed,
+      shape = Some (is_held ▷ (True ↦ Grabbing; False ↦ Grabbable)),
+      tracks = Some (pointer ↦ followed pointer ▷ (Some deed ↦ said deed; None ↦ Stayed)),
+      wheels = (wheel ↦ wheel.turn ▷ (
+          Rolled (_, up) _ ↦ Some (said (Scaled (exp (up * per_line))));
+          Pinched by       ↦ by > 0.0 ▷ (True ↦ Some (said (Scaled by)); False ↦ None))),
+      struck = (stroke ↦ is_steering stroke ▷ (
+          True  ↦ Some (said (Keyed stroke.key));
+          False ↦ None))}
+
+is_steering : Stroke → Bool
+  stroke ↦ ¬ (stroke.command ∨ stroke.control ∨ stroke.option)
+      ∧ any ["left", "right", "up", "down", "=", "+", "-", "0"] (one ↦ one = stroke.key)
+
+followed : Pointer → Maybe Deed
+  Pointer at _ act _ ↦ act ▷ (
+      Pressing clicks ↦ Some (Grasped at clicks);
+      Pulling         ↦ Some (Moved at);
+      Releasing       ↦ Some LetGo;
+      _               ↦ None)

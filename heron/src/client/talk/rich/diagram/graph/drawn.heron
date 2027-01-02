@@ -1,0 +1,301 @@
+gives scene_of, shaped, seated, roomed, threaded, tagged
+
+use client/talk/rich/diagram/graph/model (
+    Box, Dress, Form, Graph, Group, Kind, Link, Note, Tip, Weight)
+use client/talk/rich/diagram/graph/outline (corners)
+use client/talk/rich/diagram/graph/places (Floor, Room, Seat, floor_of, note_place)
+use client/talk/rich/diagram/graph/routes (Route, Tag, routed)
+use client/talk/rich/diagram/graph/table (Row, badge_wide, table_of)
+use client/talk/rich/diagram/lettering (Words, is_divider, measured)
+use client/talk/rich/diagram/paths (apart, curved, nearer, straight)
+use client/talk/rich/diagram/scene (
+    Anchor, Ink, Scene, Shape, Stroke, disc, folded, framed, framed_around, lettered, line, plated,
+    ranging, thin)
+use geometry (Point, Rect)
+use std/data/list (any, find_first, flat_map, numbered, rest_of, sorted_by, take, zip)
+use std/number/elementary (arctan2, cos, sin)
+use std/number/float (magnitude, maximum, minimum)
+use std/text/text (trim)
+use vector/path (Command)
+
+scene_of : Graph → Scene
+  graph ↦ graph.kind ▷ (
+      Requirement ↦
+          framed_around shapes (keep shapes (shape ↦ ¬ is_word shape)) (12.0, 8.0) (20.0, 16.0);
+      _           ↦ framed shapes (8.0, 8.0) (16.0, 16.0))
+      where (floor, spacing) = floor_of graph,
+            routes           = routed graph floor spacing,
+            size             = graph.kind = State ▷ (True ↦ 11.9; False ↦ 14.0),
+            shapes           = flat_map (sorted_by floor.rooms (a, b ↦ area a.place ≥ area b.place))
+                    (room ↦ roomed graph.kind room size)
+                ⧺ flat_map graph.notes (note ↦ noted floor note size)
+                ⧺ flat_map routes (route ↦ threaded graph.kind route)
+                ⧺ flat_map routes (route ↦
+                    flat_map route.tags (tag ↦ tagged graph.kind route.link tag size))
+                ⧺ flat_map floor.seats (seat ↦ seated graph.kind seat size)
+
+is_word : Shape → Bool
+  Word _ _ _ _ _ _  ↦ True
+  _                 ↦ False
+
+area : Rect → F64
+  place ↦ place.width * place.height
+
+or_ink : Maybe Ink × Ink → Ink
+  Some ink, _  ↦ ink
+  None, usual  ↦ usual
+
+edge_of : Dress × Ink × F64 → Maybe Stroke
+  dress, ink, width ↦ Some
+      (Stroke (or_ink dress.edge ink) (dress.width ▷ (Some wide ↦ wide; None ↦ width)) dress.dashes)
+
+roomed : Kind × Room × F64 → List Shape
+  kind, Room group title place, size ↦ kind ▷ (
+      State ↦ maximum (title.height + 10.5) 19.6 ▷ (head ↦
+          [
+                  Slab place 10.0 (Some (or_ink group.dress.fill Node))
+                      (edge_of group.dress Edge 1.0),
+                  Trail
+                      [Move (place.x, place.y + head), Line (place.x + place.width, place.y + head)]
+                      None (edge_of group.dress Edge 1.0)]
+              ⧺ map
+                  (lettered title (place.x + 8.4, place.y + head / 2.0) size 1.5 Starting
+                      (or_ink group.dress.ink Plain))
+                  heavy);
+      _     ↦ Slab place 10.0 (Some (or_ink group.dress.fill Ground)) (edge_of group.dress Ring 1.0)
+          ∷ (trim group.label ▷ (
+              "" ↦ [];
+              _  ↦ lettered title (place.x + place.width / 2.0, place.y + 12.0 + title.height / 2.0)
+                  size 1.5 Middle (or_ink group.dress.ink Plain))))
+
+heavy : Shape → Shape
+  Word text at anchor size ink _  ↦ Word text at anchor size ink 600
+  shape                           ↦ shape
+
+noted : Floor × Note × F64 → List Shape
+  floor, note, size ↦ note_place floor note ▷ (
+      None                ↦ [];
+      Some (words, place) ↦ folded place
+          ⧺ lettered words (place.x + place.width / 2.0, place.y + place.height / 2.0) size 1.5
+              Middle Plain)
+
+threaded : Kind × Route → List Shape
+  kind, Route link points _ ↦ shortened kind link points ▷ (path ↦
+      Trail (kind = Flow ∨ kind = State ▷ (True ↦ curved path 10.0; False ↦ straight path)) None
+              (Some (Stroke ink wide dashes)) ∷ tipped kind link.start (reverse path) ink wide
+          ⧺ tipped kind link.end path ink wide)
+      where ink    = or_ink link.dress.edge (kind = Requirement ▷ (True ↦ slate; False ↦ Wire)),
+            usual  = kind ▷ (Flow ↦ 2.0; _ ↦ 1.0),
+            wide   = link.dress.width ▷ (
+                Some width ↦ width;
+                None       ↦ link.weight = Thick ▷ (True ↦ 3.5; False ↦ usual)),
+            dashes = (link.dress.dashes, link.weight) ▷ (
+                ([], Dotted) ↦ kind = Requirement ▷ (True ↦ [10.0, 7.0]; False ↦ [4.0, 4.0]);
+                (some, _)    ↦ some)
+
+shortened : Kind × Link × List Point → List Point
+  Class, link, points  ↦
+      cut_back (reverse (cut_back (reverse points) (inset link.end))) (inset link.start)
+  _, _, points         ↦ points
+
+inset : Tip → F64
+  Triangle  ↦ 17.0
+  Dart      ↦ 5.0
+  _         ↦ 0.0
+
+cut_back : List Point × F64 → List Point
+  a ∷ b ∷ rest, by  ↦ by > 0.0 ∧ apart a b > by ▷ (
+      True  ↦ nearer a b by ∷ b ∷ rest;
+      False ↦ a ∷ b ∷ rest)
+  points, _         ↦ points
+
+tipped : Kind × Tip × List Point × Ink × F64 → List Shape
+  kind, tip, path, ink, wide ↦ reverse path ▷ (
+      (ex, ey) ∷ (px, py) ∷ _ ↦ arctan2 (ey - py) (ex - px) ▷ (turn ↦
+          headed kind tip ink wide (x, y ↦
+              (ex + x * cos turn - y * sin turn, ey + x * sin turn + y * cos turn)));
+      _                       ↦ [])
+
+headed : Kind × Tip × Ink × F64 × (F64 × F64 → Point) → List Shape
+  kind, tip, ink, wide, at ↦ tip ▷ (
+      Blunt          ↦ [];
+      Arrow          ↦ kind ▷ (
+          State       ↦
+              [solid [at 0.0 0.0, at (-10.0) 6.0, at (-5.0) 0.0, at (-10.0) (-6.0)] (Some ink) 1.0];
+          Requirement ↦ [Trail (straight [at (-20.0) (-10.0), at 0.0 0.0, at (-20.0) 10.0]) None
+              (line ink 1.0)];
+          _           ↦ ranging (wide * 1.5 + 4.5) 5.5 10.0 ▷ (size ↦ [solid
+              [at 0.0 0.0, at (0.0 - size) (size * 0.52), at (0.0 - size) (size * -0.52)] (Some ink)
+              wide]));
+      Ball           ↦ [disc (at 0.0 0.0) 5.0 None (line ink wide)];
+      Crossed        ↦ [
+          thin (at (-5.0) (-5.0)) (at 5.0 5.0) ink wide,
+          thin (at (-5.0) 5.0) (at 5.0 (-5.0)) ink wide];
+      Ringed         ↦ [
+          disc (at (-10.0) 0.0) 9.0 None (line ink 1.0),
+          thin (at (-19.0) 0.0) (at (-1.0) 0.0) ink 1.0,
+          thin (at (-10.0) (-9.0)) (at (-10.0) 9.0) ink 1.0];
+      Triangle       ↦ [solid [at 17.0 0.0, at 0.0 6.0, at 0.0 (-6.0)] None 1.0];
+      Dart           ↦
+          [solid [at 5.0 0.0, at (-4.0) 6.0, at 1.0 0.0, at (-4.0) (-6.0)] (Some ink) 1.0];
+      Kite is_filled ↦ [solid [at 0.0 0.0, at (-9.0) 6.0, at (-18.0) 0.0, at (-9.0) (-6.0)]
+          (Some (is_filled ▷ (True ↦ ink; False ↦ Ground))) wide];
+      Crow many zero ↦ (zero ▷ (
+              True  ↦ [disc (at (many ▷ (True ↦ -16.0; False ↦ -13.0)) 0.0) 4.0 (Some Ground)
+                  (line ink wide)];
+              False ↦ [thin (at (many ▷ (True ↦ -14.0; False ↦ -10.0)) (-6.0))
+                  (at (many ▷ (True ↦ -14.0; False ↦ -10.0)) 6.0) ink wide]))
+          ⧺ (many ▷ (
+              True  ↦ [
+                  thin (at (-12.0) 0.0) (at 0.0 6.0) ink wide,
+                  thin (at (-12.0) 0.0) (at 0.0 (-6.0)) ink wide];
+              False ↦ [thin (at (-5.0) (-6.0)) (at (-5.0) 6.0) ink wide])))
+      where solid = (points, fill, width ↦ Trail (straight points ⧺ [Close]) fill (line ink width))
+
+tagged : Kind × Link × Tag × F64 → List Shape
+  kind, link, Tag words (x, y) is_over, size ↦ (is_over ▷ (
+          True  ↦ [Slab (Rect (x - wide / 2.0) (y - tall / 2.0) wide tall) 2.0
+              (Some (kind = Requirement ▷ (
+                  True  ↦ Own 0.909804 0.909804 0.909804 0.4;
+                  False ↦ Faded Ground (kind = State ▷ (True ↦ 0.7; False ↦ 0.85)))))
+              (kind = Requirement ▷ (
+                  True  ↦ None;
+                  False ↦ line (Faded Edge (kind = State ▷ (True ↦ 0.25; False ↦ 0.35))) 0.8))];
+          False ↦ []))
+      ⧺ lettered words (x, y) size 1.5 Middle (or_ink link.dress.ink (kind = Requirement ▷ (
+          True  ↦ Own 0.0 0.0 0.0 1.0;
+          False ↦ Plain)))
+      where share = kind = State ▷ (True ↦ 0.85; False ↦ 1.0),
+            wide  = words.width * share + (kind ▷ (State ↦ 6.0; Requirement ↦ 6.0; _ ↦ 8.0)),
+            tall  = words.height * share + (kind = State ▷ (True ↦ 3.2; False ↦ 4.0))
+
+seated : Kind × Seat × F64 → List Shape
+  kind, Seat box words place, size ↦ kind ▷ (
+      Entity      ↦ tabled box words place;
+      Requirement ↦ demanded box words place size;
+      _           ↦ shaped box place
+          ⧺ (any words.lines is_divider ∨ kind = Class ▷ (
+              True  ↦ parted box words place size (kind = Class ▷ (True ↦ 1.275; False ↦ 1.5));
+              False ↦ lettered words (place.x + place.width / 2.0, place.y + place.height / 2.0)
+                  size 1.5 Middle (or_ink box.dress.ink Plain))))
+
+shaped : Box × Rect → List Shape
+  box, place ↦ box.form ▷ (
+      Square   ↦ [slab 3.0];
+      Curved   ↦ [slab 10.0];
+      Stadium  ↦ [slab (place.height / 2.0)];
+      Fork     ↦ [plated place 2.0 (or_ink box.dress.fill Wire) (or_ink box.dress.edge Wire)];
+      Begin    ↦ [disc centre radius (Some Wire) (line Wire 1.0)];
+      Finish   ↦ [disc centre radius (Some Edge) (line Edge 1.0)];
+      Round    ↦ [disc centre radius (Some fill) edge];
+      Doubled  ↦ [
+          disc centre radius (Some fill) edge,
+          disc centre (radius - 4.0) None (line (or_ink box.dress.edge Edge) 1.0)];
+      Routine  ↦ [slab 6.0, upright (place.x + 6.0), upright (place.x + place.width - 6.0)];
+      Cylinder ↦ [
+          Trail (oval (place.y + lid)) (Some fill) edge,
+          Slab (Rect place.x (place.y + lid) place.width (maximum 0.0 (place.height - 2.0 * lid)))
+              0.0 (Some fill) edge,
+          Trail (oval (place.y + place.height - lid)) None edge];
+      form     ↦ [Trail (straight (corners form place) ⧺ [Close]) (Some fill) edge])
+      where fill    = or_ink box.dress.fill Node,
+            edge    = edge_of box.dress Edge 1.0,
+            slab    = (radius ↦ Slab place radius (Some fill) edge),
+            centre  = (place.x + place.width / 2.0, place.y + place.height / 2.0),
+            radius  = minimum place.width place.height / 2.0,
+            upright = (x ↦
+                Trail [Move (x, place.y + 2.0), Line (x, place.y + place.height - 2.0)] None edge),
+            lid     = ranging (place.height * 0.12) 6.0 14.0,
+            half    = (to ↦ Arc (place.width / 2.0, lid) 0.0 False True to),
+            oval    =
+                (y ↦ [Move (place.x, y), half (place.x + place.width, y), half (place.x, y), Close])
+
+parted : Box × Words × Rect × F64 × F64 → List Shape
+  box, words, place, size, tall ↦ flat_map (numbered words.lines) (n, text ↦ is_divider text ▷ (
+      True  ↦ [thin (place.x + 6.0, baseline n - size * 0.35)
+          (place.x + place.width - 6.0, baseline n - size * 0.35) (or_ink box.dress.edge Edge) 1.0];
+      False ↦ n < split ▷ (
+          True  ↦ [Word text (place.x + place.width / 2.0, baseline n) Middle size ink
+              (split < #words.lines ∧ n = split - 1 ▷ (True ↦ 600; False ↦ 400))];
+          False ↦ [Word text (place.x + inner, baseline n) Starting size ink 400])))
+      where baseline = (n ↦
+                place.y + place.height / 2.0 - float (#words.lines) * size * tall / 2.0 + size
+                    + float n * size * tall),
+            split    = find_first (numbered words.lines) ((_, text) ↦ is_divider text) ▷ (
+                Some (n, _) ↦ n;
+                None        ↦ #words.lines),
+            inner    = tall < 1.4 ▷ (
+                True  ↦ 30.0;
+                False ↦ ranging ((place.width - words.width) / 2.0) 8.0 30.0),
+            ink      = or_ink box.dress.ink Plain
+
+slate : Ink = Own 0.2 0.2 0.2 1.0
+
+violet : Ink = Own 0.576471 0.439216 0.858824 1.0
+
+demanded : Box × Words × Rect × F64 → List Shape
+  box, words, place, size ↦ [
+          Slab place 0.0 (Some (or_ink box.dress.fill (Own 0.92549 0.92549 1.0 1.0)))
+              (edge_of box.dress (Own 0.780392 0.823529 0.898039 1.0) 1.0),
+          Slab place 0.0 None (line violet 1.3)]
+      ⧺ (#words.lines > 2 ▷ (
+          True  ↦ [thin (place.x, band) (place.x + place.width, band) violet 1.3];
+          False ↦ []))
+      ⧺ map (numbered words.lines) (n, text ↦
+          Word text
+              (
+                  place.x + 8.0,
+                  n ▷ (
+                      0 ↦ place.y + 6.0;
+                      1 ↦ place.y + 23.5;
+                      _ ↦ band + 6.0 + float (n - 2) * 24.0))
+              Starting size (or_ink box.dress.ink (Own 0.07451 0.07451 0.0 1.0))
+              (n = 1 ▷ (True ↦ 700; False ↦ 400)))
+      where band = place.y + 52.0
+
+tabled : Box × Words × Rect → List Shape
+  box, words, place ↦ [
+          Slab place 6.0 box.dress.fill (edge_of box.dress Edge 1.2),
+          Slab (place {height = head}) 6.0 (Some Ground) None,
+          Word table.title (place.x + place.width / 2.0, place.y + head / 2.0 + 3.5) Middle 14.0
+              Plain 400]
+      ⧺ (table.rows ▷ (
+          [] ↦ [];
+          _  ↦ [level (place.y + head) 0.6]
+              ⧺ (table.kinds > 0.0 ▷ (
+                  True  ↦ [thin (column, place.y + head) (column, place.y + place.height)
+                      (Faded Ring 0.45) 1.0];
+                  False ↦ []))
+              ⧺ flat_map (numbered table.rows) (n, row ↦
+                  told_row place row table.pad (place.y + head + float n * tall) tall
+                      ⧺ (n > 0 ▷ (
+                          True  ↦ [level (place.y + head + float n * tall) 0.35];
+                          False ↦ [])))))
+      where table  = table_of words 14.0,
+            head   = table.rows ▷ (
+                [] ↦ place.height;
+                _  ↦ maximum 27.0 (minimum 29.4 (place.height * 0.5))),
+            column = place.x + place.width - table.pad - table.kinds,
+            level  =
+                (y, share ↦ thin (place.x, y) (place.x + place.width, y) (Faded Ring share) 1.0),
+            tall   = minimum 21.0 ((place.height - head) / maximum 1.0 (float (#table.rows)))
+
+told_row : Rect × Row × F64 × F64 × F64 → List Shape
+  place, row, pad, top, tall ↦ badges
+      ⧺ [
+          Word row.name (start, middle + 3.5) Starting 14.0 Plain 400,
+          Word row.kind (place.x + place.width - pad, middle + 3.5) Ending 14.0 Wire 400]
+      where middle          = top + tall / 2.0,
+            (badges, start) = fold (take row.keys 2) ([], place.x + pad) ((done, x), key ↦
+                badge_wide key 14.0 ▷ (wide ↦ (
+                done
+                    ⧺ [
+                        Slab (Rect x (middle - 6.3) wide 12.6) 6.3 (Some (key_ink key)) None,
+                        Word key (x + wide / 2.0, middle + 3.64) Middle 10.08 (Own 1.0 1.0 1.0 1.0)
+                            600],
+                x + wide + 5.6)))
+
+key_ink : Text → Ink
+  "PK"  ↦ Own 0.114 0.306 0.847 1.0
+  "FK"  ↦ Own 0.059 0.463 0.431 1.0
+  _     ↦ Own 0.486 0.227 0.929 1.0

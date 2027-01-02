@@ -1,0 +1,31 @@
+gives Said ⊎, said_at, span
+
+use client/talk/rich/diagram/lettering (span_of_text)
+use std/data/list (flat_map)
+use std/number/float (maximum)
+use std/text/text (characters, from_characters, replace, split, words)
+
+Said = Said {lines : List Text, width : F64, height : F64, y : F64, size : F64}
+
+said_at : Text × F64 × F64 × F64 → Said
+  text, size, y, widest ↦ Said lines (fold lines 0.0 (most, line ↦ maximum most (span line size)))
+      (float (#lines) * (size + (size ≤ 14.0 ▷ (True ↦ 2.0; False ↦ 1.0)))) y size
+      where lines = flat_map (split (replace (replace text "<br/>" "\n") "<br>" "\n") "\n") (line ↦
+                wrapped line size widest)
+
+wrapped : Text × F64 × F64 → List Text
+  text, size, widest ↦ fold (words text) ([], "") ((done, now), word ↦ now ▷ (
+          "" ↦ (done, word);
+          _  ↦ span (now ⧺ " " ⧺ word) size ≤ widest ▷ (
+              True  ↦ (done, now ⧺ " " ⧺ word);
+              False ↦ (done ⧺ [now], word))))
+      ▷ ((done, last) ↦ done ⧺ [last])
+
+span : Text × F64 → F64
+  text, size ↦ fold (characters text) 0.0 (sum, letter ↦
+      sum
+          + (letter ▷ (
+              '<' ↦ 0.247 * size;
+              '>' ↦ 0.247 * size;
+              '_' ↦ 0.455 * size;
+              _   ↦ span_of_text (from_characters [letter]) size)))

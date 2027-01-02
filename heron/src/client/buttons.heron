@@ -1,0 +1,142 @@
+gives Weight ⊎, button, compact, faint, orb, pictured, small, bare, subtle, round_button, hovering,
+    acting
+
+use client/icons (icon)
+use client/icons as icons
+use client/parts (behind, same, pressing)
+use client/shapes (polar_face, ridge, pane, pane_within)
+use client/state (Message)
+use client/theme (Mode, Tones, pressed_shade, lifted_shade, white)
+use client/words as words
+use colour (Colour)
+use element (Element, Mark, Paint, Look, look, box, phrase)
+use flex (Pack)
+use geometry (Rect)
+use layout (Length, Sides, Align, Frame, frame)
+use vector/drawing (Drawing)
+
+Weight = Primary ⊎ Neutral ⊎ Quiet
+
+button : Tones × Weight × Text × Bool × Message → Element Message
+  t, weight, words_on, is_ready, message ↦ pictured t weight None words_on is_ready message
+
+pictured : Tones × Weight × Maybe Drawing × Text × Bool × Message → Element Message
+  t, weight, drawing, words_on, is_ready, message ↦ is_ready ▷ (
+      True  ↦ pressing (face {look = (touch ↦ worn t weight touch.hovered)}) message;
+      False ↦ face {look = (_ ↦ (worn t weight False) {opacity = 0.5})})
+      where inset = weight ▷ (Neutral ↦ 13.0; _ ↦ 12.0),
+            face  = box
+                (frame {
+                    height = Pixels 32.0,
+                    shrink = 0.0,
+                    align = Centred,
+                    pack = AtMiddle,
+                    gap = Pixels 6.0,
+                    padding = Sides (Pixels inset) (Pixels 0.0) (Pixels inset) (Pixels 0.0)})
+                (face_layer t weight
+                    ⧺ (drawing ▷ (
+                        Some shown ↦ [icon shown 16.0 (weight ▷ (Primary ↦ white; _ ↦ t.text))];
+                        None       ↦ []))
+                    ⧺ [phrase words_on
+                        (words.label {
+                            weight = Some 500,
+                            ink = weight ▷ (Primary ↦ Some (Solid white); _ ↦ None)})])
+
+compact : Tones × Text × Message → Element Message
+  t, words_on, message ↦ shortened (button t Neutral words_on True message) 9.0
+
+faint : Tones × Text × Message → Element Message
+  t, words_on, message ↦ shortened (button t Quiet words_on True message) 8.0
+
+shortened : Element Message × F64 → Element Message
+  one, inset ↦ one {
+      frame = one.frame {
+          height = Pixels 28.0,
+          padding = Sides (Pixels inset) (Pixels 0.0) (Pixels inset) (Pixels 0.0)}}
+
+orb : Tones × Drawing × Message → Element Message
+  t, drawing, message ↦ (bare t drawing message) {
+      look = (touch ↦ look {face = touch.hovered ▷ (True ↦ Some (pane t 16.0); False ↦ None)})}
+
+worn : Tones × Weight × Bool → Look
+  t, Primary, False  ↦ look {radii = same 6.4, halos = pressed_shade t}
+  t, Primary, True   ↦ look {radii = same 6.4, halos = lifted_shade t}
+  t, Neutral, False  ↦ look {radii = same 6.4, fill = Some (Solid t.surface)}
+  t, Neutral, True   ↦
+      look {radii = same 6.4, fill = Some (Solid t.surface), face = Some (pane_within t 6.4 1.0)}
+  _, Quiet, False    ↦ look
+  t, Quiet, True     ↦ look {face = Some (pane t 6.4)}
+
+face_layer : Tones × Weight → List (Element Message)
+  t, Primary  ↦ [behind (width, height ↦ [
+      Drafted (polar_face width height 6.4) (Rect 0.0 0.0 width height),
+      Drafted (ridge t width height 6.4) (Rect 0.0 0.0 width height)])]
+  t, Neutral  ↦ [behind (width, height ↦ [Drafted (ridge t (width - 2.0) (height - 2.0) 6.4)
+      (Rect 1.0 1.0 (width - 2.0) (height - 2.0))])]
+  _, Quiet    ↦ []
+
+round_button : Tones × Drawing × Message → Element Message
+  t, drawing, message ↦ (pressing
+      (box
+          (frame {
+              width = Pixels 32.0,
+              height = Pixels 32.0,
+              shrink = 0.0,
+              align = Centred,
+              pack = AtMiddle})
+          [
+              icon drawing 16.0 t.text,
+              behind (wide, tall ↦ [Drafted (ridge t wide tall 16.0) (Rect 0.0 0.0 wide tall)])])
+      message)
+      {
+          look = (touch ↦ look {
+              fill = Some (Solid t.card),
+              radii = same 16.0,
+              face = touch.hovered ▷ (True ↦ Some (pane t 16.0); False ↦ None)})}
+
+hovering : Tones × Drawing × F64 × F64 × Message → Element Message
+  t, drawing, inside, radius, message ↦ (pressing
+      (box
+          (frame {
+              width = Pixels 36.0,
+              height = Pixels 36.0,
+              shrink = 0.0,
+              align = Centred,
+              pack = AtMiddle})
+          [
+              icon drawing inside t.text,
+              behind (wide, tall ↦ [Drafted (ridge t wide tall radius) (Rect 0.0 0.0 wide tall)])])
+      message)
+      {
+          look = (touch ↦ look {
+              fill = Some (Solid (t.mode ▷ (Dark ↦ t.background; Light ↦ white))),
+              radii = same radius,
+              face = touch.hovered ▷ (True ↦ Some (pane t radius); False ↦ None)})}
+
+acting : Tones × Element Message × Message → Element Message
+  t, shown, message ↦ (square t icons.copy 32.0 16.0 t.muted message) {children = [shown]}
+
+small : Tones × Drawing × Message → Element Message
+  t, drawing, message ↦ square t drawing 24.0 12.0 t.muted message
+
+bare : Tones × Drawing × Message → Element Message
+  t, drawing, message ↦ square t drawing 32.0 16.0 t.text message
+
+subtle : Tones × Drawing × Bool × Message → Element Message
+  t, drawing, True, message   ↦ square t drawing 32.0 16.0 t.muted message
+  t, drawing, False, message  ↦ (square t drawing 32.0 16.0 t.muted message) {
+      look = (_ ↦ look {opacity = 0.5}),
+      pressed = None}
+
+square : Tones × Drawing × F64 × F64 × Colour × Message → Element Message
+  t, drawing, size, inside, ink, message ↦ (pressing
+      (box
+          (frame {
+              width = Pixels size,
+              height = Pixels size,
+              shrink = 0.0,
+              align = Centred,
+              pack = AtMiddle})
+          [icon drawing inside ink])
+      message)
+      {look = (touch ↦ look {face = touch.hovered ▷ (True ↦ Some (pane t 6.4); False ↦ None)})}

@@ -1,0 +1,409 @@
+gives rail, folding, Berth ⊎, threads_here, indicator, query_field, destinations, still_mark,
+    lettered_mark
+
+use api/engine (EngineId, display_name)
+use api/thread (Project, Thread)
+use client/forge/book (Standing, sections, all_sections, standing)
+use client/finding (Hit, Span, found_threads, is_finding, pieces, title_of)
+use client/drafts/stack (stack)
+use client/album (badge_of)
+use client/badges/mark (project_mark)
+use client/icons as icons
+use client/icons (icon, whole)
+use client/lamp (lamp)
+use client/portrait (portrait)
+use client/pages/settings/account/state (face_here)
+use client/parts (
+    full, none, column, filling, growing, at, behind, same, pressing, floating, keyed, voiced,
+    acting)
+use client/moving (swapping_in, swapping_out, turning)
+use client/notices/rail_notices (rail_notices)
+use client/notices/warnings (Search)
+use client/pages/pages (Page)
+use client/shapes (pane, ridge)
+use client/sidebar/fold (Nudge, width, blend, is_open, is_seeking, shut_width)
+use client/sidebar/wordmark (letters)
+use client/state (State, Place, Menu, Message)
+use client/theme (Tones, sheet_shade, accent, veiled, picking)
+use client/words as words
+use colour (Colour, in_bytes)
+use role as roles
+use role (unsaid)
+use element (Element, Content, Mark, Paint, Slide, Hidden, Run, Entry, look, box, phrase, inherited)
+use flex (Pack)
+use geometry (Rect)
+use layout (Length, Sides, Align, frame, even)
+use plan (Stop)
+use std/data/list (flat_map, numbered)
+use std/number/float (minimum)
+use std/text/text (characters, from_characters)
+use text/paragraph (Flowing)
+use text/spacing (trimmed)
+use vector/drawing (Drawing)
+
+Berth = Berth {left : F64, wide : F64}
+
+rail : Tones × State → Element Message
+  t, state ↦ box (column {width = Pixels wide, height = full, shrink = 0.0, clips = True}) [
+      folding state (box (frame {height = Pixels 148.0, shrink = 0.0}) [wordmark state]),
+      open > 0.0 ▷ (
+          True  ↦ seen_at open (tree t state (Berth 10.0 (wide - 22.0)));
+          False ↦ seen_at (0.0 - open) (strip t state)),
+      folding state (account t state wide)]
+      where wide = width state.sidebar,
+            open = blend state.sidebar
+
+seen_at : F64 × Element Message → Element Message
+  opacity, element ↦ element {look = (_ ↦ look {opacity})}
+
+tree : Tones × State × Berth → Element Message
+  t, state, berth ↦ box (filling {clips = True}) (is_seeking state.sidebar ▷ (
+      True  ↦ [];
+      False ↦ map (above t state berth) (part ↦ folding state part) ⧺ stack t state berth.wide
+          ⧺ map (held_threads t state berth) (part ↦ folding state part)))
+
+held_threads : Tones × State × Berth → List (Element Message)
+  t, state, berth ↦ rail_notices t state ▷ (
+      []      ↦ [threads];
+      notices ↦ threads {
+              frame = threads.frame {grow = 0.0, shrink = 1.0, height = Auto, least_height = none}}
+          ∷ notices ⧺ [box filling []])
+      where threads = threads_here t state berth
+
+threads_here : Tones × State × Berth → Element Message
+  t, state, berth ↦ (box
+      (filling {width = Pixels (berth.left + berth.wide), clips = True, flow = column.flow})
+      (is_finding state.query ▷ (True ↦ results t state berth; False ↦ listing t state berth)))
+      {key = Some "threads", slides = Some (Slide False (fades t))}
+
+strip_edge = 44.0
+
+strip : Tones × State → Element Message
+  t, _ ↦ box (filling {align = Centred, line_gap = Pixels 8.0})
+      (struck_through t icons.search "Search" (Folding (Seeking True))
+          ∷ map destinations ((drawing, name, message) ↦ struck_through t drawing name message))
+
+struck_through : Tones × Drawing × Text × Message → Element Message
+  t, drawing, name, message ↦ voiced
+      (pressing
+      (box
+          (frame {
+              width = Pixels strip_edge,
+              height = Pixels strip_edge,
+              shrink = 0.0,
+              align = Centred,
+              pack = AtMiddle})
+          [icon drawing 16.0 t.muted])
+          message)
+      name
+
+destinations : List (Drawing × Text × Message) = [
+    (icons.edit, "New thread", Renewed),
+    (icons.shopping_bag, "Marketplace", Visited Marketplace),
+    (icons.device_laptop, "Computers", Visited Computers),
+    (icons.usage, "Usage", Visited Usage)]
+
+wordmark : State → Element Message
+  state ↦ (voiced
+      (pressing
+      (box (column {pinned = Some (at 12.3 46.21), align = Centred, padding = even 6.0})
+          (rows_of (letters state.sidebar.mark) [23.288, 26.24, 22.96]))
+      (Folding Toggled))
+      (is_open state.sidebar ▷ (True ↦ "Hide sidebar"; False ↦ "Show sidebar")))
+      {entered = Some (Folding (Hovered True)), exited = Some (Folding (Hovered False))}
+
+rows_of : List (List (Maybe Char)) × List F64 → List (Element Message)
+  row ∷ rest, line ∷ more  ↦ mark_row (letter ↦ letter)
+          (flat_map row (cell ↦ cell ▷ (Some c ↦ [c]; None ↦ []))) line ∷ rows_of rest more
+  _, _                     ↦ []
+
+folding : State × Element Message → Element Message
+  state, element ↦ state.kept.is_fanned ▷ (
+      True  ↦ element {entered = Some (Fanned False)};
+      False ↦ element)
+
+above : Tones × State × Berth → List (Element Message)
+  t, state, berth ↦ [searching t state berth, box (frame {height = Pixels 8.0, shrink = 0.0}) []]
+      ⧺ map destinations ((drawing, name, message) ↦
+          hovering t (pressing (entry t berth drawing name) message))
+      ⧺ [box (frame {height = Pixels 16.0, shrink = 0.0}) []]
+
+listing : Tones × State × Berth → List (Element Message)
+  t, state, berth ↦ flat_map (numbered (sections state.book state.now)) (n, (project, threads) ↦
+      group t state berth (n > 0) project (map threads (thread ↦ (thread, []))))
+
+results : Tones × State × Berth → List (Element Message)
+  t, state, berth ↦ (by_title, state.hits) ▷ (
+      ([], []) ↦ state.search ▷ (Searched _ ↦ [nothing t]; _ ↦ []);
+      (_, [])  ↦ titles;
+      _        ↦ titles ⧺ [in_messages t berth (by_title ≠ [])]
+          ⧺ map state.hits (hit ↦ hit_row t berth hit))
+      where by_title = found_threads state.query (all_sections state.book),
+            titles   = flat_map (numbered by_title) (n, (project, threads) ↦
+                group t state berth (n > 0) project threads)
+
+nothing : Tones → Element Message
+  t ↦ box
+      (frame {
+          width = full,
+          shrink = 0.0,
+          padding = Sides (Pixels 12.0) (Pixels 12.0) (Pixels 12.0) none})
+      [phrase "No search results found." (words.within words.label t.muted)]
+
+in_messages : Tones × Berth × Bool → Element Message
+  t, berth, is_later ↦
+      headed berth is_later [phrase "In messages" (words.within words.caption t.muted)]
+
+headed : Berth × Bool × List (Element Message) → Element Message
+  berth, is_later, children ↦ box
+      (frame {
+          height = Pixels (is_later ▷ (True ↦ 40.0; False ↦ 28.0)),
+          width = full,
+          shrink = 0.0,
+          align = Centred,
+          gap = Pixels 8.0,
+          padding = Sides (Pixels (berth.left + 8.0))
+              (Pixels (is_later ▷ (True ↦ 12.0; False ↦ 0.0))) (Pixels 8.0) none})
+      children
+
+hit_row : Tones × Berth × Hit → Element Message
+  t, berth, hit ↦ hovering t
+      (pressing
+          (box
+              (column {
+                  height = Pixels 52.0,
+                  width = Pixels berth.wide,
+                  margin = Sides (Pixels berth.left) none none none,
+                  shrink = 0.0,
+                  pack = AtMiddle,
+                  padding = Sides (Pixels 8.0) none (Pixels 8.0) none})
+              [
+                  marked t hit.snippet [hit.span] (Solid t.text),
+                  phrase hit.title ((words.within words.caption t.muted) {flowing = Some Trimmed})])
+          (Jumped hit.thread hit.position))
+
+hovering : Tones × Element Message → Element Message
+  t, element ↦ element {
+      look = (touch ↦ look {face = touch.hovered ▷ (True ↦ Some (pane t 6.4); False ↦ None)})}
+
+marked : Tones × Text × List Span × Paint → Element Message
+  t, title, spans, ink ↦ (box frame []) {
+      lettering = words.label {flowing = Some Trimmed, ink = Some ink},
+      content = Phrase (map (pieces title spans) (
+          (part, True)  ↦ Run part (inherited {ink = Some (Solid t.text), mark = Some (picking t)});
+          (part, False) ↦ Run part inherited))}
+
+searching : Tones × State × Berth → Element Message
+  t, state, berth ↦ box
+      (frame {
+          height = Pixels 36.0,
+          width = Pixels berth.wide,
+          margin = Sides (Pixels berth.left) none none none,
+          shrink = 0.0,
+          align = Centred})
+      [lead (indicator t state), query_field t state t.text]
+
+query_field : Tones × State × Colour → Element Message
+  t, state, ink ↦ (box
+      (growing {
+          height = Pixels 24.0,
+          clips = True,
+          padding = Sides (Pixels 6.0) (Pixels 2.0) (Pixels 6.0) (Pixels 2.0)})
+      [])
+      {
+          key = Some "search",
+          role = roles.TextField,
+          lettering = words.label,
+          content = Field (Entry {
+              value = state.query,
+              hint = "Search",
+              hint_ink = Some (in_bytes ink),
+              folds = False,
+              edited = (text ↦ Looked text),
+              sent = None,
+              picks = Some (picking t),
+              caret = Some (Solid t.muted)})}
+
+indicator : Tones × State → Element Message
+  t, state ↦ box (frame {width = Pixels 16.0, height = Pixels 16.0, shrink = 0.0}) [(
+          state.search,
+          trimmed state.query)
+      ▷ (
+          (Searching, _) ↦ keyed "spinner"
+              (swapping_in
+                  (box (frame {shrink = 0.0}) [turning (icon icons.loader 16.0 t.muted) 16.0]));
+          (_, "")        ↦ keyed "glass" (swapping_out (icon icons.search 16.0 t.muted));
+          _              ↦ keyed "clear"
+              (swapping_in
+                  (voiced (pressing (icon icons.x 16.0 t.muted) (Looked "")) "Clear search")))]
+
+lead : Element Message → Element Message
+  inside ↦ box
+      (frame {
+          width = Pixels 32.0,
+          height = Pixels 36.0,
+          align = Centred,
+          shrink = 0.0,
+          padding = Sides (Pixels 8.0) none (Pixels 8.0) none})
+      [inside]
+
+still_mark : Element Message = lettered_mark 18.3 52.21 (letter ↦ letter)
+
+lettered_mark : F64 × F64 × (Element Message → Element Message) → Element Message
+  left, top, worn ↦ box (column {pinned = Some (at left top), align = Centred}) [
+      mark_row worn (characters "AR") 23.288,
+      mark_row worn (characters "TIS") 26.24,
+      mark_row worn (characters "AN") 22.96]
+
+mark_row : (Element Message → Element Message) × List Char × F64 → Element Message
+  worn, all, line ↦ box (frame {height = Pixels line, pack = AtMiddle})
+      (map all (c ↦ worn (phrase (from_characters [c]) (words.wordmark line))))
+
+entry : Tones × Berth × Drawing × Text → Element Message
+  t, berth, drawing, name ↦ box
+      (frame {
+          height = Pixels 36.0,
+          width = Pixels berth.wide,
+          margin = Sides (Pixels berth.left) none none none,
+          shrink = 0.0,
+          align = Centred,
+          gap = Pixels 12.0,
+          padding = Sides (Pixels 8.0) none (Pixels 8.0) none})
+      [icon drawing 16.0 t.muted, phrase name words.label]
+
+fades : Tones → (Hidden × (F64 × F64) → List Mark)
+  t ↦ (hidden, (width, height) ↦ [
+      Plate (Rect 0.0 0.0 width 24.0) (same 0.0) (shade t (minimum 1.0 (hidden.above / 24.0)) 0.0),
+      Plate (Rect 0.0 (height - 24.0) width 24.0) (same 0.0)
+          (shade t 0.0 (minimum 1.0 (hidden.below / 24.0)))])
+
+shade : Tones × F64 × F64 → Paint
+  t, top, low ↦ Slope (0.5, 0.0) (0.5, 1.0) (Stop 0.0 (in_bytes (veiled t.frame top)))
+      (Stop 1.0 (in_bytes (veiled t.frame low)))
+
+group : Tones × State × Berth × Bool × Project × List (Thread × List Span) → List (Element Message)
+  t, state, berth, is_later, project, threads ↦
+      (headed berth is_later [
+              project_mark t (badge_of state.album project.id) 16.0,
+              box growing [phrase project.name
+                  ((words.within words.caption t.muted) {flowing = Some Trimmed})]])
+              {turned = Some (at ↦ Turned (AboutProject project.id at False))}
+          ∷ map (numbered threads) (n, (thread, spans) ↦ row t state berth (n > 0) thread spans)
+
+row : Tones × State × Berth × Bool × Thread × List Span → Element Message
+  t, state, berth, is_later, thread, spans ↦ (hovering t
+      (pressing
+          (box
+              (frame {
+                  height = Pixels 36.0,
+                  width = Pixels berth.wide,
+                  shrink = 0.0,
+                  align = Centred,
+                  margin = Sides (Pixels berth.left) (Pixels (is_later ▷ (True ↦ 2.0; False ↦ 0.0)))
+                      none none,
+                  padding = Sides (Pixels 8.0) none (Pixels 8.0) none})
+              ((is_here ▷ (True ↦ [glowing]; False ↦ []))
+                  ⧺ [
+                      acting
+                          (voiced
+                              (box (frame {width = Pixels 16.0, shrink = 0.0}) [emblem t
+                                  thread.config.engine])
+                              (display_name thread.config.engine))
+                          roles.Picture,
+                      box growing [marked t (title_of thread) spans ((is_here, spans) ▷ (
+                          (True, []) ↦ accent t;
+                          (True, _)  ↦ Solid t.link;
+                          _          ↦ Solid t.text))]]
+                  ⧺ (status t state thread ▷ (Some colour ↦ [dot colour]; None ↦ []))
+                  ⧺ carried_along t state thread))
+          (Picked thread.id)))
+      {
+          said = unsaid {name = title_of thread},
+          turned = Some (at ↦ Turned (AboutThread thread.id at)),
+          drags = Some (drag ↦ Hauled thread.id drag)}
+      where is_here = state.place ▷ (Reading id ↦ id = thread.id; _ ↦ False),
+            glowing = (box
+                (frame {
+                    pinned = Some (at (0.0 - berth.left) (-3.0)),
+                    width = Pixels 44.0,
+                    height = Pixels 42.0})
+                [])
+                {content = Canvas (_ ↦ lamp t)}
+
+carried_along : Tones × State × Thread → List (Element Message)
+  t, state, thread ↦ state.hauled ▷ (
+      Some (id, (x, y)) ↦ id = thread.id ▷ (
+          True  ↦ [(floating
+              (box
+                  (frame {
+                      pinned = Some (at x y),
+                      most_width = Pixels 260.0,
+                      align = Centred,
+                      gap = Pixels 8.0,
+                      padding = even 8.0})
+                  [
+                      icon icons.message_circle 16.0 t.muted,
+                      phrase (title_of thread) (words.label {flowing = Some Trimmed}),
+                      behind (wide, tall ↦
+                          [Drafted (ridge t wide tall 6.4) (Rect 0.0 0.0 wide tall)])]))
+              {
+                  look = (_ ↦ look {
+                      fill = Some (Solid t.sheet),
+                      radii = same 6.4,
+                      halos = sheet_shade t})}];
+          False ↦ []);
+      None              ↦ [])
+
+emblem : Tones × EngineId → Element Message
+  _, Claude  ↦ whole icons.claude 12.0
+  t, _       ↦ icon icons.openai 12.0 t.text
+
+dot : Colour → Element Message
+  colour ↦ (box
+      (frame {
+          width = Pixels 6.0,
+          height = Pixels 6.0,
+          shrink = 0.0,
+          margin = Sides (Pixels 8.0) none none none})
+      [])
+      {look = (_ ↦ look {fill = Some (Solid colour), radii = same 3.0})}
+
+status : Tones × State × Thread → Maybe Colour
+  t, state, thread ↦ standing state.book thread ▷ (
+      Asking  ↦ Some t.asking;
+      Working ↦ Some t.text;
+      Parked  ↦ Some t.parked;
+      Unread  ↦ Some t.unread;
+      Broken  ↦ Some t.failing;
+      Idle    ↦ None)
+
+account : Tones × State × F64 → Element Message
+  t, state, wide ↦ box
+      (frame {height = Pixels 76.0, shrink = 0.0, padding = Sides none (Pixels 24.0) none none})
+      [(voiced
+          (pressing
+          (box
+              (frame {
+                  width = Pixels (wide - before - after),
+                  height = Pixels 40.0,
+                  margin = Sides (Pixels before) none none none,
+                  align = Centred,
+                  clips = True,
+                  gap = Pixels 10.0,
+                  padding = Sides (Pixels 10.0) none (Pixels after) none})
+              (portrait t (face_here state.pages.settings.account) 20.0 14.0
+                  ∷ (is_open state.sidebar ▷ (
+                          True  ↦
+                              [box (growing {clips = True}) [phrase state.owner.name words.label]];
+                      False ↦ []))))
+          (is_shown ▷ (True ↦ Dismissed; False ↦ Turned AboutOwner)))
+          state.owner.name)
+          {
+              look = (touch ↦ look {
+                  face = is_shown ∨ touch.hovered ▷ (True ↦ Some (pane t 10.4); False ↦ None)})}]
+      where is_shown        = state.menu ▷ (AboutOwner ↦ True; _ ↦ False),
+            (before, after) = is_open state.sidebar ▷ (
+                True  ↦ (8.0, 12.0);
+                False ↦ (owner_inset, owner_inset))
+
+owner_inset = (shut_width - 40.0) * 0.5

@@ -1,0 +1,319 @@
+gives view
+
+use role as roles
+use api/thread (Config, Project, StoredItem, Thread)
+use client/composer (composer, fade)
+use client/calm (calmed, is_calm)
+use client/desktop/page as desktop_page
+use client/desktop/screen (screen)
+use client/desktop/state (viewing_in)
+use client/drawer (drawer)
+use client/entry/state as entry
+use client/entry/view (entry_view)
+use client/fontset (worn_in)
+use client/forge/book as book
+use client/album (badge_of)
+use client/badges/mark (project_mark)
+use client/icons as icons
+use client/icons (icon)
+use client/notices/reach as reaches
+use client/notices/reach (is_alone)
+use client/notices/thread_notices (thread_notices)
+use client/notices/warnings (WarningMessage)
+use client/notices/lost (arriving, lost)
+use client/overlays (overlays)
+use client/overview/panel (panel, has_room)
+use client/moving (loading_mark)
+use client/parts (
+    full, none, column, filling, cover, behind, same, pressing, voiced, acting, unfolding_to, at)
+use client/pages/pages (Page)
+use client/pages/usage/view as usage
+use client/pages/computers/view as computers
+use client/pages/marketplace/view as marketplace
+use client/rail (rail, folding)
+use client/sidebar/finder (finder)
+use client/sidebar/fold (Nudge)
+use client/shapes (sheet, seam, edged)
+use client/state (
+    State, Place, Menu, Message, inside_here, thread_here, is_reachable, is_loading, mode_here,
+    markers_here, reading_mark)
+use client/talk/announcing (announced)
+use client/talk/lines (lines)
+use client/talk/landing (Aim, landing)
+use client/talk/turns (Row, rows_of)
+use client/preferred (is_preferred)
+use client/theme (Tones, Mode, tones, strengthened, raised, rest_shade, picking, white)
+use client/words as words
+use colour (in_bytes)
+use element (Element, Content, Mark, Paint, Look, Slide, Hidden, look, box, phrase)
+use flex (Pack)
+use geometry (Rect, Radii)
+use layout (Length, Sides, Align, Frame, frame)
+use names (agent_label)
+use std/data/list (find_first, flat_map, numbered, sorted_by)
+use std/data/map (values)
+use std/number/float (magnitude, maximum, minimum)
+use text/paragraph (Flowing)
+use vector/drawing (Inking)
+
+view : State → Element Message
+  state ↦
+      worn_in (is_calm state.preferences ▷ (True ↦ calmed shown; False ↦ shown)) state.preferences
+      where shown = drawn state
+
+drawn : State → Element Message
+  state ↦ state.entry.page ▷ (
+      entry.Inside ↦ workspace (shown_at state);
+      _            ↦ entry_view (tones (mode_here state)) state)
+
+shown_at : State → State
+  state ↦ state.place ▷ (
+      Visiting Computers     ↦ state {reach = reaches.here};
+      Visiting RemoteDesktop ↦ state {reach = reaches.here};
+      _                      ↦ is_alone state.reach ▷ (
+          True  ↦ state {menu = Shut, naming = None, enlarged = None};
+          False ↦ state))
+
+workspace : State → Element Message
+  state ↦ (box (frame {width = full, height = full})
+      ([strip]
+          ⧺ (watched t state ▷ (
+              Some shown ↦ [shown];
+              None       ↦ (is_alone state.reach ▷ (
+                  True  ↦ [];
+                  False ↦ [arriving state.reach
+                      (box (frame {width = full, height = full})
+                          ([rail t state, folding state (page t state)] ⧺ finder t state))]))))
+          ⧺ lost t state.reach ⧺ overlays t state))
+      {
+          role = roles.Group,
+          pressed = state.menu ▷ (Shut ↦ None; _ ↦ Some Dismissed),
+          lettering = words.plain t.text,
+          measured = (width, _ ↦ magnitude (width - state.sidebar.room) < 0.5 ▷ (
+              True  ↦ None;
+              False ↦ Some (Folding (Fitted width)))),
+          look = (_ ↦ look {fill = Some (raised t t.frame 0.55)})}
+      where t = worn_by state
+
+watched : Tones × State → Maybe (Element Message)
+  t, state ↦ (state.place, viewing_in state.pages.desktop) ▷ (
+      (Visiting RemoteDesktop, Some viewing) ↦ Some (screen t state viewing);
+      _ ↦ None)
+
+worn_by : State → Tones
+  state ↦ is_preferred state.preferences "high_contrast" ▷ (True ↦ strengthened t; False ↦ t)
+      where t = tones (mode_here state)
+
+strip : Element Message = (box
+    (frame {pinned = Some (Sides none none none Auto), height = Pixels 48.0}) [])
+    {grips = True}
+
+page : Tones × State → Element Message
+  t, state ↦ thread_here state ▷ (
+      Some thread ↦
+          seamed t state ([tab t state thread, sheeted t state thread] ⧺ drawn_out t state thread);
+      None        ↦ seamed t state [
+          box (frame {height = Pixels 42.0, shrink = 0.0, width = none, clips = True}) [],
+          state.place ▷ (
+              Visiting Usage         ↦ usage.view t state;
+              Visiting Computers     ↦ computers.view t state;
+              Visiting Marketplace   ↦ marketplace.view t state;
+              Visiting RemoteDesktop ↦ desktop_page.page t state;
+              _                      ↦ starting t state)])
+
+seamed : Tones × State × List (Element Message) → Element Message
+  t, state, children ↦ (box (filling {margin = Sides none none (Pixels 12.0) (Pixels 12.0)})
+      children)
+      {
+          measured = (width, height ↦ is_spread state.spread (width, height) ▷ (
+              True  ↦ None;
+              False ↦ Some (Spread (width, height)))),
+          content = Ground (boxes, _ ↦ boxes ▷ (
+              tab ∷ sheet ∷ _ ↦ sheet_marks t tab.width sheet;
+              _               ↦ []))}
+
+is_spread : (F64 × F64) × (F64 × F64) → Bool
+  (a, b), (width, height) ↦ magnitude (a - width) < 0.5 ∧ magnitude (b - height) < 0.5
+
+opened : Tones × State × Thread → Element Message
+  t, state, thread ↦ (has_room state, state.book.page) ▷ (
+      (True, Some found) ↦ box (filling {flow = frame.flow, align = Stretched}) [
+          reading t state thread,
+          panel t state thread found.details];
+      _                  ↦ reading t state thread)
+
+sheet_marks : Tones × F64 × Rect → List Mark
+  t, tab, place ↦ map (rest_shade t) (halo ↦ Glow place (same 18.4) halo)
+      ⧺ [Traced (shape 0.0) (Filled False) (Solid (in_bytes t.background))] ⧺ edged t shape
+      where shape = (inset ↦ tab > 0.0 ▷ (True ↦ seam place tab inset; False ↦ sheet place inset))
+
+tab : Tones × State × Thread → Element Message
+  t, state, thread ↦ box
+      (frame {
+          height = Pixels 42.0,
+          shrink = 0.0,
+          own_align = Some Leading,
+          most_width = full,
+          align = Centred,
+          padding = Sides (Pixels 16.0) none (Pixels 16.0) (Pixels 4.0)})
+      (heading t state thread)
+
+drawn_out : Tones × State × Thread → List (Element Message)
+  t, state, thread ↦ (state.menu, markers_here state) ▷ (
+      (Outline cursor call, one ∷ two ∷ more) ↦ [drawer t state (one ∷ two ∷ more) cursor
+          (call = state.calls ▷ (True ↦ Some call; False ↦ None)) (heading t state thread)];
+      _ ↦ [])
+
+heading : Tones × State × Thread → List (Element Message)
+  t, state, thread ↦ [
+          project_mark t (badge_of state.album thread.project_id) 16.0,
+          spaced 4.0
+              (phrase (project_name state thread.project_id) (words.within words.label t.muted)),
+          spaced 6.0 (phrase "/" (words.within words.label t.muted)),
+          titled t state (thread.title ▷ (Some title ↦ title; None ↦ "New thread"))]
+      ⧺ crumbs t state
+      ⧺ (#(markers_here state) ≥ 2 ∧ inside_here state = None ▷ (
+          True  ↦ [spaced 6.0 (state.menu ▷ (
+              Outline _ _ ↦ messages_key (icon icons.chevron_up 16.0 t.muted) True Dismissed;
+              _           ↦ messages_key (icon icons.chevron_down 16.0 t.muted) False
+                  (Skimming (reading_mark state))))];
+          False ↦ []))
+
+messages_key : Element Message × Bool × Message → Element Message
+  face, is_open, message ↦
+      unfolding_to (voiced (pressing face message) "Messages in this thread") is_open
+
+titled : Tones × State × Text → Element Message
+  t, state, title ↦ spaced 6.0 (inside_here state ▷ (
+      Some _ ↦ crumb t title False (WentInside None);
+      None   ↦ acting (phrase title (words.label {flowing = Some Trimmed})) (roles.Heading 1)))
+
+crumbs : Tones × State → List (Element Message)
+  t, state ↦ lineage_here state ▷ (agents ↦ flat_map (numbered agents) (n, agent ↦ [
+      spaced 6.0 (phrase "/" (words.within words.label t.muted)),
+      spaced 6.0
+          (crumb t (agent_label agent ▷ (Some name ↦ name; None ↦ "Agent")) (n = #agents - 1)
+              (WentInside (Some agent.id)))]))
+
+lineage_here : State → List StoredItem
+  state ↦ state.book.page ▷ (
+      Some found ↦ found.inside ▷ (Some inside ↦ inside.lineage; None ↦ []);
+      None       ↦ [])
+
+crumb : Tones × Text × Bool × Message → Element Message
+  t, text, is_current, message ↦ (pressing
+      (box (frame {least_width = none}) [phrase text (words.label {flowing = Some Trimmed})])
+      message)
+      {
+          look = (touch ↦ look {
+              ink = Some (Solid (is_current ∨ touch.hovered ▷ (True ↦ t.text; False ↦ t.muted)))})}
+
+spaced : F64 × Element Message → Element Message
+  before, element ↦ element {frame = element.frame {margin = Sides (Pixels before) none none none}}
+
+project_name : State × Text → Text
+  state, id ↦ find_first state.book.projects (p ↦ p.id = id) ▷ (Some p ↦ p.name; None ↦ "")
+
+sheeted : Tones × State × Thread → Element Message
+  t, state, thread ↦ thread_notices t state thread ▷ (notices ↦
+      box filling
+          (notices
+              ⧺ [#notices = 0 ▷ (
+                  True  ↦ opened t state thread;
+                  False ↦ (opened t state thread) {
+                      entered = state.warnings.is_open ▷ (
+                          True  ↦ Some (Warned (OpenedOut False));
+                          False ↦ None)})]))
+
+reading : Tones × State × Thread → Element Message
+  t, state, thread ↦ box filling
+      ((is_loading state ▷ (
+              True  ↦ [awaiting t state thread];
+              False ↦ [transcript t state thread, announcer state thread]))
+          ⧺ (inside_here state ▷ (
+              Some _ ↦ [];
+              None   ↦ [box
+                  (column {
+                      pinned = Some (Sides none Auto none (Pixels (lift_in state.spread))),
+                      align = Centred,
+                      padding = Sides (Pixels 22.0) none (Pixels 22.0) none})
+                  [composer t state]])))
+
+announcer : State × Thread → Element Message
+  state, thread ↦ (box (frame {pinned = Some (at 0.0 0.0), width = Pixels 1.0, height = Pixels 1.0})
+      [])
+      {
+          key = Some "announcer",
+          yields = True,
+          said = roles.unsaid {
+              live = True,
+              name = state.book.page ▷ (Some page ↦ announced thread page state.now; None ↦ "")}}
+
+awaiting : Tones × State × Thread → Element Message
+  t, state, thread ↦ (box (column {pinned = Some cover, align = Centred, pack = AtMiddle}) [loading_mark
+      t icons.wordmark_stacked (is_calm state.preferences)])
+      {key = Some ("waiting for " ⧺ thread.id)}
+
+transcript : Tones × State × Thread → Element Message
+  t, state, thread ↦ (box
+      (column {
+          pinned = Some (Sides (Pixels 3.0) (Pixels 2.0) (Pixels 3.0) (Pixels 3.0)),
+          align = Centred,
+          clips = True})
+      [box
+          (column {
+              width = full,
+              most_width = Pixels 768.0,
+              shrink = 0.0,
+              margin = Sides none (Pixels (-10.0)) none none,
+              padding =
+                  Sides (Pixels 24.0) none (Pixels 24.0) (Pixels (ending state.composer_height))})
+          (state.book.page ▷ (
+              Some found ↦ summoned state found (rows_of thread found state.unfolded state.now)
+                  (rows ↦ lines t state rows);
+              None       ↦ []))])
+      {
+          key = Some
+              ("transcript of " ⧺ thread.id
+                  ⧺ (inside_here state ▷ (Some agent ↦ " inside " ⧺ agent; None ↦ ""))),
+          look = (_ ↦ look {radii = same 15.4}),
+          veiled = (hidden ↦ (hidden.below > 0.5) = state.is_adrift ▷ (
+              True  ↦ None;
+              False ↦ Some (Scrolled (hidden.below > 0.5)))),
+          settles = state.landing,
+          neared = is_reachable state ▷ (True ↦ Some Neared; False ↦ None),
+          selects = Some (picking t),
+          slides = Some (Slide True (fading t state.composer_height))}
+
+summoned : State × book.Page × List Row × (List Row → List (Element Message))
+    → List (Element Message)
+  state, page, rows, drawn ↦ state.sought ▷ (
+      Some (Aim position call True) ↦ landing page rows position ▷ (
+          Some key ↦ map (drawn rows) (line ↦ line.key = Some key ∧ call = state.calls ▷ (
+              True  ↦ line {summons = Some call};
+              False ↦ line));
+          None     ↦ drawn rows);
+      _                             ↦ drawn rows)
+
+lift_in : F64 × F64 → F64
+  (width, _) ↦ width > 0.0 ∧ width < 640.0 ▷ (True ↦ 16.0; False ↦ 24.0)
+
+ending : F64 → F64
+  composer_height ↦ maximum 192.0 (composer_height + 40.0) - 1.0
+
+fading : Tones × F64 → (Hidden × (F64 × F64) → List Mark)
+  t, composer_height ↦ (hidden, (width, height) ↦ [
+      Through (minimum 1.0 (hidden.above / 32.0)) [Plate (Rect 0.0 0.0 width 43.6) (same 0.0)
+          (t.mode ▷ (Dark ↦ fade t.background 1.0 0.0; Light ↦ fade white 0.5 0.0))],
+      Plate (Rect 0.0 (height - composer_height - 45.0) width 24.0) (same 0.0)
+          (fade t.background 0.0 1.0),
+      Plate (Rect 0.0 (height - composer_height - 21.0) width (composer_height + 21.0))
+          (Radii 0.0 0.0 15.4 15.4) (Solid (in_bytes t.background))])
+
+starting : Tones × State → Element Message
+  t, state ↦ box
+      (filling {
+          align = Centred,
+          pack = AtMiddle,
+          padding = Sides (Pixels 22.0) none (Pixels 22.0) none})
+      [composer t state]

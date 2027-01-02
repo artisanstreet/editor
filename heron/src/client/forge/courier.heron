@@ -1,0 +1,671 @@
+gives Errand ⊎, Amendment ⊎, Couriering, couriered, page_size, pause
+
+use api/message (QueuedChange, SendMessage, Steer, message_json, message_styles)
+use api/page (ItemsPage, WorkSpan)
+use api/engine (EngineId, engine_name)
+use api/listing (ThreadsPage, listing_styles)
+use api/inspector (inspector_from)
+use api/thread (Config, StoredItem, Thread, item_in, thread_styles)
+use client/album (Shot)
+use client/asking (Verdict, verdict_json)
+use client/drafts/kept (KeepErrand)
+use client/desktop/session as sessions
+use client/desktop/session (Following)
+use client/desktop/state (DeskMessage)
+use client/desktop/viewing as desks
+use client/desktop/viewing (type DeskErrand)
+use client/notices/alerts (Alert)
+use client/entry/changes (Call, calls_of)
+use client/entry/state (type EntryErrand, type EntryMessage)
+use client/entry/state as entry
+use client/pages/settings/requests (Problem)
+use client/drafts/submission (Parcel, parcel_from)
+use client/forge/book (Missing, News, book_from, envelope_from, page_from)
+use client/mentions/catalog (Tools, skills_from, commands_from)
+use client/models/engines (engine_cards)
+use client/models/offers (offers_from)
+use client/finding (Hit, hits_from)
+use client/pages/errands (Turning, page_fetched)
+use client/limits (metered_from)
+use client/listening/recording (Gathering, recording_of)
+use client/listening/state as tuning
+use client/solids/building (built_of)
+use client/solids/state as solids
+use client/solids/state (type Sculpt)
+use client/sketches/state as sketches
+use client/listening/state (type SoundErrand)
+use client/talk/outline (markers_from)
+use client/voice/dictation (type VoiceErrand)
+use editing (type Edit)
+use client/talk/passages (Passage, Joining, piece_from, joined)
+use content (Ref)
+use client/forge/pictures (Developing, shot_of, badge_from, hash_in)
+use client/enclosures (Enclosure)
+use client/forge/parcels (Enclosing, load_of)
+use client/forge/files (Seeking, located)
+use client/pages/pages (PageErrand, PageMessage)
+use client/drafts/hoard (Hoarding, hoarded)
+use client/drafts/record (texts_at)
+use client/forge/fault (Breakdown)
+use client/forge/link (
+    Flow, Link, Linking, asked, polled, delivered, listening, next_envelopes, sent)
+use client/notices/warnings (type Rollback, Gap, gap_in)
+use client/forge/outage (outage_of)
+use naming (Naming, fresh_id)
+use wire
+use std/data/bytes (lossy_text)
+use std/format/json (Json)
+use std/number/integer (smaller)
+use std/protocol/url (query_text)
+use std/text/text (characters, split_once)
+use text/spacing (trimmed)
+
+Errand = Load
+       ⊎ Open Text
+       ⊎ Older {thread : Text, inside : Maybe Text, before : ℤ, count : ℤ}
+       ⊎ Enter {thread : Text, agent : Text}
+       ⊎ Fetch Text WorkSpan
+       ⊎ Skim Text
+       ⊎ Peruse Ref
+       ⊎ Deliver {draft : Text, submission : Json}
+       ⊎ ForShelf KeepErrand
+       ⊎ Halt Text
+       ⊎ Resume Text
+       ⊎ Retrieve {thread : Text, item : Text}
+       ⊎ Reword {thread : Text, item : Text, text : Text}
+       ⊎ Reposition {thread : Text, item : Text, before : Maybe Text}
+       ⊎ Unqueue {thread : Text, item : Text}
+       ⊎ Settle Text Verdict
+       ⊎ LookUp Text
+       ⊎ Amend Text Amendment
+       ⊎ Forget Text
+       ⊎ Prefer Text Json
+       ⊎ Reread
+       ⊎ ForPage PageErrand
+       ⊎ Seen Text ℤ
+       ⊎ Survey
+       ⊎ Equip EngineId
+       ⊎ Condense Text
+       ⊎ Scout Text
+       ⊎ PickProject
+       ⊎ Found Text
+       ⊎ Keep Config
+       ⊎ Beat ℤ
+       ⊎ MoveTo Text
+       ⊎ Browse Text
+       ⊎ PutOnBoard Text
+       ⊎ Rest Text
+       ⊎ Locate {path : Text, folder : Maybe Text}
+       ⊎ Reveal Text
+       ⊎ Develop Text
+       ⊎ Gather Text
+       ⊎ Build Sculpt
+       ⊎ Sketch Text
+       ⊎ ForSound SoundErrand
+       ⊎ Identify Text
+       ⊎ PickAttachments
+       ⊎ Enclose Text Enclosure
+       ⊎ ForEntry EntryErrand
+       ⊎ Lapse {after : ℤ, turn : ℤ}
+       ⊎ PairAnew
+       ⊎ ForVoice VoiceErrand
+       ⊎ Dictate (List Edit)
+       ⊎ Resettle
+       ⊎ Alarm Alert
+       ⊎ DismissRollback Rollback
+       ⊎ CancelRestart {thread : Text, run : Text, due : ℤ}
+
+Amendment = Filing ℤ ⊎ Unreading ⊎ Archiving ⊎ Titling Text
+
+ports Couriering = Linking, Following, Gathering, Developing, Turning, Naming, Seeking, Enclosing,
+    now, read_bytes, sleep
+
+Post M = Post {
+    folder : Text,
+    device : Text,
+    link : Link,
+    news : Mailbox M,
+    told : News → M,
+    paged : PageMessage → M,
+    at_entry : EntryMessage → M}
+Watch  = Watch {
+    since : ℤ,
+    thread : Maybe Text,
+    running : Maybe (Running 𝟙),
+    beat : Maybe (Running 𝟙),
+    search : Maybe (Running 𝟙),
+    rest : Maybe (Running 𝟙),
+    scout : Maybe (Running 𝟙),
+    dwell : Maybe (Running 𝟙),
+    screen : Maybe (Mailbox sessions.Letter)}
+
+silence = 35000
+
+page_size = 60
+
+most_work = 200
+
+couriered : ∀ M. Text × Text × Link × Mailbox Errand × Mailbox M × (News → M) × (PageMessage → M)
+        × (EntryMessage → M)
+    → Task 𝟙 needs Couriering
+  folder, device, link, errands, news, told, paged, at_entry ⇒
+    ⇒ tended (Post folder device link news told paged at_entry) errands
+        (Watch 0 None None None None None None None None)
+
+tended : ∀ M. Post M × Mailbox Errand × Watch → Task 𝟙 needs Couriering
+  trust finishes
+  desk, errands, watch  ⇒
+    all   ← letters errands
+    watch ← each_errand desk all watch
+    ⇒ tended desk errands watch
+
+each_errand : ∀ M. Post M × List Errand × Watch → Task Watch needs Couriering
+  _, [], watch              ⇒ ! watch
+  desk, next ∷ rest, watch  ⇒
+    watch ← run_errand desk next watch
+    ⇒ each_errand desk rest watch
+
+run_errand : ∀ M. Post M × Errand × Watch → Task Watch needs Couriering
+  desk, Load, watch ⇒
+    at    ← () @ now
+    ← tell desk (Struck at)
+    since ← loaded desk 1
+    ⇒ watched desk (watch {since})
+  desk, Open thread, watch ⇒
+    _ ← start (opened desk thread)
+    ⇒ watched desk (watch {thread = Some thread})
+  desk, Beat pause, watch ⇒
+    ← stopped watch.beat
+    line ← start (beaten desk pause)
+    ! watch {beat = Some line}
+  desk, LookUp query, watch ⇒
+    ← stopped watch.search
+    line ← start (searched desk query)
+    ! watch {search = Some line}
+  desk, Scout query, watch ⇒
+    ← stopped watch.scout
+    line ← start (scouted desk query)
+    ! watch {scout = Some line}
+  desk, Rest key, watch ⇒
+    ← stopped watch.rest
+    line ← start (rested desk key)
+    ! watch {rest = Some line}
+  desk, ForPage (ForDesktop errand), watch  ⇒ ⇒ screened desk errand watch
+  desk, ForPage errand, watch               ⇒
+    _ ← start (turned_page desk errand)
+    ! watch
+  desk, ForEntry errand, watch ⇒
+    _ ← start (settled_in desk errand)
+    ! watch
+  desk, errand, watch ⇒
+    _ ← start (answered desk errand)
+    ! watch
+
+screened : ∀ M. Post M × DeskErrand × Watch → Task Watch needs Couriering
+  desk, desks.Begin session wish, watch ⇒
+    ← lettered watch.screen sessions.Quit
+    box ← mailbox ()
+    _   ← start
+        (sessions.followed desk.link desk.device wish box (news ↦
+            post desk.news (desk.paged (ToDesktop (Screened session news)))))
+    ! watch {screen = Some box}
+  _, desks.End, watch ⇒
+    ← lettered watch.screen sessions.Quit
+    ! watch {screen = None}
+  _, desks.Rewish wish, watch ⇒
+    ← lettered watch.screen (sessions.Wished wish)
+    ! watch
+  _, desks.Say order, watch ⇒
+    ← lettered watch.screen (sessions.Sent order)
+    ! watch
+  _, desks.Watched turn, watch ⇒
+    ← lettered watch.screen (sessions.Viewed turn)
+    ! watch
+  _, _, watch ⇒ ! watch
+
+lettered : Maybe (Mailbox sessions.Letter) × sessions.Letter → Task 𝟙
+  Some box, letter  ⇒ ⇒ post box letter
+  None, _           ⇒ ! ()
+
+settled_in : ∀ M. Post M × EntryErrand → Task 𝟙 needs Couriering
+  desk, entry.ReadWords ⇒
+    message ← asked desk.link "/prompt" ▷ (value ↦ entry.Read value; ✗ why ↦ entry.Unreadable why)
+    ⇒ post desk.news (desk.at_entry message)
+  desk, entry.Apply changes ⇒
+    message ← each_saved desk.link (calls_of changes) ▷ (
+        _     ↦ entry.Applied;
+        ✗ why ↦ entry.Unapplied why)
+    ⇒ post desk.news (desk.at_entry message)
+  _, _ ⇒ ! ()
+
+each_saved : Link × List Call → Task 𝟙 ✗ Problem needs Linking
+  _, []              ⇒ ! ()
+  link, call ∷ rest  ⇒
+    _ ← sent link "PUT" call.path call.body ▷ (✗ why ✗ Problem call.headline (Some why))
+    ⇒ each_saved link rest
+
+turned_page : ∀ M. Post M × PageErrand → Task 𝟙 needs Couriering
+  desk, errand ⇒
+    messages ←
+        page_fetched desk.folder desk.link (message ↦ post desk.news (desk.paged message)) errand
+    ⇒ each_told desk messages
+
+each_told : ∀ M. Post M × List PageMessage → Task 𝟙
+  _, []                 ⇒ ! ()
+  desk, message ∷ rest  ⇒
+    ← post desk.news (desk.paged message)
+    ⇒ each_told desk rest
+
+copied_pause = 1750
+
+rested : ∀ M. Post M × Text → Task 𝟙 needs Couriering
+  desk, key ⇒
+    ← copied_pause @ sleep
+    ⇒ tell desk (Rested key)
+
+listed : Link × Text → Task (List Json) needs Couriering
+  link, path ⇒
+    value ← asked link path ▷ (✗ _ ↦ Arr [])
+    ! value ▷ (Arr all ↦ all; _ ↦ [])
+
+scout_pause = 150
+
+scouted : ∀ M. Post M × Text → Task 𝟙 needs Couriering
+  desk, query ⇒
+    chosen = trimmed query = "" ▷ (True ↦ answer (); False ↦ threads_sought desk query)
+    ⇒ chosen
+
+threads_sought : ∀ M. Post M × Text → Task 𝟙 needs Couriering
+  desk, query ⇒
+    ← scout_pause @ sleep
+    threads ← threads_for desk.link (trimmed query)
+    ⇒ tell desk (Scouted query threads)
+
+threads_for : Link × Text → Task (Maybe (List Thread)) needs Couriering
+  link, query ⇒ ⇒ asked link ("/threads?" ⧺ query_text [("query", query), ("limit", "12")]) ▷ (
+      value ↦ threads_from value;
+      ✗ _   ↦ None)
+
+threads_from : Json → Maybe (List Thread)
+  value ↦ listing_from value ▷ (page ↦ Some page.threads; ✗ _ ↦ None)
+
+listing_from : Json → ThreadsPage ✗ Unfit
+  value ↦ decoded value shape listing_styles
+
+search_pause = 200
+
+shortest_query = 3
+
+searched : ∀ M. Post M × Text → Task 𝟙 needs Couriering
+  desk, query ⇒
+    ← search_pause @ sleep
+    found ← #(characters query) < shortest_query ▷ (
+        True  ↦ answer (Matched query [] Complete);
+        False ↦ hits_for desk.link query)
+    ⇒ tell desk found
+
+hits_for : Link × Text → Task News needs Couriering
+  link, query ⇒ ⇒ asked link ("/search/text?" ⧺ query_text [("query", query)]) ▷ (
+      value ↦ Matched query (hits_from value) (gap_in value);
+      ✗ why ↦ SearchMissed query why)
+
+beaten : ∀ M. Post M × ℤ → Task 𝟙 needs Couriering
+  desk, pause ⇒
+    ← pause @ sleep
+    at ← () @ now
+    ⇒ tell desk (Struck at)
+
+tell : ∀ M. Post M × News → Task 𝟙
+  desk, news ⇒ ⇒ post desk.news (desk.told news)
+
+loaded : ∀ M. Post M × ℤ → Task ℤ needs Couriering
+  trust finishes
+  desk, tries  ⇒
+    found  ← polled desk.link "/state?compact=true&desktop_approval=true" ▷ (
+        value       ↦ state_read value;
+        ✗ breakdown ↦ parted desk.link breakdown)
+    ← tell desk found
+    chosen = found ▷ (
+        Loaded book ↦ answer book.head;
+        Parted _ _  ↦ loaded_again desk tries;
+        _           ↦ answer 0)
+    ⇒ chosen
+
+parted : Link × Breakdown → News
+  link, breakdown ↦ Parted (outage_of link.name link.address breakdown.fault) breakdown.why
+
+loaded_again : ∀ M. Post M × ℤ → Task ℤ needs Couriering
+  trust finishes
+  desk, tries  ⇒
+    ← pause tries
+    ⇒ loaded desk (smaller (tries + 1) 6)
+
+state_read : Json → News
+  value ↦ book_from value ▷ (book ↦ Loaded book; ✗ Unfit path why ↦ Refused (unfit path why))
+
+unfit : List Text × Text → Text
+  path, why ↦ "the Forge sent something this Editor cannot read: " ⧺ why ⧺ " at " ⧺ join path "."
+
+opened : ∀ M. Post M × Text → Task 𝟙 needs Couriering
+  desk, thread ⇒
+    found ← asked desk.link (transcript_path thread None page_size) ▷ (
+        value ↦ page_from value ▷ (
+            page             ↦ Opened thread page;
+            ✗ Unfit path why ↦ Unfetched thread WholeThread (unfit path why));
+        ✗ why ↦ Unfetched thread WholeThread why)
+    ⇒ tell desk found
+
+paged : Link × Text → Task ItemsPage ✗ Text needs Linking
+  link, path ⇒
+    value ← asked link path
+    ! page_from value ▷ (✗ Unfit at why ✗ unfit at why)
+
+transcript_path : Text × Maybe ℤ × ℤ → Text
+  thread, before, count ↦ "/threads/" ⧺ thread ⧺ "/transcript?compact=true&limit=" ⧺ decimal count
+      ⧺ (before ▷ (Some at ↦ "&before=" ⧺ decimal at; None ↦ ""))
+
+agent_path : Text × Text × Maybe ℤ × ℤ → Text
+  thread, agent, before, count ↦ "/threads/" ⧺ thread ⧺ "/agents/" ⧺ agent
+      ⧺ "/items?compact=true&limit=" ⧺ decimal count
+      ⧺ (before ▷ (Some at ↦ "&before=" ⧺ decimal at; None ↦ ""))
+
+most_ancestors = 16
+
+lineage_of : Link × Text × Text × ℤ → Task (List StoredItem) ✗ Text needs Couriering
+  shrinks _, _, _, left ↦ left
+  _, _, _, 0                 ⇒ ✗ "This agent is nested too deep to show."
+  link, thread, agent, left  ⇒
+    value  ← asked link ("/items/" ⧺ agent)
+    item   = item_in value ▷ (found ↦ found; ✗ Unfit at why ✗ unfit at why)
+    chosen = item.parent_id ▷ (
+        Some parent ↦ lineage_of link thread parent (left - 1);
+        None        ↦ answer [])
+    above  ← chosen
+    ! above ⧺ [item]
+
+entered_by : Link × Text × Text → Task News ✗ Text needs Couriering
+  link, thread, agent ⇒
+    lineage ← lineage_of link thread agent most_ancestors
+    value   ← asked link (agent_path thread agent None page_size)
+    ! page_from value ▷ (
+        page             ↦ Entered thread agent lineage page;
+        ✗ Unfit path why ✗ unfit path why)
+
+queue_path : Text × Text → Text
+  thread, item ↦ "/threads/" ⧺ thread ⧺ "/queue/" ⧺ item
+
+work_path : Text × WorkSpan → Text
+  thread, span ↦ "/threads/" ⧺ thread ⧺ "/work?compact=true&limit=" ⧺ decimal most_work ⧺ "&after="
+      ⧺ decimal (span.first - 1) ⧺ "&before=" ⧺ decimal (span.last + 1)
+
+answered : ∀ M. Post M × Errand → Task 𝟙 needs Couriering
+  desk, errand ⇒
+    done ← carried desk errand ▷ (found ↦ found; ✗ why ↦ Some (Refused why))
+    ⇒ done ▷ (Some news ↦ tell desk news; None ↦ answer ())
+
+carried : ∀ M. Post M × Errand → Task (Maybe News) ✗ Text needs Couriering
+  desk, Enter thread agent ⇒
+    told ← entered_by desk.link thread agent
+        ▷ (✗ why ↦ Unentered thread agent ("Couldn't load this agent. " ⧺ why))
+    ! Some told
+  desk, Older thread inside before count ⇒
+    told ← paged desk.link (inside ▷ (
+            Some agent ↦ agent_path thread agent (Some before) count;
+            None       ↦ transcript_path thread (Some before) count))
+        ▷ (
+            page  ↦ Earlier thread page;
+            ✗ why ↦ Unfetched thread (EarlierItems inside before count) why)
+    ! Some told
+  desk, Fetch thread span ⇒
+    told ← paged desk.link (work_path thread span) ▷ (
+        page  ↦ Fetched thread span page;
+        ✗ why ↦ Unfetched thread (RunWork span) why)
+    ! Some told
+  desk, Skim thread ⇒
+    told ← asked desk.link ("/threads/" ⧺ thread ⧺ "/inspector") ▷ (
+        value ↦ inspector_from value ▷ (
+            summary          ↦ Skimmed thread (markers_from value) summary;
+            ✗ Unfit path why ↦ Unskimmed thread (unfit path why));
+        ✗ why ↦ Unskimmed thread ("Couldn't load thread details. " ⧺ why))
+    ! Some told
+  desk, Peruse ref ⇒
+    passage ← perused desk.link ref "" 0 ▷ (text ↦ Arrived text; ✗ _ ↦ Unavailable)
+    ! Some (Learned ref.id passage)
+  desk, Deliver draft submission  ⇒ ⇒ passed_on desk.link desk.folder submission ▷ (
+      None        ⇒ answer (Some (Passed draft));
+      Some thread ⇒ tell_first desk (Passed draft) (Made thread);
+      ✗ why       ⇒ answer (Some (Bounced draft why)))
+  desk, Condense thread           ⇒
+    id ← fresh_id ()
+    _  ← sent desk.link "POST" ("/threads/" ⧺ thread ⧺ "/messages")
+            (message_json (SendMessage id "/compact" [] None None Queue))
+        ▷ (✗ why ✗ "Couldn't compact the conversation. " ⧺ why)
+    ! None
+  desk, Halt thread ⇒
+    why ← sent desk.link "POST" ("/threads/" ⧺ thread ⧺ "/cancel") (Obj []) ▷ (
+        _     ↦ None;
+        ✗ why ↦ Some ("Couldn't stop the run. " ⧺ why))
+    ! Some (Obeyed thread why)
+  desk, Resume thread ⇒
+    why ← sent desk.link "POST" ("/threads/" ⧺ thread ⧺ "/continue") (Obj []) ▷ (
+        _     ↦ None;
+        ✗ why ↦ Some ("Couldn't continue. " ⧺ why))
+    ! Some (Obeyed thread why)
+  desk, Retrieve thread item ⇒
+    value ← asked desk.link (queue_path thread item)
+        ▷ (✗ why ✗ "Couldn't edit the queued message. " ⧺ why)
+    ! decoded value shape message_styles ▷ (
+        message        ↦ Some (Retrieved message);
+        ✗ Unfit at why ✗ unfit at why)
+  desk, Reword thread item text ⇒
+    told ← sent desk.link "PATCH" (queue_path thread item)
+            (encoded (Reworded text) shape message_styles)
+        ▷ (_ ↦ None; ✗ why ↦ Some (Unworded item text why))
+    ! told
+  desk, Reposition thread item before ⇒
+    told ← sent desk.link "PATCH" (queue_path thread item)
+            (encoded (Place before) shape message_styles)
+        ▷ (_ ↦ None; ✗ why ↦ Some (Unmoved item ("Couldn't move the queued message. " ⧺ why)))
+    ! told
+  desk, Unqueue thread item ⇒
+    told ← sent desk.link "DELETE" (queue_path thread item) (Obj []) ▷ (
+        _     ↦ None;
+        ✗ why ↦ Some (Unmoved item ("Couldn't remove the queued message. " ⧺ why)))
+    ! told
+  desk, Settle item verdict ⇒
+    told ← sent desk.link "POST" ("/items/" ⧺ item ⧺ "/answer") (verdict_json verdict) ▷ (
+        _     ↦ Taken item;
+        ✗ why ↦ TurnedDown item why)
+    ! Some told
+  desk, Amend thread change ⇒
+    (method, path, body) = amended thread change
+    _                    ← sent desk.link method path body
+    ! None
+  desk, Forget project ⇒
+    _ ← sent desk.link "DELETE" ("/projects/" ⧺ project) (Obj [])
+    ! None
+  desk, Seen thread seq ⇒
+    _ ← sent desk.link "PATCH" ("/threads/" ⧺ thread) (Obj [("read_seq", Whole seq)])
+    ! None
+  desk, Survey ⇒
+    value ← asked desk.link "/engines?compact=true"
+    ! Some (Surveyed (offers_from value) (engine_cards value) (metered_from value))
+  desk, Equip engine ⇒
+    skills   ← listed desk.link "/skills/catalog"
+    commands ← listed desk.link ("/engines/" ⧺ engine_name engine ⧺ "/commands")
+    ! Some (Equipped (Tools (Some engine) (skills_from skills) (commands_from commands)))
+  desk, Found path ⇒
+    id    ← fresh_id ()
+    value ← sent desk.link "POST" "/projects" (Obj [("id", Str id), ("path", Str path)])
+    ! decoded value shape thread_styles ▷ (
+        project        ↦ Some (Settled project);
+        ✗ Unfit at why ✗ unfit at why)
+  desk, Locate path folder ⇒
+    found ← located desk.link path folder
+    ! Some found
+  desk, Develop key ⇒
+    shot ← shot_at desk key
+    ! Some (Developed key shot)
+  desk, Gather key ⇒
+    found ← recording_of desk.link key
+    ! Some (Recorded (tuning.Arrived key found))
+  desk, Build sculpt ⇒
+    found ← built_of desk.link sculpt
+    ! Some (Modelled (solids.Finished (solids.sculpt_name sculpt) found))
+  _, Sketch source ⇒
+    ! Some (Diagrammed (sketches.Finished source (sketches.sketched source)))
+  desk, Identify project ⇒
+    (badge, is_marked) ← badge_from desk.link project
+    ⇒ is_marked ▷ (
+        True  ↦ answer (Some (Identified project badge));
+        False ↦ tell_first desk (Identified project badge) (Unmarked project))
+  desk, DismissRollback rollback ⇒
+    told ← sent desk.link "DELETE" "/database-rollback" (Obj []) ▷ (
+        _   ↦ None;
+        ✗ _ ↦ Some (Retained rollback))
+    ! told
+  desk, CancelRestart thread run due ⇒
+    _ ← sent desk.link "DELETE" ("/threads/" ⧺ thread ⧺ "/restarts/" ⧺ run ⧺ "/" ⧺ decimal due)
+            (Obj [])
+        ▷ (✗ why ✗ "Couldn't cancel the pickup. " ⧺ why)
+    ! None
+  desk, Enclose place one ⇒
+    load ← load_of desk.link desk.folder one
+    ! Some (Enclosed place one.id load)
+  desk, Keep config ⇒
+    _ ← sent desk.link "PUT" ("/engines/" ⧺ engine_name config.engine ⧺ "/model-config")
+        (encoded config shape message_styles)
+    ! None
+  _, _ ⇒ ! None
+
+shot_at : ∀ M. Post M × Text → Task Shot needs Linking, Hoarding, Developing
+  desk, key ⇒
+    first ← shot_of desk.link key
+    again = (first, hash_in key) ▷ (
+        (Missed why, Some hash) ↦ shot_again desk key hash why;
+        _                       ↦ answer first)
+    ⇒ again
+
+shot_again : ∀ M. Post M × Text × Text × Text → Task Shot needs Linking, Hoarding, Developing
+  desk, key, hash, why ⇒
+    count ← supplied desk.link desk.folder [hash] 0
+    ⇒ (count = 0 ▷ (True ↦ answer (Missed why); False ↦ shot_of desk.link key))
+
+amended : Text × Amendment → Text × Text × Json
+  thread, change ↦ change ▷ (
+      Filing seq    ↦ ("POST", path ⧺ "/settle", Obj [("observed_seq", Whole seq)]);
+      Unreading     ↦ ("POST", path ⧺ "/unread", Obj []);
+      Archiving     ↦ ("PATCH", path, Obj [("archived", Flag True)]);
+      Titling title ↦ ("PATCH", path, Obj [("title", Str title)]))
+      where path = "/threads/" ⧺ thread
+
+largest_piece = 4 * 1024 * 1024
+
+perused : Link × Ref × Text × ℤ → Task Text ✗ Text needs Linking
+  trust finishes
+  link, ref, before, offset  ⇒
+    value ← asked link
+        ("/content/" ⧺ ref.id ⧺ "?offset=" ⧺ decimal offset ⧺ "&limit=" ⧺ decimal largest_piece)
+    ⇒ (piece_from value ▷ (Some piece ↦ joined before offset piece; None ↦ Torn)) ▷ (
+        Entire text       ↦ answer text;
+        Partial text next ↦ perused link ref text next;
+        Torn              ↦ failed "The Forge sent this text in pieces that don't fit together.")
+
+passed_on : Link × Text × Json → Task (Maybe Text) ✗ Text needs Linking, Hoarding
+  link, folder, submission ⇒ ⇒ parcel_from submission ▷ (
+      Some parcel ↦ handed_in link folder parcel;
+      None        ↦ failed "The message this draft was sent with can't be read.")
+
+failed : ∀ A. Text → Task A ✗ Text
+  why ⇒ ✗ why
+
+handed_in : Link × Text × Parcel → Task (Maybe Text) ✗ Text needs Linking, Hoarding
+  link, folder, parcel ⇒
+    ← parcel.create ▷ (Some create ↦ created link create; None ↦ answer ())
+    ← said link parcel ▷ (✗ why ⇒ said_with_pictures link folder parcel why)
+    ! parcel.create ▷ (Some _ ↦ Some parcel.thread; None ↦ None)
+
+said : Link × Parcel → Task 𝟙 ✗ Text needs Linking
+  link, parcel ⇒
+    _ ← sent link "POST"
+        ("/threads/" ⧺ parcel.thread ⧺ (parcel.is_queued ▷ (True ↦ "/queue"; False ↦ "/messages")))
+        parcel.message
+    ! ()
+
+said_with_pictures : Link × Text × Parcel × Text → Task 𝟙 ✗ Text needs Linking, Hoarding
+  link, folder, parcel, why ⇒
+    count ← supplied link folder (texts_at parcel.message "images") 0
+    ⇒ (count = 0 ▷ (True ↦ failed why; False ↦ said link parcel))
+
+supplied : Link × Text × List Text × ℤ → Task ℤ needs Linking, Hoarding
+  _, _, [], count                   ⇒ ! count
+  link, folder, hash ∷ rest, count  ⇒
+    found ← hoarded folder hash
+    more  ← (found ▷ (Some content ↦ put_back link content; None ↦ answer 0))
+    ⇒ supplied link folder rest (count + more)
+
+put_back : Link × Array Byte → Task ℤ needs Linking
+  link, content ⇒ ⇒ delivered link "/blobs" content ▷ (_ ↦ 1; ✗ _ ↦ 0)
+
+created : Link × Json → Task 𝟙 ✗ Text needs Linking
+  link, create ⇒
+    _ ← sent link "POST" "/threads" create
+    ! ()
+
+tell_first : ∀ M. Post M × News × News → Task (Maybe News)
+  desk, first, second ⇒
+    ← tell desk first
+    ! Some second
+
+watched : ∀ M. Post M × Watch → Task Watch needs Couriering
+  desk, watch ⇒
+    ← stopped watch.running
+    line ← start (followed desk watch.since watch.thread 0)
+    ! watch {running = Some line}
+
+stopped : Maybe (Running 𝟙) → Task 𝟙
+  Some line  ⇒ ⇒ stop line
+  None       ⇒ ! ()
+
+followed : ∀ M. Post M × ℤ × Maybe Text × ℤ → Task 𝟙 needs Couriering
+  trust finishes
+  desk, since, thread, tries  ⇒
+    ← pause tries
+    heard              ← streamed desk since thread ▷ (✗ breakdown ↦ (since, breakdown))
+    (since, breakdown) = heard
+    ← tell desk (parted desk.link breakdown)
+    ⇒ followed desk since thread (smaller (tries + 1) 6)
+
+pause : ℤ → Task 𝟙 needs sleep
+  tries ⇒ ⇒ tries ▷ (0 ↦ 0; 1 ↦ 500; 2 ↦ 1000; 3 ↦ 2000; 4 ↦ 4000; 5 ↦ 8000; _ ↦ 15000) @ sleep
+
+events_path : ℤ × Maybe Text → Text
+  since, thread ↦ "/events?since=" ⧺ decimal since ⧺ "&summary=true&deltas=true"
+      ⧺ (thread ▷ (Some id ↦ "&thread=" ⧺ id; None ↦ ""))
+
+streamed : ∀ M. Post M × ℤ × Maybe Text → Task (ℤ × Breakdown) ✗ Breakdown needs Couriering
+  desk, since, thread ⇒
+    flow ← listening desk.link (events_path since thread)
+    ← tell desk Rejoined
+    ⇒ read_on desk flow since
+
+read_on : ∀ M. Post M × Flow × ℤ → Task (ℤ × Breakdown) needs Couriering
+  trust finishes
+  desk, flow, since  ⇒ ⇒ next_envelopes flow silence ▷ (
+      flow, events ⇒ read_again desk flow events since;
+      ✗ breakdown  ⇒ answer (since, breakdown))
+
+read_again : ∀ M. Post M × Flow × List Json × ℤ → Task (ℤ × Breakdown) needs Couriering
+  trust finishes
+  desk, flow, events, since  ⇒
+    since ← each_event desk events since
+    ⇒ read_on desk flow since
+
+each_event : ∀ M. Post M × List Json × ℤ → Task ℤ needs Couriering
+  _, [], since               ⇒ ! since
+  desk, event ∷ rest, since  ⇒
+    found = envelope_from event ▷ (found ↦ Some (Came found); ✗ _ ↦ None)
+    ← (found ▷ (Some news ↦ tell desk news; None ↦ answer ()))
+    ⇒ each_event desk rest (found ▷ (
+        Some (Came envelope) ↦ envelope.seq ▷ (Some seq ↦ seq; None ↦ since);
+        _                    ↦ since))

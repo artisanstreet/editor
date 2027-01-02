@@ -1,0 +1,83 @@
+gives Figure ⊎, plain, drawn, level, upright
+
+use client/parts (same)
+use client/shapes (ridge, rounded)
+use client/theme (Mode, Tones, veiled)
+use colour (Colour)
+use element (Mark, Paint)
+use geometry (Point, Rect)
+use plan (Stop)
+use std/data/list (flat_map)
+use std/number/float (magnitude, maximum, minimum)
+use vector/drawing (Inking)
+use vector/path (Command)
+use vector/stroke (Cap, Join, Pen)
+
+Figure = Path {points : List Point, width : F64, ink : Colour, is_dashed : Bool}
+       ⊎ Area {points : List Point, ink : Colour}
+       ⊎ Patch {from : Point, until : Point, ink : Colour}
+       ⊎ Bar {from : Point, until : Point, fill : Paint}
+       ⊎ Band {from : F64, until : F64}
+       ⊎ Dot {at : Point, radius : F64, ink : Colour}
+
+level : F64 × Colour × Bool → Figure
+  y, ink, is_dashed ↦ Path [(0.0, y), (1.0, y)] 1.0 ink is_dashed
+
+upright : F64 × Colour → Figure
+  x, ink ↦ Path [(x, 0.0), (x, 1.0)] 1.0 ink False
+
+plain : List Figure × (F64 × F64) × Tones → List Mark
+  figures, size, t ↦ flat_map figures (figure ↦ marks_of t figure size)
+
+drawn : Tones × List Figure → (F64 × F64 → List Mark)
+  t, figures ↦
+      (width, height ↦ [Within (Rect 0.0 0.0 width height) (plain figures (width, height) t)])
+
+marks_of : Tones × Figure × (F64 × F64) → List Mark
+  t, figure, (width, height) ↦ figure ▷ (
+      Path points thick ink is_dashed ↦ points ▷ (
+          _ ∷ _ ∷ _ ↦ [Traced (path_through (map points at))
+              (is_dashed ▷ (True ↦ Dashed (pen thick) [4.0, 3.0]; False ↦ Drawn (pen thick)))
+              (Solid ink)];
+          _         ↦ []);
+      Area points ink                 ↦ points ▷ (
+          _ ∷ _ ∷ _ ∷ _ ↦
+              [Traced (path_through (map points at) ⧺ [Close]) (Filled True) (Solid ink)];
+          _             ↦ []);
+      Patch from until ink            ↦ between (at from) (at until) ▷ (Rect x y wide tall ↦
+          [Plate (Rect x y (maximum wide 1.0) (maximum tall 1.0)) (same 0.0) (Solid ink)]);
+      Bar from until fill             ↦ barred t (between (at from) (at until)) fill;
+      Band from until                 ↦ banded t (between (at (from, 0.0)) (at (until, 1.0)));
+      Dot centre radius ink           ↦ at centre ▷ ((x, y) ↦ [Plate
+          (Rect (x - radius) (y - radius) (radius * 2.0) (radius * 2.0)) (same radius)
+          (Solid ink)]))
+      where at = ((x, y) ↦ (x * width, y * height))
+
+pen : F64 → Pen
+  width ↦ Pen width Butt (Miter 4.0)
+
+path_through : List Point → List Command
+  first ∷ rest  ↦ Move first ∷ map rest (point ↦ Line point)
+  []            ↦ []
+
+between : Point × Point → Rect
+  (a, b), (c, d) ↦ Rect (minimum a c) (minimum b d) (magnitude (c - a)) (magnitude (d - b))
+
+barred : Tones × Rect × Paint → List Mark
+  t, place, fill ↦ short > 0.0 ▷ (
+      False ↦ [];
+      True  ↦ Plate place (same radius) fill
+          ∷ (short ≥ 8.0 ▷ (
+              True  ↦ [Drafted (ridge t place.width place.height radius) place];
+              False ↦ [])))
+      where short  = minimum place.width place.height,
+            radius = minimum (short * 0.2) 6.0
+
+banded : Tones × Rect → List Mark
+  t, place ↦ [
+      Plate place (same 6.0)
+          (Slope (0.5, 0.0) (0.5, 1.0) (Stop 0.0 (veiled t.text top))
+              (Stop 1.0 (veiled t.text low))),
+      Shifted (place.x, place.y) [Traced (rounded place.width place.height 6.0 0.25)
+          (Drawn (Pen 0.5 Butt Round)) (Solid (veiled t.text 0.13))]]
+      where (top, low) = t.mode ▷ (Dark ↦ (0.09, 0.03); Light ↦ (0.02, 0.06))

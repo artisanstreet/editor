@@ -1,0 +1,106 @@
+gives drawer
+
+use role as roles
+use client/parts (full, none, column, growing, behind, pressing, acting, catching)
+use client/shapes (bow, edged, pane)
+use client/state (State, Message, reading_mark)
+use client/talk/outline (Marker, number_width)
+use client/theme (Tones, raised, sheet_shade)
+use client/words as words
+use element (Element, Mark, Paint, Look, look, box, phrase, sliding)
+use geometry (Rect, Radii)
+use layout (Length, Sides, Align, Frame, frame)
+use plan (Stop)
+use std/data/list (numbered)
+use std/number/integer (larger)
+use text/paragraph (Flowing)
+use vector/drawing (Inking)
+use vector/path (Command)
+
+drawer : Tones × State × List Marker × Maybe ℤ × Maybe ℤ × List (Element Message) → Element Message
+  t, state, markers, cursor, call, heading ↦ acting
+      (catching
+          (box (column {pinned = Some (Sides none none Auto none), most_width = full}) [
+              behind (sheet_marks t),
+              box
+                  (frame {
+                      height = Pixels 42.0,
+                      shrink = 0.0,
+                      align = Centred,
+                      padding = Sides (Pixels 16.0) (Pixels 4.0) (Pixels 16.0) none})
+                  heading,
+              (box
+                  (column {
+                      pinned = Some (Sides (Pixels 10.0) (Pixels 48.0) (Pixels 10.0) (Pixels 12.0)),
+                      clips = True})
+                  (map (numbered markers) (n, marker ↦
+                      summoned (n = start) call
+                          (row t (number_width (#markers)) n marker (active = Some n)
+                              (cursor = Some n)))))
+                  {key = Some "outline", slides = Some sliding}])
+          Stayed)
+      roles.Menu
+      where active = reading_mark state,
+            start  = larger ((cursor ▷ (Some n ↦ n; None ↦ #markers - 1)) - rows_above) 0
+
+summoned : Bool × Maybe ℤ × Element Message → Element Message
+  True, call, line  ↦ line {summons = call}
+  False, _, line    ↦ line
+
+rows_above = 8
+
+row : Tones × F64 × ℤ × Marker × Bool × Bool → Element Message
+  t, width, n, marker, is_active, is_chosen ↦ (pressing
+      (box
+          (frame {
+              width = full,
+              height = Pixels 36.0,
+              shrink = 0.0,
+              align = Centred,
+              gap = Pixels 4.0,
+              padding = Sides (Pixels 12.0) none (Pixels 12.0) none})
+          [
+              box (frame {width = Pixels width, shrink = 0.0}) [phrase (decimal (n + 1) ⧺ ".")
+                  (words.within words.label t.muted)],
+              box growing [phrase marker.label
+                  (words.label {
+                      flowing = Some Trimmed,
+                      weight = is_active ▷ (True ↦ Some 500; False ↦ None)})]])
+      (Aimed marker.position))
+      {
+          role = roles.MenuItem,
+          look = (touch ↦
+              look {face = is_chosen ∨ touch.hovered ▷ (True ↦ Some (pane t 4.4); False ↦ None)})}
+
+sheet_marks : Tones → (F64 × F64 → List Mark)
+  t ↦ (width, height ↦
+      Within (Rect 4.0 42.0 (width - 4.0) (height - 44.0))
+              (map (sheet_shade t) (halo ↦
+                  Glow (Rect 4.0 42.0 (width - 8.0) (height - 48.0)) (Radii 0.0 0.0 14.4 14.4)
+                      halo))
+          ∷ Traced (outlined width height 0.0) (Filled False) (falling t (height - 12.0))
+          ∷ edged t (inset ↦ outlined width height inset))
+
+falling : Tones × F64 → Paint
+  t, height ↦ raised t t.card 1.0 ▷ (
+      Slope from until first second ↦ Slope from until (first {at = 36.0 / height})
+          (second {at = (36.0 + 0.38 * (height - 36.0)) / height});
+      other                         ↦ other)
+
+outlined : F64 × F64 × F64 → List Command
+  width, height, inset ↦ [
+      Move (left, top + small),
+      bow small True (left + small, top),
+      Line (right - small, top),
+      bow small True (right, top + small),
+      Line (right, low - large),
+      bow large True (right - large, low),
+      Line (left + large, low),
+      bow large True (left, low - large),
+      Close]
+      where small = 6.4 - inset,
+            large = 14.4 - inset,
+            left  = 4.0 + inset,
+            right = width - 4.0 - inset,
+            top   = 6.0 + inset,
+            low   = height - 6.0 - inset

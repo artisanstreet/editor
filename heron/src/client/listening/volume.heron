@@ -1,0 +1,59 @@
+gives Volume ⊎, loudest, percent_of, toggled, set_to, at_height, volume_in, volume_json
+
+use json (at)
+use std/format/json (Json)
+use std/number/float (maximum, minimum, nearest_whole)
+use std/number/integer (larger, smaller)
+
+Volume = Audible ℤ ⊎ Muted ℤ
+
+loudest : Volume = Audible 100
+
+percent_of : Volume → ℤ
+  Audible level  ↦ smaller 100 level
+  Muted _        ↦ 0
+
+toggled : Volume → Volume
+  Audible level  ↦ Muted level
+  Muted level    ↦ Audible level
+
+set_to : Volume × ℤ → Volume
+  before, percent ↦ larger 0 (smaller 100 percent) ▷ (
+      0     ↦ Muted (level_of before);
+      level ↦ Audible level)
+
+level_of : Volume → ℤ
+  Audible level  ↦ level
+  Muted level    ↦ level
+
+at_height : Volume × F64 × F64 → Volume
+  before, down, height ↦ set_to before
+      (rounded
+          (nearest_whole (100.0 * maximum 0.0 (minimum 1.0 (1.0 - down / maximum 1.0 height)))))
+
+rounded : F64 → ℤ
+  amount ↦ whole_part amount ▷ (Some n ↦ n; None ↦ 0)
+
+volume_in : Json → Volume
+  kept ↦ (at kept "Audible", at kept "Muted") ▷ (
+      (Whole level, _) ↦ known Audible level;
+      (_, Whole level) ↦ known Muted level;
+      _                ↦ loudest)
+
+known : (ℤ → Volume) × ℤ → Volume
+  volume, level ↦ 0 < level ∧ level < 256 ▷ (True ↦ volume level; False ↦ loudest)
+
+volume_json : Volume → Json
+  Audible level  ↦ Obj [("Audible", Whole level)]
+  Muted level    ↦ Obj [("Muted", Whole level)]
+
+test volume_in from "editor-ui tests/ui/media/volume.rs"
+  Obj [("Audible", Whole 40)]  ↦ Audible 40
+  Obj [("Muted", Whole 40)]    ↦ Muted 40
+  Obj [("Audible", Whole 0)]   ↦ Audible 100
+  Null                         ↦ Audible 100
+
+test set_to from "editor-ui tests/ui/media/volume.rs"
+  (Audible 40, 0)    ↦ Muted 40
+  (Muted 40, 55)     ↦ Audible 55
+  (Audible 98, 103)  ↦ Audible 100

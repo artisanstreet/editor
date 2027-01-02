@@ -1,0 +1,165 @@
+gives Sculpt ⊎, Solid ⊎, Solids ⊎, SolidMessage ⊎, Deed ⊎, none_built, sculpt_name, building,
+    solid_at, steered, pose_at, is_held_at, is_moved_at
+
+use client/solids/mesh (Up)
+use client/solids/reading (Format)
+use form (Form, Pose, focal_for)
+use std/data/map (Map, drop, empty, find, has, put)
+use std/number/float (magnitude, maximum, minimum, nearest_whole)
+
+Sculpt = Sculpt {source : Text, format : Maybe Format, up : Maybe Up}
+Solid  = Unmade ⊎ Built Form ⊎ Unbuilt Text
+Hold   = Hold {at : F64 × F64, slides : Bool}
+View   = View {pose : Pose, hold : Maybe Hold}
+Solids = Solids {solids : Map Text Solid, views : Map Text View}
+Deed   = Grasped {at : F64 × F64, clicks : ℤ, slides : Bool}
+       ⊎ Moved {at : F64 × F64, size : F64 × F64}
+       ⊎ LetGo
+       ⊎ Scaled F64
+       ⊎ Keyed Text Bool
+       ⊎ Recentred
+
+SolidMessage = Finished Text Solid ⊎ Moulded {key : Text, first : Pose, deed : Deed}
+
+none_built : Solids = Solids empty empty
+
+nearest = 1.3
+
+farthest = 16.0
+
+widest_slide = 1.5
+
+per_pixel = 0.45
+
+sculpt_name : Sculpt → Text
+  s ↦ join
+      [
+          s.source,
+          s.format ▷ (
+              Some Obj  ↦ "obj";
+              Some Fbx  ↦ "fbx";
+              Some Stl  ↦ "stl";
+              Some Ply  ↦ "ply";
+              Some Gltf ↦ "gltf";
+              None      ↦ ""),
+          s.up ▷ (Some Upright ↦ "y"; Some Lying ↦ "z"; None ↦ "")]
+      " "
+
+building : Solids × List Sculpt → Solids × List Sculpt
+  state, sculpts ↦ fold sculpts (state, []) ((so_far, due), sculpt ↦
+      has so_far.solids (sculpt_name sculpt) ▷ (
+          True  ↦ (so_far, due);
+          False ↦
+              (so_far {solids = put so_far.solids (sculpt_name sculpt) Unmade}, due ⧺ [sculpt])))
+
+solid_at : Solids × Sculpt → Solid
+  state, sculpt ↦ find state.solids (sculpt_name sculpt) ▷ (Some found ↦ found; None ↦ Unmade)
+
+pose_at : Solids × Text × Pose → Pose
+  state, key, first ↦ find state.views key ▷ (Some view ↦ view.pose; None ↦ first)
+
+is_held_at : Solids × Text → Bool
+  state, key ↦ find state.views key ▷ (
+      Some view ↦ view.hold ▷ (Some _ ↦ True; None ↦ False);
+      None      ↦ False)
+
+is_moved_at : Solids × Text × Pose → Bool
+  state, key, first ↦ ¬ is_same (pose_at state key first) first
+
+is_same : Pose × Pose → Bool
+  a, b ↦ near a.yaw b.yaw
+      ∧ near a.pitch b.pitch
+      ∧ near a.distance b.distance
+      ∧ near (across a) (across b)
+      ∧ near (down a) (down b)
+
+near : F64 × F64 → Bool
+  a, b ↦ magnitude (a - b) < 1.0e-9
+
+across : Pose → F64
+  pose ↦ pose.pan ▷ ((x, _) ↦ x)
+
+down : Pose → F64
+  pose ↦ pose.pan ▷ ((_, y) ↦ y)
+
+steered : Solids × SolidMessage → Solids
+  state, Finished name solid     ↦ state {solids = put state.solids name solid}
+  state, Moulded key first deed  ↦
+      done (find state.views key ▷ (Some view ↦ view; None ↦ View first None)) first deed ▷ (view ↦
+          view.hold
+              ▷ (Some _ ↦ False; None ↦ is_same view.pose first)
+              ▷ (
+                  True  ↦ state {views = drop state.views key};
+                  False ↦ state {views = put state.views key view}))
+
+done : View × Pose × Deed → View
+  _, first, Grasped _ 2 False        ↦ View first None
+  view, _, Grasped at _ slides       ↦ view {hold = Some (Hold at slides)}
+  view, _, LetGo                     ↦ view {hold = None}
+  _, first, Recentred                ↦ View first None
+  view, _, Scaled by                 ↦ view {pose = scaled view.pose by}
+  view, first, Keyed name is_gentle  ↦
+      view {pose = keyed view.pose first name (is_gentle ▷ (True ↦ 2.0; False ↦ 10.0))}
+  view, _, Moved (x, y) size         ↦ view.hold ▷ (
+      None                             ↦ view;
+      Some (Hold (from, above) slides) ↦ View
+          (slides ▷ (
+              True  ↦ slid view.pose (x - from) (y - above) size;
+              False ↦ orbited view.pose ((x - from) * per_pixel) ((y - above) * per_pixel)))
+          (Some (Hold (x, y) slides)))
+
+orbited : Pose × F64 × F64 → Pose
+  pose, yaw, pitch ↦ pose {
+      yaw = wound (pose.yaw + yaw),
+      pitch = maximum (-89.0) (minimum 89.0 (pose.pitch + pitch))}
+
+wound : F64 → F64
+  angle ↦ angle - 360.0 * floor (angle / 360.0)
+
+scaled : Pose × F64 → Pose
+  pose, by ↦ pose {distance = maximum nearest (minimum farthest (pose.distance * by))}
+
+slid : Pose × F64 × F64 × (F64 × F64) → Pose
+  pose, dx, dy, (width, height) ↦
+      pose {pan = (held_in (across pose - dx * per), held_in (down pose + dy * per))}
+      where per = pose.distance / focal_for (maximum 1.0 width) (maximum 1.0 height)
+
+held_in : F64 → F64
+  at ↦ maximum (0.0 - widest_slide) (minimum widest_slide at)
+
+keyed : Pose × Pose × Text × F64 → Pose
+  pose, first, name, step ↦ name ▷ (
+      "left"  ↦ orbited pose (0.0 - step) 0.0;
+      "right" ↦ orbited pose step 0.0;
+      "up"    ↦ orbited pose 0.0 (0.0 - step);
+      "down"  ↦ orbited pose 0.0 step;
+      "="     ↦ scaled pose 0.85;
+      "+"     ↦ scaled pose 0.85;
+      "-"     ↦ scaled pose (1.0 / 0.85);
+      "0"     ↦ first;
+      _       ↦ pose)
+
+after : List Deed → (ℤ × ℤ × ℤ) × (ℤ × ℤ) × Bool
+  deeds ↦
+      fold deeds none_built (state, deed ↦ steered state (Moulded "a" first deed)) ▷ (state ↦
+      pose_at state "a" first ▷ (pose ↦ (
+      (rough pose.yaw, rough pose.pitch, rough (pose.distance * 100.0)),
+      (rough (across pose * 1000.0), rough (down pose * 1000.0)),
+      is_moved_at state "a" first)))
+      where first = Pose 30.0 18.0 4.0 (0.0, 0.0) (0.5, 0.5, 0.5) None
+
+rough : F64 → ℤ
+  x ↦ whole_part (nearest_whole x) ▷ (Some n ↦ n; None ↦ 0)
+
+test after from "editor-ui src/ui/rich/media/model/view.rs"
+  []  ↦ ((30, 18, 400), (0, 0), False)
+  [Grasped (10.0, 10.0) 1 False, Moved (110.0, 0.0) (100.0, 100.0)]  ↦ ((75, 14, 400), (0, 0), True)
+  [Moved (110.0, 0.0) (100.0, 100.0)]                                ↦
+      ((30, 18, 400), (0, 0), False)
+  [Keyed "left" False, Keyed "left" False, Keyed "left" False, Keyed "left" False]  ↦
+      ((350, 18, 400), (0, 0), True)
+  [Keyed "down" False, Scaled 0.01, Scaled 2.0]                      ↦ ((30, 28, 260), (0, 0), True)
+  [Keyed "down" True, Grasped (0.0, 0.0) 2 False]                    ↦
+      ((30, 18, 400), (0, 0), False)
+  [Grasped (0.0, 0.0) 1 True, Moved (0.0, 9000.0) (100.0, 100.0), LetGo]  ↦
+      ((30, 18, 400), (0, 1500), True)

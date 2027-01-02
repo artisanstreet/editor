@@ -1,0 +1,42 @@
+gives worn_in
+
+use client/preferred (preferred)
+use element (Element, Content, Lettering, Run)
+use std/data/list (find_first)
+use std/format/json (Json)
+
+Family = Family {spline : Text, other : Text}
+
+worn_in : ∀ M. Element M × Json → Element M
+  element, preferences ↦ preferred preferences "font_set" ▷ (
+      Str "system"  ↦
+          worn element [Family "Spline Sans" "System UI", Family "Spline Sans Mono" "Menlo"];
+      Str "artisan" ↦ worn element [
+          Family "Spline Sans" "Artisan Neo",
+          Family "Spline Sans Mono" "Artisan Neo Mono"];
+      _             ↦ element)
+
+worn : ∀ M. Element M × List Family → Element M
+  trust finishes
+  element, set  ↦ element {
+      lettering = lettered element.lettering set,
+      content = element.content ▷ (
+          Phrase runs ↦ Phrase (map runs (run ↦ respelled run set));
+          other       ↦ other),
+      dressed = element.dressed ▷ (
+          Some dress ↦ Some (text ↦ map (dress text) (run ↦ respelled run set));
+          None       ↦ None),
+      hints = element.hints ▷ (
+          Some hint ↦ Some (hint {children = map hint.children (child ↦ worn child set)});
+          None      ↦ None),
+      children = map element.children (child ↦ worn child set)}
+
+respelled : Run × List Family → Run
+  run, set ↦ run {lettering = lettered run.lettering set}
+
+lettered : Lettering × List Family → Lettering
+  lettering, set ↦ lettering.families ▷ (
+      Some [name] ↦ find_first set (family ↦ family.spline = name) ▷ (
+          Some family ↦ lettering {families = Some [family.other], spacing = Some 0.0};
+          None        ↦ lettering);
+      _           ↦ lettering)

@@ -1,0 +1,71 @@
+gives Path ⊎, Endpoint ⊎, endpoints_in, path_of, path_words, path_line
+
+use json (count_at, items_at, text_at)
+use std/data/list (find_first, flat_map, sorted_by, unique_by)
+use std/format/json (Json)
+use std/protocol/ip (Address, address_from)
+
+Path     = SameMachine ⊎ OnNetwork ⊎ Overlaid ⊎ OverInternet ⊎ ThroughAdr
+Endpoint = Endpoint {path : Path, place : Text}
+
+endpoints_in : Json → List Endpoint
+  machine ↦ unique_by
+      (sorted_by (flat_map (items_at machine "endpoints" ▷ (Some all ↦ all; None ↦ [])) endpoint_in)
+          (a, b ↦ rank a.path ≤ rank b.path))
+      (one ↦ one.place)
+
+endpoint_in : Json → List Endpoint
+  value ↦ (path_named (text_at value "kind"), place_in value) ▷ (
+      (Some path, Some place) ↦ [Endpoint path place];
+      _                       ↦ [])
+
+path_named : Maybe Text → Maybe Path
+  Some "lan"      ↦ Some OnNetwork
+  Some "overlay"  ↦ Some Overlaid
+  Some "public"   ↦ Some OverInternet
+  _               ↦ None
+
+place_in : Json → Maybe Text
+  value ↦ (text_at value "address", count_at value "port") ▷ (
+      (Some address, Some port) ↦ address_from address ▷ (
+          V4 _ ↦ Some (address ⧺ ":" ⧺ decimal port);
+          V6 _ ↦ Some ("[" ⧺ address ⧺ "]:" ⧺ decimal port);
+          ✗ _  ↦ None);
+      _                         ↦ None)
+
+rank : Path → ℤ
+  OnNetwork     ↦ 0
+  Overlaid      ↦ 1
+  OverInternet  ↦ 2
+  _             ↦ 3
+
+path_of : List Endpoint × Text → Path
+  all, place ↦ find_first all (one ↦ one.place = place) ▷ (Some one ↦ one.path; None ↦ OverInternet)
+
+path_words : Path → Text
+  SameMachine   ↦ "Direct connection"
+  OnNetwork     ↦ "Local network"
+  Overlaid      ↦ "Private network"
+  OverInternet  ↦ "Direct over the internet"
+  ThroughAdr    ↦ "Connected via ADR"
+
+path_line : Path → Text
+  SameMachine   ↦ "Connected directly"
+  OnNetwork     ↦ "Connected directly on your network"
+  Overlaid      ↦ "Connected directly over a private network"
+  OverInternet  ↦ "Connected directly over the internet"
+  ThroughAdr    ↦ "Connected via ADR"
+
+row : Text × Text × ℤ → Json
+  kind, address, port ↦ Obj [("kind", Str kind), ("address", Str address), ("port", Whole port)]
+
+test endpoints_in from "crates/artisan-account/src/connector.rs"
+  Obj [(
+      "endpoints",
+      Arr [
+          row "public" "203.0.114.7" 47910,
+          row "lan" "fd12::1" 47910,
+          row "lan" "fd12::1" 47910,
+          row "lan" "nonsense" 1])]  ↦
+      [Endpoint OnNetwork "[fd12::1]:47910", Endpoint OverInternet "203.0.114.7:47910"]
+  Obj []                             ↦ []

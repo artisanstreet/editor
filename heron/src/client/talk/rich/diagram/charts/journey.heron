@@ -1,0 +1,109 @@
+gives journey_in
+
+use client/talk/rich/amounts (exact)
+use client/talk/rich/diagram/charts/reading (called, number)
+use client/talk/rich/diagram/lettering (measured)
+use client/talk/rich/diagram/scene (
+    Anchor, Ink, Scene, Shape, Stroke, disc, lettered, line, ranging, thin)
+use client/talk/rich/diagram/source (Unread, headed, keyword, parted, sheeted)
+use geometry (Rect)
+use std/data/list (any, count, find_first, flat_map, numbered, unique_by)
+use std/number/float (maximum)
+use vector/path (Command)
+
+Stop    = Stop {label : Text, score : Maybe F64, actors : List Text, section : ℤ}
+Journey = Journey {title : Text, sections : List Text, tasks : List Stop}
+
+journey_in : Text → Scene ✗ Unread
+  text ↦ drawn (fold (sheeted text) (Journey "" [] []) read_line)
+
+read_line : Journey × Text → Journey
+  journey, line ↦ headed line "journey" ▷ (
+      True  ↦ journey;
+      False ↦ (called line "title", keyword line "section", parted line ':') ▷ (
+          (Some title, _, _)            ↦ journey {title = title};
+          (_, Some section, _)          ↦ journey {sections = journey.sections ⧺ [section]};
+          (_, _, label ∷ score ∷ about) ↦ journey {
+              sections = journey.sections ▷ ([] ↦ [""]; sections ↦ sections),
+              tasks = journey.tasks
+                  ⧺ [Stop label (number score) (about ▷ (actors ∷ _ ↦ parted actors ','; [] ↦ []))
+                      (#journey.sections ▷ (0 ↦ 0; many ↦ many - 1))]};
+          _                             ↦ journey))
+
+drawn : Journey → Scene
+  journey ↦ Scene (span + 56.0) (base + 22.4)
+      (lettered title ((span + 56.0) / 2.0, 28.0 + title.height / 2.0) 14.0 1.5 Middle Plain
+          ⧺ legend actors (title_low + 4.9)
+          ⧺ flat_map (numbered journey.sections) (n, name ↦
+              banded name n (count journey.tasks (task ↦ task.section < n))
+                  (count journey.tasks (task ↦ task.section = n)) wide (top + float n * step))
+          ⧺ flat_map (numbered journey.tasks) (n, task ↦
+              task_shapes task actors
+                  (Rect (28.0 + float n * (wide + 22.4)) (top + float task.section * step + 46.2)
+                      wide tall))
+          ⧺ [
+              thin (28.0, base) (28.0 + span, base) Wire 2.0,
+              Trail
+                  [
+                      Move (28.0 + span, base),
+                      Line (20.0 + span, base - 4.8),
+                      Line (20.0 + span, base + 4.8),
+                      Close]
+                  (Some Wire) None])
+      where title        = journey.title = "" ▷ (
+                True  ↦ measured "" 16.0;
+                False ↦ measured journey.title 16.0),
+            title_low    = journey.title = "" ▷ (True ↦ 28.0; False ↦ 36.4 + title.height),
+            actors       = unique_by (flat_map journey.tasks (task ↦ task.actors)) (name ↦ name),
+            has_cast     = #actors > 0,
+            top          = has_cast ▷ (True ↦ title_low + 21.0; False ↦ title_low),
+            (wide, tall) = fold journey.tasks (81.2, 37.8) ((wide, tall), task ↦
+                measured task.label 16.0 ▷ (words ↦
+                (maximum wide (words.width + 25.2), maximum tall (words.height + 16.8)))),
+            row          = 54.6 + tall + (has_cast ▷ (True ↦ 15.4; False ↦ 0.0)),
+            step         = row + 25.2,
+            span         = float (#journey.tasks) * (wide + 22.4) - 22.4,
+            base         = top + float (#journey.sections) * step - 25.2 + 7.0
+
+legend : List Text × F64 → List Shape
+  actors, y ↦ fold (numbered actors) ([], 28.0) ((done, x), (n, name) ↦ (
+          done
+              ⧺ [
+                  disc (x + 4.9, y) 4.9 (Some (Hue n)) (line Wire 1.0),
+                  Word name (x + 16.8, y + 4.9) Starting 14.0 Plain 400],
+          x + 28.0 + (measured name 16.0).width))
+      ▷ ((done, _) ↦ done)
+
+banded : Text × ℤ × ℤ × ℤ × F64 × F64 → List Shape
+  name, n, before, tasks, wide, y ↦ tasks = 0 ▷ (
+      True  ↦ [];
+      False ↦ Rect (28.0 + float before * (wide + 22.4) - 8.4) y
+              (float tasks * (wide + 22.4) - 22.4 + 16.8) 22.4
+          ▷ (place ↦
+              Slab place 8.0 (Some (Faded (Hue n) 0.18)) (line Ring 1.0)
+                  ∷ lettered (measured name 16.0) (place.x + place.width / 2.0, y + 11.2) 14.0 1.5
+                      Middle Plain))
+
+task_shapes : Stop × List Text × Rect → List Shape
+  task, actors, place ↦ Slab place 10.0 (Some Node) (line Edge 1.2)
+      ∷ lettered (measured task.label 16.0) (middle, place.y + place.height / 2.0) 14.0 1.5 Middle
+          Plain
+      ⧺ (task.score ▷ (
+          None       ↦ [];
+          Some score ↦ [
+              disc (place.x + 10.5, place.y - 16.1) 7.7 (Some (score_ink score)) (line Wire 1.0),
+              Word (exact (floor (score + 0.5))) (place.x + 10.5, place.y - 11.2) Middle 14.0 Plain
+                  400]))
+      ⧺ flat_map (numbered task.actors) (n, actor ↦
+          find_first (numbered actors) (_, name ↦ name = actor) ▷ (
+              Some (hue, _) ↦ [disc
+                  (
+                      middle + (float n - float (#task.actors - 1) / 2.0) * 16.8,
+                      place.y + place.height + 10.5)
+                  4.9 (Some (Hue hue)) (line Wire 1.0)];
+              None          ↦ []))
+      where middle = place.x + place.width / 2.0
+
+score_ink : F64 → Ink
+  score ↦ (ranging score 1.0 5.0 - 1.0) / 4.0 ▷ (t ↦
+      Own (0.973 - 0.683 * t) (0.443 + 0.428 * t) (0.443 + 0.059 * t) 1.0)

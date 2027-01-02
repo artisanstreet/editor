@@ -1,0 +1,25 @@
+gives concerns
+
+use api/change (Change)
+use api/thread (StoredItem, is_live)
+use client/talk/turns (opens_turn)
+use item (Kind, Tool, NoticeKind, Status)
+
+concerns : Change × Text → Bool
+  change, thread ↦ change ▷ (
+      ItemSaved item     ↦ item.thread_id = thread ∧ is_listed item;
+      ItemState _ at _ _ ↦ at = thread;
+      RunSaved run       ↦ run.thread_id = thread ∧ ¬ is_live run;
+      _                  ↦ False)
+
+is_listed : StoredItem → Bool
+  item ↦ opens_turn item
+      ∨ (item.kind ▷ (
+          Agent _                     ↦ True;
+          Plan {steps = _}            ↦ True;
+          Asked {questions = _}       ↦ True;
+          Notice (Goal _) _           ↦ True;
+          Use {tool = Shell _ _ _ _}  ↦ True;
+          Use {tool = Workflow _ _ _} ↦ True;
+          Use {tool = Edit _}         ↦ item.status ≠ Running;
+          _                           ↦ False))

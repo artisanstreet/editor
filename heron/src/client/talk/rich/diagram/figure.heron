@@ -1,0 +1,94 @@
+gives figure_of, dyed
+
+use client/shapes (rounded)
+use client/talk/rich/diagram/scene (Ink, Scene, Shape, Stroke, extent)
+use client/talk/rich/diagram/tones (contrasting, toned)
+use client/talk/rich/tile (series)
+use client/theme (Mode, Tones, slab, veiled)
+use colour (Colour, encoded)
+use geometry (Placing, Point, Rect, still)
+use marks (leaning)
+use std/data/list (flat_map)
+use std/number/float (minimum)
+use vector/brush (Brush, Step)
+use vector/drawing as drawing
+use vector/drawing (type Drawing, Inking)
+use vector/path (Command, smoothed)
+use vector/stroke (Cap, Join, Pen)
+
+figure_of : Tones × Text × Scene → Drawing
+  t, source, scene ↦ drawing.Drawing {
+      name = "diagram " ⧺ decimal (hash source),
+      view = Rect 0.0 0.0 scene.width scene.height,
+      contained = True,
+      precision = 2.0,
+      opacity = 1.0,
+      shapes = flat_map scene.shapes (shape ↦ parts_of t still shape)}
+
+parts_of : Tones × Placing × Shape → List drawing.Shape
+  trust finishes
+  t, placing, shape  ↦ shape ▷ (
+      Slab place radius fill edge ↦
+          minimum radius (minimum place.width place.height / 2.0) ▷ (round ↦
+          shifted (rounded place.width place.height round 0.0) (place.x, place.y) ▷ (path ↦
+          inked t placing path False fill ⧺ outlined t placing path edge));
+      Trail path fill edge        ↦ inked t placing path True fill ⧺ outlined t placing path edge;
+      Word _ _ _ _ _ _            ↦ [];
+      Swung degrees about inner   ↦ flat_map inner (one ↦ parts_of t (leaning degrees about) one))
+
+inked : Tones × Placing × List Command × Bool × Maybe Ink → List drawing.Shape
+  t, placing, path, is_even, fill ↦ fill ▷ (
+      Some ink ↦ [drawing.Shape (smoothed path 0.02) (Filled is_even) (Flat (dyed t ink)) placing];
+      None     ↦ [])
+
+outlined : Tones × Placing × List Command × Maybe Stroke → List drawing.Shape
+  t, placing, path, edge ↦ edge ▷ (
+      None                           ↦ [];
+      Some (Stroke ink width [])     ↦
+          [drawing.Shape path (Drawn (Pen width (ended ink) Round)) (painted t path ink) placing];
+      Some (Stroke ink width dashes) ↦
+          [drawing.Shape path (Dashed (Pen width Butt Round) dashes) (Flat (dyed t ink)) placing])
+
+ended : Ink → Cap
+  Blend _ _  ↦ Butt
+  _          ↦ Dome
+
+painted : Tones × List Command × Ink → Brush
+  t, path, Blend first second  ↦ extent [Trail path None None] ▷ (b ↦
+      Along (b.x, b.y) (b.x + b.width, b.y) [Step 0.0 (dyed t first), Step 1.0 (dyed t second)]
+          still)
+  t, _, ink                    ↦ Flat (dyed t ink)
+
+shifted : List Command × Point → List Command
+  path, (x, y) ↦ map path (command ↦ command ▷ (
+      Move (a, b)           ↦ Move (a + x, b + y);
+      Line (a, b)           ↦ Line (a + x, b + y);
+      Arc r turn l s (a, b) ↦ Arc r turn l s (a + x, b + y);
+      other                 ↦ other))
+
+dyed : Tones × Ink → Colour
+  t, ink ↦ ink ▷ (
+      Node              ↦ slab t;
+      Soft              ↦ t.hover;
+      Ground            ↦ t.surface;
+      Edge              ↦ t.line_strong;
+      Wire              ↦ t.mode ▷ (
+          Dark  ↦ Oklch 0.5634 0.0 0.0 1.0;
+          Light ↦ Oklch 0.551 0.027 264.364 1.0);
+      Plain             ↦ t.text;
+      Ring              ↦ t.mode ▷ (
+          Dark  ↦ Oklch 0.2801 0.0 0.0 1.0;
+          Light ↦ Oklch 0.928 0.006 264.531 1.0);
+      Quiet             ↦ t.muted;
+      Canvas            ↦ t.background;
+      Hue n             ↦ series t (n mod 8);
+      Own red green blue alpha ↦ Srgba red green blue alpha;
+      Blend first _     ↦ dyed t first;
+      Toned inner steps ↦ over (dyed t inner) (colour ↦ toned colour steps);
+      Against inner     ↦ over (dyed t inner) contrasting;
+      Faded inner share ↦ veiled (dyed t inner) share)
+
+over : Colour × (F64 × F64 × F64 → F64 × F64 × F64) → Colour
+  colour, change ↦
+      encoded colour ▷ ((red, green, blue, _) ↦
+      change (red, green, blue) ▷ ((r, g, b) ↦ Srgba r g b 1.0))

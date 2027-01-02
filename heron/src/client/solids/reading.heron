@@ -1,0 +1,42 @@
+gives Format ⊎, form_in
+
+use client/solids/formats/fbx/scene (fbx_faces)
+use client/solids/formats/fbx/tree (is_fbx)
+use client/solids/formats/gltf (gltf_faces, is_gltf)
+use client/solids/formats/obj (is_obj, obj_faces)
+use client/solids/formats/ply (is_ply, ply_faces)
+use client/solids/formats/stl (is_stl, stl_faces)
+use client/solids/mesh (Up, formed)
+use form (Form)
+
+Format = Obj ⊎ Fbx ⊎ Stl ⊎ Ply ⊎ Gltf
+
+form_in : Text × Array Byte × Maybe Format × Maybe Up → Form ✗ Text
+  name, content, format, up ↦ (format ▷ (Some told ↦ Some told; None ↦ format_of content)) ▷ (
+      None       ✗ "the file is not a model format the viewer reads (OBJ, FBX, STL, PLY, glTF)";
+      Some found ↦ (found ▷ (
+              Gltf ↦ (gltf_faces content, Upright);
+              Fbx  ↦ fbx_faces content;
+              Ply  ↦ (ply_faces content, Upright);
+              Stl  ↦ (stl_faces content, Lying);
+              Obj  ↦ (obj_faces content, Upright)))
+          ▷ ((faces, usual) ↦ formed name faces (up ▷ (Some told ↦ told; None ↦ usual))))
+
+format_of : Array Byte → Maybe Format
+  content  ↦ Some Gltf   when is_gltf content
+  content  ↦ Some Fbx    when is_fbx content
+  content  ↦ Some Ply    when is_ply content
+  content  ↦ Some Stl    when is_stl content
+  content  ↦ Some Obj    when is_obj content
+  _        ↦ None
+
+sniffed : Text → Maybe Format
+  text ↦ format_of (bytes text)
+
+test sniffed from "editor-ui src/ui/media/model/formats/mod.rs"
+  "{\"asset\":{\"version\":\"2.0\"}}"      ↦ Some Gltf
+  "; FBX 7.4.0 project file\n"             ↦ Some Fbx
+  "ply\nformat ascii 1.0\n"                ↦ Some Ply
+  "solid a\nfacet normal 0 0 1\n"          ↦ Some Stl
+  "# a cube\nv 0 0 0\nv 1 0 0\nf 1 2 3\n"  ↦ Some Obj
+  "hello"                                  ↦ None

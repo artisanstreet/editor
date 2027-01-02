@@ -1,11 +1,13 @@
 gives EntryFailure ⊎, CaptureFailure ⊎, ClipboardFailure ⊎, Refusal ⊎, Notice ⊎, entry_failure_in,
-    capture_failure_in, clipboard_failure_in, refusal_json, notice_json, entry_words, capture_words,
-    clipboard_words, input_words
+    capture_failure_in, clipboard_failure_in, refusal_json, refusal_in, notice_json, notice_in,
+    entry_words, capture_words, clipboard_words, input_words
 
 use std/format/json (Json)
 use std/encoding/hex (to_hex)
 use std/data/bytes (big_bytes)
-use desktop/control (ControlFailure, InputFailure, control_failure_json, input_failure_json)
+use desktop/control (
+    ControlFailure, InputFailure, control_failure_json, control_failure_in, input_failure_json,
+    input_failure_in)
 use desktop/reading (called, named, text_in, variant, whole_in)
 use desktop/stage (Obstacle, Permission, obstacle_in, obstacle_json, permission_in, permission_json)
 
@@ -95,6 +97,25 @@ notice_json : Notice → Json
   OfClipboard failure  ↦ Obj [("Clipboard", clipboard_failure_json failure)]
   OfCapture failure    ↦ Obj [("Capture", capture_failure_json failure)]
 
+refusal_in : Json → Refusal ✗ Text
+  source ↦ variant source ▷ (
+      ("Version", _)         ↦ WrongVersion;
+      ("Entry", failure)     ↦ NoEntry (entry_failure_in failure);
+      ("Malformed", Null)    ↦ Malformed;
+      ("Expired", Null)      ↦ Expired;
+      ("ApproverLeft", Null) ↦ ApproverLeft;
+      ("Stopped", Null)      ↦ Stopped;
+      _                      ✗ "unknown refusal")
+
+notice_in : Json → Notice ✗ Text
+  source ↦ variant source ▷ (
+      ("Input", failure)        ↦ OfInput (input_failure_in failure);
+      ("Control", failure)      ↦ OfControl (control_failure_in failure);
+      ("ControlDeclined", Null) ↦ ControlDeclined;
+      ("Clipboard", failure)    ↦ OfClipboard (clipboard_failure_in failure);
+      ("Capture", failure)      ↦ OfCapture (capture_failure_in failure);
+      _                         ✗ "unknown notice")
+
 entry_words : EntryFailure → Text
   PlanRequired     ↦ "Remote desktop over ADR needs a plan that includes it."
   NoService        ↦ "Finish setting up remote desktop on the computer."
@@ -129,6 +150,16 @@ input_words : InputFailure → Text
 
 law entry_failure_in
   ∀ failure. entry_failure_in (entry_failure_json failure) = failure
+
+law notice_in
+  ∀ failure. notice_in (notice_json (OfInput failure)) = OfInput failure
+  ∀ failure. notice_in (notice_json (OfControl failure)) = OfControl failure
+  ∀ failure. notice_in (notice_json (OfClipboard failure)) = OfClipboard failure
+  ∀ display : 0‥9.
+      notice_in (notice_json (OfCapture (DisplayGone display))) = OfCapture (DisplayGone display)
+
+law refusal_in
+  ∀ refusal. refusal_in (refusal_json refusal (Arr [])) = refusal
 
 law capture_failure_in
   ∀ obstacle.

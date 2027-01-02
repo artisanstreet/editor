@@ -1,0 +1,54 @@
+gives thought_runs
+
+use client/reply (Cell, Part, passages)
+use client/talk/inline (worn)
+use client/theme (Tones)
+use element (Lettering, Paint, Run)
+use std/data/list (flat_map, numbered)
+use std/text/text (replace, split, trim_end, trim_start)
+
+Thought = Thought {part : Part, is_struck : Bool}
+
+thought_runs : Tones × Text → List Run
+  t, text ↦ map (thoughts_in text) (thought ↦
+      worn t thought.part ▷ (lettering ↦ Run thought.part.text (thought.is_struck ▷ (
+      True  ↦ lettering {struck = Some (Solid t.muted)};
+      False ↦ lettering))))
+
+thoughts_in : Text → List Thought
+  text ↦ trimmed
+      (flat_map (passages text) (one ↦
+          flat_map one.cells ((Cell parts) ↦ flat_map parts thoughts_of ⧺ [blank])))
+
+blank = Thought (Part " " False False False None) False
+
+thoughts_of : Part → List Thought
+  part ↦ split text "~~" ▷ (pieces ↦ part.code ∨ #pieces mod 2 = 0 ▷ (
+      True  ↦ [Thought (part {text}) False];
+      False ↦ flat_map (numbered pieces) ((n, piece) ↦ piece ▷ (
+          "" ↦ [];
+          _  ↦ [Thought (part {text = piece}) (n mod 2 = 1)]))))
+      where text = replace part.text "\n" " "
+
+trimmed : List Thought → List Thought
+  thoughts ↦ reverse (cut (reverse (cut thoughts trim_start)) trim_end)
+
+cut : List Thought × (Text → Text) → List Thought
+  [], _             ↦ []
+  one ∷ rest, trim  ↦ trim one.part.text ▷ (
+      ""   ↦ cut rest trim;
+      text ↦ one {part = one.part {text}} ∷ rest)
+
+read_out : Text → List (Text × Text)
+  text ↦ map (thoughts_in text) (one ↦ (
+      one.part.text,
+      (one.part.code ▷ (True ↦ "c"; False ↦ "")) ⧺ (one.part.strong ▷ (True ↦ "s"; False ↦ ""))
+          ⧺ (one.part.leaning ▷ (True ↦ "e"; False ↦ ""))
+          ⧺ (one.is_struck ▷ (True ↦ "x"; False ↦ ""))))
+
+test read_out from "editor-ui src/ui/inline_code_text.rs, inline_runs"
+  "**Planning** the `fix`"  ↦ [("Planning", "s"), (" the ", ""), ("fix", "c")]
+  "one\n\ntwo"              ↦ [("one", ""), (" ", ""), ("two", "")]
+  "keep ~~this~~ *that*"    ↦ [("keep ", ""), ("this", "x"), (" ", ""), ("that", "e")]
+  "a ~~ b"                  ↦ [("a ~~ b", "")]
+  ""                        ↦ []

@@ -1,0 +1,137 @@
+gives Cell, spots_of
+
+use client/talk/rich/diagram/architecture/plan (Cluster, Plan, Side, Cable, plan_in)
+use client/talk/rich/diagram/source (Unread)
+use std/data/list (any, find_first, first, flat_map, range, rest_of)
+use std/data/map (Map, empty, find, has, map_from, put)
+use std/number/integer (larger, smaller)
+
+Cell   = ℤ × ℤ
+Tie    = Tie {leaves : Side, enters : Side, to : Text}
+Patch  = List (Text × Cell)
+Spread = Spread {patch : Patch, queue : List Text}
+
+spots_of : Plan → List Patch
+  plan ↦
+      ties_of plan.wires ▷ (ties ↦
+      fold plan.units [] (patches, unit ↦ any patches (patch ↦ holds_id patch unit.id) ▷ (
+          True  ↦ patches;
+          False ↦ patches ⧺ [spread (Spread [(unit.id, (0, 0))] [unit.id]) ties (#plan.units)]))
+      ▷ (patches ↦ fold patches [] (merged plan.clusters)))
+
+home_of : List Cluster × Text → Maybe Text
+  clusters, id ↦ find_first clusters (cluster ↦ any cluster.members (one ↦ one = id)) ▷ (
+      Some cluster ↦ Some cluster.id;
+      None         ↦ None)
+
+ties_of : List Cable → Map Text (List Tie)
+  wires ↦ fold wires empty (ties, wire ↦ (wire.leaves, wire.enters) ▷ (
+      (Some leaves, Some enters) ↦ leaves = enters ▷ (
+          True  ↦ ties;
+          False ↦ tied (tied ties wire.from (Tie leaves enters wire.until)) wire.until
+              (Tie enters leaves wire.from));
+      _                          ↦ ties))
+
+tied : Map Text (List Tie) × Text × Tie → Map Text (List Tie)
+  ties, id, tie ↦ of_id ties id ▷ (known ↦ put ties id (any known (one ↦ is_alike one tie) ▷ (
+      True  ↦ map known (one ↦ is_alike one tie ▷ (True ↦ tie; False ↦ one));
+      False ↦ known ⧺ [tie])))
+
+is_alike : Tie × Tie → Bool
+  a, b ↦ a.leaves = b.leaves ∧ a.enters = b.enters
+
+of_id : Map Text (List Tie) × Text → List Tie
+  ties, id ↦ find ties id ▷ (Some known ↦ known; None ↦ [])
+
+holds_id : Patch × Text → Bool
+  patch, id ↦ any patch (one, _ ↦ one = id)
+
+is_taken : Patch × Cell → Bool
+  patch, cell ↦ any patch (_, one ↦ one = cell)
+
+spread : Spread × Map Text (List Tie) × ℤ → Patch
+  shrinks _, _, turns ↦ larger turns 0
+  Spread patch [], _, _                  ↦ patch
+  Spread patch (id ∷ rest), ties, turns  ↦ turns > 0 ▷ (
+      True  ↦ spread
+          (fold (of_id ties id) (Spread patch rest) (now, tie ↦ holds_id now.patch tie.to ▷ (
+              True  ↦ now;
+              False ↦ Spread
+                  (now.patch ⧺ [(tie.to, free now.patch (beside (cell_of now.patch id) tie) 0)])
+                  (now.queue ⧺ [tie.to]))))
+          ties (turns - 1);
+      False ↦ patch)
+
+cell_of : Patch × Text → Cell
+  patch, id ↦ find_first patch (one, _ ↦ one = id) ▷ (Some (_, cell) ↦ cell; None ↦ (0, 0))
+
+beside : Cell × Tie → Cell
+  (x, y), Tie leaves enters _ ↦ (leaves, enters) ▷ (
+      (Left, Top)     ↦ (x - 1, y + 1);
+      (Left, Bottom)  ↦ (x - 1, y - 1);
+      (Left, _)       ↦ (x - 1, y);
+      (Right, Top)    ↦ (x + 1, y + 1);
+      (Right, Bottom) ↦ (x + 1, y - 1);
+      (Right, _)      ↦ (x + 1, y);
+      (Top, Left)     ↦ (x + 1, y + 1);
+      (Top, Right)    ↦ (x - 1, y + 1);
+      (Top, _)        ↦ (x, y + 1);
+      (Bottom, Left)  ↦ (x + 1, y - 1);
+      (Bottom, Right) ↦ (x - 1, y - 1);
+      (Bottom, _)     ↦ (x, y - 1))
+
+free : Patch × Cell × ℤ → Cell
+  shrinks _, _, reach ↦ larger (64 - reach) 0
+  patch, (x, y), reach  ↦ reach ≥ 64 ▷ (
+      True  ↦ (x, y);
+      False ↦ find_first
+              (flat_map (range (0 - reach) reach) (down ↦
+                  reach - larger down (0 - down) ▷ (across ↦
+                  [(x - across, y + down), (x + across, y + down)])))
+              (cell ↦ ¬ is_taken patch cell)
+          ▷ (Some cell ↦ cell; None ↦ free patch (x, y) (reach + 1)))
+
+least : List ℤ → ℤ
+  all ↦ fold (rest_of all) (first all ▷ (Some n ↦ n; None ↦ 0)) smaller
+
+most : List ℤ → ℤ
+  all ↦ fold (rest_of all) (first all ▷ (Some n ↦ n; None ↦ 0)) larger
+
+merged : List Cluster → (List Patch × Patch → List Patch)
+  clusters ↦ (done, patch ↦
+      homes clusters patch ▷ (mine ↦ any done (one ↦ shares (homes clusters one) mine) ▷ (
+          False ↦ done ⧺ [patch];
+          True  ↦ fold done ([], False) ((kept, is_placed), one ↦
+                  ¬ is_placed ∧ shares (homes clusters one) mine ▷ (
+                      True  ↦ (kept ⧺ [joined clusters one patch mine], True);
+                      False ↦ (kept ⧺ [one], is_placed)))
+              ▷ ((kept, _) ↦ kept))))
+
+homes : List Cluster × Patch → List Text
+  clusters, patch ↦ flat_map patch (id, _ ↦ home_of clusters id ▷ (Some home ↦ [home]; None ↦ []))
+
+shares : List Text × List Text → Bool
+  a, b ↦ any a (one ↦ any b (other ↦ one = other))
+
+joined : List Cluster × Patch × Patch × List Text → Patch
+  clusters, base, patch, mine ↦
+      flat_map base (id, cell ↦ shares (homes clusters [(id, cell)]) mine ▷ (
+          True  ↦ [cell];
+          False ↦ []))
+      ▷ (shared ↦
+          (
+              least (map shared (x, _ ↦ x)) - least (map patch (_, (x, _) ↦ x)),
+              least (map shared (_, y ↦ y)) - 1 - most (map patch (_, (_, y) ↦ y)))
+          ▷ ((right, up) ↦
+              fold patch base (now, (id, (x, y)) ↦ now ⧺ [(id, free now (x + right, y + up) 0)])))
+
+cells_in : Text → List (Text × Cell) ✗ Unread
+  text ↦ flat_map (spots_of (plan_in text)) (patch ↦ patch)
+
+test cells_in from "the places mermaid-rs-renderer gives, x to the right and y up"
+  "architecture-beta\na:L -- R:b\nb:B -- T:c"                   ↦
+      [("a", (0, 0)), ("b", (-1, 0)), ("c", (-1, -1))]
+  "architecture-beta\na:R -- L:b\na:R -- T:c"                   ↦
+      [("a", (0, 0)), ("b", (1, 0)), ("c", (1, 1))]
+  "architecture-beta\nservice a\nservice b"                     ↦ [("a", (0, 0)), ("b", (0, 0))]
+  "architecture-beta\ngroup g\nservice a in g\nservice b in g"  ↦ [("a", (0, 0)), ("b", (0, -1))]

@@ -1,0 +1,66 @@
+gives Machine ⊎, Readiness ⊎, Seat ⊎, machine_in, seat_in, can
+
+use desktop/facts (Platform, Upkeep)
+use desktop/reading (called, field_in, items_in, maybe_in, text_in, variant)
+use desktop/stage (Access, Permission, access_in, permission_in)
+use std/data/list (any, try_map)
+use std/format/json (Json)
+
+Readiness = Open Access ⊎ Uninstalled ⊎ Outmoded ⊎ Unpermitted (List Permission)
+
+Machine = Machine {
+    platform : Platform,
+    readiness : Readiness,
+    upkeep : Upkeep,
+    capabilities : List Text}
+
+Seat = Untold ⊎ Seated Machine ⊎ InWindows {computer : Text} ⊎ Newer
+
+platforms = [("Windows", Windows), ("Macos", Mac), ("Linux", Linux)]
+
+upkeeps = [("Current", Current), ("UpdateLater", UpdateLater)]
+
+machine_in : Json → Machine ✗ Text
+  source ↦ Machine {
+      platform = called platforms (field_in source "platform"),
+      readiness = readiness_in (field_in source "setup"),
+      upkeep = maybe_in source "upkeep" ▷ (Some value ↦ called upkeeps value; None ↦ Current),
+      capabilities = try_map (items_in source "capabilities") name_in}
+
+name_in : Json → Text ✗ Text
+  Str name  ↦ name
+  _         ✗ "expected a name"
+
+readiness_in : Json → Readiness ✗ Text
+  source ↦ variant source ▷ (
+      ("Ready", body)                   ↦ Open (access_in (field_in body "access"));
+      ("ServiceMissing", Null)          ↦ Uninstalled;
+      ("ServiceOutdated", Null)         ↦ Outmoded;
+      ("PermissionsMissing", Arr found) ↦ Unpermitted (try_map found permission_in);
+      _                                 ✗ "unknown setup")
+
+seat_in : Json → Seat
+  Null    ↦ Untold
+  source  ↦ variant source ▷ (found ↦ known_seat found; ✗ _ ↦ Newer)
+
+known_seat : Text × Json → Seat
+  "Unreported", Null  ↦ Untold
+  "Here", body        ↦ machine_in body ▷ (machine ↦ Seated machine; ✗ _ ↦ Newer)
+  "OnWindows", body   ↦ text_in body "computer" ▷ (computer ↦ InWindows computer; ✗ _ ↦ Newer)
+  _, _                ↦ Newer
+
+can : Machine × Text → Bool
+  machine, capability ↦ any machine.capabilities (one ↦ one = capability)
+
+test seat_in from "crates/artisan-api/src/desktop/shared/place.rs"
+  Null                     ↦ Untold
+  Str "Unreported"         ↦ Untold
+  Obj [("OnWindows", Obj [("computer", Str "desk")])]  ↦ InWindows "desk"
+  Obj [("InOrbit", Null)]  ↦ Newer
+  Obj [(
+      "Here",
+      Obj [
+          ("platform", Str "Macos"),
+          ("setup", Obj [("PermissionsMissing", Arr [Str "InputControl"])]),
+          ("capabilities", Arr [Str "ClipboardText"])])]  ↦
+      Seated (Machine Mac (Unpermitted [InputControl]) Current ["ClipboardText"])

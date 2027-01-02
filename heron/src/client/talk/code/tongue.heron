@@ -1,0 +1,83 @@
+gives Hue ⊎, Quote ⊎, Hole ⊎, Calls ⊎, Titles ⊎, Shape ⊎, Declaring ⊎, Tongue ⊎, tongue, words_of,
+    mark, line_mark, long_mark, letter_mark
+
+use std/data/set (Set, set_from)
+use std/data/set as sets
+use std/text/text (words)
+
+Hue       = Remark ⊎ Quoted ⊎ Figure ⊎ Reserved ⊎ Kind ⊎ Deed
+Hole      = Hole {opens : Text, closes : Text, is_lit : Bool}
+Quote     = Quote {
+    opens : Text,
+    closes : Text,
+    slashes : Bool,
+    folds : Bool,
+    brief : Bool,
+    hole : Maybe Hole}
+Calls     = Silent ⊎ Free ⊎ Members ⊎ Everywhere ⊎ Commands
+Declaring = Undeclared ⊎ Before ⊎ After
+Titles    = Common ⊎ Titled {spares_capitals : Bool}
+Shape     = Curly ⊎ Scripted ⊎ Snaking ⊎ Shelled ⊎ Queried ⊎ Keyed ⊎ Flowing ⊎ Rusty ⊎ Noted
+          ⊎ Rubied
+Tongue    = Tongue {
+    shape : Shape,
+    remarks : List Text,
+    blocks : List (Text × Text),
+    quotes : List Quote,
+    prefixes : Set Text,
+    extra : Text,
+    sigils : Text,
+    reserved : Set Text,
+    loose : Set Text,
+    figures : Set Text,
+    kinds : Set Text,
+    deeds : Set Text,
+    shapers : Set Text,
+    namers : Set Text,
+    titles : Titles,
+    calls : Calls,
+    titles_first : Bool,
+    declares : Declaring,
+    heredocs : Bool,
+    folds_case : Bool}
+
+words_of : Text → Set Text
+  text ↦ set_from (words text)
+
+mark : Text → Quote
+  sign ↦ Quote {
+      opens = sign,
+      closes = sign,
+      slashes = True,
+      folds = False,
+      brief = False,
+      hole = None}
+
+line_mark = mark "\""
+
+letter_mark = (mark "'") {brief = True}
+
+long_mark : Text → Quote
+  sign ↦ (mark sign) {folds = True}
+
+tongue = Tongue {
+    shape = Curly,
+    remarks = ["//"],
+    blocks = [("/*", "*/")],
+    quotes = [line_mark, mark "'"],
+    prefixes = sets.empty,
+    extra = "",
+    sigils = "",
+    reserved = sets.empty,
+    loose = sets.empty,
+    figures = words_of "true false null",
+    kinds = sets.empty,
+    deeds = sets.empty,
+    shapers = words_of "class interface struct enum",
+    namers = sets.empty,
+    titles = Common,
+    calls = Everywhere,
+    titles_first = False,
+    declares = Undeclared,
+    heredocs = False,
+    folds_case = False}

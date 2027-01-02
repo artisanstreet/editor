@@ -1,5 +1,5 @@
-gives Rule ⊎, RuleScope ⊎, Axis ⊎, Semantic ⊎, Level ⊎, Pace ⊎, model_rules, matches_model,
-    customizations_key
+gives Rule ⊎, RuleScope ⊎, Axis ⊎, Semantic ⊎, Level ⊎, Pace ⊎, model_rules, rules_json,
+    matches_model, customizations_key
 
 use std/data/list (any, find_first, try_map)
 use std/format/json (Json)
@@ -48,6 +48,10 @@ model_rules : Json → List Rule ✗ Failure
       Stored 1 found   ↦ accepted (try_map (keep found has_axis) rule_from);
       Stored version _ ✗ bad_request
           ("model customization version " ⧺ decimal version ⧺ " is not supported; use version 1"))
+
+rules_json : List Rule → Json
+  rules ↦
+      Obj [("version", Whole 1), ("rules", Arr (map rules (rule ↦ encoded rule shape rule_styles)))]
 
 undecodable : Text → Failure
   why ↦ bad_request ("decode the model customizations: " ⧺ why)

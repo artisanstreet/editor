@@ -1,0 +1,88 @@
+gives diagram_view, pending_diagram
+
+use client/parts (at, behind, growing, same)
+use client/sketches/state (Deed, SketchMessage, View, is_held_at, is_moved_at, view_at)
+use client/state (Message, State)
+use client/talk/rich/diagram/scene (Anchor, Ink, Scene, Shape, Stroke, scaled)
+use client/talk/rich/diagram/figure (dyed, figure_of)
+use client/talk/rich/diagram/handle (handle)
+use client/talk/rich/handling (width_in)
+use client/talk/rich/notes (restoring, sized)
+use client/talk/rich/tile (series)
+use client/theme (Mode, Tones, slab, veiled)
+use client/words as words
+use colour (Colour, encoded)
+use element (Element, Mark, Paint, Tall, Tilt, box, phrase)
+use flex (Pack)
+use geometry (Point, Rect)
+use layout (Align, Frame, Length, frame)
+use plan (Stop)
+use std/data/list (flat_map)
+use std/number/float (maximum, minimum)
+use std/text/text (split, trim_end)
+use text/paragraph (Flowing)
+use vector/drawing (Inking)
+use vector/path (Command)
+use vector/stroke (Cap, Join, Pen)
+
+diagram_view : Tones × State × Text × Text × Scene → Element Message
+  t, state, key, source, scene ↦ (box (growing {height = Pixels tall, clips = True})
+      ([behind (_, _ ↦
+              [Drafted drawing (Rect left top (scene.width * zoom) (scene.height * zoom))])]
+          ⧺ flat_map (scaled scene.shapes zoom left top) (shape ↦ written t shape)
+          ⧺ [handle (is_held_at state.sketches key) (deed ↦ Diagrams (Viewed key deed))]
+          ⧺ (is_moved_at state.sketches key ▷ (
+              True  ↦ [restoring t (Diagrams (Viewed key Recentred))];
+              False ↦ []))))
+      {measured = sized state.handling key}
+      where (View near (across, down) _) = view_at state.sketches key,
+            tall    = viewport scene.height,
+            wide    = width_in state.handling key 704.0,
+            zoom    = near * minimum 1.0 (minimum (wide / scene.width) (tall / scene.height)),
+            left    = (wide - scene.width * zoom) / 2.0 + across,
+            top     = (tall - scene.height * zoom) / 2.0 + down,
+            drawing = figure_of t source scene
+
+viewport : F64 → F64
+  height ↦ maximum 120.0 (minimum 440.0 height)
+
+pending_diagram : Tones × Text → Element Message
+  t, source ↦ box
+      (growing {
+          height = Pixels (viewport (float (#(split (trim_end source) "\n")) * 36.0)),
+          align = Centred,
+          pack = AtMiddle})
+      [phrase "Drawing diagram…" (words.within words.label t.muted)]
+
+reach = 1000.0
+
+written : Tones × Shape → List (Element Message)
+  trust finishes
+  t, shape  ↦ shape ▷ (
+      Word text (x, y) anchor size ink weight ↦ [box
+          (frame {
+              width = Pixels reach,
+              pinned = Some
+                  (at (x - (anchor ▷ (Starting ↦ 0.0; Middle ↦ reach / 2.0; Ending ↦ reach)))
+                      (y - size * 1.1)),
+              pack = anchor ▷ (Starting ↦ AtStart; Middle ↦ AtMiddle; Ending ↦ AtEnd)})
+          [phrase text ((words.within words.label (dyed t ink)) {
+              size = Some size,
+              tall = Some (Points (size * 1.5)),
+              weight = Some weight,
+              spacing = Some 0.0,
+              flowing = Some Single})]];
+      Swung degrees about inner               ↦ flat_map inner (one ↦ one ▷ (
+          Word _ at anchor size _ _ ↦ map (written t one) (written_word ↦
+              tilted written_word degrees (pivot about at anchor size));
+          _                         ↦ []));
+      _ ↦ [])
+
+pivot : Point × Point × Anchor × F64 → Point
+  (x, y), (at_x, at_y), anchor, size ↦ (
+      (anchor ▷ (Starting ↦ 0.0; Middle ↦ 0.5; Ending ↦ 1.0)) + (x - at_x) / reach,
+      (y - at_y + size * 1.1) / (size * 1.5))
+
+tilted : Element Message × F64 × Point → Element Message
+  element, degrees, about ↦
+      element {look = (touch ↦ (element.look touch) {tilt = Some (Tilt degrees about)})}

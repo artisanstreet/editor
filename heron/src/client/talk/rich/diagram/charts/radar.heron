@@ -1,0 +1,115 @@
+gives radar_in
+
+use client/talk/rich/diagram/charts/reading (hung, midline, number)
+use client/talk/rich/diagram/dyes (pure_hue)
+use client/talk/rich/diagram/graph/flow (box_in)
+use client/talk/rich/diagram/lettering (measured)
+use client/talk/rich/diagram/paths (straight)
+use client/talk/rich/diagram/scene (Anchor, Ink, Scene, Shape, Stroke, disc, line, thin)
+use client/talk/rich/diagram/source (Unread, keyword, parted, pieces, sheeted, unquoted)
+use geometry (Point, Rect)
+use std/data/list (find_first, first, flat_map, item, numbered, zip)
+use std/number/elementary (cos, pi, sin)
+use std/number/float (maximum)
+use std/text/text (split_once, trim)
+use vector/path (Command)
+
+Axis  = Axis {id : Text, label : Text}
+Curve = Curve {name : Text, values : List (Maybe Text × F64)}
+Radar = Radar {axes : List Axis, curves : List Curve}
+
+centre = 350.0
+radius = 300.0
+font   = 12.0
+
+grid : Ink = Own 0.870588 0.870588 0.870588 1.0
+
+ruled : Ink = Own 0.2 0.2 0.2 1.0
+
+hues : List ℤ = [240, 60, 80, 270, 300, 330, 0, 30, 90, 150, 180, 210]
+
+radar_in : Text → Scene ✗ Unread
+  text ↦ fold (sheeted text) (Radar [] []) read_line ▷ (radar ↦ radar.curves ▷ (
+      [] ✗ Unread;
+      _  ↦ drawn radar))
+
+read_line : Radar × Text → Radar
+  radar, line ↦ (keyword line "axis", keyword line "curve") ▷ (
+      (Some rest, _) ↦ radar {
+          axes =
+              radar.axes ⧺ map (parted rest ',') (one ↦ named one ▷ ((id, label) ↦ Axis id label))};
+      (_, Some rest) ↦ radar {curves = radar.curves ⧺ flat_map (parted rest ',') curve_in};
+      _              ↦ radar)
+
+named : Text → Text × Text
+  text ↦ box_in text ▷ ((id, Some label, _) ↦ (id, label); _ ↦ (unquoted text, unquoted text))
+
+curve_in : Text → List Curve
+  text ↦ split_once text "{" ▷ (
+      None               ↦ [];
+      Some (name, inner) ↦ [Curve (named (trim name) ▷ ((_, label) ↦ label))
+          (flat_map (parted (split_once inner "}" ▷ (Some (kept, _) ↦ kept; None ↦ inner)) ',')
+              value_in)])
+
+value_in : Text → List (Maybe Text × F64)
+  text ↦ pieces text ":" ▷ (
+      (key, Some value) ↦ number value ▷ (Some found ↦ [(Some key, maximum 0.0 found)]; None ↦ []);
+      (value, None)     ↦ number value ▷ (Some found ↦ [(None, maximum 0.0 found)]; None ↦ []))
+
+reached : Curve × ℤ × Axis → F64
+  curve, n, axis ↦ find_first curve.values (key, _ ↦ key = Some axis.id) ▷ (
+      Some (_, value) ↦ value;
+      None            ↦ item curve.values n ▷ (Some (None, value) ↦ value; _ ↦ 0.0))
+
+drawn : Radar → Scene
+  radar ↦ Scene (fold told 680.0 (most, words ↦ maximum most (607.75 + words.width)) + 8.0)
+      (fold (numbered told) 680.0 (most, (n, words) ↦
+              maximum most (86.25 + float n * 20.0 + words.height)) + 8.0)
+      (map [1, 2, 3, 4, 5] (step ↦
+              disc (centre, centre) (radius * float step / 5.0) (Some (Faded grid 0.3))
+                  (line grid 1.0))
+          ⧺ flat_map (numbered axes) (n, axis ↦
+              [thin (centre, centre) (at n radius) ruled 2.0, labelled axis.label (angle n)])
+          ⧺ flat_map (numbered radar.curves) (n, curve ↦
+              hued n ▷ (ink ↦ [
+              Trail
+                  (straight
+                          (map (numbered axes) (k, axis ↦
+                              at k (reached curve k axis * radius / most))) ⧺ [Close])
+                  (Some (Faded ink 0.5)) (line ink 2.0),
+              Slab (Rect 590.0 (legend n) 12.0 12.0) 0.0 (Some (Faded ink 0.5)) (line ink 1.0),
+              hung curve.name (606.0, legend n) Starting font ruled])))
+      where axes   = first radar.curves ▷ (
+                Some curve ↦ map (keep (numbered radar.axes) (n, axis ↦ n < #curve.values))
+                    ((_, axis) ↦ axis);
+                None       ↦ []),
+            told   = map radar.curves (curve ↦
+                measured
+                    (join
+                        (curve.name
+                            ∷ map (numbered axes) (n, axis ↦
+                                axis.label ⧺ ": " ⧺ decimal (rounded (reached curve n axis))))
+                        "\n")
+                    16.0),
+            most   = fold radar.curves 0.0 (high, curve ↦
+                    fold (numbered axes) high (top, (n, axis) ↦ maximum top (reached curve n axis)))
+                ▷ (found ↦ found > 0.0 ▷ (True ↦ found; False ↦ 1.0)),
+            angle  = (n ↦ 2.0 * pi * float n / float (#axes) - pi / 2.0),
+            at     = (n, reach ↦ around (angle n) reach),
+            legend = (n ↦ 110.0 + 20.0 * float n)
+
+rounded : F64 → ℤ
+  value ↦ whole_part (floor (value + 0.5)) ▷ (Some n ↦ n; None ↦ 0)
+
+around : F64 × F64 → Point
+  angle, reach ↦ (centre + reach * cos angle, centre + reach * sin angle)
+
+labelled : Text × F64 → Shape
+  text, angle ↦ around angle (radius + 15.0) ▷ ((x, y) ↦ cos angle > 0.35 ▷ (
+      True  ↦ midline text (x - 6.0, y) Ending font ruled;
+      False ↦ cos angle < -0.35 ▷ (
+          True  ↦ midline text (x + 6.0, y) Starting font ruled;
+          False ↦ midline text (x, y) Middle font ruled)))
+
+hued : ℤ → Ink
+  n ↦ pure_hue (item hues (n mod 12) ▷ (Some hue ↦ hue; None ↦ 0)) 0.762745098039

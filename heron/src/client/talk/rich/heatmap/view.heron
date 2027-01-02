@@ -1,0 +1,213 @@
+gives heatmap_view
+
+use client/parts (at, behind, column, full, growing, none, same)
+use client/shapes (ridge)
+use client/state (Message)
+use client/talk/rich/amounts (reading, told)
+use client/talk/rich/figures (Figure, drawn)
+use client/talk/rich/handling (Handling, pointed_in, pointing, width_in)
+use client/talk/rich/heatmap/model (Heatmap, Ramp, across_label, cell, down_label, position)
+use client/talk/rich/notes (Reading, captioned, cut, listed, readout, sized, vacant)
+use client/talk/rich/tile (falling)
+use client/theme (Mode, Tones, slab, veiled)
+use client/words as words
+use colour (Colour)
+use element (Act, Element, Mark, Paint, Pointer, Tall, box, look, phrase)
+use flex (Pack)
+use geometry (Rect)
+use layout (Align, Frame, Length, Sides, even, frame, spaced)
+use std/data/list (range)
+use std/number/float (equal, magnitude, maximum, minimum)
+use std/number/integer (smaller)
+use std/text/text (characters)
+use text/paragraph (Flowing)
+
+tall = 36.0
+
+gutter = 96.0
+
+strip = 26.0
+
+heatmap_view : Tones × Handling × Text × Heatmap → Element Message
+  t, handling, key, grid ↦ grid.ramp ▷ (
+      None      ↦ vacant t "No data to map";
+      Some ramp ↦ box (spaced (column {width = full}) 8.0) [
+          box (column {width = full}) [
+              header t grid (wide / float grid.columns) wide,
+              listed grid.rows tall (rows t handling key grid ramp wide)],
+          legend t grid ramp])
+      where wide = width_in handling key (480.0 + gutter) - gutter
+
+header : Tones × Heatmap × F64 × F64 → Element Message
+  t, grid, _, wide ↦ box
+      (frame {width = full, height = Pixels strip, padding = Sides (Pixels gutter) none none none})
+      (starts 0 grid.columns stride ▷ (firsts ↦
+          map firsts (first ↦ tick t grid first (smaller stride (grid.columns - first)))))
+      where budget = whole_part (floor (maximum 1.0 (minimum 24.0 (wide / 46.0)))) ▷ (
+                Some n ↦ n;
+                None   ↦ 1),
+            stride = odd ((grid.columns + budget - 1) / budget)
+
+odd : ℤ → ℤ
+  n ↦ n mod 2 ▷ (0 ↦ n + 1; _ ↦ n)
+
+starts : ℤ × ℤ × ℤ → List ℤ
+  from, count, stride ↦ keep (range from (count - 1)) (n ↦ n mod stride = 0)
+
+tick : Tones × Heatmap × ℤ × ℤ → Element Message
+  t, grid, first, span ↦ box
+      (frame {
+          width = Share (float (odd (span - 1)) / float grid.columns),
+          least_width = none,
+          clips = True,
+          align = Centred,
+          pack = AtMiddle})
+      [phrase (across_label grid (first + (span - 1) / 2))
+          ((words.within words.caption t.muted) {
+              tall = Some (Points 18.0),
+              weight = Some 500,
+              flowing = Some Lines})]
+
+rows : Tones × Handling × Text × Heatmap × Ramp × F64 → Element Message
+  t, handling, key, grid, ramp, wide ↦ (box (column {width = full, shrink = 0.0})
+      (map (range 0 (grid.rows - 1)) (row ↦ lane t grid ramp row wide (pointed ▷ (
+              Some n ↦ n / grid.columns = row ▷ (True ↦ Some (n mod grid.columns); False ↦ None);
+              None   ↦ None))) ⧺ (pointed ▷ (Some n ↦ [told_at t grid n]; None ↦ []))))
+      {
+          tracks = Some (pointer ↦ Handled (pointing key (cell_under grid pointer))),
+          measured = sized handling key}
+      where pointed = pointed_in handling key
+
+cell_under : Heatmap × Pointer → Maybe ℤ
+  _, Pointer _ _ Leaving _                  ↦ None
+  grid, Pointer (x, y) (width, height) _ _  ↦ (
+          part ((x - gutter) / maximum 1.0 (width - gutter)) grid.columns,
+          part (y / maximum 1.0 height) grid.rows)
+      ▷ ((Some column, Some row) ↦ Some (row * grid.columns + column); _ ↦ None)
+
+part : F64 × ℤ → Maybe ℤ
+  share, count  ↦ whole_part (floor (share * float count))   when share ≥ 0.0 ∧ share < 1.0
+  _, _          ↦ None
+
+lane : Tones × Heatmap × Ramp × ℤ × F64 × Maybe ℤ → Element Message
+  t, grid, ramp, row, wide, picked ↦ box (frame {width = full, height = Pixels tall, shrink = 0.0})
+      [
+          box
+              (frame {
+                  width = Pixels gutter,
+                  least_width = none,
+                  padding = Sides none none (Pixels 8.0) none})
+              [cut (down_label grid row)
+                  ((words.within words.label t.muted) {tall = Some (Points tall)})],
+          is_labelled ▷ (
+              True  ↦ box (growing {height = full})
+                  (map (range 0 (grid.columns - 1)) (column ↦
+                      square t ramp (cell grid row column) each (picked = Some column)));
+              False ↦ box (growing {height = full}) [behind
+                  (drawn t (bare_lane t grid ramp row picked))])]
+      where each        = wide / float grid.columns,
+            is_labelled = grid.columns ≤ 24 ∧ each ≥ 28.0
+
+square : Tones × Ramp × Maybe F64 × F64 × Bool → Element Message
+  t, ramp, size, each, is_picked ↦ (box (growing {width = none, height = full, padding = even 2.0})
+      [(box (frame {width = full, height = full, align = Centred, pack = AtMiddle, clips = True})
+          (each ≥ 8.0 * float (#(characters text)) + 10.0 ▷ (
+              True  ↦ [phrase text (words.label {
+                  size = Some 13.0,
+                  tall = Some (Points 18.0),
+                  weight = Some 500,
+                  ink = Some (Solid (is_zero ▷ (True ↦ veiled ink 0.64; False ↦ ink))),
+                  flowing = Some Lines})];
+              False ↦ [])))
+          {
+              look = (_ ↦ look {
+                  fill = Some fill,
+                  radii = same 5.0,
+                  face = Some (width, height ↦
+                      [Drafted (ridge t width height 5.0) (Rect 0.0 0.0 width height)])})}])
+      {
+          look = (_ ↦ is_picked ▷ (
+              True  ↦ look {fill = Some (Solid t.text), radii = same 7.0};
+              False ↦ look))}
+      where is_zero     = size ▷ (Some found ↦ equal found 0.0; None ↦ False),
+            text        = size ▷ (Some found ↦ told found; None ↦ "–"),
+            (fill, ink) = size ▷ (
+                Some found ↦ colours t ramp (position ramp found);
+                None       ↦ (Solid (slab t), t.muted))
+
+bare_lane : Tones × Heatmap × Ramp × ℤ × Maybe ℤ → List Figure
+  t, grid, ramp, row, picked ↦ fold (range 0 (grid.columns - 1)) [] (so_far, column ↦
+          cell grid row column ▷ (
+              Some size ↦ so_far
+                  ⧺ [Bar (edge column + gap, 0.05) (edge (column + 1) - gap, 0.95)
+                      (colours t ramp (position ramp size) ▷ ((fill, _) ↦ fill))];
+              None      ↦ so_far))
+      ⧺ (picked ▷ (
+          Some column ↦ [Path
+              [
+                  (edge column, 0.0),
+                  (edge (column + 1), 0.0),
+                  (edge (column + 1), 1.0),
+                  (edge column, 1.0),
+                  (edge column, 0.0)]
+              2.0 t.text False];
+          None        ↦ []))
+      where edge = (column ↦ float column / float grid.columns),
+            gap  = 0.05 / float grid.columns
+
+colours : Tones × Ramp × F64 → (Paint × Colour)
+  t, ramp, at ↦ (
+      falling (Oklch (light - depth) chroma (turn + 5.0) 1.0)
+          (Oklch (light + depth) (chroma * 0.78) (turn - 8.0) 1.0),
+      light > 0.575 ▷ (True ↦ Oklch 0.09 0.014 245.0 1.0; False ↦ Oklch 1.0 0.0 245.0 1.0))
+      where (light, chroma, turn, depth) = shade t ramp at (magnitude at)
+
+shade : Tones × Ramp × F64 × F64 → (F64 × F64 × F64 × F64)
+  _, Sequential _ _, _, size  ↦ (0.93 - 0.55 * level, 0.035 + 0.14 * level, 258.0, 0.018)
+      where level = root size
+  t, Diverging _, at, size    ↦ t.mode ▷ (
+      Dark  ↦ (0.69 + 0.18 * size, root size * 0.17, turn, 0.046);
+      Light ↦ (light, size * 0.145, turn, magnitude (light - 0.56) * 0.22 + 0.049))
+      where turn  = at < 0.0 ▷ (True ↦ 345.0; False ↦ 247.0),
+            light = 0.92 - 0.50 * size
+
+told_at : Tones × Heatmap × ℤ → Element Message
+  t, grid, n ↦ box
+      (frame {
+          width = full,
+          height = none,
+          pinned = Some (at 0.0 (grid.rows > 10 ▷ (
+              True  ↦ float (row + 1) * tall;
+              False ↦ 0.0 - strip)))})
+      [readout t ((float column + 0.5) / float grid.columns) False
+          (down_label grid row ⧺ " · " ⧺ across_label grid column)
+          [Reading None "Value" (cell grid row column ▷ (
+              Some size ↦ reading size grid.unit;
+              None      ↦ "–"))]]
+      where row    = n / grid.columns,
+            column = n mod grid.columns
+
+legend : Tones × Heatmap × Ramp → Element Message
+  t, grid, ramp ↦ box
+      (frame {gap = Pixels 8.0, align = Centred, padding = Sides (Pixels gutter) none none none})
+      [
+          end (high > low ▷ (True ↦ reading low None; False ↦ reading high grid.unit)),
+          box (frame {gap = Pixels 2.0}) (map stops (share ↦ swatch t ramp share)),
+          end (high > low ▷ (True ↦ reading high grid.unit; False ↦ ""))]
+      where (low, high) = ramp ▷ (
+                Sequential low high ↦ (low, high);
+                Diverging reach     ↦ (0.0 - reach, reach)),
+            stops       = high > low ▷ (
+                True  ↦ map (range 0 8) (n ↦ ramp ▷ (
+                    Sequential _ _ ↦ float n / 8.0;
+                    Diverging _    ↦ float n / 4.0 - 1.0));
+                False ↦ [position ramp high]),
+            end         = (text ↦
+                phrase text
+                    ((words.within words.caption t.muted) {
+                        weight = Some 500,
+                        flowing = Some Lines}))
+
+swatch : Tones × Ramp × F64 → Element Message
+  t, ramp, share ↦ (box (frame {width = Pixels 16.0, height = Pixels 8.0, shrink = 0.0}) []) {
+      look = (_ ↦ look {fill = Some (colours t ramp share ▷ ((fill, _) ↦ fill)), radii = same 2.0})}

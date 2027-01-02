@@ -1,0 +1,306 @@
+gives coming_in, arriving_bubble, revealing, unfolding, swapping, growing_from, popping, fading,
+    rising, greeting, gleaming, loading_mark, shaking, glimmering, spinning, swapping_in,
+    swapping_out, turning
+
+use client/theme (Tones)
+use arriving (Arriving)
+use client/parts (behind, column, cover, full)
+use colour (Colour, in_bytes)
+use element (Content, Element, Mark, Paint, Look, Gleam, Stance, Parting, forever, look, box)
+use geometry (Rect)
+use layout (Length, Frame, frame)
+use std/data/list (range)
+use std/number/float (magnitude, maximum, minimum)
+use std/number/elementary (sin, cos)
+use vector/drawing (Drawing, Inking, tinted)
+use vector/stroke (Cap, Join, Pen)
+use vector/path (Command)
+use motion (Curve, smooth_out, ease_in_out, ease_out, eased, along, sprung)
+
+opening = 0.25
+
+smallest = 0.97
+
+sweep = 2.0
+
+closing = 0.2
+
+growing_from : ∀ M. (F64 × F64) × Element M → Element M
+  about, element ↦ (entering element smooth_out (look, progress ↦
+      scaled look (along smallest 1.0 progress) about progress))
+      {
+          parts = Some
+              (Parting closing (look, progress ↦
+                  shrunk look smallest about (eased ease_in_out progress)))}
+
+popping : ∀ M. Element M → Element M
+  element ↦ (entering element smooth_out (look, progress ↦
+      scaled look (along 0.9 1.0 progress) (0.5, 0.5) progress))
+      {
+          parts = Some
+              (Parting 0.15 (look, progress ↦
+                  shrunk look 0.9 (0.5, 0.5) (eased smooth_out progress)))}
+
+swapping_in : ∀ M. Element M → Element M
+  element ↦ (entering element ease_in_out (look, progress ↦
+      scaled look (along 0.25 1.0 progress) (0.5, 0.5) progress))
+      {parts = swapped_away}
+
+swapping_out : ∀ M. Element M → Element M
+  element ↦ element {parts = swapped_away}
+
+swapped_away : Maybe Parting =
+    Some (Parting 0.25 (look, progress ↦ shrunk look 0.25 (0.5, 0.5) (eased ease_in_out progress)))
+
+turning : ∀ M. Element M × F64 → Element M
+  element, size ↦ element {
+      lives = forever,
+      look = (touch ↦ look {
+          face = Some (_, _ ↦ [Tilted (360.0 * (touch.age - floor touch.age))
+              (size * 0.5, size * 0.5) (marks_in element size)])}),
+      content = Bare}
+
+marks_in : ∀ M. Element M × F64 → List Mark
+  element, size ↦ element.content ▷ (
+      Sketch drawing ↦ [Drafted drawing (Rect 0.0 0.0 size size)];
+      _              ↦ [])
+
+fading : ∀ M. Element M → Element M
+  element ↦ (entering element smooth_out (look, progress ↦
+      look {opacity = look.opacity * progress}))
+      {
+          parts = Some
+              (Parting closing (look, progress ↦
+                  look {opacity = look.opacity * (1.0 - eased ease_in_out progress)}))}
+
+scaled : Look × F64 × (F64 × F64) × F64 → Look
+  look, scale, about, opacity ↦
+      look {opacity = look.opacity * opacity, stance = Some (Stance scale about (0.0, 0.0))}
+
+shrunk : Look × F64 × (F64 × F64) × F64 → Look
+  look, least, about, progress ↦ scaled look (along now least progress) about (1.0 - progress)
+      where now = look.stance ▷ (Some stance ↦ stance.scale; None ↦ 1.0)
+
+entrance = 0.25
+
+coming_in : ∀ M. Element M → Element M
+  element ↦ opened_up element entrance ease_out 0.0 4.0
+
+block_entrance = 0.15
+
+unfolding : ∀ M. Element M → Element M
+  element ↦ opened_up element block_entrance ease_out 0.06 3.76
+
+opened_up : ∀ M. Element M × F64 × Curve × F64 × F64 → Element M
+  element, lasts, curve, least, rise ↦ (box (column {width = full, shrink = 0.0}) [element {
+      frame = element.frame {shrink = 0.0},
+      lives = lasts,
+      look = (touch ↦
+          eased curve (touch.age / lasts) ▷ (progress ↦
+          element.look touch ▷ (seen ↦ progress ≥ 1.0 ▷ (
+              True  ↦ seen;
+              False ↦ seen {
+                  opacity = seen.opacity * along least 1.0 progress,
+                  stance = Some (Stance 1.0 (0.5, 0.5) (0.0, rise * (1.0 - progress)))}))))}])
+      {
+          key = element.key,
+          sleeps = element.sleeps,
+          lives = lasts,
+          look = (touch ↦ look {unfolded = eased ease_in_out (touch.age / lasts)})}
+
+revealing : Bool × Bool → Arriving
+  is_new, steps ↦ Arriving is_new steps 0.21 0.012 0.096 (progress ↦
+      0.03 + 0.97 * progress * (0.75 + progress * (1.5 - 1.25 * progress)))
+
+landing = 0.62
+
+arriving_bubble : ∀ M. (F64 × F64 → List Mark) × Element M → Element M
+  marks, bubble ↦ bubble {
+      lives = landing,
+      look = (touch ↦ (bubble.look touch) {
+          face = Some (width, height ↦
+              flight touch.age ▷ ((growth, lift) ↦ [Shifted
+              (7.0 * lift + 14.0 * growth, 68.0 * lift + 8.0 * growth)
+              (marks (width - 14.0 * growth) (height - 8.0 * growth))]))}),
+      children = map bubble.children (child ↦ child {
+          lives = maximum child.lives landing,
+          look = (touch ↦
+              flight touch.age ▷ ((growth, lift) ↦ (child.look touch) {
+              stance = Some
+                  (Stance 1.0 (0.5, 0.5) (
+                      7.0 * lift + 7.0 * growth,
+                      68.0 * lift + 4.0 * growth))}))})}
+
+flight : F64 → F64 × F64
+  age ↦ age ≥ landing ▷ (
+      True  ↦ (0.0, 0.0);
+      False ↦ (1.0 - sprung 0.43 0.34 2.5 age, 1.0 - sprung 0.48 0.30 2.5 age))
+
+swap = 0.25
+
+hold = 1.5
+
+swapping : ∀ M. Drawing × Drawing × F64 × Colour → Element M
+  before, after, size, ink ↦ (box (frame {width = Pixels size, height = Pixels size, shrink = 0.0})
+      [faced before (progress ↦ 1.0 - progress), faced after (progress ↦ progress)])
+      {key = Some "swapping"}
+      where faced = (drawing, share ↦ (box (frame {pinned = Some cover}) []) {
+                lives = hold + swap,
+                look = (touch ↦
+                    share (held_at touch.age) ▷ (shown ↦ look {
+                    opacity = shown,
+                    blur = 2.0 * (1.0 - shown),
+                    face = Some (wide, tall ↦
+                        wide * (0.25 + 0.75 * shown) ▷ (edge ↦ [Drafted
+                        (tinted drawing (in_bytes ink))
+                        (Rect ((wide - edge) / 2.0) ((tall - edge) / 2.0) edge edge)]))}))})
+
+held_at : F64 → F64
+  age ↦ eased ease_in_out (age < hold ▷ (True ↦ age / swap; False ↦ 1.0 - (age - hold) / swap))
+
+climb = 16.0
+
+rising : ∀ M. Element M → Element M
+  element ↦ element {
+      lives = 0.5,
+      look = (touch ↦ risen (element.look touch) (eased smooth_out (touch.age / 0.5)))}
+
+risen : Look × F64 → Look
+  look, progress ↦ look {
+      opacity = look.opacity * progress,
+      stance = Some (Stance 1.0 (0.5, 0.5) (0.0, climb * (1.0 - progress)))}
+
+greeting : ∀ M. Element M → Element M
+  element ↦ element {
+      lives = 2.25,
+      look = (touch ↦ touch.age < 2.0 ▷ (
+          True  ↦ risen (element.look touch) (eased smooth_out (touch.age / 0.6));
+          False ↦ gone (element.look touch) (eased smooth_out ((touch.age - 2.0) / 0.25))))}
+
+gone : Look × F64 → Look
+  look, progress ↦ look {
+      opacity = look.opacity * (1.0 - progress),
+      stance = Some (Stance 1.0 (0.5, 0.5) (0.0, 0.0 - climb * progress))}
+
+entering : ∀ M. Element M × Curve × (Look × F64 → Look) → Element M
+  element, curve, change ↦ element {
+      lives = opening,
+      look = (touch ↦ change (element.look touch) (eased curve (touch.age / opening)))}
+
+gleaming : ∀ M. Tones × Element M → Element M
+  t, element ↦ element {
+      lives = forever,
+      look = (touch ↦ (element.look touch) {
+          gleam = Some (Gleam {target = t.text, spread = 36.0, phase = touch.age / sweep})})}
+
+tremor = 0.28
+
+shaking : ∀ M. Element M → Element M
+  element ↦ element {
+      lives = maximum element.lives tremor,
+      look = (touch ↦ (element.look touch) {
+          stance = Some (Stance 1.0 (0.5, 0.5) (sway (touch.age / tremor), 0.0))})}
+
+sway : F64 → F64
+  at  ↦ leg at 0.0 (80.0 / 280.0) 0.0 6.0                   when at < 80.0 / 280.0
+  at  ↦ leg at (80.0 / 280.0) (160.0 / 280.0) 6.0 (-6.0)    when at < 160.0 / 280.0
+  at  ↦ leg at (160.0 / 280.0) (220.0 / 280.0) (-6.0) 4.0   when at < 220.0 / 280.0
+  at  ↦ leg at (220.0 / 280.0) 1.0 4.0 0.0
+
+leg : F64 × F64 × F64 × F64 × F64 → F64
+  at, start, end, from, to ↦ along from to (eased smooth_out ((at - start) / (end - start)))
+
+patience = 0.5
+
+loading_mark : ∀ M. Tones × Drawing × Bool → Element M
+  t, mark, is_still ↦ is_still ▷ (
+      True  ↦ held (_ ↦ look {face = Some (wide, tall ↦ [inked t.text wide tall])});
+      False ↦ (held (touch ↦ look {
+          face =
+              Some (wide, tall ↦ glinting t.muted t.text inked wide tall (touch.age - patience))}))
+          {lives = forever})
+      where held  = (seen ↦
+                (box (frame {width = Pixels 65.6, height = Pixels 108.072, shrink = 0.0}) []) {
+                    look = seen}),
+            inked =
+                (ink, wide, tall ↦ Drafted (tinted mark (in_bytes ink)) (Rect 0.0 0.0 wide tall))
+
+slices = 9
+
+glinting : Colour × Colour × (Colour × F64 × F64 → Mark) × F64 × F64 × F64 → List Mark
+  _, _, _, _, _, age                   ↦ []   when age < 0.0
+  dim, bright, inked, wide, tall, age  ↦ [Through (minimum (age / 0.2) 1.0)
+      (inked dim wide tall
+          ∷ map (range 0 (slices - 1)) (n ↦
+              Within (Rect (leading + float n * slice) 0.0 slice tall) [Through
+                  (0.5 - 0.5 * cos ((float n + 0.5) / float slices * turn))
+                  [inked bright wide tall]]))]
+      where band    = wide * 0.6,
+            slice   = band / float slices,
+            leading = (wide + band) * (age / 3.0 - floor (age / 3.0)) - band
+
+turn = 6.283185307179586
+
+spinning : ∀ M. F64 × Colour → Element M
+  size, ink ↦ (box (frame {width = Pixels size, height = Pixels size, shrink = 0.0}) []) {
+      lives = forever,
+      look = (touch ↦ look {face = Some (_, _ ↦ [ring size ink (touch.age - 0.25)])})}
+
+ring : F64 × Colour × F64 → Mark
+  size, ink, from ↦ Traced
+      [Move (point from), Arc (radius, radius) 0.0 True True (point (from + 0.75))]
+      (Drawn (Pen 1.5 Dome Round)) (Solid (in_bytes ink))
+      where radius = size * 0.5 - 1.5,
+            point  = (at ↦
+                (size * 0.5 + radius * cos (at * turn), size * 0.5 + radius * sin (at * turn)))
+
+strips = 36
+
+wait = 1.0
+
+glimmering : ∀ M. F64 → Element M
+  border ↦ (behind (_, _ ↦ [])) {
+      lives = forever,
+      look = (touch ↦ look {
+          face = Some (width, height ↦ touch.age < wait ▷ (
+              True  ↦ [];
+              False ↦ [Within (Rect border border (width - 2.0 * border) (height - 2.0 * border))
+                  (map (range 0 (strips - 1)) (n ↦ strip n (touch.age / sweep) width height))]))})}
+
+strip : ℤ × F64 × F64 × F64 → Mark
+  n, turns, width, height ↦ Traced
+      [
+          Move (edge n, 0.0),
+          Line (edge (n + 1), 0.0),
+          Line (edge (n + 1) + width, height),
+          Line (edge n + width, height),
+          Close]
+      (Filled False) (Solid (Srgba shade shade shade cover))
+      where edge   = (n ↦ (2.0 * float n / float strips - 1.0) * width),
+            centre = 1.75 * (turns - floor turns) - 0.2,
+            place  = (float n + 0.5) / float strips,
+            near   = maximum 0.0 (1.0 - magnitude (place - centre) / 0.18),
+            light  = near * near * (3.0 - 2.0 * near),
+            cover  = 0.15 * light + 0.09,
+            shade  = 0.24 * light / cover
+
+test swayed from "editor-ui src/ui/attachment_tile.rs, shake_offset"
+  0.0   ↦ 0
+  0.08  ↦ 600
+  0.16  ↦ (-600)
+  0.22  ↦ 400
+  0.28  ↦ 0
+  1.0   ↦ 0
+
+swayed : F64 → ℤ
+  age ↦ whole_part (floor (sway (age / tremor) * 100.0 + 0.5)) ▷ (Some whole ↦ whole; None ↦ 0)
+
+test copied_at from "editor-ui src/ui/code_copy.rs, CodeCopyController::frame"
+  0.0    ↦ 0
+  0.125  ↦ 50
+  1.0    ↦ 100
+  1.625  ↦ 50
+  2.0    ↦ 0
+
+copied_at : F64 → ℤ
+  age ↦ whole_part (floor (held_at age * 100.0 + 0.5)) ▷ (Some whole ↦ whole; None ↦ 0)

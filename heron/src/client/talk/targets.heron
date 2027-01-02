@@ -1,0 +1,145 @@
+gives Target ⊎, Stretch ⊎, target_of, with_addresses
+
+use std/data/array (every_item)
+use std/encoding/percent (from_percent)
+use std/format/scan (byte_at, find_bytes, text_between)
+use std/text/text (lower, split_once, starts_with, without_start)
+
+Target  = Page Text ⊎ File Text
+Stretch = Plain Text ⊎ Address Text
+Tail    = Tail {end : ℤ, rounds : ℤ, squares : ℤ, curls : ℤ}
+
+target_of : Text → Maybe Target
+  written ↦ is_web (lower written) ▷ (
+      True  ↦ Some (Page written);
+      False ↦ file_in written ▷ (Some path ↦ Some (File path); None ↦ None))
+
+is_web : Text → Bool
+  text ↦ starts_with text "https://" ∨ starts_with text "http://" ∨ starts_with text "mailto:"
+
+file_in : Text → Maybe Text
+  written  ↦ None                   when written = "" ∨ starts_with written "//"
+  written  ↦ file_address written   when starts_with (lower written) "file:"
+  written  ↦ bare = "" ∨ has_scheme whole ▷ (True ↦ None; False ↦ Some bare)
+      where whole = before_mark written "#",
+            bare  = without_line (without_line whole)
+
+file_address : Text → Maybe Text
+  written ↦ split_once written "//" ▷ (
+      None           ↦ None;
+      Some (_, rest) ↦ split_once rest "/" ▷ (
+          Some (host, path) ↦ host = "" ∨ host = "localhost" ▷ (
+              True  ↦ Some ("/" ⧺ (from_percent path ▷ (found ↦ found; ✗ _ ↦ path)));
+              False ↦ None);
+          None              ↦ None))
+
+before_mark : Text × Text → Text
+  text, sign ↦ split_once text sign ▷ (Some (before, _) ↦ before; None ↦ text)
+
+without_line : Text → Text
+  text ↦
+      bytes text ▷ (src ↦
+      digits_from src (#src) ▷ (at ↦ at < #src ∧ at > 0 ∧ byte_at src (at - 1) = 58 ▷ (
+          True  ↦ text_between src 0 (at - 1);
+          False ↦ text)))
+
+digits_from : Array Byte × ℤ → ℤ
+  trust finishes
+  src, at  ↦ digits_from src (at - 1)   when at > 0 ∧ byte_at src (at - 1) ∈ 48‥57
+  _, at    ↦ at
+
+has_scheme : Text → Bool
+  text ↦ split_once text ":" ▷ (
+      None                 ↦ False;
+      Some (before, after) ↦ bytes before ▷ (src ↦
+          #src > 1
+              ∧ is_letter (byte_at src 0)
+              ∧ every_item src is_scheme_letter
+              ∧ without_line text = text
+              ∧ after ≠ ""))
+
+is_letter : ℤ → Bool
+  b ↦ b ∈ 65‥90 ∨ b ∈ 97‥122
+
+is_scheme_letter : ℤ → Bool
+  b ↦ is_letter b ∨ b ∈ 48‥57 ∨ b = 43 ∨ b = 45 ∨ b = 46
+
+with_addresses : Text → List Stretch
+  text ↦ stretched (bytes text) 0 0 []
+
+stretched : Array Byte × ℤ × ℤ × List Stretch → List Stretch
+  trust finishes
+  src, from, at, done  ↦ find_bytes src (bytes "http") at ▷ (
+      None       ↦ reverse (plain src from (#src) done);
+      Some found ↦ address_end src found ▷ (
+          None     ↦ stretched src from (found + 4) done;
+          Some end ↦ stretched src end end
+              (Address (text_between src found end) ∷ plain src from found done)))
+
+plain : Array Byte × ℤ × ℤ × List Stretch → List Stretch
+  src, from, until, done  ↦ done   when from ≥ until
+  src, from, until, done  ↦ Plain (text_between src from until) ∷ done
+
+address_end : Array Byte × ℤ → Maybe ℤ
+  src, at ↦ scheme_end src at ▷ (
+      None      ↦ None;
+      Some from ↦
+          is_inside (byte_at src (at - 1)) ∧ at > 0 ∨ is_stop (byte_at src from) ∨ from ≥ #src ▷ (
+              True  ↦ None;
+              False ↦
+                  tail_from src (byte_at src (at - 1) = 40 ∧ at > 0) (Tail from 0 0 0) ▷ (tail ↦
+                  trimmed src tail ▷ (end ↦ end > from ▷ (True ↦ Some end; False ↦ None)))))
+
+scheme_end : Array Byte × ℤ → Maybe ℤ
+  src, at  ↦ Some (at + 8)   when text_between src at (at + 8) = "https://" ∧ at + 8 ≤ #src
+  src, at  ↦ Some (at + 7)   when text_between src at (at + 7) = "http://" ∧ at + 7 ≤ #src
+  _, _     ↦ None
+
+is_inside : ℤ → Bool
+  b ↦ is_letter b ∨ b ∈ 48‥57 ∨ b = 95 ∨ b ≥ 128
+
+is_stop : ℤ → Bool
+  b ↦ b ≤ 32 ∨ b = 47 ∨ b = 63 ∨ b = 35 ∨ b = 60 ∨ b = 62 ∨ b = 34 ∨ b = 39 ∨ b = 96
+
+tail_from : Array Byte × Bool × Tail → Tail
+  trust finishes
+  src, _, tail          ↦ tail   when tail.end ≥ #src
+  src, in_rounds, tail  ↦ byte_at src tail.end ▷ (
+      b   ↦ tail when b ≤ 32 ∨ b = 60 ∨ b = 62 ∨ b = 34 ∨ b = 39 ∨ b = 96;
+      41  ↦ in_rounds ∧ tail.rounds = 0 ▷ (
+          True  ↦ tail;
+          False ↦ tail_from src in_rounds (next {rounds = tail.rounds + 1}));
+      40  ↦ tail_from src in_rounds (next {rounds = tail.rounds - 1});
+      93  ↦ tail_from src in_rounds (next {squares = tail.squares + 1});
+      91  ↦ tail_from src in_rounds (next {squares = tail.squares - 1});
+      125 ↦ tail_from src in_rounds (next {curls = tail.curls + 1});
+      123 ↦ tail_from src in_rounds (next {curls = tail.curls - 1});
+      _   ↦ tail_from src in_rounds next)
+      where next = tail {end = tail.end + 1}
+
+trimmed : Array Byte × Tail → ℤ
+  trust finishes
+  src, tail  ↦ byte_at src (tail.end - 1) ▷ (
+      b   ↦ trimmed src next when b = 46 ∨ b = 44 ∨ b = 59 ∨ b = 58 ∨ b = 33 ∨ b = 63;
+      41  ↦ trimmed src (next {rounds = tail.rounds - 1}) when tail.rounds > 0;
+      93  ↦ trimmed src (next {squares = tail.squares - 1}) when tail.squares > 0;
+      125 ↦ trimmed src (next {curls = tail.curls - 1}) when tail.curls > 0;
+      _   ↦ tail.end)
+      where next = tail {end = tail.end - 1}
+
+test target_of from "editor-ui src/ui/markdown/inline.rs"
+  "https://a.b/c"          ↦ Some (Page "https://a.b/c")
+  "MAILTO:a@b.c"           ↦ Some (Page "MAILTO:a@b.c")
+  "src/main.rs:12:4"       ↦ Some (File "src/main.rs")
+  "src/main.rs#L4"         ↦ Some (File "src/main.rs")
+  "file:///tmp/a%20b.txt"  ↦ Some (File "/tmp/a b.txt")
+  "file://server/a"        ↦ None
+  "javascript:alert(1)"    ↦ None
+  "//host/a"               ↦ None
+  "main.rs:12"             ↦ Some (File "main.rs")
+
+test with_addresses from "editor-ui src/ui/markdown/inline.rs"
+  "see https://a.b/c."        ↦ [Plain "see ", Address "https://a.b/c", Plain "."]
+  "(https://a.b/c_(d))"       ↦ [Plain "(", Address "https://a.b/c_(d)", Plain ")"]
+  "xhttps://a.b"              ↦ [Plain "xhttps://a.b"]
+  "http:// and https://a.b!"  ↦ [Plain "http:// and ", Address "https://a.b", Plain "!"]

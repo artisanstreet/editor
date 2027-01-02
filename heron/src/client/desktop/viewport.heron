@@ -1,0 +1,136 @@
+gives Zoom ⊎, Viewport ⊎, Layout ⊎, viewport, layout, pan, magnify, centre, tile, within, nearest,
+    on_page
+
+use desktop/event (At)
+use geometry (Rect)
+use std/number/float (maximum, minimum)
+
+Zoom = Fit ⊎ Actual ⊎ Free F64
+
+Viewport = Viewport {size : F64 × F64, density : F64, zoom : Zoom, offset : F64 × F64}
+
+Layout = Layout {x : F64, y : F64, scale : F64, extent : ℤ × ℤ, view : F64 × F64, density : F64}
+
+closest = 8.0
+
+fit_margin = 1.02
+
+viewport : Zoom → Viewport
+  zoom ↦ Viewport (1.0, 1.0) 1.0 zoom (0.0, 0.0)
+
+fit : Viewport × (ℤ × ℤ) → F64
+  view, (width, height) ↦
+      view.size ▷ ((wide, tall) ↦ minimum (wide / float width) (tall / float height))
+
+clamped : F64 × F64 × F64 → F64
+  value, low, high ↦ maximum low (minimum high value)
+
+layout : Viewport × (ℤ × ℤ) → Layout
+  view, (width, height) ↦ Layout {
+      x = axis wide width across,
+      y = axis tall height down,
+      scale,
+      extent = (width, height),
+      view = view.size,
+      density = view.density}
+      where (wide, tall)   = view.size,
+            (across, down) = view.offset,
+            scale          = view.zoom ▷ (
+                Fit        ↦ fit view (width, height);
+                Actual     ↦ 1.0 / view.density;
+                Free scale ↦ scale),
+            axis           = (available, length, offset ↦
+                available - float length * scale ▷ (space ↦ space ≥ 0.0 ▷ (
+                    True  ↦ space / 2.0;
+                    False ↦ clamped offset space 0.0)))
+
+pan : Viewport × (ℤ × ℤ) × (F64 × F64) → Viewport
+  view, extent, (across, down) ↦
+      layout view extent ▷ (before ↦
+      layout (view {offset = (before.x + across, before.y + down)}) extent ▷ (after ↦
+      view {offset = (after.x, after.y)}))
+
+magnify : Viewport × (ℤ × ℤ) × F64 × (F64 × F64) → Viewport
+  view, extent, ratio, (x, y) ↦ next {offset = (kept before.x x, kept before.y y)}
+      where before = layout view extent,
+            least  = fit view extent,
+            scale  = clamped (before.scale * ratio) least (maximum (closest / view.density) least),
+            next   = view {
+                zoom = scale ≤ least ∨ ratio < 1.0 ∧ scale ≤ least * fit_margin ▷ (
+                    True  ↦ Fit;
+                    False ↦ Free scale)},
+            after  = (layout next extent).scale,
+            kept   = (start, at ↦ (start - at) * (after / before.scale) + at)
+
+centre : Viewport → F64 × F64
+  view ↦ view.size ▷ ((wide, tall) ↦ (wide / 2.0, tall / 2.0))
+
+tile : Layout × (ℤ × ℤ) × (ℤ × ℤ) → Rect
+  place, (left, top), (width, height) ↦ Rect x y (right - x) (bottom - y)
+      where edge   = (offset, at ↦
+                floor ((offset + float at * place.scale) * place.density + 0.5) / place.density),
+            x      = edge place.x left,
+            y      = edge place.y top,
+            right  = edge place.x (left + width),
+            bottom = edge place.y (top + height)
+
+remote : Layout × (F64 × F64) → F64 × F64
+  place, (x, y) ↦ ((x - place.x) / place.scale, (y - place.y) / place.scale)
+
+within : Layout × ℤ × (F64 × F64) → Maybe At
+  place, display, (x, y) ↦ (remote place (x, y), place.extent, place.view)
+      ▷ (((across, down), (width, height), (wide, tall)) ↦
+          0.0 ≤ x
+                  ∧ x < wide
+                  ∧ 0.0 ≤ y
+                  ∧ y < tall
+                  ∧ 0.0 ≤ across
+                  ∧ across < float width
+                  ∧ 0.0 ≤ down
+                  ∧ down < float height
+              ▷ (True ↦ Some (At display (pixel across width) (pixel down height)); False ↦ None))
+
+nearest : Layout × ℤ × (F64 × F64) → At
+  place, display, at ↦ (remote place at, place.extent) ▷ (((across, down), (width, height)) ↦
+      At display (pixel across width) (pixel down height))
+
+pixel : F64 × ℤ → ℤ
+  at, length ↦ whole_part (floor (clamped at 0.0 (float (length - 1)))) ▷ (Some n ↦ n; None ↦ 0)
+
+on_page : Layout × (F64 × F64) → F64 × F64
+  place, (x, y) ↦ (x * place.scale + place.x, y * place.scale + place.y)
+
+fitted : (F64 × F64) × (ℤ × ℤ) × (F64 × F64) → Maybe (ℤ × ℤ) × (ℤ × ℤ)
+  size, extent, at ↦ layout ((viewport Fit) {size}) extent ▷ (place ↦ (
+      within place 0 at ▷ (Some (At _ x y) ↦ Some (x, y); None ↦ None),
+      nearest place 0 at ▷ (At _ x y ↦ (x, y))))
+
+test fitted from "crates/editor-aqua/tests/shell/root/desktop/viewport.rs"
+  ((1000.0, 500.0), (800, 800), (250.0, 0.0))     ↦ (Some (0, 0), (0, 0))
+  ((1000.0, 500.0), (800, 800), (500.0, 250.0))   ↦ (Some (400, 400), (400, 400))
+  ((1000.0, 500.0), (800, 800), (500.0, -1.0))    ↦ (None, (400, 0))
+  ((1000.0, 500.0), (800, 800), (750.0, 250.0))   ↦ (None, (799, 400))
+  ((1000.0, 500.0), (800, 800), (-40.0, 9000.0))  ↦ (None, (0, 799))
+
+cornered : 𝟙 → ℤ × ℤ
+  () ↦
+      ((viewport Actual) {size = (800.0, 500.0), density = 1.5}) ▷ (view ↦
+      pan view (2400, 1500) (-9000.0, -9000.0) ▷ (moved ↦
+      nearest (layout moved (2400, 1500)) 0 (799.9, 499.9) ▷ (At _ x y ↦ (x, y))))
+
+test cornered from "crates/editor-aqua/tests/shell/root/desktop/viewport.rs"
+  () ↦ (2399, 1499)
+
+magnified : List F64 → Bool × (ℤ × ℤ)
+  ratios ↦ fold ratios ((viewport Fit) {size = (800.0, 500.0), density = 2.0}) (view, ratio ↦
+          magnify view (1600, 1000) ratio (600.0, 100.0))
+      ▷ (view ↦ (
+          view.zoom ▷ (Fit ↦ True; _ ↦ False),
+          nearest (layout view (1600, 1000)) 0 (600.0, 100.0) ▷ (At _ x y ↦ (x, y))))
+
+test magnified from "crates/editor-aqua/tests/shell/root/desktop/viewport.rs"
+  []                  ↦ (True, (1200, 200))
+  [2.0]               ↦ (False, (1200, 200))
+  [2.0, 0.505]        ↦ (True, (1200, 200))
+  [2.0, 0.505, 1.01]  ↦ (False, (1200, 200))
+  [4.0, 0.2]          ↦ (True, (1200, 200))

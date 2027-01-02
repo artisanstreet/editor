@@ -1,7 +1,7 @@
-gives is_mention_name, is_thread_title, skills_mentioned, titles_mentioned
+gives is_mention_name, is_thread_title, skills_mentioned, titles_mentioned, spots, command_spot
 
-use std/data/list (any, find_first, sorted_by, unique_by)
-use std/text/text (characters, holds, starts_with)
+use std/data/list (any, find_first, sorted_by, take_while, unique_by)
+use std/text/text (characters, from_characters, holds, is_digit, is_letter, starts_with)
 use text/spacing (is_space, trimmed)
 
 longest_name = 255
@@ -57,6 +57,47 @@ stands_at : List Char × List Char → Bool
   next ∷ _, []        ↦ is_space next ∨ next ∈ closing
   a ∷ rest, b ∷ name  ↦ a = b ∧ stands_at rest name
   [], _               ↦ False
+
+spots : Text × Char × List Text → List (ℤ × ℤ)
+  _, _, []            ↦ []
+  text, sigil, names  ↦ spots_in (characters text) 0 True sigil (longest_first names)
+
+spots_in : List Char × ℤ × Bool × Char × List Text → List (ℤ × ℤ)
+  [], _, _, _, _                       ↦ []
+  c ∷ rest, at, is_open, sigil, names  ↦ is_open ∧ c = sigil ▷ (
+      False ↦ spots_in rest (at + #(bytes (text c))) (is_space c) sigil names;
+      True  ↦ (find_first names (name ↦ stands_at rest (characters name)) ▷ (
+              Some name ↦ [(at, at + 1 + #(bytes name))];
+              None      ↦ [])) ⧺ spots_in rest (at + 1) False sigil names)
+
+command_spot : Text → Maybe (ℤ × ℤ)
+  text ↦ past_space (characters text) 0 ▷ (
+      ('/' ∷ rest, at) ↦ take_while rest is_command_letter ▷ (name ↦
+          name ≠ [] ∧ ends_after rest (#name) ▷ (
+              True  ↦ Some (at, at + 1 + #(bytes (from_characters name)));
+              False ↦ None));
+      _                ↦ None)
+
+past_space : List Char × ℤ → List Char × ℤ
+  c ∷ rest, at  ↦ past_space rest (at + #(bytes (text c)))   when is_space c
+  letters, at   ↦ (letters, at)
+
+is_command_letter : Char → Bool
+  c ↦ is_letter c ∨ is_digit c ∨ c = ':' ∨ c = '_' ∨ c = '-'
+
+ends_after : List Char × ℤ → Bool
+  c ∷ _, 0     ↦ is_space c
+  _ ∷ rest, n  ↦ ends_after rest (n - 1)
+  [], _        ↦ True
+
+test spots from "crates/artisan-mentions/src/lib.rs"
+  ("é $pdf, $pd", '$', ["pd", "pdf"])  ↦ [(3, 7), (9, 12)]
+  ("a$pdf", '$', ["pdf"])              ↦ []
+
+test command_spot from "crates/artisan-mentions/src/lib.rs"
+  " /goal ship"  ↦ Some (1, 6)
+  "/a/b"         ↦ None
+  "say /goal"    ↦ None
 
 test titles_mentioned from "crates/forge-engines/tests/mentions/unit.rs"
   ("Like @Fix sidebar lag, twice: @Fix sidebar lag", ["Fix sidebar lag"])  ↦ ["Fix sidebar lag"]

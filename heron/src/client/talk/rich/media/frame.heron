@@ -1,0 +1,64 @@
+gives shot_face, portrait_face, media_edge, shape_of
+
+use client/album (Portrait, Shot, face_at, is_moving)
+use client/album as album
+use client/buttons (Weight, button)
+use client/icons as icons
+use client/icons (icon)
+use client/parts (behind, column, same)
+use client/shapes (rounded)
+use client/state (Message)
+use client/theme (Tones)
+use client/words as words
+use element (Element, Mark, Paint, box, forever, look, phrase)
+use flex (Pack)
+use geometry (Rect)
+use layout (Align, Frame, Length, even, spaced)
+use photo (Fit)
+use std/number/float (minimum)
+use text/paragraph (Flowing)
+use vector/drawing (Inking)
+use vector/stroke (Cap, Join, Pen)
+
+shape_of : Maybe Shot → Maybe F64
+  Some (Got portrait)  ↦ Some (album.shape_of portrait)
+  _                    ↦ None
+
+shot_face : Tones × Text × Maybe Shot × F64 × F64 → Element Message
+  t, key, shot, width, height ↦ shot ▷ (
+      Some (Got portrait) ↦ portrait_face portrait corner;
+      Some (Missed why)   ↦ panel t width height [
+          icon icons.file_off 20.0 t.muted,
+          phrase why ((words.within words.label t.text) {flowing = Some Trimmed}),
+          button t Neutral "Try again" True (Redeveloped key)];
+      _                   ↦
+          panel t width height [phrase "Loading image…" (words.within words.label t.muted)])
+
+portrait_face : ∀ M. Portrait × (F64 × F64 → F64) → Element M
+  portrait, round ↦ (behind (_, _ ↦ [])) {
+      lives = is_moving portrait ▷ (True ↦ forever; False ↦ 0.0),
+      look = (touch ↦ look {
+          face = Some (wide, tall ↦ [Shown (face_at portrait touch.age) (Rect 0.0 0.0 wide tall)
+              Contained (round wide tall)])})}
+
+corner : F64 × F64 → F64
+  width, height ↦ minimum 8.0 (minimum width height * 0.5)
+
+panel : Tones × F64 × F64 × List (Element Message) → Element Message
+  t, width, height, children ↦ box
+      (spaced
+          (column {
+              width = Pixels width,
+              height = Pixels height,
+              shrink = 0.0,
+              align = Centred,
+              pack = AtMiddle,
+              padding = even 12.0})
+          4.0)
+      (behind (wide, tall ↦
+              [Plate (Rect 0.0 0.0 wide tall) (same (corner wide tall)) (Solid t.surface)])
+          ∷ children)
+
+media_edge : Tones → Element Message
+  t ↦ behind (width, height ↦ [Traced (rounded width height (corner width height) 0.5)
+      (Drawn (Pen 1.0 Butt Round)) (Solid t.line)])

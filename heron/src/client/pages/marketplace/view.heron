@@ -1,0 +1,347 @@
+gives view
+
+use client/pages/settings/places as places
+use api/engine (EngineId, display_name, engine_name)
+use api/skill (CatalogSkill, SkillEngineState, SkillEngineStatus, SkillOrigin)
+use client/buttons (Weight, button, pictured, subtle)
+use client/carved (switch)
+use client/explaining (pointed_out)
+use client/forge/book (Book)
+use client/icons as icons
+use client/icons (icon, whole)
+use client/menus (edges)
+use client/pages/marketplace/band (band)
+use client/pages/marketplace/catalog (
+    Item, Key, Kind, attention_of, detail_of, item_name, key_of, meta_of)
+use client/pages/marketplace/state (
+    MarketplaceState, MarketplaceMessage, Access, Act, Deed, Line, Problem, Topic, entries,
+    installed_of, is_reading, pending_on, problems)
+use client/pages/notice (notice)
+use client/pages/pages (Page, PageMessage)
+use client/parts (
+    behind, column, filling, full, growing, none, pressing, same, voiced, acting, headed_as)
+use client/shapes (ridge)
+use client/state (State, Message)
+use client/theme (Tones, Mode, field_shade, picking, raised, sheet_shade, veiled)
+use client/words as words
+use colour (Colour, in_bytes)
+use role as roles
+use element (Element, Content, Mark, Paint, Look, Entry, Slide, look, box, phrase)
+use flex (Pack)
+use geometry (Rect)
+use layout (Length, Sides, Align, Frame, frame, even)
+use std/data/list (flat_map, numbered)
+use text/paragraph (Flowing)
+use vector/drawing (Drawing)
+
+widest_row = 896.0
+
+view : Tones × State → Element Message
+  t, state ↦ state.pages.marketplace ▷ (page ↦ page.access ▷ (
+      Unknown ↦ box filling [];
+      Refused ↦ asking_leave t state page;
+      Allowed ↦ listing t state.book page))
+
+told : MarketplaceMessage → Message
+  message ↦ Paged (ToMarketplace message)
+
+listing : Tones × Book × MarketplaceState → Element Message
+  t, book, page ↦ box (filling {padding = even 24.0}) [(box
+      (filling {align = Centred, clips = True})
+      [box (column {width = full, most_width = Pixels widest_row, shrink = 0.0})
+          (hero t book page ∷ notices t book page
+              ⧺ map (numbered (entries page book)) (_, entry ↦ shown t page entry))])
+      {key = Some "marketplace", slides = Some (Slide False (edges 0.0))}]
+
+hero : Tones × Book × MarketplaceState → Element Message
+  t, book, page ↦ box (column {width = full, shrink = 0.0, align = Centred, padding = even 32.0}) [
+      headed_as 1 (phrase "Marketplace" words.heading),
+      box
+          (column {
+              width = full,
+              most_width = Pixels 720.0,
+              shrink = 0.0,
+              margin = Sides none (Pixels 20.0) none none})
+          [well t page, controls t book page]]
+
+well : Tones × MarketplaceState → Element Message
+  t, page ↦ (box
+      (frame {
+          width = full,
+          height = Pixels 48.0,
+          shrink = 0.0,
+          align = Centred,
+          gap = Pixels 8.0,
+          padding = even 8.0})
+      ([
+              behind (wide, tall ↦ [Drafted (ridge t wide tall 14.4) (Rect 0.0 0.0 wide tall)]),
+              box
+                  (frame {
+                      width = Pixels 32.0,
+                      height = Pixels 32.0,
+                      shrink = 0.0,
+                      align = Centred,
+                      pack = AtMiddle})
+                  [icon icons.search 20.0 t.muted],
+              field t page]
+          ⧺ (page.query ▷ (
+              "" ↦ [];
+              _  ↦ [voiced (subtle t icons.x True (told (Typed ""))) "Clear the search"]))))
+      {
+          look = (_ ↦ look {
+              fill = Some (raised t (well_base t) 1.0),
+              radii = same 14.4,
+              halos = sheet_shade t})}
+
+well_base : Tones → Colour
+  t ↦ t.mode ▷ (Dark ↦ t.card; Light ↦ Oklch 0.955 0.003 264.542 1.0)
+
+field : Tones × MarketplaceState → Element Message
+  t, page ↦ (box
+      (growing {
+          height = Pixels 24.0,
+          clips = True,
+          padding = Sides (Pixels 6.0) (Pixels 2.0) (Pixels 6.0) (Pixels 2.0)})
+      [])
+      {
+          key = Some "marketplace search",
+          role = roles.TextField,
+          wakes = Some 0,
+          lettering = words.label,
+          content = Field (Entry {
+              value = page.query,
+              hint = "Search skills and MCP servers",
+              hint_ink = Some (in_bytes t.faint),
+              folds = False,
+              edited = (text ↦ told (Typed text)),
+              sent = Some (told Accepted),
+              picks = Some (picking t),
+              caret = Some (Solid t.muted)})}
+
+controls : Tones × Book × MarketplaceState → Element Message
+  t, book, page ↦ box
+      (frame {
+          width = full,
+          shrink = 0.0,
+          align = Centred,
+          margin = Sides none (Pixels 12.0) none none,
+          padding = even 8.0})
+      [
+          box (growing {gap = Pixels 16.0}) [
+              tab t page All "All",
+              tab t page Skills ("Skills " ⧺ decimal (installed_of page book Skills)),
+              tab t page Servers ("MCP servers " ⧺ decimal (installed_of page book Servers))],
+          pressing
+              (box (frame {shrink = 0.0, align = Centred, gap = Pixels 2.0}) [
+                  phrase "Global prompt" (words.within words.label t.muted),
+                  icon icons.chevron_right 12.0 t.muted])
+              (Configuring places.GlobalPrompt)]
+
+tab : Tones × MarketplaceState × Kind × Text → Element Message
+  t, page, kind, name ↦ pressing
+      (phrase name (words.within words.label (page.kind = kind ▷ (True ↦ t.text; False ↦ t.muted))))
+      (told (Sorted kind))
+
+notices : Tones × Book × MarketplaceState → List (Element Message)
+  t, book, page ↦ (attention t page ⧺ troubles t page (problems page book) False
+          ⧺ (is_reading page book ▷ (True ↦ [waiting t]; False ↦ [])))
+      ▷ (
+          []  ↦ [];
+          all ↦ [box
+              (column {width = full, shrink = 0.0, padding = Sides none none none (Pixels 8.0)})
+              (map all (each ↦
+                  box
+                      (column {
+                          width = full,
+                          shrink = 0.0,
+                          margin = Sides none none none (Pixels 8.0)})
+                      [each]))])
+
+attention : Tones × MarketplaceState → List (Element Message)
+  t, page ↦ page.attention ▷ (
+      Some why ↦ [notice t why None [button t Quiet "Open" True (Configuring places.Servers)]];
+      None     ↦ [])
+
+troubles : Tones × MarketplaceState × List (Problem × Bool) × Bool → List (Element Message)
+  _, _, [], _  ↦ []
+  t, page, (problem, can_retry) ∷ rest, offered  ↦
+      complaint t page problem (can_retry ∧ ¬ offered ▷ (
+              True  ↦ [button t Neutral "Try again" True (told Retried)];
+              False ↦ [])) ∷ troubles t page rest (offered ∨ can_retry)
+
+complaint : Tones × MarketplaceState × Problem × List (Element Message) → Element Message
+  t, page, problem, actions ↦ notice t problem.headline
+      (Some (problem.detail, page.unfolded = Some problem.topic, told (Detailed problem.topic)))
+      actions
+
+waiting : Tones → Element Message
+  t ↦ box (frame {width = full, shrink = 0.0, pack = AtMiddle, padding = even 24.0}) [voiced
+      (acting (box (frame {width = Pixels 65.6, height = Pixels 108.07, shrink = 0.0}) [])
+          {content = (icon icons.wordmark_stacked 1.0 t.text).content} roles.Progress)
+      "Loading"]
+
+shown : Tones × MarketplaceState × Line → Element Message
+  t, page, Quarantine summary                     ↦ quarantine t page summary
+  t, _, Heading title                             ↦
+      box
+          (frame {
+              width = full,
+              height = Pixels 44.0,
+              shrink = 0.0,
+              align = Centred,
+              padding = Sides (Pixels 20.0) none (Pixels 20.0) none})
+          [phrase title (words.within words.caption t.muted)]
+  t, page, SearchFailed problem                   ↦
+      box (column {width = full, shrink = 0.0, padding = even 8.0}) [complaint t page problem [button
+          t Neutral "Try again" True (told SearchedAgain)]]
+  t, _, Nothing words_on                          ↦
+      box (frame {width = full, shrink = 0.0, pack = AtMiddle, padding = even 24.0}) [phrase
+          words_on ((words.within words.label t.muted) {flowing = Some Folded})]
+  t, page, Row item is_first is_last is_selected  ↦
+      band t is_first is_last is_selected [row t page item is_selected]
+
+quarantine : Tones × MarketplaceState × Text → Element Message
+  t, page, summary ↦ box
+      (column {width = full, shrink = 0.0, margin = Sides none none none (Pixels 24.0)})
+      [band t True True False [box
+          (frame {width = full, shrink = 0.0, align = Centred, gap = Pixels 12.0})
+          [
+              icon icons.shield_lock 16.0 t.muted,
+              box growing [phrase summary words.label],
+              button t Quiet (page.is_reviewing ▷ (True ↦ "Hide"; False ↦ "Review")) True
+                  (told Reviewed)]]]
+
+row : Tones × MarketplaceState × Item × Bool → Element Message
+  t, page, item, is_selected ↦ box
+      (frame {width = full, shrink = 0.0, align = Centred, gap = Pixels 12.0})
+      ([tile t (picture_of item), description t item] ⧺ engine_marks t item
+          ⧺ [box (frame {width = Pixels 148.0, shrink = 0.0, align = Centred, pack = AtEnd})
+              (control t item is_selected (pending_on page item))])
+
+picture_of : Item → Drawing
+  Known skill  ↦ skill.origin = FirstParty ▷ (True ↦ icons.starburst; False ↦ icons.sparkles)
+  Server _ _   ↦ icons.plug_connected
+  Offered _ _  ↦ icons.world
+
+tile : Tones × Drawing → Element Message
+  t, drawing ↦ (box (frame {shrink = 0.0, padding = even 8.0}) [
+      behind (wide, tall ↦ [Drafted (ridge t wide tall 6.4) (Rect 0.0 0.0 wide tall)]),
+      icon drawing 16.0 t.muted])
+      {
+          look = (_ ↦
+              look {fill = Some (raised t t.sheet 1.0), radii = same 6.4, halos = field_shade t})}
+
+description : Tones × Item → Element Message
+  t, item ↦ box (growing {flow = column.flow})
+      ([box
+              (frame {
+                  width = full,
+                  shrink = 0.0,
+                  least_width = none,
+                  align = Baseline,
+                  gap = Pixels 8.0})
+              [
+                  pointed_out t
+                      (box (frame {most_width = Share 0.6, least_width = none}) [phrase
+                          (item_name item)
+                          (words.label {weight = Some 500, flowing = Some Trimmed})])
+                      (item_name item),
+                  dimmed t (meta_of item)]]
+          ⧺ (detail_of item ▷ ("" ↦ []; detail ↦ [under [dimmed t detail]]))
+          ⧺ (attention_of item ▷ (Some why ↦ [under [warning t why]]; None ↦ [])))
+
+under : List (Element Message) → Element Message
+  children ↦
+      box (column {width = full, shrink = 0.0, margin = Sides none (Pixels 2.0) none none}) children
+
+dimmed : Tones × Text → Element Message
+  t, text ↦ box (frame {least_width = none}) [phrase text
+      ((words.within words.caption t.muted) {flowing = Some Trimmed})]
+
+warning : Tones × Text → Element Message
+  t, why ↦ box (frame {shrink = 0.0, align = Centred, gap = Pixels 4.0}) [
+      icon icons.alert_triangle 12.0 (veiled t.warning 0.8),
+      phrase why (words.within words.caption t.warning)]
+
+engine_marks : Tones × Item → List (Element Message)
+  t, Known skill  ↦ [box (frame {shrink = 0.0, align = Centred, gap = Pixels 8.0})
+      (map skill.engines (state ↦ engine_mark t state))]
+  _, _            ↦ []
+
+engine_mark : Tones × SkillEngineState → Element Message
+  t, state ↦ (pointed_out t (box (frame {shrink = 0.0}) [emblem t state.engine])
+      (standing_of state))
+      {
+          look = (_ ↦ look {
+              opacity = state.status = Synced ∨ state.status = Native ▷ (
+                  True  ↦ 1.0;
+                  False ↦ 0.35)})}
+
+standing_of : SkillEngineState → Text
+  state ↦ display_name state.engine ⧺ " · "
+      ⧺ (state.status ▷ (
+          Synced       ↦ "Synced";
+          Native       ↦ "Quarantined from it";
+          Off          ↦ "Off";
+          EngineAbsent ↦ "Not installed";
+          Unavailable  ↦ "Unavailable";
+          Conflict     ↦ "Conflict";
+          NotPresent   ↦ "Didn't have it";
+          _            ↦ "Failed")) ⧺ (state.reason ▷ (Some reason ↦ "\n" ⧺ reason; None ↦ ""))
+
+emblem : Tones × EngineId → Element Message
+  _, Claude       ↦ whole icons.claude 16.0
+  t, Codex        ↦ icon icons.openai 16.0 t.text
+  t, OpenCode     ↦ whole (t.mode ▷ (Dark ↦ icons.opencode; Light ↦ icons.opencode_light)) 16.0
+  _, Antigravity  ↦ whole icons.antigravity 16.0
+
+control : Tones × Item × Bool × Maybe Act → List (Element Message)
+  t, Known skill, is_selected, pending        ↦ skill.origin ▷ (
+      Discovered ↦ [box (frame {shrink = 0.0, align = Centred, gap = Pixels 4.0}) [
+          voiced (subtle t icons.trash (pending = None) (told (Operated (Change skill.id Discard))))
+              "Discard",
+          install t is_selected (pending = None)
+              (pending ▷ (
+                  Some (Change _ Adopt)   ↦ "Installing…";
+                  Some (Change _ Discard) ↦ "Discarding…";
+                  _                       ↦ "Install"))
+              (Change skill.id Adopt)]];
+      _          ↦ [voiced
+          (switch t skill.is_enabled (pending = None)
+              (told (Operated (Change skill.id (skill.is_enabled ▷ (
+                  True  ↦ Disable;
+                  False ↦ Enable))))))
+          skill.name])
+  t, Server _ _, _, _                         ↦
+      [button t Quiet "Edit" True (Configuring places.Servers)]
+  t, Offered listing _, is_selected, pending  ↦ [install t is_selected (pending = None)
+      (pending ▷ (Some _ ↦ "Installing…"; None ↦ "Install")) (Install listing.id)]
+
+install : Tones × Bool × Bool × Text × Act → Element Message
+  t, is_selected, is_ready, name, act ↦ pictured t (is_selected ▷ (True ↦ Primary; False ↦ Neutral))
+      (Some icons.download) name is_ready (told (Operated act))
+
+asking_leave : Tones × State × MarketplaceState → Element Message
+  t, state, page ↦ box (filling {align = Centred, pack = AtMiddle, padding = even 24.0}) [box
+      (column {width = full, most_width = Pixels 468.0, shrink = 0.0})
+      ([
+              headed_as 1 (phrase "Connect to Marketplace?" words.heading),
+              paragraph t
+                  "Continuing allows Marketplace to contact Artisan and external catalogs. Searches go to skills.sh and downloads can come from GitHub. No Artisan account is attached.",
+              paragraph t "You can turn this off in Settings under Account."]
+          ⧺ (page.opening_trouble ▷ (
+              Some why ↦ [spaced [complaint t page
+                  (Problem Opening "Couldn't save your account choice on this computer." why) []]];
+              None     ↦ []))
+          ⧺ [spaced [box (frame {shrink = 0.0, gap = Pixels 8.0}) [
+              button t Neutral "Go back" True (state.book.page ▷ (
+                  Some open ↦ Picked open.thread;
+                  None      ↦ Renewed)),
+              button t Primary "Continue" True (told Agreed)]]])]
+
+paragraph : Tones × Text → Element Message
+  t, text ↦ spaced [phrase text ((words.within words.label t.muted) {flowing = Some Folded})]
+
+spaced : List (Element Message) → Element Message
+  children ↦ box (column {width = full, shrink = 0.0, margin = Sides none (Pixels 16.0) none none})
+      children

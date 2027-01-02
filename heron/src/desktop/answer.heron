@@ -1,0 +1,170 @@
+gives Answer ⊎, Report ⊎, Cursor ⊎, Shape ⊎, Copy ⊎, Tile ⊎, Content ⊎, Picture ⊎, Screen ⊎,
+    answer_in, answer_words, picture_bytes, screens_in
+
+use desktop/clip (ClipContent, content_in)
+use desktop/event (At)
+use desktop/facts (Displays, displays_in)
+use desktop/failure (EntryFailure, Notice, Refusal, notice_in, refusal_in)
+use desktop/floor (Entrant, Holder, Roster)
+use desktop/machine (Machine, machine_in)
+use desktop/reading (field_in, items_in, maybe_in, text_in, variant, whole_in)
+use desktop/stage (Stage, stage_in)
+use std/data/list (sum, try_map)
+use std/format/json (Json)
+
+Cursor = Unseen ⊎ Shown {at : At, shape : ℤ}
+
+Shape = Shape {id : ℤ, hotspot : ℤ × ℤ, png : ℤ}
+
+Copy = Copy {x : ℤ, y : ℤ, source : ℤ, width : ℤ, height : ℤ}
+
+Tile = Tile {x : ℤ, y : ℤ, blob : ℤ}
+
+Content = Tiles {copies : List Copy, tiles : List Tile}
+        ⊎ KeyFrame {codec : Text, blob : ℤ}
+        ⊎ DeltaFrame {codec : Text, after : ℤ, blob : ℤ}
+
+Picture = Picture {id : ℤ, display : ℤ, width : ℤ, height : ℤ, content : Content}
+
+Screen = Screen {id : ℤ, name : Text, width : ℤ, height : ℤ, scale : ℤ}
+
+Report = Report {
+    stage : Stage,
+    displays : Maybe Displays,
+    roster : Roster,
+    cursor : Cursor,
+    shape : Maybe Shape,
+    picture : Maybe Picture,
+    clipboard : Maybe ClipContent,
+    notices : List Notice}
+
+Answer = Welcomed Machine ⊎ Entered Text ⊎ Awaited ℤ ⊎ Reported Report ⊎ Ended ⊎ Denied Refusal
+
+largest_long = 2^64 - 1
+
+largest_side = 2^32 - 1
+
+answer_in : Json → Answer ✗ Text
+  source ↦ variant source ▷ (
+      ("Welcome", body)          ↦ Welcomed (machine_in (field_in body "host"));
+      ("Opened", body)           ↦ Entered (text_in body "session");
+      ("AwaitingApproval", body) ↦ Awaited (whole_in body "seconds_left" 0 0xffff);
+      ("Update", body)           ↦ Reported (report_in body);
+      ("Closed", Null)           ↦ Ended;
+      ("Refused", refusal)       ↦ Denied (refusal_in refusal);
+      _                          ✗ "unknown reply")
+
+answer_words : Answer → Text
+  Welcomed _  ↦ "welcome"
+  Entered _   ↦ "opened"
+  Awaited _   ↦ "awaiting approval"
+  Reported _  ↦ "an update"
+  Ended       ↦ "closed"
+  Denied _    ↦ "a refusal"
+
+report_in : Json → Report ✗ Text
+  body ↦ Report {
+      stage = stage_in (field_in body "stage"),
+      displays = optional body "displays" displays_in,
+      roster = roster_in (field_in body "roster"),
+      cursor = cursor_in (field_in body "cursor"),
+      shape = optional body "shape" shape_in,
+      picture = optional body "picture" picture_in,
+      clipboard = optional body "clipboard" content_in,
+      notices = try_map (items_in body "notices") notice_in}
+
+optional : ∀ A. Json × Text × (Json → A ✗ Text) → Maybe A ✗ Text
+  body, name, inner ↦ maybe_in body name ▷ (Some value ↦ Some (inner value); None ↦ None)
+
+long_in : Json × Text → ℤ ✗ Text
+  body, name ↦ whole_in body name 0 largest_long
+
+side_in : Json × Text → ℤ ✗ Text
+  body, name ↦ whole_in body name 0 largest_side
+
+roster_in : Json → Roster ✗ Text
+  body ↦ Roster {
+      you = long_in body "you",
+      people = try_map (items_in body "participants") person_in,
+      holder = holder_in (field_in body "holder"),
+      asking = try_map (items_in body "asking") id_in}
+
+id_in : Json → ℤ ✗ Text
+  Whole id  ↦ id
+  _         ✗ "expected a participant"
+
+person_in : Json → ℤ × Entrant ✗ Text
+  body ↦ (long_in body "id", text_in body "name", variant (field_in body "role")) ▷ (
+      (id, name, ("Person", Null)) ↦ (id, Person name);
+      (id, name, ("Agent", agent)) ↦ (id, Agent name (text_in agent "thread"));
+      _                            ✗ "unknown role")
+
+holder_in : Json → Holder ✗ Text
+  source ↦ variant source ▷ (
+      ("Nobody", Null)               ↦ Nobody;
+      ("SomeoneAtTheComputer", Null) ↦ SomeoneThere;
+      ("Participant", Whole id)      ↦ Participant id;
+      _                              ✗ "unknown holder")
+
+cursor_in : Json → Cursor ✗ Text
+  source ↦ variant source ▷ (
+      ("Hidden", Null) ↦ Unseen;
+      ("Shown", body)  ↦ Shown (at_in (field_in body "at")) (long_in body "shape");
+      _                ✗ "unknown cursor")
+
+at_in : Json → At ✗ Text
+  body ↦ At (long_in body "display") (side_in body "x") (side_in body "y")
+
+shape_in : Json → Shape ✗ Text
+  body ↦ field_in body "hotspot" ▷ (hotspot ↦ Shape {
+      id = long_in body "id",
+      hotspot = (side_in hotspot "x", side_in hotspot "y"),
+      png = side_in body "png"})
+
+picture_in : Json → Picture ✗ Text
+  body ↦ field_in body "extent" ▷ (extent ↦ Picture {
+      id = long_in body "id",
+      display = long_in body "display",
+      width = side_in extent "width",
+      height = side_in extent "height",
+      content = picture_content_in (field_in body "content")})
+
+picture_content_in : Json → Content ✗ Text
+  source ↦ variant source ▷ (
+      ("Tiles", body)      ↦ Tiles (try_map (items_in body "copies") copy_in)
+          (try_map (items_in body "tiles") tile_in);
+      ("KeyFrame", body)   ↦ KeyFrame (text_in body "codec") (side_in body "bytes");
+      ("DeltaFrame", body) ↦
+          DeltaFrame (text_in body "codec") (long_in body "after") (side_in body "bytes");
+      _                    ✗ "unknown picture")
+
+copy_in : Json → Copy ✗ Text
+  body ↦ Copy (side_in body "x") (side_in body "y") (side_in body "source") (side_in body "width")
+      (side_in body "height")
+
+tile_in : Json → Tile ✗ Text
+  body ↦ Tile (side_in body "x") (side_in body "y") (side_in body "bytes")
+
+screens_in : Displays → List Screen
+  displays ↦ try_map (items_in displays.source "all") screen_in ▷ (all ↦ all; ✗ _ ↦ [])
+
+screen_in : Json → Screen ✗ Text
+  source ↦ field_in source "pixels" ▷ (pixels ↦ Screen {
+      id = long_in source "id",
+      name = text_in source "name",
+      width = side_in pixels "width",
+      height = side_in pixels "height",
+      scale = whole_in source "scale" 25 1000})
+
+picture_bytes : Picture × (ℤ → ℤ) → ℤ
+  picture, size_of ↦ picture.content ▷ (
+      Tiles _ tiles       ↦ sum (map tiles (tile ↦ size_of tile.blob));
+      KeyFrame _ blob     ↦ size_of blob;
+      DeltaFrame _ _ blob ↦ size_of blob)
+
+test answer_in from "crates/artisan-api/src/desktop/shared/exchange.rs"
+  Str "Closed"  ↦ Ended
+  Obj [("Opened", Obj [("session", Str "a")])]        ↦ Entered "a"
+  Obj [("AwaitingApproval", Obj [("sequence", Whole 0), ("seconds_left", Whole 30)])]  ↦ Awaited 30
+  Obj [("Refused", Obj [("Entry", Str "Declined")])]  ↦ Denied (NoEntry TurnedDown)
+  Str "Sleeping"  ✗ "unknown reply"

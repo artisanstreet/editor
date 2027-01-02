@@ -29,7 +29,8 @@ use runs/daemon/recovery as recoveries
 use runs/daemon/recovery (Recovery)
 use runs/desk as desks
 use runs/fit (fitted, fitted_title)
-use runs/hub (Chore, Hub, Naming, chore_given, fresh_id)
+use naming (Naming, fresh_id)
+use runs/hub (Chore, Hub, chore_given)
 use runs/resources (Resourcing, resources_kept)
 use runs/run/work as works
 use runs/run/work (Tracked, Work)

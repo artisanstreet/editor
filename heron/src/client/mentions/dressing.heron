@@ -1,0 +1,137 @@
+gives dressed, Spot ⊎, lit_runs, sent_spots, command_spots, no_spots
+
+use client/album (Album)
+use client/forge/pictures (picture_key, thumb_edge)
+use client/icons as icons
+use client/enclosures (Enclosure, Load)
+use client/mentions/marks (image_marks, mark_of, places_of)
+use client/parts (same)
+use client/shapes (edged, rounded)
+use client/talk/pictures (shown_in)
+use client/theme (Tones, veiled)
+use colour (Colour, in_bytes)
+use editing (between)
+use element (Inlay, Mark, Paint, Run, inherited)
+use geometry (Rect)
+use photo (Fit)
+use std/data/list (drop, flat_map, sorted_by, take)
+use text/mention (command_spot, spots)
+use vector/drawing (Drawing, tinted)
+
+Sign = Tinted {drawing : Drawing, size : F64}
+     ⊎ Thumb {shown : Text, copied : Text, marks : List Mark}
+     ⊎ Unsigned
+Spot = Spot {from : ℤ, until : ℤ, sign : Sign, ink : Colour}
+
+dressed : Tones × Album × List Enclosure × List Text × List Text × List Text → (Text → List Run)
+  t, album, enclosed, skills, connectors, titles ↦ (text ↦
+      runs t text 0
+          (apart
+              (sorted_by
+                  (found_in t skills connectors titles text ⧺ marked_in t album enclosed text)
+                  is_before)
+              0))
+
+marked_in : Tones × Album × List Enclosure × Text → List Spot
+  t, album, enclosed, text ↦ flat_map enclosed (one ↦ one.is_image ▷ (
+      False ↦ [];
+      True  ↦ map (places_of text (mark_of one.id)) (at ↦
+          Spot at (at + #(bytes (mark_of one.id)))
+              (Thumb (mark_of one.id) (mark_of one.id) (one.load ▷ (
+                  Uploaded hash ↦ thumb t album hash;
+                  _             ↦ waiting_thumb t)))
+              t.muted)))
+
+found_in : Tones × List Text × List Text × List Text × Text → List Spot
+  t, skills, connectors, titles, text ↦ spotted (spots text '$' skills) icons.file_spark glyph
+          t.link ⧺ spotted (spots text '@' connectors) icons.plug_connected glyph t.muted
+      ⧺ spotted (spots text '@' titles) icons.message_circle glyph t.muted
+      ⧺ (command_spot text ▷ (
+          Some (from, until) ↦ [Spot from until
+              (Tinted
+                  (between text from until = "/goal" ▷ (
+                      True  ↦ icons.target_arrow;
+                      False ↦ icons.terminal))
+                  glyph)
+              t.warning];
+          None               ↦ []))
+
+spotted : List (ℤ × ℤ) × Drawing × F64 × Colour → List Spot
+  places, drawing, size, ink ↦
+      map places ((from, until) ↦ Spot from until (Tinted drawing size) ink)
+
+is_before : Spot × Spot → Bool
+  a, b ↦ a.from < b.from ∨ a.from = b.from ∧ a.until ≥ b.until
+
+apart : List Spot × ℤ → List Spot
+  [], _            ↦ []
+  spot ∷ rest, at  ↦ spot.from ≥ at ▷ (True ↦ spot ∷ apart rest spot.until; False ↦ apart rest at)
+
+no_spots : Text → List Spot
+  _ ↦ []
+
+sent_spots : Tones × Album × List Text × List Text × List Text → (Text → List Spot)
+  t, album, skills, titles, pictures ↦ (text ↦
+      apart
+          (sorted_by
+              (spotted (spots text '$' skills) icons.file_spark cell t.link
+                  ⧺ spotted (spots text '@' titles) icons.message_circle cell t.muted
+                  ⧺ flat_map (image_marks text (#pictures)) ((from, until, n) ↦
+                      map (take (drop pictures n) 1) (hash ↦
+                          Spot from until
+                              (Thumb "\u{2003}" (between text from until) (thumb t album hash))
+                              t.muted)))
+              is_before)
+          0)
+
+command_spots : Tones × (Text → List Spot) → (Text → List Spot)
+  t, others ↦ (text ↦ command_spot text ▷ (
+      Some (from, until) ↦
+          Spot from until Unsigned t.warning ∷ keep (others text) (spot ↦ spot.from ≥ until);
+      None               ↦ others text))
+
+waiting_thumb : Tones → List Mark
+  t ↦ Plate (Rect 0.0 0.0 thumb_size thumb_size) (same (thumb_size * 0.3)) (Solid t.surface)
+      ∷ edged t (inset ↦ rounded thumb_size thumb_size (thumb_size * 0.3) inset)
+
+thumb : Tones × Album × Text → List Mark
+  t, album, hash ↦ shown_in album (picture_key hash thumb_edge) (Rect 0.0 0.0 thumb_size thumb_size)
+          Covering (thumb_size * 0.3)
+      ⧺ edged t (inset ↦ rounded thumb_size thumb_size (thumb_size * 0.3) inset)
+
+runs : Tones × Text × ℤ × List Spot → List Run
+  _, text, at, []           ↦ plain (between text at (#(bytes text)))
+  t, text, at, spot ∷ rest  ↦
+      plain (between text at spot.from) ⧺ lit_runs spot text ⧺ runs t text spot.until rest
+
+lit_runs : Spot × Text → List Run
+  spot, text ↦ spot.sign ▷ (
+      Tinted drawing size      ↦ [
+          Run sigil
+              (inherited {
+                  cell = Some cell,
+                  inlay = Some (Inlay sigil (pictured drawing size spot.ink))}),
+          Run (between text (spot.from + 1) spot.until) lit];
+      Thumb shown copied marks ↦ [Run shown
+          (inherited {
+              cell = Some cell,
+              inlay = Some
+                  (Inlay copied (width, height ↦ [Shifted
+                      ((width - thumb_size) / 2.0, (height - thumb_size) / 2.0) marks]))})];
+      Unsigned                 ↦ [Run (between text spot.from spot.until) lit])
+      where lit   = inherited {ink = Some (Solid spot.ink), weight = Some 500},
+            sigil = between text spot.from (spot.from + 1)
+
+plain : Text → List Run
+  ""    ↦ []
+  text  ↦ [Run text inherited]
+
+cell = 20.0
+
+glyph = 15.0
+
+thumb_size = 16.0
+
+pictured : Drawing × F64 × Colour → (F64 × F64 → List Mark)
+  drawing, size, ink ↦ (_, height ↦ [Drafted (tinted drawing (in_bytes (veiled ink 0.85)))
+      (Rect 0.0 ((height - size) / 2.0) size size)])

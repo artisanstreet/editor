@@ -1,7 +1,8 @@
-gives Connecting, Ask ⊎, Lane ⊎, Heard ⊎, News, call_news, fleet_kept
+gives Riding, Connecting, Ask ⊎, Road ⊎, Lane ⊎, Heard ⊎, Fault ⊎, Ticket ⊎, News, issued,
+    call_news, parting_news, moving_news, pardon_news, call_words, machine_ticket, fleet_kept
 
 use std/data/bytes (big_bytes, big_number)
-use std/data/list (find_first)
+use std/data/list (any, find_first)
 use std/data/map as maps
 use std/data/map (Map)
 use std/crypto/ed25519 (public_key)
@@ -22,38 +23,60 @@ use machines/channel (Channel, Secrets, Told)
 use machines/peer (Peer, network_words, ticket_close)
 use trouble (warned)
 use tunnel/closing (Close, Redial, close_from, close_words, held_redial, redial_after)
-use tunnel/dialing (Dialing, dialed)
-use tunnel/frames (Frame, ServerWord, frame_bytes, frame_from, server_word)
+use tunnel/dialing (Dialing, Dialed, dialed)
+use tunnel/frames (Frame, ServerWord, frame_bytes, frame_from, server_word, ticket_hash)
 use tunnel/wire (Signal, Wire, content_sent, understood, words_sent)
 
-ports Connecting =
-    Calling, Dialing, receive_within, send_bytes, close, secret_entropy, steady_time, warned
+ports Riding = Dialing, receive_within, send_bytes, close, secret_entropy, steady_time, warned
 
-Lane = Shared ⊎ Alone
+ports Connecting = Riding, issued
 
-Heard = Replied Json ⊎ Unheard Text ⊎ Unsent Text
+port issued : Text × Text → Ticket
+
+Lane = Shared ⊎ Alone ⊎ Streaming Text
+
+Road = Hosted ⊎ Straight Text
+
+Fault = Fault {words : Text, close : Maybe Close, is_offline : Bool}
+
+Heard = Replied Json ⊎ Flowing ⊎ Flowed Json ⊎ Unheard Fault ⊎ Unsent Fault
 
 Ask = Ask {
     peer : Peer,
+    road : Road,
     lane : Lane,
     method : Text,
     path : Text,
     body : Maybe Json,
-    limit : ℤ,
     told : Mailbox Heard}
 
 Job = Job {ask : Ask, is_again : Bool}
 
 Ticket = Issued Text ⊎ Withheld Text (Maybe Close)
 
-News = Asked Job ⊎ Ticketed ℤ Ticket ⊎ Came ℤ (Array Byte) ⊎ HungUp ℤ
+News = Asked Job
+     ⊎ Ticketed ℤ Ticket
+     ⊎ Came ℤ (Array Byte)
+     ⊎ HungUp ℤ
+     ⊎ Met ℤ (Maybe Dialed) Text
+     ⊎ CameNear ℤ (Array Byte)
+     ⊎ LeftNear ℤ
+     ⊎ Parting Text
+     ⊎ Moving Text
+     ⊎ Pardoned Text
 
 Stage = Ticketing ⊎ Admitting Text ⊎ Talking Channel
+
+Near = Near {line : Connection, wire : Wire}
 
 Conn = Conn {
     route : ℤ,
     peer : Peer,
+    road : Road,
     lane : Lane,
+    near : Maybe Near,
+    dialer : Maybe (Running 𝟙),
+    is_flowing : Bool,
     secrets : Secrets,
     stage : Stage,
     job : Maybe Job,
@@ -72,7 +95,7 @@ Link = Link {
 Failing = Failing {at : ℤ, why : Text}
 
 Fleet = Fleet {
-    core : Core,
+    account : Text,
     base : Text,
     news : Mailbox News,
     link : Maybe Link,
@@ -82,8 +105,6 @@ Fleet = Fleet {
     waiting : Map Text (List Job),
     gates : Map Text Gate,
     failing : Maybe Failing}
-
-Fault = Fault {words : Text, close : Maybe Close, is_offline : Bool}
 
 open_patience = 30000
 
@@ -102,14 +123,23 @@ limits : web.Limits = web.usual_limits {message = 64 * 1024 * 1024}
 call_news : Ask → News
   ask ↦ Asked (Job {ask, is_again = False})
 
+parting_news : Text → News
+  machine ↦ Parting machine
+
+moving_news : Text → News
+  machine ↦ Moving machine
+
+pardon_news : Text → News
+  machine ↦ Pardoned machine
+
 moment : 𝟙 → Task ℤ needs steady_time
   () ⇒
     at ← () @ steady_time
     ! at / 1000000
 
-fleet_kept : Core × Text × Mailbox News → Task 𝟘 needs Connecting
-  core, base, news ⇒ ⇒ living (Fleet {
-      core,
+fleet_kept : Text × Text × Mailbox News → Task 𝟘 needs Connecting
+  account, base, news ⇒ ⇒ living (Fleet {
+      account,
       base = socket_base base,
       news,
       link = None,
@@ -181,10 +211,11 @@ each_news : Fleet × List News → Task Fleet needs Connecting
 
 heard : Fleet × News → Task Fleet needs Connecting
   fleet, Asked job              ⇒ ⇒ job.ask.lane ▷ (
-      Shared ↦ advanced (fleet {waiting = queued fleet.waiting job}) job.ask.peer;
-      Alone  ↦ idle_lanes fleet job.ask.peer.id ▷ (
+      Shared         ↦ advanced (fleet {waiting = queued fleet.waiting job}) (place_of job);
+      Alone          ↦ idle_lanes fleet (place_of job) ▷ (
           conn ∷ _ ↦ spoken fleet conn job;
-          []       ↦ opening fleet job))
+          []       ↦ opening fleet job);
+      Streaming name ↦ streaming fleet job name)
   fleet, Ticketed route ticket  ⇒ ⇒ maps.find fleet.conns route ▷ (
       Some conn ↦ ticketed fleet conn ticket;
       None      ↦ answer fleet)
@@ -194,6 +225,111 @@ heard : Fleet × News → Task Fleet needs Connecting
   fleet, HungUp number          ⇒ ⇒ current_link fleet number ▷ (
       Some _ ↦ unlinked fleet (plain "the Relay closed the connection");
       None   ↦ answer fleet)
+  fleet, Met route found why    ⇒ ⇒ (maps.find fleet.conns route, found) ▷ (
+      (Some conn, Some found) ↦ met fleet conn found;
+      (Some conn, None)       ↦ failed fleet conn (plain why);
+      (None, Some found)      ↦ hung_up fleet found.line;
+      _                       ↦ answer fleet)
+  fleet, CameNear route more    ⇒ ⇒ near_conn fleet route ▷ (
+      Some (conn, near) ↦ near_told fleet conn near more;
+      None              ↦ answer fleet)
+  fleet, LeftNear route         ⇒ ⇒ near_conn fleet route ▷ (
+      Some (conn, _) ↦ failed fleet conn (plain "the computer closed the connection");
+      None           ↦ answer fleet)
+  fleet, Parting machine        ⇒ ⇒ each_parted
+      (fleet {
+          waiting =
+              maps.map_from (keep (maps.entries fleet.waiting) (place, _ ↦ ¬ is_at place machine))})
+      (keep (maps.values fleet.conns) (conn ↦ is_at (conn_place conn) machine))
+  fleet, Moving machine         ⇒ ⇒ each_moved fleet
+      (keep (maps.values fleet.conns) (conn ↦
+          conn.peer.id = machine ∧ conn.road = Hosted ∧ conn.is_flowing))
+  fleet, Pardoned machine       ⇒ ! fleet {
+      gates = maps.map_from (keep (maps.entries fleet.gates) (place, _ ↦ ¬ is_at place machine))}
+
+is_at : Text × Text → Bool
+  place, machine ↦ place = machine ∨ starts_with place (machine ⧺ " ")
+
+place_of : Job → Text
+  job ↦ place_at job.ask.peer.id job.ask.road
+
+place_at : Text × Road → Text
+  machine, Hosted            ↦ machine
+  machine, Straight address  ↦ machine ⧺ " " ⧺ address
+
+conn_place : Conn → Text
+  conn ↦ place_at conn.peer.id conn.road
+
+streaming : Fleet × Job × Text → Task Fleet needs Connecting
+  fleet, job, name ⇒
+    fleet ← each_parted fleet
+        (keep (maps.values fleet.conns) (conn ↦
+            conn.peer.id = job.ask.peer.id ∧ conn.lane = Streaming name))
+    ⇒ opening fleet job
+
+each_moved : Fleet × List Conn → Task Fleet needs Connecting
+  fleet, []            ⇒ ! fleet
+  fleet, conn ∷ later  ⇒
+    fleet ← failed fleet conn (plain "a direct path to the computer was found")
+    ⇒ each_moved fleet later
+
+each_parted : Fleet × List Conn → Task Fleet needs Connecting
+  fleet, []            ⇒ ! fleet
+  fleet, conn ∷ later  ⇒
+    fleet ← let_go fleet conn
+    ⇒ each_parted fleet later
+
+hung_up : Fleet × Connection → Task Fleet needs close
+  fleet, line ⇒
+    ← line @ close
+    ! fleet
+
+near_conn : Fleet × ℤ → Maybe (Conn × Near)
+  fleet, route ↦ maps.find fleet.conns route ▷ (
+      Some conn ↦ conn.near ▷ (Some near ↦ Some (conn, near); None ↦ None);
+      None      ↦ None)
+
+met : Fleet × Conn × Dialed → Task Fleet needs Connecting
+  fleet, conn, found ⇒
+    conn   = conn {near = Some (Near {line = found.line, wire = found.wire})}
+    ticket = conn.stage ▷ (Admitting ticket ↦ ticket; _ ↦ "")
+    ⇒ greeted (with_conn fleet conn) conn (ticket_hash ticket)
+
+near_read : Connection × Mailbox News × ℤ → Task 𝟙 needs receive_within
+  line, news, route ⇒
+    got ← (line, 60000) @ receive_within ▷ (✗ _ ↦ Closed)
+    ⇒ got ▷ (
+        Heard b ↦ near_again line news route b;
+        Quiet   ↦ near_read line news route;
+        Closed  ↦ post news (LeftNear route))
+
+near_again : Connection × Mailbox News × ℤ × Array Byte → Task 𝟙 needs receive_within
+  line, news, route, b ⇒
+    ← post news (CameNear route b)
+    ⇒ near_read line news route
+
+near_told : Fleet × Conn × Near × Array Byte → Task Fleet needs Connecting
+  fleet, conn, near, more ⇒
+    (wire, signals, out) = understood near.wire more
+    went                 ← passed_on near.line out
+    fleet                = with_conn fleet (conn {near = Some (near {wire})})
+    ⇒ went ▷ (
+        True  ↦ each_near fleet conn.route signals;
+        False ↦ failed fleet conn (plain "send to the computer"))
+
+each_near : Fleet × ℤ × List Signal → Task Fleet needs Connecting
+  fleet, _, []               ⇒ ! fleet
+  fleet, route, one ∷ later  ⇒
+    fleet ← maps.find fleet.conns route ▷ (
+        Some conn ↦ near_signalled fleet conn one;
+        None      ↦ answer fleet)
+    ⇒ each_near fleet route later
+
+near_signalled : Fleet × Conn × Signal → Task Fleet needs Connecting
+  fleet, conn, Content content  ⇒ ⇒ framed fleet conn.route content
+  fleet, conn, Gone _           ⇒ ⇒ failed fleet conn (plain "the computer closed the connection")
+  fleet, conn, Mangled why      ⇒ ⇒ failed fleet conn (plain ("read from the computer: " ⧺ why))
+  fleet, _, _                   ⇒ ! fleet
 
 current_link : Fleet × ℤ → Maybe Link
   fleet, number ↦ fleet.links = number ▷ (True ↦ fleet.link; False ↦ None)
@@ -201,29 +337,30 @@ current_link : Fleet × ℤ → Maybe Link
 queued : Map Text (List Job) × Job → Map Text (List Job)
   waiting, job ↦
       maps.put waiting id ((maps.find waiting id ▷ (Some jobs ↦ jobs; None ↦ [])) ⧺ [job])
-      where id = job.ask.peer.id
+      where id = place_of job
 
 idle_lanes : Fleet × Text → List Conn
-  fleet, id ↦ keep (maps.values fleet.conns) (conn ↦
-      conn.peer.id = id ∧ conn.lane = Alone ∧ is_open conn ∧ is_free conn)
+  fleet, place ↦ keep (maps.values fleet.conns) (conn ↦
+      conn_place conn = place ∧ conn.lane = Alone ∧ is_open conn ∧ is_free conn)
 
 is_free : Conn → Bool
   conn ↦ conn.job ▷ (None ↦ True; Some _ ↦ False)
 
-advanced : Fleet × Peer → Task Fleet needs Connecting
-  fleet, peer ⇒ ⇒ maps.find fleet.waiting peer.id ▷ (
-      Some (job ∷ later) ↦ shared_conn fleet peer.id ▷ (
+advanced : Fleet × Text → Task Fleet needs Connecting
+  fleet, place ⇒ ⇒ maps.find fleet.waiting place ▷ (
+      Some (job ∷ later) ↦ shared_conn fleet place ▷ (
           Some conn ↦ is_open conn ∧ is_free conn ▷ (
-              True  ↦ spoken (without_first fleet peer.id later) conn job;
+              True  ↦ spoken (without_first fleet place later) conn job;
               False ↦ answer fleet);
-          None      ↦ opening (without_first fleet peer.id later) job);
-      _                  ↦ answer (fleet {waiting = maps.drop fleet.waiting peer.id}))
+          None      ↦ opening (without_first fleet place later) job);
+      _                  ↦ answer (fleet {waiting = maps.drop fleet.waiting place}))
 
 without_first : Fleet × Text × List Job → Fleet
   fleet, id, later ↦ fleet {waiting = maps.put fleet.waiting id later}
 
 shared_conn : Fleet × Text → Maybe Conn
-  fleet, id ↦ find_first (maps.values fleet.conns) (conn ↦ conn.peer.id = id ∧ conn.lane = Shared)
+  fleet, place ↦
+      find_first (maps.values fleet.conns) (conn ↦ conn_place conn = place ∧ conn.lane = Shared)
 
 blocked : Fleet × Text × ℤ → Maybe Close
   fleet, id, at ↦ maps.find fleet.gates id ▷ (
@@ -234,14 +371,18 @@ blocked : Fleet × Text × ℤ → Maybe Close
 opening : Fleet × Job → Task Fleet needs Connecting
   fleet, job ⇒
     at    ← moment ()
-    close = job.ask.lane ▷ (Shared ↦ blocked fleet job.ask.peer.id at; Alone ↦ None)
+    close = job.ask.lane ▷ (Alone ↦ None; _ ↦ blocked fleet (place_of job) at)
     ⇒ close ▷ (Some close ↦ refused_at_gate fleet job close; None ↦ begun fleet job)
 
 refused_at_gate : Fleet × Job × Close → Task Fleet needs Connecting
   fleet, job, close ⇒
     ← post job.ask.told
-        (Unsent (reopening_words job.ask ("redial suspended because " ⧺ close_words close)))
-    ⇒ advanced fleet job.ask.peer
+        (Unsent
+            (Fault {
+                words = reopening_words job.ask ("redial suspended because " ⧺ close_words close),
+                close = Some close,
+                is_offline = False}))
+    ⇒ advanced fleet (place_of job)
 
 begun : Fleet × Job → Task Fleet needs Connecting
   fleet, job ⇒
@@ -252,34 +393,65 @@ begun : Fleet × Job → Task Fleet needs Connecting
     conn    = Conn {
         route,
         peer = job.ask.peer,
+        road = job.ask.road,
         lane = job.ask.lane,
+        near = None,
+        dialer = None,
+        is_flowing = False,
         secrets = Secrets {own, once, signing},
         stage = Ticketing,
         job = Some job,
         due = None}
-    _       ← start (ticket_asked fleet.core job.ask.peer.id signing fleet.news route)
+    _       ← start (ticket_asked job.ask.peer.id signing fleet.news route)
     ! with_conn (fleet {next = route + 1}) conn
 
 with_conn : Fleet × Conn → Fleet
   fleet, conn ↦ fleet {conns = maps.put fleet.conns conn.route conn}
 
-ticket_asked : Core × Text × Array Hidden × Mailbox News × ℤ → Task 𝟙 needs Calling
-  core, machine, signing, news, route ⇒
+ticket_asked : Text × Array Hidden × Mailbox News × ℤ → Task 𝟙 needs issued
+  machine, signing, news, route ⇒
     key    = public_key signing ▷ (key ↦ to_base64_url (key ⧺ []); ✗ _ ↦ "")
-    ticket ←
-        posted core "/v1/relay/ticket" (Obj [("machineId", Str machine), ("cnfPubX", Str key)]) ▷ (
-            reply ↦ text_at reply "ticket" ▷ (
-                Some ticket ↦ Issued ticket;
-                None        ↦ Withheld (asking ⧺ ": read Core's answer") None);
-            ✗ why ↦ Withheld (network_words asking why) (ticket_close why))
+    ticket ← (machine, key) @ issued
     ⇒ post news (Ticketed route ticket)
+
+machine_ticket : Core × Text × Text → Task Ticket needs Calling
+  core, machine, key ⇒
+      ⇒ posted core "/v1/relay/ticket" (Obj [("machineId", Str machine), ("cnfPubX", Str key)]) ▷ (
+          reply ↦ text_at reply "ticket" ▷ (
+              Some ticket ↦ Issued ticket;
+              None        ↦ Withheld (asking ⧺ ": read Core's answer") None);
+          ✗ why ↦ Withheld (network_words asking why) (ticket_close why))
 
 asking = "issue a Relay ticket to reach another machine"
 
 ticketed : Fleet × Conn × Ticket → Task Fleet needs Connecting
   fleet, conn, Withheld why close  ⇒
       ⇒ failed fleet conn (Fault {words = why, close, is_offline = False})
-  fleet, conn, Issued ticket       ⇒
+  fleet, conn, Issued ticket       ⇒ ⇒ conn.road ▷ (
+      Hosted           ↦ hosted fleet conn ticket;
+      Straight address ↦ straight fleet conn ticket address)
+
+straight : Fleet × Conn × Text × Text → Task Fleet needs Connecting
+  fleet, conn, ticket, address ⇒
+    at     ← moment ()
+    dialer ← start (dialed_near address fleet.news conn.route)
+    ! with_conn fleet
+        (conn {stage = Admitting ticket, dialer = Some dialer, due = Some (at + open_patience)})
+
+dialed_near : Text × Mailbox News × ℤ → Task 𝟙 needs Dialing
+  address, news, route ⇒
+    ⇒ dialed ("ws://" ⧺ address) limits open_patience ▷ (
+        found ⇒ near_kept found news route;
+        ✗ why ⇒ post news (Met route None ("connect to " ⧺ address ⧺ ": " ⧺ why)))
+
+near_kept : Dialed × Mailbox News × ℤ → Task 𝟙 needs receive_within
+  found, news, route ⇒
+    ← post news (Met route (Some found) "")
+    ← post news (CameNear route [])
+    ⇒ near_read found.line news route
+
+hosted : Fleet × Conn × Text → Task Fleet needs Connecting
+  fleet, conn, ticket ⇒
     at    ← moment ()
     fleet ← linked fleet at
     ⇒ fleet.link ▷ (
@@ -308,7 +480,7 @@ Dialled = Reached Connection Wire ⊎ Missed Text
 
 dialled : Fleet → Task Fleet needs Connecting
   fleet ⇒
-    url   = fleet.base ⧺ "/v1/fleet/" ⧺ fleet.core.identity.account
+    url   = fleet.base ⧺ "/v1/fleet/" ⧺ fleet.account
     found ← dialed url limits open_patience ▷ (
         found ↦ Reached found.line found.wire;
         ✗ why ↦ Missed ("connect to the Relay at " ⧺ url ⧺ ": " ⧺ why))
@@ -373,8 +545,25 @@ said : Fleet × Json → Task Fleet needs Connecting
 each_framed : Fleet × ℤ × List Frame → Task Fleet needs Connecting
   fleet, _, []                 ⇒ ! fleet
   fleet, route, frame ∷ later  ⇒
-    fleet ← sent fleet (wire ↦ content_sent wire (big_bytes route 4 ⧺ frame_bytes frame))
+    fleet ← near_conn fleet route ▷ (
+        Some (conn, near) ↦ near_framed fleet conn near frame;
+        None              ↦
+            sent fleet (wire ↦ content_sent wire (big_bytes route 4 ⧺ frame_bytes frame)))
     ⇒ each_framed fleet route later
+
+near_framed : Fleet × Conn × Near × Frame → Task Fleet needs Connecting
+  fleet, conn, near, frame ⇒
+    made = content_sent near.wire (frame_bytes frame) ▷ (made ↦ Some made; ✗ _ ↦ None)
+    ⇒ made ▷ (
+        None             ↦ failed fleet conn (plain "send to the computer");
+        Some (wire, out) ↦ near_put fleet conn (near {wire}) out)
+
+near_put : Fleet × Conn × Near × Array Byte → Task Fleet needs Connecting
+  fleet, conn, near, out ⇒
+    went ← passed_on near.line out
+    ⇒ went ▷ (
+        True  ↦ answer (with_conn fleet (conn {near = Some near}));
+        False ↦ failed fleet conn (plain "send to the computer"))
 
 unlinked : Fleet × Fault → Task Fleet needs Connecting
   fleet, fault ⇒ ⇒ fleet.link ▷ (None ↦ answer fleet; Some link ↦ cut_off fleet link fault)
@@ -384,7 +573,8 @@ cut_off : Fleet × Link × Fault → Task Fleet needs Connecting
     ← stop link.reader
     ← link.line @ close
     ⇒ each_failed (fleet {link = None})
-        (keep (maps.values fleet.conns) (conn ↦ conn.stage ▷ (Ticketing ↦ False; _ ↦ True)))
+        (keep (maps.values fleet.conns) (conn ↦
+            conn.road = Hosted ∧ (conn.stage ▷ (Ticketing ↦ False; _ ↦ True))))
         (fault {words = "the shared Relay connection failed: " ⧺ fault.words})
 
 each_failed : Fleet × List Conn × Fault → Task Fleet needs Connecting
@@ -411,7 +601,7 @@ link_pulsed : Fleet × Link × ℤ → Task Fleet needs Connecting
   fleet, _, _  ⇒ ! fleet
 
 is_unused : Fleet → Bool
-  fleet ↦ maps.size fleet.conns = 0
+  fleet ↦ ¬ any (maps.values fleet.conns) (conn ↦ conn.road = Hosted)
 
 passed_in : Fleet × Link × Array Byte → Task Fleet needs Connecting
   fleet, link, content ⇒
@@ -471,8 +661,8 @@ controlled : Fleet × Conn × Maybe ServerWord → Task Fleet needs Connecting
           (Obj [
               ("_tag", Str "Authenticate"),
               ("route", Whole conn.route),
-              ("sig", Str (admission fleet.core conn nonce))]);
-      (Admitted True _, Admitting _)  ↦ greeted fleet conn;
+              ("sig", Str (admission fleet.account conn nonce))]);
+      (Admitted True _, Admitting _)  ↦ greeted fleet conn [];
       (Admitted False _, _)           ↦ failed fleet conn offline;
       (Seen False, _)                 ↦ failed fleet conn offline;
       (TurnedDown _ words, _)         ↦
@@ -482,20 +672,21 @@ controlled : Fleet × Conn × Maybe ServerWord → Task Fleet needs Connecting
 offline : Fault =
     Fault {words = "talk to the Relay: the Forge went offline", close = None, is_offline = True}
 
-admission : Core × Conn × Text → Text
-  core, conn, nonce ↦ signature conn.secrets.signing
-          (join ["relay-admit-v1", core.identity.account, conn.peer.id, nonce] "\n")
+admission : Text × Conn × Text → Text
+  account, conn, nonce ↦ signature conn.secrets.signing
+          (join ["relay-admit-v1", account, conn.peer.id, nonce] "\n")
       ▷ (✗ _ ↦ "")
 
 Greeting = Greeting Channel (List Frame) ⊎ Ungreeted Text
 
-greeted : Fleet × Conn → Task Fleet needs Connecting
-  fleet, conn ⇒
+greeted : Fleet × Conn × Array Byte → Task Fleet needs Connecting
+  fleet, conn, hash ⇒
     random ← 2 @ entropy
     number = larger 1 (big_number random)
-    made   = channels.begun fleet.core.identity.account conn.peer.id number (key_of conn.peer)
-            conn.secrets
-        ▷ (channel, frames ↦ Greeting channel frames; ✗ why ↦ Ungreeted why)
+    made   =
+        channels.begun fleet.account conn.peer.id number hash (key_of conn.peer) conn.secrets ▷ (
+            channel, frames ↦ Greeting channel frames;
+            ✗ why           ↦ Ungreeted why)
     ⇒ made ▷ (
         Ungreeted why           ↦ failed fleet conn (plain ("start the Noise session: " ⧺ why));
         Greeting channel frames ↦
@@ -537,10 +728,10 @@ followed : Fleet × Conn × Hearing → Task Fleet needs Connecting
 opened : Fleet × Conn → Task Fleet needs Connecting
   fleet, conn ⇒
     fleet = conn.lane ▷ (
-        Shared ↦ maps.find fleet.gates conn.peer.id = None ▷ (
-            True  ↦ fleet {gates = maps.put fleet.gates conn.peer.id Ready};
-            False ↦ fleet);
-        Alone  ↦ fleet)
+        Alone ↦ fleet;
+        _     ↦ maps.find fleet.gates (conn_place conn) = None ▷ (
+            True  ↦ fleet {gates = maps.put fleet.gates (conn_place conn) Ready};
+            False ↦ fleet))
     ⇒ conn.job ▷ (Some job ↦ spoken fleet conn job; None ↦ answer fleet)
 
 Speaking = Speaking Channel (List Frame) ⊎ Unspoken Text
@@ -564,27 +755,54 @@ id_of : Conn → Text
   conn ↦ "m" ⧺ decimal conn.route
 
 answered : Fleet × Conn × Json → Task Fleet needs Connecting
-  fleet, conn, value ⇒ ⇒ conn.job ▷ (
-      Some job ↦ text_at value "id" = Some (id_of conn) ▷ (
-          True  ↦ delivered fleet conn job value;
+  fleet, conn, value ⇒ ⇒ (conn.job, at value "$event") ▷ (
+      (Some job, Null)  ↦ text_at value "id" = Some (id_of conn) ▷ (
+          True  ↦ replied fleet conn job value;
           False ↦ answer fleet);
-      None     ↦ answer fleet)
+      (Some job, event) ↦ flowed fleet conn job event;
+      _                 ↦ answer fleet)
+
+flowed : Fleet × Conn × Job × Json → Task Fleet needs Connecting
+  fleet, conn, job, event ⇒ ⇒ conn.is_flowing ▷ (
+      True  ↦ passed_along fleet job (Flowed event);
+      False ↦ answer fleet)
+
+passed_along : Fleet × Job × Heard → Task Fleet
+  fleet, job, heard ⇒
+    ← post job.ask.told heard
+    ! fleet
+
+replied : Fleet × Conn × Job × Json → Task Fleet needs Connecting
+  fleet, conn, job, value ⇒ ⇒ (conn.lane, count_at value "status") ▷ (
+      (Streaming _, Some 200) ↦
+          passed_along (with_conn fleet (conn {is_flowing = True, due = None})) job Flowing;
+      _                       ↦ delivered fleet conn job value)
 
 delivered : Fleet × Conn × Job × Json → Task Fleet needs Connecting
   fleet, conn, job, value ⇒
-    ← post job.ask.told (channels.answer_in value job.ask.limit ▷ (
-        reply ↦ Replied reply;
-        ✗ why ↦ Unheard (call_words job.ask why)))
+    ← post job.ask.told (Replied value)
     fleet = with_conn fleet (conn {job = None, due = None})
     ⇒ conn.lane ▷ (
-        Shared ↦ advanced fleet conn.peer;
-        Alone  ↦ #(idle_lanes fleet conn.peer.id) > lanes_kept ▷ (
-            True  ↦ let_go fleet conn.route;
-            False ↦ answer fleet))
+        Shared      ↦ advanced fleet (conn_place conn);
+        Alone       ↦ #(idle_lanes fleet (conn_place conn)) > lanes_kept ▷ (
+            True  ↦ let_go fleet conn;
+            False ↦ answer fleet);
+        Streaming _ ↦ let_go fleet conn)
 
-let_go : Fleet × ℤ → Task Fleet needs Connecting
-  fleet, route ⇒ ⇒ said (fleet {conns = maps.drop fleet.conns route})
-      (Obj [("_tag", Str "Close"), ("route", Whole route)])
+let_go : Fleet × Conn → Task Fleet needs Connecting
+  fleet, conn ⇒ ⇒ (conn.road, conn.stage) ▷ (
+      (Hosted, Ticketing) ↦ answer (without_conn fleet conn);
+      (Hosted, _)         ↦
+          said (without_conn fleet conn) (Obj [("_tag", Str "Close"), ("route", Whole conn.route)]);
+      _                   ↦ near_left (without_conn fleet conn) conn)
+
+without_conn : Fleet × Conn → Fleet
+  fleet, conn ↦ fleet {conns = maps.drop fleet.conns conn.route}
+
+near_left : Fleet × Conn → Task Fleet needs close
+  fleet, conn ⇒
+    ← conn.dialer ▷ (Some dialer ↦ stop dialer; None ↦ answer ())
+    ⇒ conn.near ▷ (Some near ↦ hung_up fleet near.line; None ↦ answer fleet)
 
 call_words : Ask × Text → Text
   ask, why ↦ "call " ⧺ ask.method ⧺ " " ⧺ ask.path ⧺ " on machine " ⧺ ask.peer.id ⧺ ": "
@@ -607,26 +825,25 @@ words_for : Fleet × Conn × Ask × Text → Text
           ⧺ ": open the unary Relay channel: open a unary Relay channel: " ⧺ why)
 
 has_gate : Fleet × Conn → Bool
-  fleet, conn ↦ conn.lane = Shared ∧ maps.find fleet.gates conn.peer.id ≠ None
+  fleet, conn ↦ conn.lane ≠ Alone ∧ maps.find fleet.gates (conn_place conn) ≠ None
 
 failed : Fleet × Conn × Fault → Task Fleet needs Connecting
   fleet, conn, fault ⇒
     at       ← moment ()
     was_open = is_open conn
     gated    = gated_by fleet conn fault.close at
-    fleet    ← conn.stage ▷ (
-        Ticketing ↦ answer (gated {conns = maps.drop gated.conns conn.route});
-        _         ↦ let_go gated conn.route)
+    fleet    ← let_go gated conn
     ⇒ conn.job ▷ (
         None     ↦ answer fleet;
         Some job ↦ may_retry fleet conn job fault ▷ (
             True  ↦ opening fleet (job {is_again = True});
-            False ↦ given_up fleet conn job (words_for fleet conn job.ask fault.words)))
+            False ↦
+                given_up fleet conn job (fault {words = words_for fleet conn job.ask fault.words})))
 
-given_up : Fleet × Conn × Job × Text → Task Fleet needs Connecting
+given_up : Fleet × Conn × Job × Fault → Task Fleet needs Connecting
   fleet, conn, job, why ⇒
     ← post job.ask.told (is_open conn ▷ (True ↦ Unheard why; False ↦ Unsent why))
-    ⇒ conn.lane ▷ (Shared ↦ advanced fleet conn.peer; Alone ↦ answer fleet)
+    ⇒ conn.lane ▷ (Shared ↦ advanced fleet (conn_place conn); _ ↦ answer fleet)
 
 may_retry : Fleet × Conn × Job × Fault → Bool
   fleet, conn, job, fault ↦ job.ask.method = "GET"
@@ -637,8 +854,8 @@ may_retry : Fleet × Conn × Job × Fault → Bool
 
 gated_by : Fleet × Conn × Maybe Close × ℤ → Fleet
   fleet, conn, Some close, at  ↦ fleet {
-      gates = maps.put fleet.gates conn.peer.id
-          (gate_after (maps.find fleet.gates conn.peer.id) close at)}
+      gates = maps.put fleet.gates (conn_place conn)
+          (gate_after (maps.find fleet.gates (conn_place conn)) close at)}
       when has_gate fleet conn
   fleet, _, _, _               ↦ fleet
 

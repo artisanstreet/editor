@@ -1,0 +1,225 @@
+gives list_of, doing
+
+use client/carved (thinned)
+use client/desktop/keys (Convention)
+use client/desktop/state (DeskMessage)
+use client/desktop/viewing (Act, Choices, Viewing, display_here)
+use client/desktop/viewport (Zoom)
+use client/desktop/words (Hold, hold_of, name_of, upkeep_words)
+use client/icons as icons
+use client/icons (icon)
+use client/menus (seams)
+use client/pages/pages (PageMessage)
+use client/pages/settings/carve (carve, edging)
+use client/pages/settings/glyphs as glyphs
+use client/pages/settings/places as places
+use client/parts (behind, column, full, none, pressing, same, floating)
+use client/shapes (pane)
+use client/state (Message)
+use client/theme (Tones, raised, sheet_shade)
+use client/words as words
+use desktop/answer (Screen)
+use desktop/control (ControlCommand)
+use desktop/facts (Platform)
+use desktop/floor (Entrant)
+use desktop/machine (can)
+use desktop/stage (is_controllable, is_open_to_agents)
+use element (Element, Lettering, Look, Tall, inherited, look, box, phrase)
+use flex (Pack)
+use layout (Length, Sides, Align, Frame, frame, even)
+use std/data/list (any, flat_map, numbered)
+use text/paragraph (Flowing)
+use vector/drawing (Drawing)
+
+Line = Choice {name : Text, drawing : Drawing, message : Message} ⊎ Remark Text ⊎ Gap
+
+least_wide = 196.0
+
+step_in = 1.25
+
+key_control = 0xe0
+
+key_option = 0xe2
+
+key_command = 0xe3
+
+key_tab = 0x2b
+
+key_space = 0x2c
+
+key_escape = 0x29
+
+key_up = 0x52
+
+key_print = 0x46
+
+doing : Act → Message
+  act ↦ Paged (ToDesktop (Acted act))
+
+list_of : Tones × Viewing × Bool × Choices × Bool → Element Message
+  t, viewing, is_full, choices, is_trailing ↦ (pressing
+      (floating
+          (box
+              (column {
+                  pinned = Some (is_trailing ▷ (
+                      True  ↦ Sides Auto (Pixels 42.0) none Auto;
+                      False ↦ Sides none (Pixels 42.0) Auto Auto)),
+                  least_width = Pixels least_wide,
+                  padding = even 6.0,
+                  shrink = 0.0})
+              (map (numbered (lines viewing is_full choices)) ((n, one) ↦ row t n one)
+                  ⧺ [behind (edging t 10.4)])))
+      Stayed)
+      {
+          look = (_ ↦
+              look {fill = Some (raised t t.sheet 1.0), radii = same 10.4, halos = sheet_shade t})}
+
+lines : Viewing × Bool × Choices → List Line
+  viewing, _, OfDisplays    ↦ displays viewing
+  viewing, _, OfPeople      ↦ people viewing
+  viewing, _, OfKeys        ↦ keys viewing
+  viewing, is_full, OfView  ↦ view_lines viewing is_full
+
+lettered : F64 × F64 → Lettering
+  size, tall ↦ inherited {size = Some size, tall = Some (Points tall), weight = Some 400}
+
+spaced : ℤ → F64
+  0  ↦ 0.0
+  _  ↦ 2.0
+
+row : Tones × ℤ × Line → Element Message
+  t, n, Choice name drawing message  ↦ (pressing
+      (box
+          (frame {
+              width = full,
+              height = Pixels 35.0,
+              shrink = 0.0,
+              gap = Pixels 14.0,
+              align = Centred,
+              pack = Between,
+              margin = Sides none (Pixels (spaced n)) none none,
+              padding = Sides (Pixels 10.0) none (Pixels 10.0) none})
+          [phrase name (words.within (lettered 14.0 21.0) t.text), icon drawing 15.0 (carve t).dim])
+      message)
+      {look = (touch ↦ look {face = touch.hovered ▷ (True ↦ Some (pane t 5.0); False ↦ None)})}
+  t, n, Remark told                  ↦ box
+      (column {
+          width = full,
+          shrink = 0.0,
+          margin = Sides none (Pixels (spaced n)) none none,
+          padding = Sides (Pixels 10.0) (Pixels 5.0) (Pixels 10.0) (Pixels 5.0)})
+      [phrase told ((words.within (lettered 12.5 18.0) (carve t).dim) {flowing = Some Folded})]
+  t, n, Gap                          ↦ box
+      (column {
+          shrink = 0.0,
+          margin = Sides (Pixels (-6.0)) (Pixels (5.0 + spaced n)) (Pixels (-6.0)) (Pixels 3.0)})
+      [seams t]
+
+chosen : Text × Bool × Drawing × Message → Line
+  name, is_chosen, otherwise, message ↦
+      Choice name (is_chosen ▷ (True ↦ thinned icons.check 2.2; False ↦ otherwise)) message
+
+displays : Viewing → List Line
+  viewing ↦ viewing.screens ▷ (
+      []  ↦ [Remark "The computer hasn’t listed its displays."];
+      all ↦ flat_map all (one ↦ [
+          chosen one.name (display_here viewing = Some one) glyphs.laptop
+              (doing (Displayed one.id)),
+          Remark
+              (decimal one.width ⧺ " × " ⧺ decimal one.height
+                  ⧺ (one.id = primary ▷ (True ↦ ", main display"; False ↦ "")))]))
+      where primary = viewing.status.displays ▷ (Some found ↦ found.primary; None ↦ 0)
+
+people : Viewing → List Line
+  viewing ↦ map roster.people ((id, entrant) ↦
+          name_of roster id entrant ▷ (name ↦ Remark (holder = Some id ▷ (
+          True  ↦ name ⧺ ", in control";
+          False ↦ any roster.asking (one ↦ one = id) ▷ (
+              True  ↦ name ⧺ ", asking for control";
+              False ↦ name)))))
+      ⧺ (hold = AtTheComputer ▷ (
+          True  ↦ [Remark "Someone is using the computer itself."];
+          False ↦ [])) ⧺ [Gap] ⧺ commands viewing hold
+      where roster = viewing.status.roster,
+            hold   = hold_of roster,
+            holder = hold ▷ (
+                Yours          ↦ Some roster.you;
+                AgentHolds id  ↦ Some id;
+                PersonHolds id ↦ Some id;
+                _              ↦ None)
+
+commands : Viewing × Hold → List Line
+  viewing, hold ↦ is_controllable viewing.status.stage ▷ (
+      False ↦ [Remark "This screen can be seen but not controlled."];
+      True  ↦ hold ▷ (
+          PersonHolds _ ↦ any roster.asking (one ↦ one = roster.you) ▷ (
+              True  ↦ [Choice "Stop asking" glyphs.close (doing (Controlled Release)), take];
+              False ↦
+                  [Choice "Ask for control" glyphs.messages (doing (Controlled Request)), take]);
+          Yours         ↦ flat_map roster.people ((id, entrant) ↦ offered viewing id entrant)
+              ⧺ [Choice "Release control" glyphs.close (doing (Controlled Release))];
+          _             ↦ [take]))
+      where roster = viewing.status.roster,
+            take   = Choice "Take control" (thinned icons.key 1.8) (doing (Controlled Take))
+
+offered : Viewing × ℤ × Entrant → List Line
+  viewing, id, entrant ↦ id ≠ viewing.status.roster.you ▷ (
+      False ↦ [];
+      True  ↦ entrant ▷ (
+          Person name  ↦ [give id name];
+          Agent name _ ↦ is_open_to_agents viewing.status.stage ▷ (
+              True  ↦ [give id name];
+              False ↦ [])))
+
+give : ℤ × Text → Line
+  id, name ↦ Choice ("Give control to " ⧺ name) (thinned icons.arrows_horizontal 1.8)
+      (doing (Controlled (Give id)))
+
+pressing_keys : Text × List ℤ → Line
+  name, usages ↦ Choice name glyphs.terminal (doing (Combined usages))
+
+keys : Viewing → List Line
+  viewing ↦ (can viewing.machine "SecureAttention" ▷ (
+          True  ↦ [Choice "Ctrl + Alt + Del" (thinned icons.shield_lock 1.8) (doing Alerted)];
+          False ↦ []))
+      ⧺ (viewing.machine.platform ▷ (
+          Windows ↦ [
+              pressing_keys "Windows key" [key_command],
+              pressing_keys "Alt + Tab" [key_option, key_tab],
+              pressing_keys "Task View" [key_command, key_tab],
+              pressing_keys "Print Screen" [key_print]];
+          Mac     ↦ [
+              pressing_keys "Command + Tab" [key_command, key_tab],
+              pressing_keys "Spotlight" [key_command, key_space],
+              pressing_keys "Mission Control" [key_control, key_up],
+              pressing_keys "Force Quit" [key_command, key_option, key_escape]];
+          Linux   ↦ [
+              pressing_keys "Super key" [key_command],
+              pressing_keys "Alt + Tab" [key_option, key_tab],
+              pressing_keys "Print Screen" [key_print]]))
+      ⧺ [
+          pressing_keys "Escape" [key_escape],
+          Gap,
+          Choice (viewing.sticky ▷ (Some _ ↦ "Hide keyboard"; None ↦ "On-screen keyboard"))
+              glyphs.pencil (doing (Typing (viewing.sticky = None))),
+          chosen "Send system shortcuts" viewing.sends_shortcuts glyphs.close
+              (doing (Shortcuts (¬ viewing.sends_shortcuts)))]
+
+view_lines : Viewing × Bool → List Line
+  viewing, is_full ↦ [
+          chosen "Fit to window" (viewing.viewport.zoom ▷ (Fit ↦ True; _ ↦ False)) photo
+              (doing (Zoomed Fit)),
+          chosen "Actual size" (viewing.viewport.zoom ▷ (Actual ↦ True; _ ↦ False)) photo
+              (doing (Zoomed Actual)),
+          Choice "Zoom in" (thinned icons.zoom_in 1.8) (doing (Magnified step_in)),
+          Choice "Zoom out" (thinned icons.zoom_out 1.8) (doing (Magnified (1.0 / step_in))),
+          Choice (is_full ▷ (True ↦ "Leave full screen"; False ↦ "Full screen"))
+              (thinned icons.eye 1.8) (Paged (ToDesktop (Filled (¬ is_full))))]
+      ⧺ (can viewing.machine "ClipboardText" ▷ (
+          True  ↦ [
+              Gap,
+              Choice "Get clipboard" glyphs.download (doing Fetched),
+              Choice "Send clipboard" (thinned icons.copy 1.8) (doing Handed)];
+          False ↦ [])) ⧺ [Gap, Choice "Settings" glyphs.gear (Configuring places.RemoteDesktops)]
+      ⧺ (upkeep_words viewing.machine.upkeep ▷ (Some told ↦ [Remark told]; None ↦ []))
+      where photo = thinned icons.photo 1.8

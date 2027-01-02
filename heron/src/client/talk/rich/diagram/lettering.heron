@@ -1,0 +1,119 @@
+gives Words ⊎, measured, measured_at, span_of_text, is_divider
+
+use std/data/list (flat_map)
+use std/data/map (Map, find, map_from)
+use std/number/float (maximum)
+use std/text/text (characters, replace, split, trim, words)
+
+Words = Words {lines : List Text, width : F64, height : F64}
+
+usual_width = 0.56
+
+widths : Map Char F64 = map_from
+    (flat_map
+        [
+            (" ", 0.306),
+            ("\\.,:;|!()[]{}", 0.321),
+            ("A", 0.652),
+            ("BK", 0.648),
+            ("C", 0.734),
+            ("D", 0.723),
+            ("E", 0.594),
+            ("F", 0.575),
+            ("GH", 0.742),
+            ("I", 0.272),
+            ("J", 0.557),
+            ("L", 0.559),
+            ("M", 0.903),
+            ("N", 0.763),
+            ("O", 0.754),
+            ("P", 0.623),
+            ("Q", 0.755),
+            ("R", 0.637),
+            ("S", 0.633),
+            ("T", 0.599),
+            ("U", 0.746),
+            ("V", 0.661),
+            ("W", 0.958),
+            ("X", 0.655),
+            ("Y", 0.646),
+            ("Z", 0.621),
+            ("az", 0.550),
+            ("b", 0.603),
+            ("c", 0.547),
+            ("d2", 0.609),
+            ("e", 0.570),
+            ("f", 0.340),
+            ("gh", 0.600),
+            ("i", 0.235),
+            ("j", 0.227),
+            ("k", 0.522),
+            ("l", 0.239),
+            ("m", 0.867),
+            ("nquo", 0.585),
+            ("p9", 0.595),
+            ("r", 0.364),
+            ("s", 0.523),
+            ("t", 0.305),
+            ("v", 0.545),
+            ("w", 0.811),
+            ("x", 0.538),
+            ("y", 0.556),
+            ("0", 0.613),
+            ("1", 0.396),
+            ("3", 0.597),
+            ("4", 0.614),
+            ("5", 0.586),
+            ("6", 0.608),
+            ("7", 0.559),
+            ("8", 0.611),
+            ("@#%&", 0.946)]
+        (letters, width ↦ map (characters letters) (letter ↦ (letter, width))))
+
+width_of : Char → F64
+  letter ↦ find widths letter ▷ (
+      Some width ↦ width;
+      None       ↦ letter ≥ '⺀' ▷ (True ↦ 1.0; False ↦ 0.568))
+
+span_of_text : Text × F64 → F64
+  text, size ↦ size * fold (characters text) 0.0 (sum, letter ↦ sum + width_of letter)
+
+measured : Text × F64 → Words
+  text, size ↦ measured_at text size (22.0 * size * usual_width) 1.5
+
+measured_at : Text × F64 × F64 × F64 → Words
+  text, size, widest, line ↦ Words all
+      (fold all 0.0 (most, one ↦
+          maximum most
+              (maximum (span_of_text one size) (float (#(characters one)) * size * usual_width))))
+      (float (#all) * size * line)
+      where all = flat_map
+                (split (replace (replace (replace text "<br/>" "\n") "<br>" "\n") "\\n" "\n") "\n")
+                (one ↦ wrapped (trim one) size widest)
+
+wrapped : Text × F64 × F64 → List Text
+  text, size, widest ↦ span_of_text text size ≤ widest ▷ (
+      True  ↦ [text];
+      False ↦ fold (words text) ([], "") ((done, current), word ↦ current ▷ (
+              "" ↦ (done, word);
+              _  ↦ span_of_text (current ⧺ " " ⧺ word) size > widest ▷ (
+                  True  ↦ (current ∷ done, word);
+                  False ↦ (done, current ⧺ " " ⧺ word))))
+          ▷ ((done, current) ↦ reverse (current ∷ done)))
+
+is_divider : Text → Bool
+  line ↦ trim line = "---"
+
+measured_width : Text → Maybe ℤ
+  text ↦ whole_part (floor (measured text 14.0).width)
+
+test measured_width from "the width mermaid-rs-renderer gives the box, minus 60"
+  "Request"        ↦ Some 54
+  "Read the file"  ↦ Some 101
+
+wrapped_lines : Text → List Text
+  text ↦ (measured text 14.0).lines
+
+test wrapped_lines from "what mermaid-rs-renderer draws"
+  "A very long line about the past that wraps"  ↦ ["A very long line about the", "past that wraps"]
+  "a<br/>b"  ↦ ["a", "b"]

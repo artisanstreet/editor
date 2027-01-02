@@ -1,0 +1,146 @@
+gives Strand ⊎, strands_of
+
+use client/talk/rich/diagram/c4/places (Seat)
+use client/talk/rich/diagram/c4/plan (Tie)
+use client/talk/rich/diagram/c4/words (Said, said_at)
+use geometry (Point, Rect)
+use std/data/list (any, every, find_first, flat_map, rest_of, zip)
+use std/number/float (magnitude, maximum, minimum)
+
+Strand = Strand {tie : Tie, path : List Point, label : Said, about : Maybe Said, at : Point}
+Clip   = Clip {enter : F64, leave : F64, is_clear : Bool}
+
+strands_of : List Tie × List Seat → List Strand
+  ties, seats ↦ fold (flat_map ties (tie ↦ strand tie seats)) ([], []) ((done, taken), strand ↦
+          settled strand (map seats (seat ↦ seat.place)) taken ▷ ((at, spot) ↦
+          (done ⧺ [strand {at = at}], taken ⧺ [spot])))
+      ▷ ((done, _) ↦ done)
+
+strand : Tie × List Seat → List Strand
+  tie, seats ↦ (seat_of seats tie.from, seat_of seats tie.until) ▷ (
+      (Some from, Some until) ↦
+          (meeting from.place (centre until.place), meeting until.place (centre from.place))
+          ▷ ((start, end) ↦
+              routed start end (flat_map seats (seat ↦
+                  seat.figure.id = tie.from ∨ seat.figure.id = tie.until ▷ (
+                      True  ↦ [];
+                      False ↦ [seat.place])))
+              ▷ (path ↦ [Strand tie path (said_at tie.label 12.0 0.0 1.0e9)
+                  (tie.about ▷ (Some text ↦ Some (said_at text 12.0 0.0 1.0e9); None ↦ None))
+                  (middle start end tie.shift)]));
+      _                       ↦ [])
+
+seat_of : List Seat × Text → Maybe Seat
+  seats, id ↦ find_first seats (seat ↦ seat.figure.id = id)
+
+centre : Rect → Point
+  Rect x y wide tall ↦ (x + wide / 2.0, y + tall / 2.0)
+
+middle : Point × Point × Point → Point
+  (ax, ay), (bx, by), (x, y) ↦ ((ax + bx) / 2.0 + x, (ay + by) / 2.0 + y)
+
+meeting : Rect × Point → Point
+  Rect x y wide tall, (ex, ey) ↦ (
+          x + wide / 2.0,
+          y + tall / 2.0,
+          magnitude (x - ex),
+          magnitude (y - ey))
+      ▷ ((cx, cy, across, down) ↦ (across < 1.0e-7, down < 1.0e-7) ▷ (
+          (_, True)      ↦ (x < ex ▷ (True ↦ x + wide; False ↦ x), cy);
+          (True, _)      ↦ (cx, y < ey ▷ (True ↦ y + tall; False ↦ y));
+          (False, False) ↦ tall / wide ≥ down / across ▷ (
+              True  ↦ (
+                  x < ex ▷ (True ↦ x + wide; False ↦ x),
+                  cy + way y ey * down / across * wide / 2.0);
+              False ↦ (
+                  cx + way x ex * across / down * tall / 2.0,
+                  y < ey ▷ (True ↦ y + tall; False ↦ y)))))
+
+way : F64 × F64 → F64
+  from, until ↦ from < until ▷ (True ↦ 1.0; False ↦ -1.0)
+
+routed : Point × Point × List Rect → List Point
+  (ax, ay), (bx, by), others ↦ keep others (place ↦ hits (ax, ay) (bx, by) place) ▷ (
+      []     ↦ [(ax, ay), (bx, by)];
+      blocks ↦ find_first
+              (map
+                  [
+                      fold blocks 1.0e9 (low, place ↦ minimum low place.y) - 16.0,
+                      fold blocks (-1.0e9) (high, place ↦ maximum high (place.y + place.height))
+                          + 16.0]
+                  (y ↦ [(ax, ay), (ax, y), (bx, y), (bx, by)]))
+              (path ↦
+                  every (zip path (rest_of path)) (a, b ↦ ¬ any others (place ↦ hits a b place)))
+          ▷ (Some path ↦ path; None ↦ [(ax, ay), (bx, by)]))
+
+hits : Point × Point × Rect → Bool
+  (ax, ay), (bx, by), Rect x y wide tall ↦ wide > 8.0
+      ∧ tall > 8.0
+      ∧ (fold
+              [
+                  (ax - bx, ax - x - 4.0),
+                  (bx - ax, x + wide - 4.0 - ax),
+                  (ay - by, ay - y - 4.0),
+                  (by - ay, y + tall - 4.0 - ay)]
+              (Clip 0.0 1.0 True) clipped
+          ▷ ((Clip enter leave is_clear) ↦ is_clear ∧ enter ≤ leave))
+
+clipped : Clip × (F64 × F64) → Clip
+  clip, (p, q) ↦ magnitude p < 1.0e-6 ▷ (
+      True  ↦ clip {is_clear = clip.is_clear ∧ q ≥ 0.0};
+      False ↦ p < 0.0 ▷ (
+          True  ↦ clip {enter = maximum clip.enter (q / p)};
+          False ↦ clip {leave = minimum clip.leave (q / p)}))
+
+settled : Strand × List Rect × List Rect → Point × Rect
+  strand, shapes, taken ↦ fold (nudges strand.path) (None, 0.0) ((best, least), (x, y) ↦
+          moved_by strand (x, y) ▷ (place ↦
+          scored place shapes taken + root (x * x + y * y) * 0.015 ▷ (score ↦ best ▷ (
+              None   ↦ (Some ((x, y), place), score);
+              Some _ ↦ least < 1.0e-3 ∨ score ≥ least ▷ (
+                  True  ↦ (best, least);
+                  False ↦ (Some ((x, y), place), score))))))
+      ▷ ((best, _) ↦ best ▷ (
+          Some ((x, y), place) ↦ strand.at ▷ ((a, b) ↦ ((a + x, b + y), place));
+          None                 ↦ (strand.at, moved_by strand (0.0, 0.0))))
+
+nudges : List Point → List Point
+  path ↦ (path, reverse path) ▷ (
+      ((ax, ay) ∷ _, (bx, by) ∷ _) ↦
+          root ((bx - ax) * (bx - ax) + (by - ay) * (by - ay)) ▷ (long ↦
+          (long > 1.0e-3 ▷ (
+              True  ↦ ((bx - ax) / long, (by - ay) / long, (ay - by) / long, (bx - ax) / long);
+              False ↦ (1.0, 0.0, 0.0, -1.0)))
+          ▷ ((tx, ty, nx, ny) ↦
+              (0.0, 0.0)
+                  ∷ flat_map [1.0, 2.0, 3.0, 4.0, 5.0, 6.0] (ring ↦
+                      14.4 * ring ▷ (far ↦ flat_map [0.0 - far, far] (out ↦
+                      (nx * out, ny * out)
+                          ∷ (ring ≤ 3.0 ▷ (
+                              True  ↦ map [far * -0.75, far * 0.75] (on ↦
+                                  (nx * out + tx * on, ny * out + ty * on));
+                              False ↦ [])))))));
+      _                            ↦ [(0.0, 0.0)])
+
+moved_by : Strand × Point → Rect
+  strand, (x, y) ↦
+      strand.at ▷ ((a, b) ↦
+      maximum strand.label.height 12.0 ▷ (tall ↦
+      (strand.about ▷ (
+          None      ↦ (b + y + tall / 2.0, 0.0);
+          Some said ↦ (b + y + 17.0 + maximum said.height 12.0 / 2.0, said.width)))
+      ▷ ((low, other) ↦
+          maximum (maximum strand.label.width other) 14.4 ▷ (wide ↦
+          Rect (a + x - wide / 2.0) (b + y - tall / 2.0) wide (low - (b + y - tall / 2.0))))))
+
+scored : Rect × List Rect × List Rect → F64
+  place, shapes, taken ↦ 6.0 * shared place shapes + 9.0 * shared place taken
+
+shared : Rect × List Rect → F64
+  place, others ↦ fold others 0.0 (sum, other ↦
+      (
+              minimum (place.x + place.width) (other.x + other.width) - maximum place.x other.x,
+              minimum (place.y + place.height) (other.y + other.height) - maximum place.y other.y)
+          ▷ ((across, down) ↦ across > 0.0 ∧ down > 0.0 ▷ (
+              True  ↦ sum + across * down;
+              False ↦ sum)))

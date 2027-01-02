@@ -1,0 +1,218 @@
+gives prose, sent_prose
+
+use arriving (Arriving)
+use client/buttons (acting, subtle)
+use client/calm (is_calm)
+use client/icons as icons
+use client/icons (icon)
+use client/moving (swapping_in, swapping_out)
+use client/mentions/dressing (Spot, command_spots, no_spots, sent_spots)
+use client/moving (revealing, swapping, unfolding)
+use client/preferred (preferred)
+use client/parts (full, none, column, filling, growing, at, behind, same, voiced, headed_as)
+use client/reply (Cell, Edge, Passage, code_of, passages)
+use client/shapes (edged, rounded)
+use client/state (State, Menu, Message, vocabulary)
+use client/talk/code/colours (strokes_in)
+use client/sketches/state (Sketch, sketch_at)
+use client/talk/rich/diagram/view (diagram_view, pending_diagram)
+use client/talk/rich/fence (Fence, fence_of)
+use client/talk/rich/media/embeds (embeds_view)
+use client/talk/rich/view (block_view, broken_view, pending_view)
+use client/talk/inline (Inline, inline, coloured, led_by)
+use client/theme (Tones, raised)
+use client/words as words
+use colour (Colour)
+use element (Element, Content, Tall, Mark, Paint, Look, Lettering, Run, look, box, phrase)
+use geometry (Rect)
+use layout (Length, Sides, Align, Frame, frame, even, spaced)
+use markdown/events (Side)
+use markdown/leaves as leaves
+use markdown/leaves (Level)
+use std/data/map (has)
+use std/format/json (Json)
+use std/data/list (drop, find_first, flat_map, numbered, repeated)
+use std/text/text (holds)
+use text/paragraph (Flowing)
+
+Tick = Resting ⊎ Ticking ⊎ Ticked
+
+prose : Tones × State × Text × Text → Element Message
+  t, state, key, text ↦ told t state no_spots no_spots (coming state key) key text
+
+coming : State × Text → Maybe (Bool × Bool)
+  state, item ↦ state.book.page ▷ (
+      None      ↦ None;
+      Some page ↦ (has page.live item, has page.fresh item) ▷ (
+          (False, False) ↦ None;
+          (is_live, _)   ↦ is_calm state.preferences ∨ is_swift state.preferences ▷ (
+              True  ↦ None;
+              False ↦ Some (True, is_live))))
+
+is_swift : Json → Bool
+  preferences ↦ preferred preferences "streaming_mode" = Str "swift"
+
+sent_prose : Tones × State × Text × Text × List Text → Element Message
+  t, state, key, text, pictures ↦ told t state (command_spots t spots) spots None key text
+      where (skills, _, titles) = vocabulary state,
+            spots               = sent_spots t state.album skills titles pictures
+
+told : Tones × State × (Text → List Spot) × (Text → List Spot) × Maybe (Bool × Bool) × Text × Text
+    → Element Message
+  t, state, opening, spots, arrives, key, text ↦ passages text ▷ (all ↦
+      box (column {width = full})
+          (map (numbered all) (n, p ↦
+              passage t state (n = 0 ▷ (True ↦ opening; False ↦ spots))
+                  (arrives ▷ (
+                      Some (is_new, steps) ↦ Some (revealing is_new (steps ∧ n + 1 = #all));
+                      None                 ↦ None))
+                  key (key ⧺ " " ⧺ decimal n) p)))
+
+passage : Tones × State × (Text → List Spot) × Maybe Arriving × Text × Text × Passage
+    → Element Message
+  t, state, spots, arriving, item, key, p ↦ box
+      (frame {
+          width = full,
+          most_width = Pixels (p.kind = leaves.Code ▷ (True ↦ 720.0; False ↦ 672.0)),
+          padding = Sides none (Pixels p.gap) none none})
+      (flat_map p.lists (level ↦ [marker t level]) ⧺ repeated (bar t) p.quotes
+          ⧺ [embedding t state item key p (body t state spots arriving item key p)])
+
+marker : Tones × Level → Element Message
+  t, level ↦ box (frame {width = Pixels 26.0, shrink = 0.0}) (level.first ▷ (
+      True  ↦ [phrase (sign level) (words.within words.prose t.muted)];
+      False ↦ []))
+
+sign : Level → Text
+  level ↦ (level.task, level.number) ▷ (
+      (Some True, _)  ↦ "☑";
+      (Some False, _) ↦ "☐";
+      (None, Some n)  ↦ decimal n ⧺ ".";
+      (None, None)    ↦ "•")
+
+bar : Tones → Element Message
+  t ↦ box (frame {width = Pixels 12.0, shrink = 0.0, align = Stretched}) [(box
+      (frame {width = Pixels 1.0, margin = Sides none (Pixels 5.0) none (Pixels 5.0)}) [])
+      {look = (_ ↦ look {fill = Some (Solid t.faint)})}]
+
+embedding : Tones × State × Text × Text × Passage × Element Message → Element Message
+  t, state, item, key, p, words_on ↦ p.embeds ▷ (
+      []     ↦ words_on;
+      embeds ↦ box (spaced (filling {grow = 1.0}) 8.0)
+          ((p.cells ▷ ([] ↦ []; _ ↦ [words_on])) ⧺ embeds_view t state item key embeds))
+
+body : Tones × State × (Text → List Spot) × Maybe Arriving × Text × Text × Passage → Element Message
+  t, state, spots, arriving, item, key, p ↦ p.kind ▷ (
+      leaves.Code         ↦ arriving ▷ (
+          Some _ ↦ unfolding (fenced t state arriving item key p.edge (code_of p));
+          None   ↦ fenced t state arriving item key p.edge (code_of p));
+      leaves.Row is_first ↦ cells t spots arriving p is_first;
+      leaves.Title        ↦ headed_as p.size (written t spots arriving (titled p.size) ink p);
+      _                   ↦ written t spots arriving words.prose ink p)
+      where ink = p.quotes > 0 ▷ (True ↦ t.muted; False ↦ t.text)
+
+fenced : Tones × State × Maybe Arriving × Text × Text × Edge × Text → Element Message
+  t, state, arriving, item, key, edge, text ↦ fence_of language is_closed text ▷ (
+      Ordinary        ↦ source;
+      Sketched text   ↦ sketch_at state.sketches text ▷ (
+          Undrawable  ↦ source;
+          Undrawn     ↦ framed t (pending_diagram t text);
+          Drawn scene ↦ framed t (diagram_view t state key text scene));
+      Pending kind    ↦ pending_view t kind;
+      Ready envelope  ↦ block_view t state item key envelope;
+      Broken kind why ↦ broken_view t state.handling key kind why source)
+      where (language, is_closed) = edge ▷ (
+                Unfenced      ↦ (None, True);
+                Unclosed name ↦ (name, False);
+                Closed name   ↦ (name, True)),
+            source                = block t arriving
+                (state.copied = Some key ▷ (
+                    True  ↦ is_calm state.preferences ▷ (True ↦ Ticked; False ↦ Ticking);
+                    False ↦ Resting))
+                key (is_closed ▷ (True ↦ language; False ↦ None)) text
+
+titled : ℤ → Lettering
+  size ↦ heading size ▷ ((points, line) ↦
+      words.prose {size = Some points, tall = Some (Points line), weight = Some 630})
+
+heading : ℤ → F64 × F64
+  1  ↦ (30.0, 37.5)
+  2  ↦ (24.0, 30.0)
+  3  ↦ (20.0, 27.5)
+  _  ↦ (18.0, 24.75)
+
+written : Tones × (Text → List Spot) × Maybe Arriving × Lettering × Colour × Passage
+    → Element Message
+  t, spots, arriving, lettering, ink, p ↦ (talked growing
+      (inline t spots (flat_map p.cells ((Cell parts) ↦ parts))))
+      {lettering = words.within lettering ink, arriving}
+
+talked : Frame × Inline → Element Message
+  place, said ↦ (box place []) {
+      content = Phrase said.runs,
+      leads = (byte ↦ led_by said.targets (target ↦ Followed target) byte),
+      turns = (byte, at ↦ led_by said.tints (value ↦ Turned (AboutTint value at)) byte)}
+
+framed : Tones × Element Message → Element Message
+  t, shown ↦ box (growing {padding = even 8.0}) [
+      behind (width, height ↦
+          Plate (Rect 0.0 0.0 width height) (same 10.4) (raised t t.frame 1.0)
+              ∷ edged t (inset ↦ rounded width height 10.4 inset)),
+      shown]
+
+block : Tones × Maybe Arriving × Tick × Text × Maybe Text × Text → Element Message
+  t, arriving, tick, key, language, text ↦ box (growing {padding = even 8.0}) [
+      behind (width, height ↦
+          Plate (Rect 0.0 0.0 width height) (same 10.4) (raised t t.frame 1.0)
+              ∷ edged t (inset ↦ rounded width height 10.4 inset)),
+      (talked growing (coloured t text strokes)) {
+          arriving,
+          lettering = words.code {
+              tall = Some (Points 24.0),
+              flowing = Some Folded,
+              ink = Some (Solid t.text)}},
+      box
+          (frame {
+              shrink = 0.0,
+              align = holds text "\n" ▷ (True ↦ Leading; False ↦ Centred),
+              margin = Sides (Pixels 8.0) none none none})
+          [voiced
+              (tick ▷ (
+                  Resting ↦ subtle t icons.copy True (Copied key text);
+                  Ticked  ↦ subtle t icons.check True (Copied key text);
+                  Ticking ↦
+                      acting t (swapping icons.copy icons.check 16.0 t.muted) (Copied key text)))
+              "Copy code"]]
+      where strokes = language ▷ (Some tongue ↦ strokes_in tongue text; None ↦ [])
+
+cells : Tones × (Text → List Spot) × Maybe Arriving × Passage × Bool → Element Message
+  t, spots, arriving, p, is_first ↦ (box
+      (frame {
+          grow = 1.0,
+          width = full,
+          padding = Sides none none none (Pixels (p.goes_on ▷ (True ↦ 1.0; False ↦ 0.0)))})
+      (map (numbered p.cells) (n, (Cell parts) ↦
+          (box
+              (column {
+                  width = Share (1.0 / float (#p.cells)),
+                  least_width = Pixels 152.0,
+                  grow = 1.0,
+                  align = find_first (drop p.sides n) (_ ↦ True) ▷ (
+                      Some Centered  ↦ Centred;
+                      Some RightSide ↦ Trailing;
+                      _              ↦ Leading),
+                  padding = Sides (padded (n > 0)) (padded (¬ is_first)) (padded (n + 1 < #p.cells))
+                      (padded True)})
+              [(talked frame (inline t spots parts)) {arriving}])
+              {
+                  lettering = words.prose {
+                      size = Some 14.0,
+                      tall = Some (Points 24.0),
+                      weight = Some (is_first ▷ (True ↦ 600; False ↦ 400))}})))
+      {
+          content = Canvas (width, height ↦ p.goes_on ▷ (
+              True  ↦ [Plate (Rect 0.0 (height - 1.0) width 1.0) (same 0.0) (Solid t.line)];
+              False ↦ []))}
+
+padded : Bool → Length
+  wanted ↦ wanted ▷ (True ↦ Pixels 8.0; False ↦ none)

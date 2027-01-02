@@ -1,0 +1,150 @@
+gives sections, server_form
+
+use api/mcp_server (McpServer, servers_from)
+use client/icons (icon)
+use client/pages/settings/carve (carve)
+use client/pages/settings/controls (say, gear_of, problem, told_problem)
+use client/pages/settings/glyphs as glyphs
+use client/pages/settings/kit (
+    Weight, Face, Line, actions, block, button, dialog, field, footed, halves, label, named_field,
+    note, row, switch, tile, tiled_row)
+use client/pages/settings/searching (Row, Section, rows)
+use client/pages/settings/servers/fields (Fields)
+use client/pages/settings/servers/state (Attempt, Editing, Phase, ServersMessage, attempt_of)
+use client/pages/settings/state (SettingsMessage)
+use client/state (State, Message)
+use client/theme (Tones)
+use element (Element, phrase)
+use json (text_at)
+use std/format/json (Json, member)
+
+Access = Open ⊎ NeedsSignIn ⊎ SignedIn ⊎ NeedsToken
+
+sections : Tones × State → List (Section (Element Message))
+  t, state ↦ [(rows "MCP Servers" (all ▷ (
+      [] ↦ [Beside (row t "No MCP servers configured" "" None)];
+      _  ↦ all)))
+      {
+          action = Some
+              (button t "add server" Primary (Words "Add new") (¬ servers.is_saving)
+                  (say (InServers (Composing None)))),
+          footer = (servers.trouble, servers.editing) ▷ (
+              (Some why, None) ↦ Some (told_problem t state why []);
+              _                ↦ None)}]
+      where servers = state.pages.settings.servers,
+            all     = member state.book.settings "mcp_servers" ▷ (
+                None        ↦ [];
+                Some stored ↦ servers_from stored ▷ (
+                    found ↦ map found (one ↦ server_row t state one);
+                    ✗ _   ↦ [Beside
+                        (block
+                            (problem t state "Couldn't read the MCP servers."
+                                (Some "The list of servers has an unexpected form.") []))]))
+
+access_of : State × Text → Access
+  state, server ↦ member state.book.settings "mcp_auth" ▷ (
+      Some known ↦ text_at known server ▷ (
+          Some "needs_sign_in" ↦ NeedsSignIn;
+          Some "signed_in"     ↦ SignedIn;
+          Some "needs_token"   ↦ NeedsToken;
+          _                    ↦ Open);
+      None       ↦ Open)
+
+server_row : Tones × State × McpServer → Row (Element Message)
+  t, state, server ↦ Custom server.name ""
+      (tiled_row
+              (Some
+                  (tile
+                      (icon (server.url ▷ (Some _ ↦ glyphs.world; None ↦ glyphs.terminal)) 20.0
+                          (carve t).dim)))
+              (phrase server.name label)
+              (Some
+                  (actions
+                      (access_controls t state server.name access
+                          ⧺ [
+                              switch t ("server " ⧺ server.name) (¬ server.is_disabled)
+                                  (¬ servers.is_saving ∧ servers.editing = None)
+                                  (say (InServers (Toggling server server.is_disabled))),
+                              gear_of t state ("server options " ⧺ server.name)
+                                  (server_lines server access)])))
+              False
+          ∷ (access ▷ (
+              NeedsToken ↦ [note t "Edit the server to add an Authorization header."];
+              _          ↦ []))
+          ⧺ (attempt_of servers server.name ▷ (
+              Some (Attempt _ _ (Fallen why)) ↦ [block (told_problem t state why [])];
+              _                               ↦ [])))
+      where servers = state.pages.settings.servers,
+            access  = access_of state server.name
+
+server_lines : McpServer × Access → List Line
+  server, access ↦ (access ▷ (
+          SignedIn ↦
+              [Choice "Sign out" glyphs.logout False (say (InServers (SigningOut server.name)))];
+          _        ↦ []))
+      ⧺ [
+          Choice "Edit server" glyphs.pencil False (say (InServers (Composing (Some server)))),
+          Gap,
+          Choice "Delete server" glyphs.trash True (say (InServers (Removing server)))]
+
+access_controls : Tones × State × Text × Access → List (Element Message)
+  t, state, server, access ↦ attempt_of state.pages.settings.servers server ▷ (
+      Some (Attempt _ _ (Awaiting started)) ↦ [
+          button t ("open sign-in " ⧺ server) Quiet (Words "Open sign-in page") True
+              (say (Following started.url)),
+          button t ("copy sign-in " ⧺ server) Quiet (Words "Copy link") True
+              (say (Duplicating started.url)),
+          cancelling t server];
+      Some (Attempt _ _ Beginning)          ↦ [waiting t server "Opening…", cancelling t server];
+      Some (Attempt _ _ Finishing)          ↦ [waiting t server "Signing in…", cancelling t server];
+      Some (Attempt _ _ (Fallen _))         ↦ [button t ("sign in " ⧺ server) Secondary
+          (Words "Try again") True (say (InServers (SigningIn server)))];
+      None ↦ access ▷ (
+          NeedsSignIn ↦ [button t ("sign in " ⧺ server) Primary (Words "Sign in") True
+              (say (InServers (SigningIn server)))];
+          SignedIn    ↦ [button t ("sign out " ⧺ server) Quiet (Words "Sign out") True
+              (say (InServers (SigningOut server)))];
+          _           ↦ []))
+
+waiting : Tones × Text × Text → Element Message
+  t, server, name ↦ button t ("waiting " ⧺ server) Secondary (Words name) False Stayed
+
+cancelling : Tones × Text → Element Message
+  t, server ↦ button t ("cancel sign-in " ⧺ server) Quiet (Words "Cancel") True
+      (say (InServers (CancellingSignIn server)))
+
+server_form : Tones × State → List (Element Message)
+  t, state ↦ servers.editing ▷ (
+      None         ↦ [];
+      Some editing ↦ [dialog t
+          (editing ▷ (Fresh ↦ "Add an MCP server"; Existing _ ↦ "Edit MCP server")) 680.0 14.0
+          (say (InServers Abandoning)) (say (InServers Abandoning))
+          ([
+                  halves 14.0 (filling_in t "Name" "github" fields.name (name ↦ fields {name}))
+                      (filling_in t "Program" "npx" fields.program (program ↦ fields {program})),
+                  halves 14.0
+                      (filling_in t "Arguments (JSON array)"
+                          "[\"-y\", \"@modelcontextprotocol/server-github\"]" fields.arguments
+                          (arguments ↦ fields {arguments}))
+                      (filling_in t "Server URL (HTTP)" "https://example.com/mcp" fields.url (url ↦
+                          fields {url})),
+                  halves 14.0
+                      (filling_in t "Environment (JSON object)" "{\"GITHUB_TOKEN\": \"…\"}"
+                          fields.variables (variables ↦ fields {variables}))
+                      (filling_in t "Headers (JSON object, HTTP only)"
+                          "{\"Authorization\": \"Bearer …\"}" fields.headers
+                          (headers ↦ fields {headers}))]
+              ⧺ (servers.trouble ▷ (Some why ↦ [told_problem t state why []]; None ↦ []))
+              ⧺ [footed None [
+                  button t "server cancel" Quiet (Words "Cancel") (¬ servers.is_saving)
+                      (say (InServers Abandoning)),
+                  button t "server save" Primary
+                      (Words (servers.is_saving ▷ (True ↦ "Saving…"; False ↦ "Save")))
+                      (¬ servers.is_saving) (say (InServers Saving))]])])
+      where servers = state.pages.settings.servers,
+            fields  = servers.fields
+
+filling_in : Tones × Text × Text × Text × (Text → Fields) → Element Message
+  t, name, hint, value, change ↦ named_field t name
+      (field t ("server " ⧺ name) value hint (text ↦ say (InServers (Filling (change text))))
+          (Some (say (InServers Saving))))

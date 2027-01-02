@@ -1,0 +1,75 @@
+gives treemap_in
+
+use client/talk/rich/diagram/charts/reading (number)
+use client/talk/rich/diagram/lettering (measured)
+use client/talk/rich/diagram/scene (Anchor, Ink, Scene, Shape, lettered, plated)
+use client/talk/rich/diagram/source (Unread, indented, pieces, unquoted)
+use geometry (Rect)
+use std/data/list (drop_while, flat_map, take_while)
+use std/number/float (maximum, minimum)
+use std/text/text (lower, starts_with)
+
+Plot = Plot {label : Text, weight : F64, children : List Plot}
+
+width  = 720.0
+height = 480.0
+inset  = 8.0
+gap    = 3.0
+
+treemap_in : Text → Scene ✗ Unread
+  text ↦ grown (keep (indented text) (_, line ↦ ¬ starts_with (lower line) "treemap")) ▷ (
+      []    ✗ Unread;
+      plots ↦ Scene (width + inset) (height + inset) (laid plots (Rect 0.0 0.0 width height) 0))
+
+grown : List (ℤ × Text) → List Plot
+  trust finishes
+  []                     ↦ []
+  (indent, text) ∷ rest  ↦ plot_of text (grown (take_while rest (inner, _ ↦ inner > indent)))
+      ∷ grown (drop_while rest (inner, _ ↦ inner > indent))
+
+plot_of : Text × List Plot → Plot
+  text, children ↦ pieces text ":" ▷ (
+      (name, None)       ↦ Plot (unquoted name) (weighed None children) children;
+      (name, Some value) ↦
+          Plot (unquoted name ⧺ "\n" ⧺ value) (weighed (number value) children) children)
+
+weighed : Maybe F64 × List Plot → F64
+  Some own, _  ↦ own   when own > 0.0
+  _, children  ↦ total children ▷ (sum ↦ sum > 0.0 ▷ (True ↦ sum; False ↦ 1.0))
+
+total : List Plot → F64
+  plots ↦ fold plots 0.0 (sum, plot ↦ sum + plot.weight)
+
+laid : List Plot × Rect × ℤ → List Shape
+  trust finishes
+  plots, Rect x y wide tall, depth  ↦ fold plots ([], 0.0) ((done, at), plot ↦
+          room * plot.weight / total plots ▷ (span ↦ (
+          done
+              ⧺ seated plot
+                  (is_across ▷ (
+                      True  ↦ Rect (x + at) y span tall;
+                      False ↦ Rect x (y + at) wide span))
+                  depth,
+          at + span + gap)))
+      ▷ ((done, _) ↦ done)
+      where is_across = depth mod 2 = 0,
+            room      =
+                maximum 0.0 ((is_across ▷ (True ↦ wide; False ↦ tall)) - gap * float (#plots - 1))
+
+seated : Plot × Rect × ℤ → List Shape
+  trust finishes
+  plot, Rect x y wide tall, depth  ↦ [plated (Rect x y wide tall) 3.0
+          (depth mod 3 = 1 ▷ (True ↦ Soft; False ↦ Node)) Edge]
+      ⧺ (fits ▷ (
+          True  ↦ lettered words (x + 6.0, y + 4.0 + words.height / 2.0) 14.0 1.5 Starting Plain;
+          False ↦ []))
+      ⧺ (within.width > 1.0 ∧ within.height > 1.0 ▷ (
+          True  ↦ laid plot.children within (depth + 1);
+          False ↦ []))
+      where words  = measured plot.label 16.0,
+            fits   = words.width ≤ wide - 12.0 ∧ words.height ≤ tall - 8.0 ∧ wide * tall ≥ 200.0,
+            inner  = tall - 2.0 * inset,
+            head   = fits ▷ (
+                True  ↦ minimum (words.height + 8.0) (maximum 0.0 inner * 0.35);
+                False ↦ 0.0),
+            within = Rect (x + inset) (y + inset + head) (wide - 2.0 * inset) (inner - head)

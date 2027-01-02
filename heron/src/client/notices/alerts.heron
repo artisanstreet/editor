@@ -1,0 +1,345 @@
+gives Alerts ⊎, Alert ⊎, Scene ⊎, silent, begun, followed, all_withdrawn, thread_of
+
+use api/change (Change, Envelope)
+use api/engine (EngineId, display_name)
+use api/listing (PendingItem)
+use api/seat (Seat)
+use api/thread (Project, Run, Thread, is_daemon, is_live, is_unread, new_config)
+use api/thread as api
+use client/forge/book (Book, News, is_running, no_book)
+use daemon/board as boards
+use daemon/board (Board, Announcement)
+use daemon/profile (Profile, default_profile, is_quiet, is_scratch, notifies_in, profile_from)
+use event (no_usage)
+use json (at)
+use std/data/list (any, drop, find_first, flat_map)
+use std/data/map (Map, empty, find, put, values)
+use std/data/map as maps
+use std/format/json (Json)
+use std/number/integer (larger)
+use std/text/text (split, split_once)
+use table (entries_in)
+
+Mark   = Mark {working : Bool, waiting : Bool}
+Alerts = Alerts {
+    marks : Maybe (Map Text Mark),
+    posted : List Text,
+    cursor : Maybe ℤ,
+    badge : Text,
+    is_front : Bool,
+    has_begun : Bool}
+Alert  = Begin
+       ⊎ Post {tag : Text, title : Text, body : Text}
+       ⊎ Withdraw Text
+       ⊎ Badge Text
+       ⊎ ComeForward
+Scene  = Scene {
+    book : Book,
+    watched : Maybe Text,
+    is_wanted : Bool,
+    has_assistant : Bool,
+    continues : Bool}
+Reason = Questioned ⊎ Ended api.RunStatus
+
+silent : Alerts = Alerts None [] None "" True False
+
+asleep = Mark False False
+
+begun : Alerts × Bool → Alerts × List Alert
+  alerts, is_inside ↦ is_inside ∧ ¬ alerts.has_begun ▷ (
+      True  ↦ (alerts {has_begun = True}, [Begin]);
+      False ↦ (alerts, []))
+
+followed : Alerts × Scene × News → Alerts × List Alert
+  alerts, scene, Loaded _       ↦ badged scene (settled (rested alerts scene) scene)
+  alerts, scene, Came envelope  ↦ envelope.change ▷ (
+      ThreadSaved thread            ↦ badged scene (touched alerts scene thread.id);
+      ThreadRemoved thread          ↦ badged scene (touched alerts scene thread);
+      RunSaved run                  ↦ badged scene (touched alerts scene run.thread_id);
+      ItemSaved item                ↦ badged scene (touched alerts scene item.thread_id);
+      ItemState {thread_id}         ↦ badged scene (touched alerts scene thread_id);
+      SettingSaved "daemon_board" _ ↦ remembered alerts scene;
+      _                             ↦ (alerts, []))
+  alerts, _, Parted _ _         ↦ (alerts {marks = None}, [])
+  alerts, scene, Rejoined       ↦ (rested alerts scene, [])
+  alerts, _, _                  ↦ (alerts, [])
+
+all_withdrawn : Alerts × Text → Alerts × List Alert
+  alerts, computer ↦
+      (silent, map alerts.posted (thread ↦ Withdraw (tag_of computer thread)) ⧺ [Badge ""])
+
+tag_of : Text × Text → Text
+  computer, thread ↦ join [computer, thread] "|"
+
+thread_of : Text × Text → Maybe Text
+  computer, tag ↦ split_once tag "|" ▷ (
+      Some (found, thread) ↦ found = computer ▷ (True ↦ Some thread; False ↦ None);
+      None                 ↦ None)
+
+rested : Alerts × Scene → Alerts
+  alerts, scene ↦ alerts {
+      marks = Some
+          (fold (values scene.book.threads) empty (marks, thread ↦
+              marked marks thread.id (mark_of scene.book thread))),
+      cursor = scene.has_assistant ▷ (
+          True  ↦ board_in scene.book ▷ (Some board ↦ Some board.cursor; None ↦ None);
+          False ↦ None)}
+
+marked : Map Text Mark × Text × Mark → Map Text Mark
+  marks, thread, mark ↦ mark = asleep ▷ (
+      True  ↦ maps.drop marks thread;
+      False ↦ put marks thread mark)
+
+mark_of : Book × Thread → Mark
+  book, thread ↦ Mark (is_running book thread.id ∨ thread.has_background_work ∧ ¬ is_daemon thread)
+      (is_waiting book thread.id)
+
+is_waiting : Book × Text → Bool
+  book, thread ↦ any book.waiting (item ↦ item.thread_id = thread)
+
+is_wanted_still : Book × Text → Bool
+  book, thread ↦ is_waiting book thread
+      ∨ (find book.threads thread ▷ (
+          Some found ↦ ¬ found.is_archived ∧ is_unread found;
+          None       ↦ True))
+
+settled : Alerts × Scene → Alerts × List Alert
+  alerts, scene ↦ (
+      alerts {posted = keep alerts.posted (thread ↦ is_wanted_still scene.book thread)},
+      map (keep alerts.posted (thread ↦ ¬ is_wanted_still scene.book thread)) (thread ↦
+          Withdraw (tag_of scene.book.computer thread)))
+
+touched : Alerts × Scene × Text → Alerts × List Alert
+  alerts, scene, id ↦ (alerts.marks, find scene.book.threads id) ▷ (
+      (Some marks, Some thread) ↦ alert ▷ (
+          Some post ↦ (
+              next {posted = id ∷ keep next.posted (other ↦ other ≠ id)},
+              gone ⧺ (scene.is_wanted ▷ (True ↦ [post]; False ↦ [])));
+          None      ↦ (next, gone))
+          where now          = mark_of scene.book thread,
+                before       = find marks id ▷ (Some mark ↦ mark; None ↦ asleep),
+                (next, gone) = settled (alerts {marks = Some (marked marks id now)}) scene,
+                alert        = scene.watched = Some id ▷ (
+                    True  ↦ None;
+                    False ↦ reason_for scene.book thread before now ▷ (
+                        Some reason ↦ worded scene thread reason;
+                        None        ↦ None));
+      (Some marks, None)        ↦ (
+          alerts {
+              marks = Some (maps.drop marks id),
+              posted = keep alerts.posted (other ↦ other ≠ id)},
+          any alerts.posted (other ↦ other = id) ▷ (
+              True  ↦ [Withdraw (tag_of scene.book.computer id)];
+              False ↦ []));
+      (None, _)                 ↦ (alerts, []))
+
+reason_for : Book × Thread × Mark × Mark → Maybe Reason
+  _, _, before, now          ↦ Some Questioned   when now.waiting ∧ ¬ before.waiting
+  book, thread, before, now  ↦ before.working ∧ ¬ now.working ▷ (
+      True  ↦ find book.runs thread.id ▷ (Some run ↦ Some (Ended run.status); None ↦ None);
+      False ↦ None)
+
+worded : Scene × Thread × Reason → Maybe Alert
+  scene, thread, reason ↦ is_announced scene thread assistant reason ▷ (
+      False ↦ None;
+      True  ↦ sentence speaker reason ▷ (
+          Some body ↦ Some (Post (tag_of scene.book.computer thread.id) title body);
+          None      ↦ None))
+      where assistant = is_daemon thread ∧ scene.has_assistant ▷ (
+                True  ↦ Some (profile_in scene.book);
+                False ↦ None),
+            speaker   = assistant ▷ (
+                Some profile ↦ profile.name;
+                None         ↦ display_name thread.config.engine),
+            title     = assistant ▷ (
+                Some profile ↦ label_of scene.book profile thread.project_id;
+                None         ↦ thread.title ▷ (Some title ↦ title; None ↦ "A thread"))
+
+is_announced : Scene × Thread × Maybe Profile × Reason → Bool
+  scene, thread, assistant, reason ↦ ¬ thread.is_archived
+      ∧ thread.parent_thread_id = None
+      ∧ (¬ is_daemon thread ∨ assistant ≠ None)
+      ∧ (reason ▷ (
+          Questioned   ↦ True;
+          Ended status ↦ ¬ thread.has_background_work
+              ∧ thread.parked_until = None
+              ∧ (status ≠ api.Interrupted ∨ ¬ scene.continues)
+              ∧ (assistant ▷ (
+                  Some profile ↦ notifies_in profile thread.project_id
+                      ∧ ¬ is_quiet profile thread.project_id thread.activity_at;
+                  None         ↦ True))))
+
+sentence : Text × Reason → Maybe Text
+  speaker, Questioned         ↦ Some (speaker ⧺ " asked you a question.")
+  _, Ended api.Finished       ↦ Some "Finished."
+  speaker, Ended api.Failed   ↦ Some (speaker ⧺ " ran into an error.")
+  _, Ended api.Interrupted    ↦ Some "Stopped because Forge shut down."
+  speaker, Ended api.Refused  ↦ Some (speaker ⧺ " declined to continue.")
+  _, _                        ↦ None
+
+remembered : Alerts × Scene → Alerts × List Alert
+  alerts, scene ↦ (alerts.marks, scene.has_assistant, board_in scene.book) ▷ (
+      (Some _, True, Some board) ↦ (
+          alerts {
+              cursor = Some board.cursor,
+              posted = posted ⧺ keep alerts.posted (old ↦ ¬ any posted (new ↦ new = old))},
+          map news ((thread, post) ↦ post))
+          where seen   = alerts.cursor ▷ (Some cursor ↦ cursor; None ↦ board.cursor),
+                news   = scene.is_wanted ∧ board.cursor > seen ▷ (
+                    True  ↦ flat_map (entries_in board.recent) ((_, entry) ↦
+                        entry_alert scene seen entry);
+                    False ↦ []),
+                posted = map news ((thread, _) ↦ thread);
+      (Some _, _, _)             ↦ (alerts {cursor = None}, []);
+      _                          ↦ (alerts, []))
+
+entry_alert : Scene × ℤ × boards.Entry → List (Text × Alert)
+  scene, seen, entry ↦ entry.source.seq ≤ seen
+          ∨ scene.watched = Some thread
+          ∨ is_quiet profile entry.project entry.at
+          ∨ (find scene.book.threads thread ▷ (
+              Some found ↦ found.is_archived ∨ found.read_seq ≥ entry.source.seq;
+              None       ↦ False))
+      ▷ (
+          True  ↦ [];
+          False ↦ boards.announcement entry.source.item ▷ (
+              Some Reminding ↦ [post "You have a reminder."];
+              Some Broken    ↦ notifies_in profile entry.project ▷ (
+                  True  ↦ [post "There’s a new project update."];
+                  False ↦ []);
+              None           ↦ []))
+      where thread  = entry.source.thread,
+            profile = profile_in scene.book,
+            post    = (body ↦ (
+                thread,
+                Post (tag_of scene.book.computer thread) (label_of scene.book profile entry.project)
+                    body))
+
+profile_in : Book → Profile
+  book ↦ profile_from (at book.settings "daemon_profile" ▷ (Null ↦ None; value ↦ Some value))
+      ▷ (✗ _ ↦ default_profile ())
+
+board_in : Book → Maybe Board
+  book ↦ at book.settings "daemon_board" ▷ (
+      Null  ↦ None;
+      value ↦ boards.board_from value ▷ (board ↦ Some board; ✗ _ ↦ None))
+
+label_of : Book × Profile × Text → Text
+  book, profile, project ↦ is_scratch project ▷ (
+      True  ↦ profile.name;
+      False ↦ find_first book.projects (found ↦ found.id = project) ▷ (
+          Some found ↦ found.web_url ▷ (Some url ↦ place_named url; None ↦ found.name);
+          None       ↦ "Project"))
+
+place_named : Text → Text
+  url ↦ reverse (keep (split path "/") (part ↦ part ≠ "")) ▷ (
+      []               ↦ url;
+      [host]           ↦ host;
+      [name, _]        ↦ name;
+      name ∷ owner ∷ _ ↦ owner ⧺ "/" ⧺ name)
+      where path = split_once url "://" ▷ (Some (_, rest) ↦ rest; None ↦ url)
+
+badged : Scene × (Alerts × List Alert) → Alerts × List Alert
+  scene, (alerts, all) ↦ alerts.badge = badge ▷ (
+      True  ↦ (alerts, all);
+      False ↦ (alerts {badge}, all ⧺ [Badge badge]))
+      where badge = count_shown (attention scene.book)
+
+attention : Book → ℤ × ℤ
+  book ↦ fold (values book.threads) (0, 0) ((questions, stopped), thread ↦
+      is_for_badge book thread ▷ (
+          False ↦ (questions, stopped);
+          True  ↦ #(keep book.waiting (item ↦ item.thread_id = thread.id)) ▷ (
+              0 ↦ (questions, stopped + (has_stopped book thread ▷ (True ↦ 1; False ↦ 0)));
+              n ↦ (questions + n, stopped))))
+
+is_for_badge : Book × Thread → Bool
+  book, thread ↦ ¬ thread.is_archived
+      ∧ thread.parent_thread_id = None
+      ∧ any book.projects (project ↦ project.id = thread.project_id)
+
+has_stopped : Book × Thread → Bool
+  book, thread ↦ ¬ (is_running book thread.id ∨ thread.has_background_work)
+      ∧ thread.parked_until = None
+      ∧ is_unread thread
+      ∧ ¬ (thread.settled_seq > 0 ∧ thread.settled_seq ≥ thread.activity_seq)
+
+count_shown : ℤ × ℤ → Text
+  0, 0        ↦ ""
+  0, stopped  ↦ at_most_nine stopped
+  asked, _    ↦ at_most_nine asked
+
+at_most_nine : ℤ → Text
+  n ↦ n > 9 ▷ (True ↦ "9+"; False ↦ decimal n)
+
+test place_named from "crates/editor-sidebar/src/sidebar/list.rs, qualified_label"
+  "https://github.com/artisanstreet/editor"  ↦ "artisanstreet/editor"
+  "https://example.com/editor/"              ↦ "editor"
+  "example.com"                              ↦ "example.com"
+
+test count_shown from "crates/aqua-protocol badge.rs and editor-core host.rs"
+  (0, 0)   ↦ ""
+  (0, 4)   ↦ "4"
+  (2, 30)  ↦ "2"
+  (10, 0)  ↦ "9+"
+
+Turn = Starts ⊎ Ends api.RunStatus ⊎ Asks ⊎ Answers ⊎ Reads ⊎ Leaves ⊎ Opens
+
+Play = Play {alerts : Alerts, thread : Thread, book : Book, watched : Maybe Text, heard : List Text}
+
+played : List Turn → List Text
+  turns ↦ reverse (fold turns (Play resting_alerts example shelf None []) turn_played).heard
+      where shelf          = no_book {threads = put empty example.id example, computer = "Mac"},
+            resting_alerts = rested silent (scene_with shelf None)
+
+scene_with : Book × Maybe Text → Scene
+  book, watched ↦ Scene book watched True False True
+
+turn_played : Play × Turn → Play
+  play, turn ↦ turn ▷ (
+      Starts      ↦ changed_to play play.thread
+          (play.book {runs = put empty play.thread.id (example_run api.Running)});
+      Ends status ↦ changed_to play (play.thread {activity_seq = play.thread.activity_seq + 1})
+          (play.book {runs = put empty play.thread.id (example_run status)});
+      Asks        ↦ changed_to play play.thread
+          (play.book {waiting = [PendingItem "question" play.thread.id]});
+      Answers     ↦ changed_to play play.thread (play.book {waiting = []});
+      Reads       ↦ changed_to play (play.thread {read_seq = play.thread.activity_seq}) play.book;
+      Leaves      ↦ play {watched = None};
+      Opens       ↦ play {watched = Some play.thread.id})
+
+changed_to : Play × Thread × Book → Play
+  play, thread, before ↦ followed play.alerts (scene_with book play.watched)
+          (Came (Envelope None None (ThreadSaved thread)))
+      ▷ ((alerts, all) ↦ play {
+          alerts,
+          thread,
+          book,
+          heard = reverse (map all alert_told) ⧺ play.heard})
+      where book = before {threads = put before.threads thread.id thread}
+
+alert_told : Alert → Text
+  Post tag title body  ↦ join [tag, title, body] ", "
+  Withdraw tag         ↦ "gone " ⧺ tag
+  Badge words_on       ↦ "badge " ⧺ words_on
+  Begin                ↦ "begin"
+  ComeForward          ↦ "forward"
+
+example : Thread = Thread "t" "p" (Some "Fix the door") (new_config Claude) 1 0 None 1 False 0 1 0 0
+    False None None None False []
+
+example_run : api.RunStatus → Run
+  status ↦ Run None "r" "t" Claude None 0 status no_usage None None 1 0 None None Primary
+
+test played from "crates/editor-aqua/src/shell/notifications.rs"
+  [Starts, Ends api.Finished]               ↦ ["Mac|t, Fix the door, Finished."]
+  [Starts, Ends api.Finished, Reads]        ↦ ["Mac|t, Fix the door, Finished.", "gone Mac|t"]
+  [Starts, Ends api.Cancelled]              ↦ []
+  [Starts, Ends api.Interrupted]            ↦ []
+  [Starts, Ends api.Refused]                ↦
+      ["Mac|t, Fix the door, Claude Code declined to continue."]
+  [Starts, Asks, Answers]                   ↦
+      ["Mac|t, Fix the door, Claude Code asked you a question.", "gone Mac|t"]
+  [Opens, Starts, Ends api.Failed]          ↦ []
+  [Opens, Starts, Leaves, Ends api.Failed]  ↦
+      ["Mac|t, Fix the door, Claude Code ran into an error."]

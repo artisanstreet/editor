@@ -9,7 +9,8 @@ use item as items
 use item (Kind, NoticeKind)
 use runs/desk as desks
 use runs/door (Halts)
-use runs/hub (Hub, fresh_id)
+use naming (fresh_id)
+use runs/hub (Hub)
 use runs/seats (seat_kept)
 use runs/session (resumable)
 use runs/side/asking (Findings, Parts, SideNote, asked_with, findings_in)

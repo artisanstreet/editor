@@ -1,0 +1,189 @@
+gives hierarchy_view
+
+use client/buttons (Weight, pictured)
+use client/parts (at, behind, column, full, none, same)
+use client/shapes (ridge)
+use client/state (Message)
+use client/talk/rich/amounts (percent, reading, told)
+use client/talk/rich/handling (BlockMessage, Handling, focus_in, pointed_in, pointing, width_in)
+use client/talk/rich/hierarchy/model (Hierarchy, Node, own_size, path_to)
+use client/talk/rich/hierarchy/treemap (Cell, header, treemap)
+use client/talk/rich/notes (Reading, captioned, cut, readout, sized)
+use client/talk/rich/tile (dyed_tile, falling, hue, series)
+use client/theme (Mode, Tones, veiled)
+use client/words as words
+use colour (Colour)
+use edges (Widths)
+use element (Act, Edge, Element, Mark, Paint, Pointer, Tall, box, look, phrase)
+use geometry (Radii, Rect)
+use layout (Align, Flow, Frame, Length, Sides, frame, spaced)
+use std/data/list (find_first, flat_map, item, last, numbered)
+use std/number/float (maximum, minimum)
+use text/paragraph (Flowing)
+
+tall = 340.0
+
+hierarchy_view : Tones × Handling × Text × Hierarchy → Element Message
+  t, handling, key, tree ↦ box (spaced (column {width = full}) 8.0) [
+      trail t key path tree.unit,
+      plot t handling key tree (last path ▷ (Some node ↦ node; None ↦ tree.root))]
+      where path = path_to tree.root (focus_in handling key)
+
+trail : Tones × Text × List Node × Maybe Text → Element Message
+  t, key, path, unit ↦ box (spaced (frame {width = full, wraps = True, align = Centred}) 2.0)
+      (flat_map (numbered path) (n, node ↦
+          (n > 0 ▷ (True ↦ [captioned "/" t.muted]; False ↦ []))
+              ⧺ [n = #path - 1 ▷ (
+                  True  ↦ box (frame {grow = 1.0, least_width = none, most_width = full}) [cut
+                      (node.name ⧺ "  ·  " ⧺ reading node.size unit)
+                      (words.within words.label t.muted)];
+                  False ↦ pictured t Quiet None node.name True (Handled (Focused key node.at)))]))
+
+plot : Tones × Handling × Text × Hierarchy × Node → Element Message
+  t, handling, key, tree, focus ↦ (box (frame {width = full, height = Pixels tall, shrink = 0.0})
+      ([behind (_, _ ↦ flat_map cells (cell ↦ tiled t cell (is_pointed cell.node)))]
+          ⧺ flat_map cells (cell ↦ labelled t cell)
+          ⧺ (find_first cells (cell ↦ is_pointed cell.node) ▷ (
+              Some cell ↦ [ringed t cell, told_at t tree focus cell wide];
+              None      ↦ []))))
+      {
+          tracks = Some (pointer ↦ Handled (followed key cells pointer)),
+          measured = sized handling key}
+      where wide       = maximum 1.0 (width_in handling key 640.0),
+            cells      = treemap focus tree.levels wide tall,
+            pointed    = pointed_in handling key,
+            is_pointed = (Node at _ _ _ _ ↦ pointed = Some at)
+
+followed : Text × List Cell × Pointer → BlockMessage
+  key, _, Pointer _ _ Leaving _      ↦ Unpointed key
+  key, cells, Pointer point _ act _  ↦ (under cells point, act) ▷ (
+      (Some cell, Releasing) ↦ cell.node.children ▷ (
+          [] ↦ Probed key cell.node.at;
+          _  ↦ Focused key cell.node.at);
+      (Some cell, _)         ↦ Probed key cell.node.at;
+      (None, _)              ↦ Unpointed key)
+
+under : List Cell × (F64 × F64) → Maybe Cell
+  cells, (x, y) ↦ find_first (reverse cells) (Cell _ _ place is_group ↦
+      x ≥ place.x
+          ∧ x ≤ place.x + place.width
+          ∧ y ≥ place.y
+          ∧ y ≤ place.y + (is_group ▷ (True ↦ minimum header place.height; False ↦ place.height)))
+
+turn_of : Cell → F64
+  cell ↦ cell.above ▷ (
+      []     ↦ hue 0 + offset cell.node.sibling;
+      _ ∷ [] ↦ hue cell.node.sibling;
+      above  ↦ hue (branch above) + offset cell.node.sibling)
+
+branch : List Node → ℤ
+  node ∷ _ ∷ []  ↦ node.sibling
+  _ ∷ rest       ↦ branch rest
+  []             ↦ 0
+
+offset : ℤ → F64
+  sibling ↦ item [-26.0, 20.0, 0.0, 36.0, -40.0, 10.0] (sibling mod 6) ▷ (
+      Some turn ↦ turn;
+      None      ↦ 0.0)
+
+ink_of : Tones × Cell → Colour
+  t, cell ↦ series t 0 ▷ (
+      Oklch light chroma _ alpha ↦ Oklch light chroma (turn_of cell) alpha;
+      other                      ↦ other)
+
+tiled : Tones × Cell × Bool → List Mark
+  t, cell, is_picked ↦ place.width > 0.0 ∧ place.height > 0.0 ▷ (
+      False ↦ [];
+      True  ↦ [Shifted (place.x, place.y) (face t cell place radius is_picked)])
+      where place  = inner cell,
+            radius = radius_of cell
+
+inner : Cell → Rect
+  cell ↦ Rect (cell.place.x + 1.5) (cell.place.y + 1.5) (cell.place.width - 3.0)
+      (cell.place.height - 3.0)
+
+radius_of : Cell → F64
+  cell ↦ minimum (cell.is_group ▷ (True ↦ 9.0; False ↦ 6.0))
+      (minimum (inner cell).width (inner cell).height * 0.5)
+
+ringed : Tones × Cell → Element Message
+  t, cell ↦ inner cell ▷ (Rect x y width height ↦
+      (box
+          (frame {
+              width = Pixels (maximum 0.0 width),
+              height = Pixels (maximum 0.0 height),
+              pinned = Some (at x y)})
+          [])
+          {
+              look = (_ ↦ look {
+                  radii = same (radius_of cell),
+                  edge = Some (Edge (Widths 1.5 1.5 1.5 1.5) (veiled t.text 0.8) False)})})
+
+face : Tones × Cell × Rect × F64 × Bool → List Mark
+  t, cell, place, radius, is_picked ↦ cell.is_group ▷ (
+      True  ↦ [
+          Plate whole (Radii radius radius radius radius) (t.mode ▷ (
+              Dark  ↦
+                  falling (Oklch 0.45 0.15 (turn_of cell) 1.0) (Oklch 0.32 0.11 (turn_of cell) 1.0);
+              Light ↦ Solid (veiled (ink_of t cell) 0.18))),
+          Drafted (ridge t place.width place.height radius) whole];
+      False ↦ place.width < 24.0 ∨ place.height < 18.0 ▷ (
+          True  ↦ [Plate whole (Radii radius radius radius radius)
+              (Solid (veiled (ink_of t cell) 0.65))];
+          False ↦ (dyed_tile t (turn_of cell) radius (is_picked ▷ (True ↦ 0.0; False ↦ 0.1)))
+              place.width place.height))
+      where whole = Rect 0.0 0.0 place.width place.height
+
+labelled : Tones × Cell → List (Element Message)
+  t, Cell node _ place is_group ↦ place.width < 42.0 ∨ place.height < 21.0 ▷ (
+      True  ↦ [];
+      False ↦ [box
+          (spaced
+              (frame {
+                  flow = is_stacked ▷ (True ↦ Column; False ↦ Row),
+                  align = is_stacked ▷ (True ↦ Stretched; False ↦ Centred),
+                  width = Pixels place.width,
+                  height = Pixels (is_group ▷ (True ↦ header; False ↦ place.height)),
+                  clips = True,
+                  pinned = Some (at place.x place.y),
+                  padding = Sides (Pixels 10.0) (Pixels (is_stacked ▷ (True ↦ 7.0; False ↦ 0.0)))
+                      (Pixels 8.0) none})
+              (is_stacked ▷ (True ↦ 1.0; False ↦ 8.0)))
+          ([box
+                  (frame {
+                      grow = is_stacked ▷ (True ↦ 0.0; False ↦ 1.0),
+                      least_width = none,
+                      most_width = full})
+                  [cut node.name (words.label {
+                      size = Some 13.0,
+                      tall = Some (Points 17.0),
+                      weight = Some 600,
+                      ink = Some (Solid t.text)})]]
+              ⧺ (is_stacked ∨ place.width ≥ 114.0 ▷ (
+                  True  ↦ [box (frame {shrink = 0.0, most_width = full, clips = True}) [phrase
+                      (told node.size)
+                      (words.label {
+                          size = Some 12.0,
+                          tall = Some (Points 17.0),
+                          weight = Some 500,
+                          ink = Some (Solid (veiled t.text 0.83)),
+                          flowing = Some Lines})]];
+                  False ↦ [])))])
+      where is_stacked = ¬ is_group ∧ place.height ≥ 50.0
+
+told_at : Tones × Hierarchy × Node × Cell × F64 → Element Message
+  t, tree, focus, cell, wide ↦ readout t ((cell.place.x + cell.place.width / 2.0) / wide)
+      ((cell.place.y + cell.place.height / 2.0) / tall < 0.5) node.name
+      ([Reading (Some (ink_of t cell)) "Size" (reading node.size tree.unit)]
+          ⧺ (is_focus ▷ (True ↦ []; False ↦ share_of node focus))
+          ⧺ (cell.above ▷ (parent ∷ _ ∷ _ ↦ share_of node parent; _ ↦ []))
+          ⧺ (#node.children > 0 ∧ own_size node > node.size * 1.0e-9 ▷ (
+              True  ↦ [Reading None "Own" (reading (own_size node) tree.unit)];
+              False ↦ [])))
+      where node     = cell.node,
+            is_focus = node.at = focus.at
+
+share_of : Node × Node → List Reading
+  node, whole ↦ whole.size > 0.0 ▷ (
+      True  ↦ [Reading None ("Share of " ⧺ whole.name) (percent (node.size / whole.size))];
+      False ↦ [])

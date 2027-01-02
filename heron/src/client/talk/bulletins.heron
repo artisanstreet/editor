@@ -1,0 +1,189 @@
+gives Bulletin ⊎, Tint ⊎, Sign ⊎, Recovery ⊎, Ailment ⊎, Remedy ⊎, Piece ⊎, diagnosed, notified
+
+use api/engine (EngineId, display_name)
+use content (Content, inline_text)
+use item (ErrorKind, NoticeKind, ServerIssue, ServerOrigin)
+use std/data/list (any, flat_map)
+use std/text/text (holds, lower, split_once, starts_with)
+use client/local (Local, time_and_date)
+use text/spacing (trimmed)
+
+Recovery = Failing ⊎ Retrying ⊎ Retried ⊎ Recovered
+Ailment  = Ailment {
+    engine : EngineId,
+    problem : ErrorKind,
+    is_retryable : Bool,
+    why : Content,
+    recovery : Recovery}
+Tint     = Alarming ⊎ Warning ⊎ Refusing ⊎ Usual
+Sign     = Alert ⊎ Shield ⊎ Mark EngineId
+Remedy   = SignIn EngineId ⊎ FixServers
+Piece    = Said Text ⊎ Quoted Text
+Bulletin = Bulletin {
+    title : Text,
+    body : List Piece,
+    names : List Text,
+    tint : Tint,
+    sign : Sign,
+    details : Maybe Text,
+    remedy : Maybe Remedy}
+
+secrets = [
+    "authorization:", "bearer ", "api_key=", "api-key:", "access_token", "refresh_token",
+    "password=", "cookie:", "sk-", "ghp_", "gho_", "github_pat_", "private key-----", "\"api_key\"",
+    "\"password\"", "\"token\""]
+
+details_in : Text → Maybe Text
+  text  ↦ None   when trimmed text = ""
+  text  ↦ Some "Details hidden because they may contain credentials."   when has_secret text
+  text  ↦ Some text
+
+has_secret : Text → Bool
+  text ↦ lower text ▷ (low ↦ any secrets (secret ↦ holds low secret))
+
+text_in : Content → Text
+  content ↦ inline_text content ▷ (Some text ↦ text; None ↦ "")
+
+told : Text × Text × Tint → Bulletin
+  title, body, tint ↦ Bulletin {
+      title,
+      body = [Said body],
+      names = [],
+      tint,
+      sign = Alert,
+      details = None,
+      remedy = None}
+
+name_of : EngineId → Text
+  engine ↦ engine ▷ (Claude ↦ "Claude"; _ ↦ display_name engine)
+
+diagnosed : Ailment × Local → Bulletin
+  a, local ↦ a.problem ▷ (
+      Api                  ↦ (a.is_retryable ▷ (
+          True  ↦ told (name ⧺ " couldn’t finish this request")
+              "This may be temporary. You can try again in a moment." Alarming;
+          False ↦ told (name ⧺ " couldn’t process this request") "The provider returned an error."
+              Alarming))
+          {details};
+      Refusal              ↦ refused name (text_in a.why);
+      UsageLimit resets_at ↦ told "Usage limit reached"
+          (resets_at ▷ (
+              Some at ↦ name ⧺ " will reset at " ⧺ time_and_date local at ⧺ ".";
+              None    ↦ "The reset time is unknown."))
+          Warning;
+      SignedOut            ↦ (told (name ⧺ " isn’t signed in")
+          "Sign in on the computer this thread runs on, then send your message again." Warning)
+          {remedy = a.recovery ▷ (Failing ↦ Some (SignIn a.engine); _ ↦ None)};
+      MaxTurns             ↦ (told (name ⧺ " reached the turn limit")
+          "You can continue where you left off with a follow-up message." Warning)
+          {details};
+      DiskFull             ↦ (told "The run stopped because disk space was low"
+          "You can continue once there’s more space available." Alarming)
+          {details};
+      Execution            ↦ (told "The agent couldn’t finish this step"
+          "Some changes may already be in place." Alarming)
+          {details})
+      where name    = name_of a.engine,
+            details = details_in (text_in a.why)
+
+refused : Text × Text → Bulletin
+  name, why ↦ starts_with summary "The model’s safeguards " ∧ ¬ has_secret why ▷ (
+      True  ↦ card summary (details_in more);
+      False ↦ card "The model’s safeguards flagged this request." (details_in why))
+      where (summary, more) = split_once why "\n\n" ▷ (Some parts ↦ parts; None ↦ (why, "")),
+            card            = (body, details ↦
+                (told (name ⧺ " refused this request") body Refusing) {sign = Shield, details})
+
+notified : EngineId × NoticeKind × Content → Maybe Bulletin
+  engine, kind, content ↦ kind ▷ (
+      DiskLow free          ↦ Some (running_low (amount free));
+      UnsupportedInput      ↦ Some (undisplayed text);
+      ProviderWarning       ↦ Some (warned text);
+      Info                  ↦ legacy text;
+      Reroute {reason}      ↦ Some (flagged engine (reason ▷ (
+          Some why ↦ why;
+          None     ↦ unlabelled text)));
+      ServerTrouble servers ↦ flat_map servers named_here ▷ (
+          []    ↦ None;
+          names ↦ Some (troubled names));
+      _                     ↦ None)
+      where text = text_in content
+
+named_here : ServerIssue → List Text
+  issue ↦ issue.origin ▷ (ArtisanServer ↦ [issue.name]; _ ↦ [])
+
+troubled : List Text → Bulletin
+  names ↦ Bulletin {
+      title = names ▷ (
+          [_] ↦ "The following MCP server needs your attention";
+          _   ↦ "The following MCP servers need your attention"),
+      body = [],
+      names,
+      tint = Warning,
+      sign = Alert,
+      details = None,
+      remedy = Some FixServers}
+
+running_low : Text → Bulletin
+  free ↦ told "Disk space is running low"
+      (free ⧺ " left. Artisan Editor asked the agent to free up space.") Warning
+
+undisplayed : Text → Bulletin
+  text ↦ (told "Artisan Editor couldn’t display an input request"
+      "The request was declined automatically." Warning)
+      {details = details_in text}
+
+longest_warning = 180
+
+warned : Text → Bulletin
+  text ↦ is_plain ▷ (
+      True  ↦ told "Provider warning" (trimmed text) Warning;
+      False ↦ (told "Provider warning" "The provider reported a problem with this request." Warning)
+          {details = details_in text})
+      where is_plain = trimmed text ≠ ""
+                ∧ ¬ has_secret text
+                ∧ #(bytes text) ≤ longest_warning
+                ∧ ¬ any ["\n", "{", "}", "\\"] (mark ↦ holds text mark)
+
+flagged : EngineId × Text → Bulletin
+  engine, reason ↦ Bulletin {
+      title = name_of engine ⧺ " flagged this request",
+      body = trimmed reason ▷ (
+          ""  ↦ [Said "Your message was flagged."];
+          why ↦ [Said "Your message was flagged for ", Quoted why, Said "."]),
+      names = [],
+      tint = Usual,
+      sign = Mark engine,
+      details = None,
+      remedy = None}
+
+unlabelled : Text → Text
+  text ↦ split_once text " handed this turn off (" ▷ (
+      Some (_, rest) ↦ split_once rest ")." ▷ (Some (why, _) ↦ why; None ↦ "");
+      None           ↦ "")
+
+legacy : Text → Maybe Bulletin
+  text  ↦ Some (undisplayed text)   when holds text " asked for input Artisan can't show yet: "
+  text  ↦ split_once text " GiB free on " ▷ (
+      Some (before, rest) ↦ split_once before "Disk low: " ▷ (
+          Some ("", size) ↦ holds rest ". Asked the agent to free space; runs stop below " ▷ (
+              True  ↦ Some (running_low (size ⧺ " GiB"));
+              False ↦ None);
+          _               ↦ None);
+      None                ↦ None)
+
+amount : ℤ → Text
+  free ↦ (free * 10 + 0x20000000) / 0x40000000 ▷ (
+      0      ↦ "Less than 0.1 GiB";
+      tenths ↦
+          decimal (tenths / 10) ⧺ (tenths mod 10 ▷ (0 ↦ ""; part ↦ "." ⧺ decimal part)) ⧺ " GiB")
+
+test amount from "Rust's SystemNotice::from_notice, which rounds to tenths of a GiB"
+  0           ↦ "Less than 0.1 GiB"
+  1073741824  ↦ "1 GiB"
+  2684354560  ↦ "2.5 GiB"
+  53687092    ↦ "0.1 GiB"
+
+test unlabelled from "what an engine writes when it hands a turn to another model"
+  "Opus handed this turn off (cyber). Sonnet goes on."  ↦ "cyber"
+  "Another model goes on."                              ↦ ""

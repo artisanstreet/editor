@@ -1,0 +1,79 @@
+gives Rows, Cell ⊎, rows, squeezed, cells_between, lasting, frame_at
+
+use std/data/list (numbered, drop, last)
+use std/number/integer (larger)
+use std/text/text (characters, from_characters)
+
+Rows = List (List (Maybe Char))
+Cell = Cell {from : Maybe Char, to : Maybe Char}
+
+glyphs = ['A', 'C', 'D', 'E', 'G', 'L', 'N', 'O', 'P', 'R', 'S', 'T', 'U', 'Z']
+
+stagger = 0.018
+
+settling = 0.17
+
+tick = 0.034
+
+rows : List Text → Rows
+  lines ↦ map lines (line ↦ map (characters line) (c ↦ Some c))
+
+squeezed : Rows → Rows
+  shown ↦ map shown (row ↦ (#row > 2, row, last row) ▷ (
+      (True, first ∷ _, Some final) ↦ [first, final];
+      _                             ↦ row))
+
+cells_between : Rows × List Text → List (List Cell)
+  shown, target ↦ map (numbered shown) (n, row ↦ paired row (drop target n ▷ (
+      line ∷ _ ↦ characters line;
+      []       ↦ [])))
+
+paired : List (Maybe Char) × List Char → List Cell
+  [], []                  ↦ []
+  from ∷ rest, []         ↦ Cell from None ∷ paired rest []
+  [], to ∷ more           ↦ Cell None (Some to) ∷ paired [] more
+  from ∷ rest, to ∷ more  ↦ Cell from (Some to) ∷ paired rest more
+
+lasting : List (List Cell) → F64
+  cells ↦ settling + stagger * float (larger (fold cells 0 (count, row ↦ count + #row) - 1) 0)
+
+frame_at : List (List Cell) × F64 → Rows
+  cells, elapsed ↦ framed cells 0 elapsed
+
+framed : List (List Cell) × ℤ × F64 → Rows
+  [], _, _                 ↦ []
+  row ∷ rest, at, elapsed  ↦
+      map (numbered row) (n, cell ↦ letter cell (at + n) elapsed) ∷ framed rest (at + #row) elapsed
+
+letter : Cell × ℤ × F64 → Maybe Char
+  cell, index, elapsed ↦ own < 0.0 ▷ (
+      True  ↦ cell.from;
+      False ↦ own ≥ settling ▷ (True ↦ cell.to; False ↦ Some (glyph_at index (ticks own))))
+      where own = elapsed - stagger * float index
+
+ticks : F64 → ℤ
+  time ↦ whole_part (floor (time / tick)) ▷ (Some n ↦ n; None ↦ 0)
+
+glyph_at : ℤ × ℤ → Char
+  index, turn ↦ drop glyphs (mixed mod 14) ▷ (glyph ∷ _ ↦ glyph; [] ↦ 'A')
+      where mixed = ((index + 1) * 2654435761 + (turn + 1) * 40503) mod 4294967296
+
+spelled : Rows → List Text
+  shown ↦
+      map shown (row ↦ join (map row (cell ↦ cell ▷ (Some c ↦ from_characters [c]; None ↦ ""))) "|")
+
+toggling = cells_between (squeezed (rows ["AR", "TIS", "AN"])) ["TO", "GG", "LE"]
+
+toggled_after : F64 → List Text
+  share ↦ spelled (frame_at toggling (share * lasting toggling))
+
+test toggled_after from "editor-aqua tests/frame/scramble.rs"
+  1.0  ↦ ["T|O", "G|G", "L|E"]
+  2.0  ↦ ["T|O", "G|G", "L|E"]
+
+widened : List Text → List Text
+  target ↦ cells_between (rows ["AR", "TIS", "AN"]) target ▷ (cells ↦
+      spelled (frame_at cells (lasting cells)))
+
+test widened from "editor-aqua tests/frame/scramble.rs"
+  ["TO", "GG", "LE"] ↦ ["T|O", "G|G|", "L|E"]

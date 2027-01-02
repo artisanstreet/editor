@@ -1,0 +1,141 @@
+gives Looking ⊎, Grip ⊎, Room ⊎, Deed ⊎, unmoved, looked, held_in
+
+use client/album (Exhibit)
+use std/data/list (item)
+use std/number/float (magnitude, maximum, minimum)
+
+Grip    = OnPicture {from : F64 × F64, pan : F64 × F64} ⊎ OnBackdrop {from : F64 × F64}
+Looking = Looking {
+    zoom : F64,
+    pan : F64 × F64,
+    grip : Maybe Grip,
+    swipe : F64,
+    left : Maybe Text,
+    size : F64 × F64,
+    is_onward : Bool}
+Room    = Room {size : F64 × F64, fitted : F64 × F64}
+Deed    = Pressed {at : F64 × F64, is_picture : Bool}
+        ⊎ Dragged {at : F64 × F64, room : Room}
+        ⊎ Released (F64 × F64)
+        ⊎ Magnified {at : F64 × F64, factor : F64, room : Room}
+        ⊎ Turned Bool
+        ⊎ Spanned (F64 × F64)
+
+unmoved : Looking = Looking 1.0 (0.0, 0.0) None 0.0 None (1200.0, 858.0) True
+
+nearest = 8.0
+
+slop = 8.0
+
+least_swipe = 48.0
+
+looked : Exhibit × Looking × Deed → Maybe (Exhibit × Looking)
+  exhibit, looking, deed ↦ deed ▷ (
+      Pressed at True          ↦
+          Some (exhibit, looking {grip = Some (OnPicture at looking.pan), swipe = 0.0});
+      Pressed at False         ↦ Some (exhibit, looking {grip = Some (OnBackdrop at), swipe = 0.0});
+      Dragged at room          ↦ Some (exhibit, dragged exhibit looking at room);
+      Released at              ↦
+          released exhibit (looking {grip = None, swipe = 0.0}) looking.grip at;
+      Magnified at factor room ↦ Some (exhibit, magnified looking at factor room);
+      Spanned size             ↦ Some (exhibit, looking {size});
+      Turned is_onward         ↦ Some (turned exhibit looking is_onward))
+
+dragged : Exhibit × Looking × (F64 × F64) × Room → Looking
+  exhibit, looking, (x, y), room ↦ looking.grip ▷ (
+      Some (OnPicture (from, above) (pan_x, pan_y)) ↦ looking.zoom > 1.0 ▷ (
+          True  ↦ looking {pan = held_in (pan_x + x - from, pan_y + y - above) looking.zoom room};
+          False ↦ has_more exhibit ▷ (True ↦ looking {swipe = x - from}; False ↦ looking));
+      _ ↦ looking)
+
+released : Exhibit × Looking × Maybe Grip × (F64 × F64) → Maybe (Exhibit × Looking)
+  exhibit, looking, grip, (x, y) ↦ grip ▷ (
+      None                             ↦ Some (exhibit, looking);
+      Some (OnBackdrop (from, above))  ↦
+          magnitude (x - from) ≤ slop ∧ magnitude (y - above) ≤ slop ▷ (
+              True  ↦ None;
+              False ↦ Some (exhibit, looking));
+      Some (OnPicture (from, above) _) ↦ (x - from, y - above) ▷ ((across, down) ↦
+          looking.zoom ≤ 1.0
+                  ∧ magnitude across ≥ least_swipe
+                  ∧ magnitude across > magnitude down * 1.25
+              ▷ (
+                  True  ↦ Some (turned exhibit looking (across < 0.0));
+                  False ↦ Some (exhibit, looking))))
+
+magnified : Looking × (F64 × F64) × F64 × Room → Looking
+  looking, (x, y), factor, room ↦
+      maximum 1.0 (minimum nearest (looking.zoom * factor)) ▷ (zoom ↦
+      (zoom / looking.zoom, looking.pan, room.size) ▷ ((ratio, (pan_x, pan_y), (wide, tall)) ↦
+      looking {
+          zoom = zoom,
+          pan = held_in
+              (
+                  pan_x + (x - wide / 2.0 - pan_x) * (1.0 - ratio),
+                  pan_y + (y - tall / 2.0 - pan_y) * (1.0 - ratio))
+              zoom room}))
+
+held_in : (F64 × F64) × F64 × Room → F64 × F64
+  (x, y), zoom, Room (wide, tall) (fit_wide, fit_tall) ↦
+      (within x (fit_wide * zoom - wide), within y (fit_tall * zoom - tall))
+
+within : F64 × F64 → F64
+  at, spare ↦ maximum 0.0 (spare / 2.0) ▷ (reach ↦ maximum (0.0 - reach) (minimum reach at))
+
+has_more : Exhibit → Bool
+  Gallery keys _  ↦ #keys > 1
+  _               ↦ False
+
+turned : Exhibit × Looking × Bool → Exhibit × Looking
+  exhibit, looking, is_onward ↦ exhibit ▷ (
+      Gallery keys at ↦ at + (is_onward ▷ (True ↦ 1; False ↦ -1)) ▷ (next ↦
+          next < 0 ∨ next ≥ #keys ▷ (
+              True  ↦ (exhibit, looking);
+              False ↦ (
+                  Gallery keys next,
+                  unmoved {left = item keys at, size = looking.size, is_onward})));
+      _               ↦ (exhibit, looking))
+
+after : ℤ × List Deed → Maybe (ℤ × ℤ × (ℤ × ℤ) × ℤ)
+  count, deeds ↦ fold deeds (Some (Gallery (named count) 0, unmoved)) (so_far, deed ↦ so_far ▷ (
+          Some (exhibit, looking) ↦ looked exhibit looking deed;
+          None                    ↦ None))
+      ▷ (
+          Some (Gallery _ at, looking) ↦ looking.pan ▷ ((x, y) ↦
+              Some (at, rough (looking.zoom * 100.0), (rough x, rough y), rough looking.swipe));
+          _                            ↦ None)
+      where named = (n ↦ n = 1 ▷ (True ↦ ["a"]; False ↦ ["a", "b"]))
+
+rough : F64 → ℤ
+  x ↦ whole_part (floor (x + 0.5)) ▷ (Some n ↦ n; None ↦ 0)
+
+yard : Room = Room (800.0, 600.0) (400.0, 400.0)
+
+test after from "editor-ui tests/ui/media/preview.rs"
+  (2, [Turned False])  ↦ Some (0, 100, (0, 0), 0)
+  (2, [Turned True, Turned True])  ↦ Some (1, 100, (0, 0), 0)
+  (2, [Pressed (400.0, 300.0) True, Dragged (380.0, 300.0) yard])          ↦
+      Some (0, 100, (0, 0), -20)
+  (1, [Pressed (400.0, 300.0) True, Dragged (380.0, 300.0) yard])          ↦
+      Some (0, 100, (0, 0), 0)
+  (2, [Pressed (400.0, 300.0) True, Released (340.0, 310.0)])              ↦
+      Some (1, 100, (0, 0), 0)
+  (2, [Pressed (400.0, 300.0) True, Released (340.0, 360.0)])              ↦
+      Some (0, 100, (0, 0), 0)
+  (2, [Pressed (10.0, 10.0) False, Released (12.0, 9.0)])                  ↦ None
+  (2, [Pressed (10.0, 10.0) False, Released (40.0, 9.0)])                  ↦
+      Some (0, 100, (0, 0), 0)
+  (1, [Pressed (400.0, 300.0) True, Released (400.0, 300.0)])              ↦
+      Some (0, 100, (0, 0), 0)
+  (1, [Magnified (400.0, 300.0) 100.0 yard])                               ↦
+      Some (0, 800, (0, 0), 0)
+  (1, [Magnified (500.0, 300.0) 4.0 yard])                                 ↦
+      Some (0, 400, (-300, 0), 0)
+  (1, [Magnified (500.0, 300.0) 4.0 yard, Magnified (0.0, 0.0) 0.1 yard])  ↦
+      Some (0, 100, (0, 0), 0)
+  (
+      1,
+      [
+          Magnified (400.0, 300.0) 4.0 yard,
+          Pressed (400.0, 300.0) True,
+          Dragged (2000.0, 310.0) yard])  ↦ Some (0, 400, (400, 10), 0)

@@ -1,0 +1,117 @@
+gives image_marks, in_order, mark_of, is_mark, places_of, written, drawn, lists_only,
+    without_strangers
+
+use editing (between)
+use std/data/list (any, drop, find_first, flat_map, range, take, unique_by, zip)
+use std/text/text (characters, from_characters, is_digit, is_letter, starts_with)
+use text/spacing (is_space)
+
+image_mark : ℤ → Text
+  n ↦ "[Image " ⧺ decimal (n + 1) ⧺ "]"
+
+image_marks : Text × ℤ → List (ℤ × ℤ × ℤ)
+  _, 0         ↦ []
+  text, count  ↦ marks_from (characters text) 0 (map (range 0 (count - 1)) (n ↦ (n, image_mark n)))
+
+marks_from : List Char × ℤ × List (ℤ × Text) → List (ℤ × ℤ × ℤ)
+  [], _, _               ↦ []
+  '[' ∷ rest, at, marks  ↦ (find_first marks ((_, mark) ↦
+              starts_with (from_characters ('[' ∷ rest)) mark)
+          ▷ (Some (n, mark) ↦ [(at, at + #(bytes mark), n)]; None ↦ []))
+      ⧺ marks_from rest (at + 1) marks
+  c ∷ rest, at, marks    ↦ marks_from rest (at + #(bytes (text c))) marks
+
+in_order : Text × List Text → List Text
+  _, [only]       ↦ [only]
+  text, pictures  ↦ map (unique_by named ((n, _) ↦ decimal n)) ((_, picture) ↦ picture)
+      where all   = zip (range 0 (#pictures)) pictures,
+            named = flat_map (image_marks text (#pictures)) ((_, _, n) ↦
+                    keep all ((at, _) ↦ at = n)) ⧺ all
+
+first_mark = 0x10e000
+
+mark_count = 0x1ffe
+
+mark_of : ℤ → Text
+  id ↦ first_mark + id mod mark_count ▷ (n ↦ text (scalar n) when n ∈ 0x10e000‥0x10fffd; _ ↦ "")
+
+places_of : Text × Text → List ℤ
+  words, mark ↦ places_from (characters words) 0 mark
+
+places_from : List Char × ℤ × Text → List ℤ
+  [], _, _            ↦ []
+  c ∷ rest, at, mark  ↦
+      (text c = mark ▷ (True ↦ [at]; False ↦ [])) ⧺ places_from rest (at + #(bytes (text c))) mark
+
+is_mark : Char → Bool
+  c ↦ code c ∈ 0x10e000‥0x10fffd
+
+written : Text × List ℤ → Text
+  words, ids ↦ join (named (characters words) (numbers ids) False False) ""
+
+numbers : List ℤ → List (Text × Text)
+  ids ↦ map (zip (range 0 (#ids)) ids) ((n, id) ↦ (mark_of id, image_mark n))
+
+named : List Char × List (Text × Text) × Bool × Bool → List Text
+  [], _, _, _                          ↦ []
+  c ∷ rest, names, _, after_mark       ↦
+      (spaced_from after_mark c ⧺ text c) ∷ named rest names (parts_from c) False
+      when ¬ is_mark c
+  c ∷ rest, names, before, after_mark  ↦ find_first names ((mark, _) ↦ mark = text c) ▷ (
+      Some (_, name) ↦
+          ((before ∨ after_mark ▷ (True ↦ " "; False ↦ "")) ⧺ name) ∷ named rest names False True;
+      None           ↦ named rest names before after_mark)
+
+spaced_from : Bool × Char → Text
+  after_mark, c ↦ after_mark ∧ (is_letter c ∨ is_digit c ∨ c = '(' ∨ c = '[') ▷ (
+      True  ↦ " ";
+      False ↦ "")
+
+parts_from : Char → Bool
+  c ↦ is_letter c ∨ is_digit c ∨ c = '!'
+
+drawn : Text × List ℤ → Text
+  words, ids ↦ join (drawn_from words 0 (image_marks words (#ids)) ids) ""
+
+drawn_from : Text × ℤ × List (ℤ × ℤ × ℤ) × List ℤ → List Text
+  words, at, [], _                         ↦ [between words at (#(bytes words))]
+  words, at, (from, until, n) ∷ rest, ids  ↦
+      between words at from ∷ map (take (drop ids n) 1) mark_of ⧺ drawn_from words until rest ids
+
+lists_only : Text × ℤ → Bool
+  words, count ↦ count > 0
+      ∧ keep (characters words) (c ↦ ¬ is_space c) = flat_map (range 0 (count - 1)) (n ↦
+          keep (characters (image_mark n)) (c ↦ ¬ is_space c))
+
+without_strangers : Text × List ℤ → Text
+  words, ids ↦ any (characters words) (c ↦ is_mark c ∧ ¬ is_known c) ▷ (
+      False ↦ words;
+      True  ↦ from_characters (keep (characters words) (c ↦ ¬ is_mark c ∨ is_known c)))
+      where is_known = (c ↦ any ids (id ↦ mark_of id = text c))
+
+test image_marks from "crates/artisan-mentions/src/lib.rs"
+  ("é [Image 2], [Image 1] and [Image 12]", 2)  ↦ [(3, 12, 1), (14, 23, 0)]
+  ("[Image 1]", 0)                              ↦ []
+
+test in_order from "editor-conversation src/conversation/view/factory/blobs.rs, attachment_order"
+  ("first [Image 3], then [Image 1]", ["a", "b", "c"])  ↦ ["c", "a", "b"]
+  ("[Image 1]", ["a"])                                  ↦ ["a"]
+
+test written from "editor-composer tests/composer/image_marks.rs"
+  ("Make \u{10e029} look like \u{10e028}, then\u{10e028}stop", [40, 41])  ↦
+      "Make [Image 2] look like [Image 1], then [Image 1] stop"
+  ("\u{10e001}\u{10e002}(see)", [1, 2])  ↦ "[Image 1] [Image 2] (see)"
+  ("a \u{10e009}b", [3])                 ↦ "a b"
+
+test drawn from "editor-composer tests/composer/image_marks.rs"
+  ("[Image 1] and [Image 2], [Image 01], [Image 0]", [7]) ↦
+      "\u{10e007} and [Image 2], [Image 01], [Image 0]"
+
+test lists_only from "editor-composer tests/composer/image_marks.rs"
+  ("[Image 1] \n[Image 2]", 2)  ↦ True
+  ("[Image 2] [Image 1]", 2)    ↦ False
+  ("[Image 1] here", 1)         ↦ False
+  ("", 0)                       ↦ False
+
+test without_strangers from "editor-composer src/composer/controller.rs, follow_marks"
+  ("a\u{10e001}b\u{10e002}", [2]) ↦ "ab\u{10e002}"

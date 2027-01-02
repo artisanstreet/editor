@@ -1,0 +1,131 @@
+gives Reading ⊎, captioned, note_card, readout, vacant, ticked, tagged, within, sized, cut, listed,
+    restoring
+
+use client/buttons (hovering)
+use client/icons as icons
+use client/parts (at, behind, column, full, none, same)
+use client/shapes (ridge)
+use client/state (Message)
+use client/talk/rich/handling (Handling, sizing)
+use client/theme (Tones, raised, sheet_shade, veiled)
+use client/words as words
+use colour (Colour)
+use element (Element, Lettering, Mark, Paint, look, box, phrase, sliding)
+use flex (Pack)
+use geometry (Rect)
+use layout (Align, Frame, Length, Sides, even, frame, spaced)
+use std/number/float (maximum, minimum)
+use text/paragraph (Flowing)
+
+Reading = Reading {swatch : Maybe Colour, label : Text, value : Text}
+
+captioned : Text × Colour → Element Message
+  text, ink ↦ phrase text ((words.within words.caption ink) {flowing = Some Lines})
+
+note_card : Tones × Frame × List (Element Message) → Element Message
+  t, place, children ↦ (box (place {flow = column.flow, shrink = 0.0, padding = even 16.0})
+      (children
+          ⧺ [behind (width, height ↦
+              [Drafted (ridge t width height 10.4) (Rect 0.0 0.0 width height)])]))
+      {
+          look = (_ ↦
+              look {fill = Some (raised t t.card 1.0), radii = same 10.4, halos = sheet_shade t}),
+          floats = True}
+
+readout : Tones × F64 × Bool × Text × List Reading → Element Message
+  t, x, is_low, title, readings ↦ box
+      (frame {
+          width = full,
+          pinned = Some (is_low ▷ (
+              True  ↦ Sides none Auto none (Pixels 6.0);
+              False ↦ Sides none (Pixels 6.0) none Auto))})
+      (x > 0.55 ▷ (
+          True  ↦ [box
+              (frame {width = Share x, pack = AtEnd, padding = Sides none none (Pixels 10.0) none})
+              [card]];
+          False ↦ [
+              box (frame {width = Share x, shrink = 0.0}) [],
+              box (frame {padding = Sides (Pixels 10.0) none none none}) [card]]))
+      where card = note_card t
+                (spaced (frame {least_width = Pixels 140.0, most_width = Pixels 280.0}) 4.0)
+                ((title ▷ (
+                        "" ↦ [];
+                        _  ↦ [phrase title
+                            ((words.within words.label t.muted) {
+                                weight = Some 600,
+                                flowing = Some Lines})])) ⧺ map readings (one ↦ told t one))
+
+told : Tones × Reading → Element Message
+  t, one ↦ box (frame {align = Centred, gap = Pixels 8.0})
+      ((one.swatch ▷ (
+              Some ink ↦ [(box (frame {width = Pixels 8.0, height = Pixels 8.0, shrink = 0.0}) []) {
+                  look = (_ ↦ look {fill = Some (Solid ink), radii = same 4.0})}];
+              None     ↦ []))
+          ⧺ [
+              box (frame {grow = 1.0, least_width = none}) [captioned one.label t.muted],
+              captioned one.value t.text])
+
+vacant : Tones × Text → Element Message
+  t, text ↦ (box
+      (column {
+          width = full,
+          least_width = none,
+          least_height = Pixels 72.0,
+          padding = even 12.0,
+          align = Centred,
+          pack = AtMiddle})
+      [phrase text (words.within words.label t.muted)])
+      {look = (_ ↦ look {fill = Some (Solid (veiled t.text 0.1)), radii = same 10.4})}
+
+within : F64 → F64
+  share ↦ maximum 0.0 (minimum 1.0 share)
+
+ticked : Tones × F64 × Text → Element Message
+  t, share, text ↦ box (frame {width = full, height = Pixels 16.0, pinned = Some (at 0.0 0.0)}) [
+      box (frame {width = Share share, shrink = 0.0}) [],
+      box (frame {width = none, height = Pixels 16.0}) [box
+          (frame {
+              width = Pixels 88.0,
+              height = Pixels 16.0,
+              pinned = Some (at (-44.0) 0.0),
+              pack = AtMiddle,
+              clips = True})
+          [captioned text t.muted]]]
+
+tagged : Tones × F64 × F64 × Text × Colour → Element Message
+  t, share, top, text, ink ↦
+      box (frame {width = full, pinned = Some (at 0.0 top)}) (within share ▷ (x ↦ x > 0.7 ▷ (
+          True  ↦ [box
+              (frame {width = Share x, pack = AtEnd, padding = Sides none none (Pixels 2.0) none})
+              [label]];
+          False ↦ [
+              box (frame {width = Share x, shrink = 0.0}) [],
+              box (frame {padding = Sides (Pixels 2.0) none none none}) [label]])))
+      where label = (box
+                (frame {
+                    most_width = Pixels 220.0,
+                    clips = True,
+                    padding = Sides (Pixels 4.0) none (Pixels 4.0) none})
+                [captioned text ink])
+                {
+                    look = (_ ↦
+                        look {fill = Some (Solid (veiled t.background 0.7)), radii = same 4.0})}
+
+sized : Handling × Text → (F64 × F64 → Maybe Message)
+  handling, key ↦ (width, height ↦ size width height ▷ (
+      Some message ↦ Some (Handled message);
+      None         ↦ None))
+      where size = sizing handling key
+
+cut : Text × Lettering → Element Message
+  text, lettering ↦ phrase text (lettering {flowing = Some Trimmed})
+
+listed : ℤ × F64 × Element Message → Element Message
+  count, tall, rows ↦ count > 10 ▷ (
+      True  ↦ (box (column {width = full, height = Pixels (tall * 10.0)}) [rows]) {
+          slides = Some sliding};
+      False ↦ rows)
+
+restoring : Tones × Message → Element Message
+  t, message ↦ box (frame {pinned = Some (Sides Auto (Pixels 12.0) (Pixels 12.0) Auto)}) [hovering t
+      icons.arrow_back_up 20.0 10.4 message]

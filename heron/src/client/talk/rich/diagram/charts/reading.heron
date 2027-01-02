@@ -1,0 +1,26 @@
+gives number, listed, called, midline, hung
+
+use client/talk/rich/diagram/scene (Anchor, Ink, Shape)
+use client/talk/rich/diagram/source (keyword, parted, unquoted)
+use geometry (Point)
+use std/number/float (read_float)
+use std/text/text (split_once, trim)
+
+number : Text → Maybe F64
+  text ↦ read_float (trim text) ▷ (found ↦ Some found; ✗ _ ↦ None)
+
+listed : Text → List Text
+  text ↦ split_once text "["
+      ▷ (
+          Some (_, rest) ↦ split_once rest "]" ▷ (Some (inside, _) ↦ inside; None ↦ rest);
+          None           ↦ text)
+      ▷ (inside ↦ keep (map (parted inside ',') unquoted) (one ↦ one ≠ ""))
+
+called : Text × Text → Maybe Text
+  line, word ↦ keyword line word ▷ (Some rest ↦ Some (unquoted rest); None ↦ None)
+
+midline : Text × Point × Anchor × F64 × Ink → Shape
+  text, (x, y), anchor, size, ink ↦ Word text (x, y + size * 0.27275) anchor size ink 400
+
+hung : Text × Point × Anchor × F64 × Ink → Shape
+  text, (x, y), anchor, size, ink ↦ Word text (x, y + size * 0.7708) anchor size ink 400

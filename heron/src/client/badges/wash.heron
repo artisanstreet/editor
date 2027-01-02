@@ -1,0 +1,105 @@
+gives painted
+
+use client/theme (Mode)
+use std/format/picture (Picture, Raster, picture, raster, with_channels, with_eight_bits)
+use std/number/float (maximum, minimum)
+use std/number/integer (larger, smaller)
+
+Seen = Seen {total : F64, weight : F64, left : ℤ, top : ℤ, right : ℤ, low : ℤ}
+Size = Size {width : ℤ, height : ℤ}
+
+largest = 128
+
+painted : Picture × Mode → Maybe Picture
+  found, mode ↦ raster (with_channels (with_eight_bits found) 4) ▷ (p ↦
+      p.width > largest ∨ p.height > largest ▷ (
+          True  ↦ None;
+          False ↦ looked p.pixels (Size p.width p.height) 0 (Seen 0.0 0.0 p.width p.height 0 0)
+              ▷ (seen ↦ seen.right = 0 ▷ (
+                  True  ↦ None;
+                  False ↦ washed p.pixels (Size p.width p.height) seen mode))))
+
+looked : Array Byte × Size × ℤ × Seen → Seen
+  trust finishes
+  src, size, at, seen  ↦ seen   when at ≥ size.width * size.height
+  src, size, at, seen  ↦ looked src size (at + 1) (alpha = 0 ▷ (
+      True  ↦ seen;
+      False ↦ Seen (seen.total + light src (4 * at) * float alpha) (seen.weight + float alpha)
+          (smaller seen.left x) (smaller seen.top y) (larger seen.right (x + 1))
+          (larger seen.low (y + 1))))
+      where alpha = item_at src (4 * at + 3),
+            x     = at mod size.width,
+            y     = at / size.width
+
+light : Array Byte × ℤ → F64
+  src, at ↦ (0.2126 * float (item_at src at) + 0.7152 * float (item_at src (at + 1))
+          + 0.0722 * float (item_at src (at + 2))) / 255.0
+
+washed : Array Byte × Size × Seen × Mode → Maybe Picture
+  src, size, seen, mode ↦ picture size.width size.height 4
+          (freeze
+              (each_dot src size seen (seen.total / seen.weight) is_fine mode 0
+                  (array (size.width * size.height * 4) 0)))
+      ▷ (made ↦ Some made; ✗ _ ↦ None)
+      where cover   = seen.weight
+                / (255.0 * float (seen.right - seen.left) * float (seen.low - seen.top)),
+            is_fine = larger size.width size.height ≥ 96 ∧ cover < 0.32
+
+each_dot : Array Byte × Size × Seen × F64 × Bool × Mode × ℤ × (Array Byte)¹ → (Array Byte)¹
+  trust finishes
+  _, size, _, _, _, _, at, made                      ↦ made   when at ≥ size.width * size.height
+  src, size, seen, average, is_fine, mode, at, made  ↦
+      each_dot src size seen average is_fine mode (at + 1)
+          (dot src size seen average is_fine mode (at mod size.width) (at / size.width) made)
+
+dot : Array Byte × Size × Seen × F64 × Bool × Mode × ℤ × ℤ × (Array Byte)¹ → (Array Byte)¹
+  src, size, seen, average, is_fine, mode, x, y, made ↦
+      x < seen.left ∨ x ≥ seen.right ∨ y < seen.top ∨ y ≥ seen.low ∨ alpha = 0 ▷ (
+          True  ↦ made;
+          False ↦ put_at (put_at (put_at (put_at made to grey) (to + 1) grey) (to + 2) grey)
+              (to + 3) alpha)
+      where at            = 4 * (y * size.width + x),
+            (from, alpha) = is_fine ▷ (
+                True  ↦ reinforced src size x y at;
+                False ↦ (at, item_at src (at + 3))),
+            across        = x - seen.left + (size.width - (seen.right - seen.left)) / 2,
+            down          = y - seen.top + (size.height - (seen.low - seen.top)) / 2,
+            to            = 4 * (down * size.width + across),
+            dx            = ((float across + 0.5) / float size.width - 0.5) / 1.3,
+            dy            = ((float down + 0.5) / float size.height - 1.25) / 1.4,
+            grey          =
+                shade mode ((average - light src from) * 0.75 + root (dx * dx + dy * dy))
+
+reinforced : Array Byte × Size × ℤ × ℤ × ℤ → ℤ × Byte
+  src, size, x, y, at ↦ fold [(larger 0 (x - 1), y), (x + 1, y), (x, larger 0 (y - 1)), (x, y + 1)]
+      (at, item_at src (at + 3))
+      ((from, alpha), (a, b) ↦ a < size.width ∧ b < size.height ▷ (
+          False ↦ (from, alpha);
+          True  ↦ other - other / 4 > alpha ▷ (
+              True  ↦ (4 * (b * size.width + a), (other - other / 4) mod 256);
+              False ↦ (from, alpha))
+              where other = item_at src (4 * (b * size.width + a) + 3)))
+
+shade : Mode × F64 → Byte
+  Light, far  ↦ between far (0.0, 174.0) (0.25, 121.0) (0.58, 78.0) (0.92, 39.0)
+  Dark, far   ↦ between far (0.0, 250.0) (0.16, 236.0) (0.57, 194.0) (0.92, 154.0)
+
+between : F64 × (F64 × F64) × (F64 × F64) × (F64 × F64) × (F64 × F64) → Byte
+  far, a, (b, grey_b), (c, grey_c), d ↦ far < b ▷ (
+      True  ↦ along far a (b, grey_b);
+      False ↦ far < c ▷ (True ↦ along far (b, grey_b) (c, grey_c); False ↦ along far (c, grey_c) d))
+
+along : F64 × (F64 × F64) × (F64 × F64) → Byte
+  far, (start, from), (end, to) ↦ whole_part
+          (nearest (from + (to - from) * maximum 0.0 (minimum 1.0 ((far - start) / (end - start)))))
+      ▷ (Some n ↦ n mod 256; None ↦ 0)
+
+test dark_shade from "editor-ui src/ui/project_mark/gradient.rs"
+  (0.0 - 1.0)  ↦ 250
+  0.08         ↦ 243
+  0.16         ↦ 236
+  0.92         ↦ 154
+  3.0          ↦ 154
+
+dark_shade : F64 → ℤ
+  far ↦ shade Dark far

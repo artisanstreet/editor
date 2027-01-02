@@ -1,0 +1,37 @@
+gives Details ⊎, Asking ⊎, no_details, asked, answered, arrived, refused
+
+use api/inspector (InspectorSummary)
+use content (Rows)
+
+Asking  = Idle ⊎ Out ⊎ Behind
+Details = Details {summary : InspectorSummary, trouble : Maybe Text, asking : Asking}
+
+no_details : Details = Details (InspectorSummary None [] 0 [] [] [] (Rows []) None [] 0) None Idle
+
+asked : Details → Details × Bool
+  details ↦ details.asking ▷ (
+      Idle ↦ (details {asking = Out}, True);
+      _    ↦ (details {asking = Behind}, False))
+
+arrived : Details × InspectorSummary → Details
+  details, summary ↦ details {summary, trouble = None}
+
+refused : Details × Text → Details
+  details, why ↦ details {trouble = Some why}
+
+answered : Details → Details × Bool
+  details ↦ details.asking ▷ (
+      Behind ↦ (details {asking = Out}, True);
+      _      ↦ (details {asking = Idle}, False))
+
+questions_of : List Text → List Bool
+  steps ↦ (fold steps (no_details, []) ((details, sent), step ↦
+          (step = "ask" ▷ (True ↦ asked details; False ↦ answered details)) ▷ ((next, is_sent) ↦
+          (next, sent ⧺ [is_sent]))))
+      ▷ ((_, sent) ↦ sent)
+
+test questions_of from
+    "one question is out at a time, and whatever changed meanwhile is asked once more"
+  ["ask", "answer"]                          ↦ [True, False]
+  ["ask", "ask", "ask", "answer", "answer"]  ↦ [True, False, False, True, False]
+  ["ask", "ask", "refuse", "refuse"]         ↦ [True, False, True, False]

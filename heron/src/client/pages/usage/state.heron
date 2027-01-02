@@ -1,0 +1,86 @@
+gives UsageState ⊎, UsageMessage ⊎, UsageErrand ⊎, History ⊎, first, opened, step
+
+use api/engine (EngineId, display_name)
+use client/forge/book (Book)
+use client/limits (Metered, is_metered, is_stale)
+use client/pages/usage/history (Bucket)
+use client/pages/usage/story (Story, story_of)
+use std/data/list (any, flat_map)
+use std/time/zone (Zone, utc)
+
+History      = Waiting ⊎ Ready (List Bucket) ⊎ Missing Text
+UsageState   = UsageState {
+    zone : Zone,
+    history : History,
+    story : Maybe Story,
+    is_counting : Bool,
+    refreshing : List EngineId,
+    problem : Maybe Text,
+    picked : Maybe EngineId,
+    stretch : Maybe ℤ}
+UsageMessage = Left
+             ⊎ Ticked
+             ⊎ Counted Zone (List Bucket)
+             ⊎ Uncounted Text
+             ⊎ Refreshing
+             ⊎ Refreshed EngineId (Maybe Text)
+             ⊎ Narrowed (Maybe EngineId)
+             ⊎ Inspected (Maybe ℤ)
+             ⊎ MenuOpened
+UsageErrand  = Count ⊎ Refresh EngineId ⊎ RefreshLimits EngineId
+
+first : UsageState = UsageState utc Waiting None False [] None None None
+
+opened : UsageState × Book → UsageState × List UsageErrand
+  state, book ↦ book.is_reached ▷ (
+      True  ↦ refreshed (state {stretch = None}) book;
+      False ↦ (state {stretch = None}, []))
+
+refreshed : UsageState × Book → UsageState × List UsageErrand
+  state, book ↦ asking (state {is_counting = True, problem = None})
+          (flat_map book.metered (one ↦ is_metered one ▷ (True ↦ [one.engine]; False ↦ [])))
+          (engine ↦ Refresh engine)
+      ▷ ((next, errands) ↦ (next, state.is_counting ▷ (True ↦ errands; False ↦ Count ∷ errands)))
+
+asking : UsageState × List EngineId × (EngineId → UsageErrand) → UsageState × List UsageErrand
+  state, engines, errand ↦ (state {refreshing = state.refreshing ⧺ fresh}, map fresh errand)
+      where fresh = keep engines (engine ↦ ¬ any state.refreshing (e ↦ e = engine))
+
+step : UsageState × Book × ℤ × UsageMessage → UsageState × List UsageErrand
+  state, _, _, Left                         ↦ (state {stretch = None}, [])
+  state, book, now, Ticked                  ↦ is_unread state ∧ book.is_reached ▷ (
+      True  ↦ refreshed state book;
+      False ↦ (retold state now, []))
+  state, _, now, Counted zone rows          ↦
+      (retold (state {zone, history = Ready rows, is_counting = False}) now, [])
+  state, _, _, Uncounted why                ↦ (
+      state {
+          history =
+              Missing ("Token history unavailable. Check the connection and Forge version. " ⧺ why),
+          story = None,
+          is_counting = False},
+      [])
+  state, book, _, Refreshing                ↦ refreshed state book
+  state, _, _, Refreshed engine None        ↦ (without state engine, [])
+  state, _, _, Refreshed engine (Some why)  ↦ (
+      (without state engine) {
+          problem = Some ("Couldn't refresh " ⧺ display_name engine ⧺ "'s limits. " ⧺ why)},
+      [])
+  state, _, now, Narrowed picked            ↦ (retold (state {picked, stretch = None}) now, [])
+  state, _, _, Inspected stretch            ↦ (state {stretch}, [])
+  state, book, now, MenuOpened              ↦ asking state
+      (flat_map book.metered (one ↦ book.is_reached ∧ is_stale one now ▷ (
+          True  ↦ [one.engine];
+          False ↦ [])))
+      (engine ↦ RefreshLimits engine)
+
+is_unread : UsageState → Bool
+  state ↦ state.history ▷ (Waiting ↦ ¬ state.is_counting; _ ↦ False)
+
+without : UsageState × EngineId → UsageState
+  state, engine ↦ state {refreshing = keep state.refreshing (e ↦ e ≠ engine)}
+
+retold : UsageState × ℤ → UsageState
+  state, now ↦ state.history ▷ (
+      Ready rows ↦ state {story = Some (story_of rows state.zone now state.picked)};
+      _          ↦ state {story = None})

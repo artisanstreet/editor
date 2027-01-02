@@ -1,0 +1,78 @@
+gives Group ⊎, groups_in, reset_told, checked_told, percent_left
+
+use api/usage (UsageCadence, UsageLimits, UsageReset, UsageWindow, reset_from)
+use client/counting (counted, grouped)
+use client/limits (readable)
+use std/data/list (every, flat_map, largest)
+use std/number/integer (larger, smaller)
+
+Group = Group {title : Text, windows : List UsageWindow}
+
+groups_in : UsageLimits → List Group
+  limits ↦ flat_map [(Session, "Session"), (Week, "Weekly"), (Month, "Monthly"), (Other, "Usage")]
+      ((cadence, title) ↦ keep windows (window ↦ window.cadence = cadence) ▷ (
+          []  ↦ [];
+          all ↦ [Group title (keep all is_general ⧺ keep all (window ↦ ¬ is_general window))]))
+      where windows = readable limits
+
+is_general : UsageWindow → Bool
+  window ↦ window.scope = None
+
+lowered : Text → Text
+  "Session"  ↦ "session"
+  "Weekly"   ↦ "weekly"
+  "Monthly"  ↦ "monthly"
+  _          ↦ "usage"
+
+reset_told : Group × ℤ → Maybe Text
+  group, now ↦ every group.windows (window ↦ window.resets_at ≠ None) ▷ (
+      True  ↦ largest (flat_map group.windows (window ↦ window.resets_at ▷ (
+              Some at ↦ [at];
+              None    ↦ [])))
+          ▷ (
+              Some at ↦
+                  Some ("Your " ⧺ lowered group.title ⧺ " limit " ⧺ when_told (reset_from at now));
+              None    ↦ None);
+      False ↦ None)
+
+when_told : UsageReset → Text
+  Ahead left  ↦ "resets in " ⧺ remaining left ⧺ "."
+  AboutNow    ↦ "resets right about now."
+  Passed      ↦ "has reset since the last check."
+
+remaining : ℤ → Text
+  left ↦ minutes ▷ (
+      n ↦ counted n "minute" when n < 60;
+      n ↦ counted ((n + 59) / 60) "hour" when n < 24 * 60;
+      n ↦ counted ((n + 24 * 60 - 1) / (24 * 60)) "day")
+      where minutes = larger 1 ((left + 59999) / 60000)
+
+checked_told : ℤ → Text
+  passed ↦ larger 0 (passed / 60000) ▷ (
+      n ↦ "Last checked now" when n < 1;
+      n ↦ "Last checked " ⧺ grouped n ⧺ " min ago" when n < 60;
+      n ↦ "Last checked " ⧺ grouped (n / 60) ⧺ " hr ago" when n < 24 * 60;
+      n ↦ "Last checked " ⧺ grouped (n / (24 * 60)) ⧺ " d ago")
+
+percent_left : F64 → ℤ
+  used ↦ larger 0 (smaller 100 (100 - (whole_part (used + 0.5) ▷ (Some n ↦ n; None ↦ 0))))
+
+test remaining from "editor-sidebar sidebar/usage.rs, remaining"
+  1         ↦ "1 minute"
+  60001     ↦ "2 minutes"
+  3540001   ↦ "1 hour"
+  3600001   ↦ "2 hours"
+  82800001  ↦ "24 hours"
+  86399999  ↦ "1 day"
+  86400001  ↦ "2 days"
+
+test checked_told from "editor-sidebar sidebar/usage.rs, checked_label"
+  -5000      ↦ "Last checked now"
+  60000      ↦ "Last checked 1 min ago"
+  3600000    ↦ "Last checked 1 hr ago"
+  172800000  ↦ "Last checked 2 d ago"
+
+test percent_left from "editor-sidebar sidebar/usage.rs, remaining_percent"
+  0.4   ↦ 100
+  84.6  ↦ 15
+  99.5  ↦ 0

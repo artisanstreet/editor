@@ -1,0 +1,73 @@
+gives Asset ⊎, assets_of, shots_in, sounds_in, sculpts_in, sketches_in
+
+use api/media (Medium)
+use client/forge/pictures (picture_key, thumb_edge, wide_edge)
+use client/solids/state (Sculpt)
+use client/reply (Edge, Embed, Passage, code_of, passages)
+use client/talk/rich/audio/model (Track)
+use client/talk/rich/compare/model (Comparison, Side)
+use client/talk/rich/fence (Block, Envelope, Fence, fence_of)
+use client/talk/rich/model/model (Model, sculpt_of)
+use client/talk/rich/media/source (Source, picture_source, source_key, source_of)
+use client/talk/turns as turns
+use std/data/list (any, flat_map)
+use std/text/text (holds)
+
+Asset = Shot Text ⊎ Clip Text ⊎ Statue Sculpt ⊎ Plan Text
+Found = Seen Source ⊎ Heard Source ⊎ Turned Model ⊎ Planned Text
+
+assets_of : Text × Text × turns.Block → List Asset
+  thread, item, shown ↦ shown ▷ (
+      turns.Prompted "" [hash] _   ↦ [Shot (picture_key hash wide_edge)];
+      turns.Prompted text hashes _ ↦
+          map hashes (hash ↦ Shot (picture_key hash thumb_edge)) ⧺ keys_in thread item text;
+      turns.Pictured hash          ↦ [Shot (picture_key hash wide_edge)];
+      turns.Replied text           ↦ keys_in thread item text;
+      _                            ↦ [])
+
+shots_in : List Asset → List Text
+  assets ↦ flat_map assets (asset ↦ asset ▷ (Shot key ↦ [key]; _ ↦ []))
+
+sounds_in : List Asset → List Text
+  assets ↦ flat_map assets (asset ↦ asset ▷ (Clip key ↦ [key]; _ ↦ []))
+
+sculpts_in : List Asset → List Sculpt
+  assets ↦ flat_map assets (asset ↦ asset ▷ (Statue sculpt ↦ [sculpt]; _ ↦ []))
+
+sketches_in : List Asset → List Text
+  assets ↦ flat_map assets (asset ↦ asset ▷ (Plan source ↦ [source]; _ ↦ []))
+
+keys_in : Text × Text × Text → List Asset
+  thread, item, text ↦ map (sources_in text) (found ↦ found ▷ (
+      Seen source  ↦ Shot (picture_source thread item source);
+      Heard source ↦ Clip (source_key thread item source);
+      Turned model ↦ Statue (sculpt_of thread item model);
+      Planned text ↦ Plan text))
+
+sources_in : Text → List Found
+  text ↦ any ["](", "image-compare", "artisan-audio", "artisan-model", "mermaid", "]["] (sign ↦
+          holds text sign)
+      ▷ (False ↦ []; True ↦ flat_map (passages text) (p ↦ embedded p.embeds ⧺ fenced p))
+
+embedded : List Embed → List Found
+  embeds ↦ flat_map embeds (one ↦ one.medium ▷ (
+      Picture ↦ [Seen (source_of one.source)];
+      Sound   ↦ [Heard (source_of one.source)];
+      Film    ↦ []))
+
+fenced : Passage → List Found
+  p ↦ p.edge ▷ (
+      Closed language ↦ fence_of language True (code_of p) ▷ (
+          Ready (Envelope (Compared c) _ _ _)     ↦ [Seen c.before.source, Seen c.after.source];
+          Ready (Envelope (Played tracks) _ _ _)  ↦ map tracks (track ↦ Heard track.source);
+          Ready (Envelope (Modelled model) _ _ _) ↦ [Turned model];
+          Sketched source                         ↦ [Planned source];
+          _ ↦ []);
+      _               ↦ [])
+
+test sources_in from "editor-ui src/ui/markdown/presenter/links.rs"
+  "no pictures"  ↦ []
+  "![a](a.png) [b](b.wav) [c](https://d.e/c.jpg)"  ↦
+      [Seen (Filed "a.png" False), Heard (Filed "b.wav" False), Seen (Web "https://d.e/c.jpg")]
+  "```artisan-image-compare\n{\"before\":{\"src\":\"a.png\"},\"after\":{\"src\":\"~/b.png\"}}\n```"  ↦
+      [Seen (Filed "a.png" False), Seen (Filed "b.png" True)]

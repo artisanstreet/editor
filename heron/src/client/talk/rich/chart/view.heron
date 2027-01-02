@@ -1,0 +1,215 @@
+gives chart_view
+
+use client/buttons (pictured, Weight)
+use client/icons as icons
+use client/parts (at, behind, column, full, growing, none, pressing, same)
+use client/shapes (pane, rimmed)
+use client/state (Message)
+use client/talk/rich/amounts (percent, reading)
+use client/talk/rich/chart/model (
+    Axis, Chart, Limit, at_or_above, has_values, limit_level, nearest, value_at, x_told)
+use client/talk/rich/chart/plot (Flag, Level, Plot, Tail, Tick, plotted, pointing)
+use client/talk/rich/figures (drawn)
+use client/talk/rich/handling (
+    BlockMessage, Handling, hidden_in, level_in, pointed_in, pull_in, width_in, zoom_in)
+use client/talk/rich/notes (Reading, captioned, readout, sized, tagged, ticked, vacant, within)
+use client/talk/rich/scale (Domain, domain, fraction, span_of)
+use client/talk/rich/scale as scale
+use client/talk/rich/tile (series)
+use client/theme (Tones, veiled)
+use client/words as words
+use colour (Colour)
+use element (Act, Element, Mark, Paint, Pointer, look, box, phrase)
+use flex (Pack)
+use geometry (Rect)
+use layout (Align, Frame, Length, Sides, even, frame, spaced)
+use std/data/list (any, flat_map, item, numbered, sum)
+use std/number/float (is_finite, magnitude, maximum, minimum)
+
+tall = 240.0
+
+chart_view : Tones × Handling × Text × Chart → Element Message
+  t, _, _, chart           ↦ vacant t "No data to chart"   when ¬ has_values chart
+  t, handling, key, chart  ↦ box (spaced (column {width = full}) 8.0)
+      ((chart.has_legend ∨ is_zoomed ▷ (True ↦ [header t chart key hidden (is_zoomed)]; False ↦ []))
+          ⧺ [framed t chart plot (pad t handling chart key plot pointed pull)]
+          ⧺ map (numbered chart.limits) (n, limit ↦
+              slider t chart plot (limit_key key n) limit (level_of handling key n limit)))
+      where hidden    = hidden_in handling key,
+            zoom      = zoom_in handling key,
+            is_zoomed = zoom ▷ (Some _ ↦ True; None ↦ False),
+            pointed   = pointed_in handling key,
+            pull      = pull_in handling key,
+            levels    = map (numbered chart.limits) (n, limit ↦
+                Level limit.name (level_of handling key n limit)),
+            plot      = plotted t chart (width_in handling key 480.0) hidden
+                (zoom ▷ (Some (low, high) ↦ Some (Domain low high); None ↦ None)) levels
+
+limit_key : Text × ℤ → Text
+  key, n ↦ key ⧺ " limit " ⧺ decimal n
+
+level_of : Handling × Text × ℤ × Limit → F64
+  handling, key, n, limit ↦ limit_level limit (level_in handling (limit_key key n) ▷ (
+      Some size ↦ size;
+      None      ↦ limit.level))
+
+header : Tones × Chart × Text × List ℤ × Bool → Element Message
+  t, chart, key, hidden, is_zoomed ↦ box (frame {width = full, align = Centred, gap = Pixels 12.0})
+      ((chart.has_legend ▷ (
+              True  ↦ [box (spaced (frame {wraps = True, align = Centred}) 4.0)
+                  (map (numbered chart.series) (n, one ↦
+                      legend t key n one.name (any hidden (other ↦ other = n))))];
+              False ↦ [])) ⧺ [box (frame {grow = 1.0}) []]
+          ⧺ (is_zoomed ▷ (
+              True  ↦ [pictured t Quiet (Some icons.zoom_out) "Reset zoom" True
+                  (Handled (Unzoomed key))];
+              False ↦ [])))
+
+legend : Tones × Text × ℤ × Text × Bool → Element Message
+  t, key, n, name, is_hidden ↦ (pressing
+      (box (frame {padding = even 4.0, gap = Pixels 6.0, align = Centred, shrink = 0.0}) [
+          (box (frame {width = Pixels 12.0, height = Pixels 4.0, shrink = 0.0}) []) {
+              look = (_ ↦ look {
+                  fill = Some (Solid (is_hidden ▷ (True ↦ veiled t.text 0.1; False ↦ series t n))),
+                  radii = same 2.0})},
+          captioned name (is_hidden ▷ (True ↦ t.muted; False ↦ t.text))])
+      (Handled (Flicked key n)))
+      {look = (touch ↦ look {face = touch.hovered ▷ (True ↦ Some (pane t 6.4); False ↦ None)})}
+
+framed : Tones × Chart × Plot × Element Message → Element Message
+  t, chart, plot, inside ↦ box (spaced (column {width = full}) 4.0)
+      (titled t chart.y
+          ⧺ [
+              box (frame {width = full, height = Pixels tall}) [
+                  box (frame {width = Pixels 48.0, height = Pixels tall, shrink = 0.0})
+                      (map plot.down (tick ↦ beside t tick)),
+                  box (growing {height = full}) [inside],
+                  box (frame {width = Pixels gutter, height = Pixels tall, shrink = 0.0})
+                      (map plot.tails trailing)],
+              box (frame {width = full}) [
+                  box (frame {width = Pixels 48.0, shrink = 0.0}) [],
+                  box (growing {height = Pixels 16.0})
+                      (map plot.across (tick ↦ ticked t tick.at tick.label)),
+                  box (frame {width = Pixels gutter, shrink = 0.0}) []]]
+          ⧺ map (titled t chart.x) (title ↦ box (frame {width = full, pack = AtEnd}) [title]))
+      where gutter = #plot.tails > 0 ▷ (True ↦ 104.0; False ↦ 12.0)
+
+titled : Tones × Axis → List (Element Message)
+  t, axis ↦ (axis.label, axis.unit) ▷ (
+      (Some label, Some unit) ↦ [captioned (label ⧺ " (" ⧺ unit ⧺ ")") t.muted];
+      (Some label, None)      ↦ [captioned label t.muted];
+      (None, Some unit)       ↦ [captioned unit t.muted];
+      _                       ↦ [])
+
+beside : Tones × Tick → Element Message
+  t, tick ↦ box
+      (frame {
+          height = Pixels 16.0,
+          pinned = Some (Sides none (Pixels (tick.at * tall - 8.0)) (Pixels 8.0) Auto),
+          pack = AtEnd,
+          clips = True})
+      [captioned tick.label t.muted]
+
+trailing : Tail → Element Message
+  tail ↦ box
+      (frame {
+          height = Pixels 16.0,
+          pinned = Some (Sides (Pixels 8.0) (Pixels (tail.y * tall - 8.0)) none Auto),
+          clips = True})
+      [captioned tail.text tail.ink]
+
+flag : Tones × Flag → Element Message
+  t, one ↦ tagged t one.x (within one.y * tall + (one.is_below ▷ (True ↦ 3.0; False ↦ -18.0)))
+      one.text one.ink
+
+pad : Tones × Handling × Chart × Text × Plot × Maybe ℤ × Maybe (F64 × F64) → Element Message
+  t, handling, chart, key, plot, pointed, pull ↦
+      (box (frame {pinned = Some (Sides none none none none)})
+          ([behind (drawn t plot.figures), behind (drawn t (pointing t chart plot pointed pull))]
+              ⧺ map plot.flags (one ↦ flag t one)
+              ⧺ (pointed ▷ (
+                  Some n ↦ item chart.xs n ▷ (Some x ↦ [told t chart plot x]; None ↦ []);
+                  None   ↦ []))))
+          {
+              tracks = Some (pointer ↦ Handled (followed chart key plot pull pointer)),
+              measured = sized handling key}
+
+followed : Chart × Text × Plot × Maybe (F64 × F64) × Pointer → BlockMessage
+  chart, key, plot, pull, Pointer (x, _) (width, _) act _ ↦ act ▷ (
+      Hovering   ↦ seen;
+      Pressing 1 ↦ Pulled key (here, here);
+      Pressing _ ↦ Unzoomed key;
+      Pulling    ↦ pull ▷ (Some (from, _) ↦ Pulled key (from, here); None ↦ seen);
+      Releasing  ↦ pull ▷ (
+          Some span ↦ zoomed chart plot.view span width ▷ (
+              Some found ↦ Zoomed key found;
+              None       ↦ Dropped);
+          None      ↦ seen);
+      Leaving    ↦ Unpointed key)
+      where here = scale.value_at plot.view (within (x / maximum width 1.0)),
+            seen = nearest chart plot.view here ▷ (Some n ↦ Probed key n; None ↦ Unpointed key)
+
+zoomed : Chart × Domain × (F64 × F64) × F64 → Maybe (F64 × F64)
+  _, view, (a, b), width  ↦ None   when magnitude (fraction view b - fraction view a) * width < 8.0
+  chart, view, (a, b), _  ↦ chart.names ▷ (
+      Some _ ↦ ceiling low ≤ floor high ▷ (
+          True  ↦ Some (ceiling low - 0.5, floor high + 0.5);
+          False ↦ None);
+      None   ↦ high - low > span_of view * 1.0e-6 ▷ (True ↦ Some (low, high); False ↦ None))
+      where low  = minimum a b,
+            high = maximum a b
+
+told : Tones × Chart × Plot × F64 → Element Message
+  t, chart, plot, x ↦ readout t (fraction plot.view x) False
+      (chart.names ▷ (Some _ ↦ x_told chart x; None ↦ reading x chart.x.unit))
+      (sizes ▷ (
+          [] ↦ [Reading None "No values" ""];
+          _  ↦ map sizes (n, name, size ↦
+                  Reading (Some (series t n)) name (reading size chart.y.unit ⧺ share size))
+              ⧺ (chart.is_stacked ∧ ¬ chart.is_shared ∧ #sizes > 1 ▷ (
+                  True  ↦ [Reading None "Total" (is_finite total ▷ (
+                      True  ↦ reading total chart.y.unit;
+                      False ↦ "Outside numeric range"))];
+                  False ↦ []))))
+      where sizes = flat_map (numbered chart.series) (n, one ↦ value_at one x ▷ (
+                Some size ↦ is_shown plot n ▷ (True ↦ [(n, one.name, size)]; False ↦ []);
+                None      ↦ [])),
+            total = fold sizes 0.0 (so_far, (_, _, size) ↦ so_far + size),
+            whole = fold sizes 0.0 (so_far, (_, _, size) ↦ so_far + magnitude size),
+            share = (size ↦ chart.is_shared ∧ whole > 0.0 ▷ (
+                True  ↦ " · " ⧺ percent (magnitude size / whole);
+                False ↦ ""))
+
+is_shown : Plot × ℤ → Bool
+  plot, n ↦ item plot.tracks n ▷ (Some track ↦ #track > 0; None ↦ False)
+
+slider : Tones × Chart × Plot × Text × Limit × F64 → Element Message
+  t, chart, plot, key, limit, size ↦ box (frame {width = full, align = Centred, gap = Pixels 12.0})
+      [
+          box (frame {most_width = Pixels 160.0, shrink = 0.0}) [captioned limit.name t.muted],
+          (box (frame {height = Pixels 20.0, least_width = Pixels 80.0, grow = 1.0}) [behind
+              (rail t (high > low ▷ (True ↦ (size - low) / (high - low); False ↦ 0.0)))])
+              {
+                  tracks = Some (Pointer (x, _) (width, _) act _ ↦ Handled (act ▷ (
+                      Hovering  ↦ Unpointed key;
+                      Leaving   ↦ Unpointed key;
+                      Releasing ↦ Unpointed key;
+                      _         ↦ Levelled key
+                          (limit_level limit
+                              (low + within (x / maximum width 1.0) * (high - low))))))},
+          box (frame {shrink = 0.0}) [captioned
+              (reading size (chart.is_shared ▷ (True ↦ Some "%"; False ↦ chart.y.unit)) ⧺ " · "
+                  ⧺ (count = 0 ▷ (True ↦ "–"; False ↦ percent (float above / float count)))
+                  ⧺ " of points at or above (" ⧺ decimal above ⧺ " of " ⧺ decimal count ⧺ ")")
+              t.text]]
+      where low            = minimum limit.least limit.most,
+            high           = maximum limit.least limit.most,
+            (above, count) = at_or_above plot.tracks size
+
+rail : Tones × F64 → (F64 × F64 → List Mark)
+  t, share ↦ (width, _ ↦ [
+      Plate (Rect 0.0 9.0 width 2.0) (same 1.0) (Solid t.line),
+      Plate (Rect 0.0 9.0 (width * share) 2.0) (same 1.0) (Solid t.parked),
+      Plate (Rect (width * share - 6.0) 4.0 12.0 12.0) (same 6.0) (Solid t.background),
+      Drafted (rimmed t (t.parked, t.parked) 12.0 12.0 6.0)
+          (Rect (width * share - 6.0) 4.0 12.0 12.0)])

@@ -1,0 +1,55 @@
+gives EngineCommand ⊎, Lane ⊎, command_json, verb
+
+use api/seat (Seat, Pooling, seat_json)
+use std/format/json (Json)
+
+Lane          = Acting ⊎ Cancelling
+EngineCommand = Install
+              ⊎ Update
+              ⊎ Use Text
+              ⊎ Login
+              ⊎ LoginKey Text
+              ⊎ LoginCode Text
+              ⊎ CancelLogin
+              ⊎ Logout
+              ⊎ Versions
+              ⊎ AddAccount
+              ⊎ AccountCode {account : Text, code : Text}
+              ⊎ RemoveAccount Text
+              ⊎ SetPooling Seat Pooling
+
+command_json : EngineCommand → Json
+  Install                   ↦ named "install" []
+  Update                    ↦ named "update" []
+  Use version               ↦ named "use" [("version", Str version)]
+  Login                     ↦ named "login" []
+  LoginKey key              ↦ named "login-api-key" [("key", Str key)]
+  LoginCode code            ↦ named "login-code" [("code", Str code)]
+  CancelLogin               ↦ named "cancel-login" []
+  Logout                    ↦ named "logout" []
+  Versions                  ↦ named "versions" []
+  AddAccount                ↦ named "add-account" []
+  AccountCode account code  ↦
+      named "account-login-code" [("account", Str account), ("code", Str code)]
+  RemoveAccount account     ↦ named "remove-account" [("account", Str account)]
+  SetPooling seat pooling   ↦ named "set-pooling" [
+      ("seat", seat_json seat),
+      ("pooling", Str (pooling ▷ (Included ↦ "included"; Excluded ↦ "excluded")))]
+
+named : Text × List (Text × Json) → Json
+  name, more ↦ Obj (("command", Str name) ∷ more)
+
+verb : EngineCommand → Text
+  Install          ↦ "install"
+  Update           ↦ "update"
+  Use _            ↦ "switch the version of"
+  Versions         ↦ "list the published versions of"
+  Login            ↦ "start signing in to"
+  LoginKey _       ↦ "start signing in to"
+  AddAccount       ↦ "add an account to"
+  LoginCode _      ↦ "finish signing in to"
+  AccountCode _ _  ↦ "finish signing in to"
+  CancelLogin      ↦ "cancel signing in to"
+  Logout           ↦ "sign out of"
+  RemoveAccount _  ↦ "remove an account from"
+  SetPooling _ _   ↦ "change the account pool of"

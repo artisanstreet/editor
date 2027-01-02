@@ -1,0 +1,160 @@
+gives grid_in
+
+use client/talk/rich/diagram/graph/depths (depth_in, depths)
+use client/talk/rich/diagram/graph/drawn (seated, tagged, threaded)
+use client/talk/rich/diagram/graph/flow (flow_in)
+use client/talk/rich/diagram/graph/model (Box, Form, Graph, Kind, Link)
+use client/talk/rich/diagram/graph/places (Seat, seat_of)
+use client/talk/rich/diagram/graph/routes (Route, Tag)
+use client/talk/rich/diagram/lettering (measured)
+use client/talk/rich/diagram/scene (Scene, Shape, framed)
+use client/talk/rich/diagram/source (
+    Unread, after_word, calm, headed, keyword, opened, parted, sheeted, unquoted)
+use geometry (Point, Rect)
+use std/data/list (any, drop, find_first, flat_map, item, last, numbered, range, take)
+use std/data/map (Map, find, map_from)
+use std/number/float (maximum)
+use std/number/integer (larger, smaller, whole)
+use std/text/text (replace, split, split_once, starts_with, trim)
+
+Cell    = Cell {id : Maybe Text, span : ℤ}
+Reading = Reading {columns : Maybe ℤ, cells : List Cell, lines : List Text, depth : ℤ}
+Spot    = Spot {cell : Cell, row : ℤ, column : ℤ}
+
+column_gap = 6.3
+row_gap    = 5.6
+
+grid_in : Text → Scene ✗ Unread
+  text ↦
+      fold (sheeted text) (Reading None [] [] 0) read_line ▷ (reading ↦
+      flow_in (join (reverse reading.lines) "\n") ▷ (graph ↦ (graph.boxes, reading.cells) ▷ (
+          ([], _) ✗ Unread;
+          (_, []) ↦ rows_of graph ▷ ((cells, columns) ↦ drawn graph cells columns);
+          _       ↦ drawn graph (reverse reading.cells) (reading.columns ▷ (
+              Some many ↦ many;
+              None      ↦ #reading.cells)))))
+
+read_line : Reading × Text → Reading
+  reading, line ↦ reading.depth > 0 ▷ (
+      True  ↦ reading {
+          depth = reading.depth
+              + (starts_with (calm line) "block:" ▷ (
+                  True  ↦ 1;
+                  False ↦ headed line "end" ▷ (True ↦ -1; False ↦ 0)))};
+      False ↦ starts_with (calm line) "block:" ▷ (
+          True  ↦ split_once line ":" ▷ (
+              Some (_, group) ↦ (celled reading (trim group)) {depth = 1};
+              None            ↦ reading);
+          False ↦ is_silent line ▷ (
+              True  ↦ reading;
+              False ↦ keyword line "columns" ▷ (
+                  Some many ↦ whole many ▷ (
+                      n   ↦ n > 0 ▷ (True ↦ reading {columns = Some n}; False ↦ reading);
+                      ✗ _ ↦ reading);
+                  None      ↦ ties_boxes line ▷ (
+                      True  ↦ reading {lines = line ∷ reading.lines};
+                      False ↦ fold (parted line ' ') reading celled)))))
+
+is_silent : Text → Bool
+  line ↦ headed line "block"
+      ∨ headed line "end"
+      ∨ after_word line ["classDef", "class", "style", "linkStyle"] ≠ None
+
+ties_boxes : Text → Bool
+  line ↦ flow_in line ▷ (
+      graph ↦ graph.links ▷ ([] ↦ False; _ ↦ True);
+      ✗ _   ↦ False)
+
+celled : Reading × Text → Reading
+  reading, text ↦ spanned text ▷ ((token, span) ↦ calm token = "space" ▷ (
+      True  ↦ reading {cells = Cell None span ∷ reading.cells};
+      False ↦ arrowed token ▷ (sound ↦ flow_in sound ▷ (
+          graph ↦ graph.boxes ▷ (
+              box ∷ _ ↦ reading {
+                  cells = Cell (Some box.id) span ∷ reading.cells,
+                  lines = sound ∷ reading.lines};
+              []      ↦ reading);
+          ✗ _   ↦ reading))))
+
+spanned : Text → Text × ℤ
+  text ↦ split text ":" ▷ (parts ↦ (last parts, #parts > 1) ▷ (
+      (Some digits, True) ↦ whole digits ▷ (
+          span ↦ span > 0 ▷ (True ↦ (join (take parts (#parts - 1)) ":", span); False ↦ (text, 1));
+          ✗ _  ↦ (text, 1));
+      _                   ↦ (text, 1)))
+
+arrowed : Text → Text
+  token ↦ split_once token "<[" ▷ (
+      None            ↦ token;
+      Some (id, rest) ↦ split_once rest "]>" ▷ (
+          None                   ↦ token;
+          Some (label, where_to) ↦ id ⧺ "(\""
+              ⧺ (trim (replace (unquoted label) "&nbsp;" "") ▷ (
+                  ""   ↦ opened where_to "(" ")" ▷ (Some way ↦ way; None ↦ where_to);
+                  said ↦ said)) ⧺ "\")"))
+
+rows_of : Graph → List Cell × ℤ
+  graph ↦ (
+      flat_map rows (row ↦
+          map row (id ↦ Cell (Some id) 1) ⧺ map (range 1 (columns - #row)) (_ ↦ Cell None 1)),
+      columns)
+      where ids     = map graph.boxes (box ↦ box.id),
+            found   = depths ids
+                (map (keep graph.links (link ↦ link.from ≠ link.until)) (link ↦
+                    (link.from, link.until))),
+            deepest = fold ids 0 (most, id ↦ larger most (depth_in found id)),
+            rows    = map (range 0 deepest) (row ↦ keep ids (id ↦ depth_in found id = row)),
+            columns = fold rows 1 (most, row ↦ larger most (#row))
+
+spotted : List Cell × ℤ → List Spot
+  cells, columns ↦ fold cells ([], 0, 0) ((done, row, column), cell ↦
+          smaller (larger 1 cell.span) columns ▷ (span ↦
+          (column + span > columns ▷ (True ↦ (row + 1, 0); False ↦ (row, column))) ▷ ((y, x) ↦
+          (done ⧺ [Spot (cell {span = span}) y x], y, x + span))))
+      ▷ ((done, _, _) ↦ done)
+
+drawn : Graph × List Cell × ℤ → Scene
+  graph, cells, columns ↦ framed
+      (flat_map ties (link, from, until ↦ threaded Flow (Route link [from, until] []))
+          ⧺ flat_map ties (link, from, until ↦ link.label ▷ (
+              Some label ↦
+                  tagged Flow link (Tag (measured label 16.0) (between from until) True) 14.0;
+              None       ↦ [])) ⧺ flat_map seats (_, seat ↦ seated Grid seat 14.0))
+      (8.0, 8.0) (14.0, 14.0)
+      where sized  = flat_map (spotted cells columns) (spot ↦
+                find_first graph.boxes (box ↦ Some box.id = spot.cell.id) ▷ (
+                    Some box ↦ [(spot, seat_of Grid box)];
+                    None     ↦ [])),
+            rows   = fold sized 0 (most, (spot, _) ↦ larger most (spot.row + 1)),
+            widths = map (range 0 (columns - 1)) (n ↦ fold sized 0.0 (most, (spot, seat) ↦
+                spot.column ≤ n ∧ n < spot.column + spot.cell.span ▷ (
+                    True  ↦ maximum most (seat.place.width / float spot.cell.span);
+                    False ↦ most))),
+            talls  = map (range 0 (rows - 1)) (n ↦ fold sized 0.0 (most, (spot, seat) ↦
+                spot.row = n ▷ (True ↦ maximum most seat.place.height; False ↦ most))),
+            seats  = map sized (spot, seat ↦ (
+                seat.box.id,
+                seat {
+                    place = seat.place {
+                        x = run (take widths spot.column) column_gap
+                            + (run (take (drop widths spot.column) spot.cell.span) column_gap
+                                    - column_gap - seat.place.width) / 2.0,
+                        y = run (take talls spot.row) row_gap
+                            + (run (take (drop talls spot.row) 1) 0.0 - seat.place.height)
+                                / 2.0}})),
+            middle = map_from
+                (map seats (id, seat ↦ (
+                    id,
+                    (
+                        seat.place.x + seat.place.width / 2.0,
+                        seat.place.y + seat.place.height / 2.0)))),
+            ties   = flat_map graph.links (link ↦
+                (find middle link.from, find middle link.until) ▷ (
+                    (Some from, Some until) ↦ [(link, from, until)];
+                    _                       ↦ []))
+
+run : List F64 × F64 → F64
+  sizes, gap ↦ fold sizes 0.0 (sum, size ↦ sum + size + gap)
+
+between : Point × Point → Point
+  (ax, ay), (bx, by) ↦ ((ax + bx) / 2.0, (ay + by) / 2.0)

@@ -27,7 +27,8 @@ use runs/daemon/route (
     Refusal, Route, Routing, accepts_reply, cooled_down, refusal_failure, role_route)
 use runs/desk as desks
 use runs/harness (Job, Sat, kept_busy, sat)
-use runs/hub (Hub, fresh_id)
+use naming (fresh_id)
+use runs/hub (Hub)
 use runs/run/readying (Grounding, raised)
 use runs/store (is_switched_on)
 use store/ledger (enabled_key, profile_key)

@@ -1,0 +1,140 @@
+gives waiting_list, rule
+
+use api/thread (Queued)
+use client/buttons (subtle)
+use client/icons as icons
+use client/icons (icon)
+use client/parts (full, none, column, growing, behind, same, pressing, voiced)
+use client/queue as queues
+use client/queue (Lineup, Editing, Tending, Opened, row_height)
+use client/shapes (ridge)
+use client/state (State, Message, queue_here)
+use client/theme (Mode, Tones, black, picking, raised, veiled, white)
+use client/words as words
+use colour (Colour, in_bytes)
+use role as roles
+use role (unsaid)
+use element (
+    Element, Content, Entry, Look, Mark, Paint, Slide, Stray, Stroke, Tall, inherited, look,
+    sliding, box, phrase)
+use flex (Pack)
+use geometry (Rect)
+use layout (Length, Sides, Align, Frame, frame)
+use text/paragraph (Flowing)
+
+rows_shown = 4.5
+
+waiting_list : Tones × State → List (Element Message)
+  t, state ↦ queues.shown_queue state.lineup (queue_here state) ▷ (
+      []  ↦ [];
+      all ↦ [(box (column {width = full, shrink = 0.0}) [
+          heading t,
+          (box
+              (column {
+                  width = full,
+                  most_height = Pixels (row_height * rows_shown),
+                  clips = True,
+                  padding = Sides none none none (Pixels 14.0)})
+              (map all (one ↦ row t state.lineup one)))
+              {key = Some "rows", slides = Some sliding},
+          rule t])
+          {key = Some "waiting", role = roles.Group, said = unsaid {name = "Queued Messages"}}])
+
+heading : Tones → Element Message
+  t ↦ box (frame {width = full, height = Pixels row_height, shrink = 0.0, align = Centred}) [
+      edge [icon icons.clock 16.0 t.muted],
+      box (growing {padding = Sides (Pixels 8.0) none (Pixels 8.0) none}) [phrase "Queued Messages"
+          (words.within words.label t.muted)]]
+
+edge : List (Element Message) → Element Message
+  inside ↦ box
+      (frame {
+          width = Pixels row_height,
+          height = Pixels row_height,
+          shrink = 0.0,
+          align = Centred,
+          pack = AtMiddle})
+      inside
+
+row : Tones × Lineup × Queued → Element Message
+  t, lineup, one ↦ (box
+      (frame {width = full, least_height = Pixels row_height, shrink = 0.0, align = Centred})
+      (backing t held
+          ⧺ [
+              edge [],
+              opened_here lineup one.id ▷ (Some opened ↦ rewriting t opened; None ↦ resting t one),
+              edge [voiced (subtle t icons.x True (Tended (Remove one.id)))
+                  "Remove queued message"]]))
+      {
+          key = Some one.id,
+          strays = held ▷ (Some by ↦ Held (0.0, by); None ↦ Gliding),
+          drags = opened_here lineup one.id ▷ (
+              Some _ ↦ None;
+              None   ↦ Some (drag ↦ Tended (Haul one.id drag)))}
+      where held = queues.offset_of lineup one.id
+
+opened_here : Lineup × Text → Maybe Opened
+  lineup, item ↦ lineup.editing ▷ (
+      Open opened ↦ opened.original.id = item ▷ (True ↦ Some opened; False ↦ None);
+      _           ↦ None)
+
+backing : Tones × Maybe F64 → List (Element Message)
+  _, None    ↦ []
+  t, Some _  ↦ [behind (width, height ↦ [
+      Plate (Rect 0.0 0.0 width height) (same 6.4) (raised t t.card 1.0),
+      Drafted (ridge t width height 6.4) (Rect 0.0 0.0 width height)])]
+
+resting : Tones × Queued → Element Message
+  t, one ↦ (pressing
+      (box
+          (growing {
+              height = Pixels row_height,
+              align = Centred,
+              padding = Sides (Pixels 8.0) none (Pixels 8.0) none})
+          [box growing [phrase (queues.title one)
+              ((words.within words.prose t.text) {flowing = Some Trimmed})]])
+      (Tended (Edit one.id)))
+      {
+          said = unsaid {
+              help = "Edit this queued message. Drag it, or press Alt+Up or Alt+Down, to change the order."},
+          struck = (stroke ↦ stroke ▷ (
+              Stroke "up" False False True False   ↦ Some (Tended (Nudge one.id False));
+              Stroke "down" False False True False ↦ Some (Tended (Nudge one.id True));
+              _ ↦ None))}
+
+rewriting : Tones × Opened → Element Message
+  t, opened ↦ (box
+      (growing {
+          least_height = Pixels 32.0,
+          most_height = Pixels 200.0,
+          clips = True,
+          padding = Sides (Pixels 8.0) (Pixels 4.0) (Pixels 8.0) (Pixels 4.0)})
+      [])
+      {
+          key = Some "rewriting",
+          role = roles.TextField,
+          said = unsaid {name = "Queued message"},
+          wakes = Some 0,
+          slides = Some sliding,
+          left = Some (Tended Leave),
+          struck = (stroke ↦ stroke.key = "escape" ▷ (True ↦ Some (Tended Discard); False ↦ None)),
+          lettering =
+              inherited {size = Some 16.0, tall = Some (Points 24.0), ink = Some (Solid t.text)},
+          content = Field (Entry {
+              value = opened.text,
+              hint = "",
+              hint_ink = None,
+              folds = True,
+              edited = (text ↦ Tended (Type text)),
+              sent = Some (Tended Save),
+              picks = Some (picking t),
+              caret = Some (Solid t.muted)})}
+
+rule : Tones → Element Message
+  t ↦ (box (frame {width = full, height = Pixels 2.0, shrink = 0.0}) []) {
+      content = Canvas (width, _ ↦ [
+          Plate (Rect 0.0 0.0 width 1.0) (same 0.0) (Solid shade),
+          Plate (Rect 0.0 1.0 width 1.0) (same 0.0) (Solid light)])}
+      where (shade, light) = t.mode ▷ (
+                Dark  ↦ (veiled black 0.22, veiled white 0.08);
+                Light ↦ (in_bytes (Oklch 0.21 0.034 264.665 0.08), veiled white 0.9))

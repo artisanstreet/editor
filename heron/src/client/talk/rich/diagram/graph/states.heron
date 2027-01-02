@@ -1,0 +1,183 @@
+gives states_in
+
+use client/talk/rich/diagram/graph/flow (Wardrobe, no_wardrobe, outfitted, style_line)
+use client/talk/rich/diagram/graph/model (
+    Box, Form, Graph, Group, Kind, Link, Note, Tip, Way, Weight, bare, blank, grouped, linked,
+    noted, way_in)
+use client/talk/rich/diagram/source (
+    Unread, calm, headed, keyword, opened, pieces, sheeted, unquoted)
+use std/data/list (any, count, find_first, first, flat_map, try_fold)
+use std/text/text (holds, split, split_once, starts_with, trim, without_start, words)
+
+Reading = Reading {
+    graph : Graph,
+    open : List Text,
+    names : List (Text × Text),
+    traits : List (Text × Text),
+    wardrobe : Wardrobe,
+    note : Maybe Note}
+
+states_in : Text → Graph ✗ Unread
+  text ↦ try_fold (flat_map (sheeted text) broken_up)
+          (Reading (blank State Down) [] [] [] no_wardrobe None) read_line
+      ▷ (reading ↦ reading.open ▷ ([] ↦ outfitted (finished reading) reading.wardrobe; _ ✗ Unread))
+
+broken_up : Text → List Text
+  line ↦ starts_with (trim line) "state " ∧ holds line "{"
+      ▷ (
+          True  ↦ split_once line "{" ▷ (
+              Some (head, rest) ↦ (head ⧺ "{") ∷ closed rest;
+              None              ↦ [line]);
+          False ↦ closed line)
+      ▷ (all ↦ keep (map all trim) (one ↦ one ≠ ""))
+
+closed : Text → List Text
+  line ↦ split_once line "}" ▷ (Some (before, after) ↦ [before, "}", after]; None ↦ split line ";")
+
+read_line : Reading × Text → Reading ✗ Unread
+  reading, line ↦ reading.note ▷ (
+      Some note ↦ calm line = "end note" ▷ (
+          True  ↦
+              reading {note = None, graph = reading.graph {notes = reading.graph.notes ⧺ [note]}};
+          False ↦ reading {
+              note = Some
+                  (note {
+                      label = note.label = "" ▷ (True ↦ line; False ↦ note.label ⧺ "\n" ⧺ line)})});
+      None      ↦ line = "}" ▷ (
+          True  ↦ reading.open ▷ (_ ∷ outer ↦ reading {open = outer}; [] ✗ Unread);
+          False ↦ headed line "statediagram" ∨ headed line "statediagram-v2" ∨ line = "--" ▷ (
+              True  ↦ reading;
+              False ↦ style_line reading.wardrobe line ▷ (
+                  Some wardrobe ↦ reading {wardrobe = wardrobe};
+                  None          ↦ stated reading line))))
+
+stated : Reading × Text → Reading
+  reading, line ↦ (words line, opened line "state " "{", keyword line "note") ▷ (
+      (["direction", way], _, _) ↦ way_in way ▷ (
+          Some found ↦ steered reading found;
+          None       ↦ reading);
+      (_, Some head, _)          ↦ entered reading (trim head);
+      (_, _, Some rest)          ↦ remarked reading rest;
+      _                          ↦ transition line ▷ (
+          Some (from, until, said, start, end) ↦ moved reading from until said start end;
+          None                                 ↦ described reading line))
+
+steered : Reading × Way → Reading
+  reading, way ↦ reading.open ▷ (
+      inner ∷ _ ↦ reading {
+          graph = reading.graph {
+              groups = map reading.graph.groups (group ↦ group.id = inner ▷ (
+                  True  ↦ group {way = Some way};
+                  False ↦ group))}};
+      []        ↦ reading {graph = reading.graph {way = way}})
+
+named_as : Text → Text × Maybe Text
+  text ↦ split_once text " as " ▷ (
+      Some (a, b) ↦ starts_with (trim a) "\"" ▷ (
+          True  ↦ (trim b, Some (unquoted a));
+          False ↦ (unquoted a, Some (unquoted b)));
+      None        ↦ (unquoted text, None))
+
+entered : Reading × Text → Reading
+  reading, head ↦ named_as head ▷ ((id, said) ↦ reading {
+      open = id ∷ reading.open,
+      graph = reading.graph {
+          groups = reading.graph.groups
+              ⧺ [Group id (said ▷ (Some name ↦ name; None ↦ id)) (first reading.open) [] None
+                  bare]}})
+
+remarked : Reading × Text → Reading
+  reading, rest ↦ (keyword rest "right of", keyword rest "left of") ▷ (
+      (Some after, _) ↦ attached reading after False;
+      (_, Some after) ↦ attached reading after True;
+      _               ↦ reading)
+
+attached : Reading × Text × Bool → Reading
+  reading, text, is_left ↦ pieces text ":" ▷ (
+      (target, Some said) ↦ known reading target None ▷ (next ↦
+          next {graph = next.graph {notes = next.graph.notes ⧺ [Note target said is_left]}});
+      (target, None)      ↦ (known reading target None) {note = Some (Note target "" is_left)})
+
+transition : Text → Maybe (Text × Text × Maybe Text × Tip × Tip)
+  line ↦ fold
+      [("<-->", Arrow, Arrow), ("-->", Blunt, Arrow), ("<--", Arrow, Blunt), ("->", Blunt, Arrow)]
+      None
+      (found, (mark, start, end) ↦ found ▷ (
+          Some _ ↦ found;
+          None   ↦ split_once line mark ▷ (
+              Some (from, rest) ↦ pieces rest ":" ▷ ((until, said) ↦
+                  trim from = "" ∨ until = "" ▷ (
+                      True  ↦ None;
+                      False ↦ Some (trim from, until, said, start, end)));
+              None              ↦ None)))
+
+moved : Reading × Text × Text × Maybe Text × Tip × Tip → Reading
+  reading, from, until, said, start, end ↦
+      ended reading from True ▷ ((reading, a) ↦
+      ended reading until False ▷ ((reading, b) ↦ reading {
+      graph = reading.graph {
+          links = reading.graph.links ⧺ [(linked a b said) {start = start, end = end}]}}))
+
+ended : Reading × Text × Bool → Reading × Text
+  reading, text, is_start ↦ split text ":::" ▷ (
+      "[*]" ∷ _   ↦ (is_start ▷ (True ↦ "start of "; False ↦ "end of "))
+              ⧺ (first reading.open ▷ (Some scope ↦ scope; None ↦ "all"))
+          ▷ (id ↦ (
+              known_as reading id (Some "") (Some (is_start ▷ (True ↦ Begin; False ↦ Finish))),
+              id));
+      name ∷ worn ↦ unquoted name ▷ (id ↦ (
+          known
+              (reading {
+                  wardrobe =
+                      reading.wardrobe {worn = reading.wardrobe.worn ⧺ map worn (one ↦ (id, one))}})
+              id None,
+          id));
+      []          ↦ (reading, text))
+
+known : Reading × Text × Maybe Form → Reading
+  reading, id, form ↦ known_as reading id None form
+
+known_as : Reading × Text × Maybe Text × Maybe Form → Reading
+  reading, id, said, form ↦ reading {
+      graph = reading.graph {
+          boxes = noted reading.graph.boxes id said form Curved,
+          groups = any reading.graph.groups (group ↦ group.id = id) ▷ (
+              True  ↦ reading.graph.groups;
+              False ↦ grouped reading.graph.groups reading.open id)}}
+
+described : Reading × Text → Reading
+  reading, line ↦ (without_start line "state " ▷ (Some rest ↦ rest; None ↦ line)) ▷ (rest ↦
+      split_once rest "<<" ▷ (
+          Some (id, mark) ↦ starts_with mark "choice" ▷ (
+              True  ↦ known reading (trim id) (Some Rhombus);
+              False ↦ known_as reading (trim id) (Some "") (Some Fork));
+          None            ↦ holds rest " as " ▷ (
+              True  ↦
+                  named_as rest ▷ ((id, said) ↦
+                  known reading id None ▷ (next ↦
+                  next {names = next.names ⧺ (said ▷ (Some name ↦ [(id, name)]; None ↦ []))}));
+              False ↦ pieces rest ":" ▷ (
+                  (id, Some said) ↦ known reading (unquoted id) None ▷ (next ↦
+                      next {traits = next.traits ⧺ [(unquoted id, unquoted said)]});
+                  (id, None)      ↦ known reading (unquoted id) None))))
+
+finished : Reading → Graph
+  reading ↦ reading.graph {
+      boxes = map reading.graph.boxes (box ↦ box {
+          label = titled box reading,
+          form = box.form ▷ (
+              Begin  ↦ count reading.graph.links (link ↦ link.from = box.id) > 1
+                      ∧ box.id ≠ "start of all"
+                  ▷ (True ↦ Fork; False ↦ Begin);
+              Finish ↦ count reading.graph.links (link ↦ link.until = box.id) > 1
+                      ∧ box.id ≠ "end of all"
+                  ▷ (True ↦ Fork; False ↦ Finish);
+              form   ↦ form)})}
+
+titled : Box × Reading → Text
+  box, reading ↦ flat_map reading.traits (id, said ↦ id = box.id ▷ (True ↦ [said]; False ↦ [])) ▷ (
+      []     ↦ title;
+      traits ↦ title ⧺ "\n---\n" ⧺ join traits "\n")
+      where title = find_first reading.names (id, _ ↦ id = box.id) ▷ (
+                Some (_, said) ↦ said;
+                None           ↦ box.label)

@@ -1,5 +1,5 @@
-gives ControlCommand ⊎, ControlFailure ⊎, InputFailure ⊎, control_in, control_failure_json,
-    input_failure_json, input_failure_in, control_words
+gives ControlCommand ⊎, ControlFailure ⊎, InputFailure ⊎, control_in, control_json,
+    control_failure_json, control_failure_in, input_failure_json, input_failure_in, control_words
 
 use std/format/json (Json)
 use desktop/reading (called, named, variant, whole_in)
@@ -35,6 +35,14 @@ control_in : Json → ControlCommand ✗ Text
       ("Give", body)    ↦ Give (whole_in body "to" 0 largest_participant);
       ("Decline", body) ↦ Decline (whole_in body "asking" 0 largest_participant);
       _                 ↦ called commands source)
+
+control_json : ControlCommand → Json
+  Give to         ↦ Obj [("Give", Obj [("to", Whole to)])]
+  Decline asking  ↦ Obj [("Decline", Obj [("asking", Whole asking)])]
+  command         ↦ named commands (one ↦ one = command)
+
+control_failure_in : Json → ControlFailure ✗ Text
+  source ↦ called control_failures source
 
 control_failure_json : ControlFailure → Json
   failure ↦ named control_failures (one ↦ one = failure)

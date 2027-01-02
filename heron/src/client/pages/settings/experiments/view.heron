@@ -1,0 +1,12 @@
+gives sections
+
+use client/pages/settings/controls (forge_switch)
+use client/pages/settings/searching (Section, Detail, described, rows)
+use client/state (State, Message)
+use client/theme (Tones)
+use element (Element)
+
+sections : Tones × State → List (Section (Element Message))
+  t, state ↦ [rows "Experiments" [described "Daemon" ""
+      "Get a briefing on Home and one conversation per project. Switch back any time. Your threads and running tasks stay available."
+      Always (forge_switch t state "daemon_enabled")]]

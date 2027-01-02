@@ -1,0 +1,41 @@
+gives agent_card
+
+use api/engine (EngineId)
+use client/explaining (carded)
+use client/icons as icons
+use client/icons (icon)
+use client/models/menu (mark)
+use client/overview/agents (Card, Trait)
+use client/parts (below, column)
+use client/state (Message)
+use client/theme (Tones)
+use client/words as words
+use element (Element, box, phrase)
+use layout (Align, Length, frame)
+use text/paragraph (Flowing)
+
+agent_card : Tones × Card → Element Message
+  t, card ↦ carded t (column {most_width = Pixels 320.0})
+      (box (frame {shrink = 0.0, align = Centred, gap = Pixels 8.0}) [
+              card.engine ▷ (
+                  Some engine ↦ mark t engine 16.0;
+                  None        ↦ icon icons.bot_id 16.0 t.text),
+              phrase card.title (words.label {weight = Some 600, flowing = Some Trimmed})]
+          ∷ traits t card.traits
+          ⧺ (card.purpose ▷ (
+              ""   ↦ [];
+              text ↦ [below 12.0
+                  (phrase text ((words.within words.caption t.muted) {flowing = Some Folded}))])))
+
+traits : Tones × List (Trait × Text) → List (Element Message)
+  _, []     ↦ []
+  t, found  ↦ [below 12.0
+      (box (column {shrink = 0.0, line_gap = Pixels 4.0})
+          (map found (trait, text ↦ box (frame {shrink = 0.0, align = Centred, gap = Pixels 8.0}) [
+              icon
+                  (trait ▷ (
+                      Effort ↦ icons.brain;
+                      Speed  ↦ icons.bolt_filled;
+                      Window ↦ icons.arrows_horizontal))
+                  16.0 t.muted,
+              phrase text words.caption])))]

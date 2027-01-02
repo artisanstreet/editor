@@ -1,0 +1,250 @@
+gives diff_strokes, yaml_strokes, css_strokes, html_strokes
+
+use client/talk/code/bits (Bit, Sort, cut)
+use client/talk/code/hues (Stroke, strokes)
+use client/talk/code/tongue (Hue, Calls, Shape, Tongue, tongue, words_of, line_mark, mark)
+use std/data/list (flat_map)
+use std/data/set (has)
+use std/format/scan (byte_at, first_place, text_between)
+use std/number/float (read_float)
+use std/number/integer (smaller)
+use std/text/text (lower, lines, starts_with, ends_with, trim, trim_end)
+
+Line = Line {text : Text, from : ℤ}
+
+lines_of : Text → List Line
+  text ↦ reverse
+      (fold (lines text) (0, []) ((at, all), line ↦ (at + #(bytes line) + 1, Line line at ∷ all))
+          ▷ ((_, all) ↦ all))
+
+whole : Line × Hue → List Stroke
+  Line text from, hue ↦ [Stroke hue from (from + #(bytes text))]
+
+diff_strokes : Text → List Stroke
+  text ↦ flat_map (lines_of text) (line ↦ starts_with line.text "+" ▷ (
+      True  ↦ whole line Quoted;
+      False ↦ starts_with line.text "-" ▷ (True ↦ whole line Reserved; False ↦ [])))
+
+Block = Block {deeper_than : Maybe ℤ, done : List Stroke}
+
+yaml_strokes : Text → List Stroke
+  text ↦ reverse (fold (lines_of text) (Block None []) yaml_line).done
+
+yaml_line : Block × Line → Block
+  block, line  ↦ src_indent ▷ (indent ↦ trim line.text = "" ▷ (
+      True  ↦ block;
+      False ↦ block.deeper_than ▷ (
+          Some depth ↦ indent > depth ▷ (
+              True  ↦
+                  block {done = Stroke Quoted (line.from + indent) (line.from + #src) ∷ block.done};
+              False ↦ yaml_line (block {deeper_than = None}) line);
+          None       ↦ yaml_part src line.from indent ▷ ((found, is_block) ↦ Block {
+              deeper_than = is_block ▷ (True ↦ Some indent; False ↦ None),
+              done = reverse found ⧺ block.done}))))
+      where src        = bytes line.text,
+            src_indent = spaces src 0
+  trust finishes
+
+spaces : Array Byte × ℤ → ℤ
+  src, at  ↦ spaces src (at + 1)   when byte_at src at = 32
+  _, at    ↦ at
+  trust finishes
+
+yaml_part : Array Byte × ℤ × ℤ → List Stroke × Bool
+  trust finishes
+  src, from, at  ↦ byte_at src at ▷ (
+      0  ↦ ([], False);
+      32 ↦ yaml_part src from (at + 1);
+      35 ↦ ([Stroke Remark (from + at) (from + #src)], False);
+      b  ↦ (b = 45 ∧ (byte_at src (at + 1) = 32 ∨ at + 1 = #src)) ▷ (
+          True  ↦ yaml_part src from (at + 1);
+          False ↦ key_end src at ▷ (
+              Some next ↦ yaml_part src from next;
+              None      ↦ scalar src from at)))
+
+key_end : Array Byte × ℤ → Maybe ℤ
+  trust finishes
+  src, at  ↦ byte_at src at ▷ (
+      0  ↦ None;
+      58 ↦ byte_at src (at + 1) = 32 ∨ at + 1 = #src ▷ (
+          True  ↦ Some (at + 1);
+          False ↦ key_end src (at + 1));
+      34 ↦ key_end src (first_place src 34 (at + 1) + 1);
+      39 ↦ key_end src (first_place src 39 (at + 1) + 1);
+      b  ↦ (b = 35 ∨ b = 123 ∨ b = 91) ▷ (True ↦ None; False ↦ key_end src (at + 1)))
+
+scalar : Array Byte × ℤ × ℤ → List Stroke × Bool
+  src, from, at ↦ words ▷ (
+      "|"  ↦ ([], True);
+      ">"  ↦ ([], True);
+      "|-" ↦ ([], True);
+      ">-" ↦ ([], True);
+      "|+" ↦ ([], True);
+      _    ↦ byte_at src at = 91 ∨ byte_at src at = 123 ▷ (
+          True  ↦ (moved_by (strokes flow (cut flow text)) (from + at), False);
+          False ↦ (
+              [Stroke (scalar_hue words) (from + at) (from + at + #(bytes words))] ⧺ after,
+              False)))
+      where end   = scalar_end src at,
+            text  = text_between src at (#src),
+            words = trim_end (text_between src at end),
+            after = end < #src ▷ (True ↦ [Stroke Remark (from + end) (from + #src)]; False ↦ [])
+
+flow : Tongue = tongue {
+    shape = Flowing,
+    remarks = ["#"],
+    blocks = [],
+    extra = "-./*@$",
+    figures = words_of "true false null",
+    shapers = words_of "",
+    calls = Silent}
+
+scalar_end : Array Byte × ℤ → ℤ
+  trust finishes
+  src, at  ↦ byte_at src at ▷ (
+      0  ↦ #src;
+      34 ↦ scalar_end src (first_place src 34 (at + 1) + 1);
+      32 ↦ byte_at src (at + 1) = 35 ▷ (True ↦ at + 1; False ↦ scalar_end src (at + 1));
+      _  ↦ scalar_end src (at + 1))
+
+scalar_hue : Text → Hue
+  text ↦ has (words_of "true false True False null ~ yes no") text ▷ (
+      True  ↦ Figure;
+      False ↦ read_float text ▷ (_ ↦ Figure; ✗ _ ↦ Quoted))
+
+css : Tongue = tongue {
+    remarks = [],
+    extra = "-",
+    sigils = "@#",
+    quotes = [line_mark, mark "'"],
+    figures = words_of "",
+    shapers = words_of "",
+    calls = Everywhere}
+
+css_strokes : Text → List Stroke
+  text ↦ css_walk (cut css text) [] []
+
+css_walk : List Bit × List Bit × List Stroke → List Stroke
+  [], _, done             ↦ reverse done
+  bit ∷ rest, back, done  ↦ css_walk rest (bit ∷ back) (reverse (css_bit bit rest back) ⧺ done)
+
+css_bit : Bit × List Bit × List Bit → List Stroke
+  bit, rest, back ↦ bit.sort ▷ (
+      Note      ↦ said Remark;
+      Literal _ ↦ said Quoted;
+      Number    ↦ css_number bit;
+      Word      ↦ css_word bit rest back;
+      _         ↦ (bit.text = "*" ∨ bit.text = "&") ∧ is_selector rest ▷ (
+          True  ↦ said Reserved;
+          False ↦ []))
+      where said = (hue ↦ [Stroke hue bit.from bit.until])
+
+css_number : Bit → List Stroke
+  bit ↦
+      bytes bit.text ▷ (src ↦
+      digits_end src 0 ▷ (end ↦
+      Stroke Figure bit.from (bit.from + end)
+          ∷ (end < #src ▷ (True ↦ [Stroke Kind (bit.from + end) bit.until]; False ↦ []))))
+
+digits_end : Array Byte × ℤ → ℤ
+  trust finishes
+  src, at  ↦ byte_at src at ∈ 48‥57 ∨ byte_at src at = 46 ▷ (
+      True  ↦ digits_end src (at + 1);
+      False ↦ at)
+
+css_word : Bit × List Bit × List Bit → List Stroke
+  bit, rest, back ↦ starts_with bit.text "@" ▷ (
+      True  ↦ said Reserved;
+      False ↦ is_selector rest ▷ (
+          True  ↦ is_named ∨ in_query back ∨ starts_with bit.text "#" ▷ (
+              True  ↦ [];
+              False ↦ said Reserved);
+          False ↦ starts_with bit.text "#" ▷ (
+              True  ↦ said Quoted;
+              False ↦ sign_of rest = "(" ▷ (
+                  True  ↦ said Deed;
+                  False ↦ sign_of back = "!" ▷ (True ↦ said Reserved; False ↦ [])))))
+      where said     = (hue ↦ [Stroke hue bit.from bit.until]),
+            is_named = (sign_of back = "."
+                    ∨ sign_of back = ":"
+                    ∨ sign_of back = "::"
+                    ∨ sign_of back = "[")
+                ∧ ¬ bit.apart
+
+in_query : List Bit → Bool
+  []          ↦ False
+  bit ∷ rest  ↦
+      starts_with bit.text "@" ∨ bit.text ≠ "{" ∧ bit.text ≠ "}" ∧ bit.text ≠ ";" ∧ in_query rest
+
+sign_of : List Bit → Text
+  bit ∷ _  ↦ bit.text
+  []       ↦ ""
+
+is_selector : List Bit → Bool
+  []          ↦ False
+  bit ∷ rest  ↦ bit.text ▷ ("{" ↦ True; "}" ↦ False; ";" ↦ False; _ ↦ is_selector rest)
+
+html_strokes : Text × (Text × Text → List Stroke) → List Stroke
+  text, inner ↦ bytes text ▷ (src ↦ reverse (html_on src inner 0 []))
+
+html_on : Array Byte × (Text × Text → List Stroke) × ℤ × List Stroke → List Stroke
+  trust finishes
+  src, inner, at, done  ↦ open ≥ #src ▷ (
+      True  ↦ done;
+      False ↦ text_between src open (smaller (open + 4) (#src)) = "<!--" ▷ (
+          True  ↦ html_on src inner past_note (Stroke Remark open past_note ∷ done);
+          False ↦ until = from ▷ (
+              True  ↦ html_on src inner (open + 1) done;
+              False ↦ tag_on src inner open from until done)))
+      where open      = first_place src 60 at,
+            past_note = past src "-->" open,
+            from      = open + (byte_at src (open + 1) = 47 ▷ (True ↦ 2; False ↦ 1)),
+            until     = name_end src from
+
+tag_on : Array Byte × (Text × Text → List Stroke) × ℤ × ℤ × ℤ × List Stroke → List Stroke
+  trust finishes
+  src, inner, open, from, until, done  ↦
+      attributes src until (Stroke Reserved from until ∷ done) ▷ ((end, done) ↦
+          embedded (lower (text_between src from until)) (from = open + 1) ▷ (
+              None                  ↦ html_on src inner end done;
+              Some (name, language) ↦ before src ("</" ⧺ name) end ▷ (close ↦
+                  html_on src inner close
+                      (reverse (moved_by (inner language (text_between src end close)) end)
+                          ⧺ done))))
+
+embedded : Text × Bool → Maybe (Text × Text)
+  "script", True  ↦ Some ("script", "js")
+  "style", True   ↦ Some ("style", "css")
+  _, _            ↦ None
+
+moved_by : List Stroke × ℤ → List Stroke
+  all, by ↦ map all (s ↦ s {from = s.from + by, until = s.until + by})
+
+before : Array Byte × Text × ℤ → ℤ
+  trust finishes
+  src, text, at  ↦ at ≥ #src ∨ text_between src at (smaller (at + #(bytes text)) (#src)) = text ▷ (
+      True  ↦ at;
+      False ↦ before src text (at + 1))
+
+past : Array Byte × Text × ℤ → ℤ
+  src, text, at ↦ smaller (before src text at + #(bytes text)) (#src)
+
+name_end : Array Byte × ℤ → ℤ
+  trust finishes
+  src, at  ↦ byte_at src at ▷ (b ↦ b ∈ 48‥57 ∨ b ∈ 65‥90 ∨ b ∈ 97‥122 ∨ b = 45 ∨ b = 58 ▷ (
+      True  ↦ name_end src (at + 1);
+      False ↦ at))
+
+attributes : Array Byte × ℤ × List Stroke → ℤ × List Stroke
+  trust finishes
+  src, at, done  ↦ at ≥ #src ▷ (
+      True  ↦ (at, done);
+      False ↦ byte_at src at ▷ (
+          62 ↦ (at + 1, done);
+          34 ↦ quoted_by 34;
+          39 ↦ quoted_by 39;
+          _  ↦ attributes src (at + 1) done))
+      where quoted_by = (sign ↦
+                first_place src sign (at + 1) ▷ (end ↦ attributes src (end + 1) (end > at + 1 ▷ (
+                True  ↦ Stroke Quoted (at + 1) end ∷ done;
+                False ↦ done))))

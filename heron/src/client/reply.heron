@@ -1,0 +1,245 @@
+gives Part ⊎, Cell ⊎, Passage ⊎, Edge ⊎, Embed ⊎, passages, code_of
+
+use markdown/events (Event, Said, Seen, Side, Tag)
+use api/media (Medium, media_source, medium_of)
+use client/talk/targets (Target, Stretch, target_of, with_addresses)
+use markdown/leaves (Leaf, LeafKind, Level, Record, Shape, Spacing, records_of)
+use std/data/list (find_first, flat_map, sum)
+use std/format/scan (text_between)
+use std/number/float (maximum)
+use std/text/text (
+    characters, from_characters, lower, replace, split, starts_with, trim, trim_end, without_start,
+    words)
+
+Part    = Part {text : Text, strong : Bool, leaning : Bool, code : Bool, link : Maybe Target}
+Cell    = Cell (List Part)
+Edge    = Unfenced ⊎ Unclosed (Maybe Text) ⊎ Closed (Maybe Text)
+Passage = Passage {
+    kind : LeafKind,
+    size : ℤ,
+    gap : F64,
+    lists : List Level,
+    quotes : ℤ,
+    sides : List Side,
+    edge : Edge,
+    goes_on : Bool,
+    cells : List Cell,
+    embeds : List Embed}
+Embed   = Embed {medium : Medium, source : Text, label : Text}
+
+Mood   = Mood {strong : ℤ, leaning : ℤ, links : List (Maybe Target)}
+Walk   = Walk {
+    mood : Mood,
+    parts : List Part,
+    cells : List Cell,
+    embeds : List Embed,
+    opened : Maybe Opened,
+    says : Bool}
+Opened = Shown Embed ⊎ Linked Embed
+
+passages : Text → List Passage
+  source ↦ records_of source ▷ (
+      Some records ↦ map records (record ↦ passage (bytes source) record);
+      None         ↦ [plain source])
+
+plain : Text → Passage
+  source ↦ Passage Prose 0 0.0 [] 0 [] Unfenced False [Cell [Part source False False False None]] []
+
+passage : Array Byte × Record → Passage
+  src, record ↦ Passage {
+      kind = record.leaf.kind,
+      size = heading_size record.leaf.events,
+      gap = sum_of (map record.context.spacing gap_of),
+      lists = record.context.lists,
+      quotes = record.context.quote_depth,
+      sides = record.context.table_sides,
+      edge = edge_of src record.leaf.events,
+      goes_on = record.table_continues,
+      cells = walk.says ∨ walk.embeds = [] ▷ (True ↦ celled record.leaf walk; False ↦ []),
+      embeds = reverse walk.embeds}
+      where walk = walked src record.leaf
+
+code_of : Passage → Text
+  p ↦ join (flat_map p.cells ((Cell parts) ↦ map parts (part ↦ part.text))) ""
+
+sum_of : List F64 → F64
+  sizes ↦ fold sizes 0.0 (a, b ↦ a + b)
+
+edge_of : Array Byte × List Seen → Edge
+  src, Seen (Started (Fenced info)) from to ∷ _  ↦ is_closed (text_between src from to) ▷ (
+      True  ↦ Closed (language_of info);
+      False ↦ Unclosed (language_of info))
+  src, _ ∷ rest  ↦ edge_of src rest
+  _, []          ↦ Unfenced
+
+language_of : Text → Maybe Text
+  info ↦ find_first (words (replace info "," " ")) (word ↦ word ≠ "") ▷ (
+      Some word ↦ Some (lower word);
+      None      ↦ None)
+
+is_closed : Text → Bool
+  fence ↦ split (trim_end fence) "\n" ▷ (
+      first ∷ next ∷ rest ↦ fold rest next (_, line ↦ line) ▷ (last ↦ closes (run_of first) last);
+      _                   ↦ False)
+
+run_of : Text → Text
+  line ↦ characters (trim line) ▷ (
+      mark ∷ rest ↦ from_characters (mark ∷ leading rest mark);
+      []          ↦ "")
+
+leading : List Char × Char → List Char
+  letter ∷ rest, mark  ↦ letter = mark ▷ (True ↦ mark ∷ leading rest mark; False ↦ [])
+  [], _                ↦ []
+
+closes : Text × Text → Bool
+  opener, line ↦ bare_line (trim line) ▷ (bare ↦ run_of bare = bare ∧ starts_with bare opener)
+
+bare_line : Text → Text
+  trust finishes
+  line  ↦ without_start line ">" ▷ (Some rest ↦ bare_line (trim rest); None ↦ line)
+
+addressed : Cell → Cell
+  Cell parts ↦ Cell (flat_map parts with_links)
+
+with_links : Part → List Part
+  part  ↦ [part]   when part.code ∨ part.link ≠ None
+  part  ↦ map (with_addresses part.text) (stretch ↦ stretch ▷ (
+      Plain text   ↦ part {text};
+      Address text ↦ part {text, link = Some (Page text)}))
+
+heading_size : List Seen → ℤ
+  Seen (Started (Heading size)) _ _ ∷ _  ↦ size
+  _ ∷ rest  ↦ heading_size rest
+  []        ↦ 0
+
+walked : Array Byte × Leaf → Walk
+  src, leaf ↦ fold leaf.events (Walk (Mood 0 0 []) [] [] [] None False) (walk, seen ↦
+      step src walk seen.event)
+
+celled : Leaf × Walk → List Cell
+  leaf, walk ↦ leaf.kind ▷ (
+      Row _ ↦ map (reverse walk.cells) addressed;
+      Code  ↦ [Cell [Part (trim_end (join (map parts (p ↦ p.text)) "")) False False True None]];
+      _     ↦ [addressed (Cell parts)])
+      where parts = reverse walk.parts
+
+step : Array Byte × Walk × Event → Walk
+  src, walk, event ↦ event ▷ (
+      Words said               ↦ with_text walk (said_text src said) False;
+      Coded said               ↦ with_text walk (said_text src said) True;
+      Html said                ↦ with_text walk (said_text src said) False;
+      InlineHtml said          ↦ with_text walk (said_text src said) False;
+      SoftBreak                ↦ with_text walk "\n" False;
+      HardBreak                ↦ with_text walk "\n" False;
+      Started Strong           ↦ walk {mood = mood {strong = mood.strong + 1}};
+      Ended Strong             ↦ walk {mood = mood {strong = mood.strong - 1}};
+      Started Emphasis         ↦ walk {mood = mood {leaning = mood.leaning + 1}};
+      Ended Emphasis           ↦ walk {mood = mood {leaning = mood.leaning - 1}};
+      Started (Link _ to _ _)  ↦
+          begun (walk {mood = mood {links = target_of to ∷ mood.links}}) Linked (embed_of to None);
+      Ended (Link _ _ _ _)     ↦
+          ended (walk {mood = mood {links = mood.links ▷ (_ ∷ rest ↦ rest; [] ↦ [])}}) True;
+      Started (Image _ to _ _) ↦ begun walk Shown (Some (embed_of to (Some Picture) ▷ (
+          Some embed ↦ embed;
+          None       ↦ Embed Picture "" "")));
+      Ended (Image _ _ _ _)    ↦ ended walk False;
+      Ended GridCell           ↦ walk {cells = Cell (reverse walk.parts) ∷ walk.cells, parts = []};
+      _                        ↦ walk)
+      where mood = walk.mood
+
+said_text : Array Byte × Said → Text
+  src, Here from to  ↦ text_between src from to
+  _, Made text       ↦ text
+
+embed_of : Text × Maybe Medium → Maybe Embed
+  to, otherwise ↦ (medium_of to otherwise, media_source to otherwise) ▷ (
+      (Some Film, _)             ↦ None;
+      (Some medium, Some source) ↦ Some (Embed medium source "");
+      _                          ↦ None)
+
+begun : Walk × (Embed → Opened) × Maybe Embed → Walk
+  walk, _, None            ↦ walk
+  walk, opening, Some one  ↦ walk.opened ▷ (
+      None   ↦ walk {opened = Some (opening one)};
+      Some _ ↦ walk)
+
+ended : Walk × Bool → Walk
+  walk, is_link ↦ walk.opened ▷ (
+      Some (Shown one)  ↦ is_link ▷ (True ↦ walk; False ↦ kept walk one);
+      Some (Linked one) ↦ is_link ▷ (True ↦ kept walk one; False ↦ walk);
+      None              ↦ walk)
+
+kept : Walk × Embed → Walk
+  walk, one ↦ one.source ▷ (
+      "" ↦ walk {opened = None};
+      _  ↦ walk {opened = None, embeds = one ∷ walk.embeds})
+
+with_text : Walk × Text × Bool → Walk
+  walk, text, code ↦ walk.opened ▷ (
+      Some (Shown one)  ↦ walk {opened = Some (Shown (one {label = one.label ⧺ text}))};
+      Some (Linked one) ↦
+          said_on (walk {opened = Some (Linked (one {label = one.label ⧺ text}))}) text code;
+      None              ↦ said_on (walk {says = walk.says ∨ trim text ≠ ""}) text code)
+
+said_on : Walk × Text × Bool → Walk
+  walk, "", _       ↦ walk
+  walk, text, code  ↦ walk.parts ▷ (
+      last ∷ rest ↦ is_like last next ▷ (
+          True  ↦ walk {parts = last {text = last.text ⧺ text} ∷ rest};
+          False ↦ walk {parts = next ∷ walk.parts});
+      []          ↦ walk {parts = [next]})
+      where next =
+                Part text (walk.mood.strong > 0) (walk.mood.leaning > 0) code (walk.mood.links ▷ (
+                    to ∷ _ ↦ to;
+                    []     ↦ None))
+
+is_like : Part × Part → Bool
+  a, b ↦ a.strong = b.strong ∧ a.leaning = b.leaning ∧ a.code = b.code ∧ a.link = b.link
+
+gap_of : Spacing → F64
+  Between                            ↦ 8.0
+  Sibling None _ _                   ↦ 0.0
+  Sibling (Some before) next inside  ↦ is_low_heading before ▷ (
+      True  ↦ low;
+      False ↦ maximum low high)
+      where (_, low)  = margins before inside,
+            (high, _) = margins next inside
+
+is_low_heading : Shape → Bool
+  HeadingShape size  ↦ size ∈ 2‥4
+  _                  ↦ False
+
+margins : Shape × Bool → F64 × F64
+  HeadingShape 1, _     ↦ (0.0, 80.0 / 3.0)
+  HeadingShape 2, _     ↦ (48.0, 24.0)
+  HeadingShape 3, _     ↦ (32.0, 12.0)
+  HeadingShape _, _     ↦ (27.0, 9.0)
+  ParagraphShape, True  ↦ (12.0, 12.0)
+  ListShape, True       ↦ (12.0, 12.0)
+  CodeShape, _          ↦ (24.0, 24.0)
+  TableShape, _         ↦ (28.0, 28.0)
+  _, _                  ↦ (20.0, 20.0)
+
+test passages from "the Editor's Markdown rows"
+  "a\n\nb **c** `d`"            ↦ [
+      Passage Prose 0 0.0 [] 0 [] Unfenced False [Cell [Part "a" False False False None]] [],
+      Passage Prose 0 20.0 [] 0 [] Unfenced False
+          [Cell [
+              Part "b " False False False None,
+              Part "c" True False False None,
+              Part " " False False False None,
+              Part "d" False False True None]]
+          []]
+  "![b](a.png) [c d](x/y.wav)"  ↦ [Passage Prose 0 0.0 [] 0 [] Unfenced False [] [
+      Embed Picture "a.png" "b",
+      Embed Sound "x/y.wav" "c d"]]
+
+test is_closed from "CommonMark 0.31.2, 4.5 Fenced code blocks"
+  "```rs\nlet a\n```"      ↦ True
+  "```rs\nlet a\n````"     ↦ True
+  "```rs\nlet a\n``"       ↦ False
+  "```rs\nlet a\n~~~"      ↦ False
+  "~~~\nlet a\n~~~\n"      ↦ True
+  "```rs\nlet a"           ↦ False
+  "```rs"                  ↦ False
+  "```rs\n> let a\n> ```"  ↦ True

@@ -1,0 +1,53 @@
+gives block_view, pending_view, broken_view
+
+use client/parts (column, full, none)
+use client/state (Message, State)
+use client/talk/rich/audio/view (audio_view)
+use client/talk/rich/chart/view (chart_view)
+use client/talk/rich/compare/view (compare_view)
+use client/talk/rich/fence (Block, Envelope)
+use client/talk/rich/handling (Handling)
+use client/talk/rich/heatmap/view (heatmap_view)
+use client/talk/rich/hierarchy/view (hierarchy_view)
+use client/talk/rich/model/view (model_view)
+use client/talk/rich/spans/view (spans_view)
+use client/talk/rich/problem (problem_card)
+use client/talk/rich/stats/view (stats_view)
+use client/theme (Tones)
+use client/words as words
+use colour (Colour)
+use element (Element, Lettering, box, phrase)
+use layout (Frame, Length, frame, spaced)
+use std/data/list (flat_map)
+use text/paragraph (Flowing)
+
+block_view : Tones × State × Text × Text × Envelope → Element Message
+  t, state, item, key, e ↦ box (spaced (column {width = full, least_width = none}) 12.0)
+      ((said e.title (words.label {weight = Some 600}) t.text ⧺ said e.subtitle words.label t.muted
+              ▷ ([] ↦ []; lines ↦ [box (spaced column 2.0) lines]))
+          ⧺ [drawn t state item key e.block] ⧺ said e.caption words.caption t.muted)
+
+drawn : Tones × State × Text × Text × Block → Element Message
+  t, state, item, key, block ↦ block ▷ (
+      Stats tiles   ↦ stats_view t handling key tiles;
+      Plotted chart ↦ chart_view t handling key chart;
+      Heated grid   ↦ heatmap_view t handling key grid;
+      Nested tree   ↦ hierarchy_view t handling key tree;
+      Timed line    ↦ spans_view t handling state.local key line;
+      Compared pair ↦ compare_view t state item key pair;
+      Played tracks ↦ audio_view t state item key tracks;
+      Modelled one  ↦ model_view t state item key one)
+      where handling = state.handling
+
+said : Maybe Text × Lettering × Colour → List (Element Message)
+  Some text, lettering, ink  ↦ [phrase text ((words.within lettering ink) {flowing = Some Folded})]
+  None, _, _                 ↦ []
+
+pending_view : Tones × Text → Element Message
+  t, kind ↦ box (frame {width = full}) [phrase ("Drawing " ⧺ kind ⧺ "…")
+      (words.within words.label t.muted)]
+
+broken_view : Tones × Handling × Text × Text × Text × Element Message → Element Message
+  t, handling, key, kind, why, source ↦ box (spaced (column {width = full}) 6.0) [
+      source,
+      problem_card t handling key ("Couldn't draw this artisan-" ⧺ kind ⧺ " block.") (Some why) []]

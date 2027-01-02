@@ -1,0 +1,206 @@
+gives viewer
+
+use client/album (Exhibit, Portrait, Shot, face_at, is_moving, shot_at, whole_key)
+use client/buttons (Weight, button, hovering)
+use client/icons as icons
+use client/parts (at, column, cover, floating, none, voiced)
+use client/state (Message, State)
+use client/talk/rich/compare/view (Staging, pair_shape, slider)
+use client/theme (Mode, Tones, veiled)
+use client/viewing/state (Looking, held_in)
+use client/viewing/state as viewing
+use client/words as words
+use colour (Colour)
+use element (
+    Act, Element, Look, Mark, Paint, Pointer, Stance, Turn, Wheel, box, forever, look, phrase)
+use flex (Pack)
+use geometry (Rect)
+use layout (Align, Frame, Length, Sides, frame)
+use motion (eased, smooth_out)
+use photo (Fit)
+use role as roles
+use std/data/list (item)
+use std/number/elementary (exp, log)
+use std/number/float (magnitude, maximum, minimum)
+use vector/drawing (type Drawing)
+
+opening = 0.25
+
+slid = 8.0
+
+notch = 16.0
+
+per_notch = 1.2
+
+viewer : Tones × State × Exhibit → Element Message
+  t, state, exhibit ↦ (floating
+      (box (frame {pinned = Some cover}) [
+          (box (frame {pinned = Some (Sides none none none Auto), height = Pixels 42.0}) []) {
+              pressed = Some Dismissed},
+          (box (frame {pinned = Some (Sides none (Pixels 42.0) none none), clips = True})
+              (staged t state exhibit ⧺ [pinned_close t] ⧺ strolling t exhibit))
+              {
+                  tracks = Some (pointer ↦ followed state exhibit pointer),
+                  measured = (width, height ↦
+                      state.looking.size ▷ ((wide, tall) ↦
+                          magnitude (width - wide) + magnitude (height - tall) < 0.5 ▷ (
+                              True  ↦ None;
+                              False ↦ Some (Beheld (viewing.Spanned (width, height)))))),
+                  wheels = (wheel ↦ Some (Beheld (magnifying state exhibit wheel)))}]))
+      {
+          role = roles.Dialog,
+          said = roles.unsaid {name = "Image preview"},
+          pressed = Some Stayed,
+          lives = opening,
+          look = (touch ↦
+              eased smooth_out (touch.age / opening) ▷ (shown ↦ look {
+              opacity = shown,
+              fill = Some (Solid (veiled (shade t) 0.97)),
+              frost = 16.0 * shown}))}
+
+shade : Tones → Colour
+  t ↦ t.mode ▷ (Dark ↦ t.background; Light ↦ Oklch 0.18 0.0 0.0 1.0)
+
+pinned_close : Tones → Element Message
+  t ↦ box (frame {pinned = Some (Sides Auto (Pixels 12.0) (Pixels 24.0) Auto)}) [voiced
+      (hovering t icons.x 20.0 10.4 Dismissed) "Close"]
+
+strolling : Tones × Exhibit → List (Element Message)
+  t, Gallery keys at  ↦ #keys > 1 ▷ (
+      False ↦ [];
+      True  ↦ [
+          beside t icons.chevron_left (Sides (Pixels 8.0) none Auto none) False (at > 0),
+          beside t icons.chevron_right (Sides Auto none (Pixels 8.0) none) True (at + 1 < #keys),
+          box (frame {pinned = Some (Sides none Auto none (Pixels 12.0)), pack = AtMiddle}) [phrase
+              (decimal (at + 1) ⧺ " / " ⧺ decimal (#keys)) (words.within words.caption t.muted)]])
+  _, _                ↦ []
+
+beside : Tones × Drawing × Sides × Bool × Bool → Element Message
+  t, drawing, place, is_onward, is_open ↦ box (frame {pinned = Some place, align = Centred}) [voiced
+          (hovering t drawing 16.0 6.4 (Beheld (viewing.Turned is_onward)))
+          (is_onward ▷ (True ↦ "Next image"; False ↦ "Previous image"))
+      ▷ (made ↦ is_open ▷ (
+          True  ↦ made;
+          False ↦ made {
+              pressed = None,
+              look = (touch ↦ (made.look (touch {hovered = False})) {opacity = 0.5})}))]
+
+shown_shot : State × Exhibit → Maybe Shot
+  state, Gallery keys at  ↦ item keys at ▷ (None ↦ None; Some key ↦ best_shot state key)
+  _, _                    ↦ None
+
+best_shot : State × Text → Maybe Shot
+  state, key ↦ shot_at state.album (whole_key key) ▷ (
+      Some (Got portrait) ↦ Some (Got portrait);
+      whole               ↦ shot_at state.album key ▷ (
+          Some (Got small) ↦ Some (Got small);
+          _                ↦ whole))
+
+staged : Tones × State × Exhibit → List (Element Message)
+  t, state, exhibit ↦ exhibit ▷ (
+      Beside key before after ↦ [comparing t state exhibit key before after];
+      Gallery keys at         ↦ (item keys at ▷ (Some key ↦ key; None ↦ "")) ▷ (key ↦
+          (state.looking.left ▷ (
+                  Some left ↦ shot_at state.album left ▷ (
+                      Some (Got portrait) ↦ [slipping ("left " ⧺ key) portrait unplaced (progress ↦
+                          (1.0 - progress, 0.0 - way * slid * progress))];
+                      _                   ↦ []);
+                  None      ↦ []))
+              ⧺ (shown_shot state exhibit ▷ (
+                  Some (Got portrait) ↦ [slipping ("seen " ⧺ key) portrait state.looking (progress ↦
+                      state.looking.left ▷ (
+                          Some _ ↦ (progress, way * slid * (1.0 - progress));
+                          None   ↦ (1.0, 0.0)))];
+                  shot                ↦ [waiting t key shot]))))
+      where way      = state.looking.is_onward ▷ (True ↦ 1.0; False ↦ -1.0),
+            unplaced = state.looking {zoom = 1.0, pan = (0.0, 0.0), swipe = 0.0}
+
+slipping : Text × Portrait × Looking × (F64 → F64 × F64) → Element Message
+  key, portrait, looking, going ↦ (box (frame {pinned = Some cover}) [(box
+      (frame {pinned = Some cover}) [])
+      {
+          lives = is_moving portrait ▷ (True ↦ forever; False ↦ 0.0),
+          look = (touch ↦ look {
+              face = Some (width, height ↦ [Shown (face_at portrait touch.age)
+                  (place_of portrait looking (width, height)) Contained 0.0])})}])
+      {
+          key = Some key,
+          lives = opening,
+          look = (touch ↦
+              eased smooth_out (touch.age / opening) ▷ (progress ↦
+              going progress ▷ ((opacity, aside) ↦ look {
+              opacity,
+              stance = Some
+                  (Stance (looking.left ▷ (None ↦ 0.96 + 0.04 * progress; Some _ ↦ 1.0)) (0.5, 0.5)
+                      (aside, 0.0))})))}
+
+waiting : Tones × Text × Maybe Shot → Element Message
+  t, key, shot ↦ box (frame {pinned = Some cover, align = Centred, pack = AtMiddle}) [box
+      (column {align = Centred, gap = Pixels 8.0})
+      (shot ▷ (
+          Some (Missed why) ↦ [
+              phrase why (words.within words.label t.muted),
+              button t Neutral "Try again" True (Redeveloped (whole_key key))];
+          _                 ↦ [phrase "Loading image…" (words.within words.label t.muted)]))]
+
+fitted : Portrait × (F64 × F64) → F64 × F64
+  portrait, (width, height) ↦
+      portrait.size ▷ ((wide, tall) ↦
+      minimum (bounded (width - 112.0) 960.0 / maximum 1.0 wide)
+          (minimum (bounded (height - 112.0) 720.0 / maximum 1.0 tall) 1.0)
+      ▷ (scale ↦ (wide * scale, tall * scale)))
+
+bounded : F64 × F64 → F64
+  size, most ↦ minimum most (maximum 1.0 size)
+
+place_of : Portrait × Looking × (F64 × F64) → Rect
+  portrait, looking, size ↦ placed (fitted portrait size) looking size
+
+placed : (F64 × F64) × Looking × (F64 × F64) → Rect
+  (fit_wide, fit_tall), looking, (width, height) ↦
+      held_in looking.pan looking.zoom (viewing.Room (width, height) (fit_wide, fit_tall))
+      ▷ ((x, y) ↦
+          (fit_wide * looking.zoom, fit_tall * looking.zoom) ▷ ((wide, tall) ↦
+          Rect ((width - wide) / 2.0 + x + looking.swipe) ((height - tall) / 2.0 + y) wide tall))
+
+fit_for : State × Exhibit × (F64 × F64) → F64 × F64
+  state, exhibit, size ↦ exhibit ▷ (
+      Beside _ before after ↦
+          fitted_pair (pair_shape (best_shot state before) (best_shot state after)) size;
+      _                     ↦ shown_shot state exhibit ▷ (
+          Some (Got portrait) ↦ fitted portrait size;
+          _                   ↦ (bounded (size ▷ ((width, _) ↦ width - 112.0)) 320.0, 180.0)))
+
+fitted_pair : F64 × (F64 × F64) → F64 × F64
+  shape, (width, height) ↦ maximum 1.0 (minimum (width - 32.0) ((height - 112.0) * shape)) ▷ (wide ↦
+      (wide, wide / shape))
+
+room_for : State × Exhibit × (F64 × F64) → viewing.Room
+  state, exhibit, size ↦ viewing.Room size (fit_for state exhibit size)
+
+followed : State × Exhibit × Pointer → Message
+  state, exhibit, Pointer at size act _ ↦ act ▷ (
+      Pressing _ ↦ Beheld (viewing.Pressed at (is_on at));
+      Pulling    ↦ Beheld (viewing.Dragged at (room_for state exhibit size));
+      Releasing  ↦ Beheld (viewing.Released at);
+      _          ↦ Stayed)
+      where is_on = ((x, y) ↦
+                placed (fit_for state exhibit size) state.looking size ▷ (b ↦
+                x ≥ b.x ∧ x ≤ b.x + b.width ∧ y ≥ b.y ∧ y ≤ b.y + b.height))
+
+magnifying : State × Exhibit × Wheel → viewing.Deed
+  state, exhibit, Wheel at size turn ↦ viewing.Magnified at
+      (turn ▷ (Rolled (_, up) _ ↦ exp (log per_notch * up / notch); Pinched by ↦ maximum 0.01 by))
+      (room_for state exhibit size)
+
+comparing : Tones × State × Exhibit × Text × Text × Text → Element Message
+  t, state, exhibit, key, before, after ↦
+      placed (fit_for state exhibit size) state.looking size ▷ (image ↦
+      (maximum 0.0 image.x, maximum 0.0 image.y) ▷ ((left, top) ↦
+      box (frame {pinned = Some (at left top)}) [slider t state.handling key
+          ("before", before, best_shot state before) ("after", after, best_shot state after)
+          (Staging (minimum image.width wide, minimum image.height tall)
+              (Rect (image.x - left) (image.y - top) image.width image.height)
+              (state.looking.zoom > 1.0) False)]))
+      where size         = state.looking.size,
+            (wide, tall) = size

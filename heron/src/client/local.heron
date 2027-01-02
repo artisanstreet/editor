@@ -1,0 +1,71 @@
+gives Locating, Local ⊎, foreign, local_here, clock_at, date_at, day_told, time_and_date,
+    date_and_time
+
+use locale (Locale, Locales, american, clock_in, date_in, locale_named, system_locale)
+use std/data/list (flat_map)
+use std/system/environment (environment, variable)
+use std/text/text (replace, split)
+use std/time/calendar (Civil, Day, day_at)
+use std/time/instant (instant_from_milliseconds)
+use std/time/zone (Zone, civil_at, utc, zone_from_bytes)
+
+Local  = Local {zone : Zone, locale : Locale}
+Choice = Fallback ⊎ System ⊎ Named Text
+
+ports Locating = Locales, environment, read_bytes
+
+foreign : Local = Local utc american
+
+local_here : 𝟙 → Task Local needs Locating
+  _ ⇒
+    content ← "/etc/localtime" @ read_bytes ▷ (✗ _ ↦ bytes "")
+    rows    ← () @ environment
+    locale  ← chosen (choice rows) ▷ (✗ _ ↦ american)
+    ! Local (zone_from_bytes content ▷ (✗ _ ↦ utc)) locale
+
+chosen : Choice → Task Locale ✗ Text needs Locales
+  Fallback    ⇒ ! american
+  System      ⇒ ⇒ system_locale ()
+  Named name  ⇒ ⇒ locale_named name
+
+choice : List (Text × Text) → Choice
+  rows ↦ flat_map ["LC_ALL", "LC_TIME", "LANG"] (name ↦ variable rows name ▷ (
+          Some "" ↦ [];
+          Some on ↦ [on];
+          None    ↦ []))
+      ▷ (setting ∷ _ ↦ named_by setting; [] ↦ System)
+
+named_by : Text → Choice
+  setting ↦ split (replace setting "@" ".") "." ▷ (
+      "C" ∷ _     ↦ Fallback;
+      "POSIX" ∷ _ ↦ Fallback;
+      "" ∷ _      ↦ Fallback;
+      name ∷ _    ↦ Named name;
+      []          ↦ Fallback)
+
+civil : Local × ℤ → Civil
+  here, at ↦ civil_at here.zone (instant_from_milliseconds at)
+
+clock_at : Local × ℤ → Text
+  here, at ↦ civil here at ▷ (on ↦ clock_in here.locale on.hour on.minute)
+
+date_at : Local × ℤ → Text
+  here, at ↦ date_in here.locale (civil here at).date
+
+day_told : Local × ℤ → Text
+  here, days ↦ date_in here.locale (day_at days)
+
+time_and_date : Local × ℤ → Text
+  here, at ↦ clock_at here at ⧺ " on " ⧺ date_at here at
+
+date_and_time : Local × ℤ → Text
+  here, at ↦ date_at here at ⧺ " at " ⧺ clock_at here at
+
+test choice from "editor-ui ui/locale/system.rs, from_environment"
+  []  ↦ System
+  [("LANG", "")]                              ↦ System
+  [("LANG", "nb_NO.UTF-8")]                   ↦ Named "nb_NO"
+  [("LANG", "en_GB.UTF-8"), ("LC_TIME", "")]  ↦ Named "en_GB"
+  [("LANG", "C"), ("LC_TIME", "de_DE@euro")]  ↦ Named "de_DE"
+  [("LC_ALL", "C.UTF-8"), ("LANG", "de_DE")]  ↦ Fallback
+  [("LC_ALL", "POSIX")]                       ↦ Fallback

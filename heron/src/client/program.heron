@@ -1,0 +1,440 @@
+gives Connecting, editor, connected
+
+use client/drafts/kept (KeepErrand)
+use client/drafts/shelf (Shelving, tended_shelf)
+use client/forge/book (News)
+use client/viewing/state as viewing
+use client/forge/courier (Errand, Couriering, couriered, pause)
+use client/forge/link (Link, linked_far)
+use std/number/float (maximum, minimum)
+use std/number/integer (smaller)
+use client/forge/places (Noting, file_read, turned_to_host, host_dropped)
+use client/pages/settings/about/state as about
+use client/pages/settings/account/errands as accounts
+use client/pages/settings/account/errands (Accounting)
+use client/pages/settings/account/state (AccountErrand, AccountMessage)
+use client/pages/settings/desktops/state as desktops
+use client/pages/settings/desktops/state (is_recording)
+use client/pages/settings/speech/errands as voices
+use client/pages/settings/speech/errands (Speaking)
+use client/pages/settings/state (SettingsErrand, SettingsMessage)
+use client/forge/distant (Distant, Way, new_way)
+use client/forge/joining (Found, Joining, Machine, account_id, has_relay, home_id, joined, owner_of)
+use client/forge/path (Endpoint, Path)
+use client/forge/scouting (scouted)
+use client/forge/ticketing (Ticketing, editor_ticket)
+use machines/fleet as fleets
+use machines/fleet (fleet_kept, issued)
+use machines/peer (Peer)
+use std/system/environment (environment)
+use tunnel/relaying (relay_url)
+use client/desktop/state (DeskMessage)
+use client/desktop/state as desk
+use client/desktop/viewing as desks
+use client/listening/desk (Playing, played_out)
+use client/listening/state (type SoundErrand)
+use client/preferences (Keeping, DeviceTrouble, preferences_in, preference_kept)
+use client/shell (view)
+use client/sidebar/fold as folds
+use client/sidebar/fold (Nudge)
+use client/theme (Mode, chosen_mode)
+use client/zooming (zoom_key, zoom_in, zoom_stepped)
+use client/local (Locating, local_here)
+use std/format/json (Json)
+use client/pages/pages as pages
+use client/pages/pages (Page, PageErrand, PageMessage)
+use client/state (State, Place, Menu, Message, first, step, markers_here)
+use client/album (Exhibit)
+use client/talk/outline (Steer, steered)
+use client/voice/dictating (Dictating, tended_voice)
+use client/voice/dictation (type VoiceErrand, VoiceMessage)
+use client/talk/rich/handling (BlockMessage, Handling, level_in)
+use client/enclosures (Origin)
+use client/entry/state as entry
+use client/notices/alerts (Alert)
+use client/notices/reach as reaches
+use client/entry/state (type EntryErrand)
+use editing (type Edit)
+use element (Stroke)
+use session (Program, Parcel, Chrome, program, SystemAsk)
+
+ports Connecting = fleets.Riding, Ticketing, Joining, Couriering, Keeping, Accounting, Locating,
+    Noting, Shelving, Speaking, Dictating, Playing
+
+Desk = Desk {
+    folder : Text,
+    ae : Text,
+    for_shelf : Mailbox KeepErrand,
+    for_voice : Mailbox VoiceErrand,
+    for_sound : Mailbox SoundErrand,
+    for_forge : Mailbox Errand,
+    belonging : Belonging,
+    messenger : Running 𝟙}
+
+Belonging = Belonging {account : Maybe Text, has_relay : Bool, home : Text}
+
+editor : Program State Message Errand =
+    (program "Artisan Editor" (1518.0, 900.0) opening view step) {
+        smallest = (720.0, 480.0),
+        chrome = Seamless 32.0,
+        tone = tone_of,
+        struck,
+        unclaimed,
+        service,
+        feeds,
+        picked = (paths ↦ paths ▷ (path ∷ _ ↦ Some (Founded path); [] ↦ None)),
+        chose = (path ↦ Some (Paged (ToSettings (InAccount (PictureChosen path))))),
+        taken = (parcel ↦ Some (Enclosing (origins_of parcel))),
+        clipped = (found ↦ Some (Paged (ToDesktop (Boarded found)))),
+        bears = (bearing ↦ Some (Paged (ToDesktop (Borne bearing)))),
+        shaded = (is_dark ↦ Some (Shaded is_dark)),
+        moves = (state ↦ folds.is_moving state.sidebar),
+        passed = (now ↦ Some (Beating now)),
+        fronted = (is_front ↦ Some (Fronted is_front)),
+        placed = (path ↦ Some (Paged (ToSettings (InAbout (about.PlaceChosen path))))),
+        called = (tag ↦ Some (Called tag)),
+        zoom = scale_in}
+
+scale_in : State → F64
+  state ↦ float (zoom_in state.preferences) / 100.0
+
+opening : State = first {entry = entry.beginning, reach = reaches.unreached}
+
+origins_of : Parcel → List Origin
+  Files paths       ↦ map paths (path ↦ AtPath path)
+  Snapshot content  ↦ [InHand content]
+
+tone_of : State → Maybe Bool
+  state ↦ chosen_mode state.preferences ▷ (
+      Some Light ↦ Some False;
+      Some Dark  ↦ Some True;
+      None       ↦ None)
+
+service : Errand → Maybe SystemAsk
+  PickProject                           ↦ Some PickFolder
+  PickAttachments                       ↦ Some PickFiles
+  Browse url                            ↦ Some (OpenLink url)
+  Reveal path                           ↦ Some (ShowFile path)
+  PutOnBoard text                       ↦ Some (CopyText text)
+  Alarm Begin                           ↦ Some WantNotices
+  Alarm (Post tag title body)           ↦ Some (ShowNotice tag title body)
+  Alarm (Withdraw tag)                  ↦ Some (DropNotice tag)
+  Alarm (Badge words_on)                ↦ Some (ShowBadge words_on)
+  Alarm ComeForward                     ↦ Some ComeFront
+  ForPage (ForSettings (Ask ask))       ↦ Some ask
+  ForPage (ForSettings (ForAccount ChoosePicture))  ↦
+      Some (PickOne "Choose a profile picture" ["png", "jpg", "jpeg", "webp"])
+  ForPage (ForDesktop (desks.Ask ask))  ↦ Some ask
+  _  ↦ None
+
+feeds : Errand → Maybe (Text × List Edit)
+  Dictate edits  ↦ Some ("draft", edits)
+  _              ↦ None
+
+struck : State × Stroke → Maybe Message
+  state, stroke ↦ state.settings ∧ is_recording state.pages.settings.mapping ▷ (
+      True  ↦ Some (Paged (ToSettings (InDesktops (desktops.Struck stroke))));
+      False ↦ claimed state stroke)
+
+claimed : State × Stroke → Maybe Message
+  state, Stroke "d" False True False True  ↦ Some (turned_to_computers state)
+  state, Stroke "D" False True False True  ↦ Some (turned_to_computers state)
+  state, stroke                            ↦ shortcut state stroke ▷ (
+      Some message ↦ Some message;
+      None         ↦ plainly_struck state stroke)
+
+turned_to_computers : State → Message
+  state ↦ state.place ▷ (
+      Visiting Computers     ↦ WentBack;
+      Visiting RemoteDesktop ↦ WentBack;
+      _                      ↦ Visited Computers)
+
+left_by_escape : State × Page → Maybe Message
+  _, Computers          ↦ Some WentBack
+  state, RemoteDesktop  ↦ state.pages.desktop.phase ▷ (
+      desk.Greeting _  ↦ Some (Paged (ToDesktop Cancel));
+      desk.Waiting _ _ ↦ Some (Paged (ToDesktop Cancel));
+      desk.Watching _  ↦ None;
+      _                ↦ Some WentBack)
+  _, _                  ↦ None
+
+unclaimed : State × Stroke → Maybe Message
+  _, Stroke "left" False False True False  ↦ Some WentBack
+  _, _  ↦ None
+
+plainly_struck : State × Stroke → Maybe Message
+  _, Stroke "b" command control True False  ↦ Some PanelTurned   when command ∨ control
+  state, stroke  ↦ Some Dismissed   when stroke.key = "escape" ∧ is_covered state
+  state, Stroke key False False False shift  ↦ viewed_with state key shift
+      when state.enlarged ≠ None
+  state, stroke  ↦ Some (Folding (Seeking False))
+      when stroke.key = "escape" ∧ folds.is_seeking state.sidebar
+  state, stroke  ↦ skimmed state.menu state stroke               when is_skimming state.menu
+  state, stroke  ↦ state.place ▷ (Visiting page ↦ struck_on state page stroke; _ ↦ None)
+
+viewed_with : State × Text × Bool → Maybe Message
+  state, key, shift ↦ state.enlarged ▷ (
+      Some (Beside place _ _) ↦ levelled
+              (level_in state.handling place ▷ (Some at ↦ at; None ↦ 0.5)) key
+              (shift ▷ (True ↦ 0.01; False ↦ 0.05))
+          ▷ (Some level ↦ Some (Handled (Levelled place level)); None ↦ None);
+      _                       ↦ key ▷ (
+          "left"  ↦ Some (Beheld (viewing.Turned False));
+          "right" ↦ Some (Beheld (viewing.Turned True));
+          _       ↦ None))
+
+levelled : F64 × Text × F64 → Maybe F64
+  at, key, step ↦ key ▷ (
+      "left"  ↦ Some (maximum 0.0 (at - step));
+      "right" ↦ Some (minimum 1.0 (at + step));
+      "home"  ↦ Some 0.0;
+      "end"   ↦ Some 1.0;
+      _       ↦ None)
+
+shortcut : State × Stroke → Maybe Message
+  state, Stroke key command control False shift  ↦ zoom_stepped (zoom_in state.preferences) key ▷ (
+      Some percent ↦ Some (Preferring zoom_key (Whole percent));
+      None         ↦ shift ▷ (True ↦ None; False ↦ pressed_with key))
+      when command ∨ control
+  _, _  ↦ None
+
+pressed_with : Text → Maybe Message
+  key ↦ key ▷ (
+      "b" ↦ Some (Folding Toggled);
+      "k" ↦ Some Summoned;
+      "n" ↦ Some Renewed;
+      "," ↦ Some (Visited Settings);
+      _   ↦ None)
+
+is_skimming : Menu → Bool
+  Outline _ _  ↦ True
+  _            ↦ False
+
+skimmed : Menu × State × Stroke → Maybe Message
+  Outline cursor _, state, Stroke key False False False False  ↦
+      steered (markers_here state) cursor key ▷ (
+          Some (Land n)      ↦ Some (Skimming (Some n));
+          Some (Go position) ↦ Some (Aimed position);
+          None               ↦ None)
+  _, _, _  ↦ None
+
+struck_on : State × Page × Stroke → Maybe Message
+  state, page, Stroke "escape" _ _ _ _  ↦ left_by_escape state page
+      when ¬ is_covered state ∧ (page = Computers ∨ page = RemoteDesktop)
+  state, page, stroke                   ↦ is_covered state ▷ (
+      True  ↦ None;
+      False ↦ pages.struck state.pages page stroke.key ▷ (
+          Some message ↦ Some (Paged message);
+          None         ↦ None))
+
+is_covered : State → Bool
+  state ↦ state.palette ≠ None
+      ∨ state.switching ≠ None
+      ∨ ((state.menu, state.naming, state.settings, state.lost, state.enlarged) ▷ (
+          (Shut, None, False, None, None) ↦ False;
+          _                               ↦ True))
+
+connected : Text × Text × Text × Mailbox Errand × Mailbox Message → Task 𝟙 needs Connecting
+  folder, ae, recogniser, errands, news ⇒
+    owner     ← owner_of folder
+    ← post news (Owned owner)
+    local     ← local_here ()
+    ← post news (AtHome local)
+    ← reread folder news
+    ← post news (Paged (ToSettings (InAccount Glimpsing)))
+    _         ← start (told_later reaches.unexplained (GraceOver reaches.unreached.turn) news)
+    for_shelf ← mailbox ()
+    _         ← start (tended_shelf folder for_shelf news (told ↦ Shelf told))
+    for_voice ← mailbox ()
+    _         ←
+        start (tended_voice folder recogniser for_voice (told ↦ post news (Voiced (Reported told))))
+    for_sound ← mailbox ()
+    _         ← start (played_out folder for_sound (told ↦ post news (Listened told)))
+    desk      ← manned folder ae for_shelf for_voice for_sound news
+    ⇒ handed_out desk errands news
+
+manned : Text × Text × Mailbox KeepErrand × Mailbox VoiceErrand × Mailbox SoundErrand
+        × Mailbox Message
+    → Task Desk needs Connecting
+  folder, ae, for_shelf, for_voice, for_sound, news ⇒
+    for_forge ← mailbox ()
+    belonging ← belonging_in folder
+    messenger ← start (joined_up folder ae belonging for_forge news)
+    ! Desk {folder, ae, for_shelf, for_voice, for_sound, for_forge, belonging, messenger}
+
+belonging_in : Text → Task Belonging needs read_bytes
+  folder ⇒
+    account ← file_read (folder ⧺ "/account.json") ▷ (✗ _ ↦ Null)
+    hosts   ← file_read (folder ⧺ "/hosts.json") ▷ (✗ _ ↦ Null)
+    ! Belonging (account_id account) (has_relay account) (home_id hosts account)
+
+joined_up : Text × Text × Belonging × Mailbox Errand × Mailbox Message → Task 𝟙 needs Connecting
+  folder, ae, belonging, errands, news ⇒
+    others ← mailbox ()
+    known  ← () @ environment
+    device ← accounts.device_name known
+    fleet  = belonging.has_relay ▷ (
+        True  ↦ (belonging.account, relay_url known) ▷ (
+            (Some account, Some url) ↦ Some (account, url);
+            _                        ↦ None);
+        False ↦ None)
+    _      ← start (fleet_run folder fleet others)
+    found  ← first_joined folder ae device news 1
+    way    ← new_way ()
+    link   = link_to found way (fleet ▷ (Some _ ↦ Some others; None ↦ None)) others
+    _      ← start (scouts found way others news)
+    ← post news (Heard (Met (id_of found) link.name))
+    ← post news (Heard (Routed (found ▷ (Nearby _ _ ↦ SameMachine; Afar _ ↦ ThroughAdr))))
+    ⇒ couriered folder device link errands news (told ↦ Heard told) (message ↦ Paged message)
+        (message ↦ AtEntry message)
+
+fleet_run : Text × Maybe (Text × Text) × Mailbox fleets.News → Task 𝟙 needs Connecting
+  _, None, _                           ⇒ ! ()
+  folder, Some (account, url), others  ⇒
+    _ ← fleet_kept account url others given issued =
+        (machine, key ↦ editor_ticket folder machine key)
+    ! ()
+
+id_of : Found → Text
+  Nearby id _   ↦ id
+  Afar machine  ↦ machine.id
+
+distant_to : Machine × Way × Mailbox fleets.News → Distant
+  Machine {id, label, key}, way, others ↦ Distant {peer = Peer {id, label, key}, news = others, way}
+
+link_to : Found × Way × Maybe (Mailbox fleets.News) × Mailbox fleets.News → Link
+  Nearby _ link, _, known, _    ↦ link {others = known}
+  Afar machine, way, _, others  ↦ linked_far machine.label (distant_to machine way others)
+
+scouts : Found × Way × Mailbox fleets.News × Mailbox Message → Task 𝟙 needs sleep
+  Nearby _ _, _, _, _              ⇒ ! ()
+  Afar machine, way, others, news  ⇒ ⇒ scouted (distant_to machine way others) machine.endpoints
+      (one ↦ post news (Heard (Routed one.path)))
+
+first_joined : Text × Text × Text × Mailbox Message × ℤ → Task Found needs Connecting
+  trust finishes
+  folder, ae, device, news, tries  ⇒
+    found ← joined folder ae device ▷ (found ⇒ answer (Some found); ✗ why ⇒ parted news why)
+    ⇒ found ▷ (Some found ↦ answer found; None ↦ joined_later folder ae device news tries)
+
+joined_later : Text × Text × Text × Mailbox Message × ℤ → Task Found needs Connecting
+  trust finishes
+  folder, ae, device, news, tries  ⇒
+    ← pause tries
+    ⇒ first_joined folder ae device news (smaller (tries + 1) 6)
+
+handed_out : Desk × Mailbox Errand × Mailbox Message → Task 𝟙 needs Connecting
+  trust finishes
+  desk, errands, news  ⇒
+    all  ← letters errands
+    desk ← each_handed desk all news
+    ⇒ handed_out desk errands news
+
+each_handed : Desk × List Errand × Mailbox Message → Task Desk needs Connecting
+  desk, [], _                ⇒ ! desk
+  desk, errand ∷ rest, news  ⇒
+    desk ← handed desk errand news
+    ⇒ each_handed desk rest news
+
+handed : Desk × Errand × Mailbox Message → Task Desk needs Connecting
+  desk, Prefer key value, news ⇒
+    ← preferred desk.folder key value news
+    ! desk
+  desk, Reread, news ⇒
+    ← reread desk.folder news
+    ! desk
+  desk, MoveTo host, news ⇒
+    _ ← turned_to_host desk.folder host ▷ (_ ⇒ answer (); ✗ why ⇒ post news (Heard (Refused why)))
+    ⇒ manned_again desk news
+  desk, ForEntry (entry.Later after message), news ⇒
+    _ ← start (told_later after (AtEntry message) news)
+    ! desk
+  desk, Lapse after turn, news ⇒
+    _ ← start (told_later after (GraceOver turn) news)
+    ! desk
+  desk, Resettle, news ⇒
+    now ← belonging_in desk.folder
+    ⇒ now = desk.belonging ▷ (True ↦ itself desk; False ↦ resettled desk now news)
+  desk, PairAnew, news ⇒
+    dropped ← host_dropped desk.folder ▷ (_ ↦ True; ✗ _ ↦ False)
+    ⇒ dropped ▷ (True ↦ manned_again desk news; False ↦ unpaired desk news)
+  desk, ForEntry entry.Rejoin, news                      ⇒ ⇒ manned_again desk news
+  desk, ForPage (ForSettings (ForAccount errand)), news  ⇒
+    ← accounted desk.folder errand news
+    ! desk
+  desk, ForPage (ForSettings (ForSpeech errand)), news ⇒
+    _ ← start
+        (voices.ran desk.folder (told ↦ post news (Paged (ToSettings (InSpeech told)))) errand)
+    ! desk
+  desk, ForPage (ForDesktop (desks.Quiet after turn)), news ⇒
+    _ ← start (told_later after (Paged (ToDesktop (Quieted turn))) news)
+    ! desk
+  desk, ForShelf errand, _ ⇒
+    ← post desk.for_shelf errand
+    ! desk
+  desk, ForVoice errand, _ ⇒
+    ← post desk.for_voice errand
+    ! desk
+  desk, ForSound errand, _ ⇒
+    ← post desk.for_sound errand
+    ! desk
+  desk, errand, _ ⇒
+    ← post desk.for_forge errand
+    ! desk
+
+resettled : Desk × Belonging × Mailbox Message → Task Desk needs Connecting
+  desk, now, news ⇒
+    ← now.home = desk.belonging.home ▷ (True ↦ answer (); False ↦ post news (Rehomed now.home))
+    ⇒ manned_again desk news
+
+itself : Desk → Task Desk
+  desk ⇒ ! desk
+
+unpaired : Desk × Mailbox Message → Task Desk
+  desk, news ⇒
+    ← post news PairingFailed
+    ! desk
+
+manned_again : Desk × Mailbox Message → Task Desk needs Connecting
+  desk, news ⇒
+    ← stop desk.messenger
+    next ← manned desk.folder desk.ae desk.for_shelf desk.for_voice desk.for_sound news
+    ← post next.for_forge Load
+    ! next
+
+told_later : ℤ × Message × Mailbox Message → Task 𝟙 needs sleep
+  after, message, news ⇒
+    ← after @ sleep
+    ⇒ post news message
+
+accounted : Text × AccountErrand × Mailbox Message → Task 𝟙 needs Accounting
+  folder, errand, news ⇒
+    _ ← start (accounts.ran (desk_at folder news) errand)
+    ! ()
+
+desk_at : Text × Mailbox Message → accounts.Desk
+  folder, news ↦ accounts.Desk {
+      folder,
+      tell = (message ↦ post news (Paged (ToSettings (InAccount message)))),
+      visit = (url ↦ post news (Paged (ToSettings (Following url)))),
+      own = (owner ↦ post news (Owned owner))}
+
+preferred : Text × Text × Json × Mailbox Message → Task 𝟙 needs Keeping
+  folder, key, value, news ⇒ ⇒ preference_kept folder key value ▷ (
+      _     ⇒ post news PreferenceKept;
+      ✗ why ⇒ unkept folder why news)
+
+unkept : Text × Text × Mailbox Message → Task 𝟙 needs read_bytes
+  folder, why, news ⇒
+    ← reread folder news
+    ⇒ preferences_in folder ▷ (_ ⇒ post news (PreferenceTroubled (Unsaved why)); ✗ _ ⇒ answer ())
+
+reread : Text × Mailbox Message → Task 𝟙 needs read_bytes
+  folder, news ⇒ ⇒ preferences_in folder ▷ (
+      found ⇒ post news (Preferred found);
+      ✗ why ⇒ post news (PreferenceTroubled (Unreadable why)))
+
+parted : Mailbox Message × Text → Task (Maybe Found)
+  news, why ⇒
+    ← post news (Heard (Parted reaches.Stopped why))
+    ! None

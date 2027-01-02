@@ -1,0 +1,20 @@
+gives Keeping, DeviceTrouble ⊎, preferences_in, preference_kept
+
+use files/members (members_in, members_kept)
+use files/members as members
+use std/format/json (Json)
+
+ports Keeping = members.Keeping
+
+DeviceTrouble = Unreadable Text ⊎ Unsaved Text
+
+file_in : Text → Text
+  folder ↦ folder ⧺ "/settings.json"
+
+what = "The Editor's settings file"
+
+preferences_in : Text → Task Json ✗ Text needs read_bytes
+  folder ⇒ ⇒ members_in (file_in folder) what
+
+preference_kept : Text × Text × Json → Task Json ✗ Text needs Keeping
+  folder, key, value ⇒ ⇒ members_kept (file_in folder) what [(key, value)]

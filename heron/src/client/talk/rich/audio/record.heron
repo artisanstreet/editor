@@ -1,0 +1,49 @@
+gives record_view
+
+use client/icons as icons
+use client/parts (behind, same)
+use client/shapes (ridge)
+use client/theme (Tones, black, rest_shade, white)
+use element (Element, Mark, Paint, box, forever, look)
+use geometry (Rect)
+use layout (Frame, Length, frame)
+use photo (Fit, Photo)
+use vector/drawing (tinted)
+use plan (Stop)
+use colour (Colour, in_bytes)
+
+edge = 64.0
+
+label = 28.0
+
+seconds_a_turn = 1.8
+
+record_view : ∀ M. Tones × Text × Maybe Photo × F64 × Bool → Element M
+  t, key, cover, angle, is_spinning ↦ (box
+      (frame {width = Pixels edge, height = Pixels edge, shrink = 0.0})
+      [
+          is_spinning ▷ (
+              True  ↦ (behind (_, _ ↦ [])) {
+                  key = Some (key ⧺ " spinning"),
+                  lives = forever,
+                  look = (touch ↦ look {
+                      face = Some (_, _ ↦ face t cover (angle + touch.age / seconds_a_turn))})};
+              False ↦ behind (_, _ ↦ face t cover angle)),
+          behind (_, _ ↦ [
+              Plate (Rect 30.5 30.5 3.0 3.0) (same 1.5) (Solid black),
+              Drafted (ridge t 3.0 3.0 1.5) (Rect 30.5 30.5 3.0 3.0)])])
+      {look = (_ ↦ look {radii = same (edge / 2.0), halos = rest_shade t})}
+
+face : Tones × Maybe Photo × F64 → List Mark
+  t, cover, turns ↦ [Tilted (turns * 360.0) (edge / 2.0, edge / 2.0)
+      ([Drafted icons.record (Rect 0.0 0.0 edge edge), Plate place (same (label / 2.0)) blue]
+          ⧺ (cover ▷ (
+              Some photo ↦ [Shown photo place Covering (label / 2.0)];
+              None       ↦ [Drafted (tinted icons.starburst white)
+                  (Rect (inset + 6.0) (inset + 6.0) 16.0 16.0)]))
+          ⧺ [Drafted (ridge t label label (label / 2.0)) place])]
+      where inset = (edge - label) / 2.0,
+            place = Rect inset inset label label
+
+blue : Paint = Slope (0.5, 0.0) (0.5, 1.0) (Stop 0.0 (in_bytes (Oklch 0.623 0.214 259.815 1.0)))
+    (Stop 1.0 (in_bytes (Oklch 0.488 0.243 264.376 1.0)))

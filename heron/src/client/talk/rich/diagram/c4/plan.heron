@@ -1,0 +1,247 @@
+gives Role ⊎, Build ⊎, Figure ⊎, Fence ⊎, Heading ⊎, Tie ⊎, Plan ⊎, Dress ⊎, plan_in
+
+use client/talk/rich/diagram/charts/reading (number)
+use client/talk/rich/diagram/dyes (ink_in)
+use client/talk/rich/diagram/scene (Ink)
+use client/talk/rich/diagram/source (Unread, calm, parted, sheeted, unquoted)
+use std/data/list (any, drop, find_first, first, flat_map, item, rest_of)
+use std/number/integer (whole)
+use std/text/text (
+    ends_with, holds, lower, replace, split_once, starts_with, trim, without_end, without_start)
+
+Role    = Person ⊎ System ⊎ Container ⊎ Component
+Build   = Simple ⊎ Store ⊎ Queue
+Dress   = Dress {fill : Maybe Ink, ink : Maybe Ink, edge : Maybe Ink}
+Figure  = Figure {
+    id : Text,
+    label : Text,
+    role : Role,
+    build : Build,
+    is_outside : Bool,
+    has_picture : Bool,
+    about : Maybe Text,
+    more : Maybe Text,
+    home : Text,
+    dress : Dress}
+Fence   = Fence {
+    id : Text,
+    label : Text,
+    kind : Text,
+    more : Maybe Text,
+    home : Maybe Text,
+    dress : Dress}
+Heading = Onward ⊎ Backward ⊎ Mutual
+Tie     = Tie {
+    heading : Heading,
+    from : Text,
+    until : Text,
+    label : Text,
+    about : Maybe Text,
+    shift : (F64 × F64),
+    line : Maybe Ink,
+    ink : Maybe Ink}
+Plan    = Plan {
+    figures : List Figure,
+    fences : List Fence,
+    ties : List Tie,
+    figures_in_row : ℤ,
+    fences_in_row : ℤ}
+Reading = Reading {plan : Plan, open : List Text}
+Given   = Given {plain : List Text, named : List (Text × Text)}
+
+whole_plan = "global"
+
+undressed = Dress None None None
+
+plan_in : Text → Plan ✗ Unread
+  text ↦ fold (flat_map (sheeted text) broken)
+          (Reading (Plan [] [Fence whole_plan whole_plan whole_plan None None undressed] [] 4 2) [whole_plan])
+          read_line
+      ▷ (reading ↦ reading.plan.figures ▷ ([] ✗ Unread; _ ↦ reading.plan))
+
+broken : Text → List Text
+  line ↦ split_once line "{" ▷ (
+      None                ↦ [line];
+      Some (before, rest) ↦ keep
+          ([trim before]
+              ⧺ (without_end (trim rest) "}" ▷ (
+                  Some inside ↦ [trim inside, "}"];
+                  None        ↦ [trim rest])))
+          (one ↦ one ≠ ""))
+
+read_line : Reading × Text → Reading
+  reading, line ↦ line = "}" ∨ calm line = "end" ▷ (
+      True  ↦ reading {open = reading.open ▷ (_ ∷ one ∷ rest ↦ one ∷ rest; all ↦ all)};
+      False ↦ split_once line "(" ▷ (
+          None              ↦ reading;
+          Some (name, rest) ↦ split_once (rest ⧺ ")") ")" ▷ (_ ↦
+              called reading (replace (calm name) "-" "_") (gifts (without_end (trim rest) ")" ▷ (
+                  Some inside ↦ inside;
+                  None        ↦ rest))))))
+
+gifts : Text → Given
+  text ↦ fold (map (parted text ',') unquoted) (Given [] []) (all, one ↦ split_once one "=" ▷ (
+      Some (key, value) ↦ trim key = "" ▷ (
+          True  ↦ all {plain = all.plain ⧺ [one]};
+          False ↦
+              all {named = all.named ⧺ [(plainly (replace key "$" ""), unquoted (trim value))]});
+      None              ↦ one = "" ▷ (True ↦ all; False ↦ all {plain = all.plain ⧺ [one]})))
+
+plainly : Text → Text
+  key ↦ replace (replace (calm key) "_" "") "-" ""
+
+named_or : Given × List Text × ℤ → Maybe Text
+  given_all, keys, n ↦ first (flat_map keys (key ↦
+          find_first given_all.named (one, _ ↦ one = key) ▷ (Some (_, value) ↦ [value]; None ↦ [])))
+      ▷ (Some value ↦ Some value; None ↦ item given_all.plain n)
+
+beyond = 99
+
+called : Reading × Text × Given → Reading
+  reading, name, all ↦ (is_fence name, heading_in name) ▷ (
+      (True, _)         ↦ fenced reading name all;
+      (_, Some heading) ↦ tied reading heading (starts_with name "relindex" ▷ (
+          True  ↦ all {plain = rest_of all.plain};
+          False ↦ all));
+      _                 ↦ plainly name ▷ (
+          "updateelementstyle" ↦ reading {plan = restyled reading.plan all};
+          "updateelstyle"      ↦ reading {plan = restyled reading.plan all};
+          "updaterelstyle"     ↦ reading {plan = retied reading.plan all};
+          "updatelayoutconfig" ↦ reading {
+              plan = reading.plan {
+                  figures_in_row =
+                      counted (named_or all ["c4shapeinrow"] 0) reading.plan.figures_in_row,
+                  fences_in_row =
+                      counted (named_or all ["c4boundaryinrow"] 1) reading.plan.fences_in_row}};
+          _                    ↦ role_in name ▷ (
+              Some role ↦ drawn reading name role all;
+              None      ↦ reading)))
+
+counted : Maybe Text × ℤ → ℤ
+  Some text, usual  ↦ whole text ▷ (
+      n   ↦ n ≥ 1 ▷ (True ↦ n; False ↦ usual);
+      ✗ _ ↦ usual)
+  None, usual       ↦ usual
+
+is_fence : Text → Bool
+  name ↦ holds name "boundary"
+      ∨ starts_with name "deployment_node"
+      ∨ any ["node", "node_l", "node_r"] (one ↦ one = name)
+
+fence_kind : Text → Text
+  name  ↦ "enterprise"   when holds name "enterprise"
+  name  ↦ "container"    when holds name "container"
+  name  ↦ "system"       when holds name "system"
+  name  ↦ "node"         when holds name "node"
+  _     ↦ "system"
+
+fenced : Reading × Text × Given → Reading
+  reading, name, all ↦ (item all.plain 0 ▷ (
+          Some id ↦ id;
+          None    ↦ "boundary " ⧺ decimal (#reading.plan.fences)))
+      ▷ (id ↦
+          Reading
+              (reading.plan {
+                  fences = reading.plan.fences
+                      ⧺ [Fence id (item all.plain 1 ▷ (Some label ↦ label; None ↦ id))
+                          (named_or all ["type"] 2 ▷ (Some kind ↦ kind; None ↦ fence_kind name))
+                          (named_or all ["descr", "description"] beyond) (first reading.open)
+                          undressed]})
+              (id ∷ reading.open))
+
+heading_in : Text → Maybe Heading
+  name  ↦ Some Mutual     when starts_with name "birel"
+  name  ↦ Some Backward   when starts_with name "rel_b"
+  name  ↦ Some Onward     when starts_with name "rel"
+  _     ↦ None
+
+tied : Reading × Heading × Given → Reading
+  reading, heading, all ↦ all.plain ▷ (
+      from ∷ until ∷ label ∷ _ ↦ reading {
+          plan = reading.plan {
+              ties = reading.plan.ties
+                  ⧺ [Tie heading from until label (named_or all ["techn"] 3) (0.0, 0.0) None
+                      None]}};
+      _                        ↦ reading)
+
+role_in : Text → Maybe Role
+  name  ↦ Some Person      when holds name "person"
+  name  ↦ Some System      when holds name "system"
+  name  ↦ Some Container   when holds name "container"
+  name  ↦ Some Component   when holds name "component"
+  _     ↦ None
+
+drawn : Reading × Text × Role × Given → Reading
+  reading, name, role, all ↦ all.plain ▷ (
+      []     ↦ reading;
+      id ∷ _ ↦ reading {
+          plan = reading.plan {
+              figures = reading.plan.figures
+                  ⧺ [Figure {
+                      id = id,
+                      label = item all.plain 1 ▷ (Some label ↦ label; None ↦ id),
+                      role = role,
+                      build = role = Person ▷ (
+                          True  ↦ Simple;
+                          False ↦ holds name "db" ▷ (
+                              True  ↦ Store;
+                              False ↦ holds name "queue" ▷ (True ↦ Queue; False ↦ Simple))),
+                      is_outside = holds name "ext",
+                      has_picture = role = Person ∨ named_or all ["sprite"] 4 ≠ None,
+                      about = about_in role all,
+                      more = named_or all ["descr", "description"] 3,
+                      home = first reading.open ▷ (Some home ↦ home; None ↦ whole_plan),
+                      dress = undressed}]}})
+
+about_in : Role × Given → Maybe Text
+  role, all ↦ role = Container ∨ role = Component ▷ (
+      True  ↦ named_or all ["techn", "technology"] 2 ▷ (
+          Some about ↦ Some about;
+          None       ↦ named_or all ["type"] beyond);
+      False ↦ named_or all ["techn", "technology"] beyond ▷ (
+          Some about ↦ Some about;
+          None       ↦ named_or all ["type"] 2))
+
+restyled : Plan × Given → Plan
+  plan, all ↦ plan {
+      figures = map plan.figures (one ↦ Some one.id = named_or all ["element"] 0 ▷ (
+          True  ↦ one {dress = worn one.dress all};
+          False ↦ one)),
+      fences = map plan.fences (one ↦ Some one.id = named_or all ["element"] 0 ▷ (
+          True  ↦ one {dress = worn one.dress all};
+          False ↦ one))}
+
+worn : Dress × Given → Dress
+  Dress fill ink edge, all ↦ Dress (dyed all ["bgcolor"] 1 fill) (dyed all ["fontcolor"] 2 ink)
+      (dyed all ["bordercolor"] 3 edge)
+
+dyed : Given × List Text × ℤ × Maybe Ink → Maybe Ink
+  all, keys, n, before ↦ named_or all keys n ▷ (
+      Some text ↦ ink_in text ▷ (Some ink ↦ Some ink; None ↦ before);
+      None      ↦ before)
+
+retied : Plan × Given → Plan
+  plan, all ↦ (named_or all ["from"] 0, named_or all ["to"] 1) ▷ ((from, until) ↦ plan {
+      ties = map plan.ties (tie ↦ Some tie.from = from ∧ Some tie.until = until ▷ (
+          True  ↦ tie {
+              ink = dyed all ["textcolor"] 2 tie.ink,
+              line = dyed all ["linecolor"] 3 tie.line,
+              shift = tie.shift ▷ ((x, y) ↦ (moved all "offsetx" 4 x, moved all "offsety" 5 y))};
+          False ↦ tie))})
+
+moved : Given × Text × ℤ × F64 → F64
+  all, key, n, before ↦ named_or all [key] n ▷ (
+      Some text ↦ number text ▷ (Some found ↦ found; None ↦ before);
+      None      ↦ before)
+
+told : Text → List Text ✗ Unread
+  text ↦ plan_in text ▷ (plan ↦
+      map plan.figures (one ↦ one.home ⧺ "/" ⧺ one.id ⧺ ": " ⧺ one.label)
+          ⧺ map plan.ties (tie ↦ tie.from ⧺ ">" ⧺ tie.until ⧺ ": " ⧺ tie.label))
+
+test told from "the C4 diagrams of Mermaid, by hand"
+  "C4Context\nSystem_Boundary(b, \"Bank\") {\nPerson(a, \"Ann\")\n}\nSystem(s, \"Site\")"  ↦
+      ["b/a: Ann", "global/s: Site"]
+  "C4Context\nPerson(a, \"Ann, a client\")\nRelIndex(1, a, a, \"asks\")"                   ↦
+      ["global/a: Ann, a client", "a>a: asks"]
+  "C4Context"  ✗ Unread

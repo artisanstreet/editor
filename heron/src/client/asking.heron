@@ -1,0 +1,115 @@
+gives Ask ⊎, Sheet ⊎, Delivery ⊎, Verdict ⊎, blank, asks_in, ask_here, other_asks, question_here,
+    answered, ticked, went_back, is_last, waived, draft_key, verdict_json
+
+use api/thread (StoredItem)
+use content (Content, Rows)
+use item (Kind, Status, Question, Choice, Answer, Decision, item_styles)
+use std/data/list (any, find_first, range, item)
+use std/data/map (Map, empty, find, put)
+use std/format/json (Json)
+use wire
+
+Ask      = Ask {item : Text, questions : List Question}
+Sheet    = Sheet {
+    step : ℤ,
+    replies : Map ℤ Answer,
+    ticks : List Text,
+    written : List (Maybe Answer)}
+Delivery = Sending ⊎ Delivered ⊎ Returned Text
+Verdict  = Replies (List (Maybe Answer)) ⊎ Decided Decision
+
+blank : Sheet = Sheet 0 empty [] []
+
+asks_in : List StoredItem × Map Text Delivery → List Ask
+  items, deliveries ↦ keep (gathered items) (ask ↦ find deliveries ask.item ≠ Some Delivered)
+
+gathered : List StoredItem → List Ask
+  []           ↦ []
+  item ∷ rest  ↦ (item.status, item.kind) ▷ (
+      (AwaitingUser, Asked {questions = Rows (one ∷ more)}) ↦
+          Ask item.id (one ∷ more) ∷ gathered rest;
+      _ ↦ gathered rest)
+
+ask_here : List Ask × Maybe Text → Maybe Ask
+  asks, wanted ↦ (find_first asks (ask ↦ Some ask.item = wanted), asks) ▷ (
+      (Some ask, _) ↦ Some ask;
+      (_, ask ∷ _)  ↦ Some ask;
+      _             ↦ None)
+
+other_asks : List Ask × Ask → List Ask
+  asks, here ↦ keep asks (ask ↦ ask.item ≠ here.item)
+
+question_here : Ask × Sheet → Maybe Question
+  ask, sheet ↦ item ask.questions sheet.step
+
+is_last : Ask × Sheet → Bool
+  ask, sheet ↦ sheet.step + 1 ≥ #ask.questions
+
+answered : Ask × Sheet × Answer → Sheet
+  ask, sheet, answer ↦ is_last ask sheet ▷ (
+      True  ↦ next {written = map (range 0 (#ask.questions - 1)) (at ↦ find next.replies at)};
+      False ↦ next {step = sheet.step + 1})
+      where next = sheet {replies = put sheet.replies sheet.step answer, ticks = []}
+
+ticked : Sheet × Text → Sheet
+  sheet, id ↦ sheet {
+      ticks = any sheet.ticks (known ↦ known = id) ▷ (
+          True  ↦ keep sheet.ticks (known ↦ known ≠ id);
+          False ↦ sheet.ticks ⧺ [id])}
+
+went_back : Sheet → Sheet × Text
+  sheet ↦ sheet.step ≤ 0 ▷ (
+      True  ↦ (sheet, "");
+      False ↦ find sheet.replies (sheet.step - 1) ▷ (
+          Some (Chosen (Rows ids)) ↦ (back {ticks = ids}, "");
+          Some (Typed text)        ↦ (back, text);
+          _                        ↦ (back, "")))
+      where back = sheet {step = sheet.step - 1, ticks = []}
+
+waived : Ask × Sheet → Sheet
+  ask, sheet ↦ sheet {written = map ask.questions (_ ↦ None)}
+
+draft_key : Text → Text
+  item ↦ "answer to " ⧺ item
+
+verdict_json : Verdict → Json
+  Replies answers   ↦ Obj [
+      ("type", Str "question"),
+      (
+          "answers",
+          Arr (map answers (answer ↦ answer ▷ (
+              Some reply ↦ encoded reply shape item_styles;
+              None       ↦ Null))))]
+  Decided decision  ↦
+      Obj [("type", Str "approval"), ("decision", encoded decision shape item_styles)]
+
+sample : Ask = Ask "q" [question "a", question "b"]
+
+question : Text → Question
+  id ↦ Question id None (Inline id) False (Rows [Choice "one" "One" None])
+
+picked : Text → Answer
+  id ↦ Chosen (Rows [id])
+
+written_after : List Answer → List (Maybe Answer) × ℤ
+  answers ↦ fold answers blank (sheet, answer ↦ answered sample sheet answer) ▷ (sheet ↦
+      (sheet.written, sheet.step))
+
+test written_after from "editor-composer src/composer/questionnaire.rs"
+  [picked "one"]               ↦ ([], 1)
+  [picked "one", Typed "own"]  ↦ ([Some (picked "one"), Some (Typed "own")], 1)
+
+back_from : Answer → List Text × Text × ℤ
+  answer ↦
+      went_back (answered sample blank answer) ▷ ((sheet, text) ↦ (sheet.ticks, text, sheet.step))
+
+test back_from from "editor-composer src/composer/questionnaire.rs"
+  picked "one"  ↦ (["one"], "", 0)
+  Typed "own"   ↦ ([], "own", 0)
+
+test verdict_json from "artisan-api src/request.rs"
+  Replies [Some (picked "one"), None]  ↦ Obj [
+      ("type", Str "question"),
+      ("answers", Arr [Obj [("kind", Str "choices"), ("ids", Arr [Str "one"])], Null])]
+  Decided Cancel                       ↦
+      Obj [("type", Str "approval"), ("decision", Str "cancelled")]

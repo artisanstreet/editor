@@ -1,0 +1,97 @@
+gives finder
+
+use client/parts (none, cover, filling, behind, same, catching)
+use client/rail (Berth, threads_here, indicator, query_field)
+use client/shapes (bow, ridge)
+use client/sidebar/fold (Nudge, finding, is_seeking, open_width, shut_width)
+use client/state (State, Message)
+use client/theme (Tones, raised, rest_shade)
+use colour (in_bytes)
+use element (Element, Look, Mark, Paint, Stance, look, box)
+use flex (Pack)
+use geometry (Rect)
+use layout (Length, Sides, Align, Frame, frame, even)
+use std/number/float (maximum)
+use vector/drawing (Inking)
+use vector/path (Command)
+use vector/stroke (Cap, Join, Pen)
+
+edge = 44.0
+
+tab = 52.0
+
+radius = 10.4
+
+top = 148.42
+
+finder : Tones × State → List (Element Message)
+  t, state ↦ is_seeking state.sidebar ▷ (
+      True  ↦ [
+          catching (box (frame {pinned = Some cover}) []) (Folding (Seeking False)),
+          panel t state (finding state.sidebar)];
+      False ↦ [])
+
+panel : Tones × State × F64 → Element Message
+  t, state, shown ↦ (box
+      (frame {
+          pinned = Some
+              (Sides (Pixels ((shut_width - edge) * 0.5 - 4.0)) (Pixels (top - 4.0)) Auto
+                  (Pixels 52.0)),
+          width = Pixels (open_width + edge),
+          most_height = Pixels (36.0 * 12.0 + tab)})
+      [behind (outline t), results t state (maximum 0.0 ((shown - 0.35) / 0.65)), bar t state])
+      {
+          key = Some "finder",
+          look = (_ ↦ look {
+              opacity = shown,
+              stance = Some
+                  (Stance (0.96 + 0.04 * shown) (tab * 0.5 / (open_width + edge), 0.0) (
+                      0.0, 0.0))})}
+
+results : Tones × State × F64 → Element Message
+  t, state, shown ↦ (box
+      (filling {
+          pinned = Some (Sides (Pixels tab) (Pixels (-2.0)) none none),
+          padding = Sides (Pixels 6.0) (Pixels (6.0 + edge + 10.0)) (Pixels 6.0) (Pixels 6.0)})
+      [threads_here t state (Berth 0.0 (open_width + edge - tab - 12.0))])
+      {
+          look = (_ ↦ look {
+              opacity = shown,
+              stance = Some (Stance 1.0 (0.0, 0.0) (0.0, 8.0 * (shown - 1.0)))})}
+
+bar : Tones × State → Element Message
+  t, state ↦ (box
+      (frame {
+          pinned = Some (Sides (Pixels 4.0) (Pixels 4.0) (Pixels 4.0) Auto),
+          height = Pixels edge,
+          align = Centred})
+      [
+          box (frame {width = Pixels edge, shrink = 0.0, align = Centred, pack = AtMiddle}) [indicator
+              t state],
+          (query_field t state t.faint) {wakes = Some 0},
+          behind (wide, tall ↦ [Drafted (ridge t wide tall 6.4) (Rect 0.0 0.0 wide tall)])])
+      {
+          look = (_ ↦
+              look {fill = Some (raised t t.card 1.0), radii = same 6.4, halos = rest_shade t})}
+
+outline : Tones → (F64 × F64 → List Mark)
+  t ↦ (width, height ↦ [Within (Rect 0.0 0.0 width height) [
+      Traced (stepped width height) (Filled False) (Solid (in_bytes t.sheet)),
+      Traced (stepped width height) (Drawn (Pen 2.0 Butt Round)) (Solid (in_bytes t.line))]])
+
+stepped : F64 × F64 → List Command
+  width, height ↦ [
+      Move (radius, 0.0),
+      Line (width - radius, 0.0),
+      bow radius True (width, radius),
+      Line (width, height - radius),
+      bow radius True (width - radius, height),
+      Line (tab + radius, height),
+      bow radius True (tab, height - radius),
+      Line (tab, tab + radius),
+      bow radius False (tab - radius, tab),
+      Line (radius, tab),
+      bow radius True (0.0, tab - radius),
+      Line (0.0, radius),
+      bow radius True (radius, 0.0),
+      Close]

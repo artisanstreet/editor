@@ -1,0 +1,60 @@
+gives Bucket ⊎, Who ⊎, Login ⊎, buckets_from, tokens_in
+
+use api/engine (EngineId, engine_named)
+use json (count_at, number_at, text_at)
+use std/data/list (flat_map)
+use std/format/json (Json)
+use std/text/text (lower)
+use text/spacing (trimmed)
+
+Login  = Named Text ⊎ Seated (Maybe Text)
+Who    = Who {engine : EngineId, login : Login}
+Bucket = Bucket {
+    at : ℤ,
+    who : Who,
+    model : Maybe Text,
+    starts : ℤ,
+    runs : ℤ,
+    input : ℤ,
+    cached : ℤ,
+    written : ℤ,
+    output : ℤ,
+    priced : ℤ,
+    cost : F64}
+
+buckets_from : Json → List Bucket ✗ Text
+  Arr rows  ↦ flat_map rows bucket_from
+  _         ✗ "The token history couldn't be read."
+
+bucket_from : Json → List Bucket
+  row ↦ (count_at row "at", text_at row "engine" ▷ (Some name ↦ engine_named name; None ↦ None)) ▷ (
+      (Some at, Some engine) ↦ [Bucket {
+          at,
+          who = Who engine (named_at row "account" ▷ (
+              Some name ↦ Named (lower name);
+              None      ↦ Seated (text_at row "pooled"))),
+          model = named_at row "model",
+          starts = counted row "threads_started",
+          runs = counted row "runs",
+          input = counted row "input",
+          cached = counted row "cached",
+          written = counted row "written",
+          output = counted row "output"
+              + (thinks_apart engine ▷ (True ↦ counted row "reasoning"; False ↦ 0)),
+          priced = counted row "priced",
+          cost = number_at row "cost_usd" ▷ (Some cost ↦ cost; None ↦ 0.0)}];
+      _                      ↦ [])
+
+counted : Json × Text → ℤ
+  row, name ↦ count_at row name ▷ (Some n ↦ n; None ↦ 0)
+
+named_at : Json × Text → Maybe Text
+  row, name ↦ text_at row name ▷ (
+      Some words ↦ trimmed words ▷ ("" ↦ None; name ↦ Some name);
+      None       ↦ None)
+
+thinks_apart : EngineId → Bool
+  engine ↦ engine = OpenCode ∨ engine = Antigravity
+
+tokens_in : Bucket → ℤ
+  row ↦ row.input + row.cached + row.written + row.output

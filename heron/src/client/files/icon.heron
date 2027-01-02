@@ -1,0 +1,459 @@
+gives file_icon
+
+use std/text/text (lower, split, split_once)
+use std/data/list (last)
+use vector/drawing (Drawing)
+use vector/svg (svg)
+
+use svg "client/files/svg/action-script.svg" as action_script
+use svg "client/files/svg/action-script-dark.svg" as action_script_dark
+use svg "client/files/svg/angular-js.svg" as angular_js
+use svg "client/files/svg/any-type.svg" as any_type
+use svg "client/files/svg/any-type-dark.svg" as any_type_dark
+use svg "client/files/svg/application.svg" as application
+use svg "client/files/svg/application-dark.svg" as application_dark
+use svg "client/files/svg/archive.svg" as archive
+use svg "client/files/svg/archive-dark.svg" as archive_dark
+use svg "client/files/svg/beam.svg" as beam
+use svg "client/files/svg/biomejs.svg" as biomejs
+use svg "client/files/svg/bun.svg" as bun
+use svg "client/files/svg/c.svg" as c
+use svg "client/files/svg/c3.svg" as c3
+use svg "client/files/svg/c3-dark.svg" as c3_dark
+use svg "client/files/svg/c3-interface.svg" as c3_interface
+use svg "client/files/svg/c3-interface-dark.svg" as c3_interface_dark
+use svg "client/files/svg/c3-library.svg" as c3_library
+use svg "client/files/svg/c3-library-dark.svg" as c3_library_dark
+use svg "client/files/svg/c3-test.svg" as c3_test
+use svg "client/files/svg/c3-test-dark.svg" as c3_test_dark
+use svg "client/files/svg/c-dark.svg" as c_dark
+use svg "client/files/svg/cargo.svg" as cargo
+use svg "client/files/svg/cargo-dark.svg" as cargo_dark
+use svg "client/files/svg/cargo-lock.svg" as cargo_lock
+use svg "client/files/svg/cargo-lock-dark.svg" as cargo_lock_dark
+use svg "client/files/svg/clojure.svg" as clojure
+use svg "client/files/svg/cmake.svg" as cmake
+use svg "client/files/svg/cmake-dark.svg" as cmake_dark
+use svg "client/files/svg/config.svg" as config
+use svg "client/files/svg/config-dark.svg" as config_dark
+use svg "client/files/svg/cpp.svg" as cpp
+use svg "client/files/svg/cpp-dark.svg" as cpp_dark
+use svg "client/files/svg/cs.svg" as cs
+use svg "client/files/svg/cs-dark.svg" as cs_dark
+use svg "client/files/svg/cshtml.svg" as cshtml
+use svg "client/files/svg/cshtml-dark.svg" as cshtml_dark
+use svg "client/files/svg/csproj.svg" as csproj
+use svg "client/files/svg/csproj-dark.svg" as csproj_dark
+use svg "client/files/svg/css.svg" as css
+use svg "client/files/svg/csv.svg" as csv
+use svg "client/files/svg/csv-dark.svg" as csv_dark
+use svg "client/files/svg/cu.svg" as cu
+use svg "client/files/svg/cu-dark.svg" as cu_dark
+use svg "client/files/svg/cuh.svg" as cuh
+use svg "client/files/svg/cuh-dark.svg" as cuh_dark
+use svg "client/files/svg/dart.svg" as dart
+use svg "client/files/svg/dart-dark.svg" as dart_dark
+use svg "client/files/svg/dbms.svg" as dbms
+use svg "client/files/svg/dbms-dark.svg" as dbms_dark
+use svg "client/files/svg/docker.svg" as docker
+use svg "client/files/svg/docker-dark.svg" as docker_dark
+use svg "client/files/svg/dune.svg" as dune
+use svg "client/files/svg/editor-config.svg" as editor_config
+use svg "client/files/svg/editor-config-dark.svg" as editor_config_dark
+use svg "client/files/svg/eex.svg" as eex
+use svg "client/files/svg/eex-dark.svg" as eex_dark
+use svg "client/files/svg/elixir.svg" as elixir
+use svg "client/files/svg/elixir-dark.svg" as elixir_dark
+use svg "client/files/svg/erb-file.svg" as erb_file
+use svg "client/files/svg/erb-file-dark.svg" as erb_file_dark
+use svg "client/files/svg/erlang.svg" as erlang
+use svg "client/files/svg/eslint.svg" as eslint
+use svg "client/files/svg/font.svg" as font
+use svg "client/files/svg/font-dark.svg" as font_dark
+use svg "client/files/svg/gitignore.svg" as gitignore
+use svg "client/files/svg/gleam.svg" as gleam
+use svg "client/files/svg/gleam-dark.svg" as gleam_dark
+use svg "client/files/svg/go.svg" as go
+use svg "client/files/svg/go-dark.svg" as go_dark
+use svg "client/files/svg/go-mod.svg" as go_mod
+use svg "client/files/svg/go-mod-dark.svg" as go_mod_dark
+use svg "client/files/svg/go-sum.svg" as go_sum
+use svg "client/files/svg/go-sum-dark.svg" as go_sum_dark
+use svg "client/files/svg/go-work.svg" as go_work
+use svg "client/files/svg/go-work-dark.svg" as go_work_dark
+use svg "client/files/svg/graphql.svg" as graphql
+use svg "client/files/svg/h.svg" as h
+use svg "client/files/svg/h-dark.svg" as h_dark
+use svg "client/files/svg/handlebars-json.svg" as handlebars_json
+use svg "client/files/svg/handlebars-json-dark.svg" as handlebars_json_dark
+use svg "client/files/svg/haskell.svg" as haskell
+use svg "client/files/svg/hcl-dark.svg" as hcl_dark
+use svg "client/files/svg/hcl-light.svg" as hcl_light
+use svg "client/files/svg/html.svg" as html
+use svg "client/files/svg/html-dark.svg" as html_dark
+use svg "client/files/svg/http.svg" as http
+use svg "client/files/svg/http-dark.svg" as http_dark
+use svg "client/files/svg/ignored.svg" as ignored
+use svg "client/files/svg/ignored-dark.svg" as ignored_dark
+use svg "client/files/svg/image.svg" as image
+use svg "client/files/svg/image-dark.svg" as image_dark
+use svg "client/files/svg/ino.svg" as ino
+use svg "client/files/svg/ino-dark.svg" as ino_dark
+use svg "client/files/svg/java.svg" as java
+use svg "client/files/svg/java-dark.svg" as java_dark
+use svg "client/files/svg/java-script.svg" as java_script
+use svg "client/files/svg/java-script-dark.svg" as java_script_dark
+use svg "client/files/svg/js-test.svg" as js_test
+use svg "client/files/svg/js-test-dark.svg" as js_test_dark
+use svg "client/files/svg/json.svg" as json
+use svg "client/files/svg/json-dark.svg" as json_dark
+use svg "client/files/svg/jsx.svg" as jsx
+use svg "client/files/svg/jsx-dark.svg" as jsx_dark
+use svg "client/files/svg/jsx-test.svg" as jsx_test
+use svg "client/files/svg/jsx-test-dark.svg" as jsx_test_dark
+use svg "client/files/svg/jupyter.svg" as jupyter
+use svg "client/files/svg/kotlin.svg" as kotlin
+use svg "client/files/svg/kotlin-dark.svg" as kotlin_dark
+use svg "client/files/svg/kotlin-script.svg" as kotlin_script
+use svg "client/files/svg/kotlin-script-dark.svg" as kotlin_script_dark
+use svg "client/files/svg/less.svg" as less
+use svg "client/files/svg/less-dark.svg" as less_dark
+use svg "client/files/svg/lock.svg" as lock
+use svg "client/files/svg/lock-dark.svg" as lock_dark
+use svg "client/files/svg/lua.svg" as lua
+use svg "client/files/svg/makefile.svg" as makefile
+use svg "client/files/svg/makefile-dark.svg" as makefile_dark
+use svg "client/files/svg/markdown.svg" as markdown
+use svg "client/files/svg/markdown-dark.svg" as markdown_dark
+use svg "client/files/svg/mdx.svg" as mdx
+use svg "client/files/svg/ml.svg" as ml
+use svg "client/files/svg/mli.svg" as mli
+use svg "client/files/svg/nodejs.svg" as nodejs
+use svg "client/files/svg/nodejs-dark.svg" as nodejs_dark
+use svg "client/files/svg/npm.svg" as npm
+use svg "client/files/svg/npm-dark.svg" as npm_dark
+use svg "client/files/svg/opam.svg" as opam
+use svg "client/files/svg/opentofu.svg" as opentofu
+use svg "client/files/svg/php.svg" as php
+use svg "client/files/svg/php-dark.svg" as php_dark
+use svg "client/files/svg/pnpm.svg" as pnpm
+use svg "client/files/svg/pnpm-dark.svg" as pnpm_dark
+use svg "client/files/svg/postcss.svg" as postcss
+use svg "client/files/svg/prettier.svg" as prettier
+use svg "client/files/svg/prettier-dark.svg" as prettier_dark
+use svg "client/files/svg/project-properties.svg" as project_properties
+use svg "client/files/svg/project-properties-dark.svg" as project_properties_dark
+use svg "client/files/svg/properties.svg" as properties
+use svg "client/files/svg/properties-dark.svg" as properties_dark
+use svg "client/files/svg/proto-file.svg" as proto_file
+use svg "client/files/svg/proto-file-dark.svg" as proto_file_dark
+use svg "client/files/svg/python.svg" as python
+use svg "client/files/svg/rake-task.svg" as rake_task
+use svg "client/files/svg/rake-task-dark.svg" as rake_task_dark
+use svg "client/files/svg/rego.svg" as rego
+use svg "client/files/svg/ruby.svg" as ruby
+use svg "client/files/svg/ruby-dark.svg" as ruby_dark
+use svg "client/files/svg/ruby-gems.svg" as ruby_gems
+use svg "client/files/svg/ruby-gems-dark.svg" as ruby_gems_dark
+use svg "client/files/svg/rust-file.svg" as rust_file
+use svg "client/files/svg/rust-file-dark.svg" as rust_file_dark
+use svg "client/files/svg/scala.svg" as scala
+use svg "client/files/svg/scala-dark.svg" as scala_dark
+use svg "client/files/svg/scss.svg" as scss
+use svg "client/files/svg/shell.svg" as shell
+use svg "client/files/svg/shell-dark.svg" as shell_dark
+use svg "client/files/svg/slim.svg" as slim
+use svg "client/files/svg/slim-dark.svg" as slim_dark
+use svg "client/files/svg/solution.svg" as solution
+use svg "client/files/svg/solution-dark.svg" as solution_dark
+use svg "client/files/svg/sql.svg" as sql
+use svg "client/files/svg/sql-dark.svg" as sql_dark
+use svg "client/files/svg/svelte.svg" as svelte
+use svg "client/files/svg/swift.svg" as swift
+use svg "client/files/svg/tailwind.svg" as tailwind
+use svg "client/files/svg/terraform.svg" as terraform
+use svg "client/files/svg/terraform-dark.svg" as terraform_dark
+use svg "client/files/svg/text-dark.svg" as text_dark
+use svg "client/files/svg/text-file.svg" as text_file
+use svg "client/files/svg/toml.svg" as toml
+use svg "client/files/svg/toml-dark.svg" as toml_dark
+use svg "client/files/svg/ts-test.svg" as ts_test
+use svg "client/files/svg/ts-test-dark.svg" as ts_test_dark
+use svg "client/files/svg/tsx.svg" as tsx
+use svg "client/files/svg/tsx-dark.svg" as tsx_dark
+use svg "client/files/svg/tsx-test.svg" as tsx_test
+use svg "client/files/svg/tsx-test-dark.svg" as tsx_test_dark
+use svg "client/files/svg/type-script.svg" as type_script
+use svg "client/files/svg/type-script-dark.svg" as type_script_dark
+use svg "client/files/svg/vercel.svg" as vercel
+use svg "client/files/svg/vite.svg" as vite
+use svg "client/files/svg/vite-dark.svg" as vite_dark
+use svg "client/files/svg/vlang.svg" as vlang
+use svg "client/files/svg/vlang-dark.svg" as vlang_dark
+use svg "client/files/svg/vue-js.svg" as vue_js
+use svg "client/files/svg/xml.svg" as xml
+use svg "client/files/svg/xml-dark.svg" as xml_dark
+use svg "client/files/svg/yaml.svg" as yaml
+use svg "client/files/svg/yaml-dark.svg" as yaml_dark
+use svg "client/files/svg/yarn.svg" as yarn
+use svg "client/files/svg/zig.svg" as zig
+
+file_icon : Text × Bool → Drawing
+  path, is_dark ↦ found (lower (base_name path)) ▷ ((light, dark) ↦ is_dark ▷ (
+      True  ↦ dark;
+      False ↦ light))
+
+base_name : Text → Text
+  path ↦ last (split path "/") ▷ (Some name ↦ name; None ↦ path)
+
+found : Text → Drawing × Drawing
+  name ↦ named name ▷ (Some pair ↦ pair; None ↦ by_ending name)
+
+by_ending : Text → Drawing × Drawing
+  trust finishes
+  name  ↦ split_once name "." ▷ (
+      None           ↦ (text_file, text_dark);
+      Some (_, rest) ↦ ending rest ▷ (Some pair ↦ pair; None ↦ by_ending rest))
+
+named : Text → Maybe (Drawing × Drawing)
+  ".bunrc"                  ↦ Some (bun, bun)
+  ".dockerignore"           ↦ Some (ignored, ignored_dark)
+  ".editorconfig"           ↦ Some (editor_config, editor_config_dark)
+  ".env"                    ↦ Some (any_type, any_type_dark)
+  ".env.development"        ↦ Some (any_type, any_type_dark)
+  ".env.development.local"  ↦ Some (any_type, any_type_dark)
+  ".env.example"            ↦ Some (any_type, any_type_dark)
+  ".env.local"              ↦ Some (any_type, any_type_dark)
+  ".env.production"         ↦ Some (any_type, any_type_dark)
+  ".env.production.local"   ↦ Some (any_type, any_type_dark)
+  ".env.test"               ↦ Some (any_type, any_type_dark)
+  ".env.test.local"         ↦ Some (any_type, any_type_dark)
+  ".eslintignore"           ↦ Some (eslint, eslint)
+  ".eslintrc"               ↦ Some (eslint, eslint)
+  ".eslintrc.cjs"           ↦ Some (eslint, eslint)
+  ".eslintrc.js"            ↦ Some (eslint, eslint)
+  ".eslintrc.json"          ↦ Some (eslint, eslint)
+  ".eslintrc.ts"            ↦ Some (eslint, eslint)
+  ".eslintrc.yaml"          ↦ Some (eslint, eslint)
+  ".eslintrc.yml"           ↦ Some (eslint, eslint)
+  ".git-blame-ignore-revs"  ↦ Some (gitignore, gitignore)
+  ".gitattributes"          ↦ Some (gitignore, gitignore)
+  ".gitignore"              ↦ Some (gitignore, gitignore)
+  ".gitkeep"                ↦ Some (gitignore, gitignore)
+  ".gitmodules"             ↦ Some (gitignore, gitignore)
+  ".node-version"           ↦ Some (nodejs, nodejs_dark)
+  ".npmrc"                  ↦ Some (npm, npm_dark)
+  ".nvmrc"                  ↦ Some (nodejs, nodejs_dark)
+  ".prettierignore"         ↦ Some (prettier, prettier_dark)
+  ".prettierrc"             ↦ Some (prettier, prettier_dark)
+  ".prettierrc.cjs"         ↦ Some (prettier, prettier_dark)
+  ".prettierrc.cts"         ↦ Some (prettier, prettier_dark)
+  ".prettierrc.js"          ↦ Some (prettier, prettier_dark)
+  ".prettierrc.json"        ↦ Some (prettier, prettier_dark)
+  ".prettierrc.json5"       ↦ Some (prettier, prettier_dark)
+  ".prettierrc.mjs"         ↦ Some (prettier, prettier_dark)
+  ".prettierrc.mts"         ↦ Some (prettier, prettier_dark)
+  ".prettierrc.toml"        ↦ Some (prettier, prettier_dark)
+  ".prettierrc.ts"          ↦ Some (prettier, prettier_dark)
+  ".prettierrc.yaml"        ↦ Some (prettier, prettier_dark)
+  ".prettierrc.yml"         ↦ Some (prettier, prettier_dark)
+  ".yarnrc"                 ↦ Some (yarn, yarn)
+  "cmakecache.txt"          ↦ Some (config, config_dark)
+  "cmakelists.txt"          ↦ Some (cmake, cmake_dark)
+  "cargo.lock"              ↦ Some (cargo_lock, cargo_lock_dark)
+  "cargo.toml"              ↦ Some (cargo, cargo_dark)
+  "directory.build.props"   ↦ Some (project_properties, project_properties_dark)
+  "dockerfile"              ↦ Some (docker, docker_dark)
+  "dockerfile.dev"          ↦ Some (docker, docker_dark)
+  "dockerfile.prod"         ↦ Some (docker, docker_dark)
+  "dockerfile.production"   ↦ Some (docker, docker_dark)
+  "dockerfile.staging"      ↦ Some (docker, docker_dark)
+  "dockerfile.test"         ↦ Some (docker, docker_dark)
+  "gemfile"                 ↦ Some (ruby_gems, ruby_gems_dark)
+  "gemfile.lock"            ↦ Some (ruby_gems, ruby_gems_dark)
+  "makefile"                ↦ Some (makefile, makefile_dark)
+  "readme"                  ↦ Some (markdown, markdown_dark)
+  "angular.json"            ↦ Some (angular_js, angular_js)
+  "biome.json"              ↦ Some (biomejs, biomejs)
+  "bun.lock"                ↦ Some (bun, bun)
+  "bunfig.toml"             ↦ Some (bun, bun)
+  "dune"                    ↦ Some (dune, dune)
+  "dune-project"            ↦ Some (dune, dune)
+  "go.mod"                  ↦ Some (go_mod, go_mod_dark)
+  "go.sum"                  ↦ Some (go_sum, go_sum_dark)
+  "go.work"                 ↦ Some (go_work, go_work_dark)
+  "pnpm-lock.yaml"          ↦ Some (pnpm, pnpm_dark)
+  "pnpm-workspace.yaml"     ↦ Some (pnpm, pnpm_dark)
+  "pnpm.lock"               ↦ Some (pnpm, pnpm_dark)
+  "postcss.config.cjs"      ↦ Some (postcss, postcss)
+  "postcss.config.js"       ↦ Some (postcss, postcss)
+  "postcss.config.ts"       ↦ Some (postcss, postcss)
+  "prettier.config.cjs"     ↦ Some (prettier, prettier_dark)
+  "prettier.config.cts"     ↦ Some (prettier, prettier_dark)
+  "prettier.config.js"      ↦ Some (prettier, prettier_dark)
+  "prettier.config.mjs"     ↦ Some (prettier, prettier_dark)
+  "prettier.config.mts"     ↦ Some (prettier, prettier_dark)
+  "prettier.config.ts"      ↦ Some (prettier, prettier_dark)
+  "rust-toolchain.toml"     ↦ Some (cargo, cargo_dark)
+  "tailwind.config.cjs"     ↦ Some (tailwind, tailwind)
+  "tailwind.config.js"      ↦ Some (tailwind, tailwind)
+  "tailwind.config.ts"      ↦ Some (tailwind, tailwind)
+  "vercel.json"             ↦ Some (vercel, vercel)
+  "vite.config.cjs"         ↦ Some (vite, vite_dark)
+  "vite.config.js"          ↦ Some (vite, vite_dark)
+  "vite.config.ts"          ↦ Some (vite, vite_dark)
+  "yarn.lock"               ↦ Some (yarn, yarn)
+  _                         ↦ None
+
+ending : Text → Maybe (Drawing × Drawing)
+  "7z"          ↦ Some (archive, archive_dark)
+  "accdb"       ↦ Some (dbms, dbms_dark)
+  "as"          ↦ Some (action_script, action_script_dark)
+  "bash"        ↦ Some (shell, shell_dark)
+  "bat"         ↦ Some (shell, shell_dark)
+  "beam"        ↦ Some (beam, beam)
+  "c"           ↦ Some (c, c_dark)
+  "c++m"        ↦ Some (cpp, cpp_dark)
+  "c3"          ↦ Some (c3, c3_dark)
+  "c3i"         ↦ Some (c3_interface, c3_interface_dark)
+  "c3l"         ↦ Some (c3_library, c3_library_dark)
+  "c3t"         ↦ Some (c3_test, c3_test_dark)
+  "cc"          ↦ Some (cpp, cpp_dark)
+  "ccm"         ↦ Some (cpp, cpp_dark)
+  "cfg"         ↦ Some (config, config_dark)
+  "cjs"         ↦ Some (java_script, java_script_dark)
+  "clj"         ↦ Some (clojure, clojure)
+  "cljc"        ↦ Some (clojure, clojure)
+  "cljs"        ↦ Some (clojure, clojure)
+  "cmake"       ↦ Some (cmake, cmake_dark)
+  "cnf"         ↦ Some (config, config_dark)
+  "conf"        ↦ Some (config, config_dark)
+  "config"      ↦ Some (config, config_dark)
+  "cpp"         ↦ Some (cpp, cpp_dark)
+  "cppm"        ↦ Some (cpp, cpp_dark)
+  "cs"          ↦ Some (cs, cs_dark)
+  "cshtml"      ↦ Some (cshtml, cshtml_dark)
+  "csproj"      ↦ Some (csproj, csproj_dark)
+  "css"         ↦ Some (css, css)
+  "csv"         ↦ Some (csv, csv_dark)
+  "cts"         ↦ Some (type_script, type_script_dark)
+  "cu"          ↦ Some (cu, cu_dark)
+  "cuh"         ↦ Some (cuh, cuh_dark)
+  "cxx"         ↦ Some (cpp, cpp_dark)
+  "cxxm"        ↦ Some (cpp, cpp_dark)
+  "dart"        ↦ Some (dart, dart_dark)
+  "db"          ↦ Some (dbms, dbms_dark)
+  "db3"         ↦ Some (dbms, dbms_dark)
+  "dbf"         ↦ Some (dbms, dbms_dark)
+  "dockerfile"  ↦ Some (docker, docker_dark)
+  "edn"         ↦ Some (clojure, clojure)
+  "eex"         ↦ Some (eex, eex_dark)
+  "eot"         ↦ Some (font, font_dark)
+  "erb"         ↦ Some (erb_file, erb_file_dark)
+  "erl"         ↦ Some (erlang, erlang)
+  "ex"          ↦ Some (elixir, elixir_dark)
+  "exe"         ↦ Some (application, application_dark)
+  "exs"         ↦ Some (elixir, elixir_dark)
+  "frm"         ↦ Some (dbms, dbms_dark)
+  "gif"         ↦ Some (image, image_dark)
+  "gleam"       ↦ Some (gleam, gleam_dark)
+  "go"          ↦ Some (go, go_dark)
+  "gql"         ↦ Some (graphql, graphql)
+  "graphql"     ↦ Some (graphql, graphql)
+  "gz"          ↦ Some (archive, archive_dark)
+  "h"           ↦ Some (h, h_dark)
+  "handlebars"  ↦ Some (handlebars_json, handlebars_json_dark)
+  "hbs"         ↦ Some (handlebars_json, handlebars_json_dark)
+  "hcl"         ↦ Some (hcl_light, hcl_dark)
+  "heex"        ↦ Some (eex, eex_dark)
+  "hh"          ↦ Some (h, h_dark)
+  "hpp"         ↦ Some (h, h_dark)
+  "hs"          ↦ Some (haskell, haskell)
+  "html"        ↦ Some (html, html_dark)
+  "http"        ↦ Some (http, http_dark)
+  "hxx"         ↦ Some (h, h_dark)
+  "ibd"         ↦ Some (dbms, dbms_dark)
+  "ico"         ↦ Some (image, image_dark)
+  "ino"         ↦ Some (ino, ino_dark)
+  "ipynb"       ↦ Some (jupyter, jupyter)
+  "ixx"         ↦ Some (cpp, cpp_dark)
+  "java"        ↦ Some (java, java_dark)
+  "jinja"       ↦ Some (html, html_dark)
+  "jpeg"        ↦ Some (image, image_dark)
+  "jpg"         ↦ Some (image, image_dark)
+  "js"          ↦ Some (java_script, java_script_dark)
+  "json"        ↦ Some (json, json_dark)
+  "json5"       ↦ Some (json, json_dark)
+  "jsonc"       ↦ Some (json, json_dark)
+  "jsx"         ↦ Some (jsx, jsx_dark)
+  "kt"          ↦ Some (kotlin, kotlin_dark)
+  "kts"         ↦ Some (kotlin_script, kotlin_script_dark)
+  "leex"        ↦ Some (eex, eex_dark)
+  "less"        ↦ Some (less, less_dark)
+  "lock"        ↦ Some (lock, lock_dark)
+  "lua"         ↦ Some (lua, lua)
+  "md"          ↦ Some (markdown, markdown_dark)
+  "mdb"         ↦ Some (dbms, dbms_dark)
+  "mdx"         ↦ Some (mdx, mdx)
+  "mjs"         ↦ Some (java_script, java_script_dark)
+  "ml"          ↦ Some (ml, ml)
+  "mli"         ↦ Some (mli, mli)
+  "mts"         ↦ Some (type_script, type_script_dark)
+  "ndf"         ↦ Some (dbms, dbms_dark)
+  "opam"        ↦ Some (opam, opam)
+  "ora"         ↦ Some (dbms, dbms_dark)
+  "otf"         ↦ Some (font, font_dark)
+  "php"         ↦ Some (php, php_dark)
+  "png"         ↦ Some (image, image_dark)
+  "properties"  ↦ Some (properties, properties_dark)
+  "proto"       ↦ Some (proto_file, proto_file_dark)
+  "ps1"         ↦ Some (shell, shell_dark)
+  "py"          ↦ Some (python, python)
+  "pyc"         ↦ Some (python, python)
+  "pyi"         ↦ Some (python, python)
+  "rake"        ↦ Some (rake_task, rake_task_dark)
+  "rar"         ↦ Some (archive, archive_dark)
+  "razor"       ↦ Some (cshtml, cshtml_dark)
+  "rb"          ↦ Some (ruby, ruby_dark)
+  "rego"        ↦ Some (rego, rego)
+  "rest"        ↦ Some (http, http_dark)
+  "rs"          ↦ Some (rust_file, rust_file_dark)
+  "sass"        ↦ Some (scss, scss)
+  "scala"       ↦ Some (scala, scala_dark)
+  "scss"        ↦ Some (scss, scss)
+  "sh"          ↦ Some (shell, shell_dark)
+  "slim"        ↦ Some (slim, slim_dark)
+  "sln"         ↦ Some (solution, solution_dark)
+  "sql"         ↦ Some (sql, sql_dark)
+  "sqlite"      ↦ Some (dbms, dbms_dark)
+  "sqlite3"     ↦ Some (dbms, dbms_dark)
+  "svelte"      ↦ Some (svelte, svelte)
+  "svg"         ↦ Some (image, image_dark)
+  "swift"       ↦ Some (swift, swift)
+  "tar"         ↦ Some (archive, archive_dark)
+  "test.js"     ↦ Some (js_test, js_test_dark)
+  "test.jsx"    ↦ Some (jsx_test, jsx_test_dark)
+  "test.ts"     ↦ Some (ts_test, ts_test_dark)
+  "test.tsx"    ↦ Some (tsx_test, tsx_test_dark)
+  "tf"          ↦ Some (terraform, terraform_dark)
+  "tofu"        ↦ Some (opentofu, opentofu)
+  "toml"        ↦ Some (toml, toml_dark)
+  "ts"          ↦ Some (type_script, type_script_dark)
+  "tsx"         ↦ Some (tsx, tsx_dark)
+  "ttf"         ↦ Some (font, font_dark)
+  "v"           ↦ Some (vlang, vlang_dark)
+  "vsh"         ↦ Some (vlang, vlang_dark)
+  "vue"         ↦ Some (vue_js, vue_js)
+  "webp"        ↦ Some (image, image_dark)
+  "woff"        ↦ Some (font, font_dark)
+  "xml"         ↦ Some (xml, xml_dark)
+  "yaml"        ↦ Some (yaml, yaml_dark)
+  "yml"         ↦ Some (yaml, yaml_dark)
+  "zig"         ↦ Some (zig, zig)
+  "zip"         ↦ Some (archive, archive_dark)
+  "zsh"         ↦ Some (shell, shell_dark)
+  "spec.js"     ↦ Some (text_file, js_test_dark)
+  "spec.jsx"    ↦ Some (text_file, jsx_test_dark)
+  "spec.ts"     ↦ Some (text_file, ts_test_dark)
+  "spec.tsx"    ↦ Some (text_file, tsx_test_dark)
+  _             ↦ None

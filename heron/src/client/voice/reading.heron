@@ -1,0 +1,38 @@
+gives Reading ⊎, Phase ⊎, Recogniser ⊎, Source ⊎, Loss ⊎, nothing_heard, is_active, trouble_in,
+    spoken, lost_words
+
+Source     = Chosen ⊎ SystemDefault
+Loss       = NoInput ⊎ UnknownInput ⊎ Unreadable ⊎ Unopened ⊎ Unstarted ⊎ Lost ⊎ Silent
+Phase      = Opening ⊎ Listening Source ⊎ Reconnecting Loss ⊎ Finishing ⊎ Stopped ⊎ Barred
+Recogniser = Loading ⊎ Ready ⊎ Failed Text
+Reading    = Reading {
+    phase : Phase,
+    recogniser : Recogniser,
+    passes : ℤ,
+    finished : List Text,
+    current : Text}
+
+nothing_heard = Reading Opening Loading 0 [] ""
+
+is_active : Phase → Bool
+  Opening         ↦ True
+  Listening _     ↦ True
+  Reconnecting _  ↦ True
+  _               ↦ False
+
+spoken : Reading → Text
+  reading ↦ join (keep (reading.finished ⧺ [reading.current]) (phrase ↦ phrase ≠ "")) " "
+
+trouble_in : Phase → Maybe Text
+  Reconnecting loss        ↦ Some (lost_words loss ⧺ " Trying again…")
+  Listening SystemDefault  ↦ Some "Your chosen microphone is unavailable. Using the system default."
+  _                        ↦ None
+
+lost_words : Loss → Text
+  NoInput       ↦ "No microphone is connected."
+  UnknownInput  ↦ "The saved microphone is unavailable."
+  Unreadable    ↦ "Couldn’t read the microphone format."
+  Unopened      ↦ "Couldn’t open the microphone. Check your microphone permissions."
+  Unstarted     ↦ "Couldn’t start the microphone. Check your microphone permissions."
+  Lost          ↦ "The microphone stopped responding."
+  Silent        ↦ "The microphone isn’t sending any sound."

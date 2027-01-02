@@ -1,0 +1,77 @@
+gives Heatmap ⊎, Ramp ⊎, heatmap_in, position, cell, across_label, down_label
+
+use client/talk/rich/fields (Wrong, known_in, list_in, needed, number_in, or_else, perhaps, text_in)
+use std/data/list (flatten, item)
+use std/format/json (Json)
+use std/number/float (is_finite, magnitude, maximum, minimum)
+use std/number/integer (larger)
+
+Scale   = Rising ⊎ Parting
+Ramp    = Sequential {low : F64, high : F64} ⊎ Diverging {reach : F64}
+Heatmap = Heatmap {
+    across : List Text,
+    down : List Text,
+    values : List (List (Maybe F64)),
+    unit : Maybe Text,
+    rows : ℤ,
+    columns : ℤ,
+    ramp : Maybe Ramp}
+
+heatmap_in : Json → Heatmap ✗ Wrong
+  spec ↦ (
+          needed spec "values" (list_in (list_in maybe_number)),
+          or_else spec "x" (list_in text_in) [],
+          or_else spec "y" (list_in text_in) [])
+      ▷ ((values, across, down) ↦ Heatmap {
+          across,
+          down,
+          values,
+          unit = perhaps spec "unit" text_in,
+          rows = larger (#values) (#down),
+          columns = fold values (#across) (so_far, row ↦ larger so_far (#row)),
+          ramp = ramp_of (sizes_in values) (or_else spec "scale" scale_in Rising)})
+
+maybe_number : Json → Maybe F64 ✗ Wrong
+  Null   ↦ None
+  value  ↦ Some (number_in value)
+
+scale_in : Json → Scale ✗ Wrong
+  value ↦ known_in value [("sequential", Rising), ("diverging", Parting)]
+
+sizes_in : List (List (Maybe F64)) → List F64
+  values ↦ flatten (map (flatten values) (
+      Some size ↦ is_finite size ▷ (True ↦ [size]; False ↦ []);
+      None      ↦ []))
+
+ramp_of : List F64 × Scale → Maybe Ramp ✗ Wrong
+  [], _                ↦ None
+  first ∷ rest, scale  ↦ is_finite (high - low) ▷ (
+      False ✗ Wrong "heatmap range exceeds the finite preview domain";
+      True  ↦ Some (scale ▷ (
+          Rising  ↦ Sequential low high;
+          Parting ↦ Diverging (maximum (magnitude low) (magnitude high)))))
+      where (low, high) =
+                fold rest (first, first) ((low, high), size ↦ (minimum low size, maximum high size))
+
+position : Ramp × F64 → F64
+  Sequential low high, size  ↦ maximum 0.0 (minimum 1.0 ((size - low) / (high - low)))
+      when high > low
+  Sequential _ _, _          ↦ 0.5
+  Diverging reach, size      ↦ maximum (-1.0) (minimum 1.0 (size / reach))   when reach > 0.0
+  Diverging _, _             ↦ 0.0
+
+cell : Heatmap × ℤ × ℤ → Maybe F64
+  map_of, row, column ↦ item map_of.values row ▷ (
+      Some cells ↦ item cells column ▷ (
+          Some (Some size) ↦ is_finite size ▷ (True ↦ Some size; False ↦ None);
+          _                ↦ None);
+      None       ↦ None)
+
+across_label : Heatmap × ℤ → Text
+  map_of, column ↦ named map_of.across column
+
+down_label : Heatmap × ℤ → Text
+  map_of, row ↦ named map_of.down row
+
+named : List Text × ℤ → Text
+  names, n ↦ item names n ▷ (Some name ↦ name; None ↦ decimal (n + 1))

@@ -1,0 +1,89 @@
+gives Roster ⊎, Computer ⊎, Reach ⊎, Place ⊎, nobody, roster_from
+
+use json (at, items_at, text_at)
+use machines/peer (Peer)
+use std/data/list (flat_map, unique_by)
+use std/format/json (Json)
+
+Place    = Place {address : Text, pin : Text}
+Reach    = Direct Place ⊎ ThroughRelay Peer ⊎ RelayOff
+Computer = Computer {id : Text, name : Text, reach : Reach, is_enrolled : Bool}
+Roster   = Roster {computers : List Computer, current : Maybe Text}
+
+nobody : Roster = Roster [] None
+
+roster_from : Json × Json → Roster
+  hosts, account ↦ Roster {
+      computers = unique_by (enrolled ⧺ paired) (computer ↦ computer.id),
+      current = text_at hosts "last" ▷ (
+          Some id ↦ Some id;
+          None    ↦ paired ▷ (host ∷ _ ↦ Some host.id; [] ↦ None))}
+      where paired    = flat_map (listed hosts "hosts") paired_from,
+            has_relay = at account "relay_enabled" ≠ Flag False,
+            enrolled  = flat_map (listed (at account "profile") "machines") (machine ↦
+                enrolled_from machine paired has_relay)
+
+listed : Json × Text → List Json
+  value, key ↦ items_at value key ▷ (Some all ↦ all; None ↦ [])
+
+paired_from : Json → List Computer
+  host ↦ (
+          text_at host "id",
+          text_at host "name",
+          text_at host "address",
+          text_at host "fingerprint")
+      ▷ (
+          (Some id, Some name, Some address, Some pin) ↦
+              [Computer id name (Direct (Place address pin)) False];
+          _ ↦ [])
+
+enrolled_from : Json × List Computer × Bool → List Computer
+  machine, paired, has_relay ↦ (
+          text_at machine "id",
+          text_at machine "label",
+          text_at (at machine "public_key") "x",
+          at machine "revoked_at")
+      ▷ (
+          (Some id, Some name, key, Null) ↦
+              [Computer id name (reach_of id paired (distant has_relay id name key)) True];
+          _                               ↦ [])
+
+distant : Bool × Text × Text × Maybe Text → Reach
+  True, id, label, Some key  ↦ ThroughRelay (Peer {id, label, key})
+  _, _, _, _                 ↦ RelayOff
+
+reach_of : Text × List Computer × Reach → Reach
+  _, [], distant            ↦ distant
+  id, host ∷ rest, distant  ↦ host.id = id ▷ (True ↦ host.reach; False ↦ reach_of id rest distant)
+
+machine : Text × Json → Json
+  id, revoked ↦ Obj [
+      ("id", Str id),
+      ("label", Str (id ⧺ " label")),
+      ("public_key", Obj [("x", Str "k")]),
+      ("revoked_at", revoked)]
+
+with_account : List (Text × Json) → Roster
+  members ↦ roster_from
+      (Obj [(
+          "hosts",
+          Arr [Obj [
+              ("id", Str "a"),
+              ("name", Str "Paired"),
+              ("address", Str "127.0.0.1:1"),
+              ("fingerprint", Str "f")]])])
+      (Obj members)
+
+near : Text × Bool → Computer
+  name, is_enrolled ↦ Computer "a" name (Direct (Place "127.0.0.1:1" "f")) is_enrolled
+
+test with_account from "editor-aqua src/shell/root/computers.rs"
+  []  ↦ Roster [near "Paired" False] (Some "a")
+  [("profile", Obj [("machines", Arr [machine "a" Null, machine "b" Null])])]             ↦
+      Roster
+          [near "a label" True, Computer "b" "b label" (ThroughRelay (Peer "b" "b label" "k")) True]
+          (Some "a")
+  [
+      ("relay_enabled", Flag False),
+      ("profile", Obj [("machines", Arr [machine "b" Null, machine "c" (Str "2026")])])]  ↦
+      Roster [Computer "b" "b label" RelayOff True, near "Paired" False] (Some "a")

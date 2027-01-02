@@ -1,0 +1,47 @@
+use client/fonts (typefaces)
+use client/forge/courier (Errand)
+use client/forge/joining (data_folder)
+use client/program (Connecting, editor, connected)
+use mac/app (Running, run)
+use places/layout (Program, program_place)
+use distribution/platform (Platform)
+use places/real (own_program)
+use std/data/list (drop)
+use std/system/file (link_facts, link_target)
+use std/text/text (split)
+use std/system/environment (environment, variable)
+
+ports Editing = Running, Connecting, environment, link_target, read, link_facts
+
+main : List Text → Task 𝟙 ✗ Text needs Editing
+  [] ⇒
+    program ← own_program () ▷ (✗ _ ✗ "this app cannot find its own folder")
+    known   ← () @ environment
+    ae      ← program_place MacArm64 known Ae
+    ⇒ opened (containing_folder (containing_folder program) ⧺ "/Resources/fonts") ae
+  [fonts, ae]  ⇒ ⇒ opened fonts ae
+  _            ⇒ ✗ "expected nothing, or the folder with fonts and the program ae"
+
+opened : Text × Text → Task 𝟙 ✗ Text needs Editing
+  fonts, ae ⇒
+    sources   ← typefaces fonts
+    folder    ← own_folder ()
+    errands   ← mailbox ()
+    news      ← mailbox ()
+    ← post errands Load
+    messenger ← start (connected folder ae (recogniser_near fonts) errands news)
+    ← run editor sources news errands
+    ⇒ stop messenger
+
+recogniser_near : Text → Text
+  fonts ↦ containing_folder (containing_folder fonts) ⧺ "/Frameworks/libtranscribe.dylib"
+
+containing_folder : Text → Text
+  path ↦ join (reverse (drop (reverse (split path "/")) 1)) "/"
+
+own_folder : 𝟙 → Task Text needs environment
+  () ⇒
+    known ← () @ environment
+    ! variable known "ARTISAN_EDITOR_DATA" ▷ (
+        Some folder ↦ folder;
+        None        ↦ data_folder (variable known "HOME" ▷ (Some home ↦ home; None ↦ "")))

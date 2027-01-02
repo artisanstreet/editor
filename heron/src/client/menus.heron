@@ -1,0 +1,83 @@
+gives card, line, trigger, seams, edges, fading_name
+
+use role as roles
+use client/icons as icons
+use client/icons (icon)
+use client/parts (column, full, none, growing, behind, same, pressing, floating, catching)
+use client/shapes (ridge, pane)
+use client/state (Message)
+use client/theme (Tones, Mode, raised, sheet_shade, black, white, veiled)
+use client/words as words
+use colour (Colour, in_bytes)
+use element (Element, Mark, Paint, Halo, Look, Hidden, Touch, look, box, phrase)
+use geometry (Rect)
+use layout (Length, Sides, Align, Frame, frame, even)
+use text/paragraph (Flowing)
+
+card : Tones × Colour × F64 × F64 × Frame × List (Element Message) → Element Message
+  t, colour, width, radius, place, children ↦ (catching
+      (box (place {flow = column.flow, width = Pixels width, padding = even 4.0, shrink = 0.0})
+          (children
+              ⧺ [behind (wide, tall ↦
+                  [Drafted (ridge t wide tall radius) (Rect 0.0 0.0 wide tall)])]))
+      Stayed)
+      {
+          role = roles.Menu,
+          look = (_ ↦
+              look {fill = Some (raised t colour 1.0), radii = same radius, halos = sheet_shade t})}
+
+line : Tones × F64 × F64 × Bool × List (Element Message) × Message → Element Message
+  t, height, radius, is_lit, children, message ↦
+      (pressing
+          (box
+              (frame {
+                  width = full,
+                  height = Pixels height,
+                  shrink = 0.0,
+                  align = Centred,
+                  gap = Pixels 8.0,
+                  padding = Sides (Pixels 12.0) none (Pixels 12.0) none})
+              children)
+          message)
+          {
+              role = roles.MenuItem,
+              look = (touch ↦ look {face = lit t radius (is_lit ∨ touch.hovered)})}
+
+lit : Tones × F64 × Bool → Maybe (F64 × F64 → List Mark)
+  t, radius, True  ↦ Some (pane t radius)
+  _, _, False      ↦ None
+
+trigger : Tones × List (Element Message) × Message → Element Message
+  t, children, message ↦ (pressing
+      (box
+          (frame {
+              height = Pixels 28.0,
+              padding = Sides (Pixels 8.0) none (Pixels 8.0) none,
+              gap = Pixels 8.0,
+              align = Centred,
+              shrink = 0.0})
+          (children ⧺ [icon icons.chevron_down 12.0 t.muted]))
+      message)
+      {role = roles.Choice, look = (touch ↦ look {face = lit t 6.4 touch.hovered})}
+
+seams : ∀ M. Tones → Element M
+  t ↦ box (column {width = full, height = Pixels 2.0, shrink = 0.0}) (t.mode ▷ (
+      Dark  ↦ [hair (veiled black 0.22), hair (veiled white 0.08)];
+      Light ↦ [hair (Oklch 0.21 0.034 264.665 0.08), hair (veiled white 0.9)]))
+
+hair : ∀ M. Colour → Element M
+  colour ↦ (box (frame {width = full, height = Pixels 1.0}) []) {
+      look = (_ ↦ look {fill = Some (Solid colour)})}
+
+edges : F64 → (Hidden × (F64 × F64) → List Mark)
+  radius ↦ (hidden, (width, height) ↦
+      inner radius width height 26.0 (hidden.above > 0.5)
+          ⧺ inner radius width height (-26.0) (hidden.below > 0.5))
+
+inner : F64 × F64 × F64 × F64 × Bool → List Mark
+  radius, width, height, down, True  ↦ [Glow (Rect 0.0 0.0 width height) (same radius)
+      (Halo (0.0, down) 18.0 (-18.0) (veiled black 0.26) True)]
+  _, _, _, _, False                  ↦ []
+
+fading_name : Text × Colour → Element Message
+  text, ink ↦ box growing [phrase text ((words.within words.label ink) {flowing = Some Trimmed})]

@@ -1,0 +1,57 @@
+gives scouted
+
+use client/forge/distant (Distant, turned_to)
+use client/forge/path (Endpoint)
+use machines/fleet (Ask, Heard, Lane, Road, call_news, moving_news, parting_news)
+use std/data/list (numbered)
+
+stagger = 250
+
+patience = 3000
+
+scouted : Distant × List Endpoint × (Endpoint → Task 𝟙) → Task 𝟙 needs sleep
+  _, [], _                 ⇒ ! ()
+  distant, all, found_one  ⇒
+    wins ← mailbox ()
+    ← each_tried distant (numbered all) wins
+    came ← letters_within wins patience
+    ← each_closed distant all came
+    ⇒ came ▷ (first ∷ _ ↦ settled distant first found_one; [] ↦ answer ())
+
+settled : Distant × Endpoint × (Endpoint → Task 𝟙) → Task 𝟙
+  distant, first, found_one ⇒
+    ← turned_to distant (Straight first.place)
+    ← post distant.news (moving_news distant.peer.id)
+    ⇒ found_one first
+
+each_closed : Distant × List Endpoint × List Endpoint → Task 𝟙
+  _, [], _                    ⇒ ! ()
+  distant, one ∷ later, came  ⇒
+    ← came ▷ (
+        first ∷ _ ↦ first.place = one.place ▷ (True ↦ answer (); False ↦ closed distant one);
+        []        ↦ closed distant one)
+    ⇒ each_closed distant later came
+
+closed : Distant × Endpoint → Task 𝟙
+  distant, one ⇒ ⇒ post distant.news (parting_news (distant.peer.id ⧺ " " ⧺ one.place))
+
+each_tried : Distant × List (ℤ × Endpoint) × Mailbox Endpoint → Task 𝟙 needs sleep
+  _, [], _                        ⇒ ! ()
+  distant, (n, one) ∷ rest, wins  ⇒
+    _ ← start (tried distant one (n * stagger) wins)
+    ⇒ each_tried distant rest wins
+
+tried : Distant × Endpoint × ℤ × Mailbox Endpoint → Task 𝟙 needs sleep
+  distant, one, after, wins ⇒
+    ← after @ sleep
+    told ← mailbox ()
+    ← post distant.news (call_news (Ask {
+        peer = distant.peer,
+        road = Straight one.place,
+        lane = Shared,
+        method = "GET",
+        path = "/threads?limit=1",
+        body = None,
+        told}))
+    came ← letters told
+    ⇒ came ▷ (Replied _ ∷ _ ↦ post wins one; _ ↦ answer ())

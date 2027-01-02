@@ -1,0 +1,133 @@
+gives sections, rule_form
+
+use api/engine (display_name)
+use api/model (Model)
+use client/pages/settings/controls (say, select_by, forge_value)
+use client/pages/settings/kit (
+    Face, Weight, about, button, callout, dialog, field, footed, halves, label, named_field, row,
+    apart, stacked)
+use client/pages/settings/options/catalog (
+    agents, models, axes, options, meanings, visibilities, axis_title, meaning_title)
+use client/pages/settings/options/state (
+    Edit, Id, Slot, Mood, Pick, Blank, OptionsMessage, rules_in, is_stale, changed_words)
+use client/pages/settings/searching (Row, Section, Body, section)
+use client/pages/settings/state (SettingsMessage)
+use client/state (State, Message)
+use client/theme (Tones)
+use element (Element, phrase)
+use models/rules (Rule, Axis, customizations_key)
+use std/data/list (find_first, flat_map, numbered)
+
+sections : Tones × State → List (Section (Element Message))
+  t, state ↦ [(section (Some "Model options") (Rows (rules ▷ (
+      []  ↦ [Beside
+          (row t "No custom rules"
+              "Rename options, change what they mean or hide them in the model picker." None)];
+      all ↦ map (numbered all) ((index, rule) ↦
+          Beside
+              (row t rule.name (summary rule)
+                  (Some
+                      (button t ("edit rule " ⧺ decimal index) Secondary (Words "Edit") True
+                          (act (Revising index))))))))))
+      {action = Some (button t "add rule" Primary (Words "Add new") True (act Drafting))}]
+      where rules = rules_in (forge_value state customizations_key)
+
+act : OptionsMessage → Message
+  message ↦ say (InOptions message)
+
+summary : Rule → Text
+  rule ↦ (rule.scope.harness ▷ (Some engine ↦ display_name engine; None ↦ "All agents")) ⧺ " / "
+      ⧺ (rule.scope.model ▷ (Some model ↦ model; None ↦ "All models")) ⧺ " / "
+      ⧺ axis_title rule.axis ⧺ " (" ⧺ rule.native_id ⧺ ")"
+      ⧺ (rule.label ▷ (Some label ↦ " → " ⧺ label; None ↦ ""))
+      ⧺ (rule.semantic ▷ (Some meaning ↦ " / Treat as " ⧺ meaning_title meaning; None ↦ ""))
+      ⧺ (rule.hidden ▷ (Some True ↦ " / Hidden"; Some False ↦ " / Shown"; None ↦ ""))
+
+rule_form : Tones × State → List (Element Message)
+  t, state ↦ state.pages.settings.rule ▷ (
+      None      ↦ [];
+      Some edit ↦ [dialog t (edit.slot ▷ (New ↦ "Add a rule"; _ ↦ "Edit rule")) 680.0 14.0
+          (act Leaving) (act Leaving)
+          (edit.mood ▷ (Doubting ↦ doubt t edit; _ ↦ questions t state edit))])
+
+doubt : Tones × Edit → List (Element Message)
+  t, edit ↦ [stacked 16.0 [
+      phrase ("Delete “" ⧺ original_name edit ⧺ "”?") label,
+      footed None [
+          button t "rule keep" Quiet (Words "Cancel") True (act Keeping),
+          button t "rule delete" Grave (Words "Delete") True (act Deleting)]]]
+
+original_name : Edit → Text
+  edit ↦ edit.slot ▷ (
+      Existing index _ ↦ find_first (numbered edit.original) ((at, _) ↦ at = index) ▷ (
+          Some (_, rule) ↦ rule.name;
+          None           ↦ edit.name);
+      New              ↦ edit.name)
+
+questions : Tones × State × Edit → List (Element Message)
+  t, state, edit ↦ paired (cells t state edit) ⧺ position t edit
+      ⧺ (is_old ▷ (
+          True  ↦ [callout t t.warning changed_words];
+          False ↦ edit.mood ▷ (Wrong why ↦ [callout t t.danger why]; _ ↦ [])))
+      ⧺ [footed
+          (edit.slot ▷ (
+              New ↦ None;
+              _   ↦ Some (button t "rule remove" Quiet (Words "Delete…") (¬ is_old) (act Asking))))
+          [
+              button t "rule cancel" Quiet (Words "Cancel") True (act Leaving),
+              button t "rule save" Primary (Words "Save") (¬ is_old) (act Saving)]]
+      where is_old = is_stale edit (rules_in (forge_value state customizations_key))
+
+paired : List (Element Message) → List (Element Message)
+  left ∷ right ∷ rest  ↦ halves 14.0 left right ∷ paired rest
+  all                  ↦ all
+
+position : Tones × Edit → List (Element Message)
+  t, edit ↦ edit.slot ▷ (
+      Existing _ place ↦ #edit.original > 1 ▷ (
+          True  ↦ [apart 8.0 [
+              about t ("Rule " ⧺ decimal (place + 1) ⧺ " of " ⧺ decimal (#edit.original)),
+              button t "rule earlier" Secondary (Words "Earlier") (place > 0) (act (Moving (-1))),
+              button t "rule later" Secondary (Words "Later") (place + 1 < #edit.original)
+                  (act (Moving 1))]];
+          False ↦ []);
+      New              ↦ [])
+
+cells : Tones × State × Edit → List (Element Message)
+  t, state, edit ↦ [
+          choice t state "Agent" agents (Agent edit.engine),
+          choice t state "Model" (models edit known) (OfModel edit.model)]
+      ⧺ (edit.model = Some Other ▷ (
+          True  ↦ [written_in t "Model ID" "Exact model ID" ModelId edit.model_id];
+          False ↦ [])) ⧺ [choice t state "Setting" axes (OnAxis edit.axis)]
+      ⧺ (#(options edit known) > 1 ▷ (
+          True  ↦ [choice t state "Option" (options edit known) (Chosen edit.option)];
+          False ↦ []))
+      ⧺ (edit.option = Other ▷ (
+          True  ↦ [edit.axis = Compaction ▷ (
+              True  ↦ written_in t "Compaction window" "Tokens" OptionId edit.option_id;
+              False ↦ written_in t "Option ID" "Exact option ID" OptionId edit.option_id)];
+          False ↦ [])) ⧺ [choice t state "Visibility" visibilities (Hiding edit.hidden)]
+      ⧺ (edit.axis = Context ∨ edit.axis = Compaction ▷ (
+          True  ↦ [];
+          False ↦ [choice t state "Treat as" (meanings edit.axis) (TreatedAs edit.meaning)]))
+      ⧺ [
+          written_in t "Rule name" "Name this rule" RuleName edit.name,
+          written_in t "Picker label" "Keep the original label" PickerLabel edit.label]
+      where known = flat_map state.book.offers (offer ↦
+                map offer.models (model ↦ (offer.engine, model)))
+
+choice_width = 313.0
+
+choice : Tones × State × Text × List (Text × Pick) × Pick → Element Message
+  t, state, name, all, current ↦ named_field t name
+      (select_by t state key choice_width shown (say (Unrolled (Some key)))
+          (map all ((title, pick) ↦ (title, pick = current, act (Picking pick)))))
+      where key   = "rule " ⧺ name,
+            shown = find_first all ((_, pick) ↦ pick = current) ▷ (
+                Some (title, _) ↦ title;
+                None            ↦ "")
+
+written_in : Tones × Text × Text × Blank × Text → Element Message
+  t, name, hint, blank, value ↦ named_field t name
+      (field t ("rule " ⧺ name) value hint (text ↦ act (Filling blank text)) (Some (act Saving)))

@@ -1,0 +1,754 @@
+use api/change (Change, Envelope)
+use api/page (ItemsPage)
+use client/fonts (typefaces)
+use api/inspector (inspector_from)
+use client/album (Badge)
+use client/overview/details (no_details)
+use client/asking (question_here)
+use client/desktop/state as desks
+use grasp (Deed, Grasp, Hold)
+use client/entry/state as entry
+use client/notices/reach as reaches
+use client/pages/settings/account/state as account
+use client/pages/settings/account/state (type Phase)
+use client/pages/settings/requests (Problem)
+use client/forge/book (
+    Missing, Book, News, book_from, page_from, page_rows, heard, turned_to, envelope_from)
+use client/finding (hits_from)
+use client/notices/warnings (Gap, Rollback, Search)
+use client/forge/courier (Errand)
+use client/forge/pictures (shot_in)
+use client/listening/recording (recording_in)
+use client/listening/state as tuning
+use client/talk/passages (Passage)
+use std/encoding/percent (from_percent)
+use client/owner (Owner)
+use client/pages/computers/roster as roster
+use client/pages/computers/roster (Roster, Computer, Reach)
+use client/pages/settings/places as places
+use client/pages/settings/state as setup
+use machines/peer (Peer)
+use client/pages/settings/speech/state as voice
+use client/pages/computers/state (ComputersMessage)
+use client/pages/marketplace/catalog (catalog_from, listings_from)
+use client/pages/marketplace/state as market
+use client/pages/pages (Page, PageMessage)
+use client/program (Connecting, connected, editor)
+use client/enclosures (Origin)
+use client/shell (view)
+use client/voice/dictation (VoiceMessage, VoiceNews, take_here)
+use client/voice/reading as readings
+use client/voice/reading (type Reading)
+use client/sidebar/fold (Nudge)
+use api/engine (EngineId)
+use api/model (new_model)
+use client/models/offers (chosen_for)
+use content (Rows, inline_text)
+use client/talk/outline (Marker)
+use client/talk/turns (opens_turn)
+use api/thread (StoredItem)
+use item as said
+use item (Decision, Status)
+use models/rules (Axis)
+use client/pages/pages (Page, PageMessage)
+use client/pages/usage/history (buckets_from)
+use client/pages/usage/state as usage
+use std/time/zone (utc, zone_from_bytes)
+use client/state (
+    State, Place, Menu, Message, first, step, config_here, asked_here, sheet_of, markers_here,
+    thread_here)
+use client/mentions/catalog (Tools, skills_from, commands_from)
+use json (read, items_at, with_member)
+use plan (Kind)
+use screen (Room, still)
+use element (Stroke)
+use session (refreshed, drowsed, nearing)
+use session as session
+use geometry (Point)
+use editing (Edit)
+use access as access
+use access (type Sign)
+use mac/signs (signs)
+use client/solids/building (built_from)
+use client/solids/state as solids
+use client/sketches/state as sketches
+use stage
+use std/data/bytes (lossy_text)
+use std/data/list (find_first, flat_map, drop, last, range)
+use std/data/map (put, values)
+use std/format/json (Json)
+use std/number/float (read_float, show_float)
+use std/number/integer (whole)
+use std/text/text (split, split_once, repeat, starts_with)
+use text/typesetter (Source)
+
+ports Rehearsing = Staging, Connecting, read_bytes, write_bytes, print, now, sleep
+
+Post = Post {errands : Mailbox Errand, news : Mailbox Message, sources : List Source}
+
+main : List Text → Task 𝟙 ✗ Text needs Rehearsing
+  "picture" ∷ fonts ∷ scale ∷ width ∷ height ∷ folder ∷ thread ∷ place ∷ steps ⇒
+    sources ← typefaces fonts
+    errands ← mailbox ()
+    news    ← mailbox ()
+    state   ← remembered folder thread
+    room    = Room (amount width) (amount height) (amount scale)
+    live    ← played (Post errands news sources) steps (session.Live state still room None 1.0)
+    live    ← last steps ▷ (
+        Some step ↦ answer live when starts_with step "aged:";
+        _         ↦
+            touched (Post errands news sources) [session.Beaten 0.0, session.Beaten 1.0e6] live)
+    ⇒ drawn sources live place
+  "live" ∷ fonts ∷ folder ∷ steps ⇒
+    sources   ← typefaces fonts
+    errands   ← mailbox ()
+    news      ← mailbox ()
+    ← post errands Load
+    messenger ← start (connected folder "ae" "" errands news)
+    _         ← played (Post errands news sources) steps
+        (session.Live first still (Room 1200.0 900.0 1.0) None 1.0)
+    ⇒ stop messenger
+  _ ⇒ ✗ "expected a picture or a live run"
+
+played : Post × List Text × session.Live State → Task (session.Live State) ✗ Text needs Rehearsing
+  _, [], live              ⇒ ! live
+  desk, line ∷ rest, live  ⇒
+    ← ("\n" ⧺ line ⧺ "\n") @ print
+    live ← handled desk (split_once line ":" ▷ (Some found ↦ found; None ↦ (line, ""))) live
+    ⇒ played desk rest live
+
+handled : Post × (Text × Text) × session.Live State → Task (session.Live State) ✗ Text
+    needs Rehearsing
+  desk, ("wheel", down), live ⇒
+    ⇒ touched desk [session.Wheeled (760.0, 400.0) (0.0, amount down)] live
+  desk, ("notch", lines), live  ⇒ ⇒ touched desk
+      (session.Notched (760.0, 400.0) (0.0, amount lines)
+          ∷ map (range 0 40) (n ↦ session.Beaten (float n / 60.0)))
+      live
+  desk, ("click", at), live     ⇒
+    ⇒ touched desk
+        [
+            session.PointerMoved (spot at) False,
+            session.PointerDown (spot at) 1 False,
+            session.PointerUp (spot at)]
+        live
+  desk, ("drag", ends), live ⇒
+    (from, until) = split_once ends "-" ▷ (Some both ↦ both; None ↦ (ends, ends))
+    ⇒ touched desk
+        [
+            session.PointerMoved (spot from) False,
+            session.PointerDown (spot from) 1 False,
+            session.PointerMoved (spot until) True,
+            session.PointerUp (spot until)]
+        live
+  desk, ("pull", ends), live ⇒
+    (from, until) = split_once ends "-" ▷ (Some both ↦ both; None ↦ (ends, ends))
+    ⇒ touched desk
+        [
+            session.PointerMoved (spot from) False,
+            session.PointerDown (spot from) 1 False,
+            session.PointerMoved (spot until) True,
+            session.Beaten 0.0,
+            session.Beaten 5.0]
+        live
+  desk, ("hint", text), live ⇒
+    state ← stepped desk live.state
+        (Heard (Came (Envelope None None (Suggestion (place_name live.state) (Some text)))))
+    ! live {state}
+  desk, ("trouble", why), live ⇒
+    state ← stepped desk live.state (Heard (Refused why))
+    ! live {state}
+  desk, ("unfetched", why), live ⇒
+    state ← stepped desk live.state (Heard (Unfetched (place_name live.state) WholeThread why))
+    ! live {state}
+  desk, ("blank", _), live ⇒
+    ! live {state = live.state {book = live.state.book {page = None}}}
+  desk, ("zoom", at), live ⇒
+    ⇒ touched desk [session.Zooming (session.Wheeled (spot at) (0.0, 100.0))] live
+  desk, ("turn", at), live  ⇒
+      ⇒ touched desk [session.PointerMoved (spot at) False, session.PointerTurned (spot at)] live
+  desk, ("beat", _), live   ⇒ ⇒ touched desk [session.Beaten 0.0, session.Beaten 1.0e6] live
+  desk, ("aged", by), live  ⇒
+    ⇒ touched desk [session.Beaten 1.0e6, session.Beaten (1.0e6 + amount by)] live
+  desk, ("came", place), live ⇒
+    found ← kept_file place
+    news  = envelope_from found ▷ (✗ _ ✗ ("no change in " ⧺ place))
+    state ← stepped desk live.state (Heard (Came news))
+    ! live {state}
+  desk, ("write", text), live  ⇒ ⇒ touched desk [session.Edited (Typed text)] live
+  desk, ("enter", _), live     ⇒ ⇒ touched desk [session.Returned False] live
+  desk, ("hits", place), live  ⇒
+    found ← kept_file place
+    state ← stepped desk live.state (Heard (Matched live.state.query (hits_from found) Complete))
+    ! live {state}
+  desk, ("owner", name), live ⇒
+    state ← stepped desk live.state (Owned (Owner name (Some "capture@example.invalid")))
+    ! live {state}
+  desk, ("speech", known), live ⇒
+    (tags, kept) = split_once known ";" ▷ (Some both ↦ both; None ↦ (known, ""))
+    facts        = voice.Facts (split tags ",") None None None (split kept ",")
+    state        ←
+        stepped desk live.state (Paged (ToSettings (setup.InSpeech (voice.Learnt facts))))
+    ! live {state}
+  desk, ("inputs", names), live ⇒
+    inputs = names ▷ (
+        "" ↦ voice.Unlisted "Couldn’t list microphones";
+        _  ↦ voice.Present (map (split names ",") (name ↦ voice.Input ("coreaudio:" ⧺ name) name)))
+    state  ← stepped desk live.state (Paged (ToSettings (setup.InSpeech (voice.Scanned inputs))))
+    ! live {state}
+  desk, ("prefer", choice), live ⇒
+    (key, value) = split_once choice "=" ▷ (Some both ↦ both; None ↦ (choice, "true"))
+    state        ← stepped desk live.state
+        (Preferred (with_member live.state.preferences key (value = "true" ▷ (
+            True  ↦ Flag True;
+            False ↦ Str value))))
+    ! live {state}
+  desk, ("dictate", _), live ⇒
+    live ← said_on desk live (Voiced Tapped)
+    ⇒ said_on desk live (Voiced (Reported (Begun live.state.voice.orders)))
+  desk, ("tap", _), live       ⇒ ⇒ said_on desk live (Voiced Tapped)
+  desk, ("hear", words), live  ⇒
+    ⇒ read_on desk live (reading ↦ reading {passes = reading.passes + 1, current = words})
+  desk, ("phrase", words), live     ⇒ ⇒ read_on desk live (reading ↦
+      reading {passes = reading.passes + 1, current = "", finished = reading.finished ⧺ [words]})
+  desk, ("microphone", name), live  ⇒
+    phase ← phase_called name
+    ⇒ read_on desk live (reading ↦ reading {phase})
+  desk, ("key", name), live ⇒
+    ⇒ touched desk [session.Struck (Stroke name False False False False) None] live
+  desk, ("catalog", place), live ⇒
+    found ← kept_file place
+    state ← each_step desk
+        [
+            Visited Marketplace,
+            Paged (ToMarketplace (market.Admitted True)),
+            Paged (ToMarketplace (market.Listed 1 (catalog_from found ▷ (✗ _ ↦ []))))]
+        live.state
+    ! live {state}
+  desk, ("listings", place), live ⇒
+    found ← kept_file place
+    state ← stepped desk live.state
+        (Paged
+            (ToMarketplace
+                (market.Matched live.state.pages.marketplace.search
+                    (listings_from found ▷ (✗ _ ↦ [])))))
+    ! live {state}
+  desk, ("twice", at), live ⇒
+    ⇒ touched desk [session.PointerDown (spot at) 2 False, session.PointerUp (spot at)] live
+  desk, ("copy", _), live     ⇒ ⇒ touched desk [session.Copying] live
+  desk, ("all", _), live      ⇒ ⇒ touched desk [session.Edited ChosenAll] live
+  desk, ("move", at), live    ⇒ ⇒ touched desk [session.PointerMoved (spot at) False] live
+  desk, ("room", size), live  ⇒
+    (width, height) = spot size
+    ! live {room = Room width height 1.0}
+  desk, ("files", folder), live ⇒
+    (state, errands) = step live.state (Heard (Learned "" Expected))
+    state            ← each_file desk folder errands state
+    ! live {state}
+  desk, ("drop", path), live  ⇒ ⇒ with_step desk live (Enclosing [AtPath path])
+  desk, ("signs", _), live    ⇒
+    (stage, kept)        ← open_stage desk.sources
+    (stage, _, drawn, _) ←
+        staged stage kept (view live.state) live.touched live.picked live.room Bytes []
+    ← close_stage stage
+    found                = signs live drawn
+    ← (join (map found (sign ↦ sign_line found sign)) "\n" ⧺ "\n") @ print
+    ! live
+  desk, ("draw", place), live ⇒
+    ← drawn desk.sources live place
+    ! live
+  desk, step, live ⇒
+    state ← performed desk step live.state
+    ! live {state}
+
+phase_called : Text → Task readings.Phase ✗ Text
+  "chosen"      ⇒ ! readings.Listening readings.Chosen
+  "default"     ⇒ ! readings.Listening readings.SystemDefault
+  "missing"     ⇒ ! readings.Reconnecting readings.NoInput
+  "unreadable"  ⇒ ! readings.Reconnecting readings.Unreadable
+  "finishing"   ⇒ ! readings.Finishing
+  "stopped"     ⇒ ! readings.Stopped
+  name          ⇒ ✗ ("there is no microphone called " ⧺ name)
+
+read_on : Post × session.Live State × (Reading → Reading) → Task (session.Live State) ✗ Text
+    needs Rehearsing
+  desk, live, change ⇒ ⇒ take_here live.state.voice ▷ (
+      Some take ↦ said_on desk live (Voiced (Reported (Told take.id (change take.reading))));
+      None      ↦ nothing_dictated ())
+
+nothing_dictated : 𝟙 → Task (session.Live State) ✗ Text
+  () ⇒ ✗ "nobody is dictating"
+
+said_on : Post × session.Live State × Message → Task (session.Live State) ✗ Text needs Rehearsing
+  desk, live, message ⇒
+    (stage, kept)        ← open_stage desk.sources
+    (stage, _, drawn, _) ←
+        staged stage kept (view live.state) live.touched live.picked live.room Bytes []
+    ← close_stage stage
+    turned               = session.told_on editor live drawn message
+    ← each_posted desk.errands turned.errands
+    ! turned.live
+
+sign_line : List Sign × Sign → Text
+  all, sign ↦ join
+      [
+          repeat "  " (depth_of all sign.parent 0),
+          kind_name sign.kind,
+          " \"",
+          sign.label,
+          "\"",
+          sign.value ▷ ("" ↦ ""; value ↦ " = " ⧺ value),
+          noted sign.pressable " press",
+          noted sign.focused " focused",
+          noted (¬ sign.enabled) " disabled",
+          noted sign.on " on",
+          noted (sign.selected = Some True) " selected",
+          noted sign.has_menu " menu",
+          noted (¬ sign.seen) " unseen",
+          sign.expanded ▷ (Some True ↦ " open"; Some False ↦ " shut"; None ↦ ""),
+          sign.place ▷ ((x, y, width, height) ↦
+              " @" ⧺ join (map [x, y, width, height] (n ↦ show_float (floor n))) ",")]
+      ""
+
+noted : Bool × Text → Text
+  True, word  ↦ word
+  False, _    ↦ ""
+
+depth_of : List Sign × ℤ × ℤ → ℤ
+  trust finishes
+  _, 0, depth         ↦ depth
+  all, parent, depth  ↦ drop all (parent - 1) ▷ (
+      sign ∷ _ ↦ depth_of all sign.parent (depth + 1);
+      []       ↦ depth)
+
+kind_name : access.Kind → Text
+  kind ↦ kind ▷ (
+      access.Group      ↦ "group";
+      access.Words      ↦ "words";
+      access.Button     ↦ "button";
+      access.Checkbox   ↦ "checkbox";
+      access.Switch     ↦ "switch";
+      access.Radio      ↦ "radio";
+      access.RadioGroup ↦ "radio group";
+      access.Tab        ↦ "tab";
+      access.TabList    ↦ "tab list";
+      access.Field      ↦ "field";
+      access.Area       ↦ "area";
+      access.Link       ↦ "link";
+      access.Heading _  ↦ "heading";
+      access.Listing    ↦ "list";
+      access.Item       ↦ "item";
+      access.ListBox    ↦ "list box";
+      access.Option     ↦ "option";
+      access.Menu       ↦ "menu";
+      access.MenuItem   ↦ "menu item";
+      access.Choice     ↦ "choice";
+      access.Dialog     ↦ "dialog";
+      access.Picture    ↦ "picture";
+      access.Slider     ↦ "slider";
+      access.Progress   ↦ "progress";
+      access.Scroller   ↦ "scroller";
+      access.Divider    ↦ "divider";
+      access.Table      ↦ "table";
+      access.Record     ↦ "row";
+      access.Cell       ↦ "cell")
+
+each_file : Post × Text × List Errand × State → Task State ✗ Text needs Rehearsing
+  _, _, [], state                          ⇒ ! state
+  desk, folder, Develop key ∷ rest, state  ⇒
+    content ← (folder ⧺ "/" ⧺ path_in key) @ read_bytes ▷ (✗ _ ✗ ("no file for " ⧺ key))
+    shot    ← shot_in key content
+    state   ← stepped desk state (Heard (Developed key shot))
+    ⇒ each_file desk folder rest state
+  desk, folder, Gather key ∷ rest, state ⇒
+    content ← (folder ⧺ "/" ⧺ path_in key) @ read_bytes ▷ (✗ _ ✗ ("no file for " ⧺ key))
+    found   ← recording_in key content
+    state   ← stepped desk state (Listened (tuning.Arrived key found))
+    ⇒ each_file desk folder rest state
+  desk, folder, Build sculpt ∷ rest, state ⇒
+    content ← (folder ⧺ "/" ⧺ path_in sculpt.source)
+        @ read_bytes
+        ▷ (✗ _ ✗ ("no file for " ⧺ sculpt.source))
+    state   ← stepped desk state
+        (Sculpted (solids.Finished (solids.sculpt_name sculpt) (built_from sculpt content)))
+    ⇒ each_file desk folder rest state
+  desk, folder, Sketch source ∷ rest, state ⇒
+    state ← stepped desk state (Diagrams (sketches.Finished source (sketches.sketched source)))
+    ⇒ each_file desk folder rest state
+  desk, folder, _ ∷ rest, state ⇒ ⇒ each_file desk folder rest state
+
+path_in : Text → Text
+  key ↦ split_once key "path=" ▷ (
+      Some (_, rest) ↦ split_once rest "&" ▷ (
+          Some (path, _) ↦ from_percent path ▷ (found ↦ found; ✗ _ ↦ path);
+          None           ↦ rest);
+      None           ↦ key)
+
+at_screen : Text × Deed → Message
+  at, deed ↦ Paged (ToDesktop (desks.Grasped (Grasp (spot at) (Hold False False False False) deed)))
+
+place_name : State → Text
+  state ↦ state.place ▷ (Reading thread ↦ thread; _ ↦ "")
+
+spot : Text → Point
+  text ↦ split_once text "," ▷ (Some (x, y) ↦ (amount x, amount y); None ↦ (0.0, 0.0))
+
+touched : Post × List session.Input × session.Live State → Task (session.Live State) ✗ Text
+    needs Rehearsing
+  desk, inputs, live ⇒
+    (stage, kept) ← open_stage desk.sources
+    ⇒ each_touch desk stage kept inputs live
+
+each_touch : Post × Stage × Kept × List session.Input × session.Live State
+    → Task (session.Live State) ✗ Text needs Rehearsing
+  trust finishes
+  desk, stage, kept, inputs, live  ⇒
+    (stage, kept, drawn, _) ←
+        staged stage kept (view live.state) live.touched live.picked live.room Bytes []
+    live                    = refreshed live drawn ▷ (
+        Some next ↦ next;
+        None      ↦ drowsed live drawn True ▷ (Some next ↦ next; None ↦ live))
+    live                    ← nearing drawn live.room.scale ▷ (
+        Some message ↦ with_step desk live message;
+        None         ↦ answer live)
+    chosen                  = inputs ▷ (
+        input ∷ rest ↦
+            each_touch_after desk stage kept rest (session.heard editor live drawn input);
+        []           ↦ untouched_by stage live)
+    ⇒ chosen
+
+untouched_by : Stage × session.Live State → Task (session.Live State) ✗ Text needs Rehearsing
+  stage, live ⇒
+    ← close_stage stage
+    ! live
+
+each_touch_after : Post × Stage × Kept × List session.Input × session.Turned State Errand
+    → Task (session.Live State) ✗ Text needs Rehearsing
+  trust finishes
+  desk, stage, kept, rest, turned  ⇒
+    ← each_posted desk.errands turned.errands
+    ← (turned.copies ▷ (Some text ↦ "copied: " ⧺ text ⧺ "\n"; None ↦ "")) @ print
+    ⇒ each_touch desk stage kept rest turned.live
+
+with_step : Post × session.Live State × Message → Task (session.Live State) needs Rehearsing
+  desk, live, message ⇒
+    state ← stepped desk live.state message
+    ! live {state}
+
+answering : Post × Maybe Text × List EngineId × State → Task State needs Rehearsing
+  _, _, [], state                  ⇒ ! state
+  desk, why, engine ∷ rest, state  ⇒
+    state ← stepped desk state (Paged (ToUsage (usage.Refreshed engine why)))
+    ⇒ answering desk why rest state
+
+performed : Post × (Text × Text) × State → Task State ✗ Text needs Rehearsing
+  desk, ("wait", time), state ⇒
+    from ← () @ now
+    ⇒ waited desk (from + whole time ▷ (n ↦ n; ✗ _ ↦ 0)) state
+  desk, ("clock", time), state     ⇒ ⇒ stepped desk state (Heard (Struck (whole time ▷ (
+      n   ↦ n;
+      ✗ _ ↦ 0))))
+  desk, ("computer", name), state  ⇒ ⇒ stepped desk state (Heard (Met "" name))
+  desk, ("details", place), state  ⇒
+    found ← kept_file place
+    ⇒ stepped desk state (Heard (inspector_from found ▷ (
+        summary       ↦ Skimmed (place_name state) (markers_here state) summary;
+        ✗ Unfit _ why ↦ Unskimmed (place_name state) why)))
+  desk, ("branch", name), state     ⇒ ⇒ stepped desk state
+      (Heard
+          (Identified (thread_here state ▷ (Some thread ↦ thread.project_id; None ↦ ""))
+              (Badge True None (Some name) None None None)))
+  desk, ("panel", _), state         ⇒ ⇒ stepped desk state PanelTurned
+  desk, ("chose", path), state      ⇒ ⇒ stepped desk state
+      (Paged (ToSettings (setup.InAccount (account.PictureChosen (Some path)))))
+  desk, ("visit", "speech"), state  ⇒ ⇒ stepped desk state (Configuring places.Speech)
+  desk, ("visit", "usage"), state   ⇒ ⇒ stepped desk state (Visited Usage)
+  desk, ("share", host), state      ⇒ ⇒ stepped desk state (Shared (host = "" ▷ (
+      True  ↦ state.book.host;
+      False ↦ host)))
+  desk, ("connect", _), state       ⇒ ⇒ stepped desk state (Paged (ToDesktop desks.Connect))
+  desk, ("point", at), state        ⇒ ⇒ stepped desk state (at_screen at Roamed)
+  desk, ("push", at), state         ⇒
+      ⇒ each_step desk [at_screen at (Pushed 0 1), at_screen at (Lifted 0)] state
+  desk, ("letters", text), state    ⇒ ⇒ stepped desk state (at_screen "" (Lettered text))
+  desk, ("hold", code), state       ⇒
+      ⇒ stepped desk state (at_screen "" (HoldTurned (whole code ▷ (n ↦ n; ✗ _ ↦ 0)) True))
+  desk, ("paste", text), state      ⇒
+      ⇒ stepped desk state (Paged (ToDesktop (desks.Boarded (session.TextClip text))))
+  desk, ("full", _), state          ⇒
+      ⇒ stepped desk state (Paged (ToDesktop (desks.Borne (session.Filling True))))
+  desk, ("command", code), state    ⇒ ⇒ stepped desk state
+      (Paged
+          (ToDesktop
+              (desks.Grasped
+                  (Grasp (0.0, 0.0) (Hold False False False True)
+                      (KeyTurned (whole code ▷ (n ↦ n; ✗ _ ↦ 0)) True False "")))))
+  desk, ("tokens", place), state    ⇒
+    rows ← kept_file place
+    zone ← "/etc/localtime" @ read_bytes ▷ (✗ _ ✗ "no time zone")
+    ⇒ stepped desk state
+        (Paged (ToUsage (usage.Counted (zone_from_bytes zone ▷ (✗ _ ↦ utc)) (buckets_from rows))))
+  desk, ("uncounted", why), state  ⇒ ⇒ stepped desk state (Paged (ToUsage (usage.Uncounted why)))
+  desk, ("refreshed", why), state  ⇒ ⇒ answering desk (why = "" ▷ (True ↦ None; False ↦ Some why))
+      state.pages.usage.refreshing state
+  desk, ("equip", place), state    ⇒
+    found ← kept_file place
+    ⇒ stepped desk state
+        (Heard
+            (Equipped
+                (Tools state.equipping
+                    (skills_from (items_at found "skills" ▷ (Some all ↦ all; None ↦ [])))
+                    (commands_from (items_at found "commands" ▷ (Some all ↦ all; None ↦ []))))))
+  desk, ("fold", _), state           ⇒ ⇒ stepped desk state (Folding Toggled)
+  desk, ("seek", _), state           ⇒ ⇒ stepped desk state (Folding (Seeking True))
+  desk, ("summon", _), state         ⇒ ⇒ stepped desk state Summoned
+  desk, ("open", title), state       ⇒ ⇒ opening desk title state
+  desk, ("type", text), state        ⇒ ⇒ stepped desk state (Wrote text)
+  desk, ("unfold", turn), state      ⇒ ⇒ stepped desk state (Unfolded turn True)
+  desk, ("menu", "models"), state    ⇒ ⇒ stepped desk state (Turned (Models None None))
+  desk, ("menu", "projects"), state  ⇒ ⇒ stepped desk state (Turned Projects)
+  desk, ("beside", id), state        ⇒
+      ⇒ stepped desk state (Turned (Models (Some (Claude, id)) None))
+  desk, ("dial", id), state          ⇒
+      ⇒ stepped desk state (Turned (Models (Some (Claude, id)) (Some Thinking)))
+  desk, ("model", id), state         ⇒ ⇒ stepped desk state (chosen state id)
+  desk, ("house", id), state         ⇒ ⇒ stepped desk state (Housed id)
+  desk, ("choose", number), state    ⇒ ⇒ stepped desk state (option_at state (whole number ▷ (
+      n   ↦ n;
+      ✗ _ ↦ 1)))
+  desk, ("continue", _), state       ⇒ ⇒ stepped desk state Continued
+  desk, ("back", _), state           ⇒ ⇒ stepped desk state SteppedBack
+  desk, ("waive", _), state          ⇒ ⇒ stepped desk state Waived
+  desk, ("allow", _), state          ⇒ ⇒ ruled desk state AllowOnce
+  desk, ("deny", _), state           ⇒ ⇒ ruled desk state DenyOnce
+  desk, ("send", _), state           ⇒ ⇒ stepped desk state Submitted
+  desk, ("loading", _), state        ⇒
+      ⇒ each_step desk [Visited Marketplace, Paged (ToMarketplace (market.Admitted True))] state
+  desk, ("unlisted", why), state     ⇒
+      ⇒ stepped desk state (Paged (ToMarketplace (market.Unlisted 1 why)))
+  desk, ("missed", why), state       ⇒ ⇒ stepped desk state
+      (Paged (ToMarketplace (market.Unmatched state.pages.marketplace.search why)))
+  desk, ("barred", _), state         ⇒
+      ⇒ each_step desk [Visited Marketplace, Paged (ToMarketplace (market.Admitted False))] state
+  desk, ("theme", name), state       ⇒ ⇒ stepped desk state (Preferred (Obj [("theme", Str name)]))
+  desk, ("roster", names), state     ⇒
+      ⇒ each_step desk (roster_told (keep (split names ",") (name ↦ name ≠ ""))) state
+  desk, ("new", _), state            ⇒ ⇒ stepped desk state Renewed
+  desk, ("line", text), state        ⇒ ⇒ each_step desk [Wrote text, LinedUp] state
+  _, ("entry", name), state          ⇒
+    page ← entry_page name
+    ! state {entry = page}
+  _, ("parked", due), state     ⇒ ! parked_at state (whole due ▷ (n ↦ Some n; ✗ _ ↦ None))
+  _, ("rollback", kept), state  ⇒
+      ! state {book = state.book {rollback = Some (Rollback 31 30 kept False)}}
+  _, ("searched", name), state  ⇒ ! state {
+      search = name ▷ (
+          "indexing"   ↦ Searched Indexing;
+          "incomplete" ↦ Searched Incomplete;
+          why          ↦ Unsearched why)}
+  _, ("reach", name), state     ⇒
+    outage ← outage_called name
+    ! state {reach = reaches.here {phase = reaches.Explained, outage}}
+  _, ("signing", name), state ⇒
+    phase ← signing_phase name
+    ! signing_at state phase
+  desk, ("press-entry", name), state ⇒
+    ⇒ stepped desk state (AtEntry (name ▷ (
+        "back"   ↦ entry.Backward;
+        "submit" ↦ entry.Submitting;
+        _        ↦ entry.Onward)))
+  desk, ("stop", _), state  ⇒ ⇒ stepped desk state Halted
+  _, (name, _), _           ⇒ ✗ ("there is no step called " ⧺ name)
+
+entry_page : Text → Task entry.Entry ✗ Text
+  "begin"       ⇒ ! entry.beginning
+  "inside"      ⇒ ! entry.first
+  "welcome"     ⇒ ! entry.first {page = entry.Welcome}
+  "choice"      ⇒ ! entry.first {page = entry.Choice}
+  "sign-in"     ⇒ ! entry.first {page = entry.SignIn}
+  "connecting"  ⇒ ! entry.first {page = entry.Connecting, patience = entry.Waiting}
+  "stuck"       ⇒ ! entry.first {page = entry.Connecting, patience = entry.Stuck}
+  "engines"     ⇒ ! entry.first {page = entry.Engines, selected = [Claude, Codex]}
+  "features"    ⇒ ! entry.first {page = entry.Features}
+  "defaults"    ⇒ ! entry.first {page = entry.Defaults}
+  name          ⇒ ✗ ("there is no entry page called " ⧺ name)
+
+outage_called : Text → Task reaches.Outage ✗ Text
+  "connecting"    ⇒ ! reaches.Unexplained
+  "stopped"       ⇒ ! reaches.Stopped
+  "stalled"       ⇒ ! reaches.Stalled
+  "offline"       ⇒ ! reaches.Offline "Forge"
+  "unrecognised"  ⇒ ! reaches.Unrecognised "Forge" True
+  name            ⇒ ✗ ("there is no outage called " ⧺ name)
+
+parked_at : State × Maybe ℤ → State
+  state, parked_until ↦ state {
+      book = state.book {
+          threads = fold (values state.book.threads) state.book.threads (all, thread ↦
+              put all thread.id (thread {parked_until}))}}
+
+ticket = account.Ticket "ticket" "secret" "ada@example.invalid"
+
+signing_phase : Text → Task account.Phase ✗ Text
+  "idle"        ⇒ ! account.SignedOut
+  "requesting"  ⇒ ! account.Requesting
+  "provider"    ⇒ ! account.InProvider account.Google
+  "device"      ⇒ ! account.Approving "824 085" "verifier" 300 0
+  "pending"     ⇒ ! account.Pending ticket
+  "factor"      ⇒ ! account.Approved (account.Approval ticket account.Authenticator) None
+  "rejected"    ⇒ ! account.Approved (account.Approval ticket account.Authenticator)
+      (Some "That code didn't match. Codes refresh every 30 seconds, so try the latest one.")
+  "error"       ⇒ ! account.Failing (Problem "That sign-in request expired. Start again." None)
+  name          ⇒ ✗ ("there is no sign-in phase called " ⧺ name)
+
+signing_at : State × account.Phase → State
+  state, phase ↦ state {
+      pages = state.pages {
+          settings = state.pages.settings {account = state.pages.settings.account {phase}}}}
+
+roster_told : List Text → List Message
+  names ↦ [
+          Visited Computers,
+          Paged
+              (ToComputers
+                  (Listed 1
+                      (Roster
+                          (map named (pair ↦
+                              Computer (one pair) (one pair)
+                                  (two pair ▷ (
+                                      "relay" ↦ ThroughRelay (Peer (one pair) (one pair) "");
+                                      "off"   ↦ RelayOff;
+                                      _       ↦ Direct (roster.Place "127.0.0.1:1" "")))
+                                  True))
+                          (Some "Forge"))))]
+      ⧺ map (keep named (pair ↦ two pair = "online" ∨ two pair = "offline")) (pair ↦
+          Paged (ToComputers (Answered (one pair) (two pair = "online"))))
+      where named = map names (name ↦ split_once name "=" ▷ (Some both ↦ both; None ↦ (name, ""))),
+            one   = ((name, _) ↦ name),
+            two   = ((_, standing) ↦ standing)
+
+option_at : State × ℤ → Message
+  state, number ↦ asked_here state ▷ (
+      Some ask ↦ question_here ask (sheet_of state ask) ▷ (
+          Some question ↦ question.options ▷ (
+              Rows options ↦ drop options (number - 1) ▷ (
+                  option ∷ _ ↦ Chose option.id;
+                  []         ↦ Stayed);
+              _            ↦ Stayed);
+          None          ↦ Stayed);
+      None     ↦ Stayed)
+
+ruled : Post × State × Decision → Task State ✗ Text needs Rehearsing
+  desk, state, decision ⇒
+    found = state.book.page ▷ (
+        Some page ↦ find_first (page_rows page) (item ↦ item.status = AwaitingUser);
+        None      ↦ None)
+    next  = found ▷ (
+        Some item ↦ stepped desk state (Ruled item.id decision);
+        None      ↦ failed "nothing waits for permission")
+    ⇒ next
+
+chosen : State × Text → Message
+  state, id ↦ Configured
+      (chosen_for state.book.offers state.book.saved (config_here state) Claude (new_model id id))
+
+opening : Post × Text × State → Task State ✗ Text needs Rehearsing
+  desk, title, state ⇒
+    found = find_first (values state.book.threads) (t ↦ t.title = Some title) ▷ (
+        Some thread ↦ stepped desk state (Picked thread.id);
+        None        ↦ failed ("there is no thread called " ⧺ title))
+    ⇒ found
+
+failed : Text → Task State ✗ Text
+  why ⇒ ✗ why
+
+waited : Post × ℤ × State → Task State needs Rehearsing
+  trust finishes
+  desk, until, state  ⇒
+    at     ← () @ now
+    left   = until - at
+    chosen = left ≤ 0 ▷ (True ↦ answer state; False ↦ heard_on desk until left state)
+    ⇒ chosen
+
+heard_on : Post × ℤ × ℤ × State → Task State needs Rehearsing
+  trust finishes
+  desk, until, left, state  ⇒
+    all   ← letters_within desk.news left
+    state ← each_step desk all state
+    ⇒ waited desk until state
+
+each_step : Post × List Message × State → Task State needs Rehearsing
+  _, [], state              ⇒ ! state
+  desk, next ∷ rest, state  ⇒
+    state ← stepped desk state next
+    ⇒ each_step desk rest state
+
+stepped : Post × State × Message → Task State needs Rehearsing
+  desk, state, message ⇒
+    ← (told message) @ print
+    (next, errands) = step state message
+    ← each_posted desk.errands errands
+    ! next
+
+told : Message → Text
+  Heard (Refused why)     ↦ "refused: " ⧺ why ⧺ "\n"
+  Heard (Parted _ why)    ↦ "parted: " ⧺ why ⧺ "\n"
+  Heard (Loaded book)     ↦ "loaded " ⧺ decimal (#(values book.threads)) ⧺ " threads\n"
+  Heard (Earlier _ page)  ↦ "earlier " ⧺ decimal (#page.items) ⧺ " items\n"
+  Heard (Opened _ page)   ↦ "opened " ⧺ decimal (#page.items) ⧺ " items\n"
+  Heard Rejoined          ↦ "listening\n"
+  Heard (Made thread)     ↦ "made a thread\n"
+  Heard (Came _)          ↦ "."
+  Paged (ToSettings (setup.Following url))  ↦ "opens: " ⧺ url ⧺ "\n"
+  _                       ↦ ""
+
+each_posted : Mailbox Errand × List Errand → Task 𝟙
+  _, []             ⇒ ! ()
+  box, next ∷ rest  ⇒
+    ← post box next
+    ⇒ each_posted box rest
+
+amount : Text → F64
+  text ↦ read_float text ▷ (✗ _ ↦ 1.0)
+
+drawn : List Source × session.Live State × Text → Task 𝟙 ✗ Text needs Staging, write_bytes
+  sources, live, place ⇒
+    (stage, kept)       ← open_stage sources
+    (stage, _, _, seen) ←
+        staged stage kept (view live.state) live.touched live.picked live.room Bytes seen_surface
+    ← close_stage stage
+    ⇒ (place, seen) @ write_bytes ▷ (✗ _ ✗ ("no room at " ⧺ place))
+
+remembered : Text × Text → Task State ✗ Text needs read_bytes
+  folder, thread ⇒
+    book ← kept_file (folder ⧺ "/state.json")
+    page ← kept_file (folder ⧺ "/page.json")
+    ! pictured (first {preferences = book_in book ▷ (found ↦ found.settings; ✗ _ ↦ Obj [])}) book
+        page thread
+
+kept_file : Text → Task Json ✗ Text needs read_bytes
+  place ⇒
+    content ← place @ read_bytes ▷ (✗ _ ✗ ("no file " ⧺ place))
+    ! read (lossy_text content) ▷ (✗ _ ✗ ("no JSON in " ⧺ place))
+
+pictured : State × Json × Json × Text → State ✗ Text
+  state, book, page, ""      ↦ state {book = book_in book}
+  state, book, page, thread  ↦ state {
+      place = Reading thread,
+      book = heard (heard (turned_to (book_in book) thread) (Opened thread (page_in page)))
+          (Skimmed thread (flat_map (page_in page).items marked) no_details.summary)}
+
+marked : StoredItem → List Marker
+  item ↦ (opens_turn item, item.kind) ▷ (
+      (True, said.UserMessage {text}) ↦ inline_text text ▷ (
+          Some words ↦ [Marker item.id item.position (split_once words "\n" ▷ (
+              Some (line, _) ↦ line;
+              None           ↦ words))];
+          None       ↦ []);
+      _                               ↦ [])
+
+book_in : Json → Book ✗ Text
+  value ↦ book_from value ▷ (✗ Unfit path why ✗ (why ⧺ " at " ⧺ join path "."))
+
+page_in : Json → ItemsPage ✗ Text
+  value ↦ page_from value ▷ (✗ Unfit path why ✗ (why ⧺ " at " ⧺ join path "."))

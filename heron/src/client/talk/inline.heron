@@ -1,0 +1,226 @@
+gives Inline ⊎, inline, coloured, led_by, broken, worn
+
+use client/files/icon (file_icon)
+use client/mentions/dressing (Spot, lit_runs)
+use client/reply (Part)
+use client/shapes (rounded)
+use client/talk/code/hues (Stroke)
+use client/talk/code/tongue (Hue)
+use client/talk/paints (colour_of, tint_in, tints_in)
+use client/talk/targets (Target)
+use client/theme (Mode, Tones, accent, veiled)
+use client/words as words
+use colour (Colour)
+use element (Inlay, Lettering, Mark, Paint, Run, inherited)
+use geometry (Rect)
+use std/data/list (find_first, flat_map)
+use std/format/scan (text_between)
+use std/number/float (minimum)
+use std/number/integer (larger, smaller)
+use std/text/graphemes (graphemes)
+use std/text/text (trim)
+use vector/drawing (Drawing, Inking)
+
+Inline = Inline {runs : List Run, targets : List (ℤ × ℤ × Target), tints : List (ℤ × ℤ × Text)}
+Said   = Said {run : Run, target : Maybe Target, tint : Maybe Text}
+
+inline : Tones × (Text → List Spot) × List Part → Inline
+  t, spots, parts ↦ gathered (said_parts t spots None parts) 0 (Inline [] [] [])
+
+gathered : List Said × ℤ × Inline → Inline
+  [], _, found            ↦ found {runs = reverse found.runs}
+  said ∷ rest, at, found  ↦ gathered rest until
+      (Inline (said.run ∷ found.runs) (marked said.target at until ⧺ found.targets)
+          (marked said.tint at until ⧺ found.tints))
+      where until = at + #(bytes said.run.text)
+
+marked : ∀ A. Maybe A × ℤ × ℤ → List (ℤ × ℤ × A)
+  Some value, from, until  ↦ [(from, until, value)]
+  None, _, _               ↦ []
+
+led_by : ∀ A M. List (ℤ × ℤ × A) × (A → M) × ℤ → Maybe M
+  spots, said, byte ↦ find_first spots ((from, until, _) ↦ from ≤ byte ∧ byte < until) ▷ (
+      Some (_, _, value) ↦ Some (said value);
+      None               ↦ None)
+
+said_parts : Tones × (Text → List Spot) × Maybe Part × List Part → List Said
+  _, _, _, []                    ↦ []
+  t, spots, before, part ∷ rest  ↦ lead t (before ▷ (Some one ↦ one.link; None ↦ None)) part
+      ⧺ lit t part (standing before part rest (spots_of spots part)) 0
+      ⧺ said_parts t spots (Some part) rest
+
+spots_of : (Text → List Spot) × Part → List Spot
+  spots, part ↦ part.code ∨ part.link ≠ None ▷ (True ↦ []; False ↦ spots part.text)
+
+standing : Maybe Part × Part × List Part × List Spot → List Spot
+  before, part, after, spots ↦ keep spots (spot ↦
+      (spot.from > 0 ∨ before = None) ∧ (spot.until < #(bytes part.text) ∨ after = []))
+
+lit : Tones × Part × List Spot × ℤ → List Said
+  t, part, [], 0            ↦ runs_of t part
+  t, part, [], at           ↦ piece_of t part at (#(bytes part.text))
+  t, part, spot ∷ rest, at  ↦ piece_of t part at spot.from
+      ⧺ map (lit_runs spot part.text) (run ↦ Said (run {text = broken run.text}) None None)
+      ⧺ lit t part rest spot.until
+
+piece_of : Tones × Part × ℤ × ℤ → List Said
+  t, part, from, until ↦ from < until ▷ (
+      True  ↦ runs_of t (part {text = text_between (bytes part.text) from until});
+      False ↦ [])
+
+lead : Tones × Maybe Target × Part → List Said
+  t, before, part ↦ part.link ▷ (
+      Some (File path) ↦ before = part.link ▷ (
+          True  ↦ [];
+          False ↦ map (slot "" (pictured (file_icon path (t.mode = Dark))) "\u{a0}") (run ↦
+              Said run part.link None));
+      _                ↦ [])
+
+slot : Text × (F64 × F64 → List Mark) × Text → List Run
+  copied, marks, after ↦ [
+      Run "\u{2060}" inherited,
+      Run "\u{2003}" (inherited {inlay = Some (Inlay copied marks)}),
+      Run ("\u{2060}" ⧺ after) (inherited {inlay = Some (Inlay "" (_ ↦ []))})]
+
+pictured : Drawing → (F64 × F64 → List Mark)
+  drawing ↦ (width, height ↦ [Drafted drawing (Rect 0.0 ((height - width) / 2.0) width width)])
+
+swatch : Tones × Text × Bool → (F64 × F64 → List Mark)
+  t, text, is_alone ↦ (width, height ↦ tint_in text ▷ (
+      None      ↦ [];
+      Some tint ↦
+          swatched (Solid (colour_of tint)) (Solid (veiled t.text 0.22)) width height is_alone))
+
+swatched : Paint × Paint × F64 × F64 × Bool → List Mark
+  fill, edge, width, height, is_alone ↦ minimum (width * 0.78) (height * 0.62) ▷ (size ↦ [Shifted
+      (is_alone ▷ (True ↦ (width - size) / 2.0; False ↦ 0.0), (height - size) / 2.0)
+      [
+          Traced (rounded size size (size * 0.22) 0.0) (Filled False) fill,
+          Traced (rounded size size (size * 0.22) 0.0 ⧺ rounded size size (size * 0.22) 1.0)
+              (Filled True) edge]])
+
+runs_of : Tones × Part → List Said
+  t, part ↦ part.code ▷ (
+      True  ↦ coded t part (part.link ▷ (Some _ ↦ []; None ↦ tints_in part.text True));
+      False ↦ prosed t part (part.link ▷ (Some _ ↦ []; None ↦ tints_in part.text False)))
+
+coded : Tones × Part × List (ℤ × ℤ) → List Said
+  t, part, [(from, until)]  ↦
+      tinted (trim part.text) (slot (trim part.text) (swatch t part.text True) "")
+      when trim part.text = text_between (bytes part.text) from until
+  t, part, tints            ↦ pieces (bytes part.text) 0 tints (plain t part) (text ↦
+      tinted text (slot "" (swatch t text False) "" ⧺ [Run text (worn t part)]))
+
+prosed : Tones × Part × List (ℤ × ℤ) → List Said
+  t, part, tints ↦ pieces (bytes part.text) 0 tints (plain t part) (text ↦
+      tinted text (slot text (swatch t text True) ""))
+
+plain : Tones × Part → (Text → List Said)
+  t, part ↦ (text ↦ [Said (Run (broken text) (worn t part)) part.link None])
+
+tinted : Text × List Run → List Said
+  value, runs ↦ map runs (run ↦ Said run None (Some value))
+
+pieces : Array Byte × ℤ × List (ℤ × ℤ) × (Text → List Said) × (Text → List Said) → List Said
+  src, at, [], plainly, _                        ↦ between src at (#src) plainly
+  src, at, (from, until) ∷ rest, plainly, shown  ↦
+      between src at from plainly ⧺ shown (text_between src from until)
+          ⧺ pieces src until rest plainly shown
+
+between : ∀ A. Array Byte × ℤ × ℤ × (Text → List A) → List A
+  src, from, until, each ↦ from < until ▷ (True ↦ each (text_between src from until); False ↦ [])
+
+worn : Tones × Part → Lettering
+  t, part ↦ linked t part (leaned part (part.code ▷ (
+      True  ↦ inherited {
+          families = Some ["Spline Sans Mono"],
+          spacing = Some 0.0,
+          weight = Some 400,
+          ink = part.link ▷ (Some _ ↦ None; None ↦ Some (Solid t.muted))};
+      False ↦ part.strong ▷ (True ↦ words.strong; False ↦ inherited))))
+
+leaned : Part × Lettering → Lettering
+  part, l ↦ part.leaning ▷ (True ↦ l {leaning = Some True}; False ↦ l)
+
+linked : Tones × Part × Lettering → Lettering
+  t, part, l ↦ part.link ▷ (
+      None   ↦ l;
+      Some _ ↦ l {
+          weight = part.code ∨ part.strong ▷ (True ↦ l.weight; False ↦ Some 500),
+          ink = Some (accent t)})
+
+broken : Text → Text
+  text ↦ #(bytes text) ≤ 16 ▷ (True ↦ text; False ↦ join (broken_words (bytes text) 0 0) "")
+
+broken_words : Array Byte × ℤ × ℤ → List Text
+  trust finishes
+  src, from, at  ↦ [loosened (text_between src from (#src))]   when at ≥ #src
+  src, from, at  ↦ is_space (item_at src at) ▷ (
+      True  ↦ loosened (text_between src from (at + 1)) ∷ broken_words src (at + 1) (at + 1);
+      False ↦ broken_words src from (at + 1))
+
+is_space : Byte → Bool
+  b ↦ b = 32 ∨ b ∈ 9‥13
+
+loosened : Text → Text
+  word  ↦ word   when #(bytes word) ≤ 16
+  word  ↦ graphemes word ▷ (all ↦ #all ≤ 16 ▷ (True ↦ word; False ↦ join (spread all 0) ""))
+
+spread : List Text × ℤ → List Text
+  [], _             ↦ []
+  letter ∷ rest, n  ↦ (n > 0 ∧ n mod 6 = 0 ∧ letter ≠ " " ∧ letter ≠ "\n" ▷ (
+          True  ↦ "\u{200b}" ⧺ letter;
+          False ↦ letter)) ∷ spread rest (n + 1)
+
+coloured : Tones × Text × List Stroke → Inline
+  t, text, strokes ↦
+      gathered (stained t (bytes text) 0 (tints_in text False) strokes) 0 (Inline [] [] [])
+
+stained : Tones × Array Byte × ℤ × List (ℤ × ℤ) × List Stroke → List Said
+  t, src, at, [], strokes                    ↦ map (inked t src at (#src) strokes) unmarked
+  t, src, at, (from, until) ∷ rest, strokes  ↦ map (inked t src at from strokes) unmarked
+      ⧺ tinted value (slot "" (swatch t value False) "" ⧺ inked t src from until strokes)
+      ⧺ stained t src until rest strokes
+      where value = text_between src from until
+
+unmarked : Run → Said
+  run ↦ Said run None None
+
+inked : Tones × Array Byte × ℤ × ℤ × List Stroke → List Run
+  t, src, at, end, strokes ↦ strokes ▷ (
+      []            ↦ uncoloured src at end;
+      stroke ∷ rest ↦ stroke.until ≤ at ▷ (
+          True  ↦ inked t src at end rest;
+          False ↦ stroke.from ≥ end ▷ (
+              True  ↦ uncoloured src at end;
+              False ↦ uncoloured src at from
+                  ⧺ between src from until (text ↦
+                      [Run (broken text) (inherited {ink = Some (Solid (hue t stroke.hue))})])
+                  ⧺ inked t src until end rest
+                  where from  = larger at stroke.from,
+                        until = smaller end stroke.until)))
+
+uncoloured : Array Byte × ℤ × ℤ → List Run
+  src, from, until ↦ between src from until (text ↦ [Run (broken text) inherited])
+
+hue : Tones × Hue → Colour
+  t, kind ↦ t.mode ▷ (
+      Dark  ↦ kind ▷ (
+          Remark   ↦ Oklch 0.66247 0.01814 250.922 1.0;
+          Quoted   ↦ Oklch 0.85599 0.07683 244.093 1.0;
+          Figure   ↦ Oklch 0.78565 0.11535 246.66 1.0;
+          Reserved ↦ Oklch 0.7345 0.16261 25.784 1.0;
+          Kind     ↦ Oklch 0.79915 0.14119 60.101 1.0;
+          Deed     ↦ Oklch 0.80051 0.12745 305.856 1.0);
+      Light ↦ kind ▷ (
+          Remark   ↦ Oklch 0.56511 0.01888 250.968 1.0;
+          Quoted   ↦ Oklch 0.32103 0.10845 259.113 1.0;
+          Figure   ↦ Oklch 0.45095 0.16414 258.179 1.0;
+          Reserved ↦ Oklch 0.55175 0.20512 24.525 1.0;
+          Kind     ↦ Oklch 0.46567 0.13706 43.346 1.0;
+          Deed     ↦ Oklch 0.56307 0.20689 294.969 1.0))
+
+test broken from "editor-ui src/ui/markdown/inline.rs"
+  "short words stay whole"  ↦ "short words stay whole"
+  "a 01234567890123456 b"   ↦ "a 012345\u{200b}678901\u{200b}23456 b"
+  "0123456789012345"        ↦ "0123456789012345"

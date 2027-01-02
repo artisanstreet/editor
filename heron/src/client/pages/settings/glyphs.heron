@@ -1,0 +1,32 @@
+gives search, gear, user, info, laptop, messages, file_text, plug, tool, close, sun, moon, logout,
+    download, chevron_down, chevron_up, pencil, trash, world, terminal, folder_code, unarchive,
+    spinner, brain, warning, microphone
+
+use vector/svg (svg)
+
+use svg "client/pages/settings/svg/search.svg" as search
+use svg "client/pages/settings/svg/gear.svg" as gear
+use svg "client/pages/settings/svg/user.svg" as user
+use svg "client/pages/settings/svg/info.svg" as info
+use svg "client/pages/settings/svg/laptop.svg" as laptop
+use svg "client/pages/settings/svg/messages.svg" as messages
+use svg "client/pages/settings/svg/file-text.svg" as file_text
+use svg "client/pages/settings/svg/plug.svg" as plug
+use svg "client/pages/settings/svg/tool.svg" as tool
+use svg "client/pages/settings/svg/close.svg" as close
+use svg "client/pages/settings/svg/sun.svg" as sun
+use svg "client/pages/settings/svg/moon.svg" as moon
+use svg "client/pages/settings/svg/logout.svg" as logout
+use svg "client/pages/settings/svg/download.svg" as download
+use svg "client/pages/settings/svg/chevron-down.svg" as chevron_down
+use svg "client/pages/settings/svg/chevron-up.svg" as chevron_up
+use svg "client/pages/settings/svg/pencil.svg" as pencil
+use svg "client/pages/settings/svg/trash.svg" as trash
+use svg "client/pages/settings/svg/world.svg" as world
+use svg "client/pages/settings/svg/terminal.svg" as terminal
+use svg "client/pages/settings/svg/folder-code.svg" as folder_code
+use svg "client/pages/settings/svg/unarchive.svg" as unarchive
+use svg "client/pages/settings/svg/spinner.svg" as spinner
+use svg "client/pages/settings/svg/microphone.svg" as microphone
+use svg "client/pages/settings/svg/brain.svg" as brain
+use svg "client/pages/settings/svg/warning.svg" as warning

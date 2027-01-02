@@ -1,0 +1,241 @@
+gives Bit ⊎, Inside ⊎, Sort ⊎, Cutting ⊎, cut
+
+use client/talk/code/tongue (Hue, Quote, Hole, Shape, Tongue)
+use std/data/list (find_first)
+use std/data/set (has)
+use std/format/scan (byte_at, first_place, text_between)
+use std/number/integer (smaller)
+use std/text/text (replace, trim)
+
+Sort    = Word ⊎ Number ⊎ Literal (List Inside) ⊎ Note ⊎ Sign ⊎ Dyed Hue
+Bit     = Bit {sort : Sort, text : Text, from : ℤ, until : ℤ, fresh : Bool, apart : Bool}
+Cutting = Cutting {at : ℤ, fresh : Bool, apart : Bool, depth : ℤ, bits : List Bit}
+Strand  = Strand {until : ℤ, holes : List Inside}
+Inside  = Inside {from : ℤ, until : ℤ, is_lit : Bool, bits : List Bit}
+
+cut : Tongue × Text → List Bit
+  t, text ↦ bytes text ▷ (src ↦ reverse (cut_until t src (#src) "" (Cutting 0 True True 0 [])).bits)
+
+cut_until : Tongue × Array Byte × ℤ × Text × Cutting → Cutting
+  trust finishes
+  _, _, end, _, c        ↦ c   when c.at ≥ end
+  t, src, end, close, c  ↦ byte_at src c.at ▷ (
+      10 ↦ cut_until t src end close (c {at = c.at + 1, fresh = True, apart = True});
+      b  ↦ cut_until t src end close (c {at = c.at + 1, apart = True}) when b = 32 ∨ b = 9 ∨ b = 13;
+      _  ↦ is_closing src close c ▷ (
+          True  ↦ c;
+          False ↦ cut_until t src end close (one_cut t src end close c)))
+
+is_closing : Array Byte × Text × Cutting → Bool
+  src, close, c ↦ close ≠ "" ∧ c.depth = 0 ∧ is_at src c.at close
+
+is_at : Array Byte × ℤ × Text → Bool
+  src, at, ""    ↦ False
+  src, at, text  ↦ text_between src at (smaller (at + #(bytes text)) (#src)) = text
+
+taken : Cutting × Sort × Array Byte × ℤ → Cutting
+  c, sort, src, until ↦ c {
+      at = until,
+      fresh = False,
+      apart = False,
+      bits = Bit sort (text_between src c.at until) c.at until c.fresh c.apart ∷ c.bits}
+
+one_cut : Tongue × Array Byte × ℤ × Text × Cutting → Cutting
+  trust finishes
+  t, src, end, close, c  ↦ noted t src end c ▷ (
+      Some until ↦ taken c Note src until;
+      None       ↦ special_at t src end c
+          ▷ (Some s ↦ Some s; None ↦ quoted_at t src end c)
+          ▷ (
+              Some strand ↦ taken c (Literal strand.holes) src strand.until;
+              None        ↦ plain_cut t src end close c))
+
+noted : Tongue × Array Byte × ℤ × Cutting → Maybe ℤ
+  t, src, end, c ↦ find_first t.blocks ((opens, _) ↦ is_at src c.at opens) ▷ (
+      Some (opens, closes) ↦ Some (past_text src end closes (c.at + #(bytes opens)));
+      None                 ↦ find_first t.remarks (sign ↦ is_at src c.at sign) ▷ (
+          Some sign ↦ t.shape = Shelled ∧ ¬ c.apart ∧ sign = "#" ▷ (
+              True  ↦ None;
+              False ↦ Some (line_end src end c.at));
+          None      ↦ None))
+
+line_end : Array Byte × ℤ × ℤ → ℤ
+  trust finishes
+  src, end, at  ↦ at ≥ end ∨ byte_at src at = 10 ▷ (True ↦ at; False ↦ line_end src end (at + 1))
+
+past_text : Array Byte × ℤ × Text × ℤ → ℤ
+  trust finishes
+  src, end, text, at  ↦ end                  when at ≥ end
+  src, end, text, at  ↦ at + #(bytes text)   when is_at src at text
+  src, end, text, at  ↦ past_text src end text (at + 1)
+
+quoted_at : Tongue × Array Byte × ℤ × Cutting → Maybe Strand
+  trust finishes
+  t, src, end, c  ↦ prefixed t src end c.at ▷ (begin ↦
+      find_first t.quotes (q ↦ is_at src begin q.opens) ▷ (
+          None   ↦ None;
+          Some q ↦ q.brief ▷ (
+              True  ↦ letter_end src q begin;
+              False ↦ strand t src end q (begin + #(bytes q.opens)) [] ▷ (found ↦
+                  Some (found {holes = reverse found.holes})))))
+
+special_at : Tongue × Array Byte × ℤ × Cutting → Maybe Strand
+  t, src, end, c ↦ (byte_at src c.at, c.bits) ▷ (
+      (60, bit ∷ _) ↦ bit.text = "#include" ▷ (
+          True  ↦ Some (Strand (smaller (first_place src 62 c.at + 1) end) []);
+          False ↦ t.heredocs ∧ is_at src c.at "<<" ∧ byte_at src (c.at + 2) ≠ 60 ▷ (
+              True  ↦ heredoc src end (c.at + 2);
+              False ↦ None));
+      (47, _)       ↦ (t.shape = Scripted ∨ t.shape = Rubied) ∧ opens_pattern c.bits ▷ (
+          True  ↦ pattern_end src end (c.at + 1) False;
+          False ↦ None);
+      _             ↦ None)
+
+opens_pattern : List Bit → Bool
+  back ↦ back ▷ (
+      []      ↦ True;
+      bit ∷ _ ↦ bit.sort ▷ (
+          Sign ↦ bit.text ≠ ")" ∧ bit.text ≠ "]" ∧ bit.text ≠ "}" ∧ bit.text ≠ "<";
+          Word ↦ bit.text = "return" ∨ bit.text = "typeof" ∨ bit.text = "case";
+          _    ↦ False))
+
+pattern_end : Array Byte × ℤ × ℤ × Bool → Maybe Strand
+  trust finishes
+  src, end, at, in_class  ↦ at ≥ end ▷ (
+      True  ↦ None;
+      False ↦ byte_at src at ▷ (
+          10 ↦ None;
+          92 ↦ pattern_end src end (at + 2) in_class;
+          91 ↦ pattern_end src end (at + 1) True;
+          93 ↦ pattern_end src end (at + 1) False;
+          47 ↦ in_class ▷ (
+              True  ↦ pattern_end src end (at + 1) True;
+              False ↦ Some (Strand (at + 1) []));
+          _  ↦ pattern_end src end (at + 1) in_class))
+
+heredoc : Array Byte × ℤ × ℤ → Maybe Strand
+  src, end, at ↦ bare src from until = "" ▷ (
+      True  ↦ None;
+      False ↦ Some (Strand (doc_end src end (bare src from until) (line_end src end until + 1)) []))
+      where from  = byte_at src at = 45 ▷ (True ↦ at + 1; False ↦ at),
+            until = mark_end src end from
+
+mark_end : Array Byte × ℤ × ℤ → ℤ
+  trust finishes
+  src, end, at  ↦ byte_at src at ▷ (b ↦
+      b ∈ 65‥90 ∨ b ∈ 97‥122 ∨ b = 95 ∨ b = 39 ∨ b = 34 ∨ b ∈ 48‥57 ▷ (
+          True  ↦ mark_end src end (at + 1);
+          False ↦ at))
+
+bare : Array Byte × ℤ × ℤ → Text
+  src, from, until ↦ replace (replace (text_between src from until) "'" "") "\"" ""
+
+doc_end : Array Byte × ℤ × Text × ℤ → ℤ
+  trust finishes
+  src, end, name, at  ↦ at ≥ end ▷ (
+      True  ↦ end;
+      False ↦ line_end src end at ▷ (stop ↦ trim (text_between src at stop) = name ▷ (
+          True  ↦ stop;
+          False ↦ doc_end src end name (stop + 1))))
+
+prefixed : Tongue × Array Byte × ℤ × ℤ → ℤ
+  t, src, end, at ↦ word_end t src end at ▷ (until ↦
+      until > at ∧ has t.prefixes (text_between src at until) ▷ (True ↦ until; False ↦ at))
+
+letter_end : Array Byte × Quote × ℤ → Maybe Strand
+  src, q, at ↦ byte_at src (at + 1) = 92 ▷ (
+      True  ↦ until_mark (at + 3) 12;
+      False ↦ until_mark (at + 2) 4)
+      where until_mark = (from, room ↦
+                find_first (upwards from room) (i ↦ is_at src i q.closes) ▷ (
+                    Some i ↦ Some (Strand (i + 1) []);
+                    None   ↦ None))
+
+upwards : ℤ × ℤ → List ℤ
+  shrinks _, room ↦ room
+  from, room  ↦ []   when room ≤ 0
+  from, room  ↦ from ∷ upwards (from + 1) (room - 1)
+
+strand : Tongue × Array Byte × ℤ × Quote × ℤ × List Inside → Strand
+  trust finishes
+  _, _, end, _, at, holes    ↦ Strand end holes   when at ≥ end
+  _, src, _, q, at, holes    ↦ Strand (at + #(bytes q.closes)) holes   when ends_at src q at
+  _, src, _, q, at, holes    ↦ Strand at holes    when byte_at src at = 10 ∧ ¬ q.folds
+  t, src, end, q, at, holes  ↦ hole_at src q at ▷ (
+      None      ↦
+          strand t src end q (at + (q.slashes ∧ byte_at src at = 92 ▷ (True ↦ 2; False ↦ 1))) holes;
+      Some hole ↦
+          cut_until t src end hole.closes (Cutting (at + #(bytes hole.opens)) True True 0 [])
+          ▷ (inner ↦
+              inner.at + #(bytes hole.closes) ▷ (until ↦
+              strand t src end q until (Inside at until hole.is_lit (reverse inner.bits) ∷ holes))))
+
+ends_at : Array Byte × Quote × ℤ → Bool
+  src, q, at ↦ is_at src at q.closes ∧ ¬ (q.closes = "''" ∧ byte_at src (at + 2) = 36)
+
+hole_at : Array Byte × Quote × ℤ → Maybe Hole
+  src, q, at ↦ q.hole ▷ (
+      None      ↦ None;
+      Some hole ↦ is_at src at hole.opens ∧ ¬ (q.closes = "''" ∧ byte_at src (at - 1) = 39) ▷ (
+          True  ↦ Some hole;
+          False ↦ None))
+
+is_digit : ℤ → Bool
+  b ↦ b ∈ 48‥57
+
+is_letter : Tongue × Byte → Bool
+  t, b ↦ b ∈ 65‥90 ∨ b ∈ 97‥122 ∨ b = 95 ∨ b ≥ 128 ∨ is_among b t.extra
+
+is_among : Byte × Text → Bool
+  b, signs ↦ bytes signs ▷ (all ↦ first_place all b 0 < #all)
+
+word_end : Tongue × Array Byte × ℤ × ℤ → ℤ
+  t, src, end, at ↦ at < end ∧ (is_letter t b ∨ is_among b t.sigils) ▷ (
+      True  ↦ letters_end t src end (at + 1);
+      False ↦ at)
+      where b = byte_at src at
+
+letters_end : Tongue × Array Byte × ℤ × ℤ → ℤ
+  trust finishes
+  t, src, end, at  ↦ at < end ∧ (is_letter t b ∨ is_digit b) ▷ (
+      True  ↦ letters_end t src end (at + 1);
+      False ↦ at)
+      where b = byte_at src at
+
+number_end : Array Byte × ℤ × ℤ → ℤ
+  trust finishes
+  src, end, at  ↦
+      at < end ∧ (is_digit b ∨ b ∈ 65‥90 ∨ b ∈ 97‥122 ∨ b = 95 ∨ is_point ∨ is_power) ▷ (
+          True  ↦ number_end src end (at + 1);
+          False ↦ at)
+      where b        = byte_at src at,
+            is_point = b = 46 ∧ is_digit (byte_at src (at + 1)),
+            before   = byte_at src (at - 1),
+            is_power = (b = 43 ∨ b = 45)
+                ∧ (before = 101 ∨ before = 69)
+                ∧ is_digit (byte_at src (at + 1))
+                ∧ is_digit (byte_at src (at - 2))
+
+pairs = [":=", "::", "=>", "->", "?.", "..", "&&", "||", "==", "!=", "<=", ">=", "${", "@{", "$("]
+
+plain_cut : Tongue × Array Byte × ℤ × Text × Cutting → Cutting
+  t, src, end, close, c ↦ byte_at src c.at ▷ (b ↦ is_digit b ▷ (
+      True  ↦ taken c Number src (number_end src end c.at);
+      False ↦ word_end t src end c.at ▷ (until ↦ until > c.at ▷ (
+          True  ↦ taken c Word src until;
+          False ↦ find_first pairs (pair ↦ is_at src c.at pair) ▷ (
+              Some _ ↦ nested close (taken c Sign src (c.at + 2));
+              None   ↦ nested close (taken c Sign src (c.at + 1)))))))
+
+nested : Text × Cutting → Cutting
+  "", c     ↦ c
+  close, c  ↦ c.bits ▷ ([] ↦ c; bit ∷ _ ↦ c {depth = c.depth + turn close bit.text})
+
+turn : Text × Text → ℤ
+  close, text  ↦ -1   when text = close
+  "}", "{"     ↦ 1
+  "}", "${"    ↦ 1
+  "}", "@{"    ↦ 1
+  ")", "("     ↦ 1
+  ")", "$("    ↦ 1
+  _, _         ↦ 0

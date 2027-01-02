@@ -1,0 +1,148 @@
+gives Permit ⊎, Exchange ⊎, permit_of, exchanges_of
+
+use api/thread (StoredItem)
+use content (Content, Rows, inline_text)
+use item (
+    Item, Kind, Status, Tool, Approval, Request, Decision, Question, Choice, Answer, FileChange,
+    FileOp)
+use std/data/list (any, find_first)
+use std/text/text (characters, from_characters, holds, trim_end)
+use std/text/unicode (lower)
+use text/spacing (trimmed)
+
+Permit   = Permit {
+    item : Text,
+    title : Text,
+    reason : Maybe Text,
+    command : Maybe Text,
+    place : Maybe Text,
+    files : List Text,
+    about : Maybe Text,
+    offers : List (Decision × Text)}
+Exchange = Exchange {asked : List Text, reply : Text, is_skipped : Bool}
+
+permit_of : StoredItem → Maybe Permit
+  item ↦ (item.status, item.kind) ▷ (
+      (AwaitingUser, Use {tool, approval = Some approval})       ↦
+          Some (permit item.id False approval (files_of tool));
+      (AwaitingUser, Plan {steps = _, approval = Some approval}) ↦
+          Some (permit item.id True approval []);
+      _ ↦ None)
+
+files_of : Tool → List Text
+  Edit (Rows changes)        ↦ map changes (change ↦ change.path)
+  Edit (StoredRows _ count)  ↦ [decimal count ⧺ " file changes"]
+  _                          ↦ []
+
+permit : Text × Bool × Approval × List Text → Permit
+  item, is_plan, approval, files ↦ Permit {
+      item,
+      title,
+      reason = is_plan ▷ (True ↦ None; False ↦ telling_reason approval title files),
+      command = approval.request ▷ (RunCommand command _ ↦ Some (shown command); _ ↦ None),
+      place = approval.request ▷ (RunCommand _ cwd ↦ cwd; _ ↦ None),
+      files = approval.request ▷ (ChangeFile ↦ files; _ ↦ []),
+      about = approval.request ▷ (
+          Act about ↦ is_plan ∨ short_action about ≠ None ▷ (
+              True  ↦ None;
+              False ↦ Some (shown about));
+          _         ↦ None),
+      offers = keep [(AllowOnce, "Yes"), (refusal approval.options, "No")] ((decision, _) ↦
+          any approval.options (option ↦ option = decision))}
+      where title = is_plan ▷ (
+                True  ↦ "Approve this plan?";
+                False ↦ approval.request ▷ (
+                    RunCommand _ _ ↦ "Run this command?";
+                    ChangeFile     ↦ "Apply these changes?";
+                    Act about      ↦ short_action about ▷ (
+                        Some words ↦ words ⧺ "?";
+                        None       ↦ "Allow this action?")))
+
+refusal : List Decision → Decision
+  options ↦ any options (option ↦ option = DenyOnce) ∨ ¬ any options (option ↦ option = Cancel) ▷ (
+      True  ↦ DenyOnce;
+      False ↦ Cancel)
+
+shown : Content → Text
+  content ↦ inline_text content ▷ (Some text ↦ text; None ↦ "")
+
+bare_words : Text → Text
+  text ↦ without_marks (trimmed text)
+
+without_marks : Text → Text
+  trust finishes
+  text  ↦ split_end text ▷ (Some rest ↦ without_marks rest; None ↦ trim_end text)
+
+split_end : Text → Maybe Text
+  text ↦ reverse (characters text) ▷ (
+      '.' ∷ rest ↦ Some (from_characters (reverse rest));
+      '?' ∷ rest ↦ Some (from_characters (reverse rest));
+      _          ↦ None)
+
+most_action = 80
+
+short_action : Content → Maybe Text
+  about ↦ words = "" ∨ holds words "\n" ∨ #(characters words) > most_action ▷ (
+      True  ↦ None;
+      False ↦ Some words)
+      where words = bare_words (shown about)
+
+telling_reason : Approval × Text × List Text → Maybe Text
+  approval, title, files ↦ approval.reason ▷ (
+      None      ↦ None;
+      Some text ↦ is_said (shown text) title approval.request files ▷ (
+          True  ↦ None;
+          False ↦ Some (shown text)))
+
+is_said : Text × Text × Request × List Text → Bool
+  reason, title, request, files ↦ words = ""
+      ∨ words = plain title
+      ∨ (request ▷ (
+          Act about            ↦ words = plain (shown about);
+          RunCommand command _ ↦ trimmed (shown command) = trimmed reason;
+          ChangeFile           ↦ any files (file ↦ file = trimmed reason)))
+      where plain = (text ↦ lower (bare_words text)),
+            words = plain reason
+
+exchanges_of : Kind → List Exchange
+  Asked {questions, told = Some told}  ↦ [Exchange (texts questions) (shown told) False]
+  Asked {questions = Rows questions, answers = Some (Rows answers)}  ↦
+      paired questions answers ▷ (exchanges ↦ any exchanges (one ↦ ¬ one.is_skipped) ▷ (
+          True  ↦ exchanges;
+          False ↦ []))
+  _  ↦ []
+
+texts : Rows Question → List Text
+  Rows all  ↦ map all (question ↦ shown question.text)
+  _         ↦ []
+
+paired : List Question × List (Maybe Answer) → List Exchange
+  question ∷ more, answer ∷ rest  ↦ Exchange [shown question.text]
+          (answer ▷ (Some reply ↦ reply_of question reply; None ↦ "Skipped")) (answer = None)
+      ∷ paired more rest
+  _, _                            ↦ []
+
+reply_of : Question × Answer → Text
+  _, Typed text  ↦ trimmed text
+  Question {options = Rows options}, Chosen (Rows ids)  ↦
+      join
+          (map ids (id ↦ find_first options (option ↦ option.id = id) ▷ (
+              Some option ↦ option.label;
+              None        ↦ id)))
+          ", "
+  _, _           ↦ ""
+
+test short_action from "editor-conversation src/conversation/view/request.rs"
+  Inline "Open the browser.\n"  ↦ Some "Open the browser"
+  Inline "one\ntwo"             ↦ None
+  Inline "??"                   ↦ None
+
+reason_for : Text → Maybe Text
+  reason ↦ telling_reason
+      (Approval (RunCommand (Inline "cargo test") None) (Some (Inline reason)) [] None)
+      "Run this command?" []
+
+test reason_for from "editor-conversation src/conversation/view/request.rs"
+  "run this command"   ↦ None
+  " cargo test "       ↦ None
+  "It writes outside"  ↦ Some "It writes outside"

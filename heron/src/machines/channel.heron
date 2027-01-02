@@ -27,8 +27,8 @@ Told = Opened ⊎ Answered Json ⊎ Waiting
 
 most_unpacked = 48 * 1024 * 1024
 
-begun : Text × Text × ℤ × Array Byte × Secrets → Channel × List Frame ✗ Text
-  account, machine, number, key, secrets ↦
+begun : Text × Text × ℤ × Array Byte × Array Byte × Secrets → Channel × List Frame ✗ Text
+  account, machine, number, admission, key, secrets ↦
       noises.next_shake (noises.caller_side route secrets.own secrets.once) ▷ (
           (noise, first) ↦ (
               Channel {
@@ -38,7 +38,7 @@ begun : Text × Text × ℤ × Array Byte × Secrets → Channel × List Frame �
                   key,
                   is_open = False,
                   gathering = no_chunks},
-              [Frame OpenFrame number [], Frame NoiseFrame number first]);
+              [Frame OpenFrame number admission, Frame NoiseFrame number first]);
           ✗ why          ✗ secured why)
       where route = Route {account, machine, channel = decimal number}
 
@@ -125,8 +125,12 @@ asked : Channel × Text × Text × Text × Maybe Json → Channel × List Frame 
 
 ask_json : Text × Text × Text × Maybe Json → Json
   id, method, path, body ↦ Obj
-      ([("id", Str id), ("method", Str method), ("path", Str (with_packing path))]
+      ([("id", Str id), ("method", Str method), ("path", Str (path_for method path))]
           ⧺ (body ▷ (Some value ↦ [("body", value)]; None ↦ [])))
+
+path_for : Text × Text → Text
+  "SUBSCRIBE", path  ↦ path
+  _, path            ↦ with_packing path
 
 pieces_of : Text × Array Byte → List (Array Byte)
   id, content ↦ #content ≤ plain_budget ▷ (True ↦ [content]; False ↦ chunks_of id content)

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-64 -64 128 128">
+<defs>
+<linearGradient id="rim" x1="0" y1="0" x2=".3" y2="1"><stop stop-color="#fff" stop-opacity=".68"/><stop offset=".42" stop-color="#fff" stop-opacity=".20"/><stop offset="1" stop-color="#fff" stop-opacity=".05"/></linearGradient>
+<linearGradient id="gloss" gradientTransform="rotate(-32 .5 .5)"><stop stop-color="#fff" stop-opacity=".04"/><stop offset=".27" stop-color="#fff" stop-opacity=".085"/><stop offset=".39" stop-color="#fff" stop-opacity=".18"/><stop offset=".47" stop-color="#fff" stop-opacity=".37"/><stop offset=".53" stop-color="#fff" stop-opacity=".25"/><stop offset=".65" stop-color="#fff" stop-opacity=".08"/><stop offset=".84" stop-color="#fff" stop-opacity=".02"/><stop offset="1" stop-color="#fff" stop-opacity=".13"/></linearGradient>
+<linearGradient id="reflection" gradientTransform="rotate(58 .5 .5)"><stop stop-color="#fff" stop-opacity="0"/><stop offset=".36" stop-color="#fff" stop-opacity=".02"/><stop offset=".50" stop-color="#fff" stop-opacity=".14"/><stop offset=".6" stop-color="#fff" stop-opacity=".02"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></linearGradient>
+</defs>
+<circle r="64" fill="#000"/><circle r="63" fill="none" stroke="url(#rim)" stroke-width="2"/>
+<circle r="61" fill="url(#gloss)"/><circle r="61" fill="url(#reflection)"/>
+<g fill="none" stroke="#fff" stroke-width=".85"><circle r="31" stroke-opacity=".24"/><circle r="33" stroke-opacity=".11"/><circle r="35" stroke-opacity=".11"/><circle r="37" stroke-opacity=".11"/><circle r="39" stroke-opacity=".11"/><circle r="41" stroke-opacity=".24"/><circle r="43" stroke-opacity=".11"/><circle r="45" stroke-opacity=".11"/><circle r="47" stroke-opacity=".11"/><circle r="49" stroke-opacity=".11"/><circle r="51" stroke-opacity=".24"/><circle r="53" stroke-opacity=".11"/><circle r="55" stroke-opacity=".11"/><circle r="57" stroke-opacity=".11"/><circle r="59" stroke-opacity=".11"/><circle r="61" stroke-opacity=".24"/></g>
+<circle r="30" fill="#000" fill-opacity=".76" stroke="#000" stroke-width="2"/>
+</svg>

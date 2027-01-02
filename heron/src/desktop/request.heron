@@ -1,10 +1,11 @@
-gives Request ⊎, Command ⊎, Watch ⊎, request_in, watch_json, protocol, protocol_json, without_last
+gives Request ⊎, Command ⊎, Watch ⊎, request_in, request_json, watch_json, protocol, protocol_json,
+    without_last
 
 use std/data/list (any, try_map)
 use std/format/json (Json)
-use desktop/clip (ClipCommand, clip_command_in)
-use desktop/control (ControlCommand, control_in)
-use desktop/event (Event, event_in)
+use desktop/clip (ClipCommand, clip_command_in, clip_command_json)
+use desktop/control (ControlCommand, control_in, control_json)
+use desktop/event (Event, event_in, event_json)
 use desktop/reading (field_in, items_in, maybe_in, text_in, variant, whole_in)
 
 Command = Input (List Event) ⊎ Control ControlCommand ⊎ Clipboard ClipCommand
@@ -39,6 +40,23 @@ request_in : Json → Request ✗ Text
           commands = try_map (items_in body "commands") command_in,
           watch = watch_in (field_in body "watch")};
       _                  ✗ "unknown request")
+
+request_json : Request → Json
+  Hello oldest newest  ↦ Obj [("Hello", Obj [("versions", Arr [Whole oldest, Whole newest])])]
+  Open version name    ↦ Obj [("Open", Obj [("version", Whole version), ("name", Str name)])]
+  Close session        ↦ Obj [("Close", Obj [("session", Str session)])]
+  Exchange session sequence commands watch  ↦ Obj [(
+      "Exchange",
+      Obj [
+          ("session", Str session),
+          ("sequence", Whole sequence),
+          ("commands", Arr (map commands command_json)),
+          ("watch", watch_json watch)])]
+
+command_json : Command → Json
+  Input events       ↦ Obj [("Input", Arr (map events event_json))]
+  Control command    ↦ Obj [("Control", control_json command)]
+  Clipboard command  ↦ Obj [("Clipboard", clip_command_json command)]
 
 hello_in : Json → Request ✗ Text
   Arr [Whole oldest, Whole newest]  ↦ 0 ≤ oldest ∧ oldest ≤ newest ∧ newest ≤ 0xffff ▷ (
@@ -92,6 +110,16 @@ watch_json : Watch → Json
 without_last : Watch → Watch
   Watching display quality mbps codecs _  ↦ Watching display quality mbps codecs None
   Paused                                  ↦ Paused
+
+law request_in
+  ∀ sequence : 0‥9, to : 0‥9. [
+          Control (Give to),
+          Control Take,
+          Clipboard ReadClip,
+          Input [ReleaseAll]]
+      ▷ (commands ↦
+          request_in (request_json (Exchange "s" sequence commands Paused))
+              = Exchange "s" sequence commands Paused)
 
 test request_in from "crates/artisan-api/src/desktop/shared/exchange.rs"
   Obj [("Hello", Obj [("versions", Arr [Whole 2, Whole 3])])]  ↦ Hello 2 3

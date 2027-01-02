@@ -1,0 +1,86 @@
+gives sections
+
+use api/memory (Scope)
+use client/pages/settings/controls (say, forge_switch, gear_of, told_problem)
+use client/pages/settings/glyphs as glyphs
+use client/pages/settings/kit (
+    Weight, Face, Line, actions, button, field, form_block, named_field, note, row, text_area)
+use client/pages/settings/loading (Load)
+use client/pages/settings/memories/state (
+    Draft, Memories, MemoriesMessage, MemoryKey, Opened, Summary, groups, is_saving, key_of,
+    kind_label)
+use client/pages/settings/requests (Problem)
+use client/pages/settings/searching (Detail, Row, Section, described, rows)
+use client/pages/settings/state (SettingsMessage)
+use client/state (State, Message)
+use client/theme (Tones)
+use element (Element)
+use std/data/list (any, numbered)
+
+sections : Tones × State → List (Section (Element Message))
+  t, state ↦ state.pages.settings.memories.listing ▷ (
+      Waiting     ↦ [rows "Memory" [using t state, Beside (note t "Loading memories…")]];
+      Missed why  ↦ [rows "Memory" [
+          using t state,
+          Beside (told_problem t state (Problem "Couldn't read the memories." (Some why)) []),
+          Beside
+              (button t "retry memories" Quiet (Words "Try again") True
+                  (say (InMemories Listing)))]];
+      Arrived all ↦ footed_last t state
+          (rows "Memory"
+                  (using t state ∷ (all ▷ ([] ↦ [Beside (note t "No memories yet.")]; _ ↦ [])))
+              ∷ map (groups all state.book.projects) ((title, found) ↦
+                  rows (title ▷ (Some name ↦ name; None ↦ "Every project"))
+                      (map found (one ↦ memory_row t state one)))))
+
+footed_last : Tones × State × List (Section (Element Message)) → List (Section (Element Message))
+  t, state, all ↦ state.pages.settings.memories.trouble ▷ (
+      None     ↦ all;
+      Some why ↦ map (numbered all) ((n, one) ↦ n = #all - 1 ▷ (
+          True  ↦ one {footer = Some (told_problem t state why [])};
+          False ↦ one)))
+
+using : Tones × State → Row (Element Message)
+  t, state ↦ described "Use memories" ""
+      "Let agents recall and save memories. Off, saved memories stay here but agents can't reach them."
+      WhenMatched (forge_switch t state "memories")
+
+memory_row : Tones × State × Summary → Row (Element Message)
+  t, state, one ↦ Custom one.name "memory"
+      (row t one.name (kind_label one.kind ⧺ ", " ⧺ one.description) control
+          ∷ (memories.opened ▷ (
+              Some (Reading open)  ↦ open = key ▷ (True ↦ [note t "Loading…"]; False ↦ []);
+              Some (Editing draft) ↦ form_for t memories draft key;
+              Some (Saving draft)  ↦ form_for t memories draft key;
+              None                 ↦ [])))
+      where memories = state.pages.settings.memories,
+            key      = key_of one,
+            control  = any memories.forgetting (other ↦ other = key) ▷ (
+                True  ↦ None;
+                False ↦ Some
+                    (gear_of t state (gear_key key) [
+                        Choice "Edit memory" glyphs.pencil False (say (InMemories (Opening key))),
+                        Gap,
+                        Choice "Delete memory" glyphs.trash True
+                            (say (InMemories (Forgetting key)))]))
+
+form_for : Tones × Memories × Draft × MemoryKey → List (Element Message)
+  t, memories, draft, key ↦ draft.key = key ▷ (
+      True  ↦ [form t draft (is_saving memories)];
+      False ↦ [])
+
+gear_key : MemoryKey → Text
+  MemoryKey Global name        ↦ "memory options " ⧺ name
+  MemoryKey (Project id) name  ↦ "memory options " ⧺ id ⧺ " " ⧺ name
+
+form : Tones × Draft × Bool → Element Message
+  t, draft, is_busy ↦ form_block t [
+      named_field t "Description"
+          (field t "memory description" draft.description ""
+              (text ↦ say (InMemories (Describing text))) None),
+      named_field t "Memory"
+          (text_area t "memory body" draft.body 180.0 (text ↦ say (InMemories (Phrasing text)))),
+      actions [
+          button t "memory cancel" Quiet (Words "Cancel") (¬ is_busy) (say (InMemories Abandoning)),
+          button t "memory save" Primary (Words (is_busy ▷ (True ↦ "Saving…"; False ↦ "Save")))
+              (¬ is_busy) (say (InMemories Keeping))]]
