@@ -1,0 +1,151 @@
+gives Change ⊎, Wrong ⊎, route, refusal_text, ended_text, link_trouble, detail_of, is_lasting
+
+use client/pages/settings/account/wire (Method, method_name)
+use std/format/json (Json)
+
+Wrong = Unreached Text ⊎ Refused {code : Text, detail : Text} ⊎ Unreadable Text ⊎ Unexpected ℤ
+
+Change = Reload
+       ⊎ Name Text
+       ⊎ Username Text
+       ⊎ Phone (Maybe Text)
+       ⊎ EnableEmail
+       ⊎ Unlink Method (Maybe Text)
+       ⊎ Enroll
+       ⊎ Confirm Text
+       ⊎ TurnOffTotp Text
+       ⊎ Revoke Text
+       ⊎ RemovePasskey Text (Maybe Text)
+       ⊎ Disable
+       ⊎ Delete (Maybe Text)
+       ⊎ KeepAccount
+
+route : Change → Text × Json
+  Reload                 ↦ ("/v1/account/profile", Null)
+  Name name              ↦ ("/v1/account/profile/name", Obj [("displayName", Str name)])
+  Username name          ↦ ("/v1/account/profile/username", Obj [("username", Str name)])
+  Phone phone            ↦ (
+      "/v1/account/profile/phone",
+      Obj [("phone", phone ▷ (Some number ↦ Str number; None ↦ Null))])
+  EnableEmail            ↦ ("/v1/account/sign-in-methods/email", Obj [])
+  Unlink method code     ↦
+      ("/v1/account/sign-in-methods/" ⧺ method_name method ⧺ "/remove", proof "totpCode" code)
+  Enroll                 ↦ ("/v1/auth/totp/enroll", Obj [])
+  Confirm code           ↦ ("/v1/auth/totp/verify", Obj [("code", Str code)])
+  TurnOffTotp code       ↦ ("/v1/auth/totp/disable", Obj [("code", Str code)])
+  Revoke session         ↦ ("/v1/sessions/" ⧺ session ⧺ "/revoke", Obj [])
+  RemovePasskey id code  ↦ ("/v1/account/passkeys/" ⧺ id ⧺ "/revoke", proof "totp_code" code)
+  Disable                ↦ ("/v1/account/disable", Obj [])
+  Delete code            ↦ ("/v1/account/deletion/request", proof "totpCode" code)
+  KeepAccount            ↦ ("/v1/account/deletion/cancel", Obj [])
+
+proof : Text × Maybe Text → Json
+  key, Some code  ↦ Obj [(key, Str code)]
+  _, None         ↦ Obj []
+
+sent_code : Change → Bool
+  Confirm _                 ↦ True
+  TurnOffTotp _             ↦ True
+  Unlink _ (Some _)         ↦ True
+  RemovePasskey _ (Some _)  ↦ True
+  Delete (Some _)           ↦ True
+  _                         ↦ False
+
+is_lasting : Change → Bool
+  Reload  ↦ False
+  Enroll  ↦ False
+  _       ↦ True
+
+ended_text : Change × Wrong → Maybe Text
+  KeepAccount, Refused "gone" _  ↦ None
+  _, Refused "gone" _            ↦ Some gone
+  _, Refused "unauthorized" _    ↦ Some "You were signed out. Sign in again."
+  _, _                           ↦ None
+
+gone = "This account is no longer available."
+
+unavailable = "Your account isn’t available right now. Try again in a moment."
+
+too_many = "Too many attempts. Wait a while and try again."
+
+used_up = "You’ve used this month’s limit on your plan."
+
+refusal_text : Change × Wrong → Text
+  _, Unreached _          ↦ "Couldn’t reach your account. Check your connection and try again."
+  _, Unreadable _         ↦ unavailable
+  _, Unexpected _         ↦ unavailable
+  change, Refused code _  ↦ refused code change
+
+refused : Text × Change → Text
+  "forbidden", change             ↦ sent_code change ▷ (
+      True  ↦ "That code didn’t match. Try the latest one from your authenticator app.";
+      False ↦ again)
+  "unauthorized", _               ↦ again
+  "conflict", Username _          ↦ "That username is taken. Try another."
+  "conflict", Unlink _ _          ↦ "Keep at least one way to sign in."
+  "conflict", Enroll              ↦ "Two-step sign-in is already on."
+  "conflict", Confirm _           ↦ "Two-step sign-in is already on."
+  "bad_request", Name _           ↦ check_value
+  "bad_request", Username _       ↦ check_value
+  "bad_request", Phone _          ↦ check_value
+  "bad_request", Unlink _ _       ↦ "That sign-in method is already removed."
+  "bad_request", Confirm _        ↦ "Start setting up two-step sign-in again."
+  "bad_request", TurnOffTotp _    ↦ "Two-step sign-in is already off."
+  "not_found", RemovePasskey _ _  ↦ "That passkey is already removed."
+  "not_found", Revoke _           ↦ "That device is already signed out."
+  "gone", KeepAccount             ↦ "Your account isn’t scheduled for deletion."
+  "gone", _                       ↦ gone
+  "rate_limited", _               ↦ too_many
+  "quota_exceeded", _             ↦ used_up
+  code, _                         ↦ code ▷ (
+      "conflict"          ↦ no_change;
+      "bad_request"       ↦ no_change;
+      "not_found"         ↦ no_change;
+      "payload_too_large" ↦ no_change;
+      _                   ↦ unavailable)
+
+again = "Sign out and in again to confirm it’s you, then try once more."
+
+check_value = "Check the value you entered and try again."
+
+no_change = "Couldn’t make that change. Try again."
+
+link_trouble : Wrong → Text
+  Unreached _     ↦ "Couldn’t reach Artisan. Check your connection and try again."
+  Unreadable _    ↦ no_sign_in
+  Unexpected _    ↦ no_sign_in
+  Refused code _  ↦ code ▷ (
+      "bad_request"    ↦ "Check your email address and try again.";
+      "unauthorized"   ↦ "That sign-in link is invalid or already used.";
+      "forbidden"      ↦ "That sign-in wasn’t approved, or it’s already finished. Start again.";
+      "gone"           ↦ "That sign-in request expired. Start again.";
+      "rate_limited"   ↦ too_many;
+      "quota_exceeded" ↦ used_up;
+      _                ↦ no_sign_in)
+
+no_sign_in = "Signing in isn’t available right now. Try again in a moment."
+
+detail_of : Wrong → Text
+  Unreached why        ↦ why
+  Unreadable why       ↦ why
+  Unexpected status    ↦ "The account service answered with status " ⧺ decimal status ⧺ "."
+  Refused code detail  ↦ detail = "" ▷ (True ↦ code; False ↦ detail)
+
+refused_with : Text × Change → Text × Bool
+  code, change ↦
+      Refused code "" ▷ (wrong ↦ (refusal_text change wrong, ended_text change wrong ≠ None))
+
+answer_to : (Text × Change) → (Text × Bool)
+  (code, change) ↦ refused_with code change
+
+test answer_to from "editor-core src/core/account/failure.rs"
+  ("forbidden", Delete (Some "123456"))  ↦
+      ("That code didn’t match. Try the latest one from your authenticator app.", False)
+  ("forbidden", Delete None)             ↦
+      ("Sign out and in again to confirm it’s you, then try once more.", False)
+  ("gone", KeepAccount)                  ↦ ("Your account isn’t scheduled for deletion.", False)
+  ("gone", Reload)                       ↦ ("This account is no longer available.", True)
+  ("conflict", Phone None)               ↦ ("Couldn’t make that change. Try again.", False)
+  ("not_found", Revoke "a")              ↦ ("That device is already signed out.", False)
+  ("internal", Username "a")             ↦
+      ("Your account isn’t available right now. Try again in a moment.", False)

@@ -1,0 +1,80 @@
+gives Calling, Session ⊎, Reply ⊎, asked, got, posted
+
+use account/core (sends_safely)
+use client/pages/settings/account/change (Wrong)
+use json (at, read, text_at, written)
+use std/data/bytes (lossy_text)
+use std/data/list (find_first)
+use std/format/json (Json)
+use std/protocol/http (Answer, Client, HttpWrong, Pool, ask_with, defaults)
+use std/text/text (lower, split, without_end, without_start)
+use text/spacing (trimmed)
+
+ports Calling = Client
+
+Session = Session {server : Text, token : Text}
+Reply   = Reply {value : Json, opened : Maybe Text}
+
+patience = 30000
+
+largest = 8 * 1024 * 1024
+
+got : Pool × Session × Text → Task Json ✗ Wrong needs Calling
+  pool, session, path ⇒
+    Reply value _ ← asked pool session "GET" path None
+    ! value
+
+posted : Pool × Session × Text × Json → Task Reply ✗ Wrong needs Calling
+  pool, session, path, body ⇒ ⇒ asked pool session "POST" path (Some body)
+
+asked : Pool × Session × Text × Text × Maybe Json → Task Reply ✗ Wrong needs Calling
+  _, session, _, _, _   when ¬ sends_safely session.server ⇒
+    ✗ Unreached (session.server ⧺ " isn't a secure address, so nothing was sent to it")
+  pool, session, method, path, body ⇒
+    came ← ask_with (defaults {timeout = patience, most = largest, pool = Some pool}) method
+            (without_slash session.server ⧺ path) (headers_for session body)
+            (body ▷ (Some value ↦ bytes (written value); None ↦ bytes ""))
+        ▷ (✗ HttpWrong _ why ✗ Unreached why)
+    ! reply_in came
+
+without_slash : Text → Text
+  url ↦ without_end url "/" ▷ (Some rest ↦ rest; None ↦ url)
+
+headers_for : Session × Maybe Json → List (Text × Text)
+  session, body ↦ (session.token = "" ▷ (
+          True  ↦ [];
+          False ↦ [("authorization", "Bearer " ⧺ session.token)]))
+      ⧺ (body ▷ (Some _ ↦ [("content-type", "application/json")]; None ↦ []))
+
+reply_in : Answer → Reply ✗ Wrong
+  came  ↦
+      Reply (content_of came ▷ (✗ _ ✗ Unreadable "The answer wasn't JSON.")) (token_in came.headers)
+      when came.status ∈ 200‥299
+  came  ✗ refused came.status (content_of came ▷ (value ↦ value; ✗ _ ↦ Null))
+
+content_of : Answer → Json ✗ Text
+  came ↦ read (lossy_text came.content) ▷ (✗ _ ✗ "")
+
+refused : ℤ × Json → Wrong
+  status, value ↦ (
+          text_at (at value "error") "code",
+          text_at (at value "error") "message",
+          text_at (at value "error") "request_id")
+      ▷ (
+          (Some code, Some why, Some request) ↦
+              Refused code (why ⧺ " (" ⧺ code ⧺ ", request " ⧺ request ⧺ ")");
+          _ ↦ Unexpected status)
+
+token_in : List (Text × Text) → Maybe Text
+  []                    ↦ None
+  (name, value) ∷ rest  ↦ (lower name = "set-cookie", cookie_in value) ▷ (
+      (True, Some token) ↦ Some token;
+      _                  ↦ token_in rest)
+
+cookie_in : Text → Maybe Text
+  value ↦ split value ";" ▷ (pair ∷ _ ↦ without_start (trimmed pair) "ast_session="; [] ↦ None)
+
+test token_in from "artisan-account src/network.rs"
+  [("set-cookie", "other=1"), ("set-cookie", "ast_session=abc; Path=/; HttpOnly")]  ↦ Some "abc"
+  [("x", "ast_session=abc")]              ↦ None
+  [("set-cookie", "my_ast_session=abc")]  ↦ None

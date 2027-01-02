@@ -13,6 +13,7 @@ use client/pages/settings/options/state as option
 use client/pages/settings/browsers/state as browser
 use client/models/browsers (Browsers, browsers_from)
 use client/pages/settings/about/state as about
+use client/pages/settings/account/state as owner
 use client/pages/settings/servers/state as server
 use client/pages/settings/skills/state as skill
 use session (SystemAsk)
@@ -39,7 +40,8 @@ SettingsState   = SettingsState {
     engines : engine.Engines,
     rule : Maybe option.Edit,
     browsing : browser.Browsing,
-    about : about.About}
+    about : about.About,
+    account : owner.Account}
 SettingsMessage = Left
                 ⊎ Backed
                 ⊎ Went Place
@@ -58,6 +60,7 @@ SettingsMessage = Left
                 ⊎ InOptions option.OptionsMessage
                 ⊎ InBrowsers browser.BrowsingMessage
                 ⊎ InAbout about.AboutMessage
+                ⊎ InAccount owner.AccountMessage
                 ⊎ PairingCoded ℤ browser.Coded
                 ⊎ PairingLapsed ℤ
                 ⊎ ChoosingVersion EngineId Text
@@ -73,9 +76,10 @@ SettingsErrand  = Call Request
                 ⊎ PairBrowser ℤ
                 ⊎ ReadBuild
                 ⊎ SaveReport Text Text
+                ⊎ ForAccount owner.AccountErrand
 
 first : SettingsState = SettingsState General "" [] None None no_writes archives.first prompts.first
-    memory.first skill.first server.first engine.first None browser.first about.first
+    memory.first skill.first server.first engine.first None browser.first about.first owner.first
 
 opened : SettingsState × Book → SettingsState × List SettingsErrand
   state, _ ↦ entered (state {query = "", widened = [], menu = None}) state.place
@@ -86,11 +90,15 @@ entered : SettingsState × Place → SettingsState × List SettingsErrand
   state, Memory        ↦ with_memories state (memory.entered state.memories)
   state, Skills        ↦ with_skills state (skill.entered state.skills)
   state, About         ↦ (state, [ReadBuild])
+  state, Account       ↦ with_account state (owner.step state.account owner.Entering)
   state, _             ↦ (state, [])
 
 everywhere : SettingsState → SettingsState × List SettingsErrand
   state ↦ fold tools (state, []) ((kept, errands), (place, _) ↦
-      entered kept place ▷ ((next, more) ↦ (next, errands ⧺ more)))
+      (place = Account ▷ (
+          True  ↦ with_account kept (owner.step kept.account owner.Glimpsing);
+          False ↦ entered kept place))
+      ▷ ((next, more) ↦ (next, errands ⧺ more)))
 
 with_archive : SettingsState × (archives.Archive × List Request)
     → SettingsState × List SettingsErrand
@@ -106,6 +114,10 @@ with_memories : SettingsState × (memory.Memories × List Request)
 with_skills : SettingsState × (skill.Skills × List Request) → SettingsState × List SettingsErrand
   state, (skills, requests) ↦ (state {skills}, called requests)
 
+with_account : SettingsState × (owner.Account × List owner.AccountErrand)
+    → SettingsState × List SettingsErrand
+  state, (account, errands) ↦ (state {account}, map errands (errand ↦ ForAccount errand))
+
 called : List Request → List SettingsErrand
   requests ↦ map requests (request ↦ Call request)
 
@@ -115,7 +127,7 @@ awaits_folder : SettingsState → Bool
 holds_escape : SettingsState × Book → Bool
   state, book ↦ state.menu ≠ None ∨ open_form state book ≠ NoForm
 
-Form = NoForm ⊎ RuleForm ⊎ PairingForm ⊎ ServerForm ⊎ AccountForm EngineId
+Form = NoForm ⊎ RuleForm ⊎ PairingForm ⊎ ServerForm ⊎ ProfileForm ⊎ AccountForm EngineId
 
 shows : SettingsState × Place → Bool
   state, place ↦ state.place = place ∨ trimmed state.query ≠ ""
@@ -123,6 +135,7 @@ shows : SettingsState × Place → Bool
 open_form : SettingsState × Book → Form
   state, _     ↦ RuleForm      when shows state ModelOptions ∧ state.rule ≠ None
   state, _     ↦ PairingForm   when shows state Browser ∧ state.browsing.pairing ≠ browser.Shut
+  state, _     ↦ ProfileForm   when shows state Account ∧ state.account.form ≠ None
   state, _     ↦ ServerForm    when shows state Servers ∧ state.servers.editing ≠ None
   state, book  ↦ find_first book.engines (card ↦
           shows state (OfEngine card.engine) ∧ engine.shows_form state.engines card)
@@ -134,6 +147,7 @@ backed : SettingsState × Book → SettingsState × List SettingsErrand
       NoForm         ↦ (state, []);
       RuleForm       ↦ (state {rule = None}, []);
       PairingForm    ↦ with_browsing state (browser.step state.browsing browser.LeavingPairing);
+      ProfileForm    ↦ with_account state (owner.step state.account owner.Dismissing);
       ServerForm     ↦ with_servers state (server.step state.servers server.Abandoning);
       AccountForm id ↦
           with_engines state (engine.step state.engines book.engines (engine.LeavingForm id)))
@@ -208,6 +222,7 @@ step : SettingsState × Book × ℤ × SettingsMessage → SettingsState × List
   state, _, _, InBrowsers message         ↦
       with_browsing (state {menu = None}) (browser.step state.browsing message)
   state, book, _, InAbout message         ↦ with_about state book (about.step state.about message)
+  state, _, _, InAccount message          ↦ with_account state (owner.step state.account message)
   state, book, _, PairingCoded turn code  ↦
       (state {browsing = browser.coded state.browsing book.browsers turn code}, [])
   state, _, _, PairingLapsed turn         ↦

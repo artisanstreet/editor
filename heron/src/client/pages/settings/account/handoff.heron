@@ -1,0 +1,98 @@
+gives Handoff ⊎, Arrival ⊎, handoff_from, arrival, done_page, fell_text, start_page, browser_page,
+    browser_code, link_page
+
+use client/pages/settings/account/state (Provider, provider_name, provider_slug)
+use std/data/bytes (big_number)
+use std/data/list (any)
+use std/encoding/base64 (to_base64_url)
+use std/hash/sha256 (digest)
+use std/protocol/url (query_pairs)
+use std/text/text (characters, pad_start, without_start)
+
+Handoff = Handoff {verifier : Text, challenge : Text, state : Text}
+Arrival = Code Text ⊎ Fell Text ⊎ Elsewhere
+
+origin = "https://artisan.st/auth"
+
+handoff_from : Array Byte × Array Byte → Handoff
+  secret, state ↦ to_base64_url secret ▷ (verifier ↦
+      Handoff verifier (to_base64_url (digest (bytes verifier))) (to_base64_url state))
+
+start_page : Handoff × Provider × ℤ → Text
+  handoff, provider, port ↦ origin ⧺ "/desktop?provider=" ⧺ provider_slug provider ⧺ "&port="
+      ⧺ decimal port ⧺ "&challenge=" ⧺ handoff.challenge ⧺ "&state=" ⧺ handoff.state
+
+browser_page : Text → Text
+  challenge ↦ origin ⧺ "/device?challenge=" ⧺ challenge ⧺ "&name=Artisan%20Editor"
+
+link_page : Text × Text → Text
+  provider, account ↦
+      origin ⧺ "/link?provider=" ⧺ provider ⧺ "&account=" ⧺ account ⧺ "&return_to=%2Fauth%2Flink"
+
+browser_code : Text → Text
+  challenge ↦ big_number (part (digest (bytes challenge)) 0 4) mod 1000000 ▷ (number ↦
+      three (number / 1000) ⧺ " " ⧺ three (number mod 1000))
+
+three : ℤ → Text
+  number ↦ pad_start (decimal number) 3 '0'
+
+arrival : Text × Text → Arrival
+  target, state ↦ without_start target "/callback?" ▷ (
+      None       ↦ Elsewhere;
+      Some query ↦ query_pairs query ▷ (
+          ✗ _    ↦ Elsewhere;
+          fields ↦
+              (field fields "state" = Some state, field fields "code", field fields "error") ▷ (
+                  (False, _, _)           ↦ Elsewhere;
+                  (True, _, Some slug)    ↦ Fell slug;
+                  (True, Some "", None)   ↦ Fell "unfinished";
+                  (True, Some code, None) ↦ Code code;
+                  (True, None, None)      ↦ Fell "unfinished")))
+
+field : List (Text × Text) × Text → Maybe Text
+  [], _                      ↦ None
+  (key, value) ∷ rest, name  ↦ key = name ▷ (True ↦ Some value; False ↦ field rest name)
+
+done_page : Arrival → Text
+  Elsewhere  ↦ "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+  Code _     ↦ sent_on "/desktop/done"
+  Fell slug  ↦ sent_on ("/desktop/done?problem=" ⧺ known_slug slug)
+
+sent_on : Text → Text
+  path ↦ "HTTP/1.1 303 See Other\r\nLocation: " ⧺ origin ⧺ path
+      ⧺ "\r\nCache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+
+known_slug : Text → Text
+  "cancelled"  ↦ "denied"
+  slug         ↦ any
+          ["denied", "unavailable", "no-verified-email", "email-taken", "lost", "expired"]
+          (one ↦ one = slug)
+      ▷ (True ↦ slug; False ↦ "unfinished")
+
+fell_text : Provider × Text → Text
+  provider, slug ↦ provider_name provider ▷ (name ↦ known_slug slug ▷ (
+      "denied"            ↦ name ⧺ " sign-in was cancelled. Press the button to try again.";
+      "unavailable"       ↦ name ⧺ " didn't answer our sign-in request. Try again in a moment.";
+      "no-verified-email" ↦
+          name ⧺ " didn't share a verified email with us. Verify it there, then try again.";
+      "email-taken"       ↦
+          "That email already signs in another way. Use the emailed link instead.";
+      "lost"              ↦
+          "Your browser lost track of the " ⧺ name ⧺ " sign-in. Press the button to try again.";
+      "expired"           ↦
+          "The " ⧺ name ⧺ " sign-in took too long. Press the button to try again.";
+      _                   ↦
+          name ⧺ " sign-in didn't finish in the browser. Press the button to try again."))
+
+came_by : Text → Arrival
+  target ↦ arrival target "s1"
+
+test came_by from "artisan-account src/browser.rs"
+  "/callback?state=s1&code=abc"               ↦ Code "abc"
+  "/callback?state=s2&code=abc"               ↦ Elsewhere
+  "/callback?state=s1&code=abc&error=denied"  ↦ Fell "denied"
+  "/callback?state=s1"                        ↦ Fell "unfinished"
+  "/favicon.ico"                              ↦ Elsewhere
+
+test browser_code from "sha256sum, first four bytes modulo a million"
+  "challenge" ↦ "609 239"

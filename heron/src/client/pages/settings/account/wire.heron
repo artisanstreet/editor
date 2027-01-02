@@ -1,0 +1,292 @@
+gives Profile ⊎, Method ⊎, Passkey ⊎, Session ⊎, Deletion ⊎, Details ⊎, Standing ⊎, Quota ⊎,
+    Enrollment ⊎, method_name, profile_in, phone_in, methods_in, passkeys_in, sessions_in,
+    deletion_in, quota_in, enrollment_in, country_in, has_many_methods, method_state, others,
+    clock_in, unzoned
+
+use json (at, count_at, is_true, items_at, read, text_at)
+use std/data/list (find_first, range, sorted_by)
+use std/format/json (Json)
+use std/time/calendar (Civil)
+use std/time/instant (instant_from_milliseconds, milliseconds_of)
+use std/time/iso8601 (instant_of, read_stamp)
+use std/time/zone (Zone, civil_at, fixed_zone, zone_from_bytes)
+use text/spacing (trimmed)
+
+Method     = ByEmail ⊎ ByGoogle ⊎ ByGithub
+Profile    = Profile {id : Text, email : Text, name : Text, username : Maybe Text, has_totp : Bool}
+Passkey    = Passkey {id : Text, name : Text, seen : Text}
+Session    = Session {id : Text, name : Text, seen : Text, is_current : Bool}
+Deletion   = NotDeleting ⊎ DeletingOn Text ⊎ Deleted
+Details    = Details {
+    phone : Maybe Text,
+    methods : List (Method × Text),
+    has_legacy_email : Bool,
+    passkeys : Maybe (List Passkey),
+    sessions : List Session,
+    deletion : Deletion}
+Standing   = Linked Text ⊎ Linkable ⊎ EmailOff ⊎ Retired
+Quota      = Quota {plan : Text, used : ℤ, limit : Maybe ℤ}
+Enrollment = Enrollment {url : Text, codes : List Text}
+unzoned : Zone = fixed_zone 0 "UTC"
+
+clock_in : Maybe (Array Byte) → Zone
+  Some content  ↦ zone_from_bytes content ▷ (zone ↦ zone; ✗ _ ↦ unzoned)
+  None          ↦ unzoned
+
+method_name : Method → Text
+  ByEmail   ↦ "email"
+  ByGoogle  ↦ "google"
+  ByGithub  ↦ "github"
+
+profile_in : Json → Maybe Profile
+  value ↦ (text_at value "account_id", text_at value "email") ▷ (
+      (Some id, Some email) ↦ Some (Profile {
+          id,
+          email,
+          name = text_at value "display_name" ▷ (Some name ↦ trimmed name; None ↦ ""),
+          username = spoken value "username",
+          has_totp = is_true value "totp_enrolled"});
+      _                     ↦ None)
+
+spoken : Json × Text → Maybe Text
+  value, key ↦ text_at value key ▷ (
+      Some text ↦ trimmed text = "" ▷ (True ↦ None; False ↦ Some (trimmed text));
+      None      ↦ None)
+
+phone_in : Json → Maybe Text
+  value ↦ spoken value "phone"
+
+moment_in : Json × Text → Maybe ℤ
+  value, key ↦ text_at value key ▷ (
+      Some text ↦ read_stamp text ▷ (
+          stamp ↦ instant_of stamp ▷ (Some at ↦ Some (milliseconds_of at); None ↦ None);
+          ✗ _   ↦ None);
+      None      ↦ None)
+
+civil_of : Zone × ℤ → Civil
+  clock, at ↦ civil_at clock (instant_from_milliseconds at)
+
+day_text : Zone × ℤ → Text
+  clock, at ↦ civil_of clock at ▷ (civil ↦
+      decimal civil.date.day ⧺ " " ⧺ month_name civil.date.month ⧺ " " ⧺ decimal civil.date.year)
+
+time_text : Zone × ℤ → Text
+  clock, at ↦ civil_of clock at ▷ (civil ↦
+      day_text clock at ⧺ " at " ⧺ two civil.hour ⧺ ":" ⧺ two civil.minute)
+
+two : ℤ → Text
+  n ↦ n < 10 ▷ (True ↦ "0" ⧺ decimal n; False ↦ decimal n)
+
+month_name : ℤ → Text
+  1   ↦ "Jan"
+  2   ↦ "Feb"
+  3   ↦ "Mar"
+  4   ↦ "Apr"
+  5   ↦ "May"
+  6   ↦ "Jun"
+  7   ↦ "Jul"
+  8   ↦ "Aug"
+  9   ↦ "Sep"
+  10  ↦ "Oct"
+  11  ↦ "Nov"
+  _   ↦ "Dec"
+
+methods_in : Zone × Json → Maybe (List (Method × Text))
+  clock, value ↦ items_at value "methods" ▷ (
+      Some all ↦ Some (flat (map all (one ↦ linked_in clock one)));
+      None     ↦ None)
+
+flat : ∀ A. List (Maybe A) → List A
+  []             ↦ []
+  Some a ∷ rest  ↦ a ∷ flat rest
+  None ∷ rest    ↦ flat rest
+
+linked_in : Zone × Json → Maybe (Method × Text)
+  clock, value ↦ (method_in value, moment_in value "created_at") ▷ (
+      (Some method, Some at) ↦ Some (method, day_text clock at);
+      _                      ↦ None)
+
+method_in : Json → Maybe Method
+  value ↦ text_at value "kind" ▷ (
+      Some "email"  ↦ Some ByEmail;
+      Some "google" ↦ Some ByGoogle;
+      Some "github" ↦ Some ByGithub;
+      _             ↦ None)
+
+passkeys_in : Zone × Json → Maybe (List Passkey)
+  clock, value ↦ items_at value "passkeys" ▷ (
+      Some all ↦ Some (flat (map all (one ↦ passkey_in clock one)));
+      None     ↦ None)
+
+passkey_in : Zone × Json → Maybe Passkey
+  clock, value ↦ (text_at value "id", text_at value "name", moment_in value "created_at") ▷ (
+      (Some id, Some name, Some added) ↦ Some (Passkey id name (moment_in value "last_used_at" ▷ (
+          Some used ↦ "Last used " ⧺ day_text clock used;
+          None      ↦ "Added " ⧺ day_text clock added)));
+      _                                ↦ None)
+
+Lasting = Lasting {session : Session, created : ℤ}
+
+sessions_in : Zone × ℤ × Json → Maybe (List Session)
+  clock, now, value ↦ items_at value "sessions" ▷ (
+      Some all ↦ Some
+          (map (sorted_by (flat (map all (one ↦ lasting_in clock now one))) is_before) (one ↦
+              one.session));
+      None     ↦ None)
+
+is_before : Lasting × Lasting → Bool
+  one, other ↦ one.session.is_current = other.session.is_current ▷ (
+      True  ↦ one.created > other.created;
+      False ↦ one.session.is_current)
+
+lasting_in : Zone × ℤ × Json → Maybe Lasting
+  clock, now, value ↦ (
+          text_at value "id",
+          moment_in value "created_at",
+          moment_in value "expires_at",
+          moment_in value "revoked_at")
+      ▷ (
+          (Some id, Some created, Some expires, None) ↦ expires ≤ now ▷ (
+              True  ↦ None;
+              False ↦ Some
+                  (Lasting
+                      (Session {
+                          id,
+                          name = session_name (spoken value "browser") (spoken value "device" ▷ (
+                              Some device ↦ Some device;
+                              None        ↦ spoken value "device_name")),
+                          seen = time_text clock (moment_in value "last_seen_at" ▷ (
+                                  Some at ↦ at;
+                                  None    ↦ created))
+                              ⧺ (spoken value "country_code" ▷ (
+                                  Some country ↦ ", " ⧺ country;
+                                  None         ↦ "")),
+                          is_current = is_true value "is_current"})
+                      created));
+          _ ↦ None)
+
+session_name : Maybe Text × Maybe Text → Text
+  Some browser, Some device  ↦ browser ⧺ " on " ⧺ device
+  Some browser, None         ↦ browser
+  None, Some device          ↦ device
+  None, None                 ↦ "Unknown device"
+
+country_in : Json → Maybe Text
+  value ↦ items_at value "sessions" ▷ (
+      Some all ↦ find_first all (one ↦ is_true one "is_current") ▷ (
+          Some one ↦ text_at one "country_code";
+          None     ↦ None);
+      None     ↦ None)
+
+deletion_in : Zone × Json → Maybe Deletion
+  clock, value ↦ (text_at value "status", moment_in value "purge_after") ▷ (
+      (Some "none", _)          ↦ Some NotDeleting;
+      (Some "cancelled", _)     ↦ Some NotDeleting;
+      (Some "pending", Some at) ↦ Some (DeletingOn (day_text clock at));
+      (Some "done", _)          ↦ Some Deleted;
+      _                         ↦ None)
+
+quota_in : Json → Maybe Quota
+  value ↦ (plan_in value, limit_in value, count_at value "bytes_used") ▷ (
+      (Some plan, Some limit, Some used) ↦ Some (Quota {plan, used, limit});
+      _ ↦ None)
+
+plan_in : Json → Maybe Text
+  value ↦ (text_at (at value "subscription") "kind", text_at value "plan") ▷ (
+      (Some "free", _)     ↦ Some "Free";
+      (Some "plus", _)     ↦ Some "Plus";
+      (Some "infinite", _) ↦ Some "Infinite";
+      (Some "staff", _)    ↦ Some "Staff";
+      (None, Some "free")  ↦ Some "Free";
+      (None, Some "go")    ↦ Some "Infinite";
+      (None, Some "pro")   ↦ Some "Infinite";
+      (None, Some "ultra") ↦ Some "Infinite";
+      _                    ↦ None)
+
+limit_in : Json → Maybe (Maybe ℤ)
+  value ↦ (
+          text_at (at value "allowance") "kind",
+          count_at (at value "allowance") "bytes",
+          count_at value "bytes_limit")
+      ▷ (
+          (Some "unlimited", _, _)        ↦ Some None;
+          (Some "limited", Some bytes, _) ↦ Some (Some bytes);
+          (None, _, Some bytes)           ↦ Some (Some bytes);
+          _                               ↦ None)
+
+enrollment_in : Json → Maybe Enrollment
+  value ↦ (text_at value "otpauth_url", items_at value "recovery_codes") ▷ (
+      (Some url, Some codes) ↦ Some (Enrollment url (flat (map codes (code ↦ code ▷ (
+          Str text ↦ Some text;
+          _        ↦ None)))));
+      _                      ↦ None)
+
+key_count : Details → ℤ
+  details ↦ details.passkeys ▷ (Some keys ↦ #keys; None ↦ 0)
+
+has_many_methods : Details → Bool
+  details ↦ #(keep details.methods ((kind, _) ↦ key_count details = 0 ∨ kind ≠ ByEmail))
+          + key_count details
+      > 1
+
+method_state : Details × Method → Standing
+  details, method ↦ method = ByEmail ∧ key_count details > 0 ▷ (
+      True  ↦ Retired;
+      False ↦ find_first details.methods ((kind, _) ↦ kind = method) ▷ (
+          Some (_, since) ↦ Linked since;
+          None            ↦ method ≠ ByEmail ▷ (
+              True  ↦ Linkable;
+              False ↦ details.has_legacy_email ▷ (True ↦ EmailOff; False ↦ Retired))))
+
+others : Details → List Session
+  details ↦ keep details.sessions (one ↦ ¬ one.is_current)
+
+read_as : Text → Json
+  text ↦ read text ▷ (value ↦ value; ✗ _ ↦ Null)
+
+session_lines : Text → List Text
+  text ↦ sessions_in unzoned 1000000000000 (read_as text) ▷ (
+      Some all ↦ map all (one ↦ one.name ⧺ " | " ⧺ one.seen);
+      None     ↦ ["unreadable"])
+
+test session_lines from "artisan-account src/network/settings.rs"
+  "{}"  ↦ ["unreadable"]
+  "{\"sessions\":[{\"id\":\"a\",\"device_name\":\"Mac\",\"browser\":\" \",\"created_at\":\"2026-03-01T10:00:00Z\",\"expires_at\":\"2027-03-01T10:00:00Z\"},{\"id\":\"b\",\"device_name\":\"x\",\"device\":\"iPhone\",\"browser\":\"Safari\",\"country_code\":\"NO\",\"last_seen_at\":\"2026-04-02T09:05:00+02:00\",\"created_at\":\"2026-04-01T10:00:00Z\",\"expires_at\":\"2027-03-01T10:00:00Z\"}]}"  ↦
+      ["Safari on iPhone | 2 Apr 2026 at 07:05, NO", "Mac | 1 Mar 2026 at 10:00"]
+  "{\"sessions\":[{\"id\":\"a\",\"device_name\":\"Old\",\"created_at\":\"2001-03-01T10:00:00Z\",\"expires_at\":\"2001-04-01T10:00:00Z\"},{\"id\":\"b\",\"device_name\":\"Gone\",\"created_at\":\"2026-04-01T10:00:00Z\",\"expires_at\":\"2027-03-01T10:00:00Z\",\"revoked_at\":\"2026-04-02T10:00:00Z\"},{\"id\":\"c\",\"device_name\":\"New\",\"created_at\":\"2026-04-01T10:00:00Z\",\"expires_at\":\"2027-03-01T10:00:00Z\"},{\"id\":\"d\",\"device_name\":\"Here\",\"is_current\":true,\"created_at\":\"2026-01-01T10:00:00Z\",\"expires_at\":\"2027-03-01T10:00:00Z\"}]}"  ↦
+      ["Here | 1 Jan 2026 at 10:00", "New | 1 Apr 2026 at 10:00"]
+
+quota_text : Text → Maybe Quota
+  text ↦ quota_in (read_as text)
+
+test quota_text from "artisan-account src/network/plan.rs"
+  "{\"subscription\":{\"kind\":\"plus\",\"extensions\":[]},\"allowance\":{\"kind\":\"limited\",\"bytes\":10},\"period\":\"2026-09\",\"bytes_used\":4}"  ↦
+      Some (Quota "Plus" 4 (Some 10))
+  "{\"plan\":\"pro\",\"bytes_limit\":10,\"period\":\"2026-09\",\"bytes_used\":4}"  ↦
+      Some (Quota "Infinite" 4 (Some 10))
+  "{\"subscription\":{\"kind\":\"staff\"},\"allowance\":{\"kind\":\"unlimited\"},\"period\":\"2026-09\",\"bytes_used\":4}"  ↦
+      Some (Quota "Staff" 4 None)
+  "{\"plan\":\"other\",\"bytes_limit\":10,\"period\":\"2026-09\",\"bytes_used\":4}"  ↦ None
+
+ways : List Method × Maybe ℤ × Bool → Details
+  kinds, keys, has_legacy_email ↦ Details {
+      phone = None,
+      methods = map kinds (kind ↦ (kind, "1 Mar 2026")),
+      has_legacy_email,
+      passkeys = keys ▷ (
+          Some count ↦ Some (map (range 1 count) (n ↦ Passkey (decimal n) "Key" ""));
+          None       ↦ None),
+      sessions = [],
+      deletion = NotDeleting}
+
+email_with : List Method × Maybe ℤ × Bool → (Standing × Bool)
+  (kinds, keys, has_legacy_email) ↦ ways kinds keys has_legacy_email ▷ (details ↦
+      (method_state details ByEmail, has_many_methods details))
+
+test email_with from "artisan-account src/network/settings.rs"
+  ([ByEmail], None, False)            ↦ (Linked "1 Mar 2026", False)
+  ([ByEmail, ByGoogle], None, False)  ↦ (Linked "1 Mar 2026", True)
+  ([ByEmail], Some 1, False)          ↦ (Retired, False)
+  ([ByGoogle], Some 1, False)         ↦ (Retired, True)
+  ([ByGoogle], Some 0, True)          ↦ (EmailOff, False)
+  ([ByGoogle], None, False)           ↦ (Retired, False)

@@ -1,5 +1,5 @@
-gives Core ⊎, CoreWrong ⊎, Calling, core_url, core_at, sends_safely, posted, fetched, fetched_as,
-    wrong_words, status_of, is_lost
+gives Core ⊎, CoreWrong ⊎, Calling, usual_url, core_url, core_at, sends_safely, posted, fetched,
+    fetched_as, wrong_words, status_of, is_lost
 
 use std/crypto/refused (explain_refused)
 use std/data/bytes (lossy_text)

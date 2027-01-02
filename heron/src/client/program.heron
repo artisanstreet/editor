@@ -2,8 +2,10 @@ gives Connecting, editor, connected
 
 use client/forge/book (News)
 use client/forge/courier (Errand, Couriering, couriered)
-use client/pages/pages (PageErrand)
-use client/pages/settings/state (SettingsErrand)
+use client/pages/pages (PageErrand, PageMessage)
+use client/pages/settings/account/errands (Accounting, Desk, ran)
+use client/pages/settings/account/state (AccountErrand)
+use client/pages/settings/state (SettingsErrand, SettingsMessage)
 use client/forge/joining (Joining, joined, owner_of)
 use client/preferences (Keeping, preferences_in, preference_kept)
 use client/shell (view)
@@ -12,7 +14,9 @@ use client/state (State, Menu, Message, first, step)
 use json (text_at)
 use session (Program, Chrome, program, Stroke, SystemAsk)
 
-ports Connecting = Joining, Couriering, Keeping
+ports Connecting = Joining, Couriering, Handing
+
+ports Handing = Keeping, Accounting
 
 editor : Program State Message Errand = (program "Artisan Editor" (1518.0, 900.0) first view step) {
     smallest = (720.0, 480.0),
@@ -60,18 +64,33 @@ joined_up : Text × Text × Mailbox Errand × Mailbox Message → Task 𝟙 need
         Some found ↦ couriered found errands news (told ↦ Heard told) (message ↦ Paged message);
         None       ↦ answer ())
 
-handed_out : Text × Mailbox Errand × Mailbox Errand × Mailbox Message → Task 𝟙 needs Keeping
+handed_out : Text × Mailbox Errand × Mailbox Errand × Mailbox Message → Task 𝟙 needs Handing
   trust finishes
   folder, errands, for_forge, news  ⇒
     all ← letters errands
     ← each_handed folder all for_forge news
     ⇒ handed_out folder errands for_forge news
 
-each_handed : Text × List Errand × Mailbox Errand × Mailbox Message → Task 𝟙 needs Keeping
+each_handed : Text × List Errand × Mailbox Errand × Mailbox Message → Task 𝟙 needs Handing
   _, [], _, _                             ⇒ ! ()
   folder, errand ∷ rest, for_forge, news  ⇒
-    ← errand ▷ (Prefer key value ↦ preferred folder key value news; other ↦ post for_forge other)
+    ← errand ▷ (
+        Prefer key value ↦ preferred folder key value news;
+        ForPage (ForSettings (ForAccount errand)) ↦ accounted folder errand news;
+        other            ↦ post for_forge other)
     ⇒ each_handed folder rest for_forge news
+
+accounted : Text × AccountErrand × Mailbox Message → Task 𝟙 needs Handing
+  folder, errand, news ⇒
+    _ ← start (ran (desk_at folder news) errand)
+    ! ()
+
+desk_at : Text × Mailbox Message → Desk
+  folder, news ↦ Desk {
+      folder,
+      tell = (message ↦ post news (Paged (ToSettings (InAccount message)))),
+      visit = (url ↦ post news (Paged (ToSettings (Following url)))),
+      own = (owner ↦ post news (Owned owner))}
 
 preferred : Text × Text × Json × Mailbox Message → Task 𝟙 needs Keeping
   folder, key, value, news ⇒ ⇒ preference_kept folder key value ▷ (

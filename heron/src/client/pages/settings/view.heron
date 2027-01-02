@@ -20,6 +20,7 @@ use client/pages/settings/memories/view as memories
 use client/pages/settings/engines/view as engines
 use client/pages/settings/prompt/view as prompt
 use client/pages/settings/about/view as about
+use client/pages/settings/account/view as account
 use client/pages/settings/browsers/view as browsers
 use client/pages/settings/options/view as options
 use client/pages/settings/servers/view as servers
@@ -57,6 +58,7 @@ view : Tones × State → Element Message
 
 forms : Tones × State → List (Element Message)
   t, state ↦ (open_form state.pages.settings state.book, is_away state) ▷ (
+      (ProfileForm, _)        ↦ account.account_form t state;
       (_, True)               ↦ [];
       (ServerForm, _)         ↦ servers.server_form t state;
       (RuleForm, _)           ↦ options.rule_form t state;
@@ -287,6 +289,7 @@ sections_of : Tones × State × Place → List (Section (Element Message))
   t, state, Skills        ↦ skills.sections t state
   t, state, Servers       ↦ servers.sections t state
   t, state, ModelOptions  ↦ options.sections t state
+  t, state, Account       ↦ account.sections t state
   t, state, About         ↦ about.sections t state
   t, state, Browser       ↦ browsers.sections t state
   t, state, OfEngine id   ↦ engines.sections t state id

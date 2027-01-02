@@ -1,0 +1,821 @@
+gives Account ⊎, Phase ⊎, Edit ⊎, Form ⊎, Ticket ⊎, Approval ⊎, Challenge ⊎, Wait ⊎, Factor ⊎,
+    Provider ⊎, Outcome ⊎, Synced ⊎, Opening ⊎, Seen ⊎, Call ⊎, AccountMessage ⊎, AccountErrand ⊎,
+    Key ⊎, first, step, is_busy, problem_of, profile_of, is_local, is_upgrading, provider_name,
+    provider_slug, opened_from
+
+use client/pages/settings/account/change (
+    Change, Wrong, refusal_text, ended_text, link_trouble, detail_of)
+use client/pages/settings/account/file (Local, Saved, local_json)
+use client/pages/settings/account/qr (Modules, modules_of)
+use client/pages/settings/account/wire (Deletion, Details, Enrollment, Method, Profile, Quota)
+use client/pages/settings/requests (Problem)
+use std/data/list (every)
+use std/format/json (Json)
+use std/text/text (characters, from_characters, lower, without_start)
+use text/spacing (is_space, trimmed)
+
+Edit = EditName
+     ⊎ EditUsername
+     ⊎ EditPhone
+     ⊎ SetUpTotp
+     ⊎ DropTotp
+     ⊎ Unlinking Method
+     ⊎ ListPasskeys
+     ⊎ DropPasskey Text
+     ⊎ ListSessions
+     ⊎ LeaveAll
+     ⊎ Disabling
+     ⊎ Deleting
+Form = Form {edit : Edit, text : Maybe Text, wrong : Maybe Problem, is_saving : Bool}
+
+Ticket    = Ticket {id : Text, secret : Text, email : Text}
+Wait      = Asking
+          ⊎ Showing {label : Text, code : Text, has_totp : Bool}
+          ⊎ Declined
+          ⊎ Lapsed
+          ⊎ Unreachable
+Challenge = Unchallenged ⊎ Authenticator ⊎ OnPhone Wait
+Approval  = Approval {ticket : Ticket, challenge : Challenge}
+Factor    = TotpCode Text ⊎ RecoveryCode Text ⊎ PhoneApproval Text
+Provider  = Google ⊎ Github
+
+Phase = Unread
+      ⊎ SignedOut
+      ⊎ Restoring
+      ⊎ Requesting
+      ⊎ InProvider Provider
+      ⊎ Approving {code : Text, verifier : Text, checks : ℤ, misses : ℤ}
+      ⊎ Pending Ticket
+      ⊎ Approved {approval : Approval, refusal : Maybe Text}
+      ⊎ Finishing {approval : Approval, factor : Maybe Factor}
+      ⊎ SignedIn Profile
+      ⊎ Failing Problem
+
+Key = Key {server : Text, token : Text, is_vaulted : Bool}
+
+Account = Account {
+    phase : Phase,
+    device : Text,
+    local : Local,
+    server : Text,
+    is_locked : Bool,
+    is_entered : Bool,
+    key : Maybe Key,
+    details : Maybe Details,
+    quota : Maybe Quota,
+    form : Maybe Form,
+    enrollment : Maybe Enrollment,
+    picture : Maybe Modules,
+    trouble : Maybe Problem,
+    last : Maybe Problem,
+    is_doing : Bool,
+    queued : Maybe Change,
+    managing : ℤ,
+    signing : ℤ,
+    syncing : ℤ,
+    email : Text,
+    code : Text}
+
+Outcome = Loaded Details ⊎ Enrolling Enrollment ⊎ Done ⊎ Undone Wrong
+Synced  = Current {profile : Profile, written : Json, quota : Maybe Quota} ⊎ Unsynced Wrong
+Opening = Opened Text ⊎ Unopened Wrong ⊎ Failed Text
+Seen    = Waiting ⊎ Accepted Approval ⊎ Over ⊎ Unseen Wrong
+Call    = Coming Wait ⊎ Allowed Text
+
+AccountMessage = Glimpsing
+               ⊎ Entering
+               ⊎ Editing Edit
+               ⊎ Typing Text
+               ⊎ Cancelling
+               ⊎ Dismissing
+               ⊎ Saving
+               ⊎ Reloading
+               ⊎ EnablingEmail
+               ⊎ Revoking Text
+               ⊎ KeepingAccount
+               ⊎ SigningOut
+               ⊎ Refreshing
+               ⊎ TypingEmail Text
+               ⊎ TypingCode Text
+               ⊎ AskingLink
+               ⊎ InBrowser
+               ⊎ With Provider
+               ⊎ StartingOver
+               ⊎ FinishingUp
+               ⊎ GoingOnline
+               ⊎ Restored {saved : Saved, device : Text}
+               ⊎ Unrestored Text
+               ⊎ Unlocked (Maybe Text)
+               ⊎ StillLocked Text
+               ⊎ SyncedAs ℤ ℤ Synced
+               ⊎ Managed ℤ Change Outcome
+               ⊎ LeftAll ℤ (Maybe Wrong)
+               ⊎ LinkMade ℤ (Maybe Ticket) (Maybe Wrong)
+               ⊎ LinkSeen ℤ Seen
+               ⊎ PhoneSeen ℤ Call
+               ⊎ BrowserCoded ℤ Text Text
+               ⊎ BrowserSeen ℤ (Maybe Opening)
+               ⊎ ProviderFailed ℤ Text
+               ⊎ Finalized ℤ Opening
+               ⊎ Stored ℤ Text (Maybe Text)
+               ⊎ Unkept Text Text
+
+AccountErrand = Restore
+              ⊎ Unlock Text
+              ⊎ Sync {key : Key, turn : ℤ, wait : ℤ, next : ℤ}
+              ⊎ Manage Key Change ℤ
+              ⊎ LeaveHere Key
+              ⊎ LeaveEverywhere Key ℤ
+              ⊎ Vacate Text
+              ⊎ Jot Text (List (Text × Json))
+              ⊎ AskLink {server : Text, email : Text, device : Text, turn : ℤ}
+              ⊎ PollLink Text Ticket ℤ
+              ⊎ PollPhone {server : Text, ticket : Ticket, turn : ℤ, wait : ℤ}
+              ⊎ Finalize {server : Text, ticket : Ticket, factor : Maybe Factor, turn : ℤ}
+              ⊎ StartBrowser ℤ
+              ⊎ PollBrowser Text Text ℤ
+              ⊎ StartProvider Text Provider ℤ
+              ⊎ Store Text Text ℤ
+
+first : Account = Account {
+    phase = Unread,
+    device = "This device",
+    local = Online,
+    server = "",
+    is_locked = False,
+    is_entered = False,
+    key = None,
+    details = None,
+    quota = None,
+    form = None,
+    enrollment = None,
+    picture = None,
+    trouble = None,
+    last = None,
+    is_doing = False,
+    queued = None,
+    managing = 0,
+    signing = 0,
+    syncing = 0,
+    email = "",
+    code = ""}
+
+provider_name : Provider → Text
+  Google  ↦ "Google"
+  Github  ↦ "GitHub"
+
+provider_slug : Provider → Text
+  Google  ↦ "google"
+  Github  ↦ "github"
+
+profile_of : Account → Maybe Profile
+  account ↦ account.phase ▷ (SignedIn profile ↦ Some profile; _ ↦ None)
+
+is_busy : Account → Bool
+  account ↦ account.is_doing ∨ account.is_locked
+
+is_local : Account → Bool
+  account ↦ account.local ▷ (
+      Online      ↦ False;
+      Upgrading _ ↦ account.phase ▷ (SignedIn _ ↦ False; Restoring ↦ False; _ ↦ True);
+      _           ↦ True)
+
+is_upgrading : Account → Bool
+  account ↦ account.local ▷ (Upgrading _ ↦ True; _ ↦ False)
+
+opened_from : Edit → Maybe Edit
+  DropPasskey _  ↦ Some ListPasskeys
+  LeaveAll       ↦ Some ListSessions
+  _              ↦ None
+
+problem_of : Account → Maybe Problem
+  account ↦ (account.form, account.trouble) ▷ (
+      (Some (Form {wrong = Some why, edit, text, is_saving}), _) ↦ Some why;
+      (_, Some why) ↦ Some why;
+      _             ↦ account.last)
+
+with_factor : Account → Maybe Text
+  account ↦ account.phase ▷ (
+      SignedIn profile ↦ profile.has_totp ▷ (True ↦ Some ""; False ↦ None);
+      _                ↦ None)
+
+begun_text : Account × Profile × Edit → Maybe Text
+  account, profile, edit ↦ edit ▷ (
+      EditName      ↦ Some profile.name;
+      EditUsername  ↦ Some (profile.username ▷ (Some name ↦ name; None ↦ ""));
+      EditPhone     ↦ Some (account.details ▷ (
+          Some details ↦ details.phone ▷ (Some phone ↦ phone; None ↦ "");
+          None         ↦ ""));
+      SetUpTotp     ↦ Some "";
+      DropTotp      ↦ Some "";
+      Unlinking _   ↦ with_factor account;
+      DropPasskey _ ↦ with_factor account;
+      Deleting      ↦ with_factor account;
+      _             ↦ None)
+
+shown : Account × Maybe Edit → Account
+  account, edit ↦ account {
+      queued = None,
+      form = (edit, profile_of account) ▷ (
+          (Some one, Some profile) ↦ Some (Form one (begun_text account profile one) None False);
+          _                        ↦ None)}
+
+manage : Account × Change → Account × List AccountErrand
+  account, change ↦ (account.key, account.phase, is_busy account) ▷ (
+      (Some key, SignedIn _, False) ↦ (
+          account {
+              is_doing = True,
+              trouble = None,
+              managing = account.managing + 1,
+              enrollment = change = Reload ▷ (True ↦ None; False ↦ account.enrollment)},
+          [Manage key change (account.managing + 1)]);
+      _                             ↦ (account, []))
+
+and_then : (Account × List AccountErrand) × (Account → (Account × List AccountErrand))
+    → Account × List AccountErrand
+  (account, errands), next ↦ next account ▷ ((after, more) ↦ (after, errands ⧺ more))
+
+sync : Account × ℤ × ℤ → Account × List AccountErrand
+  account, wait, next ↦ account.key ▷ (
+      None     ↦ (account, []);
+      Some key ↦
+          (account {syncing = account.syncing + 1}, [Sync key (account.syncing + 1) wait next]))
+
+reload : Account → Account × List AccountErrand
+  account ↦ and_then (manage account Reload) (next ↦ sync next 0 2000)
+
+queued_next : Account → Account × List AccountErrand
+  account ↦ (account.queued, is_busy account) ▷ (
+      (Some change, False) ↦ manage (account {queued = None}) change;
+      _                    ↦ (account, []))
+
+cleared : Account × Maybe Text → Account × List AccountErrand
+  account, ended ↦ (
+      first {
+          phase = ended ▷ (Some why ↦ Failing (Problem why None); None ↦ SignedOut),
+          device = account.device,
+          server = account.server,
+          local,
+          is_entered = account.is_entered,
+          managing = account.managing + 1,
+          signing = account.signing + 1,
+          syncing = account.syncing + 1},
+      (account.key ▷ (
+              Some key ↦ key.is_vaulted ▷ (True ↦ [Vacate key.server]; False ↦ []);
+              None     ↦ []))
+          ⧺ [Jot "Couldn't save your sign-in on this device." [
+              ("local", local_json local),
+              ("session_token", Null),
+              ("in_keychain", Flag False),
+              ("profile", Null)]])
+      where local = account.local ▷ (Upgrading allows ↦ Active allows; other ↦ other)
+
+signing_as : Account × Phase → Account
+  account, phase ↦ account {phase, last = None, signing = account.signing + 1}
+
+failing : Account × Text × Maybe Text → Account
+  account, why, detail ↦ account {phase = Failing (Problem why detail)}
+
+refused : Account × Wrong → Account
+  account, wrong ↦ failing account (link_trouble wrong) (Some (detail_of wrong))
+
+unlocking : Account → Account × List AccountErrand
+  account ↦ (account.is_locked, account.is_entered, account.key) ▷ (
+      (True, False, None) ↦ (account {is_entered = True}, [Unlock account.server]);
+      _                   ↦ (account {is_entered = True}, []))
+
+step : Account × AccountMessage → Account × List AccountErrand
+  account, Glimpsing                        ↦ account.phase = Unread ▷ (
+      True  ↦ (account, [Restore]);
+      False ↦ (account, []))
+  account, Entering                         ↦ account.phase = Unread ▷ (
+      True  ↦ (account {is_entered = True}, [Restore]);
+      False ↦ account.is_locked ▷ (True ↦ unlocking account; False ↦ manage account Reload))
+  account, Editing edit                     ↦ editing account edit
+  account, Typing text                      ↦ account.form ▷ (
+      Some form ↦ (account {form = Some (form {text = Some text, wrong = None})}, []);
+      None      ↦ (account, []))
+  account, Cancelling                       ↦ left account (account.form ▷ (
+      Some form ↦ opened_from form.edit;
+      None      ↦ None))
+  account, Dismissing                       ↦ left account None
+  account, Saving                           ↦ saving account
+  account, Reloading                        ↦
+      reload (shown (account {last = None}) (account.form ▷ (
+          Some form ↦ form.edit = ListPasskeys ∨ form.edit = ListSessions ▷ (
+              True  ↦ Some form.edit;
+              False ↦ None);
+          None      ↦ None)))
+  account, EnablingEmail                    ↦ manage account EnableEmail
+  account, Revoking id                      ↦ manage account (Revoke id)
+  account, KeepingAccount                   ↦ manage account KeepAccount
+  account, SigningOut                       ↦ cleared account None ▷ ((next, errands) ↦
+      (next, (account.key ▷ (Some key ↦ [LeaveHere key]; None ↦ [])) ⧺ errands))
+  account, Refreshing                       ↦ sync account 0 2000
+  account, TypingEmail email                ↦ (account {email}, [])
+  account, TypingCode code                  ↦ (
+      account {
+          code,
+          phase = account.phase ▷ (Approved approval _ ↦ Approved approval None; other ↦ other)},
+      [])
+  account, AskingLink                       ↦ trimmed account.email = "" ∨ is_signing account ▷ (
+      True  ↦ (account, []);
+      False ↦ signing_as account Requesting ▷ (next ↦
+          (next, [AskLink account.server (trimmed account.email) account.device next.signing])))
+  account, InBrowser                        ↦ is_signing account ▷ (
+      True  ↦ (account, []);
+      False ↦ signing_as account Requesting ▷ (next ↦ (next, [StartBrowser next.signing])))
+  account, With provider                    ↦ is_signing account ▷ (
+      True  ↦ (account, []);
+      False ↦ signing_as account (InProvider provider) ▷ (next ↦
+          (next, [StartProvider account.server provider next.signing])))
+  account, StartingOver                     ↦ (signing_as (account {code = ""}) SignedOut, [])
+  account, FinishingUp                      ↦ finishing account
+  account, GoingOnline                      ↦ account.local ▷ (
+      Active allows ↦ (
+          account {local = Upgrading allows, phase = SignedOut, last = None},
+          [Jot "Couldn't save your account choice on this computer." [(
+              "local",
+              local_json (Upgrading allows))]]);
+      _             ↦ (account, []))
+  account, Restored saved device            ↦ account.phase = Unread ▷ (
+      True  ↦ restored (account {device, server = saved.server, local = saved.local}) saved;
+      False ↦ (account, []))
+  account, Unrestored why                   ↦ (failing account unreadable (Some why), [])
+  account, Unlocked None                    ↦ (account {is_locked = False, phase = SignedOut}, [])
+  account, Unlocked (Some token)            ↦ account.is_locked ▷ (
+      True  ↦ connected (account {is_locked = False, key = Some (Key account.server token True)});
+      False ↦ (account, []))
+  account, StillLocked why                  ↦
+      (failing (account {is_locked = False}) unreadable (Some why), [])
+  account, SyncedAs turn next outcome       ↦ turn = account.syncing ▷ (
+      True  ↦ synced account next outcome;
+      False ↦ (account, []))
+  account, Managed turn change outcome      ↦ turn = account.managing ▷ (
+      True  ↦ managed (account {is_doing = False}) change outcome;
+      False ↦ (account, []))
+  account, LeftAll turn wrong               ↦ turn = account.managing ▷ (
+      True  ↦ left_all (account {is_doing = False}) wrong;
+      False ↦ (account, []))
+  account, LinkMade turn ticket wrong       ↦ current account turn (link_made account ticket wrong)
+  account, LinkSeen turn seen               ↦ current account turn (link_seen account seen)
+  account, PhoneSeen turn call              ↦ current account turn (phone_seen account call)
+  account, BrowserCoded turn code verifier  ↦ current account turn (
+      account {phase = Approving code verifier most_checks 0},
+      [PollBrowser account.server verifier turn])
+  account, BrowserSeen turn seen            ↦ current account turn (browser_seen account seen)
+  account, ProviderFailed turn why          ↦ current account turn (failing account why None, [])
+  account, Finalized turn opening           ↦ current account turn (finalized account opening)
+  account, Stored turn token trouble        ↦ current account turn (trouble ▷ (
+      Some why ↦ (failing account "Couldn't save your sign-in on this device." (Some why), []);
+      None     ↦ connected
+              (account {phase = Restoring, code = "", key = Some (Key account.server token True)})
+          ▷ ((next, errands) ↦ (
+              next,
+              Jot "Couldn't save your sign-in on this device." [
+                      ("base_url", Str account.server),
+                      ("session_token", Null),
+                      ("in_keychain", Flag True)] ∷ errands))))
+  account, Unkept headline why              ↦
+      (account {last = Some (Problem headline (Some why))}, [])
+
+unreadable = "Couldn't read the sign-in saved on this device. Sign in again."
+
+most_checks = 300
+
+most_misses = 20
+
+current : Account × ℤ × (Account × List AccountErrand) → Account × List AccountErrand
+  account, turn, next ↦ turn = account.signing ▷ (True ↦ next; False ↦ (account, []))
+
+is_signing : Account → Bool
+  account ↦ account.phase ▷ (Requesting ↦ True; InProvider _ ↦ True; Restoring ↦ True; _ ↦ False)
+
+connected : Account → Account × List AccountErrand
+  account ↦ reload account
+
+restored : Account × Saved → Account × List AccountErrand
+  account, saved ↦ saved.local ▷ (
+      SettingUp ↦ (account {phase = SignedOut}, []);
+      Active _  ↦ (account {phase = SignedOut}, []);
+      _         ↦ (saved.token, saved.is_kept) ▷ (
+          (Some token, _) ↦ connected
+              (account {phase = known_phase saved, key = Some (Key account.server token False)});
+          (None, True)    ↦ account {phase = known_phase saved, is_locked = True} ▷ (next ↦
+              account.is_entered ▷ (True ↦ (next, [Unlock account.server]); False ↦ (next, [])));
+          (None, False)   ↦ (account {phase = SignedOut}, [])))
+
+known_phase : Saved → Phase
+  saved ↦ saved.profile ▷ (Some profile ↦ SignedIn profile; None ↦ Restoring)
+
+editing : Account × Edit → Account × List AccountErrand
+  account, edit ↦
+      unlocking (shown (account {trouble = None, last = None}) (Some edit)) ▷ ((next, errands) ↦
+          edit = SetUpTotp ▷ (
+              False ↦ (next, errands);
+              True  ↦ is_busy next ▷ (
+                  True  ↦ (next {queued = Some Enroll}, errands);
+                  False ↦ manage next Enroll)))
+
+left : Account × Maybe Edit → Account × List AccountErrand
+  account, next ↦ account.form ▷ (
+      None      ↦ (account, []);
+      Some form ↦ form.edit = SetUpTotp ∨ account.trouble ≠ None ▷ (
+          True  ↦ reload (shown account next);
+          False ↦ (shown account next, [])))
+
+saving : Account → Account × List AccountErrand
+  account ↦ account.form ▷ (
+      None      ↦ (account, []);
+      Some form ↦ is_busy account ▷ (
+          True  ↦ (account, []);
+          False ↦ change_of form
+              ▷ (change ↦ Sending change; ✗ why ↦ Wrongly why)
+              ▷ (
+                  Wrongly why           ↦
+                      (account {form = Some (form {wrong = Some (Problem why None)})}, []);
+                  Sending None          ↦ leaving_all account;
+                  Sending (Some change) ↦ manage
+                      (account {form = Some (form {is_saving = True, wrong = None})}) change)))
+
+Sending = Sending (Maybe Change) ⊎ Wrongly Text
+
+leaving_all : Account → Account × List AccountErrand
+  account ↦ account.key ▷ (
+      None     ↦ (account, []);
+      Some key ↦ (
+          account {form = None, is_doing = True, managing = account.managing + 1},
+          [LeaveEverywhere key (account.managing + 1)]))
+
+left_all : Account × Maybe Wrong → Account × List AccountErrand
+  account, None        ↦ cleared account None
+  account, Some wrong  ↦ ended_text Reload wrong ▷ (
+      Some why ↦ cleared account (Some why);
+      None     ↦ (
+          account {last = Some (Problem "Couldn't sign out everywhere." (Some (detail_of wrong)))},
+          []))
+
+change_of : Form → Maybe Change ✗ Text
+  form ↦ (form.edit, form.text) ▷ (
+      (EditName, Some text)     ↦ Some (Name (valid_name text));
+      (EditUsername, Some text) ↦ Some (Username (valid_username text));
+      (EditPhone, Some text)    ↦ Some (Phone (valid_phone text));
+      (SetUpTotp, Some text)    ↦ Some (Confirm (valid_code text));
+      (DropTotp, Some text)     ↦ Some (TurnOffTotp (valid_code text));
+      (Unlinking method, text)  ↦ Some (Unlink method (valid_proof text));
+      (DropPasskey id, text)    ↦ Some (RemovePasskey id (valid_proof text));
+      (Deleting, text)          ↦ Some (Delete (valid_proof text));
+      (Disabling, _)            ↦ Some Disable;
+      _                         ↦ None)
+
+valid_proof : Maybe Text → Maybe Text ✗ Text
+  Some text  ↦ Some (valid_code text)
+  None       ↦ None
+
+valid_name : Text → Text ✗ Text
+  text  ↦ trimmed text   when trimmed text ≠ "" ∧ #(characters (trimmed text)) ≤ 120
+  _     ✗ "Enter a display name of up to 120 characters."
+
+digits = '0'‥'9'
+
+word_letters = 'a'‥'z' ∪ '0'‥'9'
+
+valid_code : Text → Text ✗ Text
+  text  ↦ trimmed text
+      when #(characters (trimmed text)) = 6
+          ∧ every (characters (trimmed text)) (letter ↦ letter ∈ digits)
+  _     ✗ "Enter the six digits from your authenticator."
+
+valid_username : Text → Text ✗ Text
+  text ↦ lower (bare (characters (trimmed text))) ▷ (name ↦ is_username (characters name) ▷ (
+      True  ↦ name;
+      False ✗
+          "Use up to 32 letters, numbers, underscores or hyphens. Start with a letter or number."))
+
+bare : List Char → Text
+  '@' ∷ rest  ↦ bare rest
+  letters     ↦ from_characters letters
+
+is_username : List Char → Bool
+  []             ↦ False
+  letter ∷ rest  ↦ letter ∈ word_letters
+      ∧ #rest < 32
+      ∧ every rest (one ↦ one ∈ word_letters ∨ one = '_' ∨ one = '-')
+
+valid_phone : Text → Maybe Text ✗ Text
+  text  ↦ None   when trimmed text = ""
+  text  ↦ from_characters (keep (characters text) (letter ↦ ¬ is_space letter ∧ letter ∉ "().-"))
+      ▷ (number ↦ is_phone number ▷ (
+          True  ↦ Some number;
+          False ✗ "Include your country code, for example +47 123 45 678."))
+
+is_phone : Text → Bool
+  number ↦ without_start number "+" ▷ (
+      None       ↦ False;
+      Some after ↦ #(characters after) ∈ 8‥15
+          ∧ without_start after "0" = None
+          ∧ every (characters after) (letter ↦ letter ∈ digits))
+
+synced : Account × ℤ × Synced → Account × List AccountErrand
+  account, _, Current profile written quota  ↦ and_then
+      (
+          account {
+              phase = SignedIn profile,
+              quota = quota ▷ (Some found ↦ Some found; None ↦ account.quota)},
+          [Jot "Couldn't save your sign-in on this device." [
+              ("base_url", Str account.server),
+              ("profile", written)]])
+      (next ↦ next.details = None ∧ next.trouble = None ▷ (
+          True  ↦ manage next Reload;
+          False ↦ (next, [])))
+  account, next, Unsynced wrong              ↦ ended_text Reload wrong ▷ (
+      Some why ↦ cleared account (Some why);
+      None     ↦ sync account next (next * 2 > 60000 ▷ (True ↦ 60000; False ↦ next * 2)))
+
+managed : Account × Change × Outcome → Account × List AccountErrand
+  account, _, Loaded details        ↦ queued_next (account {details = Some details})
+  account, _, Enrolling enrollment  ↦
+      (account {enrollment = Some enrollment, picture = modules_of enrollment.url}, [])
+  account, Disable, Done            ↦ cleared account None
+  account, _, Done                  ↦ reload (account.form ▷ (
+      Some form ↦ form.is_saving ▷ (True ↦ shown account (opened_from form.edit); False ↦ account);
+      None      ↦ account))
+  account, change, Undone wrong     ↦ ended_text change wrong ▷ (
+      Some why ↦ cleared account (Some why);
+      None     ↦ queued_next
+          (account {
+              trouble = Some (Problem (refusal_text change wrong) (Some (detail_of wrong))),
+              form = account.form ▷ (Some form ↦ Some (form {is_saving = False}); None ↦ None)}))
+
+link_made : Account × Maybe Ticket × Maybe Wrong → Account × List AccountErrand
+  account, Some ticket, _  ↦
+      (account {phase = Pending ticket}, [PollLink account.server ticket account.signing])
+  account, _, Some wrong   ↦ (refused account wrong, [])
+  account, None, None      ↦ (refused account (Unreadable "The answer wasn't complete."), [])
+
+is_answer : Wrong → Bool
+  wrong ↦ wrong ▷ (Refused _ _ ↦ True; _ ↦ False)
+
+link_seen : Account × Seen → Account × List AccountErrand
+  account, seen ↦ (account.phase, seen) ▷ (
+      (Pending ticket, Waiting)      ↦ (account, [PollLink account.server ticket account.signing]);
+      (Pending _, Accepted approval) ↦ asking_phone (account {phase = Approved approval None}) 0;
+      (Pending _, Over)              ↦
+          (failing account "That sign-in request expired. Start again." None, []);
+      (Pending ticket, Unseen wrong) ↦ is_answer wrong ▷ (
+          True  ↦ (refused account wrong, []);
+          False ↦ (account, [PollLink account.server ticket account.signing]));
+      _                              ↦ (account, []))
+
+asking_phone : Account × ℤ → Account × List AccountErrand
+  account, wait ↦ account.phase ▷ (
+      Approved approval _ ↦ approval.challenge ▷ (
+          OnPhone _ ↦ account {signing = account.signing + 1} ▷ (next ↦
+              (next, [PollPhone account.server approval.ticket next.signing wait]));
+          _         ↦ (account, []));
+      _                   ↦ (account, []))
+
+phone_seen : Account × Call → Account × List AccountErrand
+  account, call ↦ (account.phase, call) ▷ (
+      (Approved approval _, Allowed id)        ↦
+          finalizing account approval (Some (PhoneApproval id));
+      (Approved approval refusal, Coming wait) ↦
+          account {phase = Approved (approval {challenge = OnPhone wait}) refusal} ▷ (next ↦
+              is_still wait ▷ (True ↦ asking_phone next 2000; False ↦ (next, [])));
+      _ ↦ (account, []))
+
+is_still : Wait → Bool
+  Showing _ _ _  ↦ True
+  Unreachable    ↦ True
+  _              ↦ False
+
+finalizing : Account × Approval × Maybe Factor → Account × List AccountErrand
+  account, approval, factor ↦ signing_as account (Finishing approval factor) ▷ (next ↦
+      (next, [Finalize account.server approval.ticket factor next.signing]))
+
+finishing : Account → Account × List AccountErrand
+  account ↦ account.phase ▷ (
+      Approved approval _ ↦ (approval.challenge, factor_in account.code) ▷ (
+          (Unchallenged, _) ↦ finalizing account approval None;
+          (_, None)         ↦ (account, []);
+          (_, factor)       ↦ finalizing account approval factor);
+      _                   ↦ (account, []))
+
+factor_in : Text → Maybe Factor
+  text ↦ trimmed text ▷ (
+      ""   ↦ None;
+      code ↦ Some (valid_code code ▷ (found ↦ TotpCode found; ✗ _ ↦ RecoveryCode code)))
+
+browser_seen : Account × Maybe Opening → Account × List AccountErrand
+  account, seen ↦ (account.phase, seen) ▷ (
+      (Approving code verifier checks misses, None) ↦ checks ≤ 1 ▷ (
+          True  ↦ (failing account browser_lapsed None, []);
+          False ↦ (
+              account {phase = Approving code verifier (checks - 1) 0},
+              [PollBrowser account.server verifier account.signing]));
+      (Approving code verifier checks misses, Some (Unopened wrong)) ↦ is_unauthorized wrong ▷ (
+          True  ↦ (failing account browser_lapsed None, []);
+          False ↦ is_passing wrong ∧ misses < most_misses ∧ checks > 1 ▷ (
+              True  ↦ (
+                  account {phase = Approving code verifier (checks - 1) (misses + 1)},
+                  [PollBrowser account.server verifier account.signing]);
+              False ↦ (refused account wrong, [])));
+      (Approving _ _ _ _, Some opening)             ↦ finalized account opening;
+      _ ↦ (account, []))
+
+browser_lapsed = "That browser sign-in expired. Start again."
+
+is_unauthorized : Wrong → Bool
+  Refused "unauthorized" _  ↦ True
+  _                         ↦ False
+
+is_passing : Wrong → Bool
+  Unreached _              ↦ True
+  Unexpected status        ↦ status ≥ 500
+  Refused "internal" _     ↦ True
+  Refused "unavailable" _  ↦ True
+  _                        ↦ False
+
+finalized : Account × Opening → Account × List AccountErrand
+  account, Opened token    ↦ (account, [Store account.server token account.signing])
+  account, Failed why      ↦ (failing account why None, [])
+  account, Unopened wrong  ↦ (account.phase, wrong) ▷ (
+      (Finishing approval (Some factor), Refused "forbidden" _) ↦ factor ▷ (
+          PhoneApproval _ ↦
+              (account {phase = Approved (approval {challenge = OnPhone Lapsed}) None}, []);
+          TotpCode _      ↦ asking_phone
+              (account {
+                  phase = Approved approval
+                      (Some
+                          "That code didn't match. Codes refresh every 30 seconds, so try the latest one.")})
+              0;
+          RecoveryCode _  ↦ asking_phone
+              (account {
+                  phase = Approved approval
+                      (Some
+                          "That recovery code didn't work. Each one only works once, so try another.")})
+              0);
+      _ ↦ (refused account wrong, []))
+
+ada = Profile "acct_1" "ada@example.invalid" "Ada" None True
+
+no_details = Details None [] False None [] NotDeleting
+
+saved_cloud = Saved "http://core" (Some "token") False (Some ada) Online True
+
+after : List AccountMessage → Account
+  messages ↦ (fold messages (first, []) ((account, _), message ↦ step account message))
+      ▷ ((account, _) ↦ account)
+
+last_errands : List AccountMessage → List Text
+  messages ↦ fold messages (first, []) ((account, _), message ↦ step account message)
+      ▷ ((_, errands) ↦ map errands errand_name)
+
+errand_name : AccountErrand → Text
+  Restore                ↦ "restore"
+  Unlock _               ↦ "unlock"
+  Sync _ turn wait next  ↦ join ["sync", decimal turn, decimal wait, decimal next] " "
+  Manage _ _ turn        ↦ "manage " ⧺ decimal turn
+  LeaveHere _            ↦ "revoke"
+  LeaveEverywhere _ _    ↦ "revoke all"
+  Vacate _               ↦ "vacate"
+  Jot _ members          ↦ "jot " ⧺ join (map members ((key, _) ↦ key)) ","
+  AskLink _ email _ _    ↦ "ask " ⧺ email
+  PollLink _ _ _         ↦ "poll link"
+  PollPhone _ _ _ wait   ↦ "poll phone " ⧺ decimal wait
+  Finalize _ _ factor _  ↦ factor ▷ (
+      None                     ↦ "finalize";
+      Some (TotpCode code)     ↦ "finalize code " ⧺ code;
+      Some (RecoveryCode code) ↦ "finalize recovery " ⧺ code;
+      Some (PhoneApproval id)  ↦ "finalize phone " ⧺ id)
+  StartBrowser _         ↦ "browser"
+  PollBrowser _ _ _      ↦ "poll browser"
+  StartProvider _ _ _    ↦ "provider"
+  Store _ token _        ↦ "store " ⧺ token
+
+signed_in = [Entering, Restored saved_cloud "Mac", Managed 1 Reload (Loaded no_details)]
+
+in_vault = saved_cloud {token = None, is_kept = True}
+
+ticket = Ticket "id" "secret" "ada@example.invalid"
+
+linked = [
+    Entering,
+    Restored (saved_cloud {token = None, profile = None}) "Mac",
+    TypingEmail " ada@example.invalid ",
+    AskingLink,
+    LinkMade 1 (Some ticket) None]
+
+approved_by : Challenge → List AccountMessage
+  challenge ↦ linked ⧺ [LinkSeen 1 (Accepted (Approval ticket challenge))]
+
+test last_errands from "editor-core src/core/account/mod.rs"
+  [Entering]  ↦ ["restore"]
+  [Entering, Restored saved_cloud "Mac"]                                ↦
+      ["manage 1", "sync 1 0 2000"]
+  [Glimpsing, Restored in_vault "Mac"]                                  ↦ []
+  [Glimpsing, Restored in_vault "Mac", Entering]                        ↦ ["unlock"]
+  [Entering, Restored in_vault "Mac"]  ↦ ["unlock"]
+  [Entering, Restored in_vault "Mac", Unlocked (Some "token")]          ↦
+      ["manage 1", "sync 1 0 2000"]
+  [Entering, Restored in_vault "Mac", Unlocked (Some "token"), SigningOut]  ↦
+      ["revoke", "vacate", "jot local,session_token,in_keychain,profile"]
+  signed_in ⧺ [SigningOut]  ↦ ["revoke", "jot local,session_token,in_keychain,profile"]
+  signed_in ⧺ [SyncedAs 1 2000 (Unsynced (Unreached ""))]               ↦ ["sync 2 2000 4000"]
+  signed_in ⧺ [SyncedAs 9 2000 (Unsynced (Unreached ""))]               ↦ []
+  signed_in ⧺ [SyncedAs 1 2000 (Unsynced (Refused "unauthorized" ""))]  ↦
+      ["jot local,session_token,in_keychain,profile"]
+  signed_in ⧺ [Editing LeaveAll, Saving]                                ↦ ["revoke all"]
+  signed_in ⧺ [Editing LeaveAll, Saving, LeftAll 2 None]                ↦
+      ["jot local,session_token,in_keychain,profile"]
+  signed_in ⧺ [Editing EditName, Typing " Ada L ", Saving]              ↦ ["manage 2"]
+  signed_in ⧺ [Editing EditName, Typing " ", Saving]                    ↦ []
+  signed_in ⧺ [Editing EditName, Saving, Saving]                        ↦ []
+  signed_in ⧺ [Editing SetUpTotp]  ↦ ["manage 2"]
+  signed_in ⧺ [Editing SetUpTotp, Cancelling]                           ↦ ["sync 2 0 2000"]
+  signed_in ⧺ [Editing EditName, Saving, Managed 2 (Name "Ada") Done]   ↦
+      ["manage 3", "sync 2 0 2000"]
+  linked  ↦ ["poll link"]
+  linked ⧺ [LinkSeen 1 Waiting]  ↦ ["poll link"]
+  linked ⧺ [LinkSeen 1 (Unseen (Unreached ""))]                         ↦ ["poll link"]
+  linked ⧺ [LinkSeen 1 (Unseen (Refused "gone" ""))]                    ↦ []
+  linked ⧺ [StartingOver, LinkSeen 1 Waiting]                           ↦ []
+  approved_by Unchallenged ⧺ [FinishingUp]                              ↦ ["finalize"]
+  approved_by Authenticator ⧺ [FinishingUp]                             ↦ []
+  approved_by Authenticator ⧺ [TypingCode "123456", FinishingUp]        ↦ ["finalize code 123456"]
+  approved_by Authenticator ⧺ [TypingCode "ab-cd", FinishingUp]         ↦
+      ["finalize recovery ab-cd"]
+  approved_by (OnPhone Asking)  ↦ ["poll phone 0"]
+  approved_by (OnPhone Asking) ⧺ [PhoneSeen 2 (Coming (Showing "iPhone" "ab" True))]  ↦
+      ["poll phone 2000"]
+  approved_by (OnPhone Asking) ⧺ [PhoneSeen 2 (Coming Declined)]        ↦ []
+  approved_by (OnPhone Asking) ⧺ [PhoneSeen 2 (Allowed "ap")]           ↦ ["finalize phone ap"]
+  approved_by Unchallenged ⧺ [FinishingUp, Finalized 2 (Opened "new")]  ↦ ["store new"]
+  approved_by Unchallenged ⧺ [FinishingUp, Finalized 2 (Opened "new"), Stored 2 "new" None]  ↦
+      ["jot base_url,session_token,in_keychain", "sync 1 0 2000"]
+  linked ⧺ [StartingOver, InBrowser, BrowserCoded 3 "123 456" "v", BrowserSeen 3 None]  ↦
+      ["poll browser"]
+  linked
+      ⧺ [
+          StartingOver,
+          InBrowser,
+          BrowserCoded 3 "123 456" "v",
+          BrowserSeen 3 (Some (Unopened (Refused "unauthorized" "")))]  ↦ []
+
+shown_as : List AccountMessage → Text
+  messages ↦ after messages ▷ (account ↦
+      (account.phase ▷ (
+              Unread       ↦ "unread";
+              SignedOut    ↦ "signed out";
+              Restoring    ↦ "restoring";
+              SignedIn one ↦ "signed in " ⧺ one.name;
+              Failing why  ↦ why.headline;
+              _            ↦ "signing in")) ⧺ (account.form ▷ (Some _ ↦ " form"; None ↦ ""))
+          ⧺ (is_local account ▷ (True ↦ " local"; False ↦ "")))
+
+on_this_computer = saved_cloud {token = None, profile = None, local = Active True}
+
+test shown_as from "editor-core src/core/account/mod.rs and local.rs"
+  [Entering, Restored in_vault "Mac"]  ↦ "signed in Ada"
+  [Entering, Restored in_vault "Mac", Unlocked None]                      ↦ "signed out"
+  [Entering, Restored in_vault "Mac", StillLocked "denied"]               ↦ unreadable
+  signed_in ⧺ [Editing EditName]  ↦ "signed in Ada form"
+  signed_in ⧺ [Editing EditName, Saving, Managed 2 (Name "Ada") Done]     ↦ "signed in Ada"
+  signed_in
+      ⧺ [
+          Editing (DropPasskey "a"),
+          Typing "123456",
+          Saving,
+          Managed 2 (RemovePasskey "a" None) Done]                        ↦ "signed in Ada form"
+  signed_in ⧺ [Editing Disabling, Saving, Managed 2 Disable Done]         ↦ "signed out"
+  signed_in ⧺ [Reloading, Managed 2 Reload (Undone (Refused "gone" ""))]  ↦
+      "This account is no longer available."
+  [Entering, Restored on_this_computer "Mac"]                             ↦ "signed out local"
+  [Entering, Restored on_this_computer "Mac", GoingOnline]                ↦ "signed out local"
+  [Entering, Restored on_this_computer "Mac", GoingOnline, SigningOut]    ↦ "signed out local"
+
+checked : Form → Text
+  form ↦ change_of form ▷ (_ ↦ "fine"; ✗ why ↦ why)
+
+filled : Edit × Text → Form
+  edit, text ↦ Form edit (Some text) None False
+
+bad_username =
+    "Use up to 32 letters, numbers, underscores or hyphens. Start with a letter or number."
+
+bad_phone = "Include your country code, for example +47 123 45 678."
+
+test checked from "editor-settings src/settings/management.rs"
+  filled EditName "  "                 ↦ "Enter a display name of up to 120 characters."
+  filled EditUsername " @Ada_L-1 "     ↦ "fine"
+  filled EditUsername "_ada"           ↦ bad_username
+  filled EditUsername "abcdefghijklmnopqrstuvwxyz012345"  ↦ "fine"
+  filled EditUsername "abcdefghijklmnopqrstuvwxyz0123456"  ↦ bad_username
+  filled EditPhone ""                  ↦ "fine"
+  filled EditPhone "+47 (123) 45-678"  ↦ "fine"
+  filled EditPhone "12345678"          ↦ bad_phone
+  filled EditPhone "+0712345678"       ↦ bad_phone
+  filled EditPhone "+4712345"          ↦ bad_phone
+  filled DropTotp "12345"              ↦ "Enter the six digits from your authenticator."
+  filled DropTotp " 123456 "           ↦ "fine"
+  Form Deleting None None False        ↦ "fine"

@@ -1,4 +1,4 @@
-gives Returning, signed_in, knocked, expiry
+gives Returning, signed_in, knocked, expiry, open_door, head_of, target_in
 
 use client/forge/link (Link, Linking, sent)
 use client/pages/settings/requests (Problem)
