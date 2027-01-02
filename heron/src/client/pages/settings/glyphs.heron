@@ -1,6 +1,6 @@
 gives search, gear, user, info, laptop, messages, file_text, plug, tool, close, sun, moon, logout,
     download, chevron_down, chevron_up, pencil, trash, world, terminal, folder_code, unarchive,
-    spinner, brain, warning
+    spinner, brain, warning, microphone
 
 use vector/svg (svg)
 
@@ -27,5 +27,6 @@ use svg "client/pages/settings/svg/terminal.svg" as terminal
 use svg "client/pages/settings/svg/folder-code.svg" as folder_code
 use svg "client/pages/settings/svg/unarchive.svg" as unarchive
 use svg "client/pages/settings/svg/spinner.svg" as spinner
+use svg "client/pages/settings/svg/microphone.svg" as microphone
 use svg "client/pages/settings/svg/brain.svg" as brain
 use svg "client/pages/settings/svg/warning.svg" as warning

@@ -1,5 +1,5 @@
-gives Palette ⊎, Search ⊎, Steer ⊎, Entry ⊎, Detail ⊎, Destination ⊎, Section ⊎, opened, entries,
-    chosen, steered, asked_again, answered, section_of, bold_span
+gives Palette ⊎, Search ⊎, Steer ⊎, Entry ⊎, Detail ⊎, Destination ⊎, Section ⊎, Setting ⊎, opened,
+    entries, chosen, steered, asked_again, answered, section_of, bold_span
 
 use api/thread (Project, Thread)
 use client/pages/pages (Page)
@@ -15,6 +15,7 @@ Steer       = Upward ⊎ Downward ⊎ Hunting Text ⊎ Retrying ⊎ Entering ⊎
 Destination = Fresh ⊎ Reach Page ⊎ Configure places.Place ⊎ Read Text
 Detail      = Shortcut Text ⊎ Keywords Text ⊎ Belonging Text
 Section     = Commands ⊎ Preferences ⊎ Recent
+Setting     = Setting {is_local : Bool, is_daemon : Bool}
 Entry       = Entry {label : Text, detail : Detail, goal : Destination}
 
 most_shown = 12
@@ -27,26 +28,38 @@ opened : ℤ → Palette
 section_of : Destination → Section
   goal ↦ goal ▷ (Configure _ ↦ Preferences; Read _ ↦ Recent; _ ↦ Commands)
 
-commands : Bool → List Entry
-  is_local ↦ keep
-      [
-          Entry "New thread" (Shortcut "Ctrl+N") Fresh,
-          Entry "Marketplace" (Keywords "Skills and MCP servers") (Reach Marketplace),
-          Entry "Computers" (Keywords "Remote desktop rdp") (Reach Computers),
-          Entry "Usage" (Keywords "Engine limits and spend") (Reach Usage),
-          Entry "General" (Shortcut "Ctrl+,") (Configure places.General),
-          Entry "Appearance" settings (Configure places.General),
-          Entry "Model options" settings (Configure places.ModelOptions),
-          Entry "Recovery and continuation" settings (Configure places.Threads),
-          Entry "Forges" settings (Configure places.Computers),
-          Entry "Account" settings (Configure places.Account),
-          Entry "About" settings (Configure places.About),
-          Entry "Threads and archive" settings (Configure places.Threads),
-          Entry "Global prompt" settings (Configure places.GlobalPrompt),
-          Entry "Memory" settings (Configure places.Memory),
-          Entry "Skills and MCP servers" settings (Configure places.Skills),
-          Entry "Browser" settings (Configure places.Browser)]
+commands : Setting → List Entry
+  Setting is_local is_daemon ↦ keep
+      (direct
+          ⧺ map (keep configured ((_, place) ↦ places.is_available place is_daemon))
+              ((label, place) ↦ Entry label settings (Configure place)))
       (entry ↦ ¬ is_local ∨ entry.goal ≠ Reach Computers ∧ entry.goal ≠ Configure places.Computers)
+
+direct : List Entry = [
+    Entry "New thread" (Shortcut "Ctrl+N") Fresh,
+    Entry "Marketplace" (Keywords "Skills and MCP servers") (Reach Marketplace),
+    Entry "Computers" (Keywords "Remote desktop rdp") (Reach Computers),
+    Entry "Usage" (Keywords "Engine limits and spend") (Reach Usage),
+    Entry "General" (Shortcut "Ctrl+,") (Configure places.General)]
+
+configured : List (Text × places.Place) = [
+    ("Appearance", places.Appearance),
+    ("Text Streaming", places.Streaming),
+    ("Model options", places.ModelOptions),
+    ("Notifications", places.Notifications),
+    ("Performance", places.Performance),
+    ("Recovery and continuation", places.Threads),
+    ("Forges", places.Computers),
+    ("Account", places.Account),
+    ("About", places.About),
+    ("Experiments", places.Experiments),
+    ("Threads and archive", places.Threads),
+    ("Global prompt", places.GlobalPrompt),
+    ("Memory", places.Memory),
+    ("Skills and MCP servers", places.Skills),
+    ("Remote Desktops", places.RemoteDesktops),
+    ("Speech", places.Speech),
+    ("Browser", places.Browser)]
 
 settings : Detail = Keywords "Settings"
 
@@ -55,10 +68,10 @@ searched_in : Detail → Text
   Keywords words     ↦ words
   Belonging project  ↦ project
 
-entries : Palette × List Thread × List Project × Bool → List Entry
-  palette, threads, projects, is_local ↦ take offered (most_shown - room) ⧺ take listed room
+entries : Palette × List Thread × List Project × Setting → List Entry
+  palette, threads, projects, setting ↦ take offered (most_shown - room) ⧺ take listed room
       where query   = lower (trimmed palette.query),
-            offered = keep (commands is_local) (is_match query),
+            offered = keep (commands setting) (is_match query),
             known   = keep threads (thread ↦ ¬ thread.is_archived ∧ is_top thread),
             found   = palette.search ▷ (Found all ↦ keep all is_top; _ ↦ []),
             listed  = unique_by
@@ -132,9 +145,11 @@ opens_with : List Char × List Char → Bool
   a ∷ rest, b ∷ more  ↦ a = b ∧ opens_with rest more
 
 labels_for : Text × Bool → List Text
-  query, is_local ↦ map (entries ((opened 0) {query}) [] [] is_local) (entry ↦ entry.label)
+  query, is_local ↦
+      map (entries ((opened 0) {query}) [] [] (Setting is_local False)) (entry ↦ entry.label)
 
 test labels_for from "crates/editor-aqua/src/shell/palette.rs, refresh"
+  ("sp", False)      ↦ ["Usage"]
   ("rdp", False)     ↦ ["Computers"]
   ("rdp", True)      ↦ []
   ("THREADS", True)  ↦ ["Threads and archive"]

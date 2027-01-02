@@ -7,15 +7,19 @@ use client/models/menu (mark)
 use client/models/offers (Gate)
 use client/pages/settings/carve (Carve, carve, edging, overlay, rest, large, small, shell)
 use client/pages/settings/computers/view as computers
-use client/pages/settings/controls (say, problem)
+use client/pages/settings/controls (is_daemon, say, problem)
+use client/pages/settings/desktops/view as desktops
+use client/pages/settings/experiments/view as experiments
 use client/pages/settings/general/view as general
 use client/pages/settings/glyphs as glyphs
 use client/pages/settings/kit (
     Weight, Face, badge, button, card, edge_bands, headed, heading, icon_button, muted, note, row,
     row_of, stacked, typed)
-use client/pages/settings/places (Place, label, hints, needs_forge, tools)
+use client/pages/settings/places (
+    Place, catalogue, label, hints, is_available, is_part_of_general, needs_forge, tools)
 use client/pages/settings/searching (Detail, Hit, Row, Body, Section, Source, search, section)
-use client/pages/settings/state (Form, SettingsState, SettingsMessage, open_form)
+use client/pages/settings/state (Form, SettingsState, SettingsMessage, open_form, place_in)
+use client/pages/settings/speech/view as speech
 use client/pages/settings/threads/view as threads
 use client/pages/settings/memories/view as memories
 use client/pages/settings/engines/view as engines
@@ -28,9 +32,10 @@ use client/pages/settings/servers/view as servers
 use client/pages/settings/skills/view as skills
 use client/pages/settings/writes (Trouble, troubles)
 use client/parts (full, none, column, filling, growing, at, cover, behind, same, pressing)
+use client/preferences (DeviceTrouble)
 use client/shapes (edged, pane)
 use client/state (State, Message)
-use client/theme (Tones, raised, veiled, black)
+use client/theme (Tones, tones, raised, veiled, black)
 use client/words as words
 use colour (Colour, in_bytes)
 use element (
@@ -91,6 +96,9 @@ dialog : Tones × State → Element Message
               radii = same shell,
               halos = overlay t})}
 
+here : State → Place
+  state ↦ place_in state.pages.settings state.book
+
 rail : Tones × State → Element Message
   t, state ↦ box
       (column {
@@ -114,9 +122,10 @@ rail : Tones × State → Element Message
                   searching t state],
           (box (filling {clips = True}) [box
               (column {shrink = 0.0, padding = Sides (Pixels 16.0) none (Pixels 4.0) none})
-              (map (numbered tools) ((n, (place, drawing)) ↦
-                      entry t state place (n > 0 ▷ (True ↦ 2.0; False ↦ 0.0))
-                          (icon drawing 16.0 (carve t).dim) False)
+              (map (numbered (keep tools ((place, _) ↦ is_available place (is_daemon state))))
+                      ((n, (place, drawing)) ↦
+                          entry t state place (n > 0 ▷ (True ↦ 2.0; False ↦ 0.0))
+                              (icon drawing 16.0 (carve t).dim) False)
                   ⧺ map (numbered state.book.offers) ((n, offer) ↦
                       entry t state (OfEngine offer.engine) (n > 0 ▷ (True ↦ 2.0; False ↦ 36.0))
                           (mark t offer.engine 16.0)
@@ -179,8 +188,7 @@ entry : Tones × State × Place × F64 × Element Message × Bool → Element Me
               key = Some ("settings entry " ⧺ label place),
               look =
                   (touch ↦ look {face = touch.hovered ▷ (True ↦ Some (pane t 9.0); False ↦ None)})}
-      where is_here = state.pages.settings.place = place
-                ∨ place = General ∧ state.pages.settings.place = ModelOptions
+      where is_here = here state = place ∨ place = General ∧ is_part_of_general (here state)
 
 strip = 38.0
 
@@ -243,8 +251,8 @@ lip : Tones × State → Element Message
               badge t state.owner.name 18.0 9.0 (sized 10.0 15.0 600) [Halo (0.0, 0.0) 0.0 1.0
                   (veiled t.text 0.12) False],
               phrase state.owner.name (muted t (sized 14.0 21.0 400))],
-          phrase "/" (words.within (sized 14.0 21.0 400) t.faint),
-          phrase (is_sought state ▷ (True ↦ "Search"; False ↦ label state.pages.settings.place))
+          phrase "/" (words.within (sized 14.0 21.0 400) (tones t.mode).faint),
+          phrase (is_sought state ▷ (True ↦ "Search"; False ↦ label (here state)))
               (sized 14.0 21.0 400)]
 
 is_sought : State → Bool
@@ -259,22 +267,23 @@ contents : Tones × State → Element Message
           shrink = 0.0,
           padding = Sides (Pixels 34.0) (Pixels 26.0) (Pixels 34.0) (Pixels 38.0)})
       (spread
-          (refusals t state
+          ((is_sought state ∨ shows_device_trouble (here state) ▷ (
+                  True  ↦ device_problem t state;
+                  False ↦ [])) ⧺ refusals t state
               ⧺ (is_sought state ▷ (
                   True  ↦ results t state;
                   False ↦ is_filled ▷ (
                       True  ↦ prompt.page t state;
-                      False ↦ map (sections_of t state state.pages.settings.place) (one ↦
-                          section_view t one))))))])
+                      False ↦
+                          map (sections_of t state (here state)) (one ↦ section_view t one))))))])
       {
           key = Some
               ("settings page "
                   ⧺ (is_sought state ▷ (
                       True  ↦ "search " ⧺ state.pages.settings.query;
-                      False ↦ label state.pages.settings.place))),
+                      False ↦ label (here state)))),
           slides = Some (Slide False (edge_bands (carve t).ground 2.0))}
-      where is_filled =
-                state.pages.settings.place = GlobalPrompt ∧ ¬ is_sought state ∧ ¬ is_away state
+      where is_filled = here state = GlobalPrompt ∧ ¬ is_sought state ∧ ¬ is_away state
 
 spread : List (Element Message) → List (Element Message)
   all ↦ map (numbered all) ((n, one) ↦ n = 0 ▷ (
@@ -282,20 +291,27 @@ spread : List (Element Message) → List (Element Message)
       False ↦ one {frame = one.frame {margin = Sides none (Pixels 28.0) none none}}))
 
 sections_of : Tones × State × Place → List (Section (Element Message))
-  t, state, place         ↦ [section (Some (label place)) (Rows [Beside (note t outage)])]
+  t, state, place           ↦ [section (Some (label place)) (Rows [Beside (note t outage)])]
       when needs_forge place ∧ is_away state
-  t, state, General       ↦ general.sections t state
-  t, state, Threads       ↦ threads.sections t state
-  t, state, GlobalPrompt  ↦ prompt.sections t state
-  t, state, Memory        ↦ memories.sections t state
-  t, state, Skills        ↦ skills.sections t state
-  t, state, Servers       ↦ servers.sections t state
-  t, state, ModelOptions  ↦ options.sections t state
-  t, state, Account       ↦ account.sections t state
-  t, state, Computers     ↦ computers.sections t state
-  t, state, About         ↦ about.sections t state
-  t, state, Browser       ↦ browsers.sections t state
-  t, state, OfEngine id   ↦ engines.sections t state id
+  t, state, General         ↦ general.sections t state
+  t, state, Threads         ↦ threads.sections t state
+  t, state, GlobalPrompt    ↦ prompt.sections t state
+  t, state, Memory          ↦ memories.sections t state
+  t, state, Skills          ↦ skills.sections t state
+  t, state, Servers         ↦ servers.sections t state
+  t, state, ModelOptions    ↦ options.sections t state
+  t, state, Account         ↦ account.sections t state
+  t, state, Computers       ↦ computers.sections t state
+  t, state, About           ↦ about.sections t state
+  t, state, Browser         ↦ browsers.sections t state
+  t, state, RemoteDesktops  ↦ desktops.sections t state
+  t, state, Speech          ↦ speech.sections t state
+  t, state, Experiments     ↦ experiments.sections t state
+  t, state, Appearance      ↦ [general.appearance t state]
+  t, state, Streaming       ↦ [general.streaming t state]
+  t, state, Notifications   ↦ [general.notifications t state]
+  t, state, Performance     ↦ [general.performance t state]
+  t, state, OfEngine id     ↦ engines.sections t state id
 
 outage = "Forge isn't reachable right now. This page comes back as soon as it reconnects."
 
@@ -333,12 +349,30 @@ refusals : Tones × State → List (Element Message)
           button t ("retry " ⧺ key) Secondary (Words "Try again") True (say (Setting key value)),
           button t ("dismiss " ⧺ key) Quiet (Words "Dismiss") True (say (Waved key))])
 
+shows_device_trouble : Place → Bool
+  General         ↦ True
+  RemoteDesktops  ↦ True
+  _               ↦ False
+
+device_problem : Tones × State → List (Element Message)
+  t, state ↦ state.device_trouble ▷ (
+      None                  ↦ [];
+      Some (Unsaved why)    ↦ [reloadable t state "Couldn't save this setting." why];
+      Some (Unreadable why) ↦ [reloadable t state
+          "Couldn't read settings.json. The file is kept as it is and changes here are not saved until it can be read. Fix or remove the file, then reload."
+          why])
+
+reloadable : Tones × State × Text × Text → Element Message
+  t, state, headline, why ↦ problem t state headline (Some why) [button t "reload settings"
+      Secondary (Words "Reload settings") True PreferencesReread]
+
 setting_label : Text → Text
   key ↦ setting_named key ▷ (Some setting ↦ setting.label; None ↦ key)
 
 sources : Tones × State → List (Source Place (Element Message))
   t, state ↦ map
-      (map tools ((place, _) ↦ place) ⧺ map state.book.offers (offer ↦ OfEngine offer.engine))
+      (keep catalogue (place ↦ is_available place (is_daemon state))
+          ⧺ map state.book.offers (offer ↦ OfEngine offer.engine))
       (place ↦ Source place (label place) (hints place) (sections_of t state place))
 
 most_rows = 5

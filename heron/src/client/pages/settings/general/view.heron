@@ -1,34 +1,97 @@
-gives sections, theme_control
+gives sections, appearance, streaming, notifications, performance, theme_control
 
-use client/pages/settings/controls (say, forge_switch)
+use client/pages/settings/controls (
+    say, forge_switch, is_daemon, own_select, own_select_in, own_switch)
 use client/pages/settings/glyphs as glyphs
-use client/pages/settings/kit (Face, Weight, button, segments)
-use client/pages/settings/searching (Section, rows, setting)
+use client/pages/settings/kit (Face, Weight, button, segments, worded_segments)
+use client/pages/settings/searching (Section, Row, Detail, described, rows, setting)
 use client/pages/settings/state (SettingsMessage)
 use client/pages/settings/places (Place)
+use client/preferred (is_preferred)
 use client/state (State, Message)
-use client/theme (Tones)
+use client/theme (Mode, Tones, chosen_mode)
+use client/zooming (offered, zoom_key)
 use element (Element)
-use json (text_at)
 use std/format/json (Json)
 
 sections : Tones × State → List (Section (Element Message))
-  t, state ↦ [
-      rows "Appearance" [setting "Theme" "dark light color mode" (theme_control t state)],
-      rows "Interface & Models" [
+  t, state ↦
+      [appearance t state, rows "Interface & Models" (interface t state), performance t state]
+
+appearance : Tones × State → Section (Element Message)
+  t, state ↦ rows "Appearance" [
+      setting "Theme" "dark light color mode" (theme_control t state),
+      setting "Fonts" "family artisan neo mono sans spline typography"
+          (own_select t state "font_set" [
+              ("System", Str "system"),
+              ("Spline", Str "spline"),
+              ("Artisan Neo", Str "artisan")]),
+      setting "Scaling" "zoom size text bigger smaller accessibility"
+          (own_select t state zoom_key
+              (map offered (percent ↦ (decimal percent ⧺ "%", Whole percent)))),
+      setting "Higher contrast" "borders accessibility" (own_switch t state "high_contrast"),
+      setting "Reduce motion" "animation accessibility"
+          (own_select t state "reduced_motion" [
+              ("System", Null),
+              ("On", Flag True),
+              ("Off", Flag False)])]
+
+interface : Tones × State → List (Row (Element Message))
+  t, state ↦ in_threads state [streaming_row t state]
+      ⧺ [
+          setting "Artwork"
+              "painting picture watercolor cherry blossom tree swallows koi heron jellyfish background"
+              (own_select_in t state "displayed_artwork" 196.0 [
+                  ("None", Str "none"),
+                  ("Cherry Blossom", Str "cherry_blossom"),
+                  ("Swallows", Str "swallows"),
+                  ("Koi", Str "koi"),
+                  ("Heron", Str "heron"),
+                  ("Jellyfish", Str "jellyfish")]),
+          setting "System notifications" "notify alerts" (own_switch t state "notifications")]
+      ⧺ in_threads state [setting "Token cache warnings" "expired uncached banner cost"
+          (own_switch t state "cache_warnings")]
+      ⧺ [
           setting "Curated models" "picker show all" (forge_switch t state "curated_models"),
           setting "Model options"
               "customize customizations rules picker labels reasoning speed visibility"
               (button t "model options" Secondary (Words "Customize") True
-                  (say (Went ModelOptions)))]]
+                  (say (Went ModelOptions)))]
+
+streaming : Tones × State → Section (Element Message)
+  t, state ↦ rows "Text streaming" [streaming_row t state]
+
+streaming_row : Tones × State → Row (Element Message)
+  t, state ↦ setting "Text streaming" "smooth swift"
+      (own_select t state "streaming_mode" [("Smooth", Str "smooth"), ("Swift", Str "swift")])
+
+notifications : Tones × State → Section (Element Message)
+  t, state ↦ rows "Notifications" [described "Notify me" ""
+      (is_daemon state ▷ (
+          True  ↦ "Show system notifications for messages, questions and reminders. Adjust each project in Assistant.";
+          False ↦ "Uses your system's notifications to tell you when a thread finishes, needs attention or fails."))
+      Always (own_switch t state "notifications")]
+
+in_threads : State × List (Row (Element Message)) → List (Row (Element Message))
+  state, all ↦ is_daemon state ▷ (True ↦ []; False ↦ all)
+
+performance : Tones × State → Section (Element Message)
+  t, state ↦ rows "Performance" [
+      setting "Refresh rate" "display monitor fps 60 hz"
+          (worded_segments t
+              (map [("Native", False), ("60 Hz", True)] ((name, is_lower) ↦
+                  (name, is_lower = is_limited, Preferring limit_key (Flag is_lower))))),
+      setting "V-Sync" "vsync vertical gpu" (own_switch t state "graphics_vsync")]
+      where is_limited = is_preferred state.preferences limit_key
+
+limit_key = "lower_refresh_rate"
 
 theme_control : Tones × State → Element Message
   t, state ↦ segments t
-      (map [("system", glyphs.laptop), ("light", glyphs.sun), ("dark", glyphs.moon)]
-          ((name, drawing) ↦ (drawing, name = chosen_theme state, Preferring "theme" (Str name))))
-
-chosen_theme : State → Text
-  state ↦ text_at state.preferences "theme" ▷ (
-      Some "light" ↦ "light";
-      Some "dark"  ↦ "dark";
-      _            ↦ "system")
+      (map
+          [
+              (None, "system", glyphs.laptop),
+              (Some Light, "light", glyphs.sun),
+              (Some Dark, "dark", glyphs.moon)]
+          ((mode, name, drawing) ↦
+              (drawing, mode = chosen_mode state.preferences, Preferring "theme" (Str name))))

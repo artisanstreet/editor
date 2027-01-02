@@ -1,4 +1,4 @@
-gives zoom_key, zoom_in, zoom_stepped
+gives offered, zoom_key, zoom_in, zoom_stepped
 
 use json (count_at)
 use std/data/list (find_first, last)

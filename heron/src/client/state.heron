@@ -12,6 +12,7 @@ use client/forge/pictures (picture_key, thumb_edge)
 use client/talk/rich/handling (BlockMessage, Handling, handled, untouched)
 use client/talk/shots (keys_of)
 use client/talk/targets (Target)
+use client/calm (is_calm)
 use client/asking (
     Ask, Sheet, Delivery, Verdict, blank, asks_in, ask_here, question_here, answered, ticked,
     went_back, is_last, waived, draft_key)
@@ -29,6 +30,7 @@ use client/forge/book (
 use editing (between)
 use element (Drag)
 use client/finding (Hit)
+use client/preferences (DeviceTrouble)
 use client/overview/concerns (concerns)
 use client/overview/details as detailing
 use client/overview/hints (Hint, pointed, dwelt)
@@ -36,11 +38,13 @@ use client/owner (Owner, nobody)
 use client/pages/pages as pages
 use client/pages/settings/places as places
 use client/pages/pages (Page, Pages, PageMessage, PageErrand)
+use client/pages/settings/desktops/state as desktops
 use client/pages/settings/about/state (AboutMessage)
 use client/pages/settings/account/state as account
 use client/pages/settings/engines/commands (EngineCommand)
 use client/pages/settings/engines/state (EnginesMessage)
-use client/pages/settings/state (awaits_folder, holds_escape, SettingsMessage)
+use client/pages/settings/state (awaits_folder, holds_escape, runs_daemon, SettingsMessage)
+use client/pages/settings/state as settings
 use client/pages/usage/state as usage
 use client/entry/state as entering
 use client/entry/state (type EntryMessage)
@@ -121,6 +125,7 @@ State      = State {
     settings : Bool,
     now : ℤ,
     trouble : Maybe Text,
+    device_trouble : Maybe DeviceTrouble,
     copied : Maybe Text,
     lost : Maybe (Text × Text),
     album : Album,
@@ -215,6 +220,9 @@ Message    = Heard News
            ⊎ Shaded Bool
            ⊎ Owned Owner
            ⊎ Preferred Json
+           ⊎ PreferenceKept
+           ⊎ PreferenceTroubled DeviceTrouble
+           ⊎ PreferencesReread
            ⊎ Flipped
            ⊎ Amended Text Amendment
            ⊎ Forgot Text
@@ -255,15 +263,19 @@ no_mention : Mention = Mention "" None None 0 ToSection 0 None None
 
 first : State = State True nobody (Obj []) no_book Starting empty nothing_kept empty None Shut empty
     empty empty None False None 0 "" [] (Searched Complete) quiet [] None pages.first False 0 None
-    None None no_album None empty 0 utc untouched [] no_lineup None no_tools None no_mention False
-    False (folds.unfolded 1518.0) [] False None None None 0.0 (0.0, 0.0) Outlined Away None None
-    entering.first reaches.here
+    None None None no_album None empty 0 utc untouched [] no_lineup None no_tools None no_mention
+    False False (folds.unfolded 1518.0) [] False None None None 0.0 (0.0, 0.0) Outlined Away None
+    None entering.first reaches.here
 
 visited : State × Page → State × List Errand
   state, page ↦ paged (state {menu = Shut}) (pages.opened state.pages state.book page)
 
 paged : State × (Pages × List PageErrand) → State × List Errand
-  state, (after, errands) ↦ (state {pages = after}, map errands (errand ↦ ForPage errand))
+  state, (after, errands) ↦ fold errands (state {pages = after}, []) ((kept, made), errand ↦
+      errand ▷ (
+          ForSettings (settings.SavePreference key value) ↦
+              preferring kept key value ▷ ((next, more) ↦ (next, made ⧺ more));
+          _ ↦ (kept, made ⧺ [ForPage errand])))
 
 paced : State → State × List Errand
   state ↦ state.place ▷ (
@@ -273,6 +285,17 @@ paced : State → State × List Errand
 preferring : State × Text × Json → State × List Errand
   state, key, value ↦
       (state {preferences = with_member state.preferences key value}, [Prefer key value])
+
+with_desktops : State × (desktops.Mapping × Maybe Json) → State × List Errand
+  state, (mapping, chosen) ↦ chosen ▷ (
+      Some value ↦ preferring next desktops.desktops_key value;
+      None       ↦ (next, []))
+      where settings = state.pages.settings {mapping, menu = None},
+            next     = state {pages = state.pages {settings}}
+
+nudged : State × Nudge → Sidebar
+  state, nudge ↦ is_calm state.preferences ▷ (True ↦ folds.settled next; False ↦ next)
+      where next = folds.nudged state.sidebar nudge
 
 mode_here : State → Mode
   state ↦ mode_in state.preferences state.is_dark
@@ -409,11 +432,11 @@ put_away : State × Message → State
       Renewed    ↦ found;
       Visited _  ↦ found;
       _          ↦ state)
-      where found = state {sidebar = folds.nudged state.sidebar (Seeking False)}
+      where found = state {sidebar = nudged state (Seeking False)}
 
 palette_entries : State × Palette → List Entry
-  state, palette ↦
-      palettes.entries palette (values state.book.threads) state.book.projects (is_local state)
+  state, palette ↦ palettes.entries palette (values state.book.threads) state.book.projects
+      (palettes.Setting (is_local state) (runs_daemon state.pages.settings state.book))
 
 is_local : State → Bool
   state ↦ state.kept.host = "local"
@@ -798,7 +821,10 @@ taken : State × Message → State × List Errand
   state, Neared                         ↦ reached state
   state, Shaded is_dark                 ↦ (state {is_dark}, [])
   state, Owned owner                    ↦ (state {owner}, [])
-  state, Preferred preferences          ↦ (state {preferences}, [])
+  state, Preferred preferences          ↦ (state {preferences, device_trouble = None}, [])
+  state, PreferenceKept                 ↦ (state {device_trouble = None}, [])
+  state, PreferenceTroubled why         ↦ (state {device_trouble = Some why}, [])
+  state, PreferencesReread              ↦ (state, [Reread])
   state, Flipped                        ↦ preferring state "theme" (Str (flipped (mode_here state)))
   state, Visited Settings               ↦ visited (state {settings = True}) Settings
   state, Configuring place              ↦
@@ -812,7 +838,7 @@ taken : State × Message → State × List Errand
           calls = state.calls + 1},
       [])
   state, WentBack                       ↦ gone_back state
-  state, Folding nudge                  ↦ (state {sidebar = folds.nudged state.sidebar nudge}, [])
+  state, Folding nudge                  ↦ (state {sidebar = nudged state nudge}, [])
   state, Beating now                    ↦ (state {sidebar = folds.ticked state.sidebar now}, [])
   state, Steered steer                  ↦ state.palette ▷ (
       Some palette ↦ hunted state palette steer;
@@ -823,9 +849,14 @@ taken : State × Message → State × List Errand
       visited (state {place = Visiting page, settings = False, trouble = None}) page
   state, MovedTo host                   ↦
       (laid_open (moved (state {kept = state.kept {host}})), [MoveTo host])
+  state, Paged (ToSettings (InDesktops message))  ↦
+      with_desktops state
+          (desktops.step state.pages.settings.mapping (desktops.desktops_in state.preferences)
+              message)
   state, Paged message                  ↦
       paged state (pages.step state.pages state.book state.now message)
-  state, Preferring key value           ↦ preferring state key value
+  state, Preferring key value           ↦
+      preferring (state {pages = pages.rolled_up state.pages}) key value
   state, Looked query                   ↦
       (state {query, search = Searched Complete}, [LookUp query])
   state, Amended thread change          ↦ (

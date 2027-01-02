@@ -1,0 +1,108 @@
+gives sections
+
+use api/setting (Preferences, Quality, LayoutKeys, Limit)
+use api/setting as setting
+use client/pages/settings/controls (say, select, control_width)
+use client/pages/settings/desktops/chords as chords
+use client/pages/settings/desktops/state (Mapping, DesktopsMessage, desktops_in)
+use client/pages/settings/kit (Face, Weight, button)
+use client/pages/settings/searching as searching
+use client/pages/settings/searching (Section, Detail, described, rows)
+use client/pages/settings/state (SettingsMessage)
+use client/state (State, Message)
+use client/theme (Tones)
+use element (Element)
+use std/data/list (find_first, numbered)
+
+sections : Tones × State → List (Section (Element Message))
+  t, state ↦ [rows "Display" (display t state now), rows "Input" (input t state now)]
+      ⧺ (now.keyboard = Custom ▷ (
+          True  ↦ [rows "Custom shortcuts" (shortcuts t state now)];
+          False ↦ []))
+      where now = desktops_in state.preferences
+
+chosen_from : ∀ A. Tones × State × Text × List (Text × Bool × Preferences) → Element Message
+  t, state, key, all ↦ select t state key control_width
+      (find_first all ((_, is_on, _) ↦ is_on) ▷ (Some (name, _, _) ↦ name; None ↦ ""))
+      (map all ((name, is_on, next) ↦ (name, is_on, say (InDesktops (Choosing next)))))
+
+display : Tones × State × Preferences → List (searching.Row (Element Message))
+  t, state, now ↦ [
+      described "Picture quality" "clarity balanced competitive native fps"
+          (now.quality ▷ (
+              Clarity        ↦ "Lossless text and colour at up to 60 fps.";
+              Balanced       ↦ "Up to 90 fps. Moving areas sharpen when they stop.";
+              Competitive    ↦ "Stronger compression for fast motion at up to 240 fps.";
+              setting.Native ↦ "Lossless updates at up to 120 fps on a fast connection."))
+          WhenMatched
+          (chosen_from t state "desktop quality"
+              (map
+                  [
+                      ("Clarity", Clarity),
+                      ("Balanced", Balanced),
+                      ("Competitive", Competitive),
+                      ("Native", setting.Native)]
+                  ((name, quality) ↦ (name, now.quality = quality, now {quality})))),
+      described "Bandwidth limit" "connection network mbps unlimited"
+          "Lower limits can reduce the frame rate." WhenMatched
+          (chosen_from t state "desktop limit"
+              (map
+                  [
+                      ("10 Mbps", Ten),
+                      ("50 Mbps", Fifty),
+                      ("100 Mbps", Hundred),
+                      ("Unlimited", Unlimited)]
+                  ((name, limit) ↦ (name, now.limit = limit, now {limit})))),
+      described "Display size" "fit window actual pixels"
+          (now.actual ▷ (
+              True  ↦ "Show pixels one to one. Drag with the middle mouse button, or pinch and drag with two fingers, to pan.";
+              False ↦ "Show the whole screen at its original aspect ratio."))
+          WhenMatched
+          (chosen_from t state "desktop size"
+              (map [("Fit to window", False), ("Actual pixels", True)] ((name, actual) ↦
+                  (name, now.actual = actual, now {actual}))))]
+
+input : Tones × State × Preferences → List (searching.Row (Element Message))
+  t, state, now ↦ [
+      described "Keyboard" "layout familiar native physical custom"
+          (now.keyboard ▷ (
+              Familiar ↦ "Type with your layout. Shortcuts follow this device, so Ctrl + C sends Command + C to a Mac.";
+              AsNative ↦ "Type with your layout. Ctrl, Alt and the Windows or Command key are sent unchanged.";
+              Physical ↦ "Send key presses using the remote computer’s keyboard layout.";
+              Custom   ↦ "Use the shortcuts you define below. Other keys are sent unchanged."))
+          WhenMatched
+          (chosen_from t state "desktop keyboard"
+              (map
+                  [
+                      ("Familiar", Familiar),
+                      ("Native", AsNative),
+                      ("Physical", Physical),
+                      ("Custom", Custom)]
+                  ((name, keyboard) ↦ (name, now.keyboard = keyboard, now {keyboard})))),
+      described "Touch" "finger tablet phone direct trackpad pointer"
+          (now.touch ▷ (
+              setting.Direct ↦ "Tap what you want to click. Hold for a right click, and scroll or zoom with two fingers.";
+              _              ↦
+                  "Slide anywhere to move the pointer. Tap to click, and hold to drag."))
+          WhenMatched
+          (chosen_from t state "desktop touch"
+              (map [("Direct", setting.Direct), ("Trackpad", setting.Trackpad)] ((name, touch) ↦
+                  (name, now.touch = touch, now {touch}))))]
+
+shortcuts : Tones × State × Preferences → List (searching.Row (Element Message))
+  t, state, now ↦ recorder t state.pages.settings.mapping
+      ∷ map (numbered now.bindings) ((n, (from, to)) ↦
+          searching.setting (chords.label from ⧺ " → " ⧺ chords.label to) "mapping"
+              (button t ("desktop remove " ⧺ decimal n) Secondary (Words "Remove") True
+                  (say (InDesktops (Removing from)))))
+
+recorder : Tones × Mapping → searching.Row (Element Message)
+  t, mapping ↦ mapping ▷ (
+      Resting     ↦ recording "Keyboard shortcuts" "Add shortcut" Recording;
+      Source      ↦ recording "Press the shortcut on this computer." "Cancel" Abandoning;
+      Target from ↦ recording ("Press the shortcut to send for " ⧺ chords.label from ⧺ ".") "Cancel"
+          Abandoning)
+      where recording = (name, doing, message ↦
+                searching.setting name "record mapping"
+                    (button t "desktop record" Secondary (Words doing) True
+                        (say (InDesktops message))))

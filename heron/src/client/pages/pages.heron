@@ -1,5 +1,5 @@
 gives Page ⊎, Pages ⊎, PageMessage ⊎, PageErrand ⊎, first, opened, left, step, stirred, renewed,
-    struck, ticked
+    struck, ticked, rolled_up
 
 use client/forge/book (Book)
 use client/pages/usage/state as usage
@@ -54,6 +54,9 @@ step : Pages × Book × ℤ × PageMessage → Pages × List PageErrand
           (pages {marketplace}, map errands (errand ↦ ForMarketplace errand)))
   pages, book, now, ToSettings message     ↦ settings.step pages.settings book now message
       ▷ ((settings, errands) ↦ (pages {settings}, map errands (errand ↦ ForSettings errand)))
+
+rolled_up : Pages → Pages
+  pages ↦ pages {settings = settings.rolled_up pages.settings}
 
 stirred : Pages × Book × ℤ × Text → Pages × List PageErrand
   pages, book, now, key ↦ step pages book now (ToMarketplace (marketplace.Stirred key))

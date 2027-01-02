@@ -1,0 +1,64 @@
+gives Model ⊎, models, model_named, supports, language_count, ranked
+
+use client/pages/settings/speech/languages (languages)
+use std/data/list (any, find_first)
+
+Coverage = Only (List Text) ⊎ Everything
+
+Model = Model {
+    slug : Text,
+    name : Text,
+    lab : Text,
+    file : Text,
+    size : ℤ,
+    coverage : Coverage,
+    sum : Text,
+    page : Text}
+
+models : List Model = [
+    Model {
+        slug = "cohere-transcribe-2.0-nano",
+        name = "Cohere Transcribe 2 Nano",
+        lab = "Cohere",
+        file = "cohere-transcribe-2.0-nano-Q8_0.gguf",
+        size = 527797280,
+        coverage = Only [
+            "ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh"],
+        sum = "2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89",
+        page = "https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/e964315c3683c5c767418452ccce0819f455ac11/cohere-transcribe-2.0-nano-Q8_0.gguf?download=true"},
+    Model {
+        slug = "parakeet-ultra",
+        name = "Parakeet Ultra",
+        lab = "Moondream",
+        file = "parakeet-ultra-Q8_0.gguf",
+        size = 740363168,
+        coverage = Only [
+            "bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it", "lv",
+            "lt", "mt", "pl", "pt", "ro", "ru", "sk", "sl", "es", "sv", "uk"],
+        sum = "007a59761e9258779f189df396b50d12b83bb5b79e66df4b955c230d2f2a0a59",
+        page = "https://huggingface.co/handy-computer/parakeet-ultra-gguf/resolve/a1539be1b849ea7463b88343e5277b373d0c4ea9/parakeet-ultra-Q8_0.gguf?download=true"},
+    Model {
+        slug = "whisper-large-v3-turbo",
+        name = "Whisper Large v3 Turbo",
+        lab = "OpenAI",
+        file = "whisper-large-v3-turbo-Q8_0.gguf",
+        size = 886381728,
+        coverage = Everything,
+        sum = "257aa7ec9121c22c167d5e2c49e3e76b4ba0e6e27ebc13074eba0a80f8190220",
+        page = "https://huggingface.co/handy-computer/whisper-large-v3-turbo-gguf/resolve/18ada752005f5fddef499256f9a458d0b37a203a/whisper-large-v3-turbo-Q8_0.gguf?download=true"}]
+
+model_named : Text → Maybe Model
+  slug ↦ find_first models (model ↦ model.slug = slug)
+
+supports : Model × Text → Bool
+  model, language ↦ model.coverage ▷ (
+      Only known ↦ any known (one ↦ one = language);
+      Everything ↦ True)
+
+language_count : Model → ℤ
+  model ↦ model.coverage ▷ (Only known ↦ #known; Everything ↦ #languages)
+
+ranked : List Model × Maybe Text → List Model
+  all, None           ↦ all
+  all, Some language  ↦
+      keep all (model ↦ supports model language) ⧺ keep all (model ↦ ¬ supports model language)

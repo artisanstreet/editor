@@ -209,8 +209,11 @@ drawing_of : Entry → Drawing
       Reach Computers   ↦ icons.device_laptop;
       Reach _           ↦ icons.usage;
       Read _            ↦ icons.message_circle;
-      Configure place   ↦ (entry.label, place) ▷ (
-          ("Appearance", _)        ↦ icons.sun;
-          (_, places.ModelOptions) ↦ icons.bot_id;
-          (_, places.Account)      ↦ icons.user;
-          _                        ↦ icons.settings))
+      Configure place   ↦ place ▷ (
+          places.Appearance    ↦ icons.sun;
+          places.Streaming     ↦ icons.file_text;
+          places.ModelOptions  ↦ icons.bot_id;
+          places.Notifications ↦ icons.bell;
+          places.Performance   ↦ icons.run_sprint;
+          places.Account       ↦ icons.user;
+          _                    ↦ icons.settings))

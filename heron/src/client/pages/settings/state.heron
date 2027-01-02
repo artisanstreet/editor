@@ -1,13 +1,14 @@
-gives SettingsState ⊎, SettingsMessage ⊎, SettingsErrand ⊎, Form ⊎, first, opened, step, open_form,
-    holds_escape, awaits_folder
+gives SettingsState ⊎, SettingsMessage ⊎, SettingsErrand ⊎, Form ⊎, first, opened, step, rolled_up,
+    place_in, runs_daemon, open_form, holds_escape, awaits_folder
 
 use client/forge/book (Book)
 use api/change (Change)
 use client/pages/settings/archive/state as archives
 use client/pages/settings/engines/commands (EngineCommand)
 use client/pages/settings/engines/state as engine
+use client/pages/settings/desktops/state as desktop
 use client/pages/settings/memories/state as memory
-use client/pages/settings/places (Place, tools)
+use client/pages/settings/places (Place, is_available, tools)
 use client/pages/settings/prompt/state as prompts
 use client/pages/settings/options/state as option
 use client/pages/computers/state as computers
@@ -18,6 +19,7 @@ use client/pages/settings/about/state as about
 use client/pages/settings/account/state as owner
 use client/pages/settings/servers/state as server
 use client/pages/settings/skills/state as skill
+use client/pages/settings/speech/state as voice
 use session (SystemAsk)
 use api/engine (EngineId)
 use client/pages/settings/requests (Request, Answer)
@@ -34,6 +36,7 @@ SettingsState   = SettingsState {
     menu : Maybe Text,
     told : Maybe Text,
     writes : Writes,
+    mapping : desktop.Mapping,
     archive : archives.Archive,
     prompt : prompts.Prompt,
     memories : memory.Memories,
@@ -44,7 +47,8 @@ SettingsState   = SettingsState {
     browsing : browser.Browsing,
     about : about.About,
     account : owner.Account,
-    computers : machine.Machines}
+    computers : machine.Machines,
+    speech : voice.Speech}
 SettingsMessage = Left
                 ⊎ Backed
                 ⊎ Went Place
@@ -54,6 +58,8 @@ SettingsMessage = Left
                 ⊎ Telling Text
                 ⊎ Setting Text Json
                 ⊎ Waved Text
+                ⊎ InDesktops desktop.DesktopsMessage
+                ⊎ InSpeech voice.SpeechMessage
                 ⊎ InArchive archives.ArchiveMessage
                 ⊎ InPrompt prompts.PromptMessage
                 ⊎ InMemories memory.MemoriesMessage
@@ -83,10 +89,12 @@ SettingsErrand  = Call Request
                 ⊎ SaveReport Text Text
                 ⊎ ForAccount owner.AccountErrand
                 ⊎ ForRoster computers.ComputersErrand
+                ⊎ ForSpeech voice.SpeechErrand
+                ⊎ SavePreference Text Json
 
-first : SettingsState = SettingsState General "" [] None None no_writes archives.first prompts.first
-    memory.first skill.first server.first engine.first None browser.first about.first owner.first
-    machine.first
+first : SettingsState = SettingsState General "" [] None None no_writes desktop.Resting
+    archives.first prompts.first memory.first skill.first server.first engine.first None
+    browser.first about.first owner.first machine.first voice.first
 
 opened : SettingsState × Book → SettingsState × List SettingsErrand
   state, book ↦ entered (state {query = "", widened = [], menu = None}) state.place ▷ (done ↦
@@ -100,6 +108,7 @@ entered : SettingsState × Place → SettingsState × List SettingsErrand
   state, About         ↦ (state, [ReadBuild])
   state, Account       ↦ with_account state (owner.step state.account owner.Entering)
   state, Computers     ↦ with_account state (owner.step state.account owner.Entering)
+  state, Speech        ↦ with_speech state (voice.entered state.speech)
   state, _             ↦ (state, [])
 
 everywhere : SettingsState → SettingsState × List SettingsErrand
@@ -108,6 +117,15 @@ everywhere : SettingsState → SettingsState × List SettingsErrand
           True  ↦ with_account kept (owner.step kept.account owner.Glimpsing);
           False ↦ entered kept place))
       ▷ ((next, more) ↦ (next, errands ⧺ more)))
+
+runs_daemon : SettingsState × Book → Bool
+  state, book ↦
+      book.is_reached ∧ shown state.writes book.settings "daemon_enabled" = Some (Flag True)
+
+place_in : SettingsState × Book → Place
+  state, book ↦ is_available state.place (runs_daemon state book) ▷ (
+      True  ↦ state.place;
+      False ↦ Experiments)
 
 with_archive : SettingsState × (archives.Archive × List Request)
     → SettingsState × List SettingsErrand
@@ -126,6 +144,14 @@ with_skills : SettingsState × (skill.Skills × List Request) → SettingsState 
 with_account : SettingsState × (owner.Account × List owner.AccountErrand)
     → SettingsState × List SettingsErrand
   state, (account, errands) ↦ (state {account}, map errands (errand ↦ ForAccount errand))
+
+with_speech : SettingsState × (voice.Speech × List voice.SpeechErrand)
+    → SettingsState × List SettingsErrand
+  state, (speech, errands) ↦ (
+      state {speech},
+      map errands (errand ↦ errand ▷ (
+          voice.Prefer key value ↦ SavePreference key value;
+          other                  ↦ ForSpeech other)))
 
 with_machines : SettingsState × (machine.Machines × Maybe (Text × Text))
     → SettingsState × List SettingsErrand
@@ -220,7 +246,9 @@ step : SettingsState × Book × ℤ × SettingsMessage → SettingsState × List
       _        ↦ (next, errands)))
 
 taken : SettingsState × Book × ℤ × SettingsMessage → SettingsState × List SettingsErrand
-  state, _, _, Left                       ↦ (state {menu = None, told = None}, [])
+  state, _, _, Left                       ↦
+      (state {menu = None, told = None, mapping = desktop.Resting}, [])
+  state, _, _, InDesktops _               ↦ (state, [])
   state, book, _, Backed                  ↦ backed state book
   state, _, _, Went place                 ↦ entered
       (state {
@@ -229,6 +257,7 @@ taken : SettingsState × Book × ℤ × SettingsMessage → SettingsState × Lis
           widened = [],
           menu = None,
           told = None,
+          mapping = desktop.Resting,
           rule = None,
           engines = engine.left state.engines})
       place
@@ -263,6 +292,7 @@ taken : SettingsState × Book × ℤ × SettingsMessage → SettingsState × Lis
       with_machines (state {menu = None}) (machine.step state.computers message)
   state, book, now, InRoster message      ↦
       with_roster state (computers.step state.computers.roster book now message)
+  state, _, _, InSpeech message           ↦ with_speech state (voice.step state.speech message)
   state, _, _, InAccount message          ↦ with_account state (owner.step state.account message)
   state, book, _, PairingCoded turn code  ↦
       (state {browsing = browser.coded state.browsing book.browsers turn code}, [])
@@ -278,6 +308,9 @@ taken : SettingsState × Book × ℤ × SettingsMessage → SettingsState × Lis
   state, _, _, Duplicating text           ↦ (state, [Ask (CopyText text)])
   state, _, _, Noticed change             ↦ noticed state change
   state, _, _, Answered request answer    ↦ answered state request answer
+
+rolled_up : SettingsState → SettingsState
+  state ↦ state {menu = None}
 
 rules_here : SettingsState × Book → List Rule
   state, book ↦ shown state.writes book.settings customizations_key ▷ (

@@ -1,10 +1,11 @@
-gives Mode ⊎, mode_in, Tones ⊎, tones, toward, raised, slab, veiled, glass, rim, glint, rim_ends,
-    glint_ends, accent, white, black, rest_shade, float_shade, sheet_shade, field_shade,
-    stack_shade, pressed_shade, lifted_shade, picking, navy, blue, sky, haze
+gives Mode ⊎, chosen_mode, mode_in, Tones ⊎, tones, strengthened, toward, raised, slab, veiled,
+    glass, rim, glint, rim_ends, glint_ends, accent, white, black, rest_shade, float_shade,
+    sheet_shade, field_shade, stack_shade, pressed_shade, lifted_shade, picking, navy, blue, sky,
+    haze
 
 use colour (Colour, in_bytes)
 use element (Paint, Halo)
-use json (text_at)
+use json (at)
 use plan (Stop)
 use std/format/json (Json)
 use std/number/float (maximum, minimum)
@@ -12,6 +13,7 @@ use std/number/float (maximum, minimum)
 Mode  = Light ⊎ Dark
 Tones = Tones {
     mode : Mode,
+    is_strong : Bool,
     frame : Colour,
     sheet : Colour,
     background : Colour,
@@ -36,11 +38,19 @@ Tones = Tones {
     refusal : Colour,
     portrait : Colour}
 
+chosen_mode : Json → Maybe Mode
+  preferences ↦ (at preferences "theme", at preferences "dark_mode") ▷ (
+      (Str "light", _)  ↦ Some Light;
+      (Str "dark", _)   ↦ Some Dark;
+      (Str "system", _) ↦ None;
+      (_, Flag True)    ↦ Some Dark;
+      (_, Flag False)   ↦ Some Light;
+      _                 ↦ None)
+
 mode_in : Json × Bool → Mode
-  settings, is_dark ↦ text_at settings "theme" ▷ (
-      Some "light" ↦ Light;
-      Some "dark"  ↦ Dark;
-      _            ↦ is_dark ▷ (True ↦ Dark; False ↦ Light))
+  preferences, is_dark ↦ chosen_mode preferences ▷ (
+      Some mode ↦ mode;
+      None      ↦ is_dark ▷ (True ↦ Dark; False ↦ Light))
 
 white = Oklch 1.0 0.0 0.0 1.0
 
@@ -63,6 +73,7 @@ under_panel : F64 × F64 × F64 → Colour
 tones : Mode → Tones
   Dark   ↦ Tones {
       mode = Dark,
+      is_strong = False,
       frame = grey 0.1394,
       sheet = grey 0.1757,
       background = grey 0.1757,
@@ -88,6 +99,7 @@ tones : Mode → Tones
       portrait = haze}
   Light  ↦ Tones {
       mode = Light,
+      is_strong = False,
       frame = Oklch 0.967 0.003 264.542 1.0,
       sheet = white,
       background = Oklch 0.988 0.004 264.0 1.0,
@@ -112,6 +124,25 @@ tones : Mode → Tones
       refusal = Oklch 0.558 0.288 302.321 1.0,
       portrait = haze}
 
+strengthened : Tones → Tones
+  t ↦ t {
+      is_strong = True,
+      line = t.mode ▷ (Dark ↦ grey 0.709; Light ↦ Oklch 0.446 0.03 256.802 1.0),
+      line_strong = t.text,
+      muted = t.text,
+      faint = t.text,
+      link = strong_blue t.mode,
+      unread = strong_blue t.mode,
+      danger = t.mode ▷ (Dark ↦ Oklch 0.808 0.114 19.571 1.0; Light ↦ Oklch 0.444 0.177 26.899 1.0),
+      failing = Oklch 0.444 0.177 26.899 1.0,
+      warning = t.mode ▷ (
+          Dark  ↦ Oklch 0.879 0.169 91.605 1.0;
+          Light ↦ Oklch 0.414 0.112 45.904 1.0)}
+
+strong_blue : Mode → Colour
+  Dark   ↦ Oklch 0.809 0.105 251.813 1.0
+  Light  ↦ Oklch 0.379 0.146 265.522 1.0
+
 toward : Colour × Colour × F64 → Colour
   Oklch a b c d, Oklch x y z w, by  ↦
       Oklch (a + (x - a) * t) (b + (y - b) * t) (from + turn * t) (d + (w - d) * t)
@@ -134,7 +165,8 @@ slab : Tones → Colour
   t ↦ t.mode ▷ (Dark ↦ t.surface; Light ↦ t.card)
 
 raised : Tones × Colour × F64 → Paint
-  t, base, strength ↦ falling (toward base t.text (strength * edge)) 0.0 base (0.38 * strength)
+  t, base, _         ↦ Solid base   when t.is_strong
+  t, base, strength  ↦ falling (toward base t.text (strength * edge)) 0.0 base (0.38 * strength)
       where edge = t.mode ▷ (Dark ↦ 0.04; Light ↦ 0.03)
 
 falling : Colour × F64 × Colour × F64 → Paint
@@ -167,7 +199,8 @@ glint : Tones → Paint
   t ↦ glint_ends t ▷ ((top, low) ↦ glass top low)
 
 rim_ends : Tones → Colour × Colour
-  t ↦ t.mode ▷ (
+  t  ↦ (t.line_strong, t.line_strong)   when t.is_strong
+  t  ↦ t.mode ▷ (
       Dark  ↦ (veiled black 0.4, veiled black 0.64);
       Light ↦ (Oklch 0.21 0.034 264.665 0.1, Oklch 0.21 0.034 264.665 0.16))
 
@@ -200,3 +233,8 @@ pressed_shade : Tones → List Halo
 
 lifted_shade : Tones → List Halo
   t ↦ [cast t 1.0 2.5 (-0.5) 0.1, cast t 4.0 10.0 (-2.0) 0.12]
+
+test chosen_mode from "crates/editor-core/src/core/settings.rs, EditorPreferences::decode"
+  Obj [("theme", Str "light"), ("dark_mode", Flag True)]   ↦ Some Light
+  Obj [("dark_mode", Flag False)]                          ↦ Some Light
+  Obj [("theme", Str "system"), ("dark_mode", Flag True)]  ↦ None

@@ -1,0 +1,98 @@
+gives Evidence ⊎, predicted, language_in
+
+use client/pages/settings/speech/countries (spoken_in)
+use client/pages/settings/speech/languages (languages)
+use std/data/list (any, drop, find_first, flat_map, numbered, sum)
+use std/number/float (maximum)
+use std/text/text (lower, replace, split)
+
+Evidence = Shown {language : Text, rank : ℤ} ⊎ Located Text
+
+Source = System ⊎ Location
+
+Weighed = Weighed {source : Source, language : Text, weight : F64}
+
+english = "en"
+
+supporting = 0.25
+
+corroboration = 0.3
+
+predicted : List Evidence → Maybe Text
+  evidence ↦ fold languages (None, 0.0) ((best, most), (language, _) ↦
+          score language weighed ▷ (found ↦ found > most ▷ (
+              True  ↦ (Some language, found);
+              False ↦ (best, most))))
+      ▷ ((best, _) ↦ best)
+      where weighed = flat_map evidence (one ↦ weights one (place_in evidence))
+
+place_in : List Evidence → List (Text × F64)
+  evidence ↦ flat_map evidence (Located country ↦ spoken_in country; _ ↦ [])
+
+weights : Evidence × List (Text × F64) → List Weighed
+  Shown language rank, place  ↦
+      [Weighed System language (adjusted language (3.0 * halved rank) place)]
+  Located country, _          ↦
+      map (spoken_in country) ((language, share) ↦ Weighed Location language (2.0 * share))
+
+halved : ℤ → F64
+  trust finishes
+  rank  ↦ 1.0   when rank ≤ 0
+  rank  ↦ 0.5 * halved (rank - 1)
+
+adjusted : Text × F64 × List (Text × F64) → F64
+  language, weight, []     ↦ language = english ▷ (True ↦ weight * 0.15; False ↦ weight)
+  language, weight, place  ↦
+      (language = english, find_first place ((spoken, _) ↦ spoken = language)) ▷ (
+          (True, Some (_, share)) ↦ weight * (0.1 + 0.25 * share);
+          (True, None)            ↦ weight * 0.1;
+          (False, Some _)         ↦ weight;
+          (False, None)           ↦ weight * 1.5)
+
+score : Text × List Weighed → F64
+  language, weighed ↦ raw * (1.0 + corroboration * maximum 0.0 (float backing - 1.0))
+      where of_source = (source ↦ fold weighed 0.0 (so_far, one ↦
+                one.language = language ∧ one.source = source ▷ (
+                    True  ↦ so_far + one.weight;
+                    False ↦ so_far))),
+            raw       = of_source System + of_source Location,
+            backing   = #(keep [System, Location] (source ↦
+                of_source source ≥ supporting ∧ (language ≠ english ∨ source = Location)))
+
+language_in : Text → Maybe Text
+  tag ↦ split (replace (lower tag) "_" "-") "-" ▷ (
+      "zh" ∷ rest ↦ any rest (region ↦ region = "hk" ∨ region = "mo") ▷ (
+          True  ↦ Some "yue";
+          False ↦ Some "zh");
+      code ∷ _    ↦ known code;
+      []          ↦ None)
+
+known : Text → Maybe Text
+  code ↦ find_first languages ((language, _) ↦ language = usual code) ▷ (
+      Some (language, _) ↦ Some language;
+      None               ↦ None)
+
+usual : Text → Text
+  "nb"   ↦ "no"
+  "nno"  ↦ "nn"
+  "iw"   ↦ "he"
+  "in"   ↦ "id"
+  "jv"   ↦ "jw"
+  "fil"  ↦ "tl"
+  "ji"   ↦ "yi"
+  "mo"   ↦ "ro"
+  "sh"   ↦ "sr"
+  "cmn"  ↦ "zh"
+  code   ↦ code
+
+test predicted from "crates/editor-speech/tests/prediction.rs"
+  [Shown "en" 0, Shown "no" 1, Located "NO"]  ↦ Some "no"
+  [Shown "en" 0, Located "NO"]                ↦ Some "no"
+  [Shown "en" 0, Located "US"]                ↦ Some "en"
+  [Shown "en" 0]                              ↦ Some "en"
+  []  ↦ None
+
+test language_in from "crates/editor-speech/src/language.rs, from_tag"
+  "nb-NO"       ↦ Some "no"
+  "zh_Hant_HK"  ↦ Some "yue"
+  "C"           ↦ None

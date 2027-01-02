@@ -1,0 +1,94 @@
+gives chord_from, label
+
+use api/setting (Chord)
+use element (Stroke)
+use std/data/list (find_first, numbered)
+use std/text/text (characters, lower, upper)
+
+printable = "asdfhgzxcv\0bqwerty123465=97-80]ou[ip\0lj'k;\\,/nm.\0 \u{60}"
+
+Named = Named {code : 0‥65535, stroke : Text, label : Text}
+
+named : List Named = [
+    Named 36 "return" "Enter",
+    Named 48 "tab" "Tab",
+    Named 49 "space" "Space",
+    Named 51 "backspace" "Backspace",
+    Named 53 "escape" "Esc",
+    Named 115 "home" "Home",
+    Named 119 "end" "End",
+    Named 117 "delete" "Delete",
+    Named 116 "page up" "Page up",
+    Named 121 "page down" "Page down",
+    Named 123 "left" "Left",
+    Named 124 "right" "Right",
+    Named 125 "down" "Down",
+    Named 126 "up" "Up"]
+
+functions =
+    [122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111, 105, 107, 113, 106, 64, 79, 80, 90]
+
+chord_from : Stroke → Maybe Chord
+  Stroke "d" False True False True  ↦ None
+  stroke                            ↦ find_first named (one ↦ one.stroke = stroke.key) ▷ (
+      Some one ↦ one.code = 49 ∧ ¬ is_held stroke ▷ (
+          True  ↦ None;
+          False ↦ Some (Chord one.code (flags_of stroke)));
+      None     ↦ is_held stroke ▷ (True ↦ lettered stroke; False ↦ None))
+
+is_held : Stroke → Bool
+  stroke ↦ stroke.command ∨ stroke.control ∨ stroke.option
+
+lettered : Stroke → Maybe Chord
+  stroke ↦ characters (lower stroke.key) ▷ (
+      [letter] ↦ letter = '\0' ▷ (
+          True  ↦ None;
+          False ↦ find_first (numbered (characters printable)) ((_, known) ↦ known = letter) ▷ (
+              Some (code, _) ↦ Some (Chord (code mod 65536) (flags_of stroke));
+              None           ↦ None));
+      _        ↦ None)
+
+flags_of : Stroke → 0‥255
+  stroke ↦ (bit stroke.shift 1 + bit stroke.control 2 + bit stroke.option 4 + bit stroke.command 8)
+      mod 256
+
+bit : Bool × ℤ → ℤ
+  True, worth  ↦ worth
+  False, _     ↦ 0
+
+label : Chord → Text
+  Chord code flags ↦ join
+      (map
+              (keep [(2, "Ctrl"), (4, "Alt"), (1, "Shift"), (8, "Win")] ((worth, _) ↦
+                  flags / worth mod 2 = 1))
+              ((_, name) ↦ name) ⧺ [key_label code])
+      " + "
+
+key_label : ℤ → Text
+  code ↦ find_first named (one ↦ one.code = code) ▷ (
+      Some one ↦ one.label;
+      None     ↦ find_first (numbered functions) ((_, key) ↦ key = code) ▷ (
+          Some (n, _) ↦ "F" ⧺ decimal (n + 1);
+          None        ↦ printed_label code))
+
+printed_label : ℤ → Text
+  code ↦ find_first (numbered (characters printable)) ((n, _) ↦ n = code) ▷ (
+      Some (_, letter) ↦ letter = '\0' ▷ (
+          True  ↦ "Key " ⧺ decimal code;
+          False ↦ upper (text letter));
+      None             ↦ "Key " ⧺ decimal code)
+
+recorded : Stroke → Text
+  stroke ↦ chord_from stroke ▷ (Some chord ↦ label chord; None ↦ "")
+
+test recorded from "crates/editor-aqua/src/shell/root/desktop/keys.rs, shortcut"
+  Stroke "c" True False False False        ↦ "Win + C"
+  Stroke "c" False False False True        ↦ ""
+  Stroke "left" False True False True      ↦ "Ctrl + Shift + Left"
+  Stroke "d" False True False True         ↦ ""
+  Stroke "return" False False False False  ↦ "Enter"
+
+test key_label from "crates/artisan-api/src/desktop.rs, Chord::label"
+  122  ↦ "F1"
+  10   ↦ "Key 10"
+  43   ↦ ","
