@@ -1,0 +1,166 @@
+gives engine_page
+
+use api/engine (EngineId, display_name, engines, pools_accounts)
+use api/install (InstallState)
+use api/plan (PlanReading, plan_label)
+use api/sign_in as signing
+use client/entry/state (type EntryMessage)
+use client/entry/state as entry
+use client/entry/glyphs as brands
+use client/icons as icons
+use client/icons (icon)
+use client/models/menu (mark)
+use client/models/engines (EngineCard, PooledAccount, card_of)
+use client/pages/settings/controls (say, told_problem)
+use client/pages/settings/engines/state (EnginesMessage, is_busy, login_of, shows_form, trouble_of)
+use client/pages/settings/engines/view (account_form)
+use client/pages/settings/glyphs as glyphs
+use client/pages/settings/kit (Weight, Face, button, raised_card, stacked)
+use client/pages/settings/requests (Problem)
+use client/pages/settings/state (SettingsMessage)
+use client/parts (full, none, column, filling)
+use client/state (State, Message)
+use client/theme (Tones)
+use client/words as words
+use element (Element, Lettering, box, phrase)
+use flex (Pack)
+use layout (Length, Sides, Align, Frame, frame, even)
+use std/data/list (any, flat_map)
+use text/paragraph (Flowing)
+
+engine_page : Tones × State → Element Message
+  t, state ↦ stacked 12.0
+      (box (frame {width = full, gap = Pixels 12.0, shrink = 0.0})
+              (map engines (engine ↦ engine_card t state engine))
+          ∷ flat_map engines (engine ↦ details t state engine))
+
+engine_card : Tones × State × EngineId → Element Message
+  t, state, engine ↦ box (column {grow = 1.0, basis = none, least_width = none}) [raised_card t 18.4
+      t.sheet (column {width = full, padding = even 8.0, shrink = 0.0})
+      [
+          box (frame {padding = even 12.0, shrink = 0.0}) [phrase (display_name engine)
+              words.heading],
+          raised_card t 10.4 t.card
+              (column {
+                  width = full,
+                  height = Pixels 172.0,
+                  margin = Sides none (Pixels 8.0) none none,
+                  padding = even 12.0,
+                  shrink = 0.0})
+              ([logo t state engine card] ⧺ control t state engine card)]]
+      where card = card_of state.book.engines engine
+
+logo : Tones × State × EngineId × Maybe EngineCard → Element Message
+  t, _, engine, card ↦ box (filling {width = full, align = Centred, pack = AtMiddle}) [
+      emblem t engine,
+      (card ▷ (Some one ↦ caption_of one; None ↦ None)) ▷ (
+          Some text ↦ box (frame {pinned = Some (Sides none Auto none none), pack = AtMiddle}) [phrase
+              text ((words.within words.caption t.muted) {flowing = Some Trimmed})];
+          None      ↦ box (frame {pinned = Some (Sides none Auto none none)}) [])]
+
+emblem : Tones × EngineId → Element Message
+  t, OpenCode  ↦ icon brands.opencode 64.0 t.text
+  t, engine    ↦ mark t engine 64.0
+
+caption_of : EngineCard → Maybe Text
+  card ↦ card.install ▷ (
+      Failed _      ↦ Some "Download failed";
+      Installed _ _ ↦ flat_map (states card) account_words ▷ (
+          []           ↦ None;
+          [one]        ↦ Some one;
+          first ∷ more ↦ Some (first ⧺ " +" ⧺ decimal (#more)));
+      _             ↦ None)
+
+states : EngineCard → List signing.SignInState
+  card ↦ card.sign_in ∷ map card.accounts (one ↦ one.sign_in)
+
+account_words : signing.SignInState → List Text
+  signing.SignedIn account plan  ↦ [(account ▷ (Some name ↦ name; None ↦ "Signed in"))
+      ⧺ (plan ▷ (Some (Known known) ↦ " · " ⧺ plan_label known; _ ↦ ""))]
+  signing.Unknown                ↦ ["Checking accounts…"]
+  signing.LoggingIn _ _ _        ↦ ["Signing in…"]
+  _                              ↦ []
+
+control : Tones × State × EngineId × Maybe EngineCard → List (Element Message)
+  t, state, engine, card ↦ card ▷ (
+      Some one ↦ one.install ▷ (
+          Installed _ _ ↦ entry.is_selected state.entry engine ▷ (
+              False ↦ [wide
+                  (button t (key "enable") Secondary (Words "Enable") True
+                      (AtEntry (entry.Selecting engine)))];
+              True  ↦ connect t state one);
+          Downloading _ received total ↦ [waiting (progress received total)];
+          Verifying _   ↦ [waiting "Verifying…"];
+          Failed _      ↦ [retry];
+          Absent        ↦ absent);
+      None     ↦ absent)
+      where known   = state.pages.settings.engines,
+            busy    = is_busy known engine,
+            key     = (word ↦ "entry " ⧺ word ⧺ " " ⧺ display_name engine),
+            fetch   = AtEntry (entry.Fetching engine),
+            waiting = (text ↦ wide (button t (key "wait") Secondary (Words text) False fetch)),
+            retry   = wide
+                (button t (key "install") Primary (Marked icons.refresh "Retry") (¬ busy) fetch),
+            absent  = (trouble_of known engine ≠ None, busy) ▷ (
+                (True, _)      ↦ [retry];
+                (False, True)  ↦ [waiting "Installing…"];
+                (False, False) ↦ [wide
+                    (button t (key "install") Primary (Marked glyphs.download "Download") True
+                        fetch)])
+
+connect : Tones × State × EngineCard → List (Element Message)
+  t, state, card ↦ login_of card ≠ None ∨ (is_connected ∧ ¬ pools_accounts card.engine) ▷ (
+      True  ↦ [];
+      False ↦ [wide
+          (button t ("entry connect " ⧺ display_name card.engine)
+              (is_connected ▷ (True ↦ Secondary; False ↦ Primary))
+              (Marked glyphs.user "Add account")
+              (¬ is_busy state.pages.settings.engines card.engine)
+              (say (InEngines (AddingAccount card.engine))))])
+      where is_connected = is_signed_in card.sign_in
+
+is_signed_in : signing.SignInState → Bool
+  signing.SignedIn _ _  ↦ True
+  _                     ↦ False
+
+wide : Element Message → Element Message
+  one ↦ one {frame = one.frame {width = full, margin = Sides none (Pixels 4.0) none none}}
+
+progress : ℤ × Maybe ℤ → Text
+  received, Some total  ↦ decimal (received * 100 / total) ⧺ "%"   when total > 0
+  received, _           ↦ decimal (received / 1000000) ⧺ " MB"
+
+details : Tones × State × EngineId → List (Element Message)
+  t, state, engine ↦ card_of state.book.engines engine ▷ (
+      None      ↦ told t state (trouble_of state.pages.settings.engines engine);
+      Some card ↦ shows_form state.pages.settings.engines card ▷ (
+          True  ↦ [];
+          False ↦ key_offer t state card ⧺ told t state (trouble_with state card)))
+
+told : Tones × State × Maybe Problem → List (Element Message)
+  t, state, problem ↦ problem ▷ (Some why ↦ [told_problem t state why []]; None ↦ [])
+
+trouble_with : State × EngineCard → Maybe Problem
+  state, card ↦ (trouble_of state.pages.settings.engines card.engine, card.install) ▷ (
+      (None, Failed why) ↦ Some (Problem why None);
+      (trouble, _)       ↦ trouble)
+
+key_offer : Tones × State × EngineCard → List (Element Message)
+  t, state, card ↦ offers_key card ▷ (
+      True  ↦ [box (column {width = full, align = Centred, shrink = 0.0}) [button t "entry key"
+          Quiet (Words ("Use an API key for " ⧺ display_name card.engine))
+          (¬ is_busy state.pages.settings.engines card.engine) (say (InEngines OpeningKey))]];
+      False ↦ [])
+
+offers_key : EngineCard → Bool
+  card ↦ card.engine = Codex
+      ∧ ¬ is_signed_in card.sign_in
+      ∧ login_of card = None
+      ∧ (card.install ▷ (Installed _ _ ↦ True; _ ↦ False))
+
+shares : List (ℤ × Maybe ℤ) → List Text
+  all ↦ map all ((received, total) ↦ progress received total)
+
+test shares from "editor-aqua src/shell/entry/setup/view/engines.rs progress"
+  [(50, Some 200), (199, Some 200)]     ↦ ["25%", "99%"]
+  [(2500000, None), (2500000, Some 0)]  ↦ ["2 MB", "2 MB"]

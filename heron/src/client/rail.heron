@@ -1,4 +1,5 @@
-gives rail, folding, Berth ⊎, threads_here, indicator, query_field, destinations
+gives rail, folding, Berth ⊎, threads_here, indicator, query_field, destinations, still_mark,
+    lettered_mark
 
 use api/engine (EngineId)
 use api/thread (Project, Thread)
@@ -12,6 +13,8 @@ use client/icons (icon, whole)
 use client/lamp (lamp)
 use client/portrait (portrait)
 use client/parts (full, none, column, filling, growing, at, behind, same, pressing, floating)
+use client/notices/rail_notices (rail_notices)
+use client/notices/warnings (Search)
 use client/pages/pages (Page)
 use client/shapes (pane, ridge)
 use client/sidebar/fold (Nudge, width, blend, is_open, is_seeking, shut_width)
@@ -29,7 +32,7 @@ use layout (Length, Sides, Align, Frame, frame, even)
 use plan (Stop)
 use std/data/list (flat_map, numbered)
 use std/number/float (minimum)
-use std/text/text (from_characters)
+use std/text/text (characters, from_characters)
 use text/paragraph (Flowing)
 use vector/drawing (Drawing)
 
@@ -52,7 +55,15 @@ tree : Tones × State × Berth → Element Message
   t, state, berth ↦ box (filling {clips = True}) (is_seeking state.sidebar ▷ (
       True  ↦ [];
       False ↦ map (above t state berth) (part ↦ folding state part) ⧺ stack t state berth.wide
-          ⧺ [folding state (threads_here t state berth)]))
+          ⧺ map (held_threads t state berth) (part ↦ folding state part)))
+
+held_threads : Tones × State × Berth → List (Element Message)
+  t, state, berth ↦ rail_notices t state ▷ (
+      []      ↦ [threads];
+      notices ↦ threads {
+              frame = threads.frame {grow = 0.0, shrink = 1.0, height = Auto, least_height = none}}
+          ∷ notices ⧺ [box filling []])
+      where threads = threads_here t state berth
 
 threads_here : Tones × State × Berth → Element Message
   t, state, berth ↦ (box
@@ -93,8 +104,8 @@ wordmark : State → Element Message
       {entered = Some (Folding (Hovered True)), exited = Some (Folding (Hovered False))}
 
 rows_of : List (List (Maybe Char)) × List F64 → List (Element Message)
-  row ∷ rest, line ∷ more  ↦
-      mark_row (flat_map row (cell ↦ cell ▷ (Some c ↦ [c]; None ↦ []))) line ∷ rows_of rest more
+  row ∷ rest, line ∷ more  ↦ mark_row (letter ↦ letter)
+          (flat_map row (cell ↦ cell ▷ (Some c ↦ [c]; None ↦ []))) line ∷ rows_of rest more
   _, _                     ↦ []
 
 folding : State × Element Message → Element Message
@@ -114,7 +125,7 @@ listing : Tones × State × Berth → List (Element Message)
 
 results : Tones × State × Berth → List (Element Message)
   t, state, berth ↦ (by_title, state.hits) ▷ (
-      ([], []) ↦ [nothing t];
+      ([], []) ↦ state.search ▷ (Searched _ ↦ [nothing t]; _ ↦ []);
       (_, [])  ↦ titles;
       _        ↦ titles ⧺ [in_messages t berth (by_title ≠ [])]
           ⧺ map state.hits (hit ↦ hit_row t berth hit))
@@ -218,9 +229,17 @@ lead : Element Message → Element Message
           padding = Sides (Pixels 8.0) none (Pixels 8.0) none})
       [inside]
 
-mark_row : List Char × F64 → Element Message
-  all, line ↦ box (frame {height = Pixels line, pack = AtMiddle})
-      (map all (c ↦ phrase (from_characters [c]) (words.wordmark line)))
+still_mark : Element Message = lettered_mark 18.3 52.21 (letter ↦ letter)
+
+lettered_mark : F64 × F64 × (Element Message → Element Message) → Element Message
+  left, top, worn ↦ box (column {pinned = Some (at left top), align = Centred}) [
+      mark_row worn (characters "AR") 23.288,
+      mark_row worn (characters "TIS") 26.24,
+      mark_row worn (characters "AN") 22.96]
+
+mark_row : (Element Message → Element Message) × List Char × F64 → Element Message
+  worn, all, line ↦ box (frame {height = Pixels line, pack = AtMiddle})
+      (map all (c ↦ worn (phrase (from_characters [c]) (words.wordmark line))))
 
 entry : Tones × Berth × Drawing × Text → Element Message
   t, berth, drawing, name ↦ box

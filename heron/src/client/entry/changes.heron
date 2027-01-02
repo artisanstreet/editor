@@ -1,0 +1,72 @@
+gives Changes ⊎, Draft ⊎, Call ⊎, changes_of, is_empty, calls_of
+
+use api/engine (EngineId, enabled_setting, engine_name)
+use api/setting (is_on, setting_named, switch_in)
+use client/models/offers (Saved)
+use std/data/list (flat_map, find_first)
+use std/format/json (Json, member)
+
+Draft   = Draft {
+    switches : List (Text × Bool),
+    engines : List EngineId,
+    preferred : Maybe EngineId,
+    words : Text}
+Changes = Changes {switches : List (Text × Bool), engine : Maybe EngineId, words : Maybe (ℤ × Text)}
+Call    = Call {path : Text, body : Json, headline : Text}
+
+changes_of : Draft × Json × Maybe EngineId × Maybe (ℤ × Text) → Changes
+  draft, settings, default, written ↦ Changes {
+      switches = keep draft.switches ((key, is_wanted) ↦
+              is_on (switch_in key (member settings key)) ≠ is_wanted)
+          ⧺ flat_map draft.engines (engine ↦
+              member settings (enabled_setting engine) = Some (Flag False) ▷ (
+                  True  ↦ [(enabled_setting engine, True)];
+                  False ↦ [])),
+      engine = draft.preferred = default ▷ (True ↦ None; False ↦ draft.preferred),
+      words = written ▷ (
+          Some (version, text) ↦ text = draft.words ▷ (
+              True  ↦ None;
+              False ↦ Some (version, draft.words));
+          None                 ↦ None)}
+
+is_empty : Changes → Bool
+  changes ↦ changes = Changes [] None None
+
+calls_of : Changes → List Call
+  changes ↦ map changes.switches ((key, is_wanted) ↦
+          Call ("/settings/" ⧺ key) (Flag is_wanted) ("Couldn't save " ⧺ label_of key ⧺ "."))
+      ⧺ (changes.engine ▷ (
+          Some engine ↦ [Call ("/engines/" ⧺ engine_name engine ⧺ "/default-access") (Str "full")
+              "Couldn't save your default engine."];
+          None        ↦ []))
+      ⧺ (changes.words ▷ (
+          Some (version, text) ↦ [Call "/prompt"
+              (Obj [("base_version", Whole version), ("text", Str text)])
+              "Couldn't save your instructions."];
+          None                 ↦ []))
+
+label_of : Text → Text
+  key ↦ setting_named key ▷ (Some setting ↦ setting.label; None ↦ key)
+
+saved : Draft → List Text
+  draft ↦ map
+      (calls_of
+          (changes_of draft
+              (Obj [
+                  ("suggestions", Flag True),
+                  ("claude_enabled", Flag False),
+                  ("codex_enabled", Flag True)])
+              (Some Claude) (Some (3, "Be brief."))))
+      (call ↦ call.path)
+
+untouched = Draft [] [] (Some Claude) "Be brief."
+
+test saved from "editor-aqua src/shell/entry/setup/save.rs"
+  untouched  ↦ []
+  untouched {switches = [("suggestions", True)]}               ↦ []
+  untouched {switches = [("suggestions", False)]}              ↦ ["/settings/suggestions"]
+  untouched {engines = [Claude, Codex, OpenCode]}              ↦ ["/settings/claude_enabled"]
+  untouched {preferred = None}                                 ↦ []
+  untouched {preferred = Some Codex}                           ↦ ["/engines/codex/default-access"]
+  untouched {words = "", switches = [("suggestions", False)]}  ↦
+      ["/settings/suggestions", "/prompt"]

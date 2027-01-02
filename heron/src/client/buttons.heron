@@ -1,4 +1,4 @@
-gives Weight ⊎, button, pictured, small, bare, subtle, round_button
+gives Weight ⊎, button, compact, pictured, small, bare, subtle, round_button
 
 use client/icons (icon)
 use client/parts (behind, same, pressing)
@@ -39,6 +39,12 @@ pictured : Tones × Weight × Maybe Drawing × Text × Bool × Message → Eleme
                         (words.label {
                             weight = Some 500,
                             ink = weight ▷ (Primary ↦ Some (Solid white); _ ↦ None)})])
+
+compact : Tones × Text × Message → Element Message
+  t, words_on, message ↦ button t Neutral words_on True message ▷ (one ↦ one {
+      frame = one.frame {
+          height = Pixels 28.0,
+          padding = Sides (Pixels 9.0) (Pixels 0.0) (Pixels 9.0) (Pixels 0.0)}})
 
 worn : Tones × Weight × Bool → Look
   t, Primary, False  ↦ look {radii = same 6.4, halos = pressed_shade t}

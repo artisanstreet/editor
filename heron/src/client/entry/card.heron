@@ -1,0 +1,253 @@
+gives card, legal_well
+
+use client/entry/feedback (Feedback, feedback_of, is_locked, is_cancellable, asks_code)
+use client/entry/glyphs as glyphs
+use client/entry/state (type EntryMessage)
+use client/entry/state as entry
+use client/icons as icons
+use client/icons (icon)
+use client/pages/settings/account/state (AccountMessage, Phase, Provider)
+use client/pages/settings/account/view (instruction)
+use client/pages/settings/carve (carve, sunken)
+use client/pages/settings/controls (say)
+use client/pages/settings/kit (Weight, Face, raised_card, typed)
+use client/pages/settings/state (SettingsMessage)
+use client/parts (full, none, column, growing, behind, same, pressing)
+use client/shapes (ridge, rounded)
+use client/state (State, Message)
+use client/talk/inline (led_by)
+use client/theme (Tones, Mode, black, field_shade, raised, veiled, white)
+use client/words as words
+use colour (Colour, in_bytes)
+use element (
+    Element, Content, Mark, Paint, Halo, Lettering, Look, Role, Run, Touch, forever, inherited,
+    look, box, phrase)
+use flex (Pack)
+use geometry (Rect, Placing, Linear, still)
+use layout (Length, Sides, Align, Frame, frame, even)
+use std/data/list (numbered)
+use std/number/float (show_float)
+use text/paragraph (Flowing)
+use vector/brush (Brush, Step)
+use vector/drawing (Drawing, Shape, Inking, tinted)
+use vector/path (Command)
+use vector/stroke (Cap, Join, Pen)
+
+act : AccountMessage → Message
+  message ↦ say (InAccount message)
+
+card : Tones × State → Element Message
+  t, state ↦ raised_card t 18.4 t.sheet
+      (column {width = Pixels 400.0, shrink = 0.0, padding = even 8.0})
+      [
+          box (frame {padding = even 16.0, shrink = 0.0}) [wordmark t],
+          box (column {width = full, margin = Sides none (Pixels 8.0) none none}) [raised_card t
+              10.4 t.card (column {width = full, padding = even 6.0, shrink = 0.0})
+              [state.pages.settings.account.phase ▷ (
+                  Approving code _ _ _ ↦ approving t code;
+                  phase                ↦ asks_code phase ▷ (
+                      True  ↦ code_page t state phase;
+                      False ↦ email_page t state phase))]]]
+
+wordmark : Tones → Element Message
+  t ↦ (box (frame {width = Pixels 44.0, height = Pixels 72.0, shrink = 0.0}) []) {
+      content = Sketch (tinted icons.wordmark_stacked (in_bytes t.text))}
+
+spread : F64 × List (Element Message) → List (Element Message)
+  space, all ↦ map (numbered all) ((n, one) ↦ n = 0 ▷ (
+      True  ↦ one;
+      False ↦ one {frame = one.frame {margin = Sides none (Pixels space) none none}}))
+
+stack : F64 × List (Element Message) → Element Message
+  space, all ↦ box (column {width = full, shrink = 0.0}) (spread space all)
+
+email_page : Tones × State × Phase → Element Message
+  t, state, phase ↦ box (column {width = full, padding = even 12.0, shrink = 0.0}) [stack 32.0 [
+      stack 12.0 [
+          stack 0.0
+              (entry_field t phase
+                      (typed t "sign in email" state.pages.settings.account.email
+                          "you@artisan.email" False words.label
+                          (text ↦ AtEntry (entry.Addressing text))
+                          (is_locked phase ▷ (
+                              True  ↦ None;
+                              False ↦ Some (AtEntry entry.Submitting))))
+                      (AtEntry entry.Submitting) ∷ told t (feedback_of phase state.entry.misspelt)),
+          divider t,
+          box (frame {width = full, gap = Pixels 12.0, shrink = 0.0})
+              (map [(Google, glyphs.google), (Github, glyphs.github)] ((provider, drawing) ↦
+                  key_face t (is_locked phase) ("sign in " ⧺ drawing.name)
+                      (growing {height = Pixels 36.0, basis = none}) [icon drawing 16.0 t.muted]
+                      (act (With provider)))),
+          wide_key t (is_locked phase) "sign in browser" icons.world "Continue in browser"
+              (act InBrowser)],
+      legal_well t]]
+
+code_page : Tones × State × Phase → Element Message
+  t, state, phase ↦ box (column {width = full, padding = even 12.0, shrink = 0.0}) [stack 16.0 [
+      stack 2.0 (titled t "Two-step verification" (phase ▷ (
+          Approved approval _  ↦ instruction approval.challenge;
+          Finishing approval _ ↦ instruction approval.challenge;
+          _                    ↦ ""))),
+      stack 0.0
+          (entry_field t phase
+                  (typed t "sign in code" state.pages.settings.account.code "123456" False
+                      words.label (text ↦ act (TypingCode text))
+                      (is_locked phase ▷ (True ↦ None; False ↦ Some (act FinishingUp))))
+                  (act FinishingUp) ∷ told t (feedback_of phase None)),
+      legal_well t]]
+
+approving : Tones × Text → Element Message
+  t, code ↦ stack 16.0 [
+      stack 8.0
+          (titled t "Check the code in your browser" "Only approve sign-in if both codes match."),
+      well t [box (frame {width = full, pack = AtMiddle}) [phrase code words.heading]],
+      wide_key t False "sign in cancel" icons.x "Cancel sign-in" (act StartingOver),
+      legal_well t]
+
+titled : Tones × Text × Text → List (Element Message)
+  t, title, text ↦
+      [phrase title (words.label {weight = Some 600, flowing = Some Folded}), caption t.muted text]
+
+caption : Colour × Text → Element Message
+  ink, text ↦ phrase text ((words.within words.caption ink) {flowing = Some Folded})
+
+told : Tones × Feedback → List (Element Message)
+  _, Silent       ↦ []
+  t, Wrongly why  ↦ [line t.danger why]
+  t, Well text    ↦ [line (pleased t) text]
+
+pleased : Tones → Colour
+  t ↦ t.mode ▷ (Dark ↦ Oklch 0.765 0.177 163.223 1.0; Light ↦ Oklch 0.508 0.118 165.612 1.0)
+
+line : Colour × Text → Element Message
+  ink, text ↦ box (column {width = full, padding = even 8.0, shrink = 0.0}) [caption ink text]
+
+entry_field : Tones × Phase × Element Message × Message → Element Message
+  t, phase, inside, sending ↦ box
+      (frame {width = full, height = Pixels 36.0, gap = Pixels 8.0, shrink = 0.0})
+      (box (growing {height = Pixels 36.0}) [
+              (box
+                  (growing {
+                      height = Pixels 36.0,
+                      align = Centred,
+                      padding = Sides (Pixels 8.0) none (Pixels 8.0) none})
+                  [inside, ridged t])
+                  {look = (_ ↦ (plate t) {halos = []})},
+              continue_key phase sending]
+          ∷ (¬ is_locked phase ∧ is_cancellable phase ▷ (
+              True  ↦ [key_face t False "sign in cancel"
+                  (frame {width = Pixels 36.0, height = Pixels 36.0, shrink = 0.0})
+                  [icon icons.x 16.0 t.text] (act StartingOver)];
+              False ↦ [])))
+
+plate : Tones → Look
+  t ↦ look {fill = Some (raised t t.sheet 1.0), radii = same 6.4, halos = field_shade t}
+
+ridged : Tones → Element Message
+  t ↦ behind (wide, tall ↦ [Drafted (ridge t wide tall 6.4) (Rect 0.0 0.0 wide tall)])
+
+continue_key : Phase × Message → Element Message
+  phase, sending ↦ (box (frame {width = Pixels 36.0, height = Pixels 36.0, shrink = 0.0}) []) {
+      key = Some "sign in continue",
+      role = Button,
+      pressed = (is_locked phase, is_cancellable phase) ▷ (
+          (True, True)  ↦ Some (act StartingOver);
+          (True, False) ↦ None;
+          (False, _)    ↦ Some sending),
+      lives = is_locked phase ▷ (True ↦ forever; False ↦ 0.0),
+      look = (touch ↦ look {
+          face = Some (_, _ ↦
+              map [Rect 0.0 (-6.0) 50.0 56.0, Rect (-6.0) 35.7 6.0 14.0] (part ↦ Within part [Glow
+                      (Rect (-6.0) 0.1 42.0 35.66) (same 6.34)
+                      (Halo (0.0, 1.5) 1.5 0.0 (veiled black 0.3) False)])
+                  ⧺ [Drafted glyphs.surface (Rect (-6.0) 0.1 42.0 35.66)] ⧺ glyph phase touch)})}
+
+glyph : Phase × Touch → List Mark
+  phase, touch ↦ (is_locked phase, is_cancellable phase ∧ touch.hovered) ▷ (
+      (False, _)    ↦ [Drafted glyphs.arrow (Rect 6.0 6.0 24.0 24.0)];
+      (True, True)  ↦ [Drafted (tinted icons.x (in_bytes white)) (Rect 10.0 10.0 16.0 16.0)];
+      (True, False) ↦ [
+          arc 0.18 [
+              Move (18.0, 11.2),
+              Arc (6.8, 6.8) 0.0 True True (18.0, 24.8),
+              Arc (6.8, 6.8) 0.0 True True (18.0, 11.2)],
+          Tilted (touch.age * 360.0) (18.0, 18.0) [arc 1.0 [
+              Move (18.0, 11.2),
+              Arc (6.8, 6.8) 0.0 False True (24.8, 18.0)]]])
+
+arc : F64 × List Command → Mark
+  strength, path ↦
+      Traced path (Drawn (Pen 2.4 Dome Round)) (Solid (in_bytes (veiled white strength)))
+
+divider : Tones → Element Message
+  t ↦ box
+      (frame {width = full, height = Pixels 24.0, gap = Pixels 12.0, align = Centred, shrink = 0.0})
+      [rule t, phrase "or" (words.within words.caption t.muted), rule t]
+
+rule : Tones → Element Message
+  t ↦ (box (growing {height = Pixels 2.0, basis = none}) []) {
+      content = Canvas (wide, _ ↦ [
+          Plate (Rect 0.0 0.0 wide 1.0) (same 0.0) (Solid (in_bytes shade)),
+          Plate (Rect 0.0 1.0 wide 1.0) (same 0.0) (Solid (in_bytes light))])}
+      where (shade, light) = t.mode ▷ (
+                Dark  ↦ (veiled black 0.22, veiled white 0.08);
+                Light ↦ (Oklch 0.21 0.034 264.665 0.08, veiled white 0.9))
+
+wide_key : Tones × Bool × Text × Drawing × Text × Message → Element Message
+  t, is_waiting, key, drawing, name, message ↦ key_face t is_waiting key
+      (frame {width = full, height = Pixels 36.0, gap = Pixels 8.0, shrink = 0.0})
+      [icon drawing 16.0 t.muted, phrase name words.label] message
+
+key_face : Tones × Bool × Text × Frame × List (Element Message) × Message → Element Message
+  t, is_waiting, key, place, inside, message ↦ (box (place {align = Centred, pack = AtMiddle})
+      ([
+              behind (wide, tall ↦ [Drafted (glowing t wide tall 6.4) (Rect 0.0 0.0 wide tall)]),
+              ridged t] ⧺ inside))
+      {
+          key = Some key,
+          role = Button,
+          pressed = is_waiting ▷ (True ↦ None; False ↦ Some message),
+          look = (_ ↦ plate t)}
+
+glowing : Tones × F64 × F64 × F64 → Drawing
+  t, wide, tall, radius ↦ Drawing {
+      name = join
+          ["key glow", t.mode ▷ (Dark ↦ "dark"; Light ↦ "light"), show_float wide, show_float tall]
+          " ",
+      view = Rect 0.0 0.0 wide tall,
+      contained = True,
+      precision = 16.0,
+      opacity = 1.0,
+      shapes = [Shape (rounded wide tall radius 0.0) (Filled False)
+          (Radiant middle middle (wide * 0.7)
+              [Step 0.0 (in_bytes (veiled white 0.07)), Step 0.7 (in_bytes (veiled white 0.0))]
+              (Placing (Linear 1.0 0.0 0.0 (1.0 / squash)) 0.0 (low - low / squash)))
+          still]}
+      where low    = tall * 1.15,
+            middle = (wide * 0.5, low),
+            squash = (tall * 1.1) / (wide * 0.7)
+
+well : Tones × List (Element Message) → Element Message
+  t, inside ↦ (box (column {width = full, padding = even 8.0, shrink = 0.0}) inside) {
+      look = (_ ↦ look {fill = Some (Solid (carve t).well), radii = same 6.4, halos = sunken t})}
+
+legal_well : Tones → Element Message
+  t ↦ well t [(box (frame {width = full}) []) {
+      lettering = (words.within words.caption t.muted) {flowing = Some Folded},
+      content = Phrase (map legal ((text, link) ↦ Run text (link ▷ (
+          Some _ ↦ inherited {ink = Some (Solid t.link)};
+          None   ↦ inherited)))),
+      leads = (byte ↦ led_by (spots legal 0) (url ↦ say (Following url)) byte)}]
+
+legal : List (Text × Maybe Text) = [
+    ("By using Artisan Street services, you agree to our ", None),
+    ("Terms of Service", Some "https://artisan.st/terms"),
+    (" and ", None),
+    ("Privacy Policy", Some "https://artisan.st/privacy"),
+    (".", None)]
+
+spots : List (Text × Maybe Text) × ℤ → List (ℤ × ℤ × Text)
+  [], _                    ↦ []
+  (text, link) ∷ rest, at  ↦ (link ▷ (Some url ↦ [(at, until, url)]; None ↦ [])) ⧺ spots rest until
+      where until = at + #(bytes text)

@@ -1,11 +1,12 @@
-gives Noting, file_read, file_changed, turned_to_host
+gives Noting, file_read, file_changed, turned_to_host, host_dropped
 
 use std/data/bytes (lossy_text)
 use std/format/json (Json)
 use std/system/file (LockMode)
 use files/lock (Locking, locked, unlocked)
 use files/private (Staging, stored_private)
-use json (read, with_member, written)
+use json (items_at, read, text_at, with_member, written)
+use std/data/list (any)
 use trouble (reason)
 
 ports Noting = Locking, Staging, read_bytes
@@ -19,6 +20,17 @@ file_read : Text → Task Json ✗ Text needs read_bytes
           content    ⇒ answer (members_in path (lossy_text content));
           ✗ NoFile _ ⇒ answer (Obj []);
           ✗ why      ✗ reason why)
+
+host_dropped : Text → Task Json ✗ Text needs Noting
+  folder ⇒ ⇒ file_changed (folder ⧺ "/hosts.json") without_last
+
+without_last : Json → Json
+  hosts ↦ with_member hosts "hosts" (Arr (keep all (host ↦ text_at host "id" ≠ gone)))
+      where all  = items_at hosts "hosts" ▷ (Some all ↦ all; None ↦ []),
+            last = text_at hosts "last",
+            gone = any all (host ↦ text_at host "id" = last) ▷ (
+                True  ↦ last;
+                False ↦ all ▷ (host ∷ _ ↦ text_at host "id"; [] ↦ None))
 
 members_in : Text × Text → Json ✗ Text
   path, content ↦ read content
@@ -41,3 +53,15 @@ rewritten : Text × (Json → Json) → Task Json ✗ Text needs Noting
 
 turned_to_host : Text × Text → Task Json ✗ Text needs Noting
   folder, id ⇒ ⇒ file_changed (folder ⧺ "/hosts.json") (hosts ↦ with_member hosts "last" (Str id))
+
+left_after : List Text × Text → List (Maybe Text)
+  ids, last ↦ without_last
+          (Obj [("hosts", Arr (map ids (id ↦ Obj [("id", Str id)]))), ("last", Str last)])
+      ▷ (hosts ↦ items_at hosts "hosts" ▷ (
+          Some all ↦ map all (host ↦ text_at host "id");
+          None     ↦ []))
+
+test left_after from "editor-core src/core/store.rs, Core::pair_again"
+  (["a", "b"], "b")  ↦ [Some "a"]
+  (["a", "b"], "z")  ↦ [Some "b"]
+  ([], "z")          ↦ []

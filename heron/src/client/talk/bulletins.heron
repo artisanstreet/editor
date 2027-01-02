@@ -1,5 +1,5 @@
 gives Bulletin ⊎, Tint ⊎, Sign ⊎, Recovery ⊎, Ailment ⊎, Remedy ⊎, Piece ⊎, diagnosed, notified,
-    compaction_failed
+    compaction_failed, moment
 
 use api/engine (EngineId, display_name)
 use content (Content, inline_text)

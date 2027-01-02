@@ -22,7 +22,7 @@ BlockMessage = Probed Text ℤ
              ⊎ Dropped
              ⊎ Zoomed Text Span
              ⊎ Unzoomed Text
-             ⊎ Sized Text F64
+             ⊎ StretchedTo Text F64
              ⊎ Focused Text ℤ
 
 untouched : Handling = Handling None empty empty empty None empty empty
@@ -36,7 +36,7 @@ handled : Handling × BlockMessage → Handling
   h, Dropped            ↦ h {pull = None}
   h, Zoomed key span    ↦ h {pull = None, pointed = None, zooms = put h.zooms key span}
   h, Unzoomed key       ↦ h {pull = None, zooms = drop h.zooms key}
-  h, Sized key width    ↦ h {widths = put h.widths key width}
+  h, StretchedTo key width    ↦ h {widths = put h.widths key width}
   h, Focused key at     ↦ h {pointed = None, focuses = put h.focuses key at}
 
 toggled : List ℤ × ℤ → List ℤ
@@ -67,7 +67,7 @@ width_in : Handling × Text × F64 → F64
 sizing : Handling × Text → (F64 × F64 → Maybe BlockMessage)
   h, key ↦ (width, _ ↦ magnitude (width - width_in h key 0.0) < 0.5 ▷ (
       True  ↦ None;
-      False ↦ Some (Sized key width)))
+      False ↦ Some (StretchedTo key width)))
 
 focus_in : Handling × Text → ℤ
   h, key ↦ find h.focuses key ▷ (Some at ↦ at; None ↦ 0)

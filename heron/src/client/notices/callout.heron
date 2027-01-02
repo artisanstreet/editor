@@ -1,0 +1,18 @@
+gives callout
+
+use client/icons as icons
+use client/icons (icon)
+use client/parts (column, growing, same)
+use client/theme (Tones, veiled)
+use client/words as words
+use element (Element, Paint, look, box, phrase)
+use layout (Length, Align, Frame, frame, even)
+use text/paragraph (Flowing)
+
+callout : ∀ M. Tones × Text × List (Element M) → Element M
+  t, why, actions ↦ (box (growing {align = Leading, gap = Pixels 8.0, padding = even 12.0}) [
+      box (frame {height = Pixels 20.0, align = Centred, shrink = 0.0}) [icon icons.alert_triangle
+          16.0 (veiled t.danger 0.8)],
+      box (growing {flow = column.flow, align = Leading, line_gap = Pixels 8.0})
+          (phrase why ((words.within words.label t.danger) {flowing = Some Folded}) ∷ actions)])
+      {look = (_ ↦ look {radii = same 10.4, fill = Some (Solid (veiled t.danger 0.1))})}

@@ -106,6 +106,9 @@ AccountMessage = Glimpsing
                ⊎ StartingOver
                ⊎ FinishingUp
                ⊎ GoingOnline
+               ⊎ StayingLocal
+               ⊎ LeavingLocal
+               ⊎ SettledIn
                ⊎ Remembered {saved : Saved, device : Text}
                ⊎ Unrestored Text
                ⊎ Unlocked (Maybe Text)
@@ -346,12 +349,18 @@ step : Account × AccountMessage → Account × List AccountErrand
   account, StartingOver                     ↦ (signing_as (account {code = ""}) SignedOut, [])
   account, FinishingUp                      ↦ finishing account
   account, GoingOnline                      ↦ account.local ▷ (
-      Active allows ↦ (
-          account {local = Upgrading allows, phase = SignedOut, last = None},
-          [Jot "Couldn't save your account choice on this computer." [(
-              "local",
-              local_json (Upgrading allows))]]);
+      Active allows ↦ living (account {phase = SignedOut, last = None}) (Upgrading allows);
       _             ↦ (account, []))
+  account, StayingLocal                     ↦ (account.local, account.phase) ▷ (
+      (Online, SignedOut) ↦ living account SettingUp;
+      _                   ↦ (account, []))
+  account, LeavingLocal                     ↦ account.local = SettingUp ▷ (
+      True  ↦ living account Online;
+      False ↦ (account, []))
+  account, SettledIn                        ↦ (account.local, account.phase) ▷ (
+      (SettingUp, _)            ↦ living account (Active False);
+      (Upgrading _, SignedIn _) ↦ living account Online;
+      _                         ↦ (account, []))
   account, Remembered saved device          ↦ account.phase = Unread ▷ (
       True  ↦ restored (account {device, server = saved.server, local = saved.local}) saved;
       False ↦ (account, []))
@@ -392,6 +401,11 @@ step : Account × AccountMessage → Account × List AccountErrand
                       ("in_keychain", Flag True)] ∷ errands))))
   account, Unkept headline why              ↦
       (account {last = Some (Problem headline (Some why))}, [])
+
+living : Account × Local → Account × List AccountErrand
+  account, local ↦ (
+      account {local},
+      [Jot "Couldn't save your account choice on this computer." [("local", local_json local)]])
 
 is_of : Account × Text → Bool
   account, token ↦ account.key ▷ (Some key ↦ key.token = token; None ↦ False)
@@ -582,7 +596,9 @@ is_answer : Wrong → Bool
 link_seen : Account × Seen → Account × List AccountErrand
   account, seen ↦ (account.phase, seen) ▷ (
       (Pending ticket, Waiting)      ↦ (account, [PollLink account.server ticket account.signing]);
-      (Pending _, Accepted approval) ↦ asking_phone (account {phase = Approved approval None}) 0;
+      (Pending _, Accepted approval) ↦ approval.challenge ▷ (
+          Unchallenged ↦ finalizing account approval None;
+          _            ↦ asking_phone (account {phase = Approved approval None}) 0);
       (Pending _, Over)              ↦
           (failing account "That sign-in request expired. Start again." None, []);
       (Pending ticket, Unseen wrong) ↦ is_answer wrong ▷ (
@@ -769,7 +785,7 @@ test last_errands from "editor-core src/core/account/mod.rs"
   linked ⧺ [LinkSeen 1 (Unseen (Unreached ""))]                         ↦ ["poll link"]
   linked ⧺ [LinkSeen 1 (Unseen (Refused "gone" ""))]                    ↦ []
   linked ⧺ [StartingOver, LinkSeen 1 Waiting]                           ↦ []
-  approved_by Unchallenged ⧺ [FinishingUp]                              ↦ ["finalize"]
+  approved_by Unchallenged  ↦ ["finalize"]
   approved_by Authenticator ⧺ [FinishingUp]                             ↦ []
   approved_by Authenticator ⧺ [TypingCode "123456", FinishingUp]        ↦ ["finalize code 123456"]
   approved_by Authenticator ⧺ [TypingCode "ab-cd", FinishingUp]         ↦
@@ -779,8 +795,8 @@ test last_errands from "editor-core src/core/account/mod.rs"
       ["poll phone 2000"]
   approved_by (OnPhone Asking) ⧺ [PhoneSeen 2 (Coming Declined)]        ↦ []
   approved_by (OnPhone Asking) ⧺ [PhoneSeen 2 (Allowed "ap")]           ↦ ["finalize phone ap"]
-  approved_by Unchallenged ⧺ [FinishingUp, Finalized 2 (Opened "new")]  ↦ ["store new"]
-  approved_by Unchallenged ⧺ [FinishingUp, Finalized 2 (Opened "new"), Stored 2 "new" None]  ↦
+  approved_by Unchallenged ⧺ [Finalized 2 (Opened "new")]               ↦ ["store new"]
+  approved_by Unchallenged ⧺ [Finalized 2 (Opened "new"), Stored 2 "new" None]  ↦
       ["jot base_url,session_token,in_keychain", "sync 1 0 2000"]
   linked ⧺ [StartingOver, InBrowser, BrowserCoded 3 "123 456" "v", BrowserSeen 3 None]  ↦
       ["poll browser"]
@@ -790,6 +806,8 @@ test last_errands from "editor-core src/core/account/mod.rs"
           InBrowser,
           BrowserCoded 3 "123 456" "v",
           BrowserSeen 3 (Some (Unopened (Refused "unauthorized" "")))]  ↦ []
+
+nobody_here = saved_cloud {token = None, profile = None}
 
 shown_as : List AccountMessage → Text
   messages ↦ after messages ▷ (account ↦
@@ -822,6 +840,11 @@ test shown_as from "editor-core src/core/account/mod.rs and local.rs"
   [Entering, Remembered on_this_computer "Mac"]                           ↦ "signed out local"
   [Entering, Remembered on_this_computer "Mac", GoingOnline]              ↦ "signed out local"
   [Entering, Remembered on_this_computer "Mac", GoingOnline, SigningOut]  ↦ "signed out local"
+  [Glimpsing, Remembered nobody_here "Mac", StayingLocal]                 ↦ "signed out local"
+  [Glimpsing, Remembered nobody_here "Mac", StayingLocal, LeavingLocal]   ↦ "signed out"
+  [Glimpsing, Remembered nobody_here "Mac", StayingLocal, SettledIn, LeavingLocal]  ↦
+      "signed out local"
+  [Glimpsing, Remembered nobody_here "Mac", SettledIn]                    ↦ "signed out"
 
 checked : Form → Text
   form ↦ change_of form ▷ (_ ↦ "fine"; ✗ why ↦ why)

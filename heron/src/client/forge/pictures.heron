@@ -63,15 +63,21 @@ all_full : Array Byte × ℤ × ℤ × ℤ → Bool
       last ≥ #src ∨ item_at src last = 255 ∧ all_full src channels size (at + channels * size)
       where last = at + (channels - 1) * size
 
-badge_from : Link × Text → Task Badge needs Linking
+badge_from : Link × Text → Task (Badge × Bool) needs Linking
   link, project ⇒
-    place ← asked link ("/projects/" ⧺ project ⧺ "/repository") ▷ (found ↦ found; ✗ _ ↦ Null)
-    icon  ← asked link ("/projects/" ⧺ project ⧺ "/icon") ▷ (found ↦ found; ✗ _ ↦ Null)
-    found ← (text_at icon "hash" ▷ (
+    place           ← asked link ("/projects/" ⧺ project ⧺ "/repository") ▷ (
+        found ↦ found;
+        ✗ _   ↦ Null)
+    (icon, is_read) ← asked link ("/projects/" ⧺ project ⧺ "/icon") ▷ (
+        found ↦ (found, True);
+        ✗ _   ↦ (Null, False))
+    found           ← (text_at icon "hash" ▷ (
         Some hash ↦ mark_of link (picture_key hash 128);
         None      ↦ answer None))
-    ! Badge (place ≠ Null) (text_at place "host") (text_at place "branch")
-        (text_at place "worktree") (worn found project Light) (worn found project Dark)
+    ! (
+        Badge (place ≠ Null) (text_at place "host") (text_at place "branch")
+            (text_at place "worktree") (worn found project Light) (worn found project Dark),
+        is_read ∧ (text_at icon "hash" = None ∨ found ≠ None))
 
 mark_of : Link × Text → Task (Maybe Picture) needs Linking
   link, key ⇒ ⇒ fetched link key ▷ (content ↦ unpacked content; ✗ _ ↦ None)

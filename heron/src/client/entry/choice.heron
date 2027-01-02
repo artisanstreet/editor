@@ -1,0 +1,74 @@
+gives choice
+
+use client/entry/sky (sky)
+use client/entry/state (type EntryMessage)
+use client/entry/state as entry
+use client/icons as icons
+use client/icons (icon)
+use client/pages/settings/carve (carve)
+use client/pages/settings/glyphs as glyphs
+use client/pages/settings/kit (Weight, Face, button, raised_card)
+use client/parts (full, none, column, same, behind)
+use client/state (Message)
+use client/theme (Tones, Mode, raised, rest_shade, tones, white)
+use client/words as words
+use element (Element, Lettering, Look, Paint, Tall, look, box, phrase)
+use flex (Pack)
+use layout (Length, Sides, Align, Frame, frame, even)
+use vector/drawing (Drawing)
+
+choice : Tones → Element Message
+  t ↦ box (frame {gap = Pixels 16.0, shrink = 0.0}) [
+      box place [raised_card t 18.4 t.sheet surround [
+          names t "Local",
+          raised_card t 10.4 t.card panel (offer t "local" local "Continue" entry.UsingLocal)]],
+      box place [raised_card night 18.4 night.sheet (surround {clips = True}) [
+          (behind (sky 168.0)) {look = (_ ↦ look {radii = same 18.4})},
+          names night "Artisan",
+          (raised_card day 10.4 white panel (offer day "artisan" cloud "Sign In" entry.Onward)) {
+              lettering = words.plain day.text}]]]
+      where night    = tones Dark,
+            day      = tones Light,
+            place    = column {width = Pixels 320.0, shrink = 0.0},
+            surround = column {width = full, padding = even 8.0, shrink = 0.0},
+            panel    = column {
+                width = full,
+                margin = Sides none (Pixels 8.0) none none,
+                padding = even 6.0,
+                shrink = 0.0}
+
+local = [
+    (glyphs.terminal, "Run engines locally"),
+    (glyphs.laptop, "Use one Forge on this computer"),
+    (glyphs.gear, "Keep settings on this computer")]
+
+cloud = [
+    (glyphs.terminal, "Run engines locally"),
+    (glyphs.world, "Sign in from anywhere"),
+    (icons.refresh, "Sync engines and settings"),
+    (glyphs.laptop, "Set up new computers automatically"),
+    (glyphs.plug, "Use your computer anywhere, anytime")]
+
+names : Tones × Text → Element Message
+  t, owner ↦ box
+      (column {
+          width = full,
+          height = Pixels 152.0,
+          pack = AtEnd,
+          padding = even 16.0,
+          shrink = 0.0})
+      (map [owner, "Account"] (word ↦
+          box (frame {height = Pixels 40.0, align = Centred, shrink = 0.0}) [phrase word
+              (words.within (words.heading {size = Some 36.0, tall = Some (Points 50.4)}) t.text)]))
+
+offer : Tones × Text × List (Drawing × Text) × Text × EntryMessage → List (Element Message)
+  t, owner, lines, name, message ↦ [box (column {width = full, padding = even 12.0, shrink = 0.0}) [
+      box (column {width = full, height = Pixels 160.0, shrink = 0.0})
+          (map lines ((drawing, text) ↦
+              box (frame {height = Pixels 32.0, gap = Pixels 8.0, align = Centred, shrink = 0.0}) [
+                  icon drawing 16.0 (carve t).dim,
+                  phrase text words.label])),
+      wide (button t ("choose " ⧺ owner) Primary (Words name) True (AtEntry message))]]
+
+wide : Element Message → Element Message
+  one ↦ one {frame = one.frame {width = full, margin = Sides none (Pixels 32.0) none none}}

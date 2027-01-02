@@ -1,0 +1,154 @@
+gives entry_view
+
+use client/entry/card (card)
+use client/entry/choice (choice)
+use client/entry/engines (engine_page)
+use client/entry/pages (connecting, defaults, features, proceeding)
+use client/entry/state (type Page, type EntryMessage)
+use client/entry/state as entry
+use client/icons as icons
+use client/moving (greeting, rising)
+use client/pages/settings/account/state (Phase)
+use client/pages/settings/engines/state (shows_form)
+use client/pages/settings/engines/view (account_form)
+use client/pages/settings/kit (Weight, Face, button, edge_bands)
+use client/parts (full, none, column, filling, pressing)
+use client/rail (still_mark)
+use client/state (State, Message)
+use client/theme (Tones, raised)
+use client/words as words
+use element (Element, Look, Paint, Slide, Tall, look, box, phrase)
+use flex (Pack)
+use layout (Length, Sides, Align, Frame, frame)
+use std/data/list (find_first, flat_map)
+use std/number/float (magnitude, maximum, minimum)
+
+entry_view : Tones × State → Element Message
+  t, state ↦ (box (column {width = full, height = full})
+      ([(box (frame {width = full, height = Pixels 48.0, shrink = 0.0}) []) {grips = True}]
+          ⧺ (title_of state.entry.page ▷ (Some title ↦ [banner (offset state) title]; None ↦ []))
+          ⧺ [inside t state] ⧺ exit t state
+          ⧺ (marks state.entry.page ▷ (True ↦ [still_mark]; False ↦ [])) ⧺ forms t state))
+      {
+          lettering = words.plain t.text,
+          measured = (_, height ↦ magnitude (height - state.entry.height) < 0.5 ▷ (
+              True  ↦ None;
+              False ↦ Some (AtEntry (entry.Sized height)))),
+          look = (_ ↦ look {fill = Some (raised t t.frame 0.55)})}
+
+offset : State → F64
+  state ↦ 24.0 + maximum 0.0 (minimum 64.0 ((state.entry.height - 760.0) / 5.0))
+
+band = 76.2
+
+marks : Page → Bool
+  entry.SignIn  ↦ False
+  _             ↦ True
+
+title_of : Page → Maybe Text
+  entry.Choice    ↦ Some "How do you want to use Artisan Editor?"
+  entry.Engines   ↦ Some "Choose your engines"
+  entry.Features  ↦ Some "Make Artisan Editor yours"
+  entry.Defaults  ↦ Some "How should Artisan Editor feel?"
+  _               ↦ None
+
+banner : F64 × Text → Element Message
+  above, title ↦ box
+      (column {
+          width = full,
+          height = Pixels (band + above),
+          padding = Sides none (Pixels above) none none,
+          align = Centred,
+          pack = AtMiddle,
+          shrink = 0.0})
+      [phrase title (words.heading {size = Some 28.0, tall = Some (Points 39.2)})]
+
+inside : Tones × State → Element Message
+  t, state ↦ state.entry.page ▷ (
+      entry.SignIn     ↦
+          whole t "sign in" (#(exit t state) = 0 ▷ (True ↦ 48.0; False ↦ 0.0)) [card t state];
+      entry.Welcome    ↦ whole t "welcome" 0.0 [greeting welcome];
+      entry.Choice     ↦ whole t "choice" (48.0 + band + offset state) [rising (choice t)];
+      entry.Connecting ↦ whole t "connecting" 0.0 [measure 788.0 (connecting t state)];
+      entry.Engines    ↦ stepping t "engines" (engine_page t state)
+          (proceeding t (state.entry.selected ▷ ([] ↦ "Skip for now"; _ ↦ "Continue")) True
+              entry.Onward);
+      entry.Features   ↦
+          stepping t "features" (features t state) (proceeding t "Continue" True entry.Onward);
+      entry.Defaults   ↦ stepping t "defaults" (defaults t state)
+          (proceeding t "Continue" (state.entry.saving ▷ (entry.Applying ↦ False; _ ↦ True))
+              entry.Onward);
+      _                ↦ box filling [])
+
+welcome : Element Message =
+    phrase "Welcome to Artisan Editor" (words.heading {size = Some 60.0, tall = Some (Points 84.0)})
+
+measure : F64 × Element Message → Element Message
+  most, one ↦ box
+      (column {
+          width = full,
+          most_width = Pixels (most + 64.0),
+          padding = Sides (Pixels 32.0) none (Pixels 32.0) none,
+          shrink = 0.0})
+      [one]
+
+scrolled : Tones × Text × Frame × List (Element Message) → Element Message
+  t, key, place, all ↦ (box place all) {
+      key = Some ("entry " ⧺ key),
+      slides = Some (Slide False (edge_bands t.frame 0.0))}
+
+whole : Tones × Text × F64 × List (Element Message) → Element Message
+  t, key, under, all ↦ scrolled t key (filling {width = full, clips = True}) [box
+      (column {
+          width = full,
+          least_height = full,
+          align = Centred,
+          pack = AtMiddle,
+          padding = Sides none none none (Pixels under),
+          shrink = 0.0})
+      all]
+
+stepping : Tones × Text × Element Message × Element Message → Element Message
+  t, key, content, onward ↦ box (filling {width = full, align = Centred, pack = AtMiddle}) [
+      scrolled t key
+          (column {width = full, shrink = 1.0, least_height = none, clips = True, align = Centred})
+          [box
+              (column {
+                  width = full,
+                  align = Centred,
+                  padding = Sides none (Pixels 24.0) none (Pixels 16.0),
+                  shrink = 0.0})
+              [measure 788.0 content]],
+      box
+          (column {
+              width = full,
+              align = Centred,
+              padding = Sides none (Pixels 16.0) none (Pixels 24.0),
+              shrink = 0.0})
+          [onward]]
+
+exit : Tones × State → List (Element Message)
+  t, state ↦ leads_back state ▷ (
+      False ↦ [];
+      True  ↦ [box
+          (column {
+              width = full,
+              align = Centred,
+              padding = Sides none none none (Pixels 24.0),
+              shrink = 0.0})
+          [button t "entry back" Quiet (Marked icons.arrow_left "Back") True
+              (AtEntry entry.Backward)]])
+
+leads_back : State → Bool
+  state ↦ state.entry.page ▷ (
+      entry.Unsure  ↦ False;
+      entry.Inside  ↦ False;
+      entry.Welcome ↦ False;
+      entry.Choice  ↦ False;
+      entry.SignIn  ↦ state.pages.settings.account.phase ≠ Restoring;
+      _             ↦ True)
+
+forms : Tones × State → List (Element Message)
+  t, state ↦ state.entry.page ▷ (
+      entry.Engines ↦ flat_map state.book.engines (one ↦ account_form t state one.engine);
+      _             ↦ [])

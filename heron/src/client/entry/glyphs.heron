@@ -1,0 +1,9 @@
+gives surface, arrow, google, github, opencode
+
+use vector/svg (svg)
+
+use svg "client/entry/svg/continue.svg" as surface
+use svg "client/entry/svg/arrow.svg" as arrow
+use svg "client/entry/svg/google.svg" as google
+use svg "client/entry/svg/github.svg" as github
+use svg "client/entry/svg/opencode.svg" as opencode
