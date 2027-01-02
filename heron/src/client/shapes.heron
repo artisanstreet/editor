@@ -153,9 +153,13 @@ polar_face : F64 × F64 × F64 → Drawing
             shade     = Along (0.0, height - 2.5) (0.0, height - 1.0)
                 [Step 0.0 (hue 0 0 0 0.0), Step 1.0 (hue 0 0 0 0.22)] geometry.still
 
+worn : Tones → Text
+  t ↦ (t.mode ▷ (Dark ↦ "dark "; Light ↦ "light ")) ⧺ (t.is_strong ▷ (True ↦ "strong "; False ↦ ""))
+
 ridge : Tones × F64 × F64 × F64 → Drawing
   t, width, height, radius ↦ Drawing {
-      name = "ridge " ⧺ show_float width ⧺ " " ⧺ show_float height ⧺ " " ⧺ show_float radius,
+      name =
+          "ridge " ⧺ worn t ⧺ show_float width ⧺ " " ⧺ show_float height ⧺ " " ⧺ show_float radius,
       view = Rect 0.0 0.0 width height,
       contained = True,
       precision = 16.0,
@@ -179,8 +183,8 @@ pane_within : Tones × F64 × F64 → (F64 × F64 → List Mark)
 
 glassy : Tones × F64 × F64 × F64 → Drawing
   t, width, height, radius ↦ Drawing {
-      name = "glass " ⧺ (t.mode ▷ (Dark ↦ ""; Light ↦ "light ")) ⧺ show_float width ⧺ " "
-          ⧺ show_float height ⧺ " " ⧺ show_float radius,
+      name =
+          "glass " ⧺ worn t ⧺ show_float width ⧺ " " ⧺ show_float height ⧺ " " ⧺ show_float radius,
       view = Rect 0.0 0.0 width height,
       contained = True,
       precision = 16.0,
@@ -193,8 +197,10 @@ glassy : Tones × F64 × F64 × F64 → Drawing
                   (Placing (Linear (1.0 / stretch) 0.0 0.0 1.0) 0.0 0.0))
               geometry.still,
           Shape (rounded width height radius 0.5) (Drawn (Pen 0.94 Butt (Miter 4.0)))
-              (Along (0.5, 0.5) (0.5 + down * lean, 0.5 + across * lean) (stepped t.text rims)
-                  geometry.still)
+              (t.is_strong ▷ (
+                  True  ↦ Flat (in_bytes t.line);
+                  False ↦ Along (0.5, 0.5) (0.5 + down * lean, 0.5 + across * lean)
+                      (stepped t.text rims) geometry.still))
               geometry.still]}
       where edge    = rounded width height radius 0.0,
             stretch = 0.69 * width / (0.95 * height),

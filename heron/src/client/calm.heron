@@ -1,0 +1,21 @@
+gives calmed, is_calm
+
+use client/preferred (is_preferred)
+use element (Element, Stray, forever)
+use std/format/json (Json)
+
+is_calm : Json → Bool
+  preferences ↦ is_preferred preferences "reduced_motion"
+
+calmed : ∀ M. Element M → Element M
+  trust finishes
+  element  ↦ element {
+      lives = 0.0,
+      look = element.lives > 0.0 ▷ (
+          True  ↦ (touch ↦ element.look (touch {age = resting_age element.lives}));
+          False ↦ element.look),
+      strays = element.strays ▷ (Gliding ↦ Still; other ↦ other),
+      children = map element.children calmed}
+
+resting_age : F64 → F64
+  lives ↦ lives ≥ forever ▷ (True ↦ 0.0; False ↦ lives)

@@ -1,4 +1,4 @@
-gives Sidebar ⊎, Nudge ⊎, unfolded, nudged, ticked, is_moving, is_open, is_seeking, width, blend,
+gives Sidebar ⊎, Nudge ⊎, unfolded, nudged, settled, ticked, is_moving, is_open, is_seeking, width, blend,
     open_width, shut_width, finding
 
 use client/sidebar/slide as slides

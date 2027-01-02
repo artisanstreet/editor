@@ -2,7 +2,9 @@ gives view
 
 use api/thread (Config, Project, StoredItem, Thread)
 use client/composer (composer, fade)
+use client/calm (calmed, is_calm)
 use client/drawer (drawer)
+use client/fontset (worn_in)
 use client/forge/book as book
 use client/album (badge_of)
 use client/badges/mark (project_mark)
@@ -26,7 +28,8 @@ use client/state (
 use client/talk/lines (lines)
 use client/talk/landing (Aim, landing)
 use client/talk/turns (Row, rows_of)
-use client/theme (Tones, Mode, tones, raised, rest_shade, picking, white)
+use client/preferred (is_preferred)
+use client/theme (Tones, Mode, tones, strengthened, raised, rest_shade, picking, white)
 use client/words as words
 use colour (in_bytes)
 use element (Element, Content, Mark, Paint, Look, Slide, Hidden, look, box, phrase)
@@ -41,6 +44,11 @@ use text/paragraph (Flowing)
 use vector/drawing (Inking)
 
 view : State → Element Message
+  state ↦
+      worn_in (is_calm state.preferences ▷ (True ↦ calmed shown; False ↦ shown)) state.preferences
+      where shown = drawn state
+
+drawn : State → Element Message
   state ↦ (box (frame {width = full, height = full})
       ([strip, rail t state, folding state (page t state)] ⧺ finder t state ⧺ overlays t state))
       {
@@ -50,6 +58,10 @@ view : State → Element Message
               True  ↦ None;
               False ↦ Some (Folding (Fitted width)))),
           look = (_ ↦ look {fill = Some (raised t t.frame 0.55)})}
+      where t = worn_by state
+
+worn_by : State → Tones
+  state ↦ is_preferred state.preferences "high_contrast" ▷ (True ↦ strengthened t; False ↦ t)
       where t = tones (mode_here state)
 
 strip : Element Message = (box

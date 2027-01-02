@@ -30,7 +30,7 @@ use client/pages/settings/writes (Trouble, troubles)
 use client/parts (full, none, column, filling, growing, at, cover, behind, same, pressing)
 use client/shapes (edged, pane)
 use client/state (State, Message)
-use client/theme (Tones, raised, veiled, black)
+use client/theme (Tones, tones, raised, veiled, black)
 use client/words as words
 use colour (Colour, in_bytes)
 use element (
@@ -243,7 +243,7 @@ lip : Tones × State → Element Message
               badge t state.owner.name 18.0 9.0 (sized 10.0 15.0 600) [Halo (0.0, 0.0) 0.0 1.0
                   (veiled t.text 0.12) False],
               phrase state.owner.name (muted t (sized 14.0 21.0 400))],
-          phrase "/" (words.within (sized 14.0 21.0 400) t.faint),
+          phrase "/" (words.within (sized 14.0 21.0 400) (tones t.mode).faint),
           phrase (is_sought state ▷ (True ↦ "Search"; False ↦ label state.pages.settings.place))
               (sized 14.0 21.0 400)]
 

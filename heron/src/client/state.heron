@@ -11,6 +11,7 @@ use client/album (Album, Shot, no_album, awaiting, developed, known_as)
 use client/forge/pictures (picture_key)
 use client/talk/shots (keys_of, thumb_edge)
 use client/talk/targets (Target)
+use client/calm (is_calm)
 use client/asking (
     Ask, Sheet, Delivery, Verdict, blank, asks_in, ask_here, question_here, answered, ticked,
     went_back, is_last, waived, draft_key)
@@ -231,6 +232,10 @@ preferring : State × Text × Json → State × List Errand
   state, key, value ↦
       (state {preferences = with_member state.preferences key value}, [Prefer key value])
 
+nudged : State × Nudge → Sidebar
+  state, nudge ↦ is_calm state.preferences ▷ (True ↦ folds.settled next; False ↦ next)
+      where next = folds.nudged state.sidebar nudge
+
 mode_here : State → Mode
   state ↦ mode_in state.preferences state.is_dark
 
@@ -326,7 +331,7 @@ put_away : State × Message → State
       Renewed    ↦ found;
       Visited _  ↦ found;
       _          ↦ state)
-      where found = state {sidebar = folds.nudged state.sidebar (Seeking False)}
+      where found = state {sidebar = nudged state (Seeking False)}
 
 palette_entries : State × Palette → List Entry
   state, palette ↦
@@ -695,7 +700,7 @@ taken : State × Message → State × List Errand
           calls = state.calls + 1},
       [])
   state, WentBack               ↦ gone_back state
-  state, Folding nudge          ↦ (state {sidebar = folds.nudged state.sidebar nudge}, [])
+  state, Folding nudge          ↦ (state {sidebar = nudged state nudge}, [])
   state, Beating now            ↦ (state {sidebar = folds.ticked state.sidebar now}, [])
   state, Steered steer          ↦ state.palette ▷ (
       Some palette ↦ hunted state palette steer;

@@ -1,4 +1,4 @@
-gives preferred, is_preferred, motion_reduced
+gives preferred, is_preferred
 
 use api/setting (checked_setting, setting_named)
 use json (at)
@@ -13,9 +13,6 @@ preferred : Json × Text → Json
 
 is_preferred : Json × Text → Bool
   preferences, key ↦ preferred preferences key = Flag True
-
-motion_reduced : Json → Bool
-  preferences ↦ is_preferred preferences "reduced_motion"
 
 test preferred from "crates/editor-core/src/core/settings.rs"
   (Obj [("zoom", Whole 125)], "zoom")            ↦ Whole 125
