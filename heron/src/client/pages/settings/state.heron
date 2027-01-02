@@ -9,12 +9,14 @@ use client/pages/settings/engines/state as engine
 use client/pages/settings/memories/state as memory
 use client/pages/settings/places (Place, tools)
 use client/pages/settings/prompt/state as prompts
+use client/pages/settings/options/state as option
 use client/pages/settings/servers/state as server
 use client/pages/settings/skills/state as skill
 use session (SystemAsk)
 use api/engine (EngineId)
 use client/pages/settings/requests (Request, Answer)
-use client/pages/settings/writes (Writes, no_writes, write, settled, dismissed)
+use client/pages/settings/writes (Writes, no_writes, write, shown, settled, dismissed)
+use models/rules (Rule, customizations_key)
 use std/data/list (any)
 use std/format/json (Json)
 
@@ -30,7 +32,8 @@ SettingsState   = SettingsState {
     memories : memory.Memories,
     skills : skill.Skills,
     servers : server.Servers,
-    engines : engine.Engines}
+    engines : engine.Engines,
+    rule : Maybe option.Edit}
 SettingsMessage = Left
                 ⊎ Backed
                 ⊎ Went Place
@@ -46,6 +49,7 @@ SettingsMessage = Left
                 ⊎ InSkills skill.SkillsMessage
                 ⊎ InServers server.ServersMessage
                 ⊎ InEngines engine.EnginesMessage
+                ⊎ InOptions option.OptionsMessage
                 ⊎ ChoosingVersion EngineId Text
                 ⊎ SignInMoved Text ℤ server.Moved
                 ⊎ SignInExpired Text ℤ
@@ -56,7 +60,7 @@ SettingsMessage = Left
 SettingsErrand  = Call Request ⊎ Ask SystemAsk ⊎ ForServers server.ServersErrand
 
 first : SettingsState = SettingsState General "" [] None None no_writes archives.first prompts.first
-    memory.first skill.first server.first engine.first
+    memory.first skill.first server.first engine.first None
 
 opened : SettingsState × Book → SettingsState × List SettingsErrand
   state, _ ↦ entered (state {query = "", widened = [], menu = None}) state.place
@@ -92,9 +96,10 @@ called : List Request → List SettingsErrand
 holds_escape : SettingsState × Book → Bool
   state, book ↦ state.menu ≠ None ∨ open_form state book ≠ NoForm
 
-Form = NoForm ⊎ ServerForm ⊎ AccountForm EngineId
+Form = NoForm ⊎ RuleForm ⊎ ServerForm ⊎ AccountForm EngineId
 
 open_form : SettingsState × Book → Form
+  state, _     ↦ RuleForm     when state.place = ModelOptions ∧ state.rule ≠ None
   state, _     ↦ ServerForm   when state.place = Servers ∧ state.servers.editing ≠ None
   state, book  ↦ state.place ▷ (
       OfEngine id ↦ card_of book.engines id ▷ (
@@ -108,6 +113,7 @@ backed : SettingsState × Book → SettingsState × List SettingsErrand
   state, _     ↦ (state {menu = None}, [])   when state.menu ≠ None
   state, book  ↦ open_form state book ▷ (
       NoForm         ↦ (state, []);
+      RuleForm       ↦ (state {rule = None}, []);
       ServerForm     ↦ with_servers state (server.step state.servers server.Abandoning);
       AccountForm id ↦
           with_engines state (engine.step state.engines book.engines (engine.LeavingForm id)))
@@ -134,6 +140,7 @@ step : SettingsState × Book × ℤ × SettingsMessage → SettingsState × List
           widened = [],
           menu = None,
           told = None,
+          rule = None,
           engines = engine.left state.engines})
       place
   state, _, _, Hunted query               ↦ state.query = "" ▷ (
@@ -155,6 +162,11 @@ step : SettingsState × Book × ℤ × SettingsMessage → SettingsState × List
       with_servers (state {menu = None}) (server.step state.servers message)
   state, book, _, InEngines message       ↦
       with_engines (state {menu = None}) (engine.step state.engines book.engines message)
+  state, book, _, InOptions message       ↦
+      option.step state.rule (rules_here state book) message ▷ (
+          (rule, None)       ↦ (state {menu = None, rule}, []);
+          (rule, Some value) ↦ saving (state {menu = None, rule}) customizations_key
+              (write state.writes book.settings customizations_key value))
   state, book, _, ChoosingVersion id key  ↦ with_engines (state {menu = Some key})
       (engine.step state.engines book.engines (engine.Commanding id Versions))
   state, _, _, SignInMoved name id moved  ↦
@@ -165,6 +177,11 @@ step : SettingsState × Book × ℤ × SettingsMessage → SettingsState × List
   state, _, _, Duplicating text           ↦ (state, [Ask (CopyText text)])
   state, _, _, Noticed change             ↦ noticed state change
   state, _, _, Answered request answer    ↦ answered state request answer
+
+rules_here : SettingsState × Book → List Rule
+  state, book ↦ shown state.writes book.settings customizations_key ▷ (
+      Some value ↦ option.rules_in value;
+      None       ↦ [])
 
 noticed : SettingsState × Change → SettingsState × List SettingsErrand
   state, SettingSaved key _  ↦ key ▷ (

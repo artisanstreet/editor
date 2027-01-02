@@ -1,0 +1,101 @@
+gives agents, models, axes, options, meanings, visibilities, axis_title, meaning_title
+
+use api/engine (EngineId, engines, display_name)
+use api/model (Model, new_model)
+use client/models/options (choices_of, level_name, pace_name)
+use client/pages/settings/options/state (Edit, Id, Pick, drafted, picked)
+use models/rules (Axis, Semantic, Level, Pace)
+use std/data/list (any, flat_map, sorted_by)
+
+axis_title : Axis → Text
+  Special     ↦ "Special reasoning"
+  Thinking    ↦ "Reasoning level"
+  Activation  ↦ "Thinking switch"
+  Variant     ↦ "Variant"
+  Speed       ↦ "Speed"
+  Context     ↦ "Context"
+  Compaction  ↦ "Compaction window"
+
+meaning_title : Semantic → Text
+  Default          ↦ "Default"
+  Intensity level  ↦ level_name level
+  Switched True    ↦ "Thinking on"
+  Switched False   ↦ "Thinking off"
+  Exceptional      ↦ "Special reasoning"
+  Paced pace       ↦ pace_name pace
+  Native           ↦ "Native option"
+
+agents : List (Text × Pick) =
+    ("All agents", Agent None) ∷ map engines (engine ↦ (display_name engine, Agent (Some engine)))
+
+axes : List (Text × Pick) = map [Thinking, Activation, Special, Variant, Speed, Context, Compaction]
+    (axis ↦ (axis_title axis, OnAxis axis))
+
+visibilities : List (Text × Pick) =
+    [("Unchanged", Hiding None), ("Show", Hiding (Some False)), ("Hide", Hiding (Some True))]
+
+meanings : Axis → List (Text × Pick)
+  axis ↦ ("Unchanged", TreatedAs None)
+      ∷ map (meanings_on axis) (meaning ↦ (meaning_title meaning, TreatedAs (Some meaning)))
+
+meanings_on : Axis → List Semantic
+  Speed       ↦ [Paced Normal, Paced Fast, Paced Superfast, Native]
+  Context     ↦ []
+  Compaction  ↦ []
+  _           ↦ map [Light, Medium, High, ExtraHigh, Max] (level ↦ Intensity level)
+      ⧺ [Switched True, Switched False, Exceptional, Native]
+
+in_scope : Edit × List (EngineId × Model) → List (EngineId × Model)
+  edit, all ↦ keep all ((engine, _) ↦ edit.engine = None ∨ edit.engine = Some engine)
+
+models : Edit × List (EngineId × Model) → List (Text × Pick)
+  edit, all ↦ ("All models", OfModel None)
+      ∷ map (listed_ids (map (in_scope edit all) ((_, model) ↦ (model.id, model.name))) edit.model)
+          ((name, id) ↦ (name, OfModel (Some id)))
+
+options : Edit × List (EngineId × Model) → List (Text × Pick)
+  edit, all ↦ map
+      (listed_ids (flat_map (in_scope edit all) (one ↦ options_of edit one)) (Some edit.option))
+      ((name, id) ↦ (name, Chosen id))
+
+options_of : Edit × (EngineId × Model) → List (Text × Text)
+  edit, (engine, model) ↦ edit.model = None ∨ edit.model = Some (Known model.id) ▷ (
+      True  ↦ map
+          (keep (choices_of engine model []) (choice ↦
+              choice.axis = edit.axis ∧ choice.meaning ≠ Default))
+          (choice ↦ (choice.id, choice.label));
+      False ↦ [])
+
+listed_ids : List (Text × Text) × Maybe Id → List (Text × Id)
+  known, selected ↦ map unique ((id, name) ↦ (titled id name, Known id))
+      ⧺ (selected ▷ (
+          Some (Known id) ↦ any unique ((other, _) ↦ other = id) ▷ (
+              True  ↦ [];
+              False ↦ [(id, Known id)]);
+          _               ↦ [])) ⧺ [("Enter ID…", Other)]
+      where unique = without_twins (sorted_by known ((a, _), (b, _) ↦ a ≤ b))
+
+without_twins : List (Text × Text) → List (Text × Text)
+  all ↦ reverse (fold all [] (kept, one ↦ with_next kept one))
+
+with_next : List (Text × Text) × (Text × Text) → List (Text × Text)
+  (last, name) ∷ rest, (id, _)  ↦ (last, name) ∷ rest   when last = id
+  kept, one                     ↦ one ∷ kept
+
+titled : Text × Text → Text
+  id, name ↦ name = "" ∨ name = id ▷ (True ↦ id; False ↦ name ⧺ " (" ⧺ id ⧺ ")")
+
+known_model = (new_model "claude-opus-5-6" "Opus 5.6") {efforts = ["low", "ultra"]}
+
+offered : Pick → List Text
+  pick ↦ map (options (after pick) [(Claude, known_model)]) ((name, _) ↦ name)
+
+after : Pick → Edit
+  pick ↦ picked (drafted []) pick
+
+test offered from "editor-settings src/settings/model_options/catalog.rs"
+  Hiding None                     ↦ ["Light (low)", "Enter ID…"]
+  OnAxis Special                  ↦ ["Ultra (ultra)", "Enter ID…"]
+  Agent (Some Codex)              ↦ ["Enter ID…"]
+  OfModel (Some (Known "other"))  ↦ ["Enter ID…"]
+  Chosen (Known "mine")           ↦ ["Light (low)", "mine", "Enter ID…"]

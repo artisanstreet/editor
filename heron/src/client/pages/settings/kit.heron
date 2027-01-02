@@ -28,7 +28,7 @@ use std/text/text (characters, from_characters, upper)
 use text/paragraph (Flowing)
 use vector/drawing (Drawing)
 
-Weight = Primary ⊎ Secondary ⊎ Quiet
+Weight = Primary ⊎ Secondary ⊎ Quiet ⊎ Grave
 Face   = Words Text ⊎ Marked Drawing Text
 Line   = Choice {name : Text, drawing : Drawing, is_grave : Bool, message : Message} ⊎ Gap
 
@@ -344,6 +344,7 @@ button : Tones × Text × Weight × Face × Bool × Message → Element Message
               message))
       where ink   = weight ▷ (
                 Primary   ↦ white;
+                Grave     ↦ white;
                 Secondary ↦ is_ready ▷ (True ↦ t.text; False ↦ (carve t).dim);
                 Quiet     ↦ (carve t).dim),
             inset = weight ▷ (Quiet ↦ 12.0; _ ↦ 14.0),
@@ -356,16 +357,21 @@ shaped : Tones × Weight × Bool × Frame × List (Element Message) → Element 
   t, weight, _, place, inside ↦ (box place
       ((weight ▷ (
               Primary   ↦ [behind (orb t Horizon small)];
+              Grave     ↦ [behind (orb t Ember small)];
               Secondary ↦ [behind (orb t Resting small), sheen t];
               Quiet     ↦ [])) ⧺ inside ⧺ (weight ▷ (Quiet ↦ []; _ ↦ [behind (edging t small)]))))
       {
           look = (touch ↦ weight ▷ (
-              Primary   ↦ look {
-                  radii = same small,
-                  halos = rest t ⧺ press t,
-                  opacity = touch.hovered ▷ (True ↦ 0.96; False ↦ 1.0)};
+              Primary   ↦ lifted t touch;
+              Grave     ↦ lifted t touch;
               Secondary ↦ look {radii = same small, halos = rest t};
               Quiet     ↦ look {face = glow t touch small}))}
+
+lifted : Tones × Touch → Look
+  t, touch ↦ look {
+      radii = same small,
+      halos = rest t ⧺ press t,
+      opacity = touch.hovered ▷ (True ↦ 0.96; False ↦ 1.0)}
 
 sheen : Tones → Element Message
   t ↦ (box (frame {pinned = Some (Sides (Pixels 1.0) (Pixels 1.0) (Pixels 1.0) (Pixels 1.0))}) []) {
