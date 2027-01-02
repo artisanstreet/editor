@@ -7,6 +7,7 @@ use api/thread (Config, thread_styles)
 use client/asking (Verdict, verdict_json)
 use client/forge/book (News, book_from, envelope_from, page_from)
 use client/models/offers (offers_from)
+use client/finding (Hit, hits_from)
 use client/forge/link (Link, Linking, asked, listening, sent)
 use json (read)
 use naming (Naming, fresh_id)
@@ -16,6 +17,8 @@ use std/format/json (Json)
 use std/number/integer (smaller)
 use std/protocol/http (AnswerStream, HttpWrong, close_answer, next_piece)
 use std/protocol/sse as sse
+use std/protocol/url (query_text)
+use std/text/text (characters)
 
 Errand = Load
        ⊎ Open Text
@@ -25,6 +28,7 @@ Errand = Load
        ⊎ Begin {project : Text, config : Config, text : Text}
        ⊎ Halt Text
        ⊎ Settle Text Verdict
+       ⊎ LookUp Text
        ⊎ Seen Text ℤ
        ⊎ Survey
        ⊎ PickProject
@@ -39,7 +43,8 @@ Watch  = Watch {
     since : ℤ,
     thread : Maybe Text,
     running : Maybe (Running 𝟙),
-    beat : Maybe (Running 𝟙)}
+    beat : Maybe (Running 𝟙),
+    search : Maybe (Running 𝟙)}
 
 silence = 35000
 
@@ -49,7 +54,7 @@ most_work = 200
 
 couriered : ∀ M. Link × Mailbox Errand × Mailbox M × (News → M) → Task 𝟙 needs Couriering
   link, errands, news, told ⇒
-    ⇒ tended (Post link news told) errands (Watch 0 None None None)
+    ⇒ tended (Post link news told) errands (Watch 0 None None None None)
 
 tended : ∀ M. Post M × Mailbox Errand × Watch → Task 𝟙 needs Couriering
   trust finishes
@@ -77,9 +82,30 @@ run_errand : ∀ M. Post M × Errand × Watch → Task Watch needs Couriering
     ← stopped watch.beat
     line ← start (beaten desk pause)
     ! watch {beat = Some line}
+  desk, LookUp query, watch ⇒
+    ← stopped watch.search
+    line ← start (searched desk query)
+    ! watch {search = Some line}
   desk, errand, watch ⇒
     _ ← start (answered desk errand)
     ! watch
+
+search_pause = 200
+
+shortest_query = 3
+
+searched : ∀ M. Post M × Text → Task 𝟙 needs Couriering
+  desk, query ⇒
+    ← search_pause @ sleep
+    hits ← #(characters query) < shortest_query ▷ (
+        True  ↦ answer [];
+        False ↦ hits_for desk.link query)
+    ⇒ tell desk (Matched query hits)
+
+hits_for : Link × Text → Task (List Hit) needs Couriering
+  link, query ⇒ ⇒ asked link ("/search/text?" ⧺ query_text [("query", query)]) ▷ (
+      value ↦ hits_from value;
+      ✗ _   ↦ [])
 
 beaten : ∀ M. Post M × ℤ → Task 𝟙 needs Couriering
   desk, pause ⇒

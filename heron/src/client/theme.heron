@@ -1,5 +1,5 @@
 gives Mode ⊎, Tones ⊎, tones, toward, raised, veiled, glass, rim, glint, rim_ends, glint_ends,
-    accent, white, black, rest_shade, float_shade, sheet_shade
+    accent, white, black, rest_shade, float_shade, sheet_shade, field_shade, picking
 
 use colour (Colour, in_bytes)
 use element (Paint, Halo)
@@ -115,6 +115,14 @@ falling : Colour × F64 × Colour × F64 → Paint
 glass : Colour × Colour → Paint
   top, low ↦ falling top 0.0 low 1.0
 
+picking : Tones → Paint
+  t ↦ t.mode ▷ (
+      Dark  ↦ downward (Srgba 0.1137 0.1961 0.4392 1.0) (Srgba 0.5283 0.6778 0.8373 1.0);
+      Light ↦ downward (Srgba 0.8588 0.9176 0.9961 1.0) (Srgba 0.8588 0.9176 0.9961 1.0))
+
+downward : Colour × Colour → Paint
+  top, low ↦ Slope (0.5, 0.0) (0.5, 1.0) (Stop 0.0 top) (Stop 1.0 low)
+
 accent : Tones → Paint
   t ↦ t.mode ▷ (
       Dark  ↦ sloping (Oklch 0.68 0.155 262.0 1.0) (Oklch 0.91 0.065 244.0 1.0);
@@ -148,6 +156,9 @@ rest_shade : Tones → List Halo
 
 float_shade : Tones → List Halo
   t ↦ [cast t 2.0 5.0 (-1.0) 0.05, cast t 8.0 20.0 (-4.0) 0.07]
+
+field_shade : Tones → List Halo
+  t ↦ [cast t 1.5 3.5 (-1.0) 0.06, cast t 4.0 9.0 (-1.0) 0.06]
 
 sheet_shade : Tones → List Halo
   t ↦ [cast t 2.0 6.0 (-1.0) 0.05, cast t 14.0 32.0 (-6.0) 0.08]

@@ -2,6 +2,7 @@ use api/page (ItemsPage)
 use client/fonts (typefaces)
 use client/asking (question_here)
 use client/forge/book (Book, News, book_from, page_from, page_rows, heard, turned_to)
+use client/finding (hits_from)
 use client/forge/courier (Errand)
 use client/program (Connecting, connected, editor)
 use client/shell (view)
@@ -39,8 +40,8 @@ main : List Text → Task 𝟙 ✗ Text needs Rehearsing
     errands ← mailbox ()
     news    ← mailbox ()
     state   ← remembered folder thread
-    room = Room (amount width) (amount height) (amount scale)
-    live ← played (Post errands news sources) steps (session.Live state still room None)
+    room    = Room (amount width) (amount height) (amount scale)
+    live    ← played (Post errands news sources) steps (session.Live state still room None)
     ⇒ drawn sources live place
   "live" ∷ fonts ∷ folder ∷ steps ⇒
     sources   ← typefaces fonts
@@ -48,7 +49,8 @@ main : List Text → Task 𝟙 ✗ Text needs Rehearsing
     news      ← mailbox ()
     ← post errands Load
     messenger ← start (connected folder "ae" errands news)
-    _         ← played (Post errands news sources) steps (session.Live first still (Room 1200.0 900.0 1.0) None)
+    _         ← played (Post errands news sources) steps
+        (session.Live first still (Room 1200.0 900.0 1.0) None)
     ⇒ stop messenger
   _ ⇒ ✗ "expected a picture or a live run"
 
@@ -59,12 +61,17 @@ played : Post × List Text × session.Live State → Task (session.Live State) �
     live ← handled desk (split_once line ":" ▷ (Some found ↦ found; None ↦ (line, ""))) live
     ⇒ played desk rest live
 
-handled : Post × (Text × Text) × session.Live State → Task (session.Live State) ✗ Text needs Rehearsing
+handled : Post × (Text × Text) × session.Live State → Task (session.Live State) ✗ Text
+    needs Rehearsing
   desk, ("wheel", down), live ⇒
     ⇒ touched desk [session.Wheeled (760.0, 400.0) (0.0, 0.0 - amount down)] live
   desk, ("click", at), live ⇒
     ⇒ touched desk
-        [session.PointerMoved (spot at) False, session.PointerDown (spot at) 1 False, session.PointerUp (spot at)] live
+        [
+            session.PointerMoved (spot at) False,
+            session.PointerDown (spot at) 1 False,
+            session.PointerUp (spot at)]
+        live
   desk, ("drag", ends), live ⇒
     (from, until) = split_once ends "-" ▷ (Some both ↦ both; None ↦ (ends, ends))
     ⇒ touched desk
@@ -72,13 +79,22 @@ handled : Post × (Text × Text) × session.Live State → Task (session.Live St
             session.PointerMoved (spot from) False,
             session.PointerDown (spot from) 1 False,
             session.PointerMoved (spot until) True,
-            session.PointerUp (spot until)] live
+            session.PointerUp (spot until)]
+        live
+  desk, ("turn", at), live     ⇒
+      ⇒ touched desk [session.PointerMoved (spot at) False, session.PointerTurned (spot at)] live
+  desk, ("write", text), live  ⇒ ⇒ touched desk [session.Edited (Typed text)] live
+  desk, ("enter", _), live     ⇒ ⇒ touched desk [session.Returned False] live
+  desk, ("hits", place), live  ⇒
+    found ← kept_file place
+    state ← stepped desk live.state (Heard (Matched live.state.query (hits_from found)))
+    ! live {state}
   desk, ("twice", at), live ⇒
     ⇒ touched desk [session.PointerDown (spot at) 2 False, session.PointerUp (spot at)] live
-  desk, ("copy", _), live ⇒ ⇒ touched desk [session.Copying] live
-  desk, ("all", _), live ⇒ ⇒ touched desk [session.Edited ChosenAll] live
-  desk, ("move", at), live ⇒ ⇒ touched desk [session.PointerMoved (spot at) False] live
-  desk, ("draw", place), live ⇒
+  desk, ("copy", _), live      ⇒ ⇒ touched desk [session.Copying] live
+  desk, ("all", _), live       ⇒ ⇒ touched desk [session.Edited ChosenAll] live
+  desk, ("move", at), live     ⇒ ⇒ touched desk [session.PointerMoved (spot at) False] live
+  desk, ("draw", place), live  ⇒
     ← drawn desk.sources live place
     ! live
   desk, step, live ⇒
@@ -88,23 +104,25 @@ handled : Post × (Text × Text) × session.Live State → Task (session.Live St
 spot : Text → Point
   text ↦ split_once text "," ▷ (Some (x, y) ↦ (amount x, amount y); None ↦ (0.0, 0.0))
 
-touched : Post × List session.Input × session.Live State → Task (session.Live State) ✗ Text needs Rehearsing
+touched : Post × List session.Input × session.Live State → Task (session.Live State) ✗ Text
+    needs Rehearsing
   desk, inputs, live ⇒
     (stage, kept) ← open_stage desk.sources
     ⇒ each_touch desk stage kept inputs live
 
-each_touch : Post × Stage × Kept × List session.Input × session.Live State → Task (session.Live State) ✗ Text
-    needs Rehearsing
+each_touch : Post × Stage × Kept × List session.Input × session.Live State
+    → Task (session.Live State) ✗ Text needs Rehearsing
   trust finishes
   desk, stage, kept, inputs, live  ⇒
     (stage, kept, drawn, _) ←
         staged stage kept (view live.state) live.touched live.picked live.room Bytes []
-    live = refreshed live drawn ▷ (Some next ↦ next; None ↦ live)
-    live ← nearing drawn live.room.scale ▷ (
+    live                    = refreshed live drawn ▷ (Some next ↦ next; None ↦ live)
+    live                    ← nearing drawn live.room.scale ▷ (
         Some message ↦ with_step desk live message;
         None         ↦ answer live)
-    chosen = inputs ▷ (
-        input ∷ rest ↦ each_touch_after desk stage kept rest (session.heard editor live drawn input);
+    chosen                  = inputs ▷ (
+        input ∷ rest ↦
+            each_touch_after desk stage kept rest (session.heard editor live drawn input);
         []           ↦ untouched_by stage live)
     ⇒ chosen
 
@@ -141,16 +159,18 @@ performed : Post × (Text × Text) × State → Task State ✗ Text needs Rehear
       ⇒ stepped desk state (Turned (Models (Some (Claude, id)) (Some Thinking)))
   desk, ("model", id), state         ⇒ ⇒ stepped desk state (chosen state id)
   desk, ("house", id), state         ⇒ ⇒ stepped desk state (Housed id)
-  desk, ("choose", number), state ⇒ ⇒ stepped desk state (option_at state (whole number ▷ (n ↦ n; ✗ _ ↦ 1)))
+  desk, ("choose", number), state    ⇒ ⇒ stepped desk state (option_at state (whole number ▷ (
+      n   ↦ n;
+      ✗ _ ↦ 1)))
   desk, ("continue", _), state       ⇒ ⇒ stepped desk state Continued
   desk, ("back", _), state           ⇒ ⇒ stepped desk state SteppedBack
   desk, ("waive", _), state          ⇒ ⇒ stepped desk state Waived
-  desk, ("allow", _), state ⇒ ⇒ ruled desk state AllowOnce
-  desk, ("deny", _), state ⇒ ⇒ ruled desk state DenyOnce
+  desk, ("allow", _), state          ⇒ ⇒ ruled desk state AllowOnce
+  desk, ("deny", _), state           ⇒ ⇒ ruled desk state DenyOnce
   desk, ("send", _), state           ⇒ ⇒ stepped desk state Submitted
   desk, ("new", _), state            ⇒ ⇒ stepped desk state Renewed
   desk, ("stop", _), state           ⇒ ⇒ stepped desk state Halted
-  _, (name, _), _ ⇒ ✗ ("there is no step called " ⧺ name)
+  _, (name, _), _                    ⇒ ✗ ("there is no step called " ⧺ name)
 
 option_at : State × ℤ → Message
   state, number ↦ asked_here state ▷ (
@@ -168,7 +188,7 @@ ruled : Post × State × Decision → Task State ✗ Text needs Rehearsing
     found = state.book.page ▷ (
         Some page ↦ find_first (page_rows page) (item ↦ item.status = AwaitingUser);
         None      ↦ None)
-    next = found ▷ (
+    next  = found ▷ (
         Some item ↦ stepped desk state (Ruled item.id decision);
         None      ↦ failed "nothing waits for permission")
     ⇒ next
@@ -216,15 +236,15 @@ stepped : Post × State × Message → Task State needs Rehearsing
     ! next
 
 told : Message → Text
-  Heard (Refused why)    ↦ "refused: " ⧺ why ⧺ "\n"
-  Heard (Parted why)     ↦ "parted: " ⧺ why ⧺ "\n"
-  Heard (Loaded book)    ↦ "loaded " ⧺ decimal (#(values book.threads)) ⧺ " threads\n"
-  Heard (Earlier _ page) ↦ "earlier " ⧺ decimal (#page.items) ⧺ " items\n"
-  Heard (Opened _ page)  ↦ "opened " ⧺ decimal (#page.items) ⧺ " items\n"
-  Heard Rejoined         ↦ "listening\n"
-  Heard (Made thread)    ↦ "made a thread\n"
-  Heard (Came _)         ↦ "."
-  _                      ↦ ""
+  Heard (Refused why)     ↦ "refused: " ⧺ why ⧺ "\n"
+  Heard (Parted why)      ↦ "parted: " ⧺ why ⧺ "\n"
+  Heard (Loaded book)     ↦ "loaded " ⧺ decimal (#(values book.threads)) ⧺ " threads\n"
+  Heard (Earlier _ page)  ↦ "earlier " ⧺ decimal (#page.items) ⧺ " items\n"
+  Heard (Opened _ page)   ↦ "opened " ⧺ decimal (#page.items) ⧺ " items\n"
+  Heard Rejoined          ↦ "listening\n"
+  Heard (Made thread)     ↦ "made a thread\n"
+  Heard (Came _)          ↦ "."
+  _                       ↦ ""
 
 each_posted : Mailbox Errand × List Errand → Task 𝟙
   _, []             ⇒ ! ()

@@ -1,0 +1,121 @@
+gives Hit ⊎, Span, found, hits_from, found_threads, is_finding, pieces, title_of
+
+use api/thread (Project, Thread, newest)
+use json (at, text_at)
+use std/data/list (find_first, flat_map, sorted_by)
+use std/format/json (Json)
+use std/text/text (characters, lower, words)
+use text/spacing (trimmed)
+
+Span = ℤ × ℤ
+Hit  = Hit {thread : Text, item : Text, title : Text, snippet : Text, span : Span}
+
+is_finding : Text → Bool
+  query ↦ trimmed query ≠ ""
+
+found : Text × Text × Text → Maybe (List Span)
+  query, title, label ↦ fold (words query) (Some []) (spans, word ↦ spans ▷ (
+      None      ↦ None;
+      Some kept ↦ (word_in word title, word_in word label) ▷ (
+          (Some more, _) ↦ Some (kept ⧺ more);
+          (_, Some _)    ↦ Some kept;
+          _              ↦ None)))
+
+word_in : Text × Text → Maybe (List Span)
+  word, title ↦ whole_in (characters (lower word)) (characters title) 0 ▷ (
+      Some at ↦ Some [(at, at + #(bytes word))];
+      None    ↦ scattered (characters (lower word)) (characters title) 0 [])
+
+whole_in : List Char × List Char × ℤ → Maybe ℤ
+  word, title, at ↦ is_start word title ▷ (
+      True  ↦ Some at;
+      False ↦ title ▷ (letter ∷ rest ↦ whole_in word rest (at + size letter); [] ↦ None))
+
+is_start : List Char × List Char → Bool
+  [], _                     ↦ True
+  a ∷ word, letter ∷ title  ↦ is_same a letter ∧ is_start word title
+  _, []                     ↦ False
+
+is_same : Char × Char → Bool
+  low, letter ↦ lower (text letter) = text low
+
+size : Char → ℤ
+  letter ↦ #(bytes (text letter))
+
+scattered : List Char × List Char × ℤ × List Span → Maybe (List Span)
+  [], _, _, spans                     ↦ Some (reverse spans)
+  _, [], _, _                         ↦ None
+  a ∷ word, letter ∷ rest, at, spans  ↦ is_same a letter ▷ (
+      True  ↦ scattered word rest (at + size letter) (grown spans at (at + size letter));
+      False ↦ scattered (a ∷ word) rest (at + size letter) spans)
+
+grown : List Span × ℤ × ℤ → List Span
+  (from, until) ∷ rest, at, next  ↦ until = at ▷ (
+      True  ↦ (from, next) ∷ rest;
+      False ↦ (at, next) ∷ (from, until) ∷ rest)
+  [], at, next                    ↦ [(at, next)]
+
+found_threads : Text × List (Project × List Thread) → List (Project × List (Thread × List Span))
+  query, sections ↦ sorted_by
+      (keep
+          (map sections ((project, threads) ↦ (
+              project,
+              flat_map threads (thread ↦ found query (title_of thread) project.name ▷ (
+                  Some spans ↦ [(thread, spans)];
+                  None       ↦ [])))))
+          ((_, threads) ↦ threads ≠ []))
+      ((_, a), (_, b) ↦
+          newest (map a ((thread, _) ↦ thread)) ≥ newest (map b ((thread, _) ↦ thread)))
+
+title_of : Thread → Text
+  thread ↦ thread.title ▷ (Some title ↦ title; None ↦ "New thread")
+
+hits_from : Json → List Hit
+  value ↦ at value "hits" ▷ (Arr all ↦ flat_map all hit_from; _ ↦ [])
+
+hit_from : Json → List Hit
+  value ↦ (
+          text_at value "thread_id",
+          text_at value "item_id",
+          text_at value "snippet",
+          at value "matched")
+      ▷ (
+          (Some thread, Some item, Some snippet, Arr [Whole from, Whole until]) ↦ [Hit {
+              thread,
+              item,
+              title = text_at value "thread_title" ▷ (Some title ↦ title; None ↦ "New thread"),
+              snippet,
+              span = (from, until)}];
+          _ ↦ [])
+
+pieces : Text × List Span → List (Text × Bool)
+  title, spans ↦ reverse (gathered (characters title) 0 spans [])
+
+gathered : List Char × ℤ × List Span × List (Text × Bool) → List (Text × Bool)
+  [], _, _, done                  ↦ done
+  letter ∷ rest, at, spans, done  ↦ gathered rest (at + size letter) spans (done ▷ (
+      (before, was_lit) ∷ older ↦ was_lit = is_lit ▷ (
+          True  ↦ (before ⧺ text letter, is_lit) ∷ older;
+          False ↦ (text letter, is_lit) ∷ done);
+      []                        ↦ [(text letter, is_lit)]))
+      where is_lit = keep spans ((from, until) ↦ at ≥ from ∧ at < until) ≠ []
+
+found_in : Text × Text → Maybe (List Span)
+  query, title ↦ found query title "aqua"
+
+in_shadow : Text → Maybe (List Span)
+  query ↦ found_in query "Review the Shadow"
+
+test in_shadow from "editor-sidebar src/sidebar/list/search.rs"
+  "shadow"    ↦ Some [(11, 17)]
+  "aqua the"  ↦ Some [(7, 10)]
+  "rvw"       ↦ Some [(0, 1), (2, 3), (5, 6)]
+  "zz"        ↦ None
+
+shadow_pieces : List Span → List (Text × Bool)
+  spans ↦ pieces "Så shadow" spans
+
+test shadow_pieces from "editor-sidebar src/sidebar/list/search.rs"
+  [(4, 10)]         ↦ [("Så ", False), ("shadow", True)]
+  [(0, 1), (1, 3)]  ↦ [("Så", True), (" shadow", False)]
+  []                ↦ [("Så shadow", False)]

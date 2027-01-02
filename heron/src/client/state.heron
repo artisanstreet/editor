@@ -8,6 +8,7 @@ use client/asking (
     Ask, Sheet, Delivery, Verdict, blank, asks_in, ask_here, question_here, answered, ticked,
     went_back, is_last, waived, draft_key)
 use client/forge/book (Book, News, no_book, heard, turned_to, is_running, page_rows, first_position)
+use client/finding (Hit)
 use client/forge/courier (Errand)
 use client/models/offers (settled, opening_config)
 use client/talk/turns (missing_work)
@@ -36,6 +37,8 @@ State   = State {
     deliveries : Map Text Delivery,
     asked : Maybe Text,
     reaching : Bool,
+    query : Text,
+    hits : List Hit,
     now : ℤ,
     trouble : Maybe Text}
 Message = Heard News
@@ -53,6 +56,7 @@ Message = Heard News
         ⊎ Dismissed
         ⊎ Stayed
         ⊎ Neared
+        ⊎ Looked Text
         ⊎ Chose Text
         ⊎ Continued
         ⊎ SteppedBack
@@ -61,8 +65,8 @@ Message = Heard News
         ⊎ TurnedTo Text
         ⊎ Ruled Text Decision
 
-first : State =
-    State Dark "Local" no_book Starting empty empty None Shut empty empty empty None False 0 None
+first : State = State Dark "Local" no_book Starting empty empty None Shut empty empty empty None
+    False "" [] 0 None
 
 starting = "starting"
 
@@ -156,6 +160,7 @@ taken : State × Message → State × List Errand
   state, Dismissed              ↦ (state {menu = Shut}, [])
   state, Stayed                 ↦ (state, [])
   state, Neared                 ↦ reached state
+  state, Looked query           ↦ (state {query}, [LookUp query])
   state, Chose id               ↦ asked_here state ▷ (
       Some ask ↦ chosen state ask id;
       None     ↦ (state, []))
@@ -238,6 +243,8 @@ told : State × News → State × List Errand
           project = Some project.id,
           book = heard state.book (Came (Envelope None None (ProjectSaved project)))},
       [])
+  state, Matched query hits          ↦
+      (query = state.query ▷ (True ↦ state {hits}; False ↦ state), [])
   state, Taken item                  ↦
       (state {deliveries = put state.deliveries item Delivered}, [])
   state, TurnedDown item why         ↦

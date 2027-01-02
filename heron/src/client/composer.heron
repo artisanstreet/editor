@@ -9,7 +9,7 @@ use client/models/menu (models_menu, model_trigger)
 use client/projects (projects_menu, project_trigger)
 use client/questions (questions, answer_hint)
 use client/state (State, Place, Menu, Message, draft_here, config_here, is_busy, asked_here)
-use client/theme (Tones, raised, veiled, white, float_shade)
+use client/theme (Tones, raised, veiled, white, float_shade, picking)
 use client/words as words
 use colour (Colour, in_bytes)
 use element (
@@ -56,9 +56,9 @@ composing : Tones × State → Element Message
           (model_trigger t state config
               ∷ (state.place ▷ (Starting ↦ [project_trigger t state]; Reading _ ↦ []))
               ⧺ (state.menu ▷ (
-                  Shut       ↦ [];
                   Models _ _ ↦ [models_menu t state config];
-                  Projects   ↦ [projects_menu t state]))),
+                  Projects   ↦ [projects_menu t state];
+                  _          ↦ []))),
       box (column {padding = even 4.0}) [field t state]])
       {
           content = Ground (boxes, size ↦ boxes ▷ (
@@ -141,7 +141,9 @@ entry : Tones × State × Text → Element Message
               hint_ink = Some (in_bytes t.muted),
               folds = True,
               edited = (text ↦ Wrote text),
-              sent = Some Submitted})}
+              sent = Some Submitted,
+              picks = Some (picking t),
+              caret = Some (Solid t.muted)})}
 
 reply_key : Tones × State × Ask → Element Message
   t, state, ask ↦ box (frame {width = Pixels 32.0, height = Pixels 32.0, shrink = 0.0}) [

@@ -1,11 +1,14 @@
 gives Book ⊎, Page ⊎, News ⊎, Standing ⊎, no_book, book_from, page_from, envelope_from, heard,
-    turned_to, is_running, sections, standing, page_rows, first_position, live_text, thought_key, status_key
+    turned_to, is_running, sections, all_sections, is_settled, standing, page_rows, first_position,
+    live_text, thought_key, status_key
 
 use api/change (Change, Envelope, LiveTarget, change_styles)
 use api/listing (PendingItem, ThreadCursor, listing_styles)
 use api/page (ItemsPage, WorkSpan)
-use api/thread (Project, Run, StoredItem, Thread, is_live, is_unread, started_by, thread_styles)
+use api/thread (
+    Project, Run, StoredItem, Thread, is_live, is_unread, started_by, newest, thread_styles)
 use api/thread as api
+use client/finding (Hit)
 use client/models/offers (Offer, Saved, no_saved, offers_from, saved_from)
 use client/models/options (with_member)
 use content (inline_text)
@@ -49,6 +52,7 @@ News     = Loaded Book
          ⊎ Rejoined
          ⊎ Refused Text
          ⊎ Taken Text
+         ⊎ Matched Text (List Hit)
          ⊎ TurnedDown Text Text
 
 Snapshot = Snapshot {
@@ -208,16 +212,19 @@ standing : Book × Thread → Standing
       None     ↦ Unread)
 
 sections : Book × ℤ → List (Project × List Thread)
-  book, now ↦ sorted_by
-      (keep (map book.projects (p ↦ (p, listed book now p.id))) ((_, threads) ↦ #threads > 0))
+  book, now ↦ grouped book (thread ↦ is_listed book now thread)
+
+all_sections : Book → List (Project × List Thread)
+  book ↦ grouped book (thread ↦ ¬ thread.is_archived ∧ thread.parent_thread_id = None)
+
+grouped : Book × (Thread → Bool) → List (Project × List Thread)
+  book, is_shown ↦ sorted_by
+      (keep (map book.projects (p ↦ (p, listed book is_shown p.id))) ((_, threads) ↦ #threads > 0))
       ((_, a), (_, b) ↦ newest a ≥ newest b)
 
-newest : List Thread → ℤ
-  threads ↦ threads ▷ (thread ∷ _ ↦ started_by thread; [] ↦ 0)
-
-listed : Book × ℤ × Text → List Thread
-  book, now, project ↦ sorted_by
-      (keep (values book.threads) (t ↦ t.project_id = project ∧ is_listed book now t))
+listed : Book × (Thread → Bool) × Text → List Thread
+  book, is_shown, project ↦ sorted_by
+      (keep (values book.threads) (t ↦ t.project_id = project ∧ is_shown t))
       (a, b ↦ started_by a > started_by b ∨ started_by a = started_by b ∧ a.id ≤ b.id)
 
 day = 24 * 60 * 60 * 1000
@@ -236,9 +243,10 @@ is_settled : Thread → Bool
   thread ↦ thread.settled_seq > 0 ∧ thread.settled_seq ≥ thread.activity_seq
 
 first_position : Page → Maybe ℤ
-  page ↦ sorted (map (page_rows page) (item ↦ item.position) ⧺ map page.work (span ↦ span.first)) ▷ (
-      first ∷ _ ↦ Some first;
-      []        ↦ None)
+  page ↦
+      sorted (map (page_rows page) (item ↦ item.position) ⧺ map page.work (span ↦ span.first)) ▷ (
+          first ∷ _ ↦ Some first;
+          []        ↦ None)
 
 page_rows : Page → List StoredItem
   page ↦ values page.items

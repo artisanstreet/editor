@@ -30,7 +30,7 @@ project_trigger : Tones × State → Element Message
       trigger t [icon icons.folder 16.0 t.muted, phrase name words.label] (Turned (is_open ▷ (
           True  ↦ Shut;
           False ↦ Projects)))
-      where is_open = state.menu = Projects,
+      where is_open = state.menu ▷ (Projects ↦ True; _ ↦ False),
             name    = named state (project_here state) ▷ (
                 Some project ↦ project.name;
                 None         ↦ "Choose a project")

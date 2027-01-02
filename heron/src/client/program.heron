@@ -19,7 +19,11 @@ service : Errand → Maybe SystemAsk
   _            ↦ None
 
 struck : State × Stroke → Maybe Message
-  state, stroke ↦ stroke.key = "escape" ∧ state.menu ≠ Shut ▷ (True ↦ Some Dismissed; False ↦ None)
+  state, stroke  ↦ Some Dismissed   when stroke.key = "escape" ∧ is_covered state
+  _, _           ↦ None
+
+is_covered : State → Bool
+  state ↦ state.menu ▷ (Shut ↦ False; _ ↦ True)
 
 connected : Text × Text × Mailbox Errand × Mailbox Message → Task 𝟙 needs Connecting
   folder, ae, errands, news ⇒

@@ -11,7 +11,7 @@ use client/shapes (sheet, seam, edged)
 use client/state (State, Menu, Message, thread_here, is_reachable)
 use client/talk/lines (lines)
 use client/talk/turns (rows_of, opens_turn)
-use client/theme (Tones, tones, raised, rest_shade)
+use client/theme (Tones, tones, raised, rest_shade, picking)
 use client/words as words
 use colour (in_bytes)
 use element (Element, Content, Mark, Paint, Look, Slide, Hidden, look, box, phrase)
@@ -112,7 +112,7 @@ transcript : Tones × State × Thread → Element Message
           key = Some ("transcript of " ⧺ thread.id),
           look = (_ ↦ look {radii = same 15.4}),
           neared = is_reachable state ▷ (True ↦ Some Neared; False ↦ None),
-          selects = Some (in_bytes t.selection),
+          selects = Some (picking t),
           slides = Some (Slide True (fading t))}
 
 fading : Tones → (Hidden × (F64 × F64) → List Mark)

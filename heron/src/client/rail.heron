@@ -2,16 +2,20 @@ gives rail
 
 use api/engine (EngineId)
 use api/thread (Project, Thread)
-use client/forge/book (Book, Standing, sections, standing)
+use client/forge/book (Book, Standing, sections, all_sections, standing)
+use client/finding (Hit, Span, found_threads, is_finding, pieces, title_of)
 use client/icons as icons
 use client/icons (icon, whole)
 use client/lamp (lamp)
 use client/parts (full, none, column, filling, growing, at, behind, same, pressing)
-use client/state (State, Place, Message)
-use client/theme (Tones, accent, toward, veiled)
+use client/shapes (pane)
+use client/state (State, Place, Menu, Message)
+use client/theme (Tones, accent, toward, veiled, picking)
 use client/words as words
 use colour (Colour, in_bytes)
-use element (Element, Content, Mark, Paint, Look, Slide, Hidden, Role, look, box, phrase)
+use element (
+    Element, Content, Mark, Paint, Look, Slide, Hidden, Role, Run, Entry, look, box, phrase,
+    inherited)
 use flex (Pack)
 use geometry (Rect)
 use layout (Length, Sides, Align, Frame, frame)
@@ -27,7 +31,7 @@ rail : Tones × State → Element Message
       box (frame {height = Pixels 148.0, shrink = 0.0}) [box
           (column {pinned = Some (at 18.3 52.21), align = Centred})
           [mark_row "AR" 23.288, mark_row "TIS" 26.24, mark_row "AN" 22.96]],
-      entry t icons.search "Search" 14.0,
+      searching t state,
       box (frame {height = Pixels 8.0, shrink = 0.0}) [],
       pressing (entry t icons.edit "New thread" 12.0) Renewed,
       entry t icons.shopping_bag "Marketplace" 12.0,
@@ -35,11 +39,117 @@ rail : Tones × State → Element Message
       entry t icons.usage "Usage" 12.0,
       box (frame {height = Pixels 16.0, shrink = 0.0}) [],
       (box (filling {width = Pixels 324.0, clips = True, flow = column.flow})
-          (flat_map (numbered (sections state.book state.now)) (n, (project, threads) ↦
-              group t state (n > 0) project threads)))
+          (is_finding state.query ▷ (True ↦ results t state; False ↦ listing t state)))
           {slides = Some (Slide False (fades t))},
       box (frame {height = Pixels 76.0, shrink = 0.0, padding = Sides none (Pixels 24.0) none none})
           [account t state.account]]
+
+listing : Tones × State → List (Element Message)
+  t, state ↦ flat_map (numbered (sections state.book state.now)) (n, (project, threads) ↦
+      group t state (n > 0) project (map threads (thread ↦ (thread, []))))
+
+results : Tones × State → List (Element Message)
+  t, state ↦ (by_title, state.hits) ▷ (
+      ([], []) ↦ [nothing t];
+      (_, [])  ↦ titles;
+      _        ↦ titles ⧺ [in_messages t (by_title ≠ [])] ⧺ map state.hits (hit ↦ hit_row t hit))
+      where by_title = found_threads state.query (all_sections state.book),
+            titles   = flat_map (numbered by_title) (n, (project, threads) ↦
+                group t state (n > 0) project threads)
+
+nothing : Tones → Element Message
+  t ↦ box
+      (frame {
+          width = full,
+          shrink = 0.0,
+          padding = Sides (Pixels 12.0) (Pixels 12.0) (Pixels 12.0) none})
+      [phrase "No search results found." (words.within words.label t.muted)]
+
+in_messages : Tones × Bool → Element Message
+  t, is_later ↦ headed is_later [phrase "In messages" (words.within words.caption t.muted)]
+
+headed : Bool × List (Element Message) → Element Message
+  is_later, children ↦ box
+      (frame {
+          height = Pixels (is_later ▷ (True ↦ 40.0; False ↦ 28.0)),
+          width = full,
+          shrink = 0.0,
+          align = Centred,
+          gap = Pixels 8.0,
+          padding = Sides (Pixels 18.0) (Pixels (is_later ▷ (True ↦ 12.0; False ↦ 0.0)))
+              (Pixels 8.0) none})
+      children
+
+hit_row : Tones × Hit → Element Message
+  t, hit ↦ hovering t
+      (pressing
+          (box
+              (column {
+                  height = Pixels 52.0,
+                  width = Pixels 314.0,
+                  margin = Sides (Pixels 10.0) none none none,
+                  shrink = 0.0,
+                  pack = AtMiddle,
+                  padding = Sides (Pixels 8.0) none (Pixels 8.0) none})
+              [
+                  marked t hit.snippet [hit.span] (Solid t.text),
+                  phrase hit.title ((words.within words.caption t.muted) {flowing = Some Trimmed})])
+          (Picked hit.thread))
+
+hovering : Tones × Element Message → Element Message
+  t, element ↦ element {
+      look = (touch ↦ look {face = touch.hovered ▷ (True ↦ Some (pane t 6.4); False ↦ None)})}
+
+marked : Tones × Text × List Span × Paint → Element Message
+  t, title, spans, ink ↦ (box frame []) {
+      lettering = words.label {flowing = Some Trimmed, ink = Some ink},
+      content = Phrase (map (pieces title spans) (
+          (part, True)  ↦ Run part (inherited {ink = Some (Solid t.text), mark = Some (picking t)});
+          (part, False) ↦ Run part inherited))}
+
+searching : Tones × State → Element Message
+  t, state ↦ box
+      (frame {
+          height = Pixels 36.0,
+          width = Pixels 314.0,
+          margin = Sides (Pixels 10.0) none none none,
+          shrink = 0.0,
+          align = Centred})
+      [
+          indicator t state.query,
+          (box
+              (growing {
+                  height = Pixels 24.0,
+                  clips = True,
+                  padding = Sides (Pixels 6.0) (Pixels 2.0) (Pixels 6.0) (Pixels 2.0)})
+              [])
+              {
+                  key = Some "search",
+                  role = TextField,
+                  lettering = words.label,
+                  content = Field (Entry {
+                      value = state.query,
+                      hint = "Search",
+                      hint_ink = Some (in_bytes t.text),
+                      folds = False,
+                      edited = (text ↦ Looked text),
+                      sent = None,
+                      picks = Some (picking t),
+                      caret = Some (Solid t.muted)})}]
+
+indicator : Tones × Text → Element Message
+  t, ""  ↦ lead [icon icons.search 16.0 t.muted]
+  t, _   ↦ pressing (lead [icon icons.x 16.0 t.muted]) (Looked "")
+
+lead : List (Element Message) → Element Message
+  children ↦ box
+      (frame {
+          width = Pixels 32.0,
+          height = Pixels 36.0,
+          align = Centred,
+          shrink = 0.0,
+          padding = Sides (Pixels 8.0) none (Pixels 8.0) none})
+      children
 
 mark_row : Text × F64 → Element Message
   letters, line ↦ box (frame {height = Pixels line, pack = AtMiddle})
@@ -66,48 +176,41 @@ shade : Tones × F64 × F64 → Paint
   t, top, low ↦ Slope (0.5, 0.0) (0.5, 1.0) (Stop 0.0 (in_bytes (veiled t.frame top)))
       (Stop 1.0 (in_bytes (veiled t.frame low)))
 
-group : Tones × State × Bool × Project × List Thread → List (Element Message)
-  t, state, is_later, project, threads ↦ box
-          (frame {
-              height = Pixels (is_later ▷ (True ↦ 40.0; False ↦ 28.0)),
-              width = full,
-              shrink = 0.0,
-              align = Centred,
-              gap = Pixels 8.0,
-              padding = Sides (Pixels 18.0) (Pixels (is_later ▷ (True ↦ 12.0; False ↦ 0.0)))
-                  (Pixels 8.0) none})
-          [
-              icon icons.folder 16.0 t.muted,
-              box growing [phrase project.name
-                  ((words.within words.caption t.muted) {flowing = Some Trimmed})]]
-      ∷ map (numbered threads) (n, thread ↦ row t state (n > 0) thread)
+group : Tones × State × Bool × Project × List (Thread × List Span) → List (Element Message)
+  t, state, is_later, project, threads ↦ (headed is_later [
+          icon icons.folder 16.0 t.muted,
+          box growing [phrase project.name
+              ((words.within words.caption t.muted) {flowing = Some Trimmed})]])
+      ∷ map (numbered threads) (n, (thread, spans) ↦ row t state (n > 0) thread spans)
 
-row : Tones × State × Bool × Thread → Element Message
-  t, state, is_later, thread ↦ pressing
-      (box
-          (frame {
-              height = Pixels (is_later ▷ (True ↦ 38.0; False ↦ 36.0)),
-              width = full,
-              shrink = 0.0,
-              padding = Sides none (Pixels (is_later ▷ (True ↦ 2.0; False ↦ 0.0))) none none})
-          [box
-              (growing {
+row : Tones × State × Bool × Thread × List Span → Element Message
+  t, state, is_later, thread, spans ↦ (hovering t
+      (pressing
+          (box
+              (frame {
                   height = Pixels 36.0,
+                  width = Pixels 314.0,
+                  shrink = 0.0,
                   align = Centred,
-                  padding = Sides (Pixels 18.0) none (Pixels 8.0) none})
+                  margin =
+                      Sides (Pixels 10.0) (Pixels (is_later ▷ (True ↦ 2.0; False ↦ 0.0))) none none,
+                  padding = Sides (Pixels 8.0) none (Pixels 8.0) none})
               ((is_here ▷ (True ↦ [glowing]; False ↦ []))
                   ⧺ [
                       box (frame {width = Pixels 16.0, shrink = 0.0}) [emblem t
                           thread.config.engine],
-                      box growing [phrase (thread.title ▷ (Some title ↦ title; None ↦ "New thread"))
-                          (words.label {
-                              flowing = Some Trimmed,
-                              ink = Some (is_here ▷ (True ↦ accent t; False ↦ Solid t.text))})]]
-                  ⧺ (status t state thread ▷ (Some colour ↦ [dot colour]; None ↦ [])))])
-      (Picked thread.id)
+                      box growing [marked t (title_of thread) spans ((is_here, spans) ▷ (
+                          (True, []) ↦ accent t;
+                          (True, _)  ↦ Solid t.link;
+                          _          ↦ Solid t.text))]]
+                  ⧺ (status t state thread ▷ (Some colour ↦ [dot colour]; None ↦ []))))
+          (Picked thread.id)))
       where is_here = state.place ▷ (Reading id ↦ id = thread.id; Starting ↦ False),
             glowing = (box
-                (frame {pinned = Some (at 0.0 (-3.0)), width = Pixels 44.0, height = Pixels 42.0})
+                (frame {
+                    pinned = Some (at (-10.0) (-3.0)),
+                    width = Pixels 44.0,
+                    height = Pixels 42.0})
                 [])
                 {content = Canvas (_ ↦ lamp)}
 
