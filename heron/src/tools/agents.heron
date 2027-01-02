@@ -5,6 +5,8 @@ use std/data/list (try_map)
 use std/format/json (Json)
 use api/failure (Failure)
 use api/message (Steer)
+use fleet/bay (status_of)
+use fleet/tending (looked_at)
 use json (count_at, text_at)
 use runs/agents/asked (Given)
 use runs/agents/info (Destination, Wish)
@@ -18,6 +20,7 @@ use tools/format (agents_told)
 use tools/images (Attaching, images_attached)
 use tools/reading (Whose, thread_read)
 use tools/threads (wanted_in)
+use usage/report (shared_credits)
 
 ports Delegating = Messaging, Waiting, Attaching
 
@@ -31,10 +34,11 @@ agent_spawned : Hub × Text × Json → Task Text ✗ Failure needs Attaching
     info          ← agent_wanted hub caller (Wish {task, prompt, wanted, is_background, images})
             Nearby
         ▷ (✗ why ✗ forge_step "start the agent" why)
+    bay           ← looked_at hub.fleet info.harness
     ! "Started " ⧺ format.agent_told info
         ⧺ (is_background ▷ (
             True  ↦ "\nIts result arrives as a message when it finishes.";
-            False ↦ "\nWait for it with wait_for_agents."))
+            False ↦ "\nWait for it with wait_for_agents.")) ⧺ shared_credits (status_of bay)
 
 agents_waited : Hub × Text × Json → Task Text ✗ Failure needs Waiting
   hub, caller, arguments ⇒

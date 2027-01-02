@@ -1,6 +1,6 @@
 use artisan_api::{
-    AccountId, AccountStatus, EngineId, EngineStatus, Pooling, SignInState, SpendLine, TokenBucket,
-    UsageCadence, UsageLimits, UsageSpend, UsageWindow,
+    AccountId, AccountStatus, EngineId, EngineStatus, Plan, PlanReading, Pooling, SignInState,
+    SpendLine, TokenBucket, UsageCadence, UsageLimits, UsageSpend, UsageWindow,
 };
 
 const HOUR: i64 = 3_600_000;
@@ -116,6 +116,7 @@ fn limits_read_as_percent_left_per_account_with_the_reset_spelled_out() {
     assert_eq!(
         output,
         "## Limits\n\n\
+         Credits compare how much plans can do in a week: the smallest paid plan has 20, and one with 400 can do 20 times as much.\n\n\
          ### Claude Code, one@example.com\n\n\
          Last checked 5 minutes ago.\n\n\
          - Session limit, all models: 0% left. It resets in 45 minutes.\n\
@@ -173,6 +174,7 @@ fn token_history_is_summed_per_account_model_and_day_within_the_asked_days() {
         output,
         format!(
             "## Limits\n\n\
+             Credits compare how much plans can do in a week: the smallest paid plan has 20, and one with 400 can do 20 times as much.\n\n\
              No account limits reported.\n\n\
              ## Tokens, last 2 days (UTC)\n\n\
              Total: 472 tokens in 3 runs. 73.2% of the input came from cache. The harnesses priced 1 run at $0.25.\n\n\
@@ -186,5 +188,113 @@ fn token_history_is_summed_per_account_model_and_day_within_the_asked_days() {
              - {today}: 450 tokens in 1 run\n\
              - {yesterday}: 22 tokens in 2 runs"
         )
+    );
+}
+
+fn on_plan(engine: EngineId, plan: Plan, windows: Vec<UsageWindow>) -> EngineStatus {
+    let mut status = status(engine);
+    status.sign_in = SignInState::SignedIn {
+        account: Some("one@example.com".to_owned()),
+        plan: Some(PlanReading::Known { plan }),
+    };
+    status.usage = Some(UsageLimits {
+        windows,
+        spend: None,
+        read_at: NOW,
+    });
+    status
+}
+
+fn small_plan() -> EngineStatus {
+    on_plan(
+        EngineId::Antigravity,
+        Plan::GooglePro,
+        vec![
+            window(UsageCadence::Session, Some("Gemini Models"), 74.0, None),
+            window(UsageCadence::Week, Some("Gemini Models"), 19.0, None),
+            window(
+                UsageCadence::Week,
+                Some("Claude and GPT models"),
+                50.0,
+                None,
+            ),
+        ],
+    )
+}
+
+#[test]
+fn a_small_plan_reads_as_few_credits_beside_a_large_one() {
+    let large = on_plan(
+        EngineId::Claude,
+        Plan::ClaudeUltra,
+        vec![
+            window(UsageCadence::Week, None, 81.0, None),
+            window(UsageCadence::Week, Some("Fable"), 0.0, None),
+        ],
+    );
+    let unsized_plan = on_plan(EngineId::Codex, Plan::ChatgptPro500, Vec::new());
+    let statuses = [large, unsized_plan, small_plan()];
+
+    let report = super::report(NOW, &statuses, &[], 30);
+    for line in [
+        "Plan: Claude Ultra, 400 credits a week.",
+        "- Weekly limit, all models: 19% left, about 76 of 400 credits.",
+        "- Weekly limit, Fable: 100% left.\n",
+        "Plan: ChatGPT Pro 500. Its size in credits is unknown.",
+        "Plan: Google AI Pro, 20 credits a week.",
+        "- Session limit, Gemini Models: 26% left.\n",
+        "- Weekly limit, Gemini Models: 81% left, about 16 of 20 credits.",
+    ] {
+        assert!(report.contains(line), "{line}\n\n{report}");
+    }
+    let sizes = super::plan_sizes(&statuses).unwrap();
+    assert!(
+        sizes.contains("Plans here: Claude Code 400, Antigravity 20."),
+        "{sizes}"
+    );
+    assert_eq!(super::plan_sizes(&[status(EngineId::Claude)]), None);
+}
+
+#[test]
+fn a_new_agent_hears_what_its_harness_has_left_over_every_included_account() {
+    assert_eq!(
+        super::shared_credits(&small_plan()).as_deref(),
+        Some(
+            "All agents on Antigravity share 20 credits a week. Left: about 16 for Gemini Models, 10 for Claude and GPT models."
+        )
+    );
+
+    let second = on_plan(
+        EngineId::Claude,
+        Plan::ClaudePro,
+        vec![window(UsageCadence::Week, None, 50.0, None)],
+    );
+    let mut pooled = on_plan(
+        EngineId::Claude,
+        Plan::ClaudeUltra,
+        vec![window(UsageCadence::Week, None, 75.0, None)],
+    );
+    pooled.accounts = vec![AccountStatus {
+        id: AccountId::new("second".to_owned()),
+        sign_in: second.sign_in,
+        usage: second.usage,
+        pooling: Pooling::Included,
+    }];
+    assert_eq!(
+        super::shared_credits(&pooled).as_deref(),
+        Some("All agents on Claude Code share 420 credits a week. Left: about 110.")
+    );
+
+    pooled.accounts[0].usage = None;
+    assert_eq!(
+        super::shared_credits(&pooled).as_deref(),
+        Some("All agents on Claude Code share 420 credits a week."),
+        "an account without a reading leaves the remainder unknown"
+    );
+
+    pooled.accounts[0].pooling = Pooling::Excluded;
+    assert_eq!(
+        super::shared_credits(&pooled).as_deref(),
+        Some("All agents on Claude Code share 400 credits a week. Left: about 100.")
     );
 }

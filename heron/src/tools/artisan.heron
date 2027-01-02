@@ -34,7 +34,7 @@ use tools/serving (ToolCall, ToolSet)
 use tools/skills as skills
 use tools/threads as threads
 use tools/told (Told, shown, words_told)
-use tools/usage (Measuring, usage_told)
+use tools/usage (Measuring, plans_told, usage_told)
 use tools/workers (
     files_found, harnesses_listed, models_listed, worker_shown, worker_thread, workers_listed)
 
@@ -63,7 +63,8 @@ has_memories : Hub → Task Bool ✗ Failure needs Reading
 artisan_instructions : Hub → Task Text ✗ Failure needs Reading
   hub ⇒
     remembers ← has_memories hub
-    ! remembers ▷ (True ↦ instructions ⧺ memory_instructions; False ↦ instructions)
+    plans     ← plans_told hub
+    ! instructions ⧺ (remembers ▷ (True ↦ memory_instructions; False ↦ "")) ⧺ plans
 
 artisan_listing : Hub × Text → Task (List Json) ✗ Failure needs Reading
   hub, id ⇒

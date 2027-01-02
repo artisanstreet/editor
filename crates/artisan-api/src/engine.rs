@@ -455,6 +455,26 @@ pub enum SignInState {
     },
 }
 
+impl SignInState {
+    #[must_use]
+    pub const fn credits(&self) -> Option<u32> {
+        match self {
+            Self::SignedIn {
+                plan: Some(PlanReading::Known { plan }),
+                ..
+            } => match plan.capacity() {
+                Capacity::Credits(credits) => Some(credits),
+                Capacity::Unpooled => None,
+            },
+            Self::SignedIn { .. }
+            | Self::Unknown
+            | Self::SignedOut
+            | Self::LoggingIn { .. }
+            | Self::Failed { .. } => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PlanReading {
@@ -535,7 +555,7 @@ impl Plan {
     #[must_use]
     pub const fn capacity(self) -> Capacity {
         match self {
-            Self::ClaudePro | Self::ChatgptPlus => Capacity::Credits(20),
+            Self::ClaudePro | Self::ChatgptPlus | Self::GooglePro => Capacity::Credits(20),
             Self::ClaudeMax | Self::ChatgptPro100 => Capacity::Credits(100),
             Self::ClaudeUltra | Self::ChatgptPro200 => Capacity::Credits(400),
             Self::ApiKey
@@ -550,7 +570,6 @@ impl Plan {
             | Self::ChatgptEnterprise
             | Self::ChatgptEdu
             | Self::GoogleFree
-            | Self::GooglePro
             | Self::GoogleUltra
             | Self::OpencodeGo
             | Self::OpencodeZen => Capacity::Unpooled,

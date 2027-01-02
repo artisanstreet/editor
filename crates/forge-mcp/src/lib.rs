@@ -189,10 +189,13 @@ impl ToolSet for ArtisanMcp {
     }
 
     async fn instructions_for(&self, _caller: &ThreadId) -> Result<Cow<'static, str>, Self::Error> {
-        Ok(match self.hub.memories().await? {
-            Memories::On => format!("{INSTRUCTIONS}{MEMORY_INSTRUCTIONS}").into(),
-            Memories::Off => INSTRUCTIONS.into(),
-        })
+        let memories = match self.hub.memories().await? {
+            Memories::On => MEMORY_INSTRUCTIONS,
+            Memories::Off => "",
+        };
+        let statuses = artisan_api::EngineId::ALL.map(|engine| self.hub.engines().status(engine));
+        let plans = usage::plan_sizes(&statuses).unwrap_or_default();
+        Ok(format!("{INSTRUCTIONS}{memories}{plans}").into())
     }
 
     fn tools(&self) -> Vec<Tool> {

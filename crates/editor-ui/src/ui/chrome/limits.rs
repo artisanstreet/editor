@@ -1,7 +1,7 @@
 use crate::ui::{hint_card::Phrase, locale};
 use artisan_api::{
-    Capacity, EngineId, EngineStatus, PlanReading, SignInState, SpendLine, Timestamp, UsageCadence,
-    UsageLimits, UsageReset, UsageWindow,
+    EngineId, EngineStatus, SignInState, SpendLine, Timestamp, UsageCadence, UsageLimits,
+    UsageReset, UsageWindow,
 };
 use chrono::TimeDelta;
 
@@ -45,23 +45,6 @@ fn weekly(usage: &UsageLimits) -> Option<&UsageWindow> {
     })
 }
 
-const fn credits(sign_in: &SignInState) -> Option<u32> {
-    match sign_in {
-        SignInState::SignedIn {
-            plan: Some(PlanReading::Known { plan }),
-            ..
-        } => match plan.capacity() {
-            Capacity::Credits(credits) => Some(credits),
-            Capacity::Unpooled => None,
-        },
-        SignInState::SignedIn { .. }
-        | SignInState::Unknown
-        | SignInState::SignedOut
-        | SignInState::LoggingIn { .. }
-        | SignInState::Failed { .. } => None,
-    }
-}
-
 #[must_use]
 pub fn pool<'a>(
     accounts: impl IntoIterator<Item = (&'a SignInState, Option<&'a UsageLimits>)>,
@@ -72,7 +55,7 @@ pub fn pool<'a>(
         .collect();
     let shares: Vec<(u32, &UsageWindow)> = signed_in
         .iter()
-        .filter_map(|(sign_in, usage)| Some((credits(sign_in)?, weekly((*usage)?)?)))
+        .filter_map(|(sign_in, usage)| Some((sign_in.credits()?, weekly((*usage)?)?)))
         .collect();
     if shares.len() < 2 {
         return None;

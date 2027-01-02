@@ -1,8 +1,8 @@
 use crate::server::Tool;
 use crate::tools::{CallToolError, args, forge, harness};
 use artisan_api::{
-    EngineId, EngineStatus, SignInState, SpendLine, Timestamp, TokenBucket, UsageCadence,
-    UsageLimits, UsageReset, UsageWindow,
+    EngineId, EngineStatus, PlanReading, SignInState, SpendLine, Timestamp, TokenBucket,
+    UsageCadence, UsageLimits, UsageReset, UsageWindow,
 };
 use forge_runs::Hub;
 use serde::Deserialize;
@@ -17,11 +17,12 @@ const DEFAULT_DAYS: u32 = 30;
 const MAX_DAYS: u32 = 365;
 const MINUTE: i64 = 60_000;
 const DAY: i64 = 86_400_000;
+const CREDITS: &str = "Credits compare how much plans can do in a week: the smallest paid plan has 20, and one with 400 can do 20 times as much.";
 
 pub(crate) fn tools() -> Vec<Tool> {
     vec![Tool {
         name: "get_usage",
-        description: "Usage on this machine: each signed-in account's limits (percent left and when they reset) and spend, then the tokens used per harness, account, model and day.",
+        description: "Usage on this machine: each signed-in account's plan size in credits, limits (how much is left and when they reset) and spend, then the tokens used per harness, account, model and day.",
         properties: || {
             json!({
                 "days": { "type": "integer", "minimum": 1, "maximum": MAX_DAYS, "description": "How many days of token history, counted in UTC (default 30)." },
@@ -91,7 +92,7 @@ pub(crate) fn report(
     history: &[TokenBucket],
     days: u32,
 ) -> String {
-    let mut out = String::from("## Limits\n\n");
+    let mut out = format!("## Limits\n\n{CREDITS}\n\n");
     let mut seats = 0;
     for status in statuses {
         let listed = std::iter::once((&status.sign_in, status.usage.as_ref())).chain(
@@ -133,22 +134,15 @@ fn seat(
         | SignInState::SignedIn { .. }
         | SignInState::Failed { .. } => String::new(),
     };
+    writeln!(out, "### {}{account}\n", engine.display_name()).expect(STRING_WRITE);
+    if let Some(plan) = plan_size(sign_in) {
+        writeln!(out, "{plan}\n").expect(STRING_WRITE);
+    }
     let Some(limits) = limits else {
-        writeln!(
-            out,
-            "### {}{account}\n\nNo limits reported.\n",
-            engine.display_name()
-        )
-        .expect(STRING_WRITE);
+        out.push_str("No limits reported.\n\n");
         return;
     };
-    writeln!(
-        out,
-        "### {}{account}\n\nLast checked {}.\n",
-        engine.display_name(),
-        checked(limits.read_at, now)
-    )
-    .expect(STRING_WRITE);
+    writeln!(out, "Last checked {}.\n", checked(limits.read_at, now)).expect(STRING_WRITE);
     let mut windows: Vec<(usize, &UsageWindow)> = limits
         .windows
         .iter()
@@ -168,9 +162,18 @@ fn seat(
                 UsageReset::AboutNow => " It resets right about now.".to_owned(),
                 UsageReset::Passed => " It has reset since the last check.".to_owned(),
             });
+        let credits = sign_in
+            .credits()
+            .filter(|_| spends_the_plan(limits, window))
+            .map_or_default(|credits| {
+                format!(
+                    ", about {} of {credits} credits",
+                    credits_left(credits, window)
+                )
+            });
         writeln!(
             out,
-            "- {} limit, {}: {}% left.{resets}",
+            "- {} limit, {}: {}% left{credits}.{resets}",
             cadence_title(window.cadence),
             window.scope.as_deref().unwrap_or("all models"),
             remaining_percent(window.used_percent),
@@ -182,6 +185,134 @@ fn seat(
         spend_lines(out, "Spend by model", &spend.models);
     }
     out.push('\n');
+}
+
+fn plan_size(sign_in: &SignInState) -> Option<String> {
+    let SignInState::SignedIn {
+        plan: Some(plan), ..
+    } = sign_in
+    else {
+        return None;
+    };
+    let name = match plan {
+        PlanReading::Known { .. } => plan.label()?,
+        PlanReading::Unrecognised { raw } => raw,
+    };
+    Some(sign_in.credits().map_or_else(
+        || format!("Plan: {name}. Its size in credits is unknown."),
+        |credits| format!("Plan: {name}, {credits} credits a week."),
+    ))
+}
+
+fn is_weekly(window: &UsageWindow) -> bool {
+    window.cadence == UsageCadence::Week && (0.0..=100.0).contains(&window.used_percent)
+}
+
+fn spends_the_plan(limits: &UsageLimits, window: &UsageWindow) -> bool {
+    is_weekly(window)
+        && (window.scope.is_none()
+            || !limits
+                .windows
+                .iter()
+                .any(|other| is_weekly(other) && other.scope.is_none()))
+}
+
+fn credits_left(credits: u32, window: &UsageWindow) -> u32 {
+    (credits * u32::from(remaining_percent(window.used_percent)) + 50) / 100
+}
+
+type Left<'a> = (Option<&'a str>, u32);
+
+struct Allowance<'a> {
+    credits: u32,
+    left: Vec<Left<'a>>,
+}
+
+fn allowance(status: &EngineStatus) -> Option<Allowance<'_>> {
+    let sized: Vec<(u32, Option<&UsageLimits>)> = std::iter::once((
+        status.primary_pooling,
+        &status.sign_in,
+        status.usage.as_ref(),
+    ))
+    .chain(
+        status
+            .accounts
+            .iter()
+            .map(|seat| (seat.pooling, &seat.sign_in, seat.usage.as_ref())),
+    )
+    .filter(|(pooling, _, _)| pooling.is_included())
+    .filter_map(|(_, sign_in, limits)| Some((sign_in.credits()?, limits)))
+    .collect();
+    if sized.is_empty() {
+        return None;
+    }
+    let readings: Option<Vec<Vec<Left<'_>>>> = sized
+        .iter()
+        .map(|(credits, limits)| {
+            let limits = (*limits)?;
+            let left: Vec<_> = limits
+                .windows
+                .iter()
+                .filter(|window| spends_the_plan(limits, window))
+                .map(|window| (window.scope.as_deref(), credits_left(*credits, window)))
+                .collect();
+            (!left.is_empty()).then_some(left)
+        })
+        .collect();
+    let mut left: Vec<Left<'_>> = Vec::new();
+    for (scope, credits) in readings.into_iter().flatten().flatten() {
+        match left.iter_mut().find(|(known, _)| *known == scope) {
+            Some((_, sum)) => *sum += credits,
+            None => left.push((scope, credits)),
+        }
+    }
+    Some(Allowance {
+        credits: sized.iter().map(|(credits, _)| credits).sum(),
+        left,
+    })
+}
+
+pub(crate) fn plan_sizes(statuses: &[EngineStatus]) -> Option<String> {
+    let sizes: Vec<String> = statuses
+        .iter()
+        .filter_map(|status| {
+            let allowance = allowance(status)?;
+            Some(format!(
+                "{} {}",
+                status.engine.display_name(),
+                allowance.credits
+            ))
+        })
+        .collect();
+    (!sizes.is_empty()).then(|| {
+        format!(
+            " {CREDITS} Plans here: {}. All agents on a harness share its credits. \
+Before starting agents, match how many you start, and their model and effort, to the size of the plan they run on. \
+With 20 credits, start one or two at a time. get_usage shows what is left.",
+            sizes.join(", ")
+        )
+    })
+}
+
+pub(crate) fn shared_credits(status: &EngineStatus) -> Option<String> {
+    let Allowance { credits, left } = allowance(status)?;
+    let mut out = format!(
+        "All agents on {} share {credits} credits a week.",
+        status.engine.display_name()
+    );
+    if !left.is_empty() {
+        let left: Vec<String> = left
+            .into_iter()
+            .map(|(scope, credits)| {
+                scope.map_or_else(
+                    || credits.to_string(),
+                    |scope| format!("{credits} for {scope}"),
+                )
+            })
+            .collect();
+        write!(out, " Left: about {}.", left.join(", ")).expect(STRING_WRITE);
+    }
+    Some(out)
 }
 
 fn spend_lines(out: &mut String, title: &str, lines: &[SpendLine]) {

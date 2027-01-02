@@ -51,6 +51,7 @@ plan_named : Text → Maybe Plan
 credits : Plan → Maybe ℤ
   ClaudePro      ↦ Some 20
   ChatGptPlus    ↦ Some 20
+  GooglePro      ↦ Some 20
   ClaudeMax      ↦ Some 100
   ChatGptPro100  ↦ Some 100
   ClaudeUltra    ↦ Some 400

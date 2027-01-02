@@ -1,7 +1,7 @@
 [
   {
     "name": "get_usage",
-    "description": "Usage on this machine: each signed-in account's limits (percent left and when they reset) and spend, then the tokens used per harness, account, model and day.",
+    "description": "Usage on this machine: each signed-in account's plan size in credits, limits (how much is left and when they reset) and spend, then the tokens used per harness, account, model and day.",
     "inputSchema": {
       "type": "object",
       "properties": {
