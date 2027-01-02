@@ -23,7 +23,7 @@ use std/number/integer (larger, smaller)
 
 ports Following = Linking, Painting, now, sleep
 
-Letter = Sent Order ⊎ Wished Wish ⊎ Relinked Link ⊎ Landed Landing ⊎ Drew Health ⊎ Quit
+Letter = Sent Order ⊎ Viewed ℤ ⊎ Wished Wish ⊎ Landed Landing ⊎ Drew Health ⊎ Quit
 
 Came = Came {answer : Answer, blobs : List (Array Byte)}
      ⊎ Absent
@@ -216,17 +216,21 @@ rewired : Desk × Hands → Task Hands needs Following
 heeded : Desk × Hands × ℤ → Task (Hands × List Landing) needs Following
   desk, hands, limit ⇒
     all               ← letters_within desk.inbox (larger 1 limit)
-    (after, landings) = fold all (hands, []) heed
-    hands             ← any_link all ▷ (True ↦ rewired desk after; False ↦ answer after)
+    ← each_viewed desk all
+    (hands, landings) = fold all (hands, []) heed
     ! (hands, reverse landings)
 
-any_link : List Letter → Bool
-  all ↦ fold all False (is_found, letter ↦ letter ▷ (Relinked _ ↦ True; _ ↦ is_found))
+each_viewed : Desk × List Letter → Task 𝟙
+  _, []                     ⇒ ! ()
+  desk, Viewed turn ∷ rest  ⇒
+    ← post desk.easel (Seen turn)
+    ⇒ each_viewed desk rest
+  desk, _ ∷ rest ⇒ ⇒ each_viewed desk rest
 
 heed : (Hands × List Landing) × Letter → Hands × List Landing
   (hands, found), Sent order      ↦ (hands {orders = queued hands.orders order}, found)
   (hands, found), Wished wish     ↦ (hands {wish}, found)
-  (hands, found), Relinked link   ↦ (hands {link}, found)
+  done, Viewed _                  ↦ done
   (hands, found), Landed landing  ↦ (hands, landing ∷ found)
   (hands, found), Drew health     ↦ (
       hands {

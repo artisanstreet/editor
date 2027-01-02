@@ -1,0 +1,152 @@
+gives page
+
+use client/buttons as buttons
+use client/desktop/state (DeskMessage, Desktop, Phase)
+use client/desktop/words (missing, on_windows, setup_words, upkeep_words)
+use client/forge/book (Ability)
+use client/forge/path (Path, path_words)
+use client/icons as icons
+use client/pages/frame (sheet)
+use client/pages/pages (PageMessage)
+use client/pages/settings/carve as carves
+use client/pages/settings/kit (Face, Weight, button, trouble)
+use client/pages/settings/kit as kit
+use client/pages/settings/requests (Problem)
+use client/parts (behind, column, full, growing, none, same)
+use client/shapes (ridge)
+use client/state (Message, State)
+use client/theme (Tones, raised, rest_shade)
+use client/words as words
+use desktop/machine (Machine, Readiness, Seat)
+use desktop/stage as stages
+use element (Element, Look, Mark, look, box, phrase)
+use geometry (Rect)
+use layout (Length, Sides, Align, Frame, frame, even)
+use text/paragraph (Flowing)
+
+Guidance = Unguided
+         ⊎ Elsewhere Text
+         ⊎ Asks Text
+         ⊎ Installs {told : Text, command : Text}
+         ⊎ Allows (List Text)
+
+install = "ae desktop install"
+
+install_older = "ae forge install-screen"
+
+guidance_of : Seat × Ability → Guidance
+  InWindows computer, _  ↦ Elsewhere (on_windows computer)
+  Newer, _               ↦
+      Elsewhere "This computer runs a newer Artisan. Update this Editor to use its remote desktop."
+  Seated machine, _      ↦ machine.readiness ▷ (
+      Open stages.Unattended ↦ Unguided;
+      Open stages.AskSomeone ↦
+          Asks "Someone at the computer must approve each connection before its screen appears.";
+      Uninstalled            ↦ Installs (setup_words machine.platform) install;
+      Outmoded               ↦ Installs
+          "Remote desktop on this computer needs an update. Run this command on it, then connect again."
+          install;
+      Unpermitted all        ↦ Allows (map all missing))
+  Untold, Unsupported    ↦ Elsewhere
+      "Use a signed-in Windows or Wayland desktop, or an Apple silicon Mac with Artisan Screen."
+  Untold, SetupRequired  ↦ Installs
+      "Run this command in Terminal on the Mac, then allow Screen Recording and Accessibility. Requires macOS 14 or later and the Xcode Command Line Tools."
+      install_older
+  Untold, _              ↦ Unguided
+
+page : Tones × State → Element Message
+  t, state ↦ sheet t "remote desktop" [kit.stacked 16.0
+      ([box (frame {shrink = 0.0}) [back t], header t state is_open] ⧺ failure t state.pages.desktop
+          ⧺ (state.book.is_reached ▷ (
+              True  ↦ upkeep t state.book.seat ⧺ shown t guidance;
+              False ↦ [described t
+                  "This computer is offline. You can connect when its Forge is back online."]))
+          ⧺ (is_open ▷ (True ↦ [clipboard t]; False ↦ [])))]
+      where guidance = guidance_of state.book.seat state.book.desktop,
+            is_open  = guidance ▷ (Elsewhere _ ↦ False; _ ↦ True)
+
+back : Tones → Element Message
+  t ↦ buttons.pictured t buttons.Quiet (Some icons.chevron_left) "Computers" True WentBack ▷ (one ↦
+      one {frame = one.frame {height = Pixels 28.0}})
+
+described : Tones × Text → Element Message
+  t, told ↦ box (column {width = full, shrink = 0.0}) [phrase told
+      ((words.within words.label t.muted) {flowing = Some Folded})]
+
+upkeep : Tones × Seat → List (Element Message)
+  t, Seated machine  ↦ upkeep_words machine.upkeep ▷ (Some told ↦ [described t told]; None ↦ [])
+  _, _               ↦ []
+
+failure : Tones × Desktop → List (Element Message)
+  t, desktop ↦ desktop.phase ▷ (
+      Failed (Problem headline detail) _ ↦
+          [trouble t headline detail desktop.is_told (Paged (ToDesktop Detailed)) []];
+      _ ↦ [])
+
+shown : Tones × Guidance → List (Element Message)
+  _, Unguided               ↦ []
+  t, Elsewhere told         ↦ [described t told]
+  t, Asks told              ↦ [described t told]
+  t, Installs told command  ↦ [carded t [
+      strong "Set up remote desktop",
+      described t told,
+      box (frame {width = full, align = Centred, gap = Pixels 8.0, shrink = 0.0}) [
+          box growing [phrase command words.code],
+          button t "desktop copy install" Secondary (Words "Copy command") True
+              (Copied "desktop install" command)]]]
+  t, Allows all             ↦
+      [carded t (strong "Permission needed on the computer" ∷ map all (told ↦ described t told))]
+
+strong : Text → Element Message
+  told ↦ phrase told (words.label {weight = Some 500})
+
+carded : Tones × List (Element Message) → Element Message
+  t, parts ↦ (box (column {width = full, shrink = 0.0, padding = even 12.0}) [
+      behind (wide, tall ↦ [Drafted (ridge t wide tall 18.4) (Rect 0.0 0.0 wide tall)]),
+      kit.stacked 8.0 parts])
+      {
+          look = (_ ↦
+              look {fill = Some (raised t t.sheet 1.0), radii = same 18.4, halos = rest_shade t})}
+
+clipboard : Tones → Element Message
+  t ↦ box
+      (frame {width = full, shrink = 0.0, align = Centred, gap = Pixels 24.0, padding = even 12.0})
+      [
+          box (growing {flow = column.flow, gap = Pixels 4.0}) [
+              strong "Clipboard",
+              described t
+                  "Copying on the computer brings text and images here, and pasting there sends yours."],
+          box (column {shrink = 0.0, gap = Pixels 4.0}) [
+              phrase "Open or leave" words.label,
+              phrase "Ctrl + Shift + D" (words.within words.label t.muted)]]
+
+needs_extension : State → Bool
+  state ↦ state.book.path = ThroughAdr
+      ∧ (state.pages.settings.account.quota ▷ (Some quota ↦ ¬ quota.has_desktop; None ↦ False))
+
+header : Tones × State × Bool → Element Message
+  t, state, is_open ↦ box (frame {width = full, shrink = 0.0, align = Centred, gap = Pixels 16.0}) [
+      box (growing {flow = column.flow, gap = Pixels 4.0}) [
+          phrase name (words.heading {flowing = Some Trimmed}),
+          phrase (caption name state.pages.desktop.phase connection)
+              ((words.within words.label t.muted) {flowing = Some Folded})],
+      button t "desktop connect" Primary (Words label) (state.book.is_reached ∧ is_open)
+          (Paged (ToDesktop act))]
+      where name         = state.book.computer,
+            connection   = state.book.is_reached ▷ (
+                False ↦ "Offline";
+                True  ↦ needs_extension state ▷ (
+                    True  ↦ "Requires the ADR extension";
+                    False ↦ path_words state.book.path)),
+            (label, act) = state.pages.desktop.phase ▷ (
+                Ready      ↦ ("Connect", Connect);
+                Failed _ _ ↦ ("Reconnect", Connect);
+                _          ↦ ("Cancel", Cancel))
+
+caption : Text × Phase × Text → Text
+  name, phase, connection ↦ phase ▷ (
+      Greeting _        ↦ "Connecting to " ⧺ name ⧺ "…";
+      Waiting _ seconds ↦ "Waiting for approval on " ⧺ name ⧺ ". The request ends in "
+          ⧺ decimal seconds ⧺ " seconds.";
+      Watching _        ↦ "Sharing the screen, " ⧺ connection;
+      _                 ↦ "Remote desktop, " ⧺ connection)

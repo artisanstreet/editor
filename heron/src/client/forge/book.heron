@@ -31,6 +31,7 @@ use event (Usage)
 use client/talk/passages (Passage, completed, kept_live)
 use content (inline_text)
 use item (Kind, Status)
+use desktop/machine (Seat, seat_in)
 use json (at, count_at)
 use store/parts (holds_the_turn)
 use wire
@@ -57,6 +58,7 @@ Book     = Book {
     host : Text,
     path : Path,
     desktop : Ability,
+    seat : Seat,
     settings : Json,
     saved : Saved,
     sent : List StoredItem,
@@ -134,10 +136,11 @@ Snapshot = Snapshot {
     turn_holders : List PendingItem,
     queues_messages : Bool,
     database_rollback : Json,
-    desktop : Json}
+    desktop : Json,
+    desktop_place : Json}
 
 no_book : Book = Book 0 [] empty empty [] None [] [] Unheard None [] False "This computer" ""
-    SameMachine Unreported (Obj []) no_saved [] [] empty False None
+    SameMachine Unreported Untold (Obj []) no_saved [] [] empty False None
 
 book_styles : Text → Style
   "Snapshot"  ↦ plain_style {
@@ -150,7 +153,8 @@ book_styles : Text → Style
           ("turn_holders", Arr []),
           ("queues_messages", Flag False),
           ("database_rollback", Null),
-          ("desktop", Null)]}
+          ("desktop", Null),
+          ("desktop_place", Null)]}
   name        ↦ listing_styles name
 
 ability_in : Json → Ability
@@ -182,6 +186,7 @@ book_of : Snapshot → Book
       host = no_book.host,
       path = no_book.path,
       desktop = ability_in found.desktop,
+      seat = seat_in found.desktop_place,
       settings = found.settings,
       saved = saved_from found.settings,
       sent = [],

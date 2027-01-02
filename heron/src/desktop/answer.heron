@@ -1,5 +1,5 @@
 gives Answer ⊎, Report ⊎, Cursor ⊎, Shape ⊎, Copy ⊎, Tile ⊎, Content ⊎, Picture ⊎, Screen ⊎,
-    answer_in, answer_words, picture_bytes
+    answer_in, answer_words, picture_bytes, screens_in
 
 use desktop/clip (ClipContent, content_in)
 use desktop/event (At)
@@ -145,6 +145,17 @@ copy_in : Json → Copy ✗ Text
 tile_in : Json → Tile ✗ Text
   body ↦ Tile (side_in body "x") (side_in body "y") (side_in body "bytes")
 
+screens_in : Displays → List Screen
+  displays ↦ try_map (items_in displays.source "all") screen_in ▷ (all ↦ all; ✗ _ ↦ [])
+
+screen_in : Json → Screen ✗ Text
+  source ↦ field_in source "pixels" ▷ (pixels ↦ Screen {
+      id = long_in source "id",
+      name = text_in source "name",
+      width = side_in pixels "width",
+      height = side_in pixels "height",
+      scale = whole_in source "scale" 25 1000})
+
 picture_bytes : Picture × (ℤ → ℤ) → ℤ
   picture, size_of ↦ picture.content ▷ (
       Tiles _ tiles       ↦ sum (map tiles (tile ↦ size_of tile.blob));
@@ -153,7 +164,7 @@ picture_bytes : Picture × (ℤ → ℤ) → ℤ
 
 test answer_in from "crates/artisan-api/src/desktop/shared/exchange.rs"
   Str "Closed"  ↦ Ended
-  Obj [("Opened", Obj [("session", Str "a")])]            ↦ Entered "a"
+  Obj [("Opened", Obj [("session", Str "a")])]        ↦ Entered "a"
   Obj [("AwaitingApproval", Obj [("sequence", Whole 0), ("seconds_left", Whole 30)])]  ↦ Awaited 30
   Obj [("Refused", Obj [("Entry", Str "Declined")])]  ↦ Denied (NoEntry TurnedDown)
   Str "Sleeping"  ✗ "unknown reply"

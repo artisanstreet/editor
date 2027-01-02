@@ -9,6 +9,11 @@ use api/thread (Config, StoredItem, Thread, item_in, thread_styles)
 use client/album (Shot)
 use client/asking (Verdict, verdict_json)
 use client/drafts/kept (KeepErrand)
+use client/desktop/session as sessions
+use client/desktop/session (Following)
+use client/desktop/state (DeskMessage)
+use client/desktop/viewing as desks
+use client/desktop/viewing (type DeskErrand)
 use client/entry/changes (Call, calls_of)
 use client/entry/state (type EntryErrand, type EntryMessage)
 use client/entry/state as entry
@@ -100,10 +105,11 @@ Errand = Load
 
 Amendment = Filing ℤ ⊎ Unreading ⊎ Archiving ⊎ Titling Text
 
-ports Couriering = Linking, Turning, Naming, Seeking, Enclosing, now, read_bytes, sleep
+ports Couriering = Linking, Following, Turning, Naming, Seeking, Enclosing, now, read_bytes, sleep
 
 Post M = Post {
     folder : Text,
+    device : Text,
     link : Link,
     news : Mailbox M,
     told : News → M,
@@ -117,7 +123,8 @@ Watch  = Watch {
     search : Maybe (Running 𝟙),
     rest : Maybe (Running 𝟙),
     scout : Maybe (Running 𝟙),
-    dwell : Maybe (Running 𝟙)}
+    dwell : Maybe (Running 𝟙),
+    screen : Maybe (Mailbox sessions.Letter)}
 
 silence = 35000
 
@@ -125,12 +132,12 @@ page_size = 60
 
 most_work = 200
 
-couriered : ∀ M. Text × Link × Mailbox Errand × Mailbox M × (News → M) × (PageMessage → M)
+couriered : ∀ M. Text × Text × Link × Mailbox Errand × Mailbox M × (News → M) × (PageMessage → M)
         × (EntryMessage → M)
     → Task 𝟙 needs Couriering
-  folder, link, errands, news, told, paged, at_entry ⇒
-    ⇒ tended (Post folder link news told paged at_entry) errands
-        (Watch 0 None None None None None None None)
+  folder, device, link, errands, news, told, paged, at_entry ⇒
+    ⇒ tended (Post folder device link news told paged at_entry) errands
+        (Watch 0 None None None None None None None None)
 
 tended : ∀ M. Post M × Mailbox Errand × Watch → Task 𝟙 needs Couriering
   trust finishes
@@ -174,6 +181,7 @@ run_errand : ∀ M. Post M × Errand × Watch → Task Watch needs Couriering
     ← stopped watch.dwell
     line ← start (dwelt desk key)
     ! watch {dwell = Some line}
+  desk, ForPage (ForDesktop errand), watch  ⇒ ⇒ screened desk errand watch
   desk, ForPage errand, watch ⇒
     _ ← start (turned_page desk errand)
     ! watch
@@ -183,6 +191,32 @@ run_errand : ∀ M. Post M × Errand × Watch → Task Watch needs Couriering
   desk, errand, watch ⇒
     _ ← start (answered desk errand)
     ! watch
+
+screened : ∀ M. Post M × DeskErrand × Watch → Task Watch needs Couriering
+  desk, desks.Begin session wish, watch ⇒
+    ← lettered watch.screen sessions.Quit
+    box ← mailbox ()
+    _   ← start
+        (sessions.followed desk.link desk.device wish box (news ↦
+            post desk.news (desk.paged (ToDesktop (Screened session news)))))
+    ! watch {screen = Some box}
+  _, desks.End, watch ⇒
+    ← lettered watch.screen sessions.Quit
+    ! watch {screen = None}
+  _, desks.Rewish wish, watch ⇒
+    ← lettered watch.screen (sessions.Wished wish)
+    ! watch
+  _, desks.Say order, watch ⇒
+    ← lettered watch.screen (sessions.Sent order)
+    ! watch
+  _, desks.Watched turn, watch ⇒
+    ← lettered watch.screen (sessions.Viewed turn)
+    ! watch
+  _, _, watch ⇒ ! watch
+
+lettered : Maybe (Mailbox sessions.Letter) × sessions.Letter → Task 𝟙
+  Some box, letter  ⇒ ⇒ post box letter
+  None, _           ⇒ ! ()
 
 settled_in : ∀ M. Post M × EntryErrand → Task 𝟙 needs Couriering
   desk, entry.ReadWords ⇒

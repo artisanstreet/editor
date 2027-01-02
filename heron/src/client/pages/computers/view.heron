@@ -10,6 +10,7 @@ use client/forge/path (path_words)
 use client/pages/computers/state (
     ComputersState, ComputersMessage, Here, Standing, here_in, standing_of)
 use client/pages/frame (sheet)
+use client/pages/settings/kit (Face, Weight, button)
 use client/pages/pages (Page, PageMessage)
 use client/parts (behind, column, full, growing, none, same)
 use client/shapes (ridge)
@@ -77,13 +78,13 @@ slot : Frame = column {basis = Pixels narrowest, grow = 1.0, least_width = none}
 filler : Element Message = box slot []
 
 card : Tones × Computer × Standing × Bool → Element Message
-  t, computer, standing, is_current ↦ (box (slot {align = Centred, padding = even 20.0}) [
+  t, computer, standing, is_current ↦ (box (slot {align = Centred, padding = even 12.0}) [
       behind (wide, tall ↦ [Drafted (ridge t wide tall 18.4) (Rect 0.0 0.0 wide tall)]),
       monitor t,
       box (frame {most_width = full, shrink = 0.0, margin = Sides none (Pixels spacing) none none})
           [phrase computer.name (words.label {weight = Some 600, flowing = Some Trimmed})],
       status t standing,
-      box (frame {shrink = 0.0, margin = Sides none (Pixels spacing) none none})
+      box (frame {shrink = 0.0, gap = Pixels 8.0, margin = Sides none (Pixels spacing) none none})
           (controls t computer standing is_current)])
       {
           look = (_ ↦
@@ -109,12 +110,15 @@ setup : Ability → Text
 
 controls : Tones × Computer × Standing × Bool → List (Element Message)
   t, computer, standing, is_current ↦ standing ▷ (
-      Online _ _    ↦ [carved t None "New thread" True (is_current ▷ (
-          True  ↦ Renewed;
-          False ↦ MovedTo computer.id))];
-      Connecting    ↦ [connect t computer False];
-      Offline       ↦ [connect t computer True];
-      RelayDisabled ↦ [carved t (Some (thinned icons.settings 1.8)) "Relay settings" True
+      Online _ ability ↦ [
+          button t ("computer thread " ⧺ computer.id)
+              (ability = Unsupported ▷ (True ↦ Secondary; False ↦ Quiet)) (Words "New thread") True
+              (is_current ▷ (True ↦ Renewed; False ↦ MovedTo computer.id)),
+          button t ("computer desktop " ⧺ computer.id) Secondary (Words "Remote desktop")
+              (ability ≠ Unsupported) (Shared computer.id)];
+      Connecting       ↦ [connect t computer False];
+      Offline          ↦ [connect t computer True];
+      RelayDisabled    ↦ [carved t (Some (thinned icons.settings 1.8)) "Relay settings" True
           (Configuring places.Computers)])
 
 connect : Tones × Computer × Bool → Element Message

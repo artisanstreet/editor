@@ -1,0 +1,194 @@
+gives Hold ⊎, Message ⊎, hold_of, yields, name_of, person_in, holding, missing, stage_words,
+    upkeep_words, is_hidden, notice_words, setup_words, on_windows, finish_words, recovers,
+    extension
+
+use client/desktop/news (Finish)
+use client/forge/fault (Breakdown, Fault)
+use client/pages/settings/requests (Problem)
+use desktop/control (InputFailure, control_words)
+use desktop/facts (Platform, Upkeep)
+use desktop/failure (
+    CaptureFailure, ClipboardFailure, EntryFailure, Notice, Refusal, capture_words, clipboard_words,
+    entry_words, input_words)
+use desktop/floor (Entrant, Holder, Roster)
+use desktop/stage (Control, Obstacle, Permission, Prompt, Scene, Stage, is_controllable)
+use std/data/list (find_first)
+
+Hold = Yours ⊎ Unheld ⊎ AtTheComputer ⊎ AgentHolds ℤ ⊎ PersonHolds ℤ
+
+Message = Message {title : Text, detail : Maybe Text}
+
+person_in : Roster × ℤ → Maybe Entrant
+  roster, id ↦ find_first roster.people ((one, _) ↦ one = id) ▷ (
+      Some (_, entrant) ↦ Some entrant;
+      None              ↦ None)
+
+hold_of : Roster → Hold
+  roster ↦ roster.holder ▷ (
+      Nobody         ↦ Unheld;
+      SomeoneThere   ↦ AtTheComputer;
+      Participant id ↦ id = roster.you ▷ (
+          True  ↦ Yours;
+          False ↦ person_in roster id ▷ (Some (Agent _ _) ↦ AgentHolds id; _ ↦ PersonHolds id)))
+
+yields : Hold → Bool
+  PersonHolds _  ↦ False
+  _              ↦ True
+
+bare_name : Entrant → Text
+  Person name   ↦ name
+  Agent name _  ↦ name
+
+name_of : Roster × ℤ × Entrant → Text
+  _, _, Agent name _       ↦ name ⧺ " (agent)"
+  roster, id, Person name  ↦ id = roster.you ▷ (True ↦ name ⧺ " (you)"; False ↦ name)
+
+holding : Roster × Stage → Text
+  roster, stage ↦ is_controllable stage ▷ (
+      False ↦ "View only";
+      True  ↦ hold_of roster ▷ (
+          Yours          ↦ "You have control";
+          Unheld         ↦ "Nobody has control";
+          AtTheComputer  ↦ "Someone is using it";
+          AgentHolds id  ↦ named_holder roster id;
+          PersonHolds id ↦ named_holder roster id))
+
+named_holder : Roster × ℤ → Text
+  roster, id ↦ person_in roster id ▷ (
+      None                ↦ "Someone has control";
+      Some (Person name)  ↦ name ⧺ " has control";
+      Some (Agent name _) ↦ name ⧺ " (agent) has control")
+
+obstacle_words : Obstacle → Text
+  Lacking permission  ↦ missing permission
+  SystemForbids       ↦ "The system doesn’t allow this screen to be shared."
+  AnotherAccount      ↦ "Another account is using the computer."
+  DisplayAsleep       ↦ "The display is asleep."
+
+missing : Permission → Text
+  ScreenRecording  ↦ "Allow Screen Recording for Artisan in the computer’s Privacy & Security settings. If macOS then asks to bypass the system private window picker, choose Allow."
+  InputControl     ↦
+      "Allow Accessibility for Artisan in the computer’s Privacy & Security settings."
+  RemoteDesktop    ↦
+      "Allow Remote Desktop for Artisan in the computer’s Privacy & Security settings."
+  DesktopPortal    ↦ "Approve screen sharing in the window on the computer’s own screen."
+
+place_words : Scene → Text
+  Desktop                  ↦ "The desktop"
+  Locked                   ↦ "The lock screen"
+  SignIn                   ↦ "The sign-in screen"
+  Protected Administrator  ↦ "A prompt for administrator approval"
+  Protected Privacy        ↦ "A system privacy prompt"
+  Protected Credentials    ↦ "A prompt for a password"
+
+stage_words : Stage → Maybe Message
+  Starting                    ↦ Some (Message "Starting the screen…" None)
+  NoDisplay                   ↦ Some
+      (Message "This computer has no display"
+          (Some "Connect or turn on a display to see its screen."))
+  Hidden scene by             ↦
+      Some (Message (place_words scene ⧺ " can’t be shown") (Some (obstacle_words by)))
+  Showing scene (Blocked by)  ↦ Some
+      (Message (place_words scene ⧺ " can be seen but not controlled") (Some (obstacle_words by)))
+  Showing scene Possible      ↦ scene ▷ (
+      Desktop     ↦ None;
+      Locked      ↦ Some (Message "The computer is locked" None);
+      SignIn      ↦ Some (Message "Nobody is signed in" None);
+      Protected _ ↦ Some (Message "The system is asking for approval" None))
+
+upkeep_words : Upkeep → Maybe Text
+  Current      ↦ None
+  UpdateLater  ↦ Some "An administrator can update remote desktop on this computer later."
+
+is_hidden : Stage → Bool
+  Showing _ _  ↦ False
+  _            ↦ True
+
+notice_words : Notice × Roster → Text
+  OfInput NotHolding, roster        ↦ hold_of roster ▷ (
+      PersonHolds id ↦ controlling roster id;
+      AgentHolds id  ↦ controlling roster id;
+      _              ↦ input_words NotHolding)
+  OfInput (InputBlocked by), _      ↦ obstacle_words by
+  OfInput failure, _                ↦ input_words failure
+  OfControl failure, _              ↦ control_words failure
+  ControlDeclined, _                ↦ "Your request for control was declined."
+  OfClipboard ClipTooLarge, _       ↦
+      "That is too large for the clipboard to carry between computers."
+  OfClipboard failure, _            ↦ clipboard_words failure
+  OfCapture (CaptureBlocked by), _  ↦ obstacle_words by
+  OfCapture (DisplayGone _), _      ↦ "That display was disconnected, so another one is shown."
+  OfCapture failure, _              ↦ capture_words failure
+
+controlling : Roster × ℤ → Text
+  roster, id ↦ person_in roster id ▷ (
+      Some entrant ↦ bare_name entrant ⧺ " is controlling this computer.";
+      None         ↦ input_words NotHolding)
+
+setup_words : Platform → Text
+  Windows  ↦ "Run this command in a terminal on the computer. Windows asks for administrator approval once. It installs the service that shows the lock screen, sign-in screen and administrator prompts."
+  Mac      ↦ "Run this command in Terminal on the Mac, then allow Screen Recording and Accessibility for Artisan when macOS asks."
+  Linux    ↦ "Run this command in a terminal on the computer. It asks for administrator rights once and installs the service that shows the lock screen and sign-in screen."
+
+on_windows : Text → Text
+  computer ↦ "This Forge runs inside WSL, which has no desktop of its own. Open " ⧺ computer
+      ⧺ " instead, with Artisan installed on Windows."
+
+extension = "Remote desktop over ADR requires the ADR extension. Connect directly to use remote desktop without it."
+
+versions_differ = "This Editor and the computer run versions of Artisan that don’t work together. Update both, then try again."
+
+finish_words : Finish × Text → Problem
+  Refused refusal, _  ↦ Problem (refused refusal) None
+  Outdated, _         ↦ Problem versions_differ None
+  Unreached (Breakdown fault why), name  ↦
+      Problem ("Couldn’t open the remote desktop. " ⧺ fault_words fault name) (why = "" ▷ (
+          True  ↦ None;
+          False ↦ Some why))
+  Silent, _           ↦ Problem
+      "The computer stopped responding. Check the connection and try again."
+      (Some "the computer did not answer in time")
+  Confused why, _     ↦ Problem "Couldn’t follow the remote screen." (Some why)
+
+fault_words : Fault × Text → Text
+  Unreachable, name   ↦ "Forge on " ⧺ name ⧺ " couldn't be reached."
+  Unresponsive, name  ↦ "Forge on " ⧺ name ⧺ " is running but didn't answer in time."
+  Unauthorized, name  ↦ "Forge on " ⧺ name ⧺ " didn't accept this Editor's credential."
+  Faulty, name        ↦ "Forge on " ⧺ name ⧺ " ran into a problem."
+  Removed, _          ↦ "This computer was removed from your account."
+  OverBudget, _       ↦ "Your account has used all of this month's remote data."
+
+refused : Refusal → Text
+  NoEntry PlanRequired           ↦ extension
+  NoEntry (NoPermission needed)  ↦ missing needed
+  NoEntry (OnWindows computer)   ↦ on_windows computer
+  NoEntry failure                ↦ entry_words failure
+  WrongVersion                   ↦ versions_differ
+  Malformed                      ↦ "The remote desktop request could not be read."
+  Expired                        ↦ "The desktop session expired."
+  ApproverLeft                   ↦ "The person who approved this session signed out."
+  Stopped                        ↦ "Screen sharing was stopped at the computer."
+
+recovers : Finish → Bool
+  Unreached _      ↦ True
+  Silent           ↦ True
+  Refused Expired  ↦ True
+  _                ↦ False
+
+pair = Roster 1 [(1, Person "Sam"), (2, Agent "Claude" "t"), (3, Person "Ada")] Nobody []
+
+held_by : Holder × Notice → Text × Bool × Text
+  holder, notice ↦ pair {holder} ▷ (roster ↦ (
+      holding roster (Showing Desktop Possible),
+      yields (hold_of roster),
+      notice_words notice roster))
+
+test held_by from "crates/editor-aqua/tests/shell/root/desktop/words.rs"
+  (Nobody, ControlDeclined)            ↦
+      ("Nobody has control", True, "Your request for control was declined.")
+  (Participant 1, ControlDeclined)     ↦
+      ("You have control", True, "Your request for control was declined.")
+  (Participant 2, OfInput NotHolding)  ↦
+      ("Claude (agent) has control", True, "Claude is controlling this computer.")
+  (Participant 3, OfInput NotHolding)  ↦
+      ("Ada has control", False, "Ada is controlling this computer.")

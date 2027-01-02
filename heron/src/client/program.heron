@@ -25,6 +25,9 @@ use machines/fleet (fleet_kept, issued)
 use machines/peer (Peer)
 use std/system/environment (environment)
 use tunnel/relaying (relay_url)
+use client/desktop/state (DeskMessage)
+use client/desktop/state as desk
+use client/desktop/viewing as desks
 use client/preferences (Keeping, DeviceTrouble, preferences_in, preference_kept)
 use client/shell (view)
 use client/sidebar/fold as folds
@@ -73,6 +76,8 @@ editor : Program State Message Errand =
         feeds,
         picked = (paths ↦ paths ▷ (path ∷ _ ↦ Some (Founded path); [] ↦ None)),
         taken = (parcel ↦ Some (Enclosing (origins_of parcel))),
+        clipped = (found ↦ Some (Paged (ToDesktop (Boarded found)))),
+        bears = (bearing ↦ Some (Paged (ToDesktop (Borne bearing)))),
         shaded = (is_dark ↦ Some (Shaded is_dark)),
         moves = (state ↦ folds.is_moving state.sidebar),
         passed = (now ↦ Some (Beating now)),
@@ -100,6 +105,7 @@ service : Errand → Maybe SystemAsk
   Reveal path                      ↦ Some (ShowFile path)
   PutOnBoard text                  ↦ Some (CopyText text)
   ForPage (ForSettings (Ask ask))  ↦ Some ask
+  ForPage (ForDesktop (desks.Ask ask))  ↦ Some ask
   _                                ↦ None
 
 feeds : Errand → Maybe (Text × List Edit)
@@ -112,9 +118,26 @@ struck : State × Stroke → Maybe Message
       False ↦ claimed state stroke)
 
 claimed : State × Stroke → Maybe Message
+  state, Stroke "d" False True False True  ↦ Some (turned_to_computers state)
+  state, Stroke "D" False True False True  ↦ Some (turned_to_computers state)
   state, stroke ↦ shortcut state stroke ▷ (
       Some message ↦ Some message;
       None         ↦ plainly_struck state stroke)
+
+turned_to_computers : State → Message
+  state ↦ state.place ▷ (
+      Visiting Computers     ↦ WentBack;
+      Visiting RemoteDesktop ↦ WentBack;
+      _                      ↦ Visited Computers)
+
+left_by_escape : State × Page → Maybe Message
+  _, Computers          ↦ Some WentBack
+  state, RemoteDesktop  ↦ state.pages.desktop.phase ▷ (
+      desk.Greeting _  ↦ Some (Paged (ToDesktop Cancel));
+      desk.Waiting _ _ ↦ Some (Paged (ToDesktop Cancel));
+      desk.Watching _  ↦ None;
+      _                ↦ Some WentBack)
+  _, _                  ↦ None
 
 unclaimed : State × Stroke → Maybe Message
   _, Stroke "left" False False True False  ↦ Some WentBack
@@ -156,6 +179,8 @@ skimmed : Menu × State × Stroke → Maybe Message
   _, _, _  ↦ None
 
 struck_on : State × Page × Stroke → Maybe Message
+  state, page, Stroke "escape" _ _ _ _  ↦ left_by_escape state page
+      when ¬ is_covered state ∧ (page = Computers ∨ page = RemoteDesktop)
   state, page, stroke ↦ is_covered state ▷ (
       True  ↦ None;
       False ↦ pages.struck state.pages page stroke.key ▷ (
@@ -204,20 +229,21 @@ joined_up : Text × Text × Belonging × Mailbox Errand × Mailbox Message → T
   folder, ae, belonging, errands, news ⇒
     others ← mailbox ()
     known  ← () @ environment
+    device ← accounts.device_name known
     fleet  = belonging.has_relay ▷ (
         True  ↦ (belonging.account, relay_url known) ▷ (
             (Some account, Some url) ↦ Some (account, url);
             _                        ↦ None);
         False ↦ None)
     _      ← start (fleet_run folder fleet others)
-    found  ← first_joined folder ae news 1
+    found  ← first_joined folder ae device news 1
     way    ← new_way ()
     link   = link_to found way (fleet ▷ (Some _ ↦ Some others; None ↦ None)) others
     _      ← start (scouts found way others news)
     ← post news (Heard (Met (id_of found) link.name))
     ← post news (Heard (Routed (found ▷ (Nearby _ _ ↦ SameMachine; Afar _ ↦ ThroughAdr))))
-    ⇒ couriered folder link errands news (told ↦ Heard told) (message ↦ Paged message) (message ↦
-        AtEntry message)
+    ⇒ couriered folder device link errands news (told ↦ Heard told) (message ↦ Paged message)
+        (message ↦ AtEntry message)
 
 fleet_run : Text × Maybe (Text × Text) × Mailbox fleets.News → Task 𝟙 needs Connecting
   _, None, _                           ⇒ ! ()
@@ -242,19 +268,17 @@ scouts : Found × Way × Mailbox fleets.News × Mailbox Message → Task 𝟙 ne
   Afar machine, way, others, news  ⇒ ⇒ scouted (distant_to machine way others) machine.endpoints
       (one ↦ post news (Heard (Routed one.path)))
 
-first_joined : Text × Text × Mailbox Message × ℤ → Task Found needs Connecting
+first_joined : Text × Text × Text × Mailbox Message × ℤ → Task Found needs Connecting
   trust finishes
-  folder, ae, news, tries  ⇒
-    found ← joined folder ae "Artisan Editor" ▷ (
-        found ⇒ answer (Some found);
-        ✗ why ⇒ parted news why)
-    ⇒ found ▷ (Some found ↦ answer found; None ↦ joined_later folder ae news tries)
+  folder, ae, device, news, tries  ⇒
+    found ← joined folder ae device ▷ (found ⇒ answer (Some found); ✗ why ⇒ parted news why)
+    ⇒ found ▷ (Some found ↦ answer found; None ↦ joined_later folder ae device news tries)
 
-joined_later : Text × Text × Mailbox Message × ℤ → Task Found needs Connecting
+joined_later : Text × Text × Text × Mailbox Message × ℤ → Task Found needs Connecting
   trust finishes
-  folder, ae, news, tries  ⇒
+  folder, ae, device, news, tries  ⇒
     ← pause tries
-    ⇒ first_joined folder ae news (smaller (tries + 1) 6)
+    ⇒ first_joined folder ae device news (smaller (tries + 1) 6)
 
 handed_out : Desk × Mailbox Errand × Mailbox Message → Task 𝟙 needs Connecting
   trust finishes
@@ -298,6 +322,9 @@ handed : Desk × Errand × Mailbox Message → Task Desk needs Connecting
   desk, ForPage (ForSettings (ForSpeech errand)), news ⇒
     _ ← start
         (voices.ran desk.folder (told ↦ post news (Paged (ToSettings (InSpeech told)))) errand)
+    ! desk
+  desk, ForPage (ForDesktop (desks.Quiet after turn)), news ⇒
+    _ ← start (told_later after (Paged (ToDesktop (Quieted turn))) news)
     ! desk
   desk, ForShelf errand, _ ⇒
     ← post desk.for_shelf errand

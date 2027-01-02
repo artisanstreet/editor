@@ -1,0 +1,81 @@
+gives Mouse ⊎, still, let_go, is_dragging, moused
+
+use desktop/event (At, Button, ButtonChange, Event, Wheel)
+use grasp (Deed)
+use std/data/list (any)
+use std/number/integer (larger, smaller)
+
+Mouse = Mouse {held : List Button, pixels : F64 × F64, notches : F64 × F64}
+
+notch = 120.0
+
+still : Mouse = Mouse [] (0.0, 0.0) (0.0, 0.0)
+
+let_go : Mouse → Mouse
+  mouse ↦ mouse {held = []}
+
+is_dragging : Mouse → Bool
+  mouse ↦ mouse.held ≠ []
+
+button_named : ℤ → Maybe Button
+  0  ↦ Some Left
+  1  ↦ Some Right
+  2  ↦ Some Middle
+  3  ↦ Some Back
+  4  ↦ Some Forward
+  _  ↦ None
+
+added : (F64 × F64) × (F64 × F64) → (F64 × F64) × (ℤ × ℤ)
+  (a, b), (x, y) ↦ ((a + x - across, b + y - down), (whole across, whole down))
+      where across = truncate (a + x),
+            down   = truncate (b + y)
+
+whole : F64 → ℤ
+  x ↦ whole_part x ▷ (Some n ↦ larger (-(2^31)) (smaller (2^31 - 1) n); None ↦ 0)
+
+moused : Mouse × Deed × Maybe At × At × ℤ → Mouse × Maybe Event
+  mouse, Roamed, inside, nearby, _              ↦ (
+      mouse,
+      is_dragging mouse ▷ (
+          True  ↦ Some (Move nearby);
+          False ↦ inside ▷ (Some at ↦ Some (Move at); None ↦ None)))
+  mouse, Pushed n clicks, Some at, _, hold      ↦ button_named n ▷ (
+      Some button ↦ (
+          mouse {held = button ∷ keep mouse.held (one ↦ one ≠ button)},
+          Some (Click at button (Pressed (larger 1 (smaller clicks 255))) hold));
+      None        ↦ (mouse, None))
+  mouse, Lifted n, _, nearby, hold              ↦ button_named n ▷ (
+      Some button ↦ any mouse.held (one ↦ one = button) ▷ (
+          True  ↦ (
+              mouse {held = keep mouse.held (one ↦ one ≠ button)},
+              Some (Click nearby button Released hold));
+          False ↦ (mouse, None));
+      None        ↦ (mouse, None))
+  mouse, Rolled by True, Some at, _, hold       ↦
+      added mouse.pixels by ▷ ((pixels, (x, y)) ↦ (mouse {pixels}, rolled at (Pixels x y) hold))
+  mouse, Rolled (x, y) False, Some at, _, hold  ↦
+      added mouse.notches (x * notch, y * notch) ▷ ((notches, (x, y)) ↦
+          (mouse {notches}, rolled at (Notches x y) hold))
+  mouse, _, _, _, _                             ↦ (mouse, None)
+
+rolled : At × Wheel × ℤ → Maybe Event
+  _, Pixels 0 0, _   ↦ None
+  _, Notches 0 0, _  ↦ None
+  at, by, hold       ↦ Some (Scroll at by hold)
+
+here = At 1 400 5
+
+heard : List (Deed × Bool) → List Event
+  deeds ↦ fold deeds (still, []) ((mouse, found), (deed, is_inside) ↦
+          moused mouse deed (is_inside ▷ (True ↦ Some here; False ↦ None)) here 0 ▷ ((next, event) ↦
+          (next, event ▷ (Some one ↦ one ∷ found; None ↦ found))))
+      ▷ ((_, found) ↦ reverse found)
+
+test heard from "crates/editor-aqua/tests/shell/root/desktop/pointer.rs"
+  [(Roamed, False), (Pushed 0 2, True), (Roamed, False), (Lifted 0, False), (Lifted 0, False)]  ↦
+      [Click here Left (Pressed 2) 0, Move here, Click here Left Released 0]
+  [
+      (Rolled (0.0, 0.4) True, True),
+      (Rolled (0.0, 0.4) True, True),
+      (Rolled (0.0, 0.4) True, True)]  ↦ [Scroll here (Pixels 0 1) 0]
+  [(Rolled (0.0, -1.0) False, True)]   ↦ [Scroll here (Notches 0 (-120)) 0]

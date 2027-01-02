@@ -1,0 +1,486 @@
+gives Viewing ⊎, View ⊎, Surface ⊎, CursorLook ⊎, Line ⊎, Choices ⊎, Stance ⊎, DeskErrand ⊎, Act ⊎,
+    begun, preferring, told, grasped, acted, boarded, quieted, draws_pointer, display_here,
+    there_of, accepts, layout_here, tip_at, scale_here, look_here
+
+use api/setting (Preferences)
+use client/desktop/canvas (Patch)
+use client/desktop/keys (
+    Convention, Keys, Style, Transfer, bits_of, control, has_bit, held, lifted, no_keys, on_pointer,
+    option, command, plain_usage, plainly_pressed, pressed, shift, style_of, tap, transfer, typed)
+use client/desktop/mouse (Mouse, moused, still)
+use client/desktop/mouse as mice
+use client/desktop/news (DesktopNews, Status)
+use client/desktop/orders (Order, Wish)
+use client/desktop/viewport (
+    Layout, Viewport, Zoom, centre, layout, magnify, nearest, on_page, pan, viewport, within)
+use client/desktop/words (Message, hold_of, holding, notice_words, stage_words, yields)
+use desktop/answer (Cursor, Screen, screens_in)
+use desktop/clip (Item)
+use desktop/control (ControlCommand)
+use desktop/event (At, Event, KeyChange)
+use desktop/facts (Displays, Platform)
+use desktop/failure (Notice)
+use desktop/machine (Machine)
+use desktop/older/keys (key_from_mac)
+use desktop/stage (Stage, is_controllable)
+use grasp (Deed, Grasp)
+use photo (Photo)
+use session (Clipping, SystemAsk)
+use std/data/list (any, find_first)
+use std/data/map as maps
+use std/data/map (Map)
+use std/number/float (maximum)
+use std/text/text (characters)
+
+Line = Steady ⊎ Cut ⊎ Awaiting
+
+Choices = OfDisplays ⊎ OfPeople ⊎ OfKeys ⊎ OfView
+
+Surface = Mosaic (Map (ℤ × ℤ) Patch) ⊎ Film Photo
+
+View = View {display : ℤ, width : ℤ, height : ℤ, surface : Surface}
+
+CursorLook = CursorLook {hotspot : ℤ × ℤ, photo : Photo}
+
+Stance = Stance {is_full : Bool, is_seen : Bool, density : F64}
+
+Reason = ForPaste (List Event) ⊎ ForCopy ⊎ ForSend
+
+DeskErrand = Begin {session : ℤ, wish : Wish}
+           ⊎ Rewish Wish
+           ⊎ Say Order
+           ⊎ Watched ℤ
+           ⊎ End
+           ⊎ Ask SystemAsk
+           ⊎ Quiet {after : ℤ, turn : ℤ}
+
+Act = Opened Choices
+    ⊎ Shut
+    ⊎ Controlled ControlCommand
+    ⊎ Displayed ℤ
+    ⊎ Zoomed Zoom
+    ⊎ Magnified F64
+    ⊎ Combined (List ℤ)
+    ⊎ Alerted
+    ⊎ Shortcuts Bool
+    ⊎ Fetched
+    ⊎ Handed
+    ⊎ Typing Bool
+    ⊎ Soft ℤ
+    ⊎ Sticky ℤ
+
+Viewing = Viewing {
+    machine : Machine,
+    status : Status,
+    screens : List Screen,
+    chosen : Maybe ℤ,
+    view : Maybe View,
+    looks : Map ℤ CursorLook,
+    viewport : Viewport,
+    local : Maybe (F64 × F64),
+    line : Line,
+    menu : Maybe Choices,
+    note : Maybe (Text × ℤ),
+    turn : ℤ,
+    sticky : Maybe ℤ,
+    sends_shortcuts : Bool,
+    known : Maybe Item,
+    is_asked : Bool,
+    reason : Maybe Reason,
+    keys : Keys,
+    mouse : Mouse,
+    pan : Maybe (F64 × F64),
+    pinch : Maybe (F64 × F64),
+    style : Style,
+    is_uncovered : Bool}
+
+note_pause = 6000
+
+most_looks = 512
+
+edge = 3.0
+
+bar = 56.0
+
+Turn = (Viewing × List DeskErrand)
+
+begun : Machine × Status × Preferences × Stance × (F64 × F64) → Turn
+  machine, status, preferences, stance, size ↦ announced Viewing {
+      machine,
+      status,
+      screens = screens_of status [],
+      chosen = None,
+      view = None,
+      looks = maps.empty,
+      viewport = (viewport (zoom_of preferences)) {size, density = stance.density},
+      local = None,
+      line = Steady,
+      menu = None,
+      note = None,
+      turn = 0,
+      sticky = None,
+      sends_shortcuts = True,
+      known = None,
+      is_asked = False,
+      reason = None,
+      keys = no_keys,
+      mouse = still,
+      pan = None,
+      pinch = None,
+      style = style_of preferences.keyboard preferences.bindings (convention machine),
+      is_uncovered = False}
+
+zoom_of : Preferences → Zoom
+  preferences ↦ preferences.actual ▷ (True ↦ Actual; False ↦ Fit)
+
+screens_of : Status × List Screen → List Screen
+  status, before ↦ status.displays ▷ (Some displays ↦ screens_in displays; None ↦ before)
+
+convention : Machine → Convention
+  machine ↦ machine.platform ▷ (Mac ↦ Apple; _ ↦ Other)
+
+there_of : Viewing → Convention
+  viewing ↦ convention viewing.machine
+
+preferring : Viewing × Preferences × Bool → Turn
+  viewing, preferences, is_resized ↦ let_go viewing ▷ ((next, errands) ↦ (
+      next {
+          style = style_of preferences.keyboard preferences.bindings (there_of viewing),
+          viewport = is_resized ▷ (
+              True  ↦ next.viewport {zoom = zoom_of preferences};
+              False ↦ next.viewport)},
+      errands))
+
+said : Viewing × Text → Turn
+  viewing, words ↦ (
+      viewing {note = Some (words, viewing.turn + 1), turn = viewing.turn + 1},
+      [Quiet note_pause (viewing.turn + 1)])
+
+quieted : Viewing × ℤ → Viewing
+  viewing, turn ↦ viewing.note ▷ (
+      Some (_, at) ↦ at = turn ▷ (True ↦ viewing {note = None}; False ↦ viewing);
+      None         ↦ viewing)
+
+announced : Viewing → Turn
+  viewing ↦ (is_controllable viewing.status.stage, stage_words viewing.status.stage) ▷ (
+      (True, Some message) ↦ said viewing (message.title ⧺ ".");
+      _                    ↦ (viewing, []))
+
+accepts : Viewing → Bool
+  viewing ↦ viewing.line = Steady
+      ∧ is_controllable viewing.status.stage
+      ∧ yields (hold_of viewing.status.roster)
+
+rested : Viewing → Viewing
+  viewing ↦ viewing {keys = no_keys, mouse = mice.let_go viewing.mouse, pan = None}
+
+let_go : Viewing → Turn
+  viewing ↦ (rested viewing, viewing.line ▷ (Steady ↦ [Say (Do ReleaseAll)]; _ ↦ []))
+
+then : Turn × (Viewing → Turn) → Turn
+  (viewing, errands), next ↦ next viewing ▷ ((last, more) ↦ (last, errands ⧺ more))
+
+told : Viewing × DesktopNews → Turn
+  viewing, news ↦ news ▷ (
+      Linked machine           ↦ (viewing {machine}, []);
+      AwaitingYes _            ↦ (viewing {line = Awaiting}, []);
+      Told status              ↦ updated viewing status;
+      Interrupted              ↦ ((rested viewing) {line = Cut}, []);
+      Painted display width height patches ↦
+          (viewing {view = Some (painted viewing.view display width height patches)}, []);
+      Filmed display width height photo turn ↦
+          (viewing {view = Some (View display width height (Film photo))}, [Watched turn]);
+      Pointed id hotspot photo ↦ (
+          viewing {
+              looks = maps.put
+                  (#(maps.entries viewing.looks) ≥ most_looks ▷ (
+                      True  ↦ maps.empty;
+                      False ↦ viewing.looks))
+                  id (CursorLook hotspot photo)},
+          []);
+      Clipped item             ↦ received viewing item;
+      Noticed notices          ↦ noticed viewing notices;
+      Finished _               ↦ (viewing, []))
+
+updated : Viewing × Status → Turn
+  viewing, status ↦ viewing {
+          line = Steady,
+          screens,
+          chosen = viewing.chosen ▷ (
+              Some id ↦ any screens (one ↦ one.id = id) ▷ (True ↦ Some id; False ↦ None);
+              None    ↦ None),
+          status =
+              status {displays = status.displays ▷ (None ↦ viewing.status.displays; found ↦ found)}}
+      ▷ (next ↦ viewing.status.stage = status.stage ▷ (True ↦ (next, []); False ↦ announced next))
+      where screens = screens_of status viewing.screens
+
+painted : Maybe View × ℤ × ℤ × ℤ × List Patch → View
+  before, display, width, height, patches ↦ View {
+      display,
+      width,
+      height,
+      surface = Mosaic
+          (fold patches (kept_tiles before display width height) (tiles, patch ↦
+              maps.put tiles (patch.x, patch.y) patch))}
+
+kept_tiles : Maybe View × ℤ × ℤ × ℤ → Map (ℤ × ℤ) Patch
+  Some (View display width height (Mosaic tiles)), d, w, h  ↦ tiles
+      when display = d ∧ width = w ∧ height = h
+  _, _, _, _  ↦ maps.empty
+
+received : Viewing × Item → Turn
+  viewing, item ↦ (viewing {known = Some item, is_asked = False}, [Ask (copying item)]) ▷ (so_far ↦
+      then so_far (next ↦ viewing.is_asked ▷ (
+          True  ↦ said next "Copied to this device’s clipboard.";
+          False ↦ (next, []))))
+
+copying : Item → SystemAsk
+  Words words  ↦ CopyText words
+  Picture png  ↦ CopyPicture png
+
+noticed : Viewing × List Notice → Turn
+  viewing, notices ↦ fold notices (viewing {is_asked = False}, []) (turn, notice ↦
+      is_of_clipboard notice ∧ ¬ viewing.is_asked ▷ (
+          True  ↦ turn;
+          False ↦ turn ▷ (so_far ↦
+              then so_far (now ↦ said now (notice_words notice viewing.status.roster)))))
+
+is_of_clipboard : Notice → Bool
+  OfClipboard _  ↦ True
+  _              ↦ False
+
+sent_all : Viewing × List Event → Turn
+  viewing, []            ↦ (viewing, [])
+  viewing, event ∷ rest  ↦ transfer event (there_of viewing) ▷ (
+      Some Paste ↦ (viewing {reason = Some (ForPaste (event ∷ rest))}, [Ask ReadClip]);
+      Some Copy  ↦ (viewing {reason = Some ForCopy}, [Say (Do event), Ask ReadClip, Say AskClip])
+          ▷ (so_far ↦ then so_far (next ↦ sent_all next rest));
+      None       ↦ (viewing, [Say (Do event)]) ▷ (so_far ↦ then so_far (next ↦ sent_all next rest)))
+
+boarded : Viewing × Clipping → Turn
+  viewing, clipping ↦ viewing {reason = None} ▷ (now ↦ viewing.reason ▷ (
+      None                   ↦ (now, []);
+      Some ForCopy           ↦ (now {known = item}, []);
+      Some ForSend           ↦ item ▷ (
+          Some found ↦ (now {known = item, is_asked = True}, [Say (PutClip found)]) ▷ (so_far ↦
+              then so_far (next ↦ said next "Sent to the computer’s clipboard."));
+          None       ↦ said (now {known = None, is_asked = True})
+              "Copy text or an image on this device before sending it.");
+      Some (ForPaste events) ↦ (item ▷ (
+              Some found ↦ now.known = item ▷ (
+                  True  ↦ (now, []);
+                  False ↦ (now {known = item}, [Say (PutClip found)]));
+              None       ↦ (now, [])))
+          ▷ (so_far ↦ then so_far (next ↦ pasted next events))))
+      where item = item_on clipping
+
+item_on : Clipping → Maybe Item
+  BareClip         ↦ None
+  TextClip words   ↦ words = "" ▷ (True ↦ None; False ↦ Some (Words words))
+  PictureClip png  ↦ Some (Picture png)
+
+pasted : Viewing × List Event → Turn
+  viewing, []            ↦ (viewing, [])
+  viewing, event ∷ rest  ↦
+      (viewing, [Say (Do event)]) ▷ (so_far ↦ then so_far (next ↦ sent_all next rest))
+
+grasped : Viewing × Grasp × Stance → Turn
+  viewing, Grasp at hold deed, stance ↦ roamed viewing at deed stance ▷ (now ↦ deed ▷ (
+      Dimmed             ↦ let_go now;
+      Gone               ↦ (now {local = None}, []);
+      Pinched by is_over ↦ (pinched now at by is_over, []);
+      _                  ↦ panned now at deed ▷ (
+          Some next ↦ (next, []);
+          None      ↦ accepts now ▷ (
+              True  ↦ handled now at (bits_of hold) deed;
+              False ↦ is_try deed ∧ now.line = Steady ▷ (
+                  True  ↦ said now (refusal now);
+                  False ↦ (now, []))))))
+
+is_try : Deed → Bool
+  Pushed _ _               ↦ True
+  KeyTurned _ is_down _ _  ↦ is_down
+  Lettered _               ↦ True
+  _                        ↦ False
+
+refusal : Viewing → Text
+  viewing ↦ (is_controllable stage, stage_words stage) ▷ (
+      (False, Some message) ↦ message.detail ▷ (Some detail ↦ detail; None ↦ message.title);
+      _                     ↦
+          holding viewing.status.roster stage ⧺ ". Open the control menu to ask for it or take it.")
+      where stage = viewing.status.stage
+
+roamed : Viewing × (F64 × F64) × Deed × Stance → Viewing
+  viewing, at, deed, stance ↦ deed ▷ (
+      Roamed     ↦ uncovered (viewing {local = Some at}) at stance;
+      Pushed _ _ ↦ uncovered (viewing {local = Some at}) at stance;
+      Lifted _   ↦ viewing {local = Some at};
+      _          ↦ viewing)
+
+uncovered : Viewing × (F64 × F64) × Stance → Viewing
+  viewing, (_, y), stance ↦ viewing {
+      is_uncovered = stance.is_full ∧ y ≤ (viewing.is_uncovered ▷ (True ↦ bar; False ↦ edge))}
+
+pinched : Viewing × (F64 × F64) × F64 × Bool → Viewing
+  viewing, (x, y), by, is_over ↦ viewing.view ▷ (
+      None      ↦ viewing;
+      Some view ↦ viewing.pinch
+          ▷ (Some from ↦ from; None ↦ (x, y))
+          ▷ ((left, top) ↦ viewing {
+              pinch = is_over ▷ (True ↦ None; False ↦ Some (x, y)),
+              viewport = pan
+                  (magnify viewing.viewport (view.width, view.height) (1.0 + by) (left, top))
+                  (view.width, view.height) (x - left, y - top)}))
+
+panned : Viewing × (F64 × F64) × Deed → Maybe Viewing
+  viewing, (x, y), deed ↦ (viewing.view, viewing.pan, deed) ▷ (
+      (Some _, _, Pushed 2 _)               ↦ is_fitted viewing.viewport ▷ (
+          True  ↦ None;
+          False ↦ Some (viewing {pan = Some (x, y)}));
+      (Some view, Some (left, top), Roamed) ↦ Some
+          (viewing {
+              pan = Some (x, y),
+              viewport = pan viewing.viewport (view.width, view.height) (x - left, y - top)});
+      (Some _, Some _, Lifted 2)            ↦ Some (viewing {pan = None});
+      _ ↦ None)
+
+is_fitted : Viewport → Bool
+  found ↦ found.zoom ▷ (Fit ↦ True; _ ↦ False)
+
+handled : Viewing × (F64 × F64) × ℤ × Deed → Turn
+  viewing, at, modifiers, deed ↦ deed ▷ (
+      KeyTurned code False _ _              ↦ with_keys viewing (lifted viewing.keys code);
+      KeyTurned code True is_repeat letters ↦ viewing.sticky ▷ (
+          Some sticky ↦ (modifiers ∧ (control + option + command)) = 0 ▷ (
+              True  ↦ softly viewing sticky code;
+              False ↦ with_keys viewing
+                  (pressed viewing.keys viewing.style code letters modifiers is_repeat));
+          None        ↦ with_keys viewing (viewing.sends_shortcuts ▷ (
+              True  ↦ pressed viewing.keys viewing.style code letters modifiers is_repeat;
+              False ↦
+                  plainly_pressed viewing.keys viewing.style code letters modifiers is_repeat)));
+      HoldTurned code is_down               ↦ viewing.sends_shortcuts ▷ (
+          True  ↦ with_keys viewing (held viewing.keys viewing.style code is_down);
+          False ↦ (viewing, []));
+      Lettered words                        ↦ lettered viewing words;
+      _ ↦ pointed viewing at modifiers deed)
+
+with_keys : Viewing × (Keys × List Event) → Turn
+  viewing, (keys, events) ↦ sent_all (viewing {keys}) events
+
+backspace = 0x2a
+
+delete = 0x4c
+
+softly : Viewing × ℤ × ℤ → Turn
+  viewing, sticky, code ↦ key_from_mac code ▷ (
+      Some usage ↦ usage = backspace ∨ usage = delete ▷ (
+          True  ↦ sent_all viewing (tap usage 0);
+          False ↦ is_named usage ▷ (
+              True  ↦ sent_all (viewing {sticky = Some 0}) (tap usage sticky);
+              False ↦ (viewing, [])));
+      None       ↦ (viewing, []))
+
+is_named : ℤ → Bool
+  usage ↦ 0x28 ≤ usage ∧ usage ≤ 0x2b ∨ 0x3a ≤ usage ∧ usage ≤ 0x52
+
+lettered : Viewing × Text → Turn
+  viewing, words ↦ (viewing.sticky, plain_usage words) ▷ (
+      (Some 0, _)               ↦ sent_all viewing (typed AsNamed words);
+      (Some sticky, Some usage) ↦ sent_all (viewing {sticky = Some 0}) (tap usage sticky);
+      (Some _, None)            ↦ sent_all (viewing {sticky = Some 0}) (typed AsNamed words);
+      (None, _)                 ↦ sent_all viewing (typed viewing.style words))
+
+layout_here : Viewing × View → Layout
+  viewing, view ↦ layout viewing.viewport (view.width, view.height)
+
+pointed : Viewing × (F64 × F64) × ℤ × Deed → Turn
+  viewing, at, modifiers, deed ↦ viewing.view ▷ (
+      None      ↦ (viewing, []);
+      Some view ↦
+          layout_here viewing view ▷ (place ↦
+          moused viewing.mouse deed (within place view.display at) (nearest place view.display at)
+              (on_pointer viewing.style modifiers
+                  ∨ (viewing.sticky ▷ (Some sticky ↦ sticky; None ↦ 0)))
+          ▷ ((mouse, event) ↦
+              sent_all
+                  (viewing {
+                      mouse,
+                      sticky = (viewing.sticky, deed) ▷ (
+                          (Some _, Lifted _) ↦ Some 0;
+                          _                  ↦ viewing.sticky)})
+                  (event ▷ (Some one ↦ [one]; None ↦ [])))))
+
+acted : Viewing × Act → Turn
+  viewing, act ↦ act ▷ (
+      Opened menu          ↦ viewing.menu = Some menu ▷ (
+          True  ↦ (viewing {menu = None}, []);
+          False ↦ let_go (viewing {menu = Some menu}));
+      Shut                 ↦ (shut, []);
+      Controlled asked     ↦ (shut, [Say (Command asked)]);
+      Displayed id         ↦ let_go (shut {chosen = Some id});
+      Zoomed zoom          ↦ (shut {viewport = viewing.viewport {zoom}}, []);
+      Magnified ratio      ↦ (
+          viewing.view ▷ (
+              Some view ↦ shut {
+                  viewport = magnify viewing.viewport (view.width, view.height) ratio
+                      (centre viewing.viewport)};
+              None      ↦ shut),
+          []);
+      Combined usages      ↦ allowed shut (now ↦
+          sent_all now
+              (map usages (usage ↦ Key usage Down 0)
+                  ⧺ map (reverse usages) (usage ↦ Key usage Up 0)));
+      Alerted              ↦ allowed shut (now ↦ (now, [Say (Do SecureAttention)]));
+      Shortcuts is_sending ↦ let_go (shut {sends_shortcuts = is_sending});
+      Fetched              ↦ (shut {is_asked = True}, [Say AskClip]);
+      Handed               ↦ (shut {reason = Some ForSend}, [Ask ReadClip]);
+      Typing is_open       ↦ (shut {sticky = is_open ▷ (True ↦ Some 0; False ↦ None)}, []);
+      Soft usage           ↦ allowed viewing (now ↦
+          sent_all (now {sticky = Some 0}) (tap usage (now.sticky ▷ (
+              Some sticky ↦ sticky;
+              None        ↦ 0))));
+      Sticky bit           ↦ (
+          viewing {sticky = viewing.sticky ▷ (Some sticky ↦ Some (sticky ⊕ bit); None ↦ None)},
+          []))
+      where shut = viewing {menu = None}
+
+allowed : Viewing × (Viewing → Turn) → Turn
+  viewing, act ↦ accepts viewing ▷ (
+      True  ↦ act viewing;
+      False ↦ said viewing (holding viewing.status.roster viewing.status.stage ⧺ "."))
+
+draws_pointer : Viewing → Bool
+  viewing ↦ accepts viewing
+      ∧ (viewing.status.cursor ▷ (Unseen ↦ True; Shown _ shape ↦ maps.has viewing.looks shape))
+
+display_here : Viewing → Maybe Screen
+  viewing ↦ find_first viewing.screens (one ↦ Some one.id = wanted) ▷ (
+      None  ↦ find_first viewing.screens (one ↦ Some one.id = primary);
+      found ↦ found)
+      where primary = viewing.status.displays ▷ (
+                Some displays ↦ Some displays.primary;
+                None          ↦ None),
+            wanted  = (viewing.chosen, viewing.view) ▷ (
+                (Some id, _)      ↦ Some id;
+                (None, Some view) ↦ Some view.display;
+                _                 ↦ primary)
+
+look_here : Viewing → Maybe CursorLook
+  viewing ↦ viewing.status.cursor ▷ (Shown _ shape ↦ maps.find viewing.looks shape; Unseen ↦ None)
+
+tip_at : Viewing × View × Layout → Maybe (F64 × F64)
+  viewing, view, place ↦ (viewing.status.cursor, accepts viewing, viewing.local) ▷ (
+      (Unseen, _, _)                ↦ None;
+      (Shown _ _, True, Some local) ↦ within place view.display local ▷ (
+          Some _ ↦ Some local;
+          None   ↦ None);
+      (Shown at _, _, _)            ↦ at.display = view.display ▷ (
+          True  ↦ Some (on_page place (float at.x, float at.y));
+          False ↦ None))
+
+scale_here : Viewing × View × Layout → F64
+  viewing, view, place ↦
+      maximum place.scale (find_first viewing.screens (one ↦ one.id = view.display) ▷ (
+          Some screen ↦ 100.0 / float screen.scale;
+          None        ↦ 1.0))

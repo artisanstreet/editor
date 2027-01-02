@@ -29,3 +29,4 @@ page_fetched : Text × Link × (PageMessage → Task 𝟙) × PageErrand → Tas
   _, link, tell, ForSettings errand ⇒
     found ← settings.fetched link (message ↦ tell (ToSettings message)) errand
     ! map found (message ↦ ToSettings message)
+  _, _, _, ForDesktop _ ⇒ ! []

@@ -4,7 +4,7 @@ gives Profile ⊎, Method ⊎, Passkey ⊎, Session ⊎, Deletion ⊎, Details �
     clock_in, unzoned
 
 use json (at, count_at, is_true, items_at, read, text_at)
-use std/data/list (find_first, range, sorted_by)
+use std/data/list (any, find_first, range, sorted_by)
 use std/format/json (Json)
 use std/time/calendar (Civil)
 use std/time/instant (instant_from_milliseconds, milliseconds_of)
@@ -25,7 +25,7 @@ Details    = Details {
     sessions : List Session,
     deletion : Deletion}
 Standing   = Linked Text ⊎ Linkable ⊎ EmailOff ⊎ Retired
-Quota      = Quota {plan : Text, used : ℤ, limit : Maybe ℤ}
+Quota      = Quota {plan : Text, used : ℤ, limit : Maybe ℤ, has_desktop : Bool}
 Enrollment = Enrollment {url : Text, codes : List Text}
 unzoned : Zone = fixed_zone 0 "UTC"
 
@@ -188,8 +188,19 @@ deletion_in : Zone × Json → Maybe Deletion
 
 quota_in : Json → Maybe Quota
   value ↦ (plan_in value, limit_in value, count_at value "bytes_used") ▷ (
-      (Some plan, Some limit, Some used) ↦ Some (Quota {plan, used, limit});
+      (Some plan, Some limit, Some used) ↦ Some (Quota {
+          plan,
+          used,
+          limit,
+          has_desktop = has_desktop_in value plan});
       _ ↦ None)
+
+has_desktop_in : Json × Text → Bool
+  _, "Free"      ↦ False
+  value, "Plus"  ↦ items_at (at value "subscription") "extensions" ▷ (
+      Some extensions ↦ any extensions (one ↦ one = Str "adr");
+      None            ↦ False)
+  _, _           ↦ True
 
 plan_in : Json → Maybe Text
   value ↦ (text_at (at value "subscription") "kind", text_at value "plan") ▷ (
@@ -261,11 +272,11 @@ quota_text : Text → Maybe Quota
 
 test quota_text from "artisan-account src/network/plan.rs"
   "{\"subscription\":{\"kind\":\"plus\",\"extensions\":[]},\"allowance\":{\"kind\":\"limited\",\"bytes\":10},\"period\":\"2026-09\",\"bytes_used\":4}"  ↦
-      Some (Quota "Plus" 4 (Some 10))
+      Some (Quota "Plus" 4 (Some 10) False)
   "{\"plan\":\"pro\",\"bytes_limit\":10,\"period\":\"2026-09\",\"bytes_used\":4}"  ↦
-      Some (Quota "Infinite" 4 (Some 10))
+      Some (Quota "Infinite" 4 (Some 10) True)
   "{\"subscription\":{\"kind\":\"staff\"},\"allowance\":{\"kind\":\"unlimited\"},\"period\":\"2026-09\",\"bytes_used\":4}"  ↦
-      Some (Quota "Staff" 4 None)
+      Some (Quota "Staff" 4 None True)
   "{\"plan\":\"other\",\"bytes_limit\":10,\"period\":\"2026-09\",\"bytes_used\":4}"  ↦ None
 
 ways : List Method × Maybe ℤ × Bool → Details

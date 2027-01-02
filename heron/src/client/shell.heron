@@ -3,6 +3,9 @@ gives view
 use api/thread (Config, Project, StoredItem, Thread)
 use client/composer (composer, fade)
 use client/calm (calmed, is_calm)
+use client/desktop/page as desktop_page
+use client/desktop/screen (screen)
+use client/desktop/state (viewing_in)
 use client/drawer (drawer)
 use client/entry/state as entry
 use client/entry/view (entry_view)
@@ -62,19 +65,22 @@ drawn : State → Element Message
 
 shown_at : State → State
   state ↦ state.place ▷ (
-      Visiting Computers ↦ state {reach = reaches.here};
-      _                  ↦ is_alone state.reach ▷ (
+      Visiting Computers     ↦ state {reach = reaches.here};
+      Visiting RemoteDesktop ↦ state {reach = reaches.here};
+      _                      ↦ is_alone state.reach ▷ (
           True  ↦ state {menu = Shut, naming = None, enlarged = None};
           False ↦ state))
 
 workspace : State → Element Message
   state ↦ (box (frame {width = full, height = full})
       ([strip]
-          ⧺ (is_alone state.reach ▷ (
-              True  ↦ [];
-              False ↦ [arriving state.reach
-                  (box (frame {width = full, height = full})
-                      ([rail t state, folding state (page t state)] ⧺ finder t state))]))
+          ⧺ (watched t state ▷ (
+              Some shown ↦ [shown];
+              None       ↦ (is_alone state.reach ▷ (
+                  True  ↦ [];
+                  False ↦ [arriving state.reach
+                      (box (frame {width = full, height = full})
+                          ([rail t state, folding state (page t state)] ⧺ finder t state))]))))
           ⧺ lost t state.reach ⧺ overlays t state))
       {
           pressed = state.menu ▷ (Shut ↦ None; _ ↦ Some Dismissed),
@@ -84,6 +90,11 @@ workspace : State → Element Message
               False ↦ Some (Folding (Fitted width)))),
           look = (_ ↦ look {fill = Some (raised t t.frame 0.55)})}
       where t = worn_by state
+
+watched : Tones × State → Maybe (Element Message)
+  t, state ↦ (state.place, viewing_in state.pages.desktop) ▷ (
+      (Visiting RemoteDesktop, Some viewing) ↦ Some (screen t state viewing);
+      _ ↦ None)
 
 worn_by : State → Tones
   state ↦ is_preferred state.preferences "high_contrast" ▷ (True ↦ strengthened t; False ↦ t)
@@ -100,10 +111,11 @@ page : Tones × State → Element Message
       None        ↦ seamed t state [
           box (frame {height = Pixels 42.0, shrink = 0.0, width = none, clips = True}) [],
           state.place ▷ (
-              Visiting Usage       ↦ usage.view t state;
-              Visiting Computers   ↦ computers.view t state;
-              Visiting Marketplace ↦ marketplace.view t state;
-              _                    ↦ starting t state)])
+              Visiting Usage         ↦ usage.view t state;
+              Visiting Computers     ↦ computers.view t state;
+              Visiting Marketplace   ↦ marketplace.view t state;
+              Visiting RemoteDesktop ↦ desktop_page.page t state;
+              _                      ↦ starting t state)])
 
 seamed : Tones × State × List (Element Message) → Element Message
   t, state, children ↦ (box (filling {margin = Sides none none (Pixels 12.0) (Pixels 12.0)})

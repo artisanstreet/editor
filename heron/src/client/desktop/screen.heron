@@ -1,0 +1,276 @@
+gives screen
+
+use client/carved (thinned)
+use client/desktop/keys (Convention, command, control, leaves, option, shift, bits_of)
+use client/desktop/menus (doing, list_of)
+use client/desktop/state (DeskMessage, Desktop, captures)
+use client/desktop/viewing (
+    Act, Choices, CursorLook, Line, Surface, View, Viewing, accepts, display_here, draws_pointer,
+    layout_here, look_here, scale_here, there_of, tip_at)
+use client/desktop/viewport (Layout, tile)
+use client/desktop/words (Hold, hold_of, holding, is_hidden, name_of, person_in, stage_words)
+use client/icons as icons
+use client/icons (icon)
+use client/pages/pages (PageMessage)
+use client/pages/settings/carve (edging)
+use client/pages/settings/glyphs as glyphs
+use client/pages/settings/kit (Face, Weight, button, icon_button)
+use client/parts (behind, column, cover, full, growing, none, pressing, same)
+use client/state (Message, State)
+use client/theme (Tones, raised, sheet_shade)
+use client/words as words
+use desktop/control (ControlCommand)
+use desktop/stage (is_controllable)
+use element (Element, Content, Look, Mark, Paint, Slide, look, box, phrase)
+use flex (Pack)
+use geometry (Rect)
+use grasp (Deed, Grasp, Grasping)
+use layout (Length, Sides, Align, Frame, frame, even)
+use photo (Fit)
+use std/data/list (range)
+use std/data/map as maps
+use std/number/float (magnitude, maximum, minimum)
+use text/paragraph (Flowing)
+use vector/drawing (Drawing)
+
+lights = 78.0
+
+bar = 48.0
+
+widest_banner = 460.0
+
+screen : Tones × State × Viewing → Element Message
+  t, state, viewing ↦ (box (column {pinned = Some cover})
+      ((is_full ▷ (True ↦ []; False ↦ [toolbar t state viewing])) ⧺ [stage_of t state viewing]
+          ⧺ (viewing.sticky ▷ (Some sticky ↦ [key_bar t viewing sticky]; None ↦ []))))
+      {look = (_ ↦ look {fill = Some (Solid t.frame)})}
+      where is_full = state.pages.desktop.stance.is_full
+
+stage_of : Tones × State × Viewing → Element Message
+  t, state, viewing ↦ box (column {grow = 1.0, width = full, least_height = none, clips = True})
+      ([pictured state viewing] ⧺ scene t viewing ⧺ banner t state viewing
+          ⧺ (stance.is_full ∧ (viewing.is_uncovered ∨ viewing.menu ≠ None) ▷ (
+              True  ↦ [(box (frame {pinned = Some (Sides none none none Auto)}) [toolbar t state
+                  viewing])
+                  {look = (_ ↦ look {fill = Some (Solid t.frame)})}];
+              False ↦ [])))
+      where stance = state.pages.desktop.stance
+
+pictured : State × Viewing → Element Message
+  state, viewing ↦ (box (frame {pinned = Some cover}) []) {
+      key = Some "desktop screen",
+      content =
+          Canvas (wide, tall ↦ marks (viewing {viewport = viewing.viewport {size = (wide, tall)}})),
+      look = (_ ↦ look {opacity = viewing.line ▷ (Steady ↦ 1.0; _ ↦ 0.5)}),
+      measured = (wide, tall ↦ is_near state.pages.desktop.size (wide, tall) ▷ (
+          True  ↦ None;
+          False ↦ Some (Paged (ToDesktop (Measured (wide, tall)))))),
+      pressed = viewing.menu ▷ (Some _ ↦ Some (doing Shut); None ↦ None),
+      grasps = viewing.menu = None ∧ ¬ state.settings ▷ (
+          True  ↦ Some (Grasping {
+              told = heard,
+              hides = draws_pointer viewing,
+              writes = True,
+              captures = captures viewing});
+          False ↦ None)}
+
+heard : Grasp → Maybe Message
+  Grasp at hold (KeyTurned code True False letters)  ↦ leaves code (bits_of hold) ▷ (
+      True  ↦ Some WentBack;
+      False ↦
+          Some (Paged (ToDesktop (Grasped (Grasp at hold (KeyTurned code True False letters))))))
+  grasp  ↦ Some (Paged (ToDesktop (Grasped grasp)))
+
+is_near : (F64 × F64) × (F64 × F64) → Bool
+  (a, b), (c, d) ↦ magnitude (a - c) < 0.5 ∧ magnitude (b - d) < 0.5
+
+marks : Viewing → List Mark
+  viewing ↦ (viewing.view, is_hidden viewing.status.stage) ▷ (
+      (Some view, False) ↦
+          layout_here viewing view ▷ (place ↦
+          viewing.viewport.size ▷ ((wide, tall) ↦
+          [Within (Rect 0.0 0.0 wide tall) (surface_marks view place ⧺ tip viewing view place)]));
+      _                  ↦ [])
+
+surface_marks : View × Layout → List Mark
+  View _ width height (Film photo), place  ↦
+      [Shown photo (tile place (0, 0) (width, height)) Stretching 0.0]
+  View _ _ _ (Mosaic patches), place       ↦ map (maps.values patches) (patch ↦
+      Shown patch.photo (tile place (patch.x, patch.y) (patch.photo.width, patch.photo.height))
+          Stretching 0.0)
+
+tip : Viewing × View × Layout → List Mark
+  viewing, view, place ↦ (look_here viewing, tip_at viewing view place) ▷ (
+      (Some (CursorLook (left, top) photo), Some (x, y)) ↦ scale_here viewing view place ▷ (scale ↦
+          [Shown photo
+              (Rect (x - float left * scale) (y - float top * scale) (float photo.width * scale)
+                  (float photo.height * scale))
+              Stretching 0.0]);
+      _ ↦ [])
+
+scene : Tones × Viewing → List (Element Message)
+  t, viewing ↦ (is_hidden viewing.status.stage, stage_words viewing.status.stage) ▷ (
+      (True, Some message) ↦ [box
+          (column {
+              pinned = Some cover,
+              align = Centred,
+              pack = AtMiddle,
+              padding = even 24.0,
+              gap = Pixels 8.0})
+          ([phrase message.title words.heading]
+              ⧺ (message.detail ▷ (
+                  Some detail ↦
+                      [phrase detail ((words.within words.label t.muted) {flowing = Some Folded})];
+                  None        ↦ [])))];
+      _                    ↦ [])
+
+Notice = Notice {told : Text, buttons : List (Element Message)}
+
+notice_here : Tones × Text × Viewing → Maybe Notice
+  t, name, viewing ↦ viewing.line ▷ (
+      Cut      ↦ Some (Notice ("Reconnecting to " ⧺ name ⧺ "…") []);
+      Awaiting ↦ Some (Notice ("Waiting for approval on " ⧺ name ⧺ "…") []);
+      Steady   ↦ (hold_of roster, roster.asking, viewing.note) ▷ (
+          (Yours, id ∷ _, _) ↦ person_in roster id ▷ (
+              Some entrant ↦ Some
+                  (Notice (name_of roster id entrant ⧺ " asks for control.") [
+                      button t "desktop decline" Secondary (Words "Decline") True
+                          (doing (Controlled (Decline id))),
+                      button t "desktop give" Primary (Words "Give control") True
+                          (doing (Controlled (Give id)))]);
+              None         ↦ quiet_notice viewing);
+          _                  ↦ quiet_notice viewing))
+      where roster = viewing.status.roster
+
+quiet_notice : Viewing → Maybe Notice
+  viewing ↦ viewing.note ▷ (
+      Some (told, _) ↦ Some (Notice told []);
+      None           ↦
+          maps.has (fold roster.asking maps.empty (known, id ↦ maps.put known id ())) roster.you ▷ (
+              True  ↦ Some (Notice "Asking for control…" []);
+              False ↦ is_hidden stage ∨ is_controllable stage ▷ (
+                  True  ↦ None;
+                  False ↦ stage_words stage ▷ (
+                      Some message ↦ Some
+                          (Notice
+                              (message.title ⧺ "."
+                                  ⧺ (message.detail ▷ (Some detail ↦ " " ⧺ detail; None ↦ "")))
+                              []);
+                      None         ↦ None))))
+      where roster = viewing.status.roster,
+            stage  = viewing.status.stage
+
+banner : Tones × State × Viewing → List (Element Message)
+  t, state, viewing ↦ notice_here t state.book.computer viewing ▷ (
+      None                       ↦ [];
+      Some (Notice told buttons) ↦ [(box
+          (frame {
+              pinned = Some (Sides (Pixels ((room - width) / 2.0)) Auto Auto (Pixels 16.0)),
+              width = Pixels width,
+              align = Centred,
+              gap = Pixels 12.0,
+              padding = even 12.0})
+          ([box growing [phrase told (words.label {flowing = Some Folded})]] ⧺ buttons
+              ⧺ [behind (edging t 10.4)]))
+          {
+              key = Some "desktop banner",
+              look = (_ ↦ look {
+                  fill = Some (raised t t.sheet 1.0),
+                  radii = same 10.4,
+                  halos = sheet_shade t})}])
+      where (room, _) = state.pages.desktop.size,
+            width     = minimum widest_banner (room - 24.0)
+
+toolbar : Tones × State × Viewing → Element Message
+  t, state, viewing ↦ (box
+      (frame {
+          width = full,
+          height = Pixels bar,
+          shrink = 0.0,
+          align = Centred,
+          padding = Sides (Pixels lead) none none none})
+      [box
+          (frame {
+              most_width = Pixels room,
+              shrink = 0.0,
+              height = Pixels bar,
+              align = Centred,
+              gap = Pixels (is_cramped ▷ (
+                  True  ↦ 2.0;
+                  False ↦ (is_narrow ▷ (True ↦ 6.0; False ↦ 8.0)))),
+              padding = even 6.0})
+          ((is_narrow ▷ (True ↦ []; False ↦ [icon icons.device_laptop 20.0 t.muted]))
+              ⧺ (is_cramped ▷ (
+                  True  ↦ [];
+                  False ↦ [box
+                      (growing {most_width = Pixels (is_narrow ▷ (True ↦ room; False ↦ 240.0))})
+                      [phrase state.book.computer
+                          (words.label {weight = Some 500, flowing = Some Trimmed})]]))
+              ⧺ [tool OfPeople glyphs.user (holding viewing.status.roster viewing.status.stage)
+                  is_narrow]
+              ⧺ (#viewing.screens < 2 ▷ (
+                  True  ↦ [];
+                  False ↦ [tool OfDisplays glyphs.laptop
+                      (display_here viewing ▷ (Some one ↦ one.name; None ↦ "")) is_compact]))
+              ⧺ [
+                  tool OfKeys glyphs.terminal "Keys" is_compact,
+                  tool OfView (thinned icons.menu 1.8) "View" is_compact,
+                  is_narrow ▷ (
+                      True  ↦ icon_button t "desktop disconnect" Secondary glyphs.close 36.0 36.0
+                          True WentBack;
+                      False ↦ button t "desktop disconnect" Secondary (Words "Disconnect") True
+                          WentBack)])])
+      {grips = True}
+      where stance     = state.pages.desktop.stance,
+            (wide, _)  = state.pages.desktop.size,
+            lead       = stance.is_full ▷ (True ↦ 0.0; False ↦ lights),
+            room       = maximum 0.0 (wide - lead),
+            is_narrow  = room < 600.0,
+            is_compact = room < 900.0,
+            is_cramped = room < 240.0,
+            tool       = (choices, drawing, name, is_bare ↦
+                menu_button t viewing stance.is_full choices drawing name is_bare)
+
+menu_button : Tones × Viewing × Bool × Choices × Drawing × Text × Bool → Element Message
+  t, viewing, is_full, choices, drawing, name, is_bare ↦
+      box (frame {shrink = 0.0, height = Pixels 36.0})
+          ([is_bare ▷ (
+                  True  ↦ icon_button t ("desktop " ⧺ name) Secondary drawing 36.0 36.0 True
+                      (doing (Opened choices));
+                  False ↦ button t ("desktop " ⧺ name) Secondary (Marked drawing name) True
+                      (doing (Opened choices)))]
+              ⧺ (viewing.menu = Some choices ▷ (
+                  True  ↦ [list_of t viewing is_full choices (is_bare ∧ choices = OfView)];
+                  False ↦ [])))
+
+named_keys = [
+    ("Esc", 0x29), ("Tab", 0x2b), ("←", 0x50), ("↑", 0x52), ("↓", 0x51), ("→", 0x4f), ("Del", 0x4c),
+    ("Home", 0x4a), ("End", 0x4d), ("PgUp", 0x4b), ("PgDn", 0x4e)]
+
+sticky_keys : Convention → List (Text × ℤ)
+  Apple  ↦ [("Ctrl", control), ("Opt", option), ("Shift", shift), ("Cmd", command)]
+  Other  ↦ [("Ctrl", control), ("Alt", option), ("Shift", shift), ("Win", command)]
+
+key_bar : Tones × Viewing × ℤ → Element Message
+  t, viewing, sticky ↦ box
+      (frame {
+          width = full,
+          height = Pixels bar,
+          shrink = 0.0,
+          align = Centred,
+          gap = Pixels 6.0,
+          padding = Sides (Pixels 8.0) none (Pixels 8.0) none})
+      [
+          (box (growing {height = Pixels bar, clips = True}) [box
+              (frame {height = Pixels bar, shrink = 0.0, align = Centred, gap = Pixels 6.0})
+              (map (sticky_keys (there_of viewing)) ((name, bit) ↦
+                      soft t name ((sticky ∧ bit) ≠ 0) (Sticky bit))
+                  ⧺ map named_keys ((name, usage) ↦ soft t name False (Soft usage))
+                  ⧺ map (range 1 13) (n ↦ soft t ("F" ⧺ decimal n) False (Soft (0x39 + n))))])
+              {key = Some "desktop key bar", slides = Some (Slide False (_ ↦ []))},
+          icon_button t "desktop hide keyboard" Secondary glyphs.chevron_down 36.0 36.0 True
+              (doing (Typing False))]
+
+soft : Tones × Text × Bool × Act → Element Message
+  t, name, is_on, act ↦ button t ("desktop key " ⧺ name)
+      (is_on ▷ (True ↦ Primary; False ↦ Secondary)) (Words name) True (doing act)

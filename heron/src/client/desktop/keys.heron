@@ -1,0 +1,265 @@
+gives Convention ⊎, Style ⊎, Keys ⊎, Transfer ⊎, no_keys, style_of, shift, control, option, command,
+    bits_of, with_bit, has_bit, on_pointer, pressed, lifted, held, plainly_pressed, tap, typed,
+    plain_usage, transfer, leaves
+
+use api/setting (Chord, LayoutKeys)
+use desktop/event (Event, KeyChange, is_typable)
+use desktop/older/keys (key_from_mac)
+use grasp (Hold)
+use std/data/list (find_first, numbered)
+use std/text/text (characters, from_characters, lower)
+use text/spacing (is_control)
+
+Convention = Apple ⊎ Other
+
+Style = AsPressed ⊎ AsNamed ⊎ FromApple ⊎ Recorded (List (Chord × Chord))
+
+Down = Withheld ⊎ Passed {key : ℤ, modifiers : ℤ}
+
+Keys = Keys {down : List (ℤ × Down)}
+
+Transfer = Paste ⊎ Copy
+
+shift = 1
+
+control = 2
+
+option = 4
+
+command = 8
+
+tab = 0x2b
+
+insert = 0x49
+
+home = 0x4a
+
+end_key = 0x4d
+
+right = 0x4f
+
+left = 0x50
+
+key_c = 0x06
+
+key_d = 0x07
+
+key_v = 0x19
+
+key_x = 0x1b
+
+plain = "abcdefghijklmnopqrstuvwxyz1234567890\n\u{1b}\u{8}\t -=[]\\\0;'`,./"
+
+no_keys : Keys = Keys []
+
+style_of : LayoutKeys × List (Chord × Chord) × Convention → Style
+  Physical, _, _       ↦ AsPressed
+  AsNative, _, _       ↦ AsNamed
+  Custom, bindings, _  ↦ Recorded bindings
+  Familiar, _, Apple   ↦ AsNamed
+  Familiar, _, Other   ↦ FromApple
+
+bits_of : Hold → ℤ
+  hold ↦ worth hold.shift shift + worth hold.control control + worth hold.option option
+      + worth hold.command command
+
+worth : Bool × ℤ → ℤ
+  True, bit  ↦ bit
+  False, _   ↦ 0
+
+has_bit : ℤ × ℤ → Bool
+  modifiers, bit ↦ (modifiers ∧ bit) ≠ 0
+
+with_bit : ℤ × ℤ → ℤ
+  modifiers, bit ↦ modifiers ∨ bit
+
+without_bit : ℤ × ℤ → ℤ
+  modifiers, bit ↦ modifiers ∧ ¬ bit
+
+swapped : ℤ × ℤ × ℤ → ℤ
+  modifiers, from, to ↦ has_bit modifiers from ▷ (
+      True  ↦ with_bit (without_bit modifiers from) to;
+      False ↦ modifiers)
+
+is_modifier : ℤ → Bool
+  usage ↦ 0xe0 ≤ usage ∧ usage ≤ 0xe7
+
+is_printable : ℤ → Bool
+  usage ↦ 0x04 ≤ usage ∧ usage ≤ 0x27
+      ∨ 0x2c ≤ usage ∧ usage ≤ 0x38
+      ∨ 0x54 ≤ usage ∧ usage ≤ 0x57
+      ∨ 0x59 ≤ usage ∧ usage ≤ 0x64
+      ∨ 0x85 ≤ usage ∧ usage ≤ 0x89
+
+forwards : Style × ℤ → Bool
+  AsPressed, _    ↦ True
+  AsNamed, usage  ↦ usage = 0xe0 ∨ usage = 0xe4 ∨ usage = 0xe3 ∨ usage = 0xe7
+  _, _            ↦ False
+
+translated : Style × ℤ × ℤ → ℤ × ℤ
+  FromApple, usage, modifiers          ↦ from_apple usage modifiers
+  Recorded bindings, usage, modifiers  ↦ find_first bindings ((Chord code flags, _) ↦
+          flags = modifiers mod 256 ∧ key_from_mac code = Some usage)
+      ▷ (
+          Some (_, Chord code flags) ↦ key_from_mac code ▷ (
+              Some key ↦ (key, flags);
+              None     ↦ (usage, modifiers));
+          None                       ↦ (usage, modifiers))
+  _, usage, modifiers                  ↦ (usage, modifiers)
+
+from_apple : ℤ × ℤ → ℤ × ℤ
+  usage, modifiers  ↦ (usage, swapped modifiers command option)   when usage = tab
+  usage, modifiers  ↦ (home, without_bit modifiers command)
+      when usage = left ∧ has_bit modifiers command
+  usage, modifiers  ↦ (end_key, without_bit modifiers command)
+      when usage = right ∧ has_bit modifiers command
+  usage, modifiers  ↦ (usage, swapped modifiers option control)
+      when (usage = left ∨ usage = right) ∧ has_bit modifiers option
+  usage, modifiers  ↦ (usage, swapped modifiers command control)
+
+on_pointer : Style × ℤ → ℤ
+  style, modifiers ↦ translated style 0 modifiers ▷ ((_, found) ↦ found)
+
+plain_usage : Text → Maybe ℤ
+  letters ↦ characters (lower letters) ▷ (
+      [letter] ↦ letter = '\0' ▷ (
+          True  ↦ None;
+          False ↦ find_first (numbered (characters plain)) ((_, known) ↦ known = letter) ▷ (
+              Some (n, _) ↦ Some (n + 4);
+              None        ↦ None));
+      _        ↦ None)
+
+named_usage : ℤ × Text → ℤ
+  usage, letters ↦ is_printable usage ▷ (
+      True  ↦ plain_usage letters ▷ (Some named ↦ named; None ↦ usage);
+      False ↦ usage)
+
+down_at : Keys × ℤ → Maybe Down
+  keys, usage ↦ find_first keys.down ((one, _) ↦ one = usage) ▷ (
+      Some (_, down) ↦ Some down;
+      None           ↦ None)
+
+with_down : Keys × ℤ × Down → Keys
+  keys, usage, down ↦ Keys ((usage, down) ∷ keep keys.down ((one, _) ↦ one ≠ usage))
+
+leaves : ℤ × ℤ → Bool
+  code, modifiers ↦ key_from_mac code = Some key_d ∧ modifiers = control + shift
+
+is_plain : ℤ → Bool
+  modifiers ↦ modifiers = 0 ∨ modifiers = shift
+
+is_control_only : ℤ → Bool
+  modifiers ↦ without_bit modifiers shift = control
+
+is_composing : ℤ → Bool
+  modifiers ↦ without_bit modifiers shift = option
+
+pressed : Keys × Style × ℤ × Text × ℤ × Bool → Keys × List Event
+  keys, style, code, letters, modifiers, is_repeat ↦ key_from_mac code ▷ (
+      None       ↦ (keys, []);
+      Some usage ↦ leaves code modifiers ▷ (
+          True  ↦ (with_down keys usage Withheld, []);
+          False ↦ (style, is_printable usage) ▷ (
+              (AsPressed, _) ↦ passed keys usage usage modifiers is_repeat;
+              (_, True)      ↦ is_plain modifiers ∨ is_composing modifiers ▷ (
+                  True  ↦ (with_down keys usage Withheld, []);
+                  False ↦ is_control_only modifiers ▷ (
+                      True  ↦ (
+                          with_down keys usage Withheld,
+                          translated style (named_usage usage letters) modifiers ▷ ((key, wanted) ↦
+                              tap key wanted));
+                      False ↦
+                          chord keys style usage (named_usage usage letters) modifiers is_repeat));
+              _              ↦ chord keys style usage usage modifiers is_repeat)))
+
+plainly_pressed : Keys × Style × ℤ × Text × ℤ × Bool → Keys × List Event
+  keys, style, code, letters, modifiers, is_repeat ↦ key_from_mac code ▷ (
+      None       ↦ (keys, []);
+      Some usage ↦ (style, is_printable usage ∧ (is_plain modifiers ∨ is_gripped modifiers)) ▷ (
+          (AsPressed, _) ↦ chord keys style usage (named_usage usage letters) modifiers is_repeat;
+          (_, True)      ↦ (keys, []);
+          _              ↦ chord keys style usage (named_usage usage letters) modifiers is_repeat))
+
+is_gripped : ℤ → Bool
+  modifiers ↦ has_bit modifiers control ∧ has_bit modifiers option
+
+chord : Keys × Style × ℤ × ℤ × ℤ × Bool → Keys × List Event
+  keys, style, held_as, usage, modifiers, is_repeat ↦
+      translated style usage modifiers ▷ ((key, wanted) ↦ passed keys held_as key wanted is_repeat)
+
+passed : Keys × ℤ × ℤ × ℤ × Bool → Keys × List Event
+  keys, held_as, key, modifiers, is_repeat ↦ (
+      with_down keys held_as (Passed key modifiers),
+      [Key key (is_repeat ∧ down_at keys held_as ≠ None ▷ (True ↦ Repeat; False ↦ Down)) modifiers])
+
+lifted : Keys × ℤ → Keys × List Event
+  keys, code ↦ key_from_mac code ▷ (Some usage ↦ released keys usage; None ↦ (keys, []))
+
+released : Keys × ℤ → Keys × List Event
+  keys, usage ↦ (
+      Keys (keep keys.down ((one, _) ↦ one ≠ usage)),
+      down_at keys usage ▷ (Some (Passed key modifiers) ↦ [Key key Up modifiers]; _ ↦ []))
+
+held : Keys × Style × ℤ × Bool → Keys × List Event
+  keys, style, code, is_down ↦ key_from_mac code ▷ (
+      None       ↦ (keys, []);
+      Some usage ↦ (is_modifier usage, is_down) ▷ (
+          (False, _)    ↦ (keys, tap usage 0);
+          (True, False) ↦ released keys usage;
+          (True, True)  ↦ (down_at keys usage, forwards style usage) ▷ (
+              (Some _, _) ↦ (keys, []);
+              (_, True)   ↦ passed keys usage usage 0 False;
+              _           ↦ (with_down keys usage Withheld, []))))
+
+tap : ℤ × ℤ → List Event
+  usage, modifiers ↦ [Key usage Down modifiers, Key usage Up modifiers]
+
+typed : Style × Text → List Event
+  AsPressed, _  ↦ []
+  _, words      ↦
+      from_characters (keep (characters words) (letter ↦ ¬ is_control letter)) ▷ (clean ↦
+          clean ≠ "" ∧ is_typable clean ▷ (True ↦ [Typed clean]; False ↦ []))
+
+transfer : Event × Convention → Maybe Transfer
+  Key key change modifiers, there  ↦ (key, change) ▷ (
+      (0x19, Down) ↦ has_bit modifiers main ▷ (True ↦ Some Paste; False ↦ None);
+      (0x49, Down) ↦ has_bit modifiers shift ▷ (True ↦ Some Paste; False ↦ None);
+      (0x06, Up)   ↦ has_bit modifiers main ▷ (True ↦ Some Copy; False ↦ None);
+      (0x1b, Up)   ↦ has_bit modifiers main ▷ (True ↦ Some Copy; False ↦ None);
+      (0x49, Up)   ↦ has_bit modifiers control ▷ (True ↦ Some Copy; False ↦ None);
+      _            ↦ None)
+      where main = there ▷ (Apple ↦ command; Other ↦ control)
+  _, _                             ↦ None
+
+Turn = Press {code : ℤ, letters : Text, modifiers : ℤ} ⊎ Lift ℤ ⊎ Gripped ℤ ⊎ Loosed ℤ
+
+turned : Style × List Turn → List Event
+  style, turns ↦ fold turns (no_keys, []) ((keys, found), turn ↦
+          (turn ▷ (
+              Press code letters modifiers ↦ pressed keys style code letters modifiers False;
+              Lift code                    ↦ lifted keys code;
+              Gripped code                 ↦ held keys style code True;
+              Loosed code                  ↦ held keys style code False))
+          ▷ ((next, more) ↦ (next, found ⧺ more)))
+      ▷ ((_, found) ↦ found)
+
+test turned from "crates/editor-aqua/tests/shell/root/desktop/keys.rs"
+  (AsNamed, [Gripped 59, Press 34 "c" 2, Lift 34, Loosed 59])       ↦
+      [Key 0xe0 Down 0, Key 0x06 Down 2, Key 0x06 Up 2, Key 0xe0 Up 0]
+  (AsPressed, [Press 34 "c" 0, Lift 34])                            ↦
+      [Key 0x0c Down 0, Key 0x0c Up 0]
+  (FromApple, [Gripped 55, Press 8 "c" 8, Lift 8])                  ↦
+      [Key 0x06 Down 2, Key 0x06 Up 2]
+  (FromApple, [Press 123 "" 8, Loosed 55, Lift 123])                ↦
+      [Key 0x4a Down 0, Key 0x4a Up 0]
+  (Recorded [(Chord 38 4, Chord 40 8)], [Press 38 "j" 4])           ↦ []
+  (Recorded [(Chord 38 8, Chord 40 4)], [Press 38 "j" 8, Lift 38])  ↦
+      [Key 0x0e Down 4, Key 0x0e Up 4]
+  (AsNamed, [Gripped 59, Gripped 56, Press 2 "D" 3])                ↦ [Key 0xe0 Down 0]
+  (AsNamed, [Press 0 "a" 0, Lift 0])                                ↦ []
+
+test transfer from "crates/editor-aqua/tests/shell/root/desktop/keys.rs"
+  (Key 0x19 Down 2, Other)  ↦ Some Paste
+  (Key 0x19 Down 2, Apple)  ↦ None
+  (Key 0x06 Up 8, Apple)    ↦ Some Copy
+  (Key 0x06 Up 8, Other)    ↦ None

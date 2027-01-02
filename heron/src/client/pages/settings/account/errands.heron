@@ -1,4 +1,4 @@
-gives Accounting, Desk ⊎, ran
+gives Accounting, Desk ⊎, ran, device_name
 
 use client/owner (Owner, owner_in)
 use client/pages/settings/account/calling (Calling, Reply, Session, asked, got, posted)

@@ -7,7 +7,7 @@ gives icon, whole, git_branch, arrows_horizontal, circle_dashed, circle_dot, cir
     opencode, antigravity, message_circle, folder_plus, arrow_left, x, circle_check, pencil, bell,
     trash, moon, sun, settings, step_right, refresh, alert_triangle, download, plug_connected,
     sparkles, run_sprint, starburst, wordmark_stacked, opencode_light, file_off, minus, zoom_out,
-    microphone
+    microphone, zoom_in, menu, key, photo, chevron_left
 
 use colour (Colour, in_bytes)
 use element (Element, Content, box)
@@ -58,6 +58,11 @@ use svg "client/svg/x.svg" as x
 use svg "client/svg/microphone.svg" as microphone
 use svg "client/svg/minus.svg" as minus
 use svg "client/svg/zoom-out.svg" as zoom_out
+use svg "client/svg/zoom-in.svg" as zoom_in
+use svg "client/svg/menu-2.svg" as menu
+use svg "client/svg/key.svg" as key
+use svg "client/svg/photo.svg" as photo
+use svg "client/svg/chevron-left.svg" as chevron_left
 use svg "client/svg/circle-check.svg" as circle_check
 use svg "client/svg/pencil.svg" as pencil
 use svg "client/svg/bell.svg" as bell

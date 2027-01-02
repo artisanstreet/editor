@@ -13,6 +13,7 @@ use client/talk/rich/handling (BlockMessage, Handling, handled, untouched)
 use client/talk/shots (keys_of)
 use client/talk/targets (Target)
 use client/calm (is_calm)
+use client/desktop/viewing (type DeskErrand)
 use client/asking (
     Ask, Sheet, Delivery, Verdict, blank, asks_in, ask_here, question_here, answered, ticked,
     went_back, is_last, waived, draft_key)
@@ -40,6 +41,7 @@ use client/pages/pages as pages
 use client/pages/settings/places as places
 use client/pages/pages (Page, Pages, PageMessage, PageErrand)
 use client/pages/settings/desktops/state as desktops
+use client/desktop/state as desks
 use client/pages/settings/about/state (AboutMessage)
 use client/pages/settings/account/state as account
 use client/pages/settings/engines/commands (EngineCommand)
@@ -223,6 +225,7 @@ Message    = Heard News
            ⊎ Beating F64
            ⊎ Steered Steer
            ⊎ MovedTo Text
+           ⊎ Shared Text
            ⊎ Rehomed Text
            ⊎ Paged PageMessage
            ⊎ Preferring Text Json
@@ -295,6 +298,18 @@ paced : State → State × List Errand
 preferring : State × Text × Json → State × List Errand
   state, key, value ↦
       (state {preferences = with_member state.preferences key value}, [Prefer key value])
+
+desked : State × (desks.Desktop × List DeskErrand) → State × List Errand
+  state, (desktop, errands) ↦
+      (state {pages = state.pages {desktop}}, map errands (errand ↦ ForPage (ForDesktop errand)))
+
+attuned : State × List Errand → State × List Errand
+  state, errands ↦ state.place = Visiting RemoteDesktop ▷ (
+      False ↦ (state, errands);
+      True  ↦ desked state
+              (desks.attuned state.pages.desktop (desktops.desktops_in state.preferences)
+                  (¬ state.settings) state.book.is_reached)
+          ▷ ((next, more) ↦ (next, errands ⧺ more)))
 
 with_desktops : State × (desktops.Mapping × Maybe Json) → State × List Errand
   state, (mapping, chosen) ↦ chosen ▷ (
@@ -416,8 +431,9 @@ is_busy : State → Bool
 step : State × Message → State × List Errand
   state, message ↦ hushed state message
       (carried state
-          (trodden state message
-              (equipped (stepped (unequipped (put_away state message) message) message))))
+          (attuned
+              (trodden state message
+                  (equipped (stepped (unequipped (put_away state message) message) message)))))
 
 hushed : State × Message × (State × List Errand) → State × List Errand
   before, message, (after, errands) ↦ voices.is_active after.voice ▷ (
@@ -929,15 +945,21 @@ taken : State × Message → State × List Errand
       None         ↦ (state, []))
   state, Departed                       ↦ paged (state {menu = Shut})
       (pages.step state.pages state.book state.now (ToSettings (InAccount account.SigningOut)))
-  state, Visited page                   ↦
-      visited (state {place = Visiting page, settings = False, trouble = None}) page
+  state, Visited page                   ↦ shown_page state page
   state, Rehomed host                   ↦ (laid_open (moved (state {kept = state.kept {host}})), [])
-  state, MovedTo host                   ↦
-      (laid_open (moved (state {kept = state.kept {host}})), [MoveTo host])
+  state, Shared host                    ↦ state.book.host = host ▷ (
+      True  ↦ shown_page state RemoteDesktop;
+      False ↦
+          moved_to state host ▷ ((there, errands) ↦
+          shown_page there RemoteDesktop ▷ ((next, more) ↦ (next, errands ⧺ more))))
+  state, MovedTo host                   ↦ moved_to state host
   state, Paged (ToSettings (InDesktops message))  ↦
       with_desktops state
           (desktops.step state.pages.settings.mapping (desktops.desktops_in state.preferences)
               message)
+  state, Paged (ToDesktop message)      ↦ desked state
+      (desks.step state.pages.desktop (desktops.desktops_in state.preferences) state.book.is_reached
+          state.book.computer message)
   state, Paged message                  ↦
       paged state (pages.step state.pages state.book state.now message)
   state, Preferring key value           ↦
@@ -989,6 +1011,12 @@ taken : State × Message → State × List Errand
       entered_at state (entering.step state.entry state.pages.settings.account state.book message)
   state, Copied key text                ↦
       (state {menu = Shut, copied = Some key}, [PutOnBoard text, Rest key])
+
+shown_page : State × Page → State × List Errand
+  state, page ↦ visited (state {place = Visiting page, settings = False, trouble = None}) page
+
+moved_to : State × Text → State × List Errand
+  state, host ↦ (laid_open (moved (state {kept = state.kept {host}})), [MoveTo host])
 
 switch_here : State × Config → Maybe Switch
   state, config ↦ state.place ▷ (
@@ -1175,7 +1203,9 @@ moved : State → State
       enclosures = empty,
       awaited = [],
       pages =
-          pages.first {settings = pages.first.settings {account = state.pages.settings.account}},
+          pages.first {
+              settings = pages.first.settings {account = state.pages.settings.account},
+              desktop = desks.opened state.pages.desktop},
       trouble = None}
 
 noticed : (State × List Errand) × News → State × List Errand
@@ -1183,6 +1213,10 @@ noticed : (State × List Errand) × News → State × List Errand
           (pages.step state.pages state.book state.now (ToSettings (Noticed envelope.change)))
       ▷ ((next, more) ↦ (next, errands ⧺ more))
       when state.settings
+  (state, errands), Met _ _        ↦ desked state
+          (desks.step state.pages.desktop (desktops.desktops_in state.preferences) False
+              state.book.computer desks.Severed)
+      ▷ ((next, more) ↦ (next, errands ⧺ more))
   done, _                          ↦ done
 
 reached : State → State × List Errand
