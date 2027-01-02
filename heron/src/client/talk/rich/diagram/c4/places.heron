@@ -1,0 +1,141 @@
+gives Seat ⊎, Yard ⊎, Floor ⊎, floor_of, type_of
+
+use client/talk/rich/diagram/c4/plan (Build, Fence, Figure, Plan, Role)
+use client/talk/rich/diagram/c4/words (Said, said_at, span)
+use geometry (Point, Rect)
+use std/data/list (flat_map, numbered)
+use std/number/float (maximum, minimum)
+use std/number/integer (larger, smaller)
+
+Seat   = Seat {
+    figure : Figure,
+    place : Rect,
+    picture : Maybe F64,
+    label : Said,
+    about : Maybe Said,
+    more : Maybe Said}
+Yard   = Yard {fence : Fence, place : Rect, label : Said, kind : Said, more : Maybe Said}
+Floor  = Floor {seats : List Seat, yards : List Yard, width : F64, height : F64}
+Bounds = Bounds {left : F64, right : F64, top : F64, low : F64}
+Room   = Room {all : Bounds, row : Bounds, count : ℤ, widest : F64}
+
+beside = 32.0
+above  = 8.0
+gap    = 32.0
+pad    = 16.0
+
+floor_of : Plan → Floor
+  plan ↦ laid plan (room_at beside above 1920.0) None (Floor [] [] beside above) ▷ ((_, floor) ↦
+      floor {width = floor.width + beside, height = floor.height + above})
+
+room_at : F64 × F64 × F64 → Room
+  x, y, widest ↦ Room (Bounds x x y y) (Bounds x x y y) 0 widest
+
+laid : Plan × Room × Maybe Text × Floor → Room × Floor
+  trust finishes
+  plan, outer, home, floor  ↦ fold (numbered fences)
+          (
+              (outer, floor),
+              room_at 0.0 0.0
+                  (outer.widest / float (larger 1 (smaller plan.fences_in_row (#fences)))))
+          (((around, done), before), (n, fence) ↦
+              headed fence before.widest ▷ ((yard, y) ↦
+              (n mod plan.fences_in_row = 0 ▷ (
+                  True  ↦
+                      room_at (around.all.left + beside) (around.all.low + above + y) before.widest;
+                  False ↦ room_at
+                      (before.all.right ≤ before.all.left ▷ (
+                          True  ↦ before.all.left;
+                          False ↦ before.all.right + beside))
+                      before.all.top before.widest))
+              ▷ (room ↦
+                  seated plan room (keep plan.figures (figure ↦ figure.home = fence.id))
+                  ▷ ((filled, seats) ↦
+                      laid plan filled (Some fence.id) (done {seats = done.seats ⧺ seats})
+                      ▷ ((full, inner) ↦
+                          around {
+                              all = around.all {
+                                  right = maximum around.all.right (full.all.right + gap),
+                                  low = maximum around.all.low (full.all.low + gap)}}
+                          ▷ (wider ↦ (
+                              (
+                                  wider,
+                                  inner {
+                                      yards = inner.yards
+                                          ⧺ (fence.home ▷ (
+                                              None   ↦ [];
+                                              Some _ ↦ [yard {
+                                                  place = Rect full.all.left full.all.top
+                                                      (full.all.right - full.all.left)
+                                                      (full.all.low - full.all.top)}])),
+                                      width = maximum inner.width wider.all.right,
+                                      height = maximum inner.height wider.all.low}),
+                              full)))))))
+      ▷ ((found, _) ↦ found)
+      where fences = keep plan.fences (fence ↦ fence.home = home)
+
+headed : Fence × F64 → Yard × F64
+  fence, widest ↦
+      said_at fence.label 16.0 8.0 widest ▷ (label ↦
+      said_at ("[" ⧺ fence.kind ⧺ "]") 14.0 (label.y + label.height + 5.0) widest ▷ (kind ↦
+      under kind (fence.more) 12.0 20.0 widest ▷ (more ↦
+      (Yard fence (Rect 0.0 0.0 0.0 0.0) label kind more, foot kind more))))
+
+under : Said × Maybe Text × F64 × F64 × F64 → Maybe Said
+  before, text, size, drop, widest ↦ text ▷ (
+      Some said ↦ Some (said_at said size (before.y + before.height + drop) widest);
+      None      ↦ None)
+
+foot : Said × Maybe Said → F64
+  before, said ↦ (said ▷ (Some last ↦ last; None ↦ before)) ▷ (last ↦ last.y + last.height)
+
+type_of : Figure → Text
+  figure ↦ "<<" ⧺ (figure.is_outside ▷ (True ↦ "external_"; False ↦ ""))
+      ⧺ (figure.role ▷ (
+          Person    ↦ "person";
+          System    ↦ "system";
+          Container ↦ "container";
+          Component ↦ "component"))
+      ⧺ (figure.build ▷ (Simple ↦ ""; Store ↦ "_db"; Queue ↦ "_queue")) ⧺ ">>"
+
+seated : Plan × Room × List Figure → Room × List Seat
+  _, room, []          ↦ (room, [])
+  plan, room, figures  ↦ fold figures (room, []) ((now, done), figure ↦
+          measured figure ▷ (seat ↦
+          inserted now seat.place.width seat.place.height plan.figures_in_row ▷ ((next, (x, y)) ↦
+          (next, done ⧺ [seat {place = seat.place {x = x, y = y}}]))))
+      ▷ ((now, done) ↦
+          (now {all = now.all {right = now.all.right + gap, low = now.all.low + gap}}, done))
+
+measured : Figure → Seat
+  figure ↦
+      (figure.has_picture ▷ (True ↦ 74.0; False ↦ 26.0)) ▷ (y ↦
+      said_at figure.label 16.0 (y + 8.0) 168.0 ▷ (label ↦
+      under label (figure.about ▷ (Some text ↦ Some ("[" ⧺ text ⧺ "]"); None ↦ None)) 14.0 5.0 168.0
+      ▷ (about ↦
+          (about ▷ (Some said ↦ said; None ↦ label)) ▷ (last ↦
+          under last figure.more 14.0 20.0 168.0 ▷ (more ↦
+          Seat figure
+              (Rect 0.0 0.0
+                  (maximum 200.0
+                      (maximum label.width (more ▷ (Some said ↦ said.width; None ↦ 0.0)) + pad))
+                  (maximum 56.0
+                      (foot last more
+                          - 5.0 * (more ▷ (Some said ↦ float (#said.lines); None ↦ 0.0)))))
+              (figure.has_picture ▷ (True ↦ Some 26.0; False ↦ None)) label about more)))))
+
+inserted : Room × F64 × F64 × ℤ → Room × Point
+  Room all row count widest, width, height, in_row ↦
+      row.right + (row.right ≤ row.left ▷ (True ↦ gap; False ↦ 2.0 * gap)) ▷ (x ↦
+          x + width ≥ widest ∨ count ≥ in_row ▷ (
+              False ↦ placed all row (count + 1) widest (x, row.top + 2.0 * gap) width height;
+              True  ↦ placed all (row {top = row.low, right = row.left}) 1 widest
+                  (row.left + gap, row.low + 2.0 * gap) width height))
+
+placed : Bounds × Bounds × ℤ × F64 × Point × F64 × F64 → Room × Point
+  all, row, count, widest, (x, y), width, height ↦
+      (Room (stretched all x y width height) (stretched row x y width height) count widest, (x, y))
+
+stretched : Bounds × F64 × F64 × F64 × F64 → Bounds
+  Bounds left right top low, x, y, width, height ↦
+      Bounds (minimum left x) (maximum right (x + width)) (minimum top y) (maximum low (y + height))

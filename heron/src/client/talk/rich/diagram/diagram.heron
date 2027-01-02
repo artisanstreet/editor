@@ -1,6 +1,7 @@
 gives drawing_of
 
 use client/talk/rich/diagram/architecture/drawn (architecture_in)
+use client/talk/rich/diagram/c4/drawn (c4_in)
 use client/talk/rich/diagram/charts/board (board_in)
 use client/talk/rich/diagram/charts/columns (columns_in)
 use client/talk/rich/diagram/charts/gantt (gantt_in)
@@ -50,6 +51,11 @@ readers : List (Text × (Text → Scene ✗ Unread)) = [
     ("sankey", sankey_in),
     ("block", grid_in),
     ("architecture", architecture_in),
+    ("c4context", c4_in),
+    ("c4container", c4_in),
+    ("c4component", c4_in),
+    ("c4dynamic", c4_in),
+    ("c4deployment", c4_in),
     ("zenuml", (text ↦ staged (calls_in text))),
     ("requirementdiagram", (text ↦ scene_of (requirements_in text)))]
 
