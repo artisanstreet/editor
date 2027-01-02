@@ -152,7 +152,11 @@ law entry_failure_in
   ∀ failure. entry_failure_in (entry_failure_json failure) = failure
 
 law notice_in
-  ∀ notice. notice_in (notice_json notice) = notice
+  ∀ failure. notice_in (notice_json (OfInput failure)) = OfInput failure
+  ∀ failure. notice_in (notice_json (OfControl failure)) = OfControl failure
+  ∀ failure. notice_in (notice_json (OfClipboard failure)) = OfClipboard failure
+  ∀ display : 0‥9.
+      notice_in (notice_json (OfCapture (DisplayGone display))) = OfCapture (DisplayGone display)
 
 law refusal_in
   ∀ refusal. refusal_in (refusal_json refusal (Arr [])) = refusal
