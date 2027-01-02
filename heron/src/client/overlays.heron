@@ -17,7 +17,9 @@ use client/pages/settings/glyphs as glyphs
 use client/pages/settings/places as places
 use client/pages/settings/view as settings
 use client/moving (growing_from)
-use client/parts (full, none, column, growing, cover, at, behind, same, pressing, floating)
+use client/parts (
+    full, none, column, growing, cover, at, behind, same, pressing, floating, voiced, acting,
+    catching)
 use client/shapes (ridge, pane)
 use client/sidebar/fold (is_open, shut_width)
 use client/owner (Owner)
@@ -32,6 +34,7 @@ use client/talk/paints (label_of, notations, tint_in, written_as)
 use client/words as words
 use colour (Colour, in_bytes)
 use role as roles
+use role (unsaid)
 use element (
     Element, Content, Mark, Paint, Halo, Look, Touch, Entry, Run, inherited, look, box, phrase)
 use flex (Pack)
@@ -104,7 +107,7 @@ project_lines : Tones × Project × (F64 × F64) × Bool → List (Element Messa
 sheet_at : Tones × (F64 × F64) × List (Element Message) → Element Message
   t, (x, y), children ↦ growing_from (0.0, 0.0)
       (floating
-          (carded t 10.4 (sheet_shade t) t.sheet
+          (menu_card t 10.4 (sheet_shade t) t.sheet
               (column {
                   pinned = Some (at x y),
                   width = Pixels 210.0,
@@ -115,7 +118,7 @@ sheet_at : Tones × (F64 × F64) × List (Element Message) → Element Message
 owner_menu : Tones × State → Element Message
   t, state ↦ growing_from (0.0, 1.0)
       (floating
-          (carded t 10.4 (sheet_shade t) t.sheet
+          (menu_card t 10.4 (sheet_shade t) t.sheet
               (column {
                   pinned = Some (Sides (Pixels left) Auto Auto (Pixels 60.0)),
                   width = Pixels 316.0,
@@ -142,8 +145,10 @@ away : State × Element Message → Element Message
       None   ↦ element)
 
 owner_line : Tones × Owner → Element Message
-  t, owner ↦ (pressing (owner_face t owner) (Configuring places.Account)) {
-      look = (touch ↦ hover_pane t touch)}
+  t, owner ↦ (acting
+      (voiced (pressing (owner_face t owner) (Configuring places.Account)) owner.name)
+      roles.MenuItem)
+      {look = (touch ↦ hover_pane t touch)}
 
 hover_pane : Tones × Touch → Look
   t, touch ↦ look {face = touch.hovered ▷ (True ↦ Some (pane t 6.4); False ↦ None)}
@@ -175,13 +180,17 @@ wide_divider : Tones → Element Message
   t ↦ box (column {shrink = 0.0, padding = Sides none (Pixels 4.0) none (Pixels 4.0)}) [seams t]
 
 carded : Tones × F64 × List Halo × Colour × Frame × List (Element Message) → Element Message
-  t, radius, halos, colour, place, children ↦ (pressing
+  t, radius, halos, colour, place, children ↦ (catching
       (box place
           (children
               ⧺ [behind (wide, tall ↦
                   [Drafted (ridge t wide tall radius) (Rect 0.0 0.0 wide tall)])]))
       Stayed)
       {look = (_ ↦ look {fill = Some (raised t colour 1.0), radii = same radius, halos})}
+
+menu_card : Tones × F64 × List Halo × Colour × Frame × List (Element Message) → Element Message
+  t, radius, halos, colour, place, children ↦
+      acting (carded t radius halos colour place children) roles.Menu
 
 option : Tones × Text × Drawing × Message → Element Message
   t, name, drawing, message ↦ worded t name drawing t.text t.muted message
@@ -200,7 +209,7 @@ worded : Tones × Text × Drawing × Colour × Colour × Message → Element Mes
               padding = Sides (Pixels 12.0) none (Pixels 12.0) none})
           [box growing [phrase name (words.within words.label ink)], icon drawing 16.0 tint])
       message)
-      {look = (touch ↦ hover_pane t touch)}
+      {role = roles.MenuItem, look = (touch ↦ hover_pane t touch)}
 
 divider : Tones → Element Message
   t ↦ box (column {width = full, shrink = 0.0, padding = Sides none (Pixels 4.0) none (Pixels 4.0)})
@@ -210,7 +219,7 @@ renaming : Tones × Naming → Element Message
   t, naming ↦ dialog t "Rename Thread" (name_card t naming)
 
 warning : Tones × Switch → Element Message
-  t, due ↦ covering
+  t, due ↦ covering ("Switch to " ⧺ due.to ⧺ "?")
       (carded t 18.4 (rest_shade t) t.card
           (column {width = Pixels 480.0, padding = even 8.0, shrink = 0.0})
           [
@@ -242,13 +251,18 @@ titled : Tones × Text → Element Message
           align = Centred,
           margin = Sides none none none (Pixels 16.0),
           padding = Sides (Pixels 4.0) none (Pixels 4.0) none})
-      [box growing [phrase title words.heading], bare t icons.x Dismissed]
+      [box growing [headline title], voiced (bare t icons.x Dismissed) "Close"]
 
-covering : Element Message → Element Message
-  card ↦ (pressing
-      (floating (box (frame {pinned = Some cover, align = Centred, pack = AtMiddle}) [card]))
-      Dismissed)
+headline : Text → Element Message
+  title ↦ acting (phrase title words.heading) (roles.Heading 1)
+
+covering : Text × Element Message → Element Message
+  name, card ↦ (talking name
+      (floating (box (frame {pinned = Some cover, align = Centred, pack = AtMiddle}) [card])))
       {look = (_ ↦ look {fill = Some (Solid (veiled black 0.24)), frost = 4.0})}
+
+talking : Text × Element Message → Element Message
+  name, element ↦ (acting (voiced element name) roles.Dialog) {pressed = Some Dismissed}
 
 told : Text → Element Message
   text ↦ phrase text words.prose
@@ -267,13 +281,12 @@ missing : Tones × Text × Text → Element Message
                   None                 ↦ [Run why inherited]))}])
 
 viewer : Tones × State × Exhibit → Element Message
-  t, state, exhibit ↦ (pressing
+  t, state, exhibit ↦ (talking "Image preview"
       (floating
           (box (frame {pinned = Some cover}) [
               on_show t state exhibit,
-              box (frame {pinned = Some (Sides Auto (Pixels 12.0) (Pixels 12.0) Auto)}) [bare t
-                  icons.x Dismissed]]))
-      Dismissed)
+              box (frame {pinned = Some (Sides Auto (Pixels 12.0) (Pixels 12.0) Auto)}) [voiced
+                  (bare t icons.x Dismissed) "Close"]])))
       {look = (_ ↦ look {fill = Some (Solid (veiled black 0.24)), frost = 4.0})}
 
 on_show : Tones × State × Exhibit → Element Message
@@ -284,7 +297,8 @@ on_show : Tones × State × Exhibit → Element Message
 beside : Tones × State × Text × Text × Text → Element Message
   t, state, key, before, after ↦ (box
       (frame {pinned = Some cover, align = Centred, pack = AtMiddle})
-      [slider t state.handling key (before, old) (after, new) wide (wide / shape) False])
+      [slider t state.handling key ("before", before, old) ("after", after, new) wide (wide / shape)
+          False])
       {
           measured = (width, height ↦
               fitted (maximum 1.0 (minimum (width - 32.0) ((height - 112.0) * shape))) height)}
@@ -309,7 +323,7 @@ bounded : F64 × F64 → F64
   size, most ↦ minimum most (maximum 1.0 size)
 
 dialog : Tones × Text × Element Message → Element Message
-  t, title, inside ↦ covering
+  t, title, inside ↦ covering title
       (carded t 18.4 (rest_shade t) t.background
           (column {width = Pixels 480.0, padding = even 8.0, shrink = 0.0})
           [
@@ -321,7 +335,7 @@ dialog : Tones × Text × Element Message → Element Message
                       shrink = 0.0,
                       align = Centred,
                       padding = Sides (Pixels 12.0) none (Pixels 12.0) none})
-                  [box growing [phrase title words.heading], bare t icons.x Dismissed],
+                  [box growing [headline title], voiced (bare t icons.x Dismissed) "Close"],
               inside])
 
 name_card : Tones × Naming → Element Message
@@ -338,6 +352,7 @@ name_card : Tones × Naming → Element Message
           {
               key = Some ("name of " ⧺ naming.thread),
               role = roles.TextField,
+              said = unsaid {name = "Thread name"},
               wakes = Some 0,
               lettering = words.label,
               look = (_ ↦ look {

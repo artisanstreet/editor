@@ -1,5 +1,6 @@
 gives view
 
+use role as roles
 use api/setting (setting_named)
 use client/icons (icon)
 use client/lamp (lamp)
@@ -31,7 +32,9 @@ use client/pages/settings/options/view as options
 use client/pages/settings/servers/view as servers
 use client/pages/settings/skills/view as skills
 use client/pages/settings/writes (Trouble, troubles)
-use client/parts (full, none, column, filling, growing, at, cover, behind, same, pressing)
+use client/parts (
+    full, none, column, filling, growing, at, cover, behind, same, pressing, voiced, acting,
+    catching, headed_as)
 use client/preferences (DeviceTrouble)
 use client/shapes (edged, pane)
 use client/state (State, Message)
@@ -51,15 +54,19 @@ use vector/drawing (Inking)
 use vector/path (Command)
 
 view : Tones × State → Element Message
-  t, state ↦ (pressing
-      (box
-          (frame {
-              pinned = Some cover,
-              align = Centred,
-              pack = AtMiddle,
-              padding = Sides (Pixels 20.0) (Pixels 58.0) (Pixels 20.0) (Pixels 58.0)})
-          (dialog t state ∷ forms t state))
-      Dismissed)
+  t, state ↦ (acting
+      (voiced
+          (pressing
+              (box
+                  (frame {
+                      pinned = Some cover,
+                      align = Centred,
+                      pack = AtMiddle,
+                      padding = Sides (Pixels 20.0) (Pixels 58.0) (Pixels 20.0) (Pixels 58.0)})
+                  (dialog t state ∷ forms t state))
+              Dismissed)
+          "Settings")
+      roles.Dialog)
       {look = (_ ↦ look {fill = Some (Solid (veiled black 0.24)), frost = 4.0})}
 
 forms : Tones × State → List (Element Message)
@@ -74,7 +81,7 @@ forms : Tones × State → List (Element Message)
       (NoForm, _)             ↦ [])
 
 dialog : Tones × State → Element Message
-  t, state ↦ (pressing
+  t, state ↦ (catching
       (box
           (frame {
               width = full,
@@ -118,7 +125,7 @@ rail : Tones × State → Element Message
                       (frame {
                           margin = Sides none none none (Pixels 12.0),
                           padding = Sides (Pixels 10.0) (Pixels 8.0) (Pixels 8.0) (Pixels 4.0)})
-                      [phrase "Settings" (sized 22.0 26.4 500)],
+                      [headed_as 1 (phrase "Settings" (sized 22.0 26.4 500))],
                   searching t state],
           (box (filling {clips = True}) [box
               (column {shrink = 0.0, padding = Sides (Pixels 16.0) none (Pixels 4.0) none})
@@ -201,8 +208,9 @@ page : Tones × State → Element Message
               clips = True})
           [contents t state])
           {look = (_ ↦ look {radii = Radii 0.0 14.0 14.0 14.0})},
-      box (frame {pinned = Some (Sides Auto (Pixels 4.0) none Auto)}) [icon_button t
-          "settings close" Quiet glyphs.close 34.0 30.0 True Dismissed]])
+      box (frame {pinned = Some (Sides Auto (Pixels 4.0) none Auto)}) [voiced
+          (icon_button t "settings close" Quiet glyphs.close 34.0 30.0 True Dismissed)
+          "Close settings"]])
       {
           content = Ground (boxes, (wide, tall) ↦ boxes ▷ (
               tab ∷ _ ↦ Traced (outline wide tall tab.width 0.0) (Filled False)
@@ -252,8 +260,9 @@ lip : Tones × State → Element Message
                   (veiled t.text 0.12) False],
               phrase state.owner.name (muted t (sized 14.0 21.0 400))],
           phrase "/" (words.within (sized 14.0 21.0 400) (tones t.mode).faint),
-          phrase (is_sought state ▷ (True ↦ "Search"; False ↦ label (here state)))
-              (sized 14.0 21.0 400)]
+          headed_as 1
+              (phrase (is_sought state ▷ (True ↦ "Search"; False ↦ label (here state)))
+                  (sized 14.0 21.0 400))]
 
 is_sought : State → Bool
   state ↦ trimmed state.pages.settings.query ≠ ""
@@ -320,8 +329,8 @@ is_away : State → Bool
 
 section_view : Tones × Section (Element Message) → Element Message
   t, one ↦ one.title ▷ (
-      Some title ↦
-          headed (phrase title heading) one.action (section_body t one (body_of t one False));
+      Some title ↦ headed (headed_as 2 (phrase title heading)) one.action
+          (section_body t one (body_of t one False));
       None       ↦
           box (column {width = full, shrink = 0.0}) [section_body t one (body_of t one False)])
 

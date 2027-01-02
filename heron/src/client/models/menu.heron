@@ -11,7 +11,8 @@ use client/models/offers (
     Offer, Gate, Saved, offered, model_named, chosen_for, gate_words, leads_to_settings)
 use client/models/options (Dial, Choice, dials_of, details, applied, axis_label)
 use client/moving (growing_from)
-use client/parts (full, none, column, growing, at, behind, same, pressing, floating)
+use client/pages/settings/places as places
+use client/parts (full, none, column, growing, at, behind, same, pressing, floating, voiced, acting)
 use client/shapes (ridge)
 use client/state (State, Menu, Message)
 use client/theme (Mode, Tones, accent, raised, rest_shade, veiled)
@@ -24,6 +25,7 @@ use geometry (Rect)
 use layout (Length, Sides, Align, Frame, frame)
 use models/lineup (visible_models)
 use plan (Stop)
+use role as roles
 use text/paragraph (Flowing)
 use std/data/list (any, find_first, flat_map, numbered)
 
@@ -151,7 +153,10 @@ gated : Tones × EngineId × Gate → Element Message
           padding = Sides (Pixels 12.0) (Pixels 12.0) (Pixels 12.0) (Pixels 12.0)})
       ([phrase (gate_words gate engine) ((words.within words.hint t.muted) {flowing = Some Folded})]
           ⧺ (leads_to_settings gate ▷ (
-              True  ↦ [phrase "Open settings" (words.label {ink = Some (accent t)})];
+              True  ↦ [voiced
+                  (pressing (phrase "Open settings" (words.label {ink = Some (accent t)}))
+                      (Configuring (places.OfEngine engine)))
+                  ("Open settings for " ⧺ display_name engine)];
               False ↦ [])))
 
 model_row : Tones × State × Maybe Config × EngineId × Model → Element Message
@@ -205,12 +210,14 @@ with_padding : Element Message → Element Message
       frame = element.frame {gap = Pixels 6.0, padding = Sides (Pixels 8.0) none (Pixels 8.0) none}}
 
 choices : Tones × Config × Dial → Element Message
-  t, config, dial ↦ rising
-      (card t t.sheet 160.0 corner
-          (frame {pinned = Some (Sides (Pixels 48.0) (Pixels 34.0) Auto Auto)})
-          (map dial.choices ((choice, is_on) ↦
-              with_padding
-                  (line t 32.0 inner_corner False
-                      (fading_name choice.label t.text
-                          ∷ (is_on ▷ (True ↦ [icon icons.check 12.0 t.text]; False ↦ [])))
-                      (Configured (applied choice config))))))
+  t, config, dial ↦ voiced (acting rising_card roles.RadioGroup) (axis_label dial.axis)
+      where rising_card = rising
+                (card t t.sheet 160.0 corner
+                    (frame {pinned = Some (Sides (Pixels 48.0) (Pixels 34.0) Auto Auto)})
+                    (map dial.choices ((choice, is_on) ↦
+                        with_padding
+                            (line t 32.0 inner_corner False
+                                (fading_name choice.label t.text
+                                    ∷ (is_on ▷ (True ↦ [icon icons.check 12.0 t.text]; False ↦ [])))
+                                (Configured (applied choice config)))
+                        ▷ (row ↦ acting row (roles.Radio is_on)))))

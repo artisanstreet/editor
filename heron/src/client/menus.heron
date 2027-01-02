@@ -1,8 +1,9 @@
 gives card, line, trigger, seams, edges, fading_name
 
+use role as roles
 use client/icons as icons
 use client/icons (icon)
-use client/parts (column, full, none, growing, behind, same, pressing, floating)
+use client/parts (column, full, none, growing, behind, same, pressing, floating, catching)
 use client/shapes (ridge, pane)
 use client/state (Message)
 use client/theme (Tones, Mode, raised, sheet_shade, black, white, veiled)
@@ -14,13 +15,14 @@ use layout (Length, Sides, Align, Frame, frame, even)
 use text/paragraph (Flowing)
 
 card : Tones × Colour × F64 × F64 × Frame × List (Element Message) → Element Message
-  t, colour, width, radius, place, children ↦ (pressing
+  t, colour, width, radius, place, children ↦ (catching
       (box (place {flow = column.flow, width = Pixels width, padding = even 4.0, shrink = 0.0})
           (children
               ⧺ [behind (wide, tall ↦
                   [Drafted (ridge t wide tall radius) (Rect 0.0 0.0 wide tall)])]))
       Stayed)
       {
+          role = roles.Menu,
           look = (_ ↦
               look {fill = Some (raised t colour 1.0), radii = same radius, halos = sheet_shade t})}
 
@@ -37,7 +39,9 @@ line : Tones × F64 × F64 × Bool × List (Element Message) × Message → Elem
                   padding = Sides (Pixels 12.0) none (Pixels 12.0) none})
               children)
           message)
-          {look = (touch ↦ look {face = lit t radius (is_lit ∨ touch.hovered)})}
+          {
+              role = roles.MenuItem,
+              look = (touch ↦ look {face = lit t radius (is_lit ∨ touch.hovered)})}
 
 lit : Tones × F64 × Bool → Maybe (F64 × F64 → List Mark)
   t, radius, True  ↦ Some (pane t radius)
@@ -54,7 +58,7 @@ trigger : Tones × List (Element Message) × Message → Element Message
               shrink = 0.0})
           (children ⧺ [icon icons.chevron_down 12.0 t.muted]))
       message)
-      {look = (touch ↦ look {face = lit t 6.4 touch.hovered})}
+      {role = roles.Choice, look = (touch ↦ look {face = lit t 6.4 touch.hovered})}
 
 seams : ∀ M. Tones → Element M
   t ↦ box (column {width = full, height = Pixels 2.0, shrink = 0.0}) (t.mode ▷ (

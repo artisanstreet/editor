@@ -1,11 +1,12 @@
 gives questions, answer_hint
 
+use role as roles
 use client/asking (Ask, Sheet, Delivery, question_here, other_asks, is_last)
 use client/buttons (Weight, button, small)
 use client/icons as icons
 use client/icons (icon)
 use client/menus (line, seams, fading_name)
-use client/parts (column, full, none, growing, pressing)
+use client/parts (column, full, none, growing, pressing, voiced)
 use client/shapes (pane)
 use client/state (State, Message, asks_here, sheet_of)
 use client/theme (Tones)
@@ -52,8 +53,9 @@ header : Tones × Question × Sheet × Bool → Element Message
               ((words.within words.caption t.muted) {flowing = Some Trimmed})],
           box (frame {shrink = 0.0, gap = Pixels 2.0}) (is_sending ▷ (
               True  ↦ [];
-              False ↦ (sheet.step > 0 ▷ (True ↦ [small t icons.arrow_left SteppedBack]; False ↦ []))
-                  ⧺ [small t icons.x Waived]))]
+              False ↦ (sheet.step > 0 ▷ (
+                      True  ↦ [voiced (small t icons.arrow_left SteppedBack) "Back"];
+                      False ↦ [])) ⧺ [voiced (small t icons.x Waived) "Dismiss questionnaire"]))]
 
 rows : Tones × Question × Sheet × Bool → List (Element Message)
   t, question, sheet, is_sending ↦ question.options ▷ (
@@ -69,7 +71,8 @@ numbered : List Choice × ℤ × (ℤ × Choice → Element Message) → List (E
 row : Tones × Question × Sheet × Bool × ℤ × Choice → Element Message
   t, question, sheet, is_sending, number, choice ↦ is_sending ▷ (
       True  ↦ face;
-      False ↦ (pressing face (Chose choice.id)) {
+      False ↦ (voiced (pressing face (Chose choice.id)) choice.label) {
+          role = question.takes_many ▷ (True ↦ roles.Checkbox is_ticked; False ↦ roles.Button),
           look = (touch ↦
               look {face = touch.hovered ∨ is_ticked ▷ (True ↦ Some (pane t 6.4); False ↦ None)})})
       where is_ticked = any sheet.ticks (id ↦ id = choice.id),

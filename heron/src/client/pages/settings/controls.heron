@@ -1,6 +1,7 @@
 gives say, option, forge_value, is_switched, is_daemon, forge_switch, own_switch, own_select,
     own_select_in, select, control_width, select_by, problem, told_problem, gear_of, unfolding
 
+use role as roles
 use api/setting (is_on, setting_named, switch_in)
 use client/icons as icons
 use client/icons (icon)
@@ -81,7 +82,9 @@ option : Tones × Text × Bool × Message → Element Message
               box growing [phrase name (words.label {flowing = Some Trimmed})],
               is_chosen ▷ (True ↦ icon icons.check 16.0 t.muted; False ↦ blank 16.0 16.0)])
       message)
-      {look = (touch ↦ look {face = touch.hovered ▷ (True ↦ Some (pane t 6.4); False ↦ None)})}
+      {
+          role = roles.Option is_chosen,
+          look = (touch ↦ look {face = touch.hovered ▷ (True ↦ Some (pane t 6.4); False ↦ None)})}
 
 problem : Tones × State × Text × Maybe Text × List (Element Message) → Element Message
   t, state, headline, detail, buttons ↦ trouble t headline detail

@@ -12,7 +12,7 @@ use client/pages/settings/account/state (Phase)
 use client/pages/settings/engines/state (shows_form)
 use client/pages/settings/engines/view (account_form)
 use client/pages/settings/kit (Weight, Face, button, edge_bands)
-use client/parts (full, none, column, filling, pressing)
+use client/parts (full, none, column, filling, headed_as)
 use client/rail (still_mark)
 use client/state (State, Message)
 use client/theme (Tones, raised)
@@ -61,7 +61,7 @@ banner : F64 × Text → Element Message
           align = Centred,
           pack = AtMiddle,
           shrink = 0.0})
-      [phrase title (words.heading {size = Some 28.0, tall = Some (Points 39.2)})]
+      [headed_as 1 (phrase title (words.heading {size = Some 28.0, tall = Some (Points 39.2)}))]
 
 inside : Tones × State → Element Message
   t, state ↦ state.entry.page ▷ (
@@ -80,8 +80,9 @@ inside : Tones × State → Element Message
               entry.Onward);
       _                ↦ box filling [])
 
-welcome : Element Message =
-    phrase "Welcome to Artisan Editor" (words.heading {size = Some 60.0, tall = Some (Points 84.0)})
+welcome : Element Message = headed_as 1
+    (phrase "Welcome to Artisan Editor"
+        (words.heading {size = Some 60.0, tall = Some (Points 84.0)}))
 
 measure : F64 × Element Message → Element Message
   most, one ↦ box

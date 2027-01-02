@@ -5,7 +5,7 @@ use client/forge/pictures (picture_key, thumb_edge, wide_edge)
 use client/buttons (Weight, button)
 use client/icons as icons
 use client/icons (icon)
-use client/parts (none, behind, column, pressing, same)
+use client/parts (none, behind, column, pressing, same, voiced)
 use client/shapes (rounded)
 use client/state (Message)
 use client/theme (Tones)
@@ -53,7 +53,8 @@ shown_in : Album × Text × Rect × Fit × F64 → List Mark
       _                  ↦ [])
 
 opening : Text × ℤ × Element Message → Element Message
-  hash, edge, element ↦ pressing element (Enlarged (Some (Alone (picture_key hash edge))))
+  hash, edge, element ↦ voiced (pressing element (Enlarged (Some (Alone (picture_key hash edge)))))
+      "Open image preview"
 
 lone : Tones × Album × Text → Element Message
   t, album, hash ↦ framed t album key (sized (shape_of album key) 240.0 320.0) 20.0
@@ -76,16 +77,18 @@ sized : F64 × F64 × F64 → F64 × F64
 
 framed : Tones × Album × Text × (F64 × F64) × F64 → Element Message
   t, album, key, (wide, tall), radius ↦ shot_at album key ▷ (
-      Some (Got photo is_opaque) ↦ pressing
-          (whole_picture wide tall (width, height ↦
-              Shown photo (Rect 0.0 0.0 width height) Contained (is_opaque ▷ (
-                      True  ↦ radius;
-                      False ↦ 0.0))
-                  ∷ (is_opaque ▷ (
-                      True  ↦ [Traced (rounded width height radius 0.5) (Drawn (Pen 1.0 Butt Round))
-                          (Solid t.line)];
-                      False ↦ []))))
-          (Enlarged (Some (Alone key)));
+      Some (Got photo is_opaque) ↦ voiced
+          (pressing
+              (whole_picture wide tall (width, height ↦
+                  Shown photo (Rect 0.0 0.0 width height) Contained (is_opaque ▷ (
+                          True  ↦ radius;
+                          False ↦ 0.0))
+                      ∷ (is_opaque ▷ (
+                          True  ↦ [Traced (rounded width height radius 0.5)
+                              (Drawn (Pen 1.0 Butt Round)) (Solid t.line)];
+                          False ↦ []))))
+              (Enlarged (Some (Alone key))))
+          "Open image preview";
       Some (Missed _)            ↦ box
           (column {
               width = Pixels wide,

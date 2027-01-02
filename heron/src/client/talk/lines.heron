@@ -9,7 +9,7 @@ use client/icons as icons
 use client/icons (icon)
 use client/moving (gleaming)
 use client/mentions/marks (in_order)
-use client/parts (full, none, column, growing, behind, same, pressing)
+use client/parts (full, none, column, growing, behind, same, pressing, voiced, unfolding_to)
 use client/shapes (bubble, edged, rounded)
 use client/state (State, Message)
 use client/talk/pictures (attached, pictured)
@@ -131,8 +131,14 @@ raised_all : Tones × Colour → Paint
 heading : Tones × Text × Text × Fold → Element Message
   t, turn, title, fold ↦ box (frame {padding = Sides none none none (Pixels 8.0)}) [fold ▷ (
       Steady ↦ line [];
-      Shut   ↦ pressing (line [icon icons.chevron_right 16.0 t.muted]) (Unfolded turn True);
-      Ajar   ↦ pressing (line [icon icons.chevron_down 16.0 t.muted]) (Unfolded turn False))]
+      Shut   ↦ unfolding_to
+          (voiced (pressing (line [icon icons.chevron_right 16.0 t.muted]) (Unfolded turn True))
+              "Show work")
+          False;
+      Ajar   ↦ unfolding_to
+          (voiced (pressing (line [icon icons.chevron_down 16.0 t.muted]) (Unfolded turn False))
+              "Hide work")
+          True)]
       where line = (more ↦ box (frame {align = Centred, gap = Pixels 4.0}) (counted t title ∷ more))
 
 counted : Tones × Text → Element Message

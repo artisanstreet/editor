@@ -1,6 +1,6 @@
 gives finder
 
-use client/parts (none, cover, filling, behind, same, pressing)
+use client/parts (none, cover, filling, behind, same, catching)
 use client/rail (Berth, threads_here, indicator, query_field)
 use client/shapes (bow, ridge)
 use client/sidebar/fold (Nudge, finding, is_seeking, open_width, shut_width)
@@ -27,7 +27,7 @@ top = 148.42
 finder : Tones × State → List (Element Message)
   t, state ↦ is_seeking state.sidebar ▷ (
       True  ↦ [
-          pressing (box (frame {pinned = Some cover}) []) (Folding (Seeking False)),
+          catching (box (frame {pinned = Some cover}) []) (Folding (Seeking False)),
           panel t state (finding state.sidebar)];
       False ↦ [])
 

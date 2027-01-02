@@ -1,5 +1,6 @@
 gives view
 
+use role as roles
 use api/thread (Config, Project, StoredItem, Thread)
 use client/composer (composer, fade)
 use client/calm (calmed, is_calm)
@@ -20,7 +21,8 @@ use client/notices/lost (arriving, lost)
 use client/overlays (overlays)
 use client/overview/panel (panel, has_room)
 use client/overview/rows (away)
-use client/parts (full, none, column, filling, cover, behind, same, pressing)
+use client/parts (
+    full, none, column, filling, cover, behind, same, pressing, voiced, acting, unfolding_to, at)
 use client/pages/pages (Page)
 use client/pages/usage/view as usage
 use client/pages/computers/view as computers
@@ -32,6 +34,7 @@ use client/shapes (sheet, seam, edged)
 use client/state (
     State, Place, Menu, Message, inside_here, thread_here, is_reachable, mode_here, markers_here,
     reading_mark)
+use client/talk/announcing (announced)
 use client/talk/lines (lines)
 use client/talk/landing (Aim, landing)
 use client/talk/turns (Row, rows_of)
@@ -77,6 +80,7 @@ workspace : State → Element Message
                       ([rail t state, folding state (page t state)] ⧺ finder t state))]))
           ⧺ lost t state.reach ⧺ overlays t state))
       {
+          role = roles.Group,
           pressed = state.menu ▷ (Shut ↦ None; _ ↦ Some Dismissed),
           lettering = words.plain t.text,
           measured = (width, _ ↦ magnitude (width - state.sidebar.room) < 0.5 ▷ (
@@ -158,15 +162,19 @@ heading : Tones × State × Thread → List (Element Message)
       ⧺ crumbs t state
       ⧺ (#(markers_here state) ≥ 2 ∧ inside_here state = None ▷ (
           True  ↦ [spaced 6.0 (state.menu ▷ (
-              Outline _ _ ↦ pressing (icon icons.chevron_up 16.0 t.muted) Dismissed;
-              _           ↦ pressing (icon icons.chevron_down 16.0 t.muted)
+              Outline _ _ ↦ messages_key (icon icons.chevron_up 16.0 t.muted) True Dismissed;
+              _           ↦ messages_key (icon icons.chevron_down 16.0 t.muted) False
                   (Skimming (reading_mark state))))];
           False ↦ []))
+
+messages_key : Element Message × Bool × Message → Element Message
+  face, is_open, message ↦
+      unfolding_to (voiced (pressing face message) "Messages in this thread") is_open
 
 titled : Tones × State × Text → Element Message
   t, state, title ↦ spaced 6.0 (inside_here state ▷ (
       Some _ ↦ crumb t title False (WentInside None);
-      None   ↦ phrase title (words.label {flowing = Some Trimmed})))
+      None   ↦ acting (phrase title (words.label {flowing = Some Trimmed})) (roles.Heading 1)))
 
 crumbs : Tones × State → List (Element Message)
   t, state ↦ lineage_here state ▷ (agents ↦ flat_map (numbered agents) (n, agent ↦ [
@@ -207,7 +215,7 @@ sheeted : Tones × State × Thread → Element Message
 
 reading : Tones × State × Thread → Element Message
   t, state, thread ↦ box filling
-      ([transcript t state thread]
+      ([transcript t state thread, announcer state thread]
           ⧺ (inside_here state ▷ (
               Some _ ↦ [];
               None   ↦ [box
@@ -216,6 +224,16 @@ reading : Tones × State × Thread → Element Message
                       align = Centred,
                       padding = Sides (Pixels 22.0) none (Pixels 22.0) none})
                   [composer t state]])))
+
+announcer : State × Thread → Element Message
+  state, thread ↦ (box (frame {pinned = Some (at 0.0 0.0), width = Pixels 1.0, height = Pixels 1.0})
+      [])
+      {
+          key = Some "announcer",
+          yields = True,
+          said = roles.unsaid {
+              live = True,
+              name = state.book.page ▷ (Some page ↦ announced thread page state.now; None ↦ "")}}
 
 transcript : Tones × State × Thread → Element Message
   t, state, thread ↦ (box

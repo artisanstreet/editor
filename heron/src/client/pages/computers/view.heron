@@ -8,7 +8,7 @@ use client/pages/computers/roster (Computer, Roster)
 use client/pages/computers/state (ComputersState, ComputersMessage, Standing, standing_of)
 use client/pages/frame (sheet)
 use client/pages/pages (Page, PageMessage)
-use client/parts (behind, column, full, growing, none, same)
+use client/parts (behind, column, full, growing, none, same, headed_as)
 use client/shapes (ridge)
 use client/state (State, Message)
 use client/theme (Tones, raised, rest_shade)
@@ -29,7 +29,7 @@ view : Tones × State → Element Message
 
 header : Tones → Element Message
   t ↦ box (frame {width = full, shrink = 0.0, align = Centred}) [
-      box growing [phrase "Computers" words.heading],
+      box growing [headed_as 1 (phrase "Computers" words.heading)],
       carved t (Some (thinned icons.settings 1.8)) "Manage computers" True
           (Configuring places.Computers)]
 

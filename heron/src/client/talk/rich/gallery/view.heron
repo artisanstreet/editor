@@ -1,7 +1,7 @@
 gives gallery_view
 
 use client/album (Exhibit, Shot, shot_at)
-use client/parts (column, full, pressing)
+use client/parts (column, full, pressing, voiced)
 use client/state (Message, State)
 use client/talk/rich/gallery/layout (Row, arranged)
 use client/talk/rich/handling (width_in)
@@ -13,25 +13,26 @@ use layout (Frame, Length, frame, spaced)
 use photo (Photo)
 use std/data/list (drop, take, zip)
 
-gallery_view : Tones × State × Text × List Text → Element Message
+gallery_view : Tones × State × Text × List (Text × Text) → Element Message
   t, state, key, pictures ↦ (box (spaced (column {width = full}) 8.0)
       (lined t state (zip pictures shapes)
           (arranged shapes (width_in state.handling key 672.0) 8.0)))
       {measured = sized state.handling key}
-      where shapes = map pictures (one ↦ shape_of (shot_at state.album one) ▷ (
+      where shapes = map pictures ((one, _) ↦ shape_of (shot_at state.album one) ▷ (
                 Some shape ↦ shape;
                 None       ↦ 16.0 / 9.0))
 
-lined : Tones × State × List (Text × F64) × List Row → List (Element Message)
+lined : Tones × State × List ((Text × Text) × F64) × List Row → List (Element Message)
   _, _, _, []                                ↦ []
   t, state, pictures, Row count tall ∷ rest  ↦ box (spaced (frame {width = full}) 8.0)
-          (map (take pictures count) (one, shape ↦
-              framed t one (shot_at state.album one) (shape * tall) tall))
+          (map (take pictures count) ((one, label), shape ↦
+              framed t one label (shot_at state.album one) (shape * tall) tall))
       ∷ lined t state (drop pictures count) rest
 
-framed : Tones × Text × Maybe Shot × F64 × F64 → Element Message
-  t, key, shot, wide, tall ↦ shot ▷ (
-      Some (Got _ _) ↦ pressing picture (Enlarged (Some (Alone key)));
+framed : Tones × Text × Text × Maybe Shot × F64 × F64 → Element Message
+  t, key, label, shot, wide, tall ↦ shot ▷ (
+      Some (Got _ _) ↦
+          voiced (pressing picture (Enlarged (Some (Alone key)))) (label ⧺ ". Open image preview");
       _              ↦ picture)
       where picture = box (frame {width = Pixels wide, height = Pixels tall, shrink = 0.0})
                 (shot_face t key shot wide tall

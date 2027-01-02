@@ -11,7 +11,7 @@ use client/pages/settings/kit (
 use client/icons (icon)
 use client/pages/settings/searching (Section, whole)
 use client/pages/settings/state (SettingsMessage)
-use client/parts (column, full, same)
+use client/parts (column, full, same, voiced)
 use client/state (State, Message)
 use client/theme (Tones)
 use element (Element, Slide, Look, Lettering, box, look, phrase)
@@ -74,8 +74,10 @@ thread_row : Tones × State × Thread → Element Message
                   (state.now - thread.updated_at))
               (muted t meta)])
       (Some
-          (icon_button t ("unarchive " ⧺ thread.id) Secondary
-              (is_restoring ▷ (True ↦ glyphs.spinner; False ↦ glyphs.unarchive)) 36.0 36.0
-              (¬ is_restoring) (say (InArchive (Restore thread.id)))))
+          (voiced
+              (icon_button t ("unarchive " ⧺ thread.id) Secondary
+                  (is_restoring ▷ (True ↦ glyphs.spinner; False ↦ glyphs.unarchive)) 36.0 36.0
+                  (¬ is_restoring) (say (InArchive (Restore thread.id))))
+              "Unarchive"))
       True
       where is_restoring = any state.pages.settings.archive.restoring (one ↦ one = thread.id)

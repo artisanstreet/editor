@@ -17,6 +17,7 @@ use element (Element, Lettering, Look, Paint, Stance, forever, look, box, phrase
 use flex (Pack)
 use layout (Length, Sides, Align, Frame, frame)
 use motion (Curve, eased)
+use role as roles
 use std/data/list (range)
 use text/paragraph (Flowing)
 
@@ -77,7 +78,10 @@ sheening : Tones × Text × (F64 × F64 → F64) → Element Message
           width = Pixels (mark_width + 1.0),
           height = Pixels 80.0})
       (map (range 0 48) (n ↦ sliver t ink n)))
-      {key = Some ("wordmark " ⧺ key)}
+      {
+          key = Some ("wordmark " ⧺ key),
+          role = roles.Picture,
+          said = roles.unsaid {name = "Artisan"}}
 
 sliver : Tones × (F64 × F64 → F64) × ℤ → Element Message
   t, ink, n ↦ box

@@ -5,7 +5,7 @@ use client/pages/usage/accounts (accounts)
 use client/pages/usage/report (report)
 use client/pages/usage/state (UsageState, History)
 use client/pages/usage/story (Story)
-use client/parts (below)
+use client/parts (below, headed_as)
 use client/state (State, Message)
 use client/theme (Tones)
 use client/words as words
@@ -14,7 +14,8 @@ use text/paragraph (Flowing)
 
 view : Tones × State → Element Message
   t, state ↦ open_sheet t "usage"
-      (phrase "Usage" words.heading ∷ told t state state.pages.usage ⧺ accounts t state)
+      (headed_as 1 (phrase "Usage" words.heading) ∷ told t state state.pages.usage
+          ⧺ accounts t state)
 
 told : Tones × State × UsageState → List (Element Message)
   t, state, usage ↦ state.book.is_reached ▷ (
@@ -27,7 +28,7 @@ told : Tones × State × UsageState → List (Element Message)
           (_, Some story) ↦ story.totals.runs > 0 ▷ (
               True  ↦ report t story state.book.metered usage.stretch;
               False ↦ [
-                  below 32.0 (phrase "No tokens reported yet" words.heading),
+                  below 32.0 (headed_as 2 (phrase "No tokens reported yet" words.heading)),
                   below 32.0
                       (phrase "Start a run on a connected computer to see your usage here."
                           (folded t))])))

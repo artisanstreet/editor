@@ -12,6 +12,7 @@ use flex (Pack)
 use geometry (Rect, Placing, Linear)
 use geometry as geometry
 use layout (Length, Sides, Align, Frame, frame)
+use role as roles
 use std/number/float (show_float)
 use vector/brush (Brush, Step)
 use vector/drawing (Drawing, Shape, Inking)
@@ -127,8 +128,8 @@ raised_marks : Tones → (F64 × F64 → List Mark)
 
 switch : Tones × Bool × Bool × Message → Element Message
   t, is_on, is_ready, message ↦ is_ready ▷ (
-      True  ↦ pressing (track {look = (_ ↦ worn 1.0)}) message;
-      False ↦ track {look = (_ ↦ worn 0.5)})
+      True  ↦ (pressing (track {look = (_ ↦ worn 1.0)}) message) {role = roles.Switch is_on};
+      False ↦ track {role = roles.Switch is_on, enabled = False, look = (_ ↦ worn 0.5)})
       where well  = t.mode ▷ (Dark ↦ t.sheet; Light ↦ Oklch 0.928 0.006 264.531 1.0),
             worn  = (opacity ↦ look {
                 fill = Some (Solid well),

@@ -4,7 +4,7 @@ gives command_label, emblem, opening, status_ink, key_row, item_row, label, trai
 use client/icons (icon)
 use client/menus (seams)
 use client/overview/hints (Hint)
-use client/parts (behind, column, full, growing, none, pressing, same)
+use client/parts (behind, column, full, growing, none, pressing, same, headed_as)
 use client/shapes (pane)
 use client/state (State, Message)
 use client/theme (Tones, white)
@@ -80,7 +80,7 @@ heading : Tones × Text → Element Message
           shrink = 0.0,
           align = Trailing,
           padding = Sides (Pixels 12.0) none (Pixels 12.0) none})
-      [phrase title ((words.within words.heading t.text) {flowing = Some Trimmed})]
+      [headed_as 2 (phrase title ((words.within words.heading t.text) {flowing = Some Trimmed}))]
 
 rule : Tones × F64 → Element Message
   t, bleed ↦ box

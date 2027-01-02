@@ -3,7 +3,7 @@ gives prose, sent_prose
 use client/buttons (subtle)
 use client/icons as icons
 use client/mentions/dressing (Spot, command_spots, no_spots, sent_spots)
-use client/parts (full, none, column, filling, growing, at, behind, same)
+use client/parts (full, none, column, filling, growing, at, behind, same, voiced, headed_as)
 use client/reply (Cell, Edge, Passage, code_of, passages)
 use client/shapes (edged, rounded)
 use client/state (State, Menu, Message, vocabulary)
@@ -77,7 +77,7 @@ body : Tones × State × (Text → List Spot) × Text × Text × Passage → Ele
   t, state, spots, item, key, p ↦ p.kind ▷ (
       leaves.Code         ↦ fenced t state item key p.edge (code_of p);
       leaves.Row is_first ↦ cells t spots p is_first;
-      leaves.Title        ↦ written t spots (titled p.size) ink p;
+      leaves.Title        ↦ headed_as p.size (written t spots (titled p.size) ink p);
       _                   ↦ written t spots words.prose ink p)
       where ink = p.quotes > 0 ▷ (True ↦ t.muted; False ↦ t.text)
 
@@ -138,7 +138,10 @@ block : Tones × Bool × Text × Maybe Text × Text → Element Message
               shrink = 0.0,
               align = holds text "\n" ▷ (True ↦ Leading; False ↦ Centred),
               margin = Sides (Pixels 8.0) none none none})
-          [subtle t (is_copied ▷ (True ↦ icons.check; False ↦ icons.copy)) True (Copied key text)]]
+          [voiced
+              (subtle t (is_copied ▷ (True ↦ icons.check; False ↦ icons.copy)) True
+                  (Copied key text))
+              "Copy code"]]
       where strokes = language ▷ (Some tongue ↦ strokes_in tongue text; None ↦ [])
 
 cells : Tones × (Text → List Spot) × Passage × Bool → Element Message

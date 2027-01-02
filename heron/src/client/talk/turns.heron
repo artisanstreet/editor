@@ -1,4 +1,5 @@
-gives Row ⊎, Block ⊎, Fold ⊎, Origin ⊎, rows_of, missing_work, opens_turn, elapsed
+gives Row ⊎, Block ⊎, Fold ⊎, Origin ⊎, Stage ⊎, standing_of, rows_of, missing_work, opens_turn,
+    elapsed
 
 use activity (Category, chain_member, category)
 use api/engine (EngineId)
@@ -121,6 +122,12 @@ whole_rows : Thread × Page × Map Text Bool × ℤ → List Row
             walked  = ended setting page (ordered page)
                 (fold setting.items (Pass [] None [] "" []) (pass, item ↦
                     walked_by setting pass item))
+
+standing_of : Thread × Page → Maybe (Run × Stage)
+  thread, page ↦ last (ordered page) ▷ (
+      None     ↦ None;
+      Some run ↦ Some (run, (turn_of page items (is_parked thread [run] run) run).stage))
+      where items = keep (map (page_rows page) (enlivened page)) is_counted
 
 missing_work : Thread × Page × Map Text Bool → List WorkSpan
   _, page, _              ↦ []   when page.inside ≠ None
