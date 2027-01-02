@@ -61,7 +61,7 @@ use client/notices/reach (type Reach)
 use client/notices/warnings (Warnings, WarningMessage, Search, Gap, quiet, warned)
 use client/enclosures (
     Enclosure, Origin, Load, packed, Standing, landed, without, repacked, standing, Placing,
-    kept_in_text)
+    kept_in_text, twin_of, reminded)
 use client/forge/courier (Errand, Amendment, page_size)
 use client/mentions/marks (drawn, lists_only, mark_of, without_strangers, written)
 use client/mentions/catalog (
@@ -1291,7 +1291,9 @@ launched : State × Timing → State × List Errand
 
 arrived : State × Text × ℤ × Load → State × List Errand
   state, key, id, load ↦
-      noted_at (with_enclosed state key (landed (enclosed_at state key) id load)) key
+      noted_at
+          (merged (with_enclosed state key (landed (enclosed_at state key) id load)) key id load)
+          key
       ▷ ((next, kept) ↦
           shown next load
               ▷ ((next, more) ↦ (next, kept ⧺ more))
@@ -1299,6 +1301,19 @@ arrived : State × Text × ℤ × Load → State × List Errand
                   Some (Pending place timing) ↦ launched (next {place}) timing ▷ ((sent, more) ↦
                       (sent {place = state.place}, errands ⧺ more));
                   None                        ↦ (next, errands))))
+
+merged : State × Text × ℤ × Load → State
+  state, key, id, load ↦ twin_of (enclosed_at state key) id load ▷ (
+      None      ↦ state;
+      Some twin ↦ in_step
+          ((with_enclosed state key (map (without (enclosed_at state key) id) (one ↦
+              one.id = twin.id ▷ (True ↦ reminded one; False ↦ one))))
+              {
+                  drafts = find state.drafts key ▷ (
+                      Some text ↦
+                          put state.drafts key (replace text (mark_of id) (mark_of twin.id));
+                      None      ↦ state.drafts)})
+          key)
 
 shown : State × Load → State × List Errand
   state, Uploaded hash  ↦ develop state [picture_key hash thumb_edge]

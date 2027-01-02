@@ -1,5 +1,5 @@
 gives coming_in, arriving_bubble, revealing, unfolding, swapping, growing_from, appearing, rising,
-    greeting, gleaming, loading_mark, glimmering, spinning
+    greeting, gleaming, loading_mark, shaking, glimmering, spinning
 
 use client/theme (Tones)
 use arriving (Arriving)
@@ -141,6 +141,23 @@ gleaming : ∀ M. Tones × Element M → Element M
       look = (touch ↦ (element.look touch) {
           gleam = Some (Gleam {target = t.text, spread = 36.0, phase = touch.age / sweep})})}
 
+tremor = 0.28
+
+shaking : ∀ M. Element M → Element M
+  element ↦ element {
+      lives = maximum element.lives tremor,
+      look = (touch ↦ (element.look touch) {
+          stance = Some (Stance 1.0 (0.5, 0.5) (sway (touch.age / tremor), 0.0))})}
+
+sway : F64 → F64
+  at  ↦ leg at 0.0 (80.0 / 280.0) 0.0 6.0                   when at < 80.0 / 280.0
+  at  ↦ leg at (80.0 / 280.0) (160.0 / 280.0) 6.0 (-6.0)    when at < 160.0 / 280.0
+  at  ↦ leg at (160.0 / 280.0) (220.0 / 280.0) (-6.0) 4.0   when at < 220.0 / 280.0
+  at  ↦ leg at (220.0 / 280.0) 1.0 4.0 0.0
+
+leg : F64 × F64 × F64 × F64 × F64 → F64
+  at, start, end, from, to ↦ along from to (eased smooth_out ((at - start) / (end - start)))
+
 patience = 0.5
 
 loading_mark : ∀ M. Tones × Drawing × Bool → Element M
@@ -214,6 +231,17 @@ strip : ℤ × F64 × F64 × F64 → Mark
             light  = near * near * (3.0 - 2.0 * near),
             cover  = 0.15 * light + 0.09,
             shade  = 0.24 * light / cover
+
+test swayed from "editor-ui src/ui/attachment_tile.rs, shake_offset"
+  0.0   ↦ 0
+  0.08  ↦ 600
+  0.16  ↦ (-600)
+  0.22  ↦ 400
+  0.28  ↦ 0
+  1.0   ↦ 0
+
+swayed : F64 → ℤ
+  age ↦ whole_part (floor (sway (age / tremor) * 100.0 + 0.5)) ▷ (Some whole ↦ whole; None ↦ 0)
 
 test copied_at from "editor-ui src/ui/code_copy.rs, CodeCopyController::frame"
   0.0    ↦ 0

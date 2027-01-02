@@ -3,16 +3,16 @@ gives composer, fade
 use client/asking (Ask, Delivery)
 use client/album (Album, still_of, alone, Exhibit, Shot, shot_at)
 use client/buttons (Weight, button, subtle, small, round_button)
-use client/enclosures (Enclosure, Load)
+use client/enclosures (Enclosure, Load, is_spoilt)
 use client/forge/pictures (picture_key, thumb_edge, wide_edge)
 use photo (Fit)
 use client/icons as icons
 use client/icons (icon, whole)
 use client/keycap (keycap)
-use client/moving (glimmering, spinning, growing_from)
+use client/moving (glimmering, spinning, growing_from, shaking)
 use client/waiting (waiting_list)
 use client/parts (full, none, column, growing, behind, same, pressing)
-use client/shapes (tab_card, edged, polar_face, ridge, outside, rounded)
+use client/shapes (tab_card, edged, polar_face, ridge, rimmed, outside, rounded)
 use client/mentions/dressing (dressed)
 use client/mentions/view (mentions_menu)
 use client/models/menu (models_menu, model_trigger)
@@ -209,7 +209,12 @@ tiles : Tones × State → List (Element Message)
           (map all (one ↦ tile t state.album one))])
 
 tile : Tones × Album × Enclosure → Element Message
-  t, album, one ↦ box
+  t, album, one ↦ one.nudges > 0 ▷ (
+      True  ↦ shaking (tile_face t album one);
+      False ↦ tile_face t album one)
+
+tile_face : Tones × Album × Enclosure → Element Message
+  t, album, one ↦ (box
       (column {
           width = Pixels 72.0,
           height = Pixels 72.0,
@@ -221,11 +226,17 @@ tile : Tones × Album × Enclosure → Element Message
       (behind (width, height ↦ [Plate (Rect 0.0 0.0 width height) (same 6.4) (Solid t.surface)])
           ∷ inside t album one
           ⧺ [
-              behind (ridge_marks t 6.4),
+              behind (is_spoilt one ▷ (
+                  True  ↦ (width, height ↦ [Drafted
+                      (rimmed t (t.failing, t.failing) width height 6.4)
+                      (Rect 0.0 0.0 width height)]);
+                  False ↦ ridge_marks t 6.4)),
               box (frame {pinned = Some (Sides Auto (Pixels 4.0) (Pixels 4.0) Auto)}) [
                   behind (width, height ↦
-                      [Plate (Rect 0.0 0.0 width height) (same 2.4) (Solid t.background)]),
-                  small t icons.x (Removed one.id)]])
+                      [Plate (Rect 0.0 0.0 width height) (same 2.4) (Solid t.sheet)]),
+                  small t icons.x (Removed one.id),
+                  behind (ridge_marks t 2.4)]]))
+      {key = Some ("enclosure " ⧺ decimal one.id ⧺ " " ⧺ decimal one.nudges)}
 
 inside : Tones × Album × Enclosure → List (Element Message)
   t, album, one ↦ (one.load, one.is_image) ▷ (

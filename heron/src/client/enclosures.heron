@@ -1,5 +1,5 @@
 gives Enclosure ⊎, Placing ⊎, Origin ⊎, Load ⊎, Standing ⊎, Packed ⊎, packed, landed, without,
-    repacked, standing, kept_in_text
+    repacked, standing, kept_in_text, is_spoilt, twin_of, reminded
 
 use client/mentions/marks (mark_of)
 use std/data/list (any, find_first)
@@ -19,7 +19,8 @@ Enclosure = Enclosure {
     is_image : Bool,
     origin : Origin,
     load : Load,
-    placing : Placing}
+    placing : Placing,
+    nudges : ℤ}
 Standing  = Vacant ⊎ Waiting ⊎ Blocked Text ⊎ Sendable {text : Text, images : List Text}
 Packed    = Packed {all : List Enclosure, added : List Enclosure, why : Maybe Text}
 
@@ -38,9 +39,9 @@ packed : List Enclosure × List Origin × ℤ → Packed
 
 fresh : Origin × ℤ → Enclosure
   AtPath path, id   ↦
-      Enclosure id name (any image_kinds (kind ↦ kind = ending name)) (AtPath path) Packing Loose
+      Enclosure id name (any image_kinds (kind ↦ kind = ending name)) (AtPath path) Packing Loose 0
       where name = file_name path
-  InHand bytes, id  ↦ Enclosure id "Pasted image" True (InHand bytes) Packing Loose
+  InHand bytes, id  ↦ Enclosure id "Pasted image" True (InHand bytes) Packing Loose 0
 
 ending : Text → Text
   name ↦ lower (without_dot (extension name))
@@ -52,12 +53,23 @@ letters : Text → List Text
   text ↦ map (characters text) (one ↦ from_characters [one])
 
 with_one : Packed × Enclosure → Packed
-  so_far, one  ↦ so_far   when any so_far.all (other ↦ is_same_file other one)
+  so_far, one  ↦ so_far {
+      all = map so_far.all (other ↦ is_same_file other one ▷ (
+          True  ↦ reminded other;
+          False ↦ other))}
+      when any so_far.all (other ↦ is_same_file other one)
   so_far, one  ↦ so_far {why = Some (too_many one.is_image)}
       when count_of so_far.all one.is_image ≥ (one.is_image ▷ (
           True  ↦ most_images;
           False ↦ most_files))
   so_far, one  ↦ so_far {all = so_far.all ⧺ [one], added = so_far.added ⧺ [one]}
+
+reminded : Enclosure → Enclosure
+  one ↦ one {nudges = one.nudges + 1}
+
+twin_of : List Enclosure × ℤ × Load → Maybe Enclosure
+  all, id, Uploaded hash  ↦ find_first all (one ↦ one.id ≠ id ∧ one.load = Uploaded hash)
+  _, _, _                 ↦ None
 
 is_same_file : Enclosure × Enclosure → Bool
   a, b ↦ (a.origin, b.origin) ▷ ((AtPath x, AtPath y) ↦ ¬ a.is_image ∧ x = y; _ ↦ False)
@@ -153,6 +165,14 @@ law linked
           markdown_link "src/" "/p/<s>"]
       = (has_text ▷ (True ↦ "look\n\n"; False ↦ ""))
           ⧺ "[a\\_b\\[1\\].rs](</p/a_b[1].rs>)\n[src/](</p/\\<s\\>>)"
+
+nudges_after : List Text → List ℤ
+  paths ↦ map (packed [] (map paths (path ↦ AtPath path)) 0).all (one ↦ one.nudges)
+
+test nudges_after from "editor-composer src/composer/controller.rs, link_path"
+  ["/a.txt", "/b.txt"]            ↦ [0, 0]
+  ["/a.txt", "/b.txt", "/a.txt"]  ↦ [1, 0]
+  ["/a.png", "/a.png"]            ↦ [0, 0]
 
 law packed
   ∀ n : 1‥40. #(packed [] (array_list n) 0).all = (n > 32 ▷ (True ↦ 32; False ↦ n))
