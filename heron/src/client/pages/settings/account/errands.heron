@@ -2,13 +2,19 @@ gives Accounting, Desk ⊎, ran, device_name
 
 use client/owner (Owner, owner_in)
 use client/pages/settings/account/calling (Calling, Reply, Session, asked, got, posted)
-use client/pages/settings/account/change (Change, Wrong, route)
+use client/forge/pictures as pictures
+use client/forge/sources (public_content)
+use client/pages/settings/account/change (
+    Change, Wrong, detail_of, link_trouble, passkey_trouble, route)
+use client/pages/settings/account/crop (crop_from)
+use client/pages/settings/account/passkey/bridge (Verdict, creating_in, signing_in)
+use client/pages/settings/account/passkey/prompt (Prompting, prompted)
 use client/pages/settings/account/file (account_in, account_kept, saved_in)
 use client/pages/settings/account/handoff (
     Arrival, Handoff, arrival, done_page, fell_text, handoff_from, start_page, browser_page,
     browser_code)
 use client/pages/settings/account/state (
-    AccountErrand, AccountMessage, Approval, Call, Challenge, Factor, Key, Opening, Outcome,
+    AccountErrand, AccountMessage, Approval, Call, Came, Challenge, Factor, Key, Opening, Outcome,
     Provider, Seen, Synced, Ticket, Wait, provider_name)
 use client/pages/settings/account/vault (
     Vault, kept_token, service_in, token_forgotten, token_saved, vault_account)
@@ -17,6 +23,8 @@ use client/pages/settings/account/wire (
     profile_in, quota_in, sessions_in)
 use client/pages/settings/servers/returning (Returning, head_of, open_door, target_in)
 use files/members (Keeping)
+use photo (Photo, photo)
+use trouble (reason)
 use json (at, is_true, text_at, with_member)
 use std/data/bytes (lossy_text)
 use std/encoding/base64 (to_base64_url)
@@ -31,7 +39,8 @@ use std/text/text (from_characters, characters)
 use std/data/list (take)
 use text/spacing (trimmed)
 
-ports Accounting = Calling, Vault, Keeping, Returning, entropy, environment, sleep, now, read_bytes
+ports Accounting =
+    Calling, Vault, Keeping, Returning, Prompting, entropy, environment, sleep, now, read_bytes
 
 Desk = Desk {
     folder : Text,
@@ -51,6 +60,9 @@ ran : Desk × AccountErrand → Task 𝟙 needs Accounting
     ← wait @ sleep
     outcome ← current key ▷ (✗ wrong ↦ Unsynced wrong)
     ⇒ desk.tell (SyncedAs turn next outcome)
+  desk, Manage key (AddPasskey name code) turn ⇒
+    outcome ← key_added desk key name code ▷ (✗ outcome ↦ outcome)
+    ⇒ desk.tell (Managed turn (AddPasskey name code) outcome)
   desk, Manage key change turn ⇒
     outcome ← changed key change ▷ (✗ wrong ↦ Undone wrong)
     ⇒ desk.tell (Managed turn change outcome)
@@ -128,6 +140,74 @@ ran : Desk × AccountErrand → Task 𝟙 needs Accounting
         _     ↦ None;
         ✗ why ↦ Some why)
     ⇒ desk.tell (Stored turn token trouble)
+  desk, KeySignIn server turn ⇒
+    came ← entered_by_key desk (Session server "") ▷ (✗ came ↦ came)
+    ⇒ desk.tell (KeyCame turn came)
+  _, ChoosePicture      ⇒ ! ()
+  desk, Pose path turn  ⇒
+    posed ← posed_from path turn
+    ⇒ desk.tell posed
+  desk, FetchFace url ⇒
+    shown ← face_from url ▷ (shown ↦ Some shown; ✗ _ ↦ None)
+    ⇒ desk.tell (Faced url shown)
+  desk, FaceLater url ⇒
+    ← 30000 @ sleep
+    ⇒ desk.tell (Refacing url)
+
+posed_from : Text × ℤ → Task AccountMessage needs read_bytes
+  path, turn ⇒
+    content ← path @ read_bytes ▷ (found ↦ Held found; ✗ why ↦ Lost (reason why))
+    ! content ▷ (
+        Lost why   ↦ Unposed turn "Couldn’t open the picture." why;
+        Held found ↦ crop_from found ▷ (
+            crop  ↦ Posed turn crop;
+            ✗ why ↦ Unposed turn "Couldn’t read the picture." why))
+
+Content = Held (Array Byte) ⊎ Lost Text
+
+face_from : Text → Task Photo ✗ Text needs Calling
+  url ⇒
+    content ← public_content url
+    ! pictures.opened content ▷ (
+        found ↦ photo ("account face " ⧺ to_base64_url (digest (bytes url))) found;
+        ✗ _   ✗ "the picture couldn't be read")
+
+entered_by_key : Desk × Session → Task Came ✗ Came needs Accounting
+  desk, session ⇒
+    pool           ← connection_pool 1
+    started        ← posted pool session "/v1/auth/passkey/options" (Obj [])
+        ▷ (✗ wrong ✗ barred (link_trouble wrong) wrong)
+    (id, ceremony) = signing_in started.value ▷ (
+        Some found ↦ found;
+        None       ✗ barred (link_trouble incomplete) incomplete)
+    reply          ← prompted ceremony desk.visit
+        ▷ (✗ why ✗ Barred "Couldn’t use a passkey. Try again, or sign in another way." why)
+    credential     = reply ▷ (Signed value ↦ value; _ ✗ LetGo)
+    later          ← connection_pool 1
+    finished       ← posted later session "/v1/auth/passkey/finish"
+            (Obj [("request_id", Str id), ("credential", credential)])
+        ▷ (✗ wrong ✗ barred (passkey_trouble wrong) wrong)
+    ! finished.opened ▷ (
+        Some token ↦ Entered token;
+        None       ✗ Barred (link_trouble unopened) (detail_of unopened))
+
+barred : Text × Wrong → Came
+  told, wrong ↦ Barred told (detail_of wrong)
+
+key_added : Desk × Key × Text × Maybe Text → Task Outcome ✗ Outcome needs Accounting
+  desk, key, name, code ⇒
+    pool           ← connection_pool 1
+    (path, body)   = route (AddPasskey name code)
+    started        ← posted pool (session_of key) path body ▷ (✗ wrong ✗ Undone wrong)
+    (id, ceremony) = creating_in started.value ▷ (Some found ↦ found; None ✗ Undone incomplete)
+    reply          ← prompted ceremony desk.visit
+        ▷ (✗ why ✗ Botched "Couldn’t create the passkey. Try again." why)
+    credential     = reply ▷ (Created value ↦ value; _ ✗ Waved)
+    later          ← connection_pool 1
+    _              ← posted later (session_of key) "/v1/account/passkeys"
+            (Obj [("request_id", Str id), ("name", Str name), ("credential", credential)])
+        ▷ (✗ wrong ✗ Undone wrong)
+    ! Done
 
 reshaping : Desk × Key × Text × Json × Text → Task 𝟙 needs Accounting
   desk, key, path, body, headline ⇒
@@ -277,9 +357,9 @@ opened : Session × Text × Json → Task Opening needs Accounting
     ⇒ posted pool session path body ▷ (reply ↦ opening_in reply; ✗ wrong ↦ Unopened wrong)
 
 opening_in : Reply → Opening
-  reply ↦ reply.opened ▷ (
-      Some token ↦ Opened token;
-      None       ↦ Unopened (Unreadable "The account service opened no session."))
+  reply ↦ reply.opened ▷ (Some token ↦ Opened token; None ↦ Unopened unopened)
+
+unopened = Unreadable "The account service opened no session."
 
 redeemed : Reply → Maybe Opening
   reply ↦ text_at reply.value "outcome" ▷ (

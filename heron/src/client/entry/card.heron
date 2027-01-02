@@ -79,6 +79,8 @@ email_page : Tones × State × Phase → Element Message
                   key_face t (is_locked phase) ("sign in " ⧺ drawing.name)
                       (growing {height = Pixels 36.0, basis = none}) [icon drawing 16.0 t.muted]
                       (act (With provider)))),
+          wide_key t (is_locked phase) "sign in passkey" icons.key "Sign in with a passkey"
+              (act WithPasskey),
           wide_key t (is_locked phase) "sign in browser" icons.world "Continue in browser"
               (act InBrowser)],
       legal_well t]]

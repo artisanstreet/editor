@@ -1,0 +1,134 @@
+gives Crop ⊎, crop_from, moved, squared, uploaded
+
+use std/compress/output (BadPack)
+use std/data/bytes (joined)
+use std/data/list (range)
+use std/encoding/base64 (to_base64)
+use std/format/jpeg as jpeg
+use std/format/jpeg (Chroma)
+use std/format/orientation (orientation_of)
+use std/format/picture (Picture, Raster, picture, raster, with_channels, with_eight_bits)
+use std/format/png as png
+use std/format/scaling (resized, turned)
+use std/format/webp as webp
+use std/number/integer (larger, smaller)
+use trouble (pack_reason)
+
+Crop = Crop {image : Picture, across : 0‥100, down : 0‥100, zoom : 10‥50}
+
+edge = 256
+
+base_zoom = 10
+
+most_zoom = 50
+
+quality = 86
+
+most_pixels = 64 * 1024 * 1024
+
+crop_from : Array Byte → Crop ✗ Text
+  content ↦
+      opened content ▷ (found ↦
+      turned (with_eight_bits (with_channels found 4)) (orientation_of content)
+      ▷ (upright ↦ lessened upright ▷ (✗ why ✗ pack_reason why); ✗ why ✗ pack_reason why)
+      ▷ (image ↦ Crop image 50 50 base_zoom))
+
+opened : Array Byte → Picture ✗ Text
+  content ↦ content ▷ (
+      found ↦ png.decode found most_pixels ▷ (✗ why ✗ pack_reason why)
+          when holds_at found 0 [0x89, 0x50, 0x4e, 0x47];
+      found ↦ jpeg.decode found most_pixels ▷ (✗ why ✗ pack_reason why)
+          when holds_at found 0 [0xff, 0xd8, 0xff];
+      found ↦ webp.decode found most_pixels ▷ (✗ why ✗ pack_reason why)
+          when holds_at found 0 (bytes "RIFF") ∧ holds_at found 8 (bytes "WEBP");
+      _     ✗ "choose a JPEG, PNG or WebP image")
+
+holds_at : Array Byte × ℤ × Array Byte → Bool
+  content, at, wanted ↦ #content ≥ at + #wanted ∧ part content at (#wanted) = wanted
+
+lessened : Picture → Picture ✗ BadPack
+  found ↦
+      raster found ▷ (p ↦
+      (larger p.width p.height, larger 1 (smaller p.width p.height)) ▷ (long, short ↦
+      (long * edge * (most_zoom / base_zoom) + short - 1) / short ▷ (side ↦ long ≤ side ▷ (
+          True  ↦ found;
+          False ↦ resized found (larger 1 (p.width * side / long))
+              (larger 1 (p.height * side / long))))))
+
+moved : Crop × ℤ × ℤ × ℤ → Crop
+  crop, across, down, zoom ↦ crop {
+      across = percent (crop.across + across),
+      down = percent (crop.down + down),
+      zoom = reach (crop.zoom + zoom)}
+
+percent : ℤ → 0‥100
+  n  ↦ n   when n ∈ 0‥100
+  n  ↦ n < 0 ▷ (True ↦ 0; False ↦ 100)
+
+reach : ℤ → 10‥50
+  n  ↦ n   when n ∈ 10‥50
+  n  ↦ n < 10 ▷ (True ↦ 10; False ↦ 50)
+
+squared : Crop → Picture ✗ BadPack
+  crop ↦ raster (with_eight_bits (with_channels crop.image 4)) ▷ (p ↦
+      p.width = 0 ∨ p.height = 0 ▷ (
+          True  ✗ BadPack 0 "the picture has no pixels";
+          False ↦ cut_out crop p))
+
+cut_out : Crop × Raster → Picture ✗ BadPack
+  crop, p ↦
+      larger 1 (smaller p.width p.height * base_zoom / crop.zoom) ▷ (side ↦
+      ((p.width - side) * crop.across / 100, (p.height - side) * crop.down / 100) ▷ (left, top ↦
+      picture side side 4
+          (joined
+              (map (range top (top + side - 1)) (y ↦
+                  part p.pixels (4 * (y * p.width + left)) (4 * side))))
+      ▷ (cut ↦ resized cut edge edge)
+      ▷ (small ↦ on_white small)))
+
+on_white : Picture → Picture ✗ BadPack
+  found ↦ raster found ▷ (p ↦
+      picture p.width p.height 3
+          (freeze (each_mixed p.pixels (p.width * p.height) 0 (array (p.width * p.height * 3) 0))))
+
+each_mixed : Array Byte × ℤ × ℤ × (Array Byte)¹ → (Array Byte)¹
+  trust finishes
+  _, count, at, made    ↦ made   when at ≥ count
+  src, count, at, made  ↦ item_at src (4 * at + 3) ▷ (alpha ↦
+      each_mixed src count (at + 1)
+          (put_at
+              (put_at (put_at made (3 * at) (mixed (item_at src (4 * at)) alpha)) (3 * at + 1)
+                  (mixed (item_at src (4 * at + 1)) alpha))
+              (3 * at + 2) (mixed (item_at src (4 * at + 2)) alpha)))
+
+mixed : Byte × Byte → Byte
+  ink, alpha ↦ (ink * alpha + 255 * (255 - alpha)) / 255 mod 256
+
+uploaded : Crop → Text ✗ Text
+  crop ↦ squared crop
+      ▷ (shown ↦ jpeg.encode_with shown quality FullChroma)
+      ▷ (content ↦ "data:image/jpeg;base64," ⧺ to_base64 content; ✗ why ✗ pack_reason why)
+
+striped : List (ℤ × ℤ × ℤ) → Text
+  moves ↦ picture 30 10 4 (joined (flat_rows [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 0]]))
+      ▷ (image ↦
+          squared
+              (fold moves (Crop image 50 50 base_zoom) (crop, (across, down, zoom) ↦
+                  moved crop across down zoom)))
+      ▷ (made ↦ raster made ▷ (p ↦ join [inked p 2, inked p 253] " "); ✗ _ ↦ "nothing")
+
+flat_rows : List (Array Byte) → List (Array Byte)
+  inks ↦ fold (range 0 9) [] (rows, _ ↦
+      fold inks rows (so_far, ink ↦ fold (range 0 9) so_far (all, _ ↦ all ⧺ [ink])))
+
+inked : Raster × ℤ → Text
+  p, x ↦ 3 * (128 * p.width + x) ▷ (at ↦
+      join (map [at, at + 1, at + 2] (place ↦ decimal (item_at p.pixels place))) ",")
+
+test striped from "editor-settings src/settings/management/picture.rs"
+  []                          ↦ "0,255,0 0,255,0"
+  [(-10, 0, 0), (-40, 0, 0)]  ↦ "255,0,0 255,0,0"
+  [(-90, 0, 0), (10, 0, 0)]   ↦ "255,0,0 0,255,0"
+  [(90, 0, 0)]                ↦ "255,255,255 255,255,255"
+  [(-25, 0, 0)]               ↦ "255,0,0 0,255,0"
+  [(-25, 0, 90)]              ↦ "255,0,0 255,0,0"

@@ -1,4 +1,5 @@
-gives Change ⊎, Wrong ⊎, route, refusal_text, ended_text, link_trouble, detail_of, is_lasting
+gives Change ⊎, Wrong ⊎, route, refusal_text, ended_text, link_trouble, passkey_trouble, detail_of,
+    is_lasting
 
 use client/pages/settings/account/wire (Method, method_name)
 use std/format/json (Json)
@@ -15,6 +16,8 @@ Change = Reload
        ⊎ Confirm Text
        ⊎ TurnOffTotp Text
        ⊎ Revoke Text
+       ⊎ Portray Text
+       ⊎ AddPasskey {name : Text, code : Maybe Text}
        ⊎ RemovePasskey Text (Maybe Text)
        ⊎ Disable
        ⊎ Delete (Maybe Text)
@@ -34,6 +37,8 @@ route : Change → Text × Json
   Confirm code           ↦ ("/v1/auth/totp/verify", Obj [("code", Str code)])
   TurnOffTotp code       ↦ ("/v1/auth/totp/disable", Obj [("code", Str code)])
   Revoke session         ↦ ("/v1/sessions/" ⧺ session ⧺ "/revoke", Obj [])
+  Portray picture        ↦ ("/v1/account/profile/avatar", Obj [("avatar", Str picture)])
+  AddPasskey _ code      ↦ ("/v1/account/passkeys/options", proof "totp_code" code)
   RemovePasskey id code  ↦ ("/v1/account/passkeys/" ⧺ id ⧺ "/revoke", proof "totp_code" code)
   Disable                ↦ ("/v1/account/disable", Obj [])
   Delete code            ↦ ("/v1/account/deletion/request", proof "totpCode" code)
@@ -47,6 +52,7 @@ sent_code : Change → Bool
   Confirm _                 ↦ True
   TurnOffTotp _             ↦ True
   Unlink _ (Some _)         ↦ True
+  AddPasskey _ (Some _)     ↦ True
   RemovePasskey _ (Some _)  ↦ True
   Delete (Some _)           ↦ True
   _                         ↦ False
@@ -57,10 +63,11 @@ is_lasting : Change → Bool
   _       ↦ True
 
 ended_text : Change × Wrong → Maybe Text
-  KeepAccount, Refused "gone" _  ↦ None
-  _, Refused "gone" _            ↦ Some gone
-  _, Refused "unauthorized" _    ↦ Some "You were signed out. Sign in again."
-  _, _                           ↦ None
+  KeepAccount, Refused "gone" _     ↦ None
+  AddPasskey _ _, Refused "gone" _  ↦ None
+  _, Refused "gone" _               ↦ Some gone
+  _, Refused "unauthorized" _       ↦ Some "You were signed out. Sign in again."
+  _, _                              ↦ None
 
 gone = "This account is no longer available."
 
@@ -85,7 +92,9 @@ refused : Text × Change → Text
   "conflict", Unlink _ _          ↦ "Keep at least one way to sign in."
   "conflict", Enroll              ↦ "Two-step sign-in is already on."
   "conflict", Confirm _           ↦ "Two-step sign-in is already on."
+  "conflict", AddPasskey _ _      ↦ "That passkey is already on your account."
   "bad_request", Name _           ↦ check_value
+  "bad_request", Portray _        ↦ "That picture can’t be used. Choose another."
   "bad_request", Username _       ↦ check_value
   "bad_request", Phone _          ↦ check_value
   "bad_request", Unlink _ _       ↦ "That sign-in method is already removed."
@@ -93,6 +102,8 @@ refused : Text × Change → Text
   "bad_request", TurnOffTotp _    ↦ "Two-step sign-in is already off."
   "not_found", RemovePasskey _ _  ↦ "That passkey is already removed."
   "not_found", Revoke _           ↦ "That device is already signed out."
+  "gone", AddPasskey _ _          ↦ "That took too long. Add the passkey again."
+  "payload_too_large", Portray _  ↦ "That picture is too large. Choose a smaller one."
   "gone", KeepAccount             ↦ "Your account isn’t scheduled for deletion."
   "gone", _                       ↦ gone
   "rate_limited", _               ↦ too_many
@@ -122,6 +133,16 @@ link_trouble : Wrong → Text
       "rate_limited"   ↦ too_many;
       "quota_exceeded" ↦ used_up;
       _                ↦ no_sign_in)
+
+passkey_trouble : Wrong → Text
+  wrong ↦ wrong ▷ (
+      Refused "unauthorized" _ ↦ unlinked;
+      Refused "not_found" _    ↦ unlinked;
+      Refused "gone" _         ↦ "That took too long. Try your passkey again.";
+      _                        ↦ link_trouble wrong)
+
+unlinked =
+    "That passkey isn’t linked to an account. Sign in another way, then add a passkey in Settings."
 
 no_sign_in = "Signing in isn’t available right now. Try again in a moment."
 

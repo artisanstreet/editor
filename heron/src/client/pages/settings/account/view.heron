@@ -7,7 +7,8 @@ use client/pages/settings/account/handoff (link_page)
 use client/pages/settings/account/qr (Modules, is_dark)
 use client/pages/settings/account/state (
     Account, AccountMessage, Approval, Challenge, Edit, Form, Phase, Provider, Ticket, Wait,
-    is_busy, is_local, is_upgrading, opened_from, problem_of, provider_name)
+    face_here, portrait_shown, is_busy, is_local, is_upgrading, opened_from, problem_of,
+    provider_name)
 use client/pages/settings/account/wire (
     Deletion, Details, Enrollment, Method, Passkey, Profile, Session, Standing, has_many_methods,
     method_name, method_state, others)
@@ -20,6 +21,7 @@ use client/pages/settings/requests (Problem)
 use client/pages/settings/searching (Body, Detail, Row, Section, section)
 use client/pages/settings/state (SettingsMessage)
 use client/parts (behind, column, full, none, same)
+use client/portrait (pictured)
 use client/state (State, Message)
 use client/theme (Tones, white, black)
 use element (Content, Element, Look, Mark, Paint, Slide, box, look, phrase)
@@ -76,8 +78,11 @@ profile_section : Tones × State × Account × Profile → Section (Element Mess
   t, state, account, profile ↦ section (Some "Profile")
       ([
                   line t "Picture" "avatar photo image profile"
-                      (Some (badge t (shown_name profile) 40.0 middle (lettered 16.0 22.0 500) []))
-                      None,
+                      (Some (face_here account ▷ (
+                          Some shown ↦ pictured shown 40.0 middle;
+                          None       ↦ badge t (shown_name profile) 40.0 middle
+                              (lettered 16.0 22.0 500) [])))
+                      (Some (changing t)),
                   line t "Name" "display profile" (value t profile.name)
                       (opening t "name" "Edit" EditName),
                   line t "Username" "handle" (value t username)
@@ -100,6 +105,10 @@ profile_section : Tones × State × Account × Profile → Section (Element Mess
                   _                ↦ []))
           ▷ (rows ↦ Rows rows))
       where username = profile.username ▷ (Some name ↦ name; None ↦ "Not set")
+
+changing : Tones → Element Message
+  t ↦ button t "account picture" Secondary (Words "Change") True (act ChoosingPicture) ▷ (one ↦
+      one {frame = one.frame {width = Pixels 74.0, padding = Sides none none none (Pixels 1.0)}})
 
 shown_name : Profile → Text
   profile ↦ (profile.name, profile.username) ▷ (
@@ -147,7 +156,8 @@ passkeys : Tones × Account → Row (Element Message)
       None         ↦ line t "Passkeys" passkey_hints (Some (wait_bar t)) None;
       Some details ↦ details.passkeys ▷ (
           None      ↦ line t "Passkeys" passkey_hints (value t "Not available") None;
-          Some []   ↦ line t "Passkeys" passkey_hints (value t "None") None;
+          Some []   ↦ line t "Passkeys" passkey_hints (value t "None")
+              (opening t "passkeys" "Manage" ListPasskeys);
           Some keys ↦ line t "Passkeys" passkey_hints (value t (decimal (#keys)))
               (opening t "passkeys" "Manage" ListPasskeys)))
 
@@ -308,6 +318,9 @@ labels : Edit → Labels
           Labels "Username" "Use letters, numbers, underscores or hyphens." "Save" Primary;
       EditPhone         ↦ Labels "Phone number"
           "Include the country code or leave blank to remove the number." "Save" Primary;
+      EditPicture       ↦ Labels "Profile picture" "Adjust the crop before saving." "Save" Primary;
+      NewPasskey        ↦ Labels "Add a passkey" "Enter the six-digit code from your authenticator."
+          "Continue" Primary;
       SetUpTotp         ↦ Labels "Set up two-step sign-in"
           "Scan this code in your authenticator, save the recovery codes somewhere safe, then enter the six-digit code."
           "Verify" Primary;
@@ -372,20 +385,30 @@ session_list : Tones × State × Account → List (Element Message)
                 _  ↦ row_list t "account sessions list" rows)
 
 passkey_list : Tones × State × Account → List (Element Message)
-  t, state, account ↦ [rows ▷ (
-          [] ↦ about t "There are no passkeys on your account.";
-          _  ↦ row_list t "account passkeys list" rows)] ⧺ feedback t state account
-      where rows = account.details ▷ (
+  t, state, account ↦ warning ⧺ (rows ▷ ([] ↦ []; _ ↦ [row_list t "account passkeys list" rows]))
+      ⧺ feedback t state account
+      ⧺ [actions [button t "account passkey add" Primary (Words "Add passkey") (¬ is_busy account)
+          (act (Editing NewPasskey))]]
+      where warning = account.details ▷ (
+                None         ↦ [];
+                Some details ↦ [about t (method_state details ByEmail ▷ (
+                    Linked _ ↦ email_ends;
+                    EmailOff ↦ email_ends;
+                    _        ↦ "Use your device or password manager to sign in."))]),
+            rows    = account.details ▷ (
                 None         ↦ [];
                 Some details ↦ map (details.passkeys ▷ (Some keys ↦ keys; None ↦ [])) (one ↦
                     entry t one.name one.seen (has_many_methods details ▷ (
                         True  ↦ opening t ("passkey " ⧺ one.id) "Remove" (DropPasskey one.id);
                         False ↦ None))))
 
+email_ends = "Adding a passkey permanently turns off email sign-in."
+
 fields : Tones × State × Account × Form → List (Element Message)
-  t, state, account, form ↦ (about t (is_ready ∨ problem_of account ≠ None ▷ (
-              True  ↦ shown.description;
-              False ↦ "Getting your code…")) ∷ enrolled)
+  t, state, account, form ↦ (about t ((is_preparing, is_ready ∨ problem_of account ≠ None) ▷ (
+              (True, _)     ↦ "Preparing picture…";
+              (False, True) ↦ shown.description;
+              _             ↦ "Getting your code…")) ∷ (enrolled ⧺ cropping t account))
       ⧺ ((form.text, is_ready) ▷ (
           (Some text, True) ↦ [field t "account field" text (hint form.edit)
               (typed ↦ act (Typing typed)) (Some (act Saving))];
@@ -396,10 +419,11 @@ fields : Tones × State × Account × Form → List (Element Message)
                   True  ↦ [button t "account save" shown.weight (Words shown.save)
                       (¬ is_busy account) (act Saving)];
                   False ↦ [])))]
-      where shown    = labels form.edit,
-            codes    = form.edit = SetUpTotp ▷ (True ↦ account.enrollment; False ↦ None),
-            is_ready = form.edit ≠ SetUpTotp ∨ codes ≠ None,
-            enrolled = codes ▷ (
+      where shown        = labels form.edit,
+            codes        = form.edit = SetUpTotp ▷ (True ↦ account.enrollment; False ↦ None),
+            is_preparing = form.edit = EditPicture ∧ portrait_shown account = None,
+            is_ready     = ¬ is_preparing ∧ (form.edit ≠ SetUpTotp ∨ codes ≠ None),
+            enrolled     = codes ▷ (
                 None            ↦ [];
                 Some enrollment ↦ (account.picture ▷ (
                         Some modules ↦ [scannable modules];
@@ -410,6 +434,27 @@ fields : Tones × State × Account × Form → List (Element Message)
                         box frame [button t "account copy codes" Secondary
                             (Words "Copy recovery codes") True
                             (say (Duplicating (join enrollment.codes "\n")))]])
+
+cropping : Tones × Account → List (Element Message)
+  t, account ↦ portrait_shown account ▷ (
+      None       ↦ [];
+      Some shown ↦ [
+          middled [pictured shown (float preview) 0.0],
+          middled
+              (map
+                  [
+                      ("left", "←", -10, 0, 0),
+                      ("right", "→", 10, 0, 0),
+                      ("up", "↑", 0, -10, 0),
+                      ("down", "↓", 0, 10, 0),
+                      ("out", "−", 0, 0, -2),
+                      ("in", "+", 0, 0, 2)]
+                  ((key, name, across, down, zoom) ↦
+                      button t ("account " ⧺ key) Secondary (Words name) True
+                          (act (Cropping across down zoom))))])
+
+middled : List (Element Message) → Element Message
+  inside ↦ box (frame {width = full, pack = AtMiddle, gap = Pixels 8.0, shrink = 0.0}) inside
 
 hint : Edit → Text
   EditName      ↦ "Display name"

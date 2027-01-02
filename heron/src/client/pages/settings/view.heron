@@ -31,6 +31,8 @@ use client/pages/settings/options/view as options
 use client/pages/settings/servers/view as servers
 use client/pages/settings/skills/view as skills
 use client/pages/settings/writes (Trouble, troubles)
+use client/pages/settings/account/state (face_here)
+use client/portrait (pictured)
 use client/parts (full, none, column, filling, growing, at, cover, behind, same, pressing)
 use client/preferences (DeviceTrouble)
 use client/shapes (edged, pane)
@@ -248,8 +250,10 @@ lip : Tones × State → Element Message
           padding = Sides (Pixels 14.0) none (Pixels 16.0) (Pixels 1.0)})
       [
           box (frame {gap = Pixels 7.0, align = Centred}) [
-              badge t state.owner.name 18.0 9.0 (sized 10.0 15.0 600) [Halo (0.0, 0.0) 0.0 1.0
-                  (veiled t.text 0.12) False],
+              face_here state.pages.settings.account ▷ (
+                  Some shown ↦ pictured shown 18.0 9.0;
+                  None       ↦ badge t state.owner.name 18.0 9.0 (sized 10.0 15.0 600) [Halo
+                      (0.0, 0.0) 0.0 1.0 (veiled t.text 0.12) False]),
               phrase state.owner.name (muted t (sized 14.0 21.0 400))],
           phrase "/" (words.within (sized 14.0 21.0 400) (tones t.mode).faint),
           phrase (is_sought state ▷ (True ↦ "Search"; False ↦ label (here state)))

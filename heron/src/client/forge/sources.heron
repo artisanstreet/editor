@@ -1,10 +1,10 @@
-gives content_at
+gives content_at, public_content
 
 use client/forge/link (Link, Linking, answered)
 use mcp/address (is_public)
 use std/encoding/base64 (from_base64)
 use std/encoding/percent (from_percent)
-use std/protocol/http (Answer, HttpWrong, Policy, ask_with, defaults)
+use std/protocol/http (Answer, Client, HttpWrong, Policy, ask_with, defaults)
 use std/text/text (ends_with, lower, split_once, starts_with)
 
 largest = 64 * 1024 * 1024
@@ -15,17 +15,17 @@ web : Policy =
 content_at : Link × Text → Task (Array Byte) ✗ Text needs Linking
   _, ""      ⇒ ✗ "Not a valid path"
   link, key  ⇒
-    place = starts_with key "/" ▷ (
-        True  ↦ forge_content link key;
-        False ↦ starts_with (lower key) "data:" ▷ (True ↦ embedded key; False ↦ web_content key))
-    ⇒ place
+    ⇒ starts_with key "/" ▷ (True ↦ forge_content link key; False ↦ public_content key)
+
+public_content : Text → Task (Array Byte) ✗ Text needs Client
+  key ⇒ ⇒ starts_with (lower key) "data:" ▷ (True ↦ embedded key; False ↦ web_content key)
 
 forge_content : Link × Text → Task (Array Byte) ✗ Text needs Linking
   link, path ⇒
     Answer status _ content ← answered link path ▷ (✗ _ ✗ "Forge didn't answer")
     ! received status content
 
-web_content : Text → Task (Array Byte) ✗ Text needs Linking
+web_content : Text → Task (Array Byte) ✗ Text needs Client
   url ⇒
     Answer status _ content ← ask_with web "GET" url [] [] ▷ (
         ✗ HttpWrong 413 _ ✗ "Too large to preview";

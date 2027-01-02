@@ -1,15 +1,18 @@
-gives portrait
+gives portrait, pictured
 
 use client/icons as icons
 use client/icons (icon)
 use client/state (Message)
 use client/theme (Tones)
-use element (Element, box)
+use element (Content, Element, Mark, box)
 use flex (Pack)
+use geometry (Rect)
 use layout (Length, Align, Frame, frame)
+use photo (Fit, Photo)
 
-portrait : Tones × F64 × F64 → Element Message
-  t, size, inside ↦ box
+portrait : Tones × Maybe Photo × F64 × F64 → Element Message
+  _, Some shown, size, _  ↦ pictured shown size (size / 2.0)
+  t, None, size, inside   ↦ box
       (frame {
           width = Pixels size,
           height = Pixels size,
@@ -17,3 +20,7 @@ portrait : Tones × F64 × F64 → Element Message
           pack = AtMiddle,
           shrink = 0.0})
       [icon icons.user inside t.portrait]
+
+pictured : Photo × F64 × F64 → Element Message
+  shown, size, radius ↦ (box (frame {width = Pixels size, height = Pixels size, shrink = 0.0}) []) {
+      content = Canvas (wide, tall ↦ [Shown shown (Rect 0.0 0.0 wide tall) Covering radius])}

@@ -343,6 +343,8 @@ performed : Post × (Text × Text) × State → Task State ✗ Text needs Rehear
           (Identified (thread_here state ▷ (Some thread ↦ thread.project_id; None ↦ ""))
               (Badge True None (Some name) None None None)))
   desk, ("panel", _), state         ⇒ ⇒ stepped desk state PanelTurned
+  desk, ("chose", path), state     ⇒
+      ⇒ stepped desk state (Paged (ToSettings (setup.InAccount (account.PictureChosen (Some path)))))
   desk, ("dwelt", key), state       ⇒ ⇒ stepped desk state (Heard (Dwelt key))
   desk, ("visit", "speech"), state  ⇒ ⇒ stepped desk state (Configuring places.Speech)
   desk, ("visit", "usage"), state   ⇒ ⇒ stepped desk state (Visited Usage)
@@ -582,6 +584,7 @@ told : Message → Text
   Heard Rejoined          ↦ "listening\n"
   Heard (Made thread)     ↦ "made a thread\n"
   Heard (Came _)          ↦ "."
+  Paged (ToSettings (setup.Following url))  ↦ "opens: " ⧺ url ⧺ "\n"
   _                       ↦ ""
 
 each_posted : Mailbox Errand × List Errand → Task 𝟙

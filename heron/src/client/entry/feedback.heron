@@ -19,6 +19,7 @@ feedback_of : Phase × Maybe EmailProblem → Feedback
       (Pending _, _)              ↦ Well "Check your email for the sign-in link.";
       (InProvider provider, _)    ↦
           Well ("Continue in your browser to sign in with " ⧺ provider_name provider ⧺ ".");
+      (WithKey, _)                ↦ Well "Continue in your browser to use your passkey.";
       (Approved _ (Some why), _)  ↦ Wrongly why;
       _                           ↦ Silent)
 

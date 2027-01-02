@@ -307,7 +307,7 @@ errand_name : EntryErrand → Text
   Telling _          ↦ "tell"
   Installing engine  ↦ "install"
 
-ada = Profile "acct_1" "ada@example.invalid" "Ada" None True
+ada = Profile "acct_1" "ada@example.invalid" "Ada" None True None
 
 found : Maybe Text × Maybe Profile × Local → Event
   token, profile, local ↦

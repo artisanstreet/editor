@@ -12,6 +12,7 @@ use client/icons as icons
 use client/icons (icon, whole)
 use client/lamp (lamp)
 use client/portrait (portrait)
+use client/pages/settings/account/state (face_here)
 use client/parts (full, none, column, filling, growing, at, behind, same, pressing, floating)
 use client/notices/rail_notices (rail_notices)
 use client/notices/warnings (Search)
@@ -367,7 +368,7 @@ account : Tones × State × F64 → Element Message
                   clips = True,
                   gap = Pixels 10.0,
                   padding = Sides (Pixels 10.0) none (Pixels after) none})
-              (portrait t 20.0 14.0
+              (portrait t (face_here state.pages.settings.account) 20.0 14.0
                   ∷ (is_open state.sidebar ▷ (
                       True  ↦ [box (growing {clips = True}) [phrase state.owner.name words.label]];
                       False ↦ []))))

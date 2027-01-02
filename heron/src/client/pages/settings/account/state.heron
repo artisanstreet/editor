@@ -1,14 +1,16 @@
 gives Account ⊎, Phase ⊎, Edit ⊎, Form ⊎, Ticket ⊎, Approval ⊎, Challenge ⊎, Wait ⊎, Factor ⊎,
     Provider ⊎, Outcome ⊎, Synced ⊎, Opening ⊎, Seen ⊎, Call ⊎, AccountMessage ⊎, AccountErrand ⊎,
     Key ⊎, first, step, is_busy, problem_of, profile_of, is_local, is_upgrading, provider_name,
-    provider_slug, opened_from
+    provider_slug, opened_from, portrait_shown, Came ⊎, face_here
 
 use client/pages/settings/account/change (
     Change, Wrong, refusal_text, ended_text, link_trouble, detail_of)
+use client/pages/settings/account/crop (Crop, moved, squared, uploaded)
 use client/pages/settings/account/file (Local, Saved, local_json)
 use client/pages/settings/account/qr (Modules, modules_of)
 use client/pages/settings/account/wire (Deletion, Details, Enrollment, Method, Profile, Quota)
 use client/pages/settings/requests (Problem)
+use photo (Photo, photo)
 use std/data/list (every)
 use std/format/json (Json)
 use std/text/text (characters, from_characters, lower, without_start)
@@ -17,10 +19,12 @@ use text/spacing (is_space, trimmed)
 Edit = EditName
      ⊎ EditUsername
      ⊎ EditPhone
+     ⊎ EditPicture
      ⊎ SetUpTotp
      ⊎ DropTotp
      ⊎ Unlinking Method
      ⊎ ListPasskeys
+     ⊎ NewPasskey
      ⊎ DropPasskey Text
      ⊎ ListSessions
      ⊎ LeaveAll
@@ -44,6 +48,7 @@ Phase = Unread
       ⊎ Restoring
       ⊎ Requesting
       ⊎ InProvider Provider
+      ⊎ WithKey
       ⊎ Approving {code : Text, verifier : Text, checks : ℤ, misses : ℤ}
       ⊎ Pending Ticket
       ⊎ Approved {approval : Approval, refusal : Maybe Text}
@@ -52,6 +57,10 @@ Phase = Unread
       ⊎ Failing Problem
 
 Key = Key {server : Text, token : Text, is_vaulted : Bool}
+
+Portrait = Unchosen ⊎ Preparing ℤ ⊎ Chosen {crop : Crop, shown : Photo}
+Face     = Faceless ⊎ Fetching Text ⊎ Wearing Text Photo ⊎ Unworn Text
+Came     = Entered Text ⊎ LetGo ⊎ Barred {told : Text, detail : Text}
 
 Account = Account {
     phase : Phase,
@@ -66,6 +75,9 @@ Account = Account {
     form : Maybe Form,
     enrollment : Maybe Enrollment,
     picture : Maybe Modules,
+    portrait : Portrait,
+    posing : ℤ,
+    face : Face,
     trouble : Maybe Problem,
     last : Maybe Problem,
     is_doing : Bool,
@@ -76,7 +88,12 @@ Account = Account {
     email : Text,
     code : Text}
 
-Outcome = Loaded Details ⊎ Enrolling Enrollment ⊎ Done ⊎ Undone Wrong
+Outcome = Loaded Details
+        ⊎ Enrolling Enrollment
+        ⊎ Done
+        ⊎ Undone Wrong
+        ⊎ Waved
+        ⊎ Botched {told : Text, detail : Text}
 Synced  = Current {profile : Profile, written : Json, quota : Maybe Quota} ⊎ Unsynced Wrong
 Opening = Opened Text ⊎ Unopened Wrong ⊎ Failed Text
 Seen    = Waiting ⊎ Accepted Approval ⊎ Over ⊎ Unseen Wrong
@@ -103,6 +120,15 @@ AccountMessage = Glimpsing
                ⊎ AskingLink
                ⊎ InBrowser
                ⊎ With Provider
+               ⊎ WithPasskey
+               ⊎ KeyCame ℤ Came
+               ⊎ ChoosingPicture
+               ⊎ PictureChosen (Maybe Text)
+               ⊎ Posed ℤ Crop
+               ⊎ Unposed {turn : ℤ, told : Text, detail : Text}
+               ⊎ Cropping ℤ ℤ ℤ
+               ⊎ Faced Text (Maybe Photo)
+               ⊎ Refacing Text
                ⊎ StartingOver
                ⊎ FinishingUp
                ⊎ GoingOnline
@@ -144,6 +170,11 @@ AccountErrand = Restore
               ⊎ PollBrowser Text Text ℤ
               ⊎ StartProvider Text Provider ℤ
               ⊎ StoreToken Text Text ℤ
+              ⊎ KeySignIn Text ℤ
+              ⊎ ChoosePicture
+              ⊎ Pose Text ℤ
+              ⊎ FetchFace Text
+              ⊎ FaceLater Text
 
 first : Account = Account {
     phase = Unread,
@@ -158,6 +189,9 @@ first : Account = Account {
     form = None,
     enrollment = None,
     picture = None,
+    portrait = Unchosen,
+    posing = 0,
+    face = Faceless,
     trouble = None,
     last = None,
     is_doing = False,
@@ -192,6 +226,7 @@ is_upgrading : Account → Bool
   account ↦ account.local ▷ (Upgrading _ ↦ True; _ ↦ False)
 
 opened_from : Edit → Maybe Edit
+  NewPasskey     ↦ Some ListPasskeys
   DropPasskey _  ↦ Some ListPasskeys
   LeaveAll       ↦ Some ListSessions
   _              ↦ None
@@ -217,6 +252,7 @@ begun_text : Account × Profile × Edit → Maybe Text
       SetUpTotp     ↦ Some "";
       DropTotp      ↦ Some "";
       Unlinking _   ↦ with_factor account;
+      NewPasskey    ↦ Some "";
       DropPasskey _ ↦ with_factor account;
       Deleting      ↦ with_factor account;
       _             ↦ None)
@@ -224,6 +260,7 @@ begun_text : Account × Profile × Edit → Maybe Text
 shown : Account × Maybe Edit → Account
   account, edit ↦ account {
       queued = None,
+      portrait = Unchosen,
       form = (edit, profile_of account) ▷ (
           (Some one, Some profile) ↦ Some (Form one (begun_text account profile one) None False);
           _                        ↦ None)}
@@ -293,6 +330,52 @@ unlocking : Account → Account × List AccountErrand
       _                   ↦ (account {is_entered = True}, []))
 
 step : Account × AccountMessage → Account × List AccountErrand
+  account, message ↦ faced (taken account message)
+
+faced : Account × List AccountErrand → Account × List AccountErrand
+  account, errands ↦ (wanted_face account, url_of account.face) ▷ (
+      (None, None)    ↦ (account, errands);
+      (None, _)       ↦ (account {face = Faceless}, errands);
+      (Some url, now) ↦ now = Some url ▷ (
+          True  ↦ (account, errands);
+          False ↦ (account {face = Fetching url}, errands ⧺ [FetchFace url])))
+
+wanted_face : Account → Maybe Text
+  account ↦ is_local account ▷ (
+      True  ↦ None;
+      False ↦ profile_of account ▷ (Some profile ↦ profile.picture; None ↦ None))
+
+url_of : Face → Maybe Text
+  Faceless       ↦ None
+  Fetching url   ↦ Some url
+  Wearing url _  ↦ Some url
+  Unworn url     ↦ Some url
+
+face_here : Account → Maybe Photo
+  account ↦ account.face ▷ (Wearing _ shown ↦ Some shown; _ ↦ None)
+
+portrait_shown : Account → Maybe Photo
+  account ↦ account.portrait ▷ (Chosen _ shown ↦ Some shown; _ ↦ None)
+
+chosen : Account × Crop → Account
+  account, crop ↦ squared crop ▷ (
+      found ↦ account {
+          posing = account.posing + 1,
+          portrait = Chosen crop (photo ("account portrait " ⧺ decimal account.posing) found)};
+      ✗ _   ↦ unposed account "Couldn’t prepare your picture." "the picture has no pixels")
+
+unposed : Account × Text × Text → Account
+  account, told, detail ↦ (shown account None) {last = Some (Problem told (Some detail))}
+
+key_came : Account × Came → Account × List AccountErrand
+  account, came ↦ account.phase ▷ (
+      WithKey ↦ came ▷ (
+          Entered token      ↦ finalized account (Opened token);
+          LetGo              ↦ (account {phase = SignedOut}, []);
+          Barred told detail ↦ (failing account told (Some detail), []));
+      _       ↦ (account, []))
+
+taken : Account × AccountMessage → Account × List AccountErrand
   account, Glimpsing                        ↦ account.phase = Unread ▷ (
       True  ↦ (account, [Restore]);
       False ↦ (account, []))
@@ -346,6 +429,42 @@ step : Account × AccountMessage → Account × List AccountErrand
       True  ↦ (account, []);
       False ↦ signing_as account (InProvider provider) ▷ (next ↦
           (next, [StartProvider account.server provider next.signing])))
+  account, WithPasskey                      ↦ is_signing account ▷ (
+      True  ↦ (account, []);
+      False ↦ signing_as account WithKey ▷ (next ↦ (next, [KeySignIn account.server next.signing])))
+  account, KeyCame turn came                ↦ current account turn (key_came account came)
+  account, ChoosingPicture                  ↦ profile_of account ▷ (
+      Some _ ↦ unlocking (account {trouble = None, last = None}) ▷ ((next, errands) ↦
+          (next, errands ⧺ [ChoosePicture]));
+      None   ↦ (account, []))
+  account, PictureChosen None               ↦ (account, [])
+  account, PictureChosen (Some path)        ↦ shown account (Some EditPicture) ▷ (next ↦
+      next.form ▷ (
+          None   ↦ (account, []);
+          Some _ ↦ (
+              next {portrait = Preparing (next.posing + 1), posing = next.posing + 1},
+              [Pose path (next.posing + 1)])))
+  account, Posed turn crop                  ↦ is_preparing account turn ▷ (
+      True  ↦ (chosen account crop, []);
+      False ↦ (account, []))
+  account, Unposed turn told detail         ↦ is_preparing account turn ▷ (
+      True  ↦ (unposed account told detail, []);
+      False ↦ (account, []))
+  account, Cropping across down zoom        ↦ account.portrait ▷ (
+      Chosen crop _ ↦ (chosen account (moved crop across down zoom), []);
+      _             ↦ (account, []))
+  account, Faced url found                  ↦ account.face ▷ (
+      Fetching now ↦ now = url ▷ (
+          False ↦ (account, []);
+          True  ↦ found ▷ (
+              Some shown ↦ (account {face = Wearing url shown}, []);
+              None       ↦ (account {face = Unworn url}, [FaceLater url])));
+      _            ↦ (account, []))
+  account, Refacing url                     ↦ account.face ▷ (
+      Unworn now ↦ now = url ▷ (
+          True  ↦ (account {face = Fetching url}, [FetchFace url]);
+          False ↦ (account, []));
+      _          ↦ (account, []))
   account, StartingOver                     ↦ (signing_as (account {code = ""}) SignedOut, [])
   account, FinishingUp                      ↦ finishing account
   account, GoingOnline                      ↦ account.local ▷ (
@@ -426,7 +545,12 @@ current : Account × ℤ × (Account × List AccountErrand) → Account × List 
   account, turn, next ↦ turn = account.signing ▷ (True ↦ next; False ↦ (account, []))
 
 is_signing : Account → Bool
-  account ↦ account.phase ▷ (Requesting ↦ True; InProvider _ ↦ True; Restoring ↦ True; _ ↦ False)
+  account ↦ account.phase ▷ (
+      Requesting   ↦ True;
+      InProvider _ ↦ True;
+      WithKey      ↦ True;
+      Restoring    ↦ True;
+      _            ↦ False)
 
 connected : Account → Account × List AccountErrand
   account ↦ reload account
@@ -445,7 +569,20 @@ restored : Account × Saved → Account × List AccountErrand
 known_phase : Saved → Phase
   saved ↦ saved.profile ▷ (Some profile ↦ SignedIn profile; None ↦ Restoring)
 
+is_preparing : Account × ℤ → Bool
+  account, turn ↦ account.portrait ▷ (Preparing now ↦ now = turn; _ ↦ False)
+
 editing : Account × Edit → Account × List AccountErrand
+  account, NewPasskey  ↦ with_factor account ▷ (
+      Some _ ↦ edited account NewPasskey;
+      None   ↦
+          unlocking (shown (account {trouble = None, last = None}) (Some ListPasskeys))
+          ▷ ((next, errands) ↦
+              manage next (AddPasskey next.device None) ▷ ((after, more) ↦
+              (after, errands ⧺ more))))
+  account, edit        ↦ edited account edit
+
+edited : Account × Edit → Account × List AccountErrand
   account, edit ↦
       unlocking (shown (account {trouble = None, last = None}) (Some edit)) ▷ ((next, errands) ↦
           edit = SetUpTotp ▷ (
@@ -466,7 +603,7 @@ saving : Account → Account × List AccountErrand
       None      ↦ (account, []);
       Some form ↦ is_busy account ▷ (
           True  ↦ (account, []);
-          False ↦ change_of form
+          False ↦ change_of account form
               ▷ (change ↦ Sending change; ✗ why ↦ Wrongly why)
               ▷ (
                   Wrongly why           ↦
@@ -492,11 +629,15 @@ left_all : Account × Maybe Wrong → Account × List AccountErrand
           account {last = Some (Problem "Couldn't sign out everywhere." (Some (detail_of wrong)))},
           []))
 
-change_of : Form → Maybe Change ✗ Text
-  form ↦ (form.edit, form.text) ▷ (
+change_of : Account × Form → Maybe Change ✗ Text
+  account, form ↦ (form.edit, form.text) ▷ (
       (EditName, Some text)     ↦ Some (Name (valid_name text));
       (EditUsername, Some text) ↦ Some (Username (valid_username text));
       (EditPhone, Some text)    ↦ Some (Phone (valid_phone text));
+      (EditPicture, _)          ↦ account.portrait ▷ (
+          Chosen crop _ ↦ Some (Portray (uploaded crop ▷ (✗ _ ✗ "Couldn’t prepare your picture.")));
+          _             ✗ "Preparing picture…");
+      (NewPasskey, text)        ↦ Some (AddPasskey account.device (valid_proof text));
       (SetUpTotp, Some text)    ↦ Some (Confirm (valid_code text));
       (DropTotp, Some text)     ↦ Some (TurnOffTotp (valid_code text));
       (Unlinking method, text)  ↦ Some (Unlink method (valid_proof text));
@@ -577,12 +718,18 @@ managed : Account × Change × Outcome → Account × List AccountErrand
   account, _, Done                  ↦ reload (account.form ▷ (
       Some form ↦ form.is_saving ▷ (True ↦ shown account (opened_from form.edit); False ↦ account);
       None      ↦ account))
+  account, _, Waved                 ↦ queued_next (still account)
+  account, _, Botched told detail   ↦
+      queued_next ((still account) {trouble = Some (Problem told (Some detail))})
   account, change, Undone wrong     ↦ ended_text change wrong ▷ (
       Some why ↦ cleared account (Some why);
       None     ↦ queued_next
-          (account {
-              trouble = Some (Problem (refusal_text change wrong) (Some (detail_of wrong))),
-              form = account.form ▷ (Some form ↦ Some (form {is_saving = False}); None ↦ None)}))
+          ((still account) {
+              trouble = Some (Problem (refusal_text change wrong) (Some (detail_of wrong)))}))
+
+still : Account → Account
+  account ↦
+      account {form = account.form ▷ (Some form ↦ Some (form {is_saving = False}); None ↦ None)}
 
 link_made : Account × Maybe Ticket × Maybe Wrong → Account × List AccountErrand
   account, Some ticket, _  ↦
@@ -696,7 +843,7 @@ finalized : Account × Opening → Account × List AccountErrand
               0);
       _ ↦ (refused account wrong, []))
 
-ada = Profile "acct_1" "ada@example.invalid" "Ada" None True
+ada = Profile "acct_1" "ada@example.invalid" "Ada" None True None
 
 no_details = Details None [] False None [] NotDeleting
 
@@ -733,6 +880,11 @@ errand_name : AccountErrand → Text
   PollBrowser _ _ _       ↦ "poll browser"
   StartProvider _ _ _     ↦ "provider"
   StoreToken _ token _    ↦ "store " ⧺ token
+  KeySignIn _ _           ↦ "passkey"
+  ChoosePicture           ↦ "choose picture"
+  Pose path _             ↦ "pose " ⧺ path
+  FetchFace url           ↦ "fetch " ⧺ url
+  FaceLater _             ↦ "fetch later"
 
 signed_in = [Entering, Remembered saved_cloud "Mac", Managed 1 Reload (Loaded no_details)]
 
@@ -752,50 +904,49 @@ approved_by : Challenge → List AccountMessage
 
 test last_errands from "editor-core src/core/account/mod.rs"
   [Entering]  ↦ ["restore"]
-  [Entering, Remembered saved_cloud "Mac"]                              ↦
+  [Entering, Remembered saved_cloud "Mac"]                            ↦
       ["manage 1", "sync 1 0 2000"]
-  [Glimpsing, Remembered in_vault "Mac"]                                ↦ []
-  [Glimpsing, Remembered in_vault "Mac", Entering]                      ↦ ["unlock"]
-  [Entering, Remembered in_vault "Mac"]                                 ↦ ["unlock"]
-  [Entering, Remembered in_vault "Mac", Unlocked (Some "token")]        ↦
+  [Glimpsing, Remembered in_vault "Mac"]                              ↦ []
+  [Glimpsing, Remembered in_vault "Mac", Entering]                    ↦ ["unlock"]
+  [Entering, Remembered in_vault "Mac"]                               ↦ ["unlock"]
+  [Entering, Remembered in_vault "Mac", Unlocked (Some "token")]      ↦
       ["manage 1", "sync 1 0 2000"]
   [Entering, Remembered in_vault "Mac", Unlocked (Some "token"), SigningOut]  ↦
       ["revoke", "vacate", "jot local,session_token,in_keychain,profile"]
   signed_in ⧺ [SigningOut]  ↦ ["revoke", "jot local,session_token,in_keychain,profile"]
-  signed_in ⧺ [SyncedAs 1 2000 (Unsynced (Unreached ""))]               ↦ ["sync 2 2000 4000"]
-  signed_in ⧺ [SyncedAs 9 2000 (Unsynced (Unreached ""))]               ↦ []
+  signed_in ⧺ [SyncedAs 1 2000 (Unsynced (Unreached ""))]             ↦ ["sync 2 2000 4000"]
+  signed_in ⧺ [SyncedAs 9 2000 (Unsynced (Unreached ""))]             ↦ []
   signed_in ⧺ [SyncedAs 1 2000 (Unsynced (Refused "unauthorized" ""))]  ↦
       ["jot local,session_token,in_keychain,profile"]
-  signed_in ⧺ [NamingComputer "m" "Attic"]                              ↦ ["name m Attic"]
-  [Entering, Remembered in_vault "Mac", NamingComputer "m" "Attic"]     ↦ []
-  signed_in ⧺ [Reshaped "" "token" None]                                ↦ ["sync 2 0 2000"]
-  signed_in ⧺ [Reshaped "" "old" None]                                  ↦ []
-  signed_in ⧺ [Editing LeaveAll, Saving]                                ↦ ["revoke all"]
-  signed_in ⧺ [Editing LeaveAll, Saving, LeftAll 2 None]                ↦
+  signed_in ⧺ [NamingComputer "m" "Attic"]                            ↦ ["name m Attic"]
+  [Entering, Remembered in_vault "Mac", NamingComputer "m" "Attic"]   ↦ []
+  signed_in ⧺ [Reshaped "" "token" None]                              ↦ ["sync 2 0 2000"]
+  signed_in ⧺ [Reshaped "" "old" None]                                ↦ []
+  signed_in ⧺ [Editing LeaveAll, Saving]                              ↦ ["revoke all"]
+  signed_in ⧺ [Editing LeaveAll, Saving, LeftAll 2 None]              ↦
       ["jot local,session_token,in_keychain,profile"]
-  signed_in ⧺ [Editing EditName, Typing " Ada L ", Saving]              ↦ ["manage 2"]
-  signed_in ⧺ [Editing EditName, Typing " ", Saving]                    ↦ []
-  signed_in ⧺ [Editing EditName, Saving, Saving]                        ↦ []
+  signed_in ⧺ [Editing EditName, Typing " Ada L ", Saving]            ↦ ["manage 2"]
+  signed_in ⧺ [Editing EditName, Typing " ", Saving]                  ↦ []
+  signed_in ⧺ [Editing EditName, Saving, Saving]                      ↦ []
   signed_in ⧺ [Editing SetUpTotp]  ↦ ["manage 2"]
-  signed_in ⧺ [Editing SetUpTotp, Cancelling]                           ↦ ["sync 2 0 2000"]
-  signed_in ⧺ [Editing EditName, Saving, Managed 2 (Name "Ada") Done]   ↦
+  signed_in ⧺ [Editing SetUpTotp, Cancelling]                         ↦ ["sync 2 0 2000"]
+  signed_in ⧺ [Editing EditName, Saving, Managed 2 (Name "Ada") Done]  ↦
       ["manage 3", "sync 2 0 2000"]
   linked  ↦ ["poll link"]
   linked ⧺ [LinkSeen 1 Waiting]  ↦ ["poll link"]
-  linked ⧺ [LinkSeen 1 (Unseen (Unreached ""))]                         ↦ ["poll link"]
-  linked ⧺ [LinkSeen 1 (Unseen (Refused "gone" ""))]                    ↦ []
-  linked ⧺ [StartingOver, LinkSeen 1 Waiting]                           ↦ []
+  linked ⧺ [LinkSeen 1 (Unseen (Unreached ""))]                       ↦ ["poll link"]
+  linked ⧺ [LinkSeen 1 (Unseen (Refused "gone" ""))]                  ↦ []
+  linked ⧺ [StartingOver, LinkSeen 1 Waiting]                         ↦ []
   approved_by Unchallenged  ↦ ["finalize"]
-  approved_by Authenticator ⧺ [FinishingUp]                             ↦ []
-  approved_by Authenticator ⧺ [TypingCode "123456", FinishingUp]        ↦ ["finalize code 123456"]
-  approved_by Authenticator ⧺ [TypingCode "ab-cd", FinishingUp]         ↦
-      ["finalize recovery ab-cd"]
+  approved_by Authenticator ⧺ [FinishingUp]                           ↦ []
+  approved_by Authenticator ⧺ [TypingCode "123456", FinishingUp]      ↦ ["finalize code 123456"]
+  approved_by Authenticator ⧺ [TypingCode "ab-cd", FinishingUp]       ↦ ["finalize recovery ab-cd"]
   approved_by (OnPhone Asking)  ↦ ["poll phone 0"]
   approved_by (OnPhone Asking) ⧺ [PhoneSeen 2 (Coming (Showing "iPhone" "ab" True))]  ↦
       ["poll phone 2000"]
-  approved_by (OnPhone Asking) ⧺ [PhoneSeen 2 (Coming Declined)]        ↦ []
-  approved_by (OnPhone Asking) ⧺ [PhoneSeen 2 (Allowed "ap")]           ↦ ["finalize phone ap"]
-  approved_by Unchallenged ⧺ [Finalized 2 (Opened "new")]               ↦ ["store new"]
+  approved_by (OnPhone Asking) ⧺ [PhoneSeen 2 (Coming Declined)]      ↦ []
+  approved_by (OnPhone Asking) ⧺ [PhoneSeen 2 (Allowed "ap")]         ↦ ["finalize phone ap"]
+  approved_by Unchallenged ⧺ [Finalized 2 (Opened "new")]             ↦ ["store new"]
   approved_by Unchallenged ⧺ [Finalized 2 (Opened "new"), Stored 2 "new" None]  ↦
       ["jot base_url,session_token,in_keychain", "sync 1 0 2000"]
   linked ⧺ [StartingOver, InBrowser, BrowserCoded 3 "123 456" "v", BrowserSeen 3 None]  ↦
@@ -806,8 +957,29 @@ test last_errands from "editor-core src/core/account/mod.rs"
           InBrowser,
           BrowserCoded 3 "123 456" "v",
           BrowserSeen 3 (Some (Unopened (Refused "unauthorized" "")))]  ↦ []
+  nobody_home ⧺ [WithPasskey]  ↦ ["passkey"]
+  nobody_home ⧺ [WithPasskey, WithPasskey]                            ↦ []
+  nobody_home ⧺ [WithPasskey, KeyCame 1 (Entered "t")]                ↦ ["store t"]
+  nobody_home ⧺ [WithPasskey, StartingOver, KeyCame 1 (Entered "t")]  ↦ []
+  signed_in ⧺ [PictureChosen (Some "a.png")]                          ↦ ["pose a.png"]
+  signed_in ⧺ [Editing NewPasskey]  ↦ []
+  without_totp ⧺ [Editing NewPasskey]                                 ↦ ["manage 2"]
+  pictured_by "a"  ↦ ["jot base_url,profile", "fetch a"]
+  pictured_by "a" ⧺ [Faced "a" None]                                  ↦ ["fetch later"]
+  pictured_by "a" ⧺ [Faced "a" None, Refacing "a"]                    ↦ ["fetch a"]
+  pictured_by "a" ⧺ [Faced "a" None, Refacing "b"]                    ↦ []
 
 nobody_here = saved_cloud {token = None, profile = None}
+
+nobody_home = [Entering, Remembered nobody_here "Mac"]
+
+without_totp = [
+    Entering,
+    Remembered (saved_cloud {profile = Some (ada {has_totp = False})}) "Mac",
+    Managed 1 Reload (Loaded no_details)]
+
+pictured_by : Text → List AccountMessage
+  url ↦ signed_in ⧺ [SyncedAs 1 0 (Current (ada {picture = Some url}) Null None)]
 
 shown_as : List AccountMessage → Text
   messages ↦ after messages ▷ (account ↦
@@ -824,30 +996,41 @@ on_this_computer = saved_cloud {token = None, profile = None, local = Active Tru
 
 test shown_as from "editor-core src/core/account/mod.rs and local.rs"
   [Entering, Remembered in_vault "Mac"]  ↦ "signed in Ada"
-  [Entering, Remembered in_vault "Mac", Unlocked None]                    ↦ "signed out"
-  [Entering, Remembered in_vault "Mac", StillLocked "denied"]             ↦ unreadable
+  [Entering, Remembered in_vault "Mac", Unlocked None]                          ↦ "signed out"
+  [Entering, Remembered in_vault "Mac", StillLocked "denied"]                   ↦ unreadable
   signed_in ⧺ [Editing EditName]  ↦ "signed in Ada form"
-  signed_in ⧺ [Editing EditName, Saving, Managed 2 (Name "Ada") Done]     ↦ "signed in Ada"
+  signed_in ⧺ [Editing EditName, Saving, Managed 2 (Name "Ada") Done]           ↦ "signed in Ada"
   signed_in
       ⧺ [
           Editing (DropPasskey "a"),
           Typing "123456",
           Saving,
-          Managed 2 (RemovePasskey "a" None) Done]                        ↦ "signed in Ada form"
-  signed_in ⧺ [Editing Disabling, Saving, Managed 2 Disable Done]         ↦ "signed out"
-  signed_in ⧺ [Reloading, Managed 2 Reload (Undone (Refused "gone" ""))]  ↦
+          Managed 2 (RemovePasskey "a" None) Done]                              ↦
+      "signed in Ada form"
+  signed_in ⧺ [Editing Disabling, Saving, Managed 2 Disable Done]               ↦ "signed out"
+  signed_in ⧺ [PictureChosen (Some "a.png"), Unposed 1 "No." ""]                ↦ "signed in Ada"
+  signed_in ⧺ [PictureChosen (Some "a.png"), Cancelling]                        ↦ "signed in Ada"
+  signed_in
+      ⧺ [
+          Editing NewPasskey,
+          Typing "123456",
+          Saving,
+          Managed 2 (AddPasskey "Mac" (Some "123456")) Waved]                   ↦
+      "signed in Ada form"
+  signed_in ⧺ [Managed 2 (AddPasskey "Mac" None) (Undone (Refused "gone" ""))]  ↦ "signed in Ada"
+  signed_in ⧺ [Reloading, Managed 2 Reload (Undone (Refused "gone" ""))]        ↦
       "This account is no longer available."
-  [Entering, Remembered on_this_computer "Mac"]                           ↦ "signed out local"
-  [Entering, Remembered on_this_computer "Mac", GoingOnline]              ↦ "signed out local"
-  [Entering, Remembered on_this_computer "Mac", GoingOnline, SigningOut]  ↦ "signed out local"
-  [Glimpsing, Remembered nobody_here "Mac", StayingLocal]                 ↦ "signed out local"
-  [Glimpsing, Remembered nobody_here "Mac", StayingLocal, LeavingLocal]   ↦ "signed out"
+  [Entering, Remembered on_this_computer "Mac"]                                 ↦ "signed out local"
+  [Entering, Remembered on_this_computer "Mac", GoingOnline]                    ↦ "signed out local"
+  [Entering, Remembered on_this_computer "Mac", GoingOnline, SigningOut]        ↦ "signed out local"
+  [Glimpsing, Remembered nobody_here "Mac", StayingLocal]                       ↦ "signed out local"
+  [Glimpsing, Remembered nobody_here "Mac", StayingLocal, LeavingLocal]         ↦ "signed out"
   [Glimpsing, Remembered nobody_here "Mac", StayingLocal, SettledIn, LeavingLocal]  ↦
       "signed out local"
-  [Glimpsing, Remembered nobody_here "Mac", SettledIn]                    ↦ "signed out"
+  [Glimpsing, Remembered nobody_here "Mac", SettledIn]                          ↦ "signed out"
 
 checked : Form → Text
-  form ↦ change_of form ▷ (_ ↦ "fine"; ✗ why ↦ why)
+  form ↦ change_of first form ▷ (_ ↦ "fine"; ✗ why ↦ why)
 
 filled : Edit × Text → Form
   edit, text ↦ Form edit (Some text) None False

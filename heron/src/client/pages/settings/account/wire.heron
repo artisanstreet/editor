@@ -13,7 +13,13 @@ use std/time/zone (Zone, civil_at, fixed_zone, zone_from_bytes)
 use text/spacing (trimmed)
 
 Method     = ByEmail ⊎ ByGoogle ⊎ ByGithub
-Profile    = Profile {id : Text, email : Text, name : Text, username : Maybe Text, has_totp : Bool}
+Profile    = Profile {
+    id : Text,
+    email : Text,
+    name : Text,
+    username : Maybe Text,
+    has_totp : Bool,
+    picture : Maybe Text}
 Passkey    = Passkey {id : Text, name : Text, seen : Text}
 Session    = Session {id : Text, name : Text, seen : Text, is_current : Bool}
 Deletion   = NotDeleting ⊎ DeletingOn Text ⊎ Deleted
@@ -45,7 +51,8 @@ profile_in : Json → Maybe Profile
           email,
           name = text_at value "display_name" ▷ (Some name ↦ trimmed name; None ↦ ""),
           username = spoken value "username",
-          has_totp = is_true value "totp_enrolled"});
+          has_totp = is_true value "totp_enrolled",
+          picture = spoken value "avatar_url"});
       _                     ↦ None)
 
 spoken : Json × Text → Maybe Text

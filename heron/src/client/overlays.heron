@@ -12,7 +12,7 @@ use client/models/switching (Switch, Resolution, amount_of)
 use client/pages/pages (Page, PageMessage)
 use client/pages/usage/quotas (quotas)
 use client/pages/usage/state (UsageMessage)
-use client/pages/settings/account/state (is_local)
+use client/pages/settings/account/state (face_here, is_local)
 use client/pages/settings/glyphs as glyphs
 use client/pages/settings/places as places
 use client/pages/settings/view as settings
@@ -123,7 +123,7 @@ owner_menu : Tones × State → Element Message
                   shrink = 0.0})
               (map
                       [
-                          owner_line t state.owner,
+                          owner_line t state,
                           wide_divider t,
                           option t "Theme" (t.mode ▷ (Dark ↦ icons.moon; Light ↦ icons.sun))
                               Flipped,
@@ -141,15 +141,15 @@ away : State × Element Message → Element Message
       Some _ ↦ element {entered = Some (Paged (ToUsage (Hovered None)))};
       None   ↦ element)
 
-owner_line : Tones × Owner → Element Message
-  t, owner ↦ (pressing (owner_face t owner) (Configuring places.Account)) {
+owner_line : Tones × State → Element Message
+  t, state ↦ (pressing (owner_face t state state.owner) (Configuring places.Account)) {
       look = (touch ↦ hover_pane t touch)}
 
 hover_pane : Tones × Touch → Look
   t, touch ↦ look {face = touch.hovered ▷ (True ↦ Some (pane t 6.4); False ↦ None)}
 
-owner_face : Tones × Owner → Element Message
-  t, owner ↦ box
+owner_face : Tones × State × Owner → Element Message
+  t, state, owner ↦ box
       (frame {
           width = full,
           height = Pixels 56.0,
@@ -158,7 +158,7 @@ owner_face : Tones × Owner → Element Message
           gap = Pixels 12.0,
           padding = Sides (Pixels 8.0) none (Pixels 8.0) none})
       [
-          portrait t 40.0 18.0,
+          portrait t (face_here state.pages.settings.account) 40.0 18.0,
           box
               (growing {
                   flow = column.flow,

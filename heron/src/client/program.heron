@@ -75,6 +75,7 @@ editor : Program State Message Errand =
         service,
         feeds,
         picked = (paths ↦ paths ▷ (path ∷ _ ↦ Some (Founded path); [] ↦ None)),
+        chose = (path ↦ Some (Paged (ToSettings (InAccount (PictureChosen path))))),
         taken = (parcel ↦ Some (Enclosing (origins_of parcel))),
         clipped = (found ↦ Some (Paged (ToDesktop (Boarded found)))),
         bears = (bearing ↦ Some (Paged (ToDesktop (Borne bearing)))),
@@ -105,6 +106,8 @@ service : Errand → Maybe SystemAsk
   Reveal path                      ↦ Some (ShowFile path)
   PutOnBoard text                  ↦ Some (CopyText text)
   ForPage (ForSettings (Ask ask))  ↦ Some ask
+  ForPage (ForSettings (ForAccount ChoosePicture))  ↦
+      Some (PickOne "Choose a profile picture" ["png", "jpg", "jpeg", "webp"])
   ForPage (ForDesktop (desks.Ask ask))  ↦ Some ask
   _                                ↦ None
 
