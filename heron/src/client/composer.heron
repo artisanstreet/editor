@@ -9,6 +9,7 @@ use client/talk/shots (thumb_edge, wide_edge)
 use photo (Fit)
 use client/icons as icons
 use client/icons (icon, whole)
+use client/moving (glimmering)
 use client/parts (full, none, column, growing, behind, same, pressing)
 use client/shapes (tab_card, edged, polar_face, ridge, outside, rounded)
 use client/models/menu (models_menu, model_trigger)
@@ -171,7 +172,7 @@ inside : Tones × Album × Enclosure → List (Element Message)
                   [Shown photo (Rect 1.0 1.0 (width - 2.0) (height - 2.0)) Covering 5.4];
               _                  ↦ [])))
           (Enlarged (Some (picture_key hash wide_edge)))];
-      (_, True)              ↦ [];
+      (_, True)              ↦ [glimmering 1.0];
       (Linked _ True, False) ↦ [icon icons.folder 20.0 t.muted, caption t one.name];
       (_, False)             ↦ [icon icons.file_text 20.0 t.muted, caption t one.name])
 

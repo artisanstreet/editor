@@ -7,6 +7,7 @@ use client/album (Album)
 use client/buttons (Weight, button)
 use client/icons as icons
 use client/icons (icon)
+use client/moving (gleaming)
 use client/parts (full, none, column, growing, behind, same, pressing)
 use client/shapes (bubble, edged, rounded)
 use client/state (State, Message)
@@ -47,7 +48,7 @@ block : Tones × State × Row → Element Message
       Remarked text          ↦ marked t icons.info_circle text (words.within words.label t.muted);
       Tidied is_ongoing      ↦ tidied t is_ongoing;
       Waiting words          ↦
-          (phrase words ((muted t) {flowing = Some Trimmed})) {frame = growing};
+          gleaming t ((phrase words ((muted t) {flowing = Some Trimmed})) {frame = growing});
       Approving permit       ↦ permission t (find state.deliveries permit.item) permit;
       Discussed exchanges    ↦ discussion t exchanges)
 

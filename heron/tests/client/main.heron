@@ -53,6 +53,7 @@ main : List Text → Task 𝟙 ✗ Text needs Rehearsing
     state   ← remembered folder thread
     room    = Room (amount width) (amount height) (amount scale)
     live    ← played (Post errands news sources) steps (session.Live state still room None)
+    live    ← touched (Post errands news sources) [session.Beaten 0.0, session.Beaten 1.0e6] live
     ⇒ drawn sources live place
   "live" ∷ fonts ∷ folder ∷ steps ⇒
     sources   ← typefaces fonts

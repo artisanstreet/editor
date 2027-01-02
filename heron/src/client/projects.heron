@@ -6,6 +6,7 @@ use client/badges/mark (project_mark)
 use client/icons as icons
 use client/icons (icon)
 use client/menus (card, line, trigger, seams, edges, fading_name)
+use client/moving (growing_from)
 use client/parts (full, none, column, same, floating)
 use client/shapes (ridge)
 use client/state (State, Menu, Message, project_here)
@@ -38,26 +39,27 @@ project_trigger : Tones × State → Element Message
                 None         ↦ "Choose a project")
 
 projects_menu : Tones × State → Element Message
-  t, state ↦ floating
-      (card t t.sheet 320.0 corner
-          (frame {pinned = Some (Sides Auto Auto (Pixels (-157.0)) (Pixels 40.0))})
-          [
-              group t [
-                  row t state (icon icons.message_circle 16.0 t.muted) "No project" no_project,
-                  seams t,
-                  line t 36.0 6.4 False
-                      [icon icons.folder_plus 16.0 t.muted, fading_name "New project" t.text]
-                      Sought],
-              (box
-                  (column {
-                      width = full,
-                      clips = True,
-                      margin = Sides none (Pixels 6.0) none none,
-                      height = Pixels (36.0 * float (smaller most_rows (#projects)))})
-                  (map projects (project ↦
-                      row t state (project_mark t (badge_of state.album project.id) 16.0)
-                          project.name project.id)))
-                  {slides = Some (Slide False (edges 6.4))}])
+  t, state ↦ growing_from (0.0, 1.0)
+      (floating
+          (card t t.sheet 320.0 corner
+              (frame {pinned = Some (Sides Auto Auto (Pixels (-157.0)) (Pixels 40.0))})
+              [
+                  group t [
+                      row t state (icon icons.message_circle 16.0 t.muted) "No project" no_project,
+                      seams t,
+                      line t 36.0 6.4 False
+                          [icon icons.folder_plus 16.0 t.muted, fading_name "New project" t.text]
+                          Sought],
+                  (box
+                      (column {
+                          width = full,
+                          clips = True,
+                          margin = Sides none (Pixels 6.0) none none,
+                          height = Pixels (36.0 * float (smaller most_rows (#projects)))})
+                      (map projects (project ↦
+                          row t state (project_mark t (badge_of state.album project.id) 16.0)
+                              project.name project.id)))
+                      {slides = Some (Slide False (edges 6.4))}]))
       where projects = recent state
 
 group : Tones × List (Element Message) → Element Message
