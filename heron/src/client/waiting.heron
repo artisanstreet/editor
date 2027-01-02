@@ -1,4 +1,4 @@
-gives waiting_list
+gives waiting_list, rule
 
 use api/thread (Queued)
 use client/buttons (subtle)

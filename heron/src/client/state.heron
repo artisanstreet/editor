@@ -1,7 +1,8 @@
 gives mode_here, State ⊎, Place ⊎, Menu ⊎, Naming ⊎, Message ⊎, first, step, thread_here,
     draft_here, config_here, project_here, enclosed_here, is_busy, asks_here, asked_here, sheet_of,
     is_reachable, markers_here, reading_mark, shown_home, queue_here, queues_here, interrupts_here,
-    resumes_here, is_sending, hint_here
+    resumes_here, is_sending, hint_here, Reveal ⊎, Mention ⊎, MentionAct ⊎, mentions_here,
+    caret_put, vocabulary
 
 use api/change (Change, Envelope)
 use api/engine (EngineId)
@@ -36,6 +37,9 @@ use client/pages/usage/state as usage
 use client/enclosures (
     Enclosure, Origin, Load, packed, Standing, landed, without, repacked, standing)
 use client/forge/courier (Errand, Amendment, page_size)
+use client/mentions/catalog (
+    Row, Tools, Trigger, no_tools, connectors_in, threads_offered, titles_known, trigger, stance_of,
+    matching, first_of, replaced)
 use client/models/offers (settled, opening_config)
 use client/queue as queues
 use client/queue (Lineup, Tending, Placement, Rewording, no_lineup)
@@ -49,23 +53,23 @@ use content (Rows)
 use item (Answer, Decision)
 use models/rules (Axis)
 use std/format/json (Json)
-use std/data/list (flat_map, any, find_first)
+use std/data/list (flat_map, any, drop, find_first, numbered)
 use std/data/map (Map, empty, find, has, put, values)
 use std/data/map as maps
 use std/time/zone (Zone, utc)
 use text/spacing (trimmed)
 
-Place   = Reading Text ⊎ Starting ⊎ Visiting Page
-Menu    = Shut
-        ⊎ Models {beside : Maybe (EngineId × Text), dial : Maybe Axis}
-        ⊎ Projects
-        ⊎ Outline {cursor : Maybe ℤ, call : ℤ}
-        ⊎ AboutOwner
-        ⊎ AboutThread {id : Text, at : F64 × F64}
-        ⊎ AboutTint {value : Text, at : F64 × F64}
-        ⊎ AboutProject {id : Text, at : F64 × F64, is_sure : Bool}
-Naming  = Naming {thread : Text, title : Text}
-State   = State {
+Place      = Reading Text ⊎ Starting ⊎ Visiting Page
+Menu       = Shut
+           ⊎ Models {beside : Maybe (EngineId × Text), dial : Maybe Axis}
+           ⊎ Projects
+           ⊎ Outline {cursor : Maybe ℤ, call : ℤ}
+           ⊎ AboutOwner
+           ⊎ AboutThread {id : Text, at : F64 × F64}
+           ⊎ AboutTint {value : Text, at : F64 × F64}
+           ⊎ AboutProject {id : Text, at : F64 × F64, is_sure : Bool}
+Naming     = Naming {thread : Text, title : Text}
+State      = State {
     is_dark : Bool,
     owner : Owner,
     preferences : Json,
@@ -99,74 +103,92 @@ State   = State {
     zone : Zone,
     awaited : List Pending,
     lineup : Lineup,
+    tools : Tools,
+    equipping : Maybe EngineId,
+    mention : Mention,
     is_writing : Bool,
     is_parted : Bool,
     composer_height : F64}
-Pending = Pending {place : Place, timing : Timing}
-Message = Heard News
-        ⊎ Picked Text
-        ⊎ Jumped {thread : Text, position : ℤ}
-        ⊎ Aimed ℤ
-        ⊎ Skimming (Maybe ℤ)
-        ⊎ Renewed
-        ⊎ Wrote Text
-        ⊎ Submitted
-        ⊎ LinedUp
-        ⊎ Untroubled
-        ⊎ Resumed
-        ⊎ Tended Tending
-        ⊎ Shelf ShelfNews
-        ⊎ Stashing
-        ⊎ Restored Text
-        ⊎ Discarded Text
-        ⊎ Spared Text
-        ⊎ Fanned Bool
-        ⊎ Halted
-        ⊎ Unfolded Text Bool
-        ⊎ Turned Menu
-        ⊎ Configured Config
-        ⊎ Housed Text
-        ⊎ Sought
-        ⊎ Founded Text
-        ⊎ Dismissed
-        ⊎ Stayed
-        ⊎ Neared
-        ⊎ Looked Text
-        ⊎ Visited Page
-        ⊎ Configuring places.Place
-        ⊎ Departed
-        ⊎ MovedTo Text
-        ⊎ Paged PageMessage
-        ⊎ Preferring Text Json
-        ⊎ Shaded Bool
-        ⊎ Owned Owner
-        ⊎ Preferred Json
-        ⊎ Flipped
-        ⊎ Amended Text Amendment
-        ⊎ Forgot Text
-        ⊎ Renaming Naming
-        ⊎ Renamed
-        ⊎ Chose Text
-        ⊎ Continued
-        ⊎ SteppedBack
-        ⊎ Waived
-        ⊎ Resent
-        ⊎ TurnedTo Text
-        ⊎ Ruled Text Decision
-        ⊎ Followed Target
-        ⊎ Enlarged (Maybe Text)
-        ⊎ Redeveloped Text
-        ⊎ Zoned Zone
-        ⊎ Composed F64
-        ⊎ Attaching
-        ⊎ Enclosing (List Origin)
-        ⊎ Removed ℤ
-        ⊎ SentAgain ℤ
-        ⊎ Copied {key : Text, text : Text}
+Reveal     = ToSection ⊎ JustSeen
+Mention    = Mention {
+    field : Text,
+    trigger : Maybe Trigger,
+    caret : Maybe ℤ,
+    lit : ℤ,
+    reveal : Reveal,
+    call : ℤ,
+    waved : Maybe (ℤ × Text),
+    put : Maybe (Text × ℤ)}
+MentionAct = Above ⊎ Below ⊎ Accepted ⊎ Plucked ℤ ⊎ Lit ℤ ⊎ Waved
+Pending    = Pending {place : Place, timing : Timing}
+Message    = Heard News
+           ⊎ Picked Text
+           ⊎ Jumped {thread : Text, position : ℤ}
+           ⊎ Aimed ℤ
+           ⊎ Skimming (Maybe ℤ)
+           ⊎ Renewed
+           ⊎ Wrote Text
+           ⊎ Stood (Maybe ℤ)
+           ⊎ Mentioned MentionAct
+           ⊎ Submitted
+           ⊎ LinedUp
+           ⊎ Untroubled
+           ⊎ Resumed
+           ⊎ Tended Tending
+           ⊎ Shelf ShelfNews
+           ⊎ Stashing
+           ⊎ Restored Text
+           ⊎ Discarded Text
+           ⊎ Spared Text
+           ⊎ Fanned Bool
+           ⊎ Halted
+           ⊎ Unfolded Text Bool
+           ⊎ Turned Menu
+           ⊎ Configured Config
+           ⊎ Housed Text
+           ⊎ Sought
+           ⊎ Founded Text
+           ⊎ Dismissed
+           ⊎ Stayed
+           ⊎ Neared
+           ⊎ Looked Text
+           ⊎ Visited Page
+           ⊎ Configuring places.Place
+           ⊎ Departed
+           ⊎ MovedTo Text
+           ⊎ Paged PageMessage
+           ⊎ Preferring Text Json
+           ⊎ Shaded Bool
+           ⊎ Owned Owner
+           ⊎ Preferred Json
+           ⊎ Flipped
+           ⊎ Amended Text Amendment
+           ⊎ Forgot Text
+           ⊎ Renaming Naming
+           ⊎ Renamed
+           ⊎ Chose Text
+           ⊎ Continued
+           ⊎ SteppedBack
+           ⊎ Waived
+           ⊎ Resent
+           ⊎ TurnedTo Text
+           ⊎ Ruled Text Decision
+           ⊎ Followed Target
+           ⊎ Enlarged (Maybe Text)
+           ⊎ Redeveloped Text
+           ⊎ Zoned Zone
+           ⊎ Composed F64
+           ⊎ Attaching
+           ⊎ Enclosing (List Origin)
+           ⊎ Removed ℤ
+           ⊎ SentAgain ℤ
+           ⊎ Copied {key : Text, text : Text}
+
+no_mention : Mention = Mention "" None None 0 ToSection 0 None None
 
 first : State = State True nobody (Obj []) no_book Starting empty nothing_kept empty None Shut empty
     empty empty None False None 0 "" [] None pages.first False 0 None None None no_album None empty
-    0 utc [] no_lineup False False 0.0
+    0 utc [] no_lineup no_tools None no_mention False False 0.0
 
 visited : State × Page → State × List Errand
   state, page ↦ paged (state {menu = Shut}) (pages.opened state.pages state.book page)
@@ -250,12 +272,111 @@ is_busy : State → Bool
   state ↦ state.place ▷ (Reading thread ↦ is_running state.book thread; _ ↦ False)
 
 step : State × Message → State × List Errand
-  state, message ↦ stepped (state {is_writing = goes_on_writing state message}) message
+  state, message ↦ equipped (stepped (unequipped state message) message)
+
+unequipped : State × Message → State
+  state, message ↦ (is_restocked message ▷ (True ↦ state {equipping = None}; False ↦ state)) {
+      is_writing = goes_on_writing state message}
+
+is_restocked : Message → Bool
+  Heard (Came change)  ↦ change.change ▷ (
+      SettingSaved key _ ↦ key = "skills_revision" ∨ key = "disabled_skills";
+      _                  ↦ False)
+  Heard (Loaded _)     ↦ True
+  _                    ↦ False
+
+equipped : State × List Errand → State × List Errand
+  state, errands ↦ config_here state ▷ (
+      Some config ↦ state.equipping = Some config.engine ∨ state.book.offers = [] ▷ (
+          True  ↦ (state, errands);
+          False ↦ (state {equipping = Some config.engine}, errands ⧺ [Equip config.engine]));
+      None        ↦ (state, errands))
+
+mention_rows : State → List Row
+  state ↦ state.tools.commands ⧺ state.tools.skills ⧺ connectors_in state.book.settings
+      ⧺ threads_offered (values state.book.threads) state.book.projects (own_thread state)
+
+own_thread : State → Maybe Text
+  state ↦ state.place ▷ (Reading thread ↦ Some thread; _ ↦ None)
+
+mentions_here : State → List Row
+  state ↦ (state.mention.trigger, state.mention.field = writing_key state) ▷ (
+      (Some found, True) ↦ state.mention.waved = Some (stance_of found) ▷ (
+          True  ↦ [];
+          False ↦ matching (mention_rows state) found);
+      _                  ↦ [])
+
+aligned : State × Maybe ℤ → State
+  state, caret ↦ mention.trigger = found ∧ mention.field = field ▷ (
+      True  ↦ state {mention = mention {caret}};
+      False ↦ state {
+          calls = state.calls + 1,
+          mention = Mention field found caret
+              (found ▷ (Some one ↦ first_of (matching (mention_rows state) one) one; None ↦ 0))
+              ToSection (state.calls + 1)
+              (found ▷ (
+                  Some one ↦ mention.waved = Some (stance_of one) ▷ (
+                      True  ↦ mention.waved;
+                      False ↦ None);
+                  None     ↦ None))
+              None})
+      where mention = state.mention,
+            field   = writing_key state,
+            found   = caret ▷ (Some at ↦ trigger (draft_here state) at; None ↦ None)
+
+mentioning : State × MentionAct → State
+  state, act ↦ (act, rows) ▷ (
+      (_, [])        ↦ state;
+      (Above, _)     ↦ lit_by state ((mention.lit + #rows - 1) mod #rows);
+      (Below, _)     ↦ lit_by state ((mention.lit + 1) mod #rows);
+      (Lit n, _)     ↦ state {mention = mention {lit = n}};
+      (Accepted, _)  ↦ mentioned state rows mention.lit;
+      (Plucked n, _) ↦ mentioned state rows n;
+      (Waved, _)     ↦ state {
+          mention = mention {
+              waved = mention.trigger ▷ (Some found ↦ Some (stance_of found); None ↦ None)}})
+      where rows    = mentions_here state,
+            mention = state.mention
+
+lit_by : State × ℤ → State
+  state, lit ↦ state {
+      calls = state.calls + 1,
+      mention = state.mention {lit, reveal = JustSeen, call = state.calls + 1}}
+
+relit : State × List Row → State
+  state, before ↦ (drop before state.mention.lit, state.mention.trigger) ▷ (
+      (row ∷ _, Some found) ↦ find_first (numbered rows) ((_, one) ↦ one = row) ▷ (
+          Some (n, _) ↦ n = state.mention.lit ▷ (True ↦ state; False ↦ lit_by state n);
+          None        ↦ lit_by state (first_of rows found));
+      (_, Some found)       ↦ lit_by state (first_of rows found);
+      _                     ↦ state)
+      where rows = mentions_here state
+
+vocabulary : State → (List Text × List Text × List Text)
+  state ↦ (
+      map state.tools.skills (row ↦ row.name),
+      map (connectors_in state.book.settings) (row ↦ row.name),
+      titles_known (values state.book.threads) (own_thread state))
+
+mentioned : State × List Row × ℤ → State
+  state, rows, n ↦ (drop rows n, state.mention.trigger) ▷ (
+      (row ∷ _, Some found) ↦
+          replaced (draft_here state) found row ▷ ((text, caret) ↦
+          aligned (state {drafts = put state.drafts (writing_key state) text}) (Some caret)
+          ▷ (next ↦ next {mention = next.mention {put = Some (text, caret)}}));
+      _                     ↦ state)
+
+caret_put : State → Maybe ℤ
+  state ↦ state.mention.put ▷ (
+      Some (text, caret) ↦ text = draft_here state ▷ (True ↦ Some caret; False ↦ None);
+      None               ↦ None)
 
 goes_on_writing : State × Message → Bool
   state, message ↦ message ▷ (
       Heard _        ↦ state.is_writing;
       Composed _     ↦ state.is_writing;
+      Stood _        ↦ state.is_writing;
+      Mentioned _    ↦ state.is_writing;
       Shelf _        ↦ state.is_writing;
       Submitted      ↦ True;
       LinedUp        ↦ True;
@@ -400,10 +521,14 @@ taken : State × Message → State × List Errand
               True  ↦ paged next (pages.left state.pages state.book state.now Settings);
               False ↦ (next, [])))
   state, Wrote text             ↦ (
-      state {
-          drafts = put state.drafts (writing_key state) text,
-          awaited = no_longer state.awaited (place_key state)},
+      aligned
+          (state {
+              drafts = put state.drafts (writing_key state) text,
+              awaited = no_longer state.awaited (place_key state)})
+          state.mention.caret,
       [])
+  state, Stood caret            ↦ (aligned state caret, [])
+  state, Mentioned act          ↦ (mentioning state act, [])
   state, Submitted              ↦ entered state Now
   state, LinedUp                ↦ entered state (queues_here state ▷ (
       True  ↦ AfterTurn;
@@ -867,6 +992,9 @@ back : State × Text × (Kept × List KeepErrand) → State × List Errand
       None       ↦ (state, []))
 
 told : State × News → State × List Errand
+  state, Equipped tools              ↦ tools.engine = state.equipping ▷ (
+      True  ↦ (relit (state {tools}) (mentions_here state), []);
+      False ↦ (state, []))
   state, Made thread                 ↦ (
       state,
       state.place = Reading thread ▷ (True ↦ [Open thread]; False ↦ []))

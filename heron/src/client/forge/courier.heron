@@ -2,13 +2,14 @@ gives Errand ⊎, Amendment ⊎, Couriering, couriered, page_size
 
 use api/message (QueuedChange, message_styles)
 use api/page (WorkSpan)
-use api/engine (engine_name)
+use api/engine (EngineId, engine_name)
 use api/thread (Config, thread_styles)
 use client/album (Shot)
 use client/asking (Verdict, verdict_json)
 use client/drafts/kept (KeepErrand)
 use client/drafts/submission (Parcel, parcel_from)
 use client/forge/book (News, book_from, envelope_from, page_from)
+use client/mentions/catalog (Tools, skills_from, commands_from)
 use client/models/engines (engine_cards)
 use client/models/offers (offers_from)
 use client/finding (Hit, hits_from)
@@ -58,6 +59,7 @@ Errand = Load
        ⊎ ForPage PageErrand
        ⊎ Seen Text ℤ
        ⊎ Survey
+       ⊎ Equip EngineId
        ⊎ PickProject
        ⊎ Found Text
        ⊎ Keep Config
@@ -161,6 +163,11 @@ rested : ∀ M. Post M × Text → Task 𝟙 needs Couriering
   desk, key ⇒
     ← copied_pause @ sleep
     ⇒ tell desk (Rested key)
+
+listed : Link × Text → Task (List Json) needs Couriering
+  link, path ⇒
+    value ← asked link path ▷ (✗ _ ↦ Arr [])
+    ! value ▷ (Arr all ↦ all; _ ↦ [])
 
 search_pause = 200
 
@@ -301,6 +308,10 @@ carried : ∀ M. Post M × Errand → Task (Maybe News) ✗ Text needs Courierin
   desk, Survey ⇒
     value ← asked desk.link "/engines?compact=true"
     ! Some (Surveyed (offers_from value) (engine_cards value) (metered_from value))
+  desk, Equip engine ⇒
+    skills   ← listed desk.link "/skills/catalog"
+    commands ← listed desk.link ("/engines/" ⧺ engine_name engine ⧺ "/commands")
+    ! Some (Equipped (Tools (Some engine) (skills_from skills) (commands_from commands)))
   desk, Found path ⇒
     id    ← fresh_id ()
     value ← sent desk.link "POST" "/projects" (Obj [("id", Str id), ("path", Str path)])

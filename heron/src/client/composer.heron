@@ -14,12 +14,15 @@ use client/moving (glimmering, spinning)
 use client/waiting (waiting_list)
 use client/parts (full, none, column, growing, behind, same, pressing)
 use client/shapes (tab_card, edged, polar_face, ridge, outside, rounded)
+use client/mentions/dressing (dressed)
+use client/mentions/view (mentions_menu)
 use client/models/menu (models_menu, model_trigger)
 use client/projects (projects_menu, project_trigger)
 use client/questions (questions, answer_hint)
 use client/state (
     State, Place, Menu, Message, draft_here, config_here, enclosed_here, is_busy, asked_here,
-    queue_here, queues_here, interrupts_here, resumes_here, is_sending, hint_here)
+    queue_here, queues_here, interrupts_here, resumes_here, is_sending, hint_here, MentionAct,
+    mentions_here, caret_put, vocabulary)
 use client/theme (Tones, raised, veiled, white, float_shade, picking)
 use client/words as words
 use colour (Colour, in_bytes)
@@ -92,21 +95,21 @@ above_entry : State → F64
       False ↦ 5.0)
 
 composing : Tones × State → Element Message
-  t, state ↦ (box (column {width = full}) [
-      box
-          (frame {
-              height = Pixels 36.0,
-              own_align = Some Leading,
-              padding = Sides (Pixels 4.0) none (Pixels 4.0) none,
-              gap = Pixels 16.0,
-              align = Centred})
-          (model_trigger t state config
-              ∷ (state.place ▷ (Starting ↦ [project_trigger t state]; _ ↦ []))
-              ⧺ (state.menu ▷ (
-                  Models _ _ ↦ [models_menu t state config];
-                  Projects   ↦ [projects_menu t state];
-                  _          ↦ []))),
-      box (column {padding = even 4.0}) [field t state]])
+  t, state ↦ (box (column {width = full})
+      ([box
+              (frame {
+                  height = Pixels 36.0,
+                  own_align = Some Leading,
+                  padding = Sides (Pixels 4.0) none (Pixels 4.0) none,
+                  gap = Pixels 16.0,
+                  align = Centred})
+              (model_trigger t state config
+                  ∷ (state.place ▷ (Starting ↦ [project_trigger t state]; _ ↦ []))
+                  ⧺ (state.menu ▷ (
+                      Models _ _ ↦ [models_menu t state config];
+                      Projects   ↦ [projects_menu t state];
+                      _          ↦ [])))] ⧺ mentions_menu t state
+          ⧺ [(box (column {padding = even 4.0}) [field t state]) {key = Some "body"}]))
       {
           content = Ground (boxes, size ↦ boxes ▷ (
               tab ∷ _ ↦ shroud t size ⧺ card_marks t tab.width size;
@@ -230,14 +233,22 @@ entry : Tones × State × Text → Element Message
           key = Some "draft",
           role = TextField,
           wakes = state.is_writing,
-          struck = (stroke ↦ stroke ▷ (
-              Stroke "return" False False False True ↦ queues_here state ▷ (
-                  True  ↦ Some LinedUp;
-                  False ↦ None);
-              Stroke "tab" False False False False   ↦ hint_here state ▷ (
-                  Some text ↦ Some (Wrote text);
-                  None      ↦ None);
-              _ ↦ None)),
+          struck = (stroke ↦ has_list
+              ▷ (True ↦ picking_key stroke; False ↦ None)
+              ▷ (
+                  Some act ↦ Some (Mentioned act);
+                  None     ↦ stroke ▷ (
+                      Stroke "return" False False False True ↦ queues_here state ▷ (
+                          True  ↦ Some LinedUp;
+                          False ↦ None);
+                      Stroke "tab" False False False False   ↦ hint_here state ▷ (
+                          Some text ↦ Some (Wrote text);
+                          None      ↦ None);
+                      _ ↦ None))),
+          left = has_list ▷ (True ↦ Some (Mentioned Waved); False ↦ None),
+          stood = (caret ↦ Some (Stood caret)),
+          stands = caret_put state,
+          dressed = Some (dressed t skills connectors titles),
           slides = Some sliding,
           lettering =
               inherited {size = Some 16.0, tall = Some (Points 24.0), ink = Some (Solid t.text)},
@@ -250,6 +261,16 @@ entry : Tones × State × Text → Element Message
               sent = Some Submitted,
               picks = Some (picking t),
               caret = Some (Solid t.muted)})}
+      where has_list                     = mentions_here state ≠ [],
+            (skills, connectors, titles) = vocabulary state
+
+picking_key : Stroke → Maybe MentionAct
+  Stroke "up" False False False False      ↦ Some Above
+  Stroke "down" False False False False    ↦ Some Below
+  Stroke "return" False False False False  ↦ Some Accepted
+  Stroke "tab" False False False False     ↦ Some Accepted
+  Stroke "escape" False False False False  ↦ Some Waved
+  _  ↦ None
 
 reply_key : Tones × State × Ask → Element Message
   t, state, ask ↦ box (frame {width = Pixels 32.0, height = Pixels 32.0, shrink = 0.0}) [

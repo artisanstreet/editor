@@ -1,0 +1,62 @@
+gives dressed
+
+use client/icons as icons
+use client/mentions/catalog (Kind)
+use client/theme (Tones, veiled)
+use colour (Colour, in_bytes)
+use editing (between)
+use element (Inlay, Mark, Paint, Run, inherited)
+use geometry (Rect)
+use std/data/list (flat_map, sorted_by)
+use text/mention (command_spot, spots)
+use vector/drawing (Drawing, tinted)
+
+Spot = Spot {from : ℤ, until : ℤ, drawing : Drawing, ink : Colour}
+
+dressed : Tones × List Text × List Text × List Text → (Text → List Run)
+  t, skills, connectors, titles ↦ (text ↦
+      runs t text 0 (apart (sorted_by (found_in t skills connectors titles text) is_before) 0))
+
+found_in : Tones × List Text × List Text × List Text × Text → List Spot
+  t, skills, connectors, titles, text ↦ spotted (spots text '$' skills) icons.file_spark t.link
+      ⧺ spotted (spots text '@' connectors) icons.plug_connected t.muted
+      ⧺ spotted (spots text '@' titles) icons.message_circle t.muted
+      ⧺ (command_spot text ▷ (
+          Some (from, until) ↦ [Spot from until
+              (between text from until = "/goal" ▷ (
+                  True  ↦ icons.target_arrow;
+                  False ↦ icons.terminal))
+              t.warning];
+          None               ↦ []))
+
+spotted : List (ℤ × ℤ) × Drawing × Colour → List Spot
+  places, drawing, ink ↦ map places ((from, until) ↦ Spot from until drawing ink)
+
+is_before : Spot × Spot → Bool
+  a, b ↦ a.from < b.from ∨ a.from = b.from ∧ a.until ≥ b.until
+
+apart : List Spot × ℤ → List Spot
+  [], _            ↦ []
+  spot ∷ rest, at  ↦ spot.from ≥ at ▷ (True ↦ spot ∷ apart rest spot.until; False ↦ apart rest at)
+
+runs : Tones × Text × ℤ × List Spot → List Run
+  _, text, at, []           ↦ plain (between text at (#(bytes text)))
+  t, text, at, spot ∷ rest  ↦ plain (between text at spot.from)
+      ⧺ [
+          Run (between text spot.from (spot.from + 1))
+              (inherited {cell = Some cell, inlay = Some (Inlay "" (pictured spot))}),
+          Run (between text (spot.from + 1) spot.until)
+              (inherited {ink = Some (Solid spot.ink), weight = Some 500})]
+      ⧺ runs t text spot.until rest
+
+plain : Text → List Run
+  ""    ↦ []
+  text  ↦ [Run text inherited]
+
+cell = 20.0
+
+glyph = 15.0
+
+pictured : Spot → (F64 × F64 → List Mark)
+  spot ↦ (_, height ↦ [Drafted (tinted spot.drawing (in_bytes (veiled spot.ink 0.85)))
+      (Rect 0.0 ((height - glyph) / 2.0) glyph glyph)])

@@ -20,6 +20,7 @@ use client/models/engines (EngineCard, engine_cards)
 use client/limits (Metered, metered_from)
 use client/models/offers (Offer, Saved, no_saved, offers_from, saved_from)
 use client/models/options (with_member)
+use client/mentions/catalog (Tools)
 use client/talk/outline (Marker)
 use client/talk/passages (Passage, completed, kept_live)
 use content (inline_text)
@@ -72,6 +73,7 @@ News     = Loaded Book
          ⊎ Learned Text Passage
          ⊎ Came Envelope
          ⊎ Surveyed (List Offer) (List EngineCard) (List Metered)
+         ⊎ Equipped Tools
          ⊎ Made Text
          ⊎ Passed Text
          ⊎ Bounced {draft : Text, why : Text}

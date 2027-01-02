@@ -1,0 +1,100 @@
+gives mentions_menu
+
+use client/icons as icons
+use client/icons (icon)
+use client/mentions/catalog (Kind, Row)
+use client/menus (card, line)
+use client/moving (growing_from)
+use client/parts (column, full, none, floating)
+use client/state (Message, MentionAct, State, Mention, Reveal, mentions_here)
+use client/theme (Tones)
+use client/waiting (rule)
+use client/words as words
+use element (Content, Element, Slide, box, phrase, sliding)
+use layout (Frame, Length, Sides, Align, frame)
+use std/data/list (flat_map, numbered)
+use text/paragraph (Flowing)
+use vector/drawing (Drawing)
+
+mentions_menu : Tones × State → List (Element Message)
+  t, state ↦ mentions_here state ▷ (
+      []   ↦ [];
+      rows ↦ [box (column {width = full, height = Pixels 0.0, shrink = 0.0}) [growing_from
+          (0.0, 1.0) (floating (listed t state.mention rows))]])
+
+listed : Tones × Mention × List Row → Element Message
+  t, mention, rows ↦ card t t.card 768.0 10.4
+          (frame {pinned = Some (Sides none Auto none (Pixels 8.0))})
+          [(box (column {width = full, most_height = Pixels shown_height, clips = True})
+              (flat_map (numbered rows) (n, row ↦ entry t mention rows n row)))
+              {key = Some "mentions", slides = Some sliding}]
+      ▷ (made ↦ made {
+          key = Some "mention card",
+          yields = True,
+          frame = made.frame {width = full, padding = Sides none (Pixels 6.0) none (Pixels 6.0)}})
+
+shown_height = 352.0
+
+entry : Tones × Mention × List Row × ℤ × Row → List (Element Message)
+  t, mention, rows, n, row ↦ (n > 0 ∧ opens ▷ (
+          True  ↦ [box
+              (column {
+                  width = full,
+                  shrink = 0.0,
+                  padding = Sides none (Pixels 4.0) none (Pixels 4.0)})
+              [rule t]];
+          False ↦ []))
+      ⧺ [(box
+          (column {width = full, shrink = 0.0, padding = Sides (Pixels 6.0) none (Pixels 6.0) none})
+          ((opens ▷ (True ↦ [heading t row.kind]; False ↦ []))
+              ⧺ [choice t row n opens (n = mention.lit)]))
+          {
+              key = Some ("mention " ⧺ decimal n),
+              summons = called ToSection,
+              nudges = called JustSeen}]
+      where opens  = n = 0 ∨ kind_at rows (n - 1) ≠ Some row.kind,
+            called = (reveal ↦ n = mention.lit ∧ mention.reveal = reveal ▷ (
+                True  ↦ Some mention.call;
+                False ↦ None))
+
+kind_at : List Row × ℤ → Maybe Kind
+  [], _        ↦ None
+  row ∷ _, 0   ↦ Some row.kind
+  _ ∷ rest, n  ↦ kind_at rest (n - 1)
+
+heading : Tones × Kind → Element Message
+  t, kind ↦ box
+      (frame {
+          height = Pixels 28.0,
+          shrink = 0.0,
+          align = Centred,
+          padding = Sides (Pixels 12.0) none (Pixels 12.0) none})
+      [phrase (heading_of kind) (words.within words.caption t.muted)]
+
+heading_of : Kind → Text
+  Command    ↦ "Commands"
+  Skill      ↦ "Skills"
+  Connector  ↦ "Connectors"
+  Talk       ↦ "Threads"
+
+drawing_of : Kind → Drawing
+  Command    ↦ icons.terminal
+  Skill      ↦ icons.file_spark
+  Connector  ↦ icons.plug_connected
+  Talk       ↦ icons.message_circle
+
+choice : Tones × Row × ℤ × Bool × Bool → Element Message
+  t, row, n, opens, is_lit ↦ line t 36.0 6.4 is_lit
+          ([
+                  opens ▷ (
+                      True  ↦ icon (drawing_of row.kind) 16.0 t.muted;
+                      False ↦
+                          box (frame {width = Pixels 16.0, height = Pixels 16.0, shrink = 0.0}) []),
+                  box (frame {grow = 1.0, least_width = Pixels 0.0}) [phrase row.title
+                      ((words.within words.label t.text) {flowing = Some Trimmed})]]
+              ⧺ (row.detail ▷ (
+                  ""     ↦ [];
+                  detail ↦ [box (frame {shrink = 0.0, most_width = Pixels 180.0}) [phrase detail
+                      ((words.within words.label t.muted) {flowing = Some Trimmed})]])))
+          (Mentioned (Plucked n))
+      ▷ (made ↦ made {yields = True, entered = Some (Mentioned (Lit n))})

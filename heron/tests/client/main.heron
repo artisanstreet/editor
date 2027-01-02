@@ -30,7 +30,8 @@ use client/pages/usage/history (buckets_from)
 use client/pages/usage/state as usage
 use std/time/zone (utc, zone_from_bytes)
 use client/state (State, Place, Menu, Message, first, step, config_here, asked_here, sheet_of)
-use json (read)
+use client/mentions/catalog (Tools, skills_from, commands_from)
+use json (read, items_at)
 use plan (Kind)
 use screen (Room, still)
 use element (Stroke)
@@ -233,6 +234,11 @@ performed : Post × (Text × Text) × State → Task State ✗ Text needs Rehear
   desk, ("uncounted", why), state    ⇒ ⇒ stepped desk state (Paged (ToUsage (usage.Uncounted why)))
   desk, ("refreshed", why), state    ⇒ ⇒ answering desk (why = "" ▷ (True ↦ None; False ↦ Some why))
       state.pages.usage.refreshing state
+  desk, ("equip", place), state    ⇒
+    found ← kept_file place
+    ⇒ stepped desk state (Heard (Equipped (Tools state.equipping
+        (skills_from (items_at found "skills" ▷ (Some all ↦ all; None ↦ [])))
+        (commands_from (items_at found "commands" ▷ (Some all ↦ all; None ↦ []))))))
   desk, ("open", title), state       ⇒ ⇒ opening desk title state
   desk, ("type", text), state        ⇒ ⇒ stepped desk state (Wrote text)
   desk, ("unfold", turn), state      ⇒ ⇒ stepped desk state (Unfolded turn True)
