@@ -553,6 +553,7 @@ in
     inherit ae forge;
   }
   // lib.optionalAttrs isLinux { inherit remote-desktop; }
+  // lib.optionalAttrs (!isLinux) { transcribe = import ./transcribe.nix { inherit pkgs; }; }
   // windows;
   apps = {
     default = dev;
