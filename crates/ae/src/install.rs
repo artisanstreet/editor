@@ -2311,7 +2311,8 @@ const fn retired(app: App) -> &'static [&'static str] {
             release::MANIFEST,
             release::MANIFEST_SIGNATURE,
         ],
-        App::Ae | App::Editor => &[],
+        App::Editor => &[release::EDITOR_CONTENTS],
+        App::Ae => &[],
     }
 }
 

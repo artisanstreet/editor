@@ -14,6 +14,7 @@ pub(crate) const DEFAULT_FEED: &str =
     "https://github.com/artisanstreet/editor/releases/latest/download/release.json";
 pub(crate) const MANIFEST: &str = "release.json";
 pub(crate) const MANIFEST_SIGNATURE: &str = "release.json.sig";
+pub(crate) const EDITOR_CONTENTS: &str = "editor-contents.tar";
 pub(crate) const SIGNED_RELEASE: &str = "ARTISAN_SIGNED_RELEASE";
 pub(crate) const RELEASES: &str = "https://github.com/artisanstreet/editor/releases/";
 
@@ -1062,15 +1063,23 @@ impl Release {
             Self::Local { dir } => {
                 let from = dir.join(os);
                 copy(&from.join(&binary))?;
-                let desktop = from.join(ARCHIVE);
-                if app == App::Forge && desktop.is_file() {
-                    let to = dest.join(ARCHIVE);
-                    std::fs::copy(&desktop, &to).map_err(|source| UnpackError::Copy {
-                        from: desktop,
-                        to,
-                        source,
-                    })?;
-                }
+                let archive = match app {
+                    App::Forge => Some(ARCHIVE),
+                    App::Editor => Some(EDITOR_CONTENTS),
+                    App::Ae => None,
+                };
+                let Some((archive, name)) = archive
+                    .map(|name| (from.join(name), name))
+                    .filter(|(archive, _)| archive.is_file())
+                else {
+                    return Ok(());
+                };
+                let to = dest.join(name);
+                std::fs::copy(&archive, &to).map_err(|source| UnpackError::Copy {
+                    from: archive,
+                    to,
+                    source,
+                })?;
                 Ok(())
             }
             Self::Bundled(carried) => match (app, here) {

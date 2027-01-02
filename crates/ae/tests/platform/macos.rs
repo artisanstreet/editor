@@ -31,3 +31,36 @@ fn an_updated_editor_replaces_the_app_with_a_sealed_copy_macos_can_identify() {
         .unwrap();
     assert_eq!(output.stdout, editor.as_os_str().as_encoded_bytes());
 }
+
+#[test]
+fn files_shipped_beside_the_editor_end_up_sealed_inside_the_app() {
+    let root = tempfile::tempdir().unwrap();
+    let editor = root.path().join("artisan-editor");
+    std::fs::copy("/bin/echo", &editor).unwrap();
+    let shipped = root.path().join("shipped/Resources/fonts");
+    std::fs::create_dir_all(&shipped).unwrap();
+    std::fs::write(shipped.join("one.ttf"), "letters").unwrap();
+    sys::run(
+        "/usr/bin/tar",
+        &[
+            "-cf",
+            &root.path().join(release::EDITOR_CONTENTS).to_string_lossy(),
+            "-C",
+            &root.path().join("shipped").to_string_lossy(),
+            "Resources",
+        ],
+    )
+    .unwrap();
+    let bundle = root.path().join(launcher::BUNDLE);
+    assemble(&bundle, &editor, "1.2.3").unwrap();
+    let inside = bundle.join("Contents/Resources/fonts/one.ttf");
+    assert_eq!(std::fs::read_to_string(&inside).unwrap(), "letters");
+    std::fs::write(&inside, "changed").unwrap();
+    assert!(
+        sys::run(
+            "/usr/bin/codesign",
+            &["--verify", "--strict", &bundle.to_string_lossy()],
+        )
+        .is_err()
+    );
+}
