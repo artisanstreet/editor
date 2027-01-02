@@ -11,7 +11,7 @@ image_mark : ℤ → Text
 
 image_marks : Text × ℤ → List (ℤ × ℤ × ℤ)
   _, 0         ↦ []
-  text, count  ↦ marks_from (characters text) 0 (map (range 0 count) (n ↦ (n, image_mark n)))
+  text, count  ↦ marks_from (characters text) 0 (map (range 0 (count - 1)) (n ↦ (n, image_mark n)))
 
 marks_from : List Char × ℤ × List (ℤ × Text) → List (ℤ × ℤ × ℤ)
   [], _, _               ↦ []
@@ -80,7 +80,7 @@ drawn_from : Text × ℤ × List (ℤ × ℤ × ℤ) × List ℤ → List Text
 
 lists_only : Text × ℤ → Bool
   words, count ↦ count > 0
-      ∧ keep (characters words) (c ↦ ¬ is_space c) = flat_map (range 0 count) (n ↦
+      ∧ keep (characters words) (c ↦ ¬ is_space c) = flat_map (range 0 (count - 1)) (n ↦
           keep (characters (image_mark n)) (c ↦ ¬ is_space c))
 
 without_strangers : Text × List ℤ → Text
