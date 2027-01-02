@@ -5,7 +5,7 @@ use client/icons (icon)
 use client/mentions/catalog (Kind, Row)
 use client/menus (card, line)
 use client/moving (growing_from)
-use client/parts (column, full, none, floating)
+use client/parts (keyed, column, full, none, floating)
 use client/state (Message, MentionAct, State, Mention, Reveal, mentions_here)
 use client/theme (Tones)
 use client/waiting (rule)
@@ -20,8 +20,9 @@ use vector/drawing (Drawing)
 mentions_menu : Tones × State → List (Element Message)
   t, state ↦ mentions_here state ▷ (
       []   ↦ [];
-      rows ↦ [box (column {width = full, height = Pixels 0.0, shrink = 0.0}) [growing_from
-          (0.0, 1.0) (floating (listed t state.mention rows))]])
+      rows ↦ [keyed "mentions menu"
+          (box (column {width = full, height = Pixels 0.0, shrink = 0.0}) [growing_from (0.0, 1.0)
+              (floating (listed t state.mention rows))])])
 
 listed : Tones × Mention × List Row → Element Message
   t, mention, rows ↦ card t t.card 768.0 10.4

@@ -1,9 +1,9 @@
-gives growing_from, appearing, rising, greeting, gleaming, glimmering, spinning
+gives growing_from, popping, fading, rising, greeting, gleaming, glimmering, spinning
 
 use client/theme (Tones)
 use client/parts (behind)
 use colour (Colour, in_bytes)
-use element (Element, Mark, Paint, Look, Gleam, Stance, forever, look, box)
+use element (Element, Mark, Paint, Look, Gleam, Stance, Parting, forever, look, box)
 use geometry (Rect)
 use layout (Length, Frame, frame)
 use std/data/list (range)
@@ -20,13 +20,39 @@ smallest = 0.97
 
 sweep = 2.0
 
-growing_from : ∀ M. (F64 × F64) × Element M → Element M
-  about, element ↦ entering element smooth_out (look, progress ↦ look {
-      opacity = look.opacity * progress,
-      stance = Some (Stance (along smallest 1.0 progress) about (0.0, 0.0))})
+closing = 0.2
 
-appearing : ∀ M. Element M → Element M
-  element ↦ entering element ease_in_out (look, progress ↦ look {opacity = look.opacity * progress})
+growing_from : ∀ M. (F64 × F64) × Element M → Element M
+  about, element ↦ (entering element smooth_out (look, progress ↦
+      scaled look (along smallest 1.0 progress) about progress))
+      {
+          parts = Some
+              (Parting closing (look, progress ↦
+                  shrunk look smallest about (eased ease_in_out progress)))}
+
+popping : ∀ M. Element M → Element M
+  element ↦ (entering element smooth_out (look, progress ↦
+      scaled look (along 0.9 1.0 progress) (0.5, 0.5) progress))
+      {
+          parts = Some
+              (Parting 0.15 (look, progress ↦
+                  shrunk look 0.9 (0.5, 0.5) (eased smooth_out progress)))}
+
+fading : ∀ M. Element M → Element M
+  element ↦ (entering element smooth_out (look, progress ↦
+      look {opacity = look.opacity * progress}))
+      {
+          parts = Some
+              (Parting closing (look, progress ↦
+                  look {opacity = look.opacity * (1.0 - eased ease_in_out progress)}))}
+
+scaled : Look × F64 × (F64 × F64) × F64 → Look
+  look, scale, about, opacity ↦
+      look {opacity = look.opacity * opacity, stance = Some (Stance scale about (0.0, 0.0))}
+
+shrunk : Look × F64 × (F64 × F64) × F64 → Look
+  look, least, about, progress ↦ scaled look (along now least progress) about (1.0 - progress)
+      where now = look.stance ▷ (Some stance ↦ stance.scale; None ↦ 1.0)
 
 climb = 16.0
 

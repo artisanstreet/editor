@@ -10,6 +10,7 @@ use client/menus (card, line, trigger, edges, fading_name)
 use client/models/offers (
     Offer, Gate, Saved, offered, model_named, chosen_for, gate_words, leads_to_settings)
 use client/models/options (Dial, Choice, dials_of, details, applied, axis_label)
+use client/explaining (warned)
 use client/moving (growing_from)
 use client/pages/settings/places as places
 use client/parts (full, none, column, growing, at, behind, same, pressing, floating, voiced, acting)
@@ -24,6 +25,7 @@ use flex (Pack)
 use geometry (Rect)
 use layout (Length, Sides, Align, Frame, frame)
 use models/lineup (visible_models)
+use perch (Side, under)
 use plan (Stop)
 use role as roles
 use text/paragraph (Flowing)
@@ -60,6 +62,11 @@ mark : Tones × EngineId × F64 → Element Message
       Codex       ↦ icon icons.openai size t.text;
       OpenCode    ↦ whole (t.mode ▷ (Dark ↦ icons.opencode; Light ↦ icons.opencode_light)) size;
       Antigravity ↦ whole icons.antigravity size)
+
+unfolding : Text × Side × Align × F64 × Element Message → Element Message
+  name, side, align, gap, element ↦ (growing_from (0.0, 0.0) (floating element)) {
+      key = Some name,
+      perches = Some (under {side, align, gap})}
 
 rising : Element Message → Element Message
   element ↦ growing_from (0.0, 1.0) (floating element)
@@ -115,18 +122,22 @@ engine_bar : Tones × State × List Offer × Maybe Config → Element Message
 
 engine_tab : Tones × Maybe EngineId → (Offer → Element Message)
   t, here ↦ (offer ↦
-      box (frame {width = Pixels 36.0, height = Pixels 32.0, align = Centred, pack = AtMiddle})
-          ((here = Some offer.engine ▷ (
-                  True  ↦ [(box
-                      (frame {
-                          pinned = Some (at (-3.0) (-4.0)),
-                          width = Pixels 42.0,
-                          height = Pixels 44.0})
-                      [])
-                      {content = Canvas (_ ↦ lamp_above t)}];
-                  False ↦ []))
-              ⧺ [(mark t offer.engine 16.0) {
-                  look = (_ ↦ look {opacity = offer.gate ▷ (None ↦ 1.0; Some _ ↦ 0.35)})}]))
+      reasoned t offer
+          (box (frame {width = Pixels 36.0, height = Pixels 32.0, align = Centred, pack = AtMiddle})
+              ((here = Some offer.engine ▷ (
+                      True  ↦ [(box
+                          (frame {
+                              pinned = Some (at (-3.0) (-4.0)),
+                              width = Pixels 42.0,
+                              height = Pixels 44.0})
+                          [])
+                          {content = Canvas (_ ↦ lamp_above t)}];
+                      False ↦ []))
+                  ⧺ [(mark t offer.engine 16.0) {
+                      look = (_ ↦ look {opacity = offer.gate ▷ (None ↦ 1.0; Some _ ↦ 0.35)})}])))
+
+reasoned : Tones × Offer × Element Message → Element Message
+  t, offer, tab ↦ offer.gate ▷ (Some gate ↦ warned t tab (gate_words gate offer.engine); None ↦ tab)
 
 heading : Tones × Text → Element Message
   t, name ↦ box
@@ -183,8 +194,8 @@ model_row : Tones × State × Maybe Config × EngineId × Model → Element Mess
 dials : Tones × State × EngineId × Model × Config → List (Element Message)
   t, state, engine, model, config ↦ all ▷ (
       [] ↦ [];
-      _  ↦ [rising
-          (card t t.sheet 216.0 corner (frame {pinned = Some (Sides (Pixels 229.0) none Auto Auto)})
+      _  ↦ [unfolding ("options of " ⧺ model.id) After Leading 5.0
+          (card t t.sheet 216.0 corner (frame {pinned = Some (at 0.0 0.0)})
               (map all (dial ↦ dial_row t state engine model config dial)))])
       where all = dials_of model config state.book.saved.rules state.book.saved.is_curated
 
@@ -211,9 +222,8 @@ with_padding : Element Message → Element Message
 
 choices : Tones × Config × Dial → Element Message
   t, config, dial ↦ voiced (acting rising_card roles.RadioGroup) (axis_label dial.axis)
-      where rising_card = rising
-                (card t t.sheet 160.0 corner
-                    (frame {pinned = Some (Sides (Pixels 48.0) (Pixels 34.0) Auto Auto)})
+      where rising_card = unfolding "choices" Below Trailing 2.0
+                (card t t.sheet 160.0 corner (frame {pinned = Some (at 0.0 0.0)})
                     (map dial.choices ((choice, is_on) ↦
                         with_padding
                             (line t 32.0 inner_corner False

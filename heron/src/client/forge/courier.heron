@@ -51,7 +51,6 @@ Errand = Load
        ⊎ Open Text
        ⊎ Older {thread : Text, inside : Maybe Text, before : ℤ, count : ℤ}
        ⊎ Enter {thread : Text, agent : Text}
-       ⊎ Dwell Text
        ⊎ Fetch Text WorkSpan
        ⊎ Skim Text
        ⊎ Peruse Ref
@@ -168,10 +167,6 @@ run_errand : ∀ M. Post M × Errand × Watch → Task Watch needs Couriering
     ← stopped watch.rest
     line ← start (rested desk key)
     ! watch {rest = Some line}
-  desk, Dwell key, watch ⇒
-    ← stopped watch.dwell
-    line ← start (dwelt desk key)
-    ! watch {dwell = Some line}
   desk, ForPage errand, watch ⇒
     _ ← start (turned_page desk errand)
     ! watch
@@ -246,13 +241,6 @@ threads_from : Json → Maybe (List Thread)
 
 listing_from : Json → ThreadsPage ✗ Unfit
   value ↦ decoded value shape listing_styles
-
-dwelling = 500
-
-dwelt : ∀ M. Post M × Text → Task 𝟙 needs Couriering
-  desk, key ⇒
-    ← dwelling @ sleep
-    ⇒ tell desk (Dwelt key)
 
 search_pause = 200
 

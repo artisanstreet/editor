@@ -14,6 +14,10 @@ calmed : ∀ M. Element M → Element M
       look = element.lives > 0.0 ▷ (
           True  ↦ (touch ↦ element.look (touch {age = resting_age element.lives}));
           False ↦ element.look),
+      parts = None,
+      hints = element.hints ▷ (
+          Some hint ↦ Some (hint {children = map hint.children calmed});
+          None      ↦ None),
       strays = element.strays ▷ (Gliding ↦ Still; other ↦ other),
       children = map element.children calmed}
 

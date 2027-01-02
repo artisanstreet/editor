@@ -34,7 +34,6 @@ use client/finding (Hit)
 use client/preferences (DeviceTrouble)
 use client/overview/concerns (concerns)
 use client/overview/details as detailing
-use client/overview/hints (Hint, pointed, dwelt)
 use client/owner (Owner, nobody)
 use client/pages/pages as pages
 use client/pages/settings/places as places
@@ -49,8 +48,7 @@ use client/pages/settings/state as settings
 use client/pages/usage/state as usage
 use client/entry/state as entering
 use client/entry/state (type EntryMessage)
-use client/notices/alerts (
-    Alert, Alerts, Scene, silent, begun, followed, all_withdrawn, thread_of)
+use client/notices/alerts (Alert, Alerts, Scene, silent, begun, followed, all_withdrawn, thread_of)
 use client/notices/reach as reaches
 use client/notices/reach (type Reach)
 use client/notices/warnings (Warnings, WarningMessage, Search, Gap, quiet, warned)
@@ -154,7 +152,6 @@ State      = State {
     composer_height : F64,
     spread : F64 × F64,
     panel : Panel,
-    hint : Hint,
     turning : Maybe Turning,
     reclaim : Maybe Reclaim,
     entry : entering.Entry,
@@ -249,7 +246,6 @@ Message    = Heard News
            ⊎ Composed F64
            ⊎ Spread (F64 × F64)
            ⊎ PanelTurned
-           ⊎ Pointed (Maybe Text)
            ⊎ WentInside (Maybe Text)
            ⊎ Rechecked
            ⊎ Attaching
@@ -272,7 +268,7 @@ no_mention : Mention = Mention "" None None 0 ToSection 0 None None
 first : State = State True nobody (Obj []) no_book Starting empty nothing_kept empty None Shut empty
     empty empty None False None 0 "" [] (Searched Complete) quiet [] None pages.first False 0 None
     None None None no_album None empty 0 utc untouched [] no_lineup None no_tools None no_mention
-    None False (folds.unfolded 1518.0) [] False None None None 0.0 (0.0, 0.0) Outlined Away None
+    None False (folds.unfolded 1518.0) [] False None None None 0.0 (0.0, 0.0) Outlined None
     None entering.first reaches.here False silent
 
 visited : State × Page → State × List Errand
@@ -412,9 +408,10 @@ is_busy : State → Bool
   state ↦ state.place ▷ (Reading thread ↦ is_running state.book thread; _ ↦ False)
 
 step : State × Message → State × List Errand
-  state, message ↦ alerted state message (carried state
-      (trodden state message
-          (equipped (stepped (unequipped (put_away state message) message) message))))
+  state, message ↦ alerted state message
+      (carried state
+          (trodden state message
+              (equipped (stepped (unequipped (put_away state message) message) message))))
 
 carried : State × (State × List Errand) → State × List Errand
   before, (after, errands) ↦ before.is_typing ∧ before.place ≠ after.place ▷ (
@@ -422,17 +419,18 @@ carried : State × (State × List Errand) → State × List Errand
       False ↦ (after, errands))
 
 alerted : State × Message × (State × List Errand) → State × List Errand
-  before, message, (after, errands) ↦ alarmed before message after ▷ ((alerts, all) ↦
+  before, message, (after, errands) ↦
+      alarmed before message after ▷ ((alerts, all) ↦
       begun alerts (after.entry.page = entering.Inside) ▷ ((alerts, first) ↦
       (after {alerts}, errands ⧺ map (first ⧺ all) Alarm)))
 
 alarmed : State × Message × State → Alerts × List Alert
-  _, Fronted is_front, after          ↦ (after.alerts {is_front}, [])
-  _, Called _, after                  ↦ (after.alerts, [ComeForward])
-  before, Heard news, after           ↦ before.book.computer = after.book.computer ▷ (
+  _, Fronted is_front, after  ↦ (after.alerts {is_front}, [])
+  _, Called _, after          ↦ (after.alerts, [ComeForward])
+  before, Heard news, after   ↦ before.book.computer = after.book.computer ▷ (
       True  ↦ followed after.alerts (alert_scene after) news;
       False ↦ all_withdrawn after.alerts before.book.computer)
-  _, _, after                         ↦ (after.alerts, [])
+  _, _, after                 ↦ (after.alerts, [])
 
 alert_scene : State → Scene
   state ↦ Scene {
@@ -624,7 +622,6 @@ written_on : State × Message → Maybe ℤ
       Unattended     ↦ state.writing;
       Mentioned _    ↦ state.writing;
       Spread _       ↦ state.writing;
-      Pointed _      ↦ state.writing;
       Folding _      ↦ state.writing;
       Beating _      ↦ state.writing;
       Scrolled _     ↦ state.writing;
@@ -814,12 +811,8 @@ taken : State × Message → State × List Errand
   state, Handled message                ↦ (state {handling = handled state.handling message}, [])
   state, Composed height                ↦ (state {composer_height = height}, [])
   state, Spread size                    ↦ (state {spread = size}, [])
-  state, PanelTurned                    ↦ (
-      state {panel = state.panel = Outlined ▷ (True ↦ Inspected; False ↦ Outlined), hint = Away},
-      [])
-  state, Pointed key                    ↦ pointed state.hint key ▷ ((hint, due) ↦ (
-      state {hint},
-      due ▷ (Some next ↦ [Dwell next]; None ↦ [])))
+  state, PanelTurned                    ↦
+      (state {panel = state.panel = Outlined ▷ (True ↦ Inspected; False ↦ Outlined)}, [])
   state, WentInside agent               ↦ went_inside state agent
   state, Rechecked                      ↦ skimmed_again state
   state, Attaching                      ↦ (state, [PickAttachments])
@@ -1175,7 +1168,6 @@ went_inside : State × Maybe Text → State × List Errand
               state {
                   book = stepped_inside state.book thread agent,
                   menu = Shut,
-                  hint = Away,
                   reaching = False,
                   sought = None,
                   trouble = None},
@@ -1537,7 +1529,6 @@ told : State × News → State × List Errand
       False ↦ (state, []))
   state, Skimmed thread _ _          ↦ skim_over state thread
   state, Unskimmed thread _          ↦ skim_over state thread
-  state, Dwelt key                   ↦ (state {hint = dwelt state.hint key}, [])
   state, Earlier _ _                 ↦
       chased (state {reaching = False}) ▷ ((next, errands) ↦ (next, fetches next ⧺ errands))
   state, Fetched _ _ page            ↦ page.items ▷ ([] ↦ (state, []); _ ↦ fetching state)

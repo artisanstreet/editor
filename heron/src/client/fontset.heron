@@ -26,6 +26,9 @@ worn : ∀ M. Element M × List Family → Element M
       dressed = element.dressed ▷ (
           Some dress ↦ Some (text ↦ map (dress text) (run ↦ respelled run set));
           None       ↦ None),
+      hints = element.hints ▷ (
+          Some hint ↦ Some (hint {children = map hint.children (child ↦ worn child set)});
+          None      ↦ None),
       children = map element.children (child ↦ worn child set)}
 
 respelled : Run × List Family → Run

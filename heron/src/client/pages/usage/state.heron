@@ -17,9 +17,7 @@ UsageState   = UsageState {
     refreshing : List EngineId,
     problem : Maybe Text,
     picked : Maybe EngineId,
-    stretch : Maybe ℤ,
-    hovered : Maybe EngineId,
-    explained : Maybe EngineId}
+    stretch : Maybe ℤ}
 UsageMessage = Left
              ⊎ Ticked
              ⊎ Counted Zone (List Bucket)
@@ -29,11 +27,9 @@ UsageMessage = Left
              ⊎ Narrowed (Maybe EngineId)
              ⊎ Inspected (Maybe ℤ)
              ⊎ MenuOpened
-             ⊎ Hovered (Maybe EngineId)
-             ⊎ Lingered EngineId
-UsageErrand  = Count ⊎ Refresh EngineId ⊎ RefreshLimits EngineId ⊎ Linger EngineId
+UsageErrand  = Count ⊎ Refresh EngineId ⊎ RefreshLimits EngineId
 
-first : UsageState = UsageState utc Waiting None False [] None None None None None
+first : UsageState = UsageState utc Waiting None False [] None None None
 
 opened : UsageState × Book → UsageState × List UsageErrand
   state, book ↦ book.is_reached ▷ (
@@ -72,17 +68,11 @@ step : UsageState × Book × ℤ × UsageMessage → UsageState × List UsageErr
       [])
   state, _, now, Narrowed picked            ↦ (retold (state {picked, stretch = None}) now, [])
   state, _, _, Inspected stretch            ↦ (state {stretch}, [])
-  state, book, now, MenuOpened              ↦ asking (state {hovered = None, explained = None})
+  state, book, now, MenuOpened              ↦ asking state
       (flat_map book.metered (one ↦ book.is_reached ∧ is_stale one now ▷ (
           True  ↦ [one.engine];
           False ↦ [])))
       (engine ↦ RefreshLimits engine)
-  state, _, _, Hovered None                 ↦ (state {hovered = None, explained = None}, [])
-  state, _, _, Hovered (Some engine)        ↦
-      (state {hovered = Some engine, explained = None}, [Linger engine])
-  state, _, _, Lingered engine              ↦ state.hovered = Some engine ▷ (
-      True  ↦ (state {explained = Some engine}, []);
-      False ↦ (state, []))
 
 is_unread : UsageState → Bool
   state ↦ state.history ▷ (Waiting ↦ ¬ state.is_counting; _ ↦ False)

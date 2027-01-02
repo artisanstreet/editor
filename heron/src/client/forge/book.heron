@@ -82,7 +82,6 @@ News     = Loaded Book
          ⊎ Unskimmed {thread : Text, why : Text}
          ⊎ Entered {thread : Text, agent : Text, lineage : List StoredItem, page : ItemsPage}
          ⊎ Unentered {thread : Text, agent : Text, why : Text}
-         ⊎ Dwelt Text
          ⊎ Learned Text Passage
          ⊎ Came Envelope
          ⊎ Surveyed (List Offer) (List EngineCard) (List Metered)

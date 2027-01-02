@@ -6,7 +6,9 @@ gives Weight ⊎, Face ⊎, title, about, note, label, faint, meta, muted, headi
     otp, lettered, raised_card
 
 use client/icons (icon)
+use client/explaining (detailed)
 use client/menus (seams)
+use client/moving (growing_from)
 use client/parts (
     full, none, column, filling, growing, blank, behind, same, pressing, floating, voiced, acting,
     catching, headed_as, labelled)
@@ -271,19 +273,27 @@ menu : Tones × Text × F64 × F64 × List (Element Message) → Element Message
   t, key, width, down, lines ↦ menu_at t key width (Sides Auto (Pixels down) none Auto) lines
 
 menu_at : Tones × Text × F64 × Sides × List (Element Message) → Element Message
-  t, key, width, place, lines ↦ (catching
-      (floating
-          (box
-              (column {pinned = Some place, width = Pixels width, padding = even 6.0, shrink = 0.0})
-              [
-                  (box (column {width = full, most_height = Pixels most_menu, clips = True}) lines)
-                      {key = Some key, slides = Some (Slide False (_ ↦ []))},
-                  behind (edging t 10.4)]))
-      Stayed)
-      {
-          role = roles.Menu,
-          look = (_ ↦
-              look {fill = Some (raised t t.sheet 1.0), radii = same 10.4, halos = sheet_shade t})}
+  t, key, width, place, lines ↦ growing_from (0.0, 0.0)
+      ((catching
+          (floating
+              (box
+                  (column {
+                      pinned = Some place,
+                      width = Pixels width,
+                      padding = even 6.0,
+                      shrink = 0.0})
+                  [
+                      (box (column {width = full, most_height = Pixels most_menu, clips = True})
+                          lines)
+                          {key = Some key, slides = Some (Slide False (_ ↦ []))},
+                      behind (edging t 10.4)]))
+          Stayed)
+          {
+              role = roles.Menu,
+              look = (_ ↦ look {
+                  fill = Some (raised t t.sheet 1.0),
+                  radii = same 10.4,
+                  halos = sheet_shade t})})
 
 menu_line : Tones × Line → Element Message
   t, Choice name drawing is_grave message  ↦ (pressing
@@ -519,9 +529,13 @@ trouble : Tones × Text × Maybe Text × Bool × Message × List (Element Messag
                                   margin = Sides none (Pixels 8.0) none none})
                               (buttons
                                   ⧺ (detail ▷ (
-                                      Some _ ↦ [pressing (phrase "Details" (muted t words.caption))
+                                      Some more ↦ [pressing
+                                          (detailed t
+                                              (box (frame {shrink = 0.0}) [phrase "Details"
+                                                  (muted t words.caption)])
+                                              more)
                                           telling];
-                                      None   ↦ [])))]))
+                                      None      ↦ [])))]))
                       ⧺ ((detail, is_told) ▷ (
                           (Some more, True) ↦ [(box
                               (column {margin = Sides none (Pixels 8.0) none none})

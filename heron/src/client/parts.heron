@@ -1,5 +1,5 @@
 gives full, none, column, filling, cover, at, blank, behind, same, pressing, catching, voiced,
-    acting, unfolding_to, headed_as, labelled, growing, floating, below
+    acting, unfolding_to, headed_as, labelled, growing, floating, keyed, below
 
 use element (Element, Content, Mark, box)
 use role as roles
@@ -77,6 +77,9 @@ same : F64 → Radii
 below : ∀ M. F64 × Element M → Element M
   distance, element ↦
       element {frame = element.frame {margin = Sides none (Pixels distance) none none}}
+
+keyed : ∀ M. Text × Element M → Element M
+  name, element ↦ element {key = Some name}
 
 floating : ∀ M. Element M → Element M
   element ↦ element {floats = True}

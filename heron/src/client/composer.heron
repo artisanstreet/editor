@@ -9,9 +9,10 @@ use photo (Fit)
 use client/icons as icons
 use client/icons (icon, whole)
 use client/keycap (keycap)
-use client/moving (glimmering, spinning, growing_from)
+use client/explaining (detailed)
+use client/moving (glimmering, spinning, popping)
 use client/waiting (waiting_list)
-use client/parts (full, none, column, growing, behind, same, pressing, voiced)
+use client/parts (keyed, full, none, column, growing, behind, same, pressing, voiced)
 use client/shapes (tab_card, edged, polar_face, ridge, outside, rounded)
 use client/mentions/dressing (dressed)
 use client/mentions/view (mentions_menu)
@@ -47,7 +48,7 @@ fade : Colour × F64 × F64 → Paint
 
 composer : Tones × State → Element Message
   t, state ↦ (box (column {width = full, most_width = Pixels 768.0})
-      (latest t state ⧺ parted t state ⧺ [composing t state]))
+      (latest t state ⧺ parted t state ⧺ [keyed "composing" (composing t state)]))
       {
           measured = (_, height ↦ magnitude (height - state.composer_height) < 0.5 ▷ (
               True  ↦ None;
@@ -56,14 +57,14 @@ composer : Tones × State → Element Message
 
 latest : Tones × State → List (Element Message)
   t, state ↦ (state.is_adrift, state.place) ▷ (
-      (True, Reading _) ↦ [box
-          (frame {
-              width = full,
-              shrink = 0.0,
-              pack = AtMiddle,
-              padding = Sides none none none (Pixels 8.0)})
-          [growing_from (0.5, 0.5)
-              (voiced (round_button t icons.chevron_down Latest) "Jump to latest")]];
+      (True, Reading _) ↦ [keyed "latest"
+          (box
+              (frame {
+                  width = full,
+                  shrink = 0.0,
+                  pack = AtMiddle,
+                  padding = Sides none none none (Pixels 8.0)})
+              [popping (voiced (round_button t icons.chevron_down Latest) "Jump to latest")])];
       _                 ↦ [])
 
 parted : Tones × State → List (Element Message)
@@ -120,8 +121,8 @@ composing : Tones × State → Element Message
               (model_trigger t state config
                   ∷ (state.place ▷ (Starting ↦ [project_trigger t state]; _ ↦ []))
                   ⧺ (state.menu ▷ (
-                      Models _ _ ↦ [models_menu t state config];
-                      Projects   ↦ [projects_menu t state];
+                      Models _ _ ↦ [keyed "models menu" (models_menu t state config)];
+                      Projects   ↦ [keyed "projects menu" (projects_menu t state)];
                       _          ↦ [])))] ⧺ mentions_menu t state
           ⧺ [(box (column {padding = even 4.0}) [field t state]) {key = Some "body"}]))
       {
@@ -217,8 +218,12 @@ tile : Tones × Album × Enclosure → Element Message
 
 inside : Tones × Album × Enclosure → List (Element Message)
   t, album, one ↦ (one.load, one.is_image) ▷ (
-      (Spoilt _, _)           ↦
-          [pressing (phrase "Failed" (words.within words.caption t.danger)) (SentAgain one.id)];
+      (Spoilt why, _)         ↦ [pressing
+          (detailed t
+              (box (frame {width = full, height = full, align = Centred, pack = AtMiddle}) [phrase
+                  "Failed" (words.within words.caption t.danger)])
+              why)
+          (SentAgain one.id)];
       (Uploaded hash, _)      ↦ [voiced
           (pressing
               (behind (width, height ↦ shot_at album (picture_key hash thumb_edge) ▷ (

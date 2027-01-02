@@ -356,7 +356,6 @@ performed : Post × (Text × Text) × State → Task State ✗ Text needs Rehear
           (Identified (thread_here state ▷ (Some thread ↦ thread.project_id; None ↦ ""))
               (Badge True None (Some name) None None None)))
   desk, ("panel", _), state        ⇒ ⇒ stepped desk state PanelTurned
-  desk, ("dwelt", key), state      ⇒ ⇒ stepped desk state (Heard (Dwelt key))
   desk, ("visit", "usage"), state  ⇒ ⇒ stepped desk state (Visited Usage)
   desk, ("tokens", place), state   ⇒
     rows ← kept_file place

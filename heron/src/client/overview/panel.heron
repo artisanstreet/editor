@@ -6,15 +6,15 @@ use client/icons as icons
 use client/icons (icon)
 use client/meters (progress)
 use client/overview/agents (Card, card_of, target_of, task_of)
-use client/overview/cards (Side, agent_card, card_height, explained)
+use client/explaining (explained, hint_card)
+use client/overview/cards (agent_card)
 use client/overview/details (Details)
 use client/overview/facts (Facts, facts_of)
-use client/overview/hints (is_shown)
 use client/overview/inspector (inspector)
 use client/overview/progress (Stage, Section, Step, sections)
 use client/overview/rows (
-    away, command_label, dot, emblem, glyph, heading, hinted, item_row, key_row, label, opening,
-    rule, status_ink, struck_label, trailing)
+    command_label, dot, emblem, glyph, heading, item_row, key_row, label, opening, rule, status_ink,
+    struck_label, trailing)
 use client/pages/settings/kit (edge_bands)
 use client/parts (behind, column, filling, full, growing, none, same)
 use client/shapes (ridge)
@@ -40,7 +40,7 @@ panel : Tones × State × Thread × Details → Element Message
   t, state, thread, details ↦ facts_of state thread ▷ (facts ↦ state.panel ▷ (
       Outlined  ↦ seated 2.0 Leading
           (surface t (column {most_height = full, padding = even 6.0}) [
-              fixed t state facts,
+              fixed t facts,
               listing t state details]);
       Inspected ↦ seated 8.0 Stretched
           (surface t (column {height = full, clips = True, padding = even 12.0}) [inspector t state
@@ -64,16 +64,16 @@ surface : Tones × Frame × List (Element Message) → Element Message
           look = (_ ↦
               look {fill = Some (raised t t.card 1.0), radii = same 10.4, halos = rest_shade t})}
 
-fixed : Tones × State × Facts → Element Message
-  t, state, facts ↦ box (column {shrink = 0.0})
+fixed : Tones × Facts → Element Message
+  t, facts ↦ box (column {shrink = 0.0})
       (flat_map
               [
                   (icons.folder, "Project", facts.project),
                   (icons.device_laptop, "Machine", Some facts.machine),
                   (icons.git_branch, "Branch", facts.branch)]
               ((drawing, title, value) ↦ value ▷ (
-                  Some text ↦ [away state (fact t drawing title text)];
-                  None      ↦ [])) ⧺ [context t state facts.filled])
+                  Some text ↦ [fact t drawing title text];
+                  None      ↦ [])) ⧺ [context t facts.filled])
 
 fact : Tones × Drawing × Text × Text → Element Message
   t, drawing, title, value ↦ key_row [
@@ -81,23 +81,18 @@ fact : Tones × Drawing × Text × Text → Element Message
       box (frame {shrink = 0.0}) [label title t.muted],
       trailing value t.text]
 
-context : Tones × State × Maybe F64 → Element Message
-  t, state, filled ↦ hinted
-      (key_row
-          ([glyph t icons.arrows_horizontal, progress t (filled ▷ (Some used ↦ used; None ↦ 0.0))]
-              ⧺ shown state "context" (explained t (Under 36.0) "Context Window" (filled ▷ (
-                  Some used ↦ [
-                      ("The context window is ", False),
-                      (show_whole used ⧺ "%", True),
-                      (" full.", False)];
-                  None      ↦ [("Waiting for context usage.", False)])))))
-      "context"
+context : Tones × Maybe F64 → Element Message
+  t, filled ↦ explained
+      (key_row [
+          glyph t icons.arrows_horizontal,
+          progress t (filled ▷ (Some used ↦ used; None ↦ 0.0))])
+      (hint_card t "Context Window" (filled ▷ (
+          Some used ↦
+              [("The context window is ", False), (show_whole used ⧺ "%", True), (" full.", False)];
+          None      ↦ [("Waiting for context usage.", False)])))
 
 show_whole : F64 → Text
   value ↦ whole_part (nearest_whole value) ▷ (Some n ↦ decimal n; None ↦ "0")
-
-shown : State × Text × Element Message → List (Element Message)
-  state, key, card ↦ is_shown state.hint key ▷ (True ↦ [card]; False ↦ [])
 
 listing : Tones × State × Details → Element Message
   t, state, details ↦ rows ▷ (
@@ -109,24 +104,10 @@ listing : Tones × State × Details → Element Message
             steps     = sections summary,
             shells    = keep summary.terminals (terminal ↦ terminal.is_background),
             is_listed = summary.agents ≠ [] ∨ shells ≠ [],
-            above     = facts_height + total (map steps section_height) + rule_height,
-            rows      = flat_map steps (section ↦
-                    [away state (rule t 6.0), steps_of t state section])
-                ⧺ (is_listed ▷ (True ↦ [away state (rule t 6.0)]; False ↦ []))
-                ⧺ map (numbered summary.agents) (n, agent ↦
-                    agent_row t state (above + 36.0 * float (n + 1)) agent)
-                ⧺ (shells ▷ ([] ↦ []; _ ↦ [away state (background_heading t)]))
-                ⧺ map shells (shell ↦ away state (shell_row t shell))
-
-total : List F64 → F64
-  all ↦ fold all 0.0 (a, b ↦ a + b)
-
-facts_height = 128.0
-
-rule_height = 10.0
-
-section_height : Section → F64
-  section ↦ rule_height + 46.0 + 32.0 * float (#section.steps)
+            rows      = flat_map steps (section ↦ [rule t 6.0, steps_of t section])
+                ⧺ (is_listed ▷ (True ↦ [rule t 6.0]; False ↦ []))
+                ⧺ map summary.agents (agent_row t state)
+                ⧺ (shells ▷ ([] ↦ []; _ ↦ [background_heading t])) ⧺ map shells (shell_row t)
 
 background_heading : Tones → Element Message
   t ↦ box
@@ -138,20 +119,15 @@ background_heading : Tones → Element Message
           padding = Sides (Pixels 8.0) none (Pixels 8.0) none})
       [phrase "In the background" (words.within words.caption t.muted)]
 
-steps_of : Tones × State × Section → Element Message
-  t, state, section ↦ box (column {shrink = 0.0})
-      (away state (heading t section.title)
-          ∷ map (numbered section.steps) (n, step ↦
-              step_row t state (section.key ⧺ " " ⧺ decimal n) step))
+steps_of : Tones × Section → Element Message
+  t, section ↦
+      box (column {shrink = 0.0}) (heading t section.title ∷ map section.steps (step_row t))
 
-step_row : Tones × State × Text × Step → Element Message
-  t, state, key, step ↦ step.hint ▷ (
-      None               ↦ away state (indented step.is_nested (key_row (step_parts t step)));
-      Some (title, text) ↦ hinted
-          (key_row
-              (step_parts t step
-                  ⧺ shown state key (explained t (Under 36.0) title [(text, False)])))
-          key)
+step_row : Tones → (Step → Element Message)
+  t ↦ (step ↦ step.hint ▷ (
+      None               ↦ indented step.is_nested (key_row (step_parts t step));
+      Some (title, text) ↦
+          explained (key_row (step_parts t step)) (hint_card t title [(text, False)])))
 
 indented : Bool × Element Message → Element Message
   is_nested, row ↦ is_nested ▷ (
@@ -176,29 +152,21 @@ mark_glyph : Tones × Stage → List (Element Message)
   t, Broken    ↦ [icon icons.circle_x 16.0 t.failing]
   t, Dropped   ↦ [icon icons.circle_minus 16.0 t.muted]
 
-agent_row : Tones × State × F64 × InspectorAgent → Element Message
-  t, state, below, agent ↦ hinted
-      (item_row t 12.0
-          ([
+agent_row : Tones × State → (InspectorAgent → Element Message)
+  t, state ↦ (agent ↦
+      explained
+          (item_row t 12.0
+              [
                   emblem t agent,
                   box (growing {gap = Pixels 8.0, align = Centred}) [
                       box (frame {shrink = 0.0, most_width = Share 0.7, clips = True}) [label
                           agent.label t.text],
                       box growing [label (task_of agent) t.muted]],
                   dot (status_ink t agent.status) (agent.status = Running)]
-              ⧺ shown state key (agent_card t (side_for state below card) card))
-          (opening (target_of agent)))
-      key
-      where key  = "agent " ⧺ agent.id,
-            card = card_of agent state.book.offers
+              (opening (target_of agent)))
+          (agent_card t (card_of agent state.book.offers)))
 
-side_for : State × F64 × Card → Side
-  state, below, card ↦ state.spread ▷ ((_, height) ↦
-      56.0 + below + 4.0 + card_height card > height + 12.0 ▷ (
-          True  ↦ Over 40.0;
-          False ↦ Under 40.0))
-
-shell_row : Tones × InspectorTerminal → Element Message
-  t, shell ↦ key_row [
+shell_row : Tones → (InspectorTerminal → Element Message)
+  t ↦ (shell ↦ key_row [
       glyph t (shell.is_watch ▷ (True ↦ icons.eye; False ↦ icons.terminal)),
-      box growing [command_label t shell]]
+      box growing [command_label t shell]])

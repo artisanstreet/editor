@@ -20,7 +20,6 @@ use client/notices/warnings (WarningMessage)
 use client/notices/lost (arriving, lost)
 use client/overlays (overlays)
 use client/overview/panel (panel, has_room)
-use client/overview/rows (away)
 use client/parts (
     full, none, column, filling, cover, behind, same, pressing, voiced, acting, unfolding_to, at)
 use client/pages/pages (Page)
@@ -126,7 +125,7 @@ is_spread : (F64 × F64) × (F64 × F64) → Bool
 opened : Tones × State × Thread → Element Message
   t, state, thread ↦ (has_room state, state.book.page) ▷ (
       (True, Some found) ↦ box (filling {flow = frame.flow, align = Stretched}) [
-          away state (reading t state thread),
+          reading t state thread,
           panel t state thread found.details];
       _                  ↦ reading t state thread)
 

@@ -11,14 +11,13 @@ use client/menus (seams)
 use client/models/switching (Switch, Resolution, amount_of)
 use client/pages/pages (Page, PageMessage)
 use client/pages/usage/quotas (quotas)
-use client/pages/usage/state (UsageMessage)
 use client/pages/settings/account/state (is_local)
 use client/pages/settings/glyphs as glyphs
 use client/pages/settings/places as places
 use client/pages/settings/view as settings
 use client/moving (growing_from)
 use client/parts (
-    full, none, column, growing, cover, at, behind, same, pressing, floating, voiced, acting,
+    full, none, column, growing, cover, at, behind, same, pressing, floating, keyed, voiced, acting,
     catching)
 use client/shapes (ridge, pane)
 use client/sidebar/fold (is_open, shut_width)
@@ -39,6 +38,7 @@ use element (
     Element, Content, Mark, Paint, Halo, Look, Touch, Entry, Run, inherited, look, box, phrase)
 use flex (Pack)
 use geometry (Rect)
+use perch (under)
 use photo (Photo, Fit)
 use std/number/float (maximum, minimum)
 use layout (Length, Sides, Align, Frame, frame, even)
@@ -49,22 +49,27 @@ use text/paragraph (Flowing)
 use vector/drawing (Drawing)
 
 overlays : Tones × State → List (Element Message)
-  t, state ↦ (state.settings ▷ (True ↦ [floating (settings.view t state)]; False ↦ []))
-      ⧺ menu_over t state ⧺ (state.naming ▷ (Some naming ↦ [renaming t naming]; None ↦ []))
-      ⧺ (state.enlarged ▷ (Some exhibit ↦ [viewer t state exhibit]; None ↦ []))
-      ⧺ (state.palette ▷ (Some palette ↦ [palette_dialog t state palette]; None ↦ []))
-      ⧺ (state.switching ▷ (Some due ↦ [warning t due]; None ↦ []))
-      ⧺ (state.lost ▷ (Some (path, why) ↦ [missing t path why]; None ↦ []))
+  t, state ↦ (state.settings ▷ (
+          True  ↦ [keyed "settings" (floating (settings.view t state))];
+          False ↦ [])) ⧺ menu_over t state
+      ⧺ (state.naming ▷ (Some naming ↦ [keyed "naming" (renaming t naming)]; None ↦ []))
+      ⧺ (state.enlarged ▷ (Some exhibit ↦ [keyed "viewer" (viewer t state exhibit)]; None ↦ []))
+      ⧺ (state.palette ▷ (
+          Some palette ↦ [keyed "palette" (palette_dialog t state palette)];
+          None         ↦ []))
+      ⧺ (state.switching ▷ (Some due ↦ [keyed "warning" (warning t due)]; None ↦ []))
+      ⧺ (state.lost ▷ (Some (path, why) ↦ [keyed "missing" (missing t path why)]; None ↦ []))
 
 menu_over : Tones × State → List (Element Message)
   t, state ↦ state.menu ▷ (
       AboutOwner                    ↦ [owner_menu t state];
       AboutThread id place          ↦ find state.book.threads id ▷ (
-          Some thread ↦ [sheet_at t place (thread_lines t state.book thread)];
+          Some thread ↦ [sheet_at t ("menu of " ⧺ id) place (thread_lines t state.book thread)];
           None        ↦ []);
-      AboutTint value place         ↦ [sheet_at t place (tint_lines t value)];
+      AboutTint value place         ↦ [sheet_at t ("menu of " ⧺ value) place (tint_lines t value)];
       AboutProject id place is_sure ↦ find_first state.book.projects (p ↦ p.id = id) ▷ (
-          Some project ↦ [sheet_at t place (project_lines t project place is_sure)];
+          Some project ↦
+              [sheet_at t ("menu of " ⧺ id) place (project_lines t project place is_sure)];
           None         ↦ []);
       _                             ↦ [])
 
@@ -104,19 +109,20 @@ project_lines : Tones × Project × (F64 × F64) × Bool → List (Element Messa
       divider t,
       grave t "Remove" icons.trash (Forgot project.id)]
 
-sheet_at : Tones × (F64 × F64) × List (Element Message) → Element Message
-  t, (x, y), children ↦ growing_from (0.0, 0.0)
+sheet_at : Tones × Text × (F64 × F64) × List (Element Message) → Element Message
+  t, name, place, children ↦ (growing_from (0.0, 0.0)
       (floating
           (menu_card t 10.4 (sheet_shade t) t.sheet
               (column {
-                  pinned = Some (at x y),
+                  pinned = Some (at 0.0 0.0),
                   width = Pixels 210.0,
                   padding = even 6.0,
                   shrink = 0.0})
-              children))
+              children)))
+      {key = Some name, perches = Some (under {align = Leading, gap = 0.0, spot = Some place})}
 
 owner_menu : Tones × State → Element Message
-  t, state ↦ growing_from (0.0, 1.0)
+  t, state ↦ (growing_from (0.0, 1.0)
       (floating
           (menu_card t 10.4 (sheet_shade t) t.sheet
               (column {
@@ -124,25 +130,17 @@ owner_menu : Tones × State → Element Message
                   width = Pixels 316.0,
                   padding = even 6.0,
                   shrink = 0.0})
-              (map
-                      [
-                          owner_line t state.owner,
-                          wide_divider t,
-                          option t "Theme" (t.mode ▷ (Dark ↦ icons.moon; Light ↦ icons.sun))
-                              Flipped,
-                          option t "Settings" icons.settings (Visited Settings),
-                          wide_divider t]
-                      (element ↦ away state element)
-                  ⧺ (quotas t state ▷ ([] ↦ []; rows ↦ rows ⧺ [away state (wide_divider t)]))
+              ([
+                      owner_line t state.owner,
+                      wide_divider t,
+                      option t "Theme" (t.mode ▷ (Dark ↦ icons.moon; Light ↦ icons.sun)) Flipped,
+                      option t "Settings" icons.settings (Visited Settings),
+                      wide_divider t] ⧺ (quotas t state ▷ ([] ↦ []; rows ↦ rows ⧺ [wide_divider t]))
                   ⧺ (is_local state.pages.settings.account ▷ (
                       True  ↦ [];
-                      False ↦ [away state (option t "Sign out" glyphs.logout Departed)])))))
+                      False ↦ [option t "Sign out" glyphs.logout Departed]))))))
+      {key = Some "owner menu"}
       where left = is_open state.sidebar ▷ (True ↦ 8.0; False ↦ (shut_width - 40.0) * 0.5)
-
-away : State × Element Message → Element Message
-  state, element ↦ state.pages.usage.hovered ▷ (
-      Some _ ↦ element {entered = Some (Paged (ToUsage (Hovered None)))};
-      None   ↦ element)
 
 owner_line : Tones × Owner → Element Message
   t, owner ↦ (acting

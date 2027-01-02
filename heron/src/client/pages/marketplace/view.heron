@@ -1,10 +1,11 @@
 gives view
 
 use client/pages/settings/places as places
-use api/engine (EngineId, engine_name)
+use api/engine (EngineId, display_name, engine_name)
 use api/skill (CatalogSkill, SkillEngineState, SkillEngineStatus, SkillOrigin)
 use client/buttons (Weight, button, pictured, subtle)
 use client/carved (switch)
+use client/explaining (pointed_out)
 use client/forge/book (Book)
 use client/icons as icons
 use client/icons (icon, whole)
@@ -240,8 +241,11 @@ description : Tones × Item → Element Message
                   align = Baseline,
                   gap = Pixels 8.0})
               [
-                  box (frame {most_width = Share 0.6, least_width = none}) [phrase (item_name item)
-                      (words.label {weight = Some 500, flowing = Some Trimmed})],
+                  pointed_out t
+                      (box (frame {most_width = Share 0.6, least_width = none}) [phrase
+                          (item_name item)
+                          (words.label {weight = Some 500, flowing = Some Trimmed})])
+                      (item_name item),
                   dimmed t (meta_of item)]]
           ⧺ (detail_of item ▷ ("" ↦ []; detail ↦ [under [dimmed t detail]]))
           ⧺ (attention_of item ▷ (Some why ↦ [under [warning t why]]; None ↦ [])))
@@ -265,9 +269,25 @@ engine_marks : Tones × Item → List (Element Message)
   _, _            ↦ []
 
 engine_mark : Tones × SkillEngineState → Element Message
-  t, state ↦ (box (frame {shrink = 0.0}) [emblem t state.engine]) {
-      look = (_ ↦ look {
-          opacity = state.status = Synced ∨ state.status = Native ▷ (True ↦ 1.0; False ↦ 0.35)})}
+  t, state ↦ (pointed_out t (box (frame {shrink = 0.0}) [emblem t state.engine])
+      (standing_of state))
+      {
+          look = (_ ↦ look {
+              opacity = state.status = Synced ∨ state.status = Native ▷ (
+                  True  ↦ 1.0;
+                  False ↦ 0.35)})}
+
+standing_of : SkillEngineState → Text
+  state ↦ display_name state.engine ⧺ " · "
+      ⧺ (state.status ▷ (
+          Synced       ↦ "Synced";
+          Native       ↦ "Quarantined from it";
+          Off          ↦ "Off";
+          EngineAbsent ↦ "Not installed";
+          Unavailable  ↦ "Unavailable";
+          Conflict     ↦ "Conflict";
+          NotPresent   ↦ "Didn't have it";
+          _            ↦ "Failed")) ⧺ (state.reason ▷ (Some reason ↦ "\n" ⧺ reason; None ↦ ""))
 
 emblem : Tones × EngineId → Element Message
   _, Claude       ↦ whole icons.claude 16.0
