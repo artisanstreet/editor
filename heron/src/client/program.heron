@@ -33,8 +33,11 @@ tone_of : State → Maybe Bool
       _            ↦ None)
 
 service : Errand → Maybe SystemAsk
-  PickProject  ↦ Some PickFolder
-  _            ↦ None
+  PickProject      ↦ Some PickFolder
+  Browse url       ↦ Some (OpenLink url)
+  Reveal path      ↦ Some (ShowFile path)
+  PutOnBoard text  ↦ Some (CopyText text)
+  _                ↦ None
 
 struck : State × Stroke → Maybe Message
   state, stroke  ↦ Some Dismissed   when stroke.key = "escape" ∧ is_covered state
@@ -48,7 +51,9 @@ struck_on : State × Page × Stroke → Maybe Message
           None         ↦ None))
 
 is_covered : State → Bool
-  state ↦ (state.menu, state.naming, state.settings) ▷ ((Shut, None, False) ↦ False; _ ↦ True)
+  state ↦ (state.menu, state.naming, state.settings, state.lost) ▷ (
+      (Shut, None, False, None) ↦ False;
+      _                         ↦ True)
 
 connected : Text × Text × Mailbox Errand × Mailbox Message → Task 𝟙 needs Connecting
   folder, ae, errands, news ⇒

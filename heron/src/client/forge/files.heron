@@ -1,0 +1,47 @@
+gives Seeking, located
+
+use client/forge/book (News)
+use client/forge/link (Link)
+use std/encoding/percent (from_percent)
+use std/system/file (link_facts)
+use std/text/text (starts_with)
+use trouble (reason)
+
+ports Seeking = link_facts
+
+located : Link × Text × Maybe Text → Task News needs Seeking
+  link, path, folder ⇒
+    chosen = (is_here link.address, whole path folder) ▷ (
+        (False, _)         ↦
+            answer (Lost path (path ⧺ " is on " ⧺ link.name ⧺ ", not on this computer."));
+        (_, None)          ↦
+            answer (Lost path (path ⧺ " is relative and its thread has no project folder."));
+        (True, Some place) ↦ first_standing path [place, decoded place])
+    ⇒ chosen
+
+decoded : Text → Text
+  place ↦ from_percent place ▷ (found ↦ found; ✗ _ ↦ place)
+
+first_standing : Text × List Text → Task News needs Seeking
+  path, []            ⇒ ! Lost path (path ⧺ " doesn't exist anymore.")
+  path, place ∷ rest  ⇒ ⇒ place
+      @ link_facts
+      ▷ (
+          _          ⇒ answer (Located place);
+          ✗ NoFile _ ⇒ first_standing path rest;
+          ✗ why      ⇒ answer (Lost path (path ⧺ " couldn't be read: " ⧺ reason why ⧺ ".")))
+
+whole : Text × Maybe Text → Maybe Text
+  path, folder  ↦ Some path   when starts_with path "/"
+  path, folder  ↦ folder ▷ (Some place ↦ Some (place ⧺ "/" ⧺ path); None ↦ None)
+
+is_here : Text → Bool
+  address ↦
+      starts_with address "127." ∨ starts_with address "localhost:" ∨ starts_with address "[::1]"
+
+test is_here from "RFC 1122 3.2.1.3 and RFC 4291 2.5.3"
+  "127.0.0.1:7777"           ↦ True
+  "localhost:7777"           ↦ True
+  "[::1]:7777"               ↦ True
+  "192.168.1.5:7777"         ↦ False
+  "studio.example.com:1234"  ↦ False

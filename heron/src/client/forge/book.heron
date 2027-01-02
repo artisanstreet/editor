@@ -59,6 +59,9 @@ News     = Loaded Book
          ⊎ Taken Text
          ⊎ Matched Text (List Hit)
          ⊎ TurnedDown Text Text
+         ⊎ Rested Text
+         ⊎ Located Text
+         ⊎ Lost {path : Text, why : Text}
 
 Snapshot = Snapshot {
     head : ℤ,

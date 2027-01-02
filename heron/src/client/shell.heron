@@ -120,7 +120,7 @@ transcript : Tones × State × Thread → Element Message
               shrink = 0.0,
               margin = Sides none (Pixels (-10.0)) none none,
               padding = Sides (Pixels 24.0) none (Pixels 24.0) (Pixels 191.0)})
-          (lines t state.deliveries (state.book.page ▷ (
+          (lines t state (state.book.page ▷ (
               Some found ↦ rows_of thread found state.unfolded state.now;
               None       ↦ [])))])
       {

@@ -4,6 +4,7 @@ gives mode_here, State ⊎, Place ⊎, Menu ⊎, Naming ⊎, Message ⊎, first,
 use api/change (Change, Envelope)
 use api/engine (EngineId)
 use api/thread (Config, Thread, is_unread)
+use client/talk/targets (Target)
 use client/asking (
     Ask, Sheet, Delivery, Verdict, blank, asks_in, ask_here, question_here, answered, ticked,
     went_back, is_last, waived, draft_key)
@@ -33,6 +34,7 @@ Menu    = Shut
         ⊎ Projects
         ⊎ AboutOwner
         ⊎ AboutThread {id : Text, at : F64 × F64}
+        ⊎ AboutTint {value : Text, at : F64 × F64}
         ⊎ AboutProject {id : Text, at : F64 × F64, is_sure : Bool}
 Naming  = Naming {thread : Text, title : Text}
 State   = State {
@@ -56,7 +58,9 @@ State   = State {
     pages : Pages,
     settings : Bool,
     now : ℤ,
-    trouble : Maybe Text}
+    trouble : Maybe Text,
+    copied : Maybe Text,
+    lost : Maybe (Text × Text)}
 Message = Heard News
         ⊎ Picked Text
         ⊎ Renewed
@@ -92,9 +96,11 @@ Message = Heard News
         ⊎ Resent
         ⊎ TurnedTo Text
         ⊎ Ruled Text Decision
+        ⊎ Followed Target
+        ⊎ Copied {key : Text, text : Text}
 
 first : State = State True nobody (Obj []) no_book Starting empty empty None Shut empty empty empty
-    None False "" [] None pages.first False 0 None
+    None False "" [] None pages.first False 0 None None None
 
 visited : State × Page → State × List Errand
   state, page ↦ paged (state {menu = Shut}) (pages.opened state.pages state.book page)
@@ -215,10 +221,11 @@ taken : State × Message → State × List Errand
   state, Housed project         ↦ (state {project = Some project, menu = Shut}, [])
   state, Sought                 ↦ (state {menu = Shut}, [PickProject])
   state, Founded path           ↦ (state, [Found path])
-  state, Dismissed              ↦ (state.menu, state.naming, state.settings) ▷ (
-      (Shut, None, True) ↦
+  state, Dismissed              ↦ (state.lost, state.menu, state.naming, state.settings) ▷ (
+      (Some _, _, _, _)        ↦ (state {lost = None}, []);
+      (None, Shut, None, True) ↦
           paged (state {settings = False}) (pages.left state.pages state.book state.now Settings);
-      _                  ↦ (state {menu = Shut, naming = None}, []))
+      _                        ↦ (state {menu = Shut, naming = None}, []))
   state, Stayed                 ↦ (state, [])
   state, Neared                 ↦ reached state
   state, Shaded is_dark         ↦ (state {is_dark}, [])
@@ -265,6 +272,17 @@ taken : State × Message → State × List Errand
       None     ↦ (state, []))
   state, TurnedTo item          ↦ (state {asked = Some item}, [])
   state, Ruled item decision    ↦ sending state item (Decided decision)
+  state, Followed (Page url)    ↦ (state, [Browse url])
+  state, Followed (File path)   ↦ (state, [Locate path (folder_here state)])
+  state, Copied key text        ↦
+      (state {menu = Shut, copied = Some key}, [PutOnBoard text, Rest key])
+
+folder_here : State → Maybe Text
+  state ↦ thread_here state ▷ (
+      Some thread ↦ find_first state.book.projects (project ↦ project.id = thread.project_id) ▷ (
+          Some project ↦ Some project.path;
+          None         ↦ None);
+      None        ↦ None)
 
 moved : State → State
   state ↦ state {
@@ -345,6 +363,10 @@ told : State × News → State × List Errand
       (state {deliveries = put state.deliveries item Delivered}, [])
   state, TurnedDown item why         ↦
       (state {deliveries = put state.deliveries item (Returned why)}, [])
+  state, Rested key                  ↦
+      (state {copied = state.copied = Some key ▷ (True ↦ None; False ↦ state.copied)}, [])
+  state, Located path                ↦ (state, [Reveal path])
+  state, Lost path why               ↦ (state {lost = Some (path, why)}, [])
   state, Refused why                 ↦ (state {trouble = Some why}, [])
   state, Loaded _                    ↦ loaded (state {trouble = None, reaching = False})
   state, Rejoined                    ↦ paced (state {trouble = None, reaching = False})

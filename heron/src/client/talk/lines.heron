@@ -8,7 +8,7 @@ use client/icons as icons
 use client/icons (icon)
 use client/parts (full, none, column, growing, behind, same, pressing)
 use client/shapes (bubble, edged, rounded)
-use client/state (Message)
+use client/state (State, Message)
 use client/talk/prose (prose)
 use client/talk/requests (Permit, Exchange)
 use client/talk/turns (Row, Block, Fold, Ailment)
@@ -26,27 +26,27 @@ use std/text/text (characters, from_characters)
 use text/paragraph (Flowing)
 use vector/drawing (Drawing, Inking)
 
-lines : Tones × Map Text Delivery × List Row → List (Element Message)
-  t, deliveries, rows ↦ map rows (row ↦
+lines : Tones × State × List Row → List (Element Message)
+  t, state, rows ↦ map rows (row ↦
       (box (frame {width = full, shrink = 0.0, padding = Sides none (Pixels row.gap) none none}) [block
-          t deliveries row.block])
+          t state row])
           {key = Some row.key})
 
-block : Tones × Map Text Delivery × Block → Element Message
-  t, _, Prompted text              ↦ prompt t text
-  t, _, Replied text               ↦ prose t text
-  t, _, Headed turn title fold     ↦ heading t turn title fold
-  t, _, Acted kind words           ↦ box (frame {width = full, align = Centred, gap = Pixels 4.0}) [
-      icon (picture kind) 16.0 t.muted,
-      counted t words]
-  t, _, Ailing ailment             ↦ card t ailment
-  t, _, Remarked text              ↦
-      marked t icons.info_circle text (words.within words.label t.muted)
-  t, _, Tidied is_ongoing          ↦ tidied t is_ongoing
-  t, _, Waiting words              ↦
-      (phrase words ((muted t) {flowing = Some Trimmed})) {frame = growing}
-  t, deliveries, Approving permit  ↦ permission t (find deliveries permit.item) permit
-  t, _, Discussed exchanges        ↦ discussion t exchanges
+block : Tones × State × Row → Element Message
+  t, state, Row key _ shown ↦ shown ▷ (
+      Prompted text          ↦ prompt t text;
+      Replied text           ↦ prose t state.copied key text;
+      Headed turn title fold ↦ heading t turn title fold;
+      Acted kind words       ↦ box (frame {width = full, align = Centred, gap = Pixels 4.0}) [
+          icon (picture kind) 16.0 t.muted,
+          counted t words];
+      Ailing ailment         ↦ card t ailment;
+      Remarked text          ↦ marked t icons.info_circle text (words.within words.label t.muted);
+      Tidied is_ongoing      ↦ tidied t is_ongoing;
+      Waiting words          ↦
+          (phrase words ((muted t) {flowing = Some Trimmed})) {frame = growing};
+      Approving permit       ↦ permission t (find state.deliveries permit.item) permit;
+      Discussed exchanges    ↦ discussion t exchanges)
 
 muted : Tones → Lettering
   t ↦ words.within words.prose t.muted

@@ -1,0 +1,378 @@
+gives Tint ⊎, Notation ⊎, tint_in, colour_of, notations, label_of, written_as, tints_in
+
+use colour (Colour, lab_of, linear_of)
+use std/data/list (drop)
+use std/data/set (has, set_from)
+use std/encoding/hex (from_hex)
+use std/format/scan (byte_at, first_place, text_between)
+use std/number/elementary (arctan2, cos, pi, pow, sin)
+use std/number/float (magnitude, maximum, minimum, read_float)
+use std/number/integer (smaller)
+use std/text/text (
+    characters, from_characters, ends_with, holds, lower, pad_start, replace, split_once, trim,
+    words)
+
+Tint     = Tint {red : F64, green : F64, blue : F64, alpha : F64}
+Notation = Hex ⊎ Rgb ⊎ Hsl ⊎ Lch ⊎ Lab ⊎ Wide
+Three    = (F64 × F64 × F64)
+
+notations = [Hex, Rgb, Hsl, Lch, Lab, Wide]
+
+label_of : Notation → Text
+  Hex   ↦ "HEX"
+  Rgb   ↦ "RGB"
+  Hsl   ↦ "HSL"
+  Lch   ↦ "OKLCH"
+  Lab   ↦ "OKLab"
+  Wide  ↦ "Display P3"
+
+colour_of : Tint → Colour
+  Tint r g b a ↦ Srgba (held r) (held g) (held b) (held a)
+
+held : F64 → F64
+  x ↦ minimum 1.0 (maximum 0.0 x)
+
+tint_in : Text → Maybe Tint
+  text ↦ lower (trim text) ▷ (text ↦ split_once text "#" ▷ (
+      Some ("", digits) ↦ hexed digits;
+      _                 ↦ split_once text "(" ▷ (
+          Some (name, rest) ↦ split_once rest ")" ▷ (
+              Some (inside, "") ↦ worked name (parted inside);
+              _                 ↦ None);
+          None              ↦ None)))
+
+hexed : Text → Maybe Tint
+  digits ↦ from_hex (#(bytes digits) < 5 ▷ (
+          True  ↦ join (map (characters digits) (c ↦ from_characters [c, c])) "";
+          False ↦ digits))
+      ▷ (
+          found ↦ #found ▷ (
+              3 ↦ Some (Tint (part found 0) (part found 1) (part found 2) 1.0);
+              4 ↦ Some (Tint (part found 0) (part found 1) (part found 2) (part found 3));
+              _ ↦ None);
+          ✗ _   ↦ None)
+
+part : Array Byte × ℤ → F64
+  found, at ↦ float (byte_at found at) / 255.0
+
+parted : Text → List Text
+  text ↦ words (replace (replace text "," " ") "/" " ")
+
+worked : Text × List Text → Maybe Tint
+  "color", space ∷ rest  ↦ numbers rest [1.0, 1.0, 1.0] ▷ (
+      Some (found, alpha) ↦ space ▷ (
+          "srgb"        ↦ Some (tinted found alpha);
+          "srgb-linear" ↦ Some (tinted (each found curved) alpha);
+          "display-p3"  ↦ Some (tinted (from_wide found) alpha);
+          _             ↦ None);
+      None                ↦ None)
+  name, parts            ↦ kind_of name ▷ (
+      None                 ↦ None;
+      Some (wholes, build) ↦ numbers parts wholes ▷ (
+          Some (found, alpha) ↦ Some (tinted (build found) alpha);
+          None                ↦ None))
+
+tinted : Three × F64 → Tint
+  (r, g, b), alpha ↦ Tint r g b (held alpha)
+
+kind_of : Text → Maybe (List F64 × (Three → Three))
+  "rgb"    ↦ in_bytes_each
+  "rgba"   ↦ in_bytes_each
+  "hsl"    ↦ Some ([360.0, 100.0, 100.0], from_hsl)
+  "hsla"   ↦ Some ([360.0, 100.0, 100.0], from_hsl)
+  "hwb"    ↦ Some ([360.0, 100.0, 100.0], from_hwb)
+  "lab"    ↦ Some ([100.0, 125.0, 125.0], from_lab)
+  "lch"    ↦ Some ([100.0, 150.0, 360.0], ((l, c, h) ↦ from_lab (turned (l, c, h))))
+  "oklab"  ↦ Some ([1.0, 0.4, 0.4], from_oklab)
+  "oklch"  ↦ Some ([1.0, 0.4, 360.0], ((l, c, h) ↦ from_oklab (turned (l, c, h))))
+  _        ↦ None
+
+in_bytes_each : Maybe (List F64 × (Three → Three)) =
+    Some ([255.0, 255.0, 255.0], (found ↦ each found (x ↦ held (x / 255.0))))
+
+numbers : List Text × List F64 → Maybe (Three × F64)
+  a ∷ b ∷ c ∷ rest, [x, y, z]  ↦ (amount a x, amount b y, amount c z, opacity rest) ▷ (
+      (Some a, Some b, Some c, Some alpha) ↦ Some ((a, b, c), alpha);
+      _ ↦ None)
+  _, _                         ↦ None
+
+opacity : List Text → Maybe F64
+  []      ↦ Some 1.0
+  [text]  ↦ amount text 1.0
+  _       ↦ None
+
+amount : Text × F64 → Maybe F64
+  "none", _    ↦ Some 0.0
+  text, whole  ↦ (split_once text "%", split_once text "deg") ▷ (
+      (Some (number, ""), _) ↦ scaled number (whole / 100.0);
+      (_, Some (number, "")) ↦ scaled number 1.0;
+      _                      ↦ scaled text 1.0)
+
+scaled : Text × F64 → Maybe F64
+  text, by ↦ read_float (pointed text) ▷ (x ↦ Some (x * by); ✗ _ ↦ None)
+
+pointed : Text → Text
+  text ↦ split_once text "." ▷ (
+      Some ("", rest)  ↦ "0." ⧺ rest;
+      Some ("-", rest) ↦ "-0." ⧺ rest;
+      _                ↦ text)
+
+each : Three × (F64 → F64) → Three
+  (a, b, c), change ↦ (change a, change b, change c)
+
+curved : F64 → F64
+  x  ↦ 0.0 - curved_up (0.0 - x)   when x < 0.0
+  x  ↦ curved_up x
+
+curved_up : F64 → F64
+  x  ↦ x * 12.92   when x ≤ 0.0031308
+  x  ↦ 1.055 * pow x (1.0 / 2.4) - 0.055
+
+straight : F64 → F64
+  x  ↦ 0.0 - straight_up (0.0 - x)   when x < 0.0
+  x  ↦ straight_up x
+
+straight_up : F64 → F64
+  x  ↦ x / 12.92   when x ≤ 0.04045
+  x  ↦ pow ((x + 0.055) / 1.055) 2.4
+
+from_hsl : Three → Three
+  (h, s, l) ↦
+      hue_part (h / 360.0) ▷ (turn ↦
+      held (s / 100.0) ▷ (s ↦
+      held (l / 100.0) ▷ (l ↦ (channel turn s l 0.0, channel turn s l 8.0, channel turn s l 4.0))))
+
+hue_part : F64 → F64
+  x ↦ x - floor x
+
+channel : F64 × F64 × F64 × F64 → F64
+  turn, s, l, n ↦
+      l - s * minimum l (1.0 - l) * maximum (-1.0) (minimum (minimum (k - 3.0) (9.0 - k)) 1.0)
+      where place = n + turn * 12.0,
+            k     = place - floor (place / 12.0) * 12.0
+
+from_hwb : Three → Three
+  (h, white, black) ↦ white + black ≥ 100.0 ▷ (
+      True  ↦ white / (white + black) ▷ (grey ↦ (grey, grey, grey));
+      False ↦ each (from_hsl (h, 100.0, 50.0)) (x ↦
+          x * (1.0 - white / 100.0 - black / 100.0) + white / 100.0))
+
+turned : Three → Three
+  (l, c, h) ↦ (l, c * cos (h * pi / 180.0), c * sin (h * pi / 180.0))
+
+from_oklab : Three → Three
+  found ↦ each (linear_of found) curved
+
+from_lab : Three → Three
+  (l, a, b) ↦ each
+      (
+          3.1341359569958707 * x - 1.6173863321612538 * y - 0.4906619460083532 * z,
+          1.916254567259524 * y - 0.978795502912089 * x + 0.03344273116131949 * z,
+          0.07195537988411677 * x - 0.2289768264158322 * y + 1.405386058324125 * z)
+      curved
+      where high = (l + 16.0) / 116.0,
+            x    = unbent (high + a / 500.0) * 0.9642956764295677,
+            y    = unbent high,
+            z    = unbent (high - b / 200.0) * 0.8251046025104602
+
+unbent : F64 → F64
+  x  ↦ x * x * x   when x > 6.0 / 29.0
+  x  ↦ (116.0 * x - 16.0) / 903.2962962962963
+
+from_wide : Three → Three
+  found ↦ each found straight ▷ ((r, g, b) ↦
+      each
+          (
+              1.2249401762805598 * r - 0.22494017628055996 * g,
+              1.0420569547096881 * g - 0.042056954709688163 * r,
+              1.0982736001409663 * b - 0.019637554590334432 * r - 0.07863604555063189 * g)
+          curved)
+
+to_wide : Three → Three
+  found ↦ each found straight ▷ ((r, g, b) ↦
+      each
+          (
+              0.8224619687143623 * r + 0.17753803128563775 * g,
+              0.033194198850961 * r + 0.966805801149039 * g,
+              0.01708263102815 * r + 0.0723974406637 * g + 0.9105199286991 * b)
+          curved)
+
+to_hsl : Three → Three
+  (r, g, b) ↦ (hue, share, l)
+      where high  = maximum r (maximum g b),
+            low   = minimum r (minimum g b),
+            span  = high - low,
+            l     = (high + low) / 2.0,
+            share = span < 1.0e-9 ▷ (True ↦ 0.0; False ↦ span / (1.0 - magnitude (2.0 * l - 1.0))),
+            hue   = span < 1.0e-9 ▷ (
+                True  ↦ 0.0;
+                False ↦ high ≤ r ▷ (
+                    True  ↦ hue_part ((g - b) / span / 6.0) * 360.0;
+                    False ↦ high ≤ g ▷ (
+                        True  ↦ ((b - r) / span + 2.0) * 60.0;
+                        False ↦ ((r - g) / span + 4.0) * 60.0)))
+
+written_as : Tint × Notation → Text
+  Tint r g b alpha, notation ↦ notation ▷ (
+      Hex  ↦ "#" ⧺ pair r ⧺ pair g ⧺ pair b ⧺ (see_through ▷ (True ↦ pair alpha; False ↦ ""));
+      Rgb  ↦ "rgb(" ⧺ trimmed (held r * 255.0) 0 ⧺ " " ⧺ trimmed (held g * 255.0) 0 ⧺ " "
+          ⧺ trimmed (held b * 255.0) 0 ⧺ veil ⧺ ")";
+      Hsl  ↦ to_hsl (held r, held g, held b) ▷ ((h, s, l) ↦
+          "hsl(" ⧺ trimmed h 0 ⧺ " " ⧺ trimmed (s * 100.0) 0 ⧺ "% " ⧺ trimmed (l * 100.0) 0 ⧺ "%"
+              ⧺ veil ⧺ ")");
+      Lch  ↦ lab ▷ ((l, a, b) ↦
+          "oklch(" ⧺ trimmed l 3 ⧺ " " ⧺ trimmed (pow (a * a + b * b) 0.5) 3 ⧺ " "
+              ⧺ trimmed
+                  (a * a + b * b < 1.0e-9 ▷ (
+                      True  ↦ 0.0;
+                      False ↦ hue_part (arctan2 b a / (2.0 * pi)) * 360.0))
+                  1 ⧺ veil ⧺ ")");
+      Lab  ↦ lab ▷ ((l, a, b) ↦
+          "oklab(" ⧺ trimmed l 3 ⧺ " " ⧺ trimmed a 3 ⧺ " " ⧺ trimmed b 3 ⧺ veil ⧺ ")");
+      Wide ↦ to_wide (r, g, b) ▷ ((r, g, b) ↦
+          "color(display-p3 " ⧺ trimmed r 3 ⧺ " " ⧺ trimmed g 3 ⧺ " " ⧺ trimmed b 3 ⧺ veil ⧺ ")"))
+      where see_through = alpha < 0.9999,
+            veil        = see_through ▷ (True ↦ " / " ⧺ trimmed alpha 3; False ↦ ""),
+            lab         = lab_of (each (r, g, b) straight)
+
+pair : F64 → Text
+  x ↦ whole_of (held x * 255.0) ▷ (n ↦ hex_digit (n / 16) ⧺ hex_digit (n mod 16))
+
+whole_of : F64 → ℤ
+  x ↦ whole_part (floor (x + 0.5)) ▷ (Some n ↦ n; None ↦ 0)
+
+hex_digit : ℤ → Text
+  n ↦ text_between (bytes "0123456789abcdef") n (n + 1)
+
+trimmed : F64 × ℤ → Text
+  value, places ↦ (value < 0.0 ∧ n > 0 ▷ (True ↦ "-"; False ↦ "")) ⧺ decimal (n / unit)
+      ⧺ (places = 0 ∨ rest = "" ▷ (True ↦ ""; False ↦ "." ⧺ rest))
+      where unit = (places ▷ (0 ↦ 1; 1 ↦ 10; _ ↦ 1000)),
+            n    = whole_of (magnitude value * float unit),
+            rest = without_zeros (pad_start (decimal (n mod unit)) places '0')
+
+without_zeros : Text → Text
+  trust finishes
+  text  ↦ ends_with text "0" ▷ (
+      True  ↦ without_zeros (text_between (bytes text) 0 (#(bytes text) - 1));
+      False ↦ text)
+
+names = set_from ["rgb", "rgba", "hsl", "hsla", "hwb", "lab", "lch", "oklab", "oklch", "color"]
+
+most_bytes = 96
+
+tints_in : Text × Bool → List (ℤ × ℤ)
+  text, in_code ↦ holds text "#" ∨ holds text "(" ▷ (
+      True  ↦ found_in (bytes text) in_code 0 [];
+      False ↦ [])
+
+found_in : Array Byte × Bool × ℤ × List (ℤ × ℤ) → List (ℤ × ℤ)
+  trust finishes
+  src, in_code, at, done  ↦ reverse done   when at ≥ #src
+  src, in_code, at, done  ↦ byte_at src at ▷ (b ↦ after_word src at ▷ (
+      True  ↦ found_in src in_code (at + 1) done;
+      False ↦ b = 35 ▷ (
+          True  ↦ digits_end src (at + 1) ▷ (end ↦
+              found_in src in_code (larger end (at + 1)) (is_plausible src at end in_code ▷ (
+                  True  ↦ (at, end) ∷ done;
+                  False ↦ done)));
+          False ↦ is_letter b ▷ (
+              False ↦ found_in src in_code (at + 1) done;
+              True  ↦ name_end src at ▷ (stop ↦ called_end src at stop ▷ (
+                  Some end ↦ found_in src in_code end ((at, end) ∷ done);
+                  None     ↦ found_in src in_code stop done))))))
+
+larger : ℤ × ℤ → ℤ
+  a, b ↦ a > b ▷ (True ↦ a; False ↦ b)
+
+is_letter : ℤ → Bool
+  b ↦ b ∈ 65‥90 ∨ b ∈ 97‥122
+
+is_word : ℤ → Bool
+  b ↦ is_letter b ∨ b ∈ 48‥57 ∨ b = 95
+
+after_word : Array Byte × ℤ → Bool
+  src, at ↦ at > 0 ∧ (is_word (byte_at src (at - 1)) ∨ byte_at src (at - 1) = 38)
+
+digits_end : Array Byte × ℤ → ℤ
+  trust finishes
+  src, at  ↦ byte_at src at ▷ (b ↦ b ∈ 48‥57 ∨ b ∈ 65‥70 ∨ b ∈ 97‥102 ▷ (
+      True  ↦ digits_end src (at + 1);
+      False ↦ at))
+
+is_plausible : Array Byte × ℤ × ℤ × Bool → Bool
+  src, at, end, in_code ↦ ¬ is_word (byte_at src end)
+      ∧ (size = 6 ∨ size = 8 ∨ (size = 3 ∨ size = 4) ∧ (in_code ∨ has_letter src (at + 1) end))
+      where size = end - at - 1
+
+has_letter : Array Byte × ℤ × ℤ → Bool
+  trust finishes
+  src, at, end  ↦ at < end ∧ (is_letter (byte_at src at) ∨ has_letter src (at + 1) end)
+
+name_end : Array Byte × ℤ → ℤ
+  trust finishes
+  src, at  ↦ is_letter (byte_at src at) ∨ byte_at src at = 45 ▷ (
+      True  ↦ name_end src (at + 1);
+      False ↦ at)
+
+called_end : Array Byte × ℤ × ℤ → Maybe ℤ
+  src, at, stop ↦ byte_at src stop = 40 ∧ has names (lower (text_between src at stop)) ▷ (
+      False ↦ None;
+      True  ↦ smaller (first_place src 41 stop) (first_place src 10 stop) ▷ (close ↦
+          byte_at src close = 41 ∧ close - stop < most_bytes ▷ (
+              False ↦ None;
+              True  ↦ tint_in (text_between src at (close + 1)) ▷ (
+                  Some _ ↦ Some (close + 1);
+                  None   ↦ None))))
+
+converted : Text × ℤ → Text
+  text, which ↦ tint_in text ▷ (
+      None      ↦ "none";
+      Some tint ↦ drop notations which ▷ (notation ∷ _ ↦ written_as tint notation; [] ↦ ""))
+
+in_hex : Text → Text
+  text ↦ converted text 0
+
+in_rgb : Text → Text
+  text ↦ converted text 1
+
+in_hsl : Text → Text
+  text ↦ converted text 2
+
+in_oklch : Text → Text
+  text ↦ converted text 3
+
+in_wide : Text → Text
+  text ↦ converted text 5
+
+test in_hex from "CSS Color Module Level 4"
+  "#F80"                              ↦ "#ff8800"
+  "#11223380"                         ↦ "#11223380"
+  "rgb(255, 136, 0)"                  ↦ "#ff8800"
+  "rgb(100% 0% 0% / 50%)"             ↦ "#ff000080"
+  "hsl(120deg 100% 25%)"              ↦ "#008000"
+  "hwb(194 0% 0%)"                    ↦ "#00c3ff"
+  "lab(29.2345% 39.3825 20.0664)"     ↦ "#7d2329"
+  "oklch(0.627966 0.257704 29.2346)"  ↦ "#ff0000"
+  "color(display-p3 1 1 1)"           ↦ "#ffffff"
+  "rgb(1 2)"                          ↦ "none"
+
+test in_rgb from "editor-ui src/ui/media/color.rs"
+  "#ff880080" ↦ "rgb(255 136 0 / 0.502)"
+
+test in_hsl from "CSS Color Module Level 4"
+  "#008000" ↦ "hsl(120 100% 25%)"
+
+test in_oklch from "CSS Color Module Level 4"
+  "#ff0000" ↦ "oklch(0.628 0.258 29.2)"
+
+test in_wide from "CSS Color Module Level 4"
+  "#ff0000" ↦ "color(display-p3 0.917 0.2 0.139)"
+
+prose_tints : Text → List (ℤ × ℤ)
+  text ↦ tints_in text False
+
+test prose_tints from "editor-ui src/ui/media/color.rs"
+  "use #ff8800, #123 and #abc"   ↦ [(4, 11), (22, 26)]
+  "a#ff8800 &#ff8800;"           ↦ []
+  "fill rgb(1, 2, 3) or foo(1)"  ↦ [(5, 17)]

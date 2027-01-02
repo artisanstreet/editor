@@ -17,20 +17,24 @@ use client/owner (Owner)
 use client/portrait (portrait)
 use client/state (State, Menu, Naming, Message)
 use client/theme (Tones, Mode, raised, rest_shade, field_shade, sheet_shade, black, veiled, picking)
+use client/talk/paints (label_of, notations, tint_in, written_as)
 use client/words as words
 use colour (Colour, in_bytes)
-use element (Element, Content, Mark, Paint, Halo, Look, Role, Entry, look, box, phrase)
+use element (
+    Element, Content, Mark, Paint, Halo, Look, Role, Entry, Run, inherited, look, box, phrase)
 use flex (Pack)
 use geometry (Rect)
 use layout (Length, Sides, Align, Frame, frame, even)
 use std/data/list (find_first)
 use std/data/map (find)
+use std/text/text (split_once)
 use text/paragraph (Flowing)
 use vector/drawing (Drawing)
 
 overlays : Tones × State → List (Element Message)
   t, state ↦ (state.settings ▷ (True ↦ [floating (settings.view t state)]; False ↦ []))
       ⧺ menu_over t state ⧺ (state.naming ▷ (Some naming ↦ [renaming t naming]; None ↦ []))
+      ⧺ (state.lost ▷ (Some (path, why) ↦ [missing t path why]; None ↦ []))
 
 menu_over : Tones × State → List (Element Message)
   t, state ↦ state.menu ▷ (
@@ -38,10 +42,19 @@ menu_over : Tones × State → List (Element Message)
       AboutThread id place          ↦ find state.book.threads id ▷ (
           Some thread ↦ [sheet_at t place (thread_lines t state.book thread)];
           None        ↦ []);
+      AboutTint value place         ↦ [sheet_at t place (tint_lines t value)];
       AboutProject id place is_sure ↦ find_first state.book.projects (p ↦ p.id = id) ▷ (
           Some project ↦ [sheet_at t place (project_lines t project place is_sure)];
           None         ↦ []);
       _                             ↦ [])
+
+tint_lines : Tones × Text → List (Element Message)
+  t, value ↦ option t "Copy Value" icons.copy (Copied "" value)
+      ∷ (tint_in value ▷ (
+          Some tint ↦ map notations (notation ↦
+              option t ("Copy as " ⧺ label_of notation) icons.copy
+                  (Copied "" (written_as tint notation)));
+          None      ↦ []))
 
 thread_lines : Tones × Book × Thread → List (Element Message)
   t, book, thread ↦ (can_settle ▷ (
@@ -164,7 +177,23 @@ divider : Tones → Element Message
       [seams t]
 
 renaming : Tones × Naming → Element Message
-  t, naming ↦ (pressing
+  t, naming ↦ dialog t "Rename Thread" (name_card t naming)
+
+missing : Tones × Text × Text → Element Message
+  t, path, why ↦ dialog t "Couldn't open the file"
+      (carded t 10.4 (rest_shade t) t.card
+          (column {width = full, padding = even 12.0, shrink = 0.0})
+          [(box (frame {width = full}) []) {
+              lettering = words.label {flowing = Some Folded},
+              content = Phrase (split_once why path ▷ (
+                  Some (before, after) ↦ [
+                      Run before inherited,
+                      Run path (words.code {size = None, tall = None, ink = Some (Solid t.muted)}),
+                      Run after inherited];
+                  None                 ↦ [Run why inherited]))}])
+
+dialog : Tones × Text × Element Message → Element Message
+  t, title, inside ↦ (pressing
       (floating
           (box (frame {pinned = Some cover, align = Centred, pack = AtMiddle}) [carded t 18.4
               (rest_shade t) t.background
@@ -178,10 +207,8 @@ renaming : Tones × Naming → Element Message
                           shrink = 0.0,
                           align = Centred,
                           padding = Sides (Pixels 12.0) none (Pixels 12.0) none})
-                      [
-                          box growing [phrase "Rename Thread" words.heading],
-                          bare t icons.x Dismissed],
-                  name_card t naming]]))
+                      [box growing [phrase title words.heading], bare t icons.x Dismissed],
+                  inside]]))
       Dismissed)
       {look = (_ ↦ look {fill = Some (Solid (veiled black 0.24)), frost = 4.0})}
 

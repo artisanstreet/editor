@@ -10,6 +10,7 @@ use client/models/offers (offers_from)
 use client/finding (Hit, hits_from)
 use client/pages/errands (Turning, page_fetched)
 use client/limits (metered_from)
+use client/forge/files (Seeking, located)
 use client/pages/pages (PageErrand, PageMessage)
 use client/forge/link (Link, Linking, asked, listening, sent)
 use json (read)
@@ -43,10 +44,15 @@ Errand = Load
        ⊎ Keep Config
        ⊎ Beat ℤ
        ⊎ MoveTo Text
+       ⊎ Browse Text
+       ⊎ PutOnBoard Text
+       ⊎ Rest Text
+       ⊎ Locate {path : Text, folder : Maybe Text}
+       ⊎ Reveal Text
 
 Amendment = Filing ℤ ⊎ Unreading ⊎ Archiving ⊎ Titling Text
 
-ports Couriering = Linking, Turning, Naming, now, read_bytes, sleep
+ports Couriering = Linking, Turning, Naming, Seeking, now, read_bytes, sleep
 
 Post M = Post {
     folder : Text,
@@ -59,7 +65,8 @@ Watch  = Watch {
     thread : Maybe Text,
     running : Maybe (Running 𝟙),
     beat : Maybe (Running 𝟙),
-    search : Maybe (Running 𝟙)}
+    search : Maybe (Running 𝟙),
+    rest : Maybe (Running 𝟙)}
 
 silence = 35000
 
@@ -70,7 +77,7 @@ most_work = 200
 couriered : ∀ M. Text × Link × Mailbox Errand × Mailbox M × (News → M) × (PageMessage → M) → Task 𝟙
     needs Couriering
   folder, link, errands, news, told, paged ⇒
-    ⇒ tended (Post folder link news told paged) errands (Watch 0 None None None None)
+    ⇒ tended (Post folder link news told paged) errands (Watch 0 None None None None None)
 
 tended : ∀ M. Post M × Mailbox Errand × Watch → Task 𝟙 needs Couriering
   trust finishes
@@ -102,6 +109,10 @@ run_errand : ∀ M. Post M × Errand × Watch → Task Watch needs Couriering
     ← stopped watch.search
     line ← start (searched desk query)
     ! watch {search = Some line}
+  desk, Rest key, watch ⇒
+    ← stopped watch.rest
+    line ← start (rested desk key)
+    ! watch {rest = Some line}
   desk, ForPage errand, watch ⇒
     _ ← start (turned_page desk errand)
     ! watch
@@ -119,6 +130,13 @@ each_told : ∀ M. Post M × List PageMessage → Task 𝟙
   desk, message ∷ rest  ⇒
     ← post desk.news (desk.paged message)
     ⇒ each_told desk rest
+
+copied_pause = 1500
+
+rested : ∀ M. Post M × Text → Task 𝟙 needs Couriering
+  desk, key ⇒
+    ← copied_pause @ sleep
+    ⇒ tell desk (Rested key)
 
 search_pause = 200
 
@@ -238,6 +256,9 @@ carried : ∀ M. Post M × Errand → Task (Maybe News) ✗ Text needs Courierin
     ! decoded value shape thread_styles ▷ (
         project        ↦ Some (Settled project);
         ✗ Unfit at why ✗ unfit at why)
+  desk, Locate path folder ⇒
+    found ← located desk.link path folder
+    ! Some found
   desk, Keep config ⇒
     _ ← sent desk.link "PUT" ("/engines/" ⧺ engine_name config.engine ⧺ "/model-config")
         (encoded config shape message_styles)
