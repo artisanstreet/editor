@@ -12,7 +12,7 @@ use client/pages/pages (Page)
 use client/pages/usage/view as usage
 use client/pages/computers/view as computers
 use client/pages/marketplace/view as marketplace
-use client/rail (rail)
+use client/rail (rail, folding)
 use client/shapes (sheet, seam, edged)
 use client/state (
     State, Place, Menu, Message, thread_here, is_reachable, mode_here, markers_here, reading_mark)
@@ -34,7 +34,7 @@ use vector/drawing (Inking)
 
 view : State → Element Message
   state ↦ (box (frame {width = full, height = full})
-      ([strip, rail t state, page t state] ⧺ overlays t state))
+      ([strip, rail t state, folding state (page t state)] ⧺ overlays t state))
       {
           pressed = state.menu ▷ (Shut ↦ None; _ ↦ Some Dismissed),
           lettering = words.plain t.text,

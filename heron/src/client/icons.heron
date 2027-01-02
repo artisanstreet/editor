@@ -1,10 +1,10 @@
-gives icon, whole, archive, arrow_up, chevron_down, chevron_up, chevron_right, paperclip, user, claude, openai,
-    device_laptop, edit, folder, search, shopping_bag, usage, copy, list_details, file_text,
-    file_pencil, file_spark, file_x, file_search, world, world_search, brain, bot_id, messages,
-    tool, target_arrow, info_circle, alert_circle, shield_lock, player_stop_filled, terminal, check,
-    opencode, antigravity, message_circle, folder_plus, arrow_left, x, circle_check, pencil, bell,
-    trash, moon, sun, settings, step_right, refresh, alert_triangle, download, plug_connected,
-    sparkles, starburst, wordmark_stacked, opencode_light
+gives icon, whole, archive, arrow_up, chevron_down, chevron_up, chevron_right, arrow_back_up,
+    paperclip, user, claude, openai, device_laptop, edit, folder, search, shopping_bag, usage, copy,
+    list_details, file_text, file_pencil, file_spark, file_x, file_search, world, world_search,
+    brain, bot_id, messages, tool, target_arrow, info_circle, alert_circle, shield_lock,
+    player_stop_filled, terminal, check, opencode, antigravity, message_circle, folder_plus,
+    arrow_left, x, circle_check, pencil, bell, trash, moon, sun, settings, step_right, refresh,
+    alert_triangle, download, plug_connected, sparkles, starburst, wordmark_stacked, opencode_light
 
 use colour (Colour, in_bytes)
 use element (Element, Content, box)
@@ -16,6 +16,7 @@ use svg "client/svg/archive.svg" as archive
 use svg "client/svg/arrow-up.svg" as arrow_up
 use svg "client/svg/chevron-down.svg" as chevron_down
 use svg "client/svg/chevron-up.svg" as chevron_up
+use svg "client/svg/arrow-back-up.svg" as arrow_back_up
 use svg "client/svg/chevron-right.svg" as chevron_right
 use svg "client/svg/paperclip.svg" as paperclip
 use svg "client/svg/user.svg" as user
