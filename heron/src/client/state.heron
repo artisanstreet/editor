@@ -1,5 +1,5 @@
-gives State ⊎, Place ⊎, Menu ⊎, Message ⊎, first, step, thread_here, draft_here, config_here,
-    project_here, is_busy, asks_here, asked_here, sheet_of, is_reachable
+gives State ⊎, Place ⊎, Menu ⊎, Naming ⊎, Message ⊎, first, step, thread_here, draft_here,
+    config_here, project_here, is_busy, asks_here, asked_here, sheet_of, is_reachable
 
 use api/change (Change, Envelope)
 use api/engine (EngineId)
@@ -9,7 +9,7 @@ use client/asking (
     went_back, is_last, waived, draft_key)
 use client/forge/book (Book, News, no_book, heard, turned_to, is_running, page_rows, first_position)
 use client/finding (Hit)
-use client/forge/courier (Errand)
+use client/forge/courier (Errand, Amendment)
 use client/models/offers (settled, opening_config)
 use client/talk/turns (missing_work)
 use client/theme (Mode)
@@ -22,7 +22,12 @@ use std/data/map as maps
 use text/spacing (trimmed)
 
 Place   = Reading Text ⊎ Starting
-Menu    = Shut ⊎ Models {beside : Maybe (EngineId × Text), dial : Maybe Axis} ⊎ Projects
+Menu    = Shut
+        ⊎ Models {beside : Maybe (EngineId × Text), dial : Maybe Axis}
+        ⊎ Projects
+        ⊎ AboutThread {id : Text, at : F64 × F64}
+        ⊎ AboutProject {id : Text, at : F64 × F64, is_sure : Bool}
+Naming  = Naming {thread : Text, title : Text}
 State   = State {
     mode : Mode,
     account : Text,
@@ -39,6 +44,7 @@ State   = State {
     reaching : Bool,
     query : Text,
     hits : List Hit,
+    naming : Maybe Naming,
     now : ℤ,
     trouble : Maybe Text}
 Message = Heard News
@@ -57,6 +63,10 @@ Message = Heard News
         ⊎ Stayed
         ⊎ Neared
         ⊎ Looked Text
+        ⊎ Amended Text Amendment
+        ⊎ Forgot Text
+        ⊎ Renaming Naming
+        ⊎ Renamed
         ⊎ Chose Text
         ⊎ Continued
         ⊎ SteppedBack
@@ -66,7 +76,7 @@ Message = Heard News
         ⊎ Ruled Text Decision
 
 first : State = State Dark "Local" no_book Starting empty empty None Shut empty empty empty None
-    False "" [] 0 None
+    False "" [] None 0 None
 
 starting = "starting"
 
@@ -157,10 +167,24 @@ taken : State × Message → State × List Errand
   state, Housed project         ↦ (state {project = Some project, menu = Shut}, [])
   state, Sought                 ↦ (state {menu = Shut}, [PickProject])
   state, Founded path           ↦ (state, [Found path])
-  state, Dismissed              ↦ (state {menu = Shut}, [])
+  state, Dismissed              ↦ (state {menu = Shut, naming = None}, [])
   state, Stayed                 ↦ (state, [])
   state, Neared                 ↦ reached state
   state, Looked query           ↦ (state {query}, [LookUp query])
+  state, Amended thread change  ↦ (
+      state {
+          menu = Shut,
+          place = change = Archiving ∧ state.place = Reading thread ▷ (
+              True  ↦ Starting;
+              False ↦ state.place)},
+      [Amend thread change])
+  state, Forgot project         ↦ (state {menu = Shut}, [Forget project])
+  state, Renaming naming        ↦ (state {menu = Shut, naming = Some naming}, [])
+  state, Renamed                ↦ state.naming ▷ (
+      Some (Naming thread title) ↦ trimmed title ▷ (
+          ""   ↦ (state, []);
+          name ↦ (state {naming = None}, [Amend thread (Titling name)]));
+      None                       ↦ (state, []))
   state, Chose id               ↦ asked_here state ▷ (
       Some ask ↦ chosen state ask id;
       None     ↦ (state, []))

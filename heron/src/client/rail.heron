@@ -181,6 +181,7 @@ group : Tones × State × Bool × Project × List (Thread × List Span) → List
           icon icons.folder 16.0 t.muted,
           box growing [phrase project.name
               ((words.within words.caption t.muted) {flowing = Some Trimmed})]])
+          {turned = Some (at ↦ Turned (AboutProject project.id at False))}
       ∷ map (numbered threads) (n, (thread, spans) ↦ row t state (n > 0) thread spans)
 
 row : Tones × State × Bool × Thread × List Span → Element Message
@@ -205,6 +206,7 @@ row : Tones × State × Bool × Thread × List Span → Element Message
                           _          ↦ Solid t.text))]]
                   ⧺ (status t state thread ▷ (Some colour ↦ [dot colour]; None ↦ []))))
           (Picked thread.id)))
+      {turned = Some (at ↦ Turned (AboutThread thread.id at))}
       where is_here = state.place ▷ (Reading id ↦ id = thread.id; Starting ↦ False),
             glowing = (box
                 (frame {

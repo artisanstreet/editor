@@ -1,4 +1,4 @@
-gives Errand ⊎, Couriering, couriered
+gives Errand ⊎, Amendment ⊎, Couriering, couriered
 
 use api/message (SendMessage, NewThread, Steer, message_json, message_styles)
 use api/page (WorkSpan)
@@ -29,12 +29,16 @@ Errand = Load
        ⊎ Halt Text
        ⊎ Settle Text Verdict
        ⊎ LookUp Text
+       ⊎ Amend Text Amendment
+       ⊎ Forget Text
        ⊎ Seen Text ℤ
        ⊎ Survey
        ⊎ PickProject
        ⊎ Found Text
        ⊎ Keep Config
        ⊎ Beat ℤ
+
+Amendment = Filing ℤ ⊎ Unreading ⊎ Archiving ⊎ Titling Text
 
 ports Couriering = Linking, Naming, now, sleep
 
@@ -189,6 +193,13 @@ carried : ∀ M. Post M × Errand → Task (Maybe News) ✗ Text needs Courierin
         _     ↦ Taken item;
         ✗ why ↦ TurnedDown item why)
     ! Some told
+  desk, Amend thread change ⇒
+    (method, path, body) = amended thread change
+    _ ← sent desk.link method path body
+    ! None
+  desk, Forget project ⇒
+    _ ← sent desk.link "DELETE" ("/projects/" ⧺ project) (Obj [])
+    ! None
   desk, Seen thread seq ⇒
     _ ← sent desk.link "PATCH" ("/threads/" ⧺ thread) (Obj [("read_seq", Whole seq)])
     ! None
@@ -206,6 +217,14 @@ carried : ∀ M. Post M × Errand → Task (Maybe News) ✗ Text needs Courierin
         (encoded config shape message_styles)
     ! None
   _, _ ⇒ ! None
+
+amended : Text × Amendment → Text × Text × Json
+  thread, change ↦ change ▷ (
+      Filing seq    ↦ ("POST", path ⧺ "/settle", Obj [("observed_seq", Whole seq)]);
+      Unreading     ↦ ("POST", path ⧺ "/unread", Obj []);
+      Archiving     ↦ ("PATCH", path, Obj [("archived", Flag True)]);
+      Titling title ↦ ("PATCH", path, Obj [("title", Str title)]))
+      where path = "/threads/" ⧺ thread
 
 message : Text × Text × Maybe Config → Json
   id, text, config ↦ message_json (SendMessage id text [] config None Queue)

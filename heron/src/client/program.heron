@@ -23,7 +23,7 @@ struck : State × Stroke → Maybe Message
   _, _           ↦ None
 
 is_covered : State → Bool
-  state ↦ state.menu ▷ (Shut ↦ False; _ ↦ True)
+  state ↦ (state.menu, state.naming) ▷ ((Shut, None) ↦ False; _ ↦ True)
 
 connected : Text × Text × Mailbox Errand × Mailbox Message → Task 𝟙 needs Connecting
   folder, ae, errands, news ⇒

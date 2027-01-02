@@ -1,0 +1,154 @@
+gives overlays
+
+use api/thread (Project, Thread, is_unread)
+use client/buttons (bare)
+use client/forge/book (Book, is_settled, is_running)
+use client/forge/courier (Amendment)
+use client/icons as icons
+use client/icons (icon)
+use client/menus (seams)
+use client/parts (full, none, column, growing, cover, at, behind, same, pressing, floating)
+use client/shapes (ridge, pane)
+use client/state (State, Menu, Naming, Message)
+use client/theme (Tones, raised, rest_shade, field_shade, sheet_shade, black, veiled, picking)
+use client/words as words
+use colour (Colour, in_bytes)
+use element (Element, Content, Mark, Paint, Halo, Look, Role, Entry, look, box, phrase)
+use flex (Pack)
+use geometry (Rect)
+use layout (Length, Sides, Align, Frame, frame, even)
+use std/data/list (find_first)
+use std/data/map (find)
+use text/paragraph (Flowing)
+use vector/drawing (Drawing)
+
+overlays : Tones × State → List (Element Message)
+  t, state ↦ menu_over t state ⧺ (state.naming ▷ (Some naming ↦ [renaming t naming]; None ↦ []))
+
+menu_over : Tones × State → List (Element Message)
+  t, state ↦ state.menu ▷ (
+      AboutThread id place          ↦ find state.book.threads id ▷ (
+          Some thread ↦ [sheet_at t place (thread_lines t state.book thread)];
+          None        ↦ []);
+      AboutProject id place is_sure ↦ find_first state.book.projects (p ↦ p.id = id) ▷ (
+          Some project ↦ [sheet_at t place (project_lines t project place is_sure)];
+          None         ↦ []);
+      _                             ↦ [])
+
+thread_lines : Tones × Book × Thread → List (Element Message)
+  t, book, thread ↦ (can_settle ▷ (
+          True  ↦ [option t "Settle Thread" icons.circle_check
+              (Amended thread.id (Filing thread.activity_seq))];
+          False ↦ []))
+      ⧺ [option t "Rename Thread" icons.pencil (Renaming (Naming thread.id (thread.title ▷ (
+          Some title ↦ title;
+          None       ↦ ""))))]
+      ⧺ (can_unread ▷ (
+          True  ↦ [option t "Mark as Unread" icons.bell (Amended thread.id Unreading)];
+          False ↦ []))
+      ⧺ [divider, grave t "Archive Thread" icons.archive (Amended thread.id Archiving)]
+      where can_settle =
+                ¬ is_running book thread.id ∧ (¬ is_settled thread ∨ thread.parked_until ≠ None),
+            can_unread = ¬ is_unread thread ∧ thread.activity_seq ≠ 0
+
+project_lines : Tones × Project × (F64 × F64) × Bool → List (Element Message)
+  t, project, place, False  ↦
+      [grave t "Remove Project" icons.trash (Turned (AboutProject project.id place True))]
+  t, project, _, True       ↦ [
+      box (column {padding = even 12.0, width = full, shrink = 0.0}) [
+          phrase ("Remove " ⧺ project.name ⧺ "?") (words.label {flowing = Some Folded}),
+          box (column {padding = Sides none (Pixels 4.0) none none}) [phrase
+              "Its threads disappear from the list. The folder and its files stay."
+              ((words.within words.caption t.muted) {flowing = Some Folded})]],
+      divider,
+      grave t "Remove" icons.trash (Forgot project.id)]
+
+sheet_at : Tones × (F64 × F64) × List (Element Message) → Element Message
+  t, (x, y), children ↦ floating
+      (carded t 10.4 (sheet_shade t) t.background
+          (column {pinned = Some (at x y), width = Pixels 210.0, padding = even 6.0, shrink = 0.0})
+          children)
+
+carded : Tones × F64 × List Halo × Colour × Frame × List (Element Message) → Element Message
+  t, radius, halos, colour, place, children ↦ (pressing
+      (box place
+          (children
+              ⧺ [behind (wide, tall ↦
+                  [Drafted (ridge t wide tall radius) (Rect 0.0 0.0 wide tall)])]))
+      Stayed)
+      {look = (_ ↦ look {fill = Some (raised t colour 1.0), radii = same radius, halos})}
+
+option : Tones × Text × Drawing × Message → Element Message
+  t, name, drawing, message ↦ worded t name drawing t.text t.muted message
+
+grave : Tones × Text × Drawing × Message → Element Message
+  t, name, drawing, message ↦ worded t name drawing t.danger t.danger message
+
+worded : Tones × Text × Drawing × Colour × Colour × Message → Element Message
+  t, name, drawing, ink, tint, message ↦ (pressing
+      (box
+          (frame {
+              width = full,
+              height = Pixels 36.0,
+              shrink = 0.0,
+              align = Centred,
+              padding = Sides (Pixels 12.0) none (Pixels 12.0) none})
+          [box growing [phrase name (words.within words.label ink)], icon drawing 16.0 tint])
+      message)
+      {look = (touch ↦ look {face = touch.hovered ▷ (True ↦ Some (pane t 6.4); False ↦ None)})}
+
+divider : Element Message = box
+    (column {width = full, shrink = 0.0, padding = Sides none (Pixels 4.0) none (Pixels 4.0)})
+    [seams]
+
+renaming : Tones × Naming → Element Message
+  t, naming ↦ (pressing
+      (floating
+          (box (frame {pinned = Some cover, align = Centred, pack = AtMiddle}) [carded t 18.4
+              (rest_shade t) t.background
+              (column {width = Pixels 480.0, padding = even 8.0, shrink = 0.0})
+              [
+                  box
+                      (frame {
+                          width = full,
+                          height = Pixels 56.0,
+                          margin = Sides none none none (Pixels 8.0),
+                          shrink = 0.0,
+                          align = Centred,
+                          padding = Sides (Pixels 12.0) none (Pixels 12.0) none})
+                      [
+                          box growing [phrase "Rename Thread" words.heading],
+                          bare t icons.x Dismissed],
+                  name_card t naming]]))
+      Dismissed)
+      {look = (_ ↦ look {fill = Some (Solid (veiled black 0.24)), frost = 4.0})}
+
+name_card : Tones × Naming → Element Message
+  t, naming ↦ carded t 10.4 (rest_shade t) t.card
+      (column {width = full, padding = even 12.0, shrink = 0.0})
+      [(box
+          (frame {
+              width = full,
+              height = Pixels 40.0,
+              shrink = 0.0,
+              clips = True,
+              padding = Sides (Pixels 14.0) (Pixels 10.0) (Pixels 14.0) (Pixels 10.0)})
+          [behind (wide, tall ↦ [Drafted (ridge t wide tall 6.4) (Rect 0.0 0.0 wide tall)])])
+          {
+              key = Some ("name of " ⧺ naming.thread),
+              role = TextField,
+              wakes = True,
+              lettering = words.label,
+              look = (_ ↦ look {
+                  fill = Some (raised t t.background 1.0),
+                  radii = same 6.4,
+                  halos = field_shade t}),
+              content = Field (Entry {
+                  value = naming.title,
+                  hint = "",
+                  hint_ink = None,
+                  folds = False,
+                  edited = (text ↦ Renaming (naming {title = text})),
+                  sent = Some Renamed,
+                  picks = Some (picking t),
+                  caret = Some (Solid t.muted)})}]

@@ -5,6 +5,7 @@ use client/composer (composer, fade)
 use client/forge/book (page_rows)
 use client/icons as icons
 use client/icons (icon)
+use client/overlays (overlays)
 use client/parts (full, none, column, filling, cover, behind, same)
 use client/rail (rail)
 use client/shapes (sheet, seam, edged)
@@ -25,10 +26,12 @@ use text/paragraph (Flowing)
 use vector/drawing (Inking)
 
 view : State → Element Message
-  state ↦ (box (frame {width = full, height = full}) [rail t state, page t state]) {
-      pressed = state.menu ▷ (Shut ↦ None; _ ↦ Some Dismissed),
-      lettering = words.plain t.text,
-      look = (_ ↦ look {fill = Some (raised t t.frame 0.55)})}
+  state ↦ (box (frame {width = full, height = full})
+      ([rail t state, page t state] ⧺ overlays t state))
+      {
+          pressed = state.menu ▷ (Shut ↦ None; _ ↦ Some Dismissed),
+          lettering = words.plain t.text,
+          look = (_ ↦ look {fill = Some (raised t t.frame 0.55)})}
       where t = tones state.mode
 
 page : Tones × State → Element Message

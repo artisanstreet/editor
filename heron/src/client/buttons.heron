@@ -1,4 +1,4 @@
-gives Weight ⊎, button, small
+gives Weight ⊎, button, small, bare
 
 use client/icons (icon)
 use client/parts (behind, same, pressing)
@@ -6,6 +6,7 @@ use client/shapes (polar_face, ridge, pane)
 use client/state (Message)
 use client/theme (Tones, veiled, black)
 use client/words as words
+use colour (Colour)
 use element (Element, Mark, Paint, Halo, look, box, phrase)
 use flex (Pack)
 use geometry (Rect)
@@ -44,14 +45,20 @@ lift : F64 × F64 × F64 × F64 → Halo
   down, blur, spread, alpha ↦ Halo (0.0, down) blur spread (veiled black alpha) False
 
 small : Tones × Drawing × Message → Element Message
-  t, drawing, message ↦ (pressing
+  t, drawing, message ↦ square t drawing 24.0 12.0 t.muted message
+
+bare : Tones × Drawing × Message → Element Message
+  t, drawing, message ↦ square t drawing 32.0 16.0 t.text message
+
+square : Tones × Drawing × F64 × F64 × Colour × Message → Element Message
+  t, drawing, size, inside, ink, message ↦ (pressing
       (box
           (frame {
-              width = Pixels 24.0,
-              height = Pixels 24.0,
+              width = Pixels size,
+              height = Pixels size,
               shrink = 0.0,
               align = Centred,
               pack = AtMiddle})
-          [icon drawing 12.0 t.muted])
+          [icon drawing inside ink])
       message)
       {look = (touch ↦ look {face = touch.hovered ▷ (True ↦ Some (pane t 6.4); False ↦ None)})}
