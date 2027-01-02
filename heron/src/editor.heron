@@ -1,7 +1,7 @@
 use client/fonts (typefaces)
 use client/forge/courier (Errand)
 use client/forge/joining (data_folder)
-use client/program (Connecting, editor, connected, ticking)
+use client/program (Connecting, editor, connected)
 use mac/app (Running, run)
 use std/system/environment (environment, variable)
 
@@ -15,9 +15,7 @@ main : List Text → Task 𝟙 ✗ Text needs Editing
     news      ← mailbox ()
     ← post errands Load
     messenger ← start (connected folder ae errands news)
-    clock     ← start (ticking news)
     ← run editor sources news errands
-    ← stop clock
     ⇒ stop messenger
   _ ⇒ ✗ "expected the folder with fonts and the program ae"
 

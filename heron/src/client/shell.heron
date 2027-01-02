@@ -7,7 +7,7 @@ use client/icons (icon)
 use client/parts (full, none, column, filling, cover, behind, same)
 use client/rail (rail)
 use client/shapes (sheet, seam, edged)
-use client/state (State, Place, Message, thread_here)
+use client/state (State, Menu, Message, thread_here)
 use client/talk/lines (lines)
 use client/talk/turns (rows_of)
 use client/theme (Tones, tones, raised, rest_shade)
@@ -25,6 +25,7 @@ use vector/drawing (Inking)
 
 view : State → Element Message
   state ↦ (box (frame {width = full, height = full}) [rail t state, page t state]) {
+      pressed = state.menu ▷ (Shut ↦ None; _ ↦ Some Dismissed),
       lettering = words.plain t.text,
       look = (_ ↦ look {fill = Some (raised t t.frame 0.55)})}
       where t = tones state.mode
@@ -80,7 +81,7 @@ reading : Tones × State × Thread → Element Message
               pinned = Some (Sides none Auto none (Pixels 24.0)),
               align = Centred,
               padding = Sides (Pixels 22.0) none (Pixels 22.0) none})
-          [composer t state (Some thread.config)]]
+          [composer t state]]
 
 transcript : Tones × State × Thread → Element Message
   t, state, thread ↦ (box
@@ -113,7 +114,4 @@ starting : Tones × State → Element Message
           align = Centred,
           pack = AtMiddle,
           padding = Sides (Pixels 22.0) none (Pixels 22.0) none})
-      [composer t state
-          (sorted_by (values state.book.threads) (a, b ↦ a.activity_at ≥ b.activity_at) ▷ (
-              newest ∷ _ ↦ Some newest.config;
-              []         ↦ None))]
+      [composer t state]

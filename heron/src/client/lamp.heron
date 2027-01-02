@@ -1,4 +1,4 @@
-gives lamp
+gives lamp, lamp_above
 
 use client/theme (white, veiled)
 use element (Mark)
@@ -12,6 +12,23 @@ use std/number/elementary (exp, hypotenuse)
 
 lamp : List Mark =
     [Drafted glow (Rect 0.0 0.0 44.0 42.0), Drafted filament (Rect 0.0 0.0 44.0 42.0)]
+
+lamp_above : List Mark =
+    [Drafted glow_above (Rect 0.0 0.0 42.0 44.0), Drafted filament_above (Rect 0.0 0.0 42.0 44.0)]
+
+turned : Drawing → Drawing
+  drawing ↦ drawing {name = drawing.name ⧺ " above", view = Rect 0.0 0.0 42.0 44.0}
+
+filament_above : Drawing = turned
+    (drawing "filament" [Shape (strip 12.0 0.0 18.0 1.5) (Filled False)
+        (Along (12.0, 0.0) (30.0, 0.0) filament_steps geometry.still) geometry.still])
+
+glow_above : Drawing = turned
+    (drawing "glow"
+        (map (range 0 34) (n ↦
+            float n ▷ (y ↦
+            Shape (strip 0.0 y 42.0 1.0) (Filled False)
+                (Along (0.0, 0.0) (42.0, 0.0) (glow_steps y) geometry.still) geometry.still))))
 
 drawing : Text × List Shape → Drawing
   name, shapes ↦ Drawing {
@@ -27,21 +44,20 @@ strip : F64 × F64 × F64 × F64 → List Command
       [Move (x, y), Line (x + width, y), Line (x + width, y + height), Line (x, y + height), Close]
 
 filament : Drawing = drawing "filament" [Shape (strip 0.0 12.0 1.5 18.0) (Filled False)
-    (Along (0.0, 12.0) (0.0, 30.0)
-        [Step 0.0 (veiled white 0.0), Step 0.5 (veiled white 0.55), Step 1.0 (veiled white 0.0)]
-        geometry.still)
-    geometry.still]
+    (Along (0.0, 12.0) (0.0, 30.0) filament_steps geometry.still) geometry.still]
 
 glow : Drawing = drawing "glow" (map (range 0 34) (n ↦ column (float n)))
 
+filament_steps =
+    [Step 0.0 (veiled white 0.0), Step 0.5 (veiled white 0.55), Step 1.0 (veiled white 0.0)]
+
+glow_steps : F64 → List Step
+  x ↦ map (range 0 14) (n ↦
+      float n / 14.0 ▷ (at ↦ Step at (veiled white (light (x + 0.5) * veil (x + 0.5) (at * 42.0)))))
+
 column : F64 → Shape
   x ↦ Shape (strip x 0.0 1.0 42.0) (Filled False)
-      (Along (0.0, 0.0) (0.0, 42.0)
-          (map (range 0 14) (n ↦
-              float n / 14.0 ▷ (at ↦
-              Step at (veiled white (light (x + 0.5) * veil (x + 0.5) (at * 42.0))))))
-          geometry.still)
-      geometry.still
+      (Along (0.0, 0.0) (0.0, 42.0) (glow_steps x) geometry.still) geometry.still
 
 light : F64 → F64
   x ↦ weighed (map (range (-15) 15) (n ↦ float n * 0.5)) (step ↦ x + step < 0.0 ▷ (

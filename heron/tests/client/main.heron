@@ -2,9 +2,13 @@ use api/page (ItemsPage)
 use client/fonts (typefaces)
 use client/forge/book (Book, News, book_from, page_from, heard, turned_to)
 use client/forge/courier (Errand)
-use client/program (Connecting, connected, ticking)
+use client/program (Connecting, connected)
 use client/shell (view)
-use client/state (State, Place, Message, first, step)
+use api/engine (EngineId)
+use api/model (new_model)
+use client/models/offers (chosen_for)
+use models/rules (Axis)
+use client/state (State, Place, Menu, Message, first, step, config_here)
 use json (read)
 use plan (Kind)
 use screen (Room, still)
@@ -23,9 +27,12 @@ ports Rehearsing = Staging, Connecting, read_bytes, write_bytes, print, now, sle
 Post = Post {errands : Mailbox Errand, news : Mailbox Message, sources : List Source}
 
 main : List Text → Task 𝟙 ✗ Text needs Rehearsing
-  ["picture", fonts, scale, width, height, folder, thread, place] ⇒
+  "picture" ∷ fonts ∷ scale ∷ width ∷ height ∷ folder ∷ thread ∷ place ∷ steps ⇒
     sources ← typefaces fonts
+    errands ← mailbox ()
+    news    ← mailbox ()
     state   ← remembered folder thread
+    state   ← played (Post errands news sources) steps state
     ⇒ drawn sources (Room (amount width) (amount height) (amount scale)) state place
   "live" ∷ fonts ∷ folder ∷ steps ⇒
     sources   ← typefaces fonts
@@ -33,14 +40,12 @@ main : List Text → Task 𝟙 ✗ Text needs Rehearsing
     news      ← mailbox ()
     ← post errands Load
     messenger ← start (connected folder "ae" errands news)
-    clock     ← start (ticking news)
-    ← played (Post errands news sources) steps first
-    ← stop clock
+    _         ← played (Post errands news sources) steps first
     ⇒ stop messenger
   _ ⇒ ✗ "expected a picture or a live run"
 
-played : Post × List Text × State → Task 𝟙 ✗ Text needs Rehearsing
-  _, [], _                  ⇒ ! ()
+played : Post × List Text × State → Task State ✗ Text needs Rehearsing
+  _, [], state              ⇒ ! state
   desk, line ∷ rest, state  ⇒
     ← ("\n" ⧺ line ⧺ "\n") @ print
     state ← performed desk (split_once line ":" ▷ (Some found ↦ found; None ↦ (line, ""))) state
@@ -50,16 +55,28 @@ performed : Post × (Text × Text) × State → Task State ✗ Text needs Rehear
   desk, ("wait", time), state ⇒
     from ← () @ now
     ⇒ waited desk (from + whole time ▷ (n ↦ n; ✗ _ ↦ 0)) state
-  desk, ("open", title), state  ⇒ ⇒ opening desk title state
-  desk, ("type", text), state   ⇒ ⇒ stepped desk state (Wrote text)
-  desk, ("unfold", turn), state ⇒ ⇒ stepped desk state (Unfolded turn True)
-  desk, ("send", _), state      ⇒ ⇒ stepped desk state Submitted
-  desk, ("new", _), state       ⇒ ⇒ stepped desk state Renewed
-  desk, ("stop", _), state      ⇒ ⇒ stepped desk state Halted
-  desk, ("draw", place), state  ⇒
+  desk, ("open", title), state       ⇒ ⇒ opening desk title state
+  desk, ("type", text), state        ⇒ ⇒ stepped desk state (Wrote text)
+  desk, ("unfold", turn), state      ⇒ ⇒ stepped desk state (Unfolded turn True)
+  desk, ("menu", "models"), state    ⇒ ⇒ stepped desk state (Turned (Models None None))
+  desk, ("menu", "projects"), state  ⇒ ⇒ stepped desk state (Turned Projects)
+  desk, ("beside", id), state        ⇒
+      ⇒ stepped desk state (Turned (Models (Some (Claude, id)) None))
+  desk, ("dial", id), state          ⇒
+      ⇒ stepped desk state (Turned (Models (Some (Claude, id)) (Some Thinking)))
+  desk, ("model", id), state         ⇒ ⇒ stepped desk state (chosen state id)
+  desk, ("house", id), state         ⇒ ⇒ stepped desk state (Housed id)
+  desk, ("send", _), state           ⇒ ⇒ stepped desk state Submitted
+  desk, ("new", _), state            ⇒ ⇒ stepped desk state Renewed
+  desk, ("stop", _), state           ⇒ ⇒ stepped desk state Halted
+  desk, ("draw", place), state       ⇒
     ← drawn desk.sources (Room 1200.0 900.0 1.0) state place
     ! state
   _, (name, _), _ ⇒ ✗ ("there is no step called " ⧺ name)
+
+chosen : State × Text → Message
+  state, id ↦ Configured
+      (chosen_for state.book.offers state.book.saved (config_here state) Claude (new_model id id))
 
 opening : Post × Text × State → Task State ✗ Text needs Rehearsing
   desk, title, state ⇒

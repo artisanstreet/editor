@@ -1,4 +1,4 @@
-gives visible_models
+gives visible_models, curated_model
 
 use std/data/list (any, drop, find_first, flat_map, numbered, sorted_by)
 use std/number/integer (whole)
@@ -70,15 +70,26 @@ identified : EngineId × Text → Maybe (ℤ × (ℤ × ℤ))
   Codex, id   ↦ codex_model id
   _, _        ↦ None
 
+placed_in : EngineId × List Model → List Placed
+  engine, models ↦ flat_map (numbered models) (index, model ↦ identified engine model.id ▷ (
+      Some (class, version) ↦ [Placed class version index];
+      None                  ↦ []))
+
+curated_model : EngineId × List Model × Text → Maybe Model
+  engine, models, id ↦ identified engine id ▷ (
+      None            ↦ None;
+      Some (class, _) ↦
+          newest (keep (placed_in engine models) (place ↦ place.class = class)) ▷ (
+              place ∷ _ ↦ at_index models place.index ▷ (model ∷ _ ↦ Some model; [] ↦ None);
+              []        ↦ None))
+
 visible_models : EngineId × List Model × Bool → List Model
   _, models, True        ↦ models
   engine, models, False  ↦ latest ▷ (
       [] ↦ models;
       _  ↦ flat_map latest (place ↦ at_index models place.index)
           ⧺ keep models (model ↦ identified engine model.id = None))
-      where placed = flat_map (numbered models) (index, model ↦ identified engine model.id ▷ (
-                Some (class, version) ↦ [Placed class version index];
-                None                  ↦ [])),
+      where placed = placed_in engine models,
             latest =
                 flat_map [0, 1, 2, 3] (class ↦ newest (keep placed (place ↦ place.class = class)))
 

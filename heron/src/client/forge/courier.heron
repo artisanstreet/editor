@@ -2,8 +2,10 @@ gives Errand ⊎, Couriering, couriered
 
 use api/message (SendMessage, NewThread, Steer, message_json, message_styles)
 use api/page (WorkSpan)
-use api/thread (Config)
+use api/engine (engine_name)
+use api/thread (Config, thread_styles)
 use client/forge/book (News, book_from, envelope_from, page_from)
+use client/models/offers (offers_from)
 use client/forge/link (Link, Linking, asked, listening, sent)
 use json (read)
 use naming (Naming, fresh_id)
@@ -18,15 +20,24 @@ Errand = Load
        ⊎ Open Text
        ⊎ Older Text ℤ
        ⊎ Fetch Text WorkSpan
-       ⊎ Say {thread : Text, text : Text}
+       ⊎ Say {thread : Text, text : Text, config : Maybe Config}
        ⊎ Begin {project : Text, config : Config, text : Text}
        ⊎ Halt Text
        ⊎ Seen Text ℤ
+       ⊎ Survey
+       ⊎ PickProject
+       ⊎ Found Text
+       ⊎ Keep Config
+       ⊎ Beat ℤ
 
-ports Couriering = Linking, Naming, sleep
+ports Couriering = Linking, Naming, now, sleep
 
 Post M = Post {link : Link, news : Mailbox M, told : News → M}
-Watch  = Watch {since : ℤ, thread : Maybe Text, running : Maybe (Running 𝟙)}
+Watch  = Watch {
+    since : ℤ,
+    thread : Maybe Text,
+    running : Maybe (Running 𝟙),
+    beat : Maybe (Running 𝟙)}
 
 silence = 35000
 
@@ -36,7 +47,7 @@ most_work = 200
 
 couriered : ∀ M. Link × Mailbox Errand × Mailbox M × (News → M) → Task 𝟙 needs Couriering
   link, errands, news, told ⇒
-    ⇒ tended (Post link news told) errands (Watch 0 None None)
+    ⇒ tended (Post link news told) errands (Watch 0 None None None)
 
 tended : ∀ M. Post M × Mailbox Errand × Watch → Task 𝟙 needs Couriering
   trust finishes
@@ -53,25 +64,48 @@ each_errand : ∀ M. Post M × List Errand × Watch → Task Watch needs Courier
 
 run_errand : ∀ M. Post M × Errand × Watch → Task Watch needs Couriering
   desk, Load, watch ⇒
-    since ← loaded desk
+    at    ← () @ now
+    ← tell desk (Struck at)
+    since ← loaded desk 1
     ⇒ watched desk (watch {since})
   desk, Open thread, watch ⇒
     _ ← start (opened desk thread)
     ⇒ watched desk (watch {thread = Some thread})
+  desk, Beat pause, watch ⇒
+    ← stopped watch.beat
+    line ← start (beaten desk pause)
+    ! watch {beat = Some line}
   desk, errand, watch ⇒
     _ ← start (answered desk errand)
     ! watch
 
+beaten : ∀ M. Post M × ℤ → Task 𝟙 needs Couriering
+  desk, pause ⇒
+    ← pause @ sleep
+    at ← () @ now
+    ⇒ tell desk (Struck at)
+
 tell : ∀ M. Post M × News → Task 𝟙
   desk, news ⇒ ⇒ post desk.news (desk.told news)
 
-loaded : ∀ M. Post M → Task ℤ needs Couriering
-  desk ⇒
-    found ← asked desk.link "/state?compact=true&desktop_approval=true" ▷ (
+loaded : ∀ M. Post M × ℤ → Task ℤ needs Couriering
+  trust finishes
+  desk, tries  ⇒
+    found  ← asked desk.link "/state?compact=true&desktop_approval=true" ▷ (
         value ↦ state_read value;
-        ✗ why ↦ Refused why)
+        ✗ why ↦ Parted why)
     ← tell desk found
-    ! found ▷ (Loaded book ↦ book.head; _ ↦ 0)
+    chosen = found ▷ (
+        Loaded book ↦ answer book.head;
+        Parted _    ↦ loaded_again desk tries;
+        _           ↦ answer 0)
+    ⇒ chosen
+
+loaded_again : ∀ M. Post M × ℤ → Task ℤ needs Couriering
+  trust finishes
+  desk, tries  ⇒
+    ← pause tries
+    ⇒ loaded desk (smaller (tries + 1) 6)
 
 state_read : Json → News
   value ↦ book_from value ▷ (book ↦ Loaded book; ✗ Unfit path why ↦ Refused (unfit path why))
@@ -108,16 +142,16 @@ carried : ∀ M. Post M × Errand → Task (Maybe News) ✗ Text needs Courierin
   desk, Fetch thread span ⇒
     value ← asked desk.link (work_path thread span)
     ! page_from value ▷ (page ↦ Some (Fetched thread span page); ✗ Unfit path why ✗ unfit path why)
-  desk, Say thread text ⇒
+  desk, Say thread text config ⇒
     id ← fresh_id ()
-    _  ← sent desk.link "POST" ("/threads/" ⧺ thread ⧺ "/messages") (message id text)
+    _  ← sent desk.link "POST" ("/threads/" ⧺ thread ⧺ "/messages") (message id text config)
     ! None
   desk, Begin project config text ⇒
     thread ← fresh_id ()
     _      ← sent desk.link "POST" "/threads"
         (encoded (NewThread thread project config None None None) shape message_styles)
     id     ← fresh_id ()
-    _      ← sent desk.link "POST" ("/threads/" ⧺ thread ⧺ "/messages") (message id text)
+    _      ← sent desk.link "POST" ("/threads/" ⧺ thread ⧺ "/messages") (message id text None)
     ! Some (Made thread)
   desk, Halt thread ⇒
     _ ← sent desk.link "POST" ("/threads/" ⧺ thread ⧺ "/cancel") (Obj [])
@@ -125,10 +159,23 @@ carried : ∀ M. Post M × Errand → Task (Maybe News) ✗ Text needs Courierin
   desk, Seen thread seq ⇒
     _ ← sent desk.link "PATCH" ("/threads/" ⧺ thread) (Obj [("read_seq", Whole seq)])
     ! None
+  desk, Survey ⇒
+    value ← asked desk.link "/engines?compact=true"
+    ! Some (Surveyed (offers_from value))
+  desk, Found path ⇒
+    id    ← fresh_id ()
+    value ← sent desk.link "POST" "/projects" (Obj [("id", Str id), ("path", Str path)])
+    ! decoded value shape thread_styles ▷ (
+        project        ↦ Some (Settled project);
+        ✗ Unfit at why ✗ unfit at why)
+  desk, Keep config ⇒
+    _ ← sent desk.link "PUT" ("/engines/" ⧺ engine_name config.engine ⧺ "/model-config")
+        (encoded config shape message_styles)
+    ! None
   _, _ ⇒ ! None
 
-message : Text × Text → Json
-  id, text ↦ message_json (SendMessage id text [] None None Queue)
+message : Text × Text × Maybe Config → Json
+  id, text, config ↦ message_json (SendMessage id text [] config None Queue)
 
 watched : ∀ M. Post M × Watch → Task Watch needs Couriering
   desk, watch ⇒

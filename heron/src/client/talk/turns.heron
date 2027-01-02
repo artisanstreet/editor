@@ -5,7 +5,7 @@ use api/engine (EngineId)
 use api/page (WorkSpan)
 use api/thread (Run, Continuation, StoredItem, Thread, is_live)
 use api/thread as api
-use client/forge/book (Page, page_rows, thought_key, status_key)
+use client/forge/book (Page, page_rows, live_text, thought_key, status_key)
 use client/talk/deeds (Deed, deeds_in, told_deeds, shared_kind, doing)
 use content (Content, inline_text)
 use item (Kind, Status, Phase, NoticeKind, ErrorKind, ServerOrigin)
@@ -79,9 +79,14 @@ ordered : Page → List Run
 setting_of : Thread × Page × Map Text Bool × ℤ → Setting
   thread, page, unfolded, now ↦ Setting items page.work roots
       (turns_in thread page runs roots items) (recovered_in runs roots) unfolded now
-      where items = keep (page_rows page) is_shown,
+      where items = keep (map (page_rows page) (enlivened page)) is_shown,
             runs  = ordered page,
             roots = rooted runs items
+
+enlivened : Page → (StoredItem → StoredItem)
+  page ↦ (item ↦ (live_text page item, item.kind) ▷ (
+      (Some text, Message _ phase) ↦ item {kind = Message (Inline text) phase};
+      _                            ↦ item))
 
 is_shown : StoredItem → Bool
   item ↦ item.parent_id = None ∧ ¬ is_elsewhere item ∧ ¬ is_blank item
@@ -242,7 +247,7 @@ own_block : Setting × Maybe Text × StoredItem → Maybe Block
       UserMessage {text, is_steer}         ↦ is_steer ∧ item.run_id ≠ None ▷ (
           True  ↦ None;
           False ↦ Some (Prompted (shown text)));
-      Message text Final                   ↦ Some (Replied (said setting item text));
+      Message text Final                   ↦ Some (Replied (shown text));
       Problem problem message is_retryable ↦
           any setting.recovered (run ↦ item.run_id = Some run) ▷ (
               True  ↦ None;
@@ -258,9 +263,6 @@ own_block : Setting × Maybe Text × StoredItem → Maybe Block
           (Some _, Running) ↦ None;
           _                 ↦ Some (Tidied False));
       _ ↦ None)
-
-said : Setting × StoredItem × Content → Text
-  _, _, text ↦ shown text
 
 engine_of : Setting × Maybe Text → EngineId
   setting, Some id  ↦ find setting.turns id ▷ (Some turn ↦ turn.engine; None ↦ Claude)

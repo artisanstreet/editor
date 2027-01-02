@@ -1,5 +1,5 @@
 gives Mode ⊎, Tones ⊎, tones, toward, raised, veiled, glass, rim, glint, rim_ends, glint_ends,
-    accent, white, black, rest_shade, float_shade
+    accent, white, black, rest_shade, float_shade, sheet_shade
 
 use colour (Colour, in_bytes)
 use element (Paint, Halo)
@@ -148,3 +148,6 @@ rest_shade : Tones → List Halo
 
 float_shade : Tones → List Halo
   t ↦ [cast t 2.0 5.0 (-1.0) 0.05, cast t 8.0 20.0 (-4.0) 0.07]
+
+sheet_shade : Tones → List Halo
+  t ↦ [cast t 2.0 6.0 (-1.0) 0.05, cast t 14.0 32.0 (-6.0) 0.08]

@@ -1,16 +1,25 @@
-gives Connecting, editor, connected, ticking
+gives Connecting, editor, connected
 
 use client/forge/book (News)
 use client/forge/courier (Errand, Couriering, couriered)
 use client/forge/joining (Joining, joined)
 use client/shell (view)
-use client/state (State, Message, first, step)
-use session (Program)
+use client/state (State, Menu, Message, first, step)
+use session (Program, Stroke, SystemAsk)
 
 ports Connecting = Joining, Couriering
 
 editor : Program State Message Errand =
-    Program "Artisan Editor" 1518.0 900.0 first view step (_ ↦ None)
+    Program "Artisan Editor" 1518.0 900.0 first view step struck service (paths ↦ paths ▷ (
+        path ∷ _ ↦ Some (Founded path);
+        []       ↦ None))
+
+service : Errand → Maybe SystemAsk
+  PickProject  ↦ Some PickFolder
+  _            ↦ None
+
+struck : State × Stroke → Maybe Message
+  state, stroke ↦ stroke.key = "escape" ∧ state.menu ≠ Shut ▷ (True ↦ Some Dismissed; False ↦ None)
 
 connected : Text × Text × Mailbox Errand × Mailbox Message → Task 𝟙 needs Connecting
   folder, ae, errands, news ⇒
@@ -21,11 +30,3 @@ refused : ∀ A. Mailbox Message × Text → Task (Maybe A)
   news, why ⇒
     ← post news (Heard (Refused why))
     ! None
-
-ticking : Mailbox Message → Task 𝟙 needs now, sleep
-  trust finishes
-  news  ⇒
-    at ← () @ now
-    ← post news (Ticked at)
-    ← 1000 @ sleep
-    ⇒ ticking news

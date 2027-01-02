@@ -1,0 +1,202 @@
+gives Offer ⊎, Gate ⊎, Saved ⊎, no_saved, offers_from, saved_from, offered, model_named, settled,
+    chosen_for, gate_words, leads_to_settings, is_ready, first_config
+
+use api/engine (EngineId, engine_named, display_name, enabled_setting)
+use api/model (Model)
+use api/thread (Config, thread_styles)
+use client/models/options (curated, carried)
+use json (at, text_at)
+use models/lineup (curated_model, visible_models)
+use models/resolving (resolved_config)
+use models/rules (Rule, model_rules, customizations_key)
+use std/data/list (any, find_first, flat_map)
+use std/format/json (Json, member)
+use wire
+
+Gate  = NotInstalled
+      ⊎ Installing Text
+      ⊎ InstallFailed
+      ⊎ NeedsSignIn
+      ⊎ SignInFailed
+      ⊎ SigningIn
+      ⊎ Checking
+      ⊎ Discovering
+      ⊎ Retrying
+      ⊎ NoModels
+Offer = Offer {engine : EngineId, gate : Maybe Gate, models : List Model}
+Saved = Saved {
+    default : Maybe Config,
+    models : List Config,
+    rules : List Rule,
+    is_curated : Bool,
+    disabled : List EngineId}
+
+no_saved = Saved None [] [] True []
+
+model_styles : Text → Style
+  "Model"          ↦ plain_style {
+      dropped = [
+          ("evidence", Arr []),
+          ("efforts", Arr []),
+          ("effort_notes", Arr []),
+          ("context_windows", Arr []),
+          ("supports_images", Flag False),
+          ("speeds", Arr []),
+          ("variants", Arr [])]}
+  "EffortNote"     ↦
+      plain_style {names = [("is_special", "special")], dropped = [("is_special", Flag False)]}
+  "ContextWindow"  ↦ plain_style {names = [("chosen", "override_tokens")]}
+  "Speed"          ↦
+      plain_style {names = [("is_default", "default")], dropped = [("is_default", Flag False)]}
+  _                ↦ plain_style
+
+offers_from : Json → List Offer
+  Arr all  ↦ flat_map all offer_from
+  _        ↦ []
+
+offer_from : Json → List Offer
+  value ↦ text_at value "engine" ▷ (
+      Some name ↦ engine_named name ▷ (
+          Some engine ↦
+              models_in value ▷ (models ↦ [Offer engine (gate_of engine value models) models]);
+          None        ↦ []);
+      None      ↦ [])
+
+models_in : Json → List Model
+  value ↦ member value "models" ▷ (Some (Arr all) ↦ flat_map all model_from; _ ↦ [])
+
+model_from : Json → List Model
+  value ↦ decoded (without_evidence value) shape model_styles ▷ (model ↦ [model]; ✗ _ ↦ [])
+
+without_evidence : Json → Json
+  Obj members  ↦ Obj (keep members (name, _ ↦ name ≠ "evidence"))
+  value        ↦ value
+
+state_of : Json × Text → Text
+  value, part ↦ text_at (at value part) "state" ▷ (Some state ↦ state; None ↦ "unknown")
+
+gate_of : EngineId × Json × List Model → Maybe Gate
+  engine, value, models ↦ state_of value "install" ▷ (
+      "installed"   ↦
+          sign_in_gate engine (state_of value "sign_in") (state_of value "discovery") (#models > 0);
+      "downloading" ↦ Some (Installing version);
+      "verifying"   ↦ Some (Installing version);
+      "failed"      ↦ Some InstallFailed;
+      _             ↦ Some NotInstalled)
+      where version = text_at (at value "install") "version" ▷ (Some found ↦ found; None ↦ "")
+
+sign_in_gate : EngineId × Text × Text × Bool → Maybe Gate
+  OpenCode, "signed_out", _, True  ↦ None
+  _, "signed_out", _, _            ↦ Some NeedsSignIn
+  _, "failed", _, _                ↦ Some SignInFailed
+  _, "logging_in", _, _            ↦ Some SigningIn
+  _, _, _, True                    ↦ None
+  _, "signed_in", discovery, _     ↦ Some (discovery ▷ (
+      "fresh"       ↦ NoModels;
+      "stale"       ↦ Retrying;
+      "unavailable" ↦ Retrying;
+      _             ↦ Discovering))
+  _, _, _, _                       ↦ Some Checking
+
+gate_words : Gate × EngineId → Text
+  gate, engine ↦ gate ▷ (
+      NotInstalled       ↦ "Install this engine to see its models.";
+      Installing version ↦ "Installing " ⧺ display_name engine ⧺ " " ⧺ version;
+      InstallFailed      ↦ "Installation didn’t finish. You can try again.";
+      NeedsSignIn        ↦ "Sign in to see your models.";
+      SignInFailed       ↦ "We couldn’t sign you in. Please try again.";
+      SigningIn          ↦ "Signing you in…";
+      Checking           ↦ "Checking if you’re signed in…";
+      Discovering        ↦ "Loading models…";
+      Retrying           ↦ "We couldn’t load the models. We’ll try again shortly.";
+      NoModels           ↦ "No models are available yet.")
+
+leads_to_settings : Gate → Bool
+  Installing _  ↦ False
+  SigningIn     ↦ False
+  Checking      ↦ False
+  Discovering   ↦ False
+  _             ↦ True
+
+saved_from : Json → Saved
+  settings ↦ Saved {
+      default = member settings "default_engine_config" ▷ (
+          Some value ↦ config_in value;
+          None       ↦ None),
+      models = member settings "model_engine_configs" ▷ (
+          Some (Obj all) ↦ flat_map all ((_, value) ↦ config_in value ▷ (
+              Some config ↦ [config];
+              None        ↦ []));
+          _              ↦ []),
+      rules = member settings customizations_key ▷ (
+          Some value ↦ model_rules value ▷ (rules ↦ rules; ✗ _ ↦ []);
+          None       ↦ []),
+      is_curated = member settings "curated_models" ≠ Some (Flag False),
+      disabled = keep [Claude, Codex, OpenCode, Antigravity] (engine ↦
+          member settings (enabled_setting engine) = Some (Flag False))}
+
+config_in : Json → Maybe Config
+  value ↦ decoded value shape thread_styles ▷ (config ↦ Some config; ✗ _ ↦ None)
+
+offered : List Offer × Saved → List Offer
+  offers, saved ↦ keep offers (offer ↦ ¬ any saved.disabled (engine ↦ engine = offer.engine))
+
+model_named : List Offer × Config → Maybe Model
+  offers, config ↦ config.model ▷ (
+      Some id ↦ find_first offers (offer ↦ offer.engine = config.engine) ▷ (
+          Some offer ↦ find_first offer.models (model ↦ model.id = id);
+          None       ↦ None);
+      None    ↦ None)
+
+settled : List Offer × Saved × Config → Config
+  offers, saved, config ↦ model_named offers config ▷ (
+      Some model ↦ newest_like offers saved config.engine model ▷ (kept ↦ kept.id = model.id ▷ (
+          True  ↦ curated_when saved kept config;
+          False ↦ curated_when saved kept
+              (resolved_config kept (config {model = Some kept.id}) saved.rules).effective));
+      None       ↦ config)
+
+curated_when : Saved × Model × Config → Config
+  saved, model, config ↦ saved.is_curated ▷ (
+      True  ↦ curated model config saved.rules;
+      False ↦ config)
+
+newest_like : List Offer × Saved × EngineId × Model → Model
+  offers, saved, engine, model ↦ (saved.is_curated, curated_model engine others model.id) ▷ (
+      (True, Some newest) ↦ newest;
+      _                   ↦ model)
+      where others = find_first offers (offer ↦ offer.engine = engine) ▷ (
+                Some offer ↦ offer.models;
+                None       ↦ [])
+
+chosen_for : List Offer × Saved × Maybe Config × EngineId × Model → Config
+  offers, saved, current, engine, model ↦ curated_when saved model resolved
+      where kept     = find_first saved.models (config ↦
+                config.engine = engine ∧ config.model = Some model.id),
+            here     = current ▷ (
+                Some config ↦ config.engine = engine ▷ (True ↦ Some config; False ↦ None);
+                None        ↦ None),
+            is_same  = here ▷ (Some config ↦ config.model = Some model.id; None ↦ False),
+            fresh    = (here ▷ (
+                Some config ↦ config;
+                None        ↦ Config engine None None "full" None None (Obj [])))
+                {model = Some model.id, effort = None, speed = None, variant = None},
+            base     = (is_same, here, kept) ▷ (
+                (True, Some config, _) ↦ config;
+                (_, _, Some config)    ↦ config;
+                _                      ↦ fresh),
+            brought  = (is_same, kept, current) ▷ (
+                (False, None, Some config) ↦ carried model config base saved.rules;
+                _                          ↦ base),
+            resolved = (resolved_config model brought saved.rules).effective
+
+is_ready : List Offer × Saved × EngineId → Bool
+  offers, saved, engine ↦
+      any (offered offers saved) (offer ↦ offer.engine = engine ∧ offer.gate = None)
+
+first_config : List Offer × Saved → Maybe Config
+  offers, saved ↦ flat_map (offered offers saved) (offer ↦ offer.gate ▷ (
+          None   ↦ map (visible_models offer.engine offer.models (¬ saved.is_curated)) (model ↦
+              chosen_for offers saved None offer.engine model);
+          Some _ ↦ []))
+      ▷ (config ∷ _ ↦ Some config; [] ↦ None)

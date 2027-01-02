@@ -1,23 +1,31 @@
-gives State ⊎, Place ⊎, Message ⊎, first, step, thread_here, draft_here, is_busy
+gives State ⊎, Place ⊎, Menu ⊎, Message ⊎, first, step, thread_here, draft_here, config_here,
+    project_here, is_busy
 
 use api/change (Change, Envelope)
+use api/engine (EngineId)
 use api/thread (Config, Thread, is_unread)
 use client/forge/book (Book, News, no_book, heard, turned_to, is_running)
 use client/forge/courier (Errand)
+use client/models/offers (settled, is_ready, first_config)
 use client/talk/turns (missing_work)
 use client/theme (Mode)
-use std/data/list (sorted_by)
+use models/rules (Axis)
+use std/data/list (any, find_first, sorted_by)
 use std/data/map (Map, empty, find, put, values)
 use std/data/map as maps
 use text/spacing (trimmed)
 
 Place   = Reading Text ⊎ Starting
+Menu    = Shut ⊎ Models {beside : Maybe (EngineId × Text), dial : Maybe Axis} ⊎ Projects
 State   = State {
     mode : Mode,
     account : Text,
     book : Book,
     place : Place,
     drafts : Map Text Text,
+    configs : Map Text Config,
+    project : Maybe Text,
+    menu : Menu,
     unfolded : Map Text Bool,
     now : ℤ,
     trouble : Maybe Text}
@@ -28,63 +36,140 @@ Message = Heard News
         ⊎ Submitted
         ⊎ Halted
         ⊎ Unfolded Text Bool
-        ⊎ Ticked ℤ
+        ⊎ Turned Menu
+        ⊎ Configured Config
+        ⊎ Housed Text
+        ⊎ Sought
+        ⊎ Founded Text
+        ⊎ Dismissed
+        ⊎ Stayed
 
-first : State = State Dark "Local" no_book Starting empty empty 0 None
+first : State = State Dark "Local" no_book Starting empty empty None Shut empty 0 None
 
 starting = "starting"
 
-draft_key : State → Text
+second = 1000
+
+minute = 60 * second
+
+place_key : State → Text
   state ↦ state.place ▷ (Reading thread ↦ thread; Starting ↦ starting)
 
 draft_here : State → Text
-  state ↦ find state.drafts (draft_key state) ▷ (Some text ↦ text; None ↦ "")
+  state ↦ find state.drafts (place_key state) ▷ (Some text ↦ text; None ↦ "")
 
 thread_here : State → Maybe Thread
   state ↦ state.place ▷ (Reading thread ↦ find state.book.threads thread; Starting ↦ None)
+
+config_here : State → Maybe Config
+  state ↦ (find state.configs (place_key state), thread_here state) ▷ (
+      (Some config, _)    ↦ Some (settled state.book.offers state.book.saved config);
+      (None, Some thread) ↦ Some (settled state.book.offers state.book.saved thread.config);
+      _                   ↦ starting_config state)
+
+starting_config : State → Maybe Config
+  state ↦ find_first
+          ((state.book.saved.default ▷ (Some config ↦ [config]; None ↦ []))
+              ⧺ map (by_activity state) config_of)
+          (config ↦ is_ready state.book.offers state.book.saved config.engine)
+      ▷ (
+          Some config ↦ Some (settled state.book.offers state.book.saved config);
+          None        ↦ first_config state.book.offers state.book.saved)
+
+config_of : Thread → Config
+  thread ↦ thread.config
+
+project_here : State → Maybe Text
+  state ↦ state.project ▷ (
+      Some id ↦ any state.book.projects (project ↦ project.id = id) ▷ (
+          True  ↦ Some id;
+          False ↦ None);
+      None    ↦ None)
+
+by_activity : State → List Thread
+  state ↦ sorted_by (values state.book.threads) (a, b ↦ a.activity_at ≥ b.activity_at)
 
 is_busy : State → Bool
   state ↦ state.place ▷ (Reading thread ↦ is_running state.book thread; Starting ↦ False)
 
 step : State × Message → State × List Errand
+  state, message ↦
+      taken state message ▷ ((next, errands) ↦ (next, errands ⧺ beats state message next))
+
+beats : State × Message × State → List Errand
+  _, Heard (Struck _), next  ↦ [Beat (pace next)]
+  _, Heard (Loaded _), next  ↦ [Beat (pace next)]
+  before, _, next            ↦ pace before = pace next ▷ (True ↦ []; False ↦ [Beat (pace next)])
+
+pace : State → ℤ
+  state ↦ is_busy state ▷ (True ↦ second; False ↦ minute)
+
+taken : State × Message → State × List Errand
   state, Heard news             ↦ told (state {book = heard state.book news}) news
   state, Picked thread          ↦ (
-      state {place = Reading thread, book = turned_to state.book thread, trouble = None},
+      state {
+          place = Reading thread,
+          book = turned_to state.book thread,
+          menu = Shut,
+          trouble = None},
       [Open thread])
-  state, Renewed                ↦ (state {place = Starting, trouble = None}, [])
-  state, Wrote text             ↦ (state {drafts = put state.drafts (draft_key state) text}, [])
+  state, Renewed                ↦ (state {place = Starting, menu = Shut, trouble = None}, [])
+  state, Wrote text             ↦ (state {drafts = put state.drafts (place_key state) text}, [])
   state, Submitted              ↦ trimmed (draft_here state) ▷ (
       ""   ↦ (state, []);
-      text ↦ (
-          state {drafts = maps.drop state.drafts (draft_key state), trouble = None},
-          saying state text))
+      text ↦ submitted state text)
   state, Halted                 ↦ (
       state,
       state.place ▷ (Reading thread ↦ [Halt thread]; Starting ↦ []))
   state, Unfolded turn is_open  ↦ fetching (state {unfolded = put state.unfolded turn is_open})
-  state, Ticked now             ↦ (state {now}, [])
+  state, Turned menu            ↦ (state {menu}, [])
+  state, Configured config      ↦
+      (state {configs = put state.configs (place_key state) config}, [Keep config])
+  state, Housed project         ↦ (state {project = Some project, menu = Shut}, [])
+  state, Sought                 ↦ (state {menu = Shut}, [PickProject])
+  state, Founded path           ↦ (state, [Found path])
+  state, Dismissed              ↦ (state {menu = Shut}, [])
+  state, Stayed                 ↦ (state, [])
 
-saying : State × Text → List Errand
+submitted : State × Text → State × List Errand
   state, text ↦ state.place ▷ (
-      Reading thread ↦ [Say thread text];
-      Starting       ↦
-          sorted_by (values state.book.threads) (a, b ↦ a.activity_at ≥ b.activity_at) ▷ (
-              newest ∷ _ ↦ [Begin newest.project_id newest.config text];
-              []         ↦ []))
+      Reading thread ↦ (sent, [Say thread text (find state.configs thread)]);
+      Starting       ↦ (project_here state, config_here state) ▷ (
+          (Some project, Some config) ↦ (sent, [Begin project config text]);
+          (None, _) ↦ (state {menu = Projects}, []);
+          (_, None) ↦ (state {menu = Models None None}, [])))
+      where sent = state {
+                drafts = maps.drop state.drafts (place_key state),
+                menu = Shut,
+                trouble = None}
 
 told : State × News → State × List Errand
-  state, Made thread                ↦
+  state, Made thread                 ↦
       (state {place = Reading thread, book = turned_to state.book thread}, [Open thread])
-  state, Refused why                ↦ (state {trouble = Some why}, [])
-  state, Loaded _                   ↦ (state {trouble = None}, [])
-  state, Came (Envelope _ _ Reset)  ↦ (
+  state, Settled project             ↦ (
+      state {
+          project = Some project.id,
+          book = heard state.book (Came (Envelope None None (ProjectSaved project)))},
+      [])
+  state, Refused why                 ↦ (state {trouble = Some why}, [])
+  state, Loaded _                    ↦ (state {trouble = None}, [])
+  state, Rejoined                    ↦ (state {trouble = None}, [])
+  state, Parted _                    ↦
+      (state {trouble = Some "We can't reach Artisan on this Mac. We'll keep trying."}, [])
+  state, Struck now                  ↦ (state {now}, [])
+  state, Came (Envelope _ _ Reset)   ↦ (
       state,
       Load ∷ (state.place ▷ (Reading thread ↦ [Open thread]; Starting ↦ [])))
-  state, Opened _ _                 ↦ (state, seen state ⧺ fetches state)
-  state, Earlier _ _                ↦ fetching state
-  state, Fetched _ _ page           ↦ page.items ▷ ([] ↦ (state, []); _ ↦ fetching state)
-  state, Came (Envelope _ _ (ThreadSaved _))  ↦ (state, seen state)
-  state, _                          ↦ (state, [])
+  state, Came (Envelope _ _ change)  ↦ change ▷ (
+      ThreadSaved _         ↦ (state, seen state);
+      EngineInstall _ _ _   ↦ (state, [Survey]);
+      EngineDiscovery _ _ _ ↦ (state, [Survey]);
+      EngineSignIn _ _ _    ↦ (state, [Survey]);
+      _                     ↦ (state, []))
+  state, Opened _ _                  ↦ (state, seen state ⧺ fetches state)
+  state, Earlier _ _                 ↦ fetching state
+  state, Fetched _ _ page            ↦ page.items ▷ ([] ↦ (state, []); _ ↦ fetching state)
+  state, _                           ↦ (state, [])
 
 fetching : State → State × List Errand
   state ↦ (state, fetches state)

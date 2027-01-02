@@ -1,6 +1,6 @@
-gives sheet, seam, bubble, rounded, tab_card, edged, polar_face, ridge, outside
+gives sheet, seam, bubble, rounded, tab_card, edged, polar_face, ridge, outside, pane
 
-use client/theme (Tones, rim, glint, rim_ends, glint_ends)
+use client/theme (Mode, Tones, rim, glint, rim_ends, glint_ends, veiled, white)
 use colour (Colour, in_bytes)
 use element (Mark, Paint)
 use geometry (Rect, Placing, Linear, right, bottom)
@@ -166,3 +166,59 @@ ridge : Tones × F64 × F64 × F64 → Drawing
                     (Along (0.0, inset) (0.0, height - inset)
                         [Step 0.0 (in_bytes top), Step 1.0 (in_bytes low)] geometry.still)
                     geometry.still))
+
+pane : Tones × F64 → (F64 × F64 → List Mark)
+  t, radius ↦ (width, height ↦ [Drafted (glassy t (width - 2.0) (height - 2.0) (radius - 1.0))
+      (Rect 1.0 1.0 (width - 2.0) (height - 2.0))])
+
+glassy : Tones × F64 × F64 × F64 → Drawing
+  t, width, height, radius ↦ Drawing {
+      name = "glass " ⧺ (t.mode ▷ (Dark ↦ ""; Light ↦ "light ")) ⧺ show_float width ⧺ " "
+          ⧺ show_float height ⧺ " " ⧺ show_float radius,
+      view = Rect 0.0 0.0 width height,
+      contained = True,
+      precision = 16.0,
+      opacity = 1.0,
+      shapes = [
+          Shape edge (Filled False)
+              (Along (0.0, 0.0) (0.0, height) (stepped t.text face) geometry.still) geometry.still,
+          Shape edge (Filled False)
+              (Radiant middle middle (0.95 * height) shine
+                  (Placing (Linear (1.0 / stretch) 0.0 0.0 1.0) 0.0 0.0))
+              geometry.still,
+          Shape (rounded width height radius 0.5) (Drawn (Pen 0.94 Butt (Miter 4.0)))
+              (Along (0.5, 0.5) (0.5 + down * lean, 0.5 + across * lean) (stepped t.text rims)
+                  geometry.still)
+              geometry.still]}
+      where edge    = rounded width height radius 0.0,
+            stretch = 0.69 * width / (0.95 * height),
+            middle  = (0.49 * width / stretch, 1.12 * height),
+            across  = width - 1.0,
+            down    = height - 1.0,
+            lean    = 2.0 * across * down / (across * across + down * down),
+            face    = t.mode ▷ (
+                Dark  ↦ [(0.0, 0.034), (1.0, 0.063)];
+                Light ↦ [(0.0, 0.048), (1.0, 0.027)]),
+            shine   = t.mode ▷ (
+                Dark  ↦ stepped t.text [(0.0, 0.036), (0.65, 0.009), (1.0, 0.0)];
+                Light ↦ stepped white [(0.0, 0.355), (0.77, 0.057), (1.0, 0.0)]),
+            rims    = t.mode ▷ (
+                Dark  ↦ [
+                    (0.0, 0.345),
+                    (0.12, 0.185),
+                    (0.31, 0.108),
+                    (0.48, 0.097),
+                    (0.68, 0.147),
+                    (0.88, 0.225),
+                    (1.0, 0.345)];
+                Light ↦ [
+                    (0.0, 0.228),
+                    (0.14, 0.126),
+                    (0.32, 0.078),
+                    (0.51, 0.064),
+                    (0.72, 0.076),
+                    (0.89, 0.13),
+                    (1.0, 0.16)])
+
+stepped : Colour × List (F64 × F64) → List Step
+  ink, stops ↦ map stops ((at, alpha) ↦ Step at (veiled ink alpha))

@@ -1,0 +1,455 @@
+gives Choice ⊎, Setting ⊎, Dial ⊎, dials_of, curated, carried, applied, details, axis_label,
+    with_member
+
+use api/engine (EngineId, is_special_effort)
+use api/model (Model, ContextWindow, new_model)
+use api/thread (Config)
+use models/resolving (resolved_config, chosen_window, chosen_compaction)
+use models/rules (Rule, Axis, Semantic, Level, Pace, matches_model)
+use std/data/list (any, find_first, flat_map, sorted_by)
+use std/format/json (Json, member)
+use std/number/integer (whole)
+use std/text/text (characters, from_characters, split_once, upper)
+
+Setting = Effort (Maybe Text)
+        ⊎ Kind (Maybe Text)
+        ⊎ Pacing (Maybe Text)
+        ⊎ Window (Maybe ℤ)
+        ⊎ Compacting (Maybe ℤ)
+Choice  = Choice {
+    id : Text,
+    axis : Axis,
+    label : Text,
+    meaning : Semantic,
+    sets : Setting,
+    hides : Maybe Bool}
+Dial    = Dial {axis : Axis, choices : List (Choice × Bool)}
+
+level_of : Text → Maybe Level
+  "minimal"  ↦ Some Light
+  "low"      ↦ Some Light
+  "light"    ↦ Some Light
+  "medium"   ↦ Some Medium
+  "high"     ↦ Some High
+  "xhigh"    ↦ Some ExtraHigh
+  "max"      ↦ Some Max
+  _          ↦ None
+
+level_name : Level → Text
+  Light      ↦ "Light"
+  Medium     ↦ "Medium"
+  High       ↦ "High"
+  ExtraHigh  ↦ "Extra High"
+  Max        ↦ "Max"
+
+pace_of : Text → Maybe Pace
+  "standard"   ↦ Some Normal
+  "default"    ↦ Some Normal
+  "normal"     ↦ Some Normal
+  "fast"       ↦ Some Fast
+  "priority"   ↦ Some Fast
+  "ultrafast"  ↦ Some Superfast
+  _            ↦ None
+
+pace_name : Pace → Text
+  Normal     ↦ "Normal"
+  Fast       ↦ "Fast"
+  Superfast  ↦ "Superfast"
+
+rank : Level → ℤ
+  Light      ↦ 0
+  Medium     ↦ 1
+  High       ↦ 2
+  ExtraHigh  ↦ 3
+  Max        ↦ 4
+
+meaning_of : EngineId × Text → Semantic
+  engine, id ↦ id ▷ (
+      "none"     ↦ Switched False;
+      "off"      ↦ Switched False;
+      "disabled" ↦ Switched False;
+      "thinking" ↦ Switched True;
+      "on"       ↦ Switched True;
+      "enabled"  ↦ Switched True;
+      _          ↦ is_special_effort engine id ▷ (
+          True  ↦ Exceptional;
+          False ↦ level_of id ▷ (Some level ↦ Intensity level; None ↦ Native)))
+
+named : Semantic × Text → Text
+  Intensity level, _  ↦ level_name level
+  Switched True, _    ↦ "On"
+  Switched False, _   ↦ "Off"
+  Paced pace, _       ↦ pace_name pace
+  _, native           ↦ native
+
+capital : Text → Text
+  text ↦ characters text ▷ (
+      first ∷ rest ↦ upper (from_characters [first]) ⧺ from_characters rest;
+      []           ↦ "")
+
+tokens_named : ℤ → Text
+  n  ↦ decimal (n / 1048576) ⧺ "M"   when n ≥ 1048576 ∧ n = n / 1048576 * 1048576
+  n  ↦ decimal (n / 1000000) ⧺ "M"   when n ≥ 1000000 ∧ n = n / 1000000 * 1000000
+  n  ↦ decimal (n / 1000) ⧺ "K"      when n ≥ 1000 ∧ n = n / 1000 * 1000
+  n  ↦ decimal (n / 1024) ⧺ "K"      when n ≥ 1024 ∧ n = n / 1024 * 1024
+  n  ↦ decimal n
+
+reasoning_axis : Semantic → Axis
+  Intensity _  ↦ Thinking
+  Switched _   ↦ Activation
+  Exceptional  ↦ Special
+  _            ↦ Variant
+
+choices_of : EngineId × Model × List Rule → List Choice
+  engine, model, rules ↦
+      sorted_by (map (fold fitting known with_rule) regrouped) (a, b ↦ order a ≤ order b)
+      where known   = map model.efforts (effort_choice engine model)
+                ⧺ map model.variants (variant ↦
+                    meaning_of engine variant.id ▷ (meaning ↦
+                    Choice variant.id (reasoning_axis meaning) (named meaning variant.label) meaning
+                        (Kind (Some variant.id)) None))
+                ⧺ map model.speeds (speed ↦
+                    (pace_of speed.id ▷ (Some pace ↦ Paced pace; None ↦ Native)) ▷ (meaning ↦
+                    Choice speed.id Speed (named meaning speed.label) meaning
+                        (Pacing (Some speed.id)) None)) ⧺ windows model
+                ⧺ compactions engine model rules,
+            fitting = sorted_by (keep rules (rule ↦ matches_model rule.scope engine model.id))
+                (a, b ↦ narrowness a ≤ narrowness b)
+
+effort_choice : EngineId × Model → (Text → Choice)
+  engine, model ↦ (effort ↦
+      (any model.effort_notes (note ↦ note.effort = effort ∧ note.is_special) ▷ (
+          True  ↦ Exceptional;
+          False ↦ meaning_of engine effort))
+      ▷ (meaning ↦
+          Choice effort (reasoning_axis meaning) (named meaning (capital effort)) meaning
+              (Effort (Some effort)) None))
+
+windows : Model → List Choice
+  model ↦ (model.context_windows, model.context_window) ▷ (
+      ([], Some tokens) ↦ [window_choice tokens None];
+      (all, _)          ↦ map all (window ↦ window_choice window.tokens window.chosen))
+
+window_choice : ℤ × Maybe ℤ → Choice
+  tokens, chosen ↦ Choice (decimal tokens) Context (tokens_named tokens)
+      (chosen ▷ (None ↦ Default; Some _ ↦ Native)) (Window chosen) None
+
+compactions : EngineId × Model × List Rule → List Choice
+  Claude, model, rules  ↦ offered ▷ (
+      [] ↦ [];
+      _  ↦ Choice "default" Compaction "Default" Default (Compacting None) None
+          ∷ map offered (tokens ↦
+              Choice (decimal tokens) Compaction (tokens_named tokens) Native
+                  (Compacting (Some tokens)) None))
+      where capacity = model.context_window ▷ (Some n ↦ n; None ↦ 0),
+            offered  = flat_map rules (rule ↦ whole rule.native_id ▷ (
+                n   ↦ rule.axis = Compaction
+                        ∧ matches_model rule.scope Claude model.id
+                        ∧ n > 0
+                        ∧ n ≤ capacity
+                    ▷ (True ↦ [n]; False ↦ []);
+                ✗ _ ↦ []))
+  _, _, _               ↦ []
+
+narrowness : Rule → ℤ
+  rule ↦ (rule.scope.harness ▷ (Some _ ↦ 1; None ↦ 0)) + (rule.scope.model ▷ (Some _ ↦ 2; None ↦ 0))
+
+with_rule : List Choice × Rule → List Choice
+  choices, rule ↦ map choices (choice ↦ choice.axis = rule.axis ∧ choice.id = rule.native_id ▷ (
+      True  ↦ ruled choice rule;
+      False ↦ choice))
+
+ruled : Choice × Rule → Choice
+  choice, rule ↦ choice {
+      label = (rule.label, rule.semantic) ▷ (
+          (Some label, _)      ↦ label;
+          (None, Some meaning) ↦ named meaning choice.label;
+          _                    ↦ choice.label),
+      meaning = rule.semantic ▷ (Some meaning ↦ meaning; None ↦ choice.meaning),
+      hides = rule.hidden ▷ (Some is_hidden ↦ Some is_hidden; None ↦ choice.hides)}
+
+regrouped : Choice → Choice
+  choice ↦ choice.axis = Speed ∨ choice.axis = Context ∨ choice.axis = Compaction ▷ (
+      True  ↦ choice;
+      False ↦ choice {axis = reasoning_axis choice.meaning})
+
+order : Choice → ℤ
+  choice ↦ 2 * place + (choice.id = "minimal" ▷ (True ↦ 1; False ↦ 0))
+      where place = choice.meaning ▷ (
+                Intensity level ↦ rank level;
+                Paced Normal    ↦ 0;
+                Paced Fast      ↦ 1;
+                Paced Superfast ↦ 2;
+                Switched is_on  ↦ is_on ▷ (True ↦ 1; False ↦ 0);
+                _               ↦ 10)
+
+is_set : Setting × Config → Bool
+  Effort value, config      ↦ config.effort = value
+  Kind value, config        ↦ config.variant = value
+  Pacing value, config      ↦ config.speed = value
+  Window value, config      ↦ chosen_window config = value
+  Compacting value, config  ↦ chosen_compaction config = value
+
+is_curated_away : EngineId × Model × Choice → Bool
+  engine, model, choice ↦ choice.hides ≠ Some False
+      ∧ (engine = Claude ∨ engine = Codex)
+      ∧ (choice.id = "ultra"
+          ∨ choice.meaning = Intensity Max
+          ∨ is_two_step engine model.id
+              ∧ (choice.meaning = Intensity Light ∨ choice.meaning = Intensity ExtraHigh))
+
+is_two_step : EngineId × Text → Bool
+  engine, id ↦
+      engine = Claude ∧ (split_once id "[" ▷ (Some (name, _) ↦ name; None ↦ id)) = "claude-opus-5-5"
+
+visible : EngineId × Model × List Choice × Axis × Config × Bool → List Choice
+  engine, model, choices, axis, config, is_curated ↦ keep shown (choice ↦ choice.meaning ▷ (
+      Intensity level ↦ preferred shown level config = Some choice.id;
+      _               ↦ True))
+      where shown = keep choices (choice ↦
+                choice.axis = axis
+                    ∧ ¬ (is_curated ∧ is_curated_away engine model choice)
+                    ∧ (choice.hides ≠ Some True ∨ is_set choice.sets config))
+
+preferred : List Choice × Level × Config → Maybe Text
+  choices, level, config ↦ (find_first alike (choice ↦ is_set choice.sets config), alike) ▷ (
+      (Some choice, _) ↦ Some choice.id;
+      (_, choice ∷ _)  ↦ Some choice.id;
+      _                ↦ None)
+      where alike = keep choices (choice ↦ choice.meaning = Intensity level)
+
+axis_label : Axis → Text
+  Activation  ↦ "Thinking"
+  Thinking    ↦ "Reasoning"
+  Special     ↦ "Reasoning"
+  Variant     ↦ "Variant"
+  Speed       ↦ "Speed"
+  Context     ↦ "Context"
+  Compaction  ↦ "Compaction window"
+
+with_defaults : Model × Config → Config
+  model, config ↦ config {
+      effort = config.effort ▷ (Some effort ↦ Some effort; None ↦ model.default_effort),
+      variant = config.variant ▷ (Some variant ↦ Some variant; None ↦ model.default_variant),
+      speed = config.speed ▷ (
+          Some speed ↦ Some speed;
+          None       ↦ find_first model.speeds (speed ↦ speed.is_default) ▷ (
+              Some speed ↦ Some speed.id;
+              None       ↦ None))}
+
+dials_of : Model × Config × List Rule × Bool → List Dial
+  model, config, rules, is_curated ↦ keep
+      (map [Thinking, Context, Speed, Variant, Activation, Compaction] (axis ↦
+          Dial axis (map (choices_on axis) (choice ↦ (choice, is_set choice.sets whole_config)))))
+      (dial ↦ #dial.choices > 0)
+      where engine       = config.engine,
+            choices      = choices_of engine model rules,
+            whole_config = with_defaults model config,
+            seen         = (axis ↦ visible engine model choices axis whole_config is_curated),
+            choices_on   = (axis ↦ axis = Thinking ▷ (
+                True  ↦ sorted_by (seen Thinking ⧺ seen Special) (a, b ↦ late a ≤ late b);
+                False ↦ seen axis))
+
+late : Choice → ℤ
+  choice ↦ choice.meaning ▷ (
+      Exceptional   ↦ choice.id = "persistent" ▷ (True ↦ 1; False ↦ 2);
+      Intensity Max ↦ 3;
+      _             ↦ 0)
+
+with_member : Json × Text × Json → Json
+  options, key, value ↦ without_member options key ▷ (
+      Obj members ↦ Obj (members ⧺ [(key, value)]);
+      _           ↦ Obj [(key, value)])
+
+without_member : Json × Text → Json
+  Obj members, key  ↦ Obj (keep members (name, _ ↦ name ≠ key))
+  other, _          ↦ other
+
+set : Setting × Config → Config
+  Effort value, config      ↦ config {effort = value}
+  Kind value, config        ↦ config {variant = value}
+  Pacing value, config      ↦ config {speed = value}
+  Window value, config      ↦ config {options = counted config.options "context_window" value}
+  Compacting value, config  ↦ config {
+      options = counted (without_member config.options "compaction_window")
+          "custom_compaction_window" value}
+
+counted : Json × Text × Maybe ℤ → Json
+  options, key, Some n  ↦ with_member options key (Whole n)
+  options, key, None    ↦ without_member options key
+
+level_key : Level → Text
+  Light      ↦ "light"
+  Medium     ↦ "medium"
+  High       ↦ "high"
+  ExtraHigh  ↦ "extra_high"
+  Max        ↦ "max"
+
+applied : Choice × Config → Config
+  choice, config ↦ (choice.meaning, choice.sets) ▷ (
+      (Intensity level, _)    ↦ next {
+          options = with_member (with_member next.options "thinking_level" (Str (level_key level)))
+              "thinking_enabled" (Flag True)};
+      (Switched is_on, _)     ↦
+          next {options = with_member next.options "thinking_enabled" (Flag is_on)};
+      (Exceptional, Effort _) ↦ unthinking next;
+      (Exceptional, Kind _)   ↦ unthinking next;
+      _                       ↦ next)
+      where next = set choice.sets config
+
+unthinking : Config → Config
+  config ↦ config {
+      options = without_member (without_member config.options "thinking_level") "thinking_enabled"}
+
+curated : Model × Config × List Rule → Config
+  model, config, rules ↦ config.engine = Claude ∨ config.engine = Codex ▷ (
+      True  ↦ [Effort whole_config.effort, Kind whole_config.variant] ▷ (settings ↦
+          fold settings config (so_far, setting ↦ tamed model choices so_far setting));
+      False ↦ config)
+      where choices      = choices_of config.engine model rules,
+            whole_config = with_defaults model config
+
+tamed : Model × List Choice × Config × Setting → Config
+  model, choices, config, setting ↦ find_first choices (choice ↦
+          choice.sets = setting ∧ is_curated_away config.engine model choice)
+      ▷ (
+          None         ↦ config;
+          Some refused ↦ nearest
+                  (keep (visible config.engine model choices Thinking config True) (choice ↦
+                      is_alike choice.sets setting ∧ choice.hides ≠ Some True))
+                  (refused.meaning ▷ (Intensity level ↦ rank level; _ ↦ 4))
+              ▷ (
+                  Some choice ↦ applied choice config;
+                  None        ↦ unthinking (setting ▷ (
+                      Effort _ ↦ config {effort = None};
+                      _        ↦ config {variant = None}))))
+
+is_alike : Setting × Setting → Bool
+  Effort _, Effort _  ↦ True
+  Kind _, Kind _      ↦ True
+  _, _                ↦ False
+
+nearest : List Choice × ℤ → Maybe Choice
+  choices, limit ↦ sorted_by choices (a, b ↦ distance a limit ≤ distance b limit) ▷ (
+      choice ∷ _ ↦ Some choice;
+      []         ↦ None)
+
+distance : Choice × ℤ → ℤ
+  choice, limit ↦ choice.meaning ▷ (
+      Intensity level ↦ rank level > limit ▷ (
+          True  ↦ 100 + rank level - limit;
+          False ↦ limit - rank level);
+      _               ↦ 1000)
+
+thinking_level : Config → Maybe Level
+  config ↦ member config.options "thinking_level" ▷ (
+      Some (Str "extra_high") ↦ Some ExtraHigh;
+      Some (Str name)         ↦ level_of name;
+      _                       ↦ (config.effort, config.variant) ▷ (
+          (Some effort, _)     ↦ level_of effort;
+          (None, Some variant) ↦ level_of variant;
+          _                    ↦ None))
+
+carried : Model × Config × Config × List Rule → Config
+  model, source, target, rules ↦ wanted ▷ (Some choice ↦ set choice.sets noted; None ↦ noted)
+      where level    = thinking_level source,
+            enabled  = member source.options "thinking_enabled",
+            levelled = level ▷ (
+                Some found ↦ with_member target.options "thinking_level" (Str (level_key found));
+                None       ↦ target.options),
+            noted    = target {
+                options = (enabled ▷ (
+                    Some (Flag is_on) ↦ with_member levelled "thinking_enabled" (Flag is_on);
+                    _                 ↦ levelled))},
+            choices  = choices_of target.engine model rules,
+            wanted   = (enabled, level) ▷ (
+                (Some (Flag False), _) ↦ meaning_in choices (Switched False);
+                (_, Some found)        ↦ meaning_in choices (Intensity found) ▷ (
+                    Some choice ↦ Some choice;
+                    None        ↦ meaning_in choices (Switched True));
+                (Some (Flag True), _)  ↦ meaning_in choices (Switched True);
+                _                      ↦ None)
+
+meaning_in : List Choice × Semantic → Maybe Choice
+  choices, meaning ↦ find_first choices (choice ↦ choice.meaning = meaning)
+
+details : Model × Config × List Rule → List Text
+  model, config, rules ↦ flat_map
+      [
+          Window (chosen_window config),
+          Compacting (chosen_compaction config),
+          Effort (config.engine = OpenCode ▷ (True ↦ None; False ↦ effort)),
+          Kind (any model.variants (variant ↦ Some variant.id = config.variant) ▷ (
+              True  ↦ config.variant;
+              False ↦ model.default_variant)),
+          Pacing (any model.speeds (speed ↦ Some speed.id = config.speed ∧ ¬ speed.is_default) ▷ (
+              True  ↦ config.speed;
+              False ↦ None))]
+      (detail (choices_of config.engine model rules))
+      where effort = (config.effort, model.default_effort, model.efforts) ▷ (
+                (Some effort, _, _) ↦ Some effort;
+                (_, Some effort, _) ↦ Some effort;
+                (_, _, [effort])    ↦ Some effort;
+                _                   ↦ None)
+
+detail : List Choice → (Setting → List Text)
+  choices ↦ (setting ↦ (setting, find_first choices (choice ↦ choice.sets = setting)) ▷ (
+      (Effort None, _)            ↦ [];
+      (Kind None, _)              ↦ [];
+      (Pacing None, _)            ↦ [];
+      (Compacting None, _)        ↦ [];
+      (Compacting _, Some choice) ↦ [choice.label ⧺ " compact"];
+      (_, Some choice)            ↦ [choice.label];
+      _                           ↦ []))
+
+sample : Model = (new_model "claude-sonnet-5-6" "Sonnet") {
+    efforts = ["low", "medium", "high", "xhigh", "max"],
+    default_effort = Some "medium",
+    context_window = Some 1000000,
+    context_windows = [ContextWindow 1000000 None, ContextWindow 500000 (Some 500000)]}
+
+plain : Config = Config Claude (Some "claude-sonnet-5-6") None "full" None None (Obj [])
+
+labels : Dial → List (Text × Bool)
+  dial ↦ map dial.choices ((choice, is_on) ↦ (choice.label, is_on))
+
+test tokens_named from "artisan-api src/model.rs"
+  1000000  ↦ "1M"
+  1048576  ↦ "1M"
+  200000   ↦ "200K"
+  1234     ↦ "1234"
+
+with_effort : Maybe Text → Config
+  effort ↦ plain {effort}
+
+dials_for : Maybe Text → List (List (Text × Bool))
+  effort ↦ map (dials_of sample (with_effort effort) [] True) labels
+
+test dials_for from "the model menu of the Rust Editor"
+  None         ↦ [
+      [("Light", False), ("Medium", True), ("High", False), ("Extra High", False)],
+      [("1M", True), ("500K", False)]]
+  Some "high"  ↦ [
+      [("Light", False), ("Medium", False), ("High", True), ("Extra High", False)],
+      [("1M", True), ("500K", False)]]
+
+details_for : Maybe ℤ → List Text
+  window ↦ details sample (set (Window window) (with_effort (Some "high"))) []
+
+test details_for from "the model menu of the Rust Editor"
+  None         ↦ ["1M", "High"]
+  Some 500000  ↦ ["500K", "High"]
+
+curated_effort : Text → Maybe Text
+  effort ↦ (curated sample (with_effort (Some effort)) []).effort
+
+test curated_effort from "artisan-api src/model/configuration.rs"
+  "max"  ↦ Some "xhigh"
+  "low"  ↦ Some "low"
+
+carried_effort : Text → Maybe Text
+  effort ↦ (carried sample (with_effort (Some effort)) plain []).effort
+
+test carried_effort from "artisan-api src/model/specification.rs"
+  "high"     ↦ Some "high"
+  "unknown"  ↦ None

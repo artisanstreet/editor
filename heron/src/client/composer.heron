@@ -1,12 +1,12 @@
 gives composer, fade
 
-use api/engine (EngineId)
-use api/thread (Config)
 use client/icons as icons
 use client/icons (icon, whole)
 use client/parts (full, none, column, growing, behind, same, pressing)
 use client/shapes (tab_card, edged, polar_face, ridge, outside, rounded)
-use client/state (State, Place, Message, draft_here, is_busy)
+use client/models/menu (models_menu, model_trigger)
+use client/projects (projects_menu, project_trigger)
+use client/state (State, Place, Menu, Message, draft_here, config_here, is_busy)
 use client/theme (Tones, raised, veiled, white, float_shade)
 use client/words as words
 use colour (Colour, in_bytes)
@@ -18,6 +18,7 @@ use geometry (Rect, Radii, between)
 use layout (Length, Sides, Align, Frame, frame, even)
 use plan (Stop)
 use std/data/list (flat_map)
+use text/paragraph (Flowing)
 use text/spacing (trimmed)
 use vector/drawing (Drawing, Inking)
 
@@ -25,37 +26,42 @@ fade : Colour × F64 × F64 → Paint
   colour, top, low ↦ Slope (0.5, 0.0) (0.5, 1.0) (Stop 0.0 (in_bytes (veiled colour top)))
       (Stop 1.0 (in_bytes (veiled colour low)))
 
-composer : Tones × State × Maybe Config → Element Message
-  t, state, config ↦ (box (column {width = full, most_width = Pixels 768.0}) [
+composer : Tones × State → Element Message
+  t, state ↦ box (column {width = full, most_width = Pixels 768.0})
+      (troubled t state ⧺ [composing t state])
+
+troubled : Tones × State → List (Element Message)
+  t, state ↦ state.trouble ▷ (
+      None     ↦ [];
+      Some why ↦ [box
+          (frame {gap = Pixels 8.0, padding = Sides (Pixels 12.0) none (Pixels 12.0) (Pixels 12.0)})
+          [
+              box (frame {height = Pixels 20.0, align = Centred, shrink = 0.0}) [icon
+                  icons.alert_circle 16.0 t.failing],
+              box growing [phrase why
+                  ((words.within words.label t.muted) {flowing = Some Folded})]]])
+
+composing : Tones × State → Element Message
+  t, state ↦ (box (column {width = full}) [
       box
           (frame {
               height = Pixels 36.0,
               own_align = Some Leading,
               padding = Sides (Pixels 4.0) none (Pixels 4.0) none,
+              gap = Pixels 16.0,
               align = Centred})
-          [model t config],
+          (model_trigger t state config
+              ∷ (state.place ▷ (Starting ↦ [project_trigger t state]; Reading _ ↦ []))
+              ⧺ (state.menu ▷ (
+                  Shut       ↦ [];
+                  Models _ _ ↦ [models_menu t state config];
+                  Projects   ↦ [projects_menu t state]))),
       box (column {padding = even 4.0}) [field t state]])
       {
           content = Ground (boxes, size ↦ boxes ▷ (
               tab ∷ _ ↦ shroud t size ⧺ card_marks t tab.width size;
               []      ↦ []))}
-
-model : Tones × Maybe Config → Element Message
-  t, config ↦ box
-      (frame {
-          height = Pixels 28.0,
-          padding = Sides (Pixels 8.0) none (Pixels 8.0) none,
-          gap = Pixels 8.0,
-          align = Centred})
-      (emblem ⧺ [phrase name words.label, icon icons.chevron_down 12.0 t.muted])
-      where emblem = config ▷ (
-                Some c ↦ [c.engine ▷ (
-                    Claude ↦ whole icons.claude 16.0;
-                    _      ↦ icon icons.openai 16.0 t.text)];
-                None   ↦ []),
-            name   = config ▷ (
-                Some c ↦ c.model ▷ (Some model ↦ model; None ↦ "No model");
-                None   ↦ "No model")
+      where config = config_here state
 
 shroud : Tones × (F64 × F64) → List Mark
   t, (width, height) ↦ [
