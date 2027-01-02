@@ -21,7 +21,7 @@ use client/state (
 use client/talk/lines (lines)
 use client/talk/landing (Aim, landing)
 use client/talk/turns (Row, rows_of)
-use client/theme (Tones, tones, raised, rest_shade, picking)
+use client/theme (Tones, Mode, tones, raised, rest_shade, picking, white)
 use client/words as words
 use colour (in_bytes)
 use element (Element, Content, Mark, Paint, Look, Slide, Hidden, look, box, phrase)
@@ -159,7 +159,8 @@ ending : F64 → F64
 
 fading : Tones → (Hidden × (F64 × F64) → List Mark)
   t ↦ (hidden, (width, _) ↦ [Through (minimum 1.0 (hidden.above / 32.0)) [Plate
-      (Rect 0.0 0.0 width 43.6) (same 0.0) (fade t.background 1.0 0.0)]])
+      (Rect 0.0 0.0 width 43.6) (same 0.0)
+      (t.mode ▷ (Dark ↦ fade t.background 1.0 0.0; Light ↦ fade white 0.5 0.0))]])
 
 starting : Tones × State → Element Message
   t, state ↦ box
