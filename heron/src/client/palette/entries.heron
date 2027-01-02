@@ -149,7 +149,7 @@ labels_for : Text × Bool → List Text
       map (entries ((opened 0) {query}) [] [] (Setting is_local False)) (entry ↦ entry.label)
 
 test labels_for from "crates/editor-aqua/src/shell/palette.rs, refresh"
-  ("sp", False)      ↦ ["Usage"]
+  ("sp", False)      ↦ ["Usage", "Speech"]
   ("rdp", False)     ↦ ["Computers"]
   ("rdp", True)      ↦ []
   ("THREADS", True)  ↦ ["Threads and archive"]
