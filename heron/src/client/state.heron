@@ -6,12 +6,12 @@ use api/engine (EngineId)
 use api/thread (Config, Thread, is_unread)
 use client/forge/book (Book, News, no_book, heard, turned_to, is_running)
 use client/forge/courier (Errand)
-use client/models/offers (settled, is_ready, first_config)
+use client/models/offers (settled, opening_config)
 use client/talk/turns (missing_work)
 use client/theme (Mode)
 use models/rules (Axis)
-use std/data/list (any, find_first, sorted_by)
-use std/data/map (Map, empty, find, put, values)
+use std/data/list (any, find_first)
+use std/data/map (Map, empty, find, put)
 use std/data/map as maps
 use text/spacing (trimmed)
 
@@ -68,16 +68,9 @@ config_here : State → Maybe Config
       _                   ↦ starting_config state)
 
 starting_config : State → Maybe Config
-  state ↦ find_first
-          ((state.book.saved.default ▷ (Some config ↦ [config]; None ↦ []))
-              ⧺ map (by_activity state) config_of)
-          (config ↦ is_ready state.book.offers state.book.saved config.engine)
-      ▷ (
-          Some config ↦ Some (settled state.book.offers state.book.saved config);
-          None        ↦ first_config state.book.offers state.book.saved)
-
-config_of : Thread → Config
-  thread ↦ thread.config
+  state ↦ opening_config state.book.offers state.book.saved ▷ (
+      Some config ↦ Some (settled state.book.offers state.book.saved config);
+      None        ↦ None)
 
 project_here : State → Maybe Text
   state ↦ state.project ▷ (
@@ -85,9 +78,6 @@ project_here : State → Maybe Text
           True  ↦ Some id;
           False ↦ None);
       None    ↦ None)
-
-by_activity : State → List Thread
-  state ↦ sorted_by (values state.book.threads) (a, b ↦ a.activity_at ≥ b.activity_at)
 
 is_busy : State → Bool
   state ↦ state.place ▷ (Reading thread ↦ is_running state.book thread; Starting ↦ False)
