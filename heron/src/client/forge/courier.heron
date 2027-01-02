@@ -8,6 +8,7 @@ use client/asking (Verdict, verdict_json)
 use client/forge/book (News, book_from, envelope_from, page_from)
 use client/models/offers (offers_from)
 use client/finding (Hit, hits_from)
+use client/limits (metered_from)
 use client/pages/errands (page_fetched)
 use client/pages/pages (PageErrand, PageMessage)
 use client/forge/link (Link, Linking, asked, listening, sent)
@@ -44,7 +45,7 @@ Errand = Load
 
 Amendment = Filing ℤ ⊎ Unreading ⊎ Archiving ⊎ Titling Text
 
-ports Couriering = Linking, Naming, now, sleep
+ports Couriering = Linking, Naming, now, read_bytes, sleep
 
 Post M = Post {link : Link, news : Mailbox M, told : News → M, paged : PageMessage → M}
 Watch  = Watch {
@@ -224,7 +225,7 @@ carried : ∀ M. Post M × Errand → Task (Maybe News) ✗ Text needs Courierin
     ! None
   desk, Survey ⇒
     value ← asked desk.link "/engines?compact=true"
-    ! Some (Surveyed (offers_from value))
+    ! Some (Surveyed (offers_from value) (metered_from value))
   desk, Found path ⇒
     id    ← fresh_id ()
     value ← sent desk.link "POST" "/projects" (Obj [("id", Str id), ("path", Str path)])

@@ -53,6 +53,7 @@ connected : Text × Text × Mailbox Errand × Mailbox Message → Task 𝟙 need
 joined_up : Text × Text × Mailbox Errand × Mailbox Message → Task 𝟙 needs Connecting
   folder, ae, errands, news ⇒
     link ← joined folder ae "Artisan Editor" ▷ (link ⇒ answer (Some link); ✗ why ⇒ refused news why)
+    ← link ▷ (Some found ↦ post news (Heard (Met found.name)); None ↦ answer ())
     ⇒ link ▷ (
         Some found ↦ couriered found errands news (told ↦ Heard told) (message ↦ Paged message);
         None       ↦ answer ())

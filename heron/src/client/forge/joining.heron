@@ -14,7 +14,7 @@ use std/system/process (Ended, Output, Processes, command, output_of)
 ports Joining = Linking, Minting, Processes, Staging, read_bytes
 
 Invite = Invite {code : Text, address : Text, pin : Text}
-Place  = Place {address : Text, pin : Text}
+Place  = Place {name : Text, address : Text, pin : Text}
 
 data_folder : Text → Text
   home ↦ home ⧺ "/Library/Application Support/Artisan Street/editor/data"
@@ -24,17 +24,17 @@ joined : Text × Text × Text → Task Link ✗ Text needs Joining
     identity ← own_identity folder
     known    ← known_place folder
     ⇒ known ▷ (
-        Some place ↦ linked place.address place.pin identity;
+        Some place ↦ linked place.name place.address place.pin identity;
         None       ↦ paired folder ae device identity)
 
 paired : Text × Text × Text × Identity → Task Link ✗ Text needs Joining
   folder, ae, device, identity ⇒
     Invite code address pin ← invited ae
-    link                    ← linked address pin identity
+    link                    ← linked this_computer address pin identity
     answer                  ←
         sent link "POST" "/pair" (Obj [("code", Str code), ("device_name", Str device)])
     _                       = answer
-    ← kept_place folder (Place address pin)
+    ← kept_place folder (Place this_computer address pin)
     ! link
 
 known_place : Text → Task (Maybe Place) ✗ Text needs Joining
@@ -55,7 +55,9 @@ last_place : Json × Maybe Text → Maybe Place
           last = None ∨ text_at host "id" = last)
       ▷ (
           Some host ↦ (text_at host "address", text_at host "fingerprint") ▷ (
-              (Some address, Some pin) ↦ Some (Place address pin);
+              (Some address, Some pin) ↦ Some
+                  (Place (text_at host "name" ▷ (Some name ↦ name; None ↦ this_computer)) address
+                      pin);
               _                        ↦ None);
           None      ↦ None)
 
@@ -68,13 +70,15 @@ kept_place : Text × Place → Task 𝟙 ✗ Text needs Joining
                       "hosts",
                       Arr [Obj [
                           ("id", Str local),
-                          ("name", Str "This computer"),
+                          ("name", Str place.name),
                           ("address", Str place.address),
                           ("fingerprint", Str place.pin),
                           ("kind", Obj [("type", Str local)])]]),
                   ("last", Str local)])))
 
 local = "local"
+
+this_computer = "This computer"
 
 owner_of : Text → Task Owner needs read_bytes
   folder ⇒
