@@ -1,4 +1,4 @@
-gives Measuring, usage_told
+gives Measuring, usage_told, plans_told
 
 use std/data/list (flat_map)
 use std/format/json (Json)
@@ -17,7 +17,7 @@ use store/live/store (Reading)
 use store/lookups (token_history)
 use store/tx (Halt, Tx)
 use tools/arguments
-use usage/report (bucket_from, usage_report)
+use usage/report (bucket_from, plan_sizes, usage_report)
 
 ports Measuring = Tending, Reading
 
@@ -38,6 +38,11 @@ usage_told : Hub × Json → Task Text ✗ Failure needs Measuring
     history  ← looked_up hub.store "read the token history" now counted
         ▷ (✗ why ✗ forge_step "read the token history" why)
     ! usage_report now statuses (flat_map history bucket_from) days
+
+plans_told : Hub → Task Text
+  hub ⇒
+    statuses ← each_status hub engines
+    ! plan_sizes statuses
 
 counted : Tx × ℤ → Task (Tx × List Json) ✗ DbError ⊎ Halt needs SQLite
   tx, now ⇒ ⇒ token_history tx now

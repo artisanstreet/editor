@@ -1,4 +1,4 @@
-gives usage_report, span_words, Bucket ⊎, bucket_from
+gives usage_report, plan_sizes, shared_credits, span_words, Bucket ⊎, bucket_from
 
 use std/data/list (any, flat_map, sorted_by)
 use std/data/map as maps
@@ -7,9 +7,13 @@ use std/number/float (whole_and_power)
 use std/number/integer (larger, smaller)
 use std/text/text (lower, pad_start)
 use std/time/date (moment_from)
+use api/discovery (DiscoveryState)
 use api/engine (EngineId, display_name, engine_named, engines)
+use api/install (InstallState)
+use api/plan as plans
+use api/seat
 use api/sign_in as sign_in
-use api/status (EngineStatus)
+use api/status (AccountStatus, EngineStatus)
 use api/usage (
     SpendLine, UsageCadence, UsageLimits, UsageReset, UsageSpend, UsageWindow, reset_from)
 use json (count_at, number_at, text_at)
@@ -33,6 +37,8 @@ Totals = Totals {input : ℤ, cached : ℤ, written : ℤ, output : ℤ, runs : 
 minute = 60000
 
 day = 86400000
+
+credits_meaning = "Credits compare how much plans can do in a week: the smallest paid plan has 20, and one with 400 can do 20 times as much."
 
 nothing_used = Totals 0 0 0 0 0 0 0.0
 
@@ -71,7 +77,7 @@ account_name : Maybe Text × Maybe Text → Text
 
 usage_report : ℤ × List EngineStatus × List Bucket × ℤ → Text
   now, statuses, history, days ↦ trimmed_end
-      ("## Limits\n\n"
+      ("## Limits\n\n" ⧺ credits_meaning ⧺ "\n\n"
           ⧺ (flat_map statuses (status ↦ seats_told now status) ▷ (
               []    ↦ "No account limits reported.\n\n";
               seats ↦ join seats ""))
@@ -91,16 +97,103 @@ is_signed_in : sign_in.SignInState → Bool
 seat_told : ℤ × EngineId × sign_in.SignInState × Maybe UsageLimits → Text
   now, engine, state, limits ↦ "### " ⧺ display_name engine
       ⧺ (state ▷ (sign_in.SignedIn (Some account) _ ↦ ", " ⧺ account; _ ↦ "")) ⧺ "\n\n"
-      ⧺ (limits ▷ (None ↦ "No limits reported.\n\n"; Some limits ↦ limits_told now limits ⧺ "\n"))
+      ⧺ plan_told state
+      ⧺ (limits ▷ (
+          None        ↦ "No limits reported.\n\n";
+          Some limits ↦ limits_told now (credits_of state) limits ⧺ "\n"))
 
-limits_told : ℤ × UsageLimits → Text
-  now, limits ↦ "Last checked " ⧺ checked_words limits.read_at now ⧺ ".\n\n"
-      ⧺ join (map (sorted_by shown is_before) (window ↦ window_told now window)) ""
+credits_of : sign_in.SignInState → Maybe ℤ
+  sign_in.SignedIn _ (Some (plans.Known plan))  ↦ plans.credits plan
+  _  ↦ None
+
+plan_told : sign_in.SignInState → Text
+  sign_in.SignedIn _ (Some reading)  ↦ "Plan: "
+      ⧺ (reading ▷ (plans.Known plan ↦ plans.plan_label plan; plans.Unrecognised raw ↦ raw))
+      ⧺ (credits_of (sign_in.SignedIn None (Some reading)) ▷ (
+          Some credits ↦ ", " ⧺ decimal credits ⧺ " credits a week.\n\n";
+          None         ↦ ". Its size in credits is unknown.\n\n"))
+  _                                  ↦ ""
+
+is_weekly : UsageWindow → Bool
+  window ↦ window.cadence = Week ∧ is_valid window
+
+is_valid : UsageWindow → Bool
+  window ↦ 0.0 ≤ window.used_percent ∧ window.used_percent ≤ 100.0
+
+spends_the_plan : List UsageWindow × UsageWindow → Bool
+  windows, window ↦ is_weekly window
+      ∧ (window.scope = None ∨ ¬ any windows (other ↦ is_weekly other ∧ other.scope = None))
+
+credits_left : ℤ × UsageWindow → ℤ
+  credits, window ↦ (credits * percent_left window.used_percent + 50) / 100
+
+Allowance = Allowance {credits : ℤ, left : List (Maybe Text × ℤ)}
+
+allowance : EngineStatus → Maybe Allowance
+  status ↦ sized_seats status ▷ (
+      []    ↦ None;
+      seats ↦ Some
+          (Allowance {
+              credits = fold seats 0 (sum, (credits, _) ↦ sum + credits),
+              left = any seats (seat ↦ readings seat = []) ▷ (
+                  True  ↦ [];
+                  False ↦ fold (flat_map seats readings) [] with_reading)}))
+
+sized_seats : EngineStatus → List (ℤ × Maybe UsageLimits)
+  status ↦ flat_map
+      ((status.primary_pooling, status.sign_in, status.usage)
+          ∷ map status.accounts (seat ↦ (seat.pooling, seat.sign_in, seat.usage)))
+      (pooling, state, limits ↦ (pooling, credits_of state) ▷ (
+          (Included, Some credits) ↦ [(credits, limits)];
+          _                        ↦ []))
+
+readings : ℤ × Maybe UsageLimits → List (Maybe Text × ℤ)
+  _, None               ↦ []
+  credits, Some limits  ↦ map (keep limits.windows (window ↦ spends_the_plan limits.windows window))
+      (window ↦ (window.scope, credits_left credits window))
+
+with_reading : List (Maybe Text × ℤ) × (Maybe Text × ℤ) → List (Maybe Text × ℤ)
+  [], reading                            ↦ [reading]
+  (known, sum) ∷ rest, (scope, credits)  ↦ known = scope ▷ (
+      True  ↦ (known, sum + credits) ∷ rest;
+      False ↦ (known, sum) ∷ with_reading rest (scope, credits))
+
+plan_sizes : List EngineStatus → Text
+  statuses ↦ flat_map statuses size_told ▷ (
+      []    ↦ "";
+      sizes ↦ " " ⧺ credits_meaning ⧺ " Plans here: " ⧺ join sizes ", "
+          ⧺ ". All agents on a harness share its credits. Before starting agents, match how many you start, and their model and effort, to the size of the plan they run on. With 20 credits, start one or two at a time. get_usage shows what is left.")
+
+size_told : EngineStatus → List Text
+  status ↦ allowance status ▷ (
+      Some known ↦ [display_name status.engine ⧺ " " ⧺ decimal known.credits];
+      None       ↦ [])
+
+shared_credits : EngineStatus → Text
+  status ↦ allowance status ▷ (
+      None       ↦ "";
+      Some known ↦ "\nAll agents on " ⧺ display_name status.engine ⧺ " share "
+          ⧺ decimal known.credits ⧺ " credits a week." ⧺ left_told known.left)
+
+left_told : List (Maybe Text × ℤ) → Text
+  []    ↦ ""
+  left  ↦ " Left: about "
+      ⧺ join
+          (map left (scope, credits ↦
+              decimal credits ⧺ (scope ▷ (Some name ↦ " for " ⧺ name; None ↦ ""))))
+          ", " ⧺ "."
+
+limits_told : ℤ × Maybe ℤ × UsageLimits → Text
+  now, credits, limits ↦ "Last checked " ⧺ checked_words limits.read_at now ⧺ ".\n\n"
+      ⧺ join
+          (map (sorted_by shown is_before) (window ↦
+              window_told now
+                  (spends_the_plan limits.windows window ▷ (True ↦ credits; False ↦ None)) window))
+          ""
       ⧺ (limits.spend ▷ (
           Some spend ↦ spend_told "Spend" spend.periods ⧺ spend_told "Spend by model" spend.models;
           None       ↦ ""))
-      where shown = keep limits.windows (window ↦
-                0.0 ≤ window.used_percent ∧ window.used_percent ≤ 100.0)
+      where shown = keep limits.windows is_valid
 
 is_before : UsageWindow × UsageWindow → Bool
   a, b ↦ place a ≤ place b
@@ -120,11 +213,15 @@ cadence_title : UsageCadence → Text
   Month    ↦ "Monthly"
   Other    ↦ "Usage"
 
-window_told : ℤ × UsageWindow → Text
-  now, window ↦ "- " ⧺ cadence_title window.cadence ⧺ " limit, "
+window_told : ℤ × Maybe ℤ × UsageWindow → Text
+  now, credits, window ↦ "- " ⧺ cadence_title window.cadence ⧺ " limit, "
       ⧺ (window.scope ▷ (Some scope ↦ scope; None ↦ "all models")) ⧺ ": "
-      ⧺ decimal (percent_left window.used_percent) ⧺ "% left."
-      ⧺ (window.resets_at ▷ (Some at ↦ reset_words at now; None ↦ "")) ⧺ "\n"
+      ⧺ decimal (percent_left window.used_percent) ⧺ "% left"
+      ⧺ (credits ▷ (
+          Some all ↦
+              ", about " ⧺ decimal (credits_left all window) ⧺ " of " ⧺ decimal all ⧺ " credits";
+          None     ↦ "")) ⧺ "." ⧺ (window.resets_at ▷ (Some at ↦ reset_words at now; None ↦ ""))
+      ⧺ "\n"
 
 percent_left : F64 → ℤ
   used ↦ larger 0 (smaller 100 (100 - (whole_part (used + 0.5) ▷ (Some n ↦ n; None ↦ 0))))
@@ -298,7 +395,7 @@ sample : ℤ × EngineId × Text × Text → Bucket
       cost = 0.0}
 
 test limits_told from "crates/forge-mcp/tests/usage/unit.rs"
-  (1797768000000, sample_limits) ↦ "Last checked 5 minutes ago.\n\n- Session limit, all models: 0% left. It resets in 45 minutes.\n- Weekly limit, all models: 60% left. It resets in 4 days and 17 hours.\n- Weekly limit, Sonnet: 80% left.\n- Spend, Today: $1.50 for 1200 tokens.\n"
+  (1797768000000, None, sample_limits) ↦ "Last checked 5 minutes ago.\n\n- Session limit, all models: 0% left. It resets in 45 minutes.\n- Weekly limit, all models: 60% left. It resets in 4 days and 17 hours.\n- Weekly limit, Sonnet: 80% left.\n- Spend, Today: $1.50 for 1200 tokens.\n"
 
 sample_limits = UsageLimits {
     windows = [
@@ -308,6 +405,52 @@ sample_limits = UsageLimits {
         UsageWindow "label" Other None 240.0 None None],
     spend = Some (UsageSpend [SpendLine "Today" 1.5 1200] []),
     read_at = 1797767700000}
+
+on_plan : EngineId × plans.Plan × List UsageWindow → EngineStatus
+  engine, plan, windows ↦ EngineStatus {
+      discovery = Unknown,
+      engine,
+      install = Absent,
+      sign_in = sign_in.SignedIn None (Some (plans.Known plan)),
+      models = [],
+      default_model = None,
+      commands = [],
+      usage = Some (UsageLimits windows None 1797768000000),
+      integrity = None,
+      versions = [],
+      accounts = [],
+      primary_pooling = Included}
+
+small_plan = on_plan Antigravity plans.GooglePro [
+    UsageWindow "label" Session (Some "Gemini Models") 74.0 None None,
+    UsageWindow "label" Week (Some "Gemini Models") 19.0 None None,
+    UsageWindow "label" Week (Some "Claude and GPT models") 50.0 None None]
+
+large_plan = on_plan Claude plans.ClaudeUltra [
+    UsageWindow "label" Week None 75.0 None None,
+    UsageWindow "label" Week (Some "Fable") 0.0 None None]
+
+second_seat : Maybe UsageLimits × Pooling → EngineStatus
+  usage, pooling ↦ large_plan {
+      accounts = [AccountStatus {
+          id = "second",
+          sign_in = sign_in.SignedIn None (Some (plans.Known plans.ClaudePro)),
+          usage,
+          pooling}]}
+
+half_used = UsageLimits [UsageWindow "label" Week None 50.0 None None] None 1797768000000
+
+test shared_credits from "crates/forge-mcp/tests/usage/unit.rs"
+  small_plan                             ↦ "\nAll agents on Antigravity share 20 credits a week. Left: about 16 for Gemini Models, 10 for Claude and GPT models."
+  second_seat (Some half_used) Included  ↦
+      "\nAll agents on Claude Code share 420 credits a week. Left: about 110."
+  second_seat None Included              ↦ "\nAll agents on Claude Code share 420 credits a week."
+  second_seat None Excluded              ↦
+      "\nAll agents on Claude Code share 400 credits a week. Left: about 100."
+
+test seats_told from "crates/forge-mcp/tests/usage/unit.rs"
+  (1797768000000, small_plan)  ↦ ["### Antigravity\n\nPlan: Google AI Pro, 20 credits a week.\n\nLast checked just now.\n\n- Session limit, Gemini Models: 26% left.\n- Weekly limit, Gemini Models: 81% left, about 16 of 20 credits.\n- Weekly limit, Claude and GPT models: 50% left, about 10 of 20 credits.\n\n"]
+  (1797768000000, large_plan)  ↦ ["### Claude Code\n\nPlan: Claude Ultra, 400 credits a week.\n\nLast checked just now.\n\n- Weekly limit, all models: 25% left, about 100 of 400 credits.\n- Weekly limit, Fable: 100% left.\n\n"]
 
 test dollars from "Rust 1.91, format!(\"{:.2}\")"
   1.5     ↦ "1.50"

@@ -298,7 +298,7 @@ fn agent_tools() -> Vec<Tool> {
     vec![
         Tool {
             name: "spawn_agent",
-            description: "Starts a child agent on any harness and model, working on `prompt` alone: nothing of this conversation goes along, so the prompt is the whole brief. Left-out settings come from this thread; when the harness differs or a value doesn't fit, a default is used and named in `warnings`. Returns at once with the agent's id. Then wait_for_agents for its result, or set background=true and the result arrives as a message when it finishes. The user sees the agent with its harness in the Agents panel. `host` names the machine it runs on (list_hosts); on another machine the agent takes this thread's settings as they are, works in the project with this project's name there, and message_agent, answer_agent, read_agent, cancel_agent and wait_for_agents reach it the same way.",
+            description: "Starts a child agent on any harness and model, working on `prompt` alone: nothing of this conversation goes along, so the prompt is the whole brief. Every agent spends the plan of its harness, so check its credits with get_usage before starting several. Left-out settings come from this thread; when the harness differs or a value doesn't fit, a default is used and named in `warnings`. Returns at once with the agent's id. Then wait_for_agents for its result, or set background=true and the result arrives as a message when it finishes. The user sees the agent with its harness in the Agents panel. `host` names the machine it runs on (list_hosts); on another machine the agent takes this thread's settings as they are, works in the project with this project's name there, and message_agent, answer_agent, read_agent, cancel_agent and wait_for_agents reach it the same way.",
             properties: || {
                 json!({
                     "host": { "type": "string", "description": "The machine to run it on: `here` for this thread's machine, or a name or id from list_hosts." },
@@ -1374,6 +1374,11 @@ pub(crate) async fn call(
             } else {
                 "\nWait for it with wait_for_agents."
             });
+            if let Some(credits) = crate::usage::shared_credits(&hub.engines().status(info.harness))
+            {
+                out.push('\n');
+                out.push_str(&credits);
+            }
             Ok(out)
         }
         "wait_for_agents" => {

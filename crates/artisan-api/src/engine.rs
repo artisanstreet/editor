@@ -555,7 +555,7 @@ impl Plan {
     #[must_use]
     pub const fn capacity(self) -> Capacity {
         match self {
-            Self::ClaudePro | Self::ChatgptPlus => Capacity::Credits(20),
+            Self::ClaudePro | Self::ChatgptPlus | Self::GooglePro => Capacity::Credits(20),
             Self::ClaudeMax | Self::ChatgptPro100 => Capacity::Credits(100),
             Self::ClaudeUltra | Self::ChatgptPro200 => Capacity::Credits(400),
             Self::ApiKey
@@ -570,7 +570,6 @@ impl Plan {
             | Self::ChatgptEnterprise
             | Self::ChatgptEdu
             | Self::GoogleFree
-            | Self::GooglePro
             | Self::GoogleUltra
             | Self::OpencodeGo
             | Self::OpencodeZen => Capacity::Unpooled,
