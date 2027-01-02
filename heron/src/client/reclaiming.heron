@@ -1,0 +1,80 @@
+gives Reclaim ⊎, Returned ⊎, reclaiming, reclaimed, joined_words
+
+use api/thread (Run, StoredItem)
+use client/talk/passages (Passage)
+use content (Content, Ref)
+use item (Kind, Status)
+use std/data/list (any, sorted_by)
+use std/data/map (Map, empty, find, put)
+use std/text/text (starts_with)
+
+Reclaim  = Reclaim {run : Text, cutoff : ℤ, settled : List Text}
+Returned = Regained {text : Text, images : List Text} ⊎ Gone
+
+reclaiming : Run × List StoredItem → Reclaim
+  run, items ↦ Reclaim run.id run.input_cutoff
+      (map (keep items (item ↦ item.status = Cancelled)) (item ↦ item.id))
+
+reclaimed : Reclaim × List StoredItem × Map Text Passage → Reclaim × List Returned
+  reclaim, items, passages ↦ gathered reclaim waiting passages
+      where waiting =
+                sorted_by (keep items (item ↦ is_due reclaim item)) (a, b ↦ a.position ≤ b.position)
+
+gathered : Reclaim × List StoredItem × Map Text Passage → Reclaim × List Returned
+  reclaim, [], _                  ↦ (reclaim, [])
+  reclaim, item ∷ rest, passages  ↦ returned_from item passages ▷ (
+      None       ↦ (reclaim, []);
+      Some found ↦ gathered (reclaim {settled = item.id ∷ reclaim.settled}) rest passages
+          ▷ ((next, more) ↦ (next, found ∷ more)))
+
+is_due : Reclaim × StoredItem → Bool
+  reclaim, item ↦ item.status = Cancelled
+      ∧ item.parent_id = None
+      ∧ item.position > reclaim.cutoff
+      ∧ ¬ starts_with item.id "answer-"
+      ∧ ¬ any reclaim.settled (id ↦ id = item.id)
+      ∧ is_from_the_user item.kind
+
+is_from_the_user : Kind → Bool
+  UserMessage (Inline "") [] _ _ _  ↦ False
+  UserMessage _ _ _ None _          ↦ True
+  _                                 ↦ False
+
+returned_from : StoredItem × Map Text Passage → Maybe Returned
+  item, passages ↦ item.kind ▷ (
+      UserMessage (Inline text) images _ _ _ ↦ Some (Regained text images);
+      UserMessage (Stored ref) images _ _ _  ↦ find passages ref.id ▷ (
+          Some (Arrived text) ↦ Some (Regained text images);
+          Some Unavailable    ↦ Some Gone;
+          _                   ↦ None);
+      _ ↦ Some Gone)
+
+joined_words : Text × Text → Text
+  before, ""     ↦ before
+  "", after      ↦ after
+  before, after  ↦ before ⧺ "\n\n" ⧺ after
+
+queued : Text × ℤ × Status × Content → StoredItem
+  id, position, status, text ↦
+      StoredItem id "t" position 0 None None status 0 0 (UserMessage text [] False None None)
+
+given_back : Status × Map Text Passage → List Text × List Text
+  status, passages ↦ reclaimed (Reclaim "r" 2 ["old"])
+          [
+              queued "late" 9 Cancelled (Inline "third"),
+              queued "long" 5 status (Stored (Ref "big" 20000 1)),
+              queued "first" 1 Cancelled (Inline "the running message"),
+              queued "old" 3 Cancelled (Inline "removed before the stop"),
+              queued "answer-1" 4 Cancelled (Inline "an answer"),
+              queued "next" 4 Cancelled (Inline "second")]
+          passages
+      ▷ ((reclaim, all) ↦
+          (map all (one ↦ one ▷ (Regained text _ ↦ text; Gone ↦ "gone")), reclaim.settled))
+
+test given_back from "editor-composer tests/composer/controller.rs, reclaim_cancelled_item"
+  (Done, empty)  ↦ (["second", "third"], ["late", "next", "old"])
+  (Cancelled, empty)                                 ↦ (["second"], ["next", "old"])
+  (Cancelled, put empty "big" (Arrived "long one"))  ↦
+      (["second", "long one", "third"], ["late", "long", "next", "old"])
+  (Cancelled, put empty "big" Unavailable)           ↦
+      (["second", "gone", "third"], ["late", "long", "next", "old"])

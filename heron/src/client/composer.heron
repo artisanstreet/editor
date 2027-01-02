@@ -20,9 +20,9 @@ use client/models/menu (models_menu, model_trigger)
 use client/projects (projects_menu, project_trigger)
 use client/questions (questions, answer_hint)
 use client/state (
-    State, Place, Menu, Message, draft_here, config_here, enclosed_here, is_busy, asked_here,
-    queue_here, queues_here, interrupts_here, resumes_here, is_sending, hint_here, MentionAct,
-    mentions_here, caret_put, vocabulary)
+    State, Turning, Place, Menu, Message, draft_here, config_here, enclosed_here, is_busy,
+    asked_here, queue_here, queues_here, interrupts_here, resumes_here, is_sending, hint_here,
+    MentionAct, mentions_here, caret_put, vocabulary)
 use client/theme (Tones, raised, veiled, white, float_shade, picking)
 use client/words as words
 use colour (Colour, in_bytes)
@@ -306,22 +306,24 @@ send : Tones × Bool × Primary → Element Message
               True  ↦ pressing (pad icons.archive True) Stashing;
               False ↦ pad icons.archive False),
           what ▷ (
-              Stopping   ↦ pressing (pad icons.player_stop_filled True) Halted;
-              Continuing ↦ pressing (pad icons.player_play_filled True) Resumed;
+              ToStop     ↦ pressing (pad icons.player_stop_filled True) Halted;
+              Stopped    ↦ pad icons.player_stop_filled False;
+              ToContinue ↦ pressing (pad icons.player_play_filled True) Resumed;
+              Continued  ↦ pad icons.player_play_filled False;
               Passing    ↦ boxed (spinning 16.0 white);
               Ready      ↦ pressing (pad icons.arrow_up True) Submitted;
               Unready    ↦ pad icons.arrow_up False),
           behind (ridge_marks t 6.4)]
 
-Primary = Stopping ⊎ Continuing ⊎ Passing ⊎ Ready ⊎ Unready
+Primary = ToStop ⊎ Stopped ⊎ ToContinue ⊎ Continued ⊎ Passing ⊎ Ready ⊎ Unready
 
 primary : State → Primary
   state ↦ (is_busy state, has_draft) ▷ (
-      (True, False)  ↦ Stopping;
+      (True, False)  ↦ state.turning = Some Stopping ▷ (True ↦ Stopped; False ↦ ToStop);
       (_, True)      ↦ Ready;
       (False, False) ↦ (is_sending state, resumes_here state) ▷ (
           (True, _)     ↦ Passing;
-          (False, True) ↦ Continuing;
+          (False, True) ↦ state.turning = Some Continuing ▷ (True ↦ Continued; False ↦ ToContinue);
           _             ↦ Unready))
       where has_draft = trimmed (draft_here state) ≠ "" ∨ #(enclosed_here state) > 0
 

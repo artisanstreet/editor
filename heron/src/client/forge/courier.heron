@@ -353,13 +353,16 @@ carried : ∀ M. Post M × Errand → Task (Maybe News) ✗ Text needs Courierin
             (message_json (SendMessage id "/compact" [] None None Queue))
         ▷ (✗ why ✗ "Couldn't compact the conversation. " ⧺ why)
     ! None
-  desk, Halt thread               ⇒
-    _ ← sent desk.link "POST" ("/threads/" ⧺ thread ⧺ "/cancel") (Obj [])
-    ! None
+  desk, Halt thread ⇒
+    why ← sent desk.link "POST" ("/threads/" ⧺ thread ⧺ "/cancel") (Obj []) ▷ (
+        _     ↦ None;
+        ✗ why ↦ Some ("Couldn't stop the run. " ⧺ why))
+    ! Some (Obeyed thread why)
   desk, Resume thread ⇒
-    _ ← sent desk.link "POST" ("/threads/" ⧺ thread ⧺ "/continue") (Obj [])
-        ▷ (✗ why ✗ "Couldn't continue. " ⧺ why)
-    ! None
+    why ← sent desk.link "POST" ("/threads/" ⧺ thread ⧺ "/continue") (Obj []) ▷ (
+        _     ↦ None;
+        ✗ why ↦ Some ("Couldn't continue. " ⧺ why))
+    ! Some (Obeyed thread why)
   desk, Retrieve thread item ⇒
     value ← asked desk.link (queue_path thread item)
         ▷ (✗ why ✗ "Couldn't edit the queued message. " ⧺ why)

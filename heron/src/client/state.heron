@@ -1,12 +1,12 @@
-gives Panel ⊎, inside_here, mode_here, State ⊎, Place ⊎, Menu ⊎, Naming ⊎, Message ⊎, first, step,
-    thread_here, draft_here, config_here, project_here, enclosed_here, is_busy, asks_here,
-    asked_here, sheet_of, is_reachable, markers_here, reading_mark, shown_home, queue_here,
-    queues_here, interrupts_here, resumes_here, is_sending, hint_here, Reveal ⊎, Mention ⊎,
-    MentionAct ⊎, mentions_here, caret_put, vocabulary, palette_entries
+gives Panel ⊎, inside_here, mode_here, State ⊎, Turning ⊎, Place ⊎, Menu ⊎, Naming ⊎, Message ⊎,
+    first, step, thread_here, draft_here, config_here, project_here, enclosed_here, is_busy,
+    asks_here, asked_here, sheet_of, is_reachable, markers_here, reading_mark, shown_home,
+    queue_here, queues_here, interrupts_here, resumes_here, is_sending, hint_here, Reveal ⊎,
+    Mention ⊎, MentionAct ⊎, mentions_here, caret_put, vocabulary, palette_entries
 
 use api/change (Change, Envelope)
 use api/engine (EngineId)
-use api/thread (Config, Queued, Thread, is_live, is_unread)
+use api/thread (Config, Queued, Run, Thread, is_live, is_unread)
 use client/album (Album, Shot, no_album, awaiting, developed, known_as)
 use client/forge/pictures (picture_key)
 use client/talk/shots (keys_of, thumb_edge)
@@ -15,7 +15,7 @@ use client/asking (
     Ask, Sheet, Delivery, Verdict, blank, asks_in, ask_here, question_here, answered, ticked,
     went_back, is_last, waived, draft_key)
 use client/drafts/draft as drafts
-use client/drafts/draft (Draft, Home, Contents)
+use client/drafts/draft (Draft, Home, Contents, no_contents)
 use client/drafts/papers (saved_images, saved_files, unpacked)
 use client/drafts/kept as shelf
 use client/drafts/kept (Kept, KeepErrand, nothing_kept, at_hand, contents_at)
@@ -49,6 +49,7 @@ use client/palette/entries as palettes
 use client/models/offers (settled, opening_config)
 use client/models/switching (Switch, Resolution, switch_due)
 use client/queue as queues
+use client/reclaiming (Reclaim, Returned, reclaiming, reclaimed, joined_words)
 use client/queue (Lineup, Tending, Placement, Rewording, no_lineup)
 use client/talk/landing (Aim, Chase, chase)
 use client/talk/passages (wanted)
@@ -129,7 +130,10 @@ State      = State {
     composer_height : F64,
     spread : F64 × F64,
     panel : Panel,
-    hint : Hint}
+    hint : Hint,
+    turning : Maybe Turning,
+    reclaim : Maybe Reclaim}
+Turning    = Stopping ⊎ Continuing
 Panel      = Outlined ⊎ Inspected
 Reveal     = ToSection ⊎ JustSeen
 Mention    = Mention {
@@ -226,7 +230,7 @@ no_mention : Mention = Mention "" None None 0 ToSection 0 None None
 first : State = State True nobody (Obj []) no_book Starting empty nothing_kept empty None Shut empty
     empty empty None False None 0 "" [] None pages.first False 0 None None None no_album None empty
     0 utc [] no_lineup None no_tools None no_mention False False (folds.unfolded 1518.0) [] False
-    None None None 0.0 (0.0, 0.0) Outlined Away
+    None None None 0.0 (0.0, 0.0) Outlined Away None None
 
 visited : State × Page → State × List Errand
   state, page ↦ paged (state {menu = Shut}) (pages.opened state.pages state.book page)
@@ -510,7 +514,7 @@ stepped : State × Message → State × List Errand
 left_queue : State × State → State × List Errand
   before, after  ↦ (after, [])   when before.place = after.place
   before, after  ↦ queues.closed before.lineup (queue_here before) ▷ ((_, change) ↦
-      (after {lineup = no_lineup}, rewords before change))
+      (after {lineup = no_lineup, turning = None, reclaim = None}, rewords before change))
 
 queue_here : State → List Queued
   state ↦ state.place ▷ (Reading thread ↦ queued_in state.book thread; _ ↦ [])
@@ -590,7 +594,7 @@ in_line : State → State
 with_lost_words : State × Text → State
   state, text ↦ state {
       drafts = put state.drafts key (find state.drafts key ▷ (
-          Some before ↦ trimmed before = "" ▷ (True ↦ text; False ↦ before ⧺ "\n\n" ⧺ text);
+          Some before ↦ joined_words (trimmed before = "" ▷ (True ↦ ""; False ↦ before)) text;
           None        ↦ text))}
       where key = place_key state
 
@@ -618,9 +622,10 @@ pace : State → ℤ
 
 taken : State × Message → State × List Errand
   state, Heard news                     ↦
-      noticed (told (in_line (state {book = heard state.book news})) news) news ▷ ((next, errands) ↦
-      pictures_due next news ▷ ((next, more) ↦
-      passages_due next ▷ ((last, texts) ↦ (last, errands ⧺ more ⧺ texts))))
+      noticed (told (given_back (in_line (state {book = heard state.book news}))) news) news
+      ▷ ((next, errands) ↦
+          pictures_due next news ▷ ((next, more) ↦
+          passages_due next ▷ ((last, texts) ↦ (last, errands ⧺ more ⧺ texts))))
   state, Picked thread                  ↦ picked state thread
   state, Jumped thread at               ↦ jumped state thread at
   state, Aimed at                       ↦ aimed state at
@@ -644,9 +649,9 @@ taken : State × Message → State × List Errand
   state, LinedUp                        ↦ entered state (queues_here state ▷ (
       True  ↦ AfterTurn;
       False ↦ Now))
-  state, Resumed                        ↦ (
-      state,
-      state.place ▷ (Reading thread ↦ [Resume thread]; _ ↦ []))
+  state, Resumed                        ↦ (state.place, state.turning) ▷ (
+      (Reading thread, None) ↦ (state {turning = Some Continuing, reclaim = None}, [Resume thread]);
+      _                      ↦ (state, []))
   state, Tended act                     ↦ tended state act
   state, Untroubled                     ↦ (state {trouble = None}, [])
   state, Zoned zone                     ↦ (state {zone}, [])
@@ -678,9 +683,10 @@ taken : State × Message → State × List Errand
   state, Discarded id                   ↦ with_shelf state (shelf.doomed state.kept id)
   state, Spared id                      ↦ (state {kept = shelf.spared state.kept id}, [])
   state, Fanned is_fanned               ↦ (state {kept = state.kept {is_fanned}}, [])
-  state, Halted                         ↦ (
-      state,
-      state.place ▷ (Reading thread ↦ [Halt thread]; _ ↦ []))
+  state, Halted                         ↦ (state.place, state.turning) ▷ (
+      (Reading thread, None) ↦
+          (state {turning = Some Stopping, reclaim = reclaim_here state}, [Halt thread]);
+      _                      ↦ (state, []))
   state, Unfolded turn is_open          ↦
       fetching (state {unfolded = put state.unfolded turn is_open})
   state, Turned AboutOwner              ↦ paged (state {menu = AboutOwner})
@@ -799,6 +805,31 @@ resolved : State × Switch × Resolution → State × List Errand
       (CompactFirst, Reading thread) ↦ configured state due.config ▷ ((next, errands) ↦
           (next, (due.can_compact ▷ (True ↦ [Condense thread]; False ↦ [])) ⧺ errands));
       _           ↦ configured state due.config)
+
+reclaim_here : State → Maybe Reclaim
+  state ↦ (thread_run state, state.book.page) ▷ (
+      (Some run, Some page) ↦ Some (reclaiming run (values page.items));
+      _                     ↦ None)
+
+thread_run : State → Maybe Run
+  state ↦ state.place ▷ (Reading thread ↦ find state.book.runs thread; _ ↦ None)
+
+given_back : State → State
+  state ↦ (state.reclaim, state.book.page, thread_run state) ▷ (
+      (Some reclaim, Some page, Some run) ↦ run.id = reclaim.run ▷ (
+          True  ↦ reclaimed reclaim (values page.items) page.passages ▷ ((next, all) ↦
+              fold all (state {reclaim = Some next}) with_returned);
+          False ↦ state);
+      _ ↦ state)
+
+with_returned : State × Returned → State
+  state, Gone                  ↦
+      state {trouble = Some "Couldn't return the cancelled message to the composer."}
+  state, Regained text images  ↦
+      (with_enclosed next key (enclosed_at next key ⧺ added)) {tickets = next.tickets + #added}
+      where next  = with_lost_words state text,
+            key   = place_key state,
+            added = unpacked (no_contents {images}) state.kept.host state.tickets
 
 received : State → State
   state ↦ state.hauled ▷ (
@@ -1235,6 +1266,14 @@ told : State × News → State × List Errand
           True  ↦ state {lineup = state.lineup {order = None}, trouble = Some why};
           False ↦ state),
       [])
+  state, Obeyed thread why           ↦ state.place = Reading thread ▷ (
+      True  ↦ (
+          state {
+              turning = None,
+              trouble = why ▷ (Some _ ↦ why; None ↦ state.trouble),
+              reclaim = why ▷ (Some _ ↦ None; None ↦ state.reclaim)},
+          []);
+      False ↦ (state, []))
   state, Passed id                   ↦ back state id (shelf.accepted state.kept id)
   state, Bounced id why              ↦ back
       ((called_back state id) {trouble = Some ("Couldn't send the message. " ⧺ why)}) id

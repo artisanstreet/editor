@@ -94,6 +94,7 @@ News     = Loaded Book
          ⊎ Rejoined
          ⊎ Met Text
          ⊎ Refused Text
+         ⊎ Obeyed {thread : Text, why : Maybe Text}
          ⊎ Taken Text
          ⊎ Matched Text (List Hit)
          ⊎ TurnedDown Text Text
