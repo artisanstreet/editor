@@ -1,3 +1,4 @@
+use api/change (Change, Envelope)
 use api/page (ItemsPage)
 use client/fonts (typefaces)
 use client/asking (question_here)
@@ -103,6 +104,23 @@ handled : Post × (Text × Text) × session.Live State → Task (session.Live St
             session.PointerMoved (spot until) True,
             session.PointerUp (spot until)]
         live
+  desk, ("pull", ends), live ⇒
+    (from, until) = split_once ends "-" ▷ (Some both ↦ both; None ↦ (ends, ends))
+    ⇒ touched desk
+        [
+            session.PointerMoved (spot from) False,
+            session.PointerDown (spot from) 1 False,
+            session.PointerMoved (spot until) True,
+            session.Beaten 0.0,
+            session.Beaten 5.0]
+        live
+  desk, ("hint", text), live ⇒
+    state ← stepped desk live.state
+        (Heard (Came (Envelope None None (Suggestion (place_name live.state) (Some text)))))
+    ! live {state}
+  desk, ("trouble", why), live ⇒
+    state ← stepped desk live.state (Heard (Refused why))
+    ! live {state}
   desk, ("turn", at), live     ⇒
       ⇒ touched desk [session.PointerMoved (spot at) False, session.PointerTurned (spot at)] live
   desk, ("write", text), live  ⇒ ⇒ touched desk [session.Edited (Typed text)] live
@@ -145,6 +163,9 @@ handled : Post × (Text × Text) × session.Live State → Task (session.Live St
   desk, step, live ⇒
     state ← performed desk step live.state
     ! live {state}
+
+place_name : State → Text
+  state ↦ state.place ▷ (Reading thread ↦ thread; _ ↦ "")
 
 spot : Text → Point
   text ↦ split_once text "," ▷ (Some (x, y) ↦ (amount x, amount y); None ↦ (0.0, 0.0))
@@ -244,6 +265,7 @@ performed : Post × (Text × Text) × State → Task State ✗ Text needs Rehear
   desk, ("roster", names), state     ⇒
       ⇒ each_step desk (roster_told (keep (split names ",") (name ↦ name ≠ ""))) state
   desk, ("new", _), state            ⇒ ⇒ stepped desk state Renewed
+  desk, ("line", text), state        ⇒ ⇒ each_step desk [Wrote text, LinedUp] state
   desk, ("stop", _), state           ⇒ ⇒ stepped desk state Halted
   _, (name, _), _                    ⇒ ✗ ("there is no step called " ⧺ name)
 
@@ -254,10 +276,13 @@ roster_told : List Text → List Message
               (ToComputers
                   (Listed 1
                       (Roster
-                          (map named (pair ↦ Computer (one pair) (one pair) (two pair ▷ (
-                              "relay" ↦ ThroughRelay;
-                              "off"   ↦ RelayOff;
-                              _       ↦ Direct (roster.Place "127.0.0.1:1" "")))))
+                          (map named (pair ↦
+                              Computer (one pair) (one pair)
+                                  (two pair ▷ (
+                                      "relay" ↦ ThroughRelay;
+                                      "off"   ↦ RelayOff;
+                                      _       ↦ Direct (roster.Place "127.0.0.1:1" "")))
+                                  True))
                           (Some "Forge"))))]
       ⧺ map (keep named (pair ↦ two pair = "online" ∨ two pair = "offline")) (pair ↦
           Paged (ToComputers (Answered (one pair) (two pair = "online"))))

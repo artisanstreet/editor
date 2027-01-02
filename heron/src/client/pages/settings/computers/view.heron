@@ -1,0 +1,134 @@
+gives sections, naming_form
+
+use client/icons as icons
+use client/icons (icon)
+use client/pages/computers/roster (Computer, Place, Reach)
+use client/pages/computers/state as computers
+use client/pages/computers/state (Standing, standing_of)
+use client/pages/settings/account/state (Account, AccountMessage)
+use client/pages/settings/carve (Carve, carve)
+use client/pages/settings/computers/state (MachinesMessage, label_in)
+use client/pages/settings/controls (gear_of, say, told_problem)
+use client/pages/settings/glyphs as glyphs
+use client/pages/settings/kit (
+    Face, Line, Weight, about, actions, block, button, dialog, field, icon_button, label, lettered,
+    muted, row, stacked, tile, tiled_row)
+use client/pages/settings/requests (Problem)
+use client/pages/settings/searching (Body, Row, Section, section)
+use client/pages/settings/state (SettingsMessage)
+use client/state (State, Message)
+use client/theme (Tones)
+use client/words as words
+use element (Element, phrase)
+use std/data/list (any)
+use std/number/integer (whole)
+use std/text/text (split, starts_with)
+
+sections : Tones × State → List (Section (Element Message))
+  t, state ↦ [section (Some "Computers") (Rows (listed ⧺ trouble t state))]
+      where roster = state.pages.settings.computers.roster,
+            listed = roster.roster ▷ (
+                None       ↦ [];
+                Some found ↦ found.computers ▷ (
+                    []  ↦ [Beside
+                        (row t "No computers yet" "Computers appear here when you sign in on them."
+                            None)];
+                    all ↦ map
+                        (keep all (one ↦ one.is_enrolled) ⧺ keep all (one ↦ ¬ one.is_enrolled))
+                        (one ↦
+                            computer_row t state one (standing_of roster one)
+                                (found.current = Some one.id))))
+
+trouble : Tones × State → List (Row (Element Message))
+  t, state ↦ (state.pages.settings.computers.roster.trouble, state.pages.settings.account.last) ▷ (
+      (Some why, _)    ↦ [Beside
+          (block (told_problem t state (Problem "Couldn't read your computers." (Some why)) []))];
+      (None, Some why) ↦ [Beside (block (told_problem t state why []))];
+      _                ↦ [])
+
+computer_row : Tones × State × Computer × Standing × Bool → Row (Element Message)
+  t, state, one, standing, is_current ↦ Custom one.name "" [tiled_row
+      (Some (tile (icon glyphs.laptop 20.0 (carve t).dim)))
+      (stacked 3.0 [
+          phrase one.name label,
+          phrase
+              (one.is_enrolled ▷ (True ↦ status one.reach standing; False ↦ "Not on your account"))
+              (muted t (lettered 13.0 18.0 400))])
+      (Some (one.is_enrolled ▷ (
+          True  ↦ actions
+              (again t one standing
+                  ⧺ [gear_of t state ("computer options " ⧺ one.id)
+                      (choices one standing is_current)]);
+          False ↦ phrase (short standing) (words.within label (standing ▷ (
+              Online     ↦ (carve t).good;
+              Connecting ↦ (carve t).dim;
+              _          ↦ (carve t).bad))))))
+      True]
+
+short : Standing → Text
+  Online      ↦ "Connected"
+  Connecting  ↦ "Connecting…"
+  _           ↦ "Disconnected"
+
+again : Tones × Computer × Standing → List (Element Message)
+  t, one, standing ↦ standing ▷ (
+      Offline    ↦ [reconnect t one True];
+      Connecting ↦ [reconnect t one False];
+      _          ↦ [])
+
+reconnect : Tones × Computer × Bool → Element Message
+  t, one, is_ready ↦ icon_button t ("reconnect " ⧺ one.id) Primary icons.refresh 36.0 36.0 is_ready
+      (say (InRoster (computers.Connected one.id)))
+
+choices : Computer × Standing × Bool → List Line
+  one, standing, is_current ↦ (standing = Online ▷ (
+          True  ↦ [Choice "Open computer" glyphs.laptop False (is_current ▷ (
+              True  ↦ Renewed;
+              False ↦ MovedTo one.id))];
+          False ↦ []))
+      ⧺ [
+          Choice "Rename computer" glyphs.pencil False
+              (say (InComputers (NamingOne one.id one.name))),
+          Gap,
+          Choice "Delete computer" glyphs.trash True (say (InAccount (DroppingComputer one.id)))]
+
+status : Reach × Standing → Text
+  Direct place, Online  ↦ way_to place.address
+  _, Connecting         ↦ "Connecting…"
+  _, _                  ↦ "Disconnected"
+
+way_to : Text → Text
+  address ↦ map (split address ".") (part ↦ whole part ▷ (n ↦ n; ✗ _ ↦ -1)) ▷ (
+      _             ↦ "Connected directly"
+          when starts_with address "[::1]" ∨ starts_with address "localhost";
+      _             ↦ "Connected directly on your network"
+          when any ["[fe80:", "[fc", "[fd"] (start ↦ starts_with address start);
+      127 ∷ _       ↦ "Connected directly";
+      10 ∷ _        ↦ "Connected directly on your network";
+      192 ∷ 168 ∷ _ ↦ "Connected directly on your network";
+      169 ∷ 254 ∷ _ ↦ "Connected directly on your network";
+      172 ∷ n ∷ _   ↦ "Connected directly on your network" when n ∈ 16‥31;
+      100 ∷ n ∷ _   ↦ "Connected directly over a private network" when n ∈ 64‥127;
+      _             ↦ "Connected directly over the internet")
+
+test way_to from "RFC 1918, RFC 3927, RFC 6598 and RFC 4193"
+  "127.0.0.1:47901"    ↦ "Connected directly"
+  "[::1]:47901"        ↦ "Connected directly"
+  "192.168.1.4:47901"  ↦ "Connected directly on your network"
+  "172.32.0.1:47901"   ↦ "Connected directly over the internet"
+  "100.100.1.2:47901"  ↦ "Connected directly over a private network"
+  "[fd00::1]:47901"    ↦ "Connected directly on your network"
+
+naming_form : Tones × State → List (Element Message)
+  t, state ↦ state.pages.settings.computers.naming ▷ (
+      None        ↦ [];
+      Some naming ↦ [dialog t "Rename computer" 480.0 16.0 (act Unnaming) (act Unnaming) [
+          field t "computer name" naming.text "Computer name" (text ↦ act (TypingName text))
+              (Some (act SavingName)),
+          actions [
+              button t "computer name cancel" Secondary (Words "Cancel") True (act Unnaming),
+              button t "computer name save" Primary (Words "Save") (label_in naming.text ≠ None)
+                  (act SavingName)]]])
+
+act : MachinesMessage → Message
+  message ↦ say (InComputers message)

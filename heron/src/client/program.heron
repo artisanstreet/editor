@@ -5,13 +5,17 @@ use client/drafts/shelf (Shelving, tended_shelf)
 use client/forge/book (News)
 use client/forge/courier (Errand, Couriering, couriered)
 use client/forge/places (Noting, turned_to_host)
+use client/pages/settings/account/errands as accounts
+use client/pages/settings/account/errands (Accounting)
+use client/pages/settings/account/state (AccountErrand)
+use client/pages/settings/state (SettingsErrand, SettingsMessage)
 use client/forge/joining (Joining, joined, owner_of)
 use client/preferences (Keeping, preferences_in, preference_kept)
 use client/shell (view)
 use client/pages/usage/errands (zone_here)
 use std/format/json (Json)
 use client/pages/pages as pages
-use client/pages/pages (Page)
+use client/pages/pages (Page, PageErrand, PageMessage)
 use client/state (State, Place, Menu, Message, first, step, markers_here)
 use client/talk/outline (Steer, steered)
 use json (text_at)
@@ -19,7 +23,7 @@ use client/enclosures (Origin)
 use element (Stroke)
 use session (Program, Parcel, Chrome, program, SystemAsk)
 
-ports Connecting = Joining, Couriering, Keeping, Noting, Shelving
+ports Connecting = Joining, Couriering, Keeping, Accounting, Noting, Shelving
 
 Desk = Desk {
     folder : Text,
@@ -49,12 +53,13 @@ tone_of : State → Maybe Bool
       _            ↦ None)
 
 service : Errand → Maybe SystemAsk
-  PickProject      ↦ Some PickFolder
-  PickAttachments  ↦ Some PickFiles
-  Browse url       ↦ Some (OpenLink url)
-  Reveal path      ↦ Some (ShowFile path)
-  PutOnBoard text  ↦ Some (CopyText text)
-  _                ↦ None
+  PickProject                      ↦ Some PickFolder
+  PickAttachments                  ↦ Some PickFiles
+  Browse url                       ↦ Some (OpenLink url)
+  Reveal path                      ↦ Some (ShowFile path)
+  PutOnBoard text                  ↦ Some (CopyText text)
+  ForPage (ForSettings (Ask ask))  ↦ Some ask
+  _                                ↦ None
 
 struck : State × Stroke → Maybe Message
   state, stroke  ↦ Some Dismissed                    when stroke.key = "escape" ∧ is_covered state
@@ -139,12 +144,27 @@ handed : Desk × Errand × Mailbox Message → Task Desk needs Connecting
     next ← manned desk.folder desk.ae desk.for_shelf news
     ← post next.for_forge Load
     ! next
+  desk, ForPage (ForSettings (ForAccount errand)), news ⇒
+    ← accounted desk.folder errand news
+    ! desk
   desk, ForShelf errand, _ ⇒
     ← post desk.for_shelf errand
     ! desk
   desk, errand, _ ⇒
     ← post desk.for_forge errand
     ! desk
+
+accounted : Text × AccountErrand × Mailbox Message → Task 𝟙 needs Accounting
+  folder, errand, news ⇒
+    _ ← start (accounts.ran (desk_at folder news) errand)
+    ! ()
+
+desk_at : Text × Mailbox Message → accounts.Desk
+  folder, news ↦ accounts.Desk {
+      folder,
+      tell = (message ↦ post news (Paged (ToSettings (InAccount message)))),
+      visit = (url ↦ post news (Paged (ToSettings (Following url)))),
+      own = (owner ↦ post news (Owned owner))}
 
 preferred : Text × Text × Json × Mailbox Message → Task 𝟙 needs Keeping
   folder, key, value, news ⇒ ⇒ preference_kept folder key value ▷ (

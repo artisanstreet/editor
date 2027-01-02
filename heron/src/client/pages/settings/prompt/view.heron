@@ -1,0 +1,138 @@
+gives sections, page
+
+use api/engine (EngineId, display_name, engine_name)
+use api/prompt (Candidate, Resolution)
+use client/pages/settings/carve (carve, edging, middle)
+use client/pages/settings/controls (say, forge_switch, problem, told_problem)
+use client/pages/settings/kit (
+    Weight, Face, about, button, callout, card, edge_bands, headed, heading, label, mono, row_of,
+    stacked, typed, well)
+use client/pages/settings/prompt/state (Found, Finding, PromptMessage, is_dirty, status)
+use client/pages/settings/searching (Section, rows, setting, whole)
+use client/pages/settings/state (SettingsMessage)
+use client/parts (behind, column, filling, full, none)
+use client/state (State, Message)
+use client/theme (Tones)
+use element (Element, Slide, box, phrase)
+use layout (Length, Sides, Flow, Frame, frame)
+use std/data/list (flat_map)
+
+window = 440.0
+
+sections : Tones × State → List (Section (Element Message))
+  t, state ↦ [
+      built_in t state,
+      whole "Global Prompt" ""
+          (box (column {width = full, height = Pixels window, shrink = 0.0}) [prompt_card t state])]
+
+built_in : Tones × State → Section (Element Message)
+  t, state ↦ rows "Built-in" [setting "System prompt for Artisan Editor" ""
+      (forge_switch t state "artisan_system_prompt")]
+
+page : Tones × State → List (Element Message)
+  t, state ↦ [
+      headed (phrase "Built-in" heading) None
+          (card t [row_of (phrase "System prompt for Artisan Editor" label)
+              (Some (forge_switch t state "artisan_system_prompt")) False]),
+      growing_tall (headed (phrase "Global Prompt" heading) None (prompt_card t state))]
+
+growing_tall : ∀ M. Element M → Element M
+  one ↦ one {frame = one.frame {grow = 1.0}}
+
+prompt_card : Tones × State → Element Message
+  t, state ↦ growing_tall
+      (card t [
+          box
+              (column {
+                  width = full,
+                  grow = 1.0,
+                  padding = Sides (Pixels 20.0) (Pixels 16.0) (Pixels 20.0) (Pixels 16.0)})
+              [
+                  stacked 12.0
+                      (choices t state
+                          ⧺ (prompt.trouble ▷ (
+                              Some why ↦ [told_problem t state why []];
+                              None     ↦ prompt.unread ▷ (
+                                  Some why ↦ [told_problem t state why []];
+                                  None     ↦ [])))),
+                  writing t state],
+          row_of (about t (status prompt)) (Some (finishing t state)) True])
+      where prompt = state.pages.settings.prompt
+
+writing : Tones × State → Element Message
+  t, state ↦ (box
+      (column {
+          width = full,
+          grow = 1.0,
+          basis = none,
+          least_height = Pixels 160.0,
+          clips = True,
+          margin = Sides none (Pixels 12.0) none none})
+      [
+          (typed t "global prompt" prompt.text
+              (prompt.found = None ▷ (
+                  True  ↦ "Reading the global prompt…";
+                  False ↦ "Instructions shared across every thread…"))
+              True (mono 13.76 22.704) (text ↦ say (InPrompt (Rewrote text))) None)
+              {
+                  frame = filling {
+                      width = full,
+                      clips = True,
+                      padding = Sides (Pixels 20.0) (Pixels 18.0) (Pixels 20.0) (Pixels 18.0)},
+                  slides = Some (Slide False (edge_bands (carve t).well 0.0))},
+          behind (edging t middle)])
+      {look = well t middle}
+      where prompt = state.pages.settings.prompt
+
+finishing : Tones × State → Element Message
+  t, state ↦ box (frame {gap = Pixels 8.0})
+      ((prompt.unread ▷ (
+              Some _ ↦ [button t "retry prompt" Secondary (Words "Try again") True
+                  (say (InPrompt Rereading))];
+              None   ↦ []))
+          ⧺ (prompt.is_newer ▷ (
+              True  ↦ [button t "load latest prompt" Secondary (Words "Load latest")
+                  (¬ prompt.is_pending) (say (InPrompt LoadingLatest))];
+              False ↦ []))
+          ⧺ [button t "save prompt" Primary (Words "Save")
+              (prompt.found ≠ None ∧ is_dirty prompt ∧ ¬ prompt.is_pending ∧ ¬ prompt.is_newer)
+              (say (InPrompt Saving))])
+      where prompt = state.pages.settings.prompt
+
+choices : Tones × State → List (Element Message)
+  t, state ↦ prompt.found ▷ (
+      None       ↦ [];
+      Some found ↦ map found.candidates (one ↦ candidate_view t one is_ready)
+          ⧺ map found.engines ((engine, finding) ↦ finding_view t state engine finding is_ready))
+      where prompt   = state.pages.settings.prompt,
+            is_ready = ¬ prompt.is_pending ∧ ¬ prompt.is_newer ∧ ¬ is_dirty prompt
+
+candidate_view : Tones × Candidate × Bool → Element Message
+  t, one, is_ready ↦ stacked 8.0 [
+      callout t (carve t).info ("Prompt found in " ⧺ join (map one.engines display_name) ", "),
+      preview t ("found prompt " ⧺ one.id) one.text,
+      box frame [button t ("use prompt " ⧺ one.id) Primary (Words "Use this prompt") is_ready
+          (say (InPrompt (Resolving (Choose one.id))))]]
+
+finding_view : Tones × State × EngineId × Finding × Bool → Element Message
+  t, _, engine, Drifted text, is_ready  ↦ stacked 8.0
+      ([callout t (carve t).warning
+              (display_name engine ⧺ " instructions were edited outside Artisan.")]
+          ⧺ (text ▷ (
+              Some found ↦ [preview t ("drifted prompt " ⧺ engine_name engine) found];
+              None       ↦ []))
+          ⧺ [box (frame {gap = Pixels 8.0}) [
+              button t ("import prompt " ⧺ engine_name engine) Secondary
+                  (Words "Use engine's version") is_ready
+                  (say (InPrompt (Resolving (UseEngine engine)))),
+              button t ("restore prompt " ⧺ engine_name engine) Secondary
+                  (Words "Restore Artisan's version") is_ready
+                  (say (InPrompt (Resolving (RestoreEngine engine))))]])
+  t, state, engine, Unapplied why, _    ↦ problem t state
+      ("Couldn't apply the global prompt to " ⧺ display_name engine ⧺ ".") (Some why) []
+
+preview : Tones × Text × Text → Element Message
+  t, key, text ↦ (box
+      (column {width = full, most_height = Pixels 160.0, clips = True, shrink = 0.0})
+      [callout t t.text text])
+      {key = Some key, slides = Some (Slide False (_ ↦ []))}

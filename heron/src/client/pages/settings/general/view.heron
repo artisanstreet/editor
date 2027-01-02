@@ -1,0 +1,34 @@
+gives sections
+
+use client/pages/settings/controls (say, forge_switch)
+use client/pages/settings/glyphs as glyphs
+use client/pages/settings/kit (Face, Weight, button, segments)
+use client/pages/settings/searching (Section, rows, setting)
+use client/pages/settings/state (SettingsMessage)
+use client/pages/settings/places (Place)
+use client/state (State, Message)
+use client/theme (Tones)
+use element (Element)
+use json (text_at)
+use std/format/json (Json)
+
+sections : Tones × State → List (Section (Element Message))
+  t, state ↦ [
+      rows "Appearance" [setting "Theme" "dark light color mode" (theme_control t state)],
+      rows "Interface & Models" [
+          setting "Curated models" "picker show all" (forge_switch t state "curated_models"),
+          setting "Model options"
+              "customize customizations rules picker labels reasoning speed visibility"
+              (button t "model options" Secondary (Words "Customize") True
+                  (say (Went ModelOptions)))]]
+
+theme_control : Tones × State → Element Message
+  t, state ↦ segments t
+      (map [("system", glyphs.laptop), ("light", glyphs.sun), ("dark", glyphs.moon)]
+          ((name, drawing) ↦ (drawing, name = chosen_theme state, Preferring "theme" (Str name))))
+
+chosen_theme : State → Text
+  state ↦ text_at state.preferences "theme" ▷ (
+      Some "light" ↦ "light";
+      Some "dark"  ↦ "dark";
+      _            ↦ "system")

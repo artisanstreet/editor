@@ -1,0 +1,101 @@
+gives keycap
+
+use client/icons (icon)
+use client/parts (behind, same)
+use client/theme (Mode, Tones, black, toward, veiled, white)
+use client/words as words
+use colour (Colour)
+use element (Element, Halo, Look, Mark, Paint, Tall, look, box, phrase)
+use flex (Pack)
+use geometry (Rect)
+use layout (Length, Sides, Align, Frame, frame)
+use plan (Stop)
+use std/number/float (maximum, minimum)
+use vector/drawing (Drawing, Inking)
+use vector/path (Command)
+
+height = 22.0
+
+back = 0.07 * height
+
+front = 0.24 * height
+
+left_edge = 0.16 * height
+
+right_edge = 0.05 * height
+
+face_height = height - back - front
+
+shade : Tones × F64 → Colour
+  t, offset ↦ t.mode ▷ (Dark ↦ grey (10.1 + offset * 0.18); Light ↦ grey (96.3 + offset * 0.32))
+
+grey : F64 → Colour
+  percent ↦ Srgba level level level 1.0   where level = maximum 0.0 (minimum 1.0 (percent / 100.0))
+
+across : (F64 × F64) × (F64 × F64) × Colour × Colour → Paint
+  from, until, first, last ↦ Slope from until (Stop 0.0 first) (Stop 1.0 last)
+
+cast : F64 × F64 × F64 × F64 × Bool × Colour → Halo
+  x, y, blur, spread, inside, colour ↦
+      Halo (x * height, y * height) (blur * height) (spread * height) colour inside
+
+keycap : ∀ M. Tones × Drawing × Text → Element M
+  t, drawing, legend ↦ (box
+      (frame {
+          height = Pixels height,
+          shrink = 0.0,
+          least_width = Pixels (0.92 * height),
+          clips = True,
+          padding = Sides (Pixels left_edge) (Pixels back) (Pixels right_edge) (Pixels front)})
+      [
+          behind (skirts t),
+          (box
+              (frame {
+                  height = Pixels face_height,
+                  grow = 1.0,
+                  align = Centred,
+                  pack = AtMiddle,
+                  gap = Pixels 4.0,
+                  padding = Sides (Pixels (face_height * 0.25)) (Pixels 0.0)
+                      (Pixels (face_height * 0.25)) (Pixels 0.0)})
+              [
+                  icon drawing 10.0 ink,
+                  phrase legend (words.within words.caption ink) {
+                      size = Some 10.0,
+                      tall = Some (Points face_height),
+                      weight = Some 500}])
+              {
+                  look = (_ ↦ look {
+                      radii = same (0.09 * height),
+                      fill = Some (across (0.0, 0.0) (1.0, 1.0) (shade t (-3.0)) (shade t 1.0)),
+                      halos = [
+                          cast 0.0 0.005 0.028 0.012 False (veiled white 0.03),
+                          cast 0.03 0.04 0.13 0.0 True (veiled black 0.18),
+                          cast (-0.021) (-0.028) 0.13 0.0 True (veiled white 0.02)]})}])
+      {
+          look = (_ ↦ look {
+              radii = same (0.15 * height),
+              fill = Some (Solid (shade t 0.0)),
+              halos = [
+                  cast 0.0 0.08 0.18 (-0.04) False (veiled black 0.05355),
+                  cast 0.06 0.28 0.52 (-0.01) False (veiled black 0.063)]})}
+      where ink = t.mode ▷ (Dark ↦ t.muted; Light ↦ toward t.muted t.text 0.18)
+
+skirts : Tones → (F64 × F64 → List Mark)
+  t ↦ (width, tall ↦ [
+      Traced
+          [
+              Move (width - right_edge, back),
+              Line (width, 0.0),
+              Line (width, tall),
+              Line (width - right_edge, tall - front),
+              Close]
+          (Filled False) (Solid (shade t (-24.0))),
+      Traced
+          [
+              Move (left_edge, tall - front),
+              Line (0.0, tall),
+              Line (width, tall),
+              Line (width - right_edge, tall - front),
+              Close]
+          (Filled False) (across (0.0, 0.5) (1.0, 0.5) (shade t (-18.0)) (shade t (-37.0)))])

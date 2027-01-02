@@ -1,0 +1,185 @@
+gives Memories ⊎, MemoryKey ⊎, Summary ⊎, Draft ⊎, Opened ⊎, MemoriesMessage ⊎, first, entered,
+    step, listed, opened_as, revised, forgotten, key_of, groups, kind_label, is_saving
+
+use api/memory (Scope, Memory, MemoryKind, memory_styles)
+use api/thread as threads
+use client/pages/settings/loading (Load)
+use client/pages/settings/requests (Request, Answer, Problem)
+use std/data/list (any, find_first, flat_map, sorted_by)
+use std/format/json (Json)
+use wire
+
+MemoryKey       = MemoryKey {scope : Scope, name : Text}
+Summary         = Summary {
+    scope : Scope,
+    name : Text,
+    kind : MemoryKind,
+    description : Text,
+    updated_at : ℤ}
+Draft           = Draft {key : MemoryKey, description : Text, body : Text}
+Opened          = Reading MemoryKey ⊎ Editing Draft ⊎ Saving Draft
+Memories        = Memories {
+    listing : Load (List Summary),
+    opened : Maybe Opened,
+    forgetting : List MemoryKey,
+    trouble : Maybe Problem}
+MemoriesMessage = Listing
+                ⊎ Opening MemoryKey
+                ⊎ Describing Text
+                ⊎ Phrasing Text
+                ⊎ Abandoning
+                ⊎ Keeping
+                ⊎ Forgetting MemoryKey
+
+first : Memories = Memories Waiting None [] None
+
+entered : Memories → Memories × List Request
+  memories ↦ (memories, [ListMemories])
+
+key_of : Summary → MemoryKey
+  one ↦ MemoryKey one.scope one.name
+
+is_saving : Memories → Bool
+  memories ↦ memories.opened ▷ (Some (Saving _) ↦ True; _ ↦ False)
+
+open_key : Memories → Maybe MemoryKey
+  memories ↦ memories.opened ▷ (
+      Some (Reading key)   ↦ Some key;
+      Some (Editing draft) ↦ Some draft.key;
+      Some (Saving draft)  ↦ Some draft.key;
+      None                 ↦ None)
+
+is_forgetting : Memories × MemoryKey → Bool
+  memories, key ↦ any memories.forgetting (one ↦ one = key)
+
+step : Memories × MemoriesMessage → Memories × List Request
+  memories, Listing          ↦ (memories {listing = Waiting}, [ListMemories])
+  memories, Opening key      ↦ is_saving memories ∨ is_forgetting memories key ▷ (
+      True  ↦ (memories, []);
+      False ↦
+          (memories {opened = Some (Reading key), trouble = None}, [ReadMemory key.scope key.name]))
+  memories, Describing text  ↦ (edited memories (draft ↦ draft {description = text}), [])
+  memories, Phrasing text    ↦ (edited memories (draft ↦ draft {body = text}), [])
+  memories, Abandoning       ↦ is_saving memories ▷ (
+      True  ↦ (memories, []);
+      False ↦ (memories {opened = None}, []))
+  memories, Keeping          ↦ memories.opened ▷ (
+      Some (Editing draft) ↦ (
+          memories {opened = Some (Saving draft), trouble = None},
+          [ReviseMemory draft.key.scope draft.key.name draft.description draft.body]);
+      _                    ↦ (memories, []))
+  memories, Forgetting key   ↦
+      is_forgetting memories key ∨ is_saving memories ∧ open_key memories = Some key ▷ (
+          True  ↦ (memories, []);
+          False ↦ (
+              memories {
+                  forgetting = key ∷ memories.forgetting,
+                  opened = open_key memories = Some key ▷ (True ↦ None; False ↦ memories.opened),
+                  trouble = None},
+              [ForgetMemory key.scope key.name]))
+
+edited : Memories × (Draft → Draft) → Memories
+  memories, change ↦ memories.opened ▷ (
+      Some (Editing draft) ↦ memories {opened = Some (Editing (change draft))};
+      _                    ↦ memories)
+
+unreadable = "The answer from Forge couldn't be read."
+
+listed : Memories × Answer → Memories
+  memories, Given (Arr all)  ↦ memories {listing = Arrived (flat_map all summary_in)}
+  memories, Given _          ↦ memories {listing = Missed unreadable}
+  memories, Denied why       ↦ memories {listing = Missed why}
+
+summary_in : Json → List Summary
+  value ↦ decoded value shape memory_styles ▷ (one ↦ [one]; ✗ _ ↦ [])
+
+memory_in : Answer → Memory ✗ Text
+  Given value  ↦ decoded value shape memory_styles ▷ (one ↦ one; ✗ _ ✗ unreadable)
+  Denied why   ✗ why
+
+opened_as : Memories × MemoryKey × Answer → Memories
+  memories, key, answer ↦ memories.opened = Some (Reading key) ▷ (
+      False ↦ memories;
+      True  ↦ memory_in answer ▷ (
+          memory ↦ memories {opened = Some (Editing (Draft key memory.description memory.body))};
+          ✗ why  ↦ memories {
+              opened = None,
+              trouble = Some (Problem "Couldn't open the memory." (Some why))}))
+
+revised : Memories × MemoryKey × Answer → Memories
+  memories, key, answer ↦ (memories.opened, memory_in answer ▷ (one ↦ Some one; ✗ _ ↦ None)) ▷ (
+      (Some (Saving _), Some memory) ↦ memories {
+          opened = None,
+          listing = memories.listing ▷ (
+              Arrived all ↦ Arrived (map all (one ↦ key_of one = key ▷ (
+                  True  ↦ one {
+                      description = memory.description,
+                      updated_at = memory.updated_at,
+                      kind = memory.kind};
+                  False ↦ one)));
+              other       ↦ other)};
+      (Some (Saving draft), None)    ↦ memories {
+          opened = Some (Editing draft),
+          trouble = Some (Problem "Couldn't save the memory." (Some (refusal answer)))};
+      _                              ↦ memories)
+
+refusal : Answer → Text
+  Denied why  ↦ why
+  Given _     ↦ unreadable
+
+forgotten : Memories × MemoryKey × Answer → Memories
+  memories, key, Given _     ↦ (settled memories key) {
+      listing = memories.listing ▷ (
+          Arrived all ↦ Arrived (keep all (one ↦ key_of one ≠ key));
+          other       ↦ other)}
+  memories, key, Denied why  ↦
+      (settled memories key) {trouble = Some (Problem "Couldn't delete the memory." (Some why))}
+
+settled : Memories × MemoryKey → Memories
+  memories, key ↦ memories {forgetting = keep memories.forgetting (one ↦ one ≠ key)}
+
+groups : List Summary × List threads.Project → List (Maybe Text × List Summary)
+  all, projects ↦ keep
+      ((None, by_name (keep all (one ↦ one.scope = Global)))
+          ∷ map (sorted_by (project_names all projects) ((_, a), (_, b) ↦ a ≤ b)) ((id, title) ↦
+              (Some title, by_name (keep all (one ↦ one.scope = Project id)))))
+      ((_, found) ↦ #found > 0)
+
+by_name : List Summary → List Summary
+  all ↦ sorted_by all (a, b ↦ a.name ≤ b.name)
+
+project_names : List Summary × List threads.Project → List (Text × Text)
+  all, projects ↦ fold all [] (known, one ↦ one.scope ▷ (
+      Project id ↦ any known ((other, _) ↦ other = id) ▷ (
+          True  ↦ known;
+          False ↦ (id, title_of projects id) ∷ known);
+      Global     ↦ known))
+
+title_of : List threads.Project × Text → Text
+  projects, id ↦ find_first projects (project ↦ project.id = id) ▷ (
+      Some project ↦ project.name;
+      None         ↦ id)
+
+kind_label : MemoryKind → Text
+  AboutUser     ↦ "User"
+  Feedback      ↦ "Feedback"
+  AboutProject  ↦ "Project"
+  Reference     ↦ "Reference"
+
+grouped : List (Maybe Text × Text) → List (Maybe Text × List Text)
+  placed ↦ map
+      (groups
+          (map placed ((project, name) ↦
+              Summary (project ▷ (Some id ↦ Project id; None ↦ Global)) name Reference "" 0))
+          [
+              threads.Project "p1" "" "zebra" 0 0 False None,
+              threads.Project "p2" "" "aqua" 0 0 False None])
+      ((title, all) ↦ (title, map all (one ↦ one.name)))
+
+test grouped from "editor-settings src/settings/memory.rs"
+  []  ↦ []
+  [(None, "b"), (None, "a")]                                ↦ [(None, ["a", "b"])]
+  [(Some "p1", "x"), (Some "p2", "y"), (None, "z")]         ↦
+      [(None, ["z"]), (Some "aqua", ["y"]), (Some "zebra", ["x"])]
+  [(Some "gone", "x"), (Some "p1", "b"), (Some "p1", "a")]  ↦
+      [(Some "gone", ["x"]), (Some "zebra", ["a", "b"])]

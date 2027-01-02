@@ -1,4 +1,4 @@
-gives mark, models_menu, model_trigger, mark
+gives models_menu, model_trigger, mark
 
 use api/engine (EngineId, display_name)
 use api/model (Model)

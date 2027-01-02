@@ -1,0 +1,141 @@
+gives Servers ⊎, Editing ⊎, Phase ⊎, Attempt ⊎, Started ⊎, Moved ⊎, ServersMessage ⊎,
+    ServersErrand ⊎, first, step, moved, expired, changed, signed_out, attempt_of
+
+use api/mcp_server (McpServer, Mutation)
+use client/pages/settings/requests (Request, Answer, Problem)
+use client/pages/settings/servers/fields (Fields, no_fields, fields_of, server_from, mutation_json)
+use std/data/list (find_first)
+
+Editing        = Fresh ⊎ Existing McpServer
+Started        = Started {url : Text, state : Text, port : 0‥65535}
+Phase          = Beginning ⊎ Awaiting Started ⊎ Finishing ⊎ Fallen Problem
+Attempt        = Attempt {server : Text, id : ℤ, phase : Phase}
+Servers        = Servers {
+    editing : Maybe Editing,
+    fields : Fields,
+    is_saving : Bool,
+    trouble : Maybe Problem,
+    attempts : List Attempt,
+    count : ℤ}
+Moved          = Opened Started ⊎ Returned ⊎ Completed ⊎ Fell Problem
+ServersMessage = Composing (Maybe McpServer)
+               ⊎ Filling Fields
+               ⊎ Abandoning
+               ⊎ Saving
+               ⊎ Toggling McpServer Bool
+               ⊎ Removing McpServer
+               ⊎ SigningIn Text
+               ⊎ CancellingSignIn Text
+               ⊎ SigningOut Text
+ServersErrand  = Requesting Request
+               ⊎ Approach Text ℤ
+               ⊎ Expiring Text ℤ
+               ⊎ Knocking Started
+               ⊎ Visiting Text
+
+first : Servers = Servers None no_fields False None [] 0
+
+attempt_of : Servers × Text → Maybe Attempt
+  servers, server ↦ find_first servers.attempts (one ↦ one.server = server)
+
+without : Servers × Text → Servers
+  servers, server ↦ servers {attempts = keep servers.attempts (one ↦ one.server ≠ server)}
+
+with_phase : Servers × Text × ℤ × Phase → Servers
+  servers, server, id, phase ↦ servers {
+      attempts = Attempt server id phase ∷ keep servers.attempts (one ↦ one.server ≠ server)}
+
+step : Servers × ServersMessage → Servers × List ServersErrand
+  servers, Composing before         ↦ (
+      servers {
+          editing = Some (before ▷ (Some server ↦ Existing server; None ↦ Fresh)),
+          fields = before ▷ (Some server ↦ fields_of server; None ↦ no_fields),
+          trouble = None},
+      [])
+  servers, Filling fields           ↦ servers.is_saving ▷ (
+      True  ↦ (servers, []);
+      False ↦ (servers {fields}, []))
+  servers, Abandoning               ↦ servers.is_saving ▷ (
+      True  ↦ (servers, []);
+      False ↦ (servers {editing = None, trouble = None}, []))
+  servers, Saving                   ↦ (servers.editing, servers.is_saving) ▷ (
+      (Some editing, False) ↦ server_from servers.fields (previous editing) ▷ (
+          server ↦ mutating servers (Upsert (previous editing) server) True;
+          ✗ why  ↦ (servers {trouble = Some (Problem why None)}, []));
+      _                     ↦ (servers, []))
+  servers, Toggling server is_on    ↦ servers.is_saving ∨ servers.editing ≠ None ▷ (
+      True  ↦ (servers, []);
+      False ↦ mutating servers (Upsert (Some server) (server {is_disabled = ¬ is_on})) False)
+  servers, Removing server          ↦ servers.is_saving ▷ (
+      True  ↦ (servers, []);
+      False ↦ mutating servers (Remove server) False)
+  servers, SigningIn server         ↦ attempt_of servers server ▷ (
+      Some (Attempt _ _ Beginning) ↦ (servers, []);
+      Some (Attempt _ _ Finishing) ↦ (servers, []);
+      before                       ↦ (
+          (with_phase servers server (servers.count + 1) Beginning) {
+              count = servers.count + 1,
+              trouble = None},
+          letting_go before ⧺ [Approach server (servers.count + 1)]))
+  servers, CancellingSignIn server  ↦
+      (without servers server, letting_go (attempt_of servers server))
+  servers, SigningOut server        ↦ (servers, [Requesting (SignOutServer server)])
+
+previous : Editing → Maybe McpServer
+  Fresh            ↦ None
+  Existing server  ↦ Some server
+
+mutating : Servers × Mutation × Bool → Servers × List ServersErrand
+  servers, mutation, closes ↦ (
+      servers {is_saving = True, trouble = None},
+      [Requesting (ChangeServers (mutation_json mutation) closes)])
+
+letting_go : Maybe Attempt → List ServersErrand
+  Some (Attempt _ _ (Awaiting started))  ↦
+      [Knocking started, Requesting (CancelSignIn started.state)]
+  _  ↦ []
+
+is_current : Servers × Text × ℤ → Bool
+  servers, server, id ↦ attempt_of servers server ▷ (Some attempt ↦ attempt.id = id; None ↦ False)
+
+moved : Servers × Text × ℤ × Moved → Servers × List ServersErrand
+  servers, server, id, Opened started  ↦ is_current servers server id ▷ (
+      True  ↦ (
+          with_phase servers server id (Awaiting started),
+          [Visiting started.url, Expiring server id]);
+      False ↦ (servers, [Knocking started, Requesting (CancelSignIn started.state)]))
+  servers, server, id, Returned        ↦ is_current servers server id ▷ (
+      True  ↦ (with_phase servers server id Finishing, []);
+      False ↦ (servers, []))
+  servers, server, id, Completed       ↦ is_current servers server id ▷ (
+      True  ↦ (without servers server, []);
+      False ↦ (servers, []))
+  servers, server, id, Fell problem    ↦ attempt_of servers server ▷ (
+      Some (Attempt _ _ (Fallen _)) ↦ (servers, []);
+      Some attempt ↦ attempt.id = id ▷ (
+          True  ↦ (with_phase servers server id (Fallen problem), letting_go (Some attempt));
+          False ↦ (servers, []));
+      None         ↦ (servers, []))
+
+expired : Servers × Text × ℤ → Servers × List ServersErrand
+  servers, server, id ↦ attempt_of servers server ▷ (
+      Some (Attempt _ known (Awaiting _)) ↦ known = id ▷ (
+          True  ↦ moved servers server id
+              (Fell
+                  (Problem "The sign-in didn't come back from your browser."
+                      (Some
+                          "The browser didn't come back within 10 minutes; start the sign-in again.")));
+          False ↦ (servers, []));
+      _ ↦ (servers, []))
+
+changed : Servers × Bool × Answer → Servers
+  servers, closes, Given _  ↦
+      servers {is_saving = False, editing = closes ▷ (True ↦ None; False ↦ servers.editing)}
+  servers, _, Denied why    ↦ servers {
+      is_saving = False,
+      trouble = Some (Problem "Couldn't save the MCP servers." (Some why))}
+
+signed_out : Servers × Text × Answer → Servers
+  servers, _, Given _          ↦ servers
+  servers, server, Denied why  ↦
+      servers {trouble = Some (Problem ("Couldn't sign out of " ⧺ server ⧺ ".") (Some why))}

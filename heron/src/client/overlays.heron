@@ -11,6 +11,9 @@ use client/menus (seams)
 use client/pages/pages (Page, PageMessage)
 use client/pages/usage/quotas (quotas)
 use client/pages/usage/state (UsageMessage)
+use client/pages/settings/account/state (is_local)
+use client/pages/settings/glyphs as glyphs
+use client/pages/settings/places as places
 use client/pages/settings/view as settings
 use client/moving (growing_from)
 use client/parts (full, none, column, growing, cover, at, behind, same, pressing, floating)
@@ -23,7 +26,8 @@ use client/talk/paints (label_of, notations, tint_in, written_as)
 use client/words as words
 use colour (Colour, in_bytes)
 use element (
-    Element, Content, Mark, Paint, Halo, Look, Role, Entry, Run, inherited, look, box, phrase)
+    Element, Content, Mark, Paint, Halo, Look, Touch, Role, Entry, Run, inherited, look, box,
+    phrase)
 use flex (Pack)
 use geometry (Rect)
 use photo (Photo, Fit)
@@ -118,7 +122,10 @@ owner_menu : Tones × State → Element Message
                           option t "Settings" icons.settings (Visited Settings),
                           wide_divider t]
                       (element ↦ away state element)
-                  ⧺ (quotas t state ▷ ([] ↦ []; rows ↦ rows ⧺ [away state (wide_divider t)])))))
+                  ⧺ (quotas t state ▷ ([] ↦ []; rows ↦ rows ⧺ [away state (wide_divider t)]))
+                  ⧺ (is_local state.pages.settings.account ▷ (
+                      True  ↦ [];
+                      False ↦ [away state (option t "Sign out" glyphs.logout Departed)])))))
 
 away : State × Element Message → Element Message
   state, element ↦ state.pages.usage.hovered ▷ (
@@ -126,6 +133,13 @@ away : State × Element Message → Element Message
       None   ↦ element)
 
 owner_line : Tones × Owner → Element Message
+  t, owner ↦ (pressing (owner_face t owner) (Configuring places.Account)) {
+      look = (touch ↦ hover_pane t touch)}
+
+hover_pane : Tones × Touch → Look
+  t, touch ↦ look {face = touch.hovered ▷ (True ↦ Some (pane t 6.4); False ↦ None)}
+
+owner_face : Tones × Owner → Element Message
   t, owner ↦ box
       (frame {
           width = full,
@@ -182,7 +196,7 @@ worded : Tones × Text × Drawing × Colour × Colour × Message → Element Mes
               padding = Sides (Pixels 12.0) none (Pixels 12.0) none})
           [box growing [phrase name (words.within words.label ink)], icon drawing 16.0 tint])
       message)
-      {look = (touch ↦ look {face = touch.hovered ▷ (True ↦ Some (pane t 6.4); False ↦ None)})}
+      {look = (touch ↦ hover_pane t touch)}
 
 divider : Tones → Element Message
   t ↦ box (column {width = full, shrink = 0.0, padding = Sides none (Pixels 4.0) none (Pixels 4.0)})

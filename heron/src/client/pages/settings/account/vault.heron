@@ -1,0 +1,77 @@
+gives Vault, service_in, vault_account, kept_token, token_saved, token_forgotten
+
+use std/data/bytes (joined, lossy_text)
+use std/data/list (every)
+use std/encoding/hex (to_hex)
+use std/hash/sha256 (digest)
+use std/system/environment (variable)
+use std/system/process (Ended, Output, Processes, command, output_of)
+use std/text/text (characters)
+use text/spacing (trimmed)
+
+ports Vault = Processes
+
+security = "/usr/bin/security"
+
+missing = 44
+
+safe = 'a'‥'z' ∪ 'A'‥'Z' ∪ '0'‥'9' ∪ "-_.~+/="
+
+service_in : List (Text × Text) → Text
+  known ↦ variable known "ARTISAN_EDITOR_KEYCHAIN" ▷ (
+      Some name ↦ name;
+      None      ↦ "st.artisan.editor.session")
+
+vault_account : Text × Text → Text
+  folder, server ↦ to_hex (digest (joined [bytes folder, zero_byte, bytes server]))
+
+zero_byte : Array Byte = bytes "\0"
+
+kept_token : Text × Text → Task (Maybe Text) ✗ Text needs Vault
+  service, account ⇒
+    done ← asked ["find-generic-password", "-w", "-a", account, "-s", service] ""
+    ⇒ done.ended ▷ (
+        Exited 0 ↦ answer (trimmed (lossy_text done.output) ▷ ("" ↦ None; token ↦ Some token));
+        Exited n ↦ n = missing ▷ (True ↦ answer None; False ↦ refused "read" done);
+        Killed _ ↦ refused "read" done)
+
+token_saved : Text × Text × Text → Task 𝟙 ✗ Text needs Vault
+  _, _, token   when ¬ is_safe token ⇒
+    ✗ "The account service sent a session that the Keychain command can't store."
+  service, account, token ⇒
+    done ← asked ["-i"]
+        ("add-generic-password -U -a " ⧺ account ⧺ " -s " ⧺ service ⧺ " -w " ⧺ token ⧺ "\n")
+    now  ← kept_token service account
+    ⇒ now = Some token ▷ (True ↦ answer (); False ↦ refused "save" done)
+
+is_safe : Text → Bool
+  token ↦ token ≠ "" ∧ every (characters token) (letter ↦ letter ∈ safe)
+
+token_forgotten : Text × Text → Task 𝟙 ✗ Text needs Vault
+  service, account ⇒
+    done ← asked ["delete-generic-password", "-a", account, "-s", service] ""
+    ⇒ done.ended = Exited 0 ∨ done.ended = Exited missing ▷ (
+        True  ↦ answer ();
+        False ↦ refused "delete" done)
+
+asked : List Text × Text → Task Output ✗ Text needs Vault
+  words, said ⇒ ⇒ output_of (command (security ∷ words)) (bytes said)
+      ▷ (✗ _ ✗ "The Keychain command didn't start.")
+
+refused : ∀ A. Text × Output → Task A ✗ Text
+  verb, done ⇒
+      ✗ "The Keychain refused to " ⧺ verb ⧺ " the session: " ⧺ trimmed (lossy_text done.errors)
+
+account_of : (Text × Text) → Text
+  (folder, server) ↦ vault_account folder server
+
+test account_of from "sha256sum of the folder, a zero byte and the server"
+  ("/Users/ada/data", "https://api.artisan.st") ↦
+      "d9c8b4ebe6828d481f1cbda7122bdf1bf23129c4ef3dbb9c6b26926a4ec93451"
+
+test is_safe from "the words that the security command reads from its input"
+  "abc-_.9"  ↦ True
+  "a b"      ↦ False
+  "a\"b"     ↦ False
+  "a\nb"     ↦ False
+  ""         ↦ False

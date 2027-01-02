@@ -1,4 +1,4 @@
-gives icon, whole, clock, tab_key, loader, player_play_filled, archive, arrow_up, chevron_down,
+gives icon, whole, clock, tab_key, player_play_filled, archive, arrow_up, chevron_down,
     chevron_up, chevron_right, arrow_back_up, paperclip, user, claude, openai, device_laptop, edit,
     folder, search, shopping_bag, usage, copy, list_details, file_text, file_pencil, file_spark,
     file_x, file_search, world, world_search, brain, bot_id, messages, tool, target_arrow,
@@ -76,7 +76,6 @@ use svg "client/svg/file-off.svg" as file_off
 use svg "client/svg/folder-plus.svg" as folder_plus
 use svg "client/svg/clock.svg" as clock
 use svg "client/svg/tab-key.svg" as tab_key
-use svg "client/svg/loader-2.svg" as loader
 use svg "client/svg/player-play-filled.svg" as player_play_filled
 
 icon : ∀ M. Drawing × F64 × Colour → Element M

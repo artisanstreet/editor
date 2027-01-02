@@ -1,18 +1,22 @@
 gives Errand ⊎, Amendment ⊎, Couriering, couriered, page_size
 
-use api/message (message_styles)
+use api/message (QueuedChange, message_styles)
 use api/page (WorkSpan)
 use api/engine (engine_name)
 use api/thread (Config, thread_styles)
+use client/album (Shot)
 use client/asking (Verdict, verdict_json)
 use client/drafts/kept (KeepErrand)
 use client/drafts/submission (Parcel, parcel_from)
 use client/forge/book (News, book_from, envelope_from, page_from)
+use client/models/engines (engine_cards)
 use client/models/offers (offers_from)
 use client/finding (Hit, hits_from)
 use client/pages/errands (Turning, page_fetched)
 use client/limits (metered_from)
 use client/talk/outline (markers_from)
+use client/talk/passages (Passage, Joining, piece_from, joined)
+use content (Ref)
 use client/forge/pictures (shot_of, badge_from)
 use client/enclosures (Enclosure)
 use client/forge/parcels (Enclosing, load_of)
@@ -30,16 +34,22 @@ use std/number/integer (smaller)
 use std/protocol/http (AnswerStream, HttpWrong, close_answer, next_piece)
 use std/protocol/sse as sse
 use std/protocol/url (query_text)
-use std/text/text (characters)
+use std/text/text (characters, split_once)
 
 Errand = Load
        ⊎ Open Text
        ⊎ Older {thread : Text, before : ℤ, count : ℤ}
        ⊎ Fetch Text WorkSpan
        ⊎ Skim Text
+       ⊎ Peruse Ref
        ⊎ Deliver {draft : Text, submission : Json}
        ⊎ ForShelf KeepErrand
        ⊎ Halt Text
+       ⊎ Resume Text
+       ⊎ Retrieve {thread : Text, item : Text}
+       ⊎ Reword {thread : Text, item : Text, text : Text}
+       ⊎ Reposition {thread : Text, item : Text, before : Maybe Text}
+       ⊎ Unqueue {thread : Text, item : Text}
        ⊎ Settle Text Verdict
        ⊎ LookUp Text
        ⊎ Amend Text Amendment
@@ -135,7 +145,8 @@ run_errand : ∀ M. Post M × Errand × Watch → Task Watch needs Couriering
 
 turned_page : ∀ M. Post M × PageErrand → Task 𝟙 needs Couriering
   desk, errand ⇒
-    messages ← page_fetched desk.folder desk.link errand
+    messages ←
+        page_fetched desk.folder desk.link (message ↦ post desk.news (desk.paged message)) errand
     ⇒ each_told desk messages
 
 each_told : ∀ M. Post M × List PageMessage → Task 𝟙
@@ -215,6 +226,9 @@ transcript_path : Text × Maybe ℤ × ℤ → Text
   thread, before, count ↦ "/threads/" ⧺ thread ⧺ "/transcript?compact=true&limit=" ⧺ decimal count
       ⧺ (before ▷ (Some at ↦ "&before=" ⧺ decimal at; None ↦ ""))
 
+queue_path : Text × Text → Text
+  thread, item ↦ "/threads/" ⧺ thread ⧺ "/queue/" ⧺ item
+
 work_path : Text × WorkSpan → Text
   thread, span ↦ "/threads/" ⧺ thread ⧺ "/work?compact=true&limit=" ⧺ decimal most_work ⧺ "&after="
       ⧺ decimal (span.first - 1) ⧺ "&before=" ⧺ decimal (span.last + 1)
@@ -234,6 +248,9 @@ carried : ∀ M. Post M × Errand → Task (Maybe News) ✗ Text needs Courierin
   desk, Skim thread ⇒
     value ← asked desk.link ("/threads/" ⧺ thread ⧺ "/inspector")
     ! Some (Skimmed thread (markers_from value))
+  desk, Peruse ref ⇒
+    passage ← perused desk.link ref "" 0 ▷ (text ↦ Arrived text; ✗ _ ↦ Unavailable)
+    ! Some (Learned ref.id passage)
   desk, Deliver draft submission  ⇒ ⇒ passed_on desk.link desk.folder submission ▷ (
       None        ⇒ answer (Some (Passed draft));
       Some thread ⇒ tell_first desk (Passed draft) (Made thread);
@@ -241,6 +258,31 @@ carried : ∀ M. Post M × Errand → Task (Maybe News) ✗ Text needs Courierin
   desk, Halt thread               ⇒
     _ ← sent desk.link "POST" ("/threads/" ⧺ thread ⧺ "/cancel") (Obj [])
     ! None
+  desk, Resume thread ⇒
+    _ ← sent desk.link "POST" ("/threads/" ⧺ thread ⧺ "/continue") (Obj [])
+        ▷ (✗ why ✗ "Couldn't continue. " ⧺ why)
+    ! None
+  desk, Retrieve thread item ⇒
+    value ← asked desk.link (queue_path thread item)
+        ▷ (✗ why ✗ "Couldn't edit the queued message. " ⧺ why)
+    ! decoded value shape message_styles ▷ (
+        message        ↦ Some (Retrieved message);
+        ✗ Unfit at why ✗ unfit at why)
+  desk, Reword thread item text ⇒
+    told ← sent desk.link "PATCH" (queue_path thread item)
+            (encoded (Reworded text) shape message_styles)
+        ▷ (_ ↦ None; ✗ why ↦ Some (Unworded item text why))
+    ! told
+  desk, Reposition thread item before ⇒
+    told ← sent desk.link "PATCH" (queue_path thread item)
+            (encoded (Place before) shape message_styles)
+        ▷ (_ ↦ None; ✗ why ↦ Some (Unmoved item ("Couldn't move the queued message. " ⧺ why)))
+    ! told
+  desk, Unqueue thread item ⇒
+    told ← sent desk.link "DELETE" (queue_path thread item) (Obj []) ▷ (
+        _     ↦ None;
+        ✗ why ↦ Some (Unmoved item ("Couldn't remove the queued message. " ⧺ why)))
+    ! told
   desk, Settle item verdict ⇒
     told ← sent desk.link "POST" ("/items/" ⧺ item ⧺ "/answer") (verdict_json verdict) ▷ (
         _     ↦ Taken item;
@@ -258,7 +300,7 @@ carried : ∀ M. Post M × Errand → Task (Maybe News) ✗ Text needs Courierin
     ! None
   desk, Survey ⇒
     value ← asked desk.link "/engines?compact=true"
-    ! Some (Surveyed (offers_from value) (metered_from value))
+    ! Some (Surveyed (offers_from value) (engine_cards value) (metered_from value))
   desk, Found path ⇒
     id    ← fresh_id ()
     value ← sent desk.link "POST" "/projects" (Obj [("id", Str id), ("path", Str path)])
@@ -269,7 +311,7 @@ carried : ∀ M. Post M × Errand → Task (Maybe News) ✗ Text needs Courierin
     found ← located desk.link path folder
     ! Some found
   desk, Develop key ⇒
-    shot ← shot_of desk.link key
+    shot ← shot_at desk key
     ! Some (Developed key shot)
   desk, Identify project ⇒
     badge ← badge_from desk.link project
@@ -283,6 +325,17 @@ carried : ∀ M. Post M × Errand → Task (Maybe News) ✗ Text needs Courierin
     ! None
   _, _ ⇒ ! None
 
+shot_at : ∀ M. Post M × Text → Task Shot needs Linking, Hoarding
+  desk, key ⇒
+    first ← shot_of desk.link key
+    ⇒ (first = Missed ▷ (True ↦ shot_again desk key; False ↦ answer first))
+
+shot_again : ∀ M. Post M × Text → Task Shot needs Linking, Hoarding
+  desk, key ⇒
+    hash  = split_once key "?" ▷ (Some (hash, _) ↦ hash; None ↦ key)
+    count ← supplied desk.link desk.folder [hash] 0
+    ⇒ (count = 0 ▷ (True ↦ answer Missed; False ↦ shot_of desk.link key))
+
 amended : Text × Amendment → Text × Text × Json
   thread, change ↦ change ▷ (
       Filing seq    ↦ ("POST", path ⧺ "/settle", Obj [("observed_seq", Whole seq)]);
@@ -290,6 +343,18 @@ amended : Text × Amendment → Text × Text × Json
       Archiving     ↦ ("PATCH", path, Obj [("archived", Flag True)]);
       Titling title ↦ ("PATCH", path, Obj [("title", Str title)]))
       where path = "/threads/" ⧺ thread
+
+largest_piece = 4 * 1024 * 1024
+
+perused : Link × Ref × Text × ℤ → Task Text ✗ Text needs Linking
+  trust finishes
+  link, ref, before, offset  ⇒
+    value ← asked link
+        ("/content/" ⧺ ref.id ⧺ "?offset=" ⧺ decimal offset ⧺ "&limit=" ⧺ decimal largest_piece)
+    ⇒ (piece_from value ▷ (Some piece ↦ joined before offset piece; None ↦ Torn)) ▷ (
+        Entire text       ↦ answer text;
+        Partial text next ↦ perused link ref text next;
+        Torn              ↦ failed "The Forge sent this text in pieces that don't fit together.")
 
 passed_on : Link × Text × Json → Task (Maybe Text) ✗ Text needs Linking, Hoarding
   link, folder, submission ⇒ ⇒ parcel_from submission ▷ (

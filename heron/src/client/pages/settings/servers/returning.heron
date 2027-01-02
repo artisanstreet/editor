@@ -1,0 +1,152 @@
+gives Returning, signed_in, knocked, expiry, open_door, head_of, target_in
+
+use client/forge/link (Link, Linking, sent)
+use client/pages/settings/requests (Problem)
+use client/pages/settings/servers/landing (Granted, landed, issuer_json, said)
+use client/pages/settings/servers/landing as landing
+use client/pages/settings/servers/state (Moved, Started)
+use json (text_at)
+use std/data/bytes (lossy_text)
+use std/format/json (Json)
+use std/protocol/ip (Place, loopback_v4)
+use std/system/tcp (Heard, connect_to, listen_at, listening_place, receive_within)
+use std/text/text (split, split_once)
+
+ports Returning =
+    Linking, listen_at, listening_place, accept, receive_within, send_bytes, close, connect_to
+
+Return = Came Granted Connection ⊎ Missed Text
+
+expiry = 10 * 60 * 1000
+
+patience = 10000
+
+largest_head = 16384
+
+signed_in : Link × Text × (Moved → Task 𝟙) → Task Moved needs Returning
+  link, server, tell ⇒
+    ⇒ begun link server tell ▷ (✗ why ↦ Fell (Problem not_started (Some why)))
+
+not_started = "Couldn't start signing in to this MCP server."
+
+begun : Link × Text × (Moved → Task 𝟙) → Task Moved ✗ Text needs Returning
+  link, server, tell ⇒
+    door  ← open_door [33418, 33419, 33420, 33421, 0]
+    place ← door @ listening_place
+    port  = place ▷ (Some found ↦ found.port; None ✗ "the local address is unknown")
+    told  ← sent link "POST" "/mcp/sign-in/start"
+        (Obj [
+            ("server", Str server),
+            ("redirect_uri", Str ("http://127.0.0.1:" ⧺ decimal port ⧺ "/callback"))])
+    url   = text_at told "authorize_url"
+    state = text_at told "state"
+    ⇒ (url, state) ▷ (
+        (Some url, Some state) ↦ followed link server tell door (Started url state port);
+        _                      ↦ unstarted "The answer from Forge couldn't be read.")
+
+unstarted : Text → Task Moved ✗ Text
+  why ⇒ ✗ why
+
+followed : Link × Text × (Moved → Task 𝟙) × Listener × Started → Task Moved needs Returning
+  link, server, tell, door, started ⇒
+    ← tell (Opened started)
+    came ← awaited door started
+    ⇒ came ▷ (
+        Came granted guest ↦ concluded link server tell started granted guest;
+        Missed why         ↦
+            answer (Fell (Problem "The sign-in didn't come back from your browser." (Some why))))
+
+concluded : Link × Text × (Moved → Task 𝟙) × Started × Granted × Connection → Task Moved
+    needs Returning
+  link, server, tell, started, granted, guest ⇒
+    ← tell Returned
+    ⇒ finished link server started granted guest
+
+knocked : Started → Task 𝟙 needs Returning
+  started ⇒
+    ← knocking started ▷ (✗ _ ↦ ())
+    ! ()
+
+knocking : Started → Task 𝟙 ✗ NetError needs Returning
+  started ⇒
+    door ← (Place loopback_v4 started.port, patience) @ connect_to
+    ← (door, bytes ("GET /callback?error=cancelled&state=" ⧺ started.state ⧺ " HTTP/1.1\r\n\r\n"))
+        @ send_bytes
+    _    ← (door, patience) @ receive_within
+    ! ()
+
+open_door : List (0‥65535) → Task Listener ✗ Text needs Returning
+  []            ⇒ ✗ "no local port is free"
+  port ∷ ports  ⇒
+    found ← Place loopback_v4 port @ listen_at ▷ (door ↦ Some door; ✗ _ ↦ None)
+    ⇒ found ▷ (Some door ↦ answer door; None ↦ open_door ports)
+
+awaited : Listener × Started → Task Return needs Returning
+  trust finishes
+  door, started  ⇒
+    guest ← door @ accept ▷ (guest ↦ Some guest; ✗ _ ↦ None)
+    ⇒ guest ▷ (
+        None       ↦ answer (Missed "The local address was closed.");
+        Some guest ↦ greeted door started guest)
+
+greeted : Listener × Started × Connection → Task Return needs Returning
+  trust finishes
+  door, started, guest  ⇒
+    head   ← head_of guest ""
+    target = head ▷ (Some text ↦ target_in text; None ↦ None)
+    came   = target ▷ (Some path ↦ landed path started.state; None ↦ landing.Elsewhere)
+    ⇒ came ▷ (
+        landing.Allowed granted ↦ answer (Came granted guest);
+        landing.Refused code    ↦ turned_away guest ("The sign-in was refused (" ⧺ code ⧺ ").");
+        landing.Elsewhere       ↦ waved_on door started guest)
+
+waved_on : Listener × Started × Connection → Task Return needs Returning
+  trust finishes
+  door, started, guest  ⇒
+    ← told guest 404 "Nothing here" "This address only finishes Artisan's sign-ins."
+    ⇒ awaited door started
+
+turned_away : Connection × Text → Task Return needs Returning
+  guest, why ⇒
+    ← told guest 200 "Couldn't sign in to the server" (again why)
+    ! Missed why
+
+again : Text → Text
+  why ↦ why ⧺ " You can start the sign-in again from Settings → Extensions in Artisan."
+
+head_of : Connection × Text → Task (Maybe Text) needs Returning
+  trust finishes
+  guest, so_far  ⇒
+    got ← (guest, patience) @ receive_within ▷ (✗ _ ↦ Closed)
+    ⇒ got ▷ (Heard piece ↦ head_grown guest (so_far ⧺ lossy_text piece); _ ↦ answer None)
+
+head_grown : Connection × Text → Task (Maybe Text) needs Returning
+  trust finishes
+  guest, text  ⇒ ⇒ (split_once text "\r\n\r\n", #(bytes text) > largest_head) ▷ (
+      (Some (head, _), _) ↦ answer (Some head);
+      (None, True)        ↦ answer None;
+      (None, False)       ↦ head_of guest text)
+
+target_in : Text → Maybe Text
+  head ↦ split head " " ▷ ("GET" ∷ target ∷ _ ↦ Some target; _ ↦ None)
+
+told : Connection × ℤ × Text × Text → Task 𝟙 needs Returning
+  guest, status, title, body ⇒
+    _ ← (guest, bytes (said status title body)) @ send_bytes ▷ (_ ↦ (); ✗ _ ↦ ())
+    ⇒ guest @ close
+
+finished : Link × Text × Started × Granted × Connection → Task Moved needs Returning
+  link, server, started, granted, guest ⇒
+    refusal ← sent link "POST" "/mcp/sign-in/finish"
+            (Obj [
+                ("state", Str started.state),
+                ("code", Str granted.code),
+                ("issuer", issuer_json granted.issuer)])
+        ▷ (_ ↦ None; ✗ why ↦ Some why)
+    ← refusal ▷ (
+        None     ↦ told guest 200 ("Signed in to " ⧺ server)
+            "You can close this tab and go back to Artisan. New threads get the server's tools.";
+        Some why ↦ told guest 200 ("Couldn't sign in to " ⧺ server) (again why))
+    ! refusal ▷ (
+        None     ↦ Completed;
+        Some why ↦ Fell (Problem "Couldn't finish signing in to this MCP server." (Some why)))

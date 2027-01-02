@@ -1,0 +1,198 @@
+gives Carve ⊎, Kind ⊎, carve, rest, press, sunken, overlay, edging, orb, letter_face, small, middle,
+    large, shell
+
+use client/shapes (ridge, rounded)
+use client/theme (Mode, Tones, toward, veiled, white, black)
+use colour (Colour, in_bytes)
+use element (Mark, Halo, Paint)
+use geometry (Rect, Placing, Linear)
+use geometry as geometry
+use plan (Stop)
+use std/number/float (show_float)
+use vector/brush (Brush, Step)
+use vector/drawing (Drawing, Shape, Inking)
+
+Kind  = Horizon ⊎ Ember ⊎ Pill ⊎ Resting ⊎ Thumb ⊎ Badge
+Carve = Carve {
+    dim : Colour,
+    frame : Colour,
+    ground : Colour,
+    card : Colour,
+    well : Colour,
+    good : Colour,
+    warning : Colour,
+    bad : Colour,
+    info : Colour,
+    tint : Colour,
+    rule_shade : Colour,
+    rule_light : Colour}
+
+small = 6.0
+
+middle = 9.0
+
+large = 16.0
+
+shell = 20.0
+
+carve : Tones → Carve
+  t ↦ t.mode ▷ (
+      Dark  ↦ Carve {
+          dim = Oklch 0.709 0.0 0.0 1.0,
+          frame = Oklch 0.1394 0.0 0.0 1.0,
+          ground = Oklch 0.1757 0.0 0.0 1.0,
+          card = Oklch 0.2574 0.0 0.0 1.0,
+          well = Oklch 0.1757 0.0 0.0 1.0,
+          good = Oklch 0.696 0.17 162.48 1.0,
+          warning = Oklch 0.769 0.188 70.08 1.0,
+          bad = Oklch 0.704 0.191 22.216 1.0,
+          info = Oklch 0.673 0.182 276.935 1.0,
+          tint = Oklch 0.1 0.03 265.0 1.0,
+          rule_shade = veiled black 0.55,
+          rule_light = veiled white 0.07};
+      Light ↦ Carve {
+          dim = Oklch 0.446 0.03 256.802 1.0,
+          frame = Oklch 0.967 0.003 264.542 1.0,
+          ground = white,
+          card = Oklch 0.967 0.003 264.542 1.0,
+          well = Oklch 0.928 0.006 264.531 1.0,
+          good = Oklch 0.45 0.13 163.0 1.0,
+          warning = Oklch 0.48 0.14 58.0 1.0,
+          bad = Oklch 0.505 0.213 27.518 1.0,
+          info = Oklch 0.511 0.262 276.966 1.0,
+          tint = Oklch 0.21 0.034 264.665 1.0,
+          rule_shade = Oklch 0.21 0.034 264.665 0.08,
+          rule_light = veiled white 0.9})
+
+cast : Tones × List (F64 × F64 × F64 × F64 × F64) × Bool → List Halo
+  t, layers, inside ↦ map layers ((down, blur, spread, light, dark) ↦
+      Halo (0.0, down) blur spread (veiled (carve t).tint (t.mode ▷ (Dark ↦ dark; Light ↦ light)))
+          inside)
+
+rest : Tones → List Halo
+  t ↦ cast t
+      [
+          (0.5, 1.0, 0.0, 0.06, 0.12),
+          (1.0, 2.0, 0.0, 0.05, 0.1),
+          (2.0, 4.0, 0.0, 0.04, 0.08),
+          (4.0, 8.0, 0.0, 0.03, 0.06),
+          (8.0, 16.0, 0.0, 0.02, 0.04)]
+      False
+
+press : Tones → List Halo
+  t ↦ cast t [(0.5, 1.0, 0.0, 0.08, 0.16), (1.0, 2.0, 0.0, 0.05, 0.1)] False
+
+sunken : Tones → List Halo
+  t ↦ cast t
+      [(1.0, 1.0, -0.5, 0.08, 0.18), (3.0, 3.0, -1.5, 0.06, 0.12), (6.0, 6.0, -3.0, 0.04, 0.08)]
+      True
+
+overlay : Tones → List Halo
+  t ↦ cast t
+      (t.mode ▷ (
+          Dark  ↦ [
+              (1.0, 2.0, 0.0, 0.12, 0.12),
+              (4.0, 8.0, 0.0, 0.12, 0.12),
+              (12.0, 24.0, 0.0, 0.12, 0.12),
+              (28.0, 56.0, 0.0, 0.1, 0.1)];
+          Light ↦ [
+              (1.0, 2.0, 0.0, 0.04, 0.04),
+              (4.0, 8.0, 0.0, 0.04, 0.04),
+              (16.0, 32.0, 0.0, 0.05, 0.05),
+              (32.0, 64.0, 0.0, 0.04, 0.04)]))
+      False
+
+edging : Tones × F64 → (F64 × F64 → List Mark)
+  t, radius ↦ (wide, tall ↦ [Drafted (ridge t wide tall radius) (Rect 0.0 0.0 wide tall)])
+
+byte : ℤ × ℤ × ℤ → Colour
+  r, g, b ↦ Srgba (float r / 255.0) (float g / 255.0) (float b / 255.0) 1.0
+
+horizon : List (F64 × Colour) = [
+    (0.0, byte 198 219 240),
+    (0.25, byte 111 155 203),
+    (0.58, byte 51 89 154),
+    (0.92, byte 29 50 112)]
+
+stops : Tones × Kind → List (F64 × Colour)
+  _, Horizon  ↦ horizon
+  _, Badge    ↦ horizon
+  _, Ember    ↦ [
+      (0.0, Oklch 0.86 0.07 20.0 1.0),
+      (0.25, Oklch 0.68 0.16 22.0 1.0),
+      (0.58, Oklch 0.52 0.18 25.0 1.0),
+      (0.92, Oklch 0.38 0.14 26.0 1.0)]
+  _, Pill     ↦ [
+      (0.0, byte 198 219 240),
+      (0.26, byte 111 155 203),
+      (0.6, byte 57 96 164),
+      (1.0, byte 38 66 130)]
+  t, Resting  ↦ [(0.0, toward (carve t).ground t.text 0.07), (0.7, (carve t).ground)]
+  t, Thumb    ↦ t.mode ▷ (
+      Dark  ↦
+          [(0.0, toward (carve t).ground t.text 0.33), (1.0, toward (carve t).ground t.text 0.48)];
+      Light ↦ [(0.0, white), (1.0, Oklch 0.95 0.0 0.0 1.0)])
+
+reach : Kind → F64 × F64 × F64
+  Horizon  ↦ (1.3, 1.4, 1.25)
+  Ember    ↦ (1.3, 1.4, 1.25)
+  Badge    ↦ (1.3, 1.4, 1.25)
+  Pill     ↦ (1.4, 1.35, 1.2)
+  Resting  ↦ (0.7, 1.1, 1.15)
+  Thumb    ↦ (100.0, 1.0, 0.0)
+
+called : Kind → Text
+  Horizon  ↦ "horizon"
+  Ember    ↦ "ember"
+  Pill     ↦ "pill"
+  Resting  ↦ "resting"
+  Thumb    ↦ "thumb"
+  Badge    ↦ "badge"
+
+orb : Tones × Kind × F64 → (F64 × F64 → List Mark)
+  t, kind, radius ↦ (wide, tall ↦ [Drafted (face t kind wide tall radius) (Rect 0.0 0.0 wide tall)])
+
+face : Tones × Kind × F64 × F64 × F64 → Drawing
+  t, kind, wide, tall, radius ↦ Drawing {
+      name = join
+          [
+              called kind,
+              t.mode ▷ (Dark ↦ "dark"; Light ↦ "light"),
+              show_float wide,
+              show_float tall,
+              show_float radius]
+          " ",
+      view = Rect 0.0 0.0 wide tall,
+      contained = True,
+      precision = 16.0,
+      opacity = 1.0,
+      shapes = [Shape (rounded wide tall radius 0.0) (Filled False)
+          (Radiant middle_of middle_of (inner_wide * across) steps
+              (Placing (Linear 1.0 0.0 0.0 squash) 0.0 (y - y * squash)))
+          geometry.still]}
+      where (across, down, at) = reach kind,
+            inset              = kind ▷ (Badge ↦ 0.0; _ ↦ 1.0),
+            inner_wide         = wide - 2.0 * inset,
+            inner_tall         = tall - 2.0 * inset,
+            x                  = inset + inner_wide * 0.5,
+            y                  = inset + inner_tall * at,
+            middle_of          = (x, y),
+            squash             = inner_wide * across / (inner_tall * down),
+            steps              = map (stops t kind) ((place, colour) ↦ Step place (in_bytes colour))
+
+letter_face : Tones × F64 → (F64 × F64 → List Mark)
+  t, radius ↦ (wide, tall ↦
+      (orb t Badge radius) (wide, tall)
+          ⧺ map
+              [
+                  (0.0, 1.0, veiled white 0.32),
+                  (1.0, 0.0, veiled white 0.14),
+                  (-1.0, 0.0, veiled white 0.14),
+                  (0.0, -1.0, veiled black 0.45),
+                  (0.0, 2.0, veiled white 0.1),
+                  (2.0, 0.0, veiled white 0.06),
+                  (-2.0, 0.0, veiled white 0.06),
+                  (0.0, -2.0, veiled black 0.2)]
+              ((x, y, ink) ↦
+                  Glow (Rect 0.0 0.0 wide tall) (geometry.Radii radius radius radius radius)
+                      (Halo (x, y) 0.0 0.0 ink True)))

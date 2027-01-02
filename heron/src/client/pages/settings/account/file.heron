@@ -1,0 +1,67 @@
+gives Local ⊎, Saved ⊎, saved_in, account_in, account_kept, local_json
+
+use account/core (usual_url)
+use client/pages/settings/account/wire (Profile, profile_in)
+use files/members (Keeping, members_in, members_kept)
+use json (at, is_true, text_at)
+use std/format/json (Json)
+use text/spacing (trimmed)
+
+Local = Online ⊎ SettingUp ⊎ Active Bool ⊎ Upgrading Bool
+Saved = Saved {
+    server : Text,
+    token : Maybe Text,
+    is_kept : Bool,
+    profile : Maybe Profile,
+    local : Local,
+    has_relay : Bool}
+
+what = "The Editor's account file"
+
+path_in : Text → Text
+  folder ↦ folder ⧺ "/account.json"
+
+account_in : Text → Task Json ✗ Text needs read_bytes
+  folder ⇒ ⇒ members_in (path_in folder) what
+
+account_kept : Text × List (Text × Json) → Task Json ✗ Text needs Keeping
+  folder, members ⇒ ⇒ members_kept (path_in folder) what members
+
+saved_in : Json × Maybe Text → Saved
+  file, chosen ↦ Saved {
+      server = server_in [text_at file "base_url", chosen],
+      token = text_at file "session_token",
+      is_kept = is_true file "in_keychain",
+      profile = profile_in (at file "profile"),
+      local = local_in (at file "local"),
+      has_relay = at file "relay_enabled" ≠ Flag False}
+
+server_in : List (Maybe Text) → Text
+  []               ↦ usual_url
+  Some url ∷ rest  ↦ trimmed url = "" ▷ (True ↦ server_in rest; False ↦ url)
+  None ∷ rest      ↦ server_in rest
+
+local_in : Json → Local
+  Str "setting_up"  ↦ SettingUp
+  value             ↦ (at value "active", at value "upgrading") ▷ (
+      (Obj members, _) ↦ Active (is_true (Obj members) "marketplace");
+      (_, Obj members) ↦ Upgrading (is_true (Obj members) "marketplace");
+      _                ↦ Online)
+
+local_json : Local → Json
+  Online            ↦ Null
+  SettingUp         ↦ Str "setting_up"
+  Active allows     ↦ Obj [("active", Obj [("marketplace", Flag allows)])]
+  Upgrading allows  ↦ Obj [("upgrading", Obj [("marketplace", Flag allows)])]
+
+law local_json
+  ∀ allows. local_in (local_json (Active allows)) = Active allows
+  ∀ allows. local_in (local_json (Upgrading allows)) = Upgrading allows
+
+servers : List (Text × Json) → Text
+  members ↦ (saved_in (Obj members) (Some "http://chosen")).server
+
+test servers from "editor-core src/core/account/mod.rs"
+  []  ↦ "http://chosen"
+  [("base_url", Str "http://written")]  ↦ "http://written"
+  [("base_url", Str " ")]               ↦ "http://chosen"

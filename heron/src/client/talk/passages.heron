@@ -1,0 +1,135 @@
+gives Passage ⊎, Piece ⊎, Joining ⊎, completed, wanted, kept_live, piece_from, joined
+
+use api/thread (StoredItem)
+use content (Content, Ref, Rows)
+use item (Approval, Kind, Question, Request, Status)
+use json (count_at, text_at)
+use std/data/list (flat_map, unique_by)
+use std/data/map (Map, empty, find, has, put)
+use std/format/json (Json)
+
+Passage = Expected ⊎ Arrived Text ⊎ Unavailable
+Piece   = Piece {start : ℤ, end : ℤ, total : ℤ, text : Text}
+Joining = Entire Text ⊎ Partial {text : Text, offset : ℤ} ⊎ Torn
+
+completed : Map Text Passage × StoredItem → StoredItem
+  passages, item ↦ item {kind = retold item.kind (content ↦ told passages content)}
+
+told : Map Text Passage × Content → Content
+  passages, Stored ref  ↦ find passages ref.id ▷ (
+      Some (Arrived text) ↦ Inline text;
+      Some Unavailable    ↦ Inline "This text couldn't be loaded.";
+      _                   ↦ Stored ref)
+  _, content            ↦ content
+
+retold : Kind × (Content → Content) → Kind
+  kind, change ↦ kind ▷ (
+      UserMessage text images is_steer from_agent sender ↦
+          UserMessage (change text) images is_steer from_agent sender;
+      Message text phase                                 ↦ Message (change text) phase;
+      Notice notice text                                 ↦ Notice notice (change text);
+      Problem problem message is_retryable               ↦
+          Problem problem (change message) is_retryable;
+      Use tool title output exit_code approval           ↦
+          Use tool title output exit_code (with_approval approval change);
+      Plan steps proposal approval                       ↦
+          Plan steps (maybe_told proposal change) (with_approval approval change);
+      Asked is_blocking (Rows all) answers reply         ↦
+          Asked is_blocking (Rows (map all (question ↦ with_words question change))) answers
+              (maybe_told reply change);
+      Asked is_blocking stored answers reply             ↦
+          Asked is_blocking stored answers (maybe_told reply change);
+      _ ↦ kind)
+
+with_words : Question × (Content → Content) → Question
+  question, change ↦ question {text = change question.text}
+
+maybe_told : Maybe Content × (Content → Content) → Maybe Content
+  Some content, change  ↦ Some (change content)
+  None, _               ↦ None
+
+with_approval : Maybe Approval × (Content → Content) → Maybe Approval
+  None, _                ↦ None
+  Some approval, change  ↦ Some
+      (approval {
+          reason = maybe_told approval.reason change,
+          request = approval.request ▷ (
+              RunCommand command cwd ↦ RunCommand (change command) cwd;
+              Act about              ↦ Act (change about);
+              ChangeFile             ↦ ChangeFile)})
+
+wanted : Map Text Passage × List StoredItem → Map Text Passage × List Ref
+  passages, items ↦ (fold due passages (known, ref ↦ put known ref.id Expected), due)
+      where due = keep
+                (unique_by (flat_map items (item ↦ flat_map (contents_in item) ref_of)) (ref ↦
+                    ref.id))
+                (ref ↦ ¬ has passages ref.id)
+
+ref_of : Content → List Ref
+  Stored ref  ↦ [ref]
+  _           ↦ []
+
+contents_in : StoredItem → List Content
+  item  ↦ []   when item.parent_id ≠ None
+  item  ↦ item.kind ▷ (
+      UserMessage {text}        ↦ [text];
+      Message text _            ↦ [text];
+      Notice _ text             ↦ [text];
+      Problem {message}         ↦ [message];
+      Use {approval}            ↦ approval_contents item.status approval;
+      Plan {proposal, approval} ↦ one_of proposal ⧺ approval_contents item.status approval;
+      Asked {questions, told}   ↦
+          one_of told ⧺ (questions ▷ (Rows all ↦ map all (question ↦ question.text); _ ↦ []));
+      _                         ↦ [])
+
+one_of : Maybe Content → List Content
+  Some content  ↦ [content]
+  None          ↦ []
+
+approval_contents : Status × Maybe Approval → List Content
+  AwaitingUser, Some approval  ↦ one_of approval.reason
+      ⧺ (approval.request ▷ (
+          RunCommand command _ ↦ [command];
+          Act about            ↦ [about];
+          ChangeFile           ↦ []))
+  _, _                         ↦ []
+
+kept_live : Map Text Passage × StoredItem × Maybe Text → Map Text Passage
+  passages, item, Some text  ↦ item.kind ▷ (
+      Message (Stored ref) _ ↦ ref.bytes = #(bytes text) ▷ (
+          True  ↦ put passages ref.id (Arrived text);
+          False ↦ passages);
+      _                      ↦ passages)
+  passages, _, None          ↦ passages
+
+piece_from : Json → Maybe Piece
+  value ↦ (
+          count_at value "start",
+          count_at value "end",
+          count_at value "total",
+          text_at value "text")
+      ▷ (
+          (Some start, Some end, Some total, Some text) ↦ Some (Piece start end total text);
+          _ ↦ None)
+
+joined : Text × ℤ × Piece → Joining
+  _, offset, piece  ↦ Torn
+      when piece.start ≠ offset ∨ piece.end - piece.start ≠ #(bytes piece.text)
+  before, _, piece  ↦ Entire (before ⧺ piece.text)   when piece.end = piece.total
+  _, offset, piece  ↦ Torn                           when piece.end ≤ offset
+  before, _, piece  ↦ Partial (before ⧺ piece.text) piece.end
+
+read_all : List (ℤ × ℤ × Text) → Maybe Text
+  pieces ↦ fold pieces (Partial "" 0) (so_far, (start, end, text) ↦ so_far ▷ (
+          Partial before offset ↦ joined before offset (Piece start end 7 text);
+          other                 ↦ other))
+      ▷ (Entire text ↦ Some text; _ ↦ None)
+
+test read_all from "artisan-api src/content.rs, ContentRange"
+  [(0, 7, "one two")]               ↦ Some "one two"
+  [(0, 4, "one "), (4, 7, "two")]   ↦ Some "one two"
+  [(0, 3, "é1"), (3, 7, "four")]    ↦ Some "é1four"
+  [(0, 4, "one ")]                  ↦ None
+  [(0, 4, "one "), (3, 7, " two")]  ↦ None
+  [(0, 4, "one "), (4, 7, "tw")]    ↦ None
+  [(0, 0, "")]                      ↦ None

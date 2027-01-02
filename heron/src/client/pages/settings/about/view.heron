@@ -1,0 +1,96 @@
+gives sections
+
+use client/pages/settings/about/licences (Licence, licences)
+use client/pages/settings/about/state (AboutMessage, Build, Export, identifier)
+use client/pages/settings/carve (carve, edging, middle, rest)
+use client/pages/settings/controls (say, told_problem)
+use client/pages/settings/glyphs as glyphs
+use client/pages/settings/kit (
+    Face, Weight, badge, block, button, card, label, lettered, mono, muted, note, row_of, stacked,
+    tag, well)
+use client/pages/settings/searching (Body, Section, section)
+use client/pages/settings/state (SettingsMessage)
+use client/icons (icon)
+use client/parts (behind, column, full, none, pressing)
+use client/shapes (pane)
+use client/state (State, Message)
+use client/theme (Tones)
+use element (Element, Look, Slide, box, look, phrase)
+use flex (Pack)
+use layout (Align, Length, Sides, even, frame)
+use text/paragraph (Flowing)
+
+sections : Tones × State → List (Section (Element Message))
+  t, state ↦ [
+      (section (Some "Build") (Whole (card t (hero t about.build ∷ exporting t ∷ outcome)))) {
+          hints = "diagnostics export logs"},
+      (section (Some "Licences")
+          (Whole (card t (map licences (one ↦ licence_row t one (about.licence = Some one.name))))))
+          {hints = "licenses open source"}]
+      where about   = state.pages.settings.about,
+            outcome = about.export ▷ (
+                Saved       ↦ [note t "Diagnostics exported."];
+                Unsaved why ↦ [block (told_problem t state why [])];
+                _           ↦ [])
+
+act : AboutMessage → Message
+  message ↦ say (InAbout message)
+
+hero : Tones × Build → Element Message
+  t, build ↦ box (column {width = full, shrink = 0.0, padding = even 20.0}) [stacked 14.0 [
+      box (frame {gap = Pixels 14.0, align = Centred, width = full}) [
+          badge t "A" 44.0 middle (lettered 18.4 22.0 600) (rest t),
+          stacked 3.0 [
+              box (frame {gap = Pixels 8.0, align = Centred}) [
+                  phrase "Artisan Editor" (lettered 17.0 22.0 500),
+                  tag t (build ▷ (Bundled _ ↦ "Built by Artisan Street"; Loose ↦ "Local build"))],
+              phrase (identifier build) (muted t (mono 13.0 19.0))]],
+      phrase "Artisan Editor is using the Metal renderer and was compiled using Heron for ARM64."
+          ((muted t (lettered 13.44 19.0 400)) {flowing = Some Folded})]]
+
+exporting : Tones → Element Message
+  t ↦ row_of
+      (button t "export diagnostics" Primary (Marked glyphs.download "Export diagnostics") True
+          (act Exporting))
+      None True
+
+licence_row : Tones × Licence × Bool → Element Message
+  t, licence, is_open ↦ box (column {width = full, shrink = 0.0})
+      ((pressing
+              (box
+                  (frame {
+                      width = full,
+                      height = Pixels 56.0,
+                      shrink = 0.0,
+                      gap = Pixels 16.0,
+                      align = Centred,
+                      pack = Between,
+                      padding = Sides (Pixels 20.0) none (Pixels 20.0) none})
+                  [
+                      phrase licence.name label,
+                      icon (is_open ▷ (True ↦ glyphs.chevron_up; False ↦ glyphs.chevron_down)) 15.0
+                          (is_open ▷ (True ↦ t.text; False ↦ (carve t).dim))])
+              (act (Reading licence.name)))
+              {
+                  key = Some ("licence " ⧺ licence.name),
+                  look = (touch ↦
+                      look {face = touch.hovered ▷ (True ↦ Some (pane t middle); False ↦ None)})}
+          ∷ (is_open ▷ (True ↦ [reading t licence]; False ↦ [])))
+
+reading : Tones × Licence → Element Message
+  t, licence ↦ box
+      (column {
+          width = full,
+          shrink = 0.0,
+          padding = Sides (Pixels 20.0) none (Pixels 20.0) (Pixels 16.0)})
+      [(box (column {width = full, most_height = Pixels 220.0, clips = True}) [
+          (box
+              (column {
+                  width = full,
+                  most_height = Pixels 220.0,
+                  clips = True,
+                  padding = Sides (Pixels 16.0) (Pixels 14.0) (Pixels 16.0) (Pixels 14.0)})
+              [phrase licence.text ((muted t (mono 12.48 19.0)) {flowing = Some Folded})])
+              {key = Some ("licence text " ⧺ licence.name), slides = Some (Slide False (_ ↦ []))},
+          behind (edging t middle)])
+          {look = well t middle}]
