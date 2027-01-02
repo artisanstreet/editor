@@ -902,7 +902,7 @@ taken : State × Message → State × List Errand
   state, Stayed                         ↦ (state, [])
   state, Neared                         ↦ reached state
   state, Shaded is_dark                 ↦ (state {is_dark}, [])
-  state, Owned owner                    ↦ (state {owner}, [])
+  state, Owned owner                    ↦ (state {owner}, [Resettle])
   state, Preferred preferences          ↦ (state {preferences, device_trouble = None}, [])
   state, PreferenceKept                 ↦ (state {device_trouble = None}, [])
   state, PreferenceTroubled why         ↦ (state {device_trouble = Some why}, [])
@@ -1171,7 +1171,8 @@ moved : State → State
       hits = [],
       enclosures = empty,
       awaited = [],
-      pages = pages.first,
+      pages =
+          pages.first {settings = pages.first.settings {account = state.pages.settings.account}},
       trouble = None}
 
 noticed : (State × List Errand) × News → State × List Errand

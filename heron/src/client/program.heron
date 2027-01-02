@@ -4,9 +4,9 @@ use client/drafts/kept (KeepErrand)
 use client/drafts/shelf (Shelving, tended_shelf)
 use client/forge/book (News)
 use client/forge/courier (Errand, Couriering, couriered, pause)
-use client/forge/link (Link)
+use client/forge/link (Link, linked_far)
 use std/number/integer (smaller)
-use client/forge/places (Noting, turned_to_host, host_dropped)
+use client/forge/places (Noting, file_read, turned_to_host, host_dropped)
 use client/pages/settings/account/errands as accounts
 use client/pages/settings/account/errands (Accounting)
 use client/pages/settings/account/state (AccountErrand, AccountMessage)
@@ -15,7 +15,16 @@ use client/pages/settings/desktops/state (is_recording)
 use client/pages/settings/speech/errands as voices
 use client/pages/settings/speech/errands (Speaking)
 use client/pages/settings/state (SettingsErrand, SettingsMessage)
-use client/forge/joining (Joining, joined, owner_of)
+use client/forge/distant (Distant, Way, new_way)
+use client/forge/joining (Found, Joining, Machine, account_id, has_relay, joined, owner_of)
+use client/forge/path (Endpoint, Path)
+use client/forge/scouting (scouted)
+use client/forge/ticketing (Ticketing, editor_ticket)
+use machines/fleet as fleets
+use machines/fleet (fleet_kept, issued)
+use machines/peer (Peer)
+use std/system/environment (environment)
+use tunnel/relaying (relay_url)
 use client/preferences (Keeping, DeviceTrouble, preferences_in, preference_kept)
 use client/shell (view)
 use client/sidebar/fold as folds
@@ -38,7 +47,9 @@ use editing (type Edit)
 use element (Stroke)
 use session (Program, Parcel, Chrome, program, SystemAsk)
 
-ports Connecting = Joining, Couriering, Keeping, Accounting, Noting, Shelving, Speaking, Dictating
+ports Connecting =
+    fleets.Riding, Ticketing, Joining, Couriering, Keeping, Accounting, Noting, Shelving, Speaking,
+    Dictating
 
 Desk = Desk {
     folder : Text,
@@ -46,7 +57,10 @@ Desk = Desk {
     for_shelf : Mailbox KeepErrand,
     for_voice : Mailbox VoiceErrand,
     for_forge : Mailbox Errand,
+    belonging : Belonging,
     messenger : Running 𝟙}
+
+Belonging = Belonging {account : Maybe Text, has_relay : Bool}
 
 editor : Program State Message Errand =
     (program "Artisan Editor" (1518.0, 900.0) opening view step) {
@@ -176,23 +190,66 @@ manned : Text × Text × Mailbox KeepErrand × Mailbox VoiceErrand × Mailbox Me
     needs Connecting
   folder, ae, for_shelf, for_voice, news ⇒
     for_forge ← mailbox ()
-    messenger ← start (joined_up folder ae for_forge news)
-    ! Desk folder ae for_shelf for_voice for_forge messenger
+    belonging ← belonging_in folder
+    messenger ← start (joined_up folder ae belonging for_forge news)
+    ! Desk {folder, ae, for_shelf, for_voice, for_forge, belonging, messenger}
 
-joined_up : Text × Text × Mailbox Errand × Mailbox Message → Task 𝟙 needs Connecting
-  folder, ae, errands, news ⇒
-    link ← first_joined folder ae news 1
-    ← post news (Heard (Met link.name))
+belonging_in : Text → Task Belonging needs read_bytes
+  folder ⇒
+    account ← file_read (folder ⧺ "/account.json") ▷ (✗ _ ↦ Null)
+    ! Belonging (account_id account) (has_relay account)
+
+joined_up : Text × Text × Belonging × Mailbox Errand × Mailbox Message → Task 𝟙 needs Connecting
+  folder, ae, belonging, errands, news ⇒
+    others ← mailbox ()
+    known  ← () @ environment
+    fleet  = belonging.has_relay ▷ (
+        True  ↦ (belonging.account, relay_url known) ▷ (
+            (Some account, Some url) ↦ Some (account, url);
+            _                        ↦ None);
+        False ↦ None)
+    _      ← start (fleet_run folder fleet others)
+    found  ← first_joined folder ae news 1
+    way    ← new_way ()
+    link   = link_to found way (fleet ▷ (Some _ ↦ Some others; None ↦ None)) others
+    _      ← start (scouts found way others news)
+    ← post news (Heard (Met (id_of found) link.name))
+    ← post news (Heard (Routed (found ▷ (Nearby _ _ ↦ SameMachine; Afar _ ↦ ThroughAdr))))
     ⇒ couriered folder link errands news (told ↦ Heard told) (message ↦ Paged message) (message ↦
         AtEntry message)
 
-first_joined : Text × Text × Mailbox Message × ℤ → Task Link needs Connecting
+fleet_run : Text × Maybe (Text × Text) × Mailbox fleets.News → Task 𝟙 needs Connecting
+  _, None, _                           ⇒ ! ()
+  folder, Some (account, url), others  ⇒
+    _ ← fleet_kept account url others given issued =
+        (machine, key ↦ editor_ticket folder machine key)
+    ! ()
+
+id_of : Found → Text
+  Nearby id _   ↦ id
+  Afar machine  ↦ machine.id
+
+distant_to : Machine × Way × Mailbox fleets.News → Distant
+  Machine {id, label, key}, way, others ↦ Distant {peer = Peer {id, label, key}, news = others, way}
+
+link_to : Found × Way × Maybe (Mailbox fleets.News) × Mailbox fleets.News → Link
+  Nearby _ link, _, known, _    ↦ link {others = known}
+  Afar machine, way, _, others  ↦ linked_far machine.label (distant_to machine way others)
+
+scouts : Found × Way × Mailbox fleets.News × Mailbox Message → Task 𝟙 needs sleep
+  Nearby _ _, _, _, _              ⇒ ! ()
+  Afar machine, way, others, news  ⇒ ⇒ scouted (distant_to machine way others) machine.endpoints
+      (one ↦ post news (Heard (Routed one.path)))
+
+first_joined : Text × Text × Mailbox Message × ℤ → Task Found needs Connecting
   trust finishes
   folder, ae, news, tries  ⇒
-    link ← joined folder ae "Artisan Editor" ▷ (link ⇒ answer (Some link); ✗ why ⇒ parted news why)
-    ⇒ link ▷ (Some found ↦ answer found; None ↦ joined_later folder ae news tries)
+    found ← joined folder ae "Artisan Editor" ▷ (
+        found ⇒ answer (Some found);
+        ✗ why ⇒ parted news why)
+    ⇒ found ▷ (Some found ↦ answer found; None ↦ joined_later folder ae news tries)
 
-joined_later : Text × Text × Mailbox Message × ℤ → Task Link needs Connecting
+joined_later : Text × Text × Mailbox Message × ℤ → Task Found needs Connecting
   trust finishes
   folder, ae, news, tries  ⇒
     ← pause tries
@@ -227,6 +284,9 @@ handed : Desk × Errand × Mailbox Message → Task Desk needs Connecting
   desk, Lapse after turn, news ⇒
     _ ← start (told_later after (GraceOver turn) news)
     ! desk
+  desk, Resettle, news ⇒
+    now ← belonging_in desk.folder
+    ⇒ now = desk.belonging ▷ (True ↦ itself desk; False ↦ manned_again desk news)
   desk, PairAnew, news ⇒
     dropped ← host_dropped desk.folder ▷ (_ ↦ True; ✗ _ ↦ False)
     ⇒ dropped ▷ (True ↦ manned_again desk news; False ↦ unpaired desk news)
@@ -247,6 +307,9 @@ handed : Desk × Errand × Mailbox Message → Task Desk needs Connecting
   desk, errand, _ ⇒
     ← post desk.for_forge errand
     ! desk
+
+itself : Desk → Task Desk
+  desk ⇒ ! desk
 
 unpaired : Desk × Mailbox Message → Task Desk
   desk, news ⇒
@@ -292,7 +355,7 @@ reread : Text × Mailbox Message → Task 𝟙 needs read_bytes
       found ⇒ post news (Preferred found);
       ✗ why ⇒ post news (PreferenceTroubled (Unreadable why)))
 
-parted : Mailbox Message × Text → Task (Maybe Link)
+parted : Mailbox Message × Text → Task (Maybe Found)
   news, why ⇒
     ← post news (Heard (Parted reaches.Stopped why))
     ! None

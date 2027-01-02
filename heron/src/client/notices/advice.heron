@@ -14,6 +14,10 @@ advice_on : Reach → Advice
       Stalled             ↦ Advice "Forge isn't answering."
           "We're doing everything we can to get it back online." None;
       Offline name        ↦ Advice (name ⧺ " is offline.") reconnecting None;
+      Expelled name       ↦ Advice (name ⧺ " was removed from your account.")
+          "Sign in on that computer to add it again." None;
+      Exhausted name      ↦ Advice (name ⧺ " can't be reached.")
+          "Your account has used all of this month's remote data." None;
       Unrecognised name _ ↦ Advice (name ⧺ " doesn't recognise this Editor.")
           (reach.is_unpaired ▷ (
               True  ↦ "Couldn't pair again.";

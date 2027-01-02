@@ -4,7 +4,8 @@ use client/icons as icons
 use client/icons (icon)
 use client/pages/computers/roster (Computer, Place, Reach)
 use client/pages/computers/state as computers
-use client/pages/computers/state (Standing, standing_of)
+use client/forge/path (Path, path_line)
+use client/pages/computers/state (Standing, here_in, standing_of)
 use client/pages/settings/account/state (Account, AccountMessage)
 use client/pages/settings/carve (Carve, carve)
 use client/pages/settings/computers/state (MachinesMessage, label_in)
@@ -36,8 +37,8 @@ sections : Tones × State → List (Section (Element Message))
                     all ↦ map
                         (keep all (one ↦ one.is_enrolled) ⧺ keep all (one ↦ ¬ one.is_enrolled))
                         (one ↦
-                            computer_row t state one (standing_of roster one)
-                                (found.current = Some one.id))))
+                            computer_row t state one (standing_of roster (here_in state.book) one)
+                                (state.book.host = one.id))))
 
 trouble : Tones × State → List (Row (Element Message))
   t, state ↦ (state.pages.settings.computers.roster.trouble, state.pages.settings.account.last) ▷ (
@@ -60,13 +61,13 @@ computer_row : Tones × State × Computer × Standing × Bool → Row (Element M
                   ⧺ [gear_of t state ("computer options " ⧺ one.id)
                       (choices one standing is_current)]);
           False ↦ phrase (short standing) (words.within label (standing ▷ (
-              Online     ↦ (carve t).good;
+              Online _ _ ↦ (carve t).good;
               Connecting ↦ (carve t).dim;
               _          ↦ (carve t).bad))))))
       True]
 
 short : Standing → Text
-  Online      ↦ "Connected"
+  Online _ _  ↦ "Connected"
   Connecting  ↦ "Connecting…"
   _           ↦ "Disconnected"
 
@@ -81,7 +82,7 @@ reconnect : Tones × Computer × Bool → Element Message
       (say (InRoster (computers.Connected one.id)))
 
 choices : Computer × Standing × Bool → List Line
-  one, standing, is_current ↦ (standing = Online ▷ (
+  one, standing, is_current ↦ (is_online standing ▷ (
           True  ↦ [Choice "Open computer" glyphs.laptop False (is_current ▷ (
               True  ↦ Renewed;
               False ↦ MovedTo one.id))];
@@ -92,10 +93,15 @@ choices : Computer × Standing × Bool → List Line
           Gap,
           Choice "Delete computer" glyphs.trash True (say (InAccount (DroppingComputer one.id)))]
 
+is_online : Standing → Bool
+  Online _ _  ↦ True
+  _           ↦ False
+
 status : Reach × Standing → Text
-  Direct place, Online  ↦ way_to place.address
-  _, Connecting         ↦ "Connecting…"
-  _, _                  ↦ "Disconnected"
+  Direct place, Online SameMachine _  ↦ way_to place.address
+  _, Online path _                    ↦ path_line path
+  _, Connecting                       ↦ "Connecting…"
+  _, _                                ↦ "Disconnected"
 
 way_to : Text → Text
   address ↦ map (split address ".") (part ↦ whole part ▷ (n ↦ n; ✗ _ ↦ -1)) ▷ (

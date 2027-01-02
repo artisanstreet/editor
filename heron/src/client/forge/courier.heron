@@ -33,17 +33,16 @@ use client/forge/files (Seeking, located)
 use client/pages/pages (PageErrand, PageMessage)
 use client/drafts/hoard (Hoarding, hoarded)
 use client/drafts/record (texts_at)
-use client/forge/link (Link, Breakdown, Linking, asked, broken, polled, delivered, listening, sent)
+use client/forge/fault (Breakdown)
+use client/forge/link (
+    Flow, Link, Linking, asked, polled, delivered, listening, next_envelopes, sent)
 use client/notices/warnings (type Rollback, Gap, gap_in)
 use client/forge/outage (outage_of)
-use json (read)
 use naming (Naming, fresh_id)
 use wire
 use std/data/bytes (lossy_text)
 use std/format/json (Json)
 use std/number/integer (smaller)
-use std/protocol/http (AnswerStream, HttpWrong, close_answer, next_piece)
-use std/protocol/sse as sse
 use std/protocol/url (query_text)
 use std/text/text (characters, split_once)
 use text/spacing (trimmed)
@@ -95,6 +94,7 @@ Errand = Load
        ⊎ PairAnew
        ⊎ ForVoice VoiceErrand
        ⊎ Dictate (List Edit)
+       ⊎ Resettle
        ⊎ DismissRollback Rollback
        ⊎ CancelRestart {thread : Text, run : Text, due : ℤ}
 
@@ -591,41 +591,27 @@ events_path : ℤ × Maybe Text → Text
 
 streamed : ∀ M. Post M × ℤ × Maybe Text → Task (ℤ × Breakdown) ✗ Breakdown needs Couriering
   desk, since, thread ⇒
-    line ← listening desk.link (events_path since thread)
+    flow ← listening desk.link (events_path since thread)
     ← tell desk Rejoined
-    ⇒ read_on desk line sse.reader since
+    ⇒ read_on desk flow since
 
-read_on : ∀ M. Post M × AnswerStream × sse.Reader × ℤ → Task (ℤ × Breakdown) needs Couriering
+read_on : ∀ M. Post M × Flow × ℤ → Task (ℤ × Breakdown) needs Couriering
   trust finishes
-  desk, line, reader, since  ⇒ ⇒ next_piece line silence ▷ (
-      line, Some piece ⇒ pieces_read desk line (sse.read_more reader piece) since;
-      line, None       ⇒ hung_up line since (broken (HttpWrong 0 "the Forge ended the connection"));
-      ✗ wrong          ⇒ answer (since, broken wrong))
+  desk, flow, since  ⇒ ⇒ next_envelopes flow silence ▷ (
+      flow, events ⇒ read_again desk flow events since;
+      ✗ breakdown  ⇒ answer (since, breakdown))
 
-hung_up : AnswerStream × ℤ × Breakdown → Task (ℤ × Breakdown) needs Linking
-  line, since, breakdown ⇒
-    ← close_answer line
-    ! (since, breakdown)
-
-pieces_read : ∀ M. Post M × AnswerStream × (sse.Reader × List sse.Event) × ℤ → Task (ℤ × Breakdown)
-    needs Couriering
+read_again : ∀ M. Post M × Flow × List Json × ℤ → Task (ℤ × Breakdown) needs Couriering
   trust finishes
-  desk, line, (reader, events), since  ⇒
+  desk, flow, events, since  ⇒
     since ← each_event desk events since
-    ⇒ read_on desk line reader since
+    ⇒ read_on desk flow since
 
-each_event : ∀ M. Post M × List sse.Event × ℤ → Task ℤ needs Couriering
+each_event : ∀ M. Post M × List Json × ℤ → Task ℤ needs Couriering
   _, [], since               ⇒ ! since
   desk, event ∷ rest, since  ⇒
-    found = event_read event.data
+    found = envelope_from event ▷ (found ↦ Some (Came found); ✗ _ ↦ None)
     ← (found ▷ (Some news ↦ tell desk news; None ↦ answer ()))
     ⇒ each_event desk rest (found ▷ (
         Some (Came envelope) ↦ envelope.seq ▷ (Some seq ↦ seq; None ↦ since);
         _                    ↦ since))
-
-event_read : Text → Maybe News
-  data ↦ read data
-      ▷ (value ↦ Some value; ✗ _ ↦ None)
-      ▷ (
-          Some value ↦ envelope_from value ▷ (found ↦ Some (Came found); ✗ _ ↦ None);
-          None       ↦ None)

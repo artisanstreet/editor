@@ -1,11 +1,13 @@
 gives outage_of
 
-use client/forge/link (Fault)
+use client/forge/fault (Fault)
 use client/notices/reach (Outage)
 use std/text/text (starts_with)
 
 outage_of : Text × Text × Fault → Outage
   name, address, fault ↦ (fault, is_near address) ▷ (
+      (Removed, _)            ↦ Expelled name;
+      (OverBudget, _)         ↦ Exhausted name;
       (Unauthorized, is_near) ↦ Unrecognised name is_near;
       (Unresponsive, _)       ↦ Stalled;
       (_, True)               ↦ Stopped;

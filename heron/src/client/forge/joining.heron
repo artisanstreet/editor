@@ -1,84 +1,182 @@
-gives Joining, Invite ⊎, joined, owner_of, data_folder
+gives Joining, Found ⊎, Machine ⊎, Invite ⊎, joined, owner_of, data_folder, machines_in, has_relay,
+    account_id
 
 use client/owner (Owner, nobody, owner_in)
 use client/forge/link (Link, Linking, linked, sent)
 use files/private (stored_private)
-use client/forge/places (Noting, file_changed)
-use json (items_at, read, text_at, with_member)
+use account/core (usual_url)
+use client/forge/path (Endpoint, endpoints_in)
+use client/forge/places (Noting, file_changed, file_read)
+use json (at, is_true, items_at, read, text_at, with_member)
 use serving/identity (Identity, Minting, fingerprint, identity_in, identity_minted, identity_text)
 use std/data/bytes (lossy_text)
-use std/data/list (find_first)
+use std/data/list (find_first, flat_map)
 use std/encoding/base64 (from_base64)
 use std/format/json (Json)
 use std/system/process (Ended, Output, Processes, command, output_of)
 
 ports Joining = Linking, Minting, Processes, Noting, read_bytes
 
-Invite = Invite {code : Text, address : Text, pin : Text}
-Place  = Place {name : Text, address : Text, pin : Text}
+Invite  = Invite {code : Text, address : Text, pin : Text}
+Place   = Place {name : Text, address : Text, pin : Text}
+Machine = Machine {id : Text, label : Text, key : Text, endpoints : List Endpoint}
+Found   = Nearby {id : Text, link : Link} ⊎ Afar Machine
 
 data_folder : Text → Text
   home ↦ home ⧺ "/Library/Application Support/Artisan Street/editor/data"
 
-joined : Text × Text × Text → Task Link ✗ Text needs Joining
+joined : Text × Text × Text → Task Found ✗ Text needs Joining
   folder, ae, device ⇒
-    identity ← own_identity folder
-    known    ← known_place folder
-    ⇒ known ▷ (
-        Some place ↦ linked place.name place.address place.pin identity;
-        None       ↦ paired folder ae device identity)
+    hosts   ← file_read (folder ⧺ "/hosts.json")
+    account ← file_read (folder ⧺ "/account.json") ▷ (✗ _ ↦ Null)
+    own     ← needs_binding hosts account ▷ (
+        True  ↦ binding_of ae (server_in account);
+        False ↦ answer None)
+    ⇒ target_in hosts account own ▷ (
+        Saved id place   ↦ met_near folder id place;
+        Distant machine  ↦ met_far folder account machine;
+        Unpaired id name ↦ paired folder ae device id name)
 
-paired : Text × Text × Text × Identity → Task Link ✗ Text needs Joining
-  folder, ae, device, identity ⇒
-    Invite code address pin ← invited ae
-    link                    ← linked this_computer address pin identity
+met_near : Text × Text × Place → Task Found ✗ Text needs Joining
+  folder, id, place ⇒
+    identity ← own_identity folder
+    link     ← linked place.name place.address place.pin identity
+    ! Nearby id link
+
+met_far : Text × Json × Machine → Task Found ✗ Text needs Joining
+  folder, account, machine ⇒
+    ← trusted folder account machine
+    ! Afar machine
+
+trusted : Text × Json × Machine → Task 𝟙 ✗ Text needs Joining
+  folder, account, Machine {id, key} ⇒ ⇒ text_at (at account "machine_keys") id ▷ (
+      Some known ↦ known = key ▷ (True ↦ itself (); False ↦ untrusted ());
+      None       ↦ pinned folder id key)
+
+itself : 𝟙 → Task 𝟙 ✗ Text
+  () ⇒ ! ()
+
+untrusted : 𝟙 → Task 𝟙 ✗ Text
+  () ⇒ ✗ "Refused to connect: this computer's key changed since you first connected."
+
+pinned : Text × Text × Text → Task 𝟙 ✗ Text needs Joining
+  folder, id, key ⇒
+    _ ← file_changed (folder ⧺ "/account.json") (account ↦
+        with_member account "machine_keys"
+            (with_member (at account "machine_keys" ▷ (Obj all ↦ Obj all; _ ↦ Obj [])) id
+                (Str key)))
+    ! ()
+
+server_in : Json → Text
+  account ↦ text_at account "base_url" ▷ (Some url ↦ url; None ↦ usual_url)
+
+paired : Text × Text × Text × Text × Text → Task Found ✗ Text needs Joining
+  folder, ae, device, id, name ⇒
+    identity                ← own_identity folder
+    Invite code address pin ← invited ae id
+    link                    ← linked name address pin identity
     answer                  ←
         sent link "POST" "/pair" (Obj [("code", Str code), ("device_name", Str device)])
     _                       = answer
-    _                       ← kept_place folder (Place this_computer address pin)
-    ! link
+    _                       ← kept_place folder id (Place name address pin)
+    ! Nearby id link
 
-known_place : Text → Task (Maybe Place) ✗ Text needs Joining
-  folder ⇒ ⇒ (folder ⧺ "/hosts.json")
-      @ read_bytes
-      ▷ (
-          content    ⇒ answer (place_in (lossy_text content));
-          ✗ NoFile _ ⇒ answer None;
-          ✗ e        ✗ explained e)
+binding_of : Text × Text → Task (Maybe Text) needs Processes
+  ae, server ⇒ ⇒ output_of (command [ae, "account", "--core", server, "status", "--json"]) [] ▷ (
+      Output (Exited 0) said _ ↦ read (lossy_text said) ▷ (
+          value ↦ is_true value "enrolled" ▷ (True ↦ text_at value "machine_id"; False ↦ None);
+          ✗ _   ↦ None);
+      _   ↦ None;
+      ✗ _ ↦ None)
 
-place_in : Text → Maybe Place
-  content ↦ read content
-      ▷ (value ↦ Some value; ✗ _ ↦ None)
-      ▷ (Some value ↦ last_place value (text_at value "last"); None ↦ None)
+Target = Saved Text Place ⊎ Distant Machine ⊎ Unpaired Text Text
 
-last_place : Json × Maybe Text → Maybe Place
-  value, last ↦ find_first (items_at value "hosts" ▷ (Some all ↦ all; None ↦ [])) (host ↦
-          last = None ∨ text_at host "id" = last)
-      ▷ (
-          Some host ↦ (text_at host "address", text_at host "fingerprint") ▷ (
-              (Some address, Some pin) ↦ Some
-                  (Place (text_at host "name" ▷ (Some name ↦ name; None ↦ this_computer)) address
-                      pin);
-              _                        ↦ None);
-          None      ↦ None)
+needs_binding : Json × Json → Bool
+  hosts, account ↦
+      has_profile account ∧ (chosen hosts ▷ (Some id ↦ place_at hosts id = None; None ↦ True))
 
-kept_place : Text × Place → Task Json ✗ Text needs Joining
-  folder, place ⇒ ⇒ file_changed (folder ⧺ "/hosts.json") (hosts ↦ with_place hosts place)
+has_profile : Json → Bool
+  account ↦ at account "local" = Null ∧ at account "profile" ≠ Null
 
-with_place : Json × Place → Json
-  hosts, place ↦ with_member (with_member hosts "hosts" (Arr (others ⧺ [one]))) "last" (Str local)
-      where others = keep (items_at hosts "hosts" ▷ (Some all ↦ all; None ↦ [])) (host ↦
-                text_at host "id" ≠ Some local),
+chosen : Json → Maybe Text
+  hosts ↦ text_at hosts "last"
+
+target_in : Json × Json × Maybe Text → Target
+  hosts, account, own ↦ (chosen hosts ▷ (Some id ↦ target_at hosts account own id; None ↦ None)) ▷ (
+      Some target ↦ target;
+      None        ↦ usual_target hosts account own)
+
+target_at : Json × Json × Maybe Text × Text → Maybe Target
+  hosts, account, own, id ↦ (place_at hosts id, machine_at account id) ▷ (
+      (Some place, _)      ↦ Some (Saved id place);
+      (None, Some machine) ↦ own = Some id ▷ (
+          True  ↦ Some (Unpaired id machine.label);
+          False ↦ has_relay account ▷ (True ↦ Some (Distant machine); False ↦ None));
+      _                    ↦ None)
+
+usual_target : Json × Json × Maybe Text → Target
+  hosts, account, own ↦
+      (own ▷ (Some id ↦ target_at hosts account own id; None ↦ None), hosts_in hosts) ▷ (
+          (Some target, _) ↦ target;
+          (None, host ∷ _) ↦ (text_at host "id", place_in host) ▷ (
+              (Some id, Some place) ↦ Saved id place;
+              _                     ↦ Unpaired local this_computer);
+          _                ↦ Unpaired local this_computer)
+
+hosts_in : Json → List Json
+  hosts ↦ items_at hosts "hosts" ▷ (Some all ↦ all; None ↦ [])
+
+place_at : Json × Text → Maybe Place
+  hosts, id ↦ find_first (hosts_in hosts) (host ↦ text_at host "id" = Some id) ▷ (
+      Some host ↦ place_in host;
+      None      ↦ None)
+
+place_in : Json → Maybe Place
+  host ↦ (text_at host "address", text_at host "fingerprint") ▷ (
+      (Some address, Some pin) ↦
+          Some (Place (text_at host "name" ▷ (Some name ↦ name; None ↦ this_computer)) address pin);
+      _                        ↦ None)
+
+has_relay : Json → Bool
+  account ↦ at account "relay_enabled" ≠ Flag False
+
+machine_at : Json × Text → Maybe Machine
+  account, id ↦ has_profile account ▷ (
+      True  ↦ find_first (machines_in account) (machine ↦ machine.id = id);
+      False ↦ None)
+
+machines_in : Json → List Machine
+  account ↦
+      flat_map (items_at (at account "profile") "machines" ▷ (Some all ↦ all; None ↦ [])) (machine ↦
+          (
+                  text_at machine "id",
+                  text_at machine "label",
+                  text_at (at machine "public_key") "x",
+                  at machine "revoked_at")
+              ▷ (
+                  (Some id, Some label, Some key, Null) ↦
+                      [Machine {id, label, key, endpoints = endpoints_in machine}];
+                  _ ↦ []))
+
+kept_place : Text × Text × Place → Task Json ✗ Text needs Joining
+  folder, id, place ⇒ ⇒ file_changed (folder ⧺ "/hosts.json") (hosts ↦ with_place hosts id place)
+
+with_place : Json × Text × Place → Json
+  hosts, id, place ↦ with_member (with_member hosts "hosts" (Arr (others ⧺ [one]))) "last" (Str id)
+      where others = keep (hosts_in hosts) (host ↦ text_at host "id" ≠ Some id),
             one    = Obj [
-                ("id", Str local),
+                ("id", Str id),
                 ("name", Str place.name),
                 ("address", Str place.address),
                 ("fingerprint", Str place.pin),
-                ("kind", Obj [("type", Str local)])]
+                ("kind", Obj [("type", Str "local")])]
 
-local = "local"
+local = "local-forge"
 
 this_computer = "This computer"
+
+account_id : Json → Maybe Text
+  account ↦ has_profile account ▷ (True ↦ text_at (at account "profile") "account_id"; False ↦ None)
 
 owner_of : Text → Task Owner needs read_bytes
   folder ⇒
@@ -101,10 +199,12 @@ new_identity : Text → Task Identity ✗ Text needs Joining
     ← stored_private (folder ⧺ "/identity.json") (bytes (identity_text identity))
     ! identity
 
-invited : Text → Task Invite ✗ Text needs Joining
-  ae ⇒
-    Output ended said errors ← output_of (command [ae, "pair", "--local", "--standalone"]) []
-        ▷ (✗ _ ✗ ("the program " ⧺ ae ⧺ " did not start"))
+invited : Text × Text → Task Invite ✗ Text needs Joining
+  ae, id ⇒
+    words                    =
+        [ae, "pair", "--local"] ⧺ (id = local ▷ (True ↦ ["--standalone"]; False ↦ []))
+    Output ended said errors ←
+        output_of (command words) [] ▷ (✗ _ ✗ ("the program " ⧺ ae ⧺ " did not start"))
     ! ended ▷ (
         Exited 0 ↦ invite_in (lossy_text said);
         _        ✗ ("pairing with this computer's Forge failed: " ⧺ lossy_text errors))
@@ -119,3 +219,40 @@ invite_in : Text → Invite ✗ Text
               _ ✗ unreadable))
 
 unreadable = "the Forge's invitation cannot be read"
+
+aimed : Maybe Text × List Text × List Text × Bool × Maybe Text → Text
+  last, paired_ids, machine_ids, relays, own ↦ target_in
+          (Obj [
+              (
+                  "hosts",
+                  Arr
+                      (map paired_ids (id ↦ Obj [
+                          ("id", Str id),
+                          ("address", Str "127.0.0.1:1"),
+                          ("fingerprint", Str "f")]))),
+              ("last", last ▷ (Some id ↦ Str id; None ↦ Null))])
+          (Obj [
+              ("relay_enabled", Flag relays),
+              (
+                  "profile",
+                  Obj [(
+                      "machines",
+                      Arr
+                          (map machine_ids (id ↦ Obj [
+                              ("id", Str id),
+                              ("label", Str id),
+                              ("public_key", Obj [("x", Str "k")])])))])])
+          own
+      ▷ (
+          Saved id _      ↦ "saved " ⧺ id;
+          Distant machine ↦ "distant " ⧺ machine.id;
+          Unpaired id _   ↦ "unpaired " ⧺ id)
+
+test aimed from "editor-core src/core/store.rs, Core::dial_after"
+  (None, [], [], True, None)                     ↦ "unpaired local-forge"
+  (Some "a", ["b", "a"], [], True, None)         ↦ "saved a"
+  (Some "m", ["a"], ["m"], True, None)           ↦ "distant m"
+  (Some "m", ["a"], ["m"], False, None)          ↦ "saved a"
+  (Some "m", ["a"], ["m"], True, Some "m")       ↦ "unpaired m"
+  (Some "gone", [], ["m", "n"], True, Some "n")  ↦ "unpaired n"
+  (None, ["n"], ["m", "n"], True, Some "n")      ↦ "saved n"

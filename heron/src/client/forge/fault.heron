@@ -1,0 +1,4 @@
+gives Fault ⊎, Breakdown ⊎
+
+Fault     = Unreachable ⊎ Unresponsive ⊎ Unauthorized ⊎ Faulty ⊎ Removed ⊎ OverBudget
+Breakdown = Breakdown {fault : Fault, why : Text}

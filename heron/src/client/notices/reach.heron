@@ -1,7 +1,13 @@
 gives Outage ⊎, Phase ⊎, Reach ⊎, here, unreached, dropped, regained, lapsed, unpaired, unexplained,
     is_alone
 
-Outage = Unexplained ⊎ Stopped ⊎ Stalled ⊎ Offline Text ⊎ Unrecognised {name : Text, is_near : Bool}
+Outage = Unexplained
+       ⊎ Stopped
+       ⊎ Stalled
+       ⊎ Offline Text
+       ⊎ Expelled Text
+       ⊎ Exhausted Text
+       ⊎ Unrecognised {name : Text, is_near : Bool}
 Phase  = Present ⊎ Suspected ⊎ Leaving ⊎ Away ⊎ Explained ⊎ Returning
 Reach  = Reach {phase : Phase, turn : ℤ, outage : Outage, is_unpaired : Bool}
 

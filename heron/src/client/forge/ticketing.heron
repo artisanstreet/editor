@@ -1,0 +1,58 @@
+gives Ticketing, editor_ticket
+
+use client/pages/settings/account/calling (Calling, Session, posted)
+use client/pages/settings/account/change (Wrong)
+use client/pages/settings/account/file (account_in, saved_in)
+use client/pages/settings/account/vault (Vault, kept_token, service_in, vault_account)
+use json (text_at)
+use machines/fleet (Ticket)
+use std/format/json (Json)
+use std/protocol/http (connection_pool)
+use std/system/environment (environment, variable)
+use tunnel/closing (Close)
+
+ports Ticketing = Calling, Vault, environment, read_bytes
+
+asking = "issue a Relay ticket to reach another machine"
+
+editor_ticket : Text × Text × Text → Task Ticket needs Ticketing
+  folder, machine, key ⇒
+    session ← session_in folder ▷ (session ↦ Some session; ✗ _ ↦ None)
+    ⇒ session ▷ (
+        None         ↦ answer (Withheld (asking ⧺ ": this Editor is not signed in") None);
+        Some session ↦ ticket_for session machine key)
+
+ticket_for : Session × Text × Text → Task Ticket needs Ticketing
+  session, machine, key ⇒
+    pool ← connection_pool 1
+    ⇒ posted pool session "/v1/relay/ticket"
+            (Obj [("machineId", Str machine), ("cnfPubX", Str key)])
+        ▷ (
+            reply   ↦ text_at reply.value "ticket" ▷ (
+                Some ticket ↦ Issued ticket;
+                None        ↦ Withheld (asking ⧺ ": read Core's answer") None);
+            ✗ wrong ↦ Withheld (asking ⧺ ": " ⧺ wrong_words wrong) (closing wrong))
+
+session_in : Text → Task Session ✗ Text needs Ticketing
+  folder ⇒
+    known ← () @ environment
+    file  ← account_in folder
+    saved = saved_in file (variable known "AST_CORE_BASE_URL")
+    token ← saved.token ▷ (
+        Some token ↦ held token;
+        None       ↦ kept_token (service_in known) (vault_account folder saved.server))
+    ! token ▷ (Some token ↦ Session saved.server token; None ✗ "no session is saved")
+
+held : Text → Task (Maybe Text) ✗ Text
+  token ⇒ ! Some token
+
+wrong_words : Wrong → Text
+  Unreached why      ↦ "could not reach Core: " ⧺ why
+  Refused _ why      ↦ "Core refused the call: " ⧺ why
+  Unexpected status  ↦ "Core answered " ⧺ decimal status ⧺ " without its error body"
+  Unreadable why     ↦ "read Core's answer: " ⧺ why
+
+closing : Wrong → Maybe Close
+  Refused "quota_exceeded" _  ↦ Some OverQuota
+  Refused "forbidden" _       ↦ Some Forbidden
+  _                           ↦ None

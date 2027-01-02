@@ -1,5 +1,5 @@
-gives Connecting, Ask ⊎, Road ⊎, Lane ⊎, Heard ⊎, Fault ⊎, Ticket ⊎, News, issued, call_news,
-    parting_news, pardon_news, call_words, machine_ticket, fleet_kept
+gives Riding, Connecting, Ask ⊎, Road ⊎, Lane ⊎, Heard ⊎, Fault ⊎, Ticket ⊎, News, issued,
+    call_news, parting_news, moving_news, pardon_news, call_words, machine_ticket, fleet_kept
 
 use std/data/bytes (big_bytes, big_number)
 use std/data/list (any, find_first)
@@ -27,8 +27,9 @@ use tunnel/dialing (Dialing, Dialed, dialed)
 use tunnel/frames (Frame, ServerWord, frame_bytes, frame_from, server_word, ticket_hash)
 use tunnel/wire (Signal, Wire, content_sent, understood, words_sent)
 
-ports Connecting =
-    Dialing, issued, receive_within, send_bytes, close, secret_entropy, steady_time, warned
+ports Riding = Dialing, receive_within, send_bytes, close, secret_entropy, steady_time, warned
+
+ports Connecting = Riding, issued
 
 port issued : Text × Text → Ticket
 
@@ -61,6 +62,7 @@ News = Asked Job
      ⊎ CameNear ℤ (Array Byte)
      ⊎ LeftNear ℤ
      ⊎ Parting Text
+     ⊎ Moving Text
      ⊎ Pardoned Text
 
 Stage = Ticketing ⊎ Admitting Text ⊎ Talking Channel
@@ -122,6 +124,9 @@ call_news : Ask → News
 
 parting_news : Text → News
   machine ↦ Parting machine
+
+moving_news : Text → News
+  machine ↦ Moving machine
 
 pardon_news : Text → News
   machine ↦ Pardoned machine
@@ -234,7 +239,10 @@ heard : Fleet × News → Task Fleet needs Connecting
       (fleet {
           waiting =
               maps.map_from (keep (maps.entries fleet.waiting) (place, _ ↦ ¬ is_at place machine))})
-      (keep (maps.values fleet.conns) (conn ↦ conn.peer.id = machine))
+      (keep (maps.values fleet.conns) (conn ↦ is_at (conn_place conn) machine))
+  fleet, Moving machine         ⇒ ⇒ each_moved fleet
+      (keep (maps.values fleet.conns) (conn ↦
+          conn.peer.id = machine ∧ conn.road = Hosted ∧ conn.is_flowing))
   fleet, Pardoned machine       ⇒ ! fleet {
       gates = maps.map_from (keep (maps.entries fleet.gates) (place, _ ↦ ¬ is_at place machine))}
 
@@ -257,6 +265,12 @@ streaming : Fleet × Job × Text → Task Fleet needs Connecting
         (keep (maps.values fleet.conns) (conn ↦
             conn.peer.id = job.ask.peer.id ∧ conn.lane = Streaming name))
     ⇒ opening fleet job
+
+each_moved : Fleet × List Conn → Task Fleet needs Connecting
+  fleet, []            ⇒ ! fleet
+  fleet, conn ∷ later  ⇒
+    fleet ← failed fleet conn (plain "a direct path to the computer was found")
+    ⇒ each_moved fleet later
 
 each_parted : Fleet × List Conn → Task Fleet needs Connecting
   fleet, []            ⇒ ! fleet

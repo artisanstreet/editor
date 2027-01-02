@@ -1,8 +1,9 @@
-gives Book ⊎, Page ⊎, Inside ⊎, stepped_inside, on_page, News ⊎, Standing ⊎, no_book, book_from,
-    page_from, envelope_from, heard, turned_to, is_running, sections, all_sections, is_settled,
-    standing, page_rows, first_position, live_text, thought_key, status_key, sent_from_here,
-    taken_back, queued_in, can_queue, can_continue, is_interrupting
+gives Ability ⊎, Book ⊎, Page ⊎, Inside ⊎, stepped_inside, on_page, News ⊎, Standing ⊎, no_book,
+    book_from, page_from, envelope_from, heard, turned_to, is_running, sections, all_sections,
+    is_settled, standing, page_rows, first_position, live_text, thought_key, status_key,
+    sent_from_here, taken_back, queued_in, can_queue, can_continue, is_interrupting
 
+use client/forge/path (Path)
 use client/notices/reach (type Outage)
 use client/notices/warnings (type Gap, type Rollback, rollback_in)
 use client/enclosures (Load)
@@ -53,6 +54,9 @@ Book     = Book {
     metered : List Metered,
     is_reached : Bool,
     computer : Text,
+    host : Text,
+    path : Path,
+    desktop : Ability,
     settings : Json,
     saved : Saved,
     sent : List StoredItem,
@@ -60,6 +64,7 @@ Book     = Book {
     hints : Map Text Text,
     queues : Bool,
     rollback : Maybe Rollback}
+Ability  = Unreported ⊎ Unsupported ⊎ SetupRequired ⊎ Able
 Page     = Page {
     thread : Text,
     items : Map ℤ StoredItem,
@@ -95,7 +100,8 @@ News     = Loaded Book
          ⊎ Struck ℤ
          ⊎ Parted Outage Text
          ⊎ Rejoined
-         ⊎ Met Text
+         ⊎ Met {id : Text, name : Text}
+         ⊎ Routed Path
          ⊎ Refused Text
          ⊎ Obeyed {thread : Text, why : Maybe Text}
          ⊎ Taken Text
@@ -127,10 +133,11 @@ Snapshot = Snapshot {
     settings : Json,
     turn_holders : List PendingItem,
     queues_messages : Bool,
-    database_rollback : Json}
+    database_rollback : Json,
+    desktop : Json}
 
-no_book : Book = Book 0 [] empty empty [] None [] [] Unheard None [] False "This computer" (Obj [])
-    no_saved [] [] empty False None
+no_book : Book = Book 0 [] empty empty [] None [] [] Unheard None [] False "This computer" ""
+    SameMachine Unreported (Obj []) no_saved [] [] empty False None
 
 book_styles : Text → Style
   "Snapshot"  ↦ plain_style {
@@ -142,8 +149,17 @@ book_styles : Text → Style
           ("settings", Obj []),
           ("turn_holders", Arr []),
           ("queues_messages", Flag False),
-          ("database_rollback", Null)]}
+          ("database_rollback", Null),
+          ("desktop", Null)]}
   name        ↦ listing_styles name
+
+ability_in : Json → Ability
+  Str "Unsupported"       ↦ Unsupported
+  Str "MacSetupRequired"  ↦ SetupRequired
+  Str "Mac"               ↦ Able
+  Str "Wayland"           ↦ Able
+  Str "Windows"           ↦ Able
+  _                       ↦ Unreported
 
 book_from : Json → Book ✗ Unfit
   value ↦ book_of (decoded value shape book_styles)
@@ -163,6 +179,9 @@ book_of : Snapshot → Book
       metered = metered_from found.engines,
       is_reached = True,
       computer = no_book.computer,
+      host = no_book.host,
+      path = no_book.path,
+      desktop = ability_in found.desktop,
       settings = found.settings,
       saved = saved_from found.settings,
       sent = [],
@@ -240,6 +259,8 @@ told : Book × News → Book
       Loaded fresh                      ↦ fresh {
           page = book.page,
           computer = book.computer,
+          host = book.host,
+          path = book.path,
           sent = book.sent,
           hints = book.hints};
       Opened thread page                ↦ on_page book thread (p ↦ p.inside = None ▷ (
@@ -261,7 +282,8 @@ told : Book × News → Book
       Parted _ _                        ↦ book {is_reached = False};
       Rejoined                          ↦ book {is_reached = True};
       Retained rollback                 ↦ book {rollback = Some (rollback {is_stuck = True})};
-      Met computer                      ↦ book {computer};
+      Met host computer                 ↦ book {host, computer};
+      Routed path                       ↦ book {path};
       Came envelope                     ↦
           changed (book {head = envelope.seq ▷ (Some seq ↦ seq; None ↦ book.head)}) envelope.change;
       _                                 ↦ book)

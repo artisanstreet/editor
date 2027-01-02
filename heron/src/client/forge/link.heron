@@ -1,18 +1,26 @@
-gives Link ⊎, Fault ⊎, Breakdown ⊎, Linking, linked, asked, polled, answered, fetched, sent,
-    delivered, listening, broken
+gives Link ⊎, Road ⊎, Linking, Flow, linked, linked_far, lone, asked, polled, answered, fetched,
+    sent, delivered, listening, next_envelopes, broken
 
+use std/encoding/base64 (from_base64, to_base64_url)
 use std/format/json (Json)
 use std/data/bytes (lossy_text)
+use std/data/list (flat_map)
 use std/protocol/http as http
-use std/protocol/http (Policy, Pool, AnswerStream, Answer, HttpWrong, answer_head)
-use json (read, text_at, written)
+use std/protocol/http (
+    Policy, Pool, AnswerStream, Answer, HttpWrong, answer_head, close_answer, next_piece)
+use std/protocol/sse as sse
+use client/forge/distant as distants
+use client/forge/distant (Distant, begun, next_events, relayed)
+use client/forge/fault (Breakdown, Fault)
+use json (at, count_at, read, text_at, written)
+use machines/fleet (News)
 use serving/identity (Identity, pinned_terms)
 
 ports Linking = http.Client
 
-Link      = Link {name : Text, address : Text, policy : Policy}
-Fault     = Unreachable ⊎ Unresponsive ⊎ Unauthorized ⊎ Faulty
-Breakdown = Breakdown {fault : Fault, why : Text}
+Link = Link {name : Text, address : Text, road : Road, others : Maybe (Mailbox News)}
+Road = Near Policy ⊎ Far Distant
+Flow = Straight AnswerStream sse.Reader ⊎ Relayed distants.Flow
 
 largest_answer = 64 * 1024 * 1024
 
@@ -20,7 +28,13 @@ linked : Text × Text × Text × Identity → Task Link ✗ Text
   name, address, pin, identity ⇒
     terms = pinned_terms identity pin
     pool  ← http.connection_pool 6
-    ! Link name address (http.defaults {most = largest_answer, terms, pool = Some pool})
+    ! Link name address (Near (http.defaults {most = largest_answer, terms, pool = Some pool})) None
+
+linked_far : Text × Distant → Link
+  name, distant ↦ Link name "" (Far distant) (Some distant.news)
+
+lone : Link → Link
+  link ↦ link.road ▷ (Near policy ↦ link {road = Near (policy {pool = None})}; Far _ ↦ link)
 
 url_of : Link × Text → Text
   link, path ↦ "https://" ⧺ link.address ⧺ path
@@ -32,8 +46,32 @@ polled : Link × Text → Task Json ✗ Breakdown needs Linking
   link, path ⇒ ⇒ carried link "GET" path "application/json" []
 
 answered : Link × Text → Task Answer ✗ Text needs Linking
-  link, path ⇒
-      ⇒ http.ask_with link.policy "GET" (url_of link path) [] [] ▷ (✗ HttpWrong _ why ✗ why)
+  link, path ⇒ ⇒ link.road ▷ (
+      Near policy ↦ near_answer policy link path;
+      Far distant ↦ far_answer distant path)
+
+near_answer : Policy × Link × Text → Task Answer ✗ Text needs Linking
+  policy, link, path ⇒
+      ⇒ http.ask_with policy "GET" (url_of link path) [] [] ▷ (✗ HttpWrong _ why ✗ why)
+
+far_answer : Distant × Text → Task Answer ✗ Text
+  distant, path ⇒
+    reply ← relayed distant "GET" path None ▷ (✗ Breakdown _ why ✗ why)
+    body  = body_in reply
+    ! Answer (status_in reply) [("content-type", body.kind)] body.content
+
+Body = Body {kind : Text, content : Array Byte}
+
+status_in : Json → ℤ
+  reply ↦ count_at reply "status" ▷ (Some status ↦ status; None ↦ 502)
+
+body_in : Json → Body
+  reply ↦ at (at reply "body") "$bytes" ▷ (
+      Null     ↦ Body "application/json" (bytes (written (at reply "body")));
+      envelope ↦ Body (text_at envelope "content_type" ▷ (Some kind ↦ kind; None ↦ ""))
+          (text_at envelope "b64u" ▷ (
+              Some packed ↦ from_base64 packed ▷ (content ↦ content; ✗ _ ↦ []);
+              None        ↦ [])))
 
 fetched : Link × Text → Task (Array Byte) ✗ Text needs Linking
   link, path ⇒
@@ -49,11 +87,34 @@ delivered : Link × Text × Array Byte → Task Json ✗ Text needs Linking
       ⇒ carried link "PUT" path "application/octet-stream" content ▷ (✗ Breakdown _ why ✗ why)
 
 carried : Link × Text × Text × Text × Array Byte → Task Json ✗ Breakdown needs Linking
-  link, method, path, kind, body ⇒
-    Answer status _ content ← http.ask_with link.policy method (url_of link path)
+  link, method, path, kind, body ⇒ ⇒ link.road ▷ (
+      Near policy ↦ near_carried policy link method path kind body;
+      Far distant ↦ far_carried distant method path (enveloped kind body))
+
+near_carried : Policy × Link × Text × Text × Text × Array Byte → Task Json ✗ Breakdown needs Linking
+  policy, link, method, path, kind, body ⇒
+    Answer status _ content ← http.ask_with policy method (url_of link path)
             [("content-type", kind)] body
         ▷ (✗ wrong ✗ broken wrong)
     ! understood status (lossy_text content) ▷ (✗ why ✗ Breakdown (fault_of status) why)
+
+far_carried : Distant × Text × Text × Maybe Json → Task Json ✗ Breakdown
+  distant, method, path, body ⇒
+    reply  ← relayed distant method path body
+    status = status_in reply
+    ! unpacked reply status ▷ (✗ why ✗ Breakdown (fault_of status) why)
+
+unpacked : Json × ℤ → Json ✗ Text
+  reply, status ↦ at (at reply "body") "$bytes" ▷ (
+      Null ↦ judged status (at reply "body");
+      _    ↦ understood status (lossy_text (body_in reply).content))
+
+enveloped : Text × Array Byte → Maybe Json
+  "application/json", content  ↦ #content = 0 ▷ (
+      True  ↦ None;
+      False ↦ read (lossy_text content) ▷ (value ↦ Some value; ✗ _ ↦ None))
+  kind, content                ↦ Some
+      (Obj [("$bytes", Obj [("content_type", Str kind), ("b64u", Str (to_base64_url content))])])
 
 broken : HttpWrong → Breakdown
   HttpWrong 408 why  ↦ Breakdown Unresponsive why
@@ -66,19 +127,64 @@ fault_of : ℤ → Fault
 
 understood : ℤ × Text → Json ✗ Text
   status, ""    ↦ Null   when 200 ≤ status ∧ status < 300
-  status, body  ↦ read body
-      ▷ (✗ _ ✗ unreadable status)
-      ▷ (value ↦ 200 ≤ status ∧ status < 300 ▷ (
-          True  ↦ value;
-          False ✗ text_at value "message" ▷ (Some why ↦ why; None ↦ unreadable status)))
+  status, body  ↦ read body ▷ (✗ _ ✗ unreadable status) ▷ (value ↦ judged status value)
+
+judged : ℤ × Json → Json ✗ Text
+  status, value ↦ 200 ≤ status ∧ status < 300 ▷ (
+      True  ↦ value;
+      False ✗ (text_at value "message", text_at (at value "error") "message") ▷ (
+          (Some why, _)    ↦ why;
+          (None, Some why) ↦ why;
+          _                ↦ unreadable status))
 
 unreadable : ℤ → Text
   status ↦ "the Forge answered " ⧺ decimal status ⧺ " with something this Editor cannot read"
 
-listening : Link × Text → Task AnswerStream ✗ Breakdown needs Linking
-  link, path ⇒
-    line        ← http.ask_stream (link.policy {most = 2^40, pool = None}) "GET" (url_of link path)
+listening : Link × Text → Task Flow ✗ Breakdown needs Linking
+  link, path ⇒ ⇒ link.road ▷ (
+      Near policy ↦ near_listening policy link path;
+      Far distant ↦ far_listening distant path)
+
+near_listening : Policy × Link × Text → Task Flow ✗ Breakdown needs Linking
+  policy, link, path ⇒
+    line        ← http.ask_stream (policy {most = 2^40, pool = None}) "GET" (url_of link path)
             [("accept", "text/event-stream")] []
         ▷ (✗ wrong ✗ broken wrong)
     (status, _) = answer_head line
-    ! status = 200 ▷ (True ↦ line; False ✗ Breakdown (fault_of status) (unreadable status))
+    ! status = 200 ▷ (
+        True  ↦ Straight line sse.reader;
+        False ✗ Breakdown (fault_of status) (unreadable status))
+
+far_listening : Distant × Text → Task Flow ✗ Breakdown
+  distant, path ⇒
+    flow ← begun distant path
+    ! Relayed flow
+
+next_envelopes : Flow × ℤ → Task (Flow × List Json) ✗ Breakdown needs Linking
+  Relayed flow, silence ⇒
+    (flow, events) ← next_events flow silence
+    ! (Relayed flow, events)
+  Straight line reader, silence ⇒
+    (line, piece) ← next_piece line silence ▷ (✗ wrong ✗ broken wrong)
+    ⇒ piece ▷ (Some piece ↦ heard_near line (sse.read_more reader piece); None ↦ hung_up line)
+
+heard_near : AnswerStream × (sse.Reader × List sse.Event) → Task (Flow × List Json) ✗ Breakdown
+  line, (reader, events) ⇒ ! (
+      Straight line reader,
+      flat_map events (event ↦ read event.data ▷ (value ↦ [value]; ✗ _ ↦ [])))
+
+hung_up : AnswerStream → Task (Flow × List Json) ✗ Breakdown needs Linking
+  line ⇒
+    ← close_answer line
+    ✗ broken (HttpWrong 0 "the Forge ended the connection")
+
+replies : Json → ℤ × Text × Text
+  reply ↦ body_in reply ▷ (body ↦ (status_in reply, body.kind, lossy_text body.content))
+
+test replies from "crates/artisan-api/src/tunnel.rs"
+  Obj [("status", Whole 200), ("body", Obj [("a", Whole 1)])]  ↦
+      (200, "application/json", "{\"a\":1}")
+  Obj [
+      ("status", Whole 200),
+      ("body", Obj [("$bytes", Obj [("content_type", Str "text/plain"), ("b64u", Str "aGk")])])]  ↦
+      (200, "text/plain", "hi")

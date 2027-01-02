@@ -5,7 +5,10 @@ use client/carved (carved, thinned, quiet_ink, faint_ink, connected_ink, waiting
 use client/icons as icons
 use client/icons (icon)
 use client/pages/computers/roster (Computer, Roster)
-use client/pages/computers/state (ComputersState, ComputersMessage, Standing, standing_of)
+use client/forge/book (Ability)
+use client/forge/path (path_words)
+use client/pages/computers/state (
+    ComputersState, ComputersMessage, Here, Standing, here_in, standing_of)
 use client/pages/frame (sheet)
 use client/pages/pages (Page, PageMessage)
 use client/parts (behind, column, full, growing, none, same)
@@ -14,6 +17,7 @@ use client/state (State, Message)
 use client/theme (Tones, raised, rest_shade)
 use client/words as words
 use colour (Colour)
+use std/data/list (any)
 use element (Element, Mark, Paint, Look, look, box, phrase)
 use flex (Pack)
 use geometry (Rect)
@@ -25,7 +29,7 @@ spacing = 16.0
 narrowest = 269.0
 
 view : Tones × State → Element Message
-  t, state ↦ sheet t "computers" (header t ∷ body t state.pages.computers)
+  t, state ↦ sheet t "computers" (header t ∷ body t state.pages.computers (here_in state.book))
 
 header : Tones → Element Message
   t ↦ box (frame {width = full, shrink = 0.0, align = Centred}) [
@@ -33,20 +37,30 @@ header : Tones → Element Message
       carved t (Some (thinned icons.settings 1.8)) "Manage computers" True
           (Configuring places.Computers)]
 
-body : Tones × ComputersState → List (Element Message)
-  t, state ↦ (state.trouble, state.roster) ▷ (
-      (Some why, _)                  ↦ [message t ("Couldn't read your computers. " ⧺ why)];
-      (_, None)                      ↦ [];
-      (_, Some (Roster [] _))        ↦
-          [message t "Pair a computer in Manage computers to start a thread."];
-      (_, Some (Roster all current)) ↦ [cards t state all current])
+body : Tones × ComputersState × Here → List (Element Message)
+  t, state, here ↦ (state.trouble, state.roster) ▷ (
+      (Some why, _)            ↦ [message t ("Couldn't read your computers. " ⧺ why)];
+      (_, None)                ↦ [];
+      (_, Some (Roster [] _))  ↦
+          [message t "Pair a computer in Manage computers to start a thread or open its desktop."];
+      (_, Some (Roster all _)) ↦
+          cards t state here all ∷ note t (map all (computer ↦ standing_of state here computer)))
+
+needs_desktop = "Remote desktop needs a signed-in Windows or Wayland desktop, or an Apple silicon Mac with Artisan Screen."
+
+note : Tones × List Standing → List (Element Message)
+  t, all ↦ any all is_unfit ▷ (True ↦ [message t needs_desktop]; False ↦ [])
+
+is_unfit : Standing → Bool
+  Online _ Unsupported  ↦ True
+  _                     ↦ False
 
 message : Tones × Text → Element Message
   t, text ↦ box (column {width = full, shrink = 0.0, margin = Sides none (Pixels 24.0) none none}) [phrase
       text ((words.within words.label t.muted) {flowing = Some Folded})]
 
-cards : Tones × ComputersState × List Computer × Maybe Text → Element Message
-  t, state, all, current ↦ box
+cards : Tones × ComputersState × Here × List Computer → Element Message
+  t, state, here, all ↦ box
       (frame {
           width = full,
           shrink = 0.0,
@@ -55,7 +69,7 @@ cards : Tones × ComputersState × List Computer × Maybe Text → Element Messa
           line_gap = Pixels spacing,
           margin = Sides none (Pixels 24.0) none none})
       (map all (computer ↦
-              card t computer (standing_of state computer) (current = Some computer.id))
+              card t computer (standing_of state here computer) (here.host = computer.id))
           ⧺ [filler, filler])
 
 slot : Frame = column {basis = Pixels narrowest, grow = 1.0, least_width = none}
@@ -84,20 +98,22 @@ status : Tones × Standing → Element Message
           margin = Sides none (Pixels 4.0) none none})
       [bar 6.0 6.0 3.0 ink, phrase told (words.within words.caption (quiet_ink t))]
       where (told, ink) = standing ▷ (
-                Online        ↦ ("Direct connection", connected_ink t);
-                Connecting    ↦ ("Connecting…", waiting_ink t);
-                Offline       ↦ ("Offline", faint_ink t);
-                Beyond        ↦ ("Only reachable via ADR", faint_ink t);
-                RelayDisabled ↦ ("Relay is off", faint_ink t))
+                Online path ability ↦ (path_words path ⧺ setup ability, connected_ink t);
+                Connecting          ↦ ("Connecting…", waiting_ink t);
+                Offline             ↦ ("Offline", faint_ink t);
+                RelayDisabled       ↦ ("Relay is off", faint_ink t))
+
+setup : Ability → Text
+  SetupRequired  ↦ ", setup required"
+  _              ↦ ""
 
 controls : Tones × Computer × Standing × Bool → List (Element Message)
   t, computer, standing, is_current ↦ standing ▷ (
-      Online        ↦ [carved t None "New thread" True (is_current ▷ (
+      Online _ _    ↦ [carved t None "New thread" True (is_current ▷ (
           True  ↦ Renewed;
           False ↦ MovedTo computer.id))];
       Connecting    ↦ [connect t computer False];
       Offline       ↦ [connect t computer True];
-      Beyond        ↦ [];
       RelayDisabled ↦ [carved t (Some (thinned icons.settings 1.8)) "Relay settings" True
           (Configuring places.Computers)])
 

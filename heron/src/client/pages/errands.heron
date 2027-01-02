@@ -17,14 +17,14 @@ page_fetched : Text × Link × (PageMessage → Task 𝟙) × PageErrand → Tas
   _, link, _, ForUsage errand ⇒
     found ← usage.fetched link errand
     ! map found (message ↦ ToUsage message)
-  folder, _, _, ForComputers errand ⇒
-    found ← computers.fetched folder errand
+  folder, link, _, ForComputers errand ⇒
+    found ← computers.fetched folder link errand
     ! map found (message ↦ ToComputers message)
   folder, link, _, ForMarketplace errand ⇒
     found ← marketplace.fetched folder link errand
     ! map found (message ↦ ToMarketplace message)
-  folder, _, _, ForSettings (ForRoster errand) ⇒
-    found ← computers.fetched folder errand
+  folder, link, _, ForSettings (ForRoster errand) ⇒
+    found ← computers.fetched folder link errand
     ! map found (message ↦ ToSettings (InRoster message))
   _, link, tell, ForSettings errand ⇒
     found ← settings.fetched link (message ↦ tell (ToSettings message)) errand
