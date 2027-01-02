@@ -67,7 +67,7 @@ bar : Tones × State → Element Message
           align = Centred})
       [
           box (frame {width = Pixels edge, shrink = 0.0, align = Centred, pack = AtMiddle}) [indicator
-              t state.query],
+              t state],
           (query_field t state t.faint) {wakes = Some 0},
           behind (wide, tall ↦ [Drafted (ridge t wide tall 6.4) (Rect 0.0 0.0 wide tall)])])
       {

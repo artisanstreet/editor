@@ -2,8 +2,10 @@ gives prose, sent_prose
 
 use client/buttons (subtle)
 use client/icons as icons
+use client/icons (icon)
+use client/moving (swapping_in, swapping_out)
 use client/mentions/dressing (Spot, command_spots, no_spots, sent_spots)
-use client/parts (full, none, column, filling, growing, at, behind, same, voiced, headed_as)
+use client/parts (keyed, full, none, column, filling, growing, at, behind, same, voiced, headed_as)
 use client/reply (Cell, Edge, Passage, code_of, passages)
 use client/shapes (edged, rounded)
 use client/state (State, Menu, Message, vocabulary)
@@ -138,11 +140,14 @@ block : Tones × Bool × Text × Maybe Text × Text → Element Message
               shrink = 0.0,
               align = holds text "\n" ▷ (True ↦ Leading; False ↦ Centred),
               margin = Sides (Pixels 8.0) none none none})
-          [voiced
-              (subtle t (is_copied ▷ (True ↦ icons.check; False ↦ icons.copy)) True
-                  (Copied key text))
-              "Copy code"]]
+          [voiced (changing t is_copied (Copied key text)) "Copy code"]]
       where strokes = language ▷ (Some tongue ↦ strokes_in tongue text; None ↦ [])
+
+changing : Tones × Bool × Message → Element Message
+  t, is_copied, message ↦ (subtle t icons.copy True message) {
+      children = [is_copied ▷ (
+          True  ↦ keyed "done" (swapping_in (icon icons.check 16.0 t.muted));
+          False ↦ keyed "copy" (swapping_out (icon icons.copy 16.0 t.muted)))]}
 
 cells : Tones × (Text → List Spot) × Passage × Bool → Element Message
   t, spots, p, is_first ↦ (box

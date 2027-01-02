@@ -13,7 +13,9 @@ use client/icons (icon, whole)
 use client/lamp (lamp)
 use client/portrait (portrait)
 use client/parts (
-    full, none, column, filling, growing, at, behind, same, pressing, floating, voiced, acting)
+    full, none, column, filling, growing, at, behind, same, pressing, floating, keyed, voiced,
+    acting)
+use client/moving (swapping_in, swapping_out, turning)
 use client/notices/rail_notices (rail_notices)
 use client/notices/warnings (Search)
 use client/pages/pages (Page)
@@ -35,6 +37,7 @@ use std/data/list (flat_map, numbered)
 use std/number/float (minimum)
 use std/text/text (characters, from_characters)
 use text/paragraph (Flowing)
+use text/spacing (trimmed)
 use vector/drawing (Drawing)
 
 Berth = Berth {left : F64, wide : F64}
@@ -197,7 +200,7 @@ searching : Tones × State × Berth → Element Message
           margin = Sides (Pixels berth.left) none none none,
           shrink = 0.0,
           align = Centred})
-      [lead (indicator t state.query), query_field t state t.text]
+      [lead (indicator t state), query_field t state t.text]
 
 query_field : Tones × State × Colour → Element Message
   t, state, ink ↦ (box
@@ -220,9 +223,18 @@ query_field : Tones × State × Colour → Element Message
               picks = Some (picking t),
               caret = Some (Solid t.muted)})}
 
-indicator : Tones × Text → Element Message
-  t, ""  ↦ icon icons.search 16.0 t.muted
-  t, _   ↦ voiced (pressing (icon icons.x 16.0 t.muted) (Looked "")) "Clear search"
+indicator : Tones × State → Element Message
+  t, state ↦ box (frame {width = Pixels 16.0, height = Pixels 16.0, shrink = 0.0}) [(
+          state.search,
+          trimmed state.query)
+      ▷ (
+          (Searching, _) ↦ keyed "spinner"
+              (swapping_in
+                  (box (frame {shrink = 0.0}) [turning (icon icons.loader 16.0 t.muted) 16.0]));
+          (_, "")        ↦ keyed "glass" (swapping_out (icon icons.search 16.0 t.muted));
+          _              ↦ keyed "clear"
+              (swapping_in
+                  (voiced (pressing (icon icons.x 16.0 t.muted) (Looked "")) "Clear search")))]
 
 lead : Element Message → Element Message
   inside ↦ box

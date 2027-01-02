@@ -43,7 +43,7 @@ use client/pages/settings/about/state (AboutMessage)
 use client/pages/settings/account/state as account
 use client/pages/settings/engines/commands (EngineCommand)
 use client/pages/settings/engines/state (EnginesMessage)
-use client/pages/settings/state (awaits_folder, holds_escape, runs_daemon, SettingsMessage)
+use client/pages/settings/state (holds_escape, runs_daemon, SettingsMessage)
 use client/pages/settings/state as settings
 use client/pages/usage/state as usage
 use client/entry/state as entering
@@ -268,8 +268,8 @@ no_mention : Mention = Mention "" None None 0 ToSection 0 None None
 first : State = State True nobody (Obj []) no_book Starting empty nothing_kept empty None Shut empty
     empty empty None False None 0 "" [] (Searched Complete) quiet [] None pages.first False 0 None
     None None None no_album None empty 0 utc untouched [] no_lineup None no_tools None no_mention
-    None False (folds.unfolded 1518.0) [] False None None None 0.0 (0.0, 0.0) Outlined None
-    None entering.first reaches.here False silent
+    None False (folds.unfolded 1518.0) [] False None None None 0.0 (0.0, 0.0) Outlined None None
+    entering.first reaches.here False silent
 
 visited : State × Page → State × List Errand
   state, page ↦ paged (state {menu = Shut}) (pages.opened state.pages state.book page)
@@ -855,10 +855,7 @@ taken : State × Message → State × List Errand
   state, Received                       ↦ (received state, [])
   state, Housed project                 ↦ (state {project = Some project, menu = Shut}, [])
   state, Sought                         ↦ (state {menu = Shut}, [PickProject])
-  state, Founded path                   ↦ state.settings ∧ awaits_folder state.pages.settings ▷ (
-      True  ↦ paged state
-          (pages.step state.pages state.book state.now (ToSettings (InAbout (FolderChosen path))));
-      False ↦ (state, [Found path]))
+  state, Founded path                   ↦ (state, [Found path])
   state, Dismissed                      ↦ state.enlarged ≠ None ▷ (
       True  ↦ (state {enlarged = None}, []);
       False ↦ dismissed state)
@@ -902,8 +899,7 @@ taken : State × Message → State × List Errand
       paged state (pages.step state.pages state.book state.now message)
   state, Preferring key value           ↦
       preferring (state {pages = pages.rolled_up state.pages}) key value
-  state, Looked query                   ↦
-      (state {query, search = Searched Complete}, [LookUp query])
+  state, Looked query                   ↦ (state {query, search = sought query}, [LookUp query])
   state, Amended thread change          ↦ (
       state {
           menu = Shut,
@@ -949,6 +945,9 @@ taken : State × Message → State × List Errand
       entered_at state (entering.step state.entry state.pages.settings.account state.book message)
   state, Copied key text                ↦
       (state {menu = Shut, copied = Some key}, [PutOnBoard text, Rest key])
+
+sought : Text → Search
+  query ↦ trimmed query ▷ ("" ↦ Searched Complete; _ ↦ Searching)
 
 switch_here : State × Config → Maybe Switch
   state, config ↦ state.place ▷ (
