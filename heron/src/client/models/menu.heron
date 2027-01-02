@@ -1,4 +1,4 @@
-gives models_menu, model_trigger
+gives models_menu, model_trigger, mark
 
 use api/engine (EngineId, display_name)
 use api/model (Model)
@@ -13,7 +13,7 @@ use client/models/options (Dial, Choice, dials_of, details, applied, axis_label)
 use client/parts (full, none, column, growing, at, behind, same, pressing, floating)
 use client/shapes (ridge)
 use client/state (State, Menu, Message)
-use client/theme (Tones, accent, raised, rest_shade, veiled)
+use client/theme (Mode, Tones, accent, raised, rest_shade, veiled)
 use client/words as words
 use colour (Colour, in_bytes)
 use element (
@@ -55,7 +55,7 @@ mark : Tones × EngineId × F64 → Element Message
   t, engine, size ↦ engine ▷ (
       Claude      ↦ whole icons.claude size;
       Codex       ↦ icon icons.openai size t.text;
-      OpenCode    ↦ whole icons.opencode size;
+      OpenCode    ↦ whole (t.mode ▷ (Dark ↦ icons.opencode; Light ↦ icons.opencode_light)) size;
       Antigravity ↦ whole icons.antigravity size)
 
 models_menu : Tones × State × Maybe Config → Element Message

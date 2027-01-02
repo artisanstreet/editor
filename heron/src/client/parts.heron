@@ -1,4 +1,5 @@
-gives full, none, column, filling, cover, at, blank, behind, same, pressing, growing, floating
+gives full, none, column, filling, cover, at, blank, behind, same, pressing, growing, floating,
+    below
 
 use element (Element, Content, Mark, Role, box)
 use geometry (Radii)
@@ -30,6 +31,10 @@ pressing : ∀ M. Element M × M → Element M
 
 same : F64 → Radii
   r ↦ Radii r r r r
+
+below : ∀ M. F64 × Element M → Element M
+  distance, element ↦
+      element {frame = element.frame {margin = Sides none (Pixels distance) none none}}
 
 floating : ∀ M. Element M → Element M
   element ↦ element {floats = True}
