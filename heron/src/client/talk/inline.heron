@@ -1,4 +1,4 @@
-gives Inline ⊎, inline, coloured, led_by, broken
+gives Inline ⊎, inline, coloured, led_by, broken, worn
 
 use client/files/icon (file_icon)
 use client/mentions/dressing (Spot, lit_runs)

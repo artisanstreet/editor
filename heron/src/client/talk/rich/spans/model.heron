@@ -1,5 +1,6 @@
 gives Timeline ⊎, Span ⊎, Lane ⊎, Marker ⊎, timeline_in, when_told, lasting
 
+use client/local (Local, day_told)
 use client/talk/rich/amounts (reading)
 use client/talk/rich/fields (Wrong, list_in, needed, or_else, perhaps, spoken, text_in)
 use client/talk/rich/scale (Domain, domain)
@@ -7,7 +8,7 @@ use std/data/list (any, find_first, flat_map, item, numbered, sorted_by, try_map
 use std/format/json (Json, json_text)
 use std/number/float (equal, is_finite, maximum, minimum, read_float)
 use std/text/text (characters, trim)
-use std/time/calendar (Day, day_at, day_number)
+use std/time/calendar (Day, day_number)
 use std/time/iso8601 (read_day)
 
 Time     = Moment F64 ⊎ Dated F64
@@ -175,12 +176,9 @@ domain_of_times : List F64 × Bool → Domain
       where low  = fold sizes 1.0e300 (so_far, size ↦ minimum so_far size),
             high = fold sizes (-1.0e300) (so_far, size ↦ maximum so_far size)
 
-when_told : Timeline × F64 → Text
-  line, size ↦ line.is_dated ▷ (
-      True  ↦ whole_part (floor (size + 0.5)) ▷ (
-          Some days ↦ day_at days ▷ (day ↦
-              decimal day.month ⧺ "/" ⧺ decimal day.day ⧺ "/" ⧺ decimal day.year);
-          None      ↦ "–");
+when_told : Local × Timeline × F64 → Text
+  local, line, size ↦ line.is_dated ▷ (
+      True  ↦ whole_part (floor (size + 0.5)) ▷ (Some days ↦ day_told local days; None ↦ "–");
       False ↦ reading size line.unit)
 
 lasting : Timeline × Span → Text

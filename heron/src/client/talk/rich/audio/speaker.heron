@@ -1,0 +1,125 @@
+gives speaker_view
+
+use client/carved (pill_face, sunken)
+use client/listening/state as tuning
+use client/listening/state (type Listening, type ListeningMessage)
+use client/listening/volume (percent_of)
+use client/icons as icons
+use client/icons (whole)
+use client/parts (behind, blank, column, floating, none, pressing, same)
+use client/shapes (pane, ridge, rimmed)
+use client/state (Message)
+use client/theme (Tones, black, link_ends, raised, sheet_shade, veiled)
+use colour (in_bytes)
+use element (Act, Element, Mark, Paint, Pointer, box, look)
+use flex (Pack)
+use geometry (Rect)
+use layout (Align, Frame, Length, Sides, frame)
+use plan (Stop)
+use role as roles
+use std/data/list (flat_map, zip)
+use vector/drawing (Drawing, tinted)
+
+edge = 36.0
+
+rail = 88.0
+
+speaker_view : Tones × Listening × Text → Element Message
+  t, listening, key ↦ (box (frame {width = Pixels edge, height = Pixels edge, shrink = 0.0})
+      (mute t level ∷ (listening.speaker = Some key ▷ (True ↦ [pill t key level]; False ↦ []))))
+      {
+          key = Some (key ⧺ " speaker"),
+          entered = Some (Listened (tuning.Neared key)),
+          exited = Some (Listened (tuning.Parted key)),
+          turned = Some (_ ↦ Listened tuning.Hushed),
+          struck = (stroke ↦ step_of level stroke.key ▷ (
+              Some message ↦ Some (Listened message);
+              None         ↦ None))}
+      where level = percent_of listening.volume
+
+step_of : ℤ × Text → Maybe ListeningMessage
+  level, name ↦ name ▷ (
+      "left"  ↦ Some (tuning.Louder (-5));
+      "down"  ↦ Some (tuning.Louder (-5));
+      "right" ↦ Some (tuning.Louder 5);
+      "up"    ↦ Some (tuning.Louder 5);
+      "home"  ↦ Some (tuning.Louder (0 - level));
+      "end"   ↦ Some (tuning.Louder (100 - level));
+      _       ↦ None)
+
+mute : Tones × ℤ → Element Message
+  t, level ↦ (pressing
+      (box
+          (frame {
+              width = Pixels edge,
+              height = Pixels edge,
+              shrink = 0.0,
+              align = Centred,
+              pack = AtMiddle})
+          [whole (tinted (horn level) (in_bytes t.text)) 22.0])
+      (Listened tuning.Hushed))
+      {look = (touch ↦ look {face = touch.hovered ▷ (True ↦ Some (pane t 6.4); False ↦ None)})}
+
+horn : ℤ → Drawing
+  level ↦ icons.speaker {
+      name = "speaker " ⧺ join (map heard (on ↦ on ▷ (True ↦ "1"; False ↦ "0"))) "",
+      shapes = flat_map (zip icons.speaker.shapes heard) (shape, on ↦ on ▷ (
+          True  ↦ [shape];
+          False ↦ []))}
+      where heard = [True, level > 0, level > 33, level > 66, level = 0]
+
+pill : Tones × Text × ℤ → Element Message
+  t, key, level ↦ floating
+      (box (column {width = Pixels edge, pinned = Some (Sides none Auto Auto (Pixels edge))}) [
+          (pressing
+              (box
+                  (column {
+                      width = Pixels edge,
+                      height = Pixels (rail + 32.0),
+                      shrink = 0.0,
+                      align = Centred,
+                      pack = AtMiddle})
+                  [
+                      behind (width, height ↦
+                          [Drafted (ridge t width height 18.0) (Rect 0.0 0.0 width height)]),
+                      slider t key level])
+              Stayed)
+              {
+                  look = (_ ↦ look {
+                      fill = Some (raised t t.sheet 1.0),
+                      radii = same 18.0,
+                      halos = sheet_shade t})},
+          blank edge 24.0])
+
+slider : Tones × Text × ℤ → Element Message
+  t, key, level ↦ (box (frame {width = Pixels 32.0, height = Pixels rail, shrink = 0.0}) [
+      (box
+          (frame {
+              pinned = Some (Sides (Pixels 11.5) (Pixels (-2.5)) (Pixels 11.5) (Pixels (-2.5)))})
+          [])
+          {look = (_ ↦ look {fill = Some (Solid black), radii = same 4.5, halos = sunken t})},
+      behind (width, height ↦ filled t (float level / 100.0) width height)])
+      {
+          key = Some (key ⧺ " volume"),
+          role = roles.Slider (float level) 0.0 100.0,
+          said = roles.unsaid {name = "Volume"},
+          pressed = Some Stayed,
+          tracks = Some followed}
+
+followed : Pointer → Message
+  Pointer (_, y) (_, height) act _ ↦ act ▷ (
+      Pressing _ ↦ Listened (tuning.Raised y height False);
+      Pulling    ↦ Listened (tuning.Raised y height False);
+      Releasing  ↦ Listened (tuning.Raised y height True);
+      _          ↦ Stayed)
+
+filled : Tones × F64 × F64 × F64 → List Mark
+  t, share, width, height ↦ [
+      Plate (Rect (width / 2.0 - 2.0) top 4.0 (height - top)) (same 2.0)
+          (Slope (0.5, 1.0) (0.5, 0.0) (Stop 0.0 (in_bytes from)) (Stop 1.0 (in_bytes until))),
+      Drafted (pill_face 16.0 16.0 5.0) grip,
+      Drafted (rimmed t (rim, rim) 16.0 16.0 5.0) grip]
+      where (from, until) = link_ends t,
+            rim           = veiled until 0.8,
+            top           = height * (1.0 - share),
+            grip          = Rect (width / 2.0 - 8.0) (top - 8.0) 16.0 16.0

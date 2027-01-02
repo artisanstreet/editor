@@ -11,7 +11,7 @@ use client/pages/settings/kit (Weight, Face, button)
 use client/parts (full, none, column, growing, cover, behind, below, same, pressing, voiced)
 use client/shapes (ridge)
 use client/state (State, Message)
-use client/talk/bulletins (moment)
+use client/local (time_and_date)
 use client/theme (Tones, raised, rest_shade, stack_shade)
 use client/words as words
 use colour (Colour)
@@ -81,7 +81,7 @@ noticed : Tones × State × Thread × Warning × Bool → Element Message
       (warning ▷ (
           Restarting run due ↦ [
               titled "Restart scheduled" (icon icons.clock 20.0 t.text),
-              told t ["This run resumes at ", moment state.zone due, "."],
+              told t ["This run resumes at ", time_and_date state.local due, "."],
               stretched
                   (button t "cancel restart" Primary (Words "Cancel scheduled restart") True
                       (Warned (CancelledRestart thread.id run due)))];

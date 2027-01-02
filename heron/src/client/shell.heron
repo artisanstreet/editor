@@ -23,6 +23,7 @@ use client/notices/warnings (WarningMessage)
 use client/notices/lost (arriving, lost)
 use client/overlays (overlays)
 use client/overview/panel (panel, has_room)
+use client/moving (loading_mark)
 use client/parts (
     full, none, column, filling, cover, behind, same, pressing, voiced, acting, unfolding_to, at)
 use client/pages/pages (Page)
@@ -34,8 +35,8 @@ use client/sidebar/finder (finder)
 use client/sidebar/fold (Nudge)
 use client/shapes (sheet, seam, edged)
 use client/state (
-    State, Place, Menu, Message, inside_here, thread_here, is_reachable, mode_here, markers_here,
-    reading_mark)
+    State, Place, Menu, Message, inside_here, thread_here, is_reachable, is_loading, mode_here,
+    markers_here, reading_mark)
 use client/talk/announcing (announced)
 use client/talk/lines (lines)
 use client/talk/landing (Aim, landing)
@@ -226,12 +227,14 @@ sheeted : Tones × State × Thread → Element Message
 
 reading : Tones × State × Thread → Element Message
   t, state, thread ↦ box filling
-      ([transcript t state thread, announcer state thread]
+      ((is_loading state ▷ (
+              True  ↦ [awaiting t state thread];
+              False ↦ [transcript t state thread, announcer state thread]))
           ⧺ (inside_here state ▷ (
               Some _ ↦ [];
               None   ↦ [box
                   (column {
-                      pinned = Some (Sides none Auto none (Pixels 24.0)),
+                      pinned = Some (Sides none Auto none (Pixels (lift_in state.spread))),
                       align = Centred,
                       padding = Sides (Pixels 22.0) none (Pixels 22.0) none})
                   [composer t state]])))
@@ -245,6 +248,11 @@ announcer : State × Thread → Element Message
           said = roles.unsaid {
               live = True,
               name = state.book.page ▷ (Some page ↦ announced thread page state.now; None ↦ "")}}
+
+awaiting : Tones × State × Thread → Element Message
+  t, state, thread ↦ (box (column {pinned = Some cover, align = Centred, pack = AtMiddle}) [loading_mark
+      t icons.wordmark_stacked (is_calm state.preferences)])
+      {key = Some ("waiting for " ⧺ thread.id)}
 
 transcript : Tones × State × Thread → Element Message
   t, state, thread ↦ (box
@@ -286,6 +294,9 @@ summoned : State × book.Page × List Row × (List Row → List (Element Message
               False ↦ line));
           None     ↦ drawn rows);
       _                             ↦ drawn rows)
+
+lift_in : F64 × F64 → F64
+  (width, _) ↦ width > 0.0 ∧ width < 640.0 ▷ (True ↦ 16.0; False ↦ 24.0)
 
 ending : F64 → F64
   composer_height ↦ maximum 192.0 (composer_height + 40.0) - 1.0

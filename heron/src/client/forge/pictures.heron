@@ -1,17 +1,20 @@
-gives shot_of, shot_in, opened, badge_from, picture_key, hash_in, thumb_edge, wide_edge
+gives Developing, shot_of, shot_in, opened, unpacked, badge_from, picture_key, hash_in, thumb_edge,
+    wide_edge
 
-use client/album (Shot, Badge)
+use client/album (Shot, Badge, Frame, Portrait)
 use client/badges/wash (painted)
 use client/forge/link (Link, Linking, asked, fetched)
 use client/forge/sources (content_at)
 use client/theme (Mode)
 use json (text_at)
 use std/format/json (Json)
-use photo (Photo, photo)
+use photo (Photo, photo, Pixels)
+use pictures (Pictures, Reel, decode)
+use std/data/list (numbered)
 use std/compress/output (BadPack)
 use std/format/gif as gif
 use std/format/jpeg as jpeg
-use std/format/picture (Picture, raster)
+use std/format/picture (Picture)
 use std/format/png as png
 use std/format/webp as webp
 use std/text/text (split_once, without_start)
@@ -30,13 +33,32 @@ hash_in : Text → Maybe Text
       Some rest ↦ split_once rest "?" ▷ (Some (hash, _) ↦ Some hash; None ↦ Some rest);
       None      ↦ None)
 
-shot_of : Link × Text → Task Shot needs Linking
-  link, key ⇒ ⇒ content_at link key ▷ (content ↦ shot_in key content; ✗ why ↦ Missed why)
+ports Developing = Linking, Pictures
 
-shot_in : Text × Array Byte → Shot
-  key, content ↦ unpacked content ▷ (
-      Some found ↦ Got (photo key found) (is_opaque found);
-      None       ↦ Missed "Couldn't decode image")
+most_side = 4096
+
+most_bytes = 64 * 1024 * 1024
+
+shot_of : Link × Text → Task Shot needs Developing
+  link, key ⇒ ⇒ content_at link key ▷ (content ⇒ shot_in key content; ✗ why ⇒ answer (Missed why))
+
+shot_in : Text × Array Byte → Task Shot needs Pictures
+  key, content ⇒ ⇒ decode content most_side most_bytes ▷ (
+      reel  ↦ portrait_of key reel;
+      ✗ why ↦ Missed why)
+
+portrait_of : Text × Reel → Shot
+  key, reel ↦ frames ▷ (
+      []        ↦ Missed "Couldn't decode image";
+      first ∷ _ ↦ Got (Portrait first.photo frames reel.loops reel.natural reel.is_solid))
+      where (frames, _) = fold (numbered reel.frames) ([], 0.0) ((done, since), (n, one) ↦
+                since + float one.lasts / 1000.0 ▷ (until ↦ (
+                done
+                    ⧺ [Frame
+                        (Photo (n = 0 ▷ (True ↦ key; False ↦ key ⧺ " " ⧺ decimal n)) reel.width
+                            reel.height (Held one.pixels))
+                        until],
+                until)))
 
 unpacked : Array Byte → Maybe Picture
   content ↦ opened content ▷ (found ↦ Some found; ✗ _ ↦ None)
@@ -50,18 +72,6 @@ opened : Array Byte → Picture ✗ BadPack
 starts : Array Byte × Array Byte → Bool
   content, head ↦
       #content > 2 ∧ item_at content 0 = item_at head 0 ∧ item_at content 1 = item_at head 1
-
-is_opaque : Picture → Bool
-  found ↦ raster found ▷ (p ↦ p.channels ▷ (
-      4 ↦ all_full p.pixels 4 p.sample_size 0;
-      2 ↦ all_full p.pixels 2 p.sample_size 0;
-      _ ↦ True))
-
-all_full : Array Byte × ℤ × ℤ × ℤ → Bool
-  trust finishes
-  src, channels, size, at  ↦
-      last ≥ #src ∨ item_at src last = 255 ∧ all_full src channels size (at + channels * size)
-      where last = at + (channels - 1) * size
 
 badge_from : Link × Text → Task (Badge × Bool) needs Linking
   link, project ⇒

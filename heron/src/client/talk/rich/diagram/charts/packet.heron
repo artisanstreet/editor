@@ -1,0 +1,27 @@
+gives packet_in
+
+use client/talk/rich/diagram/graph/drawn (scene_of)
+use client/talk/rich/diagram/graph/model (Box, Form, Graph, Kind, Tip, Way, bare, blank, linked)
+use client/talk/rich/diagram/scene (Scene)
+use client/talk/rich/diagram/source (Unread, calm, sheeted, unquoted)
+use std/data/list (flat_map, numbered, rest_of, zip)
+use std/text/text (split_once, starts_with, trim)
+
+packet_in : Text → Scene ✗ Unread
+  text ↦ scene_of (chained (flat_map (sheeted text) field_in))
+
+field_in : Text → List Text
+  line ↦ starts_with (calm line) "packet" ∨ starts_with (calm line) "title" ▷ (
+      True  ↦ [];
+      False ↦ split_once line ":" ▷ (
+          None                ↦ [];
+          Some (range, label) ↦ (trim range, unquoted label) ▷ (
+              ("", _)      ↦ [];
+              (bits, "")   ↦ [bits];
+              (bits, name) ↦ [bits ⧺ "\n" ⧺ name])))
+
+chained : List Text → Graph
+  fields ↦ (blank Flow Across) {
+      boxes = boxes,
+      links = map (zip boxes (rest_of boxes)) (a, b ↦ (linked a.id b.id None) {end = Blunt})}
+      where boxes = map (numbered fields) (n, label ↦ Box (decimal n) label Square bare)

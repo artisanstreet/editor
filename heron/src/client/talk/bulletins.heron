@@ -1,15 +1,11 @@
-gives Bulletin ⊎, Tint ⊎, Sign ⊎, Recovery ⊎, Ailment ⊎, Remedy ⊎, Piece ⊎, diagnosed, notified,
-    compaction_failed, moment
+gives Bulletin ⊎, Tint ⊎, Sign ⊎, Recovery ⊎, Ailment ⊎, Remedy ⊎, Piece ⊎, diagnosed, notified
 
 use api/engine (EngineId, display_name)
 use content (Content, inline_text)
 use item (ErrorKind, NoticeKind, ServerIssue, ServerOrigin)
 use std/data/list (any, flat_map)
 use std/text/text (holds, lower, split_once, starts_with)
-use std/time/calendar (Day, day_number)
-use client/pages/usage/story (dated)
-use std/time/instant (instant_from_milliseconds)
-use std/time/zone (Zone, civil_at)
+use client/local (Local, time_and_date)
 use text/spacing (trimmed)
 
 Recovery = Failing ⊎ Retrying ⊎ Retried ⊎ Recovered
@@ -61,8 +57,8 @@ told : Text × Text × Tint → Bulletin
 name_of : EngineId → Text
   engine ↦ engine ▷ (Claude ↦ "Claude"; _ ↦ display_name engine)
 
-diagnosed : Ailment × Zone → Bulletin
-  a, zone ↦ a.problem ▷ (
+diagnosed : Ailment × Local → Bulletin
+  a, local ↦ a.problem ▷ (
       Api                  ↦ (a.is_retryable ▷ (
           True  ↦ told (name ⧺ " couldn’t finish this request")
               "This may be temporary. You can try again in a moment." Alarming;
@@ -72,7 +68,7 @@ diagnosed : Ailment × Zone → Bulletin
       Refusal              ↦ refused name (text_in a.why);
       UsageLimit resets_at ↦ told "Usage limit reached"
           (resets_at ▷ (
-              Some at ↦ name ⧺ " will reset at " ⧺ moment zone at ⧺ ".";
+              Some at ↦ name ⧺ " will reset at " ⧺ time_and_date local at ⧺ ".";
               None    ↦ "The reset time is unknown."))
           Warning;
       SignedOut            ↦ (told (name ⧺ " isn’t signed in")
@@ -97,13 +93,6 @@ refused : Text × Text → Bulletin
       where (summary, more) = split_once why "\n\n" ▷ (Some parts ↦ parts; None ↦ (why, "")),
             card            = (body, details ↦
                 (told (name ⧺ " refused this request") body Refusing) {sign = Shield, details})
-
-moment : Zone × ℤ → Text
-  zone, at ↦ civil_at zone (instant_from_milliseconds at) ▷ (civil ↦
-      padded civil.hour ⧺ ":" ⧺ padded civil.minute ⧺ " on " ⧺ dated (day_number civil.date))
-
-padded : ℤ → Text
-  n ↦ n < 10 ▷ (True ↦ "0" ⧺ decimal n; False ↦ decimal n)
 
 notified : EngineId × NoticeKind × Content → Maybe Bulletin
   engine, kind, content ↦ kind ▷ (
@@ -188,9 +177,6 @@ amount : ℤ → Text
       0      ↦ "Less than 0.1 GiB";
       tenths ↦
           decimal (tenths / 10) ⧺ (tenths mod 10 ▷ (0 ↦ ""; part ↦ "." ⧺ decimal part)) ⧺ " GiB")
-
-compaction_failed : Bulletin = told "The conversation couldn’t be summarized"
-    "There may be less room for new messages in this conversation." Warning
 
 test amount from "Rust's SystemNotice::from_notice, which rounds to tenths of a GiB"
   0           ↦ "Less than 0.1 GiB"

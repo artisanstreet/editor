@@ -135,7 +135,7 @@ pad : Tones × Handling × Chart × Text × Plot × Maybe ℤ × Maybe (F64 × F
               measured = sized handling key}
 
 followed : Chart × Text × Plot × Maybe (F64 × F64) × Pointer → BlockMessage
-  chart, key, plot, pull, Pointer (x, _) (width, _) act ↦ act ▷ (
+  chart, key, plot, pull, Pointer (x, _) (width, _) act _ ↦ act ▷ (
       Hovering   ↦ seen;
       Pressing 1 ↦ Pulled key (here, here);
       Pressing _ ↦ Unzoomed key;
@@ -190,7 +190,7 @@ slider : Tones × Chart × Plot × Text × Limit × F64 → Element Message
           (box (frame {height = Pixels 20.0, least_width = Pixels 80.0, grow = 1.0}) [behind
               (rail t (high > low ▷ (True ↦ (size - low) / (high - low); False ↦ 0.0)))])
               {
-                  tracks = Some (Pointer (x, _) (width, _) act ↦ Handled (act ▷ (
+                  tracks = Some (Pointer (x, _) (width, _) act _ ↦ Handled (act ▷ (
                       Hovering  ↦ Unpointed key;
                       Leaving   ↦ Unpointed key;
                       Releasing ↦ Unpointed key;

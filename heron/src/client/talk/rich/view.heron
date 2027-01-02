@@ -1,24 +1,23 @@
 gives block_view, pending_view, broken_view
 
-use client/icons as icons
-use client/icons (icon)
-use client/parts (column, full, growing, none, same)
+use client/parts (column, full, none)
 use client/state (Message, State)
+use client/talk/rich/audio/view (audio_view)
 use client/talk/rich/chart/view (chart_view)
 use client/talk/rich/compare/view (compare_view)
 use client/talk/rich/fence (Block, Envelope)
-use client/talk/rich/handling (Handling, BlockMessage, pointed_in)
+use client/talk/rich/handling (Handling)
 use client/talk/rich/heatmap/view (heatmap_view)
 use client/talk/rich/hierarchy/view (hierarchy_view)
+use client/talk/rich/model/view (model_view)
 use client/talk/rich/spans/view (spans_view)
-use client/talk/rich/notes (note_card)
+use client/talk/rich/problem (problem_card)
 use client/talk/rich/stats/view (stats_view)
-use client/theme (Tones, veiled)
+use client/theme (Tones)
 use client/words as words
 use colour (Colour)
-use element (Act, Element, Lettering, Paint, Pointer, box, look, phrase)
-use flex (Pack)
-use layout (Align, Frame, Length, Sides, even, frame, spaced)
+use element (Element, Lettering, box, phrase)
+use layout (Frame, Length, frame, spaced)
 use std/data/list (flat_map)
 use text/paragraph (Flowing)
 
@@ -34,8 +33,10 @@ drawn : Tones × State × Text × Text × Block → Element Message
       Plotted chart ↦ chart_view t handling key chart;
       Heated grid   ↦ heatmap_view t handling key grid;
       Nested tree   ↦ hierarchy_view t handling key tree;
-      Timed line    ↦ spans_view t handling key line;
-      Compared pair ↦ compare_view t state item key pair)
+      Timed line    ↦ spans_view t handling state.local key line;
+      Compared pair ↦ compare_view t state item key pair;
+      Played tracks ↦ audio_view t state item key tracks;
+      Modelled one  ↦ model_view t state item key one)
       where handling = state.handling
 
 said : Maybe Text × Lettering × Colour → List (Element Message)
@@ -49,28 +50,4 @@ pending_view : Tones × Text → Element Message
 broken_view : Tones × Handling × Text × Text × Text × Element Message → Element Message
   t, handling, key, kind, why, source ↦ box (spaced (column {width = full}) 6.0) [
       source,
-      (box (frame {width = full, padding = even 12.0, gap = Pixels 8.0, align = Leading}) [
-          box (frame {height = Pixels 20.0, align = Centred, shrink = 0.0}) [icon
-              icons.alert_triangle 16.0 (veiled t.danger 0.8)],
-          box (spaced (growing {flow = column.flow}) 8.0) [
-              phrase ("Couldn't draw this artisan-" ⧺ kind ⧺ " block.")
-                  ((words.within words.label t.danger) {flowing = Some Folded}),
-              box frame [details t key why (pointed_in handling key = Some 0)]]])
-          {look = (_ ↦ look {fill = Some (Solid (veiled t.danger 0.1)), radii = same 10.4})}]
-
-details : Tones × Text × Text × Bool → Element Message
-  t, key, why, is_pointed ↦ (box frame
-      (phrase "Details" (words.within words.caption t.muted)
-          ∷ (is_pointed ▷ (
-              False ↦ [];
-              True  ↦ [box
-                  (frame {
-                      width = full,
-                      pack = AtMiddle,
-                      pinned = Some (Sides none (Pixels 20.0) none Auto)})
-                  [note_card t (frame {width = Pixels 360.0}) [phrase why
-                      ((words.within words.caption t.text) {flowing = Some Folded})]]]))))
-      {
-          tracks = Some (Pointer _ _ act ↦ Handled (act ▷ (
-              Leaving ↦ Unpointed key;
-              _       ↦ Probed key 0)))}
+      problem_card t handling key ("Couldn't draw this artisan-" ⧺ kind ⧺ " block.") (Some why) []]

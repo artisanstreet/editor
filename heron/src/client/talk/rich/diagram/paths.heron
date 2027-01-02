@@ -1,4 +1,4 @@
-gives straight, curved, apart, nearer
+gives straight, curved, arced, apart, nearer
 
 use geometry (Point)
 use std/number/float (maximum, minimum)
@@ -29,3 +29,18 @@ apart : Point × Point → F64
 nearer : Point × Point × F64 → Point
   (ax, ay), (bx, by), by_much ↦ by_much / maximum 1.0e-6 (apart (ax, ay) (bx, by)) ▷ (t ↦
       (ax + (bx - ax) * t, ay + (by - ay) * t))
+
+arced : List Point × F64 → List Command
+  first ∷ rest, radius  ↦ Move first ∷ elbowed (first ∷ rest) radius
+  [], _                 ↦ []
+
+elbowed : List Point × F64 → List Command
+  shrinks points, _ ↦ #points
+  a ∷ b ∷ c ∷ rest, radius  ↦ Line (nearer b a radius)
+      ∷ Arc (radius, radius) 0.0 False (is_right a b c) (nearer b c radius)
+      ∷ elbowed (b ∷ c ∷ rest) radius
+  [_, last], _              ↦ [Line last]
+  _, _                      ↦ []
+
+is_right : Point × Point × Point → Bool
+  (ax, ay), (bx, by), (cx, cy) ↦ (bx - ax) * (cy - by) - (by - ay) * (cx - bx) > 0.0

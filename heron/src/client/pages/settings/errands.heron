@@ -8,6 +8,7 @@ use std/data/bytes (lossy_text)
 use std/data/list (drop)
 use std/system/file (link_target)
 use std/text/text (split)
+use client/local (Local, Locating, local_here)
 use client/pages/settings/browsers/state (Coded, code_in)
 use client/pages/settings/servers/returning as returning
 use client/pages/settings/servers/returning (Returning)
@@ -15,7 +16,7 @@ use client/pages/settings/servers/state (ServersErrand)
 use client/pages/settings/state (SettingsErrand, SettingsMessage)
 use std/format/json (Json)
 
-ports Reaching = Returning, sleep, now, read_bytes, write_bytes, link_target
+ports Reaching = Locating, Returning, sleep, now, read_bytes, write_bytes, link_target
 
 fetched : Link × (SettingsMessage → Task 𝟙) × SettingsErrand → Task (List SettingsMessage)
     needs Reaching
@@ -48,8 +49,8 @@ answered : Link × (Text × Text × Maybe Json) → Task Json ✗ Text needs Lin
 pairing : Link × (SettingsMessage → Task 𝟙) × ℤ → Task (List SettingsMessage) needs Reaching
   link, tell, turn ⇒
     answer ← sent link "POST" "/browsers/pair" (Obj []) ▷ (value ↦ Given value; ✗ why ↦ Denied why)
-    zone   ← "/etc/localtime" @ read_bytes ▷ (found ↦ Some found; ✗ _ ↦ None)
-    code   = coded_by answer zone
+    local  ← local_here ()
+    code   = coded_by answer local
     ← tell (PairingCoded turn code)
     ⇒ code ▷ (NoCode _ ↦ answer_with []; Code found ↦ lapsing turn found.expires_at)
 
@@ -62,9 +63,9 @@ lapsing : ℤ × ℤ → Task (List SettingsMessage) needs Reaching
     ← (until > at ▷ (True ↦ until - at; False ↦ 0)) @ sleep
     ! [PairingLapsed turn]
 
-coded_by : Answer × Maybe (Array Byte) → Coded
-  Denied why, _      ↦ NoCode why
-  Given value, zone  ↦ code_in value zone ▷ (
+coded_by : Answer × Local → Coded
+  Denied why, _       ↦ NoCode why
+  Given value, local  ↦ code_in value local ▷ (
       Some code ↦ Code code;
       None      ↦ NoCode "The answer from Forge couldn't be read.")
 

@@ -1,0 +1,56 @@
+gives is_stl, stl_faces
+
+use client/solids/mesh (Face, corner_at)
+use client/solids/space (V)
+use std/data/bytes (lossy_text)
+use std/data/list (flat_map, range, try_map)
+use std/data/words (OutsideBytes, load16, load32)
+use std/number/float (read_float)
+use std/number/integer (smaller)
+use std/text/text (holds, lines, starts_with, trim_start, words)
+
+short = "the STL file ends early"
+
+is_stl : Array Byte → Bool
+  content ↦ is_packed content ∨ is_spoken content
+
+is_packed : Array Byte → Bool
+  content ↦ load32 content 80 ▷ (count ↦ residue count * 50 + 84 = #content; ✗ OutsideBytes ↦ False)
+
+is_spoken : Array Byte → Bool
+  content ↦ lossy_text (part content 0 (smaller (#content) 1024)) ▷ (head ↦
+      starts_with (trim_start head) "solid" ∧ holds head "facet")
+
+stl_faces : Array Byte → List Face ✗ Text
+  content ↦ is_spoken content ∧ ¬ is_packed content ▷ (
+      True  ↦ spoken (flat_map (lines (lossy_text content)) (line ↦ words line ▷ (
+          "vertex" ∷ rest ↦ [rest];
+          _               ↦ [])));
+      False ↦ packed content ▷ (✗ OutsideBytes ✗ short))
+
+packed : Array Byte → List Face ✗ OutsideBytes
+  content ↦
+      try_map (range 0 (residue (load32 content 80) - 1)) (n ↦ packed_face content (96 + n * 50))
+
+packed_face : Array Byte × ℤ → Face ✗ OutsideBytes
+  content, at ↦ Face (corner_at (point content at)) (corner_at (point content (at + 12)))
+      (corner_at (point content (at + 24)))
+
+point : Array Byte × ℤ → V ✗ OutsideBytes
+  content, at ↦ V (real content at) (real content (at + 4)) (real content (at + 8))
+
+real : Array Byte × ℤ → F64 ✗ OutsideBytes
+  content, at ↦ double (single_of_bits (load32 content at))
+
+spoken : List (List Text) → List Face ✗ Text
+  a ∷ b ∷ c ∷ rest  ↦
+      Face (corner_at (named a)) (corner_at (named b)) (corner_at (named c)) ∷ spoken rest
+  []                ↦ []
+  _                 ✗ short
+
+named : List Text → V ✗ Text
+  [x, y, z]  ↦ V (amount x) (amount y) (amount z)
+  _          ✗ "an STL vertex needs three numbers"
+
+amount : Text → F64 ✗ Text
+  digits ↦ read_float digits ▷ (✗ _ ✗ ("`" ⧺ digits ⧺ "` is not a number"))

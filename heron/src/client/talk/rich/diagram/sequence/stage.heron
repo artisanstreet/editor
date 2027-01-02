@@ -52,7 +52,7 @@ staged : Script → Scene
           ⧺ flat_map (keep play.frames (frame ↦ frame.word ≠ "rect")) framed_part ⧺ play.notes
           ⧺ play.lines ⧺ flat_map script.actors (actor ↦ actor_box lanes actor tall 0.0)
           ⧺ flat_map script.actors (actor ↦ actor_box lanes actor tall floor))
-      50.0 10.5
+      (50.0, 10.0) (50.0, 11.0)
       where lanes = lanes_of script,
             tall  = fold script.actors 65.0 (most, actor ↦
                 maximum most ((said actor.label).height + 24.0)),
@@ -212,7 +212,6 @@ head : Point × Bool → Shape
 remarked : Map Text F64 × Play × Beside × List Text × Words → Play
   lanes, play, beside, about, words ↦ play {
       y = top + tall,
-      extra = 0.0,
       low = maximum play.low (top + tall),
       open = touched play.open (top + step_by / 2.0) (top + tall) (x + 11.0) (x + wide - 4.0),
       notes = play.notes ⧺ folded (Rect x top wide tall)
@@ -220,7 +219,7 @@ remarked : Map Text F64 × Play × Beside × List Text × Words → Play
       where at     = map about (id ↦ lane lanes id),
             start  = first at ▷ (Some found ↦ found; None ↦ 0.0),
             (a, b) = fold at (start, start) ((a, b), one ↦ (minimum a one, maximum b one)),
-            top    = play.y + play.extra + 10.0,
+            top    = play.y + 10.0,
             tall   = words.height + 15.4,
             usual  = maximum (words.width + 30.0) actor_width,
             wide   = beside = Over ∧ #about > 1 ▷ (

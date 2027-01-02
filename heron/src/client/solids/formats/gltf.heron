@@ -1,0 +1,363 @@
+gives is_gltf, gltf_faces
+
+use client/solids/mesh (Corner, Face)
+use client/solids/space (
+    M, V, matrix, moved, normals_of, quaternion, shifting, steered, still, stretching, then, unit)
+use json (at, items_at, read, text_at)
+use std/data/array (array_of)
+use std/data/bytes (lossy_text)
+use std/data/list (any, drop, flat_map, flatten, numbered, range, take, try_map)
+use std/data/words (OutsideBytes, load16, load32)
+use std/encoding/base64 (from_base64)
+use std/format/json (Json)
+use std/number/float (read_float)
+use std/number/integer (smaller)
+use std/text/text (holds, split_once, starts_with, trim_start, without_start, ends_with)
+
+File   = File {root : Json, buffers : Array (Array Byte)}
+View   = View {content : Array Byte, at : ℤ, size : ℤ, stride : Maybe ℤ}
+Column = Column {
+    view : Maybe View,
+    at : ℤ,
+    count : ℤ,
+    kind : ℤ,
+    lanes : ℤ,
+    is_share : Bool,
+    spec : Json}
+
+is_gltf : Array Byte → Bool
+  content ↦ is_glb content ∨ is_json (lossy_text (part content 0 (smaller (#content) 1024)))
+
+is_json : Text → Bool
+  head ↦ starts_with (trim_start head) "{" ∧ holds head "\"asset\""
+
+is_glb : Array Byte → Bool
+  content ↦ #content > 4 ∧ lossy_text (part content 0 4) = "glTF"
+
+gltf_faces : Array Byte → List Face ✗ Text
+  content ↦
+      opened content ▷ ((text, blob) ↦
+      read text
+      ▷ (✗ _ ✗ "Invalid glTF: the JSON does not parse")
+      ▷ (root ↦
+          File root (array_of (try_map (listed root "buffers") (buffer_in blob (#content))))
+          ▷ (file ↦ fold_columns file ▷ (_ ↦ scene_faces file))))
+
+opened : Array Byte → (Text × Maybe (Array Byte)) ✗ Text
+  content ↦ is_glb content ▷ (
+      False ↦ (lossy_text content, None);
+      True  ↦ declared content = #content ▷ (
+          False ✗ "GLB declared length does not match its bytes";
+          True  ↦ unwrapped content ▷ (✗ OutsideBytes ✗ "GLB header is truncated")))
+
+declared : Array Byte → ℤ
+  content ↦ word content 8 ▷ (✗ OutsideBytes ↦ -1)
+
+unwrapped : Array Byte → (Text × Maybe (Array Byte)) ✗ OutsideBytes
+  content ↦ word content 12 ▷ (size ↦ 20 + size > #content ▷ (
+      True  ✗ OutsideBytes;
+      False ↦ (
+          lossy_text (part content 20 size),
+          28 + size ≤ #content ▷ (
+              True  ↦ word content (20 + size) ▷ (more ↦ 28 + size + more ≤ #content ▷ (
+                  True  ↦ Some (part content (28 + size) more);
+                  False ↦ None));
+              False ↦ None))))
+
+word : Array Byte × ℤ → ℤ ✗ OutsideBytes
+  content, place ↦ residue (load32 content place)
+
+listed : Json × Text → List Json
+  value, name ↦ items_at value name ▷ (Some all ↦ all; None ↦ [])
+
+whole_at : Json × Text → Maybe ℤ
+  value, name ↦ at value name ▷ (Whole n ↦ Some n; _ ↦ None)
+
+sized_at : Json × Text × ℤ → ℤ
+  value, name, usual ↦ whole_at value name ▷ (Some n ↦ n; None ↦ usual)
+
+real_in : Json → F64
+  value ↦ value ▷ (Whole n ↦ float n; Num digits ↦ read_float digits ▷ (✗ _ ↦ 0.0); _ ↦ 0.0)
+
+reals_at : Json × Text → List F64
+  value, name ↦ map (listed value name) real_in
+
+buffer_in : Maybe (Array Byte) × ℤ → (Json → Array Byte ✗ Text)
+  blob, room ↦ (spec ↦
+      sized_at spec "byteLength" 0 ▷ (size ↦ size > room ▷ (
+          True  ✗ "glTF buffer cannot fit in this self-contained file";
+          False ↦ (text_at spec "uri" ▷ (
+                  None     ↦ blob ▷ (Some found ↦ found; None ✗ "GLB binary buffer is missing");
+                  Some uri ↦ embedded uri))
+              ▷ (found ↦ #found < size ▷ (
+                  True  ✗ "glTF buffer is shorter than declared";
+                  False ↦ found)))))
+
+embedded : Text → Array Byte ✗ Text
+  uri ↦ without_start uri "data:" ▷ (
+      None      ✗ "glTF buffer `" ⧺ uri ⧺ "` is external; use a self-contained .glb";
+      Some data ↦ split_once data "," ▷ (
+          None                ✗ "Invalid glTF data URI";
+          Some (header, body) ↦ ends_with header ";base64" ▷ (
+              False ✗ "glTF buffer data URI must be base64";
+              True  ↦ from_base64 body ▷ (✗ _ ✗ "Invalid glTF buffer"))))
+
+named : Json × Text × ℤ → Maybe Json
+  root, name, n ↦ n < 0 ▷ (
+      True  ↦ None;
+      False ↦ drop (listed root name) n ▷ (found ∷ _ ↦ Some found; [] ↦ None))
+
+view_at : File × Maybe ℤ → Maybe View
+  _, None           ↦ None
+  file, Some place  ↦ named file.root "bufferViews" place ▷ (
+      None      ↦ None;
+      Some spec ↦ sized_at spec "buffer" 0 ▷ (buffer ↦ 0 ≤ buffer ∧ buffer < #file.buffers ▷ (
+          False ↦ None;
+          True  ↦ Some
+              (View (item_at file.buffers buffer) (sized_at spec "byteOffset" 0)
+                  (sized_at spec "byteLength" 0) (whole_at spec "byteStride")))))
+
+column_in : File × Json → Column
+  file, spec ↦ Column {
+      view = view_at file (whole_at spec "bufferView"),
+      at = sized_at spec "byteOffset" 0,
+      count = sized_at spec "count" 0,
+      kind = sized_at spec "componentType" 0,
+      lanes = text_at spec "type" ▷ (
+          Some "SCALAR" ↦ 1;
+          Some "VEC2"   ↦ 2;
+          Some "VEC3"   ↦ 3;
+          Some "VEC4"   ↦ 4;
+          Some "MAT2"   ↦ 4;
+          Some "MAT3"   ↦ 9;
+          Some "MAT4"   ↦ 16;
+          _             ↦ 1),
+      is_share = at spec "normalized" ▷ (Flag True ↦ True; _ ↦ False),
+      spec}
+
+fold_columns : File → List Column ✗ Text
+  file ↦ try_map (numbered (listed file.root "accessors")) (n, spec ↦
+      column_in file spec ▷ (column ↦ is_sound file column ▷ (
+          True  ↦ column;
+          False ✗ "glTF accessor " ⧺ decimal n ⧺ " does not fit its buffer view")))
+
+is_sound : File × Column → Bool
+  file, c ↦ c.view ▷ (
+      Some view ↦ fits view c.at c.count (c.lanes * bytes_of c.kind) ∧ sparse_fits file c;
+      None      ↦ at c.spec "sparse" ≠ Null
+          ∧ c.count * c.lanes * bytes_of c.kind ≤ 67108864
+          ∧ sparse_fits file c)
+
+sparse_fits : File × Column → Bool
+  file, c ↦ at c.spec "sparse" ▷ (
+      Null ↦ True;
+      spec ↦ sized_at spec "count" 0 ▷ (count ↦
+          count ≤ c.count
+              ∧ part_fits file (at spec "indices") count
+                  (bytes_of (sized_at (at spec "indices") "componentType" 0))
+              ∧ part_fits file (at spec "values") count (c.lanes * bytes_of c.kind)))
+
+part_fits : File × Json × ℤ × ℤ → Bool
+  file, spec, count, width ↦ view_at file (whole_at spec "bufferView") ▷ (
+      Some view ↦ fits view (sized_at spec "byteOffset" 0) count width;
+      None      ↦ False)
+
+fits : View × ℤ × ℤ × ℤ → Bool
+  view, from, count, width ↦ stride ≥ width
+      ∧ count > 0
+      ∧ from ≥ 0
+      ∧ view.at ≥ 0
+      ∧ view.at + view.size ≤ #view.content
+      ∧ from + width + (count - 1) * stride ≤ view.size
+      where stride = view.stride ▷ (Some found ↦ found; None ↦ width)
+
+bytes_of : ℤ → ℤ
+  5120  ↦ 1
+  5121  ↦ 1
+  5122  ↦ 2
+  5123  ↦ 2
+  _     ↦ 4
+
+numbers_in : File × Column → Array (List F64) ✗ OutsideBytes
+  file, c ↦ dense c ▷ (found ↦ at c.spec "sparse" ▷ (
+      Null ↦ array_of found;
+      spec ↦ patched (array_of found) (sparse_rows file c spec)))
+
+dense : Column → List (List F64) ✗ OutsideBytes
+  c ↦ c.view ▷ (
+      None      ↦ map (range 0 (c.count - 1)) (_ ↦ map (range 0 (c.lanes - 1)) (_ ↦ 0.0));
+      Some view ↦ rows_of view c.at c.count c.kind c.lanes c.is_share)
+
+rows_of : View × ℤ × ℤ × ℤ × ℤ × Bool → List (List F64) ✗ OutsideBytes
+  view, from, count, kind, lanes, is_share ↦ try_map (range 0 (count - 1)) (n ↦
+      try_map (range 0 (lanes - 1)) (lane ↦
+          number view.content (view.at + from + n * stride + lane * bytes_of kind) kind is_share))
+      where stride = view.stride ▷ (Some found ↦ found; None ↦ lanes * bytes_of kind)
+
+sparse_rows : File × Column × Json → List (ℤ × List F64) ✗ OutsideBytes
+  file, c, spec ↦ (
+          view_at file (whole_at (at spec "indices") "bufferView"),
+          view_at file (whole_at (at spec "values") "bufferView"))
+      ▷ (
+          (Some places, Some values) ↦ paired
+              (rows_of places (sized_at (at spec "indices") "byteOffset" 0) count
+                  (sized_at (at spec "indices") "componentType" 0) 1 False)
+              (rows_of values (sized_at (at spec "values") "byteOffset" 0) count c.kind c.lanes
+                  c.is_share);
+          _                          ↦ [])
+      where count = sized_at spec "count" 0
+
+paired : List (List F64) × List (List F64) → List (ℤ × List F64)
+  [place] ∷ places, row ∷ rows  ↦ (floored place, row) ∷ paired places rows
+  _, _                          ↦ []
+
+floored : F64 → ℤ
+  x ↦ whole_part x ▷ (Some n ↦ n; None ↦ -1)
+
+patched : Array (List F64) × List (ℤ × List F64) → Array (List F64)
+  rows, patches ↦ freeze (each_patched (thaw rows) patches)
+
+each_patched : (Array (List F64))¹ × List (ℤ × List F64) → (Array (List F64))¹
+  rows, []                  ↦ rows
+  rows, (n, row) ∷ patches  ↦ each_patched (put_at rows n row) patches
+
+number : Array Byte × ℤ × ℤ × Bool → F64 ✗ OutsideBytes
+  content, place, 5120, is_share  ↦ shared (signed (byte_at content place) 256) 127.0 is_share
+  content, place, 5121, is_share  ↦ shared (byte_at content place) 255.0 is_share
+  content, place, 5122, is_share  ↦
+      shared (signed (residue (load16 content place)) 65536) 32767.0 is_share
+  content, place, 5123, is_share  ↦ shared (residue (load16 content place)) 65535.0 is_share
+  content, place, 5125, _         ↦ float (word content place)
+  content, place, _, _            ↦ double (single_of_bits (load32 content place))
+
+byte_at : Array Byte × ℤ → ℤ
+  content, place ↦ residue (item_at content place)
+
+signed : ℤ × ℤ → ℤ
+  n, size ↦ n ≥ size / 2 ▷ (True ↦ n - size; False ↦ n)
+
+shared : ℤ × F64 × Bool → F64
+  n, most, True  ↦ float n / most
+  n, _, False    ↦ float n
+
+scene_faces : File → List Face ✗ Text
+  file ↦ named file.root "scenes" (sized_at file.root "scene" 0) ▷ (
+      Some scene ↦ walked file (map (reverse (places_at scene "nodes")) (n ↦ (n, still))) [] [];
+      None       ↦
+          flatten (try_map (listed file.root "meshes") (mesh ↦ mesh_faces file mesh still)))
+
+places_at : Json × Text → List ℤ
+  value, name ↦ flat_map (listed value name) (one ↦ one ▷ (Whole n ↦ [n]; _ ↦ []))
+
+walked : File × List (ℤ × M) × List ℤ × List (List Face) → List Face ✗ Text
+  trust finishes
+  _, [], _, done                        ↦ flatten done
+  file, (n, parent) ∷ rest, seen, done  ↦ any seen (one ↦ one = n) ▷ (
+      True  ✗ "glTF node " ⧺ decimal n ⧺ " occurs twice in one scene";
+      False ↦ named file.root "nodes" n ▷ (
+          None      ✗ "Invalid glTF: node " ⧺ decimal n ⧺ " is missing";
+          Some node ↦
+              then parent (place_of node) ▷ (world ↦
+              (whole_at node "mesh" ▷ (
+                  None       ↦ [];
+                  Some place ↦ named file.root "meshes" place ▷ (
+                      Some mesh ↦ mesh_faces file mesh world;
+                      None      ✗ "Invalid glTF: mesh " ⧺ decimal place ⧺ " is missing")))
+              ▷ (faces ↦
+                  walked file
+                      (map (reverse (places_at node "children")) (child ↦ (child, world)) ⧺ rest)
+                      (n ∷ seen) (faces ∷ done)))))
+
+place_of : Json → M
+  node ↦ matrix (reals_at node "matrix") ▷ (Some found ↦ found; None ↦ then (then shift turn) grow)
+      where shift = reals_at node "translation" ▷ ([x, y, z] ↦ shifting (V x y z); _ ↦ still),
+            turn  = reals_at node "rotation" ▷ ([x, y, z, w] ↦ quaternion x y z w; _ ↦ still),
+            grow  = reals_at node "scale" ▷ ([x, y, z] ↦ stretching (V x y z); _ ↦ still)
+
+mesh_faces : File × Json × M → List Face ✗ Text
+  file, mesh, world ↦ flatten (try_map (listed mesh "primitives") (one ↦ primitive file one world))
+
+primitive : File × Json × M → List Face ✗ Text
+  file, one, world ↦ (sized_at one "mode" 4, whole_at (at one "attributes") "POSITION") ▷ (
+      (mode, Some place) ↦ 4 ≤ mode ∧ mode ≤ 6 ▷ (
+          True  ↦ corners_in file one place world ▷ (corners ↦
+              cornered mode (order_in file one (#corners)) corners);
+          False ↦ []);
+      _                  ↦ [])
+
+column : File × Maybe ℤ × Text → Maybe (Array (List F64)) ✗ Text
+  _, None, _             ↦ None
+  file, Some place, why  ↦ named file.root "accessors" place ▷ (
+      None      ✗ why;
+      Some spec ↦ Some (numbers_in file (column_in file spec) ▷ (✗ OutsideBytes ✗ why)))
+
+order_in : File × Json × ℤ → List ℤ ✗ Text
+  file, one, count ↦ column file (whole_at one "indices") "glTF indices cannot be read" ▷ (
+      None       ↦ range 0 (count - 1);
+      Some found ↦ flat_map (range 0 (#found - 1)) (n ↦ map (item_at found n) floored))
+
+corners_in : File × Json × ℤ × M → Array Corner ✗ Text
+  file, one, place, world ↦ (
+          column file (Some place) "glTF positions cannot be read",
+          column file (whole_at (at one "attributes") "NORMAL") "glTF normals cannot be read",
+          column file (whole_at (at one "attributes") "COLOR_0") "glTF colors cannot be read")
+      ▷ ((places, normals, colours) ↦ places ▷ (
+          None       ↦ [];
+          Some found ↦ array_of
+              (map (range 0 (#found - 1)) (n ↦ Corner {
+                  place = vector (item_at found n) ▷ (Some v ↦ moved world v; None ↦ V 0.0 0.0 0.0),
+                  normal = picked normals n ▷ (Some v ↦ unit (steered around v); None ↦ None),
+                  colour = is_coloured colours ▷ (
+                      True  ↦ Some (stained (picked colours n) factor);
+                      False ↦ None)}))))
+      where around      = normals_of world,
+            material    = whole_at one "material",
+            is_coloured = (colours ↦ material ≠ None ∨ (colours ▷ (Some _ ↦ True; None ↦ False))),
+            factor      = (material ▷ (Some n ↦ named file.root "materials" n; None ↦ None)) ▷ (
+                Some found ↦ reals_at (at found "pbrMetallicRoughness") "baseColorFactor" ▷ (
+                    r ∷ g ∷ b ∷ _ ↦ V r g b;
+                    _             ↦ V 1.0 1.0 1.0);
+                None       ↦ V 1.0 1.0 1.0)
+
+picked : Maybe (Array (List F64)) × ℤ → Maybe V
+  Some rows, n  ↦ n < #rows ▷ (True ↦ vector (item_at rows n); False ↦ None)
+  None, _       ↦ None
+
+vector : List F64 → Maybe V
+  x ∷ y ∷ z ∷ _  ↦ Some (V x y z)
+  _              ↦ None
+
+stained : Maybe V × V → V
+  Some (V r g b), V x y z  ↦ V (r * x) (g * y) (b * z)
+  None, factor             ↦ factor
+
+cornered : ℤ × List ℤ × Array Corner → List Face ✗ Text
+  mode, order, corners ↦ try_map (threes mode order) ((a, b, c) ↦
+      Face (corner_of corners a) (corner_of corners b) (corner_of corners c))
+
+corner_of : Array Corner × ℤ → Corner ✗ Text
+  corners, n ↦ 0 ≤ n ∧ n < #corners ▷ (
+      True  ↦ item_at corners n;
+      False ✗ "glTF index points past its vertices")
+
+threes : ℤ × List ℤ → List (ℤ × ℤ × ℤ) ✗ Text
+  4, order            ↦ apart order []
+  mode, a ∷ b ∷ rest  ↦ chained mode a b rest True
+  _, _                ✗ "glTF triangle strip or fan has incomplete indices"
+
+apart : List ℤ × List (ℤ × ℤ × ℤ) → List (ℤ × ℤ × ℤ) ✗ Text
+  a ∷ b ∷ c ∷ rest, done  ↦ apart rest ((a, b, c) ∷ done)
+  [], done                ↦ reverse done
+  _, _                    ✗ "glTF triangle has incomplete indices"
+
+chained : ℤ × ℤ × ℤ × List ℤ × Bool → List (ℤ × ℤ × ℤ)
+  _, _, _, [], _                 ↦ []
+  5, a, b, c ∷ rest, is_even     ↦
+      (is_even ▷ (True ↦ (a, b, c); False ↦ (b, a, c))) ∷ chained 5 b c rest (¬ is_even)
+  mode, a, b, c ∷ rest, is_even  ↦ (a, b, c) ∷ chained mode a c rest (¬ is_even)
+
+test threes from "glTF 2.0, 3.7.2.1 mesh primitive modes"
+  (4, [0, 1, 2, 2, 1, 3])  ↦ [(0, 1, 2), (2, 1, 3)]
+  (5, [0, 1, 2, 3])        ↦ [(0, 1, 2), (2, 1, 3)]
+  (6, [0, 1, 3, 2])        ↦ [(0, 1, 3), (0, 3, 2)]
+  (4, [0, 1])              ✗ "glTF triangle has incomplete indices"

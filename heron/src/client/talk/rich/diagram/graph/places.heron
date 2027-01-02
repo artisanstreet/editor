@@ -1,4 +1,4 @@
-gives Seat ⊎, Room ⊎, Floor ⊎, Spacing ⊎, floor_of, note_place
+gives Seat ⊎, Room ⊎, Floor ⊎, Spacing ⊎, floor_of, note_place, seat_of
 
 use client/talk/rich/diagram/graph/model (
     Box, Form, Graph, Group, Kind, Link, Note, Tip, Way, Weight, is_across)
@@ -30,13 +30,15 @@ no_pads = Pads 0.0 0.0 0.0 0.0
 
 floor_of : Graph → Floor × Spacing
   graph ↦ (turned_round graph.way (level graph spacing seats None graph.way), spacing)
-      where seats   = map graph.boxes (box ↦ seated graph.kind box),
+      where seats   = map graph.boxes (box ↦ seat_of graph.kind box),
             spacing = spacing_of graph seats
 
-seated : Kind × Box → Seat
+seat_of : Kind × Box → Seat
   kind, box ↦ Seat box said (Rect 0.0 0.0 width height)
       where said            = kind ▷ (
                 Class ↦ measured_at box.label font (22.0 * font * 0.56) 1.275;
+                Grid  ↦ measured box.label 16.0;
+                Board ↦ measured box.label 16.0;
                 _     ↦ measured box.label font),
             (width, height) = sized kind box.form said
 
@@ -60,6 +62,7 @@ sized : Kind × Form × Words → F64 × F64
           Class       ↦ (width, maximum height (font * 6.5));
           Entity      ↦ (maximum width (table_of said font).width, height);
           Requirement ↦ (maximum width (font * 9.5), height);
+          Board       ↦ (maximum width (font * 11.0), maximum height (font * 2.6));
           _           ↦ (width, height)))
       where (along, down)  = form ▷ (
                 Stadium   ↦ (0.43, 0.5);
@@ -73,6 +76,8 @@ sized : Kind × Form × Words → F64 × F64
                     (30.0 * (any said.lines is_divider ▷ (True ↦ 0.85; False ↦ 0.4)), 12.0);
                 Entity      ↦ (31.5, 17.25);
                 Requirement ↦ (3.0, 15.0);
+                Grid        ↦ (15.0 * along, 5.25 * down);
+                Board       ↦ (69.0, 10.05);
                 State       ↦ (
                     maximum (font * 0.9) (said.width * 0.12),
                     maximum (font * 0.65) (said.height * 0.22))),

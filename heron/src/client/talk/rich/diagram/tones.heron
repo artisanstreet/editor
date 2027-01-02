@@ -1,0 +1,65 @@
+gives toned, contrasting
+
+use client/talk/rich/diagram/scene (Toning)
+use std/number/float (maximum, minimum)
+
+Triple = (F64 × F64 × F64)
+
+toned : Triple × List Toning → Triple
+  colour, steps ↦ coloured (fold steps (parts colour) stepped)
+
+contrasting : Triple → Triple
+  colour ↦ parts colour ▷ ((_, _, light) ↦ light < 55.0 ▷ (
+      True  ↦ (1.0, 1.0, 1.0);
+      False ↦ (0.058824, 0.090196, 0.164706)))
+
+stepped : Triple × Toning → Triple
+  (hue, full, light), step ↦ step ▷ (
+      Spun degrees                 ↦ (wrapped (hue + degrees), full, light);
+      Pulled to_full to_light by   ↦
+          (hue, share (full + (to_full - full) * by), share (light + (to_light - light) * by));
+      Forced to_hue least low high ↦ (to_hue, maximum full least, maximum low (minimum high light)))
+
+share : F64 → F64
+  value ↦ maximum 0.0 (minimum 100.0 value)
+
+wrapped : F64 → F64
+  hue ↦ hue - 360.0 * floor (hue / 360.0)
+
+parts : Triple → Triple
+  (red, green, blue) ↦
+      (maximum red (maximum green blue), minimum red (minimum green blue)) ▷ ((high, low) ↦
+      ((high + low) / 2.0, high - low) ▷ ((light, spread) ↦ spread ≤ 0.0 ▷ (
+          True  ↦ (0.0, 0.0, light * 100.0);
+          False ↦ (
+              60.0
+                  * (red ≥ high ▷ (
+                      True  ↦ (green - blue) / spread + (green < blue ▷ (True ↦ 6.0; False ↦ 0.0));
+                      False ↦ green ≥ high ▷ (
+                          True  ↦ (blue - red) / spread + 2.0;
+                          False ↦ (red - green) / spread + 4.0))),
+              100.0 * spread / (light > 0.5 ▷ (True ↦ 2.0 - high - low; False ↦ high + low)),
+              light * 100.0))))
+
+coloured : Triple → Triple
+  (hue, full, light) ↦ (lane 0.0, lane 8.0, lane 4.0)
+      where l    = light / 100.0,
+            a    = full / 100.0 * minimum l (1.0 - l),
+            lane = (from ↦
+                from + hue / 30.0 ▷ (raw ↦
+                raw - 12.0 * floor (raw / 12.0) ▷ (k ↦
+                l - a * maximum (-1.0) (minimum (minimum (k - 3.0) (9.0 - k)) 1.0))))
+
+bytes_of : Triple × List Toning → ℤ × ℤ × ℤ
+  (red, green, blue), steps ↦ toned (red / 255.0, green / 255.0, blue / 255.0) steps ▷ ((a, b, c) ↦
+      (byte a, byte b, byte c))
+
+byte : F64 → ℤ
+  share ↦ whole_part (floor (share * 255.0 + 0.5)) ▷ (Some n ↦ n; None ↦ 0)
+
+test bytes_of from "the section colours mermaid-rs-renderer gives"
+  ((2.0, 2.0, 2.0), [Spun 0.0, Pulled 60.0 55.0 0.4])    ↦ (71, 44, 44)
+  ((2.0, 2.0, 2.0), [Spun 180.0, Pulled 60.0 55.0 0.4])  ↦ (44, 71, 71)
+  ((2.0, 2.0, 2.0), [Spun 0.0, Pulled 60.0 55.0 0.4, Pulled 20.0 92.0 0.7])  ↦ (197, 166, 166)
+  ((255.0, 0.0, 0.0), [])                                ↦ (255, 0, 0)
+  ((10.0, 200.0, 90.0), [])                              ↦ (10, 200, 90)

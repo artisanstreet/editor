@@ -1,0 +1,126 @@
+gives audio_view
+
+use client/buttons (compact, faint, orb)
+use client/icons as icons
+use client/listening/state (
+    Listening,
+    Recording,
+    type ListeningMessage,
+    type Shown,
+    clock_face,
+    is_playing,
+    played_length,
+    shown_as,
+    shown_position,
+    turned_by)
+use client/listening/state as tuning
+use client/parts (column, full, growing, none)
+use client/state (Message, State, thread_id)
+use client/talk/rich/audio/model (Track, shown_name)
+use client/talk/rich/audio/rail (rail_view, still_rail)
+use client/talk/rich/audio/record (record_view)
+use client/talk/rich/audio/speaker (speaker_view)
+use client/talk/rich/handling (width_in)
+use client/talk/rich/media/source (source_key)
+use client/talk/rich/notes (sized)
+use client/talk/rich/problem (problem_card)
+use client/theme (Tones)
+use client/words as words
+use element (Element, Lettering, Paint, box, phrase, sliding)
+use layout (Align, Frame, Length, frame, spaced)
+use std/data/list (numbered)
+use std/data/map (find)
+use photo (Photo)
+use text/paragraph (Flowing)
+
+most_listed = 6
+
+row_height = 100.0
+
+audio_view : Tones × State × Text × Text × List Track → Element Message
+  t, state, item, key, tracks ↦ (#tracks > most_listed ▷ (
+      True  ↦ (box (column {width = full, height = Pixels (4.0 * row_height)}) [rows]) {
+          slides = Some sliding};
+      False ↦ rows))
+      {measured = sized state.handling key}
+      where rows = box (spaced (column {width = full}) 8.0)
+                (map (numbered tracks) (n, track ↦
+                    track_view t state item (key ⧺ " track " ⧺ decimal n)
+                        (width_in state.handling key 672.0) track))
+
+track_view : Tones × State × Text × Text × F64 × Track → Element Message
+  t, state, item, key, width, track ↦ box (spaced (column {width = full, shrink = 0.0}) 8.0)
+      ([box
+              (spaced (frame {width = full, align = Centred}) (is_compact ▷ (
+                  True  ↦ 12.0;
+                  False ↦ 16.0)))
+              [
+                  record_view t key (cover_of found) (turned_by state.listening source) is_spinning,
+                  box (spaced (growing {flow = column.flow}) 4.0) [
+                      phrase (shown_name track)
+                          (words.label {weight = Some 600, flowing = Some Trimmed}),
+                      controls t state key width (shown_name track) source found shown]]]
+          ⧺ (track.transcript ▷ (Some said ↦ [transcript t state key said]; None ↦ [])))
+      where source      = source_key (thread_id state) item track.source,
+            found       = find state.listening.recordings source,
+            shown       = shown_as state.listening source,
+            is_spinning = is_playing shown,
+            is_compact  = is_narrow width
+
+is_narrow : F64 → Bool
+  width ↦ width < 348.0
+
+cover_of : Maybe Recording → Maybe Photo
+  Some (Gathered _ _ cover)  ↦ cover
+  _                          ↦ None
+
+controls : Tones × State × Text × F64 × Text × Text × Maybe Recording × Shown → Element Message
+  t, state, key, width, name, source, found, shown ↦ found ▷ (
+      Some (Lost why)       ↦ problem_card t state.handling key ("Couldn't load " ⧺ name ⧺ ".")
+          (Some why) [compact t "Try again" (Regathered source)];
+      Some (Gathered _ _ _) ↦ box
+          (spaced (frame {width = full, align = Centred}) (is_narrow width ▷ (
+              True  ↦ 8.0;
+              False ↦ 12.0)))
+          (play_button t source shown
+              ∷ (shown ▷ (
+                  tuning.Broken why ↦
+                      [problem_card t state.handling key "Couldn't play audio." (Some why) []];
+                  _                 ↦ [timeline t source shown] ⧺ timing t width shown
+                      ⧺ [speaker_view t state.listening key])));
+      _                     ↦ phrase "Loading…" (words.within words.label t.muted))
+
+play_button : Tones × Text × Shown → Element Message
+  t, source, shown ↦ orb t
+      (shown ▷ (
+          tuning.Running _ _ ↦ icons.player_pause_filled;
+          tuning.Starting    ↦ icons.player_pause_filled;
+          _                  ↦ icons.player_play_filled))
+      (Listened (tuning.Toggled source))
+
+timeline : Tones × Text × Shown → Element Message
+  t, source, shown ↦ played_length shown ▷ (
+      Some duration ↦ duration > 0.0 ▷ (
+          True  ↦ rail_view t source (shown_position shown / duration);
+          False ↦ still_rail t 0.0);
+      None          ↦ still_rail t 0.0)
+
+timing : Tones × F64 × Shown → List (Element Message)
+  t, width, shown ↦ width < 288.0 ▷ (
+      True  ↦ [];
+      False ↦ clock_face shown (is_narrow width) ▷ (
+          Some told ↦ [phrase told (words.code {
+              size = Some 12.0,
+              tall = words.caption.tall,
+              ink = Some (Solid t.muted),
+              flowing = Some Lines})];
+          None      ↦ []))
+
+transcript : Tones × State × Text × Text → Element Message
+  t, state, key, said ↦ box (spaced (column {width = full, align = Leading}) 4.0)
+      (faint t (is_told ▷ (True ↦ "Hide transcript"; False ↦ "Show transcript"))
+              (Listened (tuning.Told key (¬ is_told)))
+          ∷ (is_told ▷ (
+              True  ↦ [phrase said ((words.within words.label t.text) {flowing = Some Folded})];
+              False ↦ [])))
+      where is_told = find state.listening.told key = Some True

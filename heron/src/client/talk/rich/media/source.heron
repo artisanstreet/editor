@@ -3,7 +3,7 @@ gives Source ⊎, source_of, source_key, picture_source, file_name
 use client/forge/pictures (wide_edge)
 use std/data/list (last)
 use std/encoding/percent (to_percent)
-use std/text/text (lower, split, split_once, starts_with, trim, without_start)
+use std/text/text (ends_with, lower, split, split_once, starts_with, trim, without_start)
 
 Source = Web Text ⊎ Embedded Text ⊎ Filed {path : Text, from_home : Bool} ⊎ Unreadable
 
@@ -43,8 +43,9 @@ source_key : Text × Text × Source → Text
 
 picture_source : Text × Text × Source → Text
   thread, item, source ↦ source ▷ (
-      Filed _ _ ↦ source_key thread item source ⧺ "&edge=" ⧺ decimal wide_edge;
-      _         ↦ source_key thread item source)
+      Filed path _ ↦ source_key thread item source
+          ⧺ (ends_with (lower path) ".gif" ▷ (True ↦ ""; False ↦ "&edge=" ⧺ decimal wide_edge));
+      _            ↦ source_key thread item source)
 
 file_name : Source → Text
   Filed path _  ↦ last (keep (split (last_part path "\\") "/") (part ↦ part ≠ "")) ▷ (

@@ -126,7 +126,7 @@ AccountMessage = Glimpsing
                ⊎ KeyCame ℤ Came
                ⊎ ChoosingPicture
                ⊎ PictureChosen (Maybe Text)
-               ⊎ Posed ℤ Crop
+               ⊎ PictureReady ℤ Crop
                ⊎ Unposed {turn : ℤ, told : Text, detail : Text}
                ⊎ Cropping ℤ ℤ ℤ
                ⊎ Faced Text (Maybe Photo)
@@ -471,7 +471,7 @@ taken : Account × AccountMessage → Account × List AccountErrand
           Some _ ↦ (
               next {portrait = Preparing (next.posing + 1), posing = next.posing + 1},
               [Pose path (next.posing + 1)])))
-  account, Posed turn crop                  ↦ is_preparing account turn ▷ (
+  account, PictureReady turn crop           ↦ is_preparing account turn ▷ (
       True  ↦ (chosen account crop, []);
       False ↦ (account, []))
   account, Unposed turn told detail         ↦ is_preparing account turn ▷ (

@@ -1,0 +1,26 @@
+gives Gathering, recording_of, recording_in
+
+use client/forge/link (Link, Linking)
+use client/forge/pictures (unpacked)
+use client/forge/sources (content_at)
+use client/listening/state (Recording)
+use photo (photo)
+use sound (Sound, facts)
+
+ports Gathering = Linking, Sound
+
+recording_of : Link × Text → Task Recording needs Gathering
+  link, key ⇒ ⇒ content_at link key ▷ (
+      content ⇒ recording_in key content;
+      ✗ why   ⇒ answer (Lost why))
+
+recording_in : Text × Array Byte → Task Recording needs Sound
+  key, content ⇒
+    found ← facts content ▷ (found ↦ Some found; ✗ _ ↦ None)
+    ! found ▷ (
+        None       ↦ Gathered content None None;
+        Some known ↦ Gathered content known.duration (known.artwork ▷ (
+            Some cover ↦ unpacked cover ▷ (
+                Some shown ↦ Some (photo ("cover of " ⧺ key) shown);
+                None       ↦ None);
+            None       ↦ None)))

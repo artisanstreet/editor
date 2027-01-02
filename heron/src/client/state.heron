@@ -1,8 +1,9 @@
 gives Panel ⊎, inside_here, mode_here, State ⊎, Turning ⊎, Place ⊎, Menu ⊎, Naming ⊎, Message ⊎,
     first, step, thread_here, thread_id, draft_here, config_here, project_here, enclosed_here,
-    is_busy, asks_here, asked_here, sheet_of, is_reachable, markers_here, reading_mark, shown_home,
-    queue_here, queues_here, interrupts_here, resumes_here, is_sending, hint_here, Reveal ⊎,
-    Mention ⊎, MentionAct ⊎, mentions_here, caret_put, vocabulary, palette_entries, can_dictate
+    Shortfall ⊎, shortfall_here, is_loading, is_busy, asks_here, asked_here, sheet_of, is_reachable,
+    markers_here, reading_mark, shown_home, queue_here, queues_here, interrupts_here, resumes_here,
+    is_sending, hint_here, Reveal ⊎, Mention ⊎, MentionAct ⊎, mentions_here, caret_put, vocabulary,
+    palette_entries, can_dictate
 
 use api/change (Change, Envelope)
 use api/engine (EngineId)
@@ -10,7 +11,12 @@ use api/thread (Config, Queued, Run, Thread, is_live, is_unread)
 use client/album (Album, Exhibit, Shot, no_album, awaiting, developed, exhibited, known_as)
 use client/forge/pictures (picture_key, thumb_edge)
 use client/talk/rich/handling (BlockMessage, Handling, handled, untouched)
-use client/talk/shots (keys_of)
+use client/talk/shots (Asset, assets_of, shots_in, sounds_in, sculpts_in, sketches_in)
+use client/viewing/state as viewing
+use client/viewing/state (type Looking)
+use client/sketches/state as sketching
+use client/sketches/state (type Sketches, type SketchMessage, none_drawn)
+use client/solids/state (type Solids, type SolidMessage, none_built, building, steered)
 use client/talk/targets (Target)
 use client/calm (is_calm)
 use client/desktop/viewing (type DeskErrand)
@@ -28,14 +34,17 @@ use client/drafts/submission (Outgoing, Goal, Timing, Parcel, parcel_from, item_
 use client/forge/book as books
 use client/forge/path (Path)
 use client/forge/book (
-    Book, News, no_book, stepped_inside, heard, turned_to, is_running, page_rows, first_position,
-    sent_from_here, taken_back, queued_in, can_queue, can_continue, is_interrupting)
+    Book, News, Missing, no_book, stepped_inside, heard, turned_to, is_running, page_rows,
+    first_position, sent_from_here, taken_back, queued_in, can_queue, can_continue, is_interrupting)
 use editing (between)
 use element (Drag)
 use client/finding (Hit)
 use client/preferences (DeviceTrouble)
 use client/overview/concerns (concerns)
 use client/overview/details as detailing
+use client/local (Local, foreign)
+use client/listening/state as tunes
+use client/listening/state (type Listening, type ListeningMessage, gathering, listened)
 use client/owner (Owner, nobody)
 use client/pages/pages as pages
 use client/pages/settings/places as places
@@ -58,7 +67,7 @@ use client/notices/reach (type Reach)
 use client/notices/warnings (Warnings, WarningMessage, Search, Gap, quiet, warned)
 use client/enclosures (
     Enclosure, Origin, Load, packed, Standing, landed, without, repacked, standing, Placing,
-    kept_in_text)
+    kept_in_text, twin_of, reminded)
 use client/forge/courier (Errand, Amendment, page_size)
 use client/mentions/marks (drawn, lists_only, mark_of, without_strangers, written)
 use client/mentions/catalog (
@@ -90,7 +99,6 @@ use std/data/list (flat_map, any, drop, find_first, numbered)
 use std/data/map (Map, empty, find, has, put, values)
 use std/data/map as maps
 use std/number/integer (smaller)
-use std/time/zone (Zone, utc)
 use std/text/text (replace)
 use text/mention (is_thread_title)
 use text/spacing (trimmed)
@@ -103,7 +111,9 @@ Menu       = Shut
            ⊎ AboutOwner
            ⊎ AboutThread {id : Text, at : F64 × F64}
            ⊎ AboutTint {value : Text, at : F64 × F64}
+           ⊎ AboutCopies {entries : List (Text × Text), at : F64 × F64}
            ⊎ AboutProject {id : Text, at : F64 × F64, is_sure : Bool}
+Shortfall  = Shortfall {thread : Text, missing : Missing, why : Text}
 Naming     = Naming {thread : Text, title : Text}
 State      = State {
     is_dark : Bool,
@@ -133,15 +143,20 @@ State      = State {
     settings : Bool,
     now : ℤ,
     trouble : Maybe Text,
+    shortfall : Maybe Shortfall,
     device_trouble : Maybe DeviceTrouble,
     copied : Maybe Text,
     lost : Maybe (Text × Text),
     album : Album,
     enlarged : Maybe Exhibit,
+    looking : Looking,
     enclosures : Map Text (List Enclosure),
     tickets : ℤ,
-    zone : Zone,
+    local : Local,
     handling : Handling,
+    listening : Listening,
+    solids : Solids,
+    sketches : Sketches,
     awaited : List Pending,
     lineup : Lineup,
     palette : Maybe Palette,
@@ -193,6 +208,7 @@ Message    = Heard News
            ⊎ Submitted
            ⊎ LinedUp
            ⊎ Untroubled
+           ⊎ TriedAgain
            ⊎ Resumed
            ⊎ Tended Tending
            ⊎ Shelf ShelfNews
@@ -250,9 +266,14 @@ Message    = Heard News
            ⊎ Ruled Text Decision
            ⊎ Followed Target
            ⊎ Enlarged (Maybe Exhibit)
+           ⊎ Beheld viewing.Deed
            ⊎ Redeveloped Text
-           ⊎ Zoned Zone
+           ⊎ Regathered Text
+           ⊎ AtHome Local
            ⊎ Handled BlockMessage
+           ⊎ Listened ListeningMessage
+           ⊎ Sculpted SolidMessage
+           ⊎ Diagrams SketchMessage
            ⊎ Composed F64
            ⊎ Spread (F64 × F64)
            ⊎ PanelTurned
@@ -278,9 +299,10 @@ no_mention : Mention = Mention "" None None 0 ToSection 0 None None
 
 first : State = State True nobody (Obj []) no_book Starting empty nothing_kept empty None Shut empty
     empty empty None False None 0 "" [] (Searched Complete) quiet [] None pages.first False 0 None
-    None None None no_album None empty 0 utc untouched [] no_lineup None no_tools None no_mention
-    None False (folds.unfolded 1518.0) [] False None None None 0.0 (0.0, 0.0) Outlined None None
-    entering.first reaches.here False voices.silent silent
+    None None None None no_album None viewing.unmoved empty 0 foreign untouched tunes.silent
+    none_built none_drawn [] no_lineup None no_tools None no_mention None False
+    (folds.unfolded 1518.0) [] False None None None 0.0 (0.0, 0.0) Outlined None None entering.first
+    reaches.here False voices.silent silent
 
 visited : State × Page → State × List Errand
   state, page ↦ paged (state {menu = Shut}) (pages.opened state.pages state.book page)
@@ -739,6 +761,7 @@ written_on : State × Message → Maybe ℤ
       Stashing       ↦ called;
       Restored _     ↦ called;
       Untroubled     ↦ called;
+      TriedAgain     ↦ called;
       Tended Save    ↦ called;
       Tended Discard ↦ called;
       _              ↦ None)
@@ -901,6 +924,7 @@ taken : State × Message → State × List Errand
       _                      ↦ (state, []))
   state, Tended act                     ↦ tended state act
   state, Untroubled                     ↦ (state {trouble = None}, [])
+  state, TriedAgain                     ↦ tried_again state
   state, GraceOver turn                 ↦ timed state (reaches.lapsed state.reach turn)
   state, Warned message                 ↦ (
       state {warnings = warned state.warnings message},
@@ -912,8 +936,12 @@ taken : State × Message → State × List Errand
       (state {unmarked = []}, map state.unmarked (project ↦ Identify project))
   state, PairingAgain                   ↦ paired_again state
   state, PairingFailed                  ↦ (state {reach = reaches.unpaired state.reach}, [])
-  state, Zoned zone                     ↦ (state {zone}, [])
+  state, AtHome local                   ↦ (state {local}, [])
   state, Handled message                ↦ (state {handling = handled state.handling message}, [])
+  state, Listened message               ↦ tuned state message
+  state, Sculpted message               ↦ (state {solids = steered state.solids message}, [])
+  state, Diagrams message               ↦
+      (state {sketches = sketching.steered state.sketches message}, [])
   state, Composed height                ↦ (state {composer_height = height}, [])
   state, Spread size                    ↦ (state {spread = size}, [])
   state, PanelTurned                    ↦
@@ -1048,9 +1076,15 @@ taken : State × Message → State × List Errand
       None     ↦ (state, []))
   state, TurnedTo item                  ↦ (state {asked = Some item}, [])
   state, Ruled item decision            ↦ sending state item (Decided decision)
-  state, Enlarged exhibit               ↦ develop (state {enlarged = exhibit}) (exhibit ▷ (
-      Some one ↦ exhibited one;
-      None     ↦ []))
+  state, Enlarged exhibit               ↦ enlarging state exhibit viewing.unmoved
+  state, Beheld deed                    ↦ state.enlarged ▷ (
+      None         ↦ (state, []);
+      Some exhibit ↦ viewing.looked exhibit state.looking deed ▷ (
+          Some (next, looking) ↦ enlarging state (Some next) looking;
+          None                 ↦ enlarging state None viewing.unmoved))
+  state, Regathered key                 ↦ gathering
+          (state.listening {recordings = maps.drop state.listening.recordings key}) [key]
+      ▷ ((listening, _) ↦ (state {listening}, [Gather key]))
   state, Redeveloped key                ↦
       (state {album = developed state.album key Awaited}, [Develop key])
   state, Followed (Page url)            ↦ (state, [Browse url])
@@ -1068,6 +1102,11 @@ moved_to : State × Text → State × List Errand
 
 sought : Text → Search
   query ↦ trimmed query ▷ ("" ↦ Searched Complete; _ ↦ Searching)
+
+enlarging : State × Maybe Exhibit × Looking → State × List Errand
+  state, exhibit, looking ↦ develop (state {enlarged = exhibit, looking}) (exhibit ▷ (
+      Some one ↦ exhibited one;
+      None     ↦ []))
 
 switch_here : State × Config → Maybe Switch
   state, config ↦ state.place ▷ (
@@ -1204,9 +1243,9 @@ pictures_due : State × News → State × List Errand
       Learned _ _   ↦ here;
       _             ↦ (state, []))
       where here = (thread_here state, state.book.page) ▷ (
-                (Some thread, Some page) ↦ develop state
+                (Some thread, Some page) ↦ collected state
                     (flat_map (rows_of thread page state.unfolded state.now) (row ↦
-                        keys_of thread.id row.key row.block));
+                        assets_of thread.id row.key row.block));
                 _                        ↦ (state, []))
 
 passages_due : State → State × List Errand
@@ -1217,6 +1256,20 @@ passages_due : State → State × List Errand
           (passages, due) ↦ (
               state {book = state.book {page = Some (page {passages})}},
               map due (ref ↦ Peruse ref))))
+
+collected : State × List Asset → State × List Errand
+  state, assets ↦
+      develop state (shots_in assets) ▷ ((next, errands) ↦
+      gathering next.listening (sounds_in assets) ▷ ((listening, due) ↦
+      building next.solids (sculpts_in assets) ▷ ((solids, unbuilt) ↦
+      sketching.drawing next.sketches (sketches_in assets) ▷ ((sketches, undrawn) ↦ (
+      next {listening, solids, sketches},
+      errands ⧺ map due (key ↦ Gather key) ⧺ map unbuilt (sculpt ↦ Build sculpt)
+          ⧺ map undrawn (source ↦ Sketch source))))))
+
+tuned : State × ListeningMessage → State × List Errand
+  state, message ↦ listened state.listening message ▷ ((listening, errands) ↦
+      (state {listening}, map errands (errand ↦ ForSound errand)))
 
 develop : State × List Text → State × List Errand
   state, keys ↦
@@ -1254,8 +1307,8 @@ moved : State → State
       enclosures = empty,
       awaited = [],
       pages = pages.first {
-              settings = pages.first.settings {account = state.pages.settings.account},
-              desktop = desks.opened state.pages.desktop},
+          settings = pages.first.settings {account = state.pages.settings.account},
+          desktop = desks.opened state.pages.desktop},
       trouble = None}
 
 noticed : (State × List Errand) × News → State × List Errand
@@ -1268,6 +1321,25 @@ noticed : (State × List Errand) × News → State × List Errand
               state.book.computer desks.Severed)
       ▷ ((next, more) ↦ (next, errands ⧺ more))
   done, _                          ↦ done
+
+tried_again : State → State × List Errand
+  state ↦ shortfall_here state ▷ (
+      None                              ↦ (state, []);
+      Some (Shortfall thread missing _) ↦ (
+          state {shortfall = None},
+          [missing ▷ (
+              WholeThread  ↦ Open thread;
+              EarlierItems inside before count ↦ Older thread inside before count;
+              RunWork span ↦ Fetch thread span)]))
+
+shortfall_here : State → Maybe Shortfall
+  state ↦ (state.place, state.shortfall) ▷ (
+      (Reading here, Some found) ↦ found.thread = here ▷ (True ↦ Some found; False ↦ None);
+      _                          ↦ None)
+
+is_loading : State → Bool
+  state ↦ (shortfall_here state ▷ (Some found ↦ found.missing ≠ WholeThread; None ↦ True))
+      ∧ (state.book.page ▷ (Some page ↦ ¬ page.is_loaded ∧ #values page.items = 0; None ↦ True))
 
 reached : State → State × List Errand
   state ↦ is_reachable state ▷ (
@@ -1374,7 +1446,9 @@ launched : State × Timing → State × List Errand
 
 arrived : State × Text × ℤ × Load → State × List Errand
   state, key, id, load ↦
-      noted_at (with_enclosed state key (landed (enclosed_at state key) id load)) key
+      noted_at
+          (merged (with_enclosed state key (landed (enclosed_at state key) id load)) key id load)
+          key
       ▷ ((next, kept) ↦
           shown next load
               ▷ ((next, more) ↦ (next, kept ⧺ more))
@@ -1382,6 +1456,19 @@ arrived : State × Text × ℤ × Load → State × List Errand
                   Some (Pending place timing) ↦ launched (next {place}) timing ▷ ((sent, more) ↦
                       (sent {place = state.place}, errands ⧺ more));
                   None                        ↦ (next, errands))))
+
+merged : State × Text × ℤ × Load → State
+  state, key, id, load ↦ twin_of (enclosed_at state key) id load ▷ (
+      None      ↦ state;
+      Some twin ↦ in_step
+          ((with_enclosed state key (map (without (enclosed_at state key) id) (one ↦
+              one.id = twin.id ▷ (True ↦ reminded one; False ↦ one))))
+              {
+                  drafts = find state.drafts key ▷ (
+                      Some text ↦
+                          put state.drafts key (replace text (mark_of id) (mark_of twin.id));
+                      None      ↦ state.drafts)})
+          key)
 
 shown : State × Load → State × List Errand
   state, Uploaded hash  ↦ develop state [picture_key hash thumb_edge]
@@ -1563,34 +1650,34 @@ back : State × Text × (Kept × List KeepErrand) → State × List Errand
       None       ↦ (state, []))
 
 told : State × News → State × List Errand
-  state, Scouted query threads       ↦ (
+  state, Scouted query threads         ↦ (
       state {
           palette = state.palette ▷ (
               Some palette ↦
                   Some (palettes.answered palette query threads (one ↦ palette_entries state one));
               None         ↦ None)},
       [])
-  state, Equipped tools              ↦ tools.engine = state.equipping ▷ (
+  state, Equipped tools                ↦ tools.engine = state.equipping ▷ (
       True  ↦ (relit (state {tools}) (mentions_here state), []);
       False ↦ (state, []))
-  state, Made thread                 ↦ (
+  state, Made thread                   ↦ (
       state,
       state.place = Reading thread ▷ (True ↦ [Open thread]; False ↦ []))
-  state, Retrieved message           ↦
+  state, Retrieved message             ↦
       (state {lineup = queues.unfolded_as state.lineup message}, [])
-  state, Unworded item text why      ↦ (
+  state, Unworded item text why        ↦ (
       is_lined_up state item ▷ (
           True  ↦ state {
               lineup = queues.unworded state.lineup item,
               trouble = Some ("Couldn't edit the queued message. " ⧺ why)};
           False ↦ with_lost_words state text),
       [])
-  state, Unmoved item why            ↦ (
+  state, Unmoved item why              ↦ (
       is_lined_up state item ▷ (
           True  ↦ state {lineup = state.lineup {order = None}, trouble = Some why};
           False ↦ state),
       [])
-  state, Obeyed thread why           ↦ state.place = Reading thread ▷ (
+  state, Obeyed thread why             ↦ state.place = Reading thread ▷ (
       True  ↦ (
           state {
               turning = None,
@@ -1598,49 +1685,55 @@ told : State × News → State × List Errand
               reclaim = why ▷ (Some _ ↦ None; None ↦ state.reclaim)},
           []);
       False ↦ (state, []))
-  state, Passed id                   ↦ back state id (shelf.accepted state.kept id)
-  state, Bounced id why              ↦ back
+  state, Passed id                     ↦ back state id (shelf.accepted state.kept id)
+  state, Bounced id why                ↦ back
       ((called_back state id) {trouble = Some ("Couldn't send the message. " ⧺ why)}) id
       (shelf.returned state.kept id)
-  state, Settled project             ↦ (
+  state, Settled project               ↦ (
       state {
           project = Some project.id,
           book = heard state.book (Came (Envelope None None (ProjectSaved project)))},
       [])
-  state, Matched query hits gap      ↦
+  state, Matched query hits gap        ↦
       (query = state.query ▷ (True ↦ state {hits, search = Searched gap}; False ↦ state), [])
-  state, SearchMissed query why      ↦
+  state, SearchMissed query why        ↦
       (query = state.query ▷ (True ↦ state {hits = [], search = Unsearched why}; False ↦ state), [])
-  state, Unmarked project            ↦ (state {unmarked = state.unmarked ⧺ [project]}, [])
-  state, Taken item                  ↦
+  state, Unmarked project              ↦ (state {unmarked = state.unmarked ⧺ [project]}, [])
+  state, Taken item                    ↦
       (state {deliveries = put state.deliveries item Delivered}, [])
-  state, TurnedDown item why         ↦
+  state, TurnedDown item why           ↦
       (state {deliveries = put state.deliveries item (Returned why)}, [])
-  state, Developed key shot          ↦ (state {album = developed state.album key shot}, [])
-  state, Enclosed place id load      ↦ arrived state place id load
-  state, Identified project badge    ↦ (
+  state, Developed key shot            ↦ (state {album = developed state.album key shot}, [])
+  state, Recorded message              ↦ tuned state message
+  state, Modelled message              ↦ (state {solids = steered state.solids message}, [])
+  state, Diagrammed message            ↦
+      (state {sketches = sketching.steered state.sketches message}, [])
+  state, Enclosed place id load        ↦ arrived state place id load
+  state, Identified project badge      ↦ (
       state {
           album = known_as state.album project badge,
           unmarked = keep state.unmarked (id ↦ id ≠ project)},
       [])
-  state, Rested key                  ↦
+  state, Rested key                    ↦
       (state {copied = state.copied = Some key ▷ (True ↦ None; False ↦ state.copied)}, [])
-  state, Located path                ↦ (state, [Reveal path])
-  state, Lost path why               ↦ (state {lost = Some (path, why)}, [])
-  state, Refused why                 ↦ (state {trouble = Some why}, [])
-  state, Loaded _                    ↦ regained
+  state, Located path                  ↦ (state, [Reveal path])
+  state, Lost path why                 ↦ (state {lost = Some (path, why)}, [])
+  state, Refused why                   ↦ (state {trouble = Some why}, [])
+  state, Unfetched thread missing why  ↦
+      (state {shortfall = Some (Shortfall thread missing why)}, [])
+  state, Loaded _                      ↦ regained
           (loaded (state {is_parted = False, reaching = False}))
       ▷ ((next, errands) ↦
           (next, errands ⧺ map state.book.projects (project ↦ Identify project.id)))
-  state, Rejoined                    ↦
+  state, Rejoined                      ↦
       regained (paced (state {is_parted = False, reaching = False}))
-  state, Parted outage _             ↦
+  state, Parted outage _               ↦
       timed (state {is_parted = True}) (reaches.dropped state.reach outage)
-  state, Struck now                  ↦ paced (state {now})
-  state, Came (Envelope _ _ Reset)   ↦ (
+  state, Struck now                    ↦ paced (state {now})
+  state, Came (Envelope _ _ Reset)     ↦ (
       state,
       Load ∷ (state.place ▷ (Reading thread ↦ reading_errands thread (inside_here state); _ ↦ [])))
-  state, Came (Envelope _ _ change)  ↦ change ▷ (
+  state, Came (Envelope _ _ change)    ↦ change ▷ (
       ThreadSaved _         ↦ (state, seen state);
       ItemSaved _           ↦ restudied state change;
       ItemState _ _ _ _     ↦ restudied state change;
@@ -1652,19 +1745,19 @@ told : State × News → State × List Errand
       EngineDiscovery _ _ _ ↦ (state, [Survey]);
       EngineSignIn _ _ _    ↦ (state, [Survey]);
       _                     ↦ (state, []))
-  state, Opened _ _                  ↦
-      chased state ▷ ((next, errands) ↦
+  state, Opened _ _                    ↦
+      chased (state {shortfall = None, reaching = False}) ▷ ((next, errands) ↦
       skimmed_again next ▷ ((last, more) ↦ (last, seen last ⧺ fetches last ⧺ more ⧺ errands)))
-  state, Entered _ _ _ _             ↦ skimmed_again state
-  state, Unentered thread agent why  ↦ inside_here state = Some agent ▷ (
+  state, Entered _ _ _ _               ↦ skimmed_again state
+  state, Unentered thread agent why    ↦ inside_here state = Some agent ▷ (
       True  ↦ went_inside state None ▷ ((next, errands) ↦ (next {trouble = Some why}, errands));
       False ↦ (state, []))
-  state, Skimmed thread _ _          ↦ skim_over state thread
-  state, Unskimmed thread _          ↦ skim_over state thread
-  state, Earlier _ _                 ↦
+  state, Skimmed thread _ _            ↦ skim_over state thread
+  state, Unskimmed thread _            ↦ skim_over state thread
+  state, Earlier _ _                   ↦
       chased (state {reaching = False}) ▷ ((next, errands) ↦ (next, fetches next ⧺ errands))
-  state, Fetched _ _ page            ↦ page.items ▷ ([] ↦ (state, []); _ ↦ fetching state)
-  state, _                           ↦ (state, [])
+  state, Fetched _ _ page              ↦ page.items ▷ ([] ↦ (state, []); _ ↦ fetching state)
+  state, _                             ↦ (state, [])
 
 timed : State × (Reach × Maybe ℤ) → State × List Errand
   state, (reach, Some after)  ↦ (state {reach}, [Lapse after reach.turn])

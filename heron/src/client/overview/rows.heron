@@ -61,15 +61,10 @@ trailing : Text × Colour → Element Message
   text, ink ↦ box (growing {pack = AtEnd}) [label text ink]
 
 struck_label : Tones × Text × Lettering × Bool → Element Message
-  t, text, lettering, is_struck ↦ box growing [box (frame {least_width = none})
-      (phrase text (lettering {flowing = Some Trimmed})
-          ∷ (is_struck ▷ (
-              True  ↦
-                  [behind (width, _ ↦ [Traced (line_through width) (Filled False) (Solid white)])];
-              False ↦ [])))]
-
-line_through : F64 → List Command
-  width ↦ [Move (0.0, 10.89), Line (width, 10.89), Line (width, 11.89), Line (0.0, 11.89), Close]
+  _, text, lettering, is_struck ↦ box growing [phrase text
+      (lettering {
+          flowing = Some Trimmed,
+          struck = is_struck ▷ (True ↦ Some (Solid white); False ↦ None)})]
 
 heading : Tones × Text → Element Message
   t, title ↦ box

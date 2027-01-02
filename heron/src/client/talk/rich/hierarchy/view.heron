@@ -55,8 +55,8 @@ plot : Tones × Handling × Text × Hierarchy × Node → Element Message
             is_pointed = (Node at _ _ _ _ ↦ pointed = Some at)
 
 followed : Text × List Cell × Pointer → BlockMessage
-  key, _, Pointer _ _ Leaving      ↦ Unpointed key
-  key, cells, Pointer point _ act  ↦ (under cells point, act) ▷ (
+  key, _, Pointer _ _ Leaving _      ↦ Unpointed key
+  key, cells, Pointer point _ act _  ↦ (under cells point, act) ▷ (
       (Some cell, Releasing) ↦ cell.node.children ▷ (
           [] ↦ Probed key cell.node.at;
           _  ↦ Focused key cell.node.at);

@@ -7,29 +7,32 @@ use client/album (Album)
 use client/buttons (Weight, button)
 use client/icons as icons
 use client/icons (icon)
-use client/moving (gleaming)
+use client/calm (is_calm)
+use client/moving (arriving_bubble, coming_in, gleaming)
 use client/mentions/marks (in_order)
 use client/parts (full, none, column, growing, behind, same, pressing, voiced, unfolding_to)
 use client/shapes (bubble, edged, rounded)
 use client/state (State, Message)
 use client/talk/pictures (attached, pictured)
+use client/talk/thought (thought_runs)
+use client/talk/tidying (tidying)
 use client/talk/prose (prose, sent_prose)
 use client/talk/requests (Permit, Exchange)
 use client/talk/turns (Row, Block, Fold, Origin)
+use client/local (Local)
 use client/talk/bulletins (Ailment, Recovery, diagnosed)
 use client/talk/cards (bulletin_card, lost_picture, retrial, slab)
 use client/models/menu (mark)
-use std/time/zone (Zone)
-use client/theme (Tones, raised)
+use client/theme (Tones, spoken)
 use client/words as words
 use colour (Colour)
-use element (Element, Mark, Paint, Lettering, look, box, phrase)
+use element (Content, Element, Mark, Paint, Lettering, look, box, phrase)
 use flex (Pack)
 use geometry (Rect)
 use item (Decision, Sender)
 use layout (Length, Sides, Align, Frame, frame, even, spaced)
 use std/data/list (flat_map)
-use std/data/map (Map, find)
+use std/data/map (Map, find, has)
 use std/text/text (characters, from_characters)
 use text/paragraph (Flowing)
 use vector/drawing (Drawing, Inking)
@@ -37,8 +40,23 @@ use vector/drawing (Drawing, Inking)
 lines : Tones × State × List Row → List (Element Message)
   t, state, rows ↦ map rows (row ↦
       (box (frame {width = full, shrink = 0.0, padding = Sides none (Pixels row.gap) none none}) [block
-          t state row])
-          {key = Some row.key, sleeps = True})
+              t state row])
+              {key = Some row.key, sleeps = True}
+          ▷ (shown ↦ is_fresh state row.key ∧ enters row.block ▷ (
+              True  ↦ coming_in shown;
+              False ↦ shown)))
+
+is_fresh : State × Text → Bool
+  state, key ↦ state.book.page ▷ (
+      Some page ↦ has page.fresh key ∧ ¬ is_calm state.preferences;
+      None      ↦ False)
+
+enters : Block → Bool
+  Prompted _ _ _  ↦ False
+  Headed _ _ _    ↦ False
+  Tidied _ _      ↦ False
+  Waiting _ _     ↦ False
+  _               ↦ True
 
 block : Tones × State × Row → Element Message
   t, state, Row key _ shown ↦ shown ▷ (
@@ -48,14 +66,17 @@ block : Tones × State × Row → Element Message
       Headed turn title fold        ↦ heading t turn title fold;
       Acted kind words              ↦ box (frame {width = full, align = Centred, gap = Pixels 4.0})
           [icon (picture kind) 16.0 t.muted, counted t words];
-      Ailing ailment                ↦ ailing t key (is_open state key) ailment state.zone;
+      Ailing ailment                ↦ ailing t key (is_open state key) ailment state.local;
       Noticed bulletin              ↦ bulletin_card t key (is_open state key) bulletin;
       PictureLost                   ↦ lost_picture t;
       Remarked text                 ↦
           marked t icons.info_circle text (words.within words.label t.muted);
-      Tidied is_ongoing             ↦ tidied t is_ongoing;
-      Waiting words                 ↦
-          gleaming t ((phrase words ((muted t) {flowing = Some Trimmed})) {frame = growing});
+      Tidied standing switch        ↦ tidying t state (is_fresh state key) standing switch;
+      Waiting words is_thought      ↦ gleaming t (is_thought ▷ (
+          True  ↦ (box growing []) {
+              lettering = (muted t) {flowing = Some Trimmed},
+              content = Phrase (thought_runs t words)};
+          False ↦ (phrase words ((muted t) {flowing = Some Trimmed})) {frame = growing}));
       Approving permit              ↦ permission t (find state.deliveries permit.item) permit;
       Discussed exchanges           ↦ discussion t exchanges)
 
@@ -65,8 +86,8 @@ muted : Tones → Lettering
 is_open : State × Text → Bool
   state, key ↦ find state.unfolded key = Some True
 
-ailing : Tones × Text × Bool × Ailment × Zone → Element Message
-  t, key, is_open, ailment, zone ↦ diagnosed ailment zone ▷ (bulletin ↦ ailment.recovery ▷ (
+ailing : Tones × Text × Bool × Ailment × Local → Element Message
+  t, key, is_open, ailment, local ↦ diagnosed ailment local ▷ (bulletin ↦ ailment.recovery ▷ (
       Failing  ↦ bulletin_card t key is_open bulletin;
       recovery ↦ retrial t key is_open recovery bulletin))
 
@@ -109,24 +130,21 @@ prompt : Tones × State × Text × Text × List Text × Origin → Element Messa
       (sent_from t origin ⧺ headed t state text pictures origin
           ⧺ (text = "" ∧ pictures ≠ [] ▷ (
               True  ↦ [];
-              False ↦ [speech t (column {most_width = Pixels 576.0}) [sent_prose t state key text
-                  pictures]])))
+              False ↦ [speech t (is_fresh state key) (column {most_width = Pixels 576.0}) [sent_prose
+                  t state key text pictures]])))
       where is_marked = origin.sender ≠ None ∨ origin.is_steer
 
-speech : Tones × Frame × List (Element Message) → Element Message
-  t, place, children ↦ box (frame {width = full, pack = AtEnd}) [box
-      (place {padding = Sides (Pixels 16.0) (Pixels 12.0) (Pixels 16.0) (Pixels 19.0)})
-      (behind (bubble_marks t) ∷ children)]
+speech : Tones × Bool × Frame × List (Element Message) → Element Message
+  t, is_landing, place, children ↦ box (frame {width = full, pack = AtEnd}) [is_landing ▷ (
+      True  ↦ arriving_bubble (bubble_marks t) (box spacious children);
+      False ↦ box spacious (behind (bubble_marks t) ∷ children))]
+      where spacious =
+                place {padding = Sides (Pixels 16.0) (Pixels 12.0) (Pixels 16.0) (Pixels 19.0)}
 
 bubble_marks : Tones → (F64 × F64 → List Mark)
   t ↦ (width, height ↦
-      Traced (bubble width height 0.0) (Filled False) (raised_all t t.hover)
+      Traced (bubble width height 0.0) (Filled False) (spoken t)
           ∷ edged t (inset ↦ bubble width height inset))
-
-raised_all : Tones × Colour → Paint
-  t, colour ↦ raised t colour 1.0 ▷ (
-      Slope from until first second ↦ Slope from until first (second {at = 1.0});
-      other                         ↦ other)
 
 heading : Tones × Text × Text × Fold → Element Message
   t, turn, title, fold ↦ box (frame {padding = Sides none none none (Pixels 8.0)}) [fold ▷ (
@@ -186,12 +204,6 @@ picture : Maybe Category → Drawing
       OtherTool    ↦ icons.tool;
       GoalChange _ ↦ icons.target_arrow)
 
-tidied : Tones × Bool → Element Message
-  t, is_ongoing ↦ box (frame {width = full, align = Centred, gap = Pixels 14.0}) [
-      rule t,
-      phrase (is_ongoing ▷ (True ↦ "Compacting"; False ↦ "Compacted")) (muted t),
-      rule t]
-
 permission : Tones × Maybe Delivery × Permit → Element Message
   t, delivery, permit ↦ box
       (spaced (column {width = full, padding = even 24.0, align = Centred}) 12.0)
@@ -215,7 +227,7 @@ said : Maybe Text × Lettering → List (Element Message)
   None, _               ↦ []
 
 discussion : Tones × List Exchange → Element Message
-  t, exchanges ↦ speech t (spaced (column {width = full, most_width = Pixels 576.0}) 12.0)
+  t, exchanges ↦ speech t False (spaced (column {width = full, most_width = Pixels 576.0}) 12.0)
       (map exchanges (exchange ↦
           box (spaced (column {width = full}) 4.0)
               (map exchange.asked (question ↦
@@ -223,6 +235,3 @@ discussion : Tones × List Exchange → Element Message
                   ⧺ [phrase exchange.reply (words.within words.prose (exchange.is_skipped ▷ (
                       True  ↦ t.muted;
                       False ↦ t.text)))])))
-
-rule : Tones → Element Message
-  t ↦ (box (growing {height = Pixels 1.0}) []) {look = (_ ↦ look {fill = Some (Solid t.line)})}

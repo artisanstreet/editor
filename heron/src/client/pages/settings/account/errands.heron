@@ -1,6 +1,7 @@
 gives Accounting, Desk ⊎, ran, device_name
 
 use client/owner (Owner, owner_in)
+use client/local (Locating, local_here)
 use client/pages/settings/account/calling (Calling, Reply, Session, asked, got, posted)
 use client/forge/pictures as pictures
 use client/forge/sources (public_content)
@@ -19,8 +20,8 @@ use client/pages/settings/account/state (
 use client/pages/settings/account/vault (
     Vault, kept_token, service_in, token_forgotten, token_saved, vault_account)
 use client/pages/settings/account/wire (
-    Details, clock_in, country_in, computers_in, deletion_in, enrollment_in, methods_in,
-    passkeys_in, phone_in, profile_in, quota_in, sessions_in)
+    Details, country_in, computers_in, deletion_in, enrollment_in, methods_in, passkeys_in,
+    phone_in, profile_in, quota_in, sessions_in)
 use client/pages/settings/servers/returning (Returning, head_of, open_door, target_in)
 use files/members (Keeping)
 use photo (Photo, photo)
@@ -40,8 +41,8 @@ use std/text/text (from_characters, characters)
 use std/data/list (take)
 use text/spacing (trimmed)
 
-ports Accounting =
-    Calling, Vault, Keeping, Returning, Prompting, entropy, environment, sleep, now, read_bytes
+ports Accounting = Calling, Locating, Vault, Keeping, Returning, Prompting, entropy, environment,
+    sleep, now, read_bytes
 
 Desk = Desk {
     folder : Text,
@@ -165,7 +166,7 @@ posed_from : Text × ℤ → Task AccountMessage needs read_bytes
     ! content ▷ (
         Lost why   ↦ Unposed turn "Couldn’t open the picture." why;
         Held found ↦ crop_from found ▷ (
-            crop  ↦ Posed turn crop;
+            crop  ↦ PictureReady turn crop;
             ✗ why ↦ Unposed turn "Couldn’t read the picture." why))
 
 Content = Held (Array Byte) ⊎ Lost Text
@@ -303,20 +304,19 @@ changed : Key × Change → Task Outcome ✗ Wrong needs Accounting
 details_of : Session → Task Details ✗ Wrong needs Accounting
   session ⇒
     pool     ← connection_pool 1
-    zone     ← "/etc/localtime" @ read_bytes ▷ (found ↦ Some found; ✗ _ ↦ None)
+    local    ← local_here ()
     at       ← () @ now
-    clock    = clock_in zone
     profile  ← got pool session "/v1/account/profile"
     ways     ← got pool session "/v1/account/sign-in-methods"
     keys     ← keys_of pool session
     signed   ← got pool session "/v1/sessions"
     deletion ← got pool session "/v1/account/deletion"
-    ! (methods_in clock ways, sessions_in clock at signed, deletion_in clock deletion) ▷ (
+    ! (methods_in local ways, sessions_in local at signed, deletion_in local deletion) ▷ (
         (Some methods, Some sessions, Some deletion) ↦ Details {
             phone = phone_in profile,
             methods,
             has_legacy_email = is_true ways "legacy_email",
-            passkeys = keys ▷ (Some found ↦ passkeys_in clock found; None ↦ None),
+            passkeys = keys ▷ (Some found ↦ passkeys_in local found; None ↦ None),
             sessions,
             deletion};
         _ ✗ incomplete)

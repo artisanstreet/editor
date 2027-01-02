@@ -1,20 +1,31 @@
-gives Album ⊎, Shot ⊎, Exhibit ⊎, Badge ⊎, no_album, shot_at, badge_of, awaiting, developed,
-    known_as, exhibited, cleared
+gives alone, whole_key, Album ⊎, Shot ⊎, Portrait ⊎, Frame ⊎, Exhibit ⊎, Badge ⊎, no_album, shot_at,
+    badge_of, awaiting, developed, known_as, exhibited, cleared, still_of, face_at, is_moving,
+    shape_of
 
 use client/theme (Mode)
-use photo (Photo)
+use photo (Photo, Pixels)
+use std/data/list (find_first, item, last, unique_by)
 use std/data/map (Map, empty, find, has, put)
+use std/number/float (maximum)
+use std/text/text (split_once)
 
-Shot    = Awaited ⊎ Got {photo : Photo, is_opaque : Bool} ⊎ Missed Text
-Exhibit = Alone Text ⊎ Beside {block : Text, before : Text, after : Text}
-Badge   = Badge {
+Shot     = Awaited ⊎ Got Portrait ⊎ Missed Text
+Frame    = Frame {photo : Photo, until : F64}
+Portrait = Portrait {
+    first : Photo,
+    frames : List Frame,
+    loops : Maybe ℤ,
+    size : F64 × F64,
+    is_opaque : Bool}
+Exhibit  = Gallery {keys : List Text, at : ℤ} ⊎ Beside {block : Text, before : Text, after : Text}
+Badge    = Badge {
     is_repository : Bool,
     host : Maybe Text,
     branch : Maybe Text,
     worktree : Maybe Text,
     light : Maybe Photo,
     dark : Maybe Photo}
-Album   = Album {shots : Map Text Shot, badges : Map Text Badge}
+Album    = Album {shots : Map Text Shot, badges : Map Text Badge}
 
 no_album : Album = Album empty empty
 
@@ -35,9 +46,59 @@ developed : Album × Text × Shot → Album
 known_as : Album × Text × Badge → Album
   album, project, badge ↦ album {badges = put album.badges project badge}
 
+alone : Text → Exhibit
+  key ↦ Gallery [key] 0
+
+whole_key : Text → Text
+  key ↦ split_once key "?edge=" ▷ (
+      Some (whole, _) ↦ whole;
+      None            ↦ split_once key "&edge=" ▷ (Some (whole, _) ↦ whole; None ↦ key))
+
 exhibited : Exhibit → List Text
-  Alone key              ↦ [key]
-  Beside _ before after  ↦ [before, after]
+  Gallery keys at        ↦ item keys at ▷ (
+      Some key ↦ unique_by [key, whole_key key] (one ↦ one);
+      None     ↦ [])
+  Beside _ before after  ↦ unique_by [before, after, whole_key before, whole_key after] (one ↦ one)
 
 cleared : Album → Album
   album ↦ album {shots = empty}
+
+shape_of : Portrait → F64
+  portrait ↦ portrait.size ▷ ((width, height) ↦ width / maximum 1.0 height)
+
+is_moving : Portrait → Bool
+  portrait ↦ #portrait.frames > 1
+
+still_of : Portrait → Photo
+  portrait ↦ portrait.first
+
+face_at : Portrait × F64 → Photo
+  portrait, age ↦ last portrait.frames ▷ (
+      None      ↦ portrait.first;
+      Some late ↦ late.until ≤ 0.0 ∨ is_over portrait.loops (age / late.until) ▷ (
+          True  ↦ late.photo;
+          False ↦ age - late.until * floor (age / late.until) ▷ (within ↦
+              find_first portrait.frames (one ↦ one.until > within) ▷ (
+                  Some one ↦ one.photo;
+                  None     ↦ late.photo))))
+
+is_over : Maybe ℤ × F64 → Bool
+  Some loops, rounds  ↦ rounds ≥ float loops
+  None, _             ↦ False
+
+shown_at : Maybe ℤ × F64 → Text
+  loops, age ↦ (face_at
+      (Portrait (named "a") [Frame (named "a") 0.1, Frame (named "b") 0.3, Frame (named "c") 0.4]
+          loops (1.0, 1.0) True)
+      age).name
+      where named = (name ↦ Photo name 1 1 (Held [0, 0, 0, 0]))
+
+test shown_at from "aqua-media src/decode/animation.rs, DecodedAnimation::sample"
+  (None, 0.0)     ↦ "a"
+  (None, 0.15)    ↦ "b"
+  (None, 0.35)    ↦ "c"
+  (None, 0.45)    ↦ "a"
+  (Some 1, 0.35)  ↦ "c"
+  (Some 1, 0.45)  ↦ "c"
+  (Some 2, 0.55)  ↦ "b"
+  (Some 2, 0.95)  ↦ "c"

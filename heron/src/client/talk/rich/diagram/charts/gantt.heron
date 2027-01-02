@@ -3,12 +3,13 @@ gives gantt_in
 use client/talk/rich/amounts (exact)
 use client/talk/rich/diagram/charts/reading (called, midline, number)
 use client/talk/rich/diagram/lettering (measured, span_of_text)
-use client/talk/rich/diagram/scene (Anchor, Ink, Scene, Shape, lettered, line, thin)
+use client/talk/rich/diagram/scene (Anchor, Ink, Scene, Shape, Toning, lettered, line, thin)
 use client/talk/rich/diagram/source (Unread, calm, headed, keyword, parted, pieces, sheeted)
 use geometry (Rect)
-use std/data/list (any, count, flat_map, numbered, range)
+use std/data/list (any, count, flat_map, item, numbered, range)
 use std/data/map (Map, empty, find, put)
 use std/number/float (maximum, minimum)
+use std/number/integer (larger)
 use std/text/text (characters, from_characters, replace, trim)
 use std/time/calendar (day_at, day_number)
 use std/time/iso8601 (read_day, show_day)
@@ -99,27 +100,41 @@ placed : Plan × Text × List Detail → Plan
                 _        ↦ found)),
             until = from + maximum 0.1 size
 
-dye : Job → Ink
-  job ↦ job.state ▷ (
-      Done      ↦ Faded (Hue (section_hue job)) 0.35;
-      Usual     ↦ Faded (Hue (section_hue job)) 0.65;
-      Active    ↦ Hue (section_hue job);
-      Critical  ↦ Own 0.937 0.267 0.267 1.0;
-      Milestone ↦ Own 0.961 0.62 0.043 1.0)
+loose_inks : List Ink = [
+    Edge,
+    Own 0.054902 0.647059 0.913725 1.0,
+    Own 0.062745 0.72549 0.505882 1.0,
+    Own 0.388235 0.4 0.945098 1.0,
+    Own 0.976471 0.45098 0.086275 1.0]
 
-section_hue : Job → ℤ
-  job ↦ job.section < 0 ▷ (True ↦ 0; False ↦ job.section)
+section_ink : ℤ × ℤ → Ink
+  n, many ↦ Toned Edge [Spun (360.0 * float n / float (larger many 1)), Pulled 60.0 55.0 0.4]
+
+dye : Job × ℤ × ℤ → Ink
+  job, n, many ↦ (job.section < 0 ▷ (
+          True  ↦ item loose_inks (n mod 5) ▷ (Some ink ↦ ink; None ↦ Edge);
+          False ↦ section_ink job.section many))
+      ▷ (base ↦ job.state ▷ (
+          Done      ↦ Toned base [Pulled 30.0 80.0 0.7];
+          Usual     ↦ base;
+          Active    ↦ Toned base [Pulled 70.0 52.0 0.6];
+          Critical  ↦ Toned base [Forced 0.0 65.0 45.0 60.0];
+          Milestone ↦ Toned base [Forced 45.0 65.0 50.0 65.0]))
+
+ruled : Ink = Own 0.886275 0.909804 0.941176 1.0
 
 drawn : Plan → Scene
   plan ↦ Scene (left + chart + maximum pad (tick_wide / 2.0 + 7.0)) (low + pad + 33.8)
       (flat_map ticks (x, name ↦
-              [thin (x, top) (x, low) Ring 1.0, Word name (x, low + 18.7) Middle 11.2 Plain 400])
-          ⧺ [thin (left, low) (left + chart, low) Wire 1.0]
-          ⧺ flat_map (numbered plan.sections) (n, name ↦ banded plan.jobs name n left top)
+              [thin (x, top) (x, low) ruled 1.0, Word name (x, low + 18.7) Middle 11.2 Plain 400])
+          ⧺ [thin (left, low) (left + chart, low) Wire 1.0, thin (left, top) (left, low) ruled 1.0]
+          ⧺ flat_map (numbered plan.sections) (n, name ↦
+              banded plan.jobs name n (#plan.sections) left top)
           ⧺ map (range 0 (#plan.jobs)) (n ↦
-              thin (0.0, top + float n * row) (left + chart + pad, top + float n * row) Ring 1.0)
+              thin (0.0, top + float n * row) (left + chart + pad, top + float n * row) ruled 1.0)
           ⧺ flat_map (numbered plan.jobs) (n, job ↦
-              job_shapes job (left + (job.from - start) * scale) (top + (float n + 0.5) * row) names
+              job_shapes job (dye job n (#plan.sections)) (left + (job.from - start) * scale)
+                  (top + (float n + 0.5) * row) names
                   (maximum 11.0 ((job.until - job.from) * scale)))
           ⧺ lettered (measured plan.title 16.0) (left + chart / 2.0, top - row * 0.6) 14.0 1.5
               Middle Plain)
@@ -145,19 +160,22 @@ drawn : Plan → Scene
                         None     ↦ "");
                     False ↦ exact (floor (after + 0.5))))))
 
-banded : List Job × Text × ℤ × F64 × F64 → List Shape
-  jobs, name, section, left, top ↦
+banded : List Job × Text × ℤ × ℤ × F64 × F64 → List Shape
+  jobs, name, section, many, left, top ↦
       (count jobs (job ↦ job.section < section), count jobs (job ↦ job.section = section)) ▷ (
           (_, 0)          ↦ [];
-          (before, lines) ↦ (top + float before * row, float lines * row) ▷ ((y, tall) ↦
+          (before, lines) ↦
+              Toned (section_ink section many) [Pulled 20.0 92.0 0.7] ▷ (band ↦
+              (top + float before * row, float lines * row) ▷ ((y, tall) ↦
               [
-                      Slab (Rect 0.0 y left tall) 0.0 (Some (Faded (Hue section) 0.1)) None,
-                      Slab (Rect left y chart tall) 0.0 (Some (Faded (Hue section) 0.05)) None,
-                      Slab (Rect 0.0 y 4.2 tall) 0.0 (Some (Faded (Hue section) 0.9)) None]
-                  ⧺ lettered (measured name 16.0) (pad, y + row * 0.55) 12.6 1.5 Starting Plain))
+                      Slab (Rect 0.0 y left tall) 0.0 (Some (Faded band 0.22)) None,
+                      Slab (Rect left y chart tall) 0.0 (Some (Faded band 0.12)) None,
+                      Slab (Rect 0.0 y 4.2 tall) 0.0 (Some (Faded (section_ink section many) 0.9))
+                          None]
+                  ⧺ lettered (measured name 16.0) (pad, y + row * 0.55) 12.6 1.5 Starting Plain)))
 
-job_shapes : Job × F64 × F64 × F64 × F64 → List Shape
-  job, x, y, names, wide ↦ (job.state = Milestone ▷ (
+job_shapes : Job × Ink × F64 × F64 × F64 × F64 → List Shape
+  job, ink, x, y, names, wide ↦ (job.state = Milestone ▷ (
           True  ↦ [Trail
               [
                   Move (x, y - 10.8),
@@ -165,10 +183,10 @@ job_shapes : Job × F64 × F64 × F64 × F64 → List Shape
                   Line (x, y + 10.8),
                   Line (x - 10.8, y),
                   Close]
-              (Some (dye job)) (line Edge 1.0)];
-          False ↦ [Slab (Rect x (y - 9.0) wide 18.0) 3.0 (Some (dye job)) (line Edge 1.0)]))
-      ⧺ (job.state ≠ Milestone ∧ wide ≥ span_of_text job.label 11.31 + 13.57 ▷ (
-          True  ↦ [midline job.label (x + wide / 2.0, y) Middle 11.31 Plain];
+              (Some ink) (line Edge 1.0)];
+          False ↦ [Slab (Rect x (y - 9.0) wide 18.0) 3.0 (Some ink) (line Edge 1.0)]))
+      ⧺ (job.state ≠ Milestone ∧ wide ≥ float (#(characters job.label)) * 6.220475 + 13.57 ▷ (
+          True  ↦ [midline job.label (x + wide / 2.0, y) Middle 11.31 (Against ink)];
           False ↦ lettered (measured job.label 16.0) (names, y) 11.9 1.5 Starting Plain))
 
 days_lasting : Text → Maybe Text

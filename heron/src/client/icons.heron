@@ -1,13 +1,14 @@
 gives icon, whole, git_branch, arrows_horizontal, circle_dashed, circle_dot, circle_x, circle_minus,
-    eye, bolt_filled, sitemap, folder_code, file_diff, clock, tab_key, player_play_filled, archive,
-    arrow_up, chevron_down, chevron_up, chevron_right, arrow_back_up, paperclip, user, claude,
-    openai, device_laptop, edit, folder, search, shopping_bag, usage, copy, list_details, file_text,
-    file_pencil, file_spark, file_x, file_search, world, world_search, brain, bot_id, messages,
-    tool, target_arrow, info_circle, alert_circle, shield_lock, player_stop_filled, terminal, check,
+    eye, bolt_filled, sitemap, folder_code, file_diff, clock, tab_key, player_play_filled,
+    player_pause_filled, record, speaker, archive, arrow_up, chevron_down, chevron_up,
+    chevron_right, chevron_left, arrow_back_up, paperclip, user, claude, openai, device_laptop,
+    edit, folder, search, shopping_bag, usage, copy, list_details, file_text, file_pencil,
+    file_spark, file_x, file_search, world, world_search, brain, bot_id, messages, tool,
+    target_arrow, info_circle, alert_circle, shield_lock, player_stop_filled, terminal, check,
     opencode, antigravity, message_circle, folder_plus, arrow_left, x, circle_check, pencil, bell,
     trash, moon, sun, settings, step_right, refresh, alert_triangle, download, plug_connected,
     sparkles, run_sprint, starburst, wordmark_stacked, opencode_light, file_off, minus, zoom_out,
-    microphone, zoom_in, menu, key, photo, chevron_left, loader
+    microphone, zoom_in, menu, key, photo, loader
 
 use colour (Colour, in_bytes)
 use element (Element, Content, box)
@@ -23,6 +24,7 @@ use svg "client/svg/chevron-down.svg" as chevron_down
 use svg "client/svg/chevron-up.svg" as chevron_up
 use svg "client/svg/arrow-back-up.svg" as arrow_back_up
 use svg "client/svg/chevron-right.svg" as chevron_right
+use svg "client/svg/chevron-left.svg" as chevron_left
 use svg "client/svg/paperclip.svg" as paperclip
 use svg "client/svg/user.svg" as user
 use svg "client/svg/claude.svg" as claude
@@ -63,7 +65,6 @@ use svg "client/svg/zoom-in.svg" as zoom_in
 use svg "client/svg/menu-2.svg" as menu
 use svg "client/svg/key.svg" as key
 use svg "client/svg/photo.svg" as photo
-use svg "client/svg/chevron-left.svg" as chevron_left
 use svg "client/svg/circle-check.svg" as circle_check
 use svg "client/svg/pencil.svg" as pencil
 use svg "client/svg/bell.svg" as bell
@@ -87,6 +88,9 @@ use svg "client/svg/folder-plus.svg" as folder_plus
 use svg "client/svg/clock.svg" as clock
 use svg "client/svg/tab-key.svg" as tab_key
 use svg "client/svg/player-play-filled.svg" as player_play_filled
+use svg "client/svg/player-pause-filled.svg" as player_pause_filled
+use svg "client/svg/record.svg" as record
+use svg "client/svg/speaker.svg" as speaker
 use svg "client/svg/git-branch.svg" as git_branch
 use svg "client/svg/arrows-horizontal.svg" as arrows_horizontal
 use svg "client/svg/circle-dashed.svg" as circle_dashed

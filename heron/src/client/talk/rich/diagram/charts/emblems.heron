@@ -1,0 +1,76 @@
+gives emblem
+
+use client/talk/rich/diagram/scene (Anchor, Ink, Shape, Stroke, disc, thin)
+use geometry (Point, Rect)
+use std/data/list (any, flat_map)
+use std/number/float (maximum)
+use std/text/text (holds, lower)
+use vector/path (Command)
+
+Emblem = Globe Bool ⊎ Rack ⊎ Barrel Bool ⊎ Cloud ⊎ Lambda ⊎ Part
+
+white : Ink = Own 1.0 1.0 1.0 1.0
+
+emblem : Text × Point × F64 → List Shape
+  name, (left, top), size ↦ kind_of (lower name) ▷ (
+      Globe has_axis  ↦ [
+              disc (cx, cy) r None pen,
+              Trail (oval (cx, cy) (r * 0.5) r) None pen,
+              thin (cx - r, cy) (cx + r, cy) white width]
+          ⧺ (has_axis ▷ (True ↦ [thin (cx, cy - r) (cx, cy + r) white width]; False ↦ []));
+      Rack            ↦ flat_map [0.0, 1.0, 2.0] (row ↦ [
+          Slab (Rect (cx - r) (cy - r + row * shelf) (r * 2.0) shelf) 2.0 None pen,
+          disc (cx + r - shelf * 0.35, cy - r + (row + 0.5) * shelf) (shelf * 0.12) (Some white)
+              None]);
+      Barrel has_wall ↦ [
+              Slab (Rect (cx - r) (cy - r * 0.7) (r * 2.0) (r * 1.4)) 0.0 None pen,
+              Trail (oval (cx, cy - r * 0.7) r (r * 0.3)) None pen,
+              Trail (oval (cx, cy + r * 0.7) r (r * 0.3)) None pen]
+          ⧺ (has_wall ▷ (
+              True  ↦ [
+                  thin (cx - r, cy - r * 0.7) (cx - r, cy + r * 0.7) white width,
+                  thin (cx + r, cy - r * 0.7) (cx + r, cy + r * 0.7) white width];
+              False ↦ []));
+      Cloud           ↦ r * 0.7 ▷ (s ↦ [Trail
+          [
+              Move (cx - s, cy),
+              Quad (cx - s, cy - s * 0.8) (cx, cy - s * 0.8),
+              Quad (cx + s, cy - s * 0.8) (cx + s, cy),
+              Quad (cx + s, cy + s * 0.6) (cx, cy + s * 0.6),
+              Quad (cx - s, cy + s * 0.6) (cx - s, cy),
+              Close]
+          None pen]);
+      Lambda          ↦ [Word "λ" (cx, cy + size * 0.72 * 0.3635) Middle (size * 0.72) white 400];
+      Part            ↦ r * 0.9 ▷ (s ↦ [
+          Slab (Rect (cx - s) (cy - s) (s * 2.0) (s * 2.0)) 4.0 None pen,
+          thin (cx - s * 0.35, cy) (cx + s * 0.35, cy) white width,
+          thin (cx, cy - s * 0.35) (cx, cy + s * 0.35) white width]))
+      where cx    = left + size / 2.0,
+            cy    = top + size / 2.0,
+            r     = size * 0.35,
+            width = maximum 1.5 (size * 0.02),
+            pen   = Some (Stroke white width []),
+            shelf = r * 2.0 / 3.0
+
+kind_of : Text → Emblem
+  "internet"  ↦ Globe True
+  "globe"     ↦ Globe True
+  "database"  ↦ Barrel True
+  "disk"      ↦ Barrel True
+  name        ↦ Globe False   when named name ["internet", "gateway"]
+  name        ↦ Rack          when named name ["server", "ec2", "compute"]
+  name        ↦ Barrel False
+      when named name ["aurora", "rds", "db", "disk", "database", "storage", "s3", "glacier"]
+  name        ↦ Cloud         when holds name "cloud"
+  name        ↦ Lambda        when holds name "lambda"
+  _           ↦ Part
+
+named : Text × List Text → Bool
+  name, all ↦ any all (one ↦ holds name one)
+
+oval : Point × F64 × F64 → List Command
+  (x, y), across, down ↦ [
+      Move (x - across, y),
+      Arc (across, down) 0.0 False True (x + across, y),
+      Arc (across, down) 0.0 False True (x - across, y),
+      Close]

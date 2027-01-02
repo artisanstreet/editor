@@ -1,7 +1,6 @@
 gives overlays
 
 use api/thread (Project, Thread, is_unread)
-use client/album (Album, Exhibit, Shot, shot_at)
 use client/buttons (Weight, bare, button)
 use client/forge/book (Book, is_settled, is_running)
 use client/forge/courier (Amendment)
@@ -26,10 +25,8 @@ use client/palette/view (palette_dialog)
 use client/portrait (portrait)
 use client/state (State, Menu, Naming, Message)
 use client/theme (Tones, Mode, raised, rest_shade, field_shade, sheet_shade, black, veiled, picking)
-use client/talk/rich/compare/view (pair_shape, slider)
-use client/talk/rich/handling (width_in)
-use client/talk/rich/notes (sized)
 use client/talk/paints (label_of, notations, tint_in, written_as)
+use client/viewing/view (viewer)
 use client/words as words
 use colour (Colour, in_bytes)
 use role as roles
@@ -39,8 +36,6 @@ use element (
 use flex (Pack)
 use geometry (Rect)
 use perch (under)
-use photo (Photo, Fit)
-use std/number/float (maximum, minimum)
 use layout (Length, Sides, Align, Frame, frame, even)
 use std/data/list (find_first)
 use std/data/map (find)
@@ -67,6 +62,8 @@ menu_over : Tones × State → List (Element Message)
           Some thread ↦ [sheet_at t ("menu of " ⧺ id) place (thread_lines t state.book thread)];
           None        ↦ []);
       AboutTint value place         ↦ [sheet_at t ("menu of " ⧺ value) place (tint_lines t value)];
+      AboutCopies entries place     ↦ [sheet_at t "menu of copies" place
+          (map entries (label, text ↦ option t label icons.copy (Copied "" text)))];
       AboutProject id place is_sure ↦ find_first state.book.projects (p ↦ p.id = id) ▷ (
           Some project ↦
               [sheet_at t ("menu of " ⧺ id) place (project_lines t project place is_sure)];
@@ -132,9 +129,9 @@ owner_menu : Tones × State → Element Message
                   shrink = 0.0})
               ([
                       owner_line t state,
-                          wide_divider t,
+                      wide_divider t,
                       option t "Theme" (t.mode ▷ (Dark ↦ icons.moon; Light ↦ icons.sun)) Flipped,
-                          option t "Settings" icons.settings (Visited Settings),
+                      option t "Settings" icons.settings (Visited Settings),
                       wide_divider t] ⧺ (quotas t state ▷ ([] ↦ []; rows ↦ rows ⧺ [wide_divider t]))
                   ⧺ (is_local state.pages.settings.account ▷ (
                       True  ↦ [];
@@ -278,48 +275,6 @@ missing : Tones × Text × Text → Element Message
                       Run path (words.code {size = None, tall = None, ink = Some (Solid t.muted)}),
                       Run after inherited];
                   None                 ↦ [Run why inherited]))}])
-
-viewer : Tones × State × Exhibit → Element Message
-  t, state, exhibit ↦ (talking "Image preview"
-      (floating
-          (box (frame {pinned = Some cover}) [
-              on_show t state exhibit,
-              box (frame {pinned = Some (Sides Auto (Pixels 12.0) (Pixels 12.0) Auto)}) [voiced
-                  (bare t icons.x Dismissed) "Close"]])))
-      {look = (_ ↦ look {fill = Some (Solid (veiled black 0.24)), frost = 4.0})}
-
-on_show : Tones × State × Exhibit → Element Message
-  t, state, exhibit ↦ exhibit ▷ (
-      Alone key               ↦ behind (width, height ↦ enlarged state.album key width height);
-      Beside key before after ↦ beside t state key before after)
-
-beside : Tones × State × Text × Text × Text → Element Message
-  t, state, key, before, after ↦ (box
-      (frame {pinned = Some cover, align = Centred, pack = AtMiddle})
-      [slider t state.handling key ("before", before, old) ("after", after, new) wide (wide / shape)
-          False])
-      {
-          measured = (width, height ↦
-              fitted (maximum 1.0 (minimum (width - 32.0) ((height - 112.0) * shape))) height)}
-      where old    = shot_at state.album before,
-            new    = shot_at state.album after,
-            shape  = pair_shape old new,
-            place  = key ⧺ " enlarged",
-            wide   = width_in state.handling place 800.0,
-            fitted = sized state.handling place
-
-enlarged : Album × Text × F64 × F64 → List Mark
-  album, key, width, height ↦ shot_at album key ▷ (
-      Some (Got photo _) ↦ [Shown photo
-          (Rect ((width - wide) / 2.0) ((height - tall) / 2.0) wide tall) Contained 8.0]
-          where scale = minimum (bounded (width - 112.0) 960.0 / float photo.width)
-                    (minimum (bounded (height - 112.0) 720.0 / float photo.height) 1.0),
-                wide  = scale * float photo.width,
-                tall  = scale * float photo.height;
-      _                  ↦ [])
-
-bounded : F64 × F64 → F64
-  size, most ↦ minimum most (maximum 1.0 size)
 
 dialog : Tones × Text × Element Message → Element Message
   t, title, inside ↦ covering title

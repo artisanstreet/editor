@@ -1,7 +1,7 @@
-gives Ability ⊎, Book ⊎, Page ⊎, Inside ⊎, stepped_inside, on_page, News ⊎, Standing ⊎, no_book,
-    book_from, page_from, envelope_from, heard, turned_to, is_running, sections, all_sections,
-    is_settled, standing, page_rows, first_position, live_text, thought_key, status_key,
-    sent_from_here, taken_back, queued_in, can_queue, can_continue, is_interrupting
+gives Ability ⊎, Missing ⊎, Book ⊎, Page ⊎, Inside ⊎, stepped_inside, on_page, News ⊎, Standing ⊎,
+    no_book, book_from, page_from, envelope_from, heard, turned_to, is_running, sections,
+    all_sections, is_settled, standing, page_rows, first_position, live_text, thought_key,
+    status_key, sent_from_here, taken_back, queued_in, can_queue, can_continue, is_interrupting
 
 use client/forge/path (Path)
 use client/notices/reach (type Outage)
@@ -16,6 +16,9 @@ use api/thread (
     Project, Queued, Run, StoredItem, Thread, is_daemon, is_live, is_stopped, is_unread, started_by,
     newest, thread_styles)
 use api/thread as api
+use client/listening/state (type ListeningMessage)
+use client/solids/state (type SolidMessage)
+use client/sketches/state (type SketchMessage)
 use client/album (Shot, Badge)
 use client/finding (Hit)
 use client/models/browsers (Browsers, browsers_from)
@@ -78,7 +81,9 @@ Page     = Page {
     has_more : Bool,
     is_loaded : Bool,
     details : Details,
-    inside : Maybe Inside}
+    inside : Maybe Inside,
+    fresh : Map Text Bool}
+Missing  = WholeThread ⊎ EarlierItems (Maybe Text) ℤ ℤ ⊎ RunWork WorkSpan
 Inside   = Inside {id : Text, lineage : List StoredItem}
 Standing = Asking ⊎ Working ⊎ Parked ⊎ Idle ⊎ Unread ⊎ Broken
 News     = Loaded Book
@@ -88,6 +93,7 @@ News     = Loaded Book
          ⊎ Skimmed {thread : Text, outline : List Marker, summary : InspectorSummary}
          ⊎ Unskimmed {thread : Text, why : Text}
          ⊎ Entered {thread : Text, agent : Text, lineage : List StoredItem, page : ItemsPage}
+         ⊎ Unfetched {thread : Text, missing : Missing, why : Text}
          ⊎ Unentered {thread : Text, agent : Text, why : Text}
          ⊎ Learned Text Passage
          ⊎ Came Envelope
@@ -113,6 +119,9 @@ News     = Loaded Book
          ⊎ TurnedDown Text Text
          ⊎ Rested Text
          ⊎ Developed Text Shot
+         ⊎ Recorded ListeningMessage
+         ⊎ Modelled SolidMessage
+         ⊎ Diagrammed SketchMessage
          ⊎ Enclosed {place : Text, id : ℤ, load : Load}
          ⊎ Identified Text Badge
          ⊎ Located Text
@@ -212,8 +221,8 @@ with_run : Map Text Run × Run → Map Text Run
       None      ↦ put runs run.thread_id run)
 
 turned_to : Book × Text → Book
-  book, thread ↦
-      book {page = Some (Page thread empty empty empty [] [] empty False False no_details None)}
+  book, thread ↦ book {
+      page = Some (Page thread empty empty empty [] [] empty False False no_details None empty)}
 
 heard : Book × News → Book
   book, news ↦ told book news ▷ (next ↦ next.sent = [] ▷ (True ↦ next; False ↦ confirmed next news))
@@ -231,6 +240,11 @@ local_position = 2^62
 shown_here : Book × Text → Book
   book, thread ↦ on_page book thread (page ↦
       fold (keep book.sent (item ↦ item.thread_id = thread)) page with_item)
+
+greeted : Page × StoredItem → Page
+  page, item ↦ page.is_loaded ∧ ¬ any (values page.items) (known ↦ known.id = item.id) ▷ (
+      True  ↦ page {fresh = put page.fresh item.id True};
+      False ↦ page)
 
 without_sent : Book × List Text → Book
   book, gone ↦ is_gone_any ▷ (
@@ -252,7 +266,9 @@ is_among : List Text × StoredItem → Bool
 sent_from_here : Book × StoredItem → Book
   book, item ↦ any book.sent (other ↦ other.id = item.id) ▷ (
       True  ↦ book;
-      False ↦ shown_here (book {sent = book.sent ⧺ [item {position = next}]}) item.thread_id)
+      False ↦ on_page
+          (shown_here (book {sent = book.sent ⧺ [item {position = next}]}) item.thread_id)
+          item.thread_id (page ↦ page {fresh = put page.fresh item.id True}))
       where next = fold book.sent local_position (at, other ↦ larger at (other.position + 1))
 
 taken_back : Book × Text → Book
@@ -357,7 +373,7 @@ changed : Book × Change → Book
       ItemSaved item                        ↦ on_page
           (with_holder (with_waiting book item.id item.thread_id item.status) item.id item.thread_id
               (holds_the_turn item))
-          item.thread_id (page ↦ with_item page item);
+          item.thread_id (page ↦ with_item (greeted page item) item);
       ItemState id thread s holds           ↦ with_waiting book id thread s ▷ (next ↦
           (holds, s) ▷ (
               (Some is_held, _) ↦ with_holder next id thread is_held;

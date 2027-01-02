@@ -1,28 +1,29 @@
 gives composer, fade
 
 use client/asking (Ask, Delivery)
-use client/album (Album, Exhibit, Shot, shot_at)
+use client/album (Album, still_of, alone, Exhibit, Shot, shot_at)
 use client/buttons (Weight, button, subtle, small, round_button)
-use client/enclosures (Enclosure, Load)
+use client/enclosures (Enclosure, Load, is_spoilt)
 use client/forge/pictures (picture_key, thumb_edge, wide_edge)
 use photo (Fit)
 use client/icons as icons
 use client/icons (icon, whole)
 use client/keycap (keycap)
 use client/explaining (detailed)
-use client/moving (glimmering, spinning, popping)
+use client/moving (glimmering, spinning, popping, shaking)
 use client/waiting (waiting_list)
 use client/parts (keyed, full, none, column, growing, behind, same, pressing, voiced)
-use client/shapes (tab_card, edged, polar_face, ridge, outside, rounded)
+use client/shapes (tab_card, edged, polar_face, ridge, rimmed, outside, rounded)
 use client/mentions/dressing (dressed)
 use client/mentions/view (mentions_menu)
 use client/models/menu (models_menu, model_trigger)
 use client/projects (projects_menu, project_trigger)
 use client/questions (questions, answer_hint)
+use client/forge/book (Missing)
 use client/state (
     State, Turning, Place, Menu, Message, draft_here, config_here, enclosed_here, is_busy,
     asked_here, queue_here, queues_here, interrupts_here, resumes_here, is_sending, hint_here,
-    MentionAct, mentions_here, caret_put, vocabulary, can_dictate)
+    MentionAct, mentions_here, caret_put, vocabulary, can_dictate, shortfall_here)
 use client/voice/dictation (Voice, VoiceMessage, is_recording, take_here)
 use client/voice/reading (trouble_in)
 use client/voice/reading as readings
@@ -51,7 +52,8 @@ fade : Colour × F64 × F64 → Paint
 
 composer : Tones × State → Element Message
   t, state ↦ (box (column {width = full, most_width = Pixels 768.0})
-      (latest t state ⧺ parted t state ⧺ [keyed "composing" (composing t state)]))
+      (latest t state ⧺ parted t state ⧺ unfetched t state
+          ⧺ [keyed "composing" (composing t state)]))
       {
           measured = (_, height ↦ magnitude (height - state.composer_height) < 0.5 ▷ (
               True  ↦ None;
@@ -62,11 +64,11 @@ latest : Tones × State → List (Element Message)
   t, state ↦ (state.is_adrift, state.place) ▷ (
       (True, Reading _) ↦ [keyed "latest"
           (box
-          (frame {
-              width = full,
-              shrink = 0.0,
-              pack = AtMiddle,
-              padding = Sides none none none (Pixels 8.0)})
+              (frame {
+                  width = full,
+                  shrink = 0.0,
+                  pack = AtMiddle,
+                  padding = Sides none none none (Pixels 8.0)})
               [popping (voiced (round_button t icons.chevron_down Latest) "Jump to latest")])];
       _                 ↦ [])
 
@@ -89,13 +91,29 @@ troubled : Tones × State → List (Element Message)
               width = full,
               shrink = 0.0,
               padding = Sides (Pixels 16.0) (Pixels 16.0) (Pixels 16.0) (Pixels 8.0)})
-          [(box (growing {align = Leading, gap = Pixels 8.0, padding = even 12.0}) [
-              box (frame {height = Pixels 20.0, align = Centred, shrink = 0.0}) [icon
-                  icons.alert_triangle 16.0 (veiled t.danger 0.8)],
-              box (growing {flow = column.flow, align = Leading, line_gap = Pixels 8.0}) [
-                  phrase why ((words.within words.label t.danger) {flowing = Some Folded}),
-                  button t Neutral "Dismiss" True Untroubled]])
-              {look = (_ ↦ look {radii = same 10.4, fill = Some (Solid (veiled t.danger 0.1))})}]])
+          [noticed t why "Dismiss" Untroubled]])
+
+unfetched : Tones × State → List (Element Message)
+  t, state ↦ shortfall_here state ▷ (
+      None       ↦ [];
+      Some found ↦ [(box
+          (frame {width = full, shrink = 0.0, margin = Sides none none none (Pixels 8.0)})
+          [noticed t (headline found.missing ⧺ " " ⧺ found.why) "Try again" TriedAgain])
+          {look = (_ ↦ look {radii = same 10.4, fill = Some (Solid t.background)})}])
+
+headline : Missing → Text
+  WholeThread         ↦ "Couldn't load this thread."
+  EarlierItems _ _ _  ↦ "Couldn't load earlier messages."
+  RunWork _           ↦ "Couldn't load this work."
+
+noticed : Tones × Text × Text × Message → Element Message
+  t, why, offer, message ↦ (box (growing {align = Leading, gap = Pixels 8.0, padding = even 12.0}) [
+      box (frame {height = Pixels 20.0, align = Centred, shrink = 0.0}) [icon icons.alert_triangle
+          16.0 (veiled t.danger 0.8)],
+      box (growing {flow = column.flow, align = Leading, line_gap = Pixels 8.0}) [
+          phrase why ((words.within words.label t.danger) {flowing = Some Folded}),
+          button t Neutral offer True message]])
+      {look = (_ ↦ look {radii = same 10.4, fill = Some (Solid (veiled t.danger 0.1))})}
 
 lined_up : Tones × State → List (Element Message)
   t, state ↦ waiting_list t state ⧺ troubled t state ▷ (
@@ -145,7 +163,7 @@ card_marks : Tones × F64 × (F64 × F64) → List Mark
           outside body around [Glow (Rect 0.0 0.0 tab (36.0 + down)) (Radii 10.4 10.4 0.0 0.0) halo]
               ⧺ outside (Rect 0.0 0.0 tab (36.0 + down)) around [Glow body
                   (Radii 0.0 15.4 15.4 15.4) halo]))
-      ⧺ [Traced (tab_card width height tab 0.0) (Filled False) (raised t t.background 1.0)]
+      ⧺ [Traced (tab_card width height tab 0.0) (Filled False) (raised t t.sheet 1.0)]
       ⧺ edged t (inset ↦ tab_card width height tab inset)
       where body   = Rect 0.0 36.0 width (height - 36.0),
             around = between (-128.0) (-128.0) (width + 128.0) (height + 128.0)
@@ -212,7 +230,12 @@ straining : Tones × State → List (Element Message)
           [phrase why ((words.within words.caption t.text) {flowing = Some Folded})]])
 
 tile : Tones × Album × Enclosure → Element Message
-  t, album, one ↦ box
+  t, album, one ↦ one.nudges > 0 ▷ (
+      True  ↦ shaking (tile_face t album one);
+      False ↦ tile_face t album one)
+
+tile_face : Tones × Album × Enclosure → Element Message
+  t, album, one ↦ (box
       (column {
           width = Pixels 72.0,
           height = Pixels 72.0,
@@ -224,13 +247,19 @@ tile : Tones × Album × Enclosure → Element Message
       (behind (width, height ↦ [Plate (Rect 0.0 0.0 width height) (same 6.4) (Solid t.surface)])
           ∷ inside t album one
           ⧺ [
-              behind (ridge_marks t 6.4),
+              behind (is_spoilt one ▷ (
+                  True  ↦ (width, height ↦ [Drafted
+                      (rimmed t (t.failing, t.failing) width height 6.4)
+                      (Rect 0.0 0.0 width height)]);
+                  False ↦ ridge_marks t 6.4)),
               box (frame {pinned = Some (Sides Auto (Pixels 4.0) (Pixels 4.0) Auto)}) [
                   behind (width, height ↦
-                      [Plate (Rect 0.0 0.0 width height) (same 2.4) (Solid t.background)]),
+                      [Plate (Rect 0.0 0.0 width height) (same 2.4) (Solid t.sheet)]),
                   voiced (small t icons.x (Removed one.id)) (one.is_image ▷ (
                       True  ↦ "Remove image";
-                      False ↦ "Remove file"))]])
+                      False ↦ "Remove file")),
+                  behind (ridge_marks t 2.4)]]))
+      {key = Some ("enclosure " ⧺ decimal one.id ⧺ " " ⧺ decimal one.nudges)}
 
 inside : Tones × Album × Enclosure → List (Element Message)
   t, album, one ↦ (one.load, one.is_image) ▷ (
@@ -242,11 +271,11 @@ inside : Tones × Album × Enclosure → List (Element Message)
           (SentAgain one.id)];
       (Uploaded hash, _)      ↦ [voiced
           (pressing
-          (behind (width, height ↦ shot_at album (picture_key hash thumb_edge) ▷ (
-              Some (Got photo _) ↦
-                  [Shown photo (Rect 1.0 1.0 (width - 2.0) (height - 2.0)) Covering 5.4];
-              _                  ↦ [])))
-              (Enlarged (Some (Alone (picture_key hash wide_edge)))))
+              (behind (width, height ↦ shot_at album (picture_key hash thumb_edge) ▷ (
+                  Some (Got portrait) ↦ [Shown (still_of portrait)
+                      (Rect 1.0 1.0 (width - 2.0) (height - 2.0)) Covering 5.4];
+                  _                   ↦ [])))
+              (Enlarged (Some (alone (picture_key hash wide_edge)))))
           ("Open " ⧺ one.name ⧺ " preview")];
       (_, True)               ↦ [glimmering 1.0];
       (Elsewhere _ _ True, _) ↦ [icon icons.folder 20.0 t.muted, caption t one.name];

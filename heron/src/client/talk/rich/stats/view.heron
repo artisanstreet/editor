@@ -53,7 +53,7 @@ cell : Tones × Text × ℤ × Tile × Bool → Element Message
               None      ↦ []))))
       {
           tracks = one.hint ▷ (
-              Some _ ↦ Some (Pointer _ _ act ↦ Handled (act ▷ (
+              Some _ ↦ Some (Pointer _ _ act _ ↦ Handled (act ▷ (
                   Leaving ↦ Unpointed key;
                   _       ↦ Probed key n)));
               None   ↦ None)}

@@ -1,0 +1,158 @@
+gives architecture_in
+
+use client/talk/rich/diagram/architecture/plan (Cluster, Plan, Unit, Side, Cable, plan_in)
+use client/talk/rich/diagram/architecture/spots (spots_of)
+use client/talk/rich/diagram/charts/emblems (emblem)
+use client/talk/rich/diagram/lettering (measured)
+use client/talk/rich/diagram/paths (straight)
+use client/talk/rich/diagram/scene (Anchor, Ink, Scene, Shape, Stroke, disc, extent, line)
+use client/talk/rich/diagram/source (Unread)
+use geometry (Point, Rect)
+use std/data/list (any, find_first, flat_map, numbered)
+use std/number/elementary (arctan2, cos, sin)
+use std/number/float (magnitude, maximum, minimum)
+use std/number/integer (larger, smaller)
+use vector/path (Command)
+
+Seat = Seat {unit : Unit, place : Rect}
+
+margin   = 24.0
+side     = 64.0
+beside   = 28.0
+head     = 32.0
+foot     = 44.0
+label_by = 24.0
+
+blue : Ink = Own 0.031373 0.494118 0.74902 1.0
+
+rim : Ink = Own 0.780392 0.780392 0.945098 1.0
+
+architecture_in : Text → Scene ✗ Unread
+  text ↦ plan_in text ▷ (plan ↦ plan.units ▷ ([] ✗ Unread; _ ↦ drawn plan (seats_of plan)))
+
+seats_of : Plan → List Seat
+  plan ↦ fold (spots_of plan) ([], margin) ((done, top), patch ↦
+          (
+              fold patch 1000000 (low, (_, (x, _)) ↦ smaller low x),
+              fold patch (-1000000) (high, (_, (_, y)) ↦ larger high y))
+          ▷ ((left, above) ↦
+              flat_map patch (id, (x, y) ↦ find_first plan.units (one ↦ one.id = id) ▷ (
+                  None      ↦ [];
+                  Some unit ↦ (unit.is_junction ▷ (True ↦ 18.0; False ↦ side)) ▷ (size ↦ [Seat unit
+                      (Rect (margin + beside + float (x - left) * 144.0 + (side - size) / 2.0)
+                          (top + head + float (above - y) * 176.0 + (side - size) / 2.0) size
+                          size)])))
+              ▷ (seats ↦ (
+                  done ⧺ seats,
+                  fold seats (top + head) (low, seat ↦
+                          maximum low (seat.place.y + seat.place.height + label_by)) + foot
+                      + 48.0))))
+      ▷ ((done, _) ↦ done)
+
+drawn : Plan × List Seat → Scene
+  plan, seats ↦ extent (wires ⧺ clusters ⧺ map seats (seat ↦ Slab seat.place 0.0 None None))
+      ▷ (bounds ↦
+          Scene (maximum 200.0 (bounds.x + bounds.width + margin) + 8.0)
+              (maximum 200.0 (bounds.y + bounds.height + margin) + 8.0)
+              (wires ⧺ flat_map seats served ⧺ clusters))
+      where wires    = flat_map plan.wires (wire ↦ wired wire seats),
+            clusters = flat_map plan.clusters (cluster ↦
+                clustered cluster
+                    (keep seats (seat ↦ any cluster.members (id ↦ id = seat.unit.id))))
+
+served : Seat → List Shape
+  Seat (Unit _ label icon is_junction) (Rect x y wide tall) ↦ is_junction ▷ (
+      True  ↦ [disc (x + wide / 2.0, y + tall / 2.0) (wide / 2.0) (Some Wire) None];
+      False ↦ [Slab (Rect x y wide tall) 0.0 (Some blue) None] ⧺ emblem icon (x, y) wide
+          ⧺ map (numbered (measured label 16.0).lines) (n, text ↦
+              Word text (x + wide / 2.0, y + tall + 22.0 + 21.0 * float n) Middle 14.0 Plain 400))
+
+clustered : Cluster × List Seat → List Shape
+  Cluster _ label icon _, seats ↦ seats ▷ (
+      [] ↦ [];
+      _  ↦
+          extent
+              (map seats (seat ↦
+                  Slab (seat.place {height = seat.place.height + label_by}) 0.0 None None))
+          ▷ (within ↦
+              (within.x - beside, within.y - head) ▷ ((x, y) ↦
+              [
+                      Slab (Rect x y (within.width + 2.0 * beside) (within.height + head + foot))
+                          0.0 None (Some (Stroke rim 2.0 [8.0, 8.0])),
+                      Slab (Rect (x + 1.0) (y + 1.0) 30.0 30.0) 0.0 (Some blue) None]
+                  ⧺ emblem icon (x + 1.0, y + 1.0) 30.0
+                  ⧺ [Word label (x + 34.0, y + 21.0) Starting 14.0 Plain 400])))
+
+wired : Cable × List Seat → List Shape
+  wire, seats ↦ (seat_of seats wire.from, seat_of seats wire.until) ▷ (
+      (Some from, Some until) ↦
+          facing from.place until.place ▷ ((away, toward) ↦
+          (or_side wire.leaves away, or_side wire.enters toward) ▷ ((leaves, enters) ↦
+          routed (port from.place leaves) (port until.place enters) leaves enters
+              (flat_map seats (seat ↦ seat.unit.id = wire.from ∨ seat.unit.id = wire.until ▷ (
+                  True  ↦ [];
+                  False ↦ [seat.place])))
+          ▷ (path ↦
+              [Trail (straight path) None (Some (Stroke Wire 3.0 []))]
+                  ⧺ (wire.has_tail ▷ (True ↦ headed (reverse path) 4.5; False ↦ []))
+                  ⧺ (wire.has_head ▷ (True ↦ headed path 5.0; False ↦ [])))));
+      _                       ↦ [])
+
+seat_of : List Seat × Text → Maybe Seat
+  seats, id ↦ find_first seats (seat ↦ seat.unit.id = id)
+
+or_side : Maybe Side × Side → Side
+  Some known, _  ↦ known
+  None, usual    ↦ usual
+
+facing : Rect × Rect → Side × Side
+  a, b ↦ (b.x - a.x, b.y - a.y) ▷ ((across, down) ↦ magnitude across ≥ magnitude down ▷ (
+      True  ↦ across ≥ 0.0 ▷ (True ↦ (Right, Left); False ↦ (Left, Right));
+      False ↦ down ≥ 0.0 ▷ (True ↦ (Bottom, Top); False ↦ (Top, Bottom))))
+
+port : Rect × Side → Point
+  Rect x y wide tall, edge ↦ edge ▷ (
+      Left   ↦ (x, y + tall / 2.0);
+      Right  ↦ (x + wide, y + tall / 2.0);
+      Top    ↦ (x + wide / 2.0, y);
+      Bottom ↦ (x + wide / 2.0, y + tall))
+
+is_level : Side → Bool
+  edge ↦ edge = Left ∨ edge = Right
+
+routed : Point × Point × Side × Side × List Rect → List Point
+  (ax, ay), (bx, by), leaves, enters, others ↦ (is_level leaves, is_level enters) ▷ (
+      (True, False)  ↦ [(ax, ay), (bx, ay), (bx, by)];
+      (False, True)  ↦ [(ax, ay), (ax, by), (bx, by)];
+      (True, True)   ↦ magnitude (ay - by) > 0.001 ▷ (
+          True  ↦ [(ax, ay), ((ax + bx) / 2.0, ay), ((ax + bx) / 2.0, by), (bx, by)];
+          False ↦ around ay ax bx (map others (r ↦ (r.y, r.y + r.height, r.x, r.x + r.width))) ▷ (
+              Some y ↦ [(ax, ay), (ax, y), (bx, y), (bx, by)];
+              None   ↦ [(ax, ay), (bx, by)]));
+      (False, False) ↦ magnitude (ax - bx) > 0.001 ▷ (
+          True  ↦ [(ax, ay), (ax, (ay + by) / 2.0), (bx, (ay + by) / 2.0), (bx, by)];
+          False ↦ around ax ay by (map others (r ↦ (r.x, r.x + r.width, r.y, r.y + r.height))) ▷ (
+              Some x ↦ [(ax, ay), (x, ay), (x, by), (bx, by)];
+              None   ↦ [(ax, ay), (bx, by)])))
+
+around : F64 × F64 × F64 × List (F64 × F64 × F64 × F64) → Maybe F64
+  at, from, until, others ↦ keep others (near, far, start, end ↦
+          at > near ∧ at < far ∧ maximum from until > start ∧ minimum from until < end)
+      ▷ (
+          []                         ↦ None;
+          (near, far, _, _) ∷ blocks ↦ fold blocks (near, far) ((low, high), (a, b, _, _) ↦
+                  (minimum low a, maximum high b))
+              ▷ ((low, high) ↦ Some (magnitude (at - low + 16.0) ≤ magnitude (high + 16.0 - at) ▷ (
+                  True  ↦ low - 16.0;
+                  False ↦ high + 16.0))))
+
+headed : List Point × F64 → List Shape
+  path, back ↦ reverse path ▷ (
+      (ex, ey) ∷ (px, py) ∷ _ ↦ arctan2 (ey - py) (ex - px) ▷ (turn ↦ [Trail
+          (straight
+                  (map [(0.0, 0.0), (10.0, 5.0), (0.0, 10.0)] (x, y ↦
+                      ((x - back) * 0.8, (y - 5.0) * 0.8) ▷ ((a, b) ↦
+                      (ex + a * cos turn - b * sin turn, ey + a * sin turn + b * cos turn))))
+              ⧺ [Close])
+          (Some Wire) (line Wire 0.8)]);
+      _                       ↦ [])

@@ -2,6 +2,7 @@ gives timeline_in
 
 use client/talk/rich/diagram/charts/reading (called)
 use client/talk/rich/diagram/lettering (Words, measured, measured_at, span_of_text)
+use client/talk/rich/diagram/paths (nearer)
 use client/talk/rich/diagram/scene (
     Anchor, Ink, Scene, Shape, Stroke, disc, lettered, line, plated, ranging, thin)
 use client/talk/rich/diagram/source (Unread, calm, headed, keyword, parted, sheeted, unquoted)
@@ -48,7 +49,8 @@ title_room : Years → F64
 event_shapes : Event × List Words × Rect × Point × Point × Anchor → List Shape
   event, told, place, (x, y), (edge_x, edge_y), anchor ↦
       [
-              Trail [Move (x, y), Line (edge_x, edge_y)] None (Some (Stroke Edge 2.0 [4.0, 2.0])),
+              Trail [Move (nearer (x, y) (edge_x, edge_y) 8.0), Line (edge_x, edge_y)] None
+                  (Some (Stroke Edge 2.0 [4.0, 2.0])),
               Slab (Rect (x - 8.0) (y - 8.0) 16.0 16.0) 8.0 (Some Node) (line Edge 2.0),
               plated place 5.0 Node Edge,
               Word event.time (text_x, place.y + 20.0) anchor 14.0 Plain 700]

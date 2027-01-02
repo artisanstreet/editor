@@ -1,0 +1,248 @@
+gives fbx_faces
+
+use client/solids/mesh (Corner, Face, Up, polygon)
+use client/solids/space (
+    M, V, moved, normals_of, shifting, spinning, steered, still, straight, stretching, then, unit)
+use client/solids/formats/fbx/tree
+use std/data/array (array_of)
+use std/data/list (drop, find_first, flat_map, flatten, numbered, try_map)
+use std/data/map (Map, find, map_from)
+use std/number/integer (smaller)
+
+Link   = (Text × Text)
+Scene  = Scene {objects : Map Text Node, links : List Link}
+Layer  = Layer {rows : Array F64, order : Array F64, mapping : Text, lanes : ℤ}
+Spot   = Spot {corner : ℤ, point : ℤ, face : ℤ}
+Ranked = Ranked {face : ℤ, corners : List Spot}
+
+deepest = 64
+
+fbx_faces : Array Byte → (List Face × Up) ✗ Text
+  content ↦
+      tree_of content
+      ▷ (✗ why ✗ label content ⧺ ": " ⧺ why)
+      ▷ (nodes ↦
+          scene_in nodes ▷ (scene ↦
+              flatten (try_map (meshes_in nodes) (mesh ↦ placed_faces scene mesh)) ▷ (
+                  []    ✗ label content ⧺ " contains no mesh faces";
+                  faces ↦ (faces, up_in nodes))))
+
+label : Array Byte → Text
+  content ↦ is_spoken content ▷ (True ↦ "ASCII FBX"; False ↦ "FBX")
+
+objects_in : List Node → List Node
+  nodes ↦ flat_map (all_named nodes "Objects") (one ↦ one.nodes)
+
+meshes_in : List Node → List Node
+  nodes ↦ keep (objects_in nodes) (one ↦ is_held (named one.nodes "PolygonVertexIndex"))
+
+is_held : ∀ A. Maybe A → Bool
+  Some _  ↦ True
+  None    ↦ False
+
+id_of : Node → Text
+  node ↦ node.values ▷ (Number x ∷ _ ↦ id_in x; Written name ∷ _ ↦ name; _ ↦ "")
+
+id_in : F64 → Text
+  x ↦ whole_part x ▷ (Some n ↦ decimal n; None ↦ "")
+
+scene_in : List Node → Scene
+  nodes ↦ Scene (map_from (map (objects_in nodes) (one ↦ (id_of one, one))))
+      (flat_map (all_named nodes "Connections") (one ↦ flat_map one.nodes link_in))
+
+link_in : Node → List Link
+  node ↦ node.values ▷ (
+      Written "OO" ∷ Number from ∷ Number until ∷ _   ↦ [(id_in from, id_in until)];
+      Written "OO" ∷ Written from ∷ Written until ∷ _ ↦ [(from, until)];
+      _ ↦ [])
+
+above : Scene × Text → List Node
+  scene, id ↦ flat_map scene.links (from, until ↦ from = id ▷ (
+      True  ↦ find scene.objects until ▷ (Some one ↦ [one]; None ↦ []);
+      False ↦ []))
+
+below : Scene × Text × Text → List Node
+  scene, id, kind ↦ flat_map scene.links (from, until ↦ until = id ▷ (
+      True  ↦ find scene.objects from ▷ (
+          Some one ↦ one.name = kind ▷ (True ↦ [one]; False ↦ []);
+          None     ↦ []);
+      False ↦ []))
+
+placed_faces : Scene × Node → List Face ✗ Text
+  scene, mesh ↦ (mesh.name = "Model" ▷ (
+          True  ↦ [mesh];
+          False ↦ keep (above scene (id_of mesh)) (one ↦ one.name = "Model")))
+      ▷ (owners ↦
+          flatten
+              (try_map owners (model ↦
+                  mesh_faces mesh (then (world_of scene model deepest) (geometric model))
+                      (array_of (flat_map (below scene (id_of model) "Material") diffuse)))))
+
+property : Node × Text → Maybe (List F64)
+  node, name ↦ find_first
+          (flat_map (all_named node.nodes "Properties70" ⧺ all_named node.nodes "Properties60")
+              (one ↦ one.nodes))
+          (one ↦ words_of one ▷ (first ∷ _ ↦ first = name; [] ↦ False))
+      ▷ (Some one ↦ Some (numbers_of one); None ↦ None)
+
+vector : Node × Text × V → V
+  node, name, usual ↦ property node name ▷ (Some (x ∷ y ∷ z ∷ _) ↦ V x y z; _ ↦ usual)
+
+nothing = V 0.0 0.0 0.0
+
+world_of : Scene × Node × ℤ → M
+  trust finishes
+  scene, model, room  ↦ keep (above scene (id_of model)) (one ↦ one.name = "Model") ▷ (
+      parent ∷ _ ↦ room > 0 ▷ (
+          True  ↦ then (world_of scene parent (room - 1)) (local model);
+          False ↦ local model);
+      []         ↦ local model)
+
+local : Node → M
+  model ↦ fold
+      [
+          shifting (vector model "RotationOffset" nothing),
+          shifting pivot,
+          turned (vector model "PreRotation" nothing) 0,
+          turned (vector model "Lcl Rotation" nothing) order,
+          back (vector model "PostRotation" nothing),
+          shifting (opposite pivot),
+          shifting (vector model "ScalingOffset" nothing),
+          shifting around,
+          stretching (vector model "Lcl Scaling" (V 1.0 1.0 1.0)),
+          shifting (opposite around)]
+      (shifting (vector model "Lcl Translation" nothing)) then
+      where pivot  = vector model "RotationPivot" nothing,
+            around = vector model "ScalingPivot" nothing,
+            order  = property model "RotationOrder" ▷ (
+                Some (x ∷ _) ↦ whole_part x ▷ (Some n ↦ n; None ↦ 0);
+                _            ↦ 0)
+
+geometric : Node → M
+  model ↦ then
+      (then (shifting (vector model "GeometricTranslation" nothing))
+          (turned (vector model "GeometricRotation" nothing) 0))
+      (stretching (vector model "GeometricScaling" (V 1.0 1.0 1.0)))
+
+opposite : V → V
+  V x y z ↦ V (0.0 - x) (0.0 - y) (0.0 - z)
+
+axes : ℤ → ℤ × ℤ × ℤ
+  1  ↦ (0, 2, 1)
+  2  ↦ (1, 2, 0)
+  3  ↦ (1, 0, 2)
+  4  ↦ (2, 0, 1)
+  5  ↦ (2, 1, 0)
+  _  ↦ (0, 1, 2)
+
+turned : V × ℤ → M
+  angles, order ↦ axes order ▷ ((a, b, c) ↦
+      then (spinning c (along angles c))
+          (then (spinning b (along angles b)) (spinning a (along angles a))))
+
+back : V → M
+  angles ↦ then (spinning 0 (0.0 - along angles 0))
+      (then (spinning 1 (0.0 - along angles 1)) (spinning 2 (0.0 - along angles 2)))
+
+along : V × ℤ → F64
+  V x _ _, 0  ↦ x
+  V _ y _, 1  ↦ y
+  V _ _ z, _  ↦ z
+
+diffuse : Node → List (Maybe V)
+  material ↦ [(property material "DiffuseColor", property material "Diffuse") ▷ (
+      (Some (r ∷ g ∷ b ∷ _), _) ↦ Some (V (straight r) (straight g) (straight b));
+      (_, Some (r ∷ g ∷ b ∷ _)) ↦ Some (V (straight r) (straight g) (straight b));
+      _                         ↦ None)]
+
+up_in : List Node → Up
+  nodes ↦ named nodes "GlobalSettings" ▷ (
+      Some settings ↦ property settings "UpAxis" ▷ (
+          Some (x ∷ _) ↦ x > 1.5 ▷ (True ↦ Lying; False ↦ Upright);
+          _            ↦ Upright);
+      None          ↦ Upright)
+
+layer : Node × Text × Text × Text × ℤ → Maybe Layer
+  mesh, kind, rows, order, lanes ↦ named mesh.nodes kind ▷ (
+      None     ↦ None;
+      Some one ↦ Some
+          (Layer (numbers_under one rows) (numbers_under one order)
+              (named one.nodes "MappingInformationType" ▷ (
+                  Some told ↦ words_of told ▷ (word ∷ _ ↦ word; [] ↦ "");
+                  None      ↦ ""))
+              lanes))
+
+numbers_under : Node × Text → Array F64
+  node, name ↦ named node.nodes name ▷ (Some one ↦ array_of (numbers_of one); None ↦ [])
+
+row_at : Layer × Spot → Maybe (ℤ)
+  layer, spot ↦ (layer.mapping ▷ (
+          "ByPolygonVertex" ↦ spot.corner;
+          "ByVertice"       ↦ spot.point;
+          "ByVertex"        ↦ spot.point;
+          "ByPolygon"       ↦ spot.face;
+          _                 ↦ 0))
+      ▷ (at ↦ #layer.order = 0 ▷ (
+          True  ↦ Some at;
+          False ↦ at < #layer.order ▷ (True ↦ whole_part (item_at layer.order at); False ↦ None)))
+
+triple : Maybe Layer × Spot → Maybe V
+  None, _           ↦ None
+  Some layer, spot  ↦ row_at layer spot ▷ (
+      Some at ↦ three layer.rows (at * layer.lanes);
+      None    ↦ None)
+
+three : Array F64 × ℤ → Maybe V
+  rows, at ↦ 0 ≤ at ∧ at + 2 < #rows ▷ (
+      True  ↦ Some (V (item_at rows at) (item_at rows (at + 1)) (item_at rows (at + 2)));
+      False ↦ None)
+
+mesh_faces : Node × M × Array (Maybe V) → List Face ✗ Text
+  mesh, world, inks ↦ flat_map
+      (try_map (ranked order [] 0 0 []) (one ↦ try_map one.corners (spot ↦
+          three points (spot.point * 3) ▷ (
+              None       ✗ "a face names a vertex that does not exist";
+              Some place ↦ Corner {
+                  place = moved world place,
+                  normal = triple normals spot ▷ (Some v ↦ unit (steered around v); None ↦ None),
+                  colour = triple colours spot ▷ (
+                      Some (V r g b) ↦ Some (V (straight r) (straight g) (straight b));
+                      None           ↦ ink_of materials inks spot)}))))
+      polygon
+      where points    = numbers_under mesh "Vertices",
+            order     = map
+                (named mesh.nodes "PolygonVertexIndex" ▷ (Some one ↦ numbers_of one; None ↦ []))
+                (x ↦ whole_part x ▷ (Some n ↦ n; None ↦ 0)),
+            around    = normals_of world,
+            normals   = layer mesh "LayerElementNormal" "Normals" "NormalsIndex" 3,
+            colours   = layer mesh "LayerElementColor" "Colors" "ColorIndex" 4,
+            materials = layer mesh "LayerElementMaterial" "Materials" "" 1
+
+ink_of : Maybe Layer × Array (Maybe V) × Spot → Maybe V
+  None, inks, _           ↦ #inks > 0 ▷ (True ↦ item_at inks 0; False ↦ None)
+  Some layer, inks, spot  ↦ row_at layer spot ▷ (
+      Some at ↦ 0 ≤ at ∧ at < #layer.rows ▷ (
+          True  ↦ whole_part (item_at layer.rows at) ▷ (
+              Some n ↦ 0 ≤ n ∧ n < #inks ▷ (True ↦ item_at inks n; False ↦ None);
+              None   ↦ None);
+          False ↦ None);
+      None    ↦ None)
+
+ranked : List ℤ × List Spot × ℤ × ℤ × List Ranked → List Ranked
+  [], _, _, _, done                       ↦ reverse done
+  point ∷ rest, open, corner, face, done  ↦ point < 0 ▷ (
+      True  ↦ ranked rest [] (corner + 1) (face + 1)
+          (Ranked face (reverse (Spot corner (-1 - point) face ∷ open)) ∷ done);
+      False ↦ ranked rest (Spot corner point face ∷ open) (corner + 1) face done)
+
+places : Text → List (ℤ × ℤ × ℤ) ✗ Text
+  text ↦ fbx_faces (bytes text) ▷ ((faces, _) ↦ flat_map faces (Face a b c ↦
+      map [a, b, c] (one ↦ one.place ▷ (V x y z ↦ (near x, near y, near z)))))
+
+near : F64 → ℤ
+  x ↦ whole_part (nearest x) ▷ (Some n ↦ n; None ↦ 0)
+
+test places from "FBX SDK, node transforms: the parent moves, the child turns a quarter and doubles"
+  "; FBX 7.4.0\nObjects: {\n Geometry: 1, \"Geometry::\", \"Mesh\" {\n  Vertices: *9 {\n   a: 0,0,0,1,0,0,0,1,0\n  }\n  PolygonVertexIndex: *3 {\n   a: 0,1,-3\n  }\n }\n Model: 2, \"Model::A\", \"Mesh\" {\n  Properties70: {\n   P: \"Lcl Rotation\", \"Lcl Rotation\", \"\", \"A\",0,0,90\n   P: \"Lcl Scaling\", \"Lcl Scaling\", \"\", \"A\",2,2,2\n  }\n }\n Model: 3, \"Model::B\", \"Null\" {\n  Properties70: {\n   P: \"Lcl Translation\", \"Lcl Translation\", \"\", \"A\",10,0,0\n  }\n }\n}\nConnections: {\n C: \"OO\",1,2\n C: \"OO\",2,3\n C: \"OO\",3,0\n}\n"  ↦
+      [(10, 0, 0), (10, 2, 0), (8, 0, 0)]
+  "; FBX 7.4.0\nObjects: {\n}\n"  ✗ "ASCII FBX contains no mesh faces"

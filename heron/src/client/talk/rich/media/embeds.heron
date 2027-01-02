@@ -3,18 +3,26 @@ gives embeds_view
 use api/media (Medium)
 use client/reply (Embed)
 use client/state (Message, State, thread_id)
+use client/talk/rich/audio/model (linked)
+use client/talk/rich/audio/view (audio_view)
 use client/talk/rich/gallery/view (gallery_view)
 use client/talk/rich/media/source (picture_source, source_of)
 use client/theme (Tones)
 use element (Element)
-use std/data/list (flat_map, numbered, runs_of)
+use std/data/list (any, flat_map, numbered, runs_of)
 
 most_together = 16
 
 embeds_view : Tones × State × Text × Text × List Embed → List (Element Message)
   t, state, item, key, embeds ↦ map (numbered (grouped embeds)) (n, group ↦
-      gallery_view t state (key ⧺ " " ⧺ decimal n) (map group (one ↦ (
+      together t state item (key ⧺ " " ⧺ decimal n) group)
+
+together : Tones × State × Text × Text × List Embed → Element Message
+  t, state, item, key, group ↦ any group (one ↦ one.medium = Sound) ▷ (
+      True  ↦ audio_view t state item key (map group linked);
+      False ↦ gallery_view t state key (map group (one ↦ (
           picture_source (thread_id state) item (source_of one.source),
+          one.source,
           one.label ▷ ("" ↦ "Image"; label ↦ label)))))
 
 grouped : List Embed → List (List Embed)

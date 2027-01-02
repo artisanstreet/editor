@@ -1,4 +1,5 @@
-gives carved, switch, thinned, tint, quiet_ink, faint_ink, connected_ink, waiting_ink
+gives pill_face, sunken, carved, switch, thinned, tint, quiet_ink, faint_ink, connected_ink,
+    waiting_ink
 
 use client/icons (icon)
 use client/parts (behind, blank, same, at, pressing)
@@ -82,6 +83,9 @@ pill_glow = Lamp 1.4 1.35 1.2 [
     Step 0.26 (Srgba 0.4353 0.6078 0.7961 1.0),
     Step 0.6 (Srgba 0.2235 0.3765 0.6431 1.0),
     Step 1.0 (Srgba 0.149 0.2588 0.5098 1.0)]
+
+pill_face : F64 × F64 × F64 → Drawing
+  width, height, radius ↦ lit_face "pill" width height radius pill_glow
 
 thumb_glow : Tones → Lamp
   t ↦ t.mode ▷ (

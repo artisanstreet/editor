@@ -1,4 +1,4 @@
-gives number, listed, called, midline
+gives number, listed, called, midline, hung
 
 use client/talk/rich/diagram/scene (Anchor, Ink, Shape)
 use client/talk/rich/diagram/source (keyword, parted, unquoted)
@@ -20,4 +20,7 @@ called : Text × Text → Maybe Text
   line, word ↦ keyword line word ▷ (Some rest ↦ Some (unquoted rest); None ↦ None)
 
 midline : Text × Point × Anchor × F64 × Ink → Shape
-  text, (x, y), anchor, size, ink ↦ Word text (x, y + size * 0.25) anchor size ink 400
+  text, (x, y), anchor, size, ink ↦ Word text (x, y + size * 0.27275) anchor size ink 400
+
+hung : Text × Point × Anchor × F64 × Ink → Shape
+  text, (x, y), anchor, size, ink ↦ Word text (x, y + size * 0.7708) anchor size ink 400

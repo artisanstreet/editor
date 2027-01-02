@@ -1,0 +1,178 @@
+gives tidying
+
+use client/calm (is_calm)
+use client/models/menu (mark)
+use client/moving (gleaming)
+use client/parts (column, cover, full, growing, none)
+use client/state (Message, State)
+use client/talk/turns (Tidying)
+use client/theme (Tones, veiled)
+use client/words as words
+use element (Element, Look, Mark, Paint, Stance, Touch, box, look, phrase)
+use flex (Pack)
+use geometry (Radii, Rect)
+use item (ModelSwitch, NamedModel)
+use layout (Align, Frame, Length, frame)
+use motion (along, ease_in_out, eased, smooth_out)
+use std/number/elementary (pi, sin)
+use std/number/float (maximum, minimum)
+use text/paragraph (Flowing)
+
+Show = Show {open : F64, draw : F64, label : F64, swap : Maybe F64, pulse : Maybe F64}
+
+still = Show 1.0 1.0 1.0 None None
+
+line = 28.0
+
+beam = 56.0
+
+entering = 0.55
+
+settling = 0.8
+
+shown_at : Tidying × F64 → Show
+  Underway, age    ↦ Show (eased smooth_out (since age 0.0 0.25))
+      (eased smooth_out (since age 0.15 0.4)) (eased smooth_out (since age 0.23 0.25)) None None
+  Summarized, age  ↦ still {
+      swap = age < 0.3 ▷ (True ↦ Some (age / 0.3); False ↦ None),
+      pulse = age > 0.3 ∧ age < settling ▷ (True ↦ Some ((age - 0.3) / 0.5); False ↦ None)}
+  Abandoned, _     ↦ still
+
+since : F64 × F64 × F64 → F64
+  age, wait, lasts ↦ maximum 0.0 (minimum 1.0 ((age - wait) / lasts))
+
+lasting : Tidying → F64
+  Underway    ↦ entering
+  Summarized  ↦ settling
+  Abandoned   ↦ 0.0
+
+named : Tidying → Text
+  Underway    ↦ "Compacting"
+  Summarized  ↦ "Compacted"
+  Abandoned   ↦ "Compaction stopped"
+
+tidying : Tones × State × Bool × Tidying × Maybe ModelSwitch → Element Message
+  t, state, is_fresh, standing, switch ↦ timed standing moves (show ↦ look {unfolded = show.open})
+      (box (column {width = full, shrink = 0.0}) [box
+          (frame {
+              width = full,
+              height = Pixels line,
+              shrink = 0.0,
+              align = Centred,
+              gap = Pixels 12.0})
+          [
+              ruled t standing moves True,
+              switch ▷ (
+                  Some models ↦ (timed standing moves rising (switched t models)) ▷ (row ↦
+                      standing = Underway ▷ (True ↦ swept t state row; False ↦ row));
+                  None        ↦ labelled t state standing moves),
+              ruled t standing moves False]])
+      where moves = is_fresh ∧ ¬ is_calm state.preferences
+
+timed : Tidying × Bool × (Show → Look) × Element Message → Element Message
+  standing, moves, seen, element ↦ moves ▷ (
+      True  ↦ element {
+          key = Some (named standing),
+          lives = lasting standing,
+          look = (touch ↦ seen (shown_at standing touch.age))};
+      False ↦ element {look = (_ ↦ seen still)})
+
+ruled : Tones × Tidying × Bool × Bool → Element Message
+  t, standing, moves, is_left ↦ timed standing moves
+      (show ↦ look {face = Some (width, _ ↦ rule_marks t show is_left width)})
+      (box (growing {height = Pixels 1.0}) [])
+
+rule_marks : Tones × Show × Bool × F64 → List Mark
+  t, show, is_left, width ↦ [Plate
+          (Rect (is_left ▷ (True ↦ width - drawn; False ↦ 0.0)) 0.0 drawn 1.0) square
+          (Solid t.line)]
+      ⧺ (show.pulse ▷ (
+          None       ↦ [];
+          Some pulse ↦ eased smooth_out pulse ▷ (travel ↦ [Plate
+              (Rect (span * (is_left ▷ (True ↦ 1.0 - travel; False ↦ travel))) 0.0 beam 1.0) square
+              (Solid (veiled t.text (0.55 * sin (pi * pulse))))])))
+      where drawn  = width * show.draw,
+            span   = maximum 0.0 (width - beam),
+            square = Radii 0.0 0.0 0.0 0.0
+
+rising : Show → Look
+  show ↦ floated show.label 4.0 3.0
+
+leaving : Show → Look
+  show ↦ show.swap ▷ (
+      Some swap ↦ swap < 0.5 ▷ (
+          True  ↦ floated (1.0 - eased ease_in_out (swap * 2.0)) (-4.0) 2.0;
+          False ↦ floated 0.0 0.0 0.0);
+      None      ↦ floated 0.0 0.0 0.0)
+
+taking_over : Show → Look
+  show ↦ show.swap ▷ (
+      Some swap ↦ floated (eased ease_in_out (swap * 2.0 - 1.0)) 4.0 2.0;
+      None      ↦ look)
+
+floated : F64 × F64 × F64 → Look
+  shown, rise, softness ↦ shown ≥ 1.0 ▷ (
+      True  ↦ look;
+      False ↦ look {
+          opacity = shown,
+          blur = softness * (1.0 - shown),
+          stance = Some (Stance 1.0 (0.5, 0.5) (0.0, rise * (1.0 - shown)))})
+
+labelled : Tones × State × Tidying × Bool → Element Message
+  t, state, standing, moves ↦ box (frame {shrink = 0.0})
+      ((said t (widest standing)) {look = (_ ↦ look {opacity = 0.0})}
+          ∷ map
+              (standing ▷ (
+                  Underway   ↦
+                      [timed standing moves rising (swept t state (said t (named Underway)))];
+                  Summarized ↦ (moves ▷ (
+                          True  ↦ [timed standing moves leaving (said t (named Underway))];
+                          False ↦ []))
+                      ⧺ [timed standing moves taking_over (said t (named Summarized))];
+                  Abandoned  ↦ [said t (named Abandoned)]))
+              (shown ↦ box (frame {pinned = Some cover, pack = AtMiddle}) [shown]))
+
+widest : Tidying → Text
+  Abandoned  ↦ named Abandoned
+  _          ↦ named Underway
+
+swept : Tones × State × Element Message → Element Message
+  t, state, element ↦ is_calm state.preferences ▷ (True ↦ element; False ↦ gleaming t element)
+
+said : Tones × Text → Element Message
+  t, text ↦ phrase text ((words.within words.prose t.muted) {flowing = Some Lines})
+
+switched : Tones × ModelSwitch → Element Message
+  t, ModelSwitch before after ↦ box (frame {align = Centred, gap = Pixels 6.0, least_width = none})
+      [
+          box (frame {shrink = 0.0}) [said t "Changed from"],
+          model t before,
+          box (frame {shrink = 0.0}) [said t "to"],
+          model t after]
+
+model : Tones × NamedModel → Element Message
+  t, NamedModel engine name ↦ box
+      (frame {align = Centred, gap = Pixels 4.0, least_width = Pixels 60.0})
+      [
+          box (frame {shrink = 0.0}) [mark t engine 16.0],
+          phrase name ((words.within words.prose t.text) {flowing = Some Trimmed})]
+
+hundredths : Tidying × F64 → ℤ × ℤ × ℤ × Maybe ℤ × Maybe ℤ
+  standing, age ↦ shown_at standing age ▷ (show ↦ (
+      hundredth show.open,
+      hundredth show.draw,
+      hundredth show.label,
+      show.swap ▷ (Some n ↦ Some (hundredth n); None ↦ None),
+      show.pulse ▷ (Some n ↦ Some (hundredth n); None ↦ None)))
+
+hundredth : F64 → ℤ
+  n ↦ whole_part (floor (n * 100.0 + 0.5)) ▷ (Some whole ↦ whole; None ↦ 0)
+
+test hundredths from "editor-conversation src/conversation/compaction.rs, CompactionMotion::advance"
+  (Underway, 0.0)     ↦ (0, 0, 0, None, None)
+  (Underway, 0.15)    ↦ (hundredth (eased smooth_out 0.6), 0, 0, None, None)
+  (Underway, 0.55)    ↦ (100, 100, 100, None, None)
+  (Summarized, 0.15)  ↦ (100, 100, 100, Some 50, None)
+  (Summarized, 0.55)  ↦ (100, 100, 100, None, Some 50)
+  (Summarized, 0.9)   ↦ (100, 100, 100, None, None)
+  (Abandoned, 0.1)    ↦ (100, 100, 100, None, None)

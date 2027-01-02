@@ -79,8 +79,8 @@ rows : Tones × Handling × Text × Heatmap × Ramp × F64 → Element Message
       where pointed = pointed_in handling key
 
 cell_under : Heatmap × Pointer → Maybe ℤ
-  _, Pointer _ _ Leaving                  ↦ None
-  grid, Pointer (x, y) (width, height) _  ↦ (
+  _, Pointer _ _ Leaving _                  ↦ None
+  grid, Pointer (x, y) (width, height) _ _  ↦ (
           part ((x - gutter) / maximum 1.0 (width - gutter)) grid.columns,
           part (y / maximum 1.0 height) grid.rows)
       ▷ ((Some column, Some row) ↦ Some (row * grid.columns + column); _ ↦ None)
