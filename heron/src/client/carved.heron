@@ -1,0 +1,155 @@
+gives carved, switch, thinned, tint, quiet_ink, faint_ink, connected_ink, waiting_ink
+
+use client/icons (icon)
+use client/parts (behind, blank, same, at, pressing)
+use client/shapes (ridge, rounded)
+use client/state (Message)
+use client/theme (Tones, Mode, black, toward, veiled, white)
+use client/words as words
+use colour (Colour, in_bytes)
+use element (Element, Lettering, Mark, Paint, Halo, Look, Tall, look, box, phrase)
+use flex (Pack)
+use geometry (Rect, Placing, Linear)
+use geometry as geometry
+use layout (Length, Sides, Align, Frame, frame)
+use std/number/float (show_float)
+use vector/brush (Brush, Step)
+use vector/drawing (Drawing, Shape, Inking)
+
+Lamp = Lamp {wide : F64, tall : F64, down : F64, steps : List Step}
+
+tint : Tones → Colour
+  t ↦ t.mode ▷ (Dark ↦ Oklch 0.1 0.03 265.0 1.0; Light ↦ Oklch 0.21 0.034 264.665 1.0)
+
+quiet_ink : Tones → Colour
+  t ↦ t.mode ▷ (Dark ↦ t.muted; Light ↦ Oklch 0.446 0.03 256.802 1.0)
+
+faint_ink : Tones → Colour
+  t ↦ t.mode ▷ (Dark ↦ t.faint; Light ↦ Oklch 0.446 0.03 256.802 1.0)
+
+connected_ink : Tones → Colour
+  t ↦ t.mode ▷ (Dark ↦ Oklch 0.696 0.17 162.48 1.0; Light ↦ Oklch 0.45 0.13 163.0 1.0)
+
+waiting_ink : Tones → Colour
+  t ↦ t.mode ▷ (Dark ↦ Oklch 0.769 0.188 70.08 1.0; Light ↦ Oklch 0.48 0.14 58.0 1.0)
+
+shade : Tones × Bool × List (F64 × F64 × F64 × F64 × F64) → List Halo
+  t, inside, layers ↦ map layers ((down, blur, spread, light, dark) ↦
+      Halo (0.0, down) blur spread (veiled (tint t) (t.mode ▷ (Dark ↦ dark; Light ↦ light))) inside)
+
+resting : Tones → List Halo
+  t ↦ shade t False [
+      (0.5, 1.0, 0.0, 0.06, 0.12),
+      (1.0, 2.0, 0.0, 0.05, 0.1),
+      (2.0, 4.0, 0.0, 0.04, 0.08),
+      (4.0, 8.0, 0.0, 0.03, 0.06),
+      (8.0, 16.0, 0.0, 0.02, 0.04)]
+
+pressing_down : Tones → List Halo
+  t ↦ shade t False [(0.5, 1.0, 0.0, 0.08, 0.16), (1.0, 2.0, 0.0, 0.05, 0.1)]
+
+sunken : Tones → List Halo
+  t ↦ shade t True [
+      (1.0, 1.0, -0.5, 0.08, 0.18),
+      (3.0, 3.0, -1.5, 0.06, 0.12),
+      (6.0, 6.0, -3.0, 0.04, 0.08)]
+
+lit_face : Text × F64 × F64 × F64 × Lamp → Drawing
+  name, width, height, radius, glow ↦ Drawing {
+      name = name ⧺ " " ⧺ show_float width ⧺ " " ⧺ show_float height ⧺ " " ⧺ show_float radius,
+      view = Rect 0.0 0.0 width height,
+      contained = True,
+      precision = 16.0,
+      opacity = 1.0,
+      shapes = [Shape (rounded width height radius 0.0) (Filled False)
+          (Radiant middle middle across glow.steps
+              (Placing (Linear 1.0 0.0 0.0 narrow) 0.0 (down - down * narrow)))
+          geometry.still]}
+      where inner  = height - 2.0,
+            across = (width - 2.0) * glow.wide,
+            narrow = across / (inner * glow.tall),
+            down   = 1.0 + inner * glow.down,
+            middle = (width * 0.5, down)
+
+raised_glow : Tones → Lamp
+  t ↦ Lamp 0.7 1.1 1.15 [
+      Step 0.0 (in_bytes (toward t.sheet t.text 0.07)),
+      Step 0.7 (in_bytes t.sheet)]
+
+pill_glow = Lamp 1.4 1.35 1.2 [
+    Step 0.0 (Srgba 0.7765 0.8588 0.9412 1.0),
+    Step 0.26 (Srgba 0.4353 0.6078 0.7961 1.0),
+    Step 0.6 (Srgba 0.2235 0.3765 0.6431 1.0),
+    Step 1.0 (Srgba 0.149 0.2588 0.5098 1.0)]
+
+thumb_glow : Tones → Lamp
+  t ↦ t.mode ▷ (
+      Dark  ↦ Lamp 100.0 1.0 0.0 [
+          Step 0.0 (in_bytes (toward t.sheet t.text 0.33)),
+          Step 1.0 (in_bytes (toward t.sheet t.text 0.48))];
+      Light ↦ Lamp 100.0 1.0 0.0 [
+          Step 0.0 (in_bytes white),
+          Step 1.0 (in_bytes (Oklch 0.95 0.0 0.0 1.0))])
+
+thinned : Drawing × F64 → Drawing
+  drawing, width ↦ drawing {
+      name = drawing.name ⧺ " drawn " ⧺ show_float width,
+      shapes = map drawing.shapes (shape ↦ shape.ink ▷ (
+          Drawn pen ↦ shape {ink = Drawn (pen {width})};
+          _         ↦ shape))}
+
+lettering : Lettering = words.label {tall = Some (Points 14.0), weight = Some 500}
+
+carved : Tones × Maybe Drawing × Text × Bool × Message → Element Message
+  t, drawing, name, is_ready, message ↦ is_ready ▷ (
+      True  ↦ pressing (face {look = (_ ↦ worn 1.0)}) message;
+      False ↦ face {look = (_ ↦ worn 0.5)})
+      where worn = (opacity ↦ look {halos = resting t, radii = same 6.0, opacity}),
+            ink  = is_ready ▷ (True ↦ t.text; False ↦ quiet_ink t),
+            face = box
+                (frame {
+                    height = Pixels 36.0,
+                    shrink = 0.0,
+                    align = Centred,
+                    pack = AtMiddle,
+                    gap = Pixels 8.0,
+                    padding = Sides (Pixels 14.0) (Pixels 0.0) (Pixels 14.0) (Pixels 1.0)})
+                ([behind (raised_marks t)]
+                    ⧺ (drawing ▷ (Some shown ↦ [icon shown 15.0 ink]; None ↦ []))
+                    ⧺ [phrase name (words.within lettering ink)])
+
+raised_marks : Tones → (F64 × F64 → List Mark)
+  t ↦ (width, height ↦ [
+      Drafted (lit_face "carved" width height 6.0 (raised_glow t)) (Rect 0.0 0.0 width height),
+      Glow (Rect 1.0 1.0 (width - 2.0) (height - 2.0)) (same 5.0)
+          (Halo (0.0, 2.0) 4.0 0.0 (veiled (tint t) 0.1) True),
+      Drafted (ridge t width height 6.0) (Rect 0.0 0.0 width height)])
+
+switch : Tones × Bool × Bool × Message → Element Message
+  t, is_on, is_ready, message ↦ is_ready ▷ (
+      True  ↦ pressing (track {look = (_ ↦ worn 1.0)}) message;
+      False ↦ track {look = (_ ↦ worn 0.5)})
+      where well  = t.mode ▷ (Dark ↦ t.sheet; Light ↦ Oklch 0.928 0.006 264.531 1.0),
+            worn  = (opacity ↦ look {
+                fill = Some (Solid well),
+                radii = same 18.0,
+                halos = sunken t,
+                opacity}),
+            track = box (frame {width = Pixels 62.0, height = Pixels 36.0, shrink = 0.0}) [
+                thumb t is_on,
+                behind (width, height ↦
+                    [Drafted (ridge t width height 18.0) (Rect 0.0 0.0 width height)])]
+
+thumb : Tones × Bool → Element Message
+  t, is_on ↦ (box
+      (frame {
+          pinned = Some (at (is_on ▷ (True ↦ 30.0; False ↦ 4.0)) 4.0),
+          width = Pixels 28.0,
+          height = Pixels 28.0})
+      [behind (width, height ↦ [
+          Drafted (lit_face name width height 14.0 glow) (Rect 0.0 0.0 width height),
+          Drafted (ridge t width height 14.0) (Rect 0.0 0.0 width height)])])
+      {look = (_ ↦ look {radii = same 14.0, halos})}
+      where (name, glow, halos) = is_on ▷ (
+                True  ↦ ("pill", pill_glow, resting t ⧺ pressing_down t);
+                False ↦ ("thumb", thumb_glow t, resting t))

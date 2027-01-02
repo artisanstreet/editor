@@ -1,4 +1,4 @@
-gives sheet, seam, bubble, rounded, tab_card, edged, polar_face, ridge, outside, pane
+gives sheet, seam, bubble, rounded, tab_card, edged, polar_face, ridge, outside, pane, pane_within
 
 use client/theme (Mode, Tones, rim, glint, rim_ends, glint_ends, veiled, white)
 use colour (Colour, in_bytes)
@@ -168,8 +168,13 @@ ridge : Tones × F64 × F64 × F64 → Drawing
                     geometry.still))
 
 pane : Tones × F64 → (F64 × F64 → List Mark)
-  t, radius ↦ (width, height ↦ [Drafted (glassy t (width - 2.0) (height - 2.0) (radius - 1.0))
-      (Rect 1.0 1.0 (width - 2.0) (height - 2.0))])
+  t, radius ↦ pane_within t radius 0.0
+
+pane_within : Tones × F64 × F64 → (F64 × F64 → List Mark)
+  t, radius, border ↦ (width, height ↦ [Drafted
+      (glassy t (width - 2.0 * inset) (height - 2.0 * inset) (radius - 1.0))
+      (Rect inset inset (width - 2.0 * inset) (height - 2.0 * inset))])
+      where inset = border + 1.0
 
 glassy : Tones × F64 × F64 × F64 → Drawing
   t, width, height, radius ↦ Drawing {
