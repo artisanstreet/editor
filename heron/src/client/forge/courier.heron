@@ -17,7 +17,7 @@ use client/limits (metered_from)
 use client/talk/outline (markers_from)
 use client/talk/passages (Passage, Joining, piece_from, joined)
 use content (Ref)
-use client/forge/pictures (shot_of, badge_from)
+use client/forge/pictures (shot_of, badge_from, hash_in)
 use client/enclosures (Enclosure)
 use client/forge/parcels (Enclosing, load_of)
 use client/forge/files (Seeking, located)
@@ -328,13 +328,15 @@ carried : ∀ M. Post M × Errand → Task (Maybe News) ✗ Text needs Courierin
 shot_at : ∀ M. Post M × Text → Task Shot needs Linking, Hoarding
   desk, key ⇒
     first ← shot_of desk.link key
-    ⇒ (first = Missed ▷ (True ↦ shot_again desk key; False ↦ answer first))
+    again = (first, hash_in key) ▷ (
+        (Missed why, Some hash) ↦ shot_again desk key hash why;
+        _                       ↦ answer first)
+    ⇒ again
 
-shot_again : ∀ M. Post M × Text → Task Shot needs Linking, Hoarding
-  desk, key ⇒
-    hash  = split_once key "?" ▷ (Some (hash, _) ↦ hash; None ↦ key)
+shot_again : ∀ M. Post M × Text × Text × Text → Task Shot needs Linking, Hoarding
+  desk, key, hash, why ⇒
     count ← supplied desk.link desk.folder [hash] 0
-    ⇒ (count = 0 ▷ (True ↦ answer Missed; False ↦ shot_of desk.link key))
+    ⇒ (count = 0 ▷ (True ↦ answer (Missed why); False ↦ shot_of desk.link key))
 
 amended : Text × Amendment → Text × Text × Json
   thread, change ↦ change ▷ (

@@ -1,4 +1,4 @@
-gives mode_here, State ⊎, Place ⊎, Menu ⊎, Naming ⊎, Message ⊎, first, step, thread_here,
+gives mode_here, State ⊎, Place ⊎, Menu ⊎, Naming ⊎, Message ⊎, first, step, thread_here, thread_id,
     draft_here, config_here, project_here, enclosed_here, is_busy, asks_here, asked_here, sheet_of,
     is_reachable, markers_here, reading_mark, shown_home, queue_here, queues_here, interrupts_here,
     resumes_here, is_sending, hint_here
@@ -6,10 +6,10 @@ gives mode_here, State ⊎, Place ⊎, Menu ⊎, Naming ⊎, Message ⊎, first,
 use api/change (Change, Envelope)
 use api/engine (EngineId)
 use api/thread (Config, Queued, Thread, is_unread)
-use client/album (Album, Shot, no_album, awaiting, developed, known_as)
-use client/forge/pictures (picture_key)
+use client/album (Album, Exhibit, Shot, no_album, awaiting, developed, exhibited, known_as)
+use client/forge/pictures (picture_key, thumb_edge)
 use client/talk/rich/handling (BlockMessage, Handling, handled, untouched)
-use client/talk/shots (keys_of, thumb_edge)
+use client/talk/shots (keys_of)
 use client/talk/targets (Target)
 use client/asking (
     Ask, Sheet, Delivery, Verdict, blank, asks_in, ask_here, question_here, answered, ticked,
@@ -94,7 +94,7 @@ State   = State {
     copied : Maybe Text,
     lost : Maybe (Text × Text),
     album : Album,
-    enlarged : Maybe Text,
+    enlarged : Maybe Exhibit,
     enclosures : Map Text (List Enclosure),
     tickets : ℤ,
     zone : Zone,
@@ -156,7 +156,7 @@ Message = Heard News
         ⊎ TurnedTo Text
         ⊎ Ruled Text Decision
         ⊎ Followed Target
-        ⊎ Enlarged (Maybe Text)
+        ⊎ Enlarged (Maybe Exhibit)
         ⊎ Redeveloped Text
         ⊎ Zoned Zone
         ⊎ Handled BlockMessage
@@ -230,6 +230,9 @@ draft_here : State → Text
 
 thread_here : State → Maybe Thread
   state ↦ state.place ▷ (Reading thread ↦ find state.book.threads thread; _ ↦ None)
+
+thread_id : State → Text
+  state ↦ state.place ▷ (Reading thread ↦ thread; _ ↦ "")
 
 config_here : State → Maybe Config
   state ↦ (find state.configs (place_key state), thread_here state) ▷ (
@@ -505,8 +508,8 @@ taken : State × Message → State × List Errand
       None     ↦ (state, []))
   state, TurnedTo item          ↦ (state {asked = Some item}, [])
   state, Ruled item decision    ↦ sending state item (Decided decision)
-  state, Enlarged key           ↦ develop (state {enlarged = key}) (key ▷ (
-      Some one ↦ [one];
+  state, Enlarged exhibit       ↦ develop (state {enlarged = exhibit}) (exhibit ▷ (
+      Some one ↦ exhibited one;
       None     ↦ []))
   state, Redeveloped key        ↦ (state {album = developed state.album key Awaited}, [Develop key])
   state, Followed (Page url)    ↦ (state, [Browse url])
@@ -568,7 +571,7 @@ pictures_due : State × News → State × List Errand
       where here = (thread_here state, state.book.page) ▷ (
                 (Some thread, Some page) ↦ develop state
                     (flat_map (rows_of thread page state.unfolded state.now) (row ↦
-                        keys_of row.block));
+                        keys_of thread.id row.key row.block));
                 _                        ↦ (state, []))
 
 passages_due : State → State × List Errand

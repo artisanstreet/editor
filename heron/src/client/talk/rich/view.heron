@@ -3,8 +3,9 @@ gives block_view, pending_view, broken_view
 use client/icons as icons
 use client/icons (icon)
 use client/parts (column, full, growing, none, same)
-use client/state (Message)
+use client/state (Message, State)
 use client/talk/rich/chart/view (chart_view)
+use client/talk/rich/compare/view (compare_view)
 use client/talk/rich/fence (Block, Envelope)
 use client/talk/rich/handling (Handling, BlockMessage, pointed_in)
 use client/talk/rich/heatmap/view (heatmap_view)
@@ -21,19 +22,21 @@ use layout (Align, Frame, Length, Sides, even, frame, spaced)
 use std/data/list (flat_map)
 use text/paragraph (Flowing)
 
-block_view : Tones × Handling × Text × Envelope → Element Message
-  t, handling, key, e ↦ box (spaced (column {width = full, least_width = none}) 12.0)
+block_view : Tones × State × Text × Text × Envelope → Element Message
+  t, state, item, key, e ↦ box (spaced (column {width = full, least_width = none}) 12.0)
       ((said e.title (words.label {weight = Some 600}) t.text ⧺ said e.subtitle words.label t.muted
-              ▷ ([] ↦ []; lines ↦ [box (spaced column 2.0) lines])) ⧺ [drawn t handling key e.block]
-          ⧺ said e.caption words.caption t.muted)
+              ▷ ([] ↦ []; lines ↦ [box (spaced column 2.0) lines]))
+          ⧺ [drawn t state item key e.block] ⧺ said e.caption words.caption t.muted)
 
-drawn : Tones × Handling × Text × Block → Element Message
-  t, handling, key, block ↦ block ▷ (
+drawn : Tones × State × Text × Text × Block → Element Message
+  t, state, item, key, block ↦ block ▷ (
       Stats tiles   ↦ stats_view t handling key tiles;
       Plotted chart ↦ chart_view t handling key chart;
       Heated grid   ↦ heatmap_view t handling key grid;
       Nested tree   ↦ hierarchy_view t handling key tree;
-      Timed line    ↦ spans_view t handling key line)
+      Timed line    ↦ spans_view t handling key line;
+      Compared pair ↦ compare_view t state item key pair)
+      where handling = state.handling
 
 said : Maybe Text × Lettering × Colour → List (Element Message)
   Some text, lettering, ink  ↦ [phrase text ((words.within lettering ink) {flowing = Some Folded})]

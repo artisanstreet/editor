@@ -1,0 +1,54 @@
+gives Row ⊎, arranged
+
+use std/data/list (drop)
+use std/number/elementary (log)
+use std/number/float (maximum, minimum)
+
+Row   = Row {count : ℤ, height : F64}
+Break = Break {row : Row, cost : F64}
+
+most_in_row = 4
+
+arranged : List F64 × F64 × F64 → List Row
+  shapes, width, gap ↦ rows_from (breaks shapes width gap (#shapes = 1 ▷ (
+      True  ↦ 480.0;
+      False ↦ 360.0)))
+
+rows_from : List Break → List Row
+  trust finishes
+  []             ↦ []
+  first ∷ later  ↦ first.row ∷ rows_from (drop later (first.row.count - 1))
+
+breaks : List F64 × F64 × F64 × F64 → List Break
+  [], _, _, _                        ↦ []
+  shape ∷ rest, width, gap, tallest  ↦ breaks rest width gap tallest ▷ (later ↦
+      cheapest (choices (shape ∷ rest) later width gap tallest 0.0 1) ∷ later)
+
+choices : List F64 × List Break × F64 × F64 × F64 × F64 × ℤ → List Break
+  shape ∷ rest, later, width, gap, tallest, sum, count  ↦
+      Break (Row count height) (cost_after later (count - 1) + loss + 0.10)
+          ∷ choices rest later width gap tallest (sum + shape) (count + 1)
+      when count ≤ most_in_row ∧ room > 0.0
+      where room   = width - gap * float (count - 1),
+            height = minimum (room / (sum + shape)) tallest,
+            space  = (room - height * (sum + shape)) / width,
+            pull   = log (height / maximum 140.0 (minimum 260.0 (width * 0.38))),
+            loss   = 2.0 * space * space + pull * pull
+  _, _, _, _, _, _, _  ↦ []
+
+cost_after : List Break × ℤ → F64
+  later, taken ↦ drop later taken ▷ (next ∷ _ ↦ next.cost; [] ↦ 0.0)
+
+cheapest : List Break → Break
+  []            ↦ Break (Row 1 140.0) 0.0
+  first ∷ rest  ↦ fold rest first (best, next ↦ next.cost < best.cost ▷ (True ↦ next; False ↦ best))
+
+counts : List F64 × F64 → List ℤ
+  shapes, width ↦ map (arranged shapes width 8.0) (row ↦ row.count)
+
+test counts from "editor-ui src/ui/rich/media/image/layout.rs"
+  ([], 672.0)                              ↦ []
+  ([1.6], 672.0)                           ↦ [1]
+  ([1.6, 1.6, 0.56], 672.0)                ↦ [3]
+  ([1.6, 1.6, 1.6, 1.6, 1.6], 672.0)       ↦ [1, 2, 2]
+  ([0.5, 0.5, 0.5, 0.5, 0.5, 3.0], 672.0)  ↦ [4, 2]

@@ -1,0 +1,116 @@
+gives compare_view, slider, pair_shape
+
+use client/album (Exhibit, Shot, shot_at)
+use client/parts (at, column, full, none, same)
+use client/state (Message, State, thread_id)
+use client/talk/rich/compare/model (Comparison)
+use client/talk/rich/handling (BlockMessage, Handling, level_in, pointed_in, pull_in, width_in)
+use client/talk/rich/media/frame (media_edge, shape_of, shot_face)
+use client/talk/rich/media/source (picture_source)
+use client/talk/rich/notes (sized, within)
+use client/theme (Tones, black, veiled, white)
+use element (Act, Element, Paint, Pointer, box, look)
+use layout (Align, Frame, Length, Sides, frame)
+use photo (Photo)
+use std/number/float (magnitude, maximum, minimum)
+
+reach = 20.0
+
+slack = 4.0
+
+widest_frame = 672.0
+
+compare_view : Tones × State × Text × Text × Comparison → Element Message
+  t, state, item, key, pair ↦ (box (column {width = full, align = Centred}) [slider t state.handling
+      key (before, shot_at state.album before) (after, shot_at state.album after) width
+      (width / shape) True])
+      {measured = sized state.handling key}
+      where before          = picture_source (thread_id state) item pair.before.source,
+            after           = picture_source (thread_id state) item pair.after.source,
+            (shape, widest) = framing pair
+                (wider (measures (shot_at state.album before))
+                    (measures (shot_at state.album after))),
+            width           =
+                minimum widest_frame (minimum (width_in state.handling key widest_frame) widest)
+
+measures : Maybe Shot → Maybe (F64 × F64)
+  shot ↦ (shape_of shot, shot) ▷ (
+      (Some shape, Some (Got photo _)) ↦
+          Some (maximum 0.05 (minimum 20.0 shape), float photo.width);
+      _                                ↦ None)
+
+wider : Maybe (F64 × F64) × Maybe (F64 × F64) → Maybe (F64 × F64)
+  Some (a, wide), Some (b, other)  ↦ a > b ▷ (True ↦ Some (a, wide); False ↦ Some (b, other))
+  Some found, None                 ↦ Some found
+  None, other                      ↦ other
+
+pair_shape : Maybe Shot × Maybe Shot → F64
+  before, after ↦ wider (measures before) (measures after) ▷ (
+      Some (shape, _) ↦ shape;
+      None            ↦ 16.0 / 9.0)
+
+framing : Comparison × Maybe (F64 × F64) → (F64 × F64)
+  _, Some (shape, wide)  ↦ (shape, maximum 48.0 (minimum wide (480.0 * shape)))
+  pair, None             ↦ (pair.shape ▷ (Some shape ↦ shape; None ↦ 16.0 / 9.0)) ▷ (shape ↦ (
+      shape,
+      maximum 48.0 (pair.width ▷ (Some wide ↦ minimum wide (480.0 * shape); None ↦ 480.0 * shape))))
+
+slider : Tones × Handling × Text × (Text × Maybe Shot) × (Text × Maybe Shot) × F64 × F64 × Bool
+    → Element Message
+  t, handling, key, (before, old), (after, new), width, height, opens ↦
+      (box (frame {width = Pixels width, height = Pixels height, shrink = 0.0, clips = True}) [
+          pane split (width - split) width height (shot_face t after new width height),
+          pane 0.0 split width height (shot_face t before old width height),
+          box (frame {height = full, pinned = Some (Sides (Pixels (split - 1.0)) none Auto none)}) [
+              hairline (veiled black 0.35),
+              hairline (veiled white (pointed_in handling key ≠ None ▷ (
+                  True  ↦ 0.40;
+                  False ↦ 0.24)))],
+          media_edge t])
+          {
+              pressed = Some Stayed,
+              tracks = Some (pointer ↦
+                  followed key share (pull_in handling key) pointer
+                      (opens ∧ is_got old ∧ is_got new ▷ (
+                          True  ↦ Enlarged (Some (Beside key before after));
+                          False ↦ Stayed)))}
+      where share    = level_in handling key ▷ (Some found ↦ found; None ↦ 0.5),
+            split    = width * share,
+            hairline = (ink ↦ (box (frame {width = Pixels 1.0, height = full, shrink = 0.0}) []) {
+                look = (_ ↦ look {fill = Some (Solid ink)})})
+
+is_got : Maybe Shot → Bool
+  Some (Got _ _)  ↦ True
+  _               ↦ False
+
+pane : F64 × F64 × F64 × F64 × Element Message → Element Message
+  left, span, width, height, inside ↦ box
+      (frame {
+          width = Pixels (maximum 0.0 span),
+          height = Pixels height,
+          clips = True,
+          pinned = Some (at left 0.0)})
+      [box
+          (frame {
+              width = Pixels width,
+              height = Pixels height,
+              shrink = 0.0,
+              pinned = Some (at (0.0 - left) 0.0)})
+          [inside]]
+
+followed : Text × F64 × Maybe (F64 × F64) × Pointer × Message → Message
+  key, share, pull, Pointer (x, _) (width, _) act, opening ↦ act ▷ (
+      Hovering   ↦ Handled (Pointed key 0);
+      Leaving    ↦ Handled (Unpointed key);
+      Pressing _ ↦ Handled (Pulled key (x, grip (x - share * width)));
+      Pulling    ↦ pull ▷ (
+          Some (from, offset) ↦ magnitude (x - from) ≥ slack ▷ (
+              True  ↦ Handled (Levelled key (within ((x - offset) / maximum 1.0 width)));
+              False ↦ Stayed);
+          None                ↦ Stayed);
+      Releasing  ↦ pull ▷ (
+          Some (from, _) ↦ magnitude (x - from) < slack ▷ (True ↦ opening; False ↦ Handled Dropped);
+          None           ↦ Stayed))
+
+grip : F64 → F64
+  distance ↦ magnitude distance ≤ reach ▷ (True ↦ distance; False ↦ 0.0)

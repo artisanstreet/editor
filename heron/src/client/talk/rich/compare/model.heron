@@ -1,0 +1,25 @@
+gives Comparison ⊎, Side ⊎, comparison_in
+
+use client/talk/rich/fields (Wrong, needed, number_in, or_else, perhaps, spoken, text_in)
+use client/talk/rich/media/source (Source, source_of)
+use std/format/json (Json)
+use std/number/float (maximum, minimum)
+
+Side       = Side {source : Source, label : Text}
+Comparison = Comparison {before : Side, after : Side, width : Maybe F64, shape : Maybe F64}
+
+comparison_in : Json → Comparison ✗ Wrong
+  spec ↦ (perhaps spec "width" number_in, perhaps spec "height" number_in) ▷ (hint ↦ Comparison {
+      before = needed spec "before" (side_in "Before"),
+      after = needed spec "after" (side_in "After"),
+      width = hint ▷ ((width, _) ↦ width),
+      shape = hint ▷ (
+          (Some width, Some height) ↦ width > 0.0 ∧ height > 0.0 ▷ (
+              True  ↦ Some (maximum 0.05 (minimum 20.0 (width / height)));
+              False ↦ None);
+          _                         ↦ None)})
+
+side_in : Text → (Json → Side ✗ Wrong)
+  usual ↦ (spec ↦ Side {
+      source = source_of (needed spec "src" text_in),
+      label = spoken spec "label" ▷ (Some label ↦ label; None ↦ usual)})

@@ -1,6 +1,7 @@
 gives Fence ⊎, Envelope ⊎, Block ⊎, fence_of
 
 use client/talk/rich/chart/model (Chart, chart_in)
+use client/talk/rich/compare/model (Comparison, comparison_in)
 use client/talk/rich/fields (Wrong, spoken)
 use client/talk/rich/heatmap/model (Heatmap, heatmap_in)
 use client/talk/rich/hierarchy/model (Hierarchy, hierarchy_in)
@@ -11,7 +12,12 @@ use std/data/list (find_first)
 use std/format/json (Json, read_json)
 use std/text/text (replace, without_start)
 
-Block    = Stats (List Tile) ⊎ Plotted Chart ⊎ Heated Heatmap ⊎ Nested Hierarchy ⊎ Timed Timeline
+Block    = Stats (List Tile)
+         ⊎ Plotted Chart
+         ⊎ Heated Heatmap
+         ⊎ Nested Hierarchy
+         ⊎ Timed Timeline
+         ⊎ Compared Comparison
 Envelope = Envelope {block : Block, title : Maybe Text, subtitle : Maybe Text, caption : Maybe Text}
 Fence    = Ordinary ⊎ Pending Text ⊎ Ready Envelope ⊎ Broken {kind : Text, why : Text}
 
@@ -20,7 +26,8 @@ kinds : List (Text × (Json → Block ✗ Wrong)) = [
     ("chart", (spec ↦ Plotted (chart_in spec))),
     ("heatmap", (spec ↦ Heated (heatmap_in spec))),
     ("hierarchy", (spec ↦ Nested (hierarchy_in spec))),
-    ("spans", (spec ↦ Timed (timeline_in spec)))]
+    ("spans", (spec ↦ Timed (timeline_in spec))),
+    ("image-compare", (spec ↦ Compared (comparison_in spec)))]
 
 fence_of : Maybe Text × Bool × Text → Fence
   language, is_closed, source ↦
@@ -52,4 +59,5 @@ where_wrong : Text → Text
           ⧺ decimal error.column)
 
 is_bare : Block → Bool
-  _ ↦ True
+  Compared _  ↦ False
+  _           ↦ True
