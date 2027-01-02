@@ -14,8 +14,9 @@ use client/owner (Owner, nobody)
 use client/pages/pages as pages
 use client/pages/pages (Page, Pages, PageMessage, PageErrand)
 use client/pages/usage/state as usage
-use client/forge/courier (Errand, Amendment)
+use client/forge/courier (Errand, Amendment, page_size)
 use client/models/offers (settled, opening_config)
+use client/talk/landing (Aim, Chase, chase)
 use client/talk/turns (missing_work)
 use client/theme (Mode, mode_in)
 use json (with_member)
@@ -52,6 +53,8 @@ State   = State {
     deliveries : Map Text Delivery,
     asked : Maybe Text,
     reaching : Bool,
+    sought : Maybe Aim,
+    calls : ℤ,
     query : Text,
     hits : List Hit,
     naming : Maybe Naming,
@@ -63,6 +66,7 @@ State   = State {
     lost : Maybe (Text × Text)}
 Message = Heard News
         ⊎ Picked Text
+        ⊎ Jumped {thread : Text, position : ℤ}
         ⊎ Renewed
         ⊎ Wrote Text
         ⊎ Submitted
@@ -100,7 +104,7 @@ Message = Heard News
         ⊎ Copied {key : Text, text : Text}
 
 first : State = State True nobody (Obj []) no_book Starting empty empty None Shut empty empty empty
-    None False "" [] None pages.first False 0 None None None
+    None False None 0 "" [] None pages.first False 0 None None None
 
 visited : State × Page → State × List Errand
   state, page ↦ paged (state {menu = Shut}) (pages.opened state.pages state.book page)
@@ -196,14 +200,8 @@ pace : State → ℤ
 
 taken : State × Message → State × List Errand
   state, Heard news             ↦ told (state {book = heard state.book news}) news
-  state, Picked thread          ↦ (
-      state {
-          place = Reading thread,
-          book = turned_to state.book thread,
-          menu = Shut,
-          reaching = False,
-          trouble = None},
-      [Open thread])
+  state, Picked thread          ↦ picked state thread
+  state, Jumped thread at       ↦ jumped state thread at
   state, Renewed                ↦ (state {place = Starting, menu = Shut, trouble = None}, [])
   state, Wrote text             ↦ (state {drafts = put state.drafts (writing_key state) text}, [])
   state, Submitted              ↦ trimmed (draft_here state) ▷ (
@@ -277,6 +275,38 @@ taken : State × Message → State × List Errand
   state, Copied key text        ↦
       (state {menu = Shut, copied = Some key}, [PutOnBoard text, Rest key])
 
+picked : State × Text → State × List Errand
+  state, thread ↦ (
+      state {
+          place = Reading thread,
+          book = turned_to state.book thread,
+          menu = Shut,
+          reaching = False,
+          sought = None,
+          trouble = None},
+      [Open thread])
+
+jumped : State × Text × ℤ → State × List Errand
+  state, thread, position ↦
+      state.place = Reading thread
+      ▷ (True ↦ (state, []); False ↦ picked state thread)
+      ▷ ((there, errands) ↦
+          chased
+              (there {
+                  sought = Some (Aim position (state.calls + 1) False),
+                  calls = state.calls + 1})
+          ▷ ((next, more) ↦ (next, errands ⧺ more)))
+
+longest_page = 200
+
+chased : State → State × List Errand
+  state ↦ (state.sought, state.book.page) ▷ (
+      (Some (Aim position call False), Some page) ↦ chase page state.reaching position ▷ (
+          Landed         ↦ (state {sought = Some (Aim position call True)}, []);
+          Waiting        ↦ (state, []);
+          Further before ↦ (state {reaching = True}, [Older page.thread before longest_page]));
+      _ ↦ (state, []))
+
 folder_here : State → Maybe Text
   state ↦ thread_here state ▷ (
       Some thread ↦ find_first state.book.projects (project ↦ project.id = thread.project_id) ▷ (
@@ -303,7 +333,7 @@ reached : State → State × List Errand
               Some page ↦ (first_position page, page.thread);
               None      ↦ (None, "")))
           ▷ (
-              (Some before, thread) ↦ (state {reaching = True}, [Older thread before]);
+              (Some before, thread) ↦ (state {reaching = True}, [Older thread before page_size]);
               _                     ↦ (state, [])))
 
 is_reachable : State → Bool
@@ -383,8 +413,10 @@ told : State × News → State × List Errand
       EngineDiscovery _ _ _ ↦ (state, [Survey]);
       EngineSignIn _ _ _    ↦ (state, [Survey]);
       _                     ↦ (state, []))
-  state, Opened _ _                  ↦ (state, seen state ⧺ fetches state)
-  state, Earlier _ _                 ↦ fetching (state {reaching = False})
+  state, Opened _ _                  ↦
+      chased state ▷ ((next, errands) ↦ (next, seen next ⧺ fetches next ⧺ errands))
+  state, Earlier _ _                 ↦
+      chased (state {reaching = False}) ▷ ((next, errands) ↦ (next, fetches next ⧺ errands))
   state, Fetched _ _ page            ↦ page.items ▷ ([] ↦ (state, []); _ ↦ fetching state)
   state, _                           ↦ (state, [])
 

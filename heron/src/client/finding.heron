@@ -1,14 +1,14 @@
 gives Hit ⊎, Span, found, hits_from, found_threads, is_finding, pieces, title_of
 
 use api/thread (Project, Thread, newest)
-use json (at, text_at)
+use json (at, count_at, text_at)
 use std/data/list (find_first, flat_map, sorted_by)
 use std/format/json (Json)
 use std/text/text (characters, lower, words)
 use text/spacing (trimmed)
 
 Span = ℤ × ℤ
-Hit  = Hit {thread : Text, item : Text, title : Text, snippet : Text, span : Span}
+Hit  = Hit {thread : Text, item : Text, position : ℤ, title : Text, snippet : Text, span : Span}
 
 is_finding : Text → Bool
   query ↦ trimmed query ≠ ""
@@ -77,15 +77,18 @@ hit_from : Json → List Hit
   value ↦ (
           text_at value "thread_id",
           text_at value "item_id",
+          count_at value "position",
           text_at value "snippet",
           at value "matched")
       ▷ (
-          (Some thread, Some item, Some snippet, Arr [Whole from, Whole until]) ↦ [Hit {
-              thread,
-              item,
-              title = text_at value "thread_title" ▷ (Some title ↦ title; None ↦ "New thread"),
-              snippet,
-              span = (from, until)}];
+          (Some thread, Some item, Some position, Some snippet, Arr [Whole from, Whole until]) ↦ [Hit
+              {
+                  thread,
+                  item,
+                  position,
+                  title = text_at value "thread_title" ▷ (Some title ↦ title; None ↦ "New thread"),
+                  snippet,
+                  span = (from, until)}];
           _ ↦ [])
 
 pieces : Text × List Span → List (Text × Bool)

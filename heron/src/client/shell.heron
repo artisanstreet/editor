@@ -2,6 +2,7 @@ gives view
 
 use api/thread (Config, Project, Thread)
 use client/composer (composer, fade)
+use client/forge/book as book
 use client/forge/book (page_rows)
 use client/icons as icons
 use client/icons (icon)
@@ -15,7 +16,8 @@ use client/rail (rail)
 use client/shapes (sheet, seam, edged)
 use client/state (State, Place, Menu, Message, thread_here, is_reachable, mode_here)
 use client/talk/lines (lines)
-use client/talk/turns (rows_of, opens_turn)
+use client/talk/landing (Aim, landing)
+use client/talk/turns (Row, rows_of, opens_turn)
 use client/theme (Tones, tones, raised, rest_shade, picking)
 use client/words as words
 use colour (in_bytes)
@@ -120,15 +122,26 @@ transcript : Tones × State × Thread → Element Message
               shrink = 0.0,
               margin = Sides none (Pixels (-10.0)) none none,
               padding = Sides (Pixels 24.0) none (Pixels 24.0) (Pixels 191.0)})
-          (lines t state (state.book.page ▷ (
-              Some found ↦ rows_of thread found state.unfolded state.now;
-              None       ↦ [])))])
+          (state.book.page ▷ (
+              Some found ↦ summoned state found (rows_of thread found state.unfolded state.now)
+                  (rows ↦ lines t state rows);
+              None       ↦ []))])
       {
           key = Some ("transcript of " ⧺ thread.id),
           look = (_ ↦ look {radii = same 15.4}),
           neared = is_reachable state ▷ (True ↦ Some Neared; False ↦ None),
           selects = Some (picking t),
           slides = Some (Slide True (fading t))}
+
+summoned : State × book.Page × List Row × (List Row → List (Element Message))
+    → List (Element Message)
+  state, page, rows, drawn ↦ state.sought ▷ (
+      Some (Aim position call True) ↦ landing page rows position ▷ (
+          Some key ↦ map (drawn rows) (line ↦ line.key = Some key ∧ call = state.calls ▷ (
+              True  ↦ line {summons = Some call};
+              False ↦ line));
+          None     ↦ drawn rows);
+      _                             ↦ drawn rows)
 
 fading : Tones → (Hidden × (F64 × F64) → List Mark)
   t ↦ (hidden, (width, _) ↦ [Through (minimum 1.0 (hidden.above / 32.0)) [Plate

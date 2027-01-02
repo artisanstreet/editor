@@ -96,7 +96,7 @@ hit_row : Tones × Hit → Element Message
               [
                   marked t hit.snippet [hit.span] (Solid t.text),
                   phrase hit.title ((words.within words.caption t.muted) {flowing = Some Trimmed})])
-          (Picked hit.thread))
+          (Jumped hit.thread hit.position))
 
 hovering : Tones × Element Message → Element Message
   t, element ↦ element {

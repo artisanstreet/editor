@@ -1,4 +1,4 @@
-gives Errand ⊎, Amendment ⊎, Couriering, couriered
+gives Errand ⊎, Amendment ⊎, Couriering, couriered, page_size
 
 use api/message (SendMessage, NewThread, Steer, message_json, message_styles)
 use api/page (WorkSpan)
@@ -26,7 +26,7 @@ use std/text/text (characters)
 
 Errand = Load
        ⊎ Open Text
-       ⊎ Older Text ℤ
+       ⊎ Older {thread : Text, before : ℤ, count : ℤ}
        ⊎ Fetch Text WorkSpan
        ⊎ Say {thread : Text, text : Text, config : Maybe Config}
        ⊎ Begin {project : Text, config : Config, text : Text}
@@ -191,15 +191,15 @@ unfit : List Text × Text → Text
 
 opened : ∀ M. Post M × Text → Task 𝟙 needs Couriering
   desk, thread ⇒
-    found ← asked desk.link (transcript_path thread None) ▷ (
+    found ← asked desk.link (transcript_path thread None page_size) ▷ (
         value ↦ page_from value ▷ (
             page             ↦ Opened thread page;
             ✗ Unfit path why ↦ Refused (unfit path why));
         ✗ why ↦ Refused why)
     ⇒ tell desk found
 
-transcript_path : Text × Maybe ℤ → Text
-  thread, before ↦ "/threads/" ⧺ thread ⧺ "/transcript?compact=true&limit=" ⧺ decimal page_size
+transcript_path : Text × Maybe ℤ × ℤ → Text
+  thread, before, count ↦ "/threads/" ⧺ thread ⧺ "/transcript?compact=true&limit=" ⧺ decimal count
       ⧺ (before ▷ (Some at ↦ "&before=" ⧺ decimal at; None ↦ ""))
 
 work_path : Text × WorkSpan → Text
@@ -212,8 +212,8 @@ answered : ∀ M. Post M × Errand → Task 𝟙 needs Couriering
     ⇒ done ▷ (Some news ↦ tell desk news; None ↦ answer ())
 
 carried : ∀ M. Post M × Errand → Task (Maybe News) ✗ Text needs Couriering
-  desk, Older thread before ⇒
-    value ← asked desk.link (transcript_path thread (Some before))
+  desk, Older thread before count ⇒
+    value ← asked desk.link (transcript_path thread (Some before) count)
     ! page_from value ▷ (page ↦ Some (Earlier thread page); ✗ Unfit path why ✗ unfit path why)
   desk, Fetch thread span ⇒
     value ← asked desk.link (work_path thread span)
