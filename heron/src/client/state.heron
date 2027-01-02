@@ -10,7 +10,9 @@ use api/thread (Config, Queued, Run, Thread, is_live, is_unread)
 use client/album (Album, Exhibit, Shot, no_album, awaiting, developed, exhibited, known_as)
 use client/forge/pictures (picture_key, thumb_edge)
 use client/talk/rich/handling (BlockMessage, Handling, handled, untouched)
-use client/talk/shots (Asset, assets_of, shots_in, sounds_in, sculpts_in)
+use client/talk/shots (Asset, assets_of, shots_in, sounds_in, sculpts_in, sketches_in)
+use client/sketches/state as sketching
+use client/sketches/state (type Sketches, type SketchMessage, none_drawn)
 use client/solids/state (type Solids, type SolidMessage, none_built, building, steered)
 use client/talk/targets (Target)
 use client/calm (is_calm)
@@ -139,6 +141,7 @@ State      = State {
     handling : Handling,
     listening : Listening,
     solids : Solids,
+    sketches : Sketches,
     awaited : List Pending,
     lineup : Lineup,
     palette : Maybe Palette,
@@ -250,6 +253,7 @@ Message    = Heard News
            ⊎ Handled BlockMessage
            ⊎ Listened ListeningMessage
            ⊎ Sculpted SolidMessage
+           ⊎ Diagrams SketchMessage
            ⊎ Composed F64
            ⊎ Spread (F64 × F64)
            ⊎ PanelTurned
@@ -273,9 +277,9 @@ no_mention : Mention = Mention "" None None 0 ToSection 0 None None
 
 first : State = State True nobody (Obj []) no_book Starting empty nothing_kept empty None Shut empty
     empty empty None False None 0 "" [] (Searched Complete) quiet [] None pages.first False 0 None
-    None None None no_album None empty 0 utc untouched silent none_built [] no_lineup None no_tools
-    None no_mention None False (folds.unfolded 1518.0) [] False None None None 0.0 (0.0, 0.0)
-    Outlined Away None None entering.first reaches.here False
+    None None None no_album None empty 0 utc untouched silent none_built none_drawn [] no_lineup
+    None no_tools None no_mention None False (folds.unfolded 1518.0) [] False None None None 0.0
+    (0.0, 0.0) Outlined Away None None entering.first reaches.here False
 
 visited : State × Page → State × List Errand
   state, page ↦ paged (state {menu = Shut}) (pages.opened state.pages state.book page)
@@ -787,6 +791,8 @@ taken : State × Message → State × List Errand
   state, Handled message                ↦ (state {handling = handled state.handling message}, [])
   state, Listened message               ↦ tuned state message
   state, Sculpted message               ↦ (state {solids = steered state.solids message}, [])
+  state, Diagrams message               ↦
+      (state {sketches = sketching.steered state.sketches message}, [])
   state, Composed height                ↦ (state {composer_height = height}, [])
   state, Spread size                    ↦ (state {spread = size}, [])
   state, PanelTurned                    ↦ (
@@ -1087,9 +1093,11 @@ collected : State × List Asset → State × List Errand
   state, assets ↦
       develop state (shots_in assets) ▷ ((next, errands) ↦
       gathering next.listening (sounds_in assets) ▷ ((listening, due) ↦
-      building next.solids (sculpts_in assets) ▷ ((solids, unbuilt) ↦ (
-      next {listening, solids},
-      errands ⧺ map due (key ↦ Gather key) ⧺ map unbuilt (sculpt ↦ Build sculpt)))))
+      building next.solids (sculpts_in assets) ▷ ((solids, unbuilt) ↦
+      sketching.drawing next.sketches (sketches_in assets) ▷ ((sketches, undrawn) ↦ (
+      next {listening, solids, sketches},
+      errands ⧺ map due (key ↦ Gather key) ⧺ map unbuilt (sculpt ↦ Build sculpt)
+          ⧺ map undrawn (source ↦ Sketch source))))))
 
 tuned : State × ListeningMessage → State × List Errand
   state, message ↦ listened state.listening message ▷ ((listening, errands) ↦
@@ -1485,6 +1493,8 @@ told : State × News → State × List Errand
   state, Developed key shot          ↦ (state {album = developed state.album key shot}, [])
   state, Recorded message            ↦ tuned state message
   state, Modelled message            ↦ (state {solids = steered state.solids message}, [])
+  state, Diagrammed message          ↦
+      (state {sketches = sketching.steered state.sketches message}, [])
   state, Enclosed place id load      ↦ arrived state place id load
   state, Identified project badge    ↦ (
       state {

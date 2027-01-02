@@ -1,12 +1,13 @@
-gives diagram_view
+gives diagram_view, pending_diagram
 
 use client/parts (at, behind, growing, same)
-use client/shapes (rounded)
-use client/state (Message)
+use client/sketches/state (Deed, SketchMessage, View, is_held_at, is_moved_at, view_at)
+use client/state (Message, State)
 use client/talk/rich/diagram/scene (Anchor, Ink, Scene, Shape, Stroke, scaled)
-use client/talk/rich/diagram/tones (contrasting, toned)
-use client/talk/rich/handling (Handling, width_in)
-use client/talk/rich/notes (sized)
+use client/talk/rich/diagram/figure (dyed, figure_of)
+use client/talk/rich/diagram/handle (handle)
+use client/talk/rich/handling (width_in)
+use client/talk/rich/notes (restoring, sized)
 use client/talk/rich/tile (series)
 use client/theme (Mode, Tones, slab, veiled)
 use client/words as words
@@ -14,63 +15,44 @@ use colour (Colour, encoded)
 use element (Element, Mark, Paint, Tall, Tilt, box, phrase)
 use flex (Pack)
 use geometry (Point, Rect)
-use layout (Frame, Length, frame)
+use layout (Align, Frame, Length, frame)
+use plan (Stop)
 use std/data/list (flat_map)
 use std/number/float (maximum, minimum)
+use std/text/text (split, trim_end)
 use text/paragraph (Flowing)
 use vector/drawing (Inking)
 use vector/path (Command)
 use vector/stroke (Cap, Join, Pen)
 
-diagram_view : Tones × Handling × Text × Scene → Element Message
-  t, handling, key, scene ↦ (box (growing {height = Pixels tall, clips = True})
-      (behind (_, _ ↦ flat_map shapes (shape ↦ marks_of t shape))
-          ∷ flat_map shapes (shape ↦ written t shape)))
-      {measured = sized handling key}
-      where tall   = maximum 120.0 (minimum 440.0 scene.height),
-            wide   = width_in handling key 704.0,
-            zoom   = minimum 1.0 (minimum (wide / scene.width) (tall / scene.height)),
-            shapes = scaled scene.shapes zoom ((wide - scene.width * zoom) / 2.0)
-                ((tall - scene.height * zoom) / 2.0)
+diagram_view : Tones × State × Text × Text × Scene → Element Message
+  t, state, key, source, scene ↦ (box (growing {height = Pixels tall, clips = True})
+      ([behind (_, _ ↦
+              [Drafted drawing (Rect left top (scene.width * zoom) (scene.height * zoom))])]
+          ⧺ flat_map (scaled scene.shapes zoom left top) (shape ↦ written t shape)
+          ⧺ [handle (is_held_at state.sketches key) (deed ↦ Diagrams (Viewed key deed))]
+          ⧺ (is_moved_at state.sketches key ▷ (
+              True  ↦ [restoring t (Diagrams (Viewed key Recentred))];
+              False ↦ []))))
+      {measured = sized state.handling key}
+      where (View near (across, down) _) = view_at state.sketches key,
+            tall    = viewport scene.height,
+            wide    = width_in state.handling key 704.0,
+            zoom    = near * minimum 1.0 (minimum (wide / scene.width) (tall / scene.height)),
+            left    = (wide - scene.width * zoom) / 2.0 + across,
+            top     = (tall - scene.height * zoom) / 2.0 + down,
+            drawing = figure_of t source scene
 
-marks_of : Tones × Shape → List Mark
-  trust finishes
-  t, shape  ↦ shape ▷ (
-      Slab place radius fill edge ↦ minimum radius (minimum place.width place.height / 2.0)
-          ▷ (round ↦
-              (fill ▷ (Some ink ↦ [Plate place (same round) (Solid (dyed t ink))]; None ↦ []))
-                  ⧺ outlined t
-                      (shifted (rounded place.width place.height round 0.0) (place.x, place.y))
-                      edge);
-      Trail path fill edge        ↦ (fill ▷ (
-              Some ink ↦ [Traced path (Filled True) (Solid (dyed t ink))];
-              None     ↦ [])) ⧺ outlined t path edge;
-      Word _ _ _ _ _ _            ↦ [];
-      Swung degrees about inner   ↦ [Tilted degrees about (flat_map inner (one ↦ marks_of t one))])
+viewport : F64 → F64
+  height ↦ maximum 120.0 (minimum 440.0 height)
 
-outlined : Tones × List Command × Maybe Stroke → List Mark
-  t, path, edge ↦ edge ▷ (
-      None                           ↦ [];
-      Some (Stroke ink width [])     ↦
-          [Traced path (Drawn (Pen width (ended ink) Round)) (painted t ink)];
-      Some (Stroke ink width dashes) ↦
-          [Traced path (Dashed (Pen width Butt Round) dashes) (Solid (dyed t ink))])
-
-ended : Ink → Cap
-  Blend _ _  ↦ Butt
-  _          ↦ Dome
-
-painted : Tones × Ink → Paint
-  t, Blend first second  ↦
-      Slope (0.0, 0.0) (1.0, 0.0) (Stop 0.0 (dyed t first)) (Stop 1.0 (dyed t second))
-  t, ink                 ↦ Solid (dyed t ink)
-
-shifted : List Command × Point → List Command
-  path, (x, y) ↦ map path (command ↦ command ▷ (
-      Move (a, b)           ↦ Move (a + x, b + y);
-      Line (a, b)           ↦ Line (a + x, b + y);
-      Arc r turn l s (a, b) ↦ Arc r turn l s (a + x, b + y);
-      other                 ↦ other))
+pending_diagram : Tones × Text → Element Message
+  t, source ↦ box
+      (growing {
+          height = Pixels (viewport (float (#(split (trim_end source) "\n")) * 36.0)),
+          align = Centred,
+          pack = AtMiddle})
+      [phrase "Drawing diagram…" (words.within words.label t.muted)]
 
 reach = 1000.0
 
@@ -104,30 +86,3 @@ pivot : Point × Point × Anchor × F64 → Point
 tilted : Element Message × F64 × Point → Element Message
   element, degrees, about ↦
       element {look = (touch ↦ (element.look touch) {tilt = Some (Tilt degrees about)})}
-
-dyed : Tones × Ink → Colour
-  t, ink ↦ ink ▷ (
-      Node              ↦ slab t;
-      Soft              ↦ t.hover;
-      Ground            ↦ t.surface;
-      Edge              ↦ t.line_strong;
-      Wire              ↦ t.mode ▷ (
-          Dark  ↦ Oklch 0.5634 0.0 0.0 1.0;
-          Light ↦ Oklch 0.551 0.027 264.364 1.0);
-      Plain             ↦ t.text;
-      Ring              ↦ t.mode ▷ (
-          Dark  ↦ Oklch 0.2801 0.0 0.0 1.0;
-          Light ↦ Oklch 0.928 0.006 264.531 1.0);
-      Quiet             ↦ t.muted;
-      Canvas            ↦ t.background;
-      Hue n             ↦ series t (n mod 8);
-      Own red green blue alpha ↦ Srgba red green blue alpha;
-      Blend first _     ↦ dyed t first;
-      Toned inner steps ↦ over (dyed t inner) (colour ↦ toned colour steps);
-      Against inner     ↦ over (dyed t inner) contrasting;
-      Faded inner share ↦ veiled (dyed t inner) share)
-
-over : Colour × (F64 × F64 × F64 → F64 × F64 × F64) → Colour
-  colour, change ↦
-      encoded colour ▷ ((red, green, blue, _) ↦
-      change (red, green, blue) ▷ ((r, g, b) ↦ Srgba r g b 1.0))

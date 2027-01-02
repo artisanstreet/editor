@@ -26,6 +26,7 @@ use client/listening/state as tuning
 use client/solids/building (built_of)
 use client/solids/state as solids
 use client/solids/state (type Sculpt)
+use client/sketches/state as sketches
 use client/listening/state (type SoundErrand)
 use client/talk/outline (markers_from)
 use client/talk/passages (Passage, Joining, piece_from, joined)
@@ -93,6 +94,7 @@ Errand = Load
        ⊎ Develop Text
        ⊎ Gather Text
        ⊎ Build Sculpt
+       ⊎ Sketch Text
        ⊎ ForSound SoundErrand
        ⊎ Identify Text
        ⊎ PickAttachments
@@ -471,6 +473,8 @@ carried : ∀ M. Post M × Errand → Task (Maybe News) ✗ Text needs Courierin
   desk, Build sculpt ⇒
     found ← built_of desk.link sculpt
     ! Some (Modelled (solids.Finished (solids.sculpt_name sculpt) found))
+  _, Sketch source ⇒
+    ! Some (Diagrammed (sketches.Finished source (sketches.sketched source)))
   desk, Identify project ⇒
     (badge, is_marked) ← badge_from desk.link project
     ⇒ is_marked ▷ (

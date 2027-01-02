@@ -3,8 +3,6 @@ gives Fence ⊎, Envelope ⊎, Block ⊎, fence_of
 use client/talk/rich/audio/model (Track, tracks_in)
 use client/talk/rich/chart/model (Chart, chart_in)
 use client/talk/rich/compare/model (Comparison, comparison_in)
-use client/talk/rich/diagram/diagram (drawing_of)
-use client/talk/rich/diagram/scene (Scene)
 use client/talk/rich/fields (Wrong, spoken)
 use client/talk/rich/heatmap/model (Heatmap, heatmap_in)
 use client/talk/rich/hierarchy/model (Hierarchy, hierarchy_in)
@@ -26,7 +24,7 @@ Block    = Stats (List Tile)
          ⊎ Modelled Model
 Envelope = Envelope {block : Block, title : Maybe Text, subtitle : Maybe Text, caption : Maybe Text}
 Fence    = Ordinary
-         ⊎ Sketched Scene
+         ⊎ Sketched Text
          ⊎ Pending Text
          ⊎ Ready Envelope
          ⊎ Broken {kind : Text, why : Text}
@@ -42,7 +40,7 @@ kinds : List (Text × (Json → Block ✗ Wrong)) = [
     ("model", (spec ↦ Modelled (model_in spec)))]
 
 fence_of : Maybe Text × Bool × Text → Fence
-  Some "mermaid", True, source  ↦ drawing_of source ▷ (scene ↦ Sketched scene; ✗ _ ↦ Ordinary)
+  Some "mermaid", True, source  ↦ Sketched source
   language, is_closed, source   ↦
       (language ▷ (Some name ↦ without_start name "artisan-"; None ↦ None)) ▷ (
           None      ↦ Ordinary;

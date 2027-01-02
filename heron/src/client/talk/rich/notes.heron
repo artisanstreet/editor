@@ -1,5 +1,8 @@
-gives Reading ⊎, captioned, note_card, readout, vacant, ticked, tagged, within, sized, cut, listed
+gives Reading ⊎, captioned, note_card, readout, vacant, ticked, tagged, within, sized, cut, listed,
+    restoring
 
+use client/buttons (round_button)
+use client/icons as icons
 use client/parts (at, behind, column, full, none, same)
 use client/shapes (ridge)
 use client/state (Message)
@@ -122,3 +125,7 @@ listed : ℤ × F64 × Element Message → Element Message
       True  ↦ (box (column {width = full, height = Pixels (tall * 10.0)}) [rows]) {
           slides = Some sliding};
       False ↦ rows)
+
+restoring : Tones × Message → Element Message
+  t, message ↦ box (frame {pinned = Some (Sides Auto (Pixels 12.0) (Pixels 12.0) Auto)}) [round_button
+      t icons.arrow_back_up message]

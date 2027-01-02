@@ -17,6 +17,7 @@ use api/thread (
 use api/thread as api
 use client/listening/state (type ListeningMessage)
 use client/solids/state (type SolidMessage)
+use client/sketches/state (type SketchMessage)
 use client/album (Shot, Badge)
 use client/finding (Hit)
 use client/models/browsers (Browsers, browsers_from)
@@ -110,6 +111,7 @@ News     = Loaded Book
          ⊎ Developed Text Shot
          ⊎ Recorded ListeningMessage
          ⊎ Modelled SolidMessage
+         ⊎ Diagrammed SketchMessage
          ⊎ Enclosed {place : Text, id : ℤ, load : Load}
          ⊎ Identified Text Badge
          ⊎ Located Text

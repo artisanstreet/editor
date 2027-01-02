@@ -60,6 +60,7 @@ use geometry (Point)
 use editing (Edit)
 use client/solids/building (built_from)
 use client/solids/state as solids
+use client/sketches/state as sketches
 use stage
 use std/data/bytes (lossy_text)
 use std/data/list (find_first, flat_map, drop, range)
@@ -219,6 +220,9 @@ each_file : Post × Text × List Errand × State → Task State ✗ Text needs R
         ▷ (✗ _ ✗ ("no file for " ⧺ sculpt.source))
     state   ← stepped desk state
         (Sculpted (solids.Finished (solids.sculpt_name sculpt) (built_from sculpt content)))
+    ⇒ each_file desk folder rest state
+  desk, folder, Sketch source ∷ rest, state ⇒
+    state ← stepped desk state (Diagrams (sketches.Finished source (sketches.sketched source)))
     ⇒ each_file desk folder rest state
   desk, folder, _ ∷ rest, state ⇒ ⇒ each_file desk folder rest state
 

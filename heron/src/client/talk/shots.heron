@@ -1,4 +1,4 @@
-gives Asset ⊎, assets_of, shots_in, sounds_in, sculpts_in
+gives Asset ⊎, assets_of, shots_in, sounds_in, sculpts_in, sketches_in
 
 use api/media (Medium)
 use client/forge/pictures (picture_key, thumb_edge, wide_edge)
@@ -13,8 +13,8 @@ use client/talk/turns as turns
 use std/data/list (any, flat_map)
 use std/text/text (holds)
 
-Asset = Shot Text ⊎ Clip Text ⊎ Statue Sculpt
-Found = Seen Source ⊎ Heard Source ⊎ Turned Model
+Asset = Shot Text ⊎ Clip Text ⊎ Statue Sculpt ⊎ Plan Text
+Found = Seen Source ⊎ Heard Source ⊎ Turned Model ⊎ Planned Text
 
 assets_of : Text × Text × turns.Block → List Asset
   thread, item, shown ↦ shown ▷ (
@@ -34,14 +34,18 @@ sounds_in : List Asset → List Text
 sculpts_in : List Asset → List Sculpt
   assets ↦ flat_map assets (asset ↦ asset ▷ (Statue sculpt ↦ [sculpt]; _ ↦ []))
 
+sketches_in : List Asset → List Text
+  assets ↦ flat_map assets (asset ↦ asset ▷ (Plan source ↦ [source]; _ ↦ []))
+
 keys_in : Text × Text × Text → List Asset
   thread, item, text ↦ map (sources_in text) (found ↦ found ▷ (
       Seen source  ↦ Shot (picture_source thread item source);
       Heard source ↦ Clip (source_key thread item source);
-      Turned model ↦ Statue (sculpt_of thread item model)))
+      Turned model ↦ Statue (sculpt_of thread item model);
+      Planned text ↦ Plan text))
 
 sources_in : Text → List Found
-  text ↦ any ["](", "image-compare", "artisan-audio", "artisan-model", "]["] (sign ↦
+  text ↦ any ["](", "image-compare", "artisan-audio", "artisan-model", "mermaid", "]["] (sign ↦
           holds text sign)
       ▷ (False ↦ []; True ↦ flat_map (passages text) (p ↦ embedded p.embeds ⧺ fenced p))
 
@@ -57,6 +61,7 @@ fenced : Passage → List Found
           Ready (Envelope (Compared c) _ _ _)     ↦ [Seen c.before.source, Seen c.after.source];
           Ready (Envelope (Played tracks) _ _ _)  ↦ map tracks (track ↦ Heard track.source);
           Ready (Envelope (Modelled model) _ _ _) ↦ [Turned model];
+          Sketched source                         ↦ [Planned source];
           _ ↦ []);
       _               ↦ [])
 
