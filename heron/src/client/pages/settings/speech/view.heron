@@ -200,7 +200,7 @@ described_model : Tones × Model × Maybe Text → Element Message
 model_button : Tones × Shown × Standing → Element Message
   t, shown, now ↦ now ▷ (
       Offered        ↦
-          inked_button t key Primary glyphs.download white 36.0 16.0 True (act (Using slug));
+          inked_button t key Primary glyphs.download white 36.0 36.0 True (act (Using slug));
       Coming percent ↦ shaped t Secondary False
           (frame {
               width = Pixels 36.0,
@@ -211,7 +211,7 @@ model_button : Tones × Shown × Standing → Element Message
           [phrase (decimal percent ⧺ "%") (lettered 13.44 19.0 400)];
       Kept is_aimed  ↦ (inked_button t key Secondary
           (is_aimed ▷ (True ↦ glyphs.close; False ↦ icons.check))
-          (shown.is_chosen ∨ is_aimed ▷ (True ↦ t.text; False ↦ t.faint)) 36.0 16.0 True
+          (shown.is_chosen ∨ is_aimed ▷ (True ↦ t.text; False ↦ t.faint)) 36.0 36.0 True
           (act (Pressed slug shown.is_chosen)))
           {entered = Some (act (Approached slug)), exited = Some (act (Released slug))};
       Failed _       ↦
