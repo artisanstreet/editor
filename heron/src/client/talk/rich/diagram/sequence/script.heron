@@ -1,0 +1,14 @@
+gives Script ⊎, Actor ⊎, Band ⊎, Step ⊎, Beside ⊎
+
+Actor  = Actor {id : Text, label : Text}
+Band   = Band {label : Text, colour : Maybe Text, members : List Text}
+Beside = LeftOf ⊎ RightOf ⊎ Over
+Step   = Message {from : Text, until : Text, label : Text, is_dotted : Bool, is_mutual : Bool}
+       ⊎ Remark {beside : Beside, about : List Text, text : Text}
+       ⊎ Opening {word : Text, title : Text}
+       ⊎ Dividing Text
+       ⊎ Closing
+       ⊎ Waking Text
+       ⊎ Resting Text
+       ⊎ Counting (Maybe ℤ)
+Script = Script {actors : List Actor, bands : List Band, steps : List Step}

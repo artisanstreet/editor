@@ -1,0 +1,296 @@
+gives flow_in, box_in, Token ⊎, dressed_by, style_line, Wardrobe ⊎, no_wardrobe, outfitted, formed
+
+use client/talk/rich/diagram/dyes (dress_in)
+use client/talk/rich/diagram/graph/model (
+    Box, Dress, Form, Graph, Group, Kind, Link, Tip, Way, Weight, bare, blank, dressed, grouped,
+    linked, noted, way_in)
+use client/talk/rich/diagram/source (
+    Unread, calm, keyword, opened, parted, sheeted, statements, unquoted)
+use std/data/list (any, drop_while, first, flat_map, numbered, try_fold)
+use std/number/integer (whole)
+use std/text/text (
+    characters, from_characters, is_space, split, split_once, starts_with, take, trim, words,
+    without_start)
+
+Token    = Token {id : Text, label : Maybe Text, form : Maybe Form, worn : List Text}
+Join     = Join {label : Maybe Text, start : Tip, end : Tip, weight : Weight}
+Wardrobe = Wardrobe {
+    classes : List (Text × Dress),
+    worn : List (Text × Text),
+    styles : List (Text × Dress),
+    threads : List (Maybe ℤ × Dress)}
+Reading  = Reading {graph : Graph, open : List Text, wardrobe : Wardrobe, count : ℤ}
+Scan     = Scan {nodes : List Text, joins : List Join}
+
+no_wardrobe = Wardrobe [] [] [] []
+
+flow_in : Text → Graph ✗ Unread
+  text ↦
+      flat_map (sheeted text) statements ▷ (all ↦
+      try_fold all (Reading (blank Flow Down) [] no_wardrobe 0) read_line ▷ (reading ↦
+          reading.open ▷ ([] ↦ outfitted reading.graph reading.wardrobe; _ ✗ Unread)))
+
+read_line : Reading × Text → Reading ✗ Unread
+  reading, line ↦ style_line reading.wardrobe line ▷ (
+      Some wardrobe ↦ reading {wardrobe = wardrobe};
+      None          ↦ header line ▷ (
+          Some way ↦ reading {graph = reading.graph {way = way}};
+          None     ↦ calm line = "end" ▷ (
+              True  ↦ reading.open ▷ (_ ∷ outer ↦ reading {open = outer}; [] ✗ Unread);
+              False ↦ keyword line "subgraph" ▷ (
+                  Some rest ↦ entered reading rest;
+                  None      ↦ turned line ▷ (
+                      Some way ↦ steered reading way;
+                      None     ↦ is_silent line ▷ (True ↦ reading; False ↦ joined reading line))))))
+
+header : Text → Maybe Way
+  line ↦ words line ▷ (
+      [one]         ↦ calm one = "flowchart" ∨ calm one = "graph" ▷ (
+          True  ↦ Some Down;
+          False ↦ None);
+      one ∷ way ∷ _ ↦ calm one = "flowchart" ∨ calm one = "graph" ▷ (
+          True  ↦ way_in way ▷ (Some found ↦ Some found; None ↦ Some Down);
+          False ↦ None);
+      _             ↦ None)
+
+turned : Text → Maybe Way
+  line ↦ words line ▷ (["direction", way] ↦ way_in way; _ ↦ None)
+
+is_silent : Text → Bool
+  line ↦ any ["click ", "accTitle", "accDescr", "title "] (word ↦ starts_with line word)
+
+steered : Reading × Way → Reading
+  reading, way ↦ reading.open ▷ (
+      inner ∷ _ ↦ reading {
+          graph = reading.graph {
+              groups = map reading.graph.groups (group ↦ group.id = inner ▷ (
+                  True  ↦ group {way = Some way};
+                  False ↦ group))}};
+      []        ↦ reading {graph = reading.graph {way = way}})
+
+entered : Reading × Text → Reading
+  reading, rest ↦
+      token_in rest ▷ (Token id label form worn ↦
+      (form, words rest)
+      ▷ (
+          (None, _ ∷ _ ∷ _) ↦ ("group " ⧺ decimal reading.count, unquoted rest);
+          (None, [])        ↦ ("group " ⧺ decimal reading.count, "Subgraph");
+          _                 ↦ (unquoted id, label ▷ (Some said ↦ said; None ↦ unquoted id)))
+      ▷ ((name, said) ↦ reading {
+          count = reading.count + 1,
+          open = name ∷ reading.open,
+          wardrobe = reading.wardrobe {worn = reading.wardrobe.worn ⧺ map worn (one ↦ (name, one))},
+          graph = reading.graph {
+              groups =
+                  reading.graph.groups ⧺ [Group name said (first reading.open) [] None bare]}}))
+
+joined : Reading × Text → Reading ✗ Unread
+  reading, line ↦ scanned (characters line) [] 0 None (Scan [] []) ▷ (Scan nodes joins ↦
+      any nodes (one ↦ one = "") ▷ (
+          True  ✗ Unread;
+          False ↦ map (reverse nodes) (one ↦ map (parted one '&') token_in) ▷ (tokens ↦
+              linked_up (fold (flat_map tokens (some ↦ some)) reading kept_token) tokens
+                  (reverse joins))))
+
+kept_token : Reading × Token → Reading
+  reading, Token id label form worn ↦ reading {
+      graph = reading.graph {
+          boxes = noted reading.graph.boxes id label form Square,
+          groups = grouped reading.graph.groups reading.open id},
+      wardrobe = reading.wardrobe {worn = reading.wardrobe.worn ⧺ map worn (one ↦ (id, one))}}
+
+linked_up : Reading × List (List Token) × List Join → Reading
+  shrinks _, tokens, _ ↦ #tokens
+  reading, from ∷ until ∷ rest, join ∷ more  ↦ linked_up
+      (reading {
+          graph = reading.graph {
+              links = reading.graph.links
+                  ⧺ flat_map from (a ↦ map until (b ↦ (linked a.id b.id join.label) {
+                      start = join.start,
+                      end = join.end,
+                      weight = join.weight}))}})
+      (until ∷ rest) more
+  reading, _, _                              ↦ reading
+
+scanned : List Char × List Char × ℤ × Maybe Char × Scan → Scan
+  trust finishes
+  [], now, _, _, scan                     ↦ scan {nodes = told now ∷ scan.nodes}
+  letter ∷ rest, now, depth, quote, scan  ↦ (quote, depth) ▷ (
+      (Some mark, _) ↦
+          scanned rest (letter ∷ now) depth (letter = mark ▷ (True ↦ None; False ↦ quote)) scan;
+      (None, 0)      ↦ join_at (letter ∷ rest) (is_apart now) ▷ (
+          Some (join, after) ↦
+              scanned after [] 0 None (Scan (told now ∷ scan.nodes) (join ∷ scan.joins));
+          None               ↦ onward letter rest now 0 scan);
+      _              ↦ onward letter rest now depth scan)
+
+onward : Char × List Char × List Char × ℤ × Scan → Scan
+  trust finishes
+  letter, rest, now, depth, scan  ↦ letter ▷ (
+      '"' ↦ scanned rest (letter ∷ now) depth (Some '"') scan;
+      '[' ↦ scanned rest (letter ∷ now) (depth + 1) None scan;
+      '(' ↦ scanned rest (letter ∷ now) (depth + 1) None scan;
+      '{' ↦ scanned rest (letter ∷ now) (depth + 1) None scan;
+      ']' ↦ scanned rest (letter ∷ now) (shallower depth) None scan;
+      ')' ↦ scanned rest (letter ∷ now) (shallower depth) None scan;
+      '}' ↦ scanned rest (letter ∷ now) (shallower depth) None scan;
+      _   ↦ scanned rest (letter ∷ now) depth None scan)
+
+shallower : ℤ → ℤ
+  depth ↦ depth > 0 ▷ (True ↦ depth - 1; False ↦ 0)
+
+told : List Char → Text
+  backwards ↦ trim (from_characters (reverse backwards))
+
+is_apart : List Char → Bool
+  letter ∷ _  ↦ is_space letter
+  []          ↦ True
+
+join_at : List Char × Bool → Maybe (Join × List Char)
+  '<' ∷ rest, _     ↦ shaft rest Arrow
+  'o' ∷ rest, True  ↦ shaft rest Ball
+  'x' ∷ rest, True  ↦ shaft rest Crossed
+  rest, _           ↦ shaft rest Blunt
+
+shaft : List Char × Tip → Maybe (Join × List Char)
+  text, start ↦ run_of text [] ▷ ((run, rest) ↦ weight_of run ▷ (
+      None        ↦ None;
+      Some weight ↦ tipped rest ▷ ((end, after) ↦ #run = 2 ∧ end = Blunt ∧ ¬ starts_bar after ▷ (
+          False ↦ Some (barred (Join None start end weight) after);
+          True  ↦ labelled after [] None ▷ (
+              Some (said, tail) ↦
+                  run_of tail [] ▷ ((_, beyond) ↦
+                  tipped beyond ▷ ((last, final) ↦
+                  Some (Join (Some (unquoted said)) start last weight, final)));
+              None              ↦ Some (Join None start end weight, after))))))
+
+starts_bar : List Char → Bool
+  text ↦ drop_while text is_space ▷ ('|' ∷ _ ↦ True; _ ↦ False)
+
+run_of : List Char × List Char → List Char × List Char
+  shrinks text, _ ↦ #text
+  letter ∷ rest, run  ↦ run_of rest (letter ∷ run)
+      when letter = '-' ∨ letter = '=' ∨ letter = '.' ∨ letter = '~'
+  rest, run           ↦ (reverse run, rest)
+
+weight_of : List Char → Maybe Weight
+  run ↦ #run < 2 ∨ run = ['.', '.'] ∨ run = ['.', '.', '.'] ▷ (
+      True  ↦ None;
+      False ↦ any run (one ↦ one = '~') ▷ (
+          True  ↦ Some Unseen;
+          False ↦ any run (one ↦ one = '=') ▷ (
+              True  ↦ Some Thick;
+              False ↦ any run (one ↦ one = '.') ▷ (True ↦ Some Dotted; False ↦ Some Usual))))
+
+tipped : List Char → Tip × List Char
+  '>' ∷ rest           ↦ (Arrow, rest)
+  'x' ∷ letter ∷ rest  ↦ (Crossed, letter ∷ rest)   when is_space letter
+  'o' ∷ letter ∷ rest  ↦ (Ball, letter ∷ rest)      when is_space letter
+  rest                 ↦ (Blunt, rest)
+
+barred : Join × List Char → Join × List Char
+  join, text ↦ drop_while text is_space ▷ (
+      '|' ∷ rest ↦ split_once (from_characters rest) "|" ▷ (
+          Some (said, after) ↦ (join {label = Some (unquoted said)}, characters after);
+          None               ↦ (join, text));
+      _          ↦ (join, text))
+
+labelled : List Char × List Char × Maybe Char → Maybe (Text × List Char)
+  shrinks text, _, _ ↦ #text
+  [], _, _                     ↦ None
+  letter ∷ rest, said, Some q  ↦ labelled rest (letter ∷ said) (letter = q ▷ (
+      True  ↦ None;
+      False ↦ Some q))
+  '"' ∷ rest, said, None       ↦ labelled rest ('"' ∷ said) (Some '"')
+  letter ∷ rest, said, None    ↦ weight_of (run_of (letter ∷ rest) [] ▷ ((run, _) ↦ run)) ▷ (
+      Some _ ↦ told said ▷ ("" ↦ None; text ↦ Some (text, letter ∷ rest));
+      None   ↦ labelled rest (letter ∷ said) None)
+
+token_in : Text → Token
+  text ↦ split text ":::" ▷ (
+      base ∷ worn ↦ box_in (trim base) ▷ ((id, label, form) ↦
+          Token id label form (keep (map worn trim) (one ↦ one ≠ "")));
+      []          ↦ Token "" None None [])
+
+box_in : Text → Text × Maybe Text × Maybe Form
+  text ↦ split_at (characters text) [] ▷ ((id, rest) ↦ formed rest ▷ (
+      Some (form, label) ↦ (id, Some label, Some form);
+      None               ↦ (words text ▷ (one ∷ _ ↦ one; [] ↦ ""), None, None)))
+
+split_at : List Char × List Char → Text × Text
+  shrinks text, _ ↦ #text
+  letter ∷ rest, seen  ↦ (told seen, from_characters (letter ∷ rest))
+      when letter = '[' ∨ letter = '(' ∨ letter = '{' ∨ letter = '>'
+  letter ∷ rest, seen  ↦ split_at rest (letter ∷ seen)
+  [], seen             ↦ (told seen, "")
+
+fences : List (Text × Text × Form) = [
+    ("[/", "/]", Leaning),
+    ("[\\", "\\]", Reclining),
+    ("[/", "\\]", Narrowing),
+    ("[\\", "/]", Widening),
+    ("[[", "]]", Routine),
+    ("[(", ")]", Cylinder),
+    ("([", "])", Stadium),
+    ("(((", ")))", Doubled),
+    ("((", "))", Doubled),
+    ("{{", "}}", Hexagon),
+    ("[", "]", Square),
+    ("(", ")", Curved),
+    ("{", "}", Rhombus),
+    (">", "]", Flag)]
+
+formed : Text → Maybe (Form × Text)
+  text ↦ fold fences None (found, (before, after, form) ↦ found ▷ (
+      Some _ ↦ found;
+      None   ↦ opened text before after ▷ (
+          Some inside ↦ Some (form, unquoted inside);
+          None        ↦ None)))
+
+style_line : Wardrobe × Text → Maybe Wardrobe
+  wardrobe, line ↦ named line "classDef" ▷ (
+      Some (names, rest) ↦ Some
+          (wardrobe {
+              classes =
+                  wardrobe.classes ⧺ map (split names ",") (one ↦ (trim one, dress_in rest))});
+      None               ↦ named line "class" ▷ (
+          Some (names, rest) ↦ Some
+              (wardrobe {
+                  worn = wardrobe.worn ⧺ map (split names ",") (one ↦ (trim one, trim rest))});
+          None               ↦ named line "style" ▷ (
+              Some (names, rest) ↦ Some
+                  (wardrobe {
+                      styles = wardrobe.styles
+                          ⧺ map (split names ",") (one ↦ (trim one, dress_in rest))});
+              None               ↦ named line "linkStyle" ▷ (
+                  Some (names, rest) ↦ Some
+                      (wardrobe {
+                          threads = wardrobe.threads
+                              ⧺ map (split names ",") (one ↦
+                                  (whole (trim one) ▷ (n ↦ Some n; ✗ _ ↦ None), dress_in rest))});
+                  None               ↦ None))))
+
+named : Text × Text → Maybe (Text × Text)
+  line, word ↦ without_start line (word ⧺ " ") ▷ (
+      Some rest ↦ split_once (trim rest) " ";
+      None      ↦ None)
+
+outfitted : Graph × Wardrobe → Graph
+  graph, wardrobe ↦ graph {
+      boxes = map (keep graph.boxes (box ↦ ¬ any graph.groups (group ↦ group.id = box.id))) (box ↦
+          box {dress = dressed_by wardrobe box.id}),
+      groups = map graph.groups (group ↦ group {dress = dressed_by wardrobe group.id}),
+      links = map (numbered graph.links) (n, link ↦ link {
+          dress = fold wardrobe.threads bare (dress, (at, one) ↦ at = None ∨ at = Some n ▷ (
+              True  ↦ dressed dress one;
+              False ↦ dress))})}
+
+dressed_by : Wardrobe × Text → Dress
+  wardrobe, id ↦ fold (keep wardrobe.styles ((name, _) ↦ name = id))
+      (fold (keep wardrobe.worn ((name, _) ↦ name = id)) (class_of wardrobe "default")
+          (dress, (_, worn) ↦ dressed dress (class_of wardrobe worn)))
+      (dress, (_, over) ↦ dressed dress over)
+
+class_of : Wardrobe × Text → Dress
+  wardrobe, name ↦ fold (keep wardrobe.classes ((one, _) ↦ one = name)) bare (dress, (_, over) ↦
+      dressed dress over)

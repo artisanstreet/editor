@@ -1,0 +1,126 @@
+gives pie_in
+
+use client/talk/rich/amounts (exact)
+use client/talk/rich/diagram/charts/reading (called, midline, number)
+use client/talk/rich/diagram/lettering (span_of_text)
+use client/talk/rich/diagram/scene (Anchor, Ink, Scene, Shape, disc, line)
+use client/talk/rich/diagram/source (Unread, calm, headed, pieces, sheeted, unquoted)
+use geometry (Point, Rect)
+use std/data/list (flat_map, numbered, sorted_by, unique_by, zip)
+use std/data/map (find, map_from)
+use std/number/elementary (cos, pi, sin)
+use std/number/float (maximum)
+use std/text/text (holds, lower, split_once)
+use vector/path (Command)
+
+Part  = Part {label : Text, value : F64}
+Pie   = Pie {title : Text, shows_values : Bool, parts : List Part}
+Slice = Slice {part : Part, from : F64, until : F64}
+Side  = Side {label : Text, ink : Ink, edge : Point, y : F64}
+
+radius = 152.0
+middle = 180.0
+size   = 17.0
+bump   = 27.36
+row    = 21.25
+
+pie_in : Text → Scene ✗ Unread
+  text ↦ drawn (fold (sheeted text) (Pie "" False []) read_line)
+
+read_line : Pie × Text → Pie
+  pie, line ↦ (headed line "pie", called line "title", pieces line ":") ▷ (
+      (True, _, _)                ↦ split_once line "title"
+          ▷ (Some (_, title) ↦ pie {title = unquoted title}; None ↦ pie)
+          ▷ (next ↦ next {shows_values = holds (lower line) "showdata"});
+      (_, Some title, _)          ↦ pie {title = title};
+      (_, _, (label, Some value)) ↦ number value ▷ (
+          Some found ↦ pie {parts = pie.parts ⧺ [Part (unquoted label) (maximum 0.0 found)]};
+          None       ↦ pie);
+      _                           ↦ calm line = "showdata" ▷ (
+          True  ↦ pie {shows_values = True};
+          False ↦ pie))
+
+drawn : Pie → Scene
+  pie ↦ Scene
+      (maximum
+          (legend_x + 17.0 + (fold named 0.0 (most, text ↦ maximum most (written text))) + 11.2)
+          (centre + half_title + 7.0))
+      360.0
+      (flat_map slices (slice ↦ sliced centre slice (ink_of slice.part.label))
+          ⧺ [disc (centre, middle) (radius + 1.0) None (line Quiet 2.0)]
+          ⧺ flat_map slices (slice ↦ is_outside slice ▷ (
+              True  ↦ [];
+              False ↦ around_at centre (radius * 0.75) (mid slice) ▷ (at ↦
+                  [midline (share slice) at Middle size Plain])))
+          ⧺ beside centre 1.0 (keep outside (slice ↦ cos (mid slice) ≥ 0.0)) ink_of
+          ⧺ beside centre (-1.0) (keep outside (slice ↦ cos (mid slice) < 0.0)) ink_of
+          ⧺ flat_map (numbered (zip pie.parts named)) (n, (part, text) ↦
+              middle + float n * row - row * float (#pie.parts) / 2.0 ▷ (y ↦ [
+              Slab (Rect legend_x y 14.0 14.0) 0.0 (Some (ink_of part.label))
+                  (line (ink_of part.label) 2.0),
+              Word text (legend_x + 17.0, y + 7.0) Starting size Plain 400]))
+          ⧺ (pie.title ▷ ("" ↦ []; title ↦ [Word title (centre, 25.0) Middle 25.0 Plain 400])))
+      where total      = fold pie.parts 0.0 (sum, part ↦ sum + part.value),
+            shown      = sorted_by
+                (keep pie.parts (part ↦ part.value > 0.0 ∧ part.value / total ≥ 0.01))
+                (a, b ↦ a.value ≥ b.value),
+            slices     = fold shown ([], 0.0) ((done, at), part ↦
+                    at + part.value / total * 2.0 * pi ▷ (end ↦ (done ⧺ [Slice part at end], end)))
+                ▷ ((done, _) ↦ done),
+            inks       = map_from
+                (map (numbered (unique_by (shown ⧺ pie.parts) (part ↦ part.label))) (n, part ↦
+                    (part.label, Hue n))),
+            ink_of     = (label ↦ find inks label ▷ (Some ink ↦ ink; None ↦ Hue 0)),
+            share      =
+                ((Slice (Part _ value) _ _) ↦ exact (floor (value / total * 100.0 + 0.5)) ⧺ "%"),
+            is_outside = ((Slice part from until) ↦
+                #pie.parts < 4
+                    ∧ (until - from < 0.4
+                        ∨ radius * (until - from)
+                            < span_of_text (share (Slice part from until)) size * 1.35)),
+            outside    = keep slices is_outside,
+            reach      = (is_right ↦ fold outside 0.0 (most, slice ↦
+                (cos (mid slice) ≥ 0.0) = is_right ▷ (
+                    True  ↦ maximum most (radius + bump + written slice.part.label + 5.95);
+                    False ↦ most))),
+            half_title = pie.title = "" ▷ (True ↦ 0.0; False ↦ span_of_text pie.title 25.0 / 2.0),
+            centre     = maximum middle (maximum (reach False + 9.8) (half_title + 7.0)),
+            legend_x   = centre + maximum (radius + 16.8) (reach True + 9.8),
+            named      = map pie.parts (part ↦ pie.shows_values ▷ (
+                True  ↦ part.label ⧺ " [" ⧺ exact (floor (part.value * 100.0 + 0.5) / 100.0) ⧺ "]";
+                False ↦ part.label))
+
+written : Text → F64
+  text ↦ span_of_text text size
+
+mid : Slice → F64
+  slice ↦ (slice.from + slice.until) / 2.0
+
+around_at : F64 × F64 × F64 → Point
+  centre, reach, angle ↦ (centre + reach * cos angle, middle + reach * sin angle)
+
+sliced : F64 × Slice × Ink → List Shape
+  centre, Slice _ from until, ink ↦ until - from > 2.0 * pi - 0.001 ▷ (
+      True  ↦ [disc (centre, middle) radius (Some ink) (line Canvas 2.0)];
+      False ↦ [Trail
+          [
+              Move (centre, middle),
+              Line (around_at centre radius from),
+              Arc (radius, radius) 0.0 (until - from > pi) True (around_at centre radius until),
+              Close]
+          (Some ink) (line Canvas 2.0)])
+
+beside : F64 × F64 × List Slice × (Text → Ink) → List Shape
+  centre, way, slices, ink_of ↦ flat_map spread ((Side label ink edge y) ↦
+      centre + way * (radius + bump) ▷ (x ↦ [
+      Trail [Move edge, Line (x - way * 6.0, y), Line (x, y)] None (line ink 1.0),
+      midline label (x, y) (way > 0.0 ▷ (True ↦ Starting; False ↦ Ending)) size Plain]))
+      where sides  = sorted_by
+                (map slices (slice ↦
+                    Side slice.part.label (ink_of slice.part.label)
+                        (around_at centre radius (mid slice))
+                        (middle + (radius + bump) * sin (mid slice))))
+                (a, b ↦ a.y ≤ b.y),
+            spread = fold sides ([], middle - radius * 1.1 - 20.4) ((done, before), side ↦
+                    maximum side.y (before + 20.4) ▷ (y ↦ (done ⧺ [side {y = y}], y)))
+                ▷ ((done, _) ↦ done)

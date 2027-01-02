@@ -1,0 +1,179 @@
+gives Arc ⊎, Ranks ⊎, ranked, ordered, islands
+
+use std/data/list (any, count, flat_map, item, numbered, range, sorted_by)
+use std/data/map (Map, changed, empty, entries, find, map_from, put)
+use std/data/map as maps
+use std/data/set (Set)
+use std/data/set as sets
+use std/number/integer (larger, smaller)
+
+Arc   = Arc {from : ℤ, until : ℤ}
+Ranks = Ranks {rows : List (List ℤ), arcs : List Arc}
+
+ranked : ℤ × List Arc → Map ℤ ℤ
+  count_of, arcs ↦ count_of = 0 ▷ (
+      True  ↦ empty;
+      False ↦ map_from (map (range 0 (count_of - 1)) (n ↦ (n, at starts (at home n) + at inner n))))
+      where nexts  = neighbours arcs,
+            reach  =
+                map_from (map (range 0 (count_of - 1)) (n ↦ (n, reached nexts [n] sets.empty))),
+            home   = map_from (map (range 0 (count_of - 1)) (n ↦ (
+                n,
+                fold (sets.items (reach_of reach n)) n (least, one ↦
+                    sets.has (reach_of reach one) n ▷ (True ↦ smaller least one; False ↦ least))))),
+            homes  = keep (range 0 (count_of - 1)) (n ↦ at home n = n),
+            inner  = fold homes empty (found, one ↦
+                layered (keep (range 0 (count_of - 1)) (n ↦ at home n = one))
+                    (keep arcs (arc ↦ at home arc.from = one ∧ at home arc.until = one)) found),
+            starts = started
+                (flat_map arcs (arc ↦ at home arc.from = at home arc.until ▷ (
+                    True  ↦ [];
+                    False ↦ [(
+                        at home arc.from,
+                        at home arc.until,
+                        at inner arc.from + 1 - at inner arc.until)])))
+                (map_from (map homes (one ↦ (one, 0)))) (#homes)
+
+at : Map ℤ ℤ × ℤ → ℤ
+  found, n ↦ find found n ▷ (Some value ↦ value; None ↦ 0)
+
+reach_of : Map ℤ (Set ℤ) × ℤ → Set ℤ
+  reach, n ↦ find reach n ▷ (Some found ↦ found; None ↦ sets.empty)
+
+neighbours : List Arc → Map ℤ (List ℤ)
+  arcs ↦
+      fold (reverse arcs) empty (found, arc ↦ changed found arc.from [] (rest ↦ arc.until ∷ rest))
+
+reached : Map ℤ (List ℤ) × List ℤ × Set ℤ → Set ℤ
+  trust finishes
+  _, [], seen            ↦ seen
+  nexts, n ∷ rest, seen  ↦ fold (beside nexts n) (rest, seen) ((rest, seen), one ↦
+          sets.has seen one ▷ (True ↦ (rest, seen); False ↦ (one ∷ rest, sets.put seen one)))
+      ▷ ((rest, seen) ↦ reached nexts rest seen)
+
+beside : Map ℤ (List ℤ) × ℤ → List ℤ
+  nexts, n ↦ find nexts n ▷ (Some found ↦ found; None ↦ [])
+
+layered : List ℤ × List Arc × Map ℤ ℤ → Map ℤ ℤ
+  members, arcs, found ↦ fold order (fold members found (all, n ↦ put all n 0)) (all, n ↦
+      fold arcs all (all, arc ↦ arc.from = n ∧ place arc.until > place n ▷ (
+          True  ↦ put all arc.until (larger (at all arc.until) (at all n + 1));
+          False ↦ all)))
+      where order  = sequenced members arcs [],
+            places = map_from (map (numbered order) (index, n ↦ (n, index))),
+            place  = (n ↦ at places n)
+
+sequenced : List ℤ × List Arc × List ℤ → List ℤ
+  shrinks left, _, _ ↦ #left
+  [], _, done               ↦ reverse done
+  first ∷ rest, arcs, done  ↦ sequenced (keep (first ∷ rest) (n ↦ n ≠ next)) arcs (next ∷ done)
+      where free = keep (first ∷ rest) (n ↦
+                ¬ any arcs (arc ↦ arc.until = n ∧ ¬ any done (one ↦ one = arc.from))),
+            next = free ▷ (n ∷ _ ↦ n; [] ↦ first)
+
+started : List (ℤ × ℤ × ℤ) × Map ℤ ℤ × ℤ → Map ℤ ℤ
+  shrinks _, _, left ↦ left
+  steps, found, left  ↦ left ≤ 0 ▷ (
+      True  ↦ found;
+      False ↦ fold steps found (all, (from, until, weight) ↦
+              put all until (larger (at all until) (at all from + weight)))
+          ▷ (next ↦ entries next = entries found ▷ (
+              True  ↦ found;
+              False ↦ started steps next (left - 1))))
+
+ordered : ℤ × Map ℤ ℤ × List Arc × ℤ → Ranks
+  count_of, ranks, arcs, passes ↦ Ranks (swept rows nexts befores passes) chained
+      where (threads, chained, _) = fold arcs ([], [], count_of) ((threads, chained, next), arc ↦
+                at ranks arc.until - at ranks arc.from ▷ (span ↦ span ≤ 1 ▷ (
+                    True  ↦ (threads, chained ⧺ [arc], next);
+                    False ↦ range 1 (span - 1) ▷ (steps ↦ (
+                        threads ⧺ map steps (step ↦ (at ranks arc.from + step, next + step - 1)),
+                        chained ⧺ through arc.from (map steps (step ↦ next + step - 1)) arc.until,
+                        next + span - 1))))),
+            deepest               = fold (maps.values ranks) 0 (most, rank ↦ larger most rank),
+            rows                  = map (range 0 deepest) (rank ↦
+                keep (range 0 (count_of - 1)) (n ↦ count_of > 0 ∧ at ranks n = rank)
+                    ⧺ flat_map threads (row, one ↦ row = rank ▷ (True ↦ [one]; False ↦ []))),
+            nexts                 = neighbours chained,
+            befores               = neighbours (map chained (arc ↦ Arc arc.until arc.from))
+
+through : ℤ × List ℤ × ℤ → List Arc
+  shrinks _, steps, _ ↦ #steps
+  from, [], until          ↦ [Arc from until]
+  from, one ∷ rest, until  ↦ Arc from one ∷ through one rest until
+
+swept : List (List ℤ) × Map ℤ (List ℤ) × Map ℤ (List ℤ) × ℤ → List (List ℤ)
+  rows, nexts, befores, passes ↦ fold (range 1 passes) rows (rows, _ ↦
+      reverse (passed (reverse (passed rows befores [])) nexts []))
+
+passed : List (List ℤ) × Map ℤ (List ℤ) × List (List ℤ) → List (List ℤ)
+  shrinks rows, _, _ ↦ #rows
+  [], _, done             ↦ reverse done
+  row ∷ rest, near, []    ↦ passed rest near [row]
+  row ∷ rest, near, done  ↦
+      passed rest near (settled row near (numbered_places (done ⧺ rest)) ∷ done)
+
+numbered_places : List (List ℤ) → Map ℤ ℤ
+  rows ↦ map_from (flat_map rows (row ↦ map (numbered row) (index, n ↦ (n, index))))
+
+settled : List ℤ × Map ℤ (List ℤ) × Map ℤ ℤ → List ℤ
+  [one], _, _        ↦ [one]
+  row, near, places  ↦ untangled
+      (map
+          (sorted_by
+              (map (numbered row) (index, n ↦ (middle (near_places near places n) index, index, n)))
+              ((a, index, _), (b, other, _) ↦ a < b ∨ ¬ b < a ∧ index ≤ other))
+          ((_, _, n) ↦ n))
+      near places (#row)
+
+near_places : Map ℤ (List ℤ) × Map ℤ ℤ × ℤ → List ℤ
+  near, places, n ↦ flat_map (beside near n) (one ↦ find places one ▷ (
+      Some place ↦ [place];
+      None       ↦ []))
+
+middle : List ℤ × ℤ → F64
+  [], usual  ↦ float usual
+  all, _     ↦
+      sorted_by all ((a, b) ↦ a ≤ b) ▷ (line ↦
+      #line / 2 ▷ (half ↦ #line mod 2 = 1 ▷ (
+          True  ↦ value line half;
+          False ↦ (value line (half - 1) + value line half) * 0.5)))
+
+value : List ℤ × ℤ → F64
+  line, n ↦ item line n ▷ (Some found ↦ float found; None ↦ 0.0)
+
+untangled : List ℤ × Map ℤ (List ℤ) × Map ℤ ℤ × ℤ → List ℤ
+  shrinks _, _, _, left ↦ left
+  row, near, places, left  ↦ left ≤ 0 ▷ (
+      True  ↦ row;
+      False ↦ bubbled row near places ▷ (next ↦ next = row ▷ (
+          True  ↦ row;
+          False ↦ untangled next near places (left - 1))))
+
+bubbled : List ℤ × Map ℤ (List ℤ) × Map ℤ ℤ → List ℤ
+  shrinks row, _, _ ↦ #row
+  a ∷ b ∷ rest, near, places  ↦
+      is_swapped (near_places near places a) (near_places near places b) a b ▷ (
+          True  ↦ b ∷ bubbled (a ∷ rest) near places;
+          False ↦ a ∷ bubbled (b ∷ rest) near places)
+  row, _, _                   ↦ row
+
+is_swapped : List ℤ × List ℤ × ℤ × ℤ → Bool
+  before, after, a, b ↦ kept > turned ∨ kept = turned ∧ a > b
+      where kept   = crossings before after,
+            turned = crossings after before
+
+crossings : List ℤ × List ℤ → ℤ
+  before, after ↦ fold before 0 (sum, one ↦ sum + count after (other ↦ one > other))
+
+islands : ℤ × List Arc → List (List ℤ)
+  count_of, arcs ↦ count_of = 0 ▷ (
+      True  ↦ [];
+      False ↦ fold (range 0 (count_of - 1)) ([], sets.empty) ((found, seen), n ↦
+              sets.has seen n ▷ (
+                  True  ↦ (found, seen);
+                  False ↦
+                      reached both [n] sets.empty ▷ (island ↦
+                      sets.put island n ▷ (all ↦ (sets.items all ∷ found, sets.united seen all)))))
+          ▷ ((found, _) ↦ reverse found))
+      where both = neighbours (arcs ⧺ map arcs (arc ↦ Arc arc.until arc.from))

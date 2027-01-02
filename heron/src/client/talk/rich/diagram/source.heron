@@ -1,0 +1,122 @@
+gives Unread ⊎, statements, sheeted, opened, unquoted, calm, parted, pieces, keyword, after_word,
+    headed
+
+use std/data/list (drop_while, every, first, flat_map)
+use std/text/text (
+    characters, ends_with, from_characters, is_space, lines, lower, split_once, starts_with, take,
+    trim, trim_end, without_end, without_start)
+
+Unread = Unread
+
+Cut = Cut {done : List Text, now : List Char, depth : ℤ, quote : Maybe Char}
+
+sheeted : Text → List Text ✗ Unread
+  text ↦ every (lines text) sound_directive ▷ (
+      True  ↦ map (kept_lines (past_preface (lines text))) trim;
+      False ✗ Unread)
+
+sound_directive : Text → Bool
+  line ↦ starts_with (trim line) "%%{" ▷ (
+      True  ↦ ends_with (trim line) "}%%" ∧ split_once line ":" ≠ None;
+      False ↦ True)
+
+past_preface : List Text → List Text
+  all ↦ drop_while all (line ↦ trim line = "" ∨ starts_with (trim line) "%%") ▷ (
+      line ∷ rest ↦ trim line = "---" ▷ (
+          True  ↦ drop_while rest (one ↦ trim one ≠ "---") ▷ (_ ∷ after ↦ after; [] ↦ []);
+          False ↦ line ∷ rest);
+      []          ↦ [])
+
+kept_lines : List Text → List Text
+  all ↦ keep (map all uncommented) (line ↦ trim line ≠ "")
+
+uncommented : Text → Text
+  line ↦ starts_with (trim line) "%%" ▷ (
+      True  ↦ "";
+      False ↦ trim_end (from_characters (reverse (before_comment (characters line) None []))))
+
+before_comment : List Char × Maybe Char × List Char → List Char
+  shrinks all, _, _ ↦ #all
+  '%' ∷ '%' ∷ _, None, seen   ↦ seen
+  letter ∷ rest, quote, seen  ↦ before_comment rest (quoting quote letter) (letter ∷ seen)
+  [], _, seen                 ↦ seen
+
+quoting : Maybe Char × Char → Maybe Char
+  None, '"'           ↦ Some '"'
+  Some quote, letter  ↦ quote = letter ▷ (True ↦ None; False ↦ Some quote)
+  None, _             ↦ None
+
+statements : Text → List Text
+  line ↦ parted line ';'
+
+parted : Text × Char → List Text
+  line, mark ↦ fold (characters line) (Cut [] [] 0 None) (cut, letter ↦ step cut letter mark)
+      ▷ ((Cut done now _ _) ↦ reverse (closed done now))
+
+closed : List Text × List Char → List Text
+  done, now ↦ trim (from_characters (reverse now)) ▷ ("" ↦ done; text ↦ text ∷ done)
+
+step : Cut × Char × Char → Cut
+  cut, letter, mark ↦ letter = mark ∧ cut.depth = 0 ∧ cut.quote = None ▷ (
+      True  ↦ Cut (closed cut.done cut.now) [] 0 None;
+      False ↦ cut {
+          now = letter ∷ cut.now,
+          quote = quoting cut.quote letter,
+          depth = cut.quote = None ▷ (True ↦ deeper cut.depth letter; False ↦ cut.depth)})
+
+deeper : ℤ × Char → ℤ
+  depth, letter ↦ opens letter ▷ (
+      True  ↦ depth + 1;
+      False ↦ closes letter ∧ depth > 0 ▷ (True ↦ depth - 1; False ↦ depth))
+
+opens : Char → Bool
+  letter ↦ letter = '[' ∨ letter = '(' ∨ letter = '{'
+
+closes : Char → Bool
+  letter ↦ letter = ']' ∨ letter = ')' ∨ letter = '}'
+
+opened : Text × Text × Text → Maybe Text
+  text, before, after ↦ without_start text before ▷ (
+      Some rest ↦ without_end rest after;
+      None      ↦ None)
+
+unquoted : Text → Text
+  text ↦ trim text ▷ (kept ↦ (opened kept "\"" "\"", opened kept "'" "'") ▷ (
+      (Some inside, _) ↦ inside;
+      (_, Some inside) ↦ inside;
+      _                ↦ kept))
+
+calm : Text → Text
+  text ↦ lower (trim text)
+
+pieces : Text × Text → Text × Maybe Text
+  text, mark ↦ split_once text mark ▷ (
+      Some (before, after) ↦ (trim before, trim after ▷ ("" ↦ None; kept ↦ Some kept));
+      None                 ↦ (trim text, None))
+
+keyword : Text × Text → Maybe Text
+  line, word ↦ without_start (lower line) word ▷ (
+      Some ""   ↦ Some "";
+      Some rest ↦ characters rest ▷ (
+          letter ∷ _ ↦ is_space letter ▷ (
+              True  ↦ Some (trim (from_characters (drop_same (characters line) (characters word))));
+              False ↦ None);
+          []         ↦ Some "");
+      None      ↦ None)
+
+after_word : Text × List Text → Maybe (Text × Text)
+  line, all ↦ first (flat_map all (word ↦ keyword line word ▷ (
+      Some rest ↦ [(word, rest)];
+      None      ↦ [])))
+
+drop_same : List Char × List Char → List Char
+  shrinks all, _ ↦ #all
+  _ ∷ rest, _ ∷ more  ↦ drop_same rest more
+  rest, _             ↦ rest
+
+headed : Text × Text → Bool
+  line, word ↦ without_start (calm line) word ▷ (
+      Some rest ↦ characters rest ▷ (
+          letter ∷ _ ↦ is_space letter ∨ letter = '-' ∨ letter = ':' ∨ letter = ';';
+          []         ↦ True);
+      None      ↦ False)

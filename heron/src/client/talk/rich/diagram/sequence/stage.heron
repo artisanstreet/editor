@@ -1,0 +1,293 @@
+gives staged
+
+use client/talk/rich/diagram/dyes (ink_in)
+use client/talk/rich/diagram/lettering (Words, measured, measured_at)
+use client/talk/rich/diagram/scene (
+    Anchor, Ink, Scene, Shape, Stroke, disc, folded, framed, lettered, line, moved, plated, ranging,
+    thin)
+use client/talk/rich/diagram/sequence/script (Actor, Band, Beside, Script, Step)
+use geometry (Point, Rect)
+use std/data/list (any, drop, find_first, first, flat_map, last, numbered, zip)
+use std/data/map (Map, changed, empty, entries, find, put, values)
+use std/number/float (magnitude, maximum, minimum)
+use vector/path (Command)
+
+actor_width  = 150.0
+step_by      = 46.0
+above_frame  = 82.8
+below_frame  = 12.0
+divider_drop = 12.6
+loop_reach   = 35.0
+bar_width    = 10.0
+note_inset   = 25.0
+
+Chapter = Chapter {title : Text, rule : Maybe F64}
+Frame   = Frame {
+    word : Text,
+    chapters : List Chapter,
+    top : Maybe F64,
+    low : F64,
+    left : F64,
+    right : F64}
+Bar     = Bar {from : F64, depth : ℤ}
+Play    = Play {
+    y : F64,
+    extra : F64,
+    latest : F64,
+    low : F64,
+    open : List Frame,
+    frames : List Frame,
+    bars : Map Text (List Bar),
+    resting : List Shape,
+    notes : List Shape,
+    lines : List Shape,
+    counter : Maybe ℤ}
+
+staged : Script → Scene
+  script ↦ framed
+      (bands ⧺ flat_map (keep play.frames (frame ↦ frame.word = "rect")) framed_part
+          ⧺ flat_map script.actors (actor ↦
+              [thin (lane lanes actor.id, tall) (lane lanes actor.id, floor) Wire 0.5])
+          ⧺ play.resting ⧺ left_awake lanes play
+          ⧺ flat_map (keep play.frames (frame ↦ frame.word ≠ "rect")) framed_part ⧺ play.notes
+          ⧺ play.lines ⧺ flat_map script.actors (actor ↦ actor_box lanes actor tall 0.0)
+          ⧺ flat_map script.actors (actor ↦ actor_box lanes actor tall floor))
+      50.0 10.5
+      where lanes = lanes_of script,
+            tall  = fold script.actors 65.0 (most, actor ↦
+                maximum most ((said actor.label).height + 24.0)),
+            play  = fold script.steps (Play tall 0.0 tall tall [] [] empty [] [] [] None)
+                (play, step ↦ played lanes play step),
+            floor = maximum play.low (tall + step_by) + 22.0,
+            bands = flat_map script.bands (band ↦ banded lanes band (floor + tall))
+
+said : Text → Words
+  text ↦ measured_at text 16.0 (14.0 * 16.0 * 0.56) 1.5
+
+lanes_of : Script → Map Text F64
+  script ↦ fold script.actors (empty, actor_width / 2.0, None) ((lanes, at, before), actor ↦
+          before ▷ (
+              None         ↦ (put lanes actor.id at, at, Some actor.id);
+              Some earlier ↦ at + pitch script earlier actor.id ▷ (next ↦
+                  (put lanes actor.id next, next, Some actor.id))))
+      ▷ ((lanes, _, _) ↦ lanes)
+
+pitch : Script × Text × Text → F64
+  script, a, b ↦ fold script.steps 200.0 (most, step ↦ step ▷ (
+      Message from until label _ _ ↦ from = a ∧ until = b ∨ from = b ∧ until = a ▷ (
+          True  ↦ maximum most (100.0 + (said label).width / 2.0 + note_inset);
+          False ↦ most);
+      _                            ↦ most))
+
+lane : Map Text F64 × Text → F64
+  lanes, id ↦ find lanes id ▷ (Some x ↦ x; None ↦ 0.0)
+
+actor_box : Map Text F64 × Actor × F64 × F64 → List Shape
+  lanes, actor, tall, y ↦ lane lanes actor.id ▷ (x ↦
+      plated (Rect (x - actor_width / 2.0) y actor_width tall) 3.0 Node Edge
+          ∷ lettered (said actor.label) (x, y + tall / 2.0) 14.0 1.5 Middle Plain)
+
+banded : Map Text F64 × Band × F64 → List Shape
+  lanes, band, low ↦ map band.members (id ↦ lane lanes id) ▷ (
+      []           ↦ [];
+      first ∷ rest ↦ fold rest (first, first) ((a, b), x ↦ (minimum a x, maximum b x)) ▷ ((a, b) ↦
+          [Slab (Rect (a - 85.0) top (b - a + 170.0) (low + 10.0 - top)) 3.0
+                  (band.colour ▷ (
+                      Some colour ↦ ink_in colour ▷ (Some ink ↦ Some (Faded ink 0.12); None ↦ None);
+                      None        ↦ None))
+                  (line Edge 1.2)]
+              ⧺ lettered title ((a + b) / 2.0, top + 8.0 + title.height / 2.0) 14.0 1.5 Middle
+                  Plain))
+      where title = measured band.label 16.0,
+            top   = band.label = "" ▷ (True ↦ -10.0; False ↦ -14.0 - title.height)
+
+played : Map Text F64 × Play × Step → Play
+  lanes, play, step ↦ step ▷ (
+      Message from until label is_dotted is_mutual ↦
+          messaged lanes play from until (said label) is_dotted is_mutual;
+      Remark beside about text ↦ remarked lanes play beside about (said text);
+      Opening word title       ↦ play {
+          extra = play.extra + step_by,
+          open = Frame word [Chapter title None] None 0.0 1.0e9 (-1.0e9) ∷ play.open};
+      Dividing title           ↦ play.open ▷ (
+          []            ↦ play;
+          frame ∷ outer ↦ play {
+              extra = play.extra + step_by,
+              open = frame {
+                      chapters = frame.chapters ⧺ [Chapter title (Some (frame.low + divider_drop))]}
+                  ∷ outer});
+      Closing                  ↦ play.open ▷ (
+          []            ↦ play;
+          frame ∷ outer ↦ play {
+              extra = play.extra + step_by / 4.0,
+              low = maximum play.low (frame.low + below_frame),
+              open = outer,
+              frames = play.frames ⧺ [frame]});
+      Waking id                ↦
+          play {bars = changed play.bars id [] (bars ↦ Bar play.latest (#bars) ∷ bars)};
+      Resting id               ↦ find play.bars id ▷ (
+          Some (bar ∷ bars) ↦ play {
+              bars = put play.bars id bars,
+              resting = play.resting ⧺ [bar_shape (lane lanes id) bar play.latest]};
+          _                 ↦ play);
+      Counting start           ↦ play {counter = start})
+
+touched : List Frame × F64 × F64 × F64 × F64 → List Frame
+  frames, top, low, left, right ↦ map (numbered frames) (n, frame ↦ frame {
+      top = Some (frame.top ▷ (Some found ↦ found; None ↦ top - above_frame - float n * step_by)),
+      low = maximum frame.low low,
+      left = minimum frame.left left,
+      right = maximum frame.right right})
+
+messaged : Map Text F64 × Play × Text × Text × Words × Bool × Bool → Play
+  lanes, play, from, until, words, is_dotted, is_mutual ↦ play {
+      y = y,
+      extra = 0.0,
+      latest = y,
+      low = maximum play.low low,
+      open = touched play.open y low (minimum a b) right,
+      lines = play.lines
+          ⧺ [
+              Trail path None (Some (Stroke Wire 1.5 (is_dotted ▷ (
+                  True  ↦ [3.0, 3.0];
+                  False ↦ [])))),
+              head (b, low) (b ≤ a)] ⧺ (is_mutual ▷ (True ↦ [head (a, y) (a < b)]; False ↦ []))
+          ⧺ label ⧺ number,
+      counter = play.counter ▷ (Some n ↦ Some (n + 1); None ↦ None)}
+      where a      = lane lanes from,
+            b      = lane lanes until,
+            y      = play.y + play.extra + maximum step_by (words.height + 17.5),
+            loops  = from = until,
+            low    = loops ▷ (True ↦ y + loop_reach; False ↦ y),
+            right  = loops ▷ (True ↦ a + loop_reach + 6.0 + words.width; False ↦ maximum a b),
+            path   = loops ▷ (
+                True  ↦ [
+                    Move (a, y),
+                    Line (a + loop_reach, y),
+                    Line (a + loop_reach, low),
+                    Line (a, low)];
+                False ↦ [Move (a, y), Line (b, y)]),
+            side   = b < a ▷ (True ↦ -16.0; False ↦ 16.0),
+            number = play.counter ▷ (
+                None   ↦ [];
+                Some n ↦ [
+                    disc (a + side, y - 11.9) 6.3 (Some Soft) (line Edge 1.0),
+                    Word (decimal n) (a + side, y - 7.0) Middle 14.0 Plain 400]),
+            label  = loops ▷ (
+                True  ↦ lettered words
+                    (a + loop_reach + 4.6 + words.width / 2.0, y + loop_reach / 2.0) 14.0 1.5 Middle
+                    Plain;
+                False ↦ lettered words
+                    (free_spot lanes play.counter a b words, y - 1.2 * (words.height / 2.0 + 2.0))
+                    14.0 1.5 Middle Plain)
+
+free_spot : Map Text F64 × Maybe ℤ × F64 × F64 × Words → F64
+  lanes, counter, a, b, words ↦
+      middle + (find_first slides (slide ↦ ¬ is_blocked slide) ▷ (Some slide ↦ slide; None ↦ 0.0))
+      where middle     = (a + b) / 2.0,
+            by         = (words.width + 4.9) * 0.24 * (b < a ▷ (True ↦ -1.0; False ↦ 1.0)),
+            slides     = map
+                [
+                    0.0, -0.25, 0.25, -0.55, 0.55, -0.95, 0.95, -1.45, 1.45, -2.1, 2.1, -2.9, 2.9,
+                    -3.8, 3.8]
+                (share ↦ share * by),
+            half       = words.width / 2.0 + 3.0,
+            crossed    = map (values lanes) (x ↦ (x, 1.5))
+                ⧺ (counter ▷ (
+                    None   ↦ [];
+                    Some _ ↦ [(a + (b < a ▷ (True ↦ -16.0; False ↦ 16.0)), 6.3)])),
+            is_blocked =
+                (slide ↦ any crossed (x, reach ↦ magnitude (middle + slide - x) < half + reach))
+
+head : Point × Bool → Shape
+  (x, y), is_left ↦ (is_left ▷ (True ↦ -1.0; False ↦ 1.0)) ▷ (way ↦
+      Trail
+          [
+              Move (x - 8.9 * way, y - 5.0),
+              Line (x + 2.1 * way, y),
+              Line (x - 7.9 * way, y + 5.0),
+              Close]
+          (Some Wire) (line Wire 1.0))
+
+remarked : Map Text F64 × Play × Beside × List Text × Words → Play
+  lanes, play, beside, about, words ↦ play {
+      y = top + tall,
+      extra = 0.0,
+      low = maximum play.low (top + tall),
+      open = touched play.open (top + step_by / 2.0) (top + tall) (x + 11.0) (x + wide - 4.0),
+      notes = play.notes ⧺ folded (Rect x top wide tall)
+          ⧺ lettered words (x + wide / 2.0, top + tall / 2.0) 14.0 1.5 Middle Plain}
+      where at     = map about (id ↦ lane lanes id),
+            start  = first at ▷ (Some found ↦ found; None ↦ 0.0),
+            (a, b) = fold at (start, start) ((a, b), one ↦ (minimum a one, maximum b one)),
+            top    = play.y + play.extra + 10.0,
+            tall   = words.height + 15.4,
+            usual  = maximum (words.width + 30.0) actor_width,
+            wide   = beside = Over ∧ #about > 1 ▷ (
+                True  ↦ maximum usual (b - a + 2.0 * note_inset);
+                False ↦ usual),
+            x      = beside ▷ (
+                LeftOf  ↦ start - note_inset - wide;
+                RightOf ↦ start + note_inset;
+                Over    ↦ (a + b) / 2.0 - wide / 2.0)
+
+bar_shape : F64 × Bar × F64 → Shape
+  x, bar, until ↦ plated
+      (Rect (x - bar_width / 2.0 + float bar.depth * 6.0) bar.from bar_width
+          (maximum (until - bar.from) (step_by * 0.6)))
+      0.0 Soft Edge
+
+left_awake : Map Text F64 × Play → List Shape
+  lanes, play ↦ flat_map (entries play.bars) (id, bars ↦
+      map bars (bar ↦ bar_shape (lane lanes id) bar (play.latest + step_by * 0.6)))
+
+framed_part : Frame → List Shape
+  frame ↦ (frame.top, frame.word) ▷ (
+      (None, _)          ↦ [];
+      (Some top, "rect") ↦ [Slab (place top) 0.0
+          (first frame.chapters ▷ (
+              Some chapter ↦ ink_in chapter.title ▷ (
+                  Some ink ↦ Some (Faded ink 0.2);
+                  None     ↦ Some Soft);
+              None         ↦ Some Soft))
+          None];
+      (Some top, word)   ↦ Slab (place top) 0.0 None (Some (Stroke Edge 2.0 [2.0, 2.0]))
+          ∷ flat_map frame.chapters (chapter ↦ chapter.rule ▷ (
+              Some y ↦ [Trail [Move (x, y), Line (x + wide, y)] None
+                  (Some (Stroke Edge 2.0 [3.0, 3.0]))];
+              None   ↦ [])) ⧺ signed word (x, top)
+          ⧺ flat_map frame.chapters (chapter ↦ chapter.title ▷ (
+              ""    ↦ [];
+              title ↦
+                  measured ("[" ⧺ title ⧺ "]") 16.0 ▷ (words ↦
+                  chapter.rule
+                  ▷ (
+                      Some y ↦ (within (x + wide / 2.0) words 6.3, y + divider_drop);
+                      None   ↦ (
+                          within (x + sign_width word + 42.0 + words.width / 2.0) words 5.6,
+                          top + 17.9))
+                  ▷ (at ↦ lettered words at 14.0 1.5 Middle Plain)))))
+      where x      = frame.left - 11.0,
+            wide   = frame.right - frame.left + 25.7,
+            place  = (top ↦ Rect x top wide (frame.low + below_frame - top)),
+            within = (at, (Words _ span _), pad ↦
+                x + span / 2.0 + pad ▷ (low ↦
+                x + wide - span / 2.0 - pad ▷ (high ↦ low ≤ high ▷ (
+                    True  ↦ ranging at low high;
+                    False ↦ (low + high) / 2.0))))
+
+sign_width : Text → F64
+  word ↦ maximum ((said word).width + 16.8) 43.4
+
+signed : Text × Point → List Shape
+  word, (x, y) ↦ sign_width word ▷ (wide ↦
+      Trail
+              [
+                  Move (x, y),
+                  Line (x + wide, y),
+                  Line (x + wide, y + 13.0),
+                  Line (x + wide * 0.8, y + 20.0),
+                  Line (x, y + 20.0),
+                  Close]
+              (Some Node) (line Edge 1.1)
+          ∷ lettered (said word) (x + wide / 2.0, y + 10.0) 14.0 1.5 Middle Plain)
