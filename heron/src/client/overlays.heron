@@ -2,12 +2,13 @@ gives overlays
 
 use api/thread (Project, Thread, is_unread)
 use client/album (Album, Shot, shot_at)
-use client/buttons (bare)
+use client/buttons (Weight, bare, button)
 use client/forge/book (Book, is_settled, is_running)
 use client/forge/courier (Amendment)
 use client/icons as icons
 use client/icons (icon)
 use client/menus (seams)
+use client/models/switching (Switch, Resolution, amount_of)
 use client/pages/pages (Page, PageMessage)
 use client/pages/usage/quotas (quotas)
 use client/pages/usage/state (UsageMessage)
@@ -46,6 +47,7 @@ overlays : Tones × State → List (Element Message)
       ⧺ menu_over t state ⧺ (state.naming ▷ (Some naming ↦ [renaming t naming]; None ↦ []))
       ⧺ (state.enlarged ▷ (Some key ↦ [viewer t state.album key]; None ↦ []))
       ⧺ (state.palette ▷ (Some palette ↦ [palette_dialog t state palette]; None ↦ []))
+      ⧺ (state.switching ▷ (Some due ↦ [warning t due]; None ↦ []))
       ⧺ (state.lost ▷ (Some (path, why) ↦ [missing t path why]; None ↦ []))
 
 menu_over : Tones × State → List (Element Message)
@@ -204,6 +206,50 @@ divider : Tones → Element Message
 renaming : Tones × Naming → Element Message
   t, naming ↦ dialog t "Rename Thread" (name_card t naming)
 
+warning : Tones × Switch → Element Message
+  t, due ↦ covering
+      (carded t 18.4 (rest_shade t) t.card
+          (column {width = Pixels 480.0, padding = even 8.0, shrink = 0.0})
+          [
+              titled t ("Switch to " ⧺ due.to ⧺ "?"),
+              box (column {width = full, line_gap = Pixels 12.0, shrink = 0.0}) [
+                  told
+                      ("This thread holds " ⧺ amount_of due.held ⧺ " of context. " ⧺ due.to
+                          ⧺ " can't reuse " ⧺ due.from
+                          ⧺ "'s cache, so your next message sends all of it again uncached. That's slow, and can use up a usage limit in one go."),
+                  told (due.can_compact ▷ (
+                      True  ↦ "Compact first summarizes the thread on " ⧺ due.from
+                          ⧺ " while its cache is still warm, then switches.";
+                      False ↦ "Compacting becomes available once the current run finishes.")),
+                  box (frame {width = full, pack = AtEnd, gap = Pixels 8.0, shrink = 0.0})
+                      ([
+                              button t Quiet "Cancel" True (Resolved StayOn),
+                              button t Neutral "Switch anyway" True (Resolved SwitchAnyway)]
+                          ⧺ (due.can_compact ▷ (
+                              True  ↦
+                                  [button t Primary "Compact first" True (Resolved CompactFirst)];
+                              False ↦ [])))]])
+
+titled : Tones × Text → Element Message
+  t, title ↦ box
+      (frame {
+          width = full,
+          height = Pixels 40.0,
+          shrink = 0.0,
+          align = Centred,
+          margin = Sides none none none (Pixels 16.0),
+          padding = Sides (Pixels 4.0) none (Pixels 4.0) none})
+      [box growing [phrase title words.heading], bare t icons.x Dismissed]
+
+covering : Element Message → Element Message
+  card ↦ (pressing
+      (floating (box (frame {pinned = Some cover, align = Centred, pack = AtMiddle}) [card]))
+      Dismissed)
+      {look = (_ ↦ look {fill = Some (Solid (veiled black 0.24)), frost = 4.0})}
+
+told : Text → Element Message
+  text ↦ phrase text words.prose
+
 missing : Tones × Text × Text → Element Message
   t, path, why ↦ dialog t "Couldn't open the file"
       (carded t 10.4 (rest_shade t) t.card
@@ -241,24 +287,20 @@ bounded : F64 × F64 → F64
   size, most ↦ minimum most (maximum 1.0 size)
 
 dialog : Tones × Text × Element Message → Element Message
-  t, title, inside ↦ (pressing
-      (floating
-          (box (frame {pinned = Some cover, align = Centred, pack = AtMiddle}) [carded t 18.4
-              (rest_shade t) t.background
-              (column {width = Pixels 480.0, padding = even 8.0, shrink = 0.0})
-              [
-                  box
-                      (frame {
-                          width = full,
-                          height = Pixels 56.0,
-                          margin = Sides none none none (Pixels 8.0),
-                          shrink = 0.0,
-                          align = Centred,
-                          padding = Sides (Pixels 12.0) none (Pixels 12.0) none})
-                      [box growing [phrase title words.heading], bare t icons.x Dismissed],
-                  inside]]))
-      Dismissed)
-      {look = (_ ↦ look {fill = Some (Solid (veiled black 0.24)), frost = 4.0})}
+  t, title, inside ↦ covering
+      (carded t 18.4 (rest_shade t) t.background
+          (column {width = Pixels 480.0, padding = even 8.0, shrink = 0.0})
+          [
+              box
+                  (frame {
+                      width = full,
+                      height = Pixels 56.0,
+                      margin = Sides none none none (Pixels 8.0),
+                      shrink = 0.0,
+                      align = Centred,
+                      padding = Sides (Pixels 12.0) none (Pixels 12.0) none})
+                  [box growing [phrase title words.heading], bare t icons.x Dismissed],
+              inside])
 
 name_card : Tones × Naming → Element Message
   t, naming ↦ carded t 10.4 (rest_shade t) t.card

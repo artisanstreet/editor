@@ -124,6 +124,7 @@ struck_on : State × Page × Stroke → Maybe Message
 
 is_covered : State → Bool
   state ↦ state.palette ≠ None
+      ∨ state.switching ≠ None
       ∨ ((state.menu, state.naming, state.settings, state.lost, state.enlarged) ▷ (
           (Shut, None, False, None, None) ↦ False;
           _                               ↦ True))

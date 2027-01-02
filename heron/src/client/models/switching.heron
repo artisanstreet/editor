@@ -1,0 +1,37 @@
+gives Switch ⊎, Resolution ⊎, switch_due, amount_of
+
+use api/engine (EngineId)
+use api/thread (Config, Run, new_config)
+use client/models/offers (Offer, model_named)
+
+Switch     = Switch {config : Config, from : Text, to : Text, held : ℤ, can_compact : Bool}
+Resolution = CompactFirst ⊎ SwitchAnyway ⊎ StayOn
+
+least_costly = 100000
+
+switch_due : Maybe Run × List Offer × Config × Bool → Maybe Switch
+  Some run, offers, config, is_running  ↦ (run.model, config.model, run.usage.context_used) ▷ (
+      (Some from, Some to, Some held) ↦
+          config.engine = run.engine ∧ from ≠ to ∧ held ≥ least_costly ▷ (
+              True  ↦ Some
+                  (Switch config (name_of offers run.engine from) (name_of offers run.engine to)
+                      held (¬ is_running));
+              False ↦ None);
+      _                               ↦ None)
+  _, _, _, _                            ↦ None
+
+name_of : List Offer × EngineId × Text → Text
+  offers, engine, id ↦ model_named offers ((new_config engine) {model = Some id}) ▷ (
+      Some model ↦ model.name;
+      None       ↦ id)
+
+amount_of : ℤ → Text
+  count ↦ count ≥ 1000000 ▷ (
+      True  ↦
+          decimal (count / 1000000) ⧺ "." ⧺ decimal (count mod 1000000 / 100000) ⧺ "M tokens";
+      False ↦ decimal ((count + 500) / 1000) ⧺ "K tokens")
+
+test amount_of from "editor-composer src/composer/view/switch_dialog.rs, tokens"
+  100000   ↦ "100K tokens"
+  149600   ↦ "150K tokens"
+  1260000  ↦ "1.2M tokens"

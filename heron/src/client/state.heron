@@ -47,6 +47,7 @@ use client/mentions/catalog (
 use client/palette/entries (Palette, Destination, Steer, Entry)
 use client/palette/entries as palettes
 use client/models/offers (settled, opening_config)
+use client/models/switching (Switch, Resolution, switch_due)
 use client/queue as queues
 use client/queue (Lineup, Tending, Placement, Rewording, no_lineup)
 use client/talk/landing (Aim, Chase, chase)
@@ -121,6 +122,7 @@ State      = State {
     trail : List Place,
     is_adrift : Bool,
     landing : Maybe ℤ,
+    switching : Maybe Switch,
     composer_height : F64,
     spread : F64 × F64,
     panel : Panel,
@@ -176,6 +178,7 @@ Message    = Heard News
            ⊎ WentBack
            ⊎ Scrolled Bool
            ⊎ Latest
+           ⊎ Resolved Resolution
            ⊎ Folding Nudge
            ⊎ Beating F64
            ⊎ Steered Steer
@@ -218,7 +221,7 @@ no_mention : Mention = Mention "" None None 0 ToSection 0 None None
 first : State = State True nobody (Obj []) no_book Starting empty nothing_kept empty None Shut empty
     empty empty None False None 0 "" [] None pages.first False 0 None None None no_album None empty
     0 utc [] no_lineup None no_tools None no_mention False False (folds.unfolded 1518.0) [] False
-    None 0.0 (0.0, 0.0) Outlined Away
+    None None 0.0 (0.0, 0.0) Outlined Away
 
 visited : State × Page → State × List Errand
   state, page ↦ paged (state {menu = Shut}) (pages.opened state.pages state.book page)
@@ -671,8 +674,12 @@ taken : State × Message → State × List Errand
   state, Turned AboutOwner      ↦ paged (state {menu = AboutOwner})
       (pages.step state.pages state.book state.now (ToUsage usage.MenuOpened))
   state, Turned menu            ↦ (state {menu}, [])
-  state, Configured config      ↦
-      (state {configs = put state.configs (place_key state) config}, [Keep config])
+  state, Configured config      ↦ switch_here state config ▷ (
+      Some due ↦ (state {menu = Shut, switching = Some due}, []);
+      None     ↦ configured state config)
+  state, Resolved resolution    ↦ state.switching ▷ (
+      Some due ↦ resolved (state {switching = None}) due resolution;
+      None     ↦ (state, []))
   state, Scrolled is_adrift     ↦ (state {is_adrift}, [])
   state, Latest                 ↦
       (state {landing = Some (state.calls + 1), calls = state.calls + 1, sought = None}, [])
@@ -760,6 +767,22 @@ taken : State × Message → State × List Errand
   state, Copied key text        ↦
       (state {menu = Shut, copied = Some key}, [PutOnBoard text, Rest key])
 
+switch_here : State × Config → Maybe Switch
+  state, config ↦ state.place ▷ (
+      Reading thread ↦
+          switch_due (find state.book.runs thread) state.book.offers config (is_busy state);
+      _              ↦ None)
+
+configured : State × Config → State × List Errand
+  state, config ↦ (state {configs = put state.configs (place_key state) config}, [Keep config])
+
+resolved : State × Switch × Resolution → State × List Errand
+  state, due, resolution ↦ (resolution, state.place) ▷ (
+      (StayOn, _) ↦ (state, []);
+      (CompactFirst, Reading thread) ↦ configured state due.config ▷ ((next, errands) ↦
+          (next, (due.can_compact ▷ (True ↦ [Condense thread]; False ↦ [])) ⧺ errands));
+      _           ↦ configured state due.config)
+
 picked : State × Text → State × List Errand
   state, thread ↦ (
       state {
@@ -839,7 +862,8 @@ folder_here : State → Maybe Text
       None        ↦ None)
 
 dismissed : State → State × List Errand
-  state  ↦ (state {palette = None}, [])   when state.palette ≠ None
+  state  ↦ (state {palette = None}, [])     when state.palette ≠ None
+  state  ↦ (state {switching = None}, [])   when state.switching ≠ None
   state  ↦ (state.lost, state.menu, state.naming, state.settings) ▷ (
       (Some _, _, _, _)        ↦ (state {lost = None}, []);
       (None, Shut, None, True) ↦ holds_escape state.pages.settings state.book ▷ (

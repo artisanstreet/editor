@@ -1,6 +1,6 @@
 gives Errand ⊎, Amendment ⊎, Couriering, couriered, page_size
 
-use api/message (QueuedChange, message_styles)
+use api/message (QueuedChange, SendMessage, Steer, message_json, message_styles)
 use api/page (WorkSpan)
 use api/engine (EngineId, engine_name)
 use api/listing (ThreadsPage, listing_styles)
@@ -65,6 +65,7 @@ Errand = Load
        ⊎ Seen Text ℤ
        ⊎ Survey
        ⊎ Equip EngineId
+       ⊎ Condense Text
        ⊎ Scout Text
        ⊎ PickProject
        ⊎ Found Text
@@ -346,6 +347,12 @@ carried : ∀ M. Post M × Errand → Task (Maybe News) ✗ Text needs Courierin
       None        ⇒ answer (Some (Passed draft));
       Some thread ⇒ tell_first desk (Passed draft) (Made thread);
       ✗ why       ⇒ answer (Some (Bounced draft why)))
+  desk, Condense thread           ⇒
+    id ← fresh_id ()
+    _  ← sent desk.link "POST" ("/threads/" ⧺ thread ⧺ "/messages")
+            (message_json (SendMessage id "/compact" [] None None Queue))
+        ▷ (✗ why ✗ "Couldn't compact the conversation. " ⧺ why)
+    ! None
   desk, Halt thread               ⇒
     _ ← sent desk.link "POST" ("/threads/" ⧺ thread ⧺ "/cancel") (Obj [])
     ! None
