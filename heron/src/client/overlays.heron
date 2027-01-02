@@ -338,7 +338,7 @@ name_card : Tones × Naming → Element Message
           {
               key = Some ("name of " ⧺ naming.thread),
               role = TextField,
-              wakes = True,
+              wakes = Some 0,
               lettering = words.label,
               look = (_ ↦ look {
                   fill = Some (raised t t.background 1.0),

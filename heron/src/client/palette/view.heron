@@ -86,7 +86,7 @@ searching : Tones × Palette → Element Message
               {
                   key = Some "palette query",
                   role = TextField,
-                  wakes = True,
+                  wakes = Some 0,
                   lettering = words.label,
                   struck = (stroke ↦ stroke ▷ (
                       Stroke "up" False False False False   ↦ Some (Steered Upward);

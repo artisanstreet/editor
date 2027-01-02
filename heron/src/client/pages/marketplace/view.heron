@@ -101,7 +101,7 @@ field : Tones × MarketplaceState → Element Message
       {
           key = Some "marketplace search",
           role = TextField,
-          wakes = True,
+          wakes = Some 0,
           lettering = words.label,
           content = Field (Entry {
               value = page.query,

@@ -243,7 +243,7 @@ entry : Tones × State × Text → Element Message
       {
           key = Some "draft",
           role = TextField,
-          wakes = state.is_writing,
+          wakes = state.writing,
           struck = (stroke ↦ has_list
               ▷ (True ↦ picking_key stroke; False ↦ None)
               ▷ (

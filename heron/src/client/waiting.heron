@@ -108,7 +108,7 @@ rewriting : Tones × Opened → Element Message
       {
           key = Some "rewriting",
           role = TextField,
-          wakes = True,
+          wakes = Some 0,
           slides = Some sliding,
           left = Some (Tended Leave),
           struck = (stroke ↦ stroke.key = "escape" ▷ (True ↦ Some (Tended Discard); False ↦ None)),
