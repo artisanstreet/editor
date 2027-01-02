@@ -4,6 +4,7 @@ use api/message (message_styles)
 use api/page (WorkSpan)
 use api/engine (engine_name)
 use api/thread (Config, thread_styles)
+use client/album (Shot)
 use client/asking (Verdict, verdict_json)
 use client/drafts/kept (KeepErrand)
 use client/drafts/submission (Parcel, parcel_from)
@@ -30,7 +31,7 @@ use std/number/integer (smaller)
 use std/protocol/http (AnswerStream, HttpWrong, close_answer, next_piece)
 use std/protocol/sse as sse
 use std/protocol/url (query_text)
-use std/text/text (characters)
+use std/text/text (characters, split_once)
 
 Errand = Load
        ⊎ Open Text
@@ -269,7 +270,7 @@ carried : ∀ M. Post M × Errand → Task (Maybe News) ✗ Text needs Courierin
     found ← located desk.link path folder
     ! Some found
   desk, Develop key ⇒
-    shot ← shot_of desk.link key
+    shot ← shot_at desk key
     ! Some (Developed key shot)
   desk, Identify project ⇒
     badge ← badge_from desk.link project
@@ -282,6 +283,17 @@ carried : ∀ M. Post M × Errand → Task (Maybe News) ✗ Text needs Courierin
         (encoded config shape message_styles)
     ! None
   _, _ ⇒ ! None
+
+shot_at : ∀ M. Post M × Text → Task Shot needs Linking, Hoarding
+  desk, key ⇒
+    first ← shot_of desk.link key
+    ⇒ (first = Missed ▷ (True ↦ shot_again desk key; False ↦ answer first))
+
+shot_again : ∀ M. Post M × Text → Task Shot needs Linking, Hoarding
+  desk, key ⇒
+    hash  = split_once key "?" ▷ (Some (hash, _) ↦ hash; None ↦ key)
+    count ← supplied desk.link desk.folder [hash] 0
+    ⇒ (count = 0 ▷ (True ↦ answer Missed; False ↦ shot_of desk.link key))
 
 amended : Text × Amendment → Text × Text × Json
   thread, change ↦ change ▷ (

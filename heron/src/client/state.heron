@@ -263,6 +263,7 @@ taken : State × Message → State × List Errand
   state, Wrote text             ↦ (
       state {
           drafts = put state.drafts (writing_key state) text,
+          kept = state.kept {notice = None},
           awaited = no_longer state.awaited (place_key state)},
       [])
   state, Submitted              ↦ (trimmed (draft_here state), asked_here state) ▷ (
@@ -365,6 +366,7 @@ picked : State × Text → State × List Errand
           menu = Shut,
           reaching = False,
           sought = None,
+          kept = state.kept {notice = None},
           trouble = None},
       [Open thread])
 
@@ -610,6 +612,7 @@ shelved : State × List Errand → State × List Errand
 
 shelf_told : State × ShelfNews → State × List Errand
   state, Unshelved seed host found why  ↦ shelf.unshelved state.kept seed host found
+      ▷ ((open, errands) ↦ (open {notice = why}, errands))
       ▷ ((kept, errands) ↦ with_shelf (laid_open (state {kept, trouble = why})) (kept, errands))
   state, Stamped id submission          ↦
       (state {kept = shelf.posted state.kept id submission}, [Deliver id submission])
@@ -669,10 +672,11 @@ told : State × News → State × List Errand
   state, Located path                ↦ (state, [Reveal path])
   state, Lost path why               ↦ (state {lost = Some (path, why)}, [])
   state, Refused why                 ↦ (state {trouble = Some why}, [])
-  state, Loaded _                    ↦ loaded (state {trouble = None, reaching = False})
+  state, Loaded _                    ↦ loaded
+          (state {trouble = state.kept.notice, reaching = False})
       ▷ ((next, errands) ↦
           (next, errands ⧺ map state.book.projects (project ↦ Identify project.id)))
-  state, Rejoined                    ↦ paced (state {trouble = None, reaching = False})
+  state, Rejoined                    ↦ paced (state {trouble = state.kept.notice, reaching = False})
   state, Parted _                    ↦
       (state {trouble = Some "We can't reach Artisan on this Mac. We'll keep trying."}, [])
   state, Struck now                  ↦ paced (state {now})

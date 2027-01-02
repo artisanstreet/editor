@@ -19,13 +19,14 @@ Kept       = Kept {
     host : Text,
     drafts : Map Text Draft,
     doomed : Map Text ℤ,
-    is_fanned : Bool}
+    is_fanned : Bool,
+    notice : Maybe Text}
 KeepErrand = Store {id : Text, json : Json}
            ⊎ Erase Text
            ⊎ Stamp {id : Text, json : Json, outgoing : Outgoing, host : Text, before : Maybe Json}
            ⊎ Doom {id : Text, round : ℤ}
 
-nothing_kept : Kept = Kept "" 0 "" empty empty False
+nothing_kept : Kept = Kept "" 0 "" empty empty False None
 
 is_ready : Kept → Bool
   kept ↦ kept.seed ≠ ""
