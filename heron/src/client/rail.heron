@@ -7,6 +7,7 @@ use client/finding (Hit, Span, found_threads, is_finding, pieces, title_of)
 use client/icons as icons
 use client/icons (icon, whole)
 use client/lamp (lamp)
+use client/portrait (portrait)
 use client/parts (full, none, column, filling, growing, at, behind, same, pressing)
 use client/shapes (pane)
 use client/state (State, Place, Menu, Message)
@@ -33,7 +34,7 @@ rail : Tones × State → Element Message
           [mark_row "AR" 23.288, mark_row "TIS" 26.24, mark_row "AN" 22.96]],
       searching t state,
       box (frame {height = Pixels 8.0, shrink = 0.0}) [],
-      pressing (entry t icons.edit "New thread" 12.0) Renewed,
+      hovering t (pressing (entry t icons.edit "New thread" 12.0) Renewed),
       entry t icons.shopping_bag "Marketplace" 12.0,
       entry t icons.device_laptop "Computers" 12.0,
       entry t icons.usage "Usage" 12.0,
@@ -42,7 +43,7 @@ rail : Tones × State → Element Message
           (is_finding state.query ▷ (True ↦ results t state; False ↦ listing t state)))
           {slides = Some (Slide False (fades t))},
       box (frame {height = Pixels 76.0, shrink = 0.0, padding = Sides none (Pixels 24.0) none none})
-          [account t state.account]]
+          [account t state]]
 
 listing : Tones × State → List (Element Message)
   t, state ↦ flat_map (numbered (sections state.book state.now)) (n, (project, threads) ↦
@@ -159,11 +160,12 @@ entry : Tones × Drawing × Text × F64 → Element Message
   t, drawing, name, gap ↦ box
       (frame {
           height = Pixels 36.0,
-          width = full,
+          width = Pixels 314.0,
+          margin = Sides (Pixels 10.0) none none none,
           shrink = 0.0,
           align = Centred,
           gap = Pixels gap,
-          padding = Sides (Pixels 18.0) none (Pixels 18.0) none})
+          padding = Sides (Pixels 8.0) none (Pixels 8.0) none})
       [icon drawing 16.0 t.muted, phrase name words.label]
 
 fades : Tones → (Hidden × (F64 × F64) → List Mark)
@@ -239,22 +241,21 @@ status : Tones × State × Thread → Maybe Colour
       Broken  ↦ Some t.failing;
       Idle    ↦ None)
 
-account : Tones × Text → Element Message
-  t, name ↦ box
-      (frame {
-          width = Pixels 316.0,
-          height = Pixels 40.0,
-          margin = Sides (Pixels 8.0) none none none,
-          align = Centred,
-          gap = Pixels 10.0,
-          padding = Sides (Pixels 10.0) none (Pixels 12.0) none})
-      [
-          box
-              (frame {
-                  width = Pixels 20.0,
-                  height = Pixels 20.0,
-                  align = Centred,
-                  pack = AtMiddle,
-                  shrink = 0.0})
-              [icon icons.user 14.0 t.portrait],
-          box (growing {clips = True}) [phrase name words.label]]
+account : Tones × State → Element Message
+  t, state ↦ (pressing
+      (box
+          (frame {
+              width = Pixels 316.0,
+              height = Pixels 40.0,
+              margin = Sides (Pixels 8.0) none none none,
+              align = Centred,
+              gap = Pixels 10.0,
+              padding = Sides (Pixels 10.0) none (Pixels 12.0) none})
+          [
+              portrait t 20.0 14.0,
+              box (growing {clips = True}) [phrase state.owner.name words.label]])
+      (is_open ▷ (True ↦ Dismissed; False ↦ Turned AboutOwner)))
+      {
+          look = (touch ↦
+              look {face = is_open ∨ touch.hovered ▷ (True ↦ Some (pane t 10.4); False ↦ None)})}
+      where is_open = state.menu ▷ (AboutOwner ↦ True; _ ↦ False)

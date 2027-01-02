@@ -9,7 +9,7 @@ use client/overlays (overlays)
 use client/parts (full, none, column, filling, cover, behind, same)
 use client/rail (rail)
 use client/shapes (sheet, seam, edged)
-use client/state (State, Menu, Message, thread_here, is_reachable)
+use client/state (State, Menu, Message, thread_here, is_reachable, mode_here)
 use client/talk/lines (lines)
 use client/talk/turns (rows_of, opens_turn)
 use client/theme (Tones, tones, raised, rest_shade, picking)
@@ -32,7 +32,7 @@ view : State → Element Message
           pressed = state.menu ▷ (Shut ↦ None; _ ↦ Some Dismissed),
           lettering = words.plain t.text,
           look = (_ ↦ look {fill = Some (raised t t.frame 0.55)})}
-      where t = tones state.mode
+      where t = tones (mode_here state)
 
 page : Tones × State → Element Message
   t, state ↦ thread_here state ▷ (

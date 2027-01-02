@@ -1,10 +1,12 @@
-gives Mode ⊎, Tones ⊎, tones, toward, raised, veiled, glass, rim, glint, rim_ends, glint_ends,
-    accent, white, black, rest_shade, float_shade, sheet_shade, field_shade, picking, navy, blue,
-    sky, haze
+gives Mode ⊎, mode_in, Tones ⊎, tones, toward, raised, veiled, glass, rim, glint, rim_ends,
+    glint_ends, accent, white, black, rest_shade, float_shade, sheet_shade, field_shade, picking,
+    navy, blue, sky, haze
 
 use colour (Colour, in_bytes)
 use element (Paint, Halo)
+use json (text_at)
 use plan (Stop)
+use std/format/json (Json)
 use std/number/float (maximum, minimum)
 
 Mode  = Light ⊎ Dark
@@ -31,6 +33,12 @@ Tones = Tones {
     parked : Colour,
     warning : Colour,
     portrait : Colour}
+
+mode_in : Json × Bool → Mode
+  settings, is_dark ↦ text_at settings "theme" ▷ (
+      Some "light" ↦ Light;
+      Some "dark"  ↦ Dark;
+      _            ↦ is_dark ▷ (True ↦ Dark; False ↦ Light))
 
 white = Oklch 1.0 0.0 0.0 1.0
 

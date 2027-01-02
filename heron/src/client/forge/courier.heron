@@ -31,6 +31,7 @@ Errand = Load
        ⊎ LookUp Text
        ⊎ Amend Text Amendment
        ⊎ Forget Text
+       ⊎ Prefer Text Json
        ⊎ Seen Text ℤ
        ⊎ Survey
        ⊎ PickProject

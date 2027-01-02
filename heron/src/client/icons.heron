@@ -3,7 +3,7 @@ gives icon, whole, archive, arrow_up, chevron_down, chevron_right, paperclip, us
     file_pencil, file_spark, file_x, file_search, world, world_search, brain, bot_id, messages,
     tool, target_arrow, info_circle, alert_circle, shield_lock, player_stop_filled, terminal, check,
     opencode, antigravity, message_circle, folder_plus, arrow_left, x, circle_check, pencil, bell,
-    trash
+    trash, moon, sun, settings, step_right
 
 use colour (Colour, in_bytes)
 use element (Element, Content, box)
@@ -51,6 +51,10 @@ use svg "client/svg/circle-check.svg" as circle_check
 use svg "client/svg/pencil.svg" as pencil
 use svg "client/svg/bell.svg" as bell
 use svg "client/svg/trash.svg" as trash
+use svg "client/svg/moon.svg" as moon
+use svg "client/svg/sun.svg" as sun
+use svg "client/svg/settings.svg" as settings
+use svg "client/svg/step-right.svg" as step_right
 use svg "client/svg/opencode.svg" as opencode
 use svg "client/svg/antigravity.svg" as antigravity
 use svg "client/svg/message-circle.svg" as message_circle

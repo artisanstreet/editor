@@ -4,6 +4,7 @@ use client/asking (question_here)
 use client/forge/book (Book, News, book_from, page_from, page_rows, heard, turned_to)
 use client/finding (hits_from)
 use client/forge/courier (Errand)
+use client/owner (Owner)
 use client/program (Connecting, connected, editor)
 use client/shell (view)
 use api/engine (EngineId)
@@ -88,6 +89,9 @@ handled : Post × (Text × Text) × session.Live State → Task (session.Live St
   desk, ("hits", place), live  ⇒
     found ← kept_file place
     state ← stepped desk live.state (Heard (Matched live.state.query (hits_from found)))
+    ! live {state}
+  desk, ("owner", name), live ⇒
+    state ← stepped desk live.state (Owned (Owner name (Some "capture@example.invalid")))
     ! live {state}
   desk, ("twice", at), live ⇒
     ⇒ touched desk [session.PointerDown (spot at) 2 False, session.PointerUp (spot at)] live
@@ -267,7 +271,8 @@ remembered : Text × Text → Task State ✗ Text needs read_bytes
   folder, thread ⇒
     book ← kept_file (folder ⧺ "/state.json")
     page ← kept_file (folder ⧺ "/page.json")
-    ! pictured first book page thread
+    ! pictured (first {preferences = book_in book ▷ (found ↦ found.settings; ✗ _ ↦ Obj [])}) book
+        page thread
 
 kept_file : Text → Task Json ✗ Text needs read_bytes
   place ⇒

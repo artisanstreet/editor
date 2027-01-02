@@ -1,0 +1,19 @@
+gives portrait
+
+use client/icons as icons
+use client/icons (icon)
+use client/state (Message)
+use client/theme (Tones)
+use element (Element, box)
+use flex (Pack)
+use layout (Length, Align, Frame, frame)
+
+portrait : Tones × F64 × F64 → Element Message
+  t, size, inside ↦ box
+      (frame {
+          width = Pixels size,
+          height = Pixels size,
+          align = Centred,
+          pack = AtMiddle,
+          shrink = 0.0})
+      [icon icons.user inside t.portrait]

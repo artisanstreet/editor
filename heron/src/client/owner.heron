@@ -1,0 +1,41 @@
+gives Owner ⊎, nobody, owner_in
+
+use json (at, text_at)
+use std/format/json (Json)
+use std/text/text (without_start)
+use text/spacing (trimmed)
+
+Owner = Owner {name : Text, detail : Maybe Text}
+
+nobody : Owner = Owner "Local" (Some "This computer")
+
+owner_in : Json → Owner
+  account ↦ at account "profile" ▷ (
+      Obj members ↦ named (text_in (Obj members) "display_name") (handle (Obj members));
+      _           ↦ nobody)
+
+named : Text × Text → Owner
+  "", ""      ↦ nobody
+  "", detail  ↦ Owner detail None
+  name, ""    ↦ Owner name None
+  name, more  ↦ Owner name (Some more)
+
+handle : Json → Text
+  profile ↦ bare (text_in profile "username") ▷ ("" ↦ text_in profile "email"; name ↦ "@" ⧺ name)
+
+bare : Text → Text
+  name ↦ without_start name "@" ▷ (Some rest ↦ rest; None ↦ name)
+
+text_in : Json × Text → Text
+  value, key ↦ text_at value key ▷ (Some text ↦ trimmed text; None ↦ "")
+
+owner_from : List (Text × Text) → Owner
+  members ↦ owner_in (Obj [("profile", Obj (map members ((key, value) ↦ (key, Str value))))])
+
+test owner_from from "editor-ui src/ui/chrome/account.rs"
+  [("display_name", " Ada "), ("email", "ada@example.invalid")]        ↦
+      Owner "Ada" (Some "ada@example.invalid")
+  [("display_name", "Ada"), ("email", "a@b.c"), ("username", "@ada")]  ↦ Owner "Ada" (Some "@ada")
+  [("display_name", ""), ("email", "ada@example.invalid")]             ↦
+      Owner "ada@example.invalid" None
+  []  ↦ Owner "Local" (Some "This computer")

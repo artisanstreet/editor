@@ -1,5 +1,6 @@
-gives Joining, Invite ⊎, joined, data_folder
+gives Joining, Invite ⊎, joined, owner_of, data_folder
 
+use client/owner (Owner, nobody, owner_in)
 use client/forge/link (Link, Linking, linked, sent)
 use files/private (Staging, stored_private)
 use json (items_at, read, text_at, written)
@@ -74,6 +75,13 @@ kept_place : Text × Place → Task 𝟙 ✗ Text needs Joining
                   ("last", Str local)])))
 
 local = "local"
+
+owner_of : Text → Task Owner needs read_bytes
+  folder ⇒
+    content ← (folder ⧺ "/account.json") @ read_bytes ▷ (✗ _ ↦ empty_bytes)
+    ! read (lossy_text content) ▷ (account ↦ owner_in account; ✗ _ ↦ nobody)
+
+empty_bytes = bytes ""
 
 own_identity : Text → Task Identity ✗ Text needs Joining
   folder ⇒ ⇒ folder ⧺ "/identity.json"

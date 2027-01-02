@@ -1,5 +1,5 @@
-gives State ⊎, Place ⊎, Menu ⊎, Naming ⊎, Message ⊎, first, step, thread_here, draft_here,
-    config_here, project_here, is_busy, asks_here, asked_here, sheet_of, is_reachable
+gives mode_here, State ⊎, Place ⊎, Menu ⊎, Naming ⊎, Message ⊎, first, step, thread_here,
+    draft_here, config_here, project_here, is_busy, asks_here, asked_here, sheet_of, is_reachable
 
 use api/change (Change, Envelope)
 use api/engine (EngineId)
@@ -9,13 +9,16 @@ use client/asking (
     went_back, is_last, waived, draft_key)
 use client/forge/book (Book, News, no_book, heard, turned_to, is_running, page_rows, first_position)
 use client/finding (Hit)
+use client/owner (Owner, nobody)
 use client/forge/courier (Errand, Amendment)
 use client/models/offers (settled, opening_config)
 use client/talk/turns (missing_work)
-use client/theme (Mode)
+use client/theme (Mode, mode_in)
+use json (with_member)
 use content (Rows)
 use item (Answer, Decision)
 use models/rules (Axis)
+use std/format/json (Json)
 use std/data/list (any, find_first)
 use std/data/map (Map, empty, find, put)
 use std/data/map as maps
@@ -25,12 +28,14 @@ Place   = Reading Text ⊎ Starting
 Menu    = Shut
         ⊎ Models {beside : Maybe (EngineId × Text), dial : Maybe Axis}
         ⊎ Projects
+        ⊎ AboutOwner
         ⊎ AboutThread {id : Text, at : F64 × F64}
         ⊎ AboutProject {id : Text, at : F64 × F64, is_sure : Bool}
 Naming  = Naming {thread : Text, title : Text}
 State   = State {
-    mode : Mode,
-    account : Text,
+    is_dark : Bool,
+    owner : Owner,
+    preferences : Json,
     book : Book,
     place : Place,
     drafts : Map Text Text,
@@ -63,6 +68,10 @@ Message = Heard News
         ⊎ Stayed
         ⊎ Neared
         ⊎ Looked Text
+        ⊎ Shaded Bool
+        ⊎ Owned Owner
+        ⊎ Preferred Json
+        ⊎ Flipped
         ⊎ Amended Text Amendment
         ⊎ Forgot Text
         ⊎ Renaming Naming
@@ -75,8 +84,19 @@ Message = Heard News
         ⊎ TurnedTo Text
         ⊎ Ruled Text Decision
 
-first : State = State Dark "Local" no_book Starting empty empty None Shut empty empty empty None
-    False "" [] None 0 None
+first : State = State True nobody (Obj []) no_book Starting empty empty None Shut empty empty empty
+    None False "" [] None 0 None
+
+preferring : State × Text × Json → State × List Errand
+  state, key, value ↦
+      (state {preferences = with_member state.preferences key value}, [Prefer key value])
+
+mode_here : State → Mode
+  state ↦ mode_in state.preferences state.is_dark
+
+flipped : Mode → Text
+  Dark   ↦ "light"
+  Light  ↦ "dark"
 
 starting = "starting"
 
@@ -170,6 +190,10 @@ taken : State × Message → State × List Errand
   state, Dismissed              ↦ (state {menu = Shut, naming = None}, [])
   state, Stayed                 ↦ (state, [])
   state, Neared                 ↦ reached state
+  state, Shaded is_dark         ↦ (state {is_dark}, [])
+  state, Owned owner            ↦ (state {owner}, [])
+  state, Preferred preferences  ↦ (state {preferences}, [])
+  state, Flipped                ↦ preferring state "theme" (Str (flipped (mode_here state)))
   state, Looked query           ↦ (state {query}, [LookUp query])
   state, Amended thread change  ↦ (
       state {

@@ -1,0 +1,45 @@
+gives Keeping, preferences_in, preference_kept
+
+use std/data/bytes (lossy_text)
+use std/format/json (Json)
+use std/system/file (LockMode)
+use files/lock (Locking, locked, unlocked)
+use files/private (Staging, stored_private)
+use json (read, with_member, written)
+use trouble (reason)
+
+ports Keeping = Locking, Staging, read_bytes
+
+Saved = Done Json ⊎ Undone Text
+
+file_in : Text → Text
+  folder ↦ folder ⧺ "/settings.json"
+
+preferences_in : Text → Task Json ✗ Text needs read_bytes
+  folder ⇒ ⇒ file_in folder
+      @ read_bytes
+      ▷ (
+          content    ⇒ answer (members_in (lossy_text content));
+          ✗ NoFile _ ⇒ answer (Obj []);
+          ✗ why      ✗ "The Editor's settings can't be read: " ⧺ reason why)
+
+members_in : Text → Json ✗ Text
+  content ↦ read content
+      ▷ (✗ _ ↦ Null)
+      ▷ (
+          Obj members ↦ Obj members;
+          _           ✗ "The Editor's settings file isn't valid, so it is left as it is")
+
+preference_kept : Text × Text × Json → Task Json ✗ Text needs Keeping
+  folder, key, value ⇒
+    lock  ← locked (file_in folder ⧺ ".lock") ExclusiveLock
+    saved ← changed folder key value ▷ (now ↦ Done now; ✗ why ↦ Undone why)
+    ← unlocked lock
+    ! saved ▷ (Done now ↦ now; Undone why ✗ why)
+
+changed : Text × Text × Json → Task Json ✗ Text needs Keeping
+  folder, key, value ⇒
+    before ← preferences_in folder
+    after  = with_member before key value
+    ← stored_private (file_in folder) (bytes (written after))
+    ! after

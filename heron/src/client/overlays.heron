@@ -9,8 +9,10 @@ use client/icons (icon)
 use client/menus (seams)
 use client/parts (full, none, column, growing, cover, at, behind, same, pressing, floating)
 use client/shapes (ridge, pane)
+use client/owner (Owner)
+use client/portrait (portrait)
 use client/state (State, Menu, Naming, Message)
-use client/theme (Tones, raised, rest_shade, field_shade, sheet_shade, black, veiled, picking)
+use client/theme (Tones, Mode, raised, rest_shade, field_shade, sheet_shade, black, veiled, picking)
 use client/words as words
 use colour (Colour, in_bytes)
 use element (Element, Content, Mark, Paint, Halo, Look, Role, Entry, look, box, phrase)
@@ -27,6 +29,7 @@ overlays : Tones × State → List (Element Message)
 
 menu_over : Tones × State → List (Element Message)
   t, state ↦ state.menu ▷ (
+      AboutOwner                    ↦ [owner_menu t state.owner];
       AboutThread id place          ↦ find state.book.threads id ▷ (
           Some thread ↦ [sheet_at t place (thread_lines t state.book thread)];
           None        ↦ []);
@@ -68,6 +71,50 @@ sheet_at : Tones × (F64 × F64) × List (Element Message) → Element Message
       (carded t 10.4 (sheet_shade t) t.sheet
           (column {pinned = Some (at x y), width = Pixels 210.0, padding = even 6.0, shrink = 0.0})
           children)
+
+owner_menu : Tones × Owner → Element Message
+  t, owner ↦ floating
+      (carded t 10.4 (sheet_shade t) t.sheet
+          (column {
+              pinned = Some (Sides (Pixels 8.0) Auto Auto (Pixels 60.0)),
+              width = Pixels 316.0,
+              padding = even 6.0,
+              shrink = 0.0})
+          [
+              owner_line t owner,
+              wide_divider t,
+              option t "Theme" (t.mode ▷ (Dark ↦ icons.moon; Light ↦ icons.sun)) Flipped])
+
+owner_line : Tones × Owner → Element Message
+  t, owner ↦ box
+      (frame {
+          width = full,
+          height = Pixels 56.0,
+          shrink = 0.0,
+          align = Centred,
+          gap = Pixels 12.0,
+          padding = Sides (Pixels 8.0) none (Pixels 8.0) none})
+      [
+          portrait t 40.0 18.0,
+          box
+              (growing {
+                  flow = column.flow,
+                  clips = True,
+                  padding = Sides none none (Pixels 8.0) none})
+              (phrase owner.name (words.label {flowing = Some Trimmed})
+                  ∷ (owner.detail ▷ (
+                      Some detail ↦ [phrase detail
+                          ((words.within words.label t.muted) {flowing = Some Trimmed})];
+                      None        ↦ []))),
+          icon icons.step_right 12.0 t.muted]
+
+wide_divider : Tones → Element Message
+  t ↦ box
+      (column {
+          shrink = 0.0,
+          margin = Sides (Pixels (-6.0)) none (Pixels (-6.0)) none,
+          padding = Sides none (Pixels 4.0) none (Pixels 4.0)})
+      [seams t]
 
 carded : Tones × F64 × List Halo × Colour × Frame × List (Element Message) → Element Message
   t, radius, halos, colour, place, children ↦ (pressing
