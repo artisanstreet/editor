@@ -8,6 +8,7 @@ use client/pages/computers/errands (Visiting)
 use client/pages/marketplace/errands as marketplace
 use client/pages/marketplace/errands (Shopping)
 use client/pages/settings/errands as settings
+use client/pages/settings/state (SettingsErrand, SettingsMessage)
 
 ports Turning = Linking, Visiting, Shopping, settings.Reaching, read_bytes, sleep
 
@@ -22,6 +23,9 @@ page_fetched : Text × Link × (PageMessage → Task 𝟙) × PageErrand → Tas
   folder, link, _, ForMarketplace errand ⇒
     found ← marketplace.fetched folder link errand
     ! map found (message ↦ ToMarketplace message)
+  folder, _, _, ForSettings (ForRoster errand) ⇒
+    found ← computers.fetched folder errand
+    ! map found (message ↦ ToSettings (InRoster message))
   _, link, tell, ForSettings errand ⇒
     found ← settings.fetched link (message ↦ tell (ToSettings message)) errand
     ! map found (message ↦ ToSettings message)

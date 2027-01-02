@@ -6,7 +6,7 @@ use std/format/json (Json)
 
 Place    = Place {address : Text, pin : Text}
 Reach    = Direct Place ⊎ ThroughRelay ⊎ RelayOff
-Computer = Computer {id : Text, name : Text, reach : Reach}
+Computer = Computer {id : Text, name : Text, reach : Reach, is_enrolled : Bool}
 Roster   = Roster {computers : List Computer, current : Maybe Text}
 
 nobody : Roster = Roster [] None
@@ -33,13 +33,13 @@ paired_from : Json → List Computer
           text_at host "fingerprint")
       ▷ (
           (Some id, Some name, Some address, Some pin) ↦
-              [Computer id name (Direct (Place address pin))];
+              [Computer id name (Direct (Place address pin)) False];
           _ ↦ [])
 
 enrolled_from : Json × List Computer × Reach → List Computer
   machine, paired, distant ↦
       (text_at machine "id", text_at machine "label", at machine "revoked_at") ▷ (
-          (Some id, Some name, Null) ↦ [Computer id name (reach_of id paired distant)];
+          (Some id, Some name, Null) ↦ [Computer id name (reach_of id paired distant) True];
           _                          ↦ [])
 
 reach_of : Text × List Computer × Reach → Reach
@@ -60,14 +60,14 @@ with_account : List (Text × Json) → Roster
               ("fingerprint", Str "f")]])])
       (Obj members)
 
-near : Text → Computer
-  name ↦ Computer "a" name (Direct (Place "127.0.0.1:1" "f"))
+near : Text × Bool → Computer
+  name, is_enrolled ↦ Computer "a" name (Direct (Place "127.0.0.1:1" "f")) is_enrolled
 
 test with_account from "editor-aqua src/shell/root/computers.rs"
-  []  ↦ Roster [near "Paired"] (Some "a")
+  []  ↦ Roster [near "Paired" False] (Some "a")
   [("profile", Obj [("machines", Arr [machine "a" Null, machine "b" Null])])]             ↦
-      Roster [near "a label", Computer "b" "b label" ThroughRelay] (Some "a")
+      Roster [near "a label" True, Computer "b" "b label" ThroughRelay True] (Some "a")
   [
       ("relay_enabled", Flag False),
       ("profile", Obj [("machines", Arr [machine "b" Null, machine "c" (Str "2026")])])]  ↦
-      Roster [Computer "b" "b label" RelayOff, near "Paired"] (Some "a")
+      Roster [Computer "b" "b label" RelayOff True, near "Paired" False] (Some "a")

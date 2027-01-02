@@ -264,7 +264,11 @@ taken : State × Message → State × List Errand
   state, Aimed at               ↦ aimed state at
   state, Skimming cursor        ↦
       (state {menu = Outline cursor (state.calls + 1), calls = state.calls + 1}, [])
-  state, Renewed                ↦ (state {place = Starting, menu = Shut, trouble = None}, [])
+  state, Renewed                ↦
+      (state {place = Starting, menu = Shut, trouble = None, settings = False}) ▷ (next ↦
+          state.settings ▷ (
+              True  ↦ paged next (pages.left state.pages state.book state.now Settings);
+              False ↦ (next, [])))
   state, Wrote text             ↦ (
       state {
           drafts = put state.drafts (writing_key state) text,
@@ -443,6 +447,7 @@ moved : State → State
       place = Starting,
       project = None,
       menu = Shut,
+      settings = False,
       reaching = False,
       query = "",
       hits = [],

@@ -1,0 +1,52 @@
+gives Machines ⊎, Naming ⊎, MachinesMessage ⊎, first, step, label_in
+
+use client/pages/computers/state as computers
+use client/pages/computers/state (ComputersState)
+use std/text/text (characters, from_characters)
+use text/spacing (trimmed, trimmed_end)
+
+Naming          = Naming {id : Text, old : Text, text : Text}
+Machines        = Machines {roster : ComputersState, is_watched : Bool, naming : Maybe Naming}
+MachinesMessage = NamingOne Text Text ⊎ TypingName Text ⊎ Unnaming ⊎ SavingName
+
+first : Machines = Machines computers.first False None
+
+step : Machines × MachinesMessage → Machines × Maybe (Text × Text)
+  machines, NamingOne id old  ↦ (machines {naming = Some (Naming id old old)}, None)
+  machines, TypingName text   ↦ (
+      machines {naming = machines.naming ▷ (Some naming ↦ Some (naming {text}); None ↦ None)},
+      None)
+  machines, Unnaming          ↦ (machines {naming = None}, None)
+  machines, SavingName        ↦ machines.naming ▷ (
+      None        ↦ (machines, None);
+      Some naming ↦ label_in naming.text ▷ (
+          None      ↦ (machines, None);
+          Some name ↦ (
+              machines {naming = None},
+              name = naming.old ▷ (True ↦ None; False ↦ Some (naming.id, name)))))
+
+longest = 120
+
+label_in : Text → Maybe Text
+  text ↦ trimmed_end (from_characters (within (characters (trimmed text)) longest)) ▷ (
+      ""   ↦ None;
+      name ↦ Some name)
+
+within : List Char × ℤ → List Char
+  [], _             ↦ []
+  letter ∷ rest, n  ↦ units letter > n ▷ (
+      True  ↦ [];
+      False ↦ letter ∷ within rest (n - units letter))
+
+units : Char → ℤ
+  letter ↦ code letter > 65535 ▷ (True ↦ 2; False ↦ 1)
+
+after : List MachinesMessage → Maybe (Text × Text)
+  messages ↦ fold messages (first, None) ((machines, _), message ↦ step machines message)
+      ▷ ((_, renamed) ↦ renamed)
+
+test after from "editor-settings src/settings/computers_view/rename.rs"
+  [NamingOne "a" "Attic", TypingName " Cellar ", SavingName]  ↦ Some ("a", "Cellar")
+  [NamingOne "a" "Attic", TypingName "Attic ", SavingName]    ↦ None
+  [NamingOne "a" "Attic", TypingName "  ", SavingName]        ↦ None
+  [NamingOne "a" "Attic", Unnaming, SavingName]               ↦ None

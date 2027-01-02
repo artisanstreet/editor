@@ -72,6 +72,10 @@ ran : Desk × AccountErrand → Task 𝟙 needs Accounting
     ⇒ trouble ▷ (
         None     ↦ answer ();
         Some why ↦ desk.tell (Unkept "Couldn't remove the saved sign-in on this device." why))
+  desk, NameComputer key id name          ⇒ ⇒ reshaping desk key ("/v1/machines/" ⧺ id ⧺ "/rename")
+      (Obj [("label", Str name)]) "Couldn't rename this computer."
+  desk, DropComputer key id               ⇒ ⇒ reshaping desk key ("/v1/machines/" ⧺ id ⧺ "/revoke")
+      (Obj []) "Couldn't remove this Forge from your account."
   desk, Jot headline members              ⇒ ⇒ jotted desk headline members
   desk, AskLink server email device turn  ⇒
     pool ← connection_pool 1
@@ -124,6 +128,12 @@ ran : Desk × AccountErrand → Task 𝟙 needs Accounting
         _     ↦ None;
         ✗ why ↦ Some why)
     ⇒ desk.tell (Stored turn token trouble)
+
+reshaping : Desk × Key × Text × Json × Text → Task 𝟙 needs Accounting
+  desk, key, path, body, headline ⇒
+    pool  ← connection_pool 1
+    wrong ← posted pool (session_of key) path body ▷ (_ ↦ None; ✗ wrong ↦ Some wrong)
+    ⇒ desk.tell (Reshaped headline key.token wrong)
 
 session_of : Key → Session
   key ↦ Session key.server key.token

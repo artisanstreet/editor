@@ -6,6 +6,7 @@ use client/lamp (lamp)
 use client/models/menu (mark)
 use client/models/offers (Gate)
 use client/pages/settings/carve (Carve, carve, edging, overlay, rest, large, small, shell)
+use client/pages/settings/computers/view as computers
 use client/pages/settings/controls (say, problem)
 use client/pages/settings/general/view as general
 use client/pages/settings/glyphs as glyphs
@@ -59,6 +60,7 @@ view : Tones × State → Element Message
 forms : Tones × State → List (Element Message)
   t, state ↦ (open_form state.pages.settings state.book, is_away state) ▷ (
       (ProfileForm, _)        ↦ account.account_form t state;
+      (NameForm, _)           ↦ computers.naming_form t state;
       (_, True)               ↦ [];
       (ServerForm, _)         ↦ servers.server_form t state;
       (RuleForm, _)           ↦ options.rule_form t state;
@@ -290,10 +292,10 @@ sections_of : Tones × State × Place → List (Section (Element Message))
   t, state, Servers       ↦ servers.sections t state
   t, state, ModelOptions  ↦ options.sections t state
   t, state, Account       ↦ account.sections t state
+  t, state, Computers     ↦ computers.sections t state
   t, state, About         ↦ about.sections t state
   t, state, Browser       ↦ browsers.sections t state
   t, state, OfEngine id   ↦ engines.sections t state id
-  _, _, _                 ↦ []
 
 outage = "Forge isn't reachable right now. This page comes back as soon as it reconnects."
 

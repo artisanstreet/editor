@@ -254,10 +254,13 @@ roster_told : List Text → List Message
               (ToComputers
                   (Listed 1
                       (Roster
-                          (map named (pair ↦ Computer (one pair) (one pair) (two pair ▷ (
-                              "relay" ↦ ThroughRelay;
-                              "off"   ↦ RelayOff;
-                              _       ↦ Direct (roster.Place "127.0.0.1:1" "")))))
+                          (map named (pair ↦
+                              Computer (one pair) (one pair)
+                                  (two pair ▷ (
+                                      "relay" ↦ ThroughRelay;
+                                      "off"   ↦ RelayOff;
+                                      _       ↦ Direct (roster.Place "127.0.0.1:1" "")))
+                                  True))
                           (Some "Forge"))))]
       ⧺ map (keep named (pair ↦ two pair = "online" ∨ two pair = "offline")) (pair ↦
           Paged (ToComputers (Answered (one pair) (two pair = "online"))))

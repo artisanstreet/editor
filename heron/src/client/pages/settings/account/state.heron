@@ -95,6 +95,9 @@ AccountMessage = Glimpsing
                ⊎ KeepingAccount
                ⊎ SigningOut
                ⊎ Refreshing
+               ⊎ NamingComputer {id : Text, name : Text}
+               ⊎ DroppingComputer Text
+               ⊎ Reshaped {headline : Text, token : Text, wrong : Maybe Wrong}
                ⊎ TypingEmail Text
                ⊎ TypingCode Text
                ⊎ AskingLink
@@ -127,6 +130,8 @@ AccountErrand = Restore
               ⊎ LeaveHere Key
               ⊎ LeaveEverywhere Key ℤ
               ⊎ Vacate Text
+              ⊎ NameComputer {key : Key, id : Text, name : Text}
+              ⊎ DropComputer Key Text
               ⊎ Jot Text (List (Text × Json))
               ⊎ AskLink {server : Text, email : Text, device : Text, turn : ℤ}
               ⊎ PollLink Text Ticket ℤ
@@ -312,6 +317,15 @@ step : Account × AccountMessage → Account × List AccountErrand
   account, SigningOut                       ↦ cleared account None ▷ ((next, errands) ↦
       (next, (account.key ▷ (Some key ↦ [LeaveHere key]; None ↦ [])) ⧺ errands))
   account, Refreshing                       ↦ sync account 0 2000
+  account, NamingComputer id name           ↦ (
+      account {last = None},
+      account.key ▷ (Some key ↦ [NameComputer key id name]; None ↦ []))
+  account, DroppingComputer id              ↦ (
+      account {last = None},
+      account.key ▷ (Some key ↦ [DropComputer key id]; None ↦ []))
+  account, Reshaped headline token wrong    ↦ is_of account token ▷ (
+      True  ↦ reshaped account headline wrong;
+      False ↦ (account, []))
   account, TypingEmail email                ↦ (account {email}, [])
   account, TypingCode code                  ↦ (
       account {
@@ -378,6 +392,15 @@ step : Account × AccountMessage → Account × List AccountErrand
                       ("in_keychain", Flag True)] ∷ errands))))
   account, Unkept headline why              ↦
       (account {last = Some (Problem headline (Some why))}, [])
+
+is_of : Account × Text → Bool
+  account, token ↦ account.key ▷ (Some key ↦ key.token = token; None ↦ False)
+
+reshaped : Account × Text × Maybe Wrong → Account × List AccountErrand
+  account, _, None               ↦ sync account 0 2000
+  account, headline, Some wrong  ↦ ended_text Reload wrong ▷ (
+      Some why ↦ cleared account (Some why);
+      None     ↦ (account {last = Some (Problem headline (Some (detail_of wrong)))}, []))
 
 unreadable = "Couldn't read the sign-in saved on this device. Sign in again."
 
@@ -672,26 +695,28 @@ last_errands : List AccountMessage → List Text
       ▷ ((_, errands) ↦ map errands errand_name)
 
 errand_name : AccountErrand → Text
-  Restore                ↦ "restore"
-  Unlock _               ↦ "unlock"
-  Sync _ turn wait next  ↦ join ["sync", decimal turn, decimal wait, decimal next] " "
-  Manage _ _ turn        ↦ "manage " ⧺ decimal turn
-  LeaveHere _            ↦ "revoke"
-  LeaveEverywhere _ _    ↦ "revoke all"
-  Vacate _               ↦ "vacate"
-  Jot _ members          ↦ "jot " ⧺ join (map members ((key, _) ↦ key)) ","
-  AskLink _ email _ _    ↦ "ask " ⧺ email
-  PollLink _ _ _         ↦ "poll link"
-  PollPhone _ _ _ wait   ↦ "poll phone " ⧺ decimal wait
-  Finalize _ _ factor _  ↦ factor ▷ (
+  Restore                 ↦ "restore"
+  Unlock _                ↦ "unlock"
+  Sync _ turn wait next   ↦ join ["sync", decimal turn, decimal wait, decimal next] " "
+  Manage _ _ turn         ↦ "manage " ⧺ decimal turn
+  LeaveHere _             ↦ "revoke"
+  LeaveEverywhere _ _     ↦ "revoke all"
+  Vacate _                ↦ "vacate"
+  NameComputer _ id name  ↦ join ["name", id, name] " "
+  DropComputer _ id       ↦ "drop " ⧺ id
+  Jot _ members           ↦ "jot " ⧺ join (map members ((key, _) ↦ key)) ","
+  AskLink _ email _ _     ↦ "ask " ⧺ email
+  PollLink _ _ _          ↦ "poll link"
+  PollPhone _ _ _ wait    ↦ "poll phone " ⧺ decimal wait
+  Finalize _ _ factor _   ↦ factor ▷ (
       None                     ↦ "finalize";
       Some (TotpCode code)     ↦ "finalize code " ⧺ code;
       Some (RecoveryCode code) ↦ "finalize recovery " ⧺ code;
       Some (PhoneApproval id)  ↦ "finalize phone " ⧺ id)
-  StartBrowser _         ↦ "browser"
-  PollBrowser _ _ _      ↦ "poll browser"
-  StartProvider _ _ _    ↦ "provider"
-  StoreToken _ token _   ↦ "store " ⧺ token
+  StartBrowser _          ↦ "browser"
+  PollBrowser _ _ _       ↦ "poll browser"
+  StartProvider _ _ _     ↦ "provider"
+  StoreToken _ token _    ↦ "store " ⧺ token
 
 signed_in = [Entering, Remembered saved_cloud "Mac", Managed 1 Reload (Loaded no_details)]
 
@@ -725,6 +750,10 @@ test last_errands from "editor-core src/core/account/mod.rs"
   signed_in ⧺ [SyncedAs 9 2000 (Unsynced (Unreached ""))]               ↦ []
   signed_in ⧺ [SyncedAs 1 2000 (Unsynced (Refused "unauthorized" ""))]  ↦
       ["jot local,session_token,in_keychain,profile"]
+  signed_in ⧺ [NamingComputer "m" "Attic"]                              ↦ ["name m Attic"]
+  [Entering, Remembered in_vault "Mac", NamingComputer "m" "Attic"]     ↦ []
+  signed_in ⧺ [Reshaped "" "token" None]                                ↦ ["sync 2 0 2000"]
+  signed_in ⧺ [Reshaped "" "old" None]                                  ↦ []
   signed_in ⧺ [Editing LeaveAll, Saving]                                ↦ ["revoke all"]
   signed_in ⧺ [Editing LeaveAll, Saving, LeftAll 2 None]                ↦
       ["jot local,session_token,in_keychain,profile"]

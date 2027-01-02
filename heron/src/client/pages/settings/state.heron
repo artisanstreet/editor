@@ -10,6 +10,8 @@ use client/pages/settings/memories/state as memory
 use client/pages/settings/places (Place, tools)
 use client/pages/settings/prompt/state as prompts
 use client/pages/settings/options/state as option
+use client/pages/computers/state as computers
+use client/pages/settings/computers/state as machine
 use client/pages/settings/browsers/state as browser
 use client/models/browsers (Browsers, browsers_from)
 use client/pages/settings/about/state as about
@@ -41,7 +43,8 @@ SettingsState   = SettingsState {
     rule : Maybe option.Edit,
     browsing : browser.Browsing,
     about : about.About,
-    account : owner.Account}
+    account : owner.Account,
+    computers : machine.Machines}
 SettingsMessage = Left
                 ⊎ Backed
                 ⊎ Went Place
@@ -61,6 +64,8 @@ SettingsMessage = Left
                 ⊎ InBrowsers browser.BrowsingMessage
                 ⊎ InAbout about.AboutMessage
                 ⊎ InAccount owner.AccountMessage
+                ⊎ InComputers machine.MachinesMessage
+                ⊎ InRoster computers.ComputersMessage
                 ⊎ PairingCoded ℤ browser.Coded
                 ⊎ PairingLapsed ℤ
                 ⊎ ChoosingVersion EngineId Text
@@ -77,12 +82,15 @@ SettingsErrand  = Call Request
                 ⊎ ReadBuild
                 ⊎ SaveReport Text Text
                 ⊎ ForAccount owner.AccountErrand
+                ⊎ ForRoster computers.ComputersErrand
 
 first : SettingsState = SettingsState General "" [] None None no_writes archives.first prompts.first
     memory.first skill.first server.first engine.first None browser.first about.first owner.first
+    machine.first
 
 opened : SettingsState × Book → SettingsState × List SettingsErrand
-  state, _ ↦ entered (state {query = "", widened = [], menu = None}) state.place
+  state, book ↦ entered (state {query = "", widened = [], menu = None}) state.place ▷ (done ↦
+      watched done (state.place = Computers) book)
 
 entered : SettingsState × Place → SettingsState × List SettingsErrand
   state, Threads       ↦ with_archive state (archives.latest state.archive)
@@ -91,11 +99,12 @@ entered : SettingsState × Place → SettingsState × List SettingsErrand
   state, Skills        ↦ with_skills state (skill.entered state.skills)
   state, About         ↦ (state, [ReadBuild])
   state, Account       ↦ with_account state (owner.step state.account owner.Entering)
+  state, Computers     ↦ with_account state (owner.step state.account owner.Entering)
   state, _             ↦ (state, [])
 
 everywhere : SettingsState → SettingsState × List SettingsErrand
   state ↦ fold tools (state, []) ((kept, errands), (place, _) ↦
-      (place = Account ▷ (
+      (place = Account ∨ place = Computers ▷ (
           True  ↦ with_account kept (owner.step kept.account owner.Glimpsing);
           False ↦ entered kept place))
       ▷ ((next, more) ↦ (next, errands ⧺ more)))
@@ -118,6 +127,25 @@ with_account : SettingsState × (owner.Account × List owner.AccountErrand)
     → SettingsState × List SettingsErrand
   state, (account, errands) ↦ (state {account}, map errands (errand ↦ ForAccount errand))
 
+with_machines : SettingsState × (machine.Machines × Maybe (Text × Text))
+    → SettingsState × List SettingsErrand
+  state, (machines, None)             ↦ (state {computers = machines}, [])
+  state, (machines, Some (id, name))  ↦ with_account (state {computers = machines})
+      (owner.step state.account (owner.NamingComputer id name))
+
+with_roster : SettingsState × (computers.ComputersState × List computers.ComputersErrand)
+    → SettingsState × List SettingsErrand
+  state, (roster, errands) ↦
+      (state {computers = state.computers {roster}}, map errands (errand ↦ ForRoster errand))
+
+watched : (SettingsState × List SettingsErrand) × Bool × Book → SettingsState × List SettingsErrand
+  (state, errands), wanted, book ↦ wanted = state.computers.is_watched ▷ (
+      True  ↦ (state, errands);
+      False ↦ with_roster (state {computers = state.computers {is_watched = wanted}}) (wanted ▷ (
+              True  ↦ computers.opened state.computers.roster book;
+              False ↦ computers.step state.computers.roster book 0 computers.Left))
+          ▷ ((next, more) ↦ (next, errands ⧺ more)))
+
 called : List Request → List SettingsErrand
   requests ↦ map requests (request ↦ Call request)
 
@@ -127,13 +155,14 @@ awaits_folder : SettingsState → Bool
 holds_escape : SettingsState × Book → Bool
   state, book ↦ state.menu ≠ None ∨ open_form state book ≠ NoForm
 
-Form = NoForm ⊎ RuleForm ⊎ PairingForm ⊎ ServerForm ⊎ ProfileForm ⊎ AccountForm EngineId
+Form = NoForm ⊎ NameForm ⊎ RuleForm ⊎ PairingForm ⊎ ServerForm ⊎ ProfileForm ⊎ AccountForm EngineId
 
 shows : SettingsState × Place → Bool
   state, place ↦ state.place = place ∨ trimmed state.query ≠ ""
 
 open_form : SettingsState × Book → Form
   state, _     ↦ RuleForm      when shows state ModelOptions ∧ state.rule ≠ None
+  state, _     ↦ NameForm      when shows state Computers ∧ state.computers.naming ≠ None
   state, _     ↦ PairingForm   when shows state Browser ∧ state.browsing.pairing ≠ browser.Shut
   state, _     ↦ ProfileForm   when shows state Account ∧ state.account.form ≠ None
   state, _     ↦ ServerForm    when shows state Servers ∧ state.servers.editing ≠ None
@@ -147,6 +176,7 @@ backed : SettingsState × Book → SettingsState × List SettingsErrand
       NoForm         ↦ (state, []);
       RuleForm       ↦ (state {rule = None}, []);
       PairingForm    ↦ with_browsing state (browser.step state.browsing browser.LeavingPairing);
+      NameForm       ↦ with_machines state (machine.step state.computers machine.Unnaming);
       ProfileForm    ↦ with_account state (owner.step state.account owner.Dismissing);
       ServerForm     ↦ with_servers state (server.step state.servers server.Abandoning);
       AccountForm id ↦
@@ -183,6 +213,13 @@ with_engines : SettingsState × (engine.Engines × List Request) → SettingsSta
   state, (engines, requests) ↦ (state {engines}, called requests)
 
 step : SettingsState × Book × ℤ × SettingsMessage → SettingsState × List SettingsErrand
+  state, book, now, message ↦ taken state book now message ▷ ((next, errands) ↦ message ▷ (
+      Left     ↦ watched (next, errands) False book;
+      Went _   ↦ watched (next, errands) (shows next Computers) book;
+      Hunted _ ↦ watched (next, errands) (shows next Computers) book;
+      _        ↦ (next, errands)))
+
+taken : SettingsState × Book × ℤ × SettingsMessage → SettingsState × List SettingsErrand
   state, _, _, Left                       ↦ (state {menu = None, told = None}, [])
   state, book, _, Backed                  ↦ backed state book
   state, _, _, Went place                 ↦ entered
@@ -222,6 +259,10 @@ step : SettingsState × Book × ℤ × SettingsMessage → SettingsState × List
   state, _, _, InBrowsers message         ↦
       with_browsing (state {menu = None}) (browser.step state.browsing message)
   state, book, _, InAbout message         ↦ with_about state book (about.step state.about message)
+  state, _, _, InComputers message        ↦
+      with_machines (state {menu = None}) (machine.step state.computers message)
+  state, book, now, InRoster message      ↦
+      with_roster state (computers.step state.computers.roster book now message)
   state, _, _, InAccount message          ↦ with_account state (owner.step state.account message)
   state, book, _, PairingCoded turn code  ↦
       (state {browsing = browser.coded state.browsing book.browsers turn code}, [])
