@@ -1,0 +1,180 @@
+gives Home ⊎, Standing ⊎, SavedFile ⊎, Contents ⊎, no_contents, Draft ⊎, draft_from, draft_json,
+    blank_draft, key_of, starting, with_contents, with_home, is_vacant, has_content, summary,
+    post_of, Post ⊎, without_post, with_post, promoted
+
+use api/thread (Config, config_from, config_json)
+use json (at, count_at, is_true, items_at, text_at, with_member)
+use std/data/list (find_first, flat_map, last)
+use std/format/json (Json)
+use std/text/text (lines, split)
+use text/spacing (trimmed)
+
+Home      = NewThread ⊎ InThread {host : Text, thread : Text}
+Standing  = AtHand ⊎ Stashed ⊎ Leaving
+SavedFile = SavedFile {host : Maybe Text, path : Text, is_folder : Bool}
+Contents  = Contents {
+    text : Text,
+    images : List Text,
+    files : List SavedFile,
+    config : Maybe Config,
+    project : Maybe Text}
+Draft     = Draft {
+    id : Text,
+    home : Home,
+    standing : Standing,
+    edited_at : ℤ,
+    contents : Contents,
+    json : Json}
+Post      = Post {host : Text, submission : Json, is_released : Bool}
+
+starting = "starting"
+
+no_contents : Contents = Contents "" [] [] None None
+
+key_of : Home → Text
+  NewThread          ↦ starting
+  InThread _ thread  ↦ thread
+
+draft_from : Text × Json → Maybe Draft
+  id, json ↦ (home_from (at json "home"), count_at json "edited_at", at json "body") ▷ (
+      (Some home, Some edited_at, Obj body) ↦ Some (Draft {
+          id,
+          home,
+          standing = text_at json "shelving" ▷ (Some "stashed" ↦ Stashed; _ ↦ AtHand),
+          edited_at,
+          contents = contents_from (Obj body),
+          json});
+      _ ↦ None)
+
+home_from : Json → Maybe Home
+  value ↦ (text_at value "kind", text_at value "host", text_at value "thread") ▷ (
+      (Some "new_thread", _, _)               ↦ Some NewThread;
+      (Some "thread", Some host, Some thread) ↦ Some (InThread host thread);
+      _ ↦ None)
+
+home_json : Home → Json
+  NewThread             ↦ Obj [("kind", Str "new_thread")]
+  InThread host thread  ↦ Obj [("kind", Str "thread"), ("host", Str host), ("thread", Str thread)]
+
+contents_from : Json → Contents
+  body ↦ Contents {
+      text = text_at body "text" ▷ (Some text ↦ text; None ↦ ""),
+      images = flat_map (enclosed body "images") (Str hash ↦ [hash]; _ ↦ []),
+      files = flat_map (enclosed body "files") file_from,
+      config = at body "config" ▷ (
+          Null  ↦ None;
+          value ↦ config_from value ▷ (config ↦ Some config; ✗ _ ↦ None)),
+      project = text_at body "project"}
+
+file_from : Json → List SavedFile
+  value ↦ text_at value "path" ▷ (
+      Some path ↦ [SavedFile (text_at value "host") path (is_true value "folder")];
+      None      ↦ [])
+
+file_json : SavedFile → Json
+  SavedFile host path is_folder ↦ Obj
+      ((host ▷ (Some id ↦ [("host", Str id)]; None ↦ []))
+          ⧺ [("path", Str path), ("folder", Flag is_folder)])
+
+blank_draft : Text × Home → Draft
+  id, home ↦ Draft id home AtHand 0 no_contents (Obj [("body", Obj [])])
+
+draft_json : Draft → Json
+  draft ↦ fold
+      [
+          ("home", home_json draft.home),
+          ("shelving", Str (draft.standing ▷ (Stashed ↦ "stashed"; _ ↦ "in_composer"))),
+          ("edited_at", Whole draft.edited_at),
+          ("body", body_json (at draft.json "body") draft.contents)]
+      draft.json (json, (name, value) ↦ with_member json name value)
+
+body_json : Json × Contents → Json
+  body, contents ↦ fold
+      [
+          ("text", Str contents.text),
+          ("images", Arr (map contents.images Str)),
+          ("files", Arr (map contents.files file_json)),
+          ("config", contents.config ▷ (Some config ↦ config_json config; None ↦ Null)),
+          ("project", contents.project ▷ (Some project ↦ Str project; None ↦ Null))]
+      body (json, (name, value) ↦ with_member json name value)
+
+with_contents : Draft × Contents × ℤ → Draft
+  draft, contents, edited_at ↦ draft {contents, edited_at}
+
+with_home : Draft × Home → Draft
+  draft, home ↦ draft {home}
+
+enclosed : Json × Text → List Json
+  value, name ↦ items_at value name ▷ (Some all ↦ all; None ↦ [])
+
+has_content : Draft → Bool
+  draft ↦ trimmed draft.contents.text ≠ ""
+      ∨ draft.contents.images ≠ []
+      ∨ draft.contents.files ≠ []
+      ∨ enclosed (at draft.json "body") "follow_ups" ≠ []
+      ∨ enclosed draft.json "lost" ≠ []
+
+is_vacant : Draft → Bool
+  draft ↦ ¬ has_content draft ∧ draft.contents = no_contents ∧ post_of draft = None
+
+summary : Draft → Text
+  draft ↦ summary_of (body_json (at draft.json "body") draft.contents)
+
+summary_of : Json → Text
+  trust finishes
+  body  ↦ find_first (map (lines text) trimmed) (line ↦ line ≠ "") ▷ (
+      Some line ↦ line;
+      None      ↦ (enclosed body "images", enclosed body "files", enclosed body "follow_ups") ▷ (
+          (_, file ∷ _, _)   ↦ file_name (text_at file "path" ▷ (Some path ↦ path; None ↦ ""));
+          ([_], [], _)       ↦ "Image";
+          ([], [], next ∷ _) ↦ summary_of next;
+          ([], [], [])       ↦ "Draft";
+          (images, [], _)    ↦ decimal (#images) ⧺ " images"))
+      where text = text_at body "text" ▷ (Some found ↦ found; None ↦ "")
+
+file_name : Text → Text
+  path ↦ last (keep (split path "/") (part ↦ part ≠ "")) ▷ (Some name ↦ name; None ↦ path)
+
+post_of : Draft → Maybe Post
+  draft ↦ (text_at post "host", at post "submission") ▷ (
+      (Some host, Obj submission) ↦ Some (Post host (Obj submission) (is_true post "released"));
+      _                           ↦ None)
+      where post = at draft.json "post"
+
+with_post : Draft × Post → Draft
+  draft, Post host submission is_released ↦ draft {
+      json = with_member draft.json "post"
+          (Obj [
+              ("host", Str host),
+              ("submission", submission),
+              ("sent", body_json (at draft.json "body") draft.contents),
+              ("released", Flag is_released)])}
+
+without_post : Draft → Draft
+  draft ↦ draft {json = with_member draft.json "post" Null}
+
+promoted : Draft → Maybe Draft
+  draft ↦ enclosed (at draft.json "body") "follow_ups" ▷ (
+      []          ↦ None;
+      next ∷ rest ↦ Some
+          ((without_post draft) {
+              contents = contents_from next,
+              json = with_member (without_post draft).json "body"
+                  (with_member next "follow_ups" (Arr (enclosed next "follow_ups" ⧺ rest)))}))
+
+read_back : Json → Maybe (Text × Bool × Bool)
+  json ↦ draft_from "a"
+          (Obj [("home", Obj [("kind", Str "new_thread")]), ("edited_at", Whole 7), ("body", json)])
+      ▷ (Some draft ↦ Some (summary draft, has_content draft, is_vacant draft); None ↦ None)
+
+test read_back from "editor-composer src/composer/draft_body.rs, summary"
+  Obj [("text", Str "\n Two lines\nhere")]                                ↦
+      Some ("Two lines", True, False)
+  Obj [("text", Str ""), ("images", Arr [Str "ab"])]                      ↦
+      Some ("Image", True, False)
+  Obj [("text", Str " "), ("images", Arr [Str "ab", Str "cd"])]           ↦
+      Some ("2 images", True, False)
+  Obj [("text", Str ""), ("files", Arr [Obj [("path", Str "/a/b.rs")]])]  ↦
+      Some ("b.rs", True, False)
+  Obj [("text", Str "")]  ↦ Some ("Draft", False, True)
+  Null  ↦ None

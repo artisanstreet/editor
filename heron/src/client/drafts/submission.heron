@@ -1,0 +1,87 @@
+gives Outgoing ⊎, Goal ⊎, submission_of, Parcel ⊎, parcel_from
+
+use api/message (SendMessage, NewThread, Steer, message_json, message_styles)
+use api/thread (Config, new_config)
+use api/engine (EngineId)
+use json (at, text_at, with_member, same)
+use std/format/json (Json)
+use wire
+
+Goal     = ToThread Text ⊎ ToProject {project : Text, config : Config}
+Outgoing = Outgoing {goal : Goal, text : Text, images : List Text, config : Maybe Config}
+Parcel   = Parcel {thread : Text, create : Maybe Json, message : Json, is_queued : Bool}
+
+submission_of : Outgoing × Maybe Json × Text × Text → Json
+  out, before, item, thread ↦ before ▷ (
+      None     ↦ fresh;
+      Some old ↦ resends fresh old ▷ (True ↦ old; False ↦ retried fresh old))
+      where fresh = fresh_submission out item thread
+
+fresh_submission : Outgoing × Text × Text → Json
+  out, item, new_thread ↦ Obj [
+      ("message", message_json (SendMessage item out.text out.images out.config None Queue)),
+      (
+          "create",
+          out.goal ▷ (
+              ToThread _               ↦ Null;
+              ToProject project config ↦ encoded
+                  (NewThread new_thread project config None None None) shape message_styles)),
+      ("thread", Str (out.goal ▷ (ToThread thread ↦ thread; ToProject _ _ ↦ new_thread))),
+      ("timing", Str "now")]
+
+resends : Json × Json → Bool
+  fresh, old ↦ is_same_place
+      ∧ same (told fresh "text") (told old "text")
+      ∧ same (told fresh "images") (told old "images")
+      ∧ same (config_of fresh) (config_of old)
+      where is_same_place = (at fresh "create", at old "create") ▷ (
+                (Null, Null) ↦ same (at fresh "thread") (at old "thread");
+                (Null, _)    ↦ False;
+                (_, Null)    ↦ False;
+                (new, made)  ↦ same (at new "project_id") (at made "project_id"))
+
+told : Json × Text → Json
+  submission, name ↦ at (at submission "message") name
+
+config_of : Json → Json
+  submission ↦ told submission "config" ▷ (
+      Null   ↦ at (at submission "create") "config";
+      config ↦ config)
+
+retried : Json × Json → Json
+  fresh, old ↦ (at fresh "create", at old "create") ▷ (
+      (Null, _)   ↦ fresh;
+      (_, Null)   ↦ fresh;
+      (new, made) ↦ same (at new "project_id") (at made "project_id") ▷ (
+          False ↦ fresh;
+          True  ↦ with_member
+              (with_member (with_member fresh "create" (with_member new "id" (at made "id")))
+                  "thread" (at old "thread"))
+              "message" (with_member (at fresh "message") "config" (at new "config"))))
+
+parcel_from : Json → Maybe Parcel
+  submission ↦ (text_at submission "thread", at submission "message") ▷ (
+      (Some thread, Obj message) ↦ Some (Parcel {
+          thread,
+          create = at submission "create" ▷ (Null ↦ None; create ↦ Some create),
+          message = Obj message,
+          is_queued = text_at submission "timing" = Some "after_turn"});
+      _                          ↦ None)
+
+ids_after : (Text × Text × Bool) × (Text × Text × Bool) → List (Maybe Text)
+  first, second ↦
+      [text_at (at sent "message") "id", text_at sent "thread", text_at (at sent "create") "id"]
+      where out  = ((text, place, is_new) ↦
+                Outgoing
+                    (is_new ▷ (True ↦ ToProject place (new_config Claude); False ↦ ToThread place))
+                    text [] None),
+            old  = submission_of (out first) None "i1" "t1",
+            sent = submission_of (out second) (Some old) "i2" "t2"
+
+test ids_after from "editor-composer src/composer/draft_session.rs, resends and retrying"
+  (("hi", "t", False), ("hi", "t", False))  ↦ [Some "i1", Some "t", None]
+  (("hi", "t", False), ("ho", "t", False))  ↦ [Some "i2", Some "t", None]
+  (("hi", "p", True), ("hi", "p", True))    ↦ [Some "i1", Some "t1", Some "t1"]
+  (("hi", "p", True), ("ho", "p", True))    ↦ [Some "i2", Some "t1", Some "t1"]
+  (("hi", "p", True), ("hi", "q", True))    ↦ [Some "i2", Some "t2", Some "t2"]
+  (("hi", "p", True), ("hi", "t", False))   ↦ [Some "i2", Some "t", None]

@@ -118,7 +118,7 @@ ran : Desk × AccountErrand → Task 𝟙 needs Accounting
     work ← start (provided desk server provider turn)
     done ← ended_within work (10 * 60 * 1000)
     ⇒ done ▷ (True ↦ answer (); False ↦ lapsed desk work provider turn)
-  desk, Store server token turn ⇒
+  desk, StoreToken server token turn ⇒
     service ← own_service ()
     trouble ← token_saved service (vault_account desk.folder server) token ▷ (
         _     ↦ None;
@@ -138,7 +138,7 @@ restored : Desk → Task 𝟙 needs Accounting
     known  ← () @ environment
     device ← device_name known
     found  ← account_in desk.folder ▷ (
-        file  ↦ Restored (saved_in file (variable known "AST_CORE_BASE_URL")) device;
+        file  ↦ Remembered (saved_in file (variable known "AST_CORE_BASE_URL")) device;
         ✗ why ↦ Unrestored why)
     ⇒ desk.tell found
 

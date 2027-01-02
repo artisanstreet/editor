@@ -164,17 +164,18 @@ tile : Tones × Album × Enclosure → Element Message
 
 inside : Tones × Album × Enclosure → List (Element Message)
   t, album, one ↦ (one.load, one.is_image) ▷ (
-      (Spoilt _, _)          ↦
+      (Spoilt _, _)           ↦
           [pressing (phrase "Failed" (words.within words.caption t.danger)) (SentAgain one.id)];
-      (Uploaded hash, _)     ↦ [pressing
+      (Uploaded hash, _)      ↦ [pressing
           (behind (width, height ↦ shot_at album (picture_key hash thumb_edge) ▷ (
               Some (Got photo _) ↦
                   [Shown photo (Rect 1.0 1.0 (width - 2.0) (height - 2.0)) Covering 5.4];
               _                  ↦ [])))
           (Enlarged (Some (picture_key hash wide_edge)))];
-      (_, True)              ↦ [glimmering 1.0];
-      (Linked _ True, False) ↦ [icon icons.folder 20.0 t.muted, caption t one.name];
-      (_, False)             ↦ [icon icons.file_text 20.0 t.muted, caption t one.name])
+      (_, True)               ↦ [glimmering 1.0];
+      (Elsewhere _ _ True, _) ↦ [icon icons.folder 20.0 t.muted, caption t one.name];
+      (Linked _ True, False)  ↦ [icon icons.folder 20.0 t.muted, caption t one.name];
+      (_, False)              ↦ [icon icons.file_text 20.0 t.muted, caption t one.name])
 
 caption : Tones × Text → Element Message
   t, name ↦ box (frame {width = full, pack = AtMiddle}) [phrase name
@@ -225,7 +226,9 @@ send : Tones × Bool × Bool → Element Message
       (frame {width = Pixels 68.0, height = Pixels 32.0, shrink = 0.0, gap = Pixels 4.0})
       [
           polar,
-          pad icons.archive has_draft,
+          has_draft ▷ (
+              True  ↦ pressing (pad icons.archive True) Stashing;
+              False ↦ pad icons.archive False),
           (has_draft, is_running) ▷ (
               (False, True) ↦ pressing (pad icons.player_stop_filled True) Halted;
               (True, _)     ↦ pressing (pad icons.arrow_up True) Submitted;

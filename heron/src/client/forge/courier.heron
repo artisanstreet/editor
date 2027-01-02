@@ -1,22 +1,27 @@
-gives Errand ⊎, Amendment ⊎, Couriering, couriered
+gives Errand ⊎, Amendment ⊎, Couriering, couriered, page_size
 
-use api/message (SendMessage, NewThread, Steer, message_json, message_styles)
+use api/message (message_styles)
 use api/page (WorkSpan)
 use api/engine (engine_name)
 use api/thread (Config, thread_styles)
 use client/asking (Verdict, verdict_json)
+use client/drafts/kept (KeepErrand)
+use client/drafts/submission (Parcel, parcel_from)
 use client/forge/book (News, book_from, envelope_from, page_from)
 use client/models/engines (engine_cards)
 use client/models/offers (offers_from)
 use client/finding (Hit, hits_from)
 use client/pages/errands (Turning, page_fetched)
 use client/limits (metered_from)
+use client/talk/outline (markers_from)
 use client/forge/pictures (shot_of, badge_from)
 use client/enclosures (Enclosure)
 use client/forge/parcels (Enclosing, load_of)
 use client/forge/files (Seeking, located)
 use client/pages/pages (PageErrand, PageMessage)
-use client/forge/link (Link, Linking, asked, listening, sent)
+use client/drafts/hoard (Hoarding, hoarded)
+use client/drafts/record (texts_at)
+use client/forge/link (Link, Linking, asked, delivered, listening, sent)
 use json (read)
 use naming (Naming, fresh_id)
 use wire
@@ -30,10 +35,11 @@ use std/text/text (characters)
 
 Errand = Load
        ⊎ Open Text
-       ⊎ Older Text ℤ
+       ⊎ Older {thread : Text, before : ℤ, count : ℤ}
        ⊎ Fetch Text WorkSpan
-       ⊎ Say {thread : Text, text : Text, images : List Text, config : Maybe Config}
-       ⊎ Begin {project : Text, config : Config, text : Text, images : List Text}
+       ⊎ Skim Text
+       ⊎ Deliver {draft : Text, submission : Json}
+       ⊎ ForShelf KeepErrand
        ⊎ Halt Text
        ⊎ Settle Text Verdict
        ⊎ LookUp Text
@@ -200,15 +206,15 @@ unfit : List Text × Text → Text
 
 opened : ∀ M. Post M × Text → Task 𝟙 needs Couriering
   desk, thread ⇒
-    found ← asked desk.link (transcript_path thread None) ▷ (
+    found ← asked desk.link (transcript_path thread None page_size) ▷ (
         value ↦ page_from value ▷ (
             page             ↦ Opened thread page;
             ✗ Unfit path why ↦ Refused (unfit path why));
         ✗ why ↦ Refused why)
     ⇒ tell desk found
 
-transcript_path : Text × Maybe ℤ → Text
-  thread, before ↦ "/threads/" ⧺ thread ⧺ "/transcript?compact=true&limit=" ⧺ decimal page_size
+transcript_path : Text × Maybe ℤ × ℤ → Text
+  thread, before, count ↦ "/threads/" ⧺ thread ⧺ "/transcript?compact=true&limit=" ⧺ decimal count
       ⧺ (before ▷ (Some at ↦ "&before=" ⧺ decimal at; None ↦ ""))
 
 work_path : Text × WorkSpan → Text
@@ -221,25 +227,20 @@ answered : ∀ M. Post M × Errand → Task 𝟙 needs Couriering
     ⇒ done ▷ (Some news ↦ tell desk news; None ↦ answer ())
 
 carried : ∀ M. Post M × Errand → Task (Maybe News) ✗ Text needs Couriering
-  desk, Older thread before ⇒
-    value ← asked desk.link (transcript_path thread (Some before))
+  desk, Older thread before count ⇒
+    value ← asked desk.link (transcript_path thread (Some before) count)
     ! page_from value ▷ (page ↦ Some (Earlier thread page); ✗ Unfit path why ✗ unfit path why)
   desk, Fetch thread span ⇒
     value ← asked desk.link (work_path thread span)
     ! page_from value ▷ (page ↦ Some (Fetched thread span page); ✗ Unfit path why ✗ unfit path why)
-  desk, Say thread text images config ⇒
-    id ← fresh_id ()
-    _  ← sent desk.link "POST" ("/threads/" ⧺ thread ⧺ "/messages") (message id text images config)
-    ! None
-  desk, Begin project config text images ⇒
-    thread ← fresh_id ()
-    _      ← sent desk.link "POST" "/threads"
-        (encoded (NewThread thread project config None None None) shape message_styles)
-    id     ← fresh_id ()
-    _      ←
-        sent desk.link "POST" ("/threads/" ⧺ thread ⧺ "/messages") (message id text images None)
-    ! Some (Made thread)
-  desk, Halt thread ⇒
+  desk, Skim thread ⇒
+    value ← asked desk.link ("/threads/" ⧺ thread ⧺ "/inspector")
+    ! Some (Skimmed thread (markers_from value))
+  desk, Deliver draft submission  ⇒ ⇒ passed_on desk.link desk.folder submission ▷ (
+      None        ⇒ answer (Some (Passed draft));
+      Some thread ⇒ tell_first desk (Passed draft) (Made thread);
+      ✗ why       ⇒ answer (Some (Bounced draft why)))
+  desk, Halt thread               ⇒
     _ ← sent desk.link "POST" ("/threads/" ⧺ thread ⧺ "/cancel") (Obj [])
     ! None
   desk, Settle item verdict ⇒
@@ -276,7 +277,7 @@ carried : ∀ M. Post M × Errand → Task (Maybe News) ✗ Text needs Courierin
     badge ← badge_from desk.link project
     ! Some (Identified project badge)
   desk, Enclose place one ⇒
-    load ← load_of desk.link one
+    load ← load_of desk.link desk.folder one
     ! Some (Enclosed place one.id load)
   desk, Keep config ⇒
     _ ← sent desk.link "PUT" ("/engines/" ⧺ engine_name config.engine ⧺ "/model-config")
@@ -292,8 +293,51 @@ amended : Text × Amendment → Text × Text × Json
       Titling title ↦ ("PATCH", path, Obj [("title", Str title)]))
       where path = "/threads/" ⧺ thread
 
-message : Text × Text × List Text × Maybe Config → Json
-  id, text, images, config ↦ message_json (SendMessage id text images config None Queue)
+passed_on : Link × Text × Json → Task (Maybe Text) ✗ Text needs Linking, Hoarding
+  link, folder, submission ⇒ ⇒ parcel_from submission ▷ (
+      Some parcel ↦ handed_in link folder parcel;
+      None        ↦ failed "The message this draft was sent with can't be read.")
+
+failed : ∀ A. Text → Task A ✗ Text
+  why ⇒ ✗ why
+
+handed_in : Link × Text × Parcel → Task (Maybe Text) ✗ Text needs Linking, Hoarding
+  link, folder, parcel ⇒
+    ← parcel.create ▷ (Some create ↦ created link create; None ↦ answer ())
+    ← said link parcel ▷ (✗ why ⇒ said_with_pictures link folder parcel why)
+    ! parcel.create ▷ (Some _ ↦ Some parcel.thread; None ↦ None)
+
+said : Link × Parcel → Task 𝟙 ✗ Text needs Linking
+  link, parcel ⇒
+    _ ← sent link "POST"
+        ("/threads/" ⧺ parcel.thread ⧺ (parcel.is_queued ▷ (True ↦ "/queue"; False ↦ "/messages")))
+        parcel.message
+    ! ()
+
+said_with_pictures : Link × Text × Parcel × Text → Task 𝟙 ✗ Text needs Linking, Hoarding
+  link, folder, parcel, why ⇒
+    count ← supplied link folder (texts_at parcel.message "images") 0
+    ⇒ (count = 0 ▷ (True ↦ failed why; False ↦ said link parcel))
+
+supplied : Link × Text × List Text × ℤ → Task ℤ needs Linking, Hoarding
+  _, _, [], count                   ⇒ ! count
+  link, folder, hash ∷ rest, count  ⇒
+    found ← hoarded folder hash
+    more  ← (found ▷ (Some content ↦ put_back link content; None ↦ answer 0))
+    ⇒ supplied link folder rest (count + more)
+
+put_back : Link × Array Byte → Task ℤ needs Linking
+  link, content ⇒ ⇒ delivered link "/blobs" content ▷ (_ ↦ 1; ✗ _ ↦ 0)
+
+created : Link × Json → Task 𝟙 ✗ Text needs Linking
+  link, create ⇒
+    _ ← sent link "POST" "/threads" create
+    ! ()
+
+tell_first : ∀ M. Post M × News × News → Task (Maybe News)
+  desk, first, second ⇒
+    ← tell desk first
+    ! Some second
 
 watched : ∀ M. Post M × Watch → Task Watch needs Couriering
   desk, watch ⇒

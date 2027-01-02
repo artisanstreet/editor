@@ -1,6 +1,6 @@
 gives mode_here, State ⊎, Place ⊎, Menu ⊎, Naming ⊎, Message ⊎, first, step, thread_here,
     draft_here, config_here, project_here, enclosed_here, is_busy, asks_here, asked_here, sheet_of,
-    is_reachable
+    is_reachable, markers_here, reading_mark, shown_home
 
 use api/change (Change, Envelope)
 use api/engine (EngineId)
@@ -12,6 +12,13 @@ use client/talk/targets (Target)
 use client/asking (
     Ask, Sheet, Delivery, Verdict, blank, asks_in, ask_here, question_here, answered, ticked,
     went_back, is_last, waived, draft_key)
+use client/drafts/draft as drafts
+use client/drafts/draft (Draft, Home, Contents)
+use client/drafts/papers (saved_images, saved_files, unpacked)
+use client/drafts/kept as shelf
+use client/drafts/kept (Kept, KeepErrand, nothing_kept, at_hand, contents_at)
+use client/drafts/shelf (ShelfNews)
+use client/drafts/submission (Outgoing, Goal)
 use client/forge/book (Book, News, no_book, heard, turned_to, is_running, page_rows, first_position)
 use client/finding (Hit)
 use client/owner (Owner, nobody)
@@ -22,9 +29,11 @@ use client/pages/settings/state (awaits_folder, holds_escape, SettingsMessage)
 use client/pages/usage/state as usage
 use client/enclosures (
     Enclosure, Origin, Load, packed, Standing, landed, without, repacked, standing)
-use client/forge/courier (Errand, Amendment)
+use client/forge/courier (Errand, Amendment, page_size)
 use client/models/offers (settled, opening_config)
-use client/talk/turns (missing_work, rows_of)
+use client/talk/landing (Aim, Chase, chase)
+use client/talk/outline (Marker, current)
+use client/talk/turns (missing_work, opens_turn, rows_of)
 use client/theme (Mode, mode_in)
 use json (with_member)
 use content (Rows)
@@ -41,6 +50,7 @@ Place   = Reading Text ⊎ Starting ⊎ Visiting Page
 Menu    = Shut
         ⊎ Models {beside : Maybe (EngineId × Text), dial : Maybe Axis}
         ⊎ Projects
+        ⊎ Outline {cursor : Maybe ℤ, call : ℤ}
         ⊎ AboutOwner
         ⊎ AboutThread {id : Text, at : F64 × F64}
         ⊎ AboutTint {value : Text, at : F64 × F64}
@@ -53,6 +63,7 @@ State   = State {
     book : Book,
     place : Place,
     drafts : Map Text Text,
+    kept : Kept,
     configs : Map Text Config,
     project : Maybe Text,
     menu : Menu,
@@ -61,6 +72,8 @@ State   = State {
     deliveries : Map Text Delivery,
     asked : Maybe Text,
     reaching : Bool,
+    sought : Maybe Aim,
+    calls : ℤ,
     query : Text,
     hits : List Hit,
     naming : Maybe Naming,
@@ -79,9 +92,18 @@ State   = State {
     composer_height : F64}
 Message = Heard News
         ⊎ Picked Text
+        ⊎ Jumped {thread : Text, position : ℤ}
+        ⊎ Aimed ℤ
+        ⊎ Skimming (Maybe ℤ)
         ⊎ Renewed
         ⊎ Wrote Text
         ⊎ Submitted
+        ⊎ Shelf ShelfNews
+        ⊎ Stashing
+        ⊎ Restored Text
+        ⊎ Discarded Text
+        ⊎ Spared Text
+        ⊎ Fanned Bool
         ⊎ Halted
         ⊎ Unfolded Text Bool
         ⊎ Turned Menu
@@ -123,8 +145,9 @@ Message = Heard News
         ⊎ SentAgain ℤ
         ⊎ Copied {key : Text, text : Text}
 
-first : State = State True nobody (Obj []) no_book Starting empty empty None Shut empty empty empty
-    None False "" [] None pages.first False 0 None None None no_album None empty 0 utc [] 0.0
+first : State = State True nobody (Obj []) no_book Starting empty nothing_kept empty None Shut empty
+    empty empty None False None 0 "" [] None pages.first False 0 None None None no_album None empty
+    0 utc [] 0.0
 
 visited : State × Page → State × List Errand
   state, page ↦ paged (state {menu = Shut}) (pages.opened state.pages state.book page)
@@ -208,8 +231,13 @@ is_busy : State → Bool
   state ↦ state.place ▷ (Reading thread ↦ is_running state.book thread; _ ↦ False)
 
 step : State × Message → State × List Errand
-  state, message ↦ departed state (taken state message) ▷ ((next, errands) ↦
-      (next, errands ⧺ beats state message next))
+  state, message ↦
+      shelved (departed state (taken state message)) ▷ ((next, errands) ↦
+      develop next (thumbs (enclosed_here next)) ▷ ((last, more) ↦
+      (last, errands ⧺ more ⧺ beats state message last)))
+
+thumbs : List Enclosure → List Text
+  all ↦ map (saved_images all) (hash ↦ picture_key hash thumb_edge)
 
 departed : State × (State × List Errand) → State × List Errand
   before, (after, errands) ↦ before.place ▷ (
@@ -231,14 +259,11 @@ taken : State × Message → State × List Errand
   state, Heard news             ↦
       noticed (told (state {book = heard state.book news}) news) news ▷ ((next, errands) ↦
       pictures_due next news ▷ ((last, more) ↦ (last, errands ⧺ more)))
-  state, Picked thread          ↦ (
-      state {
-          place = Reading thread,
-          book = turned_to state.book thread,
-          menu = Shut,
-          reaching = False,
-          trouble = None},
-      [Open thread])
+  state, Picked thread          ↦ picked state thread
+  state, Jumped thread at       ↦ jumped state thread at
+  state, Aimed at               ↦ aimed state at
+  state, Skimming cursor        ↦
+      (state {menu = Outline cursor (state.calls + 1), calls = state.calls + 1}, [])
   state, Renewed                ↦ (state {place = Starting, menu = Shut, trouble = None}, [])
   state, Wrote text             ↦ (
       state {
@@ -260,6 +285,15 @@ taken : State × Message → State × List Errand
           with_enclosed state (place_key state) (landed (enclosed_here state) id Packing),
           [Enclose (place_key state) one]);
       None     ↦ (state, []))
+  state, Shelf news             ↦ shelf_told state news
+  state, Stashing               ↦ settled_at state (place_key state)
+      (rekept state (place_key state) (shelf.stashed state.kept (place_key state)))
+  state, Restored id            ↦ find state.kept.drafts id ▷ (
+      Some draft ↦ restored state draft;
+      None       ↦ (state, []))
+  state, Discarded id           ↦ with_shelf state (shelf.doomed state.kept id)
+  state, Spared id              ↦ (state {kept = shelf.spared state.kept id}, [])
+  state, Fanned is_fanned       ↦ (state {kept = state.kept {is_fanned}}, [])
   state, Halted                 ↦ (state, state.place ▷ (Reading thread ↦ [Halt thread]; _ ↦ []))
   state, Unfolded turn is_open  ↦ fetching (state {unfolded = put state.unfolded turn is_open})
   state, Turned AboutOwner      ↦ paged (state {menu = AboutOwner})
@@ -285,7 +319,8 @@ taken : State × Message → State × List Errand
   state, Visited Settings       ↦ visited (state {settings = True}) Settings
   state, Visited page           ↦
       visited (state {place = Visiting page, settings = False, trouble = None}) page
-  state, MovedTo host           ↦ (moved state, [MoveTo host])
+  state, MovedTo host           ↦
+      (laid_open (moved (state {kept = state.kept {host}})), [MoveTo host])
   state, Paged message          ↦ paged state (pages.step state.pages state.book state.now message)
   state, Preferring key value   ↦ preferring state key value
   state, Looked query           ↦ (state {query}, [LookUp query])
@@ -331,6 +366,43 @@ taken : State × Message → State × List Errand
   state, Followed (File path)   ↦ (state, [Locate path (folder_here state)])
   state, Copied key text        ↦
       (state {menu = Shut, copied = Some key}, [PutOnBoard text, Rest key])
+
+picked : State × Text → State × List Errand
+  state, thread ↦ (
+      state {
+          place = Reading thread,
+          book = turned_to state.book thread,
+          menu = Shut,
+          reaching = False,
+          sought = None,
+          trouble = None},
+      [Open thread])
+
+jumped : State × Text × ℤ → State × List Errand
+  state, thread, position ↦
+      state.place = Reading thread
+      ▷ (True ↦ (state, []); False ↦ picked state thread)
+      ▷ ((there, errands) ↦ aimed there position ▷ ((next, more) ↦ (next, errands ⧺ more)))
+
+aimed : State × ℤ → State × List Errand
+  state, position ↦
+      chased (state {sought = Some (Aim position (state.calls + 1) False), calls = state.calls + 1})
+
+longest_page = 200
+
+chased : State → State × List Errand
+  state ↦ (state.sought, state.book.page) ▷ (
+      (Some (Aim position call False), Some page) ↦ chase page state.reaching position ▷ (
+          Landed         ↦ (state {sought = Some (Aim position call True)}, []);
+          Coming         ↦ (state, []);
+          Further before ↦ (state {reaching = True}, [Older page.thread before longest_page]));
+      _ ↦ (state, []))
+
+markers_here : State → List Marker
+  state ↦ state.book.page ▷ (Some page ↦ page.outline; None ↦ [])
+
+reading_mark : State → Maybe ℤ
+  state ↦ state.sought ▷ (Some aim ↦ current (markers_here state) aim.position; None ↦ None)
 
 pictures_due : State × News → State × List Errand
   state, news ↦ news ▷ (
@@ -393,7 +465,7 @@ reached : State → State × List Errand
               Some page ↦ (first_position page, page.thread);
               None      ↦ (None, "")))
           ▷ (
-              (Some before, thread) ↦ (state {reaching = True}, [Older thread before]);
+              (Some before, thread) ↦ (state {reaching = True}, [Older thread before page_size]);
               _                     ↦ (state, [])))
 
 is_reachable : State → Bool
@@ -458,11 +530,14 @@ launched : State → State × List Errand
 
 arrived : State × Text × ℤ × Load → State × List Errand
   state, key, id, load ↦
-      with_enclosed state key (landed (enclosed_at state key) id load) ▷ (next ↦
-      shown next load ▷ ((next, errands) ↦ find_first next.awaited (place ↦ key_of place = key) ▷ (
-          Some place ↦ launched (next {place}) ▷ ((sent, more) ↦
-              (sent {place = state.place}, errands ⧺ more));
-          None       ↦ (next, errands))))
+      noted_at (with_enclosed state key (landed (enclosed_at state key) id load)) key
+      ▷ ((next, kept) ↦
+          shown next load
+              ▷ ((next, more) ↦ (next, kept ⧺ more))
+              ▷ ((next, errands) ↦ find_first next.awaited (place ↦ key_of place = key) ▷ (
+                  Some place ↦ launched (next {place}) ▷ ((sent, more) ↦
+                      (sent {place = state.place}, errands ⧺ more));
+                  None       ↦ (next, errands))))
 
 shown : State × Load → State × List Errand
   state, Uploaded hash  ↦ develop state [picture_key hash thumb_edge]
@@ -470,20 +545,130 @@ shown : State × Load → State × List Errand
 
 submitted : State × Text × List Text → State × List Errand
   state, text, images ↦ state.place ▷ (
-      Reading thread ↦ (sent, [Say thread text images (find state.configs thread)]);
+      Reading thread ↦
+          sent_off state (Outgoing (ToThread thread) text images (find state.configs thread));
       _              ↦ (project_here state, config_here state) ▷ (
-          (Some project, Some config) ↦ (sent, [Begin project config text images]);
+          (Some project, Some config) ↦
+              sent_off state (Outgoing (ToProject project config) text images None);
           (None, _) ↦ (state {menu = Projects}, []);
           (_, None) ↦ (state {menu = Models None None}, [])))
-      where sent = state {
-                drafts = maps.drop state.drafts (place_key state),
-                enclosures = maps.drop state.enclosures (place_key state),
-                menu = Shut,
-                trouble = None}
+
+sent_off : State × Outgoing → State × List Errand
+  state, outgoing ↦
+      noted_at state key ▷ ((next, errands) ↦
+      rekept (next {menu = Shut, trouble = None}) key (shelf.handed_over next.kept key outgoing)
+      ▷ ((sent, more) ↦ (sent, errands ⧺ more)))
+      where key = place_key state
+
+noted_at : State × Text → State × List Errand
+  state, key ↦ with_shelf state (shelf.noted state.kept home (contents_of state home) state.now)
+      where home = key = drafts.starting ▷ (True ↦ NewThread; False ↦ InThread state.kept.host key)
+
+with_shelf : State × (Kept × List KeepErrand) → State × List Errand
+  state, (kept, errands) ↦ (state {kept}, map errands (errand ↦ ForShelf errand))
+
+rekept : State × Text × (Kept × List KeepErrand) → State × List Errand
+  state, key, (kept, errands) ↦ with_shelf
+      (id_at kept key = id_at state.kept key ▷ (
+          True  ↦ state;
+          False ↦ laid_out state key (contents_at kept key)))
+      (kept, errands)
+
+id_at : Kept × Text → Maybe Text
+  kept, key ↦ at_hand kept key ▷ (Some draft ↦ Some draft.id; None ↦ None)
+
+laid_out : State × Text × Contents → State
+  state, key, contents ↦ (with_enclosed state key all) {
+      tickets = state.tickets + #all,
+      drafts = put state.drafts key contents.text,
+      configs = contents.config ▷ (
+          Some config ↦ put state.configs key config;
+          None        ↦ state.configs),
+      project = contents.project ▷ (Some project ↦ Some project; None ↦ state.project)}
+      where all = unpacked contents state.kept.host state.tickets
+
+laid_open : State → State
+  state ↦
+      fold (shelf.ready_texts state.kept) state (now, (key, contents) ↦ laid_out now key contents)
+
+home_of : State → Maybe Home
+  state ↦ state.place ▷ (
+      Reading thread ↦ Some (InThread state.kept.host thread);
+      Starting       ↦ Some NewThread;
+      Visiting _     ↦ None)
+
+shown_home : State → Maybe Text
+  state ↦ home_of state ▷ (Some home ↦ Some (drafts.key_of home); None ↦ None)
+
+contents_of : State × Home → Contents
+  state, home ↦ Contents {
+      text = find state.drafts key ▷ (Some text ↦ text; None ↦ ""),
+      images = saved_images (enclosed_at state key),
+      files = saved_files (enclosed_at state key) state.kept.host,
+      config = find state.configs key ▷ (
+          Some config ↦ (find state.book.threads key ▷ (
+                  Some thread ↦ thread.config = config;
+                  None        ↦ False))
+              ▷ (True ↦ None; False ↦ Some config);
+          None        ↦ None),
+      project = home ▷ (NewThread ↦ state.project; _ ↦ (contents_at state.kept key).project)}
+      where key = drafts.key_of home
+
+shelved : State × List Errand → State × List Errand
+  state, errands ↦ home_of state ▷ (
+      None      ↦ (state, errands);
+      Some home ↦ shelf.interrupted_at state.kept (drafts.key_of home) ▷ (
+          Some (draft, submission) ↦ (
+              state {
+                  kept = shelf.set_off state.kept draft,
+                  enclosures = maps.drop state.enclosures (drafts.key_of home),
+                  drafts = maps.drop state.drafts (drafts.key_of home)},
+              errands ⧺ [Deliver draft.id submission]);
+          None                     ↦
+              noted_at state (drafts.key_of home) ▷ ((next, more) ↦ (next, errands ⧺ more))))
+
+shelf_told : State × ShelfNews → State × List Errand
+  state, Unshelved seed host found why  ↦ shelf.unshelved state.kept seed host found
+      ▷ ((kept, errands) ↦ with_shelf (laid_open (state {kept, trouble = why})) (kept, errands))
+  state, Stamped id submission          ↦
+      (state {kept = shelf.posted state.kept id submission}, [Deliver id submission])
+  state, Expired id round               ↦ with_shelf state (shelf.expired state.kept id round)
+  state, Unkept why                     ↦ (
+      state {trouble = Some ("Artisan couldn't save your unsent draft to this device. " ⧺ why)},
+      [])
+
+settled_at : State × Text × (State × List Errand) → State × List Errand
+  state, key, after ↦ any (enclosed_at state key) (one ↦ one.load = Packing) ▷ (
+      True  ↦ (state {trouble = Some "This draft can be put aside once its files are ready."}, []);
+      False ↦ after)
+
+restored : State × Draft → State × List Errand
+  state, draft ↦ settled_at state (drafts.key_of home)
+      (rekept state (drafts.key_of home) (shelf.resumed state.kept draft home) ▷ ((next, errands) ↦
+          (home ▷ (
+              InThread _ thread ↦ next.place = Reading thread ▷ (
+                  True  ↦ (next, []);
+                  False ↦ picked next thread);
+              NewThread         ↦ (next {place = Starting, menu = Shut, trouble = None}, [])))
+          ▷ ((there, more) ↦ (there, errands ⧺ more))))
+      where home = draft.home ▷ (
+                InThread host thread ↦ find state.book.threads thread ▷ (
+                    Some _ ↦ InThread host thread;
+                    None   ↦ NewThread);
+                NewThread            ↦ NewThread)
+
+back : State × Text × (Kept × List KeepErrand) → State × List Errand
+  state, id, turned ↦ find state.kept.drafts id ▷ (
+      Some draft ↦ rekept state (drafts.key_of draft.home) turned;
+      None       ↦ (state, []))
 
 told : State × News → State × List Errand
   state, Made thread                 ↦
       (state {place = Reading thread, book = turned_to state.book thread}, [Open thread])
+  state, Passed id                   ↦ back state id (shelf.accepted state.kept id)
+  state, Bounced id why              ↦ back
+      (state {trouble = Some ("Couldn't send the message. " ⧺ why)}) id
+      (shelf.returned state.kept id)
   state, Settled project             ↦ (
       state {
           project = Some project.id,
@@ -515,13 +700,20 @@ told : State × News → State × List Errand
       Load ∷ (state.place ▷ (Reading thread ↦ [Open thread]; _ ↦ [])))
   state, Came (Envelope _ _ change)  ↦ change ▷ (
       ThreadSaved _         ↦ (state, seen state);
+      ItemSaved item        ↦ (
+          state,
+          opens_turn item ∧ state.place = Reading item.thread_id ▷ (
+              True  ↦ skims state;
+              False ↦ []));
       SettingSaved key _    ↦ paged state (pages.stirred state.pages state.book state.now key);
       EngineInstall _ _ _   ↦ renewed state ▷ ((next, errands) ↦ (next, Survey ∷ errands));
       EngineDiscovery _ _ _ ↦ (state, [Survey]);
       EngineSignIn _ _ _    ↦ (state, [Survey]);
       _                     ↦ (state, []))
-  state, Opened _ _                  ↦ (state, seen state ⧺ fetches state)
-  state, Earlier _ _                 ↦ fetching (state {reaching = False})
+  state, Opened _ _                  ↦
+      chased state ▷ ((next, errands) ↦ (next, seen next ⧺ fetches next ⧺ skims next ⧺ errands))
+  state, Earlier _ _                 ↦
+      chased (state {reaching = False}) ▷ ((next, errands) ↦ (next, fetches next ⧺ errands))
   state, Fetched _ _ page            ↦ page.items ▷ ([] ↦ (state, []); _ ↦ fetching state)
   state, _                           ↦ (state, [])
 
@@ -539,6 +731,9 @@ fetches : State → List Errand
       (Some thread, Some page) ↦
           map (missing_work thread page state.unfolded) (span ↦ Fetch thread.id span);
       _                        ↦ [])
+
+skims : State → List Errand
+  state ↦ state.place ▷ (Reading thread ↦ [Skim thread]; _ ↦ [])
 
 seen : State → List Errand
   state ↦ thread_here state ▷ (

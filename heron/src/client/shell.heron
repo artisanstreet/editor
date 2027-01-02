@@ -2,22 +2,25 @@ gives view
 
 use api/thread (Config, Project, Thread)
 use client/composer (composer, fade)
-use client/forge/book (page_rows)
+use client/drawer (drawer)
+use client/forge/book as book
 use client/album (badge_of)
 use client/badges/mark (project_mark)
 use client/icons as icons
 use client/icons (icon)
 use client/overlays (overlays)
-use client/parts (full, none, column, filling, cover, behind, same)
+use client/parts (full, none, column, filling, cover, behind, same, pressing)
 use client/pages/pages (Page)
 use client/pages/usage/view as usage
 use client/pages/computers/view as computers
 use client/pages/marketplace/view as marketplace
-use client/rail (rail)
+use client/rail (rail, folding)
 use client/shapes (sheet, seam, edged)
-use client/state (State, Place, Menu, Message, thread_here, is_reachable, mode_here)
+use client/state (
+    State, Place, Menu, Message, thread_here, is_reachable, mode_here, markers_here, reading_mark)
 use client/talk/lines (lines)
-use client/talk/turns (rows_of, opens_turn)
+use client/talk/landing (Aim, landing)
+use client/talk/turns (Row, rows_of)
 use client/theme (Tones, tones, raised, rest_shade, picking)
 use client/words as words
 use colour (in_bytes)
@@ -33,7 +36,7 @@ use vector/drawing (Inking)
 
 view : State → Element Message
   state ↦ (box (frame {width = full, height = full})
-      ([strip, rail t state, page t state] ⧺ overlays t state))
+      ([strip, rail t state, folding state (page t state)] ⧺ overlays t state))
       {
           pressed = state.menu ▷ (Shut ↦ None; _ ↦ Some Dismissed),
           lettering = words.plain t.text,
@@ -46,7 +49,8 @@ strip : Element Message = (box
 
 page : Tones × State → Element Message
   t, state ↦ thread_here state ▷ (
-      Some thread ↦ seamed t [tab t state thread, reading t state thread];
+      Some thread ↦
+          seamed t ([tab t state thread, reading t state thread] ⧺ drawn_out t state thread);
       None        ↦ seamed t [
           box (frame {height = Pixels 42.0, shrink = 0.0, width = none, clips = True}) [],
           state.place ▷ (
@@ -75,23 +79,29 @@ tab : Tones × State × Thread → Element Message
           most_width = full,
           align = Centred,
           padding = Sides (Pixels 16.0) none (Pixels 16.0) (Pixels 4.0)})
-      ([
-              project_mark t (badge_of state.album thread.project_id) 16.0,
-              spaced 4.0
-                  (phrase (project_name state thread.project_id)
-                      (words.within words.label t.muted)),
-              spaced 6.0 (phrase "/" (words.within words.label t.muted)),
-              spaced 6.0
-                  (phrase (thread.title ▷ (Some title ↦ title; None ↦ "New thread"))
-                      (words.label {flowing = Some Trimmed}))]
-          ⧺ (is_outlined state ▷ (
-              True  ↦ [spaced 6.0 (icon icons.chevron_down 16.0 t.muted)];
-              False ↦ [])))
+      (heading t state thread)
 
-is_outlined : State → Bool
-  state ↦ state.book.page ▷ (
-      Some page ↦ page.has_more ∨ #(keep (page_rows page) opens_turn) ≥ 2;
-      None      ↦ False)
+drawn_out : Tones × State × Thread → List (Element Message)
+  t, state, thread ↦ (state.menu, markers_here state) ▷ (
+      (Outline cursor call, one ∷ two ∷ more) ↦ [drawer t state (one ∷ two ∷ more) cursor
+          (call = state.calls ▷ (True ↦ Some call; False ↦ None)) (heading t state thread)];
+      _ ↦ [])
+
+heading : Tones × State × Thread → List (Element Message)
+  t, state, thread ↦ [
+          project_mark t (badge_of state.album thread.project_id) 16.0,
+          spaced 4.0
+              (phrase (project_name state thread.project_id) (words.within words.label t.muted)),
+          spaced 6.0 (phrase "/" (words.within words.label t.muted)),
+          spaced 6.0
+              (phrase (thread.title ▷ (Some title ↦ title; None ↦ "New thread"))
+                  (words.label {flowing = Some Trimmed}))]
+      ⧺ (#(markers_here state) ≥ 2 ▷ (
+          True  ↦ [spaced 6.0 (state.menu ▷ (
+              Outline _ _ ↦ pressing (icon icons.chevron_up 16.0 t.muted) Dismissed;
+              _           ↦ pressing (icon icons.chevron_down 16.0 t.muted)
+                  (Skimming (reading_mark state))))];
+          False ↦ []))
 
 spaced : F64 × Element Message → Element Message
   before, element ↦ element {frame = element.frame {margin = Sides (Pixels before) none none none}}
@@ -123,15 +133,26 @@ transcript : Tones × State × Thread → Element Message
               margin = Sides none (Pixels (-10.0)) none none,
               padding =
                   Sides (Pixels 24.0) none (Pixels 24.0) (Pixels (ending state.composer_height))})
-          (lines t state (state.book.page ▷ (
-              Some found ↦ rows_of thread found state.unfolded state.now;
-              None       ↦ [])))])
+          (state.book.page ▷ (
+              Some found ↦ summoned state found (rows_of thread found state.unfolded state.now)
+                  (rows ↦ lines t state rows);
+              None       ↦ []))])
       {
           key = Some ("transcript of " ⧺ thread.id),
           look = (_ ↦ look {radii = same 15.4}),
           neared = is_reachable state ▷ (True ↦ Some Neared; False ↦ None),
           selects = Some (picking t),
           slides = Some (Slide True (fading t))}
+
+summoned : State × book.Page × List Row × (List Row → List (Element Message))
+    → List (Element Message)
+  state, page, rows, drawn ↦ state.sought ▷ (
+      Some (Aim position call True) ↦ landing page rows position ▷ (
+          Some key ↦ map (drawn rows) (line ↦ line.key = Some key ∧ call = state.calls ▷ (
+              True  ↦ line {summons = Some call};
+              False ↦ line));
+          None     ↦ drawn rows);
+      _                             ↦ drawn rows)
 
 ending : F64 → F64
   composer_height ↦ maximum 192.0 (composer_height + 40.0) - 1.0

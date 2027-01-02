@@ -1,0 +1,34 @@
+gives Hoarding, json_in, shelf_of, hoarded, hoard
+
+use client/drafts/record (keeper_folder)
+use files/private (Staging, stored_private)
+use json (read)
+use std/data/bytes (lossy_text)
+use std/format/json (Json)
+
+ports Hoarding = Staging, read_bytes
+
+json_in : Text → Task Json needs read_bytes
+  path ⇒
+    content ← path @ read_bytes ▷ (content ↦ lossy_text content; ✗ _ ↦ "")
+    ! read content ▷ (✗ _ ↦ Null)
+
+shelf_of : Text → Task Text needs read_bytes
+  folder ⇒
+    account ← json_in (folder ⧺ "/account.json")
+    ! folder ⧺ "/kept-drafts/" ⧺ keeper_folder account
+
+picture_path : Text × Text → Task Text needs read_bytes
+  folder, hash ⇒
+    place ← shelf_of folder
+    ! place ⧺ "/images/" ⧺ hash ⧺ ".webp"
+
+hoard : Text × Text × Array Byte → Task 𝟙 needs Hoarding
+  folder, hash, content ⇒
+    path ← picture_path folder hash
+    ⇒ stored_private path content ▷ (✗ _ ↦ ())
+
+hoarded : Text × Text → Task (Maybe (Array Byte)) needs read_bytes
+  folder, hash ⇒
+    path ← picture_path folder hash
+    ⇒ path @ read_bytes ▷ (content ↦ Some content; ✗ _ ↦ None)
