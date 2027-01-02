@@ -20,6 +20,7 @@ use std/encoding/percent (from_percent)
 use client/owner (Owner)
 use client/pages/computers/roster as roster
 use client/pages/computers/roster (Roster, Computer, Reach)
+use client/pages/settings/places as places
 use client/pages/settings/state as setup
 use client/pages/settings/speech/state as voice
 use client/pages/computers/state (ComputersMessage)
@@ -29,6 +30,9 @@ use client/pages/pages (Page, PageMessage)
 use client/program (Connecting, connected, editor)
 use client/enclosures (Origin)
 use client/shell (view)
+use client/voice/dictation (VoiceMessage, VoiceNews, take_here)
+use client/voice/reading as readings
+use client/voice/reading (type Reading)
 use client/sidebar/fold (Nudge)
 use api/engine (EngineId)
 use api/model (new_model)
@@ -48,7 +52,7 @@ use client/state (
     State, Place, Menu, Message, first, step, config_here, asked_here, sheet_of, markers_here,
     thread_here)
 use client/mentions/catalog (Tools, skills_from, commands_from)
-use json (read, items_at)
+use json (read, items_at, with_member)
 use plan (Kind)
 use screen (Room, still)
 use element (Stroke)
@@ -157,6 +161,30 @@ handled : Post × (Text × Text) × session.Live State → Task (session.Live St
     state        ←
         stepped desk live.state (Paged (ToSettings (setup.InSpeech (voice.Learnt facts))))
     ! live {state}
+  desk, ("inputs", names), live ⇒
+    inputs = names ▷ (
+        "" ↦ voice.Unlisted "Couldn’t list microphones";
+        _  ↦ voice.Present (map (split names ",") (name ↦ voice.Input ("coreaudio:" ⧺ name) name)))
+    state  ← stepped desk live.state (Paged (ToSettings (setup.InSpeech (voice.Scanned inputs))))
+    ! live {state}
+  desk, ("prefer", choice), live ⇒
+    (key, value) = split_once choice "=" ▷ (Some both ↦ both; None ↦ (choice, "true"))
+    state        ← stepped desk live.state
+        (Preferred (with_member live.state.preferences key (value = "true" ▷ (
+            True  ↦ Flag True;
+            False ↦ Str value))))
+    ! live {state}
+  desk, ("dictate", _), live ⇒
+    live ← said_on desk live (Voiced Tapped)
+    ⇒ said_on desk live (Voiced (Reported (Begun live.state.voice.orders)))
+  desk, ("tap", _), live       ⇒ ⇒ said_on desk live (Voiced Tapped)
+  desk, ("hear", words), live  ⇒
+    ⇒ read_on desk live (reading ↦ reading {passes = reading.passes + 1, current = words})
+  desk, ("phrase", words), live     ⇒ ⇒ read_on desk live (reading ↦
+      reading {passes = reading.passes + 1, current = "", finished = reading.finished ⧺ [words]})
+  desk, ("microphone", name), live  ⇒
+    phase ← phase_called name
+    ⇒ read_on desk live (reading ↦ reading {phase})
   desk, ("key", name), live ⇒
     ⇒ touched desk [session.Struck (Stroke name False False False False) None] live
   desk, ("catalog", place), live ⇒
@@ -186,7 +214,7 @@ handled : Post × (Text × Text) × session.Live State → Task (session.Live St
     ! live {room = Room width height 1.0}
   desk, ("files", folder), live ⇒
     (state, errands) = step live.state (Heard (Learned "" Expected))
-    state ← each_file desk folder errands state
+    state            ← each_file desk folder errands state
     ! live {state}
   desk, ("drop", path), live   ⇒ ⇒ with_step desk live (Enclosing [AtPath path])
   desk, ("draw", place), live  ⇒
@@ -196,13 +224,41 @@ handled : Post × (Text × Text) × session.Live State → Task (session.Live St
     state ← performed desk step live.state
     ! live {state}
 
+phase_called : Text → Task readings.Phase ✗ Text
+  "chosen"      ⇒ ! readings.Listening readings.Chosen
+  "default"     ⇒ ! readings.Listening readings.SystemDefault
+  "missing"     ⇒ ! readings.Reconnecting readings.NoInput
+  "unreadable"  ⇒ ! readings.Reconnecting readings.Unreadable
+  "finishing"   ⇒ ! readings.Finishing
+  "stopped"     ⇒ ! readings.Stopped
+  name          ⇒ ✗ ("there is no microphone called " ⧺ name)
+
+read_on : Post × session.Live State × (Reading → Reading) → Task (session.Live State) ✗ Text
+    needs Rehearsing
+  desk, live, change ⇒ ⇒ take_here live.state.voice ▷ (
+      Some take ↦ said_on desk live (Voiced (Reported (Told take.id (change take.reading))));
+      None      ↦ nothing_dictated ())
+
+nothing_dictated : 𝟙 → Task (session.Live State) ✗ Text
+  () ⇒ ✗ "nobody is dictating"
+
+said_on : Post × session.Live State × Message → Task (session.Live State) ✗ Text needs Rehearsing
+  desk, live, message ⇒
+    (stage, kept)        ← open_stage desk.sources
+    (stage, _, drawn, _) ←
+        staged stage kept (view live.state) live.touched live.picked live.room Bytes []
+    ← close_stage stage
+    turned               = session.told_on editor live drawn message
+    ← each_posted desk.errands turned.errands
+    ! turned.live
+
 each_file : Post × Text × List Errand × State → Task State ✗ Text needs Rehearsing
-  _, _, [], state                             ⇒ ! state
-  desk, folder, Develop key ∷ rest, state     ⇒
+  _, _, [], state                          ⇒ ! state
+  desk, folder, Develop key ∷ rest, state  ⇒
     content ← (folder ⧺ "/" ⧺ path_in key) @ read_bytes ▷ (✗ _ ✗ ("no file for " ⧺ key))
     state   ← stepped desk state (Heard (Developed key (shot_in key content)))
     ⇒ each_file desk folder rest state
-  desk, folder, _ ∷ rest, state               ⇒ ⇒ each_file desk folder rest state
+  desk, folder, _ ∷ rest, state ⇒ ⇒ each_file desk folder rest state
 
 path_in : Text → Text
   key ↦ split_once key "path=" ▷ (
@@ -276,20 +332,21 @@ performed : Post × (Text × Text) × State → Task State ✗ Text needs Rehear
     ⇒ stepped desk state (Heard (inspector_from found ▷ (
         summary       ↦ Skimmed (place_name state) (markers_here state) summary;
         ✗ Unfit _ why ↦ Unskimmed (place_name state) why)))
-  desk, ("branch", name), state    ⇒ ⇒ stepped desk state
+  desk, ("branch", name), state     ⇒ ⇒ stepped desk state
       (Heard
           (Identified (thread_here state ▷ (Some thread ↦ thread.project_id; None ↦ ""))
               (Badge True None (Some name) None None None)))
-  desk, ("panel", _), state        ⇒ ⇒ stepped desk state PanelTurned
-  desk, ("dwelt", key), state      ⇒ ⇒ stepped desk state (Heard (Dwelt key))
-  desk, ("visit", "usage"), state  ⇒ ⇒ stepped desk state (Visited Usage)
-  desk, ("tokens", place), state   ⇒
+  desk, ("panel", _), state         ⇒ ⇒ stepped desk state PanelTurned
+  desk, ("dwelt", key), state       ⇒ ⇒ stepped desk state (Heard (Dwelt key))
+  desk, ("visit", "speech"), state  ⇒ ⇒ stepped desk state (Configuring places.Speech)
+  desk, ("visit", "usage"), state   ⇒ ⇒ stepped desk state (Visited Usage)
+  desk, ("tokens", place), state    ⇒
     rows ← kept_file place
     zone ← "/etc/localtime" @ read_bytes ▷ (✗ _ ✗ "no time zone")
     ⇒ stepped desk state
         (Paged (ToUsage (usage.Counted (zone_from_bytes zone ▷ (✗ _ ↦ utc)) (buckets_from rows))))
-  desk, ("uncounted", why), state    ⇒ ⇒ stepped desk state (Paged (ToUsage (usage.Uncounted why)))
-  desk, ("refreshed", why), state    ⇒ ⇒ answering desk (why = "" ▷ (True ↦ None; False ↦ Some why))
+  desk, ("uncounted", why), state  ⇒ ⇒ stepped desk state (Paged (ToUsage (usage.Uncounted why)))
+  desk, ("refreshed", why), state  ⇒ ⇒ answering desk (why = "" ▷ (True ↦ None; False ↦ Some why))
       state.pages.usage.refreshing state
   desk, ("equip", place), state    ⇒
     found ← kept_file place
@@ -297,11 +354,11 @@ performed : Post × (Text × Text) × State → Task State ✗ Text needs Rehear
         (Heard
             (Equipped
                 (Tools state.equipping
-        (skills_from (items_at found "skills" ▷ (Some all ↦ all; None ↦ [])))
-        (commands_from (items_at found "commands" ▷ (Some all ↦ all; None ↦ []))))))
-  desk, ("fold", _), state         ⇒ ⇒ stepped desk state (Folding Toggled)
-  desk, ("seek", _), state         ⇒ ⇒ stepped desk state (Folding (Seeking True))
-  desk, ("summon", _), state       ⇒ ⇒ stepped desk state Summoned
+                    (skills_from (items_at found "skills" ▷ (Some all ↦ all; None ↦ [])))
+                    (commands_from (items_at found "commands" ▷ (Some all ↦ all; None ↦ []))))))
+  desk, ("fold", _), state           ⇒ ⇒ stepped desk state (Folding Toggled)
+  desk, ("seek", _), state           ⇒ ⇒ stepped desk state (Folding (Seeking True))
+  desk, ("summon", _), state         ⇒ ⇒ stepped desk state Summoned
   desk, ("open", title), state       ⇒ ⇒ opening desk title state
   desk, ("type", text), state        ⇒ ⇒ stepped desk state (Wrote text)
   desk, ("unfold", turn), state      ⇒ ⇒ stepped desk state (Unfolded turn True)

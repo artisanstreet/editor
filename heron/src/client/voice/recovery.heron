@@ -1,0 +1,33 @@
+gives source_after, pause_after
+
+use client/voice/reading (Source)
+use std/data/list (item)
+
+source_after : ℤ × Bool → Source
+  failures, has_choice ↦ has_choice ∧ failures ≥ 2 ∧ failures mod 2 = 0 ▷ (
+      True  ↦ SystemDefault;
+      False ↦ Chosen)
+
+pause_after : ℤ → ℤ
+  failures ↦ item [100, 200, 400, 800, 1600] failures ▷ (Some pause ↦ pause; None ↦ 2000)
+
+attempts : Bool → List (Source × ℤ)
+  has_choice ↦ map [0, 1, 2, 3, 4, 5, 6] (n ↦ (source_after n has_choice, pause_after n))
+
+test attempts from "crates/editor-speech/src/input/recovery.rs"
+  True   ↦ [
+      (Chosen, 100),
+      (Chosen, 200),
+      (SystemDefault, 400),
+      (Chosen, 800),
+      (SystemDefault, 1600),
+      (Chosen, 2000),
+      (SystemDefault, 2000)]
+  False  ↦ [
+      (Chosen, 100),
+      (Chosen, 200),
+      (Chosen, 400),
+      (Chosen, 800),
+      (Chosen, 1600),
+      (Chosen, 2000),
+      (Chosen, 2000)]

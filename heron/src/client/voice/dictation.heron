@@ -1,0 +1,163 @@
+gives Voice ⊎, Dictation ⊎, Take ⊎, Order ⊎, VoiceErrand ⊎, VoiceNews ⊎, VoiceMessage ⊎, Wishes ⊎,
+    Act ⊎, silent, is_recording, is_active, heard, ended, interrupted, take_here
+
+use client/voice/reading (Phase, Reading, Recogniser, nothing_heard, spoken)
+use client/voice/transcript as transcripts
+use client/voice/transcript (Transcript, advanced, edits_of, unheard)
+use editing (Edit)
+use element (Hearing)
+use std/data/list (flat_map)
+
+Order        = Order {id : ℤ, slug : Text, language : Maybe Text, input : Text}
+Wishes       = Wishes {slug : Text, language : Maybe Text, input : Text}
+VoiceErrand  = Begin Order ⊎ Finish ⊎ Leave
+VoiceNews    = Begun ℤ ⊎ Unbegun ℤ Text ⊎ Told ℤ Reading
+VoiceMessage = Tapped ⊎ Reported VoiceNews ⊎ Overheard Hearing
+Take         = Take {id : ℤ, reading : Reading, transcript : Transcript}
+Dictation    = Resting ⊎ Opening ℤ ⊎ Recording Take
+Voice        = Voice {dictation : Dictation, is_composing : Bool, orders : ℤ}
+Act          = Asks VoiceErrand ⊎ Writes (List Edit) ⊎ Warns Text ⊎ Unwarns ⊎ Returns
+
+silent : Voice = Voice Resting False 0
+
+is_recording : Voice → Bool
+  voice ↦ take_here voice ≠ None
+
+is_active : Voice → Bool
+  voice ↦ voice.dictation ≠ Resting
+
+take_here : Voice → Maybe Take
+  voice ↦ voice.dictation ▷ (Recording take ↦ Some take; _ ↦ None)
+
+heard : Voice × VoiceMessage × Wishes → Voice × List Act
+  voice, Tapped, wishes                         ↦ toggled voice wishes
+  voice, Overheard CutOff, _                    ↦ (interrupted voice, [])
+  voice, Overheard (Composing is_composing), _  ↦ caught_up (voice {is_composing})
+  voice, Reported (Begun id), _                 ↦ voice.dictation = Opening id ▷ (
+      True  ↦ (
+          voice {dictation = Recording (Take id nothing_heard unheard)},
+          [Unwarns, Writes [SpeechBegun]]);
+      False ↦ (voice, []))
+  voice, Reported (Unbegun id why), _           ↦ voice.dictation = Opening id ▷ (
+      True  ↦ (voice {dictation = Resting}, [Warns why]);
+      False ↦ (voice, []))
+  voice, Reported (Told id reading), _          ↦ voice.dictation ▷ (
+      Recording take ↦ take.id = id ▷ (
+          True  ↦ caught_up (voice {dictation = Recording (take {reading})});
+          False ↦ (voice, []));
+      _              ↦ (voice, []))
+
+toggled : Voice × Wishes → Voice × List Act
+  voice, wishes ↦ voice.dictation ▷ (
+      Resting     ↦ (
+          voice {dictation = Opening id, orders = id},
+          [Asks (Begin (Order id wishes.slug wishes.language wishes.input))]);
+      Opening _   ↦ (voice, []);
+      Recording _ ↦ (voice, [Asks Finish]))
+      where id = voice.orders + 1
+
+caught_up : Voice → Voice × List Act
+  voice ↦ (voice.dictation, voice.is_composing) ▷ (
+      (Recording take, False) ↦
+          advanced take.transcript take.reading ▷ ((transcript, passages) ↦
+          written (flat_map passages edits_of) ▷ (writes ↦ ending take.reading ▷ (
+              Goes     ↦ (voice {dictation = Recording (take {transcript})}, writes);
+              Ends why ↦ (
+                  voice {dictation = Resting},
+                  writes ⧺ (why ▷ (Some words ↦ [Warns words]; None ↦ []))
+                      ⧺ [Asks Leave, Writes [SpeechEnded], Returns]))));
+      _                       ↦ (voice, []))
+
+written : List Edit → List Act
+  []     ↦ []
+  edits  ↦ [Writes edits]
+
+Ending = Goes ⊎ Ends (Maybe Text)
+
+ending : Reading → Ending
+  reading ↦ (reading.recogniser, reading.phase) ▷ (
+      (Failed why, _) ↦ Ends (Some why);
+      (_, Barred)     ↦
+          Ends (Some "Couldn’t open the microphone. Check your microphone permissions.");
+      (_, Stopped)    ↦ Ends (spoken reading ▷ (
+          "" ↦ Some "No speech detected. Check the microphone in Speech settings.";
+          _  ↦ None));
+      _               ↦ Goes)
+
+ended : Voice → Voice × List Act
+  voice ↦ voice.dictation ▷ (
+      Resting ↦ (voice, []);
+      _       ↦ (voice {dictation = Resting}, [Asks Leave, Writes [SpeechEnded]]))
+
+interrupted : Voice → Voice
+  voice ↦ voice.dictation ▷ (
+      Recording take ↦ voice {
+          dictation = Recording (take {transcript = transcripts.interrupted take.transcript})};
+      _              ↦ voice)
+
+acts_of : List VoiceMessage → List Text
+  messages ↦ fold messages (silent, []) ((voice, made), message ↦
+          heard voice message (Wishes "auto" None "") ▷ ((next, acts) ↦ (next, made ⧺ acts)))
+      ▷ ((voice, made) ↦
+          map made named_act ⧺ [is_recording voice ▷ (True ↦ "recording"; False ↦ "resting")])
+
+named_act : Act → Text
+  Asks (Begin _)  ↦ "begin"
+  Asks Finish     ↦ "finish"
+  Asks Leave      ↦ "leave"
+  Writes edits    ↦ join (map edits named_edit) " "
+  Warns why       ↦ why
+  Unwarns         ↦ "unwarn"
+  Returns         ↦ "return"
+
+named_edit : Edit → Text
+  Said words _  ↦ "say " ⧺ words
+  PhraseEnded   ↦ "phrase ended"
+  SpeechBegun   ↦ "speech begun"
+  SpeechEnded   ↦ "speech ended"
+  _             ↦ "other"
+
+hears : Text → Reading
+  current ↦ nothing_heard {recogniser = Ready, passes = 1, current}
+
+stopped_after : Text → Reading
+  words ↦ nothing_heard {
+      phase = Stopped,
+      recogniser = Ready,
+      passes = 2,
+      finished = words ▷ ("" ↦ []; _ ↦ [words])}
+
+test acts_of from "crates/editor-composer/src/composer/view/voice.rs"
+  [Tapped, Tapped]  ↦ ["begin", "resting"]
+  [Tapped, Reported (Unbegun 1 "no model")]          ↦ ["begin", "no model", "resting"]
+  [Tapped, Reported (Begun 2)]                       ↦ ["begin", "resting"]
+  [Tapped, Reported (Begun 1), Tapped]               ↦
+      ["begin", "unwarn", "speech begun", "finish", "recording"]
+  [
+      Tapped,
+      Reported (Begun 1),
+      Reported (Told 1 (hears "one two")),
+      Tapped,
+      Reported (Told 1 (stopped_after "One two."))]  ↦ [
+      "begin", "unwarn", "speech begun", "say one two", "finish", "say One two. phrase ended",
+      "leave", "speech ended", "return", "resting"]
+  [Tapped, Reported (Begun 1), Reported (Told 1 (stopped_after ""))]  ↦ [
+      "begin", "unwarn", "speech begun",
+      "No speech detected. Check the microphone in Speech settings.", "leave", "speech ended",
+      "return", "resting"]
+  [
+      Tapped,
+      Reported (Begun 1),
+      Overheard (Composing True),
+      Reported (Told 1 (stopped_after "Hi."))]       ↦
+      ["begin", "unwarn", "speech begun", "recording"]
+  [
+      Tapped,
+      Reported (Begun 1),
+      Overheard (Composing True),
+      Reported (Told 1 (stopped_after "Hi.")),
+      Overheard (Composing False)]                   ↦ [
+      "begin", "unwarn", "speech begun", "say Hi. phrase ended", "leave", "speech ended", "return",
+      "resting"]
+  [Tapped, Reported (Begun 1), Reported (Told 1 (nothing_heard {recogniser = Failed "broken"}))]  ↦
+      ["begin", "unwarn", "speech begun", "broken", "leave", "speech ended", "return", "resting"]

@@ -22,6 +22,8 @@ use client/finding (Hit, hits_from)
 use client/pages/errands (Turning, page_fetched)
 use client/limits (metered_from)
 use client/talk/outline (markers_from)
+use client/voice/dictation (VoiceErrand)
+use editing (type Edit)
 use client/talk/passages (Passage, Joining, piece_from, joined)
 use content (Ref)
 use client/forge/pictures (shot_of, badge_from, hash_in)
@@ -91,6 +93,8 @@ Errand = Load
        ⊎ ForEntry EntryErrand
        ⊎ Lapse {after : ℤ, turn : ℤ}
        ⊎ PairAnew
+       ⊎ ForVoice VoiceErrand
+       ⊎ Dictate (List Edit)
        ⊎ DismissRollback Rollback
        ⊎ CancelRestart {thread : Text, run : Text, due : ℤ}
 

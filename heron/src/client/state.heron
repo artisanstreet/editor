@@ -2,7 +2,7 @@ gives Panel ⊎, inside_here, mode_here, State ⊎, Turning ⊎, Place ⊎, Menu
     first, step, thread_here, thread_id, draft_here, config_here, project_here, enclosed_here,
     is_busy, asks_here, asked_here, sheet_of, is_reachable, markers_here, reading_mark, shown_home,
     queue_here, queues_here, interrupts_here, resumes_here, is_sending, hint_here, Reveal ⊎,
-    Mention ⊎, MentionAct ⊎, mentions_here, caret_put, vocabulary, palette_entries
+    Mention ⊎, MentionAct ⊎, mentions_here, caret_put, vocabulary, palette_entries, can_dictate
 
 use api/change (Change, Envelope)
 use api/engine (EngineId)
@@ -45,6 +45,7 @@ use client/pages/settings/engines/commands (EngineCommand)
 use client/pages/settings/engines/state (EnginesMessage)
 use client/pages/settings/state (awaits_folder, holds_escape, runs_daemon, SettingsMessage)
 use client/pages/settings/state as settings
+use client/pages/settings/speech/languages (languages)
 use client/pages/usage/state as usage
 use client/entry/state as entering
 use client/entry/state (type EntryMessage)
@@ -71,6 +72,9 @@ use client/talk/passages (wanted)
 use client/talk/outline (Marker, current)
 use client/talk/turns (missing_work, opens_turn, rows_of)
 use client/theme (Mode, mode_in)
+use client/preferred (preferred, is_preferred)
+use client/voice/dictation as voices
+use client/voice/dictation (Act, Voice, VoiceMessage, Wishes)
 use client/sidebar/fold as folds
 use client/sidebar/fold (Sidebar, Nudge)
 use json (text_at, with_member)
@@ -156,7 +160,8 @@ State      = State {
     reclaim : Maybe Reclaim,
     entry : entering.Entry,
     reach : Reach,
-    is_typing : Bool}
+    is_typing : Bool,
+    voice : Voice}
 Turning    = Stopping ⊎ Continuing
 Panel      = Outlined ⊎ Inspected
 Reveal     = ToSection ⊎ JustSeen
@@ -260,6 +265,7 @@ Message    = Heard News
            ⊎ RollbackDismissed
            ⊎ MarksRetried
            ⊎ Copied {key : Text, text : Text}
+           ⊎ Voiced VoiceMessage
 
 no_mention : Mention = Mention "" None None 0 ToSection 0 None None
 
@@ -267,7 +273,7 @@ first : State = State True nobody (Obj []) no_book Starting empty nothing_kept e
     empty empty None False None 0 "" [] (Searched Complete) quiet [] None pages.first False 0 None
     None None None no_album None empty 0 utc untouched [] no_lineup None no_tools None no_mention
     None False (folds.unfolded 1518.0) [] False None None None 0.0 (0.0, 0.0) Outlined Away None
-    None entering.first reaches.here False
+    None entering.first reaches.here False voices.silent
 
 visited : State × Page → State × List Errand
   state, page ↦ paged (state {menu = Shut}) (pages.opened state.pages state.book page)
@@ -406,9 +412,66 @@ is_busy : State → Bool
   state ↦ state.place ▷ (Reading thread ↦ is_running state.book thread; _ ↦ False)
 
 step : State × Message → State × List Errand
-  state, message ↦ carried state
-      (trodden state message
-          (equipped (stepped (unequipped (put_away state message) message) message)))
+  state, message ↦ hushed state message
+      (carried state
+          (trodden state message
+              (equipped (stepped (unequipped (put_away state message) message) message))))
+
+hushed : State × Message × (State × List Errand) → State × List Errand
+  before, message, (after, errands) ↦ voices.is_active after.voice ▷ (
+      False ↦ (after, errands);
+      True  ↦ is_left before message after ▷ (
+          True  ↦ acted after (voices.ended after.voice) ▷ ((next, more) ↦ (next, errands ⧺ more));
+          False ↦ (
+              is_edited before message after ▷ (
+                  True  ↦ after {voice = voices.interrupted after.voice};
+                  False ↦ after),
+              errands)))
+
+is_left : State × Message × State → Bool
+  before, message, after ↦ ¬ can_dictate after
+      ∨ before.place ≠ after.place
+      ∨ (message ▷ (
+          Restored _ ↦ True;
+          MovedTo _  ↦ True;
+          Wrote _    ↦ False;
+          Removed _  ↦ False;
+          _          ↦ id_at before.kept (place_key before) ▷ (
+              None ↦ False;
+              held ↦ held ≠ id_at after.kept (place_key after))))
+
+is_edited : State × Message × State → Bool
+  before, message, after ↦ message ▷ (Wrote _ ↦ False; _ ↦ draft_here before ≠ draft_here after)
+
+can_dictate : State → Bool
+  state ↦ is_preferred state.preferences "voice_enabled"
+      ∧ ¬ state.settings
+      ∧ asked_here state = None
+      ∧ (state.place ▷ (Visiting _ ↦ False; _ ↦ True))
+
+voiced : State × VoiceMessage → State × List Errand
+  state, Tapped   ↦ (state, [])   when ¬ can_dictate state
+  state, message  ↦ acted state (voices.heard state.voice message (wishes_in state.preferences))
+
+wishes_in : Json → Wishes
+  preferences ↦ Wishes {
+      slug = wished "speech_model" ▷ (Some slug ↦ slug; None ↦ "auto"),
+      language = wished "speech_language" ▷ (
+          Some code ↦ any languages ((known, _) ↦ known = code) ▷ (True ↦ Some code; False ↦ None);
+          None      ↦ None),
+      input = wished "microphone" ▷ (Some input ↦ input; None ↦ "")}
+      where wished = (key ↦ preferred preferences key ▷ (
+                Str ""   ↦ None;
+                Str text ↦ Some text;
+                _        ↦ None))
+
+acted : State × (Voice × List Act) → State × List Errand
+  state, (voice, acts) ↦ fold acts (state {voice}, []) ((so_far, errands), act ↦ act ▷ (
+      Asks errand  ↦ (so_far, errands ⧺ [ForVoice errand]);
+      Writes edits ↦ (so_far, errands ⧺ [Dictate edits]);
+      Warns why    ↦ (so_far {trouble = Some why}, errands);
+      Unwarns      ↦ (so_far {trouble = None}, errands);
+      Returns      ↦ (so_far {writing = called_next so_far, calls = so_far.calls + 1}, errands)))
 
 carried : State × (State × List Errand) → State × List Errand
   before, (after, errands) ↦ before.is_typing ∧ before.place ≠ after.place ▷ (
@@ -594,6 +657,7 @@ written_on : State × Message → Maybe ℤ
       Pointed _      ↦ state.writing;
       Folding _      ↦ state.writing;
       Beating _      ↦ state.writing;
+      Voiced _       ↦ state.writing;
       Scrolled _     ↦ state.writing;
       Hauled _ _     ↦ state.writing;
       Received       ↦ called;
@@ -756,6 +820,7 @@ taken : State × Message → State × List Errand
       ((mentions_here state ▷ ([] ↦ state; _ ↦ mentioning state Waved)) {is_typing = False}, [])
   state, Mentioned act                  ↦ (mentioning state act, [])
   state, Submitted                      ↦ entered state Now
+  state, Voiced message                 ↦ voiced state message
   state, LinedUp                        ↦ entered state (queues_here state ▷ (
       True  ↦ AfterTurn;
       False ↦ Now))
@@ -1042,7 +1107,8 @@ reading_mark : State → Maybe ℤ
   state ↦ state.sought ▷ (Some aim ↦ current (markers_here state) aim.position; None ↦ None)
 
 entered : State × Timing → State × List Errand
-  state, timing ↦ (trimmed (draft_here state), asked_here state) ▷ (
+  state, _       ↦ (state, [])   when voices.is_recording state.voice
+  state, timing  ↦ (trimmed (draft_here state), asked_here state) ▷ (
       ("", Some _)     ↦ (state, []);
       (text, Some ask) ↦ replied state ask (Typed text);
       (_, None)        ↦ launched state timing)

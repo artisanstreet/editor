@@ -1,0 +1,212 @@
+gives Dictating, tended_voice, dictated, captured
+
+use client/pages/settings/speech/errands (Surveying, installed_path, own_id, printed)
+use client/voice/dictation (Order, VoiceErrand, VoiceNews)
+use client/voice/hearing (Event, Hearing, next_work, started, step)
+use client/voice/reading (Loss, Phase, Reading, Source, is_active)
+use client/voice/reading as readings
+use client/voice/recovery (pause_after, source_after)
+use client/voice/utterance (Segment)
+use microphone as microphones
+use microphone (Capture, Capturing)
+use recogniser as recognisers
+use recogniser (Listener, Recognising, Unready)
+use std/number/integer (larger, whole)
+use std/text/text (without_start)
+use text/spacing (trimmed)
+
+ports Dictating = Capturing, Recognising, Surveying, now, sleep
+
+Place = Place {folder : Text, library : Text}
+Line  = Line {script : Running 𝟙, events : Mailbox Event}
+Input = Anywhere ⊎ Named Text ⊎ Unknown
+
+listening_step = 100
+
+silent_steps = 40
+
+tended_voice : Text × Text × Mailbox VoiceErrand × (VoiceNews → Task 𝟙) → Task 𝟙 needs Dictating
+  folder, library, errands, tell ⇒ ⇒ tended (Place folder library) errands tell None
+
+tended : Place × Mailbox VoiceErrand × (VoiceNews → Task 𝟙) × Maybe Line → Task 𝟙 needs Dictating
+  trust finishes
+  place, errands, tell, line  ⇒
+    all  ← letters errands
+    next ← each_tended place tell all line
+    ⇒ tended place errands tell next
+
+each_tended : Place × (VoiceNews → Task 𝟙) × List VoiceErrand × Maybe Line → Task (Maybe Line)
+    needs Dictating
+  _, _, [], line                         ⇒ ! line
+  place, tell, Begin order ∷ rest, line  ⇒
+    ← left line
+    events ← mailbox ()
+    script ← start
+        (dictated place.folder place.library order events tell (heard_events ↦
+            captured (input_named order.input) heard_events))
+    ⇒ each_tended place tell rest (Some (Line script events))
+  place, tell, Finish ∷ rest, line ⇒
+    ← line ▷ (Some (Line _ events) ↦ post events Finished; None ↦ answer ())
+    ⇒ each_tended place tell rest line
+  place, tell, Leave ∷ rest, line ⇒
+    ← left line
+    ⇒ each_tended place tell rest None
+
+left : Maybe Line → Task 𝟙
+  None                  ⇒ ! ()
+  Some (Line script _)  ⇒ ⇒ stop script
+
+dictated : Text × Text × Order × Mailbox Event × (VoiceNews → Task 𝟙)
+        × (Mailbox Event → Task 𝟙 needs Dictating)
+    → Task 𝟙 needs Dictating
+  folder, library, order, events, tell, ear ⇒
+    found ← installed_path folder order.slug
+    ⇒ found ▷ (
+        None      ↦
+            tell (Unbegun order.id "Download a model in Speech settings to use voice input.");
+        Some path ↦ conducted library path order events tell ear)
+
+conducted : Text × Text × Order × Mailbox Event × (VoiceNews → Task 𝟙)
+        × (Mailbox Event → Task 𝟙 needs Dictating)
+    → Task 𝟙 needs Dictating
+  library, path, order, events, tell, ear ⇒
+    ← tell (Begun order.id)
+    segments   ← mailbox ()
+    recording  ← start (ear events)
+    recogniser ← start (recognising library path order.language segments events)
+    ← followed events segments (reading ↦ tell (Told order.id reading)) started
+    ← stop recording
+    ⇒ stop recogniser
+
+followed : Mailbox Event × Mailbox Segment × (Reading → Task 𝟙) × Hearing → Task 𝟙
+  trust finishes
+  events, segments, tell, hearing  ⇒
+    all          ← letters events
+    (next, work) = next_work (fold all hearing step)
+    ← work ▷ (Some segment ↦ post segments segment; None ↦ answer ())
+    ← next.reading = hearing.reading ▷ (True ↦ answer (); False ↦ tell next.reading)
+    ⇒ is_over next.reading.phase ▷ (True ↦ answer (); False ↦ followed events segments tell next)
+
+is_over : Phase → Bool
+  Stopped          ↦ True
+  readings.Barred  ↦ True
+  _                ↦ False
+
+recognising : Text × Text × Maybe Text × Mailbox Segment × Mailbox Event → Task 𝟙 needs Dictating
+  library, path, language, segments, events ⇒
+    cores ← printed ["/usr/sbin/sysctl", "-n", "hw.ncpu"]
+    ⇒ recognisers.open library path (threads_for (whole (trimmed cores) ▷ (n ↦ n; ✗ _ ↦ 1))) ▷ (
+        listener ⇒ understanding listener language segments events;
+        ✗ why    ⇒ post events (Unloaded (unready_words why path)))
+
+threads_for : ℤ → -2147483648‥2147483647
+  cores  ↦ 4   when cores < 10
+  cores  ↦ 6   when cores < 16
+  _      ↦ 8
+
+unready_words : Unready × Text → Text
+  NoLibrary _, _   ↦ "Couldn’t start recognition."
+  NoModel _, path  ↦ "Couldn’t load the selected speech model at " ⧺ path ⧺ "."
+  NoSession _, _   ↦ "Couldn’t start this speech model."
+
+understanding : Listener × Maybe Text × Mailbox Segment × Mailbox Event → Task 𝟙 needs Dictating
+  listener, language, segments, events ⇒
+    ← post events Loaded
+    ⇒ understood_all listener language segments events
+
+understood_all : Listener × Maybe Text × Mailbox Segment × Mailbox Event → Task 𝟙 needs Dictating
+  trust finishes
+  listener, language, segments, events  ⇒
+    due ← letters segments
+    ⇒ each_understood listener language due events ▷ (
+        next ⇒ understood_all next language segments events;
+        ✗ _  ⇒
+            post events (Unloaded "Couldn’t transcribe this audio. Check the model and language."))
+
+each_understood : Listener × Maybe Text × List Segment × Mailbox Event → Task Listener ✗ Text
+    needs Dictating
+  listener, _, [], _                          ⇒ ! listener
+  listener, language, segment ∷ rest, events  ⇒
+    from              ← () @ now
+    (listener, words) ← recognisers.recognise listener segment.sound language
+    until             ← () @ now
+    ← post events (Understood words segment.is_final (larger 0 (until - from)))
+    ⇒ each_understood listener language rest events
+
+input_named : Text → Input
+  ""    ↦ Anywhere
+  name  ↦ without_start name own_id ▷ (Some id ↦ Named id; None ↦ Unknown)
+
+captured : Input × Mailbox Event → Task 𝟙 needs Dictating
+  input, events ⇒
+    access     ← microphones.ask ()
+    is_allowed ← permitted access
+    ⇒ is_allowed ▷ (True ↦ attempted input events 0; False ↦ post events Forbidden)
+
+permitted : microphones.Access → Task Bool needs Dictating
+  trust finishes
+  microphones.Allowed    ⇒ ! True
+  microphones.Undecided  ⇒
+    ← listening_step @ sleep
+    access ← microphones.access ()
+    ⇒ permitted access
+  _ ⇒ ! False
+
+Attempt = Attempt {is_heard : Bool, loss : Maybe Loss}
+
+attempted : Input × Mailbox Event × ℤ → Task 𝟙 needs Dictating
+  trust finishes
+  input, events, failures  ⇒
+    source  = source_after failures (input ≠ Anywhere)
+    attempt ← recorded (source ▷ (Chosen ↦ input; SystemDefault ↦ Anywhere)) source events
+    ⇒ attempt.loss ▷ (
+        None      ↦ post events Forbidden;
+        Some loss ↦ again input events (attempt.is_heard ▷ (True ↦ 0; False ↦ failures)) loss)
+
+again : Input × Mailbox Event × ℤ × Loss → Task 𝟙 needs Dictating
+  trust finishes
+  input, events, failures, loss  ⇒
+    ← post events (WentSilent loss)
+    ← pause_after failures @ sleep
+    ⇒ attempted input events (failures + 1)
+
+recorded : Input × Source × Mailbox Event → Task Attempt needs Dictating
+  Unknown, _, _          ⇒ ! Attempt False (Some UnknownInput)
+  input, source, events  ⇒ ⇒ microphones.open (input ▷ (Named id ↦ Some id; _ ↦ None)) ▷ (
+      capture ⇒ heard capture source events 0 False;
+      ✗ fault ⇒ answer (Attempt False (loss_of fault)))
+
+heard : Capture × Source × Mailbox Event × ℤ × Bool → Task Attempt needs Dictating
+  trust finishes
+  capture, source, events, silent, is_heard  ⇒ ⇒ microphones.hear capture listening_step ▷ (
+      next, sound ⇒ #sound = 0 ▷ (
+          True  ↦ waited next source events (silent + 1) is_heard;
+          False ↦ passed_on next source events sound);
+      ✗ fault     ⇒ answer (Attempt is_heard (loss_of fault)))
+
+waited : Capture × Source × Mailbox Event × ℤ × Bool → Task Attempt needs Dictating
+  trust finishes
+  capture, source, events, silent, is_heard  ⇒
+    ⇒ silent ≥ silent_steps ▷ (
+        True  ↦ closed capture is_heard;
+        False ↦ heard capture source events silent is_heard)
+
+passed_on : Capture × Source × Mailbox Event × Array Byte → Task Attempt needs Dictating
+  trust finishes
+  capture, source, events, sound  ⇒
+    ← post events (Sounded source sound)
+    ⇒ heard capture source events 0 True
+
+closed : Capture × Bool → Task Attempt needs Dictating
+  capture, is_heard ⇒
+    ← microphones.close capture
+    ! Attempt is_heard (Some Silent)
+
+loss_of : microphones.Fault → Maybe Loss
+  microphones.NoInput     ↦ Some readings.NoInput
+  microphones.Unreadable  ↦ Some readings.Unreadable
+  microphones.Unopened    ↦ Some readings.Unopened
+  microphones.Unstarted   ↦ Some readings.Unstarted
+  microphones.Lost        ↦ Some readings.Lost
+  microphones.Broken _    ↦ Some readings.Lost
+  microphones.Barred      ↦ None

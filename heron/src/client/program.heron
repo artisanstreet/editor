@@ -28,19 +28,24 @@ use client/pages/pages as pages
 use client/pages/pages (Page, PageErrand, PageMessage)
 use client/state (State, Place, Menu, Message, first, step, markers_here)
 use client/talk/outline (Steer, steered)
+use client/voice/dictating (Dictating, tended_voice)
+use client/voice/dictation (VoiceErrand, VoiceMessage)
 use client/enclosures (Origin)
 use client/entry/state as entry
 use client/notices/reach as reaches
 use client/entry/state (type EntryErrand)
+use editing (type Edit)
 use element (Stroke)
+use places/path (folder_of)
 use session (Program, Parcel, Chrome, program, SystemAsk)
 
-ports Connecting = Joining, Couriering, Keeping, Accounting, Noting, Shelving, Speaking
+ports Connecting = Joining, Couriering, Keeping, Accounting, Noting, Shelving, Speaking, Dictating
 
 Desk = Desk {
     folder : Text,
     ae : Text,
     for_shelf : Mailbox KeepErrand,
+    for_voice : Mailbox VoiceErrand,
     for_forge : Mailbox Errand,
     messenger : Running 𝟙}
 
@@ -52,6 +57,7 @@ editor : Program State Message Errand =
         struck,
         unclaimed,
         service,
+        feeds,
         picked = (paths ↦ paths ▷ (path ∷ _ ↦ Some (Founded path); [] ↦ None)),
         taken = (parcel ↦ Some (Enclosing (origins_of parcel))),
         shaded = (is_dark ↦ Some (Shaded is_dark)),
@@ -82,6 +88,10 @@ service : Errand → Maybe SystemAsk
   PutOnBoard text                  ↦ Some (CopyText text)
   ForPage (ForSettings (Ask ask))  ↦ Some ask
   _                                ↦ None
+
+feeds : Errand → Maybe (Text × List Edit)
+  Dictate edits  ↦ Some ("draft", edits)
+  _              ↦ None
 
 struck : State × Stroke → Maybe Message
   state, stroke ↦ state.settings ∧ is_recording state.pages.settings.mapping ▷ (
@@ -157,14 +167,22 @@ connected : Text × Text × Mailbox Errand × Mailbox Message → Task 𝟙 need
     _         ← start (told_later reaches.unexplained (GraceOver reaches.unreached.turn) news)
     for_shelf ← mailbox ()
     _         ← start (tended_shelf folder for_shelf news (told ↦ Shelf told))
-    desk      ← manned folder ae for_shelf news
+    for_voice ← mailbox ()
+    _         ← start
+        (tended_voice folder (recogniser_beside ae) for_voice (told ↦
+            post news (Voiced (Reported told))))
+    desk      ← manned folder ae for_shelf for_voice news
     ⇒ handed_out desk errands news
 
-manned : Text × Text × Mailbox KeepErrand × Mailbox Message → Task Desk needs Connecting
-  folder, ae, for_shelf, news ⇒
+recogniser_beside : Text → Text
+  ae ↦ folder_of (folder_of ae) ⧺ "/Frameworks/libtranscribe.dylib"
+
+manned : Text × Text × Mailbox KeepErrand × Mailbox VoiceErrand × Mailbox Message → Task Desk
+    needs Connecting
+  folder, ae, for_shelf, for_voice, news ⇒
     for_forge ← mailbox ()
     messenger ← start (joined_up folder ae for_forge news)
-    ! Desk folder ae for_shelf for_forge messenger
+    ! Desk folder ae for_shelf for_voice for_forge messenger
 
 joined_up : Text × Text × Mailbox Errand × Mailbox Message → Task 𝟙 needs Connecting
   folder, ae, errands, news ⇒
@@ -228,6 +246,9 @@ handed : Desk × Errand × Mailbox Message → Task Desk needs Connecting
   desk, ForShelf errand, _ ⇒
     ← post desk.for_shelf errand
     ! desk
+  desk, ForVoice errand, _ ⇒
+    ← post desk.for_voice errand
+    ! desk
   desk, errand, _ ⇒
     ← post desk.for_forge errand
     ! desk
@@ -240,7 +261,7 @@ unpaired : Desk × Mailbox Message → Task Desk
 manned_again : Desk × Mailbox Message → Task Desk needs Connecting
   desk, news ⇒
     ← stop desk.messenger
-    next ← manned desk.folder desk.ae desk.for_shelf news
+    next ← manned desk.folder desk.ae desk.for_shelf desk.for_voice news
     ← post next.for_forge Load
     ! next
 

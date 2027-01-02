@@ -1,0 +1,109 @@
+gives Hearing ⊎, Event ⊎, started, step, next_work
+
+use client/voice/reading (
+    Loss, Phase, Reading, Recogniser, Source, is_active, nothing_heard, spoken)
+use client/voice/utterance (
+    Pace, Segment, Utterance, cut_short, lively, pace_after, pushed, quiet, taken)
+use text/spacing (trimmed)
+
+Hearing = Hearing {
+    reading : Reading,
+    utterance : Utterance,
+    pace : Pace,
+    last_pass : Maybe ℤ,
+    is_working : Bool}
+Event   = Sounded Source (Array Byte)
+        ⊎ WentSilent Loss
+        ⊎ Forbidden
+        ⊎ Loaded
+        ⊎ Unloaded Text
+        ⊎ Understood {words : Text, is_final : Bool, took : ℤ}
+        ⊎ Finished
+
+started = Hearing nothing_heard quiet lively None False
+
+frame = 1280
+
+step : Hearing × Event → Hearing
+  hearing, event ↦ stopped_at_last (told hearing event)
+
+told : Hearing × Event → Hearing
+  hearing, Sounded source sound            ↦ is_active hearing.reading.phase ▷ (
+      True  ↦
+          in_phase (hearing {utterance = pushed_all hearing.utterance sound 0}) (Listening source);
+      False ↦ hearing)
+  hearing, WentSilent loss                 ↦ is_active hearing.reading.phase ▷ (
+      True  ↦ in_phase (hearing {utterance = cut_short hearing.utterance}) (Reconnecting loss);
+      False ↦ hearing)
+  hearing, Forbidden                       ↦ in_phase hearing Barred
+  hearing, Loaded                          ↦
+      hearing {reading = hearing.reading {recogniser = Ready}}
+  hearing, Unloaded why                    ↦
+      hearing {is_working = False, reading = hearing.reading {recogniser = Failed why}}
+  hearing, Understood words is_final took  ↦ hearing {
+      is_working = False,
+      last_pass = Some took,
+      pace = pace_after hearing.last_pass took,
+      reading = understood (hearing.reading {passes = hearing.reading.passes + 1}) (trimmed words)
+          is_final}
+  hearing, Finished                        ↦ is_active hearing.reading.phase ▷ (
+      True  ↦ in_phase hearing Finishing;
+      False ↦ hearing)
+
+in_phase : Hearing × Phase → Hearing
+  hearing, phase ↦ hearing {reading = hearing.reading {phase}}
+
+pushed_all : Utterance × Array Byte × ℤ → Utterance
+  shrinks _, sound, at ↦ #sound - at
+  utterance, sound, at  ↦ utterance   when at + frame > #sound
+  utterance, sound, at  ↦ pushed_all (pushed utterance (part sound at frame)) sound (at + frame)
+
+understood : Reading × Text × Bool → Reading
+  reading, words, True   ↦ reading {finished = reading.finished ⧺ [words], current = ""}
+  reading, "", False     ↦ reading
+  reading, words, False  ↦ reading {current = words}
+
+stopped_at_last : Hearing → Hearing
+  hearing ↦ (hearing.reading.phase, hearing.reading.recogniser) ▷ (
+      (Finishing, Failed _) ↦ in_phase hearing Stopped;
+      _                     ↦ hearing)
+
+next_work : Hearing → Hearing × Maybe Segment
+  hearing  ↦ (hearing, None)   when hearing.is_working ∨ hearing.reading.recogniser ≠ Ready
+  hearing  ↦ taken hearing.utterance hearing.pace is_over ▷ (
+      (utterance, Some segment) ↦ (hearing {utterance, is_working = True}, Some segment);
+      (utterance, None)         ↦ (
+          is_over ▷ (True ↦ in_phase (hearing {utterance}) Stopped; False ↦ hearing {utterance}),
+          None))
+      where is_over = hearing.reading.phase = Finishing
+
+told_of : List Event → List Text
+  events ↦ fold events (started, []) ((hearing, seen), event ↦
+          next_work (step hearing event) ▷ ((next, _) ↦ (next, named next.reading.phase ∷ seen)))
+      ▷ ((hearing, seen) ↦ reverse (spoken hearing.reading ∷ seen))
+
+named : Phase → Text
+  Opening                  ↦ "opening"
+  Listening Chosen         ↦ "listening"
+  Listening SystemDefault  ↦ "elsewhere"
+  Reconnecting _           ↦ "reconnecting"
+  Finishing                ↦ "finishing"
+  Stopped                  ↦ "stopped"
+  Barred                   ↦ "barred"
+
+test told_of from "crates/editor-speech/tests/voice.rs and tests/voice/start.rs"
+  [Sounded Chosen [], WentSilent Silent, WentSilent Silent, Sounded Chosen [], Loaded, Finished]  ↦
+      ["listening", "reconnecting", "reconnecting", "listening", "listening", "stopped", ""]
+  [WentSilent NoInput, WentSilent NoInput, Sounded SystemDefault []]  ↦
+      ["reconnecting", "reconnecting", "elsewhere", ""]
+  [WentSilent NoInput, Finished, Sounded Chosen [], Loaded]           ↦
+      ["reconnecting", "finishing", "finishing", "stopped", ""]
+  [Sounded Chosen [], Finished, Unloaded "no"]                        ↦
+      ["listening", "finishing", "stopped", ""]
+  [Unloaded "no", Finished]  ↦ ["opening", "stopped", ""]
+  [
+      Loaded,
+      Understood " One" False 90,
+      Understood "" False 90,
+      Understood "One. " True 90,
+      Finished]  ↦ ["opening", "opening", "opening", "opening", "stopped", "One."]

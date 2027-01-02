@@ -1,0 +1,189 @@
+gives Utterance ⊎, Segment ⊎, Pace ⊎, quiet, pushed, cut_short, taken, pace_after, lively
+
+use std/data/list (range, take_while)
+use std/data/bytes (joined, little_bytes)
+use std/data/words (load32)
+use std/number/integer (larger)
+
+Piece     = Piece {from : ℤ, sound : Array Byte}
+Stretch   = Stretch {from : ℤ, until : ℤ}
+Utterance = Utterance {
+    pieces : List Piece,
+    from : ℤ,
+    until : ℤ,
+    ended : List Stretch,
+    start : ℤ,
+    spoken : Maybe ℤ,
+    transcribed : ℤ}
+Segment   = Segment {sound : Array Byte, is_final : Bool}
+Pace      = Live {refresh : ℤ} ⊎ PhraseByPhrase
+
+frame = 320
+
+second = 16000
+
+most_phrase = second * 12
+
+cut_window = second * 2
+
+pause = second * 3 / 5
+
+usual_refresh = second * 7 / 20
+
+slowest_pass = 2500
+
+lead_in = second / 4
+
+backlog = second * 600
+
+audible : F32 = single 0.016
+
+quiet = Utterance [] 0 0 [] 0 None 0
+
+lively = Live usual_refresh
+
+pace_after : Maybe ℤ × ℤ → Pace
+  before, latest ↦ pass > slowest_pass ▷ (
+      True  ↦ PhraseByPhrase;
+      False ↦ Live (larger usual_refresh (pass * second / 1000)))
+      where pass = before ▷ (
+                Some known ↦ known < latest ▷ (True ↦ known; False ↦ latest);
+                None       ↦ latest)
+
+samples_in : Array Byte → ℤ
+  sound ↦ #sound / 4
+
+pushed : Utterance × Array Byte → Utterance
+  u, sound ↦ released
+      (without_backlog
+          (divided
+              (u {
+                  pieces = Piece u.until sound ∷ u.pieces,
+                  until = u.until + samples_in sound,
+                  spoken = loudness sound > audible ▷ (
+                      True  ↦ Some (u.until + samples_in sound);
+                      False ↦ u.spoken)})))
+
+divided : Utterance → Utterance
+  u ↦ u.spoken ▷ (
+      None       ↦ u {start = larger u.start (u.until - lead_in)};
+      Some until ↦ u.until - until ≥ pause ▷ (True ↦ finished u u.until; False ↦ shortened u))
+
+shortened : Utterance → Utterance
+  trust finishes
+  u  ↦ u.spoken ≠ None ∧ u.until - u.start ≥ most_phrase ▷ (
+      True  ↦ shortened (finished u (quietest u (u.start + most_phrase)));
+      False ↦ u)
+
+finished : Utterance × ℤ → Utterance
+  u, end ↦ u {
+      ended = u.ended ⧺ [Stretch u.start end],
+      start = end,
+      spoken = u.spoken ▷ (
+          Some until ↦ until > end ▷ (True ↦ Some until; False ↦ None);
+          None       ↦ None)}
+
+without_backlog : Utterance → Utterance
+  u ↦ (u.until - u.from > backlog, u.ended) ▷ ((True, _ ∷ rest) ↦ u {ended = rest}; _ ↦ u)
+
+released : Utterance → Utterance
+  u ↦ kept = u.from ▷ (
+      True  ↦ u;
+      False ↦ u {
+          from = kept,
+          pieces = take_while u.pieces (piece ↦ piece.from + samples_in piece.sound > kept)})
+      where kept = u.ended ▷ (first ∷ _ ↦ first.from; [] ↦ u.start)
+
+cut_short : Utterance → Utterance
+  u ↦ u.spoken ▷ (Some _ ↦ finished u u.until; None ↦ u)
+
+taken : Utterance × Pace × Bool → Utterance × Maybe Segment
+  u, pace, is_over ↦ next_segment (is_over ▷ (True ↦ cut_short u; False ↦ u)) pace
+
+next_segment : Utterance × Pace → Utterance × Maybe Segment
+  u, pace ↦ (u.ended, u.spoken, pace) ▷ (
+      (first ∷ rest, _, _)      ↦
+          (released (u {ended = rest}), Some (Segment (copied u first.from first.until) True));
+      (_, Some _, Live refresh) ↦ u.until - larger u.transcribed u.start < refresh ▷ (
+          True  ↦ (u, None);
+          False ↦ (u {transcribed = u.until}, Some (Segment (copied u u.start u.until) False)));
+      _                         ↦ (u, None))
+
+copied : Utterance × ℤ × ℤ → Array Byte
+  u, from, until ↦ joined
+      (reverse
+          (map
+              (keep u.pieces (piece ↦
+                  piece.from < until ∧ piece.from + samples_in piece.sound > from))
+              (piece ↦
+                  larger 0 (from - piece.from) ▷ (skipped ↦
+                  larger 0 (piece.from + samples_in piece.sound - until) ▷ (left ↦
+                  part piece.sound (skipped * 4)
+                      ((samples_in piece.sound - skipped - left) * 4))))))
+
+quietest : Utterance × ℤ → ℤ
+  u, end ↦ quieter u (end - cut_window) end (end - cut_window) (single 2.0)
+
+quieter : Utterance × ℤ × ℤ × ℤ × F32 → ℤ
+  shrinks _, at, end, _, _ ↦ end - at
+  _, at, end, best, _      ↦ best   when at ≥ end
+  u, at, end, best, least  ↦ loudness (copied u at (at + frame)) ▷ (level ↦ level < least ▷ (
+      True  ↦ quieter u (at + frame) end at level;
+      False ↦ quieter u (at + frame) end best least))
+
+loudness : Array Byte → F32
+  sound ↦ louder sound 0 (single 0.0)
+
+louder : Array Byte × ℤ × F32 → F32
+  shrinks sound, at, _ ↦ #sound - at
+  sound, at, level  ↦ at + 4 > #sound ▷ (
+      True  ↦ level;
+      False ↦ load32 sound at ▷ (
+          word ↦ single_of_bits (word ∧ 0x7fffffff) ▷ (height ↦
+              louder sound (at + 4) (height > level ▷ (True ↦ height; False ↦ level)));
+          ✗ _  ↦ level))
+
+Step = Sound F64 ℤ ⊎ Ask Bool ⊎ Slow ⊎ Waves
+
+even_sound : F64 × ℤ → Array Byte
+  level, samples ↦
+      joined (map (range 1 samples) (_ ↦ little_bytes (residue (single_bits (single level))) 4))
+
+performed : List Step → List Text
+  steps ↦ fold steps (quiet, lively, []) ((u, pace, told), one ↦ one ▷ (
+          Sound level samples ↦ (pushed u (even_sound level samples), pace, told);
+          Slow                ↦ (u, pace_after None 4000, told);
+          Waves               ↦ (
+              fold (range 0 1999) u (so_far, n ↦ pushed so_far (n mod 550 = 549 ▷ (
+                  True  ↦ hushed;
+                  False ↦ voiced))),
+              pace,
+              told);
+          Ask is_over         ↦ taken u pace is_over ▷ (
+              (next, None)         ↦ (next, pace, "nothing" ∷ told);
+              (next, Some segment) ↦ (
+                  next,
+                  pace,
+                  ((segment.is_final ▷ (True ↦ "phrase "; False ↦ "words "))
+                          ⧺ decimal (samples_in segment.sound)) ∷ told))))
+      ▷ ((_, _, told) ↦ reverse told)
+      where voiced = even_sound 0.1 320,
+            hushed = even_sound 0.01 320
+
+test performed from "crates/editor-speech/tests/voice.rs"
+  [
+      Sound 0.0 16000, Ask False, Sound 0.3 10000, Ask False, Ask False, Sound 0.0 9600, Ask False,
+      Ask True, Sound 0.14 1600, Ask False, Ask True]            ↦
+      ["nothing", "words 14000", "nothing", "phrase 23600", "nothing", "nothing", "phrase 1600"]
+  [Waves, Ask True, Ask True, Ask True, Ask True, Ask True]      ↦
+      ["phrase 175680", "phrase 176000", "phrase 176000", "phrase 112320", "nothing"]
+  [Slow, Sound 0.3 32000, Ask False, Sound 0.0 9600, Ask False]  ↦ ["nothing", "phrase 41600"]
+
+refresh_after : Maybe ℤ × ℤ → Maybe ℤ
+  before, latest ↦ pace_after before latest ▷ (Live refresh ↦ Some refresh; PhraseByPhrase ↦ None)
+
+test refresh_after from "crates/editor-speech/src/voice.rs, Pace::after"
+  (None, 80)         ↦ Some 5600
+  (Some 80, 4000)    ↦ Some 5600
+  (None, 1000)       ↦ Some 16000
+  (Some 3000, 2600)  ↦ None
