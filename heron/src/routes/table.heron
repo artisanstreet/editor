@@ -91,17 +91,18 @@ replied : App × Call × Maybe Text → Task 𝟙 needs Answering
 
 put : Call × Answer → Task 𝟙
   call, reply ⇒
-    packed ← aside (_ ↦ compressed call reply)
-    ⇒ answered call.line packed
+    sent ← is_packed call reply ▷ (False ↦ answer reply; True ↦ aside (_ ↦ packed reply))
+    ⇒ answered call.line sent
 
 least_packed = 256
 
-compressed : Call × Answer → Answer
-  call, reply ↦ #reply.content > least_packed ∧ is_packable reply ∧ takes_zstd call ▷ (
-      True  ↦ reply {
-          headers = reply.headers ⧺ [("content-encoding", "zstd"), ("vary", "accept-encoding")],
-          content = zstd.pack_with reply.content 1};
-      False ↦ reply)
+is_packed : Call × Answer → Bool
+  call, reply ↦ #reply.content > least_packed ∧ is_packable reply ∧ takes_zstd call
+
+packed : Answer → Answer
+  reply ↦ reply {
+      headers = reply.headers ⧺ [("content-encoding", "zstd"), ("vary", "accept-encoding")],
+      content = zstd.pack_with reply.content 1}
 
 is_packable : Answer → Bool
   reply ↦ ¬ any reply.headers (name, value ↦
