@@ -1,0 +1,23 @@
+gives Licence ⊎, licences
+
+use text/verbatim
+use verbatim "client/pages/settings/about/licences/aqua.txt" as aqua
+use verbatim "client/pages/settings/about/licences/artisan-editor.txt" as artisan_editor
+use verbatim "client/pages/settings/about/licences/heron.txt" as heron
+use verbatim "client/pages/settings/about/licences/lobe-icons.txt" as lobe_icons
+use verbatim "client/pages/settings/about/licences/spline-sans.txt" as spline_sans
+use verbatim "client/pages/settings/about/licences/spline-sans-mono.txt" as spline_sans_mono
+use verbatim "client/pages/settings/about/licences/svgl.txt" as svgl
+use verbatim "client/pages/settings/about/licences/tabler-icons.txt" as tabler_icons
+
+Licence = Licence {name : Text, text : Text}
+
+licences : List Licence = [
+    Licence "Aqua" aqua,
+    Licence "Artisan Editor" artisan_editor,
+    Licence "Heron" heron,
+    Licence "Lobe Icons" lobe_icons,
+    Licence "Spline Sans" spline_sans,
+    Licence "Spline Sans Mono" spline_sans_mono,
+    Licence "SVGL" svgl,
+    Licence "Tabler Icons" tabler_icons]

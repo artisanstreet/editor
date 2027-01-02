@@ -1,4 +1,5 @@
-gives SettingsState ⊎, SettingsMessage ⊎, SettingsErrand ⊎, first, opened, step, holds_escape
+gives SettingsState ⊎, SettingsMessage ⊎, SettingsErrand ⊎, first, opened, step, holds_escape,
+    awaits_folder
 
 use client/forge/book (Book)
 use client/models/engines (card_of)
@@ -12,6 +13,7 @@ use client/pages/settings/prompt/state as prompts
 use client/pages/settings/options/state as option
 use client/pages/settings/browsers/state as browser
 use client/models/browsers (Browsers, browsers_from)
+use client/pages/settings/about/state as about
 use client/pages/settings/servers/state as server
 use client/pages/settings/skills/state as skill
 use session (SystemAsk)
@@ -36,7 +38,8 @@ SettingsState   = SettingsState {
     servers : server.Servers,
     engines : engine.Engines,
     rule : Maybe option.Edit,
-    browsing : browser.Browsing}
+    browsing : browser.Browsing,
+    about : about.About}
 SettingsMessage = Left
                 ⊎ Backed
                 ⊎ Went Place
@@ -54,6 +57,7 @@ SettingsMessage = Left
                 ⊎ InEngines engine.EnginesMessage
                 ⊎ InOptions option.OptionsMessage
                 ⊎ InBrowsers browser.BrowsingMessage
+                ⊎ InAbout about.AboutMessage
                 ⊎ PairingCoded ℤ browser.Coded
                 ⊎ PairingLapsed ℤ
                 ⊎ ChoosingVersion EngineId Text
@@ -63,10 +67,15 @@ SettingsMessage = Left
                 ⊎ Duplicating Text
                 ⊎ Noticed Change
                 ⊎ Answered Request Answer
-SettingsErrand  = Call Request ⊎ Ask SystemAsk ⊎ ForServers server.ServersErrand ⊎ PairBrowser ℤ
+SettingsErrand  = Call Request
+                ⊎ Ask SystemAsk
+                ⊎ ForServers server.ServersErrand
+                ⊎ PairBrowser ℤ
+                ⊎ ReadBuild
+                ⊎ SaveReport Text Text
 
 first : SettingsState = SettingsState General "" [] None None no_writes archives.first prompts.first
-    memory.first skill.first server.first engine.first None browser.first
+    memory.first skill.first server.first engine.first None browser.first about.first
 
 opened : SettingsState × Book → SettingsState × List SettingsErrand
   state, _ ↦ entered (state {query = "", widened = [], menu = None}) state.place
@@ -76,6 +85,7 @@ entered : SettingsState × Place → SettingsState × List SettingsErrand
   state, GlobalPrompt  ↦ with_prompt state (prompts.entered state.prompt)
   state, Memory        ↦ with_memories state (memory.entered state.memories)
   state, Skills        ↦ with_skills state (skill.entered state.skills)
+  state, About         ↦ (state, [ReadBuild])
   state, _             ↦ (state, [])
 
 everywhere : SettingsState → SettingsState × List SettingsErrand
@@ -98,6 +108,9 @@ with_skills : SettingsState × (skill.Skills × List Request) → SettingsState 
 
 called : List Request → List SettingsErrand
   requests ↦ map requests (request ↦ Call request)
+
+awaits_folder : SettingsState → Bool
+  state ↦ state.place = About ∧ about.awaits_folder state.about
 
 holds_escape : SettingsState × Book → Bool
   state, book ↦ state.menu ≠ None ∨ open_form state book ≠ NoForm
@@ -143,6 +156,16 @@ with_browsing : SettingsState × (browser.Browsing × List browser.BrowsingErran
           browser.AskCode turn ↦ PairBrowser turn;
           browser.Forget id    ↦ Call (ForgetBrowser id))))
 
+with_about : SettingsState × Book × (about.About × List about.AboutErrand)
+    → SettingsState × List SettingsErrand
+  state, book, (known, errands) ↦ (
+      state {about = known},
+      map errands (errand ↦ errand ▷ (
+          about.ReadBuild         ↦ ReadBuild;
+          about.ChooseFolder      ↦ Ask PickFolder;
+          about.SaveReport folder ↦
+              SaveReport folder (about.report known.build book.forge book.engines))))
+
 with_engines : SettingsState × (engine.Engines × List Request) → SettingsState × List SettingsErrand
   state, (engines, requests) ↦ (state {engines}, called requests)
 
@@ -185,6 +208,7 @@ step : SettingsState × Book × ℤ × SettingsMessage → SettingsState × List
               (write state.writes book.settings customizations_key value))
   state, _, _, InBrowsers message         ↦
       with_browsing (state {menu = None}) (browser.step state.browsing message)
+  state, book, _, InAbout message         ↦ with_about state book (about.step state.about message)
   state, book, _, PairingCoded turn code  ↦
       (state {browsing = browser.coded state.browsing book.browsers turn code}, [])
   state, _, _, PairingLapsed turn         ↦

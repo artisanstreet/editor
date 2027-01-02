@@ -2,6 +2,12 @@ gives Reaching, fetched
 
 use client/forge/link (Link, Linking, asked, sent)
 use client/pages/settings/requests (Request, Answer, route)
+use client/pages/settings/about/state (AboutMessage, Build, build_in)
+use places/real (own_program)
+use std/data/bytes (lossy_text)
+use std/data/list (drop)
+use std/system/file (link_target)
+use std/text/text (split)
 use client/pages/settings/browsers/state (Coded, code_in)
 use client/pages/settings/servers/returning as returning
 use client/pages/settings/servers/returning (Returning)
@@ -9,7 +15,7 @@ use client/pages/settings/servers/state (ServersErrand)
 use client/pages/settings/state (SettingsErrand, SettingsMessage)
 use std/format/json (Json)
 
-ports Reaching = Returning, sleep, now, read_bytes
+ports Reaching = Returning, sleep, now, read_bytes, write_bytes, link_target
 
 fetched : Link × (SettingsMessage → Task 𝟙) × SettingsErrand → Task (List SettingsMessage)
     needs Reaching
@@ -18,7 +24,24 @@ fetched : Link × (SettingsMessage → Task 𝟙) × SettingsErrand → Task (Li
     ! [Answered request answer]
   link, tell, ForServers errand  ⇒ ⇒ signing link tell errand
   link, tell, PairBrowser turn   ⇒ ⇒ pairing link tell turn
-  _, _, _                        ⇒ ! []
+  _, _, ReadBuild                ⇒
+    found ← plist () ▷ (text ↦ build_in text; ✗ _ ↦ Loose)
+    ! [InAbout (Learnt found)]
+  _, _, SaveReport folder text ⇒
+    trouble ← (folder ⧺ "/artisan-diagnostics.txt", bytes text)
+        @ write_bytes
+        ▷ (_ ↦ None; ✗ why ↦ Some (explained why))
+    ! [InAbout (Exported trouble)]
+  _, _, _ ⇒ ! []
+
+plist : 𝟙 → Task Text ✗ FileError needs Reaching
+  () ⇒
+    program ← own_program ()
+    content ← (containing (containing program) ⧺ "/Info.plist") @ read_bytes
+    ! lossy_text content
+
+containing : Text → Text
+  path ↦ join (reverse (drop (reverse (split path "/")) 1)) "/"
 
 answered : Link × (Text × Text × Maybe Json) → Task Json ✗ Text needs Linking
   link, (_, path, None)            ⇒ ⇒ asked link path

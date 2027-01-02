@@ -32,6 +32,7 @@ Book     = Book {
     offers : List Offer,
     engines : List EngineCard,
     browsers : Browsers,
+    forge : Maybe Text,
     settings : Json,
     saved : Saved}
 Page     = Page {
@@ -68,9 +69,10 @@ Snapshot = Snapshot {
     waiting : List PendingItem,
     engines : Json,
     browsers : Json,
+    forge_version : Maybe Text,
     settings : Json}
 
-no_book : Book = Book 0 [] empty empty [] None [] [] Unheard (Obj []) no_saved
+no_book : Book = Book 0 [] empty empty [] None [] [] Unheard None (Obj []) no_saved
 
 book_styles : Text → Style
   "Snapshot"  ↦ plain_style {
@@ -96,6 +98,7 @@ book_of : Snapshot → Book
       offers = offers_from found.engines,
       engines = engine_cards found.engines,
       browsers = browsers_from found.browsers,
+      forge = found.forge_version,
       settings = found.settings,
       saved = saved_from found.settings}
 

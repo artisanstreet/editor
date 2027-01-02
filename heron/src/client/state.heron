@@ -13,7 +13,8 @@ use client/finding (Hit)
 use client/owner (Owner, nobody)
 use client/pages/pages as pages
 use client/pages/pages (Page, Pages, PageMessage, PageErrand)
-use client/pages/settings/state (holds_escape, SettingsMessage)
+use client/pages/settings/about/state (AboutMessage)
+use client/pages/settings/state (awaits_folder, holds_escape, SettingsMessage)
 use client/forge/courier (Errand, Amendment)
 use client/models/offers (settled, opening_config)
 use client/talk/turns (missing_work)
@@ -201,7 +202,10 @@ taken : State × Message → State × List Errand
       (state {configs = put state.configs (place_key state) config}, [Keep config])
   state, Housed project         ↦ (state {project = Some project, menu = Shut}, [])
   state, Sought                 ↦ (state {menu = Shut}, [PickProject])
-  state, Founded path           ↦ (state, [Found path])
+  state, Founded path           ↦ state.settings ∧ awaits_folder state.pages.settings ▷ (
+      True  ↦ paged state
+          (pages.step state.pages state.book state.now (ToSettings (InAbout (FolderChosen path))));
+      False ↦ (state, [Found path]))
   state, Dismissed              ↦ (state.menu, state.naming, state.settings) ▷ (
       (Shut, None, True) ↦ holds_escape state.pages.settings state.book ▷ (
           True  ↦ paged state (pages.step state.pages state.book state.now (ToSettings Backed));
