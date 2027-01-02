@@ -2,7 +2,7 @@ gives Weight ⊎, Face ⊎, title, about, note, label, faint, meta, muted, headi
     row_of, value_row, tiled_row, block, ruled, well, field, named_field, typed, switch, picker,
     segments, button, icon_button, gear, actions, halves, stacked, menu, menu_line, Line ⊎, trouble,
     callout, wait_bar, headed, tile, mono, edge_bands, badge, dimmed, apart, form_block, text_area,
-    footed, dialog
+    footed, dialog, otp
 
 use client/icons (icon)
 use client/menus (seams)
@@ -533,6 +533,26 @@ text_area : Tones × Text × Text × F64 × (Text → Message) → Element Messa
       (frame {width = full, height = Pixels height, shrink = 0.0, padding = even 6.0})
       [typed t key value "" True (mono 13.76 22.704) edited None, behind (edging t middle)])
       {look = well t middle}
+
+otp : Tones × Text → Element Message
+  t, code ↦ box (frame {width = full, gap = Pixels 4.0, pack = AtMiddle, align = Centred})
+      (map (characters code) (letter ↦ letter = '-' ▷ (
+          True  ↦ box (code_cell 12.0) [digit t "-"];
+          False ↦ (box (code_cell (#(characters code) > 9 ▷ (True ↦ 25.0; False ↦ 38.0))) [
+              digit t (text letter),
+              behind (edging t middle)])
+              {look = well t middle})))
+
+code_cell : F64 → Frame
+  width ↦ frame {
+      width = Pixels width,
+      height = Pixels 44.0,
+      least_width = none,
+      align = Centred,
+      pack = AtMiddle}
+
+digit : Tones × Text → Element Message
+  t, letter ↦ phrase letter (words.within ((mono 20.0 24.0) {weight = Some 500}) t.text)
 
 footed : Maybe (Element Message) × List (Element Message) → Element Message
   start, all ↦ box

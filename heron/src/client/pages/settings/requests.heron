@@ -24,6 +24,7 @@ Request = SaveSetting {key : Text, value : Json}
         ⊎ ChangeServers {mutation : Json, closes : Bool}
         ⊎ SignOutServer Text
         ⊎ CancelSignIn Text
+        ⊎ ForgetBrowser Text
         ⊎ Order EngineId EngineCommand Lane
 
 Answer  = Given Json ⊎ Denied Text
@@ -56,6 +57,7 @@ route : Request → Text × Text × Maybe Json
       ("POST", "/mcp/sign-out", Some (Obj [("server", Str server)]))
   CancelSignIn state                        ↦
       ("POST", "/mcp/sign-in/cancel", Some (Obj [("state", Str state)]))
+  ForgetBrowser id                          ↦ ("DELETE", "/browsers/" ⧺ id, Some (Obj []))
   Order engine command _                    ↦
       ("POST", "/engines/" ⧺ engine_name engine ⧺ "/commands", Some (command_json command))
 

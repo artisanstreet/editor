@@ -10,6 +10,8 @@ use client/pages/settings/memories/state as memory
 use client/pages/settings/places (Place, tools)
 use client/pages/settings/prompt/state as prompts
 use client/pages/settings/options/state as option
+use client/pages/settings/browsers/state as browser
+use client/models/browsers (Browsers, browsers_from)
 use client/pages/settings/servers/state as server
 use client/pages/settings/skills/state as skill
 use session (SystemAsk)
@@ -33,7 +35,8 @@ SettingsState   = SettingsState {
     skills : skill.Skills,
     servers : server.Servers,
     engines : engine.Engines,
-    rule : Maybe option.Edit}
+    rule : Maybe option.Edit,
+    browsing : browser.Browsing}
 SettingsMessage = Left
                 ⊎ Backed
                 ⊎ Went Place
@@ -50,6 +53,9 @@ SettingsMessage = Left
                 ⊎ InServers server.ServersMessage
                 ⊎ InEngines engine.EnginesMessage
                 ⊎ InOptions option.OptionsMessage
+                ⊎ InBrowsers browser.BrowsingMessage
+                ⊎ PairingCoded ℤ browser.Coded
+                ⊎ PairingLapsed ℤ
                 ⊎ ChoosingVersion EngineId Text
                 ⊎ SignInMoved Text ℤ server.Moved
                 ⊎ SignInExpired Text ℤ
@@ -57,10 +63,10 @@ SettingsMessage = Left
                 ⊎ Duplicating Text
                 ⊎ Noticed Change
                 ⊎ Answered Request Answer
-SettingsErrand  = Call Request ⊎ Ask SystemAsk ⊎ ForServers server.ServersErrand
+SettingsErrand  = Call Request ⊎ Ask SystemAsk ⊎ ForServers server.ServersErrand ⊎ PairBrowser ℤ
 
 first : SettingsState = SettingsState General "" [] None None no_writes archives.first prompts.first
-    memory.first skill.first server.first engine.first None
+    memory.first skill.first server.first engine.first None browser.first
 
 opened : SettingsState × Book → SettingsState × List SettingsErrand
   state, _ ↦ entered (state {query = "", widened = [], menu = None}) state.place
@@ -96,11 +102,12 @@ called : List Request → List SettingsErrand
 holds_escape : SettingsState × Book → Bool
   state, book ↦ state.menu ≠ None ∨ open_form state book ≠ NoForm
 
-Form = NoForm ⊎ RuleForm ⊎ ServerForm ⊎ AccountForm EngineId
+Form = NoForm ⊎ RuleForm ⊎ PairingForm ⊎ ServerForm ⊎ AccountForm EngineId
 
 open_form : SettingsState × Book → Form
-  state, _     ↦ RuleForm     when state.place = ModelOptions ∧ state.rule ≠ None
-  state, _     ↦ ServerForm   when state.place = Servers ∧ state.servers.editing ≠ None
+  state, _     ↦ RuleForm      when state.place = ModelOptions ∧ state.rule ≠ None
+  state, _     ↦ PairingForm   when state.place = Browser ∧ state.browsing.pairing ≠ browser.Shut
+  state, _     ↦ ServerForm    when state.place = Servers ∧ state.servers.editing ≠ None
   state, book  ↦ state.place ▷ (
       OfEngine id ↦ card_of book.engines id ▷ (
           Some card ↦ engine.shows_form state.engines card ▷ (
@@ -114,6 +121,7 @@ backed : SettingsState × Book → SettingsState × List SettingsErrand
   state, book  ↦ open_form state book ▷ (
       NoForm         ↦ (state, []);
       RuleForm       ↦ (state {rule = None}, []);
+      PairingForm    ↦ with_browsing state (browser.step state.browsing browser.LeavingPairing);
       ServerForm     ↦ with_servers state (server.step state.servers server.Abandoning);
       AccountForm id ↦
           with_engines state (engine.step state.engines book.engines (engine.LeavingForm id)))
@@ -126,6 +134,14 @@ with_servers : SettingsState × (server.Servers × List server.ServersErrand)
           server.Requesting request ↦ Call request;
           server.Visiting url       ↦ Ask (OpenLink url);
           other                     ↦ ForServers other)))
+
+with_browsing : SettingsState × (browser.Browsing × List browser.BrowsingErrand)
+    → SettingsState × List SettingsErrand
+  state, (browsing, errands) ↦ (
+      state {browsing},
+      map errands (errand ↦ errand ▷ (
+          browser.AskCode turn ↦ PairBrowser turn;
+          browser.Forget id    ↦ Call (ForgetBrowser id))))
 
 with_engines : SettingsState × (engine.Engines × List Request) → SettingsState × List SettingsErrand
   state, (engines, requests) ↦ (state {engines}, called requests)
@@ -167,6 +183,12 @@ step : SettingsState × Book × ℤ × SettingsMessage → SettingsState × List
           (rule, None)       ↦ (state {menu = None, rule}, []);
           (rule, Some value) ↦ saving (state {menu = None, rule}) customizations_key
               (write state.writes book.settings customizations_key value))
+  state, _, _, InBrowsers message         ↦
+      with_browsing (state {menu = None}) (browser.step state.browsing message)
+  state, book, _, PairingCoded turn code  ↦
+      (state {browsing = browser.coded state.browsing book.browsers turn code}, [])
+  state, _, _, PairingLapsed turn         ↦
+      (state {browsing = browser.expired state.browsing turn}, [])
   state, book, _, ChoosingVersion id key  ↦ with_engines (state {menu = Some key})
       (engine.step state.engines book.engines (engine.Commanding id Versions))
   state, _, _, SignInMoved name id moved  ↦
@@ -184,16 +206,18 @@ rules_here : SettingsState × Book → List Rule
       None       ↦ [])
 
 noticed : SettingsState × Change → SettingsState × List SettingsErrand
-  state, SettingSaved key _  ↦ key ▷ (
+  state, SettingSaved key _     ↦ key ▷ (
       "global_prompt_version" ↦ entered state GlobalPrompt;
       "prompt_revision"       ↦ entered state GlobalPrompt;
       "disabled_skills"       ↦ entered state Skills;
       "skills_revision"       ↦ entered state Skills;
       _                       ↦ (state, []))
-  state, RunSaved run        ↦ run.ended_at = None ∨ state.place ≠ Memory ▷ (
+  state, RunSaved run           ↦ run.ended_at = None ∨ state.place ≠ Memory ▷ (
       True  ↦ (state, []);
       False ↦ entered state Memory)
-  state, change              ↦ (state {archive = archives.learnt state.archive change}, [])
+  state, BrowsersChanged now _  ↦
+      (state {browsing = browser.learnt state.browsing (browsers_from now)}, [])
+  state, change                 ↦ (state {archive = archives.learnt state.archive change}, [])
 
 saving : SettingsState × Text × (Writes × Maybe Json) → SettingsState × List SettingsErrand
   state, key, (writes, sent) ↦ (
@@ -232,5 +256,7 @@ answered : SettingsState × Request × Answer → SettingsState × List Settings
   state, SignOutServer name, answer           ↦
       (state {servers = server.signed_out state.servers name answer}, [])
   state, CancelSignIn _, _                    ↦ (state, [])
+  state, ForgetBrowser id, answer             ↦
+      (state {browsing = browser.removed state.browsing id answer}, [])
   state, Order id command lane, answer        ↦
       (state {engines = engine.done state.engines id command lane answer}, [])

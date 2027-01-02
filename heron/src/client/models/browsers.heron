@@ -1,0 +1,49 @@
+gives Browsers ⊎, Blocked ⊎, Presence ⊎, PairedBrowser ⊎, browsers_from, paired_in
+
+use json (at, count_at, items_at, text_at)
+use std/data/list (flat_map)
+use std/format/json (Json)
+
+Blocked       = PortInUse ⊎ NotPermitted ⊎ AddressUnavailable ⊎ Failing
+Presence      = Connected ⊎ LastSeen ℤ
+PairedBrowser = PairedBrowser {id : Text, name : Text, presence : Presence}
+Browsers      = Unheard
+              ⊎ Starting
+              ⊎ Listening (List PairedBrowser)
+              ⊎ Unavailable {address : Text, reason : Blocked, paired : List PairedBrowser}
+
+browsers_from : Json → Browsers
+  value ↦ text_at value "state" ▷ (
+      Some "starting"    ↦ Starting;
+      Some "listening"   ↦ Listening (paired_from value);
+      Some "unavailable" ↦ Unavailable {
+          address = text_at value "address" ▷ (Some address ↦ address; None ↦ ""),
+          reason = reason_in (at value "problem"),
+          paired = paired_from value};
+      _                  ↦ Unheard)
+
+reason_in : Json → Blocked
+  value ↦ text_at value "kind" ▷ (
+      Some "port_in_use"         ↦ PortInUse;
+      Some "not_permitted"       ↦ NotPermitted;
+      Some "address_unavailable" ↦ AddressUnavailable;
+      _                          ↦ Failing)
+
+paired_from : Json → List PairedBrowser
+  value ↦ flat_map (items_at value "paired" ▷ (Some all ↦ all; None ↦ [])) browser_in
+
+browser_in : Json → List PairedBrowser
+  value ↦ (text_at value "id", text_at value "name") ▷ (
+      (Some id, Some name) ↦
+          [PairedBrowser {id, name, presence = presence_in (at value "connection")}];
+      _                    ↦ [])
+
+presence_in : Json → Presence
+  value ↦ text_at value "state" ▷ (
+      Some "connected" ↦ Connected;
+      _                ↦ LastSeen (count_at value "last_seen" ▷ (Some at ↦ at; None ↦ 0)))
+
+paired_in : Browsers → List PairedBrowser
+  Listening paired        ↦ paired
+  Unavailable _ _ paired  ↦ paired
+  _                       ↦ []

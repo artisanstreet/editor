@@ -19,6 +19,7 @@ use client/pages/settings/threads/view as threads
 use client/pages/settings/memories/view as memories
 use client/pages/settings/engines/view as engines
 use client/pages/settings/prompt/view as prompt
+use client/pages/settings/browsers/view as browsers
 use client/pages/settings/options/view as options
 use client/pages/settings/servers/view as servers
 use client/pages/settings/skills/view as skills
@@ -59,6 +60,7 @@ forms : Tones × State → List (Element Message)
       False ↦ state.pages.settings.place ▷ (
           Servers      ↦ servers.server_form t state;
           ModelOptions ↦ options.rule_form t state;
+          Browser      ↦ browsers.pairing_form t state;
           OfEngine id  ↦ engines.account_form t state id;
           _            ↦ []))
 
@@ -285,6 +287,7 @@ sections_of : Tones × State × Place → List (Section (Element Message))
   t, state, Skills        ↦ skills.sections t state
   t, state, Servers       ↦ servers.sections t state
   t, state, ModelOptions  ↦ options.sections t state
+  t, state, Browser       ↦ browsers.sections t state
   t, state, OfEngine id   ↦ engines.sections t state id
   _, _, _                 ↦ []
 

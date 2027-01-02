@@ -9,6 +9,7 @@ use api/thread (
     Project, Run, StoredItem, Thread, is_live, is_unread, started_by, newest, thread_styles)
 use api/thread as api
 use client/finding (Hit)
+use client/models/browsers (Browsers, browsers_from)
 use client/models/engines (EngineCard, engine_cards)
 use client/models/offers (Offer, Saved, no_saved, offers_from, saved_from)
 use client/models/options (with_member)
@@ -30,6 +31,7 @@ Book     = Book {
     page : Maybe Page,
     offers : List Offer,
     engines : List EngineCard,
+    browsers : Browsers,
     settings : Json,
     saved : Saved}
 Page     = Page {
@@ -65,13 +67,19 @@ Snapshot = Snapshot {
     runs : List Run,
     waiting : List PendingItem,
     engines : Json,
+    browsers : Json,
     settings : Json}
 
-no_book : Book = Book 0 [] empty empty [] None [] [] (Obj []) no_saved
+no_book : Book = Book 0 [] empty empty [] None [] [] Unheard (Obj []) no_saved
 
 book_styles : Text → Style
   "Snapshot"  ↦ plain_style {
-      dropped = [("waiting", Arr []), ("runs", Arr []), ("engines", Arr []), ("settings", Obj [])]}
+      dropped = [
+          ("waiting", Arr []),
+          ("runs", Arr []),
+          ("engines", Arr []),
+          ("browsers", Null),
+          ("settings", Obj [])]}
   name        ↦ listing_styles name
 
 book_from : Json → Book ✗ Unfit
@@ -87,6 +95,7 @@ book_of : Snapshot → Book
       page = None,
       offers = offers_from found.engines,
       engines = engine_cards found.engines,
+      browsers = browsers_from found.browsers,
       settings = found.settings,
       saved = saved_from found.settings}
 
@@ -171,6 +180,7 @@ changed : Book × Change → Book
               old.engine = fresh.engine ▷ (True ↦ fresh; False ↦ old))),
           engines = fold (engine_cards (Arr [status])) book.engines (cards, fresh ↦
               map cards (old ↦ old.engine = fresh.engine ▷ (True ↦ fresh; False ↦ old)))};
+      BrowsersChanged now _   ↦ book {browsers = browsers_from now};
       _                       ↦ book)
 
 with_settings : Book × Json → Book
