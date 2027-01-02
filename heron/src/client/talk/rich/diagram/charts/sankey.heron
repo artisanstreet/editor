@@ -2,12 +2,12 @@ gives sankey_in
 
 use client/talk/rich/amounts (exact)
 use client/talk/rich/diagram/charts/reading (number)
-use client/talk/rich/diagram/dyes (ink_in)
+use client/talk/rich/diagram/dyes (chart_ink)
 use client/talk/rich/diagram/graph/depths (depth_in, depths)
 use client/talk/rich/diagram/scene (Anchor, Ink, Scene, Shape, Stroke, ranging)
 use client/talk/rich/diagram/source (Unread, headed, parted, sheeted, unquoted)
 use geometry (Point, Rect)
-use std/data/list (flat_map, item, numbered, range, sorted_by, unique_by)
+use std/data/list (flat_map, numbered, range, sorted_by, unique_by)
 use std/data/map (Map, empty, find, map_from, put)
 use std/number/float (maximum, minimum)
 use std/number/integer (larger)
@@ -19,10 +19,6 @@ Stand = Stand {name : Text, rank : ℤ, total : F64, ink : Ink, y : F64, height 
 tall = 360.0
 post = 10.0
 font = 14.0
-
-palette : List Text = [
-    "#4e79a7", "#f28e2c", "#e15759", "#76b7b2", "#59a14f", "#edc949", "#af7aa1", "#ff9da7",
-    "#9c755f", "#bab0ab"]
 
 sankey_in : Text → Scene ✗ Unread
   text ↦ flat_map (sheeted text) flow_in ▷ ([] ✗ Unread; flows ↦ drawn flows)
@@ -67,7 +63,7 @@ drawn : List Flow → Scene
                         (summed flows (flow ↦ flow.until = name))
                     ▷ (sum ↦ sum > 0.0 ▷ (True ↦ sum; False ↦ 1.0))),
             unplaced = map (numbered names) (n, name ↦
-                Stand name (depth_in ranks name) (total_of name) (painted n) 0.0 0.0),
+                Stand name (depth_in ranks name) (total_of name) (chart_ink n) 0.0 0.0),
             bare     = map (range 0 deepest) (rank ↦ keep unplaced (stand ↦ stand.rank = rank)),
             size     = fold bare None (least, column ↦ column ▷ (
                     [] ↦ least;
@@ -128,8 +124,3 @@ docked : List Flow × List Text × F64 × (Text → F64) × (Flow → Text) × (
           ((done, top), (n, flow) ↦
               (put done n (top + flow.value * size / 2.0), top + flow.value * size))
       ▷ ((done, _) ↦ done))
-
-painted : ℤ → Ink
-  n ↦ item palette (n mod 10) ▷ (
-      Some hex ↦ ink_in hex ▷ (Some ink ↦ ink; None ↦ Node);
-      None     ↦ Node)

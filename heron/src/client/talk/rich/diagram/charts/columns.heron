@@ -2,6 +2,7 @@ gives columns_in
 
 use client/talk/rich/amounts (exact)
 use client/talk/rich/diagram/charts/reading (called, listed, number)
+use client/talk/rich/diagram/dyes (chart_ink)
 use client/talk/rich/diagram/scene (Anchor, Ink, Scene, Shape, Stroke, disc, line)
 use client/talk/rich/diagram/source (Unread, keyword, sheeted, unquoted)
 use geometry (Rect)
@@ -64,7 +65,7 @@ drawn : Plot → Scene
           ⧺ flat_map (range 0 5) (n ↦
               top + height - float n / 5.0 * height ▷ (y ↦ [
               Trail [Move (left, y), Line (left + width, y)] None
-                  (Some (Stroke Ring 1.0 [2.0, 2.0])),
+                  (Some (Stroke (Own 0.8 0.8 0.8 1.0) 1.0 [2.0, 2.0])),
               Word (exact (floor (low + float n / 5.0 * reach + 0.5))) (left - 5.0, y + 4.67) Ending
                   11.2 Plain 400]))
           ⧺ map (numbered (take plot.names places)) (n, name ↦
@@ -72,21 +73,26 @@ drawn : Plot → Scene
           ⧺ (plot.across ▷ (
               ""   ↦ [];
               name ↦ [Word name (left + width / 2.0, top + height + 40.0) Middle 14.0 Plain 400]))
-          ⧺ (plot.up ▷ ("" ↦ []; name ↦ [Word name (40.0, top - 12.5) Starting 14.0 Plain 400]))
+          ⧺ (plot.up ▷ (
+              ""   ↦ [];
+              name ↦ [Swung (-90.0) (40.0, top + height / 2.0) [Word name (40.0, top + height / 2.0)
+                  Middle 14.0 Plain 400]]))
           ⧺ flat_map (numbered plot.series) (n, (Series form values) ↦ form ▷ (
               Bars  ↦ count (take plot.series n) is_bars ▷ (at ↦ map (numbered values) (i, value ↦
                   height_of value ▷ (tall ↦
                   Slab
                       (Rect (left + float i * room + room * 0.1 + float at * wide)
                           (top + height - tall) wide tall)
-                      0.0 (Some (Hue n)) None)));
+                      0.0 (Some (chart_ink (n mod 8))) None)));
               Curve ↦ map (numbered values) (i, value ↦ (centre i, top + height - height_of value))
                   ▷ (points ↦
                       (points ▷ (
                               []           ↦ [];
                               first ∷ rest ↦ [Trail (Move first ∷ map rest (point ↦ Line point))
-                                  None (line (Hue n) 2.0)]))
-                          ⧺ map points (at ↦ disc at 4.0 (Some (Hue n)) (line Canvas 1.0))))))
+                                  None (line (chart_ink (n mod 8)) 2.0)]))
+                          ⧺ map points (at ↦
+                              disc at 4.0 (Some (chart_ink (n mod 8)))
+                                  (line (Own 1.0 1.0 1.0 1.0) 1.0))))))
       where top       = plot.title = "" ∧ plot.up = "" ▷ (True ↦ 40.0; False ↦ 70.0),
             all       = flat_map plot.series (series ↦ series.values),
             low       = plot.low ▷ (Some value ↦ value; None ↦ fold all 0.0 minimum),
