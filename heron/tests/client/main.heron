@@ -5,6 +5,8 @@ use api/inspector (inspector_from)
 use client/album (Badge)
 use client/overview/details (no_details)
 use client/asking (question_here)
+use client/desktop/state as desks
+use grasp (Deed, Grasp, Hold)
 use client/entry/state as entry
 use client/notices/reach as reaches
 use client/pages/settings/account/state as account
@@ -268,6 +270,9 @@ path_in : Text → Text
           None           ↦ rest);
       None           ↦ key)
 
+at_screen : Text × Deed → Message
+  at, deed ↦ Paged (ToDesktop (desks.Grasped (Grasp (spot at) (Hold False False False False) deed)))
+
 place_name : State → Text
   state ↦ state.place ▷ (Reading thread ↦ thread; _ ↦ "")
 
@@ -341,6 +346,26 @@ performed : Post × (Text × Text) × State → Task State ✗ Text needs Rehear
   desk, ("dwelt", key), state       ⇒ ⇒ stepped desk state (Heard (Dwelt key))
   desk, ("visit", "speech"), state  ⇒ ⇒ stepped desk state (Configuring places.Speech)
   desk, ("visit", "usage"), state   ⇒ ⇒ stepped desk state (Visited Usage)
+  desk, ("share", host), state     ⇒ ⇒ stepped desk state (Shared (host = "" ▷ (
+      True  ↦ state.book.host;
+      False ↦ host)))
+  desk, ("connect", _), state      ⇒ ⇒ stepped desk state (Paged (ToDesktop desks.Connect))
+  desk, ("point", at), state       ⇒ ⇒ stepped desk state (at_screen at Roamed)
+  desk, ("push", at), state        ⇒
+      ⇒ each_step desk [at_screen at (Pushed 0 1), at_screen at (Lifted 0)] state
+  desk, ("letters", text), state   ⇒ ⇒ stepped desk state (at_screen "" (Lettered text))
+  desk, ("hold", code), state      ⇒
+      ⇒ stepped desk state (at_screen "" (HoldTurned (whole code ▷ (n ↦ n; ✗ _ ↦ 0)) True))
+  desk, ("paste", text), state     ⇒
+      ⇒ stepped desk state (Paged (ToDesktop (desks.Boarded (session.TextClip text))))
+  desk, ("full", _), state         ⇒
+      ⇒ stepped desk state (Paged (ToDesktop (desks.Borne (session.Filling True))))
+  desk, ("command", code), state   ⇒ ⇒ stepped desk state
+      (Paged
+          (ToDesktop
+              (desks.Grasped
+                  (Grasp (0.0, 0.0) (Hold False False False True)
+                      (KeyTurned (whole code ▷ (n ↦ n; ✗ _ ↦ 0)) True False "")))))
   desk, ("tokens", place), state    ⇒
     rows ← kept_file place
     zone ← "/etc/localtime" @ read_bytes ▷ (✗ _ ✗ "no time zone")
@@ -420,6 +445,7 @@ performed : Post × (Text × Text) × State → Task State ✗ Text needs Rehear
 
 entry_page : Text → Task entry.Entry ✗ Text
   "begin"       ⇒ ! entry.beginning
+  "inside"      ⇒ ! entry.first
   "welcome"     ⇒ ! entry.first {page = entry.Welcome}
   "choice"      ⇒ ! entry.first {page = entry.Choice}
   "sign-in"     ⇒ ! entry.first {page = entry.SignIn}
