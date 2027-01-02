@@ -1,4 +1,4 @@
-gives Ticketing, editor_ticket
+gives Ticketing, editor_ticket, session_in
 
 use client/pages/settings/account/calling (Calling, Session, posted)
 use client/pages/settings/account/change (Wrong)

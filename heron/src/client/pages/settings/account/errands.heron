@@ -5,7 +5,7 @@ use client/pages/settings/account/calling (Calling, Reply, Session, asked, got, 
 use client/forge/pictures as pictures
 use client/forge/sources (public_content)
 use client/pages/settings/account/change (
-    Change, Wrong, detail_of, link_trouble, passkey_trouble, route)
+    Change, Wrong, detail_of, ended_text, link_trouble, passkey_trouble, route)
 use client/pages/settings/account/crop (crop_from)
 use client/pages/settings/account/passkey/bridge (Verdict, creating_in, signing_in)
 use client/pages/settings/account/passkey/prompt (Prompting, prompted)
@@ -19,12 +19,13 @@ use client/pages/settings/account/state (
 use client/pages/settings/account/vault (
     Vault, kept_token, service_in, token_forgotten, token_saved, vault_account)
 use client/pages/settings/account/wire (
-    Details, clock_in, country_in, deletion_in, enrollment_in, methods_in, passkeys_in, phone_in,
-    profile_in, quota_in, sessions_in)
+    Details, clock_in, country_in, computers_in, deletion_in, enrollment_in, methods_in,
+    passkeys_in, phone_in, profile_in, quota_in, sessions_in)
 use client/pages/settings/servers/returning (Returning, head_of, open_door, target_in)
 use files/members (Keeping)
 use photo (Photo, photo)
 use trouble (reason)
+use client/forge/ticketing (session_in)
 use json (at, is_true, text_at, with_member)
 use std/data/bytes (lossy_text)
 use std/encoding/base64 (to_base64_url)
@@ -60,6 +61,10 @@ ran : Desk × AccountErrand → Task 𝟙 needs Accounting
     ← wait @ sleep
     outcome ← current key ▷ (✗ wrong ↦ Unsynced wrong)
     ⇒ desk.tell (SyncedAs turn next outcome)
+  desk, Look turn wait ⇒
+    ← wait @ sleep
+    has_shifted ← shifted_in desk.folder ▷ (✗ _ ↦ False)
+    ⇒ desk.tell (Recounted turn has_shifted)
   desk, Manage key (AddPasskey name code) turn ⇒
     outcome ← key_added desk key name code ▷ (✗ outcome ↦ outcome)
     ⇒ desk.tell (Managed turn (AddPasskey name code) outcome)
@@ -254,6 +259,18 @@ jotted : Desk × Text × List (Text × Json) → Task 𝟙 needs Accounting
   desk, headline, members ⇒ ⇒ account_kept desk.folder members ▷ (
       file  ⇒ desk.own (owner_in file);
       ✗ why ⇒ desk.tell (Unkept headline why))
+
+shifted_in : Text → Task Bool ✗ Text needs Accounting
+  folder ⇒
+    session ← session_in folder
+    pool    ← connection_pool 1
+    listed  ← got pool session "/v1/machines" ▷ (
+        found   ↦ Listed (computers_in found);
+        ✗ wrong ↦ Unlisted (ended_text Reload wrong ≠ None))
+    file    ← account_in folder
+    ! listed ▷ (Listed found ↦ found ≠ computers_in (at file "profile"); Unlisted is_over ↦ is_over)
+
+Listing = Listed (List (Text × Text)) ⊎ Unlisted Bool
 
 current : Key → Task Synced ✗ Wrong needs Accounting
   key ⇒

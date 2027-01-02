@@ -121,7 +121,9 @@ usual_target : Json × Json × Maybe Text → Target
           (None, host ∷ _) ↦ (text_at host "id", place_in host) ▷ (
               (Some id, Some place) ↦ Saved id place;
               _                     ↦ Unpaired local this_computer);
-          _                ↦ Unpaired local this_computer)
+          _                ↦ (has_profile account ∧ has_relay account, machines_in account) ▷ (
+              (True, machine ∷ _) ↦ Distant machine;
+              _                   ↦ Unpaired local this_computer))
 
 hosts_in : Json → List Json
   hosts ↦ items_at hosts "hosts" ▷ (Some all ↦ all; None ↦ [])
@@ -262,3 +264,5 @@ test aimed from "editor-core src/core/store.rs, Core::dial_after"
   (Some "m", ["a"], ["m"], True, Some "m")       ↦ "unpaired m"
   (Some "gone", [], ["m", "n"], True, Some "n")  ↦ "unpaired n"
   (None, ["n"], ["m", "n"], True, Some "n")      ↦ "saved n"
+  (Some "gone", [], ["m", "n"], True, None)      ↦ "distant m"
+  (Some "gone", [], ["m", "n"], False, None)     ↦ "unpaired local-forge"

@@ -85,6 +85,8 @@ Account = Account {
     managing : ℤ,
     signing : ℤ,
     syncing : ℤ,
+    looking : ℤ,
+    is_near : Bool,
     email : Text,
     code : Text}
 
@@ -141,6 +143,9 @@ AccountMessage = Glimpsing
                ⊎ Unlocked (Maybe Text)
                ⊎ StillLocked Text
                ⊎ SyncedAs ℤ ℤ Synced
+               ⊎ Nearing Bool
+               ⊎ Recounting
+               ⊎ Recounted ℤ Bool
                ⊎ Managed ℤ Change Outcome
                ⊎ LeftAll ℤ (Maybe Wrong)
                ⊎ LinkMade ℤ (Maybe Ticket) (Maybe Wrong)
@@ -156,6 +161,7 @@ AccountMessage = Glimpsing
 AccountErrand = Restore
               ⊎ Unlock Text
               ⊎ Sync {key : Key, turn : ℤ, wait : ℤ, next : ℤ}
+              ⊎ Look {turn : ℤ, wait : ℤ}
               ⊎ Manage Key Change ℤ
               ⊎ LeaveHere Key
               ⊎ LeaveEverywhere Key ℤ
@@ -200,6 +206,8 @@ first : Account = Account {
     managing = 0,
     signing = 0,
     syncing = 0,
+    looking = 0,
+    is_near = False,
     email = "",
     code = ""}
 
@@ -287,6 +295,22 @@ sync : Account × ℤ × ℤ → Account × List AccountErrand
       Some key ↦
           (account {syncing = account.syncing + 1}, [Sync key (account.syncing + 1) wait next]))
 
+look : Account × ℤ → Account × List AccountErrand
+  account, wait ↦ (profile_of account, account.local) ▷ (
+      (Some _, Online) ↦
+          (account {looking = account.looking + 1}, [Look (account.looking + 1) wait]);
+      _                ↦ (account, []))
+
+look_later : Account → Account × List AccountErrand
+  account ↦ look account (account.is_near ▷ (True ↦ near_pause; False ↦ far_pause))
+
+near_pause = 3000
+
+far_pause = 60000
+
+shifted : Account → Account × List AccountErrand
+  account ↦ account.is_locked ▷ (True ↦ unlocking account; False ↦ sync account 0 2000)
+
 reload : Account → Account × List AccountErrand
   account ↦ and_then (manage account Reload) (next ↦ sync next 0 2000)
 
@@ -305,7 +329,9 @@ cleared : Account × Maybe Text → Account × List AccountErrand
           is_entered = account.is_entered,
           managing = account.managing + 1,
           signing = account.signing + 1,
-          syncing = account.syncing + 1},
+          syncing = account.syncing + 1,
+          looking = account.looking + 1,
+          is_near = account.is_near},
       (account.key ▷ (
               Some key ↦ key.is_vaulted ▷ (True ↦ [Vacate key.server]; False ↦ []);
               None     ↦ []))
@@ -497,6 +523,11 @@ taken : Account × AccountMessage → Account × List AccountErrand
   account, SyncedAs turn next outcome       ↦ turn = account.syncing ▷ (
       True  ↦ synced account next outcome;
       False ↦ (account, []))
+  account, Nearing is_near                  ↦ look (account {is_near}) 0
+  account, Recounting                       ↦ look account 0
+  account, Recounted turn has_shifted       ↦ turn = account.looking ▷ (
+      True  ↦ has_shifted ▷ (True ↦ shifted account; False ↦ look_later account);
+      False ↦ (account, []))
   account, Managed turn change outcome      ↦ turn = account.managing ▷ (
       True  ↦ managed (account {is_doing = False}) change outcome;
       False ↦ (account, []))
@@ -567,7 +598,9 @@ restored : Account × Saved → Account × List AccountErrand
           (Some token, _) ↦ connected
               (account {phase = known_phase saved, key = Some (Key account.server token False)});
           (None, True)    ↦ account {phase = known_phase saved, is_locked = True} ▷ (next ↦
-              account.is_entered ▷ (True ↦ (next, [Unlock account.server]); False ↦ (next, [])));
+              account.is_entered ▷ (
+                  True  ↦ (next, [Unlock account.server]);
+                  False ↦ look_later next));
           (None, False)   ↦ (account {phase = SignedOut}, [])))
 
 known_phase : Saved → Phase
@@ -707,9 +740,9 @@ synced : Account × ℤ × Synced → Account × List AccountErrand
           [Jot "Couldn't save your sign-in on this device." [
               ("base_url", Str account.server),
               ("profile", written)]])
-      (next ↦ next.details = None ∧ next.trouble = None ▷ (
-          True  ↦ manage next Reload;
-          False ↦ (next, [])))
+      (next ↦ and_then (look_later next) (later ↦ later.details = None ∧ later.trouble = None ▷ (
+          True  ↦ manage later Reload;
+          False ↦ (later, []))))
   account, next, Unsynced wrong              ↦ ended_text Reload wrong ▷ (
       Some why ↦ cleared account (Some why);
       None     ↦ sync account next (next * 2 > 60000 ▷ (True ↦ 60000; False ↦ next * 2)))
@@ -865,6 +898,7 @@ errand_name : AccountErrand → Text
   Restore                 ↦ "restore"
   Unlock _                ↦ "unlock"
   Sync _ turn wait next   ↦ join ["sync", decimal turn, decimal wait, decimal next] " "
+  Look turn wait          ↦ join ["look", decimal turn, decimal wait] " "
   Manage _ _ turn         ↦ "manage " ⧺ decimal turn
   LeaveHere _             ↦ "revoke"
   LeaveEverywhere _ _     ↦ "revoke all"
@@ -908,49 +942,58 @@ approved_by : Challenge → List AccountMessage
 
 test last_errands from "editor-core src/core/account/mod.rs"
   [Entering]  ↦ ["restore"]
-  [Entering, Remembered saved_cloud "Mac"]                            ↦
+  [Entering, Remembered saved_cloud "Mac"]                              ↦
       ["manage 1", "sync 1 0 2000"]
-  [Glimpsing, Remembered in_vault "Mac"]                              ↦ []
-  [Glimpsing, Remembered in_vault "Mac", Entering]                    ↦ ["unlock"]
-  [Entering, Remembered in_vault "Mac"]                               ↦ ["unlock"]
-  [Entering, Remembered in_vault "Mac", Unlocked (Some "token")]      ↦
+  [Glimpsing, Remembered in_vault "Mac"]                                ↦ ["look 1 60000"]
+  [Nearing True]  ↦ []
+  [Glimpsing, Remembered in_vault "Mac", Nearing True]                  ↦ ["look 2 0"]
+  [Glimpsing, Remembered in_vault "Mac", Nearing True, Recounted 1 True]  ↦ []
+  [Glimpsing, Remembered in_vault "Mac", Nearing True, Recounted 2 False]  ↦ ["look 3 3000"]
+  [Glimpsing, Remembered in_vault "Mac", Recounted 1 True]              ↦ ["unlock"]
+  signed_in ⧺ [Recounting, Recounted 1 True]                            ↦ ["sync 2 0 2000"]
+  signed_in ⧺ [SyncedAs 1 2000 (Current ada Null None)]                 ↦
+      ["jot base_url,profile", "look 1 60000"]
+  [Glimpsing, Remembered in_vault "Mac", Entering]                      ↦ ["unlock"]
+  [Entering, Remembered in_vault "Mac"]                                 ↦ ["unlock"]
+  [Entering, Remembered in_vault "Mac", Unlocked (Some "token")]        ↦
       ["manage 1", "sync 1 0 2000"]
   [Entering, Remembered in_vault "Mac", Unlocked (Some "token"), SigningOut]  ↦
       ["revoke", "vacate", "jot local,session_token,in_keychain,profile"]
   signed_in ⧺ [SigningOut]  ↦ ["revoke", "jot local,session_token,in_keychain,profile"]
-  signed_in ⧺ [SyncedAs 1 2000 (Unsynced (Unreached ""))]             ↦ ["sync 2 2000 4000"]
-  signed_in ⧺ [SyncedAs 9 2000 (Unsynced (Unreached ""))]             ↦ []
+  signed_in ⧺ [SyncedAs 1 2000 (Unsynced (Unreached ""))]               ↦ ["sync 2 2000 4000"]
+  signed_in ⧺ [SyncedAs 9 2000 (Unsynced (Unreached ""))]               ↦ []
   signed_in ⧺ [SyncedAs 1 2000 (Unsynced (Refused "unauthorized" ""))]  ↦
       ["jot local,session_token,in_keychain,profile"]
-  signed_in ⧺ [NamingComputer "m" "Attic"]                            ↦ ["name m Attic"]
-  [Entering, Remembered in_vault "Mac", NamingComputer "m" "Attic"]   ↦ []
-  signed_in ⧺ [Reshaped "" "token" None]                              ↦ ["sync 2 0 2000"]
-  signed_in ⧺ [Reshaped "" "old" None]                                ↦ []
-  signed_in ⧺ [Editing LeaveAll, Saving]                              ↦ ["revoke all"]
-  signed_in ⧺ [Editing LeaveAll, Saving, LeftAll 2 None]              ↦
+  signed_in ⧺ [NamingComputer "m" "Attic"]                              ↦ ["name m Attic"]
+  [Entering, Remembered in_vault "Mac", NamingComputer "m" "Attic"]     ↦ []
+  signed_in ⧺ [Reshaped "" "token" None]                                ↦ ["sync 2 0 2000"]
+  signed_in ⧺ [Reshaped "" "old" None]                                  ↦ []
+  signed_in ⧺ [Editing LeaveAll, Saving]                                ↦ ["revoke all"]
+  signed_in ⧺ [Editing LeaveAll, Saving, LeftAll 2 None]                ↦
       ["jot local,session_token,in_keychain,profile"]
-  signed_in ⧺ [Editing EditName, Typing " Ada L ", Saving]            ↦ ["manage 2"]
-  signed_in ⧺ [Editing EditName, Typing " ", Saving]                  ↦ []
-  signed_in ⧺ [Editing EditName, Saving, Saving]                      ↦ []
+  signed_in ⧺ [Editing EditName, Typing " Ada L ", Saving]              ↦ ["manage 2"]
+  signed_in ⧺ [Editing EditName, Typing " ", Saving]                    ↦ []
+  signed_in ⧺ [Editing EditName, Saving, Saving]                        ↦ []
   signed_in ⧺ [Editing SetUpTotp]  ↦ ["manage 2"]
-  signed_in ⧺ [Editing SetUpTotp, Cancelling]                         ↦ ["sync 2 0 2000"]
-  signed_in ⧺ [Editing EditName, Saving, Managed 2 (Name "Ada") Done]  ↦
+  signed_in ⧺ [Editing SetUpTotp, Cancelling]                           ↦ ["sync 2 0 2000"]
+  signed_in ⧺ [Editing EditName, Saving, Managed 2 (Name "Ada") Done]   ↦
       ["manage 3", "sync 2 0 2000"]
   linked  ↦ ["poll link"]
   linked ⧺ [LinkSeen 1 Waiting]  ↦ ["poll link"]
-  linked ⧺ [LinkSeen 1 (Unseen (Unreached ""))]                       ↦ ["poll link"]
-  linked ⧺ [LinkSeen 1 (Unseen (Refused "gone" ""))]                  ↦ []
-  linked ⧺ [StartingOver, LinkSeen 1 Waiting]                         ↦ []
+  linked ⧺ [LinkSeen 1 (Unseen (Unreached ""))]                         ↦ ["poll link"]
+  linked ⧺ [LinkSeen 1 (Unseen (Refused "gone" ""))]                    ↦ []
+  linked ⧺ [StartingOver, LinkSeen 1 Waiting]                           ↦ []
   approved_by Unchallenged  ↦ ["finalize"]
-  approved_by Authenticator ⧺ [FinishingUp]                           ↦ []
-  approved_by Authenticator ⧺ [TypingCode "123456", FinishingUp]      ↦ ["finalize code 123456"]
-  approved_by Authenticator ⧺ [TypingCode "ab-cd", FinishingUp]       ↦ ["finalize recovery ab-cd"]
+  approved_by Authenticator ⧺ [FinishingUp]                             ↦ []
+  approved_by Authenticator ⧺ [TypingCode "123456", FinishingUp]        ↦ ["finalize code 123456"]
+  approved_by Authenticator ⧺ [TypingCode "ab-cd", FinishingUp]         ↦
+      ["finalize recovery ab-cd"]
   approved_by (OnPhone Asking)  ↦ ["poll phone 0"]
   approved_by (OnPhone Asking) ⧺ [PhoneSeen 2 (Coming (Showing "iPhone" "ab" True))]  ↦
       ["poll phone 2000"]
-  approved_by (OnPhone Asking) ⧺ [PhoneSeen 2 (Coming Declined)]      ↦ []
-  approved_by (OnPhone Asking) ⧺ [PhoneSeen 2 (Allowed "ap")]         ↦ ["finalize phone ap"]
-  approved_by Unchallenged ⧺ [Finalized 2 (Opened "new")]             ↦ ["store new"]
+  approved_by (OnPhone Asking) ⧺ [PhoneSeen 2 (Coming Declined)]        ↦ []
+  approved_by (OnPhone Asking) ⧺ [PhoneSeen 2 (Allowed "ap")]           ↦ ["finalize phone ap"]
+  approved_by Unchallenged ⧺ [Finalized 2 (Opened "new")]               ↦ ["store new"]
   approved_by Unchallenged ⧺ [Finalized 2 (Opened "new"), Stored 2 "new" None]  ↦
       ["jot base_url,session_token,in_keychain", "sync 1 0 2000"]
   linked ⧺ [StartingOver, InBrowser, BrowserCoded 3 "123 456" "v", BrowserSeen 3 None]  ↦
@@ -962,16 +1005,16 @@ test last_errands from "editor-core src/core/account/mod.rs"
           BrowserCoded 3 "123 456" "v",
           BrowserSeen 3 (Some (Unopened (Refused "unauthorized" "")))]  ↦ []
   nobody_home ⧺ [WithPasskey]  ↦ ["passkey"]
-  nobody_home ⧺ [WithPasskey, WithPasskey]                            ↦ []
-  nobody_home ⧺ [WithPasskey, KeyCame 1 (Entered "t")]                ↦ ["store t"]
-  nobody_home ⧺ [WithPasskey, StartingOver, KeyCame 1 (Entered "t")]  ↦ []
-  signed_in ⧺ [PictureChosen (Some "a.png")]                          ↦ ["pose a.png"]
+  nobody_home ⧺ [WithPasskey, WithPasskey]                              ↦ []
+  nobody_home ⧺ [WithPasskey, KeyCame 1 (Entered "t")]                  ↦ ["store t"]
+  nobody_home ⧺ [WithPasskey, StartingOver, KeyCame 1 (Entered "t")]    ↦ []
+  signed_in ⧺ [PictureChosen (Some "a.png")]                            ↦ ["pose a.png"]
   signed_in ⧺ [Editing NewPasskey]  ↦ []
-  without_totp ⧺ [Editing NewPasskey]                                 ↦ ["manage 2"]
-  pictured_by "a"  ↦ ["jot base_url,profile", "fetch a"]
-  pictured_by "a" ⧺ [Faced "a" None]                                  ↦ ["fetch later"]
-  pictured_by "a" ⧺ [Faced "a" None, Refacing "a"]                    ↦ ["fetch a"]
-  pictured_by "a" ⧺ [Faced "a" None, Refacing "b"]                    ↦ []
+  without_totp ⧺ [Editing NewPasskey]  ↦ ["manage 2"]
+  pictured_by "a"  ↦ ["jot base_url,profile", "look 1 60000", "fetch a"]
+  pictured_by "a" ⧺ [Faced "a" None]  ↦ ["fetch later"]
+  pictured_by "a" ⧺ [Faced "a" None, Refacing "a"]                      ↦ ["fetch a"]
+  pictured_by "a" ⧺ [Faced "a" None, Refacing "b"]                      ↦ []
 
 nobody_here = saved_cloud {token = None, profile = None}
 

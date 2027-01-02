@@ -1,10 +1,10 @@
 gives Profile ⊎, Method ⊎, Passkey ⊎, Session ⊎, Deletion ⊎, Details ⊎, Standing ⊎, Quota ⊎,
     Enrollment ⊎, method_name, profile_in, phone_in, methods_in, passkeys_in, sessions_in,
     deletion_in, quota_in, enrollment_in, country_in, has_many_methods, method_state, others,
-    clock_in, unzoned
+    clock_in, unzoned, computers_in
 
 use json (at, count_at, is_true, items_at, read, text_at)
-use std/data/list (any, find_first, range, sorted_by)
+use std/data/list (any, find_first, flat_map, range, sorted_by)
 use std/format/json (Json)
 use std/time/calendar (Civil)
 use std/time/instant (instant_from_milliseconds, milliseconds_of)
@@ -193,6 +193,14 @@ deletion_in : Zone × Json → Maybe Deletion
       (Some "done", _)          ↦ Some Deleted;
       _                         ↦ None)
 
+computers_in : Json → List (Text × Text)
+  value ↦ sorted_by
+      (flat_map (items_at value "machines" ▷ (Some all ↦ all; None ↦ [])) (machine ↦
+          (text_at machine "id", text_at machine "label", at machine "revoked_at") ▷ (
+              (Some id, Some label, Null) ↦ [(id, label)];
+              _                           ↦ [])))
+      ((id, _), (other, _) ↦ id ≤ other)
+
 quota_in : Json → Maybe Quota
   value ↦ (plan_in value, limit_in value, count_at value "bytes_used") ▷ (
       (Some plan, Some limit, Some used) ↦ Some (Quota {
@@ -308,3 +316,13 @@ test email_with from "artisan-account src/network/settings.rs"
   ([ByGoogle], Some 1, False)         ↦ (Retired, True)
   ([ByGoogle], Some 0, True)          ↦ (EmailOff, False)
   ([ByGoogle], None, False)           ↦ (Retired, False)
+
+computers_of : Text → List (Text × Text)
+  text ↦ computers_in (read_as text)
+
+test computers_of from "editor-core src/core/account/watch.rs, listing"
+  "{}"  ↦ []
+  "{\"machines\":[{\"id\":\"b\",\"label\":\"Attic\"},{\"id\":\"a\",\"label\":\"Mini\",\"revoked_at\":null}]}"  ↦
+      [("a", "Mini"), ("b", "Attic")]
+  "{\"machines\":[{\"id\":\"b\",\"label\":\"Attic\",\"revoked_at\":\"2026-01-01T00:00:00Z\"}]}"                ↦
+      []

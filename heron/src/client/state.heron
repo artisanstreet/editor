@@ -430,10 +430,11 @@ is_busy : State → Bool
 
 step : State × Message → State × List Errand
   state, message ↦ hushed state message
-      (carried state
-          (attuned
-              (trodden state message
-                  (equipped (stepped (unequipped (put_away state message) message) message)))))
+      (accounted state
+          (carried state
+              (attuned
+                  (trodden state message
+                      (equipped (stepped (unequipped (put_away state message) message) message))))))
 
 hushed : State × Message × (State × List Errand) → State × List Errand
   before, message, (after, errands) ↦ voices.is_active after.voice ▷ (
@@ -490,6 +491,26 @@ acted : State × (Voice × List Act) → State × List Errand
       Warns why    ↦ (so_far {trouble = Some why}, errands);
       Unwarns      ↦ (so_far {trouble = None}, errands);
       Returns      ↦ (so_far {writing = called_next so_far, calls = so_far.calls + 1}, errands)))
+
+accounted : State × (State × List Errand) → State × List Errand
+  before, (after, errands)  ↦ with_account after errands (account.Nearing (is_near after))
+      when is_near before ≠ is_near after
+  before, (after, errands)  ↦ with_account after errands account.Recounting
+      when is_expelled after ∧ ¬ is_expelled before
+  _, done                   ↦ done
+
+with_account : State × List Errand × account.AccountMessage → State × List Errand
+  state, errands, message ↦ paged state
+          (pages.step state.pages state.book state.now (ToSettings (InAccount message)))
+      ▷ ((next, more) ↦ (next, errands ⧺ more))
+
+is_near : State → Bool
+  state ↦ state.settings ▷ (
+      True  ↦ state.pages.settings.place = places.Computers;
+      False ↦ state.place = Visiting Computers)
+
+is_expelled : State → Bool
+  state ↦ state.reach.outage ▷ (reaches.Expelled _ ↦ True; _ ↦ False)
 
 carried : State × (State × List Errand) → State × List Errand
   before, (after, errands) ↦ before.is_typing ∧ before.place ≠ after.place ▷ (
@@ -927,10 +948,7 @@ taken : State × Message → State × List Errand
   state, PreferencesReread              ↦ (state, [Reread])
   state, Flipped                        ↦ preferring state "theme" (Str (flipped (mode_here state)))
   state, Visited Settings               ↦ visited (state {settings = True}) Settings
-  state, Configuring place              ↦
-      visited (state {settings = True}) Settings ▷ ((next, errands) ↦
-      paged next (pages.step next.pages next.book next.now (ToSettings (Went place)))
-      ▷ ((last, more) ↦ (last, errands ⧺ more)))
+  state, Configuring place              ↦ configuring state place
   state, Summoned                       ↦ (
       state {
           palette = Some (palettes.opened (state.calls + 1)),
@@ -946,7 +964,12 @@ taken : State × Message → State × List Errand
   state, Departed                       ↦ paged (state {menu = Shut})
       (pages.step state.pages state.book state.now (ToSettings (InAccount account.SigningOut)))
   state, Visited page                   ↦ shown_page state page
-  state, Rehomed host                   ↦ (laid_open (moved (state {kept = state.kept {host}})), [])
+  state, Rehomed host                   ↦
+      laid_open (moved (state {kept = state.kept {host}})) ▷ (there ↦
+          (state.settings, state.place) ▷ (
+              (True, _) ↦ configuring there state.pages.settings.place;
+              (False, Visiting Computers) ↦ shown_page there Computers;
+              _         ↦ (there, [])))
   state, Shared host                    ↦ state.book.host = host ▷ (
       True  ↦ shown_page state RemoteDesktop;
       False ↦
@@ -1202,8 +1225,7 @@ moved : State → State
       hits = [],
       enclosures = empty,
       awaited = [],
-      pages =
-          pages.first {
+      pages = pages.first {
               settings = pages.first.settings {account = state.pages.settings.account},
               desktop = desks.opened state.pages.desktop},
       trouble = None}
@@ -1385,6 +1407,12 @@ laid_out : State × Text × Contents → State
           project = contents.project ▷ (Some project ↦ Some project; None ↦ state.project)})
       key
       where all = unpacked contents state.kept.host state.tickets
+
+configuring : State × places.Place → State × List Errand
+  state, place ↦
+      visited (state {settings = True}) Settings ▷ ((next, errands) ↦
+      paged next (pages.step next.pages next.book next.now (ToSettings (Went place)))
+      ▷ ((last, more) ↦ (last, errands ⧺ more)))
 
 laid_open : State → State
   state ↦
