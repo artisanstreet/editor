@@ -1,0 +1,32 @@
+gives full, none, column, filling, cover, at, blank, behind, same, pressing, growing
+
+use element (Element, Content, Mark, Role, box)
+use geometry (Radii)
+use layout (Length, Sides, Flow, Frame, frame)
+
+full : Length = Share 1.0
+
+none : Length = Pixels 0.0
+
+column : Frame = frame {flow = Column}
+
+filling : Frame = column {grow = 1.0, least_width = none, least_height = none}
+
+growing : Frame = frame {grow = 1.0, least_width = none}
+
+cover : Sides = Sides none none none none
+
+at : F64 × F64 → Sides
+  left, top ↦ Sides (Pixels left) (Pixels top) Auto Auto
+
+blank : ∀ M. F64 × F64 → Element M
+  width, height ↦ box (frame {width = Pixels width, height = Pixels height, shrink = 0.0}) []
+
+behind : ∀ M. (F64 × F64 → List Mark) → Element M
+  marks ↦ (box (frame {pinned = Some cover}) []) {content = Canvas marks}
+
+pressing : ∀ M. Element M × M → Element M
+  element, message ↦ element {role = Button, pressed = Some message}
+
+same : F64 → Radii
+  r ↦ Radii r r r r

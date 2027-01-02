@@ -7,7 +7,8 @@ use content (Content)
 use item as items
 use item (Approval, Decision, Kind, Request, Status, Tool)
 use runs/desk as desks
-use runs/hub (Hub, Naming, fresh_id)
+use naming (Naming, fresh_id)
+use runs/hub (Hub)
 use runs/store (saved)
 use store/live/store (Writing)
 use store/recording (NewItem, item_upserted, new_item)

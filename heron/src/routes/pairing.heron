@@ -10,7 +10,7 @@ use api/request (asked_as)
 use routes/app (App)
 use routes/guessing (may_guess)
 use routes/reply
-use runs/hub (Naming, fresh_id)
+use naming (Naming, fresh_id)
 use runs/store (saved)
 use serving/call (Call)
 use serving/line (Answer)

@@ -1,0 +1,16 @@
+gives Naming, fresh_id
+
+use std/data/array (folded)
+use std/id/uuid (show_uuid, uuid_v7)
+use std/number/random (xoshiro)
+use std/system/entropy
+
+ports Naming = entropy, now
+
+fresh_id : 𝟙 → Task Text needs Naming
+  () ⇒
+    seed ← 32 @ entropy
+    at   ← () @ now
+    ! uuid_v7 at (xoshiro (folded seed 0 (n, byte ↦ n * 256 + byte))) ▷ (
+        (id, _) ↦ show_uuid id;
+        ✗ _     ↦ "")

@@ -1,0 +1,148 @@
+use api/page (ItemsPage)
+use client/fonts (typefaces)
+use client/forge/book (Book, News, book_from, page_from, heard, turned_to)
+use client/forge/courier (Errand)
+use client/program (Connecting, connected, ticking)
+use client/shell (view)
+use client/state (State, Place, Message, first, step)
+use json (read)
+use plan (Kind)
+use screen (Room, still)
+use stage
+use std/data/bytes (lossy_text)
+use std/data/list (find_first)
+use std/data/map (values)
+use std/format/json (Json)
+use std/number/float (read_float)
+use std/number/integer (whole)
+use std/text/text (split_once)
+use text/typesetter (Source)
+
+ports Rehearsing = Staging, Connecting, read_bytes, write_bytes, print, now, sleep
+
+Post = Post {errands : Mailbox Errand, news : Mailbox Message, sources : List Source}
+
+main : List Text → Task 𝟙 ✗ Text needs Rehearsing
+  ["picture", fonts, scale, width, height, folder, thread, place] ⇒
+    sources ← typefaces fonts
+    state   ← remembered folder thread
+    ⇒ drawn sources (Room (amount width) (amount height) (amount scale)) state place
+  "live" ∷ fonts ∷ folder ∷ steps ⇒
+    sources   ← typefaces fonts
+    errands   ← mailbox ()
+    news      ← mailbox ()
+    ← post errands Load
+    messenger ← start (connected folder "ae" errands news)
+    clock     ← start (ticking news)
+    ← played (Post errands news sources) steps first
+    ← stop clock
+    ⇒ stop messenger
+  _ ⇒ ✗ "expected a picture or a live run"
+
+played : Post × List Text × State → Task 𝟙 ✗ Text needs Rehearsing
+  _, [], _                  ⇒ ! ()
+  desk, line ∷ rest, state  ⇒
+    ← ("\n" ⧺ line ⧺ "\n") @ print
+    state ← performed desk (split_once line ":" ▷ (Some found ↦ found; None ↦ (line, ""))) state
+    ⇒ played desk rest state
+
+performed : Post × (Text × Text) × State → Task State ✗ Text needs Rehearsing
+  desk, ("wait", time), state ⇒
+    from ← () @ now
+    ⇒ waited desk (from + whole time ▷ (n ↦ n; ✗ _ ↦ 0)) state
+  desk, ("open", title), state  ⇒ ⇒ opening desk title state
+  desk, ("type", text), state   ⇒ ⇒ stepped desk state (Wrote text)
+  desk, ("send", _), state      ⇒ ⇒ stepped desk state Submitted
+  desk, ("new", _), state       ⇒ ⇒ stepped desk state Renewed
+  desk, ("stop", _), state      ⇒ ⇒ stepped desk state Halted
+  desk, ("draw", place), state  ⇒
+    ← drawn desk.sources (Room 1200.0 900.0 1.0) state place
+    ! state
+  _, (name, _), _ ⇒ ✗ ("there is no step called " ⧺ name)
+
+opening : Post × Text × State → Task State ✗ Text needs Rehearsing
+  desk, title, state ⇒
+    found = find_first (values state.book.threads) (t ↦ t.title = Some title) ▷ (
+        Some thread ↦ stepped desk state (Picked thread.id);
+        None        ↦ failed ("there is no thread called " ⧺ title))
+    ⇒ found
+
+failed : Text → Task State ✗ Text
+  why ⇒ ✗ why
+
+waited : Post × ℤ × State → Task State needs Rehearsing
+  trust finishes
+  desk, until, state  ⇒
+    at     ← () @ now
+    left   = until - at
+    chosen = left ≤ 0 ▷ (True ↦ answer state; False ↦ heard_on desk until left state)
+    ⇒ chosen
+
+heard_on : Post × ℤ × ℤ × State → Task State needs Rehearsing
+  trust finishes
+  desk, until, left, state  ⇒
+    all   ← letters_within desk.news left
+    state ← each_step desk all state
+    ⇒ waited desk until state
+
+each_step : Post × List Message × State → Task State needs Rehearsing
+  _, [], state              ⇒ ! state
+  desk, next ∷ rest, state  ⇒
+    state ← stepped desk state next
+    ⇒ each_step desk rest state
+
+stepped : Post × State × Message → Task State needs Rehearsing
+  desk, state, message ⇒
+    ← (told message) @ print
+    (next, errands) = step state message
+    ← each_posted desk.errands errands
+    ! next
+
+told : Message → Text
+  Heard (Refused why)    ↦ "refused: " ⧺ why ⧺ "\n"
+  Heard (Parted why)     ↦ "parted: " ⧺ why ⧺ "\n"
+  Heard (Loaded book)    ↦ "loaded " ⧺ decimal (#(values book.threads)) ⧺ " threads\n"
+  Heard (Opened _ page)  ↦ "opened " ⧺ decimal (#page.items) ⧺ " items\n"
+  Heard Rejoined         ↦ "listening\n"
+  Heard (Made thread)    ↦ "made a thread\n"
+  Heard (Came _)         ↦ "."
+  _                      ↦ ""
+
+each_posted : Mailbox Errand × List Errand → Task 𝟙
+  _, []             ⇒ ! ()
+  box, next ∷ rest  ⇒
+    ← post box next
+    ⇒ each_posted box rest
+
+amount : Text → F64
+  text ↦ read_float text ▷ (✗ _ ↦ 1.0)
+
+drawn : List Source × Room × State × Text → Task 𝟙 ✗ Text needs Staging, write_bytes
+  sources, room, state, place ⇒
+    (stage, kept)       ← open_stage sources
+    (stage, _, _, seen) ← staged stage kept (view state) still room Bytes seen_surface
+    ← close_stage stage
+    ⇒ (place, seen) @ write_bytes ▷ (✗ _ ✗ ("no room at " ⧺ place))
+
+remembered : Text × Text → Task State ✗ Text needs read_bytes
+  folder, thread ⇒
+    book ← kept_file (folder ⧺ "/state.json")
+    page ← kept_file (folder ⧺ "/page.json")
+    ! pictured first book page thread
+
+kept_file : Text → Task Json ✗ Text needs read_bytes
+  place ⇒
+    content ← place @ read_bytes ▷ (✗ _ ✗ ("no file " ⧺ place))
+    ! read (lossy_text content) ▷ (✗ _ ✗ ("no JSON in " ⧺ place))
+
+pictured : State × Json × Json × Text → State ✗ Text
+  state, book, page, ""      ↦ state {book = book_in book}
+  state, book, page, thread  ↦ state {
+      place = Reading thread,
+      book = heard (turned_to (book_in book) thread) (Opened thread (page_in page))}
+
+book_in : Json → Book ✗ Text
+  value ↦ book_from value ▷ (✗ Unfit path why ✗ (why ⧺ " at " ⧺ join path "."))
+
+page_in : Json → ItemsPage ✗ Text
+  value ↦ page_from value ▷ (✗ Unfit path why ✗ (why ⧺ " at " ⧺ join path "."))

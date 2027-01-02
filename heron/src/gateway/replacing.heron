@@ -19,7 +19,7 @@ use runs/generation/member (Member, member_from)
 use runs/generation/peers (Requesting, requested)
 use runs/generation/registry (Registering, active_member, promoted, upgrade_locked)
 use runs/generation/wire (Control, protocol)
-use runs/hub (Naming, fresh_id)
+use naming (Naming, fresh_id)
 use trouble (reason, warned)
 
 ports Replacing = Awaiting, Keeping, Launching, Naming, Registering, Requesting, Telling, copy_file,

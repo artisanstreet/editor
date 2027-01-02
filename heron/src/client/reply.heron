@@ -1,0 +1,130 @@
+gives Part ⊎, Cell ⊎, Passage ⊎, passages
+
+use markdown/events (Event, Said, Seen, Side, Tag)
+use markdown/leaves (Leaf, LeafKind, Level, Record, Shape, Spacing, records_of)
+use std/data/list (sum)
+use std/format/scan (text_between)
+use std/number/float (maximum)
+use std/text/text (trim_end)
+
+Part    = Part {text : Text, strong : Bool, leaning : Bool, code : Bool, link : Maybe Text}
+Cell    = Cell (List Part)
+Passage = Passage {
+    kind : LeafKind,
+    size : ℤ,
+    gap : F64,
+    lists : List Level,
+    quotes : ℤ,
+    sides : List Side,
+    goes_on : Bool,
+    cells : List Cell}
+
+Mood = Mood {strong : ℤ, leaning : ℤ, links : List Text}
+Walk = Walk {mood : Mood, parts : List Part, cells : List Cell}
+
+passages : Text → List Passage
+  source ↦ records_of source ▷ (
+      Some records ↦ map records (record ↦ passage (bytes source) record);
+      None         ↦ [plain source])
+
+plain : Text → Passage
+  source ↦ Passage Prose 0 0.0 [] 0 [] False [Cell [Part source False False False None]]
+
+passage : Array Byte × Record → Passage
+  src, record ↦ Passage {
+      kind = record.leaf.kind,
+      size = heading_size record.leaf.events,
+      gap = sum_of (map record.context.spacing gap_of),
+      lists = record.context.lists,
+      quotes = record.context.quote_depth,
+      sides = record.context.table_sides,
+      goes_on = record.table_continues,
+      cells = walked src record.leaf}
+
+sum_of : List F64 → F64
+  sizes ↦ fold sizes 0.0 (a, b ↦ a + b)
+
+heading_size : List Seen → ℤ
+  Seen (Started (Heading size)) _ _ ∷ _  ↦ size
+  _ ∷ rest  ↦ heading_size rest
+  []        ↦ 0
+
+walked : Array Byte × Leaf → List Cell
+  src, leaf ↦ leaf.kind ▷ (
+      Row _ ↦ reverse walk.cells;
+      Code  ↦ [Cell [Part (trim_end (join (map parts (p ↦ p.text)) "")) False False True None]];
+      _     ↦ [Cell parts])
+      where walk  =
+                fold leaf.events (Walk (Mood 0 0 []) [] []) (walk, seen ↦ step src walk seen.event),
+            parts = reverse walk.parts
+
+step : Array Byte × Walk × Event → Walk
+  src, walk, event ↦ event ▷ (
+      Words said              ↦ with_text walk (said_text src said) False;
+      Coded said              ↦ with_text walk (said_text src said) True;
+      Html said               ↦ with_text walk (said_text src said) False;
+      InlineHtml said         ↦ with_text walk (said_text src said) False;
+      SoftBreak               ↦ with_text walk "\n" False;
+      HardBreak               ↦ with_text walk "\n" False;
+      Started Strong          ↦ walk {mood = mood {strong = mood.strong + 1}};
+      Ended Strong            ↦ walk {mood = mood {strong = mood.strong - 1}};
+      Started Emphasis        ↦ walk {mood = mood {leaning = mood.leaning + 1}};
+      Ended Emphasis          ↦ walk {mood = mood {leaning = mood.leaning - 1}};
+      Started (Link _ to _ _) ↦ walk {mood = mood {links = to ∷ mood.links}};
+      Ended (Link _ _ _ _)    ↦
+          walk {mood = mood {links = mood.links ▷ (_ ∷ rest ↦ rest; [] ↦ [])}};
+      Ended GridCell          ↦ walk {cells = Cell (reverse walk.parts) ∷ walk.cells, parts = []};
+      _                       ↦ walk)
+      where mood = walk.mood
+
+said_text : Array Byte × Said → Text
+  src, Here from to  ↦ text_between src from to
+  _, Made text       ↦ text
+
+with_text : Walk × Text × Bool → Walk
+  walk, "", _       ↦ walk
+  walk, text, code  ↦ walk.parts ▷ (
+      last ∷ rest ↦ is_like last next ▷ (
+          True  ↦ walk {parts = last {text = last.text ⧺ text} ∷ rest};
+          False ↦ walk {parts = next ∷ walk.parts});
+      []          ↦ walk {parts = [next]})
+      where next =
+                Part text (walk.mood.strong > 0) (walk.mood.leaning > 0) code (walk.mood.links ▷ (
+                    to ∷ _ ↦ Some to;
+                    []     ↦ None))
+
+is_like : Part × Part → Bool
+  a, b ↦ a.strong = b.strong ∧ a.leaning = b.leaning ∧ a.code = b.code ∧ a.link = b.link
+
+gap_of : Spacing → F64
+  Between                            ↦ 8.0
+  Sibling None _ _                   ↦ 0.0
+  Sibling (Some before) next inside  ↦ is_low_heading before ▷ (
+      True  ↦ low;
+      False ↦ maximum low high)
+      where (_, low)  = margins before inside,
+            (high, _) = margins next inside
+
+is_low_heading : Shape → Bool
+  HeadingShape size  ↦ size ∈ 2‥4
+  _                  ↦ False
+
+margins : Shape × Bool → F64 × F64
+  HeadingShape 1, _     ↦ (0.0, 80.0 / 3.0)
+  HeadingShape 2, _     ↦ (48.0, 24.0)
+  HeadingShape 3, _     ↦ (32.0, 12.0)
+  HeadingShape _, _     ↦ (27.0, 9.0)
+  ParagraphShape, True  ↦ (12.0, 12.0)
+  ListShape, True       ↦ (12.0, 12.0)
+  CodeShape, _          ↦ (24.0, 24.0)
+  TableShape, _         ↦ (28.0, 28.0)
+  _, _                  ↦ (20.0, 20.0)
+
+test passages from "the Editor's Markdown rows"
+  "a\n\nb **c** `d`" ↦ [
+      Passage Prose 0 0.0 [] 0 [] False [Cell [Part "a" False False False None]],
+      Passage Prose 0 20.0 [] 0 [] False [Cell [
+          Part "b " False False False None,
+          Part "c" True False False None,
+          Part " " False False False None,
+          Part "d" False False True None]]]

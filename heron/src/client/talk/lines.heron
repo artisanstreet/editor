@@ -1,0 +1,163 @@
+gives lines
+
+use activity (Category)
+use api/engine (EngineId, display_name)
+use client/icons as icons
+use client/icons (icon)
+use client/parts (full, none, column, growing, behind, same, pressing)
+use client/shapes (bubble, edged, rounded)
+use client/state (Message)
+use client/talk/prose (prose)
+use client/talk/turns (Row, Block, Fold, Ailment)
+use client/theme (Tones, raised)
+use client/words as words
+use colour (Colour)
+use element (Element, Mark, Paint, Lettering, look, box, phrase)
+use flex (Pack)
+use geometry (Rect)
+use item (ErrorKind)
+use layout (Length, Sides, Align, Frame, frame, even)
+use std/text/text (characters, from_characters)
+use text/paragraph (Flowing)
+use vector/drawing (Drawing, Inking)
+
+lines : Tones × List Row → List (Element Message)
+  t, rows ↦ map rows (row ↦
+      (box (frame {width = full, shrink = 0.0, padding = Sides none (Pixels row.gap) none none}) [block
+          t row.block])
+          {key = Some row.key})
+
+block : Tones × Block → Element Message
+  t, Prompted text           ↦ prompt t text
+  t, Replied text            ↦ prose t text
+  t, Headed turn title fold  ↦ heading t turn title fold
+  t, Acted kind words        ↦ marked t (picture kind) words (muted t)
+  t, Ailing ailment          ↦ card t ailment
+  t, Remarked text           ↦ marked t icons.info_circle text (words.within words.label t.muted)
+  t, Tidied is_ongoing       ↦ tidied t is_ongoing
+  t, Waiting words           ↦ (phrase words ((muted t) {flowing = Some Trimmed})) {frame = growing}
+
+muted : Tones → Lettering
+  t ↦ words.within words.prose t.muted
+
+prompt : Tones × Text → Element Message
+  t, text ↦ box (frame {width = full, pack = AtEnd}) [box
+      (column {
+          most_width = Pixels 576.0,
+          padding = Sides (Pixels 16.0) (Pixels 12.0) (Pixels 16.0) (Pixels 19.0)})
+      [behind (bubble_marks t), phrase text words.prose]]
+
+bubble_marks : Tones → (F64 × F64 → List Mark)
+  t ↦ (width, height ↦
+      Traced (bubble width height 0.0) (Filled False) (raised_all t t.hover)
+          ∷ edged t (inset ↦ bubble width height inset))
+
+raised_all : Tones × Colour → Paint
+  t, colour ↦ raised t colour 1.0 ▷ (
+      Slope from until first second ↦ Slope from until first (second {at = 1.0});
+      other                         ↦ other)
+
+heading : Tones × Text × Text × Fold → Element Message
+  t, turn, title, fold ↦ box (frame {padding = Sides none none none (Pixels 8.0)}) [fold ▷ (
+      Steady ↦ line [];
+      Shut   ↦ pressing (line [icon icons.chevron_right 16.0 t.muted]) (Unfolded turn True);
+      Ajar   ↦ pressing (line [icon icons.chevron_down 16.0 t.muted]) (Unfolded turn False))]
+      where line = (more ↦ box (frame {align = Centred, gap = Pixels 4.0}) (counted t title ∷ more))
+
+counted : Tones × Text → Element Message
+  t, title ↦ box (frame {shrink = 0.0})
+      (map (pieces (characters title) []) (piece ↦
+          phrase (from_characters piece)
+              ((muted t) {features = Some ["tnum"], flowing = Some Lines})))
+
+pieces : List Char × List Char → List (List Char)
+  [], []             ↦ []
+  [], open           ↦ [reverse open]
+  next ∷ rest, open  ↦ is_alone next ▷ (
+      True  ↦ (open ▷ ([] ↦ [[next]]; _ ↦ [reverse open, [next]])) ⧺ pieces rest [];
+      False ↦ pieces rest (next ∷ open))
+
+is_alone : Char → Bool
+  letter ↦ letter = ' ' ∨ code letter ∈ 48‥57
+
+marked : Tones × Drawing × Text × Lettering → Element Message
+  t, drawing, text, lettering ↦ box (frame {width = full, align = Centred, gap = Pixels 4.0}) [
+      icon drawing 16.0 t.muted,
+      box growing [phrase text (lettering {flowing = Some Folded})]]
+
+picture : Maybe Category → Drawing
+  None       ↦ icons.list_details
+  Some kind  ↦ kind ▷ (
+      Command      ↦ icons.terminal;
+      FileRead     ↦ icons.file_text;
+      ImageView    ↦ icons.file_text;
+      FileEdit     ↦ icons.file_pencil;
+      FileMove     ↦ icons.file_pencil;
+      FileCreate   ↦ icons.file_spark;
+      FileDelete   ↦ icons.file_x;
+      FileSearch   ↦ icons.file_search;
+      FolderList   ↦ icons.folder;
+      WebSearching ↦ icons.world_search;
+      WebPage      ↦ icons.world;
+      MemoryCheck  ↦ icons.brain;
+      MemoryForget ↦ icons.brain;
+      MemoryMake   ↦ icons.brain;
+      MemoryRead _ ↦ icons.brain;
+      Subagent     ↦ icons.bot_id;
+      Messaging    ↦ icons.messages;
+      WorkflowRun  ↦ icons.tool;
+      OtherTool    ↦ icons.tool;
+      GoalChange _ ↦ icons.target_arrow)
+
+tidied : Tones × Bool → Element Message
+  t, is_ongoing ↦ box (frame {width = full, align = Centred, gap = Pixels 14.0}) [
+      rule t,
+      phrase (is_ongoing ▷ (True ↦ "Compacting"; False ↦ "Compacted")) (muted t),
+      rule t]
+
+rule : Tones → Element Message
+  t ↦ (box (growing {height = Pixels 1.0}) []) {look = (_ ↦ look {fill = Some (Solid t.line)})}
+
+card : Tones × Ailment → Element Message
+  t, ailment ↦ explained ailment ▷ ((title, body) ↦
+      box (frame {width = full, padding = even 16.0, gap = Pixels 8.0}) [
+          behind (width, height ↦
+              Plate (Rect 0.0 0.0 width height) (same 18.4) (Solid t.frame)
+                  ∷ edged t (inset ↦ rounded width height 18.4 inset)),
+          icon (sign ailment.problem) 16.0 (tone t ailment.problem),
+          box (growing {flow = column.flow, gap = Pixels 4.0}) [
+              phrase title (words.label {weight = Some 500, flowing = Some Folded}),
+              phrase body (words.within (words.label {flowing = Some Folded}) t.muted)]])
+
+sign : ErrorKind → Drawing
+  Refusal  ↦ icons.shield_lock
+  _        ↦ icons.alert_circle
+
+tone : Tones × ErrorKind → Colour
+  t, UsageLimit _  ↦ t.warning
+  t, SignedOut     ↦ t.warning
+  t, MaxTurns      ↦ t.warning
+  t, _             ↦ t.danger
+
+explained : Ailment → Text × Text
+  ailment ↦ ailment.problem ▷ (
+      Api          ↦ ailment.is_retryable ▷ (
+          True  ↦ (
+              name ⧺ " couldn’t finish this request",
+              "This may be temporary. You can try again in a moment.");
+          False ↦ (name ⧺ " couldn’t process this request", "The provider returned an error."));
+      Refusal      ↦
+          (name ⧺ " refused this request", "The model’s safeguards flagged this request.");
+      UsageLimit _ ↦ ("Usage limit reached", "You can continue once the limit resets.");
+      SignedOut    ↦ (
+          name ⧺ " isn’t signed in",
+          "Sign in on the computer this thread runs on, then send your message again.");
+      MaxTurns     ↦ (
+          name ⧺ " reached the turn limit",
+          "You can continue where you left off with a follow-up message.");
+      DiskFull     ↦ (
+          "The run stopped because disk space was low",
+          "You can continue once there’s more space available.");
+      Execution    ↦
+          ("The agent couldn’t finish this step", "Some changes may already be in place."))
+      where name = ailment.engine ▷ (Claude ↦ "Claude"; engine ↦ display_name engine)

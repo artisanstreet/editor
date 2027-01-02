@@ -1,0 +1,384 @@
+gives Row ⊎, Block ⊎, Fold ⊎, Ailment ⊎, rows_of, elapsed
+
+use activity (Category, chain_member, category)
+use api/engine (EngineId)
+use api/thread (Run, Continuation, StoredItem, Thread, is_live)
+use api/thread as api
+use client/forge/book (Page, page_rows, thought_key, status_key)
+use client/talk/deeds (Deed, deeds_in, told_deeds, shared_kind, doing)
+use content (Content, inline_text)
+use item (Kind, Status, Phase, NoticeKind, ErrorKind, ServerOrigin)
+use std/data/list (any, find_first, last, sorted_by)
+use std/data/map (Map, empty, find, has, put, values)
+use std/text/text (starts_with)
+use text/spacing (trimmed)
+
+Row     = Row {key : Text, gap : F64, block : Block}
+Fold    = Steady ⊎ Shut ⊎ Ajar
+Ailment = Ailment {engine : EngineId, problem : ErrorKind, is_retryable : Bool, why : Text}
+Block   = Prompted Text
+        ⊎ Replied Text
+        ⊎ Headed {turn : Text, title : Text, fold : Fold}
+        ⊎ Acted {kind : Maybe Category, words : Text}
+        ⊎ Ailing Ailment
+        ⊎ Remarked Text
+        ⊎ Tidied Bool
+        ⊎ Waiting Text
+
+Stage   = Unsure
+        ⊎ Thinking
+        ⊎ Working
+        ⊎ Replying
+        ⊎ Tidying
+        ⊎ WaitingOnYou
+        ⊎ CheckingSafety
+        ⊎ InBackground
+        ⊎ Settled Ending
+Ending  = Completed ⊎ Halted ⊎ Broken
+Turn    = Turn {
+    id : Text,
+    engine : EngineId,
+    stage : Stage,
+    from : ℤ,
+    until : Maybe ℤ,
+    worked : Bool,
+    has_answer : Bool,
+    now_doing : Maybe Text}
+Placed  = Placed {turn : Maybe Text, block : Block, key : Text}
+Pass    = Pass {
+    placed : List Placed,
+    turn : Maybe Text,
+    deeds : List Deed,
+    first_deed : Text,
+    headed : List Text}
+Setting = Setting {
+    items : List StoredItem,
+    roots : Map Text Text,
+    turns : Map Text Turn,
+    recovered : List Text,
+    unfolded : Map Text Bool,
+    now : ℤ}
+
+rows_of : Thread × Page × Map Text Bool × ℤ → List Row
+  thread, page, unfolded, now ↦ spaced page.has_more (reverse (closed setting walked).placed)
+      where items   = keep (page_rows page) is_shown,
+            runs    = sorted_by (values page.runs) (a, b ↦
+                a.started_at < b.started_at ∨ a.started_at = b.started_at ∧ a.id ≤ b.id),
+            roots   = rooted runs items,
+            setting = Setting items roots (turns_in thread page runs roots items)
+                (recovered_in runs roots) unfolded now,
+            walked  = ended setting page runs
+                (fold items (Pass [] None [] "" []) (pass, item ↦ walked_by setting pass item))
+
+is_shown : StoredItem → Bool
+  item ↦ item.parent_id = None ∧ ¬ is_elsewhere item ∧ ¬ is_blank item
+
+is_blank : StoredItem → Bool
+  item ↦ item.kind ▷ (
+      Message (Inline text) _ ↦ item.status ≠ Running ∧ trimmed text = "";
+      _                       ↦ False)
+
+is_elsewhere : StoredItem → Bool
+  item ↦ item.kind ▷ (
+      Notice Info (Inline text)            ↦ trimmed text = "";
+      Notice ProviderWarning (Inline text) ↦ trimmed text = "";
+      Notice Safety _                      ↦ True;
+      Notice (YouShouldKnow _) _           ↦ True;
+      Notice (ServerTrouble servers) _     ↦ ¬ any servers (s ↦ s.origin = ArtisanServer);
+      Asked {answers = None}               ↦ True;
+      UserMessage {text = _}               ↦ item.status = Cancelled
+          ∨ starts_with item.id "coordination-receipt:"
+          ∨ starts_with item.id "answer-";
+      Plan {proposal = None}               ↦ item.status ≠ AwaitingUser;
+      _ ↦ False)
+
+opens_turn : StoredItem → Bool
+  item ↦ item.kind ▷ (
+      UserMessage {is_steer = False, from_agent = None} ↦
+          ¬ starts_with item.id "coordination-watch:";
+      _ ↦ False)
+
+rooted : List Run × List StoredItem → Map Text Text
+  runs, items ↦ with_roots runs (keep items opens_turn) None 0 empty
+
+with_roots : List Run × List StoredItem × Maybe Text × ℤ × Map Text Text → Map Text Text
+  [], _, _, _, roots                        ↦ roots
+  run ∷ rest, openers, before, seen, roots  ↦ with_roots rest openers (Some root)
+      (run.input_cutoff > seen ▷ (True ↦ run.input_cutoff; False ↦ seen)) (put roots run.id root)
+      where is_opened = any openers (item ↦ is_opener run seen item),
+            root      = before ▷ (
+                Some root ↦ is_opened ▷ (True ↦ run.id; False ↦ root);
+                None      ↦ run.id)
+
+is_opener : Run × ℤ × StoredItem → Bool
+  run, seen, item ↦ item.run_id ▷ (
+      Some id ↦ id = run.id;
+      None    ↦ run.continuation = None ∧ item.position > seen ∧ item.position ≤ run.input_cutoff)
+
+recovered_in : List Run × Map Text Text → List Text
+  failed ∷ next ∷ rest, roots  ↦ is_recovery ▷ (
+      True  ↦ failed.id ∷ recovered_in (next ∷ rest) roots;
+      False ↦ recovered_in (next ∷ rest) roots)
+      where is_recovery = next.status = api.Finished
+                ∧ find roots failed.id = find roots next.id
+                ∧ (next.continuation = Some Overloaded ∨ next.continuation = Some LimitReached)
+  _, _                         ↦ []
+
+turns_in : Thread × Page × List Run × Map Text Text × List StoredItem → Map Text Turn
+  thread, page, runs, roots, items ↦ fold runs empty (turns, run ↦
+      put turns (root_of roots run.id)
+          (joined (find turns (root_of roots run.id))
+              (turn_of page items (is_parked thread runs run) run)))
+
+is_parked : Thread × List Run × Run → Bool
+  thread, runs, run ↦
+      thread.has_background_work ∧ (last runs ▷ (Some newest ↦ newest.id = run.id; None ↦ False))
+
+root_of : Map Text Text × Text → Text
+  roots, run ↦ find roots run ▷ (Some root ↦ root; None ↦ run)
+
+joined : Maybe Turn × Turn → Turn
+  None, turn         ↦ turn
+  Some before, turn  ↦ turn {
+      from = before.from,
+      worked = before.worked ∨ turn.worked,
+      has_answer = before.has_answer ∨ turn.has_answer}
+
+turn_of : Page × List StoredItem × Bool × Run → Turn
+  page, items, is_parked, run ↦ Turn {
+      id = run.id,
+      engine = run.engine,
+      stage,
+      from = run.started_at,
+      until = is_moving stage ▷ (True ↦ None; False ↦ run.ended_at),
+      worked = any own (item ↦ is_work item.kind),
+      has_answer = is_answered stage,
+      now_doing = is_moving stage ▷ (True ↦ doing own; False ↦ None)}
+      where own   = keep items (item ↦ item.run_id = Some run.id),
+            stage = is_parked ∧ ¬ is_live run ▷ (True ↦ InBackground; False ↦ stage_of page run own)
+
+is_work : Kind → Bool
+  kind ↦ kind ▷ (Use {tool = _} ↦ True; Agent _ ↦ True; Plan {steps = _} ↦ True; _ ↦ False)
+
+is_moving : Stage → Bool
+  Settled _  ↦ False
+  Unsure     ↦ False
+  _          ↦ True
+
+is_answered : Stage → Bool
+  Settled Completed  ↦ True
+  InBackground       ↦ True
+  _                  ↦ False
+
+stage_of : Page × Run × List StoredItem → Stage
+  page, run, own ↦ is_live run ▷ (
+      False ↦ Settled (ending_of run);
+      True  ↦ any own (item ↦ item.status = AwaitingUser) ▷ (
+          True  ↦ WaitingOnYou;
+          False ↦ any own is_tidying ▷ (True ↦ Tidying; False ↦ newest_stage page own (last own))))
+
+ending_of : Run → Ending
+  run ↦ run.status ▷ (api.Finished ↦ Completed; api.Cancelled ↦ Halted; _ ↦ Broken)
+
+is_tidying : StoredItem → Bool
+  item ↦ item.status = Running ∧ (item.kind ▷ (Compaction {switch = _} ↦ True; _ ↦ False))
+
+newest_stage : Page × List StoredItem × Maybe StoredItem → Stage
+  page, own, Some item  ↦ item.kind ▷ (
+      Notice Safety _ ↦ CheckingSafety;
+      Message _ _     ↦ item.status = Running ∨ has page.live item.id ▷ (
+          True  ↦ Replying;
+          False ↦ busy_stage own);
+      _               ↦ busy_stage own)
+  _, _, None            ↦ Thinking
+
+busy_stage : List StoredItem → Stage
+  own ↦ doing own ▷ (Some _ ↦ Working; None ↦ Thinking)
+
+walked_by : Setting × Pass × StoredItem → Pass
+  setting, pass, item ↦ own_block setting page_turn item ▷ (
+      Some block ↦ opens_turn item ▷ (
+          True  ↦ headed_by setting (placed_by setting pass turn item.id block) opened;
+          False ↦ placed_by setting (headed_by setting pass turn) turn item.id block);
+      None       ↦ is_open setting page_turn ▷ (
+          True  ↦ within setting (headed_by setting pass page_turn) page_turn item;
+          False ↦ headed_by setting (pass {turn = page_turn}) page_turn))
+      where turn      = item.run_id ▷ (Some run ↦ Some (root_of setting.roots run); None ↦ None),
+            page_turn = turn ▷ (Some _ ↦ turn; None ↦ pass.turn),
+            opened    = turn ▷ (Some _ ↦ turn; None ↦ claimed setting item)
+
+claimed : Setting × StoredItem → Maybe Text
+  setting, item ↦
+      find_first setting.items (other ↦ other.position > item.position ∧ other.run_id ≠ None) ▷ (
+          Some other ↦ other.run_id ▷ (Some run ↦ Some (root_of setting.roots run); None ↦ None);
+          None       ↦ None)
+
+is_open : Setting × Maybe Text → Bool
+  setting, Some id  ↦ find setting.turns id ▷ (Some turn ↦ is_unfolded setting turn; None ↦ True)
+  _, None           ↦ True
+
+is_unfolded : Setting × Turn → Bool
+  setting, turn ↦ is_moving turn.stage ∧ ¬ turn.has_answer ▷ (
+      True  ↦ True;
+      False ↦ find setting.unfolded turn.id ▷ (Some is_open ↦ is_open; None ↦ ¬ turn.has_answer))
+
+own_block : Setting × Maybe Text × StoredItem → Maybe Block
+  setting, turn, item ↦ item.kind ▷ (
+      UserMessage {from_agent = Some _}    ↦ None;
+      UserMessage {text, is_steer}         ↦ is_steer ∧ item.run_id ≠ None ▷ (
+          True  ↦ None;
+          False ↦ Some (Prompted (shown text)));
+      Message text Final                   ↦ Some (Replied (said setting item text));
+      Problem problem message is_retryable ↦
+          any setting.recovered (run ↦ item.run_id = Some run) ▷ (
+              True  ↦ None;
+              False ↦ Some
+                  (Ailing (Ailment (engine_of setting turn) problem is_retryable (shown message))));
+      Notice ProviderWarning text          ↦ Some (Remarked (shown text));
+      Notice ImageUnavailable text         ↦ Some (Remarked (shown text));
+      Notice UnsupportedInput text         ↦ Some (Remarked (shown text));
+      Notice (DiskLow _) text              ↦ Some (Remarked (shown text));
+      Notice (ServerTrouble _) text        ↦ Some (Remarked (shown text));
+      Compaction {switch = _}              ↦ (turn, item.status) ▷ (
+          (Some _, Done)    ↦ None;
+          (Some _, Running) ↦ None;
+          _                 ↦ Some (Tidied False));
+      _ ↦ None)
+
+said : Setting × StoredItem × Content → Text
+  _, _, text ↦ shown text
+
+engine_of : Setting × Maybe Text → EngineId
+  setting, Some id  ↦ find setting.turns id ▷ (Some turn ↦ turn.engine; None ↦ Claude)
+  _, None           ↦ Claude
+
+shown : Content → Text
+  content ↦ inline_text content ▷ (Some text ↦ text; None ↦ "")
+
+within : Setting × Pass × Maybe Text × StoredItem → Pass
+  setting, pass, turn, item ↦ deeds_in setting.items item ▷ (
+      []    ↦ inner_block item ▷ (
+          Some block ↦ placed_by setting pass turn item.id block;
+          None       ↦ pass);
+      deeds ↦ pass.turn = turn ▷ (
+          True  ↦ pass {
+              deeds = pass.deeds ⧺ deeds,
+              first_deed = pass.deeds ▷ ([] ↦ item.id; _ ↦ pass.first_deed)};
+          False ↦ (closed setting pass) {turn, deeds, first_deed = item.id}))
+
+inner_block : StoredItem → Maybe Block
+  item ↦ item.kind ▷ (
+      Message text _              ↦ Some (Replied (shown text));
+      Plan {proposal = Some text} ↦ Some (Replied (shown text));
+      Problem _ message _         ↦ Some (Remarked (shown message));
+      Compaction {switch = _}     ↦ Some (Tidied (item.status = Running));
+      UserMessage {text}          ↦ Some (Prompted (shown text));
+      Notice _ text               ↦ Some (Remarked (shown text));
+      _                           ↦ None)
+
+closed : Setting × Pass → Pass
+  _, pass ↦ pass.deeds ▷ (
+      []    ↦ pass;
+      deeds ↦ pass {
+          deeds = [],
+          placed = Placed pass.turn (Acted (shared_kind deeds) (told_deeds deeds)) pass.first_deed
+              ∷ pass.placed})
+
+placed_by : Setting × Pass × Maybe Text × Text × Block → Pass
+  setting, pass, turn, key, block ↦
+      (closed setting pass) ▷ (shut ↦ shut {turn, placed = Placed turn block key ∷ shut.placed})
+
+headed_by : Setting × Pass × Maybe Text → Pass
+  setting, pass, Some id  ↦ (any pass.headed (known ↦ known = id), find setting.turns id) ▷ (
+      (False, Some turn) ↦ (placed_by setting pass (Some id) ("head of " ⧺ id)
+          (Headed id (title_of turn setting.now) (fold_of setting turn)))
+          {headed = id ∷ pass.headed};
+      _                  ↦ pass)
+  _, pass, None           ↦ pass
+
+fold_of : Setting × Turn → Fold
+  setting, turn ↦ (turn.has_answer ∨ ¬ is_moving turn.stage) ∧ has_steps setting turn.id ▷ (
+      True  ↦ is_unfolded setting turn ▷ (True ↦ Ajar; False ↦ Shut);
+      False ↦ Steady)
+
+has_steps : Setting × Text → Bool
+  setting, id ↦ any setting.items (item ↦
+      (item.run_id ▷ (Some run ↦ root_of setting.roots run = id; None ↦ False))
+          ∧ own_block setting (Some id) item = None)
+
+title_of : Turn × ℤ → Text
+  turn, now ↦ turn.stage ▷ (
+      Settled Halted ↦ "Stopped after " ⧺ length;
+      Settled _      ↦ (turn.worked ▷ (True ↦ "Worked for "; False ↦ "Thought for ")) ⧺ length;
+      Unsure         ↦ turn.worked ▷ (True ↦ "Worked"; False ↦ "Thought");
+      _              ↦ (turn.worked ▷ (True ↦ "Working for "; False ↦ "Thinking for ")) ⧺ length)
+      where length = elapsed ((turn.until ▷ (Some end ↦ end; None ↦ now)) - turn.from)
+
+elapsed : ℤ → Text
+  millis  ↦ "0s"   when millis < 1000
+  millis  ↦ (hours, minutes) ▷ (
+      (0, 0) ↦ seconds;
+      (0, _) ↦ decimal minutes ⧺ "m " ⧺ seconds;
+      _      ↦ decimal hours ⧺ "h " ⧺ decimal minutes ⧺ "m " ⧺ seconds)
+      where total   = millis / 1000,
+            hours   = total / 3600,
+            minutes = (total mod 3600) / 60,
+            seconds = decimal (total mod 60) ⧺ "s"
+
+ended : Setting × Page × List Run × Pass → Pass
+  setting, page, runs, pass ↦ last runs ▷ (
+      None     ↦ pass;
+      Some run ↦ find setting.turns (root_of setting.roots run.id) ▷ (
+          None      ↦ pass;
+          Some turn ↦ is_moving turn.stage ▷ (
+              False ↦ pass;
+              True  ↦ status_of page run turn ▷ (
+                  Some words ↦ placed_by setting (headed_by setting pass (Some turn.id))
+                      (Some turn.id) "status" (Waiting words);
+                  None       ↦ headed_by setting pass (Some turn.id)))))
+
+status_of : Page × Run × Turn → Maybe Text
+  page, run, turn ↦ turn.stage ▷ (
+      Thinking       ↦
+          Some (live_or page (thought_key run.id) (live_or page (status_key run.id) "Thinking"));
+      Replying       ↦ Some (live_or page (status_key run.id) "Thinking");
+      Working        ↦ Some (live_or page (status_key run.id) (turn.now_doing ▷ (
+          Some words ↦ words;
+          None       ↦ "Working")));
+      WaitingOnYou   ↦ Some (live_or page (status_key run.id) "Waiting for you");
+      CheckingSafety ↦ Some "Checking the reply for safety";
+      InBackground   ↦ Some (live_or page (status_key run.id) "Waiting on background work");
+      _              ↦ None)
+
+live_or : Page × Text × Text → Text
+  page, key, other ↦ find page.live key ▷ (
+      Some text ↦ trimmed text ▷ ("" ↦ other; words ↦ words);
+      None      ↦ other)
+
+spaced : Bool × List Placed → List Row
+  _, []                   ↦ []
+  has_more, first ∷ rest  ↦
+      Row first.key (has_more ▷ (True ↦ 24.0; False ↦ 40.0)) first.block ∷ spaced_after first rest
+
+spaced_after : Placed × List Placed → List Row
+  _, []                ↦ []
+  before, next ∷ rest  ↦ Row next.key (gap before next) next.block ∷ spaced_after next rest
+
+gap : Placed × Placed → F64
+  before, next ↦ (before.block, next.block) ▷ (
+      (Headed _ _ _, Waiting _) ↦ 12.0;
+      (_, Waiting _)            ↦ 32.0;
+      (Headed _ _ _, Acted _ _) ↦ 8.0;
+      (Headed _ _ _, Replied _) ↦ 8.0;
+      (_, Prompted _)           ↦ is_within ▷ (True ↦ 24.0; False ↦ 32.0);
+      (Prompted _, _)           ↦ 24.0;
+      _                         ↦ before.turn ≠ None ∧ next.turn ≠ None ∧ ¬ is_within ▷ (
+          True  ↦ 32.0;
+          False ↦ 24.0))
+      where is_within = before.turn ≠ None ∧ before.turn = next.turn
+
+test elapsed from "the Editor's work headers"
+  95000    ↦ "1m 35s"
+  12999    ↦ "12s"
+  3725000  ↦ "1h 2m 5s"
+  0 - 5    ↦ "0s"

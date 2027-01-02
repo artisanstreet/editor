@@ -1,0 +1,29 @@
+use client/fonts (typefaces)
+use client/forge/courier (Errand)
+use client/forge/joining (data_folder)
+use client/program (Connecting, editor, connected, ticking)
+use mac/app (Running, run)
+use std/system/environment (environment, variable)
+
+ports Editing = Running, Connecting, environment, now
+
+main : List Text → Task 𝟙 ✗ Text needs Editing
+  [fonts, ae] ⇒
+    sources   ← typefaces fonts
+    folder    ← own_folder ()
+    errands   ← mailbox ()
+    news      ← mailbox ()
+    ← post errands Load
+    messenger ← start (connected folder ae errands news)
+    clock     ← start (ticking news)
+    ← run editor sources news errands
+    ← stop clock
+    ⇒ stop messenger
+  _ ⇒ ✗ "expected the folder with fonts and the program ae"
+
+own_folder : 𝟙 → Task Text needs environment
+  () ⇒
+    known ← () @ environment
+    ! variable known "ARTISAN_EDITOR_DATA" ▷ (
+        Some folder ↦ folder;
+        None        ↦ data_folder (variable known "HOME" ▷ (Some home ↦ home; None ↦ "")))

@@ -1,0 +1,55 @@
+gives Link ⊎, Linking, linked, asked, sent, listening
+
+use std/format/json (Json)
+use std/data/bytes (lossy_text)
+use std/protocol/http as http
+use std/protocol/http (Policy, Pool, AnswerStream, Answer, HttpWrong, answer_head)
+use json (read, text_at, written)
+use serving/identity (Identity, pinned_terms)
+
+ports Linking = http.Client
+
+Link = Link {address : Text, policy : Policy}
+
+largest_answer = 64 * 1024 * 1024
+
+linked : Text × Text × Identity → Task Link ✗ Text
+  address, pin, identity ⇒
+    terms = pinned_terms identity pin
+    pool  ← http.connection_pool 6
+    ! Link address (http.defaults {most = largest_answer, terms, pool = Some pool})
+
+url_of : Link × Text → Text
+  link, path ↦ "https://" ⧺ link.address ⧺ path
+
+asked : Link × Text → Task Json ✗ Text needs Linking
+  link, path ⇒ ⇒ carried link "GET" path []
+
+sent : Link × Text × Text × Json → Task Json ✗ Text needs Linking
+  link, method, path, body ⇒ ⇒ carried link method path (bytes (written body))
+
+carried : Link × Text × Text × Array Byte → Task Json ✗ Text needs Linking
+  link, method, path, body ⇒
+    Answer status _ content ← http.ask_with link.policy method (url_of link path)
+            [("content-type", "application/json")] body
+        ▷ (✗ HttpWrong _ why ✗ why)
+    ! understood status (lossy_text content)
+
+understood : ℤ × Text → Json ✗ Text
+  status, ""    ↦ Null   when 200 ≤ status ∧ status < 300
+  status, body  ↦ read body
+      ▷ (✗ _ ✗ unreadable status)
+      ▷ (value ↦ 200 ≤ status ∧ status < 300 ▷ (
+          True  ↦ value;
+          False ✗ text_at value "message" ▷ (Some why ↦ why; None ↦ unreadable status)))
+
+unreadable : ℤ → Text
+  status ↦ "the Forge answered " ⧺ decimal status ⧺ " with something this Editor cannot read"
+
+listening : Link × Text → Task AnswerStream ✗ Text needs Linking
+  link, path ⇒
+    line        ← http.ask_stream (link.policy {most = 2^40, pool = None}) "GET" (url_of link path)
+            [("accept", "text/event-stream")] []
+        ▷ (✗ HttpWrong _ why ✗ why)
+    (status, _) = answer_head line
+    ! status = 200 ▷ (True ↦ line; False ✗ unreadable status)

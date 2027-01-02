@@ -17,7 +17,7 @@ use browsing/pairings (HeldCode, Matched, Pairing, held_code, matching, new_code
 use browsing/presentation (product_name)
 use browsing/table (Found, Guest, Letter, Query, address_of)
 use browsing/wire (HelloRequest, Notice, PairRequest, Refusal, notice_text)
-use runs/hub (Naming, fresh_id)
+use naming (Naming, fresh_id)
 
 ports Admitting = Brokering, Naming, secret_entropy
 

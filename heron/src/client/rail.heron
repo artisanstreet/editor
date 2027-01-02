@@ -1,0 +1,158 @@
+gives rail
+
+use api/engine (EngineId)
+use api/thread (Project, RunStatus, Thread, is_unread)
+use client/forge/book (Book, is_running, threads_in)
+use client/icons as icons
+use client/icons (icon, whole)
+use client/lamp (lamp)
+use client/parts (full, none, column, filling, growing, at, behind, same, pressing)
+use client/state (State, Place, Message)
+use client/theme (Tones, accent, toward, veiled)
+use client/words as words
+use colour (Colour, in_bytes)
+use element (Element, Content, Mark, Paint, Look, Slide, Hidden, Role, look, box, phrase)
+use flex (Pack)
+use geometry (Rect)
+use layout (Length, Sides, Align, Frame, frame)
+use plan (Stop)
+use std/data/list (any, flat_map, numbered)
+use std/number/float (minimum)
+use std/text/text (characters, from_characters)
+use text/paragraph (Flowing)
+use vector/drawing (Drawing)
+
+rail : Tones × State → Element Message
+  t, state ↦ box (column {width = Pixels 336.0, height = full, shrink = 0.0, clips = True}) [
+      box (frame {height = Pixels 148.0, shrink = 0.0}) [box
+          (column {pinned = Some (at 18.3 52.21), align = Centred})
+          [mark_row "AR" 23.288, mark_row "TIS" 26.24, mark_row "AN" 22.96]],
+      entry t icons.search "Search" 14.0,
+      box (frame {height = Pixels 8.0, shrink = 0.0}) [],
+      pressing (entry t icons.edit "New thread" 12.0) Renewed,
+      entry t icons.shopping_bag "Marketplace" 12.0,
+      entry t icons.device_laptop "Computers" 12.0,
+      entry t icons.usage "Usage" 12.0,
+      box (frame {height = Pixels 16.0, shrink = 0.0}) [],
+      (box (filling {width = Pixels 324.0, clips = True, flow = column.flow})
+          (flat_map
+              (numbered (keep state.book.projects (p ↦ threads_in state.book p.id ▷ (
+                  [] ↦ False;
+                  _  ↦ True))))
+              (n, project ↦ group t state (n > 0) project)))
+          {slides = Some (Slide False (fades t))},
+      box (frame {height = Pixels 76.0, shrink = 0.0, padding = Sides none (Pixels 24.0) none none})
+          [account t state.account]]
+
+mark_row : Text × F64 → Element Message
+  letters, line ↦ box (frame {height = Pixels line, pack = AtMiddle})
+      (map (characters letters) (c ↦ phrase (from_characters [c]) (words.wordmark line)))
+
+entry : Tones × Drawing × Text × F64 → Element Message
+  t, drawing, name, gap ↦ box
+      (frame {
+          height = Pixels 36.0,
+          width = full,
+          shrink = 0.0,
+          align = Centred,
+          gap = Pixels gap,
+          padding = Sides (Pixels 18.0) none (Pixels 18.0) none})
+      [icon drawing 16.0 t.muted, phrase name words.label]
+
+fades : Tones → (Hidden × (F64 × F64) → List Mark)
+  t ↦ (hidden, (width, height) ↦ [
+      Plate (Rect 0.0 0.0 width 24.0) (same 0.0) (shade t (minimum 1.0 (hidden.above / 24.0)) 0.0),
+      Plate (Rect 0.0 (height - 24.0) width 24.0) (same 0.0)
+          (shade t 0.0 (minimum 1.0 (hidden.below / 24.0)))])
+
+shade : Tones × F64 × F64 → Paint
+  t, top, low ↦ Slope (0.5, 0.0) (0.5, 1.0) (Stop 0.0 (in_bytes (veiled t.frame top)))
+      (Stop 1.0 (in_bytes (veiled t.frame low)))
+
+group : Tones × State × Bool × Project → List (Element Message)
+  t, state, is_later, project ↦ box
+          (frame {
+              height = Pixels (is_later ▷ (True ↦ 40.0; False ↦ 28.0)),
+              width = full,
+              shrink = 0.0,
+              align = Centred,
+              gap = Pixels 8.0,
+              padding = Sides (Pixels 18.0) (Pixels (is_later ▷ (True ↦ 12.0; False ↦ 0.0)))
+                  (Pixels 8.0) none})
+          [
+              icon icons.folder 16.0 t.muted,
+              box growing [phrase project.name
+                  ((words.within words.caption t.muted) {flowing = Some Trimmed})]]
+      ∷ map (numbered (threads_in state.book project.id)) (n, thread ↦ row t state (n > 0) thread)
+
+row : Tones × State × Bool × Thread → Element Message
+  t, state, is_later, thread ↦ pressing
+      (box
+          (frame {
+              height = Pixels (is_later ▷ (True ↦ 38.0; False ↦ 36.0)),
+              width = full,
+              shrink = 0.0,
+              padding = Sides none (Pixels (is_later ▷ (True ↦ 2.0; False ↦ 0.0))) none none})
+          [box
+              (growing {
+                  height = Pixels 36.0,
+                  align = Centred,
+                  padding = Sides (Pixels 18.0) none (Pixels 8.0) none})
+              ((is_here ▷ (True ↦ [glowing]; False ↦ []))
+                  ⧺ [
+                      box (frame {width = Pixels 16.0, shrink = 0.0}) [emblem t
+                          thread.config.engine],
+                      box growing [phrase (thread.title ▷ (Some title ↦ title; None ↦ "New thread"))
+                          (words.label {
+                              flowing = Some Trimmed,
+                              ink = Some (is_here ▷ (True ↦ accent t; False ↦ Solid t.text))})]]
+                  ⧺ (status t state thread ▷ (Some colour ↦ [dot colour]; None ↦ [])))])
+      (Picked thread.id)
+      where is_here = state.place ▷ (Reading id ↦ id = thread.id; Starting ↦ False),
+            glowing = (box
+                (frame {pinned = Some (at 0.0 (-3.0)), width = Pixels 44.0, height = Pixels 42.0})
+                [])
+                {content = Canvas (_ ↦ lamp)}
+
+emblem : Tones × EngineId → Element Message
+  t, Claude  ↦ whole icons.claude 12.0
+  t, _       ↦ icon icons.openai 12.0 t.text
+
+dot : Colour → Element Message
+  colour ↦ (box
+      (frame {
+          width = Pixels 6.0,
+          height = Pixels 6.0,
+          shrink = 0.0,
+          margin = Sides (Pixels 8.0) none none none})
+      [])
+      {look = (_ ↦ look {fill = Some (Solid colour), radii = same 3.0})}
+
+status : Tones × State × Thread → Maybe Colour
+  t, state, thread ↦ any state.book.waiting (item ↦ item.thread_id = thread.id) ▷ (
+      True  ↦ Some t.asking;
+      False ↦ is_running state.book thread.id ▷ (
+          True  ↦ Some t.text;
+          False ↦ thread.parked_until ▷ (
+              Some _ ↦ Some t.parked;
+              None   ↦ is_unread thread ▷ (True ↦ Some t.unread; False ↦ None))))
+
+account : Tones × Text → Element Message
+  t, name ↦ box
+      (frame {
+          width = Pixels 316.0,
+          height = Pixels 40.0,
+          margin = Sides (Pixels 8.0) none none none,
+          align = Centred,
+          gap = Pixels 10.0,
+          padding = Sides (Pixels 10.0) none (Pixels 12.0) none})
+      [
+          box
+              (frame {
+                  width = Pixels 20.0,
+                  height = Pixels 20.0,
+                  align = Centred,
+                  pack = AtMiddle,
+                  shrink = 0.0})
+              [icon icons.user 14.0 t.portrait],
+          box (growing {clips = True}) [phrase name words.label]]

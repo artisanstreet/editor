@@ -6,7 +6,8 @@ use api/failure (Failure)
 use api/refusal/setting (SettingRefusal)
 use api/setting
 use json (at, written)
-use runs/hub (Hub, Naming)
+use naming (Naming)
+use runs/hub (Hub)
 use runs/store (setting, setting_kept, settings_in)
 use store/live/store (Reading, Writing)
 use tools/arguments

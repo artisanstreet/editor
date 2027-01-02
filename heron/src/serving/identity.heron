@@ -1,5 +1,5 @@
 gives Identity ⊎, Minting, identity_minted, identity_text, identity_in, server_settings,
-    open_settings, fingerprint
+    open_settings, pinned_terms, fingerprint
 
 use std/crypto/p256 as p256
 use std/crypto/refused (Refused)
@@ -110,6 +110,25 @@ open_settings : Identity × List Text × ℤ × Array Hidden → tls.Config ✗ 
       ▷ (
           known ↦ (usual_config [] now seed) {identities = [known], protocols, older = False};
           ✗ _   ✗ "load this device's certificate and key")
+
+pinned_terms : Identity × Text → (tls.Config → tls.Config) ✗ Text
+  identity, pin ↦ identity_from [identity.certificate]
+          (private_key_from identity.key ▷ (✗ _ ✗ "load this device's certificate and key"))
+      ▷ (
+          known ↦ (usual ↦ usual {
+              identities = [known],
+              older = False,
+              schemes = usual_schemes,
+              judge = (chain, _ ↦ pinned_key pin chain)});
+          ✗ _   ✗ "load this device's certificate and key")
+
+pinned_key : Text × List (Array Byte) → tls.Key ✗ tls.NotTrusted
+  pin, chain ↦ chain ▷ (
+      leaf ∷ _ ↦ fingerprint leaf = pin ▷ (
+          True  ↦ any_key chain;
+          False ✗
+              tls.NotTrusted 42 "the Forge has another certificate than this device paired with");
+      []       ✗ tls.NotTrusted 42 "the Forge sent no certificate")
 
 any_key : List (Array Byte) → tls.Key ✗ tls.NotTrusted
   chain ↦ chain ▷ (

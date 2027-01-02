@@ -1,0 +1,168 @@
+gives sheet, seam, bubble, rounded, tab_card, edged, polar_face, ridge, outside
+
+use client/theme (Tones, rim, glint, rim_ends, glint_ends)
+use colour (Colour, in_bytes)
+use element (Mark, Paint)
+use geometry (Rect, Placing, Linear, right, bottom)
+use geometry as geometry
+use vector/brush (Brush, Step)
+use vector/drawing (Drawing, Shape, Inking)
+use vector/path (Command)
+use vector/stroke (Pen, Cap, Join)
+use std/number/float (show_float)
+use std/data/list (flat_map)
+
+bow : F64 × Bool × (F64 × F64) → Command
+  radius, sweep, to ↦ Arc (radius, radius) 0.0 False sweep to
+
+rounded : F64 × F64 × F64 × F64 → List Command
+  width, height, radius, inset ↦ [
+      Move (inset + r, inset),
+      Line (far - r, inset),
+      bow r True (far, inset + r),
+      Line (far, low - r),
+      bow r True (far - r, low),
+      Line (inset + r, low),
+      bow r True (inset, low - r),
+      Line (inset, inset + r),
+      bow r True (inset + r, inset),
+      Close]
+      where r   = radius - inset,
+            far = width - inset,
+            low = height - inset
+
+moved : List Command × F64 × F64 → List Command
+  path, x, y ↦ map path (
+      Move (a, b)           ↦ Move (a + x, b + y);
+      Line (a, b)           ↦ Line (a + x, b + y);
+      Arc r turn l s (a, b) ↦ Arc r turn l s (a + x, b + y);
+      other                 ↦ other)
+
+sheet : Rect × F64 → List Command
+  place, inset ↦ moved (rounded place.width place.height 18.4 inset) place.x place.y
+
+seam : Rect × F64 × F64 → List Command
+  place, tab, inset ↦ moved
+      [
+          Move (inset, 0.0 - rise + inset + small),
+          bow small True (inset + small, 0.0 - rise + inset),
+          Line (edge - small, 0.0 - rise + inset),
+          bow small True (edge, 0.0 - rise + inset + small),
+          Line (edge, inset - fillet),
+          bow fillet False (edge + fillet, inset),
+          Line (far - large, inset),
+          bow large True (far, inset + large),
+          Line (far, low - large),
+          bow large True (far - large, low),
+          Line (inset + large, low),
+          bow large True (inset, low - large),
+          Close]
+      place.x place.y
+      where rise   = 40.0,
+            small  = 10.4 - inset,
+            large  = 18.4 - inset,
+            fillet = 10.4 + inset,
+            edge   = tab - inset,
+            far    = place.width - inset,
+            low    = place.height - inset
+
+bubble : F64 × F64 × F64 → List Command
+  width, height, inset ↦ [
+      Move (20.0, inset),
+      Line (width - 20.0, inset),
+      bow r True (width - inset, 20.0),
+      Line (width - inset, low),
+      Cubic (out 20.0 9.0) (out 17.6 14.0) (out 14.6 16.4),
+      Cubic (x_of 11.4, low + 19.0 - inset) (x_of 14.8, low + 25.0 - 2.0 * inset) (
+          x_of 13.0,
+          low + 27.0 - 2.0 * inset),
+      Cubic (x_of 7.8, low + 27.0 - 2.0 * inset) (x_of 4.8, low + 21.0 - inset) (
+          width - 20.0,
+          low + 20.0 - inset),
+      Line (20.0, low + 20.0 - inset),
+      bow r True (inset, low),
+      Line (inset, 20.0),
+      bow r True (20.0, inset)]
+      where r     = 20.0 - inset,
+            share = r / 20.0,
+            low   = height - 27.0,
+            x_of  = (along ↦ width - 20.0 + along * share),
+            out   = (along, down ↦ (width - 20.0 + along * share, low + down * share))
+
+tab_card : F64 × F64 × F64 × F64 → List Command
+  width, height, tab, inset ↦ [
+      Move (inset, inset + small),
+      bow small True (inset + small, inset),
+      Line (edge - small, inset),
+      bow small True (edge, inset + small),
+      Line (edge, body - fillet),
+      bow fillet False (edge + fillet, body),
+      Line (far - large, body),
+      bow large True (far, body + large),
+      Line (far, low - large),
+      bow large True (far - large, low),
+      Line (inset + large, low),
+      bow large True (inset, low - large),
+      Close]
+      where small  = 10.4 - inset,
+            large  = 15.4 - inset,
+            fillet = 8.0 + inset,
+            edge   = tab - inset,
+            body   = 36.0 + inset,
+            far    = width - inset,
+            low    = height - inset
+
+edged : Tones × (F64 → List Command) → List Mark
+  t, path ↦ [Traced (path 0.5) hairline (rim t), Traced (path 1.5) hairline (glint t)]
+      where hairline = Drawn (Pen 1.0 Butt Round)
+
+outside : Rect × Rect × List Mark → List Mark
+  hole, around, marks ↦ map
+      [
+          Rect around.x around.y around.width (hole.y - around.y),
+          Rect around.x (bottom hole) around.width (bottom around - bottom hole),
+          Rect around.x hole.y (hole.x - around.x) hole.height,
+          Rect (right hole) hole.y (right around - right hole) hole.height]
+      (part ↦ Within part marks)
+
+hue : ℤ × ℤ × ℤ × F64 → Colour
+  r, g, b, alpha ↦ Srgba (float r / 255.0) (float g / 255.0) (float b / 255.0) alpha
+
+polar_face : F64 × F64 × F64 → Drawing
+  width, height, radius ↦ Drawing {
+      name = "polar " ⧺ show_float width ⧺ " " ⧺ show_float height ⧺ " " ⧺ show_float radius,
+      view = Rect 0.0 0.0 width height,
+      contained = True,
+      precision = 16.0,
+      opacity = 1.0,
+      shapes = map [light, highlight, shade] (brush ↦
+          Shape (rounded width height radius 0.0) (Filled False) brush geometry.still)}
+      where middle    = (width * 0.5, height * 1.25),
+            squash    = (height * 1.4) / (width * 1.3),
+            light     = Radiant middle middle (width * 1.3)
+                [
+                    Step 0.0 (hue 198 219 240 1.0),
+                    Step 0.25 (hue 111 155 203 1.0),
+                    Step 0.58 (hue 51 89 154 1.0),
+                    Step 0.92 (hue 29 50 112 1.0)]
+                (Placing (Linear 1.0 0.0 0.0 (1.0 / squash)) 0.0
+                    (height * 1.25 - height * 1.25 / squash)),
+            highlight = Along (0.0, 1.0) (0.0, 2.5)
+                [Step 0.0 (hue 220 236 255 0.28), Step 1.0 (hue 220 236 255 0.0)] geometry.still,
+            shade     = Along (0.0, height - 2.5) (0.0, height - 1.0)
+                [Step 0.0 (hue 0 0 0 0.0), Step 1.0 (hue 0 0 0 0.22)] geometry.still
+
+ridge : Tones × F64 × F64 × F64 → Drawing
+  t, width, height, radius ↦ Drawing {
+      name = "ridge " ⧺ show_float width ⧺ " " ⧺ show_float height ⧺ " " ⧺ show_float radius,
+      view = Rect 0.0 0.0 width height,
+      contained = True,
+      precision = 16.0,
+      opacity = 1.0,
+      shapes = [line 0.5 (rim_ends t), line 1.5 (glint_ends t)]}
+      where line = (inset, ends ↦
+                ends ▷ ((top, low) ↦
+                Shape (rounded width height radius inset) (Drawn (Pen 1.0 Butt (Miter 4.0)))
+                    (Along (0.0, inset) (0.0, height - inset)
+                        [Step 0.0 (in_bytes top), Step 1.0 (in_bytes low)] geometry.still)
+                    geometry.still))

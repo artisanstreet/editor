@@ -17,7 +17,7 @@ use outside/computers (
     Computer, Reaching, Station, called, computer_named, every_computer, only_computer, spot_in,
     spot_link, this_computer, watched)
 use outside/workspace (Workspace, name_for, project_called, workspace_in)
-use runs/hub (Naming, fresh_id)
+use naming (Naming, fresh_id)
 use runs/store (is_switched_on)
 use store/live/store (Reading)
 use store/recording (is_daemon_id)

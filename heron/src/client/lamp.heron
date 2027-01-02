@@ -1,0 +1,73 @@
+gives lamp
+
+use client/theme (white, veiled)
+use element (Mark)
+use geometry (Rect, Point)
+use geometry as geometry
+use vector/brush (Brush, Step)
+use vector/drawing (Drawing, Shape, Inking)
+use vector/path (Command)
+use std/data/list (range)
+use std/number/elementary (exp, hypotenuse)
+
+lamp : List Mark =
+    [Drafted glow (Rect 0.0 0.0 44.0 42.0), Drafted filament (Rect 0.0 0.0 44.0 42.0)]
+
+drawing : Text × List Shape → Drawing
+  name, shapes ↦ Drawing {
+      name,
+      view = Rect 0.0 0.0 44.0 42.0,
+      contained = True,
+      precision = 16.0,
+      opacity = 1.0,
+      shapes}
+
+strip : F64 × F64 × F64 × F64 → List Command
+  x, y, width, height ↦
+      [Move (x, y), Line (x + width, y), Line (x + width, y + height), Line (x, y + height), Close]
+
+filament : Drawing = drawing "filament" [Shape (strip 0.0 12.0 1.5 18.0) (Filled False)
+    (Along (0.0, 12.0) (0.0, 30.0)
+        [Step 0.0 (veiled white 0.0), Step 0.5 (veiled white 0.55), Step 1.0 (veiled white 0.0)]
+        geometry.still)
+    geometry.still]
+
+glow : Drawing = drawing "glow" (map (range 0 34) (n ↦ column (float n)))
+
+column : F64 → Shape
+  x ↦ Shape (strip x 0.0 1.0 42.0) (Filled False)
+      (Along (0.0, 0.0) (0.0, 42.0)
+          (map (range 0 14) (n ↦
+              float n / 14.0 ▷ (at ↦
+              Step at (veiled white (light (x + 0.5) * veil (x + 0.5) (at * 42.0))))))
+          geometry.still)
+      geometry.still
+
+light : F64 → F64
+  x ↦ weighed (map (range (-15) 15) (n ↦ float n * 0.5)) (step ↦ x + step < 0.0 ▷ (
+      True  ↦ 0.0;
+      False ↦ between [(0.0, 0.34), (0.28, 0.11), (0.55, 0.022), (0.78, 0.0)] ((x + step) / 44.0)))
+
+weighed : List F64 × (F64 → F64) → F64
+  steps, value ↦ total (map steps (s ↦ weight s * value s)) / total (map steps weight)
+
+weight : F64 → F64
+  step ↦ exp (0.0 - step * step / 12.5)
+
+total : List F64 → F64
+  all ↦ fold all 0.0 (a, b ↦ a + b)
+
+veil : F64 × F64 → F64
+  x, y ↦ between [(0.0, 1.0), (0.42, 0.5), (0.68, 0.1), (0.88, 0.0)] (hypotenuse across down / 30.8)
+      where across = x - 14.08,
+            down   = (y - 21.0) / 0.6545
+
+between : List (F64 × F64) × F64 → F64
+  shrinks stops, _ ↦ #stops
+  (a, low) ∷ (b, high) ∷ rest, at  ↦ at ≤ a ▷ (
+      True  ↦ low;
+      False ↦ at < b ▷ (
+          True  ↦ low + (high - low) * (at - a) / (b - a);
+          False ↦ between ((b, high) ∷ rest) at))
+  [(_, last)], _                   ↦ last
+  [], _                            ↦ 0.0

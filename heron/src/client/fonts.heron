@@ -1,0 +1,23 @@
+gives typefaces
+
+use text/typesetter (Source)
+
+files : List (Text × Text) = [
+    ("Sigurd", "sigurd-400"),
+    ("Spline Sans", "spline-sans-400"),
+    ("Spline Sans", "spline-sans-500"),
+    ("Spline Sans", "spline-sans-600"),
+    ("Spline Sans", "spline-sans-630"),
+    ("Spline Sans", "spline-sans-700"),
+    ("Spline Sans Mono", "spline-sans-mono-400"),
+    ("Spline Sans Mono", "spline-sans-mono-500"),
+    ("Spline Sans Mono", "spline-sans-mono-600")]
+
+typefaces : Text → Task (List Source) ✗ Text needs read_bytes
+  folder ⇒ ⇒ loaded folder files []
+
+loaded : Text × List (Text × Text) × List Source → Task (List Source) ✗ Text needs read_bytes
+  _, [], sources                          ⇒ ! (reverse sources)
+  folder, (family, name) ∷ rest, sources  ⇒
+    file ← (folder ⧺ "/" ⧺ name ⧺ ".ttf") @ read_bytes ▷ (✗ _ ✗ ("no font " ⧺ name))
+    ⇒ loaded folder rest (Source [family] file None ∷ sources)

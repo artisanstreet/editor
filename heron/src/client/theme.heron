@@ -1,0 +1,150 @@
+gives Mode ⊎, Tones ⊎, tones, toward, raised, veiled, glass, rim, glint, rim_ends, glint_ends,
+    accent, white, black, rest_shade, float_shade
+
+use colour (Colour, in_bytes)
+use element (Paint, Halo)
+use plan (Stop)
+use std/number/float (maximum, minimum)
+
+Mode  = Light ⊎ Dark
+Tones = Tones {
+    mode : Mode,
+    frame : Colour,
+    background : Colour,
+    surface : Colour,
+    card : Colour,
+    hover : Colour,
+    pressed : Colour,
+    line : Colour,
+    line_strong : Colour,
+    text : Colour,
+    muted : Colour,
+    faint : Colour,
+    link : Colour,
+    selection : Colour,
+    unread : Colour,
+    danger : Colour,
+    failing : Colour,
+    asking : Colour,
+    parked : Colour,
+    warning : Colour,
+    portrait : Colour}
+
+white = Oklch 1.0 0.0 0.0 1.0
+
+black = Oklch 0.0 0.0 0.0 1.0
+
+grey : F64 → Colour
+  lightness ↦ Oklch lightness 0.0 0.0 1.0
+
+under_panel : F64 × F64 × F64 → Colour
+  lightness, chroma, hue ↦ Oklch (lightness - 0.012) chroma hue 1.0
+
+tones : Mode → Tones
+  Dark   ↦ Tones {
+      mode = Dark,
+      frame = grey 0.1394,
+      background = grey 0.1757,
+      surface = grey 0.21,
+      card = grey 0.2574,
+      hover = grey 0.2484,
+      pressed = grey 0.2801,
+      line = grey 0.2484,
+      line_strong = grey 0.2801,
+      text = white,
+      muted = grey 0.709,
+      faint = grey 0.6154,
+      link = Oklch 0.676 0.075 250.22 1.0,
+      selection = Oklch 0.379 0.146 265.522 1.0,
+      unread = Oklch 0.624 0.206 255.486 1.0,
+      danger = Oklch 0.704 0.191 22.216 1.0,
+      failing = Oklch 0.577 0.245 27.325 1.0,
+      asking = Oklch 0.718 0.202 349.761 1.0,
+      parked = Oklch 0.769 0.188 70.08 1.0,
+      warning = Oklch 0.828 0.189 84.429 1.0,
+      portrait = Oklch 0.8824 0.0368 248.24 1.0}
+  Light  ↦ Tones {
+      mode = Light,
+      frame = Oklch 0.967 0.003 264.542 1.0,
+      background = Oklch 0.988 0.004 264.0 1.0,
+      surface = under_panel 0.985 0.002 247.839,
+      card = Oklch 0.967 0.003 264.542 1.0,
+      hover = under_panel 0.928 0.006 264.531,
+      pressed = under_panel 0.928 0.006 264.531,
+      line = under_panel 0.928 0.006 264.531,
+      line_strong = under_panel 0.872 0.01 258.338,
+      text = black,
+      muted = Oklch 0.47 0.03 260.0 1.0,
+      faint = Oklch 0.53 0.027 264.364 1.0,
+      link = Oklch 0.497 0.106 256.73 1.0,
+      selection = Oklch 0.932 0.032 255.585 1.0,
+      unread = Oklch 0.603 0.218 257.424 1.0,
+      danger = Oklch 0.505 0.213 27.518 1.0,
+      failing = Oklch 0.577 0.245 27.325 1.0,
+      asking = Oklch 0.592 0.249 0.584 1.0,
+      parked = Oklch 0.769 0.188 70.08 1.0,
+      warning = Oklch 0.473 0.137 46.201 1.0,
+      portrait = Oklch 0.4695 0.1143 260.44 1.0}
+
+toward : Colour × Colour × F64 → Colour
+  Oklch a b c d, Oklch x y z w, by  ↦
+      Oklch (a + (x - a) * t) (b + (y - b) * t) (from + turn * t) (d + (w - d) * t)
+      where t     = maximum 0.0 (minimum by 1.0),
+            from  = b < 1.0e-4 ▷ (True ↦ z; False ↦ c),
+            until = y < 1.0e-4 ▷ (True ↦ from; False ↦ z),
+            turn  = nearer (until - from)
+  from, _, _                        ↦ from
+
+nearer : F64 → F64
+  turn  ↦ turn - 360.0   when turn > 180.0
+  turn  ↦ turn + 360.0   when turn < -180.0
+  turn  ↦ turn
+
+veiled : Colour × F64 → Colour
+  Oklch a b c d, by  ↦ Oklch a b c (d * by)
+  Srgba a b c d, by  ↦ Srgba a b c (d * by)
+
+raised : Tones × Colour × F64 → Paint
+  t, base, strength ↦ falling (toward base t.text (strength * edge)) 0.0 base (0.38 * strength)
+      where edge = t.mode ▷ (Dark ↦ 0.04; Light ↦ 0.03)
+
+falling : Colour × F64 × Colour × F64 → Paint
+  top, from, low, until ↦
+      Slope (0.5, 0.0) (0.5, 1.0) (Stop from (in_bytes top)) (Stop until (in_bytes low))
+
+glass : Colour × Colour → Paint
+  top, low ↦ falling top 0.0 low 1.0
+
+accent : Tones → Paint
+  t ↦ t.mode ▷ (
+      Dark  ↦ sloping (Oklch 0.68 0.155 262.0 1.0) (Oklch 0.91 0.065 244.0 1.0);
+      Light ↦ sloping (Oklch 0.37 0.16 262.0 1.0) (Oklch 0.55 0.145 250.0 1.0))
+
+sloping : Colour × Colour → Paint
+  top, low ↦ Slope (0.5, 0.25) (0.5, 0.79) (Stop 0.0 top) (Stop 1.0 low)
+
+rim : Tones → Paint
+  t ↦ rim_ends t ▷ ((top, low) ↦ glass top low)
+
+glint : Tones → Paint
+  t ↦ glint_ends t ▷ ((top, low) ↦ glass top low)
+
+rim_ends : Tones → Colour × Colour
+  t ↦ t.mode ▷ (
+      Dark  ↦ (veiled black 0.4, veiled black 0.64);
+      Light ↦ (Oklch 0.21 0.034 264.665 0.1, Oklch 0.21 0.034 264.665 0.16))
+
+glint_ends : Tones → Colour × Colour
+  t ↦ t.mode ▷ (
+      Dark  ↦ (veiled white 0.18, veiled white 0.045);
+      Light ↦ (veiled white 0.92, veiled white 0.35))
+
+cast : Tones × F64 × F64 × F64 × F64 → Halo
+  t, down, blur, spread, alpha ↦ Halo (0.0, down) blur spread
+      (veiled black (t.mode ▷ (Dark ↦ alpha * 1.7; Light ↦ alpha))) False
+
+rest_shade : Tones → List Halo
+  t ↦ [cast t 1.5 4.0 (-1.0) 0.05, cast t 5.0 12.0 (-2.0) 0.06]
+
+float_shade : Tones → List Halo
+  t ↦ [cast t 2.0 5.0 (-1.0) 0.05, cast t 8.0 20.0 (-4.0) 0.07]

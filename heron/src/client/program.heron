@@ -1,0 +1,31 @@
+gives Connecting, editor, connected, ticking
+
+use client/forge/book (News)
+use client/forge/courier (Errand, Couriering, couriered)
+use client/forge/joining (Joining, joined)
+use client/shell (view)
+use client/state (State, Message, first, step)
+use session (Program)
+
+ports Connecting = Joining, Couriering
+
+editor : Program State Message Errand =
+    Program "Artisan Editor" 1518.0 900.0 first view step (_ ↦ None)
+
+connected : Text × Text × Mailbox Errand × Mailbox Message → Task 𝟙 needs Connecting
+  folder, ae, errands, news ⇒
+    link ← joined folder ae "Artisan Editor" ▷ (link ⇒ answer (Some link); ✗ why ⇒ refused news why)
+    ⇒ link ▷ (Some found ↦ couriered found errands news (told ↦ Heard told); None ↦ answer ())
+
+refused : ∀ A. Mailbox Message × Text → Task (Maybe A)
+  news, why ⇒
+    ← post news (Heard (Refused why))
+    ! None
+
+ticking : Mailbox Message → Task 𝟙 needs now, sleep
+  trust finishes
+  news  ⇒
+    at ← () @ now
+    ← post news (Ticked at)
+    ← 1000 @ sleep
+    ⇒ ticking news

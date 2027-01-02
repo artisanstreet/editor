@@ -1,11 +1,7 @@
-gives Hub ⊎, Chore ⊎, Order ⊎, Command ⊎, Outcome ⊎, Naming, Answered ⊎, answered_by, fresh_id,
-    rung, chore_given, ordered, admission, live_view, is_stopping, live_told
+gives Hub ⊎, Chore ⊎, Order ⊎, Command ⊎, Outcome ⊎, Answered ⊎, answered_by, rung, chore_given,
+    ordered, admission, live_view, is_stopping, live_told
 
-use std/data/array (folded)
 use std/format/json (Json)
-use std/id/uuid (show_uuid, uuid_v7)
-use std/number/random (xoshiro)
-use std/system/entropy
 use api/engine (EngineId)
 use api/failure (Failure)
 use api/message (SendMessage, ThreadChange)
@@ -34,8 +30,6 @@ use store/live/store (Reading, Store)
 use store/records (latest_run)
 use store/sending (Acceptance)
 use tunnel/port (Board)
-
-ports Naming = entropy, now
 
 admission = "admission"
 
@@ -99,14 +93,6 @@ Hub = Hub {
     closing : Mailbox 𝟙,
     direct_port : Board,
     machines : Machines}
-
-fresh_id : 𝟙 → Task Text needs Naming
-  () ⇒
-    seed ← 32 @ entropy
-    at   ← () @ now
-    ! uuid_v7 at (xoshiro (folded seed 0 (n, byte ↦ n * 256 + byte))) ▷ (
-        (id, _) ↦ show_uuid id;
-        ✗ _     ↦ "")
 
 rung : Hub → Task 𝟙
   hub ⇒ ⇒ post hub.dispatch ()

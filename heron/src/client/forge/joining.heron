@@ -1,0 +1,109 @@
+gives Joining, Invite ⊎, joined, data_folder
+
+use client/forge/link (Link, Linking, linked, sent)
+use files/private (Staging, stored_private)
+use json (items_at, read, text_at, written)
+use serving/identity (Identity, Minting, fingerprint, identity_in, identity_minted, identity_text)
+use std/data/bytes (lossy_text)
+use std/data/list (find_first)
+use std/encoding/base64 (from_base64)
+use std/format/json (Json)
+use std/system/process (Ended, Output, Processes, command, output_of)
+
+ports Joining = Linking, Minting, Processes, Staging, read_bytes
+
+Invite = Invite {code : Text, address : Text, pin : Text}
+Place  = Place {address : Text, pin : Text}
+
+data_folder : Text → Text
+  home ↦ home ⧺ "/Library/Application Support/Artisan Street/editor/data"
+
+joined : Text × Text × Text → Task Link ✗ Text needs Joining
+  folder, ae, device ⇒
+    identity ← own_identity folder
+    known    ← known_place folder
+    ⇒ known ▷ (
+        Some place ↦ linked place.address place.pin identity;
+        None       ↦ paired folder ae device identity)
+
+paired : Text × Text × Text × Identity → Task Link ✗ Text needs Joining
+  folder, ae, device, identity ⇒
+    Invite code address pin ← invited ae
+    link                    ← linked address pin identity
+    answer                  ←
+        sent link "POST" "/pair" (Obj [("code", Str code), ("device_name", Str device)])
+    _                       = answer
+    ← kept_place folder (Place address pin)
+    ! link
+
+known_place : Text → Task (Maybe Place) ✗ Text needs Joining
+  folder ⇒ ⇒ (folder ⧺ "/hosts.json")
+      @ read_bytes
+      ▷ (
+          content    ⇒ answer (place_in (lossy_text content));
+          ✗ NoFile _ ⇒ answer None;
+          ✗ e        ✗ explained e)
+
+place_in : Text → Maybe Place
+  content ↦ read content
+      ▷ (value ↦ Some value; ✗ _ ↦ None)
+      ▷ (Some value ↦ last_place value (text_at value "last"); None ↦ None)
+
+last_place : Json × Maybe Text → Maybe Place
+  value, last ↦ find_first (items_at value "hosts" ▷ (Some all ↦ all; None ↦ [])) (host ↦
+          last = None ∨ text_at host "id" = last)
+      ▷ (
+          Some host ↦ (text_at host "address", text_at host "fingerprint") ▷ (
+              (Some address, Some pin) ↦ Some (Place address pin);
+              _                        ↦ None);
+          None      ↦ None)
+
+kept_place : Text × Place → Task 𝟙 ✗ Text needs Joining
+  folder, place ⇒ ⇒ stored_private (folder ⧺ "/hosts.json")
+      (bytes
+          (written
+              (Obj [
+                  (
+                      "hosts",
+                      Arr [Obj [
+                          ("id", Str local),
+                          ("name", Str "This computer"),
+                          ("address", Str place.address),
+                          ("fingerprint", Str place.pin),
+                          ("kind", Obj [("type", Str local)])]]),
+                  ("last", Str local)])))
+
+local = "local"
+
+own_identity : Text → Task Identity ✗ Text needs Joining
+  folder ⇒ ⇒ folder ⧺ "/identity.json"
+      @ read_bytes
+      ▷ (content ⇒ known_identity content; ✗ NoFile _ ⇒ new_identity folder; ✗ e ✗ explained e)
+
+known_identity : Array Byte → Task Identity ✗ Text
+  content ⇒ ! identity_in (lossy_text content)
+
+new_identity : Text → Task Identity ✗ Text needs Joining
+  folder ⇒
+    identity ← identity_minted "artisan-editor" ▷ (✗ _ ✗ "this device's identity was not made")
+    ← stored_private (folder ⧺ "/identity.json") (bytes (identity_text identity))
+    ! identity
+
+invited : Text → Task Invite ✗ Text needs Joining
+  ae ⇒
+    Output ended said errors ← output_of (command [ae, "pair", "--local", "--standalone"]) []
+        ▷ (✗ _ ✗ ("the program " ⧺ ae ⧺ " did not start"))
+    ! ended ▷ (
+        Exited 0 ↦ invite_in (lossy_text said);
+        _        ✗ ("pairing with this computer's Forge failed: " ⧺ lossy_text errors))
+
+invite_in : Text → Invite ✗ Text
+  said ↦ read said
+      ▷ (✗ _ ✗ unreadable)
+      ▷ (value ↦
+          (text_at value "code", text_at value "address", text_at value "forge_certificate") ▷ (
+              (Some code, Some address, Some certificate) ↦
+                  Invite code address (fingerprint (from_base64 certificate ▷ (✗ _ ✗ unreadable)));
+              _ ✗ unreadable))
+
+unreadable = "the Forge's invitation cannot be read"

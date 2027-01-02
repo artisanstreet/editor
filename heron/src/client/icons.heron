@@ -1,0 +1,51 @@
+gives icon, whole, archive, arrow_up, chevron_down, chevron_right, paperclip, user, claude, openai,
+    device_laptop, edit, folder, search, shopping_bag, usage, copy, list_details, file_text,
+    file_pencil, file_spark, file_x, file_search, world, world_search, brain, bot_id, messages,
+    tool, target_arrow, info_circle, alert_circle, shield_lock, player_stop_filled, terminal
+
+use colour (Colour, in_bytes)
+use element (Element, Content, box)
+use layout (Length, Frame, frame)
+use vector/drawing (Drawing, tinted)
+use vector/svg (svg)
+
+use svg "client/svg/archive.svg" as archive
+use svg "client/svg/arrow-up.svg" as arrow_up
+use svg "client/svg/chevron-down.svg" as chevron_down
+use svg "client/svg/chevron-right.svg" as chevron_right
+use svg "client/svg/paperclip.svg" as paperclip
+use svg "client/svg/user.svg" as user
+use svg "client/svg/claude.svg" as claude
+use svg "client/svg/openai.svg" as openai
+use svg "client/svg/device-laptop.svg" as device_laptop
+use svg "client/svg/edit.svg" as edit
+use svg "client/svg/folder.svg" as folder
+use svg "client/svg/search.svg" as search
+use svg "client/svg/shopping-bag.svg" as shopping_bag
+use svg "client/svg/usage.svg" as usage
+use svg "client/svg/copy.svg" as copy
+use svg "client/svg/list-details.svg" as list_details
+use svg "client/svg/file-text.svg" as file_text
+use svg "client/svg/file-pencil.svg" as file_pencil
+use svg "client/svg/file-spark.svg" as file_spark
+use svg "client/svg/file-x.svg" as file_x
+use svg "client/svg/file-search.svg" as file_search
+use svg "client/svg/world.svg" as world
+use svg "client/svg/world-search.svg" as world_search
+use svg "client/svg/brain.svg" as brain
+use svg "client/svg/bot-id.svg" as bot_id
+use svg "client/svg/messages.svg" as messages
+use svg "client/svg/tool.svg" as tool
+use svg "client/svg/target-arrow.svg" as target_arrow
+use svg "client/svg/info-circle.svg" as info_circle
+use svg "client/svg/alert-circle.svg" as alert_circle
+use svg "client/svg/shield-lock.svg" as shield_lock
+use svg "client/svg/player-stop-filled.svg" as player_stop_filled
+use svg "client/svg/terminal-2.svg" as terminal
+
+icon : ∀ M. Drawing × F64 × Colour → Element M
+  drawing, size, colour ↦ whole (tinted drawing (in_bytes colour)) size
+
+whole : ∀ M. Drawing × F64 → Element M
+  drawing, size ↦ (box (frame {width = Pixels size, height = Pixels size, shrink = 0.0}) []) {
+      content = Sketch drawing}

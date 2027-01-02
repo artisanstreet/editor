@@ -1,0 +1,187 @@
+gives Errand ⊎, Couriering, couriered
+
+use api/message (SendMessage, NewThread, Steer, message_json, message_styles)
+use api/thread (Config)
+use client/forge/book (News, book_from, envelope_from, page_from)
+use client/forge/link (Link, Linking, asked, listening, sent)
+use json (read)
+use naming (Naming, fresh_id)
+use wire
+use std/data/bytes (lossy_text)
+use std/format/json (Json)
+use std/number/integer (smaller)
+use std/protocol/http (AnswerStream, HttpWrong, close_answer, next_piece)
+use std/protocol/sse as sse
+
+Errand = Load
+       ⊎ Open Text
+       ⊎ Older Text ℤ
+       ⊎ Say {thread : Text, text : Text}
+       ⊎ Begin {project : Text, config : Config, text : Text}
+       ⊎ Halt Text
+       ⊎ Seen Text ℤ
+
+ports Couriering = Linking, Naming, sleep
+
+Post M = Post {link : Link, news : Mailbox M, told : News → M}
+Watch  = Watch {since : ℤ, thread : Maybe Text, running : Maybe (Running 𝟙)}
+
+silence = 35000
+
+page_size = 60
+
+couriered : ∀ M. Link × Mailbox Errand × Mailbox M × (News → M) → Task 𝟙 needs Couriering
+  link, errands, news, told ⇒
+    ⇒ tended (Post link news told) errands (Watch 0 None None)
+
+tended : ∀ M. Post M × Mailbox Errand × Watch → Task 𝟙 needs Couriering
+  trust finishes
+  desk, errands, watch  ⇒
+    all   ← letters errands
+    watch ← each_errand desk all watch
+    ⇒ tended desk errands watch
+
+each_errand : ∀ M. Post M × List Errand × Watch → Task Watch needs Couriering
+  _, [], watch              ⇒ ! watch
+  desk, next ∷ rest, watch  ⇒
+    watch ← run_errand desk next watch
+    ⇒ each_errand desk rest watch
+
+run_errand : ∀ M. Post M × Errand × Watch → Task Watch needs Couriering
+  desk, Load, watch ⇒
+    since ← loaded desk
+    ⇒ watched desk (watch {since})
+  desk, Open thread, watch ⇒
+    _ ← start (opened desk thread)
+    ⇒ watched desk (watch {thread = Some thread})
+  desk, errand, watch ⇒
+    _ ← start (answered desk errand)
+    ! watch
+
+tell : ∀ M. Post M × News → Task 𝟙
+  desk, news ⇒ ⇒ post desk.news (desk.told news)
+
+loaded : ∀ M. Post M → Task ℤ needs Couriering
+  desk ⇒
+    found ← asked desk.link "/state?compact=true&desktop_approval=true" ▷ (
+        value ↦ state_read value;
+        ✗ why ↦ Refused why)
+    ← tell desk found
+    ! found ▷ (Loaded book ↦ book.head; _ ↦ 0)
+
+state_read : Json → News
+  value ↦ book_from value ▷ (book ↦ Loaded book; ✗ Unfit path why ↦ Refused (unfit path why))
+
+unfit : List Text × Text → Text
+  path, why ↦ "the Forge sent something this Editor cannot read: " ⧺ why ⧺ " at " ⧺ join path "."
+
+opened : ∀ M. Post M × Text → Task 𝟙 needs Couriering
+  desk, thread ⇒
+    found ← asked desk.link (transcript_path thread None) ▷ (
+        value ↦ page_from value ▷ (
+            page             ↦ Opened thread page;
+            ✗ Unfit path why ↦ Refused (unfit path why));
+        ✗ why ↦ Refused why)
+    ⇒ tell desk found
+
+transcript_path : Text × Maybe ℤ → Text
+  thread, before ↦ "/threads/" ⧺ thread ⧺ "/transcript?limit=" ⧺ decimal page_size
+      ⧺ (before ▷ (Some at ↦ "&before=" ⧺ decimal at; None ↦ ""))
+
+answered : ∀ M. Post M × Errand → Task 𝟙 needs Couriering
+  desk, errand ⇒
+    done ← carried desk errand ▷ (found ↦ found; ✗ why ↦ Some (Refused why))
+    ⇒ done ▷ (Some news ↦ tell desk news; None ↦ answer ())
+
+carried : ∀ M. Post M × Errand → Task (Maybe News) ✗ Text needs Couriering
+  desk, Older thread before ⇒
+    value ← asked desk.link (transcript_path thread (Some before))
+    ! page_from value ▷ (page ↦ Some (Earlier thread page); ✗ Unfit path why ✗ unfit path why)
+  desk, Say thread text ⇒
+    id ← fresh_id ()
+    _  ← sent desk.link "POST" ("/threads/" ⧺ thread ⧺ "/messages") (message id text)
+    ! None
+  desk, Begin project config text ⇒
+    thread ← fresh_id ()
+    _      ← sent desk.link "POST" "/threads"
+        (encoded (NewThread thread project config None None None) shape message_styles)
+    id     ← fresh_id ()
+    _      ← sent desk.link "POST" ("/threads/" ⧺ thread ⧺ "/messages") (message id text)
+    ! Some (Made thread)
+  desk, Halt thread ⇒
+    _ ← sent desk.link "POST" ("/threads/" ⧺ thread ⧺ "/cancel") (Obj [])
+    ! None
+  desk, Seen thread seq ⇒
+    _ ← sent desk.link "PATCH" ("/threads/" ⧺ thread) (Obj [("read_seq", Whole seq)])
+    ! None
+  _, _ ⇒ ! None
+
+message : Text × Text → Json
+  id, text ↦ message_json (SendMessage id text [] None None Queue)
+
+watched : ∀ M. Post M × Watch → Task Watch needs Couriering
+  desk, watch ⇒
+    ← stopped watch.running
+    line ← start (followed desk watch.since watch.thread 0)
+    ! watch {running = Some line}
+
+stopped : Maybe (Running 𝟙) → Task 𝟙
+  Some line  ⇒ ⇒ stop line
+  None       ⇒ ! ()
+
+followed : ∀ M. Post M × ℤ × Maybe Text × ℤ → Task 𝟙 needs Couriering
+  trust finishes
+  desk, since, thread, tries  ⇒
+    ← pause tries
+    heard        ← streamed desk since thread ▷ (✗ why ↦ (since, why))
+    (since, why) = heard
+    ← tell desk (Parted why)
+    ⇒ followed desk since thread (smaller (tries + 1) 6)
+
+pause : ℤ → Task 𝟙 needs sleep
+  tries ⇒ ⇒ tries ▷ (0 ↦ 0; 1 ↦ 500; 2 ↦ 1000; 3 ↦ 2000; 4 ↦ 4000; 5 ↦ 8000; _ ↦ 15000) @ sleep
+
+events_path : ℤ × Maybe Text → Text
+  since, thread ↦ "/events?since=" ⧺ decimal since ⧺ "&summary=true&deltas=true"
+      ⧺ (thread ▷ (Some id ↦ "&thread=" ⧺ id; None ↦ ""))
+
+streamed : ∀ M. Post M × ℤ × Maybe Text → Task (ℤ × Text) ✗ Text needs Couriering
+  desk, since, thread ⇒
+    line ← listening desk.link (events_path since thread)
+    ← tell desk Rejoined
+    ⇒ read_on desk line sse.reader since
+
+read_on : ∀ M. Post M × AnswerStream × sse.Reader × ℤ → Task (ℤ × Text) needs Couriering
+  trust finishes
+  desk, line, reader, since  ⇒ ⇒ next_piece line silence ▷ (
+      line, Some piece  ⇒ pieces_read desk line (sse.read_more reader piece) since;
+      line, None        ⇒ hung_up line since "the Forge ended the connection";
+      ✗ HttpWrong _ why ⇒ answer (since, why))
+
+hung_up : AnswerStream × ℤ × Text → Task (ℤ × Text) needs Linking
+  line, since, why ⇒
+    ← close_answer line
+    ! (since, why)
+
+pieces_read : ∀ M. Post M × AnswerStream × (sse.Reader × List sse.Event) × ℤ → Task (ℤ × Text)
+    needs Couriering
+  trust finishes
+  desk, line, (reader, events), since  ⇒
+    since ← each_event desk events since
+    ⇒ read_on desk line reader since
+
+each_event : ∀ M. Post M × List sse.Event × ℤ → Task ℤ needs Couriering
+  _, [], since               ⇒ ! since
+  desk, event ∷ rest, since  ⇒
+    found = event_read event.data
+    ← (found ▷ (Some news ↦ tell desk news; None ↦ answer ()))
+    ⇒ each_event desk rest (found ▷ (
+        Some (Came envelope) ↦ envelope.seq ▷ (Some seq ↦ seq; None ↦ since);
+        _                    ↦ since))
+
+event_read : Text → Maybe News
+  data ↦ read data
+      ▷ (value ↦ Some value; ✗ _ ↦ None)
+      ▷ (
+          Some value ↦ envelope_from value ▷ (found ↦ Some (Came found); ✗ _ ↦ None);
+          None       ↦ None)

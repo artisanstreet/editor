@@ -1,0 +1,35 @@
+gives plain, label, caption, prose, strong, code, wordmark, within
+
+use colour (Colour)
+use element (Lettering, Tall, Paint, inherited)
+use text/paragraph (Flowing)
+
+plain : Colour → Lettering
+  ink ↦ inherited {
+      families = Some ["Spline Sans"],
+      size = Some 14.0,
+      tall = Some (Points 20.0),
+      weight = Some 400,
+      spacing = Some (-0.04),
+      ink = Some (Solid ink)}
+
+label : Lettering = inherited {size = Some 14.0, tall = Some (Points 20.0)}
+
+caption : Lettering = inherited {size = Some 12.0, tall = Some (Points 16.0)}
+
+prose : Lettering = inherited {size = Some 16.0, tall = Some (Points 28.0), flowing = Some Folded}
+
+strong : Lettering = inherited {weight = Some 600}
+
+code : Lettering =
+    inherited {families = Some ["Spline Sans Mono"], size = Some 14.0, spacing = Some 0.0}
+
+wordmark : F64 → Lettering
+  line ↦ inherited {
+      families = Some ["Sigurd"],
+      size = Some 32.8,
+      tall = Some (Points line),
+      spacing = Some (-0.05)}
+
+within : Lettering × Colour → Lettering
+  lettering, ink ↦ lettering {ink = Some (Solid ink)}

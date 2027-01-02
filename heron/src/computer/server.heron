@@ -16,7 +16,8 @@ use json (read)
 use runs/approvals (
     Approving, Ask, CardMark, cards_cancelled, decided_by_user, allows, usual_patience)
 use item as items
-use runs/hub (Hub, Naming, fresh_id, live_view)
+use naming (Naming, fresh_id)
+use runs/hub (Hub, live_view)
 use runs/store (saved, thread_known)
 use store/live/blobs (Keeping, image_put)
 use store/live/store (Reading)

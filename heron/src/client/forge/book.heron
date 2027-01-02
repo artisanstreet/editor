@@ -1,0 +1,165 @@
+gives Book ⊎, Page ⊎, News ⊎, no_book, book_from, page_from, envelope_from, heard, turned_to,
+    is_running, threads_in, page_rows, live_text, thought_key, status_key
+
+use api/change (Change, Envelope, LiveTarget, change_styles)
+use api/listing (PendingItem, ThreadCursor, listing_styles)
+use api/page (ItemsPage, WorkSpan)
+use api/thread (Project, Run, StoredItem, Thread, is_live, thread_styles)
+use item (Status)
+use json (at, count_at)
+use wire
+use std/data/list (sorted_by)
+use std/data/map (Map, empty, entries, find, put, values)
+use std/data/map as maps
+use std/format/json (Json)
+
+Book = Book {
+    head : ℤ,
+    projects : List Project,
+    threads : Map Text Thread,
+    runs : Map Text Run,
+    waiting : List PendingItem,
+    page : Maybe Page}
+Page = Page {
+    thread : Text,
+    items : Map ℤ StoredItem,
+    runs : Map Text Run,
+    live : Map Text Text,
+    has_more : Bool,
+    is_loaded : Bool}
+News = Loaded Book
+     ⊎ Opened Text ItemsPage
+     ⊎ Earlier Text ItemsPage
+     ⊎ Came Envelope
+     ⊎ Made Text
+     ⊎ Parted Text
+     ⊎ Rejoined
+     ⊎ Refused Text
+
+Snapshot = Snapshot {
+    head : ℤ,
+    projects : List Project,
+    threads : List Thread,
+    threads_next : Maybe ThreadCursor,
+    runs : List Run,
+    waiting : List PendingItem}
+
+no_book : Book = Book 0 [] empty empty [] None
+
+book_styles : Text → Style
+  "Snapshot"  ↦ plain_style {dropped = [("waiting", Arr []), ("runs", Arr [])]}
+  name        ↦ listing_styles name
+
+book_from : Json → Book ✗ Unfit
+  value ↦ book_of (decoded value shape book_styles)
+
+book_of : Snapshot → Book
+  found ↦ Book {
+      head = found.head,
+      projects = found.projects,
+      threads = fold found.threads empty (all, thread ↦ put all thread.id thread),
+      runs = fold found.runs empty with_run,
+      waiting = found.waiting,
+      page = None}
+
+page_styles : Text → Style
+  "ItemsPage"  ↦ plain_style {dropped = [("runs", Arr []), ("work", Arr [])]}
+  name         ↦ thread_styles name
+
+page_from : Json → ItemsPage ✗ Unfit
+  value ↦ decoded value shape page_styles
+
+envelope_from : Json → Envelope ✗ Unfit
+  value ↦ Envelope (count_at value "seq") None (decoded value shape change_styles)
+
+with_run : Map Text Run × Run → Map Text Run
+  runs, run ↦ is_live run ▷ (
+      True  ↦ put runs run.thread_id run;
+      False ↦ find runs run.thread_id ▷ (
+          Some kept ↦ kept.id = run.id ▷ (True ↦ maps.drop runs run.thread_id; False ↦ runs);
+          None      ↦ runs))
+
+turned_to : Book × Text → Book
+  book, thread ↦ book {page = Some (Page thread empty empty empty False False)}
+
+heard : Book × News → Book
+  book, news ↦ news ▷ (
+      Loaded fresh        ↦ fresh {page = book.page};
+      Opened thread page  ↦ on_page book thread (p ↦
+          (filled (p {items = empty}) page) {has_more = page.more, is_loaded = True});
+      Earlier thread page ↦ on_page book thread (p ↦ (filled p page) {has_more = page.more});
+      Came envelope       ↦
+          changed (book {head = envelope.seq ▷ (Some seq ↦ seq; None ↦ book.head)}) envelope.change;
+      _                   ↦ book)
+
+on_page : Book × Text × (Page → Page) → Book
+  book, thread, change ↦ book.page ▷ (
+      Some page ↦ page.thread = thread ▷ (True ↦ book {page = Some (change page)}; False ↦ book);
+      None      ↦ book)
+
+filled : Page × ItemsPage → Page
+  page, more ↦ fold more.items
+      (page {runs = fold more.runs page.runs (runs, run ↦ put runs run.id run)}) with_item
+
+with_item : Page × StoredItem → Page
+  page, item ↦ find page.items item.position ▷ (
+      Some kept ↦ kept.seq > item.seq ▷ (True ↦ page; False ↦ next);
+      None      ↦ next)
+      where next = page {
+                items = put page.items item.position item,
+                live = item.status = Running ▷ (
+                    True  ↦ page.live;
+                    False ↦ maps.drop page.live item.id)}
+
+changed : Book × Change → Book
+  book, change ↦ change ▷ (
+      ProjectSaved project    ↦ book {
+          projects = keep book.projects (p ↦ p.id ≠ project.id)
+              ⧺ (project.is_removed ▷ (True ↦ []; False ↦ [project]))};
+      ThreadSaved thread      ↦ book {threads = put book.threads thread.id thread};
+      ThreadRemoved thread    ↦ book {threads = maps.drop book.threads thread};
+      ItemSaved item          ↦ on_page (with_waiting book item.id item.thread_id item.status)
+          item.thread_id (page ↦ with_item page item);
+      ItemState id thread s _ ↦ with_waiting book id thread s;
+      RunSaved run            ↦ on_page (book {runs = with_run book.runs run}) run.thread_id (page ↦
+          (is_live run ▷ (True ↦ page; False ↦ page {live = empty})) {
+              runs = put page.runs run.id run});
+      Live thread target text is_appended _ ↦ live_key target ▷ (
+          Some key ↦ on_page book thread (page ↦ page {
+              live = put page.live key (is_appended ▷ (
+                  True  ↦ (find page.live key ▷ (Some kept ↦ kept; None ↦ "")) ⧺ text;
+                  False ↦ text))});
+          None     ↦ book);
+      _                       ↦ book)
+
+live_key : LiveTarget → Maybe Text
+  LiveText item  ↦ Some item
+  Reasoning run  ↦ Some (thought_key run)
+  RunStatus run  ↦ Some (status_key run)
+  _              ↦ None
+
+thought_key : Text → Text
+  run ↦ "thought of " ⧺ run
+
+status_key : Text → Text
+  run ↦ "status of " ⧺ run
+
+with_waiting : Book × Text × Text × Status → Book
+  book, id, thread, status ↦ book {
+      waiting = keep book.waiting (w ↦ w.id ≠ id)
+          ⧺ (status = AwaitingUser ▷ (True ↦ [PendingItem id thread]; False ↦ []))}
+
+is_running : Book × Text → Bool
+  book, thread ↦ maps.has book.runs thread
+
+threads_in : Book × Text → List Thread
+  book, project ↦ sorted_by
+      (keep (values book.threads) (t ↦
+          t.project_id = project ∧ ¬ t.is_archived ∧ t.parent_thread_id = None))
+      (a, b ↦ a.activity_at ≥ b.activity_at)
+
+page_rows : Page → List StoredItem
+  page ↦ values page.items
+
+live_text : Page × StoredItem → Maybe Text
+  page, item ↦ item.status = Running ▷ (True ↦ find page.live item.id; False ↦ None)

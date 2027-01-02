@@ -1,0 +1,124 @@
+gives prose
+
+use client/icons as icons
+use client/icons (icon)
+use client/parts (full, none, column, growing, at, behind, same)
+use client/reply (Part, Cell, Passage, passages)
+use client/shapes (edged, rounded)
+use client/theme (Tones, accent, raised)
+use client/words as words
+use colour (Colour)
+use element (
+    Element, Content, Tall, Mark, Paint, Look, Lettering, Run, inherited, look, box, phrase)
+use geometry (Rect)
+use layout (Length, Sides, Align, Frame, frame, even)
+use markdown/leaves as leaves
+use markdown/leaves (Level)
+use std/data/list (flat_map, numbered, repeated)
+use text/paragraph (Flowing)
+
+prose : ∀ M. Tones × Text → Element M
+  t, text ↦ box (column {width = full}) (map (passages text) (p ↦ passage t p))
+
+passage : ∀ M. Tones × Passage → Element M
+  t, p ↦ box
+      (frame {
+          width = full,
+          most_width = Pixels (is_wide p ▷ (True ↦ 720.0; False ↦ 672.0)),
+          padding = Sides none (Pixels p.gap) none none})
+      (flat_map p.lists (level ↦ [marker t level]) ⧺ repeated (bar t) p.quotes ⧺ [body t p])
+
+is_wide : Passage → Bool
+  p ↦ p.kind ▷ (leaves.Code ↦ True; leaves.Row _ ↦ True; _ ↦ False)
+
+marker : ∀ M. Tones × Level → Element M
+  t, level ↦ box (frame {width = Pixels 26.0, shrink = 0.0}) (level.first ▷ (
+      True  ↦ [phrase (sign level) (words.within words.prose t.muted)];
+      False ↦ []))
+
+sign : Level → Text
+  level ↦ (level.task, level.number) ▷ (
+      (Some True, _)  ↦ "☑";
+      (Some False, _) ↦ "☐";
+      (None, Some n)  ↦ decimal n ⧺ ".";
+      (None, None)    ↦ "•")
+
+bar : ∀ M. Tones → Element M
+  t ↦ box (frame {width = Pixels 12.0, shrink = 0.0, align = Stretched}) [(box
+      (frame {width = Pixels 1.0, margin = Sides (Pixels 5.0) none none none}) [])
+      {look = (_ ↦ look {fill = Some (Solid t.faint)})}]
+
+body : ∀ M. Tones × Passage → Element M
+  t, p ↦ p.kind ▷ (
+      leaves.Code         ↦ block t (plain_text p);
+      leaves.Row is_first ↦ cells t p is_first;
+      leaves.Title        ↦ written t (titled p.size) ink p;
+      _                   ↦ written t words.prose ink p)
+      where ink = p.quotes > 0 ▷ (True ↦ t.muted; False ↦ t.text)
+
+titled : ℤ → Lettering
+  size ↦ heading size ▷ ((points, line) ↦
+      words.prose {size = Some points, tall = Some (Points line), weight = Some 630})
+
+heading : ℤ → F64 × F64
+  1  ↦ (30.0, 37.5)
+  2  ↦ (24.0, 30.0)
+  3  ↦ (20.0, 27.5)
+  _  ↦ (18.0, 24.75)
+
+written : ∀ M. Tones × Lettering × Colour × Passage → Element M
+  t, lettering, ink, p ↦ (box growing []) {
+      lettering = words.within lettering ink,
+      content = Phrase (flat_map p.cells ((Cell parts) ↦ map parts (part ↦ run t part)))}
+
+run : Tones × Part → Run
+  t, part ↦ Run part.text (linked t part (leaned part (part.code ▷ (
+      True  ↦ inherited {
+          families = Some ["Spline Sans Mono"],
+          spacing = Some 0.0,
+          weight = Some 400,
+          ink = Some (Solid t.muted)};
+      False ↦ part.strong ▷ (True ↦ words.strong; False ↦ inherited)))))
+
+leaned : Part × Lettering → Lettering
+  part, l ↦ part.leaning ▷ (True ↦ l {leaning = Some True}; False ↦ l)
+
+linked : Tones × Part × Lettering → Lettering
+  t, part, l ↦ part.link ▷ (Some _ ↦ l {weight = Some 500, ink = Some (accent t)}; None ↦ l)
+
+plain_text : Passage → Text
+  p ↦ join (flat_map p.cells ((Cell parts) ↦ map parts (part ↦ part.text))) ""
+
+block : ∀ M. Tones × Text → Element M
+  t, text ↦ box (growing {padding = even 8.0}) [
+      behind (width, height ↦
+          Plate (Rect 0.0 0.0 width height) (same 10.4) (raised t t.frame 1.0)
+              ∷ edged t (inset ↦ rounded width height 10.4 inset)),
+      (box (growing {padding = Sides none none (Pixels 40.0) none}) []) {
+          lettering = words.code {
+              tall = Some (Points 24.0),
+              flowing = Some Folded,
+              ink = Some (Solid t.text)},
+          content = Phrase [Run text inherited]},
+      box (frame {pinned = Some (Sides Auto (Pixels 16.0) (Pixels 16.0) Auto)}) [icon icons.copy
+          16.0 t.muted]]
+
+cells : ∀ M. Tones × Passage × Bool → Element M
+  t, p, is_first ↦ (box
+      (frame {grow = 1.0, width = full, padding = Sides none none none (Pixels 1.0)})
+      (map p.cells ((Cell parts) ↦
+          (box
+              (growing {
+                  basis = none,
+                  padding = Sides none (Pixels (is_first ▷ (True ↦ 0.0; False ↦ 8.0))) (Pixels 8.0)
+                      (Pixels 8.0)})
+              [])
+              {
+                  lettering = words.prose {
+                      size = Some 14.0,
+                      tall = Some (Points 24.0),
+                      weight = Some (is_first ▷ (True ↦ 600; False ↦ 400))},
+                  content = Phrase (map parts (part ↦ run t part))})))
+      {
+          content = Canvas (width, height ↦
+              [Plate (Rect 0.0 (height - 1.0) width 1.0) (same 0.0) (Solid t.line)])}

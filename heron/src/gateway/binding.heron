@@ -17,7 +17,7 @@ use places/layout (Places)
 use places/listening as listening
 use places/listening (Listen, address_recorded)
 use runs/generation/registry (Registering, Registry, members, unused_retired)
-use runs/hub (Naming, fresh_id)
+use naming (Naming, fresh_id)
 use runs/images (images_swept)
 use service/logging (Destination)
 use store/live/opening as stores

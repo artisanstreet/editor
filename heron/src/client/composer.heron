@@ -1,0 +1,137 @@
+gives composer, fade
+
+use api/engine (EngineId)
+use api/thread (Config)
+use client/icons as icons
+use client/icons (icon, whole)
+use client/parts (full, none, column, growing, behind, same, pressing)
+use client/shapes (tab_card, edged, polar_face, ridge, outside, rounded)
+use client/state (State, Place, Message, draft_here, is_busy)
+use client/theme (Tones, raised, veiled, white, float_shade)
+use client/words as words
+use colour (Colour, in_bytes)
+use element (
+    Element, Content, Tall, Mark, Paint, Look, Entry, Role, Slide, inherited, sliding, look, box,
+    phrase)
+use flex (Pack)
+use geometry (Rect, Radii, between)
+use layout (Length, Sides, Align, Frame, frame, even)
+use plan (Stop)
+use std/data/list (flat_map)
+use text/spacing (trimmed)
+use vector/drawing (Drawing, Inking)
+
+fade : Colour × F64 × F64 → Paint
+  colour, top, low ↦ Slope (0.5, 0.0) (0.5, 1.0) (Stop 0.0 (in_bytes (veiled colour top)))
+      (Stop 1.0 (in_bytes (veiled colour low)))
+
+composer : Tones × State × Maybe Config → Element Message
+  t, state, config ↦ (box (column {width = full, most_width = Pixels 768.0}) [
+      box
+          (frame {
+              height = Pixels 36.0,
+              own_align = Some Leading,
+              padding = Sides (Pixels 4.0) none (Pixels 4.0) none,
+              align = Centred})
+          [model t config],
+      box (column {padding = even 4.0}) [field t state]])
+      {
+          content = Ground (boxes, size ↦ boxes ▷ (
+              tab ∷ _ ↦ shroud t size ⧺ card_marks t tab.width size;
+              []      ↦ []))}
+
+model : Tones × Maybe Config → Element Message
+  t, config ↦ box
+      (frame {
+          height = Pixels 28.0,
+          padding = Sides (Pixels 8.0) none (Pixels 8.0) none,
+          gap = Pixels 8.0,
+          align = Centred})
+      (emblem ⧺ [phrase name words.label, icon icons.chevron_down 12.0 t.muted])
+      where emblem = config ▷ (
+                Some c ↦ [c.engine ▷ (
+                    Claude ↦ whole icons.claude 16.0;
+                    _      ↦ icon icons.openai 16.0 t.text)];
+                None   ↦ []),
+            name   = config ▷ (
+                Some c ↦ c.model ▷ (Some model ↦ model; None ↦ "No model");
+                None   ↦ "No model")
+
+shroud : Tones × (F64 × F64) → List Mark
+  t, (width, height) ↦ [
+      Plate (Rect 0.0 0.0 width (height + 22.0)) (same 0.0) (Solid t.background),
+      Plate (Rect 0.0 (-24.0) width 24.0) (same 0.0) (fade t.background 0.0 1.0)]
+
+card_marks : Tones × F64 × (F64 × F64) → List Mark
+  t, tab, (width, height) ↦ flat_map (float_shade t) (halo ↦
+          halo.offset ▷ ((_, down) ↦
+          outside body around [Glow (Rect 0.0 0.0 tab (36.0 + down)) (Radii 10.4 10.4 0.0 0.0) halo]
+              ⧺ outside (Rect 0.0 0.0 tab (36.0 + down)) around [Glow body
+                  (Radii 0.0 15.4 15.4 15.4) halo]))
+      ⧺ [Traced (tab_card width height tab 0.0) (Filled False) (raised t t.background 1.0)]
+      ⧺ edged t (inset ↦ tab_card width height tab inset)
+      where body   = Rect 0.0 36.0 width (height - 36.0),
+            around = between (-128.0) (-128.0) (width + 128.0) (height + 128.0)
+
+field : Tones × State → Element Message
+  t, state ↦ box
+      (frame {least_height = Pixels 42.0, padding = even 5.0, align = Trailing, gap = Pixels 3.0})
+      [
+          behind (width, height ↦
+              [Plate (Rect 0.0 0.0 width height) (same 11.4) (raised t t.card 1.0)]),
+          box
+              (frame {
+                  width = Pixels 32.0,
+                  height = Pixels 32.0,
+                  align = Centred,
+                  pack = AtMiddle,
+                  shrink = 0.0})
+              [icon icons.paperclip 16.0 t.muted],
+          (box
+              (growing {
+                  least_height = Pixels 32.0,
+                  most_height = Pixels 200.0,
+                  clips = True,
+                  padding = Sides (Pixels 8.0) (Pixels 4.0) (Pixels 8.0) (Pixels 4.0)})
+              [])
+              {
+                  key = Some "draft",
+                  role = TextField,
+                  slides = Some sliding,
+                  lettering = inherited {
+                      size = Some 16.0,
+                      tall = Some (Points 24.0),
+                      ink = Some (Solid t.text)},
+                  content = Field (Entry {
+                      value = draft_here state,
+                      hint = state.place ▷ (
+                          Reading _ ↦ "Reply";
+                          Starting  ↦ "What should we work on?"),
+                      hint_ink = Some (in_bytes t.muted),
+                      folds = True,
+                      edited = (text ↦ Wrote text),
+                      sent = Some Submitted})},
+          send t (trimmed (draft_here state) ≠ "") (is_busy state),
+          behind (ridge_marks t 11.4)]
+
+send : Tones × Bool × Bool → Element Message
+  t, has_draft, is_running ↦ box
+      (frame {width = Pixels 68.0, height = Pixels 32.0, shrink = 0.0, gap = Pixels 4.0})
+      [
+          behind (width, height ↦
+              [Drafted (polar_face width height 6.4) (Rect 0.0 0.0 width height)]),
+          pad icons.archive has_draft,
+          (has_draft, is_running) ▷ (
+              (False, True) ↦ pressing (pad icons.player_stop_filled True) Halted;
+              (True, _)     ↦ pressing (pad icons.arrow_up True) Submitted;
+              _             ↦ pad icons.arrow_up False),
+          behind (ridge_marks t 6.4)]
+
+ridge_marks : Tones × F64 → (F64 × F64 → List Mark)
+  t, radius ↦ (width, height ↦ [Drafted (ridge t width height radius) (Rect 0.0 0.0 width height)])
+
+pad : Drawing × Bool → Element Message
+  drawing, is_lit ↦ (box
+      (frame {width = Pixels 32.0, height = Pixels 32.0, align = Centred, pack = AtMiddle})
+      [icon drawing 16.0 white])
+      {look = (_ ↦ look {opacity = is_lit ▷ (True ↦ 1.0; False ↦ 0.5)})}

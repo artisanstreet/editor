@@ -1,0 +1,243 @@
+gives Deed ⊎, deeds_in, told_deeds, shared_kind, doing
+
+use activity (Category, GoalEvent, category)
+use api/thread (StoredItem)
+use content (inline_text)
+use item (Kind, Tool, AgentAction, Direction, SearchMode, FileOp, FileChange, Status)
+use content (Rows)
+use names (agent_label)
+use std/data/list (every, find_first)
+use std/text/text (characters, from_characters, lines, split, split_once)
+use std/text/unicode (upper)
+use text/spacing (trimmed)
+
+Deed   = Counted Category ⊎ With Verb (List (Maybe Text))
+Verb   = Spawned ⊎ Messaged ⊎ HeardFrom ⊎ WaitedFor ⊎ Stopped
+Clause = Tally Category ℤ ⊎ Named Verb (List (Maybe Text))
+
+deeds_in : List StoredItem × StoredItem → List Deed
+  all, item ↦ item.kind ▷ (
+      Agent _ ↦ [With Spawned [agent_label item]];
+      UserMessage {from_agent = Some from}            ↦ [With HeardFrom [label_of all from]];
+      Use {tool = AgentMessage _ target _ _ Sent}     ↦ [With Messaged [named all target]];
+      Use {tool = AgentMessage _ target _ _ Received} ↦ [With HeardFrom [named all target]];
+      Use {tool = Agents WaitForAgents _ []}          ↦ [With WaitedFor [None]];
+      Use {tool = Agents WaitForAgents _ targets}     ↦
+          [With WaitedFor (map targets (id ↦ label_of all id))];
+      Use {tool = Agents StopAgents _ (one ∷ more)}   ↦
+          [With Stopped (map (one ∷ more) (id ↦ label_of all id))];
+      kind ↦ category kind ▷ (Some found ↦ [Counted found]; None ↦ []))
+
+named : List StoredItem × Maybe Text → Maybe Text
+  all, Some id  ↦ label_of all id
+  _, None       ↦ None
+
+label_of : List StoredItem × Text → Maybe Text
+  all, id ↦ find_first all (item ↦ item.id = id) ▷ (Some item ↦ agent_label item; None ↦ None)
+
+told_deeds : List Deed → Text
+  deeds ↦ raised (join (map (fold deeds [] with_deed) told) ", ")
+
+raised : Text → Text
+  words ↦ characters words ▷ (
+      first ∷ rest ↦ upper (from_characters [first]) ⧺ from_characters rest;
+      []           ↦ "")
+
+with_deed : List Clause × Deed → List Clause
+  [], Counted kind                         ↦ [Tally kind (units kind)]
+  [], With verb whom                       ↦ [Named verb whom]
+  Tally known n ∷ rest, Counted kind       ↦ is_same known kind ▷ (
+      True  ↦ Tally known (n + units kind) ∷ rest;
+      False ↦ Tally known n ∷ with_deed rest (Counted kind))
+  Named known whom ∷ rest, With verb more  ↦ known = verb ▷ (
+      True  ↦ Named known (whom ⧺ more) ∷ rest;
+      False ↦ Named known whom ∷ with_deed rest (With verb more))
+  clause ∷ rest, deed                      ↦ clause ∷ with_deed rest deed
+
+is_same : Category × Category → Bool
+  MemoryRead _, MemoryRead _  ↦ True
+  a, b                        ↦ a = b
+
+units : Category → ℤ
+  MemoryRead memories  ↦ memories
+  _                    ↦ 1
+
+told : Clause → Text
+  Tally kind n     ↦ counted kind n
+  Named verb whom  ↦ verb_word verb ⧺ " " ⧺ whom_word (known whom) (#(keep whom (w ↦ w = None)))
+
+known : List (Maybe Text) → List Text
+  Some name ∷ rest  ↦ name ∷ keep (known rest) (other ↦ other ≠ name)
+  None ∷ rest       ↦ known rest
+  []                ↦ []
+
+whom_word : List Text × ℤ → Text
+  [name], 0         ↦ name
+  [], 1             ↦ "an agent"
+  names, strangers  ↦ decimal (#names + strangers) ⧺ " agents"
+
+verb_word : Verb → Text
+  Spawned    ↦ "spawned"
+  Messaged   ↦ "messaged"
+  HeardFrom  ↦ "heard from"
+  WaitedFor  ↦ "waited for"
+  Stopped    ↦ "stopped"
+
+counted : Category × ℤ → Text
+  kind, n ↦ counted_words kind ▷ ((one, before, after) ↦ n = 1 ▷ (
+      True  ↦ one;
+      False ↦ before ⧺ decimal n ⧺ after))
+
+counted_words : Category → Text × Text × Text
+  Command          ↦ ("ran a command", "ran ", " commands")
+  FileCreate       ↦ ("created a file", "created ", " files")
+  FileDelete       ↦ ("deleted a file", "deleted ", " files")
+  FileEdit         ↦ ("edited a file", "edited ", " files")
+  FileMove         ↦ ("moved a file", "moved ", " files")
+  FileRead         ↦ ("read a file", "read ", " files")
+  ImageView        ↦ ("viewed an image", "viewed ", " images")
+  FileSearch       ↦ ("searched files", "ran ", " searches")
+  FolderList       ↦ ("listed a folder", "listed ", " folders")
+  MemoryCheck      ↦ ("checked memory", "checked memory ", " times")
+  MemoryForget     ↦ ("forgot a memory", "forgot ", " memories")
+  MemoryMake       ↦ ("made a memory", "made ", " memories")
+  MemoryRead _     ↦ ("read a memory", "read ", " memories")
+  WorkflowRun      ↦ ("ran a workflow", "ran ", " workflows")
+  Messaging        ↦ ("exchanged a message", "exchanged ", " messages")
+  Subagent         ↦ ("spawned an agent", "spawned ", " agents")
+  OtherTool        ↦ ("made a tool call", "made ", " tool calls")
+  WebSearching     ↦ ("searched the web", "ran ", " web searches")
+  WebPage          ↦ ("read a web page", "read ", " web pages")
+  GoalChange goal  ↦ goal_words goal
+
+goal_words : GoalEvent → Text × Text × Text
+  GoalSet            ↦ ("set a goal", "set ", " goals")
+  GoalUpdated        ↦ ("updated the goal", "updated the goal ", " times")
+  GoalPaused         ↦ ("paused the goal", "paused the goal ", " times")
+  GoalBlocked        ↦ ("was blocked on the goal", "was blocked on the goal ", " times")
+  GoalComplete       ↦ ("completed the goal", "completed ", " goals")
+  GoalCleared        ↦ ("cleared the goal", "cleared ", " goals")
+  GoalUsageLimited   ↦
+      ("paused the goal at the usage limit", "paused the goal at the usage limit ", " times")
+  GoalBudgetLimited  ↦
+      ("paused the goal at the budget limit", "paused the goal at the budget limit ", " times")
+
+shared_kind : List Deed → Maybe Category
+  []            ↦ None
+  first ∷ rest  ↦ every rest (deed ↦ is_alike (kind_of first) (kind_of deed)) ▷ (
+      True  ↦ Some (kind_of first);
+      False ↦ None)
+
+is_alike : Category × Category → Bool
+  a, b ↦ a = b ∨ is_memory a ∧ is_memory b
+
+is_memory : Category → Bool
+  kind ↦ kind ▷ (
+      MemoryCheck  ↦ True;
+      MemoryForget ↦ True;
+      MemoryMake   ↦ True;
+      MemoryRead _ ↦ True;
+      _            ↦ False)
+
+kind_of : Deed → Category
+  Counted kind      ↦ kind
+  With Messaged _   ↦ Messaging
+  With HeardFrom _  ↦ Messaging
+  With _ _          ↦ Subagent
+
+doing : List StoredItem → Maybe Text
+  items ↦ keep items is_in_front ▷ (
+      []    ↦ None;
+      [one] ↦ Some (doing_one one);
+      many  ↦ Some
+          (shared_kind (map many (item ↦ category item.kind ▷ (
+                  Some kind ↦ Counted kind;
+                  None      ↦ Counted OtherTool)))
+              ▷ (
+                  Some Command   ↦ "Running " ⧺ decimal (#many) ⧺ " commands";
+                  Some Subagent  ↦ "Waiting on " ⧺ decimal (#many) ⧺ " agents";
+                  Some OtherTool ↦ "Making " ⧺ decimal (#many) ⧺ " tool calls";
+                  _              ↦ "Running " ⧺ decimal (#many) ⧺ " actions")))
+
+is_in_front : StoredItem → Bool
+  item ↦ item.status = Running
+      ∧ (item.kind ▷ (
+          Use {tool = Shell _ _ is_background _} ↦ ¬ is_background;
+          Use {tool = _} ↦ True;
+          Agent agent    ↦ ¬ agent.is_background;
+          _              ↦ False))
+
+doing_one : StoredItem → Text
+  item ↦ item.kind ▷ (
+      Use {tool = Shell _ _ _ _, title} ↦ first_line title "Running a command";
+      Use {tool, title}                 ↦ doing_tool tool title;
+      _                                 ↦
+          "Waiting on " ⧺ (agent_label item ▷ (Some name ↦ name; None ↦ "an agent")))
+
+first_line : Maybe Text × Text → Text
+  Some title, other  ↦ lines title ▷ (
+      line ∷ _ ↦ trimmed line = "" ▷ (True ↦ other; False ↦ line);
+      []       ↦ other)
+  None, other        ↦ other
+
+doing_tool : Tool × Maybe Text → Text
+  Read path _, _                     ↦ "Reading " ⧺ short_path path
+  ViewImage path, _                  ↦ "Viewing " ⧺ short_path path
+  Edit changes, _                    ↦ doing_edit changes
+  Search pattern path ListFiles, _   ↦
+      "Listing " ⧺ short_path (path ▷ (Some place ↦ place; None ↦ pattern))
+  Search "" (Some path) _, _         ↦ "Searching " ⧺ short_path path
+  Search "" None _, _                ↦ "Searching files"
+  Search pattern (Some path) _, _    ↦ "Searching for " ⧺ pattern ⧺ " in " ⧺ short_path path
+  Search pattern None _, _           ↦ "Searching for " ⧺ pattern
+  WebSearch query, _                 ↦ "Searching the web for " ⧺ query
+  WebFetch url, _                    ↦ "Reading " ⧺ bare_address url
+  Workflow name _ _, title           ↦
+      "Running " ⧺ first_line (title ▷ (Some t ↦ Some t; None ↦ name)) "a workflow"
+  Mcp _ tool _, _                    ↦ "Calling " ⧺ tool
+  Other "" _, title                  ↦ "Calling " ⧺ first_line title "a tool"
+  Other "tool" _, title              ↦ "Calling " ⧺ first_line title "a tool"
+  Other name _, _                    ↦ "Calling " ⧺ name
+  AgentMessage recipient _ _ _ _, _  ↦
+      "Messaging " ⧺ (recipient = "main" ▷ (True ↦ "the main agent"; False ↦ "an agent"))
+  Agents WaitForAgents _ _, _        ↦ "Waiting for agents"
+  Agents StopAgents _ _, _           ↦ "Stopping agents"
+  Agents ListAgents _ _, _           ↦ "Listing agents and sessions"
+  Shell _ _ _ _, _                   ↦ "Running a command"
+
+bare_address : Text → Text
+  url ↦ split_once url "://" ▷ (Some (_, rest) ↦ rest; None ↦ url)
+
+doing_edit : Rows FileChange → Text
+  Rows []               ↦ "Editing a file"
+  Rows [change]         ↦ edit_word change.op ⧺ " " ⧺ short_path change.path
+  Rows (change ∷ rest)  ↦ "Editing " ⧺ short_path change.path ⧺ " and " ⧺ decimal (#rest) ⧺ " more"
+  StoredRows _ count    ↦ "Editing " ⧺ decimal count ⧺ " files"
+
+edit_word : FileOp → Text
+  Add          ↦ "Creating"
+  Delete       ↦ "Deleting"
+  MovedFrom _  ↦ "Moving"
+  Modify       ↦ "Editing"
+
+most_path = 56
+
+short_path : Text → Text
+  path ↦ #(characters path) ≤ most_path ▷ (True ↦ path; False ↦ tail (reverse (split path "/")))
+
+tail : List Text → Text
+  name ∷ parent ∷ _  ↦ #(characters name) + #(characters parent) + 2 < most_path ▷ (
+      True  ↦ "…/" ⧺ parent ⧺ "/" ⧺ name;
+      False ↦ "…/" ⧺ name)
+  [name]             ↦ name
+  []                 ↦ ""
+
+test told_deeds from "the Editor's work rows"
+  [Counted FileRead, Counted FileRead, Counted Command]                        ↦
+      "Read 2 files, ran a command"
+  [Counted FileEdit, Counted Command, Counted FileEdit]                        ↦
+      "Edited 2 files, ran a command"
+  [With Spawned [Some "Pip"], Counted (MemoryRead 3), Counted (MemoryRead 1)]  ↦
+      "Spawned Pip, read 4 memories"
+  [With WaitedFor [Some "Pip", None], With WaitedFor [Some "Pip"]]             ↦
+      "Waited for 2 agents"
