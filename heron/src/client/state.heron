@@ -13,6 +13,7 @@ use client/talk/rich/handling (BlockMessage, Handling, handled, untouched)
 use client/talk/shots (keys_of)
 use client/talk/targets (Target)
 use client/calm (is_calm)
+use client/preferred (is_preferred)
 use client/asking (
     Ask, Sheet, Delivery, Verdict, blank, asks_in, ask_here, question_here, answered, ticked,
     went_back, is_last, waived, draft_key)
@@ -48,6 +49,8 @@ use client/pages/settings/state as settings
 use client/pages/usage/state as usage
 use client/entry/state as entering
 use client/entry/state (type EntryMessage)
+use client/notices/alerts (
+    Alert, Alerts, Scene, silent, begun, followed, all_withdrawn, thread_of)
 use client/notices/reach as reaches
 use client/notices/reach (type Reach)
 use client/notices/warnings (Warnings, WarningMessage, Search, Gap, quiet, warned)
@@ -77,7 +80,7 @@ use json (text_at, with_member)
 use content (Rows)
 use item (Answer, Decision)
 use models/rules (Axis)
-use std/format/json (Json)
+use std/format/json (Json, member)
 use std/data/list (flat_map, any, drop, find_first, numbered)
 use std/data/map (Map, empty, find, has, put, values)
 use std/data/map as maps
@@ -156,7 +159,8 @@ State      = State {
     reclaim : Maybe Reclaim,
     entry : entering.Entry,
     reach : Reach,
-    is_typing : Bool}
+    is_typing : Bool,
+    alerts : Alerts}
 Turning    = Stopping ⊎ Continuing
 Panel      = Outlined ⊎ Inspected
 Reveal     = ToSection ⊎ JustSeen
@@ -256,6 +260,8 @@ Message    = Heard News
            ⊎ GraceOver ℤ
            ⊎ PairingAgain
            ⊎ PairingFailed
+           ⊎ Fronted Bool
+           ⊎ Called Text
            ⊎ Warned WarningMessage
            ⊎ RollbackDismissed
            ⊎ MarksRetried
@@ -267,7 +273,7 @@ first : State = State True nobody (Obj []) no_book Starting empty nothing_kept e
     empty empty None False None 0 "" [] (Searched Complete) quiet [] None pages.first False 0 None
     None None None no_album None empty 0 utc untouched [] no_lineup None no_tools None no_mention
     None False (folds.unfolded 1518.0) [] False None None None 0.0 (0.0, 0.0) Outlined Away None
-    None entering.first reaches.here False
+    None entering.first reaches.here False silent
 
 visited : State × Page → State × List Errand
   state, page ↦ paged (state {menu = Shut}) (pages.opened state.pages state.book page)
@@ -406,14 +412,40 @@ is_busy : State → Bool
   state ↦ state.place ▷ (Reading thread ↦ is_running state.book thread; _ ↦ False)
 
 step : State × Message → State × List Errand
-  state, message ↦ carried state
+  state, message ↦ alerted state message (carried state
       (trodden state message
-          (equipped (stepped (unequipped (put_away state message) message) message)))
+          (equipped (stepped (unequipped (put_away state message) message) message))))
 
 carried : State × (State × List Errand) → State × List Errand
   before, (after, errands) ↦ before.is_typing ∧ before.place ≠ after.place ▷ (
       True  ↦ (after {writing = called_next after, calls = after.calls + 1}, errands);
       False ↦ (after, errands))
+
+alerted : State × Message × (State × List Errand) → State × List Errand
+  before, message, (after, errands) ↦ alarmed before message after ▷ ((alerts, all) ↦
+      begun alerts (after.entry.page = entering.Inside) ▷ ((alerts, first) ↦
+      (after {alerts}, errands ⧺ map (first ⧺ all) Alarm)))
+
+alarmed : State × Message × State → Alerts × List Alert
+  _, Fronted is_front, after          ↦ (after.alerts {is_front}, [])
+  _, Called _, after                  ↦ (after.alerts, [ComeForward])
+  before, Heard news, after           ↦ before.book.computer = after.book.computer ▷ (
+      True  ↦ followed after.alerts (alert_scene after) news;
+      False ↦ all_withdrawn after.alerts before.book.computer)
+  _, _, after                         ↦ (after.alerts, [])
+
+alert_scene : State → Scene
+  state ↦ Scene {
+      book = state.book,
+      watched = state.alerts.is_front ∧ ¬ state.settings ▷ (True ↦ own_thread state; False ↦ None),
+      is_wanted = is_preferred state.preferences "notifications",
+      has_assistant = runs_daemon state.pages.settings state.book,
+      continues = member state.book.settings "continue_after_restart" = Some (Flag True)}
+
+called_up : State × Text → State × List Errand
+  state, tag ↦ thread_of state.book.computer tag ▷ (
+      Some thread ↦ picked state thread;
+      None        ↦ (state, []))
 
 trodden : State × Message × (State × List Errand) → State × List Errand
   _, WentBack, after           ↦ after
@@ -436,6 +468,7 @@ gone_back : State → State × List Errand
 put_away : State × Message → State
   state, message ↦ message ▷ (
       Picked _   ↦ found;
+      Called _   ↦ found;
       Jumped _ _ ↦ found;
       Renewed    ↦ found;
       Visited _  ↦ found;
@@ -733,6 +766,8 @@ taken : State × Message → State × List Errand
           pictures_due next news ▷ ((next, more) ↦
           passages_due next ▷ ((last, texts) ↦ (last, errands ⧺ more ⧺ texts))))
   state, Picked thread                  ↦ picked state thread
+  state, Called tag                     ↦ called_up state tag
+  state, Fronted _                      ↦ (state, [])
   state, Jumped thread at               ↦ jumped state thread at
   state, Aimed at                       ↦ aimed state at
   state, Skimming cursor                ↦

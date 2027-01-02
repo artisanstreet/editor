@@ -9,6 +9,7 @@ use api/thread (Config, StoredItem, Thread, item_in, thread_styles)
 use client/album (Shot)
 use client/asking (Verdict, verdict_json)
 use client/drafts/kept (KeepErrand)
+use client/notices/alerts (Alert)
 use client/entry/changes (Call, calls_of)
 use client/entry/state (type EntryErrand, type EntryMessage)
 use client/entry/state as entry
@@ -91,6 +92,7 @@ Errand = Load
        ⊎ ForEntry EntryErrand
        ⊎ Lapse {after : ℤ, turn : ℤ}
        ⊎ PairAnew
+       ⊎ Alarm Alert
        ⊎ DismissRollback Rollback
        ⊎ CancelRestart {thread : Text, run : Text, due : ℤ}
 
