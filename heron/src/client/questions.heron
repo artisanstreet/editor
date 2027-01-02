@@ -1,0 +1,119 @@
+gives questions, answer_hint
+
+use client/asking (Ask, Sheet, Delivery, question_here, other_asks, is_last)
+use client/buttons (Weight, button, small)
+use client/icons as icons
+use client/icons (icon)
+use client/menus (line, seams, fading_name)
+use client/parts (column, full, none, growing, pressing)
+use client/shapes (pane)
+use client/state (State, Message, asks_here, sheet_of)
+use client/theme (Tones)
+use client/words as words
+use content (Content, Rows, inline_text)
+use element (Element, Slide, sliding, look, box, phrase)
+use item (Question, Choice)
+use layout (Length, Sides, Align, Frame, frame, even, spaced)
+use std/data/list (any)
+use std/data/map (find)
+use text/paragraph (Flowing)
+
+questions : Tones × State × Ask → List (Element Message)
+  t, state, ask ↦ [
+      box (column {width = full, padding = Sides (Pixels 8.0) (Pixels 8.0) (Pixels 8.0) none}) [(box
+          (spaced (column {width = full, most_height = Pixels 280.0, clips = True}) 8.0)
+          [card t state ask (sheet_of state ask), others t (other_asks (asks_here state) ask)])
+          {key = Some ("question " ⧺ ask.item), slides = Some sliding}],
+      box (column {width = full, shrink = 0.0, padding = Sides none (Pixels 4.0) none (Pixels 4.0)})
+          [seams]]
+
+card : Tones × State × Ask × Sheet → Element Message
+  t, state, ask, sheet ↦ question_here ask sheet ▷ (
+      None          ↦ box column [];
+      Some question ↦ box (spaced (column {width = full, shrink = 0.0}) 8.0)
+          ([
+                  header t question sheet is_sending,
+                  phrase (shown question.text) (words.label {flowing = Some Folded}),
+                  box (spaced (column {width = full}) 2.0)
+                      (rows t question sheet is_sending ⧺ going_on ask question sheet is_sending t)]
+              ⧺ fate t delivery))
+      where delivery   = find state.deliveries ask.item,
+            is_sending = delivery = Some Sending
+
+shown : Content → Text
+  content ↦ inline_text content ▷ (Some text ↦ text; None ↦ "")
+
+header : Tones × Question × Sheet × Bool → Element Message
+  t, question, sheet, is_sending ↦ box
+      (frame {width = full, height = Pixels 24.0, align = Centred, gap = Pixels 8.0})
+      [
+          icon icons.message_circle 12.0 t.muted,
+          box growing [phrase (question.header ▷ (Some words ↦ words; None ↦ "Question"))
+              ((words.within words.caption t.muted) {flowing = Some Trimmed})],
+          box (frame {shrink = 0.0, gap = Pixels 2.0}) (is_sending ▷ (
+              True  ↦ [];
+              False ↦ (sheet.step > 0 ▷ (True ↦ [small t icons.arrow_left SteppedBack]; False ↦ []))
+                  ⧺ [small t icons.x Waived]))]
+
+rows : Tones × Question × Sheet × Bool → List (Element Message)
+  t, question, sheet, is_sending ↦ question.options ▷ (
+      Rows options ↦
+          numbered options 1 (number, choice ↦ row t question sheet is_sending number choice);
+      _            ↦ [])
+
+numbered : List Choice × ℤ × (ℤ × Choice → Element Message) → List (Element Message)
+  shrinks all, _, _ ↦ #all
+  [], _, _                  ↦ []
+  one ∷ rest, number, draw  ↦ draw number one ∷ numbered rest (number + 1) draw
+
+row : Tones × Question × Sheet × Bool × ℤ × Choice → Element Message
+  t, question, sheet, is_sending, number, choice ↦ is_sending ▷ (
+      True  ↦ face;
+      False ↦ (pressing face (Chose choice.id)) {
+          look = (touch ↦
+              look {face = touch.hovered ∨ is_ticked ▷ (True ↦ Some (pane t 6.4); False ↦ None)})})
+      where is_ticked = any sheet.ticks (id ↦ id = choice.id),
+            marker    = question.takes_many ∧ is_ticked ▷ (
+                True  ↦ icon icons.check 16.0 t.text;
+                False ↦ phrase (decimal number) (words.within words.label t.muted)),
+            about     = choice.description ▷ (
+                Some text ↦ [phrase (shown text)
+                    ((words.within words.caption t.muted) {flowing = Some Folded})];
+                None      ↦ []),
+            face      = box
+                (frame {width = full, shrink = 0.0, padding = even 8.0, gap = Pixels 8.0})
+                [
+                    box (frame {width = Pixels 16.0, shrink = 0.0}) [marker],
+                    box (growing {flow = column.flow})
+                        (phrase choice.label (words.label {flowing = Some Folded}) ∷ about)]
+
+going_on : Ask × Question × Sheet × Bool × Tones → List (Element Message)
+  ask, question, sheet, is_sending, t ↦ question.takes_many ∧ sheet.ticks ≠ [] ∧ ¬ is_sending ▷ (
+      True  ↦ [button t Primary (is_last ask sheet ▷ (True ↦ "Send answers"; False ↦ "Next")) True
+          Continued];
+      False ↦ [])
+
+fate : Tones × Maybe Delivery → List (Element Message)
+  t, Some Sending         ↦ [phrase "Sending your answer…" (words.within words.caption t.muted)]
+  t, Some (Returned why)  ↦ [box (spaced (column {width = full}) 8.0) [
+      phrase ("Couldn't send your answer. " ⧺ why)
+          ((words.within words.caption t.danger) {flowing = Some Folded}),
+      box frame [button t Neutral "Send the answer again" True Resent]]]
+  _, _                    ↦ []
+
+others : Tones × List Ask → Element Message
+  t, asks ↦ box (spaced (column {width = full}) 2.0)
+      (map asks (ask ↦
+          line t 32.0 6.4 False
+              [icon icons.chevron_right 16.0 t.muted, fading_name (title_of ask) t.text]
+              (TurnedTo ask.item)))
+
+title_of : Ask → Text
+  ask ↦ ask.questions ▷ (question ∷ _ ↦ shown question.text; [] ↦ "Questions")
+
+answer_hint : State × Ask → Text
+  state, ask ↦ question_here ask (sheet_of state ask) ▷ (
+      Some question ↦ question.options ▷ (
+          Rows [] ↦ "Type your answer, then press Enter";
+          _       ↦ "Pick an answer above, or type your own");
+      None          ↦ "Loading question…")

@@ -2,12 +2,15 @@ gives lines
 
 use activity (Category)
 use api/engine (EngineId, display_name)
+use client/asking (Delivery)
+use client/buttons (Weight, button)
 use client/icons as icons
 use client/icons (icon)
 use client/parts (full, none, column, growing, behind, same, pressing)
 use client/shapes (bubble, edged, rounded)
 use client/state (Message)
 use client/talk/prose (prose)
+use client/talk/requests (Permit, Exchange)
 use client/talk/turns (Row, Block, Fold, Ailment)
 use client/theme (Tones, raised)
 use client/words as words
@@ -15,39 +18,46 @@ use colour (Colour)
 use element (Element, Mark, Paint, Lettering, look, box, phrase)
 use flex (Pack)
 use geometry (Rect)
-use item (ErrorKind)
+use item (ErrorKind, Decision)
 use layout (Length, Sides, Align, Frame, frame, even, spaced)
+use std/data/list (flat_map)
+use std/data/map (Map, find)
 use std/text/text (characters, from_characters)
 use text/paragraph (Flowing)
 use vector/drawing (Drawing, Inking)
 
-lines : Tones × List Row → List (Element Message)
-  t, rows ↦ map rows (row ↦
+lines : Tones × Map Text Delivery × List Row → List (Element Message)
+  t, deliveries, rows ↦ map rows (row ↦
       (box (frame {width = full, shrink = 0.0, padding = Sides none (Pixels row.gap) none none}) [block
-          t row.block])
+          t deliveries row.block])
           {key = Some row.key})
 
-block : Tones × Block → Element Message
-  t, Prompted text           ↦ prompt t text
-  t, Replied text            ↦ prose t text
-  t, Headed turn title fold  ↦ heading t turn title fold
-  t, Acted kind words        ↦ box (frame {width = full, align = Centred, gap = Pixels 4.0}) [
+block : Tones × Map Text Delivery × Block → Element Message
+  t, _, Prompted text              ↦ prompt t text
+  t, _, Replied text               ↦ prose t text
+  t, _, Headed turn title fold     ↦ heading t turn title fold
+  t, _, Acted kind words           ↦ box (frame {width = full, align = Centred, gap = Pixels 4.0}) [
       icon (picture kind) 16.0 t.muted,
       counted t words]
-  t, Ailing ailment          ↦ card t ailment
-  t, Remarked text           ↦ marked t icons.info_circle text (words.within words.label t.muted)
-  t, Tidied is_ongoing       ↦ tidied t is_ongoing
-  t, Waiting words           ↦ (phrase words ((muted t) {flowing = Some Trimmed})) {frame = growing}
+  t, _, Ailing ailment             ↦ card t ailment
+  t, _, Remarked text              ↦
+      marked t icons.info_circle text (words.within words.label t.muted)
+  t, _, Tidied is_ongoing          ↦ tidied t is_ongoing
+  t, _, Waiting words              ↦
+      (phrase words ((muted t) {flowing = Some Trimmed})) {frame = growing}
+  t, deliveries, Approving permit  ↦ permission t (find deliveries permit.item) permit
+  t, _, Discussed exchanges        ↦ discussion t exchanges
 
 muted : Tones → Lettering
   t ↦ words.within words.prose t.muted
 
 prompt : Tones × Text → Element Message
-  t, text ↦ box (frame {width = full, pack = AtEnd}) [box
-      (column {
-          most_width = Pixels 576.0,
-          padding = Sides (Pixels 16.0) (Pixels 12.0) (Pixels 16.0) (Pixels 19.0)})
-      [behind (bubble_marks t), phrase text words.prose]]
+  t, text ↦ speech t (column {most_width = Pixels 576.0}) [phrase text words.prose]
+
+speech : Tones × Frame × List (Element Message) → Element Message
+  t, place, children ↦ box (frame {width = full, pack = AtEnd}) [box
+      (place {padding = Sides (Pixels 16.0) (Pixels 12.0) (Pixels 16.0) (Pixels 19.0)})
+      (behind (bubble_marks t) ∷ children)]
 
 bubble_marks : Tones → (F64 × F64 → List Mark)
   t ↦ (width, height ↦
@@ -117,15 +127,50 @@ tidied : Tones × Bool → Element Message
       phrase (is_ongoing ▷ (True ↦ "Compacting"; False ↦ "Compacted")) (muted t),
       rule t]
 
+permission : Tones × Maybe Delivery × Permit → Element Message
+  t, delivery, permit ↦ box
+      (spaced (column {width = full, padding = even 24.0, align = Centred}) 12.0)
+      (behind (slab t) ∷ phrase permit.title (words.within words.heading t.text)
+          ∷ said permit.reason (words.label {flowing = Some Folded})
+          ⧺ said permit.command (words.command {flowing = Some Folded})
+          ⧺ said permit.about (words.label {flowing = Some Folded})
+          ⧺ said (permit.place ▷ (Some place ↦ Some ("in " ⧺ place); None ↦ None))
+              ((words.within words.label t.muted) {flowing = Some Folded})
+          ⧺ map permit.files (file ↦ phrase file (words.command {flowing = Some Folded}))
+          ⧺ [box (frame {gap = Pixels 8.0})
+              (map permit.offers ((decision, label) ↦
+                  button t (decision = AllowOnce ▷ (True ↦ Primary; False ↦ Neutral)) label
+                      (delivery ≠ Some Sending ∧ delivery ≠ Some Delivered)
+                      (Ruled permit.item decision)))]
+          ⧺ said (delivery ▷ (Some (Returned why) ↦ Some why; _ ↦ None))
+              ((words.within words.label t.danger) {flowing = Some Folded}))
+
+said : Maybe Text × Lettering → List (Element Message)
+  Some text, lettering  ↦ [phrase text lettering]
+  None, _               ↦ []
+
+slab : Tones → (F64 × F64 → List Mark)
+  t ↦ (width, height ↦
+      Plate (Rect 0.0 0.0 width height) (same 18.4) (raised t t.frame 0.55)
+          ∷ edged t (inset ↦ rounded width height 18.4 inset))
+
+discussion : Tones × List Exchange → Element Message
+  t, exchanges ↦ speech t (spaced (column {width = full, most_width = Pixels 576.0}) 12.0)
+      (map exchanges (exchange ↦
+          box (spaced (column {width = full}) 4.0)
+              (map exchange.asked (question ↦
+                      phrase question ((words.within words.label t.muted) {flowing = Some Folded}))
+                  ⧺ [phrase exchange.reply (words.within words.prose (exchange.is_skipped ▷ (
+                      True  ↦ t.muted;
+                      False ↦ t.text)))])))
+
 rule : Tones → Element Message
   t ↦ (box (growing {height = Pixels 1.0}) []) {look = (_ ↦ look {fill = Some (Solid t.line)})}
 
 card : Tones × Ailment → Element Message
   t, ailment ↦ explained ailment ▷ ((title, body) ↦
       box (frame {width = full, padding = even 16.0, gap = Pixels 8.0}) [
-          behind (width, height ↦
-              Plate (Rect 0.0 0.0 width height) (same 18.4) (raised t t.frame 0.55)
-                  ∷ edged t (inset ↦ rounded width height 18.4 inset)),
+          behind (slab t),
           icon (sign ailment.problem) 16.0 (tone t ailment.problem),
           box (spaced (growing {flow = column.flow}) 4.0) [
               phrase title (words.label {weight = Some 500, flowing = Some Folded}),

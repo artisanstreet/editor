@@ -2,6 +2,7 @@ gives view
 
 use api/thread (Config, Project, Thread)
 use client/composer (composer, fade)
+use client/forge/book (page_rows)
 use client/icons as icons
 use client/icons (icon)
 use client/parts (full, none, column, filling, cover, behind, same)
@@ -9,7 +10,7 @@ use client/rail (rail)
 use client/shapes (sheet, seam, edged)
 use client/state (State, Menu, Message, thread_here)
 use client/talk/lines (lines)
-use client/talk/turns (rows_of)
+use client/talk/turns (rows_of, opens_turn)
 use client/theme (Tones, tones, raised, rest_shade)
 use client/words as words
 use colour (in_bytes)
@@ -57,15 +58,23 @@ tab : Tones × State × Thread → Element Message
           most_width = full,
           align = Centred,
           padding = Sides (Pixels 16.0) none (Pixels 16.0) (Pixels 4.0)})
-      [
-          icon icons.folder 16.0 t.muted,
-          spaced 4.0
-              (phrase (project_name state thread.project_id) (words.within words.label t.muted)),
-          spaced 6.0 (phrase "/" (words.within words.label t.muted)),
-          spaced 6.0
-              (phrase (thread.title ▷ (Some title ↦ title; None ↦ "New thread"))
-                  (words.label {flowing = Some Trimmed})),
-          spaced 6.0 (icon icons.chevron_down 16.0 t.muted)]
+      ([
+              icon icons.folder 16.0 t.muted,
+              spaced 4.0
+                  (phrase (project_name state thread.project_id)
+                      (words.within words.label t.muted)),
+              spaced 6.0 (phrase "/" (words.within words.label t.muted)),
+              spaced 6.0
+                  (phrase (thread.title ▷ (Some title ↦ title; None ↦ "New thread"))
+                      (words.label {flowing = Some Trimmed}))]
+          ⧺ (is_outlined state ▷ (
+              True  ↦ [spaced 6.0 (icon icons.chevron_down 16.0 t.muted)];
+              False ↦ [])))
+
+is_outlined : State → Bool
+  state ↦ state.book.page ▷ (
+      Some page ↦ page.has_more ∨ #(keep (page_rows page) opens_turn) ≥ 2;
+      None      ↦ False)
 
 spaced : F64 × Element Message → Element Message
   before, element ↦ element {frame = element.frame {margin = Sides (Pixels before) none none none}}
@@ -96,7 +105,7 @@ transcript : Tones × State × Thread → Element Message
               shrink = 0.0,
               margin = Sides none (Pixels (-10.0)) none none,
               padding = Sides (Pixels 24.0) none (Pixels 24.0) (Pixels 191.0)})
-          (lines t (state.book.page ▷ (
+          (lines t state.deliveries (state.book.page ▷ (
               Some found ↦ rows_of thread found state.unfolded state.now;
               None       ↦ [])))])
       {

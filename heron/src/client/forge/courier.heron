@@ -4,6 +4,7 @@ use api/message (SendMessage, NewThread, Steer, message_json, message_styles)
 use api/page (WorkSpan)
 use api/engine (engine_name)
 use api/thread (Config, thread_styles)
+use client/asking (Verdict, verdict_json)
 use client/forge/book (News, book_from, envelope_from, page_from)
 use client/models/offers (offers_from)
 use client/forge/link (Link, Linking, asked, listening, sent)
@@ -23,6 +24,7 @@ Errand = Load
        ⊎ Say {thread : Text, text : Text, config : Maybe Config}
        ⊎ Begin {project : Text, config : Config, text : Text}
        ⊎ Halt Text
+       ⊎ Settle Text Verdict
        ⊎ Seen Text ℤ
        ⊎ Survey
        ⊎ PickProject
@@ -156,6 +158,11 @@ carried : ∀ M. Post M × Errand → Task (Maybe News) ✗ Text needs Courierin
   desk, Halt thread ⇒
     _ ← sent desk.link "POST" ("/threads/" ⧺ thread ⧺ "/cancel") (Obj [])
     ! None
+  desk, Settle item verdict ⇒
+    told ← sent desk.link "POST" ("/items/" ⧺ item ⧺ "/answer") (verdict_json verdict) ▷ (
+        _     ↦ Taken item;
+        ✗ why ↦ TurnedDown item why)
+    ! Some told
   desk, Seen thread seq ⇒
     _ ← sent desk.link "PATCH" ("/threads/" ⧺ thread) (Obj [("read_seq", Whole seq)])
     ! None

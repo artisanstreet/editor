@@ -2,7 +2,7 @@ gives icon, whole, archive, arrow_up, chevron_down, chevron_right, paperclip, us
     device_laptop, edit, folder, search, shopping_bag, usage, copy, list_details, file_text,
     file_pencil, file_spark, file_x, file_search, world, world_search, brain, bot_id, messages,
     tool, target_arrow, info_circle, alert_circle, shield_lock, player_stop_filled, terminal, check,
-    opencode, antigravity, message_circle, folder_plus
+    opencode, antigravity, message_circle, folder_plus, arrow_left, x
 
 use colour (Colour, in_bytes)
 use element (Element, Content, box)
@@ -44,6 +44,8 @@ use svg "client/svg/shield-lock.svg" as shield_lock
 use svg "client/svg/player-stop-filled.svg" as player_stop_filled
 use svg "client/svg/terminal-2.svg" as terminal
 use svg "client/svg/check.svg" as check
+use svg "client/svg/arrow-left.svg" as arrow_left
+use svg "client/svg/x.svg" as x
 use svg "client/svg/opencode.svg" as opencode
 use svg "client/svg/antigravity.svg" as antigravity
 use svg "client/svg/message-circle.svg" as message_circle

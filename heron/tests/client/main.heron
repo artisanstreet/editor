@@ -1,20 +1,23 @@
 use api/page (ItemsPage)
 use client/fonts (typefaces)
-use client/forge/book (Book, News, book_from, page_from, heard, turned_to)
+use client/asking (question_here)
+use client/forge/book (Book, News, book_from, page_from, page_rows, heard, turned_to)
 use client/forge/courier (Errand)
 use client/program (Connecting, connected)
 use client/shell (view)
 use api/engine (EngineId)
 use api/model (new_model)
 use client/models/offers (chosen_for)
+use content (Rows)
+use item (Decision, Status)
 use models/rules (Axis)
-use client/state (State, Place, Menu, Message, first, step, config_here)
+use client/state (State, Place, Menu, Message, first, step, config_here, asked_here, sheet_of)
 use json (read)
 use plan (Kind)
 use screen (Room, still)
 use stage
 use std/data/bytes (lossy_text)
-use std/data/list (find_first)
+use std/data/list (find_first, drop)
 use std/data/map (values)
 use std/format/json (Json)
 use std/number/float (read_float)
@@ -66,6 +69,12 @@ performed : Post × (Text × Text) × State → Task State ✗ Text needs Rehear
       ⇒ stepped desk state (Turned (Models (Some (Claude, id)) (Some Thinking)))
   desk, ("model", id), state         ⇒ ⇒ stepped desk state (chosen state id)
   desk, ("house", id), state         ⇒ ⇒ stepped desk state (Housed id)
+  desk, ("choose", number), state ⇒ ⇒ stepped desk state (option_at state (whole number ▷ (n ↦ n; ✗ _ ↦ 1)))
+  desk, ("continue", _), state       ⇒ ⇒ stepped desk state Continued
+  desk, ("back", _), state           ⇒ ⇒ stepped desk state SteppedBack
+  desk, ("waive", _), state          ⇒ ⇒ stepped desk state Waived
+  desk, ("allow", _), state ⇒ ⇒ ruled desk state AllowOnce
+  desk, ("deny", _), state ⇒ ⇒ ruled desk state DenyOnce
   desk, ("send", _), state           ⇒ ⇒ stepped desk state Submitted
   desk, ("new", _), state            ⇒ ⇒ stepped desk state Renewed
   desk, ("stop", _), state           ⇒ ⇒ stepped desk state Halted
@@ -73,6 +82,27 @@ performed : Post × (Text × Text) × State → Task State ✗ Text needs Rehear
     ← drawn desk.sources (Room 1200.0 900.0 1.0) state place
     ! state
   _, (name, _), _ ⇒ ✗ ("there is no step called " ⧺ name)
+
+option_at : State × ℤ → Message
+  state, number ↦ asked_here state ▷ (
+      Some ask ↦ question_here ask (sheet_of state ask) ▷ (
+          Some question ↦ question.options ▷ (
+              Rows options ↦ drop options (number - 1) ▷ (
+                  option ∷ _ ↦ Chose option.id;
+                  []         ↦ Stayed);
+              _            ↦ Stayed);
+          None          ↦ Stayed);
+      None     ↦ Stayed)
+
+ruled : Post × State × Decision → Task State ✗ Text needs Rehearsing
+  desk, state, decision ⇒
+    found = state.book.page ▷ (
+        Some page ↦ find_first (page_rows page) (item ↦ item.status = AwaitingUser);
+        None      ↦ None)
+    next = found ▷ (
+        Some item ↦ stepped desk state (Ruled item.id decision);
+        None      ↦ failed "nothing waits for permission")
+    ⇒ next
 
 chosen : State × Text → Message
   state, id ↦ Configured

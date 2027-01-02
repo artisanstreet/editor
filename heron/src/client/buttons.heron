@@ -1,0 +1,57 @@
+gives Weight ⊎, button, small
+
+use client/icons (icon)
+use client/parts (behind, same, pressing)
+use client/shapes (polar_face, ridge, pane)
+use client/state (Message)
+use client/theme (Tones, veiled, black)
+use client/words as words
+use element (Element, Mark, Paint, Halo, look, box, phrase)
+use flex (Pack)
+use geometry (Rect)
+use layout (Length, Sides, Align, Frame, frame)
+use vector/drawing (Drawing)
+
+Weight = Primary ⊎ Neutral
+
+button : Tones × Weight × Text × Bool × Message → Element Message
+  t, weight, words_on, is_ready, message ↦ is_ready ▷ (
+      True  ↦ pressing face message;
+      False ↦ face {look = (_ ↦ look {opacity = 0.5})})
+      where inset = weight ▷ (Primary ↦ 12.0; Neutral ↦ 13.0),
+            face  = box
+                (frame {
+                    height = Pixels 32.0,
+                    shrink = 0.0,
+                    align = Centred,
+                    pack = AtMiddle,
+                    padding = Sides (Pixels inset) (Pixels 0.0) (Pixels inset) (Pixels 0.0)})
+                [behind (face_marks t weight), phrase words_on (words.label {weight = Some 500})]
+
+face_marks : Tones × Weight → (F64 × F64 → List Mark)
+  t, Primary  ↦ (width, height ↦
+      map [lift 1.0 2.5 (-0.5) 0.17, lift 3.0 6.0 (-1.0) 0.136] (halo ↦
+              Glow (Rect 0.0 0.0 width height) (same 6.4) halo)
+          ⧺ [
+              Drafted (polar_face width height 6.4) (Rect 0.0 0.0 width height),
+              Drafted (ridge t width height 6.4) (Rect 0.0 0.0 width height)])
+  t, Neutral  ↦ (width, height ↦ [
+      Plate (Rect 0.0 0.0 width height) (same 6.4) (Solid t.surface),
+      Drafted (ridge t (width - 2.0) (height - 2.0) 6.4)
+          (Rect 1.0 1.0 (width - 2.0) (height - 2.0))])
+
+lift : F64 × F64 × F64 × F64 → Halo
+  down, blur, spread, alpha ↦ Halo (0.0, down) blur spread (veiled black alpha) False
+
+small : Tones × Drawing × Message → Element Message
+  t, drawing, message ↦ (pressing
+      (box
+          (frame {
+              width = Pixels 24.0,
+              height = Pixels 24.0,
+              shrink = 0.0,
+              align = Centred,
+              pack = AtMiddle})
+          [icon drawing 12.0 t.muted])
+      message)
+      {look = (touch ↦ look {face = touch.hovered ▷ (True ↦ Some (pane t 6.4); False ↦ None)})}

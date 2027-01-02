@@ -1,4 +1,4 @@
-gives plain, label, caption, hint, prose, strong, code, wordmark, within
+gives plain, label, heading, command, caption, hint, prose, strong, code, wordmark, within
 
 use colour (Colour)
 use element (Lettering, Tall, Paint, inherited)
@@ -14,6 +14,14 @@ plain : Colour → Lettering
       ink = Some (Solid ink)}
 
 label : Lettering = inherited {size = Some 14.0, tall = Some (Points 20.0)}
+
+heading : Lettering = inherited {
+    size = Some 20.0,
+    tall = Some (Points 28.0),
+    weight = Some 500,
+    flowing = Some Folded}
+
+command : Lettering = code {tall = Some (Points 24.0)}
 
 caption : Lettering = inherited {size = Some 12.0, tall = Some (Points 16.0)}
 

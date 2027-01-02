@@ -48,6 +48,8 @@ News     = Loaded Book
          ⊎ Parted Text
          ⊎ Rejoined
          ⊎ Refused Text
+         ⊎ Taken Text
+         ⊎ TurnedDown Text Text
 
 Snapshot = Snapshot {
     head : ℤ,

@@ -1,14 +1,19 @@
 gives State ⊎, Place ⊎, Menu ⊎, Message ⊎, first, step, thread_here, draft_here, config_here,
-    project_here, is_busy
+    project_here, is_busy, asks_here, asked_here, sheet_of
 
 use api/change (Change, Envelope)
 use api/engine (EngineId)
 use api/thread (Config, Thread, is_unread)
-use client/forge/book (Book, News, no_book, heard, turned_to, is_running)
+use client/asking (
+    Ask, Sheet, Delivery, Verdict, blank, asks_in, ask_here, question_here, answered, ticked,
+    went_back, is_last, waived, draft_key)
+use client/forge/book (Book, News, no_book, heard, turned_to, is_running, page_rows)
 use client/forge/courier (Errand)
 use client/models/offers (settled, opening_config)
 use client/talk/turns (missing_work)
 use client/theme (Mode)
+use content (Rows)
+use item (Answer, Decision)
 use models/rules (Axis)
 use std/data/list (any, find_first)
 use std/data/map (Map, empty, find, put)
@@ -27,6 +32,9 @@ State   = State {
     project : Maybe Text,
     menu : Menu,
     unfolded : Map Text Bool,
+    sheets : Map Text Sheet,
+    deliveries : Map Text Delivery,
+    asked : Maybe Text,
     now : ℤ,
     trouble : Maybe Text}
 Message = Heard News
@@ -43,8 +51,16 @@ Message = Heard News
         ⊎ Founded Text
         ⊎ Dismissed
         ⊎ Stayed
+        ⊎ Chose Text
+        ⊎ Continued
+        ⊎ SteppedBack
+        ⊎ Waived
+        ⊎ Resent
+        ⊎ TurnedTo Text
+        ⊎ Ruled Text Decision
 
-first : State = State Dark "Local" no_book Starting empty empty None Shut empty 0 None
+first : State =
+    State Dark "Local" no_book Starting empty empty None Shut empty empty empty None 0 None
 
 starting = "starting"
 
@@ -55,8 +71,22 @@ minute = 60 * second
 place_key : State → Text
   state ↦ state.place ▷ (Reading thread ↦ thread; Starting ↦ starting)
 
+asks_here : State → List Ask
+  state ↦ (state.place, state.book.page) ▷ (
+      (Reading _, Some page) ↦ asks_in (page_rows page) state.deliveries;
+      _                      ↦ [])
+
+asked_here : State → Maybe Ask
+  state ↦ ask_here (asks_here state) state.asked
+
+sheet_of : State × Ask → Sheet
+  state, ask ↦ find state.sheets ask.item ▷ (Some sheet ↦ sheet; None ↦ blank)
+
+writing_key : State → Text
+  state ↦ asked_here state ▷ (Some ask ↦ draft_key ask.item; None ↦ place_key state)
+
 draft_here : State → Text
-  state ↦ find state.drafts (place_key state) ▷ (Some text ↦ text; None ↦ "")
+  state ↦ find state.drafts (writing_key state) ▷ (Some text ↦ text; None ↦ "")
 
 thread_here : State → Maybe Thread
   state ↦ state.place ▷ (Reading thread ↦ find state.book.threads thread; Starting ↦ None)
@@ -104,10 +134,12 @@ taken : State × Message → State × List Errand
           trouble = None},
       [Open thread])
   state, Renewed                ↦ (state {place = Starting, menu = Shut, trouble = None}, [])
-  state, Wrote text             ↦ (state {drafts = put state.drafts (place_key state) text}, [])
+  state, Wrote text             ↦ (state {drafts = put state.drafts (writing_key state) text}, [])
   state, Submitted              ↦ trimmed (draft_here state) ▷ (
       ""   ↦ (state, []);
-      text ↦ submitted state text)
+      text ↦ asked_here state ▷ (
+          Some ask ↦ replied state ask (Typed text);
+          None     ↦ submitted state text))
   state, Halted                 ↦ (
       state,
       state.place ▷ (Reading thread ↦ [Halt thread]; Starting ↦ []))
@@ -120,6 +152,54 @@ taken : State × Message → State × List Errand
   state, Founded path           ↦ (state, [Found path])
   state, Dismissed              ↦ (state {menu = Shut}, [])
   state, Stayed                 ↦ (state, [])
+  state, Chose id               ↦ asked_here state ▷ (
+      Some ask ↦ chosen state ask id;
+      None     ↦ (state, []))
+  state, Continued              ↦ asked_here state ▷ (
+      Some ask ↦ (sheet_of state ask).ticks ▷ (
+          []  ↦ (state, []);
+          ids ↦ replied state ask (Chosen (Rows ids)));
+      None     ↦ (state, []))
+  state, SteppedBack            ↦ asked_here state ▷ (
+      Some ask ↦ went_back (sheet_of state ask) ▷ ((sheet, text) ↦
+          ((with_sheet state ask sheet) {drafts = put state.drafts (draft_key ask.item) text}, []));
+      None     ↦ (state, []))
+  state, Waived                 ↦ asked_here state ▷ (
+      Some ask ↦ posted state ask (waived ask (sheet_of state ask));
+      None     ↦ (state, []))
+  state, Resent                 ↦ asked_here state ▷ (
+      Some ask ↦ posted state ask (sheet_of state ask);
+      None     ↦ (state, []))
+  state, TurnedTo item          ↦ (state {asked = Some item}, [])
+  state, Ruled item decision    ↦ sending state item (Decided decision)
+
+with_sheet : State × Ask × Sheet → State
+  state, ask, sheet ↦ state {sheets = put state.sheets ask.item sheet}
+
+chosen : State × Ask × Text → State × List Errand
+  state, ask, id ↦ question_here ask sheet ▷ (
+      Some question ↦ question.takes_many ▷ (
+          True  ↦ (with_sheet state ask (ticked sheet id), []);
+          False ↦ replied state ask (Chosen (Rows [id])));
+      None          ↦ (state, []))
+      where sheet = sheet_of state ask
+
+replied : State × Ask × Answer → State × List Errand
+  state, ask, answer ↦ is_last ask before ▷ (
+      True  ↦ posted cleared ask after;
+      False ↦ (with_sheet cleared ask after, []))
+      where before  = sheet_of state ask,
+            after   = answered ask before answer,
+            cleared = state {drafts = maps.drop state.drafts (draft_key ask.item)}
+
+posted : State × Ask × Sheet → State × List Errand
+  state, ask, sheet ↦ sending (with_sheet state ask sheet) ask.item (Replies sheet.written)
+
+sending : State × Text × Verdict → State × List Errand
+  state, item, verdict ↦ find state.deliveries item ▷ (
+      Some Sending ↦ (state, []);
+      _            ↦
+          (state {deliveries = put state.deliveries item Sending}, [Settle item verdict]))
 
 submitted : State × Text → State × List Errand
   state, text ↦ state.place ▷ (
@@ -141,6 +221,10 @@ told : State × News → State × List Errand
           project = Some project.id,
           book = heard state.book (Came (Envelope None None (ProjectSaved project)))},
       [])
+  state, Taken item                  ↦
+      (state {deliveries = put state.deliveries item Delivered}, [])
+  state, TurnedDown item why         ↦
+      (state {deliveries = put state.deliveries item (Returned why)}, [])
   state, Refused why                 ↦ (state {trouble = Some why}, [])
   state, Loaded _                    ↦ (state {trouble = None}, [])
   state, Rejoined                    ↦ (state {trouble = None}, [])

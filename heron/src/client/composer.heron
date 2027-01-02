@@ -1,12 +1,14 @@
 gives composer, fade
 
+use client/asking (Ask, Delivery)
 use client/icons as icons
 use client/icons (icon, whole)
 use client/parts (full, none, column, growing, behind, same, pressing)
 use client/shapes (tab_card, edged, polar_face, ridge, outside, rounded)
 use client/models/menu (models_menu, model_trigger)
 use client/projects (projects_menu, project_trigger)
-use client/state (State, Place, Menu, Message, draft_here, config_here, is_busy)
+use client/questions (questions, answer_hint)
+use client/state (State, Place, Menu, Message, draft_here, config_here, is_busy, asked_here)
 use client/theme (Tones, raised, veiled, white, float_shade)
 use client/words as words
 use colour (Colour, in_bytes)
@@ -18,6 +20,7 @@ use geometry (Rect, Radii, between)
 use layout (Length, Sides, Align, Frame, frame, even)
 use plan (Stop)
 use std/data/list (flat_map)
+use std/data/map (find)
 use text/paragraph (Flowing)
 use text/spacing (trimmed)
 use vector/drawing (Drawing, Inking)
@@ -80,52 +83,84 @@ card_marks : Tones × F64 × (F64 × F64) → List Mark
             around = between (-128.0) (-128.0) (width + 128.0) (height + 128.0)
 
 field : Tones × State → Element Message
-  t, state ↦ box
-      (frame {least_height = Pixels 42.0, padding = even 5.0, align = Trailing, gap = Pixels 3.0})
-      [
-          behind (width, height ↦
-              [Plate (Rect 0.0 0.0 width height) (same 11.4) (raised t t.card 1.0)]),
-          box
-              (frame {
-                  width = Pixels 32.0,
-                  height = Pixels 32.0,
-                  align = Centred,
-                  pack = AtMiddle,
-                  shrink = 0.0})
-              [icon icons.paperclip 16.0 t.muted],
-          (box
-              (growing {
-                  least_height = Pixels 32.0,
-                  most_height = Pixels 200.0,
-                  clips = True,
-                  padding = Sides (Pixels 8.0) (Pixels 4.0) (Pixels 8.0) (Pixels 4.0)})
-              [])
-              {
-                  key = Some "draft",
-                  role = TextField,
-                  slides = Some sliding,
-                  lettering = inherited {
-                      size = Some 16.0,
-                      tall = Some (Points 24.0),
-                      ink = Some (Solid t.text)},
-                  content = Field (Entry {
-                      value = draft_here state,
-                      hint = state.place ▷ (
-                          Reading _ ↦ "Reply";
-                          Starting  ↦ "What should we work on?"),
-                      hint_ink = Some (in_bytes t.muted),
-                      folds = True,
-                      edited = (text ↦ Wrote text),
-                      sent = Some Submitted})},
-          send t (trimmed (draft_here state) ≠ "") (is_busy state),
-          behind (ridge_marks t 11.4)]
+  t, state ↦ asked_here state ▷ (
+      None     ↦ box
+          (frame {
+              least_height = Pixels 42.0,
+              padding = even 5.0,
+              align = Trailing,
+              gap = Pixels 3.0})
+          [
+              plate t,
+              box
+                  (frame {
+                      width = Pixels 32.0,
+                      height = Pixels 32.0,
+                      align = Centred,
+                      pack = AtMiddle,
+                      shrink = 0.0})
+                  [icon icons.paperclip 16.0 t.muted],
+              entry t state (state.place ▷ (
+                  Reading _ ↦ "Reply";
+                  Starting  ↦ "What should we work on?")),
+              send t (trimmed (draft_here state) ≠ "") (is_busy state),
+              behind (ridge_marks t 11.4)];
+      Some ask ↦ box (column {padding = even 2.0})
+          (plate t ∷ questions t state ask
+              ⧺ [
+                  box
+                      (frame {
+                          width = full,
+                          least_height = Pixels 38.0,
+                          align = Trailing,
+                          gap = Pixels 13.0,
+                          padding = Sides (Pixels 2.0) (Pixels 3.0) (Pixels 3.0) (Pixels 3.0)})
+                      [entry t state (answer_hint state ask), reply_key t state ask],
+                  behind (ridge_marks t 11.4)]))
+
+plate : Tones → Element Message
+  t ↦ behind (width, height ↦ [Plate (Rect 0.0 0.0 width height) (same 11.4) (raised t t.card 1.0)])
+
+entry : Tones × State × Text → Element Message
+  t, state, hint ↦ (box
+      (growing {
+          least_height = Pixels 32.0,
+          most_height = Pixels 200.0,
+          clips = True,
+          padding = Sides (Pixels 8.0) (Pixels 4.0) (Pixels 8.0) (Pixels 4.0)})
+      [])
+      {
+          key = Some "draft",
+          role = TextField,
+          slides = Some sliding,
+          lettering =
+              inherited {size = Some 16.0, tall = Some (Points 24.0), ink = Some (Solid t.text)},
+          content = Field (Entry {
+              value = draft_here state,
+              hint,
+              hint_ink = Some (in_bytes t.muted),
+              folds = True,
+              edited = (text ↦ Wrote text),
+              sent = Some Submitted})}
+
+reply_key : Tones × State × Ask → Element Message
+  t, state, ask ↦ box (frame {width = Pixels 32.0, height = Pixels 32.0, shrink = 0.0}) [
+      polar,
+      is_ready ▷ (
+          True  ↦ pressing (pad icons.arrow_up True) Submitted;
+          False ↦ pad icons.arrow_up False),
+      behind (ridge_marks t 6.4)]
+      where is_ready =
+                trimmed (draft_here state) ≠ "" ∧ find state.deliveries ask.item ≠ Some Sending
+
+polar : Element Message =
+    behind (width, height ↦ [Drafted (polar_face width height 6.4) (Rect 0.0 0.0 width height)])
 
 send : Tones × Bool × Bool → Element Message
   t, has_draft, is_running ↦ box
       (frame {width = Pixels 68.0, height = Pixels 32.0, shrink = 0.0, gap = Pixels 4.0})
       [
-          behind (width, height ↦
-              [Drafted (polar_face width height 6.4) (Rect 0.0 0.0 width height)]),
+          polar,
           pad icons.archive has_draft,
           (has_draft, is_running) ▷ (
               (False, True) ↦ pressing (pad icons.player_stop_filled True) Halted;
