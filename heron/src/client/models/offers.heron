@@ -1,5 +1,5 @@
-gives Offer ⊎, Gate ⊎, Saved ⊎, no_saved, offers_from, saved_from, offered, model_named, settled,
-    chosen_for, gate_words, leads_to_settings, opening_config
+gives Offer ⊎, Gate ⊎, Saved ⊎, no_saved, offers_from, models_in, saved_from, offered, model_named,
+    settled, chosen_for, gate_words, leads_to_settings, opening_config
 
 use api/engine (EngineId, engine_named, display_name, enabled_setting)
 use api/model (Model, new_model)
