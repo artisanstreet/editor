@@ -10,7 +10,8 @@ use client/notices/reach as reaches
 use client/pages/settings/account/state as account
 use client/pages/settings/account/state (type Phase)
 use client/pages/settings/requests (Problem)
-use client/forge/book (Book, News, book_from, page_from, page_rows, heard, turned_to, envelope_from)
+use client/forge/book (
+    Missing, Book, News, book_from, page_from, page_rows, heard, turned_to, envelope_from)
 use client/finding (hits_from)
 use client/notices/warnings (Gap, Rollback, Search)
 use client/forge/courier (Errand)
@@ -147,6 +148,11 @@ handled : Post × (Text × Text) × session.Live State → Task (session.Live St
   desk, ("trouble", why), live ⇒
     state ← stepped desk live.state (Heard (Refused why))
     ! live {state}
+  desk, ("unfetched", why), live ⇒
+    state ← stepped desk live.state (Heard (Unfetched (place_name live.state) WholeThread why))
+    ! live {state}
+  desk, ("blank", _), live ⇒
+    ! live {state = live.state {book = live.state.book {page = None}}}
   desk, ("zoom", at), live ⇒
     ⇒ touched desk [session.Zooming (session.Wheeled (spot at) (0.0, 100.0))] live
   desk, ("turn", at), live  ⇒

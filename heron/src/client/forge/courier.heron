@@ -1,7 +1,7 @@
 gives Errand ⊎, Amendment ⊎, Couriering, couriered, page_size, pause
 
 use api/message (QueuedChange, SendMessage, Steer, message_json, message_styles)
-use api/page (WorkSpan)
+use api/page (ItemsPage, WorkSpan)
 use api/engine (EngineId, engine_name)
 use api/listing (ThreadsPage, listing_styles)
 use api/inspector (inspector_from)
@@ -14,7 +14,7 @@ use client/entry/state (type EntryErrand, type EntryMessage)
 use client/entry/state as entry
 use client/pages/settings/requests (Problem)
 use client/drafts/submission (Parcel, parcel_from)
-use client/forge/book (News, book_from, envelope_from, page_from)
+use client/forge/book (Missing, News, book_from, envelope_from, page_from)
 use client/mentions/catalog (Tools, skills_from, commands_from)
 use client/models/engines (engine_cards)
 use client/models/offers (offers_from)
@@ -323,9 +323,14 @@ opened : ∀ M. Post M × Text → Task 𝟙 needs Couriering
     found ← asked desk.link (transcript_path thread None page_size) ▷ (
         value ↦ page_from value ▷ (
             page             ↦ Opened thread page;
-            ✗ Unfit path why ↦ Refused (unfit path why));
-        ✗ why ↦ Refused why)
+            ✗ Unfit path why ↦ Unfetched thread WholeThread (unfit path why));
+        ✗ why ↦ Unfetched thread WholeThread why)
     ⇒ tell desk found
+
+paged : Link × Text → Task ItemsPage ✗ Text needs Linking
+  link, path ⇒
+    value ← asked link path
+    ! page_from value ▷ (✗ Unfit at why ✗ unfit at why)
 
 transcript_path : Text × Maybe ℤ × ℤ → Text
   thread, before, count ↦ "/threads/" ⧺ thread ⧺ "/transcript?compact=true&limit=" ⧺ decimal count
@@ -376,13 +381,18 @@ carried : ∀ M. Post M × Errand → Task (Maybe News) ✗ Text needs Courierin
         ▷ (✗ why ↦ Unentered thread agent ("Couldn't load this agent. " ⧺ why))
     ! Some told
   desk, Older thread inside before count ⇒
-    value ← asked desk.link (inside ▷ (
-        Some agent ↦ agent_path thread agent (Some before) count;
-        None       ↦ transcript_path thread (Some before) count))
-    ! page_from value ▷ (page ↦ Some (Earlier thread page); ✗ Unfit path why ✗ unfit path why)
+    told ← paged desk.link (inside ▷ (
+            Some agent ↦ agent_path thread agent (Some before) count;
+            None       ↦ transcript_path thread (Some before) count))
+        ▷ (
+            page  ↦ Earlier thread page;
+            ✗ why ↦ Unfetched thread (EarlierItems inside before count) why)
+    ! Some told
   desk, Fetch thread span ⇒
-    value ← asked desk.link (work_path thread span)
-    ! page_from value ▷ (page ↦ Some (Fetched thread span page); ✗ Unfit path why ✗ unfit path why)
+    told ← paged desk.link (work_path thread span) ▷ (
+        page  ↦ Fetched thread span page;
+        ✗ why ↦ Unfetched thread (RunWork span) why)
+    ! Some told
   desk, Skim thread ⇒
     told ← asked desk.link ("/threads/" ⧺ thread ⧺ "/inspector") ▷ (
         value ↦ inspector_from value ▷ (

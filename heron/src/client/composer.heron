@@ -18,10 +18,11 @@ use client/mentions/view (mentions_menu)
 use client/models/menu (models_menu, model_trigger)
 use client/projects (projects_menu, project_trigger)
 use client/questions (questions, answer_hint)
+use client/forge/book (Missing)
 use client/state (
     State, Turning, Place, Menu, Message, draft_here, config_here, enclosed_here, is_busy,
     asked_here, queue_here, queues_here, interrupts_here, resumes_here, is_sending, hint_here,
-    MentionAct, mentions_here, caret_put, vocabulary)
+    MentionAct, mentions_here, caret_put, vocabulary, shortfall_here)
 use client/theme (Tones, raised, veiled, white, float_shade, picking)
 use client/words as words
 use colour (Colour, in_bytes)
@@ -45,7 +46,7 @@ fade : Colour × F64 × F64 → Paint
 
 composer : Tones × State → Element Message
   t, state ↦ (box (column {width = full, most_width = Pixels 768.0})
-      (latest t state ⧺ parted t state ⧺ [composing t state]))
+      (latest t state ⧺ parted t state ⧺ unfetched t state ⧺ [composing t state]))
       {
           measured = (_, height ↦ magnitude (height - state.composer_height) < 0.5 ▷ (
               True  ↦ None;
@@ -82,13 +83,29 @@ troubled : Tones × State → List (Element Message)
               width = full,
               shrink = 0.0,
               padding = Sides (Pixels 16.0) (Pixels 16.0) (Pixels 16.0) (Pixels 8.0)})
-          [(box (growing {align = Leading, gap = Pixels 8.0, padding = even 12.0}) [
-              box (frame {height = Pixels 20.0, align = Centred, shrink = 0.0}) [icon
-                  icons.alert_triangle 16.0 (veiled t.danger 0.8)],
-              box (growing {flow = column.flow, align = Leading, line_gap = Pixels 8.0}) [
-                  phrase why ((words.within words.label t.danger) {flowing = Some Folded}),
-                  button t Neutral "Dismiss" True Untroubled]])
-              {look = (_ ↦ look {radii = same 10.4, fill = Some (Solid (veiled t.danger 0.1))})}]])
+          [noticed t why "Dismiss" Untroubled]])
+
+unfetched : Tones × State → List (Element Message)
+  t, state ↦ shortfall_here state ▷ (
+      None       ↦ [];
+      Some found ↦ [(box
+          (frame {width = full, shrink = 0.0, margin = Sides none none none (Pixels 8.0)})
+          [noticed t (headline found.missing ⧺ " " ⧺ found.why) "Try again" TriedAgain])
+          {look = (_ ↦ look {radii = same 10.4, fill = Some (Solid t.background)})}])
+
+headline : Missing → Text
+  WholeThread         ↦ "Couldn't load this thread."
+  EarlierItems _ _ _  ↦ "Couldn't load earlier messages."
+  RunWork _           ↦ "Couldn't load this work."
+
+noticed : Tones × Text × Text × Message → Element Message
+  t, why, offer, message ↦ (box (growing {align = Leading, gap = Pixels 8.0, padding = even 12.0}) [
+      box (frame {height = Pixels 20.0, align = Centred, shrink = 0.0}) [icon icons.alert_triangle
+          16.0 (veiled t.danger 0.8)],
+      box (growing {flow = column.flow, align = Leading, line_gap = Pixels 8.0}) [
+          phrase why ((words.within words.label t.danger) {flowing = Some Folded}),
+          button t Neutral offer True message]])
+      {look = (_ ↦ look {radii = same 10.4, fill = Some (Solid (veiled t.danger 0.1))})}
 
 lined_up : Tones × State → List (Element Message)
   t, state ↦ waiting_list t state ⧺ troubled t state ▷ (

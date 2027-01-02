@@ -1,7 +1,7 @@
-gives Book ⊎, Page ⊎, Inside ⊎, stepped_inside, on_page, News ⊎, Standing ⊎, no_book, book_from,
-    page_from, envelope_from, heard, turned_to, is_running, sections, all_sections, is_settled,
-    standing, page_rows, first_position, live_text, thought_key, status_key, sent_from_here,
-    taken_back, queued_in, can_queue, can_continue, is_interrupting
+gives Missing ⊎, Book ⊎, Page ⊎, Inside ⊎, stepped_inside, on_page, News ⊎, Standing ⊎, no_book,
+    book_from, page_from, envelope_from, heard, turned_to, is_running, sections, all_sections,
+    is_settled, standing, page_rows, first_position, live_text, thought_key, status_key,
+    sent_from_here, taken_back, queued_in, can_queue, can_continue, is_interrupting
 
 use client/notices/reach (type Outage)
 use client/notices/warnings (type Gap, type Rollback, rollback_in)
@@ -76,6 +76,7 @@ Page     = Page {
     details : Details,
     inside : Maybe Inside,
     fresh : Map Text Bool}
+Missing  = WholeThread ⊎ EarlierItems (Maybe Text) ℤ ℤ ⊎ RunWork WorkSpan
 Inside   = Inside {id : Text, lineage : List StoredItem}
 Standing = Asking ⊎ Working ⊎ Parked ⊎ Idle ⊎ Unread ⊎ Broken
 News     = Loaded Book
@@ -85,6 +86,7 @@ News     = Loaded Book
          ⊎ Skimmed {thread : Text, outline : List Marker, summary : InspectorSummary}
          ⊎ Unskimmed {thread : Text, why : Text}
          ⊎ Entered {thread : Text, agent : Text, lineage : List StoredItem, page : ItemsPage}
+         ⊎ Unfetched {thread : Text, missing : Missing, why : Text}
          ⊎ Unentered {thread : Text, agent : Text, why : Text}
          ⊎ Dwelt Text
          ⊎ Learned Text Passage

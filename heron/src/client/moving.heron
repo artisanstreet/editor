@@ -1,5 +1,5 @@
 gives coming_in, arriving_bubble, revealing, unfolding, swapping, growing_from, appearing, rising,
-    greeting, gleaming, glimmering, spinning
+    greeting, gleaming, loading_mark, glimmering, spinning
 
 use client/theme (Tones)
 use arriving (Arriving)
@@ -9,7 +9,7 @@ use element (Element, Mark, Paint, Look, Gleam, Stance, forever, look, box)
 use geometry (Rect)
 use layout (Length, Frame, frame)
 use std/data/list (range)
-use std/number/float (magnitude, maximum)
+use std/number/float (magnitude, maximum, minimum)
 use std/number/elementary (sin, cos)
 use vector/drawing (Drawing, Inking, tinted)
 use vector/stroke (Cap, Join, Pen)
@@ -140,6 +140,35 @@ gleaming : ∀ M. Tones × Element M → Element M
       lives = forever,
       look = (touch ↦ (element.look touch) {
           gleam = Some (Gleam {target = t.text, spread = 36.0, phase = touch.age / sweep})})}
+
+patience = 0.5
+
+loading_mark : ∀ M. Tones × Drawing × Bool → Element M
+  t, mark, is_still ↦ is_still ▷ (
+      True  ↦ held (_ ↦ look {face = Some (wide, tall ↦ [inked t.text wide tall])});
+      False ↦ (held (touch ↦ look {
+          face =
+              Some (wide, tall ↦ glinting t.muted t.text inked wide tall (touch.age - patience))}))
+          {lives = forever})
+      where held  = (seen ↦
+                (box (frame {width = Pixels 65.6, height = Pixels 108.072, shrink = 0.0}) []) {
+                    look = seen}),
+            inked =
+                (ink, wide, tall ↦ Drafted (tinted mark (in_bytes ink)) (Rect 0.0 0.0 wide tall))
+
+slices = 9
+
+glinting : Colour × Colour × (Colour × F64 × F64 → Mark) × F64 × F64 × F64 → List Mark
+  _, _, _, _, _, age                   ↦ []   when age < 0.0
+  dim, bright, inked, wide, tall, age  ↦ [Through (minimum (age / 0.2) 1.0)
+      (inked dim wide tall
+          ∷ map (range 0 (slices - 1)) (n ↦
+              Within (Rect (leading + float n * slice) 0.0 slice tall) [Through
+                  (0.5 - 0.5 * cos ((float n + 0.5) / float slices * turn))
+                  [inked bright wide tall]]))]
+      where band    = wide * 0.6,
+            slice   = band / float slices,
+            leading = (wide + band) * (age / 3.0 - floor (age / 3.0)) - band
 
 turn = 6.283185307179586
 
