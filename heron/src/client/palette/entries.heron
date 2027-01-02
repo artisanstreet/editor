@@ -1,0 +1,146 @@
+gives Palette ⊎, Search ⊎, Steer ⊎, Entry ⊎, Detail ⊎, Destination ⊎, Section ⊎, opened, entries,
+    chosen, steered, asked_again, answered, section_of, bold_span
+
+use api/thread (Project, Thread)
+use client/pages/pages (Page)
+use client/pages/settings/places as places
+use std/data/list (any, drop, find_first, flat_map, numbered, sorted_by, take, unique_by)
+use std/number/integer (larger, smaller)
+use std/text/text (characters, holds, lower)
+use text/spacing (trimmed)
+
+Palette     = Palette {query : Text, lit : ℤ, call : ℤ, search : Search}
+Search      = Resting ⊎ Seeking ⊎ Found (List Thread) ⊎ Missed
+Steer       = Upward ⊎ Downward ⊎ Hunting Text ⊎ Retrying ⊎ Entering ⊎ Taking Destination
+Destination = Fresh ⊎ Reach Page ⊎ Configure places.Place ⊎ Read Text
+Detail      = Shortcut Text ⊎ Keywords Text ⊎ Belonging Text
+Section     = Commands ⊎ Preferences ⊎ Recent
+Entry       = Entry {label : Text, detail : Detail, goal : Destination}
+
+most_shown = 12
+
+least_threads = 6
+
+opened : ℤ → Palette
+  call ↦ Palette "" 0 call Resting
+
+section_of : Destination → Section
+  goal ↦ goal ▷ (Configure _ ↦ Preferences; Read _ ↦ Recent; _ ↦ Commands)
+
+commands : Bool → List Entry
+  is_local ↦ keep
+      [
+          Entry "New thread" (Shortcut "Ctrl+N") Fresh,
+          Entry "Marketplace" (Keywords "Skills and MCP servers") (Reach Marketplace),
+          Entry "Computers" (Keywords "Remote desktop rdp") (Reach Computers),
+          Entry "Usage" (Keywords "Engine limits and spend") (Reach Usage),
+          Entry "General" (Shortcut "Ctrl+,") (Configure places.General),
+          Entry "Appearance" settings (Configure places.General),
+          Entry "Model options" settings (Configure places.ModelOptions),
+          Entry "Recovery and continuation" settings (Configure places.Threads),
+          Entry "Forges" settings (Configure places.Computers),
+          Entry "Account" settings (Configure places.Account),
+          Entry "About" settings (Configure places.About),
+          Entry "Threads and archive" settings (Configure places.Threads),
+          Entry "Global prompt" settings (Configure places.GlobalPrompt),
+          Entry "Memory" settings (Configure places.Memory),
+          Entry "Skills and MCP servers" settings (Configure places.Skills),
+          Entry "Browser" settings (Configure places.Browser)]
+      (entry ↦ ¬ is_local ∨ entry.goal ≠ Reach Computers ∧ entry.goal ≠ Configure places.Computers)
+
+settings : Detail = Keywords "Settings"
+
+searched_in : Detail → Text
+  Shortcut keys      ↦ keys
+  Keywords words     ↦ words
+  Belonging project  ↦ project
+
+entries : Palette × List Thread × List Project × Bool → List Entry
+  palette, threads, projects, is_local ↦ take offered (most_shown - room) ⧺ take listed room
+      where query   = lower (trimmed palette.query),
+            offered = keep (commands is_local) (is_match query),
+            known   = keep threads (thread ↦ ¬ thread.is_archived ∧ is_top thread),
+            found   = palette.search ▷ (Found all ↦ keep all is_top; _ ↦ []),
+            listed  = unique_by
+                (map (recent found) (entry_of projects)
+                    ⧺ keep (map (recent known) (entry_of projects)) (is_match query))
+                (entry ↦ goal_text entry.goal),
+            room    = smaller (#listed) (larger (most_shown - #offered) least_threads)
+
+goal_text : Destination → Text
+  goal ↦ goal ▷ (Read thread ↦ thread; _ ↦ "")
+
+is_top : Thread → Bool
+  thread ↦ thread.parent_thread_id = None
+
+is_match : Text → (Entry → Bool)
+  query ↦ (entry ↦
+      query = "" ∨ holds (lower entry.label) query ∨ holds (lower (searched_in entry.detail)) query)
+
+recent : List Thread → List Thread
+  threads ↦ sorted_by threads (a, b ↦ (a.activity_at, a.id) ≥ (b.activity_at, b.id))
+
+entry_of : List Project → (Thread → Entry)
+  projects ↦ (thread ↦
+      Entry (thread.title ▷ (Some title ↦ title; None ↦ "Untitled thread"))
+          (Belonging (find_first projects (project ↦ project.id = thread.project_id) ▷ (
+              Some project ↦ project.name;
+              None         ↦ "")))
+          (Read thread.id))
+
+chosen : Palette × List Entry → Maybe Destination
+  palette, all ↦ drop all palette.lit ▷ (entry ∷ _ ↦ Some entry.goal; [] ↦ None)
+
+steered : Palette × List Entry × ℤ × ℤ → Palette
+  palette, all, by, call ↦ palette {lit = larger 0 (smaller (palette.lit + by) (#all - 1)), call}
+
+relit : Palette × Maybe Destination × List Entry → Palette
+  palette, before, after ↦ palette {
+      lit = find_first (numbered after) ((_, entry) ↦ Some entry.goal = before) ▷ (
+          Some (n, _) ↦ n;
+          None        ↦ 0)}
+
+asked_again : Palette × Text × (Palette → List Entry) → Palette
+  palette, query, listed ↦ palette {
+          query,
+          search = trimmed query = "" ▷ (True ↦ Resting; False ↦ Seeking)}
+      ▷ (next ↦ relit next (chosen palette (listed palette)) (listed next))
+
+answered : Palette × Text × Maybe (List Thread) × (Palette → List Entry) → Palette
+  palette, query, threads, listed ↦ query = palette.query ∧ palette.search = Seeking ▷ (
+      False ↦ palette;
+      True  ↦ palette {search = threads ▷ (Some all ↦ Found all; None ↦ Missed)} ▷ (next ↦
+          relit next (chosen palette (listed palette)) (listed next)))
+
+bold_span : Text × Text → Maybe (ℤ × ℤ)
+  label, query ↦ (characters (lower label), characters (lower (trimmed query))) ▷ (
+      (_, [])         ↦ None;
+      (letters, want) ↦ placed letters want 0)
+
+placed : List Char × List Char × ℤ → Maybe (ℤ × ℤ)
+  [], _, _            ↦ None
+  c ∷ rest, want, at  ↦ opens_with (c ∷ rest) want ▷ (
+      True  ↦ Some (at, at + size want);
+      False ↦ placed rest want (at + size [c]))
+
+size : List Char → ℤ
+  letters ↦ fold letters 0 (sum, c ↦ sum + #(bytes (text c)))
+
+opens_with : List Char × List Char → Bool
+  _, []               ↦ True
+  [], _               ↦ False
+  a ∷ rest, b ∷ more  ↦ a = b ∧ opens_with rest more
+
+labels_for : Text × Bool → List Text
+  query, is_local ↦ map (entries ((opened 0) {query}) [] [] is_local) (entry ↦ entry.label)
+
+test labels_for from "crates/editor-aqua/src/shell/palette.rs, refresh"
+  ("rdp", False)     ↦ ["Computers"]
+  ("rdp", True)      ↦ []
+  ("THREADS", True)  ↦ ["Threads and archive"]
+  ("skills", True)   ↦ ["Marketplace", "Skills and MCP servers"]
+
+test bold_span from "crates/editor-aqua/src/shell/palette/view.rs, split_match"
+  ("Text Streaming", "re ")  ↦ Some (7, 9)
+  ("Café plan", "PLAN")      ↦ Some (6, 10)
+  ("Usage", "")              ↦ None

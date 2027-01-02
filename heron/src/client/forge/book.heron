@@ -74,6 +74,7 @@ News     = Loaded Book
          ⊎ Came Envelope
          ⊎ Surveyed (List Offer) (List EngineCard) (List Metered)
          ⊎ Equipped Tools
+         ⊎ Scouted Text (Maybe (List Thread))
          ⊎ Made Text
          ⊎ Passed Text
          ⊎ Bounced {draft : Text, why : Text}

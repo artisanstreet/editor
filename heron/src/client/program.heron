@@ -62,9 +62,23 @@ service : Errand → Maybe SystemAsk
   _                                ↦ None
 
 struck : State × Stroke → Maybe Message
+  state, stroke ↦ shortcut stroke ▷ (
+      Some message ↦ Some message;
+      None         ↦ plainly_struck state stroke)
+
+plainly_struck : State × Stroke → Maybe Message
   state, stroke  ↦ Some Dismissed                    when stroke.key = "escape" ∧ is_covered state
   state, stroke  ↦ skimmed state.menu state stroke   when is_skimming state.menu
   state, stroke  ↦ state.place ▷ (Visiting page ↦ struck_on state page stroke; _ ↦ None)
+
+shortcut : Stroke → Maybe Message
+  Stroke key command control False False  ↦ key ▷ (
+      "k" ↦ Some Summoned;
+      "n" ↦ Some Renewed;
+      "," ↦ Some (Visited Settings);
+      _   ↦ None)
+      when command ∨ control
+  _  ↦ None
 
 is_skimming : Menu → Bool
   Outline _ _  ↦ True
@@ -86,9 +100,10 @@ struck_on : State × Page × Stroke → Maybe Message
           None         ↦ None))
 
 is_covered : State → Bool
-  state ↦ (state.menu, state.naming, state.settings, state.lost, state.enlarged) ▷ (
-      (Shut, None, False, None, None) ↦ False;
-      _                               ↦ True)
+  state ↦ state.palette ≠ None
+      ∨ ((state.menu, state.naming, state.settings, state.lost, state.enlarged) ▷ (
+          (Shut, None, False, None, None) ↦ False;
+          _                               ↦ True))
 
 connected : Text × Text × Mailbox Errand × Mailbox Message → Task 𝟙 needs Connecting
   folder, ae, errands, news ⇒

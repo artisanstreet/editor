@@ -2,7 +2,7 @@ gives mode_here, State ⊎, Place ⊎, Menu ⊎, Naming ⊎, Message ⊎, first,
     draft_here, config_here, project_here, enclosed_here, is_busy, asks_here, asked_here, sheet_of,
     is_reachable, markers_here, reading_mark, shown_home, queue_here, queues_here, interrupts_here,
     resumes_here, is_sending, hint_here, Reveal ⊎, Mention ⊎, MentionAct ⊎, mentions_here,
-    caret_put, vocabulary
+    caret_put, vocabulary, palette_entries
 
 use api/change (Change, Envelope)
 use api/engine (EngineId)
@@ -40,6 +40,8 @@ use client/forge/courier (Errand, Amendment, page_size)
 use client/mentions/catalog (
     Row, Tools, Trigger, no_tools, connectors_in, threads_offered, titles_known, trigger, stance_of,
     matching, first_of, replaced)
+use client/palette/entries (Palette, Destination, Steer, Entry)
+use client/palette/entries as palettes
 use client/models/offers (settled, opening_config)
 use client/queue as queues
 use client/queue (Lineup, Tending, Placement, Rewording, no_lineup)
@@ -103,6 +105,7 @@ State      = State {
     zone : Zone,
     awaited : List Pending,
     lineup : Lineup,
+    palette : Maybe Palette,
     tools : Tools,
     equipping : Maybe EngineId,
     mention : Mention,
@@ -155,6 +158,8 @@ Message    = Heard News
            ⊎ Visited Page
            ⊎ Configuring places.Place
            ⊎ Departed
+           ⊎ Summoned
+           ⊎ Steered Steer
            ⊎ MovedTo Text
            ⊎ Paged PageMessage
            ⊎ Preferring Text Json
@@ -188,7 +193,7 @@ no_mention : Mention = Mention "" None None 0 ToSection 0 None None
 
 first : State = State True nobody (Obj []) no_book Starting empty nothing_kept empty None Shut empty
     empty empty None False None 0 "" [] None pages.first False 0 None None None no_album None empty
-    0 utc [] no_lineup no_tools None no_mention False False 0.0
+    0 utc [] no_lineup None no_tools None no_mention False False 0.0
 
 visited : State × Page → State × List Errand
   state, page ↦ paged (state {menu = Shut}) (pages.opened state.pages state.book page)
@@ -273,6 +278,44 @@ is_busy : State → Bool
 
 step : State × Message → State × List Errand
   state, message ↦ equipped (stepped (unequipped state message) message)
+
+palette_entries : State × Palette → List Entry
+  state, palette ↦
+      palettes.entries palette (values state.book.threads) state.book.projects (is_local state)
+
+is_local : State → Bool
+  state ↦ state.kept.host = "local"
+
+hunted : State × Palette × Steer → State × List Errand
+  trust finishes
+  state, palette, steer  ↦ steer ▷ (
+      Upward       ↦ (moved_lit state palette (-1), []);
+      Downward     ↦ (moved_lit state palette 1, []);
+      Hunting text ↦ text = palette.query ▷ (
+          True  ↦ (state, []);
+          False ↦ sought_again state palette text);
+      Retrying     ↦ sought_again state palette palette.query;
+      Entering     ↦ palettes.chosen palette (palette_entries state palette) ▷ (
+          Some goal ↦ hunted state palette (Taking goal);
+          None      ↦ (state {palette = None}, []));
+      Taking goal  ↦ taken (state {palette = None}) (message_of goal))
+
+sought_again : State × Palette × Text → State × List Errand
+  state, palette, text ↦ (
+      state {palette = Some (palettes.asked_again palette text (one ↦ palette_entries state one))},
+      [Scout text])
+
+message_of : Destination → Message
+  Fresh            ↦ Renewed
+  Reach page       ↦ Visited page
+  Configure place  ↦ Configuring place
+  Read thread      ↦ Picked thread
+
+moved_lit : State × Palette × ℤ → State
+  state, palette, by ↦ state {
+      calls = state.calls + 1,
+      palette =
+          Some (palettes.steered palette (palette_entries state palette) by (state.calls + 1))}
 
 unequipped : State × Message → State
   state, message ↦ (is_restocked message ▷ (True ↦ state {equipping = None}; False ↦ state)) {
@@ -583,6 +626,15 @@ taken : State × Message → State × List Errand
       visited (state {settings = True}) Settings ▷ ((next, errands) ↦
       paged next (pages.step next.pages next.book next.now (ToSettings (Went place)))
       ▷ ((last, more) ↦ (last, errands ⧺ more)))
+  state, Summoned               ↦ (
+      state {
+          palette = Some (palettes.opened (state.calls + 1)),
+          menu = Shut,
+          calls = state.calls + 1},
+      [])
+  state, Steered steer          ↦ state.palette ▷ (
+      Some palette ↦ hunted state palette steer;
+      None         ↦ (state, []))
   state, Departed               ↦ paged (state {menu = Shut})
       (pages.step state.pages state.book state.now (ToSettings (InAccount account.SigningOut)))
   state, Visited page           ↦
@@ -713,7 +765,8 @@ folder_here : State → Maybe Text
       None        ↦ None)
 
 dismissed : State → State × List Errand
-  state ↦ (state.lost, state.menu, state.naming, state.settings) ▷ (
+  state  ↦ (state {palette = None}, [])   when state.palette ≠ None
+  state  ↦ (state.lost, state.menu, state.naming, state.settings) ▷ (
       (Some _, _, _, _)        ↦ (state {lost = None}, []);
       (None, Shut, None, True) ↦ holds_escape state.pages.settings state.book ▷ (
           True  ↦ paged state (pages.step state.pages state.book state.now (ToSettings Backed));
@@ -992,6 +1045,13 @@ back : State × Text × (Kept × List KeepErrand) → State × List Errand
       None       ↦ (state, []))
 
 told : State × News → State × List Errand
+  state, Scouted query threads       ↦ (
+      state {
+          palette = state.palette ▷ (
+              Some palette ↦
+                  Some (palettes.answered palette query threads (one ↦ palette_entries state one));
+              None         ↦ None)},
+      [])
   state, Equipped tools              ↦ tools.engine = state.equipping ▷ (
       True  ↦ (relit (state {tools}) (mentions_here state), []);
       False ↦ (state, []))

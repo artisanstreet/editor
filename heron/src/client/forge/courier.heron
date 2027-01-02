@@ -3,7 +3,8 @@ gives Errand ⊎, Amendment ⊎, Couriering, couriered, page_size
 use api/message (QueuedChange, message_styles)
 use api/page (WorkSpan)
 use api/engine (EngineId, engine_name)
-use api/thread (Config, thread_styles)
+use api/listing (ThreadsPage, listing_styles)
+use api/thread (Config, Thread, thread_styles)
 use client/album (Shot)
 use client/asking (Verdict, verdict_json)
 use client/drafts/kept (KeepErrand)
@@ -36,6 +37,7 @@ use std/protocol/http (AnswerStream, HttpWrong, close_answer, next_piece)
 use std/protocol/sse as sse
 use std/protocol/url (query_text)
 use std/text/text (characters, split_once)
+use text/spacing (trimmed)
 
 Errand = Load
        ⊎ Open Text
@@ -60,6 +62,7 @@ Errand = Load
        ⊎ Seen Text ℤ
        ⊎ Survey
        ⊎ Equip EngineId
+       ⊎ Scout Text
        ⊎ PickProject
        ⊎ Found Text
        ⊎ Keep Config
@@ -91,7 +94,8 @@ Watch  = Watch {
     running : Maybe (Running 𝟙),
     beat : Maybe (Running 𝟙),
     search : Maybe (Running 𝟙),
-    rest : Maybe (Running 𝟙)}
+    rest : Maybe (Running 𝟙),
+    scout : Maybe (Running 𝟙)}
 
 silence = 35000
 
@@ -102,7 +106,7 @@ most_work = 200
 couriered : ∀ M. Text × Link × Mailbox Errand × Mailbox M × (News → M) × (PageMessage → M) → Task 𝟙
     needs Couriering
   folder, link, errands, news, told, paged ⇒
-    ⇒ tended (Post folder link news told paged) errands (Watch 0 None None None None None)
+    ⇒ tended (Post folder link news told paged) errands (Watch 0 None None None None None None)
 
 tended : ∀ M. Post M × Mailbox Errand × Watch → Task 𝟙 needs Couriering
   trust finishes
@@ -134,6 +138,10 @@ run_errand : ∀ M. Post M × Errand × Watch → Task Watch needs Couriering
     ← stopped watch.search
     line ← start (searched desk query)
     ! watch {search = Some line}
+  desk, Scout query, watch ⇒
+    ← stopped watch.scout
+    line ← start (scouted desk query)
+    ! watch {scout = Some line}
   desk, Rest key, watch ⇒
     ← stopped watch.rest
     line ← start (rested desk key)
@@ -168,6 +176,30 @@ listed : Link × Text → Task (List Json) needs Couriering
   link, path ⇒
     value ← asked link path ▷ (✗ _ ↦ Arr [])
     ! value ▷ (Arr all ↦ all; _ ↦ [])
+
+scout_pause = 150
+
+scouted : ∀ M. Post M × Text → Task 𝟙 needs Couriering
+  desk, query ⇒
+    chosen = trimmed query = "" ▷ (True ↦ answer (); False ↦ threads_sought desk query)
+    ⇒ chosen
+
+threads_sought : ∀ M. Post M × Text → Task 𝟙 needs Couriering
+  desk, query ⇒
+    ← scout_pause @ sleep
+    threads ← threads_for desk.link (trimmed query)
+    ⇒ tell desk (Scouted query threads)
+
+threads_for : Link × Text → Task (Maybe (List Thread)) needs Couriering
+  link, query ⇒ ⇒ asked link ("/threads?" ⧺ query_text [("query", query), ("limit", "12")]) ▷ (
+      value ↦ threads_from value;
+      ✗ _   ↦ None)
+
+threads_from : Json → Maybe (List Thread)
+  value ↦ listing_from value ▷ (page ↦ Some page.threads; ✗ _ ↦ None)
+
+listing_from : Json → ThreadsPage ✗ Unfit
+  value ↦ decoded value shape listing_styles
 
 search_pause = 200
 

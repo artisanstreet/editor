@@ -1,4 +1,4 @@
-gives keycap
+gives keycap, shortcut
 
 use client/icons (icon)
 use client/parts (behind, same)
@@ -40,7 +40,16 @@ cast : F64 × F64 × F64 × F64 × Bool × Colour → Halo
       Halo (x * height, y * height) (blur * height) (spread * height) colour inside
 
 keycap : ∀ M. Tones × Drawing × Text → Element M
-  t, drawing, legend ↦ (box
+  t, drawing, legend ↦ pressed_key t [icon drawing 10.0 (legend_ink t)] legend
+
+shortcut : ∀ M. Tones × Text → Element M
+  t, legend ↦ pressed_key t [] legend
+
+legend_ink : Tones → Colour
+  t ↦ t.mode ▷ (Dark ↦ t.muted; Light ↦ toward t.muted t.text 0.18)
+
+pressed_key : ∀ M. Tones × List (Element M) × Text → Element M
+  t, before, legend ↦ (box
       (frame {
           height = Pixels height,
           shrink = 0.0,
@@ -58,12 +67,11 @@ keycap : ∀ M. Tones × Drawing × Text → Element M
                   gap = Pixels 4.0,
                   padding = Sides (Pixels (face_height * 0.25)) (Pixels 0.0)
                       (Pixels (face_height * 0.25)) (Pixels 0.0)})
-              [
-                  icon drawing 10.0 ink,
-                  phrase legend (words.within words.caption ink) {
+              (before
+                  ⧺ [phrase legend (words.within words.caption (legend_ink t)) {
                       size = Some 10.0,
                       tall = Some (Points face_height),
-                      weight = Some 500}])
+                      weight = Some 500}]))
               {
                   look = (_ ↦ look {
                       radii = same (0.09 * height),
@@ -79,7 +87,6 @@ keycap : ∀ M. Tones × Drawing × Text → Element M
               halos = [
                   cast 0.0 0.08 0.18 (-0.04) False (veiled black 0.05355),
                   cast 0.06 0.28 0.52 (-0.01) False (veiled black 0.063)]})}
-      where ink = t.mode ▷ (Dark ↦ t.muted; Light ↦ toward t.muted t.text 0.18)
 
 skirts : Tones → (F64 × F64 → List Mark)
   t ↦ (width, tall ↦ [

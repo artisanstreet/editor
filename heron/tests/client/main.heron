@@ -239,6 +239,7 @@ performed : Post × (Text × Text) × State → Task State ✗ Text needs Rehear
     ⇒ stepped desk state (Heard (Equipped (Tools state.equipping
         (skills_from (items_at found "skills" ▷ (Some all ↦ all; None ↦ [])))
         (commands_from (items_at found "commands" ▷ (Some all ↦ all; None ↦ []))))))
+  desk, ("summon", _), state       ⇒ ⇒ stepped desk state Summoned
   desk, ("open", title), state       ⇒ ⇒ opening desk title state
   desk, ("type", text), state        ⇒ ⇒ stepped desk state (Wrote text)
   desk, ("unfold", turn), state      ⇒ ⇒ stepped desk state (Unfolded turn True)
