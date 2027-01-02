@@ -1,11 +1,13 @@
 gives mode_here, State ⊎, Place ⊎, Menu ⊎, Naming ⊎, Message ⊎, first, step, thread_here,
-    draft_here, config_here, project_here, is_busy, asks_here, asked_here, sheet_of, is_reachable
+    draft_here, config_here, project_here, enclosed_here, is_busy, asks_here, asked_here, sheet_of,
+    is_reachable
 
 use api/change (Change, Envelope)
 use api/engine (EngineId)
 use api/thread (Config, Thread, is_unread)
 use client/album (Album, Shot, no_album, awaiting, developed, known_as)
-use client/talk/shots (keys_of)
+use client/forge/pictures (picture_key)
+use client/talk/shots (keys_of, thumb_edge)
 use client/talk/targets (Target)
 use client/asking (
     Ask, Sheet, Delivery, Verdict, blank, asks_in, ask_here, question_here, answered, ticked,
@@ -16,6 +18,8 @@ use client/owner (Owner, nobody)
 use client/pages/pages as pages
 use client/pages/pages (Page, Pages, PageMessage, PageErrand)
 use client/pages/usage/state as usage
+use client/enclosures (
+    Enclosure, Origin, Load, packed, Standing, landed, without, repacked, standing)
 use client/forge/courier (Errand, Amendment)
 use client/models/offers (settled, opening_config)
 use client/talk/turns (missing_work, rows_of)
@@ -64,7 +68,11 @@ State   = State {
     copied : Maybe Text,
     lost : Maybe (Text × Text),
     album : Album,
-    enlarged : Maybe Text}
+    enlarged : Maybe Text,
+    enclosures : Map Text (List Enclosure),
+    tickets : ℤ,
+    awaited : List Place,
+    composer_height : F64}
 Message = Heard News
         ⊎ Picked Text
         ⊎ Renewed
@@ -103,10 +111,15 @@ Message = Heard News
         ⊎ Followed Target
         ⊎ Enlarged (Maybe Text)
         ⊎ Redeveloped Text
+        ⊎ Composed F64
+        ⊎ Attaching
+        ⊎ Enclosing (List Origin)
+        ⊎ Removed ℤ
+        ⊎ SentAgain ℤ
         ⊎ Copied {key : Text, text : Text}
 
 first : State = State True nobody (Obj []) no_book Starting empty empty None Shut empty empty empty
-    None False "" [] None pages.first False 0 None None None no_album None
+    None False "" [] None pages.first False 0 None None None no_album None empty 0 [] 0.0
 
 visited : State × Page → State × List Errand
   state, page ↦ paged (state {menu = Shut}) (pages.opened state.pages state.book page)
@@ -137,7 +150,16 @@ second = 1000
 minute = 60 * second
 
 place_key : State → Text
-  state ↦ state.place ▷ (Reading thread ↦ thread; _ ↦ starting)
+  state ↦ key_of state.place
+
+key_of : Place → Text
+  place ↦ place ▷ (Reading thread ↦ thread; _ ↦ starting)
+
+enclosed_here : State → List Enclosure
+  state ↦ enclosed_at state (place_key state)
+
+enclosed_at : State × Text → List Enclosure
+  state, key ↦ find state.enclosures key ▷ (Some all ↦ all; None ↦ [])
 
 asks_here : State → List Ask
   state ↦ (state.place, state.book.page) ▷ (
@@ -213,12 +235,25 @@ taken : State × Message → State × List Errand
           trouble = None},
       [Open thread])
   state, Renewed                ↦ (state {place = Starting, menu = Shut, trouble = None}, [])
-  state, Wrote text             ↦ (state {drafts = put state.drafts (writing_key state) text}, [])
-  state, Submitted              ↦ trimmed (draft_here state) ▷ (
-      ""   ↦ (state, []);
-      text ↦ asked_here state ▷ (
-          Some ask ↦ replied state ask (Typed text);
-          None     ↦ submitted state text))
+  state, Wrote text             ↦ (
+      state {
+          drafts = put state.drafts (writing_key state) text,
+          awaited = no_longer state.awaited (place_key state)},
+      [])
+  state, Submitted              ↦ (trimmed (draft_here state), asked_here state) ▷ (
+      ("", Some _)     ↦ (state, []);
+      (text, Some ask) ↦ replied state ask (Typed text);
+      (_, None)        ↦ launched state)
+  state, Composed height        ↦ (state {composer_height = height}, [])
+  state, Attaching              ↦ (state, [PickAttachments])
+  state, Enclosing origins      ↦ enclosing state origins
+  state, Removed id             ↦
+      (with_enclosed state (place_key state) (without (enclosed_here state) id), [])
+  state, SentAgain id           ↦ repacked (enclosed_here state) id ▷ (
+      Some one ↦ (
+          with_enclosed state (place_key state) (landed (enclosed_here state) id Packing),
+          [Enclose (place_key state) one]);
+      None     ↦ (state, []))
   state, Halted                 ↦ (state, state.place ▷ (Reading thread ↦ [Halt thread]; _ ↦ []))
   state, Unfolded turn is_open  ↦ fetching (state {unfolded = put state.unfolded turn is_open})
   state, Turned AboutOwner      ↦ paged (state {menu = AboutOwner})
@@ -327,6 +362,8 @@ moved : State → State
       reaching = False,
       query = "",
       hits = [],
+      enclosures = empty,
+      awaited = [],
       pages = pages.first,
       trouble = None}
 
@@ -371,15 +408,57 @@ sending : State × Text × Verdict → State × List Errand
       _            ↦
           (state {deliveries = put state.deliveries item Sending}, [Settle item verdict]))
 
-submitted : State × Text → State × List Errand
-  state, text ↦ state.place ▷ (
-      Reading thread ↦ (sent, [Say thread text (find state.configs thread)]);
+with_enclosed : State × Text × List Enclosure → State
+  state, key, all ↦ state {
+      enclosures = all ▷ ([] ↦ maps.drop state.enclosures key; _ ↦ put state.enclosures key all)}
+
+enclosing : State × List Origin → State × List Errand
+  state, origins ↦ (state.place, asked_here state) ▷ (
+      (Visiting _, _) ↦ (state, []);
+      (_, Some _)     ↦ (state, []);
+      _               ↦ packed (enclosed_here state) origins state.tickets ▷ (done ↦ (
+          (with_enclosed state key done.all) {
+              tickets = state.tickets + #origins,
+              trouble = done.why},
+          map done.added (one ↦ Enclose key one))))
+      where key = place_key state
+
+no_longer : List Place × Text → List Place
+  [], _              ↦ []
+  place ∷ rest, key  ↦ key_of place = key ▷ (
+      True  ↦ no_longer rest key;
+      False ↦ place ∷ no_longer rest key)
+
+launched : State → State × List Errand
+  state ↦ standing (enclosed_here state) (trimmed (draft_here state)) ▷ (
+      Vacant               ↦ (at_rest, []);
+      Waiting              ↦ (at_rest {awaited = state.place ∷ at_rest.awaited}, []);
+      Blocked why          ↦ (at_rest {trouble = Some why}, []);
+      Sendable text images ↦ submitted at_rest text images)
+      where at_rest = state {awaited = no_longer state.awaited (place_key state)}
+
+arrived : State × Text × ℤ × Load → State × List Errand
+  state, key, id, load ↦
+      with_enclosed state key (landed (enclosed_at state key) id load) ▷ (next ↦
+      shown next load ▷ ((next, errands) ↦ find_first next.awaited (place ↦ key_of place = key) ▷ (
+          Some place ↦ launched (next {place}) ▷ ((sent, more) ↦
+              (sent {place = state.place}, errands ⧺ more));
+          None       ↦ (next, errands))))
+
+shown : State × Load → State × List Errand
+  state, Uploaded hash  ↦ develop state [picture_key hash thumb_edge]
+  state, _              ↦ (state, [])
+
+submitted : State × Text × List Text → State × List Errand
+  state, text, images ↦ state.place ▷ (
+      Reading thread ↦ (sent, [Say thread text images (find state.configs thread)]);
       _              ↦ (project_here state, config_here state) ▷ (
-          (Some project, Some config) ↦ (sent, [Begin project config text]);
+          (Some project, Some config) ↦ (sent, [Begin project config text images]);
           (None, _) ↦ (state {menu = Projects}, []);
           (_, None) ↦ (state {menu = Models None None}, [])))
       where sent = state {
                 drafts = maps.drop state.drafts (place_key state),
+                enclosures = maps.drop state.enclosures (place_key state),
                 menu = Shut,
                 trouble = None}
 
@@ -398,6 +477,7 @@ told : State × News → State × List Errand
   state, TurnedDown item why         ↦
       (state {deliveries = put state.deliveries item (Returned why)}, [])
   state, Developed key shot          ↦ (state {album = developed state.album key shot}, [])
+  state, Enclosed place id load      ↦ arrived state place id load
   state, Identified project badge    ↦ (state {album = known_as state.album project badge}, [])
   state, Rested key                  ↦
       (state {copied = state.copied = Some key ▷ (True ↦ None; False ↦ state.copied)}, [])

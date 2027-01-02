@@ -11,6 +11,8 @@ use client/finding (Hit, hits_from)
 use client/pages/errands (Turning, page_fetched)
 use client/limits (metered_from)
 use client/forge/pictures (shot_of, badge_from)
+use client/enclosures (Enclosure)
+use client/forge/parcels (Enclosing, load_of)
 use client/forge/files (Seeking, located)
 use client/pages/pages (PageErrand, PageMessage)
 use client/forge/link (Link, Linking, asked, listening, sent)
@@ -29,8 +31,8 @@ Errand = Load
        ⊎ Open Text
        ⊎ Older Text ℤ
        ⊎ Fetch Text WorkSpan
-       ⊎ Say {thread : Text, text : Text, config : Maybe Config}
-       ⊎ Begin {project : Text, config : Config, text : Text}
+       ⊎ Say {thread : Text, text : Text, images : List Text, config : Maybe Config}
+       ⊎ Begin {project : Text, config : Config, text : Text, images : List Text}
        ⊎ Halt Text
        ⊎ Settle Text Verdict
        ⊎ LookUp Text
@@ -52,10 +54,12 @@ Errand = Load
        ⊎ Reveal Text
        ⊎ Develop Text
        ⊎ Identify Text
+       ⊎ PickAttachments
+       ⊎ Enclose Text Enclosure
 
 Amendment = Filing ℤ ⊎ Unreading ⊎ Archiving ⊎ Titling Text
 
-ports Couriering = Linking, Turning, Naming, Seeking, now, read_bytes, sleep
+ports Couriering = Linking, Turning, Naming, Seeking, Enclosing, now, read_bytes, sleep
 
 Post M = Post {
     folder : Text,
@@ -221,16 +225,17 @@ carried : ∀ M. Post M × Errand → Task (Maybe News) ✗ Text needs Courierin
   desk, Fetch thread span ⇒
     value ← asked desk.link (work_path thread span)
     ! page_from value ▷ (page ↦ Some (Fetched thread span page); ✗ Unfit path why ✗ unfit path why)
-  desk, Say thread text config ⇒
+  desk, Say thread text images config ⇒
     id ← fresh_id ()
-    _  ← sent desk.link "POST" ("/threads/" ⧺ thread ⧺ "/messages") (message id text config)
+    _  ← sent desk.link "POST" ("/threads/" ⧺ thread ⧺ "/messages") (message id text images config)
     ! None
-  desk, Begin project config text ⇒
+  desk, Begin project config text images ⇒
     thread ← fresh_id ()
     _      ← sent desk.link "POST" "/threads"
         (encoded (NewThread thread project config None None None) shape message_styles)
     id     ← fresh_id ()
-    _      ← sent desk.link "POST" ("/threads/" ⧺ thread ⧺ "/messages") (message id text None)
+    _      ←
+        sent desk.link "POST" ("/threads/" ⧺ thread ⧺ "/messages") (message id text images None)
     ! Some (Made thread)
   desk, Halt thread ⇒
     _ ← sent desk.link "POST" ("/threads/" ⧺ thread ⧺ "/cancel") (Obj [])
@@ -268,6 +273,9 @@ carried : ∀ M. Post M × Errand → Task (Maybe News) ✗ Text needs Courierin
   desk, Identify project ⇒
     badge ← badge_from desk.link project
     ! Some (Identified project badge)
+  desk, Enclose place one ⇒
+    load ← load_of desk.link one
+    ! Some (Enclosed place one.id load)
   desk, Keep config ⇒
     _ ← sent desk.link "PUT" ("/engines/" ⧺ engine_name config.engine ⧺ "/model-config")
         (encoded config shape message_styles)
@@ -282,8 +290,8 @@ amended : Text × Amendment → Text × Text × Json
       Titling title ↦ ("PATCH", path, Obj [("title", Str title)]))
       where path = "/threads/" ⧺ thread
 
-message : Text × Text × Maybe Config → Json
-  id, text, config ↦ message_json (SendMessage id text [] config None Queue)
+message : Text × Text × List Text × Maybe Config → Json
+  id, text, images, config ↦ message_json (SendMessage id text images config None Queue)
 
 watched : ∀ M. Post M × Watch → Task Watch needs Couriering
   desk, watch ⇒

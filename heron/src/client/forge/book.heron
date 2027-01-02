@@ -2,6 +2,7 @@ gives Book ⊎, Page ⊎, News ⊎, Standing ⊎, no_book, book_from, page_from,
     turned_to, is_running, sections, all_sections, is_settled, standing, page_rows, first_position,
     live_text, thought_key, status_key
 
+use client/enclosures (Load)
 use api/change (Change, Envelope, LiveTarget, change_styles)
 use api/listing (PendingItem, ThreadCursor, listing_styles)
 use api/page (ItemsPage, WorkSpan)
@@ -62,6 +63,7 @@ News     = Loaded Book
          ⊎ TurnedDown Text Text
          ⊎ Rested Text
          ⊎ Developed Text Shot
+         ⊎ Enclosed {place : Text, id : ℤ, load : Load}
          ⊎ Identified Text Badge
          ⊎ Located Text
          ⊎ Lost {path : Text, why : Text}

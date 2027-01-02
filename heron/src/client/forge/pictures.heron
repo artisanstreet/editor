@@ -1,4 +1,4 @@
-gives shot_of, badge_from, picture_key
+gives shot_of, opened, badge_from, picture_key
 
 use client/album (Shot, Badge)
 use client/badges/wash (painted)

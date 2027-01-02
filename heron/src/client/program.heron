@@ -11,7 +11,8 @@ use client/pages/pages as pages
 use client/pages/pages (Page)
 use client/state (State, Place, Menu, Message, first, step)
 use json (text_at)
-use session (Program, Chrome, program, Stroke, SystemAsk)
+use client/enclosures (Origin)
+use session (Program, Parcel, Chrome, program, Stroke, SystemAsk)
 
 ports Connecting = Joining, Couriering, Keeping, Noting
 
@@ -24,7 +25,12 @@ editor : Program State Message Errand = (program "Artisan Editor" (1518.0, 900.0
     struck,
     service,
     picked = (paths ↦ paths ▷ (path ∷ _ ↦ Some (Founded path); [] ↦ None)),
+    taken = (parcel ↦ Some (Enclosing (origins_of parcel))),
     shaded = (is_dark ↦ Some (Shaded is_dark))}
+
+origins_of : Parcel → List Origin
+  Files paths       ↦ map paths (path ↦ AtPath path)
+  Snapshot content  ↦ [InHand content]
 
 tone_of : State → Maybe Bool
   state ↦ text_at state.preferences "theme" ▷ (
@@ -34,6 +40,7 @@ tone_of : State → Maybe Bool
 
 service : Errand → Maybe SystemAsk
   PickProject      ↦ Some PickFolder
+  PickAttachments  ↦ Some PickFiles
   Browse url       ↦ Some (OpenLink url)
   Reveal path      ↦ Some (ShowFile path)
   PutOnBoard text  ↦ Some (CopyText text)

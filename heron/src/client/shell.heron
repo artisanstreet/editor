@@ -27,7 +27,7 @@ use geometry (Rect, Radii)
 use layout (Length, Sides, Align, Frame, frame)
 use std/data/list (find_first, sorted_by)
 use std/data/map (values)
-use std/number/float (minimum)
+use std/number/float (maximum, minimum)
 use text/paragraph (Flowing)
 use vector/drawing (Inking)
 
@@ -121,7 +121,8 @@ transcript : Tones × State × Thread → Element Message
               most_width = Pixels 768.0,
               shrink = 0.0,
               margin = Sides none (Pixels (-10.0)) none none,
-              padding = Sides (Pixels 24.0) none (Pixels 24.0) (Pixels 191.0)})
+              padding =
+                  Sides (Pixels 24.0) none (Pixels 24.0) (Pixels (ending state.composer_height))})
           (lines t state (state.book.page ▷ (
               Some found ↦ rows_of thread found state.unfolded state.now;
               None       ↦ [])))])
@@ -131,6 +132,9 @@ transcript : Tones × State × Thread → Element Message
           neared = is_reachable state ▷ (True ↦ Some Neared; False ↦ None),
           selects = Some (picking t),
           slides = Some (Slide True (fading t))}
+
+ending : F64 → F64
+  composer_height ↦ maximum 192.0 (composer_height + 40.0) - 1.0
 
 fading : Tones → (Hidden × (F64 × F64) → List Mark)
   t ↦ (hidden, (width, _) ↦ [Through (minimum 1.0 (hidden.above / 32.0)) [Plate
