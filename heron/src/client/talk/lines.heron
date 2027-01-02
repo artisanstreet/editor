@@ -16,7 +16,7 @@ use element (Element, Mark, Paint, Lettering, look, box, phrase)
 use flex (Pack)
 use geometry (Rect)
 use item (ErrorKind)
-use layout (Length, Sides, Align, Frame, frame, even)
+use layout (Length, Sides, Align, Frame, frame, even, spaced)
 use std/text/text (characters, from_characters)
 use text/paragraph (Flowing)
 use vector/drawing (Drawing, Inking)
@@ -31,7 +31,9 @@ block : Tones × Block → Element Message
   t, Prompted text           ↦ prompt t text
   t, Replied text            ↦ prose t text
   t, Headed turn title fold  ↦ heading t turn title fold
-  t, Acted kind words        ↦ marked t (picture kind) words (muted t)
+  t, Acted kind words        ↦ box (frame {width = full, align = Centred, gap = Pixels 4.0}) [
+      icon (picture kind) 16.0 t.muted,
+      counted t words]
   t, Ailing ailment          ↦ card t ailment
   t, Remarked text           ↦ marked t icons.info_circle text (words.within words.label t.muted)
   t, Tidied is_ongoing       ↦ tidied t is_ongoing
@@ -122,10 +124,10 @@ card : Tones × Ailment → Element Message
   t, ailment ↦ explained ailment ▷ ((title, body) ↦
       box (frame {width = full, padding = even 16.0, gap = Pixels 8.0}) [
           behind (width, height ↦
-              Plate (Rect 0.0 0.0 width height) (same 18.4) (Solid t.frame)
+              Plate (Rect 0.0 0.0 width height) (same 18.4) (raised t t.frame 0.55)
                   ∷ edged t (inset ↦ rounded width height 18.4 inset)),
           icon (sign ailment.problem) 16.0 (tone t ailment.problem),
-          box (growing {flow = column.flow, gap = Pixels 4.0}) [
+          box (spaced (growing {flow = column.flow}) 4.0) [
               phrase title (words.label {weight = Some 500, flowing = Some Folded}),
               phrase body (words.within (words.label {flowing = Some Folded}) t.muted)]])
 

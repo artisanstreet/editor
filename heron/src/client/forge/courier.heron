@@ -1,6 +1,7 @@
 gives Errand ⊎, Couriering, couriered
 
 use api/message (SendMessage, NewThread, Steer, message_json, message_styles)
+use api/page (WorkSpan)
 use api/thread (Config)
 use client/forge/book (News, book_from, envelope_from, page_from)
 use client/forge/link (Link, Linking, asked, listening, sent)
@@ -16,6 +17,7 @@ use std/protocol/sse as sse
 Errand = Load
        ⊎ Open Text
        ⊎ Older Text ℤ
+       ⊎ Fetch Text WorkSpan
        ⊎ Say {thread : Text, text : Text}
        ⊎ Begin {project : Text, config : Config, text : Text}
        ⊎ Halt Text
@@ -29,6 +31,8 @@ Watch  = Watch {since : ℤ, thread : Maybe Text, running : Maybe (Running 𝟙)
 silence = 35000
 
 page_size = 60
+
+most_work = 200
 
 couriered : ∀ M. Link × Mailbox Errand × Mailbox M × (News → M) → Task 𝟙 needs Couriering
   link, errands, news, told ⇒
@@ -85,8 +89,12 @@ opened : ∀ M. Post M × Text → Task 𝟙 needs Couriering
     ⇒ tell desk found
 
 transcript_path : Text × Maybe ℤ → Text
-  thread, before ↦ "/threads/" ⧺ thread ⧺ "/transcript?limit=" ⧺ decimal page_size
+  thread, before ↦ "/threads/" ⧺ thread ⧺ "/transcript?compact=true&limit=" ⧺ decimal page_size
       ⧺ (before ▷ (Some at ↦ "&before=" ⧺ decimal at; None ↦ ""))
+
+work_path : Text × WorkSpan → Text
+  thread, span ↦ "/threads/" ⧺ thread ⧺ "/work?compact=true&limit=" ⧺ decimal most_work ⧺ "&after="
+      ⧺ decimal (span.first - 1) ⧺ "&before=" ⧺ decimal (span.last + 1)
 
 answered : ∀ M. Post M × Errand → Task 𝟙 needs Couriering
   desk, errand ⇒
@@ -97,6 +105,9 @@ carried : ∀ M. Post M × Errand → Task (Maybe News) ✗ Text needs Courierin
   desk, Older thread before ⇒
     value ← asked desk.link (transcript_path thread (Some before))
     ! page_from value ▷ (page ↦ Some (Earlier thread page); ✗ Unfit path why ✗ unfit path why)
+  desk, Fetch thread span ⇒
+    value ← asked desk.link (work_path thread span)
+    ! page_from value ▷ (page ↦ Some (Fetched thread span page); ✗ Unfit path why ✗ unfit path why)
   desk, Say thread text ⇒
     id ← fresh_id ()
     _  ← sent desk.link "POST" ("/threads/" ⧺ thread ⧺ "/messages") (message id text)

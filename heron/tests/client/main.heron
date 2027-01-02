@@ -52,6 +52,7 @@ performed : Post × (Text × Text) × State → Task State ✗ Text needs Rehear
     ⇒ waited desk (from + whole time ▷ (n ↦ n; ✗ _ ↦ 0)) state
   desk, ("open", title), state  ⇒ ⇒ opening desk title state
   desk, ("type", text), state   ⇒ ⇒ stepped desk state (Wrote text)
+  desk, ("unfold", turn), state ⇒ ⇒ stepped desk state (Unfolded turn True)
   desk, ("send", _), state      ⇒ ⇒ stepped desk state Submitted
   desk, ("new", _), state       ⇒ ⇒ stepped desk state Renewed
   desk, ("stop", _), state      ⇒ ⇒ stepped desk state Halted

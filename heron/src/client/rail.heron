@@ -1,8 +1,8 @@
 gives rail
 
 use api/engine (EngineId)
-use api/thread (Project, RunStatus, Thread, is_unread)
-use client/forge/book (Book, is_running, threads_in)
+use api/thread (Project, Thread)
+use client/forge/book (Book, Standing, sections, standing)
 use client/icons as icons
 use client/icons (icon, whole)
 use client/lamp (lamp)
@@ -16,7 +16,7 @@ use flex (Pack)
 use geometry (Rect)
 use layout (Length, Sides, Align, Frame, frame)
 use plan (Stop)
-use std/data/list (any, flat_map, numbered)
+use std/data/list (flat_map, numbered)
 use std/number/float (minimum)
 use std/text/text (characters, from_characters)
 use text/paragraph (Flowing)
@@ -35,11 +35,8 @@ rail : Tones × State → Element Message
       entry t icons.usage "Usage" 12.0,
       box (frame {height = Pixels 16.0, shrink = 0.0}) [],
       (box (filling {width = Pixels 324.0, clips = True, flow = column.flow})
-          (flat_map
-              (numbered (keep state.book.projects (p ↦ threads_in state.book p.id ▷ (
-                  [] ↦ False;
-                  _  ↦ True))))
-              (n, project ↦ group t state (n > 0) project)))
+          (flat_map (numbered (sections state.book state.now)) (n, (project, threads) ↦
+              group t state (n > 0) project threads)))
           {slides = Some (Slide False (fades t))},
       box (frame {height = Pixels 76.0, shrink = 0.0, padding = Sides none (Pixels 24.0) none none})
           [account t state.account]]
@@ -69,8 +66,8 @@ shade : Tones × F64 × F64 → Paint
   t, top, low ↦ Slope (0.5, 0.0) (0.5, 1.0) (Stop 0.0 (in_bytes (veiled t.frame top)))
       (Stop 1.0 (in_bytes (veiled t.frame low)))
 
-group : Tones × State × Bool × Project → List (Element Message)
-  t, state, is_later, project ↦ box
+group : Tones × State × Bool × Project × List Thread → List (Element Message)
+  t, state, is_later, project, threads ↦ box
           (frame {
               height = Pixels (is_later ▷ (True ↦ 40.0; False ↦ 28.0)),
               width = full,
@@ -83,7 +80,7 @@ group : Tones × State × Bool × Project → List (Element Message)
               icon icons.folder 16.0 t.muted,
               box growing [phrase project.name
                   ((words.within words.caption t.muted) {flowing = Some Trimmed})]]
-      ∷ map (numbered (threads_in state.book project.id)) (n, thread ↦ row t state (n > 0) thread)
+      ∷ map (numbered threads) (n, thread ↦ row t state (n > 0) thread)
 
 row : Tones × State × Bool × Thread → Element Message
   t, state, is_later, thread ↦ pressing
@@ -129,13 +126,13 @@ dot : Colour → Element Message
       {look = (_ ↦ look {fill = Some (Solid colour), radii = same 3.0})}
 
 status : Tones × State × Thread → Maybe Colour
-  t, state, thread ↦ any state.book.waiting (item ↦ item.thread_id = thread.id) ▷ (
-      True  ↦ Some t.asking;
-      False ↦ is_running state.book thread.id ▷ (
-          True  ↦ Some t.text;
-          False ↦ thread.parked_until ▷ (
-              Some _ ↦ Some t.parked;
-              None   ↦ is_unread thread ▷ (True ↦ Some t.unread; False ↦ None))))
+  t, state, thread ↦ standing state.book thread ▷ (
+      Asking  ↦ Some t.asking;
+      Working ↦ Some t.text;
+      Parked  ↦ Some t.parked;
+      Unread  ↦ Some t.unread;
+      Broken  ↦ Some t.failing;
+      Idle    ↦ None)
 
 account : Tones × Text → Element Message
   t, name ↦ box

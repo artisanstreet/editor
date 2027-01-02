@@ -94,7 +94,7 @@ transcript : Tones × State × Thread → Element Message
               most_width = Pixels 768.0,
               shrink = 0.0,
               margin = Sides none (Pixels (-10.0)) none none,
-              padding = Sides (Pixels 24.0) none (Pixels 24.0) (Pixels 150.0)})
+              padding = Sides (Pixels 24.0) none (Pixels 24.0) (Pixels 191.0)})
           (lines t (state.book.page ▷ (
               Some found ↦ rows_of thread found state.unfolded state.now;
               None       ↦ [])))])

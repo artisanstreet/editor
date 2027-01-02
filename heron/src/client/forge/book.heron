@@ -1,40 +1,44 @@
-gives Book ⊎, Page ⊎, News ⊎, no_book, book_from, page_from, envelope_from, heard, turned_to,
-    is_running, threads_in, page_rows, live_text, thought_key, status_key
+gives Book ⊎, Page ⊎, News ⊎, Standing ⊎, no_book, book_from, page_from, envelope_from, heard,
+    turned_to, is_running, sections, standing, page_rows, live_text, thought_key, status_key
 
 use api/change (Change, Envelope, LiveTarget, change_styles)
 use api/listing (PendingItem, ThreadCursor, listing_styles)
 use api/page (ItemsPage, WorkSpan)
-use api/thread (Project, Run, StoredItem, Thread, is_live, thread_styles)
+use api/thread (Project, Run, StoredItem, Thread, is_live, is_unread, started_by, thread_styles)
+use api/thread as api
 use item (Status)
 use json (at, count_at)
 use wire
-use std/data/list (sorted_by)
+use std/data/list (any, sorted_by)
 use std/data/map (Map, empty, entries, find, put, values)
 use std/data/map as maps
 use std/format/json (Json)
 
-Book = Book {
+Book     = Book {
     head : ℤ,
     projects : List Project,
     threads : Map Text Thread,
     runs : Map Text Run,
     waiting : List PendingItem,
     page : Maybe Page}
-Page = Page {
+Page     = Page {
     thread : Text,
     items : Map ℤ StoredItem,
     runs : Map Text Run,
     live : Map Text Text,
+    work : List WorkSpan,
     has_more : Bool,
     is_loaded : Bool}
-News = Loaded Book
-     ⊎ Opened Text ItemsPage
-     ⊎ Earlier Text ItemsPage
-     ⊎ Came Envelope
-     ⊎ Made Text
-     ⊎ Parted Text
-     ⊎ Rejoined
-     ⊎ Refused Text
+Standing = Asking ⊎ Working ⊎ Parked ⊎ Idle ⊎ Unread ⊎ Broken
+News     = Loaded Book
+         ⊎ Opened Text ItemsPage
+         ⊎ Earlier Text ItemsPage
+         ⊎ Fetched Text WorkSpan ItemsPage
+         ⊎ Came Envelope
+         ⊎ Made Text
+         ⊎ Parted Text
+         ⊎ Rejoined
+         ⊎ Refused Text
 
 Snapshot = Snapshot {
     head : ℤ,
@@ -73,24 +77,26 @@ envelope_from : Json → Envelope ✗ Unfit
   value ↦ Envelope (count_at value "seq") None (decoded value shape change_styles)
 
 with_run : Map Text Run × Run → Map Text Run
-  runs, run ↦ is_live run ▷ (
-      True  ↦ put runs run.thread_id run;
-      False ↦ find runs run.thread_id ▷ (
-          Some kept ↦ kept.id = run.id ▷ (True ↦ maps.drop runs run.thread_id; False ↦ runs);
-          None      ↦ runs))
+  runs, run ↦ find runs run.thread_id ▷ (
+      Some kept ↦ kept.id ≠ run.id ∧ kept.started_at > run.started_at ▷ (
+          True  ↦ runs;
+          False ↦ put runs run.thread_id run);
+      None      ↦ put runs run.thread_id run)
 
 turned_to : Book × Text → Book
-  book, thread ↦ book {page = Some (Page thread empty empty empty False False)}
+  book, thread ↦ book {page = Some (Page thread empty empty empty [] False False)}
 
 heard : Book × News → Book
   book, news ↦ news ▷ (
-      Loaded fresh        ↦ fresh {page = book.page};
-      Opened thread page  ↦ on_page book thread (p ↦
-          (filled (p {items = empty}) page) {has_more = page.more, is_loaded = True});
-      Earlier thread page ↦ on_page book thread (p ↦ (filled p page) {has_more = page.more});
-      Came envelope       ↦
+      Loaded fresh             ↦ fresh {page = book.page};
+      Opened thread page       ↦ on_page book thread (p ↦
+          (filled (p {items = empty, work = []}) page) {has_more = page.more, is_loaded = True});
+      Earlier thread page      ↦ on_page book thread (p ↦ (filled p page) {has_more = page.more});
+      Fetched thread span page ↦ on_page book thread (p ↦
+          filled (p {work = keep p.work (other ↦ other.first ≠ span.first)}) page);
+      Came envelope            ↦
           changed (book {head = envelope.seq ▷ (Some seq ↦ seq; None ↦ book.head)}) envelope.change;
-      _                   ↦ book)
+      _                        ↦ book)
 
 on_page : Book × Text × (Page → Page) → Book
   book, thread, change ↦ book.page ▷ (
@@ -99,7 +105,10 @@ on_page : Book × Text × (Page → Page) → Book
 
 filled : Page × ItemsPage → Page
   page, more ↦ fold more.items
-      (page {runs = fold more.runs page.runs (runs, run ↦ put runs run.id run)}) with_item
+      (page {
+          runs = fold more.runs page.runs (runs, run ↦ put runs run.id run),
+          work = page.work ⧺ more.work})
+      with_item
 
 with_item : Page × StoredItem → Page
   page, item ↦ find page.items item.position ▷ (
@@ -150,13 +159,48 @@ with_waiting : Book × Text × Text × Status → Book
           ⧺ (status = AwaitingUser ▷ (True ↦ [PendingItem id thread]; False ↦ []))}
 
 is_running : Book × Text → Bool
-  book, thread ↦ maps.has book.runs thread
+  book, thread ↦ find book.runs thread ▷ (Some run ↦ is_live run; None ↦ False)
 
-threads_in : Book × Text → List Thread
-  book, project ↦ sorted_by
-      (keep (values book.threads) (t ↦
-          t.project_id = project ∧ ¬ t.is_archived ∧ t.parent_thread_id = None))
-      (a, b ↦ a.activity_at ≥ b.activity_at)
+standing : Book × Thread → Standing
+  book, thread  ↦ Asking    when any book.waiting (item ↦ item.thread_id = thread.id)
+  book, thread  ↦ Working   when is_running book thread.id
+  _, thread     ↦ Parked    when thread.parked_until ≠ None
+  _, thread     ↦ Idle      when ¬ is_unread thread
+  book, thread  ↦ find book.runs thread.id ▷ (
+      Some run ↦ run.status ▷ (
+          api.Failed      ↦ Broken;
+          api.Interrupted ↦ Broken;
+          api.Refused     ↦ Broken;
+          _               ↦ Unread);
+      None     ↦ Unread)
+
+sections : Book × ℤ → List (Project × List Thread)
+  book, now ↦ sorted_by
+      (keep (map book.projects (p ↦ (p, listed book now p.id))) ((_, threads) ↦ #threads > 0))
+      ((_, a), (_, b) ↦ newest a ≥ newest b)
+
+newest : List Thread → ℤ
+  threads ↦ threads ▷ (thread ∷ _ ↦ started_by thread; [] ↦ 0)
+
+listed : Book × ℤ × Text → List Thread
+  book, now, project ↦ sorted_by
+      (keep (values book.threads) (t ↦ t.project_id = project ∧ is_listed book now t))
+      (a, b ↦ started_by a > started_by b ∨ started_by a = started_by b ∧ a.id ≤ b.id)
+
+day = 24 * 60 * 60 * 1000
+
+is_listed : Book × ℤ × Thread → Bool
+  book, now, thread ↦ ¬ thread.is_archived
+      ∧ thread.parent_thread_id = None
+      ∧ (standing book thread ▷ (
+          Asking  ↦ True;
+          Working ↦ True;
+          Parked  ↦ True;
+          Idle    ↦ ¬ is_settled thread ∧ now - thread.activity_at < day;
+          _       ↦ ¬ is_settled thread))
+
+is_settled : Thread → Bool
+  thread ↦ thread.settled_seq > 0 ∧ thread.settled_seq ≥ thread.activity_seq
 
 page_rows : Page → List StoredItem
   page ↦ values page.items

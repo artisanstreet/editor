@@ -4,6 +4,7 @@ use api/change (Change, Envelope)
 use api/thread (Config, Thread, is_unread)
 use client/forge/book (Book, News, no_book, heard, turned_to, is_running)
 use client/forge/courier (Errand)
+use client/talk/turns (missing_work)
 use client/theme (Mode)
 use std/data/list (sorted_by)
 use std/data/map (Map, empty, find, put, values)
@@ -60,7 +61,7 @@ step : State × Message → State × List Errand
   state, Halted                 ↦ (
       state,
       state.place ▷ (Reading thread ↦ [Halt thread]; Starting ↦ []))
-  state, Unfolded turn is_open  ↦ (state {unfolded = put state.unfolded turn is_open}, [])
+  state, Unfolded turn is_open  ↦ fetching (state {unfolded = put state.unfolded turn is_open})
   state, Ticked now             ↦ (state {now}, [])
 
 saying : State × Text → List Errand
@@ -79,9 +80,20 @@ told : State × News → State × List Errand
   state, Came (Envelope _ _ Reset)  ↦ (
       state,
       Load ∷ (state.place ▷ (Reading thread ↦ [Open thread]; Starting ↦ [])))
-  state, Opened _ _                 ↦ (state, seen state)
+  state, Opened _ _                 ↦ (state, seen state ⧺ fetches state)
+  state, Earlier _ _                ↦ fetching state
+  state, Fetched _ _ page           ↦ page.items ▷ ([] ↦ (state, []); _ ↦ fetching state)
   state, Came (Envelope _ _ (ThreadSaved _))  ↦ (state, seen state)
   state, _                          ↦ (state, [])
+
+fetching : State → State × List Errand
+  state ↦ (state, fetches state)
+
+fetches : State → List Errand
+  state ↦ (thread_here state, state.book.page) ▷ (
+      (Some thread, Some page) ↦
+          map (missing_work thread page state.unfolded) (span ↦ Fetch thread.id span);
+      _                        ↦ [])
 
 seen : State → List Errand
   state ↦ thread_here state ▷ (

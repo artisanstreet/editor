@@ -24,12 +24,9 @@ passage : ∀ M. Tones × Passage → Element M
   t, p ↦ box
       (frame {
           width = full,
-          most_width = Pixels (is_wide p ▷ (True ↦ 720.0; False ↦ 672.0)),
+          most_width = Pixels (p.kind = leaves.Code ▷ (True ↦ 720.0; False ↦ 672.0)),
           padding = Sides none (Pixels p.gap) none none})
       (flat_map p.lists (level ↦ [marker t level]) ⧺ repeated (bar t) p.quotes ⧺ [body t p])
-
-is_wide : Passage → Bool
-  p ↦ p.kind ▷ (leaves.Code ↦ True; leaves.Row _ ↦ True; _ ↦ False)
 
 marker : ∀ M. Tones × Level → Element M
   t, level ↦ box (frame {width = Pixels 26.0, shrink = 0.0}) (level.first ▷ (
@@ -45,7 +42,7 @@ sign : Level → Text
 
 bar : ∀ M. Tones → Element M
   t ↦ box (frame {width = Pixels 12.0, shrink = 0.0, align = Stretched}) [(box
-      (frame {width = Pixels 1.0, margin = Sides (Pixels 5.0) none none none}) [])
+      (frame {width = Pixels 1.0, margin = Sides none (Pixels 5.0) none (Pixels 5.0)}) [])
       {look = (_ ↦ look {fill = Some (Solid t.faint)})}]
 
 body : ∀ M. Tones × Passage → Element M
@@ -105,7 +102,10 @@ block : ∀ M. Tones × Text → Element M
 
 cells : ∀ M. Tones × Passage × Bool → Element M
   t, p, is_first ↦ (box
-      (frame {grow = 1.0, width = full, padding = Sides none none none (Pixels 1.0)})
+      (frame {
+          grow = 1.0,
+          width = full,
+          padding = Sides none none none (Pixels (p.goes_on ▷ (True ↦ 1.0; False ↦ 0.0)))})
       (map p.cells ((Cell parts) ↦
           (box
               (growing {
@@ -120,5 +120,6 @@ cells : ∀ M. Tones × Passage × Bool → Element M
                       weight = Some (is_first ▷ (True ↦ 600; False ↦ 400))},
                   content = Phrase (map parts (part ↦ run t part))})))
       {
-          content = Canvas (width, height ↦
-              [Plate (Rect 0.0 (height - 1.0) width 1.0) (same 0.0) (Solid t.line)])}
+          content = Canvas (width, height ↦ p.goes_on ▷ (
+              True  ↦ [Plate (Rect 0.0 (height - 1.0) width 1.0) (same 0.0) (Solid t.line)];
+              False ↦ []))}
