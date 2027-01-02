@@ -7,7 +7,8 @@ use client/album (Album)
 use client/buttons (Weight, button)
 use client/icons as icons
 use client/icons (icon)
-use client/moving (gleaming)
+use client/calm (is_calm)
+use client/moving (arriving_bubble, coming_in, gleaming)
 use client/mentions/marks (in_order)
 use client/parts (full, none, column, growing, behind, same, pressing)
 use client/shapes (bubble, edged, rounded)
@@ -29,7 +30,7 @@ use geometry (Rect)
 use item (Decision, Sender)
 use layout (Length, Sides, Align, Frame, frame, even, spaced)
 use std/data/list (flat_map)
-use std/data/map (Map, find)
+use std/data/map (Map, find, has)
 use std/text/text (characters, from_characters)
 use text/paragraph (Flowing)
 use vector/drawing (Drawing, Inking)
@@ -37,8 +38,23 @@ use vector/drawing (Drawing, Inking)
 lines : Tones × State × List Row → List (Element Message)
   t, state, rows ↦ map rows (row ↦
       (box (frame {width = full, shrink = 0.0, padding = Sides none (Pixels row.gap) none none}) [block
-          t state row])
-          {key = Some row.key})
+              t state row])
+              {key = Some row.key}
+          ▷ (shown ↦ is_fresh state row.key ∧ enters row.block ▷ (
+              True  ↦ coming_in shown;
+              False ↦ shown)))
+
+is_fresh : State × Text → Bool
+  state, key ↦ state.book.page ▷ (
+      Some page ↦ has page.fresh key ∧ ¬ is_calm state.preferences;
+      None      ↦ False)
+
+enters : Block → Bool
+  Prompted _ _ _  ↦ False
+  Headed _ _ _    ↦ False
+  Tidied _        ↦ False
+  Waiting _       ↦ False
+  _               ↦ True
 
 block : Tones × State × Row → Element Message
   t, state, Row key _ shown ↦ shown ▷ (
@@ -109,14 +125,16 @@ prompt : Tones × State × Text × Text × List Text × Origin → Element Messa
       (sent_from t origin ⧺ headed t state text pictures origin
           ⧺ (text = "" ∧ pictures ≠ [] ▷ (
               True  ↦ [];
-              False ↦ [speech t (column {most_width = Pixels 576.0}) [sent_prose t state key text
-                  pictures]])))
+              False ↦ [speech t (is_fresh state key) (column {most_width = Pixels 576.0}) [sent_prose
+                  t state key text pictures]])))
       where is_marked = origin.sender ≠ None ∨ origin.is_steer
 
-speech : Tones × Frame × List (Element Message) → Element Message
-  t, place, children ↦ box (frame {width = full, pack = AtEnd}) [box
-      (place {padding = Sides (Pixels 16.0) (Pixels 12.0) (Pixels 16.0) (Pixels 19.0)})
-      (behind (bubble_marks t) ∷ children)]
+speech : Tones × Bool × Frame × List (Element Message) → Element Message
+  t, is_landing, place, children ↦ box (frame {width = full, pack = AtEnd}) [is_landing ▷ (
+      True  ↦ arriving_bubble (bubble_marks t) (box spacious children);
+      False ↦ box spacious (behind (bubble_marks t) ∷ children))]
+      where spacious =
+                place {padding = Sides (Pixels 16.0) (Pixels 12.0) (Pixels 16.0) (Pixels 19.0)}
 
 bubble_marks : Tones → (F64 × F64 → List Mark)
   t ↦ (width, height ↦
@@ -209,7 +227,7 @@ said : Maybe Text × Lettering → List (Element Message)
   None, _               ↦ []
 
 discussion : Tones × List Exchange → Element Message
-  t, exchanges ↦ speech t (spaced (column {width = full, most_width = Pixels 576.0}) 12.0)
+  t, exchanges ↦ speech t False (spaced (column {width = full, most_width = Pixels 576.0}) 12.0)
       (map exchanges (exchange ↦
           box (spaced (column {width = full}) 4.0)
               (map exchange.asked (question ↦

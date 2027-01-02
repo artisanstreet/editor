@@ -10,7 +10,7 @@ use client/notices/reach as reaches
 use client/pages/settings/account/state as account
 use client/pages/settings/account/state (type Phase)
 use client/pages/settings/requests (Problem)
-use client/forge/book (Book, News, book_from, page_from, page_rows, heard, turned_to)
+use client/forge/book (Book, News, book_from, page_from, page_rows, heard, turned_to, envelope_from)
 use client/finding (hits_from)
 use client/notices/warnings (Gap, Rollback, Search)
 use client/forge/courier (Errand)
@@ -63,12 +63,12 @@ use client/solids/state as solids
 use client/sketches/state as sketches
 use stage
 use std/data/bytes (lossy_text)
-use std/data/list (find_first, flat_map, drop, range)
+use std/data/list (find_first, flat_map, drop, last, range)
 use std/data/map (put, values)
 use std/format/json (Json)
 use std/number/float (read_float)
 use std/number/integer (whole)
-use std/text/text (split, split_once)
+use std/text/text (split, split_once, starts_with)
 use text/typesetter (Source)
 
 ports Rehearsing = Staging, Connecting, read_bytes, write_bytes, print, now, sleep
@@ -83,7 +83,10 @@ main : List Text → Task 𝟙 ✗ Text needs Rehearsing
     state   ← remembered folder thread
     room    = Room (amount width) (amount height) (amount scale)
     live    ← played (Post errands news sources) steps (session.Live state still room None 1.0)
-    live    ← touched (Post errands news sources) [session.Beaten 0.0, session.Beaten 1.0e6] live
+    live    ← last steps ▷ (
+        Some step ↦ answer live when starts_with step "aged:";
+        _         ↦
+            touched (Post errands news sources) [session.Beaten 0.0, session.Beaten 1.0e6] live)
     ⇒ drawn sources live place
   "live" ∷ fonts ∷ folder ∷ steps ⇒
     sources   ← typefaces fonts
@@ -150,7 +153,12 @@ handled : Post × (Text × Text) × session.Live State → Task (session.Live St
       ⇒ touched desk [session.PointerMoved (spot at) False, session.PointerTurned (spot at)] live
   desk, ("beat", _), live   ⇒ ⇒ touched desk [session.Beaten 0.0, session.Beaten 1.0e6] live
   desk, ("aged", by), live  ⇒
-    ⇒ touched desk [session.Beaten (0.0 - amount by), session.Beaten 1.0e6] live
+    ⇒ touched desk [session.Beaten 1.0e6, session.Beaten (1.0e6 + amount by)] live
+  desk, ("came", place), live ⇒
+    found ← kept_file place
+    news  = envelope_from found ▷ (✗ _ ✗ ("no change in " ⧺ place))
+    state ← stepped desk live.state (Heard (Came news))
+    ! live {state}
   desk, ("write", text), live  ⇒ ⇒ touched desk [session.Edited (Typed text)] live
   desk, ("enter", _), live     ⇒ ⇒ touched desk [session.Returned False] live
   desk, ("hits", place), live  ⇒

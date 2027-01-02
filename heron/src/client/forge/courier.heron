@@ -221,7 +221,7 @@ each_told : ∀ M. Post M × List PageMessage → Task 𝟙
     ← post desk.news (desk.paged message)
     ⇒ each_told desk rest
 
-copied_pause = 1500
+copied_pause = 1750
 
 rested : ∀ M. Post M × Text → Task 𝟙 needs Couriering
   desk, key ⇒

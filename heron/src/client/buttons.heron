@@ -1,6 +1,8 @@
-gives Weight ⊎, button, compact, faint, orb, pictured, small, bare, subtle, round_button, hovering
+gives Weight ⊎, button, compact, faint, orb, pictured, small, bare, subtle, round_button, hovering,
+    acting
 
 use client/icons (icon)
+use client/icons as icons
 use client/parts (behind, same, pressing)
 use client/shapes (polar_face, ridge, pane, pane_within)
 use client/state (Message)
@@ -110,6 +112,9 @@ hovering : Tones × Drawing × F64 × F64 × Message → Element Message
               fill = Some (Solid (t.mode ▷ (Dark ↦ t.background; Light ↦ white))),
               radii = same radius,
               face = touch.hovered ▷ (True ↦ Some (pane t radius); False ↦ None)})}
+
+acting : Tones × Element Message × Message → Element Message
+  t, shown, message ↦ (square t icons.copy 32.0 16.0 t.muted message) {children = [shown]}
 
 small : Tones × Drawing × Message → Element Message
   t, drawing, message ↦ square t drawing 24.0 12.0 t.muted message
