@@ -1,0 +1,71 @@
+gives quotas
+
+use api/engine (EngineId)
+use client/limits (Gauge, gauges, hint_of)
+use client/forge/book (Book)
+use client/meters (quota)
+use client/models/menu (mark)
+use client/pages/pages (PageMessage)
+use client/pages/usage/state (UsageState, UsageMessage)
+use client/parts (at, behind, below, column, full, same)
+use client/shapes (ridge)
+use client/state (State, Message)
+use client/theme (Tones, raised, sheet_shade)
+use client/words as words
+use element (Content, Element, Mark, Run, inherited, look, box, phrase)
+use flex (Pack)
+use geometry (Rect)
+use layout (Align, Frame, Length, Sides, even, frame)
+use std/data/list (numbered)
+use text/paragraph (Flowing)
+
+quotas : Tones × State → List (Element Message)
+  t, state ↦ gauges state.book.metered ▷ (
+      []  ↦ [];
+      all ↦ [box
+          (column {
+              shrink = 0.0,
+              padding = Sides (Pixels 12.0) (Pixels 10.0) (Pixels 12.0) (Pixels 10.0)})
+          (map (numbered all) (n, gauge ↦
+              below (n > 0 ▷ (True ↦ 8.0; False ↦ 0.0)) (row t state gauge (#all - 1 - n))))])
+
+row : Tones × State × Gauge × ℤ → Element Message
+  t, state, gauge, later ↦ (box (frame {shrink = 0.0, align = Centred, gap = Pixels 12.0})
+      ([
+              box (frame {width = Pixels 16.0, shrink = 0.0, align = Centred, pack = AtMiddle}) [mark
+                  t gauge.engine (gauge.engine = OpenCode ▷ (True ↦ 12.8; False ↦ 16.0))],
+              quota t gauge.engine gauge.used]
+          ⧺ (state.pages.usage.explained = Some gauge.engine ▷ (
+              True  ↦ [card t gauge state.now (place later)];
+              False ↦ []))))
+      {entered = Some (Paged (ToUsage (Hovered (Some gauge.engine))))}
+
+place : ℤ → Sides
+  later ↦ room_under later < tallest_card + 4.0 ▷ (
+      True  ↦ Sides (Pixels 0.0) Auto Auto (Pixels 20.0);
+      False ↦ at 0.0 20.0)
+
+tallest_card = 116.0
+
+room_under : ℤ → F64
+  later ↦ 86.0 + 24.0 * float later
+
+card : Tones × Gauge × ℤ × Sides → Element Message
+  t, gauge, now, pinned ↦ hint_of gauge now ▷ (hint ↦
+      (box (column {pinned = Some pinned, width = Pixels 280.0, padding = even 16.0, shrink = 0.0})
+          [
+              phrase hint.title (words.label {weight = Some 600, flowing = Some Folded}),
+              below 4.0
+                  ((phrase "" (words.label {flowing = Some Folded})) {
+                      content = Phrase (map hint.body (text, is_strong ↦
+                          Run text (words.within inherited (is_strong ▷ (
+                              True  ↦ t.text;
+                              False ↦ t.muted)))))}),
+              behind (width, height ↦
+                  [Drafted (ridge t width height 10.4) (Rect 0.0 0.0 width height)])])
+          {
+              floats = True,
+              look = (_ ↦ look {
+                  fill = Some (raised t t.card 1.0),
+                  radii = same 10.4,
+                  halos = sheet_shade t})})

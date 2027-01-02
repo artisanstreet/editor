@@ -1,0 +1,214 @@
+gives Story ⊎, Stretch ⊎, Series ⊎, Totals ⊎, story_of, cached_tenths, date_told, day_told,
+    month_told, stretch_told, hour_told
+
+use api/engine (EngineId)
+use client/counting (tokens_told)
+use client/pages/usage/history (Bucket, Who, Login, tokens_in)
+use std/data/list (any, count, flat_map, numbered, range, sorted_by)
+use std/data/map (Map, empty, changed, entries, find, keys, put)
+use std/number/integer (larger, smaller)
+use std/time/calendar (Day, day_at, day_number, weekday)
+use std/time/instant (instant_from_milliseconds)
+use std/time/zone (Zone, civil_at, fixed_zone)
+
+Totals  = Totals {input : ℤ, cached : ℤ, written : ℤ, output : ℤ, runs : ℤ, priced : ℤ, cost : F64}
+Stretch = Stretch {from : ℤ, until : ℤ, tokens : ℤ}
+Series  = Series {engine : EngineId, tokens : List ℤ}
+Story   = Story {
+    picked : Maybe EngineId,
+    engines : List EngineId,
+    totals : Totals,
+    stretches : List Stretch,
+    lines : List Series,
+    hours : List ℤ,
+    weekdays : List ℤ,
+    days : ℤ,
+    active : ℤ,
+    streak : ℤ,
+    best : ℤ × ℤ,
+    models : List (EngineId × Maybe Text × ℤ)}
+Placed  = Placed {row : Bucket, day : ℤ, hour : ℤ, tokens : ℤ}
+
+most_points = 120
+
+story_of : List Bucket × Zone × ℤ × Maybe EngineId → Story
+  rows, zone, now, wanted ↦ Story {
+      picked,
+      engines,
+      totals = fold chosen (Totals 0 0 0 0 0 0 0.0) (sum, p ↦ with_row sum p.row),
+      stretches = map points (n ↦
+          Stretch (first + n * step) (smaller today (first + (n + 1) * step - 1))
+              (amount_at by_point n)),
+      lines = map
+          (keep (keys (tallied all (p ↦ p.row.who) (p ↦ p.tokens))) (who ↦ is_picked who.engine))
+          (who ↦
+              Series who.engine
+                  (amounts points
+                      (tallied (keep all (p ↦ p.row.who = who)) point_of (p ↦ p.tokens)))),
+      hours = amounts (range 0 23) (tallied chosen (p ↦ p.hour) (p ↦ p.row.starts)),
+      weekdays = amounts (range 1 7) (tallied chosen (p ↦ weekday (day_at p.day)) (p ↦ p.row.runs)),
+      days,
+      active = count runs_daily (n ↦ n > 0),
+      streak = longest_streak runs_daily,
+      best = fold (range first today) (first, 0) ((best, most), day ↦
+          amount_at by_day day ▷ (n ↦ n ≥ most ▷ (True ↦ (day, n); False ↦ (best, most)))),
+      models = sorted_by
+          (map (entries (tallied chosen (p ↦ (p.row.who.engine, p.row.model)) (p ↦ p.tokens)))
+              ((engine, model), tokens ↦ (engine, model, tokens)))
+          ((_, _, a), (_, _, b) ↦ a ≥ b)}
+      where all        = flat_map rows (row ↦ placed row zone now),
+            today      = day_in zone now,
+            first      = fold all today (least, p ↦ smaller least p.day),
+            days       = today - first + 1,
+            step       = (days + most_points - 1) / most_points,
+            points     = range 0 ((days - 1) / step),
+            point_of   = stretch_at first step,
+            engines    = keys (tallied all (p ↦ p.row.who.engine) (_ ↦ 1)),
+            picked     = wanted ▷ (
+                Some engine ↦ any engines (e ↦ e = engine) ▷ (True ↦ wanted; False ↦ None);
+                None        ↦ None),
+            is_picked  = (engine ↦ picked ▷ (Some e ↦ e = engine; None ↦ True)),
+            chosen     = keep all (p ↦ is_picked p.row.who.engine),
+            by_point   = tallied chosen point_of (p ↦ p.tokens),
+            by_day     = tallied chosen (p ↦ p.day) (p ↦ p.tokens),
+            runs_daily = amounts (range first today) (tallied chosen (p ↦ p.day) (p ↦ p.row.runs))
+
+stretch_at : ℤ × ℤ → (Placed → ℤ)
+  first, step ↦ (p ↦ (p.day - first) / step)
+
+placed : Bucket × Zone × ℤ → List Placed
+  row, zone, now ↦ row.at > now ▷ (
+      True  ↦ [];
+      False ↦ civil_at zone (instant_from_milliseconds row.at) ▷ (civil ↦
+          [Placed row (day_number civil.date) civil.hour (tokens_in row)]))
+
+day_in : Zone × ℤ → ℤ
+  zone, now ↦ day_number (civil_at zone (instant_from_milliseconds now)).date
+
+tallied : ∀ (K =) A. List A × (A → K) × (A → ℤ) → Map K ℤ
+  all, key, amount ↦ fold all empty (so_far, one ↦ changed so_far (key one) 0 (n ↦ n + amount one))
+
+amount_at : Map ℤ ℤ × ℤ → ℤ
+  tally, key ↦ find tally key ▷ (Some n ↦ n; None ↦ 0)
+
+amounts : List ℤ × Map ℤ ℤ → List ℤ
+  keys, tally ↦ map keys (key ↦ amount_at tally key)
+
+with_row : Totals × Bucket → Totals
+  sum, row ↦ Totals {
+      input = sum.input + row.input,
+      cached = sum.cached + row.cached,
+      written = sum.written + row.written,
+      output = sum.output + row.output,
+      runs = sum.runs + row.runs,
+      priced = sum.priced + row.priced,
+      cost = sum.cost + row.cost}
+
+longest_streak : List ℤ → ℤ
+  runs ↦ fold runs (0, 0) ((most, here), n ↦ n > 0 ▷ (
+          True  ↦ (larger most (here + 1), here + 1);
+          False ↦ (most, 0)))
+      ▷ ((most, _) ↦ most)
+
+cached_tenths : Totals → Maybe ℤ
+  sum ↦ all > 0 ▷ (True ↦ Some ((sum.cached * 1000 + all / 2) / all); False ↦ None)
+      where all = sum.input + sum.written + sum.cached
+
+months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+weekdays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+
+nth : List Text × ℤ → Text
+  name ∷ _, 1  ↦ name
+  _ ∷ rest, n  ↦ nth rest (n - 1)
+  [], _        ↦ ""
+
+day_told : ℤ → Text
+  number ↦ day_at number ▷ (on ↦ nth months on.month ⧺ " " ⧺ decimal on.day)
+
+month_told : ℤ → Text
+  number ↦ day_at number ▷ (on ↦ nth months on.month ⧺ " " ⧺ decimal on.year)
+
+dated : ℤ → Text
+  number ↦ day_told number ⧺ ", " ⧺ decimal (day_at number).year
+
+date_told : ℤ → Text
+  number ↦ nth weekdays (weekday (day_at number)) ⧺ ", " ⧺ day_told number
+
+stretch_told : Stretch → Text
+  one ↦ tokens_told one.tokens ⧺ " · " ⧺ dated one.from
+      ⧺ (one.from = one.until ▷ (True ↦ ""; False ↦ " – " ⧺ dated one.until))
+
+hour_told : ℤ → Text
+  hour ↦ decimal (hour mod 12 = 0 ▷ (True ↦ 12; False ↦ hour mod 12))
+      ⧺ (hour < 12 ▷ (True ↦ "am"; False ↦ "pm"))
+
+Shown = Shown {
+    tokens : ℤ,
+    days : ℤ,
+    active : ℤ,
+    streak : ℤ,
+    hours : ℤ,
+    weekdays : List ℤ,
+    first : Maybe Text,
+    last : Maybe Text}
+
+shown : List (ℤ × ℤ) × ℤ → Shown
+  runs, now ↦ Shown {
+      tokens = fold (map story.stretches (one ↦ one.tokens)) 0 (sum, n ↦ sum + n),
+      days = story.days,
+      active = story.active,
+      streak = story.streak,
+      hours = amount_at (fold (numbered story.hours) empty (all, (hour, n) ↦ put all hour n)) 3,
+      weekdays = story.weekdays,
+      first = map_first story.stretches,
+      last = map_first (reverse story.stretches)}
+      where story = story_of
+                (map runs ((at, count) ↦ Bucket {
+                    at,
+                    who = Who Claude (Seated None),
+                    model = None,
+                    starts = count = 1 ▷ (True ↦ 1; False ↦ 0),
+                    runs = count,
+                    input = 30,
+                    cached = 40,
+                    written = 10,
+                    output = 20,
+                    priced = 0,
+                    cost = 0.0}))
+                (fixed_zone 19800 "IST") now None
+
+map_first : List Stretch → Maybe Text
+  one ∷ _  ↦ Some (stretch_told one)
+  []       ↦ None
+
+in_december : List (ℤ × ℤ × ℤ) → Shown
+  runs ↦ shown
+      (map runs ((day, hour, count) ↦
+          ((20787 + day) * 86400000 + hour * 3600000 - 19800000, count)))
+      ((20787 + 13) * 86400000 + 12600000 - 19800000)
+
+days_ago : List ℤ → Shown
+  ages ↦ shown (map ages (age ↦ (1800000000000 - age * 86400000, 1))) 1800000000000
+
+test in_december from "editor-sidebar tests/sidebar/usage/history.rs, counts local calendar days"
+  [(6, 0, 1), (7, 3, 1), (8, 3, 1), (9, 3, 1), (11, 12, 25), (13, 3, 1), (13, 4, 1)] ↦ Shown {
+      tokens = 600,
+      days = 8,
+      active = 6,
+      streak = 4,
+      hours = 4,
+      weekdays = [1, 1, 1, 0, 25, 0, 2],
+      first = Some "100 tokens · Dec 6, 2026",
+      last = Some "100 tokens · Dec 13, 2026"}
+
+test days_ago from "editor-sidebar tests/sidebar/usage/history.rs, lifetime includes old runs"
+  [401, 398, 397, 0] ↦ Shown {
+      tokens = 400,
+      days = 402,
+      active = 4,
+      streak = 2,
+      hours = 0,
+      weekdays = [0, 0, 1, 0, 1, 1, 1],
+      first = Some "200 tokens · Dec 10, 2025 – Dec 13, 2025",
+      last = Some "100 tokens · Jan 14, 2027 – Jan 15, 2027"}

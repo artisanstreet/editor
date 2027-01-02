@@ -1,0 +1,258 @@
+gives Metered ⊎, Seat ⊎, Gauge ⊎, Share ⊎, Hint ⊎, metered_from, is_metered, is_seen, is_stale,
+    readable, gauges, hint_of
+
+use api/engine (EngineId, display_name, engine_named)
+use api/model (Model)
+use api/plan (PlanReading, credits, plan_in)
+use api/usage (
+    SpendLine, UsageCadence, UsageLimits, UsageReset, UsageSpend, UsageWindow, cadence_name,
+    reset_from)
+use client/counting (counted)
+use client/models/offers (models_in)
+use json (at, count_at, is_object, items_at, number_at, read, text_at)
+use std/data/list (any, find_first, flat_map, sorted, sorted_by)
+use std/format/json (Json)
+use std/number/float (maximum, minimum)
+use std/text/text (holds, lower)
+
+Seat    = Seat {
+    account : Maybe Text,
+    is_signed_in : Bool,
+    is_included : Bool,
+    credits : Maybe ℤ,
+    limits : Maybe UsageLimits}
+Metered = Metered {engine : EngineId, models : List Model, seats : List Seat}
+Share   = Alone UsageWindow ⊎ Pooled {counted : ℤ, uncounted : ℤ, resets : List ℤ}
+Gauge   = Gauge {engine : EngineId, used : F64, share : Share}
+Hint    = Hint {title : Text, body : List (Text × Bool)}
+
+metered_from : Json → List Metered
+  Arr all  ↦ sorted_by (flat_map all one_from) (a, b ↦ a.engine ≤ b.engine)
+  _        ↦ []
+
+one_from : Json → List Metered
+  value ↦ text_at value "engine" ▷ (
+      Some name ↦ engine_named name ▷ (
+          Some engine ↦ [Metered {
+              engine,
+              models = models_in value,
+              seats = seat_from value "primary_pooling"
+                  ∷ map (items_in value "accounts") (seat ↦ seat_from seat "pooling")}];
+          None        ↦ []);
+      None      ↦ [])
+
+items_in : Json × Text → List Json
+  value, name ↦ items_at value name ▷ (Some items ↦ items; None ↦ [])
+
+seat_from : Json × Text → Seat
+  value, pooling ↦ Seat {
+      account = is_signed_in ▷ (True ↦ text_at sign_in "account"; False ↦ None),
+      is_signed_in,
+      is_included = text_at value pooling ≠ Some "excluded",
+      credits = is_signed_in ▷ (True ↦ credits_in (at sign_in "plan"); False ↦ None),
+      limits = limits_from (at value "usage")}
+      where sign_in      = at value "sign_in",
+            is_signed_in = text_at sign_in "state" = Some "signed_in"
+
+credits_in : Json → Maybe ℤ
+  plan ↦ plan_in plan ▷ (Some (Known found) ↦ credits found; _ ↦ None)
+
+limits_from : Json → Maybe UsageLimits
+  usage ↦ count_at usage "read_at" ▷ (
+      Some read_at ↦ Some
+          (UsageLimits {
+              windows = flat_map (items_in usage "windows") window_from,
+              spend = spend_from (at usage "spend"),
+              read_at});
+      None         ↦ None)
+
+window_from : Json → List UsageWindow
+  value ↦ number_at value "used_percent" ▷ (
+      Some used_percent ↦ [UsageWindow {
+          label = text_at value "label" ▷ (Some label ↦ label; None ↦ ""),
+          cadence = cadence_in value,
+          scope = text_at value "scope",
+          used_percent,
+          resets_at = count_at value "resets_at",
+          forecast = None}];
+      None              ↦ [])
+
+cadence_in : Json → UsageCadence
+  value ↦ find_first [Session, Week, Month] (cadence ↦
+          text_at value "cadence" = Some (cadence_name cadence))
+      ▷ (Some found ↦ found; None ↦ Other)
+
+spend_from : Json → Maybe UsageSpend
+  value ↦ is_object value ▷ (
+      True  ↦ Some
+          (UsageSpend (flat_map (items_in value "periods") line_from)
+              (flat_map (items_in value "models") line_from));
+      False ↦ None)
+
+line_from : Json → List SpendLine
+  value ↦ (text_at value "label", number_at value "cost_usd", count_at value "tokens") ▷ (
+      (Some label, Some cost, Some tokens) ↦ [SpendLine label cost tokens];
+      _ ↦ [])
+
+is_metered : Metered → Bool
+  one ↦ #one.seats > 1 ∨ any one.seats is_seen
+
+is_seen : Seat → Bool
+  seat ↦ seat.is_signed_in ∨ (seat.limits ▷ (Some _ ↦ True; None ↦ False))
+
+fresh_for = 60000
+
+is_stale : Metered × ℤ → Bool
+  one, now ↦ any one.seats (seat ↦
+      seat.is_signed_in
+          ∧ (seat.limits ▷ (
+              Some limits ↦ now - limits.read_at ≥ fresh_for ∨ limits.read_at - now ≥ fresh_for;
+              None        ↦ True)))
+
+readable : UsageLimits → List UsageWindow
+  limits ↦ keep limits.windows (window ↦ 0.0 ≤ window.used_percent ∧ window.used_percent ≤ 100.0)
+
+gauges : List Metered → List Gauge
+  all ↦ flat_map [Claude, Codex, Antigravity, OpenCode] (engine ↦
+      flat_map (keep all (one ↦ one.engine = engine)) gauge_of)
+
+gauge_of : Metered → List Gauge
+  one ↦ pooled one.engine (keep one.seats (seat ↦ seat.is_included ∧ seat.is_signed_in)) ▷ (
+      Some gauge ↦ [gauge];
+      None       ↦ one.seats ▷ (
+          Seat {account = _, is_signed_in = _, is_included = _, credits = _, limits = Some limits}
+              ∷ _ ↦ leading one.engine limits;
+          _ ↦ []))
+
+pooled : EngineId × List Seat → Maybe Gauge
+  engine, seats ↦ #shares < 2 ▷ (
+      True  ↦ None;
+      False ↦ Some
+          (Gauge engine (spent / float total * 100.0)
+              (Pooled (#shares) (#seats - #shares) (sorted (flat_map shares ((_, window) ↦
+                  window.resets_at ▷ (Some at ↦ [at]; None ↦ [])))))))
+      where shares = flat_map seats share_of,
+            total  = fold shares 0 (sum, (worth, _) ↦ sum + worth),
+            spent  = fold shares 0.0 (sum, (worth, window) ↦
+                sum + window.used_percent / 100.0 * float worth)
+
+share_of : Seat → List (ℤ × UsageWindow)
+  seat ↦ (seat.credits, seat.limits ▷ (Some limits ↦ weekly limits; None ↦ None)) ▷ (
+      (Some worth, Some window) ↦ [(worth, window)];
+      _                         ↦ [])
+
+weekly : UsageLimits → Maybe UsageWindow
+  limits ↦ find_first (readable limits) (window ↦ window.scope = None ∧ window.cadence = Week)
+
+leading : EngineId × UsageLimits → List Gauge
+  engine, limits ↦ sorted_by (keep (readable limits) (window ↦ leads engine window)) (a, b ↦
+          rank a.cadence ≤ rank b.cadence)
+      ▷ (window ∷ _ ↦ [Gauge engine window.used_percent (Alone window)]; [] ↦ [])
+
+leads : EngineId × UsageWindow → Bool
+  Antigravity, window  ↦ window.scope ▷ (Some scope ↦ holds (lower scope) "gemini"; None ↦ False)
+  OpenCode, window     ↦ window.cadence = Session
+  _, window            ↦ window.scope = None ∧ window.cadence ≠ Other
+
+rank : UsageCadence → ℤ
+  Week     ↦ 0
+  Session  ↦ 1
+  Month    ↦ 2
+  Other    ↦ 3
+
+hint_of : Gauge × ℤ → Hint
+  gauge, now ↦ gauge.share ▷ (
+      Alone window                    ↦ Hint
+          (label gauge.engine window.cadence ⧺ " usage for " ⧺ name)
+          ([
+                  ("You have used ", False),
+                  (percent gauge.used, True),
+                  (" of your " ⧺ allowance window ⧺ " for " ⧺ name ⧺ ".", False)]
+              ⧺ (window.resets_at ▷ (
+                  Some at ↦ reset_told "It resets" (reset_from at now);
+                  None    ↦ [])));
+      Pooled counted uncounted resets ↦ Hint
+          ("Weekly usage across\n" ⧺ decimal counted ⧺ " " ⧺ name ⧺ " accounts")
+          ([
+                  ("You have used ", False),
+                  (percent gauge.used, True),
+                  (" of the weekly pooled usage.", False)]
+              ⧺ (next_reset resets now ▷ (
+                  Some reset ↦ reset_told "Your next reset lands" reset;
+                  None       ↦ [])) ⧺ left_out uncounted))
+      where name = display_name gauge.engine
+
+label : EngineId × UsageCadence → Text
+  Antigravity, _  ↦ "Gemini"
+  _, Session      ↦ "Session"
+  _, Week         ↦ "Weekly"
+  _, Month        ↦ "Monthly"
+  _, Other        ↦ "Usage"
+
+allowance : UsageWindow → Text
+  window ↦ join
+      (keep
+          [
+              window.cadence ▷ (
+                  Session ↦ "session";
+                  Week    ↦ "weekly";
+                  Month   ↦ "monthly";
+                  Other   ↦ ""),
+              window.scope ▷ (Some scope ↦ scope; None ↦ ""),
+              "usage"]
+          (word ↦ word ≠ ""))
+      " "
+
+percent : F64 → Text
+  used ↦
+      (whole_part (minimum 100.0 (maximum 0.0 used) + 0.5) ▷ (Some n ↦ decimal n; None ↦ "0")) ⧺ "%"
+
+next_reset : List ℤ × ℤ → Maybe UsageReset
+  resets, now ↦ find_first all (reset ↦ reset ≠ Passed) ▷ (
+      Some reset ↦ Some reset;
+      None       ↦ all ▷ (reset ∷ _ ↦ Some reset; [] ↦ None))
+      where all = map resets (at ↦ reset_from at now)
+
+reset_told : Text × UsageReset → List (Text × Bool)
+  subject, Ahead left  ↦ [(" " ⧺ subject ⧺ " ", False), (time_until left, True), (".", False)]
+  subject, AboutNow    ↦ [(" " ⧺ subject ⧺ " ", False), ("right about now", True), (".", False)]
+  _, Passed            ↦ [(" It has reset since the last check.", False)]
+
+time_until : ℤ → Text
+  left ↦
+      flat_map units ((amount, noun) ↦ amount > 0 ▷ (True ↦ [counted amount noun]; False ↦ [])) ▷ (
+          []    ↦ "in under a minute";
+          shown ↦ "in " ⧺ join shown " and ")
+      where minutes = left / 60000,
+            hours   = (minutes / 60 mod 24, "hour"),
+            units   = minutes ≥ 24 * 60 ▷ (
+                True  ↦ [(minutes / (24 * 60), "day"), hours];
+                False ↦ [hours, (minutes mod 60, "minute")])
+
+left_out : ℤ → List (Text × Bool)
+  0  ↦ []
+  1  ↦ [(" One account isn't counted because its plan or weekly usage is unknown.", False)]
+  n  ↦ [(
+      " " ⧺ decimal n ⧺ " accounts aren't counted because their plan or weekly usage is unknown.",
+      False)]
+
+hint_words : List Text × ℤ → Text
+  engines, now ↦ join
+      (map (gauges (metered_from (Arr (map engines read_engine)))) (gauge ↦
+          hint_of gauge now ▷ (hint ↦
+          hint.title ⧺ ": " ⧺ join (map hint.body ((words, _) ↦ words)) "")))
+      "\n"
+
+read_engine : Text → Json
+  source ↦ read source ▷ (value ↦ value; ✗ _ ↦ Null)
+
+hints_at_noon : List Text → Text
+  engines ↦ hint_words engines 43200000
+
+test hints_at_noon from "editor-ui ui/chrome/limits.rs, account_view and explanation"
+  ["{\"engine\":\"claude\",\"sign_in\":{\"state\":\"signed_in\"},\"usage\":{\"read_at\":1,\"windows\":[{\"label\":\"s\",\"cadence\":\"session\",\"used_percent\":90},{\"label\":\"w\",\"cadence\":\"week\",\"used_percent\":60.5,\"resets_at\":133500000}]}}"]                      ↦
+      "Weekly usage for Claude Code: You have used 61% of your weekly usage for Claude Code. It resets in 1 day and 1 hour."
+  ["{\"engine\":\"antigravity\",\"sign_in\":{\"state\":\"signed_in\"},\"usage\":{\"read_at\":1,\"windows\":[{\"label\":\"s\",\"cadence\":\"week\",\"scope\":\"Claude\",\"used_percent\":9},{\"label\":\"w\",\"scope\":\"Gemini models\",\"used_percent\":8,\"resets_at\":100}]}}"]  ↦
+      "Gemini usage for Antigravity: You have used 8% of your Gemini models usage for Antigravity. It has reset since the last check."
+  ["{\"engine\":\"codex\",\"sign_in\":{\"state\":\"signed_in\",\"plan\":{\"kind\":\"known\",\"plan\":\"chatgpt_plus\"}},\"usage\":{\"read_at\":1,\"windows\":[{\"label\":\"w\",\"cadence\":\"week\",\"used_percent\":100,\"resets_at\":43100000}]},\"accounts\":[{\"id\":\"a\",\"sign_in\":{\"state\":\"signed_in\",\"plan\":{\"kind\":\"known\",\"plan\":\"chatgpt_pro100\"}},\"usage\":{\"read_at\":1,\"windows\":[{\"label\":\"w\",\"cadence\":\"week\",\"used_percent\":40}]}},{\"id\":\"b\",\"sign_in\":{\"state\":\"signed_in\"}}]}"]  ↦
+      "Weekly usage across\n2 ChatGPT accounts: You have used 50% of the weekly pooled usage. Your next reset lands right about now. One account isn't counted because its plan or weekly usage is unknown."

@@ -42,6 +42,7 @@ use svg "client/svg/tool.svg" as tool
 use svg "client/svg/target-arrow.svg" as target_arrow
 use svg "client/svg/info-circle.svg" as info_circle
 use svg "client/svg/alert-circle.svg" as alert_circle
+use svg "client/svg/alert-triangle.svg" as alert_triangle
 use svg "client/svg/shield-lock.svg" as shield_lock
 use svg "client/svg/player-stop-filled.svg" as player_stop_filled
 use svg "client/svg/terminal-2.svg" as terminal
@@ -58,7 +59,6 @@ use svg "client/svg/settings.svg" as settings
 use svg "client/svg/step-right.svg" as step_right
 use svg "client/svg/opencode.svg" as opencode
 use svg "client/svg/refresh.svg" as refresh
-use svg "client/svg/alert-triangle.svg" as alert_triangle
 use svg "client/svg/download.svg" as download
 use svg "client/svg/plug-connected.svg" as plug_connected
 use svg "client/svg/sparkles.svg" as sparkles

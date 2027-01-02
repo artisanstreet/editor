@@ -26,7 +26,7 @@ listed : Text → Task Roster ✗ Text needs read_bytes
 reached : Text × Place → Task 𝟙 ✗ Text needs Visiting
   folder, place ⇒
     identity ← own_identity folder
-    link     ← linked place.address place.pin identity
+    link     ← linked place.address place.address place.pin identity
     _        ← asked (link {policy = link.policy {pool = None}}) "/threads?limit=1"
     ! ()
 

@@ -9,7 +9,7 @@ use client/pages/marketplace/errands as marketplace
 use client/pages/marketplace/errands (Shopping)
 use client/pages/settings/errands as settings
 
-ports Turning = Linking, Visiting, Shopping
+ports Turning = Linking, Visiting, Shopping, read_bytes, sleep
 
 page_fetched : Text × Link × PageErrand → Task (List PageMessage) needs Turning
   _, link, ForUsage errand ⇒

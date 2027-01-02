@@ -1,0 +1,60 @@
+gives grouped, counted, tokens_told, short_tokens, tenths_told, dollars, plain_dollars, share
+
+use std/text/text (pad_start, without_end)
+use usage/report (cents_in)
+
+grouped : ℤ → Text
+  n  ↦ decimal n   when n < 1000
+  n  ↦ grouped (n / 1000) ⧺ "," ⧺ pad_start (decimal (n mod 1000)) 3 '0'
+
+counted : ℤ × Text → Text
+  1, noun  ↦ "1 " ⧺ noun
+  n, noun  ↦ grouped n ⧺ " " ⧺ noun ⧺ "s"
+
+tenths_told : ℤ → Text
+  n ↦ grouped (n / 10) ⧺ "." ⧺ decimal (n mod 10)
+
+tokens_told : ℤ → Text
+  n  ↦ counted n "token"                             when n < 1000
+  n  ↦ tenths_told (tenths n 1000) ⧺ "K tokens"      when tenths n 1000 < 10000
+  n  ↦ tenths_told (tenths n 1000000) ⧺ "M tokens"   when n < 999950000
+  n  ↦ tenths_told (tenths n 1000000000) ⧺ "B tokens"
+
+tenths : ℤ × ℤ → ℤ
+  n, unit ↦ (n + unit / 20) / (unit / 10)
+
+short_tokens : ℤ → Text
+  n ↦ bare (bare (tokens_told n) " tokens") " token"
+
+bare : Text × Text → Text
+  words, tail ↦ without_end words tail ▷ (Some rest ↦ rest; None ↦ words)
+
+dollars : F64 → Text
+  cost ↦ priced grouped (cents_in cost)
+
+plain_dollars : F64 → Text
+  cost ↦ priced decimal (cents_in cost)
+
+priced : (ℤ → Text) × ℤ → Text
+  told, cents ↦ "$" ⧺ told (cents / 100) ⧺ "." ⧺ pad_start (decimal (cents mod 100)) 2 '0'
+
+share : ℤ × ℤ → F64
+  part, whole  ↦ 0.0   when whole < 1
+  part, whole  ↦ float (part * 10000 / whole) / 10000.0
+
+test tokens_told from "editor-sidebar sidebar/usage/view.rs, token_count"
+  0              ↦ "0 tokens"
+  1              ↦ "1 token"
+  999            ↦ "999 tokens"
+  1049           ↦ "1.0K tokens"
+  1050           ↦ "1.1K tokens"
+  999949         ↦ "999.9K tokens"
+  999950         ↦ "1.0M tokens"
+  999949999      ↦ "999.9M tokens"
+  999950000      ↦ "1.0B tokens"
+  1234567890123  ↦ "1,234.6B tokens"
+
+test dollars from "editor-ui ui/locale.rs, decimal with two digits"
+  0.4       ↦ "$0.40"
+  1234.567  ↦ "$1,234.57"
+  0.125     ↦ "$0.12"

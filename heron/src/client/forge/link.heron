@@ -9,15 +9,15 @@ use serving/identity (Identity, pinned_terms)
 
 ports Linking = http.Client
 
-Link = Link {address : Text, policy : Policy}
+Link = Link {name : Text, address : Text, policy : Policy}
 
 largest_answer = 64 * 1024 * 1024
 
-linked : Text × Text × Identity → Task Link ✗ Text
-  address, pin, identity ⇒
+linked : Text × Text × Text × Identity → Task Link ✗ Text
+  name, address, pin, identity ⇒
     terms = pinned_terms identity pin
     pool  ← http.connection_pool 6
-    ! Link address (http.defaults {most = largest_answer, terms, pool = Some pool})
+    ! Link name address (http.defaults {most = largest_answer, terms, pool = Some pool})
 
 url_of : Link × Text → Text
   link, path ↦ "https://" ⧺ link.address ⧺ path

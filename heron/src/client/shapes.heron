@@ -1,4 +1,5 @@
-gives sheet, seam, bubble, rounded, tab_card, edged, polar_face, ridge, outside, pane, pane_within
+gives sheet, seam, bubble, rounded, tab_card, edged, polar_face, ridge, outside, pane, pane_within,
+    bow
 
 use client/theme (Mode, Tones, rim, glint, rim_ends, glint_ends, veiled, white)
 use colour (Colour, in_bytes)

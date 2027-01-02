@@ -1,4 +1,4 @@
-gives usage_report, span_words, Bucket ⊎, bucket_from
+gives usage_report, span_words, cents_in, Bucket ⊎, bucket_from
 
 use std/data/list (any, flat_map, sorted_by)
 use std/data/map as maps
