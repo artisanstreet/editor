@@ -1,0 +1,171 @@
+gives Prompt ⊎, PromptMessage ⊎, Found ⊎, Finding ⊎, first, entered, step, read_back, saved, status,
+    is_dirty
+
+use api/engine (EngineId, engine_name, engine_named)
+use api/prompt (Candidate, Resolution)
+use client/pages/settings/requests (Request, Answer, Problem)
+use json (at, count_at, text_at)
+use std/data/list (flat_map)
+use std/format/json (Json)
+
+Finding       = Drifted (Maybe Text) ⊎ Unapplied Text
+Found         = Found {
+    version : ℤ,
+    text : Text,
+    candidates : List Candidate,
+    engines : List (EngineId × Finding)}
+Prompt        = Prompt {
+    found : Maybe Found,
+    text : Text,
+    base : ℤ,
+    saved : Text,
+    edit : ℤ,
+    is_newer : Bool,
+    is_pending : Bool,
+    trouble : Maybe Problem,
+    unread : Maybe Problem}
+PromptMessage = Rewrote Text ⊎ Saving ⊎ LoadingLatest ⊎ Resolving Resolution ⊎ Rereading
+
+first : Prompt = Prompt None "" 0 "" 0 False False None None
+
+entered : Prompt → Prompt × List Request
+  prompt ↦ (prompt, [ReadPrompt])
+
+is_dirty : Prompt → Bool
+  prompt ↦ prompt.text ≠ prompt.saved
+
+step : Prompt × PromptMessage → Prompt × List Request
+  prompt, Rewrote text        ↦ (prompt {text, edit = prompt.edit + 1}, [])
+  prompt, Rereading           ↦ (prompt {unread = None}, [ReadPrompt])
+  prompt, Saving              ↦ prompt.is_pending ∨ prompt.found = None ▷ (
+      True  ↦ (prompt, []);
+      False ↦ (
+          prompt {is_pending = True, trouble = None},
+          [WritePrompt prompt.base prompt.text prompt.edit]))
+  prompt, LoadingLatest       ↦
+      (prompt.found ▷ (Some found ↦ taken prompt found; None ↦ prompt), [])
+  prompt, Resolving solution  ↦ prompt.is_pending ∨ is_dirty prompt ▷ (
+      True  ↦ (prompt, []);
+      False ↦ (
+          prompt {is_pending = True, trouble = None},
+          [SettlePrompt (resolution_json solution) prompt.edit]))
+
+resolution_json : Resolution → Json
+  Choose id             ↦ Obj [("type", Str "choose"), ("candidate_id", Str id)]
+  UseEngine engine      ↦ Obj [("type", Str "use_engine"), ("engine", Str (engine_name engine))]
+  RestoreEngine engine  ↦ Obj [("type", Str "restore_engine"), ("engine", Str (engine_name engine))]
+
+taken : Prompt × Found → Prompt
+  prompt, found ↦ prompt {
+      found = Some found,
+      text = found.text,
+      saved = found.text,
+      base = found.version,
+      is_newer = False}
+
+merged : Prompt × Found → Prompt
+  prompt, found ↦ is_dirty prompt ▷ (
+      False ↦ taken prompt found;
+      True  ↦ prompt {found = Some found, is_newer = prompt.is_newer ∨ found.version ≠ prompt.base})
+
+unreadable = "The answer from Forge couldn't be read."
+
+read_back : Prompt × Answer → Prompt
+  prompt, Given value  ↦ found_in value ▷ (
+      Some found ↦ (merged prompt found) {unread = None};
+      None       ↦
+          prompt {unread = Some (Problem "Couldn't read the global prompt." (Some unreadable))})
+  prompt, Denied why   ↦
+      prompt {unread = Some (Problem "Couldn't read the global prompt." (Some why))}
+
+saved : Prompt × ℤ × Answer → Prompt × List Request
+  prompt, edit, Given value  ↦ found_in value ▷ (
+      Some found ↦ (
+          edit = prompt.edit ▷ (
+              True  ↦ taken settled found;
+              False ↦ settled {
+                  found = Some found,
+                  saved = found.text,
+                  base = found.version,
+                  is_newer = False}),
+          []);
+      None       ↦ (settled, [ReadPrompt]))
+      where settled = prompt {is_pending = False}
+  prompt, _, Denied why      ↦ (
+      prompt {
+          is_pending = False,
+          trouble = Some (Problem "Couldn't save the global prompt." (Some why))},
+      [ReadPrompt])
+
+found_in : Json → Maybe Found
+  value ↦ (at value "version", text_at value "text") ▷ (
+      (Whole version, Some text) ↦ Some (Found {
+          version,
+          text,
+          candidates = flat_map (listed (at value "candidates")) candidate_in,
+          engines = flat_map (listed (at value "engines")) finding_in});
+      _                          ↦ None)
+
+listed : Json → List Json
+  Arr all  ↦ all
+  _        ↦ []
+
+engines_in : Json → List EngineId
+  Str name  ↦ engine_named name ▷ (Some engine ↦ [engine]; None ↦ [])
+  _         ↦ []
+
+candidate_in : Json → List Candidate
+  value ↦ (text_at value "id", text_at value "text") ▷ (
+      (Some id, Some text) ↦
+          [Candidate id (flat_map (listed (at value "engines")) engines_in) text];
+      _                    ↦ [])
+
+finding_in : Json → List (EngineId × Finding)
+  value ↦ (engines_in (at value "engine"), text_at value "status", text_at value "reason") ▷ (
+      (engine ∷ _, Some "drifted", _)          ↦
+          [(engine, Drifted (text_at value "external_text"))];
+      (engine ∷ _, Some "failed", Some reason) ↦ [(engine, Unapplied reason)];
+      _ ↦ [])
+
+status : Prompt → Text
+  prompt  ↦ "Reading the global prompt…"   when prompt.found = None
+  prompt  ↦ "Saving to every engine…"      when prompt.is_pending
+  prompt  ↦ "A newer version was saved elsewhere. Load it to continue from there."
+      when prompt.is_newer
+  prompt  ↦ "Unsaved changes"              when is_dirty prompt
+  prompt  ↦ "Not saved yet"                when prompt.base = 0
+  prompt  ↦ "Saved · version " ⧺ decimal prompt.base
+
+Event = Typed Text ⊎ Sent ⊎ Took ⊎ Read ℤ Text ⊎ Wrote ℤ Text ⊎ Failed
+
+played : List Event → Text × Text
+  events ↦ fold events (first, 0) after ▷ ((prompt, _) ↦ (prompt.text, status prompt))
+
+after : (Prompt × ℤ) × Event → Prompt × ℤ
+  (prompt, sent), event ↦ event ▷ (
+      Typed text         ↦ (firsts (step prompt (Rewrote text)), sent);
+      Sent               ↦ (firsts (step prompt Saving), prompt.edit);
+      Took               ↦ (firsts (step prompt LoadingLatest), sent);
+      Read version text  ↦ (read_back prompt (Given (answer_of version text)), sent);
+      Wrote version text ↦ (firsts (saved prompt sent (Given (answer_of version text))), sent);
+      Failed             ↦ (firsts (saved prompt sent (Denied "no")), sent))
+
+firsts : Prompt × List Request → Prompt
+  prompt, _ ↦ prompt
+
+answer_of : ℤ × Text → Json
+  version, text ↦ Obj [("version", Whole version), ("text", Str text)]
+
+test played from "editor-settings src/settings/prompt.rs"
+  []  ↦ ("", "Reading the global prompt…")
+  [Read 0 ""]                                 ↦ ("", "Not saved yet")
+  [Read 3 "a"]                                ↦ ("a", "Saved · version 3")
+  [Read 3 "a", Typed "b"]                     ↦ ("b", "Unsaved changes")
+  [Read 3 "a", Typed "b", Sent]               ↦ ("b", "Saving to every engine…")
+  [Read 3 "a", Typed "b", Sent, Wrote 4 "b"]  ↦ ("b", "Saved · version 4")
+  [Read 3 "a", Typed "b", Sent, Typed "c", Wrote 4 "b"]  ↦ ("c", "Unsaved changes")
+  [Read 3 "a", Typed "b", Sent, Failed]       ↦ ("b", "Unsaved changes")
+  [Read 3 "a", Typed "b", Read 4 "z"]         ↦
+      ("b", "A newer version was saved elsewhere. Load it to continue from there.")
+  [Read 3 "a", Typed "b", Read 4 "z", Took]   ↦ ("z", "Saved · version 4")
+  [Read 3 "a", Read 4 "z"]                    ↦ ("z", "Saved · version 4")

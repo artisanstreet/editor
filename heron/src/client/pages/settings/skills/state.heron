@@ -1,0 +1,49 @@
+gives Skills ⊎, Installed ⊎, SkillsMessage ⊎, first, entered, step, listed, turned
+
+use client/pages/settings/loading (Load)
+use client/pages/settings/requests (Request, Answer, Problem, Turning, turning_name)
+use json (at, is_true, text_at)
+use std/data/list (any, flat_map)
+use std/format/json (Json)
+
+Installed     = Installed {id : Text, name : Text, is_enabled : Bool}
+Skills        = Skills {
+    catalog : Load (List Installed),
+    trouble : Maybe Problem,
+    pending : List Text,
+    refused : Maybe Problem}
+SkillsMessage = Listing ⊎ Switching Text Bool
+
+first : Skills = Skills Waiting None [] None
+
+entered : Skills → Skills × List Request
+  skills ↦ (skills, [ListSkills])
+
+step : Skills × SkillsMessage → Skills × List Request
+  skills, Listing          ↦ (skills {catalog = Waiting, trouble = None}, [ListSkills])
+  skills, Switching id on  ↦ any skills.pending (one ↦ one = id) ▷ (
+      True  ↦ (skills, []);
+      False ↦ (
+          skills {pending = id ∷ skills.pending, refused = None},
+          [TurnSkill id (on ▷ (True ↦ Enabling; False ↦ Disabling))]))
+
+listed : Skills × Answer → Skills
+  skills, Given (Arr all)  ↦ skills {catalog = Arrived (flat_map all installed_in), trouble = None}
+  skills, Given _          ↦ skills {
+      trouble =
+          Some (Problem "Couldn't list skills." (Some "The answer from Forge couldn't be read."))}
+  skills, Denied why       ↦ skills {trouble = Some (Problem "Couldn't list skills." (Some why))}
+
+installed_in : Json → List Installed
+  value ↦ (text_at value "id", text_at value "name", text_at value "origin") ▷ (
+      (_, _, Some "discovered") ↦ [];
+      (Some id, Some name, _)   ↦ [Installed id name (is_true value "enabled")];
+      _                         ↦ [])
+
+turned : Skills × Text × Turning × Answer → Skills
+  skills, id, _, Given value       ↦ listed (settled skills id) (Given value)
+  skills, id, turning, Denied why  ↦ (settled skills id) {
+      refused = Some (Problem ("Couldn't " ⧺ turning_name turning ⧺ " the skill.") (Some why))}
+
+settled : Skills × Text → Skills
+  skills, id ↦ skills {pending = keep skills.pending (one ↦ one ≠ id)}

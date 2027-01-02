@@ -1,17 +1,18 @@
 gives Weight ⊎, Face ⊎, title, about, note, label, faint, meta, muted, heading, tag, card, row,
     row_of, value_row, tiled_row, block, ruled, well, field, named_field, typed, switch, picker,
     segments, button, icon_button, gear, actions, halves, stacked, menu, menu_line, Line ⊎, trouble,
-    callout, wait_bar, headed, tile, mono, edge_bands, badge, dimmed, apart
+    callout, wait_bar, headed, tile, mono, edge_bands, badge, dimmed, apart, form_block, text_area,
+    footed, dialog
 
 use client/icons (icon)
 use client/menus (seams)
-use client/parts (full, none, column, growing, blank, behind, same, pressing, floating)
+use client/parts (full, none, column, filling, growing, blank, behind, same, pressing, floating)
 use client/pages/settings/carve (
     Carve, Kind, carve, rest, press, sunken, overlay, edging, orb, letter_face, small, middle)
 use client/pages/settings/glyphs as glyphs
 use client/shapes (pane)
 use client/state (Message)
-use client/theme (Tones, raised, veiled, white, black, picking, sheet_shade)
+use client/theme (Tones, raised, veiled, white, black, picking, rest_shade, sheet_shade)
 use client/words as words
 use colour (Colour, in_bytes)
 use element (
@@ -509,3 +510,68 @@ badge : Tones × Text × F64 × F64 × Lettering × List Halo → Element Messag
 
 initial : Text → Text
   name ↦ characters name ▷ (letter ∷ _ ↦ upper (from_characters [letter]); [] ↦ "")
+
+form_block : Tones × List (Element Message) → Element Message
+  t, parts ↦ (box
+      (column {
+          width = full,
+          shrink = 0.0,
+          padding = Sides (Pixels 20.0) (Pixels 18.0) (Pixels 20.0) (Pixels 18.0)})
+      [stacked 14.0 parts])
+      {look = (_ ↦ look {fill = Some (Solid (carve t).ground)})}
+
+text_area : Tones × Text × Text × F64 × (Text → Message) → Element Message
+  t, key, value, height, edited ↦ (box
+      (frame {width = full, height = Pixels height, shrink = 0.0, padding = even 6.0})
+      [typed t key value "" True (mono 13.76 22.704) edited None, behind (edging t middle)])
+      {look = well t middle}
+
+footed : Maybe (Element Message) × List (Element Message) → Element Message
+  start, all ↦ box
+      (frame {
+          width = full,
+          shrink = 0.0,
+          gap = Pixels 8.0,
+          align = Centred,
+          pack = start ▷ (Some _ ↦ Between; None ↦ AtEnd)})
+      (listed start ⧺ [actions all])
+
+dialog : Tones × Text × F64 × F64 × Message × List (Element Message) → Element Message
+  t, name, width, space, leaving, parts ↦ (pressing
+      (floating
+          (box
+              (frame {
+                  pinned = Some (Sides none none none none),
+                  align = Centred,
+                  pack = AtMiddle,
+                  padding = even 16.0})
+              [raised_card t 18.4 t.background
+                  (column {width = Pixels width, most_height = full, padding = even 8.0})
+                  [
+                      box
+                          (frame {
+                              width = full,
+                              height = Pixels 56.0,
+                              margin = Sides none none none (Pixels 8.0),
+                              shrink = 0.0,
+                              align = Centred,
+                              padding = Sides (Pixels 12.0) none (Pixels 12.0) none})
+                          [
+                              box growing [phrase name words.heading],
+                              (icon_button t "dialog close" Quiet glyphs.close 32.0 32.0 True
+                                  leaving)],
+                      raised_card t 10.4 t.card
+                          (column {width = full, clips = True, least_height = none})
+                          [(box (column {width = full, padding = even 12.0}) [stacked space parts])
+                              {
+                                  key = Some ("dialog " ⧺ name),
+                                  slides = Some (Slide False (_ ↦ []))}]]]))
+      leaving)
+      {look = (_ ↦ look {fill = Some (Solid (veiled black 0.24)), frost = 4.0})}
+
+raised_card : Tones × F64 × Colour × Frame × List (Element Message) → Element Message
+  t, radius, colour, place, children ↦ (pressing (box place (children ⧺ [behind (edging t radius)]))
+      Stayed)
+      {
+          look = (_ ↦
+              look {fill = Some (raised t colour 1.0), radii = same radius, halos = rest_shade t})}

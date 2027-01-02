@@ -1,10 +1,11 @@
-gives say, forge_value, is_switched, forge_switch, select, problem
+gives say, forge_value, is_switched, forge_switch, select, problem, told_problem, gear_of, unfolding
 
 use api/setting (is_on, setting_named, switch_in)
 use client/icons as icons
 use client/icons (icon)
 use client/pages/pages (PageMessage)
-use client/pages/settings/kit (picker, switch, trouble)
+use client/pages/settings/kit (Line, gear, picker, switch, trouble)
+use client/pages/settings/requests (Problem)
 use client/pages/settings/state (SettingsMessage)
 use client/pages/settings/writes (shown)
 use client/parts (full, none, blank, growing, pressing)
@@ -57,3 +58,15 @@ option : Tones × Text × Bool × Message → Element Message
 problem : Tones × State × Text × Maybe Text × List (Element Message) → Element Message
   t, state, headline, detail, buttons ↦ trouble t headline detail
       (state.pages.settings.told = Some headline) (say (Telling headline)) buttons
+
+told_problem : Tones × State × Problem × List (Element Message) → Element Message
+  t, state, Problem headline detail, buttons ↦ problem t state headline detail buttons
+
+unfolding : State × Text → Message
+  state, key ↦ say (Unrolled (state.pages.settings.menu = Some key ▷ (
+      True  ↦ None;
+      False ↦ Some key)))
+
+gear_of : Tones × State × Text × List Line → Element Message
+  t, state, key, lines ↦
+      gear t key (state.pages.settings.menu = Some key) (unfolding state key) lines

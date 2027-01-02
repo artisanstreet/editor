@@ -1,9 +1,57 @@
-gives Request ⊎, Answer ⊎, route
+gives Request ⊎, Answer ⊎, Problem ⊎, Turning ⊎, route, turning_name
 
+use api/memory (scope_path, Scope)
+use api/listing (ThreadCursor)
 use std/format/json (Json)
+use std/protocol/url (query_text)
+
+Turning = Enabling ⊎ Disabling
 
 Request = SaveSetting {key : Text, value : Json}
+        ⊎ ListArchive (Maybe ThreadCursor)
+        ⊎ Unarchive Text
+        ⊎ ReadPrompt
+        ⊎ WritePrompt {base : ℤ, text : Text, edit : ℤ}
+        ⊎ SettlePrompt {resolution : Json, edit : ℤ}
+        ⊎ ListMemories
+        ⊎ ReadMemory Scope Text
+        ⊎ ReviseMemory {scope : Scope, name : Text, description : Text, body : Text}
+        ⊎ ForgetMemory Scope Text
+        ⊎ ListSkills
+        ⊎ TurnSkill Text Turning
+
 Answer  = Given Json ⊎ Denied Text
+Problem = Problem {headline : Text, detail : Maybe Text}
+
+archive_page = 200
 
 route : Request → Text × Text × Maybe Json
-  SaveSetting key value ↦ ("PUT", "/settings/" ⧺ key, Some value)
+  SaveSetting key value                     ↦ ("PUT", "/settings/" ⧺ key, Some value)
+  ListArchive before                        ↦
+      ("GET", "/threads?" ⧺ query_text (archive_query before), None)
+  Unarchive thread                          ↦
+      ("PATCH", "/threads/" ⧺ thread, Some (Obj [("archived", Flag False)]))
+  ReadPrompt                                ↦ ("GET", "/prompt", None)
+  WritePrompt base text _                   ↦
+      ("PUT", "/prompt", Some (Obj [("base_version", Whole base), ("text", Str text)]))
+  SettlePrompt resolution _                 ↦ ("POST", "/prompt/resolve", Some resolution)
+  ListMemories                              ↦ ("GET", "/memories", None)
+  ReadMemory scope name                     ↦ ("GET", scope_path scope name, None)
+  ReviseMemory scope name description body  ↦ (
+      "PUT",
+      scope_path scope name,
+      Some (Obj [("description", Str description), ("body", Str body)]))
+  ForgetMemory scope name                   ↦ ("DELETE", scope_path scope name, Some (Obj []))
+  ListSkills                                ↦ ("GET", "/skills/catalog", None)
+  TurnSkill id turning                      ↦
+      ("POST", "/skills/" ⧺ id ⧺ "/" ⧺ turning_name turning, Some (Obj []))
+
+archive_query : Maybe ThreadCursor → List (Text × Text)
+  before ↦ [("archived", "true"), ("compact", "true"), ("limit", decimal archive_page)]
+      ⧺ (before ▷ (
+          Some (ThreadCursor seq id) ↦ [("before_activity", decimal seq), ("before_id", id)];
+          None                       ↦ []))
+
+turning_name : Turning → Text
+  Enabling   ↦ "enable"
+  Disabling  ↦ "disable"

@@ -1,5 +1,6 @@
 gives sections
 
+use client/pages/settings/archive/view (archived)
 use client/pages/settings/controls (say, forge_switch, forge_value, select)
 use client/pages/settings/searching (Detail, Row, Section, described, rows, setting)
 use client/pages/settings/state (SettingsMessage)
@@ -9,7 +10,8 @@ use element (Element)
 use std/format/json (Json)
 
 sections : Tones × State → List (Section (Element Message))
-  t, state ↦ [recovery t state, subagents t state, assistance t state, cleanup t state]
+  t, state ↦
+      [recovery t state, subagents t state, assistance t state, cleanup t state, archived t state]
 
 switched : Tones × State × Text × Text × Text → Row (Element Message)
   t, state, key, name, about ↦ described name "" about WhenMatched (forge_switch t state key)

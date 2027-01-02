@@ -1,7 +1,12 @@
 gives SettingsState ⊎, SettingsMessage ⊎, SettingsErrand ⊎, first, opened, step, holds_escape
 
 use client/forge/book (Book)
-use client/pages/settings/places (Place)
+use api/change (Change)
+use client/pages/settings/archive/state as archives
+use client/pages/settings/memories/state as memory
+use client/pages/settings/places (Place, tools)
+use client/pages/settings/prompt/state as prompts
+use client/pages/settings/skills/state as skill
 use client/pages/settings/requests (Request, Answer)
 use client/pages/settings/writes (Writes, no_writes, write, settled, dismissed)
 use std/data/list (any)
@@ -13,7 +18,11 @@ SettingsState   = SettingsState {
     widened : List (Place × Maybe Text),
     menu : Maybe Text,
     told : Maybe Text,
-    writes : Writes}
+    writes : Writes,
+    archive : archives.Archive,
+    prompt : prompts.Prompt,
+    memories : memory.Memories,
+    skills : skill.Skills}
 SettingsMessage = Left
                 ⊎ Backed
                 ⊎ Went Place
@@ -23,40 +32,115 @@ SettingsMessage = Left
                 ⊎ Telling Text
                 ⊎ Setting Text Json
                 ⊎ Waved Text
+                ⊎ InArchive archives.ArchiveMessage
+                ⊎ InPrompt prompts.PromptMessage
+                ⊎ InMemories memory.MemoriesMessage
+                ⊎ InSkills skill.SkillsMessage
+                ⊎ Noticed Change
                 ⊎ Answered Request Answer
 SettingsErrand  = Call Request
 
-first : SettingsState = SettingsState General "" [] None None no_writes
+first : SettingsState = SettingsState General "" [] None None no_writes archives.first prompts.first
+    memory.first skill.first
 
 opened : SettingsState × Book → SettingsState × List SettingsErrand
-  state, _ ↦ (state {query = "", widened = [], menu = None}, [])
+  state, _ ↦ entered (state {query = "", widened = [], menu = None}) state.place
+
+entered : SettingsState × Place → SettingsState × List SettingsErrand
+  state, Threads       ↦ with_archive state (archives.latest state.archive)
+  state, GlobalPrompt  ↦ with_prompt state (prompts.entered state.prompt)
+  state, Memory        ↦ with_memories state (memory.entered state.memories)
+  state, Skills        ↦ with_skills state (skill.entered state.skills)
+  state, _             ↦ (state, [])
+
+everywhere : SettingsState → SettingsState × List SettingsErrand
+  state ↦ fold tools (state, []) ((kept, errands), (place, _) ↦
+      entered kept place ▷ ((next, more) ↦ (next, errands ⧺ more)))
+
+with_archive : SettingsState × (archives.Archive × List Request)
+    → SettingsState × List SettingsErrand
+  state, (archive, requests) ↦ (state {archive}, called requests)
+
+with_prompt : SettingsState × (prompts.Prompt × List Request) → SettingsState × List SettingsErrand
+  state, (prompt, requests) ↦ (state {prompt}, called requests)
+
+with_memories : SettingsState × (memory.Memories × List Request)
+    → SettingsState × List SettingsErrand
+  state, (memories, requests) ↦ (state {memories}, called requests)
+
+with_skills : SettingsState × (skill.Skills × List Request) → SettingsState × List SettingsErrand
+  state, (skills, requests) ↦ (state {skills}, called requests)
+
+called : List Request → List SettingsErrand
+  requests ↦ map requests (request ↦ Call request)
 
 holds_escape : SettingsState → Bool
   state ↦ state.menu ≠ None
 
 step : SettingsState × Book × ℤ × SettingsMessage → SettingsState × List SettingsErrand
-  state, _, _, Left                          ↦ (state {menu = None, told = None}, [])
-  state, _, _, Backed                        ↦ (state {menu = None}, [])
-  state, _, _, Went place                    ↦
-      (state {place, query = "", widened = [], menu = None, told = None}, [])
-  state, _, _, Hunted query                  ↦ (state {query, widened = [], menu = None}, [])
-  state, _, _, Widened place title           ↦
-      (state {widened = (place, title) ∷ state.widened}, [])
-  state, _, _, Unrolled menu                 ↦ (state {menu}, [])
-  state, _, _, Telling name                  ↦
+  state, _, _, Left                     ↦ (state {menu = None, told = None}, [])
+  state, _, _, Backed                   ↦ (state {menu = None}, [])
+  state, _, _, Went place               ↦
+      entered (state {place, query = "", widened = [], menu = None, told = None}) place
+  state, _, _, Hunted query             ↦ state.query = "" ▷ (
+      True  ↦ everywhere (state {query, widened = [], menu = None});
+      False ↦ (state {query, widened = [], menu = None}, []))
+  state, _, _, Widened place title      ↦ (state {widened = (place, title) ∷ state.widened}, [])
+  state, _, _, Unrolled menu            ↦ (state {menu}, [])
+  state, _, _, Telling name             ↦
       (state {told = state.told = Some name ▷ (True ↦ None; False ↦ Some name)}, [])
-  state, book, _, Setting key value          ↦
+  state, book, _, Setting key value     ↦
       saving (state {menu = None}) key (write state.writes book.settings key value)
-  state, _, _, Waved key                     ↦ (state {writes = dismissed state.writes key}, [])
-  state, book, now, Answered request answer  ↦ answered state book now request answer
+  state, _, _, Waved key                ↦ (state {writes = dismissed state.writes key}, [])
+  state, _, _, InArchive message        ↦ with_archive state (archives.step state.archive message)
+  state, _, _, InPrompt message         ↦ with_prompt state (prompts.step state.prompt message)
+  state, _, _, InMemories message       ↦
+      with_memories (state {menu = None}) (memory.step state.memories message)
+  state, _, _, InSkills message         ↦ with_skills state (skill.step state.skills message)
+  state, _, _, Noticed change           ↦ noticed state change
+  state, _, _, Answered request answer  ↦ answered state request answer
+
+noticed : SettingsState × Change → SettingsState × List SettingsErrand
+  state, SettingSaved key _  ↦ key ▷ (
+      "global_prompt_version" ↦ entered state GlobalPrompt;
+      "prompt_revision"       ↦ entered state GlobalPrompt;
+      "disabled_skills"       ↦ entered state Skills;
+      "skills_revision"       ↦ entered state Skills;
+      _                       ↦ (state, []))
+  state, RunSaved run        ↦ run.ended_at = None ∨ state.place ≠ Memory ▷ (
+      True  ↦ (state, []);
+      False ↦ entered state Memory)
+  state, change              ↦ (state {archive = archives.learnt state.archive change}, [])
 
 saving : SettingsState × Text × (Writes × Maybe Json) → SettingsState × List SettingsErrand
   state, key, (writes, sent) ↦ (
       state {writes},
       sent ▷ (Some value ↦ [Call (SaveSetting key value)]; None ↦ []))
 
-answered : SettingsState × Book × ℤ × Request × Answer → SettingsState × List SettingsErrand
-  state, _, _, SaveSetting key value, answer ↦
+answered : SettingsState × Request × Answer → SettingsState × List SettingsErrand
+  state, SaveSetting key value, answer        ↦
       saving state key (settled state.writes value key (answer ▷ (
           Given _    ↦ None;
           Denied why ↦ Some why)))
+  state, ListArchive before, answer           ↦
+      (state {archive = archives.listed state.archive before answer}, [])
+  state, Unarchive thread, answer             ↦
+      (state {archive = archives.restored state.archive thread answer}, [])
+  state, ReadPrompt, answer                   ↦
+      (state {prompt = prompts.read_back state.prompt answer}, [])
+  state, WritePrompt _ _ edit, answer         ↦
+      with_prompt state (prompts.saved state.prompt edit answer)
+  state, SettlePrompt _ edit, answer          ↦
+      with_prompt state (prompts.saved state.prompt edit answer)
+  state, ListMemories, answer                 ↦
+      (state {memories = memory.listed state.memories answer}, [])
+  state, ReadMemory scope name, answer        ↦
+      (state {memories = memory.opened_as state.memories (memory.MemoryKey scope name) answer}, [])
+  state, ReviseMemory scope name _ _, answer  ↦
+      (state {memories = memory.revised state.memories (memory.MemoryKey scope name) answer}, [])
+  state, ForgetMemory scope name, answer      ↦
+      (state {memories = memory.forgotten state.memories (memory.MemoryKey scope name) answer}, [])
+  state, ListSkills, answer                   ↦
+      (state {skills = skill.listed state.skills answer}, [])
+  state, TurnSkill id turning, answer         ↦
+      (state {skills = skill.turned state.skills id turning answer}, [])

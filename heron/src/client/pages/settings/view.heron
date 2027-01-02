@@ -12,14 +12,17 @@ use client/pages/settings/glyphs as glyphs
 use client/pages/settings/kit (
     Weight, Face, badge, button, card, edge_bands, headed, heading, icon_button, muted, note, row,
     row_of, stacked, typed)
-use client/pages/settings/places (Place, label, hints, tools)
-use client/pages/settings/searching (Detail, Hit, Row, Body, Section, Source, search)
+use client/pages/settings/places (Place, label, hints, needs_forge, tools)
+use client/pages/settings/searching (Detail, Hit, Row, Body, Section, Source, search, section)
 use client/pages/settings/state (SettingsState, SettingsMessage)
 use client/pages/settings/threads/view as threads
+use client/pages/settings/memories/view as memories
+use client/pages/settings/prompt/view as prompt
+use client/pages/settings/skills/view as skills
 use client/pages/settings/writes (Trouble, troubles)
 use client/parts (full, none, column, filling, growing, at, cover, behind, same, pressing)
 use client/shapes (edged, pane)
-use client/state (State, Message)
+use client/state (State, Message, unreachable)
 use client/theme (Tones, raised, veiled, black)
 use client/words as words
 use colour (Colour, in_bytes)
@@ -233,6 +236,7 @@ contents : Tones × State → Element Message
   t, state ↦ (box (filling {align = Centred, clips = True}) [box
       (column {
           width = full,
+          least_height = is_filled ▷ (True ↦ full; False ↦ Auto),
           most_width = Pixels 948.0,
           shrink = 0.0,
           padding = Sides (Pixels 34.0) (Pixels 26.0) (Pixels 34.0) (Pixels 38.0)})
@@ -240,8 +244,10 @@ contents : Tones × State → Element Message
           (refusals t state
               ⧺ (is_sought state ▷ (
                   True  ↦ results t state;
-                  False ↦ map (sections_of t state state.pages.settings.place) (one ↦
-                      section_view t one)))))])
+                  False ↦ is_filled ▷ (
+                      True  ↦ prompt.page t state;
+                      False ↦ map (sections_of t state state.pages.settings.place) (one ↦
+                          section_view t one))))))])
       {
           key = Some
               ("settings page "
@@ -249,6 +255,8 @@ contents : Tones × State → Element Message
                       True  ↦ "search " ⧺ state.pages.settings.query;
                       False ↦ label state.pages.settings.place))),
           slides = Some (Slide False (edge_bands (carve t).ground 2.0))}
+      where is_filled =
+                state.pages.settings.place = GlobalPrompt ∧ ¬ is_sought state ∧ ¬ is_away state
 
 spread : List (Element Message) → List (Element Message)
   all ↦ map (numbered all) ((n, one) ↦ n = 0 ▷ (
@@ -256,9 +264,19 @@ spread : List (Element Message) → List (Element Message)
       False ↦ one {frame = one.frame {margin = Sides none (Pixels 28.0) none none}}))
 
 sections_of : Tones × State × Place → List (Section (Element Message))
-  t, state, General  ↦ general.sections t state
-  t, state, Threads  ↦ threads.sections t state
-  _, _, _            ↦ []
+  t, state, place         ↦ [section (Some (label place)) (Rows [Beside (note t outage)])]
+      when needs_forge place ∧ is_away state
+  t, state, General       ↦ general.sections t state
+  t, state, Threads       ↦ threads.sections t state
+  t, state, GlobalPrompt  ↦ prompt.sections t state
+  t, state, Memory        ↦ memories.sections t state
+  t, state, Skills        ↦ skills.sections t state
+  _, _, _                 ↦ []
+
+outage = "Forge isn't reachable right now. This page comes back as soon as it reconnects."
+
+is_away : State → Bool
+  state ↦ state.book.head = 0 ∨ state.trouble = Some unreachable
 
 section_view : Tones × Section (Element Message) → Element Message
   t, one ↦ one.title ▷ (

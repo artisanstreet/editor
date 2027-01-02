@@ -1,5 +1,6 @@
 gives mode_here, State ⊎, Place ⊎, Menu ⊎, Naming ⊎, Message ⊎, first, step, thread_here,
-    draft_here, config_here, project_here, is_busy, asks_here, asked_here, sheet_of, is_reachable
+    draft_here, config_here, project_here, is_busy, asks_here, asked_here, sheet_of, is_reachable,
+    unreachable
 
 use api/change (Change, Envelope)
 use api/engine (EngineId)
@@ -114,6 +115,8 @@ flipped : Mode → Text
 
 starting = "starting"
 
+unreachable = "We can't reach Artisan on this Mac. We'll keep trying."
+
 second = 1000
 
 minute = 60 * second
@@ -175,7 +178,7 @@ pace : State → ℤ
   state ↦ is_busy state ▷ (True ↦ second; False ↦ minute)
 
 taken : State × Message → State × List Errand
-  state, Heard news             ↦ told (state {book = heard state.book news}) news
+  state, Heard news             ↦ noticed (told (state {book = heard state.book news}) news) news
   state, Picked thread          ↦ (
       state {
           place = Reading thread,
@@ -252,6 +255,13 @@ taken : State × Message → State × List Errand
   state, TurnedTo item          ↦ (state {asked = Some item}, [])
   state, Ruled item decision    ↦ sending state item (Decided decision)
 
+noticed : (State × List Errand) × News → State × List Errand
+  (state, errands), Came envelope  ↦ paged state
+          (pages.step state.pages state.book state.now (ToSettings (Noticed envelope.change)))
+      ▷ ((next, more) ↦ (next, errands ⧺ more))
+      when state.settings
+  done, _                          ↦ done
+
 reached : State → State × List Errand
   state ↦ is_reachable state ▷ (
       False ↦ (state, []);
@@ -322,8 +332,7 @@ told : State × News → State × List Errand
   state, Refused why                 ↦ (state {trouble = Some why}, [])
   state, Loaded _                    ↦ (state {trouble = None, reaching = False}, [])
   state, Rejoined                    ↦ (state {trouble = None, reaching = False}, [])
-  state, Parted _                    ↦
-      (state {trouble = Some "We can't reach Artisan on this Mac. We'll keep trying."}, [])
+  state, Parted _                    ↦ (state {trouble = Some unreachable}, [])
   state, Struck now                  ↦ (state {now}, [])
   state, Came (Envelope _ _ Reset)   ↦ (
       state,

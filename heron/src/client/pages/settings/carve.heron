@@ -22,6 +22,7 @@ Carve = Carve {
     good : Colour,
     warning : Colour,
     bad : Colour,
+    info : Colour,
     tint : Colour,
     rule_shade : Colour,
     rule_light : Colour}
@@ -45,6 +46,7 @@ carve : Tones → Carve
           good = Oklch 0.696 0.17 162.48 1.0,
           warning = Oklch 0.769 0.188 70.08 1.0,
           bad = Oklch 0.704 0.191 22.216 1.0,
+          info = Oklch 0.673 0.182 276.935 1.0,
           tint = Oklch 0.1 0.03 265.0 1.0,
           rule_shade = veiled black 0.55,
           rule_light = veiled white 0.07};
@@ -57,6 +59,7 @@ carve : Tones → Carve
           good = Oklch 0.45 0.13 163.0 1.0,
           warning = Oklch 0.48 0.14 58.0 1.0,
           bad = Oklch 0.505 0.213 27.518 1.0,
+          info = Oklch 0.511 0.262 276.966 1.0,
           tint = Oklch 0.21 0.034 264.665 1.0,
           rule_shade = Oklch 0.21 0.034 264.665 0.08,
           rule_light = veiled white 0.9})
