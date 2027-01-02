@@ -213,7 +213,7 @@ reading : Tones × State × Thread → Element Message
               Some _ ↦ [];
               None   ↦ [box
                   (column {
-                      pinned = Some (Sides none Auto none (Pixels 24.0)),
+                      pinned = Some (Sides none Auto none (Pixels (lift_in state.spread))),
                       align = Centred,
                       padding = Sides (Pixels 22.0) none (Pixels 22.0) none})
                   [composer t state]])))
@@ -263,6 +263,9 @@ summoned : State × book.Page × List Row × (List Row → List (Element Message
               False ↦ line));
           None     ↦ drawn rows);
       _                             ↦ drawn rows)
+
+lift_in : F64 × F64 → F64
+  (width, _) ↦ width > 0.0 ∧ width < 640.0 ▷ (True ↦ 16.0; False ↦ 24.0)
 
 ending : F64 → F64
   composer_height ↦ maximum 192.0 (composer_height + 40.0) - 1.0
