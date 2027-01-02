@@ -1,27 +1,29 @@
 gives attached, pictured, shown_in
 
-use client/album (Album, Exhibit, Shot, alone, shot_at, still_of)
+use client/album (Album, Exhibit, Portrait, Shot, alone, face_at, is_moving, shot_at, still_of)
 use client/album as albums
 use client/forge/pictures (picture_key, thumb_edge, wide_edge)
 use client/buttons (Weight, button)
 use client/icons as icons
 use client/icons (icon)
-use client/parts (none, behind, column, pressing, same)
-use client/shapes (rounded)
+use client/parts (none, full, behind, column, pressing, same)
+use client/shapes (bubble, edged, rounded)
 use client/state (Message)
 use client/talk/rich/media/frame (portrait_face)
-use client/theme (Tones)
+use client/theme (Mode, Tones, slab)
 use client/words as words
-use colour (Colour)
-use element (Element, Content, Mark, Paint, look, box, phrase)
+use colour (Colour, in_bytes)
+use element (Element, Content, Mark, Paint, forever, look, box, phrase)
 use flex (Pack)
 use geometry (Rect)
-use layout (Length, Sides, Align, Frame, frame)
+use geometry as geometry
+use layout (Length, Sides, Align, Frame, even, frame)
 use photo (Fit)
-use vector/drawing (Inking)
+use vector/brush (Brush, Step)
+use vector/drawing (Drawing, Shape, Inking)
 use vector/stroke (Pen, Cap, Join)
 use std/data/list (numbered)
-use std/number/float (minimum)
+use std/number/float (minimum, show_float)
 
 attached : Tones × Album × Text × List Text → Element Message
   t, album, text, [hash]  ↦ lone t album hash   when text = ""
@@ -40,14 +42,40 @@ tilt : ℤ × ℤ → F64
   n, count  ↦ (count = 2 ▷ (True ↦ 3.5; False ↦ 4.2)) * (1.0 - 2.0 * float n / float (count - 1))
 
 thumb : Tones × Album × Text × F64 × F64 → Element Message
-  t, album, hash, size, degrees ↦ opening hash wide_edge
-      ((box (frame {width = Pixels size, height = Pixels size, shrink = 0.0}) []) {
-          content = Canvas (width, height ↦ [Tilted degrees (width / 2.0, height / 2.0)
-              (Plate (Rect 0.0 0.0 width height) (same 6.4) (Solid t.surface)
-                  ∷ shown_in album (picture_key hash thumb_edge)
-                      (Rect 1.0 1.0 (width - 2.0) (height - 2.0)) Covering 5.4
-                  ⧺ [Traced (rounded width height 6.4 0.5) (Drawn (Pen 1.0 Butt Round))
-                      (Solid t.line)])])})
+  t, album, hash, size, degrees ↦ shot_at album key ▷ (
+      Some (Got portrait) ↦ opening hash wide_edge
+          (turned t.line (place ↦ [Shown (still_of portrait) place Covering 5.4]));
+      Some (Missed _)     ↦ pressing
+          (turned t.failing (_ ↦ []) ▷ (face ↦ face {
+              children = face.children
+                  ⧺ [box (frame {width = full, height = full, align = Centred, pack = AtMiddle}) [icon
+                      icons.refresh 16.0 t.text]]}))
+          (Redeveloped key);
+      _                   ↦ turned t.line (place ↦ [Drafted (waiting_orb t place.width) place]))
+      where key    = picture_key hash thumb_edge,
+            turned = (edge, content ↦
+                box (frame {width = Pixels size, height = Pixels size, shrink = 0.0}) [behind
+                    (width, height ↦ [Tilted degrees (width / 2.0, height / 2.0)
+                        (Plate (Rect 0.0 0.0 width height) (same 6.4) (Solid t.surface)
+                            ∷ content (Rect 1.0 1.0 (width - 2.0) (height - 2.0))
+                            ⧺ [Traced (rounded width height 6.4 0.5) (Drawn (Pen 1.0 Butt Round))
+                                (Solid edge)])])])
+
+waiting_orb : Tones × F64 → Drawing
+  t, size ↦ Drawing {
+      name = "waiting " ⧺ (t.mode = Dark ▷ (True ↦ "dark "; False ↦ "light ")) ⧺ show_float size,
+      view = Rect 0.0 0.0 size size,
+      contained = True,
+      precision = 16.0,
+      opacity = 1.0,
+      shapes = [Shape (rounded size size 5.4 0.0) (Filled False)
+          (Radiant (0.31 * size, 0.27 * size) (0.31 * size, 0.27 * size) (0.69 * size)
+              [
+                  Step 0.0 (in_bytes t.line_strong),
+                  Step 0.44 (in_bytes t.background),
+                  Step 1.0 (in_bytes t.background)]
+              geometry.still)
+          geometry.still]}
 
 shown_in : Album × Text × Rect × Fit × F64 → List Mark
   album, key, place, fit, radius ↦ shot_at album key ▷ (
@@ -58,8 +86,44 @@ opening : Text × ℤ × Element Message → Element Message
   hash, edge, element ↦ pressing element (Enlarged (Some (alone (picture_key hash edge))))
 
 lone : Tones × Album × Text → Element Message
-  t, album, hash ↦ framed t album key (sized (shape_of album key) 240.0 320.0) 20.0
-      where key = picture_key hash wide_edge
+  t, album, hash ↦ shot_at album key ▷ (
+      Some (Got portrait) ↦ pressing
+          (portrait.is_opaque ▷ (
+              True  ↦ spoken_picture t portrait wide tall;
+              False ↦ box held [portrait_face portrait (_, _ ↦ 0.0)]))
+          (Enlarged (Some (alone key)));
+      Some (Missed _)     ↦ box
+          (held {
+              flow = column.flow,
+              align = Centred,
+              pack = AtMiddle,
+              padding = even 8.0,
+              line_gap = Pixels 8.0})
+          [
+              behind (width, height ↦ edged t (inset ↦ bubble width height inset)),
+              phrase "Couldn't load" (words.within words.caption t.muted),
+              button t Neutral "Try again" True (Redeveloped key)];
+      _                   ↦ whole_picture wide tall (width, height ↦
+          [Plate (Rect 0.0 0.0 width height) (same 0.0) (Solid (slab t))]))
+      where key          = picture_key hash wide_edge,
+            (wide, tall) = sized (shape_of album key) 240.0 320.0,
+            held         = frame {width = Pixels wide, height = Pixels tall, shrink = 0.0}
+
+spoken_picture : Tones × Portrait × F64 × F64 → Element Message
+  t, portrait, wide, tall ↦ minimum wide (tall - 7.0) < 14.0 ▷ (
+      True  ↦ box held [
+          portrait_face portrait (_, _ ↦ corner),
+          behind (width, height ↦ [Traced (rounded width height corner 0.5)
+              (Drawn (Pen 1.0 Butt Round)) (Solid t.line)])];
+      False ↦ (box held []) {
+          lives = is_moving portrait ▷ (True ↦ forever; False ↦ 0.0),
+          look = (touch ↦ look {
+              face = Some (width, height ↦
+                  Inside (bubble width height 0.0) [Shown (face_at portrait touch.age)
+                          (Rect 0.0 0.0 width height) Contained 0.0]
+                      ∷ edged t (inset ↦ bubble width height inset))})})
+      where held   = frame {width = Pixels wide, height = Pixels tall, shrink = 0.0},
+            corner = minimum 8.0 (minimum wide tall * 0.5)
 
 pictured : Tones × Album × Text → Element Message
   t, album, hash ↦ framed t album key (sized (larger_shape album key) 576.0 480.0) 8.0
