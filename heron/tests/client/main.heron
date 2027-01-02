@@ -265,6 +265,7 @@ performed : Post × (Text × Text) × State → Task State ✗ Text needs Rehear
   desk, ("roster", names), state     ⇒
       ⇒ each_step desk (roster_told (keep (split names ",") (name ↦ name ≠ ""))) state
   desk, ("new", _), state            ⇒ ⇒ stepped desk state Renewed
+  desk, ("line", text), state        ⇒ ⇒ each_step desk [Wrote text, LinedUp] state
   desk, ("stop", _), state           ⇒ ⇒ stepped desk state Halted
   _, (name, _), _                    ⇒ ✗ ("there is no step called " ⧺ name)
 
