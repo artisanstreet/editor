@@ -1,13 +1,17 @@
 gives Book ⊎, Page ⊎, News ⊎, Standing ⊎, no_book, book_from, page_from, envelope_from, heard,
     turned_to, is_running, sections, all_sections, is_settled, standing, page_rows, first_position,
-    live_text, thought_key, status_key
+    live_text, thought_key, status_key, sent_from_here, taken_back, queued_in, can_queue,
+    can_continue, is_interrupting
 
 use client/enclosures (Load)
 use api/change (Change, Envelope, LiveTarget, change_styles)
 use api/listing (PendingItem, ThreadCursor, listing_styles)
 use api/page (ItemsPage, WorkSpan)
+use api/engine (EngineId)
+use api/message (SendMessage)
 use api/thread (
-    Project, Run, StoredItem, Thread, is_live, is_unread, started_by, newest, thread_styles)
+    Project, Queued, Run, StoredItem, Thread, is_daemon, is_live, is_stopped, is_unread, started_by,
+    newest, thread_styles)
 use api/thread as api
 use client/album (Shot, Badge)
 use client/finding (Hit)
@@ -18,11 +22,13 @@ use client/talk/outline (Marker)
 use content (inline_text)
 use item (Kind, Status)
 use json (at, count_at)
+use store/parts (holds_the_turn)
 use wire
 use std/data/list (any, find_first, sorted, sorted_by)
 use std/data/map (Map, empty, entries, find, put, values)
 use std/data/map as maps
 use std/format/json (Json)
+use std/number/integer (larger)
 
 Book     = Book {
     head : ℤ,
@@ -36,7 +42,11 @@ Book     = Book {
     is_reached : Bool,
     computer : Text,
     settings : Json,
-    saved : Saved}
+    saved : Saved,
+    sent : List StoredItem,
+    holders : List PendingItem,
+    hints : Map Text Text,
+    queues : Bool}
 Page     = Page {
     thread : Text,
     items : Map ℤ StoredItem,
@@ -71,6 +81,9 @@ News     = Loaded Book
          ⊎ Enclosed {place : Text, id : ℤ, load : Load}
          ⊎ Identified Text Badge
          ⊎ Located Text
+         ⊎ Retrieved SendMessage
+         ⊎ Unworded {item : Text, text : Text, why : Text}
+         ⊎ Unmoved {item : Text, why : Text}
          ⊎ Lost {path : Text, why : Text}
 
 Snapshot = Snapshot {
@@ -81,13 +94,22 @@ Snapshot = Snapshot {
     runs : List Run,
     waiting : List PendingItem,
     engines : Json,
-    settings : Json}
+    settings : Json,
+    turn_holders : List PendingItem,
+    queues_messages : Bool}
 
-no_book : Book = Book 0 [] empty empty [] None [] [] False "This computer" (Obj []) no_saved
+no_book : Book =
+    Book 0 [] empty empty [] None [] [] False "This computer" (Obj []) no_saved [] [] empty False
 
 book_styles : Text → Style
   "Snapshot"  ↦ plain_style {
-      dropped = [("waiting", Arr []), ("runs", Arr []), ("engines", Arr []), ("settings", Obj [])]}
+      dropped = [
+          ("waiting", Arr []),
+          ("runs", Arr []),
+          ("engines", Arr []),
+          ("settings", Obj []),
+          ("turn_holders", Arr []),
+          ("queues_messages", Flag False)]}
   name        ↦ listing_styles name
 
 book_from : Json → Book ✗ Unfit
@@ -106,7 +128,11 @@ book_of : Snapshot → Book
       is_reached = True,
       computer = no_book.computer,
       settings = found.settings,
-      saved = saved_from found.settings}
+      saved = saved_from found.settings,
+      sent = [],
+      holders = found.turn_holders,
+      hints = empty,
+      queues = found.queues_messages}
 
 page_styles : Text → Style
   "ItemsPage"  ↦ plain_style {dropped = [("runs", Arr []), ("work", Arr [])]}
@@ -129,8 +155,55 @@ turned_to : Book × Text → Book
   book, thread ↦ book {page = Some (Page thread empty empty empty [] [] False False)}
 
 heard : Book × News → Book
+  book, news ↦ told book news ▷ (next ↦ next.sent = [] ▷ (True ↦ next; False ↦ confirmed next news))
+
+confirmed : Book × News → Book
   book, news ↦ news ▷ (
-      Loaded fresh             ↦ fresh {page = book.page, computer = book.computer};
+      Came envelope      ↦ envelope.change ▷ (
+          ItemSaved item ↦ without_sent book [item.id];
+          _              ↦ book);
+      Opened thread page ↦ shown_here (without_sent book (map page.items (item ↦ item.id))) thread;
+      _                  ↦ book)
+
+local_position = 2^62
+
+shown_here : Book × Text → Book
+  book, thread ↦ on_page book thread (page ↦
+      fold (keep book.sent (item ↦ item.thread_id = thread)) page with_item)
+
+without_sent : Book × List Text → Book
+  book, gone ↦ is_gone_any ▷ (
+      False ↦ book;
+      True  ↦ book {
+          sent = keep book.sent (item ↦ ¬ is_gone item),
+          page = book.page ▷ (
+              Some page ↦ Some
+                  (page {
+                      items = fold (keep book.sent is_gone) page.items (items, item ↦
+                          maps.drop items item.position)});
+              None      ↦ None)})
+      where is_gone     = (item ↦ is_among gone item),
+            is_gone_any = any book.sent is_gone
+
+is_among : List Text × StoredItem → Bool
+  ids, item ↦ any ids (id ↦ id = item.id)
+
+sent_from_here : Book × StoredItem → Book
+  book, item ↦ any book.sent (other ↦ other.id = item.id) ▷ (
+      True  ↦ book;
+      False ↦ shown_here (book {sent = book.sent ⧺ [item {position = next}]}) item.thread_id)
+      where next = fold book.sent local_position (at, other ↦ larger at (other.position + 1))
+
+taken_back : Book × Text → Book
+  book, id ↦ without_sent book [id]
+
+told : Book × News → Book
+  book, news ↦ news ▷ (
+      Loaded fresh             ↦ fresh {
+          page = book.page,
+          computer = book.computer,
+          sent = book.sent,
+          hints = book.hints};
       Opened thread page       ↦ on_page book thread (p ↦
           (filled (p {items = empty, work = []}) page) {has_more = page.more, is_loaded = True});
       Earlier thread page      ↦ on_page book thread (p ↦ (filled p page) {has_more = page.more});
@@ -169,16 +242,25 @@ with_item : Page × StoredItem → Page
 
 changed : Book × Change → Book
   book, change ↦ change ▷ (
-      ProjectSaved project    ↦ book {
+      ProjectSaved project        ↦ book {
           projects = keep book.projects (p ↦ p.id ≠ project.id)
               ⧺ (project.is_removed ▷ (True ↦ []; False ↦ [project]))};
-      ThreadSaved thread      ↦ book {threads = put book.threads thread.id thread};
-      ThreadRemoved thread    ↦ book {threads = maps.drop book.threads thread};
-      ItemSaved item          ↦ on_page (with_waiting book item.id item.thread_id item.status)
+      ThreadSaved thread          ↦ book {threads = put book.threads thread.id thread};
+      ThreadRemoved thread        ↦ book {threads = maps.drop book.threads thread};
+      ItemSaved item              ↦ on_page
+          (with_holder (with_waiting book item.id item.thread_id item.status) item.id item.thread_id
+              (holds_the_turn item))
           item.thread_id (page ↦ with_item page item);
-      ItemState id thread s _ ↦ with_waiting book id thread s;
-      RunSaved run            ↦ on_page (book {runs = with_run book.runs run}) run.thread_id (page ↦
-          (is_live run ▷ (True ↦ page; False ↦ page {live = empty})) {
+      ItemState id thread s holds ↦ with_waiting book id thread s ▷ (next ↦ (holds, s) ▷ (
+          (Some is_held, _) ↦ with_holder next id thread is_held;
+          (None, Running)   ↦ next;
+          _                 ↦ with_holder next id thread False));
+      Suggestion thread hint      ↦ book {
+          hints = hint ▷ (
+              Some text ↦ put book.hints thread text;
+              None      ↦ maps.drop book.hints thread)};
+      RunSaved run                ↦ on_page (book {runs = with_run book.runs run}) run.thread_id
+          (page ↦ (is_live run ▷ (True ↦ page; False ↦ page {live = empty})) {
               runs = put page.runs run.id run});
       Live thread target text is_appended _ ↦ live_key target ▷ (
           Some key ↦ on_page book thread (page ↦ page {
@@ -187,13 +269,13 @@ changed : Book × Change → Book
                       (find page.live key ▷ (Some kept ↦ kept; None ↦ stored_text page key)) ⧺ text;
                   False ↦ text))});
           None     ↦ book);
-      SettingSaved key value  ↦ with_settings book (with_member book.settings key value);
-      EngineChanged status _  ↦ book {
+      SettingSaved key value      ↦ with_settings book (with_member book.settings key value);
+      EngineChanged status _      ↦ book {
           offers = fold (offers_from (Arr [status])) book.offers (offers, fresh ↦ map offers (old ↦
               old.engine = fresh.engine ▷ (True ↦ fresh; False ↦ old))),
           metered = fold (metered_from (Arr [status])) book.metered (all, fresh ↦ map all (old ↦
               old.engine = fresh.engine ▷ (True ↦ fresh; False ↦ old)))};
-      _                       ↦ book)
+      _                           ↦ book)
 
 with_settings : Book × Json → Book
   book, settings ↦ book {settings, saved = saved_from settings}
@@ -221,6 +303,31 @@ with_waiting : Book × Text × Text × Status → Book
   book, id, thread, status ↦ book {
       waiting = keep book.waiting (w ↦ w.id ≠ id)
           ⧺ (status = AwaitingUser ▷ (True ↦ [PendingItem id thread]; False ↦ []))}
+
+with_holder : Book × Text × Text × Bool → Book
+  book, id, thread, is_held ↦ is_held = is_known ▷ (
+      True  ↦ book;
+      False ↦ book {
+          holders = keep book.holders (w ↦ w.id ≠ id)
+              ⧺ (is_held ▷ (True ↦ [PendingItem id thread]; False ↦ []))})
+      where is_known = any book.holders (w ↦ w.id = id)
+
+queued_in : Book × Text → List Queued
+  book, thread ↦ find book.threads thread ▷ (Some found ↦ found.queued; None ↦ [])
+
+is_for_people : Book × Text → Bool
+  book, thread ↦ find book.threads thread ▷ (Some found ↦ ¬ is_daemon found; None ↦ True)
+
+can_queue : Book × Text → Bool
+  book, thread ↦ book.queues ∧ is_for_people book thread ∧ is_running book thread
+
+can_continue : Book × Text → Bool
+  book, thread ↦ find book.runs thread ▷ (Some run ↦ is_stopped run.status; None ↦ False)
+
+is_interrupting : Book × Text → Bool
+  book, thread ↦ is_for_people book thread
+      ∧ (find book.runs thread ▷ (Some run ↦ is_live run ∧ run.engine = Claude; None ↦ False))
+      ∧ any book.holders (item ↦ item.thread_id = thread)
 
 is_running : Book × Text → Bool
   book, thread ↦ find book.runs thread ▷ (Some run ↦ is_live run; None ↦ False)

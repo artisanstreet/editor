@@ -1,6 +1,6 @@
 gives Errand ⊎, Amendment ⊎, Couriering, couriered, page_size
 
-use api/message (message_styles)
+use api/message (QueuedChange, message_styles)
 use api/page (WorkSpan)
 use api/engine (engine_name)
 use api/thread (Config, thread_styles)
@@ -40,6 +40,11 @@ Errand = Load
        ⊎ Deliver {draft : Text, submission : Json}
        ⊎ ForShelf KeepErrand
        ⊎ Halt Text
+       ⊎ Resume Text
+       ⊎ Retrieve {thread : Text, item : Text}
+       ⊎ Reword {thread : Text, item : Text, text : Text}
+       ⊎ Reposition {thread : Text, item : Text, before : Maybe Text}
+       ⊎ Unqueue {thread : Text, item : Text}
        ⊎ Settle Text Verdict
        ⊎ LookUp Text
        ⊎ Amend Text Amendment
@@ -215,6 +220,9 @@ transcript_path : Text × Maybe ℤ × ℤ → Text
   thread, before, count ↦ "/threads/" ⧺ thread ⧺ "/transcript?compact=true&limit=" ⧺ decimal count
       ⧺ (before ▷ (Some at ↦ "&before=" ⧺ decimal at; None ↦ ""))
 
+queue_path : Text × Text → Text
+  thread, item ↦ "/threads/" ⧺ thread ⧺ "/queue/" ⧺ item
+
 work_path : Text × WorkSpan → Text
   thread, span ↦ "/threads/" ⧺ thread ⧺ "/work?compact=true&limit=" ⧺ decimal most_work ⧺ "&after="
       ⧺ decimal (span.first - 1) ⧺ "&before=" ⧺ decimal (span.last + 1)
@@ -241,6 +249,31 @@ carried : ∀ M. Post M × Errand → Task (Maybe News) ✗ Text needs Courierin
   desk, Halt thread               ⇒
     _ ← sent desk.link "POST" ("/threads/" ⧺ thread ⧺ "/cancel") (Obj [])
     ! None
+  desk, Resume thread ⇒
+    _ ← sent desk.link "POST" ("/threads/" ⧺ thread ⧺ "/continue") (Obj [])
+        ▷ (✗ why ✗ "Couldn't continue. " ⧺ why)
+    ! None
+  desk, Retrieve thread item ⇒
+    value ← asked desk.link (queue_path thread item)
+        ▷ (✗ why ✗ "Couldn't edit the queued message. " ⧺ why)
+    ! decoded value shape message_styles ▷ (
+        message        ↦ Some (Retrieved message);
+        ✗ Unfit at why ✗ unfit at why)
+  desk, Reword thread item text ⇒
+    told ← sent desk.link "PATCH" (queue_path thread item)
+            (encoded (Reworded text) shape message_styles)
+        ▷ (_ ↦ None; ✗ why ↦ Some (Unworded item text why))
+    ! told
+  desk, Reposition thread item before ⇒
+    told ← sent desk.link "PATCH" (queue_path thread item)
+            (encoded (Place before) shape message_styles)
+        ▷ (_ ↦ None; ✗ why ↦ Some (Unmoved item ("Couldn't move the queued message. " ⧺ why)))
+    ! told
+  desk, Unqueue thread item ⇒
+    told ← sent desk.link "DELETE" (queue_path thread item) (Obj []) ▷ (
+        _     ↦ None;
+        ✗ why ↦ Some (Unmoved item ("Couldn't remove the queued message. " ⧺ why)))
+    ! told
   desk, Settle item verdict ⇒
     told ← sent desk.link "POST" ("/items/" ⧺ item ⧺ "/answer") (verdict_json verdict) ▷ (
         _     ↦ Taken item;

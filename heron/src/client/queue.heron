@@ -1,0 +1,267 @@
+gives Lineup ⊎, Tending ⊎, Editing ⊎, Opened ⊎, Pull ⊎, Placement ⊎, Rewording ⊎, no_lineup,
+    shown_queue, title, row_height, pulled, let_go, nudged, placed, followed, opening, unfolded_as,
+    typed, closed, discarded, removed, unworded, offset_of
+
+use api/message (SendMessage, Steer, queued_of)
+use api/thread (Queued)
+use element (Drag)
+use std/data/list (any, find_first, flat_map, numbered)
+use std/number/float (maximum, minimum, nearest_whole)
+use std/number/integer (larger, smaller)
+use text/spacing (trimmed)
+
+Tending   = Edit Text
+          ⊎ Type Text
+          ⊎ Save
+          ⊎ Leave
+          ⊎ Discard
+          ⊎ Remove Text
+          ⊎ Haul Text Drag
+          ⊎ Nudge {item : Text, is_later : Bool}
+Opened    = Opened {original : SendMessage, text : Text}
+Editing   = Closed ⊎ Opening Text ⊎ Open Opened
+Pull      = Pull {item : Text, order : List Text, from : ℤ, to : ℤ, by : F64}
+Placement = Placement {item : Text, before : Maybe Text}
+Rewording = Rewording {item : Text, text : Text}
+Foreseen  = Foreseen {seen : List Text, shown : List Text}
+Worded    = Worded {seen : Queued, shown : Queued}
+Lineup    = Lineup {
+    editing : Editing,
+    pull : Maybe Pull,
+    order : Maybe Foreseen,
+    wording : Maybe Worded}
+
+no_lineup : Lineup = Lineup Closed None None None
+
+row_height = 38.0
+
+title : Queued → Text
+  Queued _ preview 0       ↦ preview
+  Queued _ "" images       ↦ pictures images
+  Queued _ preview images  ↦ preview ⧺ " (" ⧺ pictures images ⧺ ")"
+
+pictures : ℤ → Text
+  1  ↦ "1 image"
+  n  ↦ decimal n ⧺ " images"
+
+ids : List Queued → List Text
+  queued ↦ map queued (one ↦ one.id)
+
+shown_queue : Lineup × List Queued → List Queued
+  queue, queued ↦ queue.pull ▷ (
+      Some pull ↦ ordered settled (moved pull.order pull.from pull.to);
+      None      ↦ settled)
+      where settled = placed_as queue (map queued (one ↦ worded_as queue.wording one))
+
+placed_as : Lineup × List Queued → List Queued
+  queue, queued ↦ queue.order ▷ (
+      Some order ↦ order.seen = ids queued ▷ (True ↦ ordered queued order.shown; False ↦ queued);
+      None       ↦ queued)
+
+worded_as : Maybe Worded × Queued → Queued
+  Some (Worded seen shown), one  ↦ shown   when seen = one
+  _, one                         ↦ one
+
+ordered : List Queued × List Text → List Queued
+  queued, order ↦ flat_map order (id ↦ find_first queued (one ↦ one.id = id) ▷ (
+          Some one ↦ [one];
+          None     ↦ [])) ⧺ keep queued (one ↦ ¬ any order (id ↦ id = one.id))
+
+moved : List Text × ℤ × ℤ → List Text
+  order, from, to ↦ position_in order from ▷ (
+      None      ↦ order;
+      Some item ↦ inserted (without order item) item to)
+
+without : List Text × Text → List Text
+  order, item ↦ keep order (other ↦ other ≠ item)
+
+inserted : List Text × Text × ℤ → List Text
+  rest, item, n          ↦ item ∷ rest   when n ≤ 0
+  [], item, _            ↦ [item]
+  first ∷ rest, item, n  ↦ first ∷ inserted rest item (n - 1)
+
+position_in : List Text × ℤ → Maybe Text
+  order, at ↦ find_first (numbered order) ((n, _) ↦ n = at) ▷ (
+      Some (_, item) ↦ Some item;
+      None           ↦ None)
+
+place_in : List Text × Text → Maybe ℤ
+  order, item ↦ find_first (numbered order) ((_, other) ↦ other = item) ▷ (
+      Some (n, _) ↦ Some n;
+      None        ↦ None)
+
+placement : List Text × ℤ × ℤ → Maybe Placement
+  _, from, to      ↦ None   when from = to
+  order, from, to  ↦ position_in order from ▷ (
+      Some item ↦ to ≥ 0 ∧ to < #order ▷ (
+          True  ↦ Some (Placement item (position_in (moved order from to) (to + 1)));
+          False ↦ None);
+      None      ↦ None)
+
+pulled : Lineup × List Queued × Text × F64 → Lineup
+  queue, queued, item, by ↦ queue.pull
+      ▷ (
+          Some pull ↦ Some (pull.order, pull.from);
+          None      ↦ ids (shown_queue queue queued) ▷ (order ↦ place_in order item ▷ (
+              Some from ↦ #order > 1 ▷ (True ↦ Some (order, from); False ↦ None);
+              None      ↦ None)))
+      ▷ (Some (order, from) ↦ queue {pull = Some (pull_of item order from by)}; None ↦ queue)
+
+pull_of : Text × List Text × ℤ × F64 → Pull
+  item, order, from, by ↦ Pull item order from
+      (larger 0 (smaller (#order - 1) (from + nearest_step (held / row_height)))) held
+      where above = 0.0 - float from * row_height,
+            below = float (#order - 1 - from) * row_height,
+            held  = maximum above (minimum below by)
+
+nearest_step : F64 → ℤ
+  steps ↦ whole_part (nearest_whole steps) ▷ (Some n ↦ n; None ↦ 0)
+
+offset_of : Lineup × Text → Maybe F64
+  queue, item ↦ queue.pull ▷ (
+      Some pull ↦ pull.item = item ▷ (
+          True  ↦ Some (pull.by - float (pull.to - pull.from) * row_height);
+          False ↦ None);
+      None      ↦ None)
+
+let_go : Lineup × List Queued → Lineup × Maybe Placement
+  queue, queued ↦ queue.pull ▷ (
+      Some pull ↦ placement pull.order pull.from pull.to ▷ (
+          Some found ↦ (placed (queue {pull = None}) queued found, Some found);
+          None       ↦ (queue {pull = None}, None));
+      None      ↦ (queue, None))
+
+nudged : Lineup × List Queued × Text × Bool → Maybe Placement
+  queue, queued, item, is_later ↦ ids (shown_queue queue queued) ▷ (order ↦ place_in order item ▷ (
+      Some from ↦ placement order from (is_later ▷ (True ↦ from + 1; False ↦ from - 1));
+      None      ↦ None))
+
+placed : Lineup × List Queued × Placement → Lineup
+  queue, queued, Placement item before ↦ queue {
+      order = Some (Foreseen (ids queued) (inserted rest item (before ▷ (
+          Some next ↦ place_in rest next ▷ (Some n ↦ n; None ↦ #rest);
+          None      ↦ #rest))))}
+      where rest = without (ids (shown_queue queue queued)) item
+
+opening : Lineup × Text → Lineup
+  queue, item ↦ queue {editing = Opening item}
+
+unfolded_as : Lineup × SendMessage → Lineup
+  queue, message ↦ queue.editing = Opening message.id ▷ (
+      True  ↦ queue {editing = Open (Opened message message.text)};
+      False ↦ queue)
+
+typed : Lineup × Text → Lineup
+  queue, text ↦ queue.editing ▷ (Open opened ↦ queue {editing = Open (opened {text})}; _ ↦ queue)
+
+discarded : Lineup → Lineup
+  queue ↦ queue {editing = Closed}
+
+closed : Lineup × List Queued → Lineup × Maybe Rewording
+  queue, queued ↦ queue.editing ▷ (
+      Open opened ↦ rewording opened ▷ (
+          Some change ↦ (reworded (discarded queue) queued opened, Some change);
+          None        ↦ (discarded queue, None));
+      _           ↦ (discarded queue, None))
+
+rewording : Opened → Maybe Rewording
+  Opened original text  ↦ None   when text = original.text
+  Opened original text  ↦ trimmed text = "" ∧ original.images = [] ▷ (
+      True  ↦ None;
+      False ↦ Some (Rewording original.id text))
+
+reworded : Lineup × List Queued × Opened → Lineup
+  queue, queued, Opened original text ↦ queue {
+      wording = find_first queued (one ↦ one.id = original.id ∧ one ≠ shown) ▷ (
+          Some seen ↦ Some (Worded seen shown);
+          None      ↦ None)}
+      where shown = queued_of (original {text})
+
+removed : Lineup × Text → Lineup
+  queue, item ↦ (unworded queue item) {
+      editing = is_edited queue.editing item ▷ (True ↦ Closed; False ↦ queue.editing)}
+
+is_edited : Editing × Text → Bool
+  Opening open, item  ↦ open = item
+  Open opened, item   ↦ opened.original.id = item
+  Closed, _           ↦ False
+
+unworded : Lineup × Text → Lineup
+  queue, item ↦ queue {
+      wording = queue.wording ▷ (
+          Some wording ↦ wording.seen.id = item ▷ (True ↦ None; False ↦ Some wording);
+          None         ↦ None)}
+
+followed : Lineup × List Queued → Lineup × Maybe Rewording
+  queue, queued ↦ queue.editing ▷ (
+      Open opened  ↦ is_here opened.original.id ▷ (
+          True  ↦ (kept, None);
+          False ↦ (discarded kept, rewording opened));
+      Opening item ↦ (is_here item ▷ (True ↦ kept; False ↦ discarded kept), None);
+      Closed       ↦ (kept, None))
+      where here    = ids queued,
+            is_here = (item ↦ any here (id ↦ id = item)),
+            kept    = queue {
+                order = queue.order ▷ (
+                    Some order ↦ order.seen = here ▷ (True ↦ Some order; False ↦ None);
+                    None       ↦ None),
+                wording = queue.wording ▷ (
+                    Some wording ↦ any queued (one ↦ one = wording.seen) ▷ (
+                        True  ↦ Some wording;
+                        False ↦ None);
+                    None         ↦ None),
+                pull = queue.pull ▷ (
+                    Some pull ↦ #pull.order = #here ∧ ¬ any pull.order (id ↦ ¬ is_here id) ▷ (
+                        True  ↦ Some pull;
+                        False ↦ None);
+                    None      ↦ None)}
+
+Act = Hauled Text F64 ⊎ Drop ⊎ Nudged Text Bool ⊎ Change Text Text ⊎ Arrive (List Text)
+
+after : List Text × List Act → Text
+  queued, acts ↦ fold acts (no_lineup, map queued plain) acted ▷ ((queue, now) ↦
+      join (map (shown_queue queue now) title) " ")
+
+plain : Text → Queued
+  id ↦ Queued id id 0
+
+acted : (Lineup × List Queued) × Act → Lineup × List Queued
+  (queue, queued), act ↦ act ▷ (
+      Hauled item by    ↦ (pulled queue queued item by, queued);
+      Drop              ↦ let_go queue queued ▷ ((next, _) ↦ (next, queued));
+      Nudged item later ↦ nudged queue queued item later ▷ (
+          Some change ↦ (placed queue queued change, queued);
+          None        ↦ (queue, queued));
+      Change item text  ↦ closed
+              (typed (unfolded_as (opening queue item) (SendMessage item item [] None None Queue))
+                  text)
+              queued
+          ▷ ((next, _) ↦ (next, queued));
+      Arrive items      ↦
+          map items plain ▷ (fresh ↦ followed queue fresh ▷ ((next, _) ↦ (next, fresh))))
+
+test after from "editor-composer tests/composer/queue.rs"
+  (["a", "b", "c"], [])  ↦ "a b c"
+  (["a", "b", "c"], [Hauled "a" 18.0])                        ↦ "a b c"
+  (["a", "b", "c"], [Hauled "a" 20.0])                        ↦ "b a c"
+  (["a", "b", "c"], [Hauled "a" 500.0])                       ↦ "b c a"
+  (["a", "b", "c"], [Hauled "c" (-70.0), Drop])               ↦ "c a b"
+  (["a", "b", "c"], [Hauled "a" 50.0, Hauled "a" 3.0, Drop])  ↦ "a b c"
+  (["a"], [Hauled "a" 50.0, Drop])                            ↦ "a"
+  (["a", "b", "c"], [Nudged "a" True, Nudged "a" True])       ↦ "b c a"
+  (["a", "b", "c"], [Nudged "a" False])                       ↦ "a b c"
+  (["a", "b", "c"], [Nudged "a" True, Arrive ["a", "c"]])     ↦ "a c"
+  (["a", "b", "c"], [Hauled "a" 50.0, Arrive ["b", "c"], Drop])  ↦ "b c"
+  (["a", "b"], [Change "a" "new words"])                      ↦ "new words b"
+  (["a", "b"], [Change "a" " "])                              ↦ "a b"
+  (["a", "b"], [Change "a" "new", Arrive ["b"]])              ↦ "b"
+
+law let_go
+  ∀ from : 0‥4, to : 0‥4. let_go
+          (pulled no_lineup five (item_at ["a", "b", "c", "d", "e"] from)
+              (float (to - from) * row_height))
+          five
+      ▷ ((after, change) ↦
+          (change = None) = (from = to)
+              ∧ place_in (ids (shown_queue after five)) (item_at ["a", "b", "c", "d", "e"] from)
+                  = Some to)   where five = map ["a", "b", "c", "d", "e"] plain

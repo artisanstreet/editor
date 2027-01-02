@@ -6,7 +6,7 @@ use client/drafts/draft (
     Draft, Home, Standing, Contents, Post, no_contents, blank_draft, draft_json, key_of,
     with_contents, with_home, is_vacant, has_content, post_of, with_post, without_post, promoted,
     summary)
-use client/drafts/submission (Outgoing, Goal)
+use client/drafts/submission (Outgoing, Goal, Timing)
 use std/data/list (any, find_first, flat_map, sorted_by)
 use std/data/map (Map, empty, find, has, put, values)
 use std/data/map as maps
@@ -196,7 +196,7 @@ acted : Kept × Act → Kept
   kept, act ↦ left (act ▷ (
       Type text  ↦ noted kept home (no_contents {text}) 0;
       Stash      ↦ stashed kept "t";
-      Send       ↦ handed_over kept "t" (Outgoing (ToThread "t") "" [] None);
+      Send       ↦ handed_over kept "t" (Outgoing (ToThread "t") "" [] None Now);
       Land id    ↦ accepted kept id;
       Fail id    ↦ returned (posted kept id (Obj [])) id;
       Open id    ↦ find kept.drafts id ▷ (Some draft ↦ resumed kept draft home; None ↦ (kept, []));
