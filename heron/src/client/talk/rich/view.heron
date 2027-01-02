@@ -9,6 +9,7 @@ use client/talk/rich/fence (Block, Envelope)
 use client/talk/rich/handling (Handling, BlockMessage, pointed_in)
 use client/talk/rich/heatmap/view (heatmap_view)
 use client/talk/rich/hierarchy/view (hierarchy_view)
+use client/talk/rich/spans/view (spans_view)
 use client/talk/rich/notes (note_card)
 use client/talk/rich/stats/view (stats_view)
 use client/theme (Tones, veiled)
@@ -31,7 +32,8 @@ drawn : Tones × Handling × Text × Block → Element Message
       Stats tiles   ↦ stats_view t handling key tiles;
       Plotted chart ↦ chart_view t handling key chart;
       Heated grid   ↦ heatmap_view t handling key grid;
-      Nested tree   ↦ hierarchy_view t handling key tree)
+      Nested tree   ↦ hierarchy_view t handling key tree;
+      Timed line    ↦ spans_view t handling key line)
 
 said : Maybe Text × Lettering × Colour → List (Element Message)
   Some text, lettering, ink  ↦ [phrase text ((words.within lettering ink) {flowing = Some Folded})]

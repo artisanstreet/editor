@@ -4,13 +4,14 @@ use client/talk/rich/chart/model (Chart, chart_in)
 use client/talk/rich/fields (Wrong, spoken)
 use client/talk/rich/heatmap/model (Heatmap, heatmap_in)
 use client/talk/rich/hierarchy/model (Hierarchy, hierarchy_in)
+use client/talk/rich/spans/model (Timeline, timeline_in)
 use client/talk/rich/stats/model (Tile, tiles_in)
 use json (is_object, read)
 use std/data/list (find_first)
 use std/format/json (Json, read_json)
 use std/text/text (replace, without_start)
 
-Block    = Stats (List Tile) ⊎ Plotted Chart ⊎ Heated Heatmap ⊎ Nested Hierarchy
+Block    = Stats (List Tile) ⊎ Plotted Chart ⊎ Heated Heatmap ⊎ Nested Hierarchy ⊎ Timed Timeline
 Envelope = Envelope {block : Block, title : Maybe Text, subtitle : Maybe Text, caption : Maybe Text}
 Fence    = Ordinary ⊎ Pending Text ⊎ Ready Envelope ⊎ Broken {kind : Text, why : Text}
 
@@ -18,7 +19,8 @@ kinds : List (Text × (Json → Block ✗ Wrong)) = [
     ("stats", (spec ↦ Stats (tiles_in spec))),
     ("chart", (spec ↦ Plotted (chart_in spec))),
     ("heatmap", (spec ↦ Heated (heatmap_in spec))),
-    ("hierarchy", (spec ↦ Nested (hierarchy_in spec)))]
+    ("hierarchy", (spec ↦ Nested (hierarchy_in spec))),
+    ("spans", (spec ↦ Timed (timeline_in spec)))]
 
 fence_of : Maybe Text × Bool × Text → Fence
   language, is_closed, source ↦

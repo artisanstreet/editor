@@ -1,0 +1,163 @@
+gives spans_view
+
+use client/parts (behind, column, full, growing, none)
+use client/shapes (ridge, rounded)
+use client/state (Message)
+use client/talk/rich/figures (Figure, plain)
+use client/talk/rich/handling (Handling, pointed_in, pointing, width_in)
+use client/talk/rich/notes (Reading, cut, listed, readout, sized, tagged, ticked)
+use client/talk/rich/scale (Domain, Ticks, fraction, nice_step, nice_ticks, span_of)
+use client/talk/rich/spans/model (Lane, Marker, Span, Timeline, lasting, when_told)
+use client/talk/rich/tile (falling, series)
+use client/theme (Tones, toward, veiled)
+use client/words as words
+use element (Act, Element, Mark, Paint, Pointer, Tall, box)
+use geometry (Radii, Rect)
+use layout (Align, Frame, Length, Sides, frame)
+use std/data/list (find_first, flat_map, item, numbered, range)
+use std/number/float (maximum, minimum)
+use vector/drawing (Inking)
+use vector/stroke (Cap, Join, Pen)
+
+tall = 32.0
+
+gutter = 96.0
+
+spans_view : Tones × Handling × Text × Timeline → Element Message
+  t, handling, key, line ↦ box (column {width = full})
+      ((#line.markers > 0 ▷ (True ↦ [header t line view]; False ↦ []))
+          ⧺ [
+              listed line.rows tall (rows t handling key line view wide),
+              box (frame {width = full, padding = Sides (Pixels gutter) none none none}) [box
+                  (frame {width = full, height = Pixels 16.0})
+                  (map ticks.values (at ↦ ticked t (fraction view at) (when_told line at)))]])
+      where wide  = width_in handling key (560.0 + gutter) - gutter,
+            ticks = ticks_of line wide,
+            view  = ticks.domain
+
+ticks_of : Timeline × F64 → Ticks
+  line, wide ↦ line.is_dated ▷ (
+      True  ↦ Ticks line.domain (flat_map (range 0 200) (n ↦
+          (ceiling (line.domain.low / step) + float n) * step ▷ (at ↦ at ≤ line.domain.high ▷ (
+              True  ↦ [at];
+              False ↦ []))));
+      False ↦ nice_ticks line.domain budget False False)
+      where budget = whole_part (floor (maximum 2.0 (minimum 24.0 (wide / 96.0)))) ▷ (
+                Some n ↦ n;
+                None   ↦ 2),
+            step   = maximum 1.0 (ceiling (nice_step (span_of line.domain / float budget)))
+
+header : Tones × Timeline × Domain → Element Message
+  t, line, view ↦ box
+      (frame {width = full, height = Pixels 20.0, padding = Sides (Pixels gutter) none none none})
+      [box (growing {height = full}) (flat_map line.markers (marker ↦ marker.label ▷ (
+          ""    ↦ [];
+          label ↦ [tagged t (fraction view marker.at) 3.0 label t.text])))]
+
+rows : Tones × Handling × Text × Timeline × Domain × F64 → Element Message
+  t, handling, key, line, view, wide ↦ (box (column {width = full, shrink = 0.0})
+      (map (range 0 (line.rows - 1)) (row ↦ lane t line view row wide pointed)
+          ⧺ (pointed ▷ (
+              Some n ↦ item line.spans n ▷ (Some span ↦ [told_at t line view span]; None ↦ []);
+              None   ↦ []))))
+      {
+          tracks = Some (pointer ↦ Handled (pointing key (span_under line view pointer))),
+          measured = sized handling key}
+      where pointed = pointed_in handling key
+
+span_under : Timeline × Domain × Pointer → Maybe ℤ
+  _, _, Pointer _ _ Leaving                ↦ None
+  line, view, Pointer (x, y) (width, _) _  ↦ find_first (reverse (numbered line.spans)) (_, span ↦
+          bar view span (width - gutter) ▷ (place ↦
+          x - gutter ≥ place.x
+              ∧ x - gutter ≤ place.x + place.width
+              ∧ down ≥ place.y
+              ∧ down ≤ place.y + place.height))
+      ▷ (Some (n, _) ↦ Some n; None ↦ None)
+      where down = y
+
+bar : Domain × Span × F64 → Rect
+  view, span, wide ↦ Rect (wide * from) (float span.row * tall + 2.0)
+      (maximum 2.0 (wide * (fraction view span.end - from))) (tall - 4.0)
+      where from = fraction view span.start
+
+lane : Tones × Timeline × Domain × ℤ × F64 × Maybe ℤ → Element Message
+  t, line, view, row, wide, picked ↦ box (frame {width = full, height = Pixels tall, shrink = 0.0})
+      [
+          box
+              (frame {
+                  width = Pixels gutter,
+                  least_width = none,
+                  clips = True,
+                  padding = Sides none none (Pixels 8.0) none})
+              [cut (row_name line row)
+                  ((words.within words.label t.muted) {tall = Some (Points tall)})],
+          box (growing {height = full})
+              (behind (width, height ↦ barred t line view row picked width height)
+                  ∷ flat_map line.spans (span ↦ span.row = row ▷ (
+                      True  ↦ labelled t line view span wide;
+                      False ↦ [])))]
+
+row_name : Timeline × ℤ → Text
+  line, row ↦ line.lanes ▷ (
+      []    ↦ find_first line.spans (span ↦ span.row = row) ▷ (Some span ↦ span.label; None ↦ "");
+      lanes ↦ find_first lanes (lane ↦ lane.first = row) ▷ (Some lane ↦ lane.name; None ↦ ""))
+
+barred : Tones × Timeline × Domain × ℤ × Maybe ℤ × F64 × F64 → List Mark
+  t, line, view, row, picked, width, height ↦ plain
+          (map line.markers (marker ↦
+              fraction view marker.at ▷ (x ↦
+              Path [(x, 0.0), (x, 1.0)] 1.0 (veiled t.text 0.55) True)))
+          (width, height) t
+      ⧺ flat_map (numbered line.spans) (n, span ↦ span.row = row ▷ (
+          True  ↦ bar view (span {row = 0}) width ▷ (place ↦ drawn t span place (picked = Some n));
+          False ↦ []))
+
+drawn : Tones × Span × Rect × Bool → List Mark
+  t, span, place, is_picked ↦ [Plate place (Radii 4.0 4.0 4.0 4.0)
+          (series t span.colour ▷ (ink ↦
+              falling (toward ink t.background 0.56) (toward ink t.background 0.25)))]
+      ⧺ (place.width ≥ 10.0 ▷ (
+          True  ↦ [Drafted (ridge t place.width place.height 4.0) place];
+          False ↦ []))
+      ⧺ (is_picked ▷ (
+          True  ↦ [Shifted (place.x, place.y) [Traced (rounded place.width place.height 4.0 0.25)
+              (Drawn (Pen 0.5 Butt (Miter 4.0))) (Solid (veiled t.text 0.13))]];
+          False ↦ []))
+
+labelled : Tones × Timeline × Domain × Span × F64 → List (Element Message)
+  t, line, view, span, wide ↦ (until - from) * wide ≥ 44.0 ▷ (
+      False ↦ [];
+      True  ↦ [box
+          (frame {
+              width = full,
+              height = Pixels (tall - 4.0),
+              pinned = Some (Sides none (Pixels 2.0) Auto Auto)})
+          [
+              box (frame {width = Share from, shrink = 0.0}) [],
+              box
+                  (frame {
+                      width = Share (until - from),
+                      clips = True,
+                      align = Centred,
+                      padding = Sides (Pixels 6.0) none (Pixels 6.0) none})
+                  [cut (line.lanes ▷ ([] ↦ lasting line span; _ ↦ span.label))
+                      ((words.within words.label t.text) {
+                          tall = Some (Points (tall - 4.0)),
+                          weight = Some 500})]]])
+      where from  = fraction view span.start,
+            until = fraction view span.end
+
+told_at : Tones × Timeline × Domain × Span → Element Message
+  t, line, view, span ↦ box
+      (frame {width = full, pinned = Some (Sides none (Pixels top) Auto Auto)})
+      [readout t ((fraction view span.start + fraction view span.end) / 2.0) False span.label
+          ([
+                  Reading (Some (series t span.colour)) "Length" (lasting line span),
+                  Reading None "Start" (when_told line span.start),
+                  Reading None "End" (when_told line span.end)] ⧺ noted "Lane" span.lane
+              ⧺ noted "Group" span.group)]
+      where top   = line.rows > 10 ▷ (
+                True  ↦ float (span.row + 1) * tall;
+                False ↦ #line.markers > 0 ▷ (True ↦ -20.0; False ↦ 0.0)),
+            noted = (label, value ↦ value ▷ (Some text ↦ [Reading None label text]; None ↦ []))

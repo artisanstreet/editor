@@ -1,0 +1,207 @@
+gives Timeline ⊎, Span ⊎, Lane ⊎, Marker ⊎, timeline_in, when_told, lasting
+
+use client/talk/rich/amounts (reading)
+use client/talk/rich/fields (Wrong, list_in, needed, or_else, perhaps, spoken, text_in)
+use client/talk/rich/scale (Domain, domain)
+use std/data/list (any, find_first, flat_map, item, numbered, sorted_by, try_map, unique_by, zip)
+use std/format/json (Json, json_text)
+use std/number/float (equal, is_finite, maximum, minimum, read_float)
+use std/text/text (characters, trim)
+use std/time/calendar (Day, day_at, day_number)
+use std/time/iso8601 (read_day)
+
+Time     = Moment F64 ⊎ Dated F64
+Given    = Given {label : Text, start : Time, end : Time, lane : Maybe Text, group : Maybe Text}
+Marker   = Marker {at : F64, label : Text}
+Lane     = Lane {name : Text, first : ℤ, rows : ℤ}
+Seat     = Seat {lane : ℤ, row : ℤ}
+Span     = Span {
+    label : Text,
+    start : F64,
+    end : F64,
+    row : ℤ,
+    lane : Maybe Text,
+    colour : ℤ,
+    group : Maybe Text}
+Timeline = Timeline {
+    spans : List Span,
+    lanes : List Lane,
+    markers : List Marker,
+    rows : ℤ,
+    domain : Domain,
+    is_dated : Bool,
+    unit : Maybe Text}
+
+timeline_in : Json → Timeline ✗ Wrong
+  spec ↦ (
+          needed spec "spans" (list_in (value ↦ value)),
+          or_else spec "markers" (list_in (value ↦ value)) [])
+      ▷ ((spans, markers) ↦
+          arranged (try_map (numbered spans) (n, one ↦ given_in one n))
+              (try_map (numbered markers) (n, one ↦ marker_in one n)) (perhaps spec "unit" text_in))
+
+given_in : Json × ℤ → Given ✗ Wrong
+  spec, n ↦ Given {
+      label = trim (or_else spec "label" text_in ""),
+      start = time_in (needed spec "start" (value ↦ value)) (place ⧺ ".start"),
+      end = time_in (needed spec "end" (value ↦ value)) (place ⧺ ".end"),
+      lane = spoken spec "lane",
+      group = spoken spec "group"}
+      where place = "spans[" ⧺ decimal n ⧺ "]"
+
+marker_in : Json × ℤ → (Time × Text) ✗ Wrong
+  spec, n ↦ (
+      time_in (needed spec "at" (value ↦ value)) ("markers[" ⧺ decimal n ⧺ "].at"),
+      trim (or_else spec "label" text_in ""))
+
+time_in : Json × Text → Time ✗ Wrong
+  value, place ↦ time_of value ▷ (
+      Some time ↦ time;
+      None      ✗ Wrong (place ⧺ " must be a number or an ISO date, got " ⧺ json_text value))
+
+time_of : Json → Maybe Time
+  Whole n     ↦ Some (Moment (float n))
+  Num digits  ↦ number_of digits
+  Str text    ↦ number_of (trim text) ▷ (
+      Some time ↦ Some time;
+      None      ↦ #(characters (trim text)) = 10 ▷ (
+          True  ↦ read_day (trim text) ▷ (day ↦ Some (Dated (float (day_number day))); ✗ _ ↦ None);
+          False ↦ None))
+  _           ↦ None
+
+number_of : Text → Maybe Time
+  digits ↦ read_float digits ▷ (
+      size ↦ is_finite size ▷ (True ↦ Some (Moment size); False ↦ None);
+      ✗ _  ↦ None)
+
+is_date : Time → Bool
+  Dated _   ↦ True
+  Moment _  ↦ False
+
+amount : Time → F64
+  Dated size   ↦ size
+  Moment size  ↦ size
+
+arranged : List Given × List (Time × Text) × Maybe Text → Timeline ✗ Wrong
+  items, markers, unit ↦ wrong_in items (any times is_date) (any times (time ↦ ¬ is_date time)) ▷ (
+      Some why ✗ Wrong why;
+      None     ↦ Timeline {
+          spans = map (zip items seats) (one, seat ↦ Span {
+              label = one.label,
+              start = amount one.start,
+              end = amount one.end,
+              row = first_row lanes seat.lane + seat.row,
+              lane = #names = 0 ▷ (
+                  True  ↦ None;
+                  False ↦ item lanes seat.lane ▷ (Some lane ↦ Some lane.name; None ↦ None)),
+              colour = one.group ▷ (
+                  Some group ↦ place_in groups group;
+                  None       ↦ #names = 0 ▷ (True ↦ 0; False ↦ seat.lane)),
+              group = one.group}),
+          lanes = #names = 0 ▷ (True ↦ []; False ↦ lanes),
+          markers = map markers (time, label ↦ Marker (amount time) label),
+          rows = rows_in lanes,
+          domain = domain_of_times (map times amount) (any times is_date),
+          is_dated = any times is_date,
+          unit})
+      where times  = flat_map items (one ↦ [one.start, one.end]) ⧺ map markers (time, _ ↦ time),
+            names  = named items (one ↦ one.lane),
+            groups = named items (one ↦ one.group),
+            seats  = seated items names,
+            lanes  = laned items names seats
+
+wrong_in : List Given × Bool × Bool → Maybe Text
+  [], _, _       ↦ Some "needs at least one span"
+  _, True, True  ↦ Some "mixes numeric times and dates"
+  items, _, _    ↦ find_first (numbered items) (_, one ↦ amount one.end < amount one.start) ▷ (
+      Some (n, _) ↦ Some ("spans[" ⧺ decimal n ⧺ "].end precedes its start");
+      None        ↦ None)
+
+named : List Given × (Given → Maybe Text) → List Text
+  items, name_of ↦
+      unique_by (flat_map items (one ↦ name_of one ▷ (Some name ↦ [name]; None ↦ []))) (name ↦ name)
+
+place_in : List Text × Text → ℤ
+  names, wanted ↦ find_first (numbered names) (_, name ↦ name = wanted) ▷ (
+      Some (n, _) ↦ n;
+      None        ↦ 0)
+
+seated : List Given × List Text → List Seat
+  items, names ↦ map (numbered items) (n, one ↦ one.lane ▷ (
+      Some name ↦ Seat (place_in names name) (find_first (stacked items name) (at, _ ↦ at = n) ▷ (
+          Some (_, row) ↦ row;
+          None          ↦ 0));
+      None      ↦ Seat (#names + loose_before items n) 0))
+
+loose_before : List Given × ℤ → ℤ
+  items, n ↦ #(keep (numbered items) (at, one ↦ at < n ∧ one.lane = None))
+
+stacked : List Given × Text → List (ℤ × ℤ)
+  items, name ↦ fold
+          (sorted_by (keep (numbered items) (_, one ↦ one.lane = Some name)) ((_, a), (_, b) ↦
+              amount a.start < amount b.start
+                  ∨ equal (amount a.start) (amount b.start) ∧ amount a.end ≥ amount b.end))
+          ([], [])
+          ((ends, placed), (n, one) ↦
+              free_row (numbered ends) (amount one.start) (#ends) ▷ (row ↦ (
+              row = #ends ▷ (
+                  True  ↦ ends ⧺ [amount one.end];
+                  False ↦ map (numbered ends) (at, end ↦ at = row ▷ (
+                      True  ↦ amount one.end;
+                      False ↦ end))),
+              (n, row) ∷ placed)))
+      ▷ ((_, placed) ↦ placed)
+
+free_row : List (ℤ × F64) × F64 × ℤ → ℤ
+  ends, start, next ↦ find_first ends (_, end ↦ end ≤ start) ▷ (Some (row, _) ↦ row; None ↦ next)
+
+laned : List Given × List Text × List Seat → List Lane
+  items, names, seats ↦ fold
+          (names ⧺ flat_map items (one ↦ one.lane ▷ (None ↦ [one.label]; Some _ ↦ []))) []
+          (done, name ↦
+              Lane name (rows_in done) (fold seats 1 (most, seat ↦
+                      seat.lane = #done ∧ seat.row ≥ most ▷ (True ↦ seat.row + 1; False ↦ most)))
+                  ∷ done)
+      ▷ (done ↦ reverse done)
+
+rows_in : List Lane → ℤ
+  lanes ↦ fold lanes 0 (so_far, lane ↦ so_far + lane.rows)
+
+first_row : List Lane × ℤ → ℤ
+  lanes, n ↦ item lanes n ▷ (Some lane ↦ lane.first; None ↦ 0)
+
+domain_of_times : List F64 × Bool → Domain
+  sizes, is_dated ↦ is_dated ▷ (True ↦ Domain (low - 0.5) (high + 0.5); False ↦ domain low high)
+      where low  = fold sizes 1.0e300 (so_far, size ↦ minimum so_far size),
+            high = fold sizes (-1.0e300) (so_far, size ↦ maximum so_far size)
+
+when_told : Timeline × F64 → Text
+  line, size ↦ line.is_dated ▷ (
+      True  ↦ whole_part (floor (size + 0.5)) ▷ (
+          Some days ↦ day_at days ▷ (day ↦
+              decimal day.month ⧺ "/" ⧺ decimal day.day ⧺ "/" ⧺ decimal day.year);
+          None      ↦ "–");
+      False ↦ reading size line.unit)
+
+lasting : Timeline × Span → Text
+  line, span ↦ line.is_dated ▷ (
+      True  ↦ floor (span.end - span.start + 0.5) ▷ (days ↦ equal days 1.0 ▷ (
+          True  ↦ "1 day";
+          False ↦ reading days None ⧺ " days"));
+      False ↦ reading (span.end - span.start) line.unit)
+
+rows_of : List (Text × ℤ × ℤ) → List ℤ
+  items ↦ map (seated spans names) (seat ↦ first_row lanes seat.lane + seat.row)
+      where spans = map items (name, start, end ↦
+                Given "" (Moment (float start)) (Moment (float end))
+                    (name = "" ▷ (True ↦ None; False ↦ Some name)) None),
+            names = named spans (one ↦ one.lane),
+            lanes = laned spans names (seated spans names)
+
+test rows_of from "stacks the spans of a lane that overlap and keeps spans without a lane apart"
+  []  ↦ []
+  [("", 0, 2), ("", 1, 3)]                 ↦ [0, 1]
+  [("a", 0, 2), ("a", 2, 3)]               ↦ [0, 0]
+  [("a", 0, 4), ("a", 1, 2), ("a", 3, 5)]  ↦ [0, 1, 1]
+  [("b", 0, 4), ("a", 1, 2), ("b", 3, 5)]  ↦ [0, 2, 1]
+  [("a", 1, 2), ("a", 0, 4), ("", 0, 1)]   ↦ [1, 0, 2]
