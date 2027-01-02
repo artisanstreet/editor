@@ -1,0 +1,74 @@
+gives rail_view, still_rail
+
+use client/listening/state (type ListeningMessage)
+use client/listening/state as tuning
+use client/parts (behind, same)
+use client/shapes (ridge)
+use client/state (Message)
+use client/theme (Mode, Tones, black, link_ends, veiled, white)
+use colour (Colour, in_bytes)
+use element (Act, Element, Mark, Paint, Pointer, Role, Stroke, box)
+use geometry (Rect)
+use layout (Frame, Length, frame)
+use plan (Stop)
+
+thumb = 16.0
+
+groove = 6.0
+
+still_rail : Tones × F64 → Element Message
+  t, share ↦ box (frame {height = Pixels 32.0, grow = 1.0, least_width = Pixels thumb}) [behind
+      (width, height ↦ drawn t share width height)]
+
+rail_view : Tones × Text × F64 → Element Message
+  t, track, share ↦ (still_rail t share) {
+      key = Some ("seek " ⧺ track),
+      role = Button,
+      pressed = Some Stayed,
+      tracks = Some (pointer ↦ followed track pointer),
+      struck = (stroke ↦ step_of stroke ▷ (
+          Some message ↦ Some (Listened (message track));
+          None         ↦ None))}
+
+followed : Text × Pointer → Message
+  track, Pointer (x, _) (width, _) act ↦ act ▷ (
+      Pressing _ ↦ Listened (tuning.Grasped track x width);
+      Pulling    ↦ Listened (tuning.Dragged x width);
+      Releasing  ↦ Listened (tuning.Dropped x width);
+      _          ↦ Stayed)
+
+step_of : Stroke → Maybe (Text → ListeningMessage)
+  stroke ↦ stroke.key ▷ (
+      "left"   ↦ Some (stepping tuning.Back);
+      "down"   ↦ Some (stepping tuning.Back);
+      "right"  ↦ Some (stepping tuning.Forward);
+      "up"     ↦ Some (stepping tuning.Forward);
+      "home"   ↦ Some (stepping tuning.ToStart);
+      "end"    ↦ Some (stepping tuning.ToEnd);
+      "escape" ↦ Some (_ ↦ tuning.LetGo);
+      _        ↦ None)
+
+stepping : tuning.Step → (Text → ListeningMessage)
+  step ↦ (track ↦ tuning.Stepped track step)
+
+drawn : Tones × F64 × F64 × F64 → List Mark
+  t, share, width, height ↦ [Plate (Rect inset top room groove) round well]
+      ⧺ (room * share > 0.0 ▷ (True ↦ filled t inset top (room * share); False ↦ []))
+      ⧺ [Plate grip (same 5.0) (Solid white)]
+      ⧺ (t.mode ▷ (Dark ↦ []; Light ↦ [Drafted (ridge t thumb thumb 5.0) grip]))
+      where inset = thumb / 2.0,
+            top   = (height - groove) / 2.0,
+            room  = width - thumb,
+            round = same (groove / 2.0),
+            well  = Slope (0.5, 0.0) (0.5, 1.0) (Stop 0.0 (in_bytes (veiled t.text 0.35)))
+                (Stop 1.0 (in_bytes (veiled t.text 0.18))),
+            grip  = Rect (room * share) ((height - thumb) / 2.0) thumb thumb
+
+filled : Tones × F64 × F64 × F64 → List Mark
+  t, left, top, width ↦ [
+      Plate (Rect left top width groove) round
+          (Slope (0.0, 0.5) (1.0, 0.5) (Stop 0.0 (in_bytes from)) (Stop 1.0 (in_bytes until))),
+      Plate (Rect left top width 1.0) (same 0.5) (Solid (veiled white 0.34)),
+      Plate (Rect left (top + groove - 1.0) width 1.0) (same 0.5) (Solid (veiled black 0.25))]
+      where round         = same (groove / 2.0),
+            (from, until) = link_ends t

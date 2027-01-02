@@ -1,7 +1,7 @@
 gives Mode ⊎, chosen_mode, mode_in, Tones ⊎, tones, strengthened, toward, raised, slab, veiled,
-    glass, rim, glint, rim_ends, glint_ends, accent, white, black, rest_shade, float_shade,
-    sheet_shade, field_shade, stack_shade, pressed_shade, lifted_shade, picking, navy, blue, sky,
-    haze
+    glass, rim, glint, rim_ends, glint_ends, accent, link_ends, white, black, rest_shade,
+    float_shade, sheet_shade, field_shade, stack_shade, pressed_shade, lifted_shade, picking, navy,
+    blue, sky, haze
 
 use colour (Colour, in_bytes)
 use element (Paint, Halo)
@@ -185,9 +185,12 @@ downward : Colour × Colour → Paint
   top, low ↦ Slope (0.5, 0.0) (0.5, 1.0) (Stop 0.0 top) (Stop 1.0 low)
 
 accent : Tones → Paint
+  t ↦ link_ends t ▷ ((top, low) ↦ sloping top low)
+
+link_ends : Tones → Colour × Colour
   t ↦ t.mode ▷ (
-      Dark  ↦ sloping (Oklch 0.68 0.155 262.0 1.0) (Oklch 0.91 0.065 244.0 1.0);
-      Light ↦ sloping (Oklch 0.37 0.16 262.0 1.0) (Oklch 0.55 0.145 250.0 1.0))
+      Dark  ↦ (Oklch 0.68 0.155 262.0 1.0, Oklch 0.91 0.065 244.0 1.0);
+      Light ↦ (Oklch 0.37 0.16 262.0 1.0, Oklch 0.55 0.145 250.0 1.0))
 
 sloping : Colour × Colour → Paint
   top, low ↦ Slope (0.5, 0.25) (0.5, 0.79) (Stop 0.0 top) (Stop 1.0 low)

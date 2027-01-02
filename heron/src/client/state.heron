@@ -10,7 +10,7 @@ use api/thread (Config, Queued, Run, Thread, is_live, is_unread)
 use client/album (Album, Exhibit, Shot, no_album, awaiting, developed, exhibited, known_as)
 use client/forge/pictures (picture_key, thumb_edge)
 use client/talk/rich/handling (BlockMessage, Handling, handled, untouched)
-use client/talk/shots (keys_of)
+use client/talk/shots (Asset, assets_of, shots_in, sounds_in)
 use client/talk/targets (Target)
 use client/calm (is_calm)
 use client/asking (
@@ -34,6 +34,7 @@ use client/preferences (DeviceTrouble)
 use client/overview/concerns (concerns)
 use client/overview/details as detailing
 use client/overview/hints (Hint, pointed, dwelt)
+use client/listening/state (type Listening, type ListeningMessage, gathering, listened, silent)
 use client/owner (Owner, nobody)
 use client/pages/pages as pages
 use client/pages/settings/places as places
@@ -134,6 +135,7 @@ State      = State {
     tickets : ℤ,
     zone : Zone,
     handling : Handling,
+    listening : Listening,
     awaited : List Pending,
     lineup : Lineup,
     palette : Maybe Palette,
@@ -240,8 +242,10 @@ Message    = Heard News
            ⊎ Followed Target
            ⊎ Enlarged (Maybe Exhibit)
            ⊎ Redeveloped Text
+           ⊎ Regathered Text
            ⊎ Zoned Zone
            ⊎ Handled BlockMessage
+           ⊎ Listened ListeningMessage
            ⊎ Composed F64
            ⊎ Spread (F64 × F64)
            ⊎ PanelTurned
@@ -265,9 +269,9 @@ no_mention : Mention = Mention "" None None 0 ToSection 0 None None
 
 first : State = State True nobody (Obj []) no_book Starting empty nothing_kept empty None Shut empty
     empty empty None False None 0 "" [] (Searched Complete) quiet [] None pages.first False 0 None
-    None None None no_album None empty 0 utc untouched [] no_lineup None no_tools None no_mention
-    None False (folds.unfolded 1518.0) [] False None None None 0.0 (0.0, 0.0) Outlined Away None
-    None entering.first reaches.here False
+    None None None no_album None empty 0 utc untouched silent [] no_lineup None no_tools None
+    no_mention None False (folds.unfolded 1518.0) [] False None None None 0.0 (0.0, 0.0) Outlined
+    Away None None entering.first reaches.here False
 
 visited : State × Page → State × List Errand
   state, page ↦ paged (state {menu = Shut}) (pages.opened state.pages state.book page)
@@ -777,6 +781,7 @@ taken : State × Message → State × List Errand
   state, PairingFailed                  ↦ (state {reach = reaches.unpaired state.reach}, [])
   state, Zoned zone                     ↦ (state {zone}, [])
   state, Handled message                ↦ (state {handling = handled state.handling message}, [])
+  state, Listened message               ↦ tuned state message
   state, Composed height                ↦ (state {composer_height = height}, [])
   state, Spread size                    ↦ (state {spread = size}, [])
   state, PanelTurned                    ↦ (
@@ -913,6 +918,9 @@ taken : State × Message → State × List Errand
   state, Enlarged exhibit               ↦ develop (state {enlarged = exhibit}) (exhibit ▷ (
       Some one ↦ exhibited one;
       None     ↦ []))
+  state, Regathered key                 ↦ gathering
+          (state.listening {recordings = maps.drop state.listening.recordings key}) [key]
+      ▷ ((listening, _) ↦ (state {listening}, [Gather key]))
   state, Redeveloped key                ↦
       (state {album = developed state.album key Awaited}, [Develop key])
   state, Followed (Page url)            ↦ (state, [Browse url])
@@ -1056,9 +1064,9 @@ pictures_due : State × News → State × List Errand
       Learned _ _   ↦ here;
       _             ↦ (state, []))
       where here = (thread_here state, state.book.page) ▷ (
-                (Some thread, Some page) ↦ develop state
+                (Some thread, Some page) ↦ collected state
                     (flat_map (rows_of thread page state.unfolded state.now) (row ↦
-                        keys_of thread.id row.key row.block));
+                        assets_of thread.id row.key row.block));
                 _                        ↦ (state, []))
 
 passages_due : State → State × List Errand
@@ -1069,6 +1077,16 @@ passages_due : State → State × List Errand
           (passages, due) ↦ (
               state {book = state.book {page = Some (page {passages})}},
               map due (ref ↦ Peruse ref))))
+
+collected : State × List Asset → State × List Errand
+  state, assets ↦
+      develop state (shots_in assets) ▷ ((next, errands) ↦
+      gathering next.listening (sounds_in assets) ▷ ((listening, due) ↦
+      (next {listening}, errands ⧺ map due (key ↦ Gather key))))
+
+tuned : State × ListeningMessage → State × List Errand
+  state, message ↦ listened state.listening message ▷ ((listening, errands) ↦
+      (state {listening}, map errands (errand ↦ ForSound errand)))
 
 develop : State × List Text → State × List Errand
   state, keys ↦
@@ -1458,6 +1476,7 @@ told : State × News → State × List Errand
   state, TurnedDown item why         ↦
       (state {deliveries = put state.deliveries item (Returned why)}, [])
   state, Developed key shot          ↦ (state {album = developed state.album key shot}, [])
+  state, Recorded message            ↦ tuned state message
   state, Enclosed place id load      ↦ arrived state place id load
   state, Identified project badge    ↦ (
       state {

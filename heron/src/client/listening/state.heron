@@ -1,0 +1,314 @@
+gives Listening ⊎, ListeningMessage ⊎, SoundErrand ⊎, Recording ⊎, Pull ⊎, Step ⊎, Shown ⊎, silent,
+    listened, gathering, shown_as, played_length, shown_position, turned_by, clock_face, is_playing
+
+use client/listening/volume (Volume, at_height, loudest, percent_of, set_to, toggled)
+use photo (Photo)
+use sound (Glance, Stage)
+use std/data/map (Map, drop, empty, find, has, mapped, put)
+use std/number/float (magnitude, maximum, minimum, nearest_whole)
+use std/text/text (characters, pad_start)
+
+Recording = Gathering
+          ⊎ Gathered {content : Array Byte, duration : Maybe F64, cover : Maybe Photo}
+          ⊎ Lost Text
+Pull      = Pull {track : Text, offset : F64, position : F64, resumes : Bool}
+Turning   = Resting F64 ⊎ Spinning {since : ℤ, from : F64}
+Listening = Listening {
+    recordings : Map Text Recording,
+    volume : Volume,
+    track : Maybe Text,
+    glance : Glance,
+    pull : Maybe Pull,
+    cues : Map Text F64,
+    turnings : Map Text Turning,
+    told : Map Text Bool,
+    speaker : Maybe Text,
+    before : Maybe Volume}
+Step      = Back ⊎ Forward ⊎ ToStart ⊎ ToEnd
+
+ListeningMessage = Arrived Text Recording
+                 ⊎ Noted Volume
+                 ⊎ Glanced {track : Maybe Text, glance : Glance, at : ℤ}
+                 ⊎ Toggled Text
+                 ⊎ Grasped {track : Text, x : F64, width : F64}
+                 ⊎ Dragged {x : F64, width : F64}
+                 ⊎ Dropped {x : F64, width : F64}
+                 ⊎ LetGo
+                 ⊎ Stepped Text Step
+                 ⊎ Told Text Bool
+                 ⊎ Neared Text
+                 ⊎ Parted Text
+                 ⊎ Hushed
+                 ⊎ Louder ℤ
+                 ⊎ Raised {down : F64, height : F64, is_over : Bool}
+
+SoundErrand = Play {track : Text, content : Array Byte, from : F64, volume : ℤ}
+            ⊎ Pause
+            ⊎ Resume
+            ⊎ SeekTo F64
+            ⊎ Loud ℤ
+            ⊎ Tick ℤ
+            ⊎ Keep Volume
+
+Shown = Unplayed
+      ⊎ Cued {position : F64, duration : F64}
+      ⊎ Starting
+      ⊎ Running {position : F64, duration : Maybe F64}
+      ⊎ Halted {position : F64, duration : Maybe F64}
+      ⊎ Finished F64
+      ⊎ Broken Text
+
+at_rest : Glance = Glance Idle 0.0 None
+
+silent : Listening = Listening empty loudest None at_rest None empty empty empty None None
+
+thumb = 16.0
+
+stride = 5.0
+
+revolution = 1800.0
+
+gathering : Listening × List Text → Listening × List Text
+  state, keys ↦ fold keys (state, []) ((so_far, due), key ↦ has so_far.recordings key ▷ (
+      True  ↦ (so_far, due);
+      False ↦ (so_far {recordings = put so_far.recordings key Gathering}, due ⧺ [key])))
+
+shown_as : Listening × Text → Shown
+  state, key ↦ (state.pull, played state key) ▷ (
+      (Some pull, shown) ↦ pull.track = key ▷ (
+          True  ↦ Halted pull.position (played_length shown);
+          False ↦ shown);
+      (None, shown)      ↦ shown)
+
+played : Listening × Text → Shown
+  state, key ↦ state.track = Some key
+      ▷ (True ↦ glanced state.glance; False ↦ Unplayed)
+      ▷ (
+          Unplayed ↦ find state.recordings key ▷ (
+              Some (Gathered _ (Some duration) _) ↦
+                  Cued (minimum (cue_at state key) duration) duration;
+              _ ↦ Unplayed);
+          shown    ↦ shown)
+
+glanced : Glance → Shown
+  glance ↦ glance.stage ▷ (
+      Idle       ↦ Unplayed;
+      Loading    ↦ Starting;
+      Playing    ↦ Running position glance.duration;
+      Paused     ↦ Halted position glance.duration;
+      Ended      ↦ Finished (glance.duration ▷ (Some duration ↦ duration; None ↦ position));
+      Failed why ↦ Broken why)
+      where position = glance.duration ▷ (
+                Some duration ↦ minimum glance.position duration;
+                None          ↦ glance.position)
+
+cue_at : Listening × Text → F64
+  state, key ↦ find state.cues key ▷ (Some at ↦ at; None ↦ 0.0)
+
+played_length : Shown → Maybe F64
+  Running _ duration  ↦ duration
+  Halted _ duration   ↦ duration
+  Cued _ duration     ↦ Some duration
+  Finished duration   ↦ Some duration
+  _                   ↦ None
+
+shown_position : Shown → F64
+  Running position _  ↦ position
+  Halted position _   ↦ position
+  Cued position _     ↦ position
+  Finished duration   ↦ duration
+  _                   ↦ 0.0
+
+is_playing : Shown → Bool
+  Running _ _  ↦ True
+  _            ↦ False
+
+turned_by : Listening × Text → F64
+  state, key ↦ find state.turnings key ▷ (
+      Some (Resting angle)   ↦ angle;
+      Some (Spinning _ from) ↦ from;
+      None                   ↦ 0.0)
+
+listened : Listening × ListeningMessage → Listening × List SoundErrand
+  state, Arrived key recording       ↦ (state {recordings = put state.recordings key recording}, [])
+  state, Noted volume                ↦ (state {volume}, [])
+  state, Glanced track glance at     ↦ (spun (state {track, glance}) at, [])
+  state, Toggled key                 ↦ switched state key
+  state, Grasped key x width         ↦ grasped state key x width
+  state, Dragged x width             ↦ state.pull ▷ (
+      Some pull ↦ (state {pull = Some (pulled state pull x width)}, []);
+      None      ↦ (state, []))
+  state, Dropped x width             ↦ state.pull ▷ (
+      Some pull ↦
+          sought (state {pull = None}) pull.track (pulled state pull x width).position pull.resumes;
+      None      ↦ (state, []))
+  state, LetGo                       ↦ state.pull ▷ (
+      Some pull ↦ (
+          state {pull = None},
+          pull.resumes ∧ state.track = Some pull.track ▷ (True ↦ [Resume]; False ↦ []));
+      None      ↦ (state, []))
+  state, Stepped key step            ↦ shown_as state key ▷ (shown ↦ played_length shown ▷ (
+      Some duration ↦ sought state key (stepped (shown_position shown) duration step) False;
+      None          ↦ (state, [])))
+  state, Told key is_told            ↦ (state {told = put state.told key is_told}, [])
+  state, Neared key                  ↦ (state {speaker = Some key}, [])
+  state, Parted key                  ↦ state.speaker = Some key ∧ state.before = None ▷ (
+      True  ↦ (state {speaker = None}, []);
+      False ↦ (state, []))
+  state, Hushed                      ↦ kept_at state (toggled state.volume)
+  state, Louder by                   ↦
+      kept_at state (set_to state.volume (percent_of state.volume + by))
+  state, Raised down height is_over  ↦ is_over ▷ (
+      True  ↦ kept_at (state {before = None}) volume;
+      False ↦ (state {before = Some initial, volume}, [Loud (percent_of volume)]))
+      where initial = state.before ▷ (Some before ↦ before; None ↦ state.volume),
+            volume  = at_height initial down height
+
+kept_at : Listening × Volume → Listening × List SoundErrand
+  state, volume ↦ (state {volume}, [Loud (percent_of volume), Keep volume])
+
+switched : Listening × Text → Listening × List SoundErrand
+  state, key ↦ (played state key, find state.recordings key) ▷ (
+      (Running _ _, _) ↦ (state, [Pause]);
+      (Starting, _)    ↦ (state, [Pause]);
+      (Halted _ _, _)  ↦ (state, [Resume]);
+      (Finished _, _)  ↦ (state, [Resume]);
+      (_, Some (Gathered content _ _)) ↦ (
+          state {track = Some key, glance = at_rest {stage = Loading}, cues = drop state.cues key},
+          [Play key content (cue_at state key) (percent_of state.volume)]);
+      _                ↦ (state, []))
+
+grasped : Listening × Text × F64 × F64 → Listening × List SoundErrand
+  state, key, x, width ↦ played_length shown ▷ (
+      Some duration ↦ (
+          state {pull = Some (held duration)},
+          is_playing shown ▷ (True ↦ [Pause]; False ↦ []));
+      None          ↦ (state, []))
+      where shown    = played state key,
+            position = shown_position shown,
+            held     = (duration ↦
+                (x - (thumb / 2.0 + position / duration * (width - thumb))) ▷ (offset ↦
+                    magnitude offset ≤ thumb / 2.0 ▷ (
+                        True  ↦ Pull key offset position (is_playing shown);
+                        False ↦
+                            Pull key 0.0 (position_at x 0.0 width duration) (is_playing shown))))
+
+pulled : Listening × Pull × F64 × F64 → Pull
+  state, pull, x, width ↦ played_length (played state pull.track) ▷ (
+      Some duration ↦ pull {position = position_at x pull.offset width duration};
+      None          ↦ pull)
+
+position_at : F64 × F64 × F64 × F64 → F64
+  x, offset, width, duration ↦ share ≥ 1.0 ▷ (
+      True  ↦ duration;
+      False ↦ minimum duration (nearest_whole (share * duration * 1000.0) / 1000.0))
+      where share =
+                maximum 0.0 (minimum 1.0 ((x - offset - thumb / 2.0) / maximum 1.0 (width - thumb)))
+
+sought : Listening × Text × F64 × Bool → Listening × List SoundErrand
+  state, key, at, resumes ↦ state.track = Some key ▷ (
+      True  ↦ (
+          state {glance = state.glance {position = at, stage = settled state.glance.stage}},
+          SeekTo at
+              ∷ (resumes ∧ is_before at state.glance.duration ▷ (True ↦ [Resume]; False ↦ [])));
+      False ↦ (state {cues = put state.cues key at}, []))
+
+settled : Stage → Stage
+  Ended  ↦ Paused
+  stage  ↦ stage
+
+is_before : F64 × Maybe F64 → Bool
+  _, None            ↦ True
+  at, Some duration  ↦ at < duration
+
+stepped : F64 × F64 × Step → F64
+  position, _, Back            ↦ maximum 0.0 (position - stride)
+  position, duration, Forward  ↦ minimum duration (position + stride)
+  _, _, ToStart                ↦ 0.0
+  _, duration, ToEnd           ↦ duration
+
+spun : Listening × ℤ → Listening
+  state, at ↦ state.track ▷ (
+      None     ↦ state;
+      Some key ↦ state {
+          turnings = put (stilled state.turnings key at) key
+              (turned (find state.turnings key) (state.glance.stage = Playing) at)})
+
+stilled : Map Text Turning × Text × ℤ → Map Text Turning
+  turnings, key, at ↦ mapped turnings (other, turning ↦ other = key ▷ (
+      True  ↦ turning;
+      False ↦ turned (Some turning) False at))
+
+turned : Maybe Turning × Bool × ℤ → Turning
+  Some (Spinning since from), True, _    ↦ Spinning since from
+  Some (Spinning since from), False, at  ↦ Resting (turns - floor turns)
+      where turns = from + float (at - since) / revolution
+  Some (Resting from), True, at          ↦ Spinning at from
+  Some (Resting from), False, _          ↦ Resting from
+  None, True, at                         ↦ Spinning at 0.0
+  None, False, _                         ↦ Resting 0.0
+
+clock_face : Shown × Bool → Maybe Text
+  Starting, _                   ↦ Some "Loading…"
+  Unplayed, _                   ↦ None
+  Broken _, _                   ↦ None
+  Cued position duration, True  ↦ Some (length_told duration)   when position ≤ 0.0
+  shown, is_compact             ↦ played_length shown ▷ (
+      None          ↦ Some (clock (seconds_in (shown_position shown)));
+      Some duration ↦ Some
+          (pad_start (position_told (shown_position shown) duration) (#(characters total)) ' '
+              ⧺ (is_compact ▷ (True ↦ ""; False ↦ " / " ⧺ total)))
+          where total = length_told duration)
+
+position_told : F64 × F64 → Text
+  position, duration ↦ position < duration ▷ (
+      True  ↦ clock (seconds_in position);
+      False ↦ length_told duration)
+
+length_told : F64 → Text
+  duration ↦ clock (seconds_in (ceiling duration))
+
+seconds_in : F64 → ℤ
+  seconds ↦ whole_part (floor seconds) ▷ (Some n ↦ n; None ↦ 0)
+
+clock : ℤ → Text
+  seconds ↦ hours > 0 ▷ (
+      True  ↦ decimal hours ⧺ ":" ⧺ two minutes ⧺ ":" ⧺ two rest;
+      False ↦ decimal minutes ⧺ ":" ⧺ two rest)
+      where hours   = seconds / 3600,
+            minutes = seconds / 60 mod 60,
+            rest    = seconds mod 60
+
+two : ℤ → Text
+  n ↦ n < 10 ▷ (True ↦ "0" ⧺ decimal n; False ↦ decimal n)
+
+test clock_face from "editor-ui src/ui/rich/media/audio/view.rs, Shown::time"
+  (Cued 0.0 2.4, False)                ↦ Some "0:00 / 0:03"
+  (Cued 0.0 2.4, True)                 ↦ Some "0:03"
+  (Running 61.9 (Some 3725.0), False)  ↦ Some "   1:01 / 1:02:05"
+  (Running 61.9 None, False)           ↦ Some "1:01"
+  (Finished 2.4, True)                 ↦ Some "0:03"
+  (Starting, False)                    ↦ Some "Loading…"
+  (Unplayed, False)                    ↦ None
+
+playing : Listening = silent {
+    recordings =
+        put (put empty "a" (Gathered [1] (Some 10.0) None)) "b" (Gathered [2] (Some 4.0) None),
+    track = Some "a",
+    glance = Glance Playing 2.0 (Some 10.0)}
+
+asked : List ListeningMessage → List SoundErrand
+  messages ↦ fold messages (playing, []) ((state, before), message ↦
+          listened state message ▷ ((next, errands) ↦ (next, before ⧺ errands)))
+      ▷ ((_, all) ↦ all)
+
+test asked from "editor-ui src/ui/rich/media/audio/view.rs, Row::seek and play_button"
+  [Toggled "a"]  ↦ [Pause]
+  [Toggled "b"]  ↦ [Play "b" [2] 0.0 100]
+  [Grasped "a" 58.0 116.0, Dropped 58.0 116.0]                ↦ [Pause, SeekTo 5.0, Resume]
+  [Grasped "a" 58.0 116.0, Dropped 116.0 116.0]               ↦ [Pause, SeekTo 10.0]
+  [Grasped "a" 58.0 116.0, LetGo]                             ↦ [Pause, Resume]
+  [Grasped "b" 58.0 116.0, Dropped 58.0 116.0, Toggled "b"]   ↦ [Play "b" [2] 2.0 100]
+  [Stepped "a" Back]  ↦ [SeekTo 0.0]
+  [Raised 50.0 100.0 False, Raised 100.0 100.0 True, Hushed]  ↦
+      [Loud 50, Loud 0, Keep (Muted 100), Loud 100, Keep (Audible 100)]

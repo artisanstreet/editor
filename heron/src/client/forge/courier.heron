@@ -21,6 +21,9 @@ use client/models/offers (offers_from)
 use client/finding (Hit, hits_from)
 use client/pages/errands (Turning, page_fetched)
 use client/limits (metered_from)
+use client/listening/recording (Gathering, recording_of)
+use client/listening/state as tuning
+use client/listening/state (type SoundErrand)
 use client/talk/outline (markers_from)
 use client/talk/passages (Passage, Joining, piece_from, joined)
 use content (Ref)
@@ -85,6 +88,8 @@ Errand = Load
        ⊎ Locate {path : Text, folder : Maybe Text}
        ⊎ Reveal Text
        ⊎ Develop Text
+       ⊎ Gather Text
+       ⊎ ForSound SoundErrand
        ⊎ Identify Text
        ⊎ PickAttachments
        ⊎ Enclose Text Enclosure
@@ -96,7 +101,7 @@ Errand = Load
 
 Amendment = Filing ℤ ⊎ Unreading ⊎ Archiving ⊎ Titling Text
 
-ports Couriering = Linking, Turning, Naming, Seeking, Enclosing, now, read_bytes, sleep
+ports Couriering = Linking, Gathering, Turning, Naming, Seeking, Enclosing, now, read_bytes, sleep
 
 Post M = Post {
     folder : Text,
@@ -456,6 +461,9 @@ carried : ∀ M. Post M × Errand → Task (Maybe News) ✗ Text needs Courierin
   desk, Develop key ⇒
     shot ← shot_at desk key
     ! Some (Developed key shot)
+  desk, Gather key ⇒
+    found ← recording_of desk.link key
+    ! Some (Recorded (tuning.Arrived key found))
   desk, Identify project ⇒
     (badge, is_marked) ← badge_from desk.link project
     ⇒ is_marked ▷ (

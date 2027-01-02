@@ -1,0 +1,42 @@
+gives Track ⊎, tracks_in, linked, shown_name
+
+use client/reply (Embed)
+use client/talk/rich/fields (Wrong, list_in, or_else, spoken, text_in, member_of)
+use client/talk/rich/media/source (Source, file_name, source_of)
+use std/format/json (Json)
+
+Track = Track {source : Source, name : Maybe Text, transcript : Maybe Text}
+
+tracks_in : Json → List Track ✗ Wrong
+  spec ↦
+      or_else spec "tracks" (list_in track_in) [] ▷ (listed ↦
+      first_in spec ▷ (first ↦ keep (first ⧺ listed) (track ↦ track.source ≠ Unreadable) ▷ (
+          []    ✗ Wrong "audio needs a `src` or `tracks`";
+          found ↦ found)))
+
+first_in : Json → List Track ✗ Wrong
+  spec ↦ member_of spec "src" ▷ (None ↦ []; Some _ ↦ [track_in spec])
+
+track_in : Json → Track ✗ Wrong
+  spec ↦ Track (source_of (or_else spec "src" text_in "")) (name_in spec) (spoken spec "transcript")
+
+name_in : Json → Maybe Text
+  spec ↦ spoken spec "name" ▷ (Some name ↦ Some name; None ↦ spoken spec "label")
+
+linked : Embed → Track
+  embed ↦ Track (source_of embed.source) (embed.label ▷ ("" ↦ None; label ↦ Some label)) None
+
+shown_name : Track → Text
+  track ↦ track.name ▷ (
+      Some name ↦ name;
+      None      ↦ file_name track.source ▷ ("" ↦ "Audio"; name ↦ name))
+
+names_in : Json → List Text ✗ Wrong
+  spec ↦ map (tracks_in spec) shown_name
+
+test names_in from "editor-ui src/ui/rich/media/audio.rs"
+  Obj [
+      ("src", Str "a/one.wav"),
+      ("tracks", Arr [Obj [("src", Str "two.wav"), ("label", Str "B")]])]  ↦ ["one.wav", "B"]
+  Obj [("src", Str "data:audio/wav;base64,AA")]  ↦ ["Audio"]
+  Obj [("src", Str " ")]                         ✗ Wrong "audio needs a `src` or `tracks`"

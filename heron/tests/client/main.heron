@@ -15,6 +15,8 @@ use client/finding (hits_from)
 use client/notices/warnings (Gap, Rollback, Search)
 use client/forge/courier (Errand)
 use client/forge/pictures (shot_in)
+use client/listening/recording (recording_in)
+use client/listening/state as tuning
 use client/talk/passages (Passage)
 use std/encoding/percent (from_percent)
 use client/owner (Owner)
@@ -186,7 +188,7 @@ handled : Post × (Text × Text) × session.Live State → Task (session.Live St
     ! live {room = Room width height 1.0}
   desk, ("files", folder), live ⇒
     (state, errands) = step live.state (Heard (Learned "" Expected))
-    state ← each_file desk folder errands state
+    state            ← each_file desk folder errands state
     ! live {state}
   desk, ("drop", path), live   ⇒ ⇒ with_step desk live (Enclosing [AtPath path])
   desk, ("draw", place), live  ⇒
@@ -197,12 +199,17 @@ handled : Post × (Text × Text) × session.Live State → Task (session.Live St
     ! live {state}
 
 each_file : Post × Text × List Errand × State → Task State ✗ Text needs Rehearsing
-  _, _, [], state                             ⇒ ! state
-  desk, folder, Develop key ∷ rest, state     ⇒
+  _, _, [], state                          ⇒ ! state
+  desk, folder, Develop key ∷ rest, state  ⇒
     content ← (folder ⧺ "/" ⧺ path_in key) @ read_bytes ▷ (✗ _ ✗ ("no file for " ⧺ key))
     state   ← stepped desk state (Heard (Developed key (shot_in key content)))
     ⇒ each_file desk folder rest state
-  desk, folder, _ ∷ rest, state               ⇒ ⇒ each_file desk folder rest state
+  desk, folder, Gather key ∷ rest, state ⇒
+    content ← (folder ⧺ "/" ⧺ path_in key) @ read_bytes ▷ (✗ _ ✗ ("no file for " ⧺ key))
+    found   ← recording_in key content
+    state   ← stepped desk state (Listened (tuning.Arrived key found))
+    ⇒ each_file desk folder rest state
+  desk, folder, _ ∷ rest, state ⇒ ⇒ each_file desk folder rest state
 
 path_in : Text → Text
   key ↦ split_once key "path=" ▷ (
@@ -288,8 +295,8 @@ performed : Post × (Text × Text) × State → Task State ✗ Text needs Rehear
     zone ← "/etc/localtime" @ read_bytes ▷ (✗ _ ✗ "no time zone")
     ⇒ stepped desk state
         (Paged (ToUsage (usage.Counted (zone_from_bytes zone ▷ (✗ _ ↦ utc)) (buckets_from rows))))
-  desk, ("uncounted", why), state    ⇒ ⇒ stepped desk state (Paged (ToUsage (usage.Uncounted why)))
-  desk, ("refreshed", why), state    ⇒ ⇒ answering desk (why = "" ▷ (True ↦ None; False ↦ Some why))
+  desk, ("uncounted", why), state  ⇒ ⇒ stepped desk state (Paged (ToUsage (usage.Uncounted why)))
+  desk, ("refreshed", why), state  ⇒ ⇒ answering desk (why = "" ▷ (True ↦ None; False ↦ Some why))
       state.pages.usage.refreshing state
   desk, ("equip", place), state    ⇒
     found ← kept_file place
@@ -297,11 +304,11 @@ performed : Post × (Text × Text) × State → Task State ✗ Text needs Rehear
         (Heard
             (Equipped
                 (Tools state.equipping
-        (skills_from (items_at found "skills" ▷ (Some all ↦ all; None ↦ [])))
-        (commands_from (items_at found "commands" ▷ (Some all ↦ all; None ↦ []))))))
-  desk, ("fold", _), state         ⇒ ⇒ stepped desk state (Folding Toggled)
-  desk, ("seek", _), state         ⇒ ⇒ stepped desk state (Folding (Seeking True))
-  desk, ("summon", _), state       ⇒ ⇒ stepped desk state Summoned
+                    (skills_from (items_at found "skills" ▷ (Some all ↦ all; None ↦ [])))
+                    (commands_from (items_at found "commands" ▷ (Some all ↦ all; None ↦ []))))))
+  desk, ("fold", _), state           ⇒ ⇒ stepped desk state (Folding Toggled)
+  desk, ("seek", _), state           ⇒ ⇒ stepped desk state (Folding (Seeking True))
+  desk, ("summon", _), state         ⇒ ⇒ stepped desk state Summoned
   desk, ("open", title), state       ⇒ ⇒ opening desk title state
   desk, ("type", text), state        ⇒ ⇒ stepped desk state (Wrote text)
   desk, ("unfold", turn), state      ⇒ ⇒ stepped desk state (Unfolded turn True)

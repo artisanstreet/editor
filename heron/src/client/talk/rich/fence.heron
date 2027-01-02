@@ -1,5 +1,6 @@
 gives Fence ⊎, Envelope ⊎, Block ⊎, fence_of
 
+use client/talk/rich/audio/model (Track, tracks_in)
 use client/talk/rich/chart/model (Chart, chart_in)
 use client/talk/rich/compare/model (Comparison, comparison_in)
 use client/talk/rich/diagram/diagram (drawing_of)
@@ -20,6 +21,7 @@ Block    = Stats (List Tile)
          ⊎ Nested Hierarchy
          ⊎ Timed Timeline
          ⊎ Compared Comparison
+         ⊎ Played (List Track)
 Envelope = Envelope {block : Block, title : Maybe Text, subtitle : Maybe Text, caption : Maybe Text}
 Fence    = Ordinary
          ⊎ Sketched Scene
@@ -33,7 +35,8 @@ kinds : List (Text × (Json → Block ✗ Wrong)) = [
     ("heatmap", (spec ↦ Heated (heatmap_in spec))),
     ("hierarchy", (spec ↦ Nested (hierarchy_in spec))),
     ("spans", (spec ↦ Timed (timeline_in spec))),
-    ("image-compare", (spec ↦ Compared (comparison_in spec)))]
+    ("image-compare", (spec ↦ Compared (comparison_in spec))),
+    ("audio", (spec ↦ Played (tracks_in spec)))]
 
 fence_of : Maybe Text × Bool × Text → Fence
   Some "mermaid", True, source  ↦ drawing_of source ▷ (scene ↦ Sketched scene; ✗ _ ↦ Ordinary)

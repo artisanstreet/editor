@@ -16,6 +16,8 @@ use client/pages/settings/speech/errands as voices
 use client/pages/settings/speech/errands (Speaking)
 use client/pages/settings/state (SettingsErrand, SettingsMessage)
 use client/forge/joining (Joining, joined, owner_of)
+use client/listening/desk (Playing, played_out)
+use client/listening/state (type SoundErrand)
 use client/preferences (Keeping, DeviceTrouble, preferences_in, preference_kept)
 use client/shell (view)
 use client/sidebar/fold as folds
@@ -35,12 +37,13 @@ use client/entry/state (type EntryErrand)
 use element (Stroke)
 use session (Program, Parcel, Chrome, program, SystemAsk)
 
-ports Connecting = Joining, Couriering, Keeping, Accounting, Noting, Shelving, Speaking
+ports Connecting = Joining, Couriering, Keeping, Accounting, Noting, Shelving, Speaking, Playing
 
 Desk = Desk {
     folder : Text,
     ae : Text,
     for_shelf : Mailbox KeepErrand,
+    for_sound : Mailbox SoundErrand,
     for_forge : Mailbox Errand,
     messenger : Running 𝟙}
 
@@ -157,14 +160,17 @@ connected : Text × Text × Mailbox Errand × Mailbox Message → Task 𝟙 need
     _         ← start (told_later reaches.unexplained (GraceOver reaches.unreached.turn) news)
     for_shelf ← mailbox ()
     _         ← start (tended_shelf folder for_shelf news (told ↦ Shelf told))
-    desk      ← manned folder ae for_shelf news
+    for_sound ← mailbox ()
+    _         ← start (played_out folder for_sound (told ↦ post news (Listened told)))
+    desk      ← manned folder ae for_shelf for_sound news
     ⇒ handed_out desk errands news
 
-manned : Text × Text × Mailbox KeepErrand × Mailbox Message → Task Desk needs Connecting
-  folder, ae, for_shelf, news ⇒
+manned : Text × Text × Mailbox KeepErrand × Mailbox SoundErrand × Mailbox Message → Task Desk
+    needs Connecting
+  folder, ae, for_shelf, for_sound, news ⇒
     for_forge ← mailbox ()
     messenger ← start (joined_up folder ae for_forge news)
-    ! Desk folder ae for_shelf for_forge messenger
+    ! Desk folder ae for_shelf for_sound for_forge messenger
 
 joined_up : Text × Text × Mailbox Errand × Mailbox Message → Task 𝟙 needs Connecting
   folder, ae, errands, news ⇒
@@ -228,6 +234,9 @@ handed : Desk × Errand × Mailbox Message → Task Desk needs Connecting
   desk, ForShelf errand, _ ⇒
     ← post desk.for_shelf errand
     ! desk
+  desk, ForSound errand, _ ⇒
+    ← post desk.for_sound errand
+    ! desk
   desk, errand, _ ⇒
     ← post desk.for_forge errand
     ! desk
@@ -240,7 +249,7 @@ unpaired : Desk × Mailbox Message → Task Desk
 manned_again : Desk × Mailbox Message → Task Desk needs Connecting
   desk, news ⇒
     ← stop desk.messenger
-    next ← manned desk.folder desk.ae desk.for_shelf news
+    next ← manned desk.folder desk.ae desk.for_shelf desk.for_sound news
     ← post next.for_forge Load
     ! next
 

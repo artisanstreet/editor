@@ -15,6 +15,7 @@ use api/thread (
     Project, Queued, Run, StoredItem, Thread, is_daemon, is_live, is_stopped, is_unread, started_by,
     newest, thread_styles)
 use api/thread as api
+use client/listening/state (type ListeningMessage)
 use client/album (Shot, Badge)
 use client/finding (Hit)
 use client/models/browsers (Browsers, browsers_from)
@@ -106,6 +107,7 @@ News     = Loaded Book
          ⊎ TurnedDown Text Text
          ⊎ Rested Text
          ⊎ Developed Text Shot
+         ⊎ Recorded ListeningMessage
          ⊎ Enclosed {place : Text, id : ℤ, load : Load}
          ⊎ Identified Text Badge
          ⊎ Located Text
