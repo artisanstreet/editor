@@ -1,4 +1,4 @@
-gives scene_of
+gives scene_of, shaped
 
 use client/talk/rich/diagram/graph/model (
     Box, Dress, Form, Graph, Group, Kind, Link, Note, Tip, Weight)

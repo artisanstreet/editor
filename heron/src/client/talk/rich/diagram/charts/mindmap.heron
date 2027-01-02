@@ -1,0 +1,188 @@
+gives mindmap_in
+
+use client/talk/rich/diagram/dyes (ink_in)
+use client/talk/rich/diagram/graph/drawn (shaped)
+use client/talk/rich/diagram/graph/model (Box, Form, bare)
+use client/talk/rich/diagram/lettering (Words, measured)
+use client/talk/rich/diagram/scene (
+    Anchor, Ink, Scene, Shape, Stroke, disc, extent, lettered, moved)
+use client/talk/rich/diagram/source (Unread, indented, opened, unquoted)
+use geometry (Point, Rect)
+use std/data/list (drop_while, flat_map, numbered, take_while)
+use std/number/float (maximum, minimum)
+use std/text/text (characters, from_characters, holds, lower, split_once, starts_with, trim)
+use vector/path (Command)
+
+Bud    = Bud {words : Words, form : Maybe Form, children : List Bud}
+Place  = Place {bud : Bud, at : Point, section : Maybe ℤ, depth : ℤ, from : Maybe Point}
+Gaps   = Gaps {across : F64, down : F64}
+Shades = Shades {fill : Ink, ink : Ink, rule : Ink}
+
+margin = 9.853
+
+widest = 200.0
+
+fills = [
+    (240, 76.2745), (60, 73.5294), (80, 76.2745), (270, 76.2745), (300, 76.2745), (330, 76.2745),
+    (0, 76.2745), (30, 76.2745), (90, 76.2745), (150, 76.2745), (180, 76.2745), (210, 76.2745)]
+
+rules = [
+    (60, 86.2745), (240, 83.5294), (260, 86.2745), (90, 86.2745), (120, 86.2745), (150, 86.2745),
+    (180, 86.2745), (210, 86.2745), (270, 86.2745), (330, 86.2745), (0, 86.2745), (30, 86.2745)]
+
+mindmap_in : Text → Scene ✗ Unread
+  text ↦ sprouted (keep (indented text) (_, line ↦ ¬ starts_with (lower line) "mindmap")) ▷ (
+      root ∷ _ ↦ drawn root;
+      []       ✗ Unread)
+
+sprouted : List (ℤ × Text) → List Bud
+  trust finishes
+  []                     ↦ []
+  (indent, text) ∷ rest  ↦ worded text (sprouted (take_while rest (inner, _ ↦ inner > indent)))
+      ∷ sprouted (drop_while rest (inner, _ ↦ inner > indent))
+
+worded : Text × List Bud → Bud
+  text, children ↦
+      shape_in text ▷ ((label, form) ↦
+      measured label 16.0 ▷ (words ↦
+      Bud (words {width = minimum widest words.width}) form children))
+
+shape_in : Text → Text × Maybe Form
+  text ↦
+      (split_once text ":::" ▷ (Some (before, _) ↦ trim before; None ↦ text)) ▷ (base ↦
+      head_of (characters base) [] ▷ ((head, rest) ↦
+          enclosed (head = "" ∨ holds head " " ▷ (True ↦ base; False ↦ rest)) ▷ (
+              Some found ↦ found;
+              None       ↦ (base, None))))
+
+head_of : List Char × List Char → Text × Text
+  shrinks all, _ ↦ #all
+  [], seen             ↦ ("", from_characters (reverse seen))
+  letter ∷ rest, seen  ↦ letter = '[' ∨ letter = '(' ∨ letter = '{' ▷ (
+      True  ↦ (from_characters (reverse seen), from_characters (letter ∷ rest));
+      False ↦ head_of rest (letter ∷ seen))
+
+enclosed : Text → Maybe (Text × Maybe Form)
+  text ↦ fold [("((", "))", Round), ("{{", "}}", Hexagon), ("[", "]", Square), ("(", ")", Curved)]
+      None
+      (found, (before, after, form) ↦ found ▷ (
+          Some _ ↦ found;
+          None   ↦ opened text before after ▷ (
+              Some inside ↦ Some (unquoted inside, Some form);
+              None        ↦ None)))
+
+size_of : Bud → F64 × F64
+  Bud words form _ ↦ form ▷ (
+      None         ↦ (words.width + 4.0 * margin, words.height + margin);
+      Some Round   ↦ maximum words.width words.height + 20.542 ▷ (side ↦ (side, side));
+      Some Hexagon ↦ (words.width + 40.0, words.height + 20.0);
+      Some Curved  ↦ (words.width + 30.0, words.height + 30.0);
+      _            ↦ (words.width + 20.0, words.height + 20.0))
+
+wide : Bud → F64
+  bud ↦ size_of bud ▷ ((width, _) ↦ width)
+
+tall : Bud → F64
+  bud ↦ size_of bud ▷ ((_, height) ↦ height)
+
+count : Bud → ℤ
+  trust finishes
+  bud  ↦ fold bud.children 1 (sum, child ↦ sum + count child)
+
+reach : Bud × F64 → F64
+  trust finishes
+  bud, gap  ↦ maximum (tall bud) (stacked bud.children gap)
+
+stacked : List Bud × F64 → F64
+  trust finishes
+  buds, gap  ↦ fold buds 0.0 (sum, bud ↦ sum + reach bud gap)
+      + gap * float (#buds ▷ (0 ↦ 0; many ↦ many - 1))
+
+placed : List (Bud × Maybe ℤ) × F64 × Bud × Point × ℤ × Gaps → List Place
+  trust finishes
+  branches, way, parent, (x, y), depth, gaps  ↦
+      fold branches ([], y - stacked (map branches ((bud, _) ↦ bud)) gaps.down / 2.0)
+              ((done, top), (bud, section) ↦
+                  reach bud gaps.down ▷ (height ↦
+                  (x + way * (wide parent / 2.0 + wide bud / 2.0 + gaps.across), top + height / 2.0)
+                  ▷ (at ↦ (
+                      done ⧺ [Place bud at section depth (Some (x, y))]
+                          ⧺ placed (map bud.children (child ↦ (child, section))) way bud at
+                              (depth + 1) gaps,
+                      top + height + gaps.down))))
+          ▷ ((done, _) ↦ done)
+
+drawn : Bud → Scene
+  root ↦
+      extent shapes ▷ (bounds ↦
+      bounds_of places ▷ (seats ↦
+      Scene (seats.width + 2.0 * margin) (seats.height + 2.0 * margin)
+          (moved shapes (margin - seats.x) (margin - seats.y))))
+      where many     = count root,
+            density  = many ≥ 10 ▷ (
+                True  ↦ 0.7;
+                False ↦ many ≥ 6 ▷ (True ↦ 0.8; False ↦ 1.0)),
+            gaps     = Gaps (53.5 * density) (50.0 * density),
+            branches = map (numbered root.children) (n, bud ↦ (bud, Some n)),
+            side     = (rest, way ↦
+                placed (keep branches ((_, section) ↦ is_on rest section)) way root (0.0, 0.0) 1
+                    gaps),
+            places   = Place root (0.0, 0.0) None 0 None ∷ side 0 1.0 ⧺ side 1 (-1.0),
+            shapes   = flat_map places branch ⧺ flat_map places seated
+
+is_on : ℤ × Maybe ℤ → Bool
+  rest, Some n  ↦ n mod 2 = rest
+  _, None       ↦ False
+
+bounds_of : List Place → Rect
+  places ↦ extent (map places (place ↦ Slab (rect_of place) 0.0 None None))
+
+rect_of : Place → Rect
+  place ↦ (place.at, size_of place.bud) ▷ (((x, y), (width, height)) ↦
+      Rect (x - width / 2.0) (y - height / 2.0) width height)
+
+shades_of : Maybe ℤ → Shades
+  None    ↦ Shades (Hue 0) Plain Edge
+  Some n  ↦ (n + 1) mod 12 ▷ (at ↦
+      Shades (tinted fills at)
+          (at = 0 ∨ at = 3 ▷ (True ↦ Own 1.0 1.0 1.0 1.0; False ↦ Own 0.0 0.0 0.0 1.0))
+          (tinted rules at))
+
+tinted : List (ℤ × F64) × ℤ → Ink
+  all, at ↦ drop_to all at ▷ ((hue, light) ∷ _ ↦ own hue (light / 100.0); [] ↦ Node)
+
+drop_to : List (ℤ × F64) × ℤ → List (ℤ × F64)
+  shrinks all, _ ↦ #all
+  _ ∷ rest, at  ↦ drop_to rest (at - 1)   when at > 0
+  all, _        ↦ all
+
+own : ℤ × F64 → Ink
+  hue, light ↦ Own (lane 0) (lane 8) (lane 4) 1.0
+      where lane = (from ↦
+                float ((from * 30 + hue) mod 360) / 30.0 ▷ (k ↦
+                light - (1.0 - light) * maximum (-1.0) (minimum (minimum (k - 3.0) (9.0 - k)) 1.0)))
+
+branch : Place → List Shape
+  place ↦ place.from ▷ (
+      None      ↦ [];
+      Some from ↦ [Trail [Move from, Line place.at] None
+          (Some (Stroke (shades_of place.section).fill (17.0 - 3.0 * float (place.depth + 1)) []))])
+
+seated : Place → List Shape
+  place ↦
+      rect_of place ▷ (at ↦
+      shades_of place.section ▷ (shades ↦
+      (place.bud.form ▷ (
+              None      ↦ [
+                  Slab at 5.0 (Some shades.fill) None,
+                  Trail
+                      [
+                          Move (at.x, at.y + at.height - 0.8),
+                          Line (at.x + at.width, at.y + at.height - 0.8)]
+                      None
+                      (place.section ▷ (
+                          Some _ ↦ Some (Stroke (Faded shades.rule 0.35) 3.0 []);
+                          None   ↦ None))];
+              Some form ↦ shaped
+                  (Box "" "" form (bare {fill = Some shades.fill, edge = Some (Faded Edge 0.0)}))
+                  at)) ⧺ lettered place.bud.words place.at 14.0 1.5 Middle shades.ink))

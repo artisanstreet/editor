@@ -4,6 +4,7 @@ use client/talk/rich/diagram/charts/columns (columns_in)
 use client/talk/rich/diagram/charts/gantt (gantt_in)
 use client/talk/rich/diagram/charts/journey (journey_in)
 use client/talk/rich/diagram/charts/history (history_in)
+use client/talk/rich/diagram/charts/mindmap (mindmap_in)
 use client/talk/rich/diagram/charts/pie (pie_in)
 use client/talk/rich/diagram/charts/quadrant (quadrant_in)
 use client/talk/rich/diagram/charts/timeline (timeline_in)
@@ -33,6 +34,7 @@ readers : List (Text × (Text → Scene ✗ Unread)) = [
     ("timeline", timeline_in),
     ("journey", journey_in),
     ("gitgraph", history_in),
+    ("mindmap", mindmap_in),
     ("requirementdiagram", (text ↦ scene_of (requirements_in text)))]
 
 drawing_of : Text → Scene ✗ Unread

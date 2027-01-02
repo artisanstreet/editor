@@ -1,5 +1,5 @@
-gives Unread ⊎, statements, sheeted, opened, unquoted, calm, parted, pieces, keyword, after_word,
-    headed
+gives Unread ⊎, statements, sheeted, indented, opened, unquoted, calm, parted, pieces, keyword,
+    after_word, headed
 
 use std/data/list (drop_while, every, first, flat_map)
 use std/text/text (
@@ -11,9 +11,21 @@ Unread = Unread
 Cut = Cut {done : List Text, now : List Char, depth : ℤ, quote : Maybe Char}
 
 sheeted : Text → List Text ✗ Unread
+  text ↦ map (kept_in text) trim
+
+kept_in : Text → List Text ✗ Unread
   text ↦ every (lines text) sound_directive ▷ (
-      True  ↦ map (kept_lines (past_preface (lines text))) trim;
+      True  ↦ kept_lines (past_preface (lines text));
       False ✗ Unread)
+
+indented : Text → List (ℤ × Text) ✗ Unread
+  text ↦ map (kept_in text) (line ↦ (indent_of (characters line) 0, trim line))
+
+indent_of : List Char × ℤ → ℤ
+  shrinks all, _ ↦ #all
+  ' ' ∷ rest, so_far   ↦ indent_of rest (so_far + 1)
+  '\t' ∷ rest, so_far  ↦ indent_of rest (so_far + 2)
+  _, so_far            ↦ so_far
 
 sound_directive : Text → Bool
   line ↦ starts_with (trim line) "%%{" ▷ (
