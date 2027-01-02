@@ -214,7 +214,7 @@ row : Tones × State × Bool × Thread × List Span → Element Message
                     width = Pixels 44.0,
                     height = Pixels 42.0})
                 [])
-                {content = Canvas (_ ↦ lamp)}
+                {content = Canvas (_ ↦ lamp t)}
 
 emblem : Tones × EngineId → Element Message
   t, Claude  ↦ whole icons.claude 12.0

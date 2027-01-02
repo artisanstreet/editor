@@ -5,7 +5,7 @@ use client/icons (icon)
 use client/parts (column, full, none, growing, behind, same, pressing, floating)
 use client/shapes (ridge, pane)
 use client/state (Message)
-use client/theme (Tones, raised, sheet_shade, black, white, veiled)
+use client/theme (Tones, Mode, raised, sheet_shade, black, white, veiled)
 use client/words as words
 use colour (Colour, in_bytes)
 use element (Element, Mark, Paint, Halo, Look, Hidden, Touch, look, box, phrase)
@@ -56,9 +56,10 @@ trigger : Tones × List (Element Message) × Message → Element Message
       message)
       {look = (touch ↦ look {face = lit t 6.4 touch.hovered})}
 
-seams : Element Message = box (column {width = full, height = Pixels 2.0, shrink = 0.0}) [
-    hair (veiled black 0.22),
-    hair (veiled white 0.08)]
+seams : Tones → Element Message
+  t ↦ box (column {width = full, height = Pixels 2.0, shrink = 0.0}) (t.mode ▷ (
+      Dark  ↦ [hair (veiled black 0.22), hair (veiled white 0.08)];
+      Light ↦ [hair (Oklch 0.21 0.034 264.665 0.08), hair (veiled white 0.9)]))
 
 hair : Colour → Element Message
   colour ↦ (box (frame {width = full, height = Pixels 1.0}) []) {

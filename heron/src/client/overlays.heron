@@ -46,7 +46,7 @@ thread_lines : Tones × Book × Thread → List (Element Message)
       ⧺ (can_unread ▷ (
           True  ↦ [option t "Mark as Unread" icons.bell (Amended thread.id Unreading)];
           False ↦ []))
-      ⧺ [divider, grave t "Archive Thread" icons.archive (Amended thread.id Archiving)]
+      ⧺ [divider t, grave t "Archive Thread" icons.archive (Amended thread.id Archiving)]
       where can_settle =
                 ¬ is_running book thread.id ∧ (¬ is_settled thread ∨ thread.parked_until ≠ None),
             can_unread = ¬ is_unread thread ∧ thread.activity_seq ≠ 0
@@ -60,12 +60,12 @@ project_lines : Tones × Project × (F64 × F64) × Bool → List (Element Messa
           box (column {padding = Sides none (Pixels 4.0) none none}) [phrase
               "Its threads disappear from the list. The folder and its files stay."
               ((words.within words.caption t.muted) {flowing = Some Folded})]],
-      divider,
+      divider t,
       grave t "Remove" icons.trash (Forgot project.id)]
 
 sheet_at : Tones × (F64 × F64) × List (Element Message) → Element Message
   t, (x, y), children ↦ floating
-      (carded t 10.4 (sheet_shade t) t.background
+      (carded t 10.4 (sheet_shade t) t.sheet
           (column {pinned = Some (at x y), width = Pixels 210.0, padding = even 6.0, shrink = 0.0})
           children)
 
@@ -97,9 +97,9 @@ worded : Tones × Text × Drawing × Colour × Colour × Message → Element Mes
       message)
       {look = (touch ↦ look {face = touch.hovered ▷ (True ↦ Some (pane t 6.4); False ↦ None)})}
 
-divider : Element Message = box
-    (column {width = full, shrink = 0.0, padding = Sides none (Pixels 4.0) none (Pixels 4.0)})
-    [seams]
+divider : Tones → Element Message
+  t ↦ box (column {width = full, shrink = 0.0, padding = Sides none (Pixels 4.0) none (Pixels 4.0)})
+      [seams t]
 
 renaming : Tones × Naming → Element Message
   t, naming ↦ (pressing

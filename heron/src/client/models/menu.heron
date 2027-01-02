@@ -60,7 +60,7 @@ mark : Tones × EngineId × F64 → Element Message
 
 models_menu : Tones × State × Maybe Config → Element Message
   t, state, config ↦ floating
-      (card t t.background 232.0 corner
+      (card t t.sheet 232.0 corner
           (frame {
               pinned = Some (Sides (Pixels 4.0) Auto Auto (Pixels 40.0)),
               height = Pixels 346.0})
@@ -117,7 +117,7 @@ engine_tab : Tones × Maybe EngineId → (Offer → Element Message)
                           width = Pixels 42.0,
                           height = Pixels 44.0})
                       [])
-                      {content = Canvas (_ ↦ lamp_above)}];
+                      {content = Canvas (_ ↦ lamp_above t)}];
                   False ↦ []))
               ⧺ [(mark t offer.engine 16.0) {
                   look = (_ ↦ look {opacity = offer.gate ▷ (None ↦ 1.0; Some _ ↦ 0.35)})}]))
@@ -159,7 +159,7 @@ model_row : Tones × State × Maybe Config × EngineId × Model → Element Mess
                       width = Pixels 44.0,
                       height = Pixels 42.0})
                   [])
-                  {content = Canvas (_ ↦ lamp)}];
+                  {content = Canvas (_ ↦ lamp t)}];
               False ↦ [])) ⧺ [mark t engine 16.0, fading_name model.name t.text]
           ⧺ (is_open ▷ (True ↦ dials t state engine model choice; False ↦ [])))
       (Configured choice))
@@ -175,8 +175,7 @@ dials : Tones × State × EngineId × Model × Config → List (Element Message)
   t, state, engine, model, config ↦ all ▷ (
       [] ↦ [];
       _  ↦ [floating
-          (card t t.background 216.0 corner
-              (frame {pinned = Some (Sides (Pixels 229.0) none Auto Auto)})
+          (card t t.sheet 216.0 corner (frame {pinned = Some (Sides (Pixels 229.0) none Auto Auto)})
               (map all (dial ↦ dial_row t state engine model config dial)))])
       where all = dials_of model config state.book.saved.rules state.book.saved.is_curated
 
@@ -203,7 +202,7 @@ with_padding : Element Message → Element Message
 
 choices : Tones × Config × Dial → Element Message
   t, config, dial ↦ floating
-      (card t t.background 160.0 corner
+      (card t t.sheet 160.0 corner
           (frame {pinned = Some (Sides (Pixels 48.0) (Pixels 34.0) Auto Auto)})
           (map dial.choices ((choice, is_on) ↦
               with_padding

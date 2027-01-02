@@ -1,6 +1,7 @@
 gives lamp, lamp_above
 
-use client/theme (white, veiled)
+use client/theme (Tones, Mode, white, veiled, toward, navy, blue, sky, haze)
+use colour (Colour)
 use element (Mark)
 use geometry (Rect, Point)
 use geometry as geometry
@@ -10,25 +11,65 @@ use vector/path (Command)
 use std/data/list (range)
 use std/number/elementary (exp, hypotenuse)
 
-lamp : List Mark =
-    [Drafted glow (Rect 0.0 0.0 44.0 42.0), Drafted filament (Rect 0.0 0.0 44.0 42.0)]
+lamp : Tones → List Mark
+  t ↦ t.mode ▷ (Dark ↦ beside dark_glow dark_filament; Light ↦ beside light_glow light_filament)
 
-lamp_above : List Mark =
-    [Drafted glow_above (Rect 0.0 0.0 42.0 44.0), Drafted filament_above (Rect 0.0 0.0 42.0 44.0)]
+lamp_above : Tones → List Mark
+  t ↦ t.mode ▷ (
+      Dark  ↦ above dark_glow_above dark_filament_above;
+      Light ↦ above light_glow_above light_filament_above)
+
+beside : Drawing × Drawing → List Mark
+  glowing, line ↦ [Drafted glowing (Rect 0.0 0.0 44.0 42.0), Drafted line (Rect 0.0 0.0 44.0 42.0)]
+
+above : Drawing × Drawing → List Mark
+  glowing, line ↦ [Drafted glowing (Rect 0.0 0.0 42.0 44.0), Drafted line (Rect 0.0 0.0 42.0 44.0)]
+
+dark_glow : Drawing = glow Dark
+
+light_glow : Drawing = glow Light
+
+dark_filament : Drawing = filament Dark
+
+light_filament : Drawing = filament Light
+
+dark_glow_above : Drawing = glow_above Dark
+
+light_glow_above : Drawing = glow_above Light
+
+dark_filament_above : Drawing = filament_above Dark
+
+light_filament_above : Drawing = filament_above Light
+
+inks : Mode → Colour × Colour × Colour × Colour
+  Dark   ↦ (white, white, white, white)
+  Light  ↦ (navy, blue, sky, haze)
+
+tint : Mode × F64 → Colour
+  mode, at ↦ inks mode ▷ ((_, start, middle, until) ↦ at < 0.28 ▷ (
+      True  ↦ toward start middle (at / 0.28);
+      False ↦ toward middle until ((at - 0.28) / 0.27)))
+
+labelled : Text × Mode → Text
+  name, Dark   ↦ name
+  name, Light  ↦ name ⧺ " light"
 
 turned : Drawing → Drawing
   drawing ↦ drawing {name = drawing.name ⧺ " above", view = Rect 0.0 0.0 42.0 44.0}
 
-filament_above : Drawing = turned
-    (drawing "filament" [Shape (strip 12.0 0.0 18.0 1.5) (Filled False)
-        (Along (12.0, 0.0) (30.0, 0.0) filament_steps geometry.still) geometry.still])
+filament_above : Mode → Drawing
+  mode ↦ turned
+      (drawing (labelled "filament" mode) [Shape (strip 12.0 0.0 18.0 1.5) (Filled False)
+          (Along (12.0, 0.0) (30.0, 0.0) (filament_steps mode) geometry.still) geometry.still])
 
-glow_above : Drawing = turned
-    (drawing "glow"
-        (map (range 0 34) (n ↦
-            float n ▷ (y ↦
-            Shape (strip 0.0 y 42.0 1.0) (Filled False)
-                (Along (0.0, 0.0) (42.0, 0.0) (glow_steps y) geometry.still) geometry.still))))
+glow_above : Mode → Drawing
+  mode ↦ turned
+      (drawing (labelled "glow" mode)
+          (map (range 0 34) (n ↦
+              float n ▷ (y ↦
+              Shape (strip 0.0 y 42.0 1.0) (Filled False)
+                  (Along (0.0, 0.0) (42.0, 0.0) (glow_steps mode y) geometry.still)
+                  geometry.still))))
 
 drawing : Text × List Shape → Drawing
   name, shapes ↦ Drawing {
@@ -43,21 +84,25 @@ strip : F64 × F64 × F64 × F64 → List Command
   x, y, width, height ↦
       [Move (x, y), Line (x + width, y), Line (x + width, y + height), Line (x, y + height), Close]
 
-filament : Drawing = drawing "filament" [Shape (strip 0.0 12.0 1.5 18.0) (Filled False)
-    (Along (0.0, 12.0) (0.0, 30.0) filament_steps geometry.still) geometry.still]
+filament : Mode → Drawing
+  mode ↦ drawing (labelled "filament" mode) [Shape (strip 0.0 12.0 1.5 18.0) (Filled False)
+      (Along (0.0, 12.0) (0.0, 30.0) (filament_steps mode) geometry.still) geometry.still]
 
-glow : Drawing = drawing "glow" (map (range 0 34) (n ↦ column (float n)))
+glow : Mode → Drawing
+  mode ↦ drawing (labelled "glow" mode) (map (range 0 34) (n ↦ column mode (float n)))
 
-filament_steps =
-    [Step 0.0 (veiled white 0.0), Step 0.5 (veiled white 0.55), Step 1.0 (veiled white 0.0)]
+filament_steps : Mode → List Step
+  mode ↦ inks mode ▷ ((edge, core, _, _) ↦
+      [Step 0.0 (veiled edge 0.0), Step 0.5 (veiled core 0.55), Step 1.0 (veiled edge 0.0)])
 
-glow_steps : F64 → List Step
-  x ↦ map (range 0 14) (n ↦
-      float n / 14.0 ▷ (at ↦ Step at (veiled white (light (x + 0.5) * veil (x + 0.5) (at * 42.0)))))
+glow_steps : Mode × F64 → List Step
+  mode, x ↦ map (range 0 14) (n ↦
+      float n / 14.0 ▷ (at ↦
+      Step at (veiled (tint mode (x / 44.0)) (light (x + 0.5) * veil (x + 0.5) (at * 42.0)))))
 
-column : F64 → Shape
-  x ↦ Shape (strip x 0.0 1.0 42.0) (Filled False)
-      (Along (0.0, 0.0) (0.0, 42.0) (glow_steps x) geometry.still) geometry.still
+column : Mode × F64 → Shape
+  mode, x ↦ Shape (strip x 0.0 1.0 42.0) (Filled False)
+      (Along (0.0, 0.0) (0.0, 42.0) (glow_steps mode x) geometry.still) geometry.still
 
 light : F64 → F64
   x ↦ weighed (map (range (-15) 15) (n ↦ float n * 0.5)) (step ↦ x + step < 0.0 ▷ (

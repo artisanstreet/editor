@@ -25,7 +25,7 @@ questions : Tones × State × Ask → List (Element Message)
           [card t state ask (sheet_of state ask), others t (other_asks (asks_here state) ask)])
           {key = Some ("question " ⧺ ask.item), slides = Some sliding}],
       box (column {width = full, shrink = 0.0, padding = Sides none (Pixels 4.0) none (Pixels 4.0)})
-          [seams]]
+          [seams t]]
 
 card : Tones × State × Ask × Sheet → Element Message
   t, state, ask, sheet ↦ question_here ask sheet ▷ (
