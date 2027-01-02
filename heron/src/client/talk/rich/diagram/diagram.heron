@@ -1,5 +1,6 @@
 gives drawing_of
 
+use client/talk/rich/diagram/architecture/drawn (architecture_in)
 use client/talk/rich/diagram/charts/board (board_in)
 use client/talk/rich/diagram/charts/columns (columns_in)
 use client/talk/rich/diagram/charts/gantt (gantt_in)
@@ -48,6 +49,7 @@ readers : List (Text × (Text → Scene ✗ Unread)) = [
     ("radar", radar_in),
     ("sankey", sankey_in),
     ("block", grid_in),
+    ("architecture", architecture_in),
     ("zenuml", (text ↦ staged (calls_in text))),
     ("requirementdiagram", (text ↦ scene_of (requirements_in text)))]
 

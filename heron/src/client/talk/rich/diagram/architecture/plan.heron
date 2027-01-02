@@ -1,0 +1,114 @@
+gives Side ⊎, Unit ⊎, Cable ⊎, Cluster ⊎, Plan ⊎, plan_in
+
+use client/talk/rich/diagram/source (Unread, after_word, calm, opened, sheeted, unquoted)
+use std/data/list (any, first, flat_map)
+use std/text/text (replace, split_once, starts_with, trim)
+
+Side    = Left ⊎ Right ⊎ Top ⊎ Bottom
+Unit    = Unit {id : Text, label : Text, icon : Text, is_junction : Bool}
+Cable   = Cable {
+    from : Text,
+    until : Text,
+    leaves : Maybe Side,
+    enters : Maybe Side,
+    has_tail : Bool,
+    has_head : Bool}
+Cluster = Cluster {id : Text, label : Text, icon : Text, members : List Text}
+Plan    = Plan {units : List Unit, wires : List Cable, clusters : List Cluster}
+
+plan_in : Text → Plan ✗ Unread
+  text ↦ fold (sheeted text) (Plan [] [] []) read_line
+
+read_line : Plan × Text → Plan
+  plan, line ↦ after_word line ["group", "service", "junction"] ▷ (
+      Some ("group", rest)   ↦ named rest ▷ ((id, label, icon, _) ↦
+          plan {clusters = plan.clusters ⧺ [Cluster id label icon []]});
+      Some ("service", rest) ↦
+          named rest ▷ ((id, label, icon, parent) ↦ housed plan (Unit id label icon False) parent);
+      Some (_, rest)         ↦
+          named rest ▷ ((id, _, _, parent) ↦ housed plan (Unit id "" "" True) parent);
+      None                   ↦ starts_with (calm line) "architecture" ▷ (
+          True  ↦ plan;
+          False ↦ wire_in line ▷ (
+              Some wire ↦ (met (met plan wire.from) wire.until) {wires = plan.wires ⧺ [wire]};
+              None      ↦ plan)))
+
+named : Text → Text × Text × Text × Maybe Text
+  text ↦
+      (split_once text " in " ▷ (
+          Some (node, parent) ↦ (trim node, Some (trim parent));
+          None                ↦ (text, None)))
+      ▷ ((node, parent) ↦
+          (split_once node "[" ▷ (
+              Some (before, rest) ↦ (
+                  trim before,
+                  split_once rest "]" ▷ (Some (label, _) ↦ unquoted label; None ↦ unquoted rest));
+              None                ↦ (node, "")))
+          ▷ ((head, label) ↦
+              (split_once head "(" ▷ (
+                  Some (id, rest) ↦ (
+                      trim id,
+                      split_once rest ")" ▷ (Some (icon, _) ↦ trim icon; None ↦ trim rest));
+                  None            ↦ (unquoted head, "")))
+              ▷ ((id, icon) ↦ (id, label ▷ ("" ↦ id; _ ↦ label), icon, parent))))
+
+housed : Plan × Unit × Maybe Text → Plan
+  plan, unit, parent ↦ plan {
+      units = keep plan.units (one ↦ one.id ≠ unit.id) ⧺ [unit],
+      clusters = map plan.clusters (cluster ↦ Some cluster.id = parent ▷ (
+          True  ↦ cluster {members = cluster.members ⧺ [unit.id]};
+          False ↦ cluster))}
+
+met : Plan × Text → Plan
+  plan, id ↦ any plan.units (one ↦ one.id = id) ▷ (
+      True  ↦ plan;
+      False ↦ plan {units = plan.units ⧺ [Unit id id "" False]})
+
+wire_in : Text → Maybe Cable
+  line ↦ first
+      (flat_map
+          [
+              ("<-->", True, True),
+              ("<--", True, False),
+              ("-->", False, True),
+              ("--", False, False),
+              ("->", False, True)]
+          (sign, has_tail, has_head ↦ split_once line sign ▷ (
+              None               ↦ [];
+              Some (left, right) ↦ (docked left (a, b ↦ (a, b)), docked right (a, b ↦ (b, a)))
+                  ▷ (((from, leaves), (until, enters)) ↦ from = "" ∨ until = "" ▷ (
+                      True  ↦ [];
+                      False ↦ [Cable from until leaves enters has_tail has_head])))))
+
+docked : Text × (Text × Text → Text × Text) → Text × Maybe Side
+  text, in_order ↦ trim (replace text "{group}" "") ▷ (kept ↦ split_once kept ":" ▷ (
+      None        ↦ (kept, None);
+      Some (a, b) ↦ in_order a b ▷ ((id, port) ↦ (trim id, side_in port))))
+
+side_in : Text → Maybe Side
+  text ↦ calm text ▷ (
+      "l" ↦ Some Left;
+      "r" ↦ Some Right;
+      "t" ↦ Some Top;
+      "b" ↦ Some Bottom;
+      _   ↦ None)
+
+told : Text → Text ✗ Unread
+  text ↦ plan_in text ▷ (plan ↦
+      join
+          (map plan.clusters (cluster ↦ cluster.id ⧺ ": " ⧺ join cluster.members ", ")
+              ⧺ map plan.wires (wire ↦
+                  wire.from ⧺ side_name wire.leaves ⧺ side_name wire.enters ⧺ wire.until))
+          " | ")
+
+side_name : Maybe Side → Text
+  Some Left    ↦ "l"
+  Some Right   ↦ "r"
+  Some Top     ↦ "t"
+  Some Bottom  ↦ "b"
+  None         ↦ "-"
+
+test told from "the architecture diagrams of Mermaid, by hand"
+  "architecture-beta\ngroup g(cloud)[API]\nservice a(disk)[A] in g\na:L -- R:b"  ↦ "g: a | alrb"
+  "architecture-beta\na{group}:T --> B:b{group}"  ↦ "atbb"
+  "architecture-beta\na --> b"                    ↦ "a--b"
