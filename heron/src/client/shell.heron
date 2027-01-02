@@ -12,6 +12,8 @@ use client/icons as icons
 use client/icons (icon)
 use client/notices/reach as reaches
 use client/notices/reach (is_alone)
+use client/notices/thread_notices (thread_notices)
+use client/notices/warnings (WarningMessage)
 use client/notices/lost (arriving, lost)
 use client/overlays (overlays)
 use client/parts (full, none, column, filling, cover, behind, same, pressing)
@@ -73,7 +75,7 @@ strip : Element Message = (box
 page : Tones × State → Element Message
   t, state ↦ thread_here state ▷ (
       Some thread ↦
-          seamed t ([tab t state thread, reading t state thread] ⧺ drawn_out t state thread);
+          seamed t ([tab t state thread, sheeted t state thread] ⧺ drawn_out t state thread);
       None        ↦ seamed t [
           box (frame {height = Pixels 42.0, shrink = 0.0, width = none, clips = True}) [],
           state.place ▷ (
@@ -131,6 +133,17 @@ spaced : F64 × Element Message → Element Message
 
 project_name : State × Text → Text
   state, id ↦ find_first state.book.projects (p ↦ p.id = id) ▷ (Some p ↦ p.name; None ↦ "")
+
+sheeted : Tones × State × Thread → Element Message
+  t, state, thread ↦ thread_notices t state thread ▷ (notices ↦
+      box filling
+          (notices
+              ⧺ [#notices = 0 ▷ (
+                  True  ↦ reading t state thread;
+                  False ↦ (reading t state thread) {
+                      entered = state.warnings.is_open ▷ (
+                          True  ↦ Some (Warned (Spread False));
+                          False ↦ None)})]))
 
 reading : Tones × State × Thread → Element Message
   t, state, thread ↦ box filling [

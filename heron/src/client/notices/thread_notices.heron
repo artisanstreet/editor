@@ -1,0 +1,111 @@
+gives thread_notices
+
+use api/thread as api
+use api/thread (Thread)
+use client/forge/book (Book)
+use client/buttons (small)
+use client/icons as icons
+use client/icons (icon)
+use client/notices/warnings (Warning, WarningMessage, tokens_short, warnings_on)
+use client/pages/settings/kit (Weight, Face, button)
+use client/parts (full, none, column, growing, cover, behind, below, same, pressing)
+use client/shapes (ridge)
+use client/state (State, Message)
+use client/talk/bulletins (moment)
+use client/theme (Tones, raised, rest_shade, stack_shade)
+use client/words as words
+use colour (Colour)
+use element (Element, Content, Mark, Paint, Run, inherited, look, box, phrase)
+use flex (Pack)
+use geometry (Rect)
+use layout (Length, Sides, Align, Frame, frame, even)
+use std/data/map (find, values)
+use text/paragraph (Flowing)
+use vector/drawing (Drawing)
+
+thread_notices : Tones × State × Thread → List (Element Message)
+  t, state, thread ↦ latest_run state.book thread.id ▷ (
+      None     ↦ [];
+      Some run ↦ warnings_on state.warnings state.book.settings thread run state.now ▷ (
+          []              ↦ [];
+          [one]           ↦ [framed [noticed t state thread one False]];
+          one ∷ other ∷ _ ↦ [framed (stacked t state thread one other)]))
+
+latest_run : Book × Text → Maybe api.Run
+  book, thread ↦ (find book.runs thread, book.page) ▷ (
+      (Some run, _)  ↦ Some run;
+      (_, Some page) ↦ page.thread = thread ▷ (
+          True  ↦ fold (values page.runs) None (latest, run ↦ Some (later latest run));
+          False ↦ None);
+      _              ↦ None)
+
+later : Maybe api.Run × api.Run → api.Run
+  None, run         ↦ run
+  Some latest, run  ↦ run.started_at ≥ latest.started_at ▷ (True ↦ run; False ↦ latest)
+
+framed : List (Element Message) → Element Message
+  children ↦ (box (column {shrink = 0.0, padding = even 8.0}) [box (column {width = full})
+      children])
+      {key = Some "thread notices"}
+
+peek = 14.0
+
+stacked : Tones × State × Thread × Warning × Warning → List (Element Message)
+  t, state, thread, one, other ↦ state.warnings.is_open ▷ (
+      True  ↦ [front, below peek (noticed t state thread other False)];
+      False ↦ [
+          box
+              (frame {
+                  pinned = Some (Sides none (Pixels peek) none none),
+                  align = Centred,
+                  pack = AtMiddle})
+              [raised_card t False (frame {width = Share 0.95, height = full}) []],
+          front,
+          pressing (box (frame {height = Pixels peek}) []) (Warned (Spread True))])
+      where front = (noticed t state thread one True) {entered = Some (Warned (Spread True))}
+
+raised_card : Tones × Bool × Frame × List (Element Message) → Element Message
+  t, is_front, place, children ↦ (box place
+      (children
+          ⧺ [behind (wide, tall ↦ [Drafted (ridge t wide tall 10.4) (Rect 0.0 0.0 wide tall)])]))
+      {
+          look = (_ ↦ look {
+              fill = Some (raised t t.card 1.0),
+              radii = same 10.4,
+              halos = is_front ▷ (True ↦ stack_shade t; False ↦ rest_shade t)})}
+
+noticed : Tones × State × Thread × Warning × Bool → Element Message
+  t, state, thread, warning, is_front ↦ raised_card t is_front
+      (column {padding = even 14.0, line_gap = Pixels 8.0, shrink = 0.0})
+      (warning ▷ (
+          Restarting run due ↦ [
+              titled "Restart scheduled" (icon icons.clock 20.0 t.text),
+              told t ["This run resumes at ", moment state.zone due, "."],
+              stretched
+                  (button t "cancel restart" Primary (Words "Cancel scheduled restart") True
+                      (Warned (CancelledRestart thread.id run due)))];
+          Uncached _ tokens  ↦ [
+              titled "Token cache has expired" (icon icons.alert_circle 20.0 t.warning),
+              told t [
+                  "Artisan Editor determined that this chat is no longer cached. Your next message may cost ",
+                  tokens_short tokens,
+                  " tokens."]]))
+      where titled = (name, sign ↦
+                box (frame {height = Pixels 24.0, shrink = 0.0, align = Centred, gap = Pixels 8.0})
+                    [
+                        sign,
+                        box growing [phrase name (words.label {weight = Some 600})],
+                        small t icons.x (Warned (Hushed thread.id warning))])
+
+stretched : Element Message → Element Message
+  one ↦ one {frame = one.frame {width = full}}
+
+told : Tones × List Text → Element Message
+  t, parts ↦ (box (frame {shrink = 0.0}) []) {
+      lettering = (words.within words.label t.muted) {flowing = Some Folded},
+      content = Phrase (parts ▷ (
+          [before, strong, after] ↦ [
+              Run before inherited,
+              Run strong (inherited {ink = Some (Solid t.text)}),
+              Run after inherited];
+          _                       ↦ map parts (part ↦ Run part inherited)))}

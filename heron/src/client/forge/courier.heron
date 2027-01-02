@@ -29,6 +29,7 @@ use client/pages/pages (PageErrand, PageMessage)
 use client/drafts/hoard (Hoarding, hoarded)
 use client/drafts/record (texts_at)
 use client/forge/link (Link, Breakdown, Linking, asked, broken, polled, delivered, listening, sent)
+use client/notices/warnings (type Rollback, Gap, gap_in)
 use client/forge/outage (outage_of)
 use json (read)
 use naming (Naming, fresh_id)
@@ -80,6 +81,8 @@ Errand = Load
        ⊎ ForEntry EntryErrand
        ⊎ Lapse {after : ℤ, turn : ℤ}
        ⊎ PairAnew
+       ⊎ DismissRollback Rollback
+       ⊎ CancelRestart {thread : Text, run : Text, due : ℤ}
 
 Amendment = Filing ℤ ⊎ Unreading ⊎ Archiving ⊎ Titling Text
 
@@ -199,15 +202,15 @@ shortest_query = 3
 searched : ∀ M. Post M × Text → Task 𝟙 needs Couriering
   desk, query ⇒
     ← search_pause @ sleep
-    hits ← #(characters query) < shortest_query ▷ (
-        True  ↦ answer [];
+    found ← #(characters query) < shortest_query ▷ (
+        True  ↦ answer (Matched query [] Complete);
         False ↦ hits_for desk.link query)
-    ⇒ tell desk (Matched query hits)
+    ⇒ tell desk found
 
-hits_for : Link × Text → Task (List Hit) needs Couriering
+hits_for : Link × Text → Task News needs Couriering
   link, query ⇒ ⇒ asked link ("/search/text?" ⧺ query_text [("query", query)]) ▷ (
-      value ↦ hits_from value;
-      ✗ _   ↦ [])
+      value ↦ Matched query (hits_from value) (gap_in value);
+      ✗ why ↦ SearchMissed query why)
 
 beaten : ∀ M. Post M × ℤ → Task 𝟙 needs Couriering
   desk, pause ⇒
@@ -347,8 +350,20 @@ carried : ∀ M. Post M × Errand → Task (Maybe News) ✗ Text needs Courierin
     shot ← shot_at desk key
     ! Some (Developed key shot)
   desk, Identify project ⇒
-    badge ← badge_from desk.link project
-    ! Some (Identified project badge)
+    (badge, is_marked) ← badge_from desk.link project
+    ⇒ is_marked ▷ (
+        True  ↦ answer (Some (Identified project badge));
+        False ↦ tell_first desk (Identified project badge) (Unmarked project))
+  desk, DismissRollback rollback ⇒
+    told ← sent desk.link "DELETE" "/database-rollback" (Obj []) ▷ (
+        _   ↦ None;
+        ✗ _ ↦ Some (Retained rollback))
+    ! told
+  desk, CancelRestart thread run due ⇒
+    _ ← sent desk.link "DELETE" ("/threads/" ⧺ thread ⧺ "/restarts/" ⧺ run ⧺ "/" ⧺ decimal due)
+            (Obj [])
+        ▷ (✗ why ✗ "Couldn't cancel the pickup. " ⧺ why)
+    ! None
   desk, Enclose place one ⇒
     load ← load_of desk.link desk.folder one
     ! Some (Enclosed place one.id load)

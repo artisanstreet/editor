@@ -1,0 +1,85 @@
+gives Warnings ⊎, Warning ⊎, WarningMessage ⊎, Gap ⊎, Rollback ⊎, Search ⊎, quiet, warned,
+    warnings_on, expired_tokens, tokens_short, gap_in, rollback_in
+
+use api/setting (is_on, switch_in)
+use api/thread (Run, RunStatus, Thread)
+use json (at, count_at, text_at)
+use std/data/map (Map, empty, find, put)
+use std/format/json (Json, member)
+
+Warning        = Restarting {run : Text, due : ℤ} ⊎ Uncached {run : Text, tokens : ℤ}
+Gap            = Complete ⊎ Indexing ⊎ Incomplete
+Rollback       = Rollback {found : ℤ, restored : ℤ, set_aside : Text, is_stuck : Bool}
+Search         = Searched Gap ⊎ Unsearched Text
+Warnings       = Warnings {restarts : Map Text Text, caches : Map Text Text, is_open : Bool}
+WarningMessage = Hushed {thread : Text, warning : Warning}
+               ⊎ Spread Bool
+               ⊎ CancelledRestart {thread : Text, run : Text, due : ℤ}
+
+quiet : Warnings = Warnings empty empty False
+
+warned : Warnings × WarningMessage → Warnings
+  warnings, message ↦ message ▷ (
+      Hushed thread (Restarting run _) ↦ warnings {restarts = put warnings.restarts thread run};
+      Hushed thread (Uncached run _)   ↦ warnings {caches = put warnings.caches thread run};
+      Spread is_open                   ↦ warnings {is_open};
+      _                                ↦ warnings)
+
+warnings_on : Warnings × Json × Thread × Run × ℤ → List Warning
+  warnings, settings, thread, run, now ↦ (thread.parked_until ▷ (
+          Some due ↦ is_hushed warnings.restarts ▷ (True ↦ []; False ↦ [Restarting run.id due]);
+          None     ↦ []))
+      ⧺ (is_wanted ∧ ¬ is_hushed warnings.caches ▷ (
+          True  ↦ expired_tokens run now ▷ (Some tokens ↦ [Uncached run.id tokens]; None ↦ []);
+          False ↦ []))
+      where is_hushed = (all ↦ find all thread.id = Some run.id),
+            is_wanted = is_on (switch_in "cache_warnings" (member settings "cache_warnings"))
+
+least_tokens = 100000
+
+usual_lifetime = 3600
+
+expired_tokens : Run × ℤ → Maybe ℤ
+  run, now ↦ run.status = Running ▷ (
+      True  ↦ None;
+      False ↦ expired run.ended_at run.usage.context_used run.usage.cache_seconds now)
+
+expired : Maybe ℤ × Maybe ℤ × Maybe ℤ × ℤ → Maybe ℤ
+  Some ended, Some tokens, seconds, now  ↦ tokens ≥ least_tokens ∧ now ≥ ended + 1000 * lifetime ▷ (
+      True  ↦ Some tokens;
+      False ↦ None)
+      where lifetime = seconds ▷ (
+                Some n ↦ n > 0 ▷ (True ↦ n; False ↦ usual_lifetime);
+                None   ↦ usual_lifetime)
+  _, _, _, _                             ↦ None
+
+tokens_short : ℤ → Text
+  tokens ↦ tokens ≥ 999500 ▷ (
+      True  ↦ decimal (tenths / 10) ⧺ (tenths mod 10 ▷ (0 ↦ ""; n ↦ "." ⧺ decimal n)) ⧺ "M";
+      False ↦ decimal ((tokens + 500) / 1000) ⧺ "K")
+      where tenths = (tokens + 50000) / 100000
+
+gap_in : Json → Gap
+  value ↦ text_at value "coverage" ▷ (
+      Some "indexing"   ↦ Indexing;
+      Some "incomplete" ↦ Incomplete;
+      _                 ↦ Complete)
+
+rollback_in : Json → Maybe Rollback
+  value ↦ (count_at value "found", count_at value "restored", text_at value "set_aside") ▷ (
+      (Some found, Some restored, Some set_aside) ↦ Some (Rollback found restored set_aside False);
+      _ ↦ None)
+
+test expired from "editor-aqua src/shell/cache_banner.rs, state"
+  (Some 1000, Some 100000, Some 300, 301000)  ↦ Some 100000
+  (Some 1000, Some 100000, Some 300, 300999)  ↦ None
+  (Some 1000, Some 99999, Some 300, 301000)   ↦ None
+  (Some 1000, Some 100000, Some 0, 3600999)   ↦ None
+  (Some 1000, Some 100000, None, 3601000)     ↦ Some 100000
+  (None, Some 100000, None, 3601000)          ↦ None
+
+test tokens_short from "editor-aqua src/shell/cache_banner.rs, token_count"
+  100499   ↦ "100K"
+  999499   ↦ "999K"
+  999500   ↦ "1M"
+  1249999  ↦ "1.2M"

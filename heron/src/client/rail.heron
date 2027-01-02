@@ -11,6 +11,8 @@ use client/icons as icons
 use client/icons (icon, whole)
 use client/lamp (lamp)
 use client/portrait (portrait)
+use client/notices/rail_notices (rail_notices)
+use client/notices/warnings (Search)
 use client/parts (full, none, column, filling, growing, at, behind, same, pressing)
 use client/pages/pages (Page)
 use client/shapes (pane)
@@ -53,12 +55,21 @@ above : Tones × State → List (Element Message)
       box (frame {height = Pixels 16.0, shrink = 0.0}) []]
 
 below : Tones × State → List (Element Message)
-  t, state ↦ [
-      (box (filling {width = Pixels 324.0, clips = True, flow = column.flow})
+  t, state ↦ [(box
+          (#notices = 0 ▷ (
+              True  ↦ filling {width = Pixels 324.0, clips = True};
+              False ↦ column {
+                  width = Pixels 324.0,
+                  clips = True,
+                  shrink = 1.0,
+                  least_height = none}))
           (is_finding state.query ▷ (True ↦ results t state; False ↦ listing t state)))
-          {slides = Some (Slide False (fades t))},
-      box (frame {height = Pixels 76.0, shrink = 0.0, padding = Sides none (Pixels 24.0) none none})
+          {key = Some "threads", slides = Some (Slide False (fades t))}]
+      ⧺ (notices ▷ ([] ↦ []; _ ↦ notices ⧺ [box filling []]))
+      ⧺ [box
+          (frame {height = Pixels 76.0, shrink = 0.0, padding = Sides none (Pixels 24.0) none none})
           [account t state]]
+      where notices = rail_notices t state
 
 listing : Tones × State → List (Element Message)
   t, state ↦ flat_map (numbered (sections state.book state.now)) (n, (project, threads) ↦
@@ -66,7 +77,7 @@ listing : Tones × State → List (Element Message)
 
 results : Tones × State → List (Element Message)
   t, state ↦ (by_title, state.hits) ▷ (
-      ([], []) ↦ [nothing t];
+      ([], []) ↦ state.search ▷ (Searched _ ↦ [nothing t]; _ ↦ []);
       (_, [])  ↦ titles;
       _        ↦ titles ⧺ [in_messages t (by_title ≠ [])] ⧺ map state.hits (hit ↦ hit_row t hit))
       where by_title = found_threads state.query (all_sections state.book),

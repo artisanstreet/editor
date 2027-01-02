@@ -39,6 +39,7 @@ use client/entry/state as entering
 use client/entry/state (type Entry, EntryMessage)
 use client/notices/reach as reaches
 use client/notices/reach (type Reach)
+use client/notices/warnings (Warnings, WarningMessage, Search, Gap, quiet, warned)
 use client/enclosures (
     Enclosure, Origin, Load, packed, Standing, landed, without, repacked, standing)
 use client/forge/courier (Errand, Amendment, page_size)
@@ -91,6 +92,9 @@ State   = State {
     calls : ℤ,
     query : Text,
     hits : List Hit,
+    search : Search,
+    warnings : Warnings,
+    unmarked : List Text,
     naming : Maybe Naming,
     pages : Pages,
     settings : Bool,
@@ -174,11 +178,14 @@ Message = Heard News
         ⊎ GraceOver ℤ
         ⊎ PairingAgain
         ⊎ PairingFailed
+        ⊎ Warned WarningMessage
+        ⊎ RollbackDismissed
+        ⊎ MarksRetried
         ⊎ Copied {key : Text, text : Text}
 
 first : State = State True nobody (Obj []) no_book Starting empty nothing_kept empty None Shut empty
-    empty empty None False None 0 "" [] None pages.first False 0 None None None no_album None empty
-    0 utc [] no_lineup False False 0.0 entering.first reaches.here
+    empty empty None False None 0 "" [] (Searched Complete) quiet [] None pages.first False 0 None
+    None None no_album None empty 0 utc [] no_lineup False False 0.0 entering.first reaches.here
 
 visited : State × Page → State × List Errand
   state, page ↦ paged (state {menu = Shut}) (pages.opened state.pages state.book page)
@@ -425,6 +432,14 @@ taken : State × Message → State × List Errand
   state, Tended act             ↦ tended state act
   state, Untroubled             ↦ (state {trouble = None}, [])
   state, GraceOver turn         ↦ timed state (reaches.lapsed state.reach turn)
+  state, Warned message         ↦ (
+      state {warnings = warned state.warnings message},
+      message ▷ (CancelledRestart thread run due ↦ [CancelRestart thread run due]; _ ↦ []))
+  state, RollbackDismissed      ↦ state.book.rollback ▷ (
+      Some rollback ↦ (state {book = state.book {rollback = None}}, [DismissRollback rollback]);
+      None          ↦ (state, []))
+  state, MarksRetried           ↦
+      (state {unmarked = []}, map state.unmarked (project ↦ Identify project))
   state, PairingAgain           ↦ paired_again state
   state, PairingFailed          ↦ (state {reach = reaches.unpaired state.reach}, [])
   state, Zoned zone             ↦ (state {zone}, [])
@@ -482,7 +497,7 @@ taken : State × Message → State × List Errand
       (laid_open (moved (state {kept = state.kept {host}})), [MoveTo host])
   state, Paged message          ↦ paged state (pages.step state.pages state.book state.now message)
   state, Preferring key value   ↦ preferring state key value
-  state, Looked query           ↦ (state {query}, [LookUp query])
+  state, Looked query           ↦ (state {query, search = Searched Complete}, [LookUp query])
   state, Amended thread change  ↦ (
       state {
           menu = Shut,
@@ -929,15 +944,22 @@ told : State × News → State × List Errand
           project = Some project.id,
           book = heard state.book (Came (Envelope None None (ProjectSaved project)))},
       [])
-  state, Matched query hits          ↦
-      (query = state.query ▷ (True ↦ state {hits}; False ↦ state), [])
+  state, Matched query hits gap      ↦
+      (query = state.query ▷ (True ↦ state {hits, search = Searched gap}; False ↦ state), [])
+  state, SearchMissed query why      ↦
+      (query = state.query ▷ (True ↦ state {hits = [], search = Unsearched why}; False ↦ state), [])
+  state, Unmarked project            ↦ (state {unmarked = state.unmarked ⧺ [project]}, [])
   state, Taken item                  ↦
       (state {deliveries = put state.deliveries item Delivered}, [])
   state, TurnedDown item why         ↦
       (state {deliveries = put state.deliveries item (Returned why)}, [])
   state, Developed key shot          ↦ (state {album = developed state.album key shot}, [])
   state, Enclosed place id load      ↦ arrived state place id load
-  state, Identified project badge    ↦ (state {album = known_as state.album project badge}, [])
+  state, Identified project badge    ↦ (
+      state {
+          album = known_as state.album project badge,
+          unmarked = keep state.unmarked (id ↦ id ≠ project)},
+      [])
   state, Rested key                  ↦
       (state {copied = state.copied = Some key ▷ (True ↦ None; False ↦ state.copied)}, [])
   state, Located path                ↦ (state, [Reveal path])

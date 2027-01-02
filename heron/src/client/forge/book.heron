@@ -4,6 +4,7 @@ gives Book ⊎, Page ⊎, News ⊎, Standing ⊎, no_book, book_from, page_from,
     can_continue, is_interrupting
 
 use client/notices/reach (type Outage)
+use client/notices/warnings (type Gap, type Rollback, rollback_in)
 use client/enclosures (Load)
 use api/change (Change, Envelope, LiveTarget, change_styles)
 use api/listing (PendingItem, ThreadCursor, listing_styles)
@@ -53,7 +54,8 @@ Book     = Book {
     sent : List StoredItem,
     holders : List PendingItem,
     hints : Map Text Text,
-    queues : Bool}
+    queues : Bool,
+    rollback : Maybe Rollback}
 Page     = Page {
     thread : Text,
     items : Map ℤ StoredItem,
@@ -83,7 +85,10 @@ News     = Loaded Book
          ⊎ Met Text
          ⊎ Refused Text
          ⊎ Taken Text
-         ⊎ Matched Text (List Hit)
+         ⊎ Matched Text (List Hit) Gap
+         ⊎ SearchMissed Text Text
+         ⊎ Retained Rollback
+         ⊎ Unmarked Text
          ⊎ TurnedDown Text Text
          ⊎ Rested Text
          ⊎ Developed Text Shot
@@ -107,10 +112,11 @@ Snapshot = Snapshot {
     forge_version : Maybe Text,
     settings : Json,
     turn_holders : List PendingItem,
-    queues_messages : Bool}
+    queues_messages : Bool,
+    database_rollback : Json}
 
 no_book : Book = Book 0 [] empty empty [] None [] [] Unheard None [] False "This computer" (Obj [])
-    no_saved [] [] empty False
+    no_saved [] [] empty False None
 
 book_styles : Text → Style
   "Snapshot"  ↦ plain_style {
@@ -121,7 +127,8 @@ book_styles : Text → Style
           ("browsers", Null),
           ("settings", Obj []),
           ("turn_holders", Arr []),
-          ("queues_messages", Flag False)]}
+          ("queues_messages", Flag False),
+          ("database_rollback", Null)]}
   name        ↦ listing_styles name
 
 book_from : Json → Book ✗ Unfit
@@ -147,7 +154,8 @@ book_of : Snapshot → Book
       sent = [],
       holders = found.turn_holders,
       hints = empty,
-      queues = found.queues_messages}
+      queues = found.queues_messages,
+      rollback = rollback_in found.database_rollback}
 
 page_styles : Text → Style
   "ItemsPage"  ↦ plain_style {dropped = [("runs", Arr []), ("work", Arr [])]}
@@ -232,6 +240,7 @@ told : Book × News → Book
       Surveyed offers engines metered ↦ book {offers, engines, metered};
       Parted _ _                      ↦ book {is_reached = False};
       Rejoined                        ↦ book {is_reached = True};
+      Retained rollback               ↦ book {rollback = Some (rollback {is_stuck = True})};
       Met computer                    ↦ book {computer};
       Came envelope                   ↦
           changed (book {head = envelope.seq ▷ (Some seq ↦ seq; None ↦ book.head)}) envelope.change;

@@ -1,0 +1,51 @@
+gives rail_notices
+
+use client/buttons (compact)
+use client/notices/callout (callout)
+use client/notices/warnings (Search, Gap, Rollback)
+use client/parts (none, full)
+use client/state (State, Message)
+use client/theme (Tones, Mode, toward)
+use client/words as words
+use element (Element, box, phrase)
+use layout (Length, Sides, Frame, frame, even)
+use text/paragraph (Flowing)
+
+rail_notices : Tones × State → List (Element Message)
+  t, state ↦ map
+      ((state.search ▷ (
+              Unsearched why ↦ [callout t ("Couldn't search messages. " ⧺ why) [compact t
+                  "Try again" (Looked state.query)]];
+              _              ↦ []))
+          ⧺ (state.book.rollback ▷ (
+              Some rollback ↦
+                  [callout t (rollback_told rollback) [compact t "Dismiss" RollbackDismissed]];
+              None          ↦ []))
+          ⧺ (state.unmarked ▷ (
+              [] ↦ [];
+              _  ↦ [callout t "Some project icons didn't load." [compact t "Try again"
+                  MarksRetried]]))
+          ⧺ (state.search ▷ (
+              Searched Indexing   ↦
+                  [guidance t "Forge is still indexing older messages, so some may be missing."];
+              Searched Incomplete ↦ [guidance t
+                  "Forge couldn't finish indexing older messages, so some may be missing until it restarts."];
+              _                   ↦ [])))
+      (one ↦
+          box
+              (frame {
+                  width = Pixels 314.0,
+                  shrink = 0.0,
+                  margin = Sides (Pixels 10.0) none none none})
+              [one])
+
+rollback_told : Rollback → Text
+  rollback ↦ "Forge went back to the database it had before its last upgrade (schema "
+      ⧺ decimal rollback.restored ⧺ " instead of " ⧺ decimal rollback.found
+      ⧺ "). Threads and settings changed since then are kept in " ⧺ rollback.set_aside ⧺ "."
+      ⧺ (rollback.is_stuck ▷ (True ↦ " Couldn't dismiss this notice."; False ↦ ""))
+
+guidance : Tones × Text → Element Message
+  t, told ↦ box (frame {width = full, padding = even 12.0}) [phrase told
+      ((words.within words.label (t.mode ▷ (Dark ↦ t.muted; Light ↦ toward t.muted t.text 0.08))) {
+          flowing = Some Folded})]
