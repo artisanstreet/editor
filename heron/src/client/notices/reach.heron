@@ -1,0 +1,78 @@
+gives Outage ⊎, Phase ⊎, Reach ⊎, here, unreached, dropped, regained, lapsed, unpaired, unexplained,
+    is_alone
+
+Outage = Unexplained ⊎ Stopped ⊎ Stalled ⊎ Offline Text ⊎ Unrecognised {name : Text, is_near : Bool}
+Phase  = Present ⊎ Suspected ⊎ Leaving ⊎ Away ⊎ Explained ⊎ Returning
+Reach  = Reach {phase : Phase, turn : ℤ, outage : Outage, is_unpaired : Bool}
+
+grace = 1500
+
+leave = 260
+
+settle = 700
+
+explain = 4740
+
+unexplained = 5000
+
+here : Reach = Reach Present 0 Unexplained False
+
+unreached : Reach = here {phase = Away}
+
+is_alone : Reach → Bool
+  reach ↦ reach.phase ▷ (Away ↦ True; Explained ↦ True; _ ↦ False)
+
+turned : Reach × Phase × ℤ → Reach × Maybe ℤ
+  reach, phase, after ↦ (reach {phase, turn = reach.turn + 1}, Some after)
+
+dropped : Reach × Outage → Reach × Maybe ℤ
+  reach, outage ↦ reach.phase ▷ (
+      Present   ↦ turned known Suspected grace;
+      Returning ↦ turned known Leaving leave;
+      _         ↦ (known, None))
+      where known = reach {outage}
+
+regained : Reach → Reach × Maybe ℤ
+  reach ↦ reach.phase ▷ (
+      Suspected ↦ (after {phase = Present}, None);
+      Leaving   ↦ turned after Returning settle;
+      Away      ↦ turned after Returning settle;
+      Explained ↦ turned after Returning settle;
+      _         ↦ (after, None))
+      where after = reach {turn = reach.turn + 1, outage = Unexplained, is_unpaired = False}
+
+lapsed : Reach × ℤ → Reach × Maybe ℤ
+  reach, turn  ↦ (reach, None)   when turn ≠ reach.turn
+  reach, _     ↦ reach.phase ▷ (
+      Suspected ↦ turned reach Leaving leave;
+      Leaving   ↦ turned reach Away explain;
+      Away      ↦ (reach {phase = Explained}, None);
+      Returning ↦ (reach {phase = Present}, None);
+      _         ↦ (reach, None))
+
+unpaired : Reach → Reach
+  reach ↦ reach {is_unpaired = True}
+
+Event = Lost ⊎ Back ⊎ Waited ⊎ Late
+
+walked : List Event → Phase
+  events ↦ (fold events here (reach, event ↦ happened reach event ▷ ((next, _) ↦ next))).phase
+
+happened : Reach × Event → Reach × Maybe ℤ
+  reach, Lost    ↦ dropped reach Stopped
+  reach, Back    ↦ regained reach
+  reach, Waited  ↦ lapsed reach reach.turn
+  reach, Late    ↦ lapsed reach (reach.turn - 1)
+
+test walked from "editor-aqua src/shell/lost.rs, Phase::next"
+  [Lost]                                ↦ Suspected
+  [Lost, Lost]                          ↦ Suspected
+  [Lost, Back]                          ↦ Present
+  [Lost, Back, Lost, Late]              ↦ Suspected
+  [Lost, Waited]                        ↦ Leaving
+  [Lost, Waited, Waited, Lost]          ↦ Away
+  [Lost, Waited, Waited, Waited, Lost]  ↦ Explained
+  [Lost, Waited, Waited, Waited, Back]  ↦ Returning
+  [Lost, Waited, Waited, Back]          ↦ Returning
+  [Lost, Waited, Waited, Back, Waited]  ↦ Present
+  [Lost, Waited, Waited, Back, Lost]    ↦ Leaving

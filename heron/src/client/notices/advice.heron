@@ -1,0 +1,21 @@
+gives Advice ⊎, advice_on
+
+use client/notices/reach (Outage, Reach, type Phase, here)
+
+Advice = Advice {say : Text, why : Text, remedy : Maybe Text}
+
+reconnecting = "We'll reconnect as soon as it's back online."
+
+advice_on : Reach → Advice
+  reach ↦ reach.outage ▷ (
+      Unexplained         ↦
+          Advice "Connecting to Forge." "This is taking a little longer than usual." None;
+      Stopped             ↦ Advice "Forge isn't running." reconnecting None;
+      Stalled             ↦ Advice "Forge isn't answering."
+          "We're doing everything we can to get it back online." None;
+      Offline name        ↦ Advice (name ⧺ " is offline.") reconnecting None;
+      Unrecognised name _ ↦ Advice (name ⧺ " doesn't recognise this Editor.")
+          (reach.is_unpaired ▷ (
+              True  ↦ "Couldn't pair again.";
+              False ↦ "Pair it again to reconnect."))
+          (Some "Pair again"))

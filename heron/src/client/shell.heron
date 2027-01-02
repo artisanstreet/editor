@@ -10,6 +10,9 @@ use client/album (badge_of)
 use client/badges/mark (project_mark)
 use client/icons as icons
 use client/icons (icon)
+use client/notices/reach as reaches
+use client/notices/reach (is_alone)
+use client/notices/lost (arriving, lost)
 use client/overlays (overlays)
 use client/parts (full, none, column, filling, cover, behind, same, pressing)
 use client/pages/pages (Page)
@@ -38,12 +41,25 @@ use vector/drawing (Inking)
 
 view : State → Element Message
   state ↦ state.entry.page ▷ (
-      entry.Inside ↦ workspace state;
+      entry.Inside ↦ workspace (shown_at state);
       _            ↦ entry_view (tones (mode_here state)) state)
+
+shown_at : State → State
+  state ↦ state.place ▷ (
+      Visiting Computers ↦ state {reach = reaches.here};
+      _                  ↦ is_alone state.reach ▷ (
+          True  ↦ state {menu = Shut, naming = None, enlarged = None};
+          False ↦ state))
 
 workspace : State → Element Message
   state ↦ (box (frame {width = full, height = full})
-      ([strip, rail t state, folding state (page t state)] ⧺ overlays t state))
+      ([strip]
+          ⧺ (is_alone state.reach ▷ (
+              True  ↦ [];
+              False ↦ [arriving state.reach
+                  (box (frame {width = full, height = full}) [
+                      rail t state,
+                      folding state (page t state)])])) ⧺ lost t state.reach ⧺ overlays t state))
       {
           pressed = state.menu ▷ (Shut ↦ None; _ ↦ Some Dismissed),
           lettering = words.plain t.text,

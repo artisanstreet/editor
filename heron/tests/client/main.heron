@@ -3,6 +3,7 @@ use api/page (ItemsPage)
 use client/fonts (typefaces)
 use client/asking (question_here)
 use client/entry/state as entry
+use client/notices/reach as reaches
 use client/pages/settings/account/state as account
 use client/pages/settings/account/state (type Phase)
 use client/pages/settings/requests (Problem)
@@ -273,6 +274,9 @@ performed : Post × (Text × Text) × State → Task State ✗ Text needs Rehear
   _, ("entry", name), state          ⇒
     page ← entry_page name
     ! state {entry = page}
+  _, ("reach", name), state ⇒
+    outage ← outage_called name
+    ! state {reach = reaches.here {phase = reaches.Explained, outage}}
   _, ("signing", name), state ⇒
     phase ← signing_phase name
     ! signing_at state phase
@@ -295,6 +299,14 @@ entry_page : Text → Task entry.Entry ✗ Text
   "features"    ⇒ ! entry.first {page = entry.Features}
   "defaults"    ⇒ ! entry.first {page = entry.Defaults}
   name          ⇒ ✗ ("there is no entry page called " ⧺ name)
+
+outage_called : Text → Task reaches.Outage ✗ Text
+  "connecting"    ⇒ ! reaches.Unexplained
+  "stopped"       ⇒ ! reaches.Stopped
+  "stalled"       ⇒ ! reaches.Stalled
+  "offline"       ⇒ ! reaches.Offline "Forge"
+  "unrecognised"  ⇒ ! reaches.Unrecognised "Forge" True
+  name            ⇒ ✗ ("there is no outage called " ⧺ name)
 
 ticket = account.Ticket "ticket" "secret" "ada@example.invalid"
 
@@ -401,7 +413,7 @@ stepped : Post × State × Message → Task State needs Rehearsing
 
 told : Message → Text
   Heard (Refused why)     ↦ "refused: " ⧺ why ⧺ "\n"
-  Heard (Parted why)      ↦ "parted: " ⧺ why ⧺ "\n"
+  Heard (Parted _ why)    ↦ "parted: " ⧺ why ⧺ "\n"
   Heard (Loaded book)     ↦ "loaded " ⧺ decimal (#(values book.threads)) ⧺ " threads\n"
   Heard (Earlier _ page)  ↦ "earlier " ⧺ decimal (#page.items) ⧺ " items\n"
   Heard (Opened _ page)   ↦ "opened " ⧺ decimal (#page.items) ⧺ " items\n"

@@ -2,8 +2,9 @@ gives Joining, Invite ⊎, joined, owner_of, data_folder
 
 use client/owner (Owner, nobody, owner_in)
 use client/forge/link (Link, Linking, linked, sent)
-use files/private (Staging, stored_private)
-use json (items_at, read, text_at, written)
+use files/private (stored_private)
+use client/forge/places (Noting, file_changed)
+use json (items_at, read, text_at, with_member)
 use serving/identity (Identity, Minting, fingerprint, identity_in, identity_minted, identity_text)
 use std/data/bytes (lossy_text)
 use std/data/list (find_first)
@@ -11,7 +12,7 @@ use std/encoding/base64 (from_base64)
 use std/format/json (Json)
 use std/system/process (Ended, Output, Processes, command, output_of)
 
-ports Joining = Linking, Minting, Processes, Staging, read_bytes
+ports Joining = Linking, Minting, Processes, Noting, read_bytes
 
 Invite = Invite {code : Text, address : Text, pin : Text}
 Place  = Place {name : Text, address : Text, pin : Text}
@@ -34,7 +35,7 @@ paired : Text × Text × Text × Identity → Task Link ✗ Text needs Joining
     answer                  ←
         sent link "POST" "/pair" (Obj [("code", Str code), ("device_name", Str device)])
     _                       = answer
-    ← kept_place folder (Place this_computer address pin)
+    _                       ← kept_place folder (Place this_computer address pin)
     ! link
 
 known_place : Text → Task (Maybe Place) ✗ Text needs Joining
@@ -61,20 +62,19 @@ last_place : Json × Maybe Text → Maybe Place
               _                        ↦ None);
           None      ↦ None)
 
-kept_place : Text × Place → Task 𝟙 ✗ Text needs Joining
-  folder, place ⇒ ⇒ stored_private (folder ⧺ "/hosts.json")
-      (bytes
-          (written
-              (Obj [
-                  (
-                      "hosts",
-                      Arr [Obj [
-                          ("id", Str local),
-                          ("name", Str place.name),
-                          ("address", Str place.address),
-                          ("fingerprint", Str place.pin),
-                          ("kind", Obj [("type", Str local)])]]),
-                  ("last", Str local)])))
+kept_place : Text × Place → Task Json ✗ Text needs Joining
+  folder, place ⇒ ⇒ file_changed (folder ⧺ "/hosts.json") (hosts ↦ with_place hosts place)
+
+with_place : Json × Place → Json
+  hosts, place ↦ with_member (with_member hosts "hosts" (Arr (others ⧺ [one]))) "last" (Str local)
+      where others = keep (items_at hosts "hosts" ▷ (Some all ↦ all; None ↦ [])) (host ↦
+                text_at host "id" ≠ Some local),
+            one    = Obj [
+                ("id", Str local),
+                ("name", Str place.name),
+                ("address", Str place.address),
+                ("fingerprint", Str place.pin),
+                ("kind", Obj [("type", Str local)])]
 
 local = "local"
 

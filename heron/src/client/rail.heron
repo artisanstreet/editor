@@ -1,4 +1,4 @@
-gives rail, folding, wordmark
+gives rail, folding, wordmark, lettered_mark
 
 use api/engine (EngineId)
 use api/thread (Project, Thread)
@@ -167,14 +167,17 @@ lead : List (Element Message) → Element Message
           padding = Sides (Pixels 8.0) none (Pixels 8.0) none})
       children
 
-wordmark : Element Message = box (column {pinned = Some (at 18.3 52.21), align = Centred}) [
-    mark_row "AR" 23.288,
-    mark_row "TIS" 26.24,
-    mark_row "AN" 22.96]
+wordmark : Element Message = lettered_mark 18.3 52.21 (letter ↦ letter)
 
-mark_row : Text × F64 → Element Message
-  letters, line ↦ box (frame {height = Pixels line, pack = AtMiddle})
-      (map (characters letters) (c ↦ phrase (from_characters [c]) (words.wordmark line)))
+lettered_mark : F64 × F64 × (Element Message → Element Message) → Element Message
+  left, top, worn ↦ box (column {pinned = Some (at left top), align = Centred}) [
+      mark_row worn "AR" 23.288,
+      mark_row worn "TIS" 26.24,
+      mark_row worn "AN" 22.96]
+
+mark_row : (Element Message → Element Message) × Text × F64 → Element Message
+  worn, letters, line ↦ box (frame {height = Pixels line, pack = AtMiddle})
+      (map (characters letters) (c ↦ worn (phrase (from_characters [c]) (words.wordmark line))))
 
 entry : Tones × Drawing × Text × F64 → Element Message
   t, drawing, name, gap ↦ box

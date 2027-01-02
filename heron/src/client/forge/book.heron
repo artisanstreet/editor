@@ -3,6 +3,7 @@ gives Book ⊎, Page ⊎, News ⊎, Standing ⊎, no_book, book_from, page_from,
     live_text, thought_key, status_key, sent_from_here, taken_back, queued_in, can_queue,
     can_continue, is_interrupting
 
+use client/notices/reach (type Outage)
 use client/enclosures (Load)
 use api/change (Change, Envelope, LiveTarget, change_styles)
 use api/listing (PendingItem, ThreadCursor, listing_styles)
@@ -77,7 +78,7 @@ News     = Loaded Book
          ⊎ Bounced {draft : Text, why : Text}
          ⊎ Settled Project
          ⊎ Struck ℤ
-         ⊎ Parted Text
+         ⊎ Parted Outage Text
          ⊎ Rejoined
          ⊎ Met Text
          ⊎ Refused Text
@@ -229,7 +230,7 @@ told : Book × News → Book
       Skimmed thread outline          ↦ on_page book thread (p ↦ p {outline});
       Learned id passage              ↦ book {page = learned book.page id passage};
       Surveyed offers engines metered ↦ book {offers, engines, metered};
-      Parted _                        ↦ book {is_reached = False};
+      Parted _ _                      ↦ book {is_reached = False};
       Rejoined                        ↦ book {is_reached = True};
       Met computer                    ↦ book {computer};
       Came envelope                   ↦

@@ -1,4 +1,5 @@
-gives Link ⊎, Linking, linked, asked, fetched, sent, delivered, listening
+gives Link ⊎, Fault ⊎, Breakdown ⊎, Linking, linked, asked, polled, fetched, sent, delivered,
+    listening, broken
 
 use std/format/json (Json)
 use std/data/bytes (lossy_text)
@@ -9,7 +10,9 @@ use serving/identity (Identity, pinned_terms)
 
 ports Linking = http.Client
 
-Link = Link {name : Text, address : Text, policy : Policy}
+Link      = Link {name : Text, address : Text, policy : Policy}
+Fault     = Unreachable ⊎ Unresponsive ⊎ Unauthorized ⊎ Faulty
+Breakdown = Breakdown {fault : Fault, why : Text}
 
 largest_answer = 64 * 1024 * 1024
 
@@ -23,6 +26,9 @@ url_of : Link × Text → Text
   link, path ↦ "https://" ⧺ link.address ⧺ path
 
 asked : Link × Text → Task Json ✗ Text needs Linking
+  link, path ⇒ ⇒ polled link path ▷ (✗ Breakdown _ why ✗ why)
+
+polled : Link × Text → Task Json ✗ Breakdown needs Linking
   link, path ⇒ ⇒ carried link "GET" path "application/json" []
 
 fetched : Link × Text → Task (Array Byte) ✗ Text needs Linking
@@ -33,16 +39,27 @@ fetched : Link × Text → Task (Array Byte) ✗ Text needs Linking
 
 sent : Link × Text × Text × Json → Task Json ✗ Text needs Linking
   link, method, path, body ⇒ ⇒ carried link method path "application/json" (bytes (written body))
+      ▷ (✗ Breakdown _ why ✗ why)
 
 delivered : Link × Text × Array Byte → Task Json ✗ Text needs Linking
-  link, path, content ⇒ ⇒ carried link "PUT" path "application/octet-stream" content
+  link, path, content ⇒
+      ⇒ carried link "PUT" path "application/octet-stream" content ▷ (✗ Breakdown _ why ✗ why)
 
-carried : Link × Text × Text × Text × Array Byte → Task Json ✗ Text needs Linking
+carried : Link × Text × Text × Text × Array Byte → Task Json ✗ Breakdown needs Linking
   link, method, path, kind, body ⇒
     Answer status _ content ← http.ask_with link.policy method (url_of link path)
             [("content-type", kind)] body
-        ▷ (✗ HttpWrong _ why ✗ why)
-    ! understood status (lossy_text content)
+        ▷ (✗ wrong ✗ broken wrong)
+    ! understood status (lossy_text content) ▷ (✗ why ✗ Breakdown (fault_of status) why)
+
+broken : HttpWrong → Breakdown
+  HttpWrong 408 why  ↦ Breakdown Unresponsive why
+  HttpWrong _ why    ↦ Breakdown Unreachable why
+
+fault_of : ℤ → Fault
+  401  ↦ Unauthorized
+  504  ↦ Unresponsive
+  _    ↦ Faulty
 
 understood : ℤ × Text → Json ✗ Text
   status, ""    ↦ Null   when 200 ≤ status ∧ status < 300
@@ -55,10 +72,10 @@ understood : ℤ × Text → Json ✗ Text
 unreadable : ℤ → Text
   status ↦ "the Forge answered " ⧺ decimal status ⧺ " with something this Editor cannot read"
 
-listening : Link × Text → Task AnswerStream ✗ Text needs Linking
+listening : Link × Text → Task AnswerStream ✗ Breakdown needs Linking
   link, path ⇒
     line        ← http.ask_stream (link.policy {most = 2^40, pool = None}) "GET" (url_of link path)
             [("accept", "text/event-stream")] []
-        ▷ (✗ HttpWrong _ why ✗ why)
+        ▷ (✗ wrong ✗ broken wrong)
     (status, _) = answer_head line
-    ! status = 200 ▷ (True ↦ line; False ✗ unreadable status)
+    ! status = 200 ▷ (True ↦ line; False ✗ Breakdown (fault_of status) (unreadable status))

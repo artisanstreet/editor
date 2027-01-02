@@ -1,4 +1,4 @@
-gives Errand ⊎, Amendment ⊎, Couriering, couriered, page_size
+gives Errand ⊎, Amendment ⊎, Couriering, couriered, page_size, pause
 
 use api/message (QueuedChange, message_styles)
 use api/page (WorkSpan)
@@ -28,7 +28,8 @@ use client/forge/files (Seeking, located)
 use client/pages/pages (PageErrand, PageMessage)
 use client/drafts/hoard (Hoarding, hoarded)
 use client/drafts/record (texts_at)
-use client/forge/link (Link, Linking, asked, delivered, listening, sent)
+use client/forge/link (Link, Breakdown, Linking, asked, broken, polled, delivered, listening, sent)
+use client/forge/outage (outage_of)
 use json (read)
 use naming (Naming, fresh_id)
 use wire
@@ -77,6 +78,8 @@ Errand = Load
        ⊎ PickAttachments
        ⊎ Enclose Text Enclosure
        ⊎ ForEntry EntryErrand
+       ⊎ Lapse {after : ℤ, turn : ℤ}
+       ⊎ PairAnew
 
 Amendment = Filing ℤ ⊎ Unreading ⊎ Archiving ⊎ Titling Text
 
@@ -218,15 +221,18 @@ tell : ∀ M. Post M × News → Task 𝟙
 loaded : ∀ M. Post M × ℤ → Task ℤ needs Couriering
   trust finishes
   desk, tries  ⇒
-    found  ← asked desk.link "/state?compact=true&desktop_approval=true" ▷ (
-        value ↦ state_read value;
-        ✗ why ↦ Parted why)
+    found  ← polled desk.link "/state?compact=true&desktop_approval=true" ▷ (
+        value       ↦ state_read value;
+        ✗ breakdown ↦ parted desk.link breakdown)
     ← tell desk found
     chosen = found ▷ (
         Loaded book ↦ answer book.head;
-        Parted _    ↦ loaded_again desk tries;
+        Parted _ _  ↦ loaded_again desk tries;
         _           ↦ answer 0)
     ⇒ chosen
+
+parted : Link × Breakdown → News
+  link, breakdown ↦ Parted (outage_of link.name link.address breakdown.fault) breakdown.why
 
 loaded_again : ∀ M. Post M × ℤ → Task ℤ needs Couriering
   trust finishes
@@ -443,9 +449,9 @@ followed : ∀ M. Post M × ℤ × Maybe Text × ℤ → Task 𝟙 needs Courier
   trust finishes
   desk, since, thread, tries  ⇒
     ← pause tries
-    heard        ← streamed desk since thread ▷ (✗ why ↦ (since, why))
-    (since, why) = heard
-    ← tell desk (Parted why)
+    heard              ← streamed desk since thread ▷ (✗ breakdown ↦ (since, breakdown))
+    (since, breakdown) = heard
+    ← tell desk (parted desk.link breakdown)
     ⇒ followed desk since thread (smaller (tries + 1) 6)
 
 pause : ℤ → Task 𝟙 needs sleep
@@ -455,25 +461,25 @@ events_path : ℤ × Maybe Text → Text
   since, thread ↦ "/events?since=" ⧺ decimal since ⧺ "&summary=true&deltas=true"
       ⧺ (thread ▷ (Some id ↦ "&thread=" ⧺ id; None ↦ ""))
 
-streamed : ∀ M. Post M × ℤ × Maybe Text → Task (ℤ × Text) ✗ Text needs Couriering
+streamed : ∀ M. Post M × ℤ × Maybe Text → Task (ℤ × Breakdown) ✗ Breakdown needs Couriering
   desk, since, thread ⇒
     line ← listening desk.link (events_path since thread)
     ← tell desk Rejoined
     ⇒ read_on desk line sse.reader since
 
-read_on : ∀ M. Post M × AnswerStream × sse.Reader × ℤ → Task (ℤ × Text) needs Couriering
+read_on : ∀ M. Post M × AnswerStream × sse.Reader × ℤ → Task (ℤ × Breakdown) needs Couriering
   trust finishes
   desk, line, reader, since  ⇒ ⇒ next_piece line silence ▷ (
-      line, Some piece  ⇒ pieces_read desk line (sse.read_more reader piece) since;
-      line, None        ⇒ hung_up line since "the Forge ended the connection";
-      ✗ HttpWrong _ why ⇒ answer (since, why))
+      line, Some piece ⇒ pieces_read desk line (sse.read_more reader piece) since;
+      line, None       ⇒ hung_up line since (broken (HttpWrong 0 "the Forge ended the connection"));
+      ✗ wrong          ⇒ answer (since, broken wrong))
 
-hung_up : AnswerStream × ℤ × Text → Task (ℤ × Text) needs Linking
-  line, since, why ⇒
+hung_up : AnswerStream × ℤ × Breakdown → Task (ℤ × Breakdown) needs Linking
+  line, since, breakdown ⇒
     ← close_answer line
-    ! (since, why)
+    ! (since, breakdown)
 
-pieces_read : ∀ M. Post M × AnswerStream × (sse.Reader × List sse.Event) × ℤ → Task (ℤ × Text)
+pieces_read : ∀ M. Post M × AnswerStream × (sse.Reader × List sse.Event) × ℤ → Task (ℤ × Breakdown)
     needs Couriering
   trust finishes
   desk, line, (reader, events), since  ⇒

@@ -37,6 +37,8 @@ use client/pages/settings/state (awaits_folder, holds_escape, SettingsMessage)
 use client/pages/usage/state as usage
 use client/entry/state as entering
 use client/entry/state (type Entry, EntryMessage)
+use client/notices/reach as reaches
+use client/notices/reach (type Reach)
 use client/enclosures (
     Enclosure, Origin, Load, packed, Standing, landed, without, repacked, standing)
 use client/forge/courier (Errand, Amendment, page_size)
@@ -106,7 +108,8 @@ State   = State {
     is_writing : Bool,
     is_parted : Bool,
     composer_height : F64,
-    entry : Entry}
+    entry : Entry,
+    reach : Reach}
 Pending = Pending {place : Place, timing : Timing}
 Message = Heard News
         ⊎ Picked Text
@@ -168,11 +171,14 @@ Message = Heard News
         ⊎ Removed ℤ
         ⊎ SentAgain ℤ
         ⊎ AtEntry EntryMessage
+        ⊎ GraceOver ℤ
+        ⊎ PairingAgain
+        ⊎ PairingFailed
         ⊎ Copied {key : Text, text : Text}
 
 first : State = State True nobody (Obj []) no_book Starting empty nothing_kept empty None Shut empty
     empty empty None False None 0 "" [] None pages.first False 0 None None None no_album None empty
-    0 utc [] no_lineup False False 0.0 entering.first
+    0 utc [] no_lineup False False 0.0 entering.first reaches.here
 
 visited : State × Page → State × List Errand
   state, page ↦ paged (state {menu = Shut}) (pages.opened state.pages state.book page)
@@ -261,6 +267,7 @@ step : State × Message → State × List Errand
 goes_on_writing : State × Message → Bool
   state, message ↦ message ▷ (
       Heard _        ↦ state.is_writing;
+      GraceOver _    ↦ state.is_writing;
       Composed _     ↦ state.is_writing;
       Shelf _        ↦ state.is_writing;
       Submitted      ↦ True;
@@ -417,6 +424,9 @@ taken : State × Message → State × List Errand
   state, Resumed                ↦ (state, state.place ▷ (Reading thread ↦ [Resume thread]; _ ↦ []))
   state, Tended act             ↦ tended state act
   state, Untroubled             ↦ (state {trouble = None}, [])
+  state, GraceOver turn         ↦ timed state (reaches.lapsed state.reach turn)
+  state, PairingAgain           ↦ paired_again state
+  state, PairingFailed          ↦ (state {reach = reaches.unpaired state.reach}, [])
   state, Zoned zone             ↦ (state {zone}, [])
   state, Composed height        ↦ (state {composer_height = height}, [])
   state, Attaching              ↦ (state, [PickAttachments])
@@ -933,11 +943,14 @@ told : State × News → State × List Errand
   state, Located path                ↦ (state, [Reveal path])
   state, Lost path why               ↦ (state {lost = Some (path, why)}, [])
   state, Refused why                 ↦ (state {trouble = Some why}, [])
-  state, Loaded _                    ↦ loaded (state {is_parted = False, reaching = False})
+  state, Loaded _                    ↦ regained
+          (loaded (state {is_parted = False, reaching = False}))
       ▷ ((next, errands) ↦
           (next, errands ⧺ map state.book.projects (project ↦ Identify project.id)))
-  state, Rejoined                    ↦ paced (state {is_parted = False, reaching = False})
-  state, Parted _                    ↦ (state {is_parted = True}, [])
+  state, Rejoined                    ↦
+      regained (paced (state {is_parted = False, reaching = False}))
+  state, Parted outage _             ↦
+      timed (state {is_parted = True}) (reaches.dropped state.reach outage)
   state, Struck now                  ↦ paced (state {now})
   state, Came (Envelope _ _ Reset)   ↦ (
       state,
@@ -960,6 +973,19 @@ told : State × News → State × List Errand
       chased (state {reaching = False}) ▷ ((next, errands) ↦ (next, fetches next ⧺ errands))
   state, Fetched _ _ page            ↦ page.items ▷ ([] ↦ (state, []); _ ↦ fetching state)
   state, _                           ↦ (state, [])
+
+timed : State × (Reach × Maybe ℤ) → State × List Errand
+  state, (reach, Some after)  ↦ (state {reach}, [Lapse after reach.turn])
+  state, (reach, None)        ↦ (state {reach}, [])
+
+regained : State × List Errand → State × List Errand
+  state, errands ↦
+      timed state (reaches.regained state.reach) ▷ ((next, more) ↦ (next, errands ⧺ more))
+
+paired_again : State → State × List Errand
+  state ↦ state.reach.outage ▷ (
+      reaches.Unrecognised _ True ↦ (state {reach = state.reach {is_unpaired = False}}, [PairAnew]);
+      _                           ↦ visited state Computers)
 
 loaded : State → State × List Errand
   state ↦ renewed state ▷ ((next, first) ↦ paced next ▷ ((last, others) ↦ (last, first ⧺ others)))
