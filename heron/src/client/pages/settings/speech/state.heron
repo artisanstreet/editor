@@ -1,5 +1,5 @@
-gives Speech ⊎, Facts ⊎, Standing ⊎, SpeechMessage ⊎, SpeechErrand ⊎, first, step, entered,
-    standing, is_eligible, tongue_guess
+gives Speech ⊎, Facts ⊎, Input ⊎, Inputs ⊎, Standing ⊎, SpeechMessage ⊎, SpeechErrand ⊎, first,
+    step, entered, microphone_key, standing, is_eligible, tongue_guess
 
 use client/pages/settings/speech/models (Model, models, model_named)
 use client/pages/settings/speech/prediction (Evidence, language_in, predicted)
@@ -13,6 +13,8 @@ Facts         = Facts {
     memory : Maybe ℤ,
     space : Maybe ℤ,
     installed : List Text}
+Input         = Input {id : Text, name : Text}
+Inputs        = Present (List Input) ⊎ Unlisted Text
 Status        = Arriving ℤ ⊎ Broken Text
 Standing      = Offered ⊎ Coming ℤ ⊎ Kept {is_aimed : Bool} ⊎ Failed Text
 Speech        = Speech {
@@ -20,8 +22,10 @@ Speech        = Speech {
     guess : Maybe Text,
     statuses : Map Text Status,
     aimed : Maybe Text,
-    refused : List Text}
+    refused : List Text,
+    inputs : Inputs}
 SpeechMessage = Learnt Facts
+              ⊎ Scanned Inputs
               ⊎ Using Text
               ⊎ Progressed Text ℤ
               ⊎ Fetched Text (Maybe Text)
@@ -29,14 +33,20 @@ SpeechMessage = Learnt Facts
               ⊎ Released Text
               ⊎ Pressed {slug : Text, is_chosen : Bool}
               ⊎ Gone {slug : Text, is_chosen : Bool, trouble : Maybe Text}
-SpeechErrand  = Survey ⊎ Fetch Text ⊎ Remove {slug : Text, is_chosen : Bool} ⊎ Prefer Text Json
+SpeechErrand  = Survey
+              ⊎ Scan
+              ⊎ Fetch Text
+              ⊎ Remove {slug : Text, is_chosen : Bool}
+              ⊎ Prefer Text Json
 
-first : Speech = Speech None None empty None []
+first : Speech = Speech None None empty None [] (Present [])
+
+microphone_key = "speech microphone"
 
 model_key = "speech_model"
 
 entered : Speech → Speech × List SpeechErrand
-  speech ↦ (speech {aimed = None}, [Survey])
+  speech ↦ (speech {aimed = None}, [Survey, Scan])
 
 standing : Speech × Model → Standing
   speech, model ↦ find speech.statuses model.slug ▷ (
@@ -74,6 +84,7 @@ tongue_guess : Facts → Maybe Text
 
 step : Speech × SpeechMessage → Speech × List SpeechErrand
   speech, Learnt facts              ↦ (speech {facts = Some facts, guess = tongue_guess facts}, [])
+  speech, Scanned inputs            ↦ (speech {inputs}, [])
   speech, Using slug                ↦
       fetching speech slug ▷ ((next, errands) ↦ (next, errands ⧺ [Prefer model_key (Str slug)]))
   speech, Progressed slug percent   ↦
@@ -130,6 +141,7 @@ told : List SpeechMessage → Text
                       Failed why     ↦ why))
                   ⧺ map made (errand ↦ errand ▷ (
                       Survey     ↦ "survey";
+                      Scan       ↦ "scan";
                       Fetch _    ↦ "fetch";
                       Remove _ _ ↦ "remove";
                       Prefer _ _ ↦ "prefer")))

@@ -12,9 +12,10 @@ use client/pages/settings/searching (Body, Section, Detail, described, rows, sec
 use client/pages/settings/speech/languages (languages, language_name)
 use client/pages/settings/speech/models (
     Model, language_count, model_named, models, ranked, supports)
-use client/pages/settings/speech/state (Speech, SpeechMessage, Standing, is_eligible, standing)
+use client/pages/settings/speech/state (
+    Speech, SpeechMessage, Standing, Inputs, Input, is_eligible, microphone_key, standing)
 use client/pages/settings/state (SettingsMessage)
-use client/parts (behind, none, pressing)
+use client/parts (behind, column, full, none, pressing)
 use client/preferred (preferred)
 use client/state (State, Message)
 use client/theme (Tones, veiled, white)
@@ -36,7 +37,7 @@ sections : Tones × State → List (Section (Element Message))
       section None
           (Rows [described "Voice" "dictate" "Dictate messages on this computer." Always
               (own_switch t state "voice_enabled")]),
-      (section None (Whole (language_card t state))) {
+      (section None (Whole (language_part t state))) {
           hints = "language tongue microphone input audio"},
       rows "Models" (model_rows t state)]
 
@@ -46,6 +47,14 @@ spoken : State → Maybe Text
           True  ↦ Some code;
           False ↦ state.pages.settings.speech.guess);
       _             ↦ state.pages.settings.speech.guess)
+
+language_part : Tones × State → Element Message
+  t, state ↦ state.pages.settings.speech.inputs ▷ (
+      Present _    ↦ language_card t state;
+      Unlisted why ↦ box (column {width = full, line_gap = Pixels 16.0}) [
+          language_card t state,
+          phrase (why ⧺ " Try the system default.")
+              ((words.within faint t.danger) {flowing = Some Folded})])
 
 language_card : Tones × State → Element Message
   t, state ↦ card t [tiled_row None
@@ -95,22 +104,25 @@ is_open : State × Text → Bool
 toggled : State × Text → Message
   state, key ↦ say (Unrolled (is_open state key ▷ (True ↦ None; False ↦ Some key)))
 
-microphone_key = "speech microphone"
-
 microphone_menu = 340.0
 
 microphone_picker : Tones × State → Element Message
   t, state ↦ picker_with t microphone_key 200.0
-      (chosen = "" ▷ (True ↦ "System default"; False ↦ "Disconnected input"))
-      (is_open state microphone_key) (toggled state microphone_key)
+      (shown ▷ (Some (Input _ name) ↦ name; None ↦ "System default")) (is_open state microphone_key)
+      (toggled state microphone_key)
       (menu_at t (microphone_key ⧺ " choices") microphone_menu
           (Sides (Pixels (0.0 - overhang state.sidebar.room)) (Pixels 42.0) Auto Auto)
-          (option t "System default" (chosen = "") (Preferring "microphone" (json.Str ""))
-              ∷ (chosen = "" ▷ (
-                  True  ↦ [];
-                  False ↦ [option t "Disconnected input" True
-                      (Preferring "microphone" (json.Str chosen))]))))
-      where chosen = preferred state.preferences "microphone" ▷ (json.Str id ↦ id; _ ↦ "")
+          (map all (one ↦
+              option t one.name (one.id = chosen) (Preferring "microphone" (json.Str one.id)))))
+      where chosen = preferred state.preferences "microphone" ▷ (json.Str id ↦ id; _ ↦ ""),
+            all    = choices state.pages.settings.speech.inputs chosen,
+            shown  = find_first all (one ↦ one.id = chosen)
+
+choices : Inputs × Text → List Input
+  inputs, chosen ↦ any found (one ↦ one.id = chosen) ▷ (
+      True  ↦ found;
+      False ↦ found ⧺ [Input chosen "Disconnected input"])
+      where found = Input "" "System default" ∷ (inputs ▷ (Present all ↦ all; Unlisted _ ↦ []))
 
 overhang : F64 → F64
   room ↦ maximum 0.0 (start + microphone_menu - (room - 8.0))

@@ -1,13 +1,15 @@
-gives Speaking, ran
+gives own_id, Speaking, Surveying, ran, installed_path, printed
 
 use client/pages/settings/account/file (account_in)
 use client/pages/settings/speech/models (Model, models, model_named)
-use client/pages/settings/speech/state (Facts, SpeechErrand, SpeechMessage)
+use client/pages/settings/speech/state (Facts, SpeechErrand, SpeechMessage, Input, Inputs)
 use distribution/download (Writing, downloaded, progressed, verified)
 use distribution/fetching (Fetching, fetched_json)
 use distribution/progress (Event)
 use distribution/release (Digest)
 use json (at, text_at)
+use microphone (Capturing)
+use microphone as microphones
 use std/data/bytes (lossy_text)
 use std/format/json (Json)
 use std/data/list (any, drop)
@@ -18,8 +20,10 @@ use std/text/text (holds, split, starts_with)
 use text/spacing (trimmed)
 use trouble (reason)
 
+ports Surveying = Processes, file_facts
+
 ports Speaking =
-    Fetching, Writing, Processes, read_bytes, remove, file_facts, free_space, make_folder, rename
+    Fetching, Writing, Surveying, Capturing, read_bytes, remove, free_space, make_folder, rename
 
 ran : Text × (SpeechMessage → Task 𝟙) × SpeechErrand → Task 𝟙 needs Speaking
   folder, tell, Survey ⇒
@@ -36,7 +40,22 @@ ran : Text × (SpeechMessage → Task 𝟙) × SpeechErrand → Task 𝟙 needs 
             ▷ (Some model ↦ removed (path_of folder model); None ↦ missing ())
             ▷ (_ ↦ None; ✗ why ↦ Some why)
     ⇒ tell (Gone slug is_chosen trouble)
+  _, tell, Scan ⇒
+    inputs ← scanned ()
+    ⇒ tell (Scanned inputs)
   _, _, Prefer _ _ ⇒ ! ()
+
+own_id = "coreaudio:"
+
+scanned : 𝟙 → Task Inputs needs Capturing
+  () ⇒ ⇒ microphones.microphones () ▷ (
+      found ↦ Present (map found (one ↦ Input (own_id ⧺ one.id) one.name));
+      ✗ why ↦ Unlisted (unlisted_words why))
+
+unlisted_words : microphones.Unlisted → Text
+  microphones.Uncounted     ↦ "Couldn’t list microphones"
+  microphones.Unidentified  ↦ "Couldn’t identify a microphone"
+  microphones.Unnamed       ↦ "Couldn’t read the microphone name"
 
 missing : 𝟙 → Task 𝟙 ✗ Text
   () ⇒ ✗ "This speech model is no longer offered."
@@ -75,6 +94,14 @@ installed : Text × List Model × List Text → Task (List Text) needs file_fact
   folder, model ∷ rest, found  ⇒
     is_here ← path_of folder model @ file_facts ▷ (facts ↦ facts.size = model.size; ✗ _ ↦ False)
     ⇒ installed folder rest (is_here ▷ (True ↦ model.slug ∷ found; False ↦ found))
+
+installed_path : Text × Text → Task (Maybe Text) needs file_facts
+  folder, slug ⇒
+    offered = slug = "auto" ▷ (True ↦ models; False ↦ keep models (model ↦ model.slug = slug))
+    found   ← installed folder (reverse offered) []
+    ! found ▷ (
+        first ∷ _ ↦ model_named first ▷ (Some model ↦ Some (path_of folder model); None ↦ None);
+        []        ↦ None)
 
 fetched : Text × Model × (SpeechMessage → Task 𝟙) → Task 𝟙 ✗ Text needs Speaking
   folder, model, tell ⇒

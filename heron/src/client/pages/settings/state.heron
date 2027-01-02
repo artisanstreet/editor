@@ -265,7 +265,9 @@ taken : SettingsState × Book × ℤ × SettingsMessage → SettingsState × Lis
       True  ↦ everywhere (state {query, widened = [], menu = None});
       False ↦ (state {query, widened = [], menu = None}, []))
   state, _, _, Widened place title        ↦ (state {widened = (place, title) ∷ state.widened}, [])
-  state, _, _, Unrolled menu              ↦ (state {menu}, [])
+  state, _, _, Unrolled menu              ↦ menu = Some voice.microphone_key ▷ (
+      True  ↦ with_speech (state {menu}) (state.speech, [voice.Scan]);
+      False ↦ (state {menu}, []))
   state, _, _, Telling name               ↦
       (state {told = state.told = Some name ▷ (True ↦ None; False ↦ Some name)}, [])
   state, book, _, Setting key value       ↦
