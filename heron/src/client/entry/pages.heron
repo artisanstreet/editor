@@ -1,0 +1,89 @@
+gives features, defaults, connecting, proceeding
+
+use client/entry/state (type Patience, type EntryMessage)
+use client/entry/state as entry
+use client/pages/settings/account/state (AccountMessage)
+use client/pages/settings/carve (carve)
+use client/pages/settings/controls (say, told_problem)
+use client/pages/settings/general/view (theme_control)
+use client/pages/settings/kit (
+    Weight, Face, block, button, card, row, stacked, switch, title, typed)
+use client/pages/settings/requests (Problem)
+use client/parts (full, none, column, behind, same)
+use client/shapes (ridge)
+use client/state (State, Message)
+use client/theme (Tones, field_shade, raised)
+use client/words as words
+use colour (Colour, in_bytes)
+use element (Element, Content, Entry, Lettering, Look, Mark, Paint, Tall, look, box, phrase)
+use geometry (Rect)
+use layout (Length, Sides, Align, Frame, frame, even)
+use text/paragraph (Flowing)
+
+proceeding : Tones × Text × Bool × EntryMessage → Element Message
+  t, name, is_ready, message ↦ button t "entry onward" Primary (Words name) is_ready
+          (AtEntry message)
+      ▷ (one ↦ one {frame = one.frame {width = Pixels 280.0}})
+
+features : Tones × State → Element Message
+  t, state ↦ card t
+      (map [("suggestions", "Suggestions"), ("continue_after_restart", "Continue after restart")]
+          ((key, name) ↦
+              entry.is_wanted state.entry state.book key ▷ (is_lit ↦
+              row t name ""
+                  (Some
+                      (switch t ("entry " ⧺ key) is_lit True
+                          (AtEntry (entry.Switching key (¬ is_lit))))))))
+
+defaults : Tones × State → Element Message
+  t, state ↦ stacked 24.0
+      (card t [
+              row t "Theme" "" (Some (theme_control t state)),
+              block (stacked 8.0 [title "Global instructions", instructions t state])]
+          ∷ (state.entry.saving ▷ (entry.Unsaved why ↦ [told_problem t state why []]; _ ↦ [])))
+
+instructions : Tones × State → Element Message
+  t, state ↦ (box (column {width = full, padding = even 8.0, shrink = 0.0}) [
+      box (column {width = full, padding = even 14.0, shrink = 0.0}) [hinted t.muted
+          (typed t "entry instructions" state.entry.words
+              "For example, explain the trade-offs before editing files." True
+              (words.prose {tall = Some (Points 24.0)}) (text ↦ AtEntry (entry.Instructing text))
+              None)],
+      behind (wide, tall ↦ [Drafted (ridge t wide tall 6.4) (Rect 0.0 0.0 wide tall)])])
+      {
+          look = (_ ↦
+              look {fill = Some (raised t t.sheet 1.0), radii = same 6.4, halos = field_shade t})}
+
+hinted : Colour × Element Message → Element Message
+  ink, one ↦ one {
+      content = one.content ▷ (
+          Field known ↦ Field (known {hint_ink = Some (in_bytes ink)});
+          other       ↦ other)}
+
+connecting : Tones × State → Element Message
+  t, state ↦ trouble_here state ▷ (
+      Some why ↦ stacked 24.0 [told_problem t state why [], centred [retrying t]];
+      None     ↦ state.entry.patience ▷ (
+          entry.Calm    ↦ box frame [];
+          entry.Waiting ↦ centred [quiet t "Getting things ready…"];
+          entry.Stuck   ↦ centred [
+              phrase "This is taking longer than usual" words.heading,
+              below 6.0 (quiet t "Artisan is still waiting for Forge on this computer."),
+              below 24.0 (retrying t)]))
+
+trouble_here : State → Maybe Problem
+  state ↦ (state.entry.saving, state.pages.settings.account.last) ▷ (
+      (entry.Unsaved why, _) ↦ Some why;
+      (_, last)              ↦ last)
+
+retrying : Tones → Element Message
+  t ↦ proceeding t "Try again" True entry.Retrying
+
+quiet : Tones × Text → Element Message
+  t, text ↦ phrase text (words.within words.label (carve t).dim)
+
+below : F64 × Element Message → Element Message
+  space, one ↦ one {frame = one.frame {margin = Sides none (Pixels space) none none}}
+
+centred : List (Element Message) → Element Message
+  all ↦ box (column {width = full, align = Centred, shrink = 0.0}) all

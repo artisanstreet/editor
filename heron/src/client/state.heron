@@ -31,8 +31,12 @@ use client/pages/settings/places as places
 use client/pages/pages (Page, Pages, PageMessage, PageErrand)
 use client/pages/settings/about/state (AboutMessage)
 use client/pages/settings/account/state as account
+use client/pages/settings/engines/commands (EngineCommand)
+use client/pages/settings/engines/state (EnginesMessage)
 use client/pages/settings/state (awaits_folder, holds_escape, SettingsMessage)
 use client/pages/usage/state as usage
+use client/entry/state as entering
+use client/entry/state (type Entry, EntryMessage)
 use client/enclosures (
     Enclosure, Origin, Load, packed, Standing, landed, without, repacked, standing)
 use client/forge/courier (Errand, Amendment, page_size)
@@ -101,7 +105,8 @@ State   = State {
     lineup : Lineup,
     is_writing : Bool,
     is_parted : Bool,
-    composer_height : F64}
+    composer_height : F64,
+    entry : Entry}
 Pending = Pending {place : Place, timing : Timing}
 Message = Heard News
         ⊎ Picked Text
@@ -162,11 +167,12 @@ Message = Heard News
         ⊎ Enclosing (List Origin)
         ⊎ Removed ℤ
         ⊎ SentAgain ℤ
+        ⊎ AtEntry EntryMessage
         ⊎ Copied {key : Text, text : Text}
 
 first : State = State True nobody (Obj []) no_book Starting empty nothing_kept empty None Shut empty
     empty empty None False None 0 "" [] None pages.first False 0 None None None no_album None empty
-    0 utc [] no_lineup False False 0.0
+    0 utc [] no_lineup False False 0.0 entering.first
 
 visited : State × Page → State × List Errand
   state, page ↦ paged (state {menu = Shut}) (pages.opened state.pages state.book page)
@@ -270,7 +276,7 @@ goes_on_writing : State × Message → Bool
 
 stepped : State × Message → State × List Errand
   state, message ↦
-      shelved (departed state (taken state message)) ▷ ((next, errands) ↦
+      shelved (departed state (admitted state (taken state message))) ▷ ((next, errands) ↦
       develop next (thumbs (enclosed_here next)) ▷ ((last, more) ↦
       left_queue state last ▷ ((end, rest) ↦
       (end, errands ⧺ more ⧺ rest ⧺ beats state message end))))
@@ -507,8 +513,28 @@ taken : State × Message → State × List Errand
   state, Redeveloped key        ↦ (state {album = developed state.album key Awaited}, [Develop key])
   state, Followed (Page url)    ↦ (state, [Browse url])
   state, Followed (File path)   ↦ (state, [Locate path (folder_here state)])
+  state, AtEntry message        ↦
+      entered_at state (entering.step state.entry state.pages.settings.account state.book message)
   state, Copied key text        ↦
       (state {menu = Shut, copied = Some key}, [PutOnBoard text, Rest key])
+
+admitted : State × (State × List Errand) → State × List Errand
+  before, (after, errands) ↦ entered_at after
+          (entering.followed after.entry before.pages.settings.account after.pages.settings.account
+              after.book)
+      ▷ ((next, more) ↦ (next, errands ⧺ more))
+
+entered_at : State × (Entry × List entering.EntryErrand) → State × List Errand
+  state, (entry, errands) ↦ fold errands (state {entry}, []) ((now, before), errand ↦
+      entry_run now errand ▷ ((next, more) ↦ (next, before ⧺ more)))
+
+entry_run : State × entering.EntryErrand → State × List Errand
+  state, entering.Telling message    ↦ of_settings state (InAccount message)
+  state, entering.Installing engine  ↦ of_settings state (InEngines (Commanding engine Install))
+  state, errand                      ↦ (state, [ForEntry errand])
+
+of_settings : State × SettingsMessage → State × List Errand
+  state, message ↦ paged state (pages.step state.pages state.book state.now (ToSettings message))
 
 picked : State × Text → State × List Errand
   state, thread ↦ (

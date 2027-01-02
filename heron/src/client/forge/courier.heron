@@ -7,6 +7,10 @@ use api/thread (Config, thread_styles)
 use client/album (Shot)
 use client/asking (Verdict, verdict_json)
 use client/drafts/kept (KeepErrand)
+use client/entry/changes (Call, calls_of)
+use client/entry/state (type EntryErrand, type EntryMessage)
+use client/entry/state as entry
+use client/pages/settings/requests (Problem)
 use client/drafts/submission (Parcel, parcel_from)
 use client/forge/book (News, book_from, envelope_from, page_from)
 use client/models/engines (engine_cards)
@@ -72,6 +76,7 @@ Errand = Load
        ⊎ Identify Text
        ⊎ PickAttachments
        ⊎ Enclose Text Enclosure
+       ⊎ ForEntry EntryErrand
 
 Amendment = Filing ℤ ⊎ Unreading ⊎ Archiving ⊎ Titling Text
 
@@ -82,7 +87,8 @@ Post M = Post {
     link : Link,
     news : Mailbox M,
     told : News → M,
-    paged : PageMessage → M}
+    paged : PageMessage → M,
+    at_entry : EntryMessage → M}
 Watch  = Watch {
     since : ℤ,
     thread : Maybe Text,
@@ -97,10 +103,11 @@ page_size = 60
 
 most_work = 200
 
-couriered : ∀ M. Text × Link × Mailbox Errand × Mailbox M × (News → M) × (PageMessage → M) → Task 𝟙
-    needs Couriering
-  folder, link, errands, news, told, paged ⇒
-    ⇒ tended (Post folder link news told paged) errands (Watch 0 None None None None None)
+couriered : ∀ M. Text × Link × Mailbox Errand × Mailbox M × (News → M) × (PageMessage → M)
+        × (EntryMessage → M)
+    → Task 𝟙 needs Couriering
+  folder, link, errands, news, told, paged, at_entry ⇒
+    ⇒ tended (Post folder link news told paged at_entry) errands (Watch 0 None None None None None)
 
 tended : ∀ M. Post M × Mailbox Errand × Watch → Task 𝟙 needs Couriering
   trust finishes
@@ -139,9 +146,29 @@ run_errand : ∀ M. Post M × Errand × Watch → Task Watch needs Couriering
   desk, ForPage errand, watch ⇒
     _ ← start (turned_page desk errand)
     ! watch
+  desk, ForEntry errand, watch ⇒
+    _ ← start (settled_in desk errand)
+    ! watch
   desk, errand, watch ⇒
     _ ← start (answered desk errand)
     ! watch
+
+settled_in : ∀ M. Post M × EntryErrand → Task 𝟙 needs Couriering
+  desk, entry.ReadWords ⇒
+    message ← asked desk.link "/prompt" ▷ (value ↦ entry.Read value; ✗ why ↦ entry.Unreadable why)
+    ⇒ post desk.news (desk.at_entry message)
+  desk, entry.Apply changes ⇒
+    message ← each_saved desk.link (calls_of changes) ▷ (
+        _     ↦ entry.Applied;
+        ✗ why ↦ entry.Unapplied why)
+    ⇒ post desk.news (desk.at_entry message)
+  _, _ ⇒ ! ()
+
+each_saved : Link × List Call → Task 𝟙 ✗ Problem needs Linking
+  _, []              ⇒ ! ()
+  link, call ∷ rest  ⇒
+    _ ← sent link "PUT" call.path call.body ▷ (✗ why ✗ Problem call.headline (Some why))
+    ⇒ each_saved link rest
 
 turned_page : ∀ M. Post M × PageErrand → Task 𝟙 needs Couriering
   desk, errand ⇒

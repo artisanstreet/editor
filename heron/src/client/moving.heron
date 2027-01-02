@@ -1,4 +1,4 @@
-gives growing_from, appearing, gleaming, glimmering, spinning
+gives growing_from, appearing, rising, greeting, gleaming, glimmering, spinning
 
 use client/theme (Tones)
 use client/parts (behind)
@@ -27,6 +27,30 @@ growing_from : ∀ M. (F64 × F64) × Element M → Element M
 
 appearing : ∀ M. Element M → Element M
   element ↦ entering element ease_in_out (look, progress ↦ look {opacity = look.opacity * progress})
+
+climb = 16.0
+
+rising : ∀ M. Element M → Element M
+  element ↦ element {
+      lives = 0.5,
+      look = (touch ↦ risen (element.look touch) (eased smooth_out (touch.age / 0.5)))}
+
+risen : Look × F64 → Look
+  look, progress ↦ look {
+      opacity = look.opacity * progress,
+      stance = Some (Stance 1.0 (0.5, 0.5) (0.0, climb * (1.0 - progress)))}
+
+greeting : ∀ M. Element M → Element M
+  element ↦ element {
+      lives = 2.25,
+      look = (touch ↦ touch.age < 2.0 ▷ (
+          True  ↦ risen (element.look touch) (eased smooth_out (touch.age / 0.6));
+          False ↦ gone (element.look touch) (eased smooth_out ((touch.age - 2.0) / 0.25))))}
+
+gone : Look × F64 → Look
+  look, progress ↦ look {
+      opacity = look.opacity * (1.0 - progress),
+      stance = Some (Stance 1.0 (0.5, 0.5) (0.0, 0.0 - climb * progress))}
 
 entering : ∀ M. Element M × Curve × (Look × F64 → Look) → Element M
   element, curve, change ↦ element {

@@ -7,7 +7,7 @@ use client/forge/courier (Errand, Couriering, couriered)
 use client/forge/places (Noting, turned_to_host)
 use client/pages/settings/account/errands as accounts
 use client/pages/settings/account/errands (Accounting)
-use client/pages/settings/account/state (AccountErrand)
+use client/pages/settings/account/state (AccountErrand, AccountMessage)
 use client/pages/settings/state (SettingsErrand, SettingsMessage)
 use client/forge/joining (Joining, joined, owner_of)
 use client/preferences (Keeping, preferences_in, preference_kept)
@@ -20,6 +20,8 @@ use client/state (State, Place, Menu, Message, first, step, markers_here)
 use client/talk/outline (Steer, steered)
 use json (text_at)
 use client/enclosures (Origin)
+use client/entry/state as entry
+use client/entry/state (type EntryErrand)
 use element (Stroke)
 use session (Program, Parcel, Chrome, program, SystemAsk)
 
@@ -32,15 +34,18 @@ Desk = Desk {
     for_forge : Mailbox Errand,
     messenger : Running 𝟙}
 
-editor : Program State Message Errand = (program "Artisan Editor" (1518.0, 900.0) first view step) {
-    smallest = (720.0, 480.0),
-    chrome = Seamless 32.0,
-    tone = tone_of,
-    struck,
-    service,
-    picked = (paths ↦ paths ▷ (path ∷ _ ↦ Some (Founded path); [] ↦ None)),
-    taken = (parcel ↦ Some (Enclosing (origins_of parcel))),
-    shaded = (is_dark ↦ Some (Shaded is_dark))}
+editor : Program State Message Errand =
+    (program "Artisan Editor" (1518.0, 900.0) opening view step) {
+        smallest = (720.0, 480.0),
+        chrome = Seamless 32.0,
+        tone = tone_of,
+        struck,
+        service,
+        picked = (paths ↦ paths ▷ (path ∷ _ ↦ Some (Founded path); [] ↦ None)),
+        taken = (parcel ↦ Some (Enclosing (origins_of parcel))),
+        shaded = (is_dark ↦ Some (Shaded is_dark))}
+
+opening : State = first {entry = entry.beginning}
 
 origins_of : Parcel → List Origin
   Files paths       ↦ map paths (path ↦ AtPath path)
@@ -99,6 +104,7 @@ connected : Text × Text × Mailbox Errand × Mailbox Message → Task 𝟙 need
     ← preferences_in folder ▷ (
         found ⇒ post news (Preferred found);
         ✗ why ⇒ post news (Heard (Refused why)))
+    ← post news (Paged (ToSettings (InAccount Glimpsing)))
     for_shelf ← mailbox ()
     _         ← start (tended_shelf folder for_shelf news (told ↦ Shelf told))
     desk      ← manned folder ae for_shelf news
@@ -115,8 +121,8 @@ joined_up : Text × Text × Mailbox Errand × Mailbox Message → Task 𝟙 need
     link ← joined folder ae "Artisan Editor" ▷ (link ⇒ answer (Some link); ✗ why ⇒ refused news why)
     ← link ▷ (Some found ↦ post news (Heard (Met found.name)); None ↦ answer ())
     ⇒ link ▷ (
-        Some found ↦
-            couriered folder found errands news (told ↦ Heard told) (message ↦ Paged message);
+        Some found ↦ couriered folder found errands news (told ↦ Heard told)
+            (message ↦ Paged message) (message ↦ AtEntry message);
         None       ↦ answer ())
 
 handed_out : Desk × Mailbox Errand × Mailbox Message → Task 𝟙 needs Connecting
@@ -137,14 +143,13 @@ handed : Desk × Errand × Mailbox Message → Task Desk needs Connecting
     ← preferred desk.folder key value news
     ! desk
   desk, MoveTo host, news ⇒
-    _    ← turned_to_host desk.folder host ▷ (
-        _     ⇒ answer ();
-        ✗ why ⇒ post news (Heard (Refused why)))
-    ← stop desk.messenger
-    next ← manned desk.folder desk.ae desk.for_shelf news
-    ← post next.for_forge Load
-    ! next
-  desk, ForPage (ForSettings (ForAccount errand)), news ⇒
+    _ ← turned_to_host desk.folder host ▷ (_ ⇒ answer (); ✗ why ⇒ post news (Heard (Refused why)))
+    ⇒ manned_again desk news
+  desk, ForEntry (entry.Later after message), news ⇒
+    _ ← start (told_later after message news)
+    ! desk
+  desk, ForEntry entry.Rejoin, news                      ⇒ ⇒ manned_again desk news
+  desk, ForPage (ForSettings (ForAccount errand)), news  ⇒
     ← accounted desk.folder errand news
     ! desk
   desk, ForShelf errand, _ ⇒
@@ -153,6 +158,18 @@ handed : Desk × Errand × Mailbox Message → Task Desk needs Connecting
   desk, errand, _ ⇒
     ← post desk.for_forge errand
     ! desk
+
+manned_again : Desk × Mailbox Message → Task Desk needs Connecting
+  desk, news ⇒
+    ← stop desk.messenger
+    next ← manned desk.folder desk.ae desk.for_shelf news
+    ← post next.for_forge Load
+    ! next
+
+told_later : ℤ × entry.EntryMessage × Mailbox Message → Task 𝟙 needs sleep
+  after, message, news ⇒
+    ← after @ sleep
+    ⇒ post news (AtEntry message)
 
 accounted : Text × AccountErrand × Mailbox Message → Task 𝟙 needs Accounting
   folder, errand, news ⇒

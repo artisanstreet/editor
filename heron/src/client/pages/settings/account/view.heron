@@ -1,4 +1,4 @@
-gives sections, account_form
+gives sections, account_form, instruction
 
 use client/icons (icon)
 use client/pages/settings/account/change (Change)

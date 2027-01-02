@@ -1,4 +1,4 @@
-gives sections
+gives sections, theme_control
 
 use client/pages/settings/controls (say, forge_switch)
 use client/pages/settings/glyphs as glyphs

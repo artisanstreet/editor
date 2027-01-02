@@ -3,6 +3,8 @@ gives view
 use api/thread (Config, Project, Thread)
 use client/composer (composer, fade)
 use client/drawer (drawer)
+use client/entry/state as entry
+use client/entry/view (entry_view)
 use client/forge/book as book
 use client/album (badge_of)
 use client/badges/mark (project_mark)
@@ -35,6 +37,11 @@ use text/paragraph (Flowing)
 use vector/drawing (Inking)
 
 view : State → Element Message
+  state ↦ state.entry.page ▷ (
+      entry.Inside ↦ workspace state;
+      _            ↦ entry_view (tones (mode_here state)) state)
+
+workspace : State → Element Message
   state ↦ (box (frame {width = full, height = full})
       ([strip, rail t state, folding state (page t state)] ⧺ overlays t state))
       {

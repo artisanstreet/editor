@@ -2,6 +2,10 @@ use api/change (Change, Envelope)
 use api/page (ItemsPage)
 use client/fonts (typefaces)
 use client/asking (question_here)
+use client/entry/state as entry
+use client/pages/settings/account/state as account
+use client/pages/settings/account/state (type Phase)
+use client/pages/settings/requests (Problem)
 use client/forge/book (Book, News, book_from, page_from, page_rows, heard, turned_to)
 use client/finding (hits_from)
 use client/forge/courier (Errand)
@@ -266,8 +270,50 @@ performed : Post × (Text × Text) × State → Task State ✗ Text needs Rehear
       ⇒ each_step desk (roster_told (keep (split names ",") (name ↦ name ≠ ""))) state
   desk, ("new", _), state            ⇒ ⇒ stepped desk state Renewed
   desk, ("line", text), state        ⇒ ⇒ each_step desk [Wrote text, LinedUp] state
-  desk, ("stop", _), state           ⇒ ⇒ stepped desk state Halted
-  _, (name, _), _                    ⇒ ✗ ("there is no step called " ⧺ name)
+  _, ("entry", name), state          ⇒
+    page ← entry_page name
+    ! state {entry = page}
+  _, ("signing", name), state ⇒
+    phase ← signing_phase name
+    ! signing_at state phase
+  desk, ("press-entry", name), state ⇒
+    ⇒ stepped desk state (AtEntry (name ▷ (
+        "back"   ↦ entry.Backward;
+        "submit" ↦ entry.Submitting;
+        _        ↦ entry.Onward)))
+  desk, ("stop", _), state  ⇒ ⇒ stepped desk state Halted
+  _, (name, _), _           ⇒ ✗ ("there is no step called " ⧺ name)
+
+entry_page : Text → Task entry.Entry ✗ Text
+  "begin"       ⇒ ! entry.beginning
+  "welcome"     ⇒ ! entry.first {page = entry.Welcome}
+  "choice"      ⇒ ! entry.first {page = entry.Choice}
+  "sign-in"     ⇒ ! entry.first {page = entry.SignIn}
+  "connecting"  ⇒ ! entry.first {page = entry.Connecting, patience = entry.Waiting}
+  "stuck"       ⇒ ! entry.first {page = entry.Connecting, patience = entry.Stuck}
+  "engines"     ⇒ ! entry.first {page = entry.Engines, selected = [Claude, Codex]}
+  "features"    ⇒ ! entry.first {page = entry.Features}
+  "defaults"    ⇒ ! entry.first {page = entry.Defaults}
+  name          ⇒ ✗ ("there is no entry page called " ⧺ name)
+
+ticket = account.Ticket "ticket" "secret" "ada@example.invalid"
+
+signing_phase : Text → Task account.Phase ✗ Text
+  "idle"        ⇒ ! account.SignedOut
+  "requesting"  ⇒ ! account.Requesting
+  "provider"    ⇒ ! account.InProvider account.Google
+  "device"      ⇒ ! account.Approving "824 085" "verifier" 300 0
+  "pending"     ⇒ ! account.Pending ticket
+  "factor"      ⇒ ! account.Approved (account.Approval ticket account.Authenticator) None
+  "rejected"    ⇒ ! account.Approved (account.Approval ticket account.Authenticator)
+      (Some "That code didn't match. Codes refresh every 30 seconds, so try the latest one.")
+  "error"       ⇒ ! account.Failing (Problem "That sign-in request expired. Start again." None)
+  name          ⇒ ✗ ("there is no sign-in phase called " ⧺ name)
+
+signing_at : State × account.Phase → State
+  state, phase ↦ state {
+      pages = state.pages {
+          settings = state.pages.settings {account = state.pages.settings.account {phase}}}}
 
 roster_told : List Text → List Message
   names ↦ [

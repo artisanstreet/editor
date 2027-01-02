@@ -1,0 +1,352 @@
+gives Entry ⊎, Page ⊎, Patience ⊎, Saving ⊎, EntryMessage ⊎, EntryErrand ⊎, first, beginning, step,
+    followed, is_wanted, is_selected, written_in
+
+use api/engine (EngineId, enabled_setting, engines)
+use api/install (InstallState)
+use api/setting (is_on, switch_in)
+use client/entry/changes as changing
+use client/entry/changes (Changes, Draft, changes_of, is_empty)
+use client/entry/email (EmailProblem, checked)
+use client/forge/book (Book, no_book)
+use client/models/engines (EngineCard)
+use client/pages/settings/account/file (Local, Saved)
+use client/pages/settings/account/wire (Profile)
+use client/pages/settings/account/state as accounts
+use client/pages/settings/account/state (Account, AccountMessage, Phase)
+use client/pages/settings/requests (Problem)
+use json (count_at, text_at)
+use std/data/list (any, find_first)
+use std/format/json (Json, member)
+
+Page         = Inside ⊎ Unsure ⊎ Welcome ⊎ Choice ⊎ SignIn ⊎ Connecting ⊎ Engines ⊎ Features
+             ⊎ Defaults
+Patience     = Calm ⊎ Waiting ⊎ Stuck
+Saving       = Resting ⊎ Applying ⊎ Unsaved Problem
+Gate         = Unknown ⊎ Returning ⊎ Outside ⊎ Erring ⊎ Moving ⊎ Settled ⊎ Member
+Entry        = Entry {
+    page : Page,
+    height : F64,
+    patience : Patience,
+    turn : ℤ,
+    misspelt : Maybe EmailProblem,
+    is_asking : Bool,
+    written : Maybe (ℤ × Text),
+    words : Text,
+    switches : List (Text × Bool),
+    selected : List EngineId,
+    preferred : Maybe EngineId,
+    saving : Saving}
+EntryMessage = Greeted ℤ
+             ⊎ Waited ℤ Patience
+             ⊎ Sized F64
+             ⊎ UsingLocal
+             ⊎ Onward
+             ⊎ Backward
+             ⊎ Retrying
+             ⊎ Addressing Text
+             ⊎ Submitting
+             ⊎ Selecting EngineId
+             ⊎ Fetching EngineId
+             ⊎ Switching Text Bool
+             ⊎ Instructing Text
+             ⊎ Read Json
+             ⊎ Unreadable Text
+             ⊎ Applied
+             ⊎ Unapplied Problem
+EntryErrand  = Later ℤ EntryMessage
+             ⊎ Rejoin
+             ⊎ ReadWords
+             ⊎ Apply Changes
+             ⊎ Telling AccountMessage
+             ⊎ Installing EngineId
+
+first : Entry = Entry Inside 900.0 Calm 0 None False None "" [] [] None Resting
+
+beginning : Entry = first {page = Unsure}
+
+greeting = 2250
+
+calm = 700
+
+most_patience = 10000
+
+shown : Entry × Page → Entry × List EntryErrand
+  entry, page ↦ (
+      turned {page, patience = Calm, turn, misspelt = None, saving = Resting},
+      page ▷ (Welcome ↦ [Later greeting (Greeted turn)]; Connecting ↦ patiently turn; _ ↦ []))
+      where turn   = entry.turn + 1,
+            turned = page ▷ (Connecting ↦ entry {is_asking = False, written = None}; _ ↦ entry)
+
+patiently : ℤ → List EntryErrand
+  turn ↦ [Later calm (Waited turn Waiting), Later most_patience (Waited turn Stuck)]
+
+gate : Account → Gate
+  account ↦ (account.local, account.phase) ▷ (
+      (_, Unread)          ↦ Unknown;
+      (SettingUp, _)       ↦ Moving;
+      (Active _, _)        ↦ Settled;
+      (Upgrading _, _)     ↦ Settled;
+      (Online, SignedIn _) ↦ Member;
+      (Online, Restoring)  ↦ Returning;
+      (Online, Failing _)  ↦ Erring;
+      (Online, _)          ↦ Outside)
+
+followed : Entry × Account × Account × Book → Entry × List EntryErrand
+  entry, before, after, book ↦ entry.page ▷ (
+      Unsure     ↦ gate after ▷ (
+          Unknown   ↦ (entry, []);
+          Returning ↦ shown entry SignIn ▷ ((next, errands) ↦
+              (next, errands ⧺ [Telling accounts.Entering]));
+          Outside   ↦ shown entry Welcome;
+          Erring    ↦ shown entry SignIn;
+          Moving    ↦ shown entry Connecting;
+          _         ↦ shown entry Inside);
+      Inside     ↦ gate before = gate after ▷ (
+          True  ↦ upgraded entry after;
+          False ↦ gate after ▷ (
+              Outside ↦ shown entry Choice;
+              Erring  ↦ shown entry SignIn;
+              _       ↦ upgraded entry after));
+      Connecting ↦ readied entry after book;
+      Welcome    ↦ let_in entry after;
+      Choice     ↦ let_in entry after;
+      SignIn     ↦ let_in entry after;
+      _          ↦ turned_out entry after)
+
+upgraded : Entry × Account → Entry × List EntryErrand
+  entry, account ↦ (account.local, account.phase) ▷ (
+      (Upgrading _, SignedIn _) ↦ (entry, [Telling SettledIn]);
+      _                         ↦ (entry, []))
+
+let_in : Entry × Account → Entry × List EntryErrand
+  entry, account ↦ gate account ▷ (
+      Member  ↦ shown entry Connecting;
+      Moving  ↦ shown entry Connecting;
+      Settled ↦ shown entry Inside;
+      _       ↦ (entry, []))
+
+turned_out : Entry × Account → Entry × List EntryErrand
+  entry, account ↦ gate account ▷ (
+      Outside ↦ shown entry Choice;
+      Erring  ↦ shown entry SignIn;
+      _       ↦ (entry, []))
+
+readied : Entry × Account × Book → Entry × List EntryErrand
+  entry, account, book ↦ (gate account, book.is_reached) ▷ (
+      (Outside, _)   ↦ shown entry Choice;
+      (Erring, _)    ↦ shown entry SignIn;
+      (Settled, _)   ↦ shown entry Inside;
+      (_, False)     ↦ (entry, []);
+      (Member, True) ↦ book.saved.default ≠ None ▷ (
+          True  ↦ shown entry Inside;
+          False ↦ prepared entry book);
+      (_, True)      ↦ prepared entry book)
+
+prepared : Entry × Book → Entry × List EntryErrand
+  entry, book ↦ (entry.written, entry.is_asking, entry.saving) ▷ (
+      (Some (_, text), _, _) ↦ shown (surveyed (entry {words = text}) book) Engines;
+      (None, False, Resting) ↦ (entry {is_asking = True}, [ReadWords]);
+      _                      ↦ (entry, []))
+
+surveyed : Entry × Book → Entry
+  entry, book ↦ entry {
+      selected,
+      preferred = book.saved.default ▷ (
+          Some config ↦ any selected (engine ↦ engine = config.engine) ▷ (
+              True  ↦ Some config.engine;
+              False ↦ first_of selected);
+          None        ↦ first_of selected)}
+      where selected = map
+                (keep book.engines (card ↦
+                    is_here card.install ∧ is_switched book (enabled_setting card.engine)))
+                (card ↦ card.engine)
+
+is_here : InstallState → Bool
+  Installed _ _      ↦ True
+  Downloading _ _ _  ↦ True
+  Verifying _        ↦ True
+  _                  ↦ False
+
+first_of : List EngineId → Maybe EngineId
+  engine ∷ _  ↦ Some engine
+  []          ↦ None
+
+is_switched : Book × Text → Bool
+  book, key ↦ is_on (switch_in key (member book.settings key))
+
+is_wanted : Entry × Book × Text → Bool
+  entry, book, key ↦ find_first entry.switches ((name, _) ↦ name = key) ▷ (
+      Some (_, is_lit) ↦ is_lit;
+      None             ↦ is_switched book key)
+
+is_selected : Entry × EngineId → Bool
+  entry, engine ↦ any entry.selected (one ↦ one = engine)
+
+selecting : Entry × EngineId → Entry
+  entry, engine ↦ entry {
+      selected = keep engines (one ↦ one = engine ∨ is_selected entry one),
+      preferred = entry.preferred ▷ (None ↦ Some engine; some ↦ some)}
+
+step : Entry × Account × Book × EntryMessage → Entry × List EntryErrand
+  entry, account, book, message ↦ message ▷ (
+      Greeted turn         ↦ entry.page = Welcome ∧ turn = entry.turn ▷ (
+          True  ↦ shown entry Choice;
+          False ↦ (entry, []));
+      Waited turn patience ↦ turn = entry.turn ▷ (
+          True  ↦ (entry {patience}, []);
+          False ↦ (entry, []));
+      Sized height         ↦ (entry {height}, []);
+      UsingLocal           ↦ (entry, [Telling StayingLocal]);
+      Onward               ↦ onward entry book;
+      Backward             ↦ backward entry account;
+      Retrying             ↦ shown (entry {is_asking = False}) Connecting ▷ ((next, errands) ↦
+          (next, errands ⧺ [Rejoin]));
+      Addressing email     ↦ (entry {misspelt = None}, [Telling (TypingEmail email)]);
+      Submitting           ↦ checked account.email ▷ (
+          _         ↦ (entry {misspelt = None}, [Telling AskingLink]);
+          ✗ problem ↦ (entry {misspelt = Some problem}, []));
+      Selecting engine     ↦ (selecting entry engine, []);
+      Fetching engine      ↦ (selecting entry engine, [Installing engine]);
+      Switching key is_lit ↦
+          (entry {switches = (key, is_lit) ∷ keep entry.switches ((name, _) ↦ name ≠ key)}, []);
+      Instructing words    ↦ (entry {words}, []);
+      Read value           ↦ (entry {is_asking = False, written = written_in value}, []);
+      Unreadable why       ↦ (
+          entry {
+              is_asking = False,
+              saving = Unsaved (Problem "Couldn't read your instructions." (Some why))},
+          []);
+      Applied              ↦ finished entry;
+      Unapplied why        ↦ entry.saving = Applying ▷ (
+          True  ↦ (entry {saving = Unsaved why}, []);
+          False ↦ (entry, [])))
+
+written_in : Json → Maybe (ℤ × Text)
+  value ↦ (count_at value "version", text_at value "text") ▷ (
+      (Some version, Some text) ↦ Some (version, text);
+      _                         ↦ None)
+
+onward : Entry × Book → Entry × List EntryErrand
+  entry, book ↦ entry.page ▷ (
+      Choice   ↦ shown entry SignIn;
+      Engines  ↦ shown entry Features;
+      Features ↦ shown entry Defaults;
+      Defaults ↦ entry.saving = Applying ▷ (
+          True  ↦ (entry, []);
+          False ↦ changes_here entry book ▷ (changes ↦ is_empty changes ▷ (
+              True  ↦ finished entry;
+              False ↦ (entry {saving = Applying}, [Apply changes]))));
+      _        ↦ (entry, []))
+
+changes_here : Entry × Book → Changes
+  entry, book ↦ changes_of (Draft entry.switches entry.selected entry.preferred entry.words)
+      book.settings (book.saved.default ▷ (Some config ↦ Some config.engine; None ↦ None))
+      entry.written
+
+finished : Entry → Entry × List EntryErrand
+  entry ↦ shown (entry {switches = [], written = None, words = ""}) Inside ▷ ((next, errands) ↦
+      (next, errands ⧺ [Telling SettledIn]))
+
+backward : Entry × Account → Entry × List EntryErrand
+  entry, account ↦ entry.page ▷ (
+      SignIn     ↦
+          shown entry Choice ▷ ((next, errands) ↦ (next, errands ⧺ [Telling StartingOver]));
+      Connecting ↦ (entry, [leaving account]);
+      Engines    ↦ (entry, [leaving account]);
+      Features   ↦ shown entry Engines;
+      Defaults   ↦ shown entry Features;
+      _          ↦ (entry, []))
+
+leaving : Account → EntryErrand
+  account ↦ account.local = SettingUp ▷ (True ↦ Telling LeavingLocal; False ↦ Telling SigningOut)
+
+Event = Told AccountMessage ⊎ Did EntryMessage ⊎ Reached
+Walk  = Walk {entry : Entry, account : Account, book : Book, sent : List EntryErrand}
+
+walked : List Event → Text
+  events ↦ fold events (Walk beginning accounts.first no_book []) passed ▷ (walk ↦
+      page_name walk.entry.page ⧺ join (map walk.sent (errand ↦ " " ⧺ errand_name errand)) "")
+
+passed : Walk × Event → Walk
+  walk, Told message  ↦ heard (walk {sent = []}) message
+  walk, Did message   ↦ step walk.entry walk.account walk.book message ▷ ((entry, errands) ↦
+      obeyed (walk {entry, sent = errands}) errands)
+  walk, Reached       ↦
+      walk.book {is_reached = True} ▷ (book ↦
+      followed walk.entry walk.account walk.account book ▷ ((entry, errands) ↦
+      walk {entry, book, sent = errands}))
+
+obeyed : Walk × List EntryErrand → Walk
+  walk, []                      ↦ followed walk.entry walk.account walk.account walk.book
+      ▷ ((entry, errands) ↦ walk {entry, sent = walk.sent ⧺ errands})
+  walk, Telling message ∷ rest  ↦ obeyed (heard walk message) rest
+  walk, _ ∷ rest                ↦ obeyed walk rest
+
+heard : Walk × AccountMessage → Walk
+  walk, message ↦
+      accounts.step walk.account message ▷ ((account, _) ↦
+      followed walk.entry walk.account account walk.book ▷ ((entry, errands) ↦
+      walk {entry, account, sent = walk.sent ⧺ errands}))
+
+page_name : Page → Text
+  Inside      ↦ "inside"
+  Unsure      ↦ "unsure"
+  Welcome     ↦ "welcome"
+  Choice      ↦ "choice"
+  SignIn      ↦ "sign-in"
+  Connecting  ↦ "connecting"
+  Engines     ↦ "engines"
+  Features    ↦ "features"
+  Defaults    ↦ "defaults"
+
+errand_name : EntryErrand → Text
+  Later after _      ↦ decimal after
+  Rejoin             ↦ "rejoin"
+  ReadWords          ↦ "read"
+  Apply _            ↦ "apply"
+  Telling _          ↦ "tell"
+  Installing engine  ↦ "install"
+
+ada = Profile "acct_1" "ada@example.invalid" "Ada" None True
+
+found : Maybe Text × Maybe Profile × Local → Event
+  token, profile, local ↦
+      Told (Remembered (Saved "http://core" token False profile local True) "Mac")
+
+nobody = found None None Online
+
+local_start = [nobody, Did (Greeted 1), Did UsingLocal]
+
+words_read = Did (Read (Obj [("version", Whole 2), ("text", Str "Be brief.")]))
+
+test walked from "editor-aqua src/shell/entry/setup.rs and setup/connecting.rs"
+  []  ↦ "unsure"
+  [nobody]  ↦ "welcome 2250"
+  [nobody, Did (Greeted 0)]                           ↦ "welcome"
+  [nobody, Did (Greeted 1)]                           ↦ "choice"
+  [nobody, Did (Greeted 1), Did Onward]               ↦ "sign-in"
+  [found (Some "token") (Some ada) Online]            ↦ "inside"
+  [found (Some "token") None Online]                  ↦ "sign-in tell"
+  [found None None (Active False)]                    ↦ "inside"
+  [found None None SettingUp]                         ↦ "connecting 700 10000"
+  local_start  ↦ "connecting tell 700 10000"
+  local_start ⧺ [Reached]                             ↦ "connecting read"
+  local_start ⧺ [Reached, words_read]                 ↦ "engines"
+  local_start ⧺ [Did Backward]                        ↦ "choice tell"
+  local_start ⧺ [Reached, words_read, Did Backward]   ↦ "choice tell"
+  local_start ⧺ [Reached, Did (Unreadable "no")]      ↦ "connecting"
+  local_start ⧺ [Reached, Did (Unreadable "no"), Did Retrying]  ↦ "connecting 700 10000 rejoin read"
+  local_start ⧺ [Reached, words_read, Did Onward, Did Onward]  ↦ "defaults"
+  local_start ⧺ [Reached, words_read, Did Onward, Did Onward, Did Onward]  ↦ "inside tell"
+  local_start
+      ⧺ [
+          Reached,
+          words_read,
+          Did Onward,
+          Did (Switching "suggestions" False),
+          Did Onward,
+          Did Onward]                                 ↦ "defaults apply"
+  local_start ⧺ [Reached, words_read, Did (Fetching Claude), Did Onward, Did Onward, Did Onward]  ↦
+      "defaults apply"
+  [found (Some "token") (Some ada) Online, Told SigningOut]  ↦ "choice"
+  [found None None (Active False), Told GoingOnline]  ↦ "inside"

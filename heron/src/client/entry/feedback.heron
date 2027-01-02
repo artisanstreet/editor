@@ -1,0 +1,43 @@
+gives Feedback ⊎, feedback_of, is_locked, is_cancellable, asks_code
+
+use client/entry/email (EmailProblem)
+use client/pages/settings/account/state (Phase, Challenge, provider_name)
+
+Feedback = Silent ⊎ Wrongly Text ⊎ Well Text
+
+feedback_of : Phase × Maybe EmailProblem → Feedback
+  phase, problem ↦ (phase, problem) ▷ (
+      (SignedOut, Some Missing)   ↦
+          Wrongly "Enter your email address and we'll send you a sign-in link.";
+      (SignedOut, Some Malformed) ↦
+          Wrongly "That doesn't look like an email address. Check for typos and try again.";
+      (Failing _, Some Missing)   ↦
+          Wrongly "Enter your email address and we'll send you a sign-in link.";
+      (Failing _, Some Malformed) ↦
+          Wrongly "That doesn't look like an email address. Check for typos and try again.";
+      (Failing why, None)         ↦ Wrongly why.headline;
+      (Pending _, _)              ↦ Well "Check your email for the sign-in link.";
+      (InProvider provider, _)    ↦
+          Well ("Continue in your browser to sign in with " ⧺ provider_name provider ⧺ ".");
+      (Approved _ (Some why), _)  ↦ Wrongly why;
+      _                           ↦ Silent)
+
+is_locked : Phase → Bool
+  SignedOut     ↦ False
+  InProvider _  ↦ False
+  Failing _     ↦ False
+  Approved _ _  ↦ False
+  _             ↦ True
+
+is_cancellable : Phase → Bool
+  SignedOut   ↦ False
+  Failing _   ↦ False
+  Unread      ↦ False
+  Restoring   ↦ False
+  SignedIn _  ↦ False
+  _           ↦ True
+
+asks_code : Phase → Bool
+  Approved approval _   ↦ approval.challenge ≠ Unchallenged
+  Finishing approval _  ↦ approval.challenge ≠ Unchallenged
+  _                     ↦ False

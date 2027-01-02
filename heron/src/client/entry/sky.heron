@@ -1,0 +1,38 @@
+gives sky
+
+use colour (Colour)
+use element (Mark)
+use geometry (Rect, still)
+use std/number/float (show_float)
+use vector/brush (Brush, Step)
+use vector/drawing (Drawing, Shape, Inking)
+use vector/path (Command)
+
+curvature = 1.1
+
+bands : List (F64 × (ℤ × ℤ × ℤ)) = [
+    (0.0, (153, 184, 216)), (0.05, (142, 175, 210)), (0.1, (122, 159, 200)),
+    (0.15, (104, 145, 191)), (0.2, (88, 131, 182)), (0.25, (75, 119, 174)), (0.3, (63, 106, 164)),
+    (0.35, (54, 94, 155)), (0.4, (46, 83, 146)), (0.46, (39, 72, 136)), (0.52, (34, 62, 127)),
+    (0.6, (29, 54, 117)), (0.7, (23, 41, 100)), (0.8, (18, 31, 84)), (0.9, (14, 22, 66)),
+    (1.0, (11, 18, 56))]
+
+sky : F64 → (F64 × F64 → List Mark)
+  horizon ↦ (wide, tall ↦ [Drafted (drawn wide tall horizon) (Rect 0.0 0.0 wide tall)])
+
+drawn : F64 × F64 × F64 → Drawing
+  wide, tall, horizon ↦ Drawing {
+      name = join ["sky", show_float wide, show_float tall, show_float horizon] " ",
+      view = Rect 0.0 0.0 wide tall,
+      contained = True,
+      precision = 16.0,
+      opacity = 1.0,
+      shapes = [Shape
+          [Move (0.0, 0.0), Line (wide, 0.0), Line (wide, tall), Line (0.0, tall), Close]
+          (Filled False) (Radiant centre centre radius steps still) still]}
+      where planet = wide * curvature,
+            radius = planet + horizon,
+            centre = (wide * 0.5, radius),
+            steps  = map bands ((height, (r, g, b)) ↦
+                Step ((planet + height * horizon) / radius)
+                    (Srgba (float r / 255.0) (float g / 255.0) (float b / 255.0) 1.0))

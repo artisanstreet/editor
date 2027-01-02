@@ -1,4 +1,4 @@
-gives rail, folding
+gives rail, folding, wordmark
 
 use api/engine (EngineId)
 use api/thread (Project, Thread)
@@ -43,9 +43,7 @@ folding : State × Element Message → Element Message
 
 above : Tones × State → List (Element Message)
   t, state ↦ [
-      box (frame {height = Pixels 148.0, shrink = 0.0}) [box
-          (column {pinned = Some (at 18.3 52.21), align = Centred})
-          [mark_row "AR" 23.288, mark_row "TIS" 26.24, mark_row "AN" 22.96]],
+      box (frame {height = Pixels 148.0, shrink = 0.0}) [wordmark],
       searching t state,
       box (frame {height = Pixels 8.0, shrink = 0.0}) [],
       hovering t (pressing (entry t icons.edit "New thread" 12.0) Renewed),
@@ -168,6 +166,11 @@ lead : List (Element Message) → Element Message
           shrink = 0.0,
           padding = Sides (Pixels 8.0) none (Pixels 8.0) none})
       children
+
+wordmark : Element Message = box (column {pinned = Some (at 18.3 52.21), align = Centred}) [
+    mark_row "AR" 23.288,
+    mark_row "TIS" 26.24,
+    mark_row "AN" 22.96]
 
 mark_row : Text × F64 → Element Message
   letters, line ↦ box (frame {height = Pixels line, pack = AtMiddle})

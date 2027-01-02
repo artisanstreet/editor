@@ -2,7 +2,7 @@ gives Weight ⊎, Face ⊎, title, about, note, label, faint, meta, muted, headi
     row_of, value_row, tiled_row, block, ruled, well, field, named_field, typed, switch, picker,
     segments, button, icon_button, gear, actions, halves, stacked, menu, menu_line, Line ⊎, trouble,
     callout, wait_bar, headed, tile, mono, edge_bands, badge, dimmed, apart, form_block, text_area,
-    footed, dialog, otp, lettered
+    footed, dialog, otp, lettered, raised_card
 
 use client/icons (icon)
 use client/menus (seams)

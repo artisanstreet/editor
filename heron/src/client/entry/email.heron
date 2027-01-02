@@ -1,0 +1,38 @@
+gives EmailProblem ⊎, checked
+
+use std/data/list (any)
+use std/text/text (characters, ends_with, holds, split_once)
+use text/spacing (is_space, trimmed)
+
+EmailProblem = Missing ⊎ Malformed
+
+checked : Text → Text ✗ EmailProblem
+  typed ↦ trimmed typed ▷ (
+      ""    ✗ Missing;
+      email ↦ is_shaped email ▷ (True ↦ email; False ✗ Malformed))
+
+is_shaped : Text → Bool
+  email ↦ ¬ any (characters email) is_space
+      ∧ (split_once email "@" ▷ (
+          Some (name, domain) ↦ name ≠ ""
+              ∧ ¬ holds domain "@"
+              ∧ (split_once domain "." ▷ (
+                  Some (site, ending) ↦ site ≠ "" ∧ ending ≠ "" ∧ ¬ ends_with ending ".";
+                  None                ↦ False));
+          None                ↦ False))
+
+read : Text → Text
+  typed ↦ checked typed ▷ (email ↦ email; ✗ Missing ↦ "missing"; ✗ Malformed ↦ "malformed")
+
+test read from "editor-aqua src/frame/sign_in/model.rs checked_email"
+  ""                         ↦ "missing"
+  "  "                       ↦ "missing"
+  " ada@example.invalid "    ↦ "ada@example.invalid"
+  "ada"                      ↦ "malformed"
+  "@example.invalid"         ↦ "malformed"
+  "ada@example"              ↦ "malformed"
+  "ada@.invalid"             ↦ "malformed"
+  "ada@example."             ↦ "malformed"
+  "ada@mail.example."        ↦ "malformed"
+  "ada@one@example.invalid"  ↦ "malformed"
+  "ada b@example.invalid"    ↦ "malformed"
