@@ -1,0 +1,220 @@
+gives sections
+
+use client/icons as icons
+use client/pages/settings/carve (carve)
+use client/pages/settings/controls (say, option, own_switch)
+use client/pages/settings/glyphs as glyphs
+use client/pages/settings/kit (
+    Face, Weight, about, button, card, faint, inked_button, label, lettered, menu_at, muted, note,
+    picker_with, row, shaped, stacked, tag, tiled_row, title)
+use client/pages/settings/searching as searching
+use client/pages/settings/searching (Body, Section, Detail, described, rows, section)
+use client/pages/settings/speech/languages (languages, language_name)
+use client/pages/settings/speech/models (
+    Model, language_count, model_named, models, ranked, supports)
+use client/pages/settings/speech/state (Speech, SpeechMessage, Standing, is_eligible, standing)
+use client/pages/settings/state (SettingsMessage)
+use client/parts (behind, none, pressing)
+use client/preferred (preferred)
+use client/state (State, Message)
+use client/theme (Tones, veiled, white)
+use client/words as words
+use element (Element, Mark, Paint, Run, inherited, box, phrase)
+use element (Content)
+use flex (Pack)
+use geometry (Rect, Radii)
+use layout (Length, Sides, Align, Frame, frame)
+use std/data/list (any, find_first, flat_map, numbered, sorted_by)
+use std/format/json as json
+use std/number/float (maximum, minimum)
+use text/paragraph (Flowing)
+
+Shown = Shown {model : Model, is_recommended : Bool, is_chosen : Bool}
+
+sections : Tones × State → List (Section (Element Message))
+  t, state ↦ [
+      section None
+          (Rows [described "Voice" "dictate" "Dictate messages on this computer." Always
+              (own_switch t state "voice_enabled")]),
+      (section None (Whole (language_card t state))) {
+          hints = "language tongue microphone input audio"},
+      rows "Models" (model_rows t state)]
+
+spoken : State → Maybe Text
+  state ↦ preferred state.preferences "speech_language" ▷ (
+      json.Str code ↦ any languages ((known, _) ↦ known = code) ▷ (
+          True  ↦ Some code;
+          False ↦ state.pages.settings.speech.guess);
+      _             ↦ state.pages.settings.speech.guess)
+
+language_card : Tones × State → Element Message
+  t, state ↦ card t [tiled_row None
+      (stacked 3.0 [
+          box (frame {align = Centred}) (language ▷ (
+              Some _ ↦ [
+                  phrase "You speak" (muted t label),
+                  box (frame {width = Pixels 4.0, shrink = 0.0}) [],
+                  language_picker t state language,
+                  phrase "." (muted t label)];
+              None   ↦ [language_picker t state language])),
+          about t (language ▷ (
+              None   ↦ "Which language do you speak?";
+              Some _ ↦ language = state.pages.settings.speech.guess ▷ (
+                  True  ↦ "Is that correct?";
+                  False ↦ "Because you said so.")))])
+      (Some (microphone_picker t state)) True]
+      where language = spoken state
+
+language_key = "speech language"
+
+language_picker : Tones × State × Maybe Text → Element Message
+  t, state, language ↦ box (frame {shrink = 0.0})
+      ((pressing
+              (box frame [
+                  phrase (language ▷ (Some code ↦ language_name code; None ↦ "Choose a language"))
+                      (lettered 15.0 20.0 500),
+                  behind (wide, tall ↦ [Plate (Rect 0.0 (tall - 1.0) wide 1.0)
+                      (Radii 0.0 0.0 0.0 0.0) (Solid (veiled t.text 0.45))])])
+              (toggled state language_key))
+              {key = Some language_key}
+          ∷ (is_open state language_key ▷ (
+              True  ↦ [menu_at t (language_key ⧺ " choices") 235.0
+                  (Sides none (Pixels 28.0) Auto Auto)
+                  (map (listed state.pages.settings.speech.guess) ((code, name) ↦
+                      option t name (Some code = language)
+                          (Preferring "speech_language" (json.Str code))))];
+              False ↦ [])))
+
+listed : Maybe Text → List (Text × Text)
+  guess ↦ keep languages ((code, _) ↦ Some code = guess)
+      ⧺ sorted_by (keep languages ((code, _) ↦ Some code ≠ guess)) ((_, a), (_, b) ↦ a ≤ b)
+
+is_open : State × Text → Bool
+  state, key ↦ state.pages.settings.menu = Some key
+
+toggled : State × Text → Message
+  state, key ↦ say (Unrolled (is_open state key ▷ (True ↦ None; False ↦ Some key)))
+
+microphone_key = "speech microphone"
+
+microphone_menu = 340.0
+
+microphone_picker : Tones × State → Element Message
+  t, state ↦ picker_with t microphone_key 200.0
+      (chosen = "" ▷ (True ↦ "System default"; False ↦ "Disconnected input"))
+      (is_open state microphone_key) (toggled state microphone_key)
+      (menu_at t (microphone_key ⧺ " choices") microphone_menu
+          (Sides (Pixels (0.0 - overhang state.sidebar.room)) (Pixels 42.0) Auto Auto)
+          (option t "System default" (chosen = "") (Preferring "microphone" (json.Str ""))
+              ∷ (chosen = "" ▷ (
+                  True  ↦ [];
+                  False ↦ [option t "Disconnected input" True
+                      (Preferring "microphone" (json.Str chosen))]))))
+      where chosen = preferred state.preferences "microphone" ▷ (json.Str id ↦ id; _ ↦ "")
+
+overhang : F64 → F64
+  room ↦ maximum 0.0 (start + microphone_menu - (room - 8.0))
+      where dialog = minimum 1320.0 (room - 40.0),
+            page   = dialog - 288.0,
+            left   = (room - dialog) * 0.5 + 277.0,
+            start  = left + (page + minimum 948.0 page) * 0.5 - 257.0
+
+model_rows : Tones × State → List (searching.Row (Element Message))
+  t, state ↦ warning t language shown
+      ⧺ map (numbered shown) ((n, model) ↦
+          model_row t speech language
+              (Shown model (n = 0 ∧ (language ▷ (Some code ↦ supports model code; None ↦ False)))
+                  (chosen_model state = Some model.slug)))
+      where speech   = state.pages.settings.speech,
+            language = spoken state,
+            shown    = ranked (keep models (model ↦ is_eligible speech model)) language
+
+warning : Tones × Maybe Text × List Model → List (searching.Row (Element Message))
+  t, _, []                 ↦ [searching.Beside
+      (row t "No models fit" "Check this computer’s memory and free disk space, then reopen Speech."
+          None)]
+  t, Some code, model ∷ _  ↦ supports model code ▷ (
+      True  ↦ [];
+      False ↦ [searching.Beside
+          (row t "No compatible model for your language"
+              "Check available memory and storage. The models below support other languages."
+              None)])
+  _, _, _                  ↦ []
+
+chosen_model : State → Maybe Text
+  state ↦ preferred state.preferences "speech_model" ▷ (
+      json.Str slug ↦ model_named slug ▷ (Some _ ↦ Some slug; None ↦ first_kept state);
+      _             ↦ first_kept state)
+
+first_kept : State → Maybe Text
+  state ↦ find_first models (model ↦ standing state.pages.settings.speech model ▷ (
+          Kept _ ↦ True;
+          _      ↦ False))
+      ▷ (Some model ↦ Some model.slug; None ↦ None)
+
+model_row : Tones × Speech × Maybe Text × Shown → searching.Row (Element Message)
+  t, speech, language, shown ↦ searching.Custom model.name "transcription download" [tiled_row None
+      (usable
+          (stacked 3.0
+              ([
+                      box (frame {gap = Pixels 8.0, align = Centred, height = Pixels 20.0})
+                          (title model.name
+                              ∷ (shown.is_recommended ▷ (
+                                  True  ↦ [tag t "Recommended"];
+                                  False ↦ []))),
+                      described_model t model language] ⧺ refusal t speech model now)))
+      (Some (model_button t shown now)) True]
+      where model  = shown.model,
+            now    = standing speech model,
+            usable = (text ↦ (now, shown.is_chosen) ▷ (
+                (Kept _, False) ↦
+                    (pressing text (act (Using model.slug))) {key = Some ("use " ⧺ model.slug)};
+                _               ↦ text))
+
+act : SpeechMessage → Message
+  message ↦ say (InSpeech message)
+
+refusal : Tones × Speech × Model × Standing → List (Element Message)
+  t, speech, model, now ↦ (now, any speech.refused (slug ↦ slug = model.slug)) ▷ (
+      (Failed why, _) ↦ [warned t why];
+      (_, True)       ↦ [warned t "Couldn’t delete this model. Try again."];
+      _               ↦ [])
+
+warned : Tones × Text → Element Message
+  t, text ↦ phrase text ((words.within faint (carve t).bad) {flowing = Some Folded})
+
+described_model : Tones × Model × Maybe Text → Element Message
+  t, model, language ↦ (phrase "" ((muted t faint) {flowing = Some Folded})) {
+      content = Phrase
+          (Run
+                  (decimal (language_count model) ⧺ " languages in "
+                      ⧺ decimal ((model.size + 500000) / 1000000) ⧺ " MB. From " ⧺ model.lab ⧺ ".")
+                  inherited
+              ∷ (language ▷ (
+                  Some code ↦ supports model code ▷ (
+                      True  ↦ [Run (" Supports your tongue, " ⧺ language_name code ⧺ ".")
+                          (inherited {ink = Some (Solid t.text)})];
+                      False ↦ []);
+                  None      ↦ [])))}
+
+model_button : Tones × Shown × Standing → Element Message
+  t, shown, now ↦ now ▷ (
+      Offered        ↦
+          inked_button t key Primary glyphs.download white 36.0 16.0 True (act (Using slug));
+      Coming percent ↦ shaped t Secondary False
+          (frame {
+              width = Pixels 36.0,
+              height = Pixels 36.0,
+              shrink = 0.0,
+              align = Centred,
+              pack = AtMiddle})
+          [phrase (decimal percent ⧺ "%") (lettered 13.44 19.0 400)];
+      Kept is_aimed  ↦ (inked_button t key Secondary
+          (is_aimed ▷ (True ↦ glyphs.close; False ↦ icons.check))
+          (shown.is_chosen ∨ is_aimed ▷ (True ↦ t.text; False ↦ t.faint)) 36.0 16.0 True
+          (act (Pressed slug shown.is_chosen)))
+          {entered = Some (act (Approached slug)), exited = Some (act (Released slug))};
+      Failed _       ↦
+          button t key Primary (Marked glyphs.download "Retry") True (act (Using slug)))
+      where slug = shown.model.slug,
+            key  = "speech model " ⧺ slug

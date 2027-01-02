@@ -10,6 +10,8 @@ use client/pages/settings/account/errands (Accounting)
 use client/pages/settings/account/state (AccountErrand)
 use client/pages/settings/desktops/state as desktops
 use client/pages/settings/desktops/state (is_recording)
+use client/pages/settings/speech/errands as voices
+use client/pages/settings/speech/errands (Speaking)
 use client/pages/settings/state (SettingsErrand, SettingsMessage)
 use client/forge/joining (Joining, joined, owner_of)
 use client/preferences (Keeping, DeviceTrouble, preferences_in, preference_kept)
@@ -28,7 +30,7 @@ use client/enclosures (Origin)
 use element (Stroke)
 use session (Program, Parcel, Chrome, program, SystemAsk)
 
-ports Connecting = Joining, Couriering, Keeping, Accounting, Noting, Shelving
+ports Connecting = Joining, Couriering, Keeping, Accounting, Noting, Shelving, Speaking
 
 Desk = Desk {
     folder : Text,
@@ -192,6 +194,10 @@ handed : Desk × Errand × Mailbox Message → Task Desk needs Connecting
     ! next
   desk, ForPage (ForSettings (ForAccount errand)), news ⇒
     ← accounted desk.folder errand news
+    ! desk
+  desk, ForPage (ForSettings (ForSpeech errand)), news ⇒
+    _ ← start
+        (voices.ran desk.folder (told ↦ post news (Paged (ToSettings (InSpeech told)))) errand)
     ! desk
   desk, ForShelf errand, _ ⇒
     ← post desk.for_shelf errand

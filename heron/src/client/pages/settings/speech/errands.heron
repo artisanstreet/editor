@@ -1,0 +1,128 @@
+gives Speaking, ran
+
+use client/pages/settings/account/file (account_in)
+use client/pages/settings/speech/models (Model, models, model_named)
+use client/pages/settings/speech/state (Facts, SpeechErrand, SpeechMessage)
+use distribution/download (Downloading, downloaded, progressed, verified)
+use distribution/fetching (fetched_json)
+use distribution/progress (Event)
+use distribution/release (Digest)
+use json (at, text_at)
+use std/data/bytes (lossy_text)
+use std/format/json (Json)
+use std/data/list (any, drop)
+use std/number/integer (whole)
+use std/system/file (Access, FileFacts, file_facts, free_space, make_folder, make_folders, rename)
+use std/system/process (Ended, Output, Processes, command, output_of)
+use std/text/text (holds, split, starts_with)
+use text/spacing (trimmed)
+use trouble (reason)
+
+ports Speaking =
+    Downloading, Processes, read_bytes, remove, file_facts, free_space, make_folder, rename
+
+ran : Text × (SpeechMessage → Task 𝟙) × SpeechErrand → Task 𝟙 needs Speaking
+  folder, tell, Survey ⇒
+    found ← surveyed folder
+    ⇒ tell (Learnt found)
+  folder, tell, Fetch slug ⇒
+    trouble ← model_named slug
+        ▷ (Some model ↦ fetched folder model tell; None ↦ missing ())
+        ▷ (_ ↦ None; ✗ why ↦ Some why)
+    ⇒ tell (Fetched slug trouble)
+  folder, tell, Remove slug is_chosen ⇒
+    trouble ←
+        model_named slug
+            ▷ (Some model ↦ removed (path_of folder model); None ↦ missing ())
+            ▷ (_ ↦ None; ✗ why ↦ Some why)
+    ⇒ tell (Gone slug is_chosen trouble)
+  _, _, Prefer _ _ ⇒ ! ()
+
+missing : 𝟙 → Task 𝟙 ✗ Text
+  () ⇒ ✗ "This speech model is no longer offered."
+
+storage : Text → Text
+  folder ↦ folder ⧺ "/speech"
+
+path_of : Text × Model → Text
+  folder, model ↦ storage folder ⧺ "/" ⧺ model.file
+
+surveyed : Text → Task Facts needs Speaking
+  folder ⇒
+    tags    ← printed ["/usr/bin/defaults", "read", "-g", "AppleLanguages"]
+    memory  ← printed ["/usr/sbin/sysctl", "-n", "hw.memsize"]
+    country ← account_in folder ▷ (file ↦ text_at (at file "profile") "country"; ✗ _ ↦ None)
+    space   ← folder @ free_space ▷ (free ↦ Some free; ✗ _ ↦ None)
+    present ← installed folder models []
+    ! Facts {
+        languages = tags_in tags,
+        country,
+        memory = whole (trimmed memory) ▷ (size ↦ Some size; ✗ _ ↦ None),
+        space,
+        installed = present}
+
+printed : List Text → Task Text needs Processes
+  words ⇒
+    ⇒ output_of (command words) (bytes "") ▷ (done ↦ lossy_text done.output; ✗ _ ↦ "")
+
+tags_in : Text → List Text
+  listing ↦ keep
+      (map (split listing "\n") (line ↦ join (split (join (split (trimmed line) "\"") "") ",") ""))
+      (word ↦ word ≠ "" ∧ word ≠ "(" ∧ word ≠ ")")
+
+installed : Text × List Model × List Text → Task (List Text) needs file_facts
+  _, [], found                 ⇒ ! found
+  folder, model ∷ rest, found  ⇒
+    is_here ← path_of folder model @ file_facts ▷ (facts ↦ facts.size = model.size; ✗ _ ↦ False)
+    ⇒ installed folder rest (is_here ▷ (True ↦ model.slug ∷ found; False ↦ found))
+
+fetched : Text × Model × (SpeechMessage → Task 𝟙) → Task 𝟙 ✗ Text needs Speaking
+  folder, model, tell ⇒
+    ← make_folders (storage folder) ▷ (✗ why ✗ "Cannot create the model directory: " ⧺ reason why)
+    url      ← address_of folder model
+    part     = path_of folder model ⧺ ".part"
+    digest   = Sha256 model.sum model.size
+    ← removed part
+    received ← downloaded url part digest given progressed = (event ↦ shared event model tell)
+    ← settled part (path_of folder model) (verified digest received ▷ (_ ↦ None; ✗ why ↦ Some why))
+    ! ()
+
+settled : Text × Text × Maybe Text → Task 𝟙 ✗ Text needs rename, remove
+  part, _, Some why ⇒
+    ← removed part
+    ✗ why
+  part, path, None ⇒ ⇒ (part, path) @ rename ▷ (✗ why ✗ "Cannot install the model: " ⧺ reason why)
+
+shared : Event × Model × (SpeechMessage → Task 𝟙) → Task 𝟙
+  Moved received _, model, tell  ⇒ ⇒ tell (Progressed model.slug (received * 100 / model.size))
+  _, _, _                        ⇒ ! ()
+
+address_of : Text × Model → Task Text ✗ Text needs Speaking
+  folder, model ⇒
+    is_local ← account_in folder ▷ (file ↦ at file "local" ≠ Null; ✗ _ ↦ False)
+    ⇒ is_local ▷ (True ↦ answer model.page; False ↦ referred model)
+
+referred : Model → Task Text ✗ Text needs Speaking
+  model ⇒
+    answer ← fetched_json ("https://cdn.artisan.st/refer/" ⧺ model.slug) []
+    ! text_at answer "url" ▷ (
+        Some url ↦ is_safe url ▷ (True ↦ url; False ✗ "The model's download address isn't safe.");
+        None     ✗ "The model's download address couldn't be read.")
+
+is_safe : Text → Bool
+  url ↦ starts_with url "https://" ∧ ¬ holds url "#" ∧ ¬ holds (host_in url) "@"
+
+host_in : Text → Text
+  url ↦ split url "/" ▷ (_ ∷ _ ∷ host ∷ _ ↦ host; _ ↦ "")
+
+removed : Text → Task 𝟙 ✗ Text needs remove
+  path ⇒ ⇒ path @ remove ▷ (✗ NoFile _ ↦ (); ✗ why ✗ reason why)
+
+test tags_in from "defaults read -g AppleLanguages"
+  "(\n    \"en-US\",\n    \"nb-NO\"\n)\n"  ↦ ["en-US", "nb-NO"]
+  ""  ↦ []
+
+test is_safe from "crates/editor-speech/src/download.rs, target"
+  "https://cdn.example/a.gguf?x=@"  ↦ True
+  "https://me@cdn.example/a"        ↦ False
+  "http://cdn.example/a"            ↦ False

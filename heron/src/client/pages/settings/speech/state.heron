@@ -1,0 +1,148 @@
+gives Speech ⊎, Facts ⊎, Standing ⊎, SpeechMessage ⊎, SpeechErrand ⊎, first, step, entered,
+    standing, is_eligible, tongue_guess
+
+use client/pages/settings/speech/models (Model, models, model_named)
+use client/pages/settings/speech/prediction (Evidence, language_in, predicted)
+use std/data/list (any, flat_map, numbered, unique_by)
+use std/data/map as map (Map, drop, empty, find, put)
+use std/format/json (Json)
+
+Facts         = Facts {
+    languages : List Text,
+    country : Maybe Text,
+    memory : Maybe ℤ,
+    space : Maybe ℤ,
+    installed : List Text}
+Status        = Arriving ℤ ⊎ Broken Text
+Standing      = Offered ⊎ Coming ℤ ⊎ Kept {is_aimed : Bool} ⊎ Failed Text
+Speech        = Speech {
+    facts : Maybe Facts,
+    guess : Maybe Text,
+    statuses : Map Text Status,
+    aimed : Maybe Text,
+    refused : List Text}
+SpeechMessage = Learnt Facts
+              ⊎ Using Text
+              ⊎ Progressed Text ℤ
+              ⊎ Fetched Text (Maybe Text)
+              ⊎ Approached Text
+              ⊎ Released Text
+              ⊎ Pressed {slug : Text, is_chosen : Bool}
+              ⊎ Gone {slug : Text, is_chosen : Bool, trouble : Maybe Text}
+SpeechErrand  = Survey ⊎ Fetch Text ⊎ Remove {slug : Text, is_chosen : Bool} ⊎ Prefer Text Json
+
+first : Speech = Speech None None empty None []
+
+model_key = "speech_model"
+
+entered : Speech → Speech × List SpeechErrand
+  speech ↦ (speech {aimed = None}, [Survey])
+
+standing : Speech × Model → Standing
+  speech, model ↦ find speech.statuses model.slug ▷ (
+      Some (Arriving percent) ↦ Coming percent;
+      Some (Broken why)       ↦ Failed why;
+      None                    ↦ is_installed speech model.slug ▷ (
+          True  ↦ Kept (speech.aimed = Some model.slug);
+          False ↦ Offered))
+
+is_installed : Speech × Text → Bool
+  speech, slug ↦ speech.facts ▷ (Some facts ↦ any facts.installed (one ↦ one = slug); None ↦ False)
+
+is_eligible : Speech × Model → Bool
+  speech, model ↦ find speech.statuses model.slug ≠ None
+      ∨ (speech.facts ▷ (
+          None       ↦ True;
+          Some facts ↦ holds_enough facts.memory model.size
+              ∧ (is_installed speech model.slug ∨ holds_enough facts.space model.size)))
+
+holds_enough : Maybe ℤ × ℤ → Bool
+  Some have, wanted  ↦ have ≥ wanted
+  None, _            ↦ True
+
+tongue_guess : Facts → Maybe Text
+  facts ↦ predicted
+      (map
+              (numbered
+                  (unique_by
+                      (flat_map facts.languages (tag ↦ language_in tag ▷ (
+                          Some language ↦ [language];
+                          None          ↦ [])))
+                      (language ↦ language)))
+              ((rank, language) ↦ Shown language rank)
+          ⧺ (facts.country ▷ (Some country ↦ [Located country]; None ↦ [])))
+
+step : Speech × SpeechMessage → Speech × List SpeechErrand
+  speech, Learnt facts              ↦ (speech {facts = Some facts, guess = tongue_guess facts}, [])
+  speech, Using slug                ↦
+      fetching speech slug ▷ ((next, errands) ↦ (next, errands ⧺ [Prefer model_key (Str slug)]))
+  speech, Progressed slug percent   ↦
+      (speech {statuses = put speech.statuses slug (Arriving percent)}, [])
+  speech, Fetched slug None         ↦
+      (with_installed (speech {statuses = drop speech.statuses slug}) slug, [Survey])
+  speech, Fetched slug (Some why)   ↦
+      (speech {statuses = put speech.statuses slug (Broken why)}, [Survey])
+  speech, Approached slug           ↦ (speech {aimed = Some slug}, [])
+  speech, Released slug             ↦
+      (speech {aimed = speech.aimed = Some slug ▷ (True ↦ None; False ↦ speech.aimed)}, [])
+  speech, Pressed slug is_chosen    ↦ speech.aimed = Some slug ▷ (
+      True  ↦ (
+          speech {aimed = None, refused = keep speech.refused (one ↦ one ≠ slug)},
+          [Remove slug is_chosen]);
+      False ↦ (speech {aimed = Some slug}, []))
+  speech, Gone slug is_chosen None  ↦ (
+      without_installed speech slug,
+      [Survey] ⧺ (is_chosen ▷ (True ↦ [Prefer model_key (Str "auto")]; False ↦ [])))
+  speech, Gone slug _ (Some _)      ↦ (speech {refused = slug ∷ speech.refused}, [])
+
+fetching : Speech × Text → Speech × List SpeechErrand
+  speech, slug ↦ model_named slug ▷ (
+      None       ↦ (speech, []);
+      Some model ↦ (is_eligible speech model, standing speech model) ▷ (
+          (False, _)    ↦ (speech, []);
+          (_, Coming _) ↦ (speech, []);
+          (_, Kept _)   ↦ (speech, []);
+          _             ↦
+              (speech {statuses = put speech.statuses slug (Arriving 0)}, [Fetch slug])))
+
+with_installed : Speech × Text → Speech
+  speech, slug ↦ speech.facts ▷ (
+      Some facts ↦ speech {facts = Some (facts {installed = slug ∷ facts.installed})};
+      None       ↦ speech)
+
+without_installed : Speech × Text → Speech
+  speech, slug ↦ speech.facts ▷ (
+      Some facts ↦
+          speech {facts = Some (facts {installed = keep facts.installed (one ↦ one ≠ slug)})};
+      None       ↦ speech)
+
+told : List SpeechMessage → Text
+  messages ↦ fold messages (first {facts = Some (Facts [] None None None ["parakeet-ultra"])}, [])
+          ((speech, made), message ↦
+              step speech message ▷ ((next, errands) ↦ (next, made ⧺ errands)))
+      ▷ ((speech, made) ↦
+          join
+              (map models (model ↦ standing speech model ▷ (
+                      Offered        ↦ "offered";
+                      Coming percent ↦ decimal percent;
+                      Kept True      ↦ "aimed";
+                      Kept False     ↦ "kept";
+                      Failed why     ↦ why))
+                  ⧺ map made (errand ↦ errand ▷ (
+                      Survey     ↦ "survey";
+                      Fetch _    ↦ "fetch";
+                      Remove _ _ ↦ "remove";
+                      Prefer _ _ ↦ "prefer")))
+              " ")
+
+test told from "crates/editor-settings/src/settings/downloads.rs"
+  [Using "whisper-large-v3-turbo", Progressed "whisper-large-v3-turbo" 40]  ↦
+      "offered kept 40 fetch prefer"
+  [Using "parakeet-ultra"]                 ↦ "offered kept offered prefer"
+  [
+      Using "cohere-transcribe-2.0-nano",
+      Fetched "cohere-transcribe-2.0-nano" (Some "offline"),
+      Using "cohere-transcribe-2.0-nano"]  ↦ "0 kept offered fetch prefer survey fetch prefer"
+  [Pressed "parakeet-ultra" True]          ↦ "offered aimed offered"
+  [Pressed "parakeet-ultra" True, Pressed "parakeet-ultra" True, Gone "parakeet-ultra" True None]  ↦
+      "offered offered offered remove survey prefer"

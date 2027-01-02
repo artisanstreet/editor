@@ -19,6 +19,7 @@ use client/pages/settings/places (
     Place, catalogue, label, hints, is_available, is_part_of_general, needs_forge, tools)
 use client/pages/settings/searching (Detail, Hit, Row, Body, Section, Source, search, section)
 use client/pages/settings/state (Form, SettingsState, SettingsMessage, open_form, place_in)
+use client/pages/settings/speech/view as speech
 use client/pages/settings/threads/view as threads
 use client/pages/settings/memories/view as memories
 use client/pages/settings/engines/view as engines
@@ -304,6 +305,7 @@ sections_of : Tones × State × Place → List (Section (Element Message))
   t, state, About           ↦ about.sections t state
   t, state, Browser         ↦ browsers.sections t state
   t, state, RemoteDesktops  ↦ desktops.sections t state
+  t, state, Speech          ↦ speech.sections t state
   t, state, Experiments     ↦ experiments.sections t state
   t, state, Appearance      ↦ [general.appearance t state]
   t, state, Streaming       ↦ [general.streaming t state]

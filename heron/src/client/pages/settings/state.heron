@@ -1,5 +1,5 @@
-gives SettingsState ⊎, SettingsMessage ⊎, SettingsErrand ⊎, Form ⊎, first, opened, step, rolled_up, place_in, runs_daemon, open_form,
-    holds_escape, awaits_folder
+gives SettingsState ⊎, SettingsMessage ⊎, SettingsErrand ⊎, Form ⊎, first, opened, step, rolled_up,
+    place_in, runs_daemon, open_form, holds_escape, awaits_folder
 
 use client/forge/book (Book)
 use api/change (Change)
@@ -19,6 +19,7 @@ use client/pages/settings/about/state as about
 use client/pages/settings/account/state as owner
 use client/pages/settings/servers/state as server
 use client/pages/settings/skills/state as skill
+use client/pages/settings/speech/state as voice
 use session (SystemAsk)
 use api/engine (EngineId)
 use client/pages/settings/requests (Request, Answer)
@@ -46,7 +47,8 @@ SettingsState   = SettingsState {
     browsing : browser.Browsing,
     about : about.About,
     account : owner.Account,
-    computers : machine.Machines}
+    computers : machine.Machines,
+    speech : voice.Speech}
 SettingsMessage = Left
                 ⊎ Backed
                 ⊎ Went Place
@@ -57,6 +59,7 @@ SettingsMessage = Left
                 ⊎ Setting Text Json
                 ⊎ Waved Text
                 ⊎ InDesktops desktop.DesktopsMessage
+                ⊎ InSpeech voice.SpeechMessage
                 ⊎ InArchive archives.ArchiveMessage
                 ⊎ InPrompt prompts.PromptMessage
                 ⊎ InMemories memory.MemoriesMessage
@@ -86,10 +89,12 @@ SettingsErrand  = Call Request
                 ⊎ SaveReport Text Text
                 ⊎ ForAccount owner.AccountErrand
                 ⊎ ForRoster computers.ComputersErrand
+                ⊎ ForSpeech voice.SpeechErrand
+                ⊎ SavePreference Text Json
 
-first : SettingsState = SettingsState General "" [] None None no_writes desktop.Resting archives.first prompts.first
-    memory.first skill.first server.first engine.first None browser.first about.first owner.first
-    machine.first
+first : SettingsState = SettingsState General "" [] None None no_writes desktop.Resting
+    archives.first prompts.first memory.first skill.first server.first engine.first None
+    browser.first about.first owner.first machine.first voice.first
 
 opened : SettingsState × Book → SettingsState × List SettingsErrand
   state, book ↦ entered (state {query = "", widened = [], menu = None}) state.place ▷ (done ↦
@@ -103,6 +108,7 @@ entered : SettingsState × Place → SettingsState × List SettingsErrand
   state, About         ↦ (state, [ReadBuild])
   state, Account       ↦ with_account state (owner.step state.account owner.Entering)
   state, Computers     ↦ with_account state (owner.step state.account owner.Entering)
+  state, Speech        ↦ with_speech state (voice.entered state.speech)
   state, _             ↦ (state, [])
 
 everywhere : SettingsState → SettingsState × List SettingsErrand
@@ -113,7 +119,8 @@ everywhere : SettingsState → SettingsState × List SettingsErrand
       ▷ ((next, more) ↦ (next, errands ⧺ more)))
 
 runs_daemon : SettingsState × Book → Bool
-  state, book ↦ book.is_reached ∧ shown state.writes book.settings "daemon_enabled" = Some (Flag True)
+  state, book ↦
+      book.is_reached ∧ shown state.writes book.settings "daemon_enabled" = Some (Flag True)
 
 place_in : SettingsState × Book → Place
   state, book ↦ is_available state.place (runs_daemon state book) ▷ (
@@ -137,6 +144,14 @@ with_skills : SettingsState × (skill.Skills × List Request) → SettingsState 
 with_account : SettingsState × (owner.Account × List owner.AccountErrand)
     → SettingsState × List SettingsErrand
   state, (account, errands) ↦ (state {account}, map errands (errand ↦ ForAccount errand))
+
+with_speech : SettingsState × (voice.Speech × List voice.SpeechErrand)
+    → SettingsState × List SettingsErrand
+  state, (speech, errands) ↦ (
+      state {speech},
+      map errands (errand ↦ errand ▷ (
+          voice.Prefer key value ↦ SavePreference key value;
+          other                  ↦ ForSpeech other)))
 
 with_machines : SettingsState × (machine.Machines × Maybe (Text × Text))
     → SettingsState × List SettingsErrand
@@ -231,8 +246,9 @@ step : SettingsState × Book × ℤ × SettingsMessage → SettingsState × List
       _        ↦ (next, errands)))
 
 taken : SettingsState × Book × ℤ × SettingsMessage → SettingsState × List SettingsErrand
-  state, _, _, Left                       ↦ (state {menu = None, told = None, mapping = desktop.Resting}, [])
-  state, _, _, InDesktops _ ↦ (state, [])
+  state, _, _, Left                       ↦
+      (state {menu = None, told = None, mapping = desktop.Resting}, [])
+  state, _, _, InDesktops _               ↦ (state, [])
   state, book, _, Backed                  ↦ backed state book
   state, _, _, Went place                 ↦ entered
       (state {
@@ -276,6 +292,7 @@ taken : SettingsState × Book × ℤ × SettingsMessage → SettingsState × Lis
       with_machines (state {menu = None}) (machine.step state.computers message)
   state, book, now, InRoster message      ↦
       with_roster state (computers.step state.computers.roster book now message)
+  state, _, _, InSpeech message           ↦ with_speech state (voice.step state.speech message)
   state, _, _, InAccount message          ↦ with_account state (owner.step state.account message)
   state, book, _, PairingCoded turn code  ↦
       (state {browsing = browser.coded state.browsing book.browsers turn code}, [])

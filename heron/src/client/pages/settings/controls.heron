@@ -1,5 +1,5 @@
-gives say, forge_value, is_switched, is_daemon, forge_switch, own_switch, own_select, own_select_in, select, control_width, select_by, problem, told_problem,
-    gear_of, unfolding
+gives say, option, forge_value, is_switched, is_daemon, forge_switch, own_switch, own_select,
+    own_select_in, select, control_width, select_by, problem, told_problem, gear_of, unfolding
 
 use api/setting (is_on, setting_named, switch_in)
 use client/icons as icons
@@ -40,8 +40,7 @@ is_daemon : State → Bool
   state ↦ runs_daemon state.pages.settings state.book
 
 own_switch : Tones × State × Text → Element Message
-  t, state, key ↦
-      switch t ("setting " ⧺ key) is_lit True (Preferring key (Flag (¬ is_lit)))
+  t, state, key ↦ switch t ("setting " ⧺ key) is_lit True (Preferring key (Flag (¬ is_lit)))
       where is_lit = is_preferred state.preferences key
 
 control_width = 148.0

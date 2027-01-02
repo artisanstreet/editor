@@ -1,8 +1,9 @@
 gives Weight ⊎, Face ⊎, title, about, note, label, faint, meta, muted, heading, tag, card, row,
     row_of, value_row, tiled_row, block, ruled, well, field, named_field, typed, switch, picker,
-    segments, worded_segments, button, icon_button, gear, actions, halves, stacked, menu, menu_line,
-    Line ⊎, trouble, callout, wait_bar, headed, tile, mono, edge_bands, badge, dimmed, apart,
-    form_block, text_area, footed, dialog, framed, otp, lettered
+    picker_with, segments, worded_segments, button, icon_button, inked_button, shaped, gear,
+    actions, halves, stacked, menu, menu_at, menu_line, Line ⊎, trouble, callout, wait_bar, headed,
+    tile, mono, edge_bands, badge, dimmed, apart, form_block, text_area, footed, dialog, framed,
+    otp, lettered
 
 use client/icons (icon)
 use client/menus (seams)
@@ -231,6 +232,10 @@ switch : Tones × Text × Bool × Bool × Message → Element Message
 
 picker : Tones × Text × F64 × Text × Bool × Message × List (Element Message) → Element Message
   t, key, width, shown, is_open, message, lines ↦
+      picker_with t key width shown is_open message (menu t (key ⧺ " choices") width 42.0 lines)
+
+picker_with : Tones × Text × F64 × Text × Bool × Message × Element Message → Element Message
+  t, key, width, shown, is_open, message, list ↦
       box (frame {width = Pixels width, height = Pixels 36.0, shrink = 0.0})
           ((pressing
                   (box
@@ -247,20 +252,18 @@ picker : Tones × Text × F64 × Text × Bool × Message × List (Element Messag
                           icon glyphs.chevron_down 13.0 (carve t).dim,
                           behind (edging t middle)])
                   message)
-                  {key = Some key, look = well t middle}
-              ∷ (is_open ▷ (True ↦ [menu t (key ⧺ " choices") width 42.0 lines]; False ↦ [])))
+                  {key = Some key, look = well t middle} ∷ (is_open ▷ (True ↦ [list]; False ↦ [])))
 
 most_menu = 288.0
 
 menu : Tones × Text × F64 × F64 × List (Element Message) → Element Message
-  t, key, width, down, lines ↦ (pressing
+  t, key, width, down, lines ↦ menu_at t key width (Sides Auto (Pixels down) none Auto) lines
+
+menu_at : Tones × Text × F64 × Sides × List (Element Message) → Element Message
+  t, key, width, place, lines ↦ (pressing
       (floating
           (box
-              (column {
-                  pinned = Some (Sides Auto (Pixels down) none Auto),
-                  width = Pixels width,
-                  padding = even 6.0,
-                  shrink = 0.0})
+              (column {pinned = Some place, width = Pixels width, padding = even 6.0, shrink = 0.0})
               [
                   (box (column {width = full, most_height = Pixels most_menu, clips = True}) lines)
                       {key = Some key, slides = Some (Slide False (_ ↦ []))},

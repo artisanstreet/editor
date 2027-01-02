@@ -58,6 +58,7 @@ configured : List (Text × places.Place) = [
     ("Memory", places.Memory),
     ("Skills and MCP servers", places.Skills),
     ("Remote Desktops", places.RemoteDesktops),
+    ("Speech", places.Speech),
     ("Browser", places.Browser)]
 
 settings : Detail = Keywords "Settings"
