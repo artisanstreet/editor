@@ -4,7 +4,8 @@ use api/message (QueuedChange, message_styles)
 use api/page (WorkSpan)
 use api/engine (EngineId, engine_name)
 use api/listing (ThreadsPage, listing_styles)
-use api/thread (Config, Thread, thread_styles)
+use api/inspector (inspector_from)
+use api/thread (Config, StoredItem, Thread, item_in, thread_styles)
 use client/album (Shot)
 use client/asking (Verdict, verdict_json)
 use client/drafts/kept (KeepErrand)
@@ -41,7 +42,9 @@ use text/spacing (trimmed)
 
 Errand = Load
        ⊎ Open Text
-       ⊎ Older {thread : Text, before : ℤ, count : ℤ}
+       ⊎ Older {thread : Text, inside : Maybe Text, before : ℤ, count : ℤ}
+       ⊎ Enter {thread : Text, agent : Text}
+       ⊎ Dwell Text
        ⊎ Fetch Text WorkSpan
        ⊎ Skim Text
        ⊎ Peruse Ref
@@ -95,7 +98,8 @@ Watch  = Watch {
     beat : Maybe (Running 𝟙),
     search : Maybe (Running 𝟙),
     rest : Maybe (Running 𝟙),
-    scout : Maybe (Running 𝟙)}
+    scout : Maybe (Running 𝟙),
+    dwell : Maybe (Running 𝟙)}
 
 silence = 35000
 
@@ -106,7 +110,7 @@ most_work = 200
 couriered : ∀ M. Text × Link × Mailbox Errand × Mailbox M × (News → M) × (PageMessage → M) → Task 𝟙
     needs Couriering
   folder, link, errands, news, told, paged ⇒
-    ⇒ tended (Post folder link news told paged) errands (Watch 0 None None None None None None)
+    ⇒ tended (Post folder link news told paged) errands (Watch 0 None None None None None None None)
 
 tended : ∀ M. Post M × Mailbox Errand × Watch → Task 𝟙 needs Couriering
   trust finishes
@@ -146,6 +150,10 @@ run_errand : ∀ M. Post M × Errand × Watch → Task Watch needs Couriering
     ← stopped watch.rest
     line ← start (rested desk key)
     ! watch {rest = Some line}
+  desk, Dwell key, watch ⇒
+    ← stopped watch.dwell
+    line ← start (dwelt desk key)
+    ! watch {dwell = Some line}
   desk, ForPage errand, watch ⇒
     _ ← start (turned_page desk errand)
     ! watch
@@ -200,6 +208,13 @@ threads_from : Json → Maybe (List Thread)
 
 listing_from : Json → ThreadsPage ✗ Unfit
   value ↦ decoded value shape listing_styles
+
+dwelling = 500
+
+dwelt : ∀ M. Post M × Text → Task 𝟙 needs Couriering
+  desk, key ⇒
+    ← dwelling @ sleep
+    ⇒ tell desk (Dwelt key)
 
 search_pause = 200
 
@@ -265,6 +280,33 @@ transcript_path : Text × Maybe ℤ × ℤ → Text
   thread, before, count ↦ "/threads/" ⧺ thread ⧺ "/transcript?compact=true&limit=" ⧺ decimal count
       ⧺ (before ▷ (Some at ↦ "&before=" ⧺ decimal at; None ↦ ""))
 
+agent_path : Text × Text × Maybe ℤ × ℤ → Text
+  thread, agent, before, count ↦ "/threads/" ⧺ thread ⧺ "/agents/" ⧺ agent
+      ⧺ "/items?compact=true&limit=" ⧺ decimal count
+      ⧺ (before ▷ (Some at ↦ "&before=" ⧺ decimal at; None ↦ ""))
+
+most_ancestors = 16
+
+lineage_of : Link × Text × Text × ℤ → Task (List StoredItem) ✗ Text needs Couriering
+  shrinks _, _, _, left ↦ left
+  _, _, _, 0                 ⇒ ✗ "This agent is nested too deep to show."
+  link, thread, agent, left  ⇒
+    value  ← asked link ("/items/" ⧺ agent)
+    item   = item_in value ▷ (found ↦ found; ✗ Unfit at why ✗ unfit at why)
+    chosen = item.parent_id ▷ (
+        Some parent ↦ lineage_of link thread parent (left - 1);
+        None        ↦ answer [])
+    above  ← chosen
+    ! above ⧺ [item]
+
+entered_by : Link × Text × Text → Task News ✗ Text needs Couriering
+  link, thread, agent ⇒
+    lineage ← lineage_of link thread agent most_ancestors
+    value   ← asked link (agent_path thread agent None page_size)
+    ! page_from value ▷ (
+        page             ↦ Entered thread agent lineage page;
+        ✗ Unfit path why ✗ unfit path why)
+
 queue_path : Text × Text → Text
   thread, item ↦ "/threads/" ⧺ thread ⧺ "/queue/" ⧺ item
 
@@ -278,15 +320,25 @@ answered : ∀ M. Post M × Errand → Task 𝟙 needs Couriering
     ⇒ done ▷ (Some news ↦ tell desk news; None ↦ answer ())
 
 carried : ∀ M. Post M × Errand → Task (Maybe News) ✗ Text needs Couriering
-  desk, Older thread before count ⇒
-    value ← asked desk.link (transcript_path thread (Some before) count)
+  desk, Enter thread agent ⇒
+    told ← entered_by desk.link thread agent
+        ▷ (✗ why ↦ Unentered thread agent ("Couldn't load this agent. " ⧺ why))
+    ! Some told
+  desk, Older thread inside before count ⇒
+    value ← asked desk.link (inside ▷ (
+        Some agent ↦ agent_path thread agent (Some before) count;
+        None       ↦ transcript_path thread (Some before) count))
     ! page_from value ▷ (page ↦ Some (Earlier thread page); ✗ Unfit path why ✗ unfit path why)
   desk, Fetch thread span ⇒
     value ← asked desk.link (work_path thread span)
     ! page_from value ▷ (page ↦ Some (Fetched thread span page); ✗ Unfit path why ✗ unfit path why)
   desk, Skim thread ⇒
-    value ← asked desk.link ("/threads/" ⧺ thread ⧺ "/inspector")
-    ! Some (Skimmed thread (markers_from value))
+    told ← asked desk.link ("/threads/" ⧺ thread ⧺ "/inspector") ▷ (
+        value ↦ inspector_from value ▷ (
+            summary          ↦ Skimmed thread (markers_from value) summary;
+            ✗ Unfit path why ↦ Unskimmed thread (unfit path why));
+        ✗ why ↦ Unskimmed thread ("Couldn't load thread details. " ⧺ why))
+    ! Some told
   desk, Peruse ref ⇒
     passage ← perused desk.link ref "" 0 ▷ (text ↦ Arrived text; ✗ _ ↦ Unavailable)
     ! Some (Learned ref.id passage)

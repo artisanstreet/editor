@@ -5,12 +5,13 @@ use api/engine (EngineId)
 use api/page (WorkSpan)
 use api/thread (Run, Continuation, StoredItem, Thread, is_live)
 use api/thread as api
-use client/forge/book (Page, page_rows, live_text, thought_key, status_key)
+use client/forge/book (Page, Inside, page_rows, live_text, thought_key, status_key)
 use client/talk/bulletins (Bulletin, Recovery, Ailment, notified, compaction_failed)
 use client/talk/requests (Permit, Exchange, permit_of, exchanges_of)
 use client/talk/deeds (Deed, deeds_in, told_deeds, shared_kind, doing)
 use content (Content, inline_text)
-use item (ImageSource, Kind, Status, Phase, NoticeKind, Sender, ServerOrigin)
+use item as said
+use item (Tool, Direction, ImageSource, Kind, Status, Phase, NoticeKind, Sender, ServerOrigin)
 use std/data/list (any, find_first, last, sorted_by)
 use std/data/map (Map, empty, find, has, put, values)
 use std/text/text (starts_with)
@@ -69,6 +70,52 @@ Setting = Setting {
     now : ℤ}
 
 rows_of : Thread × Page × Map Text Bool × ℤ → List Row
+  thread, page, unfolded, now ↦ page.inside ▷ (
+      Some inside ↦ rows_inside page inside unfolded now;
+      None        ↦ whole_rows thread page unfolded now)
+
+rows_inside : Page × Inside × Map Text Bool × ℤ → List Row
+  page, inside, unfolded, now ↦ last inside.lineage ▷ (
+      None       ↦ [];
+      Some agent ↦ spaced page.has_more
+          ([Placed None (Prompted (task_of agent) [] (Origin None False)) "task of the agent"]
+              ⧺ reverse (closed setting walked).placed ⧺ outcome_of agent items))
+      where items   = keep (map (page_rows page) (enlivened page)) (item ↦
+                concerns_agent inside.id item ∧ ¬ is_elsewhere item ∧ ¬ is_blank item),
+            setting =
+                Setting (map items (item ↦ item {run_id = None})) [] empty empty empty unfolded now,
+            walked  = fold setting.items (Pass [] None [] "" []) (pass, item ↦
+                walked_by setting pass item)
+
+concerns_agent : Text × StoredItem → Bool
+  agent, item ↦ item.parent_id = Some agent
+      ∨ (item.kind ▷ (Use {tool = AgentMessage _ target _ _ Sent} ↦ target = Some agent; _ ↦ False))
+
+task_of : StoredItem → Text
+  item ↦ item.kind ▷ (
+      Agent found ↦ found.prompt ▷ (Some prompt ↦ shown prompt; None ↦ described found);
+      _           ↦ "")
+
+described : said.Subagent → Text
+  found ↦ shown found.description ▷ (words ↦ is_sealed found words ▷ (
+      True  ↦ "[This message is encrypted.]";
+      False ↦ words = "" ▷ (True ↦ "Task message not provided by the engine."; False ↦ words)))
+
+is_sealed : said.Subagent × Text → Bool
+  found, words ↦ found.name ▷ (
+      Some name ↦ name = words ∧ (name = "/root" ∨ starts_with name "/root/");
+      None      ↦ False)
+
+outcome_of : StoredItem × List StoredItem → List Placed
+  item, items ↦ (item.status, item.kind) ▷ (
+      (Running, _)     ↦
+          [Placed None (Waiting (doing items ▷ (Some words ↦ words; None ↦ "Thinking"))) "status"];
+      (_, Agent found) ↦ found.result ▷ (
+          Some result ↦ [Placed None (Replied (shown result)) "result of the agent"];
+          None        ↦ []);
+      _                ↦ [])
+
+whole_rows : Thread × Page × Map Text Bool × ℤ → List Row
   thread, page, unfolded, now ↦ spaced page.has_more (reverse (closed setting walked).placed)
       where setting = setting_of thread page unfolded now,
             walked  = ended setting page (ordered page)
@@ -76,7 +123,8 @@ rows_of : Thread × Page × Map Text Bool × ℤ → List Row
                     walked_by setting pass item))
 
 missing_work : Thread × Page × Map Text Bool → List WorkSpan
-  thread, page, unfolded ↦ setting_of thread page unfolded 0 ▷ (setting ↦ keep page.work (span ↦
+  _, page, _              ↦ []   when page.inside ≠ None
+  thread, page, unfolded  ↦ setting_of thread page unfolded 0 ▷ (setting ↦ keep page.work (span ↦
       span.run_id ▷ (Some run ↦ is_open setting (Some (root_of setting.roots run)); None ↦ False)))
 
 ordered : Page → List Run

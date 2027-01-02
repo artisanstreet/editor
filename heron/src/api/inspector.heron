@@ -1,6 +1,6 @@
 gives InspectorSummary ⊎, OutlineEntry ⊎, ThreadGoal ⊎, GoalState ⊎, goal_state, Questionnaire ⊎,
     InspectorTerminal ⊎, InspectorWorkflow ⊎, InspectorAgent ⊎, Control ⊎, control_from, agent_from,
-    inspector_json, goal_json
+    inspector_json, inspector_from, goal_json
 
 use std/format/json (Json)
 use api/change (EditTotals, change_styles)
@@ -87,6 +87,9 @@ agent_from : Text → InspectorAgent ✗ Unfit
 
 inspector_json : InspectorSummary → Json
   summary ↦ encoded summary shape inspector_styles
+
+inspector_from : Json → InspectorSummary ✗ Unfit
+  value ↦ decoded value shape inspector_styles
 
 goal_json : ThreadGoal → Json
   goal ↦ encoded goal shape inspector_styles

@@ -1,0 +1,144 @@
+gives command_label, emblem, opening, status_ink, key_row, item_row, label, trailing, hinted, dot,
+    away, rule, heading, glyph, struck_label
+
+use client/icons (icon)
+use client/menus (seams)
+use client/overview/hints (Hint)
+use client/parts (behind, column, full, growing, none, pressing, same)
+use client/shapes (pane)
+use client/state (State, Message)
+use client/theme (Tones, white)
+use client/words as words
+use api/engine (EngineId)
+use api/inspector (InspectorAgent, InspectorTerminal)
+use client/icons as icons
+use client/models/menu (mark)
+use client/overview/agents (Target)
+use client/overview/progress (first_line)
+use colour (Colour)
+use content (Content)
+use item (Status)
+use element (Element, Lettering, Look, Mark, Paint, Tall, forever, look, box, phrase)
+use flex (Pack)
+use geometry (Rect)
+use layout (Align, Length, Sides, frame)
+use std/number/elementary (cos)
+use text/paragraph (Flowing)
+use vector/drawing (Drawing, Inking)
+use vector/path (Command)
+
+key_row : List (Element Message) → Element Message
+  children ↦ box
+      (frame {
+          width = full,
+          height = Pixels 32.0,
+          shrink = 0.0,
+          align = Centred,
+          gap = Pixels 8.0,
+          padding = Sides (Pixels 12.0) none (Pixels 12.0) none})
+      children
+
+item_row : Tones × F64 × List (Element Message) × Message → Element Message
+  t, inset, children, message ↦ (pressing
+      (box
+          (frame {
+              width = full,
+              height = Pixels 36.0,
+              shrink = 0.0,
+              align = Centred,
+              gap = Pixels 8.0,
+              padding = Sides (Pixels inset) none (Pixels inset) none})
+          children)
+      message)
+      {look = (touch ↦ look {face = touch.hovered ▷ (True ↦ Some (pane t 4.4); False ↦ None)})}
+
+glyph : Tones × Drawing → Element Message
+  t, drawing ↦ icon drawing 16.0 t.muted
+
+label : Text × Colour → Element Message
+  text, ink ↦ phrase text ((words.within words.label ink) {flowing = Some Trimmed})
+
+trailing : Text × Colour → Element Message
+  text, ink ↦ box (growing {pack = AtEnd}) [label text ink]
+
+struck_label : Tones × Text × Lettering × Bool → Element Message
+  t, text, lettering, is_struck ↦ box growing [box (frame {least_width = none})
+      (phrase text (lettering {flowing = Some Trimmed})
+          ∷ (is_struck ▷ (
+              True  ↦
+                  [behind (width, _ ↦ [Traced (line_through width) (Filled False) (Solid white)])];
+              False ↦ [])))]
+
+line_through : F64 → List Command
+  width ↦ [Move (0.0, 10.89), Line (width, 10.89), Line (width, 11.89), Line (0.0, 11.89), Close]
+
+heading : Tones × Text → Element Message
+  t, title ↦ box
+      (frame {
+          width = full,
+          height = Pixels 46.0,
+          shrink = 0.0,
+          align = Trailing,
+          padding = Sides (Pixels 12.0) none (Pixels 12.0) none})
+      [phrase title ((words.within words.heading t.text) {flowing = Some Trimmed})]
+
+rule : Tones × F64 → Element Message
+  t, bleed ↦ box
+      (column {
+          shrink = 0.0,
+          margin = Sides (Pixels (0.0 - bleed)) none (Pixels (0.0 - bleed)) none,
+          padding = Sides none (Pixels 4.0) none (Pixels 4.0)})
+      [seams t]
+
+dot : Colour × Bool → Element Message
+  ink, is_pulsing ↦ box
+      (frame {
+          width = Pixels 16.0,
+          height = Pixels 16.0,
+          shrink = 0.0,
+          align = Centred,
+          pack = AtMiddle})
+      [(box (frame {width = Pixels 6.0, height = Pixels 6.0, shrink = 0.0}) []) {
+          lives = is_pulsing ▷ (True ↦ forever; False ↦ 0.0),
+          look = (touch ↦ look {
+              fill = Some (Solid ink),
+              radii = same 3.0,
+              opacity = is_pulsing ▷ (True ↦ pulse touch.age; False ↦ 1.0)})}]
+
+pulse : F64 → F64
+  age ↦ 0.7 + 0.3 * cos (age * 6.283185307179586 / 1.6)
+
+away : State × Element Message → Element Message
+  state, element ↦ state.hint ▷ (Away ↦ element; _ ↦ element {entered = Some (Pointed None)})
+
+hinted : Element Message × Text → Element Message
+  element, key ↦ element {entered = Some (Pointed (Some key))}
+
+emblem : Tones × InspectorAgent → Element Message
+  t, agent ↦ agent.engine ▷ (Some engine ↦ muted_mark t engine; None ↦ glyph t icons.bot_id)
+
+muted_mark : Tones × EngineId → Element Message
+  t, Codex   ↦ glyph t icons.openai
+  t, engine  ↦ mark t engine 16.0
+
+status_ink : Tones × Status → Colour
+  t, Running       ↦ t.text
+  t, AwaitingUser  ↦ t.text
+  t, Done          ↦ t.unread
+  t, Failed        ↦ t.failing
+  t, _             ↦ t.muted
+
+opening : Target → Message
+  Inhouse agent       ↦ WentInside (Some agent)
+  Elsewhere thread _  ↦ Picked thread
+
+command_label : Tones × InspectorTerminal → Element Message
+  t, terminal ↦ phrase
+      (terminal.command ▷ (
+          Inline text   ↦ or_shell (first_line text);
+          Elided text _ ↦ or_shell (first_line text);
+          Stored _      ↦ "Stored shell command"))
+      ((words.within words.code t.text) {tall = Some (Points 20.0), flowing = Some Trimmed})
+
+or_shell : Text → Text
+  line ↦ line = "" ▷ (True ↦ "Shell"; False ↦ line)

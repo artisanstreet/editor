@@ -1,0 +1,101 @@
+gives Stage ⊎, Step ⊎, Section ⊎, sections, goal_title, first_line
+
+use api/inspector (InspectorSummary, InspectorWorkflow, ThreadGoal, GoalState)
+use content (Content, Rows)
+use item (PlanStep, StepStatus, Progress, Phased, Worker, WorkerState)
+use std/data/list (any, find_first, flat_map)
+use std/text/text (lines)
+use text/spacing (trimmed)
+
+Stage   = Plain ⊎ Pending ⊎ Ongoing ⊎ Finished ⊎ Broken ⊎ Dropped
+Step    = Step {text : Text, mark : Stage, is_nested : Bool, hint : Maybe (Text × Text)}
+Section = Section {key : Text, title : Text, steps : List Step}
+
+plain_step : Text × Stage → Step
+  text, mark ↦ Step text mark False None
+
+sections : InspectorSummary → List Section
+  summary ↦ (summary.goal ▷ (Some goal ↦ [goal_section goal]; None ↦ [])) ⧺ checklist summary.plan
+      ⧺ map summary.workflows workflow_section
+
+goal_section : ThreadGoal → Section
+  goal ↦ Section "goal" "Goal" [Step summary Plain False (Some (goal_title goal.state, objective))]
+      where summary   = first_line goal.summary,
+            objective = goal.objective ▷ (
+                Inline text ↦ trimmed text ▷ ("" ↦ summary; words ↦ words);
+                _           ↦ summary)
+
+first_line : Text → Text
+  text ↦ find_first (lines text) (line ↦ trimmed line ≠ "") ▷ (Some line ↦ trimmed line; None ↦ "")
+
+goal_title : GoalState → Text
+  Active         ↦ "Goal"
+  Paused         ↦ "Paused goal"
+  Blocked        ↦ "Blocked goal"
+  UsageLimited   ↦ "Goal waiting for usage"
+  BudgetLimited  ↦ "Goal out of budget"
+
+checklist : Rows PlanStep → List Section
+  Rows []             ↦ []
+  Rows steps          ↦ [Section "checklist" "Checklist" (map steps plan_step)]
+  StoredRows _ count  ↦
+      [Section "checklist" "Checklist" [plain_step (decimal count ⧺ " steps") Pending]]
+
+plan_step : PlanStep → Step
+  PlanStep text status ↦ plain_step
+      (text ▷ (
+          Inline words   ↦ trimmed words;
+          Elided words _ ↦ trimmed words;
+          Stored _       ↦ "A long step"))
+      (status ▷ (
+          StepPending    ↦ Pending;
+          StepInProgress ↦ Ongoing;
+          StepDone       ↦ Finished;
+          StepCancelled  ↦ Dropped))
+
+workflow_section : InspectorWorkflow → Section
+  workflow ↦ Section ("workflow " ⧺ workflow.id)
+      (workflow.name ▷ (Some name ↦ name; None ↦ "Workflow"))
+      (workflow.progress ▷ (
+          Some progress ↦ workflow_steps progress;
+          None          ↦ [plain_step "Starting" Ongoing]))
+
+workflow_steps : Progress → List Step
+  Progress phases unphased ↦ flat_map phases phase_steps ⧺ map unphased worker_step
+
+phase_steps : Phased → List Step
+  Phased title workers ↦ plain_step title mark
+      ∷ (mark = Ongoing ∨ mark = Broken ▷ (
+          True  ↦ map workers (worker ↦ (worker_step worker) {is_nested = True});
+          False ↦ []))
+      where mark = phase_mark workers
+
+worker_step : Worker → Step
+  Worker label state ↦ plain_step label (state ▷ (
+      WorkerQueued    ↦ Pending;
+      WorkerRunning   ↦ Ongoing;
+      WorkerDone      ↦ Finished;
+      WorkerFailed    ↦ Broken;
+      WorkerCancelled ↦ Dropped))
+
+phase_mark : List Worker → Stage
+  []       ↦ Pending
+  workers  ↦ is_any workers WorkerRunning ∨ is_any workers WorkerQueued ▷ (
+      True  ↦ Ongoing;
+      False ↦ is_any workers WorkerFailed ▷ (
+          True  ↦ Broken;
+          False ↦ is_any workers WorkerDone ▷ (True ↦ Finished; False ↦ Dropped)))
+
+is_any : List Worker × WorkerState → Bool
+  workers, state ↦ any workers (worker ↦ worker.state = state)
+
+marked : List WorkerState → List Stage
+  states ↦ map (phase_steps (Phased "Check" (map states (state ↦ Worker "one" state)))) (step ↦
+      step.mark)
+
+test marked from "editor-aqua src/frame/overview/progress.rs, phase_mark and workflow_steps"
+  []                             ↦ [Pending]
+  [WorkerDone, WorkerRunning]    ↦ [Ongoing, Finished, Ongoing]
+  [WorkerDone, WorkerFailed]     ↦ [Broken, Finished, Broken]
+  [WorkerDone, WorkerCancelled]  ↦ [Finished]
+  [WorkerCancelled]              ↦ [Dropped]

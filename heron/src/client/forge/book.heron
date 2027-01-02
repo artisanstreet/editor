@@ -1,7 +1,7 @@
-gives Book ⊎, Page ⊎, News ⊎, Standing ⊎, no_book, book_from, page_from, envelope_from, heard,
-    turned_to, is_running, sections, all_sections, is_settled, standing, page_rows, first_position,
-    live_text, thought_key, status_key, sent_from_here, taken_back, queued_in, can_queue,
-    can_continue, is_interrupting
+gives Book ⊎, Page ⊎, Inside ⊎, stepped_inside, on_page, News ⊎, Standing ⊎, no_book, book_from,
+    page_from, envelope_from, heard, turned_to, is_running, sections, all_sections, is_settled,
+    standing, page_rows, first_position, live_text, thought_key, status_key, sent_from_here,
+    taken_back, queued_in, can_queue, can_continue, is_interrupting
 
 use client/enclosures (Load)
 use api/change (Change, Envelope, LiveTarget, change_styles)
@@ -22,6 +22,9 @@ use client/models/offers (Offer, Saved, no_saved, offers_from, saved_from)
 use client/models/options (with_member)
 use client/mentions/catalog (Tools)
 use client/talk/outline (Marker)
+use client/overview/details (Details, no_details, arrived, refused)
+use api/inspector (InspectorSummary)
+use event (Usage)
 use client/talk/passages (Passage, completed, kept_live)
 use content (inline_text)
 use item (Kind, Status)
@@ -63,13 +66,20 @@ Page     = Page {
     outline : List Marker,
     passages : Map Text Passage,
     has_more : Bool,
-    is_loaded : Bool}
+    is_loaded : Bool,
+    details : Details,
+    inside : Maybe Inside}
+Inside   = Inside {id : Text, lineage : List StoredItem}
 Standing = Asking ⊎ Working ⊎ Parked ⊎ Idle ⊎ Unread ⊎ Broken
 News     = Loaded Book
          ⊎ Opened Text ItemsPage
          ⊎ Earlier Text ItemsPage
          ⊎ Fetched Text WorkSpan ItemsPage
-         ⊎ Skimmed Text (List Marker)
+         ⊎ Skimmed {thread : Text, outline : List Marker, summary : InspectorSummary}
+         ⊎ Unskimmed {thread : Text, why : Text}
+         ⊎ Entered {thread : Text, agent : Text, lineage : List StoredItem, page : ItemsPage}
+         ⊎ Unentered {thread : Text, agent : Text, why : Text}
+         ⊎ Dwelt Text
          ⊎ Learned Text Passage
          ⊎ Came Envelope
          ⊎ Surveyed (List Offer) (List EngineCard) (List Metered)
@@ -169,7 +179,8 @@ with_run : Map Text Run × Run → Map Text Run
       None      ↦ put runs run.thread_id run)
 
 turned_to : Book × Text → Book
-  book, thread ↦ book {page = Some (Page thread empty empty empty [] [] empty False False)}
+  book, thread ↦
+      book {page = Some (Page thread empty empty empty [] [] empty False False no_details None)}
 
 heard : Book × News → Book
   book, news ↦ told book news ▷ (next ↦ next.sent = [] ▷ (True ↦ next; False ↦ confirmed next news))
@@ -216,28 +227,49 @@ taken_back : Book × Text → Book
 
 told : Book × News → Book
   book, news ↦ news ▷ (
-      Loaded fresh                    ↦ fresh {
+      Loaded fresh                      ↦ fresh {
           page = book.page,
           computer = book.computer,
           sent = book.sent,
           hints = book.hints};
-      Opened thread page              ↦ on_page book thread (p ↦
-          (filled (p {items = empty, work = [], passages = kept_passages p.passages}) page) {
-              has_more = page.more,
-              is_loaded = True});
-      Earlier thread page             ↦
+      Opened thread page                ↦ on_page book thread (p ↦ p.inside = None ▷ (
+          True  ↦ refilled p page;
+          False ↦ p));
+      Entered thread agent lineage page ↦ on_page book thread (p ↦ is_inside p agent ▷ (
+          True  ↦ (refilled p page) {inside = Some (Inside agent lineage)};
+          False ↦ p));
+      Earlier thread page               ↦
           on_page book thread (p ↦ (filled p page) {has_more = page.more});
-      Fetched thread span page        ↦ on_page book thread (p ↦
+      Fetched thread span page          ↦ on_page book thread (p ↦
           filled (p {work = keep p.work (other ↦ other.first ≠ span.first)}) page);
-      Skimmed thread outline          ↦ on_page book thread (p ↦ p {outline});
-      Learned id passage              ↦ book {page = learned book.page id passage};
-      Surveyed offers engines metered ↦ book {offers, engines, metered};
-      Parted _                        ↦ book {is_reached = False};
-      Rejoined                        ↦ book {is_reached = True};
-      Met computer                    ↦ book {computer};
-      Came envelope                   ↦
+      Skimmed thread outline summary    ↦
+          on_page book thread (p ↦ p {outline, details = arrived p.details summary});
+      Unskimmed thread why              ↦
+          on_page book thread (p ↦ p {details = refused p.details why});
+      Learned id passage                ↦ book {page = learned book.page id passage};
+      Surveyed offers engines metered   ↦ book {offers, engines, metered};
+      Parted _                          ↦ book {is_reached = False};
+      Rejoined                          ↦ book {is_reached = True};
+      Met computer                      ↦ book {computer};
+      Came envelope                     ↦
           changed (book {head = envelope.seq ▷ (Some seq ↦ seq; None ↦ book.head)}) envelope.change;
-      _                               ↦ book)
+      _                                 ↦ book)
+
+refilled : Page × ItemsPage → Page
+  page, fresh ↦ (filled (page {items = empty, work = [], passages = kept_passages page.passages})
+      fresh)
+      {has_more = fresh.more, is_loaded = True}
+
+is_inside : Page × Text → Bool
+  page, agent ↦ page.inside ▷ (Some inside ↦ inside.id = agent; None ↦ False)
+
+stepped_inside : Book × Text × Maybe Text → Book
+  book, thread, agent ↦ on_page book thread (page ↦ page {
+      items = empty,
+      work = [],
+      has_more = False,
+      is_loaded = False,
+      inside = agent ▷ (Some id ↦ Some (Inside id []); None ↦ None)})
 
 learned : Maybe Page × Text × Passage → Maybe Page
   None, _, _              ↦ None
@@ -266,6 +298,13 @@ with_item : Page × StoredItem → Page
       None      ↦ next)
       where next = page {
                 items = put page.items item.position item,
+                inside = page.inside ▷ (
+                    Some inside ↦ Some
+                        (inside {
+                            lineage = map inside.lineage (kept ↦ kept.id = item.id ▷ (
+                                True  ↦ item;
+                                False ↦ kept))});
+                    None        ↦ None),
                 passages = kept_live page.passages item (find page.live item.id),
                 live = item.status = Running ▷ (
                     True  ↦ page.live;
@@ -295,6 +334,9 @@ changed : Book × Change → Book
           run.thread_id
           (page ↦ (is_live run ▷ (True ↦ page; False ↦ page {live = empty})) {
               runs = put page.runs run.id run});
+      RunUsage run thread usage             ↦ on_page
+          (book {runs = with_usage book.runs thread run usage}) thread
+          (page ↦ page {runs = with_usage page.runs run run usage});
       Live thread target text is_appended _ ↦ live_key target ▷ (
           Some key ↦ on_page book thread (page ↦ page {
               live = put page.live key (is_appended ▷ (
@@ -313,6 +355,11 @@ changed : Book × Change → Book
               old.engine = fresh.engine ▷ (True ↦ fresh; False ↦ old)))};
       BrowsersChanged now _                 ↦ book {browsers = browsers_from now};
       _ ↦ book)
+
+with_usage : Map Text Run × Text × Text × Usage → Map Text Run
+  runs, key, id, usage ↦ find runs key ▷ (
+      Some run ↦ run.id = id ▷ (True ↦ put runs key (run {usage}); False ↦ runs);
+      None     ↦ runs)
 
 with_settings : Book × Json → Book
   book, settings ↦ book {settings, saved = saved_from settings}

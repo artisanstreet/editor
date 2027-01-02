@@ -1,12 +1,12 @@
-gives mode_here, State ⊎, Place ⊎, Menu ⊎, Naming ⊎, Message ⊎, first, step, thread_here,
-    draft_here, config_here, project_here, enclosed_here, is_busy, asks_here, asked_here, sheet_of,
-    is_reachable, markers_here, reading_mark, shown_home, queue_here, queues_here, interrupts_here,
-    resumes_here, is_sending, hint_here, Reveal ⊎, Mention ⊎, MentionAct ⊎, mentions_here,
-    caret_put, vocabulary, palette_entries
+gives Panel ⊎, inside_here, mode_here, State ⊎, Place ⊎, Menu ⊎, Naming ⊎, Message ⊎, first, step,
+    thread_here, draft_here, config_here, project_here, enclosed_here, is_busy, asks_here,
+    asked_here, sheet_of, is_reachable, markers_here, reading_mark, shown_home, queue_here,
+    queues_here, interrupts_here, resumes_here, is_sending, hint_here, Reveal ⊎, Mention ⊎,
+    MentionAct ⊎, mentions_here, caret_put, vocabulary, palette_entries
 
 use api/change (Change, Envelope)
 use api/engine (EngineId)
-use api/thread (Config, Queued, Thread, is_unread)
+use api/thread (Config, Queued, Thread, is_live, is_unread)
 use client/album (Album, Shot, no_album, awaiting, developed, known_as)
 use client/forge/pictures (picture_key)
 use client/talk/shots (keys_of, thumb_edge)
@@ -21,11 +21,15 @@ use client/drafts/kept as shelf
 use client/drafts/kept (Kept, KeepErrand, nothing_kept, at_hand, contents_at)
 use client/drafts/shelf (ShelfNews)
 use client/drafts/submission (Outgoing, Goal, Timing, Parcel, parcel_from, item_from, thread_from)
+use client/forge/book as books
 use client/forge/book (
-    Book, News, no_book, heard, turned_to, is_running, page_rows, first_position, sent_from_here,
-    taken_back, queued_in, can_queue, can_continue, is_interrupting)
+    Book, News, no_book, stepped_inside, heard, turned_to, is_running, page_rows, first_position,
+    sent_from_here, taken_back, queued_in, can_queue, can_continue, is_interrupting)
 use element (Drag)
 use client/finding (Hit)
+use client/overview/concerns (concerns)
+use client/overview/details as detailing
+use client/overview/hints (Hint, pointed, dwelt)
 use client/owner (Owner, nobody)
 use client/pages/pages as pages
 use client/pages/settings/places as places
@@ -115,7 +119,11 @@ State      = State {
     is_parted : Bool,
     sidebar : Sidebar,
     trail : List Place,
-    composer_height : F64}
+    composer_height : F64,
+    spread : F64 × F64,
+    panel : Panel,
+    hint : Hint}
+Panel      = Outlined ⊎ Inspected
 Reveal     = ToSection ⊎ JustSeen
 Mention    = Mention {
     field : Text,
@@ -190,6 +198,11 @@ Message    = Heard News
            ⊎ Redeveloped Text
            ⊎ Zoned Zone
            ⊎ Composed F64
+           ⊎ Spread (F64 × F64)
+           ⊎ PanelTurned
+           ⊎ Pointed (Maybe Text)
+           ⊎ WentInside (Maybe Text)
+           ⊎ Rechecked
            ⊎ Attaching
            ⊎ Enclosing (List Origin)
            ⊎ Removed ℤ
@@ -201,6 +214,7 @@ no_mention : Mention = Mention "" None None 0 ToSection 0 None None
 first : State = State True nobody (Obj []) no_book Starting empty nothing_kept empty None Shut empty
     empty empty None False None 0 "" [] None pages.first False 0 None None None no_album None empty
     0 utc [] no_lineup None no_tools None no_mention False False (folds.unfolded 1518.0) [] 0.0
+    (0.0, 0.0) Outlined Away
 
 visited : State × Page → State × List Errand
   state, page ↦ paged (state {menu = Shut}) (pages.opened state.pages state.book page)
@@ -455,6 +469,10 @@ goes_on_writing : State × Message → Bool
       Composed _     ↦ state.is_writing;
       Stood _        ↦ state.is_writing;
       Mentioned _    ↦ state.is_writing;
+      Spread _       ↦ state.is_writing;
+      Pointed _      ↦ state.is_writing;
+      Folding _      ↦ state.is_writing;
+      Beating _      ↦ state.is_writing;
       Shelf _        ↦ state.is_writing;
       Submitted      ↦ True;
       LinedUp        ↦ True;
@@ -616,6 +634,15 @@ taken : State × Message → State × List Errand
   state, Untroubled             ↦ (state {trouble = None}, [])
   state, Zoned zone             ↦ (state {zone}, [])
   state, Composed height        ↦ (state {composer_height = height}, [])
+  state, Spread size            ↦ (state {spread = size}, [])
+  state, PanelTurned            ↦ (
+      state {panel = state.panel = Outlined ▷ (True ↦ Inspected; False ↦ Outlined), hint = Away},
+      [])
+  state, Pointed key            ↦ pointed state.hint key ▷ ((hint, due) ↦ (
+      state {hint},
+      due ▷ (Some next ↦ [Dwell next]; None ↦ [])))
+  state, WentInside agent       ↦ went_inside state agent
+  state, Rechecked              ↦ skimmed_again state
   state, Attaching              ↦ (state, [PickAttachments])
   state, Enclosing origins      ↦ enclosing state origins
   state, Removed id             ↦
@@ -753,7 +780,7 @@ chased : State → State × List Errand
       (Some (Aim position call False), Some page) ↦ chase page state.reaching position ▷ (
           Landed         ↦ (state {sought = Some (Aim position call True)}, []);
           Coming         ↦ (state, []);
-          Further before ↦ (state {reaching = True}, [Older page.thread before longest_page]));
+          Further before ↦ (state {reaching = True}, [Older page.thread None before longest_page]));
       _ ↦ (state, []))
 
 markers_here : State → List Marker
@@ -839,11 +866,37 @@ reached : State → State × List Errand
   state ↦ is_reachable state ▷ (
       False ↦ (state, []);
       True  ↦ (state.book.page ▷ (
-              Some page ↦ (first_position page, page.thread);
-              None      ↦ (None, "")))
+              Some page ↦ (first_position page, page.thread, inside_id page);
+              None      ↦ (None, "", None)))
           ▷ (
-              (Some before, thread) ↦ (state {reaching = True}, [Older thread before page_size]);
-              _                     ↦ (state, [])))
+              (Some before, thread, inside) ↦
+                  (state {reaching = True}, [Older thread inside before page_size]);
+              _                             ↦ (state, [])))
+
+inside_id : books.Page → Maybe Text
+  page ↦ page.inside ▷ (Some inside ↦ Some inside.id; None ↦ None)
+
+inside_here : State → Maybe Text
+  state ↦ state.book.page ▷ (Some page ↦ inside_id page; None ↦ None)
+
+went_inside : State × Maybe Text → State × List Errand
+  state, agent ↦ state.place ▷ (
+      Reading thread ↦ inside_here state = agent ▷ (
+          True  ↦ (state, []);
+          False ↦ (
+              state {
+                  book = stepped_inside state.book thread agent,
+                  menu = Shut,
+                  hint = Away,
+                  reaching = False,
+                  sought = None,
+                  trouble = None},
+              reading_errands thread agent));
+      _              ↦ (state, []))
+
+reading_errands : Text × Maybe Text → List Errand
+  thread, Some agent  ↦ [Enter thread agent]
+  thread, None        ↦ [Open thread]
 
 is_reachable : State → Bool
   state ↦ ¬ state.reaching ∧ (state.book.page ▷ (Some page ↦ page.has_more; None ↦ False))
@@ -1142,21 +1195,29 @@ told : State × News → State × List Errand
   state, Struck now                  ↦ paced (state {now})
   state, Came (Envelope _ _ Reset)   ↦ (
       state,
-      Load ∷ (state.place ▷ (Reading thread ↦ [Open thread]; _ ↦ [])))
+      Load ∷ (state.place ▷ (Reading thread ↦ reading_errands thread (inside_here state); _ ↦ [])))
   state, Came (Envelope _ _ change)  ↦ change ▷ (
       ThreadSaved _         ↦ (state, seen state);
-      ItemSaved item        ↦ (
-          state,
-          opens_turn item ∧ state.place = Reading item.thread_id ▷ (
-              True  ↦ skims state;
-              False ↦ []));
+      ItemSaved _           ↦ restudied state change;
+      ItemState _ _ _ _     ↦ restudied state change;
+      RunSaved run          ↦ restudied state change ▷ ((next, errands) ↦ (
+          next,
+          errands ⧺ (is_live run ▷ (True ↦ []; False ↦ grounds next run.thread_id))));
       SettingSaved key _    ↦ paged state (pages.stirred state.pages state.book state.now key);
       EngineInstall _ _ _   ↦ renewed state ▷ ((next, errands) ↦ (next, Survey ∷ errands));
       EngineDiscovery _ _ _ ↦ (state, [Survey]);
       EngineSignIn _ _ _    ↦ (state, [Survey]);
       _                     ↦ (state, []))
   state, Opened _ _                  ↦
-      chased state ▷ ((next, errands) ↦ (next, seen next ⧺ fetches next ⧺ skims next ⧺ errands))
+      chased state ▷ ((next, errands) ↦
+      skimmed_again next ▷ ((last, more) ↦ (last, seen last ⧺ fetches last ⧺ more ⧺ errands)))
+  state, Entered _ _ _ _             ↦ skimmed_again state
+  state, Unentered thread agent why  ↦ inside_here state = Some agent ▷ (
+      True  ↦ went_inside state None ▷ ((next, errands) ↦ (next {trouble = Some why}, errands));
+      False ↦ (state, []))
+  state, Skimmed thread _ _          ↦ skim_over state thread
+  state, Unskimmed thread _          ↦ skim_over state thread
+  state, Dwelt key                   ↦ (state {hint = dwelt state.hint key}, [])
   state, Earlier _ _                 ↦
       chased (state {reaching = False}) ▷ ((next, errands) ↦ (next, fetches next ⧺ errands))
   state, Fetched _ _ page            ↦ page.items ▷ ([] ↦ (state, []); _ ↦ fetching state)
@@ -1177,8 +1238,31 @@ fetches : State → List Errand
           map (missing_work thread page state.unfolded) (span ↦ Fetch thread.id span);
       _                        ↦ [])
 
-skims : State → List Errand
-  state ↦ state.place ▷ (Reading thread ↦ [Skim thread]; _ ↦ [])
+skimmed_again : State → State × List Errand
+  state ↦ (state.book.page, state.place) ▷ (
+      (Some page, Reading thread) ↦ detailing.asked page.details ▷ ((details, is_due) ↦ (
+          state {book = state.book {page = Some (page {details})}},
+          is_due ▷ (True ↦ [Skim thread]; False ↦ [])));
+      _                           ↦ (state, []))
+
+skim_over : State × Text → State × List Errand
+  state, thread ↦ state.book.page ▷ (
+      Some page ↦ page.thread = thread ▷ (
+          True  ↦ detailing.answered page.details ▷ ((details, is_due) ↦ (
+              state {book = state.book {page = Some (page {details})}},
+              is_due ▷ (True ↦ [Skim thread]; False ↦ [])));
+          False ↦ (state, []));
+      None      ↦ (state, []))
+
+restudied : State × Change → State × List Errand
+  state, change ↦ state.place ▷ (
+      Reading thread ↦ concerns change thread ▷ (True ↦ skimmed_again state; False ↦ (state, []));
+      _              ↦ (state, []))
+
+grounds : State × Text → List Errand
+  state, thread ↦ state.place = Reading thread ▷ (
+      True  ↦ thread_here state ▷ (Some found ↦ [Identify found.project_id]; None ↦ []);
+      False ↦ [])
 
 seen : State → List Errand
   state ↦ thread_here state ▷ (

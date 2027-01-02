@@ -1,6 +1,6 @@
 gives view
 
-use api/thread (Config, Project, Thread)
+use api/thread (Config, Project, StoredItem, Thread)
 use client/composer (composer, fade)
 use client/drawer (drawer)
 use client/forge/book as book
@@ -9,6 +9,8 @@ use client/badges/mark (project_mark)
 use client/icons as icons
 use client/icons (icon)
 use client/overlays (overlays)
+use client/overview/panel (panel, has_room)
+use client/overview/rows (away)
 use client/parts (full, none, column, filling, cover, behind, same, pressing)
 use client/pages/pages (Page)
 use client/pages/usage/view as usage
@@ -19,7 +21,8 @@ use client/sidebar/finder (finder)
 use client/sidebar/fold (Nudge)
 use client/shapes (sheet, seam, edged)
 use client/state (
-    State, Place, Menu, Message, thread_here, is_reachable, mode_here, markers_here, reading_mark)
+    State, Place, Menu, Message, inside_here, thread_here, is_reachable, mode_here, markers_here,
+    reading_mark)
 use client/talk/lines (lines)
 use client/talk/landing (Aim, landing)
 use client/talk/turns (Row, rows_of)
@@ -30,7 +33,8 @@ use element (Element, Content, Mark, Paint, Look, Slide, Hidden, look, box, phra
 use flex (Pack)
 use geometry (Rect, Radii)
 use layout (Length, Sides, Align, Frame, frame)
-use std/data/list (find_first, sorted_by)
+use names (agent_label)
+use std/data/list (find_first, flat_map, numbered, sorted_by)
 use std/data/map (values)
 use std/number/float (magnitude, maximum, minimum)
 use text/paragraph (Flowing)
@@ -55,8 +59,8 @@ strip : Element Message = (box
 page : Tones × State → Element Message
   t, state ↦ thread_here state ▷ (
       Some thread ↦
-          seamed t ([tab t state thread, reading t state thread] ⧺ drawn_out t state thread);
-      None        ↦ seamed t [
+          seamed t state ([tab t state thread, opened t state thread] ⧺ drawn_out t state thread);
+      None        ↦ seamed t state [
           box (frame {height = Pixels 42.0, shrink = 0.0, width = none, clips = True}) [],
           state.place ▷ (
               Visiting Usage       ↦ usage.view t state;
@@ -64,11 +68,26 @@ page : Tones × State → Element Message
               Visiting Marketplace ↦ marketplace.view t state;
               _                    ↦ starting t state)])
 
-seamed : Tones × List (Element Message) → Element Message
-  t, children ↦ (box (filling {margin = Sides none none (Pixels 12.0) (Pixels 12.0)}) children) {
-      content = Ground (boxes, _ ↦ boxes ▷ (
-          tab ∷ sheet ∷ _ ↦ sheet_marks t tab.width sheet;
-          _               ↦ []))}
+seamed : Tones × State × List (Element Message) → Element Message
+  t, state, children ↦ (box (filling {margin = Sides none none (Pixels 12.0) (Pixels 12.0)})
+      children)
+      {
+          measured = (width, height ↦ is_spread state.spread (width, height) ▷ (
+              True  ↦ None;
+              False ↦ Some (Spread (width, height)))),
+          content = Ground (boxes, _ ↦ boxes ▷ (
+              tab ∷ sheet ∷ _ ↦ sheet_marks t tab.width sheet;
+              _               ↦ []))}
+
+is_spread : (F64 × F64) × (F64 × F64) → Bool
+  (a, b), (width, height) ↦ magnitude (a - width) < 0.5 ∧ magnitude (b - height) < 0.5
+
+opened : Tones × State × Thread → Element Message
+  t, state, thread ↦ (has_room state, state.book.page) ▷ (
+      (True, Some found) ↦ box (filling {flow = frame.flow, align = Stretched}) [
+          away state (reading t state thread),
+          panel t state thread found.details];
+      _                  ↦ reading t state thread)
 
 sheet_marks : Tones × F64 × Rect → List Mark
   t, tab, place ↦ map (rest_shade t) (halo ↦ Glow place (same 18.4) halo)
@@ -98,15 +117,39 @@ heading : Tones × State × Thread → List (Element Message)
           spaced 4.0
               (phrase (project_name state thread.project_id) (words.within words.label t.muted)),
           spaced 6.0 (phrase "/" (words.within words.label t.muted)),
-          spaced 6.0
-              (phrase (thread.title ▷ (Some title ↦ title; None ↦ "New thread"))
-                  (words.label {flowing = Some Trimmed}))]
-      ⧺ (#(markers_here state) ≥ 2 ▷ (
+          titled t state (thread.title ▷ (Some title ↦ title; None ↦ "New thread"))]
+      ⧺ crumbs t state
+      ⧺ (#(markers_here state) ≥ 2 ∧ inside_here state = None ▷ (
           True  ↦ [spaced 6.0 (state.menu ▷ (
               Outline _ _ ↦ pressing (icon icons.chevron_up 16.0 t.muted) Dismissed;
               _           ↦ pressing (icon icons.chevron_down 16.0 t.muted)
                   (Skimming (reading_mark state))))];
           False ↦ []))
+
+titled : Tones × State × Text → Element Message
+  t, state, title ↦ spaced 6.0 (inside_here state ▷ (
+      Some _ ↦ crumb t title False (WentInside None);
+      None   ↦ phrase title (words.label {flowing = Some Trimmed})))
+
+crumbs : Tones × State → List (Element Message)
+  t, state ↦ lineage_here state ▷ (agents ↦ flat_map (numbered agents) (n, agent ↦ [
+      spaced 6.0 (phrase "/" (words.within words.label t.muted)),
+      spaced 6.0
+          (crumb t (agent_label agent ▷ (Some name ↦ name; None ↦ "Agent")) (n = #agents - 1)
+              (WentInside (Some agent.id)))]))
+
+lineage_here : State → List StoredItem
+  state ↦ state.book.page ▷ (
+      Some found ↦ found.inside ▷ (Some inside ↦ inside.lineage; None ↦ []);
+      None       ↦ [])
+
+crumb : Tones × Text × Bool × Message → Element Message
+  t, text, is_current, message ↦ (pressing
+      (box (frame {least_width = none}) [phrase text (words.label {flowing = Some Trimmed})])
+      message)
+      {
+          look = (touch ↦ look {
+              ink = Some (Solid (is_current ∨ touch.hovered ▷ (True ↦ t.text; False ↦ t.muted)))})}
 
 spaced : F64 × Element Message → Element Message
   before, element ↦ element {frame = element.frame {margin = Sides (Pixels before) none none none}}
@@ -115,14 +158,16 @@ project_name : State × Text → Text
   state, id ↦ find_first state.book.projects (p ↦ p.id = id) ▷ (Some p ↦ p.name; None ↦ "")
 
 reading : Tones × State × Thread → Element Message
-  t, state, thread ↦ box filling [
-      transcript t state thread,
-      box
-          (column {
-              pinned = Some (Sides none Auto none (Pixels 24.0)),
-              align = Centred,
-              padding = Sides (Pixels 22.0) none (Pixels 22.0) none})
-          [composer t state]]
+  t, state, thread ↦ box filling
+      ([transcript t state thread]
+          ⧺ (inside_here state ▷ (
+              Some _ ↦ [];
+              None   ↦ [box
+                  (column {
+                      pinned = Some (Sides none Auto none (Pixels 24.0)),
+                      align = Centred,
+                      padding = Sides (Pixels 22.0) none (Pixels 22.0) none})
+                  [composer t state]])))
 
 transcript : Tones × State × Thread → Element Message
   t, state, thread ↦ (box
@@ -143,7 +188,9 @@ transcript : Tones × State × Thread → Element Message
                   (rows ↦ lines t state rows);
               None       ↦ []))])
       {
-          key = Some ("transcript of " ⧺ thread.id),
+          key = Some
+              ("transcript of " ⧺ thread.id
+                  ⧺ (inside_here state ▷ (Some agent ↦ " inside " ⧺ agent; None ↦ ""))),
           look = (_ ↦ look {radii = same 15.4}),
           neared = is_reachable state ▷ (True ↦ Some Neared; False ↦ None),
           selects = Some (picking t),

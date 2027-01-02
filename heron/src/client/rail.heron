@@ -90,7 +90,7 @@ wordmark : State → Element Message
       (box (column {pinned = Some (at 12.3 46.21), align = Centred, padding = even 6.0})
           (rows_of (letters state.sidebar.mark) [23.288, 26.24, 22.96]))
       (Folding Toggled))
-      {entered = Some (Folding (Pointed True)), exited = Some (Folding (Pointed False))}
+      {entered = Some (Folding (Hovered True)), exited = Some (Folding (Hovered False))}
 
 rows_of : List (List (Maybe Char)) × List F64 → List (Element Message)
   row ∷ rest, line ∷ more  ↦

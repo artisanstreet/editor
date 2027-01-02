@@ -81,6 +81,7 @@ unclaimed : State × Stroke → Maybe Message
   _, _  ↦ None
 
 plainly_struck : State × Stroke → Maybe Message
+  _, Stroke "b" command control True False  ↦ Some PanelTurned   when command ∨ control
   state, stroke  ↦ Some Dismissed                    when stroke.key = "escape" ∧ is_covered state
   state, stroke  ↦ Some (Folding (Seeking False))
       when stroke.key = "escape" ∧ folds.is_seeking state.sidebar

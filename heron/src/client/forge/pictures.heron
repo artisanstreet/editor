@@ -58,8 +58,8 @@ badge_from : Link × Text → Task Badge needs Linking
     found ← (text_at icon "hash" ▷ (
         Some hash ↦ mark_of link (picture_key hash 128);
         None      ↦ answer None))
-    ! Badge (place ≠ Null) (text_at place "host") (worn found project Light)
-        (worn found project Dark)
+    ! Badge (place ≠ Null) (text_at place "host") (text_at place "branch")
+        (text_at place "worktree") (worn found project Light) (worn found project Dark)
 
 mark_of : Link × Text → Task (Maybe Picture) needs Linking
   link, key ⇒ ⇒ fetched link ("/blobs/" ⧺ key) ▷ (content ↦ unpacked content; ✗ _ ↦ None)

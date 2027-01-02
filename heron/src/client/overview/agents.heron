@@ -1,0 +1,106 @@
+gives Card ⊎, Trait ⊎, Target ⊎, card_of, target_of, task_of
+
+use api/engine (EngineId, display_name)
+use api/inspector (InspectorAgent)
+use api/model (Model)
+use api/thread (Config)
+use client/models/offers (Offer)
+use client/models/options (level_of, level_name, pace_of, pace_name)
+use content (Content)
+use item (Status, Machine)
+use models/resolving (chosen_window)
+use std/data/list (find_first)
+use std/text/text (characters, from_characters, lines, replace)
+use std/text/unicode (upper)
+use text/spacing (trimmed)
+
+Trait  = Effort ⊎ Speed ⊎ Window
+Card   = Card {engine : Maybe EngineId, title : Text, traits : List (Trait × Text), purpose : Text}
+Target = Inhouse Text ⊎ Elsewhere {thread : Text, machine : Maybe Text}
+
+target_of : InspectorAgent → Target
+  agent ↦ agent.thread ▷ (
+      Some thread ↦ Elsewhere thread (agent.machine ▷ (
+          Some machine ↦ Some machine.id;
+          None         ↦ None));
+      None        ↦ Inhouse agent.id)
+
+task_of : InspectorAgent → Text
+  agent ↦ agent.description ▷ (
+      Inline text ↦ lines text ▷ (line ∷ _ ↦ line; [] ↦ "");
+      _           ↦ "")
+
+card_of : InspectorAgent × List Offer → Card
+  agent, offers ↦ Card {
+      engine,
+      title = model ▷ (
+          Some known ↦ known.name;
+          None       ↦ (id, engine) ▷ (
+              (Some name, _)     ↦ name;
+              (None, Some maker) ↦ display_name maker;
+              _                  ↦ "Agent")),
+      traits =
+          effort_in agent.config model ⧺ speed_in agent.config model ⧺ window_in agent.config model,
+      purpose = agent.description ▷ (
+          Inline text ↦ trimmed text;
+          _           ↦ "Open the agent to read its task.")}
+      where engine = agent.config ▷ (Some config ↦ Some config.engine; None ↦ agent.engine),
+            id     = agent.config ▷ (
+                Some config ↦ config.model ▷ (Some found ↦ Some found; None ↦ agent.model);
+                None        ↦ agent.model),
+            model  = known_model offers engine id
+
+known_model : List Offer × Maybe EngineId × Maybe Text → Maybe Model
+  offers, Some engine, Some id  ↦ find_first offers (offer ↦ offer.engine = engine) ▷ (
+      Some offer ↦ find_first offer.models (model ↦ model.id = id);
+      None       ↦ None)
+  _, _, _                       ↦ None
+
+effort_in : Maybe Config × Maybe Model → List (Trait × Text)
+  config, model ↦ (chosen, model) ▷ (
+      (Some word, _)     ↦ [(Effort, effort_words word)];
+      (None, Some known) ↦ known.default_effort ▷ (
+          Some word ↦ [(Effort, effort_words word)];
+          None      ↦ []);
+      _                  ↦ [])
+      where chosen = config ▷ (Some found ↦ found.effort; None ↦ None)
+
+effort_words : Text → Text
+  word ↦ level_of word ▷ (
+      Some level ↦ level_name level;
+      None       ↦ characters (replace (replace word "_" " ") "-" " ") ▷ (
+          first ∷ rest ↦ upper (from_characters [first]) ⧺ from_characters rest;
+          []           ↦ ""))
+
+speed_in : Maybe Config × Maybe Model → List (Trait × Text)
+  None, _             ↦ []
+  Some config, model  ↦ found ▷ (
+      Some speed ↦ [(Speed, pace_of speed.id ▷ (Some pace ↦ pace_name pace; None ↦ speed.label))];
+      None       ↦ [(Speed, "Normal")])
+      where speeds = model ▷ (Some known ↦ known.speeds; None ↦ []),
+            found  = find_first speeds (speed ↦ config.speed ▷ (
+                Some id ↦ speed.id = id;
+                None    ↦ speed.is_default))
+
+window_in : Maybe Config × Maybe Model → List (Trait × Text)
+  config, model ↦ (chosen, model) ▷ (
+      (Some tokens, _)   ↦ [(Window, tokens_in_words tokens)];
+      (None, Some known) ↦ known.context_window ▷ (
+          Some tokens ↦ [(Window, tokens_in_words tokens)];
+          None        ↦ []);
+      _                  ↦ [])
+      where chosen = config ▷ (Some found ↦ chosen_window found; None ↦ None)
+
+tokens_in_words : ℤ → Text
+  tokens ↦ tokens ≥ 1000000 ∧ tokens mod 1000000 = 0 ▷ (
+      True  ↦ decimal (tokens / 1000000) ⧺ "M";
+      False ↦ decimal (tokens / 1000) ⧺ "K")
+
+test tokens_in_words from "editor-inspector src/inspector/view.rs, agent_card"
+  1000000  ↦ "1M"
+  1500000  ↦ "1500K"
+  200000   ↦ "200K"
+
+test effort_words from "editor-inspector src/inspector/view.rs, effort_label"
+  "xhigh"      ↦ "Extra High"
+  "very_deep"  ↦ "Very deep"

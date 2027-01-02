@@ -1,5 +1,5 @@
-gives Choice ⊎, Setting ⊎, Dial ⊎, dials_of, choices_of, level_name, pace_name, curated, carried,
-    applied, details, axis_label, with_member
+gives Choice ⊎, Setting ⊎, Dial ⊎, dials_of, choices_of, level_name, level_of, pace_name, pace_of,
+    curated, carried, applied, details, axis_label, with_member
 
 use api/engine (EngineId, is_special_effort)
 use api/model (Model, ContextWindow, new_model)

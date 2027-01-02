@@ -5,7 +5,13 @@ use photo (Photo)
 use std/data/map (Map, empty, find, has, put)
 
 Shot  = Awaited ⊎ Got {photo : Photo, is_opaque : Bool} ⊎ Missed
-Badge = Badge {is_repository : Bool, host : Maybe Text, light : Maybe Photo, dark : Maybe Photo}
+Badge = Badge {
+    is_repository : Bool,
+    host : Maybe Text,
+    branch : Maybe Text,
+    worktree : Maybe Text,
+    light : Maybe Photo,
+    dark : Maybe Photo}
 Album = Album {shots : Map Text Shot, badges : Map Text Badge}
 
 no_album : Album = Album empty empty

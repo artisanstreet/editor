@@ -1,0 +1,90 @@
+gives explained, agent_card, card_height, Side ⊎
+
+use api/engine (EngineId)
+use client/icons as icons
+use client/icons (icon)
+use client/models/menu (mark)
+use client/overview/agents (Card, Trait)
+use client/parts (behind, below, column, floating, full, none, same)
+use client/shapes (ridge)
+use client/state (Message)
+use client/theme (Tones, raised, sheet_shade)
+use client/words as words
+use element (Content, Element, Look, Mark, Run, inherited, look, box, phrase)
+use geometry (Rect)
+use layout (Align, Frame, Length, Sides, even, frame)
+use std/text/text (characters, lines)
+use text/paragraph (Flowing)
+
+Side = Under F64 ⊎ Over F64
+
+explained : Tones × Side × Text × List (Text × Bool) → Element Message
+  t, side, title, body ↦ placed side
+      (carded t (column {width = Pixels 280.0}) [
+          phrase title (words.label {weight = Some 600, flowing = Some Folded}),
+          below 4.0
+              ((phrase "" (words.label {flowing = Some Folded})) {
+                  content = Phrase (map body (text, is_strong ↦
+                      Run text (words.within inherited (is_strong ▷ (
+                          True  ↦ t.text;
+                          False ↦ t.muted)))))})])
+
+agent_card : Tones × Side × Card → Element Message
+  t, side, card ↦ placed side
+      (carded t (column {most_width = Pixels 320.0})
+          (box (frame {shrink = 0.0, align = Centred, gap = Pixels 8.0}) [
+                  card.engine ▷ (
+                      Some engine ↦ mark t engine 16.0;
+                      None        ↦ icon icons.bot_id 16.0 t.text),
+                  phrase card.title (words.label {weight = Some 600, flowing = Some Trimmed})]
+              ∷ traits t card.traits
+              ⧺ (card.purpose ▷ (
+                  ""   ↦ [];
+                  text ↦ [below 12.0
+                      (phrase text
+                          ((words.within words.caption t.muted) {flowing = Some Folded}))]))))
+
+traits : Tones × List (Trait × Text) → List (Element Message)
+  _, []     ↦ []
+  t, found  ↦ [below 12.0
+      (box (column {shrink = 0.0, line_gap = Pixels 4.0})
+          (map found (trait, text ↦ box (frame {shrink = 0.0, align = Centred, gap = Pixels 8.0}) [
+              icon
+                  (trait ▷ (
+                      Effort ↦ icons.brain;
+                      Speed  ↦ icons.bolt_filled;
+                      Window ↦ icons.arrows_horizontal))
+                  16.0 t.muted,
+              phrase text words.caption])))]
+
+placed : Side × Element Message → Element Message
+  side, card ↦ floating
+      (box
+          (column {
+              pinned = Some (side ▷ (
+                  Under down ↦ Sides overhang (Pixels down) overhang Auto;
+                  Over up    ↦ Sides overhang Auto overhang (Pixels up))),
+              align = Centred})
+          [card])
+
+overhang : Length = Pixels (0.0 - 20.0)
+
+carded : Tones × Frame × List (Element Message) → Element Message
+  t, place, children ↦ (box (place {padding = even 16.0, shrink = 0.0})
+      (children
+          ⧺ [behind (width, height ↦
+              [Drafted (ridge t width height 10.4) (Rect 0.0 0.0 width height)])]))
+      {
+          look = (_ ↦
+              look {fill = Some (raised t t.card 1.0), radii = same 10.4, halos = sheet_shade t})}
+
+card_height : Card → F64
+  card ↦ 52.0 + (card.traits ▷ ([] ↦ 0.0; found ↦ 8.0 + 20.0 * float (#found)))
+      + (card.purpose ▷ (
+          ""   ↦ 0.0;
+          text ↦ 12.0
+              + 16.0
+                  * fold (lines text) 0.0 (sum, line ↦
+                      sum + 1.0 + floor (float (#(characters line)) / letters_a_line))))
+
+letters_a_line = 52.0

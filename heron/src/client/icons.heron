@@ -1,11 +1,12 @@
-gives icon, whole, clock, tab_key, player_play_filled, archive, arrow_up, chevron_down,
-    chevron_up, chevron_right, arrow_back_up, paperclip, user, claude, openai, device_laptop, edit,
-    folder, search, shopping_bag, usage, copy, list_details, file_text, file_pencil, file_spark,
-    file_x, file_search, world, world_search, brain, bot_id, messages, tool, target_arrow,
-    info_circle, alert_circle, shield_lock, player_stop_filled, terminal, check, opencode,
-    antigravity, message_circle, folder_plus, arrow_left, x, circle_check, pencil, bell, trash,
-    moon, sun, settings, step_right, refresh, alert_triangle, download, plug_connected, sparkles,
-    starburst, wordmark_stacked, opencode_light, file_off
+gives icon, whole, git_branch, arrows_horizontal, circle_dashed, circle_dot, circle_x, circle_minus,
+    eye, bolt_filled, sitemap, folder_code, file_diff, clock, tab_key, player_play_filled, archive,
+    arrow_up, chevron_down, chevron_up, chevron_right, arrow_back_up, paperclip, user, claude,
+    openai, device_laptop, edit, folder, search, shopping_bag, usage, copy, list_details, file_text,
+    file_pencil, file_spark, file_x, file_search, world, world_search, brain, bot_id, messages,
+    tool, target_arrow, info_circle, alert_circle, shield_lock, player_stop_filled, terminal, check,
+    opencode, antigravity, message_circle, folder_plus, arrow_left, x, circle_check, pencil, bell,
+    trash, moon, sun, settings, step_right, refresh, alert_triangle, download, plug_connected,
+    sparkles, starburst, wordmark_stacked, opencode_light, file_off
 
 use colour (Colour, in_bytes)
 use element (Element, Content, box)
@@ -75,6 +76,17 @@ use svg "client/svg/folder-plus.svg" as folder_plus
 use svg "client/svg/clock.svg" as clock
 use svg "client/svg/tab-key.svg" as tab_key
 use svg "client/svg/player-play-filled.svg" as player_play_filled
+use svg "client/svg/git-branch.svg" as git_branch
+use svg "client/svg/arrows-horizontal.svg" as arrows_horizontal
+use svg "client/svg/circle-dashed.svg" as circle_dashed
+use svg "client/svg/circle-dot.svg" as circle_dot
+use svg "client/svg/circle-x.svg" as circle_x
+use svg "client/svg/circle-minus.svg" as circle_minus
+use svg "client/svg/eye.svg" as eye
+use svg "client/svg/bolt-filled.svg" as bolt_filled
+use svg "client/svg/sitemap.svg" as sitemap
+use svg "client/svg/folder-code.svg" as folder_code
+use svg "client/svg/file-diff.svg" as file_diff
 
 icon : ∀ M. Drawing × F64 × Colour → Element M
   drawing, size, colour ↦ whole (tinted drawing (in_bytes colour)) size

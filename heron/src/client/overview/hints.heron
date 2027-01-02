@@ -1,0 +1,35 @@
+gives Hint ⊎, pointed, dwelt, is_shown
+
+Hint = Away ⊎ Over Text ⊎ Explaining Text
+
+pointed : Hint × Maybe Text → Hint × Maybe Text
+  _, None         ↦ (Away, None)
+  hint, Some key  ↦ key_of hint = Some key ▷ (True ↦ (hint, None); False ↦ (Over key, Some key))
+
+dwelt : Hint × Text → Hint
+  Over key, over  ↦ key = over ▷ (True ↦ Explaining key; False ↦ Over key)
+  hint, _         ↦ hint
+
+key_of : Hint → Maybe Text
+  Away            ↦ None
+  Over key        ↦ Some key
+  Explaining key  ↦ Some key
+
+is_shown : Hint × Text → Bool
+  hint, key ↦ hint = Explaining key
+
+after : List Text → Bool
+  steps ↦ is_shown
+      (fold steps Away (hint, step ↦ step ▷ (
+          "away" ↦ pointed hint None ▷ ((next, _) ↦ next);
+          "a"    ↦ pointed hint (Some "a") ▷ ((next, _) ↦ next);
+          "b"    ↦ pointed hint (Some "b") ▷ ((next, _) ↦ next);
+          _      ↦ dwelt hint "a")))
+      "a"
+
+test after from "a card shows once the pointer has rested on its own row"
+  ["a", "rested"]          ↦ True
+  ["a", "b", "rested"]     ↦ False
+  ["a", "away", "rested"]  ↦ False
+  ["a", "rested", "a"]     ↦ True
+  ["a", "rested", "away"]  ↦ False

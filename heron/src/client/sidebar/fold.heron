@@ -14,7 +14,7 @@ Sidebar = Sidebar {
     width : Slide,
     search : Slide,
     mark : Wordmark}
-Nudge   = Toggled ⊎ Seeking Bool ⊎ Pointed Bool ⊎ Fitted F64
+Nudge   = Toggled ⊎ Seeking Bool ⊎ Hovered Bool ⊎ Fitted F64
 
 open_width = 336.0
 
@@ -39,8 +39,8 @@ nudged : Sidebar × Nudge → Sidebar
       Seeking wanted ↦ (wanted ∧ ¬ is_open sidebar) ▷ (
           True  ↦ sidebar {search = bound_for sidebar.search 1.0 0.25};
           False ↦ sidebar {search = bound_for sidebar.search 0.0 0.15});
-      Pointed True   ↦ sidebar {mark = wordmarks.entered sidebar.mark};
-      Pointed False  ↦ sidebar {mark = wordmarks.leaving sidebar.mark};
+      Hovered True   ↦ sidebar {mark = wordmarks.entered sidebar.mark};
+      Hovered False  ↦ sidebar {mark = wordmarks.leaving sidebar.mark};
       Fitted room    ↦ fitted sidebar room)
 
 fitted : Sidebar × F64 → Sidebar

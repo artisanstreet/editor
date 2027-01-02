@@ -1,6 +1,7 @@
-gives quota, tinted, quota_shades, ink_shades, engine_ink, antigravity_blue, highlight
+gives quota, tinted, progress, quota_shades, ink_shades, engine_ink, antigravity_blue, highlight
 
 use api/engine (EngineId)
+use client/pages/settings/carve (carve)
 use client/parts (behind, same)
 use client/theme (Tones, Mode, toward, veiled, black, white)
 use colour (Colour, in_bytes)
@@ -13,10 +14,17 @@ use vector/drawing (Drawing, Shape, Inking)
 use vector/path (Command)
 
 quota : ∀ M. Tones × EngineId × F64 → Element M
-  t, engine, used ↦ meter t (quota_shades t engine) used
+  t, engine, used ↦ meter t t.frame (quota_shades t engine) used
 
 tinted : ∀ M. Tones × Colour × F64 → Element M
-  t, ink, used ↦ meter t (ink_shades ink) used
+  t, ink, used ↦ meter t t.frame (ink_shades ink) used
+
+progress : ∀ M. Tones × F64 → Element M
+  t, used ↦ meter t (carve t).well
+      (ink_shades (used > 80.0 ▷ (
+          True  ↦ t.danger;
+          False ↦ used > 50.0 ▷ (True ↦ t.warning; False ↦ highlight))))
+      used
 
 highlight = Oklch 0.623 0.2038 259.815 1.0
 
@@ -75,11 +83,11 @@ greys : F64 × F64 × ℤ × ℤ × ℤ × ℤ → List Step
 bytes_of : ℤ × ℤ × ℤ → Colour
   r, g, b ↦ Srgba (float r / 255.0) (float g / 255.0) (float b / 255.0) 1.0
 
-meter : ∀ M. Tones × List Step × F64 → Element M
-  t, steps, used ↦ (box (frame {height = Pixels 16.0, grow = 1.0, least_width = Pixels 0.0}) [behind
-      (width, height ↦
+meter : ∀ M. Tones × Colour × List Step × F64 → Element M
+  t, track, steps, used ↦ (box (frame {height = Pixels 16.0, grow = 1.0, least_width = Pixels 0.0})
+      [behind (width, height ↦
           filled steps (width - 5.0) (height - 4.0) (minimum 100.0 (maximum 0.0 used)))])
-      {look = (_ ↦ look {fill = Some (Solid t.frame), radii = same 6.4, halos = sunken t})}
+      {look = (_ ↦ look {fill = Some (Solid track), radii = same 6.4, halos = sunken t})}
 
 filled : List Step × F64 × F64 × F64 → List Mark
   _, _, _, used              ↦ []   when used ≤ 0.0
