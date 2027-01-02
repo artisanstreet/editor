@@ -3,19 +3,22 @@ use client/forge/courier (Errand)
 use client/forge/joining (data_folder)
 use client/program (Connecting, editor, connected)
 use mac/app (Running, run)
+use places/layout (Program, program_place)
+use distribution/platform (Platform)
 use places/real (own_program)
 use std/data/list (drop)
-use std/system/file (link_target)
+use std/system/file (link_facts, link_target)
 use std/text/text (split)
 use std/system/environment (environment, variable)
 
-ports Editing = Running, Connecting, environment, link_target
+ports Editing = Running, Connecting, environment, link_target, read, link_facts
 
 main : List Text → Task 𝟙 ✗ Text needs Editing
   [] ⇒
     program ← own_program () ▷ (✗ _ ✗ "this app cannot find its own folder")
-    here    = containing_folder program
-    ⇒ opened (containing_folder here ⧺ "/Resources/fonts") (here ⧺ "/ae")
+    known   ← () @ environment
+    ae      ← program_place MacArm64 known Ae
+    ⇒ opened (containing_folder (containing_folder program) ⧺ "/Resources/fonts") ae
   [fonts, ae]  ⇒ ⇒ opened fonts ae
   _            ⇒ ✗ "expected nothing, or the folder with fonts and the program ae"
 
