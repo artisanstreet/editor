@@ -1,10 +1,127 @@
 gives view
 
+use client/carved (carved, thinned, quiet_ink, faint_ink, connected_ink, waiting_ink)
+use client/icons as icons
+use client/icons (icon)
+use client/pages/computers/roster (Computer, Roster)
+use client/pages/computers/state (ComputersState, ComputersMessage, Standing, standing_of)
 use client/pages/frame (sheet)
+use client/pages/pages (Page, PageMessage)
+use client/parts (behind, column, full, growing, none, same)
+use client/shapes (ridge)
 use client/state (State, Message)
-use client/theme (Tones)
+use client/theme (Tones, raised, rest_shade)
 use client/words as words
-use element (Element, phrase)
+use colour (Colour)
+use element (Element, Mark, Paint, Look, look, box, phrase)
+use flex (Pack)
+use geometry (Rect)
+use layout (Length, Sides, Align, Frame, frame, even)
+use text/paragraph (Flowing)
+
+spacing = 16.0
+
+narrowest = 269.0
 
 view : Tones × State → Element Message
-  t, _ ↦ sheet t "computers" [phrase "Computers" words.heading]
+  t, state ↦ sheet t "computers" (header t ∷ body t state.pages.computers)
+
+header : Tones → Element Message
+  t ↦ box (frame {width = full, shrink = 0.0, align = Centred}) [
+      box growing [phrase "Computers" words.heading],
+      carved t (Some (thinned icons.settings 1.8)) "Manage computers" True (Visited Settings)]
+
+body : Tones × ComputersState → List (Element Message)
+  t, state ↦ (state.trouble, state.roster) ▷ (
+      (Some why, _)                  ↦ [message t ("Couldn't read your computers. " ⧺ why)];
+      (_, None)                      ↦ [];
+      (_, Some (Roster [] _))        ↦
+          [message t "Pair a computer in Manage computers to start a thread."];
+      (_, Some (Roster all current)) ↦ [cards t state all current])
+
+message : Tones × Text → Element Message
+  t, text ↦ box (column {width = full, shrink = 0.0, margin = Sides none (Pixels 24.0) none none}) [phrase
+      text ((words.within words.label t.muted) {flowing = Some Folded})]
+
+cards : Tones × ComputersState × List Computer × Maybe Text → Element Message
+  t, state, all, current ↦ box
+      (frame {
+          width = full,
+          shrink = 0.0,
+          wraps = True,
+          gap = Pixels spacing,
+          line_gap = Pixels spacing,
+          margin = Sides none (Pixels 24.0) none none})
+      (map all (computer ↦
+              card t computer (standing_of state computer) (current = Some computer.id))
+          ⧺ [filler, filler])
+
+slot : Frame = column {basis = Pixels narrowest, grow = 1.0, least_width = none}
+
+filler : Element Message = box slot []
+
+card : Tones × Computer × Standing × Bool → Element Message
+  t, computer, standing, is_current ↦ (box (slot {align = Centred, padding = even 20.0}) [
+      behind (wide, tall ↦ [Drafted (ridge t wide tall 18.4) (Rect 0.0 0.0 wide tall)]),
+      monitor t,
+      box (frame {most_width = full, shrink = 0.0, margin = Sides none (Pixels spacing) none none})
+          [phrase computer.name (words.label {weight = Some 600, flowing = Some Trimmed})],
+      status t standing,
+      box (frame {shrink = 0.0, margin = Sides none (Pixels spacing) none none})
+          (controls t computer standing is_current)])
+      {
+          look = (_ ↦
+              look {fill = Some (raised t t.sheet 1.0), radii = same 18.4, halos = rest_shade t})}
+
+status : Tones × Standing → Element Message
+  t, standing ↦ box
+      (frame {
+          shrink = 0.0,
+          align = Centred,
+          gap = Pixels 6.0,
+          margin = Sides none (Pixels 4.0) none none})
+      [bar 6.0 6.0 3.0 ink, phrase told (words.within words.caption (quiet_ink t))]
+      where (told, ink) = standing ▷ (
+                Online        ↦ ("Direct connection", connected_ink t);
+                Connecting    ↦ ("Connecting…", waiting_ink t);
+                Offline       ↦ ("Offline", faint_ink t);
+                Beyond        ↦ ("Only reachable via ADR", faint_ink t);
+                RelayDisabled ↦ ("Relay is off", faint_ink t))
+
+controls : Tones × Computer × Standing × Bool → List (Element Message)
+  t, computer, standing, is_current ↦ standing ▷ (
+      Online        ↦ [carved t None "New thread" True (is_current ▷ (
+          True  ↦ Renewed;
+          False ↦ MovedTo computer.id))];
+      Connecting    ↦ [connect t computer False];
+      Offline       ↦ [connect t computer True];
+      Beyond        ↦ [];
+      RelayDisabled ↦
+          [carved t (Some (thinned icons.settings 1.8)) "Relay settings" True (Visited Settings)])
+
+connect : Tones × Computer × Bool → Element Message
+  t, computer, is_ready ↦ carved t (Some icons.refresh) "Connect to Forge" is_ready
+      (Paged (ToComputers (Connected computer.id)))
+
+monitor : Tones → Element Message
+  t ↦ box (column {align = Centred, shrink = 0.0}) [
+      (box (frame {padding = even 4.0, shrink = 0.0}) [
+          behind (wide, tall ↦ [Drafted (ridge t wide tall 10.4) (Rect 0.0 0.0 wide tall)]),
+          box
+              (frame {
+                  width = Pixels 144.0,
+                  height = Pixels 81.0,
+                  shrink = 0.0,
+                  align = Centred,
+                  pack = AtMiddle})
+              [
+                  behind (wide, tall ↦ [Drafted (ridge t wide tall 6.4) (Rect 0.0 0.0 wide tall)]),
+                  icon (thinned icons.device_laptop 1.8) 32.0 (quiet_ink t)]])
+          {look = (_ ↦ look {fill = Some (Solid t.frame), radii = same 10.4})},
+      bar 16.0 9.0 0.0 (faint_ink t),
+      bar 48.0 3.0 1.5 (quiet_ink t)]
+
+bar : F64 × F64 × F64 × Colour → Element Message
+  width, height, radius, ink ↦ (box
+      (frame {width = Pixels width, height = Pixels height, shrink = 0.0}) [])
+      {look = (_ ↦ look {fill = Some (Solid ink), radii = same radius})}

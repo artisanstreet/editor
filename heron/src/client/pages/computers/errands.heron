@@ -1,7 +1,36 @@
-gives fetched
+gives Visiting, fetched
 
-use client/forge/link (Link, Linking)
+use client/forge/link (Link, Linking, asked, linked)
+use client/forge/places (file_read)
+use client/pages/computers/roster (Place, Roster, roster_from)
 use client/pages/computers/state (ComputersErrand, ComputersMessage)
+use serving/identity (Identity, identity_in)
+use std/data/bytes (lossy_text)
 
-fetched : Link × ComputersErrand → Task (List ComputersMessage) needs Linking
-  _, _ ⇒ ! []
+ports Visiting = Linking, read_bytes, sleep
+
+fetched : Text × ComputersErrand → Task (List ComputersMessage) needs Visiting
+  folder, ReadRoster round pause ⇒
+    ← pause @ sleep
+    ⇒ listed folder ▷ (roster ⇒ answer [Listed round roster]; ✗ why ⇒ answer [Unlisted round why])
+  folder, Ask id place ⇒ ⇒ reached folder place ▷ (
+      _   ⇒ answer [Answered id True];
+      ✗ _ ⇒ answer [Answered id False])
+
+listed : Text → Task Roster ✗ Text needs read_bytes
+  folder ⇒
+    hosts   ← file_read (folder ⧺ "/hosts.json")
+    account ← file_read (folder ⧺ "/account.json")
+    ! roster_from hosts account
+
+reached : Text × Place → Task 𝟙 ✗ Text needs Visiting
+  folder, place ⇒
+    identity ← own_identity folder
+    link     ← linked place.address place.pin identity
+    _        ← asked (link {policy = link.policy {pool = None}}) "/threads?limit=1"
+    ! ()
+
+own_identity : Text → Task Identity ✗ Text needs read_bytes
+  folder ⇒
+    content ← (folder ⧺ "/identity.json") @ read_bytes ▷ (✗ why ✗ explained why)
+    ! identity_in (lossy_text content)

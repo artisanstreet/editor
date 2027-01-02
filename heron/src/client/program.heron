@@ -2,6 +2,7 @@ gives Connecting, editor, connected
 
 use client/forge/book (News)
 use client/forge/courier (Errand, Couriering, couriered)
+use client/forge/places (Noting, turned_to_host)
 use client/forge/joining (Joining, joined, owner_of)
 use client/preferences (Keeping, preferences_in, preference_kept)
 use client/shell (view)
@@ -10,7 +11,9 @@ use client/state (State, Menu, Message, first, step)
 use json (text_at)
 use session (Program, Chrome, program, Stroke, SystemAsk)
 
-ports Connecting = Joining, Couriering, Keeping
+ports Connecting = Joining, Couriering, Keeping, Noting
+
+Desk = Desk {folder : Text, ae : Text, for_forge : Mailbox Errand, messenger : Running 𝟙}
 
 editor : Program State Message Errand = (program "Artisan Editor" (1518.0, 900.0) first view step) {
     smallest = (720.0, 480.0),
@@ -40,35 +43,56 @@ is_covered : State → Bool
 
 connected : Text × Text × Mailbox Errand × Mailbox Message → Task 𝟙 needs Connecting
   folder, ae, errands, news ⇒
-    owner     ← owner_of folder
+    owner ← owner_of folder
     ← post news (Owned owner)
     ← preferences_in folder ▷ (
         found ⇒ post news (Preferred found);
         ✗ why ⇒ post news (Heard (Refused why)))
+    desk  ← manned folder ae news
+    ⇒ handed_out desk errands news
+
+manned : Text × Text × Mailbox Message → Task Desk needs Connecting
+  folder, ae, news ⇒
     for_forge ← mailbox ()
     messenger ← start (joined_up folder ae for_forge news)
-    ← handed_out folder errands for_forge news
-    ⇒ stop messenger
+    ! Desk folder ae for_forge messenger
 
 joined_up : Text × Text × Mailbox Errand × Mailbox Message → Task 𝟙 needs Connecting
   folder, ae, errands, news ⇒
     link ← joined folder ae "Artisan Editor" ▷ (link ⇒ answer (Some link); ✗ why ⇒ refused news why)
     ⇒ link ▷ (
-        Some found ↦ couriered found errands news (told ↦ Heard told) (message ↦ Paged message);
+        Some found ↦
+            couriered folder found errands news (told ↦ Heard told) (message ↦ Paged message);
         None       ↦ answer ())
 
-handed_out : Text × Mailbox Errand × Mailbox Errand × Mailbox Message → Task 𝟙 needs Keeping
+handed_out : Desk × Mailbox Errand × Mailbox Message → Task 𝟙 needs Connecting
   trust finishes
-  folder, errands, for_forge, news  ⇒
-    all ← letters errands
-    ← each_handed folder all for_forge news
-    ⇒ handed_out folder errands for_forge news
+  desk, errands, news  ⇒
+    all  ← letters errands
+    desk ← each_handed desk all news
+    ⇒ handed_out desk errands news
 
-each_handed : Text × List Errand × Mailbox Errand × Mailbox Message → Task 𝟙 needs Keeping
-  _, [], _, _                             ⇒ ! ()
-  folder, errand ∷ rest, for_forge, news  ⇒
-    ← errand ▷ (Prefer key value ↦ preferred folder key value news; other ↦ post for_forge other)
-    ⇒ each_handed folder rest for_forge news
+each_handed : Desk × List Errand × Mailbox Message → Task Desk needs Connecting
+  desk, [], _                ⇒ ! desk
+  desk, errand ∷ rest, news  ⇒
+    desk ← handed desk errand news
+    ⇒ each_handed desk rest news
+
+handed : Desk × Errand × Mailbox Message → Task Desk needs Connecting
+  desk, Prefer key value, news ⇒
+    ← preferred desk.folder key value news
+    ! desk
+  desk, MoveTo host, news ⇒
+    _    ← turned_to_host desk.folder host ▷ (
+        _     ⇒ answer ();
+        ✗ why ⇒ post news (Heard (Refused why)))
+    ← stop desk.messenger
+    next ← manned desk.folder desk.ae news
+    ← post next.for_forge Load
+    ! next
+  desk, errand, _ ⇒
+    ← post desk.for_forge errand
+    ! desk
 
 preferred : Text × Text × Json × Mailbox Message → Task 𝟙 needs Keeping
   folder, key, value, news ⇒ ⇒ preference_kept folder key value ▷ (

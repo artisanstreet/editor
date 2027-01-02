@@ -8,7 +8,7 @@ use client/asking (Verdict, verdict_json)
 use client/forge/book (News, book_from, envelope_from, page_from)
 use client/models/offers (offers_from)
 use client/finding (Hit, hits_from)
-use client/pages/errands (page_fetched)
+use client/pages/errands (Turning, page_fetched)
 use client/pages/pages (PageErrand, PageMessage)
 use client/forge/link (Link, Linking, asked, listening, sent)
 use json (read)
@@ -41,12 +41,18 @@ Errand = Load
        ⊎ Found Text
        ⊎ Keep Config
        ⊎ Beat ℤ
+       ⊎ MoveTo Text
 
 Amendment = Filing ℤ ⊎ Unreading ⊎ Archiving ⊎ Titling Text
 
-ports Couriering = Linking, Naming, now, sleep
+ports Couriering = Linking, Turning, Naming, now, sleep
 
-Post M = Post {link : Link, news : Mailbox M, told : News → M, paged : PageMessage → M}
+Post M = Post {
+    folder : Text,
+    link : Link,
+    news : Mailbox M,
+    told : News → M,
+    paged : PageMessage → M}
 Watch  = Watch {
     since : ℤ,
     thread : Maybe Text,
@@ -60,10 +66,10 @@ page_size = 60
 
 most_work = 200
 
-couriered : ∀ M. Link × Mailbox Errand × Mailbox M × (News → M) × (PageMessage → M) → Task 𝟙
+couriered : ∀ M. Text × Link × Mailbox Errand × Mailbox M × (News → M) × (PageMessage → M) → Task 𝟙
     needs Couriering
-  link, errands, news, told, paged ⇒
-    ⇒ tended (Post link news told paged) errands (Watch 0 None None None None)
+  folder, link, errands, news, told, paged ⇒
+    ⇒ tended (Post folder link news told paged) errands (Watch 0 None None None None)
 
 tended : ∀ M. Post M × Mailbox Errand × Watch → Task 𝟙 needs Couriering
   trust finishes
@@ -104,7 +110,7 @@ run_errand : ∀ M. Post M × Errand × Watch → Task Watch needs Couriering
 
 turned_page : ∀ M. Post M × PageErrand → Task 𝟙 needs Couriering
   desk, errand ⇒
-    messages ← page_fetched desk.link errand
+    messages ← page_fetched desk.folder desk.link errand
     ⇒ each_told desk messages
 
 each_told : ∀ M. Post M × List PageMessage → Task 𝟙

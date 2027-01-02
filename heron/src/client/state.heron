@@ -73,6 +73,7 @@ Message = Heard News
         ⊎ Neared
         ⊎ Looked Text
         ⊎ Visited Page
+        ⊎ MovedTo Text
         ⊎ Paged PageMessage
         ⊎ Preferring Text Json
         ⊎ Shaded Bool
@@ -162,8 +163,16 @@ is_busy : State → Bool
   state ↦ state.place ▷ (Reading thread ↦ is_running state.book thread; _ ↦ False)
 
 step : State × Message → State × List Errand
-  state, message ↦
-      taken state message ▷ ((next, errands) ↦ (next, errands ⧺ beats state message next))
+  state, message ↦ departed state (taken state message) ▷ ((next, errands) ↦
+      (next, errands ⧺ beats state message next))
+
+departed : State × (State × List Errand) → State × List Errand
+  before, (after, errands) ↦ before.place ▷ (
+      Visiting page ↦ after.place = before.place ▷ (
+          True  ↦ (after, errands);
+          False ↦ paged after (pages.left after.pages after.book after.now page) ▷ ((next, more) ↦
+              (next, errands ⧺ more)));
+      _             ↦ (after, errands))
 
 beats : State × Message × State → List Errand
   _, Heard (Struck _), next  ↦ [Beat (pace next)]
@@ -210,6 +219,7 @@ taken : State × Message → State × List Errand
   state, Flipped                ↦ preferring state "theme" (Str (flipped (mode_here state)))
   state, Visited Settings       ↦ visited (state {settings = True}) Settings
   state, Visited page           ↦ visited (state {place = Visiting page, trouble = None}) page
+  state, MovedTo host           ↦ (moved state, [MoveTo host])
   state, Paged message          ↦ paged state (pages.step state.pages state.book state.now message)
   state, Preferring key value   ↦ preferring state key value
   state, Looked query           ↦ (state {query}, [LookUp query])
@@ -247,6 +257,18 @@ taken : State × Message → State × List Errand
       None     ↦ (state, []))
   state, TurnedTo item          ↦ (state {asked = Some item}, [])
   state, Ruled item decision    ↦ sending state item (Decided decision)
+
+moved : State → State
+  state ↦ state {
+      book = no_book,
+      place = Starting,
+      project = None,
+      menu = Shut,
+      reaching = False,
+      query = "",
+      hits = [],
+      pages = pages.first,
+      trouble = None}
 
 reached : State → State × List Errand
   state ↦ is_reachable state ▷ (
