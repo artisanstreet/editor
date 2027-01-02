@@ -32,7 +32,8 @@ use client/state (State, Place, Menu, Message, first, step, config_here, asked_h
 use json (read)
 use plan (Kind)
 use screen (Room, still)
-use session (Stroke, refreshed, nearing)
+use element (Stroke)
+use session (refreshed, nearing)
 use session as session
 use geometry (Point)
 use editing (Edit)
