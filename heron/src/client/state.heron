@@ -114,6 +114,7 @@ State      = State {
     is_writing : Bool,
     is_parted : Bool,
     sidebar : Sidebar,
+    trail : List Place,
     composer_height : F64}
 Reveal     = ToSection ⊎ JustSeen
 Mention    = Mention {
@@ -162,6 +163,7 @@ Message    = Heard News
            ⊎ Configuring places.Place
            ⊎ Departed
            ⊎ Summoned
+           ⊎ WentBack
            ⊎ Folding Nudge
            ⊎ Beating F64
            ⊎ Steered Steer
@@ -198,7 +200,7 @@ no_mention : Mention = Mention "" None None 0 ToSection 0 None None
 
 first : State = State True nobody (Obj []) no_book Starting empty nothing_kept empty None Shut empty
     empty empty None False None 0 "" [] None pages.first False 0 None None None no_album None empty
-    0 utc [] no_lineup None no_tools None no_mention False False (folds.unfolded 1518.0) 0.0
+    0 utc [] no_lineup None no_tools None no_mention False False (folds.unfolded 1518.0) [] 0.0
 
 visited : State × Page → State × List Errand
   state, page ↦ paged (state {menu = Shut}) (pages.opened state.pages state.book page)
@@ -282,7 +284,26 @@ is_busy : State → Bool
   state ↦ state.place ▷ (Reading thread ↦ is_running state.book thread; _ ↦ False)
 
 step : State × Message → State × List Errand
-  state, message ↦ equipped (stepped (unequipped (put_away state message) message) message)
+  state, message ↦ trodden state message
+      (equipped (stepped (unequipped (put_away state message) message) message))
+
+trodden : State × Message × (State × List Errand) → State × List Errand
+  _, WentBack, after           ↦ after
+  before, _, (after, errands)  ↦ before.place = after.place ▷ (
+      True  ↦ (after, errands);
+      False ↦ (after {trail = before.place ∷ after.trail}, errands))
+
+gone_back : State → State × List Errand
+  trust finishes
+  state  ↦ (state.settings, state.trail) ▷ (
+      (True, _)            ↦ dismissed state;
+      (_, [])              ↦ (state, []);
+      (_, place ∷ earlier) ↦ state {trail = earlier} ▷ (next ↦ place ▷ (
+          Reading thread ↦ has next.book.threads thread ▷ (
+              True  ↦ picked next thread;
+              False ↦ gone_back next);
+          Visiting page  ↦ visited (next {place, trouble = None}) page;
+          Starting       ↦ (next {place, menu = Shut, trouble = None}, []))))
 
 put_away : State × Message → State
   state, message ↦ message ▷ (
@@ -646,6 +667,7 @@ taken : State × Message → State × List Errand
           menu = Shut,
           calls = state.calls + 1},
       [])
+  state, WentBack               ↦ gone_back state
   state, Folding nudge          ↦ (state {sidebar = folds.nudged state.sidebar nudge}, [])
   state, Beating now            ↦ (state {sidebar = folds.ticked state.sidebar now}, [])
   state, Steered steer          ↦ state.palette ▷ (
@@ -794,6 +816,7 @@ moved : State → State
   state ↦ state {
       book = no_book,
       place = Starting,
+      trail = [],
       project = None,
       menu = Shut,
       settings = False,

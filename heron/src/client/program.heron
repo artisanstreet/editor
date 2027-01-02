@@ -40,6 +40,7 @@ editor : Program State Message Errand = (program "Artisan Editor" (1518.0, 900.0
     chrome = Seamless 32.0,
     tone = tone_of,
     struck,
+    unclaimed,
     service,
     picked = (paths ↦ paths ▷ (path ∷ _ ↦ Some (Founded path); [] ↦ None)),
     taken = (parcel ↦ Some (Enclosing (origins_of parcel))),
@@ -74,6 +75,10 @@ struck : State × Stroke → Maybe Message
   state, stroke ↦ shortcut state stroke ▷ (
       Some message ↦ Some message;
       None         ↦ plainly_struck state stroke)
+
+unclaimed : State × Stroke → Maybe Message
+  _, Stroke "left" False False True False  ↦ Some WentBack
+  _, _  ↦ None
 
 plainly_struck : State × Stroke → Maybe Message
   state, stroke  ↦ Some Dismissed                    when stroke.key = "escape" ∧ is_covered state
